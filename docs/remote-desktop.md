@@ -190,10 +190,15 @@ An RDP link can also request the remote resolution with
 opens at that size instead of following the pane. This matters for bastion
 tickets whose one-time password cannot be reused to reconnect after changing
 the resolution. Both sides are required, each within what the RDP display
-channel accepts, and the two forms cannot be combined. Like `shell`, the
-resolution applies to that connection only and is not saved with the host.
-Unknown query parameters, an empty or multi-line shell, and a shell longer than 32767
-characters are refused rather than silently ignored.
+channel accepts, and the two forms cannot be combined. A link can instead ask
+for the content size of its temporary window with `?size=1920x1080`: the link
+cannot also carry a resolution, the window opens at that size (at least the
+minimum window size, 720 × 465, and within what an RDP desktop accepts) in a
+window of its own unless it is the window being opened for that link, and the
+host's desktop stays automatic and follows the pane. Like `shell`, a
+resolution and a window size apply to that connection only and are not saved
+with the host. Unknown query parameters, an empty or multi-line shell, and a
+shell longer than 32767 characters are refused rather than silently ignored.
 
 To add a backend: implement `Session`, add a protocol to the host model
 (`protocol.go`: `protocolRDP`, saved transport, default port) and the editor,

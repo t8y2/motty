@@ -1113,6 +1113,9 @@ type State struct {
 		// shown says the last paint declared the menu, so closing it saves once.
 		shown bool
 	}
+	// sizedForLink says this window was opened at the content size its launch
+	// argument's link asked for. That link consumes it once and opens here.
+	sizedForLink bool
 	// openStream opens the stream of a Telnet or serial host; tests replace it.
 	openStream func(context.Context, streamRequest) (Shell, error)
 	// dialDesktop opens the remote desktop of a VNC host; tests replace it.
@@ -1789,6 +1792,7 @@ func New(options Options) *State {
 		post:                         options.Post,
 		setMenuBar:                   options.SetMenuBar,
 		windowID:                     max(1, options.WindowID),
+		sizedForLink:                 options.SizedForLink,
 		elevated:                     options.Elevated,
 		elevatedShell:                options.StartShell,
 		revealResults:                make(chan revealResult, 1),
@@ -3650,6 +3654,11 @@ func (state *State) connectParsedInNewTab(parsed connection) {
 }
 
 func (state *State) connectParsedInScope(parsed connection, allowed func(Host) bool, newTab bool) {
+	if state.sizedLinkWindow(&parsed, func(window *State, target connection) {
+		window.aiPost(func(window *State) { window.connectParsedInScope(target, allowed, newTab) })
+	}) {
+		return
+	}
 	hiddenMatch := false
 	open := func(host Host) bool {
 		if allowed != nil && !allowed(host) {

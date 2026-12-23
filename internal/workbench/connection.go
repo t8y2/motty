@@ -374,6 +374,15 @@ type Options struct {
 	// what dropping a tab outside every window does. Nil means a tab cannot be
 	// torn off.
 	TearOff func(origin gfx.Point, adopt func(*State)) error
+	// OpenSizedWindow opens a new window whose content area is size and calls
+	// adopt with its state before it first paints; it is how a link whose
+	// ?size= names a window size opens that temporary window. Nil leaves the
+	// link in the current window.
+	OpenSizedWindow func(size gfx.Size, adopt func(*State)) error
+	// SizedForLink says this window was opened at the content size its launch
+	// argument's link asked for, so that link opens here instead of in another
+	// window.
+	SizedForLink bool
 	// OpenDragPreview shows a picture of size at origin (screen coordinates),
 	// drawn by paint, above every window; it is what follows a tab dragged out
 	// of every window, where no window can draw it. An error, or nil, means the
