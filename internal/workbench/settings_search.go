@@ -555,6 +555,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, m.SettingsSecLayout, m.SettingsSecLayout, "")
 	row(settingsTerminal, tools.PaddingRow, "")
 	row(settingsTerminal, tools.GutterRow, "")
+	rowSearch(settingsTerminal, tools.GutterMillis, "", "毫秒 时间戳 串口 日志 毫秒级 millisecond milliseconds timestamp time serial ms")
 	row(settingsTerminal, m.SettingsTerminalScrollback, m.SettingsTerminalScrollbackDescription)
 	row(settingsTerminal, m.ScrollbackUnlimited, m.ScrollbackUnlimitedDescription)
 	row(settingsTerminal, m.SettingsTerminalScrollbarSize, "")

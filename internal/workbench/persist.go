@@ -205,6 +205,7 @@ type savedState struct {
 	TerminalPadding           string       `json:"terminal_padding,omitempty"`
 	TerminalBottomRows        int          `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
 	TerminalGutter            string       `json:"terminal_gutter,omitempty"`
+	TerminalGutterMillis      bool         `json:"terminal_gutter_millis,omitempty"`
 	TerminalWordWrapOff       bool         `json:"terminal_word_wrap_off,omitempty"`
 	OutputSaveTime            bool         `json:"output_save_time,omitempty"`
 	OutputLogTimestamp        string       `json:"output_log_timestamp,omitempty"`
@@ -887,6 +888,7 @@ func (state *State) snapshot() savedState {
 		TerminalPadding:            state.terminalPad.String(),
 		TerminalBottomRows:         state.terminalBottomRows,
 		TerminalGutter:             state.terminalGutter.String(),
+		TerminalGutterMillis:       state.terminalGutterMillis,
 		TerminalWordWrapOff:        state.terminalWordWrapOff,
 		OutputSaveTime:             state.outputSaveTime,
 		AutoLog:                    state.autoLog,
@@ -1765,6 +1767,7 @@ func (state *State) restoreShared(saved savedState) {
 		state.terminalBottomRows = saved.TerminalBottomRows
 	}
 	state.terminalGutter = terminalGutterFromString(saved.TerminalGutter)
+	state.terminalGutterMillis = saved.TerminalGutterMillis && state.terminalGutter.times()
 	state.setTerminalWordWrap(saved.TerminalWordWrapOff)
 	state.outputSaveTime = saved.OutputSaveTime
 	state.outputLogTimestamp = outputLogTimeFormat(saved.OutputLogTimestamp)

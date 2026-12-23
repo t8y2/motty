@@ -273,6 +273,7 @@ var (
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
 	hitSettingsScrollbackUnlimited      = tree.ID(settingsHits, "settings-scrollback-unlimited")
 	hitSettingsOutputSaveTime           = tree.ID(settingsHits, "settings-output-save-time")
+	hitSettingsGutterMillis             = tree.ID(settingsHits, "settings-gutter-millis")
 	hitSettingsCursorToggle             = tree.ID(settingsHits, "settings-cursor-blink")
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
 	hitSettingsAnimationsOff            = tree.ID(settingsHits, "animations-off")
@@ -1374,15 +1375,17 @@ type State struct {
 	sectionBodies      sectionBodies
 	terminalPad        terminalPad
 	terminalBottomRows int
-	// terminalGutter is the per-line number/time strip; wallClock overrides the
-	// time source it stamps lines with.
-	terminalGutter     terminalGutter
-	wallClock          func() int64
-	outputSaveTime     bool
-	outputLogTimestamp outputLogTimeFormat
-	autoLog            autoLogSettings
-	finishingLogs      []*autoOutputWriter
-	notifyOff          bool
+	// terminalGutter is the per-line number/time strip and terminalGutterMillis
+	// adds milliseconds to its timestamps; wallClock overrides the unix
+	// millisecond time source it stamps lines with.
+	terminalGutter       terminalGutter
+	terminalGutterMillis bool
+	wallClock            func() int64
+	outputSaveTime       bool
+	outputLogTimestamp   outputLogTimeFormat
+	autoLog              autoLogSettings
+	finishingLogs        []*autoOutputWriter
+	notifyOff            bool
 	// pasteImageOff keeps a pasted clipboard image from being sent to a server.
 	pasteImageOff bool
 	// pasteConfirmOff skips the multi-line paste confirmation; see

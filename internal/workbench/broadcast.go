@@ -687,6 +687,10 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case id == hitSettingsOutputSaveTime:
 		state.outputSaveTime = !state.outputSaveTime
 		state.save()
+	case id == hitSettingsGutterMillis:
+		if state.setTerminalGutterMillis(!state.terminalGutterMillis) {
+			state.save()
+		}
 	case id == hitSettingsCursorToggle:
 		state.terminalCursorSteady = !state.terminalCursorSteady
 		state.save()
