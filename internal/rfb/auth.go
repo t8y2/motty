@@ -10,15 +10,19 @@ import "crypto/des"
 // the network in the clear make this scheme weak: anyone who can watch one
 // exchange can search for the password offline. Tunnel the connection through
 // SSH (see docs/remote-desktop.md) rather than rely on it.
+func reverseByteBits(value byte) byte {
+	var reversed byte
+	for bit := 0; bit < 8; bit++ {
+		reversed |= (value >> bit & 1) << (7 - bit)
+	}
+	return reversed
+}
+
 func vncResponse(challenge [16]byte, password string) [16]byte {
 	var key [8]byte
 	copy(key[:], password)
 	for index, value := range key {
-		var reversed byte
-		for bit := 0; bit < 8; bit++ {
-			reversed |= (value >> bit & 1) << (7 - bit)
-		}
-		key[index] = reversed
+		key[index] = reverseByteBits(value)
 	}
 	block, err := des.NewCipher(key[:])
 	if err != nil {

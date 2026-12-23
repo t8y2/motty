@@ -188,8 +188,9 @@ type Sink interface {
 
 // Config describes how to connect.
 type Config struct {
-	// Username is the system account for RSA-AES UserPass and Apple Remote
-	// Desktop (ARD) authentication. Traditional VNC Authentication ignores it.
+	// Username is the system account for RSA-AES UserPass, Apple Remote
+	// Desktop (ARD), and UltraVNC MS-Logon II authentication. Traditional VNC
+	// Authentication ignores it.
 	Username string
 	// Password is the VNC password. Empty means none: a server that asks for one
 	// then fails the connection with ErrAuthRequired.
@@ -235,8 +236,9 @@ type Client struct {
 	// Version is the protocol minor version used: 3, 7 or 8.
 	Version int
 	// Security is the security type used: 1 (None), 2 (VNC Authentication),
-	// 5 (RSA-AES, with authentication and session encryption), or 30 (Apple
-	// Remote Desktop authentication, which encrypts only the credentials).
+	// 5 (RSA-AES, with authentication and session encryption), 30 (Apple
+	// Remote Desktop authentication), or 113 (UltraVNC MS-Logon II). Both 30
+	// and 113 encrypt only the credentials.
 	Security int
 	// Encrypted reports protocol encryption; it does not describe an external
 	// SSH tunnel used by the caller. RSA-AES keeps all subsequent RFB encrypted.
@@ -421,6 +423,8 @@ func (client *Client) handshake(config Config) error {
 	switch security {
 	case 30:
 		return client.authenticateARD(config)
+	case securityMSLogonII:
+		return client.authenticateMSLogonII(config)
 	case 5:
 		return client.authenticateRA2(config)
 	case 1:
@@ -486,6 +490,8 @@ func chooseSecurity(offered []byte, havePassword, haveAccount bool) uint8 {
 		return 5
 	case haveAccount && has(30):
 		return 30
+	case haveAccount && has(securityMSLogonII):
+		return securityMSLogonII
 	case havePassword && has(2):
 		return 2
 	case has(1):
@@ -496,6 +502,8 @@ func chooseSecurity(offered []byte, havePassword, haveAccount bool) uint8 {
 		// Select it even without a stored account so the caller hears
 		// ErrAuthRequired and can ask, as it does for VNC Authentication.
 		return 30
+	case has(securityMSLogonII):
+		return securityMSLogonII
 	}
 	return 0
 }
