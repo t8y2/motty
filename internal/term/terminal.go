@@ -1279,7 +1279,7 @@ func (t *Terminal) Resize(cols, rows int) {
 	}
 	t.tabs = defaultTabs(cols, t.tabs[:min(oldCols, cols)])
 	if cols != oldCols {
-		t.reflowMain()
+		t.reflowMain(rows == oldRows)
 	}
 
 	cursor := &t.cy
@@ -1296,7 +1296,7 @@ func (t *Terminal) Resize(cols, rows int) {
 	}
 	t.rows = rows
 	// DECSTBM sets vertical margins only, so a column-only resize keeps the
-	// active scroll region and any pinned rows outside it intact (#3848).
+	// active scroll region and any pinned footer rows below t.bot intact (#3848).
 	if rows != oldRows {
 		t.top, t.bot = 0, rows-1
 	}

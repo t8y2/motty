@@ -34,7 +34,7 @@ type reflow struct {
 // it off, and widening puts it back on one row. A row keeps its ID where it can;
 // the cursor and the saved cursor stay on the character they were on. Nothing
 // changes when every line already fits unwrapped.
-func (t *Terminal) reflowMain() {
+func (t *Terminal) reflowMain(keepMargins bool) {
 	s := &t.main
 	total := t.histCount + len(s.lines)
 	// The shell redraws its prompt itself after a resize, from the rows it has
@@ -55,7 +55,7 @@ func (t *Terminal) reflowMain() {
 		t.promptStale = true
 	}
 	rows := len(s.lines)
-	footerPinned := !prompt && !t.onAlt && t.bot < rows-1 && t.cy <= t.bot
+	footerPinned := keepMargins && !prompt && !t.onAlt && t.bot < rows-1
 	visibleRows := rows
 	limit := total
 	if prompt {
@@ -70,11 +70,15 @@ func (t *Terminal) reflowMain() {
 	anchors := [3]reflowAnchor{{index: t.histCount}, {moved: true}, {moved: true}}
 	top := &anchors[0]
 	var cursor, saved *reflowAnchor
-	cursor = &anchors[1]
 	followY := t.cy
-	if !t.onAlt {
+	cursorInFooter := footerPinned && t.cy >= visibleRows
+	if cursorInFooter {
+		t.cx = min(t.cx, t.cols-1)
+	} else if !t.onAlt {
+		cursor = &anchors[1]
 		*cursor = reflowAnchor{index: t.histCount + t.cy, col: t.cx, cursor: true}
 	} else {
+		cursor = &anchors[1]
 		followY = clampInt(t.altMainY, 0, len(s.lines)-1)
 		*cursor = reflowAnchor{
 			index:  t.histCount + followY,
@@ -182,7 +186,9 @@ func (t *Terminal) reflowMain() {
 	clear(r.lines)
 
 	if !t.onAlt {
-		t.cy, t.cx = clampInt(cursor.index-start, 0, visibleRows-1), cursor.col
+		if !cursorInFooter {
+			t.cy, t.cx = clampInt(cursor.index-start, 0, visibleRows-1), cursor.col
+		}
 	} else {
 		t.altMainY, t.altMainX = clampInt(cursor.index-start, 0, visibleRows-1), cursor.col
 	}

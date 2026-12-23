@@ -692,3 +692,40 @@ func TestResizeColumnShrinkWrapsScrollRegionWithoutDisplacingPinnedFooter(t *tes
 	}
 	checkInvariants(t, terminal)
 }
+
+func TestResizeKeepsFooterPinnedWhenCursorIsTemporarilyInFooter(t *testing.T) {
+	terminal := New(80, 8, 100)
+	feed(terminal, "l1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\n")
+	feed(terminal, "Setting up a-very-long-package-name-that-wraps-when-narrowed ...")
+	// Cursor moved to footer row 7 to draw the bar, before restoring with ESC 8.
+	feed(terminal, "\x1b7\x1b[1;7r\x1b[8;1f\x1b[42mProgress: [ 72%] \x1b[49m[   ]")
+
+	terminal.Resize(40, 8)
+	if terminal.top != 0 || terminal.bot != 6 {
+		t.Fatalf("margins = %d..%d, want 0..6", terminal.top, terminal.bot)
+	}
+	if terminal.cy != 7 {
+		t.Fatalf("cy = %d, want 7 (kept on footer row)", terminal.cy)
+	}
+	if terminal.Row(7).Wrapped {
+		t.Fatal("footer row was wrapped while cursor was temporarily in it")
+	}
+	checkInvariants(t, terminal)
+}
+
+func TestResizeRowAndColumnChangeReflowsFormerFooter(t *testing.T) {
+	terminal := New(40, 6, 100)
+	feed(terminal, "top\r\n")
+	feed(terminal, "\x1b7\x1b[1;5r\x1b[6;1f0123456789abcdefghij\x1b8")
+
+	// Changing both cols and rows resets margins, so the former footer becomes
+	// ordinary content and must reflow with the rest of the screen.
+	terminal.Resize(10, 8)
+	if terminal.top != 0 || terminal.bot != 7 {
+		t.Fatalf("margins = %d..%d, want 0..7", terminal.top, terminal.bot)
+	}
+	if !terminal.Row(5).Wrapped {
+		t.Fatal("former footer row was not reflowed on simultaneous row+column resize")
+	}
+	checkInvariants(t, terminal)
+}
