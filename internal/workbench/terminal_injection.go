@@ -208,6 +208,9 @@ func parseManualShellSwitch(line string) (interactiveShellSwitch, bool) {
 		return interactiveShellSwitch{}, false
 	}
 	args := strings.Fields(line)
+	for len(args) > 0 && args[0] == "command" {
+		args = args[1:]
+	}
 	if len(args) == 0 {
 		return interactiveShellSwitch{}, false
 	}
@@ -262,6 +265,13 @@ func parseManualSudoSwitch(args []string) (interactiveShellSwitch, bool) {
 			takesUser = false
 			continue
 		}
+		if arg == "--" {
+			if takesUser || !interactive || i+1 < len(args) {
+				return interactiveShellSwitch{}, false
+			}
+			sw.preserveEnvShell = shellFlag && !loginFlag
+			return sw, true
+		}
 		if strings.HasPrefix(arg, "--") {
 			switch {
 			case arg == "--login":
@@ -274,8 +284,10 @@ func parseManualSudoSwitch(args []string) (interactiveShellSwitch, bool) {
 				takesUser = true
 			case strings.HasPrefix(arg, "--user="):
 				sw.targetUser = strings.TrimPrefix(arg, "--user=")
-			case arg == "--preserve-env" || arg == "--set-home" || arg == "--non-interactive" ||
-				arg == "--reset-timestamp" || arg == "--preserve-groups" || arg == "--stdin":
+			case arg == "--preserve-env" || (strings.HasPrefix(arg, "--preserve-env=") && len(arg) > len("--preserve-env=")) ||
+				arg == "--set-home" || arg == "--non-interactive" ||
+				arg == "--reset-timestamp" || arg == "--remove-timestamp" ||
+				arg == "--preserve-groups" || arg == "--stdin":
 			default:
 				return interactiveShellSwitch{}, false
 			}
@@ -291,7 +303,7 @@ func parseManualSudoSwitch(args []string) (interactiveShellSwitch, bool) {
 				case 's':
 					interactive = true
 					shellFlag = true
-				case 'E', 'H', 'n', 'k', 'P', 'S':
+				case 'E', 'H', 'n', 'k', 'K', 'P', 'S':
 				case 'u':
 					if at < len(flags)-1 {
 						sw.targetUser = flags[at+1:]

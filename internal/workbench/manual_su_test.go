@@ -400,6 +400,10 @@ func TestManualSudoFollowsChildDirectoryUntilTheParentReturns(t *testing.T) {
 		{"sudo su -", "root@server:~# ", "/opt/data", "root", false},
 		{"sudo -E -s", "root@server:/home/user# ", "/var/lib", "root", true},
 		{"sudo -H -i", "root@server:~# ", "/usr/local", "root", false},
+		{"sudo -K -i", "root@server:~# ", "/etc/ssl", "root", false},
+		{"sudo -i --", "root@server:~# ", "/usr/share", "root", false},
+		{"sudo --preserve-env=FOO,BAR -s", "root@server:/home/user# ", "/opt/env", "root", true},
+		{"command sudo -i", "root@server:~# ", "/var/tmp", "root", false},
 		{"sudo -u alice -i", "alice@server:~$ ", "/home/alice/work", "alice", false},
 		{"sudo -iu alice", "alice@server:~$ ", "/home/alice/bin", "alice", false},
 		{"sudo -u bob su - alice", "alice@server:~$ ", "/opt/alice", "alice", false},
@@ -458,7 +462,9 @@ func TestManualSudoFollowsChildDirectoryUntilTheParentReturns(t *testing.T) {
 func TestManualSudoRejectsNonInteractiveAndUnsafeForms(t *testing.T) {
 	cases := []string{
 		"sudo -i ls",
+		"sudo -i -- ls",
 		"sudo -s whoami",
+		"sudo --preserve-env= -s",
 		"sudo su -c whoami",
 		"sudo su -s /bin/sh",
 		"sudo -i; cat",
