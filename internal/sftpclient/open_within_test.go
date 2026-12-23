@@ -75,4 +75,7 @@ func TestOpenWithinCancelsChannelOpenWithoutClosingTransport(t *testing.T) {
 	if elapsed > 2*time.Second {
 		t.Fatalf("expected OpenWithin to cancel channel open quickly, took %v", elapsed)
 	}
+	if _, _, err := client.SendRequest("still-connected", true, nil); err != nil {
+		t.Fatalf("transport is unusable after a canceled channel open: %v", err)
+	}
 }
