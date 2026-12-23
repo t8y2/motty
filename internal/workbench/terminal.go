@@ -110,11 +110,12 @@ type terminal struct {
 	// grid a prompt's redraw is waiting for; see resizeShell. The pixels are
 	// computed when the size is told, so a font or display-scale change is
 	// carried even when the grid stays the same.
-	shellSize           termsize.Size
-	wantCols, wantRows  int
-	shellWaiting        bool
-	shellSyncWhenHidden bool
-	shellWaitAt         time.Time
+	shellSize              termsize.Size
+	wantCols, wantRows     int
+	shellWaiting           bool
+	shellSyncWhenHidden    bool
+	shellScrollRegionReset bool
+	shellWaitAt            time.Time
 	// encoding is the remote charset of this shell; empty is UTF-8. decoder
 	// streams its bytes to UTF-8, keeping a partial multibyte character until
 	// the next read completes it. It is nil for a UTF-8 shell.
@@ -2378,6 +2379,9 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	if t.gatewayBlocks {
 		t.gatewayCommandOutput()
 	}
+	if t.shellScrollRegionReset && (t.screen.AtPrompt() || t.screen.ScrollRegionActive()) {
+		t.shellScrollRegionReset = false
+	}
 	t.aiWriting = false
 	if t.screen.Modes().AltScreen != wasAlt {
 		t.recorder.Reset()
@@ -2870,7 +2874,11 @@ func (state *State) fitTerminal(session *Session) {
 	// Capture before Resize: changing rows resets DECSTBM margins on screen,
 	// so resizeShell needs to know a hidden program was managing a scroll
 	// region or the alternate screen and must stay synchronized with the pty.
-	syncHidden := t.screen.Modes().AltScreen || t.screen.ScrollRegionActive()
+	hadScrollRegion := t.screen.ScrollRegionActive()
+	if t.screen.AtPrompt() {
+		t.shellScrollRegionReset = false
+	}
+	syncHidden := t.screen.Modes().AltScreen || hadScrollRegion || t.shellScrollRegionReset
 	if t.shell != nil {
 		// The shell's console can switch between cooked and raw input while
 		// programs start and exit, which decides how its screen reflows.
@@ -2885,6 +2893,9 @@ func (state *State) fitTerminal(session *Session) {
 			break
 		}
 		geometry = next
+	}
+	if hadScrollRegion && !t.screen.ScrollRegionActive() && !t.screen.AtPrompt() {
+		t.shellScrollRegionReset = true
 	}
 	if t.exec != nil {
 		// Reflow moves the lines above the cursor, so the command's block goes on
