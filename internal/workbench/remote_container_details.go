@@ -242,6 +242,16 @@ func (state *State) declareRemoteContainerMenuItems(menu *ui.MenuItems, after fu
 		}
 		fn()
 	}
+	if container, ok := state.selectedContainer(); ok {
+		m := state.messages.Tools
+		if menu.Item(m.RemoteContainerCopyID).Icon(lucideIcons[iconCopy]).Disabled(container.ID == "").Clicked() {
+			run(func() { state.copyRemoteProcessValue(container.ID) })
+		}
+		if menu.Item(m.RemoteContainerCopyName).Icon(lucideIcons[iconCopy]).Disabled(container.Name == "" || container.Name == "—").Clicked() {
+			run(func() { state.copyRemoteProcessValue(container.Name) })
+		}
+		menu.Separator()
+	}
 	emitted := 0
 	for index := 0; index < count; index++ {
 		action := actions[index]

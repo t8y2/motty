@@ -3731,6 +3731,8 @@ var traditionalTools = ToolsMessages{
 	RemoteProcessEnvironmentUnsupported: "目前系統暫不支援讀取遠端程序的環境變數。",
 	RemoteProcessEnvironmentUnreadable:  "無法讀取該程序的環境變數。請確認目前 SSH 使用者有權限，並重新整理後重試。",
 	RemoteContainerDetails:              "檢視詳情",
+	RemoteContainerCopyID:               "複製容器 ID",
+	RemoteContainerCopyName:             "複製容器名稱",
 	RemoteContainerDetailsTitle:         "容器詳情",
 	RemoteContainerOverview:             "概覽",
 	RemoteContainerEnvironmentEmpty:     "該容器沒有設定環境變數。",

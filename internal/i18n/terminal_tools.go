@@ -1219,6 +1219,8 @@ type ToolsMessages struct {
 	RemoteProcessEnvironmentUnsupported string
 	RemoteProcessEnvironmentUnreadable  string
 	RemoteContainerDetails              string
+	RemoteContainerCopyID               string
+	RemoteContainerCopyName             string
 	RemoteContainerDetailsTitle         string
 	RemoteContainerOverview             string
 	RemoteContainerEnvironmentEmpty     string
