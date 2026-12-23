@@ -9,7 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
+
 	"motty/internal/cmdhistory"
+	"motty/internal/otp"
 	"motty/internal/sshconn"
 	"motty/internal/vault"
 )
@@ -48,22 +51,24 @@ func (state *State) expectApproval(h Host, raw string) string {
 
 func validStepDelay(ms int) bool { return ms >= 1 && ms <= maxExpectDelayMS }
 
-func (p expectPlan) validate(m expectLabels) string {
+// Return the field together with the first error so the editor never has
+// to infer focus from a localized message or a second validation pass.
+func (p expectPlan) validate(m expectLabels) (string, gfx.ID) {
 	if len(p.Steps) == 0 || len(p.Steps) > maxExpectSteps {
-		return m.invalid
+		return m.invalid, gfx.ID{}
 	}
-	for _, s := range p.Steps {
+	for i, s := range p.Steps {
 		if !validStepDelay(s.DelayMS) {
-			return m.invalidDelay
+			return m.invalidDelay, hitExpectField.At(i*2 + 1)
 		}
 		if !validSingleLineCommand(s.Prompt) {
-			return m.invalidPrompt
+			return m.invalidPrompt, hitExpectPrompt.At(i)
 		}
 		if s.TOTP && s.Reply != "" || !s.TOTP && (strings.TrimSpace(s.Reply) == "" || !validSingleLineCommand(s.Reply)) {
-			return m.invalid
+			return m.invalid, hitExpectField.At(i * 2)
 		}
 	}
-	return ""
+	return "", gfx.ID{}
 }
 
 // Recheck the vault entry before each send. Only decode it on load.
@@ -85,8 +90,11 @@ func (state *State) readExpect(h Host, key string) (expectPlan, bool) {
 
 func (state *State) decodeExpect(raw string) (expectPlan, bool) {
 	var p expectPlan
-	ok := json.Unmarshal([]byte(raw), &p) == nil && p.validate(state.expectText()) == ""
-	return p, ok
+	if json.Unmarshal([]byte(raw), &p) != nil {
+		return expectPlan{}, false
+	}
+	msg, _ := p.validate(state.expectText())
+	return p, msg == ""
 }
 
 // Stage the plan in the same vault transaction as the host and its OTP secret.
@@ -111,13 +119,11 @@ func (state *State) expectChanges(h *Host, previous *Host) ([]vault.Change, stri
 		return nil, m.conflict
 	}
 	p := d.plan()
-	if msg := p.validate(m); msg != "" {
-		for i, step := range p.Steps {
-			if !validSingleLineCommand(step.Prompt) {
-				d.showPrompts, d.editDraft = true, !d.enabled
-				d.focusPrompt = hitExpectPrompt.At(i)
-				break
-			}
+	if msg, field := p.validate(m); msg != "" {
+		d.focusField = field
+		d.editDraft = !d.enabled
+		if _, prompt := field.In(hitExpectPrompt); prompt {
+			d.showPrompts = true
 		}
 		return nil, msg
 	}
@@ -239,6 +245,29 @@ var codePrompt = regexp.MustCompile(`(?i)^(?:` +
 // prompt may opt in to these labels.
 var secondPassword = regexp.MustCompile(`(?i)^(?:(?:please +)?(?:enter|input|provide|type) +(?:your +|the +)?)?(?:2nd|second|secondary) +password *[:：]$`)
 
+// Only for a host-approved, exact TOTP match. A code qualifier directly
+// before the password noun can name one factor. Do not accept a second
+// password field or a connector as in "OTP + Password".
+func qualifiedCodePassword(line string) bool {
+	label := strings.TrimSpace(strings.TrimSuffix(normalizeStepPrompt(line), ":"))
+	for _, word := range passwordPromptWords {
+		prefix, found := strings.CutSuffix(label, word)
+		if !found {
+			continue
+		}
+		prefix = strings.TrimSpace(prefix)
+		parts := strings.Fields(prefix)
+		if len(parts) == 0 {
+			return false
+		}
+		qualifier := parts[len(parts)-1]
+		before := strings.TrimSuffix(prefix, qualifier)
+		return otp.IsQuestionWord(qualifier) && !cmdhistory.PasswordPrompt(before) &&
+			!looksLikePasswordPrompt(before) && classifyOTPPrompt(before) == noOTPPrompt
+	}
+	return false
+}
+
 // The same ">" can end both menus. Only remember evidence printed since
 // the last reply, never the transcript or a previous menu's options.
 type stepMenu struct {
@@ -353,7 +382,7 @@ func (e *expectRun) checkPrompt(line string) (ready, cancel bool) {
 		if line == ">" || menuPrompt.MatchString(line) || assetPrompt.MatchString(line) || methodMenu.MatchString(line) {
 			return false, true
 		}
-		code = code || secondPassword.MatchString(line) || classifyOTPPrompt(line) == codeOnlyPrompt
+		code = code || secondPassword.MatchString(line) || classifyOTPPrompt(line) == codeOnlyPrompt || qualifiedCodePassword(line)
 	}
 	if !code && cmdhistory.PasswordPrompt(line) {
 		return false, true

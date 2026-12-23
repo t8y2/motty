@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"hash"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -235,15 +236,23 @@ func (secret Secret) String() string {
 	return "otpauth://" + kind + "/" + label + "?" + query.Encode()
 }
 
+var questionWords = []string{
+	"verification", "one-time", "one time", "otp", "totp", "authenticator", "passcode", "token", "2fa", "mfa",
+	"two-factor", "two factor", "code", "验证码", "动态", "动态口令", "一次性口令", "令牌", "校验",
+	"驗證碼", "動態", "一次性密碼", "權杖", "校驗",
+}
+
+// IsQuestionWord checks a whole qualifier. A substring like "code" in
+// "VSCode" is not enough to interpret a password label as a one-time code.
+func IsQuestionWord(word string) bool {
+	return slices.Contains(questionWords, strings.ToLower(word))
+}
+
 // LooksLikeQuestion reports whether a server's prompt asks for a one-time code
 // rather than a password, by its wording.
 func LooksLikeQuestion(question string) bool {
 	lower := strings.ToLower(question)
-	for _, word := range []string{
-		"verification", "one-time", "one time", "otp", "authenticator", "passcode", "token", "2fa", "mfa",
-		"two-factor", "two factor", "code", "验证码", "动态", "动态口令", "一次性口令", "令牌", "校验",
-		"驗證碼", "動態", "一次性密碼", "權杖", "校驗",
-	} {
+	for _, word := range questionWords {
 		if strings.Contains(lower, word) {
 			return true
 		}

@@ -192,7 +192,7 @@ func TestLoginExpectDelayGuards(t *testing.T) {
 		{TOTP: true}, {Reply: "2"}, {DelayMS: -1, Reply: "2"}, {DelayMS: 60001, Reply: "2"},
 		{DelayMS: 1, Reply: "  "}, {DelayMS: 1, TOTP: true, Reply: "2"}, {DelayMS: 50, Reply: "2\n3"},
 	} {
-		if (expectPlan{Steps: []expectStep{invalid}}).validate(m) == "" {
+		if msg, _ := (expectPlan{Steps: []expectStep{invalid}}).validate(m); msg == "" {
 			t.Fatal(invalid)
 		}
 	}
@@ -701,8 +701,30 @@ func TestLoginExpectLabeledPrompts(t *testing.T) {
 	}
 }
 
+func TestLoginExpectQualifiedPassword(t *testing.T) {
+	for _, line := range []string{"MFA password:", "OTP 密码：", "Enter your TOTP password:", "2FA 密碼："} {
+		for _, prompt := range []string{"", "Other:", line} {
+			_, _, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 100, Prompt: prompt})
+			sh.say(line)
+			advance(time.Second)
+			want := ""
+			if prompt == line {
+				want = "359152\r"
+			}
+			if sh.typed() != want {
+				t.Errorf("unexpected input at %q with configured prompt %q", line, prompt)
+			}
+		}
+	}
+}
+
 func TestLoginExpectPromptGuards(t *testing.T) {
-	for _, line := range []string{"Password:", "Password + OTP:", "demo@bastion:~$", "请选择目标资产：", "Enter asset code:", "Select verification method:", ">", "Authentication failed"} {
+	for _, line := range []string{
+		"VSCode password:", "Unicode password:", "PIN + OTP password:", "Passphrase + MFA password:", "TOTP + OTP password:",
+		"Password:", "Enter your password:", "Password + OTP:", "OTP + Password:", "OTP or password:",
+		"密码＋验证码：", "OTP＋密码：", "Password + MFA password:", "demo@bastion:~$", "请选择目标资产：",
+		"Enter asset code:", "Select verification method:", ">", "Authentication failed",
+	} {
 		_, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 100, Prompt: line})
 		sh.say(line)
 		advance(time.Second)
@@ -710,7 +732,7 @@ func TestLoginExpectPromptGuards(t *testing.T) {
 			t.Errorf("custom code prompt bypassed guard at %q", line)
 		}
 	}
-	for _, line := range []string{"2nd Password:", "Enter your 6-digit TOTP:", "TOTP (6 digits):"} {
+	for _, line := range []string{"2nd Password:", "MFA password:", "OTP 密码：", "Enter your 6-digit TOTP:", "TOTP (6 digits):"} {
 		_, s, sh, advance := expectFixture(t, expectStep{Reply: "1", DelayMS: 100, Prompt: line})
 		sh.say(line)
 		advance(time.Second)
@@ -781,4 +803,27 @@ func TestLoginExpectInvalidDraftPrompt(t *testing.T) {
 	if err != state.expectText().invalidPrompt || d.enabled || state.EditorFor(hitExpectPrompt.At(0)) == nil {
 		t.Fatal("invalid prompt must be editable without enabling automation")
 	}
+}
+
+func TestLoginExpectFirstInvalidField(t *testing.T) {
+	state := &State{modal: modalNewHost}
+	state.editor.protocol = protocolSSH
+	d := &state.editor.expect
+	d.enabled = true
+	d.add(expectStep{DelayMS: 0})
+	d.add(expectStep{DelayMS: 100, Reply: "2", Prompt: strings.Repeat("x", maxLoginCommand+1)})
+	d.showPrompts = false
+	m := state.expectText()
+	check := func(message string, field gfx.ID, expanded bool) {
+		t.Helper()
+		_, got := state.expectChanges(&Host{}, nil)
+		if got != message || d.focusField != field || d.showPrompts != expanded {
+			t.Fatalf("validation %q and focus %v, want %q and %v", got, d.focusField, message, field)
+		}
+	}
+	check(m.invalidDelay, hitExpectField.At(1), false)
+	d.rows[0].delay.input.SetText("100")
+	check(m.invalid, hitExpectField.At(0), false)
+	d.rows[0].reply.input.SetText("1")
+	check(m.invalidPrompt, hitExpectPrompt.At(1), true)
 }

@@ -112,7 +112,7 @@ const (
 type expectDraft struct {
 	enabled, review, showPrompts bool
 	editDraft                    bool // correcting a disabled plan must not enable it
-	focusPrompt                  gfx.ID
+	focusField                   gfx.ID
 	issue                        expectIssue
 	loadedKey                    string
 	rows                         []*expectRow
@@ -265,9 +265,9 @@ func (state *State) declareLoginSteps() {
 	if d.review && !d.enabled {
 		m.hint = m.review
 	}
-	if !d.focusPrompt.IsZero() {
-		ui.Canvas().RequestFocusOnce(d.focusPrompt)
-		d.focusPrompt = gfx.ID{}
+	if !d.focusField.IsZero() {
+		ui.Canvas().RequestFocusOnce(d.focusField)
+		d.focusField = gfx.ID{}
 	}
 	ui.Paragraph(m.hint, 2).FontSize(ui.PageTheme().Metrics.FontSizeS).Color(state.pal.muted).
 		LineHeight(18).MinHeight(stepHintHeight).MarginLeft(24)
