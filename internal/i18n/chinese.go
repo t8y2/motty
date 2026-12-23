@@ -3217,6 +3217,8 @@ var chineseTools = ToolsMessages{
 	FilesRevealMissingFmt:           "此文件夹中没有 %s",
 	FilesKeepTimes:                  "保留修改时间",
 	FilesKeepTimesDescription:       "传输后的文件沿用原文件的修改时间。权限始终保留。",
+	FilesCompressFolders:            "上传文件夹时压缩",
+	FilesCompressFoldersDescription: "拖拽或上传文件夹时先压缩，在服务器自动解压。服务器需支持 tar 和 gzip，不支持时改用普通上传。",
 	FilesFollow:                     "跟随终端所在目录",
 	FilesLocateFromTerminal:         "定位到当前终端目录",
 	FilesLocateTerminal:             "定位终端到当前目录",

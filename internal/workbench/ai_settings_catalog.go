@@ -429,6 +429,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	}
 	add("sftp_parallel", t.FilesParallel, s.sftpParallel, parallel, settingsParallelChoices[:])
 	add("sftp_keep_times", t.FilesKeepTimes, !s.sftpKeepTimesOff, p.SFTPKeepTimes != "off")
+	addBool("sftp_compress_folders", t.FilesCompressFolders, &s.sftpCompressFolders, p.SFTPCompressFolders, false)
 	addBool("sftp_drop_rz", t.FilesDropRZ, &s.sftpDropRZOff, !p.SFTPDropRZOff, true)
 	section = m.SettingsSecDownload
 	add("terminal_receive_quiet", t.FilesReceiveQuiet, s.terminalReceiveQuiet, p.TerminalReceiveQuiet && p.SFTPDownloadDirectory != sftpDownloadAsk)

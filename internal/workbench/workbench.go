@@ -1135,6 +1135,7 @@ type State struct {
 	// The file panel's settings and the folders kept for each host.
 	sftpParallel         int
 	sftpKeepTimesOff     bool
+	sftpCompressFolders  bool
 	sftpFollowOff        bool
 	sftpTerminalFollow   bool
 	sftpPathInput        bool

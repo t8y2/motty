@@ -3217,6 +3217,8 @@ var englishTools = ToolsMessages{
 	FilesRevealMissingFmt:           "%s is not in this folder",
 	FilesKeepTimes:                  "Keep modification times",
 	FilesKeepTimesDescription:       "A copied file gets the time of the original. Permissions are always kept.",
+	FilesCompressFolders:            "Compress uploaded folders",
+	FilesCompressFoldersDescription: "Dropped and uploaded folders are compressed first and extracted on the server. The server needs tar and gzip; otherwise the upload continues normally.",
 	FilesFollow:                     "Follow the terminal's folder",
 	FilesLocateFromTerminal:         "Go to the terminal's folder",
 	FilesLocateTerminal:             "Go to this folder in the terminal",

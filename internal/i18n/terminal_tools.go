@@ -712,6 +712,8 @@ type ToolsMessages struct {
 	FilesRevealMissingFmt           string
 	FilesKeepTimes                  string
 	FilesKeepTimesDescription       string
+	FilesCompressFolders            string
+	FilesCompressFoldersDescription string
 	FilesFollow                     string
 	FilesFollowDescription          string
 	FilesLocateFromTerminal         string

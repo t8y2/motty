@@ -754,6 +754,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsFiles, tools.FilesClearCompleted, tools.FilesClearCompletedDescription)
 	row(settingsFiles, tools.FilesParallel, "")
 	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)
+	row(settingsFiles, tools.FilesCompressFolders, tools.FilesCompressFoldersDescription)
 	row(settingsFiles, tools.FilesDropRZ, tools.FilesDropRZDescription)
 	group(settingsFiles, m.SettingsSecDownload, m.SettingsSecDownload, "")
 	row(settingsFiles, tools.FilesDownloadDirectory, tools.FilesDownloadAskDescription)

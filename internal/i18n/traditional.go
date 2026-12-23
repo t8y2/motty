@@ -3216,6 +3216,8 @@ var traditionalTools = ToolsMessages{
 	FilesRevealMissingFmt:           "此資料夾中沒有 %s",
 	FilesKeepTimes:                  "保留修改時間",
 	FilesKeepTimesDescription:       "傳輸後的檔案沿用原檔案的修改時間。權限始終保留。",
+	FilesCompressFolders:            "上傳資料夾時壓縮",
+	FilesCompressFoldersDescription: "拖曳或上傳資料夾時先壓縮，在伺服器自動解壓。伺服器需支援 tar 和 gzip，不支援時改用一般上傳。",
 	FilesFollow:                     "跟隨終端機所在目錄",
 	FilesLocateFromTerminal:         "定位到目前終端機目錄",
 	FilesLocateTerminal:             "定位終端機到目前目錄",

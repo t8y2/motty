@@ -1804,7 +1804,11 @@ func (w *sftpWindow) transferBetweenTabsWith(src, dst *sftpPaneTab, entries []sf
 			}
 			local, remote := filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name)
 			recursive := entry.IsDir() && !entry.IsLink()
-			if id, accepted := dst.view.enqueueUpload(local, remote, recursive, run); accepted {
+			entryRun, fallback := run, false
+			if entryRun == nil {
+				entryRun, fallback = state.automaticArchiveUpload(&dst.session, dst.view, recursive)
+			}
+			if id, accepted := dst.view.enqueueUploadWithFallback(local, remote, recursive, entryRun, fallback); accepted {
 				queued++
 				batch = append(batch, id)
 			}

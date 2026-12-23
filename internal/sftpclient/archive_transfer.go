@@ -23,6 +23,12 @@ func (worker *Worker) setArchiveStage(id uint64, stage ArchiveStage) {
 	if record := worker.transferLocked(id); record != nil {
 		record.snapshot.ArchiveStage = stage
 		record.snapshot.BytesPerSecond = 0
+		if stage == 0 {
+			record.snapshot.ArchiveFallback = false
+			record.snapshot.BytesDone = 0
+			record.snapshot.Resumed = 0
+			record.snapshot.UploadConflict = nil
+		}
 	}
 	worker.mu.Unlock()
 	worker.changed()

@@ -2407,6 +2407,12 @@ func (state *State) queueSFTPUploadTo(view *sftpView, localPath string, recursiv
 }
 
 func (state *State) queueUploadPath(view *sftpView, localPath string, recursive bool, remoteDir string, run sftpclient.ArchiveCommand) uint64 {
+	fallback := false
+	if run == nil {
+		if automatic, ok := state.automaticArchiveUploadForView(view, recursive); ok {
+			run, fallback = automatic, true
+		}
+	}
 	base := filepath.Base(filepath.Clean(localPath))
 	name, err := view.remoteFilename(base)
 	if err != nil {
@@ -2414,7 +2420,7 @@ func (state *State) queueUploadPath(view *sftpView, localPath string, recursive 
 		return 0
 	}
 	remotePath := path.Join(remoteDir, name)
-	id, queued := view.enqueueUpload(localPath, remotePath, recursive, run)
+	id, queued := view.enqueueUploadWithFallback(localPath, remotePath, recursive, run, fallback)
 	if !queued {
 		view.errorText = state.messages.SFTPUnavailable
 		return 0

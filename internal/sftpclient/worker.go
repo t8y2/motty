@@ -212,6 +212,9 @@ type TransferSnapshot struct {
 	BytesTotal  int64
 	// ArchiveStage tracks a compressed transfer across retries and reconnects.
 	ArchiveStage ArchiveStage
+	// ArchiveFallback lets an automatic compressed upload continue as an
+	// ordinary upload when the server cannot run tar and gzip.
+	ArchiveFallback bool
 	// SourceModTime is the local source's modification time when this attempt
 	// read it. A resume adopts the acknowledged prefix only while the source is
 	// still that file: the size alone cannot tell an in-place edit apart.
@@ -366,6 +369,9 @@ type request struct {
 	remote        string
 	// archiveCommand runs on the connection that owns this transfer.
 	archiveCommand ArchiveCommand
+	// archiveFallback falls back to an ordinary upload when compression is
+	// unavailable on the server; explicit compressed uploads leave it false.
+	archiveFallback bool
 	// force makes a removal keep going after an entry fails and treat an
 	// entry that was already gone as removed. It is the panel's forced
 	// delete, not a permission bypass: the server still decides every unlink.
@@ -1078,7 +1084,8 @@ func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 		request: next,
 		snapshot: TransferSnapshot{
 			ID: next.id, Operation: next.operation, Source: source, ArchiveStage: stage,
-			Destination: destination, Recursive: next.recursive, State: TransferQueued, keepBothBase: keepBothBase,
+			ArchiveFallback: next.archiveFallback,
+			Destination:     destination, Recursive: next.recursive, State: TransferQueued, keepBothBase: keepBothBase,
 			downloadTarget: next.downloadTarget,
 			QueuedAt:       worker.clock(), QueueOrder: transferQueueOrder.Add(1),
 		},
@@ -1608,6 +1615,7 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 	}
 	if record.request.archiveCommand != nil {
 		record.snapshot.ArchiveStage = ArchivePacking
+		record.snapshot.ArchiveFallback = record.request.archiveFallback
 		record.snapshot.BytesTotal = 0
 		if policy == ExistingResume {
 			record.request.policy = ExistingFail
@@ -2669,7 +2677,15 @@ func SortEntries(entries []Entry) {
 
 func (worker *Worker) upload(client Remote, next request, generation uint64, skipped *UploadSkips) (files int, bytes, resumed int64, err error) {
 	if next.archiveCommand != nil {
-		return worker.uploadCompressed(client, next, generation, skipped)
+		files, bytes, resumed, err = worker.uploadCompressed(client, next, generation, skipped)
+		// A joined error means cleanup failed too, so do not hide that behind
+		// a fallback upload.
+		if err == nil || !next.archiveFallback || err != ErrArchiveUnavailable {
+			return files, bytes, resumed, err
+		}
+		worker.setArchiveStage(next.id, 0)
+		next.archiveCommand, next.archiveFallback = nil, false
+		return worker.upload(client, next, generation, skipped)
 	}
 	if next.contentOpen != nil {
 		if next.remote == "" {
