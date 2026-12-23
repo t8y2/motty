@@ -483,6 +483,12 @@ func (state *State) shellGapRegions(canvas *gfx.Canvas, size gfx.Size) []gfx.Rec
 			regions = subtractShellRect(regions, plan.rect(panel))
 		}
 	}
+	// Section-mode assistant cards are tracked by ai.open and sit in aiSection's
+	// card rect rather than workspaceDockPlan; their pal.workspace ground is
+	// painted by declareAISectionPanel, so leave their gap uncovered here only.
+	if section := state.aiSection(size); section.ok && section.card.Width > 0 && section.card.Height > 0 {
+		regions = subtractShellRect(regions, section.card)
+	}
 	if state.chrome.shellFullPage {
 		if header, ok := state.planWorkspaceHeader(canvas, size); ok && header.bounds.Width > 0 {
 			regions = subtractShellRect(regions, header.bounds)

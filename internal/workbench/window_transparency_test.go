@@ -723,7 +723,17 @@ func TestInterfaceTransparencyPaintsSingleChromeGround(t *testing.T) {
 	if section.gap.Width > 0 {
 		assertAlpha(&canvas, "assistant gap", section.gap.X+section.gap.Width/2, section.gap.Y+120, true)
 	}
-	assertAlpha(&canvas, "assistant card ground", section.card.X+3, section.card.Y+80, true)
+	// The section assistant card draws its own pal.workspace ground (as mesh
+	// geometry rather than Rectangle entries), so assert geometrically that no
+	// shell ground fill overlaps any part of the card rectangle.
+	gapRegions := state.shellGapRegions(&canvas, size)
+	for _, region := range gapRegions {
+		ox := min(region.X+region.Width, section.card.X+section.card.Width) - max(region.X, section.card.X)
+		oy := min(region.Y+region.Height, section.card.Y+section.card.Height) - max(region.Y, section.card.Y)
+		if ox > 0 && oy > 0 {
+			t.Fatalf("shell ground region %+v overlaps section assistant card %+v by %.1fx%.1f", region, section.card, ox, oy)
+		}
+	}
 }
 
 func TestNonTerminalAndEmptyPanesDoNotStackShellGround(t *testing.T) {
