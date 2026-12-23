@@ -439,7 +439,31 @@ func (state *State) openSFTP(session *Session) {
 		adoptSessionDedicated(session, session.files)
 		if session.files.container {
 			if view := session.files; view.ownConnection() && view.dedicated.conn.Status().Phase != sshconn.PhaseConnected {
+				// The connection the panel kept while hidden has ended. Reopen
+				// the same container on a new dedicated connection: falling
+				// through would list the host, because the first-open target
+				// was already consumed.
+				var target *sftpContainerTarget
+				path := view.path
+				if path == "" {
+					path = view.sftpFolder.path
+				}
+				if location := session.filesContainer; location != nil {
+					target = &sftpContainerTarget{id: location.id, name: location.name, engine: location.engine}
+				} else if location := sessionContainerLocation(session, view); location != nil {
+					target = &sftpContainerTarget{id: location.id, name: location.name, engine: location.engine}
+				}
 				state.closeSFTP(session)
+				if target != nil && target.engine.program != "" && remotetools.ValidContainerFileID(target.id) && !session.sudoCommands && state.sessionContainerSupported(session) {
+					state.openSessionContainer(session, target)
+					if session.files != nil && path != "" {
+						session.files.restorePath = path
+						if session.files.worker != nil && session.files.sftpFolder.path != path {
+							state.listSFTP(session.files, path)
+						}
+					}
+					return
+				}
 			} else if session.files.worker == nil && session.filesContainer != nil && session.filesContainer.view == session.files {
 				state.startSessionContainerWorker(session, session.filesContainer)
 				if session.files.worker != nil {

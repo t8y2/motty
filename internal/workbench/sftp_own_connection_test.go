@@ -41,18 +41,31 @@ func noisySessionChannel() error {
 	return fmt.Errorf("sftp: start subsystem: %w: Last login", sftpclient.ErrChannelNoise)
 }
 
+// refusedCommandChannel is the error real sshconn.Conn.Exec returns when the
+// server refuses another session channel: ErrCommandRefused wrapping the
+// OpenChannelError, as classifyCommandSessionError does.
+func refusedCommandChannel() error {
+	return fmt.Errorf("%w: %w", sshconn.ErrCommandRefused, &ssh.OpenChannelError{Reason: ssh.Prohibited, Message: "open failed"})
+}
+
 // refuseSessionTransport makes a terminal transport refuse every extra session
 // the way refusedSessionChannel and noisySessionChannel describe: host files
-// and container commands both travel on those channels.
+// and container commands both travel on those channels. Command execution
+// reports a refused channel the way Conn.Exec does, so the panel has to
+// recognise that wrapped error rather than a raw OpenChannelError.
 func refuseSessionTransport(fake *fakeConn, err error) {
+	commandErr := err
+	if sshconn.IsChannelRefused(err) {
+		commandErr = refusedCommandChannel()
+	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	fake.sftpErr = err
 	fake.exec = func(context.Context, string, int) (sshconn.ExecResult, error) {
-		return sshconn.ExecResult{}, err
+		return sshconn.ExecResult{}, commandErr
 	}
 	fake.runCommand = func(context.Context, string, int) ([]byte, error) {
-		return nil, err
+		return nil, commandErr
 	}
 }
 
@@ -279,5 +292,39 @@ func TestContainerShellFilePanelFallsBackWhenChannelNoisy(t *testing.T) {
 	dedicated.mu.Unlock()
 	if canceled != 1 {
 		t.Fatalf("the panel's own connection was canceled %d times after the panel closed, want 1", canceled)
+	}
+}
+
+// Hiding a container panel keeps its dedicated connection. If that connection
+// ends while the panel is hidden, opening it again must stay in the container
+// and dial a new connection of its own, not fall back to host files.
+func TestHiddenContainerPanelReopensInTheContainerWhenItsConnectionEnded(t *testing.T) {
+	state, session, world, _, dedicated := openContainerShellPanelOnOwnConnection(t, refusedSessionChannel())
+
+	state.Click(hitSFTPClose)
+	if session.files == nil || !session.files.container || session.filesContainer == nil {
+		t.Fatal("hiding the container panel dropped the container view")
+	}
+	dedicated.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseClosed })
+	state.Click(hitSFTPOpen)
+	waitUntil(t, state, "a new connection for the container panel", func() bool { return len(world.configs) == 3 })
+	renewed := world.conns[2]
+	configureContainerFake(t, renewed)
+	renewed.mu.Lock()
+	renewed.sftp = separateConnectionRemote()
+	renewed.mu.Unlock()
+	renewed.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	waitSFTP(t, state, session, func(view *sftpView) bool {
+		return view.container && !view.busy && view.dedicated != nil && view.dedicated.conn == renewed &&
+			view.sftpFolder.path == "/" && sftpRowIndexOrNegative(view, "etc.conf") >= 0
+	})
+	if session.filesContainer == nil || session.filesContainer.id != "123456789abc" {
+		t.Fatalf("reopening the panel showed %v, want container 123456789abc", session.filesContainer)
+	}
+	if session.files == nil || !session.files.container || !session.files.ownConnection() {
+		t.Fatal("reopening the panel left the container view or its own connection")
+	}
+	if len(world.configs) != 3 {
+		t.Fatalf("reopening the container panel dialed %d connections, want a fresh dedicated connection", len(world.configs))
 	}
 }
