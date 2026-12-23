@@ -21,3 +21,6 @@ __pycache__/
 
 # ide
 /.idea/
+
+# local agent sessions
+/.pi/
