@@ -112,3 +112,39 @@ func TestLinuxMonitorSamplesThroughFishWithoutGPUFiles(t *testing.T) {
 	}
 	checkLinuxMonitorSamples(t, fish, "--no-config")
 }
+
+// macOS reports the path of the executable, which is often longer than the
+// name a process row may have.
+func TestDarwinProcessesAreNamedByTheirExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	dir := t.TempDir()
+	ps := `#!/bin/sh
+cat <<'ROWS'
+  PID  %CPU %MEM    RSS COMM
+  612  12.5  1.9 321000 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/143.0.7499.41/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)
+  700   0.0  0.1   4000 -zsh
+ROWS
+`
+	if err := os.WriteFile(filepath.Join(dir, "ps"), []byte(ps), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), statsWait())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", darwinProcessesCommand)
+	cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, err := parseDetails(append([]byte("info\t1\t0\t0\t0\t1\ttest\n"), output...))
+	if err != nil || len(details.Processes) != 2 {
+		t.Fatalf("processes = %+v, %v; output: %s", details.Processes, err, output)
+	}
+	for i, want := range []string{"Google Chrome Helper (Renderer)", "-zsh"} {
+		if got := details.Processes[i].Name; got != want {
+			t.Errorf("process %d is called %q, want %q", i, got, want)
+		}
+	}
+}
