@@ -391,13 +391,17 @@ type Session struct {
 	// Mention is this session's unique @ name. A title that normalizes like
 	// another's still gets a distinct mention, so a message names exactly one
 	// terminal.
-	Mention string
+	Mention     string
+	mcpID       string
+	mcpLocalID  uint32
+	mcpWindowID int
 	// Cache the hover identity so a warm paint does not allocate. Reordering
 	// changes the visible number, moving to another window can change the ID.
 	tabHint       string
 	tabHintLabel  string
 	tabHintNumber string
 	tabHintIDFmt  string
+	tabHintMCPID  string
 	tabHintID     uint32
 	// tabDetail caches the connection, tags and notes block a tab's hover
 	// adds below its identity. A warm tab strip must not allocate, so the

@@ -112,6 +112,7 @@ func (hub *AIHub) Add(state *State, show func()) {
 	hub.nextID++
 	hub.windows = append(hub.windows, &hubWindow{id: hub.nextID, state: state, show: show})
 	state.ai.desktopMCPHub = hub
+	state.ai.desktopMCPWindowID = hub.nextID
 	addr, remoteAddr, token, startErr := hub.addr, hub.remoteAddr, hub.token, hub.startErr
 	hub.mu.Unlock()
 	state.setMCPEndpoint(addr, remoteAddr, token, startErr)
@@ -125,6 +126,7 @@ func (hub *AIHub) Remove(state *State) {
 		if window.state == state {
 			if state.ai.desktopMCPHub == hub {
 				state.ai.desktopMCPHub = nil
+				state.ai.desktopMCPWindowID = 0
 			}
 			hub.windows = slices.Delete(hub.windows, index, index+1)
 			break
@@ -837,6 +839,20 @@ func (hub *AIHub) approve(ctx context.Context, request gate.Request) (bool, stri
 
 // handle names a session across windows: "w2:5" is session 5 of window 2.
 func hubHandle(window int, local string) string { return fmt.Sprintf("w%d:%s", window, local) }
+
+// desktopMCPSessionID names the session as the desktop MCP server lists it.
+// The cache follows both IDs because tearing off a tab can change either.
+func (state *State) desktopMCPSessionID(session *Session) string {
+	window := state.ai.desktopMCPWindowID
+	if window == 0 || session == nil || session.term == nil {
+		return ""
+	}
+	if session.mcpWindowID != window || session.mcpLocalID != session.ID {
+		session.mcpWindowID, session.mcpLocalID = window, session.ID
+		session.mcpID = hubHandle(window, sessionHandle(session.ID))
+	}
+	return session.mcpID
+}
 
 // resolve finds the window and window-local handle a hub handle refers to. ""
 // is the window with the active ready session, else the first window.
