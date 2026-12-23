@@ -778,6 +778,8 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 					state.tabHover = windowTabHover{}
 					state.save()
 				})
+			settingsChoiceRow(page, messages.SettingsActiveTabStyle, "", &state.activeTabStyle, settingsActiveTabStyleChoices[:], state.settingsActiveTabStyleLabel,
+				func() { state.save() }, nil)
 			if state.tabOrientation == tabsHorizontal {
 				settingsChoiceRow(page, messages.SettingsHorizontalTabWidthMode, messages.SettingsHorizontalTabWidthModeDescription, &state.horizontalTabWidthMode, settingsHorizontalTabWidthModeChoices[:], state.settingsHorizontalTabWidthModeLabel,
 					func() { state.applyHorizontalTabWidthMode(); state.save() }, nil)

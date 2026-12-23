@@ -1410,19 +1410,27 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 	}
 	active := state.activeSection == sectionTerminal && state.deck.ActiveWorkspace() == workspace.ID
 	hovered := ui.Canvas().Hovered() == id || ui.Canvas().Hovered() == closeID
+	color := state.tabColor(workspace)
 	foreground := pal.muted
 	fill := pal.tab
+	edge := pal.line
+	border := float32(1)
+	var look activeTabLook
 	switch {
 	case active:
-		fill, foreground = pal.tabActive, pal.text
+		look = state.activeTabLook(color)
+		fill, edge, foreground, border = look.fill, look.edge, look.foreground, look.border
 	case hovered:
 		fill, foreground = pal.tabHover, pal.text
 	}
-	color := state.tabColor(workspace)
 	entry.tint = color
 	entry.base = fill
-	fill = tabFill(pal, fill, color, active)
-	edge := tabBorderColor(pal, color, active)
+	if active && !look.accent {
+		entry.base = pal.tabActive
+	}
+	if !active {
+		fill = tabFill(pal, fill, color, false)
+	}
 	entry.background = fill
 	entry.foreground = foreground
 	label := state.tabLabel(workspace)
@@ -1459,8 +1467,11 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 	row.Glide(tabGlideMotion, scroll)
 	entry.box, entry.glided, entry.glideScroll = row, true, scroll
 	row.
-		PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
+		PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(border, edge).Background(fill).
 		HitWith(id, label, tabOptions).Children(func() {
+		if active && look.mark {
+			tabActiveMark(look.foreground, vertical)
+		}
 		if compact {
 			ui.Spacer()
 			entry.badge = ui.Slot().Size(20, 20).Shrink(0)
@@ -1515,6 +1526,9 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 			closeFill = pal.line
 			if active {
 				closeFill = pal.tabCloseHot
+				if look.accent {
+					closeFill = pal.accentHot
+				}
 			}
 		}
 		ui.Row().Size(20, 20).Shrink(0).Center().Radius(radius.item).Background(closeFill).

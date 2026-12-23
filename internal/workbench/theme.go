@@ -170,8 +170,8 @@ var darkPalette = palette{
 	terminal:     gfx.RGB(11, 14, 19),
 	tab:          gfx.RGB(31, 36, 44),
 	tabHover:     gfx.RGB(40, 47, 58),
-	tabActive:    gfx.RGB(59, 70, 87),
-	tabCloseHot:  gfx.RGB(71, 83, 101),
+	tabActive:    gfx.RGB(74, 89, 111),
+	tabCloseHot:  gfx.RGB(88, 103, 126),
 
 	text:  gfx.RGB(226, 231, 238),
 	muted: gfx.RGB(158, 168, 182),
