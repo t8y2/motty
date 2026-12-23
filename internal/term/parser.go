@@ -66,6 +66,10 @@ func (t *Terminal) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	return t.write(p)
+}
+
+func (t *Terminal) write(p []byte) (int, error) {
 	// Everything written from this buffer arrived together, so it shares one
 	// stamped time; see clockNow.
 	t.clockValid = false

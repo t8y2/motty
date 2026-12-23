@@ -96,6 +96,7 @@ type Messages struct {
 	TerminalInput TerminalInputMessages
 	// ProgramStatus holds the OSC 7501 program status labels.
 	ProgramStatus ProgramStatusMessages
+	CommandSafety CommandSafetyMessages
 	// PasteReview holds the multi-line paste confirmation's texts; see
 	// paste_review.go.
 	PasteReview PasteReviewMessages
@@ -1889,6 +1890,7 @@ func For(language Language) Messages {
 		messages.Toolbars = chineseToolbars
 		messages.Autofill = chineseAutofill
 		messages.Triggers = chineseTriggers
+		messages.CommandSafety = chineseCommandSafety
 		messages.RuleManagement = chineseRuleManagement
 		messages.Credentials = chineseCredentials
 		messages.ProxyProfiles = chineseProxyProfiles
@@ -1906,6 +1908,7 @@ func For(language Language) Messages {
 		messages.Toolbars = traditionalToolbars
 		messages.Autofill = traditionalAutofill
 		messages.Triggers = traditionalTriggers
+		messages.CommandSafety = chineseCommandSafety
 		messages.RuleManagement = traditionalRuleManagement
 		messages.Credentials = traditionalCredentials
 		messages.ProxyProfiles = traditionalProxyProfiles
@@ -1923,6 +1926,7 @@ func For(language Language) Messages {
 		messages.Toolbars = englishToolbars
 		messages.Autofill = englishAutofill
 		messages.Triggers = englishTriggers
+		messages.CommandSafety = englishCommandSafety
 		messages.RuleManagement = englishRuleManagement
 		messages.Credentials = englishCredentials
 		messages.ProxyProfiles = englishProxyProfiles

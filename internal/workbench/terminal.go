@@ -100,6 +100,10 @@ type terminal struct {
 	expectResultUntil time.Duration
 	expectGuard       bool // after handoff, ignore stale automation until the next manual submission
 	screen            *term.Terminal
+	safety      func(*terminal, injectionInput) bool
+	approvalToken uint64
+	approvalBytes []byte
+	shellInputCapture []injectionInput
 	// commandView owns only the optional presentation of shell command blocks.
 	// screen remains the source of every cell and every live-screen coordinate.
 	commandView terminalCommandView
@@ -486,8 +490,15 @@ func newTerminal(cols, rows int) *terminal {
 
 func newTerminalWithScrollback(cols, rows, scrollback int) *terminal {
 	t := &terminal{screen: term.New(cols, rows, scrollback), find: newTerminalFind(), pumpBudget: pumpBudget}
-	t.screen.SetScreenCleared(t.clearAIMarking)
 	t.screen.SetLineDropped(func(id uint64) { delete(t.aiRows, id) })
+	t.screen.SetScreenCleared(t.clearAIMarking)
+	return t
+}
+
+// withTerminalSafety connects a terminal built without New to its owning
+// window. A new or restored session registers this before it receives input.
+func (state *State) withTerminalSafety(t *terminal) *terminal {
+	if t != nil && t.screen != nil { t.safety = state.shellSafetyGateFor }
 	return t
 }
 
@@ -1407,17 +1418,17 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	if t.exec != nil && (userInterrupts(p) || userInterrupts(logical)) {
 		t.finishExec(endUser) // the user took the terminal back; the keys go on to the shell
 	}
+	if t.injection.holding() {
+		t.injection.queueLogical(input)
+		return true
+	}
+	if !routeShellInput(t, input) {
+		return false
+	}
 	if typing {
 		t.selection.clear()
 		t.historyHighlightLogical, t.historyHighlightGen = 0, 0
 		t.scrollToBottom()
-	}
-	if t.injection.holding() {
-		// The shell has not received this key yet; queue the whole event so its
-		// recording, prompt state and completion bookkeeping run when the shell
-		// actually gets it, at the prompt it is at then.
-		t.injection.queueLogical(input)
-		return true
 	}
 	if unknown {
 		t.autofill.UnknownInput()
@@ -2554,6 +2565,7 @@ func (state *State) shellEnded(session *Session) {
 	t.cancelTelnetLogin()
 	t.telnetLoginHandled = false
 	state.abortLoginOnDisconnect(session)
+	state.cancelSafetyFor(t)
 	t.login = loginCommand{}
 	t.injection = terminalInjection{}
 	t.endExecWithShell(shellExit)
