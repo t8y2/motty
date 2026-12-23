@@ -372,6 +372,15 @@ func openChannel(ctx context.Context, client *ssh.Client, bindLifetime bool) (Re
 	}
 	if err != nil {
 		_ = stream.Close()
+	} else if !bindLifetime && !stop() {
+		// The deadline fired between the ctx.Err check above and disarming
+		// AfterFunc, so channel.Abort has started or completed. Report ctx.Err
+		// instead of returning a dead channel.
+		_ = stream.Close()
+		if opened != nil {
+			_ = opened.Close()
+		}
+		return openedRemote(ctx, nil, nil, ctx.Err())
 	}
 	return openedRemote(ctx, opened, nil, err)
 }
