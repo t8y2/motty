@@ -1818,6 +1818,9 @@ func (state *State) aiModelReasoningInfo(m *store.Model) (levels []string, def s
 		return m.Reasoning.Levels, m.Reasoning.Default, true, true, false
 	}
 	if inferred := reasoning.InferReasoning(m.Name); inferred != nil && len(inferred.Levels) > 0 {
+		if m.ReasoningDefaultOverride != "" && m.ReasoningDefaultOverride != inferred.Default && slices.Contains(inferred.Levels, m.ReasoningDefaultOverride) {
+			return inferred.Levels, m.ReasoningDefaultOverride, true, true, false
+		}
 		return inferred.Levels, inferred.Default, true, false, false
 	}
 	return nil, "", false, false, false
@@ -1838,7 +1841,7 @@ func (state *State) aiEffectiveReasoningEffort() string {
 			return eff
 		}
 	} else if inferred := reasoning.InferReasoning(m.Name); inferred != nil {
-		return inferred.Default
+		return aiAutoReasoningDefault(inferred, m.ReasoningDefaultOverride)
 	}
 	return ""
 }

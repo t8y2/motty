@@ -228,6 +228,7 @@ type AISettingsMessages struct {
 	ModelReasoningDisable     string
 	ModelReasoningDisableDesc string
 	ModelReasoningPreset      string
+	ModelReasoningDefault     string
 	ModelReasoningPresetDesc0 string
 	ModelReasoningPresetDesc1 string
 	ModelReasoningPresetDesc2 string
