@@ -220,6 +220,7 @@ func TestAISettingsEnumLanguage(t *testing.T) {
 func TestAISettingsCatalog(t *testing.T) {
 	s, _ := assistantTestSession(t, &scriptedModel{})
 	s.terminalFontSize = 19
+	s.terminalFontSizeBase = 19
 	s.ai.settings.instructions = "private-instructions"
 	s.x11AllowedHosts = []string{"private-device"}
 	s.defaultSSHUsername = "private-user"

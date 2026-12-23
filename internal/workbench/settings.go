@@ -32,9 +32,10 @@ func normalizeTerminalFontSize(value float32) float32 {
 	return min(max(float32(math.Round(float64(value))), terminalFontSizeMin), terminalFontSizeMax)
 }
 
-// zoomTerminal changes the font size by delta points, or back to the default
-// when reset is set, and tells the user which size it is now. A keyboard step
-// saves at once; a wheel gesture defers its save and calls applyZoom instead.
+// zoomTerminal changes the font size by delta points, or back to the size set
+// in settings when reset is set, and tells the user which size it is now. A
+// keyboard step saves at once; a wheel gesture defers its save and calls
+// applyZoom instead.
 func (state *State) zoomTerminal(delta float32, reset bool) {
 	if state.applyZoom(delta, reset) {
 		state.save()
@@ -47,7 +48,10 @@ func (state *State) zoomTerminal(delta float32, reset bool) {
 func (state *State) applyZoom(delta float32, reset bool) bool {
 	size := state.terminalFontSize + delta
 	if reset {
-		size = terminalFontSizeDefault
+		size = state.terminalFontSizeBase
+		if size <= 0 {
+			size = terminalFontSizeDefault
+		}
 	}
 	size = min(max(size, terminalFontSizeMin), terminalFontSizeMax)
 	changed := state.setTerminalFontSize(size)
@@ -349,6 +353,16 @@ func (state *State) setTerminalFontSize(value float32) bool {
 	}
 	state.terminalFontSize = value
 	return true
+}
+
+// setTerminalFontSizeSetting changes the configured size from the settings
+// controls: it becomes both the current size and the value Ctrl+0 returns to.
+func (state *State) setTerminalFontSizeSetting(value float32) bool {
+	value = normalizeTerminalFontSize(value)
+	baseChanged := state.terminalFontSizeBase != value
+	state.terminalFontSizeBase = value
+	sizeChanged := state.setTerminalFontSize(value)
+	return baseChanged || sizeChanged
 }
 
 func (state *State) setTerminalFontFace(face gfx.MonoFace) bool {
@@ -846,11 +860,11 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsTextSizeReset:
 		changed = state.setInterfaceTextSize(interfaceTextSizeDefault)
 	case hitSettingsFontSizeDown:
-		changed = state.setTerminalFontSize(state.terminalFontSize - 1)
+		changed = state.setTerminalFontSizeSetting(state.terminalFontSizeBase - 1)
 	case hitSettingsFontSizeUp:
-		changed = state.setTerminalFontSize(state.terminalFontSize + 1)
+		changed = state.setTerminalFontSizeSetting(state.terminalFontSizeBase + 1)
 	case hitSettingsFontSizeReset:
-		changed = state.setTerminalFontSize(terminalFontSizeDefault)
+		changed = state.setTerminalFontSizeSetting(terminalFontSizeDefault)
 	case hitSettingsPasteLineDelayValue:
 		state.beginPasteLineDelayEdit()
 	case hitSettingsScrollbackMinus:
