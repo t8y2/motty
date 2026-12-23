@@ -110,10 +110,11 @@ type terminal struct {
 	// grid a prompt's redraw is waiting for; see resizeShell. The pixels are
 	// computed when the size is told, so a font or display-scale change is
 	// carried even when the grid stays the same.
-	shellSize          termsize.Size
-	wantCols, wantRows int
-	shellWaiting       bool
-	shellWaitAt        time.Time
+	shellSize           termsize.Size
+	wantCols, wantRows  int
+	shellWaiting        bool
+	shellSyncWhenHidden bool
+	shellWaitAt         time.Time
 	// encoding is the remote charset of this shell; empty is UTF-8. decoder
 	// streams its bytes to UTF-8, keeping a partial multibyte character until
 	// the next read completes it. It is nil for a UTF-8 shell.
@@ -2866,6 +2867,10 @@ func (state *State) fitTerminal(session *Session) {
 	}
 	t.prediction.reset()
 	t.sync = nil
+	// Capture before Resize: changing rows resets DECSTBM margins on screen,
+	// so resizeShell needs to know a hidden program was managing a scroll
+	// region or the alternate screen and must stay synchronized with the pty.
+	syncHidden := t.screen.Modes().AltScreen || t.screen.ScrollRegionActive()
 	if t.shell != nil {
 		// The shell's console can switch between cooked and raw input while
 		// programs start and exit, which decides how its screen reflows.
@@ -2889,7 +2894,7 @@ func (state *State) fitTerminal(session *Session) {
 	t.selection.clear()
 	t.find.refreshIfChanged(t, state.messages, 0)
 	if t.shell != nil {
-		state.resizeShell(session, geometry.cols, geometry.rows)
+		state.resizeShell(session, geometry.cols, geometry.rows, syncHidden)
 	}
 }
 
@@ -2903,19 +2908,24 @@ func (state *State) fitTerminal(session *Session) {
 const shellResizeDelay = 100 * time.Millisecond
 
 // resizeShell gives a shell the size its pane now affords. A shell at a prompt,
-// a shell whose terminal is not painted (hidden behind the settings page,
+// an idle shell whose terminal is not painted (hidden behind the settings page,
 // another workspace or a background tab), and any shell whose size changes
 // with the pointer down is told through settleShellResize or flushShellSizes;
-// a program that draws its own screen on a painted terminal is told at once.
-// A hidden terminal waits because a window-change makes an idle shell redraw
-// its prompt, and that repaint must not arrive as unseen background output.
-func (state *State) resizeShell(session *Session, cols, rows int) {
+// a program that draws its own screen on a painted terminal—or a hidden
+// terminal running in the alternate screen or with active DECSTBM margins—is
+// told at once so its output never targets a stale grid or reset scroll region.
+// An idle hidden terminal waits because a window-change makes an idle shell
+// redraw its prompt, and that repaint must not arrive as unseen background output.
+func (state *State) resizeShell(session *Session, cols, rows int, syncHidden bool) {
 	t := session.term
+	keepSyncHidden := t.shellSyncWhenHidden && t.shellWaiting
 	t.shellWaiting = false
+	t.shellSyncWhenHidden = false
 	if t.shell == nil {
 		return
 	}
-	if !state.pointerHeld && !t.screen.AtPrompt() && state.terminalOnScreen(session) {
+	sync := syncHidden || keepSyncHidden
+	if !state.pointerHeld && !t.screen.AtPrompt() && (state.terminalOnScreen(session) || sync) {
 		// The pane's fit is authoritative: a program that draws its own screen
 		// is told even when the size reads as the one it has, as it always has
 		// been, and the pixels are current either way.
@@ -2923,6 +2933,9 @@ func (state *State) resizeShell(session *Session, cols, rows int) {
 		return
 	}
 	state.queueShellSize(t, cols, rows)
+	if sync && !t.screen.AtPrompt() && t.shellWaiting {
+		t.shellSyncWhenHidden = true
+	}
 }
 
 // queueShellSize records a size a shell should hear once it can be told. It
@@ -2947,6 +2960,7 @@ func (state *State) settleShellResize(canvas *gfx.Canvas, session *Session) {
 		return
 	}
 	t.shellWaiting = false
+	t.shellSyncWhenHidden = false
 	// The pixels are taken now rather than when the wait began: a font or
 	// display-scale change during the delay belongs in this size too.
 	if size := state.terminalSize(t.wantCols, t.wantRows); size != t.shellSize {
@@ -2960,10 +2974,11 @@ func (state *State) flushShellSizes() {
 	for index := range state.sessions {
 		session := &state.sessions[index]
 		t := session.term
-		if t == nil || !t.shellWaiting || t.shell == nil || !state.terminalOnScreen(session) {
+		if t == nil || !t.shellWaiting || t.shell == nil || (!state.terminalOnScreen(session) && !t.shellSyncWhenHidden) {
 			continue
 		}
 		t.shellWaiting = false
+		t.shellSyncWhenHidden = false
 		if size := state.terminalSize(t.wantCols, t.wantRows); size != t.shellSize {
 			state.tellShellSize(t, size)
 		}
@@ -2971,6 +2986,7 @@ func (state *State) flushShellSizes() {
 }
 
 func (state *State) tellShellSize(t *terminal, size termsize.Size) {
+	t.shellSyncWhenHidden = false
 	t.shellSize = size
 	t.shell.Resize(size)
 }

@@ -404,6 +404,9 @@ func (t *Terminal) Size() (cols, rows int) { return t.cols, t.rows }
 // shell redraws the prompt itself after a resize.
 func (t *Terminal) AtPrompt() bool { return t.promptActive && !t.onAlt }
 
+// ScrollRegionActive reports whether DECSTBM restricts scrolling to a subset of rows.
+func (t *Terminal) ScrollRegionActive() bool { return t.top > 0 || t.bot < t.rows-1 }
+
 // PromptRedrawn reports whether the last Write was the shell repainting the
 // prompt it left for the shell to redraw after a resize, rather than producing
 // new output. Callers that watch output for activity can ignore such a Write.
