@@ -1280,7 +1280,7 @@ func (t *Terminal) Resize(cols, rows int) {
 	// not new output. Check before the resize moves the cursor or clears the
 	// input start that tells us the prompt is empty.
 	atPrompt := !t.onAlt && (t.inputEmpty(true) || t.promptRedraw && t.promptActive)
-	oldCols := t.cols
+	oldCols, oldRows := t.cols, t.rows
 	t.cols = cols
 	if cols != oldCols {
 		t.inputStartSet = false // reflow moves the line the shell is editing
@@ -1289,7 +1289,7 @@ func (t *Terminal) Resize(cols, rows int) {
 	}
 	t.tabs = defaultTabs(cols, t.tabs[:min(oldCols, cols)])
 	if cols != oldCols {
-		t.reflowMain()
+		t.reflowMain(rows == oldRows)
 	}
 
 	cursor := &t.cy
@@ -1305,7 +1305,11 @@ func (t *Terminal) Resize(cols, rows int) {
 		t.resizeLines(&t.alt, rows, nil, false)
 	}
 	t.rows = rows
-	t.top, t.bot = 0, rows-1
+	// DECSTBM sets vertical margins only, so a column-only resize keeps the
+	// active scroll region and any pinned footer rows below t.bot intact (#3848).
+	if rows != oldRows {
+		t.top, t.bot = 0, rows-1
+	}
 	t.cx = min(t.cx, cols-1)
 	t.cy = clampInt(t.cy, 0, rows-1)
 	t.pend = false
