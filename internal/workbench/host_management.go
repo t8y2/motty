@@ -692,7 +692,14 @@ func (state *State) replaceHost(index int, previous, updated Host) Host {
 	forwardsFollow := !state.endpointShared(previous, previous.ID)
 	for index := range state.forwards {
 		forward := &state.forwards[index]
-		if !forwardsFollow || !forward.matchesHost(previous) {
+		if !forward.matchesHost(previous) {
+			continue
+		}
+		if !forwardsFollow {
+			// A rename still reaches the forwards saved with this host.
+			if forward.HostLabel == previous.Label && forward.matchesHost(updated) {
+				forward.HostLabel = updated.Label
+			}
 			continue
 		}
 		forward.HostLabel = updated.Label
