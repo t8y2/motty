@@ -5126,7 +5126,14 @@ func scanRemoteTree(client transferRemote, remotePath string, recursive bool, pa
 		return nil, 0, os.ErrNotExist
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
+		resolved, statErr := statRemote(client, remotePath)
+		if statErr != nil {
+			return nil, 0, statErr
+		}
+		if resolved.Mode()&os.ModeSymlink != 0 || resolved.IsDir() {
+			return nil, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
+		}
+		info = resolved
 	}
 	if !info.IsDir() {
 		if !info.Mode().IsRegular() {
