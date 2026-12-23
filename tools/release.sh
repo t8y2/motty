@@ -11,7 +11,7 @@
 #
 # --sums is the last step of a release, and the gate in front of publishing it:
 # it signs the whole matrix, writes SHA256SUMS, and then refuses the release
-# unless it carries exactly the twenty assets of the matrix, SHA256SUMS matches
+# unless it carries exactly the twenty-two assets of the matrix, SHA256SUMS matches
 # the files, every signature verifies against the key compiled into the app, the
 # title is "Motty <tag>", the release is still a draft, and its notes name the
 # expected Viva commit. --verify runs the same checks on a release without
@@ -43,6 +43,13 @@
 # all uploaded. Nothing published from here: publishing belongs to the workflow,
 # after --sums has verified the release.
 #
+# The Linux AppImages prepend the AppImage type 2 runtime to the SquashFS image.
+# The runtime is a prebuilt ELF from the AppImage project's continuous release
+# (github.com/AppImage/type2-runtime), one per architecture; Viva does not bundle
+# it, so it is downloaded once per run and checked against the pinned SHA-256
+# below. The continuous assets can be rebuilt upstream under the same URL; when
+# that happens the download is refused until the checksums are updated.
+#
 # The packages of a release are signed with the update key in
 # MOTTY_UPDATE_SIGNING_KEY (the minisign private key itself, not a path), and the
 # signatures are uploaded as SIGNATURES. The signatures for a whole release are
@@ -64,6 +71,9 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
+appimage_runtime_url=https://github.com/AppImage/type2-runtime/releases/download/continuous
+appimage_runtime_x86_64_sha256=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46
+appimage_runtime_aarch64_sha256=9a72a744d221576c9347ec074243acc5c3c7568896b12714e0e82e9f0bf47900
 ref=HEAD viva_ref=main out="" installer="" tag="" notes="" sums_tag="" platforms=""
 verify_tag="" check_dir="" check_version="" pubkey="" expect_viva=""
 while [ $# -gt 0 ]; do
@@ -91,7 +101,7 @@ sums_packages() { if [ -f SIGNATURES ]; then sums motty* SIGNATURES; else sums m
 
 manifest_version() { sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$here/viva.toml" | head -1; }
 
-# The matrix of a release: eighteen packages and two manifests. Keep this in one
+# The matrix of a release: twenty packages and two manifests. Keep this in one
 # place; --sums verifies a release against it and the build jobs check the
 # platforms they were asked for.
 release_assets() {
@@ -102,6 +112,8 @@ release_assets() {
 	motty-$1-darwin-amd64.zip
 	motty-$1-linux-arm64.tar.gz
 	motty-$1-linux-amd64.tar.gz
+	motty-$1-linux-arm64.AppImage
+	motty-$1-linux-amd64.AppImage
 	motty-$1-windows-arm64-setup.exe
 	motty-$1-windows-amd64-setup.exe
 	motty-$1-windows-arm64.zip
@@ -359,6 +371,39 @@ build_package() {
 }
 package() { build_package "$@" 2>&1 | sed 's/^/   /'; }
 
+# appimage_runtime ARCH prints the path of the pinned AppImage type 2 runtime for
+# the architecture, downloading and checking it once per run.
+appimage_runtime() {
+	local arch=$1 asset checksum file got attempt
+	case "$arch" in
+	amd64) asset=runtime-x86_64 checksum=$appimage_runtime_x86_64_sha256 ;;
+	arm64) asset=runtime-aarch64 checksum=$appimage_runtime_aarch64_sha256 ;;
+	*) echo "no AppImage runtime for linux/$arch" >&2; return 1 ;;
+	esac
+	file=$work/appimage-runtime/$asset
+	if [ ! -f "$file" ]; then
+		mkdir -p "$work/appimage-runtime"
+		attempt=1
+		while :; do
+			if curl -fsSL --retry 2 -o "$file.download" "$appimage_runtime_url/$asset"; then
+				break
+			fi
+			rm -f "$file.download"
+			[ "$attempt" -lt 3 ] || { echo "could not download the AppImage runtime $asset" >&2; return 1; }
+			sleep $((attempt * 3))
+			attempt=$((attempt + 1))
+		done
+		got=$(sums "$file.download" | awk '{print $1}')
+		if [ "$got" != "$checksum" ]; then
+			rm -f "$file.download"
+			echo "the AppImage runtime $asset has SHA-256 $got, not the pinned $checksum" >&2
+			return 1
+		fi
+		mv "$file.download" "$file"
+	fi
+	printf '%s\n' "$file"
+}
+
 if want mac; then
 	echo "== macOS"
 	for arch in arm64 amd64; do
@@ -377,7 +422,9 @@ if want linux; then
 			| sed -E 's#(git@|https://)github.com[:/]([^/]+/[^/]+?)(\.git)?$#\2#')
 	fi
 	for arch in amd64 arm64; do
-		package linux "$arch" --format tar.gz,deb,rpm -o "$out"
+		runtime=$(appimage_runtime "$arch") || exit 1
+		package linux "$arch" --format tar.gz,deb,rpm,appimage \
+			--appimage-runtime "$runtime" -o "$out"
 		pkgbuild_dir=$work/pkgbuild-$arch
 		mkdir -p "$pkgbuild_dir"
 		if [ -n "$release_repo" ]; then
@@ -426,6 +473,8 @@ if [ "$strict" = 1 ]; then
 	if want linux; then
 		have 'motty-*-linux-arm64.tar.gz'
 		have 'motty-*-linux-amd64.tar.gz'
+		have 'motty-*-linux-arm64.AppImage'
+		have 'motty-*-linux-amd64.AppImage'
 		have 'motty_*_arm64.deb'
 		have 'motty_*_amd64.deb'
 		have 'motty-*-1.aarch64.rpm'

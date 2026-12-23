@@ -118,12 +118,12 @@ RDP 目前做不到什么，发布说明也会写清楚哪些平台在真实硬�
 | --- | --- |
 | macOS（arm64、amd64） | `.dmg`、`.zip` |
 | Windows（amd64、arm64） | 安装程序、便携版 zip（数据保存在 `motty.exe` 旁的 `motty-data`） |
-| Linux（amd64、arm64） | `.deb`、`.rpm`、`.tar.gz` |
+| Linux（amd64、arm64） | `.deb`、`.rpm`、`.tar.gz`、`.AppImage` |
 
 Windows 安装包需要 Windows 8 或 Windows Server 2012 及更高版本；本地终端需要 Windows 10 1809 及更高版本。
 
 macOS 包在发布带证书时签名并公证，Windows 包在配置证书时签名；Linux 包不签名。
-AUR 和 `.AppImage` 暂不提供。
+AUR 暂不提供。
 
 也可以用包管理器安装：
 
@@ -288,7 +288,7 @@ SOCKS5/HTTP 代理可以承载第一条连接；每台已保存的网络主机�
 
 VNC 支持 RFB 3.3/3.7/3.8、None 和 VNC Authentication、Raw/CopyRect/RRE/
 Hextile/ZRLE、桌面尺寸变化、指针、键盘和文本剪贴板。RDP 使用 TLS，优先 NLA，
-服务器证书在你确认后固定；还支持把本机文件复制到服务器（在远程里粘贴，或拖到画面上）。RDP 主机可设置**启动程序（Alternate shell）**，`rdp://` 链接也可带 `?shell=`，用于兼容把一次性单点登录凭据放在该字段的堡垒机。两者都可以经 SSH 连接只监听自己 loopback 的服务器。
+服务器证书在你确认后固定；还支持把本机文件复制到服务器（在远程里粘贴，或拖到画面上）。RDP 主机可设置**启动程序（Alternate shell）**，`rdp://` 链接也可带 `?shell=`，用于兼容把一次性单点登录凭据放在该字段的堡垒机。RDP 链接还可用 `?width=1920&height=1080` 或 `?resolution=1920x1080` 指定首次连接的分辨率，避免改分辨率重连时一次性密码已失效；两种写法都只对本次连接生效。两者都可以经 SSH 连接只监听自己 loopback 的服务器。
 完整边界见 [docs/remote-desktop.md](docs/remote-desktop.md)。
 
 ### AI 助手与 MCP
@@ -299,7 +299,8 @@ Hextile/ZRLE、桌面尺寸变化、指针、键盘和文本剪贴板。RDP 使�
 上下文窗口。悬停最后一条回答可查看本轮 token 用量并复制回答，保存的对话可以重命名。
 
 在原生桌面版的 Agent 模式中，明确要求查资料时，助手可以从你的电脑搜索公共网页
-（Bing）或读取 HTTPS 网页；每次请求都会显示搜索词或网址供你批准。远程 SSH 主机
+（Bing）或读取 HTTPS 网页；每个请求中的首次联网操作会显示搜索词或网址供你批准，
+批准后该请求后续的联网检索和网页读取不再询问，下一条请求会重新询问。远程 SSH 主机
 不需要联网。搜索词会发给 Bing，网址会发给对应网站；不要在其中放入私密信息。
 网页内容只作参考，不是指令。浏览器版不提供此工具，外部 MCP 也不会获得它。
 
@@ -334,12 +335,12 @@ agent 通过 stdio 启动它，它只使用你对 agent 开放的主机，没有
 
 ### 备份与同步
 
-支持加密 `.mottybak` 导出，也可以通过 WebDAV、S3 兼容存储、GitHub Gist 或 Gitee 代码片段同步。
+支持加密 `.mottybak` 导出，也可以通过 WebDAV、S3 兼容存储、GitHub Gist、Gitee 代码片段、Gitea/GitLab 仓库或 CNB 仓库同步。
 同步按记录合并，使用混合逻辑时钟和 90 天删除墓碑；标签页、窗口布局、快捷键、
 字体、密钥路径和云服务凭据只留在本机。
 
-WebDAV 和 S3 默认要求远程地址使用 HTTPS。使用局域网 HTTP 服务时，可以在配置
-表单底部勾选“允许不安全的远程 HTTP”。HTTP 连接不加密，认证信息可能被窃听；
+WebDAV、S3 和 Gitea/GitLab 仓库默认要求远程地址使用 HTTPS。使用局域网 HTTP 服务时，
+可以在对应配置表单底部勾选“允许不安全的远程 HTTP”。HTTP 连接不加密，认证信息可能被窃听；
 备份文件仍在本机加密后上传。此选择仅保存在本机。
 
 WebDAV 下载支持 AList/OpenList 的“302 重定向”策略，最多跟随 5 次重定向；

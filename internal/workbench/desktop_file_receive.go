@@ -46,7 +46,7 @@ func (state *State) desktopFileCopy(view *desktopView) desktopFileCopy {
 }
 
 func (state *State) fileCopyCurrent(view *desktopView, copy desktopFileCopy) bool {
-	return view.clipboard && !view.ended && state.desktopFileCopy(view) == copy
+	return view.clipboard && !view.ended && !view.readOnly && state.desktopFileCopy(view) == copy
 }
 
 func (state *State) expectDesktopCopy(view *desktopView) {
@@ -72,7 +72,7 @@ func (r *desktopFileReceive) permits(copy desktopFileCopy, focused bool) bool {
 }
 
 func (state *State) syncFileReceiveFocus(view *desktopView, active bool) {
-	if view.files.remote == nil || !view.shareKnown || !view.clipboard || state.clipboardFilePromises() {
+	if view.files.remote == nil || !view.shareKnown || !view.clipboard || view.readOnly || state.clipboardFilePromises() {
 		return
 	}
 	r := &view.files.receive
@@ -125,7 +125,7 @@ func (state *State) activateFileClipboard() {
 }
 
 func (state *State) fileReceiveTarget(view *desktopView) bool {
-	return view.clipboard && !view.ended && state.selectedDesktop(view) &&
+	return view.clipboard && !view.ended && !view.readOnly && state.selectedDesktop(view) &&
 		(!state.windowInactive || view.files.receive.away)
 }
 

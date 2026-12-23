@@ -15,12 +15,9 @@ import (
 
 // runSFTPRemoteCompression reads GNU tar's own write checkpoints. Other tar
 // implementations and existing user-supplied TAR_OPTIONS keep their defaults.
-func runSFTPRemoteCompression(ctx context.Context, conn Connection, target, command string, report func(int64)) ([]byte, error) {
-	stream, ok := conn.(interface {
-		ExecStream(context.Context, string, io.Writer) (sshconn.ExecResult, error)
-	})
-	if suffix := compressSuffix(target); !ok || (suffix != ".tar.gz" && suffix != ".tgz") {
-		return conn.RunCommand(ctx, command, maxExtractOutput)
+func runSFTPRemoteCompression(ctx context.Context, commands archiveCommands, target, command string, report func(int64)) ([]byte, error) {
+	if suffix := compressSuffix(target); suffix != ".tar.gz" && suffix != ".tgz" {
+		return commands.RunCommand(ctx, command, maxExtractOutput)
 	}
 	// Probe once before running the original command. Its paths and quoting are
 	// untouched, and no worker needs to walk the directory or poll the server.
@@ -35,7 +32,7 @@ func runSFTPRemoteCompression(ctx context.Context, conn Connection, target, comm
 		defer close(drained)
 		output, truncated = readArchiveCheckpoints(reader, marker, report)
 	}()
-	result, err := stream.ExecStream(ctx, probe+command, writer)
+	result, err := commands.ExecStream(ctx, probe+command, writer)
 	writer.Close()
 	<-drained
 	if truncated {

@@ -48,6 +48,7 @@ var (
 	hitSettingsParallel2            = tree.ID(sftpHits, "settings-parallel2")
 	hitSettingsParallel4            = tree.ID(sftpHits, "settings-parallel4")
 	hitSettingsKeepTimesToggle      = tree.ID(sftpHits, "settings-keep-times")
+	hitSettingsCompressFolders      = tree.ID(sftpHits, "settings-compress-folders")
 	hitSettingsFollowToggle         = tree.ID(sftpHits, "settings-follow")
 	hitSettingsTerminalFollowToggle = tree.ID(sftpHits, "settings-terminal-follow")
 	hitSettingsPathBreadcrumbs      = tree.ID(sftpHits, "settings-path-breadcrumbs")
@@ -422,11 +423,14 @@ func firstLines(s string, n int) string {
 
 // ---- following the terminal's folder ----
 
-func (state *State) toggleSFTPFollow(session *Session) {
+func (state *State) toggleSFTPFollow(session *Session) bool {
 	state.sftpFollowOff = !state.sftpFollowOff
-	state.save()
+	if !state.saveResult() {
+		state.sftpFollowOff = !state.sftpFollowOff
+		return false
+	}
 	if state.sftpFollowOff {
-		return
+		return true
 	}
 	if session == nil {
 		session = state.chrome.sftpPanel.session
@@ -443,6 +447,7 @@ func (state *State) toggleSFTPFollow(session *Session) {
 			state.followTerminalDirectory(session)
 		}
 	}
+	return true
 }
 
 // followSetupCommand is what a shell is given to report its folder at every
@@ -605,6 +610,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			}
 			settingsChoiceRow(page, m.FilesSymlinks, symlinksDesc, &state.sftpSymlinkMode, settingsSymlinkChoices[:], state.settingsSymlinkLabel,
 				func() { state.applySFTPSettings(); state.save() }, nil)
+			page.toggleRow(m.FilesCompressFolders, m.FilesCompressFoldersDescription, state.sftpCompressFolders, hitSettingsCompressFolders)
 			page.toggleRow(m.FilesDropRZ, m.FilesDropRZDescription, !state.sftpDropRZOff, hitSettingsDropRZ)
 		})
 		page.group(sec.SettingsSecDownload, func() {
@@ -700,6 +706,9 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 	case hitSettingsKeepTimesToggle:
 		state.sftpKeepTimesOff = !state.sftpKeepTimesOff
 		state.applySFTPSettings()
+		state.save()
+	case hitSettingsCompressFolders:
+		state.sftpCompressFolders = !state.sftpCompressFolders
 		state.save()
 	case hitSettingsFollowToggle:
 		session, _ := state.sessionByIDPointer(state.activeSessionID)
@@ -815,6 +824,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	}
 	state.sftpKeepTimesOff = saved.SFTPKeepTimes == "off"
 	state.sftpSymlinkMode = sftpclient.ParseSymlinkMode(saved.SFTPSymlinks)
+	state.sftpCompressFolders = saved.SFTPCompressFolders
 	state.sftpFollowOff = saved.SFTPFollow == "off"
 	state.sftpTerminalFollow = saved.SFTPTerminalFollow
 	state.sftpPathInput = saved.SFTPPathInput
@@ -870,6 +880,8 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 	state.trayHintShown = saved.TrayHintShown
 	state.trayIconOff = saved.TrayIconOff
 	state.jmsHandlerPrevious = saved.JMSHandlerPrevious
+	state.jmsHandlerPendingPrevious = saved.JMSHandlerPending
+	state.jmsHandlerPendingHandler = saved.JMSHandlerPendingHandler
 	state.update.skipped = saved.UpdateSkipped
 	clear(state.sftpBookmarks)
 	state.sftpBookmarks = state.sftpBookmarks[:0]

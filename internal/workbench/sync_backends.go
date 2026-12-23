@@ -11,6 +11,7 @@ import (
 	"motty/internal/i18n"
 	"motty/internal/repofile"
 	"motty/internal/s3"
+	"motty/internal/syncrelay"
 	"motty/internal/vault"
 	"motty/internal/webdav"
 )
@@ -274,15 +275,15 @@ func (view *syncState) newStore(secret string) (cloudsync.Store, error) {
 	case syncS3:
 		config := view.s3.config(secret)
 		config.AllowInsecureHTTP = view.allowInsecureHTTP
-		return s3.New(config, nil)
+		return openSyncStore(syncrelay.Config{S3: &config})
 	case syncGist:
-		return gist.New(gist.Config{Provider: view.gist.provider, Token: secret, GitHubCLI: view.gist.cli, ID: view.gist.id, File: view.gist.file, APIBase: view.gist.api}, nil)
+		return openSyncStore(syncrelay.Config{Gist: &gist.Config{Provider: view.gist.provider, Token: secret, GitHubCLI: view.gist.cli, ID: view.gist.id, File: view.gist.file, APIBase: view.gist.api}})
 	case syncRepofile:
 		settings := view.repofile
-		return repofile.New(repofile.Config{Provider: settings.provider, Server: settings.server, Token: secret,
-			Repository: settings.repository, Path: settings.path, AllowInsecureHTTP: view.allowInsecureHTTP}, nil)
+		return openSyncStore(syncrelay.Config{Repo: &repofile.Config{Provider: settings.provider, Server: settings.server, Token: secret,
+			Repository: settings.repository, Path: settings.path, AllowInsecureHTTP: view.allowInsecureHTTP}})
 	}
-	return webdav.New(webdav.Config{URL: view.url, User: view.user, Password: secret, Path: view.path, AllowInsecureHTTP: view.allowInsecureHTTP}, nil)
+	return openSyncStore(syncrelay.Config{DAV: &webdav.Config{URL: view.url, User: view.user, Password: secret, Path: view.path, AllowInsecureHTTP: view.allowInsecureHTTP}})
 }
 
 func (settings s3Settings) config(secret string) s3.Config {
@@ -496,7 +497,11 @@ func (state *State) openSnippetConfigure(provider gist.Provider) {
 		{label: m.GistAPI, placeholder: gist.DefaultAPIBaseFor(provider)},
 	}
 	if provider == gist.GitHub {
-		fields[0].placeholder = m.GistTokenPlaceholder
+		if browserPlatform() {
+			description = m.GistWebDialogDescription
+		} else {
+			fields[0].placeholder = m.GistTokenPlaceholder
+		}
 	}
 	fields = append(fields, formField{label: m.BackupPassword, placeholder: m.BackupPasswordPlaceholder, secure: true})
 	form := state.openForm(formDialog{
@@ -520,11 +525,11 @@ func (state *State) runSnippetConfigure(provider gist.Provider, form *formDialog
 	if settings.api == gist.DefaultAPIBaseFor(provider) {
 		settings.api = ""
 	}
-	// A saved token is kept when the field is left empty. With no token, GitHub
-	// takes it from the GitHub CLI; Gitee has no such login and needs one.
+	// A saved token is kept when the field is left empty. Only native
+	// GitHub clients can fall back to the local GitHub CLI.
 	haveToken := state.sync.kind == syncGist && state.sync.gist.provider == provider && !state.sync.gist.cli &&
 		state.hasSyncSecret(settings.tokenSecretName())
-	settings.cli = provider == gist.GitHub && token == "" && !haveToken
+	settings.cli = !browserPlatform() && provider == gist.GitHub && token == "" && !haveToken
 	secretName := settings.tokenSecretName()
 	haveBackup := state.hasSyncSecret(backupPasswordSecret)
 	if token == "" && !haveToken && !settings.cli || backupPassword == "" && !haveBackup {
@@ -577,7 +582,9 @@ func (state *State) openRepositoryConfigure(provider repofile.Provider) {
 	}
 	form := state.openForm(formDialog{
 		title: title, description: description, submit: m.SyncSave,
-		run: func(state *State, form *formDialog) string { return state.runRepositoryConfigure(provider, form) },
+		run:        func(state *State, form *formDialog) string { return state.runRepositoryConfigure(provider, form) },
+		checkLabel: m.SyncAllowInsecureHTTP, checkDescription: m.SyncInsecureHTTPDescription,
+		checked: state.sync.kind == syncRepofile && state.sync.repofile.provider == provider && state.sync.allowInsecureHTTP,
 	},
 		formField{label: m.GistToken, secure: true},
 		formField{label: m.RepofileServer, placeholder: repofile.DefaultServerFor(provider)},
@@ -619,7 +626,7 @@ func (state *State) runRepositoryConfigure(provider repofile.Provider, form *for
 		return m.BackupErrPasswordShort
 	}
 	_, err := repofile.New(repofile.Config{Provider: provider, Server: settings.server, Token: "x", Repository: settings.repository,
-		Path: settings.path}, nil)
+		Path: settings.path, AllowInsecureHTTP: form.checked}, nil)
 	if err != nil {
 		switch {
 		case errors.Is(err, cloudsync.ErrInsecure):
@@ -637,6 +644,7 @@ func (state *State) runRepositoryConfigure(provider repofile.Provider, form *for
 	if state.sync.kind != syncRepofile || state.sync.repofile != settings {
 		state.switchSync(syncState{kind: syncRepofile, repofile: settings})
 	}
+	state.sync.allowInsecureHTTP = form.checked
 	state.sync.rowText = ""
 	state.save()
 	state.testSync()

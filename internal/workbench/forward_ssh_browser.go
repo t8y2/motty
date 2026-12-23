@@ -25,6 +25,7 @@ const forwardBrowserKeyBase = 1 << 30
 // window was closed leaves the list on the next paint. The strings are the
 // ones the tab and the browser already hold: listing builds none.
 func (state *State) syncForwardBrowsers() {
+	listed := len(state.forwardBrowsers)
 	rows := state.forwardBrowsers[:0]
 	for index := range state.sessions {
 		session := &state.sessions[index]
@@ -41,6 +42,9 @@ func (state *State) syncForwardBrowsers() {
 		clear(state.forwardBrowsers[len(rows):])
 	}
 	state.forwardBrowsers = rows
+	if len(rows) != listed {
+		state.refreshForwardCount() // the count includes the browsers
+	}
 }
 
 // forwardListRows is how many rows the forwards page's list has: the saved

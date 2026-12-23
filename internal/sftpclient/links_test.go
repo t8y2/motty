@@ -14,7 +14,7 @@ import (
 	"testing"
 )
 
-type memTransferFile struct {
+type memLinkTransferFile struct {
 	remote *memLinkRemote
 	path   string
 	data   []byte
@@ -23,7 +23,7 @@ type memTransferFile struct {
 	closed bool
 }
 
-func (f *memTransferFile) Read(p []byte) (int, error) {
+func (f *memLinkTransferFile) Read(p []byte) (int, error) {
 	if f.offset >= int64(len(f.data)) {
 		return 0, io.EOF
 	}
@@ -32,7 +32,7 @@ func (f *memTransferFile) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-func (f *memTransferFile) Write(p []byte) (int, error) {
+func (f *memLinkTransferFile) Write(p []byte) (int, error) {
 	end := f.offset + int64(len(p))
 	if end > int64(len(f.data)) {
 		grown := make([]byte, end)
@@ -44,7 +44,7 @@ func (f *memTransferFile) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (f *memTransferFile) Seek(offset int64, whence int) (int64, error) {
+func (f *memLinkTransferFile) Seek(offset int64, whence int) (int64, error) {
 	var next int64
 	switch whence {
 	case io.SeekStart:
@@ -63,7 +63,7 @@ func (f *memTransferFile) Seek(offset int64, whence int) (int64, error) {
 	return next, nil
 }
 
-func (f *memTransferFile) Close() error {
+func (f *memLinkTransferFile) Close() error {
 	if f.closed {
 		return nil
 	}
@@ -76,13 +76,13 @@ func (f *memTransferFile) Close() error {
 	return nil
 }
 
-func (f *memTransferFile) Stat() (os.FileInfo, error) {
+func (f *memLinkTransferFile) Stat() (os.FileInfo, error) {
 	return fakeInfo{name: path.Base(f.path), size: int64(len(f.data)), mode: 0o644}, nil
 }
 
-func (f *memTransferFile) Sync() error { return nil }
+func (f *memLinkTransferFile) Sync() error { return nil }
 
-func (f *memTransferFile) Truncate(size int64) error {
+func (f *memLinkTransferFile) Truncate(size int64) error {
 	if size < 0 {
 		return os.ErrInvalid
 	}
@@ -229,7 +229,7 @@ func (r *memLinkRemote) OpenTransferFile(p string, flags int) (TransferFile, err
 	if flags&os.O_CREATE != 0 {
 		r.files[p] = slices.Clone(data)
 	}
-	return &memTransferFile{remote: r, path: p, data: data, flags: flags}, nil
+	return &memLinkTransferFile{remote: r, path: p, data: data, flags: flags}, nil
 }
 
 func (r *memLinkRemote) Mkdir(p string) error {
@@ -590,4 +590,266 @@ func TestRemoteCopyHonorsSymlinkModes(t *testing.T) {
 	if _, exists := destSkip.links["/dst/link.txt"]; exists {
 		t.Fatalf("skipped link should not create link")
 	}
+}
+
+func TestQueueDownloadToHonorsSymlinkModes(t *testing.T) {
+	remote := newMemLinkRemote()
+	remote.addFile("/srv/outside.txt", "outside-secret")
+	remote.addLink("/srv/app/link.txt", "../outside.txt")
+	remote.addLink("/srv/app/broken", "/srv/missing")
+	remote.addLink("/srv/app/loop", "/srv/app/loop")
+
+	// 1. Preserve (default): explicit ErrSymbolicLink without opening target or emitting bytes.
+	t.Run("preserve rejects without reading target", func(t *testing.T) {
+		worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+		t.Cleanup(func() { worker.Close(); <-worker.Done() })
+		var saved bytes.Buffer
+		done := make(chan error, 1)
+		id, queued := worker.QueueDownloadTo("/srv/app/link.txt", &saved, func(err error) { done <- err })
+		res := queueResult(t, id, queued, worker)
+		if !errors.Is(res.Err, ErrSymbolicLink) {
+			t.Fatalf("preserve QueueDownloadTo err = %v, want ErrSymbolicLink", res.Err)
+		}
+		if saved.Len() != 0 {
+			t.Fatalf("preserve sink received %q", saved.Bytes())
+		}
+		if err := <-done; !errors.Is(err, ErrSymbolicLink) {
+			t.Fatalf("preserve sinkDone err = %v, want ErrSymbolicLink", err)
+		}
+	})
+
+	// 2. Skip: completes cleanly as skipped without opening target or emitting bytes.
+	t.Run("skip omits without reading target", func(t *testing.T) {
+		worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+		worker.SetSymlinkMode(SymlinkSkip)
+		t.Cleanup(func() { worker.Close(); <-worker.Done() })
+		var saved bytes.Buffer
+		var skippedAtCallback int
+		done := make(chan error, 1)
+		var id uint64
+		var queued bool
+		id, queued = worker.QueueDownloadTo("/srv/app/link.txt", &saved, func(err error) {
+			for _, snap := range worker.Transfers(nil) {
+				if snap.ID == id {
+					skippedAtCallback = snap.Skipped.Files
+				}
+			}
+			done <- err
+		})
+		res := queueResult(t, id, queued, worker)
+		if res.Err != nil || res.Files != 1 || res.Bytes != 0 || res.Skipped.Files != 1 {
+			t.Fatalf("skip QueueDownloadTo = %+v, want nil err, files=1, bytes=0, skipped=1", res)
+		}
+		if saved.Len() != 0 {
+			t.Fatalf("skip sink received %q", saved.Bytes())
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("skip sinkDone err = %v", err)
+		}
+		if skippedAtCallback != 1 {
+			t.Fatalf("snapshot.Skipped.Files inside sinkDone = %d, want 1", skippedAtCallback)
+		}
+	})
+
+	// 3. Follow: resolves target (including live updates on SCP) and streams target bytes.
+	t.Run("follow streams resolved target and detects broken or loop", func(t *testing.T) {
+		worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+		worker.SetSymlinkMode(SymlinkFollow)
+		t.Cleanup(func() { worker.Close(); <-worker.Done() })
+
+		var saved bytes.Buffer
+		done := make(chan error, 1)
+		id, queued := worker.QueueDownloadTo("/srv/app/link.txt", &saved, func(err error) { done <- err })
+		res := queueResult(t, id, queued, worker)
+		if res.Err != nil || saved.String() != "outside-secret" {
+			t.Fatalf("follow QueueDownloadTo = %+v, body=%q", res, saved.String())
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("follow sinkDone err = %v", err)
+		}
+
+		// Broken link fails with os.ErrNotExist.
+		saved.Reset()
+		id, queued = worker.QueueDownloadTo("/srv/app/broken", &saved, func(err error) { done <- err })
+		res = queueResult(t, id, queued, worker)
+		if !errors.Is(res.Err, os.ErrNotExist) || saved.Len() != 0 {
+			t.Fatalf("follow broken = %+v, body=%q", res, saved.String())
+		}
+		<-done
+
+		// Cyclic link fails with ErrSymlinkLoop.
+		saved.Reset()
+		id, queued = worker.QueueDownloadTo("/srv/app/loop", &saved, func(err error) { done <- err })
+		res = queueResult(t, id, queued, worker)
+		if !errors.Is(res.Err, ErrSymlinkLoop) || saved.Len() != 0 {
+			t.Fatalf("follow loop = %+v, body=%q", res, saved.String())
+		}
+		<-done
+	})
+
+	// 4. Follow over SCP uses live link target even after ReadDir cache was populated.
+	t.Run("follow over SCP uses live target after listing", func(t *testing.T) {
+		srv := newFakeSCPServer()
+		srv.addFile("/srv/old.txt", "old-data")
+		srv.addFile("/srv/new.txt", "new-data")
+		srv.addLink("/srv/app/link.txt", "../old.txt")
+		scp := NewSCP(srv.start)
+		worker := NewWorker(func() (Remote, error) { return scp, nil }, nil)
+		worker.SetSymlinkMode(SymlinkFollow)
+		t.Cleanup(func() { worker.Close(); <-worker.Done() })
+
+		if res := requireQueuedResult(t, worker.ListNames("/srv/app"), worker, OperationList); res.Err != nil {
+			t.Fatal(res.Err)
+		}
+		srv.addLink("/srv/app/link.txt", "../new.txt")
+
+		var saved bytes.Buffer
+		done := make(chan error, 1)
+		id, queued := worker.QueueDownloadTo("/srv/app/link.txt", &saved, func(err error) { done <- err })
+		res := queueResult(t, id, queued, worker)
+		if res.Err != nil || saved.String() != "new-data" {
+			t.Fatalf("SCP follow QueueDownloadTo = %+v, body=%q; want new-data", res, saved.String())
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("SCP follow sinkDone err = %v", err)
+		}
+	})
+}
+
+func TestQueueZipDownloadTopLevelSymlinkSkip(t *testing.T) {
+	remote := newMemLinkRemote()
+	remote.addFile("/srv/target/file.txt", "secret")
+	remote.addLink("/srv/app-link", "/srv/target")
+
+	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+	worker.SetSymlinkMode(SymlinkSkip)
+	t.Cleanup(func() { worker.Close(); <-worker.Done() })
+
+	var saved bytes.Buffer
+	var skippedAtCallback int
+	done := make(chan error, 1)
+	var id uint64
+	var queued bool
+	id, queued = worker.QueueZipDownload("/srv/app-link", &saved, func(err error) {
+		for _, snap := range worker.Transfers(nil) {
+			if snap.ID == id {
+				skippedAtCallback = snap.Skipped.Files
+			}
+		}
+		done <- err
+	})
+	res := queueResult(t, id, queued, worker)
+	if res.Err != nil || res.Files != 1 || res.Bytes != 0 || res.Skipped.Files != 1 {
+		t.Fatalf("zip skip result = %+v, want nil err, files=1, bytes=0, skipped=1", res)
+	}
+	if saved.Len() != 0 {
+		t.Fatalf("zip skip wrote %d bytes", saved.Len())
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("zip skip sinkDone err = %v", err)
+	}
+	if skippedAtCallback != 1 {
+		t.Fatalf("snapshot.Skipped.Files inside sinkDone = %d, want 1", skippedAtCallback)
+	}
+}
+
+type legacyLinkRemote struct {
+	fakeRemote
+	lstatInfo os.FileInfo
+	statInfo  os.FileInfo
+	created   map[string][]byte
+	opened    []string
+	data      map[string][]byte
+}
+
+func (r *legacyLinkRemote) Lstat(string) (os.FileInfo, error) { return r.lstatInfo, nil }
+func (r *legacyLinkRemote) Stat(string) (os.FileInfo, error)  { return r.statInfo, nil }
+func (r *legacyLinkRemote) Open(p string) (io.ReadCloser, error) {
+	r.opened = append(r.opened, p)
+	return io.NopCloser(bytes.NewReader(r.data[p])), nil
+}
+func (r *legacyLinkRemote) Create(p string) (io.WriteCloser, error) {
+	return &legacyWriteCloser{remote: r, path: p}, nil
+}
+
+type legacyWriteCloser struct {
+	remote *legacyLinkRemote
+	path   string
+	buf    bytes.Buffer
+}
+
+func (w *legacyWriteCloser) Write(p []byte) (int, error) { return w.buf.Write(p) }
+func (w *legacyWriteCloser) Close() error {
+	if w.remote.created == nil {
+		w.remote.created = map[string][]byte{}
+	}
+	w.remote.created[w.path] = append([]byte(nil), w.buf.Bytes()...)
+	return nil
+}
+
+func TestLegacyUploadAndDownloadHonorSymlinkModes(t *testing.T) {
+	// Legacy download with Lstat: Skip omits without Open, Preserve rejects without link store.
+	t.Run("legacy download", func(t *testing.T) {
+		remote := &legacyLinkRemote{
+			fakeRemote: fakeRemote{closed: make(chan struct{})},
+			lstatInfo:  fakeInfo{name: "link", mode: os.ModeSymlink | 0o777},
+			statInfo:   fakeInfo{name: "link", mode: 0o644, size: 6},
+			data:       map[string][]byte{"/link": []byte("secret")},
+		}
+		// Skip
+		worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+		worker.SetSymlinkMode(SymlinkSkip)
+		t.Cleanup(func() { worker.Close(); <-worker.Done() })
+		dst := filepath.Join(t.TempDir(), "out")
+		id, queued := worker.QueueDownload("/link", dst, false, ExistingReplace)
+		res := queueResult(t, id, queued, worker)
+		if res.Err != nil || res.Skipped.Files != 1 || len(remote.opened) != 0 {
+			t.Fatalf("legacy download skip = %+v, opened=%v", res, remote.opened)
+		}
+		// Preserve without ReadLink/Symlink returns ErrSymbolicLink
+		worker.SetSymlinkMode(SymlinkPreserve)
+		id, queued = worker.QueueDownload("/link", dst, false, ExistingReplace)
+		res = queueResult(t, id, queued, worker)
+		if !errors.Is(res.Err, ErrSymbolicLink) || len(remote.opened) != 0 {
+			t.Fatalf("legacy download preserve = %+v, opened=%v", res, remote.opened)
+		}
+	})
+
+	// Legacy upload with local symlink.
+	t.Run("legacy upload", func(t *testing.T) {
+		requireSymlinkSupport(t)
+		dir := t.TempDir()
+		realFile := filepath.Join(dir, "real.txt")
+		if err := os.WriteFile(realFile, []byte("hello"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dir, "link.txt")
+		if err := os.Symlink(realFile, link); err != nil {
+			t.Fatal(err)
+		}
+		remote := &legacyLinkRemote{fakeRemote: fakeRemote{closed: make(chan struct{})}}
+		worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+		t.Cleanup(func() { worker.Close(); <-worker.Done() })
+
+		// Preserve fails with ErrSymbolicLink without uploading target.
+		id, queued := worker.QueueUpload(link, "/link.txt", false, ExistingReplace)
+		res := queueResult(t, id, queued, worker)
+		if !errors.Is(res.Err, ErrSymbolicLink) || len(remote.created) != 0 {
+			t.Fatalf("legacy upload preserve = %+v, created=%v", res, remote.created)
+		}
+		// Skip omits without uploading target.
+		worker.SetSymlinkMode(SymlinkSkip)
+		id, queued = worker.QueueUpload(link, "/link.txt", false, ExistingReplace)
+		res = queueResult(t, id, queued, worker)
+		if res.Err != nil || res.Skipped.Files != 1 || len(remote.created) != 0 {
+			t.Fatalf("legacy upload skip = %+v, created=%v", res, remote.created)
+		}
+		// Follow resolves and uploads target bytes.
+		worker.SetSymlinkMode(SymlinkFollow)
+		id, queued = worker.QueueUpload(link, "/link.txt", false, ExistingReplace)
+		res = queueResult(t, id, queued, worker)
+		if res.Err != nil || string(remote.created["/link.txt"]) != "hello" {
+			t.Fatalf("legacy upload follow = %+v, created=%q", res, remote.created["/link.txt"])
+		}
+	})
 }

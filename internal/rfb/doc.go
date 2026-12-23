@@ -7,7 +7,8 @@
 // and VNC Authentication, RSA-AES (type 5) with server-key verification and
 // AES-128-EAX session encryption, and Apple Remote Desktop authentication
 // (type 30) for macOS Screen Sharing, which encrypts the credentials but not
-// the session that follows. Known 4.0, RealVNC 4.1, and RealVNC 5.0 banners
+// the session that follows. Tight capability negotiation supports None and
+// VNC Authentication. Known 4.0, RealVNC 4.1, and RealVNC 5.0 banners
 // are negotiated down to 3.8. A 32-bit true-colour pixel format is requested from the
 // server by default, so no pixel is converted; Config.PixelFormat asks for 16
 // or 8 bits to save bandwidth, and the decoders widen each pixel back to 32.
@@ -15,11 +16,11 @@
 // and ExtendedDesktopSize pseudo-encodings, macOS Screen Sharing's DisplayInfo2
 // display list (as a pseudo-rectangle or the 0x51 server message) and its
 // SetDisplay client message; pointer, key and clipboard messages: UTF-8 text
-// through the extended clipboard pseudo-encoding where the server speaks it,
-// Latin-1 text otherwise. What it does not: VeNCrypt and other TLS security types, the
-// cursor shape pseudo-encoding (the server then draws the cursor into the
-// framebuffer), the extended clipboard's other formats (RTF, HTML, images,
-// files), Tight and the other encodings, audio.
+// through Extended Clipboard or TightVNC's clipboard capabilities where the
+// server supports them, and Latin-1 text otherwise. What it does not: VeNCrypt
+// and other TLS security types, the cursor shape pseudo-encoding (the server
+// then draws the cursor into the framebuffer), the extended clipboard's other
+// formats (RTF, HTML, images, files), Tight and the other encodings, audio.
 //
 // A server is not trusted. Every length it sends is checked against a limit
 // before memory is allocated for it, every rectangle against the framebuffer,

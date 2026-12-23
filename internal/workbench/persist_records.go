@@ -298,6 +298,7 @@ var syncedSettings = map[string]bool{
 	"terminal_scrollback":          true,
 	"workspace_max_panes":          true,
 	"terminal_paste_line_delay_ms": true,
+	"terminal_sixel_compat_mode":   true,
 	"connection_timeout_seconds":   true,
 	"default_ssh_port":             true,
 	"default_ssh_username":         true,

@@ -21,7 +21,7 @@ import (
 type Mode uint8
 
 const (
-	// ModeAsk offers request_agent_mode and explicitly configured note_query: the model answers, and can ask the
+	// ModeAsk offers request_agent_mode and explicitly configured local reads: the model answers, and can ask the
 	// user to switch to Agent when the request needs a tool.
 	ModeAsk Mode = iota
 	// ModeAgent offers Config.Tools (all tools when nil).
@@ -64,7 +64,7 @@ type Config struct {
 	Model    string
 	System   string
 	Mode     Mode
-	Tools    []tools.Spec // Agent: nil means tools.All(); Ask: only note_query is eligible.
+	Tools    []tools.Spec // Agent: nil means tools.All(); Ask: only approved local reads are eligible.
 	Gate     gate.Gate
 
 	// UserInHistory says history already ends with the user message to answer;
@@ -137,7 +137,7 @@ const (
 	// askNote overrides the system prompt's description of running commands:
 	// a model told it can run them, with no tool definitions in the request, emits
 	// its native call markup as plain text (DeepSeek's DSML).
-	askNote           = "\n\nAsk mode is active. If note_query is offered, use it directly to search and read the note library without switching modes. All edits and terminal operations require switching to Agent. request_agent_mode runs nothing; call it when the user asks for an operation this mode withholds. The application will ask the user to switch to Agent mode and retry. Do not claim you lack permission, do not write tool-call markup as text, and do not ask the user to run commands themselves when request_agent_mode can ask for the switch."
+	askNote           = "\n\nAsk mode is active. Use settings_search directly when offered. If note_query is offered, use it directly to search and read the note library without switching modes. All edits, saved-connection changes and terminal operations require switching to Agent. request_agent_mode runs nothing; call it when the user asks for an operation this mode withholds. The application will ask the user to switch to Agent mode and retry. Do not claim you lack permission, do not write tool-call markup as text, and do not ask the user to run commands themselves when request_agent_mode can ask for the switch."
 	noToolsAnswerNote = "\n\nAsk mode is active and the user declined switching to Agent. No tools are available. Answer from the attached terminal text and the conversation; do not claim a permission problem, do not write a tool call, and do not ask the user to run commands unless the answer genuinely cannot be given otherwise."
 )
 
@@ -264,14 +264,14 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 			offered[t.Name] = true
 		}
 	default:
-		// Ask mode allows only explicitly configured note queries plus escalation.
+		// Ask mode allows only explicitly configured local reads plus escalation.
 		// After a decline it gets no tools, preventing repeated escalation.
 		if !cfg.NoTools {
 			t := tools.RequestAgentModeSpec()
 			specs = append(specs, llm.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema})
 			offered[t.Name] = true
 			for _, t := range cfg.Tools {
-				if t.Name != tools.NameNoteQuery {
+				if !askRead(t.Name) {
 					continue
 				}
 				specs = append(specs, llm.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema})
@@ -359,7 +359,7 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 			}
 			allowed := make([]llm.ToolCall, 0, len(calls))
 			for _, call := range calls {
-				if call.Name == tools.NameNoteQuery && offered[call.Name] {
+				if askRead(call.Name) && offered[call.Name] {
 					allowed = append(allowed, call)
 					continue
 				}
@@ -563,7 +563,7 @@ func stream(ctx context.Context, p llm.Provider, req llm.Request, turn int, emit
 }
 
 func runTool(ctx context.Context, cfg Config, offered map[string]bool, call llm.ToolCall) gate.Result {
-	if !offered[call.Name] || cfg.Mode != ModeAgent && call.Name != tools.NameNoteQuery {
+	if !offered[call.Name] || cfg.Mode != ModeAgent && !askRead(call.Name) {
 		return gate.Result{Text: "unknown tool " + call.Name, IsError: true}
 	}
 	tctx, cancel := context.WithTimeout(ctx, cfg.StepTimeout)
@@ -581,6 +581,11 @@ func runTool(ctx context.Context, cfg Config, offered map[string]bool, call llm.
 		return gate.Result{Text: "timed out after " + cfg.StepTimeout.String(), IsError: true}
 	}
 	return res
+}
+
+// askRead lists the local read tools that Ask may execute.
+func askRead(name string) bool {
+	return name == tools.NameNoteQuery || name == tools.NameSettingsSearch
 }
 
 // truncate keeps the head and the tail of s when it exceeds max bytes.

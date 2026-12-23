@@ -200,6 +200,15 @@ func (state *State) beginInterfacePaint(canvas *gfx.Canvas) bool {
 	return systemReduced
 }
 
+// tooltipSide is the edge a hovered hint opens on: an inline help icon shows
+// its note to the right, every other hint below its control.
+func tooltipSide(id gfx.ID) components.TooltipSide {
+	if id == hitFormCheckHelp {
+		return components.TooltipRight
+	}
+	return components.TooltipBottom
+}
+
 // Paint renders the application from state using stable hit identities.
 func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	defer state.syncShortcutCapture()
@@ -321,7 +330,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		// The transfer tooltip is replaced by its hover preview. Keep the hit's
 		// Hint for assistive technology, but never paint a second label over it.
 		if canvas.Hovered() != hitTransferCenter && !state.hostDetail.suppressesTooltip() {
-			state.tooltip.Paint(canvas, state.Theme(), state.windowRect(), components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
+			state.tooltip.Paint(canvas, state.Theme(), state.windowRect(), components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap, SideOf: tooltipSide}, components.HoverTooltipDelay)
 		}
 		state.fileNotices.paintAt(canvas, state.Theme(), state.windowRect(), state.toastPlacement.position())
 		return
@@ -448,7 +457,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	sftpTooltipActive := state.activeSection == sectionSFTP && state.sftpWorkspace != nil &&
 		state.sftpTooltipHitInside(canvas, state.fileManagerPixelBounds(size))
 	if _, formatting := canvas.Hovered().In(hitNoteFormats); !formatting && canvas.Hovered() != hitTransferCenter && !sftpTooltipActive && !state.hostDetail.suppressesTooltip() {
-		state.tooltip.Paint(canvas, state.Theme(), viewport, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
+		state.tooltip.Paint(canvas, state.Theme(), viewport, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap, SideOf: tooltipSide}, components.HoverTooltipDelay)
 	}
 	state.fileNotices.paintAt(canvas, state.Theme(), gfx.Rect{Y: windowBarHeight, Width: size.Width, Height: max(size.Height-windowBarHeight, 0)}, state.toastPlacement.position())
 	if !state.workspaceTemplateFocusPending.IsZero() {
@@ -523,8 +532,13 @@ const (
 	// against the window's top edge (Fitts's law), as in Chrome and Edge.
 	barTabReach = (TitlebarHeight - barTabHeight) / 2
 	barGap      = float32(4)
-	barTabMin   = float32(96)
-	barTabMax   = float32(170)
+	// barDragGap is the extra empty strip the horizontal tab room keeps after
+	// the new-tab button for moving the window. The bar is the custom
+	// titlebar's move region, and once the full-height tab hit regions fill it
+	// they leave only barGap between them.
+	barDragGap = float32(28)
+	barTabMin  = float32(96)
+	barTabMax  = float32(170)
 )
 
 // tabGlideMotion is how a horizontal tab slides to the place its neighbours'
@@ -559,6 +573,7 @@ type barTab struct {
 	foreground   gfx.Color
 	title        ui.Box
 	output       outputAlertKind
+	program      programAlertKind
 	label        string
 	number       string // the tab's number, empty for a tab no number key reaches
 	workspace    layoutcore.WorkspaceInfo
@@ -902,8 +917,8 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 		// The move picker and its backdrop own the wheel over the host list.
 		return state.Scroll(event)
 	}
-	if state.tabPickerOpen || state.aiMenuShown() {
-		// An open tab or chip menu is the page's popup and owns the wheel; its own
+	if state.tabPickerOpen || state.aiMenuShown() || state.ai.panel.contextMenu.open {
+		// An open tab or assistant menu is the page's popup and owns the wheel; its own
 		// scroll route (and its backdrop) decide where the event goes.
 		return state.windowPage().RouteWheel(event)
 	}
@@ -928,6 +943,12 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 	if state.sftpFileDialogOpen() || state.monitorProcessDetailsOpen() {
 		result := state.windowPage().RouteWheel(event)
 		result.Handled = true
+		return result
+	}
+	// A page overlay owns the wheel over its own panel before the hand-painted
+	// panels below run: they overlap the transfer center and page popovers, and
+	// the page knows which panel is on top and what it can scroll.
+	if result, handled := state.windowPage().RouteOverlayWheel(event); handled {
 		return result
 	}
 	panel := &state.ai.panel
@@ -1277,7 +1298,13 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 		// titles up to the maximum; uniform tabs all take the maximum. Either way
 		// they narrow together to barTabMin when the strip runs short. The new-tab
 		// button follows the last tab, or ends the room when they do not fit.
-		tabRoom := ui.Stack().Grow(1).MarginSides(0, barGap, 0, 0)
+		// Horizontal tabs keep a drag strip after the new-tab button; vertical
+		// tabs already leave the title slot empty for moving the window.
+		tabRoomRight := barGap
+		if state.tabOrientation != tabsVertical {
+			tabRoomRight += barDragGap
+		}
+		tabRoom := ui.Stack().Grow(1).MarginSides(0, tabRoomRight, 0, 0)
 		if state.tabOrientation == tabsVertical && visibleFileTabs == 0 {
 			tabRoom.Grow(0).Width(barButtonSize)
 		}
@@ -1401,6 +1428,7 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 	label := state.tabLabel(workspace)
 	entry.label = label
 	entry.output = state.workspaceOutputAlert(workspace.ID)
+	entry.program = state.workspaceProgramAlert(workspace.ID)
 	editing := !compact && state.tabInlineEditing(workspace.ID)
 	tabOptions := gfx.HitOptions{Role: gfx.RoleTab, Selected: active}
 	// Every tab shows its full name as a tooltip on hover, so a long, elided
@@ -1455,7 +1483,7 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 			return
 		}
 		titleColor := foreground
-		if entry.output != outputAlertNone {
+		if entry.output != outputAlertNone || entry.program != programAlertNone {
 			titleColor.Alpha = 0
 		}
 		var title ui.Box
@@ -1560,22 +1588,28 @@ func (state *State) tabHoverDetail(session *Session) string {
 		notes = session.host.notesTip
 	}
 	label := state.messages.FieldTags
+	program := state.programStatusHint(session)
 	if session.tabDetailValid && session.tabDetailAddress == address && session.tabDetailProtocol == protocol &&
-		session.tabDetailTags == tags && session.tabDetailNotes == notes && session.tabDetailLabel == label {
+		session.tabDetailTags == tags && session.tabDetailNotes == notes && session.tabDetailLabel == label &&
+		session.tabDetailProgram == program {
 		return session.tabDetail
 	}
 	session.tabDetailAddress, session.tabDetailProtocol = address, protocol
 	session.tabDetailTags, session.tabDetailNotes = tags, notes
-	session.tabDetailLabel = label
+	session.tabDetailLabel, session.tabDetailProgram = label, program
 	session.tabDetailValid = true
 	var builder strings.Builder
-	if protocol != "" {
+	if program != "" {
+		builder.WriteString(program)
+	}
+	if protocol != "" || address != "" {
+		if builder.Len() > 0 {
+			builder.WriteByte('\n')
+		}
 		builder.WriteString(protocol)
-		if address != "" {
+		if protocol != "" && address != "" {
 			builder.WriteByte(' ')
 		}
-	}
-	if address != "" {
 		builder.WriteString(address)
 	}
 	if tags != "" {
@@ -4266,6 +4300,7 @@ func (state *State) declareHostFormBody(title string) {
 					b.group = ui.Slot().Grow(1)
 					b.tags = ui.Slot().Grow(1)
 				})
+				state.declareLoginSteps()
 				ui.Row().Height(rowHeight).Gap(8).Children(func() {
 					b.iconField = ui.Slot().Grow(1)
 					state.declareHostIconPicker(b.iconField, rowHeight)
@@ -4350,10 +4385,10 @@ func (state *State) declareHostFormBody(title string) {
 					})
 				}
 				if editor.protocol == protocolTelnet {
-					// Telnet has the Backspace key alone, under its address.
+					// Telnet has the Backspace key alone, under its address and login.
 					endpoint := b.endpoint
 					endpoint.Children(func() {
-						ui.Column().Absolute().Left(0).Right(0).Top(rowHeight).Height(rowHeight).Children(func() {
+						ui.Column().Absolute().Left(0).Right(0).Top(2 * rowHeight).Height(rowHeight).Children(func() {
 							b.backspace = state.declareHostBackspaceChoice()
 						})
 					})

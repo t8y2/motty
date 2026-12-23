@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -75,6 +76,9 @@ func TestTheForwardsPageListsARunningSSHBrowserUntilItsStopIsClicked(t *testing.
 	if contains(texts, m.ForwardEmpty) {
 		t.Fatalf("the empty page hides the SSH browser: %q", texts)
 	}
+	if count := fmt.Sprintf(m.ForwardCountFmt, 1); !contains(texts, count) {
+		t.Fatalf("the footer does not count the SSH browser as %q: %q", count, texts)
+	}
 	if !hasHit(canvas, stop) {
 		t.Fatal("the SSH browser's row has no stop button")
 	}
@@ -96,6 +100,9 @@ func TestTheForwardsPageListsARunningSSHBrowserUntilItsStopIsClicked(t *testing.
 	}
 	if !contains(texts, m.ForwardEmpty) {
 		t.Fatalf("the page without forwards or browsers is not empty: %q", texts)
+	}
+	if count := fmt.Sprintf(m.ForwardCountFmt, 0); !contains(texts, count) {
+		t.Fatalf("the footer does not count the stopped browser out as %q: %q", count, texts)
 	}
 	// A second click on a stale button changes nothing.
 	state.Click(stop)
@@ -133,6 +140,9 @@ func TestAnSSHBrowserWhoseWindowClosedLeavesTheForwardsPage(t *testing.T) {
 	if len(state.forwardBrowsers) != 1 || state.forwardListRows() != 2 {
 		t.Fatalf("browser rows = %d, list rows = %d", len(state.forwardBrowsers), state.forwardListRows())
 	}
+	if count := fmt.Sprintf(state.messages.ForwardCountFmt, 2); !contains(texts, count) {
+		t.Fatalf("the footer does not count the forward and the browser as %q: %q", count, texts)
+	}
 
 	// The browser's row is not a forward: a click or the keys on it select
 	// no forward but the saved one, and nothing panics.
@@ -162,6 +172,9 @@ func TestAnSSHBrowserWhoseWindowClosedLeavesTheForwardsPage(t *testing.T) {
 	}
 	if !contains(texts, "Database") || len(state.forwardBrowsers) != 0 {
 		t.Fatalf("the forward is not listed alone: %q", texts)
+	}
+	if count := fmt.Sprintf(state.messages.ForwardCountFmt, 1); !contains(texts, count) {
+		t.Fatalf("the footer still counts the closed browser: want %q in %q", count, texts)
 	}
 	state.Click(hitForwardBrowserStopList.At(int(state.sessions[0].ID)))
 	if state.selectedForwardID != forwardID || len(state.forwards) != 1 {

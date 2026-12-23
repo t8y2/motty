@@ -90,6 +90,7 @@ type savedState struct {
 	SSHAgent                   string                  `json:"ssh_agent,omitempty"`
 	SSHAgentPath               string                  `json:"ssh_agent_path,omitempty"`
 	TerminalFontSize           int                     `json:"terminal_font_size,omitempty"`
+	TerminalFontSizeBase       int                     `json:"terminal_font_size_base,omitempty"`
 	TextScale                  string                  `json:"text_scale,omitempty"` // read only: before the size was kept in pixels
 	InterfaceTextSize          int                     `json:"interface_text_size,omitempty"`
 	InterfaceFont              string                  `json:"interface_font,omitempty"`
@@ -103,6 +104,7 @@ type savedState struct {
 	TerminalFind               terminalFindPreferences `json:"terminal_find,omitzero"`
 	TerminalFindHistory        []string                `json:"terminal_find_history,omitempty"`
 	TerminalScrollback         int                     `json:"terminal_scrollback,omitempty"`
+	ScrollbackUnlimited        bool                    `json:"terminal_scrollback_unlimited,omitempty"`
 	WorkspaceMaxPanes          int                     `json:"workspace_max_panes,omitempty"`
 	TerminalCursor             string                  `json:"terminal_cursor,omitempty"`
 	TerminalCursorProgram      bool                    `json:"terminal_cursor_program,omitempty"`
@@ -181,6 +183,7 @@ type savedState struct {
 	TerminalBellOff           bool         `json:"terminal_bell_off,omitempty"`
 	TerminalLigaturesOff      bool         `json:"terminal_ligatures_off,omitempty"`
 	TerminalCommandBlocks     bool         `json:"terminal_command_blocks,omitempty"`
+	TerminalSixelCompatMode   bool         `json:"terminal_sixel_compat_mode,omitempty"`
 	ShellIntegrationOff       bool         `json:"shell_integration_off,omitempty"`
 	TerminalPasteConfirmOff   bool         `json:"terminal_paste_confirm_off,omitempty"`
 	TerminalPasteLineDelayMS  int          `json:"terminal_paste_line_delay_ms,omitempty"`
@@ -221,6 +224,7 @@ type savedState struct {
 	SFTPParallel              int          `json:"sftp_parallel,omitempty"`
 	SFTPKeepTimes             string       `json:"sftp_keep_times,omitempty"`
 	SFTPSymlinks              string       `json:"sftp_symlinks,omitempty"`
+	SFTPCompressFolders       bool         `json:"sftp_compress_folders,omitempty"`
 	SFTPFollow                string       `json:"sftp_follow,omitempty"`
 	SFTPTerminalFollow        bool         `json:"sftp_terminal_follow,omitempty"`
 	SFTPPathInput             bool         `json:"sftp_path_input,omitempty"`
@@ -265,11 +269,15 @@ type savedState struct {
 	TrayHintShown         bool                `json:"tray_hint_shown,omitempty"`
 	TrayIconOff           bool                `json:"tray_icon_off,omitempty"`
 	JMSHandlerPrevious    string              `json:"jms_handler_previous,omitempty"` // the handler jms:// had before Motty claimed it
-	UpdateSkipped         string              `json:"update_skipped,omitempty"`
-	SFTPBookmarks         []savedBookmark     `json:"sftp_bookmarks,omitempty"`
-	SFTPLocalBookmarks    []string            `json:"sftp_local_bookmarks,omitempty"`
-	OutboundProxy         *savedOutboundProxy `json:"outbound_proxy,omitempty"`
-	SSHBrowser            string              `json:"ssh_browser,omitempty"` // which Chromium-family browser the SSH tab opens
+	// The association jms:// had before a claim the system has not finished, and
+	// the handler it named; see State.jmsHandlerPendingPrevious.
+	JMSHandlerPending        string              `json:"jms_handler_pending,omitempty"`
+	JMSHandlerPendingHandler string              `json:"jms_handler_pending_handler,omitempty"`
+	UpdateSkipped            string              `json:"update_skipped,omitempty"`
+	SFTPBookmarks            []savedBookmark     `json:"sftp_bookmarks,omitempty"`
+	SFTPLocalBookmarks       []string            `json:"sftp_local_bookmarks,omitempty"`
+	OutboundProxy            *savedOutboundProxy `json:"outbound_proxy,omitempty"`
+	SSHBrowser               string              `json:"ssh_browser,omitempty"` // which Chromium-family browser the SSH tab opens
 	// HighlightBuiltin is read from a file of before the presets were listed,
 	// whose "off" turned all of them off at once; it is no longer written.
 	HighlightBuiltin     string              `json:"highlight_builtin,omitempty"`
@@ -287,7 +295,8 @@ type savedState struct {
 	CommandAcceptHintOff bool                `json:"command_accept_hint_off,omitempty"`
 	CommandTabCycle      bool                `json:"command_tab_cycle,omitempty"`
 	// A shared profile can only use the command reviewed on this device.
-	ProxyCommandApprovals map[string]string `json:"proxy_command_approvals,omitempty"`
+	ProxyCommandApprovals map[string]string          `json:"proxy_command_approvals,omitempty"`
+	LoginSteps            map[string]savedLoginSteps `json:"login_steps,omitempty"`
 	// Only the rules sync. Permission to answer automatically stays here.
 	AutofillApprovals map[string]string `json:"autofill_approvals,omitempty"`
 	// CommandCompletionMode is the completion mode as one value: "off", "list"
@@ -566,7 +575,33 @@ type savedSession struct {
 	RemoteDirectory string `json:"remote_directory,omitempty"`
 	// LocalShell is the shell this local tab was opened with; empty follows the default.
 	LocalShell string `json:"local_shell,omitempty"`
+	// MuxName is the multiplexer session a tab the multiplexer panel opened
+	// is attached to, of program MuxProgram (muxsession.Kind.Program). Such a
+	// session outlives the app on its host, so the restored tab attaches to
+	// it again. MuxSource is the 1-based position in the saved tabs of the
+	// tab it was opened from, whose connection it borrows, or 0.
+	MuxName    string `json:"mux_name,omitempty"`
+	MuxProgram string `json:"mux_program,omitempty"`
+	MuxSource  int    `json:"mux_source,omitempty"`
 	savedTransport
+}
+
+// persisted reports whether the tab is saved with the workspace: a tab of its
+// own shell, or one attached to a named multiplexer session that can be
+// attached to again. Other command tabs (a container's shell) end with the
+// app.
+func (session *Session) persisted() bool {
+	return session.containerCommand == "" || session.muxName != ""
+}
+
+// muxKindOfProgram reads a saved MuxProgram.
+func muxKindOfProgram(program string) (muxsession.Kind, bool) {
+	for _, kind := range muxsession.Kinds {
+		if kind.Program() == program {
+			return kind, true
+		}
+	}
+	return 0, false
 }
 
 const maxRestoredSessions = 32
@@ -772,6 +807,7 @@ func (state *State) snapshot() savedState {
 		SSHAgent:                   savedAgent,
 		SSHAgentPath:               savedAgentPath,
 		TerminalFontSize:           int(state.terminalFontSize),
+		TerminalFontSizeBase:       int(state.terminalFontSizeBase),
 		InterfaceTextSize:          int(state.interfaceTextSize),
 		InterfaceFont:              state.uiFont.family,
 		InterfaceFontMain:          state.uiFont.main,
@@ -784,6 +820,7 @@ func (state *State) snapshot() savedState {
 		TerminalFind:               state.terminalFindPrefs,
 		TerminalFindHistory:        slices.Clone(state.terminalFindHistory),
 		TerminalScrollback:         state.terminalScrollback,
+		ScrollbackUnlimited:        state.terminalScrollbackUnlimited,
 		WorkspaceMaxPanes:          state.workspaceMaxPanes,
 		TerminalCursor:             state.terminalCursorStyle.String(),
 		TerminalCursorProgram:      state.terminalCursorProgram,
@@ -834,6 +871,7 @@ func (state *State) snapshot() savedState {
 		TerminalBellOff:            state.terminalBellOff,
 		TerminalLigaturesOff:       state.terminalLigaturesOff,
 		TerminalCommandBlocks:      state.terminalCommandBlocks,
+		TerminalSixelCompatMode:    state.terminalSixelCompatMode,
 		ShellIntegrationOff:        state.shellIntegrationOff,
 		TerminalPasteConfirmOff:    state.pasteConfirmOff,
 		TerminalPasteLineDelayMS:   state.pasteLineDelayMS,
@@ -875,6 +913,7 @@ func (state *State) snapshot() savedState {
 		SFTPParallel:               state.sftpParallel,
 		SFTPKeepTimes:              notifyString(state.sftpKeepTimesOff),
 		SFTPSymlinks:               sftpSymlinkModePersist(state.sftpSymlinkMode),
+		SFTPCompressFolders:        state.sftpCompressFolders,
 		SFTPFollow:                 notifyString(state.sftpFollowOff),
 		SFTPTerminalFollow:         state.sftpTerminalFollow,
 		SFTPPathInput:              state.sftpPathInput,
@@ -911,6 +950,8 @@ func (state *State) snapshot() savedState {
 		TrayHintShown:              state.trayHintShown,
 		TrayIconOff:                state.trayIconOff,
 		JMSHandlerPrevious:         state.jmsHandlerPrevious,
+		JMSHandlerPending:          state.jmsHandlerPendingPrevious,
+		JMSHandlerPendingHandler:   state.jmsHandlerPendingHandler,
 		UpdateSkipped:              state.update.skipped,
 		ShortcutVersion:            shortcutSchemaVersion,
 		ShortcutDefaultsGeneration: shortcutDefaultsGeneration,
@@ -982,6 +1023,12 @@ func (state *State) snapshot() savedState {
 	}
 	saved.AgentHostMode = state.agentHostMode.saved()
 	for _, host := range state.hosts {
+		if host.loginSteps.key() != "" {
+			if saved.LoginSteps == nil {
+				saved.LoginSteps = make(map[string]savedLoginSteps)
+			}
+			saved.LoginSteps[host.CatalogID] = host.loginSteps
+		}
 		saved.Hosts = append(saved.Hosts, savedHost{
 			ID: host.CatalogID, Label: host.Label, Group: host.Group, Tags: splitHostTags(host), Notes: host.Notes, Icon: host.Icon.String(), Color: host.Color,
 			Address: host.Address, User: host.User, Port: host.Port, System: host.System.String(),
@@ -1043,25 +1090,36 @@ func (state *State) snapshot() savedState {
 			ViaShell: route.ViaShell, RelayCommand: route.Relay,
 		})
 	}
+	// The position each saved tab gets, so a multiplexer tab can name the tab
+	// it was opened from wherever that one stands.
+	savedPosition := make(map[uint32]int, len(state.sessions))
+	for index := range state.sessions {
+		if session := &state.sessions[index]; session.persisted() {
+			savedPosition[session.ID] = len(savedPosition) + 1
+		}
+	}
 	for index := range state.sessions {
 		session := &state.sessions[index]
-		if session.containerCommand != "" {
+		if !session.persisted() {
 			continue
 		}
+		var entry savedSession
 		if session.HostID == localHostID {
-			saved.Sessions = append(saved.Sessions, savedSession{CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Local: true, LocalDirectory: session.localDirectory, LocalShell: session.host.localShell})
-			if session.ID == state.activeSessionID {
-				saved.ActiveSession = len(saved.Sessions)
+			entry = savedSession{CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Local: true, LocalDirectory: session.localDirectory, LocalShell: session.host.localShell}
+		} else {
+			entry = savedSession{
+				CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Address: session.host.Address, User: session.host.User,
+				Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0, QuickConnect: session.HostID == 0 && session.host.quickConnect && session.usernameAsked,
+				CatalogID: session.savedCatalogID(), RemoteDirectory: session.startDirectory, LocalDirectory: session.localDirectory,
+				WorkspaceCommand: session.workspaceCommand,
+				savedTransport:   session.host.transport(),
 			}
-			continue
 		}
-		saved.Sessions = append(saved.Sessions, savedSession{
-			CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Address: session.host.Address, User: session.host.User,
-			Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0, QuickConnect: session.HostID == 0 && session.host.quickConnect && session.usernameAsked,
-			CatalogID: session.savedCatalogID(), RemoteDirectory: session.startDirectory, LocalDirectory: session.localDirectory,
-			WorkspaceCommand: session.workspaceCommand,
-			savedTransport:   session.host.transport(),
-		})
+		if session.muxName != "" {
+			entry.MuxName, entry.MuxProgram, entry.MuxSource = session.muxName, session.muxKind.Program(), savedPosition[session.muxSource]
+			entry.WorkspaceCommand = WorkspaceCommand{}
+		}
+		saved.Sessions = append(saved.Sessions, entry)
 		if session.ID == state.activeSessionID {
 			saved.ActiveSession = len(saved.Sessions)
 		}
@@ -1092,6 +1150,9 @@ func (state *State) snapshot() savedState {
 	saved.HostPrivacyShowAddress = !state.hostPrivacy.maskAddress
 	saved.HostPrivacyShowUser = !state.hostPrivacy.maskUser
 	saved.HostPrivacyShowNotes = !state.hostPrivacy.maskNotes
+	if state.pendingSSHDebugLog != nil {
+		saved.ConnectionDebugLog = *state.pendingSSHDebugLog
+	}
 	saved.Background = state.savedBackgroundValue()
 	if len(state.workspaceTabs) > 0 {
 		deck := state.savedWorkspaceDeck()
@@ -1471,6 +1532,11 @@ func (state *State) restoreLocal(saved savedState) {
 	state.terminalTransparency.Value = float32(min(max(saved.TerminalTransparency, 0), 100))
 	state.terminalBlur.Value = float32(min(max(saved.TerminalBlur, 0), 100))
 	state.setTerminalFontSize(float32(saved.TerminalFontSize))
+	if saved.TerminalFontSizeBase > 0 {
+		state.terminalFontSizeBase = normalizeTerminalFontSize(float32(saved.TerminalFontSizeBase))
+	} else {
+		state.terminalFontSizeBase = state.terminalFontSize
+	}
 	state.fonts.family, state.fonts.classic = "", terminalFontFaceFromString(saved.TerminalFontFace) == gfx.MonoClassic
 	if family := strings.TrimSpace(saved.TerminalFontFamily); family != "" && gfx.MonoFamily(family) != gfx.MonoSystem {
 		state.fonts.family, state.fonts.classic = family, false
@@ -1605,7 +1671,12 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalOption = terminalOptionModeFromString(saved.TerminalOption)
 	recorded, specified := recordedShortcuts(saved.Shortcuts)
 	state.shortcuts = recorded
-	state.setTerminalScrollback(normalizeTerminalScrollback(saved.TerminalScrollback))
+	previousScrollbackUnlimited := state.terminalScrollbackUnlimited
+	state.terminalScrollbackUnlimited = saved.ScrollbackUnlimited
+	scrollbackChanged := state.setTerminalScrollback(normalizeTerminalScrollback(saved.TerminalScrollback))
+	if !scrollbackChanged && previousScrollbackUnlimited != state.terminalScrollbackUnlimited {
+		state.applyTerminalScrollback()
+	}
 	state.setWorkspaceMaxPanes(saved.WorkspaceMaxPanes)
 	state.terminalCursorStyle = terminalCursorStyleFromString(saved.TerminalCursor)
 	state.terminalCursorProgram = saved.TerminalCursorProgram
@@ -1770,6 +1841,10 @@ func (state *State) restoreShared(saved savedState) {
 	clear(state.hosts)
 	clear(state.hostGroups)
 	state.hosts, state.nextHostID = decodeHosts(saved.Hosts, known, state.nextHostID)
+	for i := range state.hosts {
+		h := &state.hosts[i]
+		h.loginSteps = saved.LoginSteps[h.CatalogID]
+	}
 	unmerged := state.hosts
 	var merges []hostMerge
 	state.hosts, merges = mergeSameHosts(state.hosts)
@@ -1797,6 +1872,7 @@ func (state *State) restoreShared(saved savedState) {
 		}
 		saved = folded
 	}
+	state.applyTerminalSixelCompatMode(saved.TerminalSixelCompatMode)
 	state.templates = state.templates[:0]
 	for _, template := range saved.WorkspaceTemplates {
 		if normalized, err := normalizeWorkspaceTemplate(template); err == nil {
@@ -1984,6 +2060,10 @@ func (state *State) restoreSessions(entries []savedSession, active int) []uint32
 		if len(state.sessions) == maxRestoredSessions {
 			break
 		}
+		muxKind, muxOK := muxKindOfProgram(entry.MuxProgram)
+		if entry.MuxName != "" && (!muxOK || !muxKind.ValidNameFor(entry.MuxName)) {
+			continue // a session this build cannot attach to is no shell tab
+		}
 		host, ok := state.restoreSessionHost(entry)
 		if !ok {
 			continue
@@ -2018,10 +2098,50 @@ func (state *State) restoreSessions(entries []savedSession, active int) []uint32
 		} else {
 			session.setStartDirectory(entry.RemoteDirectory)
 		}
+		if entry.MuxName != "" {
+			// A multiplexer tab attaches to its session again, as it does
+			// when its connection drops (reattachMux).
+			session.muxName, session.muxKind = entry.MuxName, muxKind
+			session.containerCommand = muxKind.AttachCommand(entry.MuxName)
+			session.commandSeesHostFiles = true
+			session.workspaceCommand = WorkspaceCommand{}
+		}
 		sourceSessions[sourceIndex] = session.ID
 		state.nextSessionID++
 		if sourceIndex+1 == active {
 			state.activeSessionID = session.ID
+		}
+	}
+	// A multiplexer tab borrows the connection of the tab it was opened from,
+	// once both are back.
+	for sourceIndex, entry := range entries {
+		id := sourceSessions[sourceIndex]
+		if id == 0 || entry.MuxSource < 1 || entry.MuxSource > len(sourceSessions) || entry.MuxSource == sourceIndex+1 {
+			continue
+		}
+		if session, ok := state.sessionByIDPointer(id); ok && session.muxName != "" {
+			if source := sourceSessions[entry.MuxSource-1]; source != 0 {
+				session.muxSource = source
+			}
+		}
+	}
+	// Each names its host as the shell tab it was first opened from does,
+	// which a rename in the panel finds it by.
+	for index := range state.sessions {
+		if session := &state.sessions[index]; session.muxName != "" {
+			root := session
+			for range state.sessions {
+				source, ok := state.sessionByIDPointer(root.muxSource)
+				if root.muxSource == 0 || !ok {
+					break
+				}
+				root = source
+			}
+			// Only a saved host's name holds before the tab dials: a typed
+			// host's takes the route it is reached by, known once it has.
+			if root != session && root.muxName == "" && root.host.CatalogID != "" {
+				session.muxHost = muxSharedKeyOf(root)
+			}
 		}
 	}
 	if state.activeSessionID == 0 && len(state.sessions) > 0 {
@@ -2066,6 +2186,10 @@ func (state *State) restoreSessionHost(entry savedSession) (Host, bool) {
 			// gone is dropped rather than reopened on its neighbour.
 			for _, saved := range state.hosts {
 				if saved.CatalogID == entry.CatalogID {
+					if entry.MuxName != "" && host.isWSL() && saved.isWSL() && host.Address != "" {
+						// A mux tab was pinned to its running distribution and user.
+						saved.Address, saved.User, saved.System = host.Address, host.User, host.System
+					}
 					return saved, true
 				}
 			}

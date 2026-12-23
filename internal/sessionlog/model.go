@@ -103,10 +103,14 @@ const (
 	ReasonTrackingOff
 	ReasonProcessRestart
 	ReasonUnknown
+	// ReasonSessionEnded is the server ending the session on purpose: it
+	// logged the user off, another connection took the session over, or it
+	// shut down. It is not a network loss, so it is not retried.
+	ReasonSessionEnded
 )
 
 func (reason Reason) valid() bool {
-	return reason >= ReasonNone && reason <= ReasonUnknown
+	return reason >= ReasonNone && reason <= ReasonSessionEnded
 }
 
 // EventKind is one step in a session's timeline.

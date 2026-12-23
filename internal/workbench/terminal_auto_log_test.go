@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,8 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"motty/internal/outputlog"
 	"motty/internal/sshconn"
 )
 
@@ -113,7 +116,7 @@ func TestAutoOutputLogScopeAndManualFallback(t *testing.T) {
 	term.shell = &fakeShell{done: make(chan struct{})}
 	state.sessions = []Session{{ID: 1, term: term}}
 	session := &state.sessions[0]
-	for _, h := range []Host{{ID: localHostID}, {Protocol: protocolSerial}, {Protocol: protocolWSL}, {Protocol: protocolADB}} {
+	for _, h := range []Host{{ID: localHostID}, {Protocol: protocolVNC}, {Protocol: protocolWSL}, {Protocol: protocolADB}} {
 		session.host = h
 		state.startAutoOutputLog(session)
 		if term.outputLog.active {
@@ -168,5 +171,128 @@ func TestAutoOutputLogRedirectAndDisable(t *testing.T) {
 		if err != nil || string(data) != want {
 			t.Fatalf("log=%q, %v; want %q", data, err, want)
 		}
+	}
+}
+
+func TestAutoOutputLogSerialProtocol(t *testing.T) {
+	dir := t.TempDir()
+	state := newTestState(t, testOptions(t))
+	state.autoLog = autoLogSettings{Enabled: true, Directory: dir}
+	term := newTerminal(80, 24)
+	term.shell = &fakeShell{done: make(chan struct{})}
+	state.sessions = []Session{{ID: 1, term: term}}
+	session := &state.sessions[0]
+	session.host = Host{Protocol: protocolSerial, Label: "serial console", Address: "COM3"}
+	state.startAutoOutputLog(session)
+	if term.outputLog.auto == nil || !term.outputLog.active {
+		t.Fatal("serial connection was not logged")
+	}
+	w := term.outputLog.auto
+	state.appendTerminalOutputLog(term, []byte("boot ok\r\n"))
+	state.flushTerminalOutputLog(term)
+	state.closeAutoOutputLog(term)
+	select {
+	case <-w.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("log writer did not finish")
+	}
+	if w.err != nil {
+		t.Fatal(w.err)
+	}
+	paths, err := filepath.Glob(filepath.Join(dir, "*", "*.txt"))
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("files = %v, %v", paths, err)
+	}
+	if data, err := os.ReadFile(paths[0]); err != nil || string(data) != "boot ok\r\n" {
+		t.Fatalf("log = %q, %v", data, err)
+	}
+}
+
+func typeAutoLogStepper(t *testing.T, state *State, id gfx.ID, value string) {
+	t.Helper()
+	state.Click(id)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
+	input := state.WindowConfig(app.Config{}).TextInput(app.TextInputContext{ID: id})
+	if input == nil {
+		t.Fatalf("stepper %v has no page editor", id)
+	}
+	input.Editor.Insert(value)
+	state.Key(gfx.KeyEvent{Target: id, Key: gfx.KeyEnter})
+}
+
+func TestAutoLogRotationSettingsPersistAndClamp(t *testing.T) {
+	dir := t.TempDir()
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.autoLog = autoLogSettings{Enabled: true, Directory: dir}
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalBehavior)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
+	typeAutoLogStepper(t, state, hitAutoLogSegmentValue, "50")
+	typeAutoLogStepper(t, state, hitAutoLogKeepValue, "10")
+	if state.autoLog.fileSizeMB() != 50 || state.autoLog.keepFiles() != 10 {
+		t.Fatalf("rotation settings = %d MiB, %d files", state.autoLog.fileSizeMB(), state.autoLog.keepFiles())
+	}
+	state.Close()
+	restored := newTestState(t, options)
+	if restored.autoLog.fileSizeMB() != 50 || restored.autoLog.keepFiles() != 10 {
+		t.Fatalf("restored rotation settings = %d MiB, %d files", restored.autoLog.fileSizeMB(), restored.autoLog.keepFiles())
+	}
+	restored.Click(hitSettings)
+	restored.selectSettingsCategory(settingsTerminal)
+	restored.selectSettingsTab(settingsTabTerminalBehavior)
+	restored.Paint(&canvas, gfx.Size{Width: 1400, Height: 3400})
+	restored.Click(hitAutoLogSegmentPlus)
+	restored.Click(hitAutoLogKeepPlus)
+	if restored.autoLog.fileSizeMB() != 50+autoLogFileSizeStep || restored.autoLog.keepFiles() != 11 {
+		t.Fatalf("stepped rotation settings = %d MiB, %d files", restored.autoLog.fileSizeMB(), restored.autoLog.keepFiles())
+	}
+	typeAutoLogStepper(t, restored, hitAutoLogSegmentValue, "9999")
+	typeAutoLogStepper(t, restored, hitAutoLogKeepValue, "0")
+	if restored.autoLog.fileSizeMB() != outputlog.MaxSegmentMiB || restored.autoLog.keepFiles() != outputlog.MinMaxFiles {
+		t.Fatalf("clamped rotation settings = %d MiB, %d files", restored.autoLog.fileSizeMB(), restored.autoLog.keepFiles())
+	}
+	restored.Close()
+}
+
+func TestAutoLogSettingsApplyToRunningWriter(t *testing.T) {
+	dir := t.TempDir()
+	state := newTestState(t, testOptions(t))
+	state.autoLog = autoLogSettings{Enabled: true, Directory: dir}
+	w := &autoOutputWriter{}
+	term := newTerminal(80, 24)
+	term.outputLog = terminalOutputLog{auto: w, active: true}
+	state.sessions = []Session{{ID: 1, term: term}}
+	next := state.autoLog
+	next.FileSizeMB = 50
+	next.KeepFiles = 10
+	state.applyAutoLog(next)
+	if w.segmentMB.Load() != 50 || w.keepFiles.Load() != 10 || w.days.Load() != 30 {
+		t.Fatalf("writer policy = %d MiB, %d files, %d days", w.segmentMB.Load(), w.keepFiles.Load(), w.days.Load())
+	}
+	term.outputLog = terminalOutputLog{}
+	state.Close()
+}
+
+func TestAutoLogPendingBufferIsBounded(t *testing.T) {
+	w := &autoOutputWriter{ready: make(chan struct{}, 1), done: make(chan struct{})}
+	big := make([]byte, outputLogMaxPending+1)
+	if err := w.enqueue(big); !errors.Is(err, errLogBacklog) {
+		t.Fatalf("over-budget enqueue: %v", err)
+	}
+	if len(w.pending) != 0 {
+		t.Fatalf("rejected bytes were buffered: %d", len(w.pending))
+	}
+	if err := w.enqueue(big[:outputLogMaxPending]); err != nil {
+		t.Fatalf("full budget enqueue: %v", err)
+	}
+	if err := w.enqueue([]byte("x")); !errors.Is(err, errLogBacklog) {
+		t.Fatalf("enqueue past budget: %v", err)
+	}
+	if len(w.pending) != outputLogMaxPending {
+		t.Fatalf("pending = %d, want %d", len(w.pending), outputLogMaxPending)
 	}
 }

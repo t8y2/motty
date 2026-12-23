@@ -34,9 +34,9 @@ type notePageUI struct {
 	// library is the width of the library beside the note, and side and panel
 	// the two splits of the panel beside the terminals. Their positions are in
 	// pixels, as the application's own saved fields are.
-	library, side, panel                                        ui.SplitterState
-	title, query, inline, picker, find                          ui.Field
-	titleBound, queryBound, inlineBound, pickerBound, findBound bool
+	library, side, panel                             ui.SplitterState
+	title, query, inline, picker                     ui.Field
+	titleBound, queryBound, inlineBound, pickerBound bool
 	// modes shares the three mode actions' outline and outer corners, keeping
 	// the application-owned identities and selection.
 	modes buttongroup.Group
@@ -83,6 +83,11 @@ func (state *State) ensureNotePage(n *notesUI, kind noteSurfaceKind) *notePageUI
 	p.tree.Node = func(i int) ui.TreeNode { return state.noteTreeNode(n, i) }
 	p.tree.Key = func(i int) int { return n.noteTreeKey(i) }
 	p.tree.Label = func(i int) string { return n.view.treeScratch.rows[i].label }
+	p.tree.Selection = &n.view.selection
+	p.tree.Selectable = func(i int) bool {
+		rows := n.view.treeScratch.rows
+		return i >= 0 && i < len(rows) && rows[i].id != "" && !rows[i].folder
+	}
 	p.node = p.tree.Node
 	p.label = p.tree.Label
 	p.content = func(i int) { state.declareNoteTreeRow(n, i) }
@@ -203,12 +208,12 @@ func selectedNoteNode(n *notesUI, e noteTreeEntry) bool {
 		return false
 	}
 	if n.page.kind == noteSurfaceSidebar {
-		return !e.folder && e.id == n.selected
+		return !e.folder && n.view.selection.Has(n.noteSelectionKey(e.id))
 	}
 	if e.folder {
 		return n.view.treeFolderSelection && n.folder == e.id
 	}
-	return n.selected == e.id && !n.view.treeFolderSelection
+	return !n.view.treeFolderSelection && n.view.selection.Has(n.noteSelectionKey(e.id))
 }
 
 // declareNoteTreeRow declares what one row of a notes tree holds: its icon, its
@@ -387,6 +392,8 @@ func (s *State) noteTreeRows(n *notesUI, side bool) {
 	}
 	walk("", 0)
 	sc.rows = rows
+	n.pruneNoteTreeSelection(rows)
+	n.seedNoteTreeSelection(rows)
 }
 
 func stableSortNoteFolders(folders []savedNoteFolder) {
@@ -407,8 +414,8 @@ func stableSortNotes(notes []savedNote) {
 	})
 }
 
-// noteTreeChanges applies what the user did to the declared tree: a chosen row,
-// a disclosure and a drop.
+// noteTreeChanges applies what the user did to the declared tree: a choice, a
+// chosen row, a disclosure and a drop.
 func (s *State) noteTreeChanges(n *notesUI, side bool) {
 	p := &n.page
 	rows := n.view.treeScratch.rows
@@ -418,6 +425,9 @@ func (s *State) noteTreeChanges(n *notesUI, side bool) {
 			n.view.expanded[e.id] = !n.view.expanded[e.id]
 			s.save()
 		}
+	}
+	if p.tree.Changed() {
+		s.noteTreeSelectionChanged(n, rows, side)
 	}
 	if i, ok := p.tree.Chosen(); ok && i >= 0 && i < len(rows) {
 		s.chooseNoteTreeRow(n, rows[i], side)
@@ -444,28 +454,35 @@ func (s *State) chooseNoteTreeRow(n *notesUI, e noteTreeEntry, side bool) {
 		}
 		n.folder = e.id
 		n.view.treeFolderSelection = true
+		s.resetNoteTreeSelection(n, "")
 		s.save()
 		return
 	}
-	if s.noteIndex(e.id) < 0 || e.id == n.selected {
-		if e.id == n.selected {
-			n.view.drawer = false
-			n.view.focus = hitNoteBody
-		}
+	if s.noteIndex(e.id) < 0 {
+		return
+	}
+	// A modified click or keyboard movement through a multiple choice keeps the
+	// tree's selection; noteTreeSelectionChanged has already moved the editor.
+	if info, clicked := ui.Canvas().ClickInfo(); clicked && info.Modifiers != 0 {
+		return
+	}
+	if s.noteSelectedCount(n) > 1 {
 		return
 	}
 	if side && n != &s.notes {
-		n.clearNoteImages()
-		n.error = ""
-		n.view.codeActions.source = ""
-		n.view.codeActions.targets = nil
-		n.selected = e.id
-		n.setPreviewScroll(0)
-		n.view.clearPreviewSelection()
-		s.syncNoteSidebar()
+		if n.selected != e.id {
+			s.storeNoteTreeSelection(n, e.id)
+		}
 		return
 	}
-	if !s.selectNote(e.id) {
+	if e.id == n.selected {
+		n.view.drawer = false
+		n.view.focus = hitNoteBody
+		return
+	}
+	// The tree's choice normally selected e.id before this runs; keep this path
+	// for a tree whose selection was not changed by the click.
+	if !s.storeNoteTreeSelection(n, e.id) {
 		return
 	}
 	n.view.treeFolderSelection = false

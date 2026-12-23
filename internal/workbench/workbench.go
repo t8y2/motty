@@ -20,6 +20,7 @@ import (
 	"motty/internal/localshell"
 	"motty/internal/sessionlog"
 	"motty/internal/sftpclient"
+	"motty/internal/sshagent"
 	"motty/internal/sshbrowser"
 	"motty/internal/sshconn"
 	"motty/internal/systemproxy"
@@ -270,6 +271,7 @@ var (
 	hitSettingsConnectionTimeout        = tree.ID(settingsHits, "connection-timeout")
 	hitSettingsX11ForgetAccess          = tree.ID(settingsHits, "x11-forget-devices")
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
+	hitSettingsScrollbackUnlimited      = tree.ID(settingsHits, "settings-scrollback-unlimited")
 	hitSettingsOutputSaveTime           = tree.ID(settingsHits, "settings-output-save-time")
 	hitSettingsCursorToggle             = tree.ID(settingsHits, "settings-cursor-blink")
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
@@ -283,6 +285,7 @@ var (
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
 	hitSettingsCommandBlocks            = tree.ID(settingsHits, "settings-command-blocks")
+	hitSettingsSixelCompatMode          = tree.ID(settingsHits, "settings-sixel-compat-mode")
 	hitSettingsShellIntegration         = tree.ID(settingsHits, "settings-shell-integration")
 	hitSettingsWordWrap                 = tree.ID(settingsHits, "settings-word-wrap")
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
@@ -1020,17 +1023,23 @@ type State struct {
 	// An entry whose shell this computer stops detecting simply sits unseen:
 	// lists follow detection, so an uninstalled shell is gone either way, and
 	// one that returns comes back hidden until the eye opens it again.
-	hiddenShells       []string
-	editorMenu         editorSelect
-	terminalFontSize   float32
-	terminalFontFace   gfx.MonoFace
-	terminalLineHeight ui.SliderState
-	terminalScrollback int
-	scrollbackEdit     numberStepperEdit
-	workspacePanesEdit numberStepperEdit
-	workspaceMaxPanes  int
-	terminalFindPrefs  terminalFindPreferences
-	findSettingsUI     terminalFindSettingsUI
+	hiddenShells     []string
+	editorMenu       editorSelect
+	terminalFontSize float32
+	// terminalFontSizeBase is the size chosen in settings. Ctrl+0 returns to it
+	// after a zoom shortcut or wheel changed the running terminalFontSize.
+	terminalFontSizeBase        float32
+	terminalFontFace            gfx.MonoFace
+	terminalLineHeight          ui.SliderState
+	terminalScrollback          int
+	terminalScrollbackUnlimited bool
+	scrollbackEdit              numberStepperEdit
+	autoLogFileSizeEdit         numberStepperEdit
+	autoLogKeepEdit             numberStepperEdit
+	workspacePanesEdit          numberStepperEdit
+	workspaceMaxPanes           int
+	terminalFindPrefs           terminalFindPreferences
+	findSettingsUI              terminalFindSettingsUI
 	// terminalFindHistory is the recent find queries offered by the bar's
 	// drop-down, most recent first; findHistoryOpen is that drop-down's state.
 	terminalFindHistory []string
@@ -1038,6 +1047,17 @@ type State struct {
 	// terminalZoomSaveTimer coalesces a primary+wheel burst into one save once the
 	// gesture settles; see scheduleTerminalZoomSave.
 	terminalZoomSaveTimer *time.Timer
+	// wheelTurnedAt is the window's clock when the wheel last turned, and
+	// wheelZoomGesture whether the gesture that notch belongs to may resize the
+	// font; see terminalWheelZoomGesture. They belong to the window, not a pane:
+	// momentum notches keep arriving after a tab or pane switch, and the
+	// terminal there would otherwise take its first notch with the primary
+	// modifier held for the start of a zoom gesture (issue #3839). wheelTurned
+	// tells a gesture's first notch from its next one: the clock may read zero,
+	// as it does in a window that has none.
+	wheelTurnedAt    time.Duration
+	wheelTurned      bool
+	wheelZoomGesture bool
 	// interfaceTextSize is the body text size the user chose, in logical pixels:
 	// the size the whole window's text is drawn at, apart from the terminal's own
 	// font size.
@@ -1053,6 +1073,7 @@ type State struct {
 	// connection's runtime check always reads the same switch even when the
 	// window that opened it reloaded or closed.
 	sshDebugLogProcess    *atomic.Bool
+	pendingSSHDebugLog    *bool // Snapshot override until the save succeeds.
 	defaultSSHPort        int
 	sshPortEdit           numberStepperEdit
 	connectionTimeoutEdit numberStepperEdit
@@ -1120,6 +1141,7 @@ type State struct {
 	sftpParallel         int
 	sftpKeepTimesOff     bool
 	sftpSymlinkMode      sftpclient.SymlinkMode
+	sftpCompressFolders  bool
 	sftpFollowOff        bool
 	sftpTerminalFollow   bool
 	sftpPathInput        bool
@@ -1187,6 +1209,11 @@ type State struct {
 	sftpBookmarks           []sftpBookmark
 	sftpLocalBookmarks      []string
 	secrets                 secretsUI
+	vaultSSHAgent           *sshagent.Service
+	vaultSSHAgentBroker     *sshagent.Broker
+	vaultSSHAgentEnabled    bool
+	vaultSSHAgentRequests   chan sshAgentSignRequest
+	vaultSSHAgentPending    *sshAgentSignRequest
 	shareConnections        shareConnectionsPolicy
 	tooltip                 components.HoverTooltip
 	selectTypeahead         selectTypeahead
@@ -1252,6 +1279,9 @@ type State struct {
 	// It is off in existing and new profiles so shells without Motty's marker
 	// integration retain the ordinary terminal appearance.
 	terminalCommandBlocks bool
+	// terminalSixelCompatMode hides Sixel from hosts that do not override it
+	// with their own SixelMode. It is off by default.
+	terminalSixelCompatMode bool
 	// shellIntegrationOff keeps Motty from writing its integration script into
 	// the remote shell of an SSH session. The script reports the folder and
 	// the prompt, which the folder following, the command blocks and the
@@ -1402,14 +1432,24 @@ type State struct {
 	// jmsHandlerQueried records that the system's jms:// handler was read;
 	// jmsHandlerFailed that the platform could not answer, so no switch is shown;
 	// jmsHandlerThisApp and jmsHandlerTarget are what it answered.
-	jmsHandlerQueried bool
-	jmsHandlerFailed  bool
-	jmsHandlerThisApp bool
-	jmsHandlerTarget  string
+	jmsHandlerQueried     bool
+	jmsHandlerFailed      bool
+	jmsHandlerThisApp     bool
+	jmsHandlerTarget      string
+	jmsHandlerAssociation string
+	jmsHandlerRouteErr    error
+	jmsHandlerFeedback    jmsHandlerFeedback
 	// jmsHandlerPrevious is the handler jms:// used before Motty claimed it, so
 	// turning the General setting off can put it back. It is this computer's own.
 	jmsHandlerPrevious string
-	sync               syncState
+	// jmsHandlerPendingPrevious is the association jms:// had before a claim the
+	// system has not finished (it waits for the user in the system settings), and
+	// jmsHandlerPendingHandler the handler it named. They are saved so a restart
+	// in between still hands jms:// back; they become jmsHandlerPrevious once the
+	// system routes jms:// to Motty. They are this computer's own.
+	jmsHandlerPendingPrevious string
+	jmsHandlerPendingHandler  string
+	sync                      syncState
 	// syncScope is what this installation lets cloud sync exchange. It is an
 	// installation setting, so two computers may sync different sets of content.
 	syncScope syncScope
@@ -1627,7 +1667,10 @@ func (state *State) Close() {
 	for id := range state.noteSidebars {
 		state.closeNoteSidebar(id)
 	}
+	clear(state.ai.openWorkspaces)
 	state.callbacksClosed.Store(true)
+	state.stopVaultSSHAgent()
+	state.vaultSSHAgentEnabled = false
 	state.closed = true
 	state.closeTabPreview()
 	state.remote.auto.enabled = false
@@ -1729,35 +1772,36 @@ func (state *State) Close() {
 func New(options Options) *State {
 	messages := i18n.For(i18n.English)
 	state := &State{
-		notes:              notesUI{noteDraft: &noteDraft{}},
-		options:            options.withDefaults(),
-		post:               options.Post,
-		setMenuBar:         options.SetMenuBar,
-		windowID:           max(1, options.WindowID),
-		elevated:           options.Elevated,
-		elevatedShell:      options.StartShell,
-		revealResults:      make(chan revealResult, 1),
-		nextSessionID:      1,
-		nextHostID:         1,
-		nextIdentityID:     1,
-		nextForwardID:      1,
-		forwardStarts:      make(chan forwardStartResult, 16),
-		nextProxyID:        1,
-		activeSection:      sectionHosts,
-		language:           i18n.English,
-		messages:           messages,
-		status:             messages.StatusReadyIdle,
-		viewport:           gfx.Size{Width: 1400, Height: 900},
-		terminalFontSize:   termFontSize,
-		terminalScrollback: scrollbackLines,
-		workspaceMaxPanes:  layoutcore.DefaultMaxPanes,
-		pasteLineDelayMS:   defaultPasteLineDelayMS,
-		terminalLineHeight: ui.SliderState{Value: terminalLineHeightDefault},
-		terminalFindPrefs:  defaultTerminalFindPreferences,
-		tabTitleMode:       tabTitleConnection,
-		tabDoubleClick:     tabDoubleClickTerminal,
-		startupReuse:       false,
-		startupEnabled:     true,
+		notes:                notesUI{noteDraft: &noteDraft{}},
+		options:              options.withDefaults(),
+		post:                 options.Post,
+		setMenuBar:           options.SetMenuBar,
+		windowID:             max(1, options.WindowID),
+		elevated:             options.Elevated,
+		elevatedShell:        options.StartShell,
+		revealResults:        make(chan revealResult, 1),
+		nextSessionID:        1,
+		nextHostID:           1,
+		nextIdentityID:       1,
+		nextForwardID:        1,
+		forwardStarts:        make(chan forwardStartResult, 16),
+		nextProxyID:          1,
+		activeSection:        sectionHosts,
+		language:             i18n.English,
+		messages:             messages,
+		status:               messages.StatusReadyIdle,
+		viewport:             gfx.Size{Width: 1400, Height: 900},
+		terminalFontSize:     termFontSize,
+		terminalFontSizeBase: termFontSize,
+		terminalScrollback:   scrollbackLines,
+		workspaceMaxPanes:    layoutcore.DefaultMaxPanes,
+		pasteLineDelayMS:     defaultPasteLineDelayMS,
+		terminalLineHeight:   ui.SliderState{Value: terminalLineHeightDefault},
+		terminalFindPrefs:    defaultTerminalFindPreferences,
+		tabTitleMode:         tabTitleConnection,
+		tabDoubleClick:       tabDoubleClickTerminal,
+		startupReuse:         false,
+		startupEnabled:       true,
 		// The defaults a fresh window starts from, before the saved state is
 		// read: the same ones a state file that says nothing gets.
 		hostCatalog:           hostCatalog{systemUser: systemLogin(), connectionTimeout: 10 * time.Second, connectionKeepAlive: defaultConnectionKeepAlive},
@@ -2120,6 +2164,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 			}
 		}
 	case modalNewHost:
+		if e := state.editor.stepInput(hit); e != nil {
+			return e
+		}
 		if hit == hitDialogTags {
 			return &state.hostTagPicker().control.Query
 		}
@@ -2432,6 +2479,12 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.scrollbackEdit.editing && id != hitSettingsScrollbackValue && id != hitSettingsScrollbackMinus && id != hitSettingsScrollbackPlus {
 		state.commitScrollbackEdit()
 	}
+	if state.autoLogFileSizeEdit.editing && id != hitAutoLogSegmentValue && id != hitAutoLogSegmentMinus && id != hitAutoLogSegmentPlus {
+		state.commitAutoLogFileSizeEdit()
+	}
+	if state.autoLogKeepEdit.editing && id != hitAutoLogKeepValue && id != hitAutoLogKeepMinus && id != hitAutoLogKeepPlus {
+		state.commitAutoLogKeepEdit()
+	}
 	if state.workspacePanesEdit.editing && id != hitSettingsWorkspacePanesValue && id != hitSettingsWorkspacePanesMinus && id != hitSettingsWorkspacePanesPlus {
 		state.commitWorkspacePanesEdit()
 	}
@@ -2724,7 +2777,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.clickHostGroupActions(id) || state.clickTabMenu(id) {
 		return
 	}
-	if state.clickCancelTOTPWait(id) || state.clickPasteStop(id) || state.clickWorkspaceCommand(id) {
+	if state.clickExpectCancel(id) || state.clickCancelTOTPWait(id) || state.clickPasteStop(id) || state.clickWorkspaceCommand(id) {
 		return
 	}
 	if state.clickCommandsDrawer(id) {
@@ -3148,6 +3201,7 @@ func (state *State) endSession(id uint32, keepPane bool) {
 			_, _ = state.deck.RemoveWorkspace(workspaceID, nil)
 			delete(state.temporaryWorkspaceLayouts, workspaceID)
 			delete(state.managedWorkspaceLayouts, workspaceID)
+			delete(state.ai.openWorkspaces, workspaceID)
 			state.clearWorkspaceBroadcast(workspaceID)
 		} else if remaining < 2 {
 			state.setTabBroadcast(workspaceID, false)
@@ -3311,6 +3365,7 @@ func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
 		return
 	}
 	state.closeNoteSidebar(id)
+	delete(state.ai.openWorkspaces, id)
 	delete(state.temporaryWorkspaceLayouts, id)
 	delete(state.managedWorkspaceLayouts, id)
 	state.clearWorkspaceBroadcast(id)
@@ -3356,6 +3411,12 @@ func (state *State) reconnect(session *Session) {
 	}
 	session.pendingExecute = pendingSFTPExecute{}
 	if session.muxName != "" {
+		// Connect is the user's: it dials on its own if it has to, and may
+		// ask. A look already on its way for the restore answers to it.
+		session.muxRestoring, session.autoRestore = false, false
+		if session.muxChecking {
+			session.muxManual = true
+		}
 		state.reattachMux(session)
 		return
 	}
@@ -3366,7 +3427,7 @@ func (state *State) reconnect(session *Session) {
 // clickHostDialog handles the New Host dialog. Clicks on its fields only move
 // focus, which the runtime already did; clicks anywhere else are swallowed.
 func (state *State) clickHostDialog(id gfx.ID) {
-	if state.clickHostGroupPicker(id) {
+	if state.clickExpect(id) || state.clickHostGroupPicker(id) {
 		return
 	}
 	if state.clickHostTags(id) {
@@ -3584,6 +3645,9 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		if parsed.alternateShell != "" {
 			chosen.AlternateShell = parsed.alternateShell
 		}
+		if parsed.desktopSize != (desktopSize{}) {
+			chosen.DesktopWidth, chosen.DesktopHeight = parsed.desktopSize.width, parsed.desktopSize.height
+		}
 		if parsed.interactiveOnly {
 			chosen.InteractiveOnly = true
 		}
@@ -3626,7 +3690,8 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	adhoc := Host{
 		Label: parsed.host, Address: parsed.host, User: user, Port: port,
 		Protocol: parsed.protocol, Terminal: parsed.terminal, ViaSSH: parsed.viaSSH,
-		AlternateShell:  parsed.alternateShell,
+		AlternateShell: parsed.alternateShell,
+		DesktopWidth:   parsed.desktopSize.width, DesktopHeight: parsed.desktopSize.height,
 		InteractiveOnly: parsed.interactiveOnly, quickConnect: parsed.quickConnect,
 	}
 	state.setLinkPassword(&adhoc, parsed.password)
@@ -3942,6 +4007,12 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsTerminal, hitSettingsScrollbackValue, state.beginScrollbackEdit); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsTerminal, hitAutoLogSegmentValue, state.beginAutoLogFileSizeEdit); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsTerminal, hitAutoLogKeepValue, state.beginAutoLogKeepEdit); handled {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsGeneral, hitSettingsWorkspacePanesValue, state.beginWorkspacePanesEdit); handled {
@@ -4436,7 +4507,7 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	}
 	// A tooltip is the topmost transient thing when no popup menu is open:
 	// Escape hides it before it can reach a dialog or the page.
-	if event.Key == gfx.KeyEscape && state.openMenuScroll() == nil && state.tooltip.Dismiss() {
+	if event.Key == gfx.KeyEscape && state.openMenuScroll() == nil && !state.aiMenuShown() && state.tooltip.Dismiss() {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if result, handled := state.workspaceTemplateDeleteKey(event); handled {

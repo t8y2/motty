@@ -102,6 +102,16 @@ var deniedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"),
 }
 
+// tunFakeIP lists the reserved ranges TUN proxies commonly use for fake-IP
+// mode: RFC 2544 benchmarking for IPv4 and the unassigned part of unique local
+// addresses for IPv6. The proxy answers DNS with an address here and maps it
+// back to the real destination when the app connects. Only resolved hostnames
+// may use these ranges; a literal address in one stays blocked as non-public.
+var tunFakeIP = []netip.Prefix{
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("fc00::/18"),
+}
+
 func public(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() {
@@ -113,6 +123,19 @@ func public(ip netip.Addr) bool {
 		}
 	}
 	return true
+}
+
+func resolvedPublic(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if public(ip) {
+		return true
+	}
+	for _, prefix := range tunFakeIP {
+		if prefix.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) addresses(ctx context.Context, u *url.URL) ([]netip.Addr, error) {
@@ -139,7 +162,7 @@ func (c *Client) addresses(ctx context.Context, u *url.URL) ([]netip.Addr, error
 	var out []netip.Addr
 	for _, ip := range ips {
 		ip = ip.Unmap()
-		if !public(ip) {
+		if !resolvedPublic(ip) {
 			return nil, errors.New("host resolves to a non-public address")
 		}
 		out = append(out, ip)

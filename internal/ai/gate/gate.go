@@ -142,6 +142,8 @@ const (
 
 // Gate decides and runs tool calls.
 type Gate struct {
+	// Settings binds local settings to the caller's window and approval UI.
+	Settings func(context.Context, string, []byte) Result
 	// NotesEnabled makes the note tools reachable through a backend that
 	// implements NotesBackend: the in-app agent and the external servers that
 	// offer the library.
@@ -154,12 +156,13 @@ type Gate struct {
 	// the user's explicit request, not the MCP access level.
 	NotesWriteFullAccess bool
 	// HostManageEnabled makes the host catalog tools reachable through a
-	// backend that implements HostManageBackend. Only the window-free server
-	// sets it.
+	// backend that implements HostManageBackend. The window-free server and the
+	// in-app agent set it.
 	HostManageEnabled bool
 	// HostWriteFullAccess refuses both host catalog tools outside ModeAllowAll.
-	// It is set wherever HostManageEnabled is, so reading the whole catalog is
-	// no more available than changing it.
+	// The window-free server sets it, so reading the whole catalog is no more
+	// available than changing it; the in-app agent leaves it false and asks the
+	// user before each edit.
 	HostWriteFullAccess bool
 	// ForwardManageEnabled makes the saved port forward tools reachable through
 	// a backend that implements ForwardManageBackend. Only the window-free server
@@ -279,6 +282,12 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 	}
 	if g.Mode == ModeObserve && spec.Kind != tools.Read {
 		return Result{Text: "this connection is read-only: " + name + " is not allowed", IsError: true, Denied: true}
+	}
+	if name == tools.NameSettingsSearch || name == tools.NameSettingsSet {
+		if g.Settings == nil {
+			return Result{Text: "settings unavailable", IsError: true, Denied: true}
+		}
+		return g.Settings(ctx, name, raw)
 	}
 	if name == tools.NameNoteQuery || name == tools.NameNoteEdit {
 		return g.runNotesTool(ctx, name, raw)

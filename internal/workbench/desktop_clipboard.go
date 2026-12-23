@@ -80,7 +80,7 @@ func (state *State) desktopTextForOffer() (text string, held bool) {
 
 // Two visible windows must never both share the clipboard.
 func (state *State) desktopHasInput(view *desktopView) bool {
-	return !state.windowInactive && state.selectedDesktop(view)
+	return !view.readOnly && !state.windowInactive && state.selectedDesktop(view)
 }
 
 // selectedDesktop keeps all keyboard ownership checks except window activation.
@@ -93,7 +93,7 @@ func (state *State) selectedDesktop(view *desktopView) bool {
 }
 
 func (state *State) ownsDesktopClipboard(view *desktopView) bool {
-	return view.clipboard && state.desktopHasInput(view)
+	return !view.readOnly && view.clipboard && state.desktopHasInput(view)
 }
 
 // A notification may refer to the text we just put on the clipboard.
@@ -130,7 +130,7 @@ func (state *State) syncDesktopSharing(view *desktopView) {
 		// clipboard here. Protect it when a desktop next shares it.
 		*state.desktopTextHold() = desktopClipboardHold{unread: true}
 	}
-	active := focused && view.clipboard
+	active := focused && view.clipboard && !view.readOnly
 	if view.shareKnown && active == view.shareActive {
 		return
 	}

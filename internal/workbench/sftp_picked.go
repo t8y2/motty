@@ -233,9 +233,11 @@ func (state *State) downloadSFTPFolderToPage(view *sftpView, row sftpRow) {
 // sink the user chose.
 func (state *State) queuePickedSFTPFolderDownload(view *sftpView, entry sftpclient.Entry, sink *app.FileSink) {
 	writer := &pickedSinkWriter{sink: sink}
-	_, queued := view.worker.QueueZipDownload(path.Join(view.path, entry.Name), writer, func(err error) {
+	var id uint64
+	id, queued := view.worker.QueueZipDownload(path.Join(view.path, entry.Name), writer, func(err error) {
+		skipped := isPickedDownloadSkipped(view.worker, id)
 		state.aiPost(func(state *State) {
-			state.finishPickedSFTPDownload(view, sink, err)
+			state.finishPickedSFTPDownload(view, sink, err, skipped)
 		})
 	})
 	if !queued {
@@ -253,9 +255,11 @@ func (state *State) queuePickedSFTPFolderDownload(view *sftpView, entry sftpclie
 // queuePickedSFTPDownload streams one remote file into the sink the user chose.
 func (state *State) queuePickedSFTPDownload(view *sftpView, entry sftpclient.Entry, sink *app.FileSink) {
 	writer := &pickedSinkWriter{sink: sink}
-	_, queued := view.worker.QueueDownloadTo(path.Join(view.path, entry.Name), writer, func(err error) {
+	var id uint64
+	id, queued := view.worker.QueueDownloadTo(path.Join(view.path, entry.Name), writer, func(err error) {
+		skipped := isPickedDownloadSkipped(view.worker, id)
 		state.aiPost(func(state *State) {
-			state.finishPickedSFTPDownload(view, sink, err)
+			state.finishPickedSFTPDownload(view, sink, err, skipped)
 		})
 	})
 	if !queued {
@@ -270,15 +274,28 @@ func (state *State) queuePickedSFTPDownload(view *sftpView, entry sftpclient.Ent
 	state.refreshSFTPTransfers(view)
 }
 
+func isPickedDownloadSkipped(worker *sftpclient.Worker, id uint64) bool {
+	if worker == nil || id == 0 {
+		return false
+	}
+	for _, snapshot := range worker.Transfers(nil) {
+		if snapshot.ID == id {
+			return snapshot.Skipped.Files > 0 && snapshot.FilesTotal == 1 && snapshot.BytesTotal == 0 && snapshot.BytesDone == 0
+		}
+	}
+	return false
+}
+
 // finishPickedSFTPDownload commits the saved file, or discards it when the
-// transfer did not complete: a stopped or broken download leaves no file.
-func (state *State) finishPickedSFTPDownload(view *sftpView, sink *app.FileSink, transferErr error) {
+// transfer did not complete or was skipped: a stopped, broken, or skipped
+// download leaves no file.
+func (state *State) finishPickedSFTPDownload(view *sftpView, sink *app.FileSink, transferErr error, skipped bool) {
 	settle := func(err error) {
 		if err != nil {
 			view.errorText = fmt.Sprintf(state.messages.SFTPErrorFmt, err)
 		}
 	}
-	if transferErr != nil {
+	if transferErr != nil || skipped {
 		settle(sink.Abort(settle))
 		return
 	}

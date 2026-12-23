@@ -28,7 +28,8 @@ const desktopHTTPClient = "(desktop)"
 var httpClientName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 type httpGrant struct {
-	Hosts          []string `json:"hosts"`
+	Hosts          []string `json:"hosts,omitempty"`
+	AllHosts       bool     `json:"all_hosts,omitempty"`
 	Tools          []string `json:"tools,omitempty"`
 	Access         string   `json:"access"`
 	AllowShell     bool     `json:"shell,omitempty"`
@@ -59,8 +60,11 @@ func ConfigureHTTPClient(options AgentOptions, name string, revoke bool) (string
 	if revoke {
 		return "", db.SetSetting(httpClientPrefix+name, "")
 	}
-	if len(options.HostSelectors) == 0 {
-		return "", errors.New("--http-client requires an explicit --host")
+	if options.AllHosts && len(options.HostSelectors) > 0 {
+		return "", errors.New("choose either --all-hosts or --host, not both")
+	}
+	if !options.AllHosts && len(options.HostSelectors) == 0 {
+		return "", errors.New("--http-client requires --all-hosts or an explicit --host")
 	}
 	if len(options.TransferRoots) != 0 {
 		return "", errors.New("choose the HTTP transfer directory in Motty settings")
@@ -86,8 +90,10 @@ func ConfigureHTTPClient(options AgentOptions, name string, revoke bool) (string
 	b := newAgentBackend(catalog, options)
 	defer b.Close()
 	b.auditLog = db
-	if err := b.limitToHosts(options.HostSelectors); err != nil {
-		return "", err
+	if !options.AllHosts {
+		if err := b.limitToHosts(options.HostSelectors); err != nil {
+			return "", err
+		}
 	}
 	if err := b.refreshAccess(); err != nil {
 		return "", err
@@ -97,14 +103,17 @@ func ConfigureHTTPClient(options AgentOptions, name string, revoke bool) (string
 	}
 	token := name + "." + mcp.GenerateToken()
 	grant := httpGrant{
-		Access: options.AccessLimit, Tools: options.AllowedTools,
+		AllHosts: options.AllHosts,
+		Access:   options.AccessLimit, Tools: options.AllowedTools,
 		AllowShell: options.AllowShell, AllowSudo: options.AllowSudo,
 		SudoNoPassword: options.SudoNoPassword, Verifier: httpVerifier(master, token),
 	}
-	for id := range b.hostScope {
-		grant.Hosts = append(grant.Hosts, id)
+	if !options.AllHosts {
+		for id := range b.hostScope {
+			grant.Hosts = append(grant.Hosts, id)
+		}
+		slices.Sort(grant.Hosts)
 	}
-	slices.Sort(grant.Hosts)
 	record, err := json.Marshal(grant)
 	if err != nil {
 		return "", err
@@ -118,11 +127,12 @@ func ConfigureHTTPClient(options AgentOptions, name string, revoke bool) (string
 // One desktop listener serves the window tools and an isolated server for each
 // named grant. A token cannot resume another client's MCP session or job.
 type httpAgentClients struct {
-	hub    *AIHub
-	master string
-	db     *store.Store
-	mu     sync.Mutex
-	active map[string]*httpAgent
+	hub     *AIHub
+	master  string
+	db      *store.Store
+	mu      sync.Mutex
+	active  map[string]*httpAgent
+	closing sync.WaitGroup
 }
 
 type httpAgent struct {
@@ -136,6 +146,15 @@ func (c *httpAgentClients) resolve(token string) *mcp.Server {
 	if !ok || !httpClientName.MatchString(name) {
 		return nil
 	}
+	var stale *httpAgent
+	defer func() {
+		if stale != nil {
+			go func(agent *httpAgent) {
+				defer c.closing.Done()
+				agent.close()
+			}(stale)
+		}
+	}()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.db == nil {
@@ -161,16 +180,20 @@ func (c *httpAgentClients) resolve(token string) *mcp.Server {
 			return existing.server
 		}
 		delete(c.active, name)
-		existing.close()
+		c.closing.Add(1)
+		stale = existing
 	}
 	var grant httpGrant
-	if json.Unmarshal([]byte(record), &grant) != nil || len(grant.Hosts) == 0 ||
+	if json.Unmarshal([]byte(record), &grant) != nil ||
+		(!grant.AllHosts && len(grant.Hosts) == 0) ||
+		(grant.AllHosts && len(grant.Hosts) > 0) ||
 		!hmac.Equal(grant.Verifier, httpVerifier(c.master, token)) {
 		return nil
 	}
 	options := AgentOptions{
 		AIDatabasePath: c.hub.path, KnownHostsPath: filepath.Join(filepath.Dir(c.hub.path), "known_hosts"),
-		Keystore: keys, HostSelectors: grant.Hosts, AccessLimit: grant.Access, AllowedTools: grant.Tools,
+		Keystore: keys, HostSelectors: grant.Hosts, AllHosts: grant.AllHosts,
+		AccessLimit: grant.Access, AllowedTools: grant.Tools,
 		AllowShell: grant.AllowShell, AllowSudo: grant.AllowSudo, SudoNoPassword: grant.SudoNoPassword,
 		httpClient: name, httpRecord: record,
 	}.withDefaults()
@@ -220,7 +243,7 @@ func (c *httpAgentClients) openBackend(options AgentOptions) (*agentBackend, err
 	}
 	b := newAgentBackend(catalog, options)
 	b.auditLog = c.db
-	if len(options.HostSelectors) > 0 {
+	if !options.AllHosts && len(options.HostSelectors) > 0 {
 		b.hostScope = make(map[string]bool, len(options.HostSelectors))
 		for _, id := range options.HostSelectors {
 			b.hostScope[id] = true
@@ -315,25 +338,43 @@ func (hub *AIHub) disconnectHTTPClients() {
 	clients := hub.clients
 	hub.mu.Unlock()
 	if clients != nil {
-		clients.mu.Lock()
-		clients.disconnectLocked()
-		clients.mu.Unlock()
+		clients.disconnect()
 	}
 }
 
-func (c *httpAgentClients) disconnectLocked() {
+func (c *httpAgentClients) detachActiveLocked() []*httpAgent {
+	active := make([]*httpAgent, 0, len(c.active))
 	for name, client := range c.active {
 		delete(c.active, name)
+		active = append(active, client)
+	}
+	return active
+}
+
+func (c *httpAgentClients) disconnect() {
+	c.mu.Lock()
+	active := c.detachActiveLocked()
+	if len(active) > 0 {
+		c.closing.Add(len(active))
+	}
+	c.mu.Unlock()
+	for _, client := range active {
 		client.close()
+		c.closing.Done()
 	}
 }
 
 func (c *httpAgentClients) close() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.disconnectLocked()
-	if c.db != nil {
-		_ = c.db.Close()
-		c.db = nil
+	db := c.db
+	c.db = nil
+	active := c.detachActiveLocked()
+	c.mu.Unlock()
+	for _, client := range active {
+		client.close()
+	}
+	c.closing.Wait()
+	if db != nil {
+		_ = db.Close()
 	}
 }

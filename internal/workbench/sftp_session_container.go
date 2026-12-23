@@ -180,7 +180,7 @@ func (state *State) suspendSessionView(view *sftpView) {
 	view.remoteCopies = nil
 	view.openFiles = nil
 	view.busy = false
-	view.sudo = false
+	view.setSudo("", false)
 	if view.dialog != sftpDialogNone {
 		state.closeSFTPDialog(view)
 	}
@@ -384,7 +384,7 @@ func (state *State) loadPanelContainerMenu(session *Session) {
 	go func() {
 		ctx, cancel := context.WithTimeout(ctxBase, remoteTimeout)
 		defer cancel()
-		runner := remotetools.ForSystem(commandRunnerFor(&source), system)
+		runner := remotetools.ForContainerTool(commandRunnerFor(&source), system, source.host.ContainerTool)
 		runner = remotetools.ForContext(runner, dockerContext)
 		resolved, runtime, err := remotetools.ResolveEngine(ctx, runner)
 		var (

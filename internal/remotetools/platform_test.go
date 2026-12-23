@@ -177,12 +177,13 @@ func skipWithoutUnixEngines(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the POSIX engine chain runs on the remote Unix shell")
 	}
-	for _, path := range []string{
-		"/usr/local/bin/docker", "/usr/local/bin/podman", "/usr/local/bin/nerdctl",
-		"/opt/homebrew/bin/docker", "/opt/homebrew/bin/podman", "/opt/homebrew/bin/nerdctl",
-	} {
-		if _, err := os.Stat(path); err == nil {
-			t.Skip(path + " exists on this machine and would answer instead of the fixture")
+	for _, system := range []string{"linux", "darwin"} {
+		for _, engine := range containerEngines(system) {
+			for _, path := range engine.paths {
+				if _, err := os.Stat(path); err == nil {
+					t.Skip(path + " exists on this machine and would answer instead of the fixture")
+				}
+			}
 		}
 	}
 }
@@ -865,4 +866,185 @@ func TestWindowsVolumeInspectEscapesDoubleQuotes(t *testing.T) {
 			t.Fatalf("Unix volume inspect command = %s", script)
 		}
 	})
+}
+
+func TestKubernetesContainerRuntimeAnswers(t *testing.T) {
+	cases := []struct {
+		answer  string
+		program string
+		runtime Runtime
+	}{
+		{"motty-cri-engine /usr/bin/crictl containerd\n", "/usr/bin/crictl", RuntimeContainerdCRI},
+		{"motty-cri-engine crictl cri-o\n", "crictl", RuntimeCRIO},
+		{"motty-cri-engine /usr/local/bin/crictl cri\n", "/usr/local/bin/crictl", RuntimeCRIO},
+		{"motty-k8s-engine /usr/local/bin/nerdctl\n", "/usr/local/bin/nerdctl", RuntimeContainerdK8s},
+		{"motty-k8s-engine nerdctl\n", "nerdctl", RuntimeContainerdK8s},
+		{"nerdctl\n", "nerdctl", RuntimeContainerd},
+		{"crictl\n", "crictl", RuntimeCRIO},
+	}
+	for _, tc := range cases {
+		program, runtime, ok := resolveEngineProgram("linux", tc.answer)
+		if !ok || program != tc.program || runtime != tc.runtime {
+			t.Fatalf("resolveEngineProgram(%q) = %q, %v, %v; want %q, %v", tc.answer, program, runtime, ok, tc.program, tc.runtime)
+		}
+	}
+	for _, answer := range []string{"motty-k8s-engine /tmp/not-an-engine\n", "motty-k8s-engine /usr/bin/docker\n", "motty-cri-engine /tmp/crictl containerd\n"} {
+		if program, runtime, ok := resolveEngineProgram("linux", answer); ok {
+			t.Fatalf("resolveEngineProgram accepted %q as %q, %v", answer, program, runtime)
+		}
+	}
+}
+
+func TestNerdctlKubernetesNodeTargetsK8sNamespace(t *testing.T) {
+	if RuntimeContainerdK8s.Command() != "nerdctl --namespace k8s.io" || RuntimeContainerdK8s.DisplayName() != "containerd" {
+		t.Fatalf("Kubernetes nerdctl command/name = %q/%q", RuntimeContainerdK8s.Command(), RuntimeContainerdK8s.DisplayName())
+	}
+	rec := &scriptedRunner{results: []scriptedResult{{output: ""}}}
+	engine := &engineRunner{Runner: rec, system: "linux", runtime: RuntimeContainerdK8s, program: "/usr/local/bin/nerdctl"}
+	if _, err := engine.RunCommand(context.Background(), "docker ps -a", 1024); err != nil {
+		t.Fatal(err)
+	}
+	if got := unwrapPOSIXShell(t, rec.commands[0]); got != "/usr/local/bin/nerdctl --namespace k8s.io ps -a" {
+		t.Fatalf("Kubernetes nerdctl command = %q", got)
+	}
+	if command, ok := LogsCommand(RuntimeContainerdK8s, "123456789abc"); !ok || command != "nerdctl --namespace k8s.io logs -f --tail 200 123456789abc" {
+		t.Fatalf("Kubernetes nerdctl logs command = %q %v", command, ok)
+	}
+	if command, ok := PullCommand(RuntimeContainerdK8s, "nginx:1"); !ok || command != "nerdctl --namespace k8s.io pull nginx:1" {
+		t.Fatalf("Kubernetes nerdctl pull command = %q %v", command, ok)
+	}
+}
+
+// The shell probe tells a Kubernetes node before choosing nerdctl, and tries
+// crictl there before the default-namespace nerdctl. Both scripts must remain
+// readable by a non-POSIX login shell through the POSIX wrapper.
+func TestKubernetesProbeAndCommandScripts(t *testing.T) {
+	probe := unixContainerCommand("linux", "", true, "")
+	for _, want := range []string{
+		"motty_k8s_node()", "/var/lib/kubelet", "/etc/kubernetes/kubelet.conf",
+		"motty_cri_runtime()", "motty-cri-engine", "motty-k8s-engine",
+	} {
+		if !strings.Contains(probe, want) {
+			t.Fatalf("probe script lacks %q:\n%s", want, probe)
+		}
+	}
+	early := strings.Index(probe, "motty_k8s_node && command -v crictl")
+	nerdctl := strings.Index(probe, "command -v nerdctl")
+	late := strings.Index(probe, "! motty_k8s_node && command -v crictl")
+	if early < 0 || nerdctl < 0 || late < 0 || !(early < nerdctl && nerdctl < late) {
+		t.Fatalf("crictl/nerdctl probe order is wrong: early=%d nerdctl=%d late=%d", early, nerdctl, late)
+	}
+	if fishArg := parseFishCommandArg(t, posixShellCommand(probe)); fishArg != probe {
+		t.Fatalf("fish decoded probe differently:\ngot:  %q\nwant: %q", fishArg, probe)
+	}
+
+	command := unixContainerCommand("linux", "ps -a", false, "")
+	if !strings.Contains(command, "' --namespace k8s.io ps -a; else '") || !strings.Contains(command, "motty-cri-engine") {
+		t.Fatalf("command script lacks the Kubernetes namespace or CRI marker:\n%s", command)
+	}
+	if fishArg := parseFishCommandArg(t, posixShellCommand(command)); fishArg != command {
+		t.Fatalf("fish decoded command differently:\ngot:  %q\nwant: %q", fishArg, command)
+	}
+}
+
+func TestHostContainerTool(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires /bin/sh")
+	}
+	if _, err := os.Stat("/usr/local/bin/podman"); err == nil {
+		t.Skip("installed Podman would answer the missing-tool probe")
+	}
+	ctx := context.Background()
+	dir := fakeEngineDir(t, "docker", "podman", "nerdctl", "crictl")
+	for _, tool := range []string{"docker", "podman", "nerdctl", "crictl"} {
+		runner := ForContainerTool(localShellRunner{path: dir}, "linux", tool)
+		resolved, rt, err := ResolveEngine(ctx, ForContext(runner, "desktop"))
+		if err != nil || rt.CLI() != tool {
+			t.Fatalf("%s: %v %v", tool, rt, err)
+		}
+		program, _, dc, ok := ResolvedEngine(resolved)
+		if !ok || program != tool || (dc != "") != (tool == "docker") {
+			t.Fatalf("%s: %q %q", tool, program, dc)
+		}
+	}
+	runner := ForContainerTool(localShellRunner{path: dir}, "linux", "podman")
+	for _, reason := range []string{"connection refused", "permission denied", "command not found"} {
+		if reason == "command not found" {
+			if err := os.Remove(filepath.Join(dir, "podman")); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			writeFakeEngine(t, dir, "podman", "#!/bin/sh\necho '"+reason+"' >&2\nexit 1\n")
+		}
+		_, _, err := ResolveEngine(ctx, runner)
+		if err == nil || !strings.Contains(err.Error(), "podman: "+reason) {
+			t.Fatalf("%s: %v", reason, err)
+		}
+	}
+}
+
+func TestInvalidContainerToolDoesNotRun(t *testing.T) {
+	r := &captureRunner{}
+	_, _, err := ResolveEngine(context.Background(), ForContainerTool(r, "windows", "invalid"))
+	if !errors.Is(err, ErrEngineUnsupported) || r.command != "" {
+		t.Fatalf("%v %q", err, r.command)
+	}
+}
+
+func TestPinnedToolFailureIsSingleLine(t *testing.T) {
+	r := &captureRunner{output: []byte("connection refused\r\nmore details\n"), err: errors.New("exit 1")}
+	_, _, err := ResolveEngine(context.Background(), ForContainerTool(r, "linux", "podman"))
+	if err == nil || err.Error() != "podman: connection refused" {
+		t.Fatalf("failure = %v", err)
+	}
+}
+
+// Map the node's install directory into a fixture without adding it to PATH.
+type kubeBinRunner struct {
+	localShellRunner
+	dir, program string
+}
+
+func (r kubeBinRunner) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {
+	for _, engine := range containerEngines("ubuntu") {
+		for _, program := range engine.paths {
+			target := r.path + "/missing"
+			if program == r.program {
+				target = r.dir + "/crictl"
+			}
+			command = strings.ReplaceAll(command, program, target)
+		}
+	}
+	out, err := r.localShellRunner.RunCommand(ctx, command, limit)
+	return []byte(strings.ReplaceAll(string(out), r.dir+"/crictl", r.program)), err
+}
+
+func TestCrictlOutsideSSHPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires /bin/sh")
+	}
+	ctx := context.Background()
+	raw := kubeBinRunner{localShellRunner: localShellRunner{path: t.TempDir()}, dir: t.TempDir()}
+	writeFakeEngine(t, raw.dir, "crictl", `#!/bin/sh
+case "$*" in
+version) echo 'RuntimeName: containerd' ;;
+"ps -a -q") echo abc123 ;;
+*) exit 1 ;;
+esac
+`)
+	for _, program := range []string{"/opt/kube/bin/crictl", "/opt/bin/crictl", "/var/lib/rancher/k3s/data/current/bin/crictl"} {
+		t.Run(program, func(t *testing.T) {
+			raw.program = program
+			for _, tool := range []string{"", "crictl"} {
+				runner, rt, err := ResolveEngine(ctx, ForContainerTool(raw, "ubuntu", tool))
+				if err != nil || rt != RuntimeContainerdCRI {
+					t.Fatalf("tool %q: runtime=%v err=%v", tool, rt, err)
+				}
+				out, err := runner.RunCommand(ctx, "docker ps -a -q", 1024)
+				if err != nil || strings.TrimSpace(string(out)) != "abc123" {
+					t.Fatalf("tool %q: output=%q err=%v", tool, out, err)
+				}
+			}
+		})
+	}
 }

@@ -39,7 +39,7 @@ func (state *State) canWaitForPastePrompt(session *Session) bool {
 	return t.commandReporting && t.folderToken != "" && !t.injection.sharedToken &&
 		!state.broadcasting(session.ID) && !t.preedit.Composing &&
 		!session.transferBusy() && !t.transferHoldsInput && !t.injection.holding() &&
-		t.exec == nil && !t.login.running && t.login.line == ""
+		t.exec == nil && !t.initializing()
 }
 
 func (t *terminal) pasteInputEmpty() bool {

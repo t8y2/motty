@@ -28,6 +28,22 @@ import (
 // password: the caller asks the user and opens again.
 var ErrAuthFailed = errors.New("rdp: the server refused the account or password")
 
+// RedirectedAccountError is the refusal of the password AskAccountPassword
+// gave, naming the account: it is ErrAuthFailed as well.
+type RedirectedAccountError = rdpcore.RedirectedAccountError
+
+// ErrRedirectPasswordRefused is the refusal of a password the server's
+// redirection sent, not the user's: it is ErrAuthFailed as well, and asking the
+// user again would not change it.
+var ErrRedirectPasswordRefused = rdpcore.ErrRedirectPasswordRefused
+
+// RedirectAccountKey returns the key for the account an RDP redirection names:
+// its domain and user name without regard to case, as the session keeps its
+// answer and retry count.
+func RedirectAccountKey(domain, username string) string {
+	return rdpcore.RedirectAccountKey(domain, username)
+}
+
 // ErrAuthRequired is returned by Open when there is no password and no way to
 // ask for one.
 var ErrAuthRequired = errors.New("rdp: a password is required")
@@ -41,6 +57,12 @@ var ErrTLSFailed = rdpcore.ErrTLSFailed
 // Standard RDP Security and the options do not allow it, so a caller can
 // offer to allow it (Options.AllowStandardSecurity).
 var ErrStandardSecurityOnly = rdpcore.ErrStandardSecurityOnly
+
+// ErrSessionEnded is why a session ended when the server ended it on purpose
+// (logoff, another connection taking the session, shutdown), as opposed to
+// the network failing. Background reconnect must not redial such a session:
+// it would take the session back from whoever the server gave it to.
+var ErrSessionEnded = rdpcore.ErrSessionEnded
 
 // Defaults of the picture a session asks for when the caller gives no size:
 // the client chooses the size when it connects. The workbench gives the size of
@@ -271,6 +293,15 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 			return err
 		})
 	}
+	if opts.AskAccountPassword != nil {
+		config.AskRedirectPassword = func(domain, username string) (password string, err error) {
+			err = asking(func() error {
+				password, err = opts.AskAccountPassword(domain, username)
+				return err
+			})
+			return password, err
+		}
+	}
 	// A server reached by falling back to Standard RDP Security presents its
 	// RSA key where a TLS server presents its certificate: VerifyCertificate
 	// above pins it, and asks for the password after it, the same way.
@@ -310,7 +341,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	client.OnPointer(session.onPointer)
 	client.OnNetworkRTTChanged(session.wake)
 	client.OnClipboardOfferChanged(session.wake)
-	client.OnDisconnect(func(err error) { session.finish(err) })
+	client.OnDisconnect(func(err error) { session.finish(endedReason(err)) })
 	// The clipboard channel is always joined, with the handler disabled when the
 	// host does not share. These callbacks are gated as well: the channel starts
 	// enabled until Connect returns and the handler is set to the host's choice.
@@ -558,7 +589,26 @@ func (session *Session) ResizeMonitors(monitors []desktop.Monitor) error {
 }
 
 // translate turns the library's authentication failure into this package's.
+// endedReason is why a running session ended, as Open would say it of a
+// refusal: a redirection partway through can end the session on the refusal
+// of the password the user gave the account it names, which is ErrAuthFailed,
+// so a caller does not redial into the same refusal. Any other refusal, of the
+// user's own password (which may carry a one-time code since expired), a
+// cookie or a password the redirection sent, a redial may well get past.
+func endedReason(err error) error {
+	if _, ok := errors.AsType[*rdpcore.RedirectedAccountError](err); ok {
+		return fmt.Errorf("%w: %w", ErrAuthFailed, err)
+	}
+	return err
+}
+
 func translate(err error) error {
+	if refused, ok := errors.AsType[*rdpcore.RedirectedAccountError](err); ok {
+		return fmt.Errorf("%w: %w", ErrAuthFailed, refused)
+	}
+	if errors.Is(err, rdpcore.ErrRedirectPasswordRefused) {
+		return fmt.Errorf("%w: %w", ErrAuthFailed, err)
+	}
 	if errors.Is(err, rdpcore.ErrAuthFailed) {
 		return fmt.Errorf("%w: %v", ErrAuthFailed, err)
 	}

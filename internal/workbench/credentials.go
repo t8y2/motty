@@ -126,7 +126,9 @@ func (catalog *hostCatalog) passwordSecret(target Host, endpoint sshconn.Endpoin
 	if role != sshconn.EndpointTarget {
 		owner, _ = catalog.hostByConnection(endpoint.Host, endpoint.User, endpoint.Port)
 	}
-	if catalog.usesPasswordCredential(owner) {
+	// The shared password of the host is its own account's: an account a
+	// redirection named has a password of its own.
+	if _, redirected := rdpRedirectAccount(target, endpoint); catalog.usesPasswordCredential(owner) && !(role == sshconn.EndpointTarget && redirected) {
 		return credentialSecretName(owner.Credential)
 	}
 	return hostSecretName(catalog.secretOwner(target, endpoint, role), askedUserPasswordPart(target, role, passwordPart(target, endpoint)))
@@ -598,7 +600,7 @@ func (state *State) hostOffersCredential() bool {
 	switch editor.protocol {
 	case protocolSSH:
 		return editor.auth.usesPassword()
-	case protocolVNC, protocolRDP, protocolSPICE:
+	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE:
 		return true
 	}
 	return false

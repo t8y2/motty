@@ -2,8 +2,10 @@ package workbench
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"motty/internal/ai/agent"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/probe"
+	"motty/internal/ai/reasoning"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/store"
 )
@@ -933,10 +936,12 @@ func (state *State) bindAIInputFields() {
 	cfg.modelInput.Restrict(modelNameRune, 200)
 	cfg.stepsInput.Restrict(decimalDigit, 3)
 	cfg.mcpPortInput.Restrict(decimalDigit, 5)
+	cfg.mcpListenHostInput.Restrict(printableLine, 64)
 	cfg.agentCmdInput.Restrict(printableLine, 4096)
 	cfg.modelSearchField.Bind(&cfg.modelSearch)
 	cfg.modelField.Bind(&cfg.modelInput)
 	cfg.mcpPortField.Bind(&cfg.mcpPortInput)
+	cfg.mcpListenHostField.Bind(&cfg.mcpListenHostInput)
 	cfg.agentCmdField.Bind(&cfg.agentCmdInput)
 	// Seed the count before binding, so the first paint shows the stored value
 	// instead of reporting the seed as an edit. An edit already open (a press
@@ -1021,6 +1026,50 @@ func (state *State) declareAIMCPPortField() ui.Box {
 		Size(96, 32)
 }
 
+func (state *State) declareAIMCPListenHostField() ui.Box {
+	cfg := &state.ai.cfg
+	state.bindAIInputFields()
+	if !cfg.mcpListenHostEditing {
+		stored := state.ai.settings.mcpListenHost
+		if cfg.mcpListenHostInput.String() != stored {
+			cfg.mcpListenHostInput.SetSelection(text.Range{Start: 0, End: cfg.mcpListenHostInput.RuneCount()})
+			cfg.mcpListenHostInput.Insert(stored)
+		}
+	}
+	m := state.messages.AISettings
+	return ui.TextField(&cfg.mcpListenHostField, defaultForwardBindAddress, m.MCPListenHost, ui.WithID(hitAISetMCPListenHost)).
+		Size(160, 32)
+}
+
+func (state *State) aiMCPListenHostExposed() bool {
+	host := state.ai.settings.mcpListenHost
+	if state.ai.cfg.mcpListenHostEditing {
+		host = strings.TrimSpace(state.ai.cfg.mcpListenHostInput.String())
+	}
+	return mcpListenHostExposed(host)
+}
+
+func (state *State) aiMCPListenHostWarning() string {
+	host := state.ai.settings.mcpListenHost
+	if state.ai.cfg.mcpListenHostEditing {
+		host = strings.TrimSpace(state.ai.cfg.mcpListenHostInput.String())
+	}
+	if !mcpListenHostExposed(host) {
+		return ""
+	}
+	m := state.messages.AISettings
+	parts := []string{m.MCPListenHostWarning}
+	if ip := net.ParseIP(mcpEffectiveListenHost(host)); ip != nil && !ip.IsUnspecified() {
+		parts = append(parts, m.MCPListenHostSpecificIPNote)
+	}
+	if !state.ai.cfg.mcpListenHostEditing && state.aiMCPReady() {
+		if remoteURL := state.aiMCPRemoteURL(); remoteURL != "" {
+			parts = append(parts, fmt.Sprintf(m.MCPListenHostRemoteURLFmt, remoteURL))
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
 func (state *State) paintAIBehaviour(page *settingsPage) {
 	m := state.messages.AISettings
 	settings := &state.ai.settings
@@ -1094,6 +1143,8 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		endpoint = m.MCPNotRunning
 		if url := state.aiMCPURL(); url != "" {
 			endpoint = url
+		} else if remoteURL := state.aiMCPRemoteURL(); remoteURL != "" {
+			endpoint = remoteURL
 		}
 	}
 	endpointColor := pal.muted
@@ -1102,6 +1153,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		endpointColor = pal.danger
 	}
 	ready := state.aiMCPReady()
+	localReady := state.aiMCPLocalReady()
 
 	// The switch is the HTTP service's, and says what it is doing now: off,
 	// running at its address, or why it could not start. The standalone server
@@ -1146,7 +1198,11 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			})
 			return
 		}
-		state.paintAIMCPConfig(page, endpoint, ready)
+		configStatus := endpoint
+		if ready && !localReady {
+			configStatus = m.MCPListenHostSpecificIPNote
+		}
+		state.paintAIMCPConfig(page, configStatus, localReady)
 	})
 
 	// The two ways in have their own permissions, side by side so neither is
@@ -1176,6 +1232,16 @@ func (state *State) paintAIMCP(page *settingsPage) {
 	})
 
 	page.group(m.MCPSecService, func() {
+		listenHostDescription, listenHostColor := m.MCPListenHostDesc, pal.muted
+		if state.ai.cfg.mcpListenHostError {
+			listenHostDescription, listenHostColor = m.MCPListenHostInvalidRow, pal.danger
+		}
+		page.mcpFrame(m.MCPListenHost, listenHostDescription, listenHostColor, func() {
+			state.declareAIMCPListenHostField()
+		})
+		if warning := state.aiMCPListenHostWarning(); warning != "" {
+			page.mcpAccessWarning(warning)
+		}
 		portDescription, portColor := m.MCPPortDesc, pal.muted
 		if state.ai.cfg.mcpPortError {
 			portDescription, portColor = m.MCPPortInvalidRow, pal.danger
@@ -1184,7 +1250,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			state.declareAIMCPPortField()
 		})
 		page.mcpFrame(m.MCPEndpoint, endpoint, endpointColor, func() {
-			page.mcpCopyButton(hitAISetMCPCopyURL, m.MCPCopyURL, !ready)
+			page.mcpCopyButton(hitAISetMCPCopyURL, m.MCPCopyURL, !localReady)
 		})
 		description, color := m.MCPTokenDesc, pal.muted
 		if state.ai.cfg.tokenReset {
@@ -1320,8 +1386,23 @@ func (state *State) declareAIProbe() {
 	}
 }
 
+// aiReasoningDialogHasDefault reports whether the dialog offers a default-level
+// choice for the model being edited: always in manual mode, and in auto mode
+// when the model name identifies a reasoning model.
+func (state *State) aiReasoningDialogHasDefault() bool {
+	cfg := &state.ai.cfg
+	switch cfg.reasoningMode {
+	case 1:
+		return true
+	case 0:
+		inferred := reasoning.InferReasoning(cfg.reasoningModelName)
+		return inferred != nil && len(inferred.Levels) > 0
+	}
+	return false
+}
+
 // declareAIReasoning declares the model-reasoning dialog in the window page;
-// its mode and preset choices are page controls.
+// its mode, preset, and default-level choices are page controls.
 func (state *State) declareAIReasoning() {
 	m, cfg := state.messages.AISettings, &state.ai.cfg
 	modeHeight := float32(84)
@@ -1329,9 +1410,16 @@ func (state *State) declareAIReasoning() {
 	if cfg.reasoningMode == 1 {
 		presetHeight = 84
 	}
+	defaultHeight := float32(0)
+	if state.aiReasoningDialogHasDefault() {
+		defaultHeight = 84
+	}
 	bodyHeight := modeHeight + 4
 	if presetHeight > 0 {
 		bodyHeight += presetHeight + 10
+	}
+	if defaultHeight > 0 {
+		bodyHeight += defaultHeight + 10
 	}
 	const width float32 = 520
 	description := fmt.Sprintf("%s (%s)", m.ModelReasoningDesc, cfg.reasoningModelName)
@@ -1376,8 +1464,9 @@ func (state *State) declareAIProbeBody() {
 	})
 }
 
-// declareAIReasoningBody declares the reasoning dialog: the mode, and the effort
-// preset only while the mode gives the model a manual choice.
+// declareAIReasoningBody declares the reasoning dialog: the mode, the effort
+// preset while the mode gives the model a manual choice, and the default level
+// the model uses when a conversation has no override.
 func (state *State) declareAIReasoningBody(height float32) {
 	pal, m, cfg := state.pal, state.messages.AISettings, &state.ai.cfg
 	ui.Column().Height(height).PadSides(2, 4, 0, 4).Gap(10).Children(func() {
@@ -1386,20 +1475,56 @@ func (state *State) declareAIReasoningBody(height float32) {
 		ui.Row().FillWidth().Children(func() {
 			if ui.Choice(&mode, aiReasoningModeChoices[:], state.aiReasoningModeLabel).Fill().Changed() {
 				cfg.reasoningMode = mode
+				switch mode {
+				case 0:
+					cfg.reasoningDefault = ""
+					if inferred := reasoning.InferReasoning(cfg.reasoningModelName); inferred != nil && len(inferred.Levels) > 0 {
+						cfg.reasoningDefault = aiAutoReasoningDefault(inferred, cfg.reasoningAutoDefault)
+					}
+				case 1:
+					preset := &aiReasoningPresetConfigs[cfg.reasoningPreset]
+					if !slices.Contains(preset.Levels, cfg.reasoningDefault) {
+						cfg.reasoningDefault = preset.Default
+					}
+				}
 			}
 		})
 		ui.Text(state.aiReasoningModeDescription(cfg.reasoningMode)).FontSize(metrics.FontSizeS).Color(pal.muted)
-		if cfg.reasoningMode != 1 {
+		if cfg.reasoningMode == 1 {
+			ui.Text(m.ModelReasoningPreset).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).MarginSides(0, 0, 10, 0)
+			preset := cfg.reasoningPreset
+			ui.Row().FillWidth().Children(func() {
+				if ui.Choice(&preset, aiReasoningPresetChoices[:], state.aiReasoningPresetLabel).Fill().Changed() {
+					cfg.reasoningPreset = preset
+					next := &aiReasoningPresetConfigs[preset]
+					if !slices.Contains(next.Levels, cfg.reasoningDefault) {
+						cfg.reasoningDefault = next.Default
+					}
+				}
+			})
+			ui.Text(state.aiReasoningPresetDescription(cfg.reasoningPreset)).FontSize(metrics.FontSizeS).Color(pal.muted)
+		}
+		if !state.aiReasoningDialogHasDefault() {
 			return
 		}
-		ui.Text(m.ModelReasoningPreset).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).MarginSides(0, 0, 10, 0)
-		preset := cfg.reasoningPreset
+		var levels []string
+		if cfg.reasoningMode == 1 {
+			levels = aiReasoningPresetConfigs[cfg.reasoningPreset].Levels
+		} else if inferred := reasoning.InferReasoning(cfg.reasoningModelName); inferred != nil {
+			levels = inferred.Levels
+		}
+		def := cfg.reasoningDefault
+		if !slices.Contains(levels, def) {
+			if inferred := reasoning.InferReasoning(cfg.reasoningModelName); inferred != nil {
+				def = inferred.Default
+			}
+		}
+		ui.Text(m.ModelReasoningDefault).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).MarginSides(0, 0, 10, 0)
 		ui.Row().FillWidth().Children(func() {
-			if ui.Choice(&preset, aiReasoningPresetChoices[:], state.aiReasoningPresetLabel).Fill().Changed() {
-				cfg.reasoningPreset = preset
+			if ui.Choice(&def, levels, state.aiReasoningEffortLabel).Fill().Changed() {
+				cfg.reasoningDefault = def
 			}
 		})
-		ui.Text(state.aiReasoningPresetDescription(cfg.reasoningPreset)).FontSize(metrics.FontSizeS).Color(pal.muted)
 	})
 }
 

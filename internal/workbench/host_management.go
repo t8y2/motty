@@ -262,6 +262,7 @@ func (state *State) openEditHostID(id uint32) {
 	}
 	state.editor.agentAccess = host.isSSH() && state.agentHosts[host.CatalogID]
 	state.prepareOTPState(host)
+	state.loadExpect(host)
 	state.editor.otpOpen = state.editor.otpSaved || state.editor.appendTOTP
 	state.editor.advancedOpen = state.editor.advancedOpen || state.editor.agentAccess
 	state.hostDialogMode = hostDialogEdit
@@ -417,7 +418,13 @@ func (state *State) submitHostDialog() {
 		state.dialogError = failure
 		return
 	}
+	steps, failure := state.expectChanges(&candidate, previous)
+	if failure != "" {
+		state.dialogError = failure
+		return
+	}
 	changes := append(passwordChanges, proxyChanges...)
+	changes = append(changes, steps...)
 	changes = append(changes, loginPasswordChanges...)
 	changes = append(changes, passphraseChanges...)
 	changes = append(changes, otpChanges...)
@@ -641,7 +648,7 @@ func (state *State) saveEditedHost(updated, previous Host, notify bool) error {
 	if index < 0 || state.hosts[index].CatalogID != previous.CatalogID {
 		return &hostConfigCommitError{err: errors.New(state.messages.HostSaveMissing)}
 	}
-	state.replaceHost(index, previous, updated)
+	updated = state.replaceHost(index, previous, updated)
 	// A host edit must not report success after dropping a conflicting shared
 	// change. Check the saved record in the same transaction, even for a no-op.
 	key := configstore.Key{Kind: kindHost, ID: previous.CatalogID}
@@ -657,7 +664,13 @@ func (state *State) saveEditedHost(updated, previous Host, notify bool) error {
 // replaceHost puts updated in the place of previous, the host at index, and
 // brings what kept a copy of it in step: the tabs open on it, its forwards and
 // the lists that show it.
-func (state *State) replaceHost(index int, previous, updated Host) {
+func (state *State) replaceHost(index int, previous, updated Host) Host {
+	// Edits outside the host dialog carry the old approval, even when the
+	// destination or credentials change. Keep the plan for review only.
+	if key := previous.loginSteps.Approval; key != "" && updated.loginSteps.Approval == key &&
+		(!sameEndpoint(previous, updated) || previous.Credential != updated.Credential || previous.Identity != updated.Identity) {
+		updated.loginSteps = savedLoginSteps{Draft: key}
+	}
 	state.hosts[index] = updated
 	for index := range state.sessions {
 		session := &state.sessions[index]
@@ -702,6 +715,7 @@ func (state *State) replaceHost(index int, previous, updated Host) {
 	state.rebuildTabOptions()
 	state.refreshForwards()
 	state.refreshProxies()
+	return updated
 }
 
 // hostPasswordSecretName is where the password of a host is kept, and false for a
@@ -714,7 +728,7 @@ func hostPasswordSecretName(host Host) (string, bool) {
 		if !host.Auth.usesPassword() {
 			return "", false
 		}
-	case protocolVNC, protocolRDP, protocolSPICE:
+	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE:
 	default:
 		return "", false
 	}
@@ -937,6 +951,50 @@ func (state *State) clickDeleteHostDialog(id gfx.ID) {
 	}
 }
 
+// deleteHostSecrets removes the secrets that belong to hosts: each host's own
+// password, one-time code secret, login steps, login passwords and proxy password.
+// Shared credentials are not owned by a host and stay in the keychain.
+func (state *State) deleteHostSecrets(hosts []Host) error {
+	vaultFile := state.secrets.vault
+	if vaultFile == nil || vaultFile.Len() == 0 {
+		return nil
+	}
+	if vaultFile.NeedsConversion() {
+		return errors.New(state.messages.VaultNeedsConversion)
+	}
+	names, err := vaultFile.Names()
+	if err != nil {
+		return errors.New(state.hostPasswordSaveError(err))
+	}
+	var changes []vault.Change
+	for _, host := range hosts {
+		changes = append(changes,
+			vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordPart), Delete: true},
+			vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordClaimPart), Delete: true},
+			vault.Change{Name: hostSecretName(host.CatalogID, hostOTPPart), Delete: true},
+			vault.Change{Name: expectName(host), Delete: true},
+			vault.Change{Name: hostLoginPasswordName(host), Delete: true})
+		prefix := hostSecretName(host.CatalogID, "vnc-system-password:")
+		// The passwords of the logins its tabs were asked for (askedUserPasswordPart).
+		asked := hostSecretName(host.CatalogID, hostPasswordPart+":")
+		for _, name := range names {
+			if strings.HasPrefix(name, prefix) || strings.HasPrefix(name, asked) {
+				changes = append(changes, vault.Change{Name: name, Delete: true})
+			}
+		}
+		if host.Proxy != nil && host.Proxy.kind != sshconn.ProxyNone && host.Proxy.user != "" {
+			changes = append(changes, vault.Change{Name: hostProxyPasswordSecret(host.CatalogID, host.Proxy), Delete: true})
+		}
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	if err := vaultFile.Apply(changes); err != nil {
+		return errors.New(state.hostPasswordSaveError(err))
+	}
+	return nil
+}
+
 func (state *State) confirmDeleteHosts() {
 	if !state.flushNoteDraft() {
 		return
@@ -945,56 +1003,18 @@ func (state *State) confirmDeleteHosts() {
 		state.dialogError = message
 		return
 	}
-	// The host's secrets go with it: its password, its one-time code secret and
-	// the password of its proxy.
-	vaultFile := state.secrets.vault
-	var changes []vault.Change
-	if vaultFile != nil && vaultFile.Len() > 0 {
-		var names []string
-		if !vaultFile.NeedsConversion() {
-			var err error
-			names, err = vaultFile.Names()
-			if err != nil {
-				state.dialogError = state.hostPasswordSaveError(err)
-				return
-			}
-		}
-		for _, host := range state.hosts {
-			if !containsHostID(state.hostActionIDs, host.ID) {
-				continue
-			}
-			changes = append(changes,
-				vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordPart), Delete: true},
-				vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordClaimPart), Delete: true},
-				vault.Change{Name: hostSecretName(host.CatalogID, hostOTPPart), Delete: true},
-				vault.Change{Name: hostLoginPasswordName(host), Delete: true})
-			prefix := hostSecretName(host.CatalogID, "vnc-system-password:")
-			// The passwords of the logins its tabs were asked for (askedUserPasswordPart).
-			asked := hostSecretName(host.CatalogID, hostPasswordPart+":")
-			for _, name := range names {
-				if strings.HasPrefix(name, prefix) || strings.HasPrefix(name, asked) {
-					changes = append(changes, vault.Change{Name: name, Delete: true})
-				}
-			}
-			if host.Proxy != nil && host.Proxy.kind != sshconn.ProxyNone && host.Proxy.user != "" {
-				changes = append(changes, vault.Change{Name: hostProxyPasswordSecret(host.CatalogID, host.Proxy), Delete: true})
-			}
-		}
-	}
-	if len(changes) > 0 {
-		if vaultFile.NeedsConversion() {
-			state.dialogError = state.messages.VaultNeedsConversion
-			return
-		}
-		if err := vaultFile.Apply(changes); err != nil {
-			state.dialogError = state.hostPasswordSaveError(err)
-			return
-		}
-	}
+	selected := make([]Host, 0, len(state.hostActionIDs))
 	for _, host := range state.hosts {
 		if containsHostID(state.hostActionIDs, host.ID) {
-			state.unlinkNoteHost(host.CatalogID)
+			selected = append(selected, host)
 		}
+	}
+	if err := state.deleteHostSecrets(selected); err != nil {
+		state.dialogError = err.Error()
+		return
+	}
+	for _, host := range selected {
+		state.unlinkNoteHost(host.CatalogID)
 	}
 	// The folders were the hosts' homes, not the hosts: deleting a host must
 	// leave the folder behind so the next host can be put in it. Mark every

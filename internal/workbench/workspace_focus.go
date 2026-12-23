@@ -14,11 +14,14 @@ func (state *State) workspaceSinglePaneView(id layoutcore.WorkspaceID) bool {
 	if state.deck.PaneMaximized(id) {
 		return true
 	}
-	if !state.workspaceTabbed(id) {
-		return false
-	}
 	layout, ok := state.deck.Layout(id)
 	if !ok {
+		return false
+	}
+	if layout.Len() < 2 {
+		return true
+	}
+	if !state.workspaceTabbed(id) {
 		return false
 	}
 	node, _ := layout.Node(layout.TabRoot(layoutcore.SessionID(state.deck.ActivePane(id))))

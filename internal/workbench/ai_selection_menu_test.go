@@ -82,7 +82,7 @@ func checkAISelectionMenu(t *testing.T, state *State, view *headless.Session) {
 	must(view.Rest())
 	must(view.Keys("Escape"))
 	must(view.Rest())
-	if state.ai.panel.selectionMenu || !state.ai.panel.hasAITextSelection() {
+	if state.ai.panel.contextMenu.open || !state.ai.panel.hasAITextSelection() {
 		t.Fatal("Escape should dismiss the menu and keep the selection")
 	}
 	menu(state.messages.MenuCopy)
@@ -119,8 +119,8 @@ func TestTerminalSelectionToAI(t *testing.T) {
 	if err := view.Rest(); err != nil {
 		t.Fatal(err)
 	}
-	if state.ai.input.String() != "  output" || state.ai.mode != agent.ModeAgent || !state.ai.open || state.ai.run != nil || view.Snapshot().Focused != hitAIInput {
-		t.Fatalf("draft %q, mode %v, open %t, focus %v", state.ai.input.String(), state.ai.mode, state.ai.open, view.Snapshot().Focused)
+	if state.ai.input.String() != "  output" || state.ai.mode != agent.ModeAgent || !state.aiPanelVisible() || state.ai.run != nil || view.Snapshot().Focused != hitAIInput {
+		t.Fatalf("draft %q, mode %v, open %t, focus %v", state.ai.input.String(), state.ai.mode, state.aiPanelVisible(), view.Snapshot().Focused)
 	}
 }
 

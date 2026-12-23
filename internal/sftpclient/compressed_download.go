@@ -52,7 +52,7 @@ func archiveDownloadRetry(target *DownloadTarget) ExistingPolicy {
 
 // Stage outside the source tree. In particular, downloading from a read-only
 // folder must not require write access to it or change its listing.
-func (worker *Worker) fetchDownloadArchive(client transferRemote, next request, generation uint64, local string) (err error) {
+func (worker *Worker) fetchDownloadArchive(client transferRemote, next request, generation uint64, local string, dereference bool) (err error) {
 	parent, err := scpclient.Quote(path.Dir(next.remote))
 	if err != nil {
 		return err
@@ -98,7 +98,13 @@ func (worker *Worker) fetchDownloadArchive(client transferRemote, next request, 
 	}
 	// Disable macOS AppleDouble sidecars: only the SFTP selection belongs
 	// in this archive. The ./ prefix also protects option-like file names.
-	cmd := "cd " + parent + " && env COPYFILE_DISABLE=1 tar -czf " + archive + " " + base
+	// Dereference only when the selected root itself is a symlink to a regular
+	// file; folder transfers must keep nested links intact.
+	tarFlags := "-czf "
+	if dereference {
+		tarFlags = "-chzf "
+	}
+	cmd := "cd " + parent + " && env COPYFILE_DISABLE=1 tar " + tarFlags + archive + " " + base
 	_, err = next.archiveCommand(ctx, cmd, 4096)
 	worker.releaseSource(next.id)
 	cancel()
@@ -123,13 +129,17 @@ func (worker *Worker) fetchDownloadArchive(client transferRemote, next request, 
 }
 
 // planMatchesArchive reports whether every planned item maps directly to its
-// path under remoteRoot without skipped or dereferenced symlinks, which is the
-// view remote `tar -czf` (without -h) produces.
+// path under remoteRoot without skipped or dereferenced nested symlinks, which
+// matches remote `tar -czf` (or `tar -chzf` when the selected root itself is a
+// symlink to a regular file under SymlinkFollow).
 func planMatchesArchive(plan []remotePlanItem, remoteRoot string) bool {
 	root := path.Clean(remoteRoot)
 	for _, item := range plan {
 		if item.skipped {
 			return false
+		}
+		if item.relative == "." && item.followedLink {
+			continue
 		}
 		expected := root
 		if item.relative != "." {

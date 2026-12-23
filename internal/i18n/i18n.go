@@ -94,6 +94,8 @@ type Messages struct {
 	Toolbars ToolbarMessages
 	// TerminalInput holds the terminal command and character-handling notices.
 	TerminalInput TerminalInputMessages
+	// ProgramStatus holds the OSC 7501 program status labels.
+	ProgramStatus ProgramStatusMessages
 	// PasteReview holds the multi-line paste confirmation's texts; see
 	// paste_review.go.
 	PasteReview PasteReviewMessages
@@ -504,6 +506,12 @@ type Messages struct {
 	SettingsTerminalLigaturesDescription     string
 	SettingsTerminalCommandBlocks            string
 	SettingsTerminalCommandBlocksDescription string
+	SettingsSixelCompatMode                  string
+	SettingsSixelCompatModeDescription       string
+	HostSixel                                string
+	HostSixelDefault                         string
+	HostSixelOn                              string
+	HostSixelOff                             string
 	TerminalFoldedOneRow                     string
 	TerminalFoldedRowsFmt                    string
 	SettingsTerminalCollapseAll              string
@@ -512,6 +520,8 @@ type Messages struct {
 	SettingsTerminalFontClassic              string
 	SettingsTerminalScrollback               string
 	SettingsTerminalScrollbackDescription    string
+	ScrollbackUnlimited                      string
+	ScrollbackUnlimitedDescription           string
 	SettingsWorkspaceMaxPanes                string
 	SettingsWorkspaceMaxPanesDescription     string
 	SettingsConnectionTimeout                string
@@ -628,6 +638,13 @@ type Messages struct {
 	SettingsSSHAgentPathLabel                string
 	SettingsSSHAgentPathPlaceholder          string
 	SettingsSSHAgentPathRequired             string
+	VaultSSHAgentToggle                      string
+	VaultSSHAgentDescription                 string
+	VaultSSHAgentActiveFmt                   string
+	VaultSSHAgentStartFailedFmt              string
+	VaultSSHAgentConfirmTitle                string
+	VaultSSHAgentConfirmFmt                  string
+	VaultSSHAgentAllow                       string
 	SettingsRestoreDescription               string
 	SettingsRestoreOff                       string
 	SettingsRestoreActive                    string
@@ -861,6 +878,7 @@ type Messages struct {
 
 	// Encoding is the remote charset of a connection's shell; see the searchable
 	// picker in the New/Edit Host dialog.
+	FieldContainerTool                   string
 	FieldEncoding                        string
 	FieldEncodingPlaceholder             string
 	HostEncodingsEmpty                   string
@@ -1060,11 +1078,17 @@ type Messages struct {
 	CloseRunningAsk               string // the "don't ask again" box
 	MenuReconnect                 string
 	MenuDisconnect                string
+	MenuReconnectAll              string
+	MenuDisconnectAll             string
 	ReconnectTitleFmt             string
 	ReconnectDescription          string
+	ReconnectAllTitle             string
+	ReconnectAllDescription       string
 	ReconnectConfirm              string
 	DisconnectTitleFmt            string
 	DisconnectDescription         string
+	DisconnectAllTitle            string
+	DisconnectAllDescription      string
 	RDPDisconnectDescription      string
 	RDPWindowSessionFmt           string
 	DisconnectConfirm             string
@@ -1163,6 +1187,12 @@ type Messages struct {
 	ConnChangedTrustedFmt   string
 	ConnChangedPresented    string
 	ConnChangedHintFmt      string
+
+	ConnAlgorithmFailedFmt   string
+	ConnAlgorithmHintFmt     string // Advanced options and SSH algorithms labels.
+	ConnJumpAlgorithmHintFmt string // Failing jump endpoint, then the two labels.
+	ConnAlgorithmCompression string
+
 	// ConnProbeRefused explains a close that the client's own optional probes
 	// caused: the server permits only an interactive session, so the host was
 	// kept to one and the retry can connect.
@@ -1795,6 +1825,9 @@ type Messages struct {
 	TerminalFindHistory      string
 	TerminalFindHistoryEmpty string
 	TerminalFindInvalidRegex string
+	TerminalFindFirstHint    string
+	TerminalFindLastHint     string
+	TerminalFindLimitHint    string
 	FindSettings             TerminalFindSettingsMessages
 	TerminalFindTruncatedFmt string
 
@@ -1827,6 +1860,7 @@ type Messages struct {
 	ConnClose                  string
 	ConnRetry                  string
 	ConnLegacyTLS              string
+	ConnCompatibleAlgorithms   string
 	ConnStandardSecurity       string
 	ConnStandardSecurityOnly   string
 	ConnCancelReconnect        string
@@ -1838,6 +1872,7 @@ type Messages struct {
 	ConnExportedFmt            string
 	ConnExportFailedFmt        string
 	ConnChangedShort           string
+	ConnSessionEnded           string
 }
 
 // English catalog.
@@ -1848,6 +1883,7 @@ func For(language Language) Messages {
 	case Chinese:
 		messages := ChineseMessages
 		messages.AIPanel, messages.AISettings, messages.Tools = chineseAIPanel, chineseAISettings, chineseTools
+		messages.ProgramStatus = chineseProgramStatus
 		messages.Toolbars = chineseToolbars
 		messages.Autofill = chineseAutofill
 		messages.Triggers = chineseTriggers
@@ -1864,6 +1900,7 @@ func For(language Language) Messages {
 	case TraditionalChinese:
 		messages := TraditionalMessages
 		messages.AIPanel, messages.AISettings, messages.Tools = traditionalAIPanel, traditionalAISettings, traditionalTools
+		messages.ProgramStatus = traditionalProgramStatus
 		messages.Toolbars = traditionalToolbars
 		messages.Autofill = traditionalAutofill
 		messages.Triggers = traditionalTriggers
@@ -1880,6 +1917,7 @@ func For(language Language) Messages {
 	default:
 		messages := EnglishMessages
 		messages.AIPanel, messages.AISettings, messages.Tools = englishAIPanel, englishAISettings, englishTools
+		messages.ProgramStatus = englishProgramStatus
 		messages.Toolbars = englishToolbars
 		messages.Autofill = englishAutofill
 		messages.Triggers = englishTriggers

@@ -272,9 +272,10 @@ type Options struct {
 	// Dial starts a connection. Nil dials for real.
 	Dial func(sshconn.Config) Connection
 	// DialDirect opens a direct byte stream to address as this client reaches
-	// the network: a remote desktop's server, or the destination of a remote
-	// forward. Nil dials with this computer's network stack. A page, which has
-	// no stack of its own, relays through the machine that serves it.
+	// the network: a remote desktop's server, the destination of a remote
+	// forward, or a Telnet device. Nil dials with this computer's network
+	// stack. A page, which has no stack of its own, relays through the machine
+	// that serves it.
 	DialDirect func(context.Context, string, string) (net.Conn, error)
 	// ListenLocal opens a forward's local listener, the one a user's programs
 	// connect to. Nil binds with this computer's network stack. A page cannot
@@ -420,6 +421,14 @@ type Options struct {
 	// ReleaseSchemeHandler puts back the handler a custom URL scheme had before
 	// Motty claimed it. Nil uses app.ReleaseSchemeHandler.
 	ReleaseSchemeHandler func(scheme, previous string) error
+	// SchemeSettings reports whether the platform provides a system settings
+	// screen to change custom URL scheme associations. Nil asks Viva for the
+	// capability.
+	SchemeSettings func() bool
+	// OpenSchemeSettings opens the system settings screen where the user can
+	// choose which app handles a custom URL scheme. Nil uses
+	// app.OpenSchemeSettings.
+	OpenSchemeSettings func(scheme string) error
 	// FileIcon returns the system's icon for a local file or folder at the given
 	// pixel size, as the file panel shows an application bundle with its own icon.
 	// Nil uses app.FileIcon.
@@ -639,6 +648,12 @@ func (options Options) withDefaults() Options {
 	}
 	if options.ReleaseSchemeHandler == nil {
 		options.ReleaseSchemeHandler = app.ReleaseSchemeHandler
+	}
+	if options.SchemeSettings == nil {
+		options.SchemeSettings = func() bool { return app.Supports(app.CapabilitySchemeSettings) }
+	}
+	if options.OpenSchemeSettings == nil {
+		options.OpenSchemeSettings = app.OpenSchemeSettings
 	}
 	if options.PreferredLanguages == nil {
 		options.PreferredLanguages = app.PreferredLanguages
@@ -876,6 +891,7 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	// did when it opened, whatever the sharing setting says about splits.
 	borrow := session.muxBorrow
 	session.muxBorrow = 0
+	session.muxRestoreAttach, session.muxRestoring = session.muxRestoring && borrow != 0, false
 	session.resetLatency()
 	avoidShare := session.avoidShare || loopbackTunnel(host)
 	session.freshOTP = session.avoidShare && session.tabShare != nil
@@ -914,6 +930,13 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		session.localDirectory = ""
 	}
 	session.autoRestore = session.restored && session.autoRestore
+	// Only a connection the user starts arms fullscreen: a restored tab and an
+	// automatic retry or resize redial keep what the session already has. A
+	// retry of a user's failed dial keeps it armed, so the desktop still opens
+	// fullscreen once the server answers.
+	if !automatic {
+		session.autoFullscreen = host.Protocol == protocolRDP && host.AutoFullscreen && !session.autoRestore
+	}
 	session.restored, session.restoreNote = false, ""
 	session.host = host
 	session.dialedProtocol, session.dialedTerminal = host.Protocol, host.Terminal
@@ -1008,6 +1031,13 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	if session.duplicatePending && session.conn == nil {
 		return
 	}
+	if session.muxRestoreAttach && session.conn == nil {
+		// The restore only borrows: refused, the tab goes back to its page,
+		// where Connect dials it as the user's own.
+		session.muxRestoreAttach = false
+		state.abandonRestoredConnect(session)
+		return
+	}
 	state.finishStartingConnection(session, automatic)
 	if session.shared {
 		state.startBorrowedShell(session)
@@ -1022,6 +1052,8 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 // on: its connection is borrowed first, as it was when the tab opened.
 func (state *State) connectSSHTransport(s *Session, avoidShare bool, borrow uint32) {
 	config, valid := state.sshConfigFor(s, s.host)
+	s.dialedTarget = sshconn.Endpoint{Host: config.Host, Port: port22(config.Port), User: config.User}
+	s.dialedStepApproval = s.host.loginSteps.Approval
 	// Let the shell receive the login message before any probes (ADR 0025). A
 	// multiplexer tab that looks for its session before it attaches runs that
 	// command first, and an attach shows no login message: its commands must
@@ -1046,7 +1078,7 @@ func (state *State) connectSSHTransport(s *Session, avoidShare bool, borrow uint
 		}
 	}
 	s.shared = s.conn != nil
-	if s.duplicatePending && !s.shared {
+	if (s.duplicatePending || s.muxRestoreAttach) && !s.shared {
 		if s.err == nil {
 			s.err = sshconn.ErrNotShareable
 		}
@@ -1075,6 +1107,21 @@ func (session *Session) freezeDialedSSHPolicy(host Host) {
 	session.dialedHostIdentitiesOnly = host.IdentitiesOnly
 	session.dialedAlgoMode, session.dialedAlgoList = host.savedAlgo()
 	session.sshOptions = host.SSHOptions.Clone()
+}
+
+// inheritDialedSSHPolicy gives a tab opened on source's transport the policy
+// that transport was dialed with, as source froze it: the tab's connection is
+// that dial, so it can lend it as source does (see shareFrom), even after
+// source has closed.
+func (session *Session) inheritDialedSSHPolicy(source *Session) {
+	session.dialedHostAuth, session.dialedHostIdentity = source.dialedHostAuth, source.dialedHostIdentity
+	session.dialedHostCredential, session.dialedHostIdentitiesOnly = source.dialedHostCredential, source.dialedHostIdentitiesOnly
+	session.dialedAlgoMode, session.dialedAlgoList = source.dialedAlgoMode, source.dialedAlgoList
+	session.sshOptions = source.sshOptions.Clone()
+	session.authentication = source.authentication
+	session.jumpPath, session.jumpPolicies = source.jumpPath, slices.Clone(source.jumpPolicies)
+	session.proxyRoute = source.proxyRoute
+	session.interactiveOnly, session.deviceConsole = source.interactiveOnly, source.deviceConsole
 }
 
 // sshConfigFor is how to connect to an SSH host: its endpoint, identities and
@@ -1243,14 +1290,17 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	}
 	if session.term == nil {
 		geometry := state.layoutForSession(session.ID)
-		session.term = newTerminalWithScrollback(geometry.cols, geometry.rows, state.terminalScrollback)
+		session.term = newTerminalWithScrollback(geometry.cols, geometry.rows, state.effectiveTerminalScrollback())
 		session.term.setCommandBlocks(state.terminalCommandBlocks)
 		state.configureTerminal(session)
 	} else {
 		// A reconnect invalidates any list built from the old prompt.
 		state.closeCompletionList()
 		t := session.term
+		t.screen.SetAdvertiseSixel(state.hostAdvertisesSixel(session.host))
 		t.shell, t.ended, t.live, t.inputSent, t.told = nil, false, false, false, toldNothing
+		t.cancelTelnetLogin()
+		t.telnetLoginHandled = false
 		t.focusKnown, t.focusReported = false, false
 		t.endedClean = false
 		t.noShellTold = false
@@ -1280,6 +1330,7 @@ func (state *State) Wake() {
 	defer func() { state.pumpOpen = false }()
 	defer state.syncTerminalFocus()
 	state.drainAppLockResults()
+	state.pumpVaultSSHAgentRequests()
 	state.drainTriggerCommands()
 	state.drainOutputLogs()
 	state.showNextTriggerAlert()
@@ -1548,6 +1599,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		session.closeSSHBrowser()
 		session.stopRemoteLogs()
 		session.sudoCommands, session.sudoPassword = false, ""
+		session.autoFullscreen = false
 		state.endDesktop(session)
 		session.pendingSecretName, session.pendingSecretValue = "", ""
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
@@ -1665,7 +1717,10 @@ func (state *State) closeDisconnectedShell(session *Session) {
 	// As in shellEnded: the program that asked for mouse reports is gone.
 	terminal.screen.StopMouseReports()
 	terminal.stopIdleKeepAlive()
+	terminal.stopExpect()
 	terminal.cancelTOTPWait()
+	terminal.cancelTelnetLogin()
+	terminal.telnetLoginHandled = false
 	state.abortLoginOnDisconnect(session)
 	terminal.login = loginCommand{}
 	terminal.recording.stop()
@@ -1895,7 +1950,15 @@ func (state *State) tellFailure(session *Session, status sshconn.Status) {
 		}
 		state.sayEndSummary(session, sgrFail, m.ConnAuthFailed)
 	default:
-		state.sayEndSummary(session, sgrFail, fmt.Sprintf(m.ConnFailedFmt, status.Err))
+		if summary, hint := state.algorithmFailure(status.Err, status.EndpointRole, status.Endpoint); summary != "" {
+			state.sayEndSummary(session, sgrFail, summary)
+			t.say("", status.Err.Error())
+			if hint != "" {
+				t.say(sgrMuted, hint)
+			}
+		} else {
+			state.sayEndSummary(session, sgrFail, fmt.Sprintf(m.ConnFailedFmt, status.Err))
+		}
 	}
 	if status.ProbeRefused && session.host.interactiveOnly() && !t.probeRefusalTold {
 		t.say(sgrWarn, m.ConnProbeRefused)

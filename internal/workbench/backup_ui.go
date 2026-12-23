@@ -19,6 +19,7 @@ import (
 	"motty/internal/i18n"
 	"motty/internal/knownhosts"
 	"motty/internal/sshconn"
+	"motty/internal/syncrelay"
 	"motty/internal/vault"
 	"motty/internal/webdav"
 )
@@ -713,6 +714,9 @@ func (state *State) syncLogin(retry func(), quiet bool) (store cloudsync.Store, 
 		}
 		return nil, "", false
 	}
+	if browserPlatform() && state.sync.kind == syncGist && state.sync.gist.cli {
+		return fail(m.GistErrFields)
+	}
 	if !state.sync.configured() || opened == nil {
 		return fail(m.SyncErrNeedsVault)
 	}
@@ -831,7 +835,7 @@ func (state *State) runWebdavFormTest(form *formDialog) string {
 		}
 		password = secret
 	}
-	client, err := webdav.New(webdav.Config{URL: address, User: user, Password: password, Path: path, AllowInsecureHTTP: form.checked}, nil)
+	client, err := openSyncStore(syncrelay.Config{DAV: &webdav.Config{URL: address, User: user, Password: password, Path: path, AllowInsecureHTTP: form.checked}})
 	if err != nil {
 		return webdavAddressError(m, err)
 	}
@@ -839,7 +843,13 @@ func (state *State) runWebdavFormTest(form *formDialog) string {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 		defer cancel()
-		err := client.Prepare(ctx)
+		preparer, ok := client.(interface{ Prepare(context.Context) error })
+		var err error
+		if ok {
+			err = preparer.Prepare(ctx)
+		} else {
+			err = client.Test(ctx)
+		}
 		state.aiPost(func(state *State) { state.finishFormTest(serial, err) })
 	}()
 	return ""
@@ -1019,15 +1029,19 @@ func (state *State) clickBackupSettings(id gfx.ID) bool {
 // toggleSyncCategory opens or closes one kind of content for this computer. The
 // choice is local: closing never deletes anything here or on the server, and
 // opening asks for a sync so that what was held back is exchanged soon.
-func (state *State) toggleSyncCategory(category syncCategory) {
+func (state *State) toggleSyncCategory(category syncCategory) bool {
 	state.syncScope = state.syncScope.toggled(category)
 	if state.syncScope.allows(category) {
 		state.sync.err, state.sync.retries, state.sync.runText = "", 0, ""
 	}
-	state.save()
+	if !state.saveResult() {
+		state.syncScope = state.syncScope.toggled(category)
+		return false
+	}
 	if state.syncScope.allows(category) {
 		state.scheduleSync()
 	}
+	return true
 }
 
 // syncTexts keeps the two descriptions of the cloud rows up to date; they are

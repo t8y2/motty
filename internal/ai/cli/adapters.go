@@ -64,6 +64,20 @@ var adapters = map[string]adapter{
 			"--include-partial-messages", "--no-session-persistence", "--print", "--output-format", "--mcp-config",
 			"--permission-mode", "--allowedTools"},
 	},
+	// CodeBuddy's help exits before flushing past 8 KiB on a pipe, so the
+	// settings flags at the tail of its help page are checked by asking the
+	// parser to accept them for --version instead of reading them from --help.
+	store.KindCodeBuddyCLI: {
+		program: "codebuddy",
+		required: []string{"--print", "--output-format", "--verbose", "--input-format",
+			"--include-partial-messages", "--no-session-persistence",
+			"--strict-mcp-config", "--mcp-config", "--tools", "--permission-mode", "--allowedTools", "--model"},
+		checks: []capabilityCheck{{
+			label:    "settings flags",
+			args:     []string{"--settings", `{"disableAllHooks":true}`, "--setting-sources", "user", "--version"},
+			validate: validateVersionOutput,
+		}},
+	},
 	store.KindCodexCLI: {
 		program: "codex", required: []string{"--ephemeral", "--json", "--sandbox"},
 		help:   []string{"exec", "--help"},
@@ -114,6 +128,15 @@ var adapters = map[string]adapter{
 		required: []string{"--print", "--output-format", "--stream-partial-output", "--approve-mcps",
 			"--trust", "--workspace"},
 	},
+}
+
+// validateVersionOutput accepts a --version banner after the settings flags
+// are parsed; an unknown settings option exits before printing it.
+func validateVersionOutput(raw []byte) checkFailure {
+	if !cliVersionPattern.Match(raw) {
+		return checkFailure{reason: "invalid_output"}
+	}
+	return checkFailure{}
 }
 
 // Check the installed binary's effective feature state, not a version allowlist.
@@ -450,6 +473,26 @@ func foreignMCP(parent context.Context, kind string, c command, dir string) ([]s
 				names = append(names, plugin.ID)
 			}
 		}
+	case store.KindCodeBuddyCLI:
+		// CodeBuddy's plugin subcommand rejects the session-wide --settings
+		// override; listing installed plugins runs no plugin code.
+		c.args = append(c.args, "plugin", "list", "--json")
+		raw, err := capture(ctx, c, 4<<20)
+		if err != nil {
+			return nil, compatibilityFailure(adapters[kind].program, c, "plugin list --json", "unavailable", "")
+		}
+		var plugins []struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(raw, &plugins) != nil {
+			return nil, compatibilityFailure(adapters[kind].program, c, "plugin list --json", "invalid_output", "")
+		}
+		for _, plugin := range plugins {
+			if plugin.ID == "" {
+				return nil, compatibilityFailure(adapters[kind].program, c, "plugin list --json", "invalid_output", "")
+			}
+			names = append(names, plugin.ID)
+		}
 	case store.KindCodexCLI:
 		c.args = withOverrides(append(c.args, "mcp", "list", "--json"), codexControls)
 		raw, err := capture(ctx, c, 4<<20)
@@ -534,6 +577,33 @@ func buildCommand(kind string, c command, req llm.Request, dir, url, token strin
 		if len(allowed) > 0 {
 			c.args = append(c.args, "--allowedTools", strings.Join(allowed, ","))
 		}
+		if req.Model != "" && req.Model != "default" {
+			c.args = append(c.args, "--model", req.Model)
+		}
+	case store.KindCodeBuddyCLI:
+		// CodeBuddy's fork puts MCP tools behind its deferred tool catalog and
+		// applies --tools before loading them: an empty --tools value hides
+		// Motty's own tools too. Keeping only ToolSearch and DeferExecuteTool
+		// active exposes no built-in file or shell tool, while ToolSearch lists
+		// and DeferExecuteTool invokes only the scoped MCP server's tools.
+		disabledPlugins := make(map[string]bool, len(foreign))
+		for _, plugin := range foreign {
+			disabledPlugins[plugin] = false
+		}
+		settings, err := writePrivate(dir, "settings.json", map[string]any{"disableAllHooks": true, "enabledPlugins": disabledPlugins})
+		if err != nil {
+			return command{}, err
+		}
+		config, err := writePrivate(dir, "mcp.json", map[string]any{"mcpServers": map[string]any{
+			server: map[string]any{"type": "http", "url": url, "headers": map[string]string{"Authorization": "Bearer " + token}},
+		}})
+		if err != nil {
+			return command{}, err
+		}
+		c.args = append(c.args, "--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+			"--no-session-persistence", "--setting-sources", "user", "--settings", settings,
+			"--strict-mcp-config", "--mcp-config", config, "--tools", "ToolSearch,DeferExecuteTool",
+			"--allowedTools", "DeferExecuteTool", "--permission-mode", "dontAsk")
 		if req.Model != "" && req.Model != "default" {
 			c.args = append(c.args, "--model", req.Model)
 		}

@@ -158,8 +158,11 @@ type Session interface {
   workspace is active. Viva cannot say whether the window is minimized or covered,
   so that case still receives updates.
 * A lost connection keeps the last picture, dimmed, with a Reconnect button and
-  Enter; the reconnect policy of Settings applies (the session reports
-  `sshconn.ErrDisconnected`).
+  Enter; the reconnect policy of Settings applies to network failures (the
+  session reports `sshconn.ErrDisconnected`). A session the server ended on
+  purpose (`rdp.ErrSessionEnded`: logoff, another connection taking the
+  session, shutdown) waits for a manual reconnect instead of redialing over
+  whoever the server gave the session to.
 
 A remote desktop is normally added as a host (the New Host form's RDP or VNC
 protocol). It can also be typed in the host list's search box:
@@ -180,8 +183,16 @@ credential (for example an OTP ticket) to the target server. The host editor's
 host; empty opens the normal desktop. A link's `shell` applies to that
 connection only and is not saved with the host, so treat such links as secrets.
 A value typed into the host editor is saved in the host configuration file in
-plain text, not in the vault; prefer a link for one-time credentials. Unknown
-query parameters, an empty or multi-line shell, and a shell longer than 32767
+plain text, not in the vault; prefer a link for one-time credentials.
+
+An RDP link can also request the remote resolution with
+`?width=1920&height=1080` or `?resolution=1920x1080`, so the first connection
+opens at that size instead of following the pane. This matters for bastion
+tickets whose one-time password cannot be reused to reconnect after changing
+the resolution. Both sides are required, each within what the RDP display
+channel accepts, and the two forms cannot be combined. Like `shell`, the
+resolution applies to that connection only and is not saved with the host.
+Unknown query parameters, an empty or multi-line shell, and a shell longer than 32767
 characters are refused rather than silently ignored.
 
 To add a backend: implement `Session`, add a protocol to the host model
@@ -190,6 +201,13 @@ and return it from `openDesktopSession`. The host editor's VNC rows
 (`paintVNCRows`) are the template for protocol specific switches.
 
 ## VNC specifics
+
+* **Read-only mode**: the VNC host editor's **Read-only mode** switch opens the
+  session without sending keyboard, pointer, clipboard or dropped-file input.
+  The picture keeps updating and Motty's own shortcuts stay active, while the
+  status line shows "Read-only" and the input controls are hidden or disabled.
+  Clipboard sharing is forced off for the session without changing the host's
+  saved clipboard preference.
 
 Spoken: RFB 3.3/3.7/3.8, including negotiating RealVNC's 5.0 banner down to 3.8;
 security None, VNC Authentication, and RealVNC RA2 (type 5); a 32-bit true
@@ -467,7 +485,10 @@ in Fit mode, including fullscreen transitions; otherwise the picture is scaled.
 
 The host's **Use all my monitors for the remote session** switch (RDP only, off
 by default) makes a fullscreen session cover every monitor of this computer,
-as the Windows client's switch of the same name does. Entering fullscreen
+as the Windows client's switch of the same name does. The host's **Open in
+fullscreen** switch (RDP only, off by default) enters fullscreen as soon as a
+user-started connection's desktop opens, after any sign-in or certificate
+dialog closes; restored tabs and automatic retries do not. Entering fullscreen
 (`Ctrl+Alt+Enter` or the toolbar button) asks Viva for a window over the box
 around all monitors (`Window.SetFullscreenAllMonitors`, `Window.Monitors`) and
 gives the server the monitors through the RDPEDISP monitor layout
@@ -629,7 +650,18 @@ what GNOME Remote Desktop needs: it takes a client that announces Windows for
 mstsc and, unless the client asks for RDSTLS, expects the account of the first
 connection instead of the one the redirection names, so NLA with the
 redirection's account is refused with `STATUS_LOGON_FAILURE`. A server that does
-not select RDSTLS gets the NLA attempt as before. The handover is replayed by a
+not select RDSTLS gets the NLA attempt as before. A redirection that names no
+password logs on with the user's own while the account stays the user's (a
+connection broker that names no account, or the same one); for any other account,
+another spelling of the user's included (`CORP\alice` for `alice`, a UPN), Motty
+asks for that account's password rather than send it the user's
+(`desktopConn.askAccount`). That question is not filled from the vault and offers
+no save box; the answer lasts for the connection and the redials of a resized
+pane. When the server refuses that account, the next attempt asks for the user's own
+again as a first try, which the vault answers as before, and for that account as a
+retry. A session that a redirection moves to a new account while it runs ends
+instead of asking. The browser workbench has no such question yet and sends that
+account an empty password. The handover is replayed by a
 scripted server (`redirection_test.go`, which checks the NTLM response, the
 sealed credentials, the RDSTLS exchange and the routing token), not by a live GNOME
 Remote Desktop machine.

@@ -1461,7 +1461,7 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 	tab.view.errorText = ""
 	tab.view.refreshStatus = ""
 	tab.view.status = ""
-	tab.view.sudo = false
+	tab.view.setSudo("", false)
 	w.clearPendingSudoSFTP()
 	tab.view.busy = false
 	if w.browse.enabled && (w.browse.tabIDs[0] == tab.id || w.browse.tabIDs[1] == tab.id) {
@@ -1498,7 +1498,7 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 		tab.initialPath = ""
 		tab.view.sftpFolder.history = sftpHistory{}
 		tab.view.sftpFolder.path = ""
-		tab.view.sftpFolder.allRows = nil
+		tab.view.sftpFolder.setListingRows(nil)
 		tab.view.sftpFolder.rows = nil
 		tab.view.sftpFolder.crumbs = nil
 		tab.view.restorePath = ""
@@ -1553,7 +1553,7 @@ func (tab *sftpPaneTab) pump() {
 				state.archiveTransfers(tab.view)
 				tab.view.worker = nil
 				tab.view.openFiles = nil
-				tab.view.sudo = false
+				tab.view.setSudo("", false)
 				tab.boundConn = nil
 			}
 			if w.browse.enabled && (w.browse.tabIDs[0] == tab.id || w.browse.tabIDs[1] == tab.id) {
@@ -1690,7 +1690,7 @@ func (tab *sftpPaneTab) onClosed() {
 		}
 		view.openFiles = nil
 		view.worker = nil
-		view.sudo = false
+		view.setSudo("", false)
 		view.rows = nil
 		view.lfolder.rows = nil
 		view.forgetListings()
@@ -1801,7 +1801,11 @@ func (w *sftpWindow) transferBetweenTabsWith(src, dst *sftpPaneTab, entries []sf
 			}
 			local, remote := filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name)
 			recursive := entry.IsDir() || (entry.IsLink() && !entry.LinkBroken && entry.LinkTarget == "")
-			if id, accepted := dst.view.enqueueUpload(local, remote, recursive, run); accepted {
+			entryRun, fallback := run, false
+			if entryRun == nil {
+				entryRun, fallback = state.automaticArchiveUpload(&dst.session, dst.view, recursive)
+			}
+			if id, accepted := dst.view.enqueueUploadWithFallback(local, remote, recursive, entryRun, fallback); accepted {
 				queued++
 				batch = append(batch, id)
 			}

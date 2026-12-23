@@ -439,7 +439,8 @@ func (w *sftpWindow) queueLocalPathsToTabNow(dst *sftpPaneTab, paths []string, t
 				recursive = true
 			}
 		}
-		if id, accepted := dst.view.worker.QueueUpload(location, path.Join(targetDir, name), recursive, sftpclient.ExistingFail); accepted {
+		run, fallback := w.owner.automaticArchiveUpload(&dst.session, dst.view, recursive)
+		if id, accepted := dst.view.enqueueUploadWithFallback(location, path.Join(targetDir, name), recursive, run, fallback); accepted {
 			queued++
 			batch = append(batch, id)
 		}

@@ -10,7 +10,7 @@ settings file.
 
 ### Local CLI providers
 
-Choose **Claude Code CLI**, **Codex CLI**, **OpenCode CLI**, **Pi CLI**, or **Qoder CLI** to use
+Choose **Claude Code CLI**, **Codex CLI**, **OpenCode CLI**, **Pi CLI**, **Qoder CLI**, or **CodeBuddy CLI** to use
 an already installed local agent. Leave the executable path empty to discover its command,
 or enter the path to the executable (spaces are supported; shell commands and
 extra arguments are not). Executable paths are local to each computer and are
@@ -27,7 +27,7 @@ the provider. Select a model in the conversation or use **Refresh models** in
 settings to check for changes. For any CLI provider, select **CLI default
 model** to follow its configuration, or manually add a model ID.
 
-Claude Code, OpenCode, Pi and Qoder also read their model catalogs dynamically from
+Claude Code, CodeBuddy, OpenCode, Pi and Qoder also read their model catalogs dynamically from
 the installed CLI. Opening settings, selecting an enabled CLI provider or saving
 its configuration refreshes the catalog in the background; **Refresh models** is
 also available. Discovery sends no prompt and starts no inference or login.
@@ -58,10 +58,11 @@ Sign in opens a dedicated **sensitive local terminal**, not an SSH session:
 | Codex | `codex login` | Official browser authorization; **Device code** is an explicit alternative. |
 | OpenCode | `opencode auth login` | Choose the provider, then its supported browser/key/other method. |
 | Pi | `pi` | Opens Pi's own interface; run `/login` to choose a provider and its browser/key flow. |
+| CodeBuddy | `codebuddy` | Opens CodeBuddy's own interface; run `/login` to sign in. |
 
 Complete the CLI prompts, close the login terminal, and manually retry your
 question. Authentication is rechecked where the CLI supplies reliable status;
-OpenCode, Pi and custom/environment-key configurations may remain **unknown**.
+OpenCode, Pi, CodeBuddy and custom/environment-key configurations may remain **unknown**.
 Unknown does not block sending a request. A provider/model permission or network
 error is not automatically treated as a signed-out account.
 
@@ -107,8 +108,11 @@ In **Settings > AI assistant > Custom instructions**, enter your preferences or 
 
 **Ask** answers questions with the visible terminal as context.
 
-**Agent** can also run commands in that terminal, and read and change files over
-SFTP.
+**Agent** can also run commands in that terminal, read and change files over
+SFTP, and read or manage saved hosts and groups (create, update and delete
+connections). Host edits show what will change and ask for your approval first;
+passwords, keys and other secrets are never accepted as tool arguments or stored
+by these tools, so enter them in Motty or use a saved credential when connecting.
 
 In Ask mode the assistant can request a switch to Agent when a request needs a
 tool. If you approve, the request is retried in Agent mode and the choice is

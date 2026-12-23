@@ -7,6 +7,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
+	"motty/internal/i18n"
 )
 
 func openFindForTest(t testing.TB, state *State) (*Session, *terminalFind) {
@@ -52,4 +53,90 @@ func settleSessionBackground(t *testing.T, state *State) {
 		settleSessionLogs(t, state)
 	}
 	state.Wake()
+}
+
+func terminalFindFixture(t *testing.T) (*State, *Session, *terminal, *terminalFind) {
+	t.Helper()
+	state, session, _ := selectionState()
+	state.messages = i18n.For(i18n.Chinese)
+	terminal := newTerminal(30, 8)
+	session.term = terminal
+	state.installTerminalHandlers(session)
+	terminal.screen.Write([]byte("needle one\r\nneedle two\r\nneedle three\r\n"))
+	find := &terminal.find
+	find.open = true
+	find.start = findSessionTop
+	find.setQuery("needle")
+	find.refresh(terminal, state.messages, true)
+	if len(find.matches) != 3 || find.active != 0 {
+		t.Fatalf("matches = %+v, active = %d", find.matches, find.active)
+	}
+	return state, session, terminal, find
+}
+
+func TestTerminalFindWrapPreferenceStopsAtEnds(t *testing.T) {
+	state, session, terminal, find := terminalFindFixture(t)
+	if state.terminalFindPrefs.NoWrap {
+		t.Fatal("find wrapping is off by default")
+	}
+	if _, stop := find.move(terminal, state.messages, -1, true); stop != terminalFindStopNone || find.active != 2 {
+		t.Fatalf("wrapped previous active=%d stop=%v", find.active, stop)
+	}
+	if _, stop := find.move(terminal, state.messages, 1, true); stop != terminalFindStopNone || find.active != 0 {
+		t.Fatalf("wrapped next active=%d stop=%v", find.active, stop)
+	}
+
+	state.findSettingsUI.open = true
+	state.findSettingsUI.session = session.ID
+	if !state.clickFindPreferences(hitFindSettingsWrap) || !state.terminalFindPrefs.NoWrap {
+		t.Fatal("the wrap preference switch did not turn wrapping off")
+	}
+	if _, stop := find.move(terminal, state.messages, -1, false); stop != terminalFindStopFirst || find.active != 0 {
+		t.Fatalf("previous past first active=%d stop=%v", find.active, stop)
+	}
+	if _, stop := find.move(terminal, state.messages, 1, false); stop != terminalFindStopNone || find.active != 1 {
+		t.Fatalf("next inside matches active=%d stop=%v", find.active, stop)
+	}
+	if _, stop := find.move(terminal, state.messages, 1, false); stop != terminalFindStopNone || find.active != 2 {
+		t.Fatalf("next to last active=%d stop=%v", find.active, stop)
+	}
+	if _, stop := find.move(terminal, state.messages, 1, false); stop != terminalFindStopLast || find.active != 2 {
+		t.Fatalf("next past last active=%d stop=%v", find.active, stop)
+	}
+}
+
+func TestTerminalFindWithoutWrapResumesAfterNewMatch(t *testing.T) {
+	state, session, terminal, find := terminalFindFixture(t)
+	state.terminalFindHistory = []string{"needle"}
+	state.findSettingsUI.open = true
+	state.findSettingsUI.session = session.ID
+	if !state.clickFindPreferences(hitFindSettingsWrap) || !state.terminalFindPrefs.NoWrap {
+		t.Fatal("the wrap preference switch did not turn wrapping off")
+	}
+	find.active = len(find.matches) - 1
+	state.navigateTerminalFind(session, 1)
+	if find.active != len(find.matches)-1 {
+		t.Fatalf("next past last moved active to %d", find.active)
+	}
+	if len(state.fileNotices.items) != 1 || state.fileNotices.items[0].detail != state.messages.TerminalFindLastHint {
+		t.Fatalf("next past last notices = %+v", state.fileNotices.items)
+	}
+
+	terminal.screen.Write([]byte("needle four\r\n"))
+	state.navigateTerminalFind(session, 1)
+	if len(find.matches) != 4 || find.active != 3 {
+		t.Fatalf("next after new match: matches=%d active=%d", len(find.matches), find.active)
+	}
+	if len(state.fileNotices.items) != 1 {
+		t.Fatalf("advancing to a new match added a notice: %+v", state.fileNotices.items)
+	}
+
+	find.active = 0
+	state.navigateTerminalFind(session, -1)
+	if find.active != 0 {
+		t.Fatalf("previous past first moved active to %d", find.active)
+	}
+	if last := state.fileNotices.items[len(state.fileNotices.items)-1]; last.detail != state.messages.TerminalFindFirstHint {
+		t.Fatalf("previous past first notices = %+v", state.fileNotices.items)
+	}
 }

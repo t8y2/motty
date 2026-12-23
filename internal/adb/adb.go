@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -464,8 +465,8 @@ func (client Client) Output(ctx context.Context, executable, serial, command str
 	return data, nil
 }
 
-// OpenRead streams one file from the device. Closing the reader ends the
-// transfer; a command that failed reports the device's message from Close.
+// OpenRead streams one file from the device. The final read waits for adb to
+// finish, so a command failure cannot look like a clean end of the file.
 func (runner Runner) OpenRead(path string) (io.ReadCloser, error) {
 	executable, err := runner.executable()
 	if err != nil {
@@ -524,22 +525,36 @@ func (runner Runner) OpenWriteContext(ctx context.Context, path string, append b
 }
 
 type readStream struct {
-	cmd    *exec.Cmd
-	stdout io.ReadCloser
-	err    error
+	cmd       *exec.Cmd
+	stdout    io.ReadCloser
+	closeOnce sync.Once
+	readEnd   error // terminal result already returned by Read
 }
 
-func (stream *readStream) Read(p []byte) (int, error) { return stream.stdout.Read(p) }
+func (stream *readStream) Read(p []byte) (int, error) {
+	if stream.readEnd != nil {
+		return 0, stream.readEnd
+	}
+	count, err := stream.stdout.Read(p)
+	if errors.Is(err, io.EOF) {
+		if closeErr := stream.Close(); closeErr != nil {
+			err = closeErr
+		}
+		stream.readEnd = err
+	}
+	return count, err
+}
 
-func (stream *readStream) Close() error {
-	if stream.err != nil {
-		return stream.err
-	}
-	_ = stream.stdout.Close()
-	if err := stream.cmd.Wait(); err != nil {
-		stream.err = fmt.Errorf("adb exec-out: %w", err)
-	}
-	return stream.err
+// Close ends the stream early or collects its exit status after stdout ended.
+// Whichever finishes it first reports the command error.
+func (stream *readStream) Close() (err error) {
+	stream.closeOnce.Do(func() {
+		_ = stream.stdout.Close()
+		if waitErr := stream.cmd.Wait(); waitErr != nil {
+			err = fmt.Errorf("adb exec-out: %w", waitErr)
+		}
+	})
+	return err
 }
 
 type writeStream struct {

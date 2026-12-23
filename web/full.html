@@ -54,8 +54,49 @@
     }
   }, 2000);
 
+  // Persist the large WASM module in Cache Storage keyed by the server ETag so
+  // browsers do not evict it from the ordinary HTTP disk cache between visits.
+  async function openWasmCache() {
+    if (!("caches" in window)) return null;
+    try {
+      return await caches.open("motty-wasm-v1");
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function instantiateWasm(go) {
+    const wasmURL = "motty-full.wasm";
+    const cache = await openWasmCache();
+    if (cache) {
+      try {
+        const head = await fetch(wasmURL, { method: "HEAD", cache: "no-store" });
+        const etag = head.ok ? head.headers.get("ETag") : null;
+        if (etag) {
+          const cached = await cache.match(wasmURL, { ignoreVary: true });
+          if (cached && cached.headers.get("ETag") === etag) {
+            try {
+              return await WebAssembly.instantiateStreaming(cached, go.importObject);
+            } catch (_) {
+              await cache.delete(wasmURL, { ignoreVary: true }).catch(() => {});
+            }
+          }
+        }
+      } catch (_) {
+        // Ignore Cache Storage / HEAD errors and fall back to normal fetch.
+      }
+    }
+    const resp = await fetch(wasmURL);
+    if (cache && resp.status === 200 && resp.headers.get("ETag")) {
+      try {
+        cache.put(wasmURL, resp.clone()).catch(() => {});
+      } catch (_) {}
+    }
+    return WebAssembly.instantiateStreaming(resp, go.importObject);
+  }
+
   const go = new Go();
-  WebAssembly.instantiateStreaming(fetch("motty-full.wasm"), go.importObject)
+  instantiateWasm(go)
     .then(result => go.run(result.instance))
     .catch(error => {
       document.body.textContent = "Failed to start: " + error;

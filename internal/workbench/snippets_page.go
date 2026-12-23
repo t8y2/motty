@@ -1133,6 +1133,7 @@ func (state *State) setActiveSection(section uint8) {
 	}
 	if returning {
 		state.refreshReturnedLocalFiles()
+		state.markActiveProgramStatusSeen()
 	}
 	state.syncTerminalFocus()
 }

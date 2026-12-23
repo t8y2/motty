@@ -125,7 +125,12 @@ func (state *State) workspaceOutputAlert(id layoutcore.WorkspaceID) outputAlertK
 	return kind
 }
 
-func (state *State) paintOutputAlertTitle(canvas *gfx.Canvas, tab *barTab, strip gfx.Rect) {
+// paintTabAlertTitle draws a tab's label over the declared title when its
+// session has an OSC 7501 program status or an unseen background output alert.
+// Working sweeps blue, done settles green, blocked pulses warning and error
+// pulses danger; a background command's quiet and failed outputs keep their
+// green and warning pulse.
+func (state *State) paintTabAlertTitle(canvas *gfx.Canvas, tab *barTab, strip gfx.Rect) {
 	bounds := tab.title.Rect()
 	if bounds.Width <= 0 || bounds.Height <= 0 || bounds.X >= strip.X+strip.Width || bounds.X+bounds.Width <= strip.X || bounds.Y >= strip.Y+strip.Height || bounds.Y+bounds.Height <= strip.Y {
 		return
@@ -152,18 +157,27 @@ func (state *State) paintOutputAlertTitle(canvas *gfx.Canvas, tab *barTab, strip
 	if !state.pal.dark {
 		blue, highlight = gfx.RGB24(0x2465a8), gfx.RGB24(0x659bd4)
 	}
-	switch tab.output {
-	case outputAlertRunning:
-		style.Color = blue
-	case outputAlertError:
-		style.Color = state.pal.warning
+	pulse, sweep := false, false
+	switch {
+	case tab.program == programAlertBlocked:
+		style.Color, pulse = state.pal.warning, true
+	case tab.program == programAlertError:
+		style.Color, pulse = state.pal.danger, true
+	case tab.program == programAlertWorking:
+		style.Color, sweep = blue, true
+	case tab.program == programAlertDone:
+		style.Color = state.pal.success
+	case tab.output == outputAlertRunning:
+		style.Color, sweep = blue, true
+	case tab.output == outputAlertError:
+		style.Color, pulse = state.pal.warning, true
 	}
-	if canvas.ReduceMotion() || tab.output == outputAlertQuiet {
+	if canvas.ReduceMotion() || !pulse && !sweep {
 		canvas.Label(label, bounds, style)
 		return
 	}
 	canvas.RequestFrameIn(pulseStep)
-	if tab.output == outputAlertError {
+	if pulse {
 		phase := float64(canvas.Now()%(2400*time.Millisecond)) / float64(2400*time.Millisecond)
 		style.Color.Alpha = .55 + .45*float32(.5-.5*math.Cos(2*math.Pi*phase))
 		canvas.Label(label, bounds, style)

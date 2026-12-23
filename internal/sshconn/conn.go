@@ -558,14 +558,15 @@ type Conn struct {
 	// transfers so bulk uploads do not share the interactive shell's TCP send
 	// buffer. fileFallback latches after one failed dial/auth so later file
 	// operations reuse the primary connection without repeatedly timing out.
-	fileMu       sync.Mutex
-	fileEntry    *fileTransport
-	fileFallback bool
-	fileClosed   bool
-	fileStop     chan struct{}
-	fileStopOnce sync.Once
-	fileAuth     fileAuthSnapshot
-	hasShell     atomic.Bool
+	fileMu        sync.Mutex
+	fileEntry     *fileTransport
+	fileFallback  bool
+	fileClosed    bool
+	fileStop      chan struct{}
+	fileStopOnce  sync.Once
+	fileAuth      fileAuthSnapshot
+	hasShell      atomic.Bool
+	shellInputGen atomic.Uint64
 }
 
 // finish closes the done channel once, whichever of the goroutine ending and
@@ -1448,6 +1449,12 @@ func (conn *Conn) authentication(endpoint Endpoint) Authentication {
 // explain turns a handshake error into one of the package errors when it is
 // one, so callers can branch on errors.Is.
 func (conn *Conn) explain(err error) error {
+	// A negotiation error includes the peer's algorithm names. Do not
+	// interpret their contents as an authentication failure.
+	var negotiation *ssh.AlgorithmNegotiationError
+	if errors.As(err, &negotiation) {
+		return err
+	}
 	conn.mu.Lock()
 	status := conn.status
 	conn.mu.Unlock()

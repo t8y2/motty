@@ -304,7 +304,7 @@ func (search *sftpSearch) matchItem(item *sftpSearchItem) {
 	if label == "" {
 		label = item.name
 	}
-	start, end, _ := sftpFilterMatch(label, search.query)
+	start, end, _ := sftpFilterMatch(label, item.folded, search.folded)
 	icon, mono := sftpFileIcon(sftpclient.Entry{Name: item.name, Mode: item.mode})
 	search.rows = append(search.rows, sftpRow{
 		entry: sftpclient.Entry{Name: item.name, Mode: item.mode}, icon: icon, mono: mono,

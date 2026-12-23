@@ -196,7 +196,9 @@ func (conn *Conn) openRelayShell(client *ssh.Client, endpoint Endpoint, nonce st
 	// with a menu of its own may end the connection on a request it lacks, and
 	// a route confined to the interactive session is not asked at all.
 	if !conn.config.interactiveOnly() && standardImplementation(string(client.ServerVersion())) {
-		_ = session.Setenv("LANG", utf8Locale())
+		if locale := utf8Locale(); locale != "" {
+			_ = session.Setenv("LANG", locale)
+		}
 	}
 	// The terminal is wide so that a long typed line is not wrapped by the
 	// shell's own line editor. Its size is a stream this client only relays, so

@@ -212,6 +212,9 @@ type TransferSnapshot struct {
 	BytesTotal  int64
 	// ArchiveStage tracks a compressed transfer across retries and reconnects.
 	ArchiveStage ArchiveStage
+	// ArchiveFallback lets an automatic compressed upload continue as an
+	// ordinary upload when the server cannot run tar and gzip.
+	ArchiveFallback bool
 	// SourceModTime is the local source's modification time when this attempt
 	// read it. A resume adopts the acknowledged prefix only while the source is
 	// still that file: the size alone cannot tell an in-place edit apart.
@@ -275,8 +278,10 @@ const maxLinkLookups = 200
 type Result struct {
 	// ListID echoes the caller's opaque listing token, including deferred links.
 	// Legacy List/Prefetch calls use zero; transfer task identity is independent.
-	ListID uint64
-	Data   []byte // immutable bounded bytes for independent document windows
+	ListID           uint64
+	Data             []byte // immutable bounded bytes for independent document windows
+	EndpointIdentity string // verified host identity of the client that handled the operation
+	ClientEpoch      uint64 // unique subsystem epoch of the client that handled the operation
 	// Background marks the result of Prefetch: a listing the caller asked for in
 	// advance. It is the caller's to cache, not to show as the outcome of an
 	// action, and its failure is not worth reporting.
@@ -364,6 +369,9 @@ type request struct {
 	remote        string
 	// archiveCommand runs on the connection that owns this transfer.
 	archiveCommand ArchiveCommand
+	// archiveFallback falls back to an ordinary upload when compression is
+	// unavailable on the server; explicit compressed uploads leave it false.
+	archiveFallback bool
 	// force makes a removal keep going after an entry fails and treat an
 	// entry that was already gone as removed. It is the panel's forced
 	// delete, not a permission bypass: the server still decides every unlink.
@@ -533,12 +541,14 @@ type Worker struct {
 	finished chan struct{}
 	close    sync.Once
 
-	mu         sync.Mutex
-	client     Remote
-	generation uint64
-	nextID     uint64
-	transfers  []transferRecord
-	parallel   int
+	mu           sync.Mutex
+	client       Remote
+	clientEpoch  uint64
+	lastEndpoint EndpointVerifier
+	generation   uint64
+	nextID       uint64
+	transfers    []transferRecord
+	parallel     int
 	// resume is closed and replaced whenever a paused transfer may go on or be
 	// stopped, which wakes those waiting in a copy loop.
 	resume chan struct{}
@@ -1089,7 +1099,8 @@ func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 		request: next,
 		snapshot: TransferSnapshot{
 			ID: next.id, Operation: next.operation, Source: source, ArchiveStage: stage,
-			Destination: destination, Recursive: next.recursive, State: TransferQueued, keepBothBase: keepBothBase,
+			ArchiveFallback: next.archiveFallback,
+			Destination:     destination, Recursive: next.recursive, State: TransferQueued, keepBothBase: keepBothBase,
 			downloadTarget: next.downloadTarget,
 			QueuedAt:       worker.clock(), QueueOrder: transferQueueOrder.Add(1),
 		},
@@ -1619,6 +1630,7 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 	}
 	if record.request.archiveCommand != nil {
 		record.snapshot.ArchiveStage = ArchivePacking
+		record.snapshot.ArchiveFallback = record.request.archiveFallback
 		record.snapshot.BytesTotal = 0
 		if policy == ExistingResume {
 			record.request.policy = ExistingFail
@@ -1867,6 +1879,73 @@ func (worker *Worker) invalidate() Remote {
 	worker.wakeSerialLocked()
 	worker.mu.Unlock()
 	return client
+}
+
+// DropIdleClient closes and clears any cached subsystem when no transfer is
+// currently active on it, so the next request re-opens the backend.
+func (worker *Worker) DropIdleClient() bool {
+	if worker == nil {
+		return false
+	}
+	worker.mu.Lock()
+	for index := range worker.transfers {
+		if worker.transfers[index].active {
+			worker.mu.Unlock()
+			return false
+		}
+	}
+	client := worker.client
+	worker.client = nil
+	worker.mu.Unlock()
+	if client != nil {
+		closeDetached(client)
+	}
+	return true
+}
+
+var nextClientEpoch atomic.Uint64
+
+func (worker *Worker) currentClientEpoch() uint64 {
+	if worker == nil {
+		return 0
+	}
+	worker.mu.Lock()
+	epoch := worker.clientEpoch
+	worker.mu.Unlock()
+	return epoch
+}
+
+// LastEndpoint returns the EndpointVerifier captured for this worker's active
+// or most recently opened subsystem, or nil when none was attached.
+func (worker *Worker) LastEndpoint() EndpointVerifier {
+	if worker == nil {
+		return nil
+	}
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	if worker.client != nil {
+		if ep, ok := worker.client.(EndpointVerifier); ok {
+			return ep
+		}
+	}
+	return worker.lastEndpoint
+}
+
+// NeedsReverify reports whether this worker's active or most recently opened
+// subsystem requires endpoint re-verification.
+func (worker *Worker) NeedsReverify(atInitialHome bool) bool {
+	ep := worker.LastEndpoint()
+	return ep != nil && ep.NeedsReverify(atInitialHome)
+}
+
+// LastEndpointIdentity returns the verified host identity fingerprint of this
+// worker's active or most recently opened subsystem, or empty when unavailable.
+func (worker *Worker) LastEndpointIdentity() string {
+	ep := worker.LastEndpoint()
+	if ep == nil {
+		return ""
+	}
+	return ep.EndpointIdentity()
 }
 
 func (worker *Worker) snapshot() uint64 {
@@ -2219,21 +2298,35 @@ func (worker *Worker) execute(next request) Result {
 			result.Err = ErrUnsupported
 		}
 	case OperationOpenText:
+		result.EndpointIdentity = endpointIdentity(client)
+		result.ClientEpoch = worker.currentClientEpoch()
 		result.Document, result.Err = worker.openText(client, next.remote, generation)
 	case OperationSaveText:
+		result.EndpointIdentity = endpointIdentity(client)
+		result.ClientEpoch = worker.currentClientEpoch()
 		result.Document, result.Err = worker.saveText(client, next.remote, next.text, next.revision, next.utf8BOM, generation)
 	case OperationOpenDocument:
+		result.EndpointIdentity = endpointIdentity(client)
+		result.ClientEpoch = worker.currentClientEpoch()
 		result.Data, result.Err = worker.readFileBytes(client, next.remote, generation, next.limit)
 	case OperationReadDocument:
+		result.EndpointIdentity = endpointIdentity(client)
+		result.ClientEpoch = worker.currentClientEpoch()
 		result.Data, result.Err = worker.readFileBytes(client, next.remote, generation, MaxEditFileBytes)
 	case OperationOpenBinary:
+		result.EndpointIdentity = endpointIdentity(client)
+		result.ClientEpoch = worker.currentClientEpoch()
 		result.Data, result.Err = worker.readFileBytes(client, next.remote, generation, MaxExternalEditBytes)
 	case OperationSaveBinary:
+		result.EndpointIdentity = endpointIdentity(client)
+		result.ClientEpoch = worker.currentClientEpoch()
 		result.Err = worker.replaceDocumentBytes(client, next.remote, next.data, next.revision, MaxExternalEditBytes, generation)
 		if result.Err == nil {
 			result.Data = next.data
 		}
 	case OperationSaveDocument:
+		result.EndpointIdentity = endpointIdentity(client)
+		result.ClientEpoch = worker.currentClientEpoch()
 		result.Err = worker.replaceDocumentBytes(client, next.remote, next.data, next.revision, next.limit, generation)
 		if result.Err == nil {
 			result.Data = next.data
@@ -2324,6 +2417,12 @@ func (worker *Worker) remote(generation uint64) (Remote, error) {
 		return nil, ErrCanceled
 	}
 	worker.client = client
+	worker.clientEpoch = nextClientEpoch.Add(1)
+	if ep, ok := client.(EndpointVerifier); ok {
+		worker.lastEndpoint = ep
+	} else {
+		worker.lastEndpoint = nil
+	}
 	worker.mu.Unlock()
 	return client, nil
 }
@@ -2593,7 +2692,15 @@ func SortEntries(entries []Entry) {
 
 func (worker *Worker) upload(client Remote, next request, generation uint64, skipped *UploadSkips) (files int, bytes, resumed int64, err error) {
 	if next.archiveCommand != nil {
-		return worker.uploadCompressed(client, next, generation, skipped)
+		files, bytes, resumed, err = worker.uploadCompressed(client, next, generation, skipped)
+		// A joined error means cleanup failed too, so do not hide that behind
+		// a fallback upload.
+		if err == nil || !next.archiveFallback || err != ErrArchiveUnavailable {
+			return files, bytes, resumed, err
+		}
+		worker.setArchiveStage(next.id, 0)
+		next.archiveCommand, next.archiveFallback = nil, false
+		return worker.upload(client, next, generation, skipped)
 	}
 	if next.contentOpen != nil {
 		if next.remote == "" {
@@ -2632,7 +2739,32 @@ func (worker *Worker) upload(client Remote, next request, generation uint64, ski
 		if next.isolatedUpload || next.recursive || next.policy != ExistingReplace {
 			return 0, 0, 0, fmt.Errorf("sftp: safe upload is not supported by the remote")
 		}
-		written, fallbackErr := worker.legacyUpload(client, next.local, next.remote, generation)
+		sourceLocal := next.local
+		if linfo, lerr := os.Lstat(next.local); lerr == nil {
+			if _, isLink, _ := ReadLocalLink(next.local, linfo); isLink {
+				switch worker.getSymlinkMode() {
+				case SymlinkSkip:
+					worker.setTotals(next.id, 1, 0)
+					if skipped != nil {
+						skipped.Files++
+					}
+					worker.setProgress(next.id, 1, 0, 0)
+					return 1, 0, 0, nil
+				case SymlinkPreserve:
+					return 0, 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, next.local)
+				default: // SymlinkFollow
+					resolved, targetInfo, resolveErr := resolveLocalTarget(next.local)
+					if resolveErr != nil {
+						return 0, 0, 0, resolveErr
+					}
+					if targetInfo.IsDir() {
+						return 0, 0, 0, fmt.Errorf("sftp: directory upload requires recursive mode")
+					}
+					sourceLocal = resolved
+				}
+			}
+		}
+		written, fallbackErr := worker.legacyUpload(client, sourceLocal, next.remote, generation)
 		return boolInt(fallbackErr == nil), written, 0, fallbackErr
 	}
 	info, plan, err := planLocal(next.local, next.recursive, worker.getSymlinkMode())
@@ -4632,7 +4764,7 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 			dirModes = append(dirModes, directoryMode{path: target, mode: mode})
 		}
 		for _, item := range plan.items {
-			if worker.stopped(generation, next.id) {
+			if !worker.holdWhilePaused(generation, next.id) {
 				return files, bytes, resumed, ErrCanceled
 			}
 			if item.skipped {
@@ -4993,6 +5125,17 @@ func (worker *Worker) confirmRemoteCommit(client transferRemote, partial, final 
 	return true
 }
 
+func (worker *Worker) setSkipped(id uint64, skipped UploadSkips) {
+	if id == 0 {
+		return
+	}
+	worker.mu.Lock()
+	if record := worker.transferLocked(id); record != nil {
+		record.snapshot.Skipped = skipped
+	}
+	worker.mu.Unlock()
+}
+
 func (worker *Worker) download(client Remote, next request, generation uint64, skipped *UploadSkips) (files int, bytes, resumed int64, err error) {
 	if next.sink != nil {
 		defer func() {
@@ -5004,20 +5147,65 @@ func (worker *Worker) download(client Remote, next request, generation uint64, s
 			return 0, 0, 0, fmt.Errorf("sftp: download requires a remote path")
 		}
 		if next.zip {
-			return worker.downloadZip(client, next, generation)
+			return worker.downloadZip(client, next, generation, skipped)
 		}
 		if next.recursive {
 			return 0, 0, 0, fmt.Errorf("sftp: a folder has no save destination in the page")
 		}
-		info, statErr := statRemote(client, next.remote)
-		if statErr != nil {
-			return 0, 0, 0, statErr
+		symlinkMode := worker.getSymlinkMode()
+		sourcePath := path.Clean(next.remote)
+		var info os.FileInfo
+		if linker, hasLstat := client.(remoteLinker); hasLstat {
+			linfo, lerr := linker.Lstat(sourcePath)
+			if lerr != nil {
+				return 0, 0, 0, lerr
+			}
+			if linfo.Mode()&os.ModeSymlink != 0 {
+				switch symlinkMode {
+				case SymlinkSkip:
+					worker.setTotals(next.id, 1, 0)
+					if skipped != nil {
+						skipped.Files++
+						worker.setSkipped(next.id, *skipped)
+					}
+					worker.setProgress(next.id, 1, 0, 0)
+					return 1, 0, 0, nil
+				case SymlinkFollow:
+					if scanner, ok := client.(remoteScanner); ok {
+						resolved, targetInfo, resolveErr := resolveRemoteSymlink(scanner, sourcePath)
+						if resolveErr != nil {
+							return 0, 0, 0, resolveErr
+						}
+						sourcePath = resolved
+						info = targetInfo
+					} else {
+						targetInfo, statErr := statRemote(client, sourcePath)
+						if statErr != nil {
+							return 0, 0, 0, statErr
+						}
+						if targetInfo.Mode()&os.ModeSymlink != 0 {
+							return 0, 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, sourcePath)
+						}
+						info = targetInfo
+					}
+				default: // SymlinkPreserve
+					return 0, 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, next.remote)
+				}
+			} else {
+				info = linfo
+			}
+		} else {
+			var statErr error
+			info, statErr = statRemote(client, sourcePath)
+			if statErr != nil {
+				return 0, 0, 0, statErr
+			}
 		}
 		if info.IsDir() {
 			return 0, 0, 0, fmt.Errorf("sftp: %s is a folder", next.remote)
 		}
 		worker.setTotals(next.id, 1, info.Size())
-		source, openErr := client.Open(next.remote)
+		source, openErr := client.Open(sourcePath)
 		if openErr != nil {
 			return 0, 0, 0, openErr
 		}
@@ -5044,7 +5232,59 @@ func (worker *Worker) download(client Remote, next request, generation uint64, s
 		if next.recursive || next.policy != ExistingReplace {
 			return 0, 0, 0, fmt.Errorf("sftp: safe download is not supported by the remote")
 		}
-		written, fallbackErr := worker.legacyDownload(client, next.remote, next.local, next.downloadTarget, generation)
+		sourcePath := next.remote
+		if linker, hasLstat := client.(remoteLinker); hasLstat {
+			linfo, lerr := linker.Lstat(sourcePath)
+			if lerr != nil {
+				return 0, 0, 0, lerr
+			}
+			if linfo.Mode()&os.ModeSymlink != 0 {
+				switch worker.getSymlinkMode() {
+				case SymlinkSkip:
+					worker.setTotals(next.id, 1, 0)
+					if skipped != nil {
+						skipped.Files++
+					}
+					worker.setProgress(next.id, 1, 0, 0)
+					return 1, 0, 0, nil
+				case SymlinkFollow:
+					if scanner, ok := client.(remoteScanner); ok {
+						resolved, targetInfo, resolveErr := resolveRemoteSymlink(scanner, sourcePath)
+						if resolveErr != nil {
+							return 0, 0, 0, resolveErr
+						}
+						if targetInfo.IsDir() {
+							return 0, 0, 0, fmt.Errorf("sftp: directory download requires recursive mode")
+						}
+						sourcePath = resolved
+					} else {
+						targetInfo, statErr := statRemote(client, sourcePath)
+						if statErr != nil {
+							return 0, 0, 0, statErr
+						}
+						if targetInfo.Mode()&os.ModeSymlink != 0 || targetInfo.IsDir() {
+							return 0, 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, sourcePath)
+						}
+					}
+				default: // SymlinkPreserve
+					links, hasLinks := client.(remoteLinkStore)
+					if !hasLinks {
+						return 0, 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, next.remote)
+					}
+					target, _, readErr := readRemoteLink(links, sourcePath)
+					if readErr != nil {
+						return 0, 0, 0, readErr
+					}
+					worker.setTotals(next.id, 1, 0)
+					if err := putLocalLink(next.local, worker.localRelative(target), next.policy); err != nil {
+						return 0, 0, 0, err
+					}
+					worker.setProgress(next.id, 1, 0, 0)
+					return 1, 0, 0, nil
+				}
+			}
+		}
+		written, fallbackErr := worker.legacyDownload(client, sourcePath, next.local, next.downloadTarget, generation)
 		return boolInt(fallbackErr == nil), written, 0, fallbackErr
 	}
 	plan, totalBytes, err := worker.scanRemote(advanced, next.remote, next.recursive, generation, next.id, true)
@@ -5091,7 +5331,7 @@ func (worker *Worker) download(client Remote, next request, generation uint64, s
 			}
 		}()
 		archive := filepath.Join(dir, "files.tar.gz")
-		if err := worker.fetchDownloadArchive(advanced, next, generation, archive); err != nil {
+		if err := worker.fetchDownloadArchive(advanced, next, generation, archive, plan[0].followedLink); err != nil {
 			return 0, 0, 0, err
 		}
 		worker.setArchiveStage(next.id, ArchiveExtracting)
@@ -5234,6 +5474,10 @@ type remotePlanItem struct {
 	// link skipped inside a folder under SymlinkFollow.
 	skipped    bool
 	skipReason string
+	// followedLink is true when the selected root path was a symbolic link
+	// resolved to a regular file under SymlinkFollow, so compressed downloads
+	// dereference it with tar -h.
+	followedLink bool
 }
 
 func (worker *Worker) scanRemote(client remoteScanner, remotePath string, recursive bool, generation, transferID uint64, latchSerial bool) ([]remotePlanItem, int64, error) {
@@ -5276,6 +5520,7 @@ func scanRemoteTree(client remoteScanner, remotePath string, recursive bool, sym
 		return nil, 0, os.ErrNotExist
 	}
 	scanPath := path.Clean(remotePath)
+	followedLink := false
 	if info.Mode()&os.ModeSymlink != 0 {
 		switch symlinkMode {
 		case SymlinkSkip:
@@ -5287,6 +5532,7 @@ func scanRemoteTree(client remoteScanner, remotePath string, recursive bool, sym
 			}
 			scanPath = resolved
 			info = targetInfo
+			followedLink = !info.IsDir()
 		default: // SymlinkPreserve
 			target, supported, readErr := readRemoteLink(client, scanPath)
 			if !supported {
@@ -5302,7 +5548,7 @@ func scanRemoteTree(client remoteScanner, remotePath string, recursive bool, sym
 		if !info.Mode().IsRegular() {
 			return nil, 0, fmt.Errorf("sftp: unsupported remote file type: %s", remotePath)
 		}
-		return []remotePlanItem{{remote: scanPath, relative: ".", mode: info.Mode(), modTime: info.ModTime(), size: info.Size()}}, info.Size(), nil
+		return []remotePlanItem{{remote: scanPath, relative: ".", mode: info.Mode(), modTime: info.ModTime(), size: info.Size(), followedLink: followedLink}}, info.Size(), nil
 	}
 	if !recursive {
 		return nil, 0, fmt.Errorf("sftp: directory download requires recursive mode")
@@ -5495,13 +5741,17 @@ func (worker *Worker) legacyDownload(client Remote, remotePath, localPath string
 	if err != nil {
 		return 0, err
 	}
-	defer func() { err = errors.Join(err, source.Close()) }()
+	committed := false
+	defer func() {
+		if closeErr := source.Close(); !committed && !errors.Is(closeErr, io.EOF) {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	temporary, err := os.CreateTemp(filepath.Dir(localPath), "."+filepath.Base(localPath)+".motty-*")
 	if err != nil {
 		return 0, err
 	}
 	temporaryPath := temporary.Name()
-	committed := false
 	closed := false
 	defer func() {
 		if !closed {
@@ -5583,13 +5833,19 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 	if err != nil {
 		return 0, 0, err
 	}
+	committed := false
 	defer func() {
 		if source != nil {
 			closeErr := source.Close()
 			if releaseHandle != nil {
-				releaseHandle(closeErr == nil)
+				releaseHandle(closeErr == nil || errors.Is(closeErr, io.EOF))
 			}
-			err = errors.Join(err, closeErr)
+			// Once the local file is committed, a close failure on the
+			// read-only remote handle (or io.EOF when the channel ended)
+			// must not report a finished download as failed.
+			if !committed && !errors.Is(closeErr, io.EOF) {
+				err = errors.Join(err, closeErr)
+			}
 		} else if releaseHandle != nil {
 			releaseHandle(false)
 		}
@@ -5675,7 +5931,11 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 		return written, resumed, err
 	}
 	closed = true
-	return written, resumed, worker.commitDownload(target, partial, localPath, modTime)
+	if err := worker.commitDownload(target, partial, localPath, modTime); err != nil {
+		return written, resumed, err
+	}
+	committed = true
+	return written, resumed, nil
 }
 
 func (worker *Worker) commitDownload(target *DownloadTarget, partial, localPath string, modTime time.Time) error {
@@ -6769,6 +7029,51 @@ func (worker *Worker) removeRemotePartial(client transferRemote, generation uint
 	_ = client.Remove(partial)
 }
 
+// resolveRemotePath follows a symbolic link at remotePath to the path it names,
+// so a document saved through a link replaces its target and keeps the link. A
+// path that is not a link, or that does not exist, is returned as it is for the
+// caller's own read to report.
+func resolveRemotePath(client Remote, remotePath string) (string, error) {
+	current := remotePath
+	lstat, hasLstat := client.(interface {
+		Lstat(string) (os.FileInfo, error)
+	})
+	if !hasLstat {
+		return current, nil
+	}
+	links, hasLink := client.(interface {
+		ReadLink(string) (string, error)
+	})
+	for range 40 {
+		info, err := lstat.Lstat(current)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) || os.IsNotExist(err) {
+				return current, nil
+			}
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return current, nil
+		}
+		if !hasLink {
+			return "", fmt.Errorf("%w: cannot follow symbolic link %s", ErrUnsupported, remotePath)
+		}
+		target, err := links.ReadLink(current)
+		if err != nil {
+			return "", err
+		}
+		if target == "" {
+			return "", fmt.Errorf("%w: empty symbolic link target %s", ErrUnsupported, current)
+		}
+		if path.IsAbs(target) {
+			current = path.Clean(target)
+		} else {
+			current = path.Join(path.Dir(current), target)
+		}
+	}
+	return "", fmt.Errorf("%w: too many symbolic links %s", ErrUnsupported, remotePath)
+}
+
 // statRemote describes a remote file, following a symbolic link to what it
 // points at: a page's save dialog writes the target, not the link.
 func statRemote(client Remote, remotePath string) (os.FileInfo, error) {
@@ -7578,7 +7883,7 @@ type zipEntry struct {
 // stores empty folders too. The archive is committed only after every entry
 // copied; a stopped or failed copy returns an error and the page discards the
 // partial sink.
-func (worker *Worker) downloadZip(client Remote, next request, generation uint64) (files int, bytes int64, resumed int64, err error) {
+func (worker *Worker) downloadZip(client Remote, next request, generation uint64, skipped *UploadSkips) (files int, bytes int64, resumed int64, err error) {
 	symlinkMode := worker.getSymlinkMode()
 	scanner, _ := client.(remoteScanner)
 	rootPath := next.remote
@@ -7599,7 +7904,13 @@ func (worker *Worker) downloadZip(client Remote, next request, generation uint64
 		if linfo.Mode()&os.ModeSymlink != 0 {
 			switch symlinkMode {
 			case SymlinkSkip:
-				return 0, 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, next.remote)
+				worker.setTotals(next.id, 1, 0)
+				if skipped != nil {
+					skipped.Files++
+					worker.setSkipped(next.id, *skipped)
+				}
+				worker.setProgress(next.id, 1, 0, 0)
+				return 1, 0, 0, nil
 			case SymlinkFollow:
 				resolved, targetInfo, resolveErr := resolveRemoteSymlink(scanner, next.remote)
 				if resolveErr != nil {

@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -87,6 +88,66 @@ func underlinedFileTarget(session *Session, position term.Position) (string, boo
 	return sessionFilePath(session, path.Join(cwd.Path, text))
 }
 
+// maxTerminalPathLink bounds what a hover link accepts as a path; longer runs
+// are prose or data, not file names.
+const maxTerminalPathLink = 1024
+
+// terminalPathLink resolves path-shaped terminal text to the file a click
+// opens, when the session can show it: a file that exists on this computer for
+// a local terminal, an absolute path on the session's machine for a server or
+// a WSL distribution. raw keeps a :line:column suffix, which is not part of the
+// name.
+func terminalPathLink(session *Session, raw string) (string, bool) {
+	if raw == "" || len(raw) > maxTerminalPathLink || strings.ContainsAny(raw, "*?$") {
+		return "", false
+	}
+	name := pathLine.ReplaceAllString(raw, "")
+	if name == "" || strings.Contains(name, ":") || strings.HasPrefix(name, "//") {
+		return "", false
+	}
+	if strings.HasPrefix(name, "~/") {
+		rest := strings.TrimPrefix(name, "~/")
+		if nativeLocal(session) {
+			home, err := os.UserHomeDir()
+			if err != nil || home == "" {
+				return "", false
+			}
+			name = filepath.Join(home, filepath.FromSlash(rest))
+		} else {
+			home := session.term.reportedHome
+			if !strings.HasPrefix(home, "/") {
+				return "", false
+			}
+			name = path.Join(home, rest)
+		}
+	} else if !strings.HasPrefix(name, "/") {
+		return "", false
+	}
+	if nativeLocal(session) {
+		if session.containerCommand != "" {
+			return "", false
+		}
+		name, ok := sessionFilePath(session, name)
+		if !ok || len(name) <= 1 {
+			return "", false
+		}
+		if _, err := os.Lstat(name); err != nil {
+			return "", false
+		}
+		return name, true
+	}
+	if session.containerCommand != "" || session.wslDistro() == "" && (session.conn == nil || !session.hasServer()) {
+		return "", false
+	}
+	// On a server or a WSL distribution nothing can be checked without a round
+	// trip, so a single segment such as /model stays plain text and a path with
+	// a folder is linked.
+	if strings.Count(name, "/") < 2 {
+		return "", false
+	}
+	return sessionFilePath(session, name)
+}
+
 // sessionFilePath cleans a path for the machine the session runs on, and
 // refuses one that is not absolute there.
 func sessionFilePath(session *Session, name string) (string, bool) {
@@ -123,19 +184,37 @@ func (state *State) openUnderlinedFile(session *Session, position term.Position)
 }
 
 // showFile shows a file a link named where the session's files are: in the file
-// panel for a server or a WSL distribution, in the system's file manager for a
-// local terminal, as for any other path in one. It reports whether it could.
+// panel for a server or a WSL distribution, with the system's default
+// application for a local terminal. It reports whether it could.
 func (state *State) showFile(session *Session, name string, how sftpReveal) bool {
 	switch {
 	case state.filesReachable(session):
 		state.showInFiles(session, name, how)
 	case nativeLocal(session) && session.containerCommand == "":
-		m := state.messages.Tools
-		state.revealLocalPath(name, m.ActionReveal, m.ActionRevealFailed, m.ActionRevealMissing)
+		state.openLocalFile(name)
 	default:
 		return false
 	}
 	return true
+}
+
+// openLocalFile opens a local file a link names the way a double click in the
+// file manager does: a regular file in the application the system chose for
+// its type, a folder in the file manager. A file the system would run, or a
+// symbolic link, is only shown in the file manager, as OpenPath refuses it.
+func (state *State) openLocalFile(name string) {
+	info, err := os.Lstat(name)
+	if err == nil && info.IsDir() {
+		state.openLocalFolder(name)
+		return
+	}
+	if err == nil && info.Mode().IsRegular() && state.options.OpenPath != nil {
+		if state.options.OpenPath(name) == nil {
+			return
+		}
+	}
+	m := state.messages.Tools
+	state.revealLocalPath(name, m.ActionReveal, m.ActionRevealFailed, m.ActionRevealMissing)
 }
 
 // filesReachable is whether the session's file panel can show its files now: a

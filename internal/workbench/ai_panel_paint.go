@@ -13,7 +13,6 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/markdown"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/ai/agent"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/store"
@@ -74,7 +73,6 @@ func aiPanelScope() gfx.Scope {
 // its body, so the body's view reads the values instead of measuring them again.
 type aiPanelPageScratch struct {
 	boxHeight, composerBarHeight float32
-	wrapComposerOptions          bool
 	showSetup                    bool
 	setupLabel, setupSummary     string
 }
@@ -233,7 +231,7 @@ func aiToolDetailCut(item *aiItem, cut int) string {
 			return parsed.Command
 		case parsed.Path != "":
 			return parsed.Path
-		case item.call.Name == tools.NameWebSearch && parsed.Query != "":
+		case (item.call.Name == tools.NameWebSearch || item.call.Name == tools.NameSettingsSearch) && parsed.Query != "":
 			return parsed.Query
 		case item.call.Name == tools.NameWebFetch && parsed.URL != "":
 			return parsed.URL
@@ -277,6 +275,14 @@ func aiExcerpt(result string) string {
 // aiToolTitle is the localized name of a tool.
 func aiToolTitle(m i18n.AIPanelMessages, name string) string {
 	switch name {
+	case tools.NameHostQuery:
+		return m.ToolHostsQuery
+	case tools.NameHostEdit:
+		return m.ToolHostsEdit
+	case tools.NameSettingsSearch:
+		return m.ToolSettingsSearch
+	case tools.NameSettingsSet:
+		return m.ToolSettingsSet
 	case tools.NameNoteQuery:
 		return m.ToolNotesQuery
 	case tools.NameNoteEdit:
@@ -315,11 +321,13 @@ func aiToolIcon(name string) uint8 {
 	switch name {
 	case tools.NameTerminalExec, tools.NameTerminalExecMany, tools.NameTerminalRead:
 		return iconTerminal
-	case tools.NameListSessions:
+	case tools.NameListSessions, tools.NameHostQuery, tools.NameHostEdit:
 		return iconHosts
 	case tools.NameDesktopScreenshot, tools.NameDesktopAct:
 		return iconDesktop
-	case tools.NameWebSearch:
+	case tools.NameSettingsSet:
+		return iconSettings
+	case tools.NameWebSearch, tools.NameSettingsSearch:
 		return iconSearch
 	case tools.NameWebFetch:
 		return iconGlobe
@@ -451,12 +459,16 @@ func (state *State) aiBuild(canvas *gfx.Canvas, view *aiRowView, item *aiItem, w
 	case aiReasoning:
 		view.height = aiReasonHeader
 		if view.expanded {
-			count := state.aiWrap(canvas, view, item.text, aiSizes.small, width-14)
-			view.height += aiReasonBody + float32(count)*aiSizes.smallLine
+			view.plain[aiTextPrimary].layoutBody(canvas, item.text, aiSizes.small, aiSizes.smallLine, max(width-14, 1), aiMaxLines)
+			view.lines = view.plain[aiTextPrimary].appendLines(view.lines)
+			view.height += aiReasonBody + float32(len(view.lines))*aiSizes.smallLine
+		} else {
+			view.plain[aiTextPrimary].reset("")
 		}
 	case aiNotice:
-		count := state.aiWrap(canvas, view, item.text, aiSizes.small, width-2*aiNoticePadX)
-		view.height = 2*aiNoticePadY + float32(count)*aiSizes.smallLine
+		view.plain[aiTextPrimary].layoutBody(canvas, item.text, aiSizes.small, aiSizes.smallLine, max(width-2*aiNoticePadX, 1), aiMaxLines)
+		view.lines = view.plain[aiTextPrimary].appendLines(view.lines)
+		view.height = 2*aiNoticePadY + float32(len(view.lines))*aiSizes.smallLine
 	case aiTool:
 		state.aiLayoutTool(view, item, width, cell, cellHeight)
 	}
@@ -714,15 +726,11 @@ func (state *State) paintAIPanel(canvas *gfx.Canvas, size gfx.Size) {
 // models or levels are gone paints nothing, so it is not open then either.
 func (state *State) aiMenuOpen() bool {
 	panel := &state.ai.panel
-	if panel.reasoningMenu {
-		if _, levels, ok := state.aiCurrentModelReasoning(); ok && len(levels) > 0 {
-			return true
-		}
+	if panel.addMenu {
+		return true
 	}
-	if panel.autoMenu && state.ai.mode != agent.ModeAsk {
-		if _, has := state.aiModelText(); has {
-			return true
-		}
+	if panel.autoMenu {
+		return true
 	}
 	if panel.modelMenu {
 		if _, has := state.aiModelText(); has {
@@ -735,8 +743,11 @@ func (state *State) aiMenuOpen() bool {
 // Only a menu shown in this window owns its pointer and keys. A chip
 // menu requested with no models or levels paints no popup.
 func (state *State) aiMenuShown() bool {
-	if state.ai.panel.selectionMenu {
-		return !state.modalBlocksPanel() && (!state.sidePanelDetached(sidePanelAssistant) || state.moduleWindows.detachedInput)
+	if state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput {
+		return false
+	}
+	if state.ai.panel.selectionMenu || state.ai.panel.contextMenu.open {
+		return !state.modalBlocksPanel()
 	}
 	return state.aiMenuOpen() && state.ai.panel.menusShown
 }
@@ -755,14 +766,21 @@ const aiMenuContextWidth = float32(144)
 // field and buttons. The lists paint their own rows; their chrome is painted
 // over them (paintAIMessageChrome, paintAIHistoryChrome).
 func (state *State) paintAIPanelContent(d *ui.DrawContext) {
-	canvas, panel, ai := d.Canvas, &state.ai.panel, &state.ai
+	canvas, panel := d.Canvas, &state.ai.panel
 	// Keep the list slot's rectangle even when it is the empty state, which
 	// declares no List: the wheel and the scrollbar read it between paints.
 	panel.list = panel.body.list.Rect()
 	panel.listing = panel.history
 	// A row that is gone takes the selection that pointed into it, whether the
 	// list paints rows at all: the empty state has no Draw to do it later.
-	panel.textSelect.Clamp(len(ai.items)*int(aiTextPartCount), panel.textLength)
+	panel.textSelect.Clamp(state.aiTextSurfaces(), state.aiTextLength)
+	if !panel.focusTarget.IsZero() {
+		target := panel.focusTarget
+		panel.focusTarget = gfx.ID{}
+		if canvas != nil {
+			canvas.RequestFocusOnce(target)
+		}
+	}
 	state.paintAIBottom(canvas, &panel.body)
 	if panel.focusInput {
 		canvas.RequestFocusOnce(hitAIInput)
@@ -917,22 +935,7 @@ func (state *State) declareAIPanelBody() {
 		}
 		state.declareAIBottom(&panel.body, s.boxHeight)
 	})
-	if panel.selectionMenu && !state.modalBlocksPanel() {
-		var rows menuRows
-		rows.add(components.ContextMenuItem{ID: hitAISelectionCopy, Label: state.messages.MenuCopy, Icon: lucideIcons[iconCopy]})
-		rows.chord(state.shortcuts.chords.Chord(shortcutCopy))
-		rows.add(components.ContextMenuItem{ID: hitAISelectionAdd, Label: m.MenuAddSelection, Icon: lucideIcons[iconBot]})
-		state.declareRowsMenu(&panel.selectionMenu, panel.selectionAt, hitAISelectionDismiss, &rows, func(id gfx.ID) {
-			switch id {
-			case hitAISelectionCopy:
-				state.aiCopyTextSelection()
-			case hitAISelectionAdd:
-				if value, ok := panel.aiTextSelectionText(); ok {
-					state.addAISelection(value)
-				}
-			}
-		})
-	}
+	state.declareAIMenu()
 	// The title row's controls are painted by hand into their slots; the page
 	// reads their click while it declares them, so an event-pass paint delivers
 	// it there rather than through the window's central dispatcher. The action
@@ -1578,9 +1581,14 @@ func (state *State) declareAIRow(root ui.Box, f aiRowFrame, index int, view *aiR
 					// The thread down the left side, and the thought beside it.
 					f.Row().MarginSides(2, 0, 0, 0).Children(func() {
 						f.Column().Width(1).MarginSides(0, 0, 4, 7).Background(pal.line)
-						f.Column().Grow(1).MarginSides(2, 0, 6, 6).Children(func() {
+						text := f.Column().Grow(1).MarginSides(2, 0, 6, 6).Children(func() {
 							aiTextLines(f, view.lines, aiSizes.small, aiSizes.smallLine, pal.muted)
 						})
+						view.textSlots[aiTextPrimary] = text
+						view.textSlotSet[aiTextPrimary] = true
+						if index < aiMaxRowHits {
+							text.HitWith(hitAIAnswerText.At(index), item.text, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true})
+						}
 					})
 				}
 			})
@@ -1588,7 +1596,14 @@ func (state *State) declareAIRow(root ui.Box, f aiRowFrame, index int, view *aiR
 	case aiNotice:
 		root.Children(func() {
 			f.Column().PadSides(aiNoticePadY, aiNoticePadX, aiNoticePadY, aiNoticePadX).Background(withAlpha(pal.danger, 0.12)).Radius(radius.control).Children(func() {
-				aiTextLines(f, view.lines, aiSizes.small, aiSizes.smallLine, pal.danger)
+				text := f.Column().Children(func() {
+					aiTextLines(f, view.lines, aiSizes.small, aiSizes.smallLine, pal.danger)
+				})
+				view.textSlots[aiTextPrimary] = text
+				view.textSlotSet[aiTextPrimary] = true
+				if index < aiMaxRowHits {
+					text.HitWith(hitAIAnswerText.At(index), item.text, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true})
+				}
 			})
 		})
 	case aiTool:

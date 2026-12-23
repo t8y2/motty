@@ -21,6 +21,34 @@ const (
 // DefaultScrollback is the number of lines kept above the screen.
 const DefaultScrollback = 5000
 
+// UnlimitedScrollback asks New and SetScrollbackLimit to retain every
+// main-screen history line for as long as the terminal keeps it, instead of
+// evicting the oldest when a line or byte bound is reached.
+const UnlimitedScrollback = -1
+
+// initialHistoryRingCapacity is the smallest ring an unlimited history starts
+// with; it doubles as lines arrive rather than reserving a maximum up front.
+const initialHistoryRingCapacity = 256
+
+// normalizeScrollbackLimit accepts UnlimitedScrollback and otherwise keeps a
+// non-negative line count.
+func normalizeScrollbackLimit(limit int) int {
+	if limit == UnlimitedScrollback {
+		return UnlimitedScrollback
+	}
+	return max(limit, 0)
+}
+
+// nextHistoryCapacity returns a ring capacity that is at least need and at
+// least capacity doubled, never smaller than initialHistoryRingCapacity.
+func nextHistoryCapacity(capacity, need int) int {
+	capacity = max(capacity, initialHistoryRingCapacity)
+	for capacity < need {
+		capacity *= 2
+	}
+	return capacity
+}
+
 // A scrollback line costs the same whatever its age: its cells, its combining
 // marks and its hyperlink slots. The byte budget keeps a hostile or
 // pathologically wide stream from turning the line limit into unbounded memory,
@@ -249,6 +277,23 @@ type Terminal struct {
 	imageWake  func()
 
 	replyFn func([]byte)
+	// isolatedScreenReflow makes a width change reflow the visible screen
+	// separately from the scrollback. A Windows pseudo console reflows only
+	// its own viewport-sized buffer and lays out prompts in that coordinate
+	// space, so matching its screen keeps input where the program expects it;
+	// see SetIsolatedScreenReflow.
+	isolatedScreenReflow bool
+	// programStatus holds the records programs reported with OSC 7501. The
+	// callback sees the most urgent record when that display changes.
+	programStatus         programStatusStore
+	programStatusFn       func(ProgramStatus, bool)
+	programStatusShown    ProgramStatus
+	programStatusShownOK  bool
+	programStatusObserved bool
+	// hideSixel omits Sixel (4) from the DA1 attributes. Sixel is advertised by
+	// default; hiding it is a compatibility mode for login programs that fail
+	// when they see it.
+	hideSixel bool
 	// cellPixelsW and cellPixelsH are one character cell in device pixels, as
 	// the owner measured it; see SetCellPixels. Zero means not measured yet.
 	cellPixelsW, cellPixelsH int
@@ -301,6 +346,7 @@ type Terminal struct {
 
 	inputEnvironmentFn func(InputEnvironment)
 	homeDirectoryFn    func(string)
+	pathLink           func(string) (string, bool)
 	commandStartFn     func()
 	commandFinishedFn  func(int)
 	// commands records completed shell command blocks for presentation. It is
@@ -336,9 +382,9 @@ type Terminal struct {
 }
 
 // New returns a terminal of the given size keeping at most scrollback lines of
-// history. A scrollback of 0 keeps none.
+// history. A scrollback of 0 keeps none; UnlimitedScrollback keeps every line.
 func New(cols, rows, scrollback int) *Terminal {
-	t := &Terminal{histMax: max(scrollback, 0), cursorFromProgram: true}
+	t := &Terminal{histMax: normalizeScrollbackLimit(scrollback), cursorFromProgram: true}
 	t.cols = clampInt(cols, 1, maxCols)
 	t.rows = clampInt(rows, 1, maxRows)
 	t.main.lines = t.blankLines(t.rows)
@@ -397,6 +443,19 @@ func (t *Terminal) Modes() Modes { return t.modes }
 // with (device attributes, cursor position reports, color queries). The slice
 // is only valid during the call; the function must not block.
 func (t *Terminal) SetReply(reply func([]byte)) { t.replyFn = reply }
+
+// SetIsolatedScreenReflow controls whether a width change reflows the visible
+// screen on its own, independently of the scrollback above it. Terminals
+// normally reflow the history and screen as one stream, filling the viewport
+// from history again. A Windows pseudo console keeps only its viewport-sized
+// buffer: it reflows those rows alone and addresses the screen in their
+// coordinates. Isolated reflow keeps the terminal's screen laid out the same
+// way, leaving blank rows below the text when reflow shortens the screen, as
+// the pseudo console does.
+func (t *Terminal) SetIsolatedScreenReflow(on bool) { t.isolatedScreenReflow = on }
+
+// SetAdvertiseSixel controls whether DA1 reports Sixel graphics support.
+func (t *Terminal) SetAdvertiseSixel(on bool) { t.hideSixel = !on }
 
 // SetOutputLine installs a receiver for main-screen output lines when a hard
 // newline or cursor-moving escape sequence is received.
@@ -530,21 +589,28 @@ func (t *Terminal) ClearScreen() bool {
 	return true
 }
 
-// ScrollbackLimit is the configured maximum retained history length.
+// ScrollbackLimit is the configured maximum retained history length, or
+// UnlimitedScrollback when the terminal keeps every line.
 func (t *Terminal) ScrollbackLimit() int { return t.histMax }
 
 // SetScrollbackLimit changes how many main-screen history lines are retained.
 // Raising the limit preserves existing history. Lowering it drops the oldest
 // lines immediately and releases the larger pointer backing store. The byte
-// budget stays a second, independent bound.
+// budget stays a second, independent bound; UnlimitedScrollback retains the
+// existing history and drops neither bound.
 func (t *Terminal) SetScrollbackLimit(limit int) {
-	limit = max(limit, 0)
+	limit = normalizeScrollbackLimit(limit)
 	if limit == t.histMax {
 		return
 	}
 	t.histMax = limit
 	// The ring is rebuilt below, so a cached row number no longer names a row.
 	t.logicalNumbers.valid = false
+	if limit == UnlimitedScrollback {
+		// The ring keeps its current capacity and grows when it fills. Nothing
+		// is dropped, so the view and the history lines stay as they were.
+		return
+	}
 	if limit == 0 {
 		t.clearHistory()
 		t.version++
@@ -703,8 +769,11 @@ func (t *Terminal) dropOldest() {
 
 // historyBudget is the byte budget of the history: an explicit one if histBudget
 // was set, else the default for the current line limit, so raising the limit
-// raises the budget with it.
+// raises the budget with it. An unlimited history has no byte budget.
 func (t *Terminal) historyBudget() int {
+	if t.histMax == UnlimitedScrollback {
+		return int(^uint(0) >> 1)
+	}
 	if t.histBudget > 0 {
 		return t.histBudget
 	}
@@ -715,6 +784,10 @@ func (t *Terminal) historyBudget() int {
 // cannot: a width change makes the same number of lines cost several times as
 // much, and old lines keep the width they were written at.
 func (t *Terminal) trimHistory() {
+	if t.histMax == UnlimitedScrollback {
+		t.view = min(t.view, t.histCount)
+		return
+	}
 	budget := t.historyBudget()
 	for t.histBytes > budget && t.histCount > 0 {
 		if t.histSpare == nil {
@@ -776,6 +849,9 @@ func (t *Terminal) Reset() {
 	}
 	t.view = 0
 	t.title = ""
+	if t.programStatus.reset() {
+		t.programStatusChanged()
+	}
 	t.generation++
 	t.resetState()
 	if t.screenClearedFn != nil {
@@ -942,8 +1018,10 @@ func (t *Terminal) pushScreenToHistory() {
 		command.resolved = false
 		t.commands.changed()
 	}
-	if extra := last - (len(lines) - 1); extra > 0 && t.histMax > 0 {
-		extra = min(extra, t.histMax)
+	if extra := last - (len(lines) - 1); extra > 0 && t.histMax != 0 {
+		if t.histMax > 0 {
+			extra = min(extra, t.histMax)
+		}
 		for range extra {
 			t.pushHistory(t.allocLine())
 			t.shiftSavedHistory()
@@ -1020,9 +1098,22 @@ func historyCellCapExcess(have, need int) bool {
 	return have > need+need/2+32
 }
 
+// growHistory doubles the ring's capacity, oldest line first. Only an
+// unlimited history grows; a limited one reuses the slot it evicts.
+func (t *Terminal) growHistory() {
+	capacity := nextHistoryCapacity(len(t.hist), len(t.hist)+1)
+	grown := make([]*line, capacity)
+	for i := 0; i < t.histCount; i++ {
+		grown[i] = t.histAt(i)
+	}
+	t.hist = grown
+	t.histHead = 0
+}
+
 // pushHistory appends a copy of l, without its trailing blanks, to the
 // history. When the ring is full the oldest line's storage is reused; when the
-// byte budget is reached the oldest lines are dropped.
+// byte budget is reached the oldest lines are dropped. An unlimited history
+// grows instead of evicting anything.
 func (t *Terminal) pushHistory(l *line) {
 	t.scrolled++
 	if t.histMax == 0 {
@@ -1035,12 +1126,21 @@ func (t *Terminal) pushHistory(l *line) {
 	}
 	used := l.historyUsed(l.used)
 	if t.hist == nil {
-		t.hist = make([]*line, t.histMax)
+		capacity := t.histMax
+		if capacity == UnlimitedScrollback {
+			capacity = initialHistoryRingCapacity
+		}
+		t.hist = make([]*line, capacity)
 	}
 	var dst *line
-	if t.histCount == t.histMax {
-		dst = t.hist[t.histHead]
-		t.dropOldest()
+	if t.histCount == len(t.hist) {
+		if t.histMax == UnlimitedScrollback {
+			t.growHistory()
+			dst = &line{}
+		} else {
+			dst = t.hist[t.histHead]
+			t.dropOldest()
+		}
 	} else if t.histSpare != nil {
 		dst, t.histSpare = t.histSpare, nil
 	} else {
@@ -1072,7 +1172,7 @@ func (t *Terminal) pushHistory(l *line) {
 		dst.hyperlinks = nil
 	}
 	dst.wrapped, dst.reflowed, dst.id, dst.logical, dst.version, dst.at = l.wrapped, l.reflowed, l.id, l.logical, l.version, l.at
-	t.hist[(t.histHead+t.histCount)%t.histMax] = dst
+	t.hist[(t.histHead+t.histCount)%len(t.hist)] = dst
 	t.histCount++
 	t.histBytes += lineHistoryBytes(dst)
 	if t.view > 0 {
@@ -1196,7 +1296,7 @@ func (t *Terminal) Resize(cols, rows int) {
 	// not new output. Check before the resize moves the cursor or clears the
 	// input start that tells us the prompt is empty.
 	atPrompt := !t.onAlt && (t.inputEmpty(true) || t.promptRedraw && t.promptActive)
-	oldCols := t.cols
+	oldCols, oldRows := t.cols, t.rows
 	t.cols = cols
 	if cols != oldCols {
 		t.inputStartSet = false // reflow moves the line the shell is editing
@@ -1205,7 +1305,11 @@ func (t *Terminal) Resize(cols, rows int) {
 	}
 	t.tabs = defaultTabs(cols, t.tabs[:min(oldCols, cols)])
 	if cols != oldCols {
-		t.reflowMain()
+		if t.isolatedScreenReflow && !t.onAlt {
+			t.reflowMainIsolated()
+		} else {
+			t.reflowMain(rows == oldRows)
+		}
 	}
 
 	cursor := &t.cy
@@ -1214,14 +1318,18 @@ func (t *Terminal) Resize(cols, rows int) {
 		// row resizes to the main cursor captured when enterAlt ran rather than
 		// an unrelated older saved cursor left behind before ?47h / ?1047h
 		// (#2693).
-		t.resizeLines(&t.main, rows, &t.altMainY, true)
-		t.resizeLines(&t.alt, rows, cursor, false)
+		t.resizeLines(&t.main, rows, &t.altMainY, true, false)
+		t.resizeLines(&t.alt, rows, cursor, false, false)
 	} else {
-		t.resizeLines(&t.main, rows, cursor, true)
-		t.resizeLines(&t.alt, rows, nil, false)
+		t.resizeLines(&t.main, rows, cursor, true, t.isolatedScreenReflow)
+		t.resizeLines(&t.alt, rows, nil, false, false)
 	}
 	t.rows = rows
-	t.top, t.bot = 0, rows-1
+	// DECSTBM sets vertical margins only, so a column-only resize keeps the
+	// active scroll region and any pinned footer rows below t.bot intact (#3848).
+	if rows != oldRows {
+		t.top, t.bot = 0, rows-1
+	}
 	t.cx = min(t.cx, cols-1)
 	t.cy = clampInt(t.cy, 0, rows-1)
 	t.pend = false
@@ -1236,7 +1344,7 @@ func (t *Terminal) Resize(cols, rows int) {
 
 // resizeLines adapts one buffer to the new row count (and the already updated
 // column count). cursorY, when set, is the cursor row to keep on screen.
-func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory bool) {
+func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory, isolated bool) {
 	for _, l := range s.lines {
 		t.fitCols(l)
 	}
@@ -1285,7 +1393,7 @@ func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory boo
 		pulled := 0
 		if cursorY != nil {
 			*cursorY = clampInt(*cursorY, 0, len(s.lines)-1)
-			if useHistory && *cursorY == len(s.lines)-1 {
+			if useHistory && !isolated && *cursorY == len(s.lines)-1 {
 				pulled = min(rows-len(s.lines), t.histCount)
 			}
 		}

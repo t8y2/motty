@@ -159,6 +159,22 @@ const (
 // ecosystem tabs, without mixing host OS processes into Docker management.
 var containerTabChoices = [...]remoteTab{remoteContainers, remoteCompose, remoteImages, remoteVolumes, remoteNetworks}
 
+// remoteCRI reports whether the current server uses a CRI runtime, whose API
+// has no Compose, volume or network views.
+func (state *State) remoteCRI() bool {
+	return state.remote.runtimeKnown && state.remote.runtime.IsCRI()
+}
+
+// containerTabs are the tabs this engine can actually show. CRI keeps
+// containers and images; the Docker-only tabs are left out instead of opening
+// onto an unsupported-operation error.
+func (state *State) containerTabs() []remoteTab {
+	if state.remoteCRI() {
+		return []remoteTab{remoteContainers, remoteImages}
+	}
+	return containerTabChoices[:]
+}
+
 var (
 	remoteProcessScopeChoices    = [...]remoteProcessScope{processScopeAll, processScopeHost, processScopeContainer}
 	remoteContainerFilterChoices = [...]remoteContainerFilter{containerFilterAll, containerFilterRunning, containerFilterStopped}
@@ -723,6 +739,12 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 		state.openRemoteImageHistory()
 		return
 	}
+	if state.remoteCRI() {
+		switch id {
+		case hitRemotePause, hitRemoteUnpause, hitRemoteRename, hitRemoteExport, hitRemoteImageTag:
+			return
+		}
+	}
 	if remoteMutation(id) && (view.stale || view.collectedAt.IsZero()) {
 		view.status, view.failed = m.RemoteRefreshRequired, true
 		return
@@ -1119,6 +1141,9 @@ func (state *State) removeSelectedResource() {
 		return
 	}
 	title, format := m.RemoteConfirmRemoveImageTitle, m.RemoteConfirmRemoveImageFmt
+	if state.remoteCRI() {
+		format = m.RemoteConfirmRemoveImageCRIFmt
+	}
 	switch kind {
 	case remotetools.Volumes:
 		title, format = m.RemoteConfirmRemoveVolumeTitle, m.RemoteConfirmRemoveVolumeFmt
@@ -1179,7 +1204,7 @@ func (state *State) selectedContainer() (remotetools.Container, bool) {
 }
 
 func (state *State) remoteCommandRunner(session *Session) remotetools.Runner {
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := remotetools.ForContainerTool(commandRunnerFor(session), commandSystem(session).String(), session.host.ContainerTool)
 	if state.remote.mode == remoteModeContainers {
 		runner = remotetools.ForContext(runner, state.remote.dockerContext)
 	}
@@ -1282,7 +1307,8 @@ func (state *State) startRemoteToolsRead(tab remoteTab) {
 	unprobedGateway := session.unprobedGateway()
 	hadSnapshot := !view.collectedAt.IsZero() || view.runtimeKnown
 	loadContexts := view.mode == remoteModeContainers && !view.dockerContextsLoaded && visible
-	baseRunner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	baseTool := session.host.ContainerTool
+	baseRunner := remotetools.ForContainerTool(commandRunnerFor(session), commandSystem(session).String(), baseTool)
 	runner := remotetools.ForContext(baseRunner, view.dockerContext)
 	if view.mode != remoteModeContainers {
 		runner = baseRunner
@@ -1453,7 +1479,7 @@ func (state *State) startRemoteToolsRead(tab remoteTab) {
 			contextsWG.Wait()
 		}
 		if err != nil && !errors.Is(err, sshconn.ErrCommandRefused) && unprobedGateway && !hadSnapshot {
-			if probeFailed && !errors.Is(err, remotetools.ErrNoContainerRuntime) && !errors.Is(err, remotetools.ErrContainerPermission) {
+			if probeFailed && baseTool == "" && !errors.Is(err, remotetools.ErrNoContainerRuntime) && !errors.Is(err, remotetools.ErrContainerPermission) {
 				err = sshconn.ErrCommandRefused
 			} else if !probeFailed && (errors.Is(err, remotetools.ErrMalformed) || errors.Is(err, context.DeadlineExceeded)) {
 				err = sshconn.ErrCommandRefused
@@ -1785,6 +1811,8 @@ func (state *State) remoteErrorText(err error) string {
 		return m.RemoteErrMalformed
 	case errors.Is(err, remotetools.ErrNoContainerRuntime):
 		return m.RemoteErrNoDocker
+	case errors.Is(err, remotetools.ErrEngineUnsupported):
+		return m.RemoteErrEngineUnsupported
 	case errors.Is(err, remotetools.ErrNoShell):
 		return m.RemoteErrNoShell
 	case errors.Is(err, remotetools.ErrUnsupported) && errors.As(err, &failure):
@@ -2493,7 +2521,10 @@ func (state *State) rebuildRemoteRows() {
 		if usage, ok := view.containerUsage[container.ID]; ok {
 			cpuPct = usage.CPUPercent
 			cpu = formatContainerCPU(usage.CPUPercent)
-			memory = usage.MemoryUsed + " / " + usage.MemoryLimit
+			memory = usage.MemoryUsed
+			if usage.MemoryLimit != "" {
+				memory += " / " + usage.MemoryLimit
+			}
 		}
 		netCell, netRaw := "—", ""
 		if rate, ok := view.netRate[container.ID]; ok {
@@ -2706,10 +2737,12 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 		} else if view.tab == remoteImages {
 			// An image row keeps the image's actions; its members have their own.
 			add(components.ButtonAction{ID: hitRemotePull, Label: m.RemotePull, Variant: components.ButtonDefault})
-			_, selected := state.selectedResource()
-			add(components.ButtonAction{ID: hitRemoteImageHistory, Label: m.RemoteImageHistory, Variant: components.ButtonDefault, Disabled: !selected})
-			add(components.ButtonAction{ID: hitRemoteImageTag, Label: m.RemoteImageTag, Variant: components.ButtonDefault, Disabled: !selected})
-			add(components.ButtonAction{ID: hitRemoteExport, Label: m.RemoteExport, Variant: components.ButtonDefault, Disabled: !selected})
+			if !state.remoteCRI() {
+				_, selected := state.selectedResource()
+				add(components.ButtonAction{ID: hitRemoteImageHistory, Label: m.RemoteImageHistory, Variant: components.ButtonDefault, Disabled: !selected})
+				add(components.ButtonAction{ID: hitRemoteImageTag, Label: m.RemoteImageTag, Variant: components.ButtonDefault, Disabled: !selected})
+				add(components.ButtonAction{ID: hitRemoteExport, Label: m.RemoteExport, Variant: components.ButtonDefault, Disabled: !selected})
+			}
 			removeDisabled := false
 			if resource, ok := state.selectedResource(); ok {
 				removeDisabled = resource.InUse || resource.VolumeUsageError != nil
@@ -2735,12 +2768,14 @@ func (state *State) remoteToolActionsMode(allowBatch bool) (actions [10]componen
 		add(components.ButtonAction{ID: hitRemoteStart, Label: m.RemoteStart, Variant: components.ButtonDefault})
 		add(components.ButtonAction{ID: hitRemoteStop, Label: m.RemoteStop, Variant: components.ButtonDefault})
 		add(components.ButtonAction{ID: hitRemoteRestart, Label: m.RemoteRestart, Variant: components.ButtonDefault})
-		if selected && container.Paused() {
-			add(components.ButtonAction{ID: hitRemoteUnpause, Label: m.RemoteUnpause, Variant: components.ButtonDefault})
-		} else {
-			add(components.ButtonAction{ID: hitRemotePause, Label: m.RemotePause, Variant: components.ButtonDefault, Disabled: !selected || !container.Running()})
+		if !state.remoteCRI() {
+			if selected && container.Paused() {
+				add(components.ButtonAction{ID: hitRemoteUnpause, Label: m.RemoteUnpause, Variant: components.ButtonDefault})
+			} else {
+				add(components.ButtonAction{ID: hitRemotePause, Label: m.RemotePause, Variant: components.ButtonDefault, Disabled: !selected || !container.Running()})
+			}
+			add(components.ButtonAction{ID: hitRemoteRename, Label: m.RemoteRename, Variant: components.ButtonDefault, Disabled: !selected})
 		}
-		add(components.ButtonAction{ID: hitRemoteRename, Label: m.RemoteRename, Variant: components.ButtonDefault, Disabled: !selected})
 		add(components.ButtonAction{ID: hitRemoteLogs, Label: m.RemoteLogs, Variant: components.ButtonDefault})
 		add(components.ButtonAction{ID: hitRemoteShell, Label: m.RemoteEnterShell, Variant: components.ButtonDefault, Disabled: !selected || !container.Running() || selectedPending || !connected || commandSystem(source) == sshconn.SystemWindows})
 		add(components.ButtonAction{ID: hitRemoteRemove, Label: m.RemoteRemove, Variant: components.ButtonDanger})

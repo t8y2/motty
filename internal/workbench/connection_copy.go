@@ -97,7 +97,7 @@ func (state *State) hostPasswordSecretNameForCopy(host Host) (string, bool) {
 		if !host.Auth.usesPassword() {
 			return "", false
 		}
-	case protocolVNC, protocolRDP, protocolSPICE:
+	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE:
 	default:
 		return "", false
 	}
@@ -114,9 +114,9 @@ func (state *State) hostPasswordSecretNameForCopy(host Host) (string, bool) {
 // copied — alone, or with its connection info — so both copy rows are offered
 // or omitted together: the platform clipboard must take a secret with its
 // privacy hints, and the host's configuration must hold a saved password.
-// Private-key, agent, Kerberos, Telnet, Serial, WSL, and local hosts return
-// false so their menus omit the rows altogether, as does every host where the
-// clipboard cannot keep a secret out of history and sync.
+// Private-key, agent, Kerberos, Serial, WSL, and local hosts return false so
+// their menus omit the rows altogether, as does every host where the clipboard
+// cannot keep a secret out of history and sync.
 func (state *State) hostSupportsPasswordCopy(host Host) bool {
 	if state.options.SensitiveClipboard == nil || !state.options.SensitiveClipboard() {
 		return false

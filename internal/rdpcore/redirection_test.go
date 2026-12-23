@@ -218,6 +218,10 @@ type rigScript struct {
 	namedSession uint32
 	// refuse drops the connection after its X.224 Connection Request.
 	refuse bool
+	// endSessionWith ends the active session with this Set Error Info code,
+	// as a server does when it logs the user off or hands the session to
+	// another connection, and then disconnects.
+	endSessionWith uint32
 }
 
 // rigConnection is what the server saw on one connection.
@@ -557,6 +561,17 @@ func (s *rigServer) play(conn net.Conn, script rigScript, request []byte) (rigCo
 	rect = append(rect, 0x20, 0xDB, 0x1A, 0xFF)
 	if err := data(pdu.PDUType2Update, rect); err != nil {
 		return seen, err
+	}
+	if script.endSessionWith != 0 {
+		// The server ends the session on purpose: the reason first, then the
+		// disconnect that follows it.
+		if err := data(pdu.PDUType2SetErrorInfo, binary.LittleEndian.AppendUint32(nil, script.endSessionWith)); err != nil {
+			return seen, err
+		}
+		if err := writeDataTPKT(secured, []byte{0x21, 0x80}); err != nil { // reason 3: provider-initiated
+			return seen, err
+		}
+		return seen, nil
 	}
 	// The session stays open until the test is done, draining what the
 	// client sends.
@@ -1184,7 +1199,7 @@ func TestRDSTLSRefusalIsNotRetried(t *testing.T) {
 	}
 	select {
 	case err := <-disconnected:
-		if !errors.Is(err, ErrAuthFailed) || !errors.Is(err, rdstls.ErrRefused) {
+		if !errors.Is(err, ErrAuthFailed) || !errors.Is(err, ErrRedirectPasswordRefused) || !errors.Is(err, rdstls.ErrRefused) {
 			t.Errorf("the session ended with %v, want a refused RDSTLS authentication", err)
 		}
 	case <-time.After(10 * time.Second):

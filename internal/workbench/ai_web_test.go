@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"motty/internal/ai/agent"
+	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/tools"
 	"motty/internal/i18n"
@@ -12,7 +13,7 @@ import (
 
 func TestAIWebToolLabelsAndDetails(t *testing.T) {
 	for _, messages := range []i18n.AIPanelMessages{i18n.For(i18n.English).AIPanel, i18n.For(i18n.Chinese).AIPanel, i18n.For(i18n.TraditionalChinese).AIPanel} {
-		if messages.ToolWebSearch == "" || messages.ToolWebFetch == "" || messages.WebApprovalReason == "" {
+		if messages.ToolWebSearch == "" || messages.ToolWebFetch == "" || messages.WebApprovalReason == "" || messages.WebApprovalRequestNote == "" {
 			t.Fatalf("missing localized web tool: %+v", messages)
 		}
 	}
@@ -38,7 +39,7 @@ func TestAIWebApprovalPaintsLocalRequest(t *testing.T) {
 		return textTurn("done")
 	}}
 	state, _ := assistantTestSession(t, model)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	ask(state, "查资料", agent.ModeAgent)
 	pumpUntil(t, state, "web approval", func() bool { return len(state.ai.approvals) > 0 })
 	approval := state.ai.approvals[0]
@@ -57,4 +58,16 @@ func TestAIWebApprovalPaintsLocalRequest(t *testing.T) {
 		}
 	}
 	t.Fatalf("tool result missing: %+v", state.ai.items)
+}
+
+func TestAIWebConsentIsFreshForEachRequest(t *testing.T) {
+	state, _ := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return nil }})
+	first := state.aiGate(gate.ModeAsk)
+	second := state.aiGate(gate.ModeAsk)
+	if first.Consent == nil || second.Consent == nil {
+		t.Fatal("assistant gate has no consent store for web access")
+	}
+	if first.Consent == second.Consent {
+		t.Fatal("consecutive requests share one web consent store")
+	}
 }
