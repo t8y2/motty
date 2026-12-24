@@ -771,8 +771,11 @@ type codexRPC struct {
 	// serve answers a request the child sends; nil refuses every one. version
 	// marks each message as JSON-RPC 2.0, which ACP agents require and the
 	// Codex app server does not.
-	serve     func(method string, params json.RawMessage) (any, error)
-	version   bool
+	serve   func(method string, params json.RawMessage) (any, error)
+	version bool
+	// stderr keeps the start of the child's diagnostics, read only after the
+	// process is reaped, to tell a missing login from another failure.
+	stderr    *boundedWriter
 	done      chan struct{} // closed when the reader stops
 	waitDone  chan struct{} // closed when the process is reaped
 	closeOnce sync.Once
@@ -809,8 +812,9 @@ func startRPC(c command, notify func(string, json.RawMessage), serve func(string
 		return nil, errors.New("cli: execution_failed")
 	}
 	// The process can warn on stderr for its whole life; an unread pipe would
-	// eventually block it.
-	cmd.Stderr = io.Discard
+	// eventually block it. Past its limit the writer drops what comes.
+	stderr := &boundedWriter{limit: maxStderr}
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		cancel()
 		var missing *exec.Error
@@ -827,6 +831,7 @@ func startRPC(c command, notify func(string, json.RawMessage), serve func(string
 		notify:   notify,
 		serve:    serve,
 		version:  version,
+		stderr:   stderr,
 		done:     make(chan struct{}),
 		waitDone: make(chan struct{}),
 	}
@@ -969,6 +974,17 @@ func (r *codexRPC) request(ctx context.Context, method string, params any) (json
 		delete(r.pending, id)
 		r.mu.Unlock()
 		return nil, ctx.Err()
+	}
+}
+
+// exitedForLogin waits briefly for a child that stopped answering to exit,
+// and reports whether its stderr says it needs a login.
+func (r *codexRPC) exitedForLogin() bool {
+	select {
+	case <-r.waitDone:
+		return loginRequired(r.stderr.data)
+	case <-time.After(2 * time.Second):
+		return false
 	}
 }
 

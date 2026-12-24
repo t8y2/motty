@@ -139,6 +139,12 @@ func TestKiroACPStopsWhenThePrivateAgentIsNotInEffect(t *testing.T) {
 	}
 }
 
+func TestKiroACPReportsASignedOutCLI(t *testing.T) {
+	if _, _, err := runKiroHelper(t, "signed-out"); err == nil || err.Error() != "cli: login_required" {
+		t.Fatal(err)
+	}
+}
+
 func TestKiroACPReportsARefusal(t *testing.T) {
 	if _, _, err := runKiroHelper(t, "refusal"); err == nil || err.Error() != "cli: refused" {
 		t.Fatal(err)
@@ -158,6 +164,10 @@ func TestKiroACPHelper(t *testing.T) {
 	if i := slices.Index(args, "--delete-session"); i >= 0 {
 		_ = os.WriteFile(filepath.Join(record, "deleted"), []byte(args[i+1]), 0o600)
 		return
+	}
+	if mode == "signed-out" {
+		os.Stderr.WriteString("error: You are not logged in, please log in with kiro-cli login\n")
+		os.Exit(1)
 	}
 	if !slices.Equal(args, []string{"acp", "--agent", kiroAgent, "--model", "chat-one"}) {
 		os.Exit(3)

@@ -204,7 +204,7 @@ func runKiroACP(ctx context.Context, base command, dir, model, input, server, ur
 		"clientInfo":         map[string]any{"name": "motty", "title": "MoTTY", "version": "1"},
 	})
 	if err != nil {
-		return kiroError(ctx, err)
+		return kiroError(ctx, rpc, err)
 	}
 	var initialized struct {
 		ProtocolVersion   int `json:"protocolVersion"`
@@ -233,7 +233,7 @@ func runKiroACP(ctx context.Context, base command, dir, model, input, server, ur
 		}},
 	})
 	if err != nil {
-		return kiroError(ctx, err)
+		return kiroError(ctx, rpc, err)
 	}
 	var session struct {
 		SessionID string `json:"sessionId"`
@@ -273,7 +273,7 @@ func runKiroACP(ctx context.Context, base command, dir, model, input, server, ur
 		case result := <-done:
 			run.drain(emit)
 			if result.err != nil {
-				return kiroError(ctx, result.err)
+				return kiroError(ctx, rpc, result.err)
 			}
 			var stop struct {
 				StopReason string `json:"stopReason"`
@@ -302,15 +302,21 @@ func runKiroACP(ctx context.Context, base command, dir, model, input, server, ur
 			emit(llm.Event{Kind: llm.EventDone})
 			return nil
 		case <-ctx.Done():
-			_ = rpc.write(map[string]any{"method": "session/cancel", "params": map[string]any{"sessionId": session.SessionID}})
+			// The deferred close stops Kiro: it closes stdin, which also frees
+			// a prompt write Kiro is not reading, so nothing more is written.
 			return ctx.Err()
 		}
 	}
 }
 
-func kiroError(ctx context.Context, err error) error {
+// kiroError reports a failed request. Kiro exits with a message on stderr
+// when it is signed out, so an ended process is checked for that.
+func kiroError(ctx context.Context, rpc *codexRPC, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if err != nil && err.Error() == "cli: execution_failed" && rpc.exitedForLogin() {
+		return errors.New("cli: login_required")
 	}
 	return err
 }

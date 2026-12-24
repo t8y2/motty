@@ -87,6 +87,7 @@ func TestAuthStatusClassificationDoesNotExposeDetails(t *testing.T) {
 		{"kiro-cli", "{\"accountType\":\"IamIdentityCenter\",\"region\":\"us-east-1\"}\n\nProfile:\nDefault\n", "", false, AuthConfigured},
 		{"kiro-cli", "", "error: Not logged in, please log in with kiro-cli login\n", true, AuthSignedOut},
 		{"kiro-cli", "{\"accountType\":\"IamIdentityCenter\"}", "", true, AuthUnknown},
+		{"kiro-cli", "{\"account\":null}\n", "", true, AuthSignedOut},
 	}
 	for _, tc := range tests {
 		got := classifyAuth(tc.kind, []byte(tc.stdout), []byte(tc.stderr), tc.failed)

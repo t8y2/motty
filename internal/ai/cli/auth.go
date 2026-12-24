@@ -237,13 +237,18 @@ func classifyAuth(kind string, stdout, stderr []byte, failed bool) AuthState {
 	if kind == store.KindKiroCLI {
 		// whoami prints the account as JSON, followed by the profile in
 		// plain text; signed out, it says so and fails.
-		var account struct {
-			AccountType string `json:"accountType"`
-		}
-		if start := strings.IndexByte(string(stdout), '{'); start >= 0 && !failed {
+		// Signed out, it prints {"account":null} and fails.
+		var account map[string]json.RawMessage
+		if start := strings.IndexByte(string(stdout), '{'); start >= 0 {
 			decoder := json.NewDecoder(strings.NewReader(string(stdout[start:])))
-			if decoder.Decode(&account) == nil && account.AccountType != "" {
-				return AuthConfigured
+			if decoder.Decode(&account) == nil {
+				var kind string
+				if json.Unmarshal(account["accountType"], &kind) == nil && kind != "" && !failed {
+					return AuthConfigured
+				}
+				if raw, ok := account["account"]; ok && string(raw) == "null" {
+					return AuthSignedOut
+				}
 			}
 		}
 		if strings.Contains(strings.ToLower(string(stdout)+string(stderr)), "not logged in") {
