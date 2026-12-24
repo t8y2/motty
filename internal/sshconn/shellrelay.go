@@ -195,13 +195,15 @@ func (conn *Conn) openRelayShell(client *ssh.Client, endpoint Endpoint, nonce st
 	// Only an implementation known to take it is asked for a locale: a gateway
 	// with a menu of its own may end the connection on a request it lacks, and
 	// a route confined to the interactive session is not asked at all.
-	if !conn.config.interactiveOnly() && standardImplementation(string(client.ServerVersion())) {
-		_ = session.Setenv("LANG", utf8Locale())
+	if !conn.config.interactiveOnly() && StandardImplementation(string(client.ServerVersion())) {
+		if locale := utf8Locale(); locale != "" {
+			_ = session.Setenv("LANG", locale)
+		}
 	}
 	// The terminal is wide so that a long typed line is not wrapped by the
 	// shell's own line editor. Its size is a stream this client only relays, so
 	// it has no pixels to report.
-	if err := requestPty(session, "xterm", termsize.Size{Cols: 240, Rows: 24}, ptyModes(deleteByte)); err != nil {
+	if err := requestPty(session, "xterm", termsize.Size{Cols: 240, Rows: 24}, ptyModes(deleteByte, true)); err != nil {
 		session.Close()
 		return nil, fmt.Errorf("open a terminal on %s: %w", endpoint.address(), err)
 	}

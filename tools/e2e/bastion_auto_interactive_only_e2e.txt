@@ -1,0 +1,67 @@
+# 端到端：未勾选「仅交互会话」连接拒绝 exec 探测的堡垒机（#3126、#3176）。
+#
+# 客户端第一次连接时仍会发一次后台 exec 探测，堡垒机拒绝 exec（不回显
+# 「connected to alpha」等），但连接不断。客户端只据此停止向该主机发送
+# 后台探测并提示用户，不把它当成仅交互会话：exec 被拒不能证明 SFTP 不可用。
+# 这次探测已经在该传输上开过额外 session 通道，所以首次退出资产 shell 时
+# 网关会关闭整条连接（E2E_BASTION_TEAR_ON_EXTRA=1）。
+# 按回车重连后主机不再发探测：只发 pty-req 和 shell，exit 后回到 asset>
+# 菜单而不是断开连接；用户显式打开 SFTP 面板时仍能列出文件。
+#
+#   cd tools/e2esshd && GOWORK=off go build -o /tmp/e2esshd . && cd ../..
+#   E2ESSHD_BANNER=SSH-2.0-OpenSSH_9.6p1 E2E_BASTION_ASSETS=alpha,beta \
+#     E2E_BASTION_TEAR_ON_EXTRA=1 /tmp/e2esshd 2398 >/tmp/e2esshd.log 2>&1 &
+#   go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/bastion_auto_interactive_only_e2e.txt
+#
+# lang: zh-CN
+click "新建主机"
+settle 500
+click id:shell/dialog-label
+type 自动识别堡垒机
+click id:shell/dialog-address
+type 127.0.0.1
+click id:shell/dialog-user
+type tester
+click id:shell/dialog-port
+key backspace
+key backspace
+type 2398
+click id:shell/dialog-password
+type secret
+click "添加主机"
+settle 400
+dblclick 500 156
+waitfor "信任此主机" 10000
+click "信任并保存"
+waitfor "asset>" 10000
+waitfor "服务器拒绝了后台探测命令" 5000
+settle 300
+type alpha
+key enter
+waitfor "connected to alpha" 5000
+type exit
+key enter
+waitfor "按回车重新连接" 10000
+settle 300
+key cmd+k
+settle 300
+key enter
+waitfor "asset>" 10000
+settle 300
+# 重连后没有后台探测通道：exit 应回到 asset> 菜单。
+type alpha
+key enter
+waitfor "connected to alpha" 5000
+type exit
+key enter
+waitfor "asset>" 5000
+expect no-text "连接失败" within 1000
+expect no-text "按回车重新连接" within 1000
+expect no-text "会话已结束" within 1000
+# SFTP 能力不受 exec 探测被拒影响：显式打开文件面板仍能列出目录。
+type beta
+key enter
+waitfor "connected to beta" 5000
+key cmd+shift+s
+waitfor "alpha.txt" 5000

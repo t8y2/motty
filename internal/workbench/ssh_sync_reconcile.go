@@ -164,6 +164,7 @@ func (state *State) reconcileSSHConfig() (out sshSyncOutcome) {
 	if err != nil {
 		view.stamps = statStamps([]sshFileStamp{{path: state.sshConfigPath()}})
 		out.err = err
+		state.forgetSyncedHostKeyChecking()
 		return out
 	}
 	if len(view.file.Links) > 0 && !cfg.Exists() {
@@ -171,6 +172,7 @@ func (state *State) reconcileSSHConfig() (out sshSyncOutcome) {
 		// for the user taking every host out of it.
 		view.stamps = stampsOf(cfg)
 		out.warnings = append(out.warnings, state.messages.SSHSync.WarnFileMissing)
+		state.forgetSyncedHostKeyChecking()
 		return out
 	}
 	r := &sshReconciler{
@@ -183,6 +185,9 @@ func (state *State) reconcileSSHConfig() (out sshSyncOutcome) {
 	if cfg.Changed() {
 		if err := cfg.Save(); err != nil {
 			view.stamps = stampsOf(cfg)
+			// The links are not kept, and what the file now says of host keys
+			// with them: its hosts ask until a sync goes through.
+			state.forgetSyncedHostKeyChecking()
 			r.out.err, r.out.retry = err, errors.Is(err, sshconfig.ErrChanged)
 			if r.out.retry {
 				r.out.err = nil
@@ -819,6 +824,7 @@ func (r *sshReconciler) applyPull(pull sshHostPull) {
 	if !sameDestination(previous, updated) {
 		updated.System = sshconn.SystemUnknown
 		updated.ProbesAnswered = false
+		updated.ProbesRefused = false
 	}
 	updated.normalizeEndpoint()
 	updated.finish()
@@ -957,11 +963,36 @@ func (r *sshReconciler) offerIdentities() {
 	}
 }
 
+// forgetSyncedHostKeyChecking is for a synced file that cannot be read now:
+// what it says of host keys is not known, so its hosts ask until it can be
+// read again.
+func (state *State) forgetSyncedHostKeyChecking() {
+	links := state.sshSync.file.Links
+	changed := false
+	for index := range links {
+		if value := links[index].AcceptNewHostKeys; value == nil || *value {
+			ask := false
+			links[index].AcceptNewHostKeys, changed = &ask, true
+		}
+	}
+	if changed {
+		_ = state.sshSyncSave()
+	}
+}
+
 // keep stores the links, now that both sides agree on them.
 func (r *sshReconciler) keep() error {
 	view := &r.state.sshSync
 	view.file.Links = view.file.Links[:0]
 	for _, link := range r.work {
+		// The StrictHostKeyChecking the file sets now, for the host that follows
+		// the alias.
+		link.AcceptNewHostKeys = nil
+		if r.live(link) {
+			if fileHost, ok := r.cfg.Host(link.Alias); ok {
+				link.AcceptNewHostKeys = fileHost.AcceptNewHostKeys
+			}
+		}
 		view.file.Links = append(view.file.Links, *link)
 	}
 	view.file.Ignored = view.file.Ignored[:0]

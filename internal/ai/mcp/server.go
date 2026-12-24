@@ -77,6 +77,9 @@ const instructions = "Tools to inspect and operate the terminal sessions the use
 type Config struct {
 	// Token is the bearer token clients must present (at least 24 characters).
 	Token string
+	// ClientServer resolves an additional bearer token to its own tool catalog
+	// and session table. The selected server must accept that same token.
+	ClientServer func(token string) *Server
 	// Gate supplies the gate for each tool call.
 	Gate func() gate.Gate
 	// Tools nil preserves the public server's default catalog. An explicit
@@ -92,17 +95,31 @@ type Config struct {
 	MaxBody int64
 	// CallTimeout limits one tools/call; default 5 minutes.
 	CallTimeout time.Duration
+	// AllowRemote permits valid non-loopback Host headers while keeping the
+	// non-loopback Origin refusal for browser DNS-rebinding protection.
+	AllowRemote bool
+	// MasterLoopbackOnly restricts the server's primary Token to loopback
+	// remote addresses. Tokens resolved via ClientServer remain accessible from
+	// non-loopback addresses.
+	MasterLoopbackOnly bool
+	// OnToolsList, if set, is called for each tools/list the server answers:
+	// it tells a caller that a client reached the server and saw its tools.
+	OnToolsList func()
 }
 
 // Server is the MCP HTTP server.
 type Server struct {
-	tokenHash [sha256.Size]byte
-	gate      func() gate.Gate
-	name, ver string
-	guidance  string
-	maxBody   int64
-	timeout   time.Duration
-	dispatch  func(context.Context, string, []byte) gate.Result
+	tokenHash          [sha256.Size]byte
+	clientServer       func(string) *Server
+	gate               func() gate.Gate
+	name, ver          string
+	guidance           string
+	maxBody            int64
+	timeout            time.Duration
+	dispatch           func(context.Context, string, []byte) gate.Result
+	allowRemote        bool
+	masterLoopbackOnly bool
+	onToolsList        func()
 
 	// catalog is the tools offered now. SetTools replaces it as a whole, so a
 	// tools/list and the tools/call that follows it see one consistent list.
@@ -114,6 +131,7 @@ type Server struct {
 	// initialized is set once a client sent notifications/initialized, after
 	// which the server may notify it.
 	initialized atomic.Bool
+	activeTools atomic.Int32 // includes timed-out calls still winding down
 
 	base   context.Context
 	cancel context.CancelFunc
@@ -139,14 +157,18 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("mcp: Gate provider is required")
 	}
 	s := &Server{
-		tokenHash: sha256.Sum256([]byte(cfg.Token)),
-		gate:      cfg.Gate,
-		name:      cfg.ServerName,
-		ver:       cfg.Version,
-		maxBody:   cfg.MaxBody,
-		timeout:   cfg.CallTimeout,
-		dispatch:  cfg.Dispatch,
-		sessions:  make(map[string]uint64),
+		tokenHash:          sha256.Sum256([]byte(cfg.Token)),
+		clientServer:       cfg.ClientServer,
+		gate:               cfg.Gate,
+		name:               cfg.ServerName,
+		ver:                cfg.Version,
+		maxBody:            cfg.MaxBody,
+		timeout:            cfg.CallTimeout,
+		dispatch:           cfg.Dispatch,
+		allowRemote:        cfg.AllowRemote,
+		masterLoopbackOnly: cfg.MasterLoopbackOnly,
+		onToolsList:        cfg.OnToolsList,
+		sessions:           make(map[string]uint64),
 	}
 	s.guidance = cfg.Instructions
 	if s.guidance == "" {
@@ -228,6 +250,13 @@ func GenerateToken() string {
 // Listen opens a TCP listener on a loopback address only. The host must be a
 // loopback IP or "localhost"; the port may be 0.
 func Listen(addr string) (net.Listener, error) {
+	return ListenOn(addr, false)
+}
+
+// ListenOn opens a TCP listener on addr. The host must be a literal IP or
+// "localhost"; non-loopback IPs (including 0.0.0.0 and ::) are accepted only
+// when permitNonLoopback is true.
+func ListenOn(addr string, permitNonLoopback bool) (net.Listener, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, fmt.Errorf("mcp: bad listen address: %w", err)
@@ -236,7 +265,10 @@ func Listen(addr string) (net.Listener, error) {
 		host = "127.0.0.1"
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
+	if ip == nil {
+		return nil, fmt.Errorf("mcp: refusing to listen on non-IP address %q", addr)
+	}
+	if !permitNonLoopback && !ip.IsLoopback() {
 		return nil, fmt.Errorf("mcp: refusing to listen on non-loopback address %q", addr)
 	}
 	return net.Listen("tcp", net.JoinHostPort(ip.String(), port))
@@ -290,7 +322,12 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// DNS-rebinding protection first: a page in the user's browser must not be
 	// able to reach this server even if it somehow learned the token.
-	if !loopbackHost(r.Host) {
+	if s.allowRemote {
+		if !validHostHeader(r.Host) {
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+	} else if !loopbackHost(r.Host) {
 		http.Error(w, "forbidden host", http.StatusForbidden)
 		return
 	}
@@ -298,11 +335,26 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden origin", http.StatusForbidden)
 		return
 	}
-	if !s.authorized(r.Header.Get("Authorization")) {
+	token := bearerToken(r.Header.Get("Authorization"))
+	if !s.authorized(token) {
+		if s.clientServer != nil && len(token) >= MinTokenLen {
+			if client := s.clientServer(token); client != nil && client.authorized(token) {
+				client.handleAuthorized(w, r)
+				return
+			}
+		}
 		w.Header().Set("WWW-Authenticate", `Bearer realm="motty-mcp"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if s.masterLoopbackOnly && !loopbackRemoteAddr(r.RemoteAddr) {
+		http.Error(w, "master token is restricted to loopback clients; create a named client token with `motty mcp-serve --http-client <name> --all-hosts` for remote access", http.StatusForbidden)
+		return
+	}
+	s.handleAuthorized(w, r)
+}
+
+func (s *Server) handleAuthorized(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -415,13 +467,17 @@ func (s *Server) addSession(id string) {
 // authorized compares the presented bearer token with the configured one in
 // constant time. Both sides are hashed first so the comparison also hides the
 // token's length.
-func (s *Server) authorized(header string) bool {
+func (s *Server) authorized(token string) bool {
+	got := sha256.Sum256([]byte(token))
+	return subtle.ConstantTimeCompare(got[:], s.tokenHash[:]) == 1
+}
+
+func bearerToken(header string) string {
 	const prefix = "bearer "
 	if len(header) < len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
-		return false
+		return ""
 	}
-	got := sha256.Sum256([]byte(strings.TrimSpace(header[len(prefix):])))
-	return subtle.ConstantTimeCompare(got[:], s.tokenHash[:]) == 1
+	return strings.TrimSpace(header[len(prefix):])
 }
 
 func supported(v string) bool {
@@ -431,6 +487,29 @@ func supported(v string) bool {
 		}
 	}
 	return false
+}
+
+func validHostHeader(hostport string) bool {
+	if hostport == "" {
+		return false
+	}
+	for i := 0; i < len(hostport); i++ {
+		c := hostport[i]
+		if c <= ' ' || c >= 0x7f || c == '/' || c == '\\' || c == '@' {
+			return false
+		}
+	}
+	return true
+}
+
+func loopbackRemoteAddr(remoteAddr string) bool {
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func loopbackHost(hostport string) bool {
@@ -568,6 +647,9 @@ func (s *Server) handleMessage(ctx context.Context, raw []byte) []byte {
 	case "ping":
 		return resultResponse(req.ID, json.RawMessage(`{}`))
 	case "tools/list":
+		if s.onToolsList != nil {
+			s.onToolsList()
+		}
 		return resultResponse(req.ID, s.catalog.Load().list)
 	case "tools/call":
 		result, perr := s.callTool(ctx, req.Params)
@@ -587,22 +669,25 @@ func validID(id json.RawMessage) bool {
 	return false
 }
 
-func (s *Server) initialize(params json.RawMessage) json.RawMessage {
+func protocolVersion(params json.RawMessage) string {
 	var p struct {
 		ProtocolVersion string `json:"protocolVersion"`
 	}
 	_ = json.Unmarshal(params, &p)
-	version := supportedVersions[0]
 	if supported(p.ProtocolVersion) {
-		version = p.ProtocolVersion
+		return p.ProtocolVersion
 	}
+	return supportedVersions[0]
+}
+
+func (s *Server) initialize(params json.RawMessage) json.RawMessage {
 	b, _ := json.Marshal(struct {
 		ProtocolVersion string         `json:"protocolVersion"`
 		Capabilities    map[string]any `json:"capabilities"`
 		ServerInfo      map[string]any `json:"serverInfo"`
 		Instructions    string         `json:"instructions"`
 	}{
-		ProtocolVersion: version,
+		ProtocolVersion: protocolVersion(params),
 		Capabilities:    map[string]any{"tools": map[string]any{"listChanged": s.listChanged}},
 		ServerInfo:      map[string]any{"name": s.name, "version": s.ver},
 		Instructions:    s.guidance,
@@ -708,7 +793,9 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (json.Raw
 	defer context.AfterFunc(s.base, cancel)()
 
 	done := make(chan gate.Result, 1)
+	s.activeTools.Add(1)
 	go func() {
+		defer s.activeTools.Add(-1)
 		defer func() {
 			if recover() != nil {
 				done <- gate.Result{Text: "internal error while running the tool", IsError: true}

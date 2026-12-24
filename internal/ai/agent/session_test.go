@@ -211,7 +211,7 @@ func TestNativeAskCanQueryNotesButCannotEdit(t *testing.T) {
 			cfg := Config{Mode: ModeAsk, NoTools: noTools, Tools: tools.InApp(), Gate: gate.Gate{Backend: b, NotesEnabled: true}}
 			cfg.Provider = &nativeTestProvider{run: func(ctx context.Context, r llm.Request, invoke func(context.Context, llm.ToolCall) gate.Result, emit func(llm.Event)) error {
 				for _, s := range r.Tools {
-					if s.Name != tools.NameNoteQuery && s.Name != tools.NameRequestAgentMode {
+					if s.Name != tools.NameNoteQuery && s.Name != tools.NameSettingsSearch && s.Name != tools.NameRequestAgentMode {
 						t.Errorf("unexpected Ask tool: %s", s.Name)
 					}
 				}
@@ -220,7 +220,7 @@ func TestNativeAskCanQueryNotesButCannotEdit(t *testing.T) {
 						t.Error("declined run exposed tools")
 					}
 				} else {
-					if len(r.Tools) != 2 {
+					if len(r.Tools) != 3 {
 						t.Errorf("Ask tools: %+v", r.Tools)
 					}
 					res := invoke(ctx, llm.ToolCall{Name: tools.NameNoteQuery, Arguments: `{"action":"search"}`})

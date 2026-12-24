@@ -39,6 +39,7 @@ func TestTerminalEnvironmentDescribesThisTerminal(t *testing.T) {
 		"COLORTERM=",
 		"TERM_PROGRAM=iTerm.app",
 		"TERM_PROGRAM_VERSION=3.5.0",
+		"FORCE_HYPERLINK=0",
 		"HOME=/home/me",
 	}
 	got := terminalEnvironment(inherited, []string{"HTTP_PROXY=http://proxy"})
@@ -48,6 +49,7 @@ func TestTerminalEnvironmentDescribesThisTerminal(t *testing.T) {
 		"COLORTERM=truecolor",
 		"TERM_PROGRAM=" + buildinfo.TerminalProgram,
 		"TERM_PROGRAM_VERSION=" + buildinfo.Version,
+		"FORCE_HYPERLINK=1",
 		"HTTP_PROXY=http://proxy",
 	}
 	if !slices.Equal(got, want) {

@@ -91,8 +91,15 @@ func (state *State) commandPaletteTexts() (title, placeholder, empty string) {
 	switch {
 	case state.commandPalette.connect:
 		title, placeholder, empty = m.LabelNewTab, m.NewTabPickerPlaceholder, m.NewTabPickerEmpty
+		if state.commandPalette.switching() {
+			title = m.SwitchConnection
+		}
 		if state.commandPalette.workspaces {
 			placeholder, empty = m.NewTabWorkspacePlaceholder, m.WorkspaceLibraryEmpty
+		} else if strings.ContainsAny(strings.TrimSpace(state.commandPalette.rawQuery), ".:@") {
+			if _, err := parseConnection(strings.TrimSpace(state.commandPalette.rawQuery)); err != nil {
+				empty = m.ActionFeedback.InvalidConnection
+			}
 		}
 	case state.commandPalette.snippets:
 		title, placeholder, empty = m.Tools.SnippetsTitle, m.Tools.SnippetPickerPlaceholder, m.Tools.SnippetPickerEmpty
@@ -115,7 +122,7 @@ func (state *State) declareCommandPaletteBody() {
 		column = column.DrawOver(palette.chromeOver)
 	}
 	column.Children(func() {
-		if palette.connect {
+		if palette.connect && !palette.switching() {
 			state.declareConnectSort()
 		}
 		// The sort switch's change rebuilds the list as it is declared, so the
@@ -131,8 +138,26 @@ func (state *State) declareCommandPaletteBody() {
 				ui.Spacer().Height(6).Shrink(0)
 			}
 		}
-		ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
-			Height(36).FillWidth().Shrink(0).NavigationKeys()
+		if palette.snippets && state.snippetSend.target != sendChosen {
+			ui.Row().Height(36).FillWidth().Shrink(0).Gap(8).Children(func() {
+				ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
+					Height(36).Grow(1).NavigationKeys()
+				ui.Button(state.messages.Tools.SnippetAdd).Icon(lucideIcons[iconPlus]).
+					HitWith(hitSnippetPickerAdd, state.messages.Tools.SnippetAdd, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true}).
+					Height(36).Shrink(0)
+			})
+		} else if state.connectPickerAddHostVisible() {
+			ui.Row().Height(36).FillWidth().Shrink(0).Gap(8).Children(func() {
+				ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
+					Height(36).Grow(1).NavigationKeys()
+				ui.Button(state.messages.AddHost).Icon(lucideIcons[iconPlus]).
+					HitWith(hitConnectPickAdd, state.messages.AddHost, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true}).
+					Height(36).Shrink(0)
+			})
+		} else {
+			ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
+				Height(36).FillWidth().Shrink(0).NavigationKeys()
+		}
 		if count == 0 {
 			palette.listRect = gfx.Rect{}
 			palette.scrollState = nil
@@ -179,7 +204,7 @@ func (state *State) declareCommandPaletteBody() {
 		ui.Row().Height(36).FillWidth().Shrink(0).Gap(8).MarginSides(12, 0, 0, 0).Children(func() {
 			palette.sendInputBox = ui.Slot().Height(36).Grow(1)
 			ui.Button(state.messages.Tools.SendCommandButton).Hit(hitSnippetSendButton, state.messages.Tools.SendCommandButton).
-				Size(84, 36).Shrink(0).Disabled(strings.TrimSpace(state.snippetSend.input.String()) == "")
+				MinWidth(84).Height(36).Shrink(0).Disabled(strings.TrimSpace(state.snippetSend.input.String()) == "")
 		})
 		ui.Row().Height(32).FillWidth().Shrink(0).Gap(12).Items(ui.Center).MarginSides(8, 0, 0, 0).Children(func() {
 			ui.Row().Size(270, 32).Shrink(0).Children(func() {
@@ -227,7 +252,10 @@ func (state *State) declareCommandPaletteBarToggle() {
 		if checked {
 			fill, boxBorder = pal.accent, pal.accent
 		}
-		ui.Stack().Size(side, side).Shrink(0).Radius(cornerPx(4)).Background(fill).Border(1, boxBorder).Children(func() {
+		// A Stack puts a sized child at its content's start, so the mark is
+		// centred explicitly: left at the start it sits off-centre by half the
+		// box's inset, which reads as a crooked tick.
+		ui.Stack().Size(side, side).Shrink(0).Items(ui.Center).Radius(cornerPx(4)).Background(fill).Border(1, boxBorder).Children(func() {
 			if checked {
 				ui.Icon(lucideIcons[iconCheck]).Size(10, 10).Color(pal.onAccent)
 			}
@@ -293,7 +321,27 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 	// the pointer off the list and flashes the first row. Rows are not tab stops:
 	// the pointer and the arrows are the one way the selection moves, so Tab
 	// keeps its normal traversal.
-	row.HitOutset(2, 0, 2, 0).HitWith(id, entry.label, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Hint: entry.recencyHint, Selected: entry.checked}).Children(func() {
+	hint := entry.recencyHint
+	if entry.hostHint != "" && !state.hostPrivacy.enabled && !state.hostSort.enabled {
+		hint = entry.hostHint
+	}
+	accessibleName := entry.label
+	if entry.accessibleName != "" {
+		accessibleName = entry.accessibleName
+	}
+	row.HitOutset(2, 0, 2, 0).HitWith(id, accessibleName, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Hint: hint, Selected: entry.checked}).Children(func() {
+		if accent := hostAccent(entry.hostColor); accent.Alpha > 0 {
+			// Keep names aligned with uncolored siblings. Outline a mark that
+			// would disappear against the dialog or the selection background.
+			ground := state.pal.surface
+			if selected {
+				ground = state.pal.accent
+			}
+			if inkContrast(accent, ground) < 2 {
+				ui.Row().Absolute().Left(padLeft - 8).Top(6).Bottom(6).Width(5).Radius(2.5).Background(color)
+			}
+			ui.Row().Absolute().Left(padLeft - 7).Top(7).Bottom(7).Width(3).Radius(1.5).Background(accent)
+		}
 		if entry.checkable {
 			// The tick keeps its place when unticked, so the names line up.
 			tick := ui.Stack().Size(14, 14).Shrink(0)
@@ -301,7 +349,15 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 				tick.Children(func() { ui.Icon(lucideIcons[iconCheck]).Size(14, 14).Color(color) })
 			}
 		}
-		if entry.recency == "" {
+		if entry.quickConnect != nil {
+			ui.Icon(lucideIcons[iconArrowRight]).Size(14, 14).Color(color).Shrink(0)
+		}
+		if entry.hostGroup != "" && palette.query != "" {
+			ui.Row().Grow(1).Shrink(1).Gap(8).Items(ui.Center).Children(func() {
+				ui.Text(entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(color).Ellipsis().Shrink(1)
+				ui.Text(entry.hostGroup).FontSize(metrics.FontSizeS).Color(detailColor).Ellipsis().MaxWidth(width * 0.25).Shrink(1)
+			})
+		} else if entry.recency == "" {
 			ui.Text(entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(color).Ellipsis().Grow(1)
 		} else {
 			ui.Row().Grow(1).Shrink(1).Gap(8).Items(ui.Center).Children(func() {
@@ -334,7 +390,7 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 		// A shell can be started with administrator rights from its own row: the
 		// shield shows on the row the pointer or the selection is on, and keeps
 		// its room otherwise so the row does not shift.
-		if shield := connectPickElevated(entry.target); !shield.IsZero() && state.canStartElevated() {
+		if shield := state.connectPickElevated(entry.target); !shield.IsZero() && !palette.switching() && state.canStartElevated() {
 			canvas := ui.Canvas()
 			slot := ui.Stack().Size(24, 24).Shrink(0)
 			if selected || canvas != nil && (canvas.Hovered() == id || canvas.Hovered() == shield) {
@@ -359,7 +415,7 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 		}
 		// A saved host can be opened for editing from its own row: the pencil
 		// opens the host's dialog instead of connecting.
-		if edit := connectPickEdit(entry.target); palette.connect && !edit.IsZero() {
+		if edit := connectPickEdit(entry.target); palette.connect && !palette.switching() && !edit.IsZero() {
 			var editWash gfx.Color
 			if canvas := ui.Canvas(); canvas != nil && canvas.Hovered() == edit {
 				editWash = state.pal.line

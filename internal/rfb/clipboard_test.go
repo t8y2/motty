@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"slices"
@@ -121,6 +122,44 @@ func TestExtendedClipboardCarriesUTF8BothWays(t *testing.T) {
 			s.finish()
 			wait(t, done)
 		})
+	}
+}
+
+// A Provide must end with a zlib sync flush, not a final block and Adler-32
+// trailer. TigerVNC's ZlibInStream keeps one inflate stream across clipboard
+// messages; a finalized stream makes it fail with "inflate failed" and drop
+// the connection when it reads on past this message.
+func TestExtendedClipboardProvideEndsWithSyncFlush(t *testing.T) {
+	wire := clipboardWire("中文 clipboard")
+	message, err := provideMessage(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(message) < 16 {
+		t.Fatalf("provide message is too short: %v", message)
+	}
+	flags := binary.BigEndian.Uint32(message[8:])
+	if flags != clipProvide|clipUTF8 {
+		t.Fatalf("provide flags = %#x, want Provide|UTF8", flags)
+	}
+	payload := message[12:]
+	if !bytes.HasSuffix(payload, []byte{0x00, 0x00, 0xff, 0xff}) {
+		t.Fatalf("provide payload does not end with a sync flush: % x", payload[len(payload)-8:])
+	}
+	stream, err := zlib.NewReader(bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, readErr := io.ReadAll(stream)
+	_ = stream.Close()
+	want := append(binary.BigEndian.AppendUint32(nil, uint32(len(wire))), wire...)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("provided %q, want %q", got, want)
+	}
+	// A sync-flushed stream has no final block, so reading to EOF reports an
+	// unexpected end rather than finishing the stream.
+	if !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		t.Fatalf("read error = %v, want io.ErrUnexpectedEOF (unfinalized zlib stream)", readErr)
 	}
 }
 

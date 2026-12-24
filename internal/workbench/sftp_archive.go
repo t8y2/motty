@@ -228,6 +228,12 @@ func (state *State) canCompressSFTP(session *Session, view *sftpView) bool {
 	if view.local {
 		return sftpSelectionCompressible(view.active())
 	}
+	// The pack runs as a host command, and a container's paths mean something
+	// else there: packing inside a container is not offered until it can run in
+	// the container itself.
+	if view.container {
+		return false
+	}
 	return session.host.System != sshconn.SystemWindows && sftpSelectionCompressible(view.active())
 }
 
@@ -308,6 +314,14 @@ func archiveLocation(local bool, directory, name string) string {
 }
 
 func (state *State) openSFTPCompressDialog(view *sftpView) {
+	// The pack runs on the host, so a container view has nothing to offer.
+	if view == nil || view.container {
+		return
+	}
+	state.openSFTPCompressDialogNow(view)
+}
+
+func (state *State) openSFTPCompressDialogNow(view *sftpView) {
 	session, ok := state.sftpSession(view)
 	if !ok || view.extracting || view.local && view.localBusy || !state.canCompressSFTP(session, view) {
 		return
@@ -387,7 +401,7 @@ func (state *State) startSFTPArchive(session *Session, view *sftpView, directory
 		view.status = fmt.Sprintf(state.messages.Tools.ExtractRunningFmt, source)
 	}
 	view.archiveSequence++
-	sequence, connection := view.archiveSequence, view.fileConnection(session)
+	sequence, commands := view.archiveSequence, state.sftpArchiveCommands(session, view)
 	results, notify := make(chan archiveResult, 1), state.notifyForView(session, view)
 	view.archiveResults = results
 	ctx, cancel := context.WithTimeout(context.Background(), extractTimeout)
@@ -398,9 +412,9 @@ func (state *State) startSFTPArchive(session *Session, view *sftpView, directory
 		var output []byte
 		var err error
 		if compress {
-			output, err = runSFTPRemoteCompression(ctx, connection, target, command, pack.processed.Store)
+			output, err = runSFTPRemoteCompression(ctx, commands, target, command, pack.processed.Store)
 		} else {
-			output, err = connection.RunCommand(ctx, command, maxExtractOutput)
+			output, err = commands.RunCommand(ctx, command, maxExtractOutput)
 		}
 		results <- archiveResult{sequence: sequence, directory: directory, sources: sources, target: target, compress: compress, output: output, err: err}
 		notify()

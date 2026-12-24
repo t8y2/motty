@@ -88,6 +88,12 @@ func (state *State) drawRemoteAutoControl(d *ui.DrawContext) {
 	canvas := d.Canvas
 	m, theme, auto := state.messages.Tools, *d.Theme, &state.remote.auto
 	auto.now = canvas.Now()
+	if auto.enabled && (auto.now < auto.started || auto.next > auto.now+auto.period()) {
+		// Moving between the main window and a standalone window switches to a
+		// canvas with a different monotonic clock epoch; re-anchor cleanly.
+		auto.started = auto.now
+		auto.next = auto.now + auto.period()
+	}
 	format, seconds := m.RemoteAutoRefresh, 0
 	if auto.enabled {
 		format, seconds = m.RemoteRefreshIntervalFmt, int(auto.period()/time.Second)
@@ -103,7 +109,7 @@ func (state *State) drawRemoteAutoControl(d *ui.DrawContext) {
 	label, foreground := auto.label, theme.MutedForeground
 	buttonTheme := theme
 	buttonTheme.Metrics.ControlHeight = d.Rect.Height
-	variant := components.ButtonOutline
+	variant := components.ButtonDefault
 	if auto.enabled {
 		variant = components.ButtonSecondary
 		foreground = theme.Primary
@@ -228,6 +234,11 @@ func (state *State) refreshRemoteToolsExplicit() {
 	}
 	hadCommandRefused := state.remote.commandRefused
 	state.remote.noDocker, state.remote.needsPrivilege, state.remote.commandRefused = false, false, false
+	// An explicit refresh rechecks the engine and drops the other tabs' reads,
+	// including any prefetch that is still running or the tab just left.
+	state.remote.serial++
+	state.remote.tabReads = [6]uint32{}
+	state.remote.refreshQueued, state.remote.refreshQueuedExplicit = [6]bool{}, [6]bool{}
 	if state.remote.mode == remoteModeContainers {
 		state.remote.dockerContextsLoaded = false
 	}

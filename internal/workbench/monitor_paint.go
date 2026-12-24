@@ -51,20 +51,29 @@ func (state *State) monitorBaseBounds(size gfx.Size) (gfx.Rect, bool) {
 // declareIndependentMonitor declares the monitor panel in the workbench page:
 // a drawer at narrow widths, otherwise a fixed region beside the panes.
 func (state *State) declareIndependentMonitor() {
-	if state.activeSection != sectionTerminal || !state.monitorShown(state.deck.ActiveWorkspace()) {
+	if state.activeSection != sectionTerminal || !state.monitorShown(state.deck.ActiveWorkspace()) || state.sidePanelDetached(sidePanelMonitor) {
 		return
 	}
 	size := state.viewport
 	placement, base, drawer := state.monitorPlacement(size)
-	state.monitorRect = base
 	if drawer {
+		if activeDrawer, ok := state.activeWorkspaceDrawerPanel(size); !ok || activeDrawer != sidePanelMonitor {
+			state.monitorRect = gfx.Rect{}
+			return
+		}
+		state.monitorRect = base
 		side := state.panelDrawerSide(sidePanelMonitor)
 		open := true
 		drawerSize := base.Width
 		if side == ui.DrawerBottom {
 			drawerSize = base.Height
 		}
-		ui.Drawer(&open, "", ui.DrawerSpec{Side: side, Size: drawerSize, InitialFocus: hitMonitorClose}, func() {
+		ui.Drawer(&open, "", ui.DrawerSpec{
+			Side:         side,
+			Size:         drawerSize,
+			NonModal:     state.aiApprovalPopupVisible(),
+			InitialFocus: hitMonitorClose,
+		}, func() {
 			ui.Column().Fill().Draw(func(d *ui.DrawContext) {
 				// The drawer's content is the panel: its own header, body and
 				// footer, not the chrome and padding the drawer adds beside it.
@@ -75,10 +84,11 @@ func (state *State) declareIndependentMonitor() {
 			})
 		}, nil)
 		if !open {
-			ui.After(func() { state.closeMonitor() })
+			state.after(func() { state.closeMonitor() })
 		}
 		return
 	}
+	state.monitorRect = base
 	state.declareDockHandle(sidePanelMonitor, base, infoBarHeight)
 	ui.Column().Absolute().Left(base.X).Top(base.Y).Size(base.Width, base.Height).
 		Draw(func(d *ui.DrawContext) {
@@ -100,13 +110,19 @@ func monitorLabel(c *gfx.Canvas, text string, b gfx.Rect, size float32, color gf
 // paintMonitorSurface paints the monitor's background, header band and footer
 // band under its page controls.
 func (state *State) paintMonitorSurface(canvas *gfx.Canvas, b gfx.Rect) {
+	state.paintMonitorSurfaceWithHeader(canvas, b, true)
+}
+
+func (state *State) paintMonitorSurfaceWithHeader(canvas *gfx.Canvas, b gfx.Rect, showHeader bool) {
 	if b.Width <= 0 || b.Height <= 0 {
 		return
 	}
 	colors := state.monitorColors()
 	canvas.Fill(b, colors.background)
-	canvas.Fill(gfx.Rect{X: b.X, Y: b.Y, Width: b.Width, Height: infoBarHeight}, state.pal.workspace)
-	canvas.Fill(gfx.Rect{X: b.X, Y: b.Y + infoBarHeight - 1, Width: b.Width, Height: 1}, state.pal.line)
+	if showHeader {
+		canvas.Fill(gfx.Rect{X: b.X, Y: b.Y, Width: b.Width, Height: infoBarHeight}, state.pal.workspace)
+		canvas.Fill(gfx.Rect{X: b.X, Y: b.Y + infoBarHeight - 1, Width: b.Width, Height: 1}, state.pal.line)
+	}
 	if monitorShowsBody(state.contextSession()) {
 		// The footer band is the sections' freshness line. A panel with nothing
 		// to report has no footer, as the hand-painted one returned before it.
@@ -124,31 +140,37 @@ func monitorShowsBody(session *Session) bool {
 // declareMonitorContent declares the panel's header, navigation, host
 // information, scroll body and footer.
 func (state *State) declareMonitorContent(width, height float32) {
+	state.declareMonitorContentWithHeader(width, height, true)
+}
+
+func (state *State) declareMonitorContentWithHeader(width, height float32, showHeader bool) {
 	session := state.contextSession()
 	m := state.messages.Monitor
 	state.monitorUI = monitorPageUI{}
 	ui.Column().Fill().Children(func() {
-		ui.Row().Height(infoBarHeight).PadSides(0, 10, 0, 12).Items(ui.Center).Children(func() {
-			ui.Icon(lucideIcons[iconGauge]).Size(16, 16).Color(state.pal.muted).Shrink(0)
-			ui.Text(m.Title).FontSize(14).Weight(gfx.WeightSemibold).Color(state.pal.text).Shrink(0).MarginLeft(7)
-			if session == nil || session.stats == nil {
-				ui.Spacer()
-			} else {
-				p := &session.stats.panel
-				live := session.stats.state == remoteStatsReady
-				interval := state.declareMonitorInterval(p, live)
-				interval.Height(26).Shrink(0).MarginLeft(12)
-				state.declareMonitorMenu(interval)
-				pause, hint := uint8(iconPause), m.Pause
-				if p.paused {
-					pause, hint = iconPlay, m.Resume
+		if showHeader {
+			ui.Row().Height(infoBarHeight).PadSides(0, 10, 0, 12).Items(ui.Center).Children(func() {
+				ui.Icon(lucideIcons[iconGauge]).Size(16, 16).Color(state.pal.muted).Shrink(0)
+				ui.Text(m.Title).FontSize(14).Weight(gfx.WeightSemibold).Color(state.pal.text).Shrink(0).MarginLeft(7)
+				if session == nil || session.stats == nil {
+					ui.Spacer()
+				} else {
+					p := &session.stats.panel
+					live := session.stats.state == remoteStatsReady
+					interval := state.declareMonitorInterval(p, live)
+					interval.Height(26).Shrink(0).MarginLeft(12)
+					state.declareMonitorMenu(interval)
+					pause, hint := uint8(iconPause), m.Pause
+					if p.paused {
+						pause, hint = iconPlay, m.Resume
+					}
+					state.declareIconButton(hitMonitorPause, pause, hint, false, iconButtonQuiet).Size(24, 24).MarginLeft(4)
+					ui.Spacer()
 				}
-				state.declareIconButton(hitMonitorPause, pause, hint, false, iconButtonQuiet).Size(24, 24).MarginLeft(4)
-				ui.Spacer()
-			}
-			state.declareIconButton(hitMonitorClose, iconClose, state.messages.LabelCloseTab, false, iconButtonQuiet).
-				Size(24, 24).MarginLeft(6)
-		})
+				state.declareIconButton(hitMonitorClose, iconClose, state.messages.LabelCloseTab, false, iconButtonQuiet).
+					Size(24, 24).MarginLeft(6)
+			})
+		}
 		if session == nil || session.stats == nil {
 			ui.Column().Grow(1).Items(ui.Center).Justify(ui.Center).Children(func() {
 				ui.Text(m.NotConnected).FontSize(13).Color(state.pal.muted)
@@ -206,8 +228,9 @@ func (state *State) declareMonitorInterval(p *monitorView, live bool) ui.Box {
 	hint := m.Interval
 	// The interval was a ghost button: the recipe owns its hover, press and
 	// focus ring, exactly as components.BeginButton drew it.
+	expanded := state.monitorMenu && state.monitorMenuSession == state.activeSessionID
 	button := ui.ButtonBase(hint).Height(26).PadX(4).Gap(4).Radius(radius.control).Ghost().
-		HitWith(hitMonitorInterval, hint, gfx.HitOptions{Role: gfx.RoleButton, Expandable: true, Expanded: state.monitorMenu, Value: p.intervalText}).
+		HitWith(hitMonitorInterval, hint, gfx.HitOptions{Role: gfx.RoleButton, Expandable: true, Expanded: expanded, Value: p.intervalText}).
 		Shrink(0)
 	button.Children(func() {
 		ui.Slot().Size(16, 16).Draw(func(d *ui.DrawContext) {
@@ -242,7 +265,7 @@ func (state *State) paintMonitorRefreshHands(c *gfx.Canvas, p *monitorView, b gf
 func monitorRefreshFrame(c *gfx.Canvas, p *monitorView, live bool) int {
 	running := live && !p.paused && p.count > 0
 	now := c.Now()
-	if p.refreshReset || running != p.refreshRunning || p.refreshVersion != p.version {
+	if p.refreshReset || running != p.refreshRunning || p.refreshVersion != p.version || now < p.refreshStarted {
 		p.refreshStarted, p.refreshVersion, p.refreshRunning, p.refreshReset = now, p.version, running, false
 	}
 	frame := 0
@@ -258,7 +281,7 @@ func monitorRefreshFrame(c *gfx.Canvas, p *monitorView, live bool) int {
 
 // declareMonitorMenu declares the interval popup from the interval control.
 func (state *State) declareMonitorMenu(anchor ui.Box) {
-	if !state.monitorMenu || !anchor.Valid() {
+	if !state.monitorMenu || state.monitorMenuSession != state.activeSessionID || !anchor.Valid() {
 		return
 	}
 	session := state.contextSession()
@@ -273,7 +296,10 @@ func (state *State) declareMonitorMenu(anchor ui.Box) {
 			item := menu.Item(state.messages.Monitor.IntervalLabels[index]).Chosen(p.interval == seconds)
 			if item.Clicked() {
 				id := ids[index]
-				ui.After(func() { state.click(id, true) })
+				state.after(func() {
+					state.click(id, true)
+					state.invalidateDetachedPanels()
+				})
 			}
 		}
 	})
@@ -298,7 +324,10 @@ func (state *State) declareMonitorProcessMenu(p *monitorView) {
 			item := menu.Item(label).Chosen(p.procSort == index)
 			if item.Clicked() {
 				id := ids[index]
-				ui.After(func() { state.click(id, true) })
+				state.after(func() {
+					state.click(id, true)
+					state.invalidateDetachedPanels()
+				})
 			}
 		}
 	})
@@ -333,10 +362,16 @@ func (state *State) declareMonitorBody(session *Session, p *monitorView, width, 
 				line.MarginTop(16)
 			}
 			if retry {
-				ui.Button(m.Retry).Hit(hitMonitorRetry, m.Retry).Secondary().Size(min(width-32, 200), 32).MarginTop(12)
+				ui.Button(m.Retry).Hit(hitMonitorRetry, m.Retry).Secondary().MinWidth(min(width-32, 200)).Height(32).MarginTop(12)
 			}
 		})
 		return
+	}
+	if p.device && session.stats.state == remoteStatsReady {
+		if reason := state.deviceDiagnosticsText(session.stats.diagnostics); reason != "" {
+			ui.Paragraph(reason, 4).FontSize(13).LineHeight(18).Width(max(width-24, 0)).
+				MarginLeft(12).MarginTop(6).Color(state.monitorColors().muted)
+		}
 	}
 	// The rows the list draws are the reading narrowed by the search box; it is
 	// rebuilt here, once per frame, so a reading or a query that changed since

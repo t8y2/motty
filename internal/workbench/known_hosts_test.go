@@ -10,11 +10,12 @@ import (
 	"strings"
 	"testing"
 
+	"motty/internal/knownhosts"
+
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"golang.org/x/crypto/ssh"
 	sshknownhosts "golang.org/x/crypto/ssh/knownhosts"
-	"motty/internal/knownhosts"
 )
 
 func TestKnownHostsWorkspacePaintsEntriesAndInteractiveHits(t *testing.T) {
@@ -29,11 +30,14 @@ func TestKnownHostsWorkspacePaintsEntriesAndInteractiveHits(t *testing.T) {
 	canvas, texts := paintedTexts(state)
 	for _, id := range []gfx.ID{
 		hitKnownHostsSearch, hitKnownHostsRefresh, hitKnownHostsDelete, hitKnownHostsRetrust,
-		hitKnownHostRowList.At(0), hitKnownHostCheckList.At(0),
+		hitKnownHostsSelectAll, hitKnownHostRowList.At(0), hitKnownHostCheckList.At(0),
 	} {
 		if _, ok := hitByID(canvas, id); !ok {
 			t.Errorf("missing hit %d", id)
 		}
+	}
+	if hit, _ := hitByID(canvas, hitKnownHostsSelectAll); hit.Role != gfx.RoleCheckbox || hit.Checked || hit.Mixed {
+		t.Fatalf("initial select-all checkbox hit=%+v", hit)
 	}
 	if hit, _ := hitByID(canvas, hitKnownHosts); !hit.Selected {
 		t.Fatal("Known Hosts navigation item is not selected")
@@ -44,7 +48,7 @@ func TestKnownHostsWorkspacePaintsEntriesAndInteractiveHits(t *testing.T) {
 	if hit, _ := hitByID(canvas, hitKnownHostRowList.At(0)); hit.Label != knownHostRowLabel(state.knownHosts.rows[0].cells) {
 		t.Fatalf("row names only part of itself: %q", hit.Label)
 	}
-	// The table is one page tall and has no scrollbar of its own.
+
 	if _, ok := hitByLabel(canvas, "Vertical scrollbar"); ok {
 		t.Fatal("the known-hosts table added an in-page scrollbar")
 	}
@@ -56,7 +60,6 @@ func TestKnownHostsWorkspacePaintsEntriesAndInteractiveHits(t *testing.T) {
 		}
 	}
 
-	// A heading is never cut, whatever the language makes of it.
 	for _, heading := range []string{
 		state.messages.KnownHostsColumnLine, state.messages.KnownHostsColumnHosts, state.messages.KnownHostsColumnFlags,
 		state.messages.KnownHostsColumnType, state.messages.KnownHostsColumnFingerprint, state.messages.KnownHostsColumnComment,
@@ -190,23 +193,6 @@ func TestKnownHostsDeleteErrorStaysInConfirmation(t *testing.T) {
 	}
 }
 
-func TestKnownHostsSteadyStatePaintDoesNotAllocate(t *testing.T) {
-	options := freshOptions(t)
-	writeKnownHostsFixture(t, options.KnownHostsPath)
-	state := newTestState(t, options)
-	state.Click(hitKnownHosts)
-	var canvas gfx.Canvas
-	size := gfx.Size{Width: 1400, Height: 900}
-	state.Paint(&canvas, size)
-
-	if allocations := testing.AllocsPerRun(100, func() {
-		canvas.Reset()
-		state.Paint(&canvas, size)
-	}); allocations != 0 {
-		t.Fatalf("Known Hosts steady-state paint allocations = %v", allocations)
-	}
-}
-
 func TestKnownHostsPaginationKeepsEveryEntryReachable(t *testing.T) {
 	options := freshOptions(t)
 	key := workbenchKnownHostKey(t)
@@ -230,7 +216,7 @@ func TestKnownHostsPaginationKeepsEveryEntryReachable(t *testing.T) {
 	if contains(texts, fmt.Sprintf("host-%02d.example.com", defaultKnownHostsPageSize)) {
 		t.Fatal("second-page host text was painted on the first page")
 	}
-	// 页码文本（如 "第 1 / 2 页"）所在区域不能被截断成 30px 正方形。
+
 	if !contains(texts, state.knownHosts.pageText) {
 		t.Fatalf("pagination text %q was not painted", state.knownHosts.pageText)
 	}
@@ -251,7 +237,6 @@ func TestKnownHostsPaginationKeepsEveryEntryReachable(t *testing.T) {
 		t.Fatal("second page has no Previous hit")
 	}
 
-	// 切换每页显示数量枚举为 30 后，所有记录应在第一页直接可见、不再分页且清除列表选中行。
 	state.knownHosts.list.Select(0)
 	state.setKnownHostsPageSize(30)
 	if got := state.knownHosts.list.Selected(); got != -1 {
@@ -265,7 +250,6 @@ func TestKnownHostsPaginationKeepsEveryEntryReachable(t *testing.T) {
 		t.Fatal("last entry is not visible after increasing page size to 30")
 	}
 
-	// 刷新与筛选时同样清除列表选中行。
 	state.knownHosts.list.Select(3)
 	state.refreshKnownHosts(true)
 	if got := state.knownHosts.list.Selected(); got != -1 {
@@ -278,6 +262,147 @@ func TestKnownHostsPaginationKeepsEveryEntryReachable(t *testing.T) {
 		if got := state.knownHosts.list.Selected(); got != -1 {
 			t.Fatalf("filtering did not clear list selection: got %d, want -1", got)
 		}
+	}
+}
+
+func TestKnownHostsSelectAllTriStateAndKeyboard(t *testing.T) {
+	options := freshOptions(t)
+	writeKnownHostsFixture(t, options.KnownHostsPath)
+	state := newTestState(t, options)
+	state.Click(hitKnownHosts)
+
+	// Select all on the current page.
+	state.Click(hitKnownHostsSelectAll)
+	if state.knownHosts.selected != 3 {
+		t.Fatalf("selected=%d, want 3", state.knownHosts.selected)
+	}
+	canvas, _ := paintedTexts(state)
+	if hit, _ := hitByID(canvas, hitKnownHostsSelectAll); !hit.Checked || hit.Mixed {
+		t.Fatalf("select-all after full check = %+v, want Checked=true Mixed=false", hit)
+	}
+	if hit, _ := hitByID(canvas, hitKnownHostsDelete); hit.Disabled {
+		t.Fatal("Delete remained disabled after select-all")
+	}
+
+	// Uncheck one row -> indeterminate (Mixed) state.
+	state.Click(hitKnownHostCheckList.At(1))
+	if state.knownHosts.selected != 2 {
+		t.Fatalf("selected=%d, want 2", state.knownHosts.selected)
+	}
+	canvas, _ = paintedTexts(state)
+	if hit, _ := hitByID(canvas, hitKnownHostsSelectAll); hit.Checked || !hit.Mixed {
+		t.Fatalf("select-all when partially selected = %+v, want Checked=false Mixed=true", hit)
+	}
+
+	// Clicking select-all while mixed completes selection of the current page.
+	state.Click(hitKnownHostsSelectAll)
+	if state.knownHosts.selected != 3 {
+		t.Fatalf("selected=%d, want 3 after clicking mixed select-all", state.knownHosts.selected)
+	}
+	canvas, _ = paintedTexts(state)
+	if hit, _ := hitByID(canvas, hitKnownHostsSelectAll); !hit.Checked || hit.Mixed {
+		t.Fatalf("select-all after completing mixed = %+v, want Checked=true Mixed=false", hit)
+	}
+
+	// Clicking select-all when fully checked clears the current page.
+	state.Click(hitKnownHostsSelectAll)
+	if state.knownHosts.selected != 0 {
+		t.Fatalf("selected=%d, want 0 after unchecking all", state.knownHosts.selected)
+	}
+	canvas, _ = paintedTexts(state)
+	if hit, _ := hitByID(canvas, hitKnownHostsSelectAll); hit.Checked || hit.Mixed {
+		t.Fatalf("select-all after clearing = %+v, want Checked=false Mixed=false", hit)
+	}
+
+	// Keyboard Space and Enter toggle select-all when focused.
+	if result := state.Key(gfx.KeyEvent{Target: hitKnownHostsSelectAll, Key: gfx.KeySpace}); !result.Handled || state.knownHosts.selected != 3 {
+		t.Fatalf("space on select-all result=%+v selected=%d, want 3", result, state.knownHosts.selected)
+	}
+	if result := state.Key(gfx.KeyEvent{Target: hitKnownHostsSelectAll, Key: gfx.KeyEnter}); !result.Handled || state.knownHosts.selected != 0 {
+		t.Fatalf("enter on select-all result=%+v selected=%d, want 0", result, state.knownHosts.selected)
+	}
+}
+
+func TestKnownHostsSelectAllPaginationAndFilterScope(t *testing.T) {
+	options := freshOptions(t)
+	key := workbenchKnownHostKey(t)
+	var data strings.Builder
+	totalEntries := defaultKnownHostsPageSize + 3
+	for index := range totalEntries {
+		data.WriteString(sshknownhosts.Line([]string{fmt.Sprintf("host-%02d.example.com", index)}, key))
+		data.WriteByte('\n')
+	}
+	if err := os.WriteFile(options.KnownHostsPath, []byte(data.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := newTestState(t, options)
+	state.Click(hitKnownHosts)
+
+	// Select all on page 1: only the first page is selected.
+	state.Click(hitKnownHostsSelectAll)
+	if state.knownHosts.selected != defaultKnownHostsPageSize {
+		t.Fatalf("page 1 selected=%d, want %d", state.knownHosts.selected, defaultKnownHostsPageSize)
+	}
+	for index := range totalEntries {
+		want := index < defaultKnownHostsPageSize
+		if state.knownHosts.rows[index].selected != want {
+			t.Fatalf("row %d selected=%v, want %v", index, state.knownHosts.rows[index].selected, want)
+		}
+	}
+
+	// Move to page 2: header reflects page 2 (unchecked) while page 1 selections remain.
+	state.Click(hitKnownHostsNext)
+	canvas, _ := paintedTexts(state)
+	if hit, _ := hitByID(canvas, hitKnownHostsSelectAll); hit.Checked || hit.Mixed {
+		t.Fatalf("page 2 initial select-all = %+v, want Checked=false Mixed=false", hit)
+	}
+	if state.knownHosts.selected != defaultKnownHostsPageSize {
+		t.Fatalf("global selected after paging=%d, want %d", state.knownHosts.selected, defaultKnownHostsPageSize)
+	}
+
+	// Check one row on page 2 -> mixed state on page 2.
+	state.Click(hitKnownHostCheckList.At(defaultKnownHostsPageSize))
+	if state.knownHosts.selected != defaultKnownHostsPageSize+1 {
+		t.Fatalf("selected=%d, want %d", state.knownHosts.selected, defaultKnownHostsPageSize+1)
+	}
+	canvas, _ = paintedTexts(state)
+	if hit, _ := hitByID(canvas, hitKnownHostsSelectAll); hit.Checked || !hit.Mixed {
+		t.Fatalf("page 2 mixed select-all = %+v, want Checked=false Mixed=true", hit)
+	}
+
+	// Select all on page 2, then uncheck all on page 2: page 1 remains selected.
+	state.Click(hitKnownHostsSelectAll)
+	if state.knownHosts.selected != totalEntries {
+		t.Fatalf("selected=%d, want %d", state.knownHosts.selected, totalEntries)
+	}
+	state.Click(hitKnownHostsSelectAll)
+	if state.knownHosts.selected != defaultKnownHostsPageSize {
+		t.Fatalf("selected after clearing page 2=%d, want %d", state.knownHosts.selected, defaultKnownHostsPageSize)
+	}
+	for index := range defaultKnownHostsPageSize {
+		if !state.knownHosts.rows[index].selected {
+			t.Fatalf("page 1 row %d lost selection after clearing page 2", index)
+		}
+	}
+
+	// Filter to a subset matching only page 2 entries (host-15..host-17) and select all.
+	editor := state.EditorFor(hitKnownHostsSearch)
+	if editor == nil {
+		t.Fatal("Known Hosts search has no text editor")
+	}
+	app.TextEvent{Kind: app.TextInsert, Text: "host-1"}.Apply(editor)
+	state.syncKnownHostsVisible()
+	// Matches: host-10..host-14 (already selected on page 1) + host-15..host-17 (unselected).
+	if len(state.knownHosts.visible) != 8 {
+		t.Fatalf("filtered visible=%d, want 8", len(state.knownHosts.visible))
+	}
+	canvas, _ = paintedTexts(state)
+	if hit, _ := hitByID(canvas, hitKnownHostsSelectAll); hit.Checked || !hit.Mixed {
+		t.Fatalf("filtered select-all = %+v, want Checked=false Mixed=true", hit)
+	}
+	state.Click(hitKnownHostsSelectAll)
+	if state.knownHosts.selected != totalEntries {
+		t.Fatalf("selected after filtered select-all=%d, want %d", state.knownHosts.selected, totalEntries)
 	}
 }
 

@@ -1,0 +1,72 @@
+//go:build !js
+
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"strings"
+
+	"motty/internal/sqlitefile"
+)
+
+// checkDatabase scans the database for corruption before it is used. The local
+// store owns its file, so it checks it on every open.
+func checkDatabase(ctx context.Context, db *sql.DB) error {
+	var result string
+	if err := db.QueryRowContext(ctx, `PRAGMA quick_check(1)`).Scan(&result); err != nil {
+		return err
+	}
+	if result != "ok" {
+		return ErrCorrupt
+	}
+	_, err := db.ExecContext(ctx, `PRAGMA journal_mode=DELETE`)
+	return err
+}
+
+// Open opens or creates the store at path, migrating it forward.
+func Open(path string) (*Store, error) {
+	if path == "" || strings.ContainsAny(path, "?#") {
+		return nil, fmt.Errorf("%w: bad database path", ErrInvalid)
+	}
+	if err := sqlitefile.Prepare(path); err != nil {
+		return nil, fmt.Errorf("ai store: prepare database: %w", err)
+	}
+	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("ai store: open: %w", err)
+	}
+	// One connection serialises access; sqlite gives no parallel writers
+	// anyway and this keeps pragmas per-connection state stable.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(0)
+
+	s := &Store{db: db}
+	if err := s.init(); err != nil {
+		db.Close()
+		if sqlitefile.IsCorrupt(err) {
+			return nil, ErrCorrupt
+		}
+		return nil, err
+	}
+	return s, nil
+}
+
+// openReadOnly opens an existing store without creating or migrating it.
+func openReadOnly(path string) (*Store, error) {
+	if path == "" || strings.ContainsAny(path, "?#") {
+		return nil, fmt.Errorf("%w: bad database path", ErrInvalid)
+	}
+	uri := url.URL{Scheme: "file", OmitHost: true, Path: filepath.ToSlash(path), RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return nil, fmt.Errorf("ai store: open read-only: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	return &Store{db: db}, nil
+}

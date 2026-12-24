@@ -2,12 +2,14 @@ package remotestats
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -272,6 +274,161 @@ func TestCommandEscapesReachTheShellOnce(t *testing.T) {
 	}
 }
 
+// A slow GPU tool under load makes each probe wait out its timeout and kill
+// grace before the sample finishes. The watchdog must outlast the longest such
+// sample, or a working command is declared stalled on every reading. Each
+// probe must also escalate to KILL, or one that ignores TERM holds the loop.
+func TestLinuxWatchdogOutlastsSlowGPUProbes(t *testing.T) {
+	query := regexp.MustCompile(`gpu_timeout='timeout -k ([0-9]+) ([0-9]+)'`).FindStringSubmatch(command)
+	process := regexp.MustCompile(`gpu_proc_timeout='timeout -k ([0-9]+) ([0-9]+)'`).FindStringSubmatch(command)
+	if query == nil || process == nil {
+		t.Fatal("the sampler script does not set GPU probe timeouts with a kill grace")
+	}
+	graceSeconds, querySeconds, processSeconds := atoi3(t, query[1], query[2], process[2])
+	if graceSeconds <= 0 {
+		t.Fatal("the GPU probe timeout has no kill grace")
+	}
+	// One sample runs the NVIDIA query and the ROCm fallback under gpu_timeout
+	// and the compute-process query under gpu_proc_timeout, in sequence, each
+	// waiting out its timeout and then its kill grace.
+	probes := time.Duration(2*(querySeconds+graceSeconds)+(processSeconds+graceSeconds)) * time.Second
+	for _, seconds := range []int{1, 2, 5, 10, 30, 60} {
+		interval := time.Duration(seconds) * time.Second
+		first, next := linuxWatchdog(interval)
+		if next <= interval+probes {
+			t.Fatalf("interval %ds: watchdog %v does not outlast %v of sleep and probes", seconds, next, interval+probes)
+		}
+		if first <= probes {
+			t.Fatalf("interval %ds: first watchdog %v does not outlast %v of probes", seconds, first, probes)
+		}
+	}
+}
+
+// A slow WMI service can make every query in a Windows sample wait out its
+// timeout, and the first query of a fresh shell can also wait for WMI itself
+// to start. The watchdog must outlast a full loop of timed queries plus the
+// cold-start allowance, and the script's timeout must come from the same
+// constant the budget uses.
+func TestWindowsWatchdogOutlastsWMIQueries(t *testing.T) {
+	script := windowsMonitorScript(2)
+	timeouts := regexp.MustCompile(`-OperationTimeoutSec ([0-9]+)`).FindAllStringSubmatch(script, -1)
+	if len(timeouts) != 1 || strings.Count(script, "Get-CimInstance") != 1 {
+		t.Fatal("the sampler must route every Get-CimInstance through Query's timeout")
+	}
+	seconds, err := strconv.Atoi(timeouts[0][1])
+	if err != nil || seconds != windowsQueryTimeoutSeconds {
+		t.Fatalf("script timeout %q does not match windowsQueryTimeoutSeconds=%d", timeouts[0][1], windowsQueryTimeoutSeconds)
+	}
+	queryCount := len(regexp.MustCompile(`Query '[^']+'`).FindAllString(script, -1))
+	if queryCount == 0 || queryCount > windowsLoopQueryCount {
+		t.Fatalf("script has %d query sites; update windowsLoopQueryCount=%d", queryCount, windowsLoopQueryCount)
+	}
+	queries := time.Duration(queryCount*seconds) * time.Second
+	for _, intervalSeconds := range []int{1, 2, 5, 10, 30, 60} {
+		interval := time.Duration(intervalSeconds) * time.Second
+		first, next := windowsWatchdog(interval)
+		if first <= firstReadingTimeout+windowsColdStartAllowance+queries {
+			t.Fatalf("interval %ds: first watchdog %v does not outlast startup and %v of queries", intervalSeconds, first, queries)
+		}
+		if next <= interval+readingTimeout+queries {
+			t.Fatalf("interval %ds: watchdog %v does not outlast %v of sleep and queries", intervalSeconds, next, interval+queries)
+		}
+	}
+}
+
+func atoi3(t *testing.T, a, b, c string) (int, int, int) {
+	t.Helper()
+	values := [3]int{}
+	for index, text := range []string{a, b, c} {
+		value, err := strconv.Atoi(text)
+		if err != nil {
+			t.Fatalf("probe timeout %q: %v", text, err)
+		}
+		values[index] = value
+	}
+	return values[0], values[1], values[2]
+}
+
+// A probe that ignores TERM must not hold the sampler: timeout's kill grace
+// ends it and the reading still arrives.
+func TestLinuxProbeThatIgnoresTermIsKilled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX sh")
+	}
+	timeoutPath, err := exec.LookPath("timeout")
+	if err != nil {
+		t.Skipf("timeout unavailable: %v", err)
+	}
+	if err := exec.Command(timeoutPath, "-k", "1", "1", "true").Run(); err != nil {
+		t.Skipf("timeout has no -k support: %v", err)
+	}
+	dir := t.TempDir()
+	for path, contents := range map[string]string{
+		"proc/stat":    "cpu 10 0 0 90 0 0 0 0\n",
+		"proc/meminfo": "MemTotal: 1024 kB\nMemAvailable: 512 kB\n",
+		"proc/uptime":  "100 0\n",
+		"proc/net/dev": "",
+		// The probe ignores TERM and keeps running, so timeout has to wait out
+		// its kill grace and then KILL it before the sample can finish.
+		"nvidia-smi": `#!/bin/sh
+trap '' TERM
+while :; do sleep 0.1; done
+`,
+		"rocm-smi": "#!/bin/sh\nexit 1\n",
+	} {
+		file := filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(contents), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := strings.NewReplacer(
+		"@GPU_QUERY_TIMEOUT@", "1",
+		"@GPU_PROCESS_TIMEOUT@", "1",
+		"@GPU_KILL_GRACE@", "1",
+	).Replace(commandTemplate)
+	script = strings.NewReplacer(
+		"/proc/", "proc/",
+		"/sys/", "sys/",
+		"sleep 0.25 2>/dev/null || sleep 1", ":",
+		"while :; do\n\tsample || sleep 1\n\tsleep 1\ndone", ":",
+	).Replace(linuxShellCommand(script))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	process := exec.CommandContext(ctx, "/bin/sh", "-c", script)
+	process.Dir = dir
+	// The fake GPU tools shadow any installed ones; the system PATH is kept
+	// so the real timeout and text tools run.
+	process.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// The monitor reads the command's stdout; the shell's own job message
+	// ("Killed") goes to stderr and is not part of the protocol.
+	var stdout, stderr bytes.Buffer
+	process.Stdout, process.Stderr = &stdout, &stderr
+	started := time.Now()
+	if err := process.Run(); err != nil {
+		t.Fatalf("sampler exited with %v: %s", err, stderr.String())
+	}
+	output := stdout.Bytes()
+	if elapsed := time.Since(started); elapsed < 3*time.Second {
+		t.Fatalf("sampler returned after %v without waiting out the probe and kill grace", elapsed)
+	}
+	var readings int
+	for _, line := range strings.Split(strings.TrimSuffix(string(output), "\n"), "\n") {
+		if strings.HasPrefix(line, "gop-gpu-") || strings.HasPrefix(line, "gop-net-primary ") {
+			continue
+		}
+		if _, err := parse([]byte(line + "\n")); err != nil {
+			t.Fatalf("line %q: %v", line, err)
+		}
+		readings++
+	}
+	if readings != 1 {
+		t.Fatalf("got %d readings, want one: %s", readings, output)
+	}
+}
+
 func TestLinuxMonitorSamplesThroughZshWithoutGPUFiles(t *testing.T) {
 	zsh, err := exec.LookPath("zsh")
 	if err != nil {
@@ -325,7 +482,7 @@ printf 'cpu %s 0 0 90 0 0 0 0\n' "$next" >proc/stat
 	script = strings.NewReplacer(
 		"/proc/", "proc/",
 		"/sys/class/drm/", "drm/",
-		"while :; do\n\tsample || exit 1\n\tsleep 1\ndone", "sample || exit 1\nsleep 1\nsample || exit 1",
+		"while :; do\n\tsample || sleep 1\n\tsleep 1\ndone", "sample || exit 1\nsleep 1\nsample || exit 1",
 	).Replace(script)
 	ctx, cancel := context.WithTimeout(context.Background(), statsWait())
 	defer cancel()
@@ -356,6 +513,70 @@ printf 'cpu %s 0 0 90 0 0 0 0\n' "$next" >proc/stat
 		if got, ok := sample(readings[index-1], readings[index]); !ok || got.MemoryUsedBytes != 512<<10 {
 			t.Fatalf("sample %d = %+v, valid=%v", index, got, ok)
 		}
+	}
+}
+
+// One unreadable sample must not end the sampler or emit a malformed reading:
+// the loop skips it and the next sample keeps the command alive.
+func TestLinuxSamplerSkipsAFailedSample(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX sh")
+	}
+	dir := t.TempDir()
+	for path, contents := range map[string]string{
+		"proc/stat":    "cpu 10 0 0 90 0 0 0 0\n",
+		"proc/meminfo": "MemTotal: 1024 kB\nMemAvailable: 512 kB\n",
+		"proc/uptime":  "100 0\n",
+		"proc/net/dev": "",
+		// The first wait hides the uptime file; the next two restore and
+		// advance the counters.
+		"sleep": `#!/bin/sh
+n=0
+[ -f count ] && read -r n <count
+n=$((n + 1))
+printf '%s\n' "$n" >count
+case $n in
+1) : >proc/uptime ;;
+2) printf '102 0\n' >proc/uptime; printf 'cpu 102 0 0 90 0 0 0 0\n' >proc/stat ;;
+*) printf '103 0\n' >proc/uptime; printf 'cpu 103 0 0 90 0 0 0 0\n' >proc/stat ;;
+esac
+`,
+	} {
+		file := filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(contents), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := linuxShellCommand(command)
+	script = strings.NewReplacer(
+		"/proc/", "proc/",
+		"/sys/", "sys/",
+		"while :; do\n\tsample || sleep 1\n\tsleep 1\ndone", "sample || sleep 1\nsleep 1\nsample || exit 1",
+	).Replace(script)
+	ctx, cancel := context.WithTimeout(context.Background(), statsWait())
+	defer cancel()
+	process := exec.CommandContext(ctx, "/bin/sh", "-c", script)
+	process.Dir = dir
+	process.Env = append(os.Environ(), "PATH="+dir)
+	output, err := process.CombinedOutput()
+	if err != nil {
+		t.Fatalf("sampler exited with %v: %s", err, output)
+	}
+	var readings int
+	for _, line := range strings.Split(strings.TrimSuffix(string(output), "\n"), "\n") {
+		if strings.HasPrefix(line, "gop-gpu-") || strings.HasPrefix(line, "gop-net-primary ") {
+			continue
+		}
+		if _, err := parse([]byte(line + "\n")); err != nil {
+			t.Fatalf("line %q: %v", line, err)
+		}
+		readings++
+	}
+	if readings != 2 {
+		t.Fatalf("got %d readings, want the baseline and the resumed one: %s", readings, output)
 	}
 }
 
@@ -403,5 +624,18 @@ func TestCommandPrintsReadingsOnThisHost(t *testing.T) {
 		if !ok || got.MemoryTotalBytes == 0 || got.MemoryUsedBytes > got.MemoryTotalBytes {
 			t.Fatalf("sample %d = %+v ok=%v", index, got, ok)
 		}
+	}
+}
+
+// ps counts each core as 100%, so a busy threaded process exceeds it.
+func TestDetailsKeepProcessCPUAboveOneCore(t *testing.T) {
+	details, err := parseDetails([]byte("info\t8\t0\t0\t0\t1\ttest\n" +
+		"proc\t700\t780.5\t12.0\t4096\tffmpeg\n" +
+		"proc\t100\t101.0\t1.0\t1024\tnode\n"))
+	if err != nil || len(details.Processes) != 2 {
+		t.Fatalf("processes = %+v, %v", details.Processes, err)
+	}
+	if first := details.Processes[0]; first.Name != "ffmpeg" || first.CPUPercent != 780.5 {
+		t.Errorf("first process = %+v, want ffmpeg at 780.5%%", first)
 	}
 }

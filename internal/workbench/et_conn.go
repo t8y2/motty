@@ -107,6 +107,7 @@ func launchET(dial func(context.Context) (net.Conn, error), viaJump bool) bootLa
 				{Name: "COLORTERM", Value: "truecolor"},
 				{Name: "TERM_PROGRAM", Value: buildinfo.TerminalProgram},
 				{Name: "TERM_PROGRAM_VERSION", Value: buildinfo.Version},
+				{Name: "FORCE_HYPERLINK", Value: "1"},
 			},
 			Notify: boot.notify,
 		})

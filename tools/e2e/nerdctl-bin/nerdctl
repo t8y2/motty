@@ -1,0 +1,38 @@
+#!/bin/sh
+# A nerdctl-only server fixture for tools/e2e/containerd_e2e.txt: the listing
+# has nerdctl's template fields (no State, Networks or Driver) and the CLI
+# answers the package's own version probe. Every command is traced.
+printf '%s\n' "nerdctl $*" >> "${NERDCTL_TRACE:-/tmp/nerdctl-trace}"
+case "$1" in
+  version)
+    printf 'Client:\n Version:\t2.4.3\n'
+    exit 0 ;;
+  ps)
+    case "$*" in
+      *'.State'*|*'.Networks'*)
+        echo 'template: :1:1: executing "" at <.State>: can'"'"'t evaluate field State in type *container.ListItem' >&2
+        exit 1 ;;
+      *'.Label'*)
+        printf '%s\n' \
+          '0f1e2d3c4b5a|api|registry.internal/shop/api:2.0|Up|0.0.0.0:8080->8080/tcp|shop|api|["bridge"]' \
+          '3c8e7a1f4b02|proxy|nginx:1.27|Up|0.0.0.0:80->80/tcp|shop|proxy|["host"]' \
+          'a1b2c3d4e5f6|mailer|redis:7|Exited (137) 2 hours ago||shop|mailer|["bridge"]'
+        exit 0 ;;
+    esac
+    echo "unexpected nerdctl ps format: $*" >&2
+    exit 125 ;;
+  stats)
+    printf '%s\n' \
+      '0f1e2d3c4b5a|1.25%|12.5MiB / 7.6GiB|0.16%|1.2kB / 648B|0B / 0B|5' \
+      '3c8e7a1f4b02|0.30%|6.0MiB / 512MiB|1.17%|512B / 1.2kB|0B / 0B|1'
+    exit 0 ;;
+  inspect)
+    case "$*" in
+      *'{{.Id}}'*) echo '0f1e2d3c4b5a0f1e2d3c4b5a0f1e2d3c4b5a0f1e2d3c4b5a0f1e2d3c4b5a0f1e2'; exit 0 ;;
+      *'{{json .Config.Env}}'*) echo '["PATH=/usr/local/sbin:/usr/local/bin","SERVICE=api","EMPTY="]'; exit 0 ;;
+    esac
+    echo 'inspect is not part of this screenshot script' >&2
+    exit 125 ;;
+esac
+echo "unexpected fake nerdctl command: $*" >&2
+exit 125

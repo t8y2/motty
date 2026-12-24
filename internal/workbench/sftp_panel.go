@@ -13,7 +13,9 @@ var hitSFTPDetachPanel = tree.ID(sftpHits, "detach-panel")
 
 // Defaults initialize a workspace once. Selecting a tab, reconnecting or adding
 // a split must not overwrite the presentation already chosen for it.
-// A cold application restore deliberately starts from the configured defaults.
+// A cold restore keeps the open state the workspace was left in, so a panel the
+// user opened stays open and one they closed stays closed; a workspace saved
+// before the panel had a state starts from the configured default.
 func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring bool) {
 	context, ok := state.deck.Context(id)
 	if !ok || context.Kind != layoutcore.ContextNone && (!restoring || context.Kind != layoutcore.ContextSFTP) {
@@ -21,11 +23,18 @@ func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring boo
 	}
 	pane, _ := state.deck.Pane(id, state.deck.ActivePane(id))
 	session, capable := state.sessionByIDPointer(uint32(pane.SessionID))
-	capable = capable && session.canBrowseFiles()
+	// A host whose server refused command probes is not auto-opened in a file
+	// channel: opening one may be what a single-channel gateway tears down on.
+	// The user can still open its file panel explicitly.
+	capable = capable && session.canBrowseFiles() && !session.host.ProbesRefused
 	if !capable && context.Kind == layoutcore.ContextNone {
 		return // an empty tab can initialize when a file-capable host is bound
 	}
-	context.Kind, context.Open = layoutcore.ContextSFTP, capable && state.sftpPanelAutoOpen
+	if restoring && context.Kind == layoutcore.ContextSFTP {
+		context.Open = context.Open && capable
+	} else {
+		context.Kind, context.Open = layoutcore.ContextSFTP, capable && state.sftpPanelAutoOpen
+	}
 	if !restoring {
 		if state.sftpPanelWidth > 0 {
 			context.Width = state.sftpPanelWidth
@@ -35,4 +44,7 @@ func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring boo
 		}
 	}
 	_ = state.deck.SetContext(id, context)
+	if id == state.deck.ActiveWorkspace() {
+		state.reconcileWorkspacePanels(state.viewport, sidePanelFiles)
+	}
 }

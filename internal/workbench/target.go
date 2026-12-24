@@ -2,10 +2,13 @@ package workbench
 
 import (
 	"errors"
+	"motty/internal/ftpclient"
 	"net"
 	"net/url"
 	"strconv"
 	"strings"
+
+	"motty/internal/desktop/rdp"
 )
 
 // errBadTarget means the typed text does not name something to connect to.
@@ -13,9 +16,10 @@ var errBadTarget = errors.New("not a connection target")
 
 // target is a destination read from what the user typed.
 type target struct {
-	user string
-	host string
-	port uint16 // defaultPort when none was given
+	user         string
+	host         string
+	port         uint16 // defaultPort when none was given
+	explicitPort bool   // true when the input named a port explicitly
 }
 
 // parseTarget reads a connection target the way people write one:
@@ -141,6 +145,7 @@ func parseTargetFields(fields []string, urlForm bool, portDefault uint16) (targe
 			return target{}, "", errBadTarget
 		}
 		result.port = uint16(value)
+		result.explicitPort = true
 	}
 	if len(password) > 4096 {
 		return target{}, "", errBadTarget
@@ -236,6 +241,9 @@ func validHost(host string) bool {
 type connection struct {
 	target
 	protocol hostProtocol
+	// terminal carries an SSH target over mosh or Eternal Terminal when the
+	// host page's connection type selected one.
+	terminal hostTerminal
 	// password is a link's userinfo password. It answers that link's
 	// connection once and is never written to a saved host or a record.
 	password string
@@ -247,7 +255,21 @@ type connection struct {
 	label string
 	// viaSSH is set by the rdp+ssh:// and vnc+ssh:// forms: the desktop is
 	// reached through an SSH connection, as the host form's switch does.
-	viaSSH bool
+	viaSSH  bool
+	ftpMode ftpclient.TLSMode
+	// alternateShell is the program an RDP link asks the server to start
+	// instead of its default desktop shell (the shell query parameter). It is
+	// one-time like the link's password and never written to a saved host.
+	alternateShell string
+	// desktopSize is the RDP resolution an rdp:// link asks for (width and
+	// height, or resolution). Like alternateShell it applies to that connection
+	// only and is never written to a saved host; the zero value follows the
+	// pane as before.
+	desktopSize desktopSize
+	// windowSize is the content size an rdp:// link asks its temporary window
+	// to open at (size). The desktop still follows the pane; it is zero for a
+	// window of the usual size and is never written to a saved host.
+	windowSize desktopSize
 	// explicitProtocol says the text named the protocol (ssh://, sftp://, the
 	// ssh command, telnet, or a desktop scheme). A target typed without one
 	// may name a saved host of another protocol at the same endpoint.
@@ -256,6 +278,11 @@ type connection struct {
 	// JumpServer jms:// terminal link) to its interactive shell without sending
 	// background exec channels.
 	interactiveOnly bool
+	// quickConnect marks a target started from the host search box or the
+	// new-tab picker. When it names no account, a temporary session uses the
+	// saved quick-connect account or the protocol's default login (see
+	// State.quickConnectAccount).
+	quickConnect bool
 }
 
 // targetNamesHost reports whether a typed target names this saved host: the same
@@ -278,8 +305,9 @@ func targetNamesEndpoint(host Host, parsed connection) bool {
 // and the links a bastion's "open with Xshell / Xftp" buttons emit:
 //
 //	telnet host
+//	telnet alice@host
 //	telnet host 2323
-//	telnet://host:2323/
+//	telnet://alice:password@host:2323/
 //	rdp://user@host:3389/      vnc://host:5900/
 //	rdp+ssh://user@host/       vnc+ssh://host/
 //	xshell://ssh://user:password@host:22
@@ -301,17 +329,45 @@ func parseConnection(input string) (connection, error) {
 			files = link.files
 		}
 	}
-	rest := ""
 	switch {
-	case len(fields) == 1 && len(fields[0]) > len("telnet://") && strings.EqualFold(fields[0][:len("telnet://")], "telnet://"):
-		rest = strings.TrimSuffix(fields[0][len("telnet://"):], "/")
-	case len(fields) >= 2 && len(fields) <= 3 && fields[0] == "telnet":
-		rest = fields[1]
-		if len(fields) == 3 {
-			rest += ":" + fields[2]
+	case len(fields) == 1 && (hasScheme(fields[0], "ftp://") || hasScheme(fields[0], "ftps://")):
+		scheme, payload, _ := strings.Cut(fields[0], "://")
+		parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(payload, "/")}, true, defaultFTPPort)
+		if err != nil {
+			return connection{}, err
 		}
+		mode := ftpclient.TLSOff
+		if strings.EqualFold(scheme, "ftps") {
+			mode = ftpclient.TLSRequired
+			if parsed.port == defaultImplicitFTPPort {
+				mode = ftpclient.TLSImplicit
+			}
+		}
+		return connection{target: parsed, protocol: protocolFTP, password: password, files: true, ftpMode: mode, explicitProtocol: true}, nil
+	case len(fields) == 1 && hasScheme(fields[0], "telnet://"):
+		parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(fields[0][len("telnet://"):], "/")}, true, defaultTelnetPort)
+		if err != nil {
+			return connection{}, err
+		}
+		return connection{target: parsed, protocol: protocolTelnet, password: password, explicitProtocol: true}, nil
 	case len(fields) > 0 && fields[0] == "telnet":
-		return connection{}, errBadTarget // the word alone, or with too many arguments
+		args := fields[1:]
+		parsed, password, err := parseTargetFields(args, false, defaultTelnetPort)
+		if err != nil && len(args) == 2 && !strings.HasPrefix(args[0], "-") {
+			// The console habit "telnet host 2323" gives the port as a
+			// second word rather than host:port.
+			if _, portErr := strconv.ParseUint(args[1], 10, 16); portErr == nil {
+				parsed, password, err = parseTargetFields([]string{args[0], "-p", args[1]}, false, defaultTelnetPort)
+			}
+		}
+		if err != nil {
+			return connection{}, err
+		}
+		return connection{target: parsed, protocol: protocolTelnet, password: password, explicitProtocol: true}, nil
+	case len(fields) == 1 && hasScheme(fields[0], "spice+ssh://"):
+		return parseDesktopTarget(fields[0][len("spice+ssh://"):], protocolSPICE, true)
+	case len(fields) == 1 && hasScheme(fields[0], "spice://"):
+		return parseDesktopTarget(fields[0][len("spice://"):], protocolSPICE, false)
 	case len(fields) == 1 && hasScheme(fields[0], "rdp+ssh://"):
 		return parseDesktopTarget(fields[0][len("rdp+ssh://"):], protocolRDP, true)
 	case len(fields) == 1 && hasScheme(fields[0], "vnc+ssh://"):
@@ -324,30 +380,96 @@ func parseConnection(input string) (connection, error) {
 		parsed, password, named, err := parseTarget(strings.Join(fields, " "))
 		return connection{target: parsed, password: password, files: files, explicitProtocol: named}, err
 	}
-	host, port, err := splitHostPort(rest)
-	if err != nil || !validHost(host) {
-		return connection{}, errBadTarget
-	}
-	result := connection{target: target{host: host, port: defaultTelnetPort}, protocol: protocolTelnet, explicitProtocol: true}
-	if port != "" {
-		value, err := strconv.Atoi(port)
-		if err != nil || value < 1 || value > 65535 {
-			return connection{}, errBadTarget
-		}
-		result.port = uint16(value)
-	}
-	return result, nil
+}
+
+// looksLikeConnectionTarget reports whether rawQuery resembles a network
+// endpoint (an explicit protocol, dot, colon, or @), so plain search words
+// like "bash" do not append quick-connect rows while existing matches show.
+func looksLikeConnectionTarget(rawQuery string, parsed connection) bool {
+	return parsed.explicitProtocol || strings.ContainsAny(rawQuery, ".:@")
 }
 
 // parseDesktopTarget reads the payload of a remote desktop link, whose scheme
-// named the protocol and whose port defaults to that protocol's own.
+// named the protocol and whose port defaults to that protocol's own. An RDP
+// link may carry ?shell=... (URL-encoded): the program the server starts
+// instead of its default desktop shell, which bastion hosts use to pass
+// one-time single sign-on credentials. It may also carry a resolution as
+// ?width=1920&height=1080 or ?resolution=1920x1080, so the first connection
+// opens at that size instead of following the pane. Both resolution forms need
+// both sides and must pass rdp.ValidSize; width/height and resolution cannot be
+// combined with each other or with size. ?size=1920x1080 instead names the
+// content size of the temporary window, whose desktop keeps following the
+// pane. Any other query parameter is refused, and non-RDP links refuse every
+// query parameter.
 func parseDesktopTarget(payload string, protocol hostProtocol, viaSSH bool) (connection, error) {
-	parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(payload, "/")}, true, Host{Protocol: protocol}.defaultPort())
+	address, query, hasQuery := strings.Cut(payload, "?")
+	parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(address, "/")}, true, Host{Protocol: protocol}.defaultPort())
 	if err != nil {
 		return connection{}, err
 	}
-	return connection{
+	result := connection{
 		target: parsed, protocol: protocol, password: password,
 		viaSSH: viaSSH, explicitProtocol: true,
-	}, nil
+	}
+	if !hasQuery {
+		return result, nil
+	}
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return connection{}, errBadTarget
+	}
+	if protocol != protocolRDP && len(values) > 0 {
+		return connection{}, errBadTarget
+	}
+	var size desktopSize
+	widthValue, hasWidth := values["width"]
+	heightValue, hasHeight := values["height"]
+	resolutionValue, hasResolution := values["resolution"]
+	if hasWidth || hasHeight {
+		if !hasWidth || !hasHeight || len(widthValue) != 1 || len(heightValue) != 1 || hasResolution {
+			return connection{}, errBadTarget
+		}
+		width, errWidth := strconv.Atoi(widthValue[0])
+		height, errHeight := strconv.Atoi(heightValue[0])
+		if errWidth != nil || errHeight != nil || !rdp.ValidSize(width, height) {
+			return connection{}, errBadTarget
+		}
+		size.width, size.height = savedDesktopSize(width, height)
+	}
+	if hasResolution {
+		if len(resolutionValue) != 1 {
+			return connection{}, errBadTarget
+		}
+		resolution, ok := parseDesktopSize(resolutionValue[0])
+		if !ok {
+			return connection{}, errBadTarget
+		}
+		size = resolution
+	}
+	var windowSize desktopSize
+	if sizeValue, hasSize := values["size"]; hasSize {
+		if len(sizeValue) != 1 || hasWidth || hasHeight || hasResolution {
+			return connection{}, errBadTarget
+		}
+		var ok bool
+		windowSize, ok = parseWindowSize(sizeValue[0])
+		if !ok {
+			return connection{}, errBadTarget
+		}
+	}
+	for key, value := range values {
+		switch key {
+		case "shell":
+			if len(value) != 1 || value[0] == "" || !rdp.ValidAlternateShell(value[0]) {
+				return connection{}, errBadTarget
+			}
+			result.alternateShell = value[0]
+		case "width", "height", "resolution", "size":
+		default:
+			return connection{}, errBadTarget
+		}
+	}
+	result.desktopSize = size
+	result.windowSize = windowSize
+	return result, nil
 }

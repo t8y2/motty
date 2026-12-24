@@ -2,14 +2,19 @@ package workbench
 
 import (
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/ai/agent"
+	"motty/internal/ai/reasoning"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/store"
+	"motty/internal/ai/tools"
 )
 
 const (
@@ -99,10 +104,10 @@ func aiApprovalDetailsRoom(need, panelHeight, spare float32, expanded bool) floa
 // and the message box are page elements; their boxes are kept so the menus can
 // hang above the chips and the native editor can paint into the box.
 type aiBody struct {
-	close, history, newChat                  ui.Box
-	setup, list, messageContent, navigation  ui.Box
-	approvalDetails                          ui.Box
-	box, modelChip, scopeChip, reasoningChip ui.Box
+	close, history, newChat          ui.Box
+	list, messageContent, navigation ui.Box
+	approvalDetails                  ui.Box
+	box, modelChip, scopeChip        ui.Box
 }
 
 // aiPrepareBottom measures what the declaration of the bottom needs to know
@@ -116,10 +121,6 @@ func (state *State) aiPrepareBottom(canvas *gfx.Canvas, width float32) (boxHeigh
 	boxWidth := width + 2*aiPad - 2*aiComposerMargin
 	s := &panel.pageScratch
 	s.composerBarHeight = aiComposerBar
-	s.wrapComposerOptions = state.aiComposerRowMinWidth(canvas) > boxWidth
-	if s.wrapComposerOptions {
-		s.composerBarHeight += aiSendSize + 4
-	}
 	rows := max(panel.inputLayout.RowCount(canvas, theme, ai.input.String(), boxWidth, false), 2) // two rows to begin with
 	state.aiSyncMentions()
 	state.aiLayoutChips(canvas, width)
@@ -131,31 +132,6 @@ func (state *State) aiPrepareBottom(canvas *gfx.Canvas, width float32) (boxHeigh
 		height = min(max(height, ai.composerHeight), limit)
 	}
 	return height
-}
-
-// aiComposerRowMinWidth accounts for the chips' minimum sizes, fixed buttons,
-// padding and gaps. Extra options move above the action row when it cannot fit.
-func (state *State) aiComposerRowMinWidth(canvas *gfx.Canvas) float32 {
-	ai, m := &state.ai, state.messages.AIPanel
-	_, hasModel := state.aiModelText()
-	_, _, hasReasoning := state.aiCurrentModelReasoning()
-	if !hasModel || !hasReasoning && ai.mode == agent.ModeAsk {
-		return 0
-	}
-	mode := m.ModeAsk
-	if ai.mode != agent.ModeAsk {
-		mode = m.ModeAgent
-	}
-	width := float32(24+3*5+20) + 2*aiSendSize + canvas.TextWidthWeight(mode, metrics.FontSizeS, gfx.WeightMedium)
-	width += 56 + 5 // model chip
-	if hasReasoning {
-		width += 50 + 5
-	}
-	if ai.mode == agent.ModeAgent {
-		width += aiSendSize + 5 // upload
-		width += 52 + 5 + canvas.TextWidthWeight(state.aiScopeName(state.aiAutoUpTo()), metrics.FontSizeS, gfx.WeightMedium)
-	}
-	return width
 }
 
 // aiByteOffset is the byte offset of the n-th character of value.
@@ -197,7 +173,7 @@ func (state *State) declareAIBottom(body *aiBody, boxHeight float32) {
 		reserved := 2*aiComposerMargin + aiBottomTopPad + approvalMin
 		available := panel.rect.Height - aiTitleRow - 1 // divider
 		if panel.pageScratch.showSetup {
-			available -= 56 + 8
+			available -= panel.pageScratch.setupReservation(panel.rect.Width)
 		}
 		// Bound extras to preserve fixed composer rows and the last editable line.
 		composerMin := aiComposerMinimum(panel.pageScratch.composerBarHeight, state.Theme().Metrics.FontSizeM)
@@ -226,7 +202,7 @@ func (state *State) declareAIBottom(body *aiBody, boxHeight float32) {
 		}
 		aboveComposer.Children(func() {
 			if len(ai.approvals) > 0 {
-				state.declareAIApproval(body)
+				state.declareAIApproval(body, panel.rect.Height)
 			}
 			extras := func() {
 				if text := state.aiNoticeText(); text != "" {
@@ -268,45 +244,95 @@ func (state *State) declareAIBottom(body *aiBody, boxHeight float32) {
 	})
 }
 
-// declareAIComposerRow declares the row along the bottom of the message box:
-// the mode, the model and the other chips at the left, attach, upload and Send
-// at the right. Extra options sit above it when the panel is narrow.
+// declareAIComposerRow declares the compact single row along the bottom of the
+// message box: + quick actions and unified mode/permission trigger on the left;
+// unified model + reasoning pill and Send/Stop on the right.
 func (state *State) declareAIComposerRow(body *aiBody) {
 	ai := &state.ai
 	running := ai.run != nil
 	_, hasModel := state.aiModelText()
 	disabled := !running && (!state.aiCanSend() || !hasModel)
-	_, _, hasReasoning := state.aiCurrentModelReasoning()
-	wrap := ai.panel.pageScratch.wrapComposerOptions
-	if wrap {
-		ui.Row().Height(aiSendSize+4).PadSides(0, 12, 8, 12).Gap(5).Items(ui.Center).Children(func() {
-			if hasReasoning {
-				body.reasoningChip = state.declareAIReasoningChip()
-			}
-			if ai.mode == agent.ModeAgent {
-				body.scopeChip = state.declareAIAutoScopeChip()
-			}
-			ui.Spacer()
-		})
-	}
-	ui.Row().Height(aiSendSize+8).PadSides(0, 12, 6, 12).Gap(5).Items(ui.Center).Children(func() {
-		state.declareAIModePill()
+
+	ui.Row().Height(aiSendSize+8).PadSides(0, 10, 6, 10).Gap(4).Items(ui.Center).Children(func() {
+		state.declareAIComposerAddButton()
+		body.scopeChip = state.declareAIAutoScopeChip()
+		ui.Spacer()
 		if hasModel {
 			body.modelChip = state.declareAIModelChip()
-			if hasReasoning && !wrap {
-				body.reasoningChip = state.declareAIReasoningChip()
-			}
-			if ai.mode == agent.ModeAgent && !wrap {
-				body.scopeChip = state.declareAIAutoScopeChip()
-			}
-		}
-		ui.Spacer()
-		state.declareAIAttachButton()
-		if ai.mode == agent.ModeAgent {
-			state.declareAIUploadButton()
 		}
 		state.declareAISendButton(running, disabled)
 	})
+}
+
+// declareAIComposerAddButton declares the left + button that opens the quick
+// menu for attaching files, uploading to SSH hosts, and inserting @ mentions.
+func (state *State) declareAIComposerAddButton() {
+	pal, m := state.pal, state.messages.AIPanel
+	panel := &state.ai.panel
+	foreground := pal.muted
+	var fill gfx.Color
+	if canvas := ui.Canvas(); canvas != nil && (canvas.Pressed() == hitAIComposerAdd || canvas.Hovered() == hitAIComposerAdd) || panel.addMenu {
+		fill, foreground = pal.surfaceSoft, pal.text
+	}
+	ui.Column().Size(aiSendSize-2, aiSendSize-2).Shrink(0).Center().Background(fill).Radius((aiSendSize-2)/2).
+		HitWith(hitAIComposerAdd, m.ComposerAdd, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.ComposerAdd, Expanded: panel.addMenu}).Children(func() {
+		ui.Icon(lucideIcons[iconPlus]).Size(15, 15).Color(foreground)
+		if panel.addMenu {
+			state.declareAIComposerAddMenu(aiChipMenuAnchor(hitAIComposerAdd, m.ComposerAdd))
+		}
+	})
+}
+
+func (state *State) declareAIComposerAddMenu(anchor ui.Box) {
+	panel, m := &state.ai.panel, state.messages.AIPanel
+	canvas, theme := ui.Canvas(), ui.PageTheme()
+	isAsk := state.ai.mode == agent.ModeAsk
+	uploadDesc := m.UploadDesc
+	if isAsk {
+		uploadDesc = m.UploadNeedsAgent
+	}
+	items := [...]components.ContextMenuItem{
+		{Label: m.Attach, Description: m.AttachDesc},
+		{Label: m.Upload, Description: uploadDesc, Disabled: isAsk},
+		{Label: m.ComposerMention, Description: m.ComposerMentionDesc},
+	}
+	width := float32(224)
+	if canvas != nil {
+		for _, item := range items {
+			width = max(width, components.ContextMenuItemWidth(canvas, *theme, item)+24)
+		}
+	}
+	width = min(width, 288)
+	ui.PopupLayer(dialogLayer)
+	panel.menusShown = true
+	ui.Menu(anchor, &panel.addMenu, func(menu *ui.MenuItems) {
+		menu.Above()
+		menu.WidthRange(width, width)
+		if menu.Item(m.Attach).Description(m.AttachDesc).Icon(lucideIcons[iconPaperclip]).Clicked() {
+			state.aiPickAttachments()
+		}
+		if menu.Item(m.Upload).Description(uploadDesc).Icon(lucideIcons[iconUpload]).Disabled(isAsk).Clicked() {
+			state.aiPickUploads()
+		}
+		if menu.Item(m.ComposerMention).Description(m.ComposerMentionDesc).Icon(lucideIcons[iconTerminal]).Clicked() {
+			state.aiInsertComposerMention()
+		}
+	})
+}
+
+func (state *State) aiInsertComposerMention() {
+	ai, panel := &state.ai, &state.ai.panel
+	current := ai.input.String()
+	prefix := "@"
+	if current != "" && !strings.HasSuffix(current, " ") && !strings.HasSuffix(current, "\n") {
+		prefix = " @"
+	}
+	ai.input.Insert(prefix)
+	panel.mentionDismissed = false
+	state.aiSyncMentions()
+	if canvas := ui.Canvas(); canvas != nil {
+		canvas.RequestFocusOnce(hitAIInput)
+	}
 }
 
 // declareAISendButton declares Send, or Stop while a request is running, as the
@@ -460,24 +486,28 @@ func (state *State) aiApprovalNotesHeight(canvas *gfx.Canvas, approval *aiApprov
 // declareAIApproval declares the pinned question (a border is inside the padding,
 // hence one pixel less of it): what is asked, how risky it is,
 // the command, why, a safer way, the word that confirms it, and the answer.
-func (state *State) declareAIApproval(body *aiBody) {
+func (state *State) declareAIApproval(body *aiBody, maxDetailsHeight float32) {
 	ai, panel, pal := &state.ai, &state.ai.panel, state.pal
 	m := state.messages.AIPanel
 	approval := ai.approvals[0]
 	request := &approval.request
 	assessment := &request.Assessment
-	foreground, fill := state.aiRiskColors(assessment.Level)
+	foreground, fill := pal.accent, pal.accentSoft
 	title := m.ApprovalTitle
-	if approval.escalation {
-		foreground, fill = pal.accent, pal.accentSoft
+	switch {
+	case approval.escalation:
 		title = m.EscalationTitle
+	case request.Tool == tools.NameSettingsSet:
+		title = m.ToolSettingsSet
+	default:
+		foreground, fill = state.aiRiskColors(assessment.Level)
 	}
 
-	ui.Column().Shrink(1).PadSides(0, aiApprovalCardPad, aiApprovalCardPad, aiApprovalCardPad).Background(pal.surface).Border(1, withAlpha(foreground, 0.7)).Radius(radius.popup).Children(func() {
+	ui.Column().FillWidth().Shrink(1).PadSides(0, aiApprovalCardPad, aiApprovalCardPad, aiApprovalCardPad).Background(pal.surface).Border(1, withAlpha(foreground, 0.7)).Radius(radius.popup).Children(func() {
 		ui.Row().Height(aiApprovalHeader).Items(ui.Start).Children(func() {
 			ui.Text(title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(20).Grow(1).MarginSides(8, 0, 0, 0)
 			state.declareAIApprovalTools(approval)
-			if !approval.escalation {
+			if !approval.escalation && request.Tool != tools.NameSettingsSet {
 				ui.Row().Height(16).PadX(6).Center().Shrink(0).MarginSides(10, 0, 0, 0).Background(fill).Radius(radius.control).Children(func() {
 					ui.Text(state.aiRiskText(assessment.Level)).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(14)
 				})
@@ -485,7 +515,7 @@ func (state *State) declareAIApproval(body *aiBody) {
 		})
 		// Let long details scroll while the confirmation field and actions stay in view.
 		ui.KeyInt(panel.approvalLay.key)
-		body.approvalDetails = ui.Scroll().MinHeight(panel.approvalLay.room).MaxHeight(panel.rect.Height).Scrollbars().Children(func() {
+		body.approvalDetails = ui.Scroll().MinHeight(panel.approvalLay.room).MaxHeight(max(maxDetailsHeight, panel.approvalLay.room)).Scrollbars().Children(func() {
 			state.declareAIApprovalDetails(approval)
 		})
 		if request.NeedsText {
@@ -519,9 +549,9 @@ func (state *State) declareAIApproval(body *aiBody) {
 			}
 			allowed := !request.NeedsText || strings.TrimSpace(ai.confirm.String()) == request.Confirm
 			ui.Button(declineLabel).Small().Outline().Hit(hitAIDecline, declineLabel).MinWidth(92).Height(aiButtonHeight).Shrink(0)
-			approve := ui.Button(approveLabel).Small().Hit(hitAIApprove, approveLabel).MinWidth(92).Height(aiButtonHeight).Shrink(0).Disabled(!allowed)
+			approve := ui.Button(approveLabel).Primary().Small().Hit(hitAIApprove, approveLabel).MinWidth(92).Height(aiButtonHeight).Shrink(0).Disabled(!allowed)
 			if !approval.escalation && request.Assessment.Level >= risk.High {
-				approve.Destructive()
+				approve.Danger()
 			}
 		})
 	})
@@ -551,6 +581,9 @@ func (state *State) declareAIApprovalTools(approval *aiApproval) {
 				size, hint = iconChevronsCollapse, m.ApprovalCollapse
 			}
 			state.declareIconButtonWithOptions(hitAIApprovalSize, size, hint, false, iconButtonQuiet, 0, gfx.HitOptions{Expanded: layout.expanded}).Size(20, 20)
+		}
+		if !state.aiPanelVisible() && state.fullscreenDesktop() == nil {
+			state.declareIconButton(hitAIApprovalOpenPanel, iconBot, m.Title, false, iconButtonQuiet).Size(20, 20)
 		}
 	})
 }
@@ -601,111 +634,132 @@ func (state *State) paintAIBottom(canvas *gfx.Canvas, body *aiBody) {
 
 	// The message box, with the model chip and Send inside it.
 	box := body.box.Rect()
-	panel.targetBounds = gfx.Rect{X: box.X + 8, Y: box.Y + 6, Width: min(200, max(box.Width-16, 0)), Height: 24}
+	panel.targetBounds = gfx.Rect{X: box.X + 8, Y: box.Y + 6, Width: max(box.Width-16, 0), Height: 24}
 	panel.composer = box
 	panel.boxHeight = box.Height
 }
 
-// declareAIReasoningChip declares the pill in the message box that shows and controls
-// the reasoning effort of the current model.
-func (state *State) declareAIReasoningChip() ui.Box {
-	pal, m := state.pal, state.messages.AIPanel
-	effort := state.aiEffectiveReasoningEffort()
-	label := state.aiReasoningEffortLabel(effort)
-	displayText := m.ReasoningEffort + ": " + label
-	hint := m.ReasoningEffortHint + "\n" + displayText
-
-	fill := pal.surfaceSoft
-	if canvas := ui.Canvas(); canvas != nil && (canvas.Pressed() == hitAIReasoningChip || canvas.Hovered() == hitAIReasoningChip) || state.ai.panel.reasoningMenu {
-		fill = pal.surfaceHot
+// aiCurrentModelLabel formats the panel's selected model for display.
+func (state *State) aiCurrentModelLabel() string {
+	provider, ok := state.aiProviderByID(state.ai.modelProvider)
+	if !ok {
+		return state.ai.modelName
 	}
-	return ui.Row().Height(aiSendSize-4).PadX(9).Gap(5).Shrink(1).MinWidth(50).Items(ui.Center).Background(fill).Radius((aiSendSize-4)/2).
-		HitWith(hitAIReasoningChip, displayText, gfx.HitOptions{Role: gfx.RoleButton, Expanded: state.ai.panel.reasoningMenu, Hint: hint}).Children(func() {
-		ui.Icon(lucideIcons[iconSliders]).Size(12, 12).Color(pal.muted).Shrink(0)
-		ui.Text(displayText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Ellipsis().Shrink(1)
-		ui.Icon(lucideIcons[iconChevronDown]).Size(12, 12).Color(pal.muted).Shrink(0).MarginSides(0, 0, 0, 2)
-		if state.ai.panel.reasoningMenu {
-			state.declareAIReasoningMenu(aiChipMenuAnchor(hitAIReasoningChip, displayText))
-		}
-	})
+	model := state.aiCurrentModel()
+	if model == nil {
+		model = &store.Model{Name: state.ai.modelName}
+	}
+	return state.aiModelLabel(store.IsCLIKind(provider.Kind), *model)
 }
 
-// declareAIModePill declares the switch between Ask and Agent in the message box:
-// a pill naming the mode, which a click turns into the other. Agent, the mode that
-// runs commands, is the one painted in the accent.
-func (state *State) declareAIModePill() {
-	pal, m := state.pal, state.messages.AIPanel
-	label, hint := m.ModeAsk, m.ModeHintAsk
-	fill, foreground := pal.surfaceSoft, pal.muted
-	if state.ai.mode != agent.ModeAsk {
-		label, hint = m.ModeAgent, m.ModeHintAgent
-		fill, foreground = pal.accentSoft, pal.accent
-	}
-	if canvas := ui.Canvas(); canvas != nil {
-		if canvas.Pressed() == hitAIMode {
-			fill = pal.surfaceHot
-		} else if canvas.Hovered() == hitAIMode && state.ai.mode == agent.ModeAsk {
-			fill = pal.surfaceHot
-		}
-	}
-	ui.Row().Height(aiSendSize-4).PadX(10).Shrink(0).Items(ui.Center).Background(fill).Radius((aiSendSize-4)/2).
-		HitWith(hitAIMode, label, gfx.HitOptions{Role: gfx.RoleButton, Value: label, Hint: hint}).Children(func() {
-		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground)
-	})
-}
-
-// declareAIModelChip declares the pill in the message box that names the model and
-// opens the list of the others.
+// declareAIModelChip declares the unified pill on the right of the composer
+// showing the provider icon, model name, and optional reasoning effort suffix.
+// Clicking it opens the compact popover with the particle reasoning slider and
+// in-place searchable model picker.
 func (state *State) declareAIModelChip() ui.Box {
 	pal := state.pal
+	panel := &state.ai.panel
 	fill := pal.surfaceSoft
-	if canvas := ui.Canvas(); canvas != nil && (canvas.Pressed() == hitAIModelChip || canvas.Hovered() == hitAIModelChip) || state.ai.panel.modelMenu {
+	if canvas := ui.Canvas(); canvas != nil && (canvas.Pressed() == hitAIModelChip || canvas.Hovered() == hitAIModelChip) || panel.modelMenu {
 		fill = pal.surfaceHot
 	}
-	label := state.ai.modelName
+	label := state.aiCurrentModelLabel()
+	_, levels, hasReasoning := state.aiCurrentModelReasoning()
+	hasReasoning = hasReasoning && len(levels) > 0
+	effort := ""
+	effortLabel := ""
+	if hasReasoning {
+		effort = state.aiEffectiveReasoningEffort()
+		effortLabel = state.aiReasoningEffortLabel(effort)
+	}
 	accessible := fmt.Sprintf(state.messages.AIPanel.ModelChooseFmt, label)
-	return ui.Row().Height(aiSendSize-4).PadX(9).Gap(5).Shrink(1).MinWidth(56).Items(ui.Center).Background(fill).Radius((aiSendSize-4)/2).
-		HitWith(hitAIModelChip, accessible, gfx.HitOptions{Role: gfx.RoleButton, Expanded: state.ai.panel.modelMenu}).Children(func() {
+	borderColor := gfx.Color{}
+	if panel.modelMenu {
+		borderColor = withAlpha(aiEffortAccentColor(pal), 0.45)
+	}
+	chip := ui.Row().Height(aiSendSize-2).PadSides(0, 9, 0, 8).Gap(5).Shrink(1).MinWidth(56).MaxWidth(220).Items(ui.Center).
+		Background(fill).Radius((aiSendSize-2)/2).
+		HitWith(hitAIModelChip, accessible, gfx.HitOptions{Role: gfx.RoleButton, Expanded: panel.modelMenu})
+	if borderColor.Alpha > 0 {
+		chip.Border(1, borderColor)
+	}
+	box := chip.Children(func() {
 		chipIcon, known := state.aiSelectedProviderIcon()
 		if !known {
-			chipIcon = lucideIcons[iconSliders]
+			chipIcon = lucideIcons[iconPlug]
 		}
 		ui.Icon(chipIcon).Size(13, 13).Color(pal.muted).Shrink(0)
-		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Ellipsis().EllipsisTooltip(true).Shrink(1)
-		ui.Icon(lucideIcons[iconChevronDown]).Size(12, 12).Color(pal.muted).Shrink(0).MarginSides(0, 0, 0, 2)
-		if state.ai.panel.modelMenu {
-			state.declareAIModelMenu(aiChipMenuAnchor(hitAIModelChip, accessible))
+		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text).Ellipsis().EllipsisTooltip(true).Shrink(1)
+		if hasReasoning && effortLabel != "" {
+			effortColor := aiEffortAccentColor(pal)
+			if effort == reasoning.LevelNone {
+				effortColor = pal.muted
+			}
+			ui.Text(effortLabel).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(effortColor).Shrink(0)
 		}
 	})
+	if panel.modelMenu {
+		state.declareAIModelPopover(box)
+	}
+	return state.routeChip(box)
 }
 
-// declareAIAutoScopeChip declares the pill in the message box that names the
-// approval scope of this conversation and opens the scopes to pick from. The chip
-// carries the scope name alone: a prefix such as "Auto:" reads as a second,
-// unexplained word, and the hint and the menu say what the name controls. Only
-// Agent mode runs commands, so only it shows the chip. It stays live while a
-// request runs: the request takes the new scope from its next action on.
+// declareAIAutoScopeChip declares the unified mode & execution autonomy button
+// beside +. It consolidates Ask mode and Agent risk scopes onto one axis so
+// narrow panels stay single-row and clean.
 func (state *State) declareAIAutoScopeChip() ui.Box {
 	pal, m := state.pal, state.messages.AIPanel
+	panel := &state.ai.panel
+	isAsk := state.ai.mode == agent.ModeAsk
 	level := state.aiAutoUpTo()
-	label := state.aiScopeName(level)
-	foreground, icon := pal.muted, iconCircleCheck
-	if level >= risk.High {
-		foreground, icon = pal.warning, iconAlert
+
+	var label string
+	var iconColor, textColor gfx.Color
+	var icon uint8
+	switch {
+	case isAsk:
+		label = m.ModeAskOnly
+		iconColor, textColor = pal.muted, pal.muted
+		icon = iconEye
+	case level >= risk.High:
+		label = state.aiScopeName(level)
+		iconColor, textColor = pal.warning, pal.warning
+		icon = iconAlert
+	case level == risk.Medium:
+		label = state.aiScopeName(level)
+		iconColor, textColor = aiEffortAccentColor(pal), aiEffortAccentColor(pal)
+		icon = iconShield
+	default:
+		label = state.aiScopeName(level)
+		iconColor, textColor = pal.success, pal.text
+		icon = iconCircleCheck
 	}
-	fill := pal.surfaceSoft
-	if canvas := ui.Canvas(); canvas != nil && (canvas.Pressed() == hitAIAutoScope || canvas.Hovered() == hitAIAutoScope) || state.ai.panel.autoMenu {
-		fill = pal.surfaceHot
+	display := label
+	if !isAsk && panel.rect.Width >= 430 {
+		display = m.ModeAgent + " · " + label
 	}
-	return ui.Row().Height(aiSendSize-4).PadX(9).Gap(4).Shrink(0).Items(ui.Center).Background(fill).Radius((aiSendSize-4)/2).
-		HitWith(hitAIAutoScope, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.AutoScopeHint, Expanded: state.ai.panel.autoMenu}).Children(func() {
-		ui.Icon(lucideIcons[icon]).Size(12, 12).Color(foreground).Shrink(0)
-		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).Ellipsis()
-		ui.Icon(lucideIcons[iconChevronDown]).Size(12, 12).Color(pal.muted).Shrink(0).MarginSides(0, 0, 0, 2)
-		if state.ai.panel.autoMenu {
-			state.declareAIAutoScopeMenu(aiChipMenuAnchor(hitAIAutoScope, label))
+
+	var fill gfx.Color
+	hovered := false
+	if canvas := ui.Canvas(); canvas != nil && (canvas.Pressed() == hitAIAutoScope || canvas.Hovered() == hitAIAutoScope) {
+		hovered = true
+	}
+	if hovered || panel.autoMenu {
+		if !isAsk && level >= risk.High {
+			fill = withAlpha(pal.warning, 0.14)
+		} else {
+			fill = pal.surfaceSoft
 		}
+	}
+	box := ui.Row().Height(aiSendSize-2).PadX(8).Gap(4).Shrink(0).Items(ui.Center).Background(fill).Radius((aiSendSize-2)/2).
+		HitWith(hitAIAutoScope, display, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.AutoScopeHint, Expanded: panel.autoMenu}).Children(func() {
+		ui.Icon(lucideIcons[icon]).Size(13, 13).Color(iconColor).Shrink(0)
+		ui.Text(display).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(textColor).Ellipsis()
 	})
+	if panel.autoMenu {
+		state.declareAIAutoScopeMenu(box)
+	}
+	return box
 }
 
 // aiChipMenuAnchor is where a chip's menu hangs: an invisible, zero-size element
@@ -768,8 +822,29 @@ type aiMenuProvider struct {
 
 // aiMenuModel is a model the chip offers.
 type aiMenuModel struct {
-	name, label string
-	current     bool
+	name, label  string
+	current      bool
+	hasReasoning bool
+}
+
+type aiModelPickerRowRef struct {
+	providerIndex int
+	modelIndex    int
+	y, h          float32
+}
+
+func aiModelPopoverHit(id gfx.ID) bool {
+	if id.IsZero() {
+		return false
+	}
+	switch id {
+	case hitAIModelPopover, hitAIModelPopoverDismiss,
+		hitAIReasoningReset, hitAIModelPickerOpen, hitAIModelPickerBack,
+		hitAIModelPickerSearch, hitAIModelPickerSettings,
+		hitRouteOriginal, hitRouteBack, hitRouteRestore, hitRouteHistory, hitRouteLock:
+		return true
+	}
+	return id.Scope() == hitAIModelPickerRow
 }
 
 // aiMenuProviders lists the enabled providers and the models switched on in the
@@ -784,22 +859,27 @@ func (state *State) aiMenuProviders() []aiMenuProvider {
 		}
 		entry := aiMenuProvider{id: provider.ID, name: provider.Name, icon: aiProviderIcon(provider)}
 		selected := ai.modelProvider == provider.ID && ai.modelName != ""
+		providerModel := state.aiProviderModel(provider)
 		listed := false
+		isCLI := store.IsCLIKind(provider.Kind)
 		for _, model := range ai.models {
 			if model.ProviderID != provider.ID || len(entry.models) >= aiMenuModels {
 				continue
 			}
-			if !model.Enabled && !state.aiIsDefault(provider.ID, model.Name) {
+			if !model.Enabled && model.Name != providerModel {
 				continue
 			}
 			current := selected && model.Name == ai.modelName
 			listed = listed || current
-			label := state.aiModelLabel(provider.Kind == store.KindCodexCLI, model)
-			entry.models = append(entry.models, aiMenuModel{name: model.Name, label: label, current: current})
+			label := state.aiModelLabel(isCLI, model)
+			_, _, hasReasoning, _, _ := state.aiModelReasoningInfo(&model)
+			entry.models = append(entry.models, aiMenuModel{name: model.Name, label: label, current: current, hasReasoning: hasReasoning})
 		}
 		if selected && !listed {
-			label := state.aiModelLabel(provider.Kind == store.KindCodexCLI, store.Model{Name: ai.modelName})
-			entry.models = append(entry.models, aiMenuModel{name: ai.modelName, label: label, current: true})
+			m := store.Model{Name: ai.modelName}
+			label := state.aiModelLabel(isCLI, m)
+			_, _, hasReasoning, _, _ := state.aiModelReasoningInfo(&m)
+			entry.models = append(entry.models, aiMenuModel{name: ai.modelName, label: label, current: true, hasReasoning: hasReasoning})
 		}
 		if len(entry.models) > 0 {
 			list = append(list, entry)
@@ -808,60 +888,473 @@ func (state *State) aiMenuProviders() []aiMenuProvider {
 	return list
 }
 
-// declareAIModelMenu declares the chip's menu, above it: the providers, and
-// beside them the models of the one that is open. anchor is the chip itself, so
-// the popup is placed after the layout of the box that opened it.
-func (state *State) declareAIModelMenu(anchor ui.Box) {
+const (
+	aiModelPopoverWidth       = float32(244)
+	aiModelPickerPopoverWidth = float32(272)
+)
+
+// declareAIModelPopover renders the compact floating card
+// above the model pill: centered effort title + clickable model trigger +
+// top-right reset + capsule particle slider, with in-place drill-down to a
+// searchable grouped model list.
+func (state *State) declareAIModelPopover(anchor ui.Box) {
 	panel := &state.ai.panel
-	providers := state.aiMenuProviders()
-	if len(providers) == 0 {
-		return
+	_, levels, hasReasoning := state.aiCurrentModelReasoning()
+	hasReasoning = hasReasoning && len(levels) > 0
+	if !hasReasoning {
+		panel.modelPickerView = true
 	}
-	m := state.messages.AIPanel
-	canvas, size := ui.Canvas(), ui.PageTheme().Metrics.FontSizeM
-	textWidth := func(value string) float32 {
-		if canvas == nil {
-			return 0
-		}
-		return canvas.TextWidthWeight(value, size, gfx.WeightRegular)
+	if panel.reasoningSliderDraw == nil {
+		panel.reasoningSliderDraw = state.drawAIReasoningSlider
 	}
-	var providersWidth float32
-	for _, provider := range providers {
-		providersWidth = max(providersWidth, textWidth(provider.name))
+	width := aiModelPopoverWidth
+	if panel.modelPickerView {
+		width = aiModelPickerPopoverWidth
 	}
-	providersWidth = max(providersWidth, textWidth(m.ModelSettings))
-	providersWidth += 24 // the mark before each name
-	width := aiMenuWidth(providersWidth)
-	// The menus are dialogs' peers: they must paint over a drawer's content.
 	ui.PopupLayer(dialogLayer)
 	panel.menusShown = true
-	ui.Menu(anchor, &panel.modelMenu, func(menu *ui.MenuItems) {
-		menu.Above()
-		menu.WidthRange(width, width)
-		for index := range providers {
-			provider := &providers[index]
-			var modelsWidth float32
-			for _, model := range provider.models {
-				modelsWidth = max(modelsWidth, textWidth(model.label))
-			}
-			modelsMenuWidth := aiMenuWidth(modelsWidth)
-			menu.Sub(provider.name, func(to *ui.MenuItems) {
-				to.WidthRange(modelsMenuWidth, modelsMenuWidth)
-				for row := range provider.models {
-					model := &provider.models[row]
-					if to.Item(model.label).Chosen(model.current).Clicked() {
-						state.aiChooseModel(index, row)
-					}
-				}
-			}).Icon(provider.icon)
+	spec := ui.PopoverSpec{
+		Scope:               hitAIModelPopover,
+		DismissID:           hitAIModelPopoverDismiss,
+		ConsumeOutsidePress: true,
+		KeepOpenOnAnchor:    true,
+		Side:                components.PopoverTop,
+		Align:               ui.End,
+		Offset:              6,
+		Width:               width,
+		Padding:             10,
+	}
+	if ui.Popover(anchor, &panel.modelMenu, spec, func() {
+		if panel.routeOriginalView && state.ai.routes.session.Kind != "" {
+			state.declareRouteOriginalView()
+		} else if hasReasoning && !panel.modelPickerView {
+			state.declareAIReasoningPopoverView(levels)
+		} else {
+			state.declareAIModelPickerPopoverView(hasReasoning)
 		}
-		// The settings page at the providers' level: it is where a model is
-		// switched on or made the default, which is not this menu's to change.
-		if menu.Item(m.ModelSettings).Icon(lucideIcons[iconSettings]).Clicked() {
-			panel.modelMenu = false
-			ui.After(state.openAIModelSettings)
+	}) {
+		panel.modelMenu = false
+		panel.modelPickerView = false
+		panel.reasoningSlider.Reset()
+	}
+}
+
+func (state *State) declareAIReasoningPopoverView(levels []string) {
+	pal, m := state.pal, state.messages.AIPanel
+	panel := &state.ai.panel
+	effort := state.aiEffectiveReasoningEffort()
+	effortLabel := state.aiReasoningEffortLabel(effort)
+	modelLabel := state.aiCurrentModelLabel()
+
+	// Check whether current effort equals the model's default so Reset dims
+	// when there is nothing to revert.
+	_, defEffort, _, _, _ := state.aiModelReasoningInfo(state.aiCurrentModel())
+	isDefault := panel.reasoningEffort == "" || (defEffort != "" && effort == defEffort)
+
+	titleColor := aiEffortAccentColor(pal)
+	if effort == reasoning.LevelNone {
+		titleColor = pal.muted
+	}
+
+	ui.Column().FillWidth().Gap(9).Children(func() {
+		ui.Stack().FillWidth().Children(func() {
+			// Centered effort title + clickable model switcher (no left bolt).
+			ui.Column().FillWidth().PadX(24).Items(ui.Center).Gap(1).Children(func() {
+				ui.Text(effortLabel).FontSize(metrics.FontSizeM + 1).Bold().Color(titleColor).LineHeight(18)
+				var triggerFill gfx.Color
+				triggerColor := pal.muted
+				if canvas := ui.Canvas(); canvas != nil && (canvas.Hovered() == hitAIModelPickerOpen || canvas.Pressed() == hitAIModelPickerOpen) {
+					triggerFill, triggerColor = pal.surfaceSoft, pal.text
+				}
+				ui.Row().PadSides(1, 6, 1, 6).Gap(2).Items(ui.Center).Background(triggerFill).Radius(6).MaxWidth(184).
+					HitWith(hitAIModelPickerOpen, modelLabel, gfx.HitOptions{Role: gfx.RoleButton, Hint: fmt.Sprintf(m.ModelChooseFmt, modelLabel)}).Children(func() {
+					ui.Text(modelLabel).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(triggerColor).Ellipsis().Shrink(1)
+					ui.Icon(lucideIcons[iconChevronRight]).Size(12, 12).Color(triggerColor).Shrink(0)
+				})
+			})
+			// Quiet top-right reset button.
+			ui.Row().FillWidth().FillHeight().Justify(ui.End).Items(ui.Center).Children(func() {
+				var resetFill gfx.Color
+				resetColor := pal.muted
+				if isDefault {
+					resetColor = withAlpha(pal.muted, 0.35)
+				} else if canvas := ui.Canvas(); canvas != nil && (canvas.Hovered() == hitAIReasoningReset || canvas.Pressed() == hitAIReasoningReset) {
+					resetFill, resetColor = pal.surfaceSoft, pal.text
+				}
+				ui.Column().Size(24, 24).Center().Background(resetFill).Radius(12).
+					HitWith(hitAIReasoningReset, m.ReasoningReset, gfx.HitOptions{Role: gfx.RoleButton, Disabled: isDefault, Hint: m.ReasoningReset}).Children(func() {
+					ui.Icon(lucideIcons[iconRefresh]).Size(13, 13).Color(resetColor)
+				})
+			})
+		})
+
+		// Reuse Viva's ui.SliderBase for dragging, keyboard stepping, and
+		// slider accessibility; Draw paints only the capsule particle look.
+		maxVal := float32(max(len(levels)-1, 0))
+		slider := ui.SliderBase(&panel.reasoningSliderState).
+			FillWidth().
+			MarginSides(0, aiSliderBaseSideMargin, 0, aiSliderBaseSideMargin).
+			Height(aiSliderHeight).
+			Range(0, maxVal).
+			Step(1).
+			Label(m.ReasoningEffort).
+			Draw(panel.reasoningSliderDraw)
+		if panel.reasoningSliderFocus {
+			panel.reasoningSliderFocus = false
+			slider.RequestFocus()
+		}
+		if slider.Changed() {
+			nextIdx := min(max(int(panel.reasoningSliderState.Value+0.5), 0), len(levels)-1)
+			if levels[nextIdx] != effort {
+				panel.reasoningEffort = levels[nextIdx]
+				panel.reasoningSlider.Burst()
+			}
 		}
 	})
+}
+
+func (state *State) aiSyncReasoningSliderValue() {
+	panel := &state.ai.panel
+	_, levels, ok := state.aiCurrentModelReasoning()
+	if !ok || len(levels) == 0 {
+		panel.reasoningSliderState.Value = 0
+		return
+	}
+	idx := slices.Index(levels, state.aiEffectiveReasoningEffort())
+	if idx < 0 {
+		idx = 0
+	}
+	panel.reasoningSliderState.Value = float32(idx)
+}
+
+func (state *State) drawAIReasoningSlider(d *ui.DrawContext) {
+	panel := &state.ai.panel
+	_, levels, ok := state.aiCurrentModelReasoning()
+	if !ok || len(levels) == 0 {
+		return
+	}
+	idx := min(max(int(panel.reasoningSliderState.Value+0.5), 0), len(levels)-1)
+	paintAIReasoningSlider(
+		d.Canvas,
+		state.pal,
+		panel.reasoningSliderState.ID,
+		d.Rect,
+		len(levels),
+		idx,
+		panel.reasoningSliderState.Dragging(),
+		&panel.reasoningSlider,
+	)
+}
+
+func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
+	pal, m := state.pal, state.messages.AIPanel
+	panel := &state.ai.panel
+	if !panel.modelSearchBound {
+		panel.modelSearchField.Bind(&panel.modelSearch)
+		panel.modelSearchKey = state.aiModelSearchFieldKey
+		panel.modelSearchBound = true
+	}
+	providers := state.aiMenuProviders()
+	query := strings.ToLower(strings.TrimSpace(panel.modelSearch.String()))
+	if query != panel.modelPickerQuery {
+		panel.modelPickerQuery = query
+		panel.modelPickerIndex = 0
+		if panel.modelPickerScroll != nil {
+			panel.modelPickerScroll.ScrollTo(0)
+		}
+	}
+
+	// Build filtered row list first so keyboard highlight index is exact before painting.
+	panel.modelPickerRows = panel.modelPickerRows[:0]
+	currentRowIdx := -1
+	yCursor := float32(0)
+	const headerH = float32(22)
+	const rowH = float32(26)
+	const rowGap = float32(1)
+	for pIdx := range providers {
+		provider := &providers[pIdx]
+		pMatch := query == "" || strings.Contains(strings.ToLower(provider.name), query)
+		headerCounted := false
+		for mIdx := range provider.models {
+			model := &provider.models[mIdx]
+			if !pMatch && !strings.Contains(strings.ToLower(model.label), query) && !strings.Contains(strings.ToLower(model.name), query) {
+				continue
+			}
+			if !headerCounted {
+				headerCounted = true
+				yCursor += headerH + rowGap
+			}
+			if model.current && currentRowIdx < 0 {
+				currentRowIdx = len(panel.modelPickerRows)
+			}
+			panel.modelPickerRows = append(panel.modelPickerRows, aiModelPickerRowRef{
+				providerIndex: pIdx,
+				modelIndex:    mIdx,
+				y:             yCursor,
+				h:             rowH,
+			})
+			yCursor += rowH + rowGap
+		}
+	}
+	if len(panel.modelPickerRows) == 0 {
+		panel.modelPickerIndex = -1
+	} else if panel.modelPickerIndex < 0 {
+		if currentRowIdx >= 0 {
+			panel.modelPickerIndex = currentRowIdx
+		} else {
+			panel.modelPickerIndex = 0
+		}
+	} else if panel.modelPickerIndex >= len(panel.modelPickerRows) {
+		panel.modelPickerIndex = len(panel.modelPickerRows) - 1
+	}
+
+	ui.Column().FillWidth().Gap(6).Children(func() {
+		ui.Row().FillWidth().Gap(5).Items(ui.Center).Children(func() {
+			if hasBack {
+				var backFill gfx.Color
+				backColor := pal.muted
+				if canvas := ui.Canvas(); canvas != nil && (canvas.Hovered() == hitAIModelPickerBack || canvas.Pressed() == hitAIModelPickerBack || canvas.Focused() == hitAIModelPickerBack) {
+					backFill, backColor = pal.surfaceSoft, pal.text
+				}
+				ui.Column().Size(24, 24).Shrink(0).Center().Background(backFill).Radius(6).
+					HitWith(hitAIModelPickerBack, m.ModelPickerBack, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.ModelPickerBack}).Children(func() {
+					ui.Icon(lucideIcons[iconChevronLeft]).Size(14, 14).Color(backColor)
+				})
+			}
+			search := ui.TextField(&panel.modelSearchField, m.ModelSearchPH, m.ModelSearchPH, ui.WithID(hitAIModelPickerSearch)).Height(26).Grow(1).OnKey(panel.modelSearchKey)
+			if panel.modelPickerFocus {
+				panel.modelPickerFocus = false
+				search.RequestFocus()
+			}
+		})
+
+		ui.Column().FillWidth().Height(1).Background(pal.line)
+
+		scrollBox := ui.Scroll().FillWidth().MaxHeight(220).Scrollbars().Children(func() {
+			// Reserve 12px on the right so the overlay scrollbar never covers
+			// the trailing reasoning tag or checkmark.
+			ui.Column().FillWidth().PadSides(0, 12, 0, 0).Gap(rowGap).Children(func() {
+				lastProvider := -1
+				for rowIndex, ref := range panel.modelPickerRows {
+					provider := &providers[ref.providerIndex]
+					model := &provider.models[ref.modelIndex]
+					if ref.providerIndex != lastProvider {
+						lastProvider = ref.providerIndex
+						ui.Row().FillWidth().Height(headerH).PadSides(5, 6, 2, 6).Gap(5).Items(ui.Center).Children(func() {
+							ui.Icon(provider.icon).Size(12, 12).Color(pal.faint).Shrink(0)
+							ui.Text(provider.name).FontSize(metrics.FontSizeS - 1).Weight(gfx.WeightMedium).Color(pal.faint).Ellipsis()
+						})
+					}
+					rowID := hitAIModelPickerRow.At(rowIndex)
+					hovered := false
+					focused := false
+					if canvas := ui.Canvas(); canvas != nil {
+						hovered = canvas.Hovered() == rowID || canvas.Pressed() == rowID
+						if canvas.Focused() == hitAIModelPickerSearch {
+							focused = rowIndex == panel.modelPickerIndex
+						} else {
+							focused = canvas.Focused() == rowID
+						}
+					}
+					var rowFill gfx.Color
+					labelColor := pal.text
+					metaColor := pal.faint
+					switch {
+					case model.current && (focused || hovered):
+						rowFill = withAlpha(aiEffortAccentColor(pal), 0.22)
+						labelColor = aiEffortAccentColor(pal)
+						metaColor = aiEffortAccentColor(pal)
+					case model.current:
+						rowFill = withAlpha(aiEffortAccentColor(pal), 0.14)
+						labelColor = aiEffortAccentColor(pal)
+						metaColor = aiEffortAccentColor(pal)
+					case focused || hovered:
+						rowFill = pal.surfaceSoft
+					}
+					badge := m.ModelStandardTag
+					if model.hasReasoning {
+						badge = m.ModelReasoningTag
+					}
+					ui.Row().FillWidth().Height(rowH).PadX(7).Gap(6).Items(ui.Center).Background(rowFill).Radius(7).
+						HitWith(rowID, model.label, gfx.HitOptions{Role: gfx.RoleButton, Selected: model.current}).Children(func() {
+						ui.Text(model.label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(labelColor).Ellipsis().Grow(1)
+						ui.Text(badge).FontSize(metrics.FontSizeS - 1).Color(metaColor).Shrink(0)
+						if model.current {
+							ui.Icon(lucideIcons[iconCheck]).Size(12, 12).Color(labelColor).Shrink(0)
+						}
+					})
+				}
+			})
+		})
+		panel.modelPickerScroll = scrollBox.ScrollState()
+
+		ui.Column().FillWidth().Height(1).Background(pal.line)
+
+		state.modelPickerAction(hitAIModelPickerSettings, m.ModelSettings, lucideIcons[iconSettings], false, false)
+		state.declareRoutePickerActions()
+	})
+}
+
+func (state *State) aiModelSearchFieldKey(event gfx.KeyEvent) gfx.EventResult {
+	if result, handled := state.aiModelPickerKey(event); handled {
+		return result
+	}
+	return gfx.EventResult{}
+}
+
+func (state *State) aiModelPickerKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	panel := &state.ai.panel
+	count := len(panel.modelPickerRows)
+	switch event.Key {
+	case gfx.KeyDown, gfx.KeyUp:
+		if count == 0 {
+			return gfx.EventResult{Handled: true}, true
+		}
+		if panel.modelPickerIndex < 0 {
+			panel.modelPickerIndex = 0
+		} else if event.Key == gfx.KeyDown {
+			panel.modelPickerIndex = (panel.modelPickerIndex + 1) % count
+		} else {
+			panel.modelPickerIndex = (panel.modelPickerIndex - 1 + count) % count
+		}
+		state.aiModelPickerEnsureVisible(panel.modelPickerIndex)
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	case gfx.KeyEnter:
+		if count > 0 && panel.modelPickerIndex >= 0 && panel.modelPickerIndex < count {
+			state.aiChooseModelFromPicker(panel.modelPickerIndex)
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
+	}
+	return gfx.EventResult{}, false
+}
+
+func (state *State) aiModelPickerRowArrowKey(rowIdx int, key gfx.Key) gfx.EventResult {
+	panel := &state.ai.panel
+	count := len(panel.modelPickerRows)
+	if count == 0 {
+		return gfx.EventResult{Handled: true}
+	}
+	next := rowIdx
+	if key == gfx.KeyDown {
+		next = (rowIdx + 1) % count
+	} else {
+		next = (rowIdx - 1 + count) % count
+	}
+	panel.modelPickerIndex = next
+	state.aiModelPickerEnsureVisible(next)
+	return gfx.EventResult{Handled: true, Repaint: true, Focus: hitAIModelPickerRow.At(next), FocusVisible: true}
+}
+
+func (state *State) aiModelPickerEnsureVisible(index int) {
+	panel := &state.ai.panel
+	if panel.modelPickerScroll == nil || index < 0 || index >= len(panel.modelPickerRows) {
+		return
+	}
+	row := panel.modelPickerRows[index]
+	s := panel.modelPickerScroll
+	if row.y < s.Offset {
+		s.ScrollTo(row.y)
+	} else if s.Viewport > 0 && row.y+row.h > s.Offset+s.Viewport {
+		s.ScrollTo(row.y + row.h - s.Viewport)
+	}
+}
+
+func (state *State) aiCurrentAutoIndex() int {
+	if state.ai.mode == agent.ModeAsk {
+		return 0
+	}
+	switch state.aiAutoUpTo() {
+	case risk.Low:
+		return 1
+	case risk.Medium:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func aiAutoChoiceIndex(id gfx.ID) (int, bool) {
+	switch id {
+	case hitAIAutoChoiceAsk:
+		return 0, true
+	case hitAIAutoChoiceLow:
+		return 1, true
+	case hitAIAutoChoiceMedium:
+		return 2, true
+	case hitAIAutoChoiceHigh:
+		return 3, true
+	}
+	return -1, false
+}
+
+func (state *State) aiAutoPopoverKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if event.Release || state.modal != modalNone ||
+		state.sidePanelDetached(sidePanelAssistant) && !state.moduleWindows.detachedInput ||
+		event.Target != hitAIAutoScope && !aiAutoPopoverHit(event.Target) {
+		return gfx.EventResult{}, false
+	}
+	panel := &state.ai.panel
+	m := state.messages.AIPanel
+	items := [...]components.MenuScrollItem{
+		{ID: hitAIAutoChoiceAsk, Label: m.ModeAskOnly},
+		{ID: hitAIAutoChoiceLow, Label: m.RiskLow},
+		{ID: hitAIAutoChoiceMedium, Label: m.RiskMedium},
+		{ID: hitAIAutoChoiceHigh, Label: m.RiskHigh},
+	}
+	// Use the same navigation and timed prefix matching as ui.Menu while the
+	// popover keeps Tab/Shift+Tab traversal between these controls.
+	menu := components.MenuScroll{Items: items[:]}
+	if event.Modifiers&^gfx.ModifierShift == 0 {
+		if value := event.Text; value != "" || event.Key == gfx.KeySpace {
+			if value == "" {
+				value = " "
+			}
+			now := time.Unix(0, 0).Add(state.now())
+			continuesQuery := value == " " && panel.autoTypeahead.Typing(now)
+			if id, ok := panel.autoTypeahead.Type(value, now, &menu, event.Target); ok {
+				panel.autoIndex, _ = aiAutoChoiceIndex(id)
+				return gfx.EventResult{Handled: true, Repaint: true, Focus: id, FocusVisible: true}, true
+			}
+			if continuesQuery {
+				return gfx.EventResult{Handled: true}, true
+			}
+		}
+	}
+	if id, ok := menu.Navigate(event.Key, event.Target, true); ok {
+		panel.autoIndex, _ = aiAutoChoiceIndex(id)
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: id, FocusVisible: true}, true
+	}
+	if (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) && event.Modifiers == 0 && !event.Repeat {
+		if idx, ok := aiAutoChoiceIndex(event.Target); ok {
+			panel.autoIndex = idx
+			state.aiPanelClick(event.Target)
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: hitAIAutoScope}, true
+		}
+	}
+	return gfx.EventResult{}, false
+}
+
+func (state *State) aiChooseModelFromPicker(rowIndex int) {
+	panel := &state.ai.panel
+	if rowIndex < 0 || rowIndex >= len(panel.modelPickerRows) {
+		return
+	}
+	ref := panel.modelPickerRows[rowIndex]
+	state.aiChooseModel(ref.providerIndex, ref.modelIndex)
+	_, levels, hasReasoning := state.aiCurrentModelReasoning()
+	if hasReasoning && len(levels) > 0 {
+		panel.modelMenu = true
+		panel.modelPickerView = false
+		panel.modelSearch = text.Editor{}
+		panel.reasoningSlider.Reset()
+		panel.reasoningSliderFocus = true
+		state.aiSyncReasoningSliderValue()
+		panel.reasoningSlider.Burst()
+	} else {
+		panel.modelMenu = false
+		panel.modelPickerView = false
+		panel.reasoningEffort = ""
+	}
 }
 
 // openAIModelSettings shows the settings page that switches models on and
@@ -869,71 +1362,123 @@ func (state *State) declareAIModelMenu(anchor ui.Box) {
 // closing the assistant first.
 func (state *State) openAIModelSettings() {
 	state.openSettingsCategory(settingsAssistant)
+	state.selectSettingsTab(settingsTabAIProviders)
 }
 
-// declareAIAutoScopeMenu declares the approval chip's menu, above it: the scopes
-// and what each lets run without asking. An item's second line carries that.
+func aiAutoPopoverHit(id gfx.ID) bool {
+	if id.IsZero() {
+		return false
+	}
+	switch id {
+	case hitAIAutoPopover, hitAIAutoPopoverDismiss,
+		hitAIAutoChoiceAsk, hitAIAutoChoiceLow, hitAIAutoChoiceMedium, hitAIAutoChoiceHigh:
+		return true
+	}
+	return false
+}
+
+func (state *State) aiChooseAgentScope(level risk.Level) {
+	state.ai.panel.autoMenu = false
+	if state.ai.mode != agent.ModeAgent {
+		state.dropEscalationApprovals()
+		state.setAIMode(agent.ModeAgent)
+	}
+	state.aiSetAutoUpTo(level)
+}
+
+// declareAIAutoScopeMenu declares the compact color-coded mode & execution
+// autonomy popover: Ask-only on top, followed by the Agent risk scopes with
+// distinct icons and semantic tinting.
 func (state *State) declareAIAutoScopeMenu(anchor ui.Box) {
+	pal, m := state.pal, state.messages.AIPanel
 	panel := &state.ai.panel
-	if state.ai.mode == agent.ModeAsk {
-		return
-	}
-	if _, hasModel := state.aiModelText(); !hasModel {
-		return
-	}
-	canvas, theme := ui.Canvas(), ui.PageTheme()
 	scopes := state.aiScopes()
-	var width float32
-	for _, scope := range scopes {
-		item := components.ContextMenuItem{Label: scope.name, Description: scope.description, Kind: components.ContextMenuRadio}
-		if canvas != nil {
-			width = max(width, components.ContextMenuItemWidth(canvas, *theme, item))
-		}
-	}
-	width = max(width, aiMenuContextWidth)
+	isAsk := state.ai.mode == agent.ModeAsk
 	level := state.aiAutoUpTo()
-	// The menus are dialogs' peers: they must paint over a drawer's content.
+
 	ui.PopupLayer(dialogLayer)
 	panel.menusShown = true
-	ui.Menu(anchor, &panel.autoMenu, func(menu *ui.MenuItems) {
-		menu.Above()
-		menu.WidthRange(width, width)
-		for _, scope := range scopes {
-			if menu.Item(scope.name).Description(scope.description).Chosen(level == scope.level).Clicked() {
-				state.aiSetAutoUpTo(scope.level)
+	spec := ui.PopoverSpec{
+		Scope:               hitAIAutoPopover,
+		DismissID:           hitAIAutoPopoverDismiss,
+		ConsumeOutsidePress: true,
+		KeepOpenOnAnchor:    true,
+		Side:                components.PopoverTop,
+		Align:               ui.Start,
+		Offset:              6,
+		Width:               264,
+		Padding:             5,
+	}
+	if ui.Popover(anchor, &panel.autoMenu, spec, func() {
+		ui.Column().FillWidth().Gap(2).Children(func() {
+			state.declareAIAutoChoiceRow(hitAIAutoChoiceAsk, 0, iconEye, m.ModeAskOnly, m.ModeAskDesc, pal.muted, pal.text, isAsk, false)
+			ui.Column().FillWidth().Height(1).MarginSides(2, 6, 2, 6).Background(pal.line)
+			for i, scope := range scopes {
+				var rowID gfx.ID
+				var icon uint8
+				var accent, titleColor gfx.Color
+				var warn bool
+				switch scope.level {
+				case risk.Low:
+					rowID, icon = hitAIAutoChoiceLow, iconCircleCheck
+					accent, titleColor = pal.success, pal.text
+				case risk.Medium:
+					rowID, icon = hitAIAutoChoiceMedium, iconShield
+					accent, titleColor = aiEffortAccentColor(pal), pal.text
+				default:
+					rowID, icon = hitAIAutoChoiceHigh, iconAlert
+					accent, titleColor = pal.warning, pal.warning
+					warn = true
+				}
+				selected := !isAsk && level == scope.level
+				if selected && !warn {
+					titleColor = accent
+				}
+				state.declareAIAutoChoiceRow(rowID, i+1, icon, scope.name, scope.description, accent, titleColor, selected, warn)
 			}
-		}
-	})
+		})
+	}) {
+		panel.autoMenu = false
+	}
 }
 
-// declareAIReasoningMenu declares the reasoning chip's menu, above it: the
-// levels the current model supports.
-func (state *State) declareAIReasoningMenu(anchor ui.Box) {
-	panel := &state.ai.panel
-	_, levels, ok := state.aiCurrentModelReasoning()
-	if !ok || len(levels) == 0 {
-		return
-	}
-	canvas, theme := ui.Canvas(), ui.PageTheme()
-	var width float32
-	for _, level := range levels {
-		item := components.ContextMenuItem{Label: state.aiReasoningEffortLabel(level), Kind: components.ContextMenuRadio}
-		if canvas != nil {
-			width = max(width, components.ContextMenuItemWidth(canvas, *theme, item))
+func (state *State) declareAIAutoChoiceRow(id gfx.ID, idx int, icon uint8, title, desc string, accent, titleColor gfx.Color, selected, warn bool) {
+	pal := state.pal
+	hovered := false
+	focused := false
+	if canvas := ui.Canvas(); canvas != nil {
+		hovered = canvas.Hovered() == id || canvas.Pressed() == id
+		if _, onChoice := aiAutoChoiceIndex(canvas.Focused()); onChoice {
+			focused = canvas.Focused() == id
+		} else {
+			focused = state.ai.panel.autoIndex == idx
 		}
 	}
-	width = max(width, aiMenuContextWidth)
-	current := state.aiEffectiveReasoningEffort()
-	// The menus are dialogs' peers: they must paint over a drawer's content.
-	ui.PopupLayer(dialogLayer)
-	panel.menusShown = true
-	ui.Menu(anchor, &panel.reasoningMenu, func(menu *ui.MenuItems) {
-		menu.Above()
-		menu.WidthRange(width, width)
-		for _, level := range levels {
-			if menu.Item(state.aiReasoningEffortLabel(level)).Chosen(current == level).Clicked() {
-				panel.reasoningEffort = level
-			}
+	var fill gfx.Color
+	switch {
+	case selected && warn:
+		fill = withAlpha(pal.warning, 0.14)
+	case selected:
+		fill = withAlpha(accent, 0.12)
+	case (hovered || focused) && warn:
+		fill = withAlpha(pal.warning, 0.10)
+	case hovered || focused:
+		fill = pal.surfaceSoft
+	}
+	row := ui.Row().FillWidth().PadSides(5, 8, 5, 8).Gap(8).Items(ui.Center).Background(fill).Radius(7).
+		HitWith(id, title, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: selected, Hint: desc})
+	if state.ai.panel.autoFocus && focused {
+		state.ai.panel.autoFocus = false
+		row.RequestFocus()
+	}
+	row.Children(func() {
+		ui.Icon(lucideIcons[icon]).Size(14, 14).Color(accent).Shrink(0)
+		ui.Column().Grow(1).Basis(0).MinWidth(0).Gap(1).Children(func() {
+			ui.Text(title).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(titleColor).LineHeight(15)
+			ui.Wrap(desc).FillWidth().FontSize(metrics.FontSizeS - 1).Color(pal.muted).LineHeight(14)
+		})
+		if selected {
+			ui.Icon(lucideIcons[iconCheck]).Size(13, 13).Color(accent).Shrink(0)
 		}
 	})
 }
@@ -958,4 +1503,7 @@ func (state *State) aiChooseModel(providerIndex, n int) {
 	}
 	state.ai.modelProvider, state.ai.modelName = provider.id, model
 	state.ai.modelPinned = true
+	if state.ai.routes.session.Kind != "" || state.ai.routes.pending != nil || state.ai.routes.Policy.Fail != 0 || state.ai.routes.Policy.Schedule != 0 {
+		state.routeManual()
+	}
 }

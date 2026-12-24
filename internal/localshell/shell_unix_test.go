@@ -96,6 +96,21 @@ func TestResizeReachesTheProgram(t *testing.T) {
 	until(t, shell, wakes, "43 132")
 }
 
+func TestPTYEnablesIUTF8(t *testing.T) {
+	shell, _ := start(t, Config{Cols: 80, Rows: 24})
+	master, ok := shell.b.io.(*os.File)
+	if !ok {
+		t.Fatalf("the shell's terminal is %T, not a pty", shell.b.io)
+	}
+	enabled, err := ptyHasIUTF8(master)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !enabled {
+		t.Fatal("local PTY does not have IUTF8 enabled")
+	}
+}
+
 // The window size a program reads back carries the text area in pixels too: a
 // program that lays images out by the character cell, as the kitty graphics
 // protocol does, sizes them to that cell.

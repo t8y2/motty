@@ -26,6 +26,9 @@ const (
 	// held at once. An SSH server commonly allows ten sessions per connection,
 	// and each running job holds one channel open on its host's connection.
 	agentMaxRunningJobs = 8
+	// agentShellIdleTimeout bounds how long an interactive PTY shell stays open
+	// without input, polling or output before being automatically closed.
+	agentShellIdleTimeout = 30 * time.Minute
 )
 
 var (
@@ -35,6 +38,7 @@ var (
 	// errAgentTooManyJobs is what starting a job gets when every job slot is
 	// held by a command that has not finished.
 	errAgentTooManyJobs = errors.New("too many background jobs are running; wait for one to finish")
+	errAgentShellIdle   = errors.New("shell closed after idle timeout")
 )
 
 // agentJob is a command an agent started on a saved host without waiting for
@@ -49,17 +53,38 @@ type agentJob struct {
 	backend   *agentBackend
 	cancel    context.CancelFunc
 
-	mu       sync.Mutex // guards the output tap and how the job ended
-	tap      *capture.Tap
-	state    gate.JobState
-	exitCode int
-	finished time.Time
+	mu           sync.Mutex // guards the output tap and how the job ended
+	tap          *capture.Tap
+	shell        *sshconn.Shell
+	done         <-chan struct{}
+	interactive  bool
+	state        gate.JobState
+	exitCode     int
+	finished     time.Time
+	lastActivity time.Time
+}
+
+func (b *agentBackend) shellIdle() time.Duration {
+	if b.shellIdleTimeout > 0 {
+		return b.shellIdleTimeout
+	}
+	return agentShellIdleTimeout
+}
+
+func (j *agentJob) touchLocked() {
+	j.lastActivity = time.Now()
+}
+
+func (j *agentJob) touch() {
+	j.mu.Lock()
+	j.touchLocked()
+	j.mu.Unlock()
 }
 
 // startJob begins a command on the host the arguments name and returns its
 // first status. The connection is held until the command ends, however long
 // that is.
-func (b *agentBackend) startJob(ctx context.Context, args tools.TerminalStartArgs) (gate.JobStatus, error) {
+func (b *agentBackend) startJob(ctx context.Context, args tools.TerminalStartArgs, interactive bool) (gate.JobStatus, error) {
 	owner := gate.OutputOwner(ctx)
 	if owner == "" {
 		return gate.JobStatus{}, errAgentNoJobOwner
@@ -83,26 +108,41 @@ func (b *agentBackend) startJob(ctx context.Context, args tools.TerminalStartArg
 	tap.RetainWindow(agentJobRetainWindow)
 	job := &agentJob{
 		id: base64.RawURLEncoding.EncodeToString(random[:]), owner: owner,
-		entry: entry, connect: connect, backend: b, cancel: cancel,
-		tap: tap, state: gate.JobRunning, exitCode: -1,
+		entry: entry, connect: connect, backend: b, cancel: cancel, done: jobCtx.Done(), interactive: interactive,
+		tap: tap, state: gate.JobRunning, exitCode: -1, lastActivity: time.Now(),
 	}
 	if err := b.addJob(ctx, job); err != nil {
 		cancel()
 		entry.release()
 		return gate.JobStatus{}, err
 	}
-	go job.run(jobCtx, args.Command)
+	if interactive {
+		if err := job.openShell(ctx, jobCtx); err != nil {
+			cancel()
+			entry.release()
+			b.mu.Lock()
+			delete(b.jobs, job.id)
+			b.mu.Unlock()
+			b.jobGroup.Done()
+			return gate.JobStatus{}, err
+		}
+	} else {
+		go job.run(jobCtx, args.Command)
+	}
 	return job.status(0, 4), nil
 }
 
 func (b *agentBackend) JobStart(ctx context.Context, args tools.TerminalStartArgs) (gate.JobStatus, error) {
-	return b.startJob(ctx, args)
+	return b.startJob(ctx, args, false)
 }
 
 func (b *agentBackend) JobPoll(ctx context.Context, args tools.TerminalPollArgs) (gate.JobStatus, error) {
 	job, err := b.job(gate.OutputOwner(ctx), args.JobID)
 	if err != nil {
 		return gate.JobStatus{}, err
+	}
+	if job.interactive {
+		job.touch()
 	}
 	return job.status(args.Offset, args.MaxBytes), nil
 }
@@ -122,6 +162,7 @@ func (b *agentBackend) JobStop(ctx context.Context, args tools.TerminalStopArgs)
 // released only when the command is over.
 func (j *agentJob) run(ctx context.Context, command string) {
 	defer j.backend.jobGroup.Done()
+	defer j.cancel()
 	defer j.entry.release()
 	result, err := j.connect.ExecStream(ctx, command, jobOutput{j})
 	j.finish(err, result.ExitCode)
@@ -132,8 +173,14 @@ func (j *agentJob) run(ctx context.Context, command string) {
 type jobOutput struct{ job *agentJob }
 
 func (w jobOutput) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	w.job.mu.Lock()
 	w.job.tap.Feed(p)
+	if w.job.interactive {
+		w.job.touchLocked()
+	}
 	w.job.mu.Unlock()
 	return len(p), nil
 }
@@ -155,6 +202,7 @@ func (j *agentJob) finish(err error, exitCode int) {
 			j.note("the command did not finish: " + strings.ReplaceAll(err.Error(), "\n", " "))
 		}
 	}
+	j.shell = nil
 	j.tap.FinishConsole("", j.exitCode)
 	j.finished = time.Now()
 	j.mu.Unlock()
@@ -211,6 +259,9 @@ func (b *agentBackend) addJob(ctx context.Context, job *agentJob) error {
 	}
 	// A level lowered since the gate let this call through already swept the
 	// running jobs; this one must not start after that sweep.
+	if !(*b.permitted.Load())[job.entry.host.CatalogID] {
+		return errAgentNoHost
+	}
 	if b.loweredSince(ctx) {
 		return errAgentLowered
 	}
@@ -254,7 +305,10 @@ func (b *agentBackend) job(owner, id string) (*agentJob, error) {
 	b.mu.Lock()
 	job := b.jobs[id]
 	b.mu.Unlock()
-	if job == nil || owner == "" || job.owner != owner || !b.readableHostHistory(job.entry.host.CatalogID) {
+	if job == nil || owner == "" || job.owner != owner || !(*b.permitted.Load())[job.entry.host.CatalogID] {
+		return nil, gate.ErrNoJob
+	}
+	if job.interactive && !b.currentAccess().writes() {
 		return nil, gate.ErrNoJob
 	}
 	if ended, ok := job.endedAt(); ok && time.Since(ended) >= agentJobTTL {

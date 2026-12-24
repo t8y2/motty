@@ -50,9 +50,12 @@ type Sender struct {
 	// control is the receiver's request to escape every control character.
 	control bool
 	window  int
-	trace   trace
 
 	position uint32
+	// pendingFrom is the file offset before the data still in out.
+	// Wire bytes include framing and escapes, so len(out) cannot undo position.
+	pendingFrom uint32
+	rewinds     uint64
 	// waitAck is set after a subpacket the receiver has to answer, until it does.
 	waitAck bool
 	ackPos  uint32
@@ -92,7 +95,7 @@ func NewSender(files []SendFile, options SendOptions) *Sender {
 }
 
 func (s *Sender) Progress() Progress {
-	progress := Progress{Files: s.sent, Sending: true}
+	progress := Progress{Files: s.sent, Sending: true, Rewinds: s.rewinds}
 	if s.index < len(s.files) && (s.state == sWaitRPOS || s.state == sData || s.state == sWaitEOF) {
 		file := s.files[s.index]
 		progress.Name, progress.Size, progress.Done = file.Name, file.Size, int64(s.position)
@@ -101,6 +104,11 @@ func (s *Sender) Progress() Progress {
 }
 
 func (s *Sender) Close() {}
+
+func (s *Sender) TakeOutput(dst []byte) []byte {
+	s.pendingFrom = s.position
+	return s.base.TakeOutput(dst)
+}
 
 // Trace is the frames exchanged most recently, and the state the sender is in.
 func (s *Sender) Trace() []string {
@@ -135,9 +143,13 @@ func (s *Sender) Timeout() {
 		// The receiver drives recovery of lost data, but an acknowledgement
 		// that was lost is the sender's to ask for again.
 		if s.waitAck {
-			s.trace.note("tx continue", s.position)
-			s.waitAck = false
-			s.fill()
+			// Ask at the same offset with an empty, acknowledged data
+			// frame. A peer that has the window repeats its ZACK; one
+			// missing bytes can send ZRPOS. Silence never opens a window.
+			s.out = appendBinaryHeader(s.out, zDATA, positionBytes(s.ackPos), s.wide, s.control)
+			s.out = appendSubpacket(s.out, nil, zcrcw, s.wide, s.control)
+			s.trace.tx(zDATA, s.ackPos)
+			s.trace.txData(zcrcw, s.ackPos)
 		}
 	}
 }
@@ -184,11 +196,19 @@ func (s *Sender) Feed(data []byte) {
 			s.detailf("rx cancel")
 			s.trace.note("rx cancel", 0)
 			s.skipBS = true
-			s.fail(ErrPeerCancelled)
+			s.peerCancelled()
 		case evNone:
 			s.noteNoise(b)
 		}
 	}
+}
+
+func (s *Sender) peerCancelled() {
+	if len(s.out) != 0 && (s.state == sData || s.state == sWaitEOF) {
+		s.position = s.pendingFrom
+	}
+	s.discardUnsent()
+	s.fail(ErrPeerCancelled)
 }
 
 // remember keeps the headers that have to be sent again when the receiver
@@ -245,8 +265,12 @@ func (s *Sender) header(h header) {
 		// Unsent bytes belong to the stream the receiver just rejected.
 		if s.state == sData || s.state == sWaitEOF {
 			s.out = s.out[:0]
+			if h.position < s.position {
+				s.rewinds++
+			}
 		}
 		s.resumeAt, s.resumeHeld = h.position, true
+		s.pendingFrom = h.position
 		s.position, s.waitAck, s.blocks = h.position, false, 0
 		s.state = sData
 		s.detailf("resend from %d", h.position)
@@ -289,7 +313,7 @@ func (s *Sender) header(h header) {
 			s.fill()
 		}
 	case zABORT, zFERR, zCAN:
-		s.fail(ErrPeerCancelled)
+		s.peerCancelled()
 	}
 }
 

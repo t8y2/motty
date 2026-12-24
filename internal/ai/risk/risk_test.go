@@ -216,6 +216,52 @@ func TestLongInput(t *testing.T) {
 	}
 }
 
+func TestEnvSplitStringAndClusteredOptions(t *testing.T) {
+	cases := []tc{
+		{"env -S 'rm -rf /'", Critical},
+		{"env -iS 'rm -rf /'", Critical},
+		{"env -S'rm -rf /'", Critical},
+		{"env --split-string='rm -rf /'", Critical},
+		{"env --split-string 'rm -rf /'", Critical},
+		{"env -S 'rm -rf' /", Critical},
+		{"env -S '-u PATH rm -rf /'", Critical},
+		{"env -S 'sh -c \"rm -rf /\"'", Critical},
+		{"env -S 'LD_PRELOAD=/tmp/x.so ls'", High},
+		{"env -S \"$CMD\"", High},
+		{"env -S 'ls -la'", Low},
+		{"env -S 'FOO=1 ls'", Low},
+		{"env -S 'rm\\_-rf\\_/'", Critical},
+		{"env -S 'sh\\_-c\\_\"rm -rf /\"'", Critical},
+		{"env -S 'rm\\_ -rf\\_ /'", Critical},
+		{"env -S 'rm\\t-rf\\t/'", High},
+		{"env -S 'rm \\# -rf /'", Critical},
+		{"env -S 'rm\\c -rf /'", High},
+		{"env -S '${CMD} /'", Critical},
+		{"env -S 'rm -rf ${DIR}'", Critical},
+		{"bash -co errexit 'rm -rf /'", Critical},
+		{"sh -ceo pipefail 'rm -rf /'", Critical},
+		{"bash -eo errexit -c 'rm -rf /'", Critical},
+		{"bash -oo errexit pipefail -c 'rm -rf /'", Critical},
+		{"bash -eO extglob -c 'rm -rf /'", Critical},
+		{"bash -eo errexit -c 'ls'", Low},
+		{"env -iu FOO rm -rf /", Critical},
+		{"env -uFOOS rm -rf /", Critical},
+		{"env -S", Low},
+		{"sudo -nu root rm -rf /", Critical},
+		{"sudo --user root rm -rf /", Critical},
+		{"timeout -vs KILL 5 rm -rf /", Critical},
+		{"date -ud '2020-01-01'", Low},
+		{"crontab -lu bob", Low},
+		{"ip -json link set eth0 down", High},
+	}
+	for _, c := range cases {
+		a := Classify(c.cmd)
+		if a.Level != c.want {
+			t.Errorf("Classify(%q) = %v %v, want %v", c.cmd, a.Level, a.Reasons, c.want)
+		}
+	}
+}
+
 func TestHostileInputIsBounded(t *testing.T) {
 	inputs := []string{
 		strings.Repeat("$(", 3000), strings.Repeat("`", 5000), strings.Repeat("(", 5000), strings.Repeat("{a,b}", 1500),

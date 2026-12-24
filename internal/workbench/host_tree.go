@@ -60,12 +60,7 @@ type hostCatalogList struct {
 	// rowWidth is the width the Tree gives each row, as the declaration worked
 	// it out from the bar's reserved strip; the row content is laid out to it.
 	rowWidth float32
-	// showNotes says the rows reserve a notes column: the catalog has notes to
-	// show, the field is on, and this frame's width leaves the other columns
-	// their room. notesAvailable is the catalog half of that answer, kept for
-	// the row declaration.
-	showNotes      bool
-	notesAvailable bool
+	columns  hostListColumns
 	// drawers are reused row painters, one per row the Tree declares in a
 	// paint. They carry their own row index, so the Draw of each row reads the
 	// right row after the whole tree has been declared.
@@ -87,7 +82,9 @@ type hostRowDrawer struct {
 	name       ui.Box
 	subtitle   ui.Box
 	address    ui.Box
+	notes      ui.Box
 	groupCheck ui.Box
+	tip        hostTipCache
 }
 
 func (d *hostRowDrawer) paint(ctx *ui.DrawContext) { d.owner.paintHostListRow(ctx, d) }
@@ -100,6 +97,8 @@ func (state *State) hostListFns() *hostCatalogList {
 		return list
 	}
 	list.node = state.hostListNode
+	list.columns.handlers.Pointer = state.hostColumnPointer
+	list.columns.draw = state.paintHostColumnDividers
 	list.label = state.hostListLabel
 	list.key = state.hostListKey
 	list.canDrop = state.hostListCanDrop
@@ -181,6 +180,11 @@ func (state *State) hostListCanDrop(from, to int, where ui.TreeDrop) bool {
 		}
 		return false
 	}
+	if target.Kind == hostTreeHost {
+		// A group dropped above or below a host takes that host's gap, so it can
+		// sit between two hosts of one level rather than only beside another group.
+		return where != ui.TreeDropInside && state.hostGroupBesideHostAllowed(source.GroupIndex, target.HostIndex)
+	}
 	if target.Kind != hostTreeGroup {
 		return false
 	}
@@ -223,7 +227,7 @@ func (state *State) hostGroupMoveAllowed(source, parent int) bool {
 func (state *State) hostListDeclareRow(i int) {
 
 	d := state.hostList.drawer(state, i)
-	d.avatar, d.light, d.grip, d.check, d.name, d.subtitle, d.address, d.groupCheck = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
+	d.avatar, d.light, d.grip, d.check, d.name, d.subtitle, d.address, d.notes, d.groupCheck = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
 	ui.Slot().Fill().Draw(d.fn).Children(func() { state.declareHostListRowContent(d) })
 }
 
@@ -381,7 +385,7 @@ func (state *State) hostListPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 		if !hostOK {
 			// A press on the list's own ground starts a catalog at the top level;
 			// an open menu's backdrop has its own target and is left to it.
-			if event.Target.IsZero() && pointInRect(event.X, event.Y, state.chrome.hostList) {
+			if !event.OnSurface && event.Target.IsZero() && pointInRect(event.X, event.Y, state.chrome.hostList) {
 				state.openHostBlankMenu(gfx.Point{X: event.X, Y: event.Y})
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			}
@@ -423,6 +427,7 @@ func (state *State) declareHostsWorkspace() {
 	if state.hostSide.split.Pos > 0 {
 		state.hostSide.width = state.hostSide.split.Pos
 	}
+	state.chrome.hostProtocolWidth = state.hostProtocolFilterWidth(ui.Canvas())
 	layout := state.hostsLayout(width, height)
 	state.hostSide.visible = layout.sideVisible
 	state.hostSide.visibleWidth = layout.side.Width
@@ -469,8 +474,7 @@ func (state *State) declareHostsWorkspace() {
 	right := width - room.X - list.rowWidth
 	state.applyHostListScroll(ui.Canvas(), content)
 	list.tree.RowHeight = hostRowHeight
-	list.notesAvailable = state.hostNotesColumnVisible()
-	list.showNotes = state.hostListNotesColumn()
+	state.declareHostColumns(room)
 	// The rows are not draggable while they are being sorted by hand: the sort
 	// overlay owns the pointer then.
 	if state.hostSort.enabled {
@@ -491,23 +495,6 @@ func (state *State) declareHostsWorkspace() {
 	list.scrollLive = true
 	state.hostListChanges(list)
 	state.declareHostsToolbar(width, state.chrome.headerPlan)
-}
-
-// hostListNotesColumn reports whether this frame's rows reserve a notes column:
-// the catalog has notes, and the deepest visible row still leaves the other
-// columns their least widths. Deciding it for the whole list keeps every row's
-// columns in the same place, including rows nested in groups.
-func (state *State) hostListNotesColumn() bool {
-	if !state.hostNotesColumnVisible() || !state.hostFields.notesVisible() {
-		return false
-	}
-	indent := float32(0)
-	for _, entry := range state.hostTreeRows {
-		if entry.Kind == hostTreeHost {
-			indent = max(indent, float32(entry.Depth)*hostTreeIndent)
-		}
-	}
-	return hostRowColumnsFor(state.hostList.rowWidth, indent, hostRowLeadWidth(state.Theme()), state.hostFields, true).showNotes
 }
 
 // drawHostSortUnder starts the reorder overlay in the Tree's room, and
@@ -578,11 +565,6 @@ func (state *State) applyHostListScroll(canvas *gfx.Canvas, content float32) {
 	if live && list.scroll != nil && state.hostsScroll != list.applied {
 		list.scroll.ScrollTo(state.hostsScroll)
 	}
-	if state.hostRevealID != 0 {
-		if row := state.hostListRowIndex(state.hostRevealID); row >= 0 {
-			list.tree.ScrollIntoView(row)
-		}
-	}
 	if live && list.scroll != nil && state.hostSortAutoScrollFrame(canvas, list.viewport, content) {
 		list.scroll.ScrollTo(state.hostsScroll)
 	}
@@ -630,6 +612,22 @@ func (state *State) hostListChanges(list *hostCatalogList) {
 					state.reorderHostBeside(hostID, targetID, after)
 				})
 			}
+			return
+		}
+		if source.Kind == hostTreeGroup && target.Kind == hostTreeHost {
+			path := state.hostGroups[source.GroupIndex].Name
+			hostID := state.hosts[target.HostIndex].ID
+			after := move.Where == ui.TreeDropAfter
+			ui.After(func() {
+				if state.activeSection != sectionHosts || state.modal != modalNone {
+					return
+				}
+				groupIndex := state.hostGroupIndex(path)
+				hostIndex := state.hostIndex(hostID)
+				if !state.placeHostGroupBesideHost(groupIndex, hostIndex, after) {
+					state.status, state.dialogError = state.dialogError, ""
+				}
+			})
 			return
 		}
 		if source.Kind == hostTreeGroup && target.Kind == hostTreeGroup {

@@ -220,7 +220,8 @@ func (state *State) remoteProcessMenuRows(process remotetools.Process) menuRows 
 
 func (state *State) remoteProcessActionsBlocked(process remotetools.Process) bool {
 	view := &state.remote
-	return view.loading || view.stale || view.collectedAt.IsZero() ||
+	return view.actionPending(remoteProcessPendingKey(remotetools.ProcessKey(process))) ||
+		view.stale || view.collectedAt.IsZero() ||
 		process.PID <= 1 || process.StartIdentity == ""
 }
 
@@ -262,11 +263,11 @@ func (state *State) declareRemoteProcessDetailsDialog(act func(gfx.ID)) {
 				})
 			}
 		}
-		action(hitRemoteTerminate, m.RemoteTerminate, components.ButtonOutline)
-		action(hitRemoteKill, m.RemoteForceKill, components.ButtonDestructive)
-		action(hitRemoteNiceLower, m.RemoteReniceLower, components.ButtonOutline)
-		action(hitRemoteNiceNormal, m.RemoteReniceNormal, components.ButtonOutline)
-		action(hitRemoteNiceHigher, m.RemoteReniceHigher, components.ButtonOutline)
+		action(hitRemoteTerminate, m.RemoteTerminate, components.ButtonDefault)
+		action(hitRemoteKill, m.RemoteForceKill, components.ButtonDanger)
+		action(hitRemoteNiceLower, m.RemoteReniceLower, components.ButtonDefault)
+		action(hitRemoteNiceNormal, m.RemoteReniceNormal, components.ButtonDefault)
+		action(hitRemoteNiceHigher, m.RemoteReniceHigher, components.ButtonDefault)
 		ui.Spacer()
 		if dialogButton(m.RemoteClose, components.ButtonSecondary, false).Small().Shrink(0).AutoFocus().Clicked() {
 			ui.After(func() { state.closeRemoteProcessDetails() })
@@ -401,7 +402,7 @@ func processStateText(state *State, value string) string {
 }
 
 func (state *State) remoteProcessDetailsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if !state.remoteToolsVisible() && !state.remote.processDetails.fromMonitor {
+	if !state.remoteToolsVisible() && !state.monitorProcessDetailsOpen() {
 		return gfx.EventResult{}, false
 	}
 	if state.remote.processDetails.open {

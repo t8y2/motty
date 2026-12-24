@@ -10,7 +10,10 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 )
 
 // DialFunc opens one stream to the configured destination.
@@ -27,7 +30,20 @@ const (
 	ModeSOCKS5
 	ModeHTTPConnect
 	ModeRemote
+	ModeRemoteSOCKS5
 )
+
+// ListensRemotely reports whether a mode opens its listener on the SSH server
+// through Listen instead of on this computer.
+func ListensRemotely(mode Mode) bool {
+	return mode == ModeRemote || mode == ModeRemoteSOCKS5
+}
+
+// UsesClientDestination reports whether clients choose each stream's
+// destination through a proxy handshake instead of a fixed Destination.
+func UsesClientDestination(mode Mode) bool {
+	return mode == ModeSOCKS5 || mode == ModeHTTPConnect || mode == ModeRemoteSOCKS5
+}
 
 // Config describes one TCP listener and how it selects destinations.
 type Config struct {
@@ -42,14 +58,20 @@ type Config struct {
 	// configuration.
 	AllowNonLoopback bool
 	Listen           ListenFunc
-	Dial             DialFunc
-	Notify           func()
+	// ListenLocal opens the listener of every mode that does not listen
+	// remotely on this client's side. Nil binds with this machine's network
+	// stack; a page, which has none, supplies the listener of the machine
+	// serving it.
+	ListenLocal ListenFunc
+	Dial        DialFunc
+	Notify      func()
 }
 
 // Status is a consistent snapshot of a running forward.
 type Status struct {
 	Version       uint64
 	ListenAddress string
+	Listening     bool
 	Active        int
 	Accepted      uint64
 	Uploaded      uint64
@@ -82,11 +104,6 @@ type peer struct {
 	remote net.Conn
 }
 
-type copyResult struct {
-	bytes int64
-	err   error
-}
-
 type closeWriter interface {
 	CloseWrite() error
 }
@@ -95,8 +112,8 @@ type closeWriter interface {
 // ListenAddress must contain a literal IP address, never a host name, so an
 // accidental configuration cannot expose a service to a name that later
 // resolves somewhere else. Unless AllowNonLoopback is set, the IP must be a
-// loopback address and may not be a wildcard. ModeRemote binds through Listen;
-// every other mode binds on the local machine.
+// loopback address and may not be a wildcard. Modes that listen remotely bind
+// through Listen; every other mode binds on the local machine.
 func Start(config Config) (*Forward, error) {
 	if config.Dial == nil {
 		return nil, errors.New("portforward: no remote dialer")
@@ -112,16 +129,21 @@ func Start(config Config) (*Forward, error) {
 		if config.Mode == ModeRemote && config.Listen == nil {
 			return nil, errors.New("portforward: no remote listener")
 		}
-	case ModeSOCKS5, ModeHTTPConnect:
+	case ModeSOCKS5, ModeHTTPConnect, ModeRemoteSOCKS5:
 		if config.Destination != "" {
 			return nil, errors.New("portforward: proxy destination must be selected by the client")
+		}
+		if config.Mode == ModeRemoteSOCKS5 && config.Listen == nil {
+			return nil, errors.New("portforward: no remote listener")
 		}
 	default:
 		return nil, fmt.Errorf("portforward: unsupported mode %d", config.Mode)
 	}
 	listen := net.Listen
-	if config.Mode == ModeRemote {
+	if ListensRemotely(config.Mode) {
 		listen = config.Listen
+	} else if config.ListenLocal != nil {
+		listen = config.ListenLocal
 	}
 	listener, err := listen("tcp", config.ListenAddress)
 	if err != nil {
@@ -136,7 +158,7 @@ func Start(config Config) (*Forward, error) {
 		listener: listener, destination: config.Destination, mode: config.Mode, dial: config.Dial, notify: config.Notify,
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), peers: make(map[*peer]struct{}), streams: streams,
 	}
-	forward.status = Status{Version: 1, ListenAddress: listener.Addr().String()}
+	forward.status = Status{Version: 1, ListenAddress: listener.Addr().String(), Listening: true}
 	forward.wait.Add(1)
 	go forward.accept()
 	return forward, nil
@@ -157,6 +179,7 @@ func (forward *Forward) Done() <-chan struct{} { return forward.done }
 func (forward *Forward) Close() {
 	forward.closeOnce.Do(func() {
 		forward.cancel()
+		forward.stopListening()
 		forward.mu.Lock()
 		forward.status.Closed = true
 		forward.status.Version++
@@ -173,7 +196,7 @@ func (forward *Forward) Close() {
 		// Close every local socket before waiting for any SSH close reply.
 		for _, connection := range peers {
 			local := connection.local
-			if forward.mode == ModeRemote {
+			if ListensRemotely(forward.mode) {
 				local = connection.remote
 			}
 			if local != nil {
@@ -182,7 +205,7 @@ func (forward *Forward) Close() {
 		}
 		for _, connection := range peers {
 			remote := connection.remote
-			if forward.mode == ModeRemote {
+			if ListensRemotely(forward.mode) {
 				remote = connection.local
 			}
 			if remote != nil {
@@ -200,7 +223,8 @@ func (forward *Forward) Close() {
 // also runs in the background because SSH may wait for the server's reply.
 func (forward *Forward) CloseAsync() {
 	forward.cancel()
-	if forward.mode != ModeRemote {
+	forward.stopListening()
+	if !ListensRemotely(forward.mode) {
 		_ = forward.listener.Close()
 	}
 	go forward.Close()
@@ -208,6 +232,7 @@ func (forward *Forward) CloseAsync() {
 
 func (forward *Forward) accept() {
 	defer forward.wait.Done()
+	defer forward.stopListening()
 	for {
 		local, err := forward.listener.Accept()
 		if err != nil {
@@ -241,6 +266,19 @@ func (forward *Forward) accept() {
 	}
 }
 
+func (forward *Forward) stopListening() {
+	forward.mu.Lock()
+	changed := forward.status.Listening
+	if changed {
+		forward.status.Listening = false
+		forward.status.Version++
+	}
+	forward.mu.Unlock()
+	if changed {
+		forward.wake()
+	}
+}
+
 func (forward *Forward) serve(connection *peer) {
 	defer forward.wait.Done()
 	if forward.streams != nil {
@@ -249,7 +287,7 @@ func (forward *Forward) serve(connection *peer) {
 	destination := forward.destination
 	localReader := io.Reader(connection.local)
 	switch forward.mode {
-	case ModeSOCKS5:
+	case ModeSOCKS5, ModeRemoteSOCKS5:
 		var err error
 		destination, err = readSOCKS5Request(connection.local, connection.local)
 		if err != nil {
@@ -272,7 +310,7 @@ func (forward *Forward) serve(connection *peer) {
 	if err != nil {
 		if forward.ctx.Err() == nil {
 			switch forward.mode {
-			case ModeSOCKS5:
+			case ModeSOCKS5, ModeRemoteSOCKS5:
 				_ = writeSOCKS5Reply(connection.local, socks5ReplyForError(err))
 			case ModeHTTPConnect:
 				_ = writeHTTPConnectReply(connection.local, httpConnectReplyForError(err))
@@ -294,7 +332,7 @@ func (forward *Forward) serve(connection *peer) {
 	forward.mu.Unlock()
 	var replyErr error
 	switch forward.mode {
-	case ModeSOCKS5:
+	case ModeSOCKS5, ModeRemoteSOCKS5:
 		replyErr = writeSOCKS5Reply(connection.local, socks5ReplySucceeded)
 	case ModeHTTPConnect:
 		replyErr = writeHTTPConnectReply(connection.local, httpConnectReplySuccess)
@@ -316,26 +354,65 @@ func (forward *Forward) serve(connection *peer) {
 		forward.wake()
 	}
 
-	uploaded := make(chan copyResult, 1)
-	go func() {
-		count, copyErr := io.Copy(remote, localReader)
-		if writer, ok := remote.(closeWriter); ok {
-			_ = writer.CloseWrite()
-		}
-		uploaded <- copyResult{bytes: count, err: copyErr}
-	}()
-	downloaded, downloadErr := io.Copy(connection.local, remote)
-	_ = connection.local.Close()
-	_ = remote.Close()
-	upload := <-uploaded
-	if downloadErr == nil {
-		downloadErr = upload.err
-	}
-	uploadedBytes, downloadedBytes := uint64(upload.bytes), uint64(downloaded)
-	if forward.mode == ModeRemote {
+	uploadedBytes, downloadedBytes := forward.relay(connection, localReader, remote)
+	if ListensRemotely(forward.mode) {
 		uploadedBytes, downloadedBytes = downloadedBytes, uploadedBytes
 	}
-	forward.finish(connection, uploadedBytes, downloadedBytes, downloadErr)
+	// Once the stream is connected, how its endpoints end it—a close, a reset,
+	// or a broken pipe after one side has gone—belongs to that connection and
+	// leaves the forward itself healthy.
+	forward.finish(connection, uploadedBytes, downloadedBytes, nil)
+}
+
+// relay copies both directions until each one ends and closes both
+// connections. A direction that ends cleanly half-closes the connection it
+// writes to, so the opposite direction can still deliver its bytes; a failed
+// direction, or a listener side that cannot half-close, ends both at once. The
+// returned counts are bytes sent from the listener side to the destination and
+// bytes received back.
+func (forward *Forward) relay(connection *peer, localReader io.Reader, remote net.Conn) (uploaded, downloaded uint64) {
+	type directionResult struct {
+		bytes  int64
+		upload bool
+	}
+	results := make(chan directionResult, 2)
+	closeBoth := func() {
+		_ = connection.local.Close()
+		_ = remote.Close()
+	}
+	relayDirection := func(destination net.Conn, source io.Reader, upload bool) {
+		count, err := io.Copy(destination, source)
+		switch {
+		case err != nil:
+			closeBoth()
+		case halfClose(destination):
+			// The opposite direction may still deliver bytes.
+		case !upload:
+			// The listener side cannot half-close, so the stream is over
+			// even if the destination could still take upload bytes.
+			closeBoth()
+		}
+		results <- directionResult{bytes: count, upload: upload}
+	}
+	go relayDirection(remote, localReader, true)
+	go relayDirection(connection.local, remote, false)
+	for range 2 {
+		result := <-results
+		if result.upload {
+			uploaded = uint64(result.bytes)
+		} else {
+			downloaded = uint64(result.bytes)
+		}
+	}
+	closeBoth()
+	return uploaded, downloaded
+}
+
+// halfClose reports the end of a connection's write side when it can carry
+// that signal. It reports whether the opposite direction can keep going.
+func halfClose(connection net.Conn) bool {
+	writer, ok := connection.(closeWriter)
+	return ok && writer.CloseWrite() == nil
 }
 
 func (forward *Forward) finish(connection *peer, uploaded, downloaded uint64, err error) {
@@ -389,6 +466,20 @@ func validateListenAddress(address string, allowNonLoopback bool) error {
 		return errors.New("listener must use a literal loopback address unless non-loopback listening is allowed")
 	}
 	return nil
+}
+
+// MaxDestinationHostBytes bounds a forward destination host as entered.
+const MaxDestinationHostBytes = 1024
+
+// ValidDestinationHost reports whether host can name a forward destination:
+// non-empty, within MaxDestinationHostBytes, valid UTF-8, and free of
+// whitespace and control characters. IPv4, IPv6 and host names are accepted
+// as written.
+func ValidDestinationHost(host string) bool {
+	if host == "" || len(host) > MaxDestinationHostBytes || !utf8.ValidString(host) {
+		return false
+	}
+	return !strings.ContainsFunc(host, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 
 func validateDestination(address string) error {

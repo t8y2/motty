@@ -28,7 +28,7 @@ func (state *State) openMoveHostGroupMenu() {
 	}
 	values := make([]string, 0, len(state.hostGroups))
 	for _, group := range state.hostGroups {
-		if group.Name != "" {
+		if !hostGroupIsBucket(group.Name) {
 			values = append(values, group.Name)
 		}
 	}
@@ -92,7 +92,10 @@ func (state *State) paintHostGroupMenu(canvas *gfx.Canvas, bounds, viewport gfx.
 	}
 	anchor := state.groupMenu.button
 	if state.groupMenu.menu {
-		anchor = gfx.Rect{X: state.groupMenu.point.X, Y: state.groupMenu.point.Y - 6, Width: 202}
+		// The picker checks anchor visibility before painting. Give the
+		// right-click point a pixel of height above the six-pixel menu gap.
+		point := state.groupMenu.point
+		anchor = gfx.Rect{X: point.X, Y: point.Y - 7, Width: 202, Height: 1}
 	}
 	picker := state.moveGroups
 	label := state.messages.MoveGroupTitle
@@ -109,6 +112,6 @@ func (state *State) paintHostGroupMenu(canvas *gfx.Canvas, bounds, viewport gfx.
 	components.PaintHierarchyMenu(canvas, state.Theme(), anchor, menu, components.HierarchyMenuOptions{
 		OptionIDs: hitHostGroupItemList, ScrollID: hitHostMoveGroupScroll, Scope: dialogScope, Layer: dialogLayer,
 		Label: label, Viewport: viewport, Overlay: true, DismissID: hitHostGroupDismiss,
-		Leading: leading, Trailing: trailing, Typeahead: true,
+		Leading: leading, Trailing: trailing, Typeahead: true, Open: &state.hostGroupMenu,
 	})
 }

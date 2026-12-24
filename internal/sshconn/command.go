@@ -82,7 +82,7 @@ func (conn *Conn) ExecAgentForwarded(ctx context.Context, command string, maxOut
 // StreamCommandAgentForwarded runs one long-lived command like StreamCommand,
 // with this client's ssh-agent reachable from it.
 func (conn *Conn) StreamCommandAgentForwarded(ctx context.Context, command string, maxLineBytes int, line func([]byte) bool) error {
-	return conn.streamCommand(ctx, command, maxLineBytes, true, true, line)
+	return conn.streamCommand(ctx, command, nil, maxLineBytes, true, true, line)
 }
 
 // Exec runs one command on the authenticated server the way a script would:
@@ -166,7 +166,7 @@ func (conn *Conn) captureCommand(ctx context.Context, command string, input []by
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if conn.interactiveOnlySession() {
+	if conn.commandSessionsDisabled() {
 		return ErrCommandRefused
 	}
 	if conn.ctx != nil {
@@ -290,7 +290,7 @@ func classifyCommandSessionError(err error) error {
 	}
 	var openErr *ssh.OpenChannelError
 	if errors.As(err, &openErr) && (openErr.Reason == ssh.Prohibited || openErr.Reason == ssh.UnknownChannelType) {
-		return fmt.Errorf("%w: %v", ErrCommandRefused, openErr)
+		return fmt.Errorf("%w: %w", ErrCommandRefused, openErr)
 	}
 	return err
 }
@@ -371,17 +371,25 @@ func (output *commandOutput) execResult() ExecResult {
 // than maxLineBytes. When the command ends by itself the result is its exit
 // status. Canceling ctx closes only this command session.
 func (conn *Conn) StreamCommand(ctx context.Context, command string, maxLineBytes int, line func([]byte) bool) error {
-	return conn.streamCommand(ctx, command, maxLineBytes, false, false, line)
+	return conn.streamCommand(ctx, command, nil, maxLineBytes, false, false, line)
+}
+
+// StreamCommandInput runs one long-lived command like StreamCommand while
+// feeding input to its stdin and closing stdin after the last byte. The input
+// travels over the session channel rather than a pty, so a script reaches the
+// command intact instead of entering the shell command line.
+func (conn *Conn) StreamCommandInput(ctx context.Context, command string, input []byte, maxLineBytes int, line func([]byte) bool) error {
+	return conn.streamCommand(ctx, command, input, maxLineBytes, false, false, line)
 }
 
 // StreamCommandSkippingLongLines drains oversized lines without buffering them
 // or interrupting the command. It delivers only complete in-limit lines and
 // the final in-limit partial line, if any.
 func (conn *Conn) StreamCommandSkippingLongLines(ctx context.Context, command string, maxLineBytes int, line func([]byte) bool) error {
-	return conn.streamCommand(ctx, command, maxLineBytes, true, false, line)
+	return conn.streamCommand(ctx, command, nil, maxLineBytes, true, false, line)
 }
 
-func (conn *Conn) streamCommand(ctx context.Context, command string, maxLineBytes int, skipLongLines, agentForward bool, line func([]byte) bool) error {
+func (conn *Conn) streamCommand(ctx context.Context, command string, input []byte, maxLineBytes int, skipLongLines, agentForward bool, line func([]byte) bool) error {
 	if command == "" {
 		return errors.New("sshconn: empty command")
 	}
@@ -391,7 +399,7 @@ func (conn *Conn) streamCommand(ctx context.Context, command string, maxLineByte
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if conn.interactiveOnlySession() {
+	if conn.commandSessionsDisabled() {
 		return ErrCommandRefused
 	}
 	operation, cancel := context.WithCancel(ctx)
@@ -441,6 +449,9 @@ func (conn *Conn) streamCommand(ctx context.Context, command string, maxLineByte
 	stdout, err := session.StdoutPipe()
 	if err != nil {
 		return err
+	}
+	if len(input) > 0 {
+		session.Stdin = bytes.NewReader(input)
 	}
 	started := make(chan error, 1)
 	go func() {
@@ -510,5 +521,98 @@ func streamLines(reader *bufio.Reader, maxLineBytes int, skipLongLines bool, lin
 		if readErr != nil {
 			return false, nil
 		}
+	}
+}
+
+// PipeCommand runs one long-lived command on the authenticated server, the way
+// a script would: no terminal, stdin read from stdin and stdout written to
+// stdout, until the command exits or ctx ends. stdin is copied in the
+// background and the caller closes it when it is done with the command; the
+// command's exit does not wait for it. A non-zero exit is an *ssh.ExitError.
+func (conn *Conn) PipeCommand(ctx context.Context, command string, stdin io.Reader, stdout io.Writer) error {
+	if command == "" {
+		return errors.New("sshconn: empty command")
+	}
+	if command == "" {
+		return errors.New("sshconn: empty command")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if conn.commandSessionsDisabled() {
+		return ErrCommandRefused
+	}
+	if conn.ctx != nil {
+		select {
+		case <-conn.ctx.Done():
+			return ErrCanceled
+		default:
+		}
+	}
+	client, err := conn.SessionClient(ctx)
+	if err != nil {
+		return err
+	}
+	operationCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if conn.ctx != nil {
+		stop := context.AfterFunc(conn.ctx, cancel)
+		defer stop()
+	}
+	cancelError := func() error {
+		if conn.ctx != nil && conn.ctx.Err() != nil {
+			return ErrCanceled
+		}
+		return ctx.Err()
+	}
+	session, err := openCommandSession(operationCtx, client)
+	if err != nil {
+		if operationCtx.Err() != nil {
+			return cancelError()
+		}
+		return err
+	}
+	defer func() {
+		if operationCtx.Err() != nil {
+			go func() {
+				_ = session.Signal(ssh.SIGTERM)
+				session.Close()
+			}()
+		} else {
+			session.Close()
+		}
+	}()
+	session.Stdout = stdout
+	in, err := session.StdinPipe()
+	if err != nil {
+		return err
+	}
+	started := make(chan error, 1)
+	go func() {
+		if err := operationCtx.Err(); err != nil {
+			started <- err
+			return
+		}
+		started <- session.Start(command)
+	}()
+	select {
+	case err = <-started:
+	case <-operationCtx.Done():
+		return cancelError()
+	}
+	if err != nil {
+		return classifyCommandStartError(command, err)
+	}
+	go func() {
+		_, _ = io.Copy(in, stdin)
+		_ = in.Close()
+	}()
+	waited := make(chan error, 1)
+	go func() { waited <- session.Wait() }()
+	select {
+	case err = <-waited:
+		return err
+	case <-operationCtx.Done():
+		return cancelError()
 	}
 }

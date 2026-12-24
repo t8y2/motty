@@ -211,6 +211,11 @@ func (d *decoder) readGeometry(a *sys.IMFAttributes) {
 			}
 		}
 	}
+	if d.cfg.CodedFrame && d.codedW > 0 && d.codedH > 0 {
+		// AVC444 reads chroma from the coded padding, so keep the whole
+		// coded picture instead of the display aperture.
+		d.crop = rect{0, 0, d.codedW, d.codedH}
+	}
 	if d.staging != nil {
 		d.staging.Release()
 		d.staging = nil

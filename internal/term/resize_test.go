@@ -42,7 +42,7 @@ func TestResizeRestoresTheTextAfterNarrowingAndWideningAgain(t *testing.T) {
 
 func TestResizeKeepsCellMetadataThroughAReflow(t *testing.T) {
 	terminal := New(16, 3, 20)
-	terminal.SetClock(func() int64 { return 123 })
+	terminal.SetClockMillis(func() int64 { return 123 })
 	feed(terminal, "\x1b[31;44mabc界é\x1b]8;;https://example.test\x07LINK\x1b]8;;\x07")
 	before := terminal.Row(0)
 	cells := append([]Cell(nil), before.Cells...)
@@ -55,15 +55,15 @@ func TestResizeKeepsCellMetadataThroughAReflow(t *testing.T) {
 	if row := terminal.Row(1); len(row.Marks) != 1 || row.Marks[0] != (Mark{Col: 2, R: '́'}) {
 		t.Fatalf("combining mark = %+v", row.Marks)
 	}
-	if link, ok := terminal.LinksAt(BufferPosition{Line: 1, Column: 3}); !ok || link.Target != "https://example.test" {
+	if link, ok, _ := terminal.LinksAt(BufferPosition{Line: 1, Column: 3}); !ok || link.Target != "https://example.test" {
 		t.Fatalf("narrow OSC 8 link = %+v, %v", link, ok)
 	}
 	terminal.Resize(16, 3)
 	after := terminal.Row(0)
-	if !reflect.DeepEqual(after.Cells, cells) || !reflect.DeepEqual(after.Marks, marks) || after.Written != 123 {
+	if !reflect.DeepEqual(after.Cells, cells) || !reflect.DeepEqual(after.Marks, marks) || after.WrittenMillis != 123 {
 		t.Fatalf("rejoined row lost cells, marks or timestamp: %+v", after)
 	}
-	link, ok := terminal.LinksAt(BufferPosition{Line: 0, Column: 6})
+	link, ok, _ := terminal.LinksAt(BufferPosition{Line: 0, Column: 6})
 	if !ok || link.Target != "https://example.test" {
 		t.Fatalf("rejoined OSC 8 link = %+v, %v", link, ok)
 	}
@@ -294,6 +294,263 @@ func TestResizeKeepsASavedCursorInsideAShrunkenScreen(t *testing.T) {
 	}
 }
 
+// Shrinking the terminal vertically while a full-screen program (such as vim)
+// owns the alternate screen must push top main-screen rows into scrollback
+// relative to the saved main-screen cursor instead of discarding the bottom
+// rows. Otherwise exiting the alternate screen restores the cursor onto an
+// earlier line and the shell's next prompt overwrites it (#2693).
+func TestResizeShrinkUnderAlternateScreenPreservesSavedCursorRow(t *testing.T) {
+	terminal := New(20, 5, 20)
+	feed(terminal, "zero\r\n一二三四五\r\n六七八\r\nvi haha.txt\r\n")
+	// Cursor is now on the blank bottom row (row 4, col 0).
+	expectCursor(t, terminal, 0, 4)
+	feed(terminal, "\x1b[?1049h\x1b[Hvim screen")
+
+	// Shrink height by 2 rows while vim is active.
+	terminal.Resize(20, 3)
+	checkInvariants(t, terminal)
+
+	// Exit vim and print the next shell prompt without clearing to EOL.
+	feed(terminal, "\x1b[?1049l$ ")
+	checkInvariants(t, terminal)
+
+	expectText(t, terminal, "六七八\nvi haha.txt\n$")
+	expectCursor(t, terminal, 2, 2)
+	if terminal.Scrollback() != 2 {
+		t.Fatalf("scrollback = %d, want 2", terminal.Scrollback())
+	}
+}
+
+func TestResizeGrowUnderAlternateScreenRestoresHistoryForSavedCursor(t *testing.T) {
+	terminal := New(20, 5, 20)
+	feed(terminal, "zero\r\n一二三四五\r\n六七八\r\nvi haha.txt\r\n")
+	feed(terminal, "\x1b[?1049h\x1b[Hvim screen")
+
+	// Shrink then grow back to the original height while still in vim.
+	terminal.Resize(20, 3)
+	terminal.Resize(20, 5)
+	checkInvariants(t, terminal)
+
+	feed(terminal, "\x1b[?1049l$ ")
+	checkInvariants(t, terminal)
+
+	expectText(t, terminal, "zero\n一二三四五\n六七八\nvi haha.txt\n$")
+	expectCursor(t, terminal, 2, 4)
+	if terminal.Scrollback() != 0 {
+		t.Fatalf("scrollback = %d, want 0", terminal.Scrollback())
+	}
+}
+
+func TestResizeAdjustsMainSavedCursorWithHistoryShifts(t *testing.T) {
+	terminal := New(20, 5, 20)
+	feed(terminal, "row0\r\nrow1\r\nrow2\x1b7\r\nrow3\r\nrow4")
+	// Saved cursor is on row 2 ("row2"), live cursor is on row 4 ("row4").
+	terminal.Resize(20, 3)
+	// Rows 0 and 1 scrolled into history, so "row2" is now row 0.
+	feed(terminal, "\x1b8")
+	expectCursor(t, terminal, 4, 0)
+	if got := terminal.RowText(terminal.Cursor().Y); got != "row2" {
+		t.Fatalf("restored cursor row = %q, want %q", got, "row2")
+	}
+}
+
+func TestResizeShrinkGrowRoundTripPreservesSavedCursorAboveActive(t *testing.T) {
+	terminal := New(20, 5, 20)
+	feed(terminal, "row0\r\nrow1\x1b7\r\nrow2\r\nrow3\r\nrow4")
+	// Saved cursor is on row 1 ("row1"), active cursor is lower on row 4 ("row4").
+	terminal.Resize(20, 3)
+	checkInvariants(t, terminal)
+	// Row 1 moved into scrollback; growing back pulls it back to row 1.
+	terminal.Resize(20, 5)
+	checkInvariants(t, terminal)
+	feed(terminal, "\x1b8")
+	expectCursor(t, terminal, 4, 1)
+	if got := terminal.RowText(terminal.Cursor().Y); got != "row1" {
+		t.Fatalf("restored cursor row = %q, want %q", got, "row1")
+	}
+
+	// Restoring while the saved row is still in scrollback clamps safely to row 0.
+	feed(terminal, "\x1b[5;1H")
+	terminal.Resize(20, 3)
+	checkInvariants(t, terminal)
+	feed(terminal, "\x1b8")
+	checkInvariants(t, terminal)
+	expectCursor(t, terminal, 4, 0)
+}
+
+func TestResizeShrinkGrowRoundTripPreservesSavedCursorBelowActive(t *testing.T) {
+	terminal := New(20, 5, 20)
+	feed(terminal, "row0\r\nrow1\r\nrow2\r\nrow3\r\nrow4")
+	// Save cursor on bottom row 4, then move active cursor up to row 1.
+	feed(terminal, "\x1b[5;1H\x1b7\x1b[2;1H")
+
+	terminal.Resize(20, 3)
+	checkInvariants(t, terminal)
+	terminal.Resize(20, 5)
+	checkInvariants(t, terminal)
+
+	// Restoring must return to row 4 instead of landing on row 2 and overwriting it.
+	feed(terminal, "\x1b8NEW")
+	checkInvariants(t, terminal)
+	expectCursor(t, terminal, 3, 4)
+	if got := terminal.RowText(2); got != "row2" {
+		t.Fatalf("row 2 = %q, want %q", got, "row2")
+	}
+	if got := terminal.RowText(4); got != "NEW" {
+		t.Fatalf("row 4 = %q, want %q", got, "NEW")
+	}
+}
+
+func TestResizeShrinkScrollGrowPreservesSavedCursorInHistory(t *testing.T) {
+	terminal := New(20, 5, 20)
+	feed(terminal, "row0\r\nrow1\x1b7\r\nrow2\r\nrow3\r\nrow4")
+	// Shrink pushes row0 and row1 into scrollback (saved row1 is at -1).
+	terminal.Resize(20, 3)
+	checkInvariants(t, terminal)
+
+	// Normal output scrolling pushes row2 into scrollback too (saved row1 is now at -2).
+	feed(terminal, "\r\nrow5")
+	checkInvariants(t, terminal)
+
+	// Growing back pulls row1 and row2 onto rows 0 and 1; restoring must land on row1.
+	terminal.Resize(20, 5)
+	checkInvariants(t, terminal)
+	feed(terminal, "\x1b8")
+	checkInvariants(t, terminal)
+	expectCursor(t, terminal, 4, 0)
+	if got := terminal.RowText(terminal.Cursor().Y); got != "row1" {
+		t.Fatalf("restored cursor row = %q, want %q", got, "row1")
+	}
+}
+
+func TestResizeUnderAlt47And1047IgnoresUnrelatedOldSavedCursor(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		enter      string
+		leave      string
+		scrollback int
+	}{
+		{name: "47_with_history", enter: "\x1b[?47h", leave: "\x1b[?47l", scrollback: 2},
+		{name: "47_zero_history", enter: "\x1b[?47h", leave: "\x1b[?47l", scrollback: 0},
+		{name: "1047_with_history", enter: "\x1b[?1047h", leave: "\x1b[?1047l", scrollback: 2},
+		{name: "1047_zero_history", enter: "\x1b[?1047h", leave: "\x1b[?1047l", scrollback: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			terminal := New(20, 5, tc.scrollback)
+			// Fill history if enabled so any spurious push would evict older output.
+			if tc.scrollback > 0 {
+				feed(terminal, "hist0\r\nhist1\r\n\r\n\r\n\r\n\r\n")
+				if terminal.Scrollback() != tc.scrollback {
+					t.Fatalf("initial scrollback = %d, want %d", terminal.Scrollback(), tc.scrollback)
+				}
+			}
+			beforeScrolled := terminal.scrolled
+			// Save an unrelated cursor on the bottom row, then clear screen and
+			// write two rows at the top leaving the bottom rows empty.
+			feed(terminal, "\x1b[5;1H\x1b7")
+			feed(terminal, "\x1b[H\x1b[0Jtop0\r\ntop1")
+			feed(terminal, tc.enter+"\x1b[Halt")
+
+			terminal.Resize(20, 3)
+			checkInvariants(t, terminal)
+			if terminal.scrolled != beforeScrolled {
+				t.Fatalf("unrelated saved cursor pushed %d rows into history", terminal.scrolled-beforeScrolled)
+			}
+
+			feed(terminal, tc.leave)
+			checkInvariants(t, terminal)
+			expectText(t, terminal, "top0\ntop1")
+		})
+	}
+}
+
+func TestResizeHorizontalUnderAlternateScreenPreservesMainCursorColumn(t *testing.T) {
+	t.Run("narrow_then_exit", func(t *testing.T) {
+		terminal := New(20, 5, 20)
+		feed(terminal, "abcdefghijklmnop\x1b[?1049h\x1b[Halt")
+
+		terminal.Resize(8, 5)
+		checkInvariants(t, terminal)
+
+		feed(terminal, "\x1b[?1049lX")
+		checkInvariants(t, terminal)
+
+		expectText(t, terminal, "abcdefgh\nijklmnop\nX")
+		expectCursor(t, terminal, 1, 2)
+	})
+
+	t.Run("midline_cursor_narrow_then_exit", func(t *testing.T) {
+		terminal := New(20, 5, 20)
+		feed(terminal, "abcdefghijklmnop\x1b[11G\x1b[?1049h\x1b[Halt")
+
+		terminal.Resize(8, 5)
+		checkInvariants(t, terminal)
+
+		feed(terminal, "\x1b[?1049l")
+		checkInvariants(t, terminal)
+
+		expectText(t, terminal, "abcdefgh\nijklmnop")
+		expectCursor(t, terminal, 2, 1)
+	})
+
+	t.Run("narrow_then_widen_before_exit", func(t *testing.T) {
+		terminal := New(20, 5, 20)
+		feed(terminal, "abcdefghijklmnop\x1b[?1049h\x1b[Halt")
+
+		terminal.Resize(8, 5)
+		terminal.Resize(20, 5)
+		checkInvariants(t, terminal)
+
+		feed(terminal, "\x1b[?1049lX")
+		checkInvariants(t, terminal)
+
+		expectText(t, terminal, "abcdefghijklmnopX")
+		expectCursor(t, terminal, 17, 0)
+	})
+
+	t.Run("narrow_and_shrink_height_then_exit", func(t *testing.T) {
+		terminal := New(20, 5, 20)
+		feed(terminal, "r0\r\nr1\r\nr2\r\nr3\r\nabcdefghijklmnop\x1b[?1049h\x1b[Halt")
+
+		terminal.Resize(8, 3)
+		checkInvariants(t, terminal)
+
+		feed(terminal, "\x1b[?1049l$ ")
+		checkInvariants(t, terminal)
+
+		expectText(t, terminal, "abcdefgh\nijklmnop\n$")
+		expectCursor(t, terminal, 2, 2)
+	})
+
+	t.Run("1048_saved_cursor_under_1047_narrow_then_exit", func(t *testing.T) {
+		terminal := New(20, 5, 20)
+		feed(terminal, "abcdefghijklmnop\x1b[15G\x1b[?1048h\r\nnext\x1b[?1047h\x1b[Halt")
+
+		terminal.Resize(8, 5)
+		checkInvariants(t, terminal)
+
+		feed(terminal, "\x1b[?1047l\x1b[?1048l")
+		checkInvariants(t, terminal)
+
+		expectCursor(t, terminal, 6, 1)
+	})
+
+	t.Run("pending_wrap_clears_across_width_change", func(t *testing.T) {
+		terminal := New(8, 5, 20)
+		feed(terminal, "01234567\x1b[?1049h\x1b[Halt")
+
+		terminal.Resize(20, 5)
+		checkInvariants(t, terminal)
+
+		feed(terminal, "\x1b[?1049lX")
+		checkInvariants(t, terminal)
+		if terminal.Row(0).Wrapped {
+			t.Fatal("row 0 remained soft-wrapped after widening cleared pending wrap")
+		}
+		expectText(t, terminal, "0123456X")
+	})
+}
+
 // The same clamp for a DECSC saved cursor on the main screen.
 func TestResizeClampsASavedCursorTheShrunkScreenDoesNotHave(t *testing.T) {
 	terminal := New(20, 40, 20)
@@ -340,4 +597,153 @@ func TestResizeDoesNotRewrapTheBlanksAProgramFilledARowWith(t *testing.T) {
 		}
 		checkInvariants(t, terminal)
 	}
+}
+
+// A program such as apt pins a progress bar below a DECSTBM scroll region
+// (1..rows-1). Toggling a side panel changes only the column count: the
+// scroll region must stay intact so later output cannot cross into the bar,
+// overwrite it, or scroll a stale copy into history (#3848).
+func TestResizePreservesScrollRegionOnColumnOnlyResize(t *testing.T) {
+	terminal := New(80, 8, 100)
+	feed(terminal, "line1\r\nline2\r\nline3\r\nline4\r\nline5\r\nline6\r\n")
+	feed(terminal, "*** zabbix_server.conf (Y/I/N/O/D/Z) ? ")
+	bar80 := "\x1b7\x1b[1;7r\x1b[8;1f\x1b[42mProgress: [ 72%] \x1b[49m[\x1b[47m" +
+		strings.Repeat(" ", 42) + "\x1b[49m" + strings.Repeat(" ", 18) + "]\x1b8"
+	bar50 := "\x1b7\x1b[1;7r\x1b[8;1f\x1b[42mProgress: [ 72%] \x1b[49m[\x1b[47m" +
+		strings.Repeat(" ", 21) + "\x1b[49m" + strings.Repeat(" ", 9) + "]\x1b8"
+	feed(terminal, bar80)
+
+	terminal.Resize(50, 8)
+	if terminal.top != 0 || terminal.bot != 6 {
+		t.Fatalf("after narrow resize: margins = %d..%d, want 0..6", terminal.top, terminal.bot)
+	}
+	if terminal.Row(7).Wrapped {
+		t.Fatal("pinned status bar row was marked wrapped on column-only shrink")
+	}
+	if terminal.cy != 6 {
+		t.Fatalf("after narrow resize: cy = %d, want 6", terminal.cy)
+	}
+	checkInvariants(t, terminal)
+
+	feed(terminal, bar50)
+	terminal.Resize(80, 8)
+	if terminal.top != 0 || terminal.bot != 6 {
+		t.Fatalf("after widen resize: margins = %d..%d, want 0..6", terminal.top, terminal.bot)
+	}
+
+	// Output arriving before apt redraws must scroll within 0..6 and leave the
+	// pinned bar untouched on row 7.
+	feed(terminal, "\r\nSetting up zabbix-nginx-conf ...\r\nSetting up zabbix-agent ...")
+	if terminal.cy != 6 {
+		t.Fatalf("after dpkg output: cy = %d, want 6", terminal.cy)
+	}
+	plainRow := func(y int) string {
+		var b strings.Builder
+		for _, c := range terminal.Row(y).Cells {
+			if c.R != 0 {
+				b.WriteRune(c.R)
+			} else {
+				b.WriteByte(' ')
+			}
+		}
+		return strings.TrimRight(b.String(), " ")
+	}
+	if got := plainRow(7); !strings.HasPrefix(got, "Progress: [ 72%]") {
+		t.Fatalf("row 7 = %q, want pinned progress bar", got)
+	}
+	for y := 0; y < 7; y++ {
+		if strings.Contains(plainRow(y), "Progress:") {
+			t.Fatalf("row %d unexpectedly contains duplicated progress bar: %q", y, plainRow(y))
+		}
+	}
+	checkInvariants(t, terminal)
+
+	// Changing rows still resets the scroll region to the full screen.
+	terminal.Resize(80, 10)
+	if terminal.top != 0 || terminal.bot != 9 {
+		t.Fatalf("after row resize: margins = %d..%d, want 0..9", terminal.top, terminal.bot)
+	}
+	checkInvariants(t, terminal)
+}
+
+func TestResizeColumnShrinkWrapsScrollRegionWithoutDisplacingPinnedFooter(t *testing.T) {
+	terminal := New(80, 8, 100)
+	feed(terminal, "l1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\n")
+	feed(terminal, "Setting up a-very-long-package-name-that-wraps-when-narrowed ...")
+	feed(terminal, "\x1b7\x1b[1;7r\x1b[8;1f\x1b[42mProgress: [ 27%] \x1b[49m[   ]\x1b8")
+
+	terminal.Resize(40, 8)
+	if terminal.top != 0 || terminal.bot != 6 {
+		t.Fatalf("margins = %d..%d, want 0..6", terminal.top, terminal.bot)
+	}
+	if terminal.cy != 6 {
+		t.Fatalf("cy = %d, want 6 (inside scroll region)", terminal.cy)
+	}
+	var b strings.Builder
+	for _, c := range terminal.Row(7).Cells {
+		if c.R != 0 {
+			b.WriteRune(c.R)
+		} else {
+			b.WriteByte(' ')
+		}
+	}
+	if got := strings.TrimRight(b.String(), " "); !strings.HasPrefix(got, "Progress: [ 27%]") {
+		t.Fatalf("pinned footer row 7 = %q, want progress bar", got)
+	}
+	checkInvariants(t, terminal)
+}
+
+func TestResizeKeepsFooterPinnedWhenCursorIsTemporarilyInFooter(t *testing.T) {
+	terminal := New(80, 8, 100)
+	feed(terminal, "l1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\n")
+	feed(terminal, "Setting up a-very-long-package-name-that-wraps-when-narrowed ...")
+	// Cursor moved to footer row 7 to draw the bar, before restoring with ESC 8.
+	feed(terminal, "\x1b7\x1b[1;7r\x1b[8;1f\x1b[42mProgress: [ 72%] \x1b[49m[   ]")
+
+	terminal.Resize(40, 8)
+	if terminal.top != 0 || terminal.bot != 6 {
+		t.Fatalf("margins = %d..%d, want 0..6", terminal.top, terminal.bot)
+	}
+	if terminal.cy != 7 {
+		t.Fatalf("cy = %d, want 7 (kept on footer row)", terminal.cy)
+	}
+	if terminal.Row(7).Wrapped {
+		t.Fatal("footer row was wrapped while cursor was temporarily in it")
+	}
+	var row6 strings.Builder
+	for _, c := range terminal.Row(6).Cells {
+		if c.R != 0 {
+			row6.WriteRune(c.R)
+		} else {
+			row6.WriteByte(' ')
+		}
+	}
+	if got := strings.TrimRight(row6.String(), " "); !strings.Contains(got, "narrowed ...") {
+		t.Fatalf("row 6 = %q, want wrapped continuation containing %q", got, "narrowed ...")
+	}
+	if terminal.main.saved.y != 6 {
+		t.Fatalf("saved.y = %d, want 6 (inside scroll region, not on footer row 7)", terminal.main.saved.y)
+	}
+	feed(terminal, "\x1b8")
+	if terminal.cy != 6 {
+		t.Fatalf("after ESC 8: cy = %d, want 6", terminal.cy)
+	}
+	checkInvariants(t, terminal)
+}
+
+func TestResizeRowAndColumnChangeReflowsFormerFooter(t *testing.T) {
+	terminal := New(40, 6, 100)
+	feed(terminal, "top\r\n")
+	feed(terminal, "\x1b7\x1b[1;5r\x1b[6;1f0123456789abcdefghij\x1b8")
+
+	// Changing both cols and rows resets margins, so the former footer becomes
+	// ordinary content and must reflow with the rest of the screen.
+	terminal.Resize(10, 8)
+	if terminal.top != 0 || terminal.bot != 7 {
+		t.Fatalf("margins = %d..%d, want 0..7", terminal.top, terminal.bot)
+	}
+	if !terminal.Row(5).Wrapped {
+		t.Fatal("former footer row was not reflowed on simultaneous row+column resize")
+	}
+	checkInvariants(t, terminal)
 }

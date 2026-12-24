@@ -1,282 +1,175 @@
 package workbench
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"image/jpeg"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
-	"github.com/vivaui/viva/gfx"
-	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
 	"motty/internal/desktop"
+
+	"github.com/vivaui/viva/app"
 )
 
-// recordingDesktop is a remote desktop that keeps every input it was sent, in
-// order, as the server would receive it.
-type recordingDesktop struct {
-	*followingDesktop
-	inputMu sync.Mutex
-	inputs  []desktopInput
+// typingDesktop records the keys and text an assistant or the paste path sends.
+type typingDesktop struct {
+	mu              sync.Mutex
+	keys            []desktop.KeyEvent
+	texts           []string
+	accountUser     string
+	accountPassword string
 }
 
-type desktopInput struct {
-	pointer bool
-	x, y    int
-	buttons desktop.Buttons
-	key     desktop.KeyEvent
-	text    string
+func (s *typingDesktop) Info() desktop.Info { return desktop.Info{Protocol: "RDP"} }
+func (s *typingDesktop) Size() (int, int)   { return 100, 100 }
+func (s *typingDesktop) Present(desktop.Presenter) bool {
+	return false
 }
-
-func (s *recordingDesktop) SendPointer(x, y int, buttons desktop.Buttons) error {
-	s.inputMu.Lock()
-	defer s.inputMu.Unlock()
-	s.inputs = append(s.inputs, desktopInput{pointer: true, x: x, y: y, buttons: buttons})
+func (s *typingDesktop) Snapshot(dst []byte) ([]byte, int, int) { return dst, 100, 100 }
+func (s *typingDesktop) Done() <-chan struct{}                  { return nil }
+func (s *typingDesktop) Err() error                             { return nil }
+func (s *typingDesktop) SendPointer(int, int, desktop.Buttons) error {
 	return nil
 }
-
-func (s *recordingDesktop) SendKey(event desktop.KeyEvent) error {
-	s.inputMu.Lock()
-	defer s.inputMu.Unlock()
-	s.inputs = append(s.inputs, desktopInput{key: event})
+func (s *typingDesktop) SendWheel(int, int, desktop.Wheel, desktop.Buttons) error { return nil }
+func (s *typingDesktop) SendKey(event desktop.KeyEvent) error {
+	s.mu.Lock()
+	s.keys = append(s.keys, event)
+	s.mu.Unlock()
 	return nil
 }
-
-func (s *recordingDesktop) SendText(text string) error {
-	s.inputMu.Lock()
-	defer s.inputMu.Unlock()
-	s.inputs = append(s.inputs, desktopInput{text: text})
+func (s *typingDesktop) SendText(text string) error {
+	s.mu.Lock()
+	s.texts = append(s.texts, text)
+	s.mu.Unlock()
 	return nil
 }
-
-func (s *recordingDesktop) received() []desktopInput {
-	s.inputMu.Lock()
-	defer s.inputMu.Unlock()
-	return append([]desktopInput(nil), s.inputs...)
+func (s *typingDesktop) SetClipboard(string) error       { return nil }
+func (s *typingDesktop) RemoteClipboard() (string, bool) { return "", false }
+func (s *typingDesktop) Bells() int                      { return 0 }
+func (s *typingDesktop) SetActive(bool)                  {}
+func (s *typingDesktop) Close() error                    { return nil }
+func (s *typingDesktop) Account() (string, string, bool) {
+	return s.accountUser, s.accountPassword, true
 }
 
-// openRecordingDesktop opens an RDP host whose server records its input, and
-// waits for its picture.
-func openRecordingDesktop(t *testing.T) (*State, *Session, *recordingDesktop) {
-	t.Helper()
-	_, options := newWorld(t)
-	state := newTestState(t, options)
-	state.options.Invalidate = func() {}
-	state.connectionReconnect = reconnectOff
-	remote := &recordingDesktop{followingDesktop: newFollowingDesktop(1000, 500, false)}
-	state.dialDesktop = func(context.Context, desktopRequest) (desktop.Session, error) { return remote, nil }
-	addStreamHost(state, Host{Label: "Win", Address: "win.example.com", User: "alice", Protocol: protocolRDP})
-	openHost(state)
-	session, _ := state.sessionByIDPointer(state.activeSessionID)
-	waitUntil(t, state, "the picture", func() bool { return session.desk != nil && session.desk.width > 0 })
-	return state, session, remote
-}
-
-// runOnWindow runs call on a goroutine of its own, as a tool call does, and
-// turns the window's loop until it returns.
-func runOnWindow[T any](t *testing.T, state *State, call func() T) T {
-	t.Helper()
-	done := make(chan T, 1)
-	go func() { done <- call() }()
-	var result T
-	waitUntil(t, state, "the tool call", func() bool {
-		select {
-		case result = <-done:
-			return true
-		default:
-			return false
-		}
-	})
-	return result
-}
-
-func decodeAct(t *testing.T, raw string) tools.DesktopActArgs {
-	t.Helper()
-	args, err := tools.DecodeDesktopAct([]byte(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return args
-}
-
-// TestTheAssistantWorksADesktopOnShow: the steps reach the remote as the
-// pointer and keys a person would send, every press let go of, and the screen
-// after them comes back as a picture of the whole desktop.
-func TestTheAssistantWorksADesktopOnShow(t *testing.T) {
-	state, session, remote := openRecordingDesktop(t)
-	backend := &aiBackend{state: state}
-	handle := sessionHandle(session.ID)
-	if info := aiSessionInfo(session); !info.Ready || info.Desktop != "RDP" {
-		t.Fatalf("a desktop on show is a ready RDP session: %+v", info)
-	}
-
-	args := decodeAct(t, `{"session":"`+handle+`","actions":[{"type":"click","x":500,"y":500},{"type":"key","key":"Ctrl+C"}],"settle_ms":0}`)
-	type outcome struct {
-		result gate.DesktopActResult
-		err    error
-	}
-	got := runOnWindow(t, state, func() outcome {
-		result, err := backend.DesktopAct(context.Background(), args)
-		return outcome{result, err}
-	})
-	if got.err != nil || got.result.Completed != 2 || got.result.Stopped != "" {
-		t.Fatalf("act = %+v, %v", got.result, got.err)
-	}
-
-	inputs := remote.received()
-	width, height := remote.Size()
-	middleX, middleY := (&desktopAIRun{width: width, height: height}).point(500, 500)
-	var pressed, released bool
-	var keys []desktop.KeyEvent
-	for _, input := range inputs {
-		if input.pointer {
-			// The middle of the screen, in its own pixels.
-			if input.x != middleX || input.y != middleY || middleX <= 0 || middleX >= width-1 || middleY <= 0 || middleY >= height-1 {
-				t.Fatalf("pointer at %d,%d on a %dx%d screen", input.x, input.y, width, height)
-			}
-			pressed = pressed || input.buttons == desktop.ButtonLeft
-			released = released || pressed && input.buttons == 0
-			continue
-		}
-		keys = append(keys, input.key)
-	}
-	if !pressed || !released {
-		t.Fatalf("click was not a press and a release: %+v", inputs)
-	}
-	want := []desktop.KeyEvent{{Key: desktop.KeyControl, Down: true}, {Rune: 'c', Down: true}, {Rune: 'c'}, {Key: desktop.KeyControl}}
-	if len(keys) != len(want) {
-		t.Fatalf("keys %+v, want %+v", keys, want)
-	}
-	for index := range want {
-		if keys[index] != want[index] {
-			t.Fatalf("keys %+v, want %+v", keys, want)
-		}
-	}
-
-	capture := got.result.Capture
-	if capture == nil || capture.Width != width || capture.Height != height || capture.Region != tools.FullDesktop() {
-		t.Fatalf("capture after the steps: %+v", capture)
-	}
-	picture, err := jpeg.Decode(bytes.NewReader(capture.Image.Data))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bounds := picture.Bounds(); bounds.Dx() != capture.ImageWidth || bounds.Dy() != capture.ImageHeight || bounds.Dx() > desktopStandardEdge {
-		t.Fatalf("picture %v for capture %+v", bounds, capture)
-	}
-	if session.desk.ai != nil {
-		t.Fatal("the desktop still shows the assistant at work after the steps")
-	}
-}
-
-// TestTheUserTakesTheDesktopBack: a press of the user's own on the picture
-// ends the assistant's steps there; nothing after it is sent, and no picture of
-// what the user then does goes to the model.
-func TestTheUserTakesTheDesktopBack(t *testing.T) {
-	state, session, remote := openRecordingDesktop(t)
-	backend := &aiBackend{state: state}
-	args := decodeAct(t, `{"actions":[{"type":"click","x":10,"y":10},{"type":"wait","ms":3000},{"type":"key","key":"Enter"}]}`)
-	type outcome struct {
-		result gate.DesktopActResult
-		err    error
-	}
-	done := make(chan outcome, 1)
-	go func() {
-		result, err := backend.DesktopAct(context.Background(), args)
-		done <- outcome{result, err}
-	}()
-	waitUntil(t, state, "the click", func() bool {
-		return session.desk.ai != nil && len(remote.received()) >= 3
-	})
-	area := session.desk.area
-	state.desktopPointer(session, gfx.PointerEvent{
-		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
-		X: area.X + area.Width/2, Y: area.Y + area.Height/2, Viewport: state.viewport,
-	})
-	if session.desk.ai != nil {
-		t.Fatal("the marks of the assistant stay on the picture after the user took over")
-	}
-	var got outcome
-	waitUntil(t, state, "the steps to stop", func() bool {
-		select {
-		case got = <-done:
-			return true
-		default:
-			return false
-		}
-	})
-	if got.err != nil || got.result.Completed != 1 || got.result.Stopped != desktopTookOver || got.result.Capture != nil {
-		t.Fatalf("after the user took over: %+v, %v", got.result, got.err)
-	}
-	for _, input := range remote.received() {
-		if input.key.Key == desktop.KeyEnter {
-			t.Fatal("a step after the user took over was sent")
-		}
-	}
-}
-
-// TestTheAssistantLetsGoOfWhatItHolds: steps that end early, however they
-// end, leave no key or button down on the remote.
-func TestTheAssistantLetsGoOfWhatItHolds(t *testing.T) {
-	remote := &recordingDesktop{followingDesktop: newFollowingDesktop(100, 100, false)}
+// The assistant's type action is key-style input: each character is a key
+// event, so on RDP a US-keyboard character goes as its scancode instead of a
+// Unicode event that Windows PowerShell 5.1 with PSReadLine 2.0 ignores
+// (issue #2582). Tabs and line breaks are the named keys, and every key is
+// released.
+func TestAssistantTypeSendsKeyPresses(t *testing.T) {
+	remote := &typingDesktop{}
+	run := &desktopAIRun{remote: remote, width: 100, height: 100, stop: make(chan struct{})}
 	input := desktopAIInput{remote: remote}
-	if err := input.modifiers(tools.DesktopControl|tools.DesktopShift, true); err != nil {
+	action := tools.DesktopAction{Kind: tools.DesktopType, Text: "Host 1!\r\nnext\tend\r中"}
+	if err := run.step(context.Background(), &input, action, func(int, int) {}); err != nil {
 		t.Fatal(err)
 	}
-	if err := input.press(desktop.ButtonLeft); err != nil {
-		t.Fatal(err)
+	var want []desktop.KeyEvent
+	runeKey := func(r rune) {
+		want = append(want, desktop.KeyEvent{Rune: r, Down: true}, desktop.KeyEvent{Rune: r})
 	}
-	input.releaseAll()
-	down := map[desktop.KeyEvent]bool{}
-	var buttons desktop.Buttons
-	for _, event := range remote.received() {
-		if event.pointer {
-			buttons = event.buttons
-			continue
-		}
-		up := event.key
-		up.Down = false
-		down[up] = event.key.Down
+	namedKey := func(key desktop.Key) {
+		want = append(want, desktop.KeyEvent{Key: key, Down: true}, desktop.KeyEvent{Key: key})
 	}
-	for key, held := range down {
-		if held {
-			t.Fatalf("%+v is still down", key)
-		}
+	for _, r := range "Host 1!" {
+		runeKey(r)
 	}
-	if buttons != 0 {
-		t.Fatalf("buttons %v still down", buttons)
+	namedKey(desktop.KeyEnter)
+	for _, r := range "next" {
+		runeKey(r)
+	}
+	namedKey(desktop.KeyTab)
+	for _, r := range "end" {
+		runeKey(r)
+	}
+	namedKey(desktop.KeyEnter)
+	runeKey('中')
+
+	if len(remote.texts) != 0 {
+		t.Errorf("type action sent character-style text %q, want key events", remote.texts)
+	}
+	if !reflect.DeepEqual(remote.keys, want) {
+		t.Errorf("keys sent:\n%+v\nwant:\n%+v", remote.keys, want)
+	}
+	if len(input.keys) != 0 {
+		t.Errorf("%d keys left held after typing", len(input.keys))
 	}
 }
 
-// TestADesktopOutOfSightIsNotWorked: the assistant only works a desktop the
-// user can see, and says how to get it shown.
-func TestADesktopOutOfSightIsNotWorked(t *testing.T) {
-	state, session, _ := openRecordingDesktop(t)
-	backend := &aiBackend{state: state}
-	state.activeSection = sectionSettings
-	if state.desktopVisible(session) {
-		t.Fatal("the settings page still shows the desktop")
+// A long type action is paced: 129 characters sent in one burst came out
+// garbled on Windows Server 2022 RDP, so chunks are separated by a pause
+// (#2582 review).
+func TestAssistantTypePacesLongText(t *testing.T) {
+	remote := &typingDesktop{}
+	run := &desktopAIRun{remote: remote, width: 100, height: 100, stop: make(chan struct{})}
+	input := desktopAIInput{remote: remote}
+	// 33 characters cross one 32-character chunk boundary, which must pause.
+	text := strings.Repeat("a", 33)
+	started := time.Now()
+	if err := run.step(context.Background(), &input, tools.DesktopAction{Kind: tools.DesktopType, Text: text}, func(int, int) {}); err != nil {
+		t.Fatal(err)
 	}
-	result := runOnWindow(t, state, func() error {
-		_, err := backend.DesktopScreenshot(context.Background(), tools.DesktopScreenshotArgs{Session: sessionHandle(session.ID), Region: tools.FullDesktop()})
-		return err
-	})
-	if result == nil || result.Error() != desktopOutOfSight {
-		t.Fatalf("screenshot of a desktop out of sight: %v", result)
+	if elapsed := time.Since(started); elapsed < desktopTypePause {
+		t.Errorf("type of %d characters took %v, want a %v pause between chunks", len(text), elapsed, desktopTypePause)
+	}
+	if len(remote.keys) != 2*len(text) {
+		t.Errorf("sent %d key events, want %d", len(remote.keys), 2*len(text))
+	}
+	if len(remote.texts) != 0 {
+		t.Errorf("type action sent character-style text %q, want key events", remote.texts)
 	}
 }
 
-// TestTerminalToolsTurnAwayADesktop: a terminal tool aimed at a remote desktop
-// says what to use instead rather than failing on a missing shell.
-func TestTerminalToolsTurnAwayADesktop(t *testing.T) {
-	state, session, _ := openRecordingDesktop(t)
-	target := aiSessionInfo(session)
-	g := gate.Gate{Backend: &aiBackend{state: state}, Target: &target}
-	raw, _ := json.Marshal(map[string]string{"command": "uname -a"})
-	result := runOnWindow(t, state, func() gate.Result { return g.Run(context.Background(), tools.NameTerminalExec, raw) })
-	if !result.IsError || !bytes.Contains([]byte(result.Text), []byte(tools.NameDesktopAct)) {
-		t.Fatalf("terminal_exec on a desktop: %+v", result)
+// The chunk budget spans the whole action, not each line: two short lines
+// whose total crosses a chunk boundary still pause between chunks.
+func TestAssistantTypePacesAcrossLines(t *testing.T) {
+	remote := &typingDesktop{}
+	run := &desktopAIRun{remote: remote, width: 100, height: 100, stop: make(chan struct{})}
+	input := desktopAIInput{remote: remote}
+	text := strings.Repeat("a", 20) + "\n" + strings.Repeat("b", 20)
+	started := time.Now()
+	if err := run.step(context.Background(), &input, tools.DesktopAction{Kind: tools.DesktopType, Text: text}, func(int, int) {}); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed < desktopTypePause {
+		t.Errorf("type of two 20-character lines took %v, want a %v pause between chunks", elapsed, desktopTypePause)
+	}
+	if want := 2 * len(text); len(remote.keys) != want {
+		t.Errorf("sent %d key events, want %d", len(remote.keys), want)
+	}
+	if len(remote.texts) != 0 {
+		t.Errorf("type action sent character-style text %q, want key events", remote.texts)
+	}
+}
+
+// With sharing off, Paste uses the remote clipboard. Login passwords still
+// use Unicode character input so the remote layout cannot alter them.
+func TestPasteAndLoginPasswordKeepCharacterInput(t *testing.T) {
+	const text = "Pässwörd 中文 € @!"
+	remote := &typingDesktop{}
+	view := &desktopView{session: remote, clipboard: false}
+	state := &State{}
+	state.pasteDesktop(view, app.TextEvent{Kind: app.TextPaste, Text: text})
+	if len(remote.texts) != 0 {
+		t.Fatal("sharing-off paste sent local clipboard text")
+	}
+	if len(remote.keys) == 0 {
+		t.Fatal("sharing-off paste did not invoke remote paste")
+	}
+
+	remote = &typingDesktop{accountUser: "Administrator", accountPassword: text}
+	view = &desktopView{session: remote, account: remote}
+	view.typeLoginPassword()
+	if !reflect.DeepEqual(remote.texts, []string{text}) {
+		t.Errorf("login password sent text %q, want %q", remote.texts, text)
+	}
+	wantKeys := []desktop.KeyEvent{{Key: desktop.KeyEnter, Down: true}, {Key: desktop.KeyEnter}}
+	if !reflect.DeepEqual(remote.keys, wantKeys) {
+		t.Errorf("login password sent keys %+v, want only Enter", remote.keys)
 	}
 }

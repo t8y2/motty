@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/vivaui/viva/app"
@@ -63,6 +64,85 @@ type sshSyncLink struct {
 	// it, or they were made only to be the hop of a ProxyJump.
 	Detached bool          `json:"detached,omitempty"`
 	Base     sshSyncFields `json:"base"`
+	// AcceptNewHostKeys is the StrictHostKeyChecking the file sets for the
+	// alias. It is kept here, on this computer, not on the host: it holds only
+	// while the host follows this file.
+	AcceptNewHostKeys *bool `json:"accept_new_host_keys,omitempty"`
+}
+
+// syncedHostKeys is the StrictHostKeyChecking of the hosts that follow the
+// synced SSH config, by catalog ID. askAll is for a sync file that cannot be
+// read: what it holds is not known, so every host asks.
+type syncedHostKeys struct {
+	accept map[string]bool
+	askAll bool
+}
+
+// readSyncedHostKeys reads the sync file at path. No file is no synced host.
+func readSyncedHostKeys(path string) syncedHostKeys {
+	data, err := os.ReadFile(path)
+	// A page has no sync file: its files are not there to read.
+	if errors.Is(err, os.ErrNotExist) || err != nil && runtime.GOOS == "js" {
+		return syncedHostKeys{}
+	}
+	var file sshSyncFile
+	if err != nil || json.Unmarshal(data, &file) != nil || file.Version > sshSyncFileVersion {
+		return syncedHostKeys{askAll: true}
+	}
+	return syncedHostKeys{accept: syncedAcceptNewHostKeys(file)}
+}
+
+// syncedHostKeysNow uses the latest disk policy, including another window's
+// writes. Only a local change to ask that could not be saved overrides it.
+func (state *State) syncedHostKeysNow() syncedHostKeys {
+	synced := readSyncedHostKeys(state.sshSyncStorePath())
+	view := &state.sshSync
+	if view.blocked && state.syncLeader() == state {
+		synced.askAll = true
+	}
+	if !view.loaded || synced.askAll {
+		return synced
+	}
+	var written sshSyncFile
+	if len(view.written) > 0 && json.Unmarshal(view.written, &written) != nil {
+		return synced
+	}
+	before := syncedAcceptNewHostKeys(written)
+	here := syncedAcceptNewHostKeys(view.file)
+	ask := func(id string) {
+		if synced.accept == nil {
+			synced.accept = make(map[string]bool)
+		}
+		synced.accept[id] = false
+	}
+	for id, accept := range before {
+		if accept && !here[id] {
+			ask(id)
+		}
+	}
+	for id, accept := range here {
+		if !accept {
+			if previous, ok := before[id]; !ok || previous {
+				ask(id)
+			}
+		}
+	}
+	return synced
+}
+
+// syncedAcceptNewHostKeys maps the catalog ID of each host following file to
+// the StrictHostKeyChecking the file sets for it.
+func syncedAcceptNewHostKeys(file sshSyncFile) map[string]bool {
+	if !file.Enabled {
+		return nil
+	}
+	accept := make(map[string]bool)
+	for _, link := range file.Links {
+		if link.live() && link.AcceptNewHostKeys != nil {
+			accept[link.ID] = *link.AcceptNewHostKeys
+		}
+	}
+	return accept
 }
 
 // live reports whether the file holds this link's alias.

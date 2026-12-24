@@ -43,6 +43,8 @@ func (state *State) declareNewTabPage(bounds gfx.Rect) {
 	chrome := &state.chrome
 	chrome.newTabBadges = chrome.newTabBadges[:0]
 	chrome.newTabShells = ui.Box{}
+	chrome.newTabAdd = ui.Box{}
+	chrome.newTabAll = ui.Box{}
 	chrome.newTabShown = min(newTabCardWidth, bounds.Width-48) >= 200
 	if !chrome.newTabShown {
 		ui.Column().Fill().Background(pal.workspace)
@@ -53,6 +55,9 @@ func (state *State) declareNewTabPage(bounds gfx.Rect) {
 	room := int((bounds.Height - newTabTitle - newTabFooter - 48) / newTabRowHeight)
 	rows := min(max(room, 1), newTabMaxHosts+1)
 	hosts := min(rows-1, len(state.hosts))
+	if state.terminalOnly {
+		hosts = 0
+	}
 	state.orderNewTabHosts(hosts)
 	local := localHost(m.LocalTerminalTitle)
 
@@ -69,15 +74,18 @@ func (state *State) declareNewTabPage(bounds gfx.Rect) {
 					}
 				})
 			})
-			ui.Row().Shrink(0).Gap(8).MarginSides(12, 0, 0, 0).Children(func() {
-				chrome.newTabAdd = state.declareButtonSized(hitNewTabHostNew, m.AddHost, 0, false, false, true, 12, false).Size(toolbarButtonWidth(ui.Canvas(), m.AddHost, false), 32).Self(ui.Center)
-				chrome.newTabAll = state.declareButtonSized(hitPaneChooseHost, m.NewTabAllHosts, 0, false, false, true, 12, false).Size(toolbarButtonWidth(ui.Canvas(), m.NewTabAllHosts, false), 32).Self(ui.Center)
-			})
+			// The terminal-only window has no hosts page or host-management dialogs.
+			if !state.terminalOnly {
+				ui.Row().Shrink(0).Gap(8).MarginSides(12, 0, 0, 0).Children(func() {
+					chrome.newTabAdd = state.declareButtonSized(hitNewTabHostNew, m.AddHost, 0, false, false, true, 12, false).Size(toolbarButtonWidth(ui.Canvas(), m.AddHost, false), 32).Self(ui.Center)
+					chrome.newTabAll = state.declareButtonSized(hitPaneChooseHost, m.NewTabAllHosts, 0, false, false, true, 12, false).Size(toolbarButtonWidth(ui.Canvas(), m.NewTabAllHosts, false), 32).Self(ui.Center)
+				})
+			}
 		})
 	})
-	if canvas := ui.Canvas(); canvas != nil {
+	if canvas := ui.Canvas(); canvas != nil && !state.terminalOnly {
 		if canvas.Clicked(hitNewTabHostNew) {
-			state.openHostDialog()
+			state.openNewHostDialog()
 		}
 		if canvas.Clicked(hitPaneChooseHost) {
 			state.chooseHostSection()

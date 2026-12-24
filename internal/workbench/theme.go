@@ -273,10 +273,7 @@ var metrics, radius = workbenchMetrics(1, cornersRounded)
 var barTitleSize = float32(13)
 
 func workbenchMetrics(scale float32, corners cornerStyle) (gfx.Metrics, radii) {
-	m := gfx.DefaultMetrics()
-	m.FontSizeS *= scale
-	m.FontSizeM *= scale
-	m.FontSizeL *= scale
+	m := gfx.Theme{Metrics: gfx.DefaultMetrics()}.WithTextScale(scale).Metrics
 	if corners == cornersSquare {
 		m.RadiusControl, m.RadiusSurface = 0, 0
 	}
@@ -365,6 +362,7 @@ func (pal *palette) theme() gfx.Theme {
 	theme.AccentForeground = pal.text
 	theme.Ring = pal.focus
 	theme.Success = pal.success
+	theme.Warning = pal.warning
 	theme.Danger = pal.danger
 	if pal.dark && !pal.customApplicationColors {
 		theme.Input = gfx.Color{Red: 1, Green: 1, Blue: 1, Alpha: 0.16}

@@ -40,11 +40,20 @@ const (
 )
 
 const (
-	gutterMinNumberChars = 4 // 1..9999 without resizing: an ordinary session never crosses it
-	gutterMaxNumberChars = 6 // up to 999999, then the low digits
-	gutterTimeChars      = 8 // HH:MM:SS
+	gutterMinNumberChars = 4  // 1..9999 without resizing: an ordinary session never crosses it
+	gutterMaxNumberChars = 6  // up to 999999, then the low digits
+	gutterTimeChars      = 8  // HH:MM:SS
+	gutterMillisChars    = 12 // HH:MM:SS.SSS
 	gutterRuleGap        = float32(16)
 )
+
+// gutterTimeColumns is the gutter's time width in cells for the chosen precision.
+func gutterTimeColumns(millis bool) int {
+	if millis {
+		return gutterMillisChars
+	}
+	return gutterTimeChars
+}
 
 func (gutter terminalGutter) String() string {
 	switch gutter {
@@ -106,13 +115,13 @@ func (t *terminal) gutterNumberChars() int {
 }
 
 // chars is the gutter's text width in cells for a number column of numberChars digits.
-func (gutter terminalGutter) chars(numberChars int) int {
+func (gutter terminalGutter) chars(numberChars int, millis bool) int {
 	n := 0
 	if gutter.numbers() {
 		n += numberChars
 	}
 	if gutter.times() {
-		n += gutterTimeChars
+		n += gutterTimeColumns(millis)
 	}
 	if gutter.numbers() && gutter.times() {
 		n++ // a cell between the two
@@ -134,7 +143,7 @@ func (state *State) gutterWidthFor(t *terminal) float32 {
 	if state.terminalGutter.numbers() {
 		numberChars = t.gutterNumberChars()
 	}
-	chars := state.terminalGutter.chars(numberChars)
+	chars := state.terminalGutter.chars(numberChars, state.terminalGutterMillis && state.terminalGutter.times())
 	if chars == 0 {
 		return 0
 	}
@@ -146,20 +155,20 @@ func (state *State) gutterWidth() float32 {
 	return state.gutterWidthFor(nil)
 }
 
-func (state *State) wallSeconds() int64 {
+func (state *State) wallMillis() int64 {
 	if state.wallClock != nil {
 		return state.wallClock()
 	}
-	return time.Now().Unix()
+	return time.Now().UnixMilli()
 }
 
 // stampTerminal turns line timestamps on or off for a terminal. Off, the
 // emulator records nothing.
 func (state *State) stampTerminal(t *terminal) {
 	if state.terminalGutter.times() {
-		t.screen.SetClock(state.wallSeconds)
+		t.screen.SetClockMillis(state.wallMillis)
 	} else {
-		t.screen.SetClock(nil)
+		t.screen.SetClockMillis(nil)
 	}
 }
 
@@ -168,8 +177,45 @@ func (state *State) setTerminalGutter(gutter terminalGutter) bool {
 		return false
 	}
 	state.terminalGutter = gutter
+	if !gutter.times() {
+		state.terminalGutterMillis = false
+	}
 	state.applyTerminalGutter()
 	return true
+}
+
+// setTerminalGutterMillis turns millisecond precision on or off for the
+// gutter's timestamps. Turning it on also shows the times when the strip
+// showed only numbers or nothing, so the option always changes what is on
+// screen.
+func (state *State) setTerminalGutterMillis(millis bool) bool {
+	if millis {
+		if state.terminalGutterMillis && state.terminalGutter.times() {
+			return false
+		}
+		state.terminalGutterMillis = true
+		switch state.terminalGutter {
+		case gutterOff:
+			state.terminalGutter = gutterTime
+		case gutterNumbers:
+			state.terminalGutter = gutterBoth
+		}
+	} else {
+		if !state.terminalGutterMillis {
+			return false
+		}
+		state.terminalGutterMillis = false
+	}
+	state.applyTerminalGutter()
+	return true
+}
+
+// toggleTerminalGutterMillis shows or hides the milliseconds in the strip's
+// timestamps, turning the timestamps themselves on if they were hidden.
+func (state *State) toggleTerminalGutterMillis() {
+	if state.setTerminalGutterMillis(!state.terminalGutterMillis) {
+		state.save()
+	}
 }
 
 // toggleTerminalGutterNumbers shows or hides the line numbers in the strip,
@@ -227,6 +273,7 @@ type gutterEntry struct {
 	number uint64
 	at     int64
 	mode   terminalGutter
+	millis bool
 	// line is the number as digits, written is the time of day; either is empty
 	// when the mode leaves it out or the row has not been written.
 	line    string
@@ -276,17 +323,29 @@ func rowHasGutterContent(line term.Row) bool {
 // and time of the row that begins it, so rewrapping leaves the strip as it was.
 func (state *State) paintGutter(canvas *gfx.Canvas, entry *rowEntry, t *terminal, geometry terminalGeometry, row int, y float32, number, written gfx.TextStyle) {
 	numbers, heads := t.presentedGutter()
-	if row < 0 || row >= len(heads) || row >= len(numbers) || !heads[row] {
+	var lineNumber uint64
+	if t.commandBlocksActive() {
+		item := t.presentedCommandRow(row)
+		if !item.logicalHead {
+			return
+		}
+		lineNumber = item.logicalNumber
+	} else if t.unwrapActive() && len(numbers) > 0 {
+		index := row - t.unwrapped.fragments[0].source
+		lineNumber = numbers[0] + uint64(t.unwrapped.fragments[index].y) - uint64(t.unwrapped.topY)
+	} else if row < 0 || row >= len(heads) || row >= len(numbers) || !heads[row] {
 		return
+	} else {
+		lineNumber = numbers[row]
 	}
 
 	mode := state.terminalGutter
+	millis := state.terminalGutterMillis && mode.times()
 	line := t.presentedRow(row)
-	lineNumber := numbers[row]
 	cached := &entry.gutter
-	if cached.mode != mode || cached.number != lineNumber || cached.at != line.Written || (cached.line == "" && cached.written == "") {
-		cached.number, cached.at, cached.mode = lineNumber, line.Written, mode
-		cached.line, cached.written = formatGutter(mode, lineNumber, line.Written)
+	if cached.mode != mode || cached.millis != millis || cached.number != lineNumber || cached.at != line.WrittenMillis || (cached.line == "" && cached.written == "") {
+		cached.number, cached.at, cached.mode, cached.millis = lineNumber, line.WrittenMillis, mode, millis
+		cached.line, cached.written = formatGutter(mode, millis, lineNumber, line.WrittenMillis)
 	}
 	numberChars := t.gutterNumberChars()
 	left := geometry.left - state.gutterWidthFor(t)
@@ -296,19 +355,23 @@ func (state *State) paintGutter(canvas *gfx.Canvas, entry *rowEntry, t *terminal
 		left += width + state.cellWidth
 	}
 	if cached.written != "" {
-		canvas.Label(cached.written, gfx.Rect{X: left, Y: y, Width: float32(gutterTimeChars)*state.cellWidth + 1, Height: state.cellHeight}, written)
+		canvas.Label(cached.written, gfx.Rect{X: left, Y: y, Width: float32(gutterTimeColumns(millis))*state.cellWidth + 1, Height: state.cellHeight}, written)
 	}
 }
 
 // formatGutter is the two texts of a gutter: the line number and the time.
-func formatGutter(mode terminalGutter, number uint64, written int64) (line, at string) {
+func formatGutter(mode terminalGutter, millis bool, number uint64, written int64) (line, at string) {
 	if mode.numbers() {
 		var scratch [gutterMaxNumberChars]byte
 		line = string(strconv.AppendUint(scratch[:0], number%1000000, 10))
 	}
 	if mode.times() && written != 0 {
-		var scratch [gutterTimeChars]byte
-		at = string(time.Unix(written, 0).AppendFormat(scratch[:0], "15:04:05"))
+		layout := "15:04:05"
+		if millis {
+			layout = "15:04:05.000"
+		}
+		var scratch [gutterMillisChars]byte
+		at = string(time.UnixMilli(written).AppendFormat(scratch[:0], layout))
 	}
 	return line, at
 }

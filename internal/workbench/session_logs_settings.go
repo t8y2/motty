@@ -13,6 +13,7 @@ import (
 // here keeps the feature in its own files.
 var (
 	hitSessionLogsSettingsToggle   = tree.ID(settingsHits, "settings-session-logs-toggle")
+	hitVaultSSHAgentToggle         = tree.ID(settingsHits, "settings-vault-ssh-agent-toggle")
 	hitSessionLogsSettingsClear    = tree.ID(settingsHits, "settings-session-logs-clear")
 	hitSessionLogsSettingsClearAll = tree.ID(settingsHits, "settings-session-logs-clear-all")
 )
@@ -38,8 +39,8 @@ type sessionLogsSettings struct {
 func (state *State) paintSessionLogSettingsGroup(page *settingsPage) {
 	m := state.messages.SessionLogs
 	actions := []components.ButtonAction{
-		{ID: hitSessionLogsSettingsClear, Label: m.ClearUnfavorited, Variant: components.ButtonOutline},
-		{ID: hitSessionLogsSettingsClearAll, Label: m.ClearAll, Variant: components.ButtonOutline},
+		{ID: hitSessionLogsSettingsClear, Label: m.ClearUnfavorited, Variant: components.ButtonDefault},
+		{ID: hitSessionLogsSettingsClearAll, Label: m.ClearAll, Variant: components.ButtonDefault},
 	}
 	page.group(m.SettingsGroup, func() {
 		page.toggleRow(m.SettingsCaptureRow, m.SettingsCaptureDescription, !state.sessionLogsOff, hitSessionLogsSettingsToggle)

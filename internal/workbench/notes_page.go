@@ -34,9 +34,9 @@ type notePageUI struct {
 	// library is the width of the library beside the note, and side and panel
 	// the two splits of the panel beside the terminals. Their positions are in
 	// pixels, as the application's own saved fields are.
-	library, side, panel                                        ui.SplitterState
-	title, query, inline, picker, find                          ui.Field
-	titleBound, queryBound, inlineBound, pickerBound, findBound bool
+	library, side, panel                             ui.SplitterState
+	title, query, inline, picker                     ui.Field
+	titleBound, queryBound, inlineBound, pickerBound bool
 	// modes shares the three mode actions' outline and outer corners, keeping
 	// the application-owned identities and selection.
 	modes buttongroup.Group
@@ -46,10 +46,8 @@ type notePageUI struct {
 	label                   func(int) string
 	content                 func(int)
 	drawSource, drawPreview func(*ui.DrawContext)
-	// previewArea is the scroll area of the preview, as this paint declared it,
-	// and previewContent its content height, as the last paint laid it out.
-	previewArea    ui.Box
-	previewContent float32
+	// previewArea is the scroll area of the preview, as this paint declared it.
+	previewArea ui.Box
 	// tagItems are the tag pills the header measured and drawTags paints them;
 	// they belong to the paint that declared them.
 	tagItems   []noteTagLayout
@@ -83,6 +81,11 @@ func (state *State) ensureNotePage(n *notesUI, kind noteSurfaceKind) *notePageUI
 	p.tree.Node = func(i int) ui.TreeNode { return state.noteTreeNode(n, i) }
 	p.tree.Key = func(i int) int { return n.noteTreeKey(i) }
 	p.tree.Label = func(i int) string { return n.view.treeScratch.rows[i].label }
+	p.tree.Selection = &n.view.selection
+	p.tree.Selectable = func(i int) bool {
+		rows := n.view.treeScratch.rows
+		return i >= 0 && i < len(rows) && rows[i].id != "" && !rows[i].folder
+	}
 	p.node = p.tree.Node
 	p.label = p.tree.Label
 	p.content = func(i int) { state.declareNoteTreeRow(n, i) }
@@ -203,12 +206,12 @@ func selectedNoteNode(n *notesUI, e noteTreeEntry) bool {
 		return false
 	}
 	if n.page.kind == noteSurfaceSidebar {
-		return !e.folder && e.id == n.selected
+		return !e.folder && n.view.selection.Has(n.noteSelectionKey(e.id))
 	}
 	if e.folder {
 		return n.view.treeFolderSelection && n.folder == e.id
 	}
-	return n.selected == e.id && !n.view.treeFolderSelection
+	return !n.view.treeFolderSelection && n.view.selection.Has(n.noteSelectionKey(e.id))
 }
 
 // declareNoteTreeRow declares what one row of a notes tree holds: its icon, its
@@ -226,11 +229,11 @@ func (s *State) declareNoteTreeRow(n *notesUI, i int) {
 		field := ui.TextField(&p.inline, s.noteText("Name", "名称"), s.noteText("Name", "名称"), ui.WithID(hitNoteInline)).
 			FillWidth().Height(noteTreeRowHeight-4).MarginSides(0, 4, 2, 0)
 		if n.view.focus == hitNoteInline {
-			ui.Canvas().RequestFocus(hitNoteInline)
+			ui.Canvas().RequestFocusOnce(hitNoteInline)
 			n.view.focus = gfx.ID{}
 		}
 		if field.Submitted() {
-			ui.After(func() { s.commitNoteInline() })
+			s.after(func() { s.commitNoteInline(n) })
 		}
 		return
 	}
@@ -256,15 +259,25 @@ func (s *State) declareNoteTreeRow(n *notesUI, i int) {
 		}
 		switch p.kind {
 		case noteSurfaceSidebar:
+			if !e.folder {
+				openID := hitNoteSideRowOpen.At(n.view.noteTokens[e.id])
+				if hovered || focused || ui.Canvas().Hovered() == openID || ui.Canvas().FocusVisible() == openID {
+					s.noteIconButton(openID, icons.ExternalLink, s.noteText("Open in window", "在窗口中打开"), 28, false).
+						MarginSides(1, 0, 1, 0)
+				}
+			}
+			var moreID gfx.ID
 			if e.folder {
+				moreID = hitNoteFolderMore.At(n.view.folderTokens[e.id])
+			} else {
+				moreID = hitNoteRowMore.At(n.view.noteTokens[e.id])
+			}
+			menuOpen := (n.view.menu == "note" && !e.folder && n.view.menuID == e.id) || (n.view.menu == "folder" && e.folder && n.view.menuID == e.id)
+			if !hovered && !focused && !selectedNoteNode(n, e) && !menuOpen && ui.Canvas().Hovered() != moreID {
 				return
 			}
-			openID := hitNoteSideRowOpen.At(n.view.noteTokens[e.id])
-			if !hovered && !focused && ui.Canvas().Hovered() != openID && ui.Canvas().FocusVisible() != openID {
-				return
-			}
-			s.noteIconButton(openID, icons.ExternalLink, s.noteText("Open in window", "在窗口中打开"), 28, false).
-				MarginSides(1, -6, 1, 0)
+			p.captureAnchor(n, moreID, s.noteIconButton(moreID, icons.Ellipsis, s.noteText("More actions", "更多操作"), 28, false).
+				MarginSides(1, -6, 1, 0))
 		default:
 			var moreID gfx.ID
 			if e.folder {
@@ -377,6 +390,8 @@ func (s *State) noteTreeRows(n *notesUI, side bool) {
 	}
 	walk("", 0)
 	sc.rows = rows
+	n.pruneNoteTreeSelection(rows)
+	n.seedNoteTreeSelection(rows)
 }
 
 func stableSortNoteFolders(folders []savedNoteFolder) {
@@ -397,8 +412,8 @@ func stableSortNotes(notes []savedNote) {
 	})
 }
 
-// noteTreeChanges applies what the user did to the declared tree: a chosen row,
-// a disclosure and a drop.
+// noteTreeChanges applies what the user did to the declared tree: a choice, a
+// chosen row, a disclosure and a drop.
 func (s *State) noteTreeChanges(n *notesUI, side bool) {
 	p := &n.page
 	rows := n.view.treeScratch.rows
@@ -408,6 +423,9 @@ func (s *State) noteTreeChanges(n *notesUI, side bool) {
 			n.view.expanded[e.id] = !n.view.expanded[e.id]
 			s.save()
 		}
+	}
+	if p.tree.Changed() {
+		s.noteTreeSelectionChanged(n, rows, side)
 	}
 	if i, ok := p.tree.Chosen(); ok && i >= 0 && i < len(rows) {
 		s.chooseNoteTreeRow(n, rows[i], side)
@@ -427,35 +445,42 @@ func (s *State) chooseNoteTreeRow(n *notesUI, e noteTreeEntry, side bool) {
 			s.save()
 			return
 		}
+		// Search forces matching branches open. Preserve their saved state
+		// until the user returns to the unfiltered library.
+		if info, clicked := ui.Canvas().ClickInfo(); clicked && info.DoubleClick() && n.query.String() == "" {
+			n.view.expanded[e.id] = !n.view.expanded[e.id]
+		}
 		n.folder = e.id
 		n.view.treeFolderSelection = true
+		s.resetNoteTreeSelection(n, "")
 		s.save()
 		return
 	}
-	if s.noteIndex(e.id) < 0 || e.id == n.selected {
-		if e.id == n.selected {
-			n.view.drawer = false
-			n.view.focus = hitNoteBody
-		}
+	if s.noteIndex(e.id) < 0 {
+		return
+	}
+	// A modified click or keyboard movement through a multiple choice keeps the
+	// tree's selection; noteTreeSelectionChanged has already moved the editor.
+	if info, clicked := ui.Canvas().ClickInfo(); clicked && info.Modifiers != 0 {
+		return
+	}
+	if s.noteSelectedCount(n) > 1 {
 		return
 	}
 	if side && n != &s.notes {
-		if n.imageCancel != nil {
-			n.imageCancel()
+		if n.selected != e.id {
+			s.storeNoteTreeSelection(n, e.id)
 		}
-		n.imageToken++
-		n.images = nil
-		n.imageSource = ""
-		n.error = ""
-		n.view.codeActions.source = ""
-		n.view.codeActions.targets = nil
-		n.selected = e.id
-		n.setPreviewScroll(0)
-		n.view.clearPreviewSelection()
-		s.syncNoteSidebar()
 		return
 	}
-	if !s.selectNote(e.id) {
+	if e.id == n.selected {
+		n.view.drawer = false
+		n.view.focus = hitNoteBody
+		return
+	}
+	// The tree's choice normally selected e.id before this runs; keep this path
+	// for a tree whose selection was not changed by the click.
+	if !s.storeNoteTreeSelection(n, e.id) {
 		return
 	}
 	n.view.treeFolderSelection = false
@@ -509,7 +534,7 @@ func (s *State) dropNoteTreeRow(n *notesUI, move ui.TreeMove) {
 		return
 	}
 	if s.moveNote(from.id, parent, before, from.folder) {
-		s.noteOpenAncestors(parent)
+		s.noteOpenAncestors(n, parent)
 	}
 }
 
@@ -732,7 +757,7 @@ func (s *State) declareNoteEditor(n *notesUI, width float32, window bool) {
 // over the note.
 func (s *State) declareNoteEditorHeader(n *notesUI, width float32, window bool) {
 	p := &n.page
-	hasImages := len(noteImageURLs(n.body.String())) > 0
+	hasImages := len(n.noteImageRefs()) > 0
 	actionsWidth := float32(198)
 	if hasImages {
 		actionsWidth += 34
@@ -933,7 +958,7 @@ func (s *State) declareNoteFormattingIn(n *notesUI, width float32, window, flow 
 			if len(icon.Commands) > 0 {
 				button = s.noteIconButton(hitNoteFormats.At(i), icon, name, 26, false)
 			} else {
-				button = ui.Button(label).Ghost().Size(28, 26).Shrink(0).Hit(hitNoteFormats.At(i), label)
+				button = ui.Button(label).Ghost().PadX(0).MinWidth(28).Height(26).Shrink(0).Hit(hitNoteFormats.At(i), label)
 			}
 			button.Tooltip(name)
 		}
@@ -948,18 +973,12 @@ func (s *State) declareNoteFormattingIn(n *notesUI, width float32, window, flow 
 func (s *State) declareNotePreview(n *notesUI, width float32, fill bool) {
 	s.notePreviewLayoutHeight(n, width)
 	seek := n.previewSeek
-	if !seek && n.previewScroll > 0 && n.page.previewContent == 0 {
-		// The area's state is dropped while its panel is closed; reopening
-		// starts where the application last left it.
-		seek = true
-	}
-	var area ui.Box
-	if seek {
-		area = ui.ScrollAt(n.previewScroll)
-		n.previewSeek = false
-	} else {
-		area = ui.Scroll()
-		n.previewSeek = false
+	n.previewSeek = false
+	area := ui.Scroll()
+	if st := area.ScrollState(); st != nil && (seek || (n.previewScroll > 0 && st.Content == 0)) {
+		// The area's state is dropped while its panel is closed or hidden by a
+		// modal; reopening starts where the application last left it.
+		st.ScrollTo(n.previewScroll)
 	}
 	if fill {
 		area.Grow(1).FillWidth()
@@ -984,10 +1003,22 @@ func (s *State) notePreviewLayout(canvas *gfx.Canvas, n *notesUI, width float32)
 	declared := width
 	width = max(1, width-12)
 	cache := &n.previewLayout
-	if !cache.ready || cache.source != source || cache.width != width || cache.face != s.terminalFontFace || cache.main != s.fonts.main || cache.bold != s.fonts.bold {
-		n.doc.Parse(source)
-		height := n.rendered.Layout(canvas, noteMarkdownStyle(s), &n.doc, width)
-		*cache = notePreviewLayout{ready: true, source: source, width: width, declared: declared, face: s.terminalFontFace, main: s.fonts.main, bold: s.fonts.bold, height: height}
+	if n.imagePath != "" && n.imagePath != s.noteLinkPath(n.selected) {
+		n.clearNoteImages()
+	}
+	if !cache.ready || cache.source != source || cache.assetVersion != n.assetVersion || cache.width != width || cache.face != s.terminalFontFace || cache.main != s.fonts.main || cache.bold != s.fonts.bold {
+		if n.doc.Source() != source {
+			n.doc.Parse(source)
+		}
+		style := noteMarkdownStyle(s)
+		if n.imageSource == source && len(n.assets) > 0 {
+			style.Image = func(dest string) (gfx.Bitmap, bool) {
+				bitmap, ok := n.assets[dest]
+				return bitmap, ok
+			}
+		}
+		height := n.rendered.Layout(canvas, style, &n.doc, width)
+		*cache = notePreviewLayout{ready: true, assetVersion: n.assetVersion, source: source, width: width, declared: declared, face: s.terminalFontFace, main: s.fonts.main, bold: s.fonts.bold, height: height}
 	}
 	images := float32(0)
 	if n.imageSource == source {
@@ -1008,7 +1039,6 @@ func (s *State) drawNotePreview(d *ui.DrawContext, n *notesUI) {
 	n.previewBounds = viewport
 	if st := n.page.previewArea.ScrollState(); st != nil {
 		n.previewScroll = st.Offset
-		n.page.previewContent = st.Content
 	}
 	s.notePreviewFresh(d.Canvas, n)
 	s.paintNotePreviewAt(d.Canvas, d.Rect, viewport, n)
@@ -1022,7 +1052,7 @@ func (s *State) drawNotePreview(d *ui.DrawContext, n *notesUI) {
 // the text it shows, not the previous note's layout with the new note's text.
 func (s *State) notePreviewFresh(canvas *gfx.Canvas, n *notesUI) {
 	cache := &n.previewLayout
-	if !cache.ready || cache.source == n.body.String() {
+	if !cache.ready || cache.source == n.body.String() && cache.assetVersion == n.assetVersion {
 		return
 	}
 	s.notePreviewLayout(canvas, n, cache.declared)

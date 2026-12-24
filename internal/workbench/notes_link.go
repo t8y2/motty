@@ -480,7 +480,7 @@ func (s *State) noteLinkNotice(id string) (noteLinkNotice, bool) {
 		return noteLinkNotice{
 			text: s.noteText("Source file is missing: ", "源文件已丢失：") + path,
 			actions: []noteLinkAction{
-				{hitNoteLinkLocate, s.noteText("Locate…", "重新定位…")},
+				{hitNoteLinkLocate, s.noteText("Locate", "重新定位")},
 				{hitNoteLinkUnlink, s.noteText("Convert to library note", "转为库内笔记")},
 			},
 		}, true

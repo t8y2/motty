@@ -1,0 +1,52 @@
+# End to end: a server accepts the file session on the transport that already
+# runs the shell and then never answers it. The file panel compares endpoints
+# before trusting a dedicated transport, because a gateway binds each connection
+# to the asset chosen on it (#2759, #2857). That comparison costs one SFTP round
+# trip on the shell's connection, so a transport that leaves the extra session
+# waiting must not hold the panel at "Loading remote files" forever: the check
+# has a deadline, and past it the panel keeps the dedicated transport and lists
+# the files (issue #3092).
+#
+#   cd tools/e2esshd && GOWORK=off go build -o /tmp/e2esshd . && cd ../..
+#   E2ESSHD_BANNER=SSH-2.0-GopE2E E2E_SFTP_STALL_ON_SHELL=1 \
+#     /tmp/e2esshd 2391 >/tmp/e2esshd.log 2>&1 &
+#   go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/sftp_gateway_stall_e2e.txt
+#
+# GopE2E is not a gateway banner, so the panel opens a dedicated file transport;
+# the fixture stalls a second session on the shell's connection, which the log
+# reports as "session stalled". The panel must list the fixture's files within
+# the probe deadline instead of loading forever.
+#
+# lang: en
+click "Keychain"
+click "Identities"
+click "Add identity"
+type Lab
+click "Password"
+type secret
+click "Save"
+click "Hosts"
+
+click "New Host"
+type Stalling Gateway
+click textfield:Address
+type 127.0.0.1
+click textfield:User
+type tester
+click "Password source"
+click "Lab"
+click textfield:Port
+key cmd+a
+type 2391
+click "Add Host"
+
+dblclick 400 160
+waitfor "Trust" 3000
+click "Trust and Save"
+waitfor "tester@e2e" 8000
+
+# The shell's transport answers no file session; the panel must still open.
+click "Files"
+waitfor "alpha.txt" 12000
+shot /tmp/sftp-gateway-stall.png

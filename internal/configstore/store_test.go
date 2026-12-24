@@ -140,6 +140,9 @@ func TestOpeningRefusesWhatIsNotOrCannotBeUnderstood(t *testing.T) {
 	if _, err := Open(newer, 2); !errors.Is(err, ErrTooNew) {
 		t.Fatalf("a newer schema: %v", err)
 	}
+	if _, _, err := ReadOnly(newer, 2); !errors.Is(err, ErrTooNew) {
+		t.Fatalf("read-only access to a newer schema: %v", err)
+	}
 }
 
 func TestTheFileIsPrivate(t *testing.T) {

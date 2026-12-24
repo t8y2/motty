@@ -87,6 +87,8 @@ func TestInferReasoning(t *testing.T) {
 		{"gemini-3.5-flash-lite", true},
 		{"glm-5.3", true},
 		{"glm-5.3-flash", true},
+		{"glm-4.7-flash", true},
+		{"glm-4.5", true},
 		// 中转平台前缀与量化后缀包装
 		{"accounts/fireworks/models/deepseek-v4-flash:free", true},
 		{"openrouter/openai/o3-mini", true},
@@ -111,6 +113,7 @@ func TestInferReasoning(t *testing.T) {
 		{"microsoft/microsoft-decision-1", false},
 		{"gpt-4o", false},
 		{"claude-3-5-sonnet", false},
+		{"glm-4", false},
 	}
 
 	for _, c := range cases {
@@ -153,8 +156,23 @@ func TestGLMReasoningLevels(t *testing.T) {
 		t.Errorf("glm-5.2: levels = %v, want %v", cfg.Levels, want)
 	}
 
-	// 这些模型没有 reasoning_effort，界面不该给出一组会被忽略的档位。
-	for _, model := range []string{"glm-5", "glm-5.1", "glm-5-turbo"} {
+	// 4.5 到 5.1 没有 reasoning_effort，只有 thinking.type 开关：界面给出
+	// 关闭和模型默认两档，由 llm 层翻译成 thinking.type。
+	for _, model := range []string{"glm-4.5", "glm-4.6", "glm-4.7", "glm-4.7-flash", "glm-4.7-flashx", "glm-5", "glm-5.1", "glm-5-turbo", "zai.glm-4.7"} {
+		cfg := InferReasoning(model)
+		if cfg == nil {
+			t.Fatalf("%s: no reasoning config", model)
+		}
+		if want := []string{LevelNone, LevelDefault}; !slices.Equal(cfg.Levels, want) {
+			t.Errorf("%s: levels = %v, want %v", model, cfg.Levels, want)
+		}
+		if cfg.Default != LevelDefault {
+			t.Errorf("%s: default = %q, want %q", model, cfg.Default, LevelDefault)
+		}
+	}
+
+	// 4.5 之前不支持思考模式，界面不该给出一组会被忽略的档位。
+	for _, model := range []string{"glm-4", "glm-4-plus", "glm-4-flash"} {
 		if cfg := InferReasoning(model); cfg != nil {
 			t.Errorf("%s: got levels %v, want none", model, cfg.Levels)
 		}

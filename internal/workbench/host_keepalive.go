@@ -282,7 +282,7 @@ func idleSeesSecretPrompt(t *terminal) bool {
 	if t == nil || t.screen == nil || t.screen.Modes().AltScreen {
 		return false
 	}
-	if t.screen.ViewOffset() != 0 {
+	if t.scrolledBack() {
 		return true
 	}
 	cursor := t.screen.Cursor()
@@ -297,16 +297,91 @@ func idleSeesSecretPrompt(t *terminal) bool {
 	return cmdhistory.PasswordPrompt(line) && strings.ContainsAny(line, ":?：？")
 }
 
-// idleCommandRunning reports whether a shell that reports its command starts
-// has handed the terminal to a program: a command began and no prompt has
-// returned. The probe is input for the shell's line editor, and the shell's
-// own idle timer (TMOUT, a device's exec-timeout) only runs while it waits at
-// a prompt. A running program gets the bytes instead, and the tty echoes them
-// into its output (^@ for NUL, a blank line for CR). A shell that never
-// reports command starts cannot be told apart from one at its prompt, so it
-// keeps receiving the probe the user asked for.
-func idleCommandRunning(t *terminal) bool {
-	return t.commandReporting && !t.screen.AtPrompt()
+// idleKeepAliveConsole reports whether this session's channel is a console
+// whose command line waits for a line by construction, so the probe needs no
+// prompt proof. A serial line is a console by nature, a Telnet host is one in
+// practice, and an SSH host says so itself (its own switch, or a banner that
+// names a device). None of them runs the shell integration that would report a
+// prompt, and all of them count the input as the activity that resets their
+// idle timer.
+func idleKeepAliveConsole(session *Session) bool {
+	switch session.host.Protocol {
+	case protocolTelnet, protocolSerial:
+		return true
+	}
+	return deviceConsoleSession(session)
+}
+
+// idleProbeReady reports whether the terminal can prove a line editor is
+// waiting for a line, which is the only state the probe may be typed in.
+//
+// The probe is input for the shell's line editor, and the shell's own idle
+// timer (TMOUT, a device's exec-timeout) only runs while it waits at a prompt.
+// In any other state the bytes reach whatever program owns the terminal, and
+// its tty echoes them into the output (^@ for NUL, a blank line for CR), which
+// is what issue #3081 reported while a program was running.
+//
+// A console needs no proof: its command line waits for a line between commands,
+// and it never reports a prompt. A shell that reports its command starts proves
+// the prompt is back. One that reports only its prompt (PowerShell, CMD) has
+// told the terminal where its line editor is, but offers no command start to
+// wait for, so it keeps the behaviour it had. A shell that reports nothing at
+// all is read from the screen.
+//
+// An integrated shell can stop reporting too: an interactive child it started
+// (su to another user, sudo -s, a nested ssh) does not carry the parent's
+// hooks, so no marker arrives until the child exits (#3232). That prompt is
+// proven from the screen, as for a shell that never reported.
+func (t *terminal) idleProbeReady(now time.Duration) bool {
+	if t.idleConsole {
+		return true
+	}
+	if t.commandReporting {
+		return t.screen.AtPrompt() || t.idleNestedShellPrompt(now)
+	}
+	if t.folderIntegrationSeen {
+		return t.promptIdle() || t.idleNestedShellPrompt(now)
+	}
+	return t.idleShellPrompt()
+}
+
+// idleNestedShellPrompt is the screen-line proof for an integrated shell whose
+// markers have stopped because an interactive child owns the terminal. It adds
+// the guards the assistant's nested-prompt proof keeps (#2152): no injection is
+// waiting to type into that child, no login command step is in flight, no
+// program asked for its own key mode, and the terminal has been quiet long
+// enough for the prompt to be settled output rather than a line a program is
+// still printing before it reads input.
+func (t *terminal) idleNestedShellPrompt(now time.Duration) bool {
+	if t.injection.holding() || t.injection.subshell.pending ||
+		t.initializing() || t.screen.KeyboardFlags() != 0 {
+		return false
+	}
+	if now < t.lastShellOutput || now-t.lastShellOutput < aiPromptQuiet {
+		return false
+	}
+	return t.idleShellPrompt()
+}
+
+// idleShellPrompt is the screen-line proof for a shell that never reported a
+// marker (no integration, a shell the integration does not cover, a nested
+// login, or a gateway that refuses the command session): the live cursor sits
+// at the end of a line shaped like a familiar shell prompt, with nothing typed
+// after it. It is the proof the file panel and the assistant already trust for
+// such a shell (ADR 0020, ADR 0029); a program that draws its own prompt fails
+// the shell-prompt shape, and a running command leaves the cursor on its own
+// output, so neither receives the probe.
+func (t *terminal) idleShellPrompt() bool {
+	return emptyShellPrompt(t.screen.LiveCursorRow())
+}
+
+func emptyShellPrompt(before, full string, ok bool) bool {
+	if !ok {
+		return false
+	}
+	prompt := strings.TrimSpace(before)
+	return prompt != "" && strings.TrimSpace(full) == prompt &&
+		!cmdhistory.PasswordPrompt(full) && familiarShellPrompt.MatchString(prompt)
 }
 
 // idleKeepAliveInterval is the interval this shell was opened with, and whether
@@ -379,7 +454,7 @@ func (state *State) runIdleKeepAlive(session *Session, now time.Duration) {
 	// transfer itself writes straight to the shell and does not refresh
 	// idleLastInput, so the probe must stand aside for it. transferBusy covers
 	// an offered ZMODEM transfer before the user has accepted it.
-	if t.transferHoldsInput || session.transferBusy() {
+	if t.expect != nil || t.transferHoldsInput || session.transferBusy() {
 		t.idleLastInput = now
 		return
 	}
@@ -395,7 +470,7 @@ func (state *State) runIdleKeepAlive(session *Session, now time.Duration) {
 	}
 	if t.passwordHint != "" || t.exec != nil || t.suggestionPending != nil ||
 		t.screen.Modes().AltScreen || t.promptDirty || idleSeesSecretPrompt(t) ||
-		idleCommandRunning(t) {
+		!t.idleProbeReady(now) {
 		t.idleLastInput = now
 		return
 	}

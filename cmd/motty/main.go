@@ -128,7 +128,16 @@ func main() {
 	// connection normally does this itself, but a quit can outrun one.
 	defer workbench.ShutdownSecurityKeyAgents()
 	var hotkeys *globalToggle
+	var unregisterIconFont func()
 	err := app.RunApplication(func(application *app.Application) error {
+		// The Dock tile appears with the first window; choose the icon before
+		// that so a saved color is shown from the start instead of the green
+		// packaged one.
+		if runtime.GOOS == "darwin" && !elevatedRun {
+			if iconErr := application.SetIcon(workbench.StartupIcon(stateDatabasePath())); iconErr != nil {
+				log.Printf("motty: restore Dock icon: %v", iconErr)
+			}
+		}
 		// A terminal prints icons from the Nerd Fonts private-use area, and no
 		// system font is known to draw them: user prompts and file tools would
 		// otherwise show boxes on a machine without a Nerd Font installed. The
@@ -138,7 +147,7 @@ func main() {
 			log.Printf("motty: icon font: %v", fontErr)
 		} else {
 			terminalSymbolFontFamily = family
-			defer unregister()
+			unregisterIconFont = unregister
 		}
 		application.OnQuitRequest(windows.quitWithDocuments)
 		status := newTray(application)
@@ -177,6 +186,14 @@ func main() {
 			place := placement{windowID: id, rememberFrame: first && !elevatedRun, initGlobalShortcut: first && !elevatedRun}
 			if first {
 				place.localTerminal = firstLocal
+				size, sized := workbench.LaunchWindowSize(args)
+				if !sized {
+					size, sized = windows.pendingLaunchSize()
+				}
+				if sized {
+					place.size = size
+					place.sizedForLink = true
+				}
 			}
 			return openWorkbenchWindow(application, status, hub, hotkeys, func() error {
 				return openWindowAt(nextWindowID())
@@ -235,6 +252,9 @@ func main() {
 		}
 		return nil
 	})
+	if unregisterIconFont != nil {
+		unregisterIconFont()
+	}
 	if hotkeys != nil {
 		hotkeys.Close()
 	}
@@ -421,6 +441,12 @@ type placement struct {
 	adopt         func(*workbench.State)
 	blank         bool
 	localTerminal *workbench.LocalTerminalLaunch
+	// size, when positive, is the content size the window opens at; the
+	// default size and the restored frame are skipped.
+	size gfx.Size
+	// sizedForLink says this window was opened at the size its launch
+	// argument's link asked for.
+	sizedForLink bool
 	// windowID is which window of this run it is. Zero takes the next number,
 	// which is what a torn-off window and the New Window command want; a window
 	// restored at start is given the number its record is filed under.
@@ -535,27 +561,31 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			setGlobalToggle = hotkeys.Set
 		}
 	}
-	// A forwarded command line may come from a process with fewer rights.
+	// A forwarded command line may come from a process with fewer rights; the
+	// single-instance handoff refuses local launches from one when this copy has
+	// administrator rights. The elevated terminal copy opens no local windows.
 	var newLocalWindow func(workbench.LocalTerminalLaunch) error
-	if !elevatedRun && !app.Elevated() {
+	if !elevatedRun {
 		newLocalWindow = func(request workbench.LocalTerminalLaunch) error {
 			return openWorkbenchWindow(application, status, hub, hotkeys, newWindow, false, placement{blank: true, localTerminal: &request})
 		}
 	}
-	openContentWindow := application.OpenContentWindow
+	openContentWindow := wrapContentWindowIcon(application.OpenContentWindow, desktopWindowClass, desktopWindowIcon)
 	if hotkeys != nil {
-		openContentWindow = hotkeys.WrapOpenContentWindow(application.OpenContentWindow, func() bool {
+		openContentWindow = hotkeys.WrapOpenContentWindow(openContentWindow, func() bool {
 			return state != nil && state.ProfileLocked()
 		})
 	}
 	state = workbench.New(workbench.Options{
 		InitialLocalTerminal: place.localTerminal, NewLocalTerminalWindow: newLocalWindow,
-		DevelopmentSource:    importSource,
-		TerminalTransparency: app.Supports(app.CapabilityTransparentWindow),
-		WindowBlur:           app.Supports(app.CapabilityWindowBlur),
-		WindowBlurRadius:     app.Supports(app.CapabilityWindowBlurRadius),
-		D3D11Renderer:        runtime.GOOS == "windows",
-		Invalidate:           invalidate, Invalidator: &invalidator, NewWindow: newWindow,
+		DevelopmentSource:         importSource,
+		TerminalTransparency:      app.Supports(app.CapabilityTransparentWindow),
+		DynamicWindowTransparency: app.Supports(app.CapabilityDynamicWindowTransparency),
+		WindowBlur:                app.Supports(app.CapabilityWindowBlur),
+		WindowBlurRadius:          app.Supports(app.CapabilityWindowBlurRadius),
+		WindowControls:            app.Supports(app.CapabilityWindowControls),
+		D3D11Renderer:             runtime.GOOS == "windows",
+		Invalidate:                invalidate, Invalidator: &invalidator, NewWindow: newWindow,
 		Post:              deliver(application),
 		PostAfter:         application.PostAfter,
 		SetMenuBar:        application.SetMenuBar,
@@ -567,6 +597,10 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		TearOff: func(origin gfx.Point, adopt func(*workbench.State)) error {
 			return openWorkbenchWindow(application, status, hub, hotkeys, newWindow, false, placement{origin: &origin, adopt: adopt, blank: true})
 		},
+		OpenSizedWindow: func(size gfx.Size, adopt func(*workbench.State)) error {
+			return openWorkbenchWindow(application, status, hub, hotkeys, newWindow, false, placement{size: size, adopt: adopt, blank: true})
+		},
+		SizedForLink: place.sizedForLink,
 		OpenDragPreview: func(size gfx.Size, origin gfx.Point, paint func(*gfx.Canvas, gfx.Size)) (workbench.DragPreview, error) {
 			preview, err := application.OpenDragPreview(app.DragPreviewConfig{
 				Width: int(math.Ceil(float64(size.Width))), Height: int(math.Ceil(float64(size.Height))), Origin: origin, Paint: paint,
@@ -598,6 +632,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		},
 		SetTrayIcon:             setTrayIcon,
 		SetGlobalToggleShortcut: setGlobalToggle,
+		GlobalShortcutPortal:    hotkeys.portal(),
 		Updater:                 updater(),
 		Quit:                    func() { windows.quitWithDocuments(application.Quit) },
 		AISettingsChanged: func() {
@@ -619,7 +654,10 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 	width, height := 1400, 900
 	origin := place.origin
 	maximized := false
-	if place.rememberFrame {
+	switch {
+	case place.size.Width >= 1 && place.size.Height >= 1:
+		width, height = int(place.size.Width), int(place.size.Height)
+	case place.rememberFrame:
 		if frame, ok := state.RestoredWindowFrame(); ok {
 			width, height = int(frame.Width), int(frame.Height)
 			origin = &gfx.Point{X: frame.X, Y: frame.Y}
@@ -648,6 +686,12 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			return input
 		}
 		if input := state.SFTPTabInput(context); input != nil {
+			return input
+		}
+		if input := state.DocumentTabInput(context); input != nil {
+			return input
+		}
+		if input := state.RemoteToolPanelInput(context); input != nil {
 			return input
 		}
 		if input := state.RemoteToolsInput(context); input != nil {
@@ -713,6 +757,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		OnFrameChange: state.NoteWindowFrame,
 		OnMinimize:    state.SetWindowMinimized,
 		OnShow:        state.WindowShown,
+		OnActivate:    state.WindowActivated,
 		OnMaximize:    state.SetWindowMaximized,
 		OnFullscreen:  state.SetWindowFullscreen,
 		OnClosed: func() {
@@ -741,14 +786,8 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 	// handlers keep the events it leaves; the workbench's Paint stays its own.
 	mainWindow, err = hotkeys.OpenWindow(application.OpenWindow, state.WindowConfig(config), &canvas, background)
 	if err == nil {
-		// A macOS bundle keeps its packaged icon when it opens. Restore the
-		// user's choice explicitly once its native window exists.
-		if runtime.GOOS == "darwin" {
-			if iconErr := mainWindow.SetIcon(state.WindowIcon()); iconErr != nil {
-				log.Printf("motty: restore Dock icon: %v", iconErr)
-			}
-		}
 		state.SyncMenuBar()
+		state.SetWindowTitleControl(mainWindowTitle(), mainWindow.SetTitle)
 		state.SetWindow(mainWindow.Frame, func() bool { return !mainWindow.Hidden() && !mainWindow.Closed() })
 		state.SetShortcutCapture(mainWindow.CaptureSystemShortcuts)
 		state.SetFullscreenControl(mainWindow.SetFullscreen)
@@ -779,17 +818,35 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			status.refresh()
 		}
 		if hotkeys != nil && place.initGlobalShortcut {
-			if shortcut, ok := state.GlobalToggleShortcut(); ok {
-				if regErr := hotkeys.Set(shortcut, true); regErr != nil {
-					state.NoteGlobalShortcutError(regErr)
-				}
-			}
+			state.ApplyGlobalToggleShortcut()
 		}
 		// Wake once now that connections can reach the window: this is when
 		// restored tabs are connected (see workbench.State.Wake).
 		invalidator.Invalidate()
 	}
 	return err
+}
+
+// wrapContentWindowIcon gives standalone content windows the same desktop
+// identity and Windows icon resource as the main workbench window so taskbar
+// buttons follow the configured logo color.
+func wrapContentWindowIcon(
+	open func(app.Config, *gfx.Canvas) (*app.ContentWindow, error),
+	windowClass func() string,
+	resolveIcon func(app.WindowIcon) app.WindowIcon,
+) func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) {
+	if open == nil {
+		return nil
+	}
+	return func(config app.Config, canvas *gfx.Canvas) (*app.ContentWindow, error) {
+		if config.Class == "" && windowClass != nil {
+			config.Class = windowClass()
+		}
+		if config.Icon.Size > 0 && len(config.Icon.RGBA) > 0 && resolveIcon != nil {
+			config.Icon = resolveIcon(config.Icon)
+		}
+		return open(config, canvas)
+	}
 }
 
 // updater replaces the program with a newer release, or is nil when there is

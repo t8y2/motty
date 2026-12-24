@@ -7,12 +7,13 @@ import (
 	"strconv"
 	"strings"
 
+	"motty/internal/remotetools"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
-	"motty/internal/remotetools"
 )
 
-var remoteColumnCounts = [...]int{remoteProcesses: 7, remoteContainers: 9, remoteImages: 5, remoteVolumes: 3, remoteNetworks: 5, remoteCompose: 3}
+var remoteColumnCounts = [...]int{remoteProcesses: 7, remoteContainers: 9, remoteImages: 5, remoteVolumes: 4, remoteNetworks: 6, remoteCompose: 3}
 
 func remoteTableHeaderID(tab remoteTab, column int) gfx.ID {
 	if tab == remoteProcesses {
@@ -66,6 +67,12 @@ func (state *State) clickRemoteTableSort(id gfx.ID) bool {
 			}
 			view.sort = key
 		}
+		if view.tab.hasContainerGroups() {
+			// Resources are ordered as groups while their rows are built, so the
+			// containers stay under the resource they were read from.
+			state.rebuildRemoteRows()
+			return true
+		}
 		state.sortRemoteRows()
 		return true
 	}
@@ -93,6 +100,13 @@ func (state *State) sortRemoteRows() {
 			if row.inUse {
 				row.orderNumber = 1
 			}
+			continue
+		}
+		if view.tab == remoteVolumes && column == 3 {
+			// Containers: in-use volumes sort by their container names; unused
+			// volumes stay last in either direction.
+			row.orderText = strings.ToLower(strings.TrimSpace(row.cells[column]))
+			row.orderValid = row.inUse && row.orderText != ""
 			continue
 		}
 		value := row.cells[column]

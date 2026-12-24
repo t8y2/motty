@@ -106,20 +106,21 @@ func (state *State) aiImportUseSource(index int) {
 // portable copy or a non-standard data directory still works.
 func (state *State) aiImportChooseFile() {
 	cfg, m := &state.ai.cfg, state.messages.AISettings
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{Title: m.ImportChooseTitle})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		cfg.importErr = state.aiScrub(fmt.Sprintf(m.ImportFileFailedFmt, err), "")
-		return
-	}
-	candidates, err := aiproviderimport.ParseFile(paths[0])
-	if err != nil {
-		cfg.importErr = state.aiScrub(fmt.Sprintf(m.ImportFileFailedFmt, err), "")
-		return
-	}
-	state.aiImportShowPreview(candidates)
+	state.pickFileContent(app.OpenFileOptions{Title: m.ImportChooseTitle}, func(_ string, data []byte, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			return
+		case err != nil:
+			cfg.importErr = state.aiScrub(fmt.Sprintf(m.ImportFileFailedFmt, err), "")
+		default:
+			candidates, parseErr := aiproviderimport.ParseContent(data)
+			if parseErr != nil {
+				cfg.importErr = state.aiScrub(fmt.Sprintf(m.ImportFileFailedFmt, parseErr), "")
+				return
+			}
+			state.aiImportShowPreview(candidates)
+		}
+	})
 }
 
 func (state *State) aiImportShowPreview(candidates []aiproviderimport.Candidate) {
@@ -239,7 +240,7 @@ func (state *State) aiImportApply() {
 	for _, model := range state.ai.models {
 		models[model.ProviderID] = append(models[model.ProviderID], model)
 	}
-	hadDefault := state.aiHasDefault()
+	hadDefault := state.ai.settings.defaultProvider != ""
 	firstProviderID, firstModel := "", ""
 
 	for _, candidate := range selected {

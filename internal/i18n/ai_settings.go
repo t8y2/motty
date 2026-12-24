@@ -2,6 +2,12 @@ package i18n
 
 // AISettingsMessages are the texts of the assistant's settings section.
 type AISettingsMessages struct {
+	AIDefaultModelGroup    string
+	AIDefaultModelRow      string
+	AIDefaultModelDesc     string
+	AIDefaultModelNone     string
+	AIDefaultModelSearchPH string
+
 	Title       string
 	Description string
 	// StoreErrorFmt takes the reason the assistant's database could not be used.
@@ -15,6 +21,8 @@ type AISettingsMessages struct {
 	ProviderEdit       string
 	ProviderDelete     string
 	ProviderEnabled    string // accessible name of a provider's switch
+	ProviderUse        string
+	ProviderInUse      string
 	ProviderKeySaved   string
 	ProviderNoKey      string
 	ProviderOfficial   string // shown for a provider that uses its official endpoint
@@ -77,8 +85,6 @@ type AISettingsMessages struct {
 	CLIModelsUnsupported     string
 	CLIModelsFetchedFmt      string
 	CLIErrModels             string
-	CLIModelsCheck           string
-	CodexModelsRefresh       string
 	CodexModelsUnavailable   string
 
 	CLIAuthTitle            string
@@ -92,12 +98,18 @@ type AISettingsMessages struct {
 	CLIAuthSigningIn        string
 	CLIAuthFailed           string
 	CLIAuthCanceled         string
+	CLIAuthCanceledCleared  string
+	CLIAuthReplaceTitle     string
+	CLIAuthReplaceBody      string
+	CLIAuthReplaceConfirm   string
 	CLIAuthTimeout          string
 	CLIAuthSensitive        string
 	CLIErrInstall           string
 	CLIErrVersion           string
 	CLIErrLogin             string
 	CLIErrRunFmt            string
+	CLIErrStartTimeout      string
+	CLIErrMCPStart          string
 	CLIErrImagesUnsupported string
 
 	CLIErrCompatibilityFmt string
@@ -156,31 +168,32 @@ type AISettingsMessages struct {
 	DeleteConfirm string
 
 	// Models.
-	ModelsTitle       string
-	ModelsNoProvider  string
-	ModelsOfFmt       string
-	ModelsDescFmt     string
-	ModelsFetch       string
-	ModelsFetching    string
-	ModelsCancel      string
-	ModelsFetchedFmt  string
-	ModelsFailedFmt   string
-	ModelsEmpty       string
-	ModelDefault      string
-	ModelUse          string
-	ModelEnabled      string // accessible name of a model's switch
-	ModelAddPH        string
-	ModelAdd          string
-	ModelPageFmt      string
-	ModelPrev         string
-	ModelNext         string
-	ModelSearchPH     string
-	ModelsSearchEmpty string
+	ModelsTitle            string
+	ModelsNoProvider       string
+	ModelsOfFmt            string
+	ModelsDescFmt          string
+	ModelsDescRefreshedFmt string
+	ModelsRefresh          string
+	ModelsFetching         string
+	ModelsCancel           string
+	ModelsFetchedFmt       string
+	ModelsFailedFmt        string
+	ModelsEmpty            string
+	ModelDefault           string
+	ModelUse               string
+	ModelDelete            string
+	ModelDeleteManualOnly  string
+	ModelDeleteInUse       string
+	ModelEnabled           string // accessible name of a model's switch
+	ModelAddPH             string
+	ModelAdd               string
+	ModelExpandAll         string
+	ModelCollapse          string
+	ModelSearchPH          string
+	ModelsSearchEmpty      string
 
 	// Model filtering and sorting
 	ModelFilterAll       string
-	ModelFilterAvailable string
-	ModelFilterFailed    string
 	ModelFilterEnabled   string
 	ModelSortLabel       string
 	ModelSortDefault     string
@@ -190,6 +203,7 @@ type AISettingsMessages struct {
 
 	// Probing.
 	ModelsProbeAll    string
+	ModelsProbeTip    string
 	ModelsProbeCancel string
 	ProbeDialogTitle  string
 	ProbeDialogDesc   string
@@ -198,8 +212,10 @@ type AISettingsMessages struct {
 	ProbeConcurrency  string
 	ProbeTimeout      string
 	ModelProbe        string
+	ModelProbeTip     string
 	ModelProbing      string
 	ModelProbeSkipped string
+	ProbeTimedOut     string
 	ModelProbeFailed  string
 	ModelTagReasoning string
 
@@ -214,6 +230,7 @@ type AISettingsMessages struct {
 	ModelReasoningDisable     string
 	ModelReasoningDisableDesc string
 	ModelReasoningPreset      string
+	ModelReasoningDefault     string
 	ModelReasoningPresetDesc0 string
 	ModelReasoningPresetDesc1 string
 	ModelReasoningPresetDesc2 string
@@ -226,6 +243,9 @@ type AISettingsMessages struct {
 	ModelReasoningTagOff      string
 
 	// Behaviour.
+	Instructions            string
+	InstructionsDesc        string
+	InstructionsPH          string
 	BehaviourTitle          string
 	AutoRun                 string
 	AutoRunDesc             string
@@ -259,47 +279,79 @@ type AISettingsMessages struct {
 	MCPHTTPTitle       string
 	MCPHTTPDescription string
 	MCPEnableDesc      string
-	MCPPort            string
-	MCPPortDesc        string
-	MCPPortAutomatic   string
-	MCPPortInvalid     string
-	MCPListenFailedFmt string
-	MCPMode            string
-	MCPModeDesc        string
-	MCPModeObserve     string
-	MCPModeAsk         string
-	MCPEndpoint        string
-	MCPNotRunning      string
-	MCPOff             string
-	MCPCommand         string
-	MCPCopy            string
-	MCPCopied          string
-	MCPCopyFailed      string
-	MCPToken           string
-	MCPTokenDesc       string
-	MCPReset           string
-	MCPResetDone       string
-	MCPConfig          string
-	MCPConfigDesc      string
-	MCPCopyURL         string
-	MCPCopyToken       string
-	MCPAntigravityHint string
-	MCPClaudeHint      string
-	MCPCursorHint      string
-	MCPCodexHint       string
-	MCPCherryHint      string
-	MCPCodeBuddyHint   string
-	MCPDeepSeekHint    string
-	MCPOpenCodeHint    string
-	MCPPiHint          string
-	MCPQoderHint       string
-	MCPTraeHint        string
-	MCPVSCodeHint      string
-	MCPWindsurfHint    string
-	MCPWorkBuddyHint   string
-	MCPZCodeHint       string
-	MCPClientLabel     string
-	MCPPreviewHint     string
+
+	MCPHostTerminals     string
+	MCPHostTerminalsDesc string
+	MCPHostToolsOn       string
+	MCPHostToolsNoHosts  string
+	MCPHostToolsNeedFull string
+
+	// The page's sections, in the order a reader sets external access up.
+	MCPSecConnect               string
+	MCPSecConnectVia            string
+	MCPSecPermissions           string
+	MCPSecScope                 string
+	MCPSecService               string
+	MCPSecActivity              string
+	MCPRunningFmt               string
+	MCPViaHTTPShort             string
+	MCPViaStdioShort            string
+	AgentModeAllowAll           string
+	MCPListenHost               string
+	MCPListenHostDesc           string
+	MCPListenHostInvalidRow     string
+	MCPListenHostWarning        string
+	MCPListenHostRemoteURLFmt   string
+	MCPListenHostSpecificIPNote string
+	MCPPortInvalidRow           string
+	MCPPort                     string
+	MCPPortDesc                 string
+	MCPPortAutomatic            string
+	MCPPortInvalid              string
+	MCPListenFailedFmt          string
+	MCPMode                     string
+	MCPModeDesc                 string
+	MCPModeObserve              string
+	MCPModeAsk                  string
+	MCPEndpoint                 string
+	MCPNotRunning               string
+	MCPOff                      string
+	MCPCommand                  string
+	MCPCopy                     string
+	MCPCopyEntry                string
+	MCPEntryHintFmt             string
+	MCPCopied                   string
+	MCPCopyFailed               string
+	MCPToken                    string
+	MCPTokenDesc                string
+	MCPReset                    string
+	MCPResetDone                string
+	MCPConfig                   string
+	MCPConfigDesc               string
+	MCPCopyURL                  string
+	MCPCopyToken                string
+	MCPAntigravityHint          string
+	MCPClaudeHint               string
+	MCPCursorHint               string
+	MCPCodexHint                string
+	MCPCherryHint               string
+	MCPCodeBuddyHint            string
+	MCPDeepSeekHint             string
+	MCPOpenCodeHint             string
+	MCPPiHint                   string
+	MCPQoderHint                string
+	MCPTraeHint                 string
+	MCPVSCodeHint               string
+	MCPWindsurfHint             string
+	MCPWorkBuddyHint            string
+	MCPZCodeHint                string
+	MCPClientLabel              string
+	MCPPreviewHint              string
+
+	MCPTransferDirectory       string
+	MCPTransferDirectoryDesc   string
+	MCPTransferDirectoryUnset  string
+	MCPTransferDirectoryChoose string
 
 	MCPModeAllowAll    string
 	MCPAllowAllTitle   string
@@ -327,15 +379,19 @@ type AISettingsMessages struct {
 	AgentHostsFollow         string
 	AgentHostsAll            string
 	AgentHostsNoneDesc       string
-	AgentHostsView           string
+	AgentHostsSelect         string
 	AgentHostsClose          string
 	AgentHostsCountFmt       string
 	AgentHostsSearch         string
 	AgentHostsSearchCountFmt string
 	AgentHostsSearchEmpty    string
+	AgentHostsEmpty          string
 	AgentHostsSearchHint     string
 	AgentConfig              string
 	AgentConfigDesc          string
+	AgentCommandPath         string
+	AgentCommandPathDesc     string
+	AgentCommandPathAuto     string
 	AgentActivity            string
 	AgentActivityNone        string
 	AgentActivityDesc        string
@@ -343,4 +399,12 @@ type AISettingsMessages struct {
 	AgentOutcomeOK           string
 	AgentOutcomeFailed       string
 	AgentOutcomeRefused      string
+
+	// The provider picker's two columns: the providers Motty supports itself and
+	// the sponsored entries. FormGetKey is the button beside the key field of a
+	// form filled from a sponsor, which opens where the sponsor's readers get
+	// a key.
+	FormPresetSupported string
+	FormPresetSponsors  string
+	FormGetKey          string
 }

@@ -339,6 +339,7 @@ ps -Ao pid,pcpu,pmem,rss,comm -r 2>/dev/null | awk '
 	NR > 1 {
 		name = $5
 		for (i = 6; i <= NF; i++) name = name " " $i
+		if (name ~ /^\//) sub(/^.*\//, "", name)
 		printf "proc\t%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, name
 	}'
 procmem=$(sysctl -n hw.memsize 2>/dev/null)

@@ -21,6 +21,9 @@ const (
 	DeviceVRP
 	// DeviceIOS is Cisco IOS and its IOS-XE descendants: show commands.
 	DeviceIOS
+	// DeviceComware is H3C's Comware: display commands on an angle-bracket
+	// prompt, with paging disabled by the current user's screen-length switch.
+	DeviceComware
 )
 
 func (vendor DeviceVendor) String() string {
@@ -29,6 +32,8 @@ func (vendor DeviceVendor) String() string {
 		return "VRP"
 	case DeviceIOS:
 		return "IOS"
+	case DeviceComware:
+		return "Comware"
 	}
 	return "unknown device"
 }
@@ -40,17 +45,64 @@ type ConsoleOpener interface {
 	OpenConsole(context.Context) (io.ReadWriteCloser, error)
 }
 
+// DeviceDiagnostics keeps the reason for each failed step separate from the
+// worker's retry policy. Never carry console output or SSH error text here.
+type DeviceDiagnostics struct {
+	Console, Prompt, Paging DeviceFailure
+	CPU, Memory, Interfaces DeviceFailure
+}
+
+// DeviceFailure is zero for a step that succeeded or was not attempted.
+type DeviceFailure uint8
+
+const (
+	DeviceOpenFailed DeviceFailure = iota + 1
+	DeviceRefused
+	DeviceTimeout
+	DeviceEnded
+	DeviceOutputLimit
+	DeviceEmpty
+	DeviceUnrecognized
+)
+
+func deviceFailure(err error) DeviceFailure {
+	switch {
+	case errors.Is(err, ErrStalled), errors.Is(err, context.DeadlineExceeded):
+		return DeviceTimeout
+	case errors.Is(err, ErrEnded), errors.Is(err, io.EOF):
+		return DeviceEnded
+	case errors.Is(err, ErrMalformed):
+		// The console reader reports ErrMalformed only at its byte limit.
+		return DeviceOutputLimit
+	default:
+		return DeviceOpenFailed
+	}
+}
+
+func deviceParseFailure(output []byte) DeviceFailure {
+	if len(bytes.TrimSpace(output)) == 0 {
+		return DeviceEmpty
+	}
+	return DeviceUnrecognized
+}
+
 // The device sampler reads three commands in a row over one CLI session. The
 // limits bound a device that answers slowly or prints without end rather than
 // letting one reading hang the monitor.
 const (
 	devicePromptTimeout  = 10 * time.Second
 	deviceCommandTimeout = 8 * time.Second
-	deviceOutputLimit    = 512 << 10
-	deviceOpenAttempts   = 3
-	// deviceInterfaceLimit bounds the ports one reading lists: a 96-port
-	// chassis with uplinks fits, an endless logical-interface list does not.
-	deviceInterfaceLimit = 128
+	// deviceInterfaceTimeout and deviceInterfaceOutputLimit are larger than
+	// the other probes': a multi-slot chassis prints a long detailed block per
+	// physical port, which can take longer and run past a small byte cap while
+	// still being one legitimate reading.
+	deviceInterfaceTimeout     = 20 * time.Second
+	deviceOutputLimit          = 512 << 10
+	deviceInterfaceOutputLimit = 4 << 20
+	deviceOpenAttempts         = 3
+	// deviceInterfaceLimit bounds the ports one reading lists: a full chassis
+	// with several line cards fits, an endless logical-interface list does not.
+	deviceInterfaceLimit = 512
 )
 
 // deviceCommands is one vendor's three probes, in the order they run.
@@ -64,6 +116,8 @@ func commandsFor(vendor DeviceVendor) (deviceCommands, bool) {
 		return deviceCommands{cpu: "display cpu-usage", memory: "display memory-usage", interfaces: "display interface"}, true
 	case DeviceIOS:
 		return deviceCommands{cpu: "show processes cpu", memory: "show memory statistics", interfaces: "show interfaces"}, true
+	case DeviceComware:
+		return deviceCommands{cpu: "display cpu-usage", memory: "display memory", interfaces: "display interface"}, true
 	}
 	return deviceCommands{}, false
 }
@@ -108,14 +162,14 @@ func (worker *Worker) runDevice(interval time.Duration) {
 			return
 		}
 		if console == nil {
-			opened, err := openDeviceConsole(worker.ctx, worker.opener, worker.vendor)
+			opened, diagnostics, err := openDeviceConsole(worker.ctx, worker.opener, worker.vendor)
 			if err != nil {
 				if worker.ctx.Err() != nil {
 					return
 				}
 				failures++
 				if failures >= deviceOpenAttempts {
-					worker.publish(Result{Err: deviceOpenFailure(err)})
+					worker.publish(Result{Err: deviceOpenFailure(err), Device: diagnostics})
 					return
 				}
 				if !waitDeviceInterval(worker.ctx, interval) {
@@ -125,32 +179,21 @@ func (worker *Worker) runDevice(interval time.Duration) {
 			}
 			console = opened
 		}
-		sample, details, parsed, err := readDevice(worker.ctx, console, worker.vendor, worker.metrics)
-		if err != nil {
+		result, parsed, err := readDevice(worker.ctx, console, worker.vendor, worker.metrics)
+		if err != nil || parsed == 0 {
 			console.Close()
 			console = nil
 			if worker.ctx.Err() != nil {
 				return
 			}
-			failures++
-			if failures >= deviceOpenAttempts {
-				worker.publish(Result{Err: err})
-				return
-			}
-			if !waitDeviceInterval(worker.ctx, interval) {
-				return
-			}
-			continue
 		}
 		if parsed == 0 {
-			// A device that answers every probe with something no vendor
-			// prints is not one the monitor can read. Give a busy device a few
-			// tries before saying so.
-			console.Close()
-			console = nil
 			failures++
 			if failures >= deviceOpenAttempts {
-				worker.publish(Result{Err: ErrUnsupported})
+				if err == nil {
+					err = ErrUnsupported
+				}
+				worker.publish(Result{Err: err, Device: result.Device})
 				return
 			}
 			if !waitDeviceInterval(worker.ctx, interval) {
@@ -158,8 +201,10 @@ func (worker *Worker) runDevice(interval time.Duration) {
 			}
 			continue
 		}
+		// A failed command invalidates the console, not earlier readings.
+		// Keep the failure beside those readings without terminating the worker.
 		failures = 0
-		worker.publish(Result{Sample: sample, Details: &details})
+		worker.publish(result)
 		if !waitDeviceInterval(worker.ctx, interval) {
 			return
 		}
@@ -190,42 +235,49 @@ func waitDeviceInterval(ctx context.Context, interval time.Duration) bool {
 // readDevice runs the vendor's probes and turns their output into one reading.
 // parsed counts the probes that produced a figure; a device that produced none
 // is not sampled as an empty host.
-func readDevice(ctx context.Context, console *consoleSession, vendor DeviceVendor, metrics Metrics) (Sample, Details, int, error) {
+func readDevice(ctx context.Context, console *consoleSession, vendor DeviceVendor, metrics Metrics) (Result, int, error) {
 	commands, ok := commandsFor(vendor)
 	if !ok {
-		return Sample{}, Details{}, 0, ErrUnsupported
+		return Result{}, 0, ErrUnsupported
 	}
-	sample := Sample{CPUUnavailable: true, NetworkUnavailable: true}
-	details := Details{LoadUnavailable: true}
+	result := Result{Sample: Sample{CPUUnavailable: true, NetworkUnavailable: true}, Details: &Details{LoadUnavailable: true}}
+	sample := &result.Sample
 	parsed := 0
 	if metrics&CPU != 0 {
 		output, err := console.command(ctx, commands.cpu, deviceCommandTimeout, deviceOutputLimit)
 		if err != nil {
-			return sample, details, parsed, err
+			result.Device.CPU = deviceFailure(err)
+			return result, parsed, err
 		}
 		if percent, ok := parseDeviceCPU(vendor, output); ok {
 			sample.CPUPercent, sample.CPUUnavailable = percent, false
 			parsed++
+		} else {
+			result.Device.CPU = deviceParseFailure(output)
 		}
 	}
 	if metrics&Memory != 0 {
 		output, err := console.command(ctx, commands.memory, deviceCommandTimeout, deviceOutputLimit)
 		if err != nil {
-			return sample, details, parsed, err
+			result.Device.Memory = deviceFailure(err)
+			return result, parsed, err
 		}
 		if used, total, ok := parseDeviceMemory(vendor, output); ok {
 			sample.MemoryUsedBytes, sample.MemoryTotalBytes = used, total
 			parsed++
+		} else {
+			result.Device.Memory = deviceParseFailure(output)
 		}
 	}
 	if metrics&NetworkIO != 0 {
-		output, err := console.command(ctx, commands.interfaces, deviceCommandTimeout, deviceOutputLimit)
+		output, err := console.command(ctx, commands.interfaces, deviceInterfaceTimeout, deviceInterfaceOutputLimit)
 		if err != nil {
-			return sample, details, parsed, err
+			result.Device.Interfaces = deviceFailure(err)
+			return result, parsed, err
 		}
 		networks := parseDeviceInterfaces(vendor, output)
 		if len(networks) > 0 {
-			details.Networks = networks
+			result.Details.Networks = networks
 			var receive, send uint64
 			for _, network := range networks {
 				receive += network.ReceivePerSecond
@@ -234,9 +286,11 @@ func readDevice(ctx context.Context, console *consoleSession, vendor DeviceVendo
 			sample.ReceiveBytesPerSecond, sample.SendBytesPerSecond = receive, send
 			sample.NetworkUnavailable = false
 			parsed++
+		} else {
+			result.Device.Interfaces = deviceParseFailure(output)
 		}
 	}
-	return sample, details, parsed, nil
+	return result, parsed, nil
 }
 
 // consoleSession is one device CLI session and the bytes it has told us since
@@ -249,17 +303,17 @@ type consoleSession struct {
 	prompt string
 }
 
-func openDeviceConsole(ctx context.Context, opener ConsoleOpener, vendor DeviceVendor) (*consoleSession, error) {
+func openDeviceConsole(ctx context.Context, opener ConsoleOpener, vendor DeviceVendor) (*consoleSession, DeviceDiagnostics, error) {
 	conn, err := opener.OpenConsole(ctx)
 	if err != nil {
-		return nil, err
+		return nil, DeviceDiagnostics{Console: deviceFailure(err)}, err
 	}
 	console := &consoleSession{conn: conn, ctx: ctx, chunks: make(chan []byte, 64)}
 	go console.read()
 	prompt, err := console.waitPrompt(vendor)
 	if err != nil {
 		_ = conn.Close()
-		return nil, err
+		return nil, DeviceDiagnostics{Prompt: deviceFailure(err)}, err
 	}
 	console.prompt = prompt
 	// Paging would stop a long interface list at a More prompt in the middle of
@@ -267,16 +321,19 @@ func openDeviceConsole(ctx context.Context, opener ConsoleOpener, vendor DeviceV
 	// view, so a refusal is harmless: the pager itself is answered below.
 	if _, err := console.command(ctx, pagingCommand(vendor), deviceCommandTimeout, deviceOutputLimit); err != nil {
 		_ = conn.Close()
-		return nil, err
+		return nil, DeviceDiagnostics{Paging: deviceFailure(err)}, err
 	}
-	return console, nil
+	return console, DeviceDiagnostics{}, nil
 }
 
-// pagingCommand disables paging for this console's session only; neither
-// command changes the device's saved configuration.
+// pagingCommand disables paging for this console's session only; none of these
+// commands changes the device's saved configuration.
 func pagingCommand(vendor DeviceVendor) string {
-	if vendor == DeviceIOS {
+	switch vendor {
+	case DeviceIOS:
 		return "terminal length 0"
+	case DeviceComware:
+		return "screen-length disable"
 	}
 	return "screen-length 0 temporary"
 }
@@ -407,7 +464,7 @@ var (
 // record's square ones.
 func findDevicePrompt(raw []byte, vendor DeviceVendor) (string, bool) {
 	switch vendor {
-	case DeviceVRP:
+	case DeviceVRP, DeviceComware:
 		if matches := deviceVRPUserPrompt.FindAll(raw, -1); len(matches) > 0 {
 			return string(matches[len(matches)-1]), true
 		}
@@ -483,11 +540,19 @@ func cleanConsoleOutput(raw []byte, command string) []byte {
 // that metric unavailable instead of inventing a value.
 
 var (
-	vrpCPU = regexp.MustCompile(`(?im)^[ \t]*CPU[ \t]+usage\b[^:\r\n]*:[ \t]*([0-9]+(?:\.[0-9]+)?)[ \t]*%`)
-	iosCPU = regexp.MustCompile(`(?im)^CPU utilization for five seconds:[ \t]*([0-9]+(?:\.[0-9]+)?)%`)
+	vrpCPU              = regexp.MustCompile(`(?im)^[ \t]*CPU[ \t]+usage\b[^:\r\n]*:[ \t]*([0-9]+(?:\.[0-9]+)?)[ \t]*%`)
+	iosCPU              = regexp.MustCompile(`(?im)^CPU utilization for five seconds:[ \t]*([0-9]+(?:\.[0-9]+)?)%`)
+	comwareCPUInline    = regexp.MustCompile(`(?im)^[^\r\n]*CPU(?:[ \t]+[0-9]+)?[ \t]+usage[ \t]*:[ \t]*([0-9]+(?:\.[0-9]+)?)%[ \t]+in[ \t]+last[ \t]+5[ \t]+seconds`)
+	comwareCPUContinued = regexp.MustCompile(`(?im)^[^\r\n]*CPU(?:[ \t]+[0-9]+)?[ \t]+usage[ \t]*:[ \t]*\r?\n[ \t]*([0-9]+(?:\.[0-9]+)?)%[ \t]+in[ \t]+last[ \t]+5[ \t]+seconds`)
+	comwareMemorySlot   = regexp.MustCompile(`(?im)^[ \t]*Mem[ \t]*:[ \t]*([0-9]+)[ \t]+([0-9]+)(?:[ \t]|$)`)
+	comwareMemoryTotal  = regexp.MustCompile(`(?im)^[ \t]*System[ \t]+Total[ \t]+Memory\(bytes\)[ \t]*:[ \t]*([0-9]+)`)
+	comwareMemoryUsed   = regexp.MustCompile(`(?im)^[ \t]*Total[ \t]+Used[ \t]+Memory\(bytes\)[ \t]*:[ \t]*([0-9]+)`)
 )
 
 func parseDeviceCPU(vendor DeviceVendor, output []byte) (float64, bool) {
+	if vendor == DeviceComware {
+		return parseComwareCPU(output)
+	}
 	pattern := vrpCPU
 	if vendor == DeviceIOS {
 		pattern = iosCPU
@@ -501,6 +566,26 @@ func parseDeviceCPU(vendor DeviceVendor, output []byte) (float64, bool) {
 		return 0, false
 	}
 	return percent, true
+}
+
+// parseComwareCPU keeps the busiest card's latest five-second rate. A chassis
+// reports one figure per slot (and sometimes per CPU), so averaging would hide
+// a hot line card behind idle supervisors or an empty slot.
+func parseComwareCPU(output []byte) (float64, bool) {
+	var busiest float64
+	found := false
+	for _, pattern := range []*regexp.Regexp{comwareCPUInline, comwareCPUContinued} {
+		for _, match := range pattern.FindAllSubmatch(output, -1) {
+			percent, err := strconv.ParseFloat(string(match[1]), 64)
+			if err != nil || percent < 0 || percent > 100 {
+				continue
+			}
+			if !found || percent > busiest {
+				busiest, found = percent, true
+			}
+		}
+	}
+	return busiest, found
 }
 
 var (
@@ -526,6 +611,9 @@ func parseDeviceMemory(vendor DeviceVendor, output []byte) (used, total uint64, 
 		}
 		return used, total, total > 0
 	}
+	if vendor == DeviceComware {
+		return parseComwareMemory(output)
+	}
 	totalMatch := vrpMemoryTotal.FindSubmatch(output)
 	usedMatch := vrpMemoryUsed.FindSubmatch(output)
 	if totalMatch == nil || usedMatch == nil {
@@ -545,6 +633,46 @@ func parseDeviceMemory(vendor DeviceVendor, output []byte) (used, total uint64, 
 		return 0, 0, false
 	}
 	return usedValue, totalValue, true
+}
+
+// parseComwareMemory supports the V7 per-slot table and the V5 summary seen on
+// S7500/S7506 chassis. Each Mem row is one card, so summing the rows describes
+// the whole chassis while leaving LowMem and HighMem out to avoid counting the
+// same physical memory twice.
+func parseComwareMemory(output []byte) (used, total uint64, ok bool) {
+	for _, match := range comwareMemorySlot.FindAllSubmatch(output, -1) {
+		slotTotal, err := strconv.ParseUint(string(match[1]), 10, 64)
+		if err != nil {
+			continue
+		}
+		slotUsed, err := strconv.ParseUint(string(match[2]), 10, 64)
+		if err != nil {
+			continue
+		}
+		total += slotTotal << 10
+		used += slotUsed << 10
+	}
+	if total == 0 || used > total {
+		total, used = 0, 0
+	}
+	if total > 0 {
+		return used, total, true
+	}
+
+	totalMatch := comwareMemoryTotal.FindSubmatch(output)
+	usedMatch := comwareMemoryUsed.FindSubmatch(output)
+	if totalMatch == nil || usedMatch == nil {
+		return 0, 0, false
+	}
+	total, err := strconv.ParseUint(string(totalMatch[1]), 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	used, err = strconv.ParseUint(string(usedMatch[1]), 10, 64)
+	if err != nil || total == 0 || used > total {
+		return 0, 0, false
+	}
+	return used, total, true
 }
 
 func memoryUnitScale(unit string) uint64 {
@@ -568,6 +696,10 @@ func memoryUnitScale(unit string) uint64 {
 var (
 	vrpPortPrefixes = []string{"gigabitethernet", "xgigabitethernet", "multige", "fastethernet", "ethernet", "10ge", "25ge", "40ge", "100ge", "5ge", "2.5ge", "xge", "ge"}
 	iosPortPrefixes = []string{"gigabitethernet", "tengigabitethernet", "twentynetgygige", "twentyfivegige", "fortygigabitethernet", "hundredgige", "twogigabitethernet", "fivegigabitethernet", "appgigabitethernet", "fastethernet", "ethernet", "serial", "gi", "te", "fo", "tw", "fi", "hu", "fa", "et", "se"}
+	// Comware exposes full and abbreviated physical port names. Link aggregation
+	// and VLAN interfaces are deliberately absent: their traffic duplicates the
+	// member ports' counters.
+	comwarePortPrefixes = []string{"gigabitethernet", "ten-gigabitethernet", "twenty-fivegige", "twentyfivegige", "fortygige", "hundredgige", "m-gigabitethernet", "m-ge", "ge", "xge", "fge", "hge"}
 )
 
 func isDevicePort(name string, prefixes []string) bool {
@@ -606,6 +738,15 @@ var (
 	iosOutputRate      = regexp.MustCompile(`(?im)^[ \t]*[0-9]+[ \t]+(?:minute|second)[ \t]+output[ \t]+rate[ \t]+([0-9]+)[ \t]+bits/sec`)
 	iosInputBytes      = regexp.MustCompile(`(?im)^[ \t]*[0-9]+[ \t]+packets[ \t]+input,[ \t]*([0-9]+)[ \t]+bytes`)
 	iosOutputBytes     = regexp.MustCompile(`(?im)^[ \t]*[0-9]+[ \t]+packets[ \t]+output,[ \t]*([0-9]+)[ \t]+bytes`)
+
+	// Comware V5 prints the name and current state on one line; Comware V7
+	// prints the name on its own line and "Current state:" below it. Earlier
+	// V7 releases put the state in the V5 layout too, so both forms are read.
+	comwareInterfaceHeader = regexp.MustCompile(`(?im)^[ \t]*([A-Za-z][A-Za-z0-9/.-]*)(?:[ \t]*\r?\n[ \t]*Current|[ \t]+current)[ \t]+state[ \t]*:[^\r\n]*`)
+	comwareInputRate       = regexp.MustCompile(`(?im)^[ \t]*Last[ \t]+[0-9]+[ \t]+seconds?[ \t]+input(?:[ \t]+rate)?[ \t]*:?[ \t]*[^\r\n]*?([0-9]+)[ \t]+bytes/sec`)
+	comwareOutputRate      = regexp.MustCompile(`(?im)^[ \t]*Last[ \t]+[0-9]+[ \t]+seconds?[ \t]+output(?:[ \t]+rate)?[ \t]*:?[ \t]*[^\r\n]*?([0-9]+)[ \t]+bytes/sec`)
+	comwareInputBytes      = regexp.MustCompile(`(?im)^[ \t]*(?:Input(?:[ \t]*\(total\))?[ \t]*:[ \t]*[0-9]+[ \t]+packets|[0-9]+[ \t]+packets[ \t]+input)[ \t]*,[ \t]*([0-9]+)[ \t]+bytes`)
+	comwareOutputBytes     = regexp.MustCompile(`(?im)^[ \t]*(?:Output(?:[ \t]*\(total\))?[ \t]*:[ \t]*[0-9]+[ \t]+packets|[0-9]+[ \t]+packets[ \t]+output)[ \t]*,[ \t]*([0-9]+)[ \t]+bytes`)
 )
 
 type deviceInterfaceBlock struct {
@@ -625,9 +766,13 @@ func parseDeviceInterfaces(vendor DeviceVendor, output []byte) []Network {
 	var blocks []deviceInterfaceBlock
 	header, inputRate, outputRate, inputBytes, outputBytes := vrpInterfaceHeader, vrpInputRate, vrpOutputRate, vrpInputBytes, vrpOutputBytes
 	prefixes := vrpPortPrefixes
-	if vendor == DeviceIOS {
+	switch vendor {
+	case DeviceIOS:
 		header, inputRate, outputRate, inputBytes, outputBytes = iosInterfaceHeader, iosInputRate, iosOutputRate, iosInputBytes, iosOutputBytes
 		prefixes = iosPortPrefixes
+	case DeviceComware:
+		header, inputRate, outputRate, inputBytes, outputBytes = comwareInterfaceHeader, comwareInputRate, comwareOutputRate, comwareInputBytes, comwareOutputBytes
+		prefixes = comwarePortPrefixes
 	}
 
 	// One pass over the lines keeps each rate with the interface header it
@@ -676,6 +821,9 @@ func parseDeviceInterfaces(vendor DeviceVendor, output []byte) []Network {
 		network.TotalsUnavailable = !block.hasBytes
 		if block.hasRate {
 			network.ReceivePerSecond, network.SendPerSecond = block.input/8, block.output/8
+			if vendor == DeviceComware {
+				network.ReceivePerSecond, network.SendPerSecond = block.input, block.output
+			}
 			network.HasRate = true
 		}
 		networks = append(networks, network)

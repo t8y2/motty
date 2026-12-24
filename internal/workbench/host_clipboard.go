@@ -174,3 +174,74 @@ func (state *State) reorderHostBeside(sourceID, targetID uint32, after bool) boo
 	state.save()
 	return true
 }
+
+// hostRankInGroup is how many hosts filed directly in group come before
+// hostIndex in the catalog's own order. That count is the gap a group dropped
+// beside this host is stored at (see hostGroup.HostGap).
+func (state *State) hostRankInGroup(group string, hostIndex int) int {
+	rank := 0
+	for index := range state.hosts {
+		if index == hostIndex {
+			return rank
+		}
+		if normalizeHostGroupPath(strings.TrimSpace(state.hosts[index].Group)) == group {
+			rank++
+		}
+	}
+	return rank
+}
+
+// hostGroupBesideHostAllowed says whether a named group may be dropped just
+// before or after a host: it must be a manual order, the group not the unnamed
+// bucket, and (when the host is filed in another folder) moving the group into
+// that folder must be allowed. A drop beside a host in the group's own folder
+// only changes its gap.
+func (state *State) hostGroupBesideHostAllowed(sourceGroupIndex, hostIndex int) bool {
+	if state.hostOrder != hostOrderManual || sourceGroupIndex < 0 || sourceGroupIndex >= len(state.hostGroups) ||
+		hostIndex < 0 || hostIndex >= len(state.hosts) {
+		return false
+	}
+	path := state.hostGroups[sourceGroupIndex].Name
+	if path == "" {
+		return false
+	}
+	parent := normalizeHostGroupPath(strings.TrimSpace(state.hosts[hostIndex].Group))
+	if hostGroupParent(path) == parent {
+		return true
+	}
+	at := state.hostGroupIndex(parent)
+	if at < 0 {
+		return false
+	}
+	return state.hostGroupMoveAllowed(sourceGroupIndex, at)
+}
+
+// placeHostGroupBesideHost drops a group just before or after a host, so a
+// group can sit between two ungrouped hosts like a numbered cabinet among its
+// neighbours. A host in another folder first takes the group into that folder,
+// then the group takes the gap the host's place names.
+func (state *State) placeHostGroupBesideHost(groupIndex, hostIndex int, after bool) bool {
+	if !state.hostGroupBesideHostAllowed(groupIndex, hostIndex) {
+		return false
+	}
+	path := state.hostGroups[groupIndex].Name
+	parent := normalizeHostGroupPath(strings.TrimSpace(state.hosts[hostIndex].Group))
+	if hostGroupParent(path) != parent {
+		if !state.moveHostGroup(path, parent) {
+			return false
+		}
+		path = joinHostGroup(parent, hostGroupLeaf(path))
+		groupIndex = state.hostGroupIndex(path)
+		if groupIndex < 0 {
+			return false
+		}
+	}
+	gap := state.hostRankInGroup(parent, hostIndex)
+	if after {
+		gap++
+	}
+	state.hostGroups[groupIndex].HostGap = gap
+	state.refreshHostGroups()
+	state.save()
+	return true
+}

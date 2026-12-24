@@ -1,10 +1,12 @@
 package workbench
 
 import (
+	"motty/internal/i18n"
+	"motty/internal/portforward"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"motty/internal/portforward"
 )
 
 // forwardSectionUI is what the forwards page's declaration leaves for its paint.
@@ -40,6 +42,7 @@ const (
 func (state *State) declareForwardsWorkspace() {
 	canvas := ui.Canvas()
 	pal, messages := state.pal, state.messages
+	state.syncForwardBrowsers()
 	state.syncForwardList()
 	selected, hasSelection := state.forwardByID(state.selectedForwardID)
 	// The title keeps a readable column beside the button; a card too narrow for
@@ -72,7 +75,8 @@ func (state *State) declareForwardsWorkspace() {
 			})
 			view.add = state.declareButtonSized(hitForwardAdd, messages.ForwardAdd, addIcon, true, false, canAdd, toolbarFont, condensed).Size(addWidth, toolbarHeight)
 		})
-		if len(state.forwards) == 0 {
+		// A running SSH browser is listed even when no forward is saved.
+		if state.forwardListRows() == 0 {
 			view.empty = state.reserveEmptyPage(bounds, messages.ForwardEmpty, messages.ForwardEmptySub, messages.ForwardAdd, hitForwardAdd, iconForward, canAdd)
 		} else {
 			state.declareForwardList(bounds)
@@ -118,7 +122,7 @@ func (state *State) declareForwardList(bounds gfx.Rect) {
 			ui.Slot().Width(state.forwardColumns[5].Width).Height(headerHeight).Shrink(0)
 			ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
 		})
-		list := ui.List(&state.forwardList, len(state.forwards), state.forwardRowDecl).Grow(1).Shrink(1).MinHeight(0).FillWidth().
+		list := ui.List(&state.forwardList, state.forwardListRows(), state.forwardRowDecl).Grow(1).Shrink(1).MinHeight(0).FillWidth().
 			Scrollbars().ScrollbarIDs(hitForwardScrollThumb, gfx.ID{}).ScrollbarSize(catalogBarGutter).
 			ScrollbarLabels(messages.ForwardListScroll, "").Label(messages.ForwardTitle)
 		state.sectionBodies.forwards.listScroll = list.ScrollState()
@@ -158,8 +162,12 @@ func (state *State) fitForwardColumns(width float32) {
 // declareForwardRow declares one row of the forwards page: its data cells at the
 // list's column widths, and the buttons that edit it, start or stop it and
 // remove it at its end. Each button acts on this row, whatever row the page has
-// selected.
+// selected. The rows after the forwards are the running SSH browsers.
 func (state *State) declareForwardRow(row ui.ListRow) {
+	if browser, ok := state.forwardBrowserAt(row.Index); ok {
+		state.declareForwardBrowserRow(row, browser)
+		return
+	}
 	if row.Index < 0 || row.Index >= len(state.forwards) {
 		return
 	}
@@ -167,7 +175,6 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 	theme, messages := state.Theme(), state.messages
 	height := components.TableRowHeight(theme)
 	pad := theme.Metrics.GapItem
-
 	element := row.Element.Height(height).Shrink(0).FillWidth().Gap(0).Items(ui.Center)
 	if forward.ID == state.selectedForwardID {
 		element = element.Background(theme.Muted)
@@ -175,13 +182,25 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 		element = element.Hover(ui.Look{}.Background(theme.Hover)).Pressed(ui.Look{}.Background(theme.Muted))
 	}
 	element.Children(func() {
-		for column := range 5 {
+		for column, label := range forward.cells {
 			width := state.forwardColumns[column].Width
 			if width <= 0 {
 				continue
 			}
-			ui.Text(forward.cells[column]).PadX(pad).Width(width).Shrink(0).Ellipsis()
+			if column == 2 {
+				if target := forward.listenerURL(); target != "" {
+					ui.Button(label).Link().TextStart().PadX(pad).Width(width).Height(height).Shrink(0).
+						HitWith(hitForwardListenerLinks.At(int(forward.ID)), label, gfx.HitOptions{Role: gfx.RoleLink, Cursor: gfx.PointerCursorHand}).
+						Tooltip(target).Children(func() {
+						ui.Text(label).Weight(gfx.WeightMedium).Ellipsis().Grow(1)
+					})
+					continue
+				}
+			}
+			ui.Text(label).PadX(pad).Width(width).Shrink(0).Ellipsis()
 		}
+		label, color := forward.status.badge(messages, state.pal)
+		state.declareForwardBadge(pad, label, color)
 		running := forward.runner != nil || forward.pending || forward.starting
 		toggleIcon, toggleLabel := uint8(iconPlay), messages.ForwardStart
 		if running {
@@ -199,11 +218,44 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 	element.Hit(hitForwardRowList.At(row.Index), forward.Label)
 }
 
+// declareForwardBadge declares a row's status column: its badge in color.
+func (state *State) declareForwardBadge(pad float32, label string, color gfx.Color) {
+	width := state.forwardColumns[4].Width
+	if width <= 0 {
+		return
+	}
+	ui.Row().Width(width).Shrink(0).PadX(pad).Items(ui.Center).Children(func() {
+		ui.Badge(label).MaxWidthPercent(100).Height(22).PadX(7).PadY(0).Radius(11).
+			Background(withAlpha(color, 0.14)).Children(func() {
+			ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color).Ellipsis().EllipsisTooltip(true)
+		})
+	})
+}
+
+func (status forwardStatus) badge(messages i18n.Messages, pal *palette) (string, gfx.Color) {
+	switch status {
+	case forwardHostUnavailable:
+		return messages.ForwardHostUnavailable, pal.danger
+	case forwardStoppedError:
+		return messages.ForwardStoppedError, pal.danger
+	case forwardRunningError:
+		return messages.ForwardRunningError, pal.danger
+	case forwardWaiting:
+		return messages.ForwardWaiting, pal.warning
+	case forwardStarting:
+		return messages.ForwardStarting, pal.warning
+	case forwardRunning:
+		return messages.ForwardRunning, pal.success
+	default:
+		return messages.ForwardStopped, pal.muted
+	}
+}
+
 // paintForwardsWorkspace paints the forwards page's empty state into the slot
 // its declaration left. The rows are the page's list.
 func (state *State) paintForwardsWorkspace(canvas *gfx.Canvas) {
 	view := &state.sectionBodies.forwards
-	if len(state.forwards) == 0 {
+	if state.forwardListRows() == 0 {
 		state.drawReservedEmptyPage(canvas, view.empty, iconForward)
 	}
 }
@@ -232,11 +284,12 @@ func (state *State) declareForwardDialog() {
 		bodyHeight += 38
 	}
 	viewport := dialogViewport()
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 560, messages.ForwardDialogDescription, bodyHeight)
+	width := state.forwardDialogWidth()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, width, messages.ForwardDialogDescription, bodyHeight)
 	// No scrim dismiss: a press beside the form must not discard its input.
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: dialogTitle, Description: messages.ForwardDialogDescription,
-		Width: 560, Height: height, Layer: dialogLayer,
+		Width: width, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitForwardDialogClose, InitialFocusID: hitForwardDialogLabel,
 	})
 	dialog.Body(func() { state.declareForwardDialogBody() })
@@ -244,7 +297,7 @@ func (state *State) declareForwardDialog() {
 		if dialogButton(messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickForwardDialog(hitForwardDialogCancel) })
 		}
-		if dialogButton(submitLabel, components.ButtonDefault, false).Clicked() {
+		if dialogButton(submitLabel, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickForwardDialog(hitForwardDialogSubmit) })
 		}
 	})
@@ -258,8 +311,11 @@ func (state *State) declareForwardDialogBody() {
 	b := &editor.dialogBody
 	*b = forwardDialogBody{}
 	hint := messages.ForwardSOCKS5Hint
-	if mode == portforward.ModeHTTPConnect {
+	switch mode {
+	case portforward.ModeHTTPConnect:
 		hint = messages.ForwardHTTPConnectHint
+	case portforward.ModeRemoteSOCKS5:
+		hint = messages.ForwardRemoteSOCKS5Hint
 	}
 	rowHeight := dialogRowHeight(ui.PageTheme())
 	column := ui.Column().Fill().PadSides(2, 4, 0, 4)
@@ -278,7 +334,7 @@ func (state *State) declareForwardDialogBody() {
 		ui.Column().Height(rowHeight).Children(func() { state.declareForwardMode() })
 		ui.Row().Height(rowHeight).Children(func() {
 			portTitle := messages.ForwardFieldLocalPort
-			if mode == portforward.ModeRemote {
+			if portforward.ListensRemotely(mode) {
 				portTitle = messages.ForwardFieldRemotePort
 			}
 			state.declareForwardDialogField(hitForwardDialogBindAddress, forwardFieldBindAddress, messages.ForwardFieldBindAddress, messages.ForwardBindPlaceholder).Grow(30)
@@ -330,9 +386,9 @@ func (state *State) paintForwardDialogFields(canvas *gfx.Canvas, mode portforwar
 	state.paintHelpIcon(canvas, hitForwardDialogResumeHelp, messages.ForwardResumeHelp, b.resumeHelp.Rect())
 }
 
-// forwardModeChoices are the four kinds of forward the dialog offers.
+// forwardModeChoices are the kinds of forward the dialog offers.
 var forwardModeChoices = [...]portforward.Mode{
-	portforward.ModeLocal, portforward.ModeRemote, portforward.ModeSOCKS5, portforward.ModeHTTPConnect,
+	portforward.ModeLocal, portforward.ModeRemote, portforward.ModeSOCKS5, portforward.ModeHTTPConnect, portforward.ModeRemoteSOCKS5,
 }
 
 func (state *State) forwardModeLabel(mode portforward.Mode) string {
@@ -344,8 +400,26 @@ func (state *State) forwardModeLabel(mode portforward.Mode) string {
 		return m.ForwardModeSOCKS5
 	case portforward.ModeHTTPConnect:
 		return m.ForwardModeHTTPConnect
+	case portforward.ModeRemoteSOCKS5:
+		return m.ForwardModeRemoteSOCKS5
 	}
 	return m.ForwardModeLocal
+}
+
+// forwardDialogWidth is the editor's width: the narrowest the type switch's
+// labels are whole at, inside the dialog's padding and the body's field inset,
+// and never narrower than the dialog the editor has always opened at.
+func (state *State) forwardDialogWidth() float32 {
+	metrics := ui.PageTheme().Metrics
+	var options [len(forwardModeChoices)]components.SegmentOption
+	for index, mode := range forwardModeChoices {
+		options[index] = components.SegmentOption{Label: state.forwardModeLabel(mode)}
+	}
+	// The body is inset by the dialog's surface and item padding on both sides,
+	// and its field column by four pixels on each side.
+	const fieldInset = 8
+	width := components.SegmentedControlWidth(ui.Canvas(), *ui.PageTheme(), options[:]) + fieldInset + 2*(metrics.PadSurface+metrics.GapItem)
+	return max(float32(560), width)
 }
 
 // declareForwardMode declares the forward type switch in the dialog body. It is

@@ -16,6 +16,7 @@ import (
 var (
 	hitRemoteDiskUsageDismiss    = tree.ID(remoteToolsHits, "remote-disk-usage-dismiss")
 	hitRemoteDiskUsageClose      = tree.ID(remoteToolsHits, "remote-disk-usage-close")
+	hitRemoteDiskPrunePhrase     = tree.ID(remoteToolsHits, "remote-disk-prune-phrase")
 	hitRemoteComposeCfgDismiss   = tree.ID(remoteToolsHits, "remote-compose-cfg-dismiss")
 	hitRemoteComposeCfgClose     = tree.ID(remoteToolsHits, "remote-compose-cfg-close")
 	hitRemoteComposeCfgText      = tree.ID(remoteToolsHits, "remote-compose-cfg-text")
@@ -41,6 +42,9 @@ type remoteDiskUsageDialog struct {
 }
 
 func (state *State) openRemoteDiskUsage() {
+	if state.remoteCRI() {
+		return
+	}
 	state.closeRemoteDiskUsage()
 	session, ok := state.remoteSession()
 	if !ok {
@@ -320,7 +324,7 @@ func (state *State) declareRemoteDiskUsageDialog() {
 				if active.risky {
 					ui.Row().FillWidth().Items(ui.Center).Gap(10).MarginTop(2).Children(func() {
 						ui.Text(fmt.Sprintf(m.RemotePrunePhraseFieldFmt, phrase)).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.red).Shrink(0)
-						ui.TextField(&d.phraseField, phrase, phrase).Width(180).Height(28).Shrink(0)
+						ui.TextField(&d.phraseField, phrase, phrase, ui.WithID(hitRemoteDiskPrunePhrase)).Width(180).Height(28).Shrink(0)
 					})
 				}
 			})
@@ -334,7 +338,7 @@ func (state *State) declareRemoteDiskUsageDialog() {
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Small().Shrink(0).Clicked() {
 			ui.After(state.closeRemoteDiskUsage)
 		}
-		runBtn := ui.Button(active.label).Destructive().Small().Shrink(0).Disabled(!canRun)
+		runBtn := ui.Button(active.label).Danger().Small().Shrink(0).Disabled(!canRun)
 		if runBtn.Clicked() {
 			target, label, needsConfirm, risky := active.target, active.label, active.confirm, active.risky
 			ui.After(func() {
@@ -676,6 +680,9 @@ func isZeroLayerSize(size string) bool {
 }
 
 func (state *State) openRemoteImageHistory() {
+	if state.remoteCRI() {
+		return
+	}
 	m := state.messages.Tools
 	res, ok := state.selectedResource()
 	if !ok {

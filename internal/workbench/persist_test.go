@@ -12,12 +12,39 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/gfx"
 	"motty/internal/i18n"
 	"motty/internal/sshbrowser"
 	"motty/internal/sshconn"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 )
+
+func TestLoadedHostReusesStoredPayloadUntilEdited(t *testing.T) {
+	// Patching a host can change JSON key order and retain fields from a
+	// newer version. Neither should turn navigation into a shared edit.
+	entry := configstore.Entry{Kind: kindHost, ID: "h", Payload: []byte(`{"d":{"address":"example.org","future":1,"id":"h","label":"Server","tags":["old"]},"o":7}`)}
+	saved, base, err := joinState([]configstore.Entry{entry}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff := func() []configstore.Entry {
+		t.Helper()
+		entries, _, err := appendHostEntries(nil, base, nil, saved.Hosts, base.maxOrd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		puts, _ := base.diff(entries)
+		return puts
+	}
+	if len(diff()) != 0 {
+		t.Fatal("first save would send an unchanged host to the relay")
+	}
+	saved.Hosts[0].Tags[0] = "new"
+	if puts := diff(); len(puts) != 1 || !bytes.Contains(puts[0].Payload, []byte(`"new"`)) {
+		t.Fatalf("missing tag edit: %v", puts)
+	}
+}
 
 // requirePrivateFile checks that a file is readable by its owner alone. Windows
 // has no permission bits to check: a file there is private through the ACL of
@@ -39,7 +66,7 @@ func requirePrivateFile(t testing.TB, path string) {
 // freshOptions starts the way a first run does: no state file at all.
 func freshOptions(t testing.TB) Options {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testProfileDir(t)
 	return Options{
 		KnownHostsPath: filepath.Join(dir, "known_hosts"),
 		Dial:           func(sshconn.Config) Connection { return &fakeConn{} },
@@ -150,6 +177,7 @@ func TestAddedHostsAndChoicesSurviveARestart(t *testing.T) {
 	options := freshOptions(t)
 	first := newTestState(t, options)
 	first.Click(hitAddHost)
+	chooseNewHostType(first, connectionSSH)
 	typeInto(first, hitDialogLabel, "Edge")
 	typeInto(first, hitDialogAddress, " edge.example.com ")
 	typeInto(first, hitDialogUser, "ops")
@@ -398,11 +426,20 @@ func TestTheLastGoodStateIsKeptBesideTheFile(t *testing.T) {
 	if err := saveState(options.StatePath, savedState{Hosts: []savedHost{{Label: "A", Address: "a.example.com"}}}); err != nil {
 		t.Fatal(err)
 	}
-	good, _ := os.ReadFile(options.StatePath)
 	state := newTestState(t, options)
-	backup, err := os.ReadFile(options.StatePath + ".bak")
-	if err != nil || !bytes.Equal(backup, good) {
-		t.Fatalf("backup = %q (%v), want the loaded file", backup, err)
+	// A SQLite snapshot may lay out its pages differently. It must reopen
+	// with the host the user would need to recover.
+	entries, local, err := configstore.ReadOnly(options.StatePath+".bak", configFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered, _, err := joinState(entries, local[localKey])
+	if err != nil || len(recovered.Hosts) != 1 || recovered.Hosts[0].Address != "a.example.com" {
+		t.Fatalf("backup lost the loaded host: %v", err)
+	}
+	good, err := os.ReadFile(options.StatePath + ".bak")
+	if err != nil {
+		t.Fatal(err)
 	}
 	requirePrivateFile(t, options.StatePath+".bak")
 

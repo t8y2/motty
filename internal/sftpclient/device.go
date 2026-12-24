@@ -39,7 +39,7 @@ func IsDevice(remote Remote) bool {
 // IsApproximate reports a backend whose listing is `ls` output rather than a
 // protocol's own metadata.
 func IsApproximate(remote Remote) bool {
-	return IsSCP(remote) || IsDevice(remote)
+	return IsSCP(remote) || IsDevice(remote) || IsContainer(remote)
 }
 
 type deviceRemote struct {
@@ -69,9 +69,15 @@ func (remote *deviceRemote) Getwd() (string, error) {
 }
 
 // ReadDir lists a folder with `ls`. Android's toolbox prints a date the same
-// way a desktop coreutils does, and both forms are read here.
+// way a desktop coreutils does, and both forms are read here. A trailing slash
+// asks `ls` to list the directory a symbolic link points at (such as /sdcard)
+// rather than printing the link itself, while leaving child links unresolved.
 func (remote *deviceRemote) ReadDir(directory string) ([]os.FileInfo, error) {
-	command, err := scpclient.Command("ls -lA -- {}", directory)
+	target := directory
+	if target != "" && !strings.HasSuffix(target, "/") {
+		target += "/"
+	}
+	command, err := scpclient.Command("ls -lA -- {}", target)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +103,25 @@ func (remote *deviceRemote) Close() error { return nil }
 
 // Lstat describes a path without following a symbolic link.
 func (remote *deviceRemote) Lstat(name string) (os.FileInfo, error) {
-	command, err := scpclient.Command("ls -ld -- {}", name)
+	return remote.stat("ls -ld -- {}", name)
+}
+
+// Stat follows symbolic links to their final target.
+func (remote *deviceRemote) Stat(name string) (os.FileInfo, error) {
+	info, err := remote.stat("ls -ldL -- {}", name)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		// Android's toybox `ls -L` falls back to printing a dangling symlink
+		// itself instead of exiting with ENOENT.
+		return nil, fmt.Errorf("%s: %w", name, os.ErrNotExist)
+	}
+	return info, nil
+}
+
+func (remote *deviceRemote) stat(format, name string) (os.FileInfo, error) {
+	command, err := scpclient.Command(format, name)
 	if err != nil {
 		return nil, err
 	}
@@ -112,25 +136,6 @@ func (remote *deviceRemote) Lstat(name string) (os.FileInfo, error) {
 		}
 	}
 	return nil, fmt.Errorf("%s: %w", name, os.ErrNotExist)
-}
-
-// Stat follows a symbolic link.
-func (remote *deviceRemote) Stat(name string) (os.FileInfo, error) {
-	info, err := remote.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if info.Mode()&os.ModeSymlink == 0 {
-		return info, nil
-	}
-	target, err := remote.ReadLink(name)
-	if err != nil {
-		return nil, err
-	}
-	if !path.IsAbs(target) {
-		target = path.Join(path.Dir(name), target)
-	}
-	return remote.Lstat(target)
 }
 
 // ReadLink is the target text of a symbolic link.
@@ -325,15 +330,20 @@ func mapDeviceError(err error, name string) error {
 		return fmt.Errorf("%s: %w", name, os.ErrPermission)
 	case strings.Contains(text, "not a directory"):
 		return fmt.Errorf("%s: %w", name, os.ErrInvalid)
+	case strings.Contains(text, "file exists"):
+		return fmt.Errorf("%s: %w", name, os.ErrExist)
 	}
 	return err
 }
 
 type deviceInfo struct {
-	name    string
-	size    int64
-	mode    os.FileMode
-	modTime time.Time
+	name     string
+	size     int64
+	mode     os.FileMode
+	modTime  time.Time
+	owner    string
+	group    string
+	hasOwner bool
 }
 
 func (info deviceInfo) Name() string       { return info.name }
@@ -341,7 +351,7 @@ func (info deviceInfo) Size() int64        { return info.size }
 func (info deviceInfo) Mode() os.FileMode  { return info.mode }
 func (info deviceInfo) ModTime() time.Time { return info.modTime }
 func (info deviceInfo) IsDir() bool        { return info.mode.IsDir() }
-func (info deviceInfo) Sys() any           { return nil }
+func (info deviceInfo) Sys() any           { return info }
 
 // parseDeviceListing reads the rows of `ls -lA`. Rows it cannot read are
 // skipped: a device shell prints what it can, and one odd name must not hide
@@ -451,7 +461,11 @@ func parseDeviceLine(line string) (deviceInfo, bool) {
 	if name == "" || strings.ContainsRune(name, 0) {
 		return deviceInfo{}, false
 	}
-	return deviceInfo{name: name, size: size, mode: mode, modTime: modTime}, true
+	return deviceInfo{
+		name: name, size: size, mode: mode, modTime: modTime,
+		owner: columns[1], group: columns[2],
+		hasOwner: columns[1] != "" && columns[2] != "",
+	}, true
 }
 
 var deviceMonths = map[string]time.Month{

@@ -122,6 +122,9 @@ type notesUI struct {
 	// splitters and the fields bound to the editors above.
 	page           notePageUI
 	images         []noteImage
+	assets         map[string]gfx.Bitmap
+	assetVersion   uint64
+	imagePath      string
 	imageSource    string
 	imageToken     uint64
 	followConflict string
@@ -226,10 +229,6 @@ func (s *State) noteViewEditor(n *notesUI, id gfx.ID, activate bool) *text.Edito
 	switch id {
 	case hitNoteSearch:
 		return &n.query
-	case hitNoteFind:
-		if n.editing.findOpen {
-			return &n.editing.find.Query
-		}
 	}
 	if n.selected == "" {
 		return nil
@@ -360,12 +359,13 @@ func (s *State) addNote(n *notesUI) {
 		s.selectNoteWithoutSave(entry.ID)
 		n.view.treeFolderSelection = false
 		n.view.drawer = false
-		s.noteOpenAncestors(entry.Folder)
+		s.noteOpenAncestors(n, entry.Folder)
 	} else {
 		n.selected = entry.ID
 		n.view.mode = noteSource
 		n.setPreviewScroll(0)
 		n.view.clearPreviewSelection()
+		s.resetNoteTreeSelection(n, entry.ID)
 		s.syncNoteSidebarContent(n)
 	}
 	n.view.focus = hitNoteTitle
@@ -470,6 +470,13 @@ func (s *State) restoreMainNotes(list []savedNote, folders []savedNoteFolder) {
 	}
 }
 func (s *State) selectNoteWithoutSave(id string) {
+	s.storeNoteSelection(id)
+	s.resetNoteTreeSelection(&s.notes, id)
+}
+
+// storeNoteSelection makes id the library's edited note without changing the
+// tree's multiple selection; the tree paths use it after updating their choice.
+func (s *State) storeNoteSelection(id string) {
 	if s.notes.noteDraft != nil {
 		s.notes.captureNoteSelection()
 		if s.notes.selected != id && s.notes.owner == &s.notes {
@@ -491,11 +498,10 @@ func (s *State) selectNoteWithoutSave(id string) {
 	s.notes.view.codeActions.targets = nil
 	s.notes.view.codeActions.copied = gfx.ID{}
 	n := &s.notes
-	s.cancelNoteImages()
+	n.clearNoteImages()
 	n.selected = id
 	n.noteDraft = s.noteBuffer(id)
 	n.selection = noteEditorSelection{}
-
 }
 func (s *State) autosaveNotes(c *gfx.Canvas) {
 	s.autosaveNoteSidebars(c)
@@ -545,9 +551,20 @@ func (s *State) clickNotes(id gfx.ID) bool {
 	}
 	if id == hitNotesPanel {
 		v := s.noteSidebarState()
+		if s.sidePanelDetached(sidePanelNotes) {
+			s.closeDetachedSidePanel(sidePanelNotes)
+			v.open = false
+			v.stopCapture()
+			s.fitWorkspaceTerminals(s.deck.ActiveWorkspace())
+			s.save()
+			return true
+		}
 		v.open = !v.open
 		if v.open {
 			s.refreshNoteHosts()
+			if s.moduleDefaultDetached(moduleNotesPanel) {
+				s.detachSidePanelAt(sidePanelNotes, nil)
+			}
 		} else {
 			v.stopCapture()
 		}
@@ -559,7 +576,7 @@ func (s *State) clickNotes(id gfx.ID) bool {
 		return s.clickNoteSidebar(id)
 	}
 
-	if s.modal != modalNone || (s.activeSection != sectionNotes && !(s.notesPanelOpen() && s.activeSection == sectionTerminal)) {
+	if s.modalBlocksPanel() || (s.activeSection != sectionNotes && !(s.notesPanelOpen() && s.activeSection == sectionTerminal)) {
 		return false
 	}
 	if n.confirm != "" {
@@ -567,9 +584,9 @@ func (s *State) clickNotes(id gfx.ID) bool {
 		case hitNoteCancel:
 			n.confirm = ""
 		case hitNoteConfirm:
-			s.deleteNoteSelection(false)
+			s.deleteNoteSelection(n, false)
 		case hitNoteDeleteAll:
-			s.deleteNoteSelection(true)
+			s.deleteNoteSelection(n, true)
 		}
 		return id.Scope() == notesHits
 	}
@@ -583,19 +600,13 @@ func (s *State) clickNotes(id gfx.ID) bool {
 	case hitNoteAdd:
 		s.addNote(n)
 	case hitNoteDelete:
-		if n.selected != "" {
+		if s.noteSelectedCount(n) > 0 {
 			n.confirm = "note"
 		}
 	case hitNotePin:
-		if s.flushNoteDraft() {
-			if i := s.noteIndex(n.selected); i >= 0 {
-				n.list[i].Pinned = !n.list[i].Pinned
-				n.draft = n.list[i]
-				s.save()
-			}
-		}
+		s.toggleNotePin(n)
 	case hitNoteFolderAdd:
-		s.beginNoteInline("", true, true)
+		s.beginNoteInline(n, "", true, true)
 	case hitNoteFolderRemove:
 		if n.folder != "" {
 			n.confirm = "folder"
@@ -611,9 +622,9 @@ func (s *State) clickNotes(id gfx.ID) bool {
 	case hitNoteFolderUnlink:
 		s.noteFolderUnlink(n.folder)
 	case hitNoteExport:
-		s.exportNotes(false)
+		s.exportNotesFor(n, false)
 	case hitNoteExportAll:
-		s.exportNotes(true)
+		s.exportNotesFor(n, true)
 	default:
 		if i, ok := id.In(hitNoteLinks); ok {
 			if url := n.rendered.Link(i); url != "" {
@@ -633,64 +644,133 @@ func (s *State) clickNotes(id gfx.ID) bool {
 	}
 	return true
 }
-func (s *State) deleteNoteSelection(all bool) {
-	n := &s.notes
+
+// deleteNoteSelection carries out the deletion view n asked to confirm: the
+// note it shows, or the folder it chose. Notes and folders belong to the shared
+// library, whichever view asked.
+func (s *State) deleteNoteSelection(n *notesUI, all bool) {
 	if !s.flushNoteDraft() {
 		return
 	}
+	clearSelection := func() {
+		if n == &s.notes {
+			s.selectNoteWithoutSave("")
+			return
+		}
+		n.selected = ""
+		n.noteDraft = &noteDraft{}
+		n.clearNoteImages()
+		n.view.clearPreviewSelection()
+		s.resetNoteTreeSelection(n, "")
+		if s.notes.selected != "" && s.noteIndex(s.notes.selected) < 0 {
+			s.selectNoteWithoutSave("")
+		}
+	}
 	if n.confirm == "note" {
-		id := n.selected
-		s.noteHideMembers(map[string]bool{id: true})
-		n.list = slices.DeleteFunc(n.list, func(v savedNote) bool { return v.ID == id })
-		s.selectNoteWithoutSave("")
+		ids := s.noteSelectedIDs(n)
+		doomed := map[string]bool{}
+		for _, id := range ids {
+			doomed[id] = true
+		}
+		s.noteHideMembers(doomed)
+		s.notes.list = slices.DeleteFunc(s.notes.list, func(v savedNote) bool { return doomed[v.ID] })
+		if n == &s.notes {
+			s.selectNoteWithoutSave("")
+		} else {
+			if doomed[s.notes.selected] {
+				s.selectNoteWithoutSave("")
+			}
+			if n.selected != "" && s.noteIndex(n.selected) < 0 {
+				clearSelection()
+			} else {
+				s.resetNoteTreeSelection(n, n.selected)
+			}
+		}
 	} else {
 		folder := n.folder
 		parent := ""
-		for _, f := range n.folders {
+		for _, f := range s.notes.folders {
 			if f.ID == folder {
 				parent = f.Parent
 			}
 		}
 		if all {
 			descendants := map[string]bool{}
-			for _, f := range n.folders {
+			for _, f := range s.notes.folders {
 				if s.noteFolderWithin(f.ID, folder) {
 					descendants[f.ID] = true
 				}
 			}
 			doomed := map[string]bool{}
-			for _, v := range n.list {
+			for _, v := range s.notes.list {
 				if s.noteFolderWithin(v.Folder, folder) {
 					doomed[v.ID] = true
 				}
 			}
 			s.noteHideMembers(doomed)
-			n.list = slices.DeleteFunc(n.list, func(v savedNote) bool { return s.noteFolderWithin(v.Folder, folder) })
-			n.folders = slices.DeleteFunc(n.folders, func(f savedNoteFolder) bool { return descendants[f.ID] })
-			if s.noteIndex(n.selected) < 0 {
-				s.selectNoteWithoutSave("")
-			}
+			s.notes.list = slices.DeleteFunc(s.notes.list, func(v savedNote) bool { return s.noteFolderWithin(v.Folder, folder) })
+			s.notes.folders = slices.DeleteFunc(s.notes.folders, func(f savedNoteFolder) bool { return descendants[f.ID] })
 		} else {
-			for i := range n.list {
-				if n.list[i].Folder == folder {
-					n.list[i].Folder = parent
+			for i := range s.notes.list {
+				if s.notes.list[i].Folder == folder {
+					s.notes.list[i].Folder = parent
 				}
 			}
-			for i := range n.folders {
-				if n.folders[i].Parent == folder {
-					n.folders[i].Parent = parent
+			for i := range s.notes.folders {
+				if s.notes.folders[i].Parent == folder {
+					s.notes.folders[i].Parent = parent
 				}
 			}
-			n.folders = slices.DeleteFunc(n.folders, func(f savedNoteFolder) bool { return f.ID == folder })
+			s.notes.folders = slices.DeleteFunc(s.notes.folders, func(f savedNoteFolder) bool { return f.ID == folder })
+		}
+		if n.selected != "" && s.noteIndex(n.selected) < 0 {
+			clearSelection()
+		} else if n != &s.notes && s.notes.selected != "" && s.noteIndex(s.notes.selected) < 0 {
+			s.selectNoteWithoutSave("")
 		}
 		n.folder = parent
+		if n != &s.notes && s.notes.folder == folder {
+			s.notes.folder = parent
+		}
+		if n == &s.notes {
+			s.resetNoteTreeSelection(n, s.notes.selected)
+		} else if n.selected != "" && s.noteIndex(n.selected) >= 0 {
+			s.resetNoteTreeSelection(n, n.selected)
+		}
 	}
 	if i := s.noteIndex(n.selected); i >= 0 {
-		n.draft = n.list[i]
+		incoming := s.notes.list[i]
+		if n.noteDraft != nil {
+			n.noteDraft.draft = incoming
+		}
+		if d := s.noteDrafts()[n.selected]; d != nil && d != n.noteDraft {
+			d.draft = incoming
+		}
 	}
 	n.confirm = ""
 	s.pruneNoteDrafts()
 	s.save()
+}
+
+// toggleNotePin flips the pinned state of the note view n shows.
+func (s *State) toggleNotePin(n *notesUI) {
+	if !s.flushNoteDraft() {
+		return
+	}
+	i := s.noteIndex(n.selected)
+	if i < 0 {
+		return
+	}
+	s.notes.list[i].Pinned = !s.notes.list[i].Pinned
+	incoming := s.notes.list[i]
+	if n.noteDraft != nil {
+		n.noteDraft.draft = incoming
+	}
+	if d := s.noteDrafts()[n.selected]; d != nil && d != n.noteDraft {
+		d.draft = incoming
+	}
+	s.save()
+	s.invalidateNoteViews()
 }
 func (s *State) noteFolderWithin(id, ancestor string) bool {
 	return noteFolderWithin(s.notes.folders, id, ancestor)

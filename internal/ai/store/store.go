@@ -20,20 +20,13 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
-
-	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
 // Sentinel errors.
@@ -78,7 +71,7 @@ func (e *LimitError) Error() string {
 // Is makes errors.Is(err, ErrTooLarge) true.
 func (e *LimitError) Is(target error) bool { return target == ErrTooLarge }
 
-const schemaVersion = 10
+const schemaVersion = 15
 
 var migrations = [...]string{
 	// version 1
@@ -156,9 +149,30 @@ var migrations = [...]string{
 	// version 10: metadata for models discovered from the Codex catalog.
 	`ALTER TABLE models ADD COLUMN display_name TEXT NOT NULL DEFAULT '';
 	ALTER TABLE models ADD COLUMN discovered INTEGER NOT NULL DEFAULT 0;`,
+	// version 11: models explicitly added by the user.
+	`ALTER TABLE models ADD COLUMN manual INTEGER NOT NULL DEFAULT 0;`,
+	// version 12: remember each provider's selection and keep the built-in CLI option.
+	`ALTER TABLE providers ADD COLUMN selected_model TEXT NOT NULL DEFAULT '';
+	UPDATE providers SET selected_model=COALESCE((SELECT value FROM settings WHERE key='default_model.name'), '')
+		WHERE id=(SELECT value FROM settings WHERE key='default_model.provider');
+	INSERT OR IGNORE INTO models(provider_id,name,enabled)
+		SELECT id,'default',1 FROM providers WHERE kind LIKE '%-cli';`,
+	// version 13: last successful model catalog refresh.
+	`ALTER TABLE providers ADD COLUMN models_refreshed_at INTEGER NOT NULL DEFAULT 0;`,
+	// version 14: a connection edit invalidates even a nonempty cached catalog.
+	`ALTER TABLE providers ADD COLUMN models_invalidated INTEGER NOT NULL DEFAULT 0;`,
+	// version 15: provider-side sessions created while answering a conversation,
+	// so renaming the conversation can rename them in the provider's own history.
+	`CREATE TABLE conversation_sessions (
+		conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+		provider_id     TEXT NOT NULL,
+		provider_kind   TEXT NOT NULL,
+		session_id      TEXT NOT NULL,
+		created         INTEGER NOT NULL,
+		PRIMARY KEY (conversation_id, session_id)
+	);
+	CREATE INDEX conversation_sessions_conversation ON conversation_sessions(conversation_id, created);`,
 }
-
-const sqliteMagic = "SQLite format 3\x00"
 
 // Store is a handle to the sqlite file. It is safe for concurrent use.
 type Store struct {
@@ -169,82 +183,17 @@ type Store struct {
 	stMsgs   *sql.Stmt
 }
 
-// Open opens or creates the store at path, migrating it forward.
-func Open(path string) (*Store, error) {
-	if path == "" || strings.ContainsAny(path, "?#") {
-		return nil, fmt.Errorf("%w: bad database path", ErrInvalid)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("ai store: create directory: %w", err)
-	}
-	if err := checkHeader(path); err != nil {
-		return nil, err
-	}
-	// Ensure the file exists with 0600 before sqlite creates it.
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("ai store: open file: %w", err)
-	}
-	f.Close()
-
-	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(DELETE)&_pragma=secure_delete(1)"
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("ai store: open: %w", err)
-	}
-	// One connection serialises access; sqlite gives no parallel writers
-	// anyway and this keeps pragmas per-connection state stable.
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(0)
-
-	s := &Store{db: db}
-	if err := s.init(); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return s, nil
-}
-
-// checkHeader inspects the raw file header without modifying the file.
-func checkHeader(path string) error {
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("ai store: open file: %w", err)
-	}
-	defer f.Close()
-	hdr := make([]byte, 100)
-	n, err := io.ReadFull(f, hdr)
-	if n == 0 {
-		return nil // empty file: a fresh database
-	}
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return fmt.Errorf("ai store: read header: %w", err)
-	}
-	if n < len(hdr) || !bytes.HasPrefix(hdr, []byte(sqliteMagic)) {
-		return ErrCorrupt
-	}
-	if v := binary.BigEndian.Uint32(hdr[60:64]); v > schemaVersion {
-		return ErrTooNew
-	}
-	return nil
-}
-
 func (s *Store) init() error {
 	ctx := context.Background()
-	var res string
-	if err := s.db.QueryRowContext(ctx, `PRAGMA quick_check(1)`).Scan(&res); err != nil || res != "ok" {
-		return ErrCorrupt
-	}
 	var ver int
 	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&ver); err != nil {
-		return ErrCorrupt
+		return fmt.Errorf("ai store: read schema: %w", err)
 	}
-	if ver > schemaVersion {
+	if uint32(ver) > schemaVersion {
 		return ErrTooNew
+	}
+	if err := checkDatabase(ctx, s.db); err != nil {
+		return err
 	}
 	for v := ver; v < schemaVersion; v++ {
 		tx, err := s.db.BeginTx(ctx, nil)
@@ -288,6 +237,11 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// Executor returns the database itself, for the relay that answers the browser
+// build's statements (see driver_web.go). It is not part of the store's API:
+// callers use the store's methods, never SQL of their own.
+func (s *Store) Executor() *sql.DB { return s.db }
+
 func (s *Store) tx(fn func(tx *sql.Tx) error) error {
 	tx, err := s.db.BeginTx(context.Background(), nil)
 	if err != nil {
@@ -326,14 +280,18 @@ func toTime(ns int64) time.Time { return time.Unix(0, ns) }
 
 // Provider kinds.
 const (
-	KindOpenAI      = "openai"
-	KindAnthropic   = "anthropic"
-	KindClaudeCLI   = "claude-code-cli"
-	KindCodexCLI    = "codex-cli"
-	KindOpenCodeCLI = "opencode-cli"
-	KindPiCLI       = "pi-cli"
-	KindQoderCLI    = "qoder-cli"
-	KindCursorCLI   = "cursor-cli"
+	KindOpenAI         = "openai"
+	KindAnthropic      = "anthropic"
+	KindClaudeCLI      = "claude-code-cli"
+	KindCodexCLI       = "codex-cli"
+	KindOpenCodeCLI    = "opencode-cli"
+	KindPiCLI          = "pi-cli"
+	KindQoderCLI       = "qoder-cli"
+	KindCursorCLI      = "cursor-cli"
+	KindCodeBuddyCLI   = "codebuddy-cli"
+	KindAntigravityCLI = "antigravity-cli"
+	KindKiroCLI        = "kiro-cli"
+	KindOmpCLI         = "omp-cli"
 )
 
 // Authentication styles of an Anthropic provider. The empty value means the
@@ -362,7 +320,7 @@ func ValidAPIFormat(format string) bool {
 }
 
 func IsCLIKind(kind string) bool {
-	return kind == KindClaudeCLI || kind == KindCodexCLI || kind == KindOpenCodeCLI || kind == KindPiCLI || kind == KindQoderCLI || kind == KindCursorCLI
+	return kind == KindClaudeCLI || kind == KindCodexCLI || kind == KindOpenCodeCLI || kind == KindPiCLI || kind == KindQoderCLI || kind == KindCursorCLI || kind == KindCodeBuddyCLI || kind == KindAntigravityCLI || kind == KindKiroCLI || kind == KindOmpCLI
 }
 
 func ValidProviderKind(kind string) bool {
@@ -395,7 +353,9 @@ type Provider struct {
 	AuthStyle string
 	// APIFormat selects the OpenAI-compatible request protocol. Empty has the
 	// historical meaning: Chat Completions. Anthropic providers have none.
-	APIFormat string
+	APIFormat         string
+	ModelsRefreshedAt time.Time
+	ModelsInvalidated bool
 }
 
 func (p Provider) redacted() string {
@@ -417,6 +377,16 @@ func (p Provider) GoString() string { return p.redacted() }
 // key or proxy password; a legacy plaintext key already in the row is left for
 // ClearLegacyKey.
 func (s *Store) SaveProvider(p Provider) error {
+	return s.saveProvider(p, false)
+}
+
+// UpdateProviderConnection saves a provider and invalidates its cached catalog.
+func (s *Store) UpdateProviderConnection(p Provider) error {
+	return s.saveProvider(p, true)
+}
+
+// saveProvider writes the provider and any catalog invalidation atomically.
+func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 	if p.ID == "" || !ValidProviderKind(p.Kind) {
 		return fmt.Errorf("%w: provider needs an id and a supported kind", ErrInvalid)
 	}
@@ -444,18 +414,25 @@ func (s *Store) SaveProvider(p Provider) error {
 	if p.Kind != KindOpenAI || apiFormat == APIFormatChat {
 		apiFormat = ""
 	}
-	_, err := s.db.Exec(`INSERT INTO providers(id,name,kind,base_url,models_url,proxy_url,api_key,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format) VALUES(?,?,?,?,?,?,'',?,?,?,?,?,?)
+	return s.tx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO providers(id,name,kind,base_url,models_url,proxy_url,api_key,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format) VALUES(?,?,?,?,?,?,'',?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind,
 		base_url=excluded.base_url, models_url=excluded.models_url, proxy_url=excluded.proxy_url,
 		has_key=excluded.has_key, has_proxy_password=excluded.has_proxy_password, enabled=excluded.enabled,
-		cli_path=excluded.cli_path, auth_style=excluded.auth_style, api_format=excluded.api_format`,
-		p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, b2i(p.HasKey), b2i(p.HasProxyPassword), b2i(p.Enabled), p.CLIPath, authStyle, apiFormat)
-	return wrapDB(err)
+		cli_path=excluded.cli_path, auth_style=excluded.auth_style, api_format=excluded.api_format,
+		models_refreshed_at=CASE WHEN ? THEN 0 ELSE providers.models_refreshed_at END,
+		models_invalidated=CASE WHEN ? THEN 1 ELSE providers.models_invalidated END`,
+			p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, b2i(p.HasKey), b2i(p.HasProxyPassword), b2i(p.Enabled), p.CLIPath, authStyle, apiFormat, invalidateCatalog, invalidateCatalog)
+		if err == nil && IsCLIKind(p.Kind) {
+			_, err = tx.Exec(insertCLIDefaultSQL, p.ID)
+		}
+		return wrapDB(err)
+	})
 }
 
 // Providers lists all providers ordered by name then ID.
 func (s *Store) Providers() ([]Provider, error) {
-	rows, err := s.db.Query(`SELECT id,name,kind,base_url,models_url,proxy_url,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format FROM providers ORDER BY name, id`)
+	rows, err := s.db.Query(`SELECT id,name,kind,base_url,models_url,proxy_url,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format,models_refreshed_at,models_invalidated FROM providers ORDER BY name, id`)
 	if err != nil {
 		return nil, wrapDB(err)
 	}
@@ -463,16 +440,52 @@ func (s *Store) Providers() ([]Provider, error) {
 	var out []Provider
 	for rows.Next() {
 		var p Provider
-		var hk, hpk, en int
-		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL, &hk, &hpk, &en, &p.CLIPath, &p.AuthStyle, &p.APIFormat); err != nil {
+		var hk, hpk, en, invalidated int
+		var refreshedAt int64
+		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL, &hk, &hpk, &en, &p.CLIPath, &p.AuthStyle, &p.APIFormat, &refreshedAt, &invalidated); err != nil {
 			return nil, wrapDB(err)
+		}
+		if refreshedAt != 0 {
+			p.ModelsRefreshedAt = toTime(refreshedAt)
 		}
 		p.HasKey = hk != 0
 		p.HasProxyPassword = hpk != 0
 		p.Enabled = en != 0
+		p.ModelsInvalidated = invalidated != 0
 		out = append(out, p)
 	}
 	return out, wrapDB(rows.Err())
+}
+
+// EnabledModelProvider reads the connection and both enable flags in one
+// snapshot. A selected model name alone cannot authorize a deleted model.
+func (s *Store) EnabledModelProvider(cached Provider, model string) (Provider, bool, error) {
+	var p Provider
+	var legacy bool
+	err := s.db.QueryRow(`SELECT p.id,p.name,p.kind,p.base_url,p.models_url,p.proxy_url,
+		p.has_key,p.has_proxy_password,p.auth_style,p.api_format,p.api_key<>''
+		FROM providers p JOIN models m ON m.provider_id=p.id
+		WHERE p.id=? AND m.name=? AND p.enabled=1 AND m.enabled=1`, cached.ID, model).
+		Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL,
+			&p.HasKey, &p.HasProxyPassword, &p.AuthStyle, &p.APIFormat, &legacy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Provider{}, false, nil
+	}
+	if err != nil {
+		return Provider{}, false, wrapDB(err)
+	}
+	// Only v1 databases can have a legacy key. Migration clears it, so
+	// check its presence without reading or transmitting the secret again.
+	if legacy {
+		if !p.HasKey || cached.APIKey == "" || cached.Kind != p.Kind || cached.BaseURL != p.BaseURL ||
+			cached.ModelsURL != p.ModelsURL || cached.ProxyURL != p.ProxyURL ||
+			cached.AuthStyle != p.AuthStyle || cached.APIFormat != p.APIFormat {
+			return Provider{}, false, nil
+		}
+		p.APIKey = cached.APIKey
+	}
+	p.Enabled = true
+	return p, true, nil
 }
 
 // LegacyKeys returns the plaintext API keys that schema v1 left in the
@@ -579,26 +592,42 @@ type Model struct {
 	DisplayName       string
 	Enabled           bool
 	Discovered        bool
+	Manual            bool
 	Reasoning         *ReasoningConfig
 	ReasoningDisabled bool
+	// ReasoningDefaultOverride is the default level chosen for a model that
+	// uses auto-detected reasoning levels. Empty keeps the inferred default.
+	ReasoningDefaultOverride string
 }
 
-// SaveModels replaces the model set of a provider.
+const insertCLIDefaultSQL = `INSERT OR IGNORE INTO models(provider_id,name,enabled) VALUES(?,'default',1)`
+
+// SaveModels replaces the model set of a provider and retains its built-in CLI option.
 func (s *Store) SaveModels(providerID string, models []Model) error {
+	return s.SaveModelCatalog(providerID, models, time.Time{})
+}
+
+// SaveModelCatalog records a successful refresh together with the replacement models.
+// A zero timestamp keeps the previous refresh time.
+func (s *Store) SaveModelCatalog(providerID string, models []Model, refreshedAt time.Time) error {
 	return s.tx(func(tx *sql.Tx) error {
-		var one int
-		if err := tx.QueryRow(`SELECT 1 FROM providers WHERE id=?`, providerID).Scan(&one); err != nil {
+		var kind string
+		var selectedExisted bool
+		if err := tx.QueryRow(`SELECT kind, EXISTS(
+			SELECT 1 FROM models WHERE provider_id=providers.id AND name=providers.selected_model
+		) FROM providers WHERE id=?`, providerID).Scan(&kind, &selectedExisted); err != nil {
 			return wrapDB(err)
 		}
 		// The reasoning declaration belongs to the user or cached configuration,
 		// keep it for every model still in the new set if not explicitly passed.
 		type oldReasoning struct {
-			cfg      *ReasoningConfig
-			disabled bool
+			cfg         *ReasoningConfig
+			autoDefault string
+			disabled    bool
 		}
 		old := map[string]oldReasoning{}
 		rows, rerr := tx.Query(`SELECT name, reasoning_enabled, reasoning_levels, reasoning_default
-			FROM models WHERE provider_id=? AND reasoning_enabled<>0`, providerID)
+			FROM models WHERE provider_id=? AND (reasoning_enabled<>0 OR reasoning_default<>'')`, providerID)
 		if rerr != nil {
 			return wrapDB(rerr)
 		}
@@ -618,6 +647,8 @@ func (s *Store) SaveModels(providerID string, models []Model) error {
 					return err
 				}
 				old[name] = oldReasoning{cfg: cfg}
+			} else if def != "" {
+				old[name] = oldReasoning{autoDefault: def}
 			}
 		}
 		rows.Close()
@@ -635,6 +666,9 @@ func (s *Store) SaveModels(providerID string, models []Model) error {
 			if r, ok := old[m.Name]; ok && m.Reasoning == nil && !m.ReasoningDisabled {
 				m.Reasoning = r.cfg
 				m.ReasoningDisabled = r.disabled
+				if m.Reasoning == nil && m.ReasoningDefaultOverride == "" {
+					m.ReasoningDefaultOverride = r.autoDefault
+				}
 			}
 			reasoningEnabled, levels, def := 0, "", ""
 			if m.ReasoningDisabled {
@@ -644,11 +678,33 @@ func (s *Store) SaveModels(providerID string, models []Model) error {
 					return err
 				}
 				reasoningEnabled, levels, def = 1, strings.Join(m.Reasoning.Levels, ","), m.Reasoning.Default
+			} else {
+				def = m.ReasoningDefaultOverride
 			}
-			if _, err := tx.Exec(`INSERT OR REPLACE INTO models(provider_id,name,enabled,reasoning_enabled,reasoning_levels,reasoning_default,display_name,discovered) VALUES(?,?,?,?,?,?,?,?)`,
-				providerID, m.Name, b2i(m.Enabled), reasoningEnabled, levels, def, m.DisplayName, b2i(m.Discovered)); err != nil {
+			if _, err := tx.Exec(`INSERT OR REPLACE INTO models(provider_id,name,enabled,reasoning_enabled,reasoning_levels,reasoning_default,display_name,discovered,manual) VALUES(?,?,?,?,?,?,?,?,?)`,
+				providerID, m.Name, b2i(m.Enabled), reasoningEnabled, levels, def, m.DisplayName, b2i(m.Discovered), b2i(m.Manual)); err != nil {
 				return wrapDB(err)
 			}
+		}
+		if IsCLIKind(kind) {
+			if _, err := tx.Exec(insertCLIDefaultSQL, providerID); err != nil {
+				return wrapDB(err)
+			}
+		}
+		// Older databases can have a selected model without a catalog row.
+		// Only clear a selection when this replacement actually removed it.
+		if selectedExisted {
+			_, err := tx.Exec(`UPDATE providers SET selected_model=''
+				WHERE id=? AND NOT EXISTS (
+					SELECT 1 FROM models WHERE provider_id=providers.id AND name=providers.selected_model
+				)`, providerID)
+			if err != nil {
+				return wrapDB(err)
+			}
+		}
+		if !refreshedAt.IsZero() {
+			_, err := tx.Exec(`UPDATE providers SET models_refreshed_at=?, models_invalidated=0 WHERE id=?`, refreshedAt.UnixNano(), providerID)
+			return wrapDB(err)
 		}
 		return nil
 	})
@@ -656,7 +712,7 @@ func (s *Store) SaveModels(providerID string, models []Model) error {
 
 // Models lists all models ordered by provider then name.
 func (s *Store) Models() ([]Model, error) {
-	rows, err := s.db.Query(`SELECT provider_id,name,enabled,reasoning_enabled,reasoning_levels,reasoning_default,display_name,discovered FROM models ORDER BY provider_id, name`)
+	rows, err := s.db.Query(`SELECT provider_id,name,enabled,reasoning_enabled,reasoning_levels,reasoning_default,display_name,discovered,manual FROM models ORDER BY provider_id, name`)
 	if err != nil {
 		return nil, wrapDB(err)
 	}
@@ -664,21 +720,35 @@ func (s *Store) Models() ([]Model, error) {
 	var out []Model
 	for rows.Next() {
 		var m Model
-		var en, rEn, discovered int
+		var en, rEn, discovered, manual int
 		var levels, def string
-		if err := rows.Scan(&m.ProviderID, &m.Name, &en, &rEn, &levels, &def, &m.DisplayName, &discovered); err != nil {
+		if err := rows.Scan(&m.ProviderID, &m.Name, &en, &rEn, &levels, &def, &m.DisplayName, &discovered, &manual); err != nil {
 			return nil, wrapDB(err)
 		}
 		m.Enabled = en != 0
-		m.Discovered = discovered != 0
+		m.Discovered, m.Manual = discovered != 0, manual != 0
 		if rEn == 1 {
 			m.Reasoning, _ = decodeReasoningConfig(levels, def)
 		} else if rEn == -1 {
 			m.ReasoningDisabled = true
+		} else {
+			m.ReasoningDefaultOverride = def
 		}
 		out = append(out, m)
 	}
 	return out, wrapDB(rows.Err())
+}
+
+// DeleteManualModel removes a model explicitly added by the user.
+func (s *Store) DeleteManualModel(providerID, name string) error {
+	res, err := s.db.Exec(`DELETE FROM models WHERE provider_id=? AND name=? AND manual=1`, providerID, name)
+	if err != nil {
+		return wrapDB(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // SetModelEnabled toggles one model; ErrNotFound if it does not exist.
@@ -696,8 +766,9 @@ func (s *Store) SetModelEnabled(providerID, name string, enabled bool) error {
 // SetModelReasoning updates reasoning configuration for one model; ErrNotFound if it does not exist.
 // disabled=true forces the model not to use reasoning.
 // disabled=false and cfg!=nil sets custom reasoning levels.
-// disabled=false and cfg==nil resets the model to auto detection.
-func (s *Store) SetModelReasoning(providerID, name string, cfg *ReasoningConfig, disabled bool) error {
+// disabled=false and cfg==nil uses auto detection, with autoDefault overriding
+// the inferred default level when non-empty.
+func (s *Store) SetModelReasoning(providerID, name string, cfg *ReasoningConfig, autoDefault string, disabled bool) error {
 	if !disabled && cfg != nil {
 		if err := cfg.validate(); err != nil {
 			return err
@@ -710,6 +781,8 @@ func (s *Store) SetModelReasoning(providerID, name string, cfg *ReasoningConfig,
 		enabled = 1
 		levels = strings.Join(cfg.Levels, ",")
 		def = cfg.Default
+	} else {
+		def = autoDefault
 	}
 	res, err := s.db.Exec(`UPDATE models SET reasoning_enabled=?, reasoning_levels=?, reasoning_default=? WHERE provider_id=? AND name=?`,
 		enabled, levels, def, providerID, name)
@@ -722,37 +795,74 @@ func (s *Store) SetModelReasoning(providerID, name string, cfg *ReasoningConfig,
 	return nil
 }
 
-const (
-	keyDefaultProvider = "default_model.provider"
-	keyDefaultModel    = "default_model.name"
-)
+// Keep the existing settings key so saved provider choices carry over.
+const keyDefaultProvider = "default_model.provider"
 
-// DefaultModel returns the default model selection, ok=false if unset.
+// DefaultModel returns the preferred provider's explicit model selection.
 func (s *Store) DefaultModel() (providerID, name string, ok bool, err error) {
-	providerID, ok1, err := s.Setting(keyDefaultProvider)
+	providerID, selections, err := s.ModelSelections()
 	if err != nil {
 		return "", "", false, err
 	}
-	name, ok2, err := s.Setting(keyDefaultModel)
-	if err != nil {
-		return "", "", false, err
-	}
-	if !ok1 || !ok2 {
+	name = selections[providerID]
+	if name == "" {
 		return "", "", false, nil
 	}
 	return providerID, name, true, nil
 }
 
-// SetDefaultModel records the default model atomically.
+// ModelSelections reads the conversation's default provider and every provider's
+// explicit model selection in one snapshot.
+func (s *Store) ModelSelections() (string, map[string]string, error) {
+	rows, err := s.db.Query(`SELECT COALESCE((SELECT value FROM settings WHERE key=?), ''), id, selected_model FROM providers`, keyDefaultProvider)
+	if err != nil {
+		return "", nil, wrapDB(err)
+	}
+	defer rows.Close()
+	var active string
+	selections := make(map[string]string)
+	for rows.Next() {
+		var id, model string
+		if err := rows.Scan(&active, &id, &model); err != nil {
+			return "", nil, wrapDB(err)
+		}
+		if model != "" {
+			selections[id] = model
+		}
+	}
+	return active, selections, wrapDB(rows.Err())
+}
+
+// SetPreferredProvider saves the provider to use for new conversations.
+func (s *Store) SetPreferredProvider(providerID string) error {
+	return s.SetSetting(keyDefaultProvider, providerID)
+}
+
+// SetProviderModel selects and enables a model within its provider.
+func (s *Store) SetProviderModel(providerID, name string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		return setProviderModel(tx, providerID, name)
+	})
+}
+
+// SetDefaultModel initializes the preferred provider and its model atomically.
 func (s *Store) SetDefaultModel(providerID, name string) error {
 	return s.tx(func(tx *sql.Tx) error {
-		for _, kv := range [][2]string{{keyDefaultProvider, providerID}, {keyDefaultModel, name}} {
-			if _, err := tx.Exec(setSettingSQL, kv[0], kv[1]); err != nil {
-				return wrapDB(err)
-			}
+		if err := setProviderModel(tx, providerID, name); err != nil {
+			return err
 		}
-		return nil
+		_, err := tx.Exec(setSettingSQL, keyDefaultProvider, providerID)
+		return wrapDB(err)
 	})
+}
+
+// setProviderModel selects a model and enables it in the same transaction.
+func setProviderModel(tx *sql.Tx, providerID, name string) error {
+	if _, err := tx.Exec(`UPDATE providers SET selected_model=? WHERE id=?`, name, providerID); err != nil {
+		return wrapDB(err)
+	}
+	_, err := tx.Exec(`UPDATE models SET enabled=1 WHERE provider_id=? AND name=?`, providerID, name)
+	return wrapDB(err)
 }
 
 // ---- settings ----
@@ -772,6 +882,42 @@ func (s *Store) Setting(key string) (string, bool, error) {
 	return v, true, nil
 }
 
+// ReadSettingsFrom reads the requested keys in one query.
+func ReadSettingsFrom(s *Store, keys ...string) (map[string]string, error) {
+	values := make(map[string]string, len(keys))
+	if len(keys) == 0 {
+		return values, nil
+	}
+	args := make([]any, len(keys))
+	for i, key := range keys {
+		args[i] = key
+	}
+	query := "SELECT key, value FROM settings WHERE key IN (" + strings.TrimSuffix(strings.Repeat("?,", len(keys)), ",") + ")"
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, wrapDB(err)
+		}
+		values[key] = value
+	}
+	return values, wrapDB(rows.Err())
+}
+
+// ReadSettings reads an existing store without creating or migrating it.
+func ReadSettings(path string, keys ...string) (map[string]string, error) {
+	db, err := openReadOnly(path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return ReadSettingsFrom(db, keys...)
+}
+
 // SetSetting stores a setting value.
 func (s *Store) SetSetting(key, value string) error {
 	_, err := s.db.Exec(setSettingSQL, key, value)
@@ -787,6 +933,17 @@ type Conversation struct {
 	SessionLabel string
 	Created      time.Time
 	Updated      time.Time
+}
+
+// ConversationSession records one provider-side session created for a
+// conversation. ProviderID and ProviderKind locate the CLI that owns it;
+// SessionID is the provider's own identifier, used to update its title.
+type ConversationSession struct {
+	ConversationID int64
+	ProviderID     string
+	ProviderKind   string
+	SessionID      string
+	Created        time.Time
 }
 
 // StoredMessage is one persisted message. ToolJSON is opaque and stored
@@ -828,6 +985,19 @@ func (s *Store) CreateConversation(title, sessionLabel string) (Conversation, er
 	return Conversation{ID: id, Title: title, SessionLabel: sessionLabel, Created: toTime(now.UnixNano()), Updated: toTime(now.UnixNano())}, nil
 }
 
+// Conversation returns one saved conversation.
+func (s *Store) Conversation(id int64) (Conversation, error) {
+	var c Conversation
+	var created, updated int64
+	err := s.db.QueryRow(`SELECT id,title,session_label,created,updated FROM conversations WHERE id=?`, id).
+		Scan(&c.ID, &c.Title, &c.SessionLabel, &created, &updated)
+	if err != nil {
+		return Conversation{}, wrapDB(err)
+	}
+	c.Created, c.Updated = toTime(created), toTime(updated)
+	return c, nil
+}
+
 // RenameConversation changes a title without touching Updated.
 func (s *Store) RenameConversation(id int64, title string) error {
 	if err := checkTitle(title); err != nil {
@@ -841,6 +1011,39 @@ func (s *Store) RenameConversation(id int64, title string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// AddConversationSession records a provider-side session for a conversation.
+// Repeating the same conversation and session is harmless.
+func (s *Store) AddConversationSession(conversationID int64, providerID, providerKind, sessionID string) error {
+	if strings.TrimSpace(providerKind) == "" || strings.TrimSpace(sessionID) == "" {
+		return ErrInvalid
+	}
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO conversation_sessions(conversation_id,provider_id,provider_kind,session_id,created) VALUES(?,?,?,?,?)`,
+		conversationID, providerID, providerKind, sessionID, time.Now().UnixNano())
+	return wrapDB(err)
+}
+
+// ConversationSessions lists the provider-side sessions recorded for a
+// conversation, oldest first.
+func (s *Store) ConversationSessions(conversationID int64) ([]ConversationSession, error) {
+	rows, err := s.db.Query(`SELECT conversation_id,provider_id,provider_kind,session_id,created
+		FROM conversation_sessions WHERE conversation_id=? ORDER BY created, session_id`, conversationID)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	defer rows.Close()
+	var out []ConversationSession
+	for rows.Next() {
+		var session ConversationSession
+		var created int64
+		if err := rows.Scan(&session.ConversationID, &session.ProviderID, &session.ProviderKind, &session.SessionID, &created); err != nil {
+			return nil, wrapDB(err)
+		}
+		session.Created = toTime(created)
+		out = append(out, session)
+	}
+	return out, wrapDB(rows.Err())
 }
 
 // DeleteConversation removes a conversation and its messages.

@@ -130,17 +130,26 @@ func TestRDPFullscreenStaysOnOneMonitorUnlessAllMonitorsCanBeUsed(t *testing.T) 
 	for name, fixture := range map[string]struct {
 		allMonitors bool
 		accepts     int
+		warn        bool
 	}{
-		"switch off":       {false, 16},
-		"server takes one": {true, 1},
-		"channel not open": {true, 0},
+		"switch off":       {false, 16, false},
+		"server takes one": {true, 1, true},
+		"channel not open": {true, 0, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			state, session, server, driver := monitorsState(t, fixture.allMonitors, fixture.accepts)
+			state.status = ""
 			state.toggleDesktopFullscreen(session)
 			settleDesktop(t, state, driver)
 			if !driver.Fullscreen() || session.desk.span != nil || len(server.layouts) != 0 {
 				t.Fatalf("fullscreen=%v span=%v layouts=%v", driver.Fullscreen(), session.desk.span, server.layouts)
+			}
+			wantStatus := ""
+			if fixture.warn {
+				wantStatus = state.messages.Desktop.AllMonitorsUnavailable
+			}
+			if state.status != wantStatus {
+				t.Fatalf("status = %q, want %q", state.status, wantStatus)
 			}
 			one := driver.Monitors()[0]
 			if frame := driver.Frame(); float32(one.Width)/one.Scale != frame.Width && frame.Width >= float32(one.Width+1280)/one.Scale {
@@ -155,9 +164,30 @@ func TestRDPAllMonitorsFallsBackWhenTheWindowCannotSpan(t *testing.T) {
 	state, session, server, driver := monitorsState(t, true, 16)
 	state.SetMonitorControl(func() ([]app.Monitor, error) { return driver.Monitors(), nil },
 		func(bool) error { return app.ErrUnsupported })
+	state.status = ""
 	state.toggleDesktopFullscreen(session)
 	settleDesktop(t, state, driver)
 	if !driver.Fullscreen() || session.desk.span != nil || len(server.layouts) != 0 {
 		t.Fatalf("fullscreen=%v span=%v layouts=%v", driver.Fullscreen(), session.desk.span, server.layouts)
+	}
+	if state.status != state.messages.Desktop.AllMonitorsUnavailable {
+		t.Fatalf("a window that cannot span said nothing: status = %q", state.status)
+	}
+}
+
+// The switch says how to make it work when fullscreen cannot cover every
+// monitor, before the user tries it.
+func TestRDPAllMonitorsSwitchExplainsWhenAndWhereItApplies(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.openHostDialog()
+	state.editor.setProtocol(protocolRDP)
+	canvas, texts := paintAt(state, gfx.Size{Width: 900, Height: 1400})
+	if !contains(texts, state.messages.Desktop.AllMonitors) {
+		t.Fatalf("the switch was not painted: %q", texts)
+	}
+	help, ok := hitByID(canvas, hitDialogAllMonitorsHelp)
+	if !ok || help.Hint != state.messages.Desktop.AllMonitorsNote {
+		t.Fatalf("help = %+v, ok=%v, want the all-monitors note", help, ok)
 	}
 }

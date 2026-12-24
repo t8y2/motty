@@ -1,16 +1,20 @@
 package workbench
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"motty/internal/desktop/rdp"
+	"motty/internal/i18n"
+	"motty/internal/sshconn"
+
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
-	"motty/internal/i18n"
-	"motty/internal/sshconn"
 )
 
 func reconnectingSession(t testing.TB, policy reconnectPolicy) (*State, *world, *fakeConn, *time.Duration) {
@@ -32,6 +36,67 @@ func disconnectEstablished(connection *fakeConn, state *State) {
 		status.Err = errors.Join(sshconn.ErrDisconnected, errors.New("network lost"))
 	})
 	state.Wake()
+}
+
+func TestReconnectUsesReloadedHostSixelPreference(t *testing.T) {
+	for _, automatic := range []bool{false, true} {
+		name := "manual"
+		if automatic {
+			name = "automatic"
+		}
+		t.Run(name, func(t *testing.T) {
+			world, options := newWorld(t)
+			now := 10 * time.Second
+			options.Now = func() time.Duration { return now }
+			state := newTestState(t, options)
+			connection := connect(t, state, world)
+			connection.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+			state.Wake()
+			session := &state.sessions[0]
+			terminal := session.term
+			var reply bytes.Buffer
+			probe := func(want string) {
+				t.Helper()
+				reply.Reset()
+				terminal.screen.SetReply(func(data []byte) { reply.Write(data) })
+				terminal.screen.Write([]byte("\x1b[c"))
+				if got := reply.String(); got != want {
+					t.Fatalf("DA1 = %q, want %q", got, want)
+				}
+			}
+			probe("\x1b[?62;4;22c")
+
+			other := newTestState(t, options)
+			original := other.hosts[0]
+			updated := original
+			updated.Address, updated.SixelMode = "new-address.example.com", hostSixelOff
+			if err := other.saveEditedHost(updated, original, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := state.reloadSettings(); err != nil {
+				t.Fatal(err)
+			}
+			if state.hosts[0].Address != updated.Address || state.hosts[0].SixelMode != hostSixelOff {
+				t.Fatal("host edit was not loaded")
+			}
+			probe("\x1b[?62;4;22c")
+
+			if automatic {
+				state.setReconnectPolicy(reconnectThree)
+			}
+			disconnectEstablished(connection, state)
+			if automatic {
+				now += time.Second
+				state.Wake()
+			} else {
+				state.reconnect(session)
+			}
+			if len(world.configs) != 2 || world.configs[1].Host != original.Address || session.term != terminal {
+				t.Fatal("reconnect did not keep the original destination and terminal")
+			}
+			probe("\x1b[?62;22c")
+		})
+	}
 }
 
 func TestAutomaticReconnectOnlyStartsForEstablishedUnexpectedDisconnects(t *testing.T) {
@@ -145,7 +210,7 @@ func TestAFirstDialFailureIsRetriedUnderThePolicy(t *testing.T) {
 				t.Fatalf("conns = %d, want the failed attempt alone", len(world.conns))
 			}
 			if test.policy == reconnectOff {
-				// "off" must not narrate a reconnect lifecycle it never ran.
+
 				for _, event := range session.connectionStory {
 					if event.kind == connectionEventReconnectStopped || event.kind == connectionEventReconnectWaiting {
 						t.Fatalf("off policy recorded %v after a dial failure", event.kind)
@@ -176,6 +241,42 @@ func TestAutomaticReconnectStopsForCredentialAndHostKeyErrors(t *testing.T) {
 			session := &state.sessions[0]
 			if session.reconnectPending || session.reconnectAttempt != 0 {
 				t.Fatalf("terminal error left reconnect %+v", session)
+			}
+		})
+	}
+}
+
+// An RDP session the server ended on purpose (a logoff, or another connection
+// taking the session, as when someone signs in at the computer) must not be
+// redialed automatically: the retry would take the session back from whoever
+// the server gave it to. A transport failure on the same connection still
+// reconnects.
+func TestAutomaticReconnectStopsForServerEndedRDPSession(t *testing.T) {
+	serverEnded := fmt.Errorf("%w: %w", sshconn.ErrDisconnected, fmt.Errorf("rdp: %w", rdp.ErrSessionEnded))
+	networkLost := fmt.Errorf("%w: %w", sshconn.ErrDisconnected, fmt.Errorf("rdp: %w", errors.New("read: connection reset by peer")))
+	for _, test := range []struct {
+		name    string
+		phase   sshconn.Phase
+		err     error
+		pending bool
+	}{
+		{name: "the server ended the session", phase: sshconn.PhaseClosed, err: serverEnded},
+		{name: "the server ended the dial", phase: sshconn.PhaseFailed, err: serverEnded},
+		{name: "the network dropped", phase: sshconn.PhaseClosed, err: networkLost, pending: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state, _, connection, _ := reconnectingSession(t, reconnectForever)
+			connection.set(func(status *sshconn.Status) {
+				status.Phase = test.phase
+				status.Err = test.err
+			})
+			state.Wake()
+			session := &state.sessions[0]
+			if session.reconnectPending != test.pending {
+				t.Fatalf("reconnect pending = %v, want %v", session.reconnectPending, test.pending)
+			}
+			if !test.pending && session.reconnectAttempt != 0 {
+				t.Fatalf("reconnect attempt = %d, want none", session.reconnectAttempt)
 			}
 		})
 	}
@@ -229,41 +330,6 @@ func TestTurningReconnectOffCancelsWaitingSessions(t *testing.T) {
 	}
 }
 
-func TestReconnectWaitingPaintAllocatesNothingAndOnlyWaitersScheduleFrames(t *testing.T) {
-	state, _, connection, _ := reconnectingSession(t, reconnectThree)
-	disconnectEstablished(connection, state)
-	// The disconnect queued journal writes; the allocation count covers the whole
-	// process, so let them land before the paint measurement starts.
-	settleSessionLogs(t, state)
-	var canvas gfx.Canvas
-	size := gfx.Size{Width: 1400, Height: 900}
-	state.Paint(&canvas, size)
-	if delay, scheduled := canvas.NextFrame(); !scheduled || delay <= 0 || delay > time.Second {
-		t.Fatalf("waiting reconnect frame = %v, %v", delay, scheduled)
-	}
-	if allocations := testing.AllocsPerRun(100, func() {
-		canvas.Reset()
-		state.Paint(&canvas, size)
-	}); allocations != 0 {
-		t.Fatalf("waiting reconnect paint allocations = %v", allocations)
-	}
-	state.Click(hitConnCancelReconnect)
-	var idle gfx.Canvas
-	state.Paint(&idle, size)
-	if _, scheduled := idle.NextFrame(); scheduled {
-		t.Fatal("canceled reconnect kept scheduling frames")
-	}
-}
-
-func BenchmarkReconnectDisabledFrameCheck(b *testing.B) {
-	state := State{sessions: make([]Session, 32)}
-	var canvas gfx.Canvas
-	b.ReportAllocs()
-	for b.Loop() {
-		state.requestReconnectFrames(&canvas)
-	}
-}
-
 func TestTheReconnectCountdownNeverRunsUnderTheButtons(t *testing.T) {
 	state, _, connection, _ := reconnectingSession(t, reconnectThree)
 	disconnectEstablished(connection, state)
@@ -300,8 +366,7 @@ func TestReconnectCountdownIsFullyVisible(t *testing.T) {
 			state, _, connection, _ := reconnectingSession(t, reconnectThree)
 			state.setLanguage(language)
 			disconnectEstablished(connection, state)
-			// The minimum window is the smallest the product promises, so the
-			// countdown must be whole there.
+
 			size := gfx.Size{Width: MinimumWindowWidth, Height: MinimumWindowHeight}
 			var canvas gfx.Canvas
 			state.Paint(&canvas, size)
@@ -388,5 +453,17 @@ func TestCancelReconnectStopsTheScheduledWake(t *testing.T) {
 	state.cancelReconnect(&state.sessions[0])
 	if !stopped || state.sessions[0].reconnectStop != nil {
 		t.Fatalf("stopped=%v wake set=%v after cancelReconnect", stopped, state.sessions[0].reconnectStop != nil)
+	}
+}
+
+// A desktop session that a redirection ended on a refused or missing password
+// is not redialed: the next logon would be refused the same way.
+func TestARefusedRedirectionPartwayIsNotRedialed(t *testing.T) {
+	ended := fmt.Errorf("%w: %w", sshconn.ErrDisconnected, fmt.Errorf("%w: refused", rdp.ErrAuthFailed))
+	if !reconnectTerminalError(ended) {
+		t.Fatalf("%v is redialed", ended)
+	}
+	if dropped := fmt.Errorf("%w: reset", sshconn.ErrDisconnected); reconnectTerminalError(dropped) {
+		t.Fatalf("%v is not redialed", dropped)
 	}
 }

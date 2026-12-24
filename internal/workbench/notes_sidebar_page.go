@@ -23,7 +23,7 @@ func (s *State) noteSidebarCanExpandAll() bool {
 // workbench page: its width splitter, its tree and the preview of the selected
 // note.
 func (s *State) declareNoteSidebar() {
-	if !s.noteSidebarVisible() {
+	if !s.noteSidebarVisible() || s.sidePanelDetached(sidePanelNotes) {
 		return
 	}
 	v := s.noteSidebarState()
@@ -49,6 +49,7 @@ func (s *State) declareNoteSidebar() {
 		s.declareNoteSidebarColumn(n, b, b.Width)
 	})
 	s.declareDockPlacement(sidePanelNotes, s.noteText("Resize notes panel", "调整笔记侧栏宽度"), placement)
+	s.declareNoteOverlays(n)
 	if focus := n.view.focus; !focus.IsZero() {
 		// A one-shot request: the terminal beside the panel asks for the keyboard
 		// on every paint, and a repeated request would take the title's back.
@@ -116,7 +117,7 @@ func (s *State) declareNoteSidebarEditor(n *notesUI, width float32) {
 	if mode != noteSplit {
 		v.splitScroll.active = false
 	}
-	hasImages := len(noteImageURLs(n.body.String())) > 0
+	hasImages := len(n.noteImageRefs()) > 0
 	ui.Column().FillWidth().FillHeight().MarginSides(6, 6, 6, 6).Children(func() {
 		ui.Row().Height(28).Items(ui.Center).Children(func() {
 			p.title.Bind(&n.title)
@@ -197,8 +198,13 @@ func (s *State) declareNoteSidebarTree(n *notesUI, width, height float32) {
 			if field.Changed() {
 				s.noteSearchChanged(n)
 			}
-			ui.Switch(s.pageFlag(!n.sideAll), linked).Hit(hitNoteSideLinked, linked).Shrink(0)
-			s.noteIconButton(hitNoteSideClose, icons.X, s.noteText("Close notes sidebar", "关闭笔记侧栏"), 24, true)
+			ui.Row().Gap(8).Items(ui.Center).Shrink(0).Children(func() {
+				s.switchBox(hitNoteSideLinked, s.pageFlag(!n.sideAll), linked)
+				ui.Text(linked).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(s.pal.text)
+			})
+			if !s.sidePanelDetached(sidePanelNotes) {
+				s.noteIconButton(hitNoteSideClose, icons.X, s.noteText("Close notes sidebar", "关闭笔记侧栏"), 24, true)
+			}
 		})
 		ui.Divider().Height(1).MarginSides(7, 8, 0, 8).Background(s.pal.line)
 		area := ui.Column().Grow(1).FillWidth().MarginSides(6, 6, 6, 6).

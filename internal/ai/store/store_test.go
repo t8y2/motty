@@ -27,6 +27,100 @@ func openTemp(t testing.TB) (*Store, string) {
 	return s, path
 }
 
+// TestProviderModelSelectionsMigration preserves the old default and remembers
+// selections independently after the active provider changes.
+func TestProviderModelSelectionsMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v11.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(strings.Join(migrations[:11], "\n") + `
+		INSERT INTO providers(id,name,kind,base_url,api_key,enabled) VALUES
+			('codex','Codex','codex-cli','','',1), ('opencode','OpenCode','opencode-cli','','',1);
+		INSERT INTO settings(key,value) VALUES ('default_model.provider','codex'), ('default_model.name','codex-model');
+		PRAGMA user_version=11;`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if active, models, err := s.ModelSelections(); err != nil || active != "codex" || models["codex"] != "codex-model" {
+		t.Fatalf("migrated selections = %q, %v, %v", active, models, err)
+	}
+	if err := s.SetDefaultModel("opencode", "default"); err != nil {
+		t.Fatal(err)
+	}
+	if active, models, err := s.ModelSelections(); err != nil || active != "opencode" || models["opencode"] != "default" || models["codex"] != "codex-model" {
+		t.Fatalf("selections after switching provider = %q, %v, %v", active, models, err)
+	}
+	if models, err := s.Models(); err != nil || len(models) != 2 || models[0].Name != "default" || models[1].Name != "default" {
+		t.Fatalf("built-in CLI models = %v, %v", models, err)
+	}
+}
+
+func TestInvalidatedCatalogPersistsUntilSuccessfulRefresh(t *testing.T) {
+	s, path := openTemp(t)
+	provider := Provider{ID: "p", Name: "Provider", Kind: KindOpenAI, Enabled: true}
+	if err := s.SaveProvider(provider); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveModelCatalog(provider.ID, []Model{{Name: "cached", Enabled: true}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	provider.BaseURL = "https://new.example"
+	if err := s.UpdateProviderConnection(provider); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	got, err := reopened.Providers()
+	if err != nil || len(got) != 1 || !got[0].ModelsInvalidated || !got[0].ModelsRefreshedAt.IsZero() {
+		t.Fatalf("reopened invalidated provider = %v, %v", got, err)
+	}
+	if err := reopened.SaveModels(provider.ID, []Model{{Name: "cached", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = reopened.Providers()
+	if err != nil || !got[0].ModelsInvalidated {
+		t.Fatalf("catalog replacement cleared invalidation: %v, %v", got, err)
+	}
+	if err := reopened.SaveModelCatalog(provider.ID, []Model{{Name: "new", Enabled: true}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	got, err = reopened.Providers()
+	if err != nil || got[0].ModelsInvalidated || got[0].ModelsRefreshedAt.IsZero() {
+		t.Fatalf("successful refresh did not clear invalidation: %v, %v", got, err)
+	}
+}
+
+func TestCatalogReplacementPreservesLegacyMissingSelection(t *testing.T) {
+	s, _ := openTemp(t)
+	if err := s.SaveProvider(Provider{ID: "p", Name: "Provider", Kind: KindOpenAI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetProviderModel("p", "legacy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveModels("p", []Model{{Name: "other", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	_, selections, err := s.ModelSelections()
+	if err != nil || selections["p"] != "legacy" {
+		t.Fatalf("legacy selection = %v, %v", selections, err)
+	}
+}
+
 func TestFileModes(t *testing.T) {
 	s, path := openTemp(t)
 	if runtime.GOOS == "windows" {
@@ -272,6 +366,40 @@ func TestKeyRedaction(t *testing.T) {
 	}
 }
 
+func TestConversationSessionsRoundTrip(t *testing.T) {
+	s, _ := openTemp(t)
+	c, err := s.CreateConversation("topic", "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Conversation(c.ID)
+	if err != nil || got.Title != "topic" || got.SessionLabel != "host" || !got.Created.Equal(c.Created) {
+		t.Fatalf("Conversation = %+v, %v", got, err)
+	}
+	if _, err := s.Conversation(999); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"ses_a", "ses_b", "ses_a"} {
+		if err := s.AddConversationSession(c.ID, "p", "opencode-cli", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.AddConversationSession(c.ID, "p", "opencode-cli", ""); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+	sessions, err := s.ConversationSessions(c.ID)
+	if err != nil || len(sessions) != 2 || sessions[0].SessionID != "ses_a" || sessions[1].SessionID != "ses_b" ||
+		sessions[0].ProviderID != "p" || sessions[0].ProviderKind != "opencode-cli" {
+		t.Fatalf("ConversationSessions = %+v, %v", sessions, err)
+	}
+	if err := s.DeleteConversation(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if sessions, err = s.ConversationSessions(c.ID); err != nil || len(sessions) != 0 {
+		t.Fatalf("sessions survived conversation delete: %+v, %v", sessions, err)
+	}
+}
+
 func TestConversationsRoundTrip(t *testing.T) {
 	s, _ := openTemp(t)
 	c1, _ := s.CreateConversation("first", "host-a")
@@ -470,7 +598,7 @@ func TestCorruptUntouched(t *testing.T) {
 	cases := map[string][]byte{
 		"garbage":   bytes.Repeat([]byte("not a database "), 100),
 		"short":     []byte("hello"),
-		"truncated": append([]byte(sqliteMagic), make([]byte, 30)...),
+		"truncated": append([]byte("SQLite format 3\x00"), make([]byte, 30)...),
 	}
 	for name, data := range cases {
 		path := filepath.Join(dir, name)
@@ -737,7 +865,7 @@ func TestModelReasoningPersistenceAndRetention(t *testing.T) {
 		Levels:  []string{"low", "high"},
 		Default: "high",
 	}
-	if err := s.SetModelReasoning("p1", "o3-mini", updatedCfg, false); err != nil {
+	if err := s.SetModelReasoning("p1", "o3-mini", updatedCfg, "", false); err != nil {
 		t.Fatal(err)
 	}
 	models, _ = s.Models()
@@ -750,7 +878,7 @@ func TestModelReasoningPersistenceAndRetention(t *testing.T) {
 	}
 
 	// Test SetModelReasoning disabled
-	if err := s.SetModelReasoning("p1", "o3-mini", nil, true); err != nil {
+	if err := s.SetModelReasoning("p1", "o3-mini", nil, "", true); err != nil {
 		t.Fatal(err)
 	}
 	models, _ = s.Models()
@@ -763,7 +891,7 @@ func TestModelReasoningPersistenceAndRetention(t *testing.T) {
 	}
 
 	// Re-enable with custom config
-	_ = s.SetModelReasoning("p1", "o3-mini", updatedCfg, false)
+	_ = s.SetModelReasoning("p1", "o3-mini", updatedCfg, "", false)
 
 	// Test retention: SaveModels without reasoning config should keep existing reasoning config
 	if err := s.SaveModels("p1", []Model{{ProviderID: "p1", Name: "o3-mini", Enabled: true}}); err != nil {
@@ -802,5 +930,43 @@ func TestAuditForHostsMatchesWholeIDsNewestFirst(t *testing.T) {
 	}
 	if entries, err := s.AuditForHosts(nil, 10); err != nil || len(entries) != 0 {
 		t.Fatalf("no hosts must mean no entries: %+v, %v", entries, err)
+	}
+}
+
+func TestModelAutoReasoningDefaultOverride(t *testing.T) {
+	s, _ := openTemp(t)
+	p := Provider{ID: "p1", Name: "Provider", Kind: "openai", BaseURL: "https://api.openai.com", Enabled: true}
+	if err := s.SaveProvider(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveModels("p1", []Model{{ProviderID: "p1", Name: "o3-mini", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetModelReasoning("p1", "o3-mini", nil, "high", false); err != nil {
+		t.Fatal(err)
+	}
+	models, err := s.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 1 || models[0].Reasoning != nil || models[0].ReasoningDefaultOverride != "high" {
+		t.Fatalf("auto default override not stored: %+v", models)
+	}
+	// A catalog refresh without reasoning fields keeps the auto default override.
+	if err := s.SaveModels("p1", []Model{{ProviderID: "p1", Name: "o3-mini", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	models, _ = s.Models()
+	if len(models) != 1 || models[0].ReasoningDefaultOverride != "high" {
+		t.Fatalf("auto default override lost on refresh: %+v", models)
+	}
+	// A manual configuration carries its own default and clears the auto one.
+	cfg := &ReasoningConfig{Levels: []string{"low", "high"}, Default: "low"}
+	if err := s.SetModelReasoning("p1", "o3-mini", cfg, "", false); err != nil {
+		t.Fatal(err)
+	}
+	models, _ = s.Models()
+	if len(models) != 1 || models[0].Reasoning == nil || models[0].Reasoning.Default != "low" || models[0].ReasoningDefaultOverride != "" {
+		t.Fatalf("manual reasoning did not clear auto default: %+v", models)
 	}
 }

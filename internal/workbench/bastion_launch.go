@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"errors"
 	"strings"
 )
 
@@ -19,10 +18,6 @@ import (
 // the ssh:// or sftp:// URL the target parser already reads, so the rest of the
 // application has one link form to care about.
 
-// errUnsupportedLink is a link Motty understands and cannot open: plain FTP,
-// which the file windows do not speak.
-var errUnsupportedLink = errors.New("workbench: link needs plain FTP")
-
 // launchLink is a link normalized to the URL form the parser reads.
 type launchLink struct {
 	text  string
@@ -32,7 +27,7 @@ type launchLink struct {
 // normalizeLaunchLink turns a bastion's client link into the URL Motty parses.
 // handled is false for the links the parser already reads (ssh://, telnet://)
 // and for anything else. A link for a client Motty cannot be is reported as
-// errUnsupportedLink.
+// errBadTarget.
 func normalizeLaunchLink(text string) (link launchLink, handled bool, err error) {
 	scheme, rest, known := splitLinkScheme(text)
 	if !known {
@@ -55,8 +50,10 @@ func normalizeLaunchLink(text string) (link launchLink, handled bool, err error)
 		inner, payload = name, strings.TrimLeft(after, ":/")
 	}
 	switch inner {
-	case "ftp":
-		return launchLink{}, true, errUnsupportedLink
+	case "ftp", "ftps":
+		if scheme != "xftp" {
+			return launchLink{}, true, errBadTarget
+		}
 	case "ssh", "sftp", "telnet":
 	case "":
 		// A bare payload is Xshell's own default (ssh) and, for a bastion's
@@ -67,10 +64,10 @@ func normalizeLaunchLink(text string) (link launchLink, handled bool, err error)
 			inner = "ssh"
 		}
 	default:
-		return launchLink{}, true, errUnsupportedLink
+		return launchLink{}, true, errBadTarget
 	}
 	if scheme == "xftp" && inner == "telnet" {
-		return launchLink{}, true, errUnsupportedLink
+		return launchLink{}, true, errBadTarget
 	}
 	files := scheme == "xftp" || inner == "sftp"
 	return launchLink{text: inner + "://" + payload, files: files}, true, nil
@@ -80,7 +77,7 @@ func normalizeLaunchLink(text string) (link launchLink, handled bool, err error)
 // forms a launcher page emits. host.example.com is not a scheme even when it
 // starts with a scheme's letters: a scheme is followed by ":" or "/".
 func splitLinkScheme(text string) (scheme, rest string, ok bool) {
-	for _, known := range [...]string{"xshell", "xftp", "sftp", "telnet", "ssh", "ftp"} {
+	for _, known := range [...]string{"xshell", "xftp", "sftp", "telnet", "ssh", "ftp", "ftps"} {
 		if len(text) <= len(known) || !strings.EqualFold(text[:len(known)], known) {
 			continue
 		}
@@ -93,7 +90,8 @@ func splitLinkScheme(text string) (scheme, rest string, ok bool) {
 }
 
 // redactLaunchText hides the password in a link's userinfo, after PuTTY's
-// -pw, after a SecureCRT /PASSWORD (or /ENCRYPTEDPASSWORD, /PASSPHRASE), or in a
+// -pw, after a SecureCRT /PASSWORD (or /ENCRYPTEDPASSWORD, /PASSPHRASE), in an
+// RDP link's shell query (a bastion's one-time SSO credential), or in a
 // JumpServer link's payload, so a status line or a report can name the request
 // the application refused without showing the secret another program put in it.
 func redactLaunchText(text string) string {
@@ -110,18 +108,24 @@ func redactLaunchText(text string) string {
 		}
 	}
 	text = strings.Join(words, " ")
-	at := strings.LastIndex(text, "@")
-	if at < 0 {
-		return text
+	base, query, hasQuery := strings.Cut(text, "?")
+	if at := strings.LastIndex(base, "@"); at >= 0 {
+		if authority := strings.LastIndex(base[:at], "://"); authority >= 0 {
+			userinfo := base[authority+3 : at]
+			if colon := strings.IndexByte(userinfo, ':'); colon >= 0 {
+				base = base[:authority+3+colon+1] + "***" + base[at:]
+			}
+		}
 	}
-	authority := strings.LastIndex(text[:at], "://")
-	if authority < 0 {
-		return text
+	if !hasQuery {
+		return base
 	}
-	userinfo := text[authority+3 : at]
-	colon := strings.IndexByte(userinfo, ':')
-	if colon < 0 {
-		return text
+	parts := strings.Split(query, "&")
+	for index, part := range parts {
+		key, _, ok := strings.Cut(part, "=")
+		if ok && strings.EqualFold(key, "shell") {
+			parts[index] = key + "=***"
+		}
 	}
-	return text[:authority+3+colon+1] + "***" + text[at:]
+	return base + "?" + strings.Join(parts, "&")
 }

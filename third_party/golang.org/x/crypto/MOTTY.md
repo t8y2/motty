@@ -53,6 +53,30 @@ AES block ciphers for rekeying like `aes128-cbc`. `ssh/cbc_ciphers_test.go`
 covers each key size and a handshake on each cipher against OpenSSH 9.9, which
 served `Ciphers aes128-cbc`, `aes192-cbc` and `aes256-cbc` in turn.
 
+`ssh/common.go`, `ssh/keys.go`: `ssh-dss` (DSA with SHA-1) host keys are
+implemented so Motty can reach legacy network devices that offer no other host
+key (Motty issue #3134). The key type is parsed per RFC 4253 section 6.6 and
+verified with SHA-1 through `hashFunc`, which refuses it in FIPS 140 modes;
+`keyFormatForAlgorithm` recognizes it so an explicit host-key list can name it.
+It is registered as an insecure host key: Motty offers it only in compatible or
+custom lists, or when a DSA key is already saved for the host, and the library's
+default offer leaves it out. `ssh/dsa_test.go` covers parsing, marshaling,
+verification, malformed signatures and keys, FIPS rejection, a handshake on a
+server offering only `ssh-dss`, and the default client not offering it.
+`internal/sshconn/algorithms_test.go` covers the compatible/custom lists, the
+weak-algorithm warning, saved DSA keys, and the default fallback excluding it.
+
+`ssh/common.go`, `ssh/client_auth.go`: RSA keys prefer `rsa-sha2-512` over
+`rsa-sha2-256`, as OpenSSH does, and a signature whose format differs from the
+algorithm requested is re-requested and declared under the format the signer
+actually returned. An agent that ignores the SHA-2 signature flags and always
+signs with SHA-512 (notably Bitwarden's) made the client declare
+`rsa-sha2-256` alongside a `rsa-sha2-512` signature blob, which OpenSSH rejects
+(Motty issue #3375). Unpatched `x/crypto` also preferred `rsa-sha2-256` first.
+`ssh/client_auth_agent_sig_test.go` covers the preference and the retry
+against a scripted server that checks the declared algorithm against the
+signature format.
+
 `ssh/mux.go`, `ssh/messages.go`, `ssh/handshake.go`, `ssh/transport.go`: an
 `SSH_MSG_UNIMPLEMENTED` (RFC 4253 section 11.4) after authentication no longer
 ends the connection. Restricted bastion hosts answer a global request they do
@@ -70,9 +94,11 @@ with strict key exchange.
 
 Drop this directory and the `replace` line in `go.mod` once `x/crypto` releases
 the upstreamable changes (handling the partial success flag on the key query,
-decrypting the full set of OpenSSH private-key ciphers, and handling
-`SSH_MSG_UNIMPLEMENTED` after authentication). The AES-CBC cipher
-additions are Motty's own, not an upstream patch: keep them until `x/crypto`
-implements `aes192-cbc` and `aes256-cbc` itself. The ML-DSA build can return to
-upstream once Motty builds with Go 1.27. Nothing else in this tree differs from
-v0.60.0.
+decrypting the full set of OpenSSH private-key ciphers, handling
+`SSH_MSG_UNIMPLEMENTED` after authentication, preferring `rsa-sha2-512`, and
+retrying a signature returned in another algorithm). The AES-CBC cipher
+additions and the `ssh-dss` host-key implementation are Motty's own, not an
+upstream patch: keep them until `x/crypto` implements `aes192-cbc` and
+`aes256-cbc` itself and DSA host keys are no longer needed. The ML-DSA build can
+return to upstream once Motty builds with Go 1.27. Nothing else in this tree
+differs from v0.60.0.

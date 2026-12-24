@@ -23,7 +23,36 @@ func (state *State) terminalLinkOpens(modifiers gfx.Modifiers) bool {
 	if modifiers&gfx.ModifierShift != 0 {
 		return false
 	}
-	return state.terminalLinkPlainClick || modifiers == keymap.Primary
+	return state.terminalLinkPlainClick || terminalLinkShortcut(modifiers)
+}
+
+// terminalLinkShortcut reports whether modifiers are exactly the platform's
+// link shortcut and nothing else. A program that tracks the mouse owns every
+// click on the grid; this chord stays the terminal's link gesture, the way
+// Shift stays its selection gesture, so a multiplexer passes the shortcut
+// through to the link rather than consuming the click.
+func terminalLinkShortcut(modifiers gfx.Modifiers) bool {
+	return modifiers == keymap.Primary
+}
+
+// setTerminalLinkDetection toggles automatic detection of web addresses and
+// file paths in terminal output. Every live terminal drops the link it showed,
+// and existing and future terminals read the new value.
+func (state *State) setTerminalLinkDetection(on bool) bool {
+	off := !on
+	if state.terminalLinkDetectionOff == off {
+		return false
+	}
+	state.terminalLinkDetectionOff = off
+	for index := range state.sessions {
+		session := &state.sessions[index]
+		if session.term == nil || session.term.screen == nil {
+			continue
+		}
+		session.term.screen.SetLinkDetection(on)
+		session.term.links.clear()
+	}
+	return true
 }
 
 // terminalLinks tracks the link under the pointer. Detection stays dormant
@@ -45,17 +74,17 @@ type terminalLinks struct {
 func (links *terminalLinks) hover(screen *term.Terminal, position term.BufferPosition) bool {
 	version := screen.Version()
 	if links.version == version {
-		if links.hasHover && terminalLinkContains(links.hovered, position) {
+		if links.hasHover && links.hovered.Contains(position) {
 			return false
 		}
 		if links.empty && links.emptyLine == position.Line {
 			return false
 		}
 	}
-	link, ok := screen.LinksAt(position)
+	link, ok, groupHasLinks := screen.LinksAt(position)
 	changed := ok != links.hasHover || link != links.hovered
 	links.hovered, links.hasHover, links.version = link, ok, version
-	links.empty, links.emptyLine = !ok, position.Line
+	links.empty, links.emptyLine = !ok && !groupHasLinks, position.Line
 	if changed {
 		links.pressing = false
 	}
@@ -100,14 +129,6 @@ func (links *terminalLinks) hoveredLink(screen *term.Terminal) (term.Link, bool)
 	return links.hovered, true
 }
 
-func terminalLinkContains(link term.Link, position term.BufferPosition) bool {
-	return !terminalBufferPositionLess(position, link.Start) && terminalBufferPositionLess(position, link.End)
-}
-
-func terminalBufferPositionLess(left, right term.BufferPosition) bool {
-	return left.Line < right.Line || left.Line == right.Line && left.Column < right.Column
-}
-
 func terminalLinkPosition(screen *term.Terminal, position term.Position) term.BufferPosition {
-	return term.BufferPosition{Line: screen.ViewLine(position.Row), Column: position.Column}
+	return term.BufferPosition{Line: screen.ViewLine(0) + position.Row, Column: position.Column}
 }

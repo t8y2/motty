@@ -30,6 +30,7 @@ func runSession(parent context.Context, cfg Config, provider SessionProvider, ms
 		Temperature:     cfg.Temperature,
 		ReasoningEffort: cfg.ReasoningEffort,
 		SessionID:       cfg.SessionID,
+		Title:           cfg.Title,
 	}
 	if cfg.Mode != ModeAgent {
 		if cfg.NoTools {
@@ -134,6 +135,10 @@ func runSession(parent context.Context, cfg Config, provider SessionProvider, ms
 			emit(Event{Kind: EventText, Text: event.Text, Step: steps + 1})
 		case llm.EventReasoning:
 			emit(Event{Kind: EventReasoning, Text: event.Text, Step: steps + 1})
+		case llm.EventSession:
+			if event.SessionID != "" {
+				emit(Event{Kind: EventSession, SessionID: event.SessionID, Step: steps + 1})
+			}
 		case llm.EventDone:
 			if inflight {
 				protocolErr = errors.New("agent: completion while tool is running")

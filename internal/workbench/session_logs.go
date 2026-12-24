@@ -12,6 +12,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/desktop/rdp"
 	"motty/internal/i18n"
 	"motty/internal/sessionlog"
 	"motty/internal/sshconn"
@@ -348,11 +349,15 @@ func (state *State) startSessionLog(session *Session, host Host) {
 		Port:      sessionLogPort(host),
 	}
 	switch {
-	case host.ID == localHostID:
+	case host.ID == localHostID || host.isLocalShell():
 		record.TargetKind = sessionlog.TargetLocal
 		record.Port = 0
-		if host.localShell != "" {
-			record.ShellName = sessionLogText(filepath.Base(host.localShell))
+		shell := host.localShell
+		if shell == "" {
+			shell = host.Address
+		}
+		if shell != "" {
+			record.ShellName = sessionLogText(filepath.Base(shell))
 		}
 	case session.shared || session.containerCommand != "":
 		record.TargetKind = sessionlog.TargetShared
@@ -505,6 +510,10 @@ func sessionLogOutcome(status sshconn.Status) (sessionlog.Status, sessionlog.Rea
 		return sessionlog.StatusEnded, sessionlog.ReasonCanceled
 	case errors.Is(status.Err, sshconn.ErrKeepAliveTimeout):
 		return sessionlog.StatusFailed, sessionlog.ReasonTimeout
+	case errors.Is(status.Err, rdp.ErrSessionEnded):
+		// The server ended the session on purpose. It is not a network loss,
+		// so it must not read as one.
+		return sessionlog.StatusFailed, sessionlog.ReasonSessionEnded
 	case errors.Is(status.Err, sshconn.ErrDisconnected):
 		return sessionlog.StatusFailed, sessionlog.ReasonNetworkLost
 	case errors.Is(status.Err, sshconn.ErrHostKeyChanged):
@@ -858,6 +867,8 @@ func sessionLogProtocol(host Host) sessionlog.Protocol {
 		return sessionlog.ProtocolVNC
 	case protocolRDP:
 		return sessionlog.ProtocolRDP
+	case protocolSPICE:
+		return sessionlog.ProtocolSPICE
 	default:
 		return sessionlog.ProtocolSSH
 	}

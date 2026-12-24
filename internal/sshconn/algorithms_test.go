@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,6 +12,18 @@ import (
 
 	"golang.org/x/crypto/ssh"
 )
+
+func TestExplainPreservesAlgorithmNegotiationFailure(t *testing.T) {
+	negotiation := &ssh.AlgorithmNegotiationError{
+		What:                "client to server cipher",
+		RequestedAlgorithms: []string{"too many authentication failures"},
+	}
+	wrapped := fmt.Errorf("ssh: handshake failed: %w", negotiation)
+	var conn Conn
+	if got := conn.explain(wrapped); got != wrapped || errors.Is(got, ErrAuthFailed) {
+		t.Fatalf("explain = %v, want the original negotiation error", got)
+	}
+}
 
 func TestCompatibleKeepsTheDefaultsFirstAndAddsTheWeakOnesAfter(t *testing.T) {
 	compatible := CompatibleAlgorithms()
@@ -178,6 +191,40 @@ func TestTrustedRSAHostKeyRespectsTheConfiguredAlgorithms(t *testing.T) {
 	}
 }
 
+// CompatibleWouldAgree decides whether the failure page can offer the
+// compatibility retry. It is true only when the peer named an algorithm the
+// compatible offer would add; a peer algorithm this build does not implement
+// is not freed by a retry.
+func TestCompatibleWouldAgree(t *testing.T) {
+	mismatch := func(what string, peer ...string) error {
+		return fmt.Errorf("ssh: handshake failed: %w", &ssh.AlgorithmNegotiationError{
+			What:                what,
+			SupportedAlgorithms: []string{"supported-now"},
+			RequestedAlgorithms: peer,
+		})
+	}
+	for _, test := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"DSA host key", mismatch("host key", ssh.InsecureKeyAlgoDSA), true},
+		{"CBC cipher", mismatch("server to client cipher", ssh.InsecureCipherAES128CBC), true},
+		{"SHA-1 MAC", mismatch("client to server MAC", ssh.InsecureHMACSHA196), true},
+		{"group1 key exchange", mismatch("key exchange", ssh.InsecureKeyExchangeDH1SHA1), true},
+		{"one compatible algorithm among others", mismatch("host key", "unknown-key", ssh.InsecureKeyAlgoDSA), true},
+		{"unimplemented UMAC", mismatch("client to server MAC", "umac-64-etm@openssh.com"), false},
+		{"compression is not widened", mismatch("client to server compression", "zlib@openssh.com"), false},
+		{"unrelated error", errors.New("connection refused"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := CompatibleWouldAgree(test.err); got != test.want {
+				t.Fatalf("CompatibleWouldAgree = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 // A router that can only sign its RSA key as ssh-rsa connects the first time
 // because the library offers ssh-rsa last; once the key is saved, the second
 // connection must still offer it or the handshake finds nothing in common.
@@ -333,5 +380,37 @@ func TestCustomAlgorithmCategoriesDuringHandshake(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// ssh-dss is a weak host key offered only when explicitly asked for (compatible
+// or custom) or when a saved DSA key is already on file; the default fallback
+// for known hosts must not add it to an unrelated host's offer.
+func TestDSAHostKeyIsOfferedOnlyWhenAskedForOrAlreadyKnown(t *testing.T) {
+	if slices.Contains(defaultHostKeys(), ssh.InsecureKeyAlgoDSA) {
+		t.Fatalf("the default fallback offers ssh-dss: %v", defaultHostKeys())
+	}
+	if slices.Contains(hostKeyAlgorithms(nil, nil), ssh.InsecureKeyAlgoDSA) {
+		t.Fatal("a new host with defaults offers ssh-dss")
+	}
+	compatible := CompatibleAlgorithms()
+	if !slices.Contains(compatible.HostKeys, ssh.InsecureKeyAlgoDSA) {
+		t.Fatal("compatible mode lacks ssh-dss")
+	}
+	if !slices.Contains(compatible.Weak(), ssh.InsecureKeyAlgoDSA) {
+		t.Fatalf("compatible mode does not mark ssh-dss weak: %v", compatible.Weak())
+	}
+	parsed, err := ParseAlgorithms(ssh.InsecureKeyAlgoDSA)
+	if err != nil || !slices.Equal(parsed.HostKeys, []string{ssh.InsecureKeyAlgoDSA}) {
+		t.Fatalf("custom list: %+v, %v", parsed, err)
+	}
+	known := algorithmsFor(ssh.InsecureKeyAlgoDSA)
+	if got := hostKeyAlgorithms(known, nil); len(got) == 0 || got[0] != ssh.InsecureKeyAlgoDSA {
+		t.Fatalf("a saved DSA host key is not offered first: %v", got)
+	}
+	for _, known := range [][]string{algorithmsFor(ssh.KeyAlgoRSA), algorithmsFor(ssh.KeyAlgoED25519)} {
+		if got := hostKeyAlgorithms(known, nil); slices.Contains(got, ssh.InsecureKeyAlgoDSA) {
+			t.Fatalf("a saved non-DSA host widened its offer with ssh-dss: %v", got)
+		}
 	}
 }

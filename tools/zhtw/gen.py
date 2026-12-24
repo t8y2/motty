@@ -28,7 +28,9 @@ SIDE_CATALOGS = [
     "mux.go",
     "remote_logs.go",
     "session_logs.go",
+    "settings_demos.go",
     "ssh_sync.go",
+    "triggers.go",
 ]
 
 # Applied in order after OpenCC, so a longer phrase must come before its parts.
@@ -112,6 +114,7 @@ TERMS = [
     ("補全", "自動完成"),
     ("快捷命令", "快速指令"),
     ("命令", "指令"),
+    ("流控", "流量控制"),
     ("二維碼", "QR Code"),
     ("審批", "核准"),
     ("憑據", "認證資訊"),

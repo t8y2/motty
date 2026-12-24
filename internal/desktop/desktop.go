@@ -8,6 +8,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"time"
 )
@@ -117,19 +118,32 @@ const (
 // Typed is the character the press types with the modifiers held ("A" for Shift
 // and a, "!" for Shift and 1 on a US layout), zero when it is the Rune or the
 // system cannot say. A backend that names characters (VNC) sends it instead of
-// the Rune; a backend that names keys (RDP) ignores it, the remote applies the
-// modifiers itself.
+// the Rune. A backend that names keys (RDP) sends a scancode for a character
+// that has a key of its own and leaves the modifiers to the remote, and Typed
+// for a character it sends as a Unicode event, which the remote types as it is.
 //
 // Repeat marks a press that repeats a key the remote already has down: the
 // local system's auto-repeat. A backend whose server repeats a held key by
 // itself ignores it; one whose server waits for the client (RDP) sends the key
 // down again and says that it was already down.
+//
+// Scan is the set-1 scancode of the key that made a Rune, zero where the system
+// does not say (only Windows does). A backend that names keys (RDP) sends it in
+// place of the character, so the remote layout decides what the key types, as
+// it does for the letter keys; one that names characters (VNC) ignores it,
+// and SPICE, which names keys, does not read it yet.
+//
+// Layout means Typed was resolved by the local layout (for example AltGr).
+// A backend that supports Unicode input sends that character as it is, without
+// applying the remote layout or modifiers to the key's base Rune.
 type KeyEvent struct {
 	Key    Key
 	Rune   rune
 	Typed  rune
+	Scan   uint16
 	Down   bool
 	Repeat bool
+	Layout bool
 }
 
 // LockKeys is which of this computer's lock keys are on. A lock key stays on
@@ -144,7 +158,7 @@ type LockKeys struct {
 
 // Info describes a connection for display.
 type Info struct {
-	// Protocol is "VNC" or "RDP".
+	// Protocol is "VNC", "RDP" or "SPICE".
 	Protocol string
 	// Name is what the remote system calls itself, if it says.
 	Name string
@@ -152,6 +166,35 @@ type Info struct {
 	// server: false for a plain VNC connection, true through an SSH tunnel's or
 	// RDP's own encryption.
 	Encrypted bool
+}
+
+// Texture is a picture decoded on the GPU and shared with the window's
+// renderer. Width and Height are its surface size in pixels; Version increases
+// each time a picture is drawn into it.
+type Texture struct {
+	ID      uint64
+	Handle  uintptr
+	Width   int
+	Height  int
+	Version uint32
+}
+
+// TextureLayer places one shared GPU texture over the picture. Dest is where
+// the whole texture sits in picture pixels. Regions, when non-empty, are the
+// parts of Dest still supplied by this texture; an empty Regions means the
+// whole Dest. A session keeps only the regions not overwritten by CPU updates
+// since the texture was last drawn.
+type TextureLayer struct {
+	Texture Texture
+	Dest    Rect
+	Regions []Rect
+}
+
+// TextureSource is a Session whose picture is wholly or partly drawn from
+// shared GPU textures. Its Textures method returns the layers to draw over the
+// CPU picture, bottom to top, and is called on the painting goroutine.
+type TextureSource interface {
+	Textures() []TextureLayer
 }
 
 // Presenter receives the picture. ui.Surface implements it.
@@ -254,6 +297,27 @@ type FileClipboard interface {
 	// Err values below or a failure of the connection; the FileOffer comes back
 	// with it so the path that caused it can be named.
 	SetClipboardFiles(paths []string) (FileOffer, error)
+	// SetClipboardFileSources makes files whose bytes come from somewhere other
+	// than a path on this computer, such as the files another remote desktop
+	// copied, what the remote clipboard holds. The list is made before it
+	// returns; Open is called for a file's bytes only when the remote pastes it,
+	// so nothing is read from the source until then. The error is one of the Err
+	// values below or a failure of the connection.
+	SetClipboardFileSources(files []FileSource) (FileOffer, error)
+}
+
+// FileSource is one file or folder to offer to a remote clipboard whose bytes
+// are not at a path on this computer: Name is its path inside the selection,
+// `\` separated, and Open returns the file's contents when the remote pastes
+// it. It is how the files one remote desktop copied are offered to another.
+type FileSource struct {
+	Name string
+	// Size is the file's length; -1 when the remote did not name it, and
+	// ignored for a folder.
+	Size int64
+	Dir  bool
+	// Open returns the file's contents; nil for a folder.
+	Open func() (io.ReadCloser, error)
 }
 
 // ImageClipboard is a Session that can give the picture on this computer's
@@ -266,6 +330,17 @@ type ImageClipboard interface {
 	SetClipboardImage(png []byte) error
 }
 
+// ImageReceiver is a Session that can take the picture the remote system put
+// on its clipboard: RDP does; VNC carries text only. The workbench puts the
+// picture on this computer's clipboard, so the user can paste it where they
+// are working.
+type ImageReceiver interface {
+	Session
+	// RemoteClipboardImage returns the PNG picture the remote clipboard
+	// delivered since the previous call, if any.
+	RemoteClipboardImage() ([]byte, bool)
+}
+
 // ClipboardSharer is a Session whose clipboard exchange can be turned on and
 // off while it runs, as the status line's switch does. Off, the session neither
 // sends the local clipboard nor keeps the remote's. VNC and RDP are.
@@ -275,6 +350,28 @@ type ClipboardSharer interface {
 	// what the remote already copied here; turning it on takes the remote's
 	// next copy.
 	SetClipboardSharing(shared bool)
+}
+
+// CommandPaste is a Session whose remote desktop pastes with Command+V
+// (Meta+V) instead of Ctrl+V, as macOS does. VNC reports it for a macOS
+// Screen Sharing server once it has identified it.
+type CommandPaste interface {
+	Session
+	CommandPastes() bool
+}
+
+// SetClipboardSharing resumes VNC without asking for the server's previous
+// copy when that answer would overwrite text the user has kept locally.
+func SetClipboardSharing(session Session, shared, keepLocal bool) {
+	if shared && keepLocal {
+		if next, ok := session.(interface{ ShareNextClipboardCopy() }); ok {
+			next.ShareNextClipboardCopy()
+			return
+		}
+	}
+	if sharer, ok := session.(ClipboardSharer); ok {
+		sharer.SetClipboardSharing(shared)
+	}
 }
 
 // FileReceiver is a Session that can take files the remote system put on its
@@ -409,6 +506,61 @@ type Refresher interface {
 	Refresh(rect Rect) error
 }
 
+// Screen is one display of a remote desktop as the server describes it: the
+// rectangle of the remote desktop's pixels it covers, and an id the server
+// keeps for that screen while it exists.
+type Screen struct {
+	ID uint32
+	Rect
+}
+
+// ScreenSource is a Session whose server describes its desktop as screens:
+// VNC's ExtendedDesktopSize pseudo-encoding or macOS Screen Sharing's
+// DisplayInfo2. A server that describes none has no list.
+type ScreenSource interface {
+	Session
+	// Screens returns the screens the server last described, in the order it
+	// named them, and a version that changes whenever the list does. The list is
+	// empty until the server has described it.
+	Screens() (screens []Screen, version uint64)
+}
+
+// ScreenSelector is a ScreenSource that can show one of the screens it names
+// alone. For VNC that is a macOS Screen Sharing server switched with
+// SetDisplay, or a server whose desktop is one picture whose part the session
+// asks for and shows; either way the caller names the screen by its id.
+type ScreenSelector interface {
+	ScreenSource
+	// SelectScreen shows the screen with id alone, or all screens together
+	// when id is zero. The picture the server draws arrives through Present.
+	SelectScreen(id uint32) error
+	// ShownScreen is the id of the screen shown alone, or zero when all of them
+	// are shown together (or a region that is not one of the screens).
+	ShownScreen() uint32
+}
+
+// RegionViewer is a Session that can show part of the remote desktop instead of
+// all of it: one screen of a desktop the server draws as one picture, or a
+// region the user chose on it. VNC is; RDP resizes the desktop instead.
+type RegionViewer interface {
+	Session
+	// ViewRegion is the part of the remote desktop the picture shows, in the
+	// remote desktop's pixels, or the zero Rect when it shows all of it.
+	ViewRegion() Rect
+	// SetViewRegion makes the session show rect of the remote desktop; the zero
+	// Rect shows all of it again. The picture changes to the region's size, and
+	// pointer and wheel positions are taken relative to the region.
+	SetViewRegion(rect Rect) error
+}
+
+// SharedFolder is a local directory offered to the remote system as a drive.
+type SharedFolder struct {
+	// Name is the drive's name on the remote system.
+	Name string
+	// Path is the local directory.
+	Path string
+}
+
 // Monitor is one display of a multi-monitor desktop, in the pixels of the
 // remote desktop. The primary monitor's top-left corner is the origin, so a
 // monitor left of or above it has a negative X or Y.
@@ -446,8 +598,8 @@ type QualityAdjuster interface {
 	SetQuality(colorDepth int, encoding Encoding) error
 }
 
-// LatencySource reports the remote server's last network RTT measurement.
-// A zero timestamp means the server has not supplied a measurement.
+// LatencySource reports the latest network RTT measurement.
+// A zero timestamp means no measurement is available.
 type LatencySource interface {
 	NetworkRTT() (time.Duration, time.Time)
 }
@@ -508,6 +660,11 @@ type Options struct {
 	// Password is empty. It may block until the user has answered; the same
 	// connection then goes on. An error ends the attempt.
 	AskPassword func() (string, error)
+	// AskAccountPassword is called when an RDP server sends the connection on
+	// to another account (a domain and user name) without its password: the
+	// password of the account the user logged on with is never given to it. It
+	// may block like AskPassword. Nil sends that account an empty password.
+	AskAccountPassword func(domain, username string) (string, error)
 	// AskCredentials obtains a VNC RSA-AES account and its password, separately
 	// from a legacy VNC password.
 	AskCredentials func() (username, password string, err error)
@@ -522,6 +679,14 @@ type Options struct {
 	// backend neither sends the local clipboard nor keeps the remote's; a
 	// backend that implements ClipboardSharer can turn it on while it runs.
 	Clipboard bool
+	// ShowLocalPointer keeps the local system pointer visible when a VNC
+	// server sends no visible pointer shape: an empty (0x0) shape or a mask
+	// with no opaque pixel. A server on a headless X display, such as
+	// x0vncserver without a physical mouse, may send such a shape and the
+	// remote desktop shows no pointer to aim with; this shows the local one.
+	// Off keeps the server's pointer hidden, so a pointer the server paints
+	// into the picture is not doubled. RDP and SPICE ignore it.
+	ShowLocalPointer bool
 	// DeferClipboardFiles asks a backend whose protocol can do it to deliver
 	// the remote clipboard's file list without its content, so the caller reads
 	// the content later (see FileLister): when a local paste asks for it, or
@@ -538,6 +703,23 @@ type Options struct {
 	// server for no microphone redirection. A machine whose input device cannot
 	// be opened simply sends no microphone audio; the connection is unaffected.
 	Microphone bool
+	// DirectTCP permits measuring the socket RTT. A relay or proxy socket
+	// measures only the first hop and must leave this false.
+	DirectTCP bool
+	// SharedFolders are local directories the remote system sees as drives
+	// (RDP drive redirection). The server reads and writes them with this
+	// user's rights, confined to each directory. Backends without drive
+	// redirection ignore them.
+	SharedFolders []SharedFolder
+	// AlternateShell is the program an RDP server starts instead of its
+	// default desktop shell. Bastion hosts that hand out one-time single
+	// sign-on credentials through this field (ActiveX StartProgram, FreeRDP
+	// /shell) need it. Empty asks for the normal desktop; VNC ignores it.
+	AlternateShell string
+	// TimeZone returns this computer's time zone as it is now, which an RDP
+	// server that redirects the client's time zone shows the session's clock
+	// by. Nil means time.Local, which Go reads once when the process starts.
+	TimeZone func() *time.Location
 	// Console asks an RDP server for its console (administrative) session
 	// instead of a new one, as mstsc /admin does. Windows decides whether the
 	// request is granted: the account still needs the right to log on, and what
@@ -588,8 +770,8 @@ type Options struct {
 	// bits whatever the session's depth says, so that the server sends the
 	// bitmaps at the depth asked for.
 	ColorDepth int
-	// Encoding is the pixel encoding a VNC server is asked to prefer; the empty
-	// value lets the client list them in its own order. RDP ignores it.
+	// Encoding selects bitmap updates for RDP or the preferred pixel encoding
+	// for VNC. The zero value keeps the protocol default.
 	Encoding Encoding
 	// Effects is which visual effects an RDP server may render into the session.
 	// Nil is DefaultEffects. VNC ignores it: its server draws the desktop as it
@@ -607,22 +789,31 @@ type Options struct {
 	// its interface at that scale (RDP), so that text and controls come out the
 	// size the user's own display makes them; zero is 1.
 	Scale float32
-	// VerifyCertificate checks an RDP server's DER certificate before any
-	// secret is sent. address is the user-entered name used for pinning.
-	// A callback error ends the connection. Nil is only used by tests.
+	// TLS makes a SPICE connection use TLS. SPICE has a separate TLS port:
+	// the client dials its address and runs the TLS handshake before any SPICE
+	// bytes, rather than upgrading a plaintext connection. VNC and RDP choose
+	// their security from the protocol and ignore this.
+	TLS bool
+	// VerifyCertificate checks a SPICE or RDP server's DER certificate before
+	// any secret is sent. address is the user-entered name used for pinning.
+	// A callback error ends the connection. Nil is only used by tests for
+	// SPICE (and never for RDP, which verifies against the server's identity).
 	VerifyCertificate func(address string, der []byte) error
 	// VerifyServerKey checks a RealVNC server's canonical PKIX RSA public key
 	// before the client sends credentials. Nil does not trust an RSA-AES server.
 	VerifyServerKey func(address string, publicKeyDER []byte) error
 }
 
-// Encoding is a VNC pixel encoding the user may ask the server to prefer.
+// Encoding selects how the server sends remote desktop pictures.
 type Encoding string
 
 const (
 	// EncodingAuto lets the client list the encodings in the order of its
 	// choice: the most compact first.
 	EncodingAuto Encoding = ""
+	// EncodingBitmap asks for the RDP bitmap and drawing-order path without
+	// the graphics pipeline. Bitmap compression and caching are still allowed.
+	EncodingBitmap Encoding = "bitmap"
 	// EncodingZRLE is compact and cheap to decode; the usual choice of a slow link.
 	EncodingZRLE Encoding = "zrle"
 	// EncodingHextile is lighter on the server's processor than ZRLE and
@@ -633,8 +824,8 @@ const (
 	EncodingRaw Encoding = "raw"
 )
 
-// Valid reports whether encoding is one of the constants above.
-func (encoding Encoding) Valid() bool {
+// ValidVNC reports whether encoding is a VNC encoding preference.
+func (encoding Encoding) ValidVNC() bool {
 	switch encoding {
 	case EncodingAuto, EncodingZRLE, EncodingHextile, EncodingRaw:
 		return true
@@ -674,3 +865,13 @@ func DefaultEffects() Effects {
 // Dialer opens the byte stream to the server: a direct TCP connection, or a
 // channel through an SSH connection, or one through a proxy.
 type Dialer func(ctx context.Context, network, address string) (net.Conn, error)
+
+// ClipboardOfferStatus describes the current remote format announcement.
+type ClipboardOfferStatus struct {
+	Version                            uint64
+	Ready, Pending, Accepted, Rejected bool
+}
+type ClipboardConfirmer interface {
+	ClipboardOfferStatus() ClipboardOfferStatus
+	InvalidateClipboardReads()
+}

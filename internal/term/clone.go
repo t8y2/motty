@@ -33,9 +33,12 @@ func (t *Terminal) Clone() *Terminal {
 	clone.kittyNotes = append([]kittyPending(nil), t.kittyNotes...)
 	clone.runBuf = nil
 	clone.reflow = reflow{}
+	clone.commands = commandBlockRecorder{}
 	// The owner's hooks belong to the terminal they were installed on; a copy
 	// that fired them would report one input twice.
 	clone.replyFn = nil
+	clone.programStatus = t.programStatus.clone()
+	clone.programStatusFn = nil
 	clone.clipboardFn = nil
 	clone.notifyFn = nil
 	clone.bellFn = nil
@@ -46,13 +49,16 @@ func (t *Terminal) Clone() *Terminal {
 	clone.promptStartFn = nil
 	clone.inputEnvironmentFn = nil
 	clone.homeDirectoryFn = nil
+	clone.pathLink = nil
 	clone.commandStartFn = nil
 	clone.commandFinishedFn = nil
 	clone.syncFn = nil
 	clone.screenClearedFn = nil
+	clone.lineDroppedFn = nil
 	clone.scrollbackClearedFn = nil
 	clone.clock = nil
 	clone.images = nil
+	clone.itermFile = nil
 	clone.kitty = nil
 	clone.imageOps = nil
 	clone.imageBytes = 0
@@ -61,6 +67,8 @@ func (t *Terminal) Clone() *Terminal {
 	clone.parser.dcs = append([]byte(nil), t.parser.dcs...)
 	clone.parser.apc = append([]byte(nil), t.parser.apc...)
 	clone.parser.scratch = nil
+	clone.promptRedraw, clone.promptRedrawTail, clone.promptRedrawTracking = false, false, false
+	clone.promptRedrawWrite, clone.promptRedrawPrinted, clone.promptRedrawReady, clone.promptRedrawCommand, clone.promptRedrawn = false, false, false, false, false
 	return &clone
 }
 

@@ -5,11 +5,13 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/ai/gate"
 	"motty/internal/i18n"
 )
 
 // Keep explanations and actions readable when the settings navigation leaves
-// too little room for a two-column row.
+// too little room for a two-column row. The words are plain text and never flip
+// a switch.
 func (page *settingsPage) mcpFrame(label, description string, color gfx.Color, control func()) {
 	page.separator()
 
@@ -46,7 +48,7 @@ func (page *settingsPage) mcpAgentHostsFrame(controlWidth float32) {
 	}
 	control := func() {
 		ui.Row().Gap(8).Items(ui.Center).Children(func() {
-			page.button(hitAISetAgentHostsView, m.AgentHostsView, aiButtonOutline, len(labels) == 0)
+			page.button(hitAISetAgentHostsView, m.AgentHostsSelect, aiButtonOutline, state.sshHostCount() == 0)
 			choice := ui.Choice(&hostMode, agentHostModeChoices[:], state.agentHostModeLabel).Width(controlWidth)
 			if choice.Changed() {
 				state.applyAgentHostMode(hostMode)
@@ -60,6 +62,33 @@ func (page *settingsPage) mcpAgentHostsFrame(controlWidth float32) {
 		})
 	}
 	page.mcpFrame(m.AgentHosts, description, state.pal.muted, control)
+}
+
+func (page *settingsPage) mcpHostTerminals(httpReady bool) {
+	state := page.state
+	m, settings := state.messages.AISettings, state.ai.settings
+	hosts := len(state.agentHostLabels())
+	status := func(label string, mode gate.Mode, ready bool) {
+		value, color := m.MCPHostToolsOn, state.pal.success
+		switch {
+		case !ready:
+			value, color = m.MCPNotRunning, state.pal.muted
+		case mode != gate.ModeAllowAll:
+			value, color = m.MCPHostToolsNeedFull, state.pal.muted
+		case hosts == 0:
+			value, color = m.MCPHostToolsNoHosts, state.pal.muted
+		}
+		ui.Row().Gap(8).Items(ui.Center).Children(func() {
+			ui.Text(label).FontSize(metrics.FontSizeS).Color(state.pal.text)
+			ui.Text(value).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color)
+		})
+	}
+	page.mcpFrame(m.MCPHostTerminals, m.MCPHostTerminalsDesc, state.pal.muted, func() {
+		ui.Column().Gap(6).Children(func() {
+			status("HTTP", settings.mcpMode, httpReady)
+			status("stdio", settings.agentMode, true)
+		})
+	})
 }
 
 func (page *settingsPage) mcpCopyButton(id gfx.ID, label string, disabled bool) {
@@ -124,7 +153,7 @@ func (state *State) paintAIMCPConfig(page *settingsPage, endpoint string, ready 
 	}
 	preview := endpoint // The off / not-running state, not a runnable example.
 	if ready {
-		preview = aiMCPConfig(cfg.mcpClient, state.aiMCPURL(), "********")
+		preview = aiMCPConfig(cfg.mcpClient, state.aiMCPURL(), "********", false)
 	}
 	page.separator()
 	state.paintMCPConfigBlock(page, aiMCPConfigView{
@@ -158,13 +187,23 @@ func (state *State) paintMCPConfigBlock(page *settingsPage, view aiMCPConfigView
 			ui.Wrap(view.hint).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 		}
 		ui.Column().Background(pal.surfaceSoft).Border(1, pal.line).Radius(radius.control).Children(func() {
-			// The header names what the block holds, so the room the copy
-			// button takes says something instead of staying blank.
+			path := view.client.serverPath()
 			ui.Row().PadSides(10, 14, 10, 14).Items(ui.Center).Children(func() {
 				ui.Text(aiMCPPreviewFormat(*view.client, m)).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted)
-				ui.Spacer()
-				page.mcpCopyButton(view.copyID, m.MCPCopy, !view.ready)
+				ui.Flow().Grow(1).MinWidth(0).Gap(8).LineGap(8).Justify(ui.End).Children(func() {
+					page.mcpCopyButton(view.copyID, m.MCPCopy, !view.ready)
+					if path != "" {
+						entryID := hitAISetMCPCopyEntry
+						if view.agent {
+							entryID = hitAISetAgentCopyEntry
+						}
+						page.mcpCopyButton(entryID, m.MCPCopyEntry, !view.ready)
+					}
+				})
 			})
+			if path != "" && view.ready {
+				ui.Wrap(fmt.Sprintf(m.MCPEntryHintFmt, path)).MarginSides(0, 14, 10, 14).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
+			}
 			ui.Column().MarginSides(0, 14, 14, 14).Children(func() {
 				if !view.ready {
 					ui.Wrap(view.preview).FontSize(aiSizes.mono).LineHeight(aiSizes.monoLine).Color(pal.muted)

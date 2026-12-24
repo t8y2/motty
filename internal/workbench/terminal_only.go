@@ -28,6 +28,10 @@ var hitTerminalOnlyToggle = tree.ID(shellHits, "terminal-only-toggle")
 // whether that changed anything. Turning it on closes the panels the mode has
 // no room for; they are view state, not preferences, and reopen on demand.
 func (state *State) setTerminalOnly(on bool) bool {
+	if on {
+		// The toolbars and the sidebar are not in this window: nor their editors.
+		state.closeSettingsSheet()
+	}
 	if state.terminalOnly == on {
 		return false
 	}
@@ -83,18 +87,60 @@ func (state *State) closeTerminalOnlyPanels() {
 		state.refitForHostsPanel()
 	}
 	state.closeMuxPanel()
+	if state.history.panel.open {
+		state.history.panel.open, state.history.panel.resizing = false, false
+		state.refitForPanelEdge()
+	}
 	for _, sidebar := range state.noteSidebars {
 		if sidebar.open {
 			sidebar.open = false
 			sidebar.stopCapture()
 		}
 	}
+	state.closeDetachedSidePanel(sidePanelNotes)
+	for i := len(state.moduleWindows.sessionPanels) - 1; i >= 0; i-- {
+		w := state.moduleWindows.sessionPanels[i]
+		if w == nil {
+			continue
+		}
+		if w.panel == sidePanelMonitor {
+			session, _ := state.sessionByIDPointer(w.sessionID)
+			state.closeDetachedPanelWindow(w)
+			state.stopRemoteStats(session)
+			if state.monitorMenuSession == w.sessionID {
+				state.monitorMenu = false
+			}
+			if state.remote.processDetails.fromMonitor && state.remote.session == w.sessionID {
+				state.closeRemoteProcessDetails()
+			}
+		} else if w.panel == sidePanelFiles {
+			session, _ := state.sessionByIDPointer(w.sessionID)
+			state.closeDetachedPanelWindow(w)
+			state.releaseIdleSFTP(session)
+			if state.sftpMenu.session == w.sessionID {
+				state.sftpMenu.open = false
+			}
+		}
+	}
 	if state.monitorShown(state.deck.ActiveWorkspace()) {
 		state.closeMonitor()
 	}
+	for i := len(state.remoteWindows) - 1; i >= 0; i-- {
+		if w := state.remoteWindows[i]; w != nil && !w.closed && w.inMainPanel {
+			w.dispose()
+		}
+	}
 	for _, workspace := range state.deck.Workspaces(nil) {
-		if context, ok := state.deck.Context(workspace.ID); ok && context.Open {
+		if context, ok := state.deck.Context(workspace.ID); ok && (context.Open || context.MonitorOpen) {
+			if context.MonitorOpen {
+				if sid := state.workspaceActiveSessionID(workspace.ID); sid != 0 {
+					if session, found := state.sessionByIDPointer(sid); found {
+						state.stopRemoteStats(session)
+					}
+				}
+			}
 			context.Open = false
+			context.MonitorOpen = false
 			_ = state.deck.SetContext(workspace.ID, context)
 			state.fitWorkspaceTerminals(workspace.ID)
 		}
@@ -106,7 +152,7 @@ func (state *State) closeTerminalOnlyPanels() {
 // already has, and a development build's own page.
 func (state *State) sectionInTerminalOnly(section uint8) bool {
 	switch section {
-	case sectionTerminal, sectionSettings, sectionSFTP, sectionDebug:
+	case sectionTerminal, sectionSettings, sectionSFTP, sectionDocument, sectionDebug:
 		return true
 	}
 	return false
@@ -132,7 +178,7 @@ func (state *State) terminalOnlySection(section uint8) uint8 {
 // in which a full window shows its hosts page.
 func (state *State) terminalOnlyEmpty() bool {
 	return state.terminalOnly && !state.sectionInTerminalOnly(state.activeSection) &&
-		state.deck.ActiveWorkspace() == 0 && state.activeSFTPWindow() == nil
+		state.deck.ActiveWorkspace() == 0 && !state.hasHostedTab()
 }
 
 // openTerminalOnlyHome opens a local terminal in a terminal-only window that
@@ -161,6 +207,7 @@ func (state *State) openTerminalOnlyHome() {
 // terminal, as a terminal application's reopened window does, instead of
 // showing nothing.
 func (state *State) WindowShown() {
+	state.jmsHandlerQueried = false
 	state.openTerminalOnlyHome()
 }
 

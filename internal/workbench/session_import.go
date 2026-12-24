@@ -1,12 +1,17 @@
+//go:build !js
+
 package workbench
 
 import (
 	"errors"
 	"fmt"
+	"math"
+	"motty/internal/ftpclient"
 	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/sessionimport"
@@ -17,12 +22,12 @@ import (
 )
 
 // Importing the saved sessions of PuTTY, Xshell, MobaXterm, WindTerm, Electerm,
-// Netcatty, SecureCRT, FinalShell, Xterminal, XPipe and Tabby. The files are read by
-// internal/sessionimport; this file picks them, turns their sessions into hosts
-// and shows what came of it in the same result dialog as an OpenSSH config.
-// SecureCRT keeps its sessions as a tree of .ini files, and FinalShell,
-// Xterminal and XPipe keep their data in a folder, so they ask for a folder
-// instead of files.
+// Netcatty, SecureCRT, FinalShell, Xterminal, XPipe, Tabby, UniTerm and mRemoteNG.
+// The files are read by internal/sessionimport; this file picks them, turns their
+// sessions into hosts and shows what came of it in the same result dialog as
+// an OpenSSH config. SecureCRT keeps its sessions as a tree of .ini files, and
+// FinalShell, Xterminal and XPipe keep their data in a folder, so they ask for
+// a folder instead of files.
 
 // sessionImportHits is the place of the controls this file paints.
 var sessionImportHits = tree.Feature("session-import")
@@ -48,8 +53,11 @@ var (
 	hitImportXterminal       = tree.ID(sessionImportHits, "import-xterminal")
 	hitImportXPipe           = tree.ID(sessionImportHits, "import-xpipe")
 	hitImportTabby           = tree.ID(sessionImportHits, "import-tabby")
+	hitImportFileZilla       = tree.ID(sessionImportHits, "import-file-zilla")
 	hitImportWinSCP          = tree.ID(sessionImportHits, "import-winscp")
 	hitImportRDM             = tree.ID(sessionImportHits, "import-rdm")
+	hitImportUniTerm         = tree.ID(sessionImportHits, "import-uni-term")
+	hitImportMRemoteNG       = tree.ID(sessionImportHits, "import-mremote-ng")
 	hitImportGuide           = tree.ID(sessionImportHits, "import-guide")
 	hitImportPreviewCancel   = tree.ID(sessionImportHits, "import-preview-cancel")
 	hitImportPreviewClose    = tree.ID(sessionImportHits, "import-preview-close")
@@ -102,10 +110,16 @@ func importClientName(client sessionimport.Client) string {
 		return "XPipe"
 	case sessionimport.Tabby:
 		return "Tabby"
+	case sessionimport.FileZilla:
+		return "FileZilla"
 	case sessionimport.WinSCP:
 		return "WinSCP"
 	case sessionimport.RDM:
 		return "Remote Desktop Manager"
+	case sessionimport.UniTerm:
+		return "UniTerm"
+	case sessionimport.MRemoteNG:
+		return "mRemoteNG"
 	}
 	return "MobaXterm"
 }
@@ -121,7 +135,7 @@ func (state *State) clickImportSessions(id gfx.ID) {
 	case hitImportMobaXterm:
 		state.importSessions(sessionimport.MobaXterm)
 	case hitImportWindTerm:
-		state.importSessions(sessionimport.WindTerm)
+		state.importWindTerm()
 	case hitImportElecterm:
 		state.importSessions(sessionimport.Electerm)
 	case hitImportNetcatty:
@@ -136,10 +150,16 @@ func (state *State) clickImportSessions(id gfx.ID) {
 		state.importSessions(sessionimport.XPipe)
 	case hitImportTabby:
 		state.importTabby()
+	case hitImportFileZilla:
+		state.importSessions(sessionimport.FileZilla)
 	case hitImportWinSCP:
 		state.importSessions(sessionimport.WinSCP)
 	case hitImportRDM:
 		state.importSessions(sessionimport.RDM)
+	case hitImportUniTerm:
+		state.importUniterm()
+	case hitImportMRemoteNG:
+		state.importSessions(sessionimport.MRemoteNG)
 	case hitImportGuide:
 		state.openExternal(state.messages.Tools.ImportGuideURL)
 	case hitImportSessionsCancel, hitImportSessionsClose, hitImportSessionsDismiss:
@@ -261,16 +281,16 @@ func (state *State) prepareSessionImport(client sessionimport.Client, result ses
 		plan.warnings = append(plan.warnings, m.ImportWarningLoopback)
 	}
 	plan.warnings = append(plan.warnings, result.Warnings...)
+	passwords, conflicts := state.sessionImportPasswords(result, plan)
 	if result.PlainSecrets > 0 {
 		plan.warnings = append(plan.warnings, fmt.Sprintf(m.ImportWarningCleartextFmt, result.PlainSecrets))
-	} else if client != sessionimport.Tabby {
+	} else if client != sessionimport.Tabby && len(passwords) == 0 {
 		plan.warnings = append(plan.warnings, m.ImportWarningPasswords)
 	}
-	summary := fmt.Sprintf(m.ImportSummaryFmt, len(plan.hosts), importClientName(client), plan.duplicateHosts)
-	passwords, conflicts := state.sessionImportPasswords(result, plan)
 	if conflicts > 0 {
 		plan.warnings = append(plan.warnings, fmt.Sprintf(m.ImportPasswordConflictFmt, conflicts))
 	}
+	summary := fmt.Sprintf(m.ImportSummaryFmt, len(plan.hosts), importClientName(client), plan.duplicateHosts)
 	connectionsOnly := client == sessionimport.WinSCP
 	if connectionsOnly || tabbyVault || len(passwords) > 0 || client == sessionimport.Tabby && tabbyImportHasKeys(result.Entries) {
 		state.sessionImport = sessionImportPreview{
@@ -398,40 +418,41 @@ func (state *State) declareImportSessions() {
 		{hitImportXPipe, "XPipe"},
 		{hitImportTabby, "Tabby"},
 		{hitImportWinSCP, "WinSCP"},
+		{hitImportFileZilla, "FileZilla"},
 		{hitImportRDM, "Remote Desktop Manager"},
+		{hitImportUniTerm, "UniTerm"},
+		{hitImportMRemoteNG, "mRemoteNG"},
 	}
-	const columns = 2
+	// Keep equal columns, letting the longest client name set their minimum.
+	// The dialog may be narrower than requested on a small screen.
 	gap := theme.Metrics.GapItem
-	rows := (len(choices) + columns - 1) / columns
-	const width float32 = 480
+	measure := components.BeginButton(ui.Canvas(), theme, gfx.ID{}, gfx.Rect{}).Large()
+	var cell float32
+	for _, choice := range choices {
+		cell = max(cell, measure.SizeToFit(choice.label).BoundsWidth())
+	}
+	cell = float32(math.Ceil(float64(cell)))
+	layout := dialogContentRect(ui.Canvas(), theme, dialogViewport(), 480, m.ImportChooserBody, 0)
+	insets := layout.Content.Width - layout.Body.Width
+	width := max(480, 2*cell+gap+insets)
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: m.ImportChooserTitle, Description: m.ImportChooserBody,
 		Width: width, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitImportSessionsDismiss, CloseID: hitImportSessionsClose,
 	})
 	dialog.Body(func() {
-		// The buttons' own Large height and the gap size the grid; the dialog
-		// fits itself to the body rather than taking a height measured beforehand.
-		ui.Column().Gap(gap).Children(func() {
-			for row := 0; row < rows; row++ {
-				ui.Row().Gap(gap).Children(func() {
-					for column := 0; column < columns; column++ {
-						index := row*columns + column
-						if index >= len(choices) {
-							ui.Spacer().Grow(1)
-							continue
-						}
-						choice := choices[index]
-						button := ui.Button(choice.label).Large().Outline().Basis(0).Grow(1).Shrink(0)
-						if index == 0 {
-							button = button.AutoFocus()
-						}
-						if button.Clicked() {
-							ui.After(func() { state.clickImportSessions(choice.id) })
-						}
+		ui.Scroll().MaxHeight(dialogViewport().Height).Shrink(1).Scrollbars().Children(func() {
+			ui.Grid(cell).FillWidth().Gap(gap).Children(func() {
+				for index, choice := range choices {
+					button := ui.Button(choice.label).Large().Outline().FillWidth()
+					if index == 0 {
+						button.AutoFocus()
 					}
-				})
-			}
+					if button.Clicked() {
+						ui.After(func() { state.clickImportSessions(choice.id) })
+					}
+				}
+			})
 		})
 	})
 	dialog.Footer(func() {
@@ -532,7 +553,7 @@ func (state *State) declareSessionImportPreview() {
 		if ui.Button(m.ImportConnectionsOnly).Secondary().Shrink(0).AutoFocus().Clicked() {
 			ui.After(func() { state.clickSessionImportPreview(hitImportConnectionsOnly) })
 		}
-		if !state.sessionImport.connectionsOnly && ui.Button(saveLabel).Shrink(0).Clicked() {
+		if !state.sessionImport.connectionsOnly && ui.Button(saveLabel).Primary().Shrink(0).Clicked() {
 			ui.After(func() { state.clickSessionImportPreview(hitImportSavePasswords) })
 		}
 	})
@@ -561,11 +582,11 @@ func (state *State) sessionImportPasswords(result sessionimport.Result, plan hos
 			continue
 		}
 		port := uint16(entry.Port)
-		if port == 0 && protocol == protocolRDP {
-			port = defaultRDPPort
+		if port == 0 && (protocol == protocolRDP || protocol == protocolFTP) {
+			port = Host{Protocol: protocol, FTPMode: entry.FTPMode}.defaultPort()
 		}
 		host, ok := hosts[sessionImportHostKeyFor(Host{
-			Label: entry.Name, Protocol: protocol, Address: entry.Host, User: entry.User, Port: port,
+			Label: entry.Name, Protocol: protocol, FTPMode: entry.FTPMode, Address: entry.Host, User: entry.User, Port: port,
 		})]
 		if !ok {
 			continue
@@ -593,6 +614,7 @@ func (state *State) sessionImportPasswords(result sessionimport.Result, plan hos
 // different names are different hosts, and each keeps its own password.
 type sessionImportHostKey struct {
 	protocol   hostProtocol
+	ftpMode    ftpclient.TLSMode
 	label      string
 	connection hostConnection
 	terminal   hostTerminal
@@ -601,7 +623,7 @@ type sessionImportHostKey struct {
 
 func sessionImportHostKeyFor(host Host) sessionImportHostKey {
 	return sessionImportHostKey{
-		protocol:   host.Protocol,
+		protocol: host.Protocol, ftpMode: host.FTPMode,
 		label:      strings.ToLower(strings.TrimSpace(host.Label)),
 		connection: connectionKey(host.Address, host.User, host.Port),
 		terminal:   host.Terminal,
@@ -613,7 +635,7 @@ func sessionImportHostKeyFor(host Host) sessionImportHostKey {
 // keep its saved login password in the vault: an SSH host and an RDP host,
 // whose password always comes from the vault.
 func sessionImportKeepsPassword(host Host) bool {
-	return host.isSSH() || host.Protocol == protocolRDP
+	return host.isSSH() || host.Protocol == protocolRDP || host.Protocol == protocolFTP
 }
 
 // sessionImportPasswordProtocol is the host protocol an imported session's
@@ -623,6 +645,8 @@ func sessionImportPasswordProtocol(protocol sessionimport.Protocol) (hostProtoco
 	switch protocol {
 	case sessionimport.SSH:
 		return protocolSSH, true
+	case sessionimport.FTP:
+		return protocolFTP, true
 	case sessionimport.RDP:
 		return protocolRDP, true
 	}
@@ -742,6 +766,7 @@ func (state *State) sessionImportPlan(result sessionimport.Result) hostImportPla
 		}
 		host := Host{
 			ID: builder.plan.nextHostID, Label: entry.Name, Group: entry.Group,
+			Notes:   normalizeHostNotes(entry.Notes),
 			Address: entry.Host, User: entry.User, Port: port,
 			LoginCommand: restoredLoginCommand(entry.Command),
 		}
@@ -753,6 +778,8 @@ func (state *State) sessionImportPlan(result sessionimport.Result) hostImportPla
 				host.Auth = authPrivateKey
 			case "agent":
 				host.Auth = authAgent
+			case "kerberos":
+				host.Auth = authKerberos
 			}
 			if len(settings.IdentityFiles) > 0 {
 				host.SSHOptions = &sshconfig.ConnectionOptions{IdentityFiles: slices.Clone(settings.IdentityFiles)}
@@ -816,6 +843,7 @@ func planHasSameHost(plan hostImportPlan, host Host) bool {
 func (state *State) planStreamImport(plan *hostImportPlan, usedIDs map[string]struct{}, entry sessionimport.Entry) {
 	host := Host{
 		ID: plan.nextHostID, Label: entry.Name, Group: entry.Group,
+		Notes:   normalizeHostNotes(entry.Notes),
 		Address: entry.Host, Port: uint16(entry.Port), User: entry.User,
 	}
 	switch entry.Protocol {
@@ -828,6 +856,8 @@ func (state *State) planStreamImport(plan *hostImportPlan, usedIDs map[string]st
 		host.Protocol = protocolTelnet
 	case sessionimport.VNC:
 		host.Protocol = protocolVNC
+	case sessionimport.FTP:
+		host.Protocol, host.FTPMode = protocolFTP, entry.FTPMode
 	case sessionimport.RDP:
 		host.Protocol = protocolRDP
 	default:

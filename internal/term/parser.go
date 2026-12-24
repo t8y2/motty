@@ -47,6 +47,7 @@ type parser struct {
 
 	osc         []byte
 	oscOverflow bool
+	itermFile   []byte // unfinished OSC 1337 multipart image
 	dcs         []byte
 	dcsOverflow bool
 	apc         []byte
@@ -68,6 +69,11 @@ func (t *Terminal) Write(p []byte) (int, error) {
 	// Everything written from this buffer arrived together, so it shares one
 	// stamped time; see clockNow.
 	t.clockValid = false
+	redrawTail := t.promptRedrawTail
+	t.promptRedrawTail = false
+	t.promptRedrawn, t.promptRedrawWrite, t.promptRedrawPrinted = false, false, false
+	t.promptRedrawReady, t.promptRedrawCommand = false, false
+	t.promptRedrawTracking = t.promptRedraw || redrawTail
 	for i := 0; i < len(p); {
 		if t.state == stGround && t.utf8n == 0 && t.charsets[t.gl] == charsetASCII {
 			// The run check stays ahead of the scan: behind it, the scan's
@@ -97,6 +103,10 @@ func (t *Terminal) Write(p []byte) (int, error) {
 		t.feed(p[i])
 		i++
 	}
+	t.finishPromptRedraw(redrawTail)
+	// Track the rows of a multiline edit buffer, including one the line editor
+	// repainted after recalling a history entry.
+	t.noteEditedRow()
 	t.version++
 	return len(p), nil
 }
@@ -204,6 +214,7 @@ func (t *Terminal) feed(b byte) {
 	switch b {
 	case 0x18, 0x1A: // CAN, SUB cancel any sequence
 		t.stringLead = 0
+		t.itermFile = nil
 		if t.utf8n > 0 {
 			t.utf8n = 0
 		}
@@ -362,6 +373,7 @@ func (t *Terminal) control(b byte) {
 		t.tabForward(1)
 		t.scr.lines[t.cy].recordTab(start, t.cx)
 	case 0x0A, 0x0B, 0x0C: // LF, VT, FF
+		t.emitOutputLine()
 		t.pend = false
 		t.index()
 		if t.modes.Newline {
@@ -568,6 +580,7 @@ var oscPrefixLimits = [...]struct {
 	limit  int
 }{
 	{"1337;File=", maxImageSequence},
+	{"1337;FilePart=", 1 << 20},
 	{"52;", maxClipboardSequence},
 }
 
@@ -594,6 +607,7 @@ func (t *Terminal) endOSC() {
 	data := t.osc
 	t.osc = t.osc[:0]
 	if t.oscOverflow {
+		t.itermFile = nil
 		return
 	}
 	n, i := 0, 0
@@ -627,6 +641,13 @@ func (t *Terminal) endOSC() {
 		// indistinguishable from the shell's own.
 		own := t.promptToken != ""
 		value := string(text)
+		// A shell prompt marker starts a new prompt even when it comes from a
+		// nested shell this session does not own: programs waiting on the
+		// previous prompt are gone. The status protocol's OSC 133 A carries no
+		// session token.
+		if strings.HasPrefix(value, "A") && (len(value) == 1 || value[1] == ';') {
+			t.DropTransientProgramStatus()
+		}
 		if value == "A"+suffix {
 			t.inputStartSet = false
 			t.markPromptStart(own)
@@ -636,23 +657,43 @@ func (t *Terminal) endOSC() {
 			if t.promptStartFn != nil {
 				t.promptStartFn()
 			}
+			if own {
+				t.commandMarker(commandMarkerPrompt)
+			}
 		}
 		if value == "B"+suffix {
 			t.markInputStart(own)
+			if own {
+				t.promptRedrawReady = true
+			}
 			if t.promptReadyFn != nil {
 				t.promptReadyFn()
 			}
 		}
 		if value == "C"+suffix {
+			if own {
+				t.promptRedrawCommand = true
+				// Observe C while promptActive still identifies the input row.
+				// The recorder uses it to recover after a resize redraw that did
+				// not emit another A marker.
+				t.commandMarker(commandMarkerStart)
+			}
 			t.inputStartSet, t.inputSawText = false, false
 			t.mainScreenCleared = false
+			t.scrollbackErased = false
 			t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
 			t.dropPromptRows()
+			if own {
+				t.commandRunning = true
+			}
 			if t.commandStartFn != nil {
 				t.commandStartFn()
 			}
 		}
 		if strings.HasPrefix(value, "D;") && strings.HasSuffix(value, suffix) {
+			if own {
+				t.promptRedrawCommand = true
+			}
 			t.inputStartSet, t.inputSawText = false, false
 			t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
 			t.dropPromptRows()
@@ -664,10 +705,20 @@ func (t *Terminal) endOSC() {
 				if t.commandFinishedFn != nil {
 					t.commandFinishedFn(code)
 				}
+				if own {
+					// End an unterminated last row first: the prompt then starts
+					// below it, so the block can include that row as output.
+					if t.commandRunning {
+						t.commandRunning = false
+						t.finishCommandLine()
+					}
+					t.commandMarker(commandMarkerDone)
+				}
 			}
 		}
 	case 777:
 		t.inputEnvironmentReport(text)
+		t.shellSuggestionColorReport(text)
 		t.homeDirectoryReport(text)
 		t.shellDirectoryReport(text)
 		t.osc777(text)
@@ -681,6 +732,8 @@ func (t *Terminal) endOSC() {
 		}
 	case 52:
 		t.osc52(text)
+	case 7501:
+		t.osc7501(text)
 	case 1337:
 		if t.itermImage(text) {
 			// The decoder reads the payload in place; the next escape sequence

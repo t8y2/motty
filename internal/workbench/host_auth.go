@@ -182,6 +182,9 @@ func (state *State) clickHostAuthentication(id gfx.ID) bool {
 	editor := &state.editor
 	switch {
 	case id == hitDialogIdentity:
+		if !editor.identityOpen {
+			_ = state.loadVaultIdentities()
+		}
 		editor.identityOpen = !editor.identityOpen
 		editor.authOpen, editor.credentialOpen = false, false
 	case id == hitDialogIdentityDismiss:

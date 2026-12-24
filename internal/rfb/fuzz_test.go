@@ -37,6 +37,21 @@ func (s *nullSink) Bell()                                      {}
 func (s *nullSink) ServerText(string)                          {}
 func (s *nullSink) Flush()                                     {}
 func (s *nullSink) Cursor(int, int, int, int, []byte)          {}
+func (s *nullSink) Screens(screens []Screen) {
+	for _, screen := range screens {
+		if screen.Width <= 0 || screen.Height <= 0 {
+			s.t.Fatalf("a %dx%d screen", screen.Width, screen.Height)
+		}
+		s.inside(screen.X, screen.Y, screen.Width, screen.Height)
+	}
+}
+func (s *nullSink) DisplayInfo(info DisplayInfo) {
+	for _, display := range info.Displays {
+		if display.Width <= 0 || display.Height <= 0 {
+			s.t.Fatalf("a %dx%d display", display.Width, display.Height)
+		}
+	}
+}
 
 type discardConn struct{ net.Conn }
 
@@ -69,6 +84,7 @@ func FuzzMessages(f *testing.F) {
 	f.Add(serverClipboard(clipProvide|clipUTF8, textProvide(f, "a\r\nb\x00")))
 	f.Add(serverClipboard(clipNotify|clipUTF8, nil))
 	f.Add(serverClipboard(clipPeek, nil))
+	f.Add(append([]byte{0, 0xfc, 0, 2, 0, 0, 0, 0, 3}, "中"...))
 	// The first byte picks the pixel format; a seed above is read as 32-bit
 	// when it starts with 0, so the smaller formats get their own.
 	for _, format := range []PixelFormat{Pixel16, Pixel8} {
@@ -85,6 +101,7 @@ func FuzzMessages(f *testing.F) {
 		}
 		client := clientOver(data, 40, 30)
 		client.format = format
+		client.tightClipboardReceive = true
 		sink := &nullSink{t: t, width: 40, height: 30}
 		for range 64 {
 			kind, err := client.r.ReadByte()
@@ -96,6 +113,8 @@ func FuzzMessages(f *testing.F) {
 				err = client.update(sink)
 			case 3:
 				err = client.cutText(sink)
+			case 0xfc:
+				err = client.tightCutText(sink, kind)
 			default:
 				return
 			}
@@ -128,6 +147,11 @@ func FuzzZRLETiles(f *testing.F) {
 
 // FuzzHandshake feeds arbitrary bytes to the handshake.
 func FuzzHandshake(f *testing.F) {
+	tight := append([]byte("RFB 003.008\n\x02\x01\x10"), u32(0, 0, 0)...)
+	tight = append(tight, serverInit(10, 10, "TightVNC")...)
+	tight = append(tight, u16(1, 2, 0, 0)...)
+	tight = append(tight, "\xfc\x00\x02\x00TGHTUTF8CUTS\xfc\x00\x02\x00TGHTUTF8CUTC\xfc\x00\x02\x01TGHTUTF8CUTE"...)
+	f.Add(tight)
 	f.Add([]byte("RFB 003.008\n\x01\x01\x00\x00\x00\x00\x00\x0a\x00\x0a\x20\x18\x00\x01\x00\xff\x00\xff\x00\xff\x10\x08\x00\x00\x00\x00\x00\x00\x00\x01x"))
 	f.Add([]byte("RFB 003.003\n\x00\x00\x00\x02" + string(make([]byte, 16)) + "\x00\x00\x00\x00"))
 	f.Fuzz(func(t *testing.T, data []byte) {

@@ -31,6 +31,7 @@ type SessionLogsMessages struct {
 	ProtocolSSH, ProtocolLocal            string
 	ProtocolTelnet, ProtocolSerial        string
 	ProtocolVNC, ProtocolRDP              string
+	ProtocolSPICE                         string
 	ReasonNone, ReasonUserClosed          string
 	ReasonConnectFailed, ReasonAuthFailed string
 	ReasonHostKeyRefused                  string
@@ -38,6 +39,7 @@ type SessionLogsMessages struct {
 	ReasonNetworkLost, ReasonShellFailed  string
 	ReasonTrackingOff                     string
 	ReasonProcessRestart, ReasonUnknown   string
+	ReasonSessionEnded                    string
 
 	// ListScroll names the table to assistive technology; it must not read like
 	// the page title, or the two are indistinguishable in the accessible tree.
@@ -162,6 +164,7 @@ var chineseSessionLogs = SessionLogsMessages{
 	ProtocolSerial:        "串口",
 	ProtocolVNC:           "VNC",
 	ProtocolRDP:           "RDP",
+	ProtocolSPICE:         "SPICE",
 	ReasonNone:            "没有记录原因",
 	ReasonUserClosed:      "由你关闭",
 	ReasonConnectFailed:   "无法建立连接",
@@ -174,6 +177,7 @@ var chineseSessionLogs = SessionLogsMessages{
 	ReasonTrackingOff:     "记录已停止",
 	ReasonProcessRestart:  "因程序重启而中断",
 	ReasonUnknown:         "原因不可用",
+	ReasonSessionEnded:    "服务器结束了会话",
 
 	ListScroll:      "会话日志列表",
 	ColumnTarget:    "目标",
@@ -187,7 +191,7 @@ var chineseSessionLogs = SessionLogsMessages{
 	CountFmt:         "%d 条会话",
 	CountFilteredFmt: "%d 条匹配会话",
 	LoadMore:         "加载更多",
-	Loading:          "正在读取会话…",
+	Loading:          "正在读取会话",
 	LoadingHint:      "正在读取本机会话日志。",
 	Empty:            "还没有会话记录",
 	EmptyHint:        "从工作台发起的连接会记录在这里，并标明开始与结束方式。只在本机保存元数据。",
@@ -313,6 +317,7 @@ var englishSessionLogs = SessionLogsMessages{
 	ProtocolSerial:        "Serial",
 	ProtocolVNC:           "VNC",
 	ProtocolRDP:           "RDP",
+	ProtocolSPICE:         "SPICE",
 	ReasonNone:            "No reason recorded",
 	ReasonUserClosed:      "Closed by you",
 	ReasonConnectFailed:   "Could not connect",
@@ -325,6 +330,7 @@ var englishSessionLogs = SessionLogsMessages{
 	ReasonTrackingOff:     "Recording stopped",
 	ReasonProcessRestart:  "Interrupted by a restart",
 	ReasonUnknown:         "Reason unavailable",
+	ReasonSessionEnded:    "The server ended the session",
 
 	ListScroll:      "Session log list",
 	ColumnTarget:    "Target",
@@ -338,7 +344,7 @@ var englishSessionLogs = SessionLogsMessages{
 	CountFmt:         "%d sessions",
 	CountFilteredFmt: "%d matching sessions",
 	LoadMore:         "Load more",
-	Loading:          "Reading sessions…",
+	Loading:          "Reading sessions",
 	LoadingHint:      "Reading the local session journal.",
 	Empty:            "No sessions recorded yet",
 	EmptyHint:        "Connections you open from the workbench appear here with how and when they ended. Only metadata is stored, on this computer.",

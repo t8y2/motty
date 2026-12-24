@@ -51,7 +51,30 @@ func savedDesktopSize(width, height int) (int, int) {
 }
 
 // parseDesktopSize reads "1920 × 1080": two whole numbers joined by ×, x or *.
+// The width is made even, as an RDP desktop's is.
 func parseDesktopSize(text string) (desktopSize, bool) {
+	size, ok := parseSizeText(text)
+	if !ok {
+		return desktopSize{}, false
+	}
+	size.width &^= 1
+	return size, true
+}
+
+// parseWindowSize reads a link's ?size=1920x1080: the content size its
+// temporary window opens at. The sides keep the parity the link gave, and a
+// window cannot be smaller than the workbench's own minimum.
+func parseWindowSize(text string) (desktopSize, bool) {
+	size, ok := parseSizeText(text)
+	if !ok || size.width < MinimumWindowWidth || size.height < MinimumWindowHeight {
+		return desktopSize{}, false
+	}
+	return size, true
+}
+
+// parseSizeText reads two whole numbers joined by ×, x, X or *, each within
+// what an RDP desktop accepts.
+func parseSizeText(text string) (desktopSize, bool) {
 	text = strings.NewReplacer("×", "x", "X", "x", "*", "x").Replace(text)
 	left, right, found := strings.Cut(text, "x")
 	if !found {
@@ -65,7 +88,7 @@ func parseDesktopSize(text string) (desktopSize, bool) {
 	if err != nil || !rdp.ValidSize(width, height) {
 		return desktopSize{}, false
 	}
-	return desktopSize{width &^ 1, height}, true
+	return desktopSize{width, height}, true
 }
 
 func (size desktopSize) String() string { return fmt.Sprintf("%d × %d", size.width, size.height) }
@@ -226,7 +249,7 @@ func (state *State) declareDesktopResolutionDialog() {
 	})
 	box.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitDesktopResolutionCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitDesktopResolutionSubmit, Label: m.ResolutionApply, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitDesktopResolutionSubmit, Label: m.ResolutionApply, Variant: components.ButtonPrimary},
 		)
 	})
 }

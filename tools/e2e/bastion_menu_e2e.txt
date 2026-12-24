@@ -1,0 +1,44 @@
+# 端到端：堡垒机在 pty 上给出的是资产菜单时，shell 集成不得往里敲任何东西。
+# e2esshd 的 E2E_BASTION_MENU=1 把 shell 画成一台设备的界面：一段帮助文字压着资产表格，
+# 光标停在帮助的最后一句话末尾；banner 报 OpenSSH，exec 被拒。于是 shell 探测走不通，
+# 集成退回「把目录钩子直接敲进 pty」这一步——钩子会被菜单当成搜索词，菜单界面被搅乱，
+# 钩子等待的 ready 标记又永远不来，期间输出被藏起来、按键被扣住 8 秒
+# （#3020：登录后无法再用方向键选服务器；#2820：按什么键都没反应）。
+#
+#   (cd tools/e2esshd && go build -o /tmp/e2esshd .)
+#   E2E_BASTION_ASSETS=alpha,beta E2E_BASTION_MENU=1 E2ESSHD_BANNER=SSH-2.0-OpenSSH_9.6p1 \
+#     /tmp/e2esshd 2394 >/tmp/e2esshd.log 2>&1 &
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/bastion_menu_e2e.txt
+#
+# 菜单安静下来（400 ms）之后再按键：按键要立刻到达菜单，菜单只收到这一行输入。
+# 跑完后 /tmp/e2esshd.log 恰有一行 `bastion search="jk"`，没有任何一行含 motty 钩子。
+click "新建主机"
+settle 500
+click id:shell/dialog-label
+type jump
+click id:shell/dialog-address
+type 127.0.0.1
+click id:shell/dialog-user
+type tester
+click id:shell/dialog-port
+key backspace
+key backspace
+type 2394
+click id:shell/dialog-password
+type secret
+click "添加主机"
+settle 400
+dblclick 500 156
+waitfor "信任此主机" 10000
+click "信任并保存"
+waitfor "[Search]" 10000
+# 菜单已经安静了这么久：注入若要发生，早该发生并扣住输入了。
+settle 3000
+shot /tmp/bastion-menu.png
+key j
+key k
+key enter
+expect text "no asset \"jk\"" within 1500
+expect no-text "motty" within 1000
+expect no-text "会话已结束" within 1000

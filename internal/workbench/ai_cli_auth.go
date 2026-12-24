@@ -101,7 +101,28 @@ func (s *State) aiCheckCLIAuth(p store.Provider) {
 		})
 	}()
 }
+
+// aiStartCLILogin starts the official CLI sign-in for a provider. A CLI whose
+// login clears existing credentials first is destructive as soon as it starts,
+// so unless the CLI reports signed out and no credential file remains, ask
+// before launching it.
 func (s *State) aiStartCLILogin(id string, device bool) {
+	if s.ai.login != nil {
+		return
+	}
+	p, ok := s.aiProviderByID(id)
+	if !ok || !store.IsCLIKind(p.Kind) {
+		return
+	}
+	if cli.LoginClearsCredentials(p.Kind) && (s.ai.auth[p.ID] != cli.AuthSignedOut || cli.HasStoredCredentials(p.Kind)) {
+		s.ai.cfg.loginID, s.ai.cfg.loginDevice = p.ID, device
+		s.ai.cfg.dialog = aiDialogCLIConfirm
+		return
+	}
+	s.aiBeginCLILogin(id, device)
+}
+
+func (s *State) aiBeginCLILogin(id string, device bool) {
 	if s.ai.login != nil {
 		return
 	}
@@ -193,6 +214,7 @@ func (s *State) aiStartCLILogin(id string, device bool) {
 			login.dir, login.release = dir, release
 			login.cleanup = cleanup
 			login.term.shell = shell
+			login.term.screen.SetIsolatedScreenReflow(isolatedScreenReflowShell(shell))
 			// A login TUI may ask the terminal for DA1, cursor-position or color
 			// reports. The normal terminal answers them; this private terminal must
 			// too, or the provider waits forever for a reply. Do not wire the
@@ -355,6 +377,9 @@ func (s *State) declareAICLILogin() {
 			cols := max(20, int(area.Width/max(s.cellWidth, 1)))
 			rows := max(5, int(area.Height/max(s.cellHeight, 1)))
 			if columns, lines := term.screen.Size(); columns != cols || lines != rows {
+				if term.shell != nil {
+					term.screen.SetIsolatedScreenReflow(isolatedScreenReflowShell(term.shell))
+				}
 				term.screen.Resize(cols, rows)
 				if term.shell != nil {
 					s.tellShellSize(term, s.terminalSize(cols, rows))
@@ -379,6 +404,25 @@ func (s *State) declareAICLILogin() {
 	}
 }
 
+// settingsCLIAuthAnchor names the sign-in row of a CLI provider to the
+// search. The row shows the provider's name, which the user chose and which
+// may be the name of any other row on the page.
+const settingsCLIAuthAnchor = "\x00cli-auth"
+
+// settingsModelsAnchor names the row of the chosen provider's models for the
+// search, which shows the provider's name, so a rename keeps the row's place.
+const settingsModelsAnchor = "\x00models"
+
+// settingsModelFilterAnchor names the models' filter row for the search when a
+// narrow page puts it on a row of its own, which has no name.
+const settingsModelFilterAnchor = "\x00model-filter"
+
+// cliHasDeviceLogin reports whether the CLI's sign-in offers a device-code
+// flow, as shown by the sign-in row and included in settings search.
+func cliHasDeviceLogin(kind string) bool {
+	return kind == store.KindCodexCLI || kind == store.KindKiroCLI
+}
+
 func (s *State) paintAICLIAuth(page *settingsPage) {
 	p, ok := s.aiSelectedProvider()
 	if !ok || !store.IsCLIKind(p.Kind) {
@@ -398,17 +442,21 @@ func (s *State) paintAICLIAuth(page *settingsPage) {
 	case cli.AuthFailed:
 		status = m.CLIAuthFailed
 	case cli.AuthCanceled:
-		status = m.CLIAuthCanceled
+		if cli.LoginClearsCredentials(p.Kind) {
+			status = m.CLIAuthCanceledCleared
+		} else {
+			status = m.CLIAuthCanceled
+		}
 	}
 	page.group(m.CLIAuthTitle, func() {
-		page.aiFrame(settingsRowHeight, p.Name, status, s.pal.muted, func() {
+		page.aiFrameAt(settingsCLIAuthAnchor, settingsRowHeight, p.Name, status, s.pal.muted, func() {
 			// The authentication controls are actions, not flexible labels. If
 			// they shrink with the card, the primary Sign in button disappears on
 			// ordinary narrow windows; keep their intrinsic width and let the
 			// status words wrap instead.
 			ui.Row().Gap(8).Shrink(0).Children(func() {
 				page.button(hitAICLIRecheck, m.CLIAuthRecheck, aiButtonOutline, s.ai.auth[p.ID] == cli.AuthChecking)
-				if p.Kind == store.KindCodexCLI {
+				if cliHasDeviceLogin(p.Kind) {
 					page.button(hitAICLIDevice, m.CLIAuthDevice, aiButtonOutline, s.ai.login != nil)
 				}
 				page.button(hitAICLILogin, m.CLIAuthLogin, aiButtonPrimary, s.ai.login != nil)
@@ -448,6 +496,10 @@ func (s *State) aiCLIError(message string) string {
 		return m.CLIErrVersion
 	case "login_required":
 		return m.CLIErrLogin
+	case "start_timeout":
+		return m.CLIErrStartTimeout
+	case "mcp_start_failed":
+		return m.CLIErrMCPStart
 	case "images_unsupported":
 		return m.CLIErrImagesUnsupported
 	case "model_discovery_failed":

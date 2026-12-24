@@ -343,7 +343,17 @@ func (a fileAuthSnapshot) authMethods() []ssh.AuthMethod {
 // authentication failure latches fileFallback for the lifetime of this Conn so
 // later file operations do not repeatedly pay a failing dial timeout or risk
 // repeated failed auth attempts.
+//
+// A connection the owner confined to its interactive session refuses file
+// transports outright: opening SFTP or SCP would create another session channel
+// on a transport whose server permits only the interactive shell. A gateway
+// whose banner only suggests a single-channel server still gets SFTP when the
+// user opens the file panel: the banner withholds background probes, but does
+// not prove the server refuses a file transport.
 func (conn *Conn) FileClient(ctx context.Context) (*ssh.Client, error) {
+	if conn.config.interactiveOnly() {
+		return nil, ErrInteractiveOnly
+	}
 	primary, err := conn.SessionClient(ctx)
 	if err != nil {
 		return nil, err
@@ -436,11 +446,119 @@ func (conn *Conn) InvalidateFileClient(stale *ssh.Client) bool {
 	return matched
 }
 
+// ShellInputGen returns the interactive shell input generation on this
+// connection's underlying transport.
+func (conn *Conn) ShellInputGen() uint64 {
+	if conn == nil {
+		return 0
+	}
+	return conn.transport().shellInputGen.Load()
+}
+
+// FileSubsystem tracks the transport binding and interactive shell input
+// generation captured when a single file subsystem was opened on a Conn.
+// Keeping verification state per subsystem rather than sharing one generation on
+// Conn ensures that another panel or window opening a newer subsystem never
+// masks staleness in an older panel.
+type FileSubsystem struct {
+	conn               *Conn
+	client             *ssh.Client
+	inputGen           uint64
+	primaryUnavailable bool
+	usedPrimary        bool
+	identity           string
+}
+
+// NewFileSubsystem records the verification snapshot captured when a file
+// subsystem opened over client at interactive shell input generation inputGen.
+// identity holds a reliable host-identity fingerprint when known, or empty when
+// the remote host identity could not be established.
+func (conn *Conn) NewFileSubsystem(client *ssh.Client, inputGen uint64, primaryUnavailable, usedPrimary bool, identity string) *FileSubsystem {
+	if conn == nil || client == nil {
+		return nil
+	}
+	return &FileSubsystem{
+		conn:               conn,
+		client:             client,
+		inputGen:           inputGen,
+		primaryUnavailable: primaryUnavailable,
+		usedPrimary:        usedPrimary,
+		identity:           identity,
+	}
+}
+
+// EndpointIdentity returns the verified remote host fingerprint captured when
+// this subsystem opened, or empty when no reliable identity was available.
+func (s *FileSubsystem) EndpointIdentity() string {
+	if s == nil {
+		return ""
+	}
+	return s.identity
+}
+
+// NeedsReverify reports whether this subsystem should be reopened before the
+// next browse or refresh. It returns true when a dedicated transport it relied
+// on has since been replaced or rejected, or when the view is still at its
+// initial directory (atInitialHome) and the interactive shell received input
+// after this subsystem opened. Requiring atInitialHome for routine shell input
+// prevents normal hosts from reopening SFTP on every keypress + navigation.
+func (s *FileSubsystem) NeedsReverify(atInitialHome bool) bool {
+	if s == nil || s.conn == nil || s.primaryUnavailable {
+		return false
+	}
+	owner := s.conn.transport()
+	shellChanged := s.inputGen != owner.shellInputGen.Load()
+	if s.usedPrimary {
+		return atInitialHome && shellChanged
+	}
+	owner.fileMu.Lock()
+	switched := owner.fileFallback || owner.fileEntry == nil || owner.fileEntry.client != s.client || !owner.fileEntry.alive()
+	owner.fileMu.Unlock()
+	if switched {
+		return true
+	}
+	return atInitialHome && shellChanged
+}
+
+// RejectDedicatedFileClient drops stale if it is cached as this connection's
+// dedicated auxiliary file client, closes it synchronously, and latches
+// fileFallback so future file operations stay on the primary connection.
+func (conn *Conn) RejectDedicatedFileClient(stale *ssh.Client) {
+	if conn == nil || stale == nil {
+		return
+	}
+	owner := conn.transport()
+	owner.fileMu.Lock()
+	owner.fileFallback = true
+	var entry *fileTransport
+	if owner.fileEntry != nil && owner.fileEntry.client == stale {
+		entry = owner.fileEntry
+		owner.fileEntry = nil
+	}
+	owner.fileMu.Unlock()
+	if entry != nil {
+		entry.close()
+	}
+}
+
+// DedicatedFileActive reports whether this connection currently caches an
+// active dedicated auxiliary file transport distinct from the primary client.
+func (conn *Conn) DedicatedFileActive() bool {
+	if conn == nil {
+		return false
+	}
+	owner := conn.transport()
+	owner.fileMu.Lock()
+	active := !owner.fileFallback && owner.fileEntry != nil && owner.fileEntry.alive()
+	owner.fileMu.Unlock()
+	return active
+}
+
 func (conn *Conn) wantsDedicatedFileClient() bool {
 	if !conn.config.PrimaryShell && !conn.hasShell.Load() {
 		return false
 	}
-	if conn.config.interactiveOnly() || conn.interactiveOnlySession() {
+	if conn.config.interactiveOnly() || conn.commandSessionsDisabled() {
 		return false
 	}
 	// A dedicated transport must reach the same endpoint as the interactive

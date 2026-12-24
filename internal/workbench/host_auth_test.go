@@ -4,8 +4,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/vivaui/viva/gfx"
 	"motty/internal/sshconn"
+
+	"github.com/vivaui/viva/gfx"
 )
 
 func TestHostDialogSelectsAPrivateKey(t *testing.T) {
@@ -14,6 +15,7 @@ func TestHostDialogSelectsAPrivateKey(t *testing.T) {
 	state.restoreIdentities([]string{identityPath})
 	identityFingerprint := state.identities[0].Fingerprint
 	state.Click(hitAddHost)
+	chooseNewHostType(state, connectionSSH)
 
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
@@ -134,6 +136,7 @@ func TestAgentAuthenticationHidesAndDoesNotSaveAPassword(t *testing.T) {
 		t.Fatal("agent-only host has a password vault entry")
 	}
 	state.Click(hitAddHost)
+	chooseNewHostType(state, connectionSSH)
 	typeInto(state, hitDialogPassword, "discard me")
 	chooseSelectOption(t, state, state.messages.FieldAuthentication, state.messages.AuthAgent)
 	var canvas gfx.Canvas

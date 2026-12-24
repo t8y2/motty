@@ -102,12 +102,13 @@ type Client struct {
 	// Writer state. backup holds every sealed packet not yet known to have
 	// arrived, oldest first; pending is how many of the newest have not been
 	// written to the current connection.
-	writer      *cipher
-	wseq        int64
-	backup      [][]byte
-	backupBytes int
-	pending     int
-	buffered    int
+	writer       *cipher
+	wseq         int64
+	backup       [][]byte
+	backupBytes  int
+	pending      int
+	buffered     int
+	inputBlocked bool
 
 	waitingAlive bool
 	keepTimer    *time.Timer
@@ -180,8 +181,7 @@ func (c *Client) initialize(raw net.Conn) (*bufio.Reader, error) {
 	if err := writeFrame(conn, first); err != nil {
 		return nil, err
 	}
-	reader := bufio.NewReaderSize(conn, 64<<10)
-	frame, err := readFrame(reader)
+	frame, err := readFrame(conn)
 	if err != nil {
 		return nil, err
 	}
@@ -197,6 +197,10 @@ func (c *Client) initialize(raw net.Conn) (*bufio.Reader, error) {
 	} else if text != "" {
 		return nil, fmt.Errorf("et: the server could not start the session: %s", text)
 	}
+	// The session continues on the plain socket; the idle wrapper was for the
+	// handshake, and a quiet terminal is not a stalled one.
+	_ = raw.SetReadDeadline(time.Time{})
+	_ = raw.SetWriteDeadline(time.Time{})
 	// Both counts include the payload and its answer; they are packets like any
 	// other as far as a recovery is concerned.
 	c.mu.Lock()
@@ -208,8 +212,6 @@ func (c *Client) initialize(raw net.Conn) (*bufio.Reader, error) {
 	c.sealLocked(packetTerminalInfo, marshalTerminalInfo(c.cfg.Size))
 	c.armKeepAliveLocked()
 	c.mu.Unlock()
-	// The session continues on the plain socket; the idle wrapper was for the
-	// handshake, and a quiet terminal is not a stalled one.
 	return bufio.NewReaderSize(raw, 64<<10), nil
 }
 
@@ -220,7 +222,7 @@ func writeFrame(w io.Writer, packet []byte) error {
 	return err
 }
 
-func readFrame(r *bufio.Reader) ([]byte, error) {
+func readFrame(r io.Reader) ([]byte, error) {
 	var header [4]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
 		return nil, err
@@ -284,7 +286,11 @@ func (c *Client) Write(p []byte) bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.ended || c.closing || !c.roomLocked(len(p)) {
+	if c.ended || c.closing {
+		return false
+	}
+	if !c.roomLocked(len(p)) {
+		c.inputBlocked = true
 		return false
 	}
 	for len(p) > 0 {
@@ -806,18 +812,20 @@ func (c *Client) recoverCatchup(conn idleConn) error {
 
 // goLiveLocked makes conn the session's connection.
 func (c *Client) goLiveLocked(conn net.Conn) {
+	_ = conn.SetReadDeadline(time.Time{})
+	_ = conn.SetWriteDeadline(time.Time{})
 	c.conn = conn
 	c.gen++
 	c.waitingAlive = false
-	wasLost := c.lost
-	c.lost = false
+	wake := c.lost || c.inputBlocked
+	c.lost, c.inputBlocked = false, false
 	if c.lostTimer != nil {
 		c.lostTimer.Stop()
 	}
 	c.trimLocked()
 	c.armKeepAliveLocked()
 	c.cond.Broadcast()
-	if wasLost {
+	if wake {
 		go c.notify()
 	}
 }

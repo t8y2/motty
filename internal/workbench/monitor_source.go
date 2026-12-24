@@ -37,6 +37,8 @@ func deviceVendorOf(session *Session) remotestats.DeviceVendor {
 		return remotestats.DeviceVRP
 	case strings.EqualFold(software, "cisco"):
 		return remotestats.DeviceIOS
+	case strings.EqualFold(software, "h3c"), strings.EqualFold(software, "comware"):
+		return remotestats.DeviceComware
 	}
 	return 0
 }
@@ -59,22 +61,26 @@ func monitorSupported(system sshconn.RemoteSystem) bool {
 	return system == sshconn.SystemUnknown || system.IsLinux() || system == sshconn.SystemWindows || system == sshconn.SystemDarwin
 }
 
+// monitorCapable reports whether a session has a source the resource monitor
+// can sample: a shell on this computer or on a server. Desktop connections and
+// other transports have none.
+func monitorCapable(session *Session) bool {
+	return session != nil && session.conn != nil && session.term != nil && (session.isLocal() || session.hasServer())
+}
+
 // monitorOffered reports whether a session can be monitored: a live shell on a
 // connected server, or on this computer. Unlike the remote tools it needs no
 // server and no WSL distribution, since a local terminal is sampled by running
 // the same commands here.
 func (state *State) monitorOffered(session *Session) bool {
-	if session == nil || session.conn == nil || session.phase != sshconn.PhaseConnected || session.term == nil || !session.term.live {
-		return false
-	}
-	return session.isLocal() || session.hasServer()
+	return monitorCapable(session) && session.phase == sshconn.PhaseConnected && session.term.live
 }
 
 // interactiveOnlySession reports whether auxiliary exec channels must be
 // withheld for this session: by host setting, device CLI, or a single-channel
 // bastion banner.
 func (session *Session) interactiveOnlySession() bool {
-	return session != nil && !session.isLocal() && (session.host.interactiveOnly() || sshconn.InteractiveOnlyBanner(session.serverVersion))
+	return session != nil && !session.isLocal() && (session.host.probesDisabled() || sshconn.InteractiveOnlyBanner(session.serverVersion))
 }
 
 // unprobedGateway reports whether the session is connected to an SSH bastion or

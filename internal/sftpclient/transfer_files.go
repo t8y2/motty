@@ -98,6 +98,12 @@ func (files *TransferFiles) start(index int) {
 	files.mu.Unlock()
 }
 
+func (files *TransferFiles) skip(index int) {
+	files.mu.Lock()
+	files.states[index] = TransferSkipped
+	files.mu.Unlock()
+}
+
 func (files *TransferFiles) finish(index int, err error) {
 	files.mu.Lock()
 	defer files.mu.Unlock()

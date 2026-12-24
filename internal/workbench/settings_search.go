@@ -1,9 +1,12 @@
 package workbench
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"motty/internal/ai/store"
 	"motty/internal/i18n"
 
 	"github.com/vivaui/viva/components"
@@ -32,12 +35,13 @@ var (
 // silently unsearchable when the array fills.
 const maxSettingsEntries = 512
 
-// settingsNavResultHeight is the room a match takes in the category list: its
-// name over the category it lives in.
-const (
-	settingsNavResultHeight = float32(50)
-	settingsNavResultStep   = settingsNavResultHeight + settingsNavEntryGap
-)
+// Search navigation and painting share the same row height. Keep the
+// default hit area even when the user chooses smaller text.
+func settingsNavResultHeight() float32 {
+	return max(50, metrics.ScaledText(50))
+}
+
+func settingsNavResultStep() float32 { return settingsNavResultHeight() + settingsNavEntryGap }
 
 // settingsLocateHold is how long the page rings a setting after a result opens
 // it, so the eye can find it on a page full of similar rows.
@@ -54,11 +58,16 @@ type settingsEntry struct {
 	// anchor is the text the page paints where the entry lives (a row's name or
 	// a group's title), which is what a result scrolls to.
 	anchor string
+	// tab is the sub-page of the category the entry lives on, for a category
+	// that has them.
+	tab settingsTab
 }
 
 // settingsUI is the state of searching, and of scrolling to a result.
 type settingsUI struct {
 	search text.Editor
+	// tabChoice is what the strip of the shown category's sub-pages binds to.
+	tabChoice settingsTab
 	// searchField is the page text field over search, bound when first declared.
 	// searchKey is its key handler, kept so the field gets the same function on
 	// every paint.
@@ -72,8 +81,11 @@ type settingsUI struct {
 	empty    string // what to say when nothing matched
 	language i18n.Language
 	built    bool
-	count    int
-	results  [maxSettingsEntries]settingsEntry
+	// shape is the state the index's rows depend on when the results were
+	// built; a change rebuilds them, keeping the row that was chosen.
+	shape   settingsIndexShape
+	count   int
+	results [maxSettingsEntries]settingsEntry
 	// selected is the result the arrows and the page preview are on, or -1 when
 	// the search has not moved into the list yet.
 	selected int
@@ -83,8 +95,23 @@ type settingsUI struct {
 	// reached: it stays while the results are up and becomes a timed flash once
 	// one opens. locateUntil is when that flash ends and locateArmed that its
 	// frame has been asked for.
-	jump         string
-	jumped       bool
+	jump   string
+	jumped bool
+	// reveal asks the next paint, once the list is laid out with the results
+	// it now holds, to bring the chosen result into view.
+	reveal bool
+	// locateTop is where the previewed row sat in the page's content when it
+	// was last placed, so a change of the rows above it can be told from the
+	// reader scrolling.
+	locateTop float32
+	// locateShift is the room above the previewed row its match leaves, and
+	// locateFollow says the page still follows the row: until the reader
+	// moves the page themselves.
+	locateShift  float32
+	locateFollow bool
+	// navShownView is the list's height when the chosen result was last
+	// placed, so a window that got shorter under it can be told apart.
+	navShownView float32
 	locate       string
 	locateSticky bool
 	locateArmed  bool
@@ -103,6 +130,12 @@ type settingsUI struct {
 	// the workspace content box, inside the slot's border. The wheel and the
 	// paint both clamp to it, so the end of the page is reachable either way.
 	pageView float32
+	// pageFocus is the keyboard focus the last paint saw; a change is a move
+	// the page brings into view (followSettingsFocus).
+	pageFocus gfx.ID
+	// revealing says the focus is still being brought into view: a control the
+	// scroll hid entirely is reached a row at a time, one paint each.
+	revealing bool
 
 	// pageMotion and navMotion are how the next target change is presented: a
 	// wheel notch eases over settingsWheelMotion, while a trackpad's precise
@@ -110,6 +143,9 @@ type settingsUI struct {
 	// The last wheel's motion stays in the view between frames, so the whole
 	// move keeps its curve; every programmatic move clears it.
 	pageMotion, navMotion gfx.Motion
+	// navFocusView is the list's height when the focused entry was last kept
+	// in view, so a window that got shorter under it can be told apart.
+	navFocusView float32
 	// pageShown and navShown are the offsets the last declaration laid out at:
 	// on the way to a target they are the animated values, and the search anchor
 	// is measured from the page's.
@@ -118,18 +154,112 @@ type settingsUI struct {
 	// aboutCopied says the About page's build facts have been put on the
 	// clipboard in this visit, so its button says so.
 	aboutCopied bool
+	// changelog is the Updates page's version list and the notes it last laid
+	// out, kept between paints so moving the pointer redeclares them without
+	// reading the embedded files again.
+	changelog changelogState
+	// demo is the row demo that is open, if one is.
+	demo settingsDemoUI
+	// demoHover is where the mouse is for the demos' ▶s.
+	demoHover settingsDemoHover
 	// aboutSelection is what the user selected of the build's facts, to copy it.
 	aboutSelection ui.TextSelectionState
 
 	// controls are the page's controls, recorded while it is declared and
 	// painted once it is laid out.
 	controls []settingsControl
+	// sheet is the editor that covers the page, if any, and sheetWidth the
+	// width its column was laid out at.
+	sheet      settingsSheet
+	sheetWidth float32
+	// sheetOpener is the control that had the focus as the sheet opened, and
+	// sheetFocus the focus the next paint gives: Back on the way in, the
+	// opener on the way out.
+	sheetOpener, sheetFocus gfx.ID
+	// pictures are the picture rows the page declared, for the arrow keys.
+	pictures []settingsPictureGroup
 	actions  []components.ButtonAction
 	colors   []gfx.Color
 
 	// declared is what the last declaration laid out: its scrolling column, the
 	// navigation list and the search anchor, read once the page has ended.
 	declared settingsPage
+	// anchors and anchorOrder, when a test sets them, receive the names each
+	// paint offers to the search; see settingsPage.anchors.
+	anchors     map[string]bool
+	anchorOrder *[]string
+}
+
+// settingsIndexShape is what decides which rows the pages paint, and so which
+// rows the search index holds: the conditions eachSettingsEntry tests. Each is a
+// plain read, so comparing it on every call costs next to nothing.
+type settingsIndexShape struct {
+	appearanceMode                     appearanceMode
+	advancedColors, terminalOnly       bool
+	transparent, interfaceFont         bool
+	horizontalTabs, containerCustom    bool
+	customEditor, downloadDirectory    bool
+	vault, aiLoaded, aiFailed          bool
+	closeAction, jmsHandler            bool
+	providerID, providerName, provider string
+	// models says the chosen provider has models, whose list has a sort, and
+	// folded that the list shows more than it folds to, with its expand row.
+	models, folded bool
+	// expanded and stacked say how the models' list shows: its button reads
+	// collapse once open, and a narrow page stacks its filter over its sort.
+	expanded, stacked bool
+	// hostTags says the host tags list has any; with none, its add row says so.
+	hostTags bool
+	// x11Remote and x11Devices are what the X11 section shows: its display
+	// while access is on, and the devices let in.
+	x11Remote  x11RemoteAccessMode
+	x11Devices string
+	// mcpVia is the way in the MCP page shows, whose rows differ.
+	mcpVia mcpVia
+	// The shortcuts are found by their keys too: a key the user rebinds is
+	// found under its new keys.
+	shortcutKeys [shortcutActionCount]string
+	acceptKeys   string
+	globalKeys   string
+}
+
+func (state *State) settingsIndexShape() settingsIndexShape {
+	shape := settingsIndexShape{
+		appearanceMode:    state.appearanceMode,
+		advancedColors:    state.applicationThemeUI.advanced,
+		terminalOnly:      state.terminalOnly,
+		transparent:       state.canSetTerminalTransparency(),
+		interfaceFont:     state.interfaceFontRowVisible(),
+		horizontalTabs:    state.tabOrientation == tabsHorizontal,
+		containerCustom:   state.containerShellMode == containerShellCustom,
+		customEditor:      state.customEditorSettingVisible(),
+		downloadDirectory: state.sftpDownloadDirectory != "",
+		vault:             state.secrets.vault != nil,
+		aiLoaded:          state.ai.storeTried,
+		aiFailed:          state.ai.storeErr != nil,
+		closeAction:       state.closeActionVisible(),
+		// With no tag listed the add row says so, which the index offers;
+		// any tag a host has lists it. The hosts' own tags are not read here,
+		// as this runs on every paint the box is up.
+		hostTags: len(state.hiddenHostTags) < len(builtinHostTags) || len(state.customHostTags) > 0 || state.anyHostTagged(),
+		// The handler row asks the system once, the first time it is shown,
+		// and again only when it is switched; the shape reads what it said.
+		jmsHandler:   state.jmsHandlerOffered(),
+		shortcutKeys: state.shortcuts.labels,
+		acceptKeys:   state.shortcuts.acceptKeys,
+		globalKeys:   state.globalToggleLabel(),
+		x11Remote:    state.x11RemoteMode,
+		x11Devices:   strings.Join(state.x11AllowedHosts, ", "),
+		mcpVia:       state.ai.cfg.mcpVia,
+	}
+	if provider, ok := state.aiSelectedProvider(); ok {
+		shape.providerID, shape.providerName, shape.provider = provider.ID, provider.Name, provider.Kind
+		total, _ := state.aiModelsOf(provider.ID)
+		shape.models = total > 0
+		shape.folded = total > aiModelPreviewSize && len(state.aiFilteredModels(provider.ID)) > aiModelPreviewSize
+		shape.expanded, shape.stacked = state.ai.cfg.modelsExpanded, state.ai.cfg.modelsStacked
+	}
+	return shape
 }
 
 // settingsSearching reports whether the page shows search results, and brings
@@ -137,23 +267,53 @@ type settingsUI struct {
 func (state *State) settingsSearching() bool {
 	view := &state.settings
 	raw := view.search.String()
-	if view.built && raw == view.raw && state.language == view.language {
-		return true
-	}
 	query := strings.ToLower(strings.TrimSpace(raw))
 	if query == "" {
+		// Emptying the box puts the categories back as clearing it does: the
+		// choice and its preview go with the words, and the list shows the
+		// category the results left the page on. A result opened with Enter
+		// left its timed ring, which stays.
+		was := view.built
 		view.built, view.count, view.raw = false, 0, ""
+		if was {
+			view.selected = -1
+			view.jump = ""
+			if view.locateSticky {
+				view.locate, view.locateSticky = "", false
+			}
+			view.navScroll, view.navMotion = 0, gfx.Motion{}
+			state.revealSettingsCategory()
+		}
 		return false
 	}
-	view.raw, view.language, view.built, view.count = raw, state.language, true, 0
-	// A new query starts the list over: no row is chosen, the page keeps the
-	// setting it was on, and the list shows the first matches.
-	view.selected = -1
-	view.jump, view.locate = "", ""
-	view.locateSticky, view.locateArmed, view.locateUntil = false, false, 0
-	view.navScroll = 0
-	view.navMotion = gfx.Motion{}
+	// The assistant's rows depend on its providers. Load them off the paint
+	// path and refresh the results once the index's shape changes.
+	state.aiLoadSettingsOnce()
+	shape := state.settingsIndexShape()
+	if view.built && raw == view.raw && state.language == view.language && shape == view.shape {
+		return true
+	}
+	// The same words over rows that changed keep the row that was chosen and
+	// the page it previews; new words start the list over: no row is chosen,
+	// the page keeps the setting it was on, and the list shows the first
+	// matches.
+	refresh := view.built && raw == view.raw && state.language == view.language
+	var chosen settingsEntry
+	previous := view.selected
+	hadChoice := refresh && view.selected >= 0 && view.selected < view.count
+	if hadChoice {
+		chosen = view.results[view.selected]
+	}
+	view.raw, view.language, view.shape, view.built, view.count = raw, state.language, shape, true, 0
+	if !refresh {
+		view.selected = -1
+		view.jump, view.locate = "", ""
+		view.locateSticky, view.locateArmed, view.locateUntil = false, false, 0
+		view.navScroll = 0
+		view.navMotion = gfx.Motion{}
+	}
 	terms := strings.Fields(query)
+	exact := strings.Join(terms, " ")
 	state.eachSettingsEntry(func(entry settingsEntry) {
 		if view.count == len(view.results) {
 			return
@@ -167,6 +327,54 @@ func (state *State) settingsSearching() bool {
 		view.results[view.count] = entry
 		view.count++
 	})
+	// A setting named exactly what was typed comes first, so Enter opens it
+	// rather than a longer name that happens to hold the words; the rest keep
+	// the order of the pages.
+	slices.SortStableFunc(view.results[:view.count], func(a, b settingsEntry) int {
+		exactA := strings.Join(strings.Fields(strings.ToLower(a.label)), " ") == exact
+		exactB := strings.Join(strings.Fields(strings.ToLower(b.label)), " ") == exact
+		switch {
+		case exactA && !exactB:
+			return -1
+		case exactB && !exactA:
+			return 1
+		}
+		return 0
+	})
+	if refresh {
+		view.selected = -1
+		// A row is the same row by where it opens and what it is called. Two
+		// results may open one place, so the words tell them apart; a row
+		// whose words name something the user renamed, as a provider's rows
+		// do, is still found by its place when no result has those words.
+		same := -1
+		for index := range view.count {
+			entry := view.results[index]
+			if !hadChoice || entry.category != chosen.category || entry.anchor != chosen.anchor {
+				continue
+			}
+			if entry.label == chosen.label {
+				view.selected = index
+				break
+			}
+			if same < 0 {
+				same = index
+			}
+		}
+		if view.selected < 0 {
+			view.selected = same
+		}
+		if view.selected < 0 {
+			// The chosen row is gone: so is the preview of it.
+			view.jump, view.locate = "", ""
+			view.locateSticky, view.locateArmed, view.locateUntil = false, false, 0
+		} else if view.selected != previous {
+			// Results before it came or went: bring it back into view in the
+			// list once that is laid out again. The page follows its row on
+			// its own.
+			view.reveal = true
+		}
+	}
 	view.empty = strings.Replace(state.messages.Tools.SearchEmptyFmt, "%s", strings.TrimSpace(raw), 1)
 	return true
 }
@@ -176,6 +384,16 @@ func (state *State) settingsSearching() bool {
 func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	m, tools, ai := state.messages, state.messages.Tools, state.messages.AISettings
 	m2 := state.messages.Autofill
+	// tab is the sub-page the entries added next live on; it is set before
+	// the entries of a category that has sub-pages, and put back after.
+	tab := settingsTabNone
+	inner := add
+	add = func(entry settingsEntry) {
+		if entry.tab == settingsTabNone {
+			entry.tab = tab
+		}
+		inner(entry)
+	}
 	row := func(category settingsCategory, label, description string) {
 		add(settingsEntry{category: category, label: label, description: description, anchor: label})
 	}
@@ -185,63 +403,105 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group := func(category settingsCategory, anchor, label, description string) {
 		add(settingsEntry{category: category, label: label, description: description, anchor: anchor})
 	}
+	// Each page is listed section by section, in the order it is painted, so
+	// the results come in page order.
+	group(settingsGeneral, m.SettingsSecLanguage, m.SettingsSecLanguage, "")
 	row(settingsGeneral, m.SettingsLanguage, "")
 	rowSearch(settingsGeneral, m.SettingsInterface, "", "terminal only minimal focus warp interface mode")
-	row(settingsGeneral, m.SettingsTabDoubleClick, "")
-	row(settingsGeneral, m.SettingsTabNumbers, "")
-	row(settingsGeneral, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription)
-	row(settingsGeneral, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
-	row(settingsGeneral, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
-	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
-
+	group(settingsGeneral, m.SettingsSecStartExit, m.SettingsSecStartExit, "")
 	if state.options.StartAtLogin != nil {
 		row(settingsGeneral, tools.GeneralLogin, "")
 	}
-	if state.options.D3D11Renderer {
-		rowSearch(settingsGeneral, m.SettingsD3D11Memory, m.SettingsD3D11MemoryDescription, "graphics GPU memory")
-	}
 	if state.options.SetTrayIcon != nil {
 		row(settingsGeneral, tools.GeneralTrayIcon, tools.GeneralTrayIconDescription)
-	}
-	if state.jmsHandlerOffered() {
-		rowSearch(settingsGeneral, tools.GeneralJMSHandler, "", "jumpserver jms protocol scheme link handler")
 	}
 	if state.closeActionVisible() {
 		row(settingsGeneral, tools.GeneralClose, "")
 	}
 	row(settingsGeneral, tools.GeneralKeepWindows, tools.GeneralKeepWindowsDescription)
-	row(settingsGeneral, m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanesDescription)
 	if state.options.NewWindow != nil {
 		row(settingsGeneral, tools.GeneralRelaunch, "")
 	}
+	if state.jmsHandlerOffered() {
+		rowSearch(settingsGeneral, tools.GeneralJMSHandler, "", "jumpserver jms protocol scheme link handler")
+	}
+	group(settingsGeneral, m.SettingsSecNotify, m.SettingsSecNotify, "")
+	row(settingsGeneral, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
+	row(settingsGeneral, m.SettingsToastPosition, "")
+	group(settingsGeneral, m.SettingsSecWorkspace, m.SettingsSecWorkspace, "")
+	row(settingsGeneral, m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanesDescription)
+	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
+	row(settingsGeneral, m.SettingsRDPConfirmFiles, m.SettingsRDPConfirmFilesDescription)
+	if state.options.D3D11Renderer {
+		rowSearch(settingsGeneral, m.SettingsD3D11Memory, m.SettingsD3D11MemoryDescription, "graphics GPU memory")
+	}
 	if !state.terminalOnly {
-		for _, label := range []string{m.Toolbars.Window, m.Toolbars.Terminal, m.Toolbars.SFTP} {
+		group(settingsGeneral, m.SettingsSecToolbars, m.SettingsSecToolbars, "")
+		// Floating RDP is set on the window toolbar's sheet, found by its row.
+		row(settingsGeneral, m.Toolbars.Window, m.Toolbars.Description)
+		group(settingsGeneral, m.Toolbars.Window, m.HostsPanel.FloatRDP, m.HostsPanel.FloatRDPDescription)
+		for _, label := range []string{m.Toolbars.Terminal, m.Toolbars.SFTP} {
 			row(settingsGeneral, label, m.Toolbars.Description)
 		}
-		group(settingsGeneral, m.Toolbars.Window, m.HostsPanel.FloatRDP, m.HostsPanel.FloatRDPDescription)
 		row(settingsGeneral, m.SettingsSidebar, m.SettingsSidebarHint)
 		group(settingsGeneral, m.SettingsSidebar, m.HideAppNavigation, m.HideAppNavigationDescription)
+		if state.options.OpenContentWindow != nil {
+			mw := m.ModuleWindows
+			moduleAlias := "separate window pop out detach floating process container docker podman 独立窗口 弹出 分离 弹窗 进程 容器 視窗 彈出 行程"
+			rowSearch(settingsGeneral, mw.Group, mw.GroupDescription, moduleAlias)
+			for mod := detachableModule(0); mod < detachableModuleCount; mod++ {
+				group(settingsGeneral, mw.Group, state.moduleLabel(mod), state.moduleDescription(mod))
+			}
+		}
 	}
 	row(settingsGeneral, tools.DiagnosticsRow, tools.DiagnosticsDescription)
+
+	// The Theme section shares its name with its first row, which the row's
+	// entry finds.
 	row(settingsAppearance, m.SettingsAppearance, "")
-	if state.terminalTransparent() {
+	row(settingsAppearance, m.SettingsAppearanceFollowTerminal, "")
+	rowSearch(settingsAppearance, m.SettingsAnimationsOff, "", "motion animation reduce transition")
+	if state.appearanceMode == appearanceCustom {
+		themes := m.Themes
+		group(settingsAppearance, themes.InterfaceColors, themes.InterfaceColors, "")
+		for index := range applicationPrimaryColors {
+			row(settingsAppearance, applicationColors[index].label(themes), "")
+		}
+		row(settingsAppearance, themes.ThemeActions, "")
+		if state.applicationThemeUI.advanced {
+			for index := applicationPrimaryColors; index < len(applicationColors); index++ {
+				row(settingsAppearance, applicationColors[index].label(themes), "")
+			}
+		}
+	}
+	group(settingsAppearance, m.SettingsSecShape, m.SettingsSecShape, "")
+	rowSearch(settingsAppearance, m.SettingsCorners, "", "round square rounded corner radius")
+	rowSearch(settingsAppearance, m.SettingsIconColor, m.SettingsIconColorDescription, "logo icon taskbar dock tray")
+	rowSearch(settingsAppearance, m.SettingsLogoSize, m.SettingsLogoSizeDescription, "logo wordmark size small standard large compact")
+	group(settingsAppearance, m.SettingsSecText, m.SettingsSecText, "")
+	row(settingsAppearance, m.SettingsTextSize, "")
+	if state.interfaceFontRowVisible() {
+		row(settingsAppearance, m.SettingsInterfaceFont, "")
+	}
+	if state.appearanceMode == appearanceCustom || state.canSetTerminalTransparency() || state.options.WindowControls {
+		group(settingsAppearance, m.SettingsSecWindow, m.SettingsSecWindow, "")
+	}
+	if state.options.WindowControls {
+		rowSearch(settingsAppearance, m.SettingsWindowButtons, "", "window buttons traffic lights close minimize maximize titlebar")
+	}
+	if state.appearanceMode == appearanceCustom {
+		row(settingsAppearance, m.Themes.InterfaceBackgroundOpacity, m.Themes.InterfaceOpacityDescription)
+	}
+	if state.canSetTerminalTransparency() {
 		rowSearch(settingsAppearance, m.SettingsTransparency, m.SettingsTransparencyDescription, "opacity transparency translucent")
 		if state.options.WindowBlur {
 			rowSearch(settingsAppearance, m.SettingsTerminalBlur, m.SettingsTerminalBlurDescription, "blur frosted glass")
 		}
 	}
-	rowSearch(settingsAppearance, m.SettingsCorners, "", "round square rounded corner radius")
-	rowSearch(settingsAppearance, m.SettingsIconColor, m.SettingsIconColorDescription, "logo icon taskbar dock tray")
-	rowSearch(settingsAppearance, m.SettingsAnimationsOff, "", "motion animation reduce transition")
-	row(settingsAppearance, m.SettingsTextSize, "")
-	if state.interfaceFontRowVisible() {
-		row(settingsAppearance, m.SettingsInterfaceFont, "")
-	}
-	row(settingsAppearance, m.SettingsToastPosition, "")
-	if !state.terminalOnly {
-		row(settingsAppearance, m.SettingsToolbarPosition, m.SettingsToolbarPositionDescription)
-	}
+	group(settingsAppearance, settingsAppearanceTabsAnchor, m.SettingsSecTabs, "")
 	row(settingsAppearance, m.SettingsTabOrientation, "")
+	row(settingsAppearance, m.SettingsTabIcons, "")
+	row(settingsAppearance, m.SettingsTabHover, "")
 	if state.tabOrientation == tabsHorizontal {
 		row(settingsAppearance, m.SettingsHorizontalTabWidthMode, m.SettingsHorizontalTabWidthModeDescription)
 		row(settingsAppearance, m.SettingsHorizontalTabWidth, m.SettingsHorizontalTabWidthDescription)
@@ -249,67 +509,165 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsAppearance, m.SettingsTabsAutoHide, m.SettingsTabsAutoHideDescription)
 		row(settingsAppearance, m.SettingsTabsGrouping, m.SettingsTabsGroupingDescription)
 	}
-	row(settingsTerminal, m.SettingsTerminalOption, m.SettingsTerminalOptionDescription)
+	if !state.terminalOnly {
+		row(settingsAppearance, m.SettingsToolbarPosition, m.SettingsToolbarPositionDescription)
+	}
+
+	if state.options.SetGlobalToggleShortcut != nil {
+		group(settingsShortcuts, m.ShortcutsGlobalGroup, m.ShortcutsGlobalGroup, "")
+		rowSearch(settingsShortcuts, m.ShortcutGlobalToggle, m.ShortcutGlobalToggleDescription, state.globalToggleLabel()+" global hotkey summon toggle show hide quake 全局 热键 呼出 隐藏 唤出")
+	}
+	if primaryModifier == gfx.ModifierMeta {
+		group(settingsShortcuts, m.ShortcutsDesktopGroup, m.ShortcutsDesktopGroup, "")
+		// The table under the switch shows what each key reaches the remote
+		// as; its rows are found through the switch, by these words.
+		rowSearch(settingsShortcuts, m.ShortcutsDesktopCommandCtrl, m.ShortcutsDesktopCommandCtrlDesc,
+			"remote desktop rdp command cmd ctrl windows copy cut paste select all undo redo find save open new control 远程桌面 复制 剪切 粘贴 全选 撤销 重做 查找 保存 打开 新建 遠端桌面 複製 剪下 貼上 全選 還原 尋找 儲存 開啟 新增")
+	}
+	row(settingsShortcuts, m.ShortcutsTerminalPriority, m.ShortcutsTerminalPriorityDescription)
+	if state.closeTabCtrlW() {
+		row(settingsShortcuts, m.ShortcutsCtrlWCloseTab, m.ShortcutsCtrlWCloseTabDescription)
+	}
+	// The shortcuts in their groups, as the page lists them: each group's
+	// title, then its actions.
+	for _, shortcuts := range shortcutGroups {
+		title := shortcuts.title(state)
+		group(settingsShortcuts, "\x00shortcuts-"+title, title, "")
+		for _, action := range shortcuts.actions {
+			row(settingsShortcuts, state.shortcutActionLabel(action), state.shortcuts.labels[action])
+		}
+	}
+	group(settingsShortcuts, m.Completion.KeysGroup, m.Completion.KeysGroup, "")
+	for _, help := range state.completionKeys() {
+		row(settingsShortcuts, help.label, help.keys+" "+help.description)
+	}
+	// Terminal, in the order and on the sub-pages its page shows them.
+	tab = settingsTabTerminalDisplay
+	group(settingsTerminal, tools.SchemeGroup, tools.SchemeGroup, tools.SchemeDescription)
+	group(settingsTerminal, m.SettingsSecFont, m.SettingsSecFont, "")
 	row(settingsTerminal, m.SettingsTerminalFontSize, "")
+	row(settingsTerminal, tools.LineHeightRow, "")
 	row(settingsTerminal, m.SettingsTerminalFontFamily, "")
 	row(settingsTerminal, tools.FontFallbackRow, tools.FontFallbackEmpty)
 	row(settingsTerminal, m.SettingsTerminalLigatures, m.SettingsTerminalLigaturesDescription)
-	row(settingsTerminal, tools.PaddingRow, "")
-	row(settingsTerminal, tools.TerminalBottomRows, "")
-	row(settingsTerminal, tools.LineHeightRow, "")
-	row(settingsTerminal, tools.GutterRow, "")
-	row(settingsTerminal, tools.OutputLogTimeRow, tools.OutputLogTimeDescription)
+	row(settingsTerminal, m.SettingsTerminalWheelZoom, m.SettingsTerminalWheelZoomDescription)
+	row(settingsTerminal, m.SettingsTerminalCommandBlocks, m.SettingsTerminalCommandBlocksDescription)
+	row(settingsTerminal, tools.IntenseRow, tools.IntenseDescription)
+	group(settingsTerminal, m.SettingsSecCursor, m.SettingsSecCursor, "")
+	row(settingsTerminal, tools.CursorShapeRow, "")
+	row(settingsTerminal, tools.CursorThicknessRow, "")
+	rowSearch(settingsTerminal, tools.CursorTrailRow, tools.CursorTrailDescription, "cursor trail smooth kitty dwell decay threshold 光标平滑 拖尾 驻留防抖 起步阈值 前沿速度 尾随速度")
+	if state.terminalCursorTrail == cursorTrailCustom {
+		row(settingsTerminal, tools.CursorTrailDwellRow, tools.CursorTrailDwellDescription)
+		row(settingsTerminal, tools.CursorTrailThresholdRow, tools.CursorTrailThresholdDescription)
+		row(settingsTerminal, tools.CursorTrailFastRow, tools.CursorTrailFastDescription)
+		row(settingsTerminal, tools.CursorTrailSlowRow, tools.CursorTrailSlowDescription)
+	}
 	row(settingsTerminal, tools.CursorRow, tools.CursorDescription)
 	row(settingsTerminal, tools.CursorProgramRow, tools.CursorProgramDescription)
-	row(settingsTerminal, tools.IntenseRow, tools.IntenseDescription)
+	group(settingsTerminal, m.SettingsSecLayout, m.SettingsSecLayout, "")
+	row(settingsTerminal, tools.PaddingRow, "")
+	row(settingsTerminal, tools.GutterRow, "")
+	rowSearch(settingsTerminal, tools.GutterMillis, "", "毫秒 时间戳 串口 日志 毫秒级 millisecond milliseconds timestamp time serial ms")
 	row(settingsTerminal, m.SettingsTerminalScrollback, m.SettingsTerminalScrollbackDescription)
-	row(settingsTerminal, m.SettingsTerminalClipboard, m.SettingsTerminalClipboardDescription)
+	row(settingsTerminal, m.ScrollbackUnlimited, m.ScrollbackUnlimitedDescription)
+	row(settingsTerminal, m.SettingsTerminalScrollbarSize, "")
+	row(settingsTerminal, tools.MenuWordWrap, tools.WordWrapDescription)
+	row(settingsTerminal, tools.TerminalBottomRows, "")
+	row(settingsTerminal, m.SettingsSixelCompatMode, m.SettingsSixelCompatModeDescription)
+	group(settingsTerminal, tools.BgGroup, tools.BgGroup, "")
+	row(settingsTerminal, tools.BgEnabled, "")
+	row(settingsTerminal, tools.BgRow, tools.BgRowNone)
+	row(settingsTerminal, tools.BgHideApplication, tools.BgHideApplicationDescription)
+	row(settingsTerminal, tools.BgVisibility, "")
+	row(settingsTerminal, tools.BgBlur, "")
+
+	tab = settingsTabTerminalInput
+	group(settingsTerminal, m.SettingsSecKeyboard, m.SettingsSecKeyboard, "")
+	row(settingsTerminal, m.SettingsTerminalOption, m.SettingsTerminalOptionDescription)
+	if platformPastesOnCtrlV() {
+		row(settingsTerminal, tools.CtrlVPasteRow, tools.CtrlVPasteDescription)
+	}
+	group(settingsTerminal, m.SettingsSecMouse, m.SettingsSecMouse, "")
+	row(settingsTerminal, tools.InputClickRow, tools.InputClickDescription)
+	row(settingsTerminal, tools.RightClickPasteRow, tools.RightClickPasteDescription)
+	row(settingsTerminal, tools.MiddleClickPasteRow, tools.MiddleClickPasteDescription)
+	row(settingsTerminal, tools.LinkDetectRow, tools.LinkDetectDescription)
+	row(settingsTerminal, tools.LinkPlainClickRow, tools.LinkPlainClickDescription)
 	row(settingsTerminal, tools.CopyOnSelectRow, "")
 	row(settingsTerminal, tools.WordSeparatorsRow, tools.WordSeparatorsDescription)
-	row(settingsTerminal, tools.RightClickPasteRow, tools.RightClickPasteDescription)
-	row(settingsTerminal, tools.InputClickRow, tools.InputClickDescription)
-	row(settingsTerminal, tools.LinkPlainClickRow, tools.LinkPlainClickDescription)
-	row(settingsTerminal, tools.BellRow, tools.BellDescription)
-	row(settingsTerminal, tools.TabTitleRow, tools.TabTitleDescription)
-	row(settingsTerminal, tools.PasteImageRow, tools.PasteImageDescription)
+	group(settingsTerminal, m.SettingsSecClipboard, m.SettingsSecClipboard, "")
+	row(settingsTerminal, m.SettingsTerminalClipboard, m.SettingsTerminalClipboardDescription)
 	row(settingsTerminal, tools.PasteConfirmRow, tools.PasteConfirmDescription)
 	row(settingsTerminal, m.PasteReview.Interval, m.PasteReview.IntervalDescription)
+	row(settingsTerminal, tools.PasteImageRow, tools.PasteImageDescription)
+
+	tab = settingsTabTerminalBehavior
+	group(settingsTerminal, m.SettingsSecTabs, m.SettingsSecTabs, "")
+	row(settingsTerminal, tools.TabTitleRow, tools.TabTitleDescription)
+	row(settingsTerminal, m.SettingsTabDoubleClick, "")
+	row(settingsTerminal, m.SettingsTabNumbers, "")
+	row(settingsTerminal, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription)
+	row(settingsTerminal, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
+	group(settingsTerminal, m.SettingsSecAlerts, m.SettingsSecAlerts, "")
+	row(settingsTerminal, tools.BellRow, tools.BellDescription)
+	row(settingsTerminal, tools.NotifyRow, tools.NotifyDescription)
+	row(settingsTerminal, tools.LatencyRow, tools.LatencyDescription)
+	group(settingsTerminal, m.SettingsSecConfirm, m.SettingsSecConfirm, "")
 	row(settingsTerminal, tools.CloseConfirmRow, "")
 	row(settingsTerminal, tools.CloseWindowConfirmRow, "")
-	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
-	row(settingsTerminal, tools.NotifyRow, tools.NotifyDescription)
+	row(settingsTerminal, tools.CopyCredentialConfirmRow, "")
+	group(settingsTerminal, m.SettingsSecLocal, m.SettingsSecLocal, "")
+	if localShellSettingVisible() {
+		row(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription)
+		row(settingsTerminal, m.SettingsLocalStartupCommands, m.SettingsLocalStartupDescription)
+	}
+	row(settingsTerminal, m.SettingsLocalStart, m.SettingsLocalStartDescription)
 	row(settingsTerminal, tools.ContainerShellRow, tools.ContainerShellDescription)
 	if state.containerShellMode == containerShellCustom {
 		row(settingsTerminal, tools.ContainerShellCustomRow, tools.ContainerShellCustomDescription)
 	}
+	group(settingsTerminal, m.SettingsSecOutputLog, m.SettingsSecOutputLog, "")
+	if !browserPlatform() {
+		rowSearch(settingsTerminal, tools.AutoLogRow, tools.AutoLogNotice, "自动保存 终端日志 输出日志 串口 自动日志 轮转 分卷 自动儲存 終端日誌 輸出日誌 串列 自動日誌 輪轉 auto save terminal log serial rotation")
+		row(settingsTerminal, tools.AutoLogFolder, "")
+		row(settingsTerminal, tools.AutoLogRetention, tools.AutoLogLimit)
+		row(settingsTerminal, tools.AutoLogSegment, tools.AutoLogSegmentDescription)
+		row(settingsTerminal, tools.AutoLogKeep, tools.AutoLogKeepDescription)
+	}
+	row(settingsTerminal, tools.OutputSaveTimeRow, tools.OutputSaveTimeDescription)
+	row(settingsTerminal, tools.OutputLogTimeRow, tools.OutputLogTimeDescription)
 	group(settingsTerminal, m.FindSettings.Title, m.FindSettings.Title, "")
 	row(settingsTerminal, m.FindSettings.Foreground, "")
 	row(settingsTerminal, m.FindSettings.Background, "")
 	row(settingsTerminal, m.FindSettings.Opacity, "")
 	row(settingsTerminal, m.FindSettings.Origin, "")
+	row(settingsTerminal, m.FindSettings.WrapAround, "")
+	row(settingsTerminal, m.FindSettings.Preview, "")
+
+	tab = settingsTabTerminalAssist
 	group(settingsTerminal, m.Completion.Group, m.Completion.Group, "")
 	row(settingsTerminal, state.messages.History.SuggestRow, state.messages.History.SuggestDescription)
 	row(settingsTerminal, m.Completion.TabCycleRow, m.Completion.TabCycleDescription)
 	row(settingsTerminal, m.Completion.AcceptHintRow, "")
 	row(settingsTerminal, state.messages.History.SettingsRow, state.messages.History.SettingsDescription)
 	row(settingsTerminal, state.messages.History.ClearRow, state.messages.History.ClearDescription)
-	row(settingsTerminal, m.SettingsLocalStart, m.SettingsLocalStartDescription)
-	if localShellSettingVisible() {
-		row(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription)
-		row(settingsTerminal, m.SettingsLocalStartupCommands, m.SettingsLocalStartupDescription)
-	}
-	group(settingsTerminal, tools.SchemeGroup, tools.SchemeGroup, tools.SchemeDescription)
 	group(settingsTerminal, tools.HighlightGroup, tools.HighlightGroup, "")
 	row(settingsTerminal, tools.HighlightEnabled, tools.HighlightEnabledDescription)
 	row(settingsTerminal, tools.HighlightRules, "")
 	row(settingsTerminal, m2.Row, m2.RowDescription)
-	row(settingsTerminal, tools.BgRow, tools.BgRowNone)
-	row(settingsTerminal, tools.BgEnabled, "")
-	row(settingsTerminal, tools.BgHideApplication, tools.BgHideApplicationDescription)
-	row(settingsTerminal, tools.BgVisibility, "")
+	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
+	rowSearch(settingsTerminal, m.Triggers.Group, m.Triggers.Description, "trigger triggers iTerm2")
+	tab = settingsTabNone
 
-	row(settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeoutDescription)
+	// The pages with sections are listed section by section, in the order they
+	// are painted, so the results come in page order.
+	group(settingsConnection, m.SettingsSecHostDefaults, m.SettingsSecHostDefaults, "")
+	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)
+	row(settingsConnection, m.SettingsPromptSSHUsername, m.SettingsPromptSSHUsernameDescription)
 	row(settingsConnection, m.SettingsDefaultSSHPort, m.SettingsDefaultSSHPortDescription)
+	group(settingsConnection, m.SettingsSecReliability, m.SettingsSecReliability, "")
+	row(settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeoutDescription)
 	// The setting is called "SSH liveness probe" now, but the wording users know
 	// it by still finds it. The alias follows the language, as the rest of the
 	// index does.
@@ -319,7 +677,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	rowSearch(settingsConnection, m.SettingsConnectionKeepAlive, "", keepAliveAlias)
 	row(settingsConnection, m.SettingsConnectionReconnect, m.SettingsConnectionReconnectDescription)
+	row(settingsConnection, m.SettingsShare, m.SettingsShareDescription)
 	row(settingsConnection, m.SettingsSSHDebugLog, m.SettingsSSHDebugLogDescription)
+	group(settingsConnection, m.SettingsSecLifecycle, m.SettingsSecLifecycle, "")
 	// The row is named for when the choice acts; users look for the tab it
 	// closes, so the words for that still find it.
 	closeOnEndAlias := "close tab exit"
@@ -330,8 +690,28 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		closeOnEndAlias = "關閉分頁 自動關閉 結束"
 	}
 	rowSearch(settingsConnection, m.SettingsCloseOnEnd, "", closeOnEndAlias)
-	row(settingsConnection, m.SettingsShare, m.SettingsShareDescription)
 	row(settingsConnection, m.SettingsRestore, m.SettingsRestoreDescription)
+	row(settingsConnection, m.SettingsStartupEnable, m.SettingsStartupEnableDescription)
+	row(settingsConnection, m.SettingsStartupRow, m.SettingsStartupDescription)
+	row(settingsConnection, m.SettingsStartupReuse, m.SettingsStartupReuseDescription)
+	monitorAutoAlias := "resource monitor auto open"
+	switch state.language {
+	case i18n.Chinese:
+		monitorAutoAlias = "资源监控 自动打开 随连接"
+	case i18n.TraditionalChinese:
+		monitorAutoAlias = "資源監控 自動開啟 隨連線"
+	}
+	rowSearch(settingsConnection, m.SettingsMonitorAutoOpen, "", monitorAutoAlias)
+	group(settingsConnection, m.SettingsSecProxy, m.SettingsSecProxy, "")
+	row(settingsConnection, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
+	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)
+	// The profiles and the tags are each a row of their own that opens their
+	// list; the list's buttons are found by the row.
+	rowSearch(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription,
+		state.messages.SettingsManage+" "+state.messages.ProxyProfiles.Add)
+	group(settingsConnection, m.SettingsSecSSH, m.SettingsSecSSH, "")
+	row(settingsConnection, m.SettingsSSHSavePasswordByDefault, "")
+	row(settingsConnection, m.SettingsSSHAcceptNewHostKeys, m.SettingsSSHAcceptNewHostKeysDescription+" accept-new known_hosts")
 	// The agent row is found by the password managers whose keys it offers,
 	// which its label never names.
 	agentAlias := "1Password Bitwarden ssh-agent SSH_AUTH_SOCK"
@@ -342,57 +722,188 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		agentAlias += " 金鑰 密碼管理器"
 	}
 	rowSearch(settingsConnection, m.SettingsSSHAgent, m.SettingsSSHAgentDescription, agentAlias)
-	row(settingsConnection, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
-	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)
-	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)
-	group(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription)
-	row(settingsConnection, state.messages.SSHSync.ToggleRow, state.messages.SSHSync.ToggleDescription)
-	row(settingsConnection, state.messages.SSHSync.FileRow, "")
-	row(settingsConnection, state.messages.SSHSync.NowRow, "")
-	group(settingsConnection, m.HostTags.Group, m.HostTags.Group, "")
+	row(settingsConnection, m.SettingsSSHBrowser, m.SettingsSSHBrowserDescription)
+	if !browserPlatform() {
+		row(settingsConnection, state.messages.SSHSync.ToggleRow, state.messages.SSHSync.ToggleDescription)
+		row(settingsConnection, state.messages.SSHSync.FileRow, "")
+		row(settingsConnection, state.messages.SSHSync.NowRow, "")
+	}
+	row(settingsConnection, m.SettingsShellIntegration, m.SettingsShellIntegrationDescription)
+	// The section and its one row share the name; the row's entry finds both.
+	rowSearch(settingsConnection, m.HostTags.Group, "", state.messages.SettingsManage+" "+m.HostTags.Add)
+	group(settingsConnection, m.SettingsSecX11, m.SettingsSecX11, "")
+	rowSearch(settingsConnection, m.X11Server, m.X11ServerDescription, "X11 内置 外置 服务端 built-in external server")
+	rowSearch(settingsConnection, m.X11RemoteAccess, m.X11RemoteDescription, "X11 display TCP remote access WSL Docker VcXsrv X410 xauth 远程 显示 遠端")
+	// The display and the devices it lets in are shown while access is on.
+	if state.x11RemoteMode != x11RemoteOff {
+		row(settingsConnection, m.X11RemoteDisplay, "")
+		if len(state.x11AllowedHosts) > 0 {
+			row(settingsConnection, m.X11RemoteAllowedDevices, strings.Join(state.x11AllowedHosts, ", "))
+		}
+	}
+	group(settingsConnection, m.SettingsSSHNewHostDefaults, m.SettingsSSHNewHostDefaults, m.SettingsSSHNewHostDefaultsDescription)
+	row(settingsConnection, tools.X11Forward, "")
+	row(settingsConnection, tools.AgentForward, "")
+	row(settingsConnection, tools.ShareTabs, "")
+	row(settingsConnection, m.History.HostNoRecord, "")
+	row(settingsConnection, tools.AutoRecord, "")
+	row(settingsConnection, tools.IdleKeepAliveField, "")
 
-	group(settingsFiles, tools.FilesPanelGroup, tools.FilesPanelGroup, "")
+	group(settingsFiles, m.SettingsSecSFTPPanel, m.SettingsSecSFTPPanel, "")
 	row(settingsFiles, tools.FilesPanelAutoOpen, "")
-	row(settingsFiles, tools.FilesTransferAutoOpen, "")
-	row(settingsFiles, tools.FilesClearCompleted, tools.FilesClearCompletedDescription)
 	row(settingsFiles, tools.FilesFollow, tools.FilesFollowDescription)
 	row(settingsFiles, tools.FilesTerminalFollow, tools.FilesTerminalFollowDescription)
 	row(settingsFiles, tools.FilesFollowSetup, tools.FilesFollowSetupDescription)
-	group(settingsFiles, tools.FilesWindowGroup, tools.FilesWindowGroup, "")
-	row(settingsFiles, tools.FilesDefaultSort, tools.FilesDefaultSortDescription)
-	row(settingsFiles, tools.FilesWindowOrder, tools.FilesWindowOrderDescription)
-	row(settingsFiles, tools.FilesOpenMode, tools.FilesOpenModeDescription)
+	group(settingsFiles, m.SettingsSecDualPane, m.SettingsSecDualPane, "")
 	row(settingsFiles, tools.FilesDirectoryTree, "")
-	group(settingsFiles, tools.FilesCommonGroup, tools.FilesCommonGroup, "")
+	row(settingsFiles, tools.FilesPinnedTab, tools.FilesPinnedTabDescription)
+	group(settingsFiles, m.SettingsSecFileList, m.SettingsSecFileList, "")
 	row(settingsFiles, tools.FilesPathStyle, tools.FilesPathDescription)
 	row(settingsFiles, tools.FilesColumns, tools.FilesColumnsDescription)
+	row(settingsFiles, tools.FilesDefaultSort, tools.FilesDefaultSortDescription)
+	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
 	row(settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimitDescription)
+	group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
 	row(settingsFiles, tools.FilesEditor, tools.FilesEditorDescription)
 	if state.customEditorSettingVisible() {
 		row(settingsFiles, tools.FilesCustomEditor, tools.FilesEditorCustomDescription)
 	}
+	group(settingsFiles, m.SettingsSecTransfer, m.SettingsSecTransfer, "")
+	row(settingsFiles, tools.FilesTransferAutoOpen, "")
+	row(settingsFiles, tools.FilesClearCompleted, tools.FilesClearCompletedDescription)
+	row(settingsFiles, tools.FilesParallel, "")
+	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)
+	row(settingsFiles, tools.FilesCompressFolders, tools.FilesCompressFoldersDescription)
+	row(settingsFiles, tools.FilesDropRZ, tools.FilesDropRZDescription)
+	group(settingsFiles, m.SettingsSecDownload, m.SettingsSecDownload, "")
 	row(settingsFiles, tools.FilesDownloadDirectory, tools.FilesDownloadAskDescription)
 	if state.sftpDownloadDirectory != "" {
 		row(settingsFiles, tools.FilesReceiveQuiet, tools.FilesReceiveQuietDescription)
 	}
 	row(settingsFiles, tools.FilesSZOverwrite, tools.FilesSZOverwriteDescription)
 	row(settingsFiles, tools.FilesDownloadByHostDate, tools.FilesDownloadByHostDateDescription)
-	row(settingsFiles, tools.FilesParallel, "")
-	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)
 
+	tab = settingsTabAIProviders
+	group(settingsAssistant, ai.AIDefaultModelGroup, ai.AIDefaultModelGroup, "")
+	rowSearch(settingsAssistant, ai.AIDefaultModelRow, ai.AIDefaultModelDesc, ai.AIDefaultModelGroup)
+	row(settingsAssistant, ai.ProvidersTitle, ai.Description)
+	if state.ai.storeErr == nil {
+		row(settingsAssistant, ai.ProviderAdd, ai.ProviderImport)
+	}
+	if provider, ok := state.aiSelectedProvider(); ok && store.IsCLIKind(provider.Kind) {
+		group(settingsAssistant, ai.CLIAuthTitle, ai.CLIAuthTitle, "")
+		// The row is named for the provider, whose name may be any word on the
+		// page: the result says what the row is for, and opens it by a name of
+		// its own. The words of its buttons find it too.
+		actions := ai.CLIAuthLogin + " " + ai.CLIAuthRecheck
+		if cliHasDeviceLogin(provider.Kind) {
+			actions += " " + ai.CLIAuthDevice
+		}
+		add(settingsEntry{category: settingsAssistant, label: ai.CLIAuthTitle + " · " + provider.Name, search: provider.Name + " " + actions,
+			anchor: settingsCLIAuthAnchor})
+	}
+	row(settingsAssistant, ai.ModelsTitle, "")
+	if provider, ok := state.aiSelectedProvider(); ok && state.ai.storeErr == nil {
+		// Named for the provider, the row opens by a name of its own, so a
+		// provider renamed under the words keeps it chosen.
+		add(settingsEntry{category: settingsAssistant, label: fmt.Sprintf(ai.ModelsOfFmt, provider.Name), search: ai.ModelsRefresh + " " + ai.ModelsProbeAll,
+			anchor: settingsModelsAnchor})
+		if total, _ := state.aiModelsOf(provider.ID); total > 0 {
+			row(settingsAssistant, ai.ModelSearchPH, "")
+			sorts := strings.Join([]string{ai.ModelSortDefault, ai.ModelSortLatencyAsc, ai.ModelSortLatencyDesc, ai.ModelSortNameAsc}, " ")
+			filters := strings.Join([]string{ai.ModelFilterAll, ai.ModelFilterEnabled, ai.ModelDefault}, " ")
+			if state.ai.cfg.modelsStacked {
+				// A narrow page stacks the filter over the sort: each row is
+				// found by what it holds.
+				add(settingsEntry{category: settingsAssistant, label: ai.ModelFilterAll + " / " + ai.ModelFilterEnabled + " / " + ai.ModelDefault,
+					search: filters, anchor: settingsModelFilterAnchor})
+				rowSearch(settingsAssistant, ai.ModelSortLabel, "", sorts)
+			} else {
+				// The filter's choices are found too, on the row that holds it.
+				rowSearch(settingsAssistant, ai.ModelSortLabel, "", sorts+" "+filters)
+			}
+			if filtered := len(state.aiFilteredModels(provider.ID)); filtered > aiModelPreviewSize {
+				// Named as the button reads now.
+				if state.ai.cfg.modelsExpanded {
+					row(settingsAssistant, ai.ModelCollapse, "")
+				} else {
+					row(settingsAssistant, ai.ModelExpandAll, "")
+				}
+			}
+		}
+		row(settingsAssistant, ai.ModelAdd, ai.ModelAddPH)
+	}
+	tab = settingsTabAIBehavior
+	group(settingsAssistant, m.SettingsSecChat, m.SettingsSecChat, "")
+	row(settingsAssistant, ai.ContextLines, ai.ContextLinesDesc)
+	row(settingsAssistant, ai.AttachmentTextLimit, ai.AttachmentTextLimitDesc)
+	row(settingsAssistant, ai.SendKey, "")
+	row(settingsAssistant, ai.Instructions, ai.InstructionsDesc)
+	group(settingsAssistant, m.SettingsSecHistory, m.SettingsSecHistory, "")
+	row(settingsAssistant, ai.History, ai.HistoryDesc)
+	row(settingsAssistant, ai.ClearHistory, ai.ClearHistoryDesc)
+	tab = settingsTabAISafety
+	group(settingsAssistant, m.SettingsSecRun, m.SettingsSecRun, "")
+	row(settingsAssistant, ai.AutoRun, ai.AutoRunDesc)
+	row(settingsAssistant, ai.MaxSteps, ai.MaxStepsDesc)
+	row(settingsAssistant, ai.TargetLimit, ai.TargetLimitDesc)
+	group(settingsAssistant, m.SettingsSecPrivacy, m.SettingsSecPrivacy, "")
+	row(settingsAssistant, ai.Redact, ai.RedactDesc)
+	tab = settingsTabNone
+
+	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, "")
+	row(settingsMCP, ai.MCPEnable, ai.MCPEnableDesc)
+	group(settingsMCP, ai.MCPSecConnect, ai.MCPSecConnect, "")
+	// The two ways a client connects are the choice's options, and what they
+	// were called as sections still finds it.
+	rowSearch(settingsMCP, ai.MCPSecConnectVia, ai.MCPHTTPDescription+" "+ai.AgentsDescription, ai.MCPHTTPTitle+" "+ai.AgentsTitle+" stdio http mcp-serve")
+	// The command a client runs is asked for only when it starts the server.
+	if state.ai.cfg.mcpVia == mcpViaStdio {
+		rowSearch(settingsMCP, ai.AgentCommandPath, ai.AgentCommandPathDesc, "命令路径 command path mcp-serve")
+	}
+	row(settingsMCP, ai.MCPConfig, ai.MCPConfigDesc)
+	group(settingsMCP, ai.MCPSecPermissions, ai.MCPSecPermissions, "")
+	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
+	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
+	rowSearch(settingsMCP, ai.MCPHostTerminals, ai.MCPHostTerminalsDesc, "terminal_sudo_exec terminal_shell_open terminal_shell_send")
+	group(settingsMCP, ai.MCPSecScope, ai.MCPSecScope, "")
+	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
+	row(settingsMCP, ai.AgentTransfer, ai.AgentTransferDesc)
+	group(settingsMCP, ai.MCPSecService, ai.MCPSecService, "")
+	row(settingsMCP, ai.MCPListenHost, ai.MCPListenHostDesc)
+	row(settingsMCP, ai.MCPPort, ai.MCPPortDesc)
+	row(settingsMCP, ai.MCPEndpoint, "")
+	row(settingsMCP, ai.MCPToken, ai.MCPTokenDesc)
+	// The folder serves the HTTP server's transfers; its name alone heads the
+	// page's row, and the server's name finds it too.
+	group(settingsMCP, ai.MCPTransferDirectory, ai.MCPTransferDirectory, ai.MCPTransferDirectoryDesc+" HTTP MCP")
+	group(settingsMCP, ai.MCPSecActivity, ai.MCPSecActivity, "")
+	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
+
+	group(settingsSecurity, m.AppLock.SettingsTitle, m.AppLock.SettingsTitle, "")
 	rowSearch(settingsSecurity, m.AppLock.Protection, m.AppLock.SettingsDescription, "master password lock unlock 锁屏 主密码")
 	row(settingsSecurity, m.AppLock.ChangePassword, "")
 	rowSearch(settingsSecurity, m.AppLock.SystemTitle, m.AppLock.SystemDescription, "Windows Hello Touch ID fingerprint biometric 系统解锁 指纹")
+	group(settingsSecurity, m.SessionLogs.SettingsGroup, m.SessionLogs.SettingsGroup, "")
 	row(settingsSecurity, m.SessionLogs.SettingsCaptureRow, m.SessionLogs.SettingsCaptureDescription)
 	row(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.SettingsStorageDescription)
-	row(settingsSecurity, m.SessionLogs.ClearUnfavorited, m.SessionLogs.ClearUnfavoritedPrompt)
-	row(settingsSecurity, m.SessionLogs.ClearAll, m.SessionLogs.ClearAllPrompt)
-	row(settingsSecurity, m.SettingsVault, m.SettingsVaultEmpty)
+	// The two clear buttons sit on the storage row: they are found by their
+	// words and open that row.
+	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearUnfavorited, m.SessionLogs.ClearUnfavoritedPrompt)
+	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearAll, m.SessionLogs.ClearAllPrompt)
+	rowSearch(settingsSecurity, m.VaultSSHAgentToggle, m.VaultSSHAgentDescription, "ssh-agent vault SSH_AUTH_SOCK git lazygit sign key agent")
+	if state.secrets.vault != nil {
+		row(settingsSecurity, m.SettingsVault, m.SettingsVaultEmpty)
+	}
 
-	row(settingsBackup, tools.BackupExportRow, tools.BackupExportDescription)
+	tab = settingsTabBackupSync
+	group(settingsBackup, tools.BackupGroupSync, tools.BackupGroupSync, "")
 	row(settingsBackup, tools.SyncRow, tools.SyncRowNone)
+	group(settingsBackup, m.SettingsSecSyncStatus, m.SettingsSecSyncStatus, "")
 	row(settingsBackup, tools.SyncAuto, tools.SyncAutoDescription)
 	row(settingsBackup, tools.SyncRunRow, tools.SyncRunNever)
+	tab = settingsTabBackupScope
+	group(settingsBackup, tools.SyncScopeGroup, tools.SyncScopeGroup, tools.SyncScopeDescription)
 	for _, entry := range [...]struct{ label, description string }{
 		{tools.SyncScopeHosts, tools.SyncScopeHostsDescription},
 		{tools.SyncScopeSettings, tools.SyncScopeSettingsDescription},
@@ -409,58 +920,32 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	} {
 		row(settingsBackup, entry.label, entry.description)
 	}
-
-	row(settingsAssistant, ai.ProvidersTitle, ai.Description)
-	row(settingsAssistant, ai.ModelsTitle, "")
-	row(settingsAssistant, ai.AutoRun, ai.AutoRunDesc)
-	row(settingsAssistant, ai.MaxSteps, ai.MaxStepsDesc)
-	row(settingsAssistant, ai.TargetLimit, ai.TargetLimitDesc)
-	row(settingsAssistant, ai.ContextLines, ai.ContextLinesDesc)
-	row(settingsAssistant, ai.SendKey, "")
-	row(settingsAssistant, ai.Redact, ai.RedactDesc)
-	row(settingsAssistant, ai.History, ai.HistoryDesc)
-	row(settingsAssistant, ai.ClearHistory, ai.ClearHistoryDesc)
-
-	row(settingsMCP, ai.MCPEnable, ai.MCPEnableDesc)
-	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, ai.MCPHTTPDescription)
-	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
-	row(settingsMCP, ai.MCPEndpoint, "")
-	row(settingsMCP, ai.MCPToken, ai.MCPTokenDesc)
-	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
-	group(settingsMCP, ai.AgentsTitle, ai.AgentsTitle, ai.AgentsDescription)
-	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
-	row(settingsMCP, ai.AgentConfig, "")
-	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
-
-	if state.options.SetGlobalToggleShortcut != nil {
-		rowSearch(settingsShortcuts, m.ShortcutGlobalToggle, m.ShortcutGlobalToggleDescription, "global hotkey summon toggle show hide quake 全局 热键 呼出 隐藏 唤出")
-	}
-	row(settingsShortcuts, m.ShortcutsTerminalPriority, m.ShortcutsTerminalPriorityDescription)
-	if primaryModifier == gfx.ModifierMeta {
-		rowSearch(settingsShortcuts, m.ShortcutsDesktopCommandCtrl, m.ShortcutsDesktopCommandCtrlDesc, "remote desktop rdp command cmd ctrl windows copy paste save open new redo control 远程桌面 复制 粘贴 保存 打开 新建 重做")
-	}
-	for action := shortcutAction(1); action < shortcutActionCount; action++ {
-		row(settingsShortcuts, state.shortcutActionLabel(action), state.shortcuts.labels[action])
-	}
-	for _, help := range state.completionKeys() {
-		row(settingsShortcuts, help.label, help.keys+" "+help.description)
-	}
+	tab = settingsTabBackupFile
+	group(settingsBackup, tools.BackupGroupFile, tools.BackupGroupFile, "")
+	row(settingsBackup, tools.BackupExportRow, tools.BackupExportDescription)
+	tab = settingsTabNone
 
 	about := m.About
+	if !updatesManagedByServer() {
+		row(settingsUpdates, tools.GeneralUpdateSource, tools.GeneralUpdateSourceDescription)
+		row(settingsUpdates, tools.GeneralUpdateStartup, tools.GeneralUpdateStartupDescription)
+		row(settingsUpdates, tools.GeneralUpdate, tools.GeneralUpdateDescription)
+	}
+	group(settingsUpdates, tools.ChangelogTitle, tools.ChangelogTitle, "")
+
 	facts := aboutFacts()
+	// The copy row heads the page, above the facts it copies.
+	group(settingsAbout, about.InfoTitle, about.CopyRow, "")
 	row(settingsAbout, about.Version, facts.versionText)
 	row(settingsAbout, about.Platform, facts.platform)
 	row(settingsAbout, about.Build, facts.buildText(about))
 	row(settingsAbout, about.Runtime, facts.runtime)
-	group(settingsAbout, about.InfoTitle, about.CopyRow, "")
-	group(settingsAbout, about.UpdateTitle, about.UpdateTitle, "")
-	row(settingsAbout, tools.GeneralUpdateSource, tools.GeneralUpdateSourceDescription)
-	row(settingsAbout, tools.GeneralUpdateStartup, tools.GeneralUpdateStartupDescription)
-	row(settingsAbout, tools.GeneralUpdate, tools.GeneralUpdateDescription)
+	group(settingsAbout, about.CommunityTitle, about.CommunityTitle, "")
 	row(settingsAbout, about.QQ, about.QQDescription)
 	row(settingsAbout, about.WeChat, about.WeChatDescription)
 	row(settingsAbout, about.Discord, "")
 	row(settingsAbout, about.Issues, "")
+	group(settingsAbout, about.ProjectTitle, about.ProjectTitle, "")
 	row(settingsAbout, about.Repo, "")
 	row(settingsAbout, about.Docs, "")
 	row(settingsAbout, about.Viva, "")
@@ -479,8 +964,13 @@ func (state *State) previewSettingsResult(index int) {
 	// the setting after the layout, and starting from the current offset avoids
 	// showing the top of the category first.
 	previous := state.settingsScroll
-	if state.settingsCategory != entry.category {
+	// A result is a row of the page, which a sheet would cover, and the
+	// page's own filter would hide the row the result names.
+	state.closeSettingsSheet()
+	state.clearShortcutFilter()
+	if state.settingsCategory != entry.category || state.settingsSubTab() != entry.tab {
 		state.selectSettingsCategory(entry.category)
+		state.previewSettingsTab(entry.tab)
 		state.settingsScroll = previous
 	}
 	view.jump = entry.anchor
@@ -504,7 +994,19 @@ func (state *State) openSettingsResult() {
 	}
 	entry := view.results[index]
 	state.clearSettingsSearch()
+	state.closeSettingsSheet()
+	state.clearShortcutFilter()
 	state.selectSettingsCategory(entry.category)
+	state.selectSettingsTab(entry.tab)
+	// A setting with a demo opens with it playing: what the search found is
+	// shown, not only named. Any other result closes the demo that was open.
+	state.closeSettingsDemo()
+	if demo := state.settingsDemoFor(entry.anchor); demo != settingsDemoNone {
+		state.openSettingsDemo(demo)
+		// The keyboard stays in the search box, which is not the row; only
+		// moving it from there closes the demo.
+		state.settings.demo.focus = hitSettingsSearch
+	}
 	view.jump = entry.anchor
 	view.locate = entry.anchor
 	view.locateSticky = false
@@ -552,8 +1054,8 @@ func (state *State) revealSettingsResult() {
 	if view.selected < 0 || view.navView <= 0 {
 		return
 	}
-	top := float32(view.selected) * settingsNavResultStep
-	bottom := top + settingsNavResultHeight
+	top := float32(view.selected) * settingsNavResultStep()
+	bottom := top + settingsNavResultHeight()
 	view.navMotion = gfx.Motion{} // a reveal is a jump, not a wheel
 	switch {
 	case top < view.navScroll:
@@ -574,9 +1076,15 @@ func (state *State) clickSettingsCategory(id gfx.ID) bool {
 		state.previewSettingsResult(item(id))
 		return true
 	case id.Scope() == hitSettingsCategoryList:
-		// Choosing a category leaves the search.
+		// Choosing a category leaves the search. The category a sheet covers
+		// shows its page again, where it was.
+		category := settingsCategory(uint32(item(id)))
+		if category == state.settingsCategory && state.settingsSheetShown() {
+			state.closeSettingsSheet()
+			return true
+		}
 		state.clearSettingsSearch()
-		state.selectSettingsCategory(settingsCategory(uint32(item(id))))
+		state.selectSettingsCategory(category)
 		state.settingsScroll = 0
 		state.settings.pageMotion = gfx.Motion{}
 		return true
@@ -612,7 +1120,7 @@ func (state *State) settingsSearchKey(event gfx.KeyEvent) (gfx.EventResult, bool
 		if !state.settingsSearching() || state.settings.count == 0 {
 			return gfx.EventResult{}, false
 		}
-		rows := max(int(state.settings.navView/settingsNavResultStep), 1)
+		rows := max(int(state.settings.navView/settingsNavResultStep()), 1)
 		delta := 1
 		switch event.Key {
 		case gfx.KeyUp:
@@ -634,7 +1142,7 @@ func (state *State) paintSettingsSearchResults(page *settingsPage) {
 	view := &state.settings
 	if view.count == 0 {
 		ui.Paragraph(view.empty, 0).FontSize(metrics.FontSizeS).Color(state.pal.muted).
-			LineHeight(18).MarginSides(14, 14, 10, 12)
+			MarginSides(14, 14, 10, 12)
 		return
 	}
 	ui.Column().Gap(settingsNavEntryGap).MarginSides(0, 0, 8, 0).Shrink(0).Children(func() {
@@ -656,9 +1164,12 @@ func (page *settingsPage) searchResultRow(index int, id gfx.ID, entry settingsEn
 	case hovered:
 		foreground, background = pal.text, pal.surfaceSoft
 	}
-	row := ui.Row().Height(settingsNavResultHeight).Shrink(0).MarginX(12).
+	row := ui.Row().Height(settingsNavResultHeight()).Shrink(0).MarginX(12).
 		PadSides(0, 10, 0, 12).Gap(12).Items(ui.Center).Radius(radius.control).Background(background)
 	category := page.state.settingsCategoryName(entry.category)
+	if entry.tab != settingsTabNone {
+		category += " › " + page.state.settingsTabLabel(entry.tab)
+	}
 	page.hitOn(row, id, entry.label, gfx.HitOptions{
 		Role: gfx.RoleMenuItem, Selected: selected, SkipTab: true, SkipFocus: true,
 		Description: category, PosInSet: int32(index + 1), SetSize: int32(page.state.settings.count),
@@ -666,8 +1177,8 @@ func (page *settingsPage) searchResultRow(index int, id gfx.ID, entry settingsEn
 	row.Children(func() {
 		ui.Icon(lucideIcons[entry.category.icon()]).Color(foreground).Shrink(0)
 		ui.Column().Grow(1).Shrink(1).Gap(1).Children(func() {
-			ui.Text(entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(foreground).LineHeight(21).Ellipsis()
-			ui.Text(category).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).Ellipsis()
+			ui.Text(entry.label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(foreground).Ellipsis()
+			ui.Text(category).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis()
 		})
 	})
 }
@@ -694,8 +1205,8 @@ func (state *State) paintSettingsLocate(canvas *gfx.Canvas, page *settingsPage) 
 			canvas.RequestFrameIn(settingsLocateHold)
 		}
 		if now >= view.locateUntil {
-			view.locate = ""
-			view.locateArmed, view.locateUntil = false, 0
+			// The ring has ended; the name stays so the page can go on
+			// following the row until the reader moves it.
 			return
 		}
 	}

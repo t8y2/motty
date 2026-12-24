@@ -301,38 +301,8 @@ func transferOrderTime(group int, snapshot *sftpclient.TransferSnapshot) time.Ti
 	return snapshot.QueuedAt
 }
 
-// moreThanOneServer says the visible tasks come from more than one server, so
-// naming them is worth a row each.
-func (center *transferCenter) moreThanOneServer() bool {
-	first := ""
-	seen := false
-	for index := range center.entries {
-		entry := &center.entries[index]
-		if entry.removed {
-			continue
-		}
-		label := center.entryHostLabel(entry)
-		if label == "" {
-			continue
-		}
-		if !seen {
-			first, seen = label, true
-			continue
-		}
-		if label != first {
-			return true
-		}
-	}
-	return false
-}
-
 func (center *transferCenter) rebuildRows() {
-	defer center.locateFolder()
 	center.rows = center.rows[:0]
-	// With every server in view, name each one inside a section: the history of
-	// two servers otherwise reads as one list and the reader cannot tell whose
-	// task is whose. A single chosen server needs no headers.
-	byHost := center.host == nil && center.moreThanOneServer()
 	for _, group := range transferGroups {
 		section := &center.groups[group]
 		if len(section.members) == 0 || center.filter != transferFilterAll && center.filter != group {
@@ -342,33 +312,12 @@ func (center *transferCenter) rebuildRows() {
 		if section.collapsed {
 			continue
 		}
-		if !byHost {
-			for _, index := range section.members {
-				center.rows = append(center.rows, transferRow{group: group, entry: index})
-			}
-			continue
-		}
-		members := slices.Clone(section.members)
-		slices.SortStableFunc(members, func(a, b int) int {
-			left, right := center.entryHostLabel(&center.entries[a]), center.entryHostLabel(&center.entries[b])
-			if left != right {
-				return strings.Compare(left, right)
-			}
-			return compareTransferOrder(group, &center.entries[a], &center.entries[b])
-		})
-		last := ""
-		for _, index := range members {
-			label := center.entryHostLabel(&center.entries[index])
-			if label != "" && label != last {
-				center.rows = append(center.rows, transferRow{
-					group: group, entry: -1, host: label, hostHeader: true,
-					hostKey: center.hostHeaderKey(group, label),
-				})
-				last = label
-			}
+		// Keep the section's time order across hosts, just like the compact card.
+		for _, index := range section.members {
 			center.rows = append(center.rows, transferRow{group: group, entry: index})
 		}
 	}
+	center.locateFolder()
 }
 
 func (state *State) transferFilterLabels() [transferFilterCount]string {
@@ -397,12 +346,21 @@ func (state *State) updateTransferSearch() {
 func (state *State) captureViewTransferBatch(view *sftpView, policy sftpclient.ExistingPolicy) transferBatch {
 	center := &state.transfers
 	batch := transferBatch{policy: policy, filter: transferFilterAll, view: view}
+	var upload uploadBatchRef
 	for index := range center.entries {
 		entry := &center.entries[index]
 		if entry.owner != view {
 			continue
 		}
 		if transferRetryEligible(entry, policy != sftpclient.ExistingFail) {
+			// A Save As decision applies to just that file. Only conflicts
+			// from the same upload batch can share an automatic prompt.
+			ref := view.uploadBatches[entry.snapshot.ID]
+			if len(batch.targets) == 0 {
+				upload = ref
+			} else if upload.worker != view.worker || ref != upload {
+				continue
+			}
 			batch.targets = append(batch.targets, transferTarget{
 				entry.id, entry.owner, entry.owner.worker, entry.snapshot.ID,
 				entry.snapshot.QueueOrder, entry.snapshot.QueuedAt,
@@ -422,9 +380,13 @@ func (state *State) captureViewTransferBatch(view *sftpView, policy sftpclient.E
 func (state *State) captureTransferBatch(policy sftpclient.ExistingPolicy) transferBatch {
 	center := &state.transfers
 	batch := transferBatch{policy: policy, host: center.host, filter: center.filter}
+	removed := 0
 	for index := range center.entries {
 		entry := &center.entries[index]
 		if center.shows(entry) && transferRetryEligible(entry, policy != sftpclient.ExistingFail) {
+			if entry.snapshot.Conflict == sftpclient.DestinationRemoved {
+				removed++
+			}
 			batch.targets = append(batch.targets, transferTarget{
 				entry.id, entry.owner, entry.owner.worker, entry.snapshot.ID,
 				entry.snapshot.QueueOrder, entry.snapshot.QueuedAt,
@@ -435,6 +397,11 @@ func (state *State) captureTransferBatch(policy sftpclient.ExistingPolicy) trans
 	batch.action = m.Replace
 	if policy == sftpclient.ExistingResume {
 		batch.action = m.Resume
+	} else if policy == sftpclient.ExistingReplace && removed > 0 {
+		batch.action = m.ReplaceOrRecreate
+		if removed == len(batch.targets) {
+			batch.action = m.Recreate
+		}
 	}
 	batch.title = fmt.Sprintf(m.ConfirmBatchFmt, batch.action, len(batch.targets))
 	batch.description = fmt.Sprintf(m.BatchScopeFmt, center.scopeLabel)
@@ -475,7 +442,11 @@ func (state *State) dispatchTransferBatch(batch transferBatch) {
 			retried = true
 			target.owner.errorText = ""
 			if target.owner.detached != nil && entry.snapshot.Operation == sftpclient.OperationDownload {
-				target.owner.detached.localRefresh = true
+				for _, tab := range target.owner.detached.allTabs() {
+					if tab.isLocal() {
+						tab.localRefresh = true
+					}
+				}
 			}
 			target.owner.invalidateDetached()
 		}
@@ -546,5 +517,5 @@ func (state *State) clickTransferBulk(id gfx.ID) bool {
 }
 
 func transferSnapshotConflict(snapshot sftpclient.TransferSnapshot) bool {
-	return snapshot.State == sftpclient.TransferFailed && strings.Contains(snapshot.Error, sftpclient.ErrDestinationExists.Error())
+	return snapshot.State == sftpclient.TransferFailed && snapshot.Conflict != sftpclient.NoConflict
 }

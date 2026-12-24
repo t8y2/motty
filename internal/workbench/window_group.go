@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
 
@@ -18,6 +19,7 @@ import (
 // Group is the windows of a process.
 type Group struct {
 	protection    *applicationProtection
+	totp          totpWindows
 	sshDebugLog   atomic.Bool
 	mu            sync.Mutex
 	members       []*State
@@ -26,7 +28,11 @@ type Group struct {
 	shares        *localProxyManager
 	// remoteClip is the server files the user copied, from any window. The
 	// system clipboard cannot name a server path, so the process keeps them.
-	remoteClip sftpClipboard
+	remoteClip    sftpClipboard
+	clipboardHold desktopClipboardHold
+	// desktopPromise is the remote desktop file promise on the system
+	// clipboard, shared so another window's desktop can paste it.
+	desktopPromise desktopPromisedClipboard
 	// primaryOwner is the terminal that last claimed the process-wide selection.
 	primaryOwner terminalPrimaryOwner
 	// reportProgress is what the desktop is told about the work the windows are
@@ -35,10 +41,39 @@ type Group struct {
 	reportProgress   func(active int, fraction float32)
 	progressStep     int
 	progressReported bool
+	// x11Remote is the built-in X11 server's TCP listener, which belongs to the
+	// process rather than to one window: every window of the group shares it.
+	x11Remote *x11RemoteManager
+	// autoStartForwardsClaimed is set by the first window that loads the saved
+	// forwards, so later windows do not start the same listeners again.
+	autoStartForwardsClaimed bool
 }
 
 // NewGroup returns an empty group.
-func NewGroup() *Group { return &Group{} }
+func NewGroup() *Group {
+	group := &Group{}
+	group.x11Remote = newX11RemoteManager(group, nil)
+	return group
+}
+
+// claimAutoStartForwards reports whether the calling window is the first in
+// this process to start the saved auto-start forwards.
+func (group *Group) claimAutoStartForwards() bool {
+	group.mu.Lock()
+	defer group.mu.Unlock()
+	if group.autoStartForwardsClaimed {
+		return false
+	}
+	group.autoStartForwardsClaimed = true
+	return true
+}
+
+// empty reports whether no window of the group is open.
+func (group *Group) empty() bool {
+	group.mu.Lock()
+	defer group.mu.Unlock()
+	return len(group.members) == 0
+}
 
 // remoteClipboard returns the server files the user copied last.
 func (group *Group) remoteClipboard() sftpClipboard {
@@ -261,44 +296,52 @@ func (state *State) dropStates() []*State {
 	return states
 }
 
-// fileDropWindowAt is the server window under a screen point, other than the
-// drag's source. Only a window of its own can be found this way; a file tab is
-// found through the tab strip.
-func (state *State) fileDropWindowAt(at gfx.Point, exclude *sftpWindow) *sftpWindow {
-	for _, member := range state.dropStates() {
-		for _, w := range member.sftpWindows {
-			if w == nil || w == exclude || w.closed || w.window == nil || w.frame == nil {
-				continue
-			}
-			if w.visible != nil && !w.visible() {
-				continue
-			}
-			if frame, ok := w.frame(); ok && pointInRect(at.X, at.Y, frame) {
-				return w
-			}
-		}
-	}
-	return nil
+// sftpWorkspaceDropTarget is the SFTP workspace tab of another main window
+// under a screen point, and where in its visible folder a file drag would land.
+type sftpWorkspaceDropTarget struct {
+	window *sftpWindow
+	side   int
+	tabID  uint64
+	target string
+	row    int
 }
 
-// fileDragTabAt is the file tab under a screen point, other than the drag's
-// source: any main window of the process, including this one.
-func (state *State) fileDragTabAt(at gfx.Point, exclude *sftpWindow) (*State, uint32, bool) {
+// workspaceDropTargetAt finds another main window's SFTP workspace under a
+// screen point. Every visible pane and sub-tab in that workspace is a target;
+// the source window chooses which state owns the transfer.
+func (state *State) workspaceDropTargetAt(at gfx.Point, exclude *sftpWindow) (sftpWorkspaceDropTarget, bool) {
 	for _, member := range state.dropStates() {
-		if member.closed || member.frame == nil || (member.windowVisible != nil && !member.windowVisible()) {
+		if member == nil || member == state || member.closed || member.terminalOnly || member.activeSection != sectionSFTP {
+			continue
+		}
+		if member.windowVisible != nil && !member.windowVisible() {
+			continue
+		}
+		w := member.sftpWorkspace
+		if w == nil || w.closed || w == exclude || member.frame == nil {
 			continue
 		}
 		frame, ok := member.frame()
 		if !ok || !pointInRect(at.X, at.Y, frame) {
 			continue
 		}
-		if id, ok := member.fileTabAtWindowPoint(at.X-frame.X, at.Y-frame.Y); ok {
-			if w := member.sftpWindows[id]; w != nil && w != exclude {
-				return member, id, true
+		x, y := at.X-frame.X, at.Y-frame.Y
+		if tab, side, dir, valid := w.subtabDropTarget(x, y, 0); valid {
+			return sftpWorkspaceDropTarget{window: w, side: side, tabID: tab.id, target: dir, row: -1}, true
+		}
+		for side := range 2 {
+			target, row, valid := w.dropTargetSide(side, x, y)
+			if !valid {
+				continue
 			}
+			tab := w.visibleTabOn(side)
+			if tab == nil {
+				continue
+			}
+			return sftpWorkspaceDropTarget{window: w, side: side, target: target, row: row}, true
 		}
 	}
-	return nil, 0, false
+	return sftpWorkspaceDropTarget{}, false
 }
 
 // terminalPaneAtScreen is the live terminal under a screen point in any main
@@ -336,6 +379,7 @@ func (state *State) SetShortcutCapture(capture func(bool) error) {
 // and the live sessions in them. Nothing in it is closed or copied; the sessions
 // are the ones the user was working in.
 type tabPayload struct {
+	totpCanceled    bool
 	title           string
 	dto             layoutcore.WorkspaceDTO
 	sessions        []Session
@@ -355,9 +399,15 @@ func (state *State) detachWorkspace(id layoutcore.WorkspaceID) (*tabPayload, boo
 	if !ok {
 		return nil, false
 	}
-	// A transfer in progress owns that terminal's stream and cannot follow the tab.
 	for _, pane := range dto.Panes {
 		session, ok := state.sessionByIDPointer(uint32(pane.SessionID))
+		// The HTTP caller is still waiting for a handle in this window.
+		// Moving the tab would renumber the session before delivery.
+		if ok && session.mcpDuplicate != nil {
+			state.status = state.messages.Tools.TabMoveOpening
+			return nil, false
+		}
+		// A transfer in progress owns the stream and cannot follow the tab.
 		if ok && session.transferBusy() {
 			state.status = state.messages.Tools.TabMoveBusy
 			return nil, false
@@ -383,6 +433,11 @@ func (state *State) detachWorkspace(id layoutcore.WorkspaceID) (*tabPayload, boo
 		// reconnect timer, the port forwards that were opened through it, the
 		// files open in an outside editor, and a dialog about it.
 		state.cancelReconnect(session)
+		// The wake callback and monotonic deadline belong to this window.
+		if session.term != nil && session.term.totpWait != nil {
+			session.term.cancelTOTPWait()
+			payload.totpCanceled = true
+		}
 		state.stopSessionForwards(session.ID, false)
 		state.dropExternalEdits(session.ID)
 		if state.modalSession == session.ID {
@@ -457,6 +512,9 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	for _, session := range payload.sessions {
 		old := session.ID
 		session.ID = state.nextSessionID
+		if session.tabShare != nil {
+			session.tabShare.id = session.ID
+		}
 		state.nextSessionID++
 		renamed[layoutcore.SessionID(old)] = layoutcore.SessionID(session.ID)
 		session.paneSlot = 0
@@ -493,6 +551,33 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 		}
 		added = append(added, session.ID)
 	}
+	// A multiplexer tab names the tab it was opened from by that window's
+	// number: it follows the move when that tab came along, and is forgotten
+	// otherwise, so it never names an unrelated tab here.
+	for _, id := range added {
+		moved, ok := state.sessionByIDPointer(id)
+		if !ok {
+			continue
+		}
+		// A check the window it left was making answers there, and finds no
+		// tab by the number it had: the tab here is not waiting for it.
+		wasChecking := moved.muxChecking
+		moved.muxChecking = false
+		if wasChecking && moved.muxName != "" && moved.conn != nil && moved.term != nil && moved.term.shell == nil && moved.term.opening == nil &&
+			!moved.term.ended && moved.conn.Status().Phase == sshconn.PhaseConnected {
+			// It was looking for its session before its shell opened: look
+			// again here, and open it.
+			moved.muxCheckOnOpen = true
+			state.openShell(moved)
+		}
+		if moved.muxSource != 0 {
+			source, came := renamed[layoutcore.SessionID(moved.muxSource)]
+			moved.muxSource = 0
+			if came {
+				moved.muxSource = uint32(source)
+			}
+		}
+	}
 	index := len(state.workspaceTabs)
 	newPlace, hasNewPlace := -1, false
 	if drop.kind == dropReorder {
@@ -511,6 +596,7 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	}
 	if docking {
 		destinationIdentity := state.workspaceIdentity(dockInto)
+		wasSingle := len(state.deck.Panes(dockInto, nil)) == 1 && !state.workspacePreservesTitle(dockInto)
 		sourceIdentity := workspaceIdentity{
 			managed:         payload.managed,
 			managedLayout:   payload.managedLayout,
@@ -529,6 +615,10 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 			return false
 		}
 		state.restoreWorkspaceIdentity(dockInto, mergeWorkspaceIdentities(destinationIdentity, sourceIdentity))
+		if wasSingle && !state.workspacePreservesTitle(dockInto) {
+			_ = state.deck.SetNamed(dockInto, false)
+		}
+		state.syncWorkspaceAutoTitle(dockInto)
 		id = dockInto
 	} else {
 		state.restoreWorkspaceIdentity(id, workspaceIdentity{
@@ -540,6 +630,9 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	}
 	for _, sessionID := range added {
 		if moved, ok := state.sessionByIDPointer(sessionID); ok {
+			if moved.term != nil && moved.term.outputLog.auto != nil {
+				moved.term.outputLog.auto.owner.Store(state)
+			}
 			state.renameSession(moved, moved.Title)
 		}
 	}
@@ -553,6 +646,9 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	state.refreshWorkspaceViews()
 	state.fitWorkspaceTerminals(id)
 	state.fitSFTP(state.viewport)
+	if payload.totpCanceled {
+		state.status = state.messages.Autofill.StatusTOTPCanceled
+	}
 	state.save()
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()

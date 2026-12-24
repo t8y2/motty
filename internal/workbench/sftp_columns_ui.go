@@ -9,11 +9,16 @@ import (
 var sftpColumnSettingsHits = tree.Feature("sftp-column-settings")
 
 var (
-	hitSFTPColumnSettingsClose   = tree.ID(sftpColumnSettingsHits, "close")
-	hitSFTPColumnSettingsDismiss = tree.ID(sftpColumnSettingsHits, "dismiss")
-	hitSFTPColumnSettingsReset   = tree.ID(sftpColumnSettingsHits, "reset")
-	hitSFTPColumnSettingsToggles = tree.Sub(sftpColumnSettingsHits, tree.Name("toggle"))
-	hitSFTPColumnSettingsHandles = tree.Sub(sftpColumnSettingsHits, tree.Name("handle"))
+	hitSFTPColumnSettingsClose    = tree.ID(sftpColumnSettingsHits, "close")
+	hitSFTPColumnSettingsDismiss  = tree.ID(sftpColumnSettingsHits, "dismiss")
+	hitSFTPColumnSettingsReset    = tree.ID(sftpColumnSettingsHits, "reset")
+	hitSFTPColumnSettingsToggles  = tree.Sub(sftpColumnSettingsHits, tree.Name("toggle"))
+	hitSFTPColumnSettingsHandles  = tree.Sub(sftpColumnSettingsHits, tree.Name("handle"))
+	hitSFTPDisplaySettings        = tree.ID(sftpHits, "sftp-display-settings")
+	hitSFTPDisplaySettingsPopup   = tree.ID(sftpColumnSettingsHits, "display-popover")
+	hitSFTPDisplaySettingsDismiss = tree.ID(sftpColumnSettingsHits, "display-dismiss")
+	hitSFTPDisplaySettingsReset   = tree.ID(sftpColumnSettingsHits, "display-reset")
+	hitSFTPDisplaySettingsChecks  = tree.Sub(sftpColumnSettingsHits, tree.Name("display-check"))
 )
 
 const (
@@ -75,7 +80,84 @@ func (state *State) clickSFTPColumnSettings(id gfx.ID) {
 	default:
 		return
 	}
+	state.afterSFTPColumnsChanged()
+}
+
+func (state *State) afterSFTPColumnsChanged() {
+	state.sftpColumnNameMinWidth = 0
 	state.save()
+	state.invalidateWindow()
+	state.invalidateDetachedPanels()
+	if state.sftpWorkspace != nil {
+		state.sftpWorkspace.invalidate()
+	}
+}
+
+var sftpDisplaySettingsOrder = [sftpColumnCount]sftpColumnKey{
+	sftpColumnName,
+	sftpColumnPermissions,
+	sftpColumnOwner,
+	sftpColumnGroup,
+	sftpColumnSize,
+	sftpColumnModified,
+}
+
+func (prefs *sftpColumnPreferences) entryByKey(key sftpColumnKey) *sftpColumnEntry {
+	for i := range prefs.entries {
+		if prefs.entries[i].Key == key {
+			return &prefs.entries[i]
+		}
+	}
+	return nil
+}
+
+// declareSFTPDisplaySettingsPopover declares the lightweight column visibility
+// popover anchored to a file panel's top-bar display settings button.
+func (state *State) declareSFTPDisplaySettingsPopover(anchor ui.Box, open *bool) {
+	if open == nil || !*open {
+		return
+	}
+	if !anchor.Valid() {
+		*open = false
+		return
+	}
+	theme, m := state.Theme(), state.messages.Tools
+	ui.Popover(anchor, open, ui.PopoverSpec{
+		Scope:               hitSFTPDisplaySettingsPopup,
+		DismissID:           hitSFTPDisplaySettingsDismiss,
+		Side:                components.PopoverBottom,
+		Align:               ui.End,
+		Offset:              6,
+		Width:               220,
+		Title:               m.FilesDisplaySettings,
+		ConsumeOutsidePress: true,
+	}, func() {
+		ui.Column().FillWidth().Gap(4).Children(func() {
+			for _, key := range sftpDisplaySettingsOrder {
+				entry := state.sftpColumns.entryByKey(key)
+				if entry == nil {
+					continue
+				}
+				label := state.sftpColumnLabel(entry.Key)
+				fixed := entry.Key == sftpColumnName
+				id := hitSFTPDisplaySettingsChecks.At(int(entry.Key))
+				ui.Row().FillWidth().Height(26).Items(ui.Center).Shrink(0).Children(func() {
+					if fixed {
+						ui.Checkbox(state.pageFlag(true), label).Hit(id, label).Color(theme.MutedForeground).Disabled(true).Grow(1)
+						return
+					}
+					if ui.Checkbox(&entry.Enabled, label).Hit(id, label).Color(theme.PopoverForeground).Grow(1).Changed() {
+						state.afterSFTPColumnsChanged()
+					}
+				})
+			}
+			ui.Divider().Background(theme.Border).MarginSides(4, 0, 4, 0)
+			if ui.Button(m.FilesColumnsReset).Outline().Small().Hit(hitSFTPDisplaySettingsReset, m.FilesColumnsReset).FillWidth().Shrink(0).Clicked() {
+				state.sftpColumns.reset()
+				state.afterSFTPColumnsChanged()
+			}
+		})
+	})
 }
 
 // moveSFTPColumn puts the column at row from before row to, as ListState.Reorder says;
@@ -87,7 +169,7 @@ func (state *State) moveSFTPColumn(from, to int) {
 	if !state.sftpColumns.moveOptional(from, to) {
 		return
 	}
-	state.save()
+	state.afterSFTPColumnsChanged()
 }
 
 func (state *State) sftpColumnSettingsKey(event gfx.KeyEvent) gfx.EventResult {
@@ -145,7 +227,7 @@ func (state *State) declareSFTPColumnSettings() {
 		editor.list = list
 	})
 	dialog.Footer(func() {
-		state.dialogActionFooter(components.ButtonAction{ID: hitSFTPColumnSettingsReset, Label: m.FilesColumnsReset, Variant: components.ButtonOutline},
+		state.dialogActionFooter(components.ButtonAction{ID: hitSFTPColumnSettingsReset, Label: m.FilesColumnsReset, Variant: components.ButtonDefault},
 			components.ButtonAction{ID: hitSFTPColumnSettingsClose, Label: m.FilesColumnsClose, Variant: components.ButtonSecondary},
 		)
 	})
@@ -173,7 +255,7 @@ func (state *State) declareSFTPColumn(row ui.ListRow) {
 			reorderHandle(hitSFTPColumnSettingsHandles.At(row.Index), label, fixed, sftpColumnCardHeight)
 			ui.Row().Grow(1).Gap(10).Items(ui.Center).Children(func() {
 				ui.Text(label).FontSize(theme.Metrics.FontSizeM).Color(color).Ellipsis().Grow(1)
-				toggle := ui.Switch(state.pageFlag(enabled), "").Hit(hitSFTPColumnSettingsToggles.At(index), label).Shrink(0)
+				toggle := state.switchBox(hitSFTPColumnSettingsToggles.At(index), state.pageFlag(enabled), label)
 				if fixed {
 					toggle.Disabled(true)
 				}

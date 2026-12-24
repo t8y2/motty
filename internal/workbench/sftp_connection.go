@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -21,17 +20,10 @@ type filesTransport struct {
 
 // A desktop drop may ask for files after the panel closes or reconnects.
 // Bind its opener to this transport, which can switch to a dedicated connection.
-func (view *sftpView) attachFilesTransport(connection Connection, mode transferMode, notify func()) {
-	view.transport = &filesTransport{conn: connection}
-	view.startFileWorker(view.transport.connection, mode, notify)
-}
-
-func (view *sftpView) startFileWorker(connection func() Connection, mode transferMode, notify func()) {
-	open := func(ctx context.Context) (sftpclient.Remote, error) {
-		return openRemoteFilesContext(ctx, connection(), mode)
-	}
-	view.openFiles = func() (sftpclient.Remote, error) { return open(context.Background()) }
-	view.worker = sftpclient.NewWorkerContext(open, notify)
+func (view *sftpView) attachFilesTransport(connection Connection, mode transferMode) {
+	transport := &filesTransport{conn: connection}
+	view.transport = transport
+	view.openFiles = func() (sftpclient.Remote, error) { return openRemoteFiles(transport.connection(), mode) }
 }
 
 func (transport *filesTransport) connection() Connection {
@@ -62,19 +54,24 @@ type sftpDedicated struct {
 	// path is the folder to list once the connection is up; empty means the
 	// account's home folder, as a listing of "" always does.
 	path string
+	// startup says path is the host's configured startup folder, which falls
+	// back to fallback when it cannot be read.
+	startup  bool
+	fallback string
 	// ready is set once the connection is authenticated and the panel has
 	// switched to it.
 	ready bool
 }
 
 // startFileConnection dials the connection a file panel uses in place of its
-// session's transport. path is what to list once it is up.
-func (state *State) startFileConnection(session *Session, view *sftpView, path string) {
+// session's transport. path is what to list once it is up; startup marks it as
+// the host's startup folder with fallback for when it cannot be read.
+func (state *State) startFileConnection(session *Session, view *sftpView, path string, startup bool, fallback string) {
 	if state.appAccessBlocked() {
 		return
 	}
 	host := session.host
-	dedicated := &sftpDedicated{path: path}
+	dedicated := &sftpDedicated{path: path, startup: startup, fallback: fallback}
 	dedicated.session = Session{
 		ID:       state.nextSessionID,
 		HostID:   session.HostID,
@@ -127,7 +124,18 @@ func needsSeparateFileConnection(result sftpclient.Result) bool {
 // reports that the error was handled; the listing is asked for again once that
 // connection is up.
 func (state *State) separateFileConnection(session *Session, view *sftpView, result sftpclient.Result) bool {
-	if view.dedicated != nil || view.transport == nil || !needsSeparateFileConnection(result) {
+	if !needsSeparateFileConnection(result) {
+		return false
+	}
+	if tab := view.paneTab; tab != nil && tab.ownsConnection && session.shared &&
+		result.Operation == sftpclient.OperationList {
+		// The workspace tab owns the lease and can replace it through its
+		// normal dial path while leaving the terminal connected.
+		session.fileConnectionSeparate = true
+		tab.dialOwned(true)
+		return true
+	}
+	if view.dedicated != nil || view.transport == nil {
 		return false
 	}
 	path := view.path
@@ -141,7 +149,7 @@ func (state *State) separateFileConnection(session *Session, view *sftpView, res
 		view.navigation = sftpNavigation{}
 	}
 	view.refreshStatus = ""
-	state.startFileConnection(session, view, path)
+	state.startFileConnection(session, view, path, false, "")
 	return true
 }
 
@@ -170,9 +178,21 @@ func (state *State) pumpFileConnection(session *Session, view *sftpView) {
 		view.busy, view.operation = false, 0
 		view.status = ""
 		view.errorText = ""
-		view.transport.use(dedicated.conn)
+		if view.transport != nil {
+			view.transport.use(dedicated.conn)
+		}
 		state.rememberSecret(hidden)
-		state.listSFTP(view, dedicated.path)
+		if view.container {
+			if location := sessionContainerLocation(session, view); location != nil && session.files == view {
+				state.resumeSessionContainer(session, location)
+			}
+			break
+		}
+		if dedicated.startup {
+			state.listSFTPStartup(view, dedicated.path, dedicated.fallback)
+		} else {
+			state.listSFTP(view, dedicated.path)
+		}
 	case sshconn.PhaseFailed, sshconn.PhaseClosed:
 		view.dedicated = nil
 		view.busy, view.operation = false, 0
@@ -194,19 +214,72 @@ func (state *State) pumpFileConnection(session *Session, view *sftpView) {
 // dedicatedFileSession returns the hidden prompt session of a panel connection.
 func (state *State) dedicatedFileSession(id uint32) *Session {
 	for index := range state.sessions {
-		files := state.sessions[index].files
-		if files != nil && files.dedicated != nil && !files.dedicated.ready && files.dedicated.session.ID == id {
-			return &files.dedicated.session
+		for _, files := range sessionSFTPViews(&state.sessions[index]) {
+			if files != nil && files.dedicated != nil && !files.dedicated.ready && files.dedicated.session.ID == id {
+				return &files.dedicated.session
+			}
 		}
 	}
 	return nil
 }
 
+// sessionDedicatedView is the file view that currently holds the panel's own
+// connection, if the session opened one.
+func sessionDedicatedView(session *Session) *sftpView {
+	for _, view := range sessionSFTPViews(session) {
+		if view != nil && view.dedicated != nil {
+			return view
+		}
+	}
+	return nil
+}
+
+// sessionDedicatedConnecting reports that the panel is still bringing up the
+// connection it opens when the session's transport refused a channel.
+func sessionDedicatedConnecting(session *Session) bool {
+	view := sessionDedicatedView(session)
+	return view != nil && view.dedicated != nil && !view.dedicated.ready
+}
+
+// adoptSessionDedicated moves the panel's own connection onto view, so the
+// view the panel is showing is the one that keeps, pumps and later closes it.
+func adoptSessionDedicated(session *Session, view *sftpView) {
+	if session == nil || view == nil {
+		return
+	}
+	holder := sessionDedicatedView(session)
+	if holder == nil || holder == view {
+		return
+	}
+	view.dedicated = holder.dedicated
+	holder.dedicated = nil
+}
+
+// sessionOwnFileConnection reports whether any view of the docked panel talks
+// over the panel's own SSH connection.
+func sessionOwnFileConnection(session *Session) bool {
+	for _, view := range sessionSFTPViews(session) {
+		if view.ownConnection() {
+			return true
+		}
+	}
+	return false
+}
+
+// ownConnection reports whether the panel talks over its own SSH connection,
+// opened because the session's transport refused it a channel.
+func (view *sftpView) ownConnection() bool {
+	return view.dedicated != nil && view.dedicated.ready
+}
+
 // fileConnection is the SSH connection the panel's own commands run on: the
 // session's transport, or the panel's separate connection once it is up.
 func (view *sftpView) fileConnection(session *Session) Connection {
-	if view.dedicated != nil && view.dedicated.ready {
+	if view.ownConnection() {
 		return view.dedicated.conn
+	}
+	if holder := sessionDedicatedView(session); holder != nil && holder.ownConnection() {
+		return holder.dedicated.conn
 	}
 	return session.conn
 }

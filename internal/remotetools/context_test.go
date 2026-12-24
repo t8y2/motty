@@ -110,6 +110,27 @@ func TestForContextSkipsPodmanAndInvalidNames(t *testing.T) {
 	}
 }
 
+func TestForContextSkipsNerdctl(t *testing.T) {
+	rec := &scriptedRunner{results: []scriptedResult{
+		{output: "nerdctl\n"},
+		{output: ""},
+	}}
+	sys := ForContext(ForSystem(rec, "linux"), "orbstack")
+	resolved, runtime, err := ResolveEngine(context.Background(), sys)
+	if err != nil || runtime != RuntimeContainerd {
+		t.Fatalf("ResolveEngine = %v, %v", runtime, err)
+	}
+	if _, err := resolved.RunCommand(context.Background(), "docker ps -a", 1024); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rec.commands[1], "--context") || !strings.Contains(rec.commands[1], "nerdctl ps -a") {
+		t.Fatalf("nerdctl command should not carry a Docker context: %q", rec.commands[1])
+	}
+	if got := ForContext(resolved, "orbstack"); got != resolved {
+		t.Fatal("a Docker context should not wrap a nerdctl runner")
+	}
+}
+
 func TestCommandWithContext(t *testing.T) {
 	cases := []struct {
 		runtime Runtime
@@ -119,10 +140,15 @@ func TestCommandWithContext(t *testing.T) {
 	}{
 		{RuntimeDocker, "docker logs -f --tail 200 web", "orbstack", "docker --context orbstack logs -f --tail 200 web"},
 		{RuntimeDocker, "docker exec -it abc sh", "colima", "docker --context colima exec -it abc sh"},
+		{RuntimeDocker, "/usr/local/bin/docker exec -it abc sh", "colima", "/usr/local/bin/docker --context colima exec -it abc sh"},
+		{RuntimeDocker, "/opt/homebrew/bin/docker exec -it abc sh", "orbstack", "/opt/homebrew/bin/docker --context orbstack exec -it abc sh"},
+		{RuntimeDocker, "/usr/local/bin/docker --context already exec -it abc sh", "colima", "/usr/local/bin/docker --context already exec -it abc sh"},
+		{RuntimeDocker, "/usr/local/bin/podman exec -it abc sh", "colima", "/usr/local/bin/podman exec -it abc sh"},
 		{RuntimeDocker, "docker pull nginx:latest", "", "docker pull nginx:latest"},
 		{RuntimeDocker, "docker pull nginx:latest", "bad;ctx", "docker pull nginx:latest"},
 		{RuntimeDocker, "docker --context already ps", "orbstack", "docker --context already ps"},
 		{RuntimePodman, "docker logs -f web", "orbstack", "docker logs -f web"},
+		{RuntimeContainerd, "docker logs -f web", "orbstack", "docker logs -f web"},
 	}
 	for _, tc := range cases {
 		if got := CommandWithContext(tc.runtime, tc.cmd, tc.ctx); got != tc.want {
