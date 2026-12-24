@@ -163,6 +163,37 @@ type terminalInjection struct {
 	sourcePrompt   string
 }
 
+// manualShellSwitchLine returns the command line being submitted on Enter.
+// When the user typed the line directly without editing/completion keys, the
+// tracked inputGuard prefix is used. When Tab completion, history recall, or
+// cursor movement cleared inputGuard.known, read the live cursor row after
+// stripping the shell's own known prompt.
+func (t *terminal) manualShellSwitchLine() (string, bool) {
+	if t.inputGuard.known {
+		return t.inputGuard.prefix, true
+	}
+	sourcePrompt := t.knownPrompt
+	if t.injection.childDirectory && t.inputGuard.trackChild {
+		sourcePrompt = t.inputGuard.childPrompt
+	}
+	if sourcePrompt == "" || cmdhistory.PasswordPrompt(sourcePrompt) || t.screen == nil || t.screen.Modes().AltScreen {
+		return "", false
+	}
+	_, full, ok := t.screen.LiveCursorRow()
+	if !ok {
+		return "", false
+	}
+	row := strings.TrimSpace(full)
+	if !strings.HasPrefix(row, sourcePrompt) {
+		return "", false
+	}
+	rest := strings.TrimSpace(row[len(sourcePrompt):])
+	if rest == "" {
+		return "", false
+	}
+	return rest, true
+}
+
 // noteManualShellSwitch observes only an accepted Enter on a known user
 // input line. Never infer a command from output, history or a password prompt.
 // Restrict this to interactive su forms: su -c, su -s and compound lines can
@@ -171,7 +202,7 @@ func (t *terminal) noteManualShellSwitch(line string) {
 	// A directory-only child owns its prompt without reporting command
 	// markers, so the parent's command debt is still outstanding when the
 	// user switches again. Its own prompt proves the line is a shell command.
-	childPrompt := t.injection.childDirectory && t.inputGuard.trackChild && t.inputGuard.known
+	childPrompt := t.injection.childDirectory && t.inputGuard.trackChild
 	if !t.integrated || t.folderToken == "" ||
 		(!childPrompt && (t.commandActive || t.submittedLines != 0)) ||
 		t.injection.probe.kind != shellkind.POSIX || t.screen.Modes().AltScreen {

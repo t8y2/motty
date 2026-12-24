@@ -519,3 +519,131 @@ func TestManualShellSwitchPasswordlessSudo(t *testing.T) {
 		}
 	})
 }
+
+func TestManualSuAfterTabCompletionHistoryAndEditing(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(state *State, s *Session)
+	}{
+		{
+			name: "tab completion with trailing space",
+			setup: func(state *State, s *Session) {
+				state.typed(s, []byte("su - dock"))
+				state.applyOutput(s, []byte("su - dock"))
+				state.typedKey(s, []byte("\t"))
+				state.applyOutput(s, []byte("eruser "))
+			},
+		},
+		{
+			name: "history recall with up arrow",
+			setup: func(state *State, s *Session) {
+				state.typedKey(s, []byte("\x1b[A"))
+				state.applyOutput(s, []byte("su - dockeruser"))
+			},
+		},
+		{
+			name: "cursor movement with left arrow",
+			setup: func(state *State, s *Session) {
+				state.typed(s, []byte("su - dockeruser"))
+				state.applyOutput(s, []byte("su - dockeruser"))
+				state.typedKey(s, []byte("\x1b[D"))
+				state.applyOutput(s, []byte("\b"))
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state, s, shell := manualSuSession(t)
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Second
+				state.options.Now = func() time.Duration { return now }
+				tr := s.term
+				s.startDirectory = "/root/data"
+
+				tc.setup(state, s)
+				if tr.inputGuard.known {
+					t.Fatal("expected editing/completion key to clear inputGuard.known")
+				}
+				state.typedKey(s, []byte("\r"))
+				if !tr.injection.subshell.pending || tr.injection.subshell.targetUser != "dockeruser" {
+					t.Fatalf("expected manual su to dockeruser to be armed, got %+v", tr.injection.subshell)
+				}
+				state.applyOutput(s, []byte("\r\n"+folderSyncMarker(s, "C")+"dockeruser@server:~$ "))
+				now += time.Second
+				state.advanceInjection(s, now)
+				synctest.Wait()
+				state.advanceInjection(s, now)
+				if !strings.Contains(shell.typed(), "motty-cwd;") {
+					t.Fatalf("missing child hook after %s: %q", tc.name, shell.typed())
+				}
+				state.applyOutput(s, sshconn.IntegrationReadyMarker(tr.folderToken))
+				state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/home/dockeruser\a"))
+				if tr.followPath != "/home/dockeruser" || s.startDirectory != "/root/data" {
+					t.Fatalf("child %q, parent reconnect %q", tr.followPath, s.startDirectory)
+				}
+			})
+		})
+	}
+}
+
+func TestManualSuFromChildAfterTabCompletion(t *testing.T) {
+	state, s, shell := manualSuSession(t)
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		tr := s.term
+
+		state.typed(s, []byte("su - alice"))
+		state.typedKey(s, []byte("\r"))
+		state.applyOutput(s, []byte("su - alice\r\n"+folderSyncMarker(s, "C")+"alice@host:~$ "))
+		now += time.Second
+		state.advanceInjection(s, now)
+		synctest.Wait()
+		state.advanceInjection(s, now)
+		state.applyOutput(s, sshconn.IntegrationReadyMarker(tr.folderToken))
+		state.applyOutput(s, []byte("\x1b]777;motty-cwd;"+tr.folderToken+";su;file://host/home/alice\a"))
+		if !tr.injection.childDirectory || !tr.inputGuard.trackChild {
+			t.Fatalf("expected child directory tracking, childDirectory=%v trackChild=%v", tr.injection.childDirectory, tr.inputGuard.trackChild)
+		}
+
+		state.typed(s, []byte("su - bo"))
+		state.applyOutput(s, []byte("su - bo"))
+		state.typedKey(s, []byte("\t"))
+		state.applyOutput(s, []byte("b "))
+		state.typedKey(s, []byte("\r"))
+		if !tr.injection.subshell.pending || tr.injection.subshell.targetUser != "bob" || !tr.injection.subshell.fromChild {
+			t.Fatalf("expected nested manual su to bob to be armed, got %+v", tr.injection.subshell)
+		}
+		state.applyOutput(s, []byte("\r\nbob@host:~$ "))
+		now += time.Second
+		state.advanceInjection(s, now)
+		synctest.Wait()
+		state.advanceInjection(s, now)
+		if strings.Count(shell.typed(), "motty-cwd;") < 2 {
+			t.Fatalf("missing nested child hook after tab completion: %q", shell.typed())
+		}
+	})
+}
+
+func TestManualSuAfterTabRejectsUnsafeAndPasswordRows(t *testing.T) {
+	t.Run("non-interactive su after tab", func(t *testing.T) {
+		state, s, _ := manualSuSession(t)
+		state.typed(s, []byte("su -c wh"))
+		state.applyOutput(s, []byte("su -c wh"))
+		state.typedKey(s, []byte("\t"))
+		state.applyOutput(s, []byte("oami "))
+		state.typedKey(s, []byte("\r"))
+		if s.term.injection.subshell.pending {
+			t.Fatalf("unexpectedly armed subshell: %+v", s.term.injection.subshell)
+		}
+	})
+	t.Run("reverse search prompt", func(t *testing.T) {
+		state, s, _ := manualSuSession(t)
+		state.typedKey(s, []byte("\x12"))
+		state.applyOutput(s, []byte("\r(reverse-i-search)`su': su - dockeruser"))
+		state.typedKey(s, []byte("\r"))
+		if s.term.injection.subshell.pending {
+			t.Fatalf("unexpectedly armed subshell from reverse-i-search: %+v", s.term.injection.subshell)
+		}
+	})
+}
