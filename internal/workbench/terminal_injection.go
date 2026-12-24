@@ -656,7 +656,7 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 			}
 			return
 		}
-		if shellAwaitsAnswer(row) {
+		if shellAwaitsAnswer(row) && !isPOSIXBareGTPrompt(t.screen, row, injection.probe) {
 			// The shell is waiting for the user to answer something it printed —
 			// a startup question such as oh-my-zsh's update prompt, a secret
 			// prompt, or a REPL. The activation line would be read as that answer
@@ -896,6 +896,19 @@ func screenShowsNushell(screen *term.Terminal) bool {
 		return false
 	}
 	return bytes.Contains(screen.AppendRetainedText(nil), []byte("Welcome to Nushell"))
+}
+
+// isPOSIXBareGTPrompt allows a bare ">" command prompt (used by ASCII themes
+// such as Powerlevel10k lean on its second line, issue #4046) to receive the
+// uploaded POSIX integration. cmdhistory.ProgramPrompt stays conservative for
+// completion and history callers because bash PS2 and Node.js use ">" too;
+// initial login injection only skips it when the screen shows a Node.js REPL
+// banner or the probe is not a confirmed POSIX shell.
+func isPOSIXBareGTPrompt(screen *term.Terminal, row string, probe shellProbe) bool {
+	if probe.kind != shellkind.POSIX || probe.directoryOnly || strings.TrimSpace(row) != ">" {
+		return false
+	}
+	return screen == nil || !bytes.Contains(screen.AppendRetainedText(nil), []byte("Welcome to Node.js"))
 }
 
 // awaitsReplyPrompt matches a yes/no question a program ends its line with,
