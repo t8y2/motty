@@ -446,6 +446,43 @@ func TestFiveCancelsFromThePeerEndTheTransfer(t *testing.T) {
 	}
 }
 
+func TestReceiverDiscardsPendingRepliesOnPeerCancellation(t *testing.T) {
+	file := appendBinaryHeader(nil, zFILE, [4]byte{0, 0, 0, 1}, true, false)
+	file = appendSubpacket(file, []byte("a.bin\x003 0 644"), zcrcw, true, false)
+	data := appendBinaryHeader(nil, zDATA, positionBytes(0), true, false)
+	data = appendSubpacket(data, []byte("abc"), zcrcw, true, false)
+	for _, tc := range []struct {
+		name   string
+		before []byte
+		input  []byte
+	}{
+		{"file", nil, append(bytes.Clone(file), cancelSequence...)},
+		{"data", file, append(data, cancelSequence...)},
+		{"ZABORT", nil, appendBinaryHeader(bytes.Clone(file), zABORT, [4]byte{}, true, false)},
+		{"ZFERR", nil, appendBinaryHeader(bytes.Clone(file), zFERR, [4]byte{}, true, false)},
+		{"ZCAN", nil, appendBinaryHeader(bytes.Clone(file), zCAN, [4]byte{}, true, false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewReceiver(&memTarget{})
+			if tc.before != nil {
+				r.Feed(tc.before)
+				r.TakeOutput(nil) // ZRPOS has already been sent.
+			}
+			r.Feed(append(tc.input, "$ "...))
+			if !errors.Is(r.Err(), ErrPeerCancelled) || string(r.Leftover()) != "$ " {
+				t.Fatalf("err %v leftover %q", r.Err(), r.Leftover())
+			}
+			if out := r.TakeOutput(nil); len(out) != 0 {
+				t.Fatalf("queued %d bytes after cancellation", len(out))
+			}
+			// Both ZRPOS and ZACK with its trailing XON take 21 bytes.
+			if !strings.Contains(strings.Join(r.Trace(), "\n"), "discarded unsent bytes 21\n") {
+				t.Fatalf("missing discarded reply in trace %v", r.Trace())
+			}
+		})
+	}
+}
+
 // A buffered ready and cancellation can reach the sender in one read after
 // the file picker closes. The shell must not receive the pending offer.
 func TestPeerCancellationDiscardsUnsentOutput(t *testing.T) {

@@ -50,7 +50,6 @@ type Sender struct {
 	// control is the receiver's request to escape every control character.
 	control bool
 	window  int
-	trace   trace
 
 	position uint32
 	// pendingFrom is the file offset before the data still in out.
@@ -205,16 +204,10 @@ func (s *Sender) Feed(data []byte) {
 }
 
 func (s *Sender) peerCancelled() {
-	// A ready or position request earlier in the same read may have queued
-	// a file header or data. The peer has handed the terminal back to the shell.
-	if n := len(s.out); n != 0 {
-		s.trace.note("discarded unsent bytes", uint32(n))
-		s.detailf("discarded %d unsent bytes", n)
-		s.out = s.out[:0]
-		if s.state == sData || s.state == sWaitEOF {
-			s.position = s.pendingFrom
-		}
+	if len(s.out) != 0 && (s.state == sData || s.state == sWaitEOF) {
+		s.position = s.pendingFrom
 	}
+	s.discardUnsent()
 	s.fail(ErrPeerCancelled)
 }
 
