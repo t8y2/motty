@@ -4111,6 +4111,10 @@ func (state *State) declareDialogs() {
 	}
 }
 
+// hostDialogWidth leaves room for the protocol choice's segments and the
+// paired fields beside them without squeezing their labels.
+const hostDialogWidth = 760
+
 // declareHostDialog declares the New/Edit Host form as a dialog of the workbench
 // page.
 func (state *State) declareHostDialog() {
@@ -4135,9 +4139,9 @@ func (state *State) declareHostDialog() {
 	// and Cancel still cancel it.
 	viewport := dialogViewport()
 	bodyHeight := state.hostFormHeight()
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 680, "", bodyHeight)
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, hostDialogWidth, "", bodyHeight)
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: title, Width: 680, Height: height, Layer: dialogLayer,
+		Title: title, Width: hostDialogWidth, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitDialogClose, InitialFocusID: hitDialogLabel,
 	})
 	dialog.Body(func() { state.declareHostFormBody(title) })
@@ -4449,7 +4453,7 @@ const hostFormBarWidth = float32(10)
 // hostFormBodyRect is where the dialog lays the form's body, as the dialog
 // declaration lays it out.
 func (state *State) hostFormBodyRect() gfx.Rect {
-	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), dialogViewport(), 680, "", state.hostFormHeight())
+	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), dialogViewport(), hostDialogWidth, "", state.hostFormHeight())
 	return layout.Body
 }
 
