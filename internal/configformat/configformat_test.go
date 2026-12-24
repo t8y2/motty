@@ -359,3 +359,30 @@ func TestFormatYAMLBlockScalarOnFirstKeyOfListItem(t *testing.T) {
 		}
 	}
 }
+
+// Whatever follows a closing triple quote still counts: here it closes the
+// array, without which no later table header is recognised.
+func TestFoldRangesTOMLArrayClosedAfterMultilineString(t *testing.T) {
+	for _, quote := range []string{`"""`, "'''"} {
+		src := strings.Join([]string{
+			"[build]",              // 0
+			"steps = [" + quote,    // 1
+			"make",                 // 2
+			quote + ", " + quote,   // 3
+			"make test",            // 4
+			quote + "]",            // 5
+			"[deploy]",             // 6
+			"host = 'example.com'", // 7
+		}, "\n")
+		got := FoldRanges(KindTOML, src)
+		want := []FoldRange{
+			{Header: 0, LastLine: 5},
+			{Header: 1, LastLine: 4},
+			{Header: 3, LastLine: 5},
+			{Header: 6, LastLine: 7},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("FoldRanges(TOML) with %s = %+v, want %+v", quote, got, want)
+		}
+	}
+}

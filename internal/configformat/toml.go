@@ -390,25 +390,25 @@ func foldTOML(src string) []FoldRange {
 	}
 
 	for lineIdx, raw := range lines {
+		// 多行字符串闭合后，同一行的剩余部分（如 "]"）仍需继续扫描。
 		if inMLBasic {
 			lastNonEmpty = lineIdx
-			if findClosingTripleQuote(raw, '"') >= 0 {
-				inMLBasic = false
-				if lineIdx > mlBasicStart {
-					ranges = append(ranges, FoldRange{Header: mlBasicStart, LastLine: lineIdx})
-				}
+			pos := findClosingTripleQuote(raw, '"')
+			if pos < 0 {
+				continue
 			}
-			continue
-		}
-		if inMLLit {
+			inMLBasic = false
+			ranges = append(ranges, FoldRange{Header: mlBasicStart, LastLine: lineIdx})
+			raw = raw[pos+3:]
+		} else if inMLLit {
 			lastNonEmpty = lineIdx
-			if findClosingTripleQuote(raw, '\'') >= 0 {
-				inMLLit = false
-				if lineIdx > mlLitStart {
-					ranges = append(ranges, FoldRange{Header: mlLitStart, LastLine: lineIdx})
-				}
+			pos := findClosingTripleQuote(raw, '\'')
+			if pos < 0 {
+				continue
 			}
-			continue
+			inMLLit = false
+			ranges = append(ranges, FoldRange{Header: mlLitStart, LastLine: lineIdx})
+			raw = raw[pos+3:]
 		}
 
 		trimmed := strings.TrimSpace(raw)
