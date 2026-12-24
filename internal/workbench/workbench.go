@@ -2880,9 +2880,11 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		if !state.pinnedSFTPTabVisible() {
 			break
 		}
-		// Returning to an already open workspace is just a section switch:
-		// focus it without discarding the folder the user browsed to by hand.
-		if state.activeSection != sectionSFTP && state.pinnedSFTPCount() == 0 && state.openFileTransferFromActiveSession() {
+		// Returning to an already open tab for this session is just a section
+		// switch: focus it without discarding the folder the user browsed to by
+		// hand. When the session has no tab yet, still open it at the terminal
+		// cwd even if the workspace holds a local or another host's tab.
+		if state.activeSection != sectionSFTP && !state.activeSessionHasSFTPTab() && state.openFileTransferFromActiveSession() {
 			break
 		}
 		state.openPinnedSFTPTab()

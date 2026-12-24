@@ -727,6 +727,18 @@ func (state *State) openPinnedSFTPTabInMain() {
 // When the workspace currently has no open sub-tabs, it opens the active
 // connected SSH session alongside Local (if any) or starts with Local in the
 // left pane, honoring the configured module window behavior.
+// activeSessionHasSFTPTab reports whether the workspace already has a remote
+// tab for the active session, using the same match as openSFTPWindow so a
+// top-bar switch only focuses an existing tab and never resets manual browsing.
+func (state *State) activeSessionHasSFTPTab() bool {
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session == nil || session.host.ID == 0 {
+		return false
+	}
+	tab, _ := state.sftpWorkspace.findOpenTabForSession(session)
+	return tab != nil
+}
+
 // openFileTransferFromActiveSession routes an explicit "File transfer" action
 // to the active connected server, opening or focusing its tab and moving it to
 // the terminal's current directory.

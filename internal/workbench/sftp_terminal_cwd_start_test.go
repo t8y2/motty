@@ -237,3 +237,23 @@ func TestDockedSFTPFallbackChainKeepsSavedAndLastDirectories(t *testing.T) {
 	markMissing("/srv/last")
 	reopenAt("/home/test")
 }
+
+func TestTopBarFileTransferOpensSessionTabBesideLocalTab(t *testing.T) {
+	state, source, _, _ := openTestSFTP(t)
+	state.revealPinnedSFTPTab()
+	w := state.ensureSFTPWorkspaceOnEntry(false)
+	if local := w.openLocalTab(0, t.TempDir(), false); local == nil {
+		t.Fatal("failed to open local tab")
+	}
+	// The workspace has a local tab, but none for the active SSH session.
+	source.term.reportedDirectory = term.Cwd{Path: "/home/test/docs"}
+	state.setActiveSection(sectionTerminal)
+	state.Click(hitPinnedSFTP)
+	if state.activeSection != sectionSFTP {
+		t.Fatalf("top-bar File transfer tab = %v, want sectionSFTP", state.activeSection)
+	}
+	waitSFTPWorkspace(t, state, func() bool {
+		rt := w.testRemoteTab()
+		return rt != nil && rt.ready() && !rt.view.busy && rt.folder().path == "/home/test/docs"
+	})
+}
