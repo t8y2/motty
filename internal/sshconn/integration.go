@@ -50,7 +50,7 @@ func (conn *Conn) ProbeShell(ctx context.Context) (path string, kind shellkind.K
 // Callers use that to tell an unreachable integration apart from an unreachable
 // shell: the first can still be typed into the pty, the second cannot.
 func (conn *Conn) ProbeShellResult(ctx context.Context) (path string, kind shellkind.Kind, err error) {
-	if conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
+	if conn.commandSessionsDisabled() || !StandardImplementation(conn.Status().ServerVersion) {
 		return "", shellkind.Unknown, ErrIntegrationUnavailable
 	}
 	probes := conn.probeState()
@@ -99,7 +99,7 @@ func validUnixUsername(user string) bool {
 // not a standard POSIX host, the user name is invalid, or the account database
 // does not name an absolute shell path.
 func (conn *Conn) ProbeUserShell(ctx context.Context, user string) string {
-	if !validUnixUsername(user) || conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
+	if !validUnixUsername(user) || conn.commandSessionsDisabled() || !StandardImplementation(conn.Status().ServerVersion) {
 		return ""
 	}
 	cmd := `_motty_s=$(getent passwd ` + shellQuote(user) + ` 2>/dev/null | cut -d: -f7); ` +
@@ -136,7 +136,7 @@ const (
 // ProbeRZ reports whether rz is on the login account's path. RZUnknown means
 // there was no answer, for instance when a gateway refuses command sessions.
 func (conn *Conn) ProbeRZ(ctx context.Context) RZAvailability {
-	if conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
+	if conn.commandSessionsDisabled() || !StandardImplementation(conn.Status().ServerVersion) {
 		return RZUnknown
 	}
 	probes := conn.probeState()

@@ -15,7 +15,7 @@ import (
 // the emulator, the PTY or the raw screen.
 type terminalCommandView struct {
 	enabled bool
-	gateway gatewayCommand
+	prompt  promptCommand
 
 	collapsed  map[uint64]bool
 	follow     bool
@@ -56,7 +56,7 @@ type terminalCommandRow struct {
 }
 
 func (view *terminalCommandView) reset() {
-	view.gateway = gatewayCommand{}
+	view.prompt = promptCommand{}
 	view.collapsed = nil
 	view.follow = true
 	view.anchor = 0

@@ -190,7 +190,7 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 	// says which terminal this is: a program that reaches the desktop only
 	// through the terminal, such as a multiplexer forwarding a notification,
 	// has to tell one terminal from another.
-	if !conn.commandSessionsDisabled() && standardImplementation(conn.Status().ServerVersion) {
+	if !conn.commandSessionsDisabled() && StandardImplementation(conn.Status().ServerVersion) {
 		setDefault := func(name, value string) {
 			if _, configured := config.SetEnv[name]; !configured {
 				_ = session.Setenv(name, value)
