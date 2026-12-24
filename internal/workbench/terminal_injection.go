@@ -898,17 +898,41 @@ func screenShowsNushell(screen *term.Terminal) bool {
 	return bytes.Contains(screen.AppendRetainedText(nil), []byte("Welcome to Nushell"))
 }
 
-// isPOSIXBareGTPrompt allows a bare ">" command prompt (used by ASCII themes
-// such as Powerlevel10k lean on its second line, issue #4046) to receive the
-// uploaded POSIX integration. cmdhistory.ProgramPrompt stays conservative for
-// completion and history callers because bash PS2 and Node.js use ">" too;
-// initial login injection only skips it when the screen shows a Node.js REPL
-// banner or the probe is not a confirmed POSIX shell.
+var (
+	bareGTREPLBanners = [][]byte{
+		[]byte("Welcome to Node.js"),
+		[]byte("exit using ctrl+d"),
+		[]byte("Lua "),
+	}
+	bareGTShellHeader = regexp.MustCompile(`^(?:~(?:/|\s|$)|/(?:[^\s]|$)|[\w.-]+@[\w.-]+|\[[^\]]*[\s@/~][^\]]*\])`)
+)
+
+// isPOSIXBareGTPrompt allows a bare ">" command prompt from a two-line ASCII
+// shell theme (such as Powerlevel10k lean, issue #4046) to receive the uploaded
+// POSIX integration. cmdhistory.ProgramPrompt stays conservative for completion
+// and history callers because bash PS2 and several REPLs use ">" too; initial
+// login injection only proceeds when the probe confirmed a POSIX shell, no
+// common REPL banner is on screen, and the row right above looks like a shell
+// prompt header rather than a startup question or bare REPL prompt.
 func isPOSIXBareGTPrompt(screen *term.Terminal, row string, probe shellProbe) bool {
-	if probe.kind != shellkind.POSIX || probe.directoryOnly || strings.TrimSpace(row) != ">" {
+	if screen == nil || probe.kind != shellkind.POSIX || probe.directoryOnly || strings.TrimSpace(row) != ">" {
 		return false
 	}
-	return screen == nil || !bytes.Contains(screen.AppendRetainedText(nil), []byte("Welcome to Node.js"))
+	retained := screen.AppendRetainedText(nil)
+	for _, banner := range bareGTREPLBanners {
+		if bytes.Contains(retained, banner) {
+			return false
+		}
+	}
+	cursor := screen.Cursor()
+	if cursor.Y == 0 {
+		return false
+	}
+	prev := strings.TrimSpace(screen.RowText(cursor.Y - 1))
+	if prev == "" || shellAwaitsAnswer(prev) {
+		return false
+	}
+	return bareGTShellHeader.MatchString(prev)
 }
 
 // awaitsReplyPrompt matches a yes/no question a program ends its line with,

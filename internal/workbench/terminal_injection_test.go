@@ -131,16 +131,19 @@ func TestTypingBehindStalledProbeWakesTheWindow(t *testing.T) {
 }
 
 // Two-line ASCII prompt themes such as Powerlevel10k lean end with a bare "> "
-// on the cursor line. cmdhistory.ProgramPrompt still treats "> " as a REPL/PS2
-// prompt for completion callers, but initial integration of a confirmed POSIX
-// shell must still inject unless the screen shows a Node.js REPL banner (issue #4046).
+// on the cursor line beneath a shell header row. cmdhistory.ProgramPrompt still
+// treats "> " as a REPL/PS2 prompt for completion callers, while initial
+// integration of a confirmed POSIX shell proceeds when the row above matches a
+// shell prompt header and no REPL banner is present (issue #4046).
 func TestInjectionAllowsPOSIXBareGTPrompt(t *testing.T) {
 	const token = "p10k-gt-token"
 	line := " : motty-p10k-gt-token; ready\n"
 	for _, prompt := range []string{
 		"~ ------------------------------------ with root@Fedora-Yui | at 18:54:03\r\n> ",
 		"~ \r\n> ",
-		"> ",
+		"/etc\r\n> ",
+		"root@host:~/app\r\n> ",
+		"[root@host ~]\r\n> ",
 	} {
 		screen := term.New(100, 30, 0)
 		screen.Write([]byte(prompt))
@@ -167,10 +170,10 @@ func TestInjectionAllowsPOSIXBareGTPrompt(t *testing.T) {
 	}
 }
 
-// A shell startup file that launches Node.js leaves a bare "> " below its
-// welcome banner; integration must still fail open there. Also ensure a
-// directoryOnly probe or a multi-">" REPL prompt is never bypassed.
-func TestInjectionStillSkipsNodeREPLAndDirectoryOnlyGTPrompt(t *testing.T) {
+// Bare "> " prompts without a shell header above them (other REPLs, startup
+// read prompts), known REPL banners (Node.js, Deno, Lua), directoryOnly probes,
+// and multi-">" prompts must still fail open.
+func TestInjectionStillSkipsREPLAndBareGTPrompts(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		screen string
@@ -179,6 +182,31 @@ func TestInjectionStillSkipsNodeREPLAndDirectoryOnlyGTPrompt(t *testing.T) {
 		{
 			name:   "node repl banner",
 			screen: "Welcome to Node.js v22.0.0.\r\nType \".help\" for more information.\r\n> ",
+			probe:  shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: " : motty-tok; ready\n"},
+		},
+		{
+			name:   "deno repl banner",
+			screen: "Deno 2.0.0\r\nexit using ctrl+d, ctrl+c, or close()\r\n> ",
+			probe:  shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: " : motty-tok; ready\n"},
+		},
+		{
+			name:   "lua repl banner",
+			screen: "Lua 5.4.6  Copyright (C) 1994-2023 Lua.org, PUC-Rio\r\n> ",
+			probe:  shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: " : motty-tok; ready\n"},
+		},
+		{
+			name:   "bare gt without header",
+			screen: "> ",
+			probe:  shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: " : motty-tok; ready\n"},
+		},
+		{
+			name:   "startup read prompt",
+			screen: "Select an environment\r\n> ",
+			probe:  shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: " : motty-tok; ready\n"},
+		},
+		{
+			name:   "startup question above gt",
+			screen: "Continue? [y/N]\r\n> ",
 			probe:  shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: " : motty-tok; ready\n"},
 		},
 		{
