@@ -1611,8 +1611,7 @@ type State struct {
 	pendingMux pendingMuxTab
 	// pendingSplitFrom is the source session for the next split or terminal copy.
 	pendingSplitFrom uint32
-	// pendingDuplicateWorkspace is the workspace to return to if a terminal copy fails.
-	pendingDuplicateWorkspace layoutcore.WorkspaceID
+	pendingDuplicate tabDuplicate
 
 	// Prompt state, filled when a connection asks a question.
 	hostKeyDescription          string
@@ -1739,6 +1738,7 @@ func (state *State) Close() {
 	state.dropExternalEdits(0)
 	for index := range state.sessions {
 		session := &state.sessions[index]
+		session.mcpDuplicate.report(errAIClosed)
 		session.stopLatency()
 		session.closeSSHBrowser()
 		session.stopRemoteLogs()
@@ -3175,6 +3175,7 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	defer state.save()
 	defer memoryTrim.request()
 	session := &state.sessions[index]
+	session.mcpDuplicate.report(errNoSession)
 	session.stopLatency()
 	if session.term != nil {
 		state.releaseTerminalPrimary(session.term)
@@ -4931,8 +4932,8 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	state.pendingMux = pendingMuxTab{}
 	splitFrom := state.pendingSplitFrom
 	state.pendingSplitFrom = 0
-	duplicateWorkspace := state.pendingDuplicateWorkspace
-	state.pendingDuplicateWorkspace = 0
+	duplicate := state.pendingDuplicate
+	state.pendingDuplicate = tabDuplicate{}
 	if pane, ok := state.deck.Pane(workspaceID, paneID); !ok || pane.SessionID != 0 {
 		var err error
 		workspaceID, paneID, err = state.deck.Create(title)
@@ -4950,8 +4951,9 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	}
 	session.setStartDirectory(directory)
 	session.splitFrom = splitFrom
-	session.duplicatePending = duplicateWorkspace != 0
-	session.duplicateReturnWorkspace = duplicateWorkspace
+	session.duplicatePending = duplicate.workspace != 0
+	session.duplicateReturnWorkspace = duplicate.workspace
+	session.mcpDuplicate = duplicate.request
 	session.localLaunchCommand = localCommand
 	if command != "" && sudo {
 		session.containerSudo, session.containerSudoPassword = true, sudoPassword

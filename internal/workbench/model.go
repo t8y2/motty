@@ -576,6 +576,7 @@ type Session struct {
 	splitFrom                uint32
 	duplicatePending         bool // the copied terminal has not opened its shell yet
 	duplicateReturnWorkspace layoutcore.WorkspaceID
+	mcpDuplicate             *mcpDuplicateRequest
 	// typedPassword is the account password this tab's connection was answered
 	// with, kept in memory for as long as the connection stands: typedPending*
 	// is the answer still waiting for the server's acceptance. inheritedPassword

@@ -177,7 +177,7 @@ func TestSettingsDemoOpensOneAtATimeAndFollowsTheValue(t *testing.T) {
 	if state.settings.demo.open != settingsDemoClickMove {
 		t.Fatalf("the second ▶ opened %v", state.settings.demo.open)
 	}
-	demoPress(t, view, hitSettingsPasteConfirmToggle)
+	demoPress(t, view, hitSettingsLinkDetect)
 	if state.settings.demo.open != settingsDemoNone {
 		t.Fatalf("a press on another row left %v open", state.settings.demo.open)
 	}
@@ -577,7 +577,7 @@ func TestSettingsDemoHoverWithTheKeyboardElsewhere(t *testing.T) {
 	state.selectSettingsTab(settingsTabTerminalInput)
 	view := demoWindow(t, state)
 	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
-	demoPress(t, view, hitSettingsPasteConfirmToggle)
+	demoPress(t, view, hitSettingsLinkDetect)
 	demoKey(t, view, gfx.KeyTab)
 	if focused := view.Snapshot().Focused; focused.IsZero() || focused == rightPaste || focused == hitSettingsRightClickPaste {
 		t.Fatalf("the keyboard is on %v, want a control outside the demo's row", focused)
@@ -648,8 +648,9 @@ func TestSettingsDemoHoverWaitsForThePointerToMove(t *testing.T) {
 	state.selectSettingsCategory(settingsTerminal)
 	state.selectSettingsTab(settingsTabTerminalInput)
 	view := demoWindow(t, state)
-	paste := hitSettingsDemos.At(int(settingsDemoPasteConfirm))
-	before := demoHit(t, view, paste)
+	const demo = settingsDemoCopyOnSelect
+	button := hitSettingsDemos.At(int(demo))
+	before := demoHit(t, view, button)
 	// The pointer above the ▶, still, while the wheel brings it there. The
 	// wheel moves one notch or, on a shorter page, all the remaining scroll,
 	// so place the pointer that far above the ▶ instead of assuming a layout.
@@ -669,7 +670,7 @@ func TestSettingsDemoHoverWaitsForThePointerToMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	demoAdvance(t, view, 400*time.Millisecond)
-	if got := view.Snapshot().Hovered; got != paste {
+	if got := view.Snapshot().Hovered; got != button {
 		t.Fatalf("the scroll left %v under the pointer, want the ▶; the test no longer puts it there", got)
 	}
 	demoAdvance(t, view, time.Second)
@@ -681,7 +682,7 @@ func TestSettingsDemoHoverWaitsForThePointerToMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	demoAdvance(t, view, 600*time.Millisecond)
-	if state.settings.demo.open != settingsDemoPasteConfirm {
+	if state.settings.demo.open != demo {
 		t.Fatal("a move on the ▶ after the scroll did not open its demo")
 	}
 }

@@ -88,8 +88,9 @@ motty mcp-serve --http-client ops --host staging --access allow-all \
 | --- | --- |
 | `list_sessions` | 列出已打开的会话。 |
 | `list_hosts`、`terminal_open` | 列出已授权的保存主机（含 `group` 展示与可选 `group` 筛选，`""` 表示无分组），并按 `host_id` 打开新的交互式 SSH 标签页（仅桌面 HTTP MCP）。 |
+| `terminal_duplicate` | 复用指定 SSH 会话的连接，在新标签页打开独立终端（仅桌面 HTTP MCP）。 |
 | `session_reconnect` | 按 `session_id` 在原标签页重连已授权的 SSH 终端（仅桌面 HTTP MCP）。 |
-| `session_close` | 关闭由同一个已初始化 MCP 客户端会话调用 `terminal_open` 打开的、未锁定的 SSH 终端（仅桌面 HTTP MCP）。 |
+| `session_close` | 关闭由同一个已初始化 MCP 客户端会话调用 `terminal_open` 或 `terminal_duplicate` 打开的、未锁定的 SSH 终端（仅桌面 HTTP MCP）。 |
 | `terminal_read` | 读取终端内容。 |
 | `terminal_exec`、`terminal_exec_many` | 在终端里执行命令。 |
 | `terminal_send` | 向已授权的 SSH 终端、串口或 Telnet 控制台发送文本或按键，立即返回（仅桌面 HTTP MCP）。 |
@@ -109,7 +110,7 @@ motty mcp-serve --http-client ops --host staging --access allow-all \
 `session_id` 和滚屏记录，不会重放之前的工具调用，也不会重启已连接或正在连接的终端。
 返回 `ready`、`connecting` 或 `needs_attention`；可用 `list_sessions` 检查是否就绪，
 SSH 主机密钥及认证提示仍在 Motty 中处理。要通过 MCP 关闭标签页，需使用调用
-`terminal_open` 时的同一个 `Mcp-Session-Id`。手动打开、应用恢复或其他 MCP 客户端会话
+`terminal_open` 或 `terminal_duplicate` 时的同一个 `Mcp-Session-Id`。手动打开、应用恢复或其他 MCP 客户端会话
 打开的标签页不能通过此工具关闭。
 
 观察模式下只有读取类工具可用。笔记工具操作的是这台电脑上的笔记库，不是远端文件：
@@ -194,9 +195,19 @@ MCP 会话（`Mcp-Session-Id`），其他会话读取或停止会得到“job no
 
 ### 在 SSH 终端里选机器
 
-桌面 HTTP MCP 可向已保存且已授权的 SSH 主机发送交互输入。用 `list_sessions` 找到
-堡垒机的完整会话 ID，再用 `terminal_read` 读菜单。假设会话是 `w1:2`，菜单要求输入
-机器名，就用以下参数调用 `terminal_send`。
+在桌面登录已授权的堡垒机后，用 `list_sessions` 找到完整会话 ID，例如 `w1:1`。
+要保留原终端，用以下参数调用 `terminal_duplicate`。
+
+```json
+{"session":"w1:1"}
+```
+
+每次成功都会返回新的 `session_id`。副本共享 SSH 连接，有独立的终端，首次打开时
+跳过已保存的登录步骤和登录命令。若已禁用连接共享、源会话已断开或服务器拒绝新通道，
+调用会报错，不会另建连接。
+
+`opened` 表示服务器已接受新终端。用 `terminal_read` 读取副本，确认堡垒机显示了选机菜单。
+假设副本是 `w1:2`，菜单要求输入机器名，就用以下参数调用 `terminal_send`。
 
 ```json
 {"session":"w1:2","data":"web-01","enter":true}
