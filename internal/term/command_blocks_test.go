@@ -71,6 +71,57 @@ func TestCommandBlockIncludesTheWholeFrameAfterAMainScreenClear(t *testing.T) {
 	}
 }
 
+// The terminal starts the next prompt on a row of its own when the output did
+// not end in a newline, so the unfinished last row belongs to the command.
+func TestCommandBlockIncludesAnUnterminatedLastRow(t *testing.T) {
+	for _, test := range []struct {
+		name, output string
+		want         []string
+	}{
+		{"only row", `{"status":"ok"}`, []string{`{"status":"ok"}`}},
+		{"after other rows", "first\r\nsecond\r\nlast", []string{"first", "second", "last"}},
+		{"exactly full row", "first\r\n" + strings.Repeat("x", 40), []string{"first", strings.Repeat("x", 40)}},
+		{"soft-wrapped row", "first\r\n" + strings.Repeat("y", 50), []string{"first", strings.Repeat("y", 40), strings.Repeat("y", 10)}},
+		{"scrolls at the bottom", strings.Repeat("row\r\n", 9) + "last", append(slices.Repeat([]string{"row"}, 9), "last")},
+		{"trailing newline", "first\r\n", []string{"first"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			terminal := commandTerminal()
+			terminal.Write([]byte(testBlockA + "$ " + testBlockB + "cmd\r\n" + testBlockC + test.output +
+				testBlockD + testBlockA + "$ " + testBlockB))
+			check := func(when string) {
+				t.Helper()
+				blocks := terminal.CommandBlocks()
+				if len(blocks) != 1 || !blocks[0].Foldable {
+					t.Fatalf("%s: blocks = %+v, want one foldable block", when, blocks)
+				}
+				var hidden []string
+				for row := blocks[0].HiddenStart; row < blocks[0].End; row++ {
+					hidden = append(hidden, terminal.bufferLine(row).text(terminal.cols))
+				}
+				if !slices.Equal(hidden, test.want) {
+					t.Fatalf("%s: fold hides %q, want %q", when, hidden, test.want)
+				}
+				if got := terminal.bufferLine(blocks[0].End).text(terminal.cols); !strings.HasPrefix(got, "$") {
+					t.Fatalf("%s: row after the block = %q, want the next prompt", when, got)
+				}
+			}
+			check("at the next prompt")
+			terminal.Write([]byte("typing"))
+			check("after typing")
+		})
+	}
+}
+
+// A command that printed nothing still has nothing to fold.
+func TestCommandBlockWithoutOutputIsNotFoldable(t *testing.T) {
+	terminal := commandTerminal()
+	terminal.Write([]byte(testBlockA + "$ " + testBlockB + "true\r\n" + testBlockC + testBlockD + testBlockA + "$ " + testBlockB))
+	if blocks := terminal.CommandBlocks(); len(blocks) != 0 {
+		t.Fatalf("blocks = %+v, want none", blocks)
+	}
+}
+
 func TestCommandBlocksAllocateNothingWhileDisabled(t *testing.T) {
 	terminal := New(40, 8, 100)
 	terminal.SetPromptToken("t")
@@ -135,6 +186,8 @@ func TestCommandBlocksRejectUntrustedAndPartialMarkers(t *testing.T) {
 	}
 
 	terminal.Write([]byte(testBlockA + "$ " + testBlockB + "cmd\r\n" + testBlockC))
+	// Without the prompt break (the shell was replaced), the row stays shared.
+	terminal.ForgetRunningCommand()
 	terminal.Write([]byte("no newline" + testBlockD))
 	if blocks := terminal.CommandBlocks(); len(blocks) != 0 {
 		t.Fatalf("a block ending inside a row is foldable: %+v", blocks)
