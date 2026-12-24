@@ -790,7 +790,7 @@ func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Re
 	if isDesktopLocalProxyTool(name) {
 		return hub.runDesktopLocalProxyTool(ctx, name, raw)
 	}
-	if name == mcpSessionReconnect || name == mcpSessionClose {
+	if name == mcpSessionReconnect || name == mcpSessionClose || name == mcpTerminalDuplicate {
 		return hub.runDesktopSessionTool(ctx, name, raw)
 	}
 	if isDesktopSFTPTool(name) {

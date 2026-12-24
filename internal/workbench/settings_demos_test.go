@@ -168,7 +168,7 @@ func TestSettingsDemoOpensOneAtATimeAndFollowsTheValue(t *testing.T) {
 	if state.settings.demo.open != settingsDemoClickMove {
 		t.Fatalf("the second ▶ opened %v", state.settings.demo.open)
 	}
-	demoPress(t, view, state, hitSettingsPasteConfirmToggle)
+	demoPress(t, view, state, hitSettingsLinkDetect)
 	if state.settings.demo.open != settingsDemoNone {
 		t.Fatalf("a press on another row left %v open", state.settings.demo.open)
 	}
@@ -583,7 +583,7 @@ func TestSettingsDemoHoverWithTheKeyboardElsewhere(t *testing.T) {
 	state.selectSettingsTab(settingsTabTerminalInput)
 	view := demoWindow(t, state)
 	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
-	demoPress(t, view, state, hitSettingsPasteConfirmToggle)
+	demoPress(t, view, state, hitSettingsLinkDetect)
 	demoKey(t, view, gfx.KeyTab)
 	if focused := view.Snapshot().Focused; focused.IsZero() || focused == rightPaste || focused == hitSettingsRightClickPaste {
 		t.Fatalf("the keyboard is on %v, want a control outside the demo's row", focused)
@@ -654,21 +654,18 @@ func TestSettingsDemoHoverWaitsForThePointerToMove(t *testing.T) {
 	state.selectSettingsCategory(settingsTerminal)
 	state.selectSettingsTab(settingsTabTerminalInput)
 	view := demoWindow(t, state)
-	paste := hitSettingsDemos.At(int(settingsDemoPasteConfirm))
-	// The pointer sits where the ▶ will be: the page scrolls it under by a
-	// wheel notch, and the layout decides how far one notch moves the page.
-	// Scroll first through the state so the row is one notch below the view,
-	// the way a reader of a longer page holds it.
+	const demo = settingsDemoCopyOnSelect
+	button := hitSettingsDemos.At(int(demo))
+	before := demoHit(t, view, state, button)
 	maxScroll := max(state.settingsContent-state.settings.pageView, 0)
 	if maxScroll <= 0 {
 		t.Fatalf("settings page does not scroll (content=%v view=%v)", state.settingsContent, state.settings.pageView)
 	}
-	scrolled := demoHit(t, view, state, paste)
-	x, y := scrolled.X+scrolled.Width/2, scrolled.Y+scrolled.Height/2
-	state.settingsScroll = max(state.settingsScroll-120, 0)
-	if err := view.Frame(); err != nil {
-		t.Fatal(err)
-	}
+	// The pointer above the ▶, still, while the wheel brings it there. The
+	// wheel moves one notch or, on a shorter page, all the remaining scroll,
+	// so place the pointer that far above the ▶ instead of assuming a layout.
+	scroll := min(maxScroll, float32(120))
+	x, y := before.X+before.Width/2, before.Y+before.Height/2-scroll
 	if err := view.Move(x, y); err != nil {
 		t.Fatal(err)
 	}
@@ -677,7 +674,7 @@ func TestSettingsDemoHoverWaitsForThePointerToMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	demoAdvance(t, view, 400*time.Millisecond)
-	if got := view.Snapshot().Hovered; got != paste {
+	if got := view.Snapshot().Hovered; got != button {
 		t.Fatalf("the scroll left %v under the pointer, want the ▶; the test no longer puts it there", got)
 	}
 	demoAdvance(t, view, time.Second)
@@ -689,7 +686,7 @@ func TestSettingsDemoHoverWaitsForThePointerToMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	demoAdvance(t, view, 600*time.Millisecond)
-	if state.settings.demo.open != settingsDemoPasteConfirm {
+	if state.settings.demo.open != demo {
 		t.Fatal("a move on the ▶ after the scroll did not open its demo")
 	}
 }

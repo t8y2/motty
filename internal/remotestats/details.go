@@ -329,7 +329,17 @@ awk '
 /^Cached:/ { cached = $2 }
 /^SwapTotal:/ { swaptotal = $2 }
 /^SwapFree:/ { swapfree = $2 }
-END { printf "mem\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", total, available, free, buffers, cached, swaptotal, swapfree }
+/^SReclaimable:/ { reclaimable = $2 }
+/^Shmem:/ { shmem = $2 }
+END {
+	# Kernels before 3.14 have no MemAvailable; estimate it as the sampler does.
+	if (available == "" && total != "") {
+		available = free + buffers + cached + reclaimable - shmem
+		if (available < 0) available = 0
+		if (available > total + 0) available = total
+	}
+	printf "mem\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", total, available, free, buffers, cached, swaptotal, swapfree
+}
 ' /proc/meminfo
 `
 
@@ -491,7 +501,7 @@ func parseDetails(data []byte) (Details, error) {
 				continue
 			}
 			d.Processes = append(d.Processes, Process{
-				PID: pid, Name: name, CPUPercent: min(cpu, 100),
+				PID: pid, Name: name, CPUPercent: cpu,
 				MemoryPercent: min(percent, 100), MemoryBytes: rss,
 			})
 		case "mem":

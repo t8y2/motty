@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"motty/internal/ftpclient"
 	"motty/internal/muxsession"
 	"time"
 
@@ -32,6 +33,7 @@ type Host struct {
 	// Protocol says how the host is reached. A serial host keeps its device in
 	// Address and its line settings in Line; it has no user or port.
 	Protocol hostProtocol
+	FTPMode  ftpclient.TLSMode
 	// AutoMirror opens the device's screen in scrcpy when an ADB host connects.
 	// It is meaningful only for protocolADB, and off unless the user chose it.
 	AutoMirror bool
@@ -576,6 +578,7 @@ type Session struct {
 	splitFrom                uint32
 	duplicatePending         bool // the copied terminal has not opened its shell yet
 	duplicateReturnWorkspace layoutcore.WorkspaceID
+	mcpDuplicate             *mcpDuplicateRequest
 	// typedPassword is the account password this tab's connection was answered
 	// with, kept in memory for as long as the connection stands: typedPending*
 	// is the answer still waiting for the server's acceptance. inheritedPassword

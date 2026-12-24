@@ -97,7 +97,7 @@ func (state *State) hostPasswordSecretNameForCopy(host Host) (string, bool) {
 		if !host.Auth.usesPassword() {
 			return "", false
 		}
-	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE:
+	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE, protocolFTP:
 	default:
 		return "", false
 	}
@@ -135,6 +135,8 @@ func connectionProtocolName(host Host) string {
 			return "Eternal Terminal"
 		}
 		return "SSH"
+	case protocolFTP:
+		return "FTP"
 	case protocolTelnet:
 		return "Telnet"
 	case protocolSerial:

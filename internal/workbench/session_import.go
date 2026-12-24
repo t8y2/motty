@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"motty/internal/ftpclient"
 	"slices"
 	"strings"
 
@@ -52,6 +53,7 @@ var (
 	hitImportXterminal       = tree.ID(sessionImportHits, "import-xterminal")
 	hitImportXPipe           = tree.ID(sessionImportHits, "import-xpipe")
 	hitImportTabby           = tree.ID(sessionImportHits, "import-tabby")
+	hitImportFileZilla       = tree.ID(sessionImportHits, "import-file-zilla")
 	hitImportWinSCP          = tree.ID(sessionImportHits, "import-winscp")
 	hitImportRDM             = tree.ID(sessionImportHits, "import-rdm")
 	hitImportUniTerm         = tree.ID(sessionImportHits, "import-uni-term")
@@ -108,6 +110,8 @@ func importClientName(client sessionimport.Client) string {
 		return "XPipe"
 	case sessionimport.Tabby:
 		return "Tabby"
+	case sessionimport.FileZilla:
+		return "FileZilla"
 	case sessionimport.WinSCP:
 		return "WinSCP"
 	case sessionimport.RDM:
@@ -146,6 +150,8 @@ func (state *State) clickImportSessions(id gfx.ID) {
 		state.importSessions(sessionimport.XPipe)
 	case hitImportTabby:
 		state.importTabby()
+	case hitImportFileZilla:
+		state.importSessions(sessionimport.FileZilla)
 	case hitImportWinSCP:
 		state.importSessions(sessionimport.WinSCP)
 	case hitImportRDM:
@@ -412,6 +418,7 @@ func (state *State) declareImportSessions() {
 		{hitImportXPipe, "XPipe"},
 		{hitImportTabby, "Tabby"},
 		{hitImportWinSCP, "WinSCP"},
+		{hitImportFileZilla, "FileZilla"},
 		{hitImportRDM, "Remote Desktop Manager"},
 		{hitImportUniTerm, "UniTerm"},
 		{hitImportMRemoteNG, "mRemoteNG"},
@@ -575,11 +582,11 @@ func (state *State) sessionImportPasswords(result sessionimport.Result, plan hos
 			continue
 		}
 		port := uint16(entry.Port)
-		if port == 0 && protocol == protocolRDP {
-			port = defaultRDPPort
+		if port == 0 && (protocol == protocolRDP || protocol == protocolFTP) {
+			port = Host{Protocol: protocol, FTPMode: entry.FTPMode}.defaultPort()
 		}
 		host, ok := hosts[sessionImportHostKeyFor(Host{
-			Label: entry.Name, Protocol: protocol, Address: entry.Host, User: entry.User, Port: port,
+			Label: entry.Name, Protocol: protocol, FTPMode: entry.FTPMode, Address: entry.Host, User: entry.User, Port: port,
 		})]
 		if !ok {
 			continue
@@ -607,6 +614,7 @@ func (state *State) sessionImportPasswords(result sessionimport.Result, plan hos
 // different names are different hosts, and each keeps its own password.
 type sessionImportHostKey struct {
 	protocol   hostProtocol
+	ftpMode    ftpclient.TLSMode
 	label      string
 	connection hostConnection
 	terminal   hostTerminal
@@ -615,7 +623,7 @@ type sessionImportHostKey struct {
 
 func sessionImportHostKeyFor(host Host) sessionImportHostKey {
 	return sessionImportHostKey{
-		protocol:   host.Protocol,
+		protocol: host.Protocol, ftpMode: host.FTPMode,
 		label:      strings.ToLower(strings.TrimSpace(host.Label)),
 		connection: connectionKey(host.Address, host.User, host.Port),
 		terminal:   host.Terminal,
@@ -627,7 +635,7 @@ func sessionImportHostKeyFor(host Host) sessionImportHostKey {
 // keep its saved login password in the vault: an SSH host and an RDP host,
 // whose password always comes from the vault.
 func sessionImportKeepsPassword(host Host) bool {
-	return host.isSSH() || host.Protocol == protocolRDP
+	return host.isSSH() || host.Protocol == protocolRDP || host.Protocol == protocolFTP
 }
 
 // sessionImportPasswordProtocol is the host protocol an imported session's
@@ -637,6 +645,8 @@ func sessionImportPasswordProtocol(protocol sessionimport.Protocol) (hostProtoco
 	switch protocol {
 	case sessionimport.SSH:
 		return protocolSSH, true
+	case sessionimport.FTP:
+		return protocolFTP, true
 	case sessionimport.RDP:
 		return protocolRDP, true
 	}
@@ -846,6 +856,8 @@ func (state *State) planStreamImport(plan *hostImportPlan, usedIDs map[string]st
 		host.Protocol = protocolTelnet
 	case sessionimport.VNC:
 		host.Protocol = protocolVNC
+	case sessionimport.FTP:
+		host.Protocol, host.FTPMode = protocolFTP, entry.FTPMode
 	case sessionimport.RDP:
 		host.Protocol = protocolRDP
 	default:

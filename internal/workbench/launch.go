@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"motty/internal/ftpclient"
 	"net"
 	"net/http"
 	"runtime"
@@ -111,7 +112,7 @@ func launchText(args []string) (text, label string, link, interactiveOnly bool) 
 	text = strings.Join(words, " ")
 	lower := strings.ToLower(text)
 	link = strings.HasPrefix(lower, "ssh://") || strings.HasPrefix(lower, "telnet://") ||
-		strings.HasPrefix(lower, "sftp://") || strings.HasPrefix(lower, "rdp://") ||
+		strings.HasPrefix(lower, "ftp://") || strings.HasPrefix(lower, "ftps://") || strings.HasPrefix(lower, "sftp://") || strings.HasPrefix(lower, "rdp://") ||
 		strings.HasPrefix(lower, "vnc://") || strings.HasPrefix(lower, "rdp+ssh://") ||
 		strings.HasPrefix(lower, "vnc+ssh://") || strings.HasPrefix(lower, "xshell://") ||
 		strings.HasPrefix(lower, "xftp://") || strings.HasPrefix(lower, "jms://")
@@ -348,8 +349,6 @@ func (state *State) openLaunch(args []string) {
 		state.setActiveSection(sectionHosts)
 		var jmsProtocol jmsProtocolError
 		switch {
-		case errors.Is(err, errUnsupportedLink):
-			state.status = state.messages.Tools.LaunchFTPUnsupported
 		case errors.As(err, &jmsProtocol):
 			state.status = fmt.Sprintf(state.messages.Tools.LaunchJMSUnsupportedFmt, strings.ToUpper(jmsProtocol.protocol))
 		default:
@@ -466,7 +465,11 @@ func (state *State) launchDescription() string {
 		where = target.user + "@" + where
 	}
 	if target.files {
-		return fmt.Sprintf(state.messages.Tools.LaunchFilesDescriptionFmt, where)
+		description := fmt.Sprintf(state.messages.Tools.LaunchFilesDescriptionFmt, where)
+		if target.protocol == protocolFTP && target.ftpMode == ftpclient.TLSOff {
+			description += "\n" + state.messages.Tools.FTPPlaintext
+		}
+		return description
 	}
 	return fmt.Sprintf(state.messages.Tools.LaunchDescriptionFmt, protocolName(target.protocol), where)
 }
@@ -900,6 +903,8 @@ func (state *State) openExternal(url string) {
 
 func protocolName(protocol hostProtocol) string {
 	switch protocol {
+	case protocolFTP:
+		return "FTP"
 	case protocolTelnet:
 		return "Telnet"
 	case protocolSerial:

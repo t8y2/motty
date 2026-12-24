@@ -92,6 +92,8 @@ func hostSecretName(catalogID, part string) string { return "host:" + catalogID 
 func quickConnectCredentialName(protocol hostProtocol, address string) string {
 	kind := "ssh"
 	switch protocol {
+	case protocolFTP:
+		kind = "ftp"
 	case protocolTelnet:
 		kind = "telnet"
 	case protocolVNC:

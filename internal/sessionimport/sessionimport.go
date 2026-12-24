@@ -38,6 +38,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
+	"motty/internal/ftpclient"
 )
 
 // Limits keep a damaged or hostile file from using the machine: a session file
@@ -67,12 +68,14 @@ const (
 	Serial
 	VNC
 	RDP
+	FTP
 )
 
 // Entry is one session. A serial one keeps its device in Host and its line in
 // Line ("9600 8N1") with Flow "rtscts", "xonxoff" or empty.
 type Entry struct {
 	Protocol Protocol
+	FTPMode  ftpclient.TLSMode
 	Line     string
 	Flow     string
 
@@ -462,6 +465,8 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 			part, err = ParseXPipe(path)
 		case Tabby:
 			part, err = ParseTabby(path)
+		case FileZilla:
+			part, err = ParseFileZilla(path)
 		case WinSCP:
 			part, err = ParseWinSCP(path)
 		case RDM:
@@ -507,6 +512,7 @@ const (
 	XPipe
 	Tabby
 	WinSCP
+	FileZilla
 	RDM
 	UniTerm
 	MRemoteNG

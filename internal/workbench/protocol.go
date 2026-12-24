@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"motty/internal/ftpclient"
 	"net"
 	"net/url"
 	"slices"
@@ -40,7 +41,17 @@ const (
 	protocolADB
 	protocolWeb
 	protocolSPICE
+	protocolFTP
 )
+
+const (
+	defaultFTPPort         = 21
+	defaultImplicitFTPPort = 990
+)
+
+func (host Host) fileEndpoint() bool {
+	return (host.isSSH() && !host.bootTerminal() || host.Protocol == protocolFTP) && host.ID != localHostID
+}
 
 // hostTerminal is how an SSH host's interactive session is carried. Mosh and
 // Eternal Terminal are not protocols of their own: each is bootstrapped and
@@ -127,6 +138,11 @@ func (state *State) routeTargetCount() int {
 // defaultPort is the port a host of its protocol uses when it names none.
 func (host Host) defaultPort() uint16 {
 	switch host.Protocol {
+	case protocolFTP:
+		if host.FTPMode == ftpclient.TLSImplicit {
+			return defaultImplicitFTPPort
+		}
+		return defaultFTPPort
 	case protocolTelnet:
 		return defaultTelnetPort
 	case protocolVNC:
@@ -203,7 +219,7 @@ func (session *Session) hasServer() bool {
 // over SFTP, this computer's for a local terminal, or the Android device's
 // through adb.
 func (session *Session) canBrowseFiles() bool {
-	return session.isLocal() || session.hasServer() || session.host.Protocol == protocolADB
+	return session.isLocal() || session.hasServer() || session.host.Protocol == protocolADB || session.host.Protocol == protocolFTP
 }
 
 // hostSixelMode is a host's Sixel advertisement override: default follows the
@@ -240,11 +256,12 @@ func parseHostSixelMode(value string) hostSixelMode {
 // in a host catalog. Fields a protocol does not use stay empty, and a file
 // without any of them describes an SSH host as before.
 type savedTransport struct {
-	ContainerTool string `json:"container_tool,omitempty"`
-	Protocol      string `json:"protocol,omitempty"`    // "telnet", "serial", "vnc", "rdp", "spice", "wsl", "adb" or "web"
-	AutoMirror    bool   `json:"auto_mirror,omitempty"` // adb: open scrcpy when the host connects
-	WSLDirectory  string `json:"wsl_directory,omitempty"`
-	WSLNoGUI      bool   `json:"wsl_no_gui,omitempty"`
+	FTPMode       ftpclient.TLSMode `json:"ftp_mode,omitempty"`
+	ContainerTool string            `json:"container_tool,omitempty"`
+	Protocol      string            `json:"protocol,omitempty"`    // "telnet", "serial", "vnc", "rdp", "spice", "wsl", "adb" or "web"
+	AutoMirror    bool              `json:"auto_mirror,omitempty"` // adb: open scrcpy when the host connects
+	WSLDirectory  string            `json:"wsl_directory,omitempty"`
+	WSLNoGUI      bool              `json:"wsl_no_gui,omitempty"`
 	// Terminal is "mosh" or "et" for an SSH host whose interactive session runs
 	// over mosh or Eternal Terminal. Empty is SSH, and a file without it
 	// describes the host as before.
@@ -420,6 +437,8 @@ func (host Host) transport() savedTransport {
 		transport.IdleInputCustom = host.IdleInputCustom
 	}
 	switch host.Protocol {
+	case protocolFTP:
+		return savedTransport{Protocol: "ftp", FTPMode: host.FTPMode, Proxy: transport.Proxy, ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass, Credential: host.Credential}
 	case protocolTelnet:
 		transport.Protocol = "telnet"
 		if host.Backspace == backspaceCtrlH {
@@ -599,6 +618,13 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		}
 		host.SFTPLocalStart, host.SFTPRemoteStart = transport.SFTPLocalStart, transport.SFTPRemoteStart
 		return host.applyTransfer(transport.Transfer) && host.applyAlgo(transport.Algorithms, transport.AlgorithmList)
+	case "ftp":
+		switch transport.FTPMode {
+		case ftpclient.TLSRequired, ftpclient.TLSImplicit, ftpclient.TLSOff:
+		default:
+			return false
+		}
+		host.Protocol, host.FTPMode = protocolFTP, transport.FTPMode
 	case "telnet":
 		host.Protocol = protocolTelnet
 		host.EnterCRLF = transport.EnterCRLF
@@ -734,6 +760,9 @@ func validWebURL(raw string) bool {
 func sameEndpoint(a Host, b Host) bool {
 	if a.isWSL() && b.isWSL() {
 		return strings.EqualFold(a.Address, b.Address) && a.User == b.User
+	}
+	if a.Protocol == protocolFTP && a.FTPMode != b.FTPMode {
+		return false
 	}
 	if a.Protocol != b.Protocol || a.Terminal != b.Terminal || a.Address != b.Address {
 		return false
@@ -986,6 +1015,16 @@ func hostTarget(host Host) string {
 		return host.Address
 	case protocolWeb:
 		return host.Address
+	case protocolFTP:
+		scheme := "ftps"
+		if host.FTPMode == ftpclient.TLSOff {
+			scheme = "ftp"
+		}
+		address := host.Address
+		if host.Port != defaultFTPPort || strings.Contains(address, ":") {
+			address = net.JoinHostPort(address, strconv.Itoa(int(host.Port)))
+		}
+		return scheme + "://" + address
 	case protocolTelnet:
 		target := "telnet://" + host.Address
 		if host.Port != defaultTelnetPort {

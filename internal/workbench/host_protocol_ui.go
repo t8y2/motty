@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"motty/internal/ftpclient"
 	"runtime"
 	"slices"
 	"strconv"
@@ -110,12 +111,15 @@ const (
 	connectionWSL
 	connectionADB
 	connectionWeb
+	connectionFTP
 )
 
 func (kind hostConnectionType) protocol() hostProtocol {
 	switch kind {
 	case connectionMosh, connectionET, connectionSSH:
 		return protocolSSH
+	case connectionFTP:
+		return protocolFTP
 	case connectionTelnet:
 		return protocolTelnet
 	case connectionSerial:
@@ -153,6 +157,8 @@ func (kind hostConnectionType) quickConnectTarget() (hostProtocol, hostTerminal,
 	switch kind {
 	case connectionSSH, connectionMosh, connectionET:
 		return protocolSSH, kind.terminal(), true
+	case connectionFTP:
+		return protocolFTP, terminalSSH, true
 	case connectionTelnet:
 		return protocolTelnet, terminalSSH, true
 	case connectionVNC:
@@ -177,6 +183,8 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 		return connectionSSH
 	}
 	switch editor.protocol {
+	case protocolFTP:
+		return connectionFTP
 	case protocolTelnet:
 		return connectionTelnet
 	case protocolSerial:
@@ -200,7 +208,7 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 // The segmented choices of the host form. Each is a Choice of the form's own
 // page, declared at the row its layout reserved.
 var (
-	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionMosh, connectionET, connectionWeb, connectionWSL}
+	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionMosh, connectionET, connectionWeb, connectionFTP, connectionWSL}
 	hostFlowChoices        = [...]serial.Flow{serial.FlowNone, serial.FlowHardware, serial.FlowSoftware}
 	hostBackspaceChoices   = [...]backspaceKey{backspaceDEL, backspaceCtrlH}
 	hostEnterChoices       = [...]bool{false, true}
@@ -228,6 +236,8 @@ func (state *State) hostConnectionChoiceLabel(kind hostConnectionType) string {
 // hostProtocolChoiceLabel names one protocol as the form's choice shows it.
 func (state *State) hostProtocolChoiceLabel(protocol hostProtocol) string {
 	switch protocol {
+	case protocolFTP:
+		return state.messages.Tools.ProtocolFTP
 	case protocolTelnet:
 		return state.messages.Tools.ProtocolTelnet
 	case protocolSerial:
@@ -394,7 +404,7 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 			// the line settings rather than sharing one with them, where its
 			// labels would be cut.
 			slots.third = ui.Slot().Height(rowHeight)
-		case protocolTelnet:
+		case protocolTelnet, protocolFTP:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
 				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
@@ -407,6 +417,25 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				slots.password = ui.Slot().Grow(1)
 				state.declareHostPasswordField(slots.password, m.FieldPassword)
 			})
+			if editor.protocol == protocolFTP {
+				old := editor.defaultPortText(protocolFTP)
+				choice := hostFormChoice(tools.FTPEncryption, rowHeight, &editor.ftpMode, []ftpclient.TLSMode{ftpclient.TLSRequired, ftpclient.TLSImplicit, ftpclient.TLSOff}, func(mode ftpclient.TLSMode) string {
+					switch mode {
+					case ftpclient.TLSImplicit:
+						return tools.FTPImplicit
+					case ftpclient.TLSOff:
+						return tools.FTPPlain
+					}
+					return tools.FTPExplicit
+				})
+				if choice.Changed() && (editor.value(fieldPort) == old || editor.value(fieldPort) == "") {
+					editor.port = text.Editor{}
+					editor.port.Insert(editor.defaultPortText(protocolFTP))
+				}
+				if editor.ftpMode == ftpclient.TLSOff {
+					ui.Text(tools.FTPPlaintext).Color(ui.PageTheme().Warning).Height(24)
+				}
+			}
 		case protocolWeb:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
@@ -781,7 +810,7 @@ func (state *State) paintHostEndpointRows(canvas *gfx.Canvas) {
 		} else if editor.auth.usesPassword() {
 			state.paintHostPasswordWithCredential(canvas, password, m.FieldPassword, state.hostPasswordHint())
 		}
-	case protocolTelnet:
+	case protocolTelnet, protocolFTP:
 		state.paintHostPasswordWithCredential(canvas, password, m.FieldPassword, state.hostPasswordHint())
 	case protocolVNC:
 		state.paintHostPasswordWithCredential(canvas, password, m.FieldVNCPassword, state.hostPasswordHint())
@@ -952,7 +981,7 @@ func (state *State) hostEndpointRows() int {
 	switch state.editor.protocol {
 	case protocolSerial:
 		return 3
-	case protocolTelnet:
+	case protocolTelnet, protocolFTP:
 		return 3
 	case protocolADB:
 		return 3
@@ -1147,6 +1176,9 @@ const (
 
 func (state *State) hostEndpointHeight() float32 {
 	height := float32(state.hostEndpointRows() * hostFormRowHeight)
+	if state.editor.protocol == protocolFTP && state.editor.ftpMode == ftpclient.TLSOff {
+		height += 24
+	}
 	switch state.editor.protocol {
 	case protocolSSH:
 		height += advancedHeaderHeight

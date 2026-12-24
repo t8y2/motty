@@ -1,10 +1,16 @@
 package workbench
 
-import "github.com/vivaui/viva/gfx"
+import (
+	"github.com/vivaui/viva/gfx"
+	"motty/internal/ftpclient"
+)
 
 // hostProtocolTagLabel names a host's protocol the way the host form's protocol
 // choice does, so a tag on the hosts page follows the selection made there.
 func (state *State) hostProtocolTagLabel(host Host) string {
+	if host.Protocol == protocolFTP && host.FTPMode != ftpclient.TLSOff {
+		return "FTPS"
+	}
 	if host.mosh() {
 		return state.messages.Tools.ProtocolMosh
 	}
@@ -20,6 +26,8 @@ func (state *State) hostProtocolTagLabel(host Host) string {
 func hostProtocolTagColor(pal *palette, protocol hostProtocol) gfx.Color {
 	index := 4 // SSH
 	switch protocol {
+	case protocolFTP:
+		index = 14
 	case protocolTelnet, protocolWSL:
 		index = 6
 	case protocolSerial:

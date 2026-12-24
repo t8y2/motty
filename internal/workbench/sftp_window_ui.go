@@ -333,6 +333,8 @@ func (w *sftpWindow) declareStatusLine() {
 				status = m.SFTPWindow.PendingConnectHint
 			} else if activeTab.ownsConnection && activeTab.session.reconnectPending {
 				status = w.owner.reconnectStatusText(ui.Canvas(), &activeTab.session)
+			} else if activeTab.session.host.Protocol == protocolFTP && activeTab.session.failed() {
+				status = m.HostStateFailed
 			} else if activeTab.connecting() {
 				status = fmt.Sprintf(m.SFTPWindow.ConnectingFmt, activeTab.session.Title)
 			} else {
@@ -966,6 +968,10 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 		action := item.ID
 		if mapped, ok := sftpMenuAction(action); ok {
 			action = mapped
+		}
+		if !tab.supportsFileAction(action) {
+			item.Disabled = true
+			continue
 		}
 		if action == hitSFTPCopyName {
 			item.ID = hitSFTPWindowMenuCopyName

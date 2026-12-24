@@ -692,7 +692,18 @@ func (state *State) replaceHost(index int, previous, updated Host) Host {
 	forwardsFollow := !state.endpointShared(previous, previous.ID)
 	for index := range state.forwards {
 		forward := &state.forwards[index]
-		if !forwardsFollow || !forward.matchesHost(previous) {
+		if !forward.matchesHost(previous) {
+			continue
+		}
+		if !forwardsFollow {
+			// A rename still reaches the forwards saved with this host, unless
+			// another host here has the old name and may be the one they meant.
+			labelShared := slices.ContainsFunc(state.hosts, func(host Host) bool {
+				return host.ID != previous.ID && host.Label == previous.Label && forward.matchesHost(host)
+			})
+			if !labelShared && forward.HostLabel == previous.Label && forward.matchesHost(updated) {
+				forward.HostLabel = updated.Label
+			}
 			continue
 		}
 		forward.HostLabel = updated.Label
@@ -728,7 +739,7 @@ func hostPasswordSecretName(host Host) (string, bool) {
 		if !host.Auth.usesPassword() {
 			return "", false
 		}
-	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE:
+	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE, protocolFTP:
 	default:
 		return "", false
 	}
