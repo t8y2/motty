@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 
 	"golang.org/x/crypto/argon2"
@@ -56,20 +57,28 @@ var (
 	// later Open would refuse to read. Nothing was written.
 	ErrTooLarge = errors.New("vault: the file would exceed its size limit")
 
-	// ErrKeystoreNotFound, ErrKeystoreUnavailable, ErrKeystoreDenied and
-	// ErrKeystoreFull are what a Keystore reports for a missing key, a system
-	// without a store, a refusal, and a store that has no room for another key.
+	// ErrKeystoreNotFound, ErrKeystoreUnavailable, ErrKeystoreDenied,
+	// ErrKeystoreFull and ErrKeystoreLocked are what a Keystore reports for a
+	// missing key, a system without a store, a refusal, a store that has no room
+	// for another key, and a locked store that LoadIfUnlocked will not ask to
+	// unlock.
 	ErrKeystoreNotFound    = errors.New("vault: the key is not in the secret store")
 	ErrKeystoreUnavailable = errors.New("vault: the system has no secret store")
 	ErrKeystoreDenied      = errors.New("vault: the secret store refused access")
 	ErrKeystoreFull        = errors.New("vault: the system's secret store is full")
+	ErrKeystoreLocked      = errors.New("vault: the secret store is locked")
 	ErrRollbackFailed      = errors.New("vault: could not restore the previous records")
 )
 
 // Keystore is a store for a small secret: what the data key lives in.
 type Keystore interface {
 	Store(service, account string, secret []byte) error
+	// Load returns the secret, asking the user to unlock the store when it is
+	// locked.
 	Load(service, account string) ([]byte, error)
+	// LoadIfUnlocked returns the secret only when the store can answer without
+	// asking the user to unlock it, and ErrKeystoreLocked when it is locked.
+	LoadIfUnlocked(service, account string) ([]byte, error)
 	Delete(service, account string) error
 }
 
@@ -175,17 +184,17 @@ func (vault *Vault) openAll() ([]plainRecord, error) {
 // that is not a vault is ErrCorrupt. Nothing is asked of the system's store yet.
 func Open(path string, keys Keystore) (*Vault, error) {
 	vault := &Vault{path: path, keys: keys, file: fileData{Version: fileVersion}}
-	info, err := os.Stat(path)
+	size, err := fileSize(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return vault, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() > maxFileSize {
-		return nil, fmt.Errorf("%w: %d bytes", ErrCorrupt, info.Size())
+	if size > maxFileSize {
+		return nil, fmt.Errorf("%w: %d bytes", ErrCorrupt, size)
 	}
-	data, err := os.ReadFile(path)
+	data, err := readFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -233,18 +242,42 @@ func (vault *Vault) Len() int {
 	return count
 }
 
-// Prepare makes the vault usable: it takes the data key from the key store. It
-// returns ErrNeedsConversion for a file still kept by a master password,
-// ErrKeyLost when records exist but their key is gone, and ErrUnavailable when
-// there is no store. An empty vault with a store is ready: the key is made when
-// the first secret is saved.
+// Prepare makes the vault usable: it takes the data key from the key store,
+// asking the user to unlock a locked store. It returns ErrNeedsConversion for a
+// file still kept by a master password, ErrKeyLost when records exist but their
+// key is gone, and ErrUnavailable when there is no store. An empty vault with a
+// store is ready: the key is made when the first secret is saved.
 func (vault *Vault) Prepare() error {
 	vault.mu.Lock()
 	defer vault.mu.Unlock()
 	return vault.prepare(false)
 }
 
+// PrepareIfUnlocked is Prepare for work that must not show an unlock prompt: it
+// loads the data key only when the system store is already unlocked, and
+// returns ErrKeystoreLocked without asking when it is locked.
+func (vault *Vault) PrepareIfUnlocked() error {
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if vault.keys == nil {
+		return ErrUnavailable
+	}
+	return vault.prepareFrom(false, vault.keys.LoadIfUnlocked)
+}
+
+// KeyLoaded reports whether the data key is in memory, so reading a secret needs
+// no access to the store.
+func (vault *Vault) KeyLoaded() bool {
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	return vault.key != nil
+}
+
 func (vault *Vault) prepare(create bool) error {
+	return vault.prepareFrom(create, vault.keys.Load)
+}
+
+func (vault *Vault) prepareFrom(create bool, load func(string, string) ([]byte, error)) error {
 	if vault.key != nil {
 		return nil
 	}
@@ -254,7 +287,7 @@ func (vault *Vault) prepare(create bool) error {
 	if vault.keys == nil {
 		return ErrUnavailable
 	}
-	key, err := vault.keys.Load(KeyService, KeyAccount)
+	key, err := load(KeyService, KeyAccount)
 	switch {
 	case err == nil && len(key) == keySize:
 		vault.key = key
@@ -263,7 +296,7 @@ func (vault *Vault) prepare(create bool) error {
 		return fmt.Errorf("%w: the stored key has the wrong size", ErrCorrupt)
 	case errors.Is(err, ErrKeystoreUnavailable):
 		return ErrUnavailable
-	case errors.Is(err, ErrKeystoreDenied):
+	case errors.Is(err, ErrKeystoreDenied), errors.Is(err, ErrKeystoreLocked):
 		return err
 	case !errors.Is(err, ErrKeystoreNotFound):
 		return err
@@ -329,23 +362,59 @@ func (vault *Vault) Get(name string) (string, bool, error) {
 	if err := vault.prepare(false); err != nil {
 		return "", false, err
 	}
+	return vault.get(name)
+}
+
+// GetIfKeyLoaded reads a secret only if the vault already has its data key in memory.
+func (vault *Vault) GetIfKeyLoaded(name string) (string, bool, error) {
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	return vault.get(name)
+}
+
+// Revision identifies the encrypted record currently stored under name. It
+// changes on replacement, even when a name is reused. Missing and deleted
+// records have the zero revision.
+func (vault *Vault) Revision(name string) ([32]byte, error) {
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if len(vault.file.Records) == 0 {
+		return [32]byte{}, nil
+	}
+	if err := vault.prepare(false); err != nil {
+		return [32]byte{}, err
+	}
+	_, data, err := vault.lookup(name)
+	if data == nil {
+		return [32]byte{}, err
+	}
+	return sha256.Sum256(data), nil
+}
+
+func (vault *Vault) get(name string) (string, bool, error) {
+	value, data, err := vault.lookup(name)
+	return value, data != nil, err
+}
+
+// lookup reads a live record while the caller holds the vault lock.
+func (vault *Vault) lookup(name string) (string, []byte, error) {
 	if vault.key == nil {
-		return "", false, nil // an empty vault with a store, before its key exists
+		return "", nil, nil
 	}
 	id := recordID(vault.key, name)
 	for _, entry := range vault.file.Records {
 		if hmac.Equal(entry.ID, id) {
 			plain, err := open(vault.key, entry)
 			if err != nil {
-				return "", false, err
+				return "", nil, err
 			}
 			if plain.Deleted {
-				return "", false, nil
+				return "", nil, nil
 			}
-			return plain.Value, true, nil
+			return plain.Value, entry.Data, nil
 		}
 	}
-	return "", false, nil
+	return "", nil, nil
 }
 
 // Set saves a secret under name, replacing one of the same name, and writes the
@@ -353,6 +422,48 @@ func (vault *Vault) Get(name string) (string, bool, error) {
 // A deleted name comes back to life with a new stamp.
 func (vault *Vault) Set(name, value string) error {
 	return vault.Apply([]Change{{Name: name, Value: value}})
+}
+
+// CopyOnce copies source to target and records receipt in the same write. A
+// live receipt prevents any later copy, even if target has since been deleted.
+// An existing target is never overwritten; it still consumes the receipt.
+// A live name under priorTargetsPrefix also consumes the receipt without
+// copying, for callers migrating previously copied values. Empty disables this
+// check. All checks share the write lock; the source remains available.
+func (vault *Vault) CopyOnce(source, target, receipt, priorTargetsPrefix string) error {
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if source == "" || target == "" || receipt == "" || source == target || source == receipt || target == receipt {
+		return errors.New("vault: copy requires three distinct secret names")
+	}
+	if err := vault.prepare(false); err != nil {
+		return err
+	}
+	if _, found, err := vault.get(receipt); err != nil || found {
+		return err
+	}
+	value, found, err := vault.get(source)
+	if err != nil || !found {
+		return err
+	}
+	if priorTargetsPrefix != "" {
+		plains, err := vault.openAll()
+		if err != nil {
+			return err
+		}
+		for _, plain := range plains {
+			if !plain.Deleted && strings.HasPrefix(plain.Name, priorTargetsPrefix) {
+				return vault.apply([]Change{{Name: receipt, Value: plain.Name}})
+			}
+		}
+	}
+	changes := []Change{{Name: receipt, Value: target}}
+	if _, found, err := vault.get(target); err != nil {
+		return err
+	} else if !found {
+		changes = append(changes, Change{Name: target, Value: value})
+	}
+	return vault.apply(changes)
 }
 
 // Apply validates and seals every local change before writing the vault once.
@@ -712,33 +823,6 @@ func writeFile(path string, file fileData) error {
 		return fmt.Errorf("%w: %d bytes", ErrTooLarge, len(data))
 	}
 	return writeFileAtomic(path, data)
-}
-
-func writeFileAtomic(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".vault-*.tmp")
-	if err != nil {
-		return err
-	}
-	temporary := file.Name()
-	_, writeErr := file.Write(data)
-	syncErr := file.Sync()
-	closeErr := file.Close()
-	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
-		os.Remove(temporary)
-		return err
-	}
-	if err := os.Chmod(temporary, 0o600); err != nil {
-		os.Remove(temporary)
-		return err
-	}
-	if err := os.Rename(temporary, path); err != nil {
-		os.Remove(temporary)
-		return err
-	}
-	return nil
 }
 
 type plainRecord struct {

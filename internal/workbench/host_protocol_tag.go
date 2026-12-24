@@ -1,10 +1,16 @@
 package workbench
 
-import "github.com/vivaui/viva/gfx"
+import (
+	"github.com/vivaui/viva/gfx"
+	"motty/internal/ftpclient"
+)
 
 // hostProtocolTagLabel names a host's protocol the way the host form's protocol
 // choice does, so a tag on the hosts page follows the selection made there.
 func (state *State) hostProtocolTagLabel(host Host) string {
+	if host.Protocol == protocolFTP && host.FTPMode != ftpclient.TLSOff {
+		return "FTPS"
+	}
 	if host.mosh() {
 		return state.messages.Tools.ProtocolMosh
 	}
@@ -16,11 +22,13 @@ func (state *State) hostProtocolTagLabel(host Host) string {
 
 // hostProtocolTagColor is one protocol's tag colour. The palette's ANSI colours
 // stay legible on both appearances, and red is left to danger states: SSH takes
-// blue, Telnet cyan, serial green, VNC purple, RDP amber and ADB white.
+// blue, Telnet and Web cyan, serial green, VNC purple, RDP amber and ADB white.
 func hostProtocolTagColor(pal *palette, protocol hostProtocol) gfx.Color {
 	index := 4 // SSH
 	switch protocol {
-	case protocolTelnet, protocolWSL:
+	case protocolFTP:
+		index = 14
+	case protocolTelnet, protocolWSL, protocolLocal:
 		index = 6
 	case protocolSerial:
 		index = 2
@@ -28,8 +36,12 @@ func hostProtocolTagColor(pal *palette, protocol hostProtocol) gfx.Color {
 		index = 5
 	case protocolRDP:
 		index = 3
+	case protocolSPICE:
+		index = 5
 	case protocolADB:
 		index = 7
+	case protocolWeb:
+		index = 6
 	}
 	c := pal.ansi[index]
 	return gfx.RGB(c[0], c[1], c[2])

@@ -34,6 +34,7 @@ type localConn struct {
 	shell             string
 	fallbackShells    []string // alternative default shells when shell is blocked by system policy
 	args              []string // the user's launch arguments for shell, frozen when the connection was made
+	env               []string // the user's environment variables for shell, frozen when the connection was made
 	startErr          error
 	wslUser           string
 	wslDirectory      string
@@ -43,6 +44,7 @@ type localConn struct {
 	pickedAtStartup   bool // only a new tab chosen by the startup picker needs its title resolved
 	networkProxy      networkProxyMode
 	lookupSystemProxy func() systemproxy.Settings
+	sshAgentAddress   string
 }
 
 func newLocalConn(shell string, networkProxy networkProxyMode) *localConn {
@@ -121,7 +123,12 @@ func (conn *localConn) shellConfig(config sshconn.ShellConfig, goos string) loca
 		PixelWidth: config.PixelWidth, PixelHeight: config.PixelHeight, Dir: conn.dir, Notify: config.Notify,
 		WSLUser: conn.wslUser, WSLDirectory: conn.wslDirectory, UserArgs: conn.args,
 	}
-	shell.Env = conn.proxyEnvironment()
+	shell.Env = append(conn.proxyEnvironment(), conn.env...)
+	if conn.sshAgentAddress != "" {
+		if _, wsl := localshell.WSLDistro(conn.shell); !wsl {
+			shell.Env = append(shell.Env, "SSH_AUTH_SOCK="+conn.sshAgentAddress)
+		}
+	}
 	if config.Command != "" {
 		shell.FallbackShells = nil
 		// A container shell runs the command instead of a login shell. wsl.exe
@@ -334,11 +341,18 @@ func (state *State) sessionAddress(host Host) string {
 	switch {
 	case host.isWSL():
 		return host.wslTarget(state.messages.WSL.DefaultDistribution)
-	case host.ID == localHostID:
-		return host.Address
-	case host.Protocol == protocolSerial, host.Protocol == protocolADB:
+	case host.ID == localHostID, host.Protocol == protocolLocal:
+		if host.ID == localHostID {
+			return host.Address
+		}
+		name, _ := localMachineName()
+		return name
+	case host.Protocol == protocolSerial, host.Protocol == protocolADB, host.Protocol == protocolWeb:
 		return host.Address
 	case host.Protocol == protocolTelnet || host.isDesktop():
+		return fmt.Sprintf("%s:%d", host.Address, host.Port)
+	case state.asksSSHUsername(host):
+		// The login is not known until the tab asks for it.
 		return fmt.Sprintf("%s:%d", host.Address, host.Port)
 	}
 	return fmt.Sprintf("%s@%s:%d", state.login(host), host.Address, host.Port)
@@ -355,9 +369,9 @@ func (session *Session) isLocal() bool {
 		if _, local := session.conn.(*localConn); local {
 			return true
 		}
-		return session.dialedProtocol == protocolWSL
+		return session.dialedProtocol == protocolWSL || session.dialedProtocol == protocolLocal
 	}
-	return session.host.isWSL()
+	return session.host.isLocal()
 }
 
 // localMachineName is how the local terminal names this computer. The tests

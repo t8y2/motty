@@ -52,6 +52,7 @@ type documentEditing struct {
 	options text.CodeOptions
 	noWrap  bool
 	folds   documentFolds
+	syntax  documentSyntax
 
 	find      find.Session
 	findOpen  bool
@@ -88,7 +89,7 @@ func codeRulesFor(language string) codeLanguageRules {
 	switch language {
 	case "go":
 		return codeLanguageRules{comment: "//", indentAfter: "{[(", code: true, hardTabs: true}
-	case "js", "jsx", "mjs", "cjs", "ts", "tsx", "java", "c", "h", "cc", "cpp", "cxx", "hpp", "cs", "rs", "swift", "kt", "kts", "scala", "php", "dart", "groovy", "gradle", "proto", "zig", "v":
+	case "js", "jsx", "mjs", "cjs", "ts", "tsx", "java", "c", "h", "cc", "cpp", "cxx", "hpp", "cs", "rs", "swift", "kt", "kts", "kotlin", "scala", "php", "dart", "groovy", "gradle", "proto", "zig", "v":
 		return codeLanguageRules{comment: "//", indentAfter: "{[(", code: true}
 	case "json", "jsonc", "json5":
 		return codeLanguageRules{indentAfter: "{[", code: true}
@@ -130,13 +131,21 @@ func editingLanguage(name string) string {
 	case ".bashrc", ".zshrc", ".profile", ".bash_profile", ".bash_aliases", ".zprofile":
 		return "sh"
 	}
+	// HTML and SVG share XML highlighting, but not its config formatter.
+	if ext := strings.ToLower(filepath.Ext(name)); ext == ".html" || ext == ".svg" {
+		return ext[1:]
+	}
 	return documentLanguage(name)
 }
 
 // codeOptionsFor is how the file called name, whose text is value, is edited:
 // the language's rules, and the file's own indentation when it shows one.
 func codeOptionsFor(name, value string) text.CodeOptions {
-	rules := codeRulesFor(editingLanguage(name))
+	return codeOptionsForLanguage(editingLanguage(name), value)
+}
+
+func codeOptionsForLanguage(language, value string) text.CodeOptions {
+	rules := codeRulesFor(language)
 	options := text.CodeOptions{
 		TabWidth: 4, AutoIndent: true, AutoClose: rules.code,
 		IndentAfter: rules.indentAfter, LineComment: rules.comment, HardTabs: rules.hardTabs,
@@ -178,9 +187,10 @@ func lineEnd(value string) int {
 func (d *fileDocument) loadEditor(value string) {
 	d.editor = *text.NewEditor(value)
 	d.editor.SetSelection(text.Range{})
-	d.edit.options = codeOptionsFor(d.name, value)
+	language := d.editingLanguage()
+	d.edit.options = codeOptionsForLanguage(language, value)
 	d.editor.SetCode(d.edit.options)
-	d.edit.folds.reset(configformat.DetectKind(editingLanguage(d.name)))
+	d.edit.folds.reset(configformat.DetectKind(language))
 	d.ui.code = components.CodeEditor{}
 	d.edit.notice = ""
 }
@@ -209,12 +219,12 @@ func (d *fileDocument) paintCodeEditor(canvas *gfx.Canvas, theme gfx.Theme, boun
 	d.ui.caret.Rest()
 	snapshot := components.CodeEditorSnapshot{
 		ID: hitDocumentInput, Label: m.Title, Value: value, Placeholder: m.ChooseEncoding,
-		ReadOnly: d.busy || !d.ready, Focused: focused, ShowCaret: focused && selection.Start == selection.End,
+		ReadOnly: d.busy || !d.ready, Focused: focused, ShowCaret: focused && selection.Start == selection.End && !d.busy,
 		SelectionStart: start, SelectionEnd: end, Caret: caret,
 		CaretColor: d.owner.pal.cursor,
 		FontSize:   d.owner.terminalFontSize, MonoFace: d.owner.terminalFontFace, TabWidth: d.edit.options.TabWidth,
 		Wrap: !d.edit.noWrap, LineNumbers: true, CurrentLine: true, MatchBrackets: true,
-		Language: documentLanguage(d.name), Highlight: d.ui.highlighter,
+		Language: d.syntaxLanguage(), Highlight: d.ui.highlighter,
 		ScrollbarID: hitDocumentScroll, HorizontalScrollbarID: hitDocumentEditorScrollX,
 	}
 	d.edit.folds.sync(value)

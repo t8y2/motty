@@ -15,6 +15,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/store"
@@ -26,9 +27,11 @@ import (
 // client configuration that starts it, and what they did.
 
 var (
+	hitAISetAgentCopyEntry = tree.ID(aiSettingsHits, "ai-set-agent-copy-entry")
 	hitAISetAgentCopy      = tree.ID(aiSettingsHits, "ai-set-agent-copy")
 	hitAISetAgentClear     = tree.ID(aiSettingsHits, "ai-set-agent-clear")
 	hitAISetAgentHostsView = tree.ID(aiSettingsHits, "ai-set-agent-hosts-view")
+	hitAISetAgentCommand   = tree.ID(aiSettingsHits, "ai-set-agent-command")
 
 	hitAISetAgentTransferAdd    = tree.ID(aiSettingsHits, "ai-set-agent-transfer-add")
 	hitAISetAgentTransferRemove = func() (ids [maxAgentTransferRoots]gfx.ID) {
@@ -70,11 +73,31 @@ func (state *State) applyAgentHostMode(mode agentHostMode) {
 	}
 }
 
+// toggleAgentHostAccess opens or closes one host to agents and persists it.
+// The per-host change replaces a bulk mode, since it breaks what the bulk mode
+// promised; a refused save puts the mode and the per-host permissions back.
+func (state *State) toggleAgentHostAccess(host Host) {
+	if !host.isSSH() {
+		return
+	}
+	previousMode, previousHosts := state.agentHostMode, maps.Clone(state.agentHosts)
+	state.agentHostMode = agentHostModeFollow
+	state.setAgentAccess(host, !state.agentHosts[host.CatalogID])
+	if err := state.saveWithResult(); err != nil {
+		state.agentHostMode, state.agentHosts = previousMode, previousHosts
+		state.showActionFailure(state.messages.AISettings.AgentsTitle, err, state.messages.ActionFeedback.SaveFailed)
+	}
+}
+
 // aiAgentClick handles the controls of the group that are not its mode choice.
 func (state *State) aiAgentClick(id gfx.ID) bool {
 	switch id {
 	case hitAISetAgentCopy:
 		state.aiCopyText(hitAISetAgentCopy, state.aiAgentPreview())
+	case hitAISetAgentCopyEntry:
+		if state.ai.cfg.agentClient.serverPath() != "" {
+			state.aiCopyText(id, state.aiAgentExport(true))
+		}
 	case hitAISetAgentClear:
 		if db, err := state.aiStore(); err == nil && db.ClearAudit() == nil {
 			state.aiWrote()
@@ -219,36 +242,16 @@ func (state *State) agentAuditLines() []string {
 	return cache.lines
 }
 
-func (state *State) paintAIAgents(page *settingsPage) {
+// paintAIAgentActivity is the agents' calls, kept for a while without their
+// output, and the way to clear them.
+func (state *State) paintAIAgentActivity(page *settingsPage) {
 	pal, m := state.pal, state.messages.AISettings
 	entries := state.ai.agentAudit
 	activity := m.AgentActivityNone
 	if len(entries) > 0 {
 		activity = m.AgentActivityDesc
 	}
-	page.group(m.AgentsTitle, func() {
-		ui.Column().Pad(18).Children(func() {
-			ui.Wrap(m.AgentsDescription).FontSize(metrics.FontSizeS).LineHeight(18).Color(pal.muted)
-		})
-		mode := state.ai.settings.agentMode
-		settingsChoiceRow(page, m.AgentMode, m.AgentModeDesc, &mode, aiAgentModeChoices[:], state.aiAgentModeLabel,
-			func() { state.applyAIAgentMode(mode) }, nil)
-		if state.ai.settings.agentMode == gate.ModeAllowAll {
-			page.mcpAccessWarning(m.AgentAllowAllWarning)
-		}
-		choices := agentHostModeChoices[:]
-		controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), settingsChoiceWidth(page, choices, state.agentHostModeLabel))
-		controlWidth = min(controlWidth, max(page.width-60, 0))
-		page.mcpAgentHostsFrame(controlWidth)
-		state.paintAgentTransferRoots(page)
-		page.separator()
-		state.paintMCPConfigBlock(page, aiMCPConfigView{
-			title: m.AgentConfig, description: m.AgentConfigDesc,
-			client: &state.ai.cfg.agentClient, agent: true,
-			copyID: hitAISetAgentCopy, ready: true,
-			preview: state.aiAgentPreview(),
-			lines:   &state.ai.cfg.agentPreviewLines,
-		})
+	page.group(m.MCPSecActivity, func() {
 		page.mcpFrame(m.AgentActivity, activity, pal.muted, func() {
 			page.button(hitAISetAgentClear, m.AgentActivityClear, aiButtonOutline, len(entries) == 0)
 		})
@@ -264,19 +267,72 @@ func (state *State) paintAIAgents(page *settingsPage) {
 	})
 }
 
+// agentCommandSetting is the executable path written into the stdio client
+// configuration in ai.db; empty uses the running Motty.
+const agentCommandSetting = "ai.mcp.stdio.command"
+
 // Paths are resolved when settings opens; painting only reuses the program and
-// the rendered configuration until the client choice changes.
+// the rendered configuration until the client choice or command path changes.
 func (state *State) aiAgentPreview() string {
 	cfg := &state.ai.cfg
-	if cfg.agentPreviewConfig == "" || cfg.agentPreviewClient != cfg.agentClient {
-		program := cfg.agentProgram
-		if program == "" {
-			program = "motty"
-		}
+	command := strings.TrimSpace(state.ai.settings.agentCommand)
+	if cfg.agentPreviewConfig == "" || cfg.agentPreviewClient != cfg.agentClient || cfg.agentPreviewCmd != command {
 		cfg.agentPreviewClient = cfg.agentClient
-		cfg.agentPreviewConfig = aiAgentConfigForDataDir(cfg.agentClient, program, cfg.agentDataDir)
+		cfg.agentPreviewCmd = command
+		cfg.agentPreviewConfig = state.aiAgentExport(false)
 	}
 	return cfg.agentPreviewConfig
+}
+
+func (state *State) aiAgentExport(entryOnly bool) string {
+	cfg := &state.ai.cfg
+	program := strings.TrimSpace(state.ai.settings.agentCommand)
+	if program == "" {
+		program = cfg.agentProgram
+	}
+	if program == "" {
+		program = "motty"
+	}
+	return aiAgentConfigForDataDir(cfg.agentClient, program, cfg.agentDataDir, entryOnly)
+}
+
+func (state *State) aiBeginAgentCommandEdit() {
+	cfg := &state.ai.cfg
+	if cfg.agentCmdEditing {
+		return
+	}
+	cfg.agentCmdInput = newAgentCommandInput(state.ai.settings.agentCommand)
+	cfg.agentCmdInput.SetSelection(text.Range{Start: 0, End: cfg.agentCmdInput.RuneCount()})
+	cfg.agentCmdEditing = true
+}
+
+func (state *State) aiCommitAgentCommand() {
+	cfg := &state.ai.cfg
+	if !cfg.agentCmdEditing {
+		return
+	}
+	cfg.agentCmdEditing = false
+	value := strings.TrimSpace(cfg.agentCmdInput.String())
+	cfg.agentCmdInput = newAgentCommandInput("")
+	if value == state.ai.settings.agentCommand {
+		return
+	}
+	state.aiPut(agentCommandSetting, value)
+}
+
+func (state *State) declareAIAgentCommandField() ui.Box {
+	cfg := &state.ai.cfg
+	state.bindAIInputFields()
+	if !cfg.agentCmdEditing {
+		stored := state.ai.settings.agentCommand
+		if cfg.agentCmdInput.String() != stored {
+			cfg.agentCmdInput.SetSelection(text.Range{Start: 0, End: cfg.agentCmdInput.RuneCount()})
+			cfg.agentCmdInput.Insert(stored)
+		}
+	}
+	m := state.messages.AISettings
+	return ui.TextField(&cfg.agentCmdField, m.AgentCommandPath, m.AgentCommandPathAuto, ui.WithID(hitAISetAgentCommand)).
+		Size(240, 32)
 }
 
 // agentAuditLine is one call of the activity list: when, which host, which tool,
@@ -317,10 +373,10 @@ func (state *State) aiCopyText(target gfx.ID, value string) {
 // follow each client's own way of naming a program to start; clients whose
 // stdio form is not documented get the common mcpServers entry.
 func aiAgentConfig(client aiMCPClient, executable string) string {
-	return aiAgentConfigForDataDir(client, executable, "")
+	return aiAgentConfigForDataDir(client, executable, "", false)
 }
 
-func aiAgentConfigForDataDir(client aiMCPClient, executable, dataDir string) string {
+func aiAgentConfigForDataDir(client aiMCPClient, executable, dataDir string, entryOnly bool) string {
 	const name = "motty-hosts"
 	args := []string{"mcp-serve"}
 	if dataDir != "" {
@@ -346,25 +402,15 @@ func aiAgentConfigForDataDir(client aiMCPClient, executable, dataDir string) str
 		return fmt.Sprintf("- insert:\n    - id: mcp-%s\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: %s\n        transport: stdio\n        command: %s\n        args: %s", name, name, command, arguments)
 	}
 	server := map[string]any{"command": executable, "args": args}
-	root := "mcpServers"
 	switch client {
-	case aiMCPZCode, aiMCPTrae, aiMCPQoder, aiMCPWorkBuddy:
-		server["type"] = "stdio"
-	case aiMCPVSCode:
-		root = "servers"
+	case aiMCPZCode, aiMCPTrae, aiMCPQoder, aiMCPWorkBuddy, aiMCPVSCode:
 		server["type"] = "stdio"
 	case aiMCPOpenCode:
-		root = "mcp"
 		server = map[string]any{"type": "local", "command": append([]string{executable}, args...), "enabled": true}
 	case aiMCPCherry:
 		server["type"], server["name"] = "stdio", name
 	}
-	var config any = map[string]any{root: map[string]any{name: server}}
-	if client == aiMCPZCode {
-		config = map[string]any{"mcp": map[string]any{"servers": map[string]any{name: server}}}
-	}
-	value, _ := json.MarshalIndent(config, "", "  ")
-	return string(value)
+	return client.serverJSON(name, server, entryOnly)
 }
 
 var plainShellWord = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,\\-]+$`)

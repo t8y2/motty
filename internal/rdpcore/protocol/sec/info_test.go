@@ -3,6 +3,7 @@ package sec
 import (
 	"encoding/binary"
 	"testing"
+	"unicode/utf16"
 )
 
 func TestEncodeClientInfo(t *testing.T) {
@@ -127,6 +128,48 @@ func TestEncodeClientInfo_AudioCaptureFlag(t *testing.T) {
 	on := EncodeClientInfo(&ClientInfo{Username: "user", AudioInput: true})
 	if flags := binary.LittleEndian.Uint32(on[4:8]); flags&InfoAudioCapture == 0 {
 		t.Fatalf("flags = %#x, want InfoAudioCapture (%#x)", flags, InfoAudioCapture)
+	}
+}
+
+func TestEncodeClientInfoAlternateShell(t *testing.T) {
+	shell := "sso-user OTP: 123456 口令"
+	info := &ClientInfo{Username: "user", AlternateShell: shell}
+	data := EncodeClientInfo(info)
+
+	cbDomain := int(binary.LittleEndian.Uint16(data[8:10]))
+	cbUser := int(binary.LittleEndian.Uint16(data[10:12]))
+	cbPass := int(binary.LittleEndian.Uint16(data[12:14]))
+	cbShell := int(binary.LittleEndian.Uint16(data[14:16]))
+	if cbWorkingDir := binary.LittleEndian.Uint16(data[16:18]); cbWorkingDir != 0 {
+		t.Fatalf("cbWorkingDir = %d, want 0", cbWorkingDir)
+	}
+
+	want := utf16.Encode([]rune(shell))
+	if cbShell != len(want)*2 {
+		t.Fatalf("cbAlternateShell = %d, want %d UTF-16 bytes", cbShell, len(want)*2)
+	}
+	off := 18 + cbDomain + 2 + cbUser + 2 + cbPass + 2
+	if off+cbShell+2 > len(data) {
+		t.Fatalf("alternate shell runs past the packet: offset %d, length %d, total %d", off, cbShell, len(data))
+	}
+	got := make([]uint16, cbShell/2)
+	for i := range got {
+		got[i] = binary.LittleEndian.Uint16(data[off+i*2:])
+	}
+	if string(utf16.Decode(got)) != shell {
+		t.Errorf("alternate shell = %q, want %q", string(utf16.Decode(got)), shell)
+	}
+	if data[off+cbShell] != 0 || data[off+cbShell+1] != 0 {
+		t.Errorf("alternate shell has no null terminator: % X", data[off+cbShell:off+cbShell+2])
+	}
+	// The working directory string is empty, so its only byte is the null
+	// terminator, and the extended info packet starts right after it.
+	extStart := off + cbShell + 2 + 2
+	if extStart+2 > len(data) {
+		t.Fatalf("packet ends before extended info: %d bytes", len(data))
+	}
+	if family := binary.LittleEndian.Uint16(data[extStart:]); family != 0x0002 {
+		t.Errorf("clientAddressFamily = 0x%04X, want 0x0002", family)
 	}
 }
 

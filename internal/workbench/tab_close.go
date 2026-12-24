@@ -18,26 +18,35 @@ type tabsClose struct {
 	title  string
 	// session is the one pane to close when a pane, not a tab, was asked for.
 	session uint32
+	// switchTo is the choice that replaces session in its pane instead of
+	// closing the pane (see switch_connection.go).
+	switchTo *connectionChoice
 	// running names the sessions that are still connected; quiet is the "do not ask
 	// again" box.
 	running []string
 	quiet   bool
 }
 
-// sessionRunning reports whether closing the session would end something live: a
-// shell that has not ended and is not merely waiting at its prompt. The shell's
-// own command reports are the only trustworthy evidence, and they hold on Unix,
-// over SSH, and inside WSL. The tab is idle only when a prompt is on screen, no
-// key has been typed since it (a key can start a program the shell never reports,
-// such as an editor opened from a readline binding), and nothing has been
-// submitted (a command typed but not yet reported as started still counts as
-// running). A Windows native shell reports only its prompt, never a command start,
-// so it cannot be told apart from one that is running something and keeps the old,
-// safe answer. A background job left at the prompt is still treated as idle: no
-// terminal can tell it from a prompt without the shell saying so.
+// sessionRunning reports whether closing the session would end something live.
+// A remote session is a connection to another machine, so closing it ends that
+// connection even while its shell waits at a prompt; it counts as running as
+// long as its shell is alive. A local shell is only something to protect while
+// a command is in front of its prompt. The shell's own command reports are the
+// only trustworthy evidence, and they hold on Unix, over SSH, and inside WSL.
+// The local tab is idle only when a prompt is on screen, no key has been typed
+// since it (a key can start a program the shell never reports, such as an editor
+// opened from a readline binding), and nothing has been submitted (a command
+// typed but not yet reported as started still counts as running). A Windows
+// native shell reports only its prompt, never a command start, so it cannot be
+// told apart from one that is running something and keeps the old, safe answer.
+// A background job left at the prompt is still treated as idle: no terminal can
+// tell it from a prompt without the shell saying so.
 func sessionRunning(session *Session) bool {
 	if session == nil || session.term == nil || session.term.shell == nil || session.term.ended {
 		return false
+	}
+	if !session.isLocal() {
+		return true
 	}
 	term := session.term
 	if term.commandReporting {
@@ -133,8 +142,8 @@ func (state *State) tabMiddlePointer(event gfx.PointerEvent) (gfx.EventResult, b
 	switch event.Target.Scope() {
 	case hitTabList, hitTabCloseList:
 		state.closeWorkspace(layoutcore.WorkspaceID(item(event.Target)))
-	case fileTabList, fileTabCloseList:
-		state.requestCloseSFTPTab(state.sftpWindows[uint32(item(event.Target))])
+	case docTabList, docTabCloseList:
+		state.requestCloseDocumentTab(state.documentTabByID(uint32(item(event.Target))))
 	default:
 		if !settingsTabHit(event.Target) {
 			return gfx.EventResult{}, false
@@ -158,6 +167,10 @@ func (state *State) clickCloseTabsDialog(id gfx.ID) {
 		if pending.quiet && pending.locked == 0 {
 			state.closeConfirmOff = true
 			state.save()
+		}
+		if pending.session != 0 && pending.switchTo != nil {
+			state.switchConnection(pending.session, *pending.switchTo)
+			return
 		}
 		if pending.session != 0 {
 			state.closeSession(pending.session)
@@ -199,6 +212,10 @@ func (state *State) declareCloseTabsDialog() {
 	if asking {
 		title, description = messages.CloseRunningTitle, messages.CloseRunningDescription
 	}
+	confirm := messages.CloseTabsConfirm
+	if state.tabsClose.switchTo != nil {
+		title, description, confirm = messages.SwitchConnectionTitle, messages.SwitchConnectionDescription, messages.SwitchConnection
+	}
 	bodyHeight := float32(0)
 	if asking {
 		bodyHeight = float32(20*min(len(state.tabsClose.running), 6)) + 44
@@ -219,7 +236,7 @@ func (state *State) declareCloseTabsDialog() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitTabsCloseCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitTabsCloseConfirm, Label: messages.CloseTabsConfirm, Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitTabsCloseConfirm, Label: confirm, Variant: components.ButtonDanger},
 		)
 	})
 }

@@ -8,17 +8,21 @@ func (t *Terminal) escDispatch(b byte) {
 	case '7':
 		t.saveCursor()
 	case '8':
+		t.emitOutputLine()
 		t.restoreCursor()
 	case 'D':
+		t.emitOutputLine()
 		t.pend = false
 		t.index()
 	case 'E':
+		t.emitOutputLine()
 		t.pend = false
 		t.cx = 0
 		t.index()
 	case 'H':
 		t.tabs[t.cx] = true
 	case 'M':
+		t.emitOutputLine()
 		t.pend = false
 		t.reverseIndex()
 	case 'c':
@@ -29,6 +33,7 @@ func (t *Terminal) escDispatch(b byte) {
 		t.modes.AppKeypad = true
 	case '>':
 		t.modes.AppKeypad = false
+		t.keypadRedraw = false
 	case 'n':
 		t.gl = 2
 	case 'o':
@@ -120,6 +125,12 @@ func (t *Terminal) csiDispatch(final byte) {
 }
 
 func (t *Terminal) csiStandard(final byte) {
+	switch final {
+	// Horizontal moves (C, D, G, I, Z, `, a) stay in the current logical
+	// line; only moves that can leave it end the line.
+	case 'A', 'B', 'E', 'F', 'H', 'd', 'e', 'f', 'u':
+		t.emitOutputLine()
+	}
 	n := t.num(0)
 	l := t.scr.lines[t.cy]
 	switch final {
@@ -335,37 +346,48 @@ func (t *Terminal) eraseDisplay(mode int) {
 	if mode <= 2 {
 		t.pend = false
 	}
-	lines := t.scr.lines
 	switch mode {
 	case 0:
-		t.eraseRange(lines[t.cy], t.cx, t.cols)
-		for y := t.cy + 1; y < t.rows; y++ {
-			t.eraseLine2(lines[y])
+		// Clear from the bottom so each split only visits one erased row.
+		for y := t.rows - 1; y > t.cy; y-- {
+			t.eraseLineEnd(y, 0)
 		}
+		t.eraseLineEnd(t.cy, t.cx)
+		// A line editor can clear the old tail before redrawing a shorter buffer.
+		t.multilineInputBottom = min(t.multilineInputBottom, t.scrolled+uint64(t.cy)+1)
 	case 1:
-		for y := 0; y < t.cy; y++ {
-			t.eraseLine2(lines[y])
+		for y := t.cy - 1; y >= 0; y-- {
+			t.eraseLineEnd(y, 0)
 		}
-		t.eraseRange(lines[t.cy], 0, t.cx+1)
+		t.eraseRange(t.scr.lines[t.cy], 0, t.cx+1)
 	case 2:
+		t.EndMultilineInput()
 		// Preserve the content before the first clear of a main-screen program,
 		// but keep subsequent clears from treating every dynamic-refresh frame
-		// as new scrollback. OSC 133 C starts a new command and resets the state
-		// so a later clear command or full-screen program gets another history copy.
-		if !t.onAlt && !t.mainScreenCleared {
+		// as new scrollback. OSC 133 C or, without shell integration, local
+		// input (AllowScrollbackOnClear) lets the next clear preserve rows again.
+		// A scrollback erase that belongs to the same clear (macOS's clear writes
+		// CSI 3 J before CSI H CSI 2 J) has already dropped the rows it wanted
+		// gone, so this erase wipes them instead of putting them back.
+		if !t.onAlt && !t.mainScreenCleared && !t.scrollbackErased {
 			t.pushScreenToHistory()
 		}
-		for _, l := range lines {
-			t.eraseLine2(l)
+		t.scrollbackErased = false
+		for y := t.rows - 1; y >= 0; y-- {
+			t.eraseLineEnd(y, 0)
 		}
 		if !t.onAlt {
 			t.mainScreenCleared = true
+			if t.modes.AppKeypad && !t.modes.CursorVisible {
+				t.keypadRedraw = true
+			}
 		}
 		if !t.onAlt && t.screenClearedFn != nil {
 			t.screenClearedFn()
 		}
 	case 3:
 		t.clearHistory()
+		t.scrollbackErased = true
 		t.version++
 		if t.scrollbackClearedFn != nil {
 			t.scrollbackClearedFn()
@@ -373,20 +395,45 @@ func (t *Terminal) eraseDisplay(mode int) {
 	}
 }
 
-func (t *Terminal) eraseLine2(l *line) {
-	t.eraseRange(l, 0, t.cols)
-	l.wrapped = false
+// Readline erases a recalled command from the prompt to the right edge,
+// then clears its continuation rows. The old wrap must end at that edge
+// or the next prompt will still be part of the erased command.
+func (t *Terminal) eraseLineEnd(y, from int) {
+	l := t.scr.lines[y]
+	t.eraseRange(l, from, t.cols)
+	if !l.wrapped {
+		return
+	}
+	l.wrapped, l.reflowed = false, false
+	t.logicalNumbers.valid = false
+	// The remaining suffix stays together, with its own logical identity.
+	t.nextLogical++
+	for _, next := range t.scr.lines[y+1:] {
+		next.logical = t.nextLogical
+		if !next.wrapped {
+			break
+		}
+	}
 }
 
 func (t *Terminal) eraseLine(mode int) {
-	l := t.scr.lines[t.cy]
+	// Filling the row leaves the cursor on its last column with a wrap
+	// pending, so the position past the printed text is the next character's
+	// cell beyond this one. Erasing to the end of the line therefore has
+	// nothing to erase in front of it, and the pending wrap stays for the
+	// next character: grep and ls end a colored match with EL and then print
+	// the punctuation after it, which must wrap instead of replacing the
+	// match's last character.
+	if mode == 0 && t.pend {
+		return
+	}
 	switch mode {
 	case 0:
-		t.eraseRange(l, t.cx, t.cols)
+		t.eraseLineEnd(t.cy, t.cx)
 	case 1:
-		t.eraseRange(l, 0, t.cx+1)
+		t.eraseRange(t.scr.lines[t.cy], 0, t.cx+1)
 	case 2:
-		t.eraseLine2(l)
+		t.eraseLineEnd(t.cy, 0)
 	default:
 		return
 	}
@@ -403,6 +450,11 @@ func (t *Terminal) insertCells(l *line, x, n int) {
 	}
 	if t.images != nil {
 		t.images.insert(l.id, x, n, t.cols)
+		if t.images.bound > 0 {
+			if row, ok := t.screenRow(l.id); ok {
+				t.clearCellImages(row, x, x+n)
+			}
+		}
 	}
 	// The shift carries the row's text to the right, so it can now reach the
 	// last column.
@@ -441,6 +493,12 @@ func (t *Terminal) deleteCells(l *line, x, n int) {
 	}
 	if t.images != nil {
 		t.images.deleteCells(l.id, x, n)
+		if t.images.bound > 0 {
+			// The cells from x on all change.
+			if row, ok := t.screenRow(l.id); ok {
+				t.clearCellImages(row, x, t.cols)
+			}
+		}
 	}
 	copy(l.cells[x:], l.cells[x+n:])
 	// A deletion can join the prefix of one tab to the matching suffix of
@@ -487,7 +545,7 @@ func (t *Terminal) restoreCursor() {
 		t.charsets, t.gl = [4]charset{}, 0
 		return
 	}
-	t.cx, t.cy = min(s.x, t.cols-1), min(s.y, t.rows-1)
+	t.cx, t.cy = min(s.x, t.cols-1), clampInt(s.y, 0, t.rows-1)
 	t.pend, t.pen, t.modes.Origin = s.pend, s.pen, s.origin
 	t.charsets, t.gl = s.charsets, s.gl
 }
@@ -496,7 +554,9 @@ func (t *Terminal) enterAlt(clearScreen bool) {
 	if t.onAlt {
 		return
 	}
+	t.altMainX, t.altMainY = t.cx, t.cy
 	t.mainScreenCleared = false
+	t.scrollbackErased = false
 	t.onAlt, t.scr, t.modes.AltScreen = true, &t.alt, true
 	t.inputStartSet = false
 	t.view = 0
@@ -521,6 +581,7 @@ func (t *Terminal) leaveAlt(clearScreen bool) {
 		return
 	}
 	t.mainScreenCleared = false
+	t.scrollbackErased = false
 	if clearScreen {
 		if t.images != nil {
 			for _, line := range t.alt.lines {
@@ -539,6 +600,8 @@ func (t *Terminal) leaveAlt(clearScreen bool) {
 }
 
 func (t *Terminal) softReset() {
+	t.keypadRedraw = false
+	t.scrollbackErased = false
 	t.modes.Insert, t.modes.Origin, t.modes.AppCursorKeys, t.modes.AppKeypad = false, false, false, false
 	t.modes.CursorVisible = true
 	t.top, t.bot = 0, t.rows-1
@@ -602,6 +665,8 @@ func (t *Terminal) setPrivateMode(mode int, set bool) {
 		if !set {
 			t.pend = false
 		}
+	case 80:
+		m.SixelDisplay = set
 	case 25:
 		m.CursorVisible = set
 	case 47:
@@ -666,6 +731,10 @@ func (t *Terminal) setPrivateMode(mode int, set bool) {
 		m.AlternateScroll = set
 	case 2004:
 		m.BracketedPaste = set
+		if !set {
+			t.editReset = true
+			t.EndMultilineInput()
+		}
 	case 2026:
 		t.setSync(set)
 	case 9001:
@@ -700,6 +769,8 @@ func (t *Terminal) modeState(mode int, private bool) int {
 			on = m.Autowrap
 		case 25:
 			on = m.CursorVisible
+		case 80:
+			on = m.SixelDisplay
 		case 47, 1047, 1049:
 			on = m.AltScreen
 		case 1000:
@@ -749,7 +820,16 @@ func (t *Terminal) answerModeQuery(mode int, private bool) {
 	t.send(b)
 }
 
-func (t *Terminal) answerDA1() { t.send(append(t.scratch[:0], "\x1b[?62;22c"...)) }
+// answerDA1 reports the baseline VT220, ANSI color and Sixel attributes.
+// Compatibility mode omits Sixel (4), because some interactive login programs
+// misread the credential when it is present.
+func (t *Terminal) answerDA1() {
+	if t.hideSixel {
+		t.send(append(t.scratch[:0], "\x1b[?62;22c"...))
+		return
+	}
+	t.send(append(t.scratch[:0], "\x1b[?62;4;22c"...))
+}
 
 func (t *Terminal) deviceStatus(private bool) {
 	switch t.arg(0, 0) {

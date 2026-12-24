@@ -29,7 +29,7 @@ func (store FileKeystore) Store(_, _ string, secret []byte) error {
 
 // Load reads the key, or reports ErrKeystoreNotFound when there is no file.
 func (store FileKeystore) Load(_, _ string) ([]byte, error) {
-	data, err := os.ReadFile(store.Path)
+	data, err := readFile(store.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrKeystoreNotFound
 	}
@@ -45,10 +45,15 @@ func (store FileKeystore) Load(_, _ string) ([]byte, error) {
 
 // Delete removes the file; there being none is not an error.
 func (store FileKeystore) Delete(_, _ string) error {
-	if err := os.Remove(store.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := removeFile(store.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
+}
+
+// LoadIfUnlocked is Load: a file has no locked state.
+func (store FileKeystore) LoadIfUnlocked(service, account string) ([]byte, error) {
+	return store.Load(service, account)
 }
 
 // Sealer seals a key for the signed-in user of this computer and opens it again:
@@ -79,7 +84,7 @@ func (store SealedFileKeystore) Store(_, _ string, secret []byte) error {
 
 // Load reads and opens the key, or reports ErrKeystoreNotFound when there is no file.
 func (store SealedFileKeystore) Load(_, _ string) ([]byte, error) {
-	data, err := os.ReadFile(store.Path)
+	data, err := readFile(store.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrKeystoreNotFound
 	}
@@ -95,10 +100,15 @@ func (store SealedFileKeystore) Load(_, _ string) ([]byte, error) {
 
 // Delete removes the file; there being none is not an error.
 func (store SealedFileKeystore) Delete(_, _ string) error {
-	if err := os.Remove(store.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := removeFile(store.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
+}
+
+// LoadIfUnlocked is Load: a file has no locked state.
+func (store SealedFileKeystore) LoadIfUnlocked(service, account string) ([]byte, error) {
+	return store.Load(service, account)
 }
 
 // FallbackKeystore is the system's store with key files behind it. The plain
@@ -122,6 +132,22 @@ func (store FallbackKeystore) Load(service, account string) ([]byte, error) {
 	}
 	if store.Overflow != nil {
 		key, err := store.Overflow.Load(service, account)
+		if err == nil || !keyElsewhere(err) {
+			return key, err
+		}
+	}
+	return store.File.Load(service, account)
+}
+
+// LoadIfUnlocked is Load without asking a locked system store to unlock. A
+// locked system store is reported as such: the key is not moved to a file.
+func (store FallbackKeystore) LoadIfUnlocked(service, account string) ([]byte, error) {
+	key, err := store.System.LoadIfUnlocked(service, account)
+	if err == nil || !keyElsewhere(err) {
+		return key, err
+	}
+	if store.Overflow != nil {
+		key, err := store.Overflow.LoadIfUnlocked(service, account)
 		if err == nil || !keyElsewhere(err) {
 			return key, err
 		}

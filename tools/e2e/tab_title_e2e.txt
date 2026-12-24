@@ -36,7 +36,7 @@ click "Settings"
 settle 600
 click "Terminal"
 settle 700
-scroll 780 500 0 1400
+click "Behavior"
 settle 500
 click "Terminal title"
 settle 600
@@ -57,7 +57,7 @@ click "Settings"
 settle 600
 click "Terminal"
 settle 700
-scroll 780 500 0 1400
+click "Behavior"
 settle 500
 click "Current path"
 settle 600

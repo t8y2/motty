@@ -1,0 +1,31 @@
+# End to end: import an mRemoteNG confCons.xml through Import/Export > Import
+# from and check that its SSH, RDP and VNC sessions keep folders, ports,
+# domains and the SSH key path.
+#
+#   make head
+#   XDG_CONFIG_HOME= MOTTY_LANG=en python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/mremoteng_import_e2e.txt
+
+click "Import/Export"
+settle 300
+click "Import from"
+settle 400
+waitfor "Import sessions" 2000
+openfiles tools/e2e/fixtures/mremoteng_confcons.xml
+click "mRemoteNG"
+settle 800
+waitfor "Imported" 3000
+expect text "Imported 3 hosts" within 2000
+expect text "2 saved passwords" within 2000
+texts
+click "Done"
+settle 500
+expect text "ssh-e2e" within 2000
+expect text "ops" within 2000
+expect text "ssh.mrne2e.example:2222" within 2000
+expect text "rdp-e2e" within 2000
+expect text "CORP" within 2000
+expect text "rdp://win.mrne2e.example" within 2000
+expect text "vnc-e2e" within 2000
+expect text "viewer" within 2000
+expect text "vnc://vnc.mrne2e.example" within 2000
+texts

@@ -56,16 +56,8 @@ func (s *State) paintDashboardHeading(c *gfx.Canvas, p *monitoring.Panel, h Host
 	header := dashboardHeadingHeight(b.Width)
 	y := b.Y
 	s.paintHostCatalogIcon(c, h, gfx.Rect{X: b.X + 4, Y: y + 7, Width: 28, Height: 28}, pal.workspace)
-	rects := s.dashboardHeadingRects(c, h, b)
-	nameW := min(float32(190), c.TextWidthWeight(h.Label, 15, gfx.WeightSemibold)+4)
-	if b.Width < 600 {
-		reserve := float32(32 + 194)
-		if canSudo {
-			reserve += 36
-		}
-		nameW = min(nameW, max(64, b.Width-reserve))
-	}
-	label := gfx.Rect{X: b.X + 42, Y: y, Width: nameW, Height: 42}
+	rects := s.dashboardHeadingRects(c, h, b, dashboardRetryShown(s, p, h, r))
+	label := rects.name
 	name := elide(c, h.Label, 15, gfx.WeightSemibold, label.Width)
 	c.Label(name, label, gfx.TextStyle{Size: 15, Color: pal.text, Weight: gfx.WeightSemibold})
 	if name != h.Label && h.ID != 0 {
@@ -78,16 +70,7 @@ func (s *State) paintDashboardHeading(c *gfx.Canvas, p *monitoring.Panel, h Host
 		port = 22
 	}
 	address := net.JoinHostPort(h.Address, strconv.Itoa(int(port)))
-	addrX := b.X + 42 + nameW + 12
-	addrW := min(float32(220), c.TextWidthWeight(address, 12, gfx.WeightRegular)+4)
-	if b.Width < 600 {
-		end := min(rects.terminal.X, rects.display.X) - 8
-		if canSudo {
-			end = rects.sudo.X - 8
-		}
-		addrW = min(addrW, max(0, end-addrX))
-	}
-	monitorLabel(c, address, gfx.Rect{X: addrX, Y: y, Width: addrW, Height: 42}, 12, pal.muted, gfx.WeightRegular)
+	monitorLabel(c, address, rects.address, 12, pal.muted, gfx.WeightRegular)
 	s.paintDashboardState(c, p, h, r, rects.retry)
 	if b.Width > 1120 {
 		end := min(rects.terminal.X, rects.display.X) - 12

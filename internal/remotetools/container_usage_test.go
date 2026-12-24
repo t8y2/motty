@@ -75,3 +75,37 @@ func TestContainerUsagesReportsAMissingDockerCLI(t *testing.T) {
 		t.Fatalf("asked %q", runner.asked)
 	}
 }
+
+func TestContainerUsageOfSamplesOneContainer(t *testing.T) {
+	runner := &fixedRunner{output: "0f1e2d3c4b5a|1.25%|12.5MiB / 7.6GiB|0.16%|1.2kB / 648B|0B / 0B|5\n"}
+	usage, known, err := ContainerUsageOf(context.Background(), runner, "0f1e2d3c4b5a")
+	if err != nil || !known {
+		t.Fatalf("usage = %+v, known = %v, err = %v", usage, known, err)
+	}
+	if usage.CPUPercent != 1.25 || usage.MemoryUsed != "12.5MiB" || usage.PIDs != "5" {
+		t.Fatalf("usage = %+v", usage)
+	}
+	// The sample is narrowed to the one container the details show.
+	if want := "docker stats --no-stream "; !strings.HasPrefix(runner.asked, want) ||
+		!strings.HasSuffix(strings.TrimSuffix(runner.asked, " 2>&1"), " 0f1e2d3c4b5a") {
+		t.Fatalf("asked %q", runner.asked)
+	}
+}
+
+func TestContainerUsageOfReportsAStoppedContainerAsAbsent(t *testing.T) {
+	// docker stats prints nothing for a container that is not running.
+	runner := &fixedRunner{}
+	if _, known, err := ContainerUsageOf(context.Background(), runner, "0f1e2d3c4b5a"); known || err != nil {
+		t.Fatalf("known = %v, err = %v, want an absent sample", known, err)
+	}
+}
+
+func TestContainerUsageOfRejectsSomethingThatIsNotAnID(t *testing.T) {
+	runner := &fixedRunner{}
+	if _, _, err := ContainerUsageOf(context.Background(), runner, "shop-api; rm -rf /"); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("err = %v, want ErrMalformed", err)
+	}
+	if runner.asked != "" {
+		t.Fatalf("the malformed id still ran %q", runner.asked)
+	}
+}

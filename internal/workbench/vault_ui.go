@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +29,9 @@ import (
 // secretsUI is the state of saving and using secrets.
 type secretsUI struct {
 	vault *vault.Vault
+	// identitiesLoaded is set once the stored keys and the key files named by
+	// saved passphrases have been read since the data key came into memory.
+	identitiesLoaded bool
 	// declined is set when the user dismissed the dialog that asks for the old
 	// master password, so the window does not ask again at every prompt until the
 	// next start; Settings can ask again.
@@ -81,6 +85,65 @@ const (
 
 func hostSecretName(catalogID, part string) string { return "host:" + catalogID + ":" + part }
 
+// quickConnectCredentialName indexes the account of a temporary connection by
+// the address and protocol the user typed beside it. Its value is the account
+// and port, encoded by encodeQuickConnectCredential; the password itself stays
+// under the host secret name derived from the temporary host's catalog ID.
+func quickConnectCredentialName(protocol hostProtocol, address string) string {
+	kind := "ssh"
+	switch protocol {
+	case protocolFTP:
+		kind = "ftp"
+	case protocolTelnet:
+		kind = "telnet"
+	case protocolVNC:
+		kind = "vnc"
+	case protocolRDP:
+		kind = "rdp"
+	case protocolSPICE:
+		kind = "spice"
+	}
+	return "quick-connect:" + kind + ":" + strings.ToLower(strings.TrimSpace(address))
+}
+
+func encodeQuickConnectCredential(user string, port uint16) string {
+	return strconv.FormatUint(uint64(port), 10) + "\x00" + user
+}
+
+func decodeQuickConnectCredential(value string) (user string, port uint16, ok bool) {
+	portText, user, found := strings.Cut(value, "\x00")
+	if !found || user == "" {
+		return "", 0, false
+	}
+	parsed, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || parsed == 0 {
+		return "", 0, false
+	}
+	return user, uint16(parsed), true
+}
+
+// rememberedQuickConnectAccount returns the account and port saved for the
+// typed address and protocol. A query that names another port does not borrow
+// the saved account; the key is read only when the vault is already unlocked.
+func (state *State) rememberedQuickConnectAccount(protocol hostProtocol, address string, port uint16, explicitPort bool) (string, uint16, bool) {
+	vaultFile := state.secrets.vault
+	if vaultFile == nil || vaultFile.Len() == 0 || vaultFile.NeedsConversion() {
+		return "", 0, false
+	}
+	if !vaultFile.KeyLoaded() && vaultFile.PrepareIfUnlocked() != nil {
+		return "", 0, false
+	}
+	raw, found, err := vaultFile.GetIfKeyLoaded(quickConnectCredentialName(protocol, address))
+	if err != nil || !found {
+		return "", 0, false
+	}
+	user, savedPort, ok := decodeQuickConnectCredential(raw)
+	if !ok || (explicitPort && port != savedPort) {
+		return "", 0, false
+	}
+	return user, savedPort, true
+}
+
 // passwordName and otpSecretName are the secrets of the host the prompt of a
 // session is about (see hostCatalog.secretOwner).
 func (state *State) passwordName(session *Session) string {
@@ -89,13 +152,41 @@ func (state *State) passwordName(session *Session) string {
 
 func vncSystemPasswordPart(username string) string { return "vnc-system-password:" + username }
 
+// rdpRedirectPasswordPart is the password of an account an RDP server
+// redirected the host's login to: a password of its own, never the host's.
+// It is never saved: the question for it offers no save box (see
+// updatePasswordCanSave), so the name only keeps the host's password and its
+// shared password from answering it.
+func rdpRedirectPasswordPart(account string) string { return "rdp-redirect-password:" + account }
+
 func passwordPart(host Host, endpoint sshconn.Endpoint) string {
 	if host.Protocol == protocolVNC {
 		if username, ok := strings.CutPrefix(endpoint.User, vncAccountPrefix); ok {
 			return vncSystemPasswordPart(username)
 		}
 	}
+	if account, ok := rdpRedirectAccount(host, endpoint); ok {
+		return rdpRedirectPasswordPart(account)
+	}
 	return hostPasswordPart
+}
+
+// rdpRedirectAccount reports the account a password question of an RDP host
+// is about when it is not the host's own: one a server redirected the login to
+// (see desktopConn.askAccount).
+// isRedirectedAccountQuestion reports the question of a session's own RDP
+// connection for an account a redirection named.
+func isRedirectedAccountQuestion(session *Session) bool {
+	_, redirected := rdpRedirectAccount(session.host, session.endpoint)
+	return redirected && session.role == sshconn.EndpointTarget
+}
+
+func rdpRedirectAccount(host Host, endpoint sshconn.Endpoint) (string, bool) {
+	if host.Protocol != protocolRDP {
+		return "", false
+	}
+	account, ok := strings.CutPrefix(endpoint.User, rdpAccountPrefix)
+	return account, ok && account != host.User
 }
 
 func (state *State) otpSecretName(session *Session) string {
@@ -203,7 +294,7 @@ func (session *Session) hasSentOTP(endpoint sshconn.Endpoint, role sshconn.Endpo
 	if endpoint.Host == "" {
 		endpoint, role = session.endpoint, session.role
 	}
-	return session.otpSent[otpEndpoint{endpoint, role}]
+	return session.freshOTP || session.otpSent[otpEndpoint{endpoint, role}]
 }
 
 func (session *Session) recordOTPSent() {
@@ -222,9 +313,13 @@ func (state *State) autofill(session *Session) autofillResult {
 		return state.autofillOTP(session)
 	}
 	totpName := state.promptPasswordTOTP(session, session.questions)
+	if session.freshOTP && totpName != "" {
+		return autofillNone
+	}
 	name, kind := state.promptSecret(session, totpName)
 	var value string
-	if kind == secretPassword && session.role == sshconn.EndpointTarget && session.host.linkPassword != "" {
+	_, redirected := rdpRedirectAccount(session.host, session.endpoint)
+	if kind == secretPassword && session.role == sshconn.EndpointTarget && session.host.linkPassword != "" && !redirected {
 		value = session.host.linkPassword
 		session.host.linkPassword = ""
 		name = ""
@@ -240,7 +335,7 @@ func (state *State) autofill(session *Session) autofillResult {
 		if name == "" || vaultFile == nil || vaultFile.Len() == 0 {
 			return autofillNone
 		}
-		saved, found, err := vaultFile.Get(name)
+		saved, found, err := vaultFile.GetIfKeyLoaded(name)
 		if err != nil || !found {
 			return autofillNone
 		}
@@ -257,7 +352,10 @@ func (state *State) autofill(session *Session) autofillResult {
 		} else {
 			session.conn.SubmitPassword(password)
 		}
-		session.typedPendingName, session.typedPendingValue = state.passwordName(session), value
+		if _, redirected := rdpRedirectAccount(session.host, session.endpoint); !redirected {
+			// Sibling tabs borrow the host's own password, not a redirected account's.
+			session.typedPendingName, session.typedPendingValue = state.passwordName(session), value
+		}
 		if isCombinedOTPQuestion(session.questions) {
 			session.recordOTPSent()
 		}
@@ -275,7 +373,8 @@ func (state *State) autofill(session *Session) autofillResult {
 
 // canAutofill reports whether the question a connection is about to ask is one
 // the vault answers with no one's help, as a restore needs to know before it
-// decides to give up on the tab.
+// decides to give up on the tab. It reads only a key that is already in memory:
+// a locked store must not show an unlock prompt for a restore.
 func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 	owner := state.secretOwner(session.host, status.Endpoint, status.EndpointRole)
 	vaultFile := state.secrets.vault
@@ -284,7 +383,7 @@ func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 		if session.hasSentOTP(status.Endpoint, status.EndpointRole) {
 			return false
 		}
-		_, found, err := vaultFile.Get(hostSecretName(owner, hostOTPPart))
+		_, found, err := vaultFile.GetIfKeyLoaded(hostSecretName(owner, hostOTPPart))
 		return err == nil && found
 	}
 	if vaultFile == nil || vaultFile.Len() == 0 || status.Attempt > 1 || status.Round > 1 {
@@ -296,7 +395,7 @@ func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 	case status.Phase == sshconn.PhasePasswordPrompt && isPasswordQuestion(status.Questions, totpName != ""):
 		name = state.passwordSecret(session.host, status.Endpoint, status.EndpointRole)
 		if totpName != "" {
-			if _, ok := state.savedPasswordTOTP(totpName); !ok {
+			if _, ok := state.savedPasswordTOTP(totpName); !ok || session.freshOTP {
 				return false
 			}
 		}
@@ -305,7 +404,7 @@ func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 	default:
 		return false
 	}
-	_, found, err := vaultFile.Get(name)
+	_, found, err := vaultFile.GetIfKeyLoaded(name)
 	return err == nil && found
 }
 
@@ -331,7 +430,9 @@ func (state *State) forgetRefusedSecret(session *Session, name string) bool {
 func (state *State) offerToSave() {
 	state.secrets.save = false
 	vaultFile := state.secrets.vault
-	state.secrets.canSave = vaultFile != nil && vaultFile.Prepare() == nil
+	// A password prompt can open from a background reconnect; deciding whether
+	// the dialog can save must not ask the system store to unlock.
+	state.secrets.canSave = vaultFile != nil && vaultFile.PrepareIfUnlocked() == nil
 }
 
 // stageSecret keeps what the user typed, if the box to save it is ticked, until the
@@ -344,6 +445,9 @@ func (session *Session) forgetTypedPassword() {
 }
 
 func (state *State) stageSecret(session *Session, name, value string) {
+	if isRedirectedAccountQuestion(session) {
+		return // never saved, and the host's own staged password stays
+	}
 	session.pendingSecretName, session.pendingSecretValue = "", ""
 	session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
 	if state.secrets.canSave && state.secrets.save && value != "" {
@@ -353,6 +457,9 @@ func (state *State) stageSecret(session *Session, name, value string) {
 
 // stageCredentialBinding 暂存待绑定到主机的共享凭证，待服务器认证通过后正式生效。
 func (state *State) stageCredentialBinding(session *Session, hostID uint32, credID string) {
+	if isRedirectedAccountQuestion(session) {
+		return // nothing to bind, and the host's own staged password stays
+	}
 	session.pendingSecretName, session.pendingSecretValue = "", ""
 	session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
 	if state.secrets.canSave && state.secrets.save && hostID != 0 && credID != "" {
@@ -396,6 +503,14 @@ func (state *State) rememberSecret(session *Session) {
 		// for must be answered where they can see it.
 		state.showActionFailure(state.messages.PasswordSave, err, fmt.Sprintf(state.messages.VaultSaveFailedFmt, state.vaultErrorText(err)))
 		return
+	}
+	if session.host.quickConnect && session.host.User != "" && session.host.Port != 0 && name == state.passwordName(session) {
+		indexName := quickConnectCredentialName(session.host.Protocol, session.host.Address)
+		indexValue := encodeQuickConnectCredential(session.host.User, session.host.Port)
+		if err := state.secrets.vault.Set(indexName, indexValue); err != nil {
+			state.showActionFailure(state.messages.PasswordSave, err, fmt.Sprintf(state.messages.VaultSaveFailedFmt, state.vaultErrorText(err)))
+			return
+		}
 	}
 	state.showActionInfo(state.messages.PasswordSave, fmt.Sprintf(state.messages.VaultSavedFmt, session.endpoint.User+"@"+session.endpoint.Host))
 }
@@ -453,12 +568,7 @@ func (state *State) submitVaultUnlock() {
 		return
 	}
 	state.secrets.declined = false
-	state.migrateSecretsToHosts(false)
-	state.reloadStoredIdentities() // keys that came by sync while it was locked
-	if state.sync.waitingForVault {
-		state.sync.waitingForVault = false
-		state.scheduleSync()
-	}
+	state.afterVaultKeyLoaded() // keys and names that arrived while it was locked
 	after := state.secrets.after
 	state.secrets.after = nil
 	state.closeModal()
@@ -483,7 +593,7 @@ func (state *State) declareVaultUnlockDialog() {
 		if dialogButton(m.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickVaultUnlock(hitVaultUnlockCancel) })
 		}
-		if dialogButton(m.VaultUnlockButton, components.ButtonDefault, false).Clicked() {
+		if dialogButton(m.VaultUnlockButton, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickVaultUnlock(hitVaultUnlockSubmit) })
 		}
 	})
@@ -516,7 +626,7 @@ func (state *State) declareVaultUnlockBody() {
 	})
 }
 
-func (state *State) openVaultForgetFromHostDialog() {
+func (state *State) openVaultForgetFromDialog() {
 	state.secrets.forgetReturn = state.modal
 	state.openVaultForget()
 }
@@ -527,7 +637,9 @@ func (state *State) openVaultForget() {
 }
 
 func (state *State) clickVaultForget(id gfx.ID) {
-	returningHost := state.secrets.forgetReturn == modalNewHost
+	returning := state.secrets.forgetReturn
+	returningHost := returning == modalNewHost
+	returningCredential := returning == modalCredential
 	state.secrets.forgetReturn = modalNone
 	switch id {
 	case hitVaultForgetConfirm:
@@ -541,11 +653,18 @@ func (state *State) clickVaultForget(id gfx.ID) {
 					state.editor.keyLostError = ""
 					return
 				}
+				if returningCredential {
+					state.modal = modalCredential
+					state.credentialForm.dialogError = state.status
+					state.credentialForm.keyLost = false
+					return
+				}
 				state.closeModal()
 				state.showNextPrompt()
 				return
 			}
 			state.status = state.messages.VaultCleared
+			state.secrets.identitiesLoaded = false
 			state.reloadStoredIdentities()
 		}
 		if returningHost {
@@ -555,11 +674,22 @@ func (state *State) clickVaultForget(id gfx.ID) {
 			state.submitHostDialog()
 			return
 		}
+		if returningCredential {
+			state.modal = modalCredential
+			state.credentialForm.dialogError = ""
+			state.credentialForm.keyLost = false
+			state.submitCredential()
+			return
+		}
 		state.closeModal()
 		state.showNextPrompt()
 	case hitVaultForgetCancel, hitVaultForgetClose, hitVaultForgetDismiss:
 		if returningHost {
 			state.modal = modalNewHost
+			return
+		}
+		if returningCredential {
+			state.modal = modalCredential
 			return
 		}
 		state.closeModal()
@@ -589,7 +719,7 @@ func (state *State) declareVaultForgetDialog() {
 	dialog.Body(func() { state.declareVaultForgetBody() })
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitVaultForgetCancel, Label: m.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitVaultForgetConfirm, Label: m.VaultForgetConfirm, Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitVaultForgetConfirm, Label: m.VaultForgetConfirm, Variant: components.ButtonDanger},
 		)
 	})
 }
@@ -630,6 +760,7 @@ func (state *State) paintSecuritySettings(page *settingsPage) {
 	page.groups(func() {
 		state.paintAppLockSettings(page)
 		state.paintSessionLogSettingsGroup(page)
+		state.paintVaultSSHAgentSettingsGroup(page)
 		vaultFile := state.secrets.vault
 		if vaultFile == nil {
 			return
@@ -646,7 +777,7 @@ func (state *State) paintSecuritySettings(page *settingsPage) {
 		if convert {
 			actions = append(actions, components.ButtonAction{ID: hitSettingsVaultConvert, Label: m.SettingsVaultConvert})
 		}
-		actions = append(actions, components.ButtonAction{ID: hitSettingsVaultForget, Label: m.SettingsVaultForgetAll, Variant: components.ButtonOutline})
+		actions = append(actions, components.ButtonAction{ID: hitSettingsVaultForget, Label: m.SettingsVaultForgetAll, Variant: components.ButtonDefault})
 		page.group(m.SettingsGroupSecurity, func() {
 			page.actionRow(m.SettingsVault, description, count == 0, actions...)
 		})
@@ -680,14 +811,11 @@ func (state *State) secretFieldBody(problem string) float32 {
 func (state *State) declareSaveBox(id gfx.ID, label, hint string, hintID gfx.ID) {
 	s := &state.secrets
 	s.saveBoxHint, s.saveBoxHintID = hint, hintID
-	row := ui.Row().Fill().PadX(0).Gap(2).Items(ui.Center)
+	row := ui.Row().Fill().PadX(0).Gap(6).Items(ui.Center)
 	row.Children(func() {
-		// The checkbox is its hit extent; the square is centered in it. Pull it
-		// left so the box starts where the password field border does.
-		ui.Checkbox(state.pageFlag(s.save), "").Hit(id, label).MarginSides(0, 0, 0, -8)
-		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text).LineHeight(20).MarginSides(0, 0, 0, -6)
+		ui.Checkbox(state.pageFlag(s.save), label).Hit(id, label).Color(state.pal.text).Shrink(0)
 		if hint != "" {
-			s.saveBoxHelp = ui.Slot().Size(16, 16).MarginSides(0, 6, 0, 0).Shrink(0)
+			s.saveBoxHelp = ui.Slot().Size(16, 16).Shrink(0)
 		}
 		// Keep the help icon beside the label; the rest of the row stays empty
 		// instead of pushing it to the far edge.

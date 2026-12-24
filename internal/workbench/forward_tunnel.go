@@ -76,7 +76,8 @@ func (state *State) dialForwardTunnel(tunnel *forwardTunnel) {
 		session.conn.Cancel()
 	}
 	session.version, session.phase = 0, sshconn.PhaseConnecting
-	session.attempt, session.round, session.prompt, session.answered, session.otpSent, session.passwordSaveChoice = 0, 0, 0, 0, nil, false
+	session.attempt, session.round, session.prompt, session.answered, session.otpSent = 0, 0, 0, 0, nil
+	session.passwordSaveChoice = passwordSaveChoice{}
 	session.exchange, session.seenExchange, session.factorAccepted = 0, 0, false
 	session.questions, session.identity = nil, ""
 	session.hostKey, session.err = sshconn.HostKeyInfo{}, nil
@@ -91,6 +92,13 @@ func (state *State) dialForwardTunnel(tunnel *forwardTunnel) {
 	if !tunnel.host.isSSH() || tunnel.host.bootTerminal() {
 		state.failForwardTunnel(tunnel, errors.New(state.messages.ForwardHostUnavailable))
 		return
+	}
+	if state.connectionNeedsVaultIdentities(tunnel.host) {
+		if tunnel.retryAttempt > 0 {
+			_ = state.tryLoadVaultIdentities()
+		} else {
+			_ = state.loadVaultIdentities()
+		}
 	}
 	config, valid := state.sshConfigFor(session, tunnel.host)
 	if !valid {

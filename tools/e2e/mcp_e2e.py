@@ -44,7 +44,7 @@ def cmd(c):
         out.append(line)
 
 
-for c in ['click "设置"', 'click "MCP"', 'click 1230 224', 'settle 500', 'click "复制配置"', 'settle 300']:
+for c in ['click "设置"', 'click "MCP"', 'click id:ai-settings/ai-set-mcp-enabled', 'settle 500', 'click id:ai-settings/ai-set-mcp-copy', 'settle 300']:
     cmd(c)
 _, reply = cmd("clip")
 m = re.search(r"(http://127\.0\.0\.1:\d+/mcp)", reply)
@@ -111,7 +111,7 @@ err, text = pumped("sftp_list", {"session": sid, "path": "."})
 check("sftp_list works read-only", not err and "alpha.txt" in text, text)
 
 # ask mode: low risk runs at once, risky waits for the window
-for c in ['click "设置"', 'click "MCP"', 'click 1150 318']:
+for c in ['click "设置"', 'click "MCP"', 'click "询问"']:
     cmd(c)
 check("ask mode establishes a fresh MCP session", rpc("initialize", {"protocolVersion": "2025-06-18"})[0] == 200 and bool(mcp_session))
 err, text = pumped("terminal_exec", {"session": sid, "command": "echo hi-$((6*7))"})

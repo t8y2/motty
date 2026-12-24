@@ -114,14 +114,14 @@ func (w *remoteToolsWindow) declareToolbar() remoteTab {
 					ui.Text(m.RemoteProcessesTitle).FontSize(w.ui.Theme().Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(w.ui.pal.text)
 				}
 			} else {
-				if ui.Choice(&view.tab, containerTabChoices[:], w.ui.remoteTabLabel).Width(520).Shrink(1).FillHeight().Changed() {
+				if ui.Choice(&view.tab, w.ui.containerTabs(), w.ui.remoteTabLabel).Width(520).Shrink(1).FillHeight().Changed() {
 					w.ui.applyRemoteTab()
 				}
 			}
 		})
 		ui.Row().Height(remoteToolbarHeight).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
 			ui.Spacer()
-			if w.mode == remoteModeContainers {
+			if w.mode == remoteModeContainers && !w.ui.remoteCRI() {
 				if ui.Button(m.RemoteDiskUsage).Icon(lucideIcons[iconHardDrive]).Outline().Small().Shrink(0).
 					Disabled(view.noDocker && view.collectedAt.IsZero()).Clicked() {
 					ui.After(func() { w.act(hitRemoteDiskUsage) })
@@ -181,7 +181,7 @@ func (w *remoteToolsWindow) declareActions() {
 		for i := 0; i < count; i++ {
 			action := actions[i]
 			button := ui.Button(action.Label).Small().Shrink(0)
-			button = button.Variant(remoteToolsVariant(action.Variant))
+			button = remoteToolsButton(button, action.Variant)
 			if action.Disabled {
 				button = button.Disabled(true)
 			}
@@ -296,9 +296,12 @@ func (w *remoteToolsWindow) declareFormDialog() {
 	if form.count > 0 {
 		initial = hitFormFieldList.At(0)
 	}
+	// The form stands above a container or process details dialog it was opened
+	// from, which takes dialogLayer + 2. Its own focus scope keeps clicks and
+	// Tab from reaching the details dialog or the window controls beneath it.
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: form.title, Description: form.description, Width: formWidth,
-		Layer: dialogLayer, Scope: dialogScope, CloseID: hitFormClose, InitialFocusID: initial,
+		Layer: dialogLayer + 4, Scope: formDialogScope, CloseID: hitFormClose, InitialFocusID: initial,
 	})
 	dialog.Body(func() {
 		ui.Column().Height(bodyHeight).PadSides(4, 4, 0, 4).Children(func() {
@@ -328,9 +331,9 @@ func (w *remoteToolsWindow) declareFormDialog() {
 				})
 			}
 		}
-		submit := ui.Button(form.submit).Small().Shrink(0)
+		submit := ui.Button(form.submit).Primary().Small().Shrink(0)
 		if form.danger {
-			submit = submit.Destructive()
+			submit = submit.Danger()
 		}
 		if form.count == 0 {
 			submit = submit.AutoFocus()

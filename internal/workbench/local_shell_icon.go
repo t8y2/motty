@@ -22,6 +22,9 @@ func (state *State) localShellForIcon(host Host) string {
 	if host.localShell != "" {
 		return host.localShell
 	}
+	if host.isLocalShell() && host.Address != "" {
+		return host.Address
+	}
 	if host.isWSL() {
 		distro := host.Address
 		if distro == "" {
@@ -56,6 +59,10 @@ func (state *State) paintLocalShellIcon(canvas *gfx.Canvas, host Host, bounds gf
 	}
 	if host.isWSL() {
 		paintSystemBadge(canvas, wslHostSystem(host.Address), bounds, state.pal)
+		return
+	}
+	if icon := state.localCustomShellIcon(shell); icon != hostIconAuto {
+		state.paintLocalCustomShellIcon(canvas, icon, bounds, background)
 		return
 	}
 	if glyph, ok := localShellGlyph(shell); ok {

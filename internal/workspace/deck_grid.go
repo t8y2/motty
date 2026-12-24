@@ -27,6 +27,15 @@ func (deck *Deck) SetLayout(workspaceID WorkspaceID, order []PaneID, spec Layout
 	if err != nil {
 		return err
 	}
+	// Layout specs describe positions. Focus follows the pane even when
+	// the cards are reordered and the layout gets new node IDs.
+	if spec.Tabbed() {
+		for _, session := range sessions {
+			if workspace.layout.hasTabFocus(session) {
+				layout.rememberTabFocus(session)
+			}
+		}
+	}
 	workspace.layout = layout
 	workspace.revision++
 	return nil

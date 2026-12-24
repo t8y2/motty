@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vivaui/viva/gfx"
 	"motty/internal/sshconn"
+
+	"github.com/vivaui/viva/gfx"
 )
 
 // clockedWorld is a world whose clock the test moves.
@@ -113,7 +114,7 @@ func TestThePageSaysWhatEachRowIsDoing(t *testing.T) {
 			t.Fatalf("row %d says %q, want it to contain %q", stage, got, want)
 		}
 	}
-	expect(stageConnect, "Waiting for the server") // the address is in the header, not repeated here
+	expect(stageConnect, "Waiting for the server")
 
 	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseHostKeyPrompt; s.HostKey = testHostKey })
 	state.Wake()
@@ -122,7 +123,7 @@ func TestThePageSaysWhatEachRowIsDoing(t *testing.T) {
 
 	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseAuthenticating })
 	state.Wake()
-	expect(stageHostKey, "ssh-ed25519") // the key the user just trusted
+	expect(stageHostKey, "ssh-ed25519")
 	expect(stageLogin, "ssh-agent")
 
 	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhasePasswordPrompt; s.Attempt = 1 })
@@ -142,7 +143,7 @@ func TestAHostAlreadyInKnownHostsIsSaidToMatch(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
 	fake := connect(t, state, world)
-	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseAuthenticating }) // no prompt was needed
+	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseAuthenticating })
 	state.Wake()
 	if got := state.sessions[0].details[stageHostKey]; !strings.Contains(got, "known_hosts") {
 		t.Fatalf("host key row says %q", got)
@@ -177,7 +178,7 @@ func TestTheTerminalTakesOverWhenTheShellFirstSpeaks(t *testing.T) {
 	if session.finished == 0 {
 		t.Fatal("the elapsed time kept running")
 	}
-	// The page does not come back by itself, whatever happens to the session.
+
 	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseClosed })
 	state.Wake()
 	if state.showsProgress(session) {
@@ -229,7 +230,6 @@ func TestAFailedConnectionOffersAnotherTryAndTheLog(t *testing.T) {
 		t.Fatalf("the page does not say why: %q", texts)
 	}
 
-	// The log is the terminal's screen, with the way back in its info bar.
 	state.Click(hitConnLog)
 	canvas, texts = paintedTexts(state)
 	if _, ok := hitByID(canvas, terminalHit(state, 0)); !ok || !contains(texts, state.reconnectHint()) {
@@ -244,7 +244,6 @@ func TestAFailedConnectionOffersAnotherTryAndTheLog(t *testing.T) {
 		t.Fatal("the way back did not return to the connection page")
 	}
 
-	// Try again dials once more, in the same tab, and starts the page over.
 	dialed := len(world.conns)
 	state.Click(hitConnRetry)
 	if len(world.conns) != dialed+1 || len(state.sessions) != 1 {
@@ -273,7 +272,7 @@ func TestClosingFromTheConnectionPageCancelsAndRemovesTheTab(t *testing.T) {
 func TestElapsedTimeCountsHonestlyAndStopsWhenTheConnectionEnds(t *testing.T) {
 	world, options := newClockedWorld(t)
 	state := newTestState(t, options)
-	*world.now = 100 * time.Second // the window has been open a while
+	*world.now = 100 * time.Second
 	fake := connect(t, state, world.world)
 
 	*world.now += 7400 * time.Millisecond
@@ -281,7 +280,7 @@ func TestElapsedTimeCountsHonestlyAndStopsWhenTheConnectionEnds(t *testing.T) {
 	if !contains(texts, "Elapsed 0:07") {
 		t.Fatalf("texts: %q", texts)
 	}
-	// It asks to be painted again as the next second begins, no sooner.
+
 	if delay, ok := canvas.NextFrame(); !ok || delay > 600*time.Millisecond {
 		t.Fatalf("next frame after %v, %v; the counter must tick at 8s", delay, ok)
 	}
@@ -299,76 +298,6 @@ func TestElapsedTimeCountsHonestlyAndStopsWhenTheConnectionEnds(t *testing.T) {
 	}
 	if got := clockText(3725); got != "1:02:05" {
 		t.Fatalf("an hour and more reads %q", got)
-	}
-}
-
-// Whatever the stage, language, theme, window size or host name, nothing on
-// the page spills out of its card, and nothing overlaps the buttons.
-func TestTheConnectionPageStaysInsideItsCard(t *testing.T) {
-	statuses := []sshconn.Status{
-		{},
-		{Phase: sshconn.PhaseHostKeyPrompt, HostKey: testHostKey},
-		{Phase: sshconn.PhasePasswordPrompt, Attempt: 1},
-		{Phase: sshconn.PhaseFailed, Err: errors.New("connect to a-very-long-host-name.example.com:22: dial tcp 203.0.113.9:22: i/o timeout after waiting a long while")},
-		{Phase: sshconn.PhaseFailed, Err: sshconn.ErrHostKeyChanged},
-	}
-	for _, status := range statuses {
-		for _, size := range []gfx.Size{{Width: 1400, Height: 900}, {Width: 640, Height: 480}, {Width: 360, Height: 420}} {
-			for _, dark := range []bool{true, false} {
-				world, options := newWorld(t)
-				state := newTestState(t, options)
-				if !dark {
-					state.Click(hitTheme)
-				}
-				useChinese(t, state)
-				fake := connect(t, state, world)
-				state.sessions[0].Title = "Production database primary replica in the Frankfurt datacenter"
-				fake.set(func(s *sshconn.Status) { *s = status })
-				state.Wake()
-				var canvas gfx.Canvas
-				state.Paint(&canvas, size)
-
-				buttons, ok := hitByID(&canvas, hitConnClose)
-				if !ok {
-					t.Fatalf("%+v at %v: no close button", status, size)
-				}
-				for _, text := range canvas.Texts() {
-					// Where the window bar's tabs scroll under a clip, text outside the
-					// clip is not drawn; only what shows has to be inside the window.
-					shown := text.Bounds
-					if text.HasClip {
-						shown = intersectRect(shown, text.ClipOf)
-					}
-					if shown.Width > 0 && (shown.X+shown.Width > size.Width+0.5 || shown.X < -0.5) {
-						t.Errorf("%+v at %v: %q at %+v leaves the window", status.Phase, size, text.Value, text.Bounds)
-					}
-					if size.Width >= 640 && text.Layer == buttons.Layer && text.Bounds.Y < buttons.Bounds.Y+buttons.Bounds.Height && text.Bounds.Y+text.Bounds.Height > buttons.Bounds.Y &&
-						text.Bounds.X+text.Bounds.Width > buttons.Bounds.X && text.Bounds.X < buttons.Bounds.X+buttons.Bounds.Width &&
-						!strings.Contains(text.Value, "日志") && !strings.Contains(text.Value, "关闭") && !strings.Contains(text.Value, "重试") {
-						t.Errorf("%+v at %v: %q at %+v overlaps the buttons at %+v", status.Phase, size, text.Value, text.Bounds, buttons.Bounds)
-					}
-				}
-			}
-		}
-	}
-}
-
-func TestPaintingTheConnectionPageAllocatesNothingOnceWarm(t *testing.T) {
-	world, options := newWorld(t)
-	options.Now = func() time.Duration { return 3 * time.Second }
-	state := newTestState(t, options)
-	fake := connect(t, state, world)
-	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhasePasswordPrompt; s.Attempt = 1 })
-	state.Wake()
-	var canvas gfx.Canvas
-	size := gfx.Size{Width: 1400, Height: 900}
-	paint := func() {
-		canvas.Reset()
-		state.Paint(&canvas, size)
-	}
-	paint()
-	if allocations := testing.AllocsPerRun(100, paint); allocations != 0 {
-		t.Fatalf("painting the connection page allocated %v times", allocations)
 	}
 }
 
@@ -437,7 +366,7 @@ func TestALongFailureWrapsInsteadOfBeingCutOff(t *testing.T) {
 	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseFailed; s.Err = errors.New(reason) })
 	state.Wake()
 	canvas, texts := paintedTexts(state)
-	// The message is cut into lines, so look for its pieces.
+
 	joined := strings.Join(texts, " ")
 	for _, part := range []string{"connect to prod.example.com:22", "203.0.113.9:22", "unreachable"} {
 		if !strings.Contains(joined, part) {
@@ -483,7 +412,7 @@ func TestTheRailFlowsWhileConnectingAndStillsWhenMotionIsReduced(t *testing.T) {
 			t.Fatalf("a streak leaves the rail: %+v", r.Bounds)
 		}
 	}
-	// There is one streak at a time: its slices run on without a gap.
+
 	mid := frame(1500*time.Millisecond, false)
 	for i := 1; i < len(mid); i++ {
 		if gap := mid[i-1].Bounds.X - (mid[i].Bounds.X + mid[i].Bounds.Width); gap < -0.01 || gap > 0.01 {

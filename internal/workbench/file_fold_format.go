@@ -32,6 +32,33 @@ func (f *documentFolds) reset(kind configformat.Kind) {
 	f.state.Reset()
 }
 
+// setKind switches the fold parser for a syntax override while keeping any
+// collapsed blocks whose header lines remain foldable in the new language.
+func (f *documentFolds) setKind(kind configformat.Kind, value string) {
+	if f.kind == kind {
+		return
+	}
+	var collapsed []int
+	if f.kind != configformat.KindNone && kind != configformat.KindNone {
+		f.sync(value)
+		_, markers := f.state.Snapshot("", "", nil, nil)
+		for _, marker := range markers {
+			if marker.Collapsed {
+				collapsed = append(collapsed, marker.Line)
+			}
+		}
+	}
+	f.kind = kind
+	f.state.Reset()
+	if kind == configformat.KindNone {
+		return
+	}
+	f.sync(value)
+	for _, line := range collapsed {
+		f.state.SetCollapsed(line, true)
+	}
+}
+
 func (f *documentFolds) sync(value string) {
 	if f.kind == configformat.KindNone {
 		f.state.Reset()
@@ -95,7 +122,7 @@ func (d *fileDocument) formatIndentWidth() int {
 	return 2
 }
 
-// formatDocument 沿用文件自身缩进格式化 YAML/TOML/JSON，支持一步撤销与语法错误定位。
+// formatDocument 沿用文件自身缩进格式化 YAML/TOML/JSON/XML，支持一步撤销与语法错误定位。
 func (d *fileDocument) formatDocument() {
 	if !d.canEditCode() || !d.canFormatConfig() {
 		return

@@ -1,15 +1,17 @@
 ---
 title: MCP server
-description: Let external agents use your sessions through a local, token-protected server.
+description: Give external agents access to authorized SSH hosts over HTTP or stdio.
 ---
-An optional MCP server exposes the same session tools to external agents such as
-Claude Code.
+Motty supports MCP over HTTP and stdio. Both use the same authorized SSH hosts,
+with separate access levels. Full access enables sudo and persistent shells on either transport.
 
-It is **off by default**, listens on loopback only, and requires a bearer token.
+HTTP also exposes open sessions in Motty. The HTTP server is **off by default**,
+listens on loopback only, and requires a bearer token. With stdio, the client
+starts `motty mcp-serve` directly and can use it while the Motty window is closed.
 
 ## Enable it
 
-In **Settings > MCP**, turn on **Allow external agents (MCP)**. The page
+In **Settings > MCP**, turn on **Enable HTTP MCP server**. The page
 then shows the endpoint and the access token, with a button to copy the client
 configuration. Resetting the token disconnects every client.
 
@@ -26,11 +28,61 @@ contains an endpoint and token; the independent configuration contains a program
 to start and its `mcp-serve` argument.
 The exported independent configuration also passes `--data-dir` so the child
 uses the same authorized hosts and access settings as the current window.
+The command path can be changed in **Command path** in the same section; leave it
+blank to use the running Motty.
+
+For a JSON file that already contains servers, choose **Copy entry** and paste it
+inside the object named above the preview. Separate it from adjacent entries
+with commas. **Copy configuration** still gives you the entire configuration.
 
 <Callout type="warn">
   Anyone who has the HTTP token can use the access level chosen for the HTTP
   service. Keep it out of shared configuration.
 </Callout>
+
+### sudo and persistent shells
+
+Choose SSH hosts under **Settings > MCP > Hosts open to agents**. Set the access level
+for the transport you use. **sudo and persistent shells** shows the status of each transport.
+
+| Transport | Client configuration | Required access |
+| --- | --- | --- |
+| HTTP | Main token copied from Settings | Set HTTP access level to **Allow all** |
+| stdio | Plain `motty mcp-serve`, optionally with `--data-dir` | Set stdio access to **Allow all on hosts** |
+
+Existing clients with these permissions also gain the three tools on upgrade.
+Named HTTP tokens and processes started with `--host` keep their explicit host, tool and feature limits.
+
+- Pass a host ID from `list_hosts` as `session` to `terminal_sudo_exec` or `terminal_shell_open`.
+  Both use independent SSH connections to authorized hosts.
+- Motty can answer sudo with the saved SSH login password. Key-only logins need passwordless sudo.
+- Send input with `terminal_shell_send`, read with `terminal_poll` and close with `terminal_stop`,
+  using the returned `job_id`. Lowering access or revoking the host cancels the shell.
+
+### Separate HTTP client tokens
+
+Enable the desktop HTTP service, then run each command locally with the same Motty profile.
+Each command prints a new token once and exits. Use the address shown in **Settings > MCP**
+and set the client's bearer token to its own value. For `mcp-bridge` use `MOTTY_MCP_TOKEN`.
+
+```sh
+motty mcp-serve --http-client monitor --host staging \
+  --allow-tool list_hosts --allow-tool host_resources
+motty mcp-serve --http-client ops --host staging --access allow-all \
+  --allow-shell --sudo-nopasswd
+```
+
+- Issuing a separate client token requires `--host`. Motty resolves the selection to stable IDs of authorized SSH hosts.
+  Use `list_hosts` for these IDs. Named clients use private SSH connections.
+- Named clients default to read-only. The lower of `--access` and the HTTP level applies.
+  In `ask` mode calls that require an approval are refused. File transfers use the desktop HTTP
+  directory. Independent stdio clients can run concurrently with separate access and directories.
+- Under full access, `--allow-shell` enables private terminals. Choose `--sudo-nopasswd` for passwordless
+  sudo or `--allow-sudo` to let Motty answer the prompt with the saved login password.
+  See [Limit each client](#limit-each-client) for tool usage.
+- Reissuing a name replaces its token. Revoke one with `motty mcp-serve --revoke-http-client ops`.
+  Resetting the main HTTP token revokes all client tokens. Locking the app or closing the last
+  window ends their private shells.
 
 ### Access level
 
@@ -58,16 +110,33 @@ authorized saved hosts.
 | Tool | Does |
 | --- | --- |
 | `list_sessions` | List open sessions. |
+| `list_hosts`, `terminal_open` | List authorized saved hosts (with `group` display and optional `group` filter, `""` for ungrouped) and open a new interactive SSH tab for a `host_id` (desktop HTTP MCP only). |
+| `terminal_duplicate` | Open an independent terminal tab on a specific existing SSH connection (desktop HTTP MCP only). |
+| `session_reconnect` | Reconnect an existing authorized SSH terminal in its original tab by `session_id` (desktop HTTP MCP only). |
+| `session_close` | Close an unlocked SSH terminal opened by `terminal_open` or `terminal_duplicate` in the same initialized MCP client session (desktop HTTP MCP only). |
 | `terminal_read` | Read a terminal's content. |
 | `terminal_exec`, `terminal_exec_many` | Run commands in a terminal. |
-| `terminal_send` | Send raw input — a bare Enter, Ctrl-C, a key — to the terminal without waiting for a prompt (desktop HTTP MCP only). |
-| `terminal_start`, `terminal_poll`, `terminal_stop` | Start a long-running terminal command without waiting, read its new output by offset, and stop it (desktop HTTP MCP only). |
+| `terminal_send` | Send text or keys to an authorized SSH terminal, serial console or Telnet console and return immediately (desktop HTTP MCP only). |
+| `terminal_start`, `terminal_poll`, `terminal_stop` | Start a long-running terminal command without waiting, read its new output by offset, and stop it. |
 | `tool_output_read` | Page through retained desktop HTTP `terminal_exec` output without rerunning the command. |
 | `sftp_list`, `sftp_read` | List and read remote files. |
 | `sftp_write`, `sftp_remove` | Change remote files. |
+| `sftp_upload`, `sftp_download`, `transfer_status` | Transfer one binary file without occupying the terminal. Desktop HTTP transfer root and Ask or Allow all required. |
 | `rzsz_upload`, `rzsz_download` | Upload or download one file through the visible terminal with `rz` / `sz` (ZMODEM). Desktop HTTP MCP only. |
+| `forward_list`, `forward_update`, `forward_create`, `forward_remove` | List, change the destination of, add or remove saved port forwards. Desktop HTTP MCP applies them immediately under the access level; the independent service offers them only with Allow all and saves for Motty to apply on reload. |
+| `forward_start`, `forward_stop` | Start or stop a saved port forward and return its runtime status. Desktop HTTP MCP only. |
+| `local_proxy_status`, `local_proxy_start`, `local_proxy_stop`, `local_proxy_test` | Inspect, start, stop or test the local proxy tunnel of an authorized connected desktop SSH session; start returns the remote port, setup command and restore command. Desktop HTTP MCP only. |
 | `note_query` | Search and read the local note library, and list its tags, folders, hosts and host groups. |
 | `note_edit` | Create, update and replace notes and manage ordinary folders. Allow all only. |
+
+The session tools respect the HTTP access level and the saved host's agent
+authorization. `session_reconnect` preserves the tab, its `session_id` and
+scrollback without replaying previous tool calls. It reports `ready`,
+`connecting` or `needs_attention`; check `list_sessions` for readiness and handle
+SSH authentication or host-key prompts in Motty. It does not restart a live or
+already connecting terminal. To close a tab through MCP, keep the same
+`Mcp-Session-Id` used for `terminal_open` or `terminal_duplicate`. Manually opened tabs, restored
+tabs and tabs created through a different MCP session cannot be closed this way.
 
 In Observe mode only the read tools are available. The note tools act on this
 computer's note library, not remote files: `note_query` is offered in Observe, Ask
@@ -89,6 +158,39 @@ from the jump, and what still works when that machine has no SFTP. The remote ne
 and `sz`, and the shell must be sitting at a prompt. One file at a time; existing files
 are left alone unless `overwrite` is true. Local paths are absolute paths on the computer
 running Motty.
+
+### Desktop HTTP SFTP transfers
+
+In **Settings > MCP > Use Motty sessions (HTTP)**, choose a **Local transfer
+folder** in the desktop app. This setting is separate from standalone
+`--transfer-root`. You do not have to restart Motty or edit the MCP client
+configuration. Without a valid directory, the transfer tools are not
+offered. Removing or changing the folder revokes the old transfer scope and
+cancels its unfinished transfers. Use a dedicated folder and keep its
+contents and parents under your control; this is not an OS filesystem sandbox.
+
+Use **Ask** (desktop approval) or **Allow all**. Pass a connected desktop SSH
+session ID in `session`, plus absolute `local_path` and `remote_path` file
+paths. Reusing an open session does not require the host's **Allow MCP agents
+to connect to this host** setting. Agents still need host authorization to
+establish a new connection. Local paths must stay inside the
+configured folder and must not contain symlink components. Each call
+transfers one regular file; there is no recursive mode, SCP, or ZMODEM
+fallback. A manually nested SSH shell does not change the SFTP target.
+
+The optional `existing` argument defaults to `"fail"` if the destination
+exists. Set `"existing": "replace"` to explicitly replace it. The copy is
+staged before swapping the destination; a failed copy does not truncate the
+old file. Servers without atomic rename may stage the old remote file under
+a sibling name during replacement.
+
+The response contains a `transfer_id`; call `transfer_status` with that ID
+from the same MCP client session. Only `completed` means the copy succeeded.
+Keep the terminal open while it runs. Revoking permission to open new SSH
+connections leaves active transfers running. Clearing or changing the local
+transfer folder or lowering the HTTP access level cancels active transfers
+without disconnecting the terminal. The text tools and standalone transfer
+configuration are unchanged.
 
 Desktop HTTP `terminal_exec` still returns a bounded head-and-tail preview (about
 64 KiB). When a complete result was retained, its response includes an
@@ -139,6 +241,34 @@ disconnects the command keeps running, but a new MCP session cannot recover the
 job id; inspect the terminal or press Ctrl-C there. Motty never replays a
 command.
 
+### Select a host in an SSH terminal
+
+After signing in to an authorized bastion in Motty, find its full session ID
+with `list_sessions`. To keep the original terminal open, call
+`terminal_duplicate` with the source ID.
+
+```json
+{"session":"w1:1"}
+```
+
+Each successful call returns a new `session_id`. The tab shares the SSH connection
+and has its own PTY. It skips saved login steps and commands on initial open.
+If sharing is disabled, the source disconnects or the server refuses another
+channel, the call fails without starting a separate connection.
+
+`opened` means the server accepted the new terminal. Use `terminal_read` on the
+new session to check for a menu. If the new session is `w1:2` and the menu asks
+for a host name, call `terminal_send` with these arguments.
+
+```json
+{"session":"w1:2","data":"web-01","enter":true}
+```
+
+`sent` only means the terminal accepted the input. Use `terminal_read` on the same
+session to confirm you reached the target. Motty refuses input if someone is
+typing or the menu changes during approval. Enter passwords and verification
+codes manually in the desktop app.
+
 ### Device consoles (Telnet and serial)
 
 A serial or Telnet console has no shell marker to wait for: `terminal_exec`
@@ -178,8 +308,15 @@ the entry for the client you chose.
 claude mcp add motty-hosts -- /path/to/motty mcp-serve
 ```
 
+On macOS, a standalone server that supports live updates checks for a newer
+Motty app when the next request arrives. It verifies the signature and tests
+startup before switching, keeping the client connected and refreshing the
+tool list. It waits for requests, background commands, persistent shells and
+file transfers to finish, then allows ten minutes to read background job and
+asynchronous transfer results. SSH connections reopen on demand.
+
 It works on the saved hosts you opened to agents, over connections of its own. A
-host is closed to agents until you turn on **Allow MCP agents to use this host**
+host is closed to agents until you turn on **Allow MCP agents to connect to this host**
 under **Advanced** in its settings; the choice is kept on this computer only, so a
 host that syncs in from another device starts closed.
 
@@ -201,8 +338,8 @@ omit `session`. Without `--host`, the client sees all SSH hosts open to agents.
 
 | | |
 | --- | --- |
-| Tools | Depending on the access level: `list_sessions` (authorized saved hosts), `host_resources`, `host_activity`, `terminal_exec`, `terminal_exec_many`, `sftp_list`, `sftp_read`, `note_query`. Allow all also offers `sftp_write`, `sftp_remove` and `note_edit`. There is no terminal screen to read. |
-| Commands | Run through an SSH exec channel: no terminal, and nothing carries over from one call to the next. |
+| Tools | Depending on the access level: `list_sessions` (authorized saved hosts), `host_resources`, `host_activity`, `terminal_exec`, `terminal_exec_many`, `sftp_list`, `sftp_read`, `note_query`. Allow all also offers `sftp_write`, `sftp_remove`, `note_edit` and the port forward tools `forward_list`, `forward_update`, `forward_create` and `forward_remove`. There is no terminal screen to read. |
+| Commands | `terminal_exec` runs independently on each call. A shell created with `terminal_shell_open` retains its directory and environment. |
 | Read only | The default. **Commands** lets agents run commands rated low risk. Anything that would need your approval is refused, because nobody is there to ask. |
 | Allow all | Saved and selected only after risk confirmation. Runs commands of any risk level and writes or deletes files on authorized hosts without approval. Configured separately from HTTP. |
 | Sign in | From what Motty saved: keys, ssh-agent, and passwords or key passphrases in the saved passwords. A master password locks those out; use a key. A server that asks for a one-time code cannot be used. |
@@ -214,6 +351,42 @@ If the audit log cannot be opened, nothing is served.
 The independent service also keeps a full-access warning visible. Both services
 follow a changed access level while they run: no client has to restart or
 reconnect.
+
+### Limit each client
+
+Start one `mcp-serve` process for each client. Clients sharing a process share its launch policy.
+Set a ceiling with `--access observe`, `--access ask` or `--access allow-all`. Motty applies the lower
+of this ceiling and its current setting. Repeat `--allow-tool` to list the only tools this client may call.
+At startup, each listed tool must be available under the effective access level. Transfers use
+directories granted in Motty or through `--transfer-root`. The server names an unavailable tool and exits.
+A server scoped by `--host` hides global host management, forwards and notes.
+
+A read-only client can use these arguments.
+
+```json
+["mcp-serve", "--host", "staging", "--access", "observe", "--allow-tool", "list_hosts", "--allow-tool", "host_resources"]
+```
+
+For clients scoped with `--host`, enable either feature explicitly under full access.
+
+```json
+["mcp-serve", "--host", "staging", "--allow-shell", "--allow-sudo"]
+```
+
+- Passing `--allow-sudo` or `--sudo-nopasswd` requires `--host`. Choose one flag per process.
+  With `--sudo-nopasswd` a password prompt ends the call.
+- Enable `--allow-sudo` only for trusted hosts. Motty can answer sudo prompts with the target's saved
+  SSH login password. A locked store or legacy master password requires unlocking in Motty.
+  Pass the command to `terminal_sudo_exec` without a sudo prefix. Keep credentials out of tool arguments.
+- `--allow-shell` enables a persistent SSH terminal. Use the `job_id` from `terminal_shell_open` with
+  `terminal_shell_send` (`data` and `enter: true` to submit), `terminal_poll` (continue from `next_offset`)
+  and `terminal_stop`. Include all four tools in an explicit tool list. Shell state lasts within the MCP session.
+
+A `terminal_shell_send` call can contain a partial command or a response to a password prompt.
+Its audit summary records only the job ID, input byte count and whether Enter was appended.
+The audit log cannot replay the input.
+
+A tool list limits the MCP interfaces. Commands and shells retain the remote account's system privileges.
 
 ### The note library
 
@@ -336,6 +509,5 @@ interrupted SCP uploads can leave partial targets and SFTP partials may remain f
 retry. Queueing and completion are audited without file contents; if the initial
 audit cannot be written the transfer is not started.
 
-This implements the file/task and single-command portions of issue #133. Separate
-sudo authorization, host/group edits and snippets are not yet
-offered; the authorized-host boundary is unchanged.
+These file, task and single-command tools implement part of issue #133.
+For sudo authorization, see [Limit each client](#limit-each-client).

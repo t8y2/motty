@@ -59,7 +59,7 @@ func (state *State) paintTerminalLineHeightSetting(page *settingsPage) {
 			if !slider.Dragging() && (wasDragging || changed) {
 				state.save()
 			}
-			ui.Text(strconv.Itoa(int(slider.Value)) + "%").FontSize(metrics.FontSizeS).Color(state.pal.muted).Width(36).Shrink(0).TextEnd()
+			ui.Text(strconv.Itoa(int(slider.Value)) + "%").FontSize(metrics.FontSizeS).Color(state.pal.muted).MinWidth(metrics.ScaledText(36)).Shrink(0).TextEnd()
 		})
 	})
 }
@@ -114,17 +114,19 @@ func (state *State) syncCellPixels() {
 	}
 	state.cellPixelWidth, state.cellPixelHeight = width, height
 	for index := range state.sessions {
-		state.retellPixels(state.sessions[index].term)
+		session := &state.sessions[index]
+		state.retellPixels(session.term, state.terminalOnScreen(session))
 	}
 	if login := state.ai.login; login != nil {
-		state.retellPixels(login.term)
+		state.retellPixels(login.term, true)
 	}
 }
 
 // retellPixels gives one terminal the current cell and tells its shell the text
 // area that cell gives. A shell already waiting to hear a size is left to
-// settle, which takes the pixels as they are then.
-func (state *State) retellPixels(t *terminal) {
+// settle, which takes the pixels as they are then; a terminal that is not on
+// screen queues its size until it is painted.
+func (state *State) retellPixels(t *terminal, onScreen bool) {
 	if t == nil || t.screen == nil {
 		return
 	}
@@ -132,7 +134,12 @@ func (state *State) retellPixels(t *terminal) {
 	if t.shell == nil || t.ended || t.shellWaiting {
 		return
 	}
-	if size := state.terminalSize(t.screen.Size()); size != t.shellSize {
-		state.tellShellSize(t, size)
+	cols, rows := t.screen.Size()
+	if onScreen {
+		if size := state.terminalSize(cols, rows); size != t.shellSize {
+			state.tellShellSize(t, size)
+		}
+		return
 	}
+	state.queueShellSize(t, cols, rows)
 }

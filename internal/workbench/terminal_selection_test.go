@@ -23,6 +23,7 @@ func selectionState() (*State, *Session, terminalGeometry) {
 		Height: windowBarHeight + infoBarHeight + termPadTop + 5*cellHeight + termPadBottom,
 	}
 	state := &State{
+		options:  Options{WallNow: time.Now},
 		viewport: size, cellWidth: cellWidth, cellHeight: cellHeight,
 		activeSection: sectionTerminal, pal: &darkPalette,
 		shortcuts: defaultShortcuts(),
@@ -796,6 +797,58 @@ func TestMiddleClickUsesPlatformPasteSource(t *testing.T) {
 	}
 }
 
+func TestMiddleClickPasteOffDoesNotPaste(t *testing.T) {
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	session.term.screen.Write([]byte("\x1b[?2004h"))
+	state.terminalMiddleClickPasteOff = true
+	clipboardRead, primaryRead := false, false
+	state.options.ClipboardText = func() (string, error) { clipboardRead = true; return "CLIPBOARD_TEST", nil }
+	state.options.PrimarySelection = func() (string, error) { primaryRead = true; return "PRIMARY_TEST", nil }
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+
+	result := state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle,
+		Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport,
+	})
+
+	if !result.Handled {
+		t.Fatalf("middle click off = %+v, want handled", result)
+	}
+	if got := shell.typed(); got != "" {
+		t.Fatalf("middle click pasted %q with paste off", got)
+	}
+	if clipboardRead || primaryRead {
+		t.Fatalf("middle click read a paste source with paste off: clipboard=%v primary=%v", clipboardRead, primaryRead)
+	}
+	if state.terminalMenu.open {
+		t.Fatal("middle click opened the terminal menu")
+	}
+}
+
+func TestMiddleClickPasteOffStillReachesMouseReportingProgram(t *testing.T) {
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	session.term.screen.Write([]byte("\x1b[?1002h\x1b[?1006h"))
+	state.terminalMiddleClickPasteOff = true
+	state.options.ClipboardText = func() (string, error) { return "ls -la", nil }
+	state.options.PrimarySelection = func() (string, error) { return "ls -la", nil }
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+	hit := terminalTestHit(state, session)
+
+	down := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle, Target: hit, X: x, Y: y, Viewport: state.viewport})
+	up := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonMiddle, Target: hit, X: x, Y: y, Viewport: state.viewport, Captured: true})
+
+	if !down.Handled || !up.Handled {
+		t.Fatalf("middle click = down %+v, up %+v", down, up)
+	}
+	if got, want := shell.typed(), "\x1b[<1;4;1M\x1b[<1;4;1m"; got != want {
+		t.Fatalf("middle click sent %q, want %q", got, want)
+	}
+}
+
 func TestMiddleClickEmptyPrimaryDoesNotPasteClipboard(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("PRIMARY paste is Linux-specific")
@@ -1077,10 +1130,11 @@ func TestRightClickPastesOnlyWhenChosenAndShiftKeepsTheMenu(t *testing.T) {
 	}
 }
 
-// A program that tracks the mouse (vim, tmux) used to receive the right button
-// instead of the terminal's "Right-click to paste" action, so the setting worked
-// in nano but did nothing there. The paste must win over mouse reporting.
-func TestRightClickPastesWhenTheProgramTracksTheMouse(t *testing.T) {
+// A program that tracks the mouse (herdr, vim, tmux) owns the right button: its
+// own right-click menu must still open, so "Right-click to paste" must not take
+// the press from it even with the setting on. The setting pastes only when the
+// program leaves the mouse to the terminal.
+func TestRightClickOnAMouseTrackingProgramReachesTheProgram(t *testing.T) {
 	state, session, geometry := selectionState()
 	shell := &fakeShell{done: make(chan struct{})}
 	session.term.shell = shell
@@ -1097,8 +1151,9 @@ func TestRightClickPastesWhenTheProgramTracksTheMouse(t *testing.T) {
 	}); !result.Handled {
 		t.Fatalf("right click was not handled: %+v", result)
 	}
-	if got := shell.typed(); got != "ls -la" {
-		t.Fatalf("right click in a mouse-tracking program sent %q, want the paste %q", got, "ls -la")
+	got := shell.typed()
+	if strings.Contains(got, "ls -la") || !strings.Contains(got, "\x1b[<") {
+		t.Fatalf("right click in a mouse-tracking program sent %q, want a mouse report, not the paste", got)
 	}
 }
 
@@ -1678,5 +1733,76 @@ func TestKeyStateKeepsTheSelectionForCopy(t *testing.T) {
 	}
 	if copied := key(state, 0, gfx.KeyEvent{Key: gfx.KeyInsert, Modifiers: gfx.ModifierControl}).ClipboardText; copied != "pha b" {
 		t.Fatalf("Ctrl+Insert copied %q, want %q", copied, "pha b")
+	}
+}
+
+// A program that asked for mouse reports (tmux, a full-screen interface) has no
+// teardown when the connection drops under it, so the reports stay armed. Once
+// the shell has ended nothing reads them: a drag selects and copies the text the
+// program left on screen, the alternate screen included, as it does in a
+// session that never armed them.
+func TestAnEndedSessionSelectsTextAProgramLeftWithMouseReportsOn(t *testing.T) {
+	for _, end := range []struct {
+		name string
+		end  func(*State, *Session, *fakeShell)
+	}{
+		{"the shell ends", func(state *State, session *Session, shell *fakeShell) {
+			shell.end(errors.New("connection lost"))
+			state.shellEnded(session)
+		}},
+		// The connection closing, or the user disconnecting, ends the shell
+		// without its stream reporting the end.
+		{"the connection closes", func(state *State, session *Session, _ *fakeShell) {
+			state.closeDisconnectedShell(session)
+		}},
+	} {
+		t.Run(end.name, func(t *testing.T) {
+			selectAfterProgramEnded(t, end.end)
+		})
+	}
+}
+
+func selectAfterProgramEnded(t *testing.T, end func(*State, *Session, *fakeShell)) {
+	t.Helper()
+	state, session, geometry := selectionState()
+	shell := &fakeShell{done: make(chan struct{})}
+	session.term.shell = shell
+	session.term.write([]byte("\x1b[?1049h\x1b[?1002h\x1b[?1006halpha beta gamma"))
+	end(state, session, shell)
+	if session.term.shell != nil {
+		t.Fatal("the shell did not end")
+	}
+	if !session.term.screen.Modes().AltScreen {
+		t.Fatal("the program's screen was left when its shell ended")
+	}
+	// The end of the session is written under the program's text, which may
+	// scroll it: find where it is now.
+	row := -1
+	for r := range 5 {
+		if strings.HasPrefix(session.term.screen.RowText(r), "alpha beta gamma") {
+			row = r
+		}
+	}
+	if row < 0 {
+		t.Fatal("the program's text is not on screen after its session ended")
+	}
+	hit := terminalTestHit(state, session)
+	startX, startY := cellPoint(geometry, row, 2, state.cellWidth, state.cellHeight)
+	endX, endY := cellPoint(geometry, row, 12, state.cellWidth, state.cellHeight)
+	state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Target: hit,
+		X: startX, Y: startY, Viewport: state.viewport,
+	})
+	state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary, Target: hit, Captured: true,
+		X: endX, Y: endY, Viewport: state.viewport,
+	})
+	state.Pointer(gfx.PointerEvent{
+		Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Target: hit, Captured: true,
+		X: endX, Y: endY, Viewport: state.viewport,
+	})
+	result := state.Shortcut(gfx.KeyEvent{Target: hit, Modifiers: keymap.Primary, Text: "c"})
+	if !strings.HasPrefix(result.ClipboardText, "pha beta g") {
+		t.Fatalf("copy after the session ended = %q, want the program's text", result.ClipboardText)
 	}
 }

@@ -24,7 +24,7 @@ type snippetMenu struct {
 	fromPicker bool
 	fromBar    bool // opened from a chip of the command bar, not from the page
 	index      int
-	name       string // the snippet the menu was opened on, to notice a rebuilt list
+	recordID   string // the snippet the menu was opened on
 	at         gfx.Point
 }
 
@@ -37,7 +37,7 @@ func (state *State) openSnippetMenuOn(canvas *gfx.Canvas, id gfx.ID, index int) 
 		return
 	}
 	state.snippets.selected = index
-	state.snippetMenu = snippetMenu{open: true, index: index, name: state.snippets.list[index].Name, at: gfx.Point{X: event.X, Y: event.Y}}
+	state.snippetMenu = snippetMenu{open: true, index: index, recordID: state.snippets.list[index].recordID, at: gfx.Point{X: event.X, Y: event.Y}}
 	canvas.Consume()
 }
 
@@ -49,7 +49,7 @@ func (state *State) openSnippetBarMenuOn(canvas *gfx.Canvas, id gfx.ID, index in
 	if !ok || event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonSecondary || state.modal != modalNone {
 		return
 	}
-	state.snippetMenu = snippetMenu{open: true, fromBar: true, index: index, name: state.snippets.list[index].Name, at: gfx.Point{X: event.X, Y: event.Y}}
+	state.snippetMenu = snippetMenu{open: true, fromBar: true, index: index, recordID: state.snippets.list[index].recordID, at: gfx.Point{X: event.X, Y: event.Y}}
 	canvas.Consume()
 }
 
@@ -61,7 +61,7 @@ func (state *State) declareSnippetMenu() {
 		return
 	}
 	picker := menu.fromPicker && state.modal == modalCommandPalette && state.commandPalette.snippets
-	if menu.index < 0 || menu.index >= len(state.snippets.list) || state.snippets.list[menu.index].Name != menu.name ||
+	if menu.index < 0 || menu.index >= len(state.snippets.list) || state.snippets.list[menu.index].recordID != menu.recordID ||
 		(menu.fromPicker && !picker) || (!menu.fromPicker && state.modal != modalNone) ||
 		(!menu.fromBar && !menu.fromPicker && state.activeSection != sectionSnippets) ||
 		(menu.fromBar && (!state.terminalPage() || !state.commands.shown || !state.commandsBarAvailable())) {
@@ -72,9 +72,10 @@ func (state *State) declareSnippetMenu() {
 	icon := func(kind uint8) gfx.Icon { return lucideIcons[kind] }
 	var rows menuRows
 	if menu.pick {
+		background := menu.index >= 0 && menu.index < len(state.snippets.list) && state.snippets.list[menu.index].Background
 		for i := range state.sessions {
 			session := &state.sessions[i]
-			if session.term == nil {
+			if session.term == nil && (!background || session.conn == nil) {
 				continue
 			}
 			current := ""
@@ -122,9 +123,13 @@ func (state *State) snippetActionRows(rows *menuRows, moves bool) {
 // chooseSnippetMenu runs a choice of the menu, which closed with it.
 func (state *State) chooseSnippetMenu(id gfx.ID) {
 	menu := state.snippetMenu
-	index := menu.index
+	index := state.snippetIndexByRecordID(menu.recordID)
+	if index < 0 {
+		return
+	}
 	if id.Scope() == hitSnippetPickList {
-		if session, ok := state.sessionByIDPointer(uint32(item(id))); ok && session.term != nil {
+		if session, ok := state.sessionByIDPointer(uint32(item(id))); ok &&
+			(session.term != nil || index >= 0 && index < len(state.snippets.list) && state.snippets.list[index].Background && session.conn != nil) {
 			state.sendSnippetPicked(index, session)
 		}
 		return
@@ -132,7 +137,7 @@ func (state *State) chooseSnippetMenu(id gfx.ID) {
 	switch id {
 	case hitSnippetMenuSend:
 		if menu.fromBar {
-			if state.sendSnippet(index) {
+			if state.sendSnippet(index) && (index < 0 || index >= len(state.snippets.list) || !state.snippets.list[index].Background) {
 				state.returnKeyboardToTerminal()
 			}
 		} else {

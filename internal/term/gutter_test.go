@@ -10,7 +10,7 @@ import (
 func TestLinesKeepTheirWriteTimeIntoScrollback(t *testing.T) {
 	screen := New(10, 3, 100)
 	now := int64(0)
-	screen.SetClock(func() int64 { return now })
+	screen.SetClockMillis(func() int64 { return now })
 
 	for i, text := range []string{"one\r\n", "two\r\n", "three\r\n", "four\r\n", "five"} {
 		now = int64(100 + i)
@@ -20,12 +20,12 @@ func TestLinesKeepTheirWriteTimeIntoScrollback(t *testing.T) {
 	if screen.Scrollback() != 2 {
 		t.Fatalf("scrollback = %d, want 2", screen.Scrollback())
 	}
-	if got := screen.Row(0).Written; got != 102 {
+	if got := screen.Row(0).WrittenMillis; got != 102 {
 		t.Fatalf("row 0 written = %d, want 102", got)
 	}
 	screen.Scroll(2)
 	for i, want := range []int64{100, 101, 102} {
-		if got := screen.Row(i).Written; got != want {
+		if got := screen.Row(i).WrittenMillis; got != want {
 			t.Fatalf("history view row %d written = %d, want %d (%q)", i, got, want, screen.RowText(i))
 		}
 		if got := screen.LineNumber(i); got != uint64(i+1) {
@@ -36,18 +36,35 @@ func TestLinesKeepTheirWriteTimeIntoScrollback(t *testing.T) {
 
 // A full-screen program on the main screen (top does not use the alternate screen) repaints its rows in place.
 // The time must follow the content, not the row's first appearance.
+// The clock's unit is unix milliseconds, so two writes 33 ms apart keep the
+// difference the line gutter shows.
+func TestLinesKeepTheirWriteMilliseconds(t *testing.T) {
+	screen := New(10, 3, 10)
+	now := int64(1700000000123)
+	screen.SetClockMillis(func() int64 { return now })
+	screen.Write([]byte("tx\r\n"))
+	now += 33
+	screen.Write([]byte("rx"))
+	if got := screen.Row(0).WrittenMillis; got != 1700000000123 {
+		t.Fatalf("first row written = %d, want 1700000000123", got)
+	}
+	if got := screen.Row(1).WrittenMillis; got != 1700000000156 {
+		t.Fatalf("second row written = %d, want 1700000000156", got)
+	}
+}
+
 func TestRewritingALineMovesItsWriteTime(t *testing.T) {
 	screen := New(10, 3, 10)
 	now := int64(100)
-	screen.SetClock(func() int64 { return now })
+	screen.SetClockMillis(func() int64 { return now })
 	screen.Write([]byte("one\r\ntwo\r\n"))
 
 	now = 200
 	screen.Write([]byte("\x1b[HONE"))
-	if got := screen.Row(0).Written; got != 200 {
+	if got := screen.Row(0).WrittenMillis; got != 200 {
 		t.Fatalf("rewritten row written = %d, want 200", got)
 	}
-	if got := screen.Row(1).Written; got != 100 {
+	if got := screen.Row(1).WrittenMillis; got != 100 {
 		t.Fatalf("untouched row written = %d, want 100", got)
 	}
 }
@@ -55,21 +72,21 @@ func TestRewritingALineMovesItsWriteTime(t *testing.T) {
 func TestErasingALineMovesItsWriteTime(t *testing.T) {
 	screen := New(10, 3, 10)
 	now := int64(100)
-	screen.SetClock(func() int64 { return now })
+	screen.SetClockMillis(func() int64 { return now })
 	screen.Write([]byte("one\r\n"))
 
 	now = 200
 	screen.Write([]byte("\x1b[H\x1b[K"))
-	if got := screen.Row(0).Written; got != 200 {
+	if got := screen.Row(0).WrittenMillis; got != 200 {
 		t.Fatalf("erased row written = %d, want 200", got)
 	}
 }
 
 func TestErasingAnUnwrittenLineLeavesItUnstamped(t *testing.T) {
 	screen := New(10, 3, 10)
-	screen.SetClock(func() int64 { return 200 })
+	screen.SetClockMillis(func() int64 { return 200 })
 	screen.Write([]byte("\x1b[H\x1b[2J"))
-	if got := screen.Row(0).Written; got != 0 {
+	if got := screen.Row(0).WrittenMillis; got != 0 {
 		t.Fatalf("unwritten row written = %d, want 0", got)
 	}
 }
@@ -79,7 +96,7 @@ func TestErasingAnUnwrittenLineLeavesItUnstamped(t *testing.T) {
 func TestClockIsAskedOncePerWrite(t *testing.T) {
 	screen := New(20, 4, 10)
 	calls := 0
-	screen.SetClock(func() int64 { calls++; return 100 })
+	screen.SetClockMillis(func() int64 { calls++; return 100 })
 	screen.Write([]byte("one\r\ntwo\r\nthree\x1b[H\x1b[K"))
 	if calls != 1 {
 		t.Fatalf("clock calls = %d for one write, want 1", calls)
@@ -104,7 +121,7 @@ func TestLineNumbersSurviveDroppedHistory(t *testing.T) {
 func TestNoClockRecordsNothing(t *testing.T) {
 	screen := New(10, 3, 10)
 	screen.Write([]byte("hello\r\n"))
-	if got := screen.Row(0).Written; got != 0 {
+	if got := screen.Row(0).WrittenMillis; got != 0 {
 		t.Fatalf("written = %d without a clock", got)
 	}
 }
@@ -167,13 +184,13 @@ func TestResizeKeepsLogicalLineNumbers(t *testing.T) {
 func TestResizeKeepsWrittenTimes(t *testing.T) {
 	screen := New(12, 4, 20)
 	now := int64(100)
-	screen.SetClock(func() int64 { return now })
+	screen.SetClockMillis(func() int64 { return now })
 	screen.Write([]byte("0123456789ABCDEF\r\nsecond"))
 
 	now = 200
 	screen.Resize(5, 4)
 	for row := range 4 {
-		if got := screen.Row(row).Written; got != 100 {
+		if got := screen.Row(row).WrittenMillis; got != 100 {
 			t.Fatalf("row %d written = %d after the rewrap, want 100", row, got)
 		}
 	}
@@ -182,7 +199,7 @@ func TestResizeKeepsWrittenTimes(t *testing.T) {
 	screen.Resize(12, 4)
 	// The fourth row was never written to, before or after.
 	for row, want := range []int64{100, 100, 100, 0} {
-		if got := screen.Row(row).Written; got != want {
+		if got := screen.Row(row).WrittenMillis; got != want {
 			t.Fatalf("row %d written = %d after rejoining, want %d", row, got, want)
 		}
 	}
@@ -194,22 +211,22 @@ func TestResizeKeepsWrittenTimes(t *testing.T) {
 func TestResizeRedrawStampsThePromptTime(t *testing.T) {
 	screen := New(10, 3, 10)
 	now := int64(100)
-	screen.SetClock(func() int64 { return now })
+	screen.SetClockMillis(func() int64 { return now })
 	screen.SetPromptToken("t")
 	screen.Write([]byte("\x1b]133;A;motty=t\x07$ "))
-	if got := screen.Row(0).Written; got != 100 {
+	if got := screen.Row(0).WrittenMillis; got != 100 {
 		t.Fatalf("prompt written = %d, want 100", got)
 	}
 
 	now = 200
 	screen.Resize(4, 3)
-	if got := screen.Row(0).Written; got != 100 {
+	if got := screen.Row(0).WrittenMillis; got != 100 {
 		t.Fatalf("prompt copy written = %d after the resize, want 100", got)
 	}
 
 	now = 300
 	screen.Write([]byte("\x1b[H$ >"))
-	if got := screen.Row(0).Written; got != 300 {
+	if got := screen.Row(0).WrittenMillis; got != 300 {
 		t.Fatalf("prompt written = %d after the shell's redraw, want 300", got)
 	}
 }
@@ -464,20 +481,20 @@ func TestClearScreenAfterAWrappedHistoryBoundaryKeepsThePromptNumbered(t *testin
 func TestClearScreenLeavesClearedRowsBelowPromptUnstamped(t *testing.T) {
 	screen := New(20, 5, 20)
 	now := int64(100)
-	screen.SetClock(func() int64 { return now })
+	screen.SetClockMillis(func() int64 { return now })
 	screen.Write([]byte("line 1\r\nline 2\r\nline 3\r\nprompt$ "))
 
 	now = 200
 	if !screen.ClearScreen() {
 		t.Fatal("ClearScreen did nothing on the main screen")
 	}
-	if got := screen.Row(0).Written; got != 100 {
+	if got := screen.Row(0).WrittenMillis; got != 100 {
 		t.Fatalf("kept prompt row written = %d, want 100", got)
 	}
 	for row := 1; row < 5; row++ {
 		got := screen.Row(row)
-		if got.Written != 0 || got.Used != 0 {
-			t.Fatalf("cleared row %d has Written=%d Used=%d, want 0, 0", row, got.Written, got.Used)
+		if got.WrittenMillis != 0 || got.Used != 0 {
+			t.Fatalf("cleared row %d has Written=%d Used=%d, want 0, 0", row, got.WrittenMillis, got.Used)
 		}
 	}
 }

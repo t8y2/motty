@@ -34,6 +34,7 @@ type proxySectionUI struct {
 // header, its open/empty body and its footer. The buttons, the table and the
 // empty state's icon are painted into the slots it leaves.
 func (state *State) declareProxiesWorkspace() {
+	state.syncProxyList()
 	canvas := ui.Canvas()
 	pal, messages := state.pal, state.messages
 	checkedCount := state.proxyCheckedCount()
@@ -147,7 +148,6 @@ func (state *State) declareProxiesWorkspace() {
 					}
 				})
 			}
-			state.syncProxyList()
 			maxHops := 2
 			count := state.visibleProxyCount()
 			for i := range count {
@@ -332,9 +332,12 @@ func (state *State) declareProxyRow(row ui.ListRow) {
 
 	theme, pal, messages := state.Theme(), state.pal, state.messages
 	const height = float32(52)
-	// The route table never painted a row fill: selection and the pointer show in
-	// the details pane beside it, not on the row itself.
 	element := row.Element.Height(height).Shrink(0).FillWidth().Gap(0).Items(ui.Center)
+	if row.Selected() {
+		element = element.Background(theme.Muted)
+	} else {
+		element = element.Hover(ui.Look{}.Background(theme.Hover)).Pressed(ui.Look{}.Background(theme.Muted))
+	}
 	element.Children(func() {
 		ui.Row().Width(state.proxyColumns[0].Width).Height(height).Shrink(0).Items(ui.Center).Justify(ui.Center).Children(func() {
 			checked := state.proxyChecked != nil && state.proxyChecked[route.ID]
@@ -348,12 +351,9 @@ func (state *State) declareProxyRow(row ui.ListRow) {
 			ui.Text(route.cells[column-1]).PadX(theme.Metrics.GapItem).Width(width).Shrink(0).Ellipsis()
 		}
 		ui.Row().Width(state.proxyColumns[3].Width).Height(height).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
-			// The page dresses its switches differently from these rows' old
-			// hand-painted switch: this one keeps the components' own look.
-			ui.Switch(state.pageFlag(!route.Stopped), "").Label(route.label).Small().Size(24, 14).
-				SwitchRecipe(components.SwitchRecipe).
-				MarginSides(0, 0, 0, theme.Metrics.GapItem).Shrink(0).
-				Hit(hitProxyRowSwitchList.At(int(route.ID)), route.label)
+			state.switchBox(hitProxyRowSwitchList.At(int(route.ID)), state.pageFlag(!route.Stopped), route.label).
+				Small().Size(24, 14).
+				MarginSides(0, 0, 0, theme.Metrics.GapItem).Shrink(0)
 			statusText, statusColor := messages.ProxyRunning, pal.accent
 			if route.Stopped {
 				statusText, statusColor = messages.ProxyStopped, pal.muted
@@ -485,14 +485,14 @@ func (state *State) declareProxyDialog() {
 	dialog.Body(func() { state.declareProxyDialogBody() })
 	dialog.Footer(func() {
 		if state.proxyEditor.editing && state.proxyEditor.fromHostForm {
-			if dialogButton(messages.Tools.HostJumpClear, components.ButtonDestructive, false).Clicked() {
+			if dialogButton(messages.Tools.HostJumpClear, components.ButtonDanger, false).Clicked() {
 				ui.After(func() { state.openProxyDeleteConfirm(state.proxyEditor.routeID, true) })
 			}
 		}
 		if dialogButton(messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickProxyDialog(hitProxyDialogCancel) })
 		}
-		if dialogButton(submitLabel, components.ButtonDefault, false).Clicked() {
+		if dialogButton(submitLabel, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickProxyDialog(hitProxyDialogSubmit) })
 		}
 	})
@@ -612,7 +612,7 @@ func (state *State) declareProxyDeleteConfirmDialog() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitProxyDeleteConfirmCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitProxyDeleteConfirmSubmit, Label: messages.ProxyActionDelete, Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitProxyDeleteConfirmSubmit, Label: messages.ProxyActionDelete, Variant: components.ButtonDanger},
 		)
 	})
 }
@@ -635,7 +635,7 @@ func (state *State) declareProxyBatchDeleteConfirmDialog() {
 	})
 	dialog.Footer(func() {
 		state.dialogActionFooter(components.ButtonAction{ID: hitProxyBatchDeleteConfirmCancel, Label: messages.Cancel, Variant: components.ButtonSecondary},
-			components.ButtonAction{ID: hitProxyBatchDeleteConfirmSubmit, Label: fmt.Sprintf("%s (%d)", messages.ProxyBatchDelete, count), Variant: components.ButtonDestructive},
+			components.ButtonAction{ID: hitProxyBatchDeleteConfirmSubmit, Label: fmt.Sprintf("%s (%d)", messages.ProxyBatchDelete, count), Variant: components.ButtonDanger},
 		)
 	})
 }

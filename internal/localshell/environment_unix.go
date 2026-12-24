@@ -49,7 +49,7 @@ func withUTF8Locale(environment []string) []string {
 // and a duplicate TERM_PROGRAM would keep the inherited one. extra is applied
 // last, so the caller can override any of it.
 func terminalEnvironment(inherited, extra []string) []string {
-	environment := make([]string, 0, len(inherited)+len(extra)+4)
+	environment := make([]string, 0, len(inherited)+len(extra)+5)
 	for _, entry := range inherited {
 		if name, _, _ := strings.Cut(entry, "="); terminalVariable(name) {
 			continue
@@ -61,6 +61,7 @@ func terminalEnvironment(inherited, extra []string) []string {
 		"COLORTERM=truecolor",
 		"TERM_PROGRAM="+buildinfo.TerminalProgram,
 		"TERM_PROGRAM_VERSION="+buildinfo.Version,
+		"FORCE_HYPERLINK=1",
 	)
 	return append(environment, extra...)
 }
@@ -69,7 +70,7 @@ func terminalEnvironment(inherited, extra []string) []string {
 // than the program's surroundings.
 func terminalVariable(name string) bool {
 	switch name {
-	case "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION":
+	case "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "FORCE_HYPERLINK":
 		return true
 	}
 	return false

@@ -4,12 +4,38 @@ package main
 
 import (
 	"errors"
+	"runtime"
 	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/workbench"
 )
+
+func TestGlobalToggleGNOMEBinding(t *testing.T) {
+	settings := "[('global-shortcut', {'description': <'Global shortcut'>, 'shortcuts': <['<Control><Alt>m']>})]"
+	if chord := gnomeToggleChord(settings); chord.Char != 'm' || chord.Modifiers != gfx.ModifierControl|gfx.ModifierAlt {
+		t.Fatalf("wrong binding: %+v", chord)
+	}
+	empty := "[('global-shortcut', {'shortcuts': <@as []>}), ('other', {'shortcuts': <['<ctrl><alt>y']>})]"
+	if gnomeToggleChord(empty).Valid() {
+		t.Fatal("picked up another shortcut's accelerator")
+	}
+}
+
+func TestGlobalTogglePortalRouting(t *testing.T) {
+	toggle := newGlobalToggle(nil, nil)
+	t.Setenv("DISPLAY", ":1")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
+	for _, session := range []string{"wayland", "", "x11"} {
+		t.Setenv("XDG_SESSION_TYPE", session)
+		want := runtime.GOOS == "linux" && session != "x11"
+		if (toggle.portal() != nil) != want {
+			t.Errorf("wrong portal choice for session %q", session)
+		}
+	}
+}
 
 type fakeToggleWindow struct {
 	name      string
@@ -346,7 +372,9 @@ func TestGlobalToggleCoversWorkbenchAndStandaloneContentWindows(t *testing.T) {
 		locked = false
 		sftpWin.SetConcealed(false)
 		wbCtrl.activate()
-		hotkeys.register = func(app.GlobalShortcut, func()) (func(), error) { return func() {}, nil }
+		hotkeys.register = func(app.GlobalShortcut, func(), func(app.GlobalShortcutResult)) (func(), error) {
+			return func() {}, nil
+		}
 		if err := hotkeys.Set(app.GlobalShortcut{Modifiers: gfx.ModifierControl | gfx.ModifierAlt, Key: "M"}, true); err != nil {
 			return err
 		}
@@ -372,10 +400,14 @@ func TestGlobalToggleReplaceKeepsPreviousOnErrorAndUnbindsCleanly(t *testing.T) 
 	failKey := ""
 	unbinds := 0
 
-	toggle := newGlobalToggle(nil, func() { unbinds++ })
-	toggle.register = func(s app.GlobalShortcut, _ func()) (func(), error) {
+	var replies []func()
+	toggle := newGlobalToggle(func(fn func()) { replies = append(replies, fn) }, func() { unbinds++ })
+	toggle.register = func(s app.GlobalShortcut, _ func(), done func(app.GlobalShortcutResult)) (func(), error) {
 		if s.Key == failKey {
 			return nil, errors.New("already taken")
+		}
+		if done != nil {
+			done(app.GlobalShortcutResult{Status: app.GlobalShortcutCanceled})
 		}
 		key := s.Key
 		return func() { stopped[key]++ }, nil
@@ -433,6 +465,52 @@ func TestGlobalToggleReplaceKeepsPreviousOnErrorAndUnbindsCleanly(t *testing.T) 
 	if stopped["A"] != 2 {
 		t.Fatalf("after Close: stopped=%v", stopped)
 	}
+
+}
+
+// TestGlobalTogglePendingRequests checks replacement and late portal replies.
+func TestGlobalTogglePendingRequests(t *testing.T) {
+	var posts []func()
+	var native []func(app.GlobalShortcutResult)
+	toggle := newGlobalToggle(func(fn func()) { posts = append(posts, fn) }, nil)
+	toggle.register = func(_ app.GlobalShortcut, _ func(), done func(app.GlobalShortcutResult)) (func(), error) {
+		native = append(native, done)
+		return func() {}, nil
+	}
+	defer toggle.Close()
+	drain := func() {
+		for len(posts) > 0 {
+			fn := posts[0]
+			posts = posts[1:]
+			fn()
+		}
+	}
+	var results []app.GlobalShortcutResult
+	done := func(r app.GlobalShortcutResult) { results = append(results, r) }
+	a := app.GlobalShortcut{Modifiers: gfx.ModifierControl, Key: "A"}
+	b := app.GlobalShortcut{Modifiers: gfx.ModifierControl, Key: "B"}
+	for _, key := range []app.GlobalShortcut{a, a, b} {
+		if err := toggle.bind(key, done); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drain()
+	if len(native) != 2 || len(results) != 2 || !errors.Is(results[0].Err, workbench.ErrGlobalShortcutSuperseded) || !errors.Is(results[1].Err, workbench.ErrGlobalShortcutSuperseded) {
+		t.Fatalf("pending requests were not released: %+v", results)
+	}
+	native[0](app.GlobalShortcutResult{Status: app.GlobalShortcutCanceled})
+	native[1](app.GlobalShortcutResult{Status: app.GlobalShortcutBound})
+	drain()
+	if len(results) != 3 || results[2].Status != app.GlobalShortcutBound || !toggle.hasBound {
+		t.Fatalf("late reply changed the active binding: %+v", results)
+	}
+	if err := toggle.bind(b, done); err != nil {
+		t.Fatal(err)
+	}
+	drain()
+	if len(results) != 4 || results[3].Status != app.GlobalShortcutBound {
+		t.Fatalf("confirmed binding did not complete: %+v", results)
+	}
 }
 
 func TestGlobalToggleWithVivaDriver(t *testing.T) {
@@ -457,6 +535,7 @@ func TestGlobalToggleWithVivaDriver(t *testing.T) {
 	if err := toggle.Set(shortcut, true); err != nil {
 		t.Fatalf("Set(%+v): %v", shortcut, err)
 	}
+	posted = 0
 
 	if ok, err := driver.PressGlobalShortcut(shortcut); !ok || err != nil {
 		t.Fatalf("first PressGlobalShortcut: ok=%v err=%v", ok, err)

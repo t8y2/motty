@@ -16,10 +16,6 @@ func (state *State) declareTransferRow(row ui.ListRow) {
 		state.declareTransferFile(row, &center.entries[item.entry], file)
 		return
 	}
-	if item.hostHeader {
-		state.declareTransferHostHeader(row, item.host)
-		return
-	}
 	if item.entry < 0 {
 		state.declareTransferGroup(row, item.group)
 		return
@@ -31,18 +27,24 @@ func (state *State) declareTransferCompactRow(row ui.ListRow) {
 	center := &state.transfers
 	entry := &center.entries[center.compactRows[row.Index]]
 	pal := state.pal
+	canvas := ui.Canvas()
+	removeID := hitTransfersRemove.At(entry.id)
+	hovered := canvas.Hovered()
 	// A row leaves the scrollbar's track clear, when the card has one.
 	gutter := float32(6)
 	if center.compactScrolls() {
 		gutter += compactTransferScrollbar + 4
 	}
-	row.Element.Height(compactTransferRowHeight).FillWidth().PadSides(0, gutter, 0, 6).Items(ui.Center).
-		HitWith(hitTransfersCompactRow.At(entry.id), entry.title, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: entry.outcome})
+	row.Element.Height(compactTransferRowHeight).FillWidth().PadSides(0, gutter, 0, 6).Gap(6).Items(ui.Center).
+		Radius(radius.control).Focus(ui.Look{}.Ring(1.5, pal.focus)).Tooltip(entry.outcome)
 	row.Element.Children(func() {
-		ui.Column().FillWidth().Gap(3).Children(func() {
+		ui.Column().Grow(1).MinWidth(0).Gap(3).Children(func() {
 			ui.Row().Height(20).Shrink(0).FillWidth().Gap(6).Items(ui.Center).Children(func() {
 				state.declareTransferDirection(transferDirectionOf(entry.snapshot.Operation), true)
 				ui.Text(entry.title).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).Grow(1).MinWidth(0).Ellipsis()
+				if entry.container {
+					state.declareTransferContainer()
+				}
 				if entry.percent != "—" {
 					ui.Text(entry.percent).FontSize(metrics.FontSizeS).Weight(gfx.WeightBold).Color(pal.text).Shrink(0)
 				}
@@ -56,12 +58,36 @@ func (state *State) declareTransferCompactRow(row ui.ListRow) {
 					tint = pal.warning
 				}
 				ui.Text(entry.status).FontSize(metrics.FontSizeS).Color(tint).Grow(1).MinWidth(0).Ellipsis()
-				ui.Text(entry.amount).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0).Ellipsis()
+				ui.Row().Gap(12).Items(ui.Center).Shrink(0).Children(func() {
+					ui.Text(entry.amount).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0).Ellipsis()
+					if entry.snapshot.State == sftpclient.TransferRunning &&
+						(entry.snapshot.BytesTotal <= 0 || entry.snapshot.BytesDone < entry.snapshot.BytesTotal) {
+						ui.Text(entry.speed).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
+					}
+				})
 			})
 			if entry.snapshot.BytesTotal > 0 || entry.snapshot.State == sftpclient.TransferCompleted {
 				state.declareTransferProgress(transferFraction(entry.snapshot), 4, 0)
 			}
 		})
+		if transferActive(entry.snapshot) && entry.owner != nil {
+			// The corner notice is where a drop's transfers first show, so a
+			// running one can be paused or stopped from it, as in the center.
+			if entry.snapshot.Operation != sftpclient.OperationDirectCopy {
+				glyph, label := uint8(iconPause), state.messages.Tools.TransferPause
+				if entry.snapshot.State == sftpclient.TransferPaused {
+					glyph, label = iconPlay, state.messages.Tools.TransferResume
+				}
+				state.declareIconButton(hitTransfersPause.At(entry.id), glyph, label, false, iconButtonQuiet).Size(24, 26)
+			}
+			state.declareIconButton(hitTransfersCancel.At(entry.id), iconClose, state.messages.SFTPCancelTransfer, false, iconButtonQuiet).Size(24, 26)
+		} else if entry.canRemoveFromCompact() {
+			if hovered == row.ID || hovered == removeID || row.Focused() || canvas.FocusVisible() == removeID || canvas.Pressed() == removeID {
+				state.declareIconButton(removeID, iconTrash, state.messages.Transfers.Remove, false, iconButtonQuiet).Size(24, 26)
+			} else {
+				ui.Slot().Width(24).Shrink(0)
+			}
+		}
 		ui.Slot().Absolute().Bottom(0).Left(6).Right(gutter).Height(1).Background(withAlpha(pal.line, 0.6))
 	})
 }
@@ -69,9 +95,6 @@ func (state *State) declareTransferCompactRow(row ui.ListRow) {
 func (state *State) declareTransferTaskRow(row ui.Box, rowID gfx.ID, index int, width float32, details *transferDetails, queue bool) {
 	pal, entry := state.pal, &state.transfers.entries[index]
 	trigger, status := hitTransfersDetails, hitTransfersStatus
-	if queue {
-		trigger, status = sftpWindowQueueRows, sftpWindowQueueStatus
-	}
 	id, statusID := trigger.At(entry.id), status.At(entry.id)
 	hovered := ui.Canvas().Hovered()
 	hover := hovered == rowID || hovered == id || hovered == statusID
@@ -87,9 +110,9 @@ func (state *State) declareTransferTaskRow(row ui.Box, rowID gfx.ID, index int, 
 			}
 			state.declareIconButtonWithOptions(hitTransfersFolderFiles.At(entry.id), icon, state.messages.Transfers.FolderFiles, false, iconButtonQuiet, 14, gfx.HitOptions{Expandable: true, Expanded: expanded}).Size(22, 26)
 		}
-		name := ui.Row().Grow(1).MinWidth(32).Height(30).Gap(8).Items(ui.Center).Radius(radius.control).
+		name := ui.Row().Grow(1).MinWidth(32).Height(34).Gap(8).Items(ui.Center).Radius(radius.control).
 			Focus(ui.Look{}.Ring(1.5, withAlpha(pal.focus, 0.55))).
-			HitWith(id, entry.title, gfx.HitOptions{Role: gfx.RoleButton, Description: state.messages.Transfers.Details})
+			HitWith(id, entry.rowName, gfx.HitOptions{Role: gfx.RoleButton, Description: state.messages.Transfers.Details})
 		name.Children(func() {
 			if entry.typeIcon.ready() {
 				ui.Image(entry.typeIcon.bitmap).Size(20, 20).Shrink(0)
@@ -104,7 +127,17 @@ func (state *State) declareTransferTaskRow(row ui.Box, rowID gfx.ID, index int, 
 				}
 				ui.Icon(*glyph).Size(20, 20).Color(tint).Shrink(0)
 			}
-			ui.Text(entry.title).Color(pal.text).Weight(gfx.WeightSemibold).FontSize(metrics.FontSizeM).Ellipsis().Grow(1).MinWidth(0)
+			ui.Column().Grow(1).MinWidth(0).Children(func() {
+				ui.Row().Height(18).Shrink(0).FillWidth().Gap(6).Items(ui.Center).Children(func() {
+					ui.Text(entry.title).Color(pal.text).Weight(gfx.WeightSemibold).FontSize(metrics.FontSizeM).LineHeight(18).Grow(1).MinWidth(0).Ellipsis()
+					if entry.container {
+						state.declareTransferContainer()
+					}
+				})
+				if entry.rowHost != "" {
+					ui.Text(entry.rowHost).Color(pal.muted).FontSize(metrics.FontSizeS).LineHeight(15).Ellipsis()
+				}
+			})
 		})
 		ref := transferDetailRow{entry: index, id: entry.id}
 		if hover {
@@ -146,19 +179,6 @@ func (state *State) declareTransferGroup(row ui.ListRow, group int) {
 		})
 }
 
-// declareTransferHostHeader names the server a run of tasks belongs to. It is a
-// label rather than a control, so it never takes focus or a click of its own.
-func (state *State) declareTransferHostHeader(row ui.ListRow, label string) {
-	pal := state.pal
-	row.Element.PadX(22).Radius(radius.control).
-		HitWith(hitTransfersList, label, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
-	row.Element.Children(func() {
-		ui.Icon(icons.Monitor).Size(13, 13).Color(pal.muted).Shrink(0)
-		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.muted).
-			Ellipsis().Grow(1).MinWidth(0)
-	})
-}
-
 func (state *State) transferGroupLook(group int) (gfx.Icon, gfx.Color) {
 	pal := state.pal
 	switch group {
@@ -173,6 +193,17 @@ func (state *State) transferGroupLook(group int) (gfx.Icon, gfx.Color) {
 	default:
 		return lucideIcons[iconClock], pal.muted
 	}
+}
+
+// declareTransferContainer marks a transfer that works on a container's files,
+// so a row is never mistaken for work on the host's own filesystem.
+func (state *State) declareTransferContainer() {
+	label := state.messages.SFTPWindow.ContainerTransferBadge
+	ink := state.pal.warning
+	ui.Badge(label).Height(17).PadX(5).Items(ui.Center).Radius(radius.control).Shrink(0).
+		Background(withAlpha(ink, 0.16)).Children(func() {
+		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(ink).Ellipsis()
+	})
 }
 
 func (state *State) declareTransferDirection(direction transferDirection, compact bool) {
@@ -211,24 +242,26 @@ func (state *State) declareTransferResult(entry *transferEntry, width float32, s
 		statusHint = state.messages.Transfers.InterruptedHint
 	}
 	rowWidth := min(375, width*0.35)
-	if width < 630 {
+	if width >= 650 && width < 970 {
+		rowWidth = min(375, width*0.42)
+	} else if width < 630 {
 		rowWidth = min(140, width*0.28)
 	}
-	ui.Row().Width(rowWidth).Height(26).Gap(8).Items(ui.Center).Shrink(0).MinWidth(0).
-		HitWith(statusID, outcome, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: statusHint}).
+	ui.Row().Width(rowWidth).Height(34).Gap(8).Items(ui.Center).Shrink(0).MinWidth(0).
+		HitWith(statusID, outcome, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: statusHint, Description: entry.finishedText}).
 		Children(func() {
 			if snapshot.State == sftpclient.TransferRunning {
 				state.declareTransferProgress(transferFraction(snapshot), 7, 12)
 				ui.Text(entry.percent).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).Width(32).TextEnd().Shrink(0)
 				if width >= 650 {
 					ui.Text(entry.speed).FontSize(metrics.FontSizeS).Color(pal.text).Width(88).TextEnd().Shrink(0).Ellipsis()
-				}
-				if width >= 970 {
 					status := entry.eta
-					if status == "" {
+					if status == "" && width >= 970 {
 						status = entry.status
 					}
-					ui.Text(status).FontSize(metrics.FontSizeS).Color(pal.muted).Width(91).TextEnd().Shrink(0).Ellipsis()
+					if status != "" {
+						ui.Text(status).FontSize(metrics.FontSizeS).Color(pal.muted).Width(91).TextEnd().Shrink(0).Ellipsis()
+					}
 				}
 				return
 			}
@@ -237,7 +270,12 @@ func (state *State) declareTransferResult(entry *transferEntry, width float32, s
 				glyph, tint = icons.X, pal.muted
 			}
 			ui.Icon(glyph).Size(15, 15).Color(tint).Shrink(0)
-			ui.Text(outcome).FontSize(metrics.FontSizeS).Color(pal.text).Ellipsis().Grow(1).MinWidth(0)
+			ui.Column().Grow(1).MinWidth(0).Children(func() {
+				ui.Text(outcome).FontSize(metrics.FontSizeS).Color(pal.text).LineHeight(18).Ellipsis()
+				if entry.finishedText != "" {
+					ui.Text(entry.finishedText).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(15).Ellipsis()
+				}
+			})
 		})
 }
 
@@ -245,9 +283,6 @@ func (state *State) declareTransferRowActions(entry *transferEntry, wide, queue 
 	m, snapshot := state.messages.Transfers, entry.snapshot
 	// A file tab can remain visible behind the global center on the same canvas.
 	var mount gfx.Scope
-	if queue {
-		mount = sftpWindowQueueActions
-	}
 	actionID := func(scope gfx.Scope) gfx.ID {
 		return tree.MountID(mount, scope.At(entry.id))
 	}
@@ -270,8 +305,12 @@ func (state *State) declareTransferRowActions(entry *transferEntry, wide, queue 
 		}
 		if snapshot.Retryable && entry.owner != nil {
 			if entry.conflict {
+				action := m.Replace
+				if snapshot.Conflict == sftpclient.DestinationRemoved {
+					action = m.Recreate
+				}
 				state.declareIconButton(actionID(hitTransfersSkip), iconClose, m.Skip, false, iconButtonQuiet).Size(24, 26)
-				state.declareIconButton(actionID(hitTransfersReplace), iconCopy, m.Replace, false, iconButtonDanger).Size(24, 26)
+				state.declareIconButton(actionID(hitTransfersReplace), iconCopy, action, false, iconButtonDanger).Size(24, 26)
 				state.declareIconButton(actionID(hitTransfersResume), iconPlay, m.Resume, false, iconButtonQuiet).Size(24, 26)
 			} else if wide {
 				state.declareTransferAction(actionID(hitTransfersRetry), iconRefresh, m.Retry, false, false, false)

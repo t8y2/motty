@@ -1,13 +1,16 @@
 // Package sessionimport reads the saved sessions of other clients, PuTTY,
 // Xshell, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell,
-// Xterminal, XPipe, Tabby, WinSCP and Remote Desktop Manager, into the host
-// fields Motty keeps. It reads files or folders the user chose and never
-// executes, resolves or contacts anything in them.
+// Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager, UniTerm and mRemoteNG,
+// into the host fields Motty keeps. It reads files or folders the user chose and
+// never executes, resolves or contacts anything in them.
 //
 // Only connection fields, a session's command after login and readable SSH and
 // RDP login password candidates are taken. The caller decides whether to save
 // those candidates in a vault. Tabby may also carry local private-key paths.
-// Other clients' encrypted credentials and private key contents are not read.
+// UniTerm's export can be unlocked with its export password and a WindTerm
+// profile's saved logins with its master password to read saved login
+// passwords. Other clients' encrypted credentials and private key contents are
+// not read.
 package sessionimport
 
 import (
@@ -35,7 +38,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
-	_ "modernc.org/sqlite" // registers the "sqlite" driver
+	"motty/internal/ftpclient"
 )
 
 // Limits keep a damaged or hostile file from using the machine: a session file
@@ -46,6 +49,8 @@ const (
 	maxArchiveSize = 64 << 20
 	maxNameLength  = 200
 	maxGroupLength = 512
+	// maxNotesLength matches the host notes limit the workbench keeps.
+	maxNotesLength = 2000
 	// maxGroupDepth is how many folders of a nested group tree are followed; real
 	// bookmark trees are a few levels deep, so only a damaged or hostile file
 	// reaches it.
@@ -63,12 +68,14 @@ const (
 	Serial
 	VNC
 	RDP
+	FTP
 )
 
 // Entry is one session. A serial one keeps its device in Host and its line in
 // Line ("9600 8N1") with Flow "rtscts", "xonxoff" or empty.
 type Entry struct {
 	Protocol Protocol
+	FTPMode  ftpclient.TLSMode
 	Line     string
 	Flow     string
 
@@ -82,6 +89,9 @@ type Entry struct {
 	// Command is typed into a new shell once it is ready, when the source
 	// client saved one.
 	Command string
+	// Notes is the description the source client showed for the session, with
+	// LF line breaks.
+	Notes string
 	// Source names where the entry came from, for warnings.
 	Source string
 }
@@ -141,6 +151,7 @@ func (result *Result) add(entry Entry) {
 	entry.Group = clean(entry.Group, maxGroupLength)
 	entry.Host = clean(entry.Host, 255)
 	entry.User = clean(entry.User, 128)
+	entry.Notes = cleanNotes(entry.Notes)
 	if entry.Name == "" {
 		entry.Name = entry.Host
 	}
@@ -187,6 +198,24 @@ func clean(value string, limit int) string {
 	value = strings.TrimSpace(value)
 	if len(value) > limit {
 		value = strings.ToValidUTF8(value[:limit], "")
+	}
+	return value
+}
+
+// cleanNotes makes a host note: line breaks become LF, control characters
+// other than tab and newline go, the ends are trimmed, and a note too long to
+// keep is cut at a character.
+func cleanNotes(value string) string {
+	value = strings.ReplaceAll(strings.ReplaceAll(value, "\r\n", "\n"), "\r", "\n")
+	value = strings.Map(func(r rune) rune {
+		if (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f {
+			return -1
+		}
+		return r
+	}, value)
+	value = strings.TrimSpace(value)
+	if runes := []rune(value); len(runes) > maxNotesLength {
+		value = string(runes[:maxNotesLength])
 	}
 	return value
 }
@@ -436,10 +465,16 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 			part, err = ParseXPipe(path)
 		case Tabby:
 			part, err = ParseTabby(path)
+		case FileZilla:
+			part, err = ParseFileZilla(path)
 		case WinSCP:
 			part, err = ParseWinSCP(path)
 		case RDM:
 			part, err = ParseRDM(path)
+		case UniTerm:
+			part, err = ParseUniterm(path)
+		case MRemoteNG:
+			part, err = ParseMRemoteNG(path)
 		default:
 			err = fmt.Errorf("unknown client %d", client)
 		}
@@ -477,10 +512,23 @@ const (
 	XPipe
 	Tabby
 	WinSCP
+	FileZilla
 	RDM
+	UniTerm
+	MRemoteNG
 )
 
 // ---- PuTTY ----
+
+// puttySessionName undoes PuTTY's %XX escapes. They stand for the bytes of the
+// name, which PuTTY on Windows keeps in the system code page and not in UTF-8.
+func puttySessionName(escaped string) string {
+	name, err := url.PathUnescape(escaped)
+	if err != nil {
+		return escaped
+	}
+	return decode([]byte(name))
+}
 
 // ParsePuTTY reads a PuTTY session: a file of a Unix PuTTY's sessions folder
 // (HostName=... lines), or a Windows registry export (.reg) holding any number.
@@ -495,10 +543,7 @@ func ParsePuTTY(path string) (Result, error) {
 	var result Result
 	// The file is named after the session with no extension, and PuTTY keeps a
 	// '.' as it is: web.example.com is the whole name.
-	name, err := url.PathUnescape(filepath.Base(path))
-	if err != nil {
-		name = filepath.Base(path)
-	}
+	name := puttySessionName(filepath.Base(path))
 	values := map[string]string{}
 	for _, line := range strings.Split(text, "\n") {
 		key, value, ok := strings.Cut(strings.TrimRight(line, "\r"), "=")
@@ -514,6 +559,12 @@ func ParsePuTTY(path string) (Result, error) {
 }
 
 func addPuTTYSession(result *Result, name string, values map[string]string, source string) {
+	// PuTTY splits a user@host address at its last '@' whatever the protocol, and
+	// that user wins over the UserName setting (prepare_session in utils/sessprep.c).
+	host, user := values["HostName"], values["UserName"]
+	if at := strings.LastIndexByte(host, '@'); at >= 0 {
+		host, user = host[at+1:], host[:at]
+	}
 	protocol := strings.ToLower(values["Protocol"])
 	switch protocol {
 	case "serial":
@@ -521,7 +572,7 @@ func addPuTTYSession(result *Result, name string, values map[string]string, sour
 		return
 	case "telnet":
 		port, _ := strconv.Atoi(values["PortNumber"])
-		result.add(Entry{Name: name, Protocol: Telnet, Host: values["HostName"], Port: port, Source: source})
+		result.add(Entry{Name: name, Protocol: Telnet, Host: host, Port: port, Source: source})
 		return
 	case "", "ssh":
 	default:
@@ -529,10 +580,6 @@ func addPuTTYSession(result *Result, name string, values map[string]string, sour
 		return
 	}
 	port, _ := strconv.Atoi(values["PortNumber"])
-	host, user := values["HostName"], values["UserName"]
-	if at := strings.LastIndexByte(host, '@'); at >= 0 && user == "" {
-		host, user = host[at+1:], host[:at]
-	}
 	if values["PublicKeyFile"] != "" {
 		result.Keys++
 	}
@@ -602,11 +649,7 @@ func parsePuTTYRegistry(text, source string) Result {
 				if raw == "" || strings.Contains(raw, `\`) {
 					continue
 				}
-				unescaped, err := url.PathUnescape(raw)
-				if err != nil {
-					unescaped = raw
-				}
-				name, values, inKey = unescaped, map[string]string{}, true
+				name, values, inKey = puttySessionName(raw), map[string]string{}, true
 			}
 			continue
 		}
@@ -699,11 +742,14 @@ func parseXshellSession(result *Result, text, name, group, source string, readLo
 		return errors.New("not an Xshell session: it has no [CONNECTION] section")
 	}
 	port, _ := strconv.Atoi(connection.values["port"])
+	// The session's description is [CONNECTION] Description; the one in
+	// [SessionInfo] and [Information] is the format's fixed label.
+	notes := xshellText(connection.values["description"])
 	switch protocol := strings.ToUpper(connection.values["protocol"]); protocol {
 	case "", "SSH", "SSH2":
 		// SSH2 is the name some clients write for the same protocol.
 	case "TELNET":
-		result.add(Entry{Name: name, Group: group, Protocol: Telnet, Host: connection.values["host"], Port: port, Source: source})
+		result.add(Entry{Name: name, Group: group, Protocol: Telnet, Host: connection.values["host"], Port: port, Notes: notes, Source: source})
 		return nil
 	case "RDP":
 		// Xshell saves RDP sessions the same way it saves terminal ones; the
@@ -717,7 +763,7 @@ func parseXshellSession(result *Result, text, name, group, source string, readLo
 		if port == 0 {
 			port = xshellDefaultRDPPort
 		}
-		result.add(Entry{Name: name, Group: group, Protocol: RDP, Host: connection.values["host"], Port: port, User: user, Source: source})
+		result.add(Entry{Name: name, Group: group, Protocol: RDP, Host: connection.values["host"], Port: port, User: user, Notes: notes, Source: source})
 		return nil
 	default:
 		result.Skipped++
@@ -735,8 +781,40 @@ func parseXshellSession(result *Result, text, name, group, source string, readLo
 			password = xshellLoginPassword(file, auth.values["password"])
 		}
 	}
-	result.add(Entry{Name: name, Group: group, Host: connection.values["host"], Port: port, User: user, Password: password, Source: source})
+	result.add(Entry{Name: name, Group: group, Host: connection.values["host"], Port: port, User: user, Password: password, Notes: notes, Source: source})
 	return nil
+}
+
+// xshellText decodes an Xshell session value. Line breaks and tabs inside a
+// value, such as a multiline session description, are written as \n, \r and
+// \t escapes; a literal backslash is \\. Any other backslash is kept as it is.
+func xshellText(value string) string {
+	if !strings.ContainsRune(value, '\\') {
+		return value
+	}
+	var out strings.Builder
+	out.Grow(len(value))
+	for index := 0; index < len(value); index++ {
+		if value[index] != '\\' || index+1 >= len(value) {
+			out.WriteByte(value[index])
+			continue
+		}
+		index++
+		switch value[index] {
+		case 'n':
+			out.WriteByte('\n')
+		case 'r':
+			out.WriteByte('\r')
+		case 't':
+			out.WriteByte('\t')
+		case '\\':
+			out.WriteByte('\\')
+		default:
+			out.WriteByte('\\')
+			out.WriteByte(value[index])
+		}
+	}
+	return out.String()
 }
 
 // xshellLoginPassword recovers the login password an .xsh carries, for the
@@ -1066,95 +1144,6 @@ func mobaUsername(field string) string {
 		return field[1 : len(field)-1]
 	}
 	return field
-}
-
-// ---- WindTerm ----
-
-// windTermSession is one entry of WindTerm's user.sessions, a JSON array it
-// keeps under profiles/<profile>/terminal/. A saved login (session.autoLogin) is
-// encrypted and is not read. session.autoExecution is the command WindTerm types
-// after authentication; its delay has no Motty counterpart because the command
-// waits for the shell's prompt instead.
-type windTermSession struct {
-	Label         string `json:"session.label"`
-	Group         string `json:"session.group"`
-	Target        string `json:"session.target"`
-	Port          int    `json:"session.port"`
-	Protocol      string `json:"session.protocol"`
-	User          string `json:"session.user"`
-	Identity      string `json:"session.identityFile"`
-	AutoExecution string `json:"session.autoExecution"`
-}
-
-// ParseWindTerm reads a WindTerm user.sessions file.
-func ParseWindTerm(path string) (Result, error) {
-	text, err := readFile(path)
-	if err != nil {
-		return Result{}, err
-	}
-	var sessions []windTermSession
-	if err := json.Unmarshal([]byte(text), &sessions); err != nil {
-		return Result{}, errors.New("not a WindTerm sessions file: it is not a JSON list of sessions")
-	}
-	var result Result
-	shortened := false
-	source := filepath.Base(path)
-	for _, session := range sessions {
-		if session.Target == "" && session.Protocol == "" && session.Label == "" {
-			continue
-		}
-		kind := SSH
-		switch strings.ToUpper(session.Protocol) {
-		case "", "SSH":
-		case "TELNET":
-			kind = Telnet
-		default:
-			result.Skipped++
-			continue
-		}
-		if session.Identity != "" {
-			result.Keys++
-		}
-		host, user := session.Target, session.User
-		if at := strings.LastIndexByte(host, '@'); at >= 0 && user == "" {
-			host, user = host[at+1:], host[:at]
-		}
-		if kind == Telnet {
-			user = ""
-		}
-		group, cut := windTermGroup(session.Group)
-		shortened = shortened || cut
-		result.add(Entry{
-			Name: session.Label, Group: group,
-			Protocol: kind, Host: host, Port: session.Port, User: user,
-			Command: session.AutoExecution, Source: source,
-		})
-	}
-	if shortened {
-		result.warn("%s: folders nested more than %d levels deep were shortened", source, maxGroupDepth)
-	}
-	return result, nil
-}
-
-// windTermGroup turns a WindTerm group into the "/" path Motty keeps. WindTerm
-// separates nested folders with ">", so "A>B" is the folder B inside A. A
-// backslash, which an older or hand-edited file may use, separates them too.
-// Empty folders go, and a path deeper than maxGroupDepth keeps its innermost
-// folders; it reports whether it cut.
-func windTermGroup(group string) (string, bool) {
-	group = strings.ReplaceAll(group, `\`, "/")
-	group = strings.ReplaceAll(group, ">", "/")
-	var folders []string
-	for _, folder := range strings.Split(group, "/") {
-		if folder = clean(folder, maxNameLength); folder != "" {
-			folders = append(folders, folder)
-		}
-	}
-	cut := len(folders) > maxGroupDepth
-	if cut {
-		folders = folders[len(folders)-maxGroupDepth:]
-	}
-	return strings.Join(folders, "/"), cut
 }
 
 // ---- Electerm ----

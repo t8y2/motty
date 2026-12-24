@@ -158,6 +158,18 @@ func (socket *aliveSocket) Read(buffer []byte) (int, error) {
 	return count, err
 }
 
+// acceptNewHostKeyFor says whether endpoint's first key is saved unasked: a
+// jump by its own entry, the target by AcceptNewHostKeys.
+func (conn *Conn) acceptNewHostKeyFor(endpoint Endpoint) bool {
+	if accept, ok := conn.config.EndpointAcceptNewHostKeys[endpoint.normalized()]; ok {
+		return accept
+	}
+	if endpoint.normalized() == (Endpoint{Host: conn.config.Host, Port: conn.config.Port, User: conn.config.User}).normalized() {
+		return conn.config.AcceptNewHostKeys
+	}
+	return false
+}
+
 func (conn *Conn) keepAliveFor(endpoint Endpoint) KeepAliveConfig {
 	if config, ok := conn.config.EndpointKeepAlive[endpoint.normalized()]; ok {
 		return config

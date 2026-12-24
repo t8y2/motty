@@ -71,8 +71,8 @@ func TestAnUnknownCachedPointerLeavesThePointerAlone(t *testing.T) {
 // or server disconnect), any hidden or custom cursor is reset to the system pointer.
 func TestFinishRestoresSystemPointer(t *testing.T) {
 	session := &Session{
-		done:           make(chan struct{}),
-		closeTransport: func() {},
+		done:      make(chan struct{}),
+		transport: &sessionTransport{},
 	}
 	session.onPointer(&rdpcore.PointerUpdate{Type: rdpcore.PointerNull})
 	if kind, _, _ := session.PointerShape(); kind != desktop.PointerHidden {

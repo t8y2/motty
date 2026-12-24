@@ -84,12 +84,12 @@ const (
 
 func init() {
 	wrap("sudo", &wrapSpec{level: High, why: "runs a command as another user (usually root)", env: true, safer: saferNoSudo,
-		optArg: set("-u -g -h -p -C -T -r -t -U -D -R")})
+		optArg: set("-u -g -h -p -C -T -r -t -U -D -R --user --group --host --prompt --chdir --chroot")})
 	wrap("doas", &wrapSpec{level: High, why: "runs a command as another user (usually root)", optArg: set("-u -C"), safer: saferNoSudo})
 	wrap("pkexec", &wrapSpec{level: High, why: "runs a command as another user (usually root)", optArg: set("--user")})
 	wrap("runuser", &wrapSpec{level: High, why: "runs a command as another user", optArg: set("-u -g -G -s -l")})
 	wrap("chroot", &wrapSpec{level: High, why: "runs a command in another root directory", pos: 1})
-	wrap("env", &wrapSpec{level: Low, why: "runs a command with a changed environment", env: true, optArg: set("-u -C -S")})
+	wrap("env", &wrapSpec{level: Low, why: "runs a command with a changed environment", env: true, optArg: set("-u -C --unset --chdir")})
 	wrap("nohup setsid fakeroot unbuffer chronic busybox builtin exec time", &wrapSpec{level: Low, why: "runs another command", optArg: set("-a -f -o")})
 	wrap("command", &wrapSpec{level: Low, why: "runs another command"})
 	wrap("nice", &wrapSpec{level: Low, why: "runs another command", optArg: set("-n")})

@@ -51,7 +51,7 @@ func (conn *Conn) OpenConsole(ctx context.Context) (io.ReadWriteCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := requestPty(session, "xterm", consoleSize, ptyModes(0)); err != nil {
+	if err := requestPty(session, "xterm", consoleSize, ptyModes(0, false)); err != nil {
 		_ = session.Close()
 		return nil, err
 	}

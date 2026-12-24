@@ -1,7 +1,11 @@
 package workbench
 
 import (
+	"errors"
+	"fmt"
 	"strings"
+
+	"golang.org/x/crypto/ssh"
 
 	"motty/internal/sshconn"
 )
@@ -81,4 +85,33 @@ func (host *Host) applyAlgo(mode, list string) bool {
 		return false
 	}
 	return true
+}
+
+// algorithmFailure describes a reported negotiation failure using the same
+// category names as the host form. Keep the full offers in the connection log.
+func (state *State) algorithmFailure(err error, role sshconn.EndpointRole, endpoint sshconn.Endpoint) (summary, hint string) {
+	var failure *ssh.AlgorithmNegotiationError
+	if !errors.As(err, &failure) {
+		return "", ""
+	}
+	m := state.messages
+	kind := failure.What
+	switch kind {
+	case "key exchange":
+		kind = m.Tools.AlgoKeyExchange
+	case "host key":
+		kind = m.Tools.AlgoHostKeys
+	case "client to server cipher", "server to client cipher":
+		kind = m.Tools.AlgoCiphers
+	case "client to server MAC", "server to client MAC":
+		kind = m.Tools.AlgoMACs
+	case "client to server compression", "server to client compression":
+		// The host form cannot configure compression.
+		return fmt.Sprintf(m.ConnAlgorithmFailedFmt, m.ConnAlgorithmCompression), ""
+	}
+	summary = fmt.Sprintf(m.ConnAlgorithmFailedFmt, kind)
+	if role == sshconn.EndpointProxyJump {
+		return summary, fmt.Sprintf(m.ConnJumpAlgorithmHintFmt, formatEndpoint(endpoint), m.Tools.AdvancedOptions, m.Tools.AlgoField)
+	}
+	return summary, fmt.Sprintf(m.ConnAlgorithmHintFmt, m.Tools.AdvancedOptions, m.Tools.AlgoField)
 }

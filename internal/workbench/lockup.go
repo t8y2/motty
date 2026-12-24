@@ -10,9 +10,64 @@ import (
 )
 
 const (
-	lockupWidth  = 138
-	lockupHeight = 36
+	lockupStandardWidth  = 138
+	lockupStandardHeight = 36
 )
+
+// logoSize controls the wordmark's footprint in the navigation rail.
+type logoSize uint8
+
+const (
+	logoSizeStandard logoSize = iota
+	logoSizeSmall
+	logoSizeLarge
+)
+
+var logoSizeChoices = [...]logoSize{logoSizeSmall, logoSizeStandard, logoSizeLarge}
+
+func (size logoSize) normalized() logoSize {
+	if size > logoSizeLarge {
+		return logoSizeStandard
+	}
+	return size
+}
+
+func (size logoSize) saved() string {
+	switch size.normalized() {
+	case logoSizeSmall:
+		return "small"
+	case logoSizeLarge:
+		return "large"
+	default:
+		return "standard"
+	}
+}
+
+func logoSizeFromString(value string) logoSize {
+	switch value {
+	case "small":
+		return logoSizeSmall
+	case "large":
+		return logoSizeLarge
+	default:
+		return logoSizeStandard
+	}
+}
+
+func (size logoSize) dimensions() (width, height float32) {
+	switch size.normalized() {
+	case logoSizeSmall:
+		return 110, 29
+	case logoSizeLarge:
+		return 166, 43
+	default:
+		return lockupStandardWidth, lockupStandardHeight
+	}
+}
+
+func (state *State) lockupDimensions() (width, height float32) {
+	return state.logoSize.dimensions()
+}
 
 // embeddedBitmap decodes one embedded picture to the premultiplied BGRA the
 // canvas draws. The pictures are fixed and embedded, so a bad one is a build

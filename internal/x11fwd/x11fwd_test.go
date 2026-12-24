@@ -467,3 +467,203 @@ func TestRegisterFailsWhenNothingListensOnTheDisplay(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+type fakeBuiltin struct {
+	display Display
+	owns    func(Display) bool
+	served  chan Setup
+}
+
+func (b *fakeBuiltin) Display() Display { return b.display }
+
+func (b *fakeBuiltin) Owns(display Display) bool {
+	return b.owns != nil && b.owns(display)
+}
+
+func (b *fakeBuiltin) Serve(setup []byte, conn io.ReadWriteCloser) {
+	parsed, err := ReadSetup(bytes.NewReader(setup))
+	if err != nil {
+		conn.Close()
+		return
+	}
+	b.served <- parsed
+	conn.Write([]byte("builtin-ready"))
+	io.Copy(conn, conn)
+	conn.Close()
+}
+
+func TestBuiltinDisplayReceivesForwardedChannels(t *testing.T) {
+	p := sshPair(t)
+	hub := startHub(t, p)
+	builtin := &fakeBuiltin{display: Display{Number: 0, Screen: 2}, served: make(chan Setup, 4)}
+	hub.SetBuiltin(builtin)
+	grant, err := hub.Register(Environ{GOOS: "linux"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if grant.Screen() != 2 {
+		t.Fatalf("screen = %d", grant.Screen())
+	}
+	fake, _ := hexDecode(grant.Cookie())
+	if len(fake) != 16 {
+		t.Fatalf("cookie length = %d", len(fake))
+	}
+	channel, _, err := p.server.OpenChannel("x11", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer channel.Close()
+	channel.Write(Setup{Order: 'l', Major: 11, AuthName: cookieProtocol, AuthData: fake}.Marshal())
+	select {
+	case got := <-builtin.served:
+		if got.AuthName != "" || len(got.AuthData) != 0 {
+			t.Fatalf("builtin received auth %q/%d bytes", got.AuthName, len(got.AuthData))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("builtin server did not receive the channel")
+	}
+	reply := make([]byte, len("builtin-ready"))
+	if _, err := io.ReadFull(channel, reply); err != nil || string(reply) != "builtin-ready" {
+		t.Fatalf("reply %q err=%v", reply, err)
+	}
+	channel.Write([]byte("ping"))
+	echo := make([]byte, 4)
+	if _, err := io.ReadFull(channel, echo); err != nil || string(echo) != "ping" {
+		t.Fatalf("echo %q err=%v", echo, err)
+	}
+
+	// An explicit DISPLAY on the session keeps using the computer's server,
+	// not the built-in one.
+	env := Environ{GOOS: "linux", ExplicitDisplay: true}
+	if _, err := hub.Register(env); !errors.Is(err, ErrNoDisplay) {
+		t.Fatalf("explicit empty display: %v", err)
+	}
+}
+
+func TestReachableDefaultDisplayWinsOverBuiltin(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "org.xquartz:0")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Skipf("no unix sockets: %v", err)
+	}
+	defer listener.Close()
+	setups := make(chan Setup, 1)
+	go func() {
+		// Register probes the display first, so the listener accepts more than
+		// the forwarded channel: a probe connects and closes without a setup.
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				setup, err := ReadSetup(conn)
+				if err != nil {
+					return
+				}
+				setups <- setup
+				conn.Write([]byte("external-ready"))
+			}()
+		}
+	}()
+
+	p := sshPair(t)
+	hub := startHub(t, p)
+	builtin := &fakeBuiltin{display: Display{Number: 0}, served: make(chan Setup, 1)}
+	hub.SetBuiltin(builtin)
+	// The platform's default display is not an explicit DISPLAY.
+	grant, err := hub.Register(Environ{Display: socket, GOOS: "darwin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake, _ := hexDecode(grant.Cookie())
+	channel, _, err := p.server.OpenChannel("x11", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer channel.Close()
+	channel.Write(Setup{Order: 'l', Major: 11, AuthName: cookieProtocol, AuthData: fake}.Marshal())
+	select {
+	case got := <-setups:
+		if got.AuthName != "" || len(got.AuthData) != 0 {
+			t.Fatalf("external server received auth %q/%d bytes", got.AuthName, len(got.AuthData))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("external server did not receive the channel")
+	}
+	reply := make([]byte, len("external-ready"))
+	if _, err := io.ReadFull(channel, reply); err != nil || string(reply) != "external-ready" {
+		t.Fatalf("reply %q err=%v", reply, err)
+	}
+	// An unreachable default display falls back to the built-in server.
+	missing := filepath.Join(t.TempDir(), "missing:0")
+	if grant, err = hub.Register(Environ{Display: missing, GOOS: "darwin"}); err != nil || !grant.internal {
+		t.Fatalf("unreachable default display: grant=%+v err=%v", grant, err)
+	}
+	select {
+	case got := <-builtin.served:
+		t.Fatalf("builtin received a forwarded channel while the external display was reachable: %+v", got)
+	default:
+	}
+	// An explicit DISPLAY is the user's choice and does not fall back.
+	if _, err := hub.Register(Environ{Display: missing, GOOS: "darwin", ExplicitDisplay: true}); err == nil {
+		t.Fatal("explicit unreachable display fell back to builtin")
+	}
+}
+
+func TestExternalOnlyRejectsOwnedTCPDisplay(t *testing.T) {
+	hub := NewHub()
+	hub.SetBuiltin(&fakeBuiltin{
+		display: Display{Number: 0},
+		owns: func(display Display) bool {
+			return display.Network == "tcp" && display.Address == "127.0.0.1:6000"
+		},
+	})
+	for _, env := range []Environ{
+		{Display: ":0", GOOS: "windows", Server: ServerExternal},
+		{Display: "127.0.0.1:0", GOOS: "windows", Server: ServerExternal, ExplicitDisplay: true},
+	} {
+		grant, err := hub.Register(env)
+		var conflict *BuiltinDisplayError
+		if grant != nil || !errors.As(err, &conflict) || conflict.Address != "127.0.0.1:6000" {
+			t.Fatalf("display %q: grant issued=%t, err=%v", env.Display, grant != nil, err)
+		}
+	}
+}
+
+func TestOwnedTCPDisplayKeepsTheInProcessPath(t *testing.T) {
+	p := sshPair(t)
+	hub := startHub(t, p)
+	builtin := &fakeBuiltin{
+		display: Display{Number: 0},
+		owns:    func(d Display) bool { return d.Network == "tcp" && d.Host == "127.0.0.1" && d.Number == 0 },
+		served:  make(chan Setup, 1),
+	}
+	hub.SetBuiltin(builtin)
+	// Even an explicit DISPLAY naming the built-in listener stays in process:
+	// connecting to the listener would only ask this same process for its
+	// own permission.
+	grant, err := hub.Register(Environ{Display: "127.0.0.1:0", GOOS: "windows", ExplicitDisplay: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !grant.internal {
+		t.Fatal("owned display did not take the in-process path")
+	}
+	channel, _, err := p.server.OpenChannel("x11", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer channel.Close()
+	fake, _ := hexDecode(grant.Cookie())
+	channel.Write(Setup{Order: 'l', Major: 11, AuthName: cookieProtocol, AuthData: fake}.Marshal())
+	select {
+	case got := <-builtin.served:
+		if got.AuthName != "" || len(got.AuthData) != 0 {
+			t.Fatalf("builtin received auth %q/%d bytes", got.AuthName, len(got.AuthData))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("builtin server did not receive the channel")
+	}
+}

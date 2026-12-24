@@ -53,8 +53,10 @@ type Settings struct {
 // Default is the line most devices still start with.
 var Default = Settings{Baud: 115200, DataBits: 8, Parity: ParityNone, StopBits: 1}
 
-// MaxBaud is the highest rate accepted; no common adapter goes beyond it.
-const MaxBaud = 4_000_000
+// MaxBaud is the highest rate Settings can carry. Serial adapters reach well
+// past the common rates and each driver enforces its own ceiling when the port
+// opens, so the form accepts the whole int32 range rather than guessing one.
+const MaxBaud = 1<<31 - 1
 
 // Validate reports why the settings cannot be used, or nil.
 func (settings Settings) Validate() error {
@@ -135,8 +137,8 @@ func (port Port) Label() string {
 type Config struct {
 	Device   string
 	Settings Settings
-	// Notify is called after output arrives and when the session ends, from any
-	// goroutine; it must not block.
+	// Notify is called when output arrives, a full input queue gains space,
+	// or the session ends. It may run on any goroutine and must not block.
 	Notify func()
 }
 
@@ -171,8 +173,9 @@ type Session struct {
 	err      error
 	closed   bool
 
-	input   chan []byte
-	pending int
+	input        chan []byte
+	pending      int
+	inputBlocked bool
 
 	// watch, while set, receives output wakes instead of notify.
 	watch atomic.Pointer[func()]
@@ -372,7 +375,12 @@ func (session *Session) writeLoop() {
 		case data := <-session.input:
 			session.mu.Lock()
 			session.pending -= len(data)
+			wake := session.inputBlocked && !session.closed && !session.finished
+			session.inputBlocked = false
 			session.mu.Unlock()
+			if wake {
+				session.wake()
+			}
 			if _, err := session.port.Write(data); err != nil {
 				// A port that refuses a write cannot take the rest of them
 				// either. End the session with the reason instead of leaving a
@@ -427,7 +435,11 @@ func (session *Session) Write(p []byte) bool {
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	if session.closed || session.finished || session.pending+len(p) > maxPendingInput {
+	if session.closed || session.finished || len(p) > maxPendingInput {
+		return false
+	}
+	if session.pending+len(p) > maxPendingInput {
+		session.inputBlocked = true
 		return false
 	}
 	select {
@@ -435,6 +447,7 @@ func (session *Session) Write(p []byte) bool {
 		session.pending += len(p)
 		return true
 	default:
+		session.inputBlocked = true
 		return false
 	}
 }

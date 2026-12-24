@@ -22,7 +22,9 @@ type memoryKeystore struct {
 	unavailable bool
 	denied      bool
 	full        bool
+	locked      bool
 	loads       int
+	ifLoads     int
 }
 
 func (store *memoryKeystore) Store(service, account string, secret []byte) error {
@@ -48,6 +50,20 @@ func (store *memoryKeystore) Load(service, account string) ([]byte, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	store.loads++
+	return store.load(service, account)
+}
+
+func (store *memoryKeystore) LoadIfUnlocked(service, account string) ([]byte, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.ifLoads++
+	if store.locked {
+		return nil, ErrKeystoreLocked
+	}
+	return store.load(service, account)
+}
+
+func (store *memoryKeystore) load(service, account string) ([]byte, error) {
 	switch {
 	case store.unavailable:
 		return nil, ErrKeystoreUnavailable
@@ -286,6 +302,40 @@ func TestADeniedStoreIsNotMistakenForALostKey(t *testing.T) {
 	keys.denied = false
 	if got, _, err := again.Get("a"); err != nil || got != "alpha" {
 		t.Fatalf("the vault did not recover once the store answered: %q, %v", got, err)
+	}
+}
+
+func TestPrepareIfUnlockedReportsALockedStoreWithoutAsking(t *testing.T) {
+	keys := &memoryKeystore{}
+	vault, path := openVault(t, keys)
+	if err := vault.Set("a", "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	keys.locked = true
+	keys.loads = 0
+	again, _ := Open(path, keys)
+	if err := again.PrepareIfUnlocked(); !errors.Is(err, ErrKeystoreLocked) {
+		t.Fatalf("PrepareIfUnlocked with a locked store = %v", err)
+	}
+	if keys.loads != 0 || again.KeyLoaded() {
+		t.Fatalf("PrepareIfUnlocked asked the unlocking path: loads=%d loaded=%v", keys.loads, again.KeyLoaded())
+	}
+	keys.locked = false
+	if err := again.PrepareIfUnlocked(); err != nil || !again.KeyLoaded() {
+		t.Fatalf("PrepareIfUnlocked after unlock = %v, loaded=%v", err, again.KeyLoaded())
+	}
+	if got, found, err := again.GetIfKeyLoaded("a"); err != nil || !found || got != "alpha" {
+		t.Fatalf("GetIfKeyLoaded = %q, %v, %v", got, found, err)
+	}
+}
+
+func TestFallbackKeystoreReportsALockedSystemStoreWithoutUsingTheFile(t *testing.T) {
+	keys := FallbackKeystore{
+		System: &memoryKeystore{locked: true},
+		File:   FileKeystore{Path: filepath.Join(t.TempDir(), "vault.key")},
+	}
+	if _, err := keys.LoadIfUnlocked(KeyService, KeyAccount); !errors.Is(err, ErrKeystoreLocked) {
+		t.Fatalf("FallbackKeystore.LoadIfUnlocked with a locked store = %v", err)
 	}
 }
 
@@ -873,5 +923,141 @@ func TestAPortableKeyFileTravelsWithTheVault(t *testing.T) {
 	}
 	if got, found, err := elsewhere.Get("a"); err != nil || !found || got != "alpha" {
 		t.Fatalf("on another computer = %q, %v, %v", got, found, err)
+	}
+}
+
+func TestRevisionTracksOnlyTheLiveEncryptedRecord(t *testing.T) {
+	v, _ := openVault(t, &memoryKeystore{})
+	revision := func(name string) [32]byte {
+		t.Helper()
+		got, err := v.Revision(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	absent := revision("first")
+	for _, name := range []string{"first", "second"} {
+		if err := v.Set(name, "same"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := revision("first")
+	if first == absent || first == revision("second") {
+		t.Fatal("independent secrets must have distinct revisions")
+	}
+	if err := v.Set("first", "same"); err != nil {
+		t.Fatal(err)
+	}
+	if first != revision("first") {
+		t.Fatal("unchanged record got a new revision")
+	}
+	if err := v.Set("first", "changed"); err != nil {
+		t.Fatal(err)
+	}
+	if first == revision("first") {
+		t.Fatal("changed record kept the same revision")
+	}
+	v.SetStamper(func() (string, error) { return "2", nil })
+	if err := v.Delete("first"); err != nil {
+		t.Fatal(err)
+	}
+	if revision("first") != absent {
+		t.Fatal("tombstone counted as a saved secret")
+	}
+}
+
+// Consuming a copy is durable independently of the copied secret's lifetime.
+func TestCopyOnceSurvivesTargetDeletionAndReopen(t *testing.T) {
+	keys := &memoryKeystore{}
+	v, path := openVault(t, keys)
+	if err := v.Set("source", "original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.CopyOnce("source", "alice", "receipt", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := v.Get("alice"); err != nil || !found || got != "original" {
+		t.Fatalf("first copy = %q, %v, %v", got, found, err)
+	}
+	if err := v.Delete("alice"); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(path, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"alice", "bob"} {
+		if err := again.CopyOnce("source", target, "receipt", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := again.Get(target); err != nil || found {
+			t.Fatalf("copy recreated %s: found=%v err=%v", target, found, err)
+		}
+	}
+	if got, found, err := again.Get("source"); err != nil || !found || got != "original" {
+		t.Fatalf("source = %q, %v, %v", got, found, err)
+	}
+}
+
+func TestCopyOnceConcurrentClaimHasOneWinner(t *testing.T) {
+	v, _ := openVault(t, &memoryKeystore{})
+	if err := v.Set("source", "original"); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for _, target := range []string{"alice", "bob"} {
+		wg.Go(func() {
+			if err := v.CopyOnce("source", target, "receipt", ""); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	count := 0
+	for _, target := range []string{"alice", "bob"} {
+		if _, found, err := v.Get(target); err != nil {
+			t.Fatal(err)
+		} else if found {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("copied to %d accounts, want one", count)
+	}
+}
+
+func TestCopyOncePreservesExistingTargetAndCommitsAtomically(t *testing.T) {
+	v, _ := openVault(t, &memoryKeystore{})
+	if err := v.Apply([]Change{{Name: "source", Value: "original"}, {Name: "alice", Value: "saved"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.CopyOnce("source", "alice", "receipt", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := v.Get("alice"); err != nil || got != "saved" {
+		t.Fatalf("existing target = %q, %v", got, err)
+	}
+	if err := v.CopyOnce("source", "bob", "receipt", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := v.Get("bob"); found {
+		t.Fatal("existing target did not consume receipt")
+	}
+	calls := 0
+	v.SetStamper(func() (string, error) {
+		calls++
+		if calls == 2 {
+			return "", errors.New("stamp failed")
+		}
+		return "one", nil
+	})
+	if err := v.CopyOnce("source", "carol", "other-receipt", ""); err == nil {
+		t.Fatal("copy succeeded after failed second write")
+	}
+	for _, name := range []string{"carol", "other-receipt"} {
+		if _, found, _ := v.Get(name); found {
+			t.Fatalf("partial copy left %s", name)
+		}
 	}
 }

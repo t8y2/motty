@@ -21,6 +21,10 @@ const Command = "apply-update"
 // the helper tried; the next start tells the user and removes it.
 const failureFile = "failed.txt"
 
+// helperDirName is the directory under Updater.Dir that holds the staged helper
+// copy; staging and cleanup must agree on it.
+const helperDirName = "helper"
+
 // exitTimeout is how long the helper gives the program to quit.
 const exitTimeout = 60 * time.Second
 
@@ -116,20 +120,37 @@ func (job Job) Run() error {
 	if err := job.start(); err != nil {
 		return job.fail(fmt.Errorf("starting the new version: %w", err), false)
 	}
-	// What is left of the download is no use now. The helper's own copy stays
-	// when it cannot be removed while running (Windows); the next update clears it.
-	if job.Kind == KindLinuxDeb {
+	job.removeLeftovers()
+	return nil
+}
+
+// removeLeftovers deletes what the update no longer needs. The helper's own
+// copy stays when it cannot be removed while running (Windows); the next update
+// clears it.
+func (job Job) removeLeftovers() {
+	switch job.Kind {
+	case KindLinuxDeb:
 		os.Remove(job.Staged)
-	} else if job.Kind == KindWindowsPortable {
+	case KindWindowsPortable:
 		os.RemoveAll(filepath.Dir(job.Staged))
-	} else {
+	default:
 		os.RemoveAll(job.Staged)
 	}
-	return nil
+	job.removeMacHelper()
+}
+
+// removeMacHelper deletes the full app-bundle copy a macOS update helper runs
+// from. Leaving it behind makes LaunchServices list a second Motty.app under
+// Open With, whether the update succeeded or failed.
+func (job Job) removeMacHelper() {
+	if job.Kind == KindMacApp && job.Dir != "" {
+		os.RemoveAll(filepath.Join(job.Dir, helperDirName))
+	}
 }
 
 // fail records err and, when restart is set, starts the program that is there.
 func (job Job) fail(err error, restart bool) error {
+	job.removeMacHelper()
 	if writeErr := os.WriteFile(filepath.Join(job.Dir, failureFile), []byte(err.Error()), 0o600); writeErr != nil {
 		err = errors.Join(err, fmt.Errorf("recording update failure: %w", writeErr))
 	}

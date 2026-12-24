@@ -11,9 +11,11 @@ Cloudflare R2.
 | --- | --- |
 | macOS (arm64, amd64) | `.dmg` |
 | Windows (amd64, arm64) | `.exe` installer, portable `.zip` |
-| Linux (amd64, arm64) | `.deb`, `.tar.gz` |
+| Linux (amd64, arm64) | `.deb`, `.rpm`, `.tar.gz`, `.AppImage` |
+| Docker (amd64, arm64) | `t8y2/motty-web:latest`, `ghcr.io/t8y2/motty:latest` |
 
-Windows packages require Windows 10 or Windows Server 2016 or later.
+Windows packages require Windows 10 or Windows Server 2016 or later. The Docker
+images are the browser build; see [Docker](/en/docs/guides/docker).
 
 Each release also carries a `SHA256SUMS` file.
 
@@ -59,12 +61,17 @@ computer. Copy or move the two together to take your setup with you.
 - Windows builds are signed when a certificate is configured.
 - Linux packages are not signed.
 
-AUR and `.AppImage` are not available yet.
+AUR is not available yet.
 
 ## Updates
 
-Motty has no analytics. The optional update check contacts GitHub Releases and is
-off by default.
+Motty has no analytics. By default, the desktop app checks for updates five
+seconds after startup and then once an hour. The default update source is
+`dl.motty.page`, with GitHub Releases as a fallback. To stop automatic checks,
+turn off **Check automatically** under **Settings → About**. You can still use
+**Check now** on the same page.
+
+The Linux `.AppImage` does not update itself: download the new AppImage and replace the file.
 
 Per-user Windows installations can update in place in either the default or a
 custom directory, with a valid installation record, uninstaller and write access.

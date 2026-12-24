@@ -33,8 +33,16 @@ func (state *State) moveHostGroup(path, parent string) bool {
 		return false
 	}
 	target := joinHostGroup(parent, hostGroupLeaf(path))
+	movedParent := hostGroupParent(path)
 	if !state.remapHostGroup(path, target) {
 		return false
+	}
+	if movedParent != parent {
+		// A group that changes folder no longer has a gap among the old folder's
+		// hosts: it starts above the new folder's hosts, as a freshly filed group.
+		if index := state.hostGroupIndex(target); index >= 0 {
+			state.hostGroups[index].HostGap = 0
+		}
 	}
 	// Reveal the destination and the moved subtree without changing child folds.
 	for index := range state.hostGroups {
@@ -62,7 +70,7 @@ func (state *State) hostGroupMoveBesideAllowed(source, target int) bool {
 	src, tgt := state.hostGroups[source], state.hostGroups[target]
 	// The unnamed 「主机」 bucket itself cannot be dragged, but a named group may be
 	// ordered before or after it, so it takes a drop beside it.
-	if src.Name == "" || src.Pinned != tgt.Pinned {
+	if hostGroupIsBucket(src.Name) || src.Pinned != tgt.Pinned {
 		return false
 	}
 	parent := hostGroupParent(tgt.Name)
@@ -303,7 +311,7 @@ func (state *State) paintHostGroupParentSelect(canvas *gfx.Canvas, bounds, viewp
 	}
 	count := 1
 	for _, group := range state.hostGroups {
-		if group.Name != "" && !hostGroupWithin(group.Name, a.path) {
+		if !hostGroupIsBucket(group.Name) && !hostGroupWithin(group.Name, a.path) {
 			count++
 		}
 	}
@@ -320,7 +328,7 @@ func (state *State) paintHostGroupParentSelect(canvas *gfx.Canvas, bounds, viewp
 	state.menuPlaced(control.ContentBounds())
 	control.AddItem(components.SelectItem{ID: hitGroupParentRoot, Label: m.TopLevel, Selected: state.hostGroupEditor.String() == ""})
 	for index, group := range state.hostGroups {
-		if group.Name == "" || hostGroupWithin(group.Name, a.path) {
+		if hostGroupIsBucket(group.Name) || hostGroupWithin(group.Name, a.path) {
 			continue
 		}
 		control.AddItem(components.SelectItem{ID: hitGroupParentItems.At(index), Label: group.Name, Selected: state.hostGroupEditor.String() == group.Name})

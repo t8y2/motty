@@ -39,6 +39,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 		// Show latency switch and only its dock position and order are saved here.
 		{"latency", hitToolbarLatency, iconLatency},
 		{"notes", hitNotesPanel, iconNotebook},
+		{"switch-connection", hitSwitchConnection, iconSwitchConnection},
 		{"close-pane", hitPaneClose, iconClose}, {"broadcast", hitBroadcast, iconRadio},
 		{"snippets", hitTerminalSnippets, iconSnippets},
 		{"split-horizontal", hitPaneSplitHorizontal, iconColumns2}, {"split-vertical", hitPaneSplitVertical, iconRows2},
@@ -51,13 +52,14 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"containers", hitContainerToolsOpen, iconDocker},
 		{"processes", hitProcessToolsOpen, iconProcess},
 		{"remote-logs", hitServerLogs, iconFileClock},
-		{"mux", hitMuxToggle, iconPanelsTopLeft},
+		{"mux", hitMuxToggle, iconPanelsTopLeft}, {"history", hitHistoryOpen, iconHistory},
 	},
 	toolbarSFTP: {
 		{"upload-file", hitSFTPUpload, iconSFTPUpload}, {"upload-folder", hitSFTPUploadDirectory, iconSFTPUploadDirectory},
 		{"new-file", hitSFTPNewFile, iconSFTPNewFile}, {"new-folder", hitSFTPNewDirectory, iconSFTPNewDirectory}, {"new-link", hitSFTPNewLink, iconLink},
 		{"local-remote", hitSFTPPaneToggle, iconHosts}, {"refresh", hitSFTPRefresh, iconRefresh},
 		{"follow-folder", hitSFTPFollowToggle, iconFollowFolder},
+		{"locate-from-terminal", hitSFTPLocateFromTerminal, iconLocateFromTerminal},
 		{"locate-terminal", hitSFTPLocateTerminal, iconTerminal},
 	},
 }
@@ -263,6 +265,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.Transfers.Title
 	case hitHostsPanel:
 		return m.HostsPanel.Toggle
+	case hitHistoryOpen:
+		return m.History.Title
 	case hitAIToggle:
 		return m.AIPanel.ToggleTip
 	case hitWindowLocalTerminal:
@@ -289,6 +293,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.PaneSplitVertical
 	case hitPaneClose:
 		return m.PaneClose
+	case hitSwitchConnection:
+		return m.SwitchConnection
 	case hitRemoteStats:
 		return m.TipStatsStart
 	case hitRemoteToolsOpen:
@@ -339,6 +345,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.SFTPRefresh
 	case hitSFTPFollowToggle:
 		return m.Tools.FilesFollow
+	case hitSFTPLocateFromTerminal:
+		return m.Tools.FilesLocateFromTerminal
 	case hitSFTPLocateTerminal:
 		return m.Tools.FilesLocateTerminal
 	}

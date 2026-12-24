@@ -82,6 +82,54 @@ func TestPuTTYUnixSessionFile(t *testing.T) {
 	}
 }
 
+// PuTTY escapes the bytes of a session name, and on a Chinese Windows those are
+// GBK: %D6%D0%CE%C4 is 中文. A Unix PuTTY writes the same name in UTF-8.
+func TestPuTTYSessionNameInTheSystemCodePage(t *testing.T) {
+	dir := t.TempDir()
+	key := func(name string) string {
+		return "[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\" + name + "]\r\n\"HostName\"=\"10.0.0.5\"\r\n\"Protocol\"=\"ssh\"\r\n\r\n"
+	}
+	export := "Windows Registry Editor Version 5.00\r\n\r\n" + key("%D6%D0%CE%C4%20web") + key("%E4%B8%AD%E6%96%87%20web")
+	result, err := ParsePuTTY(write(t, dir, "putty.reg", utf16le(export)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Entries) != 2 {
+		t.Fatalf("entries = %#v", result.Entries)
+	}
+	for _, entry := range result.Entries {
+		if entry.Name != "中文 web" {
+			t.Errorf("registry name = %q, want %q", entry.Name, "中文 web")
+		}
+	}
+
+	result, err = ParsePuTTY(write(t, dir, "%D6%D0%CE%C4", []byte("HostName=10.0.0.5\nProtocol=ssh\n")))
+	if err != nil || len(result.Entries) != 1 || result.Entries[0].Name != "中文" {
+		t.Fatalf("file: %#v, %v", result.Entries, err)
+	}
+}
+
+// PuTTY takes the part before the last '@' of the address as the login even when
+// the session also saves an auto-login name, and does so for Telnet too.
+func TestPuTTYAddressUserWinsOverUserName(t *testing.T) {
+	dir := t.TempDir()
+	for _, test := range []struct {
+		name, session, host, user string
+	}{
+		{"both", "HostName=root@db.example.com\nProtocol=ssh\nUserName=deploy\n", "db.example.com", "root"},
+		{"nested", "HostName=me@corp@gate.example.com\nProtocol=ssh\nUserName=deploy\n", "gate.example.com", "me@corp"},
+		{"telnet", "HostName=admin@switch.example.com\nProtocol=telnet\n", "switch.example.com", ""},
+	} {
+		result, err := ParsePuTTY(write(t, dir, test.name, []byte(test.session)))
+		if err != nil || len(result.Entries) != 1 {
+			t.Fatalf("%s: %+v %v", test.name, result, err)
+		}
+		if got := result.Entries[0]; got.Host != test.host || got.User != test.user {
+			t.Errorf("%s: host %q user %q, want %q and %q", test.name, got.Host, got.User, test.host, test.user)
+		}
+	}
+}
+
 // PuTTY on Unix names a session file after the session with no extension, and
 // keeps a '.' as it is (make_session_filename in unix/storage.c).
 func TestPuTTYUnixSessionFileKeepsTheDotsOfItsName(t *testing.T) {
@@ -188,6 +236,45 @@ func TestXshellFolderRecursesAndKeepsGroups(t *testing.T) {
 	}
 	if _, err := ParseXshell(t.TempDir()); err == nil {
 		t.Fatal("a folder with no .xsh files was accepted")
+	}
+}
+
+// Xshell keeps a session's description in [CONNECTION] Description, with line
+// breaks and backslashes escaped inside the value. The fixed label in
+// [SessionInfo] or [Information] is not the session's notes.
+func TestXshellDescriptionBecomesNotesWithLineBreaks(t *testing.T) {
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"ssh.xsh": "[SessionInfo]\r\nVersion=7.1\r\nDescription=Xshell session file\r\n" +
+			"[Information]\r\nDescription=Xshell Session Profile\r\n" +
+			"[CONNECTION]\r\nHost=10.0.0.1\r\nPort=22\r\nProtocol=SSH\r\n" +
+			`Description=登录账号：root\r\n登录密码：p@ss\nC:\\Users\\admin\q` + "\r\n",
+		"rdp.xsh": "[SessionInfo]\r\nDescription=Xshell session file\r\n" +
+			"[CONNECTION]\r\nHost=10.0.0.2\r\nProtocol=RDP\r\nDescription=第一行\\n第二行\r\n",
+		"telnet.xsh": "[SessionInfo]\r\nDescription=Xshell session file\r\n" +
+			"[CONNECTION]\r\nHost=10.0.0.3\r\nProtocol=TELNET\r\nDescription=one\\r\\ntwo\r\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), utf16le(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := ParseXshell(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]Entry{}
+	for _, entry := range result.Entries {
+		byName[entry.Name] = entry
+	}
+	want := map[string]string{
+		"ssh":    "登录账号：root\n登录密码：p@ss\nC:\\Users\\admin\\q",
+		"rdp":    "第一行\n第二行",
+		"telnet": "one\ntwo",
+	}
+	for name, notes := range want {
+		if got := byName[name].Notes; got != notes {
+			t.Errorf("%s notes = %q, want %q", name, got, notes)
+		}
 	}
 }
 
@@ -664,13 +751,14 @@ func FuzzParsers(f *testing.F) {
 	f.Add(utf16le(xshellSession))
 	f.Add([]byte(`[{"session.label":"a","session.target":"h","session.port":22,"session.protocol":"SSH"}]`))
 	f.Add([]byte(`{"bookmarks":[{"id":"a","title":"t","host":"h","port":22,"type":"telnet"}],"bookmarkGroups":[{"id":"g","title":"G","bookmarkIds":["a"],"bookmarkGroupIds":["g"]}]}`))
+	f.Add([]byte(`<Connections ConfVersion="2.6"><Node Name="g" Type="Container"><Node Name="a" Type="Connection" Hostname="h" Protocol="SSH2" SSHOptions="-i &quot;C:\k.ppk&quot;" /></Node></Connections>`))
 	dir := f.TempDir()
 	f.Fuzz(func(t *testing.T, data []byte) {
 		path := filepath.Join(dir, "fuzz.in")
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		for _, client := range []Client{PuTTY, Xshell, MobaXterm, WindTerm, Electerm} {
+		for _, client := range []Client{PuTTY, Xshell, MobaXterm, WindTerm, Electerm, MRemoteNG} {
 			result, _ := Parse(client, []string{path})
 			for _, entry := range result.Entries {
 				if entry.Host == "" || entry.Port < 0 || entry.Port > 65535 || strings.ContainsAny(entry.Name+entry.Host, "\x00\x1b\n") {

@@ -1,0 +1,25 @@
+# lang: zh-CN
+# A real loopback SSH server delays keepalive replies beyond the sampling
+# interval. Run tools/e2esshd on 2298 with E2E_KEEPALIVE_DELAY=3200ms.
+# Pending probes must not keep painting; the workbench frame-count regression
+# test checks that invariant. This script checks that slow real replies still
+# reach the RTT badge and shell input remains usable.
+click "设置"
+click "终端"
+click "行为"
+click "switch:显示延迟"
+click "主机"
+click 462 68
+type tester@127.0.0.1:2298
+click "连接"
+waitfor "信任" 5000
+click "信任并保存"
+waitfor "密码" 5000
+type secret
+key enter
+waitfor "tester@e2e" 8000
+expect state id:latency/toolbar-latency value~=RTT within 10000
+find id:latency/toolbar-latency
+type echo latency-probe-shell-ok
+key enter
+waitfor "latency-probe-shell-ok" 5000

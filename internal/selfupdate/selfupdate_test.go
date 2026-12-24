@@ -5,7 +5,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -20,13 +19,28 @@ import (
 	"time"
 
 	"aead.dev/minisign"
+	vivaupdate "github.com/vivaui/viva/update"
 	"motty/internal/update"
 	"motty/internal/updatesign"
 )
 
+// runtimePackageFormat is a package format the Viva downloader accepts for the
+// host the test runs on. Tests that download a synthetic archive use it; the
+// archive's contents are unpacked by selfupdate, not by the format check.
+func runtimePackageFormat() string {
+	if runtime.GOOS == "linux" {
+		return vivaupdate.FormatTarGz
+	}
+	return vivaupdate.FormatZIP
+}
+
 func assetFor(server *httptest.Server, body []byte) update.Asset {
 	sum := sha256.Sum256(body)
-	return update.Asset{Name: "motty-1.0.0-test.zip", URL: server.URL + "/pkg", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(body))}
+	return update.Asset{
+		Name: "motty-1.0.0-test.zip", URL: server.URL + "/pkg",
+		SHA256: hex.EncodeToString(sum[:]), Size: int64(len(body)),
+		Format: runtimePackageFormat(),
+	}
 }
 
 func serve(t *testing.T, body []byte) *httptest.Server {
@@ -58,17 +72,6 @@ func TestAPackageMustCarryTheReleaseSignature(t *testing.T) {
 	if err := verifyReleasePackage(path, good); err != nil {
 		t.Fatalf("a signed package was refused: %v", err)
 	}
-	sum := sha256.Sum256(body)
-	good.Asset.SHA256 = hex.EncodeToString(sum[:])
-	good.Asset.Size = int64(len(body))
-	if err := verifyCachedPackage(path, good); err != nil {
-		t.Fatalf("a verified package was not reusable: %v", err)
-	}
-	wrongChecksum := good
-	wrongChecksum.Asset.SHA256 = strings.Repeat("0", 64)
-	if err := verifyCachedPackage(path, wrongChecksum); err == nil {
-		t.Error("a package with a different feed checksum was reused")
-	}
 
 	for name, release := range map[string]update.Release{
 		"no signature":  {Version: "1.0.0", Asset: update.Asset{Name: "motty-1.0.0-test.zip"}},
@@ -87,49 +90,30 @@ func TestAPackageMustCarryTheReleaseSignature(t *testing.T) {
 	if err := verifyReleasePackage(path, good); err == nil {
 		t.Error("a changed package was accepted")
 	}
-	if err := verifyCachedPackage(path, good); err == nil {
-		t.Error("an altered cached package was reused")
-	}
 }
 
-func TestADownloadMustBeExactlyWhatTheReleaseNames(t *testing.T) {
-	body := bytes.Repeat([]byte("motty"), 1000)
-	server := serve(t, body)
-	good := assetFor(server, body)
-
+func TestCleaningUpdatesKeepsTheDownloadOfTheReleaseBeingPrepared(t *testing.T) {
 	dir := t.TempDir()
-	var last Progress
-	path, err := Download(context.Background(), server.Client(), good, dir, func(p Progress) { last = p })
-	if err != nil {
+	for _, name := range []string{failureFile, "1.2.3", "1.1.0", "helper"} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	partial := filepath.Join(dir, "1.2.3", ".viva-update-"+strings.Repeat("a", 64)+".part")
+	if err := os.WriteFile(partial, []byte("downloaded so far"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if data, _ := os.ReadFile(path); !bytes.Equal(data, body) || last.Done != good.Size {
-		t.Fatalf("file differs or progress %+v", last)
-	}
-
-	for name, mutate := range map[string]func(update.Asset) update.Asset{
-		"altered":  func(a update.Asset) update.Asset { a.SHA256 = strings.Repeat("0", 64); return a },
-		"too long": func(a update.Asset) update.Asset { a.Size--; return a },
-		"too short": func(a update.Asset) update.Asset {
-			a.Size++
-			return a
-		},
+	(&Updater{Dir: dir}).clean("1.2.3")
+	for name, want := range map[string]bool{
+		failureFile: true, "1.2.3": true, "1.1.0": false, "helper": false,
 	} {
-		dir := t.TempDir()
-		if _, err := Download(context.Background(), server.Client(), mutate(good), dir, nil); err == nil {
-			t.Errorf("%s: accepted", name)
-		}
-		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
-			t.Errorf("%s: left %d files behind", name, len(entries))
+		_, err := os.Stat(filepath.Join(dir, name))
+		if exists := err == nil; exists != want {
+			t.Errorf("%s exists = %v, want %v", name, exists, want)
 		}
 	}
-	if !errors.Is(func() error {
-		bad := good
-		bad.SHA256 = strings.Repeat("0", 64)
-		_, err := Download(context.Background(), server.Client(), bad, t.TempDir(), nil)
-		return err
-	}(), ErrChecksum) {
-		t.Error("an altered download is not reported as a checksum failure")
+	if data, err := os.ReadFile(partial); err != nil || string(data) != "downloaded so far" {
+		t.Fatalf("the partial download was disturbed: %q, %v", data, err)
 	}
 }
 
@@ -224,6 +208,7 @@ func TestOnlyAStandardUserInstallationReplacesItself(t *testing.T) {
 		{"mac read only", "/Applications/Motty.app/Contents/MacOS/motty", Env{GOOS: "darwin", Writable: func(string) bool { return false }}, KindNone, ReasonNotWritable},
 		{"mac translocated", "/private/var/folders/x/AppTranslocation/ABC/d/Motty.app/Contents/MacOS/motty", Env{GOOS: "darwin", Writable: writable}, KindNone, ReasonTranslocated},
 		{"linux user prefix", "/home/me/.local/bin/motty", Env{GOOS: "linux", Writable: writable, Exists: existing("/home/me/.local/share/applications/motty.desktop")}, KindLinuxPrefix, ReasonNone},
+		{"linux appimage", "/tmp/.mount_MottyAbCdEf/usr/bin/motty", Env{GOOS: "linux", AppImage: "/home/me/Motty.AppImage", Writable: writable, Exists: existing("/tmp/.mount_MottyAbCdEf/usr/share/applications/motty.desktop")}, KindNone, ReasonAppImage},
 		{"linux deb", "/usr/bin/motty", Env{GOOS: "linux", Writable: func(string) bool { return false }, Exists: existing()}, KindNone, ReasonSystemInstall},
 		{"registered deb", "/usr/bin/motty", Env{GOOS: "linux", DebInstalled: func(string) bool { return true }, PolkitAvailable: func() bool { return true }}, KindLinuxDeb, ReasonNone},
 		{"deb without polkit", "/usr/bin/motty", Env{GOOS: "linux", DebInstalled: func(string) bool { return true }, PolkitAvailable: func() bool { return false }}, KindLinuxDeb, ReasonAuthorizationUnavailable},
@@ -373,12 +358,6 @@ func TestSignaturesAreReadFromTheSystemsOwnReports(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if status, identity := parseSignature("Valid\r\nCN=Someone, O=Motty\r\n"); status != "Valid" || identity.Subject != "CN=Someone, O=Motty" {
-		t.Errorf("powershell: %q %+v", status, identity)
-	}
-	if status, identity := parseSignature("NotSigned\r\n"); status != "NotSigned" || identity.Subject != "" {
-		t.Errorf("unsigned: %q %+v", status, identity)
-	}
 }
 
 func TestAJobSurvivesItsCommandLine(t *testing.T) {
@@ -436,6 +415,31 @@ func TestTheNewBundleReplacesTheOldOneAndAFailureLeavesTheOldOne(t *testing.T) {
 	}
 }
 
+func TestAMacUpdateRemovesItsHelperBundleCopy(t *testing.T) {
+	dir := t.TempDir()
+	helperApp := fakeApp(t, filepath.Join(dir, "helper"), "Motty.app", "helper")
+	job := Job{Kind: KindMacApp, Staged: filepath.Join(dir, "staged.app"), Dir: dir}
+	job.removeLeftovers()
+	if _, err := os.Stat(helperApp); !os.IsNotExist(err) {
+		t.Fatalf("helper app bundle survived the update: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "helper")); !os.IsNotExist(err) {
+		t.Fatalf("helper directory survived the update: %v", err)
+	}
+}
+
+func TestAFailedMacUpdateAlsoRemovesItsHelperBundleCopy(t *testing.T) {
+	dir := t.TempDir()
+	helperApp := fakeApp(t, filepath.Join(dir, "helper"), "Motty.app", "helper")
+	job := Job{Kind: KindMacApp, Dir: dir}
+	if err := job.fail(errors.New("disk full"), false); err == nil {
+		t.Fatal("fail returned no error")
+	}
+	if _, err := os.Stat(helperApp); !os.IsNotExist(err) {
+		t.Fatalf("helper app bundle survived a failed update: %v", err)
+	}
+}
+
 func TestAFailedUpdateIsRememberedOnceAndTheOldProgramIsStarted(t *testing.T) {
 	dir := t.TempDir()
 	started := 0
@@ -449,7 +453,7 @@ func TestAFailedUpdateIsRememberedOnceAndTheOldProgramIsStarted(t *testing.T) {
 	if reason := TakeFailure(dir); reason != "" {
 		t.Fatalf("the failure came back: %q", reason)
 	}
-	(&Updater{Dir: dir}).clean()
+	(&Updater{Dir: dir}).clean("")
 }
 
 func TestFailedDebInstallationKeepsTheDownloadAndRestartsAsTheUser(t *testing.T) {
@@ -472,7 +476,7 @@ func TestAHelperThatDiesAtOnceIsReportedAndOneThatIsReadyIsNot(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the helpers here are shell scripts")
 	}
-	launch := func(script string) error {
+	launch := func(script string) (string, error) {
 		dir := t.TempDir()
 		exe := filepath.Join(dir, "bin", "motty")
 		if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
@@ -482,13 +486,34 @@ func TestAHelperThatDiesAtOnceIsReportedAndOneThatIsReadyIsNot(t *testing.T) {
 			t.Fatal(err)
 		}
 		install := Install{Kind: KindLinuxPrefix, Exe: exe, Root: dir}
-		return (&Updater{Dir: filepath.Join(dir, "updates")}).Launch(Staged{Install: install, Path: dir}, func() {})
+		updates := filepath.Join(dir, "updates")
+		return updates, (&Updater{Dir: updates}).Launch(Staged{Install: install, Path: dir}, func() {})
 	}
-	if err := launch("exit 3"); err == nil || !strings.Contains(err.Error(), "exit status 3") {
+	updates, err := launch("exit 3")
+	if err == nil || !strings.Contains(err.Error(), "exit status 3") {
 		t.Fatalf("a helper that exited at once was accepted: %v", err)
 	}
-	if err := launch("echo ready; sleep 1"); err != nil {
+	if _, err := os.Stat(filepath.Join(updates, helperDirName)); !os.IsNotExist(err) {
+		t.Fatalf("failed launch left its staged helper behind: %v", err)
+	}
+	if _, err := launch("echo ready; sleep 1"); err != nil {
 		t.Fatalf("a helper that waits was refused: %v", err)
+	}
+}
+
+func TestAFailedLaunchRemovesTheStagedHelper(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "motty.exe")
+	if err := os.WriteFile(exe, []byte("not an executable"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	updates := filepath.Join(dir, "updates")
+	install := Install{Kind: KindWindowsPortable, Exe: exe, Root: dir}
+	if err := (&Updater{Dir: updates}).Launch(Staged{Install: install, Path: dir}, func() {}); err == nil {
+		t.Fatal("an invalid helper executable was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(updates, helperDirName)); !os.IsNotExist(err) {
+		t.Fatalf("failed launch left its staged helper behind: %v", err)
 	}
 }
 

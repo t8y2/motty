@@ -1,0 +1,27 @@
+# lang: zh-CN
+# Run tools/e2esshd on 2297, then drive an empty temporary home. The timing
+# summary comes from the real transport; terminal output and login are excluded
+# from the copy by connection_timings_test.go.
+click "搜索"
+type tester@localhost:2297
+click "连接"
+waitfor "信任" 5000
+click "信任并保存"
+waitfor "密码" 5000
+type secret
+key enter
+waitfor "tester@e2e" 8000
+rightclick 190 18
+click "连接耗时"
+settle 400
+expect text "DNS"
+expect text "TCP"
+expect text "密钥交换"
+expect text "认证"
+expect focus id:connection-timings/close
+expect layout clean
+click id:connection-timings/copy
+clip
+key escape
+settle 400
+expect absent id:connection-timings/copy

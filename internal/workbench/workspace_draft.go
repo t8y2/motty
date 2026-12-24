@@ -137,7 +137,7 @@ func (state *State) clickWorkspaceDraft(id gfx.ID) {
 		}
 		state.closeModal()
 	case id.Scope() == hitWorkspaceDraftPresets:
-		if index, ok := id.In(hitWorkspaceDraftPresets); ok && index < len(workspacePresets) {
+		if index, ok := id.In(hitWorkspaceDraftPresets); ok && index < len(workspacePresets) && (!draft.layoutTouched || index != workspacePresetIndex(draft.layout)) {
 			state.setWorkspaceDraftLayout(workspacePresets[index])
 		}
 	case id == hitWorkspaceDraftSubmit:
@@ -155,10 +155,7 @@ func (state *State) clickWorkspaceDraft(id gfx.ID) {
 		if selected {
 			draft.removeHost(host.CatalogID)
 		} else {
-			draft.selected[host.CatalogID] = true
-			if draft.mode == workspaceDraftEdit || len(draft.order) != 0 {
-				draft.order = append(draft.order, host.CatalogID)
-			}
+			draft.addHost(host.CatalogID)
 		}
 		state.workspaceDraftCountChanged()
 		draft.error = ""
@@ -217,25 +214,15 @@ func (state *State) submitWorkspaceDraft() {
 		return
 	}
 	plan.PaneCommands = commands
-	plan = orderedWorkspaceLaunch(plan, hostIDs)
 	if draft.mode == workspaceDraftTemporary {
-		title := state.messages.WorkspaceDraftTemporaryName
-		if len(plan.Hosts) == 1 {
-			title = plan.Hosts[0].Label
-		}
-		workspaceID, _, err := state.launchWorkspaceWithIdentity(plan, title, workspaceLaunchIdentity{
-			managedLayout:   plan.Layout,
-			temporary:       true,
-			temporaryLayout: plan.Layout,
-		})
-		if err != nil {
+		if err := state.launchTemporaryWorkspacePlan(plan, hostIDs); err != nil {
 			draft.error = state.messages.WorkspaceTemplateApplyFailed
 			return
 		}
-		state.fitWorkspaceTerminals(workspaceID)
 		state.closeModal()
 		return
 	}
+	plan = orderedWorkspaceLaunch(plan, hostIDs)
 
 	template, err := NewWorkspaceTemplate(name, state.workspaceDraftHostCatalogIDs(plan.Hosts), plan.Layout)
 	if err != nil {
@@ -260,6 +247,27 @@ func (state *State) submitWorkspaceDraft() {
 		state.messages.WorkspaceLibraryTitle,
 		fmt.Sprintf(state.messages.WorkspaceDraftSavedFmt, template.Name),
 	)
+}
+
+// launchTemporaryWorkspacePlan opens an ordered launch plan as a temporary
+// workspace, recording the same title and layout identity a temporary draft
+// launch does.
+func (state *State) launchTemporaryWorkspacePlan(plan WorkspaceLaunchPlan, hostIDs []string) error {
+	plan = orderedWorkspaceLaunch(plan, hostIDs)
+	title := state.messages.WorkspaceDraftTemporaryName
+	if len(plan.Hosts) == 1 {
+		title = plan.Hosts[0].Label
+	}
+	workspaceID, _, err := state.launchWorkspaceWithIdentity(plan, title, workspaceLaunchIdentity{
+		managedLayout:   plan.Layout,
+		temporary:       true,
+		temporaryLayout: plan.Layout,
+	})
+	if err != nil {
+		return err
+	}
+	state.fitWorkspaceTerminals(workspaceID)
+	return nil
 }
 
 func (state *State) submitWorkspaceDraftEdit(name string, hostIDs []string, commands []WorkspaceCommand) {
@@ -347,7 +355,8 @@ func (state *State) workspaceDraftRemoveItem(index int) {
 		return
 	}
 	key := keys[index]
-	draft.order = slices.Delete(keys, index, index+1)
+	draft.order = keys
+	draft.removePanes(func(i int) bool { return i == index })
 	draft.forgetPane(key)
 	// Keep the catalog checkbox and its existing command field attached to
 	// the first remaining pane of the host when its original pane goes away.
@@ -391,8 +400,46 @@ func (draft *workspaceDraft) forgetPane(key string) {
 	delete(draft.commandFields, key)
 }
 
+func (draft *workspaceDraft) addHost(id string) {
+	draft.selected[id] = true
+	if draft.mode == workspaceDraftEdit || len(draft.order) != 0 {
+		draft.insertPane(len(draft.order), id)
+	}
+}
+
+// A new host or copy gets its own tab after the entire source tab. The
+// template tree uses one-based positions, even for copies of the same host.
+func (draft *workspaceDraft) insertPane(at int, key string) {
+	if draft.layout.Tabbed() && len(draft.layout.Tree.Nodes) != 0 {
+		layout, err := layoutcore.Restore(draft.layout.Tree)
+		added := layoutcore.SessionID(len(draft.order) + 1)
+		if err == nil && layout.Split(layoutcore.SessionID(at), added, layoutcore.Vertical, .5, layoutcore.After) == nil {
+			at = slices.Index(layout.Sessions(nil), added)
+			draft.layout = layout.TabSpec()
+		}
+	}
+	draft.order = slices.Insert(draft.order, at, key)
+}
+
+func (draft *workspaceDraft) removePanes(remove func(int) bool) {
+	var keep []int
+	for i := range draft.order {
+		if !remove(i) {
+			keep = append(keep, i+1)
+		}
+	}
+	if draft.layout.Tabbed() && len(draft.layout.Tree.Nodes) != 0 {
+		if len(keep) == 0 {
+			draft.layout = layoutcore.LayoutSpec{Kind: layoutcore.LayoutTabs}
+		} else if spec, err := draft.layout.Retain(keep, len(draft.order)); err == nil {
+			draft.layout = spec
+		}
+	}
+	draft.order = permuteWorkspaceItems(draft.order, keep)
+}
+
 func (draft *workspaceDraft) removeHost(id string) {
-	draft.order = slices.DeleteFunc(draft.order, func(key string) bool { return draft.hostID(key) == id })
+	draft.removePanes(func(i int) bool { return draft.hostID(draft.order[i]) == id })
 	draft.forgetPane(id)
 	for key, hostID := range draft.copyHosts {
 		if hostID == id {
@@ -413,7 +460,8 @@ func (state *State) duplicateWorkspaceDraftItem(index int) {
 		return
 	}
 	key := draft.newCopy(id)
-	draft.order = slices.Insert(keys, index+1, key)
+	draft.order = keys
+	draft.insertPane(index+1, key)
 	draft.selected[key] = true
 	state.workspaceDraftCountChanged()
 	draft.error = ""
@@ -510,9 +558,8 @@ const (
 	workspaceDraftHostIndent = float32(16)
 )
 
-// The local rows and the hosts without a group fold under keys no group can
-// carry: a name is normalized to non-empty, and the zero byte ends a key just
-// as it ends the snippet picker's ungrouped one.
+// A leading zero byte keeps the local and ungrouped fold keys distinct from
+// host group names, which cannot contain control characters.
 const (
 	workspaceDraftLocalGroupKey = "\x00local"
 	workspaceDraftHostsGroupKey = "\x00hosts"
@@ -704,10 +751,7 @@ func (state *State) toggleWorkspaceDraftGroupMembers(members []workspaceDraftRow
 				draft.error = state.workspaceLimitMessage()
 				break
 			}
-			draft.selected[id] = true
-			if draft.mode == workspaceDraftEdit || len(draft.order) != 0 {
-				draft.order = append(draft.order, id)
-			}
+			draft.addHost(id)
 		}
 	}
 	state.workspaceDraftCountChanged()
@@ -792,7 +836,7 @@ func (state *State) declareWorkspaceDraft() {
 		if ui.Button(m.Cancel).Secondary().Shrink(0).Clicked() {
 			ui.After(func() { state.clickWorkspaceDraft(hitWorkspaceDraftCancel) })
 		}
-		if ui.Button(submit).Shrink(0).Clicked() {
+		if ui.Button(submit).Primary().Shrink(0).Clicked() {
 			ui.After(func() { state.clickWorkspaceDraft(hitWorkspaceDraftSubmit) })
 		}
 	})

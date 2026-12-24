@@ -22,14 +22,18 @@ import (
 const maxAgentTransfers = 32
 const maxActiveAgentTransfers = 4
 
+var errAgentNoTransferOwner = errors.New("a file transfer needs an MCP client session that can check it later")
+
 var _ gate.FileTransfers = (*agentBackend)(nil)
 
 type agentTransfer struct {
-	mu     sync.Mutex
-	value  gate.Transfer
-	worker *sftpclient.Worker
-	cancel context.CancelFunc
-	done   bool
+	mu       sync.Mutex
+	owner    string
+	value    gate.Transfer
+	worker   *sftpclient.Worker
+	cancel   context.CancelFunc
+	done     bool
+	finished time.Time
 }
 
 // workingLocked reports whether the transfer can still touch its paths, which is
@@ -80,11 +84,15 @@ func (b *agentBackend) transferPath(local string, upload, recursive bool) (strin
 	if b.transferRootError != nil {
 		return "", b.transferRootError
 	}
+	return resolveTransferPath(b.currentAccess().roots, local, upload, recursive)
+}
+
+func resolveTransferPath(roots []agentTransferRoot, local string, upload, recursive bool) (string, error) {
 	if !filepath.IsAbs(local) {
 		return "", errors.New("local_path must be absolute")
 	}
 	local = filepath.Clean(local)
-	for _, allowed := range b.currentAccess().roots {
+	for _, allowed := range roots {
 		relative, err := filepath.Rel(allowed.configured, local)
 		if err != nil || relative != "." && !filepath.IsLocal(relative) {
 			relative, err = filepath.Rel(allowed.resolved, local)
@@ -138,6 +146,10 @@ func (b *agentBackend) StartTransfer(ctx context.Context, args tools.TransferArg
 func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArgs, upload bool, settled chan<- gate.Transfer) (gate.Transfer, error) {
 	if err := ctx.Err(); err != nil {
 		return gate.Transfer{}, err
+	}
+	owner := gate.OutputOwner(ctx)
+	if owner == "" {
+		return gate.Transfer{}, errAgentNoTransferOwner
 	}
 	if access := b.currentAccess(); !access.writes() || len(access.roots) == 0 {
 		return gate.Transfer{}, errors.New("transfers require full access and at least one allowed directory")
@@ -204,7 +216,7 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 		}
 	}
 	taskCtx, cancel := context.WithCancel(b.transferCtx)
-	task := &agentTransfer{value: value, cancel: cancel}
+	task := &agentTransfer{owner: owner, value: value, cancel: cancel}
 	b.transfers = append(b.transfers, task)
 	b.transferGroup.Add(1)
 	go func() {
@@ -245,6 +257,8 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 		task.done = true
 		if settled != nil {
 			settled <- task.value
+		} else {
+			task.finished = time.Now()
 		}
 		task.mu.Unlock()
 	}()
@@ -365,20 +379,23 @@ func (b *agentBackend) Transfers(ctx context.Context, id string) ([]gate.Transfe
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	owner := gate.OutputOwner(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	values := []gate.Transfer{}
-	for _, task := range b.transfers {
-		task.mu.Lock()
-		if (id == "" || id == task.value.ID) && b.readableHostHistory(task.value.Session) {
-			task.updateLocked()
-			value := task.value
-			if value.CancelRequested && task.workingLocked() {
-				value.State = "canceling"
+	if owner != "" {
+		for _, task := range b.transfers {
+			task.mu.Lock()
+			if (id == "" || id == task.value.ID) && task.owner == owner && b.readableHostHistory(task.value.Session) {
+				task.updateLocked()
+				value := task.value
+				if value.CancelRequested && task.workingLocked() {
+					value.State = "canceling"
+				}
+				values = append(values, value)
 			}
-			values = append(values, value)
+			task.mu.Unlock()
 		}
-		task.mu.Unlock()
 	}
 	if id != "" && len(values) == 0 {
 		return nil, fmt.Errorf("unknown transfer %q (history is local to this MCP process)", id)
@@ -393,11 +410,15 @@ func (b *agentBackend) CancelTransfer(ctx context.Context, id string) (gate.Tran
 	if !b.currentAccess().writes() {
 		return gate.Transfer{}, errAgentNotOffered
 	}
+	owner := gate.OutputOwner(ctx)
+	if owner == "" {
+		return gate.Transfer{}, fmt.Errorf("unknown transfer %q", id)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, task := range b.transfers {
 		task.mu.Lock()
-		if task.value.ID != id || !b.readableHostHistory(task.value.Session) {
+		if task.value.ID != id || task.owner != owner || !b.readableHostHistory(task.value.Session) {
 			task.mu.Unlock()
 			continue
 		}

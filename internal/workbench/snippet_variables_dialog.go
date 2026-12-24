@@ -137,7 +137,7 @@ func (state *State) declareSnippetVariablesDialog() {
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickSnippetVariablesDialog(hitSnippetVarCancel) })
 		}
-		if dialogButton(m.SnippetVarRun, components.ButtonDefault, false).Clicked() {
+		if dialogButton(m.SnippetVarRun, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickSnippetVariablesDialog(hitSnippetVarSubmit) })
 		}
 	})
@@ -284,7 +284,7 @@ func (state *State) submitSnippetVariables() {
 	state.closeModal()
 
 	session, ok := state.sessionByIDPointer(sessionID)
-	if !ok || session.term == nil {
+	if !ok || entry.Background && session.conn == nil || !entry.Background && session.term == nil {
 		if !fromPage {
 			state.returnKeyboardToTerminal()
 		}
@@ -293,14 +293,16 @@ func (state *State) submitSnippetVariables() {
 	}
 
 	if state.sendResolvedSnippet(entry, resolved, session) {
-		if fromPage {
+		if fromPage && !entry.Background {
 			state.ActivatePane(session.ID)
 			state.setActiveSection(sectionTerminal)
 		}
 		// Ask for the target terminal's focus after any pane switch, so the
 		// keyboard lands on the session the command went to, not the one that
 		// happened to be active when the dialog opened.
-		state.returnKeyboardToTerminal()
+		if !fromPage || !entry.Background {
+			state.returnKeyboardToTerminal()
+		}
 	} else if !fromPage {
 		state.returnKeyboardToTerminal()
 	}

@@ -23,10 +23,12 @@ const (
 	sftpMoveTargetRow
 	sftpMoveTargetTree
 	sftpMoveTargetCrumb
+	sftpMoveTargetParent
 )
 
 // sftpMoveTarget is a folder destination inside the same file browser: a
-// subfolder row in the list, a directory tree node, or an ancestor breadcrumb.
+// subfolder row in the list, its pinned ".." parent row, a directory tree
+// node, or an ancestor breadcrumb.
 type sftpMoveTarget struct {
 	kind sftpMoveTargetKind
 	dir  string
@@ -161,6 +163,10 @@ func (state *State) moveSFTPEntries(view *sftpView, sourceDir string, entries []
 	if view == nil || view.worker == nil || view.busy {
 		return false
 	}
+	return state.moveSFTPEntriesNow(view, sourceDir, entries, targetDir)
+}
+
+func (state *State) moveSFTPEntriesNow(view *sftpView, sourceDir string, entries []sftpclient.Entry, targetDir string) bool {
 	if view.compression.blocksMove(false, sourceDir, entries, targetDir) {
 		return false
 	}
@@ -282,8 +288,8 @@ func (state *State) finishLocalMove(view *sftpView, result localMoveResult) {
 		state.listLocal(view, view.lfolder.path)
 	}
 	if view.detached != nil {
-		view.detached.refreshDirectoryTreeNode(true, result.sourceDir)
-		view.detached.refreshDirectoryTreeNode(true, result.targetDir)
+		view.detached.refreshDirectoryTreeNodeForView(view, result.sourceDir)
+		view.detached.refreshDirectoryTreeNodeForView(view, result.targetDir)
 	}
 	if result.err != nil {
 		detail := fmt.Sprintf(messages.SFTPErrorFmt, result.err)
@@ -319,7 +325,11 @@ func (view *sftpView) flushDeferredPanelListings() {
 }
 
 func (state *State) sftpPanelCanDrag(view *sftpView, folder *sftpFolder) bool {
-	if view == nil || folder == nil || folder.searching() || folder.path == "" {
+	return view.panelRowsReady(folder) && !folder.searching()
+}
+
+func (view *sftpView) panelRowsReady(folder *sftpFolder) bool {
+	if view == nil || folder == nil || folder.path == "" {
 		return false
 	}
 	if view.dialog != sftpDialogNone || view.editPath != "" || view.bookmarksOpen || folder.headerMenuOpen {
@@ -426,7 +436,7 @@ func (state *State) focusTerminalAfterPathDrop(session *Session) {
 	if session == nil || session.term == nil {
 		return
 	}
-	if state.activeSessionID != session.ID {
+	if state.activeSessionID != session.ID || state.activeSection != sectionTerminal {
 		state.ActivatePane(session.ID)
 	}
 	session.term.pageIdentity(session.ID)
@@ -495,6 +505,12 @@ func (state *State) sftpPanelDraggedEntries(view *sftpView, source gfx.ID) []sft
 
 func (state *State) sftpPanelDragTargetDir(view *sftpView, target gfx.ID) (string, bool) {
 	folder := view.active()
+	if target == hitSFTPParentRow {
+		if parent := view.sidebarParentDirectory(); parent != "" {
+			return parent, true
+		}
+		return "", false
+	}
 	if index, ok := folder.listRow(target); ok {
 		if index >= 0 && index < len(folder.rows) {
 			entry := folder.rows[index].entry
@@ -594,14 +610,20 @@ func (state *State) paintSFTPPanelDrag(canvas *gfx.Canvas, s *sftpPanelScratch, 
 				rowWidth = s.rowWidth
 			}
 			rect := gfx.Rect{
-				X:      body.X,
-				Y:      body.Y + float32(index)*sftpRowHeight - folder.scrollOffset,
+				X:      s.listRows.X,
+				Y:      s.listRows.Y + float32(index)*sftpRowHeight - folder.scrollOffset,
 				Width:  rowWidth,
 				Height: sftpRowHeight,
 			}
 			canvas.Clip(body)
 			state.paintSFTPDropOverlayWithIcon(canvas, rect, state.messages.SFTPWindow.DropMoveHint, iconFolderOpen)
 			canvas.Unclip()
+		} else if target == hitSFTPParentRow {
+			if s.parentRow.Valid() {
+				if rect := s.parentRow.Rect(); rect.Width > 0 && rect.Height > 0 {
+					state.paintSFTPDropOverlayWithIcon(canvas, rect, state.messages.SFTPWindow.DropMoveHint, iconFolderOpen)
+				}
+			}
 		} else if target.Scope() == hitSFTPBreadcrumbList {
 			if idx := item(target); idx >= 0 && idx < len(folder.crumbs) {
 				targetPath := folder.crumbs[idx].path

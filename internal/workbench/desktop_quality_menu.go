@@ -31,7 +31,9 @@ func (state *State) setDesktopQuality(session *Session, change func(*Host)) {
 	} else {
 		session.host = host
 	}
-	if session.desk != nil {
+	// The web transport implements QualityAdjuster for VNC, including when
+	// it carries an RDP session. RDP must always renegotiate on reconnect.
+	if host.Protocol == protocolVNC && session.desk != nil {
 		if adjuster, ok := session.desk.session.(desktop.QualityAdjuster); ok {
 			if err := adjuster.SetQuality(session.host.ColorDepth, session.host.PreferredEncoding); err != nil {
 				state.showActionFailure(state.messages.Desktop.Quality, err, err.Error())
@@ -63,10 +65,7 @@ func (state *State) declareDesktopQualityMenu(session *Session, view *desktopVie
 	m := state.messages.Desktop
 	host := session.host
 	rdp := host.Protocol == protocolRDP
-	depths := vncColorDepths[:]
-	if rdp {
-		depths = rdpColorDepths[:]
-	}
+	depths, currentDepth := colorDepthSelection(rdp, host.ColorDepth, host.PreferredEncoding)
 	ui.PopupLayer(dialogLayer)
 	ui.Menu(anchor, &view.qualityMenu, func(menu *ui.MenuItems) {
 		menu.WidthRange(240, 240)
@@ -75,9 +74,12 @@ func (state *State) declareDesktopQualityMenu(session *Session, view *desktopVie
 		}
 		menu.Label(m.ColorDepthField)
 		for _, depth := range depths {
-			if menu.Item(state.colorDepthLabel(depth)).Chosen(colorDepthOrDefault(host.ColorDepth) == depth).Clicked() {
-				chosen := savedColorDepth(depth, depths[1:])
-				ui.After(func() { state.setDesktopQuality(session, func(host *Host) { host.ColorDepth = chosen }) })
+			if menu.Item(state.colorDepthLabel(depth)).Chosen(currentDepth == depth).Clicked() {
+				ui.After(func() {
+					state.setDesktopQuality(session, func(host *Host) {
+						depth.apply(rdp, &host.ColorDepth, &host.PreferredEncoding)
+					})
+				})
 			}
 		}
 		if rdp {

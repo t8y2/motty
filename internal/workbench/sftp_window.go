@@ -1,541 +1,218 @@
 package workbench
 
 import (
-	"fmt"
 	"path"
 	"path/filepath"
 	"sync/atomic"
 
 	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
-	"github.com/vivaui/viva/ui/desktop"
 	"motty/internal/i18n"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 )
 
-// A transfer window fixes its SSH source at creation, never at the active tab.
-// The terminal entry borrows that connection; the host-menu entry owns its
-// connection or authenticated share. Both own their browser and SFTP worker.
+// sftpWindow is the singleton dual-pane multi-tab SFTP workspace hosted inside
+// the pinned top SFTP tab. Each side (0 = left, 1 = right) manages its own
+// independent list of local and remote tabs.
 type sftpWindow struct {
-	owner                   *State
-	session                 Session
-	window                  *app.ContentWindow
-	view                    *sftpView
-	closed, closeConfirm    bool
-	closedSignal            atomic.Bool
-	allowClose, afterClosed func()
-	activeLocal             bool
+	owner              *State
+	panes              [2]sftpWorkspacePane
+	retired            []*sftpPaneTab // closed tabs awaiting document or outgoing-copy settlement before releasing their SSH connection
+	activeSide         int
+	nextTabID          uint64
+	closed             bool
+	closeConfirm       bool
+	closeConfirmTitle  string
+	closeConfirmDesc   string
+	closeConfirmAction string
+	closedSignal       atomic.Bool
+	closingTab         *sftpPaneTab
+	allowClose         func()
+	afterClosed        func()
 	// pendingFocus is the control the next paint hands the keyboard to, for a
 	// focus change the model makes outside an input event.
-	pendingFocus                gfx.ID
-	localRefresh                bool
-	pendingLocal                string
-	phase                       sshconn.Phase
-	language                    i18n.Language
-	pal                         *palette
-	tabTitle                    string
-	tabTitleSource              string
-	tabTitleLanguage            i18n.Language
-	tabTitleReady               bool
-	shownPaths                  [2]string
-	input                       app.TextInput
-	notices                     fileNotices
-	ui                          sftpWindowUI
-	drag                        sftpWindowDrag
-	deferredListings            [2]func()
-	externalConflict            uint32
-	ownsConnection              bool
-	sourceConn, boundConn       Connection
-	initialLocal, initialRemote string
-	browse                      sftpBrowseSync
-	bookmark                    sftpBookmarkEditor
-	fileProperties              sftpFileProperties
-	sudoSFTP                    sudoSFTPDialog
-	sudoSFTPOpen                bool
-	directoryTree               [2]sftpDirectoryTree
-	// frame and visible let another window find this one while a file drag is
-	// outside its own content area. They are nil for a tab hosted by the main
-	// window, which the drag finds through the tab strip instead.
-	frame   func() (gfx.Rect, bool)
-	visible func() bool
-	// foreign is what another window's drag would drop here, for the highlight.
+	pendingFocus      gfx.ID
+	language          i18n.Language
+	pal               *palette
+	input             app.TextInput
+	notices           fileNotices
+	ui                sftpWindowUI
+	drag              sftpWindowDrag
+	subtabDrag        sftpSubtabDrag
+	subtabInline      sftpSubtabInline
+	subtabContextMenu sftpSubtabContextMenu
+	containerMenu     sftpContainerMenu
+	marquee           sftpMarquee
+	deferredListings  [2]func()
+	externalConflict  uint32
+	browse            sftpBrowseSync
+	fileProperties    sftpFileProperties
+	sudoSFTP          sudoSFTPDialog
+	sudoSFTPOpen      bool
+	// foreign is kept for cross-window drag highlight compatibility.
 	foreign sftpForeignDrag
+	// Detached system window host state (sftp_detached_window.go).
+	detached         bool
+	detachedWindow   *app.ContentWindow
+	detachedPage     *ui.Page
+	detachedRoot     string
+	detachedSubLeft  string
+	detachedSubRight string
+	detachedSubText  string
+	chipDrag         detachedChipDrag
 }
 
 // sftpForeignDrag is a file drag from another window that would land in this
-// window's pane. The highlight is cleared by the drag's source.
+// workspace's pane.
 type sftpForeignDrag struct {
 	active    bool
-	fromLocal bool // the source pane is this computer's
-	local     bool // the target pane is this computer's
+	fromLocal bool
+	side      int
+	tabID     uint64
 	target    string
 	row       int
 }
 
+// openSFTPWindow routes a terminal's "File transfer" action into the single
+// pinned top SFTP workspace tab (or its standalone window if detached or
+// configured to open in a separate window), reusing the live SSH connection.
 func (state *State) openSFTPWindow(source *Session) {
-	if source == nil || source.conn == nil || !source.hasServer() || source.phase != sshconn.PhaseConnected || !state.sftpManagersAvailable() {
+	if source == nil || source.conn == nil || !source.hasServer() || source.phase != sshconn.PhaseConnected || state.terminalOnly {
 		return
 	}
-	if existing := state.sftpWindows[source.ID]; existing != nil && !existing.closed {
-		existing.reveal()
-		return
-	}
-	w := state.newSFTPWindow(source)
-	if state.sftpOpenMode == sftpOpenTab {
-		w.openTab()
-	} else {
-		w.show()
-	}
-}
-
-func (state *State) newSFTPWindow(source *Session) *sftpWindow {
-	w := &sftpWindow{owner: state, activeLocal: true, phase: source.phase, language: state.language, pal: state.pal, sourceConn: source.conn}
-	order := sftpDefaultOrders[state.sftpDefaultSort]
-	w.ui.sort = [2]sftpWindowSort{order, order}
-	w.directoryTree[0].enabled = state.sftpDirectoryTree
-	w.directoryTree[1].enabled = state.sftpDirectoryTree
-	w.view = &sftpView{detached: w, busy: true, operation: sftpclient.OperationList}
-	w.view.startListingStatus(state.messages.SFTPLoading)
-	// Both panes open with the visibility last chosen for their side.
-	w.view.sftpFolder.showHidden = state.sftpShowHidden
-	w.view.lfolder.showHidden = state.sftpLocalShowHidden
-	w.view.transferServer, w.view.transferAddress = source.Title, source.Address
-	w.view.transferHost = transferHostFor(source)
-	w.view.selected, w.view.lfolder.selected = -1, -1
-	w.session = Session{ID: source.ID, HostID: source.HostID, Title: source.Title, Address: source.Address, host: source.host, conn: source.conn, endpoint: source.endpoint, phase: source.phase, files: w.view}
-	w.ui.split = ui.SplitterState{Ratio: .5}
-	w.initialLocal = state.localSideStart()
-	if source.files != nil {
-		w.initialRemote = source.files.path
-		if source.files.lfolder.path != "" {
-			w.initialLocal = source.files.lfolder.path
+	useWindow := state.sftpWorkspaceDetached() || state.moduleDefaultDetached(moduleSFTPWorkspace)
+	w := state.ensureSFTPWorkspaceOnEntry(false)
+	state.clearBroadcast()
+	if existing, side := w.findOpenTabForSession(source); existing != nil {
+		w.selectPaneTab(side, existing.id)
+		if existing.pendingConnect {
+			w.connectPendingTab(existing, false)
+		} else if existing.connected() && !existing.ownsConnection {
+			existing.syncBorrowedConnection()
 		}
-	}
-	// Opened from a terminal, the remote side starts where the shell is, as
-	// the docked panel does when it opens. The docked panel's folder is only
-	// a stand-in: it is stale while that panel shows its local side, was
-	// browsed away or was never opened.
-	if directory, ok := state.followedTerminalDirectory(source); ok {
-		w.initialRemote = directory
-	}
-	if state.sftpWindows == nil {
-		state.sftpWindows = make(map[uint32]*sftpWindow)
-	}
-	state.sftpWindows[source.ID] = w
-	return w
-}
-
-func (w *sftpWindow) show() {
-	state := w.owner
-	window, err := state.options.OpenContentWindow(w.config(), nil)
-	if err != nil {
-		state.fileNotices.show(state.messages.SFTPWindow.Title, err.Error(), components.ToastError)
-		w.onClosed()
-		return
-	}
-	w.window = window
-	w.frame = window.Frame
-	w.visible = func() bool { return !window.Closed() && !window.Minimized() }
-	if w.ownsConnection && w.session.relay != nil {
-		w.session.relay.set(func() { window.Invalidate(); state.options.Invalidate() })
-	}
-	w.startBrowser()
-	window.Invalidate()
-}
-
-func (w *sftpWindow) startBrowser() {
-	if w.closed || w.view.worker != nil || !w.connected() {
-		return
-	}
-	state := w.owner
-	connection, mode := w.session.conn, w.session.host.Transfer
-	w.boundConn = connection
-	if !w.ownsConnection {
-		w.sourceConn = connection
-	}
-	w.clearDirectoryTreeRequests()
-	w.view.openFiles = func() (sftpclient.Remote, error) { return openRemoteFiles(connection, mode) }
-	// Wake both windows when a transfer changes. w.invalidate alone only
-	// repaints the detached window, leaving the transfer center in the main
-	// window showing a completed upload as still running until some other
-	// event invalidates it (closing the file window used to be that event).
-	w.view.worker = sftpclient.NewWorker(w.view.openFiles, state.notifyForView(&w.session, w.view))
-	w.view.adoptSFTPFilenameEncoding(w.session.host.Encoding)
-	state.configureSFTPWorker(w.view)
-	local, remote := w.initialLocal, w.initialRemote
-	host := w.session.host
-	configured := w.ownsConnection && host.Transfer == transferSFTP
-	if configured && host.SFTPLocalStart != "" {
-		if dir, err := localStartupPath(host.SFTPLocalStart); err == nil && state.listLocal(w.view, dir) == nil {
-			local = dir
-		} else {
-			state.listLocal(w.view, local)
+		if source.files != nil && source.files.container && source.filesContainer != nil {
+			if existing.ready() {
+				w.showSessionContainerOnTab(existing, side, source)
+			} else {
+				location := source.filesContainer
+				existing.pendingContainer = &sftpPendingContainer{
+					id:     location.id,
+					name:   location.name,
+					engine: location.engine,
+					path:   sessionContainerDirectory(source.files),
+				}
+			}
+		} else if existing.ready() {
+			// A tab inside a container follows the terminal only when the terminal
+			// runs in that same container; a tab on the host follows the host
+			// folder. Entering a container stays the user's choice.
+			if existing.container != nil {
+				if directory, ok := state.containerTerminalDirectory(source, existing.container); ok && !state.sftpFollowOff && existing.folder().path != directory {
+					w.navigateTab(existing, directory)
+				}
+			} else if directory, ok := state.followedTerminalDirectory(source); ok && existing.folder().path != directory {
+				w.navigateTab(existing, directory)
+			}
 		}
-	} else {
-		state.listLocal(w.view, local)
+		state.presentSFTPWorkspace(useWindow)
+		state.save()
+		w.invalidate()
+		return
 	}
-	if configured && host.SFTPRemoteStart != "" {
-		nav := state.beginSFTPNavigation(w.view, false, host.SFTPRemoteStart, sftpNavigationPassive, 0)
-		state.sftpListingQueued(w.view, w.view.worker.ListStartupFolder(host.SFTPRemoteStart, nav.id))
-	} else {
-		state.listSFTP(w.view, remote)
-	}
-	if w.directoryTree[0].enabled {
-		w.enableDirectoryTree(0, local)
-	}
-	if w.directoryTree[1].enabled {
-		w.enableDirectoryTree(1, remote)
-	}
+	side := w.targetSideForRemoteEntry()
+	w.openRemoteTabFromSession(side, source, true)
+	state.presentSFTPWorkspace(useWindow)
 	w.invalidate()
 }
 
-func (w *sftpWindow) config() app.Config {
-	base := app.Config{Title: w.owner.messages.SFTPWindow.Title + " — " + w.session.Title + " · " + w.session.Address, Icon: AppIcon(), Width: 1200, Height: 800, MinWidth: sftpWindowMinWidth, MinHeight: sftpWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: w.owner.WindowControlsStyle, ClearColor: windowClearColor(w.pal.workspace), WindowBorderColor: func() app.Color { return windowClearColor(w.pal.windowStroke) }, Tree: Tree(), Paint: w.paint, OnWake: w.wake, OnPointer: w.pointer, OnKey: w.key, OnShortcut: w.shortcut, OnScroll: w.scroll, OnFileDrop: w.fileDrop, TextInput: w.textInput, OnCloseRequest: w.requestClose, OnClosed: w.onClosed}
-	// The window's page routes its chrome, its panes' Lists and its connecting
-	// state. The window keeps Paint (it also paints the toolbar controls, dialogs
-	// and transfer queue the page only lays out) and OnScroll (a wheel notch moves
-	// whole rows, and the window hands the offset to each List).
-	config := desktop.Configure(w.windowPage(), base)
-	config.Paint = base.Paint
-	config.OnScroll = w.scrollWindow
-	config.OnActivate = w.activate
-	return config
-}
-
-func (w *sftpWindow) connected() bool {
-	return w.session.conn != nil && w.session.conn.Status().Phase == sshconn.PhaseConnected
-}
-
-func (w *sftpWindow) wake() {
-	if w.closed {
-		return
-	}
-	if w.ownsConnection {
-		w.owner.pumpSFTPConnections()
-		w.owner.showNextPrompt()
-	} else {
-		w.syncBorrowedConnection()
-	}
-	w.pump()
-	w.owner.pumpExternalEdits()
-}
-
-// wakeEmbedded runs the per-browser work for a main-window tab. State.Wake has
-// already pumped standalone connections and authentication prompts once for the
-// whole workbench, so doing that here would make every open file tab scan all
-// the others.
+// wakeEmbedded pumps every open tab in the workspace (both foreground and
+// background sub-tabs) so transfers, directory listings, and external edits
+// stay alive while the user works in another tab or sub-tab.
 func (w *sftpWindow) wakeEmbedded() {
-	if w.closed {
+	if w == nil || w.closed {
 		return
 	}
-	w.pump()
-	w.owner.pumpExternalEdits()
-}
-
-func (w *sftpWindow) pump() {
-	if w.view.worker == nil {
-		return
-	}
-	w.owner.pumpSFTP(&w.session)
-	if !w.connected() {
-		if w.view.sudo {
-			w.owner.forgetSFTPDocumentAccess(w.view)
-			w.owner.abandonSFTPDelete(w.view, true)
-			w.view.worker.Interrupt()
-			w.view.worker.Close()
-			w.owner.refreshSFTPTransfers(w.view)
-			w.owner.archiveTransfers(w.view)
-			w.view.worker = nil
-			w.view.openFiles = nil
-			w.view.sudo = false
-			w.boundConn = nil
-		}
-		w.browse.enabled, w.browse.pending = false, nil
-		if w.view.dialog == sftpDialogBrowseCreateDirectory {
-			w.owner.closeSFTPDialog(w.view)
-		}
-		w.clearPendingSudoSFTP()
+	for _, tab := range w.allTabs() {
+		tab.pump()
 	}
 	if w.externalConflict != 0 && w.owner.editByID(w.externalConflict) == nil {
 		w.externalConflict = 0
 	}
-	if w.view.dialog != sftpDialogNone {
-		w.cancelDrag()
-	}
-	w.view.local = w.activeLocal
-	if w.localRefresh && w.pendingLocal == "" && !sftpTransfersActive(w.view.transfers) {
-		w.localRefresh = false
-		w.owner.listLocal(w.view, w.view.lfolder.path)
-	}
-	for side, folder := range []*sftpFolder{&w.view.lfolder, &w.view.sftpFolder} {
-		if folder.path != w.shownPaths[side] {
-			w.ui.offset[side] = 0
-			w.shownPaths[side] = folder.path
-		}
-	}
+	w.owner.pumpExternalEdits()
 }
 
 func (view *sftpView) invalidateDetached() {
-	if view.detached != nil {
+	if view != nil && view.detached != nil {
 		view.detached.invalidate()
 	}
 }
 
 func (state *State) syncSFTPWindows() {
-	for _, w := range state.sftpWindows {
-		if w.closed {
+	w := state.sftpWorkspace
+	if w == nil || w.closed {
+		return
+	}
+	repaint := w.language != state.language || w.pal != state.pal
+	if repaint {
+		w.language, w.pal = state.language, state.pal
+	}
+	for _, tab := range w.allTabs() {
+		if tab.isLocal() {
 			continue
 		}
-		w.syncBorrowedConnection()
-		phase := w.session.phase
-		if w.session.conn != nil {
-			phase = w.session.conn.Status().Phase
+		tab.syncBorrowedConnection()
+		phase := tab.session.phase
+		if tab.session.conn != nil {
+			phase = tab.session.conn.Status().Phase
 		}
-		if w.phase != phase || w.language != state.language || w.pal != state.pal {
-			w.phase, w.language, w.pal = phase, state.language, state.pal
-			w.session.phase = phase
-			w.invalidate()
+		if tab.session.phase != phase {
+			tab.session.phase = phase
+			repaint = true
 		}
 	}
-}
-
-func (w *sftpWindow) syncBorrowedConnection() {
-	if w == nil || w.closed || w.ownsConnection || w.owner == nil {
-		return
-	}
-	source, ok := w.owner.sessionByIDPointer(w.session.ID)
-	if !ok {
-		return
-	}
-	if source.conn != w.sourceConn {
-		w.sourceConn = source.conn
-		w.session.conn = source.conn
-		w.session.phase = source.phase
-		w.session.endpoint = source.endpoint
-		w.session.sudoCommands, w.session.sudoPassword = false, ""
-		w.clearPendingSudoSFTP()
-		w.phase = source.phase
+	if repaint {
 		w.invalidate()
 	}
-	if w.connected() && (w.boundConn != w.sourceConn || w.view.worker == nil) {
-		w.reconnectBrowser(source)
-	}
 }
 
-func (w *sftpWindow) reconnectBrowser(source *Session) {
-	if w == nil || w.closed || source == nil || !w.connected() {
-		return
-	}
-	state := w.owner
-	prevAddress := w.view.transferAddress
-	if prevAddress == "" {
-		prevAddress = w.session.Address
-	}
-	endpointChanged := source.Address != "" && prevAddress != "" && source.Address != prevAddress
-
-	// A deletion running on the old worker would never report back to the
-	// view; it is stopped and settled before the worker goes.
-	state.abandonSFTPDelete(w.view, true)
-	if w.view.worker != nil {
-		w.view.worker.Interrupt()
-		w.view.worker.Close()
-		state.refreshSFTPTransfers(w.view)
-		state.archiveTransfers(w.view)
-	}
-	for id := range w.view.remoteCopies {
-		state.releaseRemoteCopySource(w.view, id)
-	}
-	w.view.remoteCopies = nil
-	w.clearDirectoryTreeRequests()
-	w.invalidateDirectoryTree(false)
-	w.view.forgetListings()
-	w.view.remoteSeq++
-	w.view.navigation = sftpNavigation{}
-	w.view.waitingNavigation = sftpNavigation{}
-	w.view.waiting = ""
-	w.view.preparingPath = ""
-	w.view.abandonedPath = ""
-	w.view.pathRequest = ""
-	w.view.errorText = ""
-	w.view.refreshStatus = ""
-	w.view.status = ""
-	w.view.sudo = false
-	w.clearPendingSudoSFTP()
-	w.view.busy = false
-	w.browse.enabled, w.browse.pending = false, nil
-
-	if !w.ownsConnection {
-		w.sourceConn = source.conn
-		w.session.HostID = source.HostID
-		w.session.Title = source.Title
-		w.session.Address = source.Address
-		w.session.host = source.host
-		w.session.conn = source.conn
-		w.session.phase = source.phase
-		w.session.endpoint = source.endpoint
-		w.session.sudoCommands, w.session.sudoPassword = false, ""
-		w.phase = source.phase
-		w.view.transferServer, w.view.transferAddress = source.Title, source.Address
-		w.view.transferHost = transferHostFor(source)
-		if w.window == nil {
-			state.rebuildFileTabOptions()
-		}
-	} else {
-		w.phase = w.session.phase
-	}
-
-	targetDir := w.view.sftpFolder.path
-	if targetDir == "" {
-		if w.view.restorePath != "" {
-			targetDir = w.view.restorePath
-		} else {
-			targetDir = w.initialRemote
-		}
-	}
-	if endpointChanged {
-		targetDir = ""
-		w.initialRemote = ""
-		w.view.sftpFolder.history = sftpHistory{}
-		w.view.sftpFolder.path = ""
-		w.view.sftpFolder.allRows = nil
-		w.view.sftpFolder.rows = nil
-		w.view.sftpFolder.crumbs = nil
-		w.view.restorePath = ""
-		resetDirectoryTree(&w.directoryTree[1])
-	} else {
-		w.view.restorePath = targetDir
-	}
-
-	connection, mode := w.session.conn, w.session.host.Transfer
-	w.boundConn = connection
-	w.view.openFiles = func() (sftpclient.Remote, error) { return openRemoteFiles(connection, mode) }
-	w.view.worker = sftpclient.NewWorker(w.view.openFiles, state.notifyForView(&w.session, w.view))
-	w.view.adoptSFTPFilenameEncoding(w.session.host.Encoding)
-	state.configureSFTPWorker(w.view)
-
-	// The window connected again, possibly to another host: the documents must
-	// not keep a lease on the subsystem of the connection it left.
-	w.view.resetSharedFiles()
-	for _, document := range state.fileWindows.documents {
-		if document.view == w.view && !document.local && !document.closed && document.worker != nil {
-			document.worker.Close()
-			document.openRemoteWorker(w.view.acquireFiles())
-		}
-	}
-	if w.view.lfolder.path == "" {
-		state.listLocal(w.view, w.initialLocal)
-	}
-	state.listSFTP(w.view, targetDir)
-	if w.directoryTree[1].enabled {
-		if w.directoryTree[1].rootPath == "" {
-			w.enableDirectoryTree(1, targetDir)
-		} else {
-			w.loadExpandedDirectoryTree(false)
-		}
-	}
-	w.invalidate()
-	state.options.Invalidate()
-}
-
-// A native transfer window receives its own OnWake callback. A manager hosted
-// by a main-window tab does not, so the workbench pumps it here even while
-// another tab is visible. This keeps transfers and document polling alive in
-// the background without painting the hidden manager.
 func (state *State) wakeEmbeddedSFTPWindows() {
-	for _, w := range state.sftpWindows {
-		if w != nil && !w.closed && w.window == nil {
-			w.wakeEmbedded()
-		}
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		w.wakeEmbedded()
 	}
 }
 
 func (state *State) closeSFTPWindows() {
-	for _, w := range state.sftpWindows {
-		w.afterClosed = nil
-		if w.window != nil {
-			w.window.Close()
-		} else {
-			w.onClosed()
-		}
-		w.releaseConnection()
-	}
-	state.sftpWindows = nil
-	state.sftpTabs = nil
-	state.activeSFTPTab = 0
-}
-
-func (w *sftpWindow) requestClose(allow func()) {
-	if w.hasWork() {
-		w.allowClose = allow
-		w.closeConfirm = true
-		w.cancelDrag()
-		w.invalidate()
+	w := state.sftpWorkspace
+	if w == nil {
 		return
 	}
-	allow()
-}
-
-func (w *sftpWindow) closeDescription() string {
-	if w.window == nil {
-		return w.owner.messages.SFTPWindow.CloseTabDescription
-	}
-	return w.owner.messages.SFTPWindow.CloseDescription
+	w.afterClosed = nil
+	w.onClosed()
+	state.sftpWorkspace = nil
 }
 
 func (w *sftpWindow) onClosed() {
-	if w.closedSignal.Swap(true) {
+	if w == nil || w.closedSignal.Swap(true) {
 		return
 	}
 	w.closed = true
-	w.owner.cancelReconnect(&w.session)
 	w.fileProperties.close()
-	w.view.sftpFolder.stopSizeCalculation()
-	w.view.lfolder.stopSizeCalculation()
 	w.clearPendingSudoSFTP()
+	w.clearTransientUI()
 	w.browse.pending, w.browse.enabled = nil, false
-	if w.ownsConnection && w.owner.modalSession == w.session.ID {
-		w.owner.closeModal()
-	}
 	w.deferredListings = [2]func(){}
-	w.view.localSeq++
-	w.view.remoteSeq++
-	w.cancelDrag()
-	w.clearDirectoryTreeRequests()
-	// The copied server files stay available while another terminal keeps the
-	// connection; only a window that takes its own connection away ends them.
-	if w.ownsConnection {
-		w.owner.clearSFTPRemoteClipboardFrom(w.view)
+	for _, tab := range w.allTabs() {
+		tab.onClosed()
 	}
-	w.owner.cancelRemoteCopiesFrom(w.view)
-	if w.view.cancelExtract != nil {
-		w.view.cancelExtract()
+	w.panes[0].tabs = nil
+	w.panes[1].tabs = nil
+	w.panes[0].activeTabID = 0
+	w.panes[1].activeTabID = 0
+	if w.owner != nil && w.owner.options.Invalidate != nil {
+		w.owner.options.Invalidate()
 	}
-	w.view.extracting = false
-	w.view.compression = nil
-	w.owner.dropWindowExternalEdits(w)
-	if w.view.sudo {
-		w.owner.forgetSFTPDocumentAccess(w.view)
-	}
-	if w.view.worker != nil {
-		// The window's connection is going away with it. Its unfinished uploads
-		// and downloads keep their partial files and wait for a view of the same
-		// host (ADR 0028).
-		w.owner.abandonSFTPDelete(w.view, false)
-		w.view.worker.Interrupt()
-		w.view.worker.Close()
-		w.owner.refreshSFTPTransfers(w.view)
-		w.owner.archiveTransfers(w.view)
-	}
-	w.view.openFiles = nil
-	w.view.sudo = false
-	w.owner.options.Invalidate()
-	w.view.rows = nil
-	w.view.lfolder.rows = nil
-	w.view.forgetListings()
-	w.releaseConnection()
 	if w.afterClosed != nil {
 		next := w.afterClosed
 		w.afterClosed = nil
@@ -543,206 +220,236 @@ func (w *sftpWindow) onClosed() {
 	}
 }
 
+// confirmSFTPWindows checks whether any open sub-tab across both panes has
+// active transfers, extractions, or external edits before closing the app.
 func (state *State) confirmSFTPWindows(allow func()) bool {
-	for _, w := range state.sftpWindows {
-		if !w.hasWork() {
-			continue
-		}
-		w.afterClosed = func() {
-			if !state.confirmSFTPWindows(allow) {
-				allow()
+	w := state.sftpWorkspace
+	if w == nil || w.closed {
+		return false
+	}
+	for side := range 2 {
+		for _, tab := range w.panes[side].tabs {
+			if tab == nil || tab.closed || !tab.hasWork() {
+				continue
 			}
+			w.clearTransientUI()
+			w.panes[side].activeTabID = tab.id
+			w.panes[side].mode = sftpPaneTabs
+			w.activeSide = side
+			w.closingTab = tab
+			w.closeConfirm = true
+			w.closeConfirmTitle = ""
+			w.closeConfirmDesc = ""
+			w.closeConfirmAction = ""
+			w.allowClose = func() {
+				w.clearCloseConfirm()
+				w.removePaneTab(tab, false)
+				if !state.confirmSFTPWindows(allow) {
+					allow()
+				}
+			}
+			if state.sftpWorkspaceDetached() {
+				w.detachedWindow.Show()
+			} else {
+				state.revealPinnedSFTPTab()
+				state.setActiveSection(sectionSFTP)
+			}
+			w.invalidate()
+			return true
 		}
-		w.requestClose(w.closeHostNow)
-		w.reveal()
-		return true
 	}
 	return false
 }
 
-// invalidateSFTPWindows repaints every manager after a setting that changes
-// their shared presentation. A native manager repaints itself; a tab asks the
-// main window, which hosts it.
 func (state *State) invalidateSFTPWindows() {
-	for _, w := range state.sftpWindows {
-		if !w.closed {
-			w.invalidate()
-		}
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		w.invalidate()
 	}
-	state.options.Invalidate()
+	if state.options.Invalidate != nil {
+		state.options.Invalidate()
+	}
 }
 
 func (w *sftpWindow) invalidate() {
 	if w == nil || w.closedSignal.Load() || w.owner == nil {
 		return
 	}
-	if w.window != nil {
-		w.window.Invalidate()
-		return
+	if w.detached && w.detachedWindow != nil && !w.detachedWindow.Closed() {
+		w.detachedWindow.Invalidate()
 	}
-	w.owner.options.Invalidate()
+	if w.owner.options.Invalidate != nil {
+		w.owner.options.Invalidate()
+	}
 }
 
 func (w *sftpWindow) reveal() {
-	if w == nil || w.closed {
+	if w == nil || w.closed || w.owner == nil {
 		return
 	}
-	if w.window != nil {
-		w.window.Show()
-		w.window.Invalidate()
+	if w.detached && w.detachedWindow != nil && !w.detachedWindow.Closed() {
+		w.detachedWindow.Show()
+		w.detachedWindow.Invalidate()
 		return
 	}
-	w.owner.activateSFTPTab(w.session.ID)
+	w.owner.openPinnedSFTPTab()
 }
 
-func (w *sftpWindow) closeHostNow() {
-	if w == nil || w.closed {
-		return
-	}
-	if w.window != nil {
-		w.window.Close()
-		return
-	}
-	w.owner.removeSFTPTab(w)
+func (w *sftpWindow) clearCloseConfirm() {
+	w.closeConfirm = false
+	w.closeConfirmTitle = ""
+	w.closeConfirmDesc = ""
+	w.closeConfirmAction = ""
+	w.closingTab = nil
+	w.allowClose = nil
 }
 
-func (w *sftpWindow) requestHostClose() {
-	if w == nil || w.closed {
-		return
+func (w *sftpWindow) closeConfirmTitleText() string {
+	if w.closeConfirmTitle != "" {
+		return w.closeConfirmTitle
 	}
-	if w.window != nil {
-		w.window.RequestClose()
-		return
+	return w.owner.messages.SFTPWindow.CloseTitle
+}
+
+func (w *sftpWindow) closeDescription() string {
+	if w.closeConfirmDesc != "" {
+		return w.closeConfirmDesc
 	}
-	w.owner.requestCloseSFTPTab(w)
+	return w.owner.messages.SFTPWindow.CloseTabDescription
+}
+
+func (w *sftpWindow) closeConfirmButtonText() string {
+	if w.closeConfirmAction != "" {
+		return w.closeConfirmAction
+	}
+	return w.owner.messages.SFTPWindow.CloseTransfers
 }
 
 func (w *sftpWindow) hasWork() bool {
-	if w.view.extracting || w.owner.edits.opening.active && w.owner.edits.opening.origin == w {
-		return true
+	if w == nil || w.closed {
+		return false
 	}
-	for i := range w.owner.edits.list {
-		if w.owner.edits.list[i].origin == w {
+	for _, tab := range w.allTabs() {
+		if tab.hasWork() {
 			return true
 		}
 	}
-	// A copy this window is the source of still reads through its connection:
-	// closing the window must ask first, and cancel it if the user agrees.
-	if len(w.view.outgoingCopies) > 0 {
-		return true
-	}
-	return w.view.worker != nil && sftpTransfersActive(w.view.worker.Transfers(nil))
+	return false
 }
 
-func (w *sftpWindow) folder(local bool) *sftpFolder {
-	if local {
-		return &w.view.lfolder
-	}
-	return &w.view.sftpFolder
-}
-
-func (w *sftpWindow) navigate(local bool, location string) {
-	if w.view.dialog != sftpDialogNone || w.bookmark.open || w.closeConfirm || w.sudoSFTPOpen || w.browse.pending != nil || (!local && (!w.connected() || w.view.busy)) {
+func (w *sftpWindow) navigateSide(side int, location string) {
+	tab := w.visibleTabOn(side)
+	if tab == nil {
 		return
 	}
-	w.activeLocal, w.view.local = local, local
+	w.navigateTab(tab, location)
+}
+
+func (w *sftpWindow) parentDirectory(side int) string {
+	tab := w.visibleTabOn(side)
+	if tab == nil || !tab.ready() {
+		return ""
+	}
+	folder := tab.folder()
+	if folder == nil {
+		return ""
+	}
+	current := folder.path
+	if tab.isLocal() {
+		if !filepath.IsAbs(current) {
+			return ""
+		}
+		current = filepath.Clean(current)
+		parent := filepath.Dir(current)
+		if parent != current {
+			return parent
+		}
+		return ""
+	}
+	if path.IsAbs(current) && path.Clean(current) != "/" {
+		return path.Dir(path.Clean(current))
+	}
+	return ""
+}
+
+func (w *sftpWindow) navigateParent(side int) {
+	if !w.upDisabled(side) {
+		w.navigateTab(w.visibleTabOn(side), w.parentDirectory(side))
+	}
+}
+
+func (w *sftpWindow) navigateTab(tab *sftpPaneTab, location string) {
+	if w == nil || tab == nil || tab.closed || w.anyModalOpen() || w.browse.pending != nil {
+		return
+	}
+	if !tab.isLocal() && (!tab.connected() || tab.view.busy) {
+		return
+	}
+	side, ok := w.sideOfTab(tab)
+	if !ok {
+		return
+	}
+	w.setActiveSide(side)
 	w.cancelDrag()
-	if local {
+	if tab.isLocal() {
 		location = filepath.Clean(location)
 	} else {
 		location = path.Clean(location)
 	}
-	w.startBrowseNavigation(local, location)
+	w.startBrowseNavigationForTab(tab, location, sftpNavigationManual, 0)
 }
 
-func (w *sftpWindow) openEntry(local bool, index int) {
-	if w.closeConfirm || w.sudoSFTPOpen || w.view.dialog != sftpDialogNone || w.browse.pending != nil || local && w.pendingLocal != "" || !local && (!w.connected() || w.view.busy) {
+func (w *sftpWindow) openEntry(side, index int) {
+	w.activateEntry(side, index, false)
+}
+
+func (w *sftpWindow) activateEntry(side, index int, doubleClick bool) {
+	tab := w.visibleTabOn(side)
+	if tab == nil || w.anyModalOpen() || w.browse.pending != nil || w.sideBusy(side) {
 		return
 	}
-	folder := w.folder(local)
-	if index < 0 || index >= len(folder.rows) {
+	folder := tab.folder()
+	if folder == nil || index < 0 || index >= len(folder.rows) {
 		return
 	}
 	entry := folder.rows[index].entry
 	if entry.LinkBroken {
 		return
 	}
-	w.activeLocal, w.view.local = local, local
+	w.setActiveSide(side)
 	folder.selectRow(index, 0)
-	w.selectionChanged(local)
+	w.markSideSelectionChanged(side)
+	if tab.isLocal() {
+		w.owner.activateLocalEntry(tab.view, entry, doubleClick)
+		return
+	}
+	location := path.Join(folder.path, entry.Name)
 	if entry.IsDir() {
-		location := path.Join(folder.path, entry.Name)
-		if local {
-			location = filepath.Join(folder.path, entry.Name)
-		}
-		w.navigate(local, location)
+		w.navigateTab(tab, location)
 	} else {
-		location := path.Join(folder.path, entry.Name)
-		if local {
-			location = filepath.Join(folder.path, entry.Name)
-		}
-		w.owner.openFileWindow(w.view, location, local)
+		w.owner.openFileWindow(tab.view, location, false)
 	}
 }
 
-func (w *sftpWindow) queueSelection(local bool) {
+func (w *sftpWindow) queueSelectionFromSide(fromSide int) {
+	w.queueSelectionWith(fromSide, nil)
+}
+
+func (w *sftpWindow) queueSelectionWith(fromSide int, run sftpclient.ArchiveCommand) {
+	src := w.visibleTabOn(fromSide)
+	dst := w.visibleTabOn(1 - fromSide)
+	if src == nil || dst == nil || !src.ready() || !dst.ready() {
+		return
+	}
+	srcFolder := src.folder()
+	dstFolder := dst.folder()
+	if srcFolder == nil || dstFolder == nil || srcFolder.path == "" || dstFolder.path == "" {
+		return
+	}
 	var entries []sftpclient.Entry
-	for _, row := range w.folder(local).rows {
+	for _, row := range srcFolder.rows {
 		if row.selected {
 			entries = append(entries, row.entry)
 		}
 	}
-	w.queueEntries(local, entries, w.folder(local).path, w.folder(!local).path)
-}
-
-func (w *sftpWindow) queueEntries(fromLocal bool, entries []sftpclient.Entry, sourceDir, targetDir string) {
-	if !w.connected() || w.view.worker == nil || w.view.busy || w.pendingLocal != "" || sourceDir == "" || targetDir == "" ||
-		w.fileProperties.open || w.closeConfirm || w.sudoSFTPOpen || w.view.dialog != sftpDialogNone || len(entries) == 0 {
-		return
-	}
-	if !fromLocal {
-		requests := make([]sftpDownloadRequest, 0, len(entries))
-		for _, entry := range entries {
-			if entry.LinkBroken {
-				continue
-			}
-			requests = append(requests, sftpDownloadRequest{
-				view: w.view, remoteDir: sourceDir, entry: entry,
-				localPath: filepath.Join(targetDir, safeLocalName(w.folder(false).displayFilename(entry.Name))),
-			})
-		}
-		queued := w.owner.queueSFTPDownloads(w.view, requests)
-		if queued > 0 {
-			w.localRefresh = true
-		}
-		if queued < len(entries) && w.view.dialog == sftpDialogNone {
-			w.notices.show(w.owner.messages.SFTPWindow.Title, fmt.Sprintf(w.owner.messages.SFTPWindow.QueueRejectedFmt, len(entries)-queued), components.ToastWarning)
-		}
-		return
-	}
-	queued := 0
-	var batch []uint64
-	for _, entry := range entries {
-		if entry.LinkBroken {
-			continue
-		}
-		name, err := w.view.remoteFilename(entry.Name)
-		if err != nil {
-			w.notices.show(w.owner.messages.SFTPWindow.Title, w.owner.sftpNameEncodingError(w.view, entry.Name), components.ToastError)
-			continue
-		}
-		if id, accepted := w.view.worker.QueueUpload(filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name), entry.IsDir() && !entry.IsLink(), sftpclient.ExistingFail); accepted {
-			queued++
-			batch = append(batch, id)
-		}
-	}
-	w.view.recordUploadBatch(batch)
-	if queued > 0 {
-		w.view.status = fmt.Sprintf(w.owner.messages.SFTPQueuedFmt, fmt.Sprintf("%d → %s", queued, w.view.displayFilename(targetDir)))
-		w.view.errorText = ""
-		w.owner.refreshSFTPTransfers(w.view)
-	}
-	if queued < len(entries) {
-		w.notices.show(w.owner.messages.SFTPWindow.Title, fmt.Sprintf(w.owner.messages.SFTPWindow.QueueRejectedFmt, len(entries)-queued), components.ToastWarning)
-	}
+	w.transferBetweenTabsWith(src, dst, entries, srcFolder.path, dstFolder.path, run)
 }

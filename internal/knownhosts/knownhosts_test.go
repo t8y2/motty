@@ -249,7 +249,7 @@ func TestReplaceRejectsChangedSource(t *testing.T) {
 	current := []byte("# changed by another writer\n")
 	writeFile(t, path, current, 0o600)
 
-	err := replace(path, []byte("# stale snapshot\n"), []byte("replacement\n"), os.Rename)
+	err := replaceKnownHosts(path, []byte("# stale snapshot\n"), []byte("replacement\n"), os.Rename)
 	if !errors.Is(err, ErrChanged) {
 		t.Fatalf("error = %v, want ErrChanged", err)
 	}

@@ -93,6 +93,7 @@ func (state *State) ensureSFTPPanelColumnDrag() *sftpColumnHeaderDrag {
 		if !ok || !state.sftpColumns.moveVisibleOptional(key, slot) {
 			return
 		}
+		state.sftpColumnNameMinWidth = 0
 		state.save()
 	}
 	drag.state.OnMove = func(event gfx.PointerEvent) {
@@ -208,6 +209,7 @@ func (w *sftpWindow) ensureColumnDrag(side int) *sftpColumnHeaderDrag {
 		if !ok || !w.owner.sftpColumns.moveVisibleOptional(key, slot) {
 			return
 		}
+		w.owner.sftpColumnNameMinWidth = 0
 		w.owner.save()
 		w.invalidate()
 	}
@@ -217,7 +219,9 @@ func (w *sftpWindow) ensureColumnDrag(side int) *sftpColumnHeaderDrag {
 		if !header.Valid() {
 			return
 		}
-		nudgeSFTPHeaderScrollX(w.folder(side == 0), header.Rect(), event.X)
+		if folder := w.sideFolder(side); folder != nil {
+			nudgeSFTPHeaderScrollX(folder, header.Rect(), event.X)
+		}
 	}
 	return drag
 }

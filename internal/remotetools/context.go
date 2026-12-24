@@ -2,6 +2,7 @@ package remotetools
 
 import (
 	"context"
+	"path"
 	"strings"
 )
 
@@ -90,11 +91,14 @@ func ForContext(runner Runner, contextName string) Runner {
 	}
 	switch r := runner.(type) {
 	case *systemRunner:
+		if r.tool != "" && r.tool != "docker" {
+			return runner
+		}
 		copyRunner := *r
 		copyRunner.dockerContext = contextName
 		return &copyRunner
 	case *engineRunner:
-		if r.runtime == RuntimePodman {
+		if r.runtime != RuntimeDocker {
 			return runner
 		}
 		copyRunner := *r
@@ -114,9 +118,12 @@ func CommandWithContext(runtime Runtime, command, contextName string) string {
 	if runtime != RuntimeDocker || contextName == "" || !validName(contextName) {
 		return command
 	}
-	args, ok := strings.CutPrefix(command, "docker ")
-	if !ok || strings.HasPrefix(args, "--context ") || strings.HasPrefix(args, "context ") {
+	program, args, ok := strings.Cut(command, " ")
+	if !ok || !validContainerProgram(program) || path.Base(program) != "docker" {
 		return command
 	}
-	return "docker --context " + contextName + " " + args
+	if strings.HasPrefix(args, "--context ") || strings.HasPrefix(args, "context ") {
+		return command
+	}
+	return program + " --context " + contextName + " " + args
 }

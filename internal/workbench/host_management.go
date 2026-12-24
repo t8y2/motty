@@ -107,6 +107,14 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 		if state.hostGroupControlsOffered() {
 			state.setHostGroupFolds(false)
 		}
+	case hitHostSideExpandAll:
+		if state.hostSide.visible {
+			state.setHostSideFolds(true)
+		}
+	case hitHostSideCollapseAll:
+		if state.hostSide.visible {
+			state.setHostSideFolds(false)
+		}
 	case hitEditHost:
 		state.openEditHost()
 	case hitConnectSelectedHosts:
@@ -125,25 +133,46 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 		state.hostFieldsMenu = false
 	case hitExportHosts:
 		state.exportHostCatalog()
+	case hitExportHostsExcel:
+		state.exportHostCatalogExcel()
 	case hitImportHostCatalog:
 		state.importHostCatalog()
+	case hitImportHostCatalogExcel:
+		state.importHostCatalogExcel()
 	default:
 		return false
 	}
 	return true
 }
 
+// openSelectedHostsWorkspace connects the checked hosts in one temporary
+// workspace, using the layout for their count. Other layouts and saved
+// templates stay available from the workspaces page and the new-tab picker.
 func (state *State) openSelectedHostsWorkspace(ids []uint32) {
 	if !state.selectedHostsWorkspaceEligible(ids) {
 		return
 	}
-	state.openWorkspaceDraft(workspaceDraftTemporary)
+	selected := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		if host, ok := state.hostByID(id); ok {
-			state.workspaceDraft.selected[host.CatalogID] = true
+			selected[host.CatalogID] = true
 		}
 	}
-	state.workspaceDraft.layout = DefaultWorkspaceLayout(state.workspaceDraftSelectionCount())
+	catalog := state.workspaceHosts()
+	hostIDs := make([]string, 0, len(selected))
+	for _, host := range catalog {
+		if selected[host.CatalogID] {
+			hostIDs = append(hostIDs, host.CatalogID)
+		}
+	}
+	plan, err := PlanWorkspaceLaunch(catalog, hostIDs, DefaultWorkspaceLayout(len(hostIDs)), state.workspacePanes())
+	if err != nil {
+		state.showActionWarning(state.messages.WorkspaceDraftTemporaryName, state.messages.WorkspaceDraftHostsRequired)
+		return
+	}
+	if err := state.launchTemporaryWorkspacePlan(plan, hostIDs); err != nil {
+		state.showActionWarning(state.messages.WorkspaceDraftTemporaryName, state.messages.WorkspaceTemplateApplyFailed)
+	}
 }
 
 func (state *State) selectedHostsWorkspaceEligible(ids []uint32) bool {
@@ -250,7 +279,9 @@ func (state *State) openEditHostID(id uint32) {
 	}
 	state.editor.agentAccess = host.isSSH() && state.agentHosts[host.CatalogID]
 	state.prepareOTPState(host)
-	state.editor.advancedOpen = state.editor.advancedOpen || state.editor.otpSaved || state.editor.agentAccess
+	state.loadExpect(host)
+	state.editor.otpOpen = state.editor.otpSaved || state.editor.appendTOTP
+	state.editor.advancedOpen = state.editor.advancedOpen || state.editor.agentAccess
 	state.hostDialogMode = hostDialogEdit
 	state.hostDialogID = host.ID
 	state.hostDialogOriginal = &host
@@ -342,7 +373,7 @@ func (state *State) submitHostDialog() {
 	}
 	if message := state.otpPrecheck(); message != "" {
 		state.dialogError = message
-		state.editor.advancedOpen = true
+		state.editor.otpOpen = true
 		return
 	}
 	if message := state.hostProxyPrecheck(); message != "" {
@@ -365,6 +396,7 @@ func (state *State) submitHostDialog() {
 				candidate.System = previous.System
 			}
 			candidate.ProbesAnswered = previous.ProbesAnswered
+			candidate.ProbesRefused = previous.ProbesRefused
 		}
 	} else {
 		used := make(map[string]struct{}, len(state.hosts))
@@ -394,6 +426,7 @@ func (state *State) submitHostDialog() {
 	}
 	otpChanges, failure := state.hostDialogOTPChanges(candidate)
 	if failure != "" {
+		state.editor.otpOpen = true
 		state.dialogError = failure
 		return
 	}
@@ -402,7 +435,13 @@ func (state *State) submitHostDialog() {
 		state.dialogError = failure
 		return
 	}
+	steps, failure := state.expectChanges(&candidate, previous)
+	if failure != "" {
+		state.dialogError = failure
+		return
+	}
 	changes := append(passwordChanges, proxyChanges...)
+	changes = append(changes, steps...)
 	changes = append(changes, loginPasswordChanges...)
 	changes = append(changes, passphraseChanges...)
 	changes = append(changes, otpChanges...)
@@ -452,17 +491,7 @@ func (state *State) submitHostDialog() {
 				state.dialogError = state.messages.HostEditConflict
 				return
 			}
-			var saveErr *hostConfigCommitError
-			switch {
-			case errors.As(commitErr, &saveErr):
-				state.dialogError = fmt.Sprintf(state.messages.HostEditSaveFailedFmt, commitErr)
-				state.showActionFailure(state.messages.EditHostTitle, commitErr, state.messages.ActionFeedback.ChangeSaveFailed)
-			case errors.Is(commitErr, vault.ErrNeedsConversion) && len(proxyChanges) > 0:
-				state.dialogError = state.messages.Tools.ProxyPasswordLocked
-			default:
-				state.dialogError = state.hostPasswordSaveError(commitErr)
-			}
-			state.noteKeyLostError(commitErr)
+			state.hostCommitFailed(commitErr, len(proxyChanges) > 0)
 			return
 		}
 		state.editor.keyLostError = ""
@@ -508,15 +537,7 @@ func (state *State) submitHostDialog() {
 		}
 	}
 	if commitErr != nil {
-		var saveErr *hostConfigCommitError
-		if errors.As(commitErr, &saveErr) {
-			state.dialogError = fmt.Sprintf(state.messages.HostSaveFailedFmt, commitErr)
-		} else if errors.Is(commitErr, vault.ErrNeedsConversion) && len(proxyChanges) > 0 {
-			state.dialogError = state.messages.Tools.ProxyPasswordLocked
-		} else {
-			state.dialogError = state.hostPasswordSaveError(commitErr)
-		}
-		state.noteKeyLostError(commitErr)
+		state.hostCommitFailed(commitErr, len(proxyChanges) > 0)
 		return
 	}
 	state.editor.keyLostError = ""
@@ -539,6 +560,29 @@ func (state *State) submitHostDialog() {
 	state.appendStatusNote(proxyNote)
 	state.hostDataChanged()
 	state.restoreAfterHostDialog()
+}
+
+// A vault write gets its version stamp from the configuration database
+// before the host commit runs. Either step can discover database damage.
+// Never offer to forget credentials for that failure.
+func (state *State) hostCommitFailed(err error, proxyChanged bool) {
+	var saveErr *hostConfigCommitError
+	switch {
+	case configstore.IsCorrupt(err) && !errors.Is(err, vault.ErrRollbackFailed):
+		state.dialogError = state.messages.ConfigDamaged
+	case errors.As(err, &saveErr):
+		if state.hostDialogMode == hostDialogEdit {
+			state.dialogError = fmt.Sprintf(state.messages.HostEditSaveFailedFmt, err)
+			state.showActionFailure(state.messages.EditHostTitle, err, state.messages.ActionFeedback.ChangeSaveFailed)
+		} else {
+			state.dialogError = fmt.Sprintf(state.messages.HostSaveFailedFmt, err)
+		}
+	case errors.Is(err, vault.ErrNeedsConversion) && proxyChanged:
+		state.dialogError = state.messages.Tools.ProxyPasswordLocked
+	default:
+		state.dialogError = state.hostPasswordSaveError(err)
+	}
+	state.noteKeyLostError(err)
 }
 
 type hostConfigCommitError struct {
@@ -621,7 +665,7 @@ func (state *State) saveEditedHost(updated, previous Host, notify bool) error {
 	if index < 0 || state.hosts[index].CatalogID != previous.CatalogID {
 		return &hostConfigCommitError{err: errors.New(state.messages.HostSaveMissing)}
 	}
-	state.replaceHost(index, previous, updated)
+	updated = state.replaceHost(index, previous, updated)
 	// A host edit must not report success after dropping a conflicting shared
 	// change. Check the saved record in the same transaction, even for a no-op.
 	key := configstore.Key{Kind: kindHost, ID: previous.CatalogID}
@@ -637,19 +681,27 @@ func (state *State) saveEditedHost(updated, previous Host, notify bool) error {
 // replaceHost puts updated in the place of previous, the host at index, and
 // brings what kept a copy of it in step: the tabs open on it, its forwards and
 // the lists that show it.
-func (state *State) replaceHost(index int, previous, updated Host) {
+func (state *State) replaceHost(index int, previous, updated Host) Host {
+	// Edits outside the host dialog carry the old approval, even when the
+	// destination or credentials change. Keep the plan for review only.
+	if key := previous.loginSteps.Approval; key != "" && updated.loginSteps.Approval == key &&
+		(!sameEndpoint(previous, updated) || previous.Credential != updated.Credential || previous.Identity != updated.Identity) {
+		updated.loginSteps = savedLoginSteps{Draft: key}
+	}
 	state.hosts[index] = updated
 	for index := range state.sessions {
 		session := &state.sessions[index]
 		if session.HostID != updated.ID {
 			continue
 		}
-		session.host = updated
+		// A login the tab was asked for outlives the edit while the host
+		// still names none.
+		session.host = state.withAskedUser(session.host, updated)
 		if previous.Label != updated.Label {
 			state.renameSession(session, updated.Label)
 		}
 		if session.conn == nil {
-			session.Address = state.sessionAddress(updated)
+			session.Address = state.sessionAddress(session.host)
 		}
 	}
 	// A forward belongs to a destination, not to one host: while another host
@@ -657,7 +709,18 @@ func (state *State) replaceHost(index int, previous, updated Host) {
 	forwardsFollow := !state.endpointShared(previous, previous.ID)
 	for index := range state.forwards {
 		forward := &state.forwards[index]
-		if !forwardsFollow || !forward.matchesHost(previous) {
+		if !forward.matchesHost(previous) {
+			continue
+		}
+		if !forwardsFollow {
+			// A rename still reaches the forwards saved with this host, unless
+			// another host here has the old name and may be the one they meant.
+			labelShared := slices.ContainsFunc(state.hosts, func(host Host) bool {
+				return host.ID != previous.ID && host.Label == previous.Label && forward.matchesHost(host)
+			})
+			if !labelShared && forward.HostLabel == previous.Label && forward.matchesHost(updated) {
+				forward.HostLabel = updated.Label
+			}
 			continue
 		}
 		forward.HostLabel = updated.Label
@@ -680,6 +743,7 @@ func (state *State) replaceHost(index int, previous, updated Host) {
 	state.rebuildTabOptions()
 	state.refreshForwards()
 	state.refreshProxies()
+	return updated
 }
 
 // hostPasswordSecretName is where the password of a host is kept, and false for a
@@ -692,7 +756,7 @@ func hostPasswordSecretName(host Host) (string, bool) {
 		if !host.Auth.usesPassword() {
 			return "", false
 		}
-	case protocolVNC, protocolRDP:
+	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE, protocolFTP:
 	default:
 		return "", false
 	}
@@ -706,6 +770,12 @@ func hostPasswordPartFor(host Host) string {
 		return vncSystemPasswordPart(host.User)
 	}
 	return hostPasswordPart
+}
+
+// vncPasswordAccountChanged reports whether a VNC edit or copy targets a different password.
+func vncPasswordAccountChanged(source *Host, current Host) bool {
+	return source != nil && source.Protocol == protocolVNC && current.Protocol == protocolVNC &&
+		hostPasswordPartFor(*source) != hostPasswordPartFor(current)
 }
 
 // hostDialogPasswordChanges plans what the form's password field does to the
@@ -722,8 +792,7 @@ func (state *State) hostDialogPasswordChanges(host Host, source *Host) (changes 
 		// as it is, for the day the host goes back to it.
 		return nil, ""
 	}
-	if source != nil && source.Protocol == protocolVNC && host.Protocol == protocolVNC && state.editor.passwordSaved &&
-		hostPasswordPartFor(*source) != hostPasswordPartFor(host) {
+	if state.editor.passwordSaved && vncPasswordAccountChanged(source, host) {
 		previous, _ := hostPasswordSecretName(*source)
 		if typed == "" {
 			return nil, "" // changing the account must not delete another account's secret
@@ -842,6 +911,7 @@ func (state *State) openDeleteHosts() {
 
 func (state *State) openDeleteCapturedHosts() {
 	state.hostsPanel.batchDelete = false
+	state.hostDeleteEmptyGroups = false
 	if len(state.hostActionIDs) == 0 {
 		return
 	}
@@ -894,6 +964,11 @@ func (state *State) clickDeleteHostDialog(id gfx.ID) {
 	case hitHostDeleteDismiss, hitHostDeleteClose, hitHostDeleteCancel:
 		state.modal = modalNone
 		state.dialogError = ""
+		state.hostDeleteEmptyGroups = false
+	case hitHostDeleteEmptyGroups:
+		if len(state.emptiedHostGroups(state.hostActionIDs)) > 0 {
+			state.hostDeleteEmptyGroups = !state.hostDeleteEmptyGroups
+		}
 	case hitHostDeleteConfirm:
 		batch, count := state.hostsPanel.batchDelete, len(state.hostActionIDs)
 		state.confirmDeleteHosts()
@@ -904,6 +979,50 @@ func (state *State) clickDeleteHostDialog(id gfx.ID) {
 	}
 }
 
+// deleteHostSecrets removes the secrets that belong to hosts: each host's own
+// password, one-time code secret, login steps, login passwords and proxy password.
+// Shared credentials are not owned by a host and stay in the keychain.
+func (state *State) deleteHostSecrets(hosts []Host) error {
+	vaultFile := state.secrets.vault
+	if vaultFile == nil || vaultFile.Len() == 0 {
+		return nil
+	}
+	if vaultFile.NeedsConversion() {
+		return errors.New(state.messages.VaultNeedsConversion)
+	}
+	names, err := vaultFile.Names()
+	if err != nil {
+		return errors.New(state.hostPasswordSaveError(err))
+	}
+	var changes []vault.Change
+	for _, host := range hosts {
+		changes = append(changes,
+			vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordPart), Delete: true},
+			vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordClaimPart), Delete: true},
+			vault.Change{Name: hostSecretName(host.CatalogID, hostOTPPart), Delete: true},
+			vault.Change{Name: expectName(host), Delete: true},
+			vault.Change{Name: hostLoginPasswordName(host), Delete: true})
+		prefix := hostSecretName(host.CatalogID, "vnc-system-password:")
+		// The passwords of the logins its tabs were asked for (askedUserPasswordPart).
+		asked := hostSecretName(host.CatalogID, hostPasswordPart+":")
+		for _, name := range names {
+			if strings.HasPrefix(name, prefix) || strings.HasPrefix(name, asked) {
+				changes = append(changes, vault.Change{Name: name, Delete: true})
+			}
+		}
+		if host.Proxy != nil && host.Proxy.kind != sshconn.ProxyNone && host.Proxy.user != "" {
+			changes = append(changes, vault.Change{Name: hostProxyPasswordSecret(host.CatalogID, host.Proxy), Delete: true})
+		}
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	if err := vaultFile.Apply(changes); err != nil {
+		return errors.New(state.hostPasswordSaveError(err))
+	}
+	return nil
+}
+
 func (state *State) confirmDeleteHosts() {
 	if !state.flushNoteDraft() {
 		return
@@ -912,59 +1031,28 @@ func (state *State) confirmDeleteHosts() {
 		state.dialogError = message
 		return
 	}
-	// The host's secrets go with it: its password, its one-time code secret and
-	// the password of its proxy.
-	vaultFile := state.secrets.vault
-	var changes []vault.Change
-	if vaultFile != nil && vaultFile.Len() > 0 {
-		var names []string
-		if !vaultFile.NeedsConversion() {
-			var err error
-			names, err = vaultFile.Names()
-			if err != nil {
-				state.dialogError = state.hostPasswordSaveError(err)
-				return
-			}
-		}
-		for _, host := range state.hosts {
-			if !containsHostID(state.hostActionIDs, host.ID) {
-				continue
-			}
-			changes = append(changes,
-				vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordPart), Delete: true},
-				vault.Change{Name: hostSecretName(host.CatalogID, hostOTPPart), Delete: true},
-				vault.Change{Name: hostLoginPasswordName(host), Delete: true})
-			prefix := hostSecretName(host.CatalogID, "vnc-system-password:")
-			for _, name := range names {
-				if strings.HasPrefix(name, prefix) {
-					changes = append(changes, vault.Change{Name: name, Delete: true})
-				}
-			}
-			if host.Proxy != nil && host.Proxy.kind != sshconn.ProxyNone && host.Proxy.user != "" {
-				changes = append(changes, vault.Change{Name: hostProxyPasswordSecret(host.CatalogID, host.Proxy), Delete: true})
-			}
-		}
-	}
-	if len(changes) > 0 {
-		if vaultFile.NeedsConversion() {
-			state.dialogError = state.messages.VaultNeedsConversion
-			return
-		}
-		if err := vaultFile.Apply(changes); err != nil {
-			state.dialogError = state.hostPasswordSaveError(err)
-			return
-		}
-	}
+	selected := make([]Host, 0, len(state.hostActionIDs))
 	for _, host := range state.hosts {
 		if containsHostID(state.hostActionIDs, host.ID) {
-			state.unlinkNoteHost(host.CatalogID)
+			selected = append(selected, host)
 		}
+	}
+	if err := state.deleteHostSecrets(selected); err != nil {
+		state.dialogError = err.Error()
+		return
+	}
+	for _, host := range selected {
+		state.unlinkNoteHost(host.CatalogID)
 	}
 	// The folders were the hosts' homes, not the hosts: deleting a host must
 	// leave the folder behind so the next host can be put in it. Mark every
 	// path the deleted hosts named, and its ancestors, as a folder the catalog
 	// keeps even while it holds no host.
 	state.retainHostGroups(state.hostActionIDs)
+	var emptied []string
+	if state.hostDeleteEmptyGroups {
+		emptied = state.emptiedHostGroups(state.hostActionIDs)
+	}
 	// A jump route joins two catalog hosts. Deleting either end takes the route
 	// with it, as the confirmation says, so no route is left naming a host that
 	// no longer exists.
@@ -978,8 +1066,12 @@ func (state *State) confirmDeleteHosts() {
 	}
 	clear(state.hosts[len(kept):])
 	state.hosts = kept
+	if len(emptied) > 0 {
+		state.deleteEmptiedHostGroups(emptied)
+	}
 	state.hostSelections = state.hostSelections[:0]
 	state.hostActionIDs = state.hostActionIDs[:0]
+	state.hostDeleteEmptyGroups = false
 	state.modal = modalNone
 	state.dialogError = ""
 	state.hostDataChanged()
@@ -1002,6 +1094,81 @@ func (state *State) retainHostGroups(ids []uint32) {
 				state.hostGroups[index].Explicit = true
 			}
 		}
+	}
+}
+
+// hostDeleteEmptyGroupsLabel names the groups the pending deletion would leave
+// empty, for the delete dialog's checkbox, or returns "" when none would.
+func (state *State) hostDeleteEmptyGroupsLabel() string {
+	groups := state.emptiedHostGroups(state.hostActionIDs)
+	if len(groups) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(state.messages.DeleteHostEmptyGroupsFmt, strings.Join(groups, state.messages.SettingsStartupJoiner))
+}
+
+// emptiedHostGroups lists the folders deleting ids would leave without a host.
+// Only the outermost folders that become empty are returned: removing one takes
+// its subtree with it, and folders that were already empty are not offered. The
+// unnamed bucket is never a folder the deletion removes.
+func (state *State) emptiedHostGroups(ids []uint32) []string {
+	deleted := make(map[uint32]bool, len(ids))
+	for _, id := range ids {
+		deleted[id] = true
+	}
+	emptied := make([]string, 0, len(state.hostGroups))
+	for _, group := range state.hostGroups {
+		if hostGroupIsBucket(group.Name) {
+			continue
+		}
+		had, remaining := false, false
+		for index := range state.hosts {
+			host := &state.hosts[index]
+			if !hostGroupWithin(strings.TrimSpace(host.Group), group.Name) {
+				continue
+			}
+			if !deleted[host.ID] {
+				remaining = true
+				break
+			}
+			had = true
+		}
+		if had && !remaining {
+			emptied = append(emptied, group.Name)
+		}
+	}
+	roots := make([]string, 0, len(emptied))
+	for _, path := range emptied {
+		covered := false
+		for _, root := range roots {
+			if hostGroupWithin(path, root) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			roots = append(roots, path)
+		}
+	}
+	return roots
+}
+
+// deleteEmptiedHostGroups removes the folders, and their subtrees, that the
+// chosen host deletion left empty, and lets notes forget the deleted group tags.
+func (state *State) deleteEmptiedHostGroups(paths []string) {
+	for _, path := range paths {
+		kept := state.hostGroups[:0]
+		for _, group := range state.hostGroups {
+			if !hostGroupWithin(group.Name, path) {
+				kept = append(kept, group)
+			}
+		}
+		clear(state.hostGroups[len(kept):])
+		state.hostGroups = kept
+		if state.hostFilterOn && hostGroupWithin(state.hostFilter, path) {
+			state.hostFilterOn = false
+		}
+		state.queueNoteGroupChange(path, "", true)
 	}
 }
 
@@ -1192,6 +1359,7 @@ func (state *State) hostDataChanged() {
 	state.visible = nil
 	state.workspaceViewCacheID = 0
 	state.refreshHostGroups()
+	state.refreshOpenHostPalette()
 	state.pruneHostSelections()
 	selected, ok := state.hostByID(state.selectedHostID)
 	if !ok {
@@ -1208,7 +1376,7 @@ func (state *State) hostDataChanged() {
 func (state *State) pruneHostSelections() {
 	kept := state.hostSelections[:0]
 	for _, id := range state.hostSelections {
-		if host, ok := state.hostByID(id); ok && state.inHostFilter(host) {
+		if host, ok := state.hostByID(id); ok && state.matchesSearchScope(host) {
 			kept = append(kept, id)
 		}
 	}

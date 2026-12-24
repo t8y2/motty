@@ -46,14 +46,13 @@ func (state *State) declareWorkspaceLayoutPanel(size gfx.Size, plan workspaceHea
 	scrollHeight := min(cards, max(float32(48), room-2*inset-titleHeight-descriptionHeight-2*gap-strip-errorHeight))
 	panelWidth := contentWidth + 2*inset
 	panelHeight := 2*inset + titleHeight + descriptionHeight + gap + strip + gap + scrollHeight + errorHeight
-	anchor := gfx.Rect{
-		X: plan.bounds.X + plan.bounds.Width - 10 - plan.layoutWidth,
-		Y: plan.bounds.Y + 4, Width: plan.layoutWidth, Height: 30,
-	}
-	x := min(max(anchor.X+anchor.Width-panelWidth, 8), max(size.Width-panelWidth-8, 8))
-	y := anchor.Y + anchor.Height + 6
+	// The layout action is always last, flush with the header's end inset.
+	right := plan.bounds.Right() - 10
+	top := plan.bounds.Y + (workspaceHeaderHeight-workspaceHeaderButtonHeight)/2
+	x := min(max(right-panelWidth, 8), max(size.Width-panelWidth-8, 8))
+	y := top + workspaceHeaderButtonHeight + 6
 	if y+panelHeight > size.Height-8 {
-		y = max(anchor.Y-6-panelHeight, 8)
+		y = max(top-6-panelHeight, 8)
 	}
 	window := gfx.Rect{Width: size.Width, Height: size.Height}
 	overlay := ui.Overlay(ui.OverlaySpec{Band: ui.LayerPaneChrome, Bounds: window})
@@ -112,6 +111,9 @@ var workspacePresets = layoutcore.Presets()
 
 // workspacePresetIndex is the preset a layout is, or -1 for a layout drawn by hand.
 func workspacePresetIndex(spec layoutcore.LayoutSpec) int {
+	if spec.Tabbed() {
+		spec = layoutcore.LayoutSpec{Kind: layoutcore.LayoutTabs}
+	}
 	return slices.IndexFunc(workspacePresets, spec.Equal)
 }
 
@@ -199,7 +201,7 @@ func (state *State) clickWorkspaceArrangement(id gfx.ID) bool {
 func (state *State) chooseWorkspaceRuntimePreset(id gfx.ID) {
 	index, ok := id.In(hitWorkspaceHeaderPresets)
 	if !ok || index >= len(workspacePresets) || state.workspaceHeaderMenu != workspaceHeaderMenuLayout ||
-		workspacePresets[index].Equal(state.workspaceLayoutDraft.layout) {
+		index == workspacePresetIndex(state.workspaceLayoutDraft.layout) {
 		return
 	}
 	state.workspaceLayoutDraft.layout, state.workspaceLayoutDraft.scroll = workspacePresets[index], 0
@@ -212,7 +214,7 @@ func (state *State) chooseWorkspaceTemplatePreset(id gfx.ID) {
 		return
 	}
 	template := state.templates[index/len(workspacePresets)]
-	if spec := workspacePresets[index%len(workspacePresets)]; !template.Layout.Equal(spec) {
+	if spec := workspacePresets[index%len(workspacePresets)]; index%len(workspacePresets) != workspacePresetIndex(template.Layout) {
 		state.setWorkspaceTemplateLayout(template.ID, spec)
 	}
 }

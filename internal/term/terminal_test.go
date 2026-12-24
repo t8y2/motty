@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTerm(cols, rows int) *Terminal { return New(cols, rows, 100) }
@@ -67,29 +68,51 @@ func TestAutowrapIsDelayedUntilTheNextCharacter(t *testing.T) {
 // Filling a row leaves the cursor in its last column with the wrap pending.
 // Erasing, inserting or deleting cells there clears the pending wrap, as in
 // xterm, so the next character is written in that column instead of opening
-// a new row.
+// a new row. Erasing to the end of the line is the exception: the erase
+// starts after the printed character, leaves the row and its pending wrap
+// untouched, and the next character wraps.
 func TestEditingTheRowClearsAPendingWrap(t *testing.T) {
-	for _, test := range []struct{ sequence, want string }{
-		{"\x1b[K", "abcdX"},
-		{"\x1b[1K", "    X"},
-		{"\x1b[2K", "    X"},
-		{"\x1b[?K", "abcdX"},
-		{"\x1b[J", "abcdX"},
-		{"\x1b[1J", "    X"},
-		{"\x1b[2J", "    X"},
-		{"\x1b[X", "abcdX"},
-		{"\x1b[@", "abcdX"},
-		{"\x1b[P", "abcdX"},
+	for _, test := range []struct {
+		sequence, want string
+		x, y           int
+	}{
+		{"\x1b[K", "abcde\nX", 1, 1},
+		{"\x1b[1K", "    X", 4, 0},
+		{"\x1b[2K", "    X", 4, 0},
+		{"\x1b[?K", "abcde\nX", 1, 1},
+		{"\x1b[J", "abcdX", 4, 0},
+		{"\x1b[1J", "    X", 4, 0},
+		{"\x1b[2J", "    X", 4, 0},
+		{"\x1b[X", "abcdX", 4, 0},
+		{"\x1b[@", "abcdX", 4, 0},
+		{"\x1b[P", "abcdX", 4, 0},
 	} {
 		term := newTerm(5, 3)
 		feed(term, "abcde"+test.sequence+"X")
 		if got := term.Text(); got != test.want {
 			t.Errorf("%q: screen =\n%s\nwant\n%s", test.sequence, visible(got), visible(test.want))
 		}
-		if c := term.Cursor(); c.X != 4 || c.Y != 0 {
-			t.Errorf("%q: cursor = (%d,%d), want (4,0)", test.sequence, c.X, c.Y)
+		if c := term.Cursor(); c.X != test.x || c.Y != test.y {
+			t.Errorf("%q: cursor = (%d,%d), want (%d,%d)", test.sequence, c.X, c.Y, test.x, test.y)
 		}
 	}
+}
+
+// A colored match that ends at the right margin is followed by the reset and
+// EL (erase in line) every colorized grep and ls writes, then the rest of the
+// line. EL must keep the match's last character and let the punctuation wrap
+// as the line's next character instead of replacing it.
+func TestEraseLineKeepsAMatchAtTheRightMargin(t *testing.T) {
+	term := newTerm(5, 3)
+	feed(term, "abcde\x1b[01;31m\x1b[K\x1b[m\x1b[K,")
+	expectText(t, term, "abcde\n,")
+	if c := term.Cursor(); c.X != 1 || c.Y != 1 {
+		t.Errorf("cursor = (%d,%d), want (1,1)", c.X, c.Y)
+	}
+
+	term = newTerm(5, 3)
+	feed(term, "abcde\x1b[K")
+	expectText(t, term, "abcde")
 }
 
 func TestCursorMovement(t *testing.T) {
@@ -142,6 +165,42 @@ func TestEraseInLineAndDisplay(t *testing.T) {
 	expectText(t, term, "")
 }
 
+func TestErasingRecalledInputEndsItsSoftWrap(t *testing.T) {
+	for _, erase := range []string{"\x1b[K\r\n\r\x1b[K\x1b[A\x1b[2C", "\x1b[J"} {
+		screen := newTerm(8, 4)
+		screen.SetPromptToken("t")
+		feed(screen, promptMarkStart+"$ "+promptMarkInput+"abcde中文")
+		if !screen.Row(0).Wrapped || screen.RowText(1) != "中文" {
+			t.Fatal("expected a wide character to wrap before the last column")
+		}
+		// Readline returns to the input start and clears the old buffer
+		// either row by row (EL) or to the end of the display (ED).
+		feed(screen, "\x1b[A\r\x1b[2C"+erase)
+		expectCursor(t, screen, 2, 0)
+		if screen.Row(0).Wrapped || !screen.InputEmpty() {
+			t.Errorf("after %q the empty prompt still wraps into the erased row", erase)
+		}
+		feed(screen, "\r\n"+promptMarkStart+"$ "+promptMarkInput)
+		if got := len(screen.LogicalLineRows(1)); got != 1 || screen.RetainedLogical(0) == screen.RetainedLogical(1) {
+			t.Errorf("after %q the next prompt shares the previous logical line", erase)
+		}
+	}
+}
+
+func TestEraseLineKeepsUnaffectedWraps(t *testing.T) {
+	screen := newTerm(5, 4)
+	feed(screen, "abcdefghijk\x1b[H\x1b[1K")
+	if !screen.Row(0).Wrapped {
+		t.Fatal("erasing the prefix broke the wrap at the right edge")
+	}
+	feed(screen, "\x1b[3G\x1b[K")
+	if screen.RetainedLogical(0) == screen.RetainedLogical(1) || screen.RetainedLogical(1) != screen.RetainedLogical(2) {
+		t.Fatal("the remaining wrapped text should be one separate logical line")
+	}
+	screen.Resize(12, 4)
+	expectText(t, screen, " b\nfghijk")
+}
+
 // A full-screen program on the main screen clears the screen before it draws
 // over it (top does this at startup). The cleared screen stays reachable in the
 // scrollback, as it does in Windows Terminal, VTE, Terminal.app and iTerm2, so
@@ -161,6 +220,64 @@ func TestEraseDisplayKeepsTheClearedScreenInScrollback(t *testing.T) {
 		if got := term.RowText(y); got != want {
 			t.Errorf("history row %d = %q, want %q", y, got, want)
 		}
+	}
+}
+
+// Some clears erase the scrollback first and the display second: macOS's
+// clear(1) writes CSI 3 J before CSI H CSI 2 J, and the older ncurses clear
+// programs did the same. The rows the display erase wipes are the ones the
+// scrollback erase just dropped, so they must not be kept in the history: the
+// screen and the scrollback both end up empty.
+func TestScrollbackEraseBeforeDisplayEraseLeavesNothingToScroll(t *testing.T) {
+	term := New(10, 4, 100)
+	feed(term, "one\r\ntwo\r\n\r\n$ ")
+	feed(term, "\x1b[3J\x1b[H\x1b[2J")
+	expectText(t, term, "")
+	if got := term.Scrollback(); got != 0 {
+		t.Fatalf("scrollback = %d after a scrollback erase, want 0", got)
+	}
+	if term.Scroll(1) {
+		t.Fatal("the cleared screen is still reachable with the wheel")
+	}
+}
+
+// The scrollback erase only covers the display erase that belongs to the same
+// clear. Output in between starts a new history, so a program that clears after
+// it still gets the screen it wipes kept in the scrollback.
+func TestScrollbackEraseDoesNotSuppressALaterProgramClear(t *testing.T) {
+	term := New(10, 4, 100)
+	feed(term, "one\r\ntwo\r\n")
+	feed(term, "\x1b[3J")
+	feed(term, "$ \x1b[H\x1b[2J")
+	if got := term.Scrollback(); got != 3 {
+		t.Fatalf("scrollback = %d, want the three cleared rows", got)
+	}
+}
+
+// A scrollback erase pairs with the display erase of one clear only. A terminal
+// reset in between ends the pairing, so a program's later display erase keeps
+// the screen it wipes in the scrollback again.
+func TestClearScreenEndsTheScrollbackErasePairing(t *testing.T) {
+	term := New(10, 4, 100)
+	feed(term, "one")
+	feed(term, "\x1b[3J")
+	if !term.ClearScreen() {
+		t.Fatal("ClearScreen refused the main screen")
+	}
+	feed(term, "\x1b[H\x1b[2J")
+	if got := term.Scrollback(); got != 1 {
+		t.Fatalf("scrollback = %d after a clear and a program's display erase, want the wiped row", got)
+	}
+}
+
+func TestSoftResetEndsTheScrollbackErasePairing(t *testing.T) {
+	term := New(10, 4, 100)
+	feed(term, "one")
+	feed(term, "\x1b[3J")
+	feed(term, "\x1b[!p")
+	feed(term, "\x1b[H\x1b[2J")
+	if got := term.Scrollback(); got != 1 {
+		t.Fatalf("scrollback = %d after a soft reset and a program's display erase, want the wiped row", got)
 	}
 }
 
@@ -188,6 +305,64 @@ func TestRepeatedEraseDisplayDoesNotGrowScrollbackWithRefreshFrames(t *testing.T
 		t.Fatalf("scrollback = %d after repeated refresh clears, want %d", got, history)
 	}
 	expectText(t, term, "")
+}
+
+func TestMainScreenClearBetweenProgramsWithoutCommandMarkers(t *testing.T) {
+	screen := New(20, 5, 100)
+	const start = "\x1b[?1h\x1b=\x1b[?25l\x1b[H\x1b[2J"
+	feed(screen, "$ top\r\n"+start+"first top")
+	// Enter goes to top while it is running. Its redraw stays out of history.
+	screen.AllowScrollbackOnClear()
+	feed(screen, "\x1b[H\x1b[2Jlast frame\x1b[?1l\x1b>\r\n\x1b[?25h$ top")
+	screen.AllowScrollbackOnClear()
+	feed(screen, "\r\n"+start+"second top")
+	screen.Scroll(5)
+	expectText(t, screen, "$ top\nlast frame\n$ top\nsecond top")
+}
+
+func TestMainScreenClearAfterTopEditsItsRefreshInterval(t *testing.T) {
+	screen := New(20, 6, 100)
+	const keypad, normal = "\x1b[?1h\x1b=", "\x1b[?1l\x1b>"
+	const clear = "\x1b[H\x1b[2J"
+	feed(screen, "$ top\r\n"+keypad+"\x1b[?25l"+clear+"top\x1b[?25h")
+	// top shows the cursor for the interval prompt, then clears for help.
+	screen.AllowScrollbackOnClear()
+	feed(screen, "\x1b[?25l"+clear+"help"+clear+"last frame"+normal+"\r\n\x1b[?25h")
+	// A line editor can enable the application keypad at its own prompt.
+	feed(screen, keypad+"$ top")
+	screen.AllowScrollbackOnClear()
+	feed(screen, normal+"\r\n"+keypad+"\x1b[?25l"+clear+"second top")
+	screen.Scroll(6)
+	expectText(t, screen, "$ top\nlast frame\n$ top\nsecond top")
+}
+
+func TestLocalInputDoesNotRestoreErasedHistoryOrSaveRedraws(t *testing.T) {
+	const clear = "\x1b[H\x1b[2J"
+	for _, test := range []struct{ name, output string }{
+		{"erased history", "discard\x1b[3J"},
+		{"mouse reporting", clear + "\x1b[?1000hmenu"},
+		{"hidden cursor", clear + "\x1b[?25lframe"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			screen := New(20, 5, 100)
+			feed(screen, test.output)
+			screen.AllowScrollbackOnClear()
+			feed(screen, clear+"new frame")
+			if got := screen.Scrollback(); got != 0 {
+				t.Fatalf("scrollback contains %d erased or redrawn rows", got)
+			}
+		})
+	}
+}
+
+func TestLocalInputDoesNotOverrideReportedCommandStart(t *testing.T) {
+	screen := New(20, 5, 100)
+	screen.SetPromptToken("t")
+	feed(screen, "$ docker stats\r\n\x1b]133;C;motty=t\x07\x1b[H\x1b[2Jframe one\r\nmore")
+	screen.AllowScrollbackOnClear()
+	feed(screen, "\x1b[H\x1b[2Jframe two")
+	screen.Scroll(5)
+	expectText(t, screen, "$ docker stats\nframe two")
 }
 
 func TestCommandStartAllowsANewMainScreenClearInScrollback(t *testing.T) {
@@ -351,6 +526,66 @@ func TestAppendRetainedTextDoesNotExportConcealedCells(t *testing.T) {
 	terminal.Write([]byte("shown \x1b[8msecret\x1b[0m"))
 	if got, want := string(terminal.AppendRetainedText(nil)), "shown"; got != want {
 		t.Fatalf("concealed retained text = %q, want %q", got, want)
+	}
+}
+
+func TestAppendRetainedTextWithTimestampsUsesOnlyLogicalLineHeads(t *testing.T) {
+	screen := New(5, 2, 20)
+	feed(screen, "old\r\n")
+	stamp := time.Date(2026, 1, 2, 23, 59, 59, 0, time.Local).UnixMilli()
+	screen.SetClockMillis(func() int64 { return stamp })
+	feed(screen, "first")
+	stamp += 1000 // The wrapped continuation arrives after midnight.
+	feed(screen, "界\r\n     ")
+	stamp += 1000
+	feed(screen, "下行\r\n\x1b[8mhide\x1b[0m\r\nlast\r\n    ")
+	got := screen.AppendRetainedTextWithTimestamps([]byte("prefix:"), false)
+	want := "prefix:old\n2026-01-02 23:59:59 first界\n2026-01-03 00:00:00 下行\n\n2026-01-03 00:00:01 last"
+	if string(got) != want {
+		t.Fatalf("timestamped text = %q, want %q", got, want)
+	}
+	feed(screen, "\x1b[?1049h\x1b[Halt")
+	if got := screen.AppendRetainedTextWithTimestamps(nil, false); string(got) != "alt" {
+		t.Fatalf("alternate screen = %q", got)
+	}
+}
+
+func TestAppendRetainedTextWithTimestampsIncludesMillisecondsWhenAsked(t *testing.T) {
+	screen := New(20, 2, 0)
+	stamp := time.Date(2026, 1, 2, 23, 59, 59, 123000000, time.Local).UnixMilli()
+	screen.SetClockMillis(func() int64 { return stamp })
+	feed(screen, "first\r\n")
+	stamp += 33
+	feed(screen, "second")
+	if got, want := string(screen.AppendRetainedTextWithTimestamps(nil, true)), "2026-01-02 23:59:59.123 first\n2026-01-02 23:59:59.156 second"; got != want {
+		t.Fatalf("millisecond timestamped text = %q, want %q", got, want)
+	}
+	if got, want := string(screen.AppendRetainedTextWithTimestamps(nil, false)), "2026-01-02 23:59:59 first\n2026-01-02 23:59:59 second"; got != want {
+		t.Fatalf("second timestamped text = %q, want %q", got, want)
+	}
+}
+
+func TestAppendRetainedTextAcrossDaylightSavingTransitions(t *testing.T) {
+	zone, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		start time.Time
+		want  string
+	}{
+		{time.Date(2025, 3, 9, 6, 59, 59, 0, time.UTC), "2025-03-09 01:59:59 before\n2025-03-09 03:00:00 after"},
+		{time.Date(2025, 11, 2, 5, 59, 59, 0, time.UTC), "2025-11-02 01:59:59 before\n2025-11-02 01:00:00 after"},
+	} {
+		screen := New(10, 2, 0)
+		stamp := test.start.UnixMilli()
+		screen.SetClockMillis(func() int64 { return stamp })
+		feed(screen, "before\r\n")
+		stamp += 1000
+		feed(screen, "after")
+		if got := string(screen.appendRetainedText(nil, zone, false)); got != test.want {
+			t.Errorf("output at %v = %q, want %q", test.start, got, test.want)
+		}
 	}
 }
 
@@ -662,7 +897,7 @@ func TestRepliesToQueries(t *testing.T) {
 		"\x1b[0n",
 		"\x1b[3;7R",
 		"\x1b[?3;7R",
-		"\x1b[?62;22c", "\x1b[?62;22c", "\x1b[>1;10;0c", "\x1b[?62;22c",
+		"\x1b[?62;4;22c", "\x1b[?62;4;22c", "\x1b[>1;10;0c", "\x1b[?62;4;22c",
 		"\x1b[?25;1$y", "\x1b[?2004;2$y", "\x1b[?9999;0$y", "\x1b[4;2$y",
 		"\x1b[?1;1$y",
 		"\x1b]10;rgb:aaaa/bbbb/cccc\x1b\\", "\x1b]11;rgb:0101/0202/0303\x1b\\",
@@ -1083,6 +1318,77 @@ func TestSetScrollbackLimitPreservesNewestHistoryAndReleasesExcess(t *testing.T)
 	terminal.SetScrollbackLimit(0)
 	if terminal.Scrollback() != 0 || terminal.hist != nil || terminal.ViewOffset() != 0 {
 		t.Fatalf("cleared history = %d, slice=%v, view=%d", terminal.Scrollback(), terminal.hist, terminal.ViewOffset())
+	}
+}
+
+func TestSetScrollbackLimitChangesBetweenFiniteAndUnlimited(t *testing.T) {
+	terminal := New(20, 2, UnlimitedScrollback)
+	for index := 0; index < 12; index++ {
+		terminal.Write([]byte(fmt.Sprintf("line-%02d\r\n", index)))
+	}
+	checkInvariants(t, terminal)
+	if got := terminal.Scrollback(); got != 11 {
+		t.Fatalf("unlimited scrollback = %d, want 11", got)
+	}
+	terminal.SetScrollbackLimit(4)
+	checkInvariants(t, terminal)
+	if got := terminal.Scrollback(); got != 4 || cap(terminal.hist) != 4 {
+		t.Fatalf("shrunk to a finite limit: scrollback=%d cap=%d, want 4/4", got, cap(terminal.hist))
+	}
+	if matches, _ := terminal.Search(nil, "line-10", 1); len(matches) != 1 {
+		t.Fatalf("newest history was lost: %+v", matches)
+	}
+	if matches, _ := terminal.Search(nil, "line-06", 1); len(matches) != 0 {
+		t.Fatalf("history past the finite limit remained: %+v", matches)
+	}
+	terminal.SetScrollbackLimit(UnlimitedScrollback)
+	for index := 12; index < 17; index++ {
+		terminal.Write([]byte(fmt.Sprintf("line-%02d\r\n", index)))
+	}
+	checkInvariants(t, terminal)
+	if got := terminal.Scrollback(); got != 9 {
+		t.Fatalf("scrollback after switching back to unlimited = %d, want 9", got)
+	}
+	for _, marker := range []string{"line-07", "line-15"} {
+		if matches, _ := terminal.Search(nil, marker, 1); len(matches) != 1 {
+			t.Fatalf("unlimited history lost %q: %+v", marker, matches)
+		}
+	}
+	terminal.SetScrollbackLimit(0)
+	if terminal.Scrollback() != 0 || terminal.hist != nil || terminal.ViewOffset() != 0 {
+		t.Fatalf("cleared history = %d, slice=%v, view=%d", terminal.Scrollback(), terminal.hist, terminal.ViewOffset())
+	}
+}
+
+func TestUnlimitedScrollbackSurvivesResizeReflow(t *testing.T) {
+	terminal := New(30, 4, UnlimitedScrollback)
+	text := strings.Repeat("x", 20) + " " + strings.Repeat("y", 20)
+	for index := 0; index < 300; index++ {
+		terminal.Write([]byte(fmt.Sprintf("line-%03d %s\r\n", index, text)))
+	}
+	checkInvariants(t, terminal)
+	narrow := terminal.Scrollback()
+	if narrow < 300 {
+		t.Fatalf("wrapped unlimited history holds %d lines, want at least 300", narrow)
+	}
+	terminal.Resize(120, 4)
+	checkInvariants(t, terminal)
+	wide := terminal.Scrollback()
+	if wide <= 0 || wide >= narrow {
+		t.Fatalf("widened scrollback = %d, want fewer rows than %d", wide, narrow)
+	}
+	for _, marker := range []string{"line-002", "line-298"} {
+		if matches, _ := terminal.Search(nil, marker, 1); len(matches) != 1 {
+			t.Fatalf("reflow lost %q: %+v", marker, matches)
+		}
+	}
+	terminal.Resize(30, 4)
+	checkInvariants(t, terminal)
+	if got := terminal.Scrollback(); got <= wide {
+		t.Fatalf("narrowed scrollback = %d, want more rows than %d", got, wide)
+	}
+	if matches, _ := terminal.Search(nil, "line-002", 1); len(matches) != 1 {
+		t.Fatalf("narrowing lost the oldest history: %+v", matches)
 	}
 }
 

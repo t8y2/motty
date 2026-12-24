@@ -25,6 +25,9 @@ type remoteToolsWindow struct {
 	session    Session // a stable presenter identity, independent of moved tab IDs
 	ui         State
 	window     *app.ContentWindow
+	// invalidate asks the window for a frame: window.Invalidate, replaced in
+	// tests, where a window has no loop to wake.
+	invalidate func()
 	ctx        context.Context
 	cancel     context.CancelFunc
 	closed     bool
@@ -90,13 +93,14 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 		state.fileNotices.show(w.windowTitle(), err.Error(), components.ToastError)
 		return
 	}
-	w.window = window
+	w.window, w.invalidate = window, window.Invalidate
 	if w.closed || window.Closed() {
 		w.close()
 		return
 	}
 	state.remoteWindows = append(state.remoteWindows, w)
 	w.ui.refreshRemoteTools()
+	w.ui.prefetchRemoteToolsTabs()
 }
 
 func (w *remoteToolsWindow) windowTitle() string {
@@ -112,7 +116,7 @@ func (w *remoteToolsWindow) windowTitle() string {
 func (w *remoteToolsWindow) config() app.Config {
 	base := app.Config{
 		Title: w.windowTitle() + " · " + w.session.Title + " · " + w.session.Address,
-		Icon:  AppIcon(), Width: 1240, Height: 800, Tree: &tree,
+		Icon:  w.owner.WindowIcon(), Width: 1240, Height: 800, Tree: &tree,
 		WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight,
 		WindowControls: w.ui.WindowControlsStyle,
 		MinWidth:       remoteToolsMinWidth, MinHeight: remoteToolsMinHeight,
@@ -257,7 +261,10 @@ func (state *State) postRemoteToolsUpdate(update func(*State)) {
 	if w := state.remoteWindow; w != nil {
 		// The window's updates go through the application's delivery, as the
 		// rest of the window-thread work does. The window's own state has no
-		// options of its own: the delivery is its owner's.
+		// options of its own: the delivery is its owner's. The delivery runs
+		// the update and wakes no window, so the window is asked for a frame
+		// after it; until then a finished reading would stay unseen until the
+		// next pointer move or key.
 		post := w.owner.options.Post
 		if post == nil {
 			return
@@ -272,15 +279,28 @@ func (state *State) postRemoteToolsUpdate(update func(*State)) {
 				return
 			}
 			update(&w.ui)
+			if w.invalidate != nil {
+				w.invalidate()
+			}
 		})
 		return
 	}
 	state.aiPost(update)
 }
 
-func (state *State) typeRemoteCommand(session *Session, command string) bool {
+// typeRemoteCommand types a command Motty runs for the user into the session's
+// terminal. logStream marks a command that prints a log: its output may hold
+// terminal queries written by whatever produced the log, and answering them
+// would leave bytes in the remote tty's input queue for the shell to run.
+func (state *State) typeRemoteCommand(session *Session, command string, logStream bool) bool {
 	if state.remoteWindow == nil {
-		return state.typed(session, []byte(command+"\r"))
+		if !state.typed(session, []byte(command+"\r")) {
+			return false
+		}
+		if logStream {
+			session.term.muteQueryReplies()
+		}
+		return true
 	}
 	owner, session, ok := state.remoteWindow.source()
 	if !ok || !owner.remoteToolsOffered(session) {
@@ -290,6 +310,9 @@ func (state *State) typeRemoteCommand(session *Session, command string) bool {
 	// broadcasts keyboard input to its other panes.
 	if !session.term.send([]byte(command + "\r")) {
 		return false
+	}
+	if logStream {
+		session.term.muteQueryReplies()
 	}
 	owner.ActivatePane(session.ID)
 	if owner.options.Raise != nil {
@@ -301,19 +324,20 @@ func (state *State) typeRemoteCommand(session *Session, command string) bool {
 	return true
 }
 
-func (state *State) openRemoteContainerTab(sourceID uint32, name, command string) error {
+func (state *State) openRemoteContainerTab(sourceID uint32, target sftpContainerTarget, command string) error {
 	if w := state.remoteWindow; w != nil {
 		owner, source, ok := w.source()
 		if !ok || !owner.remoteToolsOffered(source) {
 			return errors.New(state.messages.History.StatusNotConnected)
 		}
-		err := owner.openContainerTab(source.ID, name, command)
+		owner.pendingContainerTools = w
+		err := owner.openContainerTab(source.ID, target, command)
 		if err == nil && owner.options.Raise != nil {
 			owner.options.Raise()
 		}
 		return err
 	}
-	return state.openContainerTab(sourceID, name, command)
+	return state.openContainerTab(sourceID, target, command)
 }
 
 func (state *State) finishRemoteTerminalAction() {

@@ -1,7 +1,10 @@
 package rfb
 
 import (
+	"bufio"
 	"bytes"
+	"compress/zlib"
+	"encoding/binary"
 	"io"
 	"testing"
 )
@@ -85,6 +88,55 @@ func TestZRLETilesDecodeTheSameWhenTheStreamArrivesInPieces(t *testing.T) {
 				if !bytes.Equal(got[i], want[i]) {
 					t.Errorf("format %v, %d-byte reads: tile %d differs from the whole-stream decode", format, n, i)
 				}
+			}
+		}
+	}
+}
+
+type zrleTestSink struct{ Sink }
+
+func (zrleTestSink) Update(int, int, int, int, []byte, int) {}
+
+// A 39x35 raw tile decompresses to 1 + 39*35*3 = 4096 bytes. After eight such
+// rectangles (32 KiB, flate's window size), flate can return the last byte
+// before reading the rectangle's trailing Z_SYNC_FLUSH marker. Skipping those
+// bytes off the wire without feeding them through the inflater corrupts every
+// subsequent rectangle on the shared zlib stream.
+func TestZRLEDrainsTrailingSyncFlush(t *testing.T) {
+	sink := zrleTestSink{}
+	for _, level := range []int{zlib.NoCompression, zlib.BestSpeed, zlib.DefaultCompression, zlib.BestCompression} {
+		var buf bytes.Buffer
+		zw, err := zlib.NewWriterLevel(&buf, level)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire bytes.Buffer
+		const rects = 20
+		for i := range rects {
+			buf.Reset()
+			raw := make([]byte, 1+39*35*3)
+			raw[0] = 0
+			for j := 1; j < len(raw); j++ {
+				raw[j] = byte((i*31 + j*7) & 0xff)
+			}
+			if _, err := zw.Write(raw); err != nil {
+				t.Fatal(err)
+			}
+			if err := zw.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			var lenBuf [4]byte
+			binary.BigEndian.PutUint32(lenBuf[:], uint32(buf.Len()))
+			wire.Write(lenBuf[:])
+			wire.Write(buf.Bytes())
+		}
+		client := &Client{r: bufio.NewReader(&wire), format: Pixel32}
+		for i := range rects {
+			if err := client.decodeZRLE(sink, 0, 0, 39, 35); err != nil {
+				t.Fatalf("level %d rect %d: %v (remaining=%d)", level, i, err, client.zrle.source.remaining)
+			}
+			if client.zrle.source.remaining != 0 {
+				t.Fatalf("level %d rect %d: %d compressed bytes left unconsumed", level, i, client.zrle.source.remaining)
 			}
 		}
 	}

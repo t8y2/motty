@@ -67,6 +67,13 @@ type hostCatalog struct {
 	// proxy is the outbound proxy every host inherits unless it names its own.
 	proxy             outboundProxy
 	connectionTimeout time.Duration
+	// acceptNewHostKeys saves a first connection's host key without asking,
+	// for every host whose ssh_config entry does not say otherwise.
+	acceptNewHostKeys bool
+	// syncedHostKeys reads, at each connection, the StrictHostKeyChecking of
+	// the hosts that follow the synced SSH config on this computer. Nil when
+	// none do.
+	syncedHostKeys func() syncedHostKeys
 	// sshAgent is the ssh-agent connections offer their keys to.
 	sshAgent            agentChoice
 	connectionKeepAlive time.Duration
@@ -148,11 +155,14 @@ func (policy jumpPolicy) equal(other jumpPolicy) bool {
 
 // login is the account a connection to host signs in as.
 func (catalog *hostCatalog) login(host Host) string {
-	if host.isWSL() {
+	if host.isWSL() || host.isLocalShell() {
 		return host.User
 	}
 	if name := catalog.storedLogin(host); name != "" {
 		return name
+	}
+	if host.Protocol == protocolFTP {
+		return "anonymous"
 	}
 	return catalog.systemUser
 }
@@ -568,7 +578,7 @@ var errProxyCommandUnconfirmed = errors.New("the proxy command imported from an 
 // proxyForHost resolves a host's policy at connection time so inherited hosts
 // observe later changes to the global proxy.
 func (catalog *hostCatalog) proxyForHost(host Host, env connectEnv) *sshconn.Proxy {
-	if host.Protocol == protocolSerial || host.Protocol == protocolADB {
+	if host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb || host.isLocalShell() {
 		return nil
 	}
 	if host.ProxyProfile != "" {
@@ -605,10 +615,11 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 		KnownHostsPath:          env.KnownHostsPath,
 		Agent:                   true,
 		AgentAddress:            catalog.sshAgent.resolved(),
-		DialTimeout:             catalog.connectionTimeout,
+		DialTimeout:             catalog.connectionTimeoutFor(host),
 		AdditionalIdentityFiles: catalog.identityPaths(),
 		Authentication:          make(map[sshconn.Endpoint]sshconn.Authentication, 1),
 		InteractiveOnly:         host.InteractiveOnly,
+		ProbesRefused:           host.ProbesRefused,
 		DeviceConsole:           host.DeviceConsole,
 		Notify:                  env.Notify,
 		DebugLog:                env.SSHDebugLog,
@@ -622,6 +633,12 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 	targetEndpoint := sshconn.Endpoint{Host: host.Address, Port: host.Port, User: catalog.login(host)}
 	config.Authentication[targetEndpoint] = catalog.authenticationFor(host)
 	config.KeepAlive = catalog.keepAliveFor(host)
+	var synced syncedHostKeys
+	if catalog.syncedHostKeys != nil {
+		synced = catalog.syncedHostKeys()
+	}
+	config.AcceptNewHostKeys = catalog.acceptNewHostKeysFor(host, synced)
+	config.OpenSSHKnownHosts = sshconn.OpenSSHKnownHostsFiles()
 	chain, valid := catalog.proxyChainFor(host)
 	config.Algorithms = catalog.algorithmsFor(host, chain)
 	disableKeepAliveForTunnel(host, &config)
@@ -632,6 +649,7 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 		config.ProxyJumps = make([]sshconn.Endpoint, len(chain))
 		config.Authentication = make(map[sshconn.Endpoint]sshconn.Authentication, len(chain)+1)
 		config.EndpointKeepAlive = make(map[sshconn.Endpoint]sshconn.KeepAliveConfig, len(chain))
+		config.EndpointAcceptNewHostKeys = make(map[sshconn.Endpoint]bool, len(chain))
 		config.Authentication[targetEndpoint] = catalog.authenticationFor(host)
 		var path strings.Builder
 		for source := len(chain) - 1; source >= 0; source-- {
@@ -646,6 +664,12 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 			config.ProxyJumps[len(chain)-1-source] = endpoint
 			config.Authentication[endpoint] = catalog.authenticationFor(jump)
 			config.EndpointKeepAlive[endpoint] = catalog.keepAliveFor(jump)
+			config.EndpointAcceptNewHostKeys[endpoint] = catalog.acceptNewHostKeysFor(jump, synced)
+			// One timeout bounds every hop, so the route waits as long as its
+			// most patient host asks for.
+			if timeout := catalog.connectionTimeoutFor(jump); timeout > config.DialTimeout {
+				config.DialTimeout = timeout
+			}
 			if path.Len() > 0 {
 				path.WriteString(" → ")
 			}
@@ -657,10 +681,34 @@ func (catalog *hostCatalog) sshConfigFor(host, proxyHost Host, env connectEnv) (
 	return config, route, valid
 }
 
+// acceptNewHostKeysFor says whether a first connection to host saves its key
+// without asking: the host's StrictHostKeyChecking from ssh_config when it
+// set one, and the application's setting otherwise.
+func (catalog *hostCatalog) acceptNewHostKeysFor(host Host, synced syncedHostKeys) bool {
+	if synced.askAll {
+		return false
+	}
+	if accept, ok := synced.accept[host.CatalogID]; ok && host.CatalogID != "" {
+		return accept
+	}
+	return catalog.acceptNewHostKeys
+}
+
+// connectionTimeoutFor is how long each connect and handshake to host may
+// take: the host's own ConnectTimeout from ssh_config when it set one, and the
+// application's setting otherwise. Like OpenSSH's ConnectTimeout it covers
+// only the steps before authentication; waits after it keep the setting.
+func (catalog *hostCatalog) connectionTimeoutFor(host Host) time.Duration {
+	if options := host.SSHOptions; options != nil && options.ConnectTimeout != nil && *options.ConnectTimeout > 0 {
+		return time.Duration(*options.ConnectTimeout) * time.Second
+	}
+	return catalog.connectionTimeout
+}
+
 func (catalog *hostCatalog) keepAliveFor(host Host) sshconn.KeepAliveConfig {
 	options := host.SSHOptions
 	if options != nil && (options.ServerAliveInterval != nil || options.ServerAliveCountMax != nil) {
-		config := sshconn.KeepAliveConfig{UseTCP: host.interactiveOnly()}
+		config := sshconn.KeepAliveConfig{UseTCP: host.probesDisabled()}
 		if options.ServerAliveInterval != nil {
 			config.Interval = time.Duration(*options.ServerAliveInterval) * time.Second
 		} else {
@@ -681,7 +729,7 @@ func (catalog *hostCatalog) keepAliveFor(host Host) sshconn.KeepAliveConfig {
 		// dead. An interactive-only host uses the same count for its TCP
 		// keepalive.
 		count := 3
-		return sshconn.KeepAliveConfig{Interval: catalog.connectionKeepAlive, CountMax: &count, UseTCP: host.interactiveOnly()}
+		return sshconn.KeepAliveConfig{Interval: catalog.connectionKeepAlive, CountMax: &count, UseTCP: host.probesDisabled()}
 	}
 	return sshconn.KeepAliveConfig{}
 }
@@ -733,7 +781,7 @@ func decodeHosts(saved []savedHost, known map[string]uint32, next uint32) (hosts
 	hosts = make([]Host, 0, len(saved))
 	usedIDs := make(map[string]struct{}, len(saved))
 	for _, entry := range saved {
-		if entry.Label == "" || entry.Address == "" && entry.Protocol != "wsl" {
+		if entry.Label == "" || entry.Address == "" && entry.Protocol != "wsl" && entry.Protocol != "local" {
 			continue
 		}
 		id, kept := known[entry.ID]
@@ -745,8 +793,9 @@ func decodeHosts(saved []savedHost, known map[string]uint32, next uint32) (hosts
 			ID: id, CatalogID: entry.ID, Label: entry.Label, Group: strings.TrimSpace(entry.Group), Notes: restoredHostNotes(entry.Notes),
 			Address: entry.Address, User: entry.User, Port: entry.Port, System: sshconn.ParseRemoteSystem(entry.System),
 			ProbesAnswered: entry.ProbesAnswered,
+			ProbesRefused:  entry.ProbesRefused,
 		}
-		if !host.applyTransport(entry.savedTransport) || !validWSLEndpoint(host) {
+		if !host.applyTransport(entry.savedTransport) || !validLocalHostEndpoint(host) {
 			if !kept {
 				next--
 			}
@@ -952,6 +1001,7 @@ func catalogFromSavedKeeping(saved savedState, systemUser string, messages keyMe
 		agentHostMode: agentHostModeFromSaved(saved.AgentHostMode),
 	}
 	catalog.connectionTimeout, catalog.connectionKeepAlive = connectionTimes(saved)
+	catalog.acceptNewHostKeys = saved.SSHAcceptNewHostKeys
 	catalog.sshAgent = agentChoiceFromSaved(saved.SSHAgent, saved.SSHAgentPath)
 	catalog.indexHosts()
 	return catalog

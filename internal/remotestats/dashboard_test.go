@@ -10,8 +10,7 @@ import (
 
 func TestDashboardWindowsIntervalsReachTheRemoteScript(t *testing.T) {
 	for _, seconds := range []int{1, 2, 5, 10, 30, 60} {
-		command := WindowsCommand(seconds)
-		script := decodeWindowsCommand(t, command)
+		script := windowsMonitorScript(seconds)
 		if !strings.Contains(script, "Start-Sleep -Seconds "+strconv.Itoa(seconds)) {
 			t.Fatalf("interval %d fell back to another frequency", seconds)
 		}

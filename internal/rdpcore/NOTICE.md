@@ -16,19 +16,42 @@ Removed: `client/`, `display/`, `util/ppm.go`, and the protocol packages
 `audin`, `rdpdr`, `rdpecam`, `rdpsnd`, `urbdrc` (audio input, drive, printer,
 serial, parallel, smartcard, USB and camera redirection), with the options and
 code in `client.go` that used them, and `Dump*` debugging functions that wrote
-files. Audio output came back as a new `protocol/rdpsnd` package (PCM only)
-and microphone input as a new `protocol/audin` package (PCM only) after the
-copy was taken; see `docs/remote-desktop.md`.
+files. Audio output came back as a new `protocol/rdpsnd` package (PCM, and
+MP3 from xrdp) and microphone input as a new `protocol/audin` package (PCM only) after the
+copy was taken; see `docs/remote-desktop.md`. Drive redirection came back from
+upstream's `protocol/rdpdr` (the handshake and `disk.go`, without the printer,
+serial, parallel and smartcard devices), with the changes listed below.
 
 Changed:
 
+* After CredSSP, leave `INFO_AUTOLOGON` clear in the Client Info PDU.
+  Requesting automatic logon again can leave an existing Windows session
+  locked at "Please wait" on reconnect. Keep `INFO_LOGONNOTIFY` and the
+  credential fields unchanged.
 * Network characteristics auto-detection (MS-RDPBCGR 2.2.14): negotiate and join
   the MCS message channel, answer server RTT/bandwidth requests during licensing
   and the connected session, and expose the server's average RTT with its sample
   timestamp. No synthetic input, graphics probes or client polling are added.
   Continuous bandwidth measurements count normal slow-path, fast-path and
   virtual-channel PDU data after the security header and before decompression;
-  connect-time measurements count only their explicit payloads.
+  connect-time measurements count only their explicit payloads. Bandwidth
+  results report a timeDelta of at least 1 ms (the server divides byteCount by
+  it, and a sub-millisecond window otherwise reports 0), a continuous Stop with
+  no open window is answered with an untimed zero-byte result instead of
+  ending the session, and unknown or malformed message-channel PDUs are
+  ignored rather than treated as fatal.
+* The Client Info PDU carries this computer's time zone (`sec.EncodeTimeZone`:
+  the bias, and the daylight saving rules as they fall this year) where
+  upstream sent zeros, which a server that redirects the client's time zone
+  took for UTC. `Options.TimeZone` gives the zone as it is at each connection
+  (Go's `time.Local` is the one the process started in).
+* The Client Info PDU sends an alternate shell (`Options.AlternateShell`,
+  `sec.ClientInfo.AlternateShell`): `cbAlternateShell` is the UTF-16LE byte
+  length without the null terminator, followed by the string and its null
+  terminator; upstream hard-coded both `cbAlternateShell` and `cbWorkingDir` to
+  zero. Bastion hosts that hand out one-time single sign-on credentials through
+  this field need it. `ValidAlternateShell` refuses a multi-line value or one
+  longer than the field's 32767 UTF-16 code units before connecting.
 * `Options.Dial`, `Options.VerifyCertificate`: the connection comes from the
   caller (SSH tunnel, proxy) and the server's certificate is passed to the caller
   before any credential is sent, instead of `net.DialTimeout` and a blanket
@@ -50,6 +73,13 @@ Changed:
   password is kept: Windows Server 2012 and other old CredSSP peers close on
   handshake mismatches as well. Upstream made 14 logon attempts for one wrong
   password, which locks an account out.
+* A server redirection that names no password logs on with the user's own while
+  the account stays the user's (none named, or the same one), as FreeRDP does,
+  and for any other account with the password `Options.AskRedirectPassword`
+  returns. What a redirection leaves out comes from the account the hop before
+  it logged on as, with the password a redirection sent for that account. Upstream sent no user name or password in the first case and an
+  empty password in the second, where FreeRDP sends the user's own password to
+  whichever account the server names.
 * CredSSP can reconnect once with raw NTLM tokens when SPNEGO negotiation fails
   before credentials are sent, for older WinPR servers. Raw NTLM keeps TLS,
   NTLMv2 MIC/channel binding and public-key verification, but does not consume
@@ -133,3 +163,85 @@ Changed:
   every tile a server sent uncompressed was drawn upside down. Servers do that
   for 64x64 tiles run-length coding cannot shrink, such as a remote desktop shown
   inside the session (issue #1932).
+* DRDYNVC answers at most version 2: version 3 lets the server send compressed
+  dynamic channel data, which `protocol/dvc` does not decompress, and upstream
+  answered 3 and dropped such data. A channel the server closes is answered
+  with a close of its own (MS-RDPEDYC 3.2.5.2), so it can be opened again.
+* FIPS is not offered in the client security data under Standard RDP Security:
+  `protocol/sec` has no 3DES and no 16-byte FIPS security header, so a server
+  that chose it could not be read. Under TLS and NLA it is still offered, as
+  mstsc does, for servers whose encryption level is FIPS Compliant.
+  `sec.NewRDPCrypto` refuses the FIPS method instead of deriving RC4.
+* NSCodec with chroma subsampling pads luma rows to a multiple of 8 and sizes the
+  chroma planes from that padded width (MS-RDPNSC 3.1.8.1.3, as FreeRDP does);
+  upstream used the unpadded width, which skewed any bitmap whose width was not
+  a multiple of 8.
+* `protocol/rdpdr` (drive redirection, restored from upstream; each change is
+  marked "Motty" in the code):
+  * Paths are opened through an `os.Root`, which confines them, symlinks
+    included, to the shared directory when the file is opened. Upstream checked
+    them with `filepath.EvalSymlinks` first and opened them by name after, and
+    only lexically when the parent did not exist yet. An absolute symlink is
+    treated as leading out of the share.
+  * A directory marked for deletion is removed with `Remove`, and marking one
+    that holds anything answers `STATUS_DIRECTORY_NOT_EMPTY`. Upstream used
+    `RemoveAll`, so `rmdir` on a non-empty directory deleted everything in it
+    on the client.
+  * A missing file is `STATUS_NO_SUCH_FILE`, as FreeRDP answers. xrdp turns
+    upstream's `STATUS_OBJECT_NAME_NOT_FOUND` into EIO, so no file could be
+    created on the drive.
+  * A rename honours `ReplaceIfExists` (upstream replaced the target
+    regardless), takes a name that finds the file itself (a change of case on a
+    case-insensitive file system) for no collision, and closes every handle on
+    the file or under the directory around the rename, which Windows needs;
+    those handles follow it to the new name (upstream's kept the old one).
+  * The volume reports the shared directory's real size and free space
+    (upstream: a fixed 4 GiB with 2 GiB free) and the file system "NTFS"
+    (upstream: FAT32, whose 4 GiB file limit Windows then applies).
+  * FILETIME values of -1 and -2 (and any other negative one) leave a time
+    unchanged, and converting a late one no longer overflows.
+  * A read returns at most 16 MiB (upstream allocated the server's Length, up to
+    4 GiB); a read at the end is an empty success; every failure carries its
+    Length field; `FileAllocationInformation` is supported, and
+    `FileBasicInformation` sets the times.
+  * The handshake answers Server Core Capability Request with the Client Core
+    Capability Response at once, as FreeRDP does; upstream waited for Client
+    ID Confirm first, which Windows never sends until it has seen that
+    response, so the handshake deadlocked and the drive was never announced.
+    The client version is negotiated from the server's version (major up to 1,
+    minor up to 13). The drive capability is returned only when the server
+    announced one and drives are configured, the device list is sent once
+    after User Logged On (or after Client ID Confirm on an RDP 5.1 server, or
+    when User Logged On arrived first), and an empty device list is never sent.
+    A Server Announce starts the handshake over, so one run answers once.
+  * A drive's full name is announced in `DeviceData` as UTF-8 (what Windows
+    displays), with the characters Windows refuses in a drive name replaced
+    by `_`; the 7-character `PreferredDosName` that xrdp and older Windows
+    read is taken from the name's leading ASCII letters, digits, spaces, `_`,
+    `-` and `.` (`motty` when there are none). Upstream sent ASCII only and
+    could put forbidden or non-ASCII bytes in `PreferredDosName`, which makes
+    Windows refuse the drive.
+  * A search pattern longer than a file name (255 characters) is refused;
+    I/O requests waiting for the worker are bounded in number as well as in
+    bytes; every completion carries the body its request's response has
+    (upstream sent none for a lock, an unknown request or device).
+  * A handle that lost its file (a reopen after a rename failed) still
+    deletes it on close.
+  * A file that is read-only on this computer opens read-only for
+    `FILE_OPEN_IF` as for `FILE_OPEN` (upstream refused it), but only for a
+    request that asks for no write access (upstream's `FILE_OPEN` fell back
+    for any). Its read-only attribute can be set and cleared through
+    `FileBasicInformation` (the owner's write permission); it can be deleted
+    either way, as on Unix, when its directory can be written; otherwise, or
+    when it opened read-only for another reason (a read-only file system, a
+    file in use), the delete is refused when it is asked for. Drives are announced in order
+    of device ID.
+  * A read-only drive refuses delete-on-close; `FILE_OVERWRITE` needs the file
+    to exist; a missing parent directory is not created.
+  * Patterns match `[` and `\` literally and understand the DOS wildcards
+    `<`, `>` and `"` that Windows sends (upstream: `filepath.Match`, so `dir
+    *.txt` from cmd found nothing), and the root lists no `..`.
+  * I/O requests run on a goroutine of their own, from a copy of their bytes,
+    so a slow disk does not hold up the receive loop; files are closed when the
+    connection ends, and nothing is sent after `Close`, so a completion
+    finished late cannot reach the next connection.

@@ -27,6 +27,9 @@ func (state *State) ensureRemoteMaps() {
 	if view.groupExpanded == nil {
 		view.groupExpanded = make(map[string]bool)
 	}
+	if view.resourceExpanded == nil {
+		view.resourceExpanded = make(map[string]bool)
+	}
 }
 
 func (state *State) containerMatchesActiveFilter(c remotetools.Container) bool {
@@ -34,11 +37,15 @@ func (state *State) containerMatchesActiveFilter(c remotetools.Container) bool {
 	if view.tab != remoteContainers {
 		return true
 	}
-	if view.containerFilter == containerFilterRunning && !c.Running() {
-		return false
-	}
-	if view.containerFilter == containerFilterStopped && c.Running() {
-		return false
+	return remoteContainerMatchesFilter(view.containerFilter, c)
+}
+
+func remoteContainerMatchesFilter(filter remoteContainerFilter, c remotetools.Container) bool {
+	switch filter {
+	case containerFilterRunning:
+		return c.Running()
+	case containerFilterStopped:
+		return !c.Running()
 	}
 	return true
 }
@@ -288,6 +295,12 @@ func (state *State) pruneStaleCheckedKeys() {
 func (state *State) toggleRemoteRowExpand(key string, kind remoteRowKind) {
 	state.ensureRemoteMaps()
 	view := &state.remote
+	if kind == remoteRowResourceGroup {
+		groupKey := state.resourceGroupKey(key)
+		view.resourceExpanded[groupKey] = !view.resourceExpanded[groupKey]
+		state.rebuildRemoteRows()
+		return
+	}
 	if kind == remoteRowComposeProject {
 		view.composeExpanded[key] = !view.composeExpanded[key]
 		state.rebuildRemoteRows()
@@ -429,7 +442,7 @@ func (state *State) confirmRemoteRemoveContainer(container remotetools.Container
 			state.restoreRemoteToolsSurface()
 			state.runRemoteAction(fmt.Sprintf(m.RemoteActionDoneFmt, m.RemoteRemove+" "+container.Name), func(ctx context.Context, runner remotetools.Runner) error {
 				return remotetools.Do(ctx, runner, action, container.ID)
-			})
+			}, remoteContainerPendingKey(container.ID))
 			return ""
 		},
 		cancel: back,
@@ -469,8 +482,12 @@ func (state *State) runOrConfirmBatchContainers(action remotetools.Action) {
 			anyRunning = true
 		}
 	}
+	keys := make([]string, len(targets))
+	for index, target := range targets {
+		keys[index] = remoteContainerPendingKey(target.ID)
+	}
 	execute := func(state *State, act remotetools.Action) {
-		state.runRemoteBatch(func(ctx context.Context, runner remotetools.Runner) remotetools.BatchResult {
+		state.runRemoteBatch(keys, func(ctx context.Context, runner remotetools.Runner) remotetools.BatchResult {
 			return remotetools.BatchContainerAction(ctx, runner, act, targets)
 		})
 	}
@@ -512,10 +529,18 @@ func (state *State) confirmBatchRemoveResources() {
 		state.remote.status, state.remote.failed = m.RemoteNeedSelection, true
 		return
 	}
-	if state.remote.tab == remoteImages {
+	if state.remote.tab == remoteImages || state.remote.tab == remoteVolumes {
 		for _, resource := range targets {
 			if resource.InUse {
-				state.remote.status, state.remote.failed = m.RemoteImageInUseRemove, true
+				if state.remote.tab == remoteVolumes {
+					state.remote.status, state.remote.failed = m.RemoteVolumeInUseRemove, true
+				} else {
+					state.remote.status, state.remote.failed = m.RemoteImageInUseRemove, true
+				}
+				return
+			}
+			if resource.VolumeUsageError != nil {
+				state.remote.status, state.remote.failed = state.volumeUsageErrorText(resource.VolumeUsageError), true
 				return
 			}
 		}
@@ -528,12 +553,17 @@ func (state *State) confirmBatchRemoveResources() {
 		}
 		names = append(names, label)
 	}
+	tab := state.remote.tab
+	keys := make([]string, len(targets))
+	for index, target := range targets {
+		keys[index] = remoteResourcePendingKey(tab, target.Key)
+	}
 	state.confirmRemote(
 		fmt.Sprintf(m.RemoteConfirmBatchTitleFmt, m.RemoteRemove, len(targets)),
 		fmt.Sprintf(m.RemoteConfirmBatchDescFmt, summarizeNames(names, 5)),
 		m.RemoteRemove,
 		func(state *State) {
-			state.runRemoteBatch(func(ctx context.Context, runner remotetools.Runner) remotetools.BatchResult {
+			state.runRemoteBatch(keys, func(ctx context.Context, runner remotetools.Runner) remotetools.BatchResult {
 				return remotetools.BatchRemoveResources(ctx, runner, kind, targets)
 			})
 		},
@@ -555,21 +585,25 @@ func (state *State) confirmBatchProcessSignal(signal remotetools.Signal) {
 	for _, p := range targets {
 		names = append(names, fmt.Sprintf("PID %d (%s)", p.PID, shortCommand(p.Command)))
 	}
+	keys := make([]string, len(targets))
+	for index, target := range targets {
+		keys[index] = remoteProcessPendingKey(remotetools.ProcessKey(target))
+	}
 	state.confirmRemote(
 		fmt.Sprintf(m.RemoteConfirmBatchTitleFmt, label, len(targets)),
 		fmt.Sprintf(m.RemoteConfirmBatchDescFmt, summarizeNames(names, 4)),
 		label,
 		func(state *State) {
-			state.runRemoteBatch(func(ctx context.Context, runner remotetools.Runner) remotetools.BatchResult {
+			state.runRemoteBatch(keys, func(ctx context.Context, runner remotetools.Runner) remotetools.BatchResult {
 				return remotetools.BatchSignalProcesses(ctx, runner, targets, signal)
 			})
 		},
 	)
 }
 
-func (state *State) runRemoteBatch(work func(context.Context, remotetools.Runner) remotetools.BatchResult) {
+func (state *State) runRemoteBatch(keys []string, work func(context.Context, remotetools.Runner) remotetools.BatchResult) {
 	view := &state.remote
-	if view.stale || view.loading || view.collectedAt.IsZero() {
+	if view.stale || view.collectedAt.IsZero() {
 		view.status, view.failed = state.messages.Tools.RemoteRefreshRequired, true
 		return
 	}
@@ -577,9 +611,12 @@ func (state *State) runRemoteBatch(work func(context.Context, remotetools.Runner
 	if !ok {
 		return
 	}
-	view.serial++
-	serial, tab, sourceID := view.serial, view.tab, session.ID
-	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
+	token := state.beginRemoteAction(keys)
+	if token == 0 {
+		return
+	}
+	tab, sourceID, dockerContext := view.tab, session.ID, view.dockerContext
+	view.failed, view.status = false, state.messages.Tools.RemoteLoading
 	runner := state.remoteCommandRunner(session)
 	go func() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout*2)
@@ -587,7 +624,14 @@ func (state *State) runRemoteBatch(work func(context.Context, remotetools.Runner
 		result := work(ctx, runner)
 		state.postRemoteToolsUpdate(func(state *State) {
 			view := &state.remote
-			if view.serial != serial || view.session != sourceID || view.tab != tab || !state.remoteToolsVisible() {
+			state.endRemoteAction(keys, token)
+			if view.session != sourceID || view.dockerContext != dockerContext {
+				return
+			}
+			if view.tab != tab || !state.remoteToolsVisible() {
+				if state.remoteToolsVisible() && view.tab != tab {
+					view.tabCache[tab] = remoteTabCache{}
+				}
 				return
 			}
 			m := state.messages.Tools
@@ -606,8 +650,8 @@ func (state *State) runRemoteBatch(work func(context.Context, remotetools.Runner
 					note += " " + state.remoteErrorText(firstErr)
 				}
 			}
-			state.refreshRemoteTools()
-			view.note = note
+			state.requestRemoteRefresh(false)
+			state.setRemoteActionNote(note)
 		})
 	}()
 }
@@ -635,9 +679,13 @@ func (state *State) runPruneAction(target remotetools.PruneTarget) {
 	if !ok {
 		return
 	}
-	view.serial++
-	serial, tab, sourceID := view.serial, view.tab, session.ID
-	view.loading, view.failed, view.status = true, false, state.messages.Tools.RemoteLoading
+	keys := []string{remotePrunePendingKey}
+	token := state.beginRemoteAction(keys)
+	if token == 0 {
+		return
+	}
+	tab, sourceID, dockerContext := view.tab, session.ID, view.dockerContext
+	view.failed, view.status = false, state.messages.Tools.RemoteLoading
 	runner := state.remoteCommandRunner(session)
 	go func() {
 		ctx, cancel := context.WithTimeout(state.remoteToolsContext(), remoteTimeout*2)
@@ -645,11 +693,18 @@ func (state *State) runPruneAction(target remotetools.PruneTarget) {
 		res, err := remotetools.Prune(ctx, runner, target)
 		state.postRemoteToolsUpdate(func(state *State) {
 			view := &state.remote
-			if view.serial != serial || view.session != sourceID || view.tab != tab || !state.remoteToolsVisible() {
+			state.endRemoteAction(keys, token)
+			if view.session != sourceID || view.dockerContext != dockerContext {
+				return
+			}
+			if view.tab != tab || !state.remoteToolsVisible() {
+				if state.remoteToolsVisible() && view.tab != tab {
+					view.tabCache[tab] = remoteTabCache{}
+				}
 				return
 			}
 			if err != nil {
-				view.loading, view.failed, view.status = false, true, state.remoteErrorText(err)
+				view.failed, view.status = true, state.remoteErrorText(err)
 				return
 			}
 			m := state.messages.Tools
@@ -657,9 +712,8 @@ func (state *State) runPruneAction(target remotetools.PruneTarget) {
 			if res.Reclaimed != "" {
 				note = fmt.Sprintf(m.RemotePruneDoneFmt, res.Reclaimed)
 			}
-			view.loading = false
-			state.refreshRemoteToolsExplicit()
-			view.note = note
+			state.requestRemoteRefresh(true)
+			state.setRemoteActionNote(note)
 		})
 	}()
 }
@@ -682,7 +736,7 @@ func (state *State) askRenameContainer() {
 			state.restoreRemoteToolsSurface()
 			state.runRemoteAction(fmt.Sprintf(m.RemoteActionDoneFmt, m.RemoteRename+" "+name), func(ctx context.Context, runner remotetools.Runner) error {
 				return remotetools.RenameContainer(ctx, runner, container.ID, name)
-			})
+			}, remoteContainerPendingKey(container.ID))
 			return ""
 		},
 		cancel: back,
@@ -708,7 +762,7 @@ func (state *State) askTagImage() {
 			state.restoreRemoteToolsSurface()
 			state.runRemoteAction(fmt.Sprintf(m.RemoteActionDoneFmt, m.RemoteImageTag+" "+target), func(ctx context.Context, runner remotetools.Runner) error {
 				return remotetools.TagImage(ctx, runner, image.Key, target)
-			})
+			}, remoteResourcePendingKey(remoteImages, image.Key))
 			return ""
 		},
 		cancel: back,

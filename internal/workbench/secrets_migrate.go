@@ -86,6 +86,11 @@ func (state *State) migrateSecretsToHosts(force bool) {
 		done()
 		return
 	}
+	// Reading the old names needs the vault's key. A locked store is migrated
+	// when the key is loaded on demand (see loadVaultIdentities).
+	if !vaultFile.KeyLoaded() {
+		return
+	}
 	names, err := vaultFile.Names()
 	if err != nil {
 		return
@@ -131,7 +136,7 @@ func (state *State) migrateSecretsToHosts(force bool) {
 			continue
 		}
 		user, address, port, ok := parseLegacyEndpoint(strings.TrimPrefix(name, prefix))
-		if !ok || user == vncAccount || strings.HasPrefix(user, rdpAccountPrefix) || slices.Contains(consumed, name) {
+		if !ok || user == vncAccount || user == spiceAccount || strings.HasPrefix(user, rdpAccountPrefix) || slices.Contains(consumed, name) {
 			continue
 		}
 		adhoc := Host{Protocol: protocolSSH, Address: address, User: user, Port: port}

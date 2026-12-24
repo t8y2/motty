@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/vivaui/viva/gfx"
-	"io/fs"
 	"motty/internal/configstore"
-	"os"
 	"strings"
 	"time"
 
@@ -19,6 +17,9 @@ import (
 	"motty/internal/cloudsync"
 	"motty/internal/gist"
 	"motty/internal/i18n"
+	"motty/internal/knownhosts"
+	"motty/internal/sshconn"
+	"motty/internal/syncrelay"
 	"motty/internal/vault"
 	"motty/internal/webdav"
 )
@@ -57,11 +58,12 @@ const (
 	backupPasswordSecret = "backup:password"
 	defaultSyncPath      = "motty/backup.mottybak"
 	syncTimeout          = 90 * time.Second
-	beforeRestoreSuffix  = ".before-restore"
 )
 
-// savedSync is the cloud service in the state file: WebDAV by default, or the
-// one Kind names. Its passwords and tokens are in the saved-passwords vault.
+// savedSync is the cloud service the installation syncs with: WebDAV by
+// default, or the one Kind names. It is kept as an installation record so
+// every window, and every browser using a relay, sees the same account; its
+// passwords and tokens are in the saved-passwords vault.
 type savedSync struct {
 	Kind     string         `json:"kind,omitempty"` // "" is WebDAV
 	URL      string         `json:"url"`
@@ -221,6 +223,7 @@ func (state *State) backupDocument() (backup.Document, error) {
 	if err != nil {
 		return backup.Document{}, err
 	}
+	records = withoutDeviceRecords(records)
 	snapshot := state.snapshot()
 	toolbarIndex := -1
 	for index, record := range records {
@@ -254,9 +257,11 @@ func (state *State) backupDocument() (backup.Document, error) {
 	for _, entry := range snapshot.Shortcuts {
 		document.ShortcutPreferences.Shortcuts = append(document.ShortcutPreferences.Shortcuts, backup.Shortcut{Action: entry.Action, Key: entry.Key, Modifiers: entry.Modifiers})
 	}
-	if data, err := os.ReadFile(state.options.KnownHostsPath); err == nil {
-		document.KnownHosts = string(data)
+	data, err := knownhosts.New(state.options.KnownHostsPath).Read()
+	if err != nil {
+		return backup.Document{}, err
 	}
+	document.KnownHosts = string(data)
 	if opened := state.secrets.vault; opened != nil {
 		secrets, err := opened.Export()
 		if err != nil {
@@ -381,13 +386,6 @@ func (state *State) applyBackupScope(document backup.Document, scope syncScope) 
 	if err != nil {
 		return 0, backup.ErrNotBackup
 	}
-	data, err := state.config.Snapshot()
-	if err != nil {
-		return 0, err
-	}
-	if err := keepBeforeRestore(state.options.StatePath, data); err != nil {
-		return 0, err
-	}
 	current, _, err := state.config.Load()
 	if err != nil {
 		return 0, err
@@ -415,7 +413,7 @@ func (state *State) applyBackupScope(document backup.Document, scope syncScope) 
 			change.Delete = append(change.Delete, key)
 		}
 	}
-	if _, err := state.config.Commit(change); err != nil {
+	if _, err := state.config.Restore(change); err != nil {
 		return 0, err
 	}
 	if err := state.reloadShared(); err != nil {
@@ -443,17 +441,22 @@ func (state *State) applyBackupScope(document backup.Document, scope syncScope) 
 		}
 	}
 	if opened != nil {
-		secretsSet := false
+		var changes []vault.Change
+		storedKeysChanged := false
 		for _, secret := range document.Secrets {
 			if secret.Deleted || excludedFromBackup(secret.Name) || !scope.allowsSecret(secret.Name) {
 				continue
 			}
-			if err := opened.Set(secret.Name, secret.Value); err != nil {
-				return len(state.hosts), &partialRestoreError{fmt.Sprintf(state.messages.Tools.BackupSecretsFailedFmt, state.vaultErrorText(err))}
-			}
-			secretsSet = true
+			changes = append(changes, vault.Change{Name: secret.Name, Value: secret.Value})
+			storedKeysChanged = storedKeysChanged || sshconn.IsStoredKey(secret.Name)
 		}
-		if secretsSet || len(scope.excluded) == 0 {
+		if err := opened.Apply(changes); err != nil {
+			return len(state.hosts), &partialRestoreError{fmt.Sprintf(m.BackupSecretsFailedFmt, state.vaultErrorText(err))}
+		}
+		if storedKeysChanged {
+			state.reloadStoredIdentities()
+		}
+		if len(changes) > 0 || len(scope.excluded) == 0 {
 			// A backup made before secrets were kept under hosts has them under logins.
 			// A restore of everything keeps doing this even when the backup carries no
 			// password; a partial restore only when it actually wrote one.
@@ -463,52 +466,10 @@ func (state *State) applyBackupScope(document backup.Document, scope syncScope) 
 	return len(state.hosts), incomplete
 }
 
-// keepBeforeRestore writes the state file as it was to <state>.before-restore.
-// A copy already there is the state before an earlier restore, which a second
-// restore must not destroy (the second copy is the first restore's result), so
-// it is moved aside under the time it was written.
-func keepBeforeRestore(statePath string, data []byte) error {
-	target := statePath + beforeRestoreSuffix
-	if info, err := os.Stat(target); err == nil {
-		aside := target + "." + info.ModTime().UTC().Format("20060102T150405.000000")
-		if err := os.Rename(target, aside); err != nil {
-			return err
-		}
-	}
-	return writeFileAtomic(target, data)
-}
-
 // mergeKnownHosts adds the backup's trusted keys that this computer lacks;
 // what it already trusts stays.
 func (state *State) mergeKnownHosts(incoming string) error {
-	if strings.TrimSpace(incoming) == "" {
-		return nil
-	}
-	current, err := os.ReadFile(state.options.KnownHostsPath)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	have := map[string]bool{}
-	for _, line := range strings.Split(string(current), "\n") {
-		have[strings.TrimSpace(line)] = true
-	}
-	merged := strings.TrimRight(string(current), "\n")
-	added := false
-	for _, line := range strings.Split(incoming, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || have[line] {
-			continue
-		}
-		if merged != "" {
-			merged += "\n"
-		}
-		merged += line
-		have[line], added = true, true
-	}
-	if added {
-		return writeFileAtomic(state.options.KnownHostsPath, []byte(merged+"\n"))
-	}
-	return nil
+	return knownhosts.New(state.options.KnownHostsPath).Merge(incoming)
 }
 
 // --- file backup ---------------------------------------------------------
@@ -541,12 +502,25 @@ func (state *State) runExportBackup(form *formDialog) string {
 	if err != nil {
 		return state.backupErrorText(err)
 	}
-	path, err := state.options.SaveFile(app.SaveFileOptions{
+	options := app.SaveFileOptions{
 		Title:            m.BackupSaveTitle,
 		SuggestedName:    "motty-" + state.options.WallNow().Format("20060102") + ".mottybak",
 		DefaultExtension: "mottybak",
 		Filters:          []app.FileFilter{{Name: "Motty backup", Pattern: "*.mottybak"}},
-	})
+	}
+	if state.options.SaveTo != nil {
+		// A page's save dialog answers through a Promise, so the form closes
+		// now and the sealed copy is written when the browser names the file.
+		if err := state.options.SaveTo(options, func(sink *app.FileSink, err error) {
+			state.aiPost(func(state *State) {
+				state.finishBackupExport(sink, sealed, err)
+			})
+		}); err != nil {
+			return fmt.Sprintf(m.BackupFailedFmt, err)
+		}
+		return ""
+	}
+	path, err := state.options.SaveFile(options)
 	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
 		return ""
 	}
@@ -560,59 +534,88 @@ func (state *State) runExportBackup(form *formDialog) string {
 	return ""
 }
 
+// finishBackupExport writes the sealed copy into the file the page chose, or
+// reports why it could not.
+func (state *State) finishBackupExport(sink *app.FileSink, sealed []byte, err error) {
+	m := state.messages.Tools
+	if errors.Is(err, app.ErrCanceled) {
+		return
+	}
+	if err != nil || sink == nil {
+		if err == nil {
+			err = errors.New("the save dialog gave no file")
+		}
+		state.showActionFailure(m.BackupSaveTitle, err, fmt.Sprintf(m.BackupFailedFmt, err))
+		return
+	}
+	if err := sink.Write(sealed, func(writeErr error) {
+		state.aiPost(func(state *State) {
+			if writeErr != nil {
+				_ = sink.Abort(func(error) {})
+				state.showActionFailure(m.BackupSaveTitle, writeErr, fmt.Sprintf(m.BackupFailedFmt, writeErr))
+				return
+			}
+			_ = sink.Close(func(closeErr error) {
+				if closeErr != nil {
+					state.aiPost(func(state *State) {
+						state.showActionFailure(m.BackupSaveTitle, closeErr, fmt.Sprintf(m.BackupFailedFmt, closeErr))
+					})
+					return
+				}
+				state.aiPost(func(state *State) {
+					state.status = fmt.Sprintf(m.BackupSavedFmt, sink.Name())
+				})
+			})
+		})
+	}); err != nil {
+		state.showActionFailure(m.BackupSaveTitle, err, fmt.Sprintf(m.BackupFailedFmt, err))
+	}
+}
+
 func (state *State) openRestoreBackup() {
 	m := state.messages.Tools
 	if len(state.sessions) > 0 {
 		state.showActionWarning(m.BackupRestoreTitle, m.BackupErrSessions)
 		return
 	}
-	paths, err := state.options.OpenFiles(app.OpenFileOptions{
+	state.pickFileContentLimited(app.OpenFileOptions{
 		Title:   m.BackupPickerTitle,
 		Filters: []app.FileFilter{{Name: "Motty backup", Pattern: "*.mottybak"}},
-	})
-	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
-	}
-	if err != nil {
-		state.showActionFailure(m.BackupRestoreTitle, err, state.messages.ActionFeedback.FilePickerFailed)
-		return
-	}
-	info, err := os.Stat(paths[0])
-	if err == nil && info.Size() > backup.MaxSize {
-		err = backup.ErrTooLarge
-	}
-	var data []byte
-	if err == nil {
-		data, err = os.ReadFile(paths[0])
-	}
-	if err != nil {
-		detail := state.messages.ActionFeedback.ReadFailed
-		if errors.Is(err, backup.ErrTooLarge) {
-			detail = state.messages.ActionFeedback.BackupTooLarge
+	}, backup.MaxSize, func(_ string, data []byte, tooLarge bool, err error) {
+		switch {
+		case errors.Is(err, app.ErrCanceled):
+			return
+		case tooLarge:
+			state.showFileReadFailure(m.BackupRestoreTitle, backup.ErrTooLarge, state.messages.ActionFeedback.BackupTooLarge)
+			return
+		case isPickedFileReadError(err):
+			state.showFileReadFailure(m.BackupRestoreTitle, err, state.messages.ActionFeedback.ReadFailed)
+			return
+		case err != nil:
+			state.showActionFailure(m.BackupRestoreTitle, err, state.messages.ActionFeedback.FilePickerFailed)
+			return
 		}
-		state.showFileReadFailure(m.BackupRestoreTitle, err, detail)
-		return
-	}
-	state.openForm(formDialog{
-		title: m.BackupRestoreTitle, description: m.BackupRestoreDescription, submit: m.BackupRestoreConfirm, danger: true,
-		run: func(state *State, form *formDialog) string {
-			document, err := backup.Open(data, form.value(0))
-			if err != nil {
-				return state.backupErrorText(err)
-			}
-			hosts, err := state.applyBackup(document)
-			var partial *partialRestoreError
-			switch {
-			case errors.As(err, &partial):
-				state.status = partial.message
-			case err != nil:
-				return state.backupErrorText(err)
-			default:
-				state.status = fmt.Sprintf(state.messages.Tools.BackupRestoredFmt, hosts)
-			}
-			return ""
-		},
-	}, formField{label: m.BackupPassword, secure: true})
+		state.openForm(formDialog{
+			title: m.BackupRestoreTitle, description: m.BackupRestoreDescription, submit: m.BackupRestoreConfirm, danger: true,
+			run: func(state *State, form *formDialog) string {
+				document, err := backup.Open(data, form.value(0))
+				if err != nil {
+					return state.backupErrorText(err)
+				}
+				hosts, err := state.applyBackup(document)
+				var partial *partialRestoreError
+				switch {
+				case errors.As(err, &partial):
+					state.status = partial.message
+				case err != nil:
+					return state.backupErrorText(err)
+				default:
+					state.status = fmt.Sprintf(state.messages.Tools.BackupRestoredFmt, hosts)
+				}
+				return ""
+			},
+		}, formField{label: m.BackupPassword, secure: true})
+	})
 }
 
 // --- WebDAV --------------------------------------------------------------
@@ -711,6 +714,9 @@ func (state *State) syncLogin(retry func(), quiet bool) (store cloudsync.Store, 
 		}
 		return nil, "", false
 	}
+	if browserPlatform() && state.sync.kind == syncGist && state.sync.gist.cli {
+		return fail(m.GistErrFields)
+	}
 	if !state.sync.configured() || opened == nil {
 		return fail(m.SyncErrNeedsVault)
 	}
@@ -721,6 +727,23 @@ func (state *State) syncLogin(retry func(), quiet bool) (store cloudsync.Store, 
 		}
 		state.openVaultUnlock(nil, retry)
 		return nil, "", false
+	}
+	if quiet {
+		switch err := state.tryLoadVaultIdentities(); {
+		case errors.Is(err, vault.ErrKeystoreLocked):
+			// A background sync must not show an unlock prompt. It runs when
+			// the user unlocks the store for something else.
+			state.sync.waitingForVault = true
+			state.sync.err, state.sync.runText = "", ""
+			return nil, "", false
+		case err != nil && !errors.Is(err, vault.ErrUnavailable):
+			return fail(fmt.Sprintf(m.SyncFailedFmt, state.vaultErrorText(err)))
+		}
+		if !opened.KeyLoaded() {
+			return fail(state.sync.fieldsError(m))
+		}
+	} else if err := state.loadVaultIdentities(); err != nil {
+		return fail(fmt.Sprintf(m.SyncFailedFmt, state.vaultErrorText(err)))
 	}
 	var secret string
 	foundSecret := true // a service with no secret (the GitHub CLI login) has none to miss
@@ -812,7 +835,7 @@ func (state *State) runWebdavFormTest(form *formDialog) string {
 		}
 		password = secret
 	}
-	client, err := webdav.New(webdav.Config{URL: address, User: user, Password: password, Path: path, AllowInsecureHTTP: form.checked}, nil)
+	client, err := openSyncStore(syncrelay.Config{DAV: &webdav.Config{URL: address, User: user, Password: password, Path: path, AllowInsecureHTTP: form.checked}})
 	if err != nil {
 		return webdavAddressError(m, err)
 	}
@@ -820,7 +843,13 @@ func (state *State) runWebdavFormTest(form *formDialog) string {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 		defer cancel()
-		err := client.Prepare(ctx)
+		preparer, ok := client.(interface{ Prepare(context.Context) error })
+		var err error
+		if ok {
+			err = preparer.Prepare(ctx)
+		} else {
+			err = client.Test(ctx)
+		}
 		state.aiPost(func(state *State) { state.finishFormTest(serial, err) })
 	}()
 	return ""
@@ -1000,15 +1029,19 @@ func (state *State) clickBackupSettings(id gfx.ID) bool {
 // toggleSyncCategory opens or closes one kind of content for this computer. The
 // choice is local: closing never deletes anything here or on the server, and
 // opening asks for a sync so that what was held back is exchanged soon.
-func (state *State) toggleSyncCategory(category syncCategory) {
+func (state *State) toggleSyncCategory(category syncCategory) bool {
 	state.syncScope = state.syncScope.toggled(category)
 	if state.syncScope.allows(category) {
 		state.sync.err, state.sync.retries, state.sync.runText = "", 0, ""
 	}
-	state.save()
+	if !state.saveResult() {
+		state.syncScope = state.syncScope.toggled(category)
+		return false
+	}
 	if state.syncScope.allows(category) {
 		state.scheduleSync()
 	}
+	return true
 }
 
 // syncTexts keeps the two descriptions of the cloud rows up to date; they are
@@ -1041,36 +1074,48 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 	m := state.messages.Tools
 	row, run := state.syncTexts()
 	page.groups(func() {
-		page.group(m.BackupGroupFile, func() {
-			page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
-				components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonOutline},
-			)
-		})
+		switch state.settingsSubTab() {
+		case settingsTabBackupScope:
+			page.group(m.SyncScopeGroup, func() {
+				page.hintRow(m.SyncScopeDescription)
+				for index, category := range syncCategories {
+					label, description := state.syncCategoryText(category)
+					page.toggleRow(label, description, state.syncScope.allows(category), hitSyncCategories.At(index))
+				}
+			})
+			return
+		case settingsTabBackupFile:
+			page.group(m.BackupGroupFile, func() {
+				page.actionRow(m.BackupExportRow, m.BackupExportDescription, false,
+					components.ButtonAction{ID: hitBackupExport, Label: m.BackupExport, Variant: components.ButtonDefault},
+					components.ButtonAction{ID: hitBackupRestore, Label: m.BackupRestore, Variant: components.ButtonDefault},
+				)
+			})
+			return
+		}
 		page.group(m.BackupGroupSync, func() {
 			// The services are seven buttons: in a narrow card they fold under one
 			// another instead of leaving the card.
 			page.actionRowFlow(m.SyncRow, row, false,
-				components.ButtonAction{ID: hitSyncConfigure, Label: m.SyncConfigure, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureS3, Label: m.SyncConfigureS3, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGist, Label: m.SyncConfigureGist, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGitee, Label: m.SyncConfigureGitee, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGitea, Label: m.SyncConfigureGitea, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncConfigureCNB, Label: m.SyncConfigureCNB, Variant: components.ButtonOutline},
-			)
-			page.toggleRow(m.SyncAuto, m.SyncAutoDescription, !state.sync.manual, hitSyncAuto)
-			page.actionRowWrap(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
-				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonOutline},
+				components.ButtonAction{ID: hitSyncConfigure, Label: m.SyncConfigure, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureS3, Label: m.SyncConfigureS3, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureGist, Label: m.SyncConfigureGist, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureGitee, Label: m.SyncConfigureGitee, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureGitea, Label: m.SyncConfigureGitea, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncConfigureCNB, Label: m.SyncConfigureCNB, Variant: components.ButtonDefault},
 			)
 		})
-		page.group(m.SyncScopeGroup, func() {
-			page.hintRow(m.SyncScopeDescription)
-			for index, category := range syncCategories {
-				label, description := state.syncCategoryText(category)
-				page.toggleRow(label, description, state.syncScope.allows(category), hitSyncCategories.At(index))
-			}
+		page.group(state.messages.SettingsSecSyncStatus, func() {
+			// Automatic syncing is only configurable once a service is set up,
+			// like Sync Now beside it; show the switch disabled until then.
+			page.lineWith(m.SyncAuto, m.SyncAutoDescription, aiSwitchWidth, func() {
+				page.switchSlot(hitSyncAuto, !state.sync.manual, !state.sync.configured(), m.SyncAuto)
+			})
+			page.actionRow(m.SyncRunRow, run, !state.sync.configured() || state.sync.working,
+				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonDefault},
+			)
 		})
 	})
 }

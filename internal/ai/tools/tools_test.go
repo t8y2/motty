@@ -124,8 +124,9 @@ func TestDecoders(t *testing.T) {
 		{"ls unknown", `{"a":1}`, ls, nil, true},
 		{"ls array", `[]`, ls, nil, true},
 
-		{"tr defaults", `{}`, tr, TerminalReadArgs{Lines: 60, Scope: "screen"}, false},
-		{"tr full", `{"session":"s1","lines":500,"scope":"scrollback"}`, tr, TerminalReadArgs{"s1", 500, "scrollback"}, false},
+		{"tr defaults", `{}`, tr, TerminalReadArgs{Scope: "screen"}, false},
+		{"tr scrollback default", `{"scope":"scrollback"}`, tr, TerminalReadArgs{Lines: 60, Scope: "scrollback"}, false},
+		{"tr full", `{"session":"s1","lines":500,"scope":"scrollback"}`, tr, TerminalReadArgs{Session: "s1", Lines: 500, Scope: "scrollback"}, false},
 		{"tr lines 0", `{"lines":0}`, tr, nil, true},
 		{"tr lines 501", `{"lines":501}`, tr, nil, true},
 		{"tr lines float", `{"lines":1.5}`, tr, nil, true},
@@ -324,5 +325,49 @@ func TestHeadlessFullAccessAddsFileChangesWithoutInventingATerminal(t *testing.T
 	}
 	if writes != 2 {
 		t.Fatal("write and remove were not both offered")
+	}
+}
+
+func TestDecodeListHosts(t *testing.T) {
+	for _, raw := range []string{"", "null", "{}"} {
+		args, err := DecodeListHosts([]byte(raw))
+		if err != nil {
+			t.Fatalf("DecodeListHosts(%q) unexpected error: %v", raw, err)
+		}
+		if args.Group != nil {
+			t.Fatalf("DecodeListHosts(%q) group = %q, want nil", raw, *args.Group)
+		}
+	}
+	empty, err := DecodeListHosts([]byte(`{"group":""}`))
+	if err != nil || empty.Group == nil || *empty.Group != "" {
+		t.Fatalf(`DecodeListHosts({"group":""}) = (%+v, %v), want pointer to ""`, empty, err)
+	}
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{`{"group":"prod"}`, "prod"},
+		{`{"group":"prod/web"}`, "prod/web"},
+		{`{"group":" prod / web "}`, "prod/web"},
+		{`{"group":"prod//web"}`, "prod/web"},
+	} {
+		args, err := DecodeListHosts([]byte(tc.raw))
+		if err != nil || args.Group == nil || *args.Group != tc.want {
+			t.Fatalf("DecodeListHosts(%s) = (%+v, %v), want %q", tc.raw, args, err, tc.want)
+		}
+	}
+	tooLong := `{"group":"` + strings.Repeat("a", MaxHostGroupLen+1) + `"}`
+	for _, bad := range []string{
+		`{"group":"   "}`,
+		`{"group":"/"}`,
+		`{"group":" / / "}`,
+		`{"group":"a\nb"}`,
+		`{"group":123}`,
+		`{"session":"1"}`,
+		tooLong,
+	} {
+		if _, err := DecodeListHosts([]byte(bad)); err == nil {
+			t.Errorf("DecodeListHosts(%s) succeeded, want error", bad)
+		}
 	}
 }

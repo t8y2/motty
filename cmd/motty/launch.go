@@ -17,6 +17,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/app/singleinstance"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/buildinfo"
 	"motty/internal/i18n"
 	"motty/internal/workbench"
@@ -277,15 +278,43 @@ func claimLaunchAs(dataDir string, elevated bool, args []string, onLaunch func([
 	if elevated {
 		id += elevatedClaimSuffix
 	}
-	_, localLaunch := workbench.ParseLocalTerminalLaunch(args)
-	if !localLaunch {
-		_, localLaunch = workbench.ParseDirectoryLaunch(args)
-	}
-	claim, primary, err = singleinstance.SingleInstanceWithOptions(id, args, onLaunch, singleinstance.Options{AllowForeground: localLaunch && !elevated})
+	claim, primary, err = singleinstance.SingleInstanceWithOptions(id, args, func(launch singleinstance.Launch) {
+		if !acceptForwardedLaunch(launch.Args, app.Elevated(), launch.Elevated) {
+			log.Printf("motty: ignored a local terminal launch from a lower-privileged process")
+			return
+		}
+		onLaunch(launch.Args)
+	}, singleinstance.Options{AllowForeground: handoffAllowsForeground(args, elevated)})
 	if err != nil {
 		return false, nil, fmt.Errorf("single instance: %w", err)
 	}
 	return primary, claim, nil
+}
+
+// acceptForwardedLaunch says whether this copy may carry out a launch handed
+// over by another process. A copy running with administrator rights must not
+// open a local shell on request from a process with fewer rights: anything the
+// user runs could otherwise ask an elevated window to start an elevated shell.
+// An elevated requester (an elevated terminal, or every process on a computer
+// with User Account Control off) is the user acting with the same rights.
+func acceptForwardedLaunch(args []string, processElevated, peerElevated bool) bool {
+	if !processElevated || peerElevated {
+		return true
+	}
+	if _, local := workbench.ParseLocalTerminalLaunch(args); local {
+		return false
+	}
+	if _, local := workbench.ParseDirectoryLaunch(args); local {
+		return false
+	}
+	return true
+}
+
+// handoffAllowsForeground lets the running copy bring its window forward when
+// the launch is interactive. A login start (--background) must stay hidden, and
+// the elevated terminal copy keeps its own foreground rules.
+func handoffAllowsForeground(args []string, elevated bool) bool {
+	return !elevated && !slices.Contains(args, "--background")
 }
 
 // headlessClaim permits a headless test run to skip the desktop claim only when
@@ -618,6 +647,21 @@ func (set *windowSet) count() int {
 	set.mu.Lock()
 	defer set.mu.Unlock()
 	return len(set.states)
+}
+
+// pendingLaunchSize is the content size a launch waiting for the first window
+// asks it to open at, when one of them is an RDP link carrying ?size=. A link
+// the system delivers while the application starts (macOS) waits here until
+// the first window exists, as a command-line launch does.
+func (set *windowSet) pendingLaunchSize() (gfx.Size, bool) {
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	for _, args := range set.pending {
+		if size, ok := workbench.LaunchWindowSize(args); ok {
+			return size, true
+		}
+	}
+	return gfx.Size{}, false
 }
 
 // launch hands a request to the window opened last, or keeps it for the first.

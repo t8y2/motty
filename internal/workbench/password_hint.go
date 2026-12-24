@@ -17,6 +17,7 @@ var hitSettingsPasswordHintToggle = tree.ID(passwordHintHits, "settings-password
 
 var accountPasswordPrompts = [...]*regexp.Regexp{
 	regexp.MustCompile(autofill.SuPromptPattern),
+	regexp.MustCompile(autofill.LocalizedPasswordPromptPattern),
 	regexp.MustCompile(autofill.SudoPromptPattern),
 	regexp.MustCompile(autofill.SSHPromptPattern),
 }
@@ -54,7 +55,7 @@ func endsWithPromptColon(cells []term.Cell) bool {
 }
 
 func (t *terminal) passwordPromptAtCursor() terminalPasswordPrompt {
-	if t.screen == nil || t.screen.Modes().AltScreen || t.screen.ViewOffset() != 0 ||
+	if t.screen == nil || t.screen.Modes().AltScreen || t.scrolledBack() ||
 		!endsWithPromptColon(t.screen.Row(t.screen.Cursor().Y).Cells) {
 		return terminalPasswordPrompt{}
 	}

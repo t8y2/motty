@@ -1,4 +1,4 @@
-.PHONY: dev run head gtk check test-dev race race-workbench race-heavy race-rest audit
+.PHONY: dev run head gtk check test test-dev race race-workbench race-heavy race-rest audit
 
 RACE_PACKAGES = \
 	./cmd/motty \
@@ -37,9 +37,9 @@ RACE_PACKAGES = \
 	./internal/workbench \
 	./internal/x11fwd
 
-# How CI divides the list above. The workbench suite is half of the runtime and
-# is sliced by test name into five shards; the heaviest remaining packages get a
-# job of their own.
+# How to spread `make race` over parallel local sessions when full race evidence
+# is needed: the workbench package is sliced by test name, and the heaviest
+# remaining packages get a group of their own. CI no longer runs the race jobs.
 RACE_WORKBENCH = ./internal/workbench
 RACE_HEAVY = \
 	./internal/ai/agent \
@@ -74,31 +74,31 @@ run:
 head:
 	go build -tags vivahead,dev -o /tmp/motty-head ./cmd/motty
 
-# Viva's only GTK shell is GTK 3, selected by the upstream tag vivagtk; there
-# is no GTK 1 or 2 backend and the tag carries no version suffix. That shell is
-# what gives Linux the GtkIMContext path, so GTK immodules such as fcitx 4 can
-# compose; the default build stays on XCB + Vulkan. GTK 3 must be installed at
-# run time.
+# Force GTK 3 on both X11 and Wayland to exercise GtkIMContext.
+# The default build selects XCB on X11 and GTK 3 on Wayland.
 gtk:
 	@test "$$(go env GOOS)" = linux || { echo "make gtk: the GTK shell is Linux only"; exit 2; }
 	go build -tags vivagtk -o /tmp/motty-gtk ./cmd/motty
 
 # The plain build is the one that ships; the dev build adds the component gallery
-# (see internal/workbench/debug.go), so both are vetted and tested.
+# (see internal/workbench/debug.go), so both are vetted. The race detector and
+# the dev-tagged tests stay separate (`make race`, `make test-dev`): repeating
+# the whole suite under them took most of `make check` for little extra signal.
 check:
 	test -z "$$(gofmt -l .)"
 	go vet ./...
 	$(MAKE) audit
 	go vet -tags dev ./internal/workbench
-	go test ./... -count=1
+	$(MAKE) test
 	cd third_party/golang.org/x/crypto && go test ./ssh -count=1
-	$(MAKE) test-dev
 	bash -n tools/dev.sh tools/dev_launch.sh tools/macos_dev_signing.sh \
 		tools/macos_dev_signing_integration_test.sh
 	bash tools/dev_launch_test.sh
 	bash tools/macos_dev_signing_test.sh
 	bash tools/dev_script_test.sh
-	$(MAKE) race
+
+test:
+	go test ./... -count=1 -timeout 15m
 
 # The dev build's own tests, without repeating the release suite: everything
 # else in these packages already ran above, and a second pass under -tags dev
@@ -108,10 +108,9 @@ test-dev:
 	go test -tags dev -count=1 -run '$(DEV_TEST_PATTERN)' ./cmd/motty ./internal/workbench
 
 # The detector is slow and multiplies the memory the tests hold, so one package
-# runs at a time (-p 1) and CI spreads the list over parallel jobs instead. A
-# package added to RACE_PACKAGES joins the "rest" job by itself; only a package
-# that becomes slow enough to need a job of its own is listed above.
-# `make race` still runs everything, for the gate before a merge.
+# runs at a time (-p 1). A package added to RACE_PACKAGES joins the "rest" group
+# by itself; only a package that becomes slow enough to need a group of its own
+# is listed above. `make race` runs everything, for whoever needs race evidence.
 race:
 	go test -race -p 1 $(RACE_PACKAGES) -count=1
 

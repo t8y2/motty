@@ -445,9 +445,21 @@ func (state *State) deleteProxyProfile(id string) {
 	state.save()
 }
 
+// paintProxyProfileSettings is the page's row for the profiles: how many there
+// are, and Manage, which lists them in a dialog. The profiles are the user's
+// data, which Restore defaults leaves alone.
 func (state *State) paintProxyProfileSettings(page *settingsPage) {
 	m := state.messages.ProxyProfiles
-	page.group(m.Group, func() {
+	page.manageRow(m.Group, state.settingsManageSummary(len(state.proxyProfiles))+" · "+m.RowDescription, hitSettingsProxyProfilesManage)
+}
+
+// declareProxyProfileRows is the list the Manage dialog shows: each profile
+// with Edit and Delete, and the way to add one.
+func (state *State) declareProxyProfileRows(page *settingsPage) {
+	m := state.messages.ProxyProfiles
+	page.group("", func() {
+		// The profiles are the user's own names, not settings to find.
+		page.unanchored = true
 		for index, entry := range state.proxyProfiles {
 			uses := m.UsedByNone
 			if count := state.proxyProfileUses(entry.ID); count > 0 {
@@ -455,11 +467,13 @@ func (state *State) paintProxyProfileSettings(page *settingsPage) {
 			}
 			summary := fmt.Sprintf(m.RowFmt, state.proxyKindName(entry.Kind), entry.Address) + " · " + uses
 			page.actionRow(entry.Name, summary, false,
-				components.ButtonAction{ID: hitProxyProfileEditList.At(index), Label: m.Edit, Variant: components.ButtonOutline},
-				components.ButtonAction{ID: hitProxyProfileDeleteList.At(index), Label: m.Delete, Variant: components.ButtonOutline})
+				components.ButtonAction{ID: hitProxyProfileEditList.At(index), Label: m.Edit, Variant: components.ButtonDefault},
+				components.ButtonAction{ID: hitProxyProfileDeleteList.At(index), Label: m.Delete, Variant: components.ButtonDefault})
 		}
-		page.actionRow(m.Group, m.RowDescription, len(state.proxyProfiles) >= maxProxyProfiles,
-			components.ButtonAction{ID: hitProxyProfileAdd, Label: m.Add, Variant: components.ButtonOutline})
+		page.unanchored = false
+		page.actionRow(m.Add, m.RowDescription, len(state.proxyProfiles) >= maxProxyProfiles,
+			components.ButtonAction{ID: hitProxyProfileAdd, Label: m.Add, Variant: components.ButtonDefault})
+		page.anchorAs = ""
 	})
 }
 
@@ -541,18 +555,18 @@ func (state *State) declareProxyProfileDialog() {
 		})
 	})
 	dialog.Footer(func() {
-		if form.kind != sshconn.ProxyCommand && dialogButton(m.Test, components.ButtonOutline, form.testRunning).Clicked() {
+		if form.kind != sshconn.ProxyCommand && dialogButton(m.Test, components.ButtonDefault, form.testRunning).Clicked() {
 			ui.After(func() { state.clickProxyProfileDialog(hitProxyProfileTest) })
 		}
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickProxyProfileDialog(hitProxyProfileCancel) })
 		}
 		if form.hasLegacyPassword && form.kind != sshconn.ProxyCommand && strings.TrimSpace(form.user.String()) != "" && form.password.String() == "" {
-			if dialogButton(m.UseLegacy, components.ButtonOutline, false).Clicked() {
+			if dialogButton(m.UseLegacy, components.ButtonDefault, false).Clicked() {
 				ui.After(func() { state.clickProxyProfileDialog(hitProxyProfileUseLegacy) })
 			}
 		}
-		if dialogButton(m.Save, components.ButtonDefault, false).Clicked() {
+		if dialogButton(m.Save, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickProxyProfileDialog(hitProxyProfileSubmit) })
 		}
 	})
@@ -619,6 +633,7 @@ func (state *State) testProxyProfile() {
 	if form.testRunning || form.kind == sshconn.ProxyCommand {
 		return
 	}
+	_ = state.loadVaultIdentities()
 	profile, ok := state.proxyProfileFromForm()
 	if !ok {
 		return
@@ -675,7 +690,7 @@ func (state *State) proxyProfileChoiceLabel(id string) string {
 	case "":
 		return m.Manual
 	case proxyProfileAddChoice:
-		return m.Add + "…"
+		return m.Add
 	}
 	profile, ok := state.proxyProfileByID(id)
 	if !ok {

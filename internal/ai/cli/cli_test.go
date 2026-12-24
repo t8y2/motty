@@ -35,6 +35,9 @@ func TestCLIHelper(t *testing.T) {
 	case "stderr":
 		fmt.Fprint(os.Stderr, strings.Repeat("PRIVATE_TOKEN ", 20000))
 		fmt.Println(`{"type":"turn.completed"}`)
+	case "auth":
+		fmt.Fprint(os.Stderr, "Error: authentication required")
+		os.Exit(1)
 	}
 	os.Exit(0)
 }
@@ -81,6 +84,12 @@ func TestRuntimeEmitsOneDoneAfterSuccessfulExit(t *testing.T) {
 		})
 	}
 }
+func TestRunCommandClassifiesAuthenticationRequired(t *testing.T) {
+	_, err := runCommand(t.Context(), helperCommand(t, "auth"), &strings.Builder{})
+	if err == nil || err.Error() != "cli: login_required" {
+		t.Fatalf("auth failure = %v", err)
+	}
+}
 func TestRuntimeCancellationReapsPromptly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
@@ -100,6 +109,8 @@ func TestParsersDeduplicateFinalSnapshotsAndClassifyErrors(t *testing.T) {
 		{"codex-cli", []string{`{"type":"item.completed","item":{"type":"agent_message","text":"hello"}}`, `{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}`}, "hello"},
 		{"opencode-cli", []string{`{"type":"text","part":{"text":"hello"}}`, `{"type":"step_finish","part":{"reason":"stop","tokens":{"input":3,"output":2}}}`}, "hello"},
 		{"qoder-cli", []string{`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}}`, `{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}`, `{"type":"result","subtype":"success","result":"hello","usage":{"input_tokens":3,"output_tokens":2}}`}, "hello"},
+		{"codebuddy-cli", []string{`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}}`, `{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}`, `{"type":"result","subtype":"success","result":"hello","usage":{"input_tokens":3,"output_tokens":2}}`}, "hello"},
+		{"antigravity-cli", []string{`{"event":"init","conversation_id":"c1","init":{"tools":["call_mcp_tool"]}}`, `{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}`, `{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"hel"}}`, `{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"lo","usage":{"input_tokens":3,"output_tokens":2}}}`, `{"event":"result","result":{"status":"SUCCESS","response":"hello","usage":{"input_tokens":3,"output_tokens":2}}}`}, "hello"},
 		{"pi-cli", []string{
 			`{"type":"session","version":3,"id":"s"}`,
 			`{"type":"message_start","message":{"role":"assistant","content":[]}}`,
@@ -151,9 +162,11 @@ func TestClaudeInformationalEventHasItsOwnFieldTypes(t *testing.T) {
 	}
 }
 func TestBuildersNeverPutTokenInArguments(t *testing.T) {
-	for _, kind := range []string{"claude-code-cli", "codex-cli", "opencode-cli", "pi-cli", "qoder-cli"} {
+	for _, kind := range []string{"claude-code-cli", "codex-cli", "opencode-cli", "pi-cli", "qoder-cli", "codebuddy-cli", "antigravity-cli"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("USERPROFILE", t.TempDir())
 			dir := t.TempDir()
 			req := llm.Request{Model: "default", Tools: []llm.ToolSpec{{Name: "list_sessions", Schema: []byte(`{"type":"object"}`)}}}
 			cmd, err := buildCommand(kind, command{program: "agent"}, req, dir, "http://127.0.0.1:1234/mcp", "PRIVATE_TOKEN_123456789012345678901234", []string{"foreign.server"}, "motty_session")
@@ -171,7 +184,7 @@ func TestBuildersNeverPutTokenInArguments(t *testing.T) {
 }
 
 func TestExplicitLoginErrorIsNotAnArbitraryForbiddenError(t *testing.T) {
-	for _, kind := range []string{"claude-code-cli", "codex-cli", "opencode-cli"} {
+	for _, kind := range []string{"claude-code-cli", "codex-cli", "opencode-cli", "codebuddy-cli"} {
 		_, err := newParser(kind).line([]byte(`{"type":"error","message":"Not logged in. Please log in."}`))
 		if err == nil || err.Error() != "cli: login_required" {
 			t.Fatal(kind, err)
@@ -290,6 +303,82 @@ func TestOpenCodeV2BuilderUsesPrivateServerAndNativeConfig(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(cmd.env, " "), "OPENCODE_PURE") {
 		t.Error("removed V2 variable still set")
+	}
+}
+
+func TestOpenCodeV2BuilderUsesConversationTitle(t *testing.T) {
+	dir := t.TempDir()
+	req := llm.Request{Model: "default", Title: "修复构建脚本", Tools: []llm.ToolSpec{{Name: "list_sessions"}}}
+	cmd, err := buildCommand("opencode-cli", command{program: "agent", flavor: openCodeV2}, req, dir,
+		"http://127.0.0.1:1234/mcp", "PRIVATE_TOKEN_123456789012345678901234", nil, "motty_session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(cmd.args, " ")
+	if !strings.Contains(args, "--title 修复构建脚本") || strings.Contains(args, "--title motty") {
+		t.Fatalf("conversation title not passed to OpenCode: %q", args)
+	}
+}
+
+func TestOpenCodeParserReportsSessionOnce(t *testing.T) {
+	p := newParser("opencode-cli")
+	events, err := p.line([]byte(`{"type":"text","sessionID":"ses_abc","part":{"text":"hello"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, event := range events {
+		if event.Kind == llm.EventSession && event.SessionID == "ses_abc" {
+			seen++
+		}
+	}
+	if seen != 1 {
+		t.Fatalf("session event = %+v", events)
+	}
+	events, err = p.line([]byte(`{"type":"step_finish","sessionID":"ses_abc","part":{"reason":"stop","tokens":{"input":3,"output":2}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.Kind == llm.EventSession {
+			t.Fatalf("session reported twice: %+v", events)
+		}
+	}
+	if !p.done {
+		t.Fatal("step_finish did not complete")
+	}
+}
+
+func TestOpenCodeSessionRenameBuildsAPIUpdate(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := buildRenameSessionCommand("opencode-cli", exe, "ses_abc", `新的 "标题"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(cmd.args, " ")
+	for _, want := range []string{"--standalone api session.update", "--param sessionID=ses_abc", "--data"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in %q", want, joined)
+		}
+	}
+	data := ""
+	for index, arg := range cmd.args {
+		if arg == "--data" && index+1 < len(cmd.args) {
+			data = cmd.args[index+1]
+		}
+	}
+	var payload map[string]string
+	if json.Unmarshal([]byte(data), &payload) != nil || payload["title"] != `新的 "标题"` {
+		t.Fatalf("rename payload %q", data)
+	}
+	if strings.Contains(strings.Join(cmd.env, " "), "OPENCODE_DB=") {
+		t.Fatal("rename redirected the session database")
+	}
+	if !SupportsSessionTitle("opencode-cli") || SupportsSessionTitle("codex-cli") {
+		t.Fatal("session title support classification")
 	}
 }
 

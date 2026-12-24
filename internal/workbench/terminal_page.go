@@ -36,6 +36,7 @@ const (
 const (
 	terminalPartScrollbar = iota
 	terminalPartGhostHint
+	terminalPartHorizontalScrollbar
 )
 
 // terminalPageRoot names one session's pane container in the window's identity
@@ -99,6 +100,7 @@ func (state *State) installTerminalHandlers(session *Session) {
 		return
 	}
 	sessionID := session.ID
+	t.screen.SetLinkDetection(!state.terminalLinkDetectionOff)
 	// A session can move to another window: its handlers and identity must be
 	// the new window's, naming the session's new number.
 	t.controlDraw = func(d *ui.DrawContext) { state.drawTerminalControl(d, sessionID) }
@@ -133,8 +135,36 @@ func (state *State) terminalControlPointer(session *Session, event gfx.PointerEv
 	if session.term == nil {
 		return gfx.EventResult{}
 	}
+	// The command rail sits beside the text grid but is painted by the terminal
+	// control. Resolve its coordinates before considering the target's part:
+	// native pointer routing may name the enclosing control or body rather than
+	// the child hit region, and either way this press belongs to the rail.
+	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary {
+		if block := state.commandFoldAt(session, event.X, event.Y); block != 0 {
+			if state.toggleCommandBlock(session, block) {
+				session.term.links.clear()
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+		}
+	}
+	if block := session.term.commandFoldTarget(event.Target); block != 0 {
+		switch {
+		case event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary:
+			state.openTerminalMenu(session)
+			state.terminalMenu.block = block
+			return gfx.EventResult{Handled: true, Repaint: true}
+		case event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary:
+			if state.toggleCommandBlock(session, block) {
+				session.term.links.clear()
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+		case event.Kind == gfx.PointerUp:
+			return gfx.EventResult{Handled: true}
+		}
+		return gfx.EventResult{Handled: true}
+	}
 	if part, ok := event.Target.In(session.term.parts); ok {
-		if part == terminalPartScrollbar {
+		if part == terminalPartScrollbar || part == terminalPartHorizontalScrollbar {
 			// The bar's press belongs to viva's scrollbar gesture, which runs while
 			// the grid is painted; the pointer routing leaves it to that paint.
 			return gfx.EventResult{}
@@ -187,7 +217,7 @@ func (state *State) terminalPageSession(target gfx.ID) *Session {
 		if target == session.term.controlID {
 			return session
 		}
-		if _, ok := target.In(session.term.parts); ok {
+		if tree.Within(target.Scope(), session.term.parts) {
 			return session
 		}
 	}
@@ -210,7 +240,7 @@ func (state *State) terminalSessionWithoutTerm(target gfx.ID) *Session {
 		if target == terminalControlHit(session.ID) {
 			return session
 		}
-		if _, ok := target.In(terminalControlParts(session.ID)); ok {
+		if tree.Within(target.Scope(), terminalControlParts(session.ID)) {
 			return session
 		}
 	}
@@ -222,10 +252,16 @@ func (state *State) terminalSessionWithoutTerm(target gfx.ID) *Session {
 // the page's control routing calls the same application chain, so a key acts
 // here once either way.
 func (state *State) terminalPageKey(session *Session, event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if session.term == nil {
+	t := session.term
+	if t == nil {
 		return gfx.EventResult{}, false
 	}
-	return state.terminalKey(session, event), true
+	waitingPaste := t.pasteQueue.waitForPrompt
+	result := state.terminalKey(session, event)
+	if waitingPaste && !t.pasteQueue.active {
+		result.Repaint = true // The program may read the key without echoing it.
+	}
+	return result, true
 }
 
 // terminalPagePointer is terminalPageKey for the pointer.
@@ -269,9 +305,9 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	inactive := state.paneIsInactive(session.ID)
 	inSplit := state.paneInSplit(session.ID)
 	barBackground, barBorder := state.pal.workspace, state.pal.line
-	if state.workspaceManaged(state.deck.ActiveWorkspace()) && !inactive {
+	if inSplit && !inactive {
 		barBackground = barBackground.Mix(state.pal.accent, .045)
-		barBorder = state.activePaneRimColor()
+		barBorder = state.activePaneAccent()
 	}
 	finding := !inactive && session.term.find.open
 	showingInputNotice := !inactive && !finding && state.terminalInputNoticeVisible(session)
@@ -300,7 +336,7 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 		if inSplit || finding {
 			ui.Stack().Height(infoBarHeight).Shrink(0).Background(barBackground).Children(func() {
 				if finding {
-					t.paintFind = state.declareFindBar(session)
+					t.paintFind = state.declareFindBar(session, bounds.Width)
 				} else {
 					t.paintSpinner, t.paintLight = state.declarePaneBar(bounds.Width, title, status, session, !inactive)
 				}
@@ -332,7 +368,13 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 			if geometry.bottomGap > 0 {
 				ui.Slot().Height(geometry.bottomGap).FillWidth().Shrink(0).Background(state.terminalGround())
 			}
+			if chrome.bottom > 0 {
+				state.declareContainerBar(session, chrome.bottom)
+			}
 		})
+		state.declarePasteStop(session, bounds.Width, chrome.top)
+		state.declareTOTPWait(session, bounds.Width, chrome.top)
+		state.declareExpectProgress(session, bounds.Width, chrome.top)
 	})
 	state.declareCompletionList(session, bounds, geometry)
 	state.declareAutofillPick(session, bounds, geometry)

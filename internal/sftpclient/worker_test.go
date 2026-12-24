@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -520,6 +521,24 @@ func TestWorkerListNamesSkipsOwnerAndLinkWork(t *testing.T) {
 	}
 }
 
+// A backend that streams through a bounded transport caps the worker's handle
+// budget, so its opens queue at the budget instead of blocking inside it.
+func TestHandleBudgetCapsAtBackendCapacity(t *testing.T) {
+	budget := newHandleBudget(defaultInitialOpenHandles, defaultMaxOpenHandles)
+	budget.capAt(ContainerStreams)
+	budget.mu.Lock()
+	limit, maxLimit := budget.limit, budget.maxLimit
+	budget.mu.Unlock()
+	if limit != ContainerStreams || maxLimit != ContainerStreams {
+		t.Fatalf("budget = %d/%d, want %d", limit, maxLimit, ContainerStreams)
+	}
+	// A backend that states no capacity leaves the budget as it was.
+	budget.capAt(0)
+	if got := budget.currentLimit(); got != ContainerStreams {
+		t.Fatalf("budget after an empty capacity = %d", got)
+	}
+}
+
 // pipelinedRemote holds every file removal until several are in flight at once,
 // which a removal that sends one request and waits for its answer never reaches.
 type pipelinedRemote struct {
@@ -565,5 +584,45 @@ func TestWorkerRemovalKeepsSeveralRequestsInFlight(t *testing.T) {
 	close(remote.release)
 	if result := waitResult(t, worker); result.Err != nil || result.Removed != files+1 {
 		t.Fatalf("remove directory result = %+v", result)
+	}
+}
+
+func TestWorkerDropIdleClient(t *testing.T) {
+	var opens atomic.Int32
+	worker := NewWorker(func() (Remote, error) {
+		opens.Add(1)
+		return newTreeRemote(map[string][]os.FileInfo{
+			"/": {fakeInfo{name: "note.txt", size: 4}},
+		}, nil), nil
+	}, nil)
+	defer worker.Close()
+
+	if !worker.List("/") {
+		t.Fatal("first List failed")
+	}
+	if res := waitResult(t, worker); res.Err != nil {
+		t.Fatalf("first List err: %v", res.Err)
+	}
+	if !worker.List("/") {
+		t.Fatal("second List failed")
+	}
+	if res := waitResult(t, worker); res.Err != nil {
+		t.Fatalf("second List err: %v", res.Err)
+	}
+	if got := opens.Load(); got != 1 {
+		t.Fatalf("opens before DropIdleClient = %d, want 1", got)
+	}
+
+	if !worker.DropIdleClient() {
+		t.Fatal("DropIdleClient = false on idle worker")
+	}
+	if !worker.List("/") {
+		t.Fatal("third List failed")
+	}
+	if res := waitResult(t, worker); res.Err != nil {
+		t.Fatalf("third List err: %v", res.Err)
+	}
+	if got := opens.Load(); got != 2 {
+		t.Fatalf("opens after DropIdleClient = %d, want 2", got)
 	}
 }

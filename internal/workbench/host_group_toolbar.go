@@ -4,6 +4,10 @@ var (
 	hostGroupToolbarHits     = tree.Feature("host-group-toolbar")
 	hitHostGroupsExpandAll   = tree.ID(hostGroupToolbarHits, "expand-all")
 	hitHostGroupsCollapseAll = tree.ID(hostGroupToolbarHits, "collapse-all")
+	// The group tree's header has controls of its own: the tree folds apart
+	// from the list, so each view keeps the pair that moves its folds.
+	hitHostSideExpandAll   = tree.ID(hostGroupToolbarHits, "side-expand-all")
+	hitHostSideCollapseAll = tree.ID(hostGroupToolbarHits, "side-collapse-all")
 )
 
 // hostShownGroupIndexes lists the groups the side panel is showing right now:
@@ -30,19 +34,37 @@ func (state *State) hostShownGroupIndexes() []int {
 	return shown
 }
 
+// hostSideExpansionActions says which of the tree header's expand-all and
+// collapse-all would change the tree: they move its own folds, which only open
+// and close its subgroups, and the list keeps the expansion it has.
+func (state *State) hostSideExpansionActions() (expand, collapse bool) {
+	for _, row := range state.hostSideRows {
+		if row.Kind != hostSideRowGroup || !row.Branch {
+			continue
+		}
+		if state.hostSideExpanded(state.hostGroups[row.GroupIndex]) {
+			collapse = true
+		} else {
+			expand = true
+		}
+	}
+	return expand, collapse
+}
+
+// hostGroupsExpansionActions says which of the list's expand-all and
+// collapse-all would change the list or grid, whether or not the tree is beside
+// it: the tree's folds are its own, so they never decide these.
 func (state *State) hostGroupsExpansionActions() (expand, collapse bool) {
 	// The group headers of the list and grid are the only place the controls
-	// act in those views, so a flat list or a leaf filter offers nothing. The
-	// tree view always has its groups to open and close, and a protocol filter
-	// lists the groups it kept.
-	if !state.hostSide.visible && (state.hostFilterOn || state.hostsFlat()) {
+	// act in those views, so a flat list or a leaf filter offers nothing. A
+	// tag or protocol filter lists the groups it kept.
+	if state.hostFilterOn || state.hostsFlat() {
 		return false, false
 	}
-	// A protocol filter lists its own folds: what the controls would open and
-	// close there is that view's state, not the catalog's. A text search keeps
-	// its matches visible however the catalog is folded, so it is left alone.
+	// A tag or protocol filter has its own folds. A text search keeps its
+	// matches visible however the catalog is folded.
 	search := &state.hostSearchGroups
-	byFilter := search.byProtocolFilter()
+	byFilter := search.filteredFolds()
 	count := func(open bool) {
 		if open {
 			collapse = true
@@ -64,28 +86,24 @@ func (state *State) hostGroupsExpansionActions() (expand, collapse bool) {
 	return expand, collapse
 }
 
-// hostGroupControlsOffered says whether expand-all and collapse-all are on the
-// page: beside the tree always, and over the list only while group headers show.
+// hostGroupControlsOffered says whether the list's expand-all and collapse-all
+// are on the page: over the list while its group headers show, with the tree
+// beside it or not. The tree header's pair is offered whenever the tree is.
 func (state *State) hostGroupControlsOffered() bool {
-	if state.hostSide.visible {
-		return true
-	}
 	return state.hasHostFilter() && !state.hostFilterOn
 }
 
-// setHostGroupFolds moves whichever expansion the toolbar's tree is showing: a
-// protocol filter lists its own folds, so the controls move those there, and the
-// catalog's expansion otherwise. The hosts panel keeps its own path through
-// setHostsPanelGroupsExpanded, which is the catalog's expansion too.
+// setHostGroupFolds updates the folds in the current view. The side tree
+// has separate controls and the hosts panel shares the catalog's folds.
 func (state *State) setHostGroupFolds(expanded bool) {
-	if state.hostSearchGroups.byProtocolFilter() {
+	if state.hostSearchGroups.filteredFolds() {
 		state.setFilteredHostGroupsExpanded(expanded)
 		return
 	}
 	state.setHostGroupsExpanded(expanded)
 }
 
-// setFilteredHostGroupsExpanded moves the folds of the tree a protocol filter is
+// setFilteredHostGroupsExpanded moves the folds of the tree a filter is
 // showing. They are temporary, like the single disclosure next to a group there,
 // and are not saved with the catalog. A text search keeps its matches visible, so
 // the toolbar routes it to the catalog instead.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"image/png"
 	"testing"
 )
 
@@ -77,7 +78,7 @@ func TestImagePixelsMatchesTheGenericConversion(t *testing.T) {
 		for name, source := range cases {
 			bounds := source.Bounds()
 			want := referencePixels(source)
-			got := imagePixels(source, bounds.Dx(), bounds.Dy())
+			got := imagePixels(nil, source, bounds.Dx(), bounds.Dy())
 			if len(got) != len(want) {
 				t.Fatalf("%s %dx%d: got %d bytes, want %d", name, width, height, len(got), len(want))
 			}
@@ -98,7 +99,7 @@ func TestImagePixelsMatchesTheGenericConversion(t *testing.T) {
 					continue
 				}
 				want := referencePixels(sub)
-				got := imagePixels(sub, sb.Dx(), sb.Dy())
+				got := imagePixels(nil, sub, sb.Dx(), sb.Dy())
 				if !bytes.Equal(got, want) {
 					t.Fatalf("%s sub-image %v: conversion differs", name, sb)
 				}
@@ -133,10 +134,29 @@ func TestImagePixelsDoesNotAllocatePerPixel(t *testing.T) {
 	} {
 		bounds := source.Bounds()
 		allocs := testing.AllocsPerRun(20, func() {
-			imagePixels(source, bounds.Dx(), bounds.Dy())
+			imagePixels(nil, source, bounds.Dx(), bounds.Dy())
 		})
 		if allocs > 1 {
 			t.Fatalf("%T: %v allocs per call, want at most 1 (the output)", source, allocs)
+		}
+	}
+}
+
+func TestDecodedPNGPreservesChannelsAndPremultipliesAlpha(t *testing.T) {
+	for _, alpha := range []byte{255, 127} {
+		src := image.NewNRGBA(image.Rect(0, 0, 13, 5))
+		for y := range 5 {
+			for x := range 13 {
+				src.SetNRGBA(x, y, color.NRGBA{R: byte(11 * x), G: byte(y * 27), B: byte(255 - 7*x), A: alpha})
+			}
+		}
+		var data bytes.Buffer
+		if err := png.Encode(&data, src); err != nil {
+			t.Fatal(err)
+		}
+		got, _, _, err := decodeImage(data.Bytes())
+		if err != nil || !bytes.Equal(got, referencePixels(src)) {
+			t.Fatalf("wrong BGRA pixels for alpha %d, decode error %v", alpha, err)
 		}
 	}
 }

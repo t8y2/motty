@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/desktop/rdp"
 	"motty/internal/sshconn"
 )
 
@@ -58,10 +59,30 @@ func reconnectTerminalError(err error) bool {
 	return errors.Is(err, sshconn.ErrCanceled) ||
 		errors.Is(err, sshconn.ErrAuthFailed) ||
 		errors.Is(err, sshconn.ErrHostKeyChanged) ||
-		errors.Is(err, sshconn.ErrHostKeyRejected)
+		errors.Is(err, sshconn.ErrHostKeyRejected) ||
+		// A server that ended the session on purpose handed it to someone
+		// else (or ended it): redialing would take it back or fight the
+		// server's decision.
+		errors.Is(err, rdp.ErrSessionEnded) ||
+		// A redirection partway through a session ended it on the refused
+		// password the user gave the account it named: redialing repeats the
+		// refusal, each one counting toward locking the account out. A move to
+		// an account with no password sent is redialed: the redial asks for it.
+		errors.Is(err, rdp.ErrAuthFailed)
 }
 
+// Count brief connections as part of the same retry sequence. Otherwise a
+// server that drops each new session keeps the client on attempt one (#2994).
+const reconnectStableHold = 10 * time.Second
+
 func (state *State) cancelReconnect(session *Session) {
+	session.reconnectAttempt = 0
+	session.muxManual, session.muxWaiting, session.muxWaitSince = false, false, 0
+	state.stopReconnect(session)
+}
+
+// Stop the countdown while preserving the retry count until the link is stable.
+func (state *State) stopReconnect(session *Session) {
 	if session.reconnectStop != nil {
 		session.reconnectStop()
 		session.reconnectStop = nil
@@ -69,7 +90,6 @@ func (state *State) cancelReconnect(session *Session) {
 	if session.reconnectPending {
 		state.reconnectWaiters--
 	}
-	session.reconnectAttempt = 0
 	session.reconnectDue = 0
 	session.reconnectPending = false
 	session.reconnectExhausted = false
@@ -112,21 +132,28 @@ func (state *State) queueReconnect(session *Session) bool {
 }
 
 func (state *State) updateReconnect(session *Session, status sshconn.Status) {
-	if session.containerCommand != "" && (status.Phase == sshconn.PhaseClosed || status.Phase == sshconn.PhaseFailed) {
+	if !session.redialable() && (status.Phase == sshconn.PhaseClosed || status.Phase == sshconn.PhaseFailed) {
 		session.established = false
 		state.cancelReconnect(session)
 		return
 	}
+
 	switch status.Phase {
 	case sshconn.PhaseConnected:
-		session.established = true
-		state.cancelReconnect(session)
+		if !session.established {
+			session.establishedAt = state.now()
+			session.established = true
+		}
+		state.stopReconnect(session)
 	case sshconn.PhaseClosed:
 		wasEstablished := session.established
 		session.established = false
 		if reconnectTerminalError(status.Err) {
 			state.cancelReconnect(session)
 			return
+		}
+		if wasEstablished && state.now()-session.establishedAt >= reconnectStableHold {
+			session.reconnectAttempt = 0
 		}
 		if state.connectionReconnect != reconnectOff && errors.Is(status.Err, sshconn.ErrDisconnected) && (wasEstablished || session.reconnectAttempt > 0) {
 			state.queueReconnect(session)
@@ -170,16 +197,35 @@ func (state *State) advanceReconnects() {
 	now := state.now()
 	for index := range state.sessions {
 		session := &state.sessions[index]
+		if session.reconnectPending && now >= session.reconnectDue && session.muxName != "" {
+			borrow, wait := state.muxRedialSource(session)
+			if session.muxChecking || state.muxWaitForSource(session, wait) {
+				// The tab it was opened from is coming back, or the host is being
+				// asked for the session: look again shortly rather than log in a
+				// second time. Waiting spends no try, and has a limit.
+				state.postponeMuxReconnect(session)
+				continue
+			}
+			if state.takeDueReconnect(session, now) {
+				// A retry Enter asked for attaches as Enter would have.
+				automatic := !session.muxManual
+				session.muxManual = false
+				state.reattachMuxChecked(session, borrow, automatic)
+			}
+			continue
+		}
 		if state.takeDueReconnect(session, now) {
 			state.startConnectionMode(session, session.host, true)
 		}
 	}
-	for _, w := range state.sftpWindows {
-		if w == nil || w.closed || !w.ownsConnection {
-			continue
-		}
-		if state.takeDueReconnect(&w.session, now) {
-			w.dialOwned(true)
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		for _, tab := range w.allTabs() {
+			if tab.isLocal() || !tab.ownsConnection {
+				continue
+			}
+			if state.takeDueReconnect(&tab.session, now) {
+				tab.dialOwned(true)
+			}
 		}
 	}
 }
@@ -193,11 +239,13 @@ func (state *State) requestReconnectFrames(canvas *gfx.Canvas) {
 		}
 		canvas.RequestFrameIn(max(session.reconnectDue-now, time.Millisecond))
 	}
-	for _, w := range state.sftpWindows {
-		if w == nil || w.closed || !w.ownsConnection || !w.session.reconnectPending {
-			continue
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		for _, tab := range w.allTabs() {
+			if tab.isLocal() || !tab.ownsConnection || !tab.session.reconnectPending {
+				continue
+			}
+			canvas.RequestFrameIn(max(tab.session.reconnectDue-now, time.Millisecond))
 		}
-		canvas.RequestFrameIn(max(w.session.reconnectDue-now, time.Millisecond))
 	}
 	// A tunnel waiting for its own retry is a waiter too, even when no tab is.
 	for _, tunnel := range state.forwardTunnels {
@@ -239,6 +287,10 @@ func (state *State) setReconnectPolicy(policy reconnectPolicy) bool {
 }
 
 func (state *State) applySessionReconnectPolicy(session *Session, policy reconnectPolicy) {
+	if session.muxRestoring {
+		// Startup restore uses the same timer, but is governed by its own setting.
+		return
+	}
 	if policy == reconnectOff {
 		state.cancelReconnect(session)
 		return
@@ -262,9 +314,11 @@ func (state *State) applyReconnectPolicy() {
 	for index := range state.sessions {
 		state.applySessionReconnectPolicy(&state.sessions[index], policy)
 	}
-	for _, w := range state.sftpWindows {
-		if w != nil && !w.closed && w.ownsConnection {
-			state.applySessionReconnectPolicy(&w.session, policy)
+	if w := state.sftpWorkspace; w != nil && !w.closed {
+		for _, tab := range w.allTabs() {
+			if !tab.isLocal() && tab.ownsConnection {
+				state.applySessionReconnectPolicy(&tab.session, policy)
+			}
 		}
 	}
 	// Forwards that waited for a retry this change took away stop now.

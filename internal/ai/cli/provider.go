@@ -82,6 +82,14 @@ func locateExecutable(kind, name string) (string, bool) {
 				dirs = append(dirs, filepath.Join(local, "cursor-agent"))
 			}
 		}
+		if kind == store.KindAntigravityCLI {
+			// The Windows installer writes a literal %LOCALAPPDATA% PATH entry,
+			// which GUI processes do not expand, so search its bin directory
+			// directly. ~/.local/bin is already in dirs above for Unix installs.
+			if local := os.Getenv("LOCALAPPDATA"); local != "" {
+				dirs = append(dirs, filepath.Join(local, "agy", "bin"))
+			}
+		}
 		for _, dir := range dirs {
 			if candidate, e := exec.LookPath(filepath.Join(dir, name)); e == nil {
 				resolved, err = candidate, nil
@@ -159,7 +167,7 @@ func resolve(kind, path string) (command, error) {
 				return c, nil
 			}
 		}
-		packages := map[string]string{store.KindCodexCLI: filepath.Join("@openai", "codex", "bin", "codex.js"), store.KindClaudeCLI: filepath.Join("@anthropic-ai", "claude-code", "cli.js"), store.KindQoderCLI: filepath.Join("@qoder-ai", "qodercli", "bundle", "qodercli.js")}
+		packages := map[string]string{store.KindCodexCLI: filepath.Join("@openai", "codex", "bin", "codex.js"), store.KindClaudeCLI: filepath.Join("@anthropic-ai", "claude-code", "cli.js"), store.KindQoderCLI: filepath.Join("@qoder-ai", "qodercli", "bundle", "qodercli.js"), store.KindCodeBuddyCLI: filepath.Join("@tencent-ai", "codebuddy-code", "bin", "codebuddy")}
 		entry := filepath.Join(dir, "node_modules", packages[kind])
 		if packages[kind] == "" {
 			return command{}, errors.New("cli: unsupported_launcher")
@@ -220,6 +228,10 @@ func (p *provider) Models(ctx context.Context) ([]llm.ModelInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.kind == store.KindQoderCLI {
+		// Qoder's catalog lookup already checks help and validates the plugin list.
+		return discoverModels(ctx, p.kind, c)
+	}
 	dir, err := os.MkdirTemp("", "motty-cli-model-probe-")
 	if err != nil {
 		return nil, errors.New("cli: runtime_directory_failed")
@@ -236,6 +248,9 @@ func (p *provider) Models(ctx context.Context) ([]llm.ModelInfo, error) {
 func (p *provider) RunSession(parent context.Context, req llm.Request, call func(context.Context, llm.ToolCall) gate.Result, emit func(llm.Event)) error {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
 	defer cancel()
+	if p.kind == store.KindCodexCLI {
+		return runCodexAppServer(ctx, p, req, call, emit)
+	}
 	c, err := resolve(p.kind, p.path)
 	if err != nil {
 		return err
@@ -250,7 +265,7 @@ func (p *provider) RunSession(parent context.Context, req llm.Request, call func
 	defer os.RemoveAll(dir)
 	var extra []string
 	switch p.kind {
-	case store.KindCodexCLI, store.KindOpenCodeCLI, store.KindClaudeCLI:
+	case store.KindCodexCLI, store.KindOpenCodeCLI, store.KindClaudeCLI, store.KindCodeBuddyCLI:
 		extra, err = foreignMCP(ctx, p.kind, c, dir)
 	case store.KindQoderCLI:
 		extra, err = foreignQoderPlugins(ctx, c, dir)
@@ -305,15 +320,32 @@ func (p *provider) RunSession(parent context.Context, req llm.Request, call func
 	if len(c.input) > 3<<20 {
 		return errors.New("cli: input_limit")
 	}
-	if images := conversationImages(req.Messages); len(images) > 0 && p.kind == store.KindClaudeCLI {
-		// Claude Code takes pictures only as content blocks of a stream-json
-		// message; the prompt text becomes the last block of that one message.
+	if p.kind == store.KindAntigravityCLI {
+		if c.input, err = antigravityInput(c.input); err != nil {
+			return err
+		}
+		if len(c.input) > 4<<20 {
+			return errors.New("cli: input_limit")
+		}
+	}
+	if images := conversationImages(req.Messages); len(images) > 0 && (p.kind == store.KindClaudeCLI || p.kind == store.KindCodeBuddyCLI) {
+		// Claude Code and its CodeBuddy fork take pictures only as content
+		// blocks of a stream-json message; the prompt text becomes the last
+		// block of that one message.
 		if c.input, err = claudeImageInput(c.input, images); err != nil {
 			return err
 		}
 		c.args = append(c.args, "--input-format", "stream-json")
 	}
-	return streamProcess(ctx, c, newParser(p.kind), emit)
+	emitEvent := emit
+	if p.kind != store.KindOpenCodeCLI || c.flavor != openCodeV2 {
+		emitEvent = func(event llm.Event) {
+			if event.Kind != llm.EventSession {
+				emit(event)
+			}
+		}
+	}
+	return streamProcess(ctx, c, newParser(p.kind), emitEvent)
 }
 
 func sessionName() string {

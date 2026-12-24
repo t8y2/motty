@@ -83,8 +83,71 @@ var runeCodes = func() map[rune]scancode {
 	return table
 }()
 
+// characterKey reports whether scan is a key that types a character: the main
+// block of a US keyboard or the ISO key beside Left Shift (0x56). The keypad is
+// left to the character, as its place types a digit only while the remote's Num
+// Lock is on, which a toggle made in the session does not reach (Viva reports no
+// Num Lock key). Its / shares 0x35 with the main /, since Scan has no extended bit.
+func characterKey(scan uint16) bool {
+	if scan == 0x56 {
+		return true
+	}
+	for _, row := range usRows {
+		if scan >= row.first && int(scan-row.first) < len(row.plain) {
+			return true
+		}
+	}
+	return false
+}
+
 // runeCode is the key that types r on a US keyboard.
 func runeCode(r rune) (scancode, bool) {
 	code, ok := runeCodes[r]
 	return code, ok
+}
+
+// keyRoute is how one key event reaches the remote: the scancode of a key, or
+// the character of a Unicode event, and whether Left Shift is held around a
+// scancode for the character the key types.
+type keyRoute struct {
+	unicode bool
+	code    uint16
+	char    rune
+	shift   bool
+}
+
+// routeKey is what the remote is sent for a key. A key whose place the system
+// names (Scan) goes as that scancode, as mstsc sends it: the remote layout
+// decides the character and applies the modifiers it holds. Otherwise a
+// character with a key on a US keyboard goes as that key's scancode, with the
+// Shift a US keyboard needs for the character added when it is not down, and
+// any other character as a Unicode event, which is
+// the character itself: the remote types it as it is, with none of the
+// modifiers it holds applied, Shift and Caps Lock included. So the event
+// carries the character the key types here (Typed, where the layout and the
+// lock keys changed it), and its release the same character.
+func routeKey(event desktop.KeyEvent, shiftHeld bool) keyRoute {
+	if event.Rune == 0 {
+		return keyRoute{code: keyCode(event.Key)}
+	}
+	if event.Layout {
+		character := event.Rune
+		if event.Typed != 0 {
+			character = event.Typed
+		}
+		return keyRoute{unicode: true, char: character}
+	}
+	if characterKey(event.Scan) {
+		// The place, not the character the local layout names: a Thai layout
+		// puts "/" on the 2 key, which as the US "/" key would type "ฝ" on a Thai
+		// remote and "/" on an English one instead of "/" and "2".
+		return keyRoute{code: event.Scan}
+	}
+	if code, ok := runeCode(event.Rune); ok {
+		return keyRoute{code: code.code, shift: code.shift && !shiftHeld}
+	}
+	if event.Typed != 0 {
+		event.Rune = event.Typed
+	}
+	return keyRoute{unicode: true, char: event.Rune}
 }

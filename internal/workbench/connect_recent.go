@@ -99,8 +99,8 @@ func (state *State) rebuildRecentConnectPicker(rawQuery string) {
 		if item.searchOnly && query == "" && !state.commandPalette.localShells {
 			return
 		}
-		search := strings.ToLower(item.label + " " + item.detail)
-		if !matchesSearchWords(search, keywords) {
+		entry := item.entry()
+		if !matchesConnectWords(entry.search, entry.label, keywords) {
 			return
 		}
 		group := ""
@@ -108,7 +108,7 @@ func (state *State) rebuildRecentConnectPicker(rawQuery string) {
 			group = state.hostGroupLabel(*item.group)
 		}
 		candidates = append(candidates, candidate{
-			entry: commandPaletteEntry{label: item.label, detail: item.detail, search: search, target: item.target, searchOnly: item.searchOnly},
+			entry: entry,
 			group: group, at: state.recentConnections[item.key],
 		})
 	})
@@ -126,11 +126,17 @@ func (state *State) rebuildRecentConnectPicker(rawQuery string) {
 		entry.recency = state.connectionRecency(item.at, now)
 		if !item.at.IsZero() {
 			entry.recencyHint = item.at.Local().Format("2006-01-02 15:04:05 MST")
+			if entry.hostHint != "" {
+				entry.hostHint = entry.recencyHint + "\n" + entry.hostHint
+			}
 		}
 		palette.entries = append(palette.entries, entry)
 	}
 	for index := range palette.entries {
 		palette.visible = append(palette.visible, index)
+	}
+	if rawQuery != "" && !palette.switching() {
+		state.appendConnectPickerQuickEntries(rawQuery)
 	}
 	palette.rawQuery, palette.query, palette.filtered = rawQuery, query, true
 	palette.selected, palette.scroll = max(palette.choiceAt(0, 1), 0), 0

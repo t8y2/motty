@@ -34,13 +34,17 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"math/big"
 	"net"
+	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf16"
 
@@ -63,6 +67,7 @@ import (
 	"motty/internal/rdpcore/protocol/orders"
 	"motty/internal/rdpcore/protocol/pdu"
 	"motty/internal/rdpcore/protocol/pointer"
+	"motty/internal/rdpcore/protocol/rdpdr"
 	"motty/internal/rdpcore/protocol/rdpsnd"
 	"motty/internal/rdpcore/protocol/rdstls"
 	"motty/internal/rdpcore/protocol/rle"
@@ -121,6 +126,9 @@ type BitmapUpdate struct {
 	TopDown      bool   // True for EGFX (top-down); false for legacy (bottom-up)
 	Data         []byte // Raw pixel data (may be RLE-compressed)
 }
+
+// H264TextureUpdate is the GPU surface update passed to OnH264Texture.
+type H264TextureUpdate = egfx.H264TextureUpdate
 
 // Pointer update types for PointerUpdate.Type
 const (
@@ -198,6 +206,12 @@ type Client struct {
 	arcCookie    *sec.AutoReconnectCookie // set when server sends ARC_SC_PRIVATE_PACKET
 	clientRandom [32]byte                 // preserved for HMAC verifier on reconnect
 
+	// serverErrorInfo is the Set Error Info code the server reported in a
+	// running session, zero until one arrives. The server sends it right
+	// before ending the connection, so it names why the connection ends
+	// instead of reporting the close that follows as a transport failure.
+	serverErrorInfo atomic.Uint32
+
 	// Dynamic virtual channels (DRDYNVC)
 	dvc          *dvc.Handler
 	onDynChannel func(name string, ch *dvc.DynChannel)
@@ -209,6 +223,7 @@ type Client struct {
 	// AUDIO_PLAYBACK_DVC dynamic channel carry the same PDUs; Windows 11 uses
 	// the dynamic one.
 	soundHandler *rdpsnd.Handler
+	rdpdrHandler *rdpdr.Handler // nil unless drives are shared
 	soundDVC     *dvc.DynChannel
 
 	// Audio input (MS-RDPEAI) over the AUDIO_INPUT dynamic virtual channel.
@@ -234,9 +249,10 @@ type Client struct {
 	pendingMonitors []disp.MonitorLayout // queued multi-monitor resize (nil = none)
 
 	// Share session
-	shareID    atomic.Uint32
-	serverCaps uint32 // bitfield of cap types advertised by server (bit N = type N)
-	serverBpp  int    // server's advertised color depth (15, 16, 24, 32)
+	shareID          atomic.Uint32
+	serverCaps       uint32        // bitfield of cap types advertised by server (bit N = type N)
+	serverInputFlags atomic.Uint32 // TS_INPUT_CAPABILITYSET; updated on each activation
+	serverBpp        int           // server's advertised color depth (15, 16, 24, 32)
 	// toggleFlags is which of the client's lock keys are on (pdu.SyncCapsLock and
 	// its kind), reported by every INPUT_SYNCHRONIZE the client sends.
 	toggleFlags atomic.Uint32
@@ -253,6 +269,33 @@ type Client struct {
 	// redirections counts how many redirections the current chain followed.
 	redirection  *pdu.RedirectInfo
 	redirections int
+	// redirectAnswers is what Options.AskRedirectPassword answered for each
+	// account, and redirectRefusals the error it ended with, both keyed by
+	// RedirectAccountKey so an account is asked about once however often its
+	// credentials are read and however the server spells it: by every NLA
+	// probe, the TLS-only fallback, and the reconnections of a session that a
+	// redirection keeps sending there (Motty addition).
+	redirectAnswers  map[string]redirectAnswer
+	redirectRefusals map[string]error
+	// chainDomain and chainUser, when chained, are the account the connection
+	// a redirection came from logged on as: what a redirection leaves out
+	// comes from it, not from Options, as FreeRDP keeps the account an
+	// earlier hop set (Motty addition).
+	// chainPassword, when chainHasPassword, is the password a redirection
+	// sent for that account, which a later one that sends none goes on with.
+	chainDomain, chainUser string
+	chained                bool
+	chainPassword          string
+	chainHasPassword       bool
+	// askedPassword says the last credentials() gave a password the user was
+	// asked for a redirected account, so its refusal names that account:
+	// askedDomain\askedUser, spelled as it was asked.
+	askedPassword          bool
+	askedDomain, askedUser string
+	// sentPassword says the last credentials() gave a password a redirection
+	// sent that is neither the user's own nor an answer the user gave, so its
+	// refusal is not the user's (see ownerOfSent).
+	sentPassword bool
 
 	// Reusable send buffer (zero allocs in steady state)
 	sendBuf []byte
@@ -308,14 +351,17 @@ type Client struct {
 	onBitmap                 func(*BitmapUpdate)
 	onStridedBitmap          func(x, y, w, h int, data []byte, stride int)
 	onH264Frame              func(*egfx.H264Frame) // H.264 pass-through callback
-	onBeginPaint             func()                // called before batch of display updates
-	onEndPaint               func()                // called after batch of display updates
-	painting                 bool                  // true while inside beginPaint/endPaint (reentrant guard)
+	onH264Texture            func(egfx.H264TextureUpdate)
+	onH264Drop               func(surfaceID uint16)
+	onBeginPaint             func() // called before batch of display updates
+	onEndPaint               func() // called after batch of display updates
+	painting                 bool   // true while inside beginPaint/endPaint (reentrant guard)
 	onPointer                func(*PointerUpdate)
 	onResize                 func(width, height int)
 	onDisconnect             func(error)
 	onReconnecting           func()
 	onReconnected            func()
+	onClipboardOfferChanged  func()
 	onClipboardUpdate        func(hasText, hasImage, hasFiles bool)
 	onClipboardText          func(text string)
 	onClipboardImage         func(pngData []byte)
@@ -326,6 +372,19 @@ type Client struct {
 	// outputSuppressed says the server was told to stop sending picture
 	// updates because nobody is looking at the desktop.
 	outputSuppressed atomic.Bool
+	// outputWanted is the owner's latest request; it is applied once the
+	// connection is active and not reactivating.
+	outputWanted atomic.Bool
+	outputSyncMu sync.Mutex
+
+	// The server's Demand Active General Capability Set declares whether it
+	// accepts Refresh Rect and Suppress Output PDUs (MS-RDPBCGR 2.2.7.1.1).
+	// Both default to supported until a Demand Active says otherwise.
+	refreshRectUnsupported    atomic.Bool
+	suppressOutputUnsupported atomic.Bool
+	// reactivating is set from Deactivate All until the new activation's
+	// capabilities and finalization complete (MS-RDPBCGR 1.3.1.3).
+	reactivating atomic.Bool
 
 	// Control
 	done            chan struct{}
@@ -393,6 +452,7 @@ const maxRoutingToken = 239
 // the system daemon to the user's session (MS-RDPBCGR 2.2.13.1, 3.2.5.2.2).
 func (c *Client) Connect() error {
 	c.redirections = 0
+	c.chained, c.chainHasPassword, c.chainPassword = false, false, ""
 	return c.connectFollowing()
 }
 
@@ -421,6 +481,7 @@ func (c *Client) connectFollowing() error {
 		}
 		c.logRedirection(redirect.Info)
 		c.resetForReconnect()
+		c.chainFrom()
 		c.redirection = redirect.Info
 	}
 }
@@ -441,24 +502,154 @@ func (c *Client) targetAddr() string {
 	return net.JoinHostPort(c.targetHost(), strconv.Itoa(c.opts.Port))
 }
 
-// credentials are the account the connection in flight authenticates with:
-// the ones the redirection supplies, else Options. A redirection without a
-// domain leaves the domain the user gave.
-func (c *Client) credentials() (domain, username, password string) {
-	if c.redirection == nil {
-		return c.opts.Domain, c.opts.Username, c.opts.Password
+// chainFrom records the account of the connection in flight, and the password
+// a redirection sent for it, for the redirection that connection is left for.
+func (c *Client) chainFrom() {
+	domain, username := c.account()
+	switch {
+	case c.redirection != nil && c.redirection.Flags&pdu.LBPassword != 0:
+		c.chainPassword = redirectPassword(c.redirection)
+		c.chainHasPassword = c.chainPassword != ""
+	case c.chained && c.chainHasPassword && c.chainAccount(domain, username):
+		// The account goes on, and the password sent for it with it.
+	default:
+		c.chainHasPassword, c.chainPassword = false, ""
 	}
-	domain = c.opts.Domain
+	c.chainDomain, c.chainUser, c.chained = domain, username, true
+}
+
+// account is the account the connection in flight authenticates as: the
+// domain and user name the redirection supplies, and for those it leaves out
+// the account of the connection it came from, at first the user's own
+// (Motty: upstream sent no user name then).
+func (c *Client) account() (domain, username string) {
+	domain, username = c.opts.Domain, c.opts.Username
+	if c.redirection == nil {
+		return domain, username
+	}
+	if c.chained {
+		domain, username = c.chainDomain, c.chainUser
+	}
 	if c.redirection.Flags&pdu.LBDomain != 0 {
 		domain = c.redirection.Domain
 	}
 	if c.redirection.Flags&pdu.LBUsername != 0 {
 		username = c.redirection.Username
 	}
-	if c.redirection.Flags&pdu.LBPassword != 0 {
-		password = redirectPassword(c.redirection)
+	return domain, username
+}
+
+// credentials are account() and its password: the redirection's when it
+// sends one; the user's own while the account is still the user's, as a broker
+// that sends the client on after NLA usually names no password; and for an
+// account the redirection names instead, the one Options.AskRedirectPassword
+// gives, never the user's (Motty: upstream sent an empty password whenever the
+// redirection named none). Another spelling of the user's account (CORP\alice
+// for alice, a UPN for a NetBIOS name) counts as another account: whether it
+// is the same one cannot be told from the names, so the user is asked.
+// ownerOfSent records whose password a redirection sent for domain\username,
+// so that its refusal is put to the right one: the user's own password sent
+// back is the user's, an answer the user gave for the account sent back is
+// that answer, and anything else is the redirection's, which asking the user
+// again cannot fix.
+type redirectAnswer struct {
+	domain, username, password string
+}
+
+// RedirectAccountKey returns the key under which answers, refusals and
+// retries for an account a redirection names are kept: its domain and user
+// name without regard to case, since the server may spell them differently on
+// each hop. It is for maps, not display.
+func RedirectAccountKey(domain, username string) string {
+	return strings.ToLower(domain) + `\` + strings.ToLower(username)
+}
+
+func (c *Client) ownerOfSent(domain, username, password string) {
+	// An answer first: the user may have typed the same password for another
+	// account, and its refusal is that account's, not the user's own.
+	if asked, ok := c.answeredFor(domain, username, password); ok {
+		c.askedPassword = true
+		c.askedDomain, c.askedUser = asked.domain, asked.username
+		return
 	}
-	return domain, username, password
+	// The user's own password sent back is theirs only for their own
+	// account: another account that happens to use the same password is
+	// still the redirection's, and its refusal must not be put to the user.
+	if password != "" && password == c.opts.Password && c.ownAccount(domain, username) {
+		return
+	}
+	c.sentPassword = true
+}
+
+// answeredFor finds the answer the user gave for domain\username, as it was
+// asked, when that answer is password,.
+func (c *Client) answeredFor(domain, username, password string) (redirectAnswer, bool) {
+	answer, ok := c.redirectAnswers[RedirectAccountKey(domain, username)]
+	return answer, ok && answer.password == password
+}
+
+// chainAccount reports whether domain\username is the account an earlier
+// redirection sent a password for, spelled in any case.
+func (c *Client) chainAccount(domain, username string) bool {
+	return strings.EqualFold(domain, c.chainDomain) && strings.EqualFold(username, c.chainUser)
+}
+
+// ownAccount reports whether domain\username is the user's own account, as
+// Options names it.
+func (c *Client) ownAccount(domain, username string) bool {
+	return strings.EqualFold(domain, c.opts.Domain) && strings.EqualFold(username, c.opts.Username)
+}
+
+func (c *Client) credentials() (domain, username, password string, err error) {
+	domain, username = c.account()
+	c.askedPassword, c.sentPassword = false, false
+	switch {
+	case c.redirection == nil:
+		return domain, username, c.opts.Password, nil
+	case c.redirection.Flags&pdu.LBPassword != 0 && redirectPassword(c.redirection) != "":
+		// A field that is no password as text (a cookie for RDSTLS) counts as
+		// none, as chainFrom counts it.
+		password = redirectPassword(c.redirection)
+		c.ownerOfSent(domain, username, password)
+		return domain, username, password, nil
+	case c.chained && c.chainHasPassword && c.chainAccount(domain, username):
+		// An earlier redirection sent this account's password.
+		c.ownerOfSent(domain, username, c.chainPassword)
+		return domain, username, c.chainPassword, nil
+	case c.ownAccount(domain, username):
+		return domain, username, c.opts.Password, nil
+	case c.selectedProtocol == x224.ProtocolRDSTLS:
+		// The redirection's cookie has authenticated the session: there is
+		// no password left to ask the user for.
+		return domain, username, "", nil
+	case c.opts.AskRedirectPassword == nil:
+		return domain, username, "", nil
+	}
+	key := RedirectAccountKey(domain, username)
+	if err := c.redirectRefusals[key]; err != nil {
+		return domain, username, "", err
+	}
+	answer, ok := c.redirectAnswers[key]
+	if !ok {
+		var err error
+		if answer.password, err = c.opts.AskRedirectPassword(domain, username); err != nil {
+			// Fatal: no NLA probe or TLS-only fallback runs, each of which
+			// would read the credentials, and so ask, again.
+			err = fmt.Errorf("%w: password for the redirected account: %w: %w", ErrAuthFailed, nla.ErrCredentialsFatal, err)
+			if c.redirectRefusals == nil {
+				c.redirectRefusals = map[string]error{}
+			}
+			c.redirectRefusals[key] = err
+			return domain, username, "", err
+		}
+		answer.domain, answer.username = domain, username
+		if c.redirectAnswers == nil {
+			c.redirectAnswers = map[string]redirectAnswer{}
+		}
+		c.redirectAnswers[key] = answer
+	}
+	c.askedPassword, c.askedDomain, c.askedUser = true, answer.domain, answer.username
+	return domain, username, answer.password, nil
 }
 
 // redirectionHoldsCookie reports whether the redirection in flight carries its
@@ -472,7 +663,7 @@ func (c *Client) redirectionHoldsCookie() bool {
 // reference clients do for a redirection that holds its password as a cookie.
 func (c *Client) rdstlsAuth() error {
 	c.logNla.LogAttrs(context.Background(), slog.LevelInfo, "RDSTLS authentication")
-	domain, username, _ := c.credentials()
+	domain, username := c.account()
 	err := rdstls.Authenticate(c.tlsConn, c.logNla, rdstls.Credentials{
 		RedirectionGUID: c.redirection.RedirectionGUID,
 		Username:        username,
@@ -484,7 +675,8 @@ func (c *Client) rdstlsAuth() error {
 		return nil
 	}
 	if errors.Is(err, rdstls.ErrRefused) {
-		return fmt.Errorf("%w: RDSTLS: %w", ErrAuthFailed, err)
+		// The cookie is the redirection's, never the user's password.
+		return fmt.Errorf("%w: %w: RDSTLS: %w", ErrAuthFailed, ErrRedirectPasswordRefused, err)
 	}
 	return fmt.Errorf("%w: RDSTLS: %w", ErrNegotiationFailed, err)
 }
@@ -534,6 +726,7 @@ func (c *Client) logRedirection(ri *pdu.RedirectInfo) {
 // connect establishes the connection; see Connect for the redirections.
 func (c *Client) connect() error {
 	c.setState(StateConnecting)
+	c.serverErrorInfo.Store(0)
 
 	// Step 1: TCP connection
 	addr := c.targetAddr()
@@ -773,6 +966,12 @@ func (c *Client) connect() error {
 	// redirection this connection followed is spent; under the lock, because
 	// the receive loop may hand over the next one from its own goroutine.
 	c.closeMu.Lock()
+	// A redirection during the session starts from the account it logged on as.
+	if c.redirection != nil {
+		c.chainFrom()
+	} else {
+		c.chained, c.chainHasPassword, c.chainPassword = false, false, ""
+	}
 	c.redirection = nil
 	c.reconnecting = false
 	if c.closeRequested {
@@ -875,6 +1074,20 @@ func (c *Client) StandardSecurity() bool {
 	return c.standardSecurity.Load()
 }
 
+// clientEncryptionMethods are the encryption methods offered in the client
+// security data. Under TLS or NLA they are what mstsc offers, FIPS included: a
+// server whose encryption level is FIPS Compliant refuses a client without it,
+// though TLS then encrypts and none of them is used. Under Standard RDP
+// Security the method chosen encrypts the session, and FIPS (3DES with a
+// 16-byte security header) is not implemented, so it is not offered.
+func clientEncryptionMethods(selectedProtocol uint32) uint32 {
+	methods := sec.Method40Bit | sec.Method56Bit | sec.Method128Bit
+	if selectedProtocol != x224.ProtocolRDP {
+		methods |= sec.MethodFIPS
+	}
+	return methods
+}
+
 // verifyStandardSecurityKey hands the RSA key of a server reached by falling
 // back to Standard RDP Security to Options.VerifyCertificate, as PKIX DER, so
 // the caller can pin it as it pins a TLS certificate. A connection that asked
@@ -910,6 +1123,14 @@ func standardSecurityKeyDER(key sec.RSAPublicKey) ([]byte, error) {
 	return x509.MarshalPKIXPublicKey(public)
 }
 
+// peerClosed reports whether err is the peer closing or resetting the
+// connection itself, as opposed to a timeout, a local close, or bad data.
+func peerClosed(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.EPIPE)
+}
+
 // negotiateX224 performs a single X.224 connection negotiation attempt with
 // the given requested protocols bitmask.
 func (c *Client) negotiateX224(requestedProtos uint32) error {
@@ -942,11 +1163,25 @@ func (c *Client) negotiateX224(requestedProtos uint32) error {
 
 	crBytes := cr.Encode()
 	if err := c.tpktConn.Write(crBytes); err != nil {
+		if c.redirection == nil && peerClosed(err) {
+			return fmt.Errorf("%w: failed to send X.224 CR: %w", ErrNegotiationFailed, err)
+		}
 		return fmt.Errorf("failed to send X.224 CR: %w", err)
 	}
 
 	resp, err := c.tpktConn.Read()
 	if err != nil {
+		if c.redirection == nil && peerClosed(err) {
+			// Some old servers reset the connection when the request offers a
+			// protocol they cannot speak (NLA on a TLS-only server, for one)
+			// instead of answering with a negotiation failure. Reporting it as
+			// a negotiation failure lets the caller retry with the next
+			// protocol set, which is how it learns what the server accepts.
+			// A redirected session does not retry: the server that redirected
+			// it already negotiated TLS, so a target that closes the request
+			// is refusing the session, and its cause is the failure to report.
+			return fmt.Errorf("%w: failed to read X.224 CC: %w", ErrNegotiationFailed, err)
+		}
 		return fmt.Errorf("failed to read X.224 CC: %w", err)
 	}
 
@@ -1192,19 +1427,50 @@ func (c *Client) credsspAuth() error {
 	if c.rawNTLM {
 		authenticate = nla.AuthenticateRawNTLM
 	}
-	domain, username, password := c.credentials()
+	domain, username, password, err := c.credentials()
+	if err != nil {
+		return err
+	}
 	if err := authenticate(c.tlsConn, c.tlsCert, c.logNla, c.targetHost(), domain, username, password, ver); err != nil {
 		// Motty divergence: %w, so that nla.ErrCredentialsFatal survives and the
 		// caller stops at the first refusal. Upstream wrapped with %v, which hid it
 		// and made one wrong password into 14 logon attempts (an account lockout
 		// threshold of 10 is common).
 		if errors.Is(err, nla.ErrCredentialsFatal) {
+			if c.askedPassword {
+				// Named as it was asked, which the answer is kept under.
+				return &RedirectedAccountError{Domain: c.askedDomain, Username: c.askedUser, Err: err}
+			}
+			if c.sentPassword {
+				return fmt.Errorf("%w: %w: %s\\%s: %w", ErrAuthFailed, ErrRedirectPasswordRefused, domain, username, err)
+			}
 			return fmt.Errorf("%w: %w", ErrAuthFailed, err)
 		}
 		return fmt.Errorf("%w: CredSSP: %w", ErrNegotiationFailed, err)
 	}
 	c.logNla.LogAttrs(context.Background(), slog.LevelInfo, "CredSSP authentication successful")
 	return nil
+}
+
+func staticChannels(opts *Options) []mcs.ChannelDef {
+	var channelDefs []mcs.ChannelDef
+	if opts.Clipboard {
+		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "cliprdr", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
+	}
+	if opts.Sound != nil || opts.AudioInput != nil || len(opts.Drives) > 0 {
+		// Windows needs rdpdr for audio too. Its device redirector expects
+		// the DR_CORE header first, without CHANNEL_FLAG_SHOW_PROTOCOL.
+		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "rdpdr", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP})
+	}
+	// Windows 11 does not initiate device redirection without rdpsnd.
+	// Joining the channel does not opt in to playback: the Client Info PDU
+	// and audio handlers still follow the user's sound setting.
+	if opts.Sound != nil || len(opts.Drives) > 0 {
+		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "rdpsnd", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
+	}
+	// drdynvc must be the last static channel (matches MS reference client ordering).
+	channelDefs = append(channelDefs, mcs.ChannelDef{Name: "drdynvc", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionCompress})
+	return channelDefs
 }
 
 // mcsConnect performs the MCS Connect Initial/Response exchange
@@ -1243,7 +1509,7 @@ func (c *Client) mcsConnect() error {
 	// encryptionMethods contains the methods and extEncryptionMethods is 0.
 	secData := &mcs.ClientSecurityData{
 		EncryptionMethods:    0,
-		ExtEncryptionMethods: 0x0000001B, // 40/56/128-bit + FIPS
+		ExtEncryptionMethods: clientEncryptionMethods(c.selectedProtocol),
 	}
 	clusterFlags := mcs.RedirectionSupported | (mcs.RedirectionVersion5 << 2)
 	if c.opts.ConsoleSession {
@@ -1257,24 +1523,7 @@ func (c *Client) mcsConnect() error {
 		clusterData.Flags |= mcs.RedirectedSessionIDFieldValid
 		clusterData.RedirectedSessionID = c.redirection.SessionID
 	}
-	var channelDefs []mcs.ChannelDef
-	if c.opts.Clipboard {
-		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "cliprdr", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
-	}
-	if c.opts.Sound != nil || c.opts.AudioInput != nil {
-		// Windows creates the session's audio endpoints through the device
-		// redirection subsystem, and it sends no sound or audio input formats
-		// unless the rdpdr channel exists. No device is announced and the
-		// handshake is not answered: verified against Windows 11, which sends
-		// PCM over AUDIO_PLAYBACK_DVC with only the channel joined, and sends
-		// nothing when it is absent.
-		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "rdpdr", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
-	}
-	if c.opts.Sound != nil {
-		channelDefs = append(channelDefs, mcs.ChannelDef{Name: "rdpsnd", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionEncryptRDP | mcs.ChannelOptionCompressRDP | mcs.ChannelOptionShowProtocol})
-	}
-	// drdynvc must be the last static channel (matches MS reference client ordering).
-	channelDefs = append(channelDefs, mcs.ChannelDef{Name: "drdynvc", Options: mcs.ChannelOptionInitialized | mcs.ChannelOptionCompress})
+	channelDefs := staticChannels(c.opts)
 	// Audio output travels over the rdpsnd static channel above or the
 	// AUDIO_PLAYBACK_DVC dynamic channel (Windows 11 uses it); audio input
 	// travels over the AUDIO_INPUT dynamic channel when AudioInput is set.
@@ -1467,6 +1716,14 @@ func (c *Client) mcsConnect() error {
 		c.clipHandler = cliprdr.NewHandler(func(data []byte) error {
 			return c.sendChannelData("cliprdr", data)
 		}, c.log.With("component", "CLIPRDR"))
+		c.clipHandler.OnOfferChanged(func() {
+			c.cbMu.RLock()
+			fn := c.onClipboardOfferChanged
+			c.cbMu.RUnlock()
+			if fn != nil {
+				fn()
+			}
+		})
 		c.clipHandler.OnRemoteCopy(func(hasText, hasImage, hasFiles bool) {
 			if fn := c.loadOnClipboardUpdate(); fn != nil {
 				fn(hasText, hasImage, hasFiles)
@@ -1511,9 +1768,27 @@ func (c *Client) mcsConnect() error {
 		})
 	}
 
-	// The rdpdr channel is present for the audio endpoints, not for device
-	// redirection: its PDUs are read and ignored.
-	if c.opts.Sound != nil || c.opts.AudioInput != nil {
+	// Without shared drives the rdpdr channel is present for the audio
+	// endpoints only, and its PDUs are read and ignored. With drives it
+	// carries the device redirection handshake and the drives' I/O.
+	if len(c.opts.Drives) > 0 {
+		computerName, _ := os.Hostname()
+		if computerName == "" {
+			computerName = "motty"
+		}
+		rdpdrLog := c.log.With("component", "RDPDR")
+		c.rdpdrHandler = rdpdr.NewHandler(func(data []byte) error {
+			return c.sendChannelData("rdpdr", data)
+		}, rdpdrLog, computerName)
+		for i, d := range c.opts.Drives {
+			c.rdpdrHandler.AddDrive(uint32(i+1), d.Name, d.LocalPath, d.ReadOnly)
+		}
+		c.registerChannelHandler("rdpdr", func(_ uint16, data []byte) {
+			if c.rdpdrHandler != nil {
+				c.rdpdrHandler.ProcessPDU(data)
+			}
+		})
+	} else if c.opts.Sound != nil || c.opts.AudioInput != nil {
 		c.registerChannelHandler("rdpdr", func(_ uint16, data []byte) {
 			c.log.LogAttrs(context.Background(), slog.LevelDebug, "rdpdr data ignored", slog.Int("bytes", len(data)))
 		})
@@ -1537,6 +1812,9 @@ func (c *Client) mcsConnect() error {
 			c.soundHandler.SetSendFn(func(pdu []byte) error { return c.sendChannelData("rdpsnd", pdu) })
 			c.soundHandler.ProcessPDU(data)
 		})
+	} else if len(c.opts.Drives) > 0 {
+		// The channel is present only for device redirection.
+		c.registerChannelHandler("rdpsnd", func(uint16, []byte) {})
 	}
 
 	c.logMcs.LogAttrs(context.Background(), slog.LevelInfo, "MCS Connect Response", slog.Int("ioChannel", int(c.ioChannelID)), slog.Int("virtualChannels", len(c.channelIDs)))
@@ -1621,14 +1899,33 @@ func (c *Client) initDVC(maxPDUPayload int, sendFn func([]byte) error) {
 		}
 		// RDPGFX graphics pipeline (MS-RDPEGFX)
 		if name == egfx.ChannelName {
+			if !c.opts.GFX {
+				ch.Reject()
+				return
+			}
 			handled = true
 			c.egfxHandler = egfx.NewHandler(func(data []byte) error {
 				return c.dvc.SendData(ch.ID, data)
 			}, c.opts.Logger.With("component", "EGFX"))
 			c.egfxHandler.SetClearCodecDecoder(clearcodec.New(c.opts.Logger.With("component", "CLEARCODEC")))
-			if !c.opts.NoAVC && c.opts.H264DecoderFactory != nil {
-				c.egfxHandler.SetH264DecoderFactory(c.opts.H264DecoderFactory)
+			if !c.opts.NoAVC && (c.opts.H264TextureDecoderFactory != nil || c.opts.H264DecoderFactory != nil) {
+				if c.opts.H264DecoderFactory != nil {
+					c.egfxHandler.SetH264DecoderFactory(c.opts.H264DecoderFactory)
+				}
+				if c.opts.H264TextureDecoderFactory != nil {
+					c.egfxHandler.SetH264TextureDecoderFactory(c.opts.H264TextureDecoderFactory)
+				}
 				c.egfxHandler.SetAVCEnabled(true)
+				c.egfxHandler.OnH264Texture(func(update egfx.H264TextureUpdate) {
+					if fn := c.loadOnH264Texture(); fn != nil {
+						fn(update)
+					}
+				})
+				c.egfxHandler.OnH264Drop(func(surfaceID uint16) {
+					if fn := c.loadOnH264Drop(); fn != nil {
+						fn(surfaceID)
+					}
+				})
 			} else if c.loadOnH264Frame() != nil && !c.opts.NoAVC {
 				c.egfxHandler.SetAVCEnabled(true)
 				c.egfxHandler.OnH264Frame(func(f *egfx.H264Frame) {
@@ -1965,17 +2262,32 @@ func (c *Client) sendClientInfo() error {
 		perfFlags |= sec.PerfDisablePlaybackSounds
 	}
 
-	domain, username, password := c.credentials()
+	domain, username, password, err := c.credentials()
+	if err != nil {
+		return err
+	}
+	// The computer's time zone, which a server that redirects it
+	// shows the session's clock by (upstream said UTC).
+	zone := time.Local
+	if c.opts.TimeZone != nil {
+		if loc := c.opts.TimeZone(); loc != nil {
+			zone = loc
+		}
+	}
+	timeZone := sec.EncodeTimeZone(zone, time.Now())
 	info := &sec.ClientInfo{
 		Domain:              domain,
 		Username:            username,
 		Password:            password,
 		PerfFlags:           perfFlags,
+		AlternateShell:      c.opts.AlternateShell,
 		AudioInput:          c.opts.AudioInput != nil,
 		RemoteAudio:         false,
 		NoAudioPlayback:     c.opts.Sound == nil,
 		AutoReconnectCookie: c.arcCookie,
+		TimeZone:            timeZone[:],
 	}
+	info.CredSSPAuthenticated = c.selectedProtocol == x224.ProtocolHybrid
 	infoData := sec.EncodeClientInfo(info)
 
 	var payload []byte
@@ -2392,6 +2704,9 @@ func (c *Client) handleCapabilitiesExchange() error {
 
 	// Parse server capabilities and build a bitfield for conditional cap echo.
 	c.serverCaps = 0
+	c.serverInputFlags.Store(0)
+	c.refreshRectUnsupported.Store(false)
+	c.suppressOutputUnsupported.Store(false)
 	if serverCaps, err := caps.DecodeCapabilitySets(c.logPdu, da.CapabilitySets, da.NumberCapabilities); err == nil {
 		for _, sc := range serverCaps {
 			if sc.Type < 32 {
@@ -2399,6 +2714,17 @@ func (c *Client) handleCapabilitiesExchange() error {
 			}
 			c.logPdu.LogAttrs(context.Background(), slog.LevelDebug, "server capability", util.Hex4("type", sc.Type), slog.Int("payloadLen", len(sc.Payload)))
 			switch sc.Type {
+			case caps.TypeGeneral:
+				if len(sc.Payload) >= 20 {
+					c.refreshRectUnsupported.Store(sc.Payload[18] == 0)
+					c.suppressOutputUnsupported.Store(sc.Payload[19] == 0)
+					c.logPdu.LogAttrs(context.Background(), slog.LevelDebug, "server refresh/suppress support",
+						slog.Bool("refreshRect", sc.Payload[18] != 0), slog.Bool("suppressOutput", sc.Payload[19] != 0))
+				}
+			case caps.TypeInput:
+				if len(sc.Payload) >= 2 {
+					c.serverInputFlags.Store(uint32(binary.LittleEndian.Uint16(sc.Payload)))
+				}
 			case caps.TypeBitmap:
 				// MS-RDPBCGR 2.2.7.1.2: preferredBitsPerPixel at offset 0
 				if len(sc.Payload) >= 2 {
@@ -2881,7 +3207,7 @@ func (c *Client) dispatchPacket(pktType tpkt.PacketType, actionByte byte, data [
 		switch mcs.PDUType(mcsPayload) {
 		case mcs.DomainMCSPDUDisconnectProviderUltimatum:
 			reason, _ := mcs.DecodeDisconnectProviderUltimatum(c.logMcs, mcsPayload)
-			c.handleDisconnect(fmt.Errorf("%w: MCS Disconnect Provider Ultimatum (reason=%d)", ErrDisconnected, reason))
+			c.handleDisconnect(fmt.Errorf("%w: MCS Disconnect Provider Ultimatum (reason=%d)", ErrSessionEnded, reason))
 			return true
 		case mcs.DomainMCSPDUSendDataIndication:
 			channelID, userData, err := mcs.DecodeSendDataIndication(c.logMcs, mcsPayload)
@@ -2925,6 +3251,7 @@ func (c *Client) dispatchPacket(pktType tpkt.PacketType, actionByte byte, data [
 func (c *Client) resetForReconnect() {
 	// Mark disconnected first so new Send* calls return ErrNotConnected.
 	c.setState(StateDisconnected)
+	c.serverErrorInfo.Store(0)
 
 	if c.tlsConn != nil {
 		c.tlsConn.Close()
@@ -2942,10 +3269,14 @@ func (c *Client) resetForReconnect() {
 	c.crypto = nil
 	c.userChannelID = 0
 	c.ioChannelID = 0
+	c.messageChannelID = 0
 	c.channelMap = nil
 	c.channelOpts = nil
 	c.writeMu.Unlock()
 
+	// The new peer may never report its own RTT. An old report would
+	// otherwise mask a fresh transport measurement for the whole session.
+	c.autodetect.reset()
 	c.selectedProtocol = 0
 	c.standardSecurity.Store(false)
 	c.tlsMinVersion = 0
@@ -2971,6 +3302,10 @@ func (c *Client) resetForReconnect() {
 		c.soundHandler.Close()
 	}
 	c.soundHandler = nil
+	if c.rdpdrHandler != nil {
+		c.rdpdrHandler.Close()
+	}
+	c.rdpdrHandler = nil
 	if h := c.audinHandler.Swap(nil); h != nil {
 		h.Close()
 	}
@@ -2987,6 +3322,10 @@ func (c *Client) resetForReconnect() {
 	c.crypto = nil
 	c.shareID.Store(0)
 	c.serverCaps = 0
+	c.serverInputFlags.Store(0)
+	c.refreshRectUnsupported.Store(false)
+	c.suppressOutputUnsupported.Store(false)
+	c.reactivating.Store(false)
 
 	c.fragBuf = c.fragBuf[:0]
 	c.fragCode = 0
@@ -3131,6 +3470,13 @@ func (c *Client) handleDisconnect(err error) {
 		return
 	}
 
+	// A Set Error Info PDU names the reason the server is ending the session.
+	// The close that follows reads as a transport error on its own; report the
+	// server's reason instead so a caller knows not to reconnect.
+	if code := c.serverErrorInfo.Load(); code != 0 {
+		err = &ServerErrorInfo{Code: code}
+	}
+
 	// Server-initiated disconnect (logoff, admin kick) — don't reconnect.
 	if c.opts.AutoReconnect && !errors.Is(err, ErrDisconnected) {
 		c.reconnecting = true
@@ -3273,6 +3619,7 @@ func (c *Client) handleSlowPathPDU(data []byte) {
 		if len(payload) >= 4 {
 			code := binary.LittleEndian.Uint32(payload[0:4])
 			if code != 0 {
+				c.serverErrorInfo.Store(code)
 				c.logPdu.LogAttrs(context.Background(), slog.LevelWarn, "server Set Error Info", util.Hex8("code", code), slog.String("name", pdu.ErrorInfoName(code)))
 			}
 		}
@@ -3449,6 +3796,13 @@ func (c *Client) closeTransport() {
 // (MS-RDPBCGR 1.3.1.3 Deactivation-Reactivation Sequence).
 func (c *Client) handleReactivation() {
 	c.log.LogAttrs(context.Background(), slog.LevelInfo, "reactivation: waiting for new Demand Active")
+	c.reactivating.Store(true)
+	defer func() {
+		c.reactivating.Store(false)
+		if err := c.applyOutputSuppression(); err != nil {
+			c.log.LogAttrs(context.Background(), slog.LevelWarn, "reactivation: applying deferred output suppression failed", slog.Any("err", err))
+		}
+	}()
 
 	// Reset order state and resize framebuffer BEFORE capabilities exchange.
 	// During finalization, readDecryptedPDU dispatches fast-path order updates
@@ -3868,6 +4222,14 @@ func (c *Client) executeOrder(state *orders.DecoderState, ord *orders.Order) {
 	var pixels []byte
 	var x, y, w, h int
 
+	// Framebuffer size for clamping glyph opaque rectangles ("erase to the end
+	// of the line" carries a literal 0x7FFE width). Zero means "unknown", which
+	// the renderer treats as a large cap.
+	fbW, fbH := 0, 0
+	if c.framebuf != nil {
+		fbW, fbH = c.framebuf.Width, c.framebuf.Height
+	}
+
 	switch ord.Type {
 	case orders.OrderGlyphIndex:
 		pixels, x, y, w, h, c.glyphRenderBuf = orders.RenderGlyphIndex(
@@ -3882,7 +4244,7 @@ func (c *Client) executeOrder(state *orders.DecoderState, ord *orders.Order) {
 		}
 	case orders.OrderFastIndex:
 		pixels, x, y, w, h, c.glyphRenderBuf = orders.RenderFastIndex(
-			c.glyphRenderBuf, &state.FastIndex, &c.glyphCache, c.serverBpp, c.palette())
+			c.glyphRenderBuf, &state.FastIndex, &c.glyphCache, c.serverBpp, c.palette(), fbW, fbH)
 		if pixels == nil && c.framebuf != nil {
 			x, y, w, h = orders.RenderFastIndexFB(
 				c.framebuf.Pixels, c.framebuf.Width, c.framebuf.Height,
@@ -3892,7 +4254,7 @@ func (c *Client) executeOrder(state *orders.DecoderState, ord *orders.Order) {
 		}
 	case orders.OrderFastGlyph:
 		pixels, x, y, w, h, c.glyphRenderBuf = orders.RenderFastGlyph(
-			c.glyphRenderBuf, &state.FastGlyph, &c.glyphCache, c.serverBpp, c.palette())
+			c.glyphRenderBuf, &state.FastGlyph, &c.glyphCache, c.serverBpp, c.palette(), fbW, fbH)
 		if pixels == nil && c.framebuf != nil {
 			x, y, w, h = orders.RenderFastGlyphFB(
 				c.framebuf.Pixels, c.framebuf.Width, c.framebuf.Height,
@@ -5753,6 +6115,20 @@ func (c *Client) loadOnH264Frame() func(*egfx.H264Frame) {
 	return fn
 }
 
+func (c *Client) loadOnH264Texture() func(egfx.H264TextureUpdate) {
+	c.cbMu.RLock()
+	fn := c.onH264Texture
+	c.cbMu.RUnlock()
+	return fn
+}
+
+func (c *Client) loadOnH264Drop() func(uint16) {
+	c.cbMu.RLock()
+	fn := c.onH264Drop
+	c.cbMu.RUnlock()
+	return fn
+}
+
 func (c *Client) loadOnBeginPaint() func() {
 	c.cbMu.RLock()
 	fn := c.onBeginPaint
@@ -5864,6 +6240,22 @@ func (c *Client) OnH264Frame(fn func(*egfx.H264Frame)) {
 	c.cbMu.Unlock()
 }
 
+// OnH264Texture sets the callback for AVC surface updates decoded on the GPU
+// into a shared texture. It runs in PDU order with OnStridedBitmap updates.
+func (c *Client) OnH264Texture(fn func(egfx.H264TextureUpdate)) {
+	c.cbMu.Lock()
+	c.onH264Texture = fn
+	c.cbMu.Unlock()
+}
+
+// OnH264Drop sets the callback that tells the display a surface's GPU texture
+// layer no longer exists.
+func (c *Client) OnH264Drop(fn func(surfaceID uint16)) {
+	c.cbMu.Lock()
+	c.onH264Drop = fn
+	c.cbMu.Unlock()
+}
+
 // OnBeginPaint sets the callback invoked before a batch of display updates
 // (EGFX frame flush, fast-path bitmap/order batch, or slow-path update).
 // The display can acquire a lock here so that all per-rect bitmap callbacks
@@ -5963,6 +6355,17 @@ func (c *Client) OnClipboardUpdate(fn func(hasText, hasImage, hasFiles bool)) {
 	c.cbMu.Lock()
 	c.onClipboardUpdate = fn
 	c.cbMu.Unlock()
+}
+
+// RemoteClipboardFormats reports the formats in the server's last clipboard
+// format list: text, a picture, and files. It reports none before the server
+// announces a clipboard.
+func (c *Client) RemoteClipboardFormats() (hasText, hasImage, hasFiles bool) {
+	handler := c.clipHandler
+	if handler == nil {
+		return false, false, false
+	}
+	return handler.RemoteClipboardFormats()
 }
 
 // OnClipboardText sets the callback invoked when clipboard text data arrives
@@ -6080,6 +6483,23 @@ func (c *Client) SetClipboardFiles(paths []string) (ClipboardFileOffer, error) {
 		return ClipboardFileOffer{}, ErrNotConnected
 	}
 	return handler.SetLocalFiles(paths)
+}
+
+// ClipboardFileSource is one file or folder to offer when its contents are
+// not a path on this computer (see SetClipboardFileSources).
+type ClipboardFileSource = cliprdr.LocalFile
+
+// SetClipboardFileSources makes files whose contents Open supplies what this
+// side's clipboard holds, and tells the server, which pastes them when its
+// user does and reads each one through its Open then. Open is not called
+// before the server asks for the file. It fails when the server did not
+// negotiate file transfer.
+func (c *Client) SetClipboardFileSources(files []ClipboardFileSource) (ClipboardFileOffer, error) {
+	handler := c.clipHandler
+	if handler == nil {
+		return ClipboardFileOffer{}, ErrNotConnected
+	}
+	return handler.SetLocalFileSources(files)
 }
 
 // ClipboardFilesInForce reports whether the server negotiated file transfer.
@@ -6242,6 +6662,11 @@ func (c *Client) SendMouseX(x, y int, flags uint16) error {
 func (c *Client) SendMouseWheel(x, y int, delta int, horizontal bool) error {
 	if c.State() != StateConnected {
 		return ErrNotConnected
+	}
+	// MS-RDPBCGR 2.2.8.1.1.3.1.1.3 forbids horizontal wheel events
+	// unless the server advertises TS_INPUT_FLAG_MOUSE_HWHEEL.
+	if horizontal && c.serverInputFlags.Load()&uint32(caps.InputFlagMouseHWheel) == 0 {
+		return nil
 	}
 	var flags uint16
 	if horizontal {
@@ -6407,6 +6832,14 @@ func (c *Client) RefreshRect(x, y, width, height int) error {
 	if c.State() != StateConnected {
 		return ErrNotConnected
 	}
+	// A Demand Active can say the server does not accept Refresh Rect PDUs.
+	// Nor may one be sent while the server is reactivating the session: after
+	// Deactivate All, Windows servers reset their graphics pipeline and fail
+	// it with 0x112F if a legacy Refresh Rect arrives before the new activation
+	// has finished; they repaint the desktop on their own.
+	if c.refreshRectUnsupported.Load() || c.reactivating.Load() {
+		return nil
+	}
 	// RefreshRect coordinates are inclusive: a w×h rect at (x,y) spans
 	// (x,y)..(x+w-1,y+h-1). A zero/negative size underflows x+width-1 to 0xFFFF,
 	// turning an "empty" request (e.g. the keepalive's RefreshRect(0,0,0,0)) into a
@@ -6433,12 +6866,18 @@ func (c *Client) Close() error { return c.shut(true) }
 func (c *Client) abandonAttempt() { _ = c.shut(false) }
 
 // shut ends the client for good. The owner's Close during a reconnection is
-// recorded for the reconnecting path to honor (see closeRequested).
+// recorded for the reconnecting path to honor (see closeRequested) and closes
+// the transport of the attempt in flight so that it returns without waiting.
 func (c *Client) shut(owner bool) error {
 	c.closeMu.Lock()
 	if c.reconnecting {
 		if owner {
 			c.closeRequested = true
+			if c.tlsConn != nil {
+				c.tlsConn.Close()
+			} else if c.conn != nil {
+				c.conn.Close()
+			}
 		}
 		c.closeMu.Unlock()
 		return nil
@@ -6493,6 +6932,9 @@ func (c *Client) releaseConnection() {
 	}
 	if c.soundHandler != nil {
 		c.soundHandler.Close()
+	}
+	if c.rdpdrHandler != nil {
+		c.rdpdrHandler.Close()
 	}
 	if h := c.audinHandler.Load(); h != nil {
 		h.Close()
@@ -6612,7 +7054,31 @@ func (c *Client) SetOutputSuppressed(suppressed bool) error {
 	if c.State() != StateConnected {
 		return ErrNotConnected
 	}
-	if suppressed {
+	c.outputWanted.Store(suppressed)
+	return c.applyOutputSuppression()
+}
+
+// applyOutputSuppression tells the server whenever the requested suppression
+// differs from what it was last told. A reactivating session waits until the
+// new activation completes, and a server that does not accept Suppress Output
+// PDUs (Demand Active General Capability Set) is never sent one.
+func (c *Client) applyOutputSuppression() error {
+	c.outputSyncMu.Lock()
+	defer c.outputSyncMu.Unlock()
+	if c.State() != StateConnected || c.reactivating.Load() {
+		return nil
+	}
+	wanted := c.outputWanted.Load()
+	if wanted == c.outputSuppressed.Load() {
+		return nil
+	}
+	if c.suppressOutputUnsupported.Load() {
+		if !wanted {
+			c.outputSuppressed.Store(false)
+		}
+		return nil
+	}
+	if wanted {
 		if err := c.sendDataPDU(pdu.PDUType2SuppressOutput, pdu.EncodeSuppressOutput(false, 0, 0, 0, 0)); err != nil {
 			return err
 		}
@@ -6627,8 +7093,25 @@ func (c *Client) SetOutputSuppressed(suppressed bool) error {
 		return err
 	}
 	c.outputSuppressed.Store(false)
-	if err := c.RefreshRect(0, 0, w, h); err != nil {
-		return err
+	return c.RefreshRect(0, 0, w, h)
+}
+
+type ClipboardOfferStatus = cliprdr.OfferStatus
+
+func (c *Client) ClipboardOfferStatus() ClipboardOfferStatus {
+	if c.clipHandler == nil {
+		return ClipboardOfferStatus{}
 	}
-	return nil
+	return c.clipHandler.OfferStatus()
+}
+func (c *Client) OnClipboardOfferChanged(fn func()) {
+	c.cbMu.Lock()
+	c.onClipboardOfferChanged = fn
+	c.cbMu.Unlock()
+}
+
+func (c *Client) InvalidateClipboardReads() {
+	if c.clipHandler != nil {
+		c.clipHandler.InvalidateReads()
+	}
 }

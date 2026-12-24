@@ -20,12 +20,14 @@ const maxDiscoveredModels = 2000
 // validation, cancellation and the picker do not depend on a CLI's model names
 // or authentication provider. New CLI integrations add one metadata adapter.
 var modelDiscoveryAdapters = map[string]func(context.Context, command) ([]llm.ModelInfo, error){
-	store.KindCodexCLI:    codexCatalogModels,
-	store.KindClaudeCLI:   modelIDs(claudeModels),
-	store.KindOpenCodeCLI: openCodeCatalogModels,
-	store.KindPiCLI:       modelIDs(piModels),
-	store.KindQoderCLI:    modelIDs(qoderModels),
-	store.KindCursorCLI:   modelIDs(cursorModels),
+	store.KindCodexCLI:       codexCatalogModels,
+	store.KindClaudeCLI:      claudeModels,
+	store.KindCodeBuddyCLI:   codebuddyModels,
+	store.KindOpenCodeCLI:    openCodeCatalogModels,
+	store.KindPiCLI:          modelIDs(piModels),
+	store.KindQoderCLI:       modelIDs(qoderModels),
+	store.KindCursorCLI:      modelIDs(cursorModels),
+	store.KindAntigravityCLI: antigravityModels,
 }
 
 // discoverModels reads the installed CLI's own catalog and user routing. Model
@@ -120,7 +122,7 @@ func modelIDs(discover func(context.Context, command) ([]string, error)) func(co
 func modelSessionSettings(ctx context.Context, kind string, c command) (command, error) {
 	var plugins []string
 	var err error
-	if kind == store.KindClaudeCLI {
+	if kind == store.KindClaudeCLI || kind == store.KindCodeBuddyCLI {
 		plugins, err = foreignMCP(ctx, kind, c, c.dir)
 	} else {
 		plugins, err = foreignQoderPlugins(ctx, c, c.dir)
@@ -144,7 +146,7 @@ func modelSessionSettings(ctx context.Context, kind string, c command) (command,
 	return c, nil
 }
 
-func claudeModels(ctx context.Context, c command) ([]string, error) {
+func claudeModels(ctx context.Context, c command) ([]llm.ModelInfo, error) {
 	help, err := modelHelp(ctx, c, "--help")
 	if err != nil {
 		return nil, err
@@ -158,7 +160,7 @@ func claudeModels(ctx context.Context, c command) ([]string, error) {
 	}
 	c.args = append(c.args, "--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--no-session-persistence", "--disable-slash-commands", "--permission-mode", "dontAsk")
 	c.env = append(c.env, "ENABLE_TOOL_SEARCH=false", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1", "DISABLE_TELEMETRY=1")
-	var names []string
+	var models []llm.ModelInfo
 	first := map[string]any{"type": "control_request", "request_id": "motty-models", "request": map[string]string{"subtype": "initialize"}}
 	err = queryModelProtocol(ctx, c, first, func(raw []byte, _ func(any) error) (bool, error) {
 		var response struct {
@@ -168,7 +170,8 @@ func claudeModels(ctx context.Context, c command) ([]string, error) {
 				Subtype  string `json:"subtype"`
 				Response struct {
 					Models []struct {
-						Value string `json:"value"`
+						Value       string `json:"value"`
+						Description string `json:"description"`
 					} `json:"models"`
 				} `json:"response"`
 			} `json:"response"`
@@ -186,11 +189,67 @@ func claudeModels(ctx context.Context, c command) ([]string, error) {
 			return false, ErrModelsUnsupported
 		}
 		for _, model := range response.Response.Response.Models {
-			names = append(names, model.Value)
+			label, _, _ := strings.Cut(model.Description, "·")
+			models = append(models, llm.ModelInfo{ID: model.Value, DisplayName: strings.TrimSpace(label)})
 		}
 		return true, nil
 	})
-	return names, err
+	return models, err
+}
+
+// codebuddyModels reads the model catalog CodeBuddy reports through the same
+// stream-json control handshake as Claude Code. Its entries name models with
+// id instead of value, and the display name is the name field.
+func codebuddyModels(ctx context.Context, c command) ([]llm.ModelInfo, error) {
+	help, err := modelHelp(ctx, c, "--help")
+	if err != nil {
+		return nil, err
+	}
+	if !helpFlags(help)["--input-format"] {
+		return nil, ErrModelsUnsupported
+	}
+	c, err = modelSessionSettings(ctx, store.KindCodeBuddyCLI, c)
+	if err != nil {
+		return nil, err
+	}
+	c.args = append(c.args, "--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--no-session-persistence", "--permission-mode", "dontAsk")
+	var models []llm.ModelInfo
+	first := map[string]any{"type": "control_request", "request_id": "motty-models", "request": map[string]string{"subtype": "initialize"}}
+	err = queryModelProtocol(ctx, c, first, func(raw []byte, _ func(any) error) (bool, error) {
+		var response struct {
+			Type     string `json:"type"`
+			Response struct {
+				ID       string `json:"request_id"`
+				Subtype  string `json:"subtype"`
+				Response struct {
+					Models []struct {
+						ID   string `json:"id"`
+						Name string `json:"name"`
+					} `json:"models"`
+				} `json:"response"`
+			} `json:"response"`
+		}
+		if json.Unmarshal(raw, &response) != nil {
+			return false, errModelDiscovery
+		}
+		if response.Type != "control_response" || response.Response.ID != "motty-models" {
+			return false, nil
+		}
+		if response.Response.Subtype != "success" {
+			return false, errModelDiscovery
+		}
+		if response.Response.Response.Models == nil {
+			return false, ErrModelsUnsupported
+		}
+		for _, model := range response.Response.Response.Models {
+			if model.ID == "" {
+				continue
+			}
+			models = append(models, llm.ModelInfo{ID: model.ID, DisplayName: strings.TrimSpace(model.Name)})
+		}
+		return true, nil
+	})
+	return models, err
 }
 
 func helpHasCommand(raw []byte, command string) bool {
@@ -300,8 +359,13 @@ func qoderModels(ctx context.Context, c command) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !helpFlags(help)["--list-models"] {
+	flags := helpFlags(help)
+	if !flags["--list-models"] {
 		return nil, ErrModelsUnsupported
+	}
+	a := adapters[store.KindQoderCLI]
+	if missing := missingFlag(flags, a.required); missing != "" {
+		return nil, compatibilityFailure(a.program, c, "--help", "missing_capability", missing)
 	}
 	c, err = modelSessionSettings(ctx, store.KindQoderCLI, c)
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/buildinfo"
 	"motty/internal/vault"
 	"motty/internal/workbench"
@@ -53,10 +54,20 @@ func TestHandoffResolvesBareDirectoryRelativeToCaller(t *testing.T) {
 	}
 }
 
+func TestHandoffKeepsLocalLaunchCommandAsOneArgument(t *testing.T) {
+	command := `echo "hello world" && printf '%s' "$HOME"`
+	args := handoffArguments([]string{"--reuse-window", "--dir", "项目 A", "--command", command}, false)
+	request, ok := workbench.ParseLocalTerminalLaunch(args)
+	if !ok || request.Command != command || !request.ReuseWindow {
+		t.Fatalf("forwarded command launch = %+v, %v; want command %q", request, ok, command)
+	}
+}
+
 func TestBackgroundLocalLaunchIsIgnoredOnStartupAndHandoff(t *testing.T) {
 	for _, args := range [][]string{
 		{"--background", "--dir", "project"},
 		{"--local-shell=pwsh", "--reuse-window", "--background", "--dir", "project"},
+		{"--background", "--command", "echo hello"},
 	} {
 		initial, background := launchArguments(args)
 		if !background || len(initial) != 0 {
@@ -399,5 +410,63 @@ func TestCanonicalPathRejectsAFileAnchoringAMissingTail(t *testing.T) {
 	}
 	if _, err := canonicalPathWith(child, filepath.EvalSymlinks); err == nil {
 		t.Fatal("a path below a file was canonicalized by the resolver")
+	}
+}
+
+func TestOnlyInteractiveHandoffsMayBringAWindowForward(t *testing.T) {
+	for _, test := range []struct {
+		args     []string
+		elevated bool
+		want     bool
+	}{
+		{nil, false, true},
+		{[]string{"--reuse-window"}, false, true},
+		{[]string{"--local-shell", "--dir=C:/proj"}, false, true},
+		{[]string{"--background"}, false, false},
+		{[]string{"--reuse-window", "--background"}, false, false},
+		{[]string{"ssh://host"}, true, false},
+	} {
+		if got := handoffAllowsForeground(test.args, test.elevated); got != test.want {
+			t.Errorf("handoffAllowsForeground(%q, %v) = %v, want %v", test.args, test.elevated, got, test.want)
+		}
+	}
+}
+
+func TestAnElevatedCopyRefusesLocalShellsFromLowerRights(t *testing.T) {
+	local := []string{"--local-shell", "--dir=" + t.TempDir()}
+	command := []string{"--command", "echo hello"}
+	bareDir := []string{t.TempDir()}
+	for _, test := range []struct {
+		name                          string
+		args                          []string
+		processElevated, peerElevated bool
+		want                          bool
+	}{
+		{"ordinary copy accepts", local, false, false, true},
+		{"elevated copy accepts elevated peer", local, true, true, true},
+		{"elevated copy refuses lower peer", local, true, false, false},
+		{"elevated copy refuses lower peer command", command, true, false, false},
+		{"elevated copy refuses lower peer directory", bareDir, true, false, false},
+		{"elevated copy opens links from lower peer", []string{"ssh://host"}, true, false, true},
+		{"elevated copy forwards login start", []string{"--background"}, true, false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := acceptForwardedLaunch(test.args, test.processElevated, test.peerElevated); got != test.want {
+				t.Fatalf("acceptForwardedLaunch(%q, %v, %v) = %v, want %v", test.args, test.processElevated, test.peerElevated, got, test.want)
+			}
+		})
+	}
+}
+
+func TestPendingSizedLinkSizesTheFirstWindow(t *testing.T) {
+	var set windowSet
+	set.launch([]string{"rdp://alice@bastion.example:3389?shell=user+OTP%3A123456&size=1600x900"})
+	if size, ok := set.pendingLaunchSize(); !ok || size != (gfx.Size{Width: 1600, Height: 900}) {
+		t.Fatalf("pending launch size = %v, %v; want 1600x900", size, ok)
+	}
+	var fixed windowSet
+	fixed.launch([]string{"rdp://alice@win.example.com?resolution=1920x1080"})
+	if size, ok := fixed.pendingLaunchSize(); ok {
+		t.Fatalf("a fixed-resolution link asked for window size %v", size)
 	}
 }
