@@ -56,17 +56,35 @@ const maxRichRecent = 4
 // window thread only: observeLineComplete runs inside Terminal.Write on that
 // thread, and the paint path reads the same maps.
 type terminalRich struct {
-	enabled    bool
-	scanner    richtext.Scanner
-	lines      map[uint64]richLine
-	order      []uint64
-	recent     []richRecent
-	lastID     uint64
-	lastText   string
-	hasLast    bool
-	deco       richRowDeco
-	decocells  []richCell
-	disabledBy string
+	enabled   bool
+	scanner   richtext.Scanner
+	lines     map[uint64]richLine
+	order     []uint64
+	recent    []richRecent
+	lastID    uint64
+	lastText  string
+	hasLast   bool
+	deco      richRowDeco
+	decocells []richCell
+
+	// graphics holds the rich blocks (Mermaid diagrams, display formulas) that
+	// render to transparent bitmaps and replace their source rows in the view.
+	graphics     map[uint64]*richGraphic
+	order2       []uint64 // insertion order for graphics, for eviction
+	ready        int      // graphics whose bitmap is ready
+	layoutGen    uint64   // changes whenever the projection input changes
+	metrics      richMetrics
+	metricsValid bool
+	ink          [4]uint8
+	dark         bool
+	paletteSet   bool
+	wake         func()
+	// openBlock tracks a multi-line rich block while its lines arrive.
+	openBlockID   uint64
+	openKind      richtext.BlockKind
+	openLogical   uint64
+	openFirstLine uint64
+	hasOpenBlock  bool
 }
 
 // setTerminalRichOutput enables or disables the rich output setting and saves
@@ -111,32 +129,42 @@ func (t *terminal) resetRich() {
 	t.rich.recent = t.rich.recent[:0]
 	t.rich.hasLast = false
 	t.rich.lastID, t.rich.lastText = 0, ""
+	t.rich.graphics = nil
+	t.rich.order2 = t.rich.order2[:0]
+	t.rich.ready = 0
+	t.rich.hasOpenBlock = false
+	t.rich.openBlockID = 0
+	t.rich.layoutGen++
 }
 
 // observeLineComplete receives every completed main-screen logical line from
 // the emulator and records its Markdown styling. It must not write to the
 // terminal.
-func (t *terminal) observeLineComplete(line string, id uint64) {
+func (t *terminal) observeLineComplete(line term.LineComplete) {
 	if !t.rich.enabled || t.screen.Modes().AltScreen {
 		return
 	}
-	if t.rich.hasLast && t.rich.lastID == id && t.rich.lastText == line {
+	if t.rich.hasLast && t.rich.lastID == line.ID && t.rich.lastText == line.Text {
 		// A line re-emitted unchanged (a cursor move inside the same prompt)
 		// must not advance the scanner's fence or table state twice.
 		return
 	}
-	t.rich.hasLast, t.rich.lastID, t.rich.lastText = true, id, line
-	results := t.rich.scanner.Feed(line)
+	t.rich.hasLast, t.rich.lastID, t.rich.lastText = true, line.ID, line.Text
+	results := t.rich.scanner.Feed(line.Text)
 	for _, result := range results {
-		switch {
-		case result.Back == 0:
-			t.applyRichLine(id, line, result.Spans)
-		case result.Back > 0 && result.Back <= len(t.rich.recent):
+		if result.Block != nil {
+			t.observeRichBlock(line, result.Block)
+		}
+		if result.Back == 0 && len(result.Spans) > 0 {
+			t.applyRichLine(line.ID, line.Text, result.Spans)
+		} else if result.Back == 0 {
+			t.applyRichLine(line.ID, line.Text, nil)
+		} else if result.Back > 0 && result.Back <= len(t.rich.recent) {
 			target := t.rich.recent[len(t.rich.recent)-result.Back]
 			t.applyRichLine(target.id, target.text, result.Spans)
 		}
 	}
-	t.noteRichRecent(id, line)
+	t.noteRichRecent(line.ID, line.Text)
 }
 
 func (t *terminal) noteRichRecent(id uint64, line string) {

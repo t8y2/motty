@@ -224,7 +224,8 @@ internal/workbench（视图层）
 
 - Phase 0（基础管道验证）：待 Phase 2 位图贴附时进行。
 - Phase 1（Markdown 终端渲染 + 总开关）：**已完成**。`internal/richtext` 行扫描/内联解析（块级：标题、列表、引用、围栏代码块、分隔线、表格含表头回填；行内：粗体、斜体、删除线、行内代码、链接、转义）；`internal/term.SetLineComplete` 行完成钩子；`internal/workbench/terminal_richtext.go` 行装饰与单元格样式合并、代码块整行底色、alt screen/同步更新/清屏豁免；「设置 › 终端 › 显示 › 富文本输出」开关全链路接线（持久化、搜索、重置、AI 设置、三语 i18n）。详见 `docs/terminal-rich-output.md`。
-- Phase 2（Mermaid 透明 PNG 贴图）与 Phase 3（LaTeX 透明 PNG 贴图）：待开始。
+- Phase 2（Mermaid 透明 PNG 贴图）：**已完成首版**。`internal/richtext/mermaid`（go-mermaid + raster，透明底、暗/亮主题）与 `internal/richtext/math`（go-tex，透明底、终端前景色着色）；`richtext.Scanner` 识别 ```` ```mermaid ```` 围栏与 `$$..$$` / `\[..\]` 块；`internal/workbench/terminal_richgraphics.go` 异步渲染、限额与缓存；命令块投影布局扩展为 `layoutEvent`（折叠隐藏 + 图形块替换为合成行），`paintGridBody` 绘制透明 PNG；失败/未就绪回退原文，alt screen/同步更新/命令块开启时回退源文本。测试：`internal/richtext/math`、`internal/richtext/mermaid`、`internal/workbench/terminal_richgraphics_test.go`。
+- Phase 3（LaTeX）块级已完成（见上）；行内 `$...$` 与 Markdown 行内公式贴图待做。
 
 ## 9. 已确认决策与待确认事项
 

@@ -32,10 +32,21 @@ type terminalCommandLayout struct {
 	version    uint64
 	reflow     uint64
 	generation uint64
+	richGen    uint64
 	hidden     []commandHiddenRange
+	events     []layoutEvent
 	lines      []terminalCommandRow
 	total      int
 	top        int // display index
+}
+
+// layoutEvent is one span of retained rows the projection does not show as
+// text: a folded command output (rows == 0) or a rich graphic block replaced
+// by rows synthetic rows.
+type layoutEvent struct {
+	from, to int // retained indexes, to exclusive
+	rows     int // synthetic rows shown instead; 0 for a fold
+	block    uint64
 }
 
 type commandHiddenRange struct {
@@ -53,6 +64,11 @@ type terminalCommandRow struct {
 	hiddenRows    int
 	foldable      bool
 	folded        bool
+	// A synthetic row of a rich graphic block: graphic is the block's id and
+	// graphicRow its index within the block's rows.
+	graphic     uint64
+	graphicRow  int
+	graphicRows int
 }
 
 func (view *terminalCommandView) reset() {
@@ -149,12 +165,18 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 	layout := &view.layout
 	version := t.screen.BufferVersion()
 	reflow := t.screen.ReflowEpoch()
-	if layout.valid && layout.rows == rows && layout.version == version && layout.reflow == reflow && layout.generation == view.generation {
+	if layout.valid && layout.rows == rows && layout.version == version && layout.reflow == reflow &&
+		layout.generation == view.generation && layout.richGen == t.rich.layoutGen {
 		return layout
 	}
 	hidden := layout.hidden[:0]
+	events := layout.events[:0]
 	lines := layout.lines[:0]
-	*layout = terminalCommandLayout{valid: true, rows: rows, version: version, reflow: reflow, generation: view.generation, hidden: hidden, lines: lines}
+	*layout = terminalCommandLayout{
+		valid: true, rows: rows, version: version, reflow: reflow,
+		generation: view.generation, richGen: t.rich.layoutGen,
+		hidden: hidden, events: events, lines: lines,
+	}
 	if rows <= 0 {
 		return layout
 	}
@@ -178,7 +200,48 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 		layout.hidden = append(layout.hidden, commandHiddenRange{block: block.ID, from: from, to: to})
 		hiddenCount += to - from
 	}
-	layout.total = max(0, total-hiddenCount)
+	extraRows := 0
+	events = layout.events[:0]
+	for _, span := range layout.hidden {
+		events = append(events, layoutEvent{from: span.from, to: span.to})
+	}
+	if t.richLayoutActive() {
+		base, ok := t.screen.RetainedFrom()
+		cols, _ := t.screen.Size()
+		if ok {
+			for _, id := range t.rich.order2 {
+				graphic := t.rich.graphics[id]
+				if graphic == nil || graphic.state != richGraphicReady {
+					continue
+				}
+				from := int(graphic.startLine - base)
+				to := int(graphic.endLine-base) + 1
+				from, to = max(from, 0), min(to, total)
+				if from >= to {
+					continue
+				}
+				overlap := false
+				for _, span := range layout.hidden {
+					if from < span.to && span.from < to {
+						overlap = true
+						break
+					}
+				}
+				if overlap {
+					continue
+				}
+				width, _, blockRows := richGraphicFit(graphic, cols, t.rich.metrics)
+				if width <= 0 || blockRows <= 0 {
+					continue
+				}
+				events = append(events, layoutEvent{from: from, to: to, rows: blockRows, block: id})
+				extraRows += blockRows - (to - from)
+			}
+		}
+		slices.SortFunc(events, func(a, b layoutEvent) int { return a.from - b.from })
+	}
+	layout.events = events
+	layout.total = max(0, total-hiddenCount+extraRows)
 	layout.top = 0
 	if view.follow {
 		layout.top = max(0, layout.total-rows)
@@ -192,42 +255,67 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 		view.follow = true
 	}
 
-	source, hiddenAt := layout.top, 0
-	for hiddenAt < len(layout.hidden) && source >= layout.hidden[hiddenAt].from {
-		source += layout.hidden[hiddenAt].to - layout.hidden[hiddenAt].from
-		hiddenAt++
-	}
+	// Walk the display from the top so a replacement's synthetic rows are
+	// numbered consistently with the scroll position, collecting only the rows
+	// the viewport shows.
+	source := 0
+	eventAt := 0
 	blockAt := 0
-	for display := layout.top; display < layout.total && len(layout.lines) < rows; display++ {
-		for hiddenAt < len(layout.hidden) && source >= layout.hidden[hiddenAt].from {
-			source += layout.hidden[hiddenAt].to - layout.hidden[hiddenAt].from
-			hiddenAt++
+	for display := 0; display < layout.total && len(layout.lines) < rows; {
+		for eventAt < len(layout.events) && source >= layout.events[eventAt].to {
+			eventAt++
 		}
-		retained := source
-		if retained < 0 || retained >= total {
-			break
-		}
-		row, ok := t.screen.RetainedRow(retained)
-		if !ok {
-			source++
+		if eventAt < len(layout.events) && source >= layout.events[eventAt].from {
+			event := layout.events[eventAt]
+			if event.rows > 0 {
+				span := event.to - event.from
+				for row := 0; row < event.rows && display < layout.total; row++ {
+					if display >= layout.top && len(layout.lines) < rows {
+						retained := event.from + min(row, span-1)
+						layout.lines = append(layout.lines, terminalCommandRow{
+							retained:    retained,
+							line:        t.screen.RetainedLine(retained),
+							graphic:     event.block,
+							graphicRow:  row,
+							graphicRows: event.rows,
+						})
+					}
+					display++
+				}
+			}
+			source = event.to
+			eventAt++
 			continue
 		}
-		item := terminalCommandRow{row: row, retained: retained, line: t.screen.RetainedLine(retained)}
-		item.logicalNumber, item.logicalHead, _ = t.screen.LogicalLineNumberAt(retained)
-		for blockAt < blocks.Len() && retained >= blocks.At(blockAt).End {
-			blockAt++
-		}
-		if blockAt < blocks.Len() && retained >= blocks.At(blockAt).Start && retained < blocks.At(blockAt).End {
-			block := blocks.At(blockAt)
-			item.block = block.ID
-			item.foldable = block.Foldable
-			item.folded = view.collapsed[block.ID]
-			if item.folded && retained+1 == block.HiddenStart {
-				item.hiddenRows = block.End - block.HiddenStart
+		if display >= layout.top && len(layout.lines) < rows {
+			retained := source
+			if retained < 0 || retained >= total {
+				break
 			}
+			row, ok := t.screen.RetainedRow(retained)
+			if !ok {
+				source++
+				display++
+				continue
+			}
+			item := terminalCommandRow{row: row, retained: retained, line: t.screen.RetainedLine(retained)}
+			item.logicalNumber, item.logicalHead, _ = t.screen.LogicalLineNumberAt(retained)
+			for blockAt < blocks.Len() && retained >= blocks.At(blockAt).End {
+				blockAt++
+			}
+			if blockAt < blocks.Len() && retained >= blocks.At(blockAt).Start && retained < blocks.At(blockAt).End {
+				block := blocks.At(blockAt)
+				item.block = block.ID
+				item.foldable = block.Foldable
+				item.folded = view.collapsed[block.ID]
+				if item.folded && retained+1 == block.HiddenStart {
+					item.hiddenRows = block.End - block.HiddenStart
+				}
+			}
+			layout.lines = append(layout.lines, item)
 		}
-		layout.lines = append(layout.lines, item)
 		source++
+		display++
 	}
 	return layout
 }
@@ -236,7 +324,7 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 // Selection and find highlights index their points by this number rather than
 // by the screen row, which differs as soon as an earlier block is folded.
 func (t *terminal) presentedLineNumber(row int) uint64 {
-	if t.commandBlocksActive() {
+	if t.projectionActive() {
 		_, rows := t.presentedSize()
 		return t.commandLayout(rows).rowAt(row).line
 	}
@@ -244,7 +332,7 @@ func (t *terminal) presentedLineNumber(row int) uint64 {
 }
 
 func (t *terminal) presentedRetainedIndex(row int) int {
-	if t.commandBlocksActive() {
+	if t.projectionActive() {
 		return t.presentedCommandRow(row).retained
 	}
 	return t.screen.ViewLine(row)
@@ -258,7 +346,7 @@ func (t *terminal) presentedRetainedRange() (first, last int, ok bool) {
 	if t == nil {
 		return 0, 0, false
 	}
-	if t.commandBlocksActive() {
+	if t.projectionActive() {
 		_, rows := t.presentedSize()
 		lines := t.commandLayout(rows).lines
 		if len(lines) == 0 {
@@ -284,7 +372,7 @@ func (t *terminal) presentedContainsRetained(retained int) bool {
 	if retained < 0 || retained >= t.screen.RetainedLines() {
 		return false
 	}
-	if !t.commandBlocksActive() {
+	if !t.projectionActive() {
 		first, last, ok := t.presentedRetainedRange()
 		return ok && retained >= first && retained <= last
 	}
@@ -310,7 +398,7 @@ func (t *terminal) visibleRetainedAnchor(retained int, forward bool) int {
 	if retained < 0 || retained >= total {
 		return -1
 	}
-	if !t.commandBlocksActive() {
+	if !t.projectionActive() {
 		return retained
 	}
 	_, rows := t.presentedSize()
@@ -368,7 +456,7 @@ func (t *terminal) revealRetained(retained int) bool {
 	if t == nil || retained < 0 || retained >= t.screen.RetainedLines() {
 		return false
 	}
-	if !t.commandBlocksActive() {
+	if !t.projectionActive() {
 		return t.screen.RevealLine(retained)
 	}
 	_, rows := t.presentedSize()
@@ -395,7 +483,7 @@ func (t *terminal) revealRetained(retained int) bool {
 }
 
 func (t *terminal) presentedCommandRow(row int) terminalCommandRow {
-	if !t.commandBlocksActive() {
+	if !t.projectionActive() {
 		return terminalCommandRow{}
 	}
 	_, rows := t.presentedSize()
@@ -404,7 +492,7 @@ func (t *terminal) presentedCommandRow(row int) terminalCommandRow {
 
 // pointAtPresented converts a painted grid position to its retained point.
 func (t *terminal) pointAtPresented(row, column int) term.Point {
-	if t.commandBlocksActive() {
+	if t.projectionActive() {
 		return term.Point{Line: t.presentedLineNumber(row), Column: column}
 	}
 	return t.screen.PointAt(term.Position{Row: row, Column: column})
@@ -413,7 +501,7 @@ func (t *terminal) pointAtPresented(row, column int) term.Point {
 // bufferPositionAt maps a painted grid position back to the ordinary terminal
 // coordinate used by selection, links and reports to an application.
 func (t *terminal) bufferPositionAt(position term.Position) term.Position {
-	if !t.commandBlocksActive() {
+	if !t.projectionActive() {
 		return position
 	}
 	_, rows := t.presentedSize()
@@ -526,6 +614,22 @@ func retainedSourceIndex(total int, hidden []commandHiddenRange, display int) in
 }
 
 func (layout *terminalCommandLayout) displayIndex(retained int) int {
+	if len(layout.events) > 0 {
+		display := retained
+		for _, event := range layout.events {
+			if retained >= event.to {
+				display -= event.to - event.from
+				display += event.rows
+				continue
+			}
+			if retained >= event.from {
+				display -= retained - event.from
+				display += event.rows
+			}
+			break
+		}
+		return display
+	}
 	removed := 0
 	for _, span := range layout.hidden {
 		if retained >= span.to {

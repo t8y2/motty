@@ -54,3 +54,25 @@ SOFTWARE.
 `internal/x11/data/rgb.txt` is the X11 color name database (`rgb.txt`) from
 [X.Org](https://gitlab.freedesktop.org/xorg), distributed under the MIT/X11
 License, Copyright (c) 2005, X.Org Foundation.
+
+## github.com/luo-studio/go-tex
+
+Display LaTeX mathematics is rendered by
+[go-tex](https://github.com/luo-studio/go-tex), a Go port of
+[RaTeX](https://github.com/erweixin/RaTeX) (KaTeX-compatible math layout),
+Copyright (c) 2026 luo-studio and the RaTeX authors, licensed under the MIT
+License. Its embedded KaTeX TTFs and the KaTeX font metrics keep their upstream
+SIL Open Font License and MIT terms. Rendering uses
+[github.com/tdewolff/canvas](https://github.com/tdewolff/canvas) (MIT) and its
+transitive dependencies (`star-tex.org/x/tex`, `go-fonts`, `go-text/typesetting`,
+`benoitkugler/textlayout`), each under its own license as recorded in the Go
+module cache.
+
+## github.com/zkrebbekx/go-mermaid
+
+Mermaid diagrams are rendered by
+[go-mermaid](https://github.com/zkrebbekx/go-mermaid), Copyright (c) 2026 Zac
+Krebbekx, licensed under the MIT License. Its `raster` package uses
+[github.com/srwiley/oksvg](https://github.com/srwiley/oksvg) and
+[github.com/srwiley/rasterx](https://github.com/srwiley/rasterx) (BSD 3-Clause
+and BSD 2-Clause respectively) and the Arimo font (Apache License 2.0).

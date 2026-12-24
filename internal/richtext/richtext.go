@@ -55,12 +55,36 @@ type Span struct {
 	Level int
 }
 
+// BlockKind says what a multi-line rich block holds.
+type BlockKind uint8
+
+const (
+	// BlockNone is not a block event.
+	BlockNone BlockKind = iota
+	// BlockMermaid is a ```mermaid fenced diagram.
+	BlockMermaid
+	// BlockMath is a $$..$$ or \[..\] display formula.
+	BlockMath
+)
+
+// Block is a rich block event: Open is true when a block starts (the Scanner
+// assigns ID), and Closed is true when it ends, with Source holding the text
+// between the delimiters.
+type Block struct {
+	Kind   BlockKind
+	ID     uint64
+	Open   bool
+	Closed bool
+	Source string
+}
+
 // Result is one line's styling from a Scanner. Back is 0 for the line just fed
 // and 1 for the line before it, which a table's separator row reclassifies as
-// its header.
+// its header. Block carries a rich block opening or closing event.
 type Result struct {
 	Back  int
 	Spans []Span
+	Block *Block
 }
 
 // Scanner follows one terminal's main-screen output line by line and reports
@@ -74,6 +98,13 @@ type Scanner struct {
 	table     bool
 	prev      string
 	prevPipe  bool
+
+	// block tracks an open rich block (mermaid fence or display math).
+	blockKind  BlockKind
+	blockID    uint64
+	blockLines []string
+	nextBlock  uint64
+	mathClose  string
 }
 
 // Reset drops the carried state, as after a screen clear.
@@ -83,11 +114,14 @@ func (s *Scanner) Reset() {
 
 // Active reports whether the scanner is inside a multi-line construct whose
 // next line needs no Markdown marker to be styled.
-func (s *Scanner) Active() bool { return s.fence || s.table }
+func (s *Scanner) Active() bool { return s.fence || s.table || s.blockKind == BlockMath }
 
 // Feed takes one completed logical line (without the newline) and returns its
 // styling. Lines that hold no Markdown construct return no results.
 func (s *Scanner) Feed(line string) []Result {
+	if s.blockKind == BlockMath {
+		return s.feedMath(line)
+	}
 	if s.fence {
 		return s.feedCode(line)
 	}
@@ -95,7 +129,14 @@ func (s *Scanner) Feed(line string) []Result {
 	if _, char, length, ok := openingFence(line); ok {
 		s.fence, s.fenceChar, s.fenceLen = true, char, length
 		s.table, s.prev, s.prevPipe = false, line, false
+		if info := strings.ToLower(strings.TrimSpace(strings.TrimLeft(line, " `~"))); info == "mermaid" || strings.HasPrefix(info, "mermaid ") {
+			s.startBlock(BlockMermaid)
+			return []Result{{Spans: whole(text, CodeFence, length), Block: &Block{Kind: BlockMermaid, ID: s.blockID, Open: true}}}
+		}
 		return []Result{{Spans: whole(text, CodeFence, length)}}
+	}
+	if results, ok := s.mathStart(line); ok {
+		return results
 	}
 	if s.table {
 		if strings.Contains(text, "|") && strings.TrimSpace(text) != "" {
@@ -129,7 +170,86 @@ func (s *Scanner) feedCode(line string) []Result {
 	text := strings.TrimRight(line, " \t")
 	if char, length, ok := closingFence(text); ok && char == s.fenceChar && length >= s.fenceLen {
 		s.fence = false
+		if s.blockKind == BlockMermaid {
+			block := s.endBlock()
+			return []Result{{Spans: whole(text, CodeFence, length), Block: block}}
+		}
 		return []Result{{Spans: whole(text, CodeFence, length)}}
+	}
+	if s.blockKind == BlockMermaid && len(s.blockLines) < maxBlockLines {
+		s.blockLines = append(s.blockLines, line)
+	}
+	return []Result{{Spans: []Span{{From: 0, To: len(line), Style: CodeBlock}}}}
+}
+
+// maxBlockLines bounds the source kept for one rich block.
+const maxBlockLines = 64
+
+func (s *Scanner) startBlock(kind BlockKind) {
+	s.nextBlock++
+	s.blockKind, s.blockID, s.blockLines = kind, s.nextBlock, s.blockLines[:0]
+}
+
+func (s *Scanner) endBlock() *Block {
+	block := &Block{Kind: s.blockKind, ID: s.blockID, Closed: true, Source: strings.Join(s.blockLines, "\n")}
+	s.blockKind, s.blockID, s.blockLines = BlockNone, 0, s.blockLines[:0]
+	return block
+}
+
+// mathStart recognises a display formula opener: $$...$$ (one line or many),
+// \[...\] (one line or many), or \begin{display env}...\end. It reports
+// whether the line opened a block.
+func (s *Scanner) mathStart(line string) ([]Result, bool) {
+	trimmed := strings.TrimSpace(line)
+	switch {
+	case strings.HasPrefix(trimmed, "$$"):
+		rest := trimmed[2:]
+		if strings.HasSuffix(rest, "$$") && strings.TrimSpace(rest[:len(rest)-2]) != "" {
+			id := s.nextBlock + 1
+			s.nextBlock = id
+			source := strings.TrimSpace(rest[:len(rest)-2])
+			return []Result{{Spans: []Span{{From: 0, To: len(line), Style: CodeBlock}}, Block: &Block{Kind: BlockMath, ID: id, Open: true, Closed: true, Source: source}}}, true
+		}
+		s.startBlock(BlockMath)
+		s.mathClose = "$$"
+		if body := strings.TrimSpace(rest); body != "" {
+			s.blockLines = append(s.blockLines, body)
+		}
+		return []Result{{Spans: []Span{{From: 0, To: len(line), Style: CodeBlock}}, Block: &Block{Kind: BlockMath, ID: s.blockID, Open: true}}}, true
+	case strings.HasPrefix(trimmed, "\\["):
+		rest := trimmed[2:]
+		if index := strings.Index(rest, "\\]"); index >= 0 {
+			id := s.nextBlock + 1
+			s.nextBlock = id
+			source := strings.TrimSpace(rest[:index])
+			if source == "" {
+				return nil, false
+			}
+			return []Result{{Spans: []Span{{From: 0, To: len(line), Style: CodeBlock}}, Block: &Block{Kind: BlockMath, ID: id, Open: true, Closed: true, Source: source}}}, true
+		}
+		s.startBlock(BlockMath)
+		s.mathClose = "\\]"
+		if body := strings.TrimSpace(rest); body != "" {
+			s.blockLines = append(s.blockLines, body)
+		}
+		return []Result{{Spans: []Span{{From: 0, To: len(line), Style: CodeBlock}}, Block: &Block{Kind: BlockMath, ID: s.blockID, Open: true}}}, true
+	}
+	return nil, false
+}
+
+func (s *Scanner) feedMath(line string) []Result {
+	text := strings.TrimSpace(line)
+	if index := strings.Index(text, s.mathClose); index >= 0 {
+		body := text[:index]
+		if body != "" {
+			s.blockLines = append(s.blockLines, body)
+		}
+		block := s.endBlock()
+		s.mathClose = ""
+		return []Result{{Spans: []Span{{From: 0, To: len(line), Style: CodeBlock}}, Block: block}}
+	}
+	if len(s.blockLines) < maxBlockLines {
+		s.blockLines = append(s.blockLines, line)
 	}
 	return []Result{{Spans: []Span{{From: 0, To: len(line), Style: CodeBlock}}}}
 }

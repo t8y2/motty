@@ -497,7 +497,7 @@ func newTerminalWithScrollback(cols, rows, scrollback int) *terminal {
 		t.resetRich()
 	})
 	t.screen.SetLineDropped(func(id uint64) { delete(t.aiRows, id) })
-	t.screen.SetLineComplete(func(line string, id uint64) { t.observeLineComplete(line, id) })
+	t.screen.SetLineComplete(func(line term.LineComplete) { t.observeLineComplete(line) })
 	return t
 }
 
@@ -611,7 +611,7 @@ func (t *terminal) presentedCursor() term.Cursor {
 	if t.sync != nil {
 		return t.sync.cursor
 	}
-	if t.commandBlocksActive() {
+	if t.projectionActive() {
 		_, rows := t.presentedSize()
 		cursor := t.screen.Cursor()
 		return t.commandLayout(rows).cursor(rows, cursor, t.screen.ViewLine(cursor.Y))
@@ -629,7 +629,7 @@ func (t *terminal) presentedAltScreen() bool {
 // presentedScrollback reports the scrollback of the frame on screen,
 // which is the synchronized-update snapshot while one is held.
 func (t *terminal) presentedScrollback() int {
-	if t.commandBlocksActive() {
+	if t.projectionActive() {
 		_, rows := t.presentedSize()
 		layout := t.commandLayout(rows)
 		return max(0, layout.total-rows)
@@ -643,7 +643,7 @@ func (t *terminal) presentedScrollback() int {
 // presentedViewOffset reports how far the frame on screen is scrolled
 // back from the bottom, using the snapshot while one is held.
 func (t *terminal) presentedViewOffset() int {
-	if t.commandBlocksActive() {
+	if t.projectionActive() {
 		_, rows := t.presentedSize()
 		layout := t.commandLayout(rows)
 		return max(0, layout.total-rows-layout.top)
@@ -663,7 +663,7 @@ func (t *terminal) scrolledBack() bool {
 }
 
 func (t *terminal) presentedRow(row int) term.Row {
-	if t.commandBlocksActive() {
+	if t.projectionActive() {
 		_, rows := t.presentedSize()
 		return t.commandLayout(rows).rowAt(row).row
 	}
@@ -677,7 +677,7 @@ func (t *terminal) presentedRow(row int) term.Row {
 }
 
 func (t *terminal) presentedLogicalLine(row int) []term.Row {
-	if t.commandBlocksActive() {
+	if t.projectionActive() {
 		return []term.Row{t.presentedRow(row)}
 	}
 	if !t.logicalReady {
@@ -800,6 +800,7 @@ func (state *State) hostAdvertisesSixel(host Host) bool {
 
 func (state *State) configureTerminal(session *Session) {
 	session.term.setRichOutput(!state.terminalRichOutputOff)
+	session.term.setRichWake(state.options.Invalidate)
 	session.term.screen.SetAdvertiseSixel(state.hostAdvertisesSixel(session.host))
 	session.outputAlert.commandRunning = false
 	session.outputAlert.completionKnown = false

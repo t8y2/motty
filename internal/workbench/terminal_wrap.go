@@ -49,7 +49,7 @@ func (t *terminal) programOwnsGrid() bool {
 }
 
 func (t *terminal) unwrapActive() bool {
-	return t.unwrapped.enabled && !t.programOwnsGrid() && !t.commandBlocksActive()
+	return t.unwrapped.enabled && !t.programOwnsGrid() && !t.projectionActive()
 }
 
 func (t *terminal) wrapBounds() (int, int) {

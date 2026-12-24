@@ -1,0 +1,147 @@
+package workbench
+
+import (
+	"testing"
+	"time"
+
+	"github.com/vivaui/viva/gfx"
+)
+
+var testRichMetrics = richMetrics{cellW: 8, cellH: 16, pxScale: 1}
+var testRichInk = [4]uint8{255, 255, 255, 255}
+
+// waitRichGraphics drives the window-thread part of the renderer until every
+// pending block has a result or fails.
+func waitRichGraphics(t *testing.T, term *terminal) {
+	t.Helper()
+	for attempt := 0; attempt < 400; attempt++ {
+		term.prepareRichGraphics(testRichMetrics, testRichInk, true)
+		pending := false
+		for _, id := range term.rich.order2 {
+			if graphics := term.rich.graphics[id]; graphics != nil &&
+				(graphics.state == richGraphicPending || graphics.state == richGraphicRendering) {
+				pending = true
+			}
+		}
+		if !pending {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("rich graphics did not finish rendering")
+}
+
+func TestMermaidBlockRendersToGraphicRows(t *testing.T) {
+	_, session, _ := markdownTestSession(t)
+	term := session.term
+	term.write([]byte("```mermaid\r\ngraph TD\r\n A-->B\r\n```\r\n"))
+	waitRichGraphics(t, term)
+	if len(term.rich.order2) != 1 {
+		t.Fatalf("graphics = %v, want one block", term.rich.order2)
+	}
+	graphic := term.rich.graphics[term.rich.order2[0]]
+	if graphic == nil || graphic.state != richGraphicReady {
+		t.Fatalf("graphic state = %+v", graphic)
+	}
+	if graphic.bitmap.Width <= 0 || graphic.bitmap.Height <= 0 {
+		t.Fatalf("empty bitmap %dx%d", graphic.bitmap.Width, graphic.bitmap.Height)
+	}
+	if graphic.bitmap.Pix[3] != 0 {
+		t.Fatalf("bitmap corner alpha = %d, want transparent", graphic.bitmap.Pix[3])
+	}
+	_, rows := term.presentedSize()
+	layout := term.liveCommandLayout(rows)
+	shown := 0
+	for _, row := range layout.lines {
+		if row.graphic != 0 {
+			shown++
+			if row.graphicRow < 0 || row.graphicRow >= row.graphicRows {
+				t.Fatalf("bad graphic row %d of %d", row.graphicRow, row.graphicRows)
+			}
+		}
+	}
+	if shown == 0 {
+		t.Fatalf("layout has no graphic rows: %d lines", len(layout.lines))
+	}
+	// The source text stays searchable in the emulator.
+	if matches, _ := term.screen.Search(nil, "graph TD", 4); len(matches) != 1 {
+		t.Fatalf("source lost from emulator: matches = %v", matches)
+	}
+}
+
+func TestMathBlockRendersToGraphicRows(t *testing.T) {
+	_, session, _ := markdownTestSession(t)
+	term := session.term
+	term.write([]byte("$$\\frac{a+b}{2}$$\r\n"))
+	waitRichGraphics(t, term)
+	if len(term.rich.order2) != 1 {
+		t.Fatalf("graphics = %v, want one block", term.rich.order2)
+	}
+	graphic := term.rich.graphics[term.rich.order2[0]]
+	if graphic == nil || graphic.state != richGraphicReady {
+		t.Fatalf("graphic = %+v", graphic)
+	}
+	if graphic.bitmap.Pix[3] != 0 {
+		t.Fatalf("corner alpha = %d, want transparent", graphic.bitmap.Pix[3])
+	}
+	_, rows := term.presentedSize()
+	layout := term.liveCommandLayout(rows)
+	shown := 0
+	for _, row := range layout.lines {
+		if row.graphic != 0 {
+			shown++
+		}
+	}
+	if shown == 0 {
+		t.Fatal("formula block did not expand into graphic rows")
+	}
+}
+
+func TestRichGraphicPaintsAndFallsBackOnFailure(t *testing.T) {
+	state, session, geometry := selectionState()
+	state.termPal = darkPalette
+	session.term = newTerminal(40, 12)
+	state.installTerminalHandlers(session)
+	session.term.setRichOutput(true)
+	term := session.term
+	term.write([]byte("```mermaid\r\ngraph TD\r\n A-->B\r\n```\r\n"))
+	ink := rgb8(darkPalette.termFG)
+	realInk := [4]uint8{ink[0], ink[1], ink[2], 255}
+	for attempt := 0; attempt < 400; attempt++ {
+		term.prepareRichGraphics(richMetrics{cellW: 8, cellH: 16, pxScale: 2}, realInk, true)
+		if term.rich.ready > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if term.rich.ready == 0 {
+		t.Fatal("mermaid block did not become ready")
+	}
+	var canvas gfx.Canvas
+	canvas.BeginFrame()
+	state.paintGrid(&canvas, session, geometry)
+	canvas.EndFrame()
+	if len(canvas.Images()) == 0 {
+		_, rows := term.presentedSize()
+		layout := term.liveCommandLayout(rows)
+		shown := 0
+		for _, row := range layout.lines {
+			if row.graphic != 0 {
+				shown++
+			}
+		}
+		t.Fatalf("paint drew no image: active=%v shown=%d lines=%d ready=%d metrics=%+v ink=%v dark=%v", term.richLayoutActive(), shown, len(layout.lines), term.rich.ready, term.rich.metrics, term.rich.ink, term.rich.dark)
+	}
+
+	// A malformed diagram keeps its source text and reserves no rows.
+	other, otherSession, _ := markdownTestSession(t)
+	_ = other
+	otherSession.term.write([]byte("```mermaid\r\nunknownDiagram\r\n x\r\n```\r\n"))
+	waitRichGraphics(t, otherSession.term)
+	for _, id := range otherSession.term.rich.order2 {
+		graphic := otherSession.term.rich.graphics[id]
+		if graphic != nil && graphic.state == richGraphicReady {
+			t.Fatalf("failed mermaid source rendered: %+v", graphic)
+		}
+	}
+}

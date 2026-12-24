@@ -550,6 +550,14 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	// 仅背景图实际显示时隐藏应用底色，反显、光标及选区仍独立绘制。
 	look.hideApplicationBackground = !sensitive && state.showsBackground() && state.bg.visibility.Value > 0 && state.bg.hideApplicationBackground
 	pal := &look
+	if t != nil {
+		scale := canvas.PixelScale()
+		if scale <= 0 {
+			scale = 1
+		}
+		ink := rgb8(pal.termFG)
+		t.prepareRichGraphics(richMetrics{cellW: state.cellWidth, cellH: state.cellHeight, pxScale: scale}, [4]uint8{ink[0], ink[1], ink[2], 255}, pal.dark)
+	}
 	inactive := state.paneIsInactive(session.ID)
 	t.expireSync()
 	cols, rows := t.presentedSize()
@@ -597,7 +605,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	}
 	style := gfx.TextStyle{Size: state.terminalFontSize, Color: pal.termFG, MonoFace: state.terminalFontFace}
 	// The strip is empty on the alternate screen, whose program owns the grid.
-	gutterShown := !sensitive && state.terminalGutter != gutterOff && !t.presentedAltScreen()
+	gutterShown := !sensitive && state.terminalGutter != gutterOff && !t.presentedAltScreen() && !t.richLayoutActive()
 	gutterNumberStyle, gutterTimeStyle := gutterStyles(state.terminalFontSize, state.terminalFontFace, pal)
 	labelWidth := float32(math.Ceil(float64(float32(cols)*cellWidth))) + 1
 
@@ -616,7 +624,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	var ghostRest string
 	ghostChecked := false
 	hasGhost := false
-	throttleEligible := !gutterShown && !t.unwrapActive() && !t.commandBlocksActive() &&
+	throttleEligible := !gutterShown && !t.unwrapActive() && !t.projectionActive() &&
 		!t.presentedAltScreen() && len(t.screen.Images()) == 0 && len(t.aiRows) == 0 &&
 		t.sync == nil && !composing && !predicting && !t.find.open &&
 		!t.selection.selected && !t.selection.dragging && t.screen.ViewOffset() == 0 &&
@@ -652,10 +660,10 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	canvas.Clip(geometry.area)
 	t.cache.ligaturesOff = state.terminalLigaturesOff
 	t.cache.begin()
-	if !t.commandBlocksActive() {
+	if !t.projectionActive() {
 		t.prepareLogicalLines()
 	}
-	if gutterShown && t.sync == nil && !t.commandBlocksActive() {
+	if gutterShown && t.sync == nil && !t.projectionActive() {
 		// The strip numbers logical lines, so it survives a resize's rewrap;
 		// see paintGutter. Synchronized updates reuse the snapshot taken in holdSync.
 		t.gutterNumbers, t.gutterHeads = t.screen.LogicalLineNumbers(
@@ -737,6 +745,23 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 				alpha = 0.09
 			}
 			canvas.Fill(gfx.Rect{X: geometry.left, Y: y, Width: float32(cols) * cellWidth, Height: cellHeight}, withAlpha(pal.termFG, alpha))
+		}
+		if commandRow.graphic != 0 && commandRow.graphicRow == 0 {
+			if graphic := t.rich.graphics[commandRow.graphic]; graphic != nil && graphic.state == richGraphicReady {
+				width, height, rows := richGraphicFit(graphic, cols, t.rich.metrics)
+				if width > 0 && height > 0 && rows > 0 {
+					area := float32(rows) * cellHeight
+					if area <= geometry.area.Height+area {
+						canvas.DrawBitmapRegion(gfx.Bitmap{
+							Pix: graphic.bitmap.Pix, Width: graphic.bitmap.Width, Height: graphic.bitmap.Height,
+							Stride: graphic.bitmap.Width * 4, ID: graphic.id,
+						}, gfx.Rect{X: 0, Y: 0, Width: float32(graphic.bitmap.Width), Height: float32(graphic.bitmap.Height)}, gfx.Rect{
+							X: geometry.left + (float32(cols)*cellWidth-width)/2, Y: y + (area-height)/2,
+							Width: width, Height: height,
+						})
+					}
+				}
+			}
 		}
 		for _, span := range entry.spans {
 			// Viva snaps each rectangle to the device pixel grid (Fill), the
