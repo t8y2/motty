@@ -104,17 +104,8 @@ func (state *State) openSFTPWindow(source *Session) {
 					path:   sessionContainerDirectory(source.files),
 				}
 			}
-		} else if existing.ready() {
-			// A tab inside a container follows the terminal only when the terminal
-			// runs in that same container; a tab on the host follows the host
-			// folder. Entering a container stays the user's choice.
-			if existing.container != nil {
-				if directory, ok := state.containerTerminalDirectory(source, existing.container); ok && !state.sftpFollowOff && existing.folder().path != directory {
-					w.navigateTab(existing, directory)
-				}
-			} else if directory, ok := state.followedTerminalDirectory(source); ok && existing.folder().path != directory {
-				w.navigateTab(existing, directory)
-			}
+		} else {
+			state.syncTerminalDirectoryToTab(source, existing)
 		}
 		state.presentSFTPWorkspace(useWindow)
 		state.save()
@@ -125,6 +116,41 @@ func (state *State) openSFTPWindow(source *Session) {
 	w.openRemoteTabFromSession(side, source, true)
 	state.presentSFTPWorkspace(useWindow)
 	w.invalidate()
+}
+
+// syncTerminalDirectoryToTab moves an already open tab to the terminal's
+// current directory when file transfer is opened explicitly. A tab inside a
+// container follows the terminal only when the terminal runs in that same
+// container; entering a container stays the user's choice.
+func (state *State) syncTerminalDirectoryToTab(source *Session, tab *sftpPaneTab) {
+	if source == nil || tab == nil || tab.owner == nil || !tab.ready() || tab.view == nil {
+		return
+	}
+	var directory string
+	var ok bool
+	if tab.container != nil {
+		if state.sftpFollowOff {
+			return
+		}
+		directory, ok = state.containerTerminalDirectory(source, tab.container)
+	} else {
+		directory, ok = state.terminalStartupDirectory(source)
+	}
+	if !ok || tab.folder() == nil || tab.folder().path == directory {
+		return
+	}
+	// The same guards that hold back automatic following also protect an
+	// explicit open from overwriting a path the user is editing or a busy view.
+	if state.followSFTPUserBusy(source, tab.view) || !state.sftpNavigationReady(tab.view, false) {
+		return
+	}
+	if state.sftpPathInput && tab.view.pathField.path == tab.view.path && tab.view.pathField.editor.String() != tab.view.path {
+		return
+	}
+	if window := tab.view.detached; window != nil && (window.drag.armed || window.drag.active || window.foreign.active) {
+		return
+	}
+	tab.owner.navigateTab(tab, directory)
 }
 
 // wakeEmbedded pumps every open tab in the workspace (both foreground and

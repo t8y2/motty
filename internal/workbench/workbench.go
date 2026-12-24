@@ -2880,8 +2880,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		if !state.pinnedSFTPTabVisible() {
 			break
 		}
-		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
-			state.suspendIdleSFTP(session)
+		if state.activeSection != sectionSFTP && state.openFileTransferFromActiveSession() {
+			break
 		}
 		state.openPinnedSFTPTab()
 	case id == hitPinnedSFTPClose:

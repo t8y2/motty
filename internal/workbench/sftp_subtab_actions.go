@@ -351,7 +351,7 @@ func (w *sftpWindow) duplicatePaneTab(side int, tabID uint64) *sftpPaneTab {
 		if !src.ownsConnection && src.sourceSessionID != 0 {
 			if live, ok := state.sessionByIDPointer(src.sourceSessionID); ok &&
 				live.conn != nil && live.hasServer() && live.conn.Status().Phase == sshconn.PhaseConnected {
-				dup = w.openRemoteTabFromSessionAt(side, live, dir, dir != "", false)
+				dup = w.openRemoteTabFromSessionAt(side, live, dir, dir != "", false, false)
 			}
 		}
 		if dup == nil {
@@ -361,7 +361,7 @@ func (w *sftpWindow) duplicatePaneTab(side int, tabID uint64) *sftpPaneTab {
 				// folder. It takes the host's default folder rather than reusing a
 				// live panel, which may itself be showing a container.
 				if live := state.connectedSessionForHostID(host.ID, host.linkOrigin); live != nil {
-					dup = w.openRemoteTabFromSessionAt(side, live, "", false, false)
+					dup = w.openRemoteTabFromSessionAt(side, live, "", false, false, false)
 				}
 			}
 			if dup == nil {

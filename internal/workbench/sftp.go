@@ -547,7 +547,17 @@ func (state *State) openSFTP(session *Session) {
 	fallback := saved[1].path
 	startPath := remoteStart
 	useStartup := remoteStart != ""
-	if !useStartup && fallback == "" {
+	if cwd, ok := state.terminalStartupDirectory(session); ok {
+		// Opening the files panel from a terminal starts in the shell's current
+		// folder, ahead of the host's startup and last folders. If that folder
+		// has gone, fall back in the old order.
+		startPath, useStartup = cwd, true
+		if remoteStart != "" {
+			fallback = remoteStart
+		} else if fallback == "" {
+			fallback = state.lastSFTPRemoteDir(host, session.Address)
+		}
+	} else if !useStartup && fallback == "" {
 		if lastRemote := state.lastSFTPRemoteDir(host, session.Address); lastRemote != "" {
 			startPath = lastRemote
 			useStartup = true
