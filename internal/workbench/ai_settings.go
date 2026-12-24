@@ -338,6 +338,10 @@ type aiSettingsUI struct {
 	// formKind, formAuth, formFormat and formAutoModels are the forms'
 	// choices' bound values.
 	formKind, formAuth, formFormat, formAutoModels string
+	// excluded is the selected provider's exclusion tombstone set, valid
+	// while excludedFor names that provider.
+	excluded    map[string]bool
+	excludedFor string
 }
 
 func (state *State) aiSettingsVisible() bool {
@@ -359,8 +363,41 @@ func (state *State) aiSettingsOpened() {
 		state.ai.cfg.agentPreviewConfig = ""
 	}
 	if state.settingsCategory == settingsAssistant {
+		state.aiRefreshExclusions()
 		state.aiAutoFetchModels()
 	}
+}
+
+// aiExclusions returns the selected provider's exclusion tombstones: model
+// names the user removed, which the fetch merge skips. The set reloads when
+// the inspected provider changes, follows deletions and clear-all, and reads
+// from the store once per provider.
+func (state *State) aiExclusions() map[string]bool {
+	cfg := &state.ai.cfg
+	provider, ok := state.aiSelectedProvider()
+	if !ok {
+		return nil
+	}
+	if cfg.excludedFor != provider.ID || cfg.excluded == nil {
+		db, err := state.aiStore()
+		var set map[string]bool
+		if err == nil {
+			set, err = db.ModelExclusions(provider.ID)
+		}
+		if err != nil {
+			set = map[string]bool{}
+		}
+		cfg.excluded, cfg.excludedFor = set, provider.ID
+	}
+	return cfg.excluded
+}
+
+// aiRefreshExclusions reloads the exclusion tombstones for the selected
+// provider, so a change another window made is seen on the next entry.
+func (state *State) aiRefreshExclusions() {
+	cfg := &state.ai.cfg
+	cfg.excluded, cfg.excludedFor = nil, ""
+	state.aiExclusions()
 }
 
 // aiAutoRefreshAttempted tracks one automatic attempt per provider and database
@@ -385,12 +422,21 @@ func (state *State) aiAutoFetchModels() {
 		return
 	}
 	isCLI := store.IsCLIKind(provider.Kind)
-	if !provider.ModelsInvalidated {
-		for _, model := range state.ai.models {
-			if model.ProviderID == provider.ID && (!isCLI || model.Name != "default") {
-				return
-			}
+	excluded := state.aiExclusions()
+	shown := false
+	for _, model := range state.ai.models {
+		if model.ProviderID != provider.ID || excluded[model.Name] {
+			continue
 		}
+		if !provider.ModelsInvalidated && (!isCLI || model.Name != "default") {
+			return // the list already holds a model the user can see
+		}
+		shown = true
+	}
+	// A catalog the user excluded down to nothing stays empty: fetching
+	// again would only bring back the names the user removed.
+	if len(excluded) > 0 && !shown && !provider.ModelsInvalidated {
+		return
 	}
 	provider, ready := state.aiKeyedProvider(provider, nil)
 	if !ready || (!isCLI && provider.APIKey == "") {
@@ -1494,6 +1540,12 @@ func (state *State) aiSubmitProvider() {
 	if resetAuth {
 		state.aiResetCLIAuth(provider.ID)
 	}
+	// Switching discovery off stops a fetch that is still running, so its
+	// result cannot fill the catalog the user just closed.
+	if !cliProvider && !provider.AutoModels && cfg.fetch != nil && cfg.fetch.providerID == provider.ID {
+		state.cancelAIFetch()
+		cfg.fetched, cfg.fetchErr, cfg.fetchUnsupported = false, "", false
+	}
 	state.aiCloseDialog()
 	state.aiWrote()
 	if selected, ok := state.aiSelectedProvider(); ok && selected.ID == provider.ID {
@@ -1766,39 +1818,61 @@ func (state *State) aiUseModel(row int) {
 }
 
 // aiDeleteModel removes one model row, whether it was added by hand or found
-// by discovery. The model in use keeps its row, and a probing model cannot be
-// removed mid-flight.
+// by discovery, and records its name as an exclusion so a later catalog
+// refresh does not bring it back. The model in use keeps its row, a probing
+// model cannot be removed mid-flight, and a CLI provider keeps its built-in
+// default option.
 func (state *State) aiDeleteModel(row int) {
 	provider, model, ok := state.aiModelOnRow(row)
 	if !ok || state.aiIsDefault(provider.ID, model.Name) || state.aiIsProbing(provider.ID, model.Name) {
 		return
 	}
+	if store.IsCLIKind(provider.Kind) && model.Name == "default" {
+		return // the built-in CLI option has no other way back
+	}
 	db, err := state.aiStore()
 	if err == nil {
-		err = db.DeleteModel(provider.ID, model.Name)
+		err = db.ExcludeModel(provider.ID, model.Name)
 	}
 	if err != nil {
 		state.ai.cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
 		return
 	}
-	if model.Discovered && state.ai.cfg.fetched && state.ai.cfg.fetchCount > 0 {
-		// The summary line counts the models the last fetch found; a
-		// discovered row the user removed is no longer part of that count.
-		state.ai.cfg.fetchCount--
-		if state.ai.cfg.fetchCount == 0 {
-			state.ai.cfg.fetched, state.ai.cfg.fetchErr, state.ai.cfg.fetchUnsupported = false, "", false
-		}
+	cfg := &state.ai.cfg
+	if cfg.excludedFor == provider.ID && cfg.excluded != nil {
+		cfg.excluded[model.Name] = true
 	}
-	delete(state.ai.cfg.probeResults[provider.ID], model.Name)
-	if state.ai.cfg.probeErrModel == model.Name {
-		state.ai.cfg.probeErrModel = ""
+	delete(cfg.probeResults[provider.ID], model.Name)
+	if cfg.probeErrModel == model.Name {
+		cfg.probeErrModel = ""
 	}
 	state.aiWrote()
+	// The summary line counts the discovered rows the list still shows, and
+	// a failed fetch keeps its error rather than a fresh count.
+	if cfg.fetched && cfg.fetchErr == "" && !cfg.fetchUnsupported {
+		cfg.fetchCount = state.aiDiscoveredCount(provider.ID)
+		if cfg.fetchCount == 0 {
+			cfg.fetched = false
+		}
+	}
+}
+
+// aiDiscoveredCount counts the discovered rows a provider's list holds.
+func (state *State) aiDiscoveredCount(providerID string) int {
+	n := 0
+	for _, model := range state.ai.models {
+		if model.ProviderID == providerID && model.Discovered {
+			n++
+		}
+	}
+	return n
 }
 
 // aiClearModels empties one provider's model list after the confirmation:
-// every row goes, the probe results with them, and a fetch or probe in
-// flight is abandoned because its catalog or results would refill the list.
+// every row, exclusion and probe result goes, and a fetch or probe in flight
+// is abandoned because its catalog or results would refill the list. The
+// store stamps the refresh time, so the empty list stays until a manual
+// refresh.
 func (state *State) aiClearModels(providerID string) {
 	cfg := &state.ai.cfg
 	provider, ok := state.aiProviderByID(providerID)
@@ -1825,7 +1899,9 @@ func (state *State) aiClearModels(providerID string) {
 	cfg.fetchErr, cfg.fetchUnsupported = "", false
 	delete(cfg.probeResults, providerID)
 	cfg.probeErrModel = ""
-	aiAutoRefreshAttempted.Delete(state.aiAutoRefreshKey(providerID))
+	if cfg.excludedFor == providerID {
+		cfg.excluded, cfg.excludedFor = nil, ""
+	}
 	state.aiWrote()
 }
 
@@ -1905,6 +1981,14 @@ func (state *State) aiAddModel() {
 	if err := db.SaveModels(provider.ID, models); err != nil {
 		cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
 		return
+	}
+	// Adding a name by hand takes back an earlier exclusion of it.
+	if err := db.UnexcludeModel(provider.ID, name); err != nil {
+		cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
+		return
+	}
+	if cfg.excluded != nil && cfg.excludedFor == provider.ID {
+		delete(cfg.excluded, name)
 	}
 	if active, _ := state.aiDefaultModel(); active == "" && state.ai.settings.defaultProvider == "" {
 		if err := db.SetDefaultModel(provider.ID, name); err != nil {
@@ -1992,6 +2076,11 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 	if !ok {
 		return
 	}
+	// Discovery off means the catalog the fetch found is no longer wanted:
+	// a switch turned off while the request ran discards its result.
+	if !provider.AutoModels {
+		return
+	}
 	codex := provider.Kind == store.KindCodexCLI
 	cliProvider := store.IsCLIKind(provider.Kind)
 	activeProvider, _ := state.aiDefaultModel()
@@ -2011,11 +2100,19 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 	for _, old := range existing {
 		byName[old.Name] = old
 	}
+	// Names the user removed stay removed: the catalog refresh skips them,
+	// so a deleted discovered row does not come back on the next fetch.
+	exclusions := map[string]bool{}
+	if db, derr := state.aiStore(); derr == nil {
+		if set, serr := db.ModelExclusions(fetch.providerID); serr == nil {
+			exclusions = set
+		}
+	}
 	seen := make(map[string]bool, len(models))
 	var merged []store.Model
 	for _, info := range models {
 		name := strings.TrimSpace(info.ID)
-		if name == "" || seen[name] || (!cliProvider && !probe.IsChatOrReasoningModel(name)) {
+		if name == "" || seen[name] || exclusions[name] || (!cliProvider && !probe.IsChatOrReasoningModel(name)) {
 			continue
 		}
 		seen[name] = true

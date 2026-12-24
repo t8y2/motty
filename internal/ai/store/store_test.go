@@ -89,10 +89,12 @@ func TestProviderAutoModels(t *testing.T) {
 	}
 }
 
-// TestDeleteModelAndClearModels covers the relaxed per-row delete and the
-// clear-all: discovered and manual rows both delete one by one, and clearing
-// empties the catalog and forgets the provider's selection.
-func TestDeleteModelAndClearModels(t *testing.T) {
+// TestExcludeModelAndClearModels covers the exclusion tombstones and
+// clear-all: excluding removes the row and keeps the name out of later
+// catalogs, clearing wipes rows, exclusions and selection, stamps the refresh
+// time so the list stays empty until a manual refresh, and a CLI provider
+// keeps its built-in default row.
+func TestExcludeModelAndClearModels(t *testing.T) {
 	s, _ := openTemp(t)
 	if err := s.SaveProvider(Provider{ID: "p", Name: "P", Kind: KindOpenAI, Enabled: true}); err != nil {
 		t.Fatal(err)
@@ -104,36 +106,75 @@ func TestDeleteModelAndClearModels(t *testing.T) {
 	if err := s.SaveModels("p", models); err != nil {
 		t.Fatal(err)
 	}
-	// A discovered row deletes like a manual one.
-	if err := s.DeleteModel("p", "found"); err != nil {
-		t.Fatalf("delete discovered: %v", err)
+	// Excluding a discovered row removes it and remembers the name.
+	if err := s.ExcludeModel("p", "found"); err != nil {
+		t.Fatalf("exclude discovered: %v", err)
 	}
-	if err := s.DeleteModel("p", "found"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("second delete = %v, want ErrNotFound", err)
+	if err := s.ExcludeModel("p", "found"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second exclude = %v, want ErrNotFound", err)
+	}
+	excluded, err := s.ModelExclusions("p")
+	if err != nil || !excluded["found"] || len(excluded) != 1 {
+		t.Fatalf("exclusions = %v, %v", excluded, err)
+	}
+	// A manual row excludes too, and unexcluding forgets the name.
+	if err := s.ExcludeModel("p", "hand"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UnexcludeModel("p", "hand"); err != nil {
+		t.Fatal(err)
+	}
+	if excluded, err = s.ModelExclusions("p"); err != nil || excluded["hand"] || !excluded["found"] {
+		t.Fatalf("after unexclude = %v, %v", excluded, err)
+	}
+
+	if err := s.SaveModels("p", models); err != nil {
+		t.Fatal(err)
 	}
 	if err := s.SetProviderModel("p", "hand"); err != nil {
 		t.Fatal(err)
 	}
 	removed, err := s.ClearModels("p")
-	if err != nil || removed != 1 {
-		t.Fatalf("clear = %d, %v; want 1 row", removed, err)
+	if err != nil || removed != 2 {
+		t.Fatalf("clear = %d, %v; want 2 rows", removed, err)
+	}
+	if excluded, err = s.ModelExclusions("p"); err != nil || len(excluded) != 0 {
+		t.Fatalf("clear must wipe exclusions: %v, %v", excluded, err)
 	}
 	list, err := s.Models()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(list) != 0 {
-		t.Fatalf("models after clear = %+v", list)
+	if err != nil || len(list) != 0 {
+		t.Fatalf("models after clear = %+v, %v", list, err)
 	}
 	providers, err := s.Providers()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if providers[0].ModelsRefreshedAt != (time.Time{}) {
-		t.Fatalf("clearing must not touch refresh time: %+v", providers[0])
+	if providers[0].ModelsRefreshedAt.IsZero() {
+		t.Fatal("clearing must stamp the refresh time")
 	}
 	if _, name, ok, err := s.DefaultModel(); err != nil || ok && name != "" {
 		t.Fatalf("selection survived clear: %q %v %v", name, ok, err)
+	}
+
+	// A CLI provider keeps its built-in default row through clear-all.
+	if err := s.SaveProvider(Provider{ID: "codex", Name: "Codex", Kind: KindCodexCLI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClearModels("codex"); err != nil {
+		t.Fatal(err)
+	}
+	list, err = s.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := false
+	for _, m := range list {
+		if m.ProviderID == "codex" && m.Name == "default" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatalf("CLI default row did not survive clear: %+v", list)
 	}
 }
 

@@ -71,7 +71,7 @@ func (e *LimitError) Error() string {
 // Is makes errors.Is(err, ErrTooLarge) true.
 func (e *LimitError) Is(target error) bool { return target == ErrTooLarge }
 
-const schemaVersion = 16
+const schemaVersion = 17
 
 var migrations = [...]string{
 	// version 1
@@ -176,6 +176,13 @@ var migrations = [...]string{
 	// aggregator endpoint whose /models returns hundreds of entries never
 	// floods the list.
 	`ALTER TABLE providers ADD COLUMN auto_models INTEGER NOT NULL DEFAULT 1;`,
+	// version 17: a model the user removed from a discovered catalog stays
+	// removed across refreshes; the exclusion is a tombstone, not a row.
+	`CREATE TABLE model_exclusions (
+		provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+		name        TEXT NOT NULL,
+		PRIMARY KEY (provider_id, name)
+	);`,
 }
 
 // Store is a handle to the sqlite file. It is safe for concurrent use.
@@ -751,35 +758,81 @@ func (s *Store) Models() ([]Model, error) {
 	return out, wrapDB(rows.Err())
 }
 
-// DeleteModel removes one model from a provider's catalog, whether the user
-// added it or discovery found it; ErrNotFound if it does not exist.
-func (s *Store) DeleteModel(providerID, name string) error {
-	res, err := s.db.Exec(`DELETE FROM models WHERE provider_id=? AND name=?`, providerID, name)
-	if err != nil {
-		return wrapDB(err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+// ExcludeModel removes one model row (whether the user added it by hand or
+// discovery found it) and records its name as an exclusion, so a later
+// catalog refresh does not bring it back. ErrNotFound if the row does not
+// exist.
+func (s *Store) ExcludeModel(providerID, name string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM models WHERE provider_id=? AND name=?`, providerID, name)
+		if err != nil {
+			return wrapDB(err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO model_exclusions(provider_id,name) VALUES(?,?)`, providerID, name); err != nil {
+			return wrapDB(err)
+		}
+		return nil
+	})
 }
 
-// ClearModels removes every model of one provider and forgets its selection,
-// so the assistant asks for a model again instead of pointing at a name that
-// no longer exists. It reports how many models were removed.
+// UnexcludeModel forgets a name's exclusion, so a model the user adds back
+// by hand may also be discovered again.
+func (s *Store) UnexcludeModel(providerID, name string) error {
+	_, err := s.db.Exec(`DELETE FROM model_exclusions WHERE provider_id=? AND name=?`, providerID, name)
+	return wrapDB(err)
+}
+
+// ModelExclusions lists the model names the user removed from a provider's
+// discovered catalog; the fetch merge skips them.
+func (s *Store) ModelExclusions(providerID string) (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT name FROM model_exclusions WHERE provider_id=?`, providerID)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, wrapDB(err)
+		}
+		out[name] = true
+	}
+	return out, wrapDB(rows.Err())
+}
+
+// ClearModels empties one provider's catalog: the rows, the exclusion
+// tombstones and the selection all go, and the refresh time is stamped so the
+// list stays empty until a manual refresh. A CLI provider keeps its built-in
+// default row, as after any catalog replacement. It reports how many model
+// rows were removed.
 func (s *Store) ClearModels(providerID string) (int, error) {
 	var removed int
 	err := s.tx(func(tx *sql.Tx) error {
+		var kind string
+		if err := tx.QueryRow(`SELECT kind FROM providers WHERE id=?`, providerID).Scan(&kind); err != nil {
+			return wrapDB(err)
+		}
 		res, err := tx.Exec(`DELETE FROM models WHERE provider_id=?`, providerID)
 		if err != nil {
 			return wrapDB(err)
 		}
 		n, _ := res.RowsAffected()
 		removed = int(n)
-		if _, err := tx.Exec(`UPDATE providers SET selected_model='' WHERE id=?`, providerID); err != nil {
+		if _, err := tx.Exec(`DELETE FROM model_exclusions WHERE provider_id=?`, providerID); err != nil {
 			return wrapDB(err)
 		}
-		return nil
+		if IsCLIKind(kind) {
+			if _, err := tx.Exec(insertCLIDefaultSQL, providerID); err != nil {
+				return wrapDB(err)
+			}
+		}
+		_, err = tx.Exec(`UPDATE providers SET selected_model='', models_refreshed_at=?, models_invalidated=0 WHERE id=?`,
+			time.Now().UnixNano(), providerID)
+		return wrapDB(err)
 	})
 	return removed, err
 }

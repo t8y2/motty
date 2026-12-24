@@ -2355,6 +2355,7 @@ var englishAISettings = AISettingsMessages{
 	ModelDelete:            "Delete model",
 	ModelDeleteManualOnly:  "Only manually added models can be deleted",
 	ModelDeleteInUse:       "Switch to another model first",
+	ModelDeleteCLIDefault:  "The built-in CLI option cannot be removed",
 	ModelEnabled:           "Enabled",
 	ModelAddPH:             "Model name",
 	ModelAdd:               "Add model",
@@ -2363,6 +2364,7 @@ var englishAISettings = AISettingsMessages{
 	ModelSearchPH:          "Search models",
 	ModelsSearchEmpty:      "No matching models",
 	ModelsFetchOffTip:      "Model discovery is off for this provider. Turn it on in the provider settings to fetch its catalog.",
+	ModelsEmptyManual:      "No models yet. Type a model name below to add one.",
 	ModelsClearAll:         "Clear models",
 
 	ModelFilterAll:       "All",
@@ -2443,7 +2445,7 @@ var englishAISettings = AISettingsMessages{
 	ClearBody:               "Every saved conversation will be deleted. This cannot be undone.",
 	ClearConfirm:            "Clear history",
 	ClearModelsTitle:        "Clear model list?",
-	ClearModelsBodyFmt:      "\"%s\", including the entries discovered from the provider, will be removed. This cannot be undone.",
+	ClearModelsBodyFmt:      "All models of \"%s\", including the ones discovered from the provider, will be removed and its current selection is cleared. This cannot be undone.",
 	ClearModelsConfirm:      "Clear",
 
 	MCPEnable:                   "Enable HTTP MCP server",

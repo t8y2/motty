@@ -2355,6 +2355,7 @@ var traditionalAISettings = AISettingsMessages{
 	ModelDelete:            "刪除模型",
 	ModelDeleteManualOnly:  "只能刪除手動新增的模型",
 	ModelDeleteInUse:       "請先切換至其他模型",
+	ModelDeleteCLIDefault:  "內建 CLI 選項不可刪除",
 	ModelEnabled:           "啟用",
 	ModelAddPH:             "模型名稱",
 	ModelAdd:               "新增模型",
@@ -2363,6 +2364,7 @@ var traditionalAISettings = AISettingsMessages{
 	ModelSearchPH:          "搜尋模型",
 	ModelsSearchEmpty:      "沒有符合的模型",
 	ModelsFetchOffTip:      "此供應商已關閉自動取得模型清單，可在供應商設定中重新開啟。",
+	ModelsEmptyManual:      "還沒有模型。可在下方輸入模型名稱手動新增。",
 	ModelsClearAll:         "清空模型清單",
 
 	ModelFilterAll:       "全部",
@@ -2443,7 +2445,7 @@ var traditionalAISettings = AISettingsMessages{
 	ClearBody:               "所有已儲存的對話都會被刪除，且無法恢復。",
 	ClearConfirm:            "清除歷史",
 	ClearModelsTitle:        "清空模型清單？",
-	ClearModelsBodyFmt:      "將刪除「%s」的全部模型，包括自動取得的條目。此操作無法復原。",
+	ClearModelsBodyFmt:      "將刪除「%s」的全部模型（包括自動取得的條目），並清除目前選取的模型。此操作無法復原。",
 	ClearModelsConfirm:      "清空",
 
 	MCPEnable:                   "啟用 HTTP MCP 服務",

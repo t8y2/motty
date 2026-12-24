@@ -121,7 +121,7 @@ func TestAIRouteCrossWindowFailover(t *testing.T) {
 				case "disabled model":
 					err = other.SetModelEnabled(b.ID, b.Name, false)
 				case "deleted model":
-					err = other.DeleteManualModel(b.ID, b.Name)
+					err = other.ExcludeModel(b.ID, b.Name)
 				case "read failure":
 					err = other.Close()
 					s.ai.store = other

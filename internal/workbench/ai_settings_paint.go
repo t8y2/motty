@@ -644,8 +644,8 @@ func (state *State) paintAIModels(page *settingsPage) {
 				if probeLabel == m.ModelsProbeAll {
 					probeButton.Tooltip(m.ModelsProbeTip)
 				}
-				fetch := page.button(hitAISetFetchModels, fetchLabel, aiButtonOutline, !provider.AutoModels)
-				if !provider.AutoModels {
+				fetch := page.button(hitAISetFetchModels, fetchLabel, aiButtonOutline, !provider.AutoModels && cfg.fetch == nil)
+				if !provider.AutoModels && cfg.fetch == nil {
 					fetch.Tooltip(m.ModelsFetchOffTip)
 				}
 				page.button(hitAISetModelsClear, m.ModelsClearAll, aiButtonOutline, total == 0 || cfg.fetch != nil)
@@ -660,7 +660,11 @@ func (state *State) paintAIModels(page *settingsPage) {
 			page.aiText(aiStatusRowHeight, status, metrics.FontSizeS, gfx.WeightRegular, color)
 		}
 		if total == 0 {
-			page.aiText(aiModelRowHeight, m.ModelsEmpty, metrics.FontSizeS, gfx.WeightRegular, pal.muted)
+			empty := m.ModelsEmpty
+			if !provider.AutoModels {
+				empty = m.ModelsEmptyManual
+			}
+			page.aiText(aiModelRowHeight, empty, metrics.FontSizeS, gfx.WeightRegular, pal.muted)
 		} else {
 			search := page.rowOf(46).PadX(18).Gap(10)
 			page.matchAnchor(m.ModelSearchPH, search, 0)
@@ -823,10 +827,14 @@ func (state *State) paintAIModels(page *settingsPage) {
 							Icon(lucideIcons[iconCheck]).IconOnly().Size(modelActionWidth, modelActionHeight).Tooltip(m.ModelUse)
 					}
 					deleteHint := m.ModelDelete
-					if isDefault {
+					cliDefault := store.IsCLIKind(provider.Kind) && model.Name == "default"
+					switch {
+					case isDefault:
 						deleteHint = m.ModelDeleteInUse
+					case cliDefault:
+						deleteHint = m.ModelDeleteCLIDefault
 					}
-					deleteDisabled := isDefault || isProbing
+					deleteDisabled := isDefault || isProbing || cliDefault
 					deleteStyle := aiButtonDanger
 					if deleteDisabled {
 						deleteStyle = aiButtonOutline

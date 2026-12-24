@@ -2355,6 +2355,7 @@ var chineseAISettings = AISettingsMessages{
 	ModelDelete:            "删除模型",
 	ModelDeleteManualOnly:  "只能删除手动添加的模型",
 	ModelDeleteInUse:       "请先切换到其他模型",
+	ModelDeleteCLIDefault:  "内置 CLI 选项不可删除",
 	ModelEnabled:           "启用",
 	ModelAddPH:             "模型名称",
 	ModelAdd:               "添加模型",
@@ -2363,6 +2364,7 @@ var chineseAISettings = AISettingsMessages{
 	ModelSearchPH:          "搜索模型",
 	ModelsSearchEmpty:      "没有匹配的模型",
 	ModelsFetchOffTip:      "此供应商已关闭自动获取模型列表，可在供应商设置中重新开启。",
+	ModelsEmptyManual:      "还没有模型。可在下方输入模型名称手动添加。",
 	ModelsClearAll:         "清空模型列表",
 
 	ModelFilterAll:       "全部",
@@ -2443,7 +2445,7 @@ var chineseAISettings = AISettingsMessages{
 	ClearBody:               "所有已保存的对话都会被删除，且无法恢复。",
 	ClearConfirm:            "清除历史",
 	ClearModelsTitle:        "清空模型列表？",
-	ClearModelsBodyFmt:      "将删除“%s”的全部模型，包括自动获取的条目。此操作无法撤销。",
+	ClearModelsBodyFmt:      "将删除“%s”的全部模型（包括自动获取的条目），并清除当前选中的模型。此操作无法撤销。",
 	ClearModelsConfirm:      "清空",
 
 	MCPEnable:                   "启用 HTTP MCP 服务",
