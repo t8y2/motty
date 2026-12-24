@@ -10,8 +10,6 @@ import (
 	"path"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/pkg/sftp"
 )
 
 const MaxEditFileBytes = 1 << 20
@@ -41,12 +39,6 @@ var (
 	ErrRemoteChanged        = errors.New("sftp: remote file changed since it was opened")
 	ErrEndpointChanged      = errors.New("sftp: remote endpoint changed")
 )
-
-// errOwnerUnpreserved marks a replacement that cannot be given the original
-// file's owner. A save then writes in place, which keeps the original inode
-// instead of replacing it with one owned by the session account. An upload stops
-// and leaves the original as it is.
-var errOwnerUnpreserved = errors.New("sftp: cannot preserve the file owner")
 
 var utf8ByteOrderMark = []byte{0xef, 0xbb, 0xbf}
 
@@ -192,6 +184,11 @@ func (worker *Worker) checkDocumentRevision(client Remote, remotePath string, re
 }
 
 func (worker *Worker) replaceDocumentAtomically(client Remote, advanced transferRemote, remotePath string, content []byte, revision Revision, limit int, original os.FileInfo, generation uint64) (err error) {
+	owners := newFileOwners(advanced)
+	owner, err := owners.original(remotePath, original)
+	if err != nil {
+		return err
+	}
 	temporary, target, err := openEditTemporary(advanced, remotePath)
 	if err != nil {
 		return err
@@ -225,7 +222,7 @@ func (worker *Worker) replaceDocumentAtomically(client Remote, advanced transfer
 		return err
 	}
 	closed = true
-	if err = preserveReplacementOwner(advanced, target, original); err != nil {
+	if err = owners.carry(target, owner); err != nil {
 		return err
 	}
 	if err = advanced.Chmod(target, original.Mode().Perm()); err != nil {
@@ -298,64 +295,6 @@ func replaceDocumentAside(client transferRemote, staged, final string, atomicErr
 	// clutter; the save itself succeeded.
 	_ = client.Remove(aside)
 	return nil
-}
-
-// preserveReplacementOwner gives the staged replacement the original file's owner
-// and group before the rename publishes it. The rename replaces the inode, so
-// without this the file would end up owned by the account the session runs as.
-// A server that refuses the change (not root, or a group the account may not
-// use), or that does not say whose the original is, is reported, so the caller
-// can keep the original inode. The staged file needs no such confirmation: one
-// whose owner is not reported is given the original's like any other.
-func preserveReplacementOwner(client transferRemote, staged string, original os.FileInfo) error {
-	wanted, err := replacedOwner(original)
-	if wanted == nil {
-		return err
-	}
-	stagedInfo, exists, err := remoteLstat(client, staged)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return fmt.Errorf("sftp: staged file disappeared: %s", staged)
-	}
-	if current := fileOwner(stagedInfo); current != nil && current.UID == wanted.UID && current.GID == wanted.GID {
-		return nil
-	}
-	changer, ok := client.(interface {
-		Chown(string, uint32, uint32) error
-	})
-	if !ok {
-		return fmt.Errorf("%w: the server cannot change ownership", errOwnerUnpreserved)
-	}
-	if err := changer.Chown(staged, wanted.UID, wanted.GID); err != nil {
-		return fmt.Errorf("%w: %w", errOwnerUnpreserved, err)
-	}
-	return nil
-}
-
-// replacedOwner is the owner a replacement of the file info describes has to be
-// given. It is nil on a remote whose files have no numeric owner to carry over
-// (FTP, a container), and an error where the server has one and does not report
-// it: the replacement would go to whoever the session runs as.
-func replacedOwner(info os.FileInfo) (*sftp.FileStat, error) {
-	owner := fileOwner(info)
-	if owner != nil && (owner.UID == unreportedID || owner.GID == unreportedID) {
-		return nil, fmt.Errorf("%w: the server does not report it", errOwnerUnpreserved)
-	}
-	return owner, nil
-}
-
-// fileOwner is the numeric owner in a server's description of a file, nil when
-// this kind of remote has none.
-func fileOwner(info os.FileInfo) *sftp.FileStat {
-	owner, _ := info.Sys().(*sftp.FileStat)
-	return owner
-}
-
-func ownedByRoot(info os.FileInfo) bool {
-	owner := fileOwner(info)
-	return owner != nil && owner.UID == 0 && owner.GID == 0
 }
 
 // replaceDocumentInPlace truncates and rewrites the file itself. The revision is

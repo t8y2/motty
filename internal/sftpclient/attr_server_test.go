@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -30,11 +31,15 @@ type attrServer struct {
 	uid, gid uint32
 	// ownerless picks the replies that leave the owner out.
 	ownerless func(name string, listing bool) bool
-	// before sees every request first, and can refuse it or hold it up.
-	before  func(method, name string) error
-	chowns  []string
-	sockets []net.Conn
+	// before sees every request first, and can refuse it or hold it up. With
+	// errIgnored the server answers that it did what it did not do.
+	before   func(method, name string) error
+	chowns   []string
+	listings int
+	sockets  []net.Conn
 }
+
+var errIgnored = errors.New("ignored")
 
 type attrNode struct {
 	mode     os.FileMode
@@ -191,11 +196,17 @@ func (s *attrServer) Filecmd(r *sftp.Request) error {
 	} else if method == "Setstat" && flags.Permissions {
 		method = "Chmod"
 	}
-	if err := s.before(method, r.Filepath); err != nil {
-		return err
-	}
+	refusal := s.before(method, r.Filepath)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if method == "Chown" {
+		s.chowns = append(s.chowns, fmt.Sprintf("%d:%d", attrs.UID, attrs.GID))
+	}
+	if refusal == errIgnored {
+		return nil
+	} else if refusal != nil {
+		return refusal
+	}
 	node, err := s.find(r.Filepath)
 	if method == "Mkdir" {
 		if err == nil {
@@ -212,7 +223,6 @@ func (s *attrServer) Filecmd(r *sftp.Request) error {
 	case "Rename": // and posix-rename, so it replaces
 		return cmp.Or(s.link(r.Target, node), s.link(r.Filepath, nil))
 	case "Chown":
-		s.chowns = append(s.chowns, fmt.Sprintf("%d:%d", attrs.UID, attrs.GID))
 		node.uid, node.gid = attrs.UID, attrs.GID
 	case "Chmod":
 		node.mode = node.mode&os.ModeDir | attrs.FileMode()&^os.ModeType
@@ -262,6 +272,7 @@ func (s *attrServer) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 	if r.Method != "List" {
 		return attrList{describe(r.Filepath, node)}, nil
 	}
+	s.listings++
 	var list attrList
 	for name, child := range s.children(r.Filepath) {
 		list = append(list, describe(path.Join(r.Filepath, name), child))

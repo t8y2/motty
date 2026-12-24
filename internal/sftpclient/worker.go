@@ -2615,7 +2615,7 @@ func entriesFrom(infos []os.FileInfo) []Entry {
 		entry := Entry{Name: info.Name(), Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime()}
 		switch stat := info.Sys().(type) {
 		case *sftp.FileStat:
-			if stat != nil {
+			if reportedOwner(info) != nil {
 				entry.UID, entry.GID, entry.HasOwner = stat.UID, stat.GID, true
 			}
 		case deviceInfo:
@@ -3749,6 +3749,7 @@ func (l *largeUploadLease) reacquire() bool {
 // and uploading only the remaining files one at a time.
 func (worker *Worker) uploadPlanned(client transferRemote, next request, generation uint64, files []plannedUpload, progress *transferProgress, gate *adaptiveGate, details *TransferFiles) error {
 	serial := worker.uploadInFlightLimit(generation) <= 1
+	owners := newFileOwners(client)
 	completed := make([]bool, len(files))
 	resumedBytes := make([]int64, len(files))
 	uploadOne := func(index int, task plannedUpload, stop <-chan struct{}, retrying bool) (bool, error) {
@@ -3776,6 +3777,7 @@ func (worker *Worker) uploadPlanned(client transferRemote, next request, generat
 		opts := uploadStreamOptions{
 			stop:       stop,
 			largeLease: largeLease,
+			owners:     owners,
 		}
 		if !retrying {
 			if gate != nil {
@@ -4065,6 +4067,7 @@ type uploadStreamOptions struct {
 	partialInfo          os.FileInfo
 	partialExists        bool
 	partialKnown         bool
+	owners               *fileOwners // shared by the files of a folder
 }
 
 func (worker *Worker) uploadFileWithOptions(client transferRemote, localPath, remotePath string, sourceInfo os.FileInfo, policy ExistingPolicy, generation, transferID uint64, trusted int64, sink progressSink, opts uploadStreamOptions) (written, resumed int64, err error) {
@@ -4072,9 +4075,9 @@ func (worker *Worker) uploadFileWithOptions(client transferRemote, localPath, re
 	return worker.uploadStreamWithOptions(client, func() (io.ReadCloser, error) { return os.Open(localPath) }, sourceInfo, localPath, remotePath, policy, generation, transferID, trusted, sink, opts)
 }
 
-func (worker *Worker) uploadStream(client transferRemote, openSource func() (io.ReadCloser, error), sourceInfo os.FileInfo, sourceIdentity, remotePath string, policy ExistingPolicy, generation, transferID uint64, trusted int64, sink progressSink) (written, resumed int64, err error) {
-	return worker.uploadStreamWithOptions(client, openSource, sourceInfo, sourceIdentity, remotePath, policy, generation, transferID, trusted, sink,
-		uploadStreamOptions{sourceModeKnown: true, releaseSourceOnPause: true})
+func (worker *Worker) uploadStream(owners *fileOwners, openSource func() (io.ReadCloser, error), sourceInfo os.FileInfo, sourceIdentity, remotePath string, policy ExistingPolicy, generation, transferID uint64, trusted int64, sink progressSink) (written, resumed int64, err error) {
+	return worker.uploadStreamWithOptions(owners.client, openSource, sourceInfo, sourceIdentity, remotePath, policy, generation, transferID, trusted, sink,
+		uploadStreamOptions{sourceModeKnown: true, releaseSourceOnPause: true, owners: owners})
 }
 
 // uploadStreamWithOptions writes sourceInfo's content into remotePath through a
@@ -4083,10 +4086,7 @@ func (worker *Worker) uploadStream(client transferRemote, openSource func() (io.
 // copy passes the source server's file handle here.
 func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource func() (io.ReadCloser, error), sourceInfo os.FileInfo, sourceIdentity, remotePath string, policy ExistingPolicy, generation, transferID uint64, trusted int64, sink progressSink, opts uploadStreamOptions) (written, resumed int64, err error) {
 	finalInfo, finalExists := opts.finalInfo, opts.finalExists
-	// A listing that leaves owners out shows every file as root's. One that is
-	// about to be replaced is looked up by its path, which tells the two apart.
-	recheck := finalExists && policy != ExistingFail && policy != ExistingSkip && ownedByRoot(finalInfo)
-	if !opts.finalKnown || recheck {
+	if !opts.finalKnown {
 		finalInfo, finalExists, err = remoteLstat(client, remotePath)
 		if err != nil {
 			return 0, 0, err
@@ -4135,8 +4135,13 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 	if partialExists && (partialInfo.IsDir() || partialInfo.Mode()&os.ModeSymlink != 0) {
 		return 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, partial)
 	}
+	owners := opts.owners
+	if owners == nil {
+		owners = newFileOwners(client)
+	}
+	var finalOwner *sftp.FileStat
 	if finalExists {
-		if _, err := replacedOwner(finalInfo); err != nil {
+		if finalOwner, err = owners.original(remotePath, finalInfo); err != nil {
 			// Nothing sent now could be published, nor what an earlier try left.
 			if partialExists {
 				worker.removeRemotePartial(client, generation, partial)
@@ -4416,11 +4421,11 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 	}
 	closed = true
 	releaseHandle(true)
-	if finalExists {
+	if finalOwner != nil {
 		// The owner comes before the mode, which a server may cut down when a
 		// file changes hands.
 		if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "chown", func() error {
-			return preserveReplacementOwner(client, partial, finalInfo)
+			return owners.carry(partial, finalOwner)
 		}); err != nil {
 			discard = errors.Is(err, errOwnerUnpreserved)
 			return written, resumed, err
@@ -4555,6 +4560,7 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 	}
 	worker.setTotals(next.id, totalFiles, totalBytes)
 	var details *TransferFiles
+	owners := newFileOwners(client)
 	folders := &remoteFolders{worker: worker, client: client, generation: generation, transferID: next.id}
 	defer func() { err = folders.finish(err) }()
 	if hasFolder {
@@ -4641,12 +4647,12 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 				uploadPath = candidate
 				uploadPolicy = ExistingFail
 			}
-			written, continued, copyErr := worker.uploadStream(client, open, info, sourcePath, uploadPath, uploadPolicy, generation, next.id, 0, sink)
+			written, continued, copyErr := worker.uploadStream(owners, open, info, sourcePath, uploadPath, uploadPolicy, generation, next.id, 0, sink)
 			copyErr = worker.retryOverlapped(generation, next.id, copyErr, func() {
 				worker.setProgress(next.id, files, bytesBefore, resumedBefore)
 			}, func() error {
 				retrySink := newFileSink(worker, next.id, files, bytesBefore)
-				written, continued, copyErr = worker.uploadStream(client, open, info, sourcePath, uploadPath, uploadPolicy, generation, next.id, 0, retrySink)
+				written, continued, copyErr = worker.uploadStream(owners, open, info, sourcePath, uploadPath, uploadPolicy, generation, next.id, 0, retrySink)
 				return copyErr
 			})
 			bytes += written

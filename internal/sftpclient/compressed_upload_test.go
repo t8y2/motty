@@ -341,7 +341,7 @@ func TestCompressedUploadKeepsTheOwnerOfAReplacedFile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = worker.publishArchive(client, "/etc/app.conf", "/etc/payload", payload, ExistingReplace, generation, 0, new(UploadSkips))
+		err = worker.publishArchive(newFileOwners(client), "/etc/app.conf", "/etc/payload", payload, ExistingReplace, generation, 0, new(UploadSkips))
 		want := attrNode{0o640, 4242, 4343, "after"}
 		if refused {
 			want.data = "before"
