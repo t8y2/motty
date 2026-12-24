@@ -290,6 +290,7 @@ var (
 	hitSettingsCtrlVPaste               = tree.ID(settingsHits, "settings-ctrl-v-paste")
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
+	hitSettingsTerminalWheelZoom        = tree.ID(settingsHits, "settings-terminal-wheel-zoom")
 	hitSettingsCommandBlocks            = tree.ID(settingsHits, "settings-command-blocks")
 	hitSettingsSixelCompatMode          = tree.ID(settingsHits, "settings-sixel-compat-mode")
 	hitSettingsShellIntegration         = tree.ID(settingsHits, "settings-shell-integration")
@@ -1299,6 +1300,10 @@ type State struct {
 	// the reader wants apart (such as ]#) can be turned off (#1820). A state file
 	// that says nothing keeps them on.
 	terminalLigaturesOff bool
+	// terminalWheelZoomOff disables resizing the terminal font with the
+	// primary modifier plus the mouse wheel, leaving the zoom shortcuts as the
+	// only way to change it. Saved as the negative so wheel zoom is on by default.
+	terminalWheelZoomOff bool
 	// terminalCommandBlocks enables the optional command-block presentation.
 	// It is off in existing and new profiles so shells without Motty's marker
 	// integration retain the ordinary terminal appearance.

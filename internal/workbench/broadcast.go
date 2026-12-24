@@ -719,6 +719,9 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case id == hitSettingsLigatures:
 		state.terminalLigaturesOff = !state.terminalLigaturesOff
 		state.save()
+	case id == hitSettingsTerminalWheelZoom:
+		state.terminalWheelZoomOff = !state.terminalWheelZoomOff
+		state.save()
 	case id == hitSettingsCommandBlocks:
 		state.setTerminalCommandBlocks(!state.terminalCommandBlocks)
 	case id == hitSettingsSixelCompatMode:

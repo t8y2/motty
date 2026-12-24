@@ -634,6 +634,8 @@ var ChineseMessages = Messages{
 	SettingsTerminalFontFamily:                "终端字体",
 	SettingsTerminalLigatures:                 "字体连字",
 	SettingsTerminalLigaturesDescription:      "关闭后每个字符各占一格，字体里像 ]# 这样的连字不会再连在一起。",
+	SettingsTerminalWheelZoom:                 "Ctrl + 滚轮缩放终端字号",
+	SettingsTerminalWheelZoomDescription:      "开启后，按住 Ctrl（macOS 为 Command）滚动鼠标滚轮或触控板可缩放终端字号，与缩放快捷键互不影响；关闭后仅使用缩放快捷键。",
 	SettingsTerminalCommandBlocks:             "命令块",
 	SettingsTerminalCommandBlocksDescription:  "用交替底色区分命令及输出，点击左侧竖线折叠输出。",
 	SettingsSixelCompatMode:                   "兼容模式（不宣告 Sixel）",
