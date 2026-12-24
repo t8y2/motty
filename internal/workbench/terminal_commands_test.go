@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 	"testing"
@@ -112,7 +113,13 @@ func TestTerminalCommandRailHitTogglesTheBlock(t *testing.T) {
 	if !ok {
 		t.Fatal("painting the terminal did not declare the fold button")
 	}
-	x, y := button.X+button.Width/2, button.Y+button.Height/2
+	if button.Height != 3*state.cellHeight {
+		t.Fatalf("rail height = %v, want prompt plus both output rows", button.Height)
+	}
+	x, y := button.X+button.Width/2, button.Y+button.Height-1
+	if state.commandFoldAt(session, x, y) != block || state.commandFoldAt(session, x, y+1) != 0 {
+		t.Fatal("hit area must end at the last output row")
+	}
 	result := state.Pointer(gfx.PointerEvent{
 		Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
 		Target: terminal.commandFoldID(block), X: x, Y: y, Viewport: state.viewport,
@@ -123,8 +130,8 @@ func TestTerminalCommandRailHitTogglesTheBlock(t *testing.T) {
 	if terminal.presentedCommandRow(0).folded != true {
 		t.Fatal("the block did not become folded")
 	}
-	if state.commandFoldAt(session, x, y) != block {
-		t.Fatal("the expanded action is not available in the same place")
+	if state.commandFoldAt(session, x, button.Y+1) != block || state.commandFoldAt(session, x, y) != 0 || terminal.presentedCommandRow(0).hiddenRows != 2 {
+		t.Fatal("folded hit area should be the header alone with two hidden rows")
 	}
 }
 
@@ -136,6 +143,82 @@ func TestTerminalCommandBlocksSettingIsPersisted(t *testing.T) {
 	if (&State{}).snapshot().TerminalCommandBlocks {
 		t.Fatal("command blocks must be off by default")
 	}
+}
+
+func TestTerminalSixelGlobalCompatibilityModePersistsAndOverridesHosts(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	normal, relay, optin := newTerminal(10, 2), newTerminal(10, 2), newTerminal(10, 2)
+	state.sessions = append(state.sessions,
+		Session{ID: 1, term: normal},
+		Session{ID: 2, term: relay, host: Host{SixelMode: hostSixelOff}},
+		Session{ID: 3, term: optin, host: Host{SixelMode: hostSixelOn}},
+	)
+	state.configureTerminal(&state.sessions[0])
+	state.configureTerminal(&state.sessions[1])
+	state.configureTerminal(&state.sessions[2])
+	probe := func(tr *terminal) string {
+		var replies bytes.Buffer
+		tr.screen.SetReply(func(p []byte) { replies.Write(p) })
+		tr.screen.Write([]byte("\x1b[c"))
+		return replies.String()
+	}
+	if got := probe(normal); got != "\x1b[?62;4;22c" {
+		t.Fatalf("normal host DA1 = %q", got)
+	}
+	if got := probe(relay); got != "\x1b[?62;22c" {
+		t.Fatalf("compatible host DA1 = %q", got)
+	}
+	if got := probe(optin); got != "\x1b[?62;4;22c" {
+		t.Fatalf("opt-in host DA1 = %q", got)
+	}
+	state.setTerminalSixelCompatMode(true)
+	if got := probe(normal); got != "\x1b[?62;22c" {
+		t.Fatalf("global compatibility normal DA1 = %q", got)
+	}
+	if got := probe(relay); got != "\x1b[?62;22c" {
+		t.Fatalf("global compatibility relay DA1 = %q", got)
+	}
+	if got := probe(optin); got != "\x1b[?62;4;22c" {
+		t.Fatalf("global compatibility opt-in DA1 = %q", got)
+	}
+	state.setTerminalSixelCompatMode(false)
+	if got := probe(normal); got != "\x1b[?62;4;22c" {
+		t.Fatalf("restored normal DA1 = %q", got)
+	}
+	if got := probe(relay); got != "\x1b[?62;22c" {
+		t.Fatalf("restored relay DA1 = %q", got)
+	}
+	if got := probe(optin); got != "\x1b[?62;4;22c" {
+		t.Fatalf("restored opt-in DA1 = %q", got)
+	}
+	state.setTerminalSixelCompatMode(true)
+	restored := newTestState(t, options)
+	if !restored.terminalSixelCompatMode || !restored.snapshot().TerminalSixelCompatMode {
+		t.Fatal("global Sixel compatibility mode did not persist")
+	}
+	restored.restoreSettingsDefaults(settingsTerminal, settingsTabTerminalDisplay)
+	if restored.terminalSixelCompatMode {
+		t.Fatal("restoring terminal display defaults left global Sixel compatibility mode enabled")
+	}
+}
+
+func TestHostSixelCompatibilityModePersists(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	state.hosts = append(state.hosts, Host{ID: state.nextHostID, CatalogID: "host_relay", Label: "Relay", Address: "relay.example.com", Protocol: protocolSSH, SixelMode: hostSixelOff})
+	state.nextHostID++
+	state.save()
+	restored := newTestState(t, options)
+	for _, host := range restored.hosts {
+		if host.CatalogID == "host_relay" {
+			if host.SixelMode != hostSixelOff {
+				t.Fatal("host Sixel compatibility mode did not persist")
+			}
+			return
+		}
+	}
+	t.Fatal("the relay host was not restored")
 }
 
 func TestTerminalLigaturesSettingStillPersists(t *testing.T) {
@@ -413,7 +496,7 @@ func TestTerminalFindNavigationMovesTheCommandProjection(t *testing.T) {
 		t.Fatalf("first find reveal changed raw view offset to %d", got)
 	}
 
-	if !find.move(terminal, state.messages, 1) {
+	if moved, stop := find.move(terminal, state.messages, 1, true); !moved || stop != terminalFindStopNone {
 		t.Fatal("moving to the off-screen next match did not move the projection")
 	}
 	if find.active != 1 || !terminal.presentedContainsRetained(find.matches[1].Start.Line) {
@@ -590,4 +673,156 @@ func termRowText(row term.Row) string {
 		}
 	}
 	return strings.TrimRight(text.String(), " ")
+}
+
+func TestCommandProjectionHeldAcrossSynchronizedOutput(t *testing.T) {
+	state, session, _ := selectionState()
+	term := commandTestTerminal(t, 30, 6)
+	session.term = term
+	term.screen.SetSyncHold(term.holdSync)
+	feedCommandBlock(t, term, "show", "first\r\nsecond\r\n")
+	block := term.screen.CommandBlocks()[0].ID
+	geometry := state.terminalWindowLayout(session.ID)
+	paint := func() *gfx.Canvas {
+		canvas := &gfx.Canvas{}
+		canvas.BeginFrame()
+		state.paintGridControl(canvas, session, geometry, true)
+		canvas.EndFrame()
+		return canvas
+	}
+	for _, folded := range []bool{false, true} {
+		if folded && !term.toggleCommandBlock(block, 6) {
+			t.Fatal("could not fold block")
+		}
+		before := paint()
+		cursor, offset := term.presentedCursor(), term.presentedViewOffset()
+		rail, ok := before.HitBounds(term.commandFoldID(block))
+		if !ok {
+			t.Fatal("missing rail before sync")
+		}
+		term.screen.Write([]byte("\x1b[?2026h"))
+		term.screen.Write([]byte("progress"))
+		during := paint()
+		if area, ok := during.HitBounds(term.commandFoldID(block)); !ok || area != rail || !slices.Equal(before.Rectangles(), during.Rectangles()) || !slices.Equal(demoTexts(before), demoTexts(during)) {
+			t.Fatalf("held grid changed with folded=%t: %q -> %q", folded, demoTexts(before), demoTexts(during))
+		}
+		if term.presentedCursor() != cursor || term.presentedViewOffset() != offset || term.presentedCommandRow(0).folded != folded {
+			t.Fatal("projection moved during sync")
+		}
+		term.screen.Write([]byte("\x1b[?2026l"))
+		if !strings.Contains(termRowText(term.presentedRow(cursor.Y)), "progress") {
+			t.Fatal("updated prompt not shown at release")
+		}
+		term.screen.Write([]byte("\r\x1b[K$ "))
+	}
+	term.screen.Write([]byte("\x1b[?1049h\x1b[?2026h\x1b[?1049l"))
+	if term.commandBlocksActive() || !term.presentedAltScreen() {
+		t.Fatal("alternate snapshot picked up main screen blocks")
+	}
+	term.screen.Write([]byte("\x1b[?2026l"))
+	if !term.commandBlocksActive() {
+		t.Fatal("did not return to main screen")
+	}
+}
+
+func TestSynchronizedViewportIncludesEarlierBytesOfSameWrite(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		term := newTerminalWithScrollback(30, 3, 100)
+		term.setCommandBlocks(enabled)
+		term.screen.SetSyncHold(term.holdSync)
+		var now time.Duration
+		term.clock = func() time.Duration { return now }
+		term.screen.Write([]byte("one\r\ntwo\r\nthree"))
+		_ = term.presentedRow(0) // populate the layout before the scroll
+		term.screen.Write([]byte("\r\nfour\x1b[?2026h\r\nfive"))
+		if got := termRowText(term.presentedRow(0)); got != "two" || term.presentedViewOffset() != 0 {
+			t.Fatalf("blocks=%t: held top %q, expected the viewport ending in four", enabled, got)
+		}
+		now += terminalSyncTimeout
+		term.expireSync()
+		if got := termRowText(term.presentedRow(0)); got != "three" || term.presentedViewOffset() != 0 {
+			t.Fatalf("blocks=%t: released top %q, expected the viewport ending in five", enabled, got)
+		}
+	}
+}
+
+func TestCopyCommandBlockFromTextAndFoldedRail(t *testing.T) {
+	state, session, _ := selectionState()
+	terminal := commandTestTerminal(t, 20, 5)
+	session.term = terminal
+	state.installTerminalHandlers(session)
+	state.terminalCommandBlocks = true
+	var copied string
+	state.options.SetClipboardText = func(value string) error { copied = value; return nil }
+	feedCommandBlock(t, terminal, "build", "a long line of build output\r\nfailed\r\n")
+	block := terminal.screen.CommandBlocks()[0].ID
+	geometry := state.terminalWindowLayout(session.ID)
+	x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+	event := gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary,
+		Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport}
+	check := func() {
+		t.Helper()
+		copied = ""
+		state.Pointer(event)
+		if !state.terminalMenu.open {
+			t.Fatal("right click did not open the menu")
+		}
+		state.chooseTerminalMenu(hitTerminalMenuCopyBlock)
+		state.terminalMenu.open = false
+		if want := "$ build\na long line of build output\nfailed"; copied != want {
+			t.Fatalf("copied %q, want %q", copied, want)
+		}
+	}
+	check()
+	if !terminal.toggleCommandBlock(block, 5) {
+		t.Fatal("could not fold the first command")
+	}
+	terminal.screen.Write([]byte("pwd\r\n" + commandTestC + "/tmp\r\n" + commandTestD + commandTestA + "$ " + commandTestB))
+	left, width := state.commandRail(terminal, geometry)
+	event.Target, event.X = terminal.commandFoldID(block), left+width/2
+	check()
+	if !terminal.commandView.collapsed[block] {
+		t.Fatal("copy unfolded the output")
+	}
+}
+
+func TestCopyCommandBlockRechecksScrollbackWhenChosen(t *testing.T) {
+	state, session, _ := selectionState()
+	terminal := commandTestTerminal(t, 20, 5)
+	session.term = terminal
+	state.installTerminalHandlers(session)
+	state.terminalCommandBlocks = true
+	var copied string
+	state.options.SetClipboardText = func(value string) error { copied = value; return nil }
+	feedCommandBlock(t, terminal, "first", "one\r\n")
+	terminal.screen.Write([]byte("second\r\n" + commandTestC + "two\r\nthree\r\n"))
+	if !terminal.commandScrollBy(1, 5) {
+		t.Fatal("expected the first command to be in scrollback")
+	}
+	geometry := state.terminalWindowLayout(session.ID)
+	open := func(row int) {
+		x, y := cellPoint(geometry, row, 2, state.cellWidth, state.cellHeight)
+		state.terminalMenu.open = false
+		state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary,
+			Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport})
+		if !state.terminalMenu.open {
+			t.Fatal("menu did not open")
+		}
+	}
+	open(2)
+	if state.terminalMenu.block != 0 {
+		t.Fatal("running command was offered for copying")
+	}
+	open(0)
+	terminal.commandScrollToBottom()
+	state.chooseTerminalMenu(hitTerminalMenuCopyBlock)
+	if copied != "$ first\none" {
+		t.Fatalf("scrolling changed the menu target: %q", copied)
+	}
+	copied = "unchanged"
+	terminal.screen.ClearScrollback()
+	state.chooseTerminalMenu(hitTerminalMenuCopyBlock)
+	if copied != "unchanged" {
+		t.Fatalf("an expired block replaced the clipboard with %q", copied)
+	}
 }

@@ -34,9 +34,11 @@ type sftpColumnPreferences struct {
 func defaultSFTPColumnPreferences() sftpColumnPreferences {
 	return sftpColumnPreferences{entries: [...]sftpColumnEntry{
 		{Key: sftpColumnName, Enabled: true},
+		{Key: sftpColumnPermissions},
+		{Key: sftpColumnOwner},
+		{Key: sftpColumnGroup},
 		{Key: sftpColumnSize, Enabled: true},
 		{Key: sftpColumnModified, Enabled: true},
-		{Key: sftpColumnOwner}, {Key: sftpColumnGroup}, {Key: sftpColumnPermissions},
 	}}
 }
 
@@ -187,11 +189,13 @@ func sftpColumnKeyFromName(value string) (sftpColumnKey, bool) {
 	return 0, false
 }
 
+const legacyDefaultSFTPColumns = "name:1,size:1,modified:1,owner:0,group:0,permissions:0"
+
 // restoreSFTPColumnPreferences upgrades the previous comma-separated form.
 // Tokens without an explicit state were visible. Unknown, duplicate and missing
 // optional columns are normalized without ever changing the name column.
 func restoreSFTPColumnPreferences(value string) sftpColumnPreferences {
-	if value == "" {
+	if value == "" || strings.TrimSpace(value) == legacyDefaultSFTPColumns {
 		return defaultSFTPColumnPreferences()
 	}
 	var result sftpColumnPreferences
@@ -230,11 +234,12 @@ func restoreSFTPColumnPreferences(value string) sftpColumnPreferences {
 	if recognized == 0 {
 		return defaultSFTPColumnPreferences()
 	}
-	for key := sftpColumnSize; key < sftpColumnCount; key++ {
-		if seen[key] {
+	defaults := defaultSFTPColumnPreferences()
+	for _, entry := range defaults.entries[1:] {
+		if seen[entry.Key] {
 			continue
 		}
-		result.entries[count] = sftpColumnEntry{Key: key}
+		result.entries[count] = sftpColumnEntry{Key: entry.Key}
 		count++
 	}
 	return result

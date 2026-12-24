@@ -346,20 +346,20 @@ func (t *Terminal) eraseDisplay(mode int) {
 	if mode <= 2 {
 		t.pend = false
 	}
-	lines := t.scr.lines
 	switch mode {
 	case 0:
-		t.eraseRange(lines[t.cy], t.cx, t.cols)
-		for y := t.cy + 1; y < t.rows; y++ {
-			t.eraseLine2(lines[y])
+		// Clear from the bottom so each split only visits one erased row.
+		for y := t.rows - 1; y > t.cy; y-- {
+			t.eraseLineEnd(y, 0)
 		}
+		t.eraseLineEnd(t.cy, t.cx)
 		// A line editor can clear the old tail before redrawing a shorter buffer.
 		t.multilineInputBottom = min(t.multilineInputBottom, t.scrolled+uint64(t.cy)+1)
 	case 1:
-		for y := 0; y < t.cy; y++ {
-			t.eraseLine2(lines[y])
+		for y := t.cy - 1; y >= 0; y-- {
+			t.eraseLineEnd(y, 0)
 		}
-		t.eraseRange(lines[t.cy], 0, t.cx+1)
+		t.eraseRange(t.scr.lines[t.cy], 0, t.cx+1)
 	case 2:
 		t.EndMultilineInput()
 		// Preserve the content before the first clear of a main-screen program,
@@ -373,8 +373,8 @@ func (t *Terminal) eraseDisplay(mode int) {
 			t.pushScreenToHistory()
 		}
 		t.scrollbackErased = false
-		for _, l := range lines {
-			t.eraseLine2(l)
+		for y := t.rows - 1; y >= 0; y-- {
+			t.eraseLineEnd(y, 0)
 		}
 		if !t.onAlt {
 			t.mainScreenCleared = true
@@ -395,20 +395,45 @@ func (t *Terminal) eraseDisplay(mode int) {
 	}
 }
 
-func (t *Terminal) eraseLine2(l *line) {
-	t.eraseRange(l, 0, t.cols)
-	l.wrapped = false
+// Readline erases a recalled command from the prompt to the right edge,
+// then clears its continuation rows. The old wrap must end at that edge
+// or the next prompt will still be part of the erased command.
+func (t *Terminal) eraseLineEnd(y, from int) {
+	l := t.scr.lines[y]
+	t.eraseRange(l, from, t.cols)
+	if !l.wrapped {
+		return
+	}
+	l.wrapped, l.reflowed = false, false
+	t.logicalNumbers.valid = false
+	// The remaining suffix stays together, with its own logical identity.
+	t.nextLogical++
+	for _, next := range t.scr.lines[y+1:] {
+		next.logical = t.nextLogical
+		if !next.wrapped {
+			break
+		}
+	}
 }
 
 func (t *Terminal) eraseLine(mode int) {
-	l := t.scr.lines[t.cy]
+	// Filling the row leaves the cursor on its last column with a wrap
+	// pending, so the position past the printed text is the next character's
+	// cell beyond this one. Erasing to the end of the line therefore has
+	// nothing to erase in front of it, and the pending wrap stays for the
+	// next character: grep and ls end a colored match with EL and then print
+	// the punctuation after it, which must wrap instead of replacing the
+	// match's last character.
+	if mode == 0 && t.pend {
+		return
+	}
 	switch mode {
 	case 0:
-		t.eraseRange(l, t.cx, t.cols)
+		t.eraseLineEnd(t.cy, t.cx)
 	case 1:
-		t.eraseRange(l, 0, t.cx+1)
+		t.eraseRange(t.scr.lines[t.cy], 0, t.cx+1)
 	case 2:
-		t.eraseLine2(l)
+		t.eraseLineEnd(t.cy, 0)
 	default:
 		return
 	}
@@ -795,7 +820,16 @@ func (t *Terminal) answerModeQuery(mode int, private bool) {
 	t.send(b)
 }
 
-func (t *Terminal) answerDA1() { t.send(append(t.scratch[:0], "\x1b[?62;4;22c"...)) }
+// answerDA1 reports the baseline VT220, ANSI color and Sixel attributes.
+// Compatibility mode omits Sixel (4), because some interactive login programs
+// misread the credential when it is present.
+func (t *Terminal) answerDA1() {
+	if t.hideSixel {
+		t.send(append(t.scratch[:0], "\x1b[?62;22c"...))
+		return
+	}
+	t.send(append(t.scratch[:0], "\x1b[?62;4;22c"...))
+}
 
 func (t *Terminal) deviceStatus(private bool) {
 	switch t.arg(0, 0) {

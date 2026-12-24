@@ -10,6 +10,7 @@ import (
 
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
+	"motty/internal/ai/web"
 	"motty/internal/sftpclient"
 	"motty/internal/shellkind"
 	"motty/internal/sshconn"
@@ -51,6 +52,14 @@ type aiSessionBinding struct {
 }
 
 var _ gate.Backend = (*aiBackend)(nil)
+
+func (b *aiBackend) WebSearch(ctx context.Context, a tools.WebSearchArgs) (string, error) {
+	return web.Default().Search(ctx, a)
+}
+
+func (b *aiBackend) WebFetch(ctx context.Context, a tools.WebFetchArgs) (string, error) {
+	return web.Default().Fetch(ctx, a)
+}
 
 func (b *aiBackend) Sessions(ctx context.Context) ([]gate.SessionInfo, error) {
 	return aiCall(b.state, ctx, func() ([]gate.SessionInfo, error) {

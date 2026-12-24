@@ -61,6 +61,16 @@ const (
 	SystemESXi              = systemid.ESXi
 	SystemAIX               = systemid.AIX
 	SystemDevuan            = systemid.Devuan
+	SystemArtix             = systemid.Artix
+	SystemEndeavourOS       = systemid.EndeavourOS
+	SystemKDENeon           = systemid.KDENeon
+	SystemKubuntu           = systemid.Kubuntu
+	SystemNetBSD            = systemid.NetBSD
+	SystemNobara            = systemid.Nobara
+	SystemOpenBSD           = systemid.OpenBSD
+	SystemQubes             = systemid.Qubes
+	SystemSolus             = systemid.Solus
+	SystemTails             = systemid.Tails
 )
 
 // ParseRemoteSystem restores a persisted system.
@@ -68,9 +78,9 @@ func ParseRemoteSystem(value string) RemoteSystem {
 	return systemid.Parse(value)
 }
 
-// remoteSystemCommand prints the kernel name, the /etc/os-release ID where the
-// host has one, and a line for every marker file that exists. The marker list
-// comes from systemid so the two cannot drift apart.
+// remoteSystemCommand prints the kernel, the distribution fields and a line
+// per marker. Read os-release as data, as the local detector does, without
+// opening another command channel or sourcing a shell script.
 var remoteSystemCommand = remoteSystemProbe()
 
 func remoteSystemProbe() string {
@@ -79,11 +89,11 @@ func remoteSystemProbe() string {
 		markers.WriteString(" " + marker)
 	}
 	return `printf 'kernel=%s\n' "$(uname -s 2>/dev/null)"; ` +
-		`if [ -r /etc/os-release ]; then . /etc/os-release; printf 'id=%s\n' "$ID"; fi; ` +
+		`for file in /etc/os-release /usr/lib/os-release; do [ -r "$file" ] && grep -E '^(ID|ID_LIKE|PRETTY_NAME)=' "$file" && break; done; ` +
 		`for marker in` + markers.String() + `; do if [ -e "$marker" ]; then printf 'marker=%s\n' "$marker"; fi; done`
 }
 
-// standardImplementation reports whether the server's identification string
+// StandardImplementation reports whether the server's identification string
 // names an SSH implementation whose optional protocol behavior is safe to use
 // beside an interactive shell. Only these receive the system and shell
 // integration probes, which open a second session, and the locale environment
@@ -92,7 +102,9 @@ func remoteSystemProbe() string {
 // Tailscale SSH and OrbStack are full servers of their own, not menu gateways:
 // each names itself on the banner line and answers command channels like the
 // servers above. OrbStack's built-in SSH server serves all its Linux machines.
-func standardImplementation(banner string) bool {
+// The workbench also uses it to tell a host shell from a gateway menu whose
+// prompt only looks familiar.
+func StandardImplementation(banner string) bool {
 	banner = strings.ToLower(banner)
 	return strings.Contains(banner, "openssh") ||
 		strings.Contains(banner, "dropbear") ||
@@ -198,7 +210,7 @@ func singleChannelBanner(banner string) bool {
 }
 
 func ptyShellImplementation(banner string) bool {
-	return standardImplementation(banner) || bannerHasSoftware(banner, ptyShellSoftware[:])
+	return StandardImplementation(banner) || bannerHasSoftware(banner, ptyShellSoftware[:])
 }
 
 // InteractiveOnlyBanner reports whether the server's identification string
@@ -242,12 +254,12 @@ func classifyBanner(banner string) RemoteSystem {
 	return SystemUnknown
 }
 
-// classifyProbe reads the output of remoteSystemCommand: the kernel name and,
-// where the host has one, the /etc/os-release ID, plus a line per marker file.
+// classifyProbe reads the output of remoteSystemCommand: the kernel name,
+// os-release fields and a line per marker file.
 func classifyProbe(output string) RemoteSystem {
-	var kernel, id string
+	var kernel string
 	var markers []string
-	for _, line := range strings.Split(output, "\n") {
+	for line := range strings.SplitSeq(output, "\n") {
 		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if !ok {
 			continue
@@ -255,13 +267,11 @@ func classifyProbe(output string) RemoteSystem {
 		switch key {
 		case "kernel":
 			kernel = value
-		case "id":
-			id = value
 		case "marker":
 			markers = append(markers, value)
 		}
 	}
-	return systemid.Classify(kernel, id, markers)
+	return systemid.Classify(kernel, systemid.ParseRelease(output), markers)
 }
 
 // remoteSystemProbeTimeout bounds the probe. A host that has not answered by

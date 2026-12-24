@@ -616,6 +616,7 @@ func (state *State) ensureSFTPWorkspace() *sftpWindow {
 	}
 	w := &sftpWindow{
 		owner:      state,
+		notices:    fileNotices{mount: sftpWindowHits},
 		activeSide: 0,
 		language:   state.language,
 		pal:        state.pal,
@@ -1006,7 +1007,7 @@ func (w *sftpWindow) openRemoteTabFromSessionAt(side int, source *Session, initi
 }
 
 func (w *sftpWindow) openRemoteTabFromHost(side int, host Host, initialPath string, persist bool) *sftpPaneTab {
-	if !host.isSSH() || host.bootTerminal() || host.ID == localHostID {
+	if !host.fileEndpoint() {
 		return nil
 	}
 	if side < 0 || side > 1 {
@@ -1460,7 +1461,7 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 	tab.view.errorText = ""
 	tab.view.refreshStatus = ""
 	tab.view.status = ""
-	tab.view.sudo = false
+	tab.view.setSudo("", false)
 	w.clearPendingSudoSFTP()
 	tab.view.busy = false
 	if w.browse.enabled && (w.browse.tabIDs[0] == tab.id || w.browse.tabIDs[1] == tab.id) {
@@ -1497,7 +1498,7 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 		tab.initialPath = ""
 		tab.view.sftpFolder.history = sftpHistory{}
 		tab.view.sftpFolder.path = ""
-		tab.view.sftpFolder.allRows = nil
+		tab.view.sftpFolder.setListingRows(nil)
 		tab.view.sftpFolder.rows = nil
 		tab.view.sftpFolder.crumbs = nil
 		tab.view.restorePath = ""
@@ -1552,7 +1553,7 @@ func (tab *sftpPaneTab) pump() {
 				state.archiveTransfers(tab.view)
 				tab.view.worker = nil
 				tab.view.openFiles = nil
-				tab.view.sudo = false
+				tab.view.setSudo("", false)
 				tab.boundConn = nil
 			}
 			if w.browse.enabled && (w.browse.tabIDs[0] == tab.id || w.browse.tabIDs[1] == tab.id) {
@@ -1689,7 +1690,7 @@ func (tab *sftpPaneTab) onClosed() {
 		}
 		view.openFiles = nil
 		view.worker = nil
-		view.sudo = false
+		view.setSudo("", false)
 		view.rows = nil
 		view.lfolder.rows = nil
 		view.forgetListings()
@@ -1774,16 +1775,10 @@ func invalidateDirectoryTreeState(tree *sftpDirectoryTree) {
 // (server-run direct copy with streamed memory fallback), and Local -> Local.
 // Every remote transfer opens the unified Transfer Center automatically.
 func (w *sftpWindow) transferBetweenTabs(src, dst *sftpPaneTab, entries []sftpclient.Entry, sourceDir, targetDir string) {
-	if w == nil || src == nil || dst == nil || src == dst || len(entries) == 0 || sourceDir == "" || targetDir == "" {
-		return
-	}
-	if w.anyModalOpen() || !src.ready() || !dst.ready() || src.pendingLocal != "" || dst.pendingLocal != "" {
-		return
-	}
-	w.transferBetweenTabsNow(src, dst, entries, sourceDir, targetDir)
+	w.transferBetweenTabsWith(src, dst, entries, sourceDir, targetDir, nil)
 }
 
-func (w *sftpWindow) transferBetweenTabsNow(src, dst *sftpPaneTab, entries []sftpclient.Entry, sourceDir, targetDir string) {
+func (w *sftpWindow) transferBetweenTabsWith(src, dst *sftpPaneTab, entries []sftpclient.Entry, sourceDir, targetDir string, run sftpclient.ArchiveCommand) {
 	if w == nil || src == nil || dst == nil || src == dst || len(entries) == 0 || sourceDir == "" || targetDir == "" {
 		return
 	}
@@ -1807,7 +1802,13 @@ func (w *sftpWindow) transferBetweenTabsNow(src, dst *sftpPaneTab, entries []sft
 				w.notices.show(state.messages.SFTPWindow.Title, state.sftpNameEncodingError(dst.view, entry.Name), components.ToastError)
 				continue
 			}
-			if id, accepted := dst.view.worker.QueueUpload(filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name), entry.IsDir() && !entry.IsLink(), sftpclient.ExistingFail); accepted {
+			local, remote := filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name)
+			recursive := entry.IsDir() && !entry.IsLink()
+			entryRun, fallback := run, false
+			if entryRun == nil {
+				entryRun, fallback = state.automaticArchiveUpload(&dst.session, dst.view, recursive)
+			}
+			if id, accepted := dst.view.enqueueUploadWithFallback(local, remote, recursive, entryRun, fallback); accepted {
 				queued++
 				batch = append(batch, id)
 			}
@@ -1830,14 +1831,17 @@ func (w *sftpWindow) transferBetweenTabsNow(src, dst *sftpPaneTab, entries []sft
 		}
 		requests := make([]sftpDownloadRequest, 0, len(entries))
 		for _, entry := range entries {
+			var rejection string
 			if entry.LinkBroken {
-				continue
+				rejection = state.messages.Tools.LinkBroken
 			}
 			requests = append(requests, sftpDownloadRequest{
-				view:      src.view,
-				remoteDir: sourceDir,
-				entry:     entry,
-				localPath: filepath.Join(targetDir, safeLocalName(src.folder().displayFilename(entry.Name))),
+				view:           src.view,
+				archiveCommand: run,
+				rejection:      rejection,
+				remoteDir:      sourceDir,
+				entry:          entry,
+				localPath:      filepath.Join(targetDir, safeLocalName(src.folder().displayFilename(entry.Name))),
 			})
 		}
 		queued := state.queueSFTPDownloads(src.view, requests)
@@ -2123,7 +2127,7 @@ func (state *State) restoreSFTPWorkspace(saved *savedSFTPWorkspace) {
 				}
 			case "remote":
 				host, ok := state.hostByID(item.HostID)
-				if !ok || !host.isSSH() || host.bootTerminal() || host.ID == localHostID {
+				if !ok || !host.fileEndpoint() {
 					continue
 				}
 				sessionID := state.nextSessionID
@@ -2232,7 +2236,7 @@ func (w *sftpWindow) findOpenTabForHost(hostID uint32, origin uint64) (*sftpPane
 }
 
 func (state *State) sftpHostFilterMatch(host Host, query, groupFilter string) bool {
-	if !host.isSSH() || host.bootTerminal() || host.ID == localHostID {
+	if !host.fileEndpoint() {
 		return false
 	}
 	switch groupFilter {

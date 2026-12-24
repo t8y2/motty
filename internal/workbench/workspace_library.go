@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
@@ -281,15 +282,13 @@ func (state *State) declareWorkspaceLibraryList(view *workspaceLibrarySectionUI,
 	})
 }
 
-// workspaceLibraryOpenWidth is how wide a row's Enter button is: the small
-// outline button's horizontal padding, border, icon and gap around its label
-// (28 + 2 + 16 + 8 = 54, rounded up with 2px breathing room), and 28 for the
-// compact one-icon form.
-func workspaceLibraryOpenWidth(canvas *gfx.Canvas, label string, compact bool) float32 {
+// The painted row and its page action share the space up to the More button.
+func (state *State) workspaceLibraryOpenWidth(canvas *gfx.Canvas, compact bool) float32 {
 	if compact {
 		return 28
 	}
-	return float32(math.Ceil(float64(canvas.TextWidthWeight(label, metrics.FontSizeM, gfx.WeightMedium)))) + 56
+	return components.BeginButton(canvas, state.Theme(), gfx.ID{}, gfx.Rect{}).
+		Small().Height(28).WithIcon(lucideIcons[iconPlay]).SizeToFit(state.messages.WorkspaceEnter).BoundsWidth()
 }
 
 // workspaceLibraryRowButtons is where a row's open and more buttons go,
@@ -307,14 +306,14 @@ func (state *State) declareWorkspaceLibraryRowActions(contentWidth float32, rows
 	for _, row := range rows {
 		bounds := gfx.Rect{Width: contentWidth, Height: row.bounds.Height, Y: row.bounds.Y}
 		compact := bounds.Width < 340
-		openBounds, _ := workspaceLibraryRowButtons(bounds, workspaceLibraryOpenWidth(ui.Canvas(), m.WorkspaceEnter, compact))
+		openBounds, _ := workspaceLibraryRowButtons(bounds, state.workspaceLibraryOpenWidth(ui.Canvas(), compact))
 		button := ui.Button(m.WorkspaceEnter).Small().Outline().Icon(lucideIcons[iconPlay]).
 			Hit(hitWorkspaceTemplateOpen.At(row.index), m.WorkspaceEnter).
 			Absolute().Left(openBounds.X).Top(openBounds.Y)
 		if compact {
 			button.IconOnly().Size(openBounds.Height, openBounds.Height)
 		} else {
-			button.Size(openBounds.Width, openBounds.Height)
+			button.Height(openBounds.Height)
 		}
 	}
 }
@@ -485,7 +484,7 @@ func (state *State) paintWorkspaceLibraryRow(canvas *gfx.Canvas, bounds gfx.Rect
 	}, chevronColor, transform)
 
 	compact := bounds.Width < 340
-	openBounds, moreBounds := workspaceLibraryRowButtons(bounds, workspaceLibraryOpenWidth(canvas, m.WorkspaceEnter, compact))
+	openBounds, moreBounds := workspaceLibraryRowButtons(bounds, state.workspaceLibraryOpenWidth(canvas, compact))
 	for len(state.workspaceTemplateMoreBounds) <= index {
 		state.workspaceTemplateMoreBounds = append(state.workspaceTemplateMoreBounds, gfx.Rect{})
 	}

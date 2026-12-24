@@ -80,8 +80,24 @@ func (state *State) sendTOTP(session *Session, original *autofill.Rule, secret o
 		state.status = state.messages.Autofill.StatusTOTPCanceled
 		return
 	}
+	account := state.totpWindows().account(session.endpoint, secret)
+	delay, _ := state.writeFreshTOTP(account, secret, 0, func(code string) bool {
+		return state.writeAutofill(session, rule, code)
+	})
+	if delay > 0 {
+		t.cancelTOTPWait()
+		row, version := t.screen.LiveCursorStamp()
+		t.totpWait = &totpWait{
+			rule: rule, shell: t.shell, account: account, row: row, version: version,
+			due: state.now() + delay, stop: state.scheduleWake(delay),
+		}
+	}
+}
+
+// Autofill and timed login steps share one code window. A positive delay
+// requests a retry. Only a successful write consumes the current code.
+func (state *State) writeFreshTOTP(account totpAccount, secret otp.Secret, minValidity time.Duration, write func(string) bool) (time.Duration, bool) {
 	windows := state.totpWindows()
-	account := windows.account(session.endpoint, secret)
 	now := state.options.WallNow().Round(0)
 	for key, until := range windows.used {
 		if !until.After(now) {
@@ -89,18 +105,17 @@ func (state *State) sendTOTP(session *Session, original *autofill.Rule, secret o
 		}
 	}
 	if until, used := windows.used[account]; used {
-		t.cancelTOTPWait()
-		row, version := t.screen.LiveCursorStamp()
-		delay := until.Sub(now)
-		t.totpWait = &totpWait{
-			rule: rule, shell: t.shell, account: account, row: row, version: version,
-			due: state.now() + delay, stop: state.scheduleWake(delay),
-		}
-		return
+		return until.Sub(now), false
 	}
-	if state.writeAutofill(session, rule, secret.Code(now)) {
-		windows.used[account] = now.Add(secret.Remaining(now))
+	remaining := secret.Remaining(now)
+	if remaining <= minValidity {
+		return remaining, false
 	}
+	if !write(secret.Code(now)) {
+		return 0, false
+	}
+	windows.used[account] = now.Add(remaining)
+	return 0, true
 }
 
 // Only resume after pumping the shell. A timer wakes the window; it never

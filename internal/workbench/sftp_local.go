@@ -298,6 +298,7 @@ func scanLocalListing(dir string, items []os.DirEntry) localListing {
 	coverage := localListingCoverage{truncated: len(items) > maxLocalEntries}
 	entries := make([]sftpclient.Entry, 0, min(len(items), maxLocalEntries))
 	hidden := make([]bool, 0, min(len(items), maxLocalEntries))
+	var ownership localOwnershipResolver
 	for _, item := range items[:min(len(items), maxLocalEntries)] {
 		info, err := item.Info()
 		if err != nil {
@@ -306,6 +307,7 @@ func scanLocalListing(dir string, items []os.DirEntry) localListing {
 		}
 		entry := sftpclient.Entry{Name: item.Name(), Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime()}
 		entry.CreatedTime = localCreationTime(dir, info)
+		ownership.fill(&entry, info)
 		if target, isLink, err := sftpclient.ReadLocalLink(filepath.Join(dir, item.Name()), info); isLink {
 			entry.Mode |= os.ModeSymlink
 			if err == nil {
@@ -383,7 +385,7 @@ func (state *State) applyLocalListing(view *sftpView, listing localListing, seq 
 			selected[folder.rows[index].entry.Name] = struct{}{}
 		}
 	}
-	folder.allRows = listing.rows
+	folder.setListingRows(listing.rows)
 	for index := range folder.allRows {
 		if _, ok := selected[folder.allRows[index].entry.Name]; ok {
 			folder.allRows[index].selected = true
@@ -492,6 +494,10 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 		if !view.localBusy && !view.extracting {
 			state.openSFTPCompressDialog(view)
 		}
+	case id == hitSFTPCompressedSend && !view.localOnly:
+		if run := state.archiveTransferCommand(session, view); !view.localBusy && run != nil {
+			state.sendLocalSelectionWith(view, run)
+		}
 	case id == hitSFTPSend && !view.localOnly:
 		if !view.localBusy {
 			state.sendLocalSelection(view)
@@ -519,17 +525,34 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 	return true
 }
 
-// openLocalSelected goes into the selected local folder.
 func (state *State) openLocalSelected(view *sftpView) {
 	entry, ok := state.selectedSFTPEntry(view)
-	if !ok {
+	if ok {
+		state.activateLocalEntry(view, entry, false)
+	}
+}
+
+// Only an open action may follow a folder shortcut. Keep the original row
+// and path for file operations, including a double-click set to upload.
+func (state *State) activateLocalEntry(view *sftpView, entry sftpclient.Entry, doubleClick bool) {
+	location := filepath.Join(view.lfolder.path, entry.Name)
+	directory := entry.IsDir()
+	if entry.Mode.IsRegular() && (!doubleClick || state.sftpLocalDoubleClick != localDoubleClickUpload) {
+		if target, ok := state.options.LocalFolderShortcut(location); ok {
+			location, directory = target, true
+		}
+	}
+	if !directory {
+		if !doubleClick || !state.doubleClickLocalFile(view, entry) {
+			state.openFileWindow(view, location, true)
+		}
 		return
 	}
-	if !entry.IsDir() {
-		state.openFileWindow(view, filepath.Join(view.lfolder.path, entry.Name), true)
-		return
+	if view.paneTab != nil {
+		view.detached.navigateTab(view.paneTab, location)
+	} else {
+		state.navigateLocalDirectory(view, location)
 	}
-	state.navigateLocalDirectory(view, filepath.Join(view.lfolder.path, entry.Name))
 }
 
 const (
@@ -537,8 +560,14 @@ const (
 	localDoubleClickUpload = "upload"
 )
 
-// doubleClickLocalFile handles an explicit file action after the pointer
-// selected just the clicked row. Enter, Open and folders keep their behavior.
+// doubleClickLocalFile handles the settings' explicit file actions after the
+// pointer selected just the clicked row. The default ("", open in Motty) has no
+// action here: the caller previews the file, whether or not the preview can show
+// it, so a video, an archive or a file over the preview limit still fails here
+// with the closable notice rather than reaching the server. Opening in the
+// system's application hands the file to the system and never transfers it;
+// only "upload to the server" queues a transfer from a double click. Enter, Open
+// and folders keep their behavior.
 func (state *State) doubleClickLocalFile(view *sftpView, entry sftpclient.Entry) bool {
 	if entry.IsDir() || entry.LinkBroken {
 		return false
@@ -625,13 +654,17 @@ func (state *State) insertLocalPaths(session *Session, view *sftpView) {
 
 // sendLocalSelection uploads the selected local items into the server's folder.
 func (state *State) sendLocalSelection(view *sftpView) {
+	state.sendLocalSelectionWith(view, nil)
+}
+
+func (state *State) sendLocalSelectionWith(view *sftpView, run sftpclient.ArchiveCommand) {
 	remoteDir := view.path
 	if remoteDir == "" {
 		return
 	}
 	var batch []uint64
 	for _, row := range selectedSFTPRows(view) {
-		if id := state.queueSFTPUploadTo(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir); id != 0 {
+		if id := state.queueUploadPath(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir, run); id != 0 {
 			batch = append(batch, id)
 		}
 	}

@@ -89,6 +89,10 @@ type line struct {
 	version    uint32
 	used       int // one past the last column written since the line was recycled
 	wrapped    bool
+	// reflowed marks a wrapped row whose link to the row below was rebuilt by a
+	// reflow rather than observed as live output. Its program may still be about
+	// to redraw from that link's continuation row; see startHardLine.
+	reflowed bool
 }
 
 // Row is a read-only view of one visible row. Its slices are valid until the
@@ -103,8 +107,8 @@ type Row struct {
 	Version uint32
 	Used    int
 	Wrapped bool
-	// Written is when the line was last written, in unix seconds, or 0 when
-	// stamping is off (see SetClock) or nothing was written to it. Rewriting or
-	// erasing the line moves it forward.
-	Written int64
+	// WrittenMillis is when the line was last written, in unix milliseconds,
+	// or 0 when stamping is off (see SetClockMillis) or nothing was written to
+	// it. Rewriting or erasing the line moves it forward.
+	WrittenMillis int64
 }

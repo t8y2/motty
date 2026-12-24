@@ -63,6 +63,7 @@ var _ desktop.QualityAdjuster = (*Session)(nil)
 var _ desktop.PointerSource = (*Session)(nil)
 var _ desktop.AccountSource = (*Session)(nil)
 var _ desktop.ClipboardSharer = (*Session)(nil)
+var _ desktop.CommandPaste = (*Session)(nil)
 var _ desktop.ScreenSource = (*Session)(nil)
 var _ desktop.ScreenSelector = (*Session)(nil)
 var _ desktop.RegionViewer = (*Session)(nil)
@@ -355,12 +356,31 @@ func (s sink) Bell() {
 	s.session.wake()
 }
 
+// cursorVisible reports whether a decoded cursor shape has any opaque pixel.
+func cursorVisible(bgra []byte) bool {
+	for index := 3; index < len(bgra); index += 4 {
+		if bgra[index] != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (s sink) Cursor(hotX, hotY, width, height int, bgra []byte) {
+	empty := width == 0 || height == 0
+	visible := !empty && cursorVisible(bgra)
 	s.session.mu.Lock()
-	if width == 0 || height == 0 {
+	switch {
+	case !visible && s.session.opts.ShowLocalPointer:
+		// The server shows no pointer of its own that it could paint into the
+		// picture, as x0vncserver does on a headless display; keep the local
+		// pointer where the user can find it.
+		s.session.pointerKind = desktop.PointerSystem
+		s.session.pointerShape = desktop.PointerShape{}
+	case empty:
 		s.session.pointerKind = desktop.PointerHidden
 		s.session.pointerShape = desktop.PointerShape{}
-	} else {
+	default:
 		s.session.pointerKind = desktop.PointerBitmap
 		s.session.pointerShape = desktop.PointerShape{
 			Width:  width,
@@ -426,6 +446,16 @@ func (session *Session) Account() (username, password string, ok bool) {
 		session.accountUsername != "" && session.accountPassword != ""
 }
 
+// CommandPastes implements desktop.CommandPaste: macOS Screen Sharing
+// authenticates with Apple Remote Desktop or describes its displays, and its
+// desktop pastes with Command+V (Meta+V).
+func (session *Session) CommandPastes() bool {
+	session.mu.Lock()
+	apple := session.apple
+	session.mu.Unlock()
+	return apple || session.client.Security == 30
+}
+
 func (session *Session) Info() desktop.Info                 { return session.info }
 func (session *Session) Size() (width, height int)          { return session.frame.Size() }
 func (session *Session) Present(dst desktop.Presenter) bool { return session.frame.Present(dst) }
@@ -474,22 +504,30 @@ func (session *Session) SetClipboard(text string) error {
 
 // SetClipboardSharing turns the clipboard exchange on or off while the session
 // runs. Turning it off drops what the server copied here and stops offering the
-// local clipboard; turning it on takes the server's next copy.
+// local clipboard. Turning it on requests the server's current text.
 func (session *Session) SetClipboardSharing(shared bool) {
-	session.mu.Lock()
-	session.sharing = shared
-	if !shared {
-		session.remote, session.hasText = "", false
-	}
-	session.mu.Unlock()
 	if shared {
+		session.ShareNextClipboardCopy()
 		// What the remote copied while the exchange was off is still on its
 		// clipboard; ask for it now instead of waiting for the next copy.
 		_ = session.client.RequestClipboard()
 		return
 	}
+	session.mu.Lock()
+	session.sharing = false
+	session.remote, session.hasText = "", false
+	session.mu.Unlock()
 	// A server that asks for the last text afterwards must find nothing.
 	session.client.ClearClipboard()
+}
+
+// ShareNextClipboardCopy drops queued text and accepts new copies without
+// fetching an older one.
+func (session *Session) ShareNextClipboardCopy() {
+	session.mu.Lock()
+	session.sharing = true
+	session.remote, session.hasText = "", false
+	session.mu.Unlock()
 }
 
 func (session *Session) clipboardShared() bool {
@@ -563,13 +601,9 @@ func (session *Session) SendWheel(x, y int, wheel desktop.Wheel, buttons desktop
 	return notch(wheel.X, rfbWheelLeft, rfbWheelRight)
 }
 
-// SendKey sends a key by keysym. A repeat is not sent: the X server repeats a
-// key it sees held, and an RFB server has no way to say the key was already
-// down, so the repeat would type the character twice.
+// SendKey sends a key by keysym. RFB auto-repeat is driven by the client:
+// repeated presses are down events, with a single up event when released.
 func (session *Session) SendKey(event desktop.KeyEvent) error {
-	if event.Repeat {
-		return nil
-	}
 	keysym := keysymFor(event)
 	if keysym == 0 {
 		return nil
@@ -577,26 +611,60 @@ func (session *Session) SendKey(event desktop.KeyEvent) error {
 	return session.client.SendKey(keysym, event.Down)
 }
 
-// maxTyped bounds a SendText, which types a character at a time.
-const maxTyped = 16 << 10
+// maxTyped bounds a SendText, which types a character at a time. It is the
+// text limit of a VNC clipboard, so a pasted clipboard is not cut short.
+const maxTyped = rfb.MaxClipboard
+
+// shiftKeysym is the left Shift keysym, sent around a character a US keyboard
+// types with Shift (see shiftedRune).
+var shiftKeysym = keysymFor(desktop.KeyEvent{Key: desktop.KeyShift})
 
 func (session *Session) SendText(text string) error {
 	typed := 0
+	carriageReturn := false
 	for _, r := range text {
+		if carriageReturn {
+			carriageReturn = false
+			if r == '\n' {
+				continue
+			}
+		}
 		if typed++; typed > maxTyped {
 			return errors.New("vnc: text too long to type")
 		}
-		keysym := keysymFor(desktop.KeyEvent{Rune: r})
-		if r == '\n' {
+		if r == '\r' {
+			carriageReturn = true
+			r = '\n'
+		}
+		keysym := uint32(0)
+		shift := false
+		switch r {
+		case '\n':
 			keysym = keysymFor(desktop.KeyEvent{Key: desktop.KeyEnter})
+		case '\t':
+			keysym = keysymFor(desktop.KeyEvent{Key: desktop.KeyTab})
+		default:
+			keysym = keysymFor(desktop.KeyEvent{Rune: r})
+			shift = shiftedRune(r)
 		}
 		if keysym == 0 {
 			continue
 		}
-		if err := session.client.SendKey(keysym, true); err != nil {
-			return err
+		if shift {
+			if err := session.client.SendKey(shiftKeysym, true); err != nil {
+				return err
+			}
 		}
-		if err := session.client.SendKey(keysym, false); err != nil {
+		err := session.client.SendKey(keysym, true)
+		if err == nil {
+			err = session.client.SendKey(keysym, false)
+		}
+		if shift {
+			if upErr := session.client.SendKey(shiftKeysym, false); err == nil {
+				err = upErr
+			}
+		}
+		if err != nil {
 			return err
 		}
 	}

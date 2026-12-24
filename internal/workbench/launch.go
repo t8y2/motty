@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"motty/internal/ftpclient"
 	"net"
 	"net/http"
 	"runtime"
@@ -50,6 +51,10 @@ var (
 	hitUpdateToolbar             = tree.ID(launchHits, "update-toolbar")
 	hitSettingsUpdateStartToggle = tree.ID(launchHits, "settings-update-start")
 	hitSettingsDiagnostics       = tree.ID(launchHits, "settings-diagnostics")
+
+	hitChangelogRows         = tree.Sub(launchHits, tree.Name("changelog-rows"))
+	hitSettingsChangelogMore = tree.ID(launchHits, "settings-changelog-more")
+	hitSettingsChangelogSite = tree.ID(launchHits, "settings-changelog-site")
 )
 
 // LoginStart reads and changes whether the program starts when the user signs in.
@@ -111,7 +116,7 @@ func launchText(args []string) (text, label string, link, interactiveOnly bool) 
 	text = strings.Join(words, " ")
 	lower := strings.ToLower(text)
 	link = strings.HasPrefix(lower, "ssh://") || strings.HasPrefix(lower, "telnet://") ||
-		strings.HasPrefix(lower, "sftp://") || strings.HasPrefix(lower, "rdp://") ||
+		strings.HasPrefix(lower, "ftp://") || strings.HasPrefix(lower, "ftps://") || strings.HasPrefix(lower, "sftp://") || strings.HasPrefix(lower, "rdp://") ||
 		strings.HasPrefix(lower, "vnc://") || strings.HasPrefix(lower, "rdp+ssh://") ||
 		strings.HasPrefix(lower, "vnc+ssh://") || strings.HasPrefix(lower, "xshell://") ||
 		strings.HasPrefix(lower, "xftp://") || strings.HasPrefix(lower, "jms://")
@@ -333,19 +338,21 @@ func (state *State) openLaunch(args []string) {
 	// A second start of the program brings the window forward even with nothing
 	// to open; without it the user who double-clicks the icon of a program hidden
 	// in the tray sees nothing happen. A start at login (--background) does not.
-	if !slices.Contains(args, "--background") && state.options.Raise != nil {
-		state.options.Raise()
-	}
+	raise := !slices.Contains(args, "--background") && state.options.Raise != nil
 	if text == "" {
+		if raise {
+			state.options.Raise()
+		}
 		return
 	}
 	parsed, err := parseConnection(text)
 	if err != nil {
+		if raise {
+			state.options.Raise()
+		}
 		state.setActiveSection(sectionHosts)
 		var jmsProtocol jmsProtocolError
 		switch {
-		case errors.Is(err, errUnsupportedLink):
-			state.status = state.messages.Tools.LaunchFTPUnsupported
 		case errors.As(err, &jmsProtocol):
 			state.status = fmt.Sprintf(state.messages.Tools.LaunchJMSUnsupportedFmt, strings.ToUpper(jmsProtocol.protocol))
 		default:
@@ -365,11 +372,67 @@ func (state *State) openLaunch(args []string) {
 		parsed.label = label
 	}
 	if !link {
+		if raise {
+			state.options.Raise()
+		}
 		state.connectParsed(parsed)
 		return
 	}
+	if state.sizedLinkWindow(&parsed, func(window *State, target connection) {
+		window.launchTarget = target
+		window.modal = modalOpenLink
+	}) {
+		return
+	}
+	if raise {
+		state.options.Raise()
+	}
 	state.launchTarget = parsed
 	state.modal = modalOpenLink
+}
+
+// sizedLinkWindow sends a link carrying ?size= to its own window of that
+// size, through adopt. It reports whether the link was handled that way. A
+// link with no size, or one this window was itself opened for, stays here;
+// so does a link on a host that cannot open sized windows.
+func (state *State) sizedLinkWindow(parsed *connection, adopt func(*State, connection)) bool {
+	if parsed.windowSize == (desktopSize{}) {
+		return false
+	}
+	if state.sizedForLink {
+		state.sizedForLink = false
+		parsed.windowSize = desktopSize{}
+		return false
+	}
+	next := *parsed
+	next.windowSize = desktopSize{}
+	if state.options.OpenSizedWindow == nil {
+		parsed.windowSize = desktopSize{}
+		return false
+	}
+	size := parsed.windowSize
+	err := state.options.OpenSizedWindow(gfx.Size{Width: float32(size.width), Height: float32(size.height)}, func(window *State) {
+		adopt(window, next)
+	})
+	if err != nil {
+		state.showActionFailure(state.messages.NewWindow, err, state.messages.ActionFeedback.NewWindowFailed)
+	}
+	return true
+}
+
+// LaunchWindowSize is the content size a launch asks its window to open at,
+// when its arguments are an RDP link carrying ?size=WxH. Anything else has
+// none and opens at the window's usual size.
+func LaunchWindowSize(args []string) (gfx.Size, bool) {
+	text, _, link, _ := launchText(args)
+	if !link || text == "" {
+		return gfx.Size{}, false
+	}
+	parsed, err := parseConnection(text)
+	if err != nil || parsed.windowSize == (desktopSize{}) {
+		return gfx.Size{}, false
+	}
+	return gfx.Size{Width: float32(parsed.windowSize.width), Height: float32(parsed.windowSize.height)}, true
 }
 
 // reuseWindowOnly reports whether a launch asks only to bring the running
@@ -406,7 +469,11 @@ func (state *State) launchDescription() string {
 		where = target.user + "@" + where
 	}
 	if target.files {
-		return fmt.Sprintf(state.messages.Tools.LaunchFilesDescriptionFmt, where)
+		description := fmt.Sprintf(state.messages.Tools.LaunchFilesDescriptionFmt, where)
+		if target.protocol == protocolFTP && target.ftpMode == ftpclient.TLSOff {
+			description += "\n" + state.messages.Tools.FTPPlaintext
+		}
+		return description
 	}
 	return fmt.Sprintf(state.messages.Tools.LaunchDescriptionFmt, protocolName(target.protocol), where)
 }
@@ -478,6 +545,11 @@ func (state *State) clickUpdateDialog(id gfx.ID) {
 		return
 	}
 	switch id {
+	case hitSettingsUpdateDirectRetry:
+		if !state.update.available {
+			state.retryUpdateDirect()
+		}
+		return
 	case hitUpdateDismiss, hitUpdateClose, hitUpdateLater:
 	case hitUpdateSkip:
 		state.update.skipped = state.update.release.Version
@@ -548,8 +620,21 @@ func (state *State) paintTrayIconSetting(page *settingsPage) {
 	page.toggleRow(m.GeneralTrayIcon, m.GeneralTrayIconDescription, !state.trayIconOff, hitSettingsTrayIconToggle)
 }
 
+// paintUpdatesSettings paints the Updates category: the rows that choose where
+// checks go, whether they run at startup, and run one now, then the changelog.
+func (state *State) paintUpdatesSettings(page *settingsPage) {
+	page.groups(func() {
+		if !updatesManagedByServer() {
+			page.group("", func() {
+				state.paintUpdateRows(page)
+			})
+		}
+		state.paintChangelog(page)
+	})
+}
+
 // paintUpdateRows declares the update controls as rows of a settings card. They
-// are the About page's, beside the version facts they act on.
+// are the Updates page's.
 func (state *State) paintUpdateRows(page *settingsPage) {
 	if updatesManagedByServer() {
 		// The deployment that serves this page carries its version; the desktop
@@ -588,6 +673,9 @@ func (state *State) paintDiagnosticsSetting(page *settingsPage) {
 
 // clickLaunchSettings handles the presses of those settings.
 func (state *State) clickLaunchSettings(id gfx.ID) bool {
+	if state.clickChangelog(id) {
+		return true
+	}
 	switch id {
 	case hitSettingsLoginToggle:
 		if state.options.StartAtLogin == nil {
@@ -616,7 +704,7 @@ func (state *State) clickLaunchSettings(id gfx.ID) bool {
 	case hitSettingsUpdateCheck:
 		state.checkForUpdates(true)
 	case hitSettingsUpdateDirectRetry:
-		state.checkForUpdatesDirect(true)
+		state.retryUpdateDirect()
 	case hitSettingsDiagnostics:
 		state.openExportDiagnostics()
 	case hitUpdateNoticeAction, hitUpdateToolbar:
@@ -691,8 +779,12 @@ func (state *State) checkForUpdates(asked bool) {
 	state.checkForUpdatesWithClient(asked, false)
 }
 
-func (state *State) checkForUpdatesDirect(asked bool) {
-	state.checkForUpdatesWithClient(asked, true)
+func (state *State) retryUpdateDirect() {
+	// A stale click after a source change must never bypass the new policy.
+	if state.update.proxyFailed && !state.update.checking {
+		state.update.proxyFailed = false
+		state.checkForUpdatesWithClient(true, true)
+	}
 }
 
 func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
@@ -743,7 +835,7 @@ func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
 				// failure the user asked about and can read, never after a
 				// silent startup check.
 				state.update.direct = false
-				state.update.proxyFailed = asked && netclient.IsProxyFailure(err)
+				state.update.proxyFailed = asked && !direct && netclient.IsProxyFailure(err)
 				if asked {
 					state.update.text = fmt.Sprintf(m.UpdateFailedFmt, err)
 					if state.update.proxyFailed {
@@ -798,6 +890,11 @@ func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
 // checks the new source with a progress indicator.
 func (state *State) changeUpdateSource() {
 	state.save()
+	state.refreshUpdateSource()
+}
+
+// refreshUpdateSource clears cached results and checks the selected feed.
+func (state *State) refreshUpdateSource() {
 	inDialog := state.modal == modalUpdate
 	state.update.checkSerial++
 	state.update.checking = false
@@ -826,6 +923,8 @@ func (state *State) openExternal(url string) {
 
 func protocolName(protocol hostProtocol) string {
 	switch protocol {
+	case protocolFTP:
+		return "FTP"
 	case protocolTelnet:
 		return "Telnet"
 	case protocolSerial:

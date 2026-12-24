@@ -41,6 +41,8 @@ type Candidate struct {
 	// revalidates exactly those insertions before typing them; suggestions
 	// learned from the user's own history are not restricted this way.
 	FromCatalog bool
+	// FromHistory marks a complete command recalled from history.
+	FromHistory bool
 	// Dir marks a KindPath candidate that names a folder. It has no meaning for
 	// the other kinds and is used only to choose the row's glyph.
 	Dir bool

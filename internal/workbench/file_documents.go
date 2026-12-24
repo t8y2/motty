@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -59,6 +58,8 @@ type fileDocumentEvent struct {
 	diffRight                    string
 	diffGeneration               uint64
 	err                          error
+	endpointID                   string
+	clientEpoch                  uint64
 	saved, reinterpret, compared bool
 	diffTick, diffReady          bool
 }
@@ -109,6 +110,9 @@ type fileDocument struct {
 	previewMB               int
 	ready, busy, closed     bool
 	saveInFlight            bool // a save of this document was sent and has not answered
+	endpointID              string
+	clientEpoch             uint64
+	endpointStale           bool
 	status, problem         string
 	confirm                 string
 	allowClose, afterClosed func()
@@ -123,9 +127,12 @@ type fileDocument struct {
 	// from, mapped to an encoding the file window can decode; empty is local
 	// or unknown. It seeds the first decode until the user picks one.
 	hostEncoding string
-	ui           fileDocumentUI
-	markdown     fileMarkdownState
-	comparison   fileComparison
+	// openingStatus is the panel status shown while the first read is on its
+	// way: the window opens only once the file has arrived.
+	openingStatus string
+	ui            fileDocumentUI
+	markdown      fileMarkdownState
+	comparison    fileComparison
 }
 
 func (state *State) postFileEvent(event fileDocumentEvent) {
@@ -221,6 +228,7 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 	state.fileWindows.documents[key] = d
 	state.fileWindows.pending = key
 	if local {
+		d.beginOpening()
 		go func() {
 			data, err := readLocalDocument(location, d.previewLimitBytes())
 			event := decodeFileEvent(d, data, err)
@@ -238,6 +246,46 @@ func (state *State) openFileWindow(view *sftpView, location string, local bool) 
 		delete(state.fileWindows.documents, key)
 		d.worker.Close()
 		state.fileOpenNotice(view.detached, state.messages.FileWindow.CannotOpen, state.messages.SFTPUnavailable, components.ToastError)
+		return
+	}
+	d.beginOpening()
+}
+
+// beginOpening tells the panel the file is being read, as opening it in an
+// external editor does.
+func (d *fileDocument) beginOpening() {
+	d.openingStatus = fmt.Sprintf(d.owner.messages.SFTPEditOpeningFmt, d.name)
+	d.view.status = d.openingStatus
+	d.view.errorText = ""
+}
+
+// endOpening takes that status away once the read has answered, unless the
+// panel has said something else since.
+func (d *fileDocument) endOpening() {
+	if d.openingStatus != "" && d.view != nil && d.view.status == d.openingStatus {
+		d.view.status = ""
+	}
+	d.openingStatus = ""
+}
+
+// sftpOpeningDocument reports whether a file view is still reading a file it
+// asked the file window to open.
+func (state *State) sftpOpeningDocument(view *sftpView) bool {
+	for _, d := range state.fileWindows.documents {
+		if d.view == view && d.openingStatus != "" && !d.closed {
+			return true
+		}
+	}
+	return false
+}
+
+// cancelSFTPDocumentOpen stops the reads a file view started for the file
+// window; nothing opens when they would have answered.
+func (state *State) cancelSFTPDocumentOpen(view *sftpView) {
+	for _, d := range state.fileWindows.documents {
+		if d.view == view && d.openingStatus != "" && !d.closed {
+			state.fileWindows.forgetDocument(d)
+		}
 	}
 }
 
@@ -249,13 +297,15 @@ func (d *fileDocument) openRemoteWorker(open func() (sftpclient.Remote, error)) 
 			if result.Operation == sftpclient.OperationOpenDocument {
 				event := decodeFileEvent(d, result.Data, result.Err)
 				event.worker = worker
+				event.endpointID = result.EndpointIdentity
+				event.clientEpoch = result.ClientEpoch
 				d.owner.postFileEvent(event)
 			}
 			if result.Operation == sftpclient.OperationSaveDocument {
-				d.owner.postFileEvent(fileDocumentEvent{document: d, worker: worker, data: result.Data, err: result.Err, saved: true})
+				d.owner.postFileEvent(fileDocumentEvent{document: d, worker: worker, data: result.Data, err: result.Err, endpointID: result.EndpointIdentity, clientEpoch: result.ClientEpoch, saved: true})
 			}
 			if result.Operation == sftpclient.OperationReadDocument {
-				d.owner.postFileEvent(fileDocumentEvent{document: d, worker: worker, data: result.Data, err: result.Err, compared: true})
+				d.owner.postFileEvent(fileDocumentEvent{document: d, worker: worker, data: result.Data, err: result.Err, endpointID: result.EndpointIdentity, clientEpoch: result.ClientEpoch, compared: true})
 			}
 		}
 	}()
@@ -368,6 +418,7 @@ func (state *State) pumpFileWindows() {
 			d.invalidateWindows()
 			continue
 		}
+		d.endOpening()
 		// Reload keeps an explicitly selected BOM-less encoding. A server-side
 		// BOM is authoritative; undecodable replacement bytes require a new choice.
 		if (d.window != nil || d.inMainTab) && d.image == nil && event.image == nil && d.format.Encoding != "" && !event.decoded.Format.BOM && (event.err == nil || errors.Is(event.err, filecontent.ErrChooseEncoding)) {
@@ -385,6 +436,12 @@ func (state *State) pumpFileWindows() {
 				if failedClose {
 					d.cancelFailedClose()
 				}
+				if errors.Is(event.err, sftpclient.ErrEndpointChanged) {
+					d.markEndpointStale()
+					d.problem = d.owner.messages.FileWindow.EndpointStale
+					d.notices.show(d.name, d.problem, components.ToastError)
+					return
+				}
 				d.problem = d.fileProblem(event.err)
 				d.notices.show(d.name, d.problem, components.ToastError)
 				d.invalidateWindows()
@@ -398,7 +455,11 @@ func (state *State) pumpFileWindows() {
 			}
 			continue
 		}
-		d.raw, d.revision, d.image = event.data, sftpclient.Revision(sha256.Sum256(event.data)), event.image
+		rev := sftpclient.NewRevision(event.data, event.endpointID)
+		rev.Epoch = event.clientEpoch
+		d.raw, d.revision, d.image = event.data, rev, event.image
+		d.endpointID = event.endpointID
+		d.clientEpoch = event.clientEpoch
 		d.setText(event.decoded, event.err)
 		if !d.inMainTab && !m.hasTab(d) {
 			if !state.moduleDefaultDetached(moduleDocuments) && !state.terminalOnly {
@@ -447,6 +508,8 @@ func (d *fileDocument) fileProblem(err error) string {
 		return m.ImageTooLarge
 	case errors.Is(err, filecontent.ErrBinary), errors.Is(err, filecontent.ErrUnsupportedImage), errors.Is(err, sftpclient.ErrNotRegularFile):
 		return m.Unsupported
+	case errors.Is(err, sftpclient.ErrEndpointChanged):
+		return m.EndpointStale
 	case errors.Is(err, filecontent.ErrChooseEncoding):
 		return m.ChooseEncoding
 	default:
@@ -483,8 +546,88 @@ func (d *fileDocument) dirty() bool {
 	return d.note == nil && d.image == nil && d.ready && d.editor.String() != d.original
 }
 
+func (d *fileDocument) markEndpointStale() {
+	if d == nil || d.local || d.closed || d.endpointStale {
+		return
+	}
+	d.endpointStale = true
+	d.ui.saveMenuOpen = false
+	if d.confirm == "save" || d.confirm == "reload" {
+		d.confirm = ""
+		d.confirmCloseAfter = false
+	}
+	if d.worker != nil {
+		d.worker.Close()
+		d.worker = nil
+	}
+	if d.comparison.active {
+		d.resetComparison()
+	}
+	msg := d.owner.messages.FileWindow.EndpointStale
+	d.status = msg
+	d.problem = msg
+	d.notices.show(d.name, msg, components.ToastWarning)
+	d.invalidateWindows()
+}
+
+func (d *fileDocument) saveAs(closeAfter bool) {
+	if d.busy || !d.ready {
+		return
+	}
+	m := d.owner.messages.FileWindow
+	var data []byte
+	if d.image != nil {
+		data = d.raw
+	} else {
+		var err error
+		data, err = filecontent.Encode(d.editor.String(), d.format, d.previewLimitBytes())
+		if err != nil {
+			d.problem = fmt.Sprintf(m.EncodingLoss, d.format.Encoding)
+			if !errors.Is(err, filecontent.ErrEncoding) {
+				d.problem = d.fileProblem(err)
+			}
+			d.notices.show(d.name, d.problem, components.ToastError)
+			d.invalidateWindows()
+			return
+		}
+	}
+	chosen, err := d.owner.options.SaveFile(app.SaveFileOptions{
+		Title:         m.SaveAs,
+		SuggestedName: d.name,
+	})
+	if errors.Is(err, app.ErrCanceled) || (err == nil && chosen == "") {
+		return
+	}
+	if err != nil {
+		d.notices.show(d.name, d.owner.messages.ActionFeedback.FilePickerFailed, components.ToastError)
+		d.invalidateWindows()
+		return
+	}
+	if err := writePrivateAtomic(chosen, data); err != nil {
+		d.notices.show(d.name, d.fileProblem(err), components.ToastError)
+		d.invalidateWindows()
+		return
+	}
+	d.confirm = ""
+	d.confirmCloseAfter = false
+	d.notices.show(d.name, fmt.Sprintf(m.SavedAsFmt, chosen), components.ToastSuccess)
+	if closeAfter {
+		d.closeAllowed()
+		return
+	}
+	d.invalidateWindows()
+}
+
 func (d *fileDocument) requestSave(closeAfter bool) {
 	if d.note != nil || d.busy || !d.ready || d.image != nil {
+		return
+	}
+	if d.endpointStale {
+		d.notices.show(d.name, d.owner.messages.FileWindow.EndpointStale, components.ToastWarning)
+		d.invalidateWindows()
+		return
+	}
+	if !d.local && d.view != nil && d.view.reverifyPending {
 		return
 	}
 	d.ui.saveMenuOpen = false
@@ -516,6 +659,14 @@ func (d *fileDocument) requestSave(closeAfter bool) {
 
 func (d *fileDocument) saveDirect(closeAfter bool) {
 	if d.busy || !d.ready || d.image != nil {
+		return
+	}
+	if d.endpointStale {
+		d.notices.show(d.name, d.owner.messages.FileWindow.EndpointStale, components.ToastWarning)
+		d.invalidateWindows()
+		return
+	}
+	if !d.local && (d.worker == nil || (d.view != nil && d.view.reverifyPending)) {
 		return
 	}
 	if d.comparison.active {
@@ -594,6 +745,12 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 		if failedClose {
 			d.cancelFailedClose()
 		}
+		if errors.Is(event.err, sftpclient.ErrEndpointChanged) {
+			d.markEndpointStale()
+			d.problem = d.owner.messages.FileWindow.EndpointStale
+			d.notices.show(d.name, d.problem, components.ToastError)
+			return
+		}
 		d.problem = d.fileProblem(event.err)
 		d.notices.show(d.name, d.problem, components.ToastError)
 		if d.comparison.saving && errors.Is(event.err, sftpclient.ErrRemoteChanged) {
@@ -615,7 +772,13 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 		}
 		return
 	}
-	d.raw, d.revision = event.data, sftpclient.Revision(sha256.Sum256(event.data))
+	if event.endpointID != "" || event.clientEpoch != 0 {
+		d.endpointID = event.endpointID
+		d.clientEpoch = event.clientEpoch
+	}
+	rev := sftpclient.NewRevision(event.data, d.endpointID)
+	rev.Epoch = d.clientEpoch
+	d.raw, d.revision = event.data, rev
 	decoded, err := filecontent.Decode(d.raw, d.format.Encoding, d.previewLimitBytes())
 	if err != nil {
 		d.problem = d.fileProblem(err)
@@ -637,7 +800,7 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 // A comparison is of the text as the server held it when it was read, so neither a reload nor
 // a new encoding, which would replace the editor under it, is offered while one is open.
 func (d *fileDocument) reload() {
-	if d.busy || d.comparison.active {
+	if d.busy || d.comparison.active || d.endpointStale || (!d.local && (d.worker == nil || (d.view != nil && d.view.reverifyPending))) {
 		return
 	}
 	d.confirm = ""
@@ -711,6 +874,7 @@ func (d *fileDocument) requestClose(allow func()) {
 	allow()
 }
 func (d *fileDocument) closeAllowed() {
+	d.closeAfter = false
 	d.closeCanceled = nil
 	if d.allowClose != nil {
 		allow := d.allowClose
@@ -726,6 +890,7 @@ func (d *fileDocument) dispose() {
 		return
 	}
 	d.closed = true
+	d.endOpening()
 	if d.note != nil {
 		n := &d.note.content
 		n.captureNoteSelection()
@@ -773,7 +938,7 @@ func (d *fileDocument) beginComparison() {
 		}
 		return
 	}
-	if d.busy || !d.ready || d.image != nil || d.local {
+	if d.busy || !d.ready || d.image != nil || d.local || d.endpointStale || (d.view != nil && d.view.reverifyPending) {
 		return
 	}
 	if !fileDiffWithinLimit(d.editor.String()) {
@@ -814,6 +979,12 @@ func (d *fileDocument) applyComparisonRead(event fileDocumentEvent) {
 		return
 	}
 	if event.err != nil {
+		if errors.Is(event.err, sftpclient.ErrEndpointChanged) {
+			d.markEndpointStale()
+			d.problem = d.owner.messages.FileWindow.EndpointStale
+			d.notices.show(d.name, d.problem, components.ToastError)
+			return
+		}
 		d.problem = d.fileProblem(event.err)
 		d.notices.show(d.name, d.problem, components.ToastError)
 		if c.active {
@@ -856,7 +1027,9 @@ func (d *fileDocument) applyComparisonRead(event fileDocumentEvent) {
 	c.conflict = false
 	c.oversized = false
 	c.baseline, c.format = decoded.Value, decoded.Format
-	c.revision = sftpclient.Revision(sha256.Sum256(event.data))
+	crev := sftpclient.NewRevision(event.data, event.endpointID)
+	crev.Epoch = event.clientEpoch
+	c.revision = crev
 	c.result = components.CodeDiffResult{Left: strings.Split(c.baseline, "\n")}
 	c.computedValue = ""
 	c.computedSet = false
@@ -1117,6 +1290,9 @@ func (d *fileDocument) confirmComparisonUpload() {
 }
 
 func (d *fileDocument) canUploadComparison() bool {
+	if d.endpointStale || (!d.local && (d.worker == nil || (d.view != nil && d.view.reverifyPending))) {
+		return false
+	}
 	c := d.comparison
 	return c.active && !c.loading && !c.pending && !c.conflict && !c.oversized && !c.saving &&
 		c.result.Stats.Added+c.result.Stats.Removed > 0
@@ -1271,8 +1447,43 @@ func (state *State) fileOpenPathReason(origin *sftpWindow, title, format, locati
 	state.options.Invalidate()
 }
 
+// localDocumentTarget resolves a local path to the file its document reads and
+// saves. A symbolic link follows to its target, as a system editor does, so the
+// link stays in place while the target is edited. A file that is gone since it
+// was opened is left at its path for document.Save to report as changed.
+func localDocumentTarget(location string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(location)
+	if err == nil {
+		return resolved, nil
+	}
+	info, lstatErr := os.Lstat(location)
+	if lstatErr != nil {
+		if errors.Is(lstatErr, os.ErrNotExist) {
+			return location, nil
+		}
+		return "", lstatErr
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return "", err
+	}
+	// The link's target is missing (or its chain loops): follow the last link
+	// text so Save reports the missing target as a change.
+	target, linkErr := os.Readlink(location)
+	if linkErr != nil {
+		return "", linkErr
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(location), target)
+	}
+	return filepath.Clean(target), nil
+}
+
 func readLocalDocument(location string, limit int) ([]byte, error) {
-	info, err := os.Lstat(location)
+	target, err := localDocumentTarget(location)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(target)
 	if err != nil {
 		return nil, err
 	}
@@ -1282,7 +1493,7 @@ func readLocalDocument(location string, limit int) ([]byte, error) {
 	if info.Size() > int64(limit) {
 		return nil, sftpclient.ErrPreviewFileTooLarge
 	}
-	data, _, err := document.Read(location)
+	data, _, err := document.Read(target)
 	if errors.Is(err, document.ErrNotRegular) {
 		return nil, filecontent.ErrBinary
 	}
@@ -1290,7 +1501,11 @@ func readLocalDocument(location string, limit int) ([]byte, error) {
 }
 
 func saveLocalDocument(location string, data []byte, revision sftpclient.Revision) error {
-	_, err := document.Save(location, data, document.Revision(revision))
+	target, err := localDocumentTarget(location)
+	if err != nil {
+		return err
+	}
+	_, err = document.Save(target, data, document.Revision(revision.Hash))
 	switch {
 	case errors.Is(err, document.ErrChanged):
 		return sftpclient.ErrRemoteChanged

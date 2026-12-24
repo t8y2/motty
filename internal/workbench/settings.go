@@ -32,9 +32,10 @@ func normalizeTerminalFontSize(value float32) float32 {
 	return min(max(float32(math.Round(float64(value))), terminalFontSizeMin), terminalFontSizeMax)
 }
 
-// zoomTerminal changes the font size by delta points, or back to the default
-// when reset is set, and tells the user which size it is now. A keyboard step
-// saves at once; a wheel gesture defers its save and calls applyZoom instead.
+// zoomTerminal changes the font size by delta points, or back to the size set
+// in settings when reset is set, and tells the user which size it is now. A
+// keyboard step saves at once; a wheel gesture defers its save and calls
+// applyZoom instead.
 func (state *State) zoomTerminal(delta float32, reset bool) {
 	if state.applyZoom(delta, reset) {
 		state.save()
@@ -47,7 +48,10 @@ func (state *State) zoomTerminal(delta float32, reset bool) {
 func (state *State) applyZoom(delta float32, reset bool) bool {
 	size := state.terminalFontSize + delta
 	if reset {
-		size = terminalFontSizeDefault
+		size = state.terminalFontSizeBase
+		if size <= 0 {
+			size = terminalFontSizeDefault
+		}
 	}
 	size = min(max(size, terminalFontSizeMin), terminalFontSizeMax)
 	changed := state.setTerminalFontSize(size)
@@ -225,13 +229,23 @@ func normalizeTerminalScrollback(value int) int {
 	return value
 }
 
+// The connection timeout is typed in seconds, within these bounds.
+const (
+	minConnectionTimeoutSeconds = 1
+	maxConnectionTimeoutSeconds = 120
+)
+
+func validConnectionTimeoutSeconds(value int) bool {
+	return value >= minConnectionTimeoutSeconds && value <= maxConnectionTimeoutSeconds
+}
+
+// normalizeConnectionTimeoutSeconds keeps a saved timeout inside the bounds;
+// anything else (never set, or a damaged file) is the default.
 func normalizeConnectionTimeoutSeconds(value int) int {
-	switch value {
-	case 5, 10, 30:
-		return value
-	default:
+	if !validConnectionTimeoutSeconds(value) {
 		return 10
 	}
+	return value
 }
 
 func normalizeConnectionKeepAliveSeconds(value int) int {
@@ -339,6 +353,16 @@ func (state *State) setTerminalFontSize(value float32) bool {
 	}
 	state.terminalFontSize = value
 	return true
+}
+
+// setTerminalFontSizeSetting changes the configured size from the settings
+// controls: it becomes both the current size and the value Ctrl+0 returns to.
+func (state *State) setTerminalFontSizeSetting(value float32) bool {
+	value = normalizeTerminalFontSize(value)
+	baseChanged := state.terminalFontSizeBase != value
+	state.terminalFontSizeBase = value
+	sizeChanged := state.setTerminalFontSize(value)
+	return baseChanged || sizeChanged
 }
 
 func (state *State) setTerminalFontFace(face gfx.MonoFace) bool {
@@ -508,12 +532,19 @@ func (state *State) openSettings() {
 	// the page (scroll offsets, drawer, and visit state). Only opening settings
 	// anew starts back at the top.
 	reopen := !state.settingsTab
+	if reopen || state.settingsCategory == settingsGeneral {
+		state.jmsHandlerQueried = false
+	}
 	state.settingsTab = true
 	state.setActiveSection(sectionSettings)
 	state.settings.pageMotion, state.settings.navMotion = gfx.Motion{}, gfx.Motion{}
 	if reopen {
 		state.settingsScroll = 0
 		state.settings.navScroll = 0
+		// The search the tab was closed on goes with it: its words, the
+		// result chosen and the row it opened. The page opens at its top.
+		state.clearSettingsSearch()
+		state.settings.locateFollow = false
 		state.settings.aboutCopied = false
 		state.schemeBrowserOpen = false
 		state.closeSettingsDemo()
@@ -572,6 +603,7 @@ func (state *State) scrollSettings(event gfx.ScrollEvent) gfx.EventResult {
 	state.settingsScroll = min(max(before+step, 0), max(state.settingsContent-view.pageView, 0))
 	if state.settingsScroll != before {
 		view.pageMotion = motion
+		view.locateFollow = false // the reader moved the page off the preview
 	}
 	return gfx.EventResult{Handled: true, Repaint: state.settingsScroll != before}
 }
@@ -646,6 +678,7 @@ func (state *State) settingsScrollKey(event gfx.KeyEvent) (gfx.EventResult, bool
 		return gfx.EventResult{Handled: true}, true
 	}
 	view.pageMotion = gfx.Motion{}
+	view.locateFollow = false // the reader moved the page off the preview
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
@@ -688,10 +721,21 @@ func (state *State) refreshEditMenu() {
 	state.editMenu = ui.EditMenuLabels{Cut: m.MenuCut, Copy: m.MenuCopy, Paste: m.MenuPaste, SelectAll: m.MenuSelectAll}
 }
 
+// applyTextLanguage tells the text engine which language the interface is in,
+// so glyphs its chosen face lacks come from that language's fonts rather than
+// the system's. The engine holds one language per process; every window keeps
+// it in step with the shared catalog choice.
+func (state *State) applyTextLanguage() {
+	if state.options.SetTextLanguage != nil {
+		state.options.SetTextLanguage(state.language.String())
+	}
+}
+
 // applyLanguage applies the language the page's choice already wrote: the
 // catalog and everything built from it.
 func (state *State) applyLanguage() {
 	state.messages = i18n.For(state.language)
+	state.applyTextLanguage()
 	state.refreshEditMenu()
 	state.invalidateRemoteToolsWindows()
 	state.rebuildTransferCenter()
@@ -710,6 +754,8 @@ func (state *State) applyLanguage() {
 	state.refreshGlobalShortcutError()
 	for index := range state.sessions {
 		state.sessions[index].reconnectText = ""
+		state.sessions[index].tabProgramValid = false
+		state.sessions[index].tabDetailValid = false
 		state.describe(&state.sessions[index])
 		if view := state.sessions[index].files; view != nil {
 			state.refreshLocalCoverage(&view.lfolder)
@@ -753,8 +799,16 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		return true
 	case hitSettingsTabNumbers:
 		changed = state.setTabNumbers(!state.tabNumbers)
+	case hitSettingsTabIcons:
+		state.tabIconsHidden = !state.tabIconsHidden
+		state.chrome.geometry.valid = false
+		state.fileWindows.invalidate()
+		changed = true
 	case hitSettingsNumberDuplicateTabs:
 		state.numberDuplicateTabs = !state.numberDuplicateTabs
+		changed = true
+	case hitSettingsRDPConfirmFiles:
+		state.rdpConfirmFiles = !state.rdpConfirmFiles
 		changed = true
 	case hitSettingsSFTPRenameOnClick:
 		state.sftpRenameOnClick = !state.sftpRenameOnClick
@@ -765,6 +819,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		changed = true
 	case hitSettingsJMSHandlerToggle:
 		changed = state.toggleJMSHandler()
+	case hitSettingsJMSHandlerOpenSettings:
+		state.openJMSHandlerSystemSettings()
+		return true
 	case hitSettingsVerticalTabsAutoHide:
 		changed = state.setVerticalTabsAutoHide(!state.verticalTabs.autoHide)
 	case hitSettingsVerticalTabsGrouping:
@@ -806,11 +863,11 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsTextSizeReset:
 		changed = state.setInterfaceTextSize(interfaceTextSizeDefault)
 	case hitSettingsFontSizeDown:
-		changed = state.setTerminalFontSize(state.terminalFontSize - 1)
+		changed = state.setTerminalFontSizeSetting(state.terminalFontSizeBase - 1)
 	case hitSettingsFontSizeUp:
-		changed = state.setTerminalFontSize(state.terminalFontSize + 1)
+		changed = state.setTerminalFontSizeSetting(state.terminalFontSizeBase + 1)
 	case hitSettingsFontSizeReset:
-		changed = state.setTerminalFontSize(terminalFontSizeDefault)
+		changed = state.setTerminalFontSizeSetting(terminalFontSizeDefault)
 	case hitSettingsPasteLineDelayValue:
 		state.beginPasteLineDelayEdit()
 	case hitSettingsScrollbackMinus:
@@ -819,6 +876,8 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		changed = state.stepTerminalScrollback(terminalScrollbackStep)
 	case hitSettingsScrollbackValue:
 		state.beginScrollbackEdit()
+	case hitSettingsScrollbackUnlimited:
+		changed = state.setTerminalScrollbackUnlimited(!state.terminalScrollbackUnlimited)
 	case hitSettingsWorkspacePanesMinus:
 		changed = state.stepWorkspacePanes(-1)
 	case hitSettingsWorkspacePanesPlus:
@@ -827,6 +886,8 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.beginWorkspacePanesEdit()
 	case hitSettingsSSHDefaultPort:
 		state.beginSSHPortEdit()
+	case hitSettingsConnectionTimeout:
+		state.beginConnectionTimeoutEdit()
 	case hitSettingsX11Display:
 		state.beginX11DisplayEdit()
 	case hitSettingsX11ForgetAccess:
@@ -848,12 +909,21 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsSSHPromptUsername:
 		state.sshPromptUsername = !state.sshPromptUsername
 		changed = true
+	case hitSettingsSSHSavePasswordByDefault:
+		state.sshSavePasswordByDefault = !state.sshSavePasswordByDefault
+		changed = true
+	case hitSettingsSSHAcceptNewHostKeys:
+		state.acceptNewHostKeys = !state.acceptNewHostKeys
+		changed = true
 	case hitSettingsStartupHosts:
 		state.clickStartupHosts(id)
 	case hitSettingsSSHSyncToggle, hitSettingsSSHSyncFile, hitSettingsSSHSyncReset, hitSettingsSSHSyncNow:
 		state.clickSSHSync(id)
 	case hitSessionLogsSettingsToggle:
 		changed = state.toggleSessionLogs()
+	case hitVaultSSHAgentToggle:
+		state.toggleVaultSSHAgent()
+		return true
 	case hitSessionLogsSettingsClear:
 		state.askClearSessionLogs(false)
 	case hitSessionLogsSettingsClearAll:
@@ -880,12 +950,33 @@ func (state *State) setTerminalScrollback(value int) bool {
 	return true
 }
 
+// setTerminalScrollbackUnlimited switches between the line count and keeping
+// every line, applying the choice to the terminals that are open.
+func (state *State) setTerminalScrollbackUnlimited(unlimited bool) bool {
+	if state.terminalScrollbackUnlimited == unlimited {
+		return false
+	}
+	state.terminalScrollbackUnlimited = unlimited
+	state.applyTerminalScrollback()
+	return true
+}
+
+// effectiveTerminalScrollback is what a terminal is created or updated with:
+// its line count, or UnlimitedScrollback when the switch is on.
+func (state *State) effectiveTerminalScrollback() int {
+	if state.terminalScrollbackUnlimited {
+		return terminalScrollbackUnlimited
+	}
+	return state.terminalScrollback
+}
+
 // applyTerminalScrollback applies the limit the page's choice already wrote to
 // the terminals that are open.
 func (state *State) applyTerminalScrollback() {
+	limit := state.effectiveTerminalScrollback()
 	for index := range state.sessions {
 		if terminal := state.sessions[index].term; terminal != nil {
-			terminal.screen.SetScrollbackLimit(state.terminalScrollback)
+			terminal.screen.SetScrollbackLimit(limit)
 			terminal.selection.trim(terminal.screen)
 			terminal.find.refreshIfChanged(terminal, state.messages, 0)
 		}
@@ -952,6 +1043,17 @@ func (state *State) settingsWindowButtonLabel(style windowButtonStyle) string {
 		return state.messages.SettingsWindowButtonsTrafficLights
 	}
 	return state.messages.SettingsWindowButtonsDesktop
+}
+
+func (state *State) logoSizeLabel(size logoSize) string {
+	switch size.normalized() {
+	case logoSizeSmall:
+		return state.messages.SettingsLogoSizeSmall
+	case logoSizeLarge:
+		return state.messages.SettingsLogoSizeLarge
+	default:
+		return state.messages.SettingsLogoSizeStandard
+	}
 }
 
 func (state *State) settingsToolbarPositionLabel(position terminalToolbarPosition) string {
@@ -1036,10 +1138,10 @@ var (
 	settingsOutputLogTimeChoices   = [...]outputLogTimeFormat{outputLogTimeOff, outputLogTimeSeconds, outputLogTimeMilliseconds}
 	settingsIntenseChoices         = [...]terminalIntense{intenseBoth, intenseBright, intenseBold, intensePlain}
 	settingsCursorThicknessChoices = [...]cursorThickness{cursorThin, cursorNormal, cursorThick}
+	settingsCursorTrailChoices     = [...]cursorTrailMode{cursorTrailOff, cursorTrailFast, cursorTrailSmooth, cursorTrailCustom}
 	settingsClipboardChoices       = [...]terminalClipboardPolicy{terminalClipboardBlock, terminalClipboardAsk, terminalClipboardAllow}
 	settingsCursorStyleChoices     = [...]terminalCursorStyle{cursorBlock, cursorBar, cursorUnderline}
 	settingsTabTitleChoices        = [...]tabTitleMode{tabTitleConnection, tabTitleTerminal, tabTitleDirectory}
-	settingsTimeoutChoices         = [...]time.Duration{5 * time.Second, 10 * time.Second, 30 * time.Second}
 	settingsKeepAliveChoices       = [...]time.Duration{0, 30 * time.Second, 60 * time.Second}
 	settingsReconnectChoices       = [...]reconnectPolicy{reconnectOff, reconnectThree, reconnectForever}
 	settingsRestoreChoices         = [...]restoreConnectPolicy{restoreConnectOff, restoreConnectActive, restoreConnectAll}
@@ -1143,6 +1245,19 @@ func (state *State) settingsCursorStyleLabel(style terminalCursorStyle) string {
 	return m.CursorShapeBlock
 }
 
+func (state *State) settingsCursorTrailLabel(mode cursorTrailMode) string {
+	m := state.messages.Tools
+	switch mode {
+	case cursorTrailFast:
+		return m.CursorTrailFast
+	case cursorTrailSmooth:
+		return m.CursorTrailSmooth
+	case cursorTrailCustom:
+		return m.CursorTrailCustom
+	}
+	return m.CursorTrailOff
+}
+
 func (state *State) settingsTabTitleLabel(mode tabTitleMode) string {
 	m := state.messages.Tools
 	switch mode {
@@ -1214,6 +1329,12 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		if result, handled := state.stepperKey(event, &state.scrollbackEdit, hitSettingsScrollbackValue, state.commitScrollbackEdit); handled {
 			return result, true
 		}
+		if result, handled := state.stepperKey(event, &state.autoLogFileSizeEdit, hitAutoLogSegmentValue, state.commitAutoLogFileSizeEdit); handled {
+			return result, true
+		}
+		if result, handled := state.stepperKey(event, &state.autoLogKeepEdit, hitAutoLogKeepValue, state.commitAutoLogKeepEdit); handled {
+			return result, true
+		}
 	}
 	if state.settingsCategory == settingsGeneral {
 		if result, handled := state.stepperKey(event, &state.workspacePanesEdit, hitSettingsWorkspacePanesValue, state.commitWorkspacePanesEdit); handled {
@@ -1222,6 +1343,9 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	}
 	if state.settingsCategory == settingsConnection {
 		if result, handled := state.stepperKey(event, &state.sshPortEdit, hitSettingsSSHDefaultPort, state.commitSSHPortEdit); handled {
+			return result, true
+		}
+		if result, handled := state.stepperKey(event, &state.connectionTimeoutEdit, hitSettingsConnectionTimeout, state.commitConnectionTimeoutEdit); handled {
 			return result, true
 		}
 		if result, handled := state.stepperKey(event, &state.x11DisplayEdit, hitSettingsX11Display, state.commitX11DisplayEdit); handled {
@@ -1258,6 +1382,22 @@ func (state *State) commitSSHPortEdit() {
 	}
 	if port != state.defaultSSHPort {
 		state.defaultSSHPort = port
+		state.save()
+	}
+}
+
+func (state *State) beginConnectionTimeoutEdit() {
+	state.connectionTimeoutEdit.begin(int(state.connectionTimeout/time.Second), 3)
+}
+
+func (state *State) commitConnectionTimeoutEdit() {
+	seconds, ok := state.connectionTimeoutEdit.commit()
+	if !ok || !validConnectionTimeoutSeconds(seconds) {
+		state.showActionWarning(state.messages.SettingsConnectionTimeout, state.messages.ErrConnectionTimeoutInvalid)
+		return
+	}
+	if timeout := time.Duration(seconds) * time.Second; timeout != state.connectionTimeout {
+		state.connectionTimeout = timeout
 		state.save()
 	}
 }

@@ -50,7 +50,7 @@ func (conn *Conn) ProbeShell(ctx context.Context) (path string, kind shellkind.K
 // Callers use that to tell an unreachable integration apart from an unreachable
 // shell: the first can still be typed into the pty, the second cannot.
 func (conn *Conn) ProbeShellResult(ctx context.Context) (path string, kind shellkind.Kind, err error) {
-	if conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
+	if conn.commandSessionsDisabled() || !StandardImplementation(conn.Status().ServerVersion) {
 		return "", shellkind.Unknown, ErrIntegrationUnavailable
 	}
 	probes := conn.probeState()
@@ -99,7 +99,7 @@ func validUnixUsername(user string) bool {
 // not a standard POSIX host, the user name is invalid, or the account database
 // does not name an absolute shell path.
 func (conn *Conn) ProbeUserShell(ctx context.Context, user string) string {
-	if !validUnixUsername(user) || conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
+	if !validUnixUsername(user) || conn.commandSessionsDisabled() || !StandardImplementation(conn.Status().ServerVersion) {
 		return ""
 	}
 	cmd := `_motty_s=$(getent passwd ` + shellQuote(user) + ` 2>/dev/null | cut -d: -f7); ` +
@@ -123,20 +123,34 @@ func (conn *Conn) ProbeUserShell(ctx context.Context, user string) string {
 	return shell
 }
 
-// ProbeRZ reports whether the server has rz on the login account's path. It is
-// an optional command probe: a host confined to its interactive session, a
-// remembered refusal or a banner that is not a standard server answers false
-// without sending it.
-func (conn *Conn) ProbeRZ(ctx context.Context) bool {
-	if conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
-		return false
+// RZAvailability is the outcome of asking the login account about rz.
+type RZAvailability uint8
+
+const (
+	RZNotProbed RZAvailability = iota
+	RZUnknown
+	RZMissing
+	RZAvailable
+)
+
+// ProbeRZ reports whether rz is on the login account's path. RZUnknown means
+// there was no answer, for instance when a gateway refuses command sessions.
+func (conn *Conn) ProbeRZ(ctx context.Context) RZAvailability {
+	if conn.commandSessionsDisabled() || !StandardImplementation(conn.Status().ServerVersion) {
+		return RZUnknown
 	}
 	probes := conn.probeState()
 	probes.begin()
 	_, err := conn.RunCommand(ctx, shellRZProbe, 256)
 	failure, answered := probeOutcome(ctx, conn.ctx, err)
 	conn.endProbeCommand(failure, answered)
-	return err == nil
+	if err == nil {
+		return RZAvailable
+	}
+	if answered {
+		return RZMissing
+	}
+	return RZUnknown
 }
 
 // IntegrationArgs is how a shell of this machine starts with directory and
@@ -175,8 +189,8 @@ func IntegrationCommandStartMarker(token string) []byte {
 // be truncated. The activation line is small enough for the pty and is history
 // guarded:
 //
-//   - Bash turns history off before sourcing the file, restores it afterwards
-//     and removes the one line Bash recorded before the guard ran.
+//   - Bash removes the one line it recorded for the activation before any
+//     prompt runs.
 //   - Zsh pushes an anonymous history list and pops it after the file.
 //
 // The file starts the shell in directory when it names an existing absolute
@@ -227,30 +241,41 @@ const integrationEchoTag = ": motty-"
 // ordinary text, so it survives whatever the line editor draws around it.
 func IntegrationEchoTag(token string) []byte { return []byte(integrationEchoTag + token) }
 
+// bashHistoryPrune removes the activation line Bash recorded before its guard
+// ran. It checks the last entry for the guard's marker first, so history that
+// never recorded the line (history off, or HISTCONTROL=ignorespace) keeps its
+// entries. It runs while history stays on: deleting after turning history off
+// and re-enabling it later makes Bash duplicate existing entries in memory.
+// On Bash 3.2 (macOS default), history -d does not decrement the pending
+// append counter, so the next history -a would re-append the previous entry;
+// flush before deleting, while the counter is still below the list length.
+// Capture pending commands separately so flushing does not discard user input
+// that had not reached HISTFILE yet. The guard is the last line in that capture;
+// discard its optional timestamp too, but preserve every preceding command.
+const bashHistoryPrune = `_motty_hist=$(HISTTIMEFORMAT= history 1 | awk 'END {print}'); case $_motty_hist in *"_motty_hist_on="*) case ${BASH_VERSINFO[0]-} in [0-3]) _motty_hist_tmp=$(mktemp -d "${TMPDIR:-/tmp}/motty-history.XXXXXXXX" 2>/dev/null) && { history -a "$_motty_hist_tmp/pending" 2>/dev/null; awk 'function emit(){if(have) print prev; have=0} /^[[:space:]]*: motty-.*_motty_hist_on=/ {if (prev ~ /^#[0-9]+$/) have=0; emit(); next} {emit(); prev=$0; have=1} END {if (prev !~ /^[[:space:]]*: motty-.*_motty_hist_on=/) emit()}' "$_motty_hist_tmp/pending" > "$_motty_hist_tmp/keep" 2>/dev/null; if [ -s "$_motty_hist_tmp/keep" ] && [ -n "${HISTFILE-}" ]; then cat "$_motty_hist_tmp/keep" >> "$HISTFILE" 2>/dev/null; fi; command rm -rf -- "$_motty_hist_tmp" 2>/dev/null; }; unset _motty_hist_tmp ;; esac; history -d "$(printf '%s\n' "$_motty_hist" | awk '{print $1}')" 2>/dev/null ;; esac; unset _motty_hist`
+
 // integrationActivation is the short, history-guarded line written into the
-// running shell. The ready marker is on the last line that is still under the
-// history guard, so restoring history can never record it. The cleanup names
-// rm through command: the line runs in the user's shell, where an alias or a
-// function named rm would otherwise stand in for deleting the private
-// directory (issue #1814).
+// running shell. The ready marker runs on the guarded line, before any prompt,
+// so it is not recorded as a command of its own. The cleanup names rm through
+// command: the line runs in the user's shell, where an alias or a function
+// named rm would otherwise stand in for deleting the private directory
+// (issue #1814).
 func integrationActivation(name, token, file, dir string) string {
 	ready := "printf '\\033]7777;motty-ready;" + token + "\\007'"
-	// One line, read while history is off: sourcing, cleanup, dropping the one
-	// guard line the shell recorded, restoring the user's history, and the ready
-	// marker. Bash may prompt between physical lines, so keeping the install on
-	// one line leaves at most one prompt before the marker.
+	// Keep the install on one physical line: Bash runs PROMPT_COMMAND between
+	// physical lines, so a history hook such as history -a could append a
+	// guarded earlier line before a later line drops it. One line also leaves
+	// at most one prompt before the ready marker.
 	install := ". " + shellQuote(file) + "; command rm -rf -- " + shellQuote(dir)
 	// The tag is a no-op command whose only purpose is the echo above; it runs
-	// before the history guard, under the same first line.
+	// before the history guard, on the same line.
 	tag := integrationEchoTag + token + "; "
 	switch name {
 	case "bash":
-		// The first line turns history off; the shell records it before it
-		// runs. The last entry is deleted only when it is that line, so a shell
-		// that never recorded it (HISTCONTROL=ignorespace) keeps its history.
-		prune := `_motty_hist=$(HISTTIMEFORMAT= history 1); case $_motty_hist in *"_motty_hist_on="*) history -d "$(printf '%s\n' "$_motty_hist" | awk '{print $1}')" 2>/dev/null ;; esac; set -o history; unset _motty_hist`
-		return " " + tag + "_motty_hist_on=; if [[ -o history ]]; then _motty_hist_on=1; set +o history; fi\n" +
-			install + "; if [[ -n ${_motty_hist_on-} ]]; then " + prune + "; fi; unset _motty_hist_on; " + ready + "\n"
+		// One physical line: Bash runs PROMPT_COMMAND between physical lines,
+		// so a history hook such as history -a would append the guarded line
+		// before a second line could delete it.
+		return " " + tag + "_motty_hist_on=; " + install + "; if [[ -o history ]]; then " + bashHistoryPrune + "; fi; unset _motty_hist_on; " + ready + "\n"
 	case "zsh":
 		// The leading space lets a shell with HIST_IGNORE_SPACE keep the one
 		// line it records out of its history; Zsh offers no entry deletion.
@@ -265,23 +290,39 @@ func integrationActivation(name, token, file, dir string) string {
 // the branch the other shell would take is never run. It reports the folder with
 // OSC 7 on every prompt, percent-encoding the path the way the uploaded script
 // does, and clears the hidden injection line's leftover from the first prompt.
+// When Bash has a readonly PROMPT_COMMAND (a site audit hook), it reports from
+// PS1's command substitution instead, as the uploaded Bash integration does.
 // It does not report the command/prompt markers, which the uploaded file adds;
 // a pty-only shell follows the folder but does not get their extra behaviour.
 const ptyDirectoryInstall = `__motty_encode_path() { local LC_ALL=C _motty_char _motty_hex _motty_i; _motty_path=; for ((_motty_i=0; _motty_i<${#1}; _motty_i++)); do _motty_char=${1:_motty_i:1}; case $_motty_char in [a-zA-Z0-9/._~-]) _motty_path=$_motty_path$_motty_char ;; *) printf -v _motty_hex '%%%02X' "'$_motty_char"; _motty_path=$_motty_path%${_motty_hex: -2} ;; esac; done; }
-__motty_oscdir() { local _motty_status=$?; local _motty_path=; __motty_encode_path "$PWD"; printf '\033]7;file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"; if [ -n "${_motty_first_prompt-}" ]; then PS1=$_motty_first_prompt_erase$PS1; unset _motty_first_prompt; __motty_theme_separator_hide; elif [ -n "${_motty_first_prompt_erase-}" ]; then PS1=${PS1/"$_motty_first_prompt_erase"/}; __motty_theme_separator_restore; fi; return "$_motty_status"; }
-if [ -n "${BASH_VERSION-}" ]; then __motty_theme_separator_hide() { :; }; __motty_theme_separator_restore() { :; }; _motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; case ${PROMPT_COMMAND-} in *__motty_oscdir*) ;; *) PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; elif [ -n "${ZSH_VERSION-}" ]; then ` + promptThemeSeparator + `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; typeset -ga precmd_functions; case " ${precmd_functions[*]} " in *"__motty_oscdir"*) ;; *) precmd_functions+=(__motty_oscdir) ;; esac; fi; _motty_first_prompt=1`
+__motty_oscdir() { local _motty_status=$?; local _motty_path=; __motty_encode_path "$PWD"; printf '\033]__MOTTY_DIRECTORY__file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"; if [ -n "${_motty_first_prompt-}" ]; then PS1=$_motty_first_prompt_erase$PS1; unset _motty_first_prompt; __motty_theme_separator_hide; elif [ -n "${_motty_first_prompt_erase-}" ]; then PS1=${PS1/"$_motty_first_prompt_erase"/}; __motty_theme_separator_restore; fi; return "$_motty_status"; }
+if [ -n "${BASH_VERSION-}" ]; then __motty_theme_separator_hide() { :; }; __motty_theme_separator_restore() { :; }; _motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; _motty_pc=$(declare -p PROMPT_COMMAND 2>/dev/null); _motty_pc=${_motty_pc#declare -}; _motty_pc=${_motty_pc%% *}; if [[ $_motty_pc == *r* ]]; then _motty_ps=$(declare -p PS1 2>/dev/null); _motty_ps=${_motty_ps#declare -}; _motty_ps=${_motty_ps%% *}; case $_motty_ps in *r*) ;; *) shopt -s promptvars; case $PS1 in *__motty_oscdir*) ;; *) PS1='$(__motty_oscdir)'$PS1 ;; esac; _motty_ps1=1; _motty_first_prompt= ;; esac; else case ${PROMPT_COMMAND-} in *__motty_oscdir*) ;; *) PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; fi; unset _motty_pc _motty_ps; elif [ -n "${ZSH_VERSION-}" ]; then ` + promptThemeSeparator + `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; typeset -ga precmd_functions; case " ${precmd_functions[*]} " in *"__motty_oscdir"*) ;; *) precmd_functions+=(__motty_oscdir) ;; esac; fi; _motty_first_prompt=${_motty_first_prompt-1}`
 
 // PtyDirectoryIntegration returns the line that installs folder reporting by
 // typing it into the running shell, for a server that will not open the command
 // session the uploaded integration needs (a bastion that permits only the
 // interactive shell). It is the same history-guarded, output-hidden form the
-// upload uses: the line disables history, installs the hook, drops the one line
-// the shell recorded, restores history and ends with the private ready marker.
+// upload uses: the line drops the entry the shell recorded, installs the hook
+// and ends with the private ready marker.
 // The shell family is not probed first, so the hook itself branches on
 // BASH_VERSION/ZSH_VERSION. A directory that names an existing absolute path is
 // entered first, as the uploaded file does. It returns "" for a token that is
 // not accepted.
 func PtyDirectoryIntegration(token, directory string) string {
+	return ptyDirectoryIntegration(token, directory, "7;")
+}
+
+// SubshellDirectoryIntegration reports only this child shell's directory.
+// Never source a file owned by the SSH login account after switching users.
+// Unlike an ordinary OSC 7 this report is bound to the owning session.
+func SubshellDirectoryIntegration(token string) string {
+	if token == "" {
+		return ""
+	}
+	return ptyDirectoryIntegration(token, "", "777;motty-cwd;"+token+";su;")
+}
+
+func ptyDirectoryIntegration(token, directory, report string) string {
 	if !validIntegrationToken(token) {
 		return ""
 	}
@@ -290,18 +331,17 @@ func PtyDirectoryIntegration(token, directory string) string {
 		start = "cd -- " + shellQuote(directory) + " 2>/dev/null; "
 	}
 	ready := "printf '\\033]7777;motty-ready;" + token + "\\007'"
-	prune := `_motty_hist=$(HISTTIMEFORMAT= history 1); case $_motty_hist in *"_motty_hist_on="*) history -d "$(printf '%s\n' "$_motty_hist" | awk '{print $1}')" 2>/dev/null ;; esac; set -o history; unset _motty_hist`
 	guard := " " + integrationEchoTag + token + "; _motty_hist_on=; " +
-		`if [ -n "${BASH_VERSION-}" ]; then if [[ -o history ]]; then _motty_hist_on=1; set +o history; fi; ` +
-		`elif [ -n "${ZSH_VERSION-}" ]; then fc -p 2>/dev/null; _motty_hist_on=z; fi; `
-	restore := `; if [ "${_motty_hist_on-}" = 1 ]; then ` + prune +
-		`; elif [ "${_motty_hist_on-}" = z ]; then fc -P 2>/dev/null; fi; unset _motty_hist_on; ` + ready + "\n"
+		`if [ -z "${BASH_VERSION-}" ] && [ -n "${ZSH_VERSION-}" ]; then fc -p 2>/dev/null; _motty_hist_on=z; fi; `
+	restore := `; if [ -n "${BASH_VERSION-}" ]; then if [[ -o history ]]; then ` + bashHistoryPrune +
+		`; fi; elif [ "${_motty_hist_on-}" = z ]; then fc -P 2>/dev/null; fi; unset _motty_hist_on; ` + ready +
+		`; [ -z "${_motty_ps1-}" ] || printf '\r\033[2K'; unset _motty_ps1` + "\n"
 	// One physical line, terminated once at the end. An interactive line editor
 	// that changes history state cannot reorder the rest of a line it has already
 	// buffered as typeahead, as it could reorder later lines of a multi-line
 	// paste; the hook's own semicolons keep the statements separate.
 	install := strings.ReplaceAll(ptyDirectoryInstall, "\n", "; ")
-	return guard + start + install + restore
+	return guard + start + strings.Replace(install, "__MOTTY_DIRECTORY__", report, 1) + restore
 }
 
 // PtyShellIntegration returns PtyDirectoryIntegration for this connection and

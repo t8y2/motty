@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	layoutcore "motty/internal/workspace"
@@ -50,8 +51,8 @@ func (state *State) declareWorkspacePaneTabs(frame gfx.Rect) {
 	if active < 0 {
 		return
 	}
-	state.workspacePaneTabChoice = active
-	width := float32(len(state.workspacePaneTabIndices)) * workspacePaneTabWidth
+	count := len(state.workspacePaneTabIndices)
+	width := float32(count) * workspacePaneTabWidth
 	width = min(width, max(frame.Width-20, 0))
 	pal := state.pal
 	strip := ui.Stack().Absolute().
@@ -62,13 +63,65 @@ func (state *State) declareWorkspacePaneTabs(frame gfx.Rect) {
 	})
 	strip.Children(func() {
 		ui.Row().Fill().PadSides(3, 10, 4, 10).Items(ui.Start).Children(func() {
-			state.workspacePaneTabsBox = ui.Tabs(&state.workspacePaneTabChoice, state.workspacePaneTabIndices, state.workspacePaneTabLabel).
-				Line().Width(width)
+			// The tabs share the strip's width, underlined when chosen, and each
+			// carries the switch button of the connection it names.
+			for position, index := range state.workspacePaneTabIndices {
+				state.declareWorkspacePaneTab(position, index, index == active, width/float32(count))
+			}
 		})
 	})
-	if choice := state.workspacePaneTabChoice; choice != active {
-		ui.After(func() { state.selectWorkspacePaneTab(choice) })
+}
+
+// declareWorkspacePaneTab is one tab of the strip and, beside it rather than
+// inside it, the switch button of the connection it names. Like a ui.Tabs strip,
+// only the chosen tab and its button are Tab stops; the arrows move between the
+// tabs (workspacePaneTabsKey).
+func (state *State) declareWorkspacePaneTab(position, index int, selected bool, width float32) {
+	pal := state.pal
+	label, color := state.workspacePaneTabLabel(index), pal.muted
+	if selected {
+		color = pal.text
 	}
+	cell := ui.Row().Width(width).Height(workspacePaneTabsHeight - 7).Items(ui.Center)
+	if selected {
+		cell = cell.Draw(func(d *ui.DrawContext) {
+			d.Canvas.Rounded(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y + d.Rect.Height + 1, Width: d.Rect.Width, Height: 2}, 1, pal.text)
+		})
+	}
+	cell.Children(func() {
+		ui.Row().Grow(1).MinWidth(0).FillHeight().PadX(10).Items(ui.Center).
+			Radius(cornerPx(commandsChipRadius)).Hover(ui.Look{}.Background(withAlpha(pal.accent, .08))).
+			HitWith(hitWorkspacePaneTabs.At(position), label, gfx.HitOptions{Role: gfx.RoleTab, Selected: selected, SkipTab: !selected}).
+			Children(func() {
+				ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color).Grow(1).MinWidth(0).Ellipsis()
+			})
+		if session := state.workspacePaneTabSessionID(index); session != 0 {
+			state.declareIconButtonWithOptions(hitPaneTabSwitchConnectionList.At(int(session)), iconSwitchConnection, state.messages.SwitchConnection, false, iconButtonQuiet, 14, gfx.HitOptions{SkipTab: !selected}).
+				Size(barToolSize, barToolSize).Shrink(0).MarginSides(0, 4, 0, 0)
+		}
+	})
+}
+
+// workspacePaneTabsKey is a ui.Tabs strip's keyboard for the tabs of a tabbed
+// workspace: the arrows, Home and End move the focus and choose the tab it
+// lands on.
+func (state *State) workspacePaneTabsKey(event gfx.KeyEvent) gfx.EventResult {
+	if state.modal != modalNone || !state.terminalPage() || event.Target.Scope() != hitWorkspacePaneTabs || event.Release || event.Modifiers != 0 {
+		return gfx.EventResult{}
+	}
+	state.refreshWorkspaceViews()
+	if !state.workspaceViewTabbed {
+		return gfx.EventResult{}
+	}
+	options := make([]components.TabOption, len(state.workspacePaneTabIndices))
+	for position := range options {
+		options[position].ID = hitWorkspacePaneTabs.At(position)
+	}
+	next, ok := components.TabsKeyDown(event.Target, options, components.TabsHorizontal, components.DirectionLTR, event.Key)
+	if !ok {
+		return gfx.EventResult{}
+	}
+	return gfx.EventResult{Handled: true, Repaint: true, Focus: next, FocusVisible: true, Activate: next}
 }
 
 // findWorkspacePaneTabsHits learns, after the page has painted, the scope the
@@ -96,6 +149,22 @@ func (state *State) selectWorkspacePaneTab(index int) {
 	}
 	focus := layout.TabFocus(layoutcore.SessionID(state.panes[index].ID))
 	state.activatePane(id, layoutcore.PaneID(focus))
+}
+
+// workspacePaneTabSessionID is the session a tab's switch button replaces: that
+// of the pane the tab shows in front, which choosing the tab activates.
+func (state *State) workspacePaneTabSessionID(index int) uint32 {
+	layout, ok := state.deck.Layout(state.deck.ActiveWorkspace())
+	if !ok || index < 0 || index >= len(state.panes) {
+		return 0
+	}
+	focus := layoutcore.PaneID(layout.TabFocus(layoutcore.SessionID(state.panes[index].ID)))
+	for _, pane := range state.panes {
+		if pane.ID == focus {
+			return pane.SessionID
+		}
+	}
+	return state.panes[index].SessionID
 }
 
 func (state *State) workspacePaneTabLabel(index int) string {

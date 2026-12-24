@@ -59,6 +59,10 @@ func newTestState(t testing.TB, options Options) *State {
 		// the machine it runs on.
 		options.SetInterfaceFont = func(string, int, int) bool { return true }
 	}
+	if options.SetTextLanguage == nil {
+		// The text engine is process-wide too.
+		options.SetTextLanguage = func(string) bool { return true }
+	}
 	if options.FontFamilies == nil {
 		options.FontFamilies = func() []string { return nil }
 	}
@@ -89,6 +93,11 @@ func newTestState(t testing.TB, options Options) *State {
 	if options.ClipboardImagePNG == nil {
 		// Nor the picture the developer last copied.
 		options.ClipboardImagePNG = func() ([]byte, error) { return nil, app.ErrNoImage }
+	}
+	if options.SetClipboardImage == nil {
+		// Nor may a test replace the picture the remote copied: the real
+		// clipboard belongs to the machine running the test.
+		options.SetClipboardImage = func([]byte) error { return nil }
 	}
 	if options.SetClipboardFiles == nil {
 		// Nor may a test replace them: the real clipboard belongs to the machine

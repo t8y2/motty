@@ -53,17 +53,19 @@ type AIHub struct {
 	lifetime context.Context
 	cancel   context.CancelFunc
 
-	mu       sync.Mutex
-	windows  []*hubWindow
-	nextID   int
-	server   *mcp.Server
-	clients  *httpAgentClients
-	done     chan struct{}
-	addr     string
-	token    string
-	port     int
-	startErr string
-	mode     gate.Mode
+	mu         sync.Mutex
+	windows    []*hubWindow
+	nextID     int
+	server     *mcp.Server
+	clients    *httpAgentClients
+	done       chan struct{}
+	addr       string
+	remoteAddr string
+	token      string
+	port       int
+	listenHost string
+	startErr   string
+	mode       gate.Mode
 	// calls ends when the access level drops below the one in force or the
 	// server stops. A call ends with it, and a background job keeps it: that is
 	// how the window tells this service's jobs from another door's.
@@ -110,9 +112,10 @@ func (hub *AIHub) Add(state *State, show func()) {
 	hub.nextID++
 	hub.windows = append(hub.windows, &hubWindow{id: hub.nextID, state: state, show: show})
 	state.ai.desktopMCPHub = hub
-	addr, token, startErr := hub.addr, hub.token, hub.startErr
+	state.ai.desktopMCPWindowID = hub.nextID
+	addr, remoteAddr, token, startErr := hub.addr, hub.remoteAddr, hub.token, hub.startErr
 	hub.mu.Unlock()
-	state.setMCPEndpoint(addr, token, startErr)
+	state.setMCPEndpoint(addr, remoteAddr, token, startErr)
 	hub.maybeStartNotesWatch()
 }
 
@@ -123,6 +126,7 @@ func (hub *AIHub) Remove(state *State) {
 		if window.state == state {
 			if state.ai.desktopMCPHub == hub {
 				state.ai.desktopMCPHub = nil
+				state.ai.desktopMCPWindowID = 0
 			}
 			hub.windows = slices.Delete(hub.windows, index, index+1)
 			break
@@ -135,33 +139,42 @@ func (hub *AIHub) Remove(state *State) {
 	}
 }
 
-// Address is where the server listens, or "" while it is off.
+// Address is where the server listens for local clients, or "" while it is off.
 func (hub *AIHub) Address() string {
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
 	return hub.addr
 }
 
+// RemoteAddress is the reachable non-loopback URL for named clients when
+// listening beyond loopback, or "" when local-only or off.
+func (hub *AIHub) RemoteAddress() string {
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	return hub.remoteAddr
+}
+
 // Reconfigure reads the settings and starts, restarts or stops the server to
 // match, or changes the access level of the running one. Call it at startup and
 // whenever an assistant setting changed.
 func (hub *AIHub) Reconfigure() error {
-	enabled, mode, token, rememberedPort, fixedPort, stdio, root, err := hub.readSettings()
+	enabled, mode, token, rememberedPort, fixedPort, listenHost, stdio, root, err := hub.readSettings()
 	if err != nil {
 		return err
 	}
 	defer hub.publishEndpoint()
 	hub.setExternalNotes(stdio == gate.ModeAllowAll)
+	effectiveHost := mcpEffectiveListenHost(listenHost)
 	hub.mu.Lock()
 	running := hub.server != nil
 	requestedPort := fixedPort
 	if requestedPort == 0 {
 		requestedPort = rememberedPort
 	}
-	// Only what a client's configuration names needs a new server: the token
-	// and the port. A changed access level does not, and a restart cost every
-	// client the session it had initialized (#2583).
-	same := running && hub.token == token && hub.port == requestedPort
+	// Only what a client's configuration names needs a new server: the token,
+	// port and bind address. A changed access level does not, and a restart
+	// cost every client the session it had initialized (#2583).
+	same := running && hub.token == token && hub.port == requestedPort && hub.listenHost == effectiveHost
 	changed := running && hub.mode != mode
 	rootChanged := hub.setDesktopSFTPRootLocked(root)
 	hub.mu.Unlock()
@@ -176,7 +189,7 @@ func (hub *AIHub) Reconfigure() error {
 		return nil
 	}
 	hub.stop()
-	if err := hub.start(token, mode, rememberedPort, fixedPort); err != nil {
+	if err := hub.start(token, mode, rememberedPort, fixedPort, effectiveHost); err != nil {
 		hub.mu.Lock()
 		hub.startErr = err.Error()
 		hub.mu.Unlock()
@@ -187,13 +200,13 @@ func (hub *AIHub) Reconfigure() error {
 
 // readSettings opens the database only if it already exists, so a user who
 // never used the assistant pays nothing.
-func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, rememberedPort, fixedPort int, stdio gate.Mode, root agentTransferRoot, err error) {
+func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, rememberedPort, fixedPort int, listenHost string, stdio gate.Mode, root agentTransferRoot, err error) {
 	if _, statErr := os.Stat(hub.path); statErr != nil {
-		return false, gate.ModeObserve, "", 0, 0, gate.ModeObserve, agentTransferRoot{}, nil
+		return false, gate.ModeObserve, "", 0, 0, "", gate.ModeObserve, agentTransferRoot{}, nil
 	}
 	db, err := store.Open(hub.path)
 	if err != nil {
-		return false, gate.ModeObserve, "", 0, 0, gate.ModeObserve, agentTransferRoot{}, err
+		return false, gate.ModeObserve, "", 0, 0, "", gate.ModeObserve, agentTransferRoot{}, err
 	}
 	defer db.Close()
 	read := func(key string) string {
@@ -211,16 +224,47 @@ func (hub *AIHub) readSettings() (enabled bool, mode gate.Mode, token string, re
 	rememberedPort, _ = strconv.Atoi(read("ai.mcp.port"))
 	fixedPort, err = parseMCPFixedPort(read("ai.mcp.fixed_port"))
 	if err != nil {
-		return false, mode, "", 0, 0, stdio, root, err
+		return false, mode, "", 0, 0, "", stdio, root, err
+	}
+	listenHost, err = parseMCPListenHost(read("ai.mcp.listen_host"))
+	if err != nil {
+		return false, mode, "", 0, 0, "", stdio, root, err
 	}
 	token = read("ai.mcp.token")
 	if enabled && len(token) < mcp.MinTokenLen {
 		token = mcp.GenerateToken()
 		if err := db.SetSetting("ai.mcp.token", token); err != nil {
-			return false, mode, "", 0, 0, stdio, root, err
+			return false, mode, "", 0, 0, "", stdio, root, err
 		}
 	}
-	return enabled, mode, token, rememberedPort, fixedPort, stdio, root, nil
+	return enabled, mode, token, rememberedPort, fixedPort, listenHost, stdio, root, nil
+}
+
+func parseMCPListenHost(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", nil
+	}
+	ip := net.ParseIP(value)
+	if ip == nil {
+		return "", fmt.Errorf("MCP listen address must be empty or a valid IP address")
+	}
+	if ip.String() == defaultForwardBindAddress {
+		return "", nil
+	}
+	return ip.String(), nil
+}
+
+func mcpEffectiveListenHost(host string) string {
+	if host == "" {
+		return defaultForwardBindAddress
+	}
+	return host
+}
+
+func mcpListenHostExposed(host string) bool {
+	ip := net.ParseIP(mcpEffectiveListenHost(host))
+	return ip != nil && !ip.IsLoopback()
 }
 
 func parseMCPFixedPort(value string) (int, error) {
@@ -249,6 +293,7 @@ func mcpModeFromSetting(value string) gate.Mode {
 // can be edited only with full access.
 func (hub *AIHub) catalog(mode gate.Mode) []tools.Spec {
 	catalog := append(tools.All(), tools.ExternalNotes(mode == gate.ModeAllowAll)...)
+	catalog = append(catalog, tools.SettingsSpecs(mode != gate.ModeObserve)...)
 	catalog = append(catalog, desktopHostTools()...)
 	catalog = append(catalog, tools.ForwardSpecs()...)
 	catalog = append(catalog, desktopForwardRuntimeTools()...)
@@ -266,16 +311,19 @@ func (hub *AIHub) catalog(mode gate.Mode) []tools.Spec {
 	return catalog
 }
 
-func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort int) error {
+func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort int, listenHost string) error {
+	effectiveHost := mcpEffectiveListenHost(listenHost)
+	exposed := mcpListenHostExposed(effectiveHost)
 	clients := &httpAgentClients{hub: hub, master: token, active: make(map[string]*httpAgent)}
 	server, err := mcp.New(mcp.Config{
 		Token: token, ClientServer: clients.resolve, Dispatch: hub.dispatch, ServerName: "motty", Version: "1",
 		CallTimeout: mcpCallTimeout, Tools: hub.catalog(mode),
+		AllowRemote: exposed, MasterLoopbackOnly: exposed,
 	})
 	if err != nil {
 		return err
 	}
-	listener, err := listenMCP(rememberedPort, fixedPort)
+	listener, err := listenMCP(effectiveHost, rememberedPort, fixedPort)
 	if err != nil {
 		return err
 	}
@@ -285,13 +333,23 @@ func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort 
 		_ = server.Shutdown(context.Background())
 		return err
 	}
-	_ = clients.db.SetSetting("ai.mcp.port", strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
-	address := "http://" + listener.Addr().String() + mcp.Path
+	tcpAddr := listener.Addr().(*net.TCPAddr)
+	_ = clients.db.SetSetting("ai.mcp.port", strconv.Itoa(tcpAddr.Port))
+	bindIP := net.ParseIP(effectiveHost)
+	if bindIP == nil {
+		bindIP = tcpAddr.IP
+	}
+	bindAddr := &net.TCPAddr{IP: bindIP, Port: tcpAddr.Port}
+	address := mcpLocalEndpointURL(bindAddr)
+	remoteAddress := ""
+	if exposed {
+		remoteAddress = mcpRemoteEndpointURL(bindAddr)
+	}
 	done := make(chan struct{})
 	calls, endCalls := context.WithCancel(hub.lifetime)
 	hub.mu.Lock()
-	hub.server, hub.done, hub.addr, hub.token, hub.port, hub.startErr, hub.mode =
-		server, done, address, token, listener.Addr().(*net.TCPAddr).Port, "", mode
+	hub.server, hub.done, hub.addr, hub.remoteAddr, hub.token, hub.port, hub.listenHost, hub.startErr, hub.mode =
+		server, done, address, remoteAddress, token, tcpAddr.Port, effectiveHost, "", mode
 	hub.calls, hub.endCalls = calls, endCalls
 	hub.clients = clients
 	hub.mu.Unlock()
@@ -302,16 +360,150 @@ func (hub *AIHub) start(token string, mode gate.Mode, rememberedPort, fixedPort 
 	return nil
 }
 
+// mcpLocalEndpointURL returns the endpoint URL for local desktop master-token
+// clients. Wildcard binds resolve to loopback so same-machine clients keep
+// matching MasterLoopbackOnly. Explicit non-loopback single-NIC binds have no
+// loopback listener and cannot accept the master token, so they return "".
+func mcpLocalEndpointURL(addr *net.TCPAddr) string {
+	if addr.IP == nil {
+		return "http://" + net.JoinHostPort(defaultForwardBindAddress, strconv.Itoa(addr.Port)) + mcp.Path
+	}
+	if addr.IP.IsUnspecified() {
+		host := defaultForwardBindAddress
+		if addr.IP.To4() == nil {
+			host = "::1"
+		}
+		return "http://" + net.JoinHostPort(host, strconv.Itoa(addr.Port)) + mcp.Path
+	}
+	if !addr.IP.IsLoopback() {
+		return ""
+	}
+	return "http://" + net.JoinHostPort(addr.IP.String(), strconv.Itoa(addr.Port)) + mcp.Path
+}
+
+// mcpRemoteEndpointURL returns the non-loopback endpoint URL shown separately
+// for remote named clients.
+func mcpRemoteEndpointURL(addr *net.TCPAddr) string {
+	host := mcpRemoteHost(addr.IP, localInterfaceIPs)
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(addr.Port)) + mcp.Path
+}
+
+func mcpRemoteHost(ip net.IP, ifaceIPs func() []net.IP) string {
+	if ip != nil && !ip.IsUnspecified() {
+		return ip.String()
+	}
+	isIPv6Wildcard := ip != nil && ip.To4() == nil
+	var ips []net.IP
+	if ifaceIPs != nil {
+		ips = ifaceIPs()
+	}
+	if preferred := preferredLANIPv4(ips); preferred != "" {
+		return preferred
+	}
+	if isIPv6Wildcard {
+		if preferred := preferredLANIPv6(ips); preferred != "" {
+			return preferred
+		}
+		return "::1"
+	}
+	return defaultForwardBindAddress
+}
+
+func isVirtualInterfaceName(name string) bool {
+	lower := strings.ToLower(name)
+	for _, prefix := range []string{
+		"docker", "br-", "veth", "virbr", "vmnet", "vboxnet",
+		"bridge", "awdl", "llw", "cni", "flannel", "podman",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func localInterfaceIPs() []net.IP {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var ips []net.IP
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 ||
+			iface.Flags&net.FlagLoopback != 0 ||
+			iface.Flags&net.FlagPointToPoint != 0 ||
+			isVirtualInterfaceName(iface.Name) {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			switch v := addr.(type) {
+			case *net.IPNet:
+				ips = append(ips, v.IP)
+			case *net.IPAddr:
+				ips = append(ips, v.IP)
+			}
+		}
+	}
+	return ips
+}
+
+func preferredLANIPv4(ips []net.IP) string {
+	var fallback string
+	for _, ip := range ips {
+		ip4 := ip.To4()
+		if ip4 == nil || ip4.IsLoopback() || ip4.IsUnspecified() || ip4.IsLinkLocalUnicast() {
+			continue
+		}
+		if ip4.IsPrivate() {
+			return ip4.String()
+		}
+		if fallback == "" {
+			fallback = ip4.String()
+		}
+	}
+	return fallback
+}
+
+func preferredLANIPv6(ips []net.IP) string {
+	var fallback string
+	for _, ip := range ips {
+		if ip == nil || ip.To4() != nil || ip.IsLoopback() || ip.IsUnspecified() ||
+			ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+			continue
+		}
+		if ip.IsPrivate() {
+			return ip.String()
+		}
+		if fallback == "" {
+			fallback = ip.String()
+		}
+	}
+	return fallback
+}
+
 // listenMCP binds the configured port exactly, or tries the automatic
 // preferences in order when no fixed port was selected.
-func listenMCP(remembered, fixed int) (net.Listener, error) {
+func listenMCP(listenHost string, remembered, fixed int) (net.Listener, error) {
+	host := mcpEffectiveListenHost(listenHost)
+	exposed := mcpListenHostExposed(host)
+	listen := func(port int) (net.Listener, error) {
+		addr := net.JoinHostPort(host, strconv.Itoa(port))
+		if exposed {
+			return mcp.ListenOn(addr, true)
+		}
+		return mcp.Listen(addr)
+	}
 	if fixed != 0 {
-		return mcp.Listen(net.JoinHostPort("127.0.0.1", strconv.Itoa(fixed)))
+		return listen(fixed)
 	}
 	var err error
 	for _, port := range mcpHTTPPorts(remembered) {
 		var listener net.Listener
-		listener, err = mcp.Listen(net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		listener, err = listen(port)
 		if err == nil {
 			return listener, nil
 		}
@@ -338,7 +530,7 @@ func (hub *AIHub) stop() {
 	hub.mu.Lock()
 	server, done, clients := hub.server, hub.done, hub.clients
 	hub.clients = nil
-	hub.server, hub.done, hub.addr, hub.token, hub.port, hub.startErr = nil, nil, "", "", 0, ""
+	hub.server, hub.done, hub.addr, hub.remoteAddr, hub.token, hub.port, hub.listenHost, hub.startErr = nil, nil, "", "", "", 0, "", ""
 	windows := hub.endCallsLocked()
 	hub.mu.Unlock()
 	hub.stopEndedJobs(windows)
@@ -493,11 +685,11 @@ func (hub *AIHub) reloadWindows() {
 
 func (hub *AIHub) publishEndpoint() {
 	hub.mu.Lock()
-	addr, token, startErr := hub.addr, hub.token, hub.startErr
+	addr, remoteAddr, token, startErr := hub.addr, hub.remoteAddr, hub.token, hub.startErr
 	windows := append([]*hubWindow(nil), hub.windows...)
 	hub.mu.Unlock()
 	for _, window := range windows {
-		window.state.setMCPEndpoint(addr, token, startErr)
+		window.state.setMCPEndpoint(addr, remoteAddr, token, startErr)
 	}
 }
 
@@ -598,13 +790,21 @@ func (hub *AIHub) dispatch(ctx context.Context, name string, raw []byte) gate.Re
 	if isDesktopLocalProxyTool(name) {
 		return hub.runDesktopLocalProxyTool(ctx, name, raw)
 	}
-	if name == mcpSessionReconnect || name == mcpSessionClose {
+	if name == mcpSessionReconnect || name == mcpSessionClose || name == mcpTerminalDuplicate {
 		return hub.runDesktopSessionTool(ctx, name, raw)
 	}
 	if isDesktopSFTPTool(name) {
 		return hub.runDesktopSFTPTool(ctx, name, raw)
 	}
-	return hub.gate().Run(ctx, name, raw)
+	access := hub.gate()
+	if name == tools.NameSettingsSearch || name == tools.NameSettingsSet {
+		window, _, err := hub.resolve(ctx, "")
+		if err != nil {
+			return gate.Result{Text: "no settings window", IsError: true, Denied: true}
+		}
+		access.Settings = desktopSettings(window.state, nil, window, access.Mode != gate.ModeObserve, true)
+	}
+	return access.Run(ctx, name, raw)
 }
 
 // gate is the Gate for the next request: the hub's backend over all windows, an
@@ -639,6 +839,20 @@ func (hub *AIHub) approve(ctx context.Context, request gate.Request) (bool, stri
 
 // handle names a session across windows: "w2:5" is session 5 of window 2.
 func hubHandle(window int, local string) string { return fmt.Sprintf("w%d:%s", window, local) }
+
+// desktopMCPSessionID names the session as the desktop MCP server lists it.
+// The cache follows both IDs because tearing off a tab can change either.
+func (state *State) desktopMCPSessionID(session *Session) string {
+	window := state.ai.desktopMCPWindowID
+	if window == 0 || session == nil || session.term == nil {
+		return ""
+	}
+	if session.mcpWindowID != window || session.mcpLocalID != session.ID {
+		session.mcpWindowID, session.mcpLocalID = window, session.ID
+		session.mcpID = hubHandle(window, sessionHandle(session.ID))
+	}
+	return session.mcpID
+}
 
 // resolve finds the window and window-local handle a hub handle refers to. ""
 // is the window with the active ready session, else the first window.
@@ -730,6 +944,7 @@ func (b hubBackend) Hosts(ctx context.Context) ([]gate.HostInfo, error) {
 				result = append(result, gate.HostInfo{
 					ID: host.CatalogID, Title: host.Label,
 					Address: mcpDisplayAddress(window.state.login(host) + "@" + host.Address + ":" + strconv.Itoa(int(host.Port))),
+					Group:   normalizeHostGroupPath(host.Group),
 				})
 			}
 			return result, nil
@@ -850,12 +1065,11 @@ func (b hubBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate
 }
 
 func (b hubBackend) Send(ctx context.Context, args tools.TerminalSendArgs) (int, error) {
-	backend, local, err := b.target(ctx, args.Session)
+	_, write, err := b.PrepareSend(ctx, args)
 	if err != nil {
 		return 0, err
 	}
-	args.Session = local
-	return backend.Send(ctx, args)
+	return write()
 }
 
 func (b hubBackend) JobStart(ctx context.Context, args tools.TerminalStartArgs) (gate.JobStatus, error) {

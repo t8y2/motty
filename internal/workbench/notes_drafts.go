@@ -224,12 +224,6 @@ func (s *State) noteViewInput(n *notesUI, context app.TextInputContext, input *a
 			return app.TextStateOf(editor), nil
 		}
 		event.Apply(current)
-		if context.ID == hitNoteFind && s.activateNoteView(n) && !n.composing() {
-			n.editing.find.Update(n.body.String())
-			if n.editing.find.Seek(&n.body) {
-				n.code.Reveal(n.body.ByteOffset(n.body.Caret()))
-			}
-		}
 		n.captureNoteSelection()
 		s.invalidateNoteViews()
 		return app.TextStateOf(current), nil
@@ -256,7 +250,7 @@ func (s *State) NotesInput(context app.TextInputContext) *app.TextInput {
 		}
 		return input
 	}
-	if context.ID != hitNoteBody && context.ID != hitNoteTitle && context.ID != hitNoteTags && context.ID != hitNoteFind {
+	if context.ID != hitNoteBody && context.ID != hitNoteTitle && context.ID != hitNoteTags {
 		return nil
 	}
 	if s.noteExit != nil || !s.notesVisible() {

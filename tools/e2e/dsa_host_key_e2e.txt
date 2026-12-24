@@ -1,0 +1,25 @@
+# End to end: a server that only offers an ssh-dss host key cannot be reached
+# with the default offer. Its connection page offers the compatibility
+# algorithms in one click, and the retry connects and saves the choice on the
+# host.
+#
+#   (cd tools/e2esshd && go build -o /tmp/e2esshd .)
+#   E2ESSHD_DSA_HOST_KEY=1 /tmp/e2esshd 2248 &
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/dsa_host_key_e2e.txt
+# lang: en
+
+click "Search"
+type tester@127.0.0.1:2248
+click "Connect"
+waitfor "SSH algorithm negotiation failed" 5000
+expect text "Retry with compatible algorithms" within 2000
+click "Retry with compatible algorithms"
+waitfor "Trust" 5000
+click "Trust and Save"
+waitfor "Password" 5000
+type secret
+key enter
+waitfor "tester@e2e" 8000
+expect text "tester@e2e" within 3000
+expect text "ssh-dss" within 2000

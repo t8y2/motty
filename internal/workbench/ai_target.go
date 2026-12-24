@@ -11,6 +11,7 @@ import (
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/style"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	layoutcore "motty/internal/workspace"
@@ -113,6 +114,29 @@ func (state *State) aiTarget() gate.SessionInfo {
 	}
 	if state.activeSection == sectionTerminal {
 		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.term != nil {
+			return state.aiSessionInfo(session)
+		}
+	}
+	return gate.SessionInfo{}
+}
+
+// aiPersistentTarget is the assistant's target outside any temporary
+// detached-window context swap. Actions invoked from a detached panel window
+// (whose withDetachedContext temporarily substitutes activeSection and
+// activeSessionID) resolve against this target so @mentions match what sending
+// from the assistant composer will actually see once the swap unwinds.
+func (state *State) aiPersistentTarget() gate.SessionInfo {
+	if state.ai.targetSet {
+		return state.aiTarget()
+	}
+	activeSection := state.activeSection
+	sessionID := state.activeSessionID
+	if state.moduleWindows.detachedInput {
+		activeSection = state.moduleWindows.detachedMainSection
+		sessionID = state.moduleWindows.detachedMainSession
+	}
+	if activeSection == sectionTerminal {
+		if session, ok := state.sessionByIDPointer(sessionID); ok && session.term != nil {
 			return state.aiSessionInfo(session)
 		}
 	}
@@ -704,12 +728,17 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas, frame aiTargetSelect
 		}
 		hint += "\n" + m.TargetHint
 	}
-	const targetChromeWidth = float32(66) // select text insets, leading icon and chevron
+	left, right := style.SelectContentInsets(metrics)
+	targetChromeWidth := left + right + components.SelectIconSpan
 	// The selector sits in the composer among pills that are one type step below
 	// the message text, so it is the select's chip step rather than a field.
 	size := metrics.FontSizeS
-	bounds.Width = min(bounds.Width, max(108, canvas.TextWidthWeight(value, size, gfx.WeightRegular)+moreWidth+targetChromeWidth))
-	value = panel.targetCaption(canvas, value, size, bounds.Width-targetChromeWidth-moreWidth) + suffix
+	needed := canvas.TextWidthWeight(value, size, gfx.WeightRegular) + moreWidth + targetChromeWidth
+	if needed > bounds.Width {
+		value = panel.targetCaption(canvas, value, size, bounds.Width-targetChromeWidth-moreWidth)
+	}
+	bounds.Width = min(bounds.Width, max(108, needed))
+	value += suffix
 	panel.targetBounds = bounds
 	var options []components.SelectItem
 	if panel.targetOpen {

@@ -14,9 +14,10 @@ import (
 // tab borrows its authenticated transport, never another matching host or a new
 // login; a WSL host's tab starts in the same distribution, which runs the
 // container engine there. The command is constructed by remotetools.
-func (state *State) openContainerTab(sourceID uint32, name, command string) error {
+func (state *State) openContainerTab(sourceID uint32, target sftpContainerTarget, command string) error {
+	name := target.name
 	// What the tab is a shell for goes to this tab only, opened or not.
-	defer func() { state.pendingContainerName, state.pendingContainerTools = "", nil }()
+	defer func() { state.pendingContainer, state.pendingContainerTools = nil, nil }()
 	source, ok := state.sessionByIDPointer(sourceID)
 	if !ok || !state.remoteToolsOffered(source) {
 		return errors.New("the host is no longer connected")
@@ -25,7 +26,7 @@ func (state *State) openContainerTab(sourceID uint32, name, command string) erro
 		return errors.New("container shells are not supported on Windows hosts")
 	}
 	if remotetools.ValidName(name) {
-		state.pendingContainerName = name
+		state.pendingContainer = &target
 	}
 	if source.isLocal() {
 		return state.openLocalContainerTab(source, name, command)
@@ -74,6 +75,7 @@ func (state *State) openCommandTab(source *Session, label, command string) error
 		conn.Cancel()
 		return errors.New("unable to create a new terminal tab")
 	}
+	created.inheritDialedSSHPolicy(source)
 	if label != "" {
 		state.renameSession(created, title+" · "+label)
 		state.rebuildTabOptions()

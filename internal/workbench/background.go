@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -316,18 +317,23 @@ func scaleBGRA(src []byte, sw, sh, dw, dh int) []byte {
 
 // chooseBackground asks for a picture, copies it into the data folder and starts
 // decoding it.
-func (state *State) chooseBackground() {
+func (state *State) chooseBackground() bool {
+	return chooseBackgroundContext(state, context.Background())
+}
+
+// chooseBackgroundContext discards a selection if the requesting call has ended.
+func chooseBackgroundContext(state *State, ctx context.Context) bool {
 	m := state.messages.Tools
 	paths, err := state.options.OpenFiles(app.OpenFileOptions{
 		Title:   m.BgPickerTitle,
 		Filters: []app.FileFilter{{Name: "PNG, JPEG", Pattern: "*.png;*.jpg;*.jpeg"}},
 	})
 	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
-		return
+		return false
 	}
 	if err != nil {
 		state.status = fmt.Sprintf(m.BgErrFmt, err)
-		return
+		return false
 	}
 	info, err := os.Stat(paths[0])
 	if err == nil && info.Size() > backgroundMaxBytes {
@@ -343,18 +349,21 @@ func (state *State) chooseBackground() {
 	}
 	if err != nil {
 		state.status = fmt.Sprintf(m.BgErrFmt, state.backgroundErrorText(err))
-		return
+		return false
+	}
+	if callEnded(ctx) {
+		return false
 	}
 	if err := writeFileAtomic(state.backgroundPath(), data); err != nil {
 		state.status = fmt.Sprintf(m.BgErrFmt, err)
-		return
+		return false
 	}
 	visibility := state.bg.visibility.Value
 	blur := state.bg.blur.Value
 	state.bg.serial++
 	state.bg = backgroundState{serial: state.bg.serial, hideApplicationBackground: state.bg.hideApplicationBackground, set: true, name: filepath.Base(paths[0]), visibility: ui.SliderState{Value: visibility}, blur: ui.SliderState{Value: blur}}
 	state.decodeBackground(state.bg.serial)
-	state.save()
+	return state.saveResult()
 }
 
 func (state *State) removeBackground() {
@@ -409,6 +418,12 @@ func (state *State) ground(color gfx.Color) gfx.Color {
 // the terminal: the host offers it and the platform composited the window.
 func (state *State) terminalTransparent() bool {
 	return state.options.TerminalTransparency && state.windowComposited.Load()
+}
+
+// canSetTerminalTransparency keeps the setting accessible while a window with
+// dynamic composition is opaque, including when it shows the settings page.
+func (state *State) canSetTerminalTransparency() bool {
+	return state.options.TerminalTransparency && (state.options.DynamicWindowTransparency || state.windowComposited.Load())
 }
 
 // desktopTransparency is the fraction of the desktop visible through the

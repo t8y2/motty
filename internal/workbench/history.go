@@ -341,8 +341,12 @@ func (state *State) historyExecutionRecorded(execution cmdhistory.Execution) {
 }
 
 // toggleHistory flips the Remember commands switch.
-func (state *State) toggleHistory() {
+func (state *State) toggleHistory() bool {
 	state.history.on = !state.history.on
+	if !state.saveResult() {
+		state.history.on = !state.history.on
+		return false
+	}
 	for index := range state.sessions {
 		if t := state.sessions[index].term; t != nil {
 			t.suggestionPending = nil
@@ -359,7 +363,7 @@ func (state *State) toggleHistory() {
 		state.forgetCompletionHistory()
 		state.closeCompletionList()
 	}
-	state.save()
+	return true
 }
 
 // askClearHistory confirms, then forgets every remembered command.

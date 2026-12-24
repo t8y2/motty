@@ -18,6 +18,7 @@ var (
 	hitSettingsHorizontalTabWidthUp    = tree.ID(settingsHits, "horizontal-tab-width-up")
 	hitSettingsVerticalTabsAutoHide    = tree.ID(settingsHits, "vertical-tabs-auto-hide")
 	hitSettingsVerticalTabsGrouping    = tree.ID(settingsHits, "vertical-tabs-grouping")
+	hitSettingsTabIcons                = tree.ID(settingsHits, "tab-icons")
 	hitVerticalTabs                    = tree.ID(shellHits, "vertical-tabs")
 	hitVerticalTabsBar                 = tree.ID(shellHits, "vertical-tabs-scrollbar")
 	hitVerticalTabsResize              = tree.ID(shellHits, "vertical-tabs-resize")
@@ -713,7 +714,8 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 			canvas.BeginGlide(tab.id, 0, gfx.Point{X: rect.X + tab.glideScroll.X, Y: rect.Y + tab.glideScroll.Y}, tabGlideMotion)
 		}
 		editing := !tab.compact && state.tabInlineEditing(tab.workspace.ID)
-		if tab.pathLabel != "" && tab.output == outputAlertNone && !editing {
+		alert := tab.program != programAlertNone || tab.output != outputAlertNone
+		if tab.pathLabel != "" && !alert && !editing {
 			bounds := tab.title.Rect()
 			label := elideTabDirectory(tab.pathLabel, func(value string) bool {
 				return canvas.TextWidthWeight(value, metrics.FontSizeS, gfx.WeightMedium) <= bounds.Width
@@ -724,24 +726,26 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 		if pane, ok := state.deck.Pane(tab.workspace.ID, tab.workspace.ActivePane); ok && pane.SessionID != 0 {
 			session, _ = state.sessionByIDPointer(uint32(pane.SessionID))
 		}
-		if tab.output != outputAlertNone && !tab.compact && !editing {
-			state.paintOutputAlertTitle(canvas, tab, strip)
+		if alert && !tab.compact && !editing {
+			state.paintTabAlertTitle(canvas, tab, strip)
 		}
-		badge := tab.badge.Rect()
-		if tab.settings {
-			icon := gfx.Rect{X: badge.X + (badge.Width-16)/2, Y: badge.Y + (badge.Height-16)/2, Width: 16, Height: 16}
-			canvas.DrawIcon(lucideIcons[iconSettings], icon, tab.foreground)
-		} else if tab.document {
-			icon := icons.FilePenLine
-			if tab.documentNote {
-				icon = icons.StickyNote
+		if tab.compact || !state.tabIconsHidden {
+			badge := tab.badge.Rect()
+			if tab.settings {
+				icon := gfx.Rect{X: badge.X + (badge.Width-16)/2, Y: badge.Y + (badge.Height-16)/2, Width: 16, Height: 16}
+				canvas.DrawIcon(lucideIcons[iconSettings], icon, tab.foreground)
+			} else if tab.document {
+				icon := icons.FilePenLine
+				if tab.documentNote {
+					icon = icons.StickyNote
+				}
+				box := gfx.Rect{X: badge.X + (badge.Width-15)/2, Y: badge.Y + (badge.Height-15)/2, Width: 15, Height: 15}
+				canvas.DrawIcon(icon, box, tab.foreground)
+			} else if session != nil {
+				state.paintTabBadge(canvas, session, badge, tab.background)
+			} else if state.tabOrientation == tabsVertical {
+				canvas.DrawIcon(lucideIcons[iconTerminal], badge, state.pal.muted)
 			}
-			box := gfx.Rect{X: badge.X + (badge.Width-15)/2, Y: badge.Y + (badge.Height-15)/2, Width: 15, Height: 15}
-			canvas.DrawIcon(icon, box, tab.foreground)
-		} else if session != nil {
-			state.paintTabBadge(canvas, session, badge, tab.background)
-		} else if state.tabOrientation == tabsVertical {
-			canvas.DrawIcon(lucideIcons[iconTerminal], badge, state.pal.muted)
 		}
 		if editing {
 			// The name field takes the light's room while it is open.
@@ -750,11 +754,15 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 			kind, dot := state.sessionLight(session)
 			var light gfx.Rect
 			if tab.compact {
+				badge := tab.badge.Rect()
 				light = gfx.Rect{X: badge.X + badge.Width - 5, Y: badge.Y + badge.Height - 5, Width: 5, Height: 5}
 			} else {
 				light = tab.light.Rect()
 			}
 			paintLight(canvas, light.X+light.Width/2, light.Y+light.Height/2, kind, dot, tab.background)
+		}
+		if tab.compact && tab.program != programAlertNone {
+			state.paintCompactProgramAlert(canvas, tab.badge.Rect(), tab.program)
 		}
 		if tab.workspace.ID != 0 {
 			state.openTabMenuOn(canvas, tab.workspace.ID, tab.id, tab.closeID)

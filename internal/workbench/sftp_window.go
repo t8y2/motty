@@ -418,26 +418,23 @@ func (w *sftpWindow) activateEntry(side, index int, doubleClick bool) {
 	w.setActiveSide(side)
 	folder.selectRow(index, 0)
 	w.markSideSelectionChanged(side)
-	local := tab.isLocal()
-	if local && doubleClick && w.owner.doubleClickLocalFile(tab.view, entry) {
+	if tab.isLocal() {
+		w.owner.activateLocalEntry(tab.view, entry, doubleClick)
 		return
 	}
+	location := path.Join(folder.path, entry.Name)
 	if entry.IsDir() {
-		location := path.Join(folder.path, entry.Name)
-		if local {
-			location = filepath.Join(folder.path, entry.Name)
-		}
 		w.navigateTab(tab, location)
 	} else {
-		location := path.Join(folder.path, entry.Name)
-		if local {
-			location = filepath.Join(folder.path, entry.Name)
-		}
-		w.owner.openFileWindow(tab.view, location, local)
+		w.owner.openFileWindow(tab.view, location, false)
 	}
 }
 
 func (w *sftpWindow) queueSelectionFromSide(fromSide int) {
+	w.queueSelectionWith(fromSide, nil)
+}
+
+func (w *sftpWindow) queueSelectionWith(fromSide int, run sftpclient.ArchiveCommand) {
 	src := w.visibleTabOn(fromSide)
 	dst := w.visibleTabOn(1 - fromSide)
 	if src == nil || dst == nil || !src.ready() || !dst.ready() {
@@ -454,5 +451,5 @@ func (w *sftpWindow) queueSelectionFromSide(fromSide int) {
 			entries = append(entries, row.entry)
 		}
 	}
-	w.transferBetweenTabs(src, dst, entries, srcFolder.path, dstFolder.path)
+	w.transferBetweenTabsWith(src, dst, entries, srcFolder.path, dstFolder.path, run)
 }

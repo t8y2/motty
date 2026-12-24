@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"time"
 	"unicode/utf8"
 
@@ -109,8 +110,11 @@ type terminalPrediction struct {
 	opCount int
 
 	// Snapshot of the confirmed cursor row when the oldest pending op was sent
-	// (or after the last confirmed reconciliation).
+	// (or after the last confirmed reconciliation). anchorRowID is the line
+	// identity at that moment: a view row number alone cannot tell a scrolled
+	// screen's bottom row from the line that was there before the scroll.
 	anchorX, anchorY int
+	anchorRowID      uint64
 	baseCols         int
 	baseEditEnd      int
 	baseInline       [terminalPredictionInlineCols]term.Cell
@@ -155,6 +159,27 @@ func (prediction *terminalPrediction) reset() bool {
 	prediction.dirtyEnd = 0
 	prediction.text = ""
 	prediction.inputID = 0
+	prediction.anchorRowID = 0
+	return changed
+}
+
+// abandon drops a pending guess the server's output will not match, keeping
+// the row's echo proof so input typed after that output is still shown at
+// once. A probe row has no proof to keep and returns to idle.
+func (prediction *terminalPrediction) abandon() bool {
+	changed := prediction.visible()
+	prediction.sealed = false
+	prediction.opCount = 0
+	prediction.confirmed = 0
+	prediction.predCursorX = 0
+	prediction.predEditEnd = 0
+	prediction.dirtyStart = 0
+	prediction.dirtyEnd = 0
+	prediction.text = ""
+	prediction.inputID = 0
+	if prediction.phase == terminalPredictionProbe {
+		prediction.phase = terminalPredictionIdle
+	}
 	return changed
 }
 
@@ -299,6 +324,7 @@ func (prediction *terminalPrediction) captureBase(screen *term.Terminal) bool {
 	}
 	prediction.baseCols = cols
 	prediction.anchorX, prediction.anchorY = cursor.X, cursor.Y
+	prediction.anchorRowID, _ = screen.LiveCursorStamp()
 	prediction.baseEditEnd = predictionRowEditEnd(screen, base, cols, cursor.X)
 	return true
 }
@@ -346,6 +372,23 @@ func (prediction *terminalPrediction) prepareInput(t *terminal, now time.Duratio
 // holds, and inputID is the transport's id for this input (zero when it does
 // not report one). It reports whether the overlay changed or may have.
 func (prediction *terminalPrediction) input(t *terminal, input []byte, now time.Duration, proof bool, inputID uint64) bool {
+	return prediction.addInput(t, input, now, proof, inputID, false)
+}
+
+// paste records pasted text. A paste the model can hold (printable text that
+// fits the row and the op budget) is recorded like typed input, so it is drawn
+// ahead of the server's echo and keys typed after it join the same guess. Any
+// other paste is left to the server: the pending guess can no longer match its
+// echo, so it is withdrawn, while the row's echo proof stays for input typed
+// once the paste has been echoed.
+func (prediction *terminalPrediction) paste(t *terminal, text string, now time.Duration, proof bool, inputID uint64) bool {
+	if text == "" {
+		return false
+	}
+	return prediction.addInput(t, []byte(text), now, proof, inputID, true)
+}
+
+func (prediction *terminalPrediction) addInput(t *terminal, input []byte, now time.Duration, proof bool, inputID uint64, paste bool) bool {
 	if len(input) == 0 {
 		return false
 	}
@@ -356,6 +399,10 @@ func (prediction *terminalPrediction) input(t *terminal, input []byte, now time.
 	}
 	_, runes, ok := predictionMeasure(input)
 	if !ok || prediction.opCount+runes > len(prediction.ops) {
+		if paste {
+			prediction.abandon()
+			return wasVisible
+		}
 		prediction.reset()
 		return wasVisible
 	}
@@ -379,6 +426,10 @@ func (prediction *terminalPrediction) input(t *terminal, input []byte, now time.
 	}
 	if !prediction.rebuild() {
 		prediction.opCount = prevCount
+		if paste {
+			prediction.abandon()
+			return wasVisible
+		}
 		prediction.reset()
 		return wasVisible
 	}
@@ -392,6 +443,22 @@ func (prediction *terminalPrediction) input(t *terminal, input []byte, now time.
 		prediction.phase = terminalPredictionProbe
 	}
 	return wasVisible || prediction.visibleAt(now)
+}
+
+// rememberInputStart records the earliest insertion observed on this physical
+// row, including a paste whose display is left entirely to the server. Keys
+// and control sequences cannot establish an insertion boundary.
+func (prediction *terminalPrediction) rememberInputStart(t *terminal, input []byte) {
+	input = bytes.TrimSuffix(bytes.TrimPrefix(input, []byte("\x1b[200~")), []byte("\x1b[201~"))
+	if len(input) == 0 || !predictionContextSafe(t) || prediction.inputStart(t.screen) != 0 {
+		return
+	}
+	if _, _, ok := predictionMeasure(input); !ok {
+		return
+	}
+	prediction.inputStartX = t.screen.Cursor().X
+	prediction.inputStartRowID, _ = t.screen.LiveCursorStamp()
+	prediction.inputStartCols, _ = t.screen.Size()
 }
 
 // inputStart is the column where typing on this row began, or zero when the
@@ -480,6 +547,23 @@ func (prediction *terminalPrediction) key(t *terminal, logical []byte, now time.
 	return true, wasVisible || prediction.visibleAt(now)
 }
 
+// rowStillProven reports whether the cursor is still on the physical row the
+// last capture measured. A line identity, unlike a view row number, changes
+// when output scrolls the screen, so a new prompt on the bottom row is not
+// mistaken for the old line.
+func (prediction *terminalPrediction) rowStillProven(screen *term.Terminal) bool {
+	if prediction.phase == terminalPredictionIdle || prediction.anchorRowID == 0 {
+		return false
+	}
+	cursor := screen.Cursor()
+	cols, _ := screen.Size()
+	if !cursor.Visible || cols != prediction.baseCols || screen.Modes().AltScreen {
+		return false
+	}
+	id, _ := screen.LiveCursorStamp()
+	return id == prediction.anchorRowID
+}
+
 // reconcile judges remote output after the emulator applied it. Pending ops are
 // replayed on the base row snapshot; the prefix of ops whose resulting cursor
 // and row cells match the emulator is confirmed and consumed. Output that left
@@ -488,7 +572,9 @@ func (prediction *terminalPrediction) key(t *terminal, logical []byte, now time.
 func (prediction *terminalPrediction) reconcile(screen *term.Terminal, now time.Duration) bool {
 	wasVisible := prediction.visibleAt(now)
 	if prediction.opCount == 0 {
-		prediction.reset()
+		if !prediction.rowStillProven(screen) {
+			prediction.reset()
+		}
 		return wasVisible
 	}
 	cols, _ := screen.Size()

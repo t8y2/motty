@@ -5,7 +5,6 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"golang.org/x/crypto/ssh"
-	"motty/internal/muxsession"
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
@@ -20,6 +19,24 @@ func (state *State) duplicateTerminal(target gfx.ID) gfx.EventResult {
 	return state.duplicateTerminalSession(state.focusedShortcutTerminal(target))
 }
 
+// duplicateTerminalRestriction checks the source without opening another tab.
+func duplicateTerminalRestriction(state *State, session *Session) string {
+	m := state.messages
+	var reason string
+	switch {
+	// A multiplexer tab runs on the host itself: its copy is a plain shell
+	// there, on the same connection, as a split of it is. A command or
+	// container tab has no such shell to copy.
+	case session.containerCommand != "" && !session.commandSeesHostFiles:
+		reason = m.ConnDuplicateCommandUnsupported
+	case session.host.bootTerminal() && !session.isLocal():
+		reason = m.ConnDuplicateBootUnsupported
+	case !session.isLocal() && !session.host.isSSH():
+		reason = m.ConnDuplicateUnsupported
+	}
+	return reason
+}
+
 // duplicateTerminalSession opens a tab next to the source without a second SSH login.
 func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
 	if !hasTerminalSource(session) {
@@ -30,21 +47,12 @@ func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	result := gfx.EventResult{Handled: true, Repaint: true}
-	m := state.messages
-	var reason string
-	switch {
-	case session.containerCommand != "" || session.muxName != "" || session.muxSource != 0 || session.muxKind != muxsession.Tmux:
-		reason = m.ConnDuplicateCommandUnsupported
-	case session.host.bootTerminal() && !session.isLocal():
-		reason = m.ConnDuplicateBootUnsupported
-	case !session.isLocal() && !session.host.isSSH():
-		reason = m.ConnDuplicateUnsupported
-	}
+	reason := duplicateTerminalRestriction(state, session)
 	if reason != "" {
-		state.showActionError(m.ShortcutDuplicateTerminal, reason)
+		state.showActionError(state.messages.ShortcutDuplicateTerminal, reason)
 		return result
 	}
-	if copySessionToTab(state, workspace, session, true) {
+	if copySessionToTab(state, workspace, session, true, nil) != nil {
 		result.Focus = state.activeTerminalFocusHit()
 	}
 	return result
@@ -53,6 +61,9 @@ func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
 // closeFailedDuplicate cleans up a failed copy and restores focus if it was still active.
 func closeFailedDuplicate(state *State, session *Session, ended bool) {
 	id, previous, err := session.ID, session.duplicateReturnWorkspace, session.err
+	// Detach before endSession so it cannot replace a refusal with "no session".
+	request := session.mcpDuplicate
+	session.mcpDuplicate = nil
 	workspace, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(id))
 	restore := ok && state.activeSection == sectionTerminal && state.deck.ActiveWorkspace() == workspace && state.deck.ActivePane(workspace) == pane
 	if ok && state.deck.Locked(workspace) && len(state.deck.Panes(workspace, nil)) == 1 {
@@ -70,7 +81,20 @@ func closeFailedDuplicate(state *State, session *Session, ended bool) {
 	if restore && previous != 0 {
 		state.activateWorkspace(previous)
 	}
-	reportDuplicateFailure(state, err)
+	if request == nil {
+		reportDuplicateFailure(state, err)
+		return
+	}
+	// Do not expose arbitrary server-supplied text to the MCP client.
+	var refused *ssh.OpenChannelError
+	switch {
+	case errors.As(err, &refused):
+		request.report(errors.New("the SSH server refused another terminal on this connection"))
+	case errors.Is(err, errSharedShellOpenTimeout):
+		request.report(errSharedShellOpenTimeout)
+	default:
+		request.report(errors.New("could not open another SSH terminal on the source connection"))
+	}
 }
 
 // reportDuplicateFailure distinguishes a refused SSH channel from other errors.

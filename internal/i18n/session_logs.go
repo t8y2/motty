@@ -39,6 +39,7 @@ type SessionLogsMessages struct {
 	ReasonNetworkLost, ReasonShellFailed  string
 	ReasonTrackingOff                     string
 	ReasonProcessRestart, ReasonUnknown   string
+	ReasonSessionEnded                    string
 
 	// ListScroll names the table to assistive technology; it must not read like
 	// the page title, or the two are indistinguishable in the accessible tree.
@@ -176,6 +177,7 @@ var chineseSessionLogs = SessionLogsMessages{
 	ReasonTrackingOff:     "记录已停止",
 	ReasonProcessRestart:  "因程序重启而中断",
 	ReasonUnknown:         "原因不可用",
+	ReasonSessionEnded:    "服务器结束了会话",
 
 	ListScroll:      "会话日志列表",
 	ColumnTarget:    "目标",
@@ -328,6 +330,7 @@ var englishSessionLogs = SessionLogsMessages{
 	ReasonTrackingOff:     "Recording stopped",
 	ReasonProcessRestart:  "Interrupted by a restart",
 	ReasonUnknown:         "Reason unavailable",
+	ReasonSessionEnded:    "The server ended the session",
 
 	ListScroll:      "Session log list",
 	ColumnTarget:    "Target",

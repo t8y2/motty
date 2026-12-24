@@ -118,7 +118,7 @@ func (w *sftpWindow) loadContainerMenu(side int, tab *sftpPaneTab) {
 	go func() {
 		ctx, cancel := context.WithTimeout(ctxBase, remoteTimeout)
 		defer cancel()
-		runner := remotetools.ForSystem(commandRunnerFor(&source), system)
+		runner := remotetools.ForContainerTool(commandRunnerFor(&source), system, source.host.ContainerTool)
 		runner = remotetools.ForContext(runner, dockerContext)
 		resolved, runtime, err := remotetools.ResolveEngine(ctx, runner)
 		var (

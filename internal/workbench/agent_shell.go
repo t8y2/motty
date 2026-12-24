@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"errors"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"motty/internal/ai/gate"
@@ -40,6 +41,7 @@ func (b *agentBackend) ShellSend(ctx context.Context, id string, input []byte) e
 	if !job.shell.Write(input) {
 		return errors.New("shell closed or its input queue is full")
 	}
+	job.touchLocked()
 	return nil
 }
 
@@ -67,6 +69,7 @@ func (j *agentJob) openShell(request, lifetime context.Context) error {
 	}
 	j.mu.Lock()
 	j.shell = shell
+	j.touchLocked()
 	j.mu.Unlock()
 	go j.readShell(lifetime, shell, wake)
 	return nil
@@ -77,12 +80,25 @@ func (j *agentJob) readShell(ctx context.Context, shell *sshconn.Shell, wake <-c
 	defer j.cancel()
 	defer j.entry.release()
 	defer shell.Close()
+	idle := j.backend.shellIdle()
+	timer := time.NewTimer(idle)
+	defer timer.Stop()
 	var buf []byte
 	for {
 		select {
 		case <-ctx.Done():
 			j.finish(sshconn.ErrCanceled, -1)
 			return
+		case <-timer.C:
+			j.mu.Lock()
+			remaining := idle - time.Since(j.lastActivity)
+			j.mu.Unlock()
+			if remaining <= 0 {
+				j.finish(errAgentShellIdle, -1)
+				return
+			}
+			timer.Reset(remaining)
+			continue
 		case <-wake:
 		case <-shell.Done():
 		}

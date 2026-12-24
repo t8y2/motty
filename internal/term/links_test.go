@@ -108,6 +108,113 @@ func TestOSC8LinksFollowCellEditingAndErase(t *testing.T) {
 	}
 }
 
+func TestPathLinksResolveThroughOwnerCheck(t *testing.T) {
+	terminal := New(64, 2, 4)
+	var checked []string
+	terminal.SetPathLink(func(raw string) (string, bool) {
+		checked = append(checked, raw)
+		if strings.HasPrefix(raw, "/tmp/") {
+			return raw, true
+		}
+		return "", false
+	})
+	text := "ok /tmp/compact-avatar.png, /model and http://example.test/a/b."
+	terminal.Write([]byte(text))
+	start := strings.Index(text, "/tmp/")
+	end := start + len("/tmp/compact-avatar.png")
+	urlStart := strings.Index(text, "http://")
+	urlEnd := urlStart + len("http://example.test/a/b")
+	links, truncated := terminal.Links(nil, 16)
+	want := []Link{
+		{Start: BufferPosition{Line: 0, Column: start}, End: BufferPosition{Line: 0, Column: end}, Target: "/tmp/compact-avatar.png"},
+		{Start: BufferPosition{Line: 0, Column: urlStart}, End: BufferPosition{Line: 0, Column: urlEnd}, Target: "http://example.test/a/b"},
+	}
+	if truncated || !reflect.DeepEqual(links, want) {
+		t.Fatalf("Links() = %+v truncated=%t, want %+v", links, truncated, want)
+	}
+	for _, raw := range checked {
+		if strings.Contains(raw, "example.test") || strings.Contains(raw, "/a/b") {
+			t.Fatalf("URL text was offered as a file path: %q", raw)
+		}
+	}
+}
+
+func TestPathLinksFollowSoftWrapsSuffixesAndRejectGlobs(t *testing.T) {
+	terminal := New(10, 8, 0)
+	terminal.SetPathLink(func(raw string) (string, bool) {
+		switch raw {
+		case "/tmp/a.go:12:3":
+			return "/tmp/a.go", true
+		case "~/notes/todo.md":
+			return "/home/me/notes/todo.md", true
+		}
+		return "", false
+	})
+	terminal.Write([]byte("see /tmp/a.go:12:3 and ~/notes/todo.md and /tmp/*.png end"))
+	links, truncated := terminal.Links(nil, 16)
+	if truncated || len(links) != 2 {
+		t.Fatalf("Links() = %+v truncated=%t, want two path links", links, truncated)
+	}
+	if links[0].Target != "/tmp/a.go" || links[0].End.Line <= links[0].Start.Line {
+		t.Fatalf("soft-wrapped path link = %+v, want it to cross rows", links[0])
+	}
+	if links[1].Target != "/home/me/notes/todo.md" {
+		t.Fatalf("home-relative path link = %+v", links[1])
+	}
+	if link, ok, _ := terminal.LinksAt(links[0].Start); !ok || link != links[0] {
+		t.Fatalf("LinksAt(%v) = %+v ok=%t, want %+v", links[0].Start, link, ok, links[0])
+	}
+}
+
+func TestLinkDetectionOffKeepsExplicitLinks(t *testing.T) {
+	terminal := New(64, 4, 8)
+	resolved := false
+	terminal.SetPathLink(func(raw string) (string, bool) {
+		resolved = true
+		return raw, true
+	})
+	text := "see https://example.test/a and /tmp/two/three "
+	terminal.Write([]byte(text + "\x1b]8;;https://marked.test/m\x07marked\x1b]8;;\x07\r\n"))
+	terminal.SetLinkDetection(false)
+	links, truncated := terminal.Links(nil, 16)
+	want := []Link{{
+		Start:  BufferPosition{Line: 0, Column: len(text)},
+		End:    BufferPosition{Line: 0, Column: len(text) + len("marked")},
+		Target: "https://marked.test/m",
+	}}
+	if truncated || !reflect.DeepEqual(links, want) {
+		t.Fatalf("Links() with detection off = %+v truncated=%t, want %+v", links, truncated, want)
+	}
+	if _, ok, _ := terminal.LinksAt(BufferPosition{Line: 0, Column: strings.Index(text, "https")}); ok {
+		t.Fatal("LinksAt found an auto-detected URL with detection off")
+	}
+	if _, ok, _ := terminal.LinksAt(BufferPosition{Line: 0, Column: strings.Index(text, "/tmp")}); ok {
+		t.Fatal("LinksAt found an auto-detected path with detection off")
+	}
+	if link, ok, _ := terminal.LinksAt(BufferPosition{Line: 0, Column: len(text) + 1}); !ok || link != want[0] {
+		t.Fatalf("LinksAt explicit link with detection off = %+v ok=%t, want %+v", link, ok, want[0])
+	}
+	if resolved {
+		t.Fatal("detection off still ran the path resolver")
+	}
+	terminal.SetLinkDetection(true)
+	links, truncated = terminal.Links(nil, 16)
+	if truncated || len(links) != 3 || !resolved {
+		t.Fatalf("Links() after enabling detection = %+v truncated=%t resolved=%t, want three links", links, truncated, resolved)
+	}
+}
+
+func TestOSC8LinkOverridesPathText(t *testing.T) {
+	terminal := New(40, 2, 0)
+	terminal.SetPathLink(func(raw string) (string, bool) { return raw, true })
+	terminal.Write([]byte("\x1b]8;;https://target.test/a\x07/tmp/file.txt\x1b]8;;\x07"))
+	links, truncated := terminal.Links(nil, 4)
+	want := []Link{{Start: BufferPosition{Line: 0, Column: 0}, End: BufferPosition{Line: 0, Column: 13}, Target: "https://target.test/a"}}
+	if truncated || !reflect.DeepEqual(links, want) {
+		t.Fatalf("Links() = %+v truncated=%t, want %+v", links, truncated, want)
+	}
+}
+
 func TestLinksRetainedTerminalText(t *testing.T) {
 	tests := []struct {
 		name       string

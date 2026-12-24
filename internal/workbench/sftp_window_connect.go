@@ -12,7 +12,7 @@ import (
 // opens a new tab (reusing any live terminal connection to that host when
 // present, or dialing an owned SSH connection).
 func (state *State) openHostSFTPWindow(host Host) {
-	if !host.isSSH() || host.bootTerminal() || host.ID == localHostID || state.terminalOnly {
+	if !host.fileEndpoint() || state.terminalOnly {
 		return
 	}
 	useWindow := state.sftpWorkspaceDetached() || state.moduleDefaultDetached(moduleSFTPWorkspace)
@@ -63,15 +63,24 @@ func (tab *sftpPaneTab) dialOwned(automatic bool) {
 		s.conn.Cancel()
 		s.conn = nil
 	}
+	s.shared = false
 	if state.modalSession == s.ID {
 		state.closeModal()
 	}
-	s.phase, s.version, s.answered, s.prompt, s.otpSent, s.passwordSaveChoice = sshconn.PhaseConnecting, 0, 0, 0, nil, false
+	s.phase, s.version, s.answered, s.prompt, s.otpSent = sshconn.PhaseConnecting, 0, 0, 0, nil
+	s.passwordSaveChoice = passwordSaveChoice{}
 	s.attempt, s.round, s.exchange, s.seenExchange, s.factorAccepted = 0, 0, 0, 0, false
 	s.questions, s.role = nil, sshconn.EndpointTarget
 	s.err, s.hostKey, s.identity = nil, sshconn.HostKeyInfo{}, ""
 	s.pendingSecretName, s.pendingSecretValue = "", ""
 	s.endpoint = sshconn.Endpoint{Host: s.host.Address, Port: s.host.Port, User: state.login(s.host)}
+	if s.host.Protocol == protocolFTP {
+		s.conn = state.newFTPConn(s.host, state.notifyFor(s))
+		s.relay.set(w.invalidate)
+		state.pumpSFTPConnections()
+		w.invalidate()
+		return
+	}
 	s.freezeDialedSSHPolicy(s.host)
 	config, valid := state.sshConfigFor(s, s.host)
 	if !valid {
@@ -79,8 +88,9 @@ func (tab *sftpPaneTab) dialOwned(automatic bool) {
 		w.invalidate()
 		return
 	}
-	if state.shareConnections == shareConnectionsOn {
+	if state.shareConnections == shareConnectionsOn && !s.fileConnectionSeparate {
 		s.conn, _ = state.shareFrom(s, s.host, 0)
+		s.shared = s.conn != nil
 	}
 	if s.conn == nil {
 		s.conn = state.options.Dial(config)
@@ -90,6 +100,36 @@ func (tab *sftpPaneTab) dialOwned(automatic bool) {
 	}
 	state.pumpSFTPConnections()
 	w.invalidate()
+}
+
+// recoverOwnedFrom restores a dropped file tab when its host's terminal comes
+// back. The file tab keeps ownership of its lease or its independent transport.
+func (tab *sftpPaneTab) recoverOwnedFrom(source *Session) {
+	if tab.closed || !tab.ownsConnection || tab.hostID == 0 || tab.hostID != source.HostID {
+		return
+	}
+	state, s := tab.owner.owner, &tab.session
+	if s.conn == nil || s.host.linkOrigin != 0 || source.host.linkOrigin != 0 ||
+		s.Address != source.Address || !s.sameSSHPolicy(source) {
+		return
+	}
+	status := s.conn.Status()
+	if status.Phase != sshconn.PhaseClosed || !errors.Is(status.Err, sshconn.ErrDisconnected) {
+		return
+	}
+	if state.shareConnections != shareConnectionsOn || s.fileConnectionSeparate {
+		tab.dialOwned(true)
+		return
+	}
+	// Match the dialed account, route and authentication policy. A saved host
+	// may have been edited before the terminal connected again.
+	conn, _ := state.shareFrom(s, s.host, source.ID)
+	if conn == nil {
+		return
+	}
+	s.conn.Cancel()
+	s.conn, s.shared = conn, true
+	s.phase, s.version = sshconn.PhaseConnecting, 0
 }
 
 func (state *State) raiseSFTPAuthentication(session *Session) {

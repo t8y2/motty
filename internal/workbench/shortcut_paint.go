@@ -47,6 +47,14 @@ func (state *State) shortcutActionLabel(action shortcutAction) string {
 		return messages.PaneSplitHorizontal
 	case shortcutPaneSplitVertical:
 		return messages.PaneSplitVertical
+	case shortcutPaneResizeLeft:
+		return messages.PaneResize + " ←"
+	case shortcutPaneResizeRight:
+		return messages.PaneResize + " →"
+	case shortcutPaneResizeUp:
+		return messages.PaneResize + " ↑"
+	case shortcutPaneResizeDown:
+		return messages.PaneResize + " ↓"
 	case shortcutPaneMaximize:
 		return messages.PaneMaximizeToggle
 	case shortcutPaneClose:
@@ -69,6 +77,8 @@ func (state *State) shortcutActionLabel(action shortcutAction) string {
 		return messages.History.Title
 	case shortcutClearScreen:
 		return messages.ShortcutClearScreen
+	case shortcutWordWrap:
+		return messages.Tools.MenuWordWrap
 	case shortcutCompletion:
 		return messages.Completion.Open
 	case shortcutSnippetPicker:
@@ -109,7 +119,12 @@ func (state *State) clickShortcutCapture(id gfx.ID) {
 			return
 		}
 		defaults := defaultShortcuts()
-		state.captureShortcut(gfx.KeyEvent{}, defaults.chords.Chord(state.shortcutCapture))
+		chord := defaults.chords.Chord(state.shortcutCapture)
+		if !chord.Valid() {
+			state.clearShortcut(state.shortcutCapture)
+			return
+		}
+		state.captureShortcut(gfx.KeyEvent{}, chord)
 	case hitShortcutCaptureDelete:
 		if state.globalShortcutCapture {
 			state.clearGlobalToggleShortcut()
@@ -173,7 +188,10 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 				page.toggleRow(messages.ShortcutsDesktopCommandCtrl, messages.ShortcutsDesktopCommandCtrlDesc, !state.desktopCommandCtrlOff, hitShortcutDesktopCtrl)
 				// What Command+C and the like reach the remote as, one chord a
 				// row, as the completion keys are listed below. The keys are key
-				// caps and stay as they are in every language.
+				// caps and stay as they are in every language. The rows share
+				// their names with the shortcuts below, which a search for them
+				// opens; the switch above is found by these words too.
+				page.unanchored = true
 				for _, pair := range state.desktopCommandCtrlKeys() {
 					page.line(pair.label, "", 180).Children(func() {
 						ui.Row().Items(ui.Center).Gap(6).Children(func() {
@@ -183,6 +201,7 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 						})
 					})
 				}
+				page.unanchored = false
 			})
 		}
 		page.group("", func() {

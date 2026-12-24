@@ -393,6 +393,67 @@ func TestSessionPointerSource(t *testing.T) {
 	}
 }
 
+// A server that sends no visible pointer, as x0vncserver can on a headless
+// display, keeps the local pointer visible when the host asks for it.
+func TestSessionShowLocalPointerWhenServerSendsNoVisibleCursor(t *testing.T) {
+	woken := make(chan struct{}, 16)
+	session, server := open(t, desktop.Options{Notify: func() { woken <- struct{}{} }, ShowLocalPointer: true})
+	defer session.Close()
+
+	kind, shape, version := session.PointerShape()
+	if kind != desktop.PointerSystem || version != 1 {
+		t.Fatalf("initial pointer = %v, version %d; want PointerSystem, version 1", kind, version)
+	}
+	select {
+	case <-woken:
+	case <-time.After(time.Second):
+		t.Fatal("no initial notify")
+	}
+	io.ReadFull(server, make([]byte, 10)) // first FramebufferUpdateRequest
+
+	// An empty 0x0 cursor.
+	empty := []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0x11}
+	server.Write(empty)
+	io.ReadFull(server, make([]byte, 10))
+	select {
+	case <-woken:
+	case <-time.After(time.Second):
+		t.Fatal("no notify after empty cursor")
+	}
+	kind, shape, version = session.PointerShape()
+	if kind != desktop.PointerSystem || version != 2 || shape.Width != 0 {
+		t.Fatalf("pointer after empty cursor = %v, shape %+v, version %d; want PointerSystem, zero shape, version 2", kind, shape, version)
+	}
+
+	// A 1x1 cursor whose pixel is transparent (mask 0).
+	transparent := []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0xff, 0xff, 0xff, 0x11, 1, 2, 3, 0, 0}
+	server.Write(transparent)
+	io.ReadFull(server, make([]byte, 10))
+	select {
+	case <-woken:
+	case <-time.After(time.Second):
+		t.Fatal("no notify after transparent cursor")
+	}
+	kind, shape, version = session.PointerShape()
+	if kind != desktop.PointerSystem || version != 3 || shape.Width != 0 {
+		t.Fatalf("pointer after transparent cursor = %v, shape %+v, version %d; want PointerSystem, zero shape, version 3", kind, shape, version)
+	}
+
+	// A cursor with an opaque pixel is still the server's own shape.
+	visible := []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0xff, 0xff, 0xff, 0x11, 4, 5, 6, 0, 0x80}
+	server.Write(visible)
+	io.ReadFull(server, make([]byte, 10))
+	select {
+	case <-woken:
+	case <-time.After(time.Second):
+		t.Fatal("no notify after visible cursor")
+	}
+	kind, shape, version = session.PointerShape()
+	if kind != desktop.PointerBitmap || version != 4 || shape.Width != 1 || shape.Height != 1 || !bytes.Equal(shape.BGRA, []byte{4, 5, 6, 255}) {
+		t.Fatalf("pointer after visible cursor = %v, shape %+v, version %d; want PointerBitmap 1x1 BGRA 4,5,6,255, version 4", kind, shape, version)
+	}
+}
+
 func TestSessionSendPointerDeduplicates(t *testing.T) {
 	session, server := open(t, desktop.Options{})
 	defer session.Close()
@@ -520,6 +581,55 @@ func TestClipboardSharingCanBeTurnedOffAndOn(t *testing.T) {
 	waitBell()
 	if text, ok := session.RemoteClipboard(); ok {
 		t.Fatalf("clipboard = %q after sharing was turned off again", text)
+	}
+}
+
+func TestClipboardSharingCanWaitForTheNextCopy(t *testing.T) {
+	session, server := open(t, desktop.Options{})
+	defer session.Close()
+	if err := server.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	read := func(n int) []byte {
+		t.Helper()
+		data := make([]byte, n)
+		if _, err := io.ReadFull(server, data); err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	read(10) // first update request
+	// ServerCutText with an eight-byte Extended Clipboard Caps message.
+	caps := []byte{3, 0, 0, 0, 0xff, 0xff, 0xff, 0xf8, 0x1f, 0, 0, 1, 0, 0, 0, 0}
+	if _, err := server.Write(caps); err != nil {
+		t.Fatal(err)
+	}
+	if reply := read(16); reply[0] != 6 || reply[8]&1 == 0 {
+		t.Fatalf("expected client capabilities, got %x", reply)
+	}
+
+	// The key is a barrier: a Peek before it would fetch an old copy
+	// and overwrite the local clipboard the user is about to paste.
+	session.mu.Lock()
+	session.remote, session.hasText = "queued before protection", true
+	session.mu.Unlock()
+	desktop.SetClipboardSharing(session, true, true)
+	if text, ok := session.RemoteClipboard(); ok {
+		t.Fatalf("protection kept queued clipboard %q", text)
+	}
+	if err := session.SendKey(desktop.KeyEvent{Rune: 'x', Down: true}); err != nil {
+		t.Fatal(err)
+	}
+	if key := read(8); key[0] != 4 || !session.clipboardShared() {
+		t.Fatalf("protected resume sent %x, sharing %v", key, session.clipboardShared())
+	}
+	desktop.SetClipboardSharing(session, false, true)
+	if session.clipboardShared() {
+		t.Fatal("turning sharing off did not take effect")
+	}
+	desktop.SetClipboardSharing(session, true, false)
+	if peek := read(12); peek[0] != 6 || binary.BigEndian.Uint32(peek[8:]) != 1<<26 {
+		t.Fatalf("ordinary resume must still ask for the clipboard, got %x", peek)
 	}
 }
 
@@ -687,6 +797,9 @@ func appleDisplayInfoUpdate(width, height int, shown uint32, displays ...appleDi
 func TestAppleDisplaySelection(t *testing.T) {
 	session, server := open(t, desktop.Options{})
 	defer session.Close()
+	if session.CommandPastes() {
+		t.Fatal("a server that has not identified itself as a Mac pastes with Command+V")
+	}
 	read := func(n int) []byte {
 		buffer := make([]byte, n)
 		server.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -710,6 +823,9 @@ func TestAppleDisplaySelection(t *testing.T) {
 	}
 	if session.ShownScreen() != 0 || !session.ViewRegion().Empty() {
 		t.Fatalf("shown = %d, view = %v, want all displays together", session.ShownScreen(), session.ViewRegion())
+	}
+	if !session.CommandPastes() {
+		t.Fatal("macOS Screen Sharing's displays were not recognized for Command+V")
 	}
 	// Choosing the second display asks the Mac for it alone.
 	if err := session.SelectScreen(20); err != nil {
@@ -779,5 +895,58 @@ func TestViewChosenBeforeTheFirstUpdateHolds(t *testing.T) {
 			t.Fatal("the picture never became the chosen region")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestSendTextSendsShiftTabAndLineBreaks(t *testing.T) {
+	session, server := open(t, desktop.Options{})
+	defer session.Close()
+	if err := session.SendText("_$A+\t-\r\n中\rX"); err != nil {
+		t.Fatal(err)
+	}
+	want := []struct {
+		down bool
+		sym  uint32
+	}{
+		{true, 0xffe1}, {true, 0x5f}, {false, 0x5f}, {false, 0xffe1},
+		{true, 0xffe1}, {true, 0x24}, {false, 0x24}, {false, 0xffe1},
+		{true, 0xffe1}, {true, 0x41}, {false, 0x41}, {false, 0xffe1},
+		{true, 0xffe1}, {true, 0x2b}, {false, 0x2b}, {false, 0xffe1},
+		{true, 0xff09}, {false, 0xff09},
+		{true, 0x2d}, {false, 0x2d},
+		{true, 0xff0d}, {false, 0xff0d},
+		{true, 0x01004e2d}, {false, 0x01004e2d},
+		{true, 0xff0d}, {false, 0xff0d},
+		{true, 0xffe1}, {true, 0x58}, {false, 0x58}, {false, 0xffe1},
+	}
+	server.SetReadDeadline(time.Now().Add(5 * time.Second))
+	next := func() (down bool, sym uint32) {
+		t.Helper()
+		for {
+			var kind [1]byte
+			if _, err := io.ReadFull(server, kind[:]); err != nil {
+				t.Fatal(err)
+			}
+			if kind[0] == 3 { // a FramebufferUpdateRequest the session sent on its own
+				if _, err := io.ReadFull(server, make([]byte, 9)); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			var rest [7]byte
+			if _, err := io.ReadFull(server, rest[:]); err != nil {
+				t.Fatal(err)
+			}
+			if kind[0] != 4 {
+				t.Fatalf("client message type %d, want a KeyEvent", kind[0])
+			}
+			return rest[0] == 1, binary.BigEndian.Uint32(rest[3:])
+		}
+	}
+	for index, want := range want {
+		down, sym := next()
+		if down != want.down || sym != want.sym {
+			t.Fatalf("key event %d = down %v sym %#x, want down %v sym %#x", index, down, sym, want.down, want.sym)
+		}
 	}
 }

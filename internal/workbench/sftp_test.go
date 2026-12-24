@@ -8,8 +8,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1146,6 +1148,230 @@ func TestSFTPUploadKeepsAnErrorWhenAnotherFolderIsQueued(t *testing.T) {
 	state.Click(hitSFTPUploadDirectory)
 	if len(view.transfers) != 1 || !strings.Contains(view.errorText, "📁") {
 		t.Fatalf("queued %d transfers, error = %q", len(view.transfers), view.errorText)
+	}
+}
+
+// Opening the source is after the worker's initial destination check.
+type changingDownloadRemote struct {
+	*workbenchSFTPRemote
+	change func() error
+}
+
+func (r *changingDownloadRemote) OpenTransferFile(name string, flags int) (sftpclient.TransferFile, error) {
+	if r.change != nil {
+		err := r.change()
+		r.change = nil
+		if err != nil {
+			return nil, err
+		}
+	}
+	return r.workbenchSFTPRemote.OpenTransferFile(name, flags)
+}
+
+// Exercise the picked-file policy on every platform without a native picker.
+// The local file disappears after approval, while the worker reads the source.
+func TestSFTPPickedDownloadRemovedDuringTransfer(t *testing.T) {
+	for _, choice := range []string{"cancel", "skip", "recreate", "occupied again"} {
+		t.Run(choice, func(t *testing.T) {
+			state, session, _, remote := openTestSFTP(t)
+			view := session.files
+			dst := filepath.Join(t.TempDir(), "custom.txt")
+			if err := os.WriteFile(dst, []byte("original"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			source := &changingDownloadRemote{workbenchSFTPRemote: remote, change: func() error { return os.Remove(dst) }}
+			view.worker.Close()
+			view.worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) { return source, nil }, nil)
+			state.queueSFTPDownloads(view, []sftpDownloadRequest{{
+				view: view, remoteDir: view.path, entry: sftpclient.Entry{Name: "notes.txt"},
+				localPath: dst, target: &sftpclient.DownloadTarget{},
+			}})
+			state.Click(hitSFTPDialogReplace)
+			waitConflict := func() {
+				t.Helper()
+				waitSFTP(t, state, session, func(v *sftpView) bool { return state.transferConflictView() == v })
+			}
+			waitConflict()
+			canvas, texts := paintedTexts(state)
+			m := state.messages.Transfers
+			if !contains(texts, m.DestinationRemoved) || !contains(texts, fmt.Sprintf(m.RecreateFmt, filepath.Base(dst))) ||
+				!contains(texts, m.Recreate) || !hasHit(canvas, hitTransferConflictCancel) {
+				t.Fatalf("unexpected prompt for a deleted file: %v", texts)
+			}
+			switch choice {
+			case "cancel":
+				state.Click(hitTransferConflictCancel)
+				if _, err := os.Lstat(dst); !os.IsNotExist(err) || state.transferConflictView() != nil {
+					t.Fatalf("cancel should leave the destination absent: %v", err)
+				}
+			case "skip":
+				state.Click(hitTransferConflictCancel)
+				state.transfers.open, state.transfers.compact = true, false
+				skip := hitTransfersSkip.At(state.transfers.entries[0].id)
+				canvas, _ := paintedTexts(state)
+				if !hasHit(canvas, skip) {
+					t.Fatal("missing skip action")
+				}
+				state.Click(skip)
+				waitSFTP(t, state, session, func(v *sftpView) bool {
+					return v.transfers[0].State == sftpclient.TransferCompleted || state.transferConflictView() != nil
+				})
+				entry := state.transfers.entries[0]
+				if view.status != m.Skipped || entry.status != m.Skipped || transferCanReveal(entry.snapshot) || state.transferConflictView() != nil {
+					t.Fatalf("skip: status=%q row=%q conflict=%v", view.status, entry.status, entry.snapshot.Conflict)
+				}
+				if _, err := os.Lstat(dst); !os.IsNotExist(err) {
+					t.Fatalf("skip should leave the destination absent: %v", err)
+				}
+			case "recreate":
+				state.Click(hitTransferConflictReplace)
+				waitSFTP(t, state, session, func(v *sftpView) bool {
+					return len(v.transfers) == 1 && v.transfers[0].State == sftpclient.TransferCompleted
+				})
+				if got, err := os.ReadFile(dst); err != nil || string(got) != "hello world" {
+					t.Fatalf("recreated file = %q, %v", got, err)
+				}
+			case "occupied again":
+				if err := os.WriteFile(dst, []byte("another file"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				state.Click(hitTransferConflictReplace)
+				waitConflict()
+				_, texts = paintedTexts(state)
+				if !contains(texts, state.messages.Transfers.ConflictTitle) {
+					t.Fatalf("expected a fresh overwrite decision: %v", texts)
+				}
+				if got, err := os.ReadFile(dst); err != nil || string(got) != "another file" {
+					t.Fatalf("recreation replaced a new file: %q, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
+// Supply the Windows Save As selection directly so other platforms can
+// exercise the same decisions with real links, without a native picker.
+func TestSFTPSaveAsFileSymlink(t *testing.T) {
+	for _, choice := range []string{"keep both", "cancel", "replace", "link takes numbered copy"} {
+		t.Run(choice, func(t *testing.T) {
+			dir := t.TempDir()
+			original := filepath.Join(dir, "source.txt")
+			picked := filepath.Join(dir, "report.txt")
+			first := filepath.Join(dir, "report (1).txt")
+			second := filepath.Join(dir, "report (2).txt")
+			if err := os.WriteFile(original, []byte("local"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(original, picked); err != nil {
+				if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) { // ERROR_PRIVILEGE_NOT_HELD
+					t.Skipf("cannot create a symlink: %v", err)
+				}
+				t.Fatal(err)
+			}
+			state, session, _, remote := openTestSFTP(t)
+			view := session.files
+			if choice == "link takes numbered copy" {
+				source := &changingDownloadRemote{workbenchSFTPRemote: remote, change: func() error { return os.Symlink(original, first) }}
+				view.worker.Close()
+				view.worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) { return source, nil }, nil)
+			}
+			state.queueSFTPDownloads(view, []sftpDownloadRequest{{
+				view: view, remoteDir: view.path, entry: sftpclient.Entry{Name: "notes.txt"},
+				localPath: picked, target: &sftpclient.DownloadTarget{},
+			}})
+			canvas, _ := paintedTexts(state)
+			if !hasHit(canvas, hitSFTPDialogCancel) || !hasHit(canvas, hitSFTPDialogReplace) || !hasHit(canvas, hitSFTPDialogSubmit) {
+				t.Fatalf("missing conflict choices: %q", view.errorText)
+			}
+			checkLink := func(name string) {
+				t.Helper()
+				if got, err := os.Readlink(name); err != nil || got != original {
+					t.Fatalf("link = %q, %v", got, err)
+				}
+			}
+			checkFile := func(name, want string) {
+				t.Helper()
+				if got, err := os.ReadFile(name); err != nil || string(got) != want {
+					t.Fatalf("%s = %q, %v", name, got, err)
+				}
+			}
+			switch choice {
+			case "keep both":
+				// Another file claims (1) while the prompt is open.
+				if err := os.WriteFile(first, []byte("taken"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				state.Click(hitSFTPDialogSubmit)
+				waitSFTP(t, state, session, func(v *sftpView) bool {
+					return len(v.transfers) == 1 && v.transfers[0].State == sftpclient.TransferCompleted
+				})
+				checkFile(first, "taken")
+				checkFile(second, "hello world")
+			case "cancel", "replace":
+				want := ""
+				if choice == "cancel" {
+					state.Click(hitSFTPDialogCancel)
+				} else {
+					state.Click(hitSFTPDialogReplace)
+					want = fmt.Sprintf(state.messages.SFTPErrorFmt, state.messages.SFTPErrDownloadSymlink)
+				}
+				if _, err := os.Lstat(first); !os.IsNotExist(err) || len(view.transfers) != 0 || view.errorText != want {
+					t.Fatalf("unexpected transfer or error: %v %q", view.transfers, view.errorText)
+				}
+			case "link takes numbered copy":
+				state.Click(hitSFTPDialogSubmit)
+				msg := state.messages.SFTPErrDownloadSymlink
+				wantError := fmt.Sprintf(state.messages.SFTPErrorFmt, msg)
+				waitSFTP(t, state, session, func(v *sftpView) bool {
+					return len(v.transfers) == 1 && v.transfers[0].State == sftpclient.TransferFailed && v.errorText == wantError
+				})
+				checkLink(first)
+				if view.errorText != wantError || state.transfers.entries[0].snapshot.Error != msg {
+					t.Fatalf("panel %q, row %q", view.errorText, state.transfers.entries[0].snapshot.Error)
+				}
+			}
+			checkLink(picked)
+			checkFile(original, "local")
+			if view.dialog != sftpDialogNone || state.transferConflictView() != nil {
+				t.Fatal("unexpected second prompt")
+			}
+		})
+	}
+}
+
+func TestSFTPSaveAsKeepsBothWithoutANativeOverwritePrompt(t *testing.T) {
+	for _, directory := range []string{"", "invalid-relative-directory"} {
+		t.Run("directory="+directory, func(t *testing.T) {
+			state, session, _, _ := openTestSFTP(t)
+			view := session.files
+			state.sftpDownloadDirectory = directory
+			dir := t.TempDir()
+			target := filepath.Join(dir, "chosen.txt")
+			if err := os.WriteFile(target, []byte("local"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var picker app.SaveFileOptions
+			state.options.SaveFile = func(options app.SaveFileOptions) (string, error) {
+				picker = options
+				return target, nil
+			}
+			clickSFTPRow(t, state, view, "notes.txt")
+			state.Click(hitSFTPDownload)
+			if picker.ApplicationHandlesOverwrite != (runtime.GOOS == "windows") ||
+				view.dialog != sftpDialogDownloadConflict || view.downloadConflictName != "chosen.txt" || len(view.transfers) != 0 {
+				t.Fatalf("picker=%+v dialog=%v conflict=%q transfers=%v", picker, view.dialog, view.downloadConflictName, view.transfers)
+			}
+			state.Click(hitSFTPDialogSubmit)
+			waitSFTP(t, state, session, func(v *sftpView) bool {
+				return len(v.transfers) == 1 && v.transfers[0].State == sftpclient.TransferCompleted
+			})
+			if data, err := os.ReadFile(target); err != nil || string(data) != "local" {
+				t.Fatalf("original = %q, %v", data, err)
+			}
+			if data, err := os.ReadFile(filepath.Join(dir, "chosen (1).txt")); err != nil || string(data) != "hello world" {
+				t.Fatalf("numbered copy = %q, %v", data, err)
+			}
+		})
 	}
 }
 
@@ -2740,6 +2966,71 @@ func TestSFTPLocateFromTerminalToolbarAndBackgroundMenu(t *testing.T) {
 	rt.view.sftpFolder.clearSelection()
 	if _, ok := findMenuRow(state.sftpMenuRows(&rt.session, rt.view), hitSFTPMenuLocateFromTerminal); ok {
 		t.Fatal("dual-pane SFTP workspace should not show locate-from-terminal in context menu")
+	}
+}
+
+func TestSFTPLocateTerminalBackgroundMenu(t *testing.T) {
+	state, session, fake, remote := openTestSFTP(t)
+	shell := fake.shell(t)
+	view := session.files
+	row := func() (components.ContextMenuItem, bool) {
+		rows := state.sftpMenuRows(session, view)
+		for i := range rows.count {
+			entry := rows.entry(i)
+			if !entry.separator && entry.item.ID == hitSFTPMenuLocateTerminal {
+				return entry.item, true
+			}
+		}
+		return components.ContextMenuItem{}, false
+	}
+	view.sftpFolder.clearSelection()
+	if item, ok := row(); !ok || item.Disabled || item.Label != state.messages.Tools.FilesLocateTerminal {
+		t.Fatalf("remote background locate = %+v, present %v", item, ok)
+	}
+	if action, ok := sftpMenuAction(hitSFTPMenuLocateTerminal); !ok || action != hitSFTPLocateTerminal {
+		t.Fatalf("menu action = %v, present %v", action, ok)
+	}
+	clickSFTPRow(t, state, view, "notes.txt")
+	if _, ok := row(); ok {
+		t.Fatal("locate should not appear on a selected file")
+	}
+	view.sftpFolder.clearSelection()
+	view.local = true
+	if _, ok := row(); ok {
+		t.Fatal("locate should not appear on an SSH session's local pane")
+	}
+	view.local = false
+	view.detached = &sftpWindow{}
+	if _, ok := row(); ok {
+		t.Fatal("locate should not appear in a detached file window")
+	}
+	view.detached = nil
+	session.host.System = sshconn.SystemWindows
+	if item, ok := row(); !ok || !item.Disabled {
+		t.Fatalf("Windows host locate = %+v, present %v", item, ok)
+	}
+	session.host.System = sshconn.SystemUnknown
+	state.sftpFollowOff = true
+	state.sftpTerminalFollow = false
+	state.navigateSFTPDirectory(view, "/home/test/docs")
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy && v.path == "/home/test/docs" })
+	view.sftpFolder.clearSelection()
+	seedIdlePrompt(t, state, session, shell)
+	reads := remote.readCount(view.path)
+	state.sftpMenu = sftpMenu{open: true, session: session.ID, at: gfx.Point{X: 100, Y: 100}}
+	clickPageMenuRow(t, state, state.messages.Tools.FilesLocateTerminal)
+	if got := folderSyncInput(shell); got != "" {
+		t.Fatalf("cd ran before fresh validation: %q", got)
+	}
+	waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy })
+	if got := folderSyncInput(shell); got != "builtin cd -- '/home/test/docs'\r" {
+		t.Fatalf("terminal input = %q", got)
+	}
+	if remote.readCount(view.path) != reads+1 || view.terminalPath != "" || state.sftpTerminalFollow || !state.sftpFollowOff {
+		t.Fatal("menu did not perform a single fresh locate without changing follow settings")
+	}
+	if state.sftpMenu.open {
+		t.Fatal("choosing locate left the context menu open")
 	}
 }
 

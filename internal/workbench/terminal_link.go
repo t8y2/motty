@@ -35,6 +35,26 @@ func terminalLinkShortcut(modifiers gfx.Modifiers) bool {
 	return modifiers == keymap.Primary
 }
 
+// setTerminalLinkDetection toggles automatic detection of web addresses and
+// file paths in terminal output. Every live terminal drops the link it showed,
+// and existing and future terminals read the new value.
+func (state *State) setTerminalLinkDetection(on bool) bool {
+	off := !on
+	if state.terminalLinkDetectionOff == off {
+		return false
+	}
+	state.terminalLinkDetectionOff = off
+	for index := range state.sessions {
+		session := &state.sessions[index]
+		if session.term == nil || session.term.screen == nil {
+			continue
+		}
+		session.term.screen.SetLinkDetection(on)
+		session.term.links.clear()
+	}
+	return true
+}
+
 // terminalLinks tracks the link under the pointer. Detection stays dormant
 // until pointer interaction asks for it, and then looks at the soft-wrapped
 // group under the pointer, not the whole scrollback: a hover over a busy
@@ -54,7 +74,7 @@ type terminalLinks struct {
 func (links *terminalLinks) hover(screen *term.Terminal, position term.BufferPosition) bool {
 	version := screen.Version()
 	if links.version == version {
-		if links.hasHover && terminalLinkContains(links.hovered, position) {
+		if links.hasHover && links.hovered.Contains(position) {
 			return false
 		}
 		if links.empty && links.emptyLine == position.Line {
@@ -107,14 +127,6 @@ func (links *terminalLinks) hoveredLink(screen *term.Terminal) (term.Link, bool)
 		return term.Link{}, false
 	}
 	return links.hovered, true
-}
-
-func terminalLinkContains(link term.Link, position term.BufferPosition) bool {
-	return !terminalBufferPositionLess(position, link.Start) && terminalBufferPositionLess(position, link.End)
-}
-
-func terminalBufferPositionLess(left, right term.BufferPosition) bool {
-	return left.Line < right.Line || left.Line == right.Line && left.Column < right.Column
 }
 
 func terminalLinkPosition(screen *term.Terminal, position term.Position) term.BufferPosition {

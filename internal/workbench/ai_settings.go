@@ -87,6 +87,7 @@ var (
 	hitAISetClearHistory   = tree.ID(aiSettingsHits, "ai-set-clear-history")
 	hitAISetMCPEnabled     = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
 	hitAISetMCPPort        = tree.ID(aiSettingsHits, "ai-set-mcp-port")
+	hitAISetMCPListenHost  = tree.ID(aiSettingsHits, "ai-set-mcp-listen-host")
 	hitAISetMCPCopyEntry   = tree.ID(aiSettingsHits, "ai-set-mcp-copy-entry")
 	hitAISetMCPCopy        = tree.ID(aiSettingsHits, "ai-set-mcp-copy")
 	hitAISetMCPCopyURL     = tree.ID(aiSettingsHits, "ai-set-mcp-copy-url")
@@ -228,28 +229,33 @@ type aiSettingsUI struct {
 	loginID     string
 	loginDevice bool
 
-	selected        string // provider whose models are listed
-	modelsExpanded  bool   // show all filtered models
-	modelFilter     aiModelFilter
-	modelSort       aiModelSort
-	modelSearch     text.Editor
-	modelSearchLast string
-	instructions    string
-	modelInput      text.Editor
-	stepsInput      text.Editor
-	mcpPortInput    text.Editor
-	agentCmdInput   text.Editor
+	selected       string // provider whose models are listed
+	modelsExpanded bool   // show all filtered models
+	// modelsStacked says the last paint put the models' filter and sort on
+	// rows of their own, the page being too narrow for both on one.
+	modelsStacked      bool
+	modelFilter        aiModelFilter
+	modelSort          aiModelSort
+	modelSearch        text.Editor
+	modelSearchLast    string
+	instructions       string
+	modelInput         text.Editor
+	stepsInput         text.Editor
+	mcpPortInput       text.Editor
+	mcpListenHostInput text.Editor
+	agentCmdInput      text.Editor
 	// Field handles are bound once before the page declares them.
-	modelSearchField, modelField, stepsField, mcpPortField, agentCmdField ui.Field
+	modelSearchField, modelField, stepsField, mcpPortField, mcpListenHostField, agentCmdField ui.Field
 	// stepsEditing says the step field is being typed into; the stored setting
 	// changes when the edit is committed.
-	stepsEditing        bool
-	mcpPortEditing      bool
-	agentCmdEditing     bool
-	defaultModelChoice  string
-	defaultModelKeys    []string
-	defaultModelOptions []aiDefaultModelChoice
-	targetLimitEdit     numberStepperEdit
+	stepsEditing         bool
+	mcpPortEditing       bool
+	mcpListenHostEditing bool
+	agentCmdEditing      bool
+	defaultModelChoice   string
+	defaultModelKeys     []string
+	defaultModelOptions  []aiDefaultModelChoice
+	targetLimitEdit      numberStepperEdit
 
 	probeResults    map[string]map[string]probe.Result
 	probeCancel     context.CancelFunc
@@ -276,6 +282,7 @@ type aiSettingsUI struct {
 	mcpClient          aiMCPClient
 	mcpVia             mcpVia // which client configuration the MCP page shows
 	mcpPortError       bool   // the port last typed was refused
+	mcpListenHostError bool   // the listen address last typed was refused
 	mcpPreviewLines    []string
 	agentClient        aiMCPClient
 	agentPreviewLines  []string
@@ -299,10 +306,12 @@ type aiSettingsUI struct {
 	importResult       aiImportResult
 
 	// The reasoning configuration dialog for a model.
-	reasoningModelName  string
-	reasoningProviderID string
-	reasoningMode       int // 0: Auto, 1: Enabled, 2: Disabled
-	reasoningPreset     int // 0: 3档(low,medium,high), 1: 6档(minimal..max), 2: 2档(default,high)
+	reasoningModelName   string
+	reasoningProviderID  string
+	reasoningMode        int    // 0: Auto, 1: Enabled, 2: Disabled
+	reasoningPreset      int    // 0: 3档(low,medium,high), 1: 6档(minimal..max), 2: 2档(default,high)
+	reasoningDefault     string // default level chosen in the dialog
+	reasoningAutoDefault string // saved auto-mode override of the edited model
 
 	// The form's fields share the editors the application reads. They are bound
 	// once, by the page that declares them.
@@ -328,11 +337,15 @@ func (state *State) aiSettingsVisible() bool {
 	return state.activeSection == sectionSettings && state.modal == modalNone
 }
 
-// aiSettingsOpened loads the assistant's choices when the page is opened, so
-// painting never touches the disk.
+// Only the assistant and MCP pages need these choices. On the web, opening
+// the store makes a synchronous relay request for each SQL statement.
 func (state *State) aiSettingsOpened() {
-	_, _ = state.aiStore()
 	state.ai.cfg.mcpPortError = false
+	state.ai.cfg.mcpListenHostError = false
+	if state.settingsCategory != settingsAssistant && state.settingsCategory != settingsMCP {
+		return
+	}
+	_, _ = state.aiStore()
 	if state.ai.cfg.agentProgram == "" {
 		state.ai.cfg.agentProgram = state.agentExecutable()
 		state.ai.cfg.agentDataDir = filepath.Dir(state.options.KnownHostsPath)
@@ -411,6 +424,13 @@ func newStepsInput(value string) text.Editor {
 func newMCPPortInput(value string) text.Editor {
 	var editor text.Editor
 	editor.Restrict(decimalDigit, 5)
+	editor.Insert(value)
+	return editor
+}
+
+func newMCPListenHostInput(value string) text.Editor {
+	var editor text.Editor
+	editor.Restrict(printableLine, 64)
 	editor.Insert(value)
 	return editor
 }
@@ -543,6 +563,36 @@ func (state *State) aiCommitMCPPort() {
 	state.aiPut("ai.mcp.fixed_port", value)
 }
 
+func (state *State) aiBeginMCPListenHostEdit() {
+	cfg := &state.ai.cfg
+	if cfg.mcpListenHostEditing {
+		return
+	}
+	cfg.mcpListenHostInput = newMCPListenHostInput(state.ai.settings.mcpListenHost)
+	cfg.mcpListenHostInput.SetSelection(text.Range{Start: 0, End: cfg.mcpListenHostInput.RuneCount()})
+	cfg.mcpListenHostEditing, cfg.mcpListenHostError = true, false
+}
+
+func (state *State) aiCommitMCPListenHost() {
+	cfg := &state.ai.cfg
+	if !cfg.mcpListenHostEditing {
+		return
+	}
+	cfg.mcpListenHostEditing = false
+	value := strings.TrimSpace(cfg.mcpListenHostInput.String())
+	cfg.mcpListenHostInput = newMCPListenHostInput("")
+	host, err := parseMCPListenHost(value)
+	if err != nil {
+		cfg.mcpListenHostError = true
+		return
+	}
+	cfg.mcpListenHostError = false
+	if host == state.ai.settings.mcpListenHost && state.ai.mcpError == "" {
+		return
+	}
+	state.aiPut("ai.mcp.listen_host", host)
+}
+
 func (state *State) aiSettingsClick(id gfx.ID) bool {
 	if !state.aiSettingsVisible() {
 		return false
@@ -550,12 +600,16 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	cfg := &state.ai.cfg
 	if tree.Within(id.Scope(), aiSettingsHits) {
 		cfg.clearedDone, cfg.copied, cfg.tokenReset, cfg.notice = false, aiCopyIdle, false, ""
-		// A refused port is said until the next press; a press that commits
-		// another refused one says it again just below.
+		// A refused port or listen address is said until the next press; a
+		// press that commits another refused one says it again just below.
 		cfg.mcpPortError = false
+		cfg.mcpListenHostError = false
 	}
 	if cfg.dialog == aiDialogNone && cfg.mcpPortEditing && id != hitAISetMCPPort {
 		state.aiCommitMCPPort()
+	}
+	if cfg.dialog == aiDialogNone && cfg.mcpListenHostEditing && id != hitAISetMCPListenHost {
+		state.aiCommitMCPListenHost()
 	}
 	if cfg.dialog == aiDialogNone && cfg.agentCmdEditing && id != hitAISetAgentCommand {
 		state.aiCommitAgentCommand()
@@ -663,6 +717,8 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		state.aiPut("ai.mcp.enabled", onOff(!state.ai.settings.mcpEnabled))
 	case id == hitAISetMCPPort:
 		state.aiBeginMCPPortEdit()
+	case id == hitAISetMCPListenHost:
+		state.aiBeginMCPListenHostEdit()
 	case id == hitAISetAgentCommand:
 		state.aiBeginAgentCommandEdit()
 	case id == hitAISetMCPTransferChoose:
@@ -672,11 +728,13 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case state.aiAgentClick(id):
 	case id == hitAISetMCPCopy || id == hitAISetMCPCopyEntry:
 		entry := id == hitAISetMCPCopyEntry
-		if !entry || cfg.mcpClient.serverPath() != "" {
+		if state.aiMCPLocalReady() && (!entry || cfg.mcpClient.serverPath() != "") {
 			state.aiCopyMCP(id, aiMCPConfig(cfg.mcpClient, state.aiMCPURL(), state.ai.mcpToken, entry))
 		}
 	case id == hitAISetMCPCopyURL:
-		state.aiCopyMCP(id, state.aiMCPURL())
+		if state.aiMCPLocalReady() {
+			state.aiCopyMCP(id, state.aiMCPURL())
+		}
 	case id == hitAISetMCPCopyToken:
 		state.aiCopyMCP(id, state.ai.mcpToken)
 	case id == hitAISetMCPReset:
@@ -843,6 +901,7 @@ func (state *State) aiCloseDialog() {
 	cfg.importResult = aiImportResult{}
 	cfg.reasoningModelName, cfg.reasoningProviderID = "", ""
 	cfg.reasoningMode, cfg.reasoningPreset = 0, 0
+	cfg.reasoningDefault, cfg.reasoningAutoDefault = "", ""
 }
 
 func (state *State) aiSettingsPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
@@ -868,6 +927,12 @@ func (state *State) aiSettingsPointer(event gfx.PointerEvent) (gfx.EventResult, 
 		(event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) {
 		state.aiBeginMCPPortEdit()
 		return gfx.EventResult{Focus: hitAISetMCPPort, FocusVisible: true, Handled: true, Repaint: true}, true
+	}
+	if state.aiSettingsVisible() && state.ai.cfg.dialog == aiDialogNone &&
+		event.Kind == gfx.PointerDown && event.Target == hitAISetMCPListenHost &&
+		(event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) {
+		state.aiBeginMCPListenHostEdit()
+		return gfx.EventResult{Focus: hitAISetMCPListenHost, FocusVisible: true, Handled: true, Repaint: true}, true
 	}
 	if state.aiSettingsVisible() && state.ai.cfg.dialog == aiDialogNone &&
 		event.Kind == gfx.PointerDown && event.Target == hitAISetAgentCommand &&
@@ -933,6 +998,22 @@ func (state *State) aiSettingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			case gfx.KeyEscape:
 				cfg.mcpPortEditing, cfg.mcpPortInput, cfg.mcpPortError = false, newMCPPortInput(""), false
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			}
+		}
+		if cfg.mcpListenHostEditing && event.Target != hitAISetMCPListenHost {
+			state.aiCommitMCPListenHost()
+		}
+		if cfg.mcpListenHostEditing && event.Target == hitAISetMCPListenHost {
+			if event.Key == gfx.KeyTab {
+				state.aiCommitMCPListenHost()
+			}
+			switch event.Key {
+			case gfx.KeyEnter:
+				state.aiCommitMCPListenHost()
+				return gfx.EventResult{Handled: true, Repaint: true}, true
+			case gfx.KeyEscape:
+				cfg.mcpListenHostEditing, cfg.mcpListenHostInput, cfg.mcpListenHostError = false, newMCPListenHostInput(""), false
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			}
 		}
@@ -1014,6 +1095,8 @@ func (state *State) aiSettingsEditor(hit gfx.ID) *text.Editor {
 		return &cfg.apiKey
 	case hit == hitAISetMCPPort:
 		return &cfg.mcpPortInput
+	case hit == hitAISetMCPListenHost:
+		return &cfg.mcpListenHostInput
 	case hit == hitAISetAgentCommand:
 		return &cfg.agentCmdInput
 	}
@@ -1931,7 +2014,7 @@ func (state *State) aiClearHistory() {
 
 const aiMCPClientFormat = "claude mcp add --transport http motty %s --header \"Authorization: Bearer %s\""
 
-// aiMCPURL is the address clients connect to.
+// aiMCPURL is the address local desktop clients connect to.
 func (state *State) aiMCPURL() string {
 	if state.ai.mcpAddr == "" {
 		return ""
@@ -1939,8 +2022,24 @@ func (state *State) aiMCPURL() string {
 	return "http://" + state.ai.mcpAddr + mcp.Path
 }
 
+// aiMCPRemoteURL is the non-loopback address shown separately for remote named
+// clients when listening beyond loopback.
+func (state *State) aiMCPRemoteURL() string {
+	if state.ai.mcpRemoteAddr == "" {
+		return ""
+	}
+	return "http://" + state.ai.mcpRemoteAddr + mcp.Path
+}
+
 func (state *State) aiMCPReady() bool {
-	return state.ai.settings.mcpEnabled && state.ai.mcpAddr != "" && state.ai.mcpToken != ""
+	return state.ai.settings.mcpEnabled && (state.ai.mcpAddr != "" || state.ai.mcpRemoteAddr != "") && state.ai.mcpToken != ""
+}
+
+// aiMCPLocalReady reports whether a loopback endpoint is available for local
+// desktop master-token clients. Explicit non-loopback single-NIC binds run
+// without a loopback endpoint and cannot accept the master token.
+func (state *State) aiMCPLocalReady() bool {
+	return state.aiMCPReady() && state.ai.mcpAddr != ""
 }
 
 func (state *State) aiCopyMCP(target gfx.ID, value string) {
@@ -2156,6 +2255,38 @@ func (state *State) aiProbeAllModels() {
 	}()
 }
 
+// aiReasoningPresetConfigs are the manual effort ranges a model can offer.
+var aiReasoningPresetConfigs = [...]store.ReasoningConfig{
+	{Levels: []string{reasoning.LevelLow, reasoning.LevelMedium, reasoning.LevelHigh}, Default: reasoning.LevelMedium},
+	{Levels: []string{reasoning.LevelMinimal, reasoning.LevelLow, reasoning.LevelMedium, reasoning.LevelHigh, reasoning.LevelXHigh, reasoning.LevelMax}, Default: reasoning.LevelMedium},
+	{Levels: []string{reasoning.LevelDefault, reasoning.LevelHigh}, Default: reasoning.LevelHigh},
+}
+
+// aiReasoningPresetIndex finds the preset matching a saved manual level set.
+func aiReasoningPresetIndex(levels []string) int {
+	for i := range aiReasoningPresetConfigs {
+		if slices.Equal(aiReasoningPresetConfigs[i].Levels, levels) {
+			return i
+		}
+	}
+	switch len(levels) {
+	case 6:
+		return 1
+	case 2:
+		return 2
+	}
+	return 0
+}
+
+// aiAutoReasoningDefault resolves the default effort of an auto-detected model:
+// the user's override when it is one of the inferred levels, else the inferred default.
+func aiAutoReasoningDefault(inferred *store.ReasoningConfig, override string) string {
+	if override != "" && slices.Contains(inferred.Levels, override) {
+		return override
+	}
+	return inferred.Default
+}
+
 // aiOpenModelReasoning 打开指定行模型的思考/推理努力配置对话框。
 func (state *State) aiOpenModelReasoning(row int) {
 	provider, model, ok := state.aiModelOnRow(row)
@@ -2165,23 +2296,26 @@ func (state *State) aiOpenModelReasoning(row int) {
 	cfg := &state.ai.cfg
 	cfg.reasoningProviderID = provider.ID
 	cfg.reasoningModelName = model.Name
+	cfg.reasoningDefault = ""
+	cfg.reasoningAutoDefault = model.ReasoningDefaultOverride
 
 	if model.ReasoningDisabled {
 		cfg.reasoningMode = 2 // Disabled
 		cfg.reasoningPreset = 0
 	} else if model.Reasoning != nil && len(model.Reasoning.Levels) > 0 {
 		cfg.reasoningMode = 1 // Enabled
-		switch len(model.Reasoning.Levels) {
-		case 6:
-			cfg.reasoningPreset = 1
-		case 2:
-			cfg.reasoningPreset = 2
-		default:
-			cfg.reasoningPreset = 0
+		cfg.reasoningPreset = aiReasoningPresetIndex(model.Reasoning.Levels)
+		preset := &aiReasoningPresetConfigs[cfg.reasoningPreset]
+		cfg.reasoningDefault = model.Reasoning.Default
+		if !slices.Contains(preset.Levels, cfg.reasoningDefault) {
+			cfg.reasoningDefault = preset.Default
 		}
 	} else {
 		cfg.reasoningMode = 0 // Auto
 		cfg.reasoningPreset = 0
+		if inferred := reasoning.InferReasoning(model.Name); inferred != nil && len(inferred.Levels) > 0 {
+			cfg.reasoningDefault = aiAutoReasoningDefault(inferred, model.ReasoningDefaultOverride)
+		}
 	}
 	cfg.dialog = aiDialogModelReasoning
 }
@@ -2195,31 +2329,29 @@ func (state *State) aiSaveModelReasoning() {
 	}
 	var (
 		reasoningCfg *store.ReasoningConfig
+		autoDefault  string
 		disabled     bool
 	)
 	switch cfg.reasoningMode {
 	case 0: // Auto (清除覆写，恢复代际与命名自动推断)
 		reasoningCfg = nil
 		disabled = false
+		if inferred := reasoning.InferReasoning(cfg.reasoningModelName); inferred != nil && len(inferred.Levels) > 0 &&
+			cfg.reasoningDefault != "" && cfg.reasoningDefault != inferred.Default && slices.Contains(inferred.Levels, cfg.reasoningDefault) {
+			autoDefault = cfg.reasoningDefault
+		}
 	case 1: // Enabled (手动强制开启)
 		disabled = false
-		switch cfg.reasoningPreset {
-		case 1:
-			reasoningCfg = &store.ReasoningConfig{
-				Levels:  []string{reasoning.LevelMinimal, reasoning.LevelLow, reasoning.LevelMedium, reasoning.LevelHigh, reasoning.LevelXHigh, reasoning.LevelMax},
-				Default: reasoning.LevelMedium,
-			}
-		case 2:
-			reasoningCfg = &store.ReasoningConfig{
-				Levels:  []string{reasoning.LevelDefault, reasoning.LevelHigh},
-				Default: reasoning.LevelHigh,
-			}
-		default:
-			reasoningCfg = &store.ReasoningConfig{
-				Levels:  []string{reasoning.LevelLow, reasoning.LevelMedium, reasoning.LevelHigh},
-				Default: reasoning.LevelMedium,
-			}
+		presetIdx := cfg.reasoningPreset
+		if presetIdx < 0 || presetIdx >= len(aiReasoningPresetConfigs) {
+			presetIdx = 0
 		}
+		preset := &aiReasoningPresetConfigs[presetIdx]
+		def := cfg.reasoningDefault
+		if !slices.Contains(preset.Levels, def) {
+			def = preset.Default
+		}
+		reasoningCfg = &store.ReasoningConfig{Levels: preset.Levels, Default: def}
 	case 2: // Disabled (强制禁用)
 		reasoningCfg = nil
 		disabled = true
@@ -2227,7 +2359,7 @@ func (state *State) aiSaveModelReasoning() {
 
 	db, err := state.aiStore()
 	if err == nil {
-		err = db.SetModelReasoning(cfg.reasoningProviderID, cfg.reasoningModelName, reasoningCfg, disabled)
+		err = db.SetModelReasoning(cfg.reasoningProviderID, cfg.reasoningModelName, reasoningCfg, autoDefault, disabled)
 	}
 	if err != nil {
 		cfg.formErr = err.Error()

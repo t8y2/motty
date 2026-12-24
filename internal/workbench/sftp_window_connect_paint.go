@@ -1,7 +1,10 @@
 package workbench
 
 import (
+	"crypto/tls"
+	"errors"
 	"fmt"
+	"motty/internal/ftpclient"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
@@ -53,11 +56,23 @@ func (w *sftpWindow) declarePaneConnecting(side int, tab *sftpPaneTab, bounds gf
 	}
 	if waiting {
 		detail = m.SFTPWindow.AuthenticationHint
+		if s.host.Protocol == protocolFTP {
+			detail = m.PasswordTitle
+		}
 	}
 	if failed {
 		title = m.HostStateFailed
 		if s.err != nil {
 			detail = s.err.Error()
+			if s.host.Protocol == protocolFTP {
+				var certificate *tls.CertificateVerificationError
+				switch {
+				case errors.As(s.err, &certificate):
+					detail = m.Tools.FTPCertificateError
+				case errors.Is(s.err, ftpclient.ErrNoTLS):
+					detail = m.Tools.FTPTLSUnavailable
+				}
+			}
 		}
 	}
 	ui.Column().Fill().Center().Pad(20).Background(state.sftpPaneListBg()).Children(func() {

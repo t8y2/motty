@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"motty/internal/ftpclient"
 	"runtime"
 	"slices"
 	"strconv"
@@ -24,10 +25,14 @@ var hostProtocolUiHits = tree.Feature("host-protocol-ui")
 var (
 	hitDialogViaSSH               = tree.ID(hostProtocolUiHits, "dialog-via-ssh")
 	hitDialogClipboard            = tree.ID(hostProtocolUiHits, "dialog-clipboard")
+	hitDialogReadOnly             = tree.ID(hostProtocolUiHits, "dialog-read-only")
+	hitDialogShowLocalPointer     = tree.ID(hostProtocolUiHits, "dialog-show-local-pointer")
 	hitDialogConsole              = tree.ID(hostProtocolUiHits, "dialog-console")
 	hitDialogRemoteAudio          = tree.ID(hostProtocolUiHits, "dialog-remote-audio")
 	hitDialogMicrophone           = tree.ID(hostProtocolUiHits, "dialog-microphone")
 	hitDialogAllMonitors          = tree.ID(hostProtocolUiHits, "dialog-all-monitors")
+	hitDialogAllMonitorsHelp      = tree.ID(hostProtocolUiHits, "dialog-all-monitors-help")
+	hitDialogAutoFullscreen       = tree.ID(hostProtocolUiHits, "dialog-auto-fullscreen")
 	hitDialogStandardSecurity     = tree.ID(hostProtocolUiHits, "dialog-standard-security")
 	hitDialogStandardSecurityHelp = tree.ID(hostProtocolUiHits, "dialog-standard-security-help")
 	hitDialogSpiceTLS             = tree.ID(hostProtocolUiHits, "dialog-spice-tls")
@@ -76,8 +81,10 @@ var (
 	hitDialogAgentAccessHelp      = tree.ID(hostProtocolUiHits, "dialog-agent-access-help")
 	hitDialogLoginPassword        = tree.ID(hostProtocolUiHits, "dialog-login-password")
 	hitDialogLoginPrompt          = tree.ID(hostProtocolUiHits, "dialog-login-prompt")
+	hitDialogOTPSection           = tree.ID(hostProtocolUiHits, "dialog-otp-section")
 	hitDialogOTP                  = tree.ID(hostProtocolUiHits, "dialog-otp")
 	hitDialogAppendTOTP           = tree.ID(hostProtocolUiHits, "dialog-append-totp")
+	hitDialogAppendTOTPHelp       = tree.ID(hostProtocolUiHits, "dialog-append-totp-help")
 	hitDialogOTPRemove            = tree.ID(hostProtocolUiHits, "dialog-otp-remove")
 	hitDialogOTPScan              = tree.ID(hostProtocolUiHits, "dialog-otp-scan")
 	hitDialogOTPPaste             = tree.ID(hostProtocolUiHits, "dialog-otp-paste")
@@ -105,12 +112,15 @@ const (
 	connectionWSL
 	connectionADB
 	connectionWeb
+	connectionFTP
 )
 
 func (kind hostConnectionType) protocol() hostProtocol {
 	switch kind {
 	case connectionMosh, connectionET, connectionSSH:
 		return protocolSSH
+	case connectionFTP:
+		return protocolFTP
 	case connectionTelnet:
 		return protocolTelnet
 	case connectionSerial:
@@ -148,6 +158,8 @@ func (kind hostConnectionType) quickConnectTarget() (hostProtocol, hostTerminal,
 	switch kind {
 	case connectionSSH, connectionMosh, connectionET:
 		return protocolSSH, kind.terminal(), true
+	case connectionFTP:
+		return protocolFTP, terminalSSH, true
 	case connectionTelnet:
 		return protocolTelnet, terminalSSH, true
 	case connectionVNC:
@@ -172,6 +184,8 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 		return connectionSSH
 	}
 	switch editor.protocol {
+	case protocolFTP:
+		return connectionFTP
 	case protocolTelnet:
 		return connectionTelnet
 	case protocolSerial:
@@ -195,11 +209,12 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 // The segmented choices of the host form. Each is a Choice of the form's own
 // page, declared at the row its layout reserved.
 var (
-	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionMosh, connectionET, connectionWeb, connectionWSL}
+	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionMosh, connectionET, connectionWeb, connectionFTP, connectionWSL}
 	hostFlowChoices        = [...]serial.Flow{serial.FlowNone, serial.FlowHardware, serial.FlowSoftware}
 	hostBackspaceChoices   = [...]backspaceKey{backspaceDEL, backspaceCtrlH}
 	hostEnterChoices       = [...]bool{false, true}
 	hostAlgoChoices        = [...]algoMode{algoDefault, algoCompatible, algoCustom}
+	hostSixelChoices       = [...]hostSixelMode{hostSixelDefault, hostSixelOn, hostSixelOff}
 	hostLoginPolicyChoices = [...]loginFailurePolicy{loginFailureStop, loginFailureContinue}
 )
 
@@ -222,6 +237,8 @@ func (state *State) hostConnectionChoiceLabel(kind hostConnectionType) string {
 // hostProtocolChoiceLabel names one protocol as the form's choice shows it.
 func (state *State) hostProtocolChoiceLabel(protocol hostProtocol) string {
 	switch protocol {
+	case protocolFTP:
+		return state.messages.Tools.ProtocolFTP
 	case protocolTelnet:
 		return state.messages.Tools.ProtocolTelnet
 	case protocolSerial:
@@ -273,6 +290,17 @@ func (state *State) hostAlgoChoiceLabel(mode algoMode) string {
 		return state.messages.Tools.AlgoCustom
 	default:
 		return state.messages.Tools.AlgoDefault
+	}
+}
+
+func (state *State) hostSixelChoiceLabel(mode hostSixelMode) string {
+	switch mode {
+	case hostSixelOn:
+		return state.messages.HostSixelOn
+	case hostSixelOff:
+		return state.messages.HostSixelOff
+	default:
+		return state.messages.HostSixelDefault
 	}
 }
 
@@ -377,13 +405,38 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 			// the line settings rather than sharing one with them, where its
 			// labels would be cut.
 			slots.third = ui.Slot().Height(rowHeight)
-		case protocolTelnet:
+		case protocolTelnet, protocolFTP:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
 				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
 				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
 				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
 			})
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.second = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.second, &form.fieldUser, hitDialogUser, &editor.user, m.FieldUser, state.hostUserHint(m.FieldUserPlaceholder), false, rowHeight)
+				slots.password = ui.Slot().Grow(1)
+				state.declareHostPasswordField(slots.password, m.FieldPassword)
+			})
+			if editor.protocol == protocolFTP {
+				old := editor.defaultPortText(protocolFTP)
+				choice := hostFormChoice(tools.FTPEncryption, rowHeight, &editor.ftpMode, []ftpclient.TLSMode{ftpclient.TLSRequired, ftpclient.TLSImplicit, ftpclient.TLSOff}, func(mode ftpclient.TLSMode) string {
+					switch mode {
+					case ftpclient.TLSImplicit:
+						return tools.FTPImplicit
+					case ftpclient.TLSOff:
+						return tools.FTPPlain
+					}
+					return tools.FTPExplicit
+				})
+				if choice.Changed() && (editor.value(fieldPort) == old || editor.value(fieldPort) == "") {
+					editor.port = text.Editor{}
+					editor.port.Insert(editor.defaultPortText(protocolFTP))
+				}
+				if editor.ftpMode == ftpclient.TLSOff {
+					ui.Text(tools.FTPPlaintext).Color(ui.PageTheme().Warning).Height(24)
+				}
+			}
 		case protocolWeb:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
@@ -394,7 +447,7 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				slots.address = ui.Slot().Grow(1)
 				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, tools.ADBDevice, tools.ADBDevicePlaceholder, false, rowHeight)
 				ui.Button(detectLabel).Small().Outline().Hit(hitDialogADBDetect, detectLabel).
-					Size(92, 30).Self(ui.Center).Disabled(editor.adbScanning)
+					MinWidth(92).Height(30).Shrink(0).Self(ui.Center).Disabled(editor.adbScanning)
 			})
 			slots.second = ui.Slot().Grow(1)
 			state.declareHostADBDevicesSelect(slots.second, rowHeight)
@@ -443,13 +496,11 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 					state.declareHostPasswordField(slots.password, m.FieldPassword)
 				}
 			})
-			if editor.auth.usesPassword() {
-				state.declarePasswordTOTP()
-			}
 			if state.hostAsksKeyPassphrase() {
 				slots.passphrase = ui.Slot().Height(rowHeight)
 				state.declareHostTextField(slots.passphrase, &form.fieldPassphrase, hitDialogPassphrase, &editor.passphrase, m.KeyPassphraseLabel, state.hostPassphraseHint(), true, rowHeight)
 			}
+			state.declareSSHOTPRows()
 			if editor.etTerminal() {
 				slots.etPort = ui.Slot().Height(rowHeight)
 				state.declareHostTextField(slots.etPort, &form.fieldETPort, hitDialogETPort, &editor.etPort, tools.FieldETPort, "", false, rowHeight)
@@ -735,7 +786,14 @@ func (state *State) declareHostPasswordField(parent ui.Box, title string) {
 // addons. Everything else in the endpoint block is the page's.
 func (state *State) paintHostEndpointRows(canvas *gfx.Canvas) {
 	m, editor := state.messages, &state.editor
-	if state.hasPasswordTOTPControl() && editor.appendTOTP {
+	otp := &editor.form.body.otp
+	if otp.header.Valid() {
+		state.paintHostSectionHeader(canvas, hitDialogOTPSection, otp.header, otp.icon, otp.scan.Valid())
+	}
+	if otp.appendHelp.Valid() {
+		state.paintHelpIcon(canvas, hitDialogAppendTOTPHelp, m.Tools.AppendTOTPNote, otp.appendHelp.Rect())
+	}
+	if otp.scan.Valid() {
 		state.paintOTPRows()
 	}
 	slots := &editor.form.body.endpointSlots
@@ -753,6 +811,8 @@ func (state *State) paintHostEndpointRows(canvas *gfx.Canvas) {
 		} else if editor.auth.usesPassword() {
 			state.paintHostPasswordWithCredential(canvas, password, m.FieldPassword, state.hostPasswordHint())
 		}
+	case protocolTelnet, protocolFTP:
+		state.paintHostPasswordWithCredential(canvas, password, m.FieldPassword, state.hostPasswordHint())
 	case protocolVNC:
 		state.paintHostPasswordWithCredential(canvas, password, m.FieldVNCPassword, state.hostPasswordHint())
 	case protocolRDP, protocolSPICE:
@@ -792,7 +852,14 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 			editor.viaSSH = !editor.viaSSH
 		}
 	case id == hitDialogClipboard:
+		if editor.protocol == protocolVNC && editor.readOnly {
+			return true
+		}
 		editor.clipboard = !editor.clipboard
+	case id == hitDialogReadOnly && editor.protocol == protocolVNC:
+		editor.readOnly = !editor.readOnly
+	case id == hitDialogShowLocalPointer && editor.protocol == protocolVNC:
+		editor.showLocalPointer = !editor.showLocalPointer
 	case id == hitDialogChromeless:
 		editor.chromeless = !editor.chromeless
 	case id == hitDialogSpiceTLS && editor.protocol == protocolSPICE:
@@ -807,6 +874,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.microphone = !editor.microphone
 	case id == hitDialogAllMonitors:
 		editor.allMonitors = !editor.allMonitors
+	case id == hitDialogAutoFullscreen:
+		editor.autoFullscreen = !editor.autoFullscreen
 	case id == hitSharedFolderBrowse && editor.protocol == protocolRDP:
 		state.chooseSharedFolder()
 		return true
@@ -832,7 +901,7 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.legacyTLS = !editor.legacyTLS
 	case id == hitDialogRawNTLM:
 		editor.rawNTLM = !editor.rawNTLM
-	case id == hitDialogH264:
+	case id == hitDialogH264 && editor.rdpGraphicsEnabled():
 		editor.noH264 = !editor.noH264
 	case state.clickDesktopQuality(id):
 		// An RDP effect switch flipped its own setting.
@@ -880,6 +949,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 	case state.clickHostAuthentication(id):
 	case state.clickHostCredential(id):
 	case state.clickHostColor(id):
+	case id == hitDialogOTPSection:
+		editor.otpOpen = !editor.otpOpen
 	case id == hitDialogAppendTOTP:
 		editor.appendTOTP = !editor.appendTOTP
 	case id == hitDialogOTPRemove:
@@ -907,14 +978,14 @@ const hostPortWidth = 84
 // hostEndpointRows is how many labelled rows the endpoint block of the form
 // takes: the address with the port and, under it, the credentials. A serial
 // port takes three (its device, its line, and the flow control beside the
-// Backspace key) and Telnet two: it has no credentials in the form, only the
-// Backspace key under its address.
+// Backspace key) and Telnet three: its address, its login, and the Backspace
+// key under them.
 func (state *State) hostEndpointRows() int {
 	switch state.editor.protocol {
 	case protocolSerial:
 		return 3
-	case protocolTelnet:
-		return 2
+	case protocolTelnet, protocolFTP:
+		return 3
 	case protocolADB:
 		return 3
 	case protocolWeb:
@@ -960,7 +1031,7 @@ const hostNotesAreaHeight = loginCommandAreaHeight
 // file transfer mode and, on a protocol with a shell, the encoding), and the
 // multiline Notes field.
 func (state *State) hostFormHeight() float32 {
-	height := float32(2+44+3*hostFormRowHeight) + state.hostEndpointHeight() + hostNotesAreaHeight + state.hostDialogExtra()
+	height := float32(2+44+3*hostFormRowHeight) + state.hostEndpointHeight() + state.editor.loginStepsHeight() + hostNotesAreaHeight + state.hostDialogExtra()
 	if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL && state.editor.protocol != protocolADB && state.editor.protocol != protocolWeb {
 		height += hostFormRowHeight
 	}
@@ -982,8 +1053,7 @@ func (state *State) hostFormHeight() float32 {
 	return height
 }
 
-// The Advanced section of an SSH host is the algorithm choice, the one-time code
-// secret with its buttons, and two groups of switches under their own headings:
+// The Advanced section of an SSH host has two groups of switches:
 // the session ones ("Forward X11", "Forward ssh-agent", "Don't record commands")
 // and the one that opens the host to AI agents, which explains itself in a help
 // tooltip.
@@ -1027,8 +1097,7 @@ const loginCommandAreaHeight = 104
 
 // sshAdvancedRowsHeight is the room of the SSH-only part of an open Advanced
 // section: the algorithm choice (a third row for a custom list), the login
-// command and failure policy, the one-time code secret with its buttons, and
-// the switches.
+// command and failure policy, and the switches.
 func (state *State) sshAdvancedRowsHeight() float32 {
 	if state.editor.protocol != protocolSSH {
 		return 0
@@ -1037,10 +1106,7 @@ func (state *State) sshAdvancedRowsHeight() float32 {
 	if state.editor.algoMode == algoCustom {
 		rows++
 	}
-	height := rows*hostFormRowHeight + loginCommandAreaHeight + hostFormRowHeight + state.sshSwitchRowsHeight()
-	if !state.hasPasswordTOTPControl() || !state.editor.appendTOTP {
-		height += otpFieldHeight + otpButtonsRow
-	}
+	height := (rows+3)*hostFormRowHeight + loginCommandAreaHeight + state.sshSwitchRowsHeight()
 	if state.editor.algoMode == algoCustom {
 		height += state.editor.form.algoPicker.height()
 	}
@@ -1104,14 +1170,7 @@ func (state *State) hostDialogExtra() float32 {
 // left with too little width for its own placeholder.
 const otpButtonsRow = 38
 
-func (state *State) hasPasswordTOTPControl() bool {
-	return state.editor.supportsPasswordTOTP()
-}
-
-// The password TOTP checkbox is its own row under the credentials, so it keeps the
-// dialog's normal gap below the password field instead of being squeezed into it.
-// Its above margin is zero because the field row's own trailing gap already
-// supplies the room over the box.
+// The preceding field or button row already supplies the gap above the checkbox.
 const (
 	passwordTOTPAbove     = 0
 	passwordTOTPBelow     = 10
@@ -1120,13 +1179,38 @@ const (
 
 func (state *State) hostEndpointHeight() float32 {
 	height := float32(state.hostEndpointRows() * hostFormRowHeight)
-	if state.hasPasswordTOTPControl() {
-		height += passwordTOTPRowHeight
+	if state.editor.protocol == protocolFTP && state.editor.ftpMode == ftpclient.TLSOff {
+		height += 24
 	}
-	if state.hasPasswordTOTPControl() && state.editor.appendTOTP {
-		height += otpFieldHeight + otpButtonsRow
+	switch state.editor.protocol {
+	case protocolSSH:
+		height += advancedHeaderHeight
+		if state.editor.otpOpen {
+			height += otpFieldHeight + otpButtonsRow
+			if state.editor.auth.usesPassword() {
+				height += passwordTOTPRowHeight
+			}
+		}
+	case protocolRDP:
+		height += passwordTOTPRowHeight
+		if state.editor.appendTOTP {
+			height += otpFieldHeight + otpButtonsRow
+		}
 	}
 	return height
+}
+
+func (state *State) declareSSHOTPRows() {
+	editor, m := &state.editor, state.messages.Tools
+	b := &editor.form.body.otp
+	b.header, b.icon = state.declareHostSectionHeader(hitDialogOTPSection, m.OTPSection, editor.otpOpen)
+	if !editor.otpOpen {
+		return
+	}
+	state.declareHostOTPRows()
+	if editor.auth.usesPassword() {
+		_, b.appendHelp = state.declareDialogCheckHelp(hitDialogAppendTOTP, m.AppendTOTP, editor.appendTOTP, passwordTOTPAbove, passwordTOTPBelow)
+	}
 }
 
 func (state *State) declarePasswordTOTP() {
@@ -1160,9 +1244,6 @@ func (state *State) paintAdvancedSection(canvas *gfx.Canvas) {
 	state.paintHostSectionHeader(canvas, hitDialogAdvanced, b.advancedHeader, b.advancedHeaderIcon, open)
 	if open && form.layoutProtocol == protocolSSH {
 		state.paintAlgorithmRows(canvas)
-		if form.algoShowsOTPRows {
-			state.paintOTPRows()
-		}
 	}
 }
 
@@ -1178,14 +1259,14 @@ func (state *State) paintHostSectionHeader(canvas *gfx.Canvas, id gfx.ID, header
 // The desktop switches and the SSH algorithm rows are slots of the host form's
 // own page.
 const (
-	// The widths of the one-time code row's buttons.
+	// The minimum widths of the one-time code row's buttons.
 	algoRemoveWidth, algoScanWidth, algoPasteWidth = 84, 132, 96
 )
 
 // hostVNCRowsBody is where the desktop switches' body put each checkbox row.
 type hostVNCRowsBody struct {
-	standardSecurityHelp, tlsOnlyHelp, legacyTLSHelp, rawNTLMHelp, h264Help ui.Box
-	sharedBrowse                                                            ui.Box
+	standardSecurityHelp, tlsOnlyHelp, legacyTLSHelp, rawNTLMHelp, h264Help, allMonitorsHelp ui.Box
+	sharedBrowse                                                                             ui.Box
 }
 
 // hostAlgoRowsBody is where the SSH algorithm rows put each control.
@@ -1195,7 +1276,8 @@ type hostAlgoRowsBody struct {
 }
 
 type hostOTPRowsBody struct {
-	scan, paste, remove ui.Box
+	header, icon, appendHelp ui.Box
+	scan, paste, remove      ui.Box
 }
 
 func (state *State) paintAlgorithmRows(canvas *gfx.Canvas) {
@@ -1219,7 +1301,7 @@ func (state *State) paintAlgorithmRows(canvas *gfx.Canvas) {
 }
 
 // declareHostAlgoRows lays out the SSH algorithm choice, the custom list, the
-// login command, the one-time code row and the session and agent switches.
+// login command and the session and agent switches.
 func (state *State) declareHostAlgoRows() {
 	m, editor, pal := state.messages.Tools, &state.editor, state.pal
 	form := &editor.form
@@ -1227,7 +1309,6 @@ func (state *State) declareHostAlgoRows() {
 	*b = hostAlgoRowsBody{}
 	form.algoBootTerminal = editor.bootTerminal()
 	form.algoAuthAutomatic = editor.auth == authAutomatic
-	form.algoShowsOTPRows = !state.hasPasswordTOTPControl() || !editor.appendTOTP
 	customMode := editor.form.algoLayout == algoCustom
 	rowHeight := float32(hostFormRowHeight)
 	ui.Column().FillWidth().Children(func() {
@@ -1251,9 +1332,6 @@ func (state *State) declareHostAlgoRows() {
 			b.loginPassword = ui.Slot().Height(rowHeight)
 			state.declareHostTextField(b.loginPassword, &form.fieldLoginPassword, hitDialogLoginPassword, &editor.loginPassword, m.LoginPasswordField, m.LoginPasswordPlaceholder, true, rowHeight)
 		}
-		if form.algoShowsOTPRows {
-			state.declareHostOTPRows()
-		}
 		heading := func(title string) {
 			ui.Column().Height(groupHeadingHeight).Children(func() {
 				ui.Column().Height(1).MarginSides(12, 0, 0, 0).Background(withAlpha(pal.line, 0.7))
@@ -1274,6 +1352,21 @@ func (state *State) declareHostAlgoRows() {
 			})
 		} else {
 			state.declareHostEnterKey()
+		}
+		hostFormChoice(state.messages.FieldContainerTool, rowHeight, &editor.containerTool, hostContainerTools(editor.system), func(tool string) string {
+			switch tool {
+			case "":
+				return state.messages.IconAuto
+			case "docker":
+				return "Docker"
+			case "podman":
+				return "Podman"
+			}
+			return tool
+		})
+		choice := hostFormChoice(state.messages.HostSixel, rowHeight, &editor.sixelMode, hostSixelChoices[:], state.hostSixelChoiceLabel)
+		if choice.Changed() {
+			state.dialogError = ""
 		}
 		state.declareDialogCheck(hitDialogForwardX11, m.X11Forward, editor.forwardX11, 4, 0)
 		state.declareDialogCheck(hitDialogAgentForward, m.AgentForward, editor.agentForward, 12, 0)
@@ -1303,8 +1396,7 @@ func (state *State) declareHostAlgoRows() {
 func (state *State) declareHostOTPRows() {
 	m, editor := state.messages.Tools, &state.editor
 	form := &editor.form
-	b := &form.otpBody
-	*b = hostOTPRowsBody{}
+	b := &form.body.otp
 	ui.Row().Height(otpFieldHeight).Gap(8).Children(func() {
 		field := ui.Slot().Grow(1)
 		placeholder := m.OTPPlaceholder
@@ -1317,20 +1409,20 @@ func (state *State) declareHostOTPRows() {
 		state.declareHostTextField(field, &form.fieldOTP, hitDialogOTP, &editor.otp, m.OTPField, placeholder, false, otpFieldHeight)
 	})
 	ui.Row().Height(otpButtonsRow).Gap(8).Children(func() {
-		b.scan = ui.Button(m.OTPScan).Small().Outline().Hit(hitDialogOTPScan, m.OTPScan).Size(algoScanWidth, 30).Self(ui.Start)
-		b.paste = ui.Button(m.OTPPaste).Small().Outline().Hit(hitDialogOTPPaste, m.OTPPaste).Size(algoPasteWidth, 30).Self(ui.Start)
+		b.scan = ui.Button(m.OTPScan).Small().Outline().Hit(hitDialogOTPScan, m.OTPScan).MinWidth(algoScanWidth).Height(30).Shrink(0).Self(ui.Start)
+		b.paste = ui.Button(m.OTPPaste).Small().Outline().Hit(hitDialogOTPPaste, m.OTPPaste).MinWidth(algoPasteWidth).Height(30).Shrink(0).Self(ui.Start)
 		if editor.otpSaved {
 			label := m.OTPRemove
 			if editor.otpRemove {
 				label = m.OTPKeep
 			}
-			b.remove = ui.Button(label).Small().Outline().Hit(hitDialogOTPRemove, label).Size(algoRemoveWidth, 30).Self(ui.Start)
+			b.remove = ui.Button(label).Small().Outline().Hit(hitDialogOTPRemove, label).MinWidth(algoRemoveWidth).Height(30).Shrink(0).Self(ui.Start)
 		}
 	})
 }
 
 func (state *State) paintOTPRows() {
-	b := &state.editor.form.otpBody
+	b := &state.editor.form.body.otp
 	state.rememberHostControl(hitDialogOTPScan, b.scan.Rect())
 	state.rememberHostControl(hitDialogOTPPaste, b.paste.Rect())
 	if state.editor.otpSaved {
@@ -1353,14 +1445,18 @@ func (state *State) declareHostEnterKey() {
 // vncRowsHeight is the room of the three switches every remote desktop host has.
 const vncRowsHeight = 4 + 20 + (12 + 20) + (12 + 20) + 16
 
+// vncFormRowsHeight is vncRowsHeight plus the two switches only a VNC host
+// has: read-only mode and showing the local pointer.
+const vncFormRowsHeight = vncRowsHeight + 2*(12+20)
+
 // spiceRowsHeight is the room of the SPICE switches: the three every remote
 // desktop host has, plus Use TLS.
 const spiceRowsHeight = vncRowsHeight + (12 + 20)
 
 // rdpSwitch is one switch only an RDP host has: its control, the words beside
-// it, the setting it shows and the help icon it may show. A zero id is the
-// shared-folder field that separates the connection switches from the security
-// ones.
+// it, the setting it shows and the help icon it may show. A zero id stands for
+// the alternate shell and shared folder rows that separate the connection
+// switches from the security ones.
 type rdpSwitch struct {
 	id      gfx.ID
 	label   func(i18n.DesktopMessages) string
@@ -1376,7 +1472,8 @@ var rdpSwitches = [...]rdpSwitch{
 	{hitDialogRemoteAudio, func(m i18n.DesktopMessages) string { return m.RemoteAudio }, func(e *hostEditor) bool { return !e.noAudio }, nil},
 	{hitDialogH264, func(m i18n.DesktopMessages) string { return m.H264 }, func(e *hostEditor) bool { return !e.noH264 }, func(b *hostVNCRowsBody) *ui.Box { return &b.h264Help }},
 	{hitDialogMicrophone, func(m i18n.DesktopMessages) string { return m.Microphone }, func(e *hostEditor) bool { return e.microphone }, nil},
-	{hitDialogAllMonitors, func(m i18n.DesktopMessages) string { return m.AllMonitors }, func(e *hostEditor) bool { return e.allMonitors }, nil},
+	{hitDialogAllMonitors, func(m i18n.DesktopMessages) string { return m.AllMonitors }, func(e *hostEditor) bool { return e.allMonitors }, func(b *hostVNCRowsBody) *ui.Box { return &b.allMonitorsHelp }},
+	{hitDialogAutoFullscreen, func(m i18n.DesktopMessages) string { return m.FullscreenOnConnect }, func(e *hostEditor) bool { return e.autoFullscreen }, nil},
 	{},
 	{hitDialogTLSOnly, func(m i18n.DesktopMessages) string { return m.TLSOnly }, func(e *hostEditor) bool { return e.tlsOnly }, func(b *hostVNCRowsBody) *ui.Box { return &b.tlsOnlyHelp }},
 	{hitDialogRawNTLM, func(m i18n.DesktopMessages) string { return m.RawNTLM }, func(e *hostEditor) bool { return e.rawNTLM }, func(b *hostVNCRowsBody) *ui.Box { return &b.rawNTLMHelp }},
@@ -1386,7 +1483,8 @@ var rdpSwitches = [...]rdpSwitch{
 	{hitDialogReconnectOnResize, func(m i18n.DesktopMessages) string { return m.ReconnectOnResize }, func(e *hostEditor) bool { return e.reconnectOnResize }, nil},
 }
 
-// rdpRowsHeight is the RDP switches plus the shared folder row.
+// rdpRowsHeight is the RDP switches plus the alternate shell and shared folder
+// rows.
 func rdpRowsHeight() float32 {
 	switches := 0
 	for _, row := range rdpSwitches {
@@ -1394,7 +1492,7 @@ func rdpRowsHeight() float32 {
 			switches++
 		}
 	}
-	return vncRowsHeight + float32(switches*(12+dialogCheckHeight)) + sharedFolderRowHeight
+	return vncRowsHeight + float32(switches*(12+dialogCheckHeight)) + alternateShellRowHeight + sharedFolderRowHeight
 }
 
 // desktopRowsHeight is the room paintVNCRows takes for the protocol on screen.
@@ -1405,7 +1503,7 @@ func (state *State) desktopRowsHeight() float32 {
 	if state.editor.protocol == protocolSPICE {
 		return spiceRowsHeight
 	}
-	return vncRowsHeight + desktopQualityRowsHeight(protocolVNC)
+	return vncFormRowsHeight + desktopQualityRowsHeight(protocolVNC)
 }
 
 // paintVNCRows paints the switches of a VNC or RDP host in the slots the host
@@ -1425,7 +1523,10 @@ func (state *State) paintVNCRows(canvas *gfx.Canvas) {
 	if editor.form.layoutProtocol == protocolRDP {
 		// After the checkbox, whose words reach to the end of the row, so that
 		// this is the hit on top where the two meet.
-		state.paintHelpIcon(canvas, hitDialogH264Help, m.H264Note, b.h264Help.Rect())
+		if b.h264Help.Valid() {
+			state.paintHelpIcon(canvas, hitDialogH264Help, m.H264Note, b.h264Help.Rect())
+		}
+		state.paintHelpIcon(canvas, hitDialogAllMonitorsHelp, m.AllMonitorsNote, b.allMonitorsHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogRawNTLMHelp, m.RawNTLMNote, b.rawNTLMHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogLegacyTLSHelp, m.LegacyTLSNote, b.legacyTLSHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogTLSOnlyHelp, m.TLSOnlyNote, b.tlsOnlyHelp.Rect())
@@ -1455,18 +1556,34 @@ func (state *State) declareHostVNCRows() {
 		} else {
 			state.declareDialogCheck(hitDialogViaSSH, viaLabel, editor.viaSSH, 4, 0)
 		}
-		state.declareDialogCheck(hitDialogClipboard, m.ShareClipboard, editor.clipboard, 12, 0)
+		if editor.protocol == protocolVNC {
+			state.declareDialogCheck(hitDialogReadOnly, m.ReadOnly, editor.readOnly, 12, 0)
+		}
+		if editor.protocol == protocolVNC && editor.readOnly {
+			state.declareDialogCheckDisabled(hitDialogClipboard, m.ShareClipboard, false, 12, 0)
+		} else {
+			state.declareDialogCheck(hitDialogClipboard, m.ShareClipboard, editor.clipboard, 12, 0)
+		}
 		state.declareDialogCheck(hitDialogChromeless, m.HideBars, editor.chromeless, 12, 0)
+		if editor.protocol == protocolVNC {
+			state.declareDialogCheck(hitDialogShowLocalPointer, m.ShowLocalPointer, editor.showLocalPointer, 12, 0)
+		}
 		if editor.protocol == protocolSPICE {
 			state.declareDialogCheck(hitDialogSpiceTLS, m.SpiceTLS, editor.spiceTLS, 12, 0)
 		}
 		if editor.protocol == protocolRDP {
 			for _, row := range rdpSwitches {
 				if row.id.IsZero() {
+					state.declareAlternateShellRow()
 					state.declareSharedFolderRow()
 					continue
 				}
 				label := row.label(m)
+				if row.id == hitDialogH264 && !editor.rdpGraphicsEnabled() {
+					// Retain the host's preference for when it returns to accelerated graphics.
+					state.declareDialogCheckDisabled(row.id, label, false, 12, 0)
+					continue
+				}
 				if row.help == nil {
 					state.declareDialogCheck(row.id, label, row.checked(editor), 12, 0)
 					continue
@@ -1480,4 +1597,12 @@ func (state *State) declareHostVNCRows() {
 			state.declareDesktopQualityRows()
 		}
 	})
+}
+
+func hostContainerTools(system sshconn.RemoteSystem) []string {
+	tools := []string{"", "docker", "podman", "nerdctl", "crictl"}
+	if system == sshconn.SystemWindows {
+		return tools[:len(tools)-1]
+	}
+	return tools
 }

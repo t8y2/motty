@@ -91,6 +91,9 @@ func (state *State) commandPaletteTexts() (title, placeholder, empty string) {
 	switch {
 	case state.commandPalette.connect:
 		title, placeholder, empty = m.LabelNewTab, m.NewTabPickerPlaceholder, m.NewTabPickerEmpty
+		if state.commandPalette.switching() {
+			title = m.SwitchConnection
+		}
 		if state.commandPalette.workspaces {
 			placeholder, empty = m.NewTabWorkspacePlaceholder, m.WorkspaceLibraryEmpty
 		} else if strings.ContainsAny(strings.TrimSpace(state.commandPalette.rawQuery), ".:@") {
@@ -119,7 +122,7 @@ func (state *State) declareCommandPaletteBody() {
 		column = column.DrawOver(palette.chromeOver)
 	}
 	column.Children(func() {
-		if palette.connect {
+		if palette.connect && !palette.switching() {
 			state.declareConnectSort()
 		}
 		// The sort switch's change rebuilds the list as it is declared, so the
@@ -141,6 +144,14 @@ func (state *State) declareCommandPaletteBody() {
 					Height(36).Grow(1).NavigationKeys()
 				ui.Button(state.messages.Tools.SnippetAdd).Icon(lucideIcons[iconPlus]).
 					HitWith(hitSnippetPickerAdd, state.messages.Tools.SnippetAdd, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true}).
+					Height(36).Shrink(0)
+			})
+		} else if state.connectPickerAddHostVisible() {
+			ui.Row().Height(36).FillWidth().Shrink(0).Gap(8).Children(func() {
+				ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
+					Height(36).Grow(1).NavigationKeys()
+				ui.Button(state.messages.AddHost).Icon(lucideIcons[iconPlus]).
+					HitWith(hitConnectPickAdd, state.messages.AddHost, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true}).
 					Height(36).Shrink(0)
 			})
 		} else {
@@ -193,7 +204,7 @@ func (state *State) declareCommandPaletteBody() {
 		ui.Row().Height(36).FillWidth().Shrink(0).Gap(8).MarginSides(12, 0, 0, 0).Children(func() {
 			palette.sendInputBox = ui.Slot().Height(36).Grow(1)
 			ui.Button(state.messages.Tools.SendCommandButton).Hit(hitSnippetSendButton, state.messages.Tools.SendCommandButton).
-				Size(84, 36).Shrink(0).Disabled(strings.TrimSpace(state.snippetSend.input.String()) == "")
+				MinWidth(84).Height(36).Shrink(0).Disabled(strings.TrimSpace(state.snippetSend.input.String()) == "")
 		})
 		ui.Row().Height(32).FillWidth().Shrink(0).Gap(12).Items(ui.Center).MarginSides(8, 0, 0, 0).Children(func() {
 			ui.Row().Size(270, 32).Shrink(0).Children(func() {
@@ -319,6 +330,18 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 		accessibleName = entry.accessibleName
 	}
 	row.HitOutset(2, 0, 2, 0).HitWith(id, accessibleName, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Hint: hint, Selected: entry.checked}).Children(func() {
+		if accent := hostAccent(entry.hostColor); accent.Alpha > 0 {
+			// Keep names aligned with uncolored siblings. Outline a mark that
+			// would disappear against the dialog or the selection background.
+			ground := state.pal.surface
+			if selected {
+				ground = state.pal.accent
+			}
+			if inkContrast(accent, ground) < 2 {
+				ui.Row().Absolute().Left(padLeft - 8).Top(6).Bottom(6).Width(5).Radius(2.5).Background(color)
+			}
+			ui.Row().Absolute().Left(padLeft - 7).Top(7).Bottom(7).Width(3).Radius(1.5).Background(accent)
+		}
 		if entry.checkable {
 			// The tick keeps its place when unticked, so the names line up.
 			tick := ui.Stack().Size(14, 14).Shrink(0)
@@ -367,7 +390,7 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 		// A shell can be started with administrator rights from its own row: the
 		// shield shows on the row the pointer or the selection is on, and keeps
 		// its room otherwise so the row does not shift.
-		if shield := state.connectPickElevated(entry.target); !shield.IsZero() && state.canStartElevated() {
+		if shield := state.connectPickElevated(entry.target); !shield.IsZero() && !palette.switching() && state.canStartElevated() {
 			canvas := ui.Canvas()
 			slot := ui.Stack().Size(24, 24).Shrink(0)
 			if selected || canvas != nil && (canvas.Hovered() == id || canvas.Hovered() == shield) {
@@ -392,7 +415,7 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 		}
 		// A saved host can be opened for editing from its own row: the pencil
 		// opens the host's dialog instead of connecting.
-		if edit := connectPickEdit(entry.target); palette.connect && !edit.IsZero() {
+		if edit := connectPickEdit(entry.target); palette.connect && !palette.switching() && !edit.IsZero() {
 			var editWash gfx.Color
 			if canvas := ui.Canvas(); canvas != nil && canvas.Hovered() == edit {
 				editWash = state.pal.line

@@ -100,6 +100,7 @@ func (state *State) installTerminalHandlers(session *Session) {
 		return
 	}
 	sessionID := session.ID
+	t.screen.SetLinkDetection(!state.terminalLinkDetectionOff)
 	// A session can move to another window: its handlers and identity must be
 	// the new window's, naming the session's new number.
 	t.controlDraw = func(d *ui.DrawContext) { state.drawTerminalControl(d, sessionID) }
@@ -148,6 +149,10 @@ func (state *State) terminalControlPointer(session *Session, event gfx.PointerEv
 	}
 	if block := session.term.commandFoldTarget(event.Target); block != 0 {
 		switch {
+		case event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary:
+			state.openTerminalMenu(session)
+			state.terminalMenu.block = block
+			return gfx.EventResult{Handled: true, Repaint: true}
 		case event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary:
 			if state.toggleCommandBlock(session, block) {
 				session.term.links.clear()
@@ -300,9 +305,9 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	inactive := state.paneIsInactive(session.ID)
 	inSplit := state.paneInSplit(session.ID)
 	barBackground, barBorder := state.pal.workspace, state.pal.line
-	if state.workspaceManaged(state.deck.ActiveWorkspace()) && !inactive {
+	if inSplit && !inactive {
 		barBackground = barBackground.Mix(state.pal.accent, .045)
-		barBorder = state.activePaneRimColor()
+		barBorder = state.activePaneAccent()
 	}
 	finding := !inactive && session.term.find.open
 	showingInputNotice := !inactive && !finding && state.terminalInputNoticeVisible(session)
@@ -331,7 +336,7 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 		if inSplit || finding {
 			ui.Stack().Height(infoBarHeight).Shrink(0).Background(barBackground).Children(func() {
 				if finding {
-					t.paintFind = state.declareFindBar(session)
+					t.paintFind = state.declareFindBar(session, bounds.Width)
 				} else {
 					t.paintSpinner, t.paintLight = state.declarePaneBar(bounds.Width, title, status, session, !inactive)
 				}
@@ -369,6 +374,7 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 		})
 		state.declarePasteStop(session, bounds.Width, chrome.top)
 		state.declareTOTPWait(session, bounds.Width, chrome.top)
+		state.declareExpectProgress(session, bounds.Width, chrome.top)
 	})
 	state.declareCompletionList(session, bounds, geometry)
 	state.declareAutofillPick(session, bounds, geometry)

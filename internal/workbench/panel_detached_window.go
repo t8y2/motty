@@ -529,7 +529,7 @@ func (state *State) ensureSidePanelOpenStateForSession(panel sidePanel, sessionI
 	case sidePanelAssistant:
 		if !state.elevated {
 			_, _ = state.aiStore()
-			state.ai.open = true
+			state.setAIPanelVisibility(true)
 		}
 	}
 }
@@ -558,12 +558,18 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 	state.moduleWindows.detachedInput = true
 	prevOwner := state.moduleWindows.detachedOwner
 	state.moduleWindows.detachedOwner = w
+	prevMainSection := state.moduleWindows.detachedMainSection
+	prevMainSession := state.moduleWindows.detachedMainSession
 	prevSection := state.activeSection
 	prevEpoch := state.activeSectionEpoch
+	prevSessionID := state.activeSessionID
+	if !prevDetachedInput {
+		state.moduleWindows.detachedMainSection = prevSection
+		state.moduleWindows.detachedMainSession = prevSessionID
+	}
 	if terminal && prevSection != sectionTerminal {
 		state.activeSection = sectionTerminal
 	}
-	prevSessionID := state.activeSessionID
 	prevMonitorRect := state.monitorRect
 	prevContextRect := state.contextRect
 	prevContextScope := state.contextPanelScope
@@ -621,6 +627,8 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 		}
 		state.moduleWindows.detachedInput = prevDetachedInput
 		state.moduleWindows.detachedOwner = prevOwner
+		state.moduleWindows.detachedMainSection = prevMainSection
+		state.moduleWindows.detachedMainSession = prevMainSession
 		if terminal && state.activeSectionEpoch == prevEpoch {
 			state.activeSection = prevSection
 		}

@@ -84,10 +84,17 @@ func (state *State) mentionNames(dst []mentionName) []mentionName {
 }
 
 // findMentions lists the sessions a message names, in order of first mention.
+// Backtick code spans and fenced code blocks are skipped so literal paths or
+// pasted code containing /@name/ never resolve as session mentions.
 func findMentions(message string, names []mentionName) []uint32 {
 	var found []uint32
 	runes := []rune(message)
 	for at := 0; at < len(runes); at++ {
+		if runes[at] == '`' {
+			next, _ := skipMarkdownCodeSpan(runes, at)
+			at = next - 1
+			continue
+		}
 		if runes[at] != '@' || at > 0 && mentionEmailPrefix(runes[at-1]) {
 			continue // an e-mail address is not a mention
 		}
@@ -112,6 +119,129 @@ func findMentions(message string, names []mentionName) []uint32 {
 		at = end - 1
 	}
 	return found
+}
+
+// skipMarkdownCodeSpan advances past a Markdown backtick code span (or fenced
+// code block with a matching closing fence) starting at runes[at]. When no
+// closing delimiter matches in the same paragraph, it advances past only the
+// opening backtick run so following prose is still scanned normally.
+func skipMarkdownCodeSpan(runes []rune, at int) (int, bool) {
+	if at < 0 || at >= len(runes) || runes[at] != '`' {
+		return at, false
+	}
+	openEnd := at
+	for openEnd < len(runes) && runes[openEnd] == '`' {
+		openEnd++
+	}
+	n := openEnd - at
+
+	if n >= 3 && atCodeFenceLineStart(runes, at) {
+		lineEnd := openEnd
+		hasBacktick := false
+		for lineEnd < len(runes) && runes[lineEnd] != '\n' {
+			if runes[lineEnd] == '`' {
+				hasBacktick = true
+				break
+			}
+			lineEnd++
+		}
+		if !hasBacktick {
+			i := lineEnd
+			if i < len(runes) && runes[i] == '\n' {
+				i++
+			}
+			for i < len(runes) {
+				nextLine := i
+				for nextLine < len(runes) && runes[nextLine] != '\n' {
+					nextLine++
+				}
+				if isClosingBacktickFence(runes[i:nextLine], n) {
+					if nextLine < len(runes) && runes[nextLine] == '\n' {
+						return nextLine + 1, true
+					}
+					return nextLine, true
+				}
+				if nextLine < len(runes) {
+					i = nextLine + 1
+				} else {
+					i = nextLine
+				}
+			}
+			// An unclosed fenced code block extends to EOF per CommonMark; do not
+			// fall through and let inline backticks on an interior line close it.
+			return len(runes), true
+		}
+	}
+
+	for j := openEnd; j < len(runes); {
+		if markdownParagraphBreak(runes, j) {
+			break
+		}
+		if runes[j] != '`' {
+			j++
+			continue
+		}
+		closeEnd := j
+		for closeEnd < len(runes) && runes[closeEnd] == '`' {
+			closeEnd++
+		}
+		if closeEnd-j == n {
+			return closeEnd, true
+		}
+		j = closeEnd
+	}
+	return openEnd, false
+}
+
+func markdownParagraphBreak(runes []rune, at int) bool {
+	if runes[at] != '\n' && runes[at] != '\r' {
+		return false
+	}
+	at++
+	if runes[at-1] == '\r' && at < len(runes) && runes[at] == '\n' {
+		at++
+	}
+	for at < len(runes) && (runes[at] == ' ' || runes[at] == '\t') {
+		at++
+	}
+	return at < len(runes) && (runes[at] == '\n' || runes[at] == '\r')
+}
+
+func atCodeFenceLineStart(runes []rune, at int) bool {
+	spaces := 0
+	for i := at - 1; i >= 0; i-- {
+		if runes[i] == '\n' {
+			return true
+		}
+		if runes[i] == ' ' && spaces < 3 {
+			spaces++
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func isClosingBacktickFence(line []rune, minTicks int) bool {
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	ticks := 0
+	for i < len(line) && line[i] == '`' {
+		ticks++
+		i++
+	}
+	if ticks < minTicks {
+		return false
+	}
+	for i < len(line) {
+		if line[i] != ' ' && line[i] != '\t' && line[i] != '\r' {
+			return false
+		}
+		i++
+	}
+	return true
 }
 
 // aiMentionContext is the terminal text of this request's captured references,

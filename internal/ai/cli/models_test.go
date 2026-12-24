@@ -57,7 +57,24 @@ func TestModelDiscoveryHelper(t *testing.T) {
 				}
 			}
 		}
-		fmt.Println("  --input-format <format>\n  --list-models\n  --mode <mode>\n  app-server  Run server\n  models  List models")
+		fmt.Println("  --input-format <format>\n  --output-format <format>\n  --list-models\n  --mode <mode>\n  app-server  Run server\n  models  List models")
+		return
+	}
+	if kind == store.KindAntigravityCLI && slices.Contains(args, "models") {
+		foundGeminiDir := false
+		for _, arg := range args {
+			if strings.HasPrefix(arg, "--gemini_dir=") {
+				foundGeminiDir = true
+			}
+		}
+		if !foundGeminiDir {
+			os.Exit(8)
+		}
+		if mode == "bad" {
+			fmt.Println(`{"status":"ERROR","error":"PRIVATE_TOKEN"}`)
+			return
+		}
+		fmt.Println(`{"conversation_id":"","status":"SUCCESS","response":"chat-one\tChat One\nchat-two\tChat Two\nchat-one\tDuplicate\n","command":{"name":"models","data":{"models":[{"id":"chat-one","label":"Chat One"},{"id":"chat-two","label":"Chat Two"}]}}}`)
 		return
 	}
 	if slices.Contains(args, "--list-models") && kind == store.KindCursorCLI {
@@ -148,6 +165,11 @@ func TestModelDiscoveryHelper(t *testing.T) {
 				os.Exit(4)
 			}
 			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"motty-models","response":{"models":[{"value":"chat-one","displayName":"Chat One","description":"Chat One 5.5 · Example description · Example pricing"},{"value":"chat-two","displayName":"Chat Two"},{"value":"chat-one"}]}}}`)
+		case store.KindCodeBuddyCLI:
+			if string(req["type"]) != `"control_request"` {
+				os.Exit(4)
+			}
+			fmt.Println(`{"type":"control_response","response":{"subtype":"success","request_id":"motty-models","response":{"models":[{"id":"chat-one","name":"Chat One"},{"id":"chat-two","name":"Chat Two"},{"id":"chat-one","name":"Duplicate"}],"currentModelId":"chat-one"}}}`)
 		case store.KindPiCLI:
 			if string(req["type"]) != `"get_available_models"` {
 				os.Exit(4)
@@ -227,9 +249,11 @@ func TestDiscoverOpenCodeV2UsesStandaloneProfile(t *testing.T) {
 }
 
 func TestDiscoverModelsForEveryCLI(t *testing.T) {
-	for _, kind := range []string{store.KindCodexCLI, store.KindClaudeCLI, store.KindOpenCodeCLI, store.KindPiCLI, store.KindQoderCLI} {
+	for _, kind := range []string{store.KindCodexCLI, store.KindClaudeCLI, store.KindCodeBuddyCLI, store.KindOpenCodeCLI, store.KindPiCLI, store.KindQoderCLI, store.KindAntigravityCLI} {
 		t.Run(kind, func(t *testing.T) {
 			t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("USERPROFILE", t.TempDir())
 			got, err := discoverModels(t.Context(), kind, modelHelper(t, kind, "ok"))
 			want := []string{"default", "chat-one", "chat-two"}
 			if kind == store.KindPiCLI || kind == store.KindOpenCodeCLI {
@@ -240,6 +264,12 @@ func TestDiscoverModelsForEveryCLI(t *testing.T) {
 			}
 			if kind == store.KindClaudeCLI && (got[1].DisplayName != "Chat One 5.5" || got[2].DisplayName != "") {
 				t.Fatalf("Claude display labels = %+v", got)
+			}
+			if kind == store.KindCodeBuddyCLI && (got[1].DisplayName != "Chat One" || got[2].DisplayName != "Chat Two") {
+				t.Fatalf("CodeBuddy display labels = %+v", got)
+			}
+			if kind == store.KindAntigravityCLI && (got[1].DisplayName != "Chat One" || got[2].DisplayName != "Chat Two") {
+				t.Fatalf("Antigravity display labels = %+v", got)
 			}
 		})
 	}
@@ -262,7 +292,9 @@ func TestModelHelpExecutionFailureIsNotUnsupported(t *testing.T) {
 
 func TestDiscoverModelsUnsupportedKeepsDefault(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
-	for _, kind := range []string{store.KindCodexCLI, store.KindClaudeCLI, store.KindOpenCodeCLI, store.KindPiCLI, store.KindQoderCLI} {
+	for _, kind := range []string{store.KindCodexCLI, store.KindClaudeCLI, store.KindCodeBuddyCLI, store.KindOpenCodeCLI, store.KindPiCLI, store.KindQoderCLI, store.KindAntigravityCLI} {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("USERPROFILE", t.TempDir())
 		got, err := discoverModels(t.Context(), kind, modelHelper(t, kind, "unsupported"))
 		if !errors.Is(err, ErrModelsUnsupported) || !slices.Equal(modelInfoIDs(got), []string{"default"}) {
 			t.Fatal(kind, got, err)
@@ -326,7 +358,7 @@ func TestInstalledCLIModelDiscovery(t *testing.T) {
 	if os.Getenv("MOTTY_TEST_CLI_MODELS") != "1" {
 		t.Skip("opt-in installed CLI model metadata check")
 	}
-	for _, kind := range []string{store.KindCodexCLI, store.KindClaudeCLI, store.KindOpenCodeCLI, store.KindPiCLI, store.KindQoderCLI} {
+	for _, kind := range []string{store.KindCodexCLI, store.KindClaudeCLI, store.KindCodeBuddyCLI, store.KindOpenCodeCLI, store.KindPiCLI, store.KindQoderCLI} {
 		t.Run(kind, func(t *testing.T) {
 			if _, err := ExecutablePath(kind, ""); err != nil {
 				t.Skip("CLI not installed")

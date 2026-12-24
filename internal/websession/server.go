@@ -514,7 +514,15 @@ func (session *serverSession) dispatch(op string, raw json.RawMessage) (any, fun
 		if err := json.Unmarshal(raw, &args); err != nil {
 			return nil, nil, err
 		}
-		output, err := session.conn.RunCommand(session.ctx, args.Command, args.Limit)
+		var (
+			output []byte
+			err    error
+		)
+		if args.Password != "" {
+			output, err = session.conn.RunSudoCommand(session.ctx, args.Command, args.Password, args.Limit)
+		} else {
+			output, err = session.conn.RunCommand(session.ctx, args.Command, args.Limit)
+		}
 		return RunCommandResult{Output: output}, nil, err
 	case "exec":
 		var args ExecArgs
@@ -587,6 +595,9 @@ func (session *serverSession) connect(raw json.RawMessage) (any, func(), error) 
 	if session.service.KnownHostsPath != "" {
 		config.KnownHostsPath = session.service.KnownHostsPath
 	}
+	// The page cannot name files here: accept-new consults this computer's
+	// OpenSSH known_hosts, as a native connection does.
+	config.OpenSSHKnownHosts = sshconn.OpenSSHKnownHostsFiles()
 	config.StoredKey = session.service.StoredKey
 	config.StoredCertificate = session.service.StoredCertificate
 	config.SecurityKeyAgent = session.service.SecurityKeyAgent
@@ -1257,7 +1268,7 @@ func (session *serverSession) streamCommand(raw json.RawMessage) (any, func(), e
 	session.mu.Unlock()
 	after := func() {
 		go func() {
-			err := session.conn.StreamCommand(ctx, args.Command, args.Limit, func(line []byte) bool {
+			line := func(line []byte) bool {
 				if ctx.Err() != nil {
 					return false
 				}
@@ -1265,7 +1276,16 @@ func (session *serverSession) streamCommand(raw json.RawMessage) (any, func(), e
 					return false
 				}
 				return true
-			})
+			}
+			var err error
+			switch {
+			case len(args.Input) > 0:
+				err = session.conn.StreamCommandInput(ctx, args.Command, args.Input, args.Limit, line)
+			case args.SkipLongLines:
+				err = session.conn.StreamCommandSkippingLongLines(ctx, args.Command, args.Limit, line)
+			default:
+				err = session.conn.StreamCommand(ctx, args.Command, args.Limit, line)
+			}
 			session.mu.Lock()
 			delete(session.cancels, id)
 			session.mu.Unlock()

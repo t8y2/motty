@@ -6,6 +6,7 @@
     <a href="https://docs.qq.com/doc/DVXBGYnFFdm9UWkVP"><img src="assets/badge-wechat.svg" alt="微信群" /></a>
     <a href="https://discord.gg/6s5tn9H4p2"><img src="assets/badge-discord.svg" alt="Discord" /></a>
     <a href="https://linux.do/t/topic/3086528/1"><img src="assets/badge-linuxdo.svg" alt="LINUX DO Community" /></a>
+    <a href="https://hub.docker.com/r/t8y2/motty-web"><img src="assets/badge-docker.svg" alt="Docker Hub: t8y2/motty-web" /></a>
   </p>
 
   <p>
@@ -22,7 +23,9 @@
 
 Motty is a desktop SSH client. The terminal, the SFTP panel, port forwards,
 remote desktops and an AI assistant share one window, so a session does not
-need a second app for files or a browser tab for a screen.
+need a second app for files or a browser tab for a screen. A browser build also
+runs from a Docker image, for a NAS, a headless server or any machine where you
+would rather not install a desktop app.
 
 The full documentation lives at <https://motty.page/en/docs>; this file covers
 the project, the packages and how to build it.
@@ -118,8 +121,9 @@ echo; [docs/mosh.md](docs/mosh.md) lists what such a session does not carry.
 **Honest about limits:**
 [docs/remote-desktop.md](docs/remote-desktop.md) lists what the VNC and RDP
 implementations do not do, and the release notes say which platforms were
-tested on real hardware. **Nothing phones home:** no analytics, and the update
-check is off by default and asks GitHub Releases when you turn it on.
+tested on real hardware. **No analytics.** By default, the desktop app checks
+`dl.motty.page` for updates. You can turn off **Check automatically** under
+**Settings > About**.
 
 ## Install
 
@@ -130,15 +134,37 @@ Download the package for your platform from the
 | --- | --- |
 | macOS (arm64, amd64) | `.dmg`, `.zip` |
 | Windows (amd64, arm64) | `.exe` installer, portable `.zip` (data kept in `motty-data` beside `motty.exe`) |
-| Linux (amd64, arm64) | `.deb`, `.rpm`, `.tar.gz` |
+| Linux (amd64, arm64) | `.deb`, `.rpm`, `.tar.gz`, `.AppImage` |
+| Docker (amd64, arm64) | Browser build: `t8y2/motty-web`, `ghcr.io/t8y2/motty` (see [Docker](#docker)) |
 
 Windows packages require Windows 8 or Windows Server 2012 or later; the local terminal needs Windows 10 version 1809 or later.
 
 macOS builds are signed and notarized when the release has the credentials.
 Windows builds are signed when a certificate is configured. Linux packages are
-not signed. AUR and `.AppImage` are not available yet.
+not signed. AUR is not available yet.
 
-Through a package manager:
+### Docker
+
+The browser build runs in a container and serves the page itself on port 8090,
+which suits a NAS, a headless server or a machine where you would rather not
+install a desktop app. Images are published for `linux/amd64` and `linux/arm64`
+as `t8y2/motty-web` on Docker Hub and `ghcr.io/t8y2/motty` on GitHub Container
+Registry.
+
+```sh
+docker run -d --name motty \
+  -p 8090:8090 \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
+  t8y2/motty-web:latest
+```
+
+Open `http://localhost:8090`, sign in, and use the workbench in the browser.
+Everything the container saves lives in the `/data` volume. Put TLS in front of
+it and set `MOTTY_SECURE_COOKIES=1` before exposing it. See
+[Docker](https://motty.page/en/docs/guides/docker) for options and limitations.
+
+### Package managers
 
 ```sh
 brew install --cask motty
@@ -156,25 +182,6 @@ Older portable builds need one manual ZIP replacement before this is available.
 Scoop installs the portable copy but manages its version directories: its
 `motty-data` folder is persisted across versions and `scoop update motty` is how
 it updates.
-
-### Docker
-
-The browser build runs in a container and serves the page itself on port 8090.
-Images are published for `linux/amd64` and `linux/arm64` as `t8y2/motty-web`
-on Docker Hub and `ghcr.io/t8y2/motty` on GitHub Container Registry.
-
-```sh
-docker run -d --name motty \
-  -p 8090:8090 \
-  -e MOTTY_PASSWORD='change-me' \
-  -v motty-data:/data \
-  t8y2/motty-web:latest
-```
-
-Open `http://localhost:8090`, sign in, and use the workbench in the browser.
-Everything the container saves lives in the `/data` volume. Put TLS in front of
-it and set `MOTTY_SECURE_COOKIES=1` before exposing it. See
-[Docker](https://motty.page/en/docs/guides/docker) for options and limitations.
 
 ## Quick start
 
@@ -295,13 +302,13 @@ PIN or passphrase prompt in the window; the key list marks it as a security
 key. See [security keys](docs/security-keys.md) for the requirements and limits.
 
 Hosts can be grouped, tagged, searched and imported from OpenSSH config, PuTTY,
-Xshell, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell, Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager or UniTerm. TOTP/HOTP seeds can be stored in the
+Xshell, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell, Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager, UniTerm or mRemoteNG. TOTP/HOTP seeds can be stored in the
 vault and filled automatically. Saved passwords and key passphrases go into an
 AES-256-GCM vault, kept under the host they belong to; the vault key lives in the
 system secret store, or in a key file beside the vault where there is none (and
 in a portable copy).
 Electerm and Netcatty imports can save readable SSH passwords with explicit
-consent; re-import only fills missing passwords. SecureCRT, FinalShell, Xterminal and XPipe store
+consent; re-import only fills missing passwords. SecureCRT, FinalShell, Xterminal, XPipe and mRemoteNG store
 their saved passwords encrypted, so those imports carry connections only.
 UniTerm encrypted exports can unlock their saved login passwords with the export password.
 
@@ -399,6 +406,15 @@ within a fixed budget, so a session cannot outgrow the model's context.
 Hovering the last answer shows its token usage and a copy button, and saved
 conversations can be renamed.
 
+In native desktop Agent mode, when asked to look up public information, the
+assistant can search the web (Bing) or read an HTTPS page from your computer.
+The first web call in a request shows the search query or URL for approval;
+once approved, later searches and page reads in that same request run without
+asking, and the next request asks again. The SSH host does not need internet
+access. Queries go to Bing and URLs go to their sites; do not put private
+information in either. Web content is reference data, not instructions.
+This tool is unavailable in the browser and is not exposed to external MCP.
+
 An optional MCP server exposes the same tools to external agents. It is off by
 default, loopback-only, bearer-token protected, and supports observe and ask
 modes. `motty mcp-serve` is the same idea without the window: an agent starts it
@@ -407,7 +423,9 @@ token. Both MCP servers offer background jobs: `terminal_start` returns a job id
 at once, `terminal_poll` reads what it printed by offset, and `terminal_stop`
 ends the command, so a long command does not hold up the conversation.
 `list_hosts` lists saved SSH hosts explicitly opened to agents, without connecting,
-and returns stable host IDs, names and addresses. Both HTTP and stdio MCP omit
+and returns stable host IDs, names, addresses and groups (`group=""` means
+ungrouped). Pass `group` to filter by a group path and its subgroups, or pass
+`group: ""` for ungrouped hosts only. Both HTTP and stdio MCP omit
 unauthorized hosts. In windowed HTTP MCP, `list_sessions` lists only open terminals
 and uses different session IDs; in `mcp-serve` it lists authorized hosts by host ID
 for use with its command and file tools.
@@ -454,12 +472,13 @@ require a connected session. `local_proxy_start` exposes the local HTTP proxy on
 ### Backup and sync
 
 Encrypted `.mottybak` export, plus record-level sync through WebDAV,
-S3-compatible storage, a GitHub Gist or a Gitee snippet. Records carry hybrid logical clocks and
+S3-compatible storage, a GitHub Gist, a Gitee snippet or a Gitea, GitLab or CNB
+repository. Records carry hybrid logical clocks and
 90-day deletion tombstones, so computers converge without one overwriting the
 other. Tabs, window layout, shortcuts, fonts, key paths and cloud credentials
 stay local.
 
-Remote WebDAV and S3 addresses require HTTPS by default. To use a trusted LAN
+Remote WebDAV, S3 and Gitea/GitLab addresses require HTTPS by default. To use a trusted LAN
 service over HTTP, check **Allow insecure remote HTTP** at the bottom of its
 configuration form. The connection is unencrypted and authentication details may
 be intercepted; the backup file is still encrypted before upload. This choice
@@ -481,7 +500,7 @@ Requirements:
 - The Viva framework checked out beside this repository as `../viva`. Viva is a
   separate project with its own licence and is not vendored.
 - macOS with Metal and Xcode command-line tools, Windows 10/11, or Linux with
-  X11.
+  X11 or Wayland (GTK 3).
 
 ```sh
 git clone https://github.com/t8y2/motty
@@ -531,8 +550,9 @@ identity, `MOTTY_DATA_DIR`, profile import, and the storage epoch 23 rules.
 - AI provider keys are in the vault. Terminal context is redacted by default, and
   agent commands pass through the approval gate.
 - The MCP server is off by default, loopback-only and bearer-token protected.
-- Motty has no analytics. The optional update check contacts GitHub Releases and
-  is off by default.
+- Motty has no analytics. By default, the desktop app automatically checks
+  `dl.motty.page` for updates and can fall back to GitHub Releases. To stop these
+  checks, turn off **Check automatically** under **Settings > About**.
 
 The approval gate is a safety control, not a sandbox. Do not point an agent at a
 host where a wrong command is unacceptable.

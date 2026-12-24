@@ -55,7 +55,7 @@ type fakeConn struct {
 	listen         func(string, string) (net.Listener, error)
 	listenCalls    []fakeListenCall
 	runCommand     func(context.Context, string, int) ([]byte, error)
-	rzAvailable    bool
+	rzAvailability sshconn.RZAvailability
 	exec           func(context.Context, string, int) (sshconn.ExecResult, error)
 	pipeCommand    func(context.Context, string, io.Reader, io.Writer) error
 	streamCommand  func(context.Context, string, int, func([]byte) bool) error
@@ -212,10 +212,13 @@ func (fake *fakeConn) CommandReady(ctx context.Context) error {
 }
 
 // ProbeRZ answers the shell's rz capability probe for the test.
-func (fake *fakeConn) ProbeRZ(context.Context) bool {
+func (fake *fakeConn) ProbeRZ(context.Context) sshconn.RZAvailability {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	return fake.rzAvailable
+	if fake.rzAvailability == sshconn.RZNotProbed {
+		return sshconn.RZMissing
+	}
+	return fake.rzAvailability
 }
 
 func (fake *fakeConn) Exec(ctx context.Context, command string, limit int) (sshconn.ExecResult, error) {
@@ -806,6 +809,120 @@ func TestPasswordDialogMasksSubmitsOnEnterAndAsksAgainAfterARefusal(t *testing.T
 	}
 }
 
+func TestSSHPasswordSaveChoiceSurvivesARetry(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		pref    bool
+		checked bool
+	}{
+		{name: "off by default"},
+		{name: "on by preference", pref: true, checked: true},
+		{name: "can opt out", pref: true},
+		{name: "can opt in", checked: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			options := freshOptions(t)
+			options.Dial = func(config sshconn.Config) Connection { return realConn{sshconn.Dial(config)} }
+			options.Invalidate = func() {}
+			port := startHostMFAServer(t, &ssh.ServerConfig{
+				PasswordCallback: func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+					if string(password) != "correct" {
+						return nil, os.ErrPermission
+					}
+					return nil, nil
+				},
+			})
+			state := newTestState(t, options)
+			host := addStreamHost(state, Host{Label: "Loopback", Address: "127.0.0.1", Port: port, User: "tester", Protocol: protocolSSH})
+			state.sshSavePasswordByDefault = test.pref
+			if err := state.secrets.vault.Prepare(); err != nil {
+				t.Fatal(err)
+			}
+
+			openHost(state)
+			session, _ := state.sessionByIDPointer(state.activeSessionID)
+			waitUntil(t, state, "host key", func() bool { return state.modal == modalHostKey || session.failed() })
+			if session.failed() {
+				t.Fatalf("failed before host key: %v", session.err)
+			}
+			state.Click(hitHostKeyTrust)
+			waitUntil(t, state, "first password", func() bool { return state.modal == modalPassword || session.failed() })
+			if state.modal != modalPassword || !state.secrets.canSave || state.secrets.save != test.pref {
+				t.Fatalf("first prompt: modal %v, can save %v, checked %v", state.modal, state.secrets.canSave, state.secrets.save)
+			}
+			if test.checked != test.pref {
+				state.Click(hitPasswordSave)
+			}
+			typeInto(state, hitPasswordField, "wrong")
+			state.Click(hitPasswordSubmit)
+			waitUntil(t, state, "password retry", func() bool { return state.modal == modalPassword || session.failed() })
+			if state.modal != modalPassword || !state.secrets.canSave || state.secrets.save != test.checked {
+				t.Fatalf("retry: modal %v, can save %v, checked %v", state.modal, state.secrets.canSave, state.secrets.save)
+			}
+			secretName := hostSecretName(host.CatalogID, hostPasswordPart)
+			if _, found, err := state.secrets.vault.Get(secretName); err != nil || found {
+				t.Fatalf("before authentication: saved=%v err=%v", found, err)
+			}
+			typeInto(state, hitPasswordField, "correct")
+			state.Click(hitPasswordSubmit)
+			waitUntil(t, state, "connected", func() bool { return session.phase == sshconn.PhaseConnected || session.failed() })
+			if session.failed() {
+				t.Fatalf("failed after retry: %v", session.err)
+			}
+			value, found, err := state.secrets.vault.Get(secretName)
+			if err != nil || found != test.checked || (found && value != "correct") {
+				t.Fatalf("after authentication: saved=%v matches=%v err=%v", found, value == "correct", err)
+			}
+		})
+	}
+}
+
+func TestSSHPasswordSaveDefaultDoesNotSelectOtherSecrets(t *testing.T) {
+	for _, question := range []string{"Verification code:", "Security answer:"} {
+		t.Run(question, func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			state.sshSavePasswordByDefault = true
+			fake := connect(t, state, world)
+			fake.set(func(status *sshconn.Status) {
+				status.Phase, status.Attempt = sshconn.PhasePasswordPrompt, 1
+				status.Questions = []sshconn.Question{{Text: question, Secret: true}}
+			})
+			state.Wake()
+			if state.modal != modalPassword || state.secrets.save {
+				t.Fatalf("modal %v, checked %v", state.modal, state.secrets.save)
+			}
+		})
+	}
+}
+
+func TestSSHPasswordSaveDefaultDoesNotBindASharedCredential(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	state.sshSavePasswordByDefault = true
+	entry := credential{ID: "shared", Name: "Shared"}
+	state.credentials = append(state.credentials, entry)
+	if err := state.secrets.vault.Set(credentialSecretName(entry.ID), "correct"); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := connect(t, state, world)
+	askForPassword(state, fake, 1)
+	if !state.secrets.save {
+		t.Fatal("the typed password was not selected for saving")
+	}
+	state.Click(hitPasswordCredentialItems.At(0))
+	if state.passwordCredential != entry.ID || !state.secrets.canSave || state.secrets.save {
+		t.Fatalf("source %q, can bind %v, selected %v", state.passwordCredential, state.secrets.canSave, state.secrets.save)
+	}
+	state.Click(hitPasswordSubmit)
+	fake.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	if state.hosts[0].Credential != "" {
+		t.Fatal("the host was bound to a shared credential without opting in")
+	}
+}
+
 func TestThePasswordDialogHintAndErrorLinesDoNotOverlap(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
@@ -1064,6 +1181,52 @@ func TestConnectionOutcomesBecomeTerminalLines(t *testing.T) {
 			state.Click(hitConnLog)
 			if _, texts := paintedTexts(state); !contains(texts, test.want[0]) {
 				t.Fatalf("the terminal does not paint %q", test.want[0])
+			}
+		})
+	}
+}
+
+func TestAlgorithmNegotiationFailureShowsSettingsAndOriginalError(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		what     string
+		role     sshconn.EndpointRole
+		category string
+		settings string
+	}{
+		{"direct cipher", "client to server cipher", sshconn.EndpointTarget, "Encryption", "this host’s Advanced > SSH algorithms"},
+		{"jump host key", "host key", sshconn.EndpointProxyJump, "Host keys", "jump host tester@jump.example:22 under Advanced > SSH algorithms"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			fake := connect(t, state, world)
+			negotiation := &ssh.AlgorithmNegotiationError{
+				What:                test.what,
+				SupportedAlgorithms: []string{"local-algorithm"},
+				RequestedAlgorithms: []string{"peer-algorithm"},
+			}
+			err := fmt.Errorf("ssh: handshake failed: %w", negotiation)
+			fake.set(func(status *sshconn.Status) {
+				status.Phase = sshconn.PhaseFailed
+				status.EndpointRole = test.role
+				status.Endpoint = sshconn.Endpoint{Host: "jump.example", Port: 22, User: "tester"}
+				status.Err = err
+			})
+			state.Wake()
+
+			session := &state.sessions[0]
+			summary := "SSH algorithm negotiation failed (" + test.category + ")."
+			for _, want := range []string{summary, test.settings} {
+				if !strings.Contains(session.failure, want) {
+					t.Errorf("connection failure = %q, missing %q", session.failure, want)
+				}
+			}
+			log := session.term.screen.Text()
+			for _, want := range []string{summary, "ssh: handshake failed: ssh: no common algorithm", "local-algorithm", "peer-algorithm", test.settings} {
+				if !strings.Contains(log, want) {
+					t.Errorf("connection log = %q, missing %q", log, want)
+				}
 			}
 		})
 	}

@@ -76,6 +76,7 @@ func (w *sftpWindow) clearTransientUI() {
 	w.closeSubtabContextMenu()
 	w.closeSubtabMenus()
 	w.closeHeaderMenu()
+	w.closeDisplaySettings()
 	w.closeContainerMenu()
 	w.ui.menuOpen = false
 }
@@ -666,7 +667,7 @@ func (w *sftpWindow) chooseSubtabContextMenuFor(side int, tabID uint64, id gfx.I
 					w.connectPendingTab(tab, true)
 				}
 			} else if tab.canReconnectOwned() {
-				tab.connect()
+				tab.dialOwned(false)
 			}
 		}
 	case hitSFTPSubtabMenuClose:

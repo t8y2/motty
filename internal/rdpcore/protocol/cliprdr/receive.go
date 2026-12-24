@@ -461,6 +461,7 @@ func (h *Handler) prepareRemoteFileList(ctx context.Context, version uint64, gen
 	h.mu.Lock()
 	current := h.lazyVersion == version && h.downloadGeneration == generation
 	if current {
+		h.fileOfferClosed = true
 		h.lazyFiles, h.lazyClipID, h.lazyActive = files, clipID, true
 	}
 	h.mu.Unlock()
@@ -474,6 +475,7 @@ func (h *Handler) prepareRemoteFileList(ctx context.Context, version uint64, gen
 // list could not be read, when the caller is still waiting for it.
 func (h *Handler) finishRemoteFileList(err error) {
 	h.mu.Lock()
+	h.fileOfferClosed = true
 	callback := h.onFileList
 	cancel := h.lazyCancel
 	h.lazyCancel, h.lazyContext = nil, nil

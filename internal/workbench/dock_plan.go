@@ -145,16 +145,22 @@ func (state *State) setPanelStack(panel, target sidePanel, above bool) {
 }
 
 // panelStackColumnRect is the whole column a panel stands in: its partner's
-// rect too when they share a stack.
+// rect too when they share a stack. The partner comes from the plan's own solve,
+// not the live dock state, so a preview plan reports the column it will make.
 func (state *State) panelStackColumnRect(plan dockPlan, panel sidePanel) gfx.Rect {
 	rect := plan.rect(panel)
-	if partner, ok := state.panelStackPartner(panel); ok && plan.docked(partner) {
-		other := plan.rect(partner)
-		x, y := min(rect.X, other.X), min(rect.Y, other.Y)
-		right, bottom := max(rect.Right(), other.Right()), max(rect.Bottom(), other.Bottom())
-		return gfx.Rect{X: x, Y: y, Width: right - x, Height: bottom - y}
+	encoded := plan.stackPartner[panel]
+	if encoded == 0 {
+		return rect
 	}
-	return rect
+	partner := sidePanel(encoded - 1)
+	if partner == panel || int(partner) >= int(sidePanelCount) || !plan.docked(partner) {
+		return rect
+	}
+	other := plan.rect(partner)
+	x, y := min(rect.X, other.X), min(rect.Y, other.Y)
+	right, bottom := max(rect.Right(), other.Right()), max(rect.Bottom(), other.Bottom())
+	return gfx.Rect{X: x, Y: y, Width: right - x, Height: bottom - y}
 }
 
 // panelStackOuterGrip reports whether at is in the outer strip of area where a
@@ -196,6 +202,10 @@ func (state *State) panelOnLeft(panel sidePanel) bool {
 type dockPlan struct {
 	content gfx.Rect
 	at      [sidePanelCount]components.DockPlacement
+	// stackPartner is the panel sharing this panel's column, as sidePanel+1;
+	// zero when the panel is not stacked. It comes from the plan's own solve so
+	// a preview plan can be read without consulting the live dock state.
+	stackPartner [sidePanelCount]uint8
 	// stackAt is the horizontal gap between a stacked pair, stored on the lower
 	// panel; zero when the panel is not the lower half of a stack.
 	stackAt [sidePanelCount]gfx.Rect
@@ -312,6 +322,8 @@ func (level *dockLevel) solve(state *State, bounds gfx.Rect, minContent gfx.Size
 		bottomPlacement.Panel = gfx.Rect{X: column.X, Y: column.Y + topHeight + gap, Width: column.Width, Height: max(usable-topHeight, 0)}
 		plan.at[group.top] = topPlacement
 		plan.at[group.bottom] = bottomPlacement
+		plan.stackPartner[group.top] = uint8(group.bottom) + 1
+		plan.stackPartner[group.bottom] = uint8(group.top) + 1
 		plan.stackAt[group.bottom] = gfx.Rect{X: column.X, Y: column.Y + topHeight, Width: column.Width, Height: gap}
 	}
 	return plan
@@ -396,7 +408,10 @@ func (state *State) panelDockChanged() {
 // the window: the session manager and the multiplexer panel, which stand
 // outside every workspace. What they leave is the content of the terminal page.
 func (state *State) windowDockPlan(size gfx.Size) dockPlan {
-	frame := state.toolbarDockFrame(size, true)
+	return state.windowDockPlanIn(state.toolbarDockFrame(size, true))
+}
+
+func (state *State) windowDockPlanIn(frame gfx.Rect) dockPlan {
 	var level dockLevel
 	hosts := state.hostsPanel.open && frame.Width >= hostsPanelMinFrame
 	floating := hosts && state.rdpWorkspaceHostsOverlay()
@@ -1183,7 +1198,7 @@ func (state *State) workspaceDockPlan(workspace layoutcore.WorkspaceID, size gfx
 // already hold the window's content area.
 func (state *State) workspaceDockPlanIn(workspace layoutcore.WorkspaceID, size gfx.Size, bounds gfx.Rect) dockPlan {
 	context, _ := state.deck.Context(workspace)
-	return state.workspaceDockPlanWith(workspace, size, bounds, state.aiPanelVisible(), context.MonitorOpen)
+	return state.workspaceDockPlanWith(workspace, size, bounds, state.ai.openWorkspaces[workspace], context.MonitorOpen)
 }
 
 // workspaceDockPlanWith is workspaceDockPlan as if the assistant and the monitor
@@ -1197,7 +1212,7 @@ func (state *State) workspaceDockPlanWith(workspace layoutcore.WorkspaceID, size
 	fits := func(panel sidePanel, wide bool) bool {
 		return wide || state.panelEdge(panel) == components.DockBottom
 	}
-	if assistant && !state.sidePanelDetached(sidePanelAssistant) && fits(sidePanelAssistant, size.Width >= aiDockAt) {
+	if assistant && !state.sidePanelDetached(sidePanelAssistant) && !state.workspaceHasDesktop(workspace) && fits(sidePanelAssistant, size.Width >= aiDockAt) {
 		spec := state.dockSpec(sidePanelAssistant, state.aiPreferredWidth(size), bounds)
 		spec.Rank = 1
 		if spec.Edge != components.DockBottom {

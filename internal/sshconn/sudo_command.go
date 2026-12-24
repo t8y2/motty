@@ -29,6 +29,61 @@ func (conn *Conn) ExecSudo(ctx context.Context, command, password string, maxOut
 	return result, err
 }
 
+// ExecStreamSudo runs one command under sudo the way ExecStream does: it
+// hands the command's combined stdout and stderr to write as the server
+// delivers them, reports a non-zero exit status as a result, and canceling
+// ctx closes only this command session.
+func (conn *Conn) ExecStreamSudo(ctx context.Context, command, password string, write io.Writer) (ExecResult, error) {
+	if err := ctx.Err(); err != nil {
+		return ExecResult{}, err
+	}
+	if conn.commandSessionsDisabled() {
+		return ExecResult{}, ErrCommandRefused
+	}
+	client, err := conn.SessionClient(ctx)
+	if err != nil {
+		return ExecResult{}, err
+	}
+	operationCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if conn.ctx != nil {
+		stop := context.AfterFunc(conn.ctx, cancel)
+		defer stop()
+	}
+	channel, err := OpenSudo(operationCtx, client, command, password)
+	if err != nil {
+		return ExecResult{}, err
+	}
+	defer channel.Close()
+	stop := context.AfterFunc(operationCtx, func() { _ = channel.Close() })
+	defer stop()
+	_ = channel.Stdin.Close()
+	stdoutDone := make(chan struct{})
+	stderrDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(write, channel.Stdout)
+		close(stdoutDone)
+	}()
+	go func() {
+		_, _ = io.Copy(write, channel.Stderr)
+		close(stderrDone)
+	}()
+	err = channel.Session.Wait()
+	<-stdoutDone
+	<-stderrDone
+	if ctx.Err() != nil {
+		return ExecResult{}, ctx.Err()
+	}
+	if conn.ctx != nil && conn.ctx.Err() != nil {
+		return ExecResult{}, ErrCanceled
+	}
+	var exit *ssh.ExitError
+	if errors.As(err, &exit) && exit.Signal() == "" {
+		return ExecResult{ExitCode: exit.ExitStatus()}, nil
+	}
+	return ExecResult{}, err
+}
+
 func (conn *Conn) runSudoCommand(ctx context.Context, command, password string, limit int, withStderr bool) (ExecResult, error) {
 	if limit <= 0 {
 		return ExecResult{}, errors.New("sshconn: command output limit must be positive")

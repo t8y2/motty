@@ -17,6 +17,31 @@ import (
 // spinnerStep is how long a spinner spoke stays lit.
 const spinnerStep = 125 * time.Millisecond
 
+// defaultSelectionTint is the selection fill for a scheme that carries no
+// selection color of its own, as the tint and the strength it is laid over the
+// background. A dark scheme tints its foreground at half strength, which stays
+// legible; on a light scheme the same dark tint lands as a mid gray that
+// swallows the ANSI colors drawn over it, so the selection takes the scheme's
+// own blue at low strength instead. The theme editor derives its default from
+// the same rule so an edited scheme previews and saves the same selection.
+func defaultSelectionTint(dark bool, foreground gfx.Color, blue [3]uint8) (gfx.Color, float32) {
+	if dark {
+		return foreground, 0.50
+	}
+	return gfx.RGB(blue[0], blue[1], blue[2]), 0.25
+}
+
+// terminalSelectionColor is the fill behind selected cells. A scheme that
+// defines its own selection color keeps it; otherwise the fill comes from
+// defaultSelectionTint.
+func terminalSelectionColor(pal *palette) gfx.Color {
+	if pal.customSelection {
+		return pal.selection
+	}
+	tint, alpha := defaultSelectionTint(pal.dark, pal.termFG, pal.ansi[4])
+	return withAlpha(tint, alpha)
+}
+
 func paintBusySpinner(canvas *gfx.Canvas, theme gfx.Theme, bounds gfx.Rect) {
 	var phase components.SpinnerPhase
 	if !canvas.ReduceMotion() {
@@ -97,6 +122,7 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 		notesStyle = iconButtonActive
 	}
 	tools = append(tools, barTool{id: hitNotesPanel, icon: iconNotebook, hint: state.noteText("Notes", "笔记"), style: notesStyle})
+	tools = append(tools, barTool{id: hitSwitchConnection, icon: iconSwitchConnection, hint: state.messages.SwitchConnection, style: iconButtonQuiet})
 	if session.hasServer() {
 		tools = append(tools, barTool{id: hitSFTPDetach, icon: iconSFTPTransfer, hint: state.messages.SFTPWindow.Open, disabled: !session.hasServer() || session.phase != sshconn.PhaseConnected || !state.sftpManagersAvailable(), style: iconButtonQuiet})
 	}
@@ -466,6 +492,7 @@ func (state *State) declarePaneBar(width float32, title, status string, session 
 			state.declareIconButtonWithOptions(hitPaneBroadcastPauseList.At(int(session.ID)), glyph, hint, false, style, 14, gfx.HitOptions{}).
 				Size(barToolSize, barToolSize).Shrink(0).MarginSides(0, 0, 0, 6)
 		}
+		state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID))).MarginSides(0, 0, 0, 6)
 		state.declareSessionMaximizeButton(session)
 		state.declarePaneBarClose(session)
 	})
@@ -574,6 +601,43 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	gutterNumberStyle, gutterTimeStyle := gutterStyles(state.terminalFontSize, state.terminalFontFace, pal)
 	labelWidth := float32(math.Ceil(float64(float32(cols)*cellWidth))) + 1
 
+	throttleKey := renderThrottleKey{
+		cols: cols, rows: rows,
+		cellWidth: cellWidth, cellHeight: cellHeight,
+		fontSize: state.terminalFontSize, fontFace: state.terminalFontFace,
+		fg: pal.termFG, bg: pal.terminal, cursorColor: pal.cursor,
+		ligaturesOff: state.terminalLigaturesOff,
+		inactive:     inactive, focused: focused,
+		area: geometry.area, left: geometry.left, top: geometry.top,
+		dark: pal.dark, epoch: pal.epoch, hideAppBG: pal.hideApplicationBackground,
+	}
+	_, cursorTrailEnabled := state.cursorTrailSpec()
+	suggesting := focused || state.ghostMenu.open && state.ghostMenu.session == session.ID
+	var ghostRest string
+	ghostChecked := false
+	hasGhost := false
+	throttleEligible := !gutterShown && !t.unwrapActive() && !t.commandBlocksActive() &&
+		!t.presentedAltScreen() && len(t.screen.Images()) == 0 && len(t.aiRows) == 0 &&
+		t.sync == nil && !composing && !predicting && !t.find.open &&
+		!t.selection.selected && !t.selection.dragging && t.screen.ViewOffset() == 0 &&
+		!t.links.hasHover && t.historyHighlightLogical == 0 &&
+		!cursorTrailEnabled
+	if throttleEligible && !sensitive && suggesting {
+		ghostChecked = true
+		ghostRest, hasGhost = state.commandGhost(session)
+		throttleEligible = !hasGhost
+	}
+	if remaining, hold := t.renderThrottle.shouldHold(state.now(), throttleKey, throttleEligible); hold {
+		canvas.RequestFrameIn(remaining)
+		state.paintHeldGrid(canvas, session, geometry, id, sensitive, focused, declareHit, pal, style)
+		return
+	}
+	if throttleEligible {
+		t.renderThrottle.beginCapture(state.now(), throttleKey, rows, cursor, caretX, blinkOn, block, labelWidth)
+	} else {
+		t.renderThrottle.valid = false
+	}
+
 	// A find scan deferred by the refresh interval gets the frame that runs it.
 	if t.find.pending {
 		delay := terminalFindRefreshInterval
@@ -588,7 +652,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	canvas.Clip(geometry.area)
 	t.cache.ligaturesOff = state.terminalLigaturesOff
 	t.cache.begin()
-	t.prepareLogicalLines()
+	if !t.commandBlocksActive() {
+		t.prepareLogicalLines()
+	}
 	if gutterShown && t.sync == nil && !t.commandBlocksActive() {
 		// The strip numbers logical lines, so it survives a resize's rewrap;
 		// see paintGutter. Synchronized updates reuse the snapshot taken in holdSync.
@@ -697,6 +763,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		edge := geometry.left - gutterRuleGap/2
 		canvas.Fill(gfx.Rect{X: geometry.area.X, Y: geometry.area.Y, Width: edge - geometry.area.X, Height: geometry.area.Height}, withAlpha(pal.termFG, 0.035))
 	}
+	// Paint cursor trail above backgrounds/images and below text glyphs so
+	// characters stay crisp while the smear glides underneath.
+	state.paintCursorTrail(canvas, t, grid, caretX, cursor, cols, rows, baseLine, focused, composing, inactive, pal.cursor)
 	firstMatch = 0
 	for i := 0; i < count; i++ {
 		f := t.fragment(i)
@@ -717,6 +786,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
 		}
 		y := geometry.top + float32(row)*cellHeight
+		if throttleEligible {
+			t.renderThrottle.captureRow(row, entry)
+		}
 		if gutterShown && row <= lastGutterRow && f.x == 0 {
 			state.paintGutter(canvas, entry, t, grid, row, y, gutterNumberStyle, gutterTimeStyle)
 		}
@@ -733,11 +805,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			}
 		}
 		if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
-			selectionColor := withAlpha(pal.termFG, 0.50)
-			if pal.customSelection {
-				selectionColor = pal.selection
-			}
-			canvas.Fill(selected, selectionColor)
+			canvas.Fill(selected, terminalSelectionColor(pal))
 		}
 		if !t.presentedAltScreen() && row <= cursor.Y {
 			if _, ok := t.aiRows[line.ID]; ok {
@@ -825,10 +893,12 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	// The suggestion and its badge stay while their own menu has the keyboard,
 	// as the reference keeps them behind the menu; the other overlays still
 	// need the terminal itself focused.
-	suggesting := focused || state.ghostMenu.open && state.ghostMenu.session == session.ID
 	if !sensitive && suggesting && !composing && !predicting && t.sync == nil {
-		if rest, ok := state.commandGhost(session); ok {
-			if used, limit, painted := state.paintGhost(canvas, t, geometry, cursor, rest, block); painted {
+		if !ghostChecked {
+			ghostRest, hasGhost = state.commandGhost(session)
+		}
+		if hasGhost {
+			if used, limit, painted := state.paintGhost(canvas, t, geometry, cursor, ghostRest, block); painted {
 				hintRect, hintShown = state.paintGhostHint(canvas, session, geometry, cursor, used, limit)
 			}
 		}

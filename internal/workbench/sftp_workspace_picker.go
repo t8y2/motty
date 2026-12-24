@@ -48,7 +48,7 @@ func (w *sftpWindow) declarePaneHostPicker(side int, bounds gfx.Rect) {
 	picker.groups = append(picker.groups, sftpPickerGroupAll, sftpPickerGroupConn)
 	seenGroups := make(map[string]struct{})
 	for _, host := range state.hosts {
-		if !host.isSSH() || host.bootTerminal() || host.ID == localHostID || host.Group == "" {
+		if !host.fileEndpoint() || host.Group == "" {
 			continue
 		}
 		if _, ok := seenGroups[host.Group]; !ok {

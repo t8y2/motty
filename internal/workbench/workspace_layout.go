@@ -255,6 +255,7 @@ func (state *State) activateWorkspace(id layoutcore.WorkspaceID) bool {
 	state.workspaceHeaderMenu = workspaceHeaderMenuNone
 	state.workspaceCardDrag = workspaceCardDrag{}
 	state.syncActiveSession()
+	state.markWorkspaceProgramStatusSeen(id)
 	state.setActiveSection(sectionTerminal)
 	state.syncMonitorTarget()
 	state.closeCompletionList()
@@ -571,7 +572,7 @@ func (state *State) savedWorkspaceDeck() layoutcore.DeckDTO {
 	persistedIDs := make(map[uint32]layoutcore.SessionID, len(state.sessions))
 	for index := range state.sessions {
 		session := &state.sessions[index]
-		if session.containerCommand == "" {
+		if session.persisted() {
 			persistedIDs[session.ID] = layoutcore.SessionID(len(persistedIDs) + 1)
 		}
 	}

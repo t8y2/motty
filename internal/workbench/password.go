@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"motty/internal/ftpclient"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -9,6 +10,18 @@ import (
 	"motty/internal/otp"
 	"motty/internal/sshconn"
 )
+
+// passwordSaveChoice belongs to one account in an authentication sequence.
+// An explicit unchecked choice must survive a retry just like a checked one.
+type passwordSaveChoice struct {
+	endpoint sshconn.Endpoint
+	role     sshconn.EndpointRole
+	attempt  int
+	exchange int
+	set      bool
+	save     bool
+	password bool
+}
 
 // The password dialog answers one keyboard-interactive round. A round is one
 // question for the plain password method and for most keyboard-interactive
@@ -78,15 +91,16 @@ func (state *State) preparePassword(session *Session) {
 		// later round in the exchange fails.
 		session.filledSecret = ""
 	}
-	if session.round > 1 && session.passwordSaveChoice &&
-		session.passwordSaveEndpoint == session.endpoint &&
-		session.passwordSaveRole == session.role &&
-		session.passwordSaveAttempt == session.attempt {
-		if state.secrets.canSave {
-			state.secrets.save = true
-		}
+	choice := session.passwordSaveChoice
+	sameExchange := session.round > 1 && session.attempt == choice.attempt && session.exchange == choice.exchange
+	accountPassword := isAccountPasswordInput(questions, passwordIndex, totpName)
+	sshPassword := session.host.isSSH() && session.round <= 1 && !session.factorAccepted && accountPassword
+	sshRetry := sshPassword && choice.password && session.attempt > choice.attempt
+	if choice.set && choice.endpoint == session.endpoint && choice.role == session.role && (sameExchange || sshRetry) {
+		state.secrets.save = state.secrets.canSave && choice.save
 	} else {
-		session.passwordSaveChoice = false
+		session.passwordSaveChoice = passwordSaveChoice{}
+		state.secrets.save = state.secrets.canSave && state.sshSavePasswordByDefault && sshPassword
 	}
 	switch {
 	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0 && otpQuestionIndex(questions) < 0 && totpName == "" && !session.factorAccepted:
@@ -110,6 +124,9 @@ func (state *State) preparePassword(session *Session) {
 		}
 	}
 	state.passwordDescription = passwordDialogAddress(state, session)
+	if session.host.Protocol == protocolFTP && session.host.FTPMode == ftpclient.TLSOff {
+		state.passwordDescription += "\n" + state.messages.Tools.FTPPlaintext
+	}
 	if totpName != "" {
 		state.passwordDescription += "\n" + state.messages.Tools.PasswordTOTPInputHint
 	}
@@ -184,6 +201,12 @@ func basePasswordInputIndex(questions []sshconn.Question, totpName string) int {
 		return 0
 	}
 	return passwordQuestionIndex(questions)
+}
+
+// The default applies only to recognizable account passwords. An unrecognized
+// hidden challenge can still offer manual saving through the dialog.
+func isAccountPasswordInput(questions []sshconn.Question, index int, totpName string) bool {
+	return index >= 0 && isPasswordQuestion(questions[index:index+1], totpName != "")
 }
 
 // otpQuestionIndex is the question asking for a one-time code, if one does.
@@ -293,16 +316,20 @@ func (state *State) submitPassword() {
 	}
 	session.conn.SubmitAnswers(answers)
 	if passwordIndex >= 0 && passwordIndex < len(answers) {
-		session.passwordSaveChoice = state.secrets.canSave && state.secrets.save && !usingCredential
-		session.passwordSaveEndpoint = session.endpoint
-		session.passwordSaveRole = session.role
-		session.passwordSaveAttempt = session.attempt
+		session.passwordSaveChoice = passwordSaveChoice{
+			endpoint: session.endpoint, role: session.role, attempt: session.attempt, exchange: session.exchange,
+			set: state.secrets.canSave && !usingCredential, save: state.secrets.save,
+			password: isAccountPasswordInput(state.passwordQuestions, passwordIndex, totpName),
+		}
 		if usingCredential {
 			state.stageCredentialBinding(session, state.passwordBindableHostID(session), state.passwordCredential)
 		} else {
 			state.stageSecret(session, state.passwordName(session), basePassword)
 		}
-		session.typedPendingName, session.typedPendingValue = state.passwordName(session), basePassword
+		if _, redirected := rdpRedirectAccount(session.host, session.endpoint); !redirected {
+			// Sibling tabs borrow the host's own password, not a redirected account's.
+			session.typedPendingName, session.typedPendingValue = state.passwordName(session), basePassword
+		}
 	}
 	if otpQuestionIndex(state.passwordQuestions) >= 0 || isCombinedOTPQuestion(state.passwordQuestions) {
 		// A refused code is the user's to retype, not one to refill.
@@ -352,6 +379,9 @@ func (state *State) passwordBindableHostID(session *Session) uint32 {
 	if session == nil {
 		return 0
 	}
+	if _, redirected := rdpRedirectAccount(session.host, session.endpoint); redirected && session.role == sshconn.EndpointTarget {
+		return 0 // binding would make it the password of the host's own account
+	}
 	if session.role == sshconn.EndpointTarget && session.host.ID != 0 {
 		if _, ok := state.hostByID(session.host.ID); ok {
 			return session.host.ID
@@ -370,8 +400,9 @@ func (state *State) updatePasswordCanSave(session *Session) {
 	vaultFile := state.secrets.vault
 	canUseVault := vaultFile != nil && vaultFile.PrepareIfUnlocked() == nil
 	passwordIndex := basePasswordInputIndex(state.passwordQuestions, state.promptPasswordTOTP(session, state.passwordQuestions))
-	if passwordIndex < 0 {
-		state.secrets.canSave = false
+	if passwordIndex < 0 || isRedirectedAccountQuestion(session) {
+		// A redirected account's password is not kept (see rdpRedirectPasswordPart).
+		state.secrets.canSave, state.secrets.save = false, false
 		return
 	}
 	if state.passwordCredential != "" {
@@ -400,6 +431,7 @@ func (state *State) updatePasswordCanSave(session *Session) {
 // clickPasswordCredential 处理连接密码弹窗中共享凭证下拉选择器的点击事件。
 func (state *State) clickPasswordCredential(id gfx.ID) bool {
 	session := state.promptSession()
+	previous := state.passwordCredential
 	switch {
 	case id == hitPasswordCredential, id == hitPasswordCredentialValue:
 		if len(state.credentials) == 0 {
@@ -428,6 +460,11 @@ func (state *State) clickPasswordCredential(id gfx.ID) bool {
 		state.updatePasswordCanSave(session)
 	default:
 		return false
+	}
+	if state.passwordCredential != previous {
+		// Saving a typed password and binding a shared credential each require
+		// a choice for the current source.
+		state.secrets.save = false
 	}
 	return true
 }

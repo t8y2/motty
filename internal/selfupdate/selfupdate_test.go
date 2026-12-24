@@ -208,6 +208,7 @@ func TestOnlyAStandardUserInstallationReplacesItself(t *testing.T) {
 		{"mac read only", "/Applications/Motty.app/Contents/MacOS/motty", Env{GOOS: "darwin", Writable: func(string) bool { return false }}, KindNone, ReasonNotWritable},
 		{"mac translocated", "/private/var/folders/x/AppTranslocation/ABC/d/Motty.app/Contents/MacOS/motty", Env{GOOS: "darwin", Writable: writable}, KindNone, ReasonTranslocated},
 		{"linux user prefix", "/home/me/.local/bin/motty", Env{GOOS: "linux", Writable: writable, Exists: existing("/home/me/.local/share/applications/motty.desktop")}, KindLinuxPrefix, ReasonNone},
+		{"linux appimage", "/tmp/.mount_MottyAbCdEf/usr/bin/motty", Env{GOOS: "linux", AppImage: "/home/me/Motty.AppImage", Writable: writable, Exists: existing("/tmp/.mount_MottyAbCdEf/usr/share/applications/motty.desktop")}, KindNone, ReasonAppImage},
 		{"linux deb", "/usr/bin/motty", Env{GOOS: "linux", Writable: func(string) bool { return false }, Exists: existing()}, KindNone, ReasonSystemInstall},
 		{"registered deb", "/usr/bin/motty", Env{GOOS: "linux", DebInstalled: func(string) bool { return true }, PolkitAvailable: func() bool { return true }}, KindLinuxDeb, ReasonNone},
 		{"deb without polkit", "/usr/bin/motty", Env{GOOS: "linux", DebInstalled: func(string) bool { return true }, PolkitAvailable: func() bool { return false }}, KindLinuxDeb, ReasonAuthorizationUnavailable},
@@ -414,6 +415,31 @@ func TestTheNewBundleReplacesTheOldOneAndAFailureLeavesTheOldOne(t *testing.T) {
 	}
 }
 
+func TestAMacUpdateRemovesItsHelperBundleCopy(t *testing.T) {
+	dir := t.TempDir()
+	helperApp := fakeApp(t, filepath.Join(dir, "helper"), "Motty.app", "helper")
+	job := Job{Kind: KindMacApp, Staged: filepath.Join(dir, "staged.app"), Dir: dir}
+	job.removeLeftovers()
+	if _, err := os.Stat(helperApp); !os.IsNotExist(err) {
+		t.Fatalf("helper app bundle survived the update: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "helper")); !os.IsNotExist(err) {
+		t.Fatalf("helper directory survived the update: %v", err)
+	}
+}
+
+func TestAFailedMacUpdateAlsoRemovesItsHelperBundleCopy(t *testing.T) {
+	dir := t.TempDir()
+	helperApp := fakeApp(t, filepath.Join(dir, "helper"), "Motty.app", "helper")
+	job := Job{Kind: KindMacApp, Dir: dir}
+	if err := job.fail(errors.New("disk full"), false); err == nil {
+		t.Fatal("fail returned no error")
+	}
+	if _, err := os.Stat(helperApp); !os.IsNotExist(err) {
+		t.Fatalf("helper app bundle survived a failed update: %v", err)
+	}
+}
+
 func TestAFailedUpdateIsRememberedOnceAndTheOldProgramIsStarted(t *testing.T) {
 	dir := t.TempDir()
 	started := 0
@@ -450,7 +476,7 @@ func TestAHelperThatDiesAtOnceIsReportedAndOneThatIsReadyIsNot(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the helpers here are shell scripts")
 	}
-	launch := func(script string) error {
+	launch := func(script string) (string, error) {
 		dir := t.TempDir()
 		exe := filepath.Join(dir, "bin", "motty")
 		if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
@@ -460,13 +486,34 @@ func TestAHelperThatDiesAtOnceIsReportedAndOneThatIsReadyIsNot(t *testing.T) {
 			t.Fatal(err)
 		}
 		install := Install{Kind: KindLinuxPrefix, Exe: exe, Root: dir}
-		return (&Updater{Dir: filepath.Join(dir, "updates")}).Launch(Staged{Install: install, Path: dir}, func() {})
+		updates := filepath.Join(dir, "updates")
+		return updates, (&Updater{Dir: updates}).Launch(Staged{Install: install, Path: dir}, func() {})
 	}
-	if err := launch("exit 3"); err == nil || !strings.Contains(err.Error(), "exit status 3") {
+	updates, err := launch("exit 3")
+	if err == nil || !strings.Contains(err.Error(), "exit status 3") {
 		t.Fatalf("a helper that exited at once was accepted: %v", err)
 	}
-	if err := launch("echo ready; sleep 1"); err != nil {
+	if _, err := os.Stat(filepath.Join(updates, helperDirName)); !os.IsNotExist(err) {
+		t.Fatalf("failed launch left its staged helper behind: %v", err)
+	}
+	if _, err := launch("echo ready; sleep 1"); err != nil {
 		t.Fatalf("a helper that waits was refused: %v", err)
+	}
+}
+
+func TestAFailedLaunchRemovesTheStagedHelper(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "motty.exe")
+	if err := os.WriteFile(exe, []byte("not an executable"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	updates := filepath.Join(dir, "updates")
+	install := Install{Kind: KindWindowsPortable, Exe: exe, Root: dir}
+	if err := (&Updater{Dir: updates}).Launch(Staged{Install: install, Path: dir}, func() {}); err == nil {
+		t.Fatal("an invalid helper executable was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(updates, helperDirName)); !os.IsNotExist(err) {
+		t.Fatalf("failed launch left its staged helper behind: %v", err)
 	}
 }
 

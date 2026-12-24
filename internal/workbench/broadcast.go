@@ -70,6 +70,9 @@ func (state *State) typed(session *Session, input []byte) bool {
 		state.completionFlushPendingCycle(session)
 	}
 	accepted := session.term.send(input)
+	if accepted {
+		state.wakeTypingBehindProbe(session)
+	}
 	if accepted && state.broadcasting(session.ID) {
 		state.broadcastInput(session.ID, input, input, true, false, false)
 	}
@@ -83,6 +86,9 @@ func (state *State) typedKey(session *Session, input []byte) bool {
 		state.completionFlushPendingCycle(session)
 	}
 	accepted := session.term.sendKey(input)
+	if accepted {
+		state.wakeTypingBehindProbe(session)
+	}
 	if accepted && state.broadcasting(session.ID) {
 		state.broadcastInput(session.ID, input, input, true, false, true)
 	}
@@ -109,6 +115,9 @@ func (state *State) typedWin32Key(session *Session, input, logical []byte, typin
 	}
 	unknown := typing && len(logical) == 0
 	accepted := session.term.sendLogicalInput(input, logical, true, typing, unknown, true)
+	if accepted && typing {
+		state.wakeTypingBehindProbe(session)
+	}
 	if accepted && state.broadcasting(session.ID) {
 		state.broadcastInput(session.ID, input, logical, typing, unknown, true)
 	}
@@ -151,6 +160,9 @@ func (state *State) broadcastOn() bool {
 func (state *State) broadcastInput(source uint32, input, logical []byte, typing, unknown, verbatim bool) {
 	state.forEachBroadcastPeer(source, func(peer *Session) {
 		peer.term.sendLogicalInput(input, logical, true, typing, unknown, verbatim)
+		if typing {
+			state.wakeTypingBehindProbe(peer)
+		}
 	})
 }
 
@@ -652,9 +664,33 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		if state.setHighlighting(state.highlighting.off) {
 			state.save()
 		}
+	case id == hitAutoLog || id == hitAutoLogFolder:
+		state.changeAutoLog(id == hitAutoLog)
+	case id == hitAutoLogSegmentMinus:
+		state.stepAutoLogFileSize(-autoLogFileSizeStep)
+	case id == hitAutoLogSegmentPlus:
+		state.stepAutoLogFileSize(autoLogFileSizeStep)
+	case id == hitAutoLogSegmentValue:
+		state.beginAutoLogFileSizeEdit()
+	case id == hitAutoLogKeepMinus:
+		state.stepAutoLogKeepFiles(-autoLogKeepStep)
+	case id == hitAutoLogKeepPlus:
+		state.stepAutoLogKeepFiles(autoLogKeepStep)
+	case id == hitAutoLogKeepValue:
+		state.beginAutoLogKeepEdit()
+	case id == hitAutoLogReveal:
+		if dir := state.autoLog.Directory; dir != "" {
+			if err := state.options.OpenFolder(dir); err != nil {
+				state.showFileReadFailure(state.messages.Tools.AutoLogFolder, err, state.messages.ActionFeedback.ReadFailed)
+			}
+		}
 	case id == hitSettingsOutputSaveTime:
 		state.outputSaveTime = !state.outputSaveTime
 		state.save()
+	case id == hitSettingsGutterMillis:
+		if state.setTerminalGutterMillis(!state.terminalGutterMillis) {
+			state.save()
+		}
 	case id == hitSettingsCursorToggle:
 		state.terminalCursorSteady = !state.terminalCursorSteady
 		state.save()
@@ -672,6 +708,9 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case id == hitSettingsRightClickPaste:
 		state.terminalRightClickPaste = !state.terminalRightClickPaste
 		state.save()
+	case id == hitSettingsMiddleClickPaste:
+		state.terminalMiddleClickPasteOff = !state.terminalMiddleClickPasteOff
+		state.save()
 	case id == hitSettingsCtrlVPaste:
 		state.terminalCtrlVPasteOff = !state.terminalCtrlVPasteOff
 		state.save()
@@ -683,14 +722,23 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 	case id == hitSettingsLigatures:
 		state.terminalLigaturesOff = !state.terminalLigaturesOff
 		state.save()
+	case id == hitSettingsTerminalWheelZoom:
+		state.terminalWheelZoomOff = !state.terminalWheelZoomOff
+		state.save()
 	case id == hitSettingsCommandBlocks:
 		state.setTerminalCommandBlocks(!state.terminalCommandBlocks)
+	case id == hitSettingsSixelCompatMode:
+		state.setTerminalSixelCompatMode(!state.terminalSixelCompatMode)
 	case id == hitSettingsShellIntegration:
 		state.shellIntegrationOff = !state.shellIntegrationOff
 		state.save()
 	case id == hitSettingsBellToggle:
 		state.terminalBellOff = !state.terminalBellOff
 		state.save()
+	case id == hitSettingsLinkDetect:
+		if state.setTerminalLinkDetection(state.terminalLinkDetectionOff) {
+			state.save()
+		}
 	case id == hitSettingsLinkPlainClick:
 		state.terminalLinkPlainClick = !state.terminalLinkPlainClick
 		state.save()

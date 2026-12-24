@@ -35,6 +35,19 @@ func TestStandardSecurityAsksForThePasswordBeforeDialing(t *testing.T) {
 	}
 }
 
+func TestOpenRejectsInvalidAlternateShellBeforeDialing(t *testing.T) {
+	dial := func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("dialed with an invalid alternate shell")
+		return nil, nil
+	}
+	_, err := Open(context.Background(), dial, "127.0.0.1:3389", desktop.Options{
+		Username: "alice", Password: "pw", AlternateShell: "cmd\r\n",
+	})
+	if !errors.Is(err, rdpcore.ErrInvalidAlternateShell) {
+		t.Fatalf("open error = %v, want %v", err, rdpcore.ErrInvalidAlternateShell)
+	}
+}
+
 func TestQualityOptionsReachTheRDPClient(t *testing.T) {
 	apply := func(opts desktop.Options) *rdpcore.Options {
 		config := rdpcore.DefaultOptions()
@@ -123,5 +136,23 @@ func TestMarkDirtyKeepsOnlyUncoveredRects(t *testing.T) {
 	session.markDirty(0, 0, 100, 100)
 	if len(session.dirty) != 1 || session.dirty[0] != full {
 		t.Fatalf("covering rect left %v", session.dirty)
+	}
+}
+
+func TestBitmapEncodingKeeps32BitsIndependentOfAVC(t *testing.T) {
+	for _, noAVC := range []bool{false, true} {
+		for _, depth := range []int{0, 32} {
+			config := rdpcore.DefaultOptions()
+			options := desktop.Options{NoH264: noAVC, ColorDepth: depth, Encoding: desktop.EncodingBitmap}
+			applyQuality(config, options)
+			if config.Depth != 32 || config.GFX {
+				t.Errorf("bitmap, depth %d, NoH264 %v: depth %d, GFX %v", depth, noAVC, config.Depth, config.GFX)
+			}
+			options.Encoding = desktop.EncodingAuto
+			applyQuality(config, options)
+			if config.Depth != 32 || !config.GFX {
+				t.Errorf("automatic, depth %d, NoH264 %v: depth %d, GFX %v", depth, noAVC, config.Depth, config.GFX)
+			}
+		}
 	}
 }

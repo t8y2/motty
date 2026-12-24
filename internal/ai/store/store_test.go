@@ -598,7 +598,7 @@ func TestCorruptUntouched(t *testing.T) {
 	cases := map[string][]byte{
 		"garbage":   bytes.Repeat([]byte("not a database "), 100),
 		"short":     []byte("hello"),
-		"truncated": append([]byte(sqliteMagic), make([]byte, 30)...),
+		"truncated": append([]byte("SQLite format 3\x00"), make([]byte, 30)...),
 	}
 	for name, data := range cases {
 		path := filepath.Join(dir, name)
@@ -865,7 +865,7 @@ func TestModelReasoningPersistenceAndRetention(t *testing.T) {
 		Levels:  []string{"low", "high"},
 		Default: "high",
 	}
-	if err := s.SetModelReasoning("p1", "o3-mini", updatedCfg, false); err != nil {
+	if err := s.SetModelReasoning("p1", "o3-mini", updatedCfg, "", false); err != nil {
 		t.Fatal(err)
 	}
 	models, _ = s.Models()
@@ -878,7 +878,7 @@ func TestModelReasoningPersistenceAndRetention(t *testing.T) {
 	}
 
 	// Test SetModelReasoning disabled
-	if err := s.SetModelReasoning("p1", "o3-mini", nil, true); err != nil {
+	if err := s.SetModelReasoning("p1", "o3-mini", nil, "", true); err != nil {
 		t.Fatal(err)
 	}
 	models, _ = s.Models()
@@ -891,7 +891,7 @@ func TestModelReasoningPersistenceAndRetention(t *testing.T) {
 	}
 
 	// Re-enable with custom config
-	_ = s.SetModelReasoning("p1", "o3-mini", updatedCfg, false)
+	_ = s.SetModelReasoning("p1", "o3-mini", updatedCfg, "", false)
 
 	// Test retention: SaveModels without reasoning config should keep existing reasoning config
 	if err := s.SaveModels("p1", []Model{{ProviderID: "p1", Name: "o3-mini", Enabled: true}}); err != nil {
@@ -930,5 +930,43 @@ func TestAuditForHostsMatchesWholeIDsNewestFirst(t *testing.T) {
 	}
 	if entries, err := s.AuditForHosts(nil, 10); err != nil || len(entries) != 0 {
 		t.Fatalf("no hosts must mean no entries: %+v, %v", entries, err)
+	}
+}
+
+func TestModelAutoReasoningDefaultOverride(t *testing.T) {
+	s, _ := openTemp(t)
+	p := Provider{ID: "p1", Name: "Provider", Kind: "openai", BaseURL: "https://api.openai.com", Enabled: true}
+	if err := s.SaveProvider(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveModels("p1", []Model{{ProviderID: "p1", Name: "o3-mini", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetModelReasoning("p1", "o3-mini", nil, "high", false); err != nil {
+		t.Fatal(err)
+	}
+	models, err := s.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 1 || models[0].Reasoning != nil || models[0].ReasoningDefaultOverride != "high" {
+		t.Fatalf("auto default override not stored: %+v", models)
+	}
+	// A catalog refresh without reasoning fields keeps the auto default override.
+	if err := s.SaveModels("p1", []Model{{ProviderID: "p1", Name: "o3-mini", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	models, _ = s.Models()
+	if len(models) != 1 || models[0].ReasoningDefaultOverride != "high" {
+		t.Fatalf("auto default override lost on refresh: %+v", models)
+	}
+	// A manual configuration carries its own default and clears the auto one.
+	cfg := &ReasoningConfig{Levels: []string{"low", "high"}, Default: "low"}
+	if err := s.SetModelReasoning("p1", "o3-mini", cfg, "", false); err != nil {
+		t.Fatal(err)
+	}
+	models, _ = s.Models()
+	if len(models) != 1 || models[0].Reasoning == nil || models[0].Reasoning.Default != "low" || models[0].ReasoningDefaultOverride != "" {
+		t.Fatalf("manual reasoning did not clear auto default: %+v", models)
 	}
 }

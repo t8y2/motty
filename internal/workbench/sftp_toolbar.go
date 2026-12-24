@@ -13,7 +13,7 @@ func sftpToolbarSpec(id gfx.ID) (toolbarSpec, bool) {
 
 func sftpToolbarMenuSource(id gfx.ID) bool {
 	_, ok := sftpToolbarSpec(id)
-	return ok || id == hitSFTPHeaderMore || id == hitSFTPHiddenToggle
+	return ok || id == hitSFTPHeaderMore || id == hitSFTPHiddenToggle || id == hitSFTPDisplaySettings
 }
 
 // Use the same visibility editor as Settings and the other toolbars. Only

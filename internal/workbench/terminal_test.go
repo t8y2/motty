@@ -905,6 +905,41 @@ func TestTerminalAnswersColorQueriesWithItsLook(t *testing.T) {
 	}
 }
 
+// Container logs replay bytes the container's program wrote, including
+// terminal queries. The log command is not waiting for an answer, so answering
+// would leave the reply in the remote tty's input queue for the shell to run
+// once the command exits. The next local input restores answers.
+func TestALogCommandDoesNotAnswerQueriesInItsOutput(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session := &state.sessions[0]
+	if !state.typeRemoteCommand(session, "docker logs -f --tail 200 c1", true) {
+		t.Fatal("the log command was refused")
+	}
+	before := len(shell.typed())
+	shell.say("INFO request\x1b]10;?\x1b\\\x1b]11;?\x1b\\done\r\n")
+	state.Wake()
+	if got := shell.typed()[before:]; got != "" {
+		t.Fatalf("a log stream answered %q", got)
+	}
+	if text := screenText(state, 0); !strings.Contains(text, "INFO request") || strings.Contains(text, "rgb:") {
+		t.Fatalf("screen = %q", text)
+	}
+	if !state.typed(session, []byte("\r")) {
+		t.Fatal("input was refused")
+	}
+	before = len(shell.typed())
+	shell.say("\x1b]11;?\x1b\\")
+	state.Wake()
+	theme := darkPalette
+	if state.appearance == appearanceLight {
+		theme = lightPalette
+	}
+	want := "\x1b]11;rgb:" + oscRGB(theme.terminal) + "\x1b\\"
+	if got := shell.typed()[before:]; got != want {
+		t.Fatalf("after the log view answered %q, want %q", got, want)
+	}
+}
+
 // The private terminal of the AI provider login answers the same queries, so a
 // login program picks its theme from the colors the dialog is painted with.
 func TestLoginTerminalAnswersColorQueries(t *testing.T) {
@@ -1095,6 +1130,69 @@ func TestAModifierHeldAfterTheWheelStartedDoesNotZoom(t *testing.T) {
 	state.stopTerminalZoomSave()
 }
 
+// A wheel gesture keeps its meaning when its momentum continues into another
+// tab or pane: switching tabs while the wheel is still turning and the primary
+// modifier is held for the shortcut, or pressed by accident, must scroll there
+// rather than resize the font (issue #3839).
+func TestAWheelGestureKeepsItsMeaningAcrossTabs(t *testing.T) {
+	options := freshOptions(t)
+	options.Keystore = &memKeys{}
+	clock := 10 * time.Second
+	options.Now = func() time.Duration { return clock }
+	state := newTestState(t, options)
+	state.sessions = append(state.sessions,
+		Session{ID: 1, term: newTerminal(80, 24)},
+		Session{ID: 2, term: newTerminal(80, 24)},
+	)
+	state.activeSessionID = 1
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	for index := range state.sessions {
+		screen := state.sessions[index].term.screen
+		screen.Write([]byte(strings.Repeat("line\r\n", 300)))
+		screen.ScrollToBottom()
+	}
+	first, second := &state.sessions[0], &state.sessions[1]
+	start := state.terminalFontSize
+
+	// The wheel starts scrolling the first tab without the modifier.
+	state.terminalScroll(first, gfx.ScrollEvent{DeltaY: -120})
+	scrolled := second.term.screen.ViewOffset()
+	// Before it stops, the user switches to the second tab with the modifier
+	// held for the shortcut (or by accident); its momentum notches keep
+	// scrolling there instead of starting a zoom gesture.
+	clock += 50 * time.Millisecond
+	state.activeSessionID = 2
+	state.terminalScroll(second, gfx.ScrollEvent{Modifiers: keymap.Primary, DeltaY: -120})
+	if state.terminalFontSize != start {
+		t.Fatalf("a wheel gesture that moved to another tab zoomed to %v, want %v", state.terminalFontSize, start)
+	}
+	if got := second.term.screen.ViewOffset(); got <= scrolled {
+		t.Fatalf("the notches in the second tab did not keep scrolling: offset %d then %d", scrolled, got)
+	}
+	if state.terminalZoomSaveTimer != nil {
+		t.Fatal("scrolling across tabs scheduled a font-size save")
+	}
+
+	// After a pause a new gesture with the modifier held zooms from the second
+	// tab too.
+	clock += terminalZoomSaveDelay + time.Millisecond
+	state.terminalScroll(second, gfx.ScrollEvent{Modifiers: keymap.Primary, DeltaY: -120})
+	if state.terminalFontSize != start+1 {
+		t.Fatalf("a new gesture in the second tab with the modifier zoomed to %v, want %v", state.terminalFontSize, start+1)
+	}
+	// While it is still zooming, a modifier-free notch in the first tab makes
+	// the gesture a scroll for good, wherever the next notch lands.
+	clock += 50 * time.Millisecond
+	state.terminalScroll(first, gfx.ScrollEvent{DeltaY: -120})
+	clock += 50 * time.Millisecond
+	state.terminalScroll(second, gfx.ScrollEvent{Modifiers: keymap.Primary, DeltaY: -120})
+	if state.terminalFontSize != start+1 {
+		t.Fatalf("a gesture that lost the modifier in another tab zoomed to %v, want %v", state.terminalFontSize, start+1)
+	}
+	state.stopTerminalZoomSave()
+}
+
 // A Wake over several panes parses under one budget: the time a frame can
 // spare is the frame's, not each pane's. Without it three panes printing at
 // once take three budgets, and every key waits behind all of them.
@@ -1143,5 +1241,53 @@ func TestAWakeOverSeveralPanesParsesUnderOneBudget(t *testing.T) {
 	// of its own it would parse several slices.
 	if parsed(1) > pumpSlice {
 		t.Fatalf("the second pane parsed %d bytes of its own budget, more than the one slice the first pane left it", parsed(1))
+	}
+}
+
+// Wheel zoom has its own switch, independent of whether the zoom shortcuts are
+// bound: with the switch on (the default) a cleared shortcut no longer stops
+// the wheel from zooming; with it off the wheel scrolls and the shortcuts stay
+// the only way to zoom.
+func TestTerminalWheelZoomHasItsOwnSettingsSwitch(t *testing.T) {
+	options := freshOptions(t)
+	options.Keystore = &memKeys{}
+	clock := 10 * time.Second
+	options.Now = func() time.Duration { return clock }
+	state := newTestState(t, options)
+	state.sessions = append(state.sessions, Session{ID: 1, term: newTerminal(80, 24)})
+	state.activeSessionID = 1
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	session := &state.sessions[0]
+	session.term.screen.Write([]byte(strings.Repeat("line\r\n", 300)))
+	session.term.screen.ScrollToBottom()
+	state.shortcuts.unbind(shortcutZoomIn)
+	state.shortcuts.unbind(shortcutZoomOut)
+	start := state.terminalFontSize
+	state.terminalScroll(session, gfx.ScrollEvent{Modifiers: keymap.Primary, DeltaY: -120})
+	if state.terminalFontSize != start+1 {
+		t.Fatalf("primary+wheel with the switch on zoomed to %v, want %v", state.terminalFontSize, start+1)
+	}
+	state.stopTerminalZoomSave()
+
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.Click(hitSettingsTerminalWheelZoom)
+	if !state.terminalWheelZoomOff {
+		t.Fatal("wheel-zoom click did not turn the wheel gesture off")
+	}
+	clock += terminalZoomSaveDelay + time.Millisecond
+	before := state.terminalFontSize
+	state.terminalScroll(session, gfx.ScrollEvent{Modifiers: keymap.Primary, DeltaY: -120})
+	if state.terminalFontSize != before {
+		t.Fatalf("primary+wheel zoomed to %v with the switch off, want %v", state.terminalFontSize, before)
+	}
+	if state.terminalZoomSaveTimer != nil {
+		t.Fatal("a disabled wheel gesture scheduled a font-size save")
+	}
+	state.save()
+	restored := newTestState(t, options)
+	if !restored.terminalWheelZoomOff {
+		t.Fatal("wheel-zoom setting did not persist")
 	}
 }

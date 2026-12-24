@@ -18,7 +18,7 @@ func (state *State) saveTerminalOutput(session *Session) {
 	m := state.messages.Tools
 	var data []byte
 	if state.outputSaveTime && state.terminalGutter.times() {
-		data = session.term.screen.AppendRetainedTextWithTimestamps(nil)
+		data = session.term.screen.AppendRetainedTextWithTimestamps(nil, state.terminalGutterMillis && state.terminalGutter.times())
 	} else {
 		data = session.term.screen.AppendRetainedText(nil)
 	}

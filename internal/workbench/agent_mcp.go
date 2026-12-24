@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pkg/sftp"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/mcp"
 	"motty/internal/ai/risk"
@@ -73,6 +75,9 @@ type AgentOptions struct {
 	// HostSelectors optionally limits this process to specific authorized SSH
 	// hosts. Names and addresses resolve to stable catalog IDs at startup.
 	HostSelectors []string
+	// AllHosts grants a named desktop HTTP client dynamic access to every SSH
+	// host currently authorized for agents in config.db.
+	AllHosts bool
 	// Limits belong to this stdio process, never to a client-supplied name.
 	AccessLimit    string
 	AllowedTools   []string
@@ -186,6 +191,7 @@ func (backend *agentBackend) agentConfig() mcp.Config {
 	// Only the separately confirmed full-access mode skips approvals. In other
 	// modes nothing can approve a call, so policy requests remain refusals.
 	agentGate := gate.Gate{Backend: backend, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low}, NotesEnabled: true, NotesWriteFullAccess: true, HostManageEnabled: true, HostWriteFullAccess: true, ForwardManageEnabled: true, ForwardWriteFullAccess: true}
+	agentGate.Settings = savedSettings(backend.hosts)
 	return mcp.Config{
 		Tools:        backend.currentAccess().catalog,
 		Dispatch:     backend.dispatch(agentGate, backend.auditLog),
@@ -257,7 +263,10 @@ func readAgentCatalogKeeping(statePath string, previous []Host) (hostCatalog, er
 	if err != nil {
 		return hostCatalog{}, fmt.Errorf("the saved hosts are damaged: %w", err)
 	}
-	return catalogFromSavedKeeping(saved, systemLogin(), keyMessagesIn(i18n.For(i18n.English)), previous), nil
+	catalog := catalogFromSavedKeeping(saved, systemLogin(), keyMessagesIn(i18n.For(i18n.English)), previous)
+	syncPath := filepath.Join(filepath.Dir(statePath), "ssh-config-sync.json")
+	catalog.syncedHostKeys = func() syncedHostKeys { return readSyncedHostKeys(syncPath) }
+	return catalog, nil
 }
 
 // agentBackend is gate.Backend over the hosts opened to agents. A host connects
@@ -316,6 +325,8 @@ type agentBackend struct {
 	// A state that exists and then disappears is a definite "closed", while a
 	// state this backend was built without (tests, an embedded catalog) is not.
 	stateKnown bool
+	// shellIdleTimeout overrides agentShellIdleTimeout when > 0 (for tests).
+	shellIdleTimeout time.Duration
 }
 
 var _ gate.Backend = (*agentBackend)(nil)
@@ -400,10 +411,13 @@ func (b *agentBackend) limitToHosts(selectors []string) error {
 	return nil
 }
 
-// readableHostHistory keeps a scoped client from reading cached paths or
-// output from hosts whose permission has since been revoked.
+// readableHostHistory keeps a scoped or dynamic --all-hosts client from reading
+// cached paths or output from hosts whose permission has since been revoked.
 func (b *agentBackend) readableHostHistory(id string) bool {
-	return b.hostScope == nil || (*b.permitted.Load())[id]
+	if b.hostScope != nil || b.options.AllHosts {
+		return (*b.permitted.Load())[id]
+	}
+	return true
 }
 
 // currentHosts returns the hosts of the catalog that are open to agents right
@@ -649,7 +663,7 @@ func (b *agentBackend) resolve(handle string) (Host, error) {
 			return host, nil
 		}
 	}
-	if b.hostScope != nil {
+	if b.hostScope != nil || b.options.AllHosts {
 		// An out-of-scope ID cannot be reused as a label for a different host.
 		catalog := b.snapshot()
 		if _, knownID := catalog.hostByCatalogID(handle); knownID {
@@ -763,7 +777,11 @@ func (entry *agentEntry) files() (sftpclient.Remote, error) {
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
 	if entry.remote != nil {
-		return entry.remote, nil
+		if sftpclient.IsAlive(entry.remote) {
+			return entry.remote, nil
+		}
+		_ = entry.remote.Close()
+		entry.remote = nil
 	}
 	if entry.conn == nil {
 		return nil, errors.New("the connection to the host closed")
@@ -776,15 +794,36 @@ func (entry *agentEntry) files() (sftpclient.Remote, error) {
 	return remote, nil
 }
 
-// dropFiles forgets a file client that failed, so the next call opens another.
-func (entry *agentEntry) dropFiles() {
-	entry.mu.Lock()
-	remote := entry.remote
-	entry.remote = nil
-	entry.mu.Unlock()
-	if remote != nil {
-		_ = remote.Close()
+// dropFilesIfDead forgets stale only when the underlying SFTP transport or SSH
+// connection is no longer usable, preserving the shared remote across ordinary
+// SFTP errors (such as missing files or permission denied).
+func (entry *agentEntry) dropFilesIfDead(stale sftpclient.Remote, err error) {
+	if stale == nil || !entry.sftpTransportBroken(stale, err) {
+		return
 	}
+	entry.mu.Lock()
+	matched := entry.remote == stale
+	if matched {
+		entry.remote = nil
+	}
+	entry.mu.Unlock()
+	if matched {
+		_ = stale.Close()
+	}
+}
+
+func (entry *agentEntry) sftpTransportBroken(remote sftpclient.Remote, err error) bool {
+	if !sftpclient.IsAlive(remote) {
+		return true
+	}
+	if errors.Is(err, sftp.ErrSSHFxConnectionLost) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	conn := entry.connection()
+	return conn == nil || conn.Status().Phase != sshconn.PhaseConnected
 }
 
 func (b *agentBackend) Sessions(context.Context) ([]gate.SessionInfo, error) {
@@ -808,6 +847,7 @@ func (b *agentBackend) Hosts(context.Context) ([]gate.HostInfo, error) {
 		hosts = append(hosts, gate.HostInfo{
 			ID: host.CatalogID, Title: host.Label,
 			Address: catalog.login(host) + "@" + host.Address + ":" + strconv.Itoa(int(host.Port)),
+			Group:   normalizeHostGroupPath(host.Group),
 		})
 	}
 	return hosts, nil
@@ -830,9 +870,13 @@ func (b *agentBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (g
 		return gate.ExecResult{}, err
 	}
 	defer entry.release()
+	conn := entry.connection()
+	if conn == nil {
+		return gate.ExecResult{}, errors.New("the connection to the host closed")
+	}
 	limited, cancel := context.WithTimeout(ctx, execTimeout(args.TimeoutSeconds))
 	defer cancel()
-	result, err := entry.conn.Exec(limited, args.Command, maxExecOutput)
+	result, err := conn.Exec(limited, args.Command, maxExecOutput)
 	output := strings.ToValidUTF8(string(result.Output), "�")
 	switch {
 	case err == nil:
@@ -855,7 +899,7 @@ func (b *agentBackend) ListDir(ctx context.Context, args tools.SFTPListArgs) ([]
 	}
 	entries, err := listRemoteDir(remote, args.Path)
 	if err != nil {
-		entry.dropFiles()
+		entry.dropFilesIfDead(remote, err)
 		return nil, err
 	}
 	return entries, nil
@@ -873,7 +917,7 @@ func (b *agentBackend) ReadFile(ctx context.Context, args tools.SFTPReadArgs) (s
 	}
 	text, truncated, err := readRemoteFile(remote, args.Path, args.MaxBytes)
 	if err != nil {
-		entry.dropFiles()
+		entry.dropFilesIfDead(remote, err)
 		return "", false, err
 	}
 	return text, truncated, nil
@@ -893,9 +937,7 @@ func (b *agentBackend) WriteFile(ctx context.Context, args tools.SFTPWriteArgs) 
 		return err
 	}
 	if err := sftpclient.WriteFile(remote, args.Path, []byte(args.Content), args.Overwrite); err != nil {
-		if !errors.Is(err, sftpclient.ErrExists) {
-			entry.dropFiles()
-		}
+		entry.dropFilesIfDead(remote, err)
 		return err
 	}
 	return nil
@@ -915,7 +957,7 @@ func (b *agentBackend) Remove(ctx context.Context, args tools.SFTPRemoveArgs) er
 		return err
 	}
 	if err := sftpclient.Delete(remote, args.Path); err != nil {
-		entry.dropFiles()
+		entry.dropFilesIfDead(remote, err)
 		return err
 	}
 	return nil
@@ -1209,6 +1251,7 @@ func (b *agentBackend) audited(agentGate gate.Gate, log *store.Store) func(conte
 // audit records one call: when, which host, which tool, the command or path,
 // and how it ended. Never the output.
 func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string, raw []byte, result gate.Result) {
+	isSettings := name == tools.NameSettingsSearch || name == tools.NameSettingsSet
 	isNote := name == tools.NameNoteQuery || name == tools.NameNoteEdit
 	isHost := name == tools.NameHostQuery || name == tools.NameHostEdit
 	isForward := name == tools.NameForwardList || name == tools.NameForwardUpdate || name == tools.NameForwardCreate || name == tools.NameForwardRemove
@@ -1256,7 +1299,7 @@ func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string,
 			hostIDs, labels = append(hostIDs, id), append(labels, id)
 		}
 	}
-	if len(ids) == 0 && !isNote && !isHost && !isForward && name != tools.NameListSessions && name != tools.NameListHosts {
+	if len(ids) == 0 && !isSettings && !isNote && !isHost && !isForward && name != tools.NameListSessions && name != tools.NameListHosts {
 		if host, err := b.resolve(""); err == nil { // the only host there is
 			hostIDs, labels = []string{host.CatalogID}, []string{host.Label}
 		}
@@ -1287,6 +1330,9 @@ func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string,
 	if name == tools.NameTerminalShellSend {
 		// A PTY write can be a partial command or a response to a secret prompt.
 		summary = fmt.Sprintf("job %q: %d bytes, enter=%t", call.JobID, len(call.Data), call.Enter)
+	}
+	if isSettings {
+		hostIDs, labels, summary = nil, []string{"settings"}, ""
 	}
 	if isNote {
 		hostIDs, labels = nil, []string{"notes"}

@@ -361,7 +361,9 @@ func (state *State) declareDocumentBarTab(doc *fileDocument, probe bool, geometr
 	entry.box = ui.Row().Size(geometry.widthAt(index), barTabHeight).Shrink(0).MarginSides(0, barGap, 0, first).
 		Glide(tabGlideMotion, gfx.Point{X: scroll}).HitOutset(barTabReach, 0, barTabReach, 0).PadSides(0, 3, 0, 4).Items(ui.Center).Radius(radius.item).Border(1, edge).Background(fill).
 		HitWith(id, label, tabOptions).Children(func() {
-		entry.badge = ui.Slot().Size(20, 20).MarginSides(0, 7, 0, 0)
+		if !state.tabIconsHidden {
+			entry.badge = ui.Slot().Size(20, 20).MarginSides(0, 7, 0, 0)
+		}
 		if state.tabNumbers && entry.number != "" {
 			ui.Text(entry.number).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).LineHeight(20).Shrink(0).MarginSides(0, tabNumberGap, 0, 0)
 		}
@@ -397,9 +399,6 @@ func (state *State) declareDocumentTab() {
 	}
 	state.documentTabRect = bounds
 	d.ui.size = gfx.Size{Width: bounds.Width, Height: bounds.Height}
-	if canvas := ui.Canvas(); canvas != nil {
-		d.ui.scale = canvas.PixelScale()
-	}
 	if d.ui.highlighter == nil {
 		d.ui.highlighter = d.highlight
 	}
@@ -428,7 +427,6 @@ func (state *State) paintDocumentTab(canvas *gfx.Canvas, bounds gfx.Rect) {
 	}
 	state.documentTabRect = bounds
 	d.ui.size = gfx.Size{Width: bounds.Width, Height: bounds.Height}
-	d.ui.scale = canvas.PixelScale()
 	canvas.Clip(bounds)
 	defer canvas.Unclip()
 	if d.note != nil {

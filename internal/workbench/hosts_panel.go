@@ -90,7 +90,10 @@ type hostsPanel struct {
 	hostRow, hostReveal float32
 	// selected is the host row last chosen; it is the panel's own, as the hosts
 	// page keeps its selection for its own list.
-	selected                      uint32
+	selected uint32
+	// reveal is a host whose row the next paint scrolls into view and focuses,
+	// asked for by the tab menu's Locate in Host Tree; zero asks for nothing.
+	reveal                        uint32
 	batch                         hostsPanelBatch
 	batchDelete, batchGroupAction bool
 	search                        ui.Field
@@ -161,7 +164,9 @@ func (state *State) refitForHostsPanel() {
 func (state *State) clickHostsPanel(id gfx.ID) bool {
 	switch id {
 	case hitHostsPanel:
-		state.toggleHostsPanel()
+		if state.hostsPanelRevealable() {
+			state.toggleHostsPanel()
+		}
 		return true
 	case hitHostsPanelDetailed:
 		state.toggleHostsPanelDetailed()
@@ -405,7 +410,7 @@ func (state *State) hostsPanelPrivacyAddress(host Host) string {
 			return hidden
 		}
 		return host.Address
-	case host.Protocol == protocolTelnet || host.isDesktop():
+	case host.Protocol == protocolFTP || host.Protocol == protocolTelnet || host.isDesktop():
 		address := host.Address
 		if addressHidden {
 			address = hidden
@@ -664,6 +669,21 @@ func (state *State) declareHostsPanelBody(panel *hostsPanel) {
 	panel.tree.RowHeight = panel.hostRow
 	panel.tree.CanDrop = panel.canDrop
 	ui.Tree(&panel.tree, len(panel.rows), panel.label, panel.content).Grow(1).FillWidth().Scrollbars().ScrollbarSize(hostListBarWidth)
+	if panel.reveal != 0 {
+		if row := state.hostsPanelRowIndex(panel.reveal); row >= 0 {
+			// The scroll is asked for after the tree declared these rows: a
+			// request made before the declaration is clamped to the content the
+			// list had before, which a cleared search or a panel that just
+			// opened may have left shorter than the row. The frame request
+			// carries it to the paint that applies it against these rows.
+			panel.tree.ScrollIntoView(row)
+			if canvas := ui.Canvas(); canvas != nil {
+				canvas.RequestFocusOnce(panel.tree.RowID(row))
+				canvas.RequestFrame()
+			}
+		}
+		panel.reveal = 0
+	}
 	state.declareHostDetailPreview()
 	state.hostsPanelChanges(panel)
 }
@@ -983,7 +1003,7 @@ func (state *State) hostsPanelPointer(event gfx.PointerEvent) (gfx.EventResult, 
 	// top level. A press with any other target belongs to a control, a row, or
 	// an open menu's backdrop: the backdrop's own handler must dismiss that menu
 	// first, and the runtime delivers the press again to the row underneath.
-	if event.Button == gfx.PointerButtonSecondary && (event.Target.IsZero() || event.Target == hitFloatingHostsSurface) && pointInRect(event.X, event.Y, panel.bounds) {
+	if event.Button == gfx.PointerButtonSecondary && !event.OnSurface && (event.Target.IsZero() || event.Target == hitFloatingHostsSurface) && pointInRect(event.X, event.Y, panel.bounds) {
 		state.openHostBlankMenu(at)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}

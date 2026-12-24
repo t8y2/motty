@@ -11,6 +11,8 @@ import (
 
 var sudoSFTPHits = tree.Feature("sftp-sudo")
 
+var hitSFTPHeaderSudo = tree.ID(sftpHits, "sftp-header-sudo")
+
 var (
 	hitSudoSFTPPassword = tree.ID(sudoSFTPHits, "password")
 	hitSudoSFTPEnable   = tree.ID(sudoSFTPHits, "enable")
@@ -37,8 +39,20 @@ type sudoSFTPDialog struct {
 // password field plus the session-only memory security callout strip.
 func sudoDialogBody(theme *base.Theme) float32 { return dialogRowHeight(theme) + 48 }
 
+// setSudo records whether the view reads and writes under sudo. The
+// password is kept only while elevated because the SFTP subsystem carries file
+// operations, while extracting and packing archives also need shell commands
+// that run with the same privileges (#3821).
+func (view *sftpView) setSudo(password string, elevated bool) {
+	view.sudo = elevated
+	view.sudoPassword = ""
+	if elevated {
+		view.sudoPassword = password
+	}
+}
+
 func sudoSFTPAvailable(session *Session, view *sftpView) bool {
-	return !view.localOnly && !view.container && session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP
+	return session.hasServer() && !view.localOnly && !view.container && session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP
 }
 
 func (state *State) toggleSudoSFTP(session *Session, view *sftpView) {
@@ -179,7 +193,7 @@ func (state *State) switchSudoSFTP(session *Session, view *sftpView, password st
 		state.releaseRemoteCopySource(view, id)
 	}
 	view.remoteCopies = nil
-	view.sudo = elevated
+	view.setSudo(password, elevated)
 	connection, mode := session.conn, session.host.Transfer
 	if view.dedicated != nil && view.dedicated.ready {
 		// The panel opened a connection of its own when the server refused
@@ -204,13 +218,7 @@ func (state *State) switchSudoSFTP(session *Session, view *sftpView, password st
 	}
 	// The privileges this window reads under just changed: the documents must
 	// not keep a lease on the subsystem opened before the switch.
-	view.resetSharedFiles()
-	for _, document := range state.fileWindows.documents {
-		if document.view == view && !document.local && !document.closed && document.worker != nil {
-			document.worker.Close()
-			document.openRemoteWorker(view.acquireFiles())
-		}
-	}
+	state.rebindSharedFiles(view)
 	view.listings = nil
 	view.listingBytes = 0
 	view.navigation = sftpNavigation{}
@@ -338,4 +346,26 @@ func (state *State) declareStyledSudoDialogActions(dialogState *sudoSFTPDialog, 
 	if dialog.Dismissed() {
 		ui.After(onCancel)
 	}
+}
+
+func (state *State) declareSFTPSudoToggle(id gfx.ID, active bool) ui.Box {
+	pal, m := state.pal, state.messages
+	label := m.SFTPModeToggle
+	hovered := ui.Canvas().Hovered() == id
+	bg, border, fg := pal.tab, state.sftpPaneDivider(), pal.muted
+	switch {
+	case active:
+		bg, border, fg = withAlpha(pal.warning, 0.16), withAlpha(pal.warning, 0.48), pal.warning
+	case hovered:
+		bg, fg = pal.tabHover, pal.text
+	}
+	toggle := ui.ToggleBase(state.pageFlag(active), label).
+		Hit(id, label).Height(24).Shrink(0).
+		PadSides(0, 8, 0, 7).Gap(4).Items(ui.Center).Radius(cornerPx(6)).
+		Background(bg).Border(1, border)
+	toggle.Children(func() {
+		ui.Icon(lucideIcons[iconShield]).Size(12, 12).Color(fg).Shrink(0)
+		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(fg).LineHeight(16).Shrink(0)
+	})
+	return toggle
 }

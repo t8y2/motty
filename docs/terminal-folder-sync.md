@@ -12,9 +12,10 @@ In **Settings > Files**, the two directions are independent:
   change the owning terminal's folder after entering a remote directory.
 
 The attached remote file panel also has **Go to this folder in the terminal**
-beside the follow button. It changes the owning terminal to the displayed folder
-once, independently of either follow preference. It validates the folder with a
-fresh directory read. Integrated shells use the same empty-prompt checks as
+beside the follow button and in the file list's background right-click menu.
+It changes the owning terminal to the displayed folder once, independently of
+either follow preference. It validates the folder with a fresh directory read.
+Integrated shells use the same empty-prompt checks as
 reverse sync. An ordinary POSIX shell, including an **Interactive session only**
 connection, can also receive this explicit action at a recognized empty shell
 prompt. The prompt must stay unchanged during the directory read. This fallback

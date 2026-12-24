@@ -120,7 +120,7 @@ func (conn *moshConn) startServer(ctx context.Context, locale string) (int, stri
 	// answers to the same TERM_PROGRAM.
 	command := "mosh-server new -c 256 -l LANG=" + locale + " -l LC_ALL=" + locale +
 		" -l COLORTERM=truecolor -l TERM_PROGRAM=" + buildinfo.TerminalProgram +
-		" -l TERM_PROGRAM_VERSION=" + buildinfo.Version
+		" -l TERM_PROGRAM_VERSION=" + buildinfo.Version + " -l FORCE_HYPERLINK=1"
 	result, err := conn.inner.Exec(ctx, command, 256<<10)
 	if err != nil {
 		return 0, "", fmt.Errorf(conn.messages.MoshBootstrapFailedFmt, err)

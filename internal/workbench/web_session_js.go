@@ -444,7 +444,7 @@ func (conn *webConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 	if err := websession.DecodeResult(raw, &result); err != nil {
 		return nil, err
 	}
-	shell := newWebShell(conn, result.ID, result.Kind)
+	shell := newWebShell(conn, result.ID, result.Kind, config.Notify)
 	client, err := conn.clientForCall()
 	if err != nil {
 		return nil, err
@@ -467,9 +467,10 @@ func (conn *webConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 }
 
 type webShell struct {
-	conn *webConn
-	id   uint32
-	kind shellkind.Kind
+	conn   *webConn
+	id     uint32
+	kind   shellkind.Kind
+	notify func()
 
 	mu        sync.Mutex
 	output    []byte
@@ -481,8 +482,8 @@ type webShell struct {
 	closeOnce sync.Once
 }
 
-func newWebShell(conn *webConn, id uint32, kind shellkind.Kind) *webShell {
-	return &webShell{conn: conn, id: id, kind: kind, done: make(chan struct{})}
+func newWebShell(conn *webConn, id uint32, kind shellkind.Kind, notify func()) *webShell {
+	return &webShell{conn: conn, id: id, kind: kind, notify: notify, done: make(chan struct{})}
 }
 
 func (shell *webShell) Kind() shellkind.Kind { return shell.kind }
@@ -490,10 +491,13 @@ func (shell *webShell) Kind() shellkind.Kind { return shell.kind }
 func (shell *webShell) receive(data []byte) {
 	shell.mu.Lock()
 	shell.output = append(shell.output, data...)
-	watch := shell.watch
+	target := shell.watch
+	if target == nil {
+		target = shell.notify
+	}
 	shell.mu.Unlock()
-	if watch != nil {
-		watch()
+	if target != nil {
+		target()
 	}
 }
 
@@ -509,8 +513,16 @@ func (shell *webShell) WatchOutput(fn func()) {
 	shell.mu.Lock()
 	shell.watch = fn
 	pending := len(shell.output) > 0
+	closed := shell.closed
+	notify := shell.notify
 	shell.mu.Unlock()
-	if fn != nil && pending {
+	if fn == nil {
+		if (pending || closed) && notify != nil {
+			notify()
+		}
+		return
+	}
+	if pending || closed {
 		fn()
 	}
 }
@@ -566,18 +578,23 @@ func (shell *webShell) finish(wire *websession.WireError) {
 		shell.mu.Lock()
 		shell.closed = true
 		shell.err = websession.DecodeError(wire)
-		watch := shell.watch
+		target := shell.watch
+		if target == nil {
+			target = shell.notify
+		}
 		shell.mu.Unlock()
 		close(shell.done)
-		shell.conn.mu.Lock()
-		delete(shell.conn.shells, shell.id)
-		client := shell.conn.client
-		shell.conn.mu.Unlock()
-		if client != nil {
-			client.UnregisterStream(shell.id)
+		if shell.conn != nil {
+			shell.conn.mu.Lock()
+			delete(shell.conn.shells, shell.id)
+			client := shell.conn.client
+			shell.conn.mu.Unlock()
+			if client != nil {
+				client.UnregisterStream(shell.id)
+			}
 		}
-		if watch != nil {
-			watch()
+		if target != nil {
+			target()
 		}
 	})
 }
@@ -666,7 +683,15 @@ func (conn *webConn) ListenContext(ctx context.Context, network, address string,
 }
 
 func (conn *webConn) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {
-	raw, callErr := conn.call(ctx, "run_command", websession.ExecArgs{Command: command, Limit: limit})
+	return conn.runCommand(ctx, command, "", limit)
+}
+
+func (conn *webConn) RunSudoCommand(ctx context.Context, command, password string, limit int) ([]byte, error) {
+	return conn.runCommand(ctx, command, password, limit)
+}
+
+func (conn *webConn) runCommand(ctx context.Context, command, password string, limit int) ([]byte, error) {
+	raw, callErr := conn.call(ctx, "run_command", websession.ExecArgs{Command: command, Limit: limit, Password: password})
 	var result websession.RunCommandResult
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &result)
@@ -695,7 +720,21 @@ func (conn *webConn) Exec(ctx context.Context, command string, limit int) (sshco
 }
 
 func (conn *webConn) StreamCommand(ctx context.Context, command string, limit int, line func([]byte) bool) error {
-	raw, err := conn.call(ctx, "stream_command", websession.StreamCommandArgs{Command: command, Limit: limit})
+	return conn.streamCommand(ctx, websession.StreamCommandArgs{Command: command, Limit: limit}, line)
+}
+
+func (conn *webConn) StreamCommandInput(ctx context.Context, command string, input []byte, limit int, line func([]byte) bool) error {
+	return conn.streamCommand(ctx, websession.StreamCommandArgs{Command: command, Input: input, Limit: limit}, line)
+}
+
+func (conn *webConn) StreamCommandSkippingLongLines(ctx context.Context, command string, limit int, line func([]byte) bool) error {
+	return conn.streamCommand(ctx, websession.StreamCommandArgs{
+		Command: command, Limit: limit, SkipLongLines: true,
+	}, line)
+}
+
+func (conn *webConn) streamCommand(ctx context.Context, args websession.StreamCommandArgs, line func([]byte) bool) error {
+	raw, err := conn.call(ctx, "stream_command", args)
 	if err != nil {
 		return err
 	}

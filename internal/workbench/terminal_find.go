@@ -200,15 +200,48 @@ func (find *terminalFind) reveal(terminal *terminal) bool {
 	return terminal.revealRetained(find.matches[find.active].Start.Line)
 }
 
-func (find *terminalFind) move(terminal *terminal, messages i18n.Messages, delta int) bool {
+// terminalFindStop names an end the active match stopped against without
+// wrapping. None means the move either moved or wrapped.
+type terminalFindStop uint8
+
+const (
+	terminalFindStopNone terminalFindStop = iota
+	terminalFindStopFirst
+	terminalFindStopLast
+)
+
+// move advances the active match by delta. With wrapping off, a step past
+// either end keeps the active match and reports the end it reached, so new
+// output can later extend the list under it.
+func (find *terminalFind) move(terminal *terminal, messages i18n.Messages, delta int, wrap bool) (bool, terminalFindStop) {
 	if len(find.matches) == 0 {
-		return false
+		return false, terminalFindStopNone
 	}
-	find.active = (find.active + delta + len(find.matches)) % len(find.matches)
+	next := find.active + delta
+	if !wrap && (next < 0 || next >= len(find.matches)) {
+		moved := find.reveal(terminal)
+		find.screenState = terminal.screen.Version()
+		if next < 0 {
+			return moved, terminalFindStopFirst
+		}
+		return moved, terminalFindStopLast
+	}
+	find.active = (next + len(find.matches)) % len(find.matches)
 	moved := find.reveal(terminal)
 	find.describe(messages)
 	find.screenState = terminal.screen.Version()
-	return moved
+	return moved, terminalFindStopNone
+}
+
+// stopHint is the message for a move that stopped at an end with wrapping off.
+func (find *terminalFind) stopHint(messages i18n.Messages, stop terminalFindStop) string {
+	if find.truncated {
+		return messages.TerminalFindLimitHint
+	}
+	if stop == terminalFindStopFirst {
+		return messages.TerminalFindFirstHint
+	}
+	return messages.TerminalFindLastHint
 }
 
 func (find *terminalFind) close() {
@@ -418,7 +451,13 @@ func (state *State) terminalFindKey(event gfx.KeyEvent) (gfx.EventResult, bool) 
 func (state *State) navigateTerminalFind(session *Session, delta int) {
 	find := &session.term.find
 	state.recordFindHistory(find.editor.String())
-	find.move(session.term, state.messages, delta)
+	// Output that arrived since the last scan may extend the list under the
+	// current match; scan it now so the move sees the new matches.
+	find.refreshIfChanged(session.term, state.messages, 0)
+	wrap := !state.terminalFindPrefs.NoWrap
+	if _, stop := find.move(session.term, state.messages, delta, wrap); stop != terminalFindStopNone {
+		state.showActionInfo(state.messages.TerminalFindLabel, find.stopHint(state.messages, stop))
+	}
 }
 
 func (state *State) clickTerminalFind(id gfx.ID) bool {

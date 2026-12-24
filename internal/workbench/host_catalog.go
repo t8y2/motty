@@ -178,6 +178,9 @@ func catalogIDFor(host Host) string {
 		// SSH hosts keep the ids they always had; another protocol to the same
 		// address is another host.
 		source += "\x00" + host.transport().Protocol
+		if host.Protocol == protocolFTP {
+			source += "\x00" + string(host.FTPMode)
+		}
 	}
 	digest := sha256.Sum256([]byte(source))
 	return "host_" + hex.EncodeToString(digest[:12])

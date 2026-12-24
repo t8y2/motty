@@ -27,8 +27,8 @@ var (
 	generalDefaults = settingsDefaults{
 		fields: []string{
 			"language", "terminal_only", "hidden_nav", "nav_order", "sftp_rename_on_click",
-			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "close_action", "keep_windows_on_exit", "relaunch_action",
-			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts", "module_windows", "toast_position",
+			"background_output_alerts", "d3d11_low_memory_uploads", "tray_icon_off", "jms_handler_previous", "jms_handler_pending", "jms_handler_pending_handler", "close_action", "keep_windows_on_exit", "relaunch_action",
+			"workspace_max_panes", "hide_app_navigation", "rdp_floating_hosts", "rdp_confirm_files", "module_windows", "toast_position",
 		},
 		extra: func(saved, pristine *savedState) {
 			// The tools' layout and docking go back; where the terminal's tools sit
@@ -45,9 +45,9 @@ var (
 	}
 	appearanceDefaults = settingsDefaults{
 		fields: []string{
-			"theme", "application_theme", "appearance_follow_terminal", "animations_off", "terminal_transparency", "terminal_blur", "corners", "window_buttons", "icon_color",
+			"theme", "application_theme", "appearance_follow_terminal", "animations_off", "terminal_transparency", "terminal_blur", "corners", "window_buttons", "icon_color", "logo_size",
 			"interface_text_size", "interface_font", "interface_font_main_weight", "interface_font_bold_weight",
-			"terminal_toolbar_position", "tab_orientation", "horizontal_tab_width", "tab_hover_delay_ms",
+			"terminal_toolbar_position", "tab_orientation", "tab_icons_hidden", "horizontal_tab_width", "tab_hover_delay_ms",
 			"vertical_tabs_auto_hide", "vertical_tabs_grouping",
 		},
 		extra: func(saved, pristine *savedState) {
@@ -60,15 +60,17 @@ var (
 	// reset before it had sub-pages.
 	terminalDisplayDefaults = settingsDefaults{fields: []string{
 		"terminal_scheme", "terminal_scheme_dark", "terminal_scheme_light",
-		"terminal_font_size", "terminal_font_face", "terminal_font_family",
-		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off", "terminal_intense",
+		"terminal_font_size", "terminal_font_size_base", "terminal_font_face", "terminal_font_family",
+		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off", "terminal_wheel_zoom_off", "terminal_intense",
 		"terminal_line_height", "terminal_line_height_percent",
 		"terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady", "terminal_cursor_thickness",
-		"terminal_padding", "terminal_gutter", "terminal_scrollback", "terminal_scrollbar_size", "terminal_word_wrap_off", "linux_ssh_bottom_rows",
+		"terminal_cursor_trail", "terminal_cursor_trail_dwell_ms", "terminal_cursor_trail_threshold", "terminal_cursor_trail_fast_ms", "terminal_cursor_trail_slow_ms",
+		"terminal_padding", "terminal_gutter", "terminal_gutter_millis", "terminal_scrollback", "terminal_scrollback_unlimited", "terminal_scrollbar_size", "terminal_word_wrap_off", "linux_ssh_bottom_rows",
+		"terminal_sixel_compat_mode",
 	}}
 	terminalInputDefaults = settingsDefaults{fields: []string{
 		"terminalOption", "terminal_ctrl_v_paste_off",
-		"terminal_input_click_off", "terminal_right_click_paste", "terminal_link_plain_click", "terminal_copy_on_select", "terminal_word_separators",
+		"terminal_input_click_off", "terminal_right_click_paste", "terminal_middle_click_paste_off", "terminal_link_detection_off", "terminal_link_plain_click", "terminal_copy_on_select", "terminal_word_separators",
 		"terminal_clipboard", "terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_paste_image",
 	}}
 	terminalBehaviorDefaults = settingsDefaults{fields: []string{
@@ -76,7 +78,7 @@ var (
 		"terminal_bell_off", "terminal_notifications", "terminal_show_latency",
 		"terminal_close_confirm", "close_window_confirm", "copy_credential_confirm",
 		"local_shell", "local_start", "container_prefer_bash",
-		"output_save_time", "output_log_timestamp", "terminal_find",
+		"output_save_time", "output_log_timestamp", "auto_output_log", "terminal_find",
 	}}
 	terminalAssistDefaults = settingsDefaults{fields: []string{
 		"command_history", "command_suggest_off", "command_inline_suggest_off", "command_accept_hint_off", "command_completion_mode", "command_tab_cycle",
@@ -86,13 +88,14 @@ var (
 		"connection_timeout_seconds", "default_ssh_port", "default_ssh_username", "default_ssh_prompt_username", "connection_keepalive_seconds", "connection_keepalive_off",
 		"default_ssh_forward_x11", "default_ssh_agent_forward", "default_ssh_share_tabs", "default_ssh_no_history", "default_ssh_auto_record",
 		"default_ssh_idle_seconds",
+		"ssh_save_password_by_default", "ssh_accept_new_host_keys",
 		"connection_reconnect", "close_on_end", "restore_connect", "share_connections", "startup_local", "startup_shell",
 		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path", "network_proxy",
 		"ssh_browser", "connection_debug_log", "monitor_panel_auto_open",
 		"x11_server", "x11_remote_access", "x11_display", "x11_allowed_hosts",
 	}}
 	filesDefaults = settingsDefaults{fields: []string{
-		"sftp_parallel", "sftp_keep_times", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",
+		"sftp_parallel", "sftp_keep_times", "sftp_compress_folders", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",
 		"sftp_panel_auto_open", "sftp_clear_uploads", "sftp_transfer_auto_open_off", "sftp_pinned_tab", "sftp_directory_tree",
 		"sftp_default_sort", "sftp_local_double_click",
 		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "sftp_columns", "sftp_download_directory",
@@ -204,12 +207,16 @@ func (state *State) restoreSettingsDefaults(category settingsCategory, tab setti
 	}
 	switch category {
 	case settingsGeneral:
+		state.jmsHandlerFeedback = jmsHandlerFeedback{}
+		state.jmsHandlerPendingPrevious = ""
+		state.jmsHandlerQueried = false
 		if state.options.SetTrayIcon != nil {
 			state.options.SetTrayIcon(!state.trayIconOff)
 		}
 	case settingsTerminal:
 		state.applyTerminalPadding()
 		state.applyTerminalGutter()
+		state.applyTerminalScrollback()
 		if tab == settingsTabTerminalBehavior {
 			// The number keys are a shortcut, kept with the others; the row that
 			// chooses them is on this page, so its reset brings their default

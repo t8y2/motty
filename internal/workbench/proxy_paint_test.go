@@ -91,3 +91,46 @@ func TestProxyRowSwitchUsesPageSwitchLook(t *testing.T) {
 		})
 	}
 }
+
+// TestProxyRowHoverPaintsRowHighlight verifies that pointing at a jump-route
+// row paints the shared row hover surface across the whole row, as the
+// forwards and session-log tables do.
+func TestProxyRowHoverPaintsRowHighlight(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.setAppearance(appearanceDark)
+	jump := Host{ID: 101, CatalogID: "jump-101", Label: "v10sp1", Protocol: protocolSSH, Address: "127.0.0.1", Port: 22, User: "root"}
+	target := Host{ID: 102, CatalogID: "target-102", Label: "v11-2503-mysql-wlm", Protocol: protocolSSH, Address: "192.168.31.2", Port: 22, User: "root"}
+	state.hosts = append(state.hosts, jump, target)
+	route := proxyRecord{ID: 1, TargetID: target.ID, JumpID: jump.ID, Stopped: true}
+	state.proxies = []proxyRecord{route}
+	state.refreshProxies()
+	state.setActiveSection(sectionProxies)
+
+	viewport := gfx.Size{Width: 1280, Height: 800}
+	rowID := hitProxyRowList.At(0)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, viewport)
+	rowBounds, ok := canvas.HitBounds(rowID)
+	if !ok {
+		t.Fatalf("proxy row hit %v not found", rowID)
+	}
+	hover := state.Theme().Hover
+	hasRowHover := func(c *gfx.Canvas) bool {
+		for _, rect := range c.Rectangles() {
+			if rect.Color == hover && rect.Bounds == rowBounds {
+				return true
+			}
+		}
+		return false
+	}
+	if hasRowHover(&canvas) {
+		t.Fatal("proxy row painted the hover surface before the pointer entered it")
+	}
+
+	canvas.Reset()
+	canvas.SetInteraction(rowID, gfx.ID{}, gfx.ID{}, false)
+	state.Paint(&canvas, viewport)
+	if !hasRowHover(&canvas) {
+		t.Fatalf("hovered proxy row %v did not paint theme.Hover %+v", rowBounds, hover)
+	}
+}

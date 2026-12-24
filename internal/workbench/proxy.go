@@ -26,6 +26,20 @@ func (state *State) rebuildProxyFilter() {
 			state.proxyFilteredIndices = append(state.proxyFilteredIndices, i)
 		}
 	}
+	// A removed or reassigned route may leave the product selection outside
+	// the current hub. Actions and the list must still refer to one visible
+	// route; preserve an existing visible selection by identity.
+	if state.selectedProxyID != 0 {
+		for _, index := range state.proxyFilteredIndices {
+			if state.proxies[index].ID == state.selectedProxyID {
+				return
+			}
+		}
+		state.selectedProxyID = 0
+		if len(state.proxyFilteredIndices) > 0 {
+			state.selectedProxyID = state.proxies[state.proxyFilteredIndices[0]].ID
+		}
+	}
 }
 
 // visibleProxyCount 返回当前中枢过滤视图下的路由总数
@@ -75,11 +89,16 @@ func (state *State) initProxyList() {
 	}
 }
 
-// syncProxyList keeps the list's keyboard row within visible bounds.
+// syncProxyList makes the list follow the selected route in the visible view.
 func (state *State) syncProxyList() {
-	if state.proxyList.Selected() >= state.visibleProxyCount() {
-		state.proxyList.Select(-1)
+	row := -1
+	for index := range state.visibleProxyCount() {
+		if route, ok := state.visibleProxyAt(index); ok && route.ID == state.selectedProxyID {
+			row = index
+			break
+		}
 	}
+	state.proxyList.Select(row)
 }
 
 // takeProxyListSelection adopts the row a key moved the list to.

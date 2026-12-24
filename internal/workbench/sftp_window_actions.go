@@ -5,7 +5,7 @@ import (
 	"motty/internal/sshconn"
 )
 
-var sftpWindowActionIDs = [...]gfx.ID{hitSFTPOpenEntry, hitSFTPExecute, hitSFTPDownload, hitSFTPDownloadHere, hitSFTPSend, hitSFTPEditExternal, hitSFTPReveal, hitSFTPOpenFolder, hitSFTPGoToLink, hitSFTPRename, hitSFTPMove, hitSFTPChmod, hitSFTPChown, hitSFTPExtract, hitSFTPCompress, hitSFTPDelete, hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPNewLink, hitSFTPProperties, hitSFTPCalculateDirectorySize, hitSFTPSaveLinkAs}
+var sftpWindowActionIDs = [...]gfx.ID{hitSFTPOpenEntry, hitSFTPExecute, hitSFTPDownload, hitSFTPCompressedDownload, hitSFTPDownloadHere, hitSFTPSend, hitSFTPEditExternal, hitSFTPReveal, hitSFTPOpenFolder, hitSFTPGoToLink, hitSFTPRename, hitSFTPMove, hitSFTPChmod, hitSFTPChown, hitSFTPExtract, hitSFTPCompress, hitSFTPDelete, hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPCompressedFile, hitSFTPCompressedFolder, hitSFTPCompressedSend, hitSFTPNewLink, hitSFTPProperties, hitSFTPCalculateDirectorySize, hitSFTPSaveLinkAs, hitSFTPEditCopy}
 
 func sftpWindowActionIndex(id gfx.ID) int {
 	for i, action := range sftpWindowActionIDs {
@@ -40,6 +40,9 @@ func (w *sftpWindow) selectionActions(side int) []sftpWindowAction {
 	count, selected := selection.count, selection.index
 	local := tab.isLocal()
 	add := func(id gfx.ID, glyph uint8, label string) {
+		if !tab.supportsFileAction(id) {
+			return
+		}
 		actions = append(actions, sftpWindowAction{sftpWindowActionIndex(id), glyph, label})
 	}
 	if count == 1 {
@@ -102,9 +105,21 @@ func (w *sftpWindow) selectionActions(side int) []sftpWindowAction {
 	return actions
 }
 
+// FTP has no shell, ownership API or atomic no-replace rename.
+func (tab *sftpPaneTab) supportsFileAction(id gfx.ID) bool {
+	if tab.isLocal() || tab.session.host.Protocol != protocolFTP {
+		return true
+	}
+	switch id {
+	case hitSFTPRename, hitSFTPMove, hitSFTPChown, hitSFTPNewLink, hitSFTPExecute, hitSFTPCutFiles, hitSFTPCompress, hitSFTPExtract, hitSFTPCompressedSend, hitSFTPCompressedDownload, hitSFTPCompressedFile, hitSFTPCompressedFolder:
+		return false
+	}
+	return true
+}
+
 func (w *sftpWindow) fileAction(side int, id gfx.ID) {
 	tab := w.visibleTabOn(side)
-	if tab == nil || tab.view == nil {
+	if tab == nil || tab.view == nil || !tab.supportsFileAction(id) {
 		return
 	}
 	defer w.invalidate()
@@ -148,9 +163,36 @@ func (w *sftpWindow) fileAction(side int, id gfx.ID) {
 		}
 	case hitSFTPSend, hitSFTPDownloadHere:
 		w.queueSelectionFromSide(side)
+	case hitSFTPCompressedDownload:
+		if local {
+			return
+		}
+		run := w.owner.archiveTransferCommand(&tab.session, view)
+		if run == nil {
+			view.errorText = w.owner.messages.SFTPUnavailable
+			return
+		}
+		if dst := w.visibleTabOn(1 - side); dst.ready() && dst.isLocal() {
+			if w.canTransferFrom(side) {
+				w.queueSelectionWith(side, run)
+			}
+		} else {
+			w.owner.downloadSFTPWith(view, run)
+		}
 	case hitSFTPDownload:
 		if !local {
 			w.owner.downloadSFTP(view)
+		}
+	case hitSFTPCompressedSend:
+		dst := w.visibleTabOn(1 - side)
+		if local && dst.ready() && !dst.isLocal() && w.canTransferFrom(side) {
+			if run := w.owner.archiveTransferCommand(&dst.session, dst.view); run != nil {
+				w.queueSelectionWith(side, run)
+			}
+		}
+	case hitSFTPCompressedFile, hitSFTPCompressedFolder:
+		if !local {
+			w.owner.pickCompressedUpload(&tab.session, view, id == hitSFTPCompressedFolder)
 		}
 	case hitSFTPUpload:
 		if !local {
@@ -170,6 +212,8 @@ func (w *sftpWindow) fileAction(side int, id gfx.ID) {
 		}
 	case hitSFTPSaveLinkAs:
 		w.owner.openSFTPSaveLinkAs(view)
+	case hitSFTPEditCopy:
+		w.owner.startSFTPEditCopy(view)
 	case hitSFTPEditExternal:
 		if local {
 			w.owner.openLocalExternal(view)

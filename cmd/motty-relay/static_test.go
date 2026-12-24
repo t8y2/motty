@@ -47,5 +47,22 @@ func TestServeWasmNegotiatesPrecompressedCopies(t *testing.T) {
 			t.Fatalf("%s: ETag = %q is empty or reused", tc.accept, etag)
 		}
 		etags[etag] = true
+
+		headReq := httptest.NewRequest(http.MethodHead, "/motty-full.wasm", nil)
+		headReq.Header.Set("Accept-Encoding", tc.accept)
+		headResp := httptest.NewRecorder()
+		serveWasm(headResp, headReq, root)
+		if headResp.Code != http.StatusOK {
+			t.Fatalf("%s HEAD: status %d", tc.accept, headResp.Code)
+		}
+		if headResp.Body.Len() != 0 {
+			t.Fatalf("%s HEAD: body length = %d, want 0", tc.accept, headResp.Body.Len())
+		}
+		if got := headResp.Header().Get("ETag"); got != etag {
+			t.Fatalf("%s HEAD: ETag = %q, want %q", tc.accept, got, etag)
+		}
+		if got := headResp.Header().Get("Content-Encoding"); got != tc.encoding {
+			t.Fatalf("%s HEAD: Content-Encoding = %q, want %q", tc.accept, got, tc.encoding)
+		}
 	}
 }

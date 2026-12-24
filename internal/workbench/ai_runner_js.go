@@ -17,6 +17,17 @@ import (
 	"motty/internal/ai/store"
 )
 
+func aiRemoteTools(config agent.Config) []string {
+	if config.Tools == nil {
+		return nil
+	}
+	names := make([]string, 0, len(config.Tools))
+	for _, spec := range config.Tools {
+		names = append(names, spec.Name)
+	}
+	return names
+}
+
 // aiRunAgent hands the assistant's agent loop to the relay over /ai/run. The
 // relay builds the provider, streams model output and runs the tool loop; the
 // browser answers each tool call with the local gate, so approvals and screen
@@ -74,6 +85,7 @@ func (state *State) aiRunAgent(ctx context.Context, config agent.Config, history
 			ReasoningEffort: config.ReasoningEffort, SessionID: config.SessionID, Title: config.Title,
 			MaxToolResultBytes: config.MaxToolResultBytes, MaxHistoryBytes: config.MaxHistoryBytes,
 			Temperature: config.Temperature, RedactToolResults: config.RedactToolResults,
+			Tools: aiRemoteTools(config),
 		}
 		if err := send(agent.RemoteClientMessage{Type: "start", Start: &start}); err != nil {
 			signal(outcome{err: err})

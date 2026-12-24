@@ -164,6 +164,12 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 		return nil, errExecBusy
 	}
 	kind := t.shellKind()
+	// Without shell integration we normally send immediately. Never append
+	// an exec wrapper to an unfinished SSH line. Leave the terminal free for
+	// the user or terminal_send to finish or cancel that input.
+	if session.hasServer() && !t.integrated && t.execPendingText {
+		return nil, errors.New("the SSH terminal has unfinished input. Finish or cancel it before running a command")
+	}
 	nonce := ""
 	consolePrompt := ""
 	if kind == shellkind.Console {
@@ -265,7 +271,7 @@ func (t *terminal) cleanNestedPromptNow() bool {
 	// outer shell reports command starts: that shell settles it with its markers
 	// (settledIntegratedPrompt).
 	if t.inputGuard.active || t.promptDirty || !t.nestedSubmittedOK() ||
-		t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.injection.holding() || t.initializing() ||
 		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 ||
 		!t.execQuiet(false) {
 		return false
@@ -325,7 +331,7 @@ func (t *terminal) execQuiet(requireAck bool) bool {
 //     input) and stayed quiet with no command reported, no line is left queued
 //     for the shell.
 func (t *terminal) settledIntegratedPrompt() bool {
-	if t.execUnsettled || t.commandActive || t.injection.holding() || t.login.running || t.login.line != "" ||
+	if t.execUnsettled || t.commandActive || t.injection.holding() || t.initializing() ||
 		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 ||
 		!t.execQuiet(true) {
 		return false
@@ -359,7 +365,7 @@ func (t *terminal) captureKnownPrompt() {
 
 func (t *terminal) screenAtKnownPrompt() bool {
 	if !t.folderIntegrationSeen || !t.promptReturned || t.commandActive || t.knownPrompt == "" ||
-		t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.injection.holding() || t.initializing() ||
 		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 {
 		return false
 	}
@@ -380,7 +386,7 @@ func (t *terminal) atCleanKnownPrompt() bool {
 
 func (t *terminal) atCleanNestedPrompt() bool {
 	if t.inputGuard.active || !t.nestedSubmittedOK() ||
-		t.injection.holding() || t.login.running || t.login.line != "" ||
+		t.injection.holding() || t.initializing() ||
 		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 {
 		return false
 	}
@@ -406,7 +412,7 @@ func (t *terminal) atCleanKnownOrNestedPrompt() bool {
 }
 
 func (t *terminal) cleanCtrlLRedrawnPrompt() (string, bool) {
-	if t.injection.holding() || t.login.running || t.login.line != "" ||
+	if t.injection.holding() || t.initializing() ||
 		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 {
 		return "", false
 	}
@@ -743,7 +749,7 @@ func (t *terminal) cleanPromptBeforeClear(p []byte, wasSettledClear, wasDirty, w
 	if prevClearOnly && prevClearPrompt != "" {
 		return prevClearPrompt, prevClearNeedEcho && !prevClearEchoed, true
 	}
-	if t.injection.holding() || t.login.running || t.login.line != "" ||
+	if t.injection.holding() || t.initializing() ||
 		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 {
 		return "", false, false
 	}
@@ -782,7 +788,7 @@ func (t *terminal) settledClearPrompt() bool {
 	if t.execClearNeedEcho && !t.execClearEchoed {
 		return false
 	}
-	if t.injection.holding() || t.login.running || t.login.line != "" ||
+	if t.injection.holding() || t.initializing() ||
 		t.screen.Modes().AltScreen || t.screen.KeyboardFlags() != 0 ||
 		!t.execQuiet(false) {
 		return false

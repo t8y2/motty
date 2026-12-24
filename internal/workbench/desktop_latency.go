@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -89,7 +90,11 @@ func (state *State) declareDesktopFullscreenControls(view *desktopView, session 
 	}
 	const pad = float32(4)
 	barHeight := barToolSize + 8
-	width := 2*pad + 3*barToolSize + 3*barToolGap + labelWidth
+	icons := 4
+	if view.readOnly {
+		icons = 3
+	}
+	width := 2*pad + float32(icons)*barToolSize + float32(icons)*barToolGap + labelWidth
 	if latencyWidth > 0 {
 		width += barToolGap + latencyWidth
 	}
@@ -108,11 +113,12 @@ func (state *State) declareDesktopFullscreenControls(view *desktopView, session 
 	s := state.paneBody(session)
 	s.fullscreenText, s.fullscreenColor, s.fullscreenHint = "", gfx.Color{}, ""
 	s.fullscreenLatency = gfx.Rect{}
-	ids := [4]gfx.ID{
+	ids := [5]gfx.ID{
 		state.paneIdentity(session, hitDesktopBarPin),
 		state.paneIdentity(session, hitDesktopFullscreen),
 		state.paneIdentity(session, hitDesktopCapture),
 		state.paneIdentity(session, hitDesktopBarDock),
+		hitPaneSwitchConnectionList.At(int(session.ID)),
 	}
 	dragID := state.paneIdentity(session, hitDesktopBarDrag)
 	// How far out the bar is animates on its drag surface's identity. The
@@ -166,17 +172,26 @@ func (state *State) declareDesktopFullscreenControls(view *desktopView, session 
 		ui.Button(label).XSmall().Ghost().Hit(ids[1], label)
 	})
 	at += labelWidth + barToolGap
-	captureHint, style := fmt.Sprintf(m.TipCapture, desktopEscapeChord), iconButtonActive
-	if view.released {
-		captureHint, style = fmt.Sprintf(m.TipRelease, desktopEscapeChord), iconButtonQuiet
+	if view.readOnly {
+		ids[2] = gfx.ID{}
+	} else {
+		captureHint, style := fmt.Sprintf(m.TipCapture, desktopEscapeChord), iconButtonActive
+		if view.released {
+			captureHint, style = fmt.Sprintf(m.TipRelease, desktopEscapeChord), iconButtonQuiet
+		}
+		state.declareIconButton(ids[2], iconKeyboard, captureHint, view.ended, style).
+			Absolute().Left(at).Top(bar.Y+pad).Size(barToolSize, barToolSize).Opacity(fade)
+		at += barToolSize + barToolGap
 	}
-	state.declareIconButton(ids[2], iconKeyboard, captureHint, view.ended, style).
-		Absolute().Left(at).Top(bar.Y+pad).Size(barToolSize, barToolSize).Opacity(fade)
-	at += barToolSize + barToolGap
 	if latency != "" {
 		s.fullscreenLatency = gfx.Rect{X: at, Y: bar.Y + pad, Width: latencyWidth, Height: barToolSize}
 		at += latencyWidth + barToolGap
 	}
+	// The fullscreen desktop covers its pane's bar and the tab strip, so the
+	// way to put another connection in its pane is here.
+	state.declareIconButton(ids[4], iconSwitchConnection, state.messages.SwitchConnection, false, iconButtonQuiet).
+		Absolute().Left(at).Top(bar.Y+pad).Size(barToolSize, barToolSize).Opacity(fade)
+	at += barToolSize + barToolGap
 	dockButton := state.declareIconButton(ids[3], iconEllipsis, m.FullscreenBarDock, false, iconButtonQuiet).
 		Absolute().Left(at).Top(bar.Y+pad).Size(barToolSize, barToolSize).Opacity(fade)
 	state.declareDesktopBarDockMenu(view, dockButton)
@@ -210,12 +225,15 @@ func (state *State) paintDesktopFullscreenMarkerSurface(d *ui.DrawContext, sessi
 // desktopBarFocused reports whether the keyboard is on one of the fullscreen
 // bar's controls. An unpinned bar then stays out, as the auto-hidden sidebar
 // does while one of its rows has the keyboard.
-func desktopBarFocused(canvas *gfx.Canvas, ids [4]gfx.ID) bool {
+func desktopBarFocused(canvas *gfx.Canvas, ids [5]gfx.ID) bool {
 	if canvas == nil {
 		return false
 	}
 	focus := canvas.FocusVisible()
-	return focus == ids[0] || focus == ids[1] || focus == ids[2] || focus == ids[3]
+	if focus.IsZero() {
+		return false
+	}
+	return slices.Contains(ids[:], focus)
 }
 
 // paintDesktopFullscreenBar paints the fullscreen bar's surface under its

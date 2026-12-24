@@ -1,13 +1,13 @@
 package workbench
 
 import (
+	"motty/internal/ftpclient"
 	"motty/internal/muxsession"
 	"time"
 
 	"motty/internal/desktop"
 	"motty/internal/serial"
 	"motty/internal/sessionlog"
-	"motty/internal/sshbrowser"
 	"motty/internal/sshconfig"
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -17,21 +17,23 @@ import (
 // Host is one saved destination: an SSH server unless Protocol says otherwise. CatalogID is stable across restarts and
 // exports; ID is the run-local hit identity and target is derived.
 type Host struct {
-	ID        uint32
-	CatalogID string
-	Label     string
-	Group     string
-	Tags      string
-	Notes     string
-	Icon      hostIcon
-	Color     string // optional #RRGGBB connection accent
-	Address   string
-	User      string
-	Port      uint16
-	System    sshconn.RemoteSystem
+	ContainerTool string // Empty selects automatic discovery on SSH hosts.
+	ID            uint32
+	CatalogID     string
+	Label         string
+	Group         string
+	Tags          string
+	Notes         string
+	Icon          hostIcon
+	Color         string // optional #RRGGBB connection accent
+	Address       string
+	User          string
+	Port          uint16
+	System        sshconn.RemoteSystem
 	// Protocol says how the host is reached. A serial host keeps its device in
 	// Address and its line settings in Line; it has no user or port.
 	Protocol hostProtocol
+	FTPMode  ftpclient.TLSMode
 	// AutoMirror opens the device's screen in scrcpy when an ADB host connects.
 	// It is meaningful only for protocolADB, and off unless the user chose it.
 	AutoMirror bool
@@ -111,11 +113,16 @@ type Host struct {
 	// NoShellIntegration keeps Motty from injecting its integration script into
 	// this host's shell, whatever the global switch says.
 	NoShellIntegration bool
+	// SixelMode overrides the global Sixel compatibility mode for this host:
+	// default follows it, off hides Sixel, and on advertises it.
+	SixelMode hostSixelMode
 	// AutoRecord starts a terminal recording automatically when a new tab opens
 	// for this host.
 	AutoRecord bool
 	// SetEnv holds one literal NAME=value per line for the SSH shell.
 	SetEnv string
+	// Login steps only run on the device that approved the plan for this endpoint.
+	loginSteps savedLoginSteps
 	// LoginCommand is typed into each new shell of an SSH host once it is ready
 	// for input, as the user would type it. One or more lines, empty for none.
 	LoginCommand       string
@@ -190,14 +197,25 @@ type Host struct {
 	// RawNTLM is an RDP host's too: CredSSP starts with unwrapped NTLM tokens
 	// for a server whose SPNEGO support is broken. NoH264 is an RDP host's
 	// too: the connection does not offer H.264, and the server paints with
-	// RemoteFX or ClearCodec.
+	// RemoteFX or ClearCodec. AutoFullscreen is an RDP host's too: a desktop
+	// opened by the user starts in fullscreen.
 	// SharedFolder is an RDP host's too: a directory on this computer the
 	// remote system sees as a drive while the session lasts; empty shares
 	// nothing.
+	// AlternateShell is an RDP host's too: the program the server starts
+	// instead of its default desktop shell. Bastion hosts that hand out
+	// one-time single sign-on credentials in that field need it; empty asks
+	// for the normal desktop.
 	// Chromeless is a desktop host's: its page shows the picture alone,
 	// without the bar above it and the status line under it.
+	// ReadOnly is a VNC host's: the session shows the remote picture but sends
+	// no keyboard, pointer or clipboard input to the server.
+	// ShowLocalPointer is a VNC host's too: when the server sends no visible
+	// pointer shape, show the local system pointer instead of hiding it.
 	ViaSSH            bool
 	Clipboard         bool
+	ReadOnly          bool
+	ShowLocalPointer  bool
 	Console           bool
 	NoAudio           bool
 	Microphone        bool
@@ -209,13 +227,15 @@ type Host struct {
 	LegacyTLS         bool
 	RawNTLM           bool
 	NoH264            bool
+	AutoFullscreen    bool
 	SharedFolder      string
+	AlternateShell    string
 	ReconnectOnResize bool
 	Chromeless        bool
 	// ColorDepth, PreferredEncoding and Effects are a remote desktop host's
 	// quality and bandwidth choices; the zero values are what a host has always
 	// had. ColorDepth is the bits per pixel to ask for (VNC 32, 16 or 8; RDP 32,
-	// 24 or 16), PreferredEncoding the VNC encoding listed first, and Effects
+	// 24 or 16), PreferredEncoding the RDP or VNC encoding choice, and Effects
 	// the visual effects an RDP server may render; nil is desktop.DefaultEffects.
 	// Effects is never modified in place, so hosts may share it.
 	ColorDepth        int
@@ -275,6 +295,7 @@ type reuseHostPolicy struct {
 	rawNTLM           bool
 	noH264            bool
 	sharedFolder      string
+	alternateShell    string
 	interactiveOnly   bool
 	deviceConsole     bool
 	colorDepth        int
@@ -287,9 +308,9 @@ type reuseHostPolicy struct {
 
 func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
-		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
+		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard && !host.desktopReadOnly(),
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
-		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
+		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, alternateShell: host.AlternateShell, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
 		reconnectOnResize: host.ReconnectOnResize,
 		colorDepth:        host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
@@ -365,6 +386,8 @@ type Session struct {
 	loginResults     []LoginCommandResult // results of post-login commands executed in this session
 	loginAborted     string               // reason remaining post-login commands were aborted
 	outputAlert      terminalOutputAlert  // runtime only; connection status stays independent
+	programStatus    term.ProgramStatus   // most urgent OSC 7501 record, runtime only
+	programStatusOK  bool
 
 	ID          uint32
 	HostID      uint32
@@ -373,13 +396,17 @@ type Session struct {
 	// Mention is this session's unique @ name. A title that normalizes like
 	// another's still gets a distinct mention, so a message names exactly one
 	// terminal.
-	Mention string
+	Mention     string
+	mcpID       string
+	mcpLocalID  uint32
+	mcpWindowID int
 	// Cache the hover identity so a warm paint does not allocate. Reordering
 	// changes the visible number, moving to another window can change the ID.
 	tabHint       string
 	tabHintLabel  string
 	tabHintNumber string
 	tabHintIDFmt  string
+	tabHintMCPID  string
 	tabHintID     uint32
 	// tabDetail caches the connection, tags and notes block a tab's hover
 	// adds below its identity. A warm tab strip must not allocate, so the
@@ -390,7 +417,13 @@ type Session struct {
 	tabDetailTags     string
 	tabDetailNotes    string
 	tabDetailLabel    string
+	tabDetailProgram  string
 	tabDetailValid    bool
+	// tabProgram caches the OSC 7501 status line in the same detail block.
+	tabProgram      term.ProgramStatus
+	tabProgramOK    bool
+	tabProgramLine  string
+	tabProgramValid bool
 	// tabLead caches the identity line followed by tabDetail, for the same
 	// reason: joining them every frame would allocate on a steady strip.
 	tabLead           string
@@ -414,8 +447,12 @@ type Session struct {
 	// value is copied when a tab moves between windows.
 	pathCompletion *pathCompletion
 
-	host            Host // current host settings, used on the next dial
-	mirrorOpened    bool // this session already started its automatic mirror
+	host         Host // current host settings, used on the next dial
+	mirrorOpened bool // this session already started its automatic mirror
+	// autoFullscreen arms entering fullscreen when this connection's desktop
+	// becomes visible. A user-started dial arms it from the host's
+	// AutoFullscreen; automatic retries and restored connections do not.
+	autoFullscreen  bool
 	dialedProtocol  hostProtocol
 	dialedTerminal  hostTerminal
 	jumpPath        string
@@ -457,11 +494,15 @@ type Session struct {
 	endpoint      sshconn.Endpoint
 	role          sshconn.EndpointRole
 	conn          Connection
-	browser       *sshbrowser.Browser
+	browser       sshBrowser
 	sudoCommands  bool
 	sudoPassword  string
 	recordRecent  bool // this user dial may update its recent success once
 	shared        bool // conn is a tab on another tab's connection
+	// The target and plan belong to this transport. host follows edits and
+	// endpoint can temporarily describe an authentication hop.
+	dialedTarget       sshconn.Endpoint
+	dialedStepApproval string
 	// An interactive remote command for this tab only; it is not persisted as a host setting.
 	containerCommand string
 	// localLaunchCommand is the one-shot command a launch request runs in this
@@ -480,8 +521,9 @@ type Session struct {
 	// containerName is the container a container shell tab runs in, shown
 	// under its terminal. containerTools is the tools window it was opened
 	// from, brought back when the shell ends and the tab closes with it.
-	containerName  string
-	containerTools *remoteToolsWindow
+	containerName    string
+	containerTools   *remoteToolsWindow
+	initialContainer *sftpContainerTarget // consumed on first open of the file panel
 	// commandSeesHostFiles marks a containerCommand whose shell runs on the
 	// host itself, as a tmux or screen attach does, so a file uploaded to the
 	// host is one the shell can open. A container's shell sees another file
@@ -496,6 +538,15 @@ type Session struct {
 	muxName   string
 	muxKind   muxsession.Kind
 	muxSource uint32
+	// muxRestoring marks a multiplexer tab the restore is attaching again,
+	// while it waits for its source tab and looks for its session: it does so
+	// as an automatic reconnect does, whatever that setting says, and with
+	// nothing to borrow it stops rather than log in on its own. Connect clears
+	// it, and so does the dial it leads to, which marks muxRestoreAttach
+	// instead: that dial only borrows, and a refused borrow or shell ends the
+	// tab rather than dial separately.
+	muxRestoring     bool
+	muxRestoreAttach bool
 	// muxHost names the host as muxSharedKeyOf named it for the source tab when
 	// the tab opened: the tab itself may not carry the route it was reached by.
 	muxHost muxHostKey
@@ -530,6 +581,7 @@ type Session struct {
 	splitFrom                uint32
 	duplicatePending         bool // the copied terminal has not opened its shell yet
 	duplicateReturnWorkspace layoutcore.WorkspaceID
+	mcpDuplicate             *mcpDuplicateRequest
 	// typedPassword is the account password this tab's connection was answered
 	// with, kept in memory for as long as the connection stands: typedPending*
 	// is the answer still waiting for the server's acceptance. inheritedPassword
@@ -563,24 +615,17 @@ type Session struct {
 	pendingSecretValue      string
 	pendingCredentialHostID uint32
 	pendingCredentialID     string
-	// passwordSaveChoice keeps the user's "save password" tick across follow-up
-	// rounds of the same keyboard-interactive exchange (e.g. a forced password
-	// change), scoped to the endpoint, role, and attempt.
-	passwordSaveChoice   bool
-	passwordSaveEndpoint sshconn.Endpoint
-	passwordSaveRole     sshconn.EndpointRole
-	passwordSaveAttempt  int
-	term                 *terminal
+	passwordSaveChoice      passwordSaveChoice
+	term                    *terminal
 	// transfer is this terminal's ZMODEM or X/YMODEM transfer. Each session has
 	// its own: the protocol uses that shell's bytes, so another tab can transfer
 	// at the same time. rzsz is an assistant transfer armed here, waiting for
 	// the remote rz or sz.
 	transfer fileTransfer
 	rzsz     *rzszJob
-	// shellRZAvailable is whether the host can run rz, probed once when the
-	// shell opens; shellRZProbed says the probe has answered.
-	shellRZAvailable bool
-	shellRZProbed    bool
+	// shellRZ records the login account's availability, probed when the shell
+	// opens. If unknown, a drop can try rz at a proven prompt in the live shell.
+	shellRZ sshconn.RZAvailability
 	// desk is the remote desktop a VNC tab shows; nil for every other kind.
 	desk    *desktopView
 	version uint64
@@ -623,19 +668,8 @@ type Session struct {
 	relay *notifyRelay
 	stats *remoteStatsView
 
-	// rttMs holds the latest measured round-trip time in milliseconds,
-	// rttAvailable is 1 when rttMs is valid, rttMeasuring is 1 while a ping is
-	// in flight, rttBroken stops probing after a failed request, rttGeneration
-	// invalidates results from a previous connection, and rttLastPing records
-	// the last probe, and rttSampledAt (Unix nanoseconds) when rttMs was
-	// measured, so a reading that stopped being refreshed can be dropped.
-	rttMs         int64
-	rttSampledAt  int64
-	rttAvailable  int32
-	rttMeasuring  int32
-	rttBroken     int32
-	rttGeneration uint32
-	rttLastPing   time.Time
+	*sessionLatency
+	rttLastPing time.Time
 
 	// The connection page. stage is the furthest step the connection reached
 	// (see stageConnect...), since and finished bound the elapsed time (finished
@@ -665,6 +699,7 @@ type Session struct {
 	railStart     time.Duration // when it set out
 
 	established        bool
+	hasConnectedSSH    bool          // a later successful dial can also recover this host's file workspace
 	establishedAt      time.Duration // when the current connection reached PhaseConnected, to tell a stable link from one that drops at once
 	endedAt            time.Time     // wall-clock time this attempt ended, shown once on the terminal summary line
 	disconnected       bool          // the user ended the connection on purpose; the closed status that follows is not a failure

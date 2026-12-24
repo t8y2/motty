@@ -9,8 +9,9 @@ is the approval — the notes were read in the commit, and the workflow checks t
 artifacts before anything goes public.
 
 ```sh
-# 1. write docs/releases/<version>.md, then bump both version files and run the
-#    preflight (clean main, tag free, last release, exact-head tests):
+# 1. write docs/releases/<version>.md, then bump the version files and record
+#    the release date and run the preflight (clean main, tag free, last release,
+#    exact-head tests):
 go run ./tools/releaseprep -version 0.1.7
 # 2. commit, and tag with the notes as the tag body. --cleanup=verbatim keeps
 #    the "## " headings that git tag would otherwise strip as comments:
@@ -29,7 +30,9 @@ go run ./tools/releaseverify -tag v0.1.7
 `tools/releaseprep` refuses a dirty or non-main checkout, a tag that already
 exists, a version that is not newer than the last published release, and an
 exact-head `tests.yml` that is not green (`-allow-ci-pending` only skips queued or
-running tests, never a failure). It never commits, tags or creates anything.
+running tests, never a failure). It writes the version bump and adds the
+release's UTC preparation date to `docs/releases/dates.txt`, which the
+application embeds for its changelog. It never commits, tags or creates anything.
 `tools/release.sh` still refuses a tag that is not `v` plus the version in
 `viva.toml`, and the *Release draft ready* job refuses a tag whose commit or body
 does not carry the committed notes.
@@ -48,12 +51,26 @@ cross-compiled Windows binaries.
 The optional `--installer` input is an externally built installer and is not
 covered by this executable check; the automated release workflow does not use it.
 
+The Linux `.AppImage` is the same program with its menu entry, icons and MIME
+package in a SquashFS image, behind the AppImage type 2 runtime. The runtime is
+downloaded by `tools/release.sh` and checked against a pinned SHA-256; Viva
+takes it with `--appimage-runtime` and does not bundle it.
+
 Linux and Windows programs are built without cgo: Viva reaches those systems
 through purego and their own system calls, so `viva build` pins `CGO_ENABLED=0`
 for both targets. The Linux packages therefore do not link the C library of the
 runner that built them (a cgo build would take that runner's glibc, and an
 Ubuntu 24.04 binary refuses to start on a distribution with glibc 2.28). They
-need only the libraries they load at run time: Vulkan, XCB and Cairo.
+load system libraries at run time. Viva automatically selects GTK 3 for native
+Wayland and XCB for X11 at startup. Both can use Vulkan or the CPU renderer.
+Tarball users need GTK 3 for native Wayland, XCB for X11, and Cairo, Pango
+and fontconfig for text.
+
+To check a Linux build, run `tools/e2e/linux_backends.sh /path/to/motty`
+with a private Wayland compositor, an X display and a Vulkan driver (Mesa
+lavapipe works). The script checks both displays, CPU rendering and startup
+with a broken Wayland connection or missing libraries. Each launch uses a
+temporary home and closes after the first frame.
 
 ## What each job does
 
@@ -62,7 +79,7 @@ need only the libraries they load at run time: Vulkan, XCB and Cairo.
 | Pin viva | Ubuntu | resolves `vivaui/viva` main to one commit |
 | Release draft ready | Ubuntu | checks the tag body is the committed notes, waits for the draft release, and holds its body to those notes |
 | macOS | macOS 15 (arm64) | `.dmg` and `.zip` for arm64 and amd64; signed, notarized and stapled |
-| Linux | Ubuntu | `.tar.gz`, `.deb` and `.rpm` (amd64, arm64), and a `PKGBUILD` and `.SRCINFO` for each architecture; not code-signed |
+| Linux | Ubuntu | `.tar.gz`, `.deb`, `.rpm` and `.AppImage` (amd64, arm64), and a `PKGBUILD` and `.SRCINFO` for each architecture; not code-signed |
 | Windows | Windows Server 2022 | an NSIS installer and a portable zip for amd64 and arm64; the programs and the installers signed, then checked to carry the certificate's signature (`windows-package.yml`) |
 | Checksums | Ubuntu | signs every package of the release, writes `SIGNATURES` and `SHA256SUMS`, and verifies the whole release |
 | Publish | Ubuntu | copies the packages to the mirror, publishes the verified draft, then flips `latest.json` |
@@ -119,7 +136,7 @@ The tag is a promise that the artifacts are right, so the *Checksums* job proves
 it before *Publish* runs. `tools/release.sh --sums TAG --expect-viva SHA` stops
 the release unless
 
-- the draft holds exactly the twenty assets of the matrix and nothing else;
+- the draft holds exactly the twenty-two assets of the matrix and nothing else;
 - `SHA256SUMS` lists every package and matches the uploaded bytes;
 - `SIGNATURES` has one line per package and each signature verifies against the
   key compiled into the app, bound to that file name and version;
@@ -283,7 +300,11 @@ no `.p12` is needed. See `viva help package` for every variable.
 
 The website's `/en/changelog` and `/zh/changelog` are built from
 `docs/releases/<version>.md`: no release writes the page separately, and there
-is no second copy to fall out of step. `website.yml` watches `docs/releases/**`,
+is no second copy to fall out of step. The application's Settings > Updates
+page embeds the same files (`docs/releases/releases.go`) for its changelog,
+along with `docs/releases/dates.txt`, which `tools/releaseprep` adds to each
+release; the app formats those dates in the interface language. `website.yml`
+watches `docs/releases/**`,
 so the release commit itself rebuilds the page. `website/lib/releases.ts` parses the
 `## 新功能`, `## 改进` and `## 修复` sections at build time and takes each
 release's date from GitHub, falling back to the notes' commit date when the
@@ -424,7 +445,9 @@ What the app downloads is chosen by name, so these must stay as they are:
   `viva package` produces, after the mirror takes the version out;
 - each Linux architecture also carries `motty-<version>-linux-<arch>.PKGBUILD`
   and `.SRCINFO`, which install the released `tar.gz` under `/opt` and link it
-  into `/usr/bin`; they are release assets, not packages the app downloads;
+  into `/usr/bin`, and `motty-<version>-linux-<arch>.AppImage`; they are release
+  assets, not packages the app updates itself with. An AppImage reports that it
+  does not update in place and points at the download page;
 - `latest.json` keeps `version`, `tag` (`v` plus the version) and, per file, `name`,
   `size`, `sha256` and `signature`;
 - the release carries `SIGNATURES`, one `name<TAB>base64` line per package, and
@@ -483,7 +506,7 @@ Every release carries the packages below for every platform and architecture:
 | --- | --- | --- |
 | macOS | `.dmg`, `.zip` | `.dmg`, `.zip` |
 | Windows | `.exe` installer, portable `.zip` | `.exe` installer, portable `.zip` |
-| Linux | `.deb`, `.rpm`, `.tar.gz` | `.deb`, `.rpm`, `.tar.gz` |
+| Linux | `.deb`, `.rpm`, `.tar.gz`, `.AppImage` | `.deb`, `.rpm`, `.tar.gz`, `.AppImage` |
 
 The macOS `.zip` holds the same signed bundle; it is what the
 in-app updater downloads, so a release without it would leave macOS unable to
@@ -503,8 +526,15 @@ Self-managed copies can update in place using this signed ZIP, without overwriti
 their data. Scoop-managed copies must use `scoop update motty`; read-only or otherwise
 unsupported copies still go to the download page.
 
+The Linux AppImages prepend the AppImage type 2 runtime to the SquashFS image.
+The runtime is not built by Viva: `tools/release.sh` downloads the prebuilt ELF
+for each architecture from the AppImage project's continuous release
+(`AppImage/type2-runtime`) and refuses it unless its SHA-256 matches the pin at
+the top of the script. Update the pin when the upstream continuous release
+changes.
+
 A signed release also carries `SIGNATURES`, the minisign signature of every
-package. That is 20 release assets: the packages above, the two PKGBUILD and
+package. That is 22 release assets: the packages above, the two PKGBUILD and
 .SRCINFO files for each Linux architecture, `SHA256SUMS` and `SIGNATURES`.
 
 `tools/release.sh` refuses to upload when one of those is missing, so a run with
@@ -521,6 +551,13 @@ for real with `osslsigncode` and a self-signed certificate, including the
 installer and a DigiCert timestamp, and the signed installer installed. Not run: the
 workflow itself on GitHub, the import of a `.p12` for a certificate Apple trusts,
 `signtool`, and a certificate from a Windows certificate authority.
+
+The AppImage packaging was checked on Ubuntu 22.04 x86_64: squashfs-tools'
+`unsquashfs -ll -o OFFSET` and the type 2 runtime's own `--appimage-extract`
+read a Motty AppImage built by `viva package --format appimage`, and a fixture
+AppImage ran through the FUSE runtime with `APPIMAGE` and `APPDIR` set. Not run:
+the Motty window started from an AppImage, arm64 execution and desktop
+integration (appimaged/AppImageLauncher).
 
 The update signature was checked against a real build: `tools/release.sh
 --platforms linux` signed a release directory with the key, `tools/updatesign

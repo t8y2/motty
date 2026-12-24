@@ -15,10 +15,13 @@ import (
 
 	"motty/internal/buildinfo"
 	"motty/internal/configstore"
+	"motty/internal/ftpclient"
 	"motty/internal/highlight"
 	"motty/internal/i18n"
 	"motty/internal/localshell"
 	"motty/internal/sessionlog"
+	"motty/internal/sftpclient"
+	"motty/internal/sshagent"
 	"motty/internal/sshbrowser"
 	"motty/internal/sshconn"
 	"motty/internal/systemproxy"
@@ -227,6 +230,7 @@ var (
 	hitForwardListenerLinks         = tree.Sub(forwardsHits, tree.Name("forward-listener-link"))
 	hitForwardRowToggleList         = tree.Sub(forwardsHits, tree.Name("forward-row-start-stop"))
 	hitForwardRowRemoveList         = tree.Sub(forwardsHits, tree.Name("forward-row-remove"))
+	hitForwardBrowserStopList       = tree.Sub(forwardsHits, tree.Name("forward-browser-stop"))
 	hitForwardDialogClose           = tree.ID(forwardsHits, "forward-dialog-close")
 	hitForwardDialogCancel          = tree.ID(forwardsHits, "forward-dialog-cancel")
 	hitForwardDialogSubmit          = tree.ID(forwardsHits, "forward-dialog-submit")
@@ -252,6 +256,10 @@ var (
 	hitTerminalBlur                     = tree.ID(settingsHits, "terminal-blur")
 	hitD3D11LowMemoryUploads            = tree.ID(settingsHits, "d3d11-low-memory-uploads")
 	hitTerminalLineHeight               = tree.ID(settingsHits, "terminal-line-height")
+	hitCursorTrailDwell                 = tree.ID(settingsHits, "cursor-trail-dwell")
+	hitCursorTrailThreshold             = tree.ID(settingsHits, "cursor-trail-threshold")
+	hitCursorTrailFast                  = tree.ID(settingsHits, "cursor-trail-fast")
+	hitCursorTrailSlow                  = tree.ID(settingsHits, "cursor-trail-slow")
 	hitSettingsTextSizeDown             = tree.ID(settingsHits, "settings-text-size-down")
 	hitSettingsTextSizeReset            = tree.ID(settingsHits, "settings-text-size-reset")
 	hitSettingsTextSizeUp               = tree.ID(settingsHits, "settings-text-size-up")
@@ -265,9 +273,12 @@ var (
 	hitSettingsScrollbackValue          = tree.ID(settingsHits, "settings-scrollback-value")
 	hitSettingsSSHDefaultPort           = tree.ID(settingsHits, "ssh-default-port")
 	hitSettingsX11Display               = tree.ID(settingsHits, "x11-display")
+	hitSettingsConnectionTimeout        = tree.ID(settingsHits, "connection-timeout")
 	hitSettingsX11ForgetAccess          = tree.ID(settingsHits, "x11-forget-devices")
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
+	hitSettingsScrollbackUnlimited      = tree.ID(settingsHits, "settings-scrollback-unlimited")
 	hitSettingsOutputSaveTime           = tree.ID(settingsHits, "settings-output-save-time")
+	hitSettingsGutterMillis             = tree.ID(settingsHits, "settings-gutter-millis")
 	hitSettingsCursorToggle             = tree.ID(settingsHits, "settings-cursor-blink")
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
 	hitSettingsAnimationsOff            = tree.ID(settingsHits, "animations-off")
@@ -276,13 +287,17 @@ var (
 	hitSettingsWordSeparators           = tree.ID(settingsHits, "settings-word-separators")
 	hitSettingsContainerShellCommand    = tree.ID(settingsHits, "settings-container-shell-command")
 	hitSettingsRightClickPaste          = tree.ID(settingsHits, "settings-right-click-paste")
+	hitSettingsMiddleClickPaste         = tree.ID(settingsHits, "settings-middle-click-paste")
 	hitSettingsCtrlVPaste               = tree.ID(settingsHits, "settings-ctrl-v-paste")
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
+	hitSettingsTerminalWheelZoom        = tree.ID(settingsHits, "settings-terminal-wheel-zoom")
 	hitSettingsCommandBlocks            = tree.ID(settingsHits, "settings-command-blocks")
+	hitSettingsSixelCompatMode          = tree.ID(settingsHits, "settings-sixel-compat-mode")
 	hitSettingsShellIntegration         = tree.ID(settingsHits, "settings-shell-integration")
 	hitSettingsWordWrap                 = tree.ID(settingsHits, "settings-word-wrap")
 	hitSettingsLatencyToggle            = tree.ID(settingsHits, "settings-latency")
+	hitSettingsLinkDetect               = tree.ID(settingsHits, "settings-link-detect")
 	hitSettingsLinkPlainClick           = tree.ID(settingsHits, "settings-link-plain-click")
 	hitSettingsShareToggle              = tree.ID(settingsHits, "settings-share")
 	hitSettingsSSHDebugToggle           = tree.ID(settingsHits, "settings-ssh-debug")
@@ -516,19 +531,25 @@ const (
 // Paint reads it synchronously and never starts work or allocates background
 // resources.
 type State struct {
-	lockUI             appLockUI
-	cancelLockAction   context.CancelFunc
-	cancelSync         context.CancelFunc
-	syncGeneration     uint64
-	appProtection      *applicationProtection
-	profileDeferred    bool
-	afterProfileUnlock func()
-	protectedChildren  []*app.ContentWindow
-	dashboard          dashboardState
+	connectionTimings   connectionTimingsDialog
+	lockUI              appLockUI
+	cancelLockAction    context.CancelFunc
+	cancelSync          context.CancelFunc
+	syncGeneration      uint64
+	appProtection       *applicationProtection
+	profileDeferred     bool
+	afterProfileUnlock  func()
+	protectedChildren   []*app.ContentWindow
+	dashboard           dashboardState
+	clipboardGeneration atomic.Uint64
 	// clipboardDirty says the system clipboard changed since the desktop
 	// sessions were last offered it. It is set from any goroutine
 	// (ClipboardChanged) and cleared on the window's thread (Wake).
 	clipboardDirty atomic.Bool
+	clipboardHold  desktopClipboardHold
+	// desktopPromise is the clipboard file promise when this window is not in
+	// a group; a grouped window uses the group's copy.
+	desktopPromise desktopPromisedClipboard
 	// hostCatalog is the hosts, jump routes, keys, outbound proxy and timeouts a
 	// connection is resolved from; the headless MCP server builds one too.
 	hostCatalog
@@ -629,14 +650,13 @@ type State struct {
 	// Each entry is the index of the first pane of a tab in panes.
 	workspacePaneTabActive  int
 	workspacePaneTabIndices []int
-	// workspacePaneTabChoice is the page Tabs' chosen pane, which a click or
-	// the arrows move; the paint that finds it changed makes that pane active.
-	workspacePaneTabChoice int
-	// workspacePaneTabsBox is the page Tabs this paint declared, and
+	// workspacePaneTabsBox is the page Tabs this paint declared (none while
+	// the workbench names the tabs itself), and
 	// workspacePaneTabsHits the scope its tabs' hits are items of, found
 	// once the page has painted them: what a right click on a tab names.
-	workspacePaneTabsBox   ui.Box
-	workspacePaneTabsHits  gfx.Scope
+	workspacePaneTabsBox  ui.Box
+	workspacePaneTabsHits gfx.Scope
+	// How the window's own tab strip lays out, scrolls and labels its tabs.
 	tabStrip               tabStrip
 	windowBarScroll        windowBarScroll
 	tabOrientation         tabOrientation
@@ -646,6 +666,7 @@ type State struct {
 	tabHoverDelayMS        int
 	tabHover               windowTabHover
 	tabNumbers             bool // each tab shows its place number next to the name
+	tabIconsHidden         bool // the tab icons are hidden, keeping the label and the connection light
 	numberDuplicateTabs    bool
 	// hiddenNav is the set of page rows the sidebar leaves out. Hiding is the
 	// entry only: the page keeps its section, shortcuts and command entry.
@@ -660,6 +681,7 @@ type State struct {
 	terminalOnly     bool
 	appNavigation    appNavigationState
 	rdpFloatingHosts bool
+	rdpConfirmFiles  bool
 	// elevated is set for the window of an elevated copy of the program, and
 	// elevatedShell is the shell its first terminal still has to start (elevated.go).
 	elevated           bool
@@ -697,6 +719,7 @@ type State struct {
 	selectedProxyID    uint32
 	forwardList        ui.ListState
 	forwardRowDecl     func(ui.ListRow)
+	forwardBrowsers    []forwardBrowserRow
 	keysTable          ui.TableState
 	credentialsTable   ui.TableState
 	credentialRows     credentialTableSource
@@ -960,6 +983,7 @@ type State struct {
 	// as the platform reported when it opened: the setting means nothing without it.
 	windowComposited atomic.Bool
 	iconColor        iconColor
+	logoSize         logoSize
 	networkProxy     networkProxyMode
 	// sshBrowser is the Chromium-family browser the SSH tab's browser opens.
 	// Automatic takes the first one installed.
@@ -1012,17 +1036,23 @@ type State struct {
 	// An entry whose shell this computer stops detecting simply sits unseen:
 	// lists follow detection, so an uninstalled shell is gone either way, and
 	// one that returns comes back hidden until the eye opens it again.
-	hiddenShells       []string
-	editorMenu         editorSelect
-	terminalFontSize   float32
-	terminalFontFace   gfx.MonoFace
-	terminalLineHeight ui.SliderState
-	terminalScrollback int
-	scrollbackEdit     numberStepperEdit
-	workspacePanesEdit numberStepperEdit
-	workspaceMaxPanes  int
-	terminalFindPrefs  terminalFindPreferences
-	findSettingsUI     terminalFindSettingsUI
+	hiddenShells     []string
+	editorMenu       editorSelect
+	terminalFontSize float32
+	// terminalFontSizeBase is the size chosen in settings. Ctrl+0 returns to it
+	// after a zoom shortcut or wheel changed the running terminalFontSize.
+	terminalFontSizeBase        float32
+	terminalFontFace            gfx.MonoFace
+	terminalLineHeight          ui.SliderState
+	terminalScrollback          int
+	terminalScrollbackUnlimited bool
+	scrollbackEdit              numberStepperEdit
+	autoLogFileSizeEdit         numberStepperEdit
+	autoLogKeepEdit             numberStepperEdit
+	workspacePanesEdit          numberStepperEdit
+	workspaceMaxPanes           int
+	terminalFindPrefs           terminalFindPreferences
+	findSettingsUI              terminalFindSettingsUI
 	// terminalFindHistory is the recent find queries offered by the bar's
 	// drop-down, most recent first; findHistoryOpen is that drop-down's state.
 	terminalFindHistory []string
@@ -1030,6 +1060,17 @@ type State struct {
 	// terminalZoomSaveTimer coalesces a primary+wheel burst into one save once the
 	// gesture settles; see scheduleTerminalZoomSave.
 	terminalZoomSaveTimer *time.Timer
+	// wheelTurnedAt is the window's clock when the wheel last turned, and
+	// wheelZoomGesture whether the gesture that notch belongs to may resize the
+	// font; see terminalWheelZoomGesture. They belong to the window, not a pane:
+	// momentum notches keep arriving after a tab or pane switch, and the
+	// terminal there would otherwise take its first notch with the primary
+	// modifier held for the start of a zoom gesture (issue #3839). wheelTurned
+	// tells a gesture's first notch from its next one: the clock may read zero,
+	// as it does in a window that has none.
+	wheelTurnedAt    time.Duration
+	wheelTurned      bool
+	wheelZoomGesture bool
 	// interfaceTextSize is the body text size the user chose, in logical pixels:
 	// the size the whole window's text is drawn at, apart from the terminal's own
 	// font size.
@@ -1044,15 +1085,19 @@ type State struct {
 	// sshDebugLogProcess is shared by every window of the process, so a
 	// connection's runtime check always reads the same switch even when the
 	// window that opened it reloaded or closed.
-	sshDebugLogProcess *atomic.Bool
-	defaultSSHPort     int
-	sshPortEdit        numberStepperEdit
-	defaultSSHUsername string
-	sshUsernameField   ui.Field
-	sshPromptUsername  bool
-	sshHostDefaults    newSSHHostDefaults
-	closeOnEnd         closeOnEndPolicy
-	restoreConnect     restoreConnectPolicy
+	sshDebugLogProcess    *atomic.Bool
+	pendingSSHDebugLog    *bool // Snapshot override until the save succeeds.
+	defaultSSHPort        int
+	sshPortEdit           numberStepperEdit
+	connectionTimeoutEdit numberStepperEdit
+	defaultSSHUsername    string
+	sshUsernameField      ui.Field
+	sshPromptUsername     bool
+	sshHostDefaults       newSSHHostDefaults
+	closeOnEnd            closeOnEndPolicy
+	restoreConnect        restoreConnectPolicy
+	// The password dialog's initial save choice belongs to this device.
+	sshSavePasswordByDefault bool
 	// What a launch opens once, from the first Wake (see openStartupSessions):
 	// a local terminal, and the saved hosts to connect, by catalog id.
 	// startupLocal opens the machine's default local terminal at a launch;
@@ -1076,6 +1121,10 @@ type State struct {
 		// shown says the last paint declared the menu, so closing it saves once.
 		shown bool
 	}
+	// sizedForLink says this window was opened at the content size its launch
+	// argument's link asked for. That link consumes it once and opens here.
+	sizedForLink bool
+	openFTP      func(context.Context, Host, string) (*ftpclient.Client, error)
 	// openStream opens the stream of a Telnet or serial host; tests replace it.
 	openStream func(context.Context, streamRequest) (Shell, error)
 	// dialDesktop opens the remote desktop of a VNC host; tests replace it.
@@ -1108,6 +1157,7 @@ type State struct {
 	// The file panel's settings and the folders kept for each host.
 	sftpParallel         int
 	sftpKeepTimesOff     bool
+	sftpCompressFolders  bool
 	sftpFollowOff        bool
 	sftpTerminalFollow   bool
 	sftpPathInput        bool
@@ -1175,10 +1225,16 @@ type State struct {
 	sftpBookmarks           []sftpBookmark
 	sftpLocalBookmarks      []string
 	secrets                 secretsUI
+	vaultSSHAgent           *sshagent.Service
+	vaultSSHAgentBroker     *sshagent.Broker
+	vaultSSHAgentEnabled    bool
+	vaultSSHAgentRequests   chan sshAgentSignRequest
+	vaultSSHAgentPending    *sshAgentSignRequest
 	shareConnections        shareConnectionsPolicy
 	tooltip                 components.HoverTooltip
 	selectTypeahead         selectTypeahead
 	restorePending          bool                   // restored tabs have not yet been connected (see connectRestoredSessions)
+	forwardStartPending     bool                   // saved auto-start forwards have not yet been started (see startAutoStartForwards)
 	savedActiveWorkspace    layoutcore.WorkspaceID // the tab that was active in the saved window
 	preparingInitialLocal   bool                   // local startup sessions use the background shell path
 	startupTextSession      uint32                 // the one terminal holding early input for the focused control
@@ -1190,12 +1246,20 @@ type State struct {
 	terminalCursorSteady bool
 	// terminalCursorThickness is how thick the bar and underline cursors draw.
 	terminalCursorThickness cursorThickness
+	// terminalCursorTrail selects the Kitty/Neovide-style cursor smoothing preset.
+	terminalCursorTrail          cursorTrailMode
+	terminalCursorTrailDwell     ui.SliderState
+	terminalCursorTrailThreshold ui.SliderState
+	terminalCursorTrailFast      ui.SliderState
+	terminalCursorTrailSlow      ui.SliderState
 	// terminalCopyOnSelect copies a selection when the mouse finishes it or Select
 	// All creates it. terminalRightClickPaste makes a right click paste instead of
-	// opening the terminal menu. terminalCtrlVPasteOff sends Control+V to the
-	// foreground program instead of pasting there, for platforms whose terminal
-	// pastes on Control+V by default (Windows and Linux).
+	// opening the terminal menu. terminalMiddleClickPasteOff leaves a middle
+	// click with nothing to do instead of pasting. terminalCtrlVPasteOff sends
+	// Control+V to the foreground program instead of pasting there, for
+	// platforms whose terminal pastes on Control+V by default (Windows and Linux).
 	terminalCopyOnSelect, terminalRightClickPaste bool
+	terminalMiddleClickPasteOff                   bool
 	terminalCtrlVPasteOff                         bool
 	terminalShortcutPriority                      bool
 	// terminalCtrlWCloseTab lets Close tab bound to Control+W close the tab
@@ -1228,6 +1292,9 @@ type State struct {
 	// terminalBellOff silences the terminal bell, and terminalLinkPlainClick
 	// opens a link on a click without the modifier key (see terminalLinkOpens).
 	terminalBellOff, terminalLinkPlainClick bool
+	// terminalLinkDetectionOff leaves only links a program marks (OSC 8) in
+	// terminal output, so web addresses and paths stay selectable text.
+	terminalLinkDetectionOff bool
 	// terminalInputClickOff stops a click on the line being typed from moving
 	// the shell's cursor (see moveInputCursor).
 	terminalInputClickOff bool
@@ -1236,10 +1303,17 @@ type State struct {
 	// the reader wants apart (such as ]#) can be turned off (#1820). A state file
 	// that says nothing keeps them on.
 	terminalLigaturesOff bool
+	// terminalWheelZoomOff disables resizing the terminal font with the
+	// primary modifier plus the mouse wheel, leaving the zoom shortcuts as the
+	// only way to change it. Saved as the negative so wheel zoom is on by default.
+	terminalWheelZoomOff bool
 	// terminalCommandBlocks enables the optional command-block presentation.
 	// It is off in existing and new profiles so shells without Motty's marker
 	// integration retain the ordinary terminal appearance.
 	terminalCommandBlocks bool
+	// terminalSixelCompatMode hides Sixel from hosts that do not override it
+	// with their own SixelMode. It is off by default.
+	terminalSixelCompatMode bool
 	// shellIntegrationOff keeps Motty from writing its integration script into
 	// the remote shell of an SSH session. The script reports the folder and
 	// the prompt, which the folder following, the command blocks and the
@@ -1333,13 +1407,17 @@ type State struct {
 	sectionBodies      sectionBodies
 	terminalPad        terminalPad
 	terminalBottomRows int
-	// terminalGutter is the per-line number/time strip; wallClock overrides the
-	// time source it stamps lines with.
-	terminalGutter     terminalGutter
-	wallClock          func() int64
-	outputSaveTime     bool
-	outputLogTimestamp outputLogTimeFormat
-	notifyOff          bool
+	// terminalGutter is the per-line number/time strip and terminalGutterMillis
+	// adds milliseconds to its timestamps; wallClock overrides the unix
+	// millisecond time source it stamps lines with.
+	terminalGutter       terminalGutter
+	terminalGutterMillis bool
+	wallClock            func() int64
+	outputSaveTime       bool
+	outputLogTimestamp   outputLogTimeFormat
+	autoLog              autoLogSettings
+	finishingLogs        []*autoOutputWriter
+	notifyOff            bool
 	// pasteImageOff keeps a pasted clipboard image from being sent to a server.
 	pasteImageOff bool
 	// pasteConfirmOff skips the multi-line paste confirmation; see
@@ -1388,16 +1466,26 @@ type State struct {
 	// jmsHandlerQueried records that the system's jms:// handler was read;
 	// jmsHandlerFailed that the platform could not answer, so no switch is shown;
 	// jmsHandlerThisApp and jmsHandlerTarget are what it answered.
-	jmsHandlerQueried bool
-	jmsHandlerFailed  bool
-	jmsHandlerThisApp bool
-	jmsHandlerTarget  string
+	jmsHandlerQueried     bool
+	jmsHandlerFailed      bool
+	jmsHandlerThisApp     bool
+	jmsHandlerTarget      string
+	jmsHandlerAssociation string
+	jmsHandlerRouteErr    error
+	jmsHandlerFeedback    jmsHandlerFeedback
 	// jmsHandlerPrevious is the handler jms:// used before Motty claimed it, so
 	// turning the General setting off can put it back. It is this computer's own.
 	jmsHandlerPrevious string
-	sync               syncState
-	// syncScope is what this computer lets cloud sync exchange. It belongs to
-	// this device, so two computers may sync different sets of content.
+	// jmsHandlerPendingPrevious is the association jms:// had before a claim the
+	// system has not finished (it waits for the user in the system settings), and
+	// jmsHandlerPendingHandler the handler it named. They are saved so a restart
+	// in between still hands jms:// back; they become jmsHandlerPrevious once the
+	// system routes jms:// to Motty. They are this computer's own.
+	jmsHandlerPendingPrevious string
+	jmsHandlerPendingHandler  string
+	sync                      syncState
+	// syncScope is what this installation lets cloud sync exchange. It is an
+	// installation setting, so two computers may sync different sets of content.
 	syncScope syncScope
 	sshSync   sshSyncState
 	remote    remoteToolsView
@@ -1406,6 +1494,7 @@ type State struct {
 	// a surface keeps the sizes for the session.
 	remoteColumnWidths [6]remoteTableColumnWidths
 	edits              externalEdits
+	editCopyNames      sftpclient.LocalCopyNames
 	// fontSizeText is the font size as the settings page shows it, for fontSizeShown.
 	fontSizeText         string
 	fontSizeShown        float32
@@ -1525,9 +1614,9 @@ type State struct {
 	// the session that opens. A tab clears it once its shell starts or fails.
 	pendingContainerSudo         bool
 	pendingContainerSudoPassword string
-	// pendingContainerName and pendingContainerTools are the container and
+	// pendingContainer and pendingContainerTools are the container and
 	// the tools window the next command tab is a shell for.
-	pendingContainerName  string
+	pendingContainer      *sftpContainerTarget
 	pendingContainerTools *remoteToolsWindow
 	// pendingCommandSeesHostFiles is the next command tab's commandSeesHostFiles.
 	pendingCommandSeesHostFiles bool
@@ -1536,8 +1625,7 @@ type State struct {
 	pendingMux pendingMuxTab
 	// pendingSplitFrom is the source session for the next split or terminal copy.
 	pendingSplitFrom uint32
-	// pendingDuplicateWorkspace is the workspace to return to if a terminal copy fails.
-	pendingDuplicateWorkspace layoutcore.WorkspaceID
+	pendingDuplicate tabDuplicate
 
 	// Prompt state, filled when a connection asks a question.
 	hostKeyDescription          string
@@ -1612,7 +1700,10 @@ func (state *State) Close() {
 	for id := range state.noteSidebars {
 		state.closeNoteSidebar(id)
 	}
+	clear(state.ai.openWorkspaces)
 	state.callbacksClosed.Store(true)
+	state.stopVaultSSHAgent()
+	state.vaultSSHAgentEnabled = false
 	state.closed = true
 	state.closeTabPreview()
 	state.remote.auto.enabled = false
@@ -1661,6 +1752,8 @@ func (state *State) Close() {
 	state.dropExternalEdits(0)
 	for index := range state.sessions {
 		session := &state.sessions[index]
+		session.mcpDuplicate.report(errAIClosed)
+		session.stopLatency()
 		session.closeSSHBrowser()
 		session.stopRemoteLogs()
 		state.cancelReconnect(session)
@@ -1683,6 +1776,13 @@ func (state *State) Close() {
 			session.conn.Cancel()
 		}
 	}
+	for _, writer := range state.finishingLogs {
+		<-writer.done
+		if writer.err != nil && state.options.Log != nil {
+			fmt.Fprintf(state.options.Log, "terminal output log: %v\n", writer.err)
+		}
+	}
+	state.finishingLogs = nil
 	// A window that closes ends its sessions; their rows say so before the
 	// journal is flushed and closed.
 	for index := range state.sessions {
@@ -1706,35 +1806,41 @@ func (state *State) Close() {
 func New(options Options) *State {
 	messages := i18n.For(i18n.English)
 	state := &State{
-		notes:              notesUI{noteDraft: &noteDraft{}},
-		options:            options.withDefaults(),
-		post:               options.Post,
-		setMenuBar:         options.SetMenuBar,
-		windowID:           max(1, options.WindowID),
-		elevated:           options.Elevated,
-		elevatedShell:      options.StartShell,
-		revealResults:      make(chan revealResult, 1),
-		nextSessionID:      1,
-		nextHostID:         1,
-		nextIdentityID:     1,
-		nextForwardID:      1,
-		forwardStarts:      make(chan forwardStartResult, 16),
-		nextProxyID:        1,
-		activeSection:      sectionHosts,
-		language:           i18n.English,
-		messages:           messages,
-		status:             messages.StatusReadyIdle,
-		viewport:           gfx.Size{Width: 1400, Height: 900},
-		terminalFontSize:   termFontSize,
-		terminalScrollback: scrollbackLines,
-		workspaceMaxPanes:  layoutcore.DefaultMaxPanes,
-		pasteLineDelayMS:   defaultPasteLineDelayMS,
-		terminalLineHeight: ui.SliderState{Value: terminalLineHeightDefault},
-		terminalFindPrefs:  defaultTerminalFindPreferences,
-		tabTitleMode:       tabTitleConnection,
-		tabDoubleClick:     tabDoubleClickTerminal,
-		startupReuse:       false,
-		startupEnabled:     true,
+		notes:                        notesUI{noteDraft: &noteDraft{}},
+		options:                      options.withDefaults(),
+		post:                         options.Post,
+		setMenuBar:                   options.SetMenuBar,
+		windowID:                     max(1, options.WindowID),
+		sizedForLink:                 options.SizedForLink,
+		elevated:                     options.Elevated,
+		elevatedShell:                options.StartShell,
+		revealResults:                make(chan revealResult, 1),
+		nextSessionID:                1,
+		nextHostID:                   1,
+		nextIdentityID:               1,
+		nextForwardID:                1,
+		forwardStarts:                make(chan forwardStartResult, 16),
+		nextProxyID:                  1,
+		activeSection:                sectionHosts,
+		language:                     i18n.English,
+		messages:                     messages,
+		status:                       messages.StatusReadyIdle,
+		viewport:                     gfx.Size{Width: 1400, Height: 900},
+		terminalFontSize:             termFontSize,
+		terminalFontSizeBase:         termFontSize,
+		terminalScrollback:           scrollbackLines,
+		workspaceMaxPanes:            layoutcore.DefaultMaxPanes,
+		pasteLineDelayMS:             defaultPasteLineDelayMS,
+		terminalLineHeight:           ui.SliderState{Value: terminalLineHeightDefault},
+		terminalCursorTrailDwell:     ui.SliderState{Value: cursorTrailDwellDefaultMS},
+		terminalCursorTrailThreshold: ui.SliderState{Value: cursorTrailThresholdDefault},
+		terminalCursorTrailFast:      ui.SliderState{Value: cursorTrailFastDefaultMS},
+		terminalCursorTrailSlow:      ui.SliderState{Value: cursorTrailSlowDefaultMS},
+		terminalFindPrefs:            defaultTerminalFindPreferences,
+		tabTitleMode:                 tabTitleConnection,
+		tabDoubleClick:               tabDoubleClickTerminal,
+		startupReuse:                 false,
+		startupEnabled:               true,
 		// The defaults a fresh window starts from, before the saved state is
 		// read: the same ones a state file that says nothing gets.
 		hostCatalog:           hostCatalog{systemUser: systemLogin(), connectionTimeout: 10 * time.Second, connectionKeepAlive: defaultConnectionKeepAlive},
@@ -1756,6 +1862,7 @@ func New(options Options) *State {
 		update:                updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault},
 		winChrome:             windowChrome{remember: options.RememberWindowFrame},
 	}
+	state.hostCatalog.syncedHostKeys = state.syncedHostKeysNow
 	state.restoreGlobalToggleShortcut(nil)
 	if options.Group != nil {
 		state.sshDebugLogProcess = &options.Group.sshDebugLog
@@ -1826,6 +1933,7 @@ func (state *State) loadApplicationProfile() {
 	state.keysRows.records = &state.identities
 	state.initForwardList()
 	state.initProxyList()
+	state.initModuleWindows()
 	state.pristine = state.snapshot()
 	// A locked startup may already have loaded the saved D3D11 preference.
 	state.pristine.D3D11LowMemoryUploads = false
@@ -1861,7 +1969,7 @@ func (state *State) loadApplicationProfile() {
 	state.limitToElevatedTerminals()
 	state.migrateSecretsToHosts(false)
 	if report.outcome == loadOK && err == nil && !state.elevated {
-		backupState(state.options.StatePath, saved)
+		backupState(state.options.StatePath, config, saved)
 	}
 	// The metadata journal opens before the first Wake, which is when restored
 	// tabs are dialed: recovery of a previous run's rows must happen first.
@@ -1872,6 +1980,7 @@ func (state *State) loadApplicationProfile() {
 	// connection's wake-ups would have nowhere to go and its progress would
 	// never reach the screen.
 	state.restorePending = state.startupWanted()
+	state.forwardStartPending = state.claimAutoStartForwards()
 	state.savedActiveWorkspace = state.deck.ActiveWorkspace()
 	switch {
 	case err != nil:
@@ -2095,6 +2204,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 			}
 		}
 	case modalNewHost:
+		if e := state.editor.stepInput(hit); e != nil {
+			return e
+		}
 		if hit == hitDialogTags {
 			return &state.hostTagPicker().control.Query
 		}
@@ -2114,6 +2226,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		}
 		if hit == hitDialogSharedFolder && state.editor.protocol == protocolRDP {
 			return &state.editor.sharedFolder
+		}
+		if hit == hitDialogAlternateShell && state.editor.protocol == protocolRDP {
+			return &state.editor.alternateShell
 		}
 		if hit == hitDialogAlgorithms && state.editor.protocol == protocolSSH && state.editor.algoMode == algoCustom {
 			return &state.editor.algorithms
@@ -2404,11 +2519,20 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	if state.scrollbackEdit.editing && id != hitSettingsScrollbackValue && id != hitSettingsScrollbackMinus && id != hitSettingsScrollbackPlus {
 		state.commitScrollbackEdit()
 	}
+	if state.autoLogFileSizeEdit.editing && id != hitAutoLogSegmentValue && id != hitAutoLogSegmentMinus && id != hitAutoLogSegmentPlus {
+		state.commitAutoLogFileSizeEdit()
+	}
+	if state.autoLogKeepEdit.editing && id != hitAutoLogKeepValue && id != hitAutoLogKeepMinus && id != hitAutoLogKeepPlus {
+		state.commitAutoLogKeepEdit()
+	}
 	if state.workspacePanesEdit.editing && id != hitSettingsWorkspacePanesValue && id != hitSettingsWorkspacePanesMinus && id != hitSettingsWorkspacePanesPlus {
 		state.commitWorkspacePanesEdit()
 	}
 	if state.sshPortEdit.editing && id != hitSettingsSSHDefaultPort {
 		state.commitSSHPortEdit()
+	}
+	if state.connectionTimeoutEdit.editing && id != hitSettingsConnectionTimeout {
+		state.commitConnectionTimeoutEdit()
 	}
 	if state.x11DisplayEdit.editing && id != hitSettingsX11Display {
 		state.commitX11DisplayEdit()
@@ -2508,6 +2632,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalQuitKeepWindows:
 		state.clickQuitKeepWindows(id)
+		return
+	case modalConnectionTimings:
+		state.clickConnectionTimings(id)
 		return
 	case modalSessionLink:
 		state.clickSessionLinkDialog(id)
@@ -2690,7 +2817,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.clickHostGroupActions(id) || state.clickTabMenu(id) {
 		return
 	}
-	if state.clickCancelTOTPWait(id) || state.clickPasteStop(id) || state.clickWorkspaceCommand(id) {
+	if state.clickExpectCancel(id) || state.clickCancelTOTPWait(id) || state.clickPasteStop(id) || state.clickWorkspaceCommand(id) {
 		return
 	}
 	if state.clickCommandsDrawer(id) {
@@ -2918,6 +3045,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.togglePaneMaximized(layoutcore.PaneID(item(id)))
 	case id == hitPaneClose:
 		state.closeActivePane()
+	case state.clickSwitchConnection(id):
 	case id == hitPaneRename:
 		state.renameActiveTerminal()
 	case state.clickNewTabPage(id), state.clickConnectPick(id):
@@ -3031,10 +3159,17 @@ func (state *State) openNewWindow() {
 // closeSession ends a tab: its connection and shell are released and the
 // neighbouring tab, or the host list when it was the last, takes over.
 func (state *State) closeSession(id uint32) {
+	state.endSession(id, false)
+}
+
+// endSession releases a session's connection and shell. keepPane leaves its
+// pane in the split, empty, for the session that switches in (see
+// switchConnection); otherwise the pane closes with it, as closeSession says.
+func (state *State) endSession(id uint32, keepPane bool) {
 	// The tab may be the last live one: after it is gone the watcher has
 	// nothing left to report on.
 	defer state.syncLinkWatch()
-	if workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok &&
+	if workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok && !keepPane &&
 		state.deck.Locked(workspace) && len(state.deck.Panes(workspace, nil)) == 1 {
 		state.askCloseLockedTab(workspace)
 		return
@@ -3054,6 +3189,8 @@ func (state *State) closeSession(id uint32) {
 	defer state.save()
 	defer memoryTrim.request()
 	session := &state.sessions[index]
+	session.mcpDuplicate.report(errNoSession)
+	session.stopLatency()
 	if session.term != nil {
 		state.releaseTerminalPrimary(session.term)
 	}
@@ -3092,7 +3229,9 @@ func (state *State) closeSession(id uint32) {
 	}
 	removedPlace := -1
 	wasActiveWorkspace := false
-	if workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok {
+	if workspaceID, paneID, ok := state.deck.PaneForSession(layoutcore.SessionID(id)); ok && keepPane {
+		_, _ = state.deck.Unbind(workspaceID, paneID)
+	} else if ok {
 		_, _ = state.deck.ClosePane(workspaceID, paneID)
 		// The last pane of a tab takes the tab with it.
 		remaining := len(state.deck.Panes(workspaceID, nil))
@@ -3103,6 +3242,7 @@ func (state *State) closeSession(id uint32) {
 			_, _ = state.deck.RemoveWorkspace(workspaceID, nil)
 			delete(state.temporaryWorkspaceLayouts, workspaceID)
 			delete(state.managedWorkspaceLayouts, workspaceID)
+			delete(state.ai.openWorkspaces, workspaceID)
 			state.clearWorkspaceBroadcast(workspaceID)
 		} else if remaining < 2 {
 			state.setTabBroadcast(workspaceID, false)
@@ -3127,7 +3267,7 @@ func (state *State) closeSession(id uint32) {
 	} else if state.deck.ActiveWorkspace() == 0 && state.activeSection == sectionTerminal {
 		state.setActiveSection(sectionHosts)
 	}
-	if state.activeSessionID != 0 && state.activeSessionID != id {
+	if keepPane || state.activeSessionID != 0 && state.activeSessionID != id {
 		return
 	}
 	if len(state.sessions) == 0 {
@@ -3266,6 +3406,7 @@ func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
 		return
 	}
 	state.closeNoteSidebar(id)
+	delete(state.ai.openWorkspaces, id)
 	delete(state.temporaryWorkspaceLayouts, id)
 	delete(state.managedWorkspaceLayouts, id)
 	state.clearWorkspaceBroadcast(id)
@@ -3311,6 +3452,12 @@ func (state *State) reconnect(session *Session) {
 	}
 	session.pendingExecute = pendingSFTPExecute{}
 	if session.muxName != "" {
+		// Connect is the user's: it dials on its own if it has to, and may
+		// ask. A look already on its way for the restore answers to it.
+		session.muxRestoring, session.autoRestore = false, false
+		if session.muxChecking {
+			session.muxManual = true
+		}
 		state.reattachMux(session)
 		return
 	}
@@ -3321,7 +3468,7 @@ func (state *State) reconnect(session *Session) {
 // clickHostDialog handles the New Host dialog. Clicks on its fields only move
 // focus, which the runtime already did; clicks anywhere else are swallowed.
 func (state *State) clickHostDialog(id gfx.ID) {
-	if state.clickHostGroupPicker(id) {
+	if state.clickExpect(id) || state.clickHostGroupPicker(id) {
 		return
 	}
 	if state.clickHostTags(id) {
@@ -3480,6 +3627,7 @@ func (state *State) connectQuery(query string, kind hostConnectionType, scope fu
 		parsed.quickConnect = false
 		if protocol, terminal, ok := kind.quickConnectTarget(); ok {
 			parsed.protocol = protocol
+			parsed.files = protocol == protocolFTP
 			parsed.terminal = terminal
 			parsed.explicitProtocol = true
 			if !parsed.explicitPort {
@@ -3528,6 +3676,11 @@ func (state *State) connectParsedInNewTab(parsed connection) {
 }
 
 func (state *State) connectParsedInScope(parsed connection, allowed func(Host) bool, newTab bool) {
+	if state.sizedLinkWindow(&parsed, func(window *State, target connection) {
+		window.aiPost(func(window *State) { window.connectParsedInScope(target, allowed, newTab) })
+	}) {
+		return
+	}
 	hiddenMatch := false
 	open := func(host Host) bool {
 		if allowed != nil && !allowed(host) {
@@ -3536,6 +3689,12 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		}
 		chosen := host
 		state.setLinkPassword(&chosen, parsed.password)
+		if parsed.alternateShell != "" {
+			chosen.AlternateShell = parsed.alternateShell
+		}
+		if parsed.desktopSize != (desktopSize{}) {
+			chosen.DesktopWidth, chosen.DesktopHeight = parsed.desktopSize.width, parsed.desktopSize.height
+		}
 		if parsed.interactiveOnly {
 			chosen.InteractiveOnly = true
 		}
@@ -3545,7 +3704,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	}
 	// Typing out a saved host in full is opening that host.
 	for _, host := range state.hosts {
-		if host.Protocol == parsed.protocol && strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
+		if host.Protocol == parsed.protocol && (host.Protocol != protocolFTP || host.FTPMode == parsed.ftpMode) && strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
 			(parsed.user == "" || parsed.user == host.User) && open(host) {
 			return
 		}
@@ -3578,7 +3737,9 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	adhoc := Host{
 		Label: parsed.host, Address: parsed.host, User: user, Port: port,
 		Protocol: parsed.protocol, Terminal: parsed.terminal, ViaSSH: parsed.viaSSH,
-		InteractiveOnly: parsed.interactiveOnly, quickConnect: parsed.quickConnect,
+		AlternateShell: parsed.alternateShell,
+		DesktopWidth:   parsed.desktopSize.width, DesktopHeight: parsed.desktopSize.height,
+		InteractiveOnly: parsed.interactiveOnly, FTPMode: parsed.ftpMode, quickConnect: parsed.quickConnect,
 	}
 	state.setLinkPassword(&adhoc, parsed.password)
 	adhoc.applyNewHostDefaults()
@@ -3635,7 +3796,7 @@ func (state *State) quickConnectDefaultUser(protocol hostProtocol) string {
 // link opens the session that owns one. newTab always creates a separate
 // session instead of reusing one for the same host.
 func (state *State) openParsedHost(host Host, files, newTab bool) {
-	if files && host.isSSH() && !host.bootTerminal() && state.sftpManagersAvailable() {
+	if (files || host.Protocol == protocolFTP) && host.fileEndpoint() && state.sftpManagersAvailable() {
 		state.openHostSFTPWindow(host)
 		return
 	}
@@ -3895,10 +4056,19 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if result, handled := state.stepperPointer(event, settingsTerminal, hitSettingsScrollbackValue, state.beginScrollbackEdit); handled {
 		return result
 	}
+	if result, handled := state.stepperPointer(event, settingsTerminal, hitAutoLogSegmentValue, state.beginAutoLogFileSizeEdit); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsTerminal, hitAutoLogKeepValue, state.beginAutoLogKeepEdit); handled {
+		return result
+	}
 	if result, handled := state.stepperPointer(event, settingsGeneral, hitSettingsWorkspacePanesValue, state.beginWorkspacePanesEdit); handled {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsSSHDefaultPort, state.beginSSHPortEdit); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsConnectionTimeout, state.beginConnectionTimeoutEdit); handled {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsConnection, hitSettingsX11Display, state.beginX11DisplayEdit); handled {
@@ -4209,6 +4379,9 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 	if result := state.workspaceFocusTabsKey(event); result.Handled {
 		return result
 	}
+	if result := state.workspacePaneTabsKey(event); result.Handled {
+		return result
+	}
 	if result, handled := state.hostsPanelKeyPress(event); handled {
 		return result
 	}
@@ -4381,7 +4554,7 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	}
 	// A tooltip is the topmost transient thing when no popup menu is open:
 	// Escape hides it before it can reach a dialog or the page.
-	if event.Key == gfx.KeyEscape && state.openMenuScroll() == nil && state.tooltip.Dismiss() {
+	if event.Key == gfx.KeyEscape && state.openMenuScroll() == nil && !state.aiMenuShown() && state.tooltip.Dismiss() {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if result, handled := state.workspaceTemplateDeleteKey(event); handled {
@@ -4457,6 +4630,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result, handled := state.closeTabsKey(event); handled {
+		return result
+	}
+	if result, handled := state.connectionTimingsKey(event); handled {
 		return result
 	}
 	if result, handled := state.sessionLinkKey(event); handled {
@@ -4753,6 +4929,10 @@ func (state *State) createHostSession(host Host, address string) *Session {
 }
 
 func (state *State) createHostSessionWithConnection(host Host, address string, conn Connection, command string, relay *notifyRelay) *Session {
+	if host.Protocol == protocolFTP {
+		state.openHostSFTPWindow(host)
+		return nil
+	}
 	title := state.autoSessionTitle(host.Label)
 	workspaceID := state.pendingWorkspace
 	paneID := state.pendingPane
@@ -4763,16 +4943,16 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	state.pendingLocalCommand = ""
 	sudo, sudoPassword := state.pendingContainerSudo, state.pendingContainerSudoPassword
 	state.pendingContainerSudo, state.pendingContainerSudoPassword = false, ""
-	containerName, containerTools := state.pendingContainerName, state.pendingContainerTools
-	state.pendingContainerName, state.pendingContainerTools = "", nil
+	container, containerTools := state.pendingContainer, state.pendingContainerTools
+	state.pendingContainer, state.pendingContainerTools = nil, nil
 	seesHostFiles := state.pendingCommandSeesHostFiles
 	state.pendingCommandSeesHostFiles = false
 	mux := state.pendingMux
 	state.pendingMux = pendingMuxTab{}
 	splitFrom := state.pendingSplitFrom
 	state.pendingSplitFrom = 0
-	duplicateWorkspace := state.pendingDuplicateWorkspace
-	state.pendingDuplicateWorkspace = 0
+	duplicate := state.pendingDuplicate
+	state.pendingDuplicate = tabDuplicate{}
 	if pane, ok := state.deck.Pane(workspaceID, paneID); !ok || pane.SessionID != 0 {
 		var err error
 		workspaceID, paneID, err = state.deck.Create(title)
@@ -4790,14 +4970,21 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	}
 	session.setStartDirectory(directory)
 	session.splitFrom = splitFrom
-	session.duplicatePending = duplicateWorkspace != 0
-	session.duplicateReturnWorkspace = duplicateWorkspace
+	session.duplicatePending = duplicate.workspace != 0
+	session.duplicateReturnWorkspace = duplicate.workspace
+	session.mcpDuplicate = duplicate.request
 	session.localLaunchCommand = localCommand
 	if command != "" && sudo {
 		session.containerSudo, session.containerSudoPassword = true, sudoPassword
 	}
 	if command != "" {
-		session.containerName, session.containerTools = containerName, containerTools
+		session.containerTools = containerTools
+		if container != nil {
+			session.containerName = container.name
+			if !sudo && !session.isLocal() {
+				session.initialContainer = container
+			}
+		}
 	}
 	state.activeSessionID = session.ID
 	state.setActiveSection(sectionTerminal)

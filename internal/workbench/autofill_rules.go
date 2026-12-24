@@ -128,6 +128,10 @@ func (state *State) refreshAutofillArmed() {
 // scanAutofill looks at the line under the cursor once the shell has gone quiet.
 func (state *State) scanAutofill(session *Session) {
 	t := session.term
+	if t.telnetLogin != nil || t.telnetLoginHandled {
+		t.autofill.Skip()
+		return
+	}
 	wait, pending := t.autofill.Pending(state.now())
 	if !pending || wait > 0 {
 		return
@@ -209,7 +213,7 @@ func (state *State) requestAutofillFrames(canvas *gfx.Canvas) {
 	for index := range state.sessions {
 		session := &state.sessions[index]
 		t := session.term
-		if t == nil || t.shell == nil || t.ended {
+		if t == nil || t.shell == nil || t.ended || t.expectGuard || t.telnetLogin != nil || t.telnetLoginHandled {
 			continue
 		}
 		// Only request a frame when a saved password could be offered.

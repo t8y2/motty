@@ -503,7 +503,7 @@ func TestADetachedMuxTabDoesNotAttachAgainOnItsOwn(t *testing.T) {
 func TestAnEndedContainerTabDoesNotOfferEnterToReconnect(t *testing.T) {
 	listing := newMuxListing(muxTwoSessions)
 	state, world, source := muxSharedHost(t, listing)
-	if err := state.openContainerTab(source.ID, "web", "docker exec -it web sh"); err != nil {
+	if err := state.openContainerTab(source.ID, sftpContainerTarget{name: "web"}, "docker exec -it web sh"); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, state, "the tab", func() bool { return len(world.shared) == 1 })
@@ -780,5 +780,388 @@ func TestAMuxRenameFindsATabOnAnUnsavedHostReachedThroughAJump(t *testing.T) {
 	state.renameMuxTabs(host, muxsession.Tmux, "a", "build")
 	if tab, _ := state.sessionByIDPointer(tabID); tab.muxName != "build" {
 		t.Fatalf("the tab is still on %q after its session was renamed", tab.muxName)
+	}
+}
+
+// A multiplexer session outlives the app on its host: a tab the panel opened on
+// one comes back after a restart (an upgrade that reconnects every tab), still
+// named for its session, and attaches to it again on the connection of the tab
+// it was opened from once that one is back, as it does after a dropped
+// connection. A container's shell does not outlive its exec and is not kept.
+func TestAMuxTabComesBackAfterARestart(t *testing.T) {
+	world, options := newSharingWorld(t)
+	first := newTestState(t, options)
+	first.restoreConnect = restoreConnectAll
+	first.mux.open = true
+	original := world.connectFirst(t, first)
+	source, _ := first.sessionByIDPointer(first.activeSessionID)
+	source.term.live = true
+	original.mu.Lock()
+	original.runCommand = func(context.Context, string, int) ([]byte, error) { return muxAnswer(muxTwoSessions), nil }
+	original.mu.Unlock()
+	first.refreshMux(source)
+	waitUntil(t, first, "the first list", func() bool { return first.muxData(source).loaded && !first.muxData(source).loading })
+	first.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, first, "the tab", func() bool { return len(world.shared) == 1 })
+	first.Wake()
+	world.shared[0].shell(t)
+	if err := first.openCommandTab(source, "app", "docker exec -it app sh"); err != nil {
+		t.Fatal(err)
+	}
+	first.save()
+	dials, shares := len(world.conns), len(world.shared)
+
+	state := newTestState(t, options)
+	state.Wake()
+	if len(state.sessions) != 2 {
+		t.Fatalf("%d tabs restored, want the shell tab and the mux tab", len(state.sessions))
+	}
+	restoredSource, tab := &state.sessions[0], &state.sessions[1]
+	if restoredSource.muxName != "" || tab.muxName != "a" || tab.muxKind != muxsession.Tmux || tab.muxSource != restoredSource.ID ||
+		tab.containerCommand != muxsession.Tmux.AttachCommand("a") || !tab.commandSeesHostFiles {
+		t.Fatalf("restored mux tab: name %q kind %v source %d (want %d) command %q", tab.muxName, tab.muxKind, tab.muxSource, restoredSource.ID, tab.containerCommand)
+	}
+	if len(world.conns) != dials+1 || len(world.shared) != shares {
+		t.Fatalf("restore dialed %d and borrowed %d, want the source tab's one dial", len(world.conns)-dials, len(world.shared)-shares)
+	}
+	back := world.conns[dials]
+	back.mu.Lock()
+	back.runCommand = func(context.Context, string, int) ([]byte, error) { return muxAnswer(muxTwoSessions), nil }
+	back.mu.Unlock()
+	back.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.ServerVersion = "SSH-2.0-Test"
+	})
+	state.Wake()
+	back.shell(t)
+	waitUntil(t, state, "the mux tab to attach", func() bool { return len(world.shared) == shares+1 })
+	if len(world.conns) != dials+1 {
+		t.Fatalf("the mux tab dialed on its own: %d dials", len(world.conns)-dials)
+	}
+	if configs := muxShellConfigs(t, world.shared[shares]); configs[0].Command != muxsession.Tmux.AttachCommand("a") {
+		t.Fatalf("the restored mux tab ran %q", configs[0].Command)
+	}
+}
+
+// Multiplexer tabs waiting to borrow their source tab's connection dial nothing
+// of their own: however many there are, they do not use up the restore's
+// connections, and every one of them attaches again.
+func TestEveryRestoredMuxTabComesBackPastTheRestoreCap(t *testing.T) {
+	world, options := newSharingWorld(t)
+	first := newTestState(t, options)
+	first.restoreConnect = restoreConnectAll
+	first.mux.open = true
+	original := world.connectFirst(t, first)
+	source, _ := first.sessionByIDPointer(first.activeSessionID)
+	source.term.live = true
+	count := maxAutoRestoreConnections + 2
+	var listing strings.Builder
+	for index := range count {
+		fmt.Fprintf(&listing, "m%d\t1\t0\t1765242000\tbash\n", index)
+	}
+	answer := func(context.Context, string, int) ([]byte, error) { return muxAnswer(listing.String()), nil }
+	original.mu.Lock()
+	original.runCommand = answer
+	original.mu.Unlock()
+	first.refreshMux(source)
+	waitUntil(t, first, "the first list", func() bool { return first.muxData(source).loaded && !first.muxData(source).loading })
+	for index := range count {
+		source, _ = first.sessionByIDPointer(source.ID)
+		first.openMuxSession(source, muxsession.Tmux, fmt.Sprintf("m%d", index), false)
+		waitUntil(t, first, "the tab", func() bool { return len(world.shared) == index+1 })
+		first.Wake()
+		world.shared[index].shell(t)
+	}
+	first.save()
+	dials, shares := len(world.conns), len(world.shared)
+
+	state := newTestState(t, options)
+	state.Wake()
+	if len(world.conns) != dials+1 {
+		t.Fatalf("restore dialed %d, want the source tab's one dial", len(world.conns)-dials)
+	}
+	back := world.conns[dials]
+	back.mu.Lock()
+	back.runCommand = answer
+	back.mu.Unlock()
+	back.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.ServerVersion = "SSH-2.0-Test"
+	})
+	state.Wake()
+	back.shell(t)
+	waitUntil(t, state, "every mux tab to attach", func() bool { return len(world.shared) == shares+count })
+	if len(world.conns) != dials+1 {
+		t.Fatalf("mux tabs dialed on their own: %d dials", len(world.conns)-dials)
+	}
+}
+
+// muxSavedTabs saves a connected shell tab and a tab the panel opened on its
+// tmux session a, with the restore policy given, and returns what a reopened
+// app reads and the dials and borrows made so far.
+func muxSavedTabs(t *testing.T, policy restoreConnectPolicy) (*sharingWorld, Options, int, int) {
+	t.Helper()
+	world, options := newSharingWorld(t)
+	first := newTestState(t, options)
+	first.restoreConnect = policy
+	first.mux.open = true
+	original := world.connectFirst(t, first)
+	source, _ := first.sessionByIDPointer(first.activeSessionID)
+	source.term.live = true
+	original.mu.Lock()
+	original.runCommand = func(context.Context, string, int) ([]byte, error) { return muxAnswer(muxTwoSessions), nil }
+	original.mu.Unlock()
+	first.refreshMux(source)
+	waitUntil(t, first, "the first list", func() bool { return first.muxData(source).loaded && !first.muxData(source).loading })
+	first.openMuxSession(source, muxsession.Tmux, "a", false)
+	waitUntil(t, first, "the tab", func() bool { return len(world.shared) == 1 })
+	first.Wake()
+	world.shared[0].shell(t)
+	first.save()
+	return world, options, len(world.conns), len(world.shared)
+}
+
+// A session gone while the app was closed (the host restarted) is looked for
+// before the restored tab attaches: the tab's page says it is gone, and
+// nothing is borrowed or dialed for it.
+func TestARestoredMuxTabWhoseSessionIsGoneSaysSo(t *testing.T) {
+	world, options, dials, shares := muxSavedTabs(t, restoreConnectAll)
+	state := newTestState(t, options)
+	state.Wake()
+	back := world.conns[dials]
+	back.mu.Lock()
+	back.runCommand = func(context.Context, string, int) ([]byte, error) {
+		return muxAnswer("b\t1\t1\t1765242000\tbash\n"), nil
+	}
+	back.mu.Unlock()
+	back.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.ServerVersion = "SSH-2.0-Test"
+	})
+	state.Wake()
+	back.shell(t)
+	gone := fmt.Sprintf(state.messages.Mux.ReattachGoneFmt, "a")
+	waitUntil(t, state, "the tab to say its session is gone", func() bool { return state.sessions[1].restoreNote == gone })
+	if tab := &state.sessions[1]; !tab.restored || tab.reconnectPending || len(world.conns) != dials+1 || len(world.shared) != shares {
+		t.Fatalf("gone tab: restored %v pending %v, dialed %d borrowed %d; want it left on its page", tab.restored, tab.reconnectPending, len(world.conns)-dials-1, len(world.shared)-shares)
+	}
+}
+
+// With only the tab in front restored, a multiplexer tab in front brings back
+// the tab it was opened from, in another tab, and attaches on its connection:
+// the one login the host needs.
+func TestARestoredMuxTabInFrontBringsItsSourceBack(t *testing.T) {
+	world, options, dials, shares := muxSavedTabs(t, restoreConnectActive)
+	state := newTestState(t, options)
+	state.Wake()
+	tab := &state.sessions[1]
+	if state.activeSessionID != tab.ID {
+		t.Fatalf("the mux tab is not in front")
+	}
+	if len(world.conns) != dials+1 {
+		t.Fatalf("restore dialed %d, want the source tab's one dial", len(world.conns)-dials)
+	}
+	back := world.conns[dials]
+	back.mu.Lock()
+	back.runCommand = func(context.Context, string, int) ([]byte, error) { return muxAnswer(muxTwoSessions), nil }
+	back.mu.Unlock()
+	back.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.ServerVersion = "SSH-2.0-Test"
+	})
+	state.Wake()
+	back.shell(t)
+	waitUntil(t, state, "the mux tab to attach", func() bool { return len(world.shared) == shares+1 })
+	if len(world.conns) != dials+1 {
+		t.Fatalf("the mux tab dialed on its own: %d dials", len(world.conns)-dials)
+	}
+}
+
+// A multiplexer tab whose source tab is not restored with it stays on its
+// page: it never logs in to the host on its own, which the restore's limit on
+// connections would not count.
+func TestARestoredMuxTabWithoutItsSourceStaysOnItsPage(t *testing.T) {
+	world, options, dials, shares := muxSavedTabs(t, restoreConnectAll)
+	state := newTestState(t, options)
+	state.sessions[1].muxSource = 0 // its source tab was not saved
+	state.sessions[0].restored = false
+	state.Wake()
+	tab := &state.sessions[1]
+	if !tab.restored || tab.reconnectPending || len(world.conns) != dials || len(world.shared) != shares {
+		t.Fatalf("mux tab: restored %v pending %v, dialed %d borrowed %d; want it left on its page", tab.restored, tab.reconnectPending, len(world.conns)-dials, len(world.shared)-shares)
+	}
+}
+
+// A restore attaches a multiplexer tab only on its source tab's connection: a
+// server that refuses it one more shell there (OpenSSH's MaxSessions) ends the
+// tab, and Enter connects it, rather than a login nobody asked for at startup.
+func TestARestoredMuxTabRefusedAShellDoesNotLogInByItself(t *testing.T) {
+	world, options, dials, shares := muxSavedTabs(t, restoreConnectAll)
+	world.lentShellErr = errors.New("administratively prohibited")
+	state := newTestState(t, options)
+	state.Wake()
+	back := world.conns[dials]
+	back.mu.Lock()
+	back.runCommand = func(context.Context, string, int) ([]byte, error) { return muxAnswer(muxTwoSessions), nil }
+	back.mu.Unlock()
+	back.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.ServerVersion = "SSH-2.0-Test"
+	})
+	state.Wake()
+	back.shell(t)
+	waitUntil(t, state, "the refused tab to end", func() bool {
+		tab := &state.sessions[1]
+		return len(world.shared) == shares+1 && tab.term != nil && tab.term.ended
+	})
+	if tab := &state.sessions[1]; len(world.conns) != dials+1 || !state.canReconnect(tab) {
+		t.Fatalf("dials=%d reconnectable=%v: want the tab ended, offering Enter", len(world.conns)-dials-1, state.canReconnect(tab))
+	}
+}
+
+// Connect pressed on a restored multiplexer tab still waiting for its source
+// tab is the user's: once the wait is over it dials on its own if it has to,
+// instead of going back to its page.
+func TestConnectOnARestoredMuxTabStillWaitingDials(t *testing.T) {
+	world, options, dials, _ := muxSavedTabs(t, restoreConnectAll)
+	now := 10 * time.Second
+	options.Now = func() time.Duration { return now }
+	state := newTestState(t, options)
+	state.Wake()
+	tab := &state.sessions[1]
+	if !tab.muxRestoring || !tab.reconnectPending {
+		t.Fatalf("restoring %v pending %v: want the mux tab waiting for its source", tab.muxRestoring, tab.reconnectPending)
+	}
+	state.reconnect(tab)
+	if tab = &state.sessions[1]; tab.muxRestoring {
+		t.Fatal("Connect left the tab to the restore")
+	}
+	// The source never comes up: its dial fails.
+	world.conns[dials].set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseFailed
+		status.Err = errors.New("unreachable")
+	})
+	state.Wake()
+	now += muxSourceWaitLimit + time.Second
+	state.Wake()
+	waitUntil(t, state, "the mux tab to dial", func() bool { return len(world.conns) > dials+1 })
+}
+
+// A saved multiplexer tab this build cannot attach to (a program it does not
+// know, or a name it would refuse) is dropped, not restored as a login shell.
+func TestASavedMuxTabThisBuildCannotAttachToIsDropped(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	host := state.hosts[0]
+	entry := savedSession{Address: host.Address, User: host.User, Port: host.Port, SavedHost: true, CatalogID: host.CatalogID}
+	unknown, invalid, kept := entry, entry, entry
+	unknown.MuxName, unknown.MuxProgram = "a", "screen"
+	invalid.MuxName, invalid.MuxProgram = "-a", "tmux"
+	kept.MuxName, kept.MuxProgram = "a", "tmux"
+	state.restoreSessions([]savedSession{unknown, invalid, kept}, 0)
+	if len(state.sessions) != 1 || state.sessions[0].muxName != "a" {
+		t.Fatalf("restored %d tabs, want only the tmux tab", len(state.sessions))
+	}
+}
+
+// A source tab's connection that will not lend sends a restored multiplexer
+// tab back to its page, where Connect dials it: the restore neither logs in
+// for it nor leaves it connecting for ever.
+func TestARestoredMuxTabRefusedTheBorrowGoesBackToItsPage(t *testing.T) {
+	world, options, dials, shares := muxSavedTabs(t, restoreConnectAll)
+	state := newTestState(t, options)
+	state.Wake()
+	back := world.conns[dials]
+	back.mu.Lock()
+	back.runCommand = func(context.Context, string, int) ([]byte, error) { return muxAnswer(muxTwoSessions), nil }
+	back.mu.Unlock()
+	back.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.ServerVersion = "SSH-2.0-Test"
+	})
+	world.refuse = true
+	state.Wake()
+	back.shell(t)
+	waitUntil(t, state, "the tab to go back to its page", func() bool {
+		tab := &state.sessions[1]
+		return tab.restored && tab.restoreNote != "" && !tab.muxChecking && !tab.reconnectPending
+	})
+	if tab := &state.sessions[1]; len(world.conns) != dials+1 || len(world.shared) != shares || tab.conn != nil || !state.canReconnect(tab) {
+		t.Fatalf("dials=%d borrows=%d conn=%v reconnectable=%v", len(world.conns)-dials-1, len(world.shared)-shares, tab.conn != nil, state.canReconnect(tab))
+	}
+}
+
+func TestRestoredWSLMuxTabKeepsItsDistribution(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	host := state.hosts[0]
+	host.Protocol, host.Address, host.User = protocolWSL, "", "root"
+	host.normalizeEndpoint()
+	state.hosts[0] = host
+
+	source := savedSession{SavedHost: true, CatalogID: host.CatalogID, User: host.User, savedTransport: host.transport()}
+	tab := source
+	tab.Address, tab.User = "Ubuntu", "alice"
+	tab.MuxName, tab.MuxProgram, tab.MuxSource = "a", muxsession.Tmux.Program(), 1
+	state.restoreSessions([]savedSession{source, tab}, 2)
+
+	if len(state.sessions) != 2 {
+		t.Fatalf("restored %d tabs, want the WSL host and its multiplexer tab", len(state.sessions))
+	}
+	if source := &state.sessions[0]; source.host.Address != "" || source.host.User != "root" {
+		t.Fatalf("the ordinary WSL tab no longer follows the host: %+v", source.host)
+	}
+	if tab := &state.sessions[1]; !tab.host.isWSL() || tab.host.Address != "Ubuntu" || tab.host.User != "alice" || tab.HostID != host.ID {
+		t.Fatalf("restored mux target = %q on %q, host ID %d; want alice on Ubuntu, host ID %d", tab.host.User, tab.host.Address, tab.HostID, host.ID)
+	}
+}
+
+func TestTurningReconnectOffStillRestoresWaitingMuxTabs(t *testing.T) {
+	world, options, dials, shares := muxSavedTabs(t, restoreConnectAll)
+	now := 10 * time.Second
+	options.Now = func() time.Duration { return now }
+	state := newTestState(t, options)
+	state.setReconnectPolicy(reconnectForever)
+	state.Wake()
+
+	tab := &state.sessions[1]
+	if !tab.muxRestoring || !tab.reconnectPending {
+		t.Fatal("the mux tab is not waiting for the source to connect")
+	}
+	state.setReconnectPolicy(reconnectOff)
+	if !tab.reconnectPending {
+		t.Fatal("turning off reconnect canceled the startup restore")
+	}
+
+	back := world.conns[dials]
+	back.mu.Lock()
+	back.runCommand = func(context.Context, string, int) ([]byte, error) { return muxAnswer(muxTwoSessions), nil }
+	back.mu.Unlock()
+	back.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhaseConnected
+		status.ServerVersion = "SSH-2.0-Test"
+	})
+	now += reconnectMuxSourceWait
+	state.Wake()
+	waitUntil(t, state, "the mux tab to attach", func() bool { return len(world.shared) == shares+1 })
+	if len(world.conns) != dials+1 {
+		t.Fatalf("the mux tab dialed on its own: %d new dials", len(world.conns)-dials)
+	}
+}
+
+func TestInitialLocalMuxRestoreIsAutomatic(t *testing.T) {
+	options := testOptions(t)
+	previous := newTestState(t, options)
+	ids := previous.restoreSessions([]savedSession{{Local: true, MuxName: "a", MuxProgram: muxsession.Tmux.Program()}}, 1)
+	previous.restoreWorkspaceDeck(nil, ids)
+	previous.activeSection = sectionTerminal
+	previous.save()
+
+	state := newTestState(t, options)
+	state.PrepareInitialLocalSessions()
+	tab := &state.sessions[0]
+	if tab.restored || tab.conn == nil || !tab.muxCheckOnOpen {
+		t.Fatal("initial startup did not prepare the multiplexer tab to reattach")
+	}
+	if tab.recordRecent || !tab.autoRestore {
+		t.Fatal("initial startup treated the restored multiplexer tab as a user connection")
 	}
 }

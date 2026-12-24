@@ -54,6 +54,11 @@ const (
 	shortcutBroadcastAll
 	shortcutAppLock
 	shortcutSelectAll
+	shortcutWordWrap
+	shortcutPaneResizeLeft
+	shortcutPaneResizeRight
+	shortcutPaneResizeUp
+	shortcutPaneResizeDown
 	shortcutActionCount
 )
 
@@ -126,6 +131,10 @@ func defaultShortcuts() shortcutMap {
 	splitHorizontal, splitVertical := paneSplitChords()
 	shortcuts.chords.Set(shortcutPaneSplitHorizontal, splitHorizontal)
 	shortcuts.chords.Set(shortcutPaneSplitVertical, splitVertical)
+	shortcuts.chords.Set(shortcutPaneResizeLeft, keymap.Chord{Modifiers: gfx.ModifierAlt | gfx.ModifierShift, Key: gfx.KeyLeft})
+	shortcuts.chords.Set(shortcutPaneResizeRight, keymap.Chord{Modifiers: gfx.ModifierAlt | gfx.ModifierShift, Key: gfx.KeyRight})
+	shortcuts.chords.Set(shortcutPaneResizeUp, keymap.Chord{Modifiers: gfx.ModifierAlt | gfx.ModifierShift, Key: gfx.KeyUp})
+	shortcuts.chords.Set(shortcutPaneResizeDown, keymap.Chord{Modifiers: gfx.ModifierAlt | gfx.ModifierShift, Key: gfx.KeyDown})
 	shortcuts.chords.Set(shortcutPaneMaximize, keymap.Chord{Modifiers: primary | gfx.ModifierShift, Char: 'm'})
 	shortcuts.chords.Set(shortcutPaneClose, keymap.Chord{Modifiers: primary | gfx.ModifierAlt, Char: 'w'})
 	shortcuts.chords.Set(shortcutFilesPath, keymap.Chord{Modifiers: primary, Char: 'l'})
@@ -435,6 +444,14 @@ func (action shortcutAction) String() string {
 		return "pane_split_horizontal"
 	case shortcutPaneSplitVertical:
 		return "pane_split_vertical"
+	case shortcutPaneResizeLeft:
+		return "pane_resize_left"
+	case shortcutPaneResizeRight:
+		return "pane_resize_right"
+	case shortcutPaneResizeUp:
+		return "pane_resize_up"
+	case shortcutPaneResizeDown:
+		return "pane_resize_down"
 	case shortcutPaneMaximize:
 		return "pane_maximize"
 	case shortcutPaneClose:
@@ -457,6 +474,8 @@ func (action shortcutAction) String() string {
 		return "command_history"
 	case shortcutClearScreen:
 		return "clear_screen"
+	case shortcutWordWrap:
+		return "word_wrap"
 	case shortcutCompletion:
 		return "command_completion"
 	case shortcutSnippetPicker:
@@ -611,6 +630,11 @@ func (state *State) popupTypeaheadShortcut(event gfx.KeyEvent, chord keymap.Chor
 	return state.selectTypeaheadKey(event)
 }
 
+func (state *State) canToggleWordWrap(target gfx.ID) bool {
+	session := state.focusedShortcutTerminal(target)
+	return session != nil && !session.term.programOwnsGrid()
+}
+
 // shortcut shares contextual routing between printable and named bindings.
 func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventResult {
 	action := state.workspaceShortcut(chord)
@@ -659,8 +683,16 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 		}
 		return gfx.EventResult{Handled: true}
 	}
+	if action.resizesPane() && state.modal == modalNone && state.shortcutTerminalSession(event.Target) == nil {
+		return gfx.EventResult{}
+	}
+	// A program that owns the grid gets the whole chord, including repeats
+	// and releases, just as the terminal menu disables wrapping for it.
+	if action == shortcutWordWrap && state.modal == modalNone && !state.canToggleWordWrap(event.Target) {
+		return gfx.EventResult{}
+	}
 	if event.Release {
-		if action == shortcutSelectAll && state.selectAllTerminalSession(event.Target) == nil {
+		if action == shortcutSelectAll && state.shortcutTerminalSession(event.Target) == nil {
 			return gfx.EventResult{}
 		}
 		// Swallow the release of every press this routing consumed, a snippet
@@ -1040,10 +1072,14 @@ func (state *State) terminalHasMetaChords(target gfx.ID) bool {
 	return false
 }
 
+func (action shortcutAction) resizesPane() bool {
+	return action >= shortcutPaneResizeLeft && action <= shortcutPaneResizeDown
+}
+
 // repeats reports whether holding the chord runs the action again and again:
 // holding Control+Tab walks through the tabs.
 func (action shortcutAction) repeats() bool {
-	return action == shortcutNextTab || action == shortcutPreviousTab
+	return action.resizesPane() || action == shortcutNextTab || action == shortcutPreviousTab
 }
 
 func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
@@ -1074,6 +1110,7 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 	case shortcutCopy:
 		if hasSession && session.desk != nil {
 			if state.desktopHoldsTheKeyboard() && state.desktopCommandAsCtrl(session.desk) {
+				state.expectDesktopCopy(session.desk)
 				session.desk.copyChord()
 			}
 			break
@@ -1127,6 +1164,8 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		state.Click(hitPaneSplitHorizontal)
 	case shortcutPaneSplitVertical:
 		state.Click(hitPaneSplitVertical)
+	case shortcutPaneResizeLeft, shortcutPaneResizeRight, shortcutPaneResizeUp, shortcutPaneResizeDown:
+		state.resizeActivePane(action)
 	case shortcutPaneMaximize:
 		state.Click(hitPaneMaximize)
 	case shortcutPaneClose:
@@ -1154,9 +1193,14 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		if hasSession && session.term != nil {
 			session.term.clearScreen(state.messages)
 		}
+	case shortcutWordWrap:
+		state.toggleTerminalWordWrap()
 	case shortcutCompletion:
 		state.openCompletions()
 	case shortcutHostsPanel:
+		if !state.hostsPanelRevealable() {
+			return gfx.EventResult{}
+		}
 		state.toggleHostsPanel()
 		// Opened, the keyboard goes to the search box; closed, back to the terminal.
 		if state.hostsPanelVisible() {
@@ -1188,7 +1232,7 @@ func (state *State) executeShortcut(action shortcutAction) gfx.EventResult {
 		}
 		state.toggleBroadcastAll()
 	case shortcutSelectAll:
-		session = state.selectAllTerminalSession(gfx.ID{})
+		session = state.shortcutTerminalSession(gfx.ID{})
 		if !state.selectAllTerminal(session) {
 			return gfx.EventResult{}
 		}
@@ -1200,9 +1244,9 @@ func (state *State) notesOverlayOpen() bool {
 	return state.notesVisible() && (state.notes.view.menu != "" || state.notes.view.popup != "" || state.notes.view.drawer || state.notes.confirm != "")
 }
 
-// selectAllTerminalSession returns the live terminal eligible for Select All for
+// shortcutTerminalSession returns the live terminal eligible for shortcuts at
 // target, yielding when focus belongs to non-terminal controls or desktops.
-func (state *State) selectAllTerminalSession(target gfx.ID) *Session {
+func (state *State) shortcutTerminalSession(target gfx.ID) *Session {
 	if state.activeSection != sectionTerminal || state.modal != modalNone || state.notesOverlayOpen() {
 		return nil
 	}
@@ -1226,7 +1270,7 @@ func (state *State) selectAllTerminalSession(target gfx.ID) *Session {
 }
 
 func (state *State) runSelectAllShortcut(event gfx.KeyEvent) gfx.EventResult {
-	session := state.selectAllTerminalSession(event.Target)
+	session := state.shortcutTerminalSession(event.Target)
 	if session == nil {
 		return gfx.EventResult{}
 	}
@@ -1241,6 +1285,22 @@ func (state *State) runSelectAllShortcut(event gfx.KeyEvent) gfx.EventResult {
 
 func encodeTerminalPaste(value string, terminal *terminal) []byte {
 	return term.EncodePaste(value, terminal.screen.Modes().BracketedPaste)
+}
+
+// pasteTerminal sends pasted text to a session's shell and lets the local
+// prediction model it the way typing is modeled: text that fits the current row
+// is drawn ahead of the server's echo, and the row's echo proof survives the
+// paste for the input that follows. It reports whether the shell accepted the
+// paste and whether the prediction overlay changed.
+func (state *State) pasteTerminal(session *Session, value string) (accepted, redraw bool) {
+	t := session.term
+	if t == nil {
+		return false, false
+	}
+	if !state.typed(session, encodeTerminalPaste(value, t)) {
+		return false, t.prediction.reset()
+	}
+	return true, t.prediction.paste(t, value, state.now(), t.inputLine && !session.isLocal(), t.lastInputID)
 }
 
 // pasteIntoTerminal sends the system clipboard to a live shell as a paste.
@@ -1285,7 +1345,7 @@ func (state *State) pasteTerminalText(session *Session, value string) {
 	if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: value}) {
 		return
 	}
-	state.typed(session, encodeTerminalPaste(value, session.term))
+	state.pasteTerminal(session, value)
 }
 
 // clipboardHoldsImage reports whether the system clipboard has a picture, for a

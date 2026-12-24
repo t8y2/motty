@@ -1025,6 +1025,22 @@ func preColor(r, g, b, a uint16) uint32 {
 	return (fa << 24) | ((r8 * fa / 255) << 16) | ((g8 * fa / 255) << 8) | (b8 * fa / 255)
 }
 
+// scaleARGB multiplies each channel of a premultiplied ARGB32 pixel by alpha
+// in [0, 255] without letting carries bleed across channels.
+func scaleARGB(pixel, alpha uint32) uint32 {
+	if alpha == 0 {
+		return 0
+	}
+	if alpha >= 255 {
+		return pixel
+	}
+	a := ((pixel >> 24) & 0xff) * alpha / 255
+	r := ((pixel >> 16) & 0xff) * alpha / 255
+	g := ((pixel >> 8) & 0xff) * alpha / 255
+	b := (pixel & 0xff) * alpha / 255
+	return a<<24 | r<<16 | g<<8 | b
+}
+
 func renderOp(op byte, src, dst uint32) uint32 {
 	sr, sg, sb, sa := float64((src>>16)&0xff)/255, float64((src>>8)&0xff)/255, float64(src&0xff)/255, float64((src>>24)&0xff)/255
 	dr, dg, db, da := float64((dst>>16)&0xff)/255, float64((dst>>8)&0xff)/255, float64(dst&0xff)/255, float64((dst>>24)&0xff)/255
@@ -1133,19 +1149,13 @@ func (s *Server) renderComposite(c *client, seq uint16, r *requestReader) {
 		src := s.picturePixelLocked(srcPic, srcSurf, xSrc+dx, ySrc+dy)
 		if maskPic != nil {
 			m := s.picturePixelLocked(maskPic, maskSurf, xMask+dx, yMask+dy)
-			maskA := (m >> 24) & 0xff
-			if maskA == 0 {
-				src = 0
-			} else if maskA < 255 {
-				src = uint32(uint64(src) * uint64(maskA) / 255)
-			}
+			src = scaleARGB(src, (m>>24)&0xff)
 		}
 		if srcPic.alphaMap != 0 {
 			if am, ok := s.pictures[srcPic.alphaMap]; ok {
 				if as, _, _, ok := s.pictureSurfaceLocked(am); ok && as != nil {
 					a := s.picturePixelLocked(am, as, xSrc+dx, ySrc+dy)
-					alpha := (a >> 24) & 0xff
-					src = uint32(uint64(src&0x00ffffff)*uint64(alpha)/255) | (uint32(uint64((src>>24)&0xff)*uint64(alpha)/255) << 24)
+					src = scaleARGB(src, (a>>24)&0xff)
 				}
 			}
 		}
@@ -1475,9 +1485,7 @@ func (s *Server) renderCompositeGlyphs(c *client, seq uint16, r *requestReader, 
 				return dst
 			}
 			src := s.picturePixelLocked(srcPic, srcSurf, xSrc+gx, ySrc+gy)
-			masked := uint32(uint64(src&0x00ffffff) * uint64(coverage) / 255)
-			masked |= uint32(uint64((src>>24)&0xff)*uint64(coverage)/255) << 24
-			return renderOp(op, masked, dst)
+			return renderOp(op, scaleARGB(src, uint32(coverage)), dst)
 		})
 		penX += int(g.xOff)
 		penY += int(g.yOff)

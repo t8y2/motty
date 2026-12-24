@@ -1,8 +1,10 @@
 package workbench
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"motty/internal/configstore"
@@ -20,12 +22,16 @@ import (
 // are managed on their own page of the sidebar.
 
 type snippet struct {
-	Name    string
-	Command string
+	recordID string
+	Name     string
+	Command  string
 	// Group names the group the snippet is listed under; "" is none.
 	Group string
 	// Run presses Enter after sending, so the command runs at once.
 	Run bool
+	// Background runs the command through the connection's non-PTY command
+	// stream and shows the newest output in an auto-expiring notice.
+	Background bool
 	// Lines sends a multi-line command one line at a time, each line submitted
 	// with Enter before the next goes out, as the paste review's line-by-line
 	// choice does; Run then decides only the last line. Without it the lines go
@@ -61,6 +67,8 @@ const (
 
 // snippetsHits is the place of the controls this file paints.
 var snippetsHits = tree.Feature("snippets")
+
+var backgroundSnippetRunID atomic.Uint64
 
 var (
 	hitSnippetAdd      = tree.ID(snippetsHits, "snippet-add")
@@ -109,6 +117,7 @@ var (
 	hitSnippetInlineGroupScroll  = tree.ID(snippetsHits, "snippet-inline-group-scroll")
 	snippetInlineGroupScope      = tree.ID(snippetsHits, "snippet-inline-group-scope")
 	hitSnippetInlineRun          = tree.ID(snippetsHits, "snippet-inline-run")
+	hitSnippetInlineBackground   = tree.ID(snippetsHits, "snippet-inline-background")
 	hitSnippetInlineLines        = tree.ID(snippetsHits, "snippet-inline-lines")
 	hitSnippetInlineShortcut     = tree.ID(snippetsHits, "snippet-inline-shortcut")
 	hitSnippetInlineShortcutOff  = tree.ID(snippetsHits, "snippet-inline-shortcut-clear")
@@ -449,7 +458,12 @@ func (state *State) swapSnippetOrder(index, target int) {
 // of its tab while the tab is broadcasting.
 func (state *State) sendSnippet(index int) bool {
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.term == nil {
+	if !ok {
+		state.showActionWarning(state.messages.Tools.SnippetsTitle, state.messages.Tools.StatusSnippetNoTerminal)
+		return false
+	}
+	background := index >= 0 && index < len(state.snippets.list) && state.snippets.list[index].Background
+	if session.term == nil && (!background || session.conn == nil) {
 		state.showActionWarning(state.messages.Tools.SnippetsTitle, state.messages.Tools.StatusSnippetNoTerminal)
 		return false
 	}
@@ -460,6 +474,14 @@ func (state *State) sendSnippet(index int) bool {
 // while the tab is broadcasting.
 func (state *State) sendResolvedSnippet(entry snippet, command string, session *Session) bool {
 	m := state.messages.Tools
+	if entry.Background {
+		if session == nil || session.conn == nil {
+			state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
+			return false
+		}
+		state.startBackgroundSnippet(session.conn, entry.Name, session.Title, command)
+		return true
+	}
 	if entry.Lines && strings.Contains(command, "\n") {
 		if !state.startPasteQueue(session, splitPasteLines(command), pasteOptions{submitLast: entry.Run, gap: pasteLineGap}) {
 			state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
@@ -478,6 +500,74 @@ func (state *State) sendResolvedSnippet(entry snippet, command string, session *
 	}
 	state.status = fmt.Sprintf(m.StatusSnippetSentFmt, entry.Name, session.Title)
 	return true
+}
+
+// startBackgroundSnippet uses the connection's command stream directly. It
+// does not type into the terminal, so shell commands are independent of the
+// visible terminal's input mode. Connections without command execution support
+// return their normal unsupported-operation error.
+func (state *State) startBackgroundSnippet(conn Connection, name, title, command string) {
+	m := state.messages.Tools
+	runID := backgroundSnippetRunID.Add(1)
+	noticeTitle := fmt.Sprintf("%s · %s · %s · %d", m.SnippetsTitle, name, title, runID)
+	runSummary := fmt.Sprintf(m.SnippetBGRunFmt, name, title)
+	state.fileNotices.update(noticeTitle, snippetBackgroundNotice(runSummary, nil), components.ToastInfo)
+	go func() {
+		ctx := context.Background()
+		tail := make([]string, 0, 4)
+		lastPublished := time.Time{}
+		publish := func(force bool) {
+			now := time.Now()
+			if !force && !lastPublished.IsZero() && now.Sub(lastPublished) < 250*time.Millisecond {
+				return
+			}
+			lastPublished = now
+			detail := snippetBackgroundNotice(runSummary, tail)
+			state.aiPost(func(state *State) {
+				state.fileNotices.update(noticeTitle, detail, components.ToastInfo)
+			})
+		}
+		stream := conn.StreamCommand
+		if tolerant, ok := conn.(interface {
+			StreamCommandSkippingLongLines(context.Context, string, int, func([]byte) bool) error
+		}); ok {
+			stream = tolerant.StreamCommandSkippingLongLines
+		}
+		err := stream(ctx, command, 16<<10, func(line []byte) bool {
+			value := strings.TrimSpace(string(line))
+			if value == "" {
+				return true
+			}
+			runes := []rune(value)
+			if len(runes) > 32 {
+				value = string(runes[:32]) + "…"
+			}
+			if len(tail) == 4 {
+				tail = tail[1:]
+			}
+			tail = append(tail, value)
+			publish(false)
+			return true
+		})
+		publish(true)
+		state.aiPost(func(state *State) {
+			if err != nil {
+				state.fileNotices.update(noticeTitle, snippetBackgroundNotice(fmt.Sprintf(state.messages.Tools.SnippetBGFailedFmt, name, err), tail), components.ToastError)
+				return
+			}
+			state.fileNotices.update(noticeTitle, snippetBackgroundNotice(fmt.Sprintf(state.messages.Tools.SnippetBGDoneFmt, name, title), tail), components.ToastSuccess)
+		})
+	}()
+}
+
+func snippetBackgroundNotice(summary string, tail []string) string {
+	if runes := []rune(summary); len(runes) > 80 {
+		summary = string(runes[:79]) + "…"
+	}
+	if len(tail) == 0 {
+		return summary
+	}
+	return summary + "\n" + strings.Join(tail, "\n")
 }
 
 // sendSnippetTo types a snippet into session, and into the other panes of its tab
@@ -505,10 +595,11 @@ func (state *State) sendSnippetFromPage(index int, at gfx.Point) {
 	if index < 0 || index >= len(state.snippets.list) {
 		return
 	}
+	background := state.snippets.list[index].Background
 	var only *Session
 	terminals := 0
 	for i := range state.sessions {
-		if state.sessions[i].term != nil {
+		if state.sessions[i].term != nil || background && state.sessions[i].conn != nil {
 			only = &state.sessions[i]
 			terminals++
 		}
@@ -519,27 +610,39 @@ func (state *State) sendSnippetFromPage(index int, at gfx.Point) {
 	case terminals == 1:
 		state.sendSnippetPicked(index, only)
 	default:
-		state.snippetMenu = snippetMenu{open: true, pick: true, index: index, name: state.snippets.list[index].Name, at: at}
+		state.snippetMenu = snippetMenu{open: true, pick: true, index: index, recordID: state.snippets.list[index].recordID, at: at}
 	}
 }
 
 // sendSnippetPicked sends to session and shows its terminal.
 func (state *State) sendSnippetPicked(index int, session *Session) {
-	if index < 0 || index >= len(state.snippets.list) {
+	if index < 0 || index >= len(state.snippets.list) || session == nil {
 		return
 	}
 	entry := state.snippets.list[index]
+	if entry.Background && session.conn == nil {
+		state.showActionWarning(state.messages.Tools.SnippetsTitle, state.messages.Tools.StatusSnippetNotConnected)
+		return
+	}
+	if !entry.Background && session.term == nil {
+		state.showActionWarning(state.messages.Tools.SnippetsTitle, state.messages.Tools.StatusSnippetNoTerminal)
+		return
+	}
 	if snippetHasVariables(entry.Command) {
 		state.openSnippetVariablesDialog(index, session.ID, true)
 		return
 	}
 	if state.sendResolvedSnippet(entry, entry.Command, session) {
-		state.ActivatePane(session.ID)
-		state.setActiveSection(sectionTerminal)
+		if !entry.Background {
+			state.ActivatePane(session.ID)
+			state.setActiveSection(sectionTerminal)
+		}
 		// The page had the keyboard, and the page is what the click was on. The
 		// terminal is now on screen, so ask the next paint for its keyboard;
 		// otherwise the command arrives but typing goes nowhere until a click.
-		state.returnKeyboardToTerminal()
+		if !entry.Background {
+			state.returnKeyboardToTerminal()
+		}
 	}
 }
 

@@ -713,3 +713,105 @@ func TestListDecodingHelperAgreesWithTheSpecLayout(t *testing.T) {
 		t.Fatalf("name bytes = %v", raw[72:76])
 	}
 }
+
+// A server that cannot lock may still send a clipDataId: xrdp sends 0 in every
+// request and never locks. Without locking negotiated the field names no list,
+// and the request reads the current one, so a paste on xrdp gets the bytes
+// instead of a refusal it reads as an empty file.
+func TestAClipDataIDWithoutLockingReadsTheCurrentList(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "report.pdf")
+	writeFile(t, path, "%PDF-1.7")
+	const xrdpCaps = CBUseLongFormatNames | CBStreamFileclipEnabled | CBFileclipNoFilePaths
+	server := newFileServer(t, xrdpCaps)
+	if _, err := server.h.SetLocalFiles([]string{path}); err != nil {
+		t.Fatal(err)
+	}
+	server.take()
+	zero := uint32(0)
+	ok, _, data := fileContents(t, server, contentsRequest(1, 0, FileContentsSize, 0, 8, &zero))
+	if !ok || binary.LittleEndian.Uint64(data) != 8 {
+		t.Fatalf("size: ok=%v data=%v", ok, data)
+	}
+	ok, _, data = fileContents(t, server, contentsRequest(2, 0, FileContentsRange, 0, 4096, &zero))
+	if !ok || string(data) != "%PDF-1.7" {
+		t.Fatalf("range: ok=%v data=%q, want the file", ok, data)
+	}
+}
+
+// With no locking, a paste reads the list the server was sent: a copy made on
+// this computer while the paste runs does not put another file's bytes into it.
+// The next list the server asks for is the new copy's.
+func TestAPasteWithoutLockingKeepsTheListItWasSent(t *testing.T) {
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "a.bin"), filepath.Join(dir, "b.bin")
+	writeFile(t, first, "first file")
+	writeFile(t, second, "second file")
+	const xrdpCaps = CBUseLongFormatNames | CBStreamFileclipEnabled | CBFileclipNoFilePaths
+	server := newFileServer(t, xrdpCaps)
+	if _, err := server.h.SetLocalFiles([]string{first}); err != nil {
+		t.Fatal(err)
+	}
+	server.h.ProcessPDU(encodeFormatDataRequest(formatIDFileGroupDescriptorW))
+	server.take()
+	zero := uint32(0)
+	if ok, _, data := fileContents(t, server, contentsRequest(1, 0, FileContentsRange, 0, 5, &zero)); !ok || string(data) != "first" {
+		t.Fatalf("first range: ok=%v data=%q", ok, data)
+	}
+	if _, err := server.h.SetLocalFiles([]string{second}); err != nil {
+		t.Fatal(err)
+	}
+	server.take()
+	if ok, _, data := fileContents(t, server, contentsRequest(2, 0, FileContentsRange, 5, 5, &zero)); !ok || string(data) != " file" {
+		t.Fatalf("the paste's next range: ok=%v data=%q, want the rest of the first file", ok, data)
+	}
+	server.h.ProcessPDU(encodeFormatDataRequest(formatIDFileGroupDescriptorW))
+	server.take()
+	if ok, _, data := fileContents(t, server, contentsRequest(3, 0, FileContentsRange, 0, 6, &zero)); !ok || string(data) != "second" {
+		t.Fatalf("after the new list: ok=%v data=%q, want the second file", ok, data)
+	}
+}
+
+// With no locking, a list the clipboard no longer holds stops being readable
+// once its paste is over, and at once when sharing is turned off: what was
+// copied before is not open to the server for good.
+func TestAListSentWithoutLockingEndsWithItsPaste(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "secret.pdf")
+	writeFile(t, path, "secret")
+	const xrdpCaps = CBUseLongFormatNames | CBStreamFileclipEnabled | CBFileclipNoFilePaths
+	zero := uint32(0)
+	served := func(t *testing.T) *fileServer {
+		t.Helper()
+		server := newFileServer(t, xrdpCaps)
+		if _, err := server.h.SetLocalFiles([]string{path}); err != nil {
+			t.Fatal(err)
+		}
+		server.h.ProcessPDU(encodeFormatDataRequest(formatIDFileGroupDescriptorW))
+		server.take()
+		return server
+	}
+
+	server := served(t)
+	if err := server.h.SetLocalClipboard("text"); err != nil {
+		t.Fatal(err)
+	}
+	server.take()
+	if ok, _, _ := fileContents(t, server, contentsRequest(1, 0, FileContentsRange, 0, 6, &zero)); !ok {
+		t.Fatal("a paste in progress was cut off by copying text")
+	}
+	server.h.mu.Lock()
+	server.h.servedAt = time.Now().Add(-servedIdle)
+	server.h.mu.Unlock()
+	if ok, _, _ := fileContents(t, server, contentsRequest(2, 0, FileContentsRange, 0, 6, &zero)); ok {
+		t.Fatal("the old list was read after its paste was over")
+	}
+
+	server = served(t)
+	server.h.SetEnabled(false)
+	server.h.SetEnabled(true)
+	server.take()
+	if ok, _, _ := fileContents(t, server, contentsRequest(3, 0, FileContentsRange, 0, 6, &zero)); ok {
+		t.Fatal("the list was read after sharing was turned off")
+	}
+}

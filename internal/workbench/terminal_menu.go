@@ -23,15 +23,19 @@ var terminalMenuHits = tree.Feature("terminal-menu")
 
 // Two more rows of the menu, outside the range the window's other menus use.
 var (
-	hitTerminalMenuFolder  = tree.ID(terminalMenuHits, "terminal-menu-folder")
-	hitTerminalMenuSave    = tree.ID(terminalMenuHits, "terminal-menu-save")
-	hitTerminalMenuLog     = tree.ID(terminalMenuHits, "terminal-menu-log")
-	hitTerminalMenuSearch  = tree.ID(terminalMenuHits, "terminal-menu-search")
-	hitTerminalMenuHistory = tree.ID(terminalMenuHits, "terminal-menu-history")
-	hitTerminalMenuRename  = tree.ID(terminalMenuHits, "terminal-menu-rename")
+	hitTerminalMenuFolder        = tree.ID(terminalMenuHits, "terminal-menu-folder")
+	hitTerminalMenuSave          = tree.ID(terminalMenuHits, "terminal-menu-save")
+	hitTerminalMenuLog           = tree.ID(terminalMenuHits, "terminal-menu-log")
+	hitTerminalMenuSearch        = tree.ID(terminalMenuHits, "terminal-menu-search")
+	hitTerminalMenuHistory       = tree.ID(terminalMenuHits, "terminal-menu-history")
+	hitTerminalMenuRename        = tree.ID(terminalMenuHits, "terminal-menu-rename")
+	hitTerminalMenuCopyBlock     = tree.ID(terminalMenuHits, "terminal-menu-copy-block")
+	hitTerminalMenuCopySessionID = tree.ID(terminalMenuHits, "terminal-menu-copy-session-id")
+	hitTerminalMenuSwitch        = tree.ID(terminalMenuHits, "terminal-menu-switch-connection")
 	// hits of the gutter the terminal paints beside its columns.
 	hitTerminalMenuGutterNumbers  = tree.ID(terminalMenuHits, "terminal-menu-gutter-numbers")
 	hitTerminalMenuGutterTime     = tree.ID(terminalMenuHits, "terminal-menu-gutter-time")
+	hitTerminalMenuGutterMillis   = tree.ID(terminalMenuHits, "terminal-menu-gutter-millis")
 	hitTerminalMenuWordWrap       = tree.ID(terminalMenuHits, "terminal-menu-word-wrap")
 	hitTerminalMenuCollapseBlocks = tree.ID(terminalMenuHits, "terminal-menu-collapse-commands")
 	hitTerminalMenuExpandBlocks   = tree.ID(terminalMenuHits, "terminal-menu-expand-commands")
@@ -54,6 +58,7 @@ const maxSearchQuery = 300
 type terminalMenu struct {
 	open    bool
 	session uint32
+	block   uint64    // completed command under the pointer, independent of later scrolling
 	at      gfx.Point // window coordinates of the press that opened it
 	pointer gfx.Point // window coordinates of the latest pointer event
 	// found is what can be done with the text the menu was opened on.
@@ -203,7 +208,7 @@ func (state *State) runAction(session *Session, item detected) {
 	case actionSSH:
 		parsed, err := parseConnection(item.target)
 		if err != nil {
-			state.status = fmt.Sprintf(state.messages.ErrBadTargetFmt, item.target)
+			state.status = fmt.Sprintf(state.messages.ErrBadTargetFmt, redactLaunchText(item.target))
 			return
 		}
 		state.connectParsed(parsed)
@@ -316,6 +321,12 @@ func (state *State) declareTerminalMenu() {
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuCopy, Label: messages.MenuCopy, Mnemonic: "C", Icon: icon(iconCopy), Disabled: !hasSelection})
 	rows.chord(chord(shortcutCopy))
+	if state.terminalMenu.block != 0 {
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuCopyBlock, Label: messages.CopyCommandBlock, Icon: icon(iconCopy)})
+	}
+	if state.desktopMCPSessionID(session) != "" {
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuCopySessionID, Label: messages.CopySessionID, Icon: icon(iconCopy)})
+	}
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuPaste, Label: messages.MenuPaste, Icon: icon(iconPaste), Disabled: !live})
 	rows.chord(state.terminalPasteChord())
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuPasteSelection, Label: messages.MenuPasteSelection, Mnemonic: "E", Icon: icon(iconPaste), Disabled: !live || !hasSelection})
@@ -336,10 +347,14 @@ func (state *State) declareTerminalMenu() {
 		ID: hitTerminalMenuWordWrap, Label: messages.Tools.MenuWordWrap, Icon: icon(iconWrapText), Kind: components.ContextMenuCheckbox,
 		Checked: !session.term.unwrapped.enabled, Disabled: session.term.programOwnsGrid(),
 	})
-	// The gutter beside the columns is one window-wide choice, so its two halves
-	// are checkboxes that keep whatever the other half asks for.
+	rows.chord(chord(shortcutWordWrap))
+	// The gutter beside the columns is one window-wide choice, and its parts
+	// are checkboxes that keep whatever the others ask for. Milliseconds turns
+	// the timestamps on when they were hidden, so choosing it always shows a
+	// time.
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterNumbers, Label: messages.Tools.MenuGutterNumbers, Icon: icon(iconListTree), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.numbers()})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterTime, Label: messages.Tools.MenuGutterTime, Icon: icon(iconClock), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutter.times()})
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuGutterMillis, Label: messages.Tools.MenuGutterMillis, Icon: icon(iconClock), Kind: components.ContextMenuCheckbox, Checked: state.terminalGutterMillis})
 	if state.terminalCommandBlocks && session.term.commandBlocksActive() {
 		blocks := session.term.screen.CommandBlocks()
 		foldable := false
@@ -374,6 +389,9 @@ func (state *State) declareTerminalMenu() {
 			}
 		})
 	}
+	// The terminal-only window has no rail, so this row is its way to switch;
+	// there it offers local shells only, like the window's other pickers.
+	rows.add(components.ContextMenuItem{ID: hitTerminalMenuSwitch, Label: messages.SwitchConnection, Icon: icon(iconSwitchConnection)})
 	// A tab of one pane closes as a tab, which this menu does not offer: closing
 	// its only pane would look like the same thing under a narrower name.
 	if state.terminalMenuSplits(session) {
@@ -395,6 +413,9 @@ func (state *State) declareTerminalMenu() {
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuTransfer, Label: messages.Tools.XYMenu, Icon: icon(iconTransfer), Disabled: !live || session.transferBusy()})
 	}
 	rows.separate()
+	if hasSelection && !state.elevated {
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuAddToAI, Label: messages.AIPanel.MenuAddSelection, Icon: icon(iconBot)})
+	}
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuAsk, Label: messages.AIPanel.MenuAskSelection, Icon: icon(iconBot), Disabled: !hasSelection})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuExplain, Label: messages.AIPanel.MenuExplainOutput, Icon: icon(iconSparkles)})
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuHistory, Label: messages.History.Title, Icon: icon(iconHistory), Disabled: !state.historyAvailable(session)})
@@ -467,6 +488,10 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 				state.status = err.Error()
 			}
 		}
+	case hitTerminalMenuCopyBlock:
+		state.copyConnectionText(session.term.commandBlockText(state.terminalMenu.block))
+	case hitTerminalMenuCopySessionID:
+		state.copyConnectionText(state.desktopMCPSessionID(session))
 	case hitTerminalMenuPaste:
 		state.pasteIntoTerminal(session)
 	case hitTerminalMenuPasteSelection:
@@ -488,6 +513,8 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.toggleTerminalGutterNumbers()
 	case hitTerminalMenuGutterTime:
 		state.toggleTerminalGutterTime()
+	case hitTerminalMenuGutterMillis:
+		state.toggleTerminalGutterMillis()
 	case hitTerminalMenuCollapseBlocks:
 		state.collapseAllTerminalCommands(session.term)
 	case hitTerminalMenuExpandBlocks:
@@ -505,6 +532,8 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.Click(hitPaneSplitVertical)
 	case hitTerminalMenuRename:
 		state.openTerminalRename(session)
+	case hitTerminalMenuSwitch:
+		state.openSwitchConnectionPicker(session.ID)
 	case hitTerminalMenuClosePane:
 		// The session the menu was opened on, not whichever pane has the
 		// keyboard: a right click does not move focus.
@@ -513,6 +542,10 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 		state.openSessionFolder(session)
 	case hitTerminalMenuFiles:
 		state.Click(hitSFTPOpen)
+	case hitTerminalMenuAddToAI:
+		if selection := session.term.selection; selection.selected {
+			state.addAISelection(selection.visibleText(session.term))
+		}
 	case hitTerminalMenuAsk:
 		state.aiAskAboutSelection(session)
 	case hitTerminalMenuExplain:
@@ -585,5 +618,5 @@ func (state *State) pasteSelectionIntoTerminal(session *Session) {
 	if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: value}) {
 		return
 	}
-	state.typed(session, encodeTerminalPaste(value, session.term))
+	state.pasteTerminal(session, value)
 }

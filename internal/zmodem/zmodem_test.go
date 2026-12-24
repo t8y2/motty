@@ -75,7 +75,9 @@ func TestEveryByteSurvivesASubpacket(t *testing.T) {
 			encoded := appendSubpacket(nil, data, end, wide, false)
 			var got event
 			for _, b := range encoded {
-				got = p.step(b)
+				if e := p.step(b); e != evNone {
+					got = e
+				}
 			}
 			if got != evData || !bytes.Equal(p.data, data) || p.end != end {
 				t.Fatalf("wide=%v end=%c: event %d, %d bytes", wide, end, got, len(p.data))
@@ -444,6 +446,103 @@ func TestFiveCancelsFromThePeerEndTheTransfer(t *testing.T) {
 	}
 }
 
+func TestReceiverDiscardsPendingRepliesOnPeerCancellation(t *testing.T) {
+	file := appendBinaryHeader(nil, zFILE, [4]byte{0, 0, 0, 1}, true, false)
+	file = appendSubpacket(file, []byte("a.bin\x003 0 644"), zcrcw, true, false)
+	data := appendBinaryHeader(nil, zDATA, positionBytes(0), true, false)
+	data = appendSubpacket(data, []byte("abc"), zcrcw, true, false)
+	for _, tc := range []struct {
+		name   string
+		before []byte
+		input  []byte
+	}{
+		{"file", nil, append(bytes.Clone(file), cancelSequence...)},
+		{"data", file, append(data, cancelSequence...)},
+		{"ZABORT", nil, appendBinaryHeader(bytes.Clone(file), zABORT, [4]byte{}, true, false)},
+		{"ZFERR", nil, appendBinaryHeader(bytes.Clone(file), zFERR, [4]byte{}, true, false)},
+		{"ZCAN", nil, appendBinaryHeader(bytes.Clone(file), zCAN, [4]byte{}, true, false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewReceiver(&memTarget{})
+			if tc.before != nil {
+				r.Feed(tc.before)
+				r.TakeOutput(nil) // ZRPOS has already been sent.
+			}
+			r.Feed(append(tc.input, "$ "...))
+			if !errors.Is(r.Err(), ErrPeerCancelled) || string(r.Leftover()) != "$ " {
+				t.Fatalf("err %v leftover %q", r.Err(), r.Leftover())
+			}
+			if out := r.TakeOutput(nil); len(out) != 0 {
+				t.Fatalf("queued %d bytes after cancellation", len(out))
+			}
+			// Both ZRPOS and ZACK with its trailing XON take 21 bytes.
+			if !strings.Contains(strings.Join(r.Trace(), "\n"), "discarded unsent bytes 21\n") {
+				t.Fatalf("missing discarded reply in trace %v", r.Trace())
+			}
+		})
+	}
+}
+
+// A buffered ready and cancellation can reach the sender in one read after
+// the file picker closes. The shell must not receive the pending offer.
+func TestPeerCancellationDiscardsUnsentOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply []byte
+	}{
+		{"offer", append(start(), cancelSequence...)},
+		{"data", append(appendHexHeader(start(), zRPOS, positionBytes(0)), cancelSequence...)},
+		{"abort", appendBinaryHeader(start(), zABORT, [4]byte{}, true, false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSender(testFiles(rand.New(rand.NewSource(1)), 1024), SendOptions{})
+			s.Feed(append(tc.reply, "$ "...))
+			if !errors.Is(s.Err(), ErrPeerCancelled) || string(s.Leftover()) != "$ " {
+				t.Fatalf("err %v leftover %q", s.Err(), s.Leftover())
+			}
+			if out := s.TakeOutput(nil); len(out) != 0 {
+				t.Fatalf("queued %d bytes after cancellation", len(out))
+			}
+			if s.Progress().Done != 0 || !strings.Contains(strings.Join(s.Trace(), "\n"), "discarded unsent bytes") {
+				t.Fatalf("cancelled before any output: %+v, trace %v", s.Progress(), s.Trace())
+			}
+		})
+	}
+}
+
+func TestPeerCancellationOnlyDiscountsPendingData(t *testing.T) {
+	for _, tc := range []struct {
+		reply  byte
+		offset uint32
+		take   bool
+		want   int64
+	}{
+		{zACK, 4096, false, 4096}, // last window still queued
+		{zACK, 4096, true, 5000},  // last window already taken
+		{zRPOS, 512, false, 512},  // retransmission from a new offset
+	} {
+		s := NewSender(testFiles(rand.New(rand.NewSource(1)), 5000), SendOptions{Window: 4096})
+		s.Feed(appendHexHeader(start(), zRPOS, positionBytes(0)))
+		s.TakeOutput(nil)
+		s.Feed(appendHexHeader(nil, tc.reply, positionBytes(tc.offset)))
+		if tc.take {
+			s.TakeOutput(nil)
+		}
+		queued := len(s.out)
+		s.Feed(cancelSequence)
+		trace := strings.Join(s.Trace(), "\n")
+		if got := s.Progress().Done; got != tc.want {
+			t.Fatalf("done=%d, want %d, trace %s", got, tc.want, trace)
+		}
+		if tc.take && strings.Contains(trace, "discarded unsent bytes") {
+			t.Fatalf("no pending output, trace %s", trace)
+		}
+		if !tc.take && !strings.Contains(trace, fmt.Sprintf("discarded unsent bytes %d\n", queued)) {
+			t.Fatalf("queued=%d, trace %s", queued, trace)
+		}
+	}
+}
+
 func TestASenderStopsWhenItsFileShrinks(t *testing.T) {
 	file := SendFile{Name: "f", Size: 5000, Source: bytes.NewReader(make([]byte, 100))}
 	sender := NewSender([]SendFile{file}, SendOptions{})
@@ -482,6 +581,63 @@ func TestAReceiverAsksAgainWhereADamagedBlockWas(t *testing.T) {
 	}
 	if got := target.files["file0.bin"].Len(); got != 1024 {
 		t.Fatalf("%d bytes written; a damaged block must not be", got)
+	}
+}
+
+// A ZCRCW subpacket ends with an XON, as the protocol says and lrzsz sends,
+// so a flow-control stop on the receiver's side cannot hold back its answer.
+func TestZCRCWSubpacketIsFollowedByXON(t *testing.T) {
+	for _, wide := range []bool{false, true} {
+		encoded := appendSubpacket(nil, []byte("payload"), zcrcw, wide, false)
+		if encoded[len(encoded)-1] != xon {
+			t.Fatalf("wide=%v: ZCRCW ends in %#x, want XON", wide, encoded[len(encoded)-1])
+		}
+		var p parser
+		p.wantData(wide)
+		var got event
+		index := 0
+		for ; index < len(encoded); index++ {
+			if e := p.step(encoded[index]); e == evData {
+				got = e
+				index++
+				break
+			}
+		}
+		if got != evData || p.end != zcrcw || string(p.data) != "payload" {
+			t.Fatalf("wide=%v: event=%v end=%q data=%q", wide, got, p.end, p.data)
+		}
+		for ; index < len(encoded); index++ {
+			if e := p.step(encoded[index]); e != evNone {
+				t.Fatalf("wide=%v: trailing XON gave event %v", wide, e)
+			}
+		}
+	}
+}
+
+// The answer to a ZCRCW subpacket is followed by an XON too, as lrzsz's rz
+// does, so the sender is not left waited on.
+func TestReceiverAcknowledgesZCRCWWithXON(t *testing.T) {
+	receiver := NewReceiver(&memTarget{})
+	receiver.Feed(appendHexHeader(nil, zRQINIT, [4]byte{}))
+	receiver.TakeOutput(nil)
+	receiver.Feed(appendBinaryHeader(nil, zFILE, [4]byte{0, 0, 0, 1}, true, false))
+	receiver.Feed(appendSubpacket(nil, []byte("a.bin\x005\x00"), zcrcw, true, false))
+	receiver.TakeOutput(nil)
+	receiver.Feed(appendBinaryHeader(nil, zDATA, positionBytes(0), true, false))
+	receiver.Feed(appendSubpacket(nil, []byte("hello"), zcrcw, true, false))
+	out := receiver.TakeOutput(nil)
+	if len(out) == 0 || out[len(out)-1] != xon {
+		t.Fatalf("answer %x does not end with XON", out)
+	}
+	var p parser
+	sawAck := false
+	for _, b := range out {
+		if p.step(b) == evHeader && p.hdr.kind == zACK && p.hdr.position == 5 {
+			sawAck = true
+		}
+	}
+	if !sawAck || receiver.Err() != nil {
+		t.Fatalf("ack=%v err=%v out=%x", sawAck, receiver.Err(), out)
 	}
 }
 
@@ -713,6 +869,38 @@ func TestASilentPeerEndsTheTransferAfterEnoughTimeouts(t *testing.T) {
 	}
 }
 
+// An intermediate terminal can consume signal characters even when rz
+// itself has disabled signals and advertises the usual flags (0x23).
+type signalTerminal struct {
+	*Receiver
+	t *testing.T
+}
+
+func (r *signalTerminal) Feed(data []byte) {
+	if i := bytes.IndexAny(data, "\x03\x1a\x1c"); i >= 0 {
+		r.t.Fatalf("terminal would consume %#x", data[i])
+	}
+	r.Receiver.Feed(data)
+}
+
+func TestUploadEscapesTerminalSignals(t *testing.T) {
+	random := rand.New(rand.NewSource(3955))
+	files := testFiles(random, 10715, 100000)
+	target := &memTarget{}
+	sender := NewSender(files, SendOptions{})
+	receiver := &signalTerminal{NewReceiver(target), t}
+	sender.Feed(start())
+	(&link{random: random}).run(t, sender, receiver, nil)
+	if sender.Err() != nil || receiver.Err() != nil {
+		t.Fatalf("sender %v receiver %v", sender.Err(), receiver.Err())
+	}
+	for _, file := range files {
+		if got := target.files[file.Name]; got == nil || !bytes.Equal(got.Bytes(), contentOf(file)) {
+			t.Fatalf("%s did not arrive intact", file.Name)
+		}
+	}
+}
+
 // A receiver that asks for escaped control characters is behind something that
 // takes some of them for its own, so none may be sent bare.
 func TestControlCharactersAreEscapedWhenTheReceiverAsksForIt(t *testing.T) {
@@ -727,6 +915,10 @@ func TestControlCharactersAreEscapedWhenTheReceiverAsksForIt(t *testing.T) {
 	for index := 0; index < len(out); index++ {
 		if out[index] == zdle {
 			index++
+			continue
+		}
+		// The XON that closes a ZCRCW subpacket is protocol, not file data.
+		if out[index] == xon && (index+1 == len(out) || out[index+1] == zpad) {
 			continue
 		}
 		if out[index]&0x60 == 0 || out[index] == 0x7f || out[index] == 0xff {
@@ -901,9 +1093,51 @@ func TestATimeoutResyncKeepsTheFirstDataByteAfterAHeaderWithoutData(t *testing.T
 	p.resyncData(false)
 	payload := []byte("\r\nhello")
 	for _, b := range appendSubpacket(nil, payload, zcrcw, false, false) {
-		got = p.step(b)
+		if e := p.step(b); e != evNone {
+			got = e
+		}
 	}
 	if got != evData || !bytes.Equal(p.data, payload) {
 		t.Fatalf("got event %v data %q, want %q", got, p.data, payload)
+	}
+}
+
+func TestWindowTimeoutAsksForTheMissingAckWithoutSendingMoreFileData(t *testing.T) {
+	for _, drop := range []string{"ack", "window"} {
+		t.Run(drop, func(t *testing.T) {
+			random := rand.New(rand.NewSource(915))
+			files := testFiles(random, 100000)
+			target := &memTarget{}
+			sender, receiver := NewSender(files, SendOptions{}), NewReceiver(target)
+			sender.Feed(start())
+			receiver.Feed(sender.TakeOutput(nil))
+			sender.Feed(receiver.TakeOutput(nil))
+			window := sender.TakeOutput(nil)
+			if drop == "ack" {
+				receiver.Feed(window)
+				receiver.TakeOutput(nil)
+			}
+			sent, received := sender.Progress().Done, receiver.Progress().Done
+			if sent == 0 || sent >= files[0].Size {
+				t.Fatalf("expected an outstanding window, sent %d", sent)
+			}
+			sender.Timeout()
+			receiver.Feed(sender.TakeOutput(nil))
+			if sender.Progress().Done != sent || receiver.Progress().Done != received {
+				t.Fatal("timeout advanced the transfer without an acknowledgement")
+			}
+			reply := receiver.TakeOutput(nil)
+			if len(reply) == 0 {
+				t.Fatal("the peer was not asked for its position")
+			}
+			sender.Feed(reply)
+			if sender.Progress().Done == sent && drop == "ack" {
+				t.Fatal("repeated acknowledgement did not reopen the window")
+			}
+			(&link{random: random}).run(t, sender, receiver, nil)
+			if sender.Err() != nil || receiver.Err() != nil || !bytes.Equal(target.files[files[0].Name].Bytes(), contentOf(files[0])) {
+				t.Fatalf("recovery failed: sender %v, receiver %v", sender.Err(), receiver.Err())
+			}
+		})
 	}
 }

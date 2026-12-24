@@ -635,7 +635,7 @@ func (state *State) hostSidePointer(event gfx.PointerEvent) (gfx.EventResult, bo
 	if !rowOK {
 		// A press on the tree's own ground starts a catalog at the top level;
 		// a menu's backdrop carries its own target and stays with it.
-		if event.Target.IsZero() {
+		if !event.OnSurface && event.Target.IsZero() {
 			if area := side.area.Rect(); pointInRect(event.X, event.Y, area) {
 				state.openHostBlankMenu(at)
 				return gfx.EventResult{Handled: true, Repaint: true}, true
@@ -643,12 +643,10 @@ func (state *State) hostSidePointer(event gfx.PointerEvent) (gfx.EventResult, bo
 		}
 		return gfx.EventResult{}, false
 	}
-	switch row.Kind {
-	case hostSideRowGroup:
-		state.openHostGroupActions(state.hostGroups[row.GroupIndex].Name, at)
-	case hostSideRowAll:
+	if row.Kind != hostSideRowGroup {
 		return gfx.EventResult{}, false
 	}
+	state.openHostGroupActions(state.hostGroups[row.GroupIndex].Name, at)
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
@@ -659,8 +657,11 @@ func (state *State) hostDragGhostSource() (string, gfx.Point, bool) {
 	if side.visible && side.tree.Dragging() {
 		if row, at, ok := side.tree.DragSource(); ok {
 			if entry, found := state.hostSideEntry(row); found {
-				if entry.Kind == hostSideRowGroup {
+				switch entry.Kind {
+				case hostSideRowGroup:
 					return state.hostGroupChipLabel(state.hostGroups[entry.GroupIndex]), at, true
+				case hostSideRowUngrouped:
+					return state.messages.HostFilterUngrouped, at, true
 				}
 				return state.messages.HostFilterAll, at, true
 			}

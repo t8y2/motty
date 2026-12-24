@@ -2,9 +2,13 @@ package i18n
 
 // TransferCenterMessages describes the window-wide upload and download history.
 type TransferCenterMessages struct {
+	NoHistory, NoFailures, UnfinishedFmt                                                                                  string
+	DownloadResults, DownloadResultFmt, NotQueuedFmt                                                                      string
+	ViewFailures, MissingFailuresFmt, HistoryLimitFmt, DownloadBatch                                                      string
 	FolderFiles, NotTransferred                                                                                           string
 	Skipped, UploadMixedFmt                                                                                               string
 	Pending, ConflictTitle, ConflictPromptFmt, ConflictBatchPromptFmt                                                     string
+	DestinationChanged, DestinationRemoved, ReplaceChangedFmt, RecreateFmt, Recreate, ReplaceOrRecreate                   string
 	Close                                                                                                                 string
 	Title, Description, Empty, EmptyFiltered                                                                              string
 	EmptyHint, EmptyFilteredHint                                                                                          string

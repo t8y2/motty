@@ -79,13 +79,33 @@ func main() {
 	if len(os.Args) > 1 {
 		port = os.Args[1]
 	}
-	private, err := hostPrivateKey()
-	if err != nil {
-		log.Fatal(err)
+	// Delay replies to reproduce slow RTT probes without delaying shell input.
+	var keepAliveReplyDelay time.Duration
+	if value := os.Getenv("E2E_KEEPALIVE_DELAY"); value != "" {
+		var err error
+		keepAliveReplyDelay, err = time.ParseDuration(value)
+		if err != nil || keepAliveReplyDelay < 0 {
+			log.Fatal("E2E_KEEPALIVE_DELAY must be a non-negative duration")
+		}
 	}
-	signer, err := ssh.NewSignerFromKey(private)
-	if err != nil {
-		log.Fatal(err)
+	// E2ESSHD_DSA_HOST_KEY=1 presents a single ssh-dss host key, standing in for
+	// old devices that offer nothing newer.
+	var signer ssh.Signer
+	if os.Getenv("E2ESSHD_DSA_HOST_KEY") == "1" {
+		var err error
+		signer, err = newDSAHostSigner()
+		if err != nil {
+			log.Fatal(err)
+		}
+	} else {
+		private, err := hostPrivateKey()
+		if err != nil {
+			log.Fatal(err)
+		}
+		signer, err = ssh.NewSignerFromKey(private)
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 	fixture, err := prepareFixture()
 	if err != nil {
@@ -260,6 +280,7 @@ func main() {
 			// many connections the client made and which tabs shared one.
 			log.Printf("connection user=%s from=%s", conn.User(), conn.RemoteAddr())
 			remoteForwards := newRemoteForwardSet(conn)
+			remoteForwards.keepAliveReplyDelay = keepAliveReplyDelay
 			defer remoteForwards.Close()
 			go remoteForwards.Serve(requests)
 			// E2E_ONE_SESSION=1 serves one session channel per connection: the
@@ -715,7 +736,7 @@ func gpuProbe(command string) string {
 	probe := command[begin:end]
 	if strings.HasPrefix(command, "exec /bin/sh -c '") {
 		// The monitor sent the script as a quoted shell argument.
-		probe = strings.ReplaceAll(probe, `'\''`, "'")
+		probe = strings.NewReplacer(`'\\'`, `\`, `'\''`, "'").Replace(probe)
 	}
 	return probe + "\ngpu_probe\n"
 }

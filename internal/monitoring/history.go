@@ -411,58 +411,70 @@ func reduce(n int, at func(int) Point, buckets int) []Point {
 		}
 		return out
 	}
-	out := make([]Point, 0, buckets*10)
-	start := 0
 	from, to := at(0).At, at(n-1).At
 	span := to.Sub(from)
 	if span <= 0 {
-		out = make([]Point, n)
+		out := make([]Point, n)
 		for i := range out {
 			out[i] = at(i)
 		}
 		return out
 	}
+
+	out := make([]Point, 0, buckets*10)
+	// Most buckets need two endpoints, ten extrema and a few gap edges.
+	// Reuse any extra space a more fragmented bucket needs within this read.
+	var scratch [24]int
+	indices := scratch[:0]
+	start := 0
 	for bucket := 1; bucket <= buckets && start < n; bucket++ {
-		end := start
 		edge := from.Add(time.Duration(float64(span) * float64(bucket) / float64(buckets)))
-		for end < n && !at(end).At.After(edge) {
+		indices = indices[:0]
+		var lo, hi [5]int
+		var low, high [5]float32
+		var missing [5]bool
+		end := start
+		for end < n {
+			point := at(end)
+			if point.At.After(edge) {
+				break
+			}
+			// Read the ring once per point. A transition in several series
+			// still needs just one copy of this point.
+			transition := false
+			for m, v := range point.Values {
+				gap := math.IsNaN(float64(v))
+				if gap != missing[m] {
+					transition = true
+					missing[m] = gap
+				}
+				if gap {
+					continue
+				}
+				// Store indexes plus one so zero means no valid sample yet.
+				if lo[m] == 0 || v < low[m] {
+					lo[m], low[m] = end+1, v
+				}
+				if hi[m] == 0 || v > high[m] {
+					hi[m], high[m] = end+1, v
+				}
+			}
+			if transition {
+				indices = append(indices, end)
+			}
 			end++
 		}
 		if end == start {
 			continue
 		}
-		indices := []int{start, end - 1}
-		for metric := 0; metric < 5; metric++ {
-			lo, hi := -1, -1
-			wasNaN := false
-			for i := start; i < end; i++ {
-				v := at(i).Values[metric]
-				missing := math.IsNaN(float64(v))
-				if missing {
-					if !wasNaN {
-						indices = append(indices, i)
-					}
-					wasNaN = true
-					continue
-				}
-				if wasNaN {
-					indices = append(indices, i)
-					wasNaN = false
-				}
-				if lo < 0 || v < at(lo).Values[metric] {
-					lo = i
-				}
-				if hi < 0 || v > at(hi).Values[metric] {
-					hi = i
-				}
-			}
-			if lo >= 0 {
-				indices = append(indices, lo, hi)
+		indices = append(indices, start, end-1)
+		for m := range lo {
+			if lo[m] != 0 {
+				indices = append(indices, lo[m]-1, hi[m]-1)
 			}
 		}
 		slices.Sort(indices)
-		indices = slices.Compact(indices)
-		for _, i := range indices {
+		for _, i := range slices.Compact(indices) {
 			out = append(out, at(i))
 		}
 		start = end

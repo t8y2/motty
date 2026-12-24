@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"crypto/rand"
 	"fmt"
 	"slices"
 	"strconv"
@@ -35,6 +36,9 @@ func (state *State) refreshSnippets() {
 	form := &state.snippets
 	for index := range form.list {
 		entry := &form.list[index]
+		if entry.recordID == "" {
+			entry.recordID = rand.Text()
+		}
 		command := entry.Command
 		shortcut := ""
 		if entry.Shortcut.Valid() {
@@ -47,6 +51,13 @@ func (state *State) refreshSnippets() {
 	state.rebuildSnippetTreeRows()
 	form.syncRowSelection()
 	state.syncInlineSnippet(false)
+}
+
+func (state *State) snippetIndexByRecordID(id string) int {
+	if id == "" {
+		return -1
+	}
+	return slices.IndexFunc(state.snippets.list, func(entry snippet) bool { return entry.recordID == id })
 }
 
 // snippetsSectionUI is what the snippets page's declaration leaves for its
@@ -537,6 +548,16 @@ func (state *State) clickSnippetsPage(id gfx.ID) bool {
 			form.inline.groupPicker.Open = false
 			form.list[form.selected].Run = !form.list[form.selected].Run
 			form.inline.loadedSnap.Run = form.list[form.selected].Run
+			state.save()
+		}
+	case hitSnippetInlineBackground:
+		if form.inline.draft {
+			form.inline.groupPicker.Open = false
+			form.inline.loadedSnap.Background = !form.inline.loadedSnap.Background
+		} else if form.selected >= 0 && form.selected < len(form.list) {
+			form.inline.groupPicker.Open = false
+			form.list[form.selected].Background = !form.list[form.selected].Background
+			form.inline.loadedSnap.Background = form.list[form.selected].Background
 			state.save()
 		}
 	case hitSnippetInlineLines:
@@ -1047,6 +1068,7 @@ func (state *State) declareSnippetInlineEditor(width float32, showAdd bool) {
 			})
 
 			state.declareDialogCheck(hitSnippetInlineRun, m.SnippetRun, entry.Run, 4, 0).Shrink(0)
+			state.declareDialogCheck(hitSnippetInlineBackground, m.SnippetBackground, entry.Background, 4, 0).Shrink(0)
 			state.declareDialogCheck(hitSnippetInlineLines, m.SnippetLines, entry.Lines, dialogCheckGapAbove, 0).Shrink(0)
 
 			ui.Row().Height(32).Shrink(0).FillWidth().Items(ui.Center).MarginSides(4, 0, 0, 2).Children(func() {
@@ -1122,6 +1144,7 @@ func (state *State) setActiveSection(section uint8) {
 	}
 	if returning {
 		state.refreshReturnedLocalFiles()
+		state.markActiveProgramStatusSeen()
 	}
 	state.syncTerminalFocus()
 }
@@ -1269,7 +1292,7 @@ func (state *State) snippetTreeKeyEvent(event gfx.KeyEvent) (gfx.EventResult, bo
 
 func snippetsSameContent(a, b snippet) bool {
 	return a.Name == b.Name && a.Command == b.Command && a.Group == b.Group &&
-		a.Run == b.Run && a.Lines == b.Lines && a.Shortcut == b.Shortcut && a.Icon == b.Icon
+		a.Run == b.Run && a.Background == b.Background && a.Lines == b.Lines && a.Shortcut == b.Shortcut && a.Icon == b.Icon
 }
 
 // syncInlineSnippet loads the selected snippet into the inline editor when the
@@ -1291,7 +1314,8 @@ func (state *State) syncInlineSnippet(force bool) {
 		return
 	}
 	entry := form.list[form.selected]
-	if !force && inline.loadedValid && inline.loadedIndex == form.selected && snippetsSameContent(inline.loadedSnap, entry) {
+	if !force && inline.loadedValid && inline.loadedIndex == form.selected &&
+		inline.loadedSnap.recordID == entry.recordID && snippetsSameContent(inline.loadedSnap, entry) {
 		state.refreshInlineGroupOptions(entry.Group)
 		state.refreshInlineMeta(entry)
 		return
@@ -1457,6 +1481,7 @@ func (state *State) applyInlineSnippetEdits() {
 	}
 	inline.error = ""
 	if inline.draft {
+		candidate.recordID = rand.Text()
 		candidate.inlineDraft = nil
 		form.list = append(form.list, candidate)
 		form.selected = len(form.list) - 1

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -25,9 +26,12 @@ type Runner interface {
 var (
 	// ErrUnsupported means the server's ps does not understand the options used.
 	ErrUnsupported = errors.New("remotetools: this server's ps is not supported")
-	// ErrNoContainerRuntime means the server has neither Docker, Podman nor
-	// nerdctl (containerd).
-	ErrNoContainerRuntime = errors.New("remotetools: neither docker, podman nor nerdctl is installed")
+	// ErrNoContainerRuntime means the server has neither Docker, Podman,
+	// nerdctl (containerd) nor crictl (containerd CRI or CRI-O).
+	ErrNoContainerRuntime = errors.New("remotetools: neither docker, podman, nerdctl nor crictl is installed")
+	// ErrEngineUnsupported means the engine has no API for the operation,
+	// as CRI has no volume, network or Compose management.
+	ErrEngineUnsupported = errors.New("remotetools: this container engine does not support the operation")
 	// ErrContainerPermission means the engine is installed but its socket
 	// refuses the login user, which a privileged run can get past.
 	ErrContainerPermission = errors.New("remotetools: permission denied by the container engine")
@@ -299,7 +303,7 @@ const nerdctlContainerCommand = `docker ps -a --format '{{.ID}}|{{.Names}}|{{.Im
 
 // Containers lists every container, running ones first.
 func Containers(ctx context.Context, runner Runner) ([]Container, error) {
-	if runtime, known := runnerRuntime(runner); known && runtime == RuntimeContainerd {
+	if runtime, known := runnerRuntime(runner); known && runtime.usesNerdctl() {
 		return nerdctlContainers(ctx, runner)
 	}
 	output, err := runner.RunCommand(ctx, containerCommand, maxOutput)
@@ -356,6 +360,18 @@ func nerdctlContainers(ctx context.Context, runner Runner) ([]Container, error) 
 	return parseNerdctlContainers(output)
 }
 
+// nerdctlPodSandboxName reports whether nerdctl's k8s://namespace/pod name
+// belongs to a Kubernetes pod sandbox. The sandbox is the infrastructure
+// container for a pod, not one of its workloads, so it is left out of the list.
+func nerdctlPodSandboxName(name string) bool {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(name), "k8s://")
+	if !ok {
+		return false
+	}
+	parts := strings.Split(rest, "/")
+	return len(parts) == 2 && parts[0] != "" && parts[1] != ""
+}
+
 // parseNerdctlContainers reads the eight columns nerdctlContainerCommand
 // prints. Docker's "{{.Networks}}" is a comma-separated list; nerdctl keeps the
 // same names as a JSON array in its own label.
@@ -369,6 +385,9 @@ func parseNerdctlContainers(output []byte) ([]Container, error) {
 		parts := strings.SplitN(line, "|", 8)
 		if len(parts) != 8 || !validName(parts[0]) {
 			return nil, &Failure{Message: line, Err: ErrMalformed}
+		}
+		if nerdctlPodSandboxName(parts[1]) {
+			continue
 		}
 		c := Container{
 			ID:             parts[0],
@@ -443,6 +462,9 @@ func parseLegacyContainers(output []byte) ([]Container, error) {
 		parts := strings.SplitN(line, "|", 4)
 		if len(parts) != 4 || !validName(parts[0]) {
 			return nil, &Failure{Message: line, Err: ErrMalformed}
+		}
+		if nerdctlPodSandboxName(parts[1]) {
+			continue
 		}
 		list = append(list, Container{ID: parts[0], Name: parts[1], Image: parts[2], State: stateFromStatus(parts[3]), Status: parts[3]})
 		if len(list) == maxItems {
@@ -625,7 +647,7 @@ func LogsCommand(runtime Runtime, id string) (string, bool) {
 	if !validName(id) {
 		return "", false
 	}
-	return runtime.CLI() + " logs -f --tail 200 " + id, true
+	return runtime.Command() + " logs -f --tail 200 " + id, true
 }
 
 // resolveContainerID validates id and expands a short container ID to its full
@@ -711,6 +733,32 @@ func parseProbedUTF8Locale(output []byte) string {
 	return ""
 }
 
+// resolvedEngineProgram returns the resolved non-Windows engine executable
+// carried by runner (such as /usr/local/bin/docker), ignoring unresolved runners.
+func resolvedEngineProgram(runner Runner) (string, bool) {
+	switch r := runner.(type) {
+	case *engineRunner:
+		if r.system == "windows" || r.program == "" {
+			return "", false
+		}
+		return r.program, true
+	case *contextRunner:
+		return resolvedEngineProgram(r.Runner)
+	default:
+		return "", false
+	}
+}
+
+func engineCommandForRunner(runner Runner, runtime Runtime) string {
+	if program, ok := resolvedEngineProgram(runner); ok && validContainerProgram(program) {
+		if runtime == RuntimeContainerdK8s && path.Base(program) == "nerdctl" {
+			return program + " --namespace k8s.io"
+		}
+		return program
+	}
+	return runtime.Command()
+}
+
 // containerShellExecCommand builds the interactive container exec command:
 //  1. When the container lacks a UTF-8 locale, passes -e LANG=<loc> -e LC_CTYPE=<loc>
 //     -e LC_ALL= so a container's LC_ALL=C or LC_CTYPE=C cannot override LANG.
@@ -718,18 +766,36 @@ func parseProbedUTF8Locale(output []byte) string {
 //     errors if stty is absent) before exec'ing the target shell, because docker
 //     exec allocates an inner PTY that does not inherit IUTF8 from the outer sshd PTY.
 func containerShellExecCommand(runtime Runtime, id, shell, utf8Locale string) string {
+	return containerShellExecCommandWith(runtime.Command(), runtime, id, shell, utf8Locale)
+}
+
+func containerShellExecCommandWith(engineCommand string, runtime Runtime, id, shell, utf8Locale string) string {
 	var b strings.Builder
-	b.WriteString(runtime.CLI())
+	b.WriteString(engineCommand)
 	b.WriteString(" exec -it ")
-	if utf8Locale != "" {
-		b.WriteString("-e LANG=")
-		b.WriteString(utf8Locale)
-		b.WriteString(" -e LC_CTYPE=")
-		b.WriteString(utf8Locale)
-		b.WriteString(" -e LC_ALL= ")
+	if runtime.IsCRI() {
+		b.WriteString(id)
+		b.WriteByte(' ')
+		// CRI's ExecRequest has no environment field; set the locale through
+		// env inside the container instead of Docker's -e flags.
+		if utf8Locale != "" {
+			b.WriteString("env LANG=")
+			b.WriteString(utf8Locale)
+			b.WriteString(" LC_CTYPE=")
+			b.WriteString(utf8Locale)
+			b.WriteString(" LC_ALL= ")
+		}
+	} else {
+		if utf8Locale != "" {
+			b.WriteString("-e LANG=")
+			b.WriteString(utf8Locale)
+			b.WriteString(" -e LC_CTYPE=")
+			b.WriteString(utf8Locale)
+			b.WriteString(" -e LC_ALL= ")
+		}
+		b.WriteString(id)
+		b.WriteByte(' ')
 	}
-	b.WriteString(id)
-	b.WriteByte(' ')
 	b.WriteString(shell)
 	b.WriteString(" -c 'stty iutf8 2>/dev/null; exec ")
 	b.WriteString(shell)
@@ -742,10 +808,11 @@ func probeContainerShell(ctx context.Context, runner Runner, runtime Runtime, id
 	if err != nil {
 		return "", err
 	}
+	engineCommand := engineCommandForRunner(runner, runtime)
 	for _, shell := range shells {
 		output, err := runner.RunCommand(ctx, "docker exec "+id+" "+shell+" -c '"+containerLocaleProbeScript+"' 2>&1", maxOutput)
 		if err == nil {
-			return containerShellExecCommand(runtime, id, shell, parseProbedUTF8Locale(output)), nil
+			return containerShellExecCommandWith(engineCommand, runtime, id, shell, parseProbedUTF8Locale(output)), nil
 		}
 		if missingShellMessage(shell, output) {
 			continue
@@ -918,5 +985,5 @@ func CustomShellCommand(ctx context.Context, runner Runner, runtime Runtime, id,
 	for i, arg := range args {
 		quoted[i] = formatShellArg(arg)
 	}
-	return runtime.CLI() + " exec -it " + id + " " + strings.Join(quoted, " "), nil
+	return engineCommandForRunner(runner, runtime) + " exec -it " + id + " " + strings.Join(quoted, " "), nil
 }

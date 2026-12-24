@@ -393,6 +393,7 @@ func (s *fileSnapshot) contents(request fileContentsRequest) ([]byte, bool) {
 func (h *Handler) SetLocalFiles(paths []string) (Offer, error) {
 	h.mu.Lock()
 	enabled, ready, caps := h.enabled, h.ready, h.serverCaps
+	epoch := h.shareEpoch
 	h.mu.Unlock()
 	switch {
 	case !enabled:
@@ -409,15 +410,16 @@ func (h *Handler) SetLocalFiles(paths []string) (Offer, error) {
 	h.offerMu.Lock()
 	defer h.offerMu.Unlock()
 	h.mu.Lock()
-	if !h.enabled {
+	if !h.enabled || epoch != h.shareEpoch {
 		h.mu.Unlock()
 		return Offer{}, ErrClipboardDisabled
 	}
 	h.dropFilesLocked()
+	h.shareEpoch++
 	h.files = snapshot
 	pdu := h.encodeFormatListLocked(h.advertisedFormatsLocked())
 	h.mu.Unlock()
-	return offer, h.sendFn(pdu)
+	return offer, h.sendOffer(pdu)
 }
 
 // FileClipboardInForce reports whether the server negotiated file transfer, so a
@@ -467,6 +469,11 @@ func (h *Handler) unlock(id uint32) {
 	h.log.LogAttrs(context.Background(), slog.LevelDebug, "unlock clipboard data", slog.Int("clipDataId", int(id)))
 }
 
+// servedIdle is how long a list the clipboard no longer holds stays readable
+// by a server that cannot lock after its last read: long enough for a paste in
+// progress to finish, not for the files to stay open to the server for good.
+const servedIdle = time.Minute
+
 // handleFileContentsRequest answers the server's request for the size of a file
 // or a range of its bytes, from the list the request names (the locked one it
 // holds, else the current one). Anything it cannot answer is refused with a
@@ -479,8 +486,22 @@ func (h *Handler) handleFileContentsRequest(payload []byte) {
 	}
 	h.mu.Lock()
 	snapshot := h.files
-	if request.hasClipData {
-		snapshot = h.locked[request.clipDataID]
+	// A clipDataId names a locked list only when both sides negotiated locking
+	// (MS-RDPECLIP 2.2.5.3). A server that cannot lock may still send the field:
+	// xrdp sends 0 in every request and never locks. It reads the list it was
+	// last sent, which a copy made during its paste does not replace.
+	switch {
+	case h.serverCaps&CBCanLockClipData != 0:
+		if request.hasClipData {
+			snapshot = h.locked[request.clipDataID]
+		}
+	case h.served != nil && (h.served == h.files || time.Since(h.servedAt) < servedIdle):
+		snapshot = h.served
+		h.servedAt = time.Now()
+	case h.served != nil:
+		// The clipboard moved on and the paste of the list is over: nothing
+		// copied before is readable any more.
+		h.served, snapshot = nil, nil
 	}
 	if !h.enabled {
 		snapshot = nil

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -187,8 +188,9 @@ type Sink interface {
 
 // Config describes how to connect.
 type Config struct {
-	// Username is the system account for RSA-AES UserPass and Apple Remote
-	// Desktop (ARD) authentication. Traditional VNC Authentication ignores it.
+	// Username is the system account for RSA-AES UserPass, Apple Remote
+	// Desktop (ARD), and UltraVNC MS-Logon II authentication. Traditional VNC
+	// Authentication ignores it.
 	Username string
 	// Password is the VNC password. Empty means none: a server that asks for one
 	// then fails the connection with ErrAuthRequired.
@@ -234,8 +236,9 @@ type Client struct {
 	// Version is the protocol minor version used: 3, 7 or 8.
 	Version int
 	// Security is the security type used: 1 (None), 2 (VNC Authentication),
-	// 5 (RSA-AES, with authentication and session encryption), or 30 (Apple
-	// Remote Desktop authentication, which encrypts only the credentials).
+	// 5 (RSA-AES, with authentication and session encryption), 30 (Apple
+	// Remote Desktop authentication), or 113 (UltraVNC MS-Logon II). Both 30
+	// and 113 encrypt only the credentials.
 	Security int
 	// Encrypted reports protocol encryption; it does not describe an external
 	// SSH tunnel used by the caller. RSA-AES keeps all subsequent RFB encrypted.
@@ -277,6 +280,10 @@ type Client struct {
 	// for (nil before any).
 	extClipboard bool
 	clip         []byte
+
+	// Tight framing and its clipboard capabilities are set during Connect.
+	tight, tightClipboardSend, tightClipboardReceive bool
+
 	// clipSettled is set once it is known whether the server speaks the extended
 	// clipboard; until then SendClipboard holds the text in clipPending.
 	clipSettled bool
@@ -291,11 +298,11 @@ type Client struct {
 	// means every change it wants announced with a Notify.
 	clipMax int
 
-	// fence and ultraKeepAlive report the idle keepalive the server offered.
-	// keepAliveEvery is how often it is sent (zero means keepAliveInterval;
-	// tests shorten it); keepAliveOnce starts that timer only once, if at all,
-	// and keepAliveDone ends it with Run.
-	fence          bool
+	// ultraKeepAlive reports the idle keepalive the server offered. Fences are
+	// answered passively in serverFence, never sent on a client timer.
+	// keepAliveEvery is how often the UltraVNC keepalive is sent (zero means
+	// keepAliveInterval; tests shorten it); keepAliveOnce starts that timer only
+	// once, if at all, and keepAliveDone ends it with Run.
 	ultraKeepAlive bool
 	keepAliveEvery time.Duration
 	keepAliveOnce  sync.Once
@@ -365,6 +372,7 @@ func (client *Client) handshake(config Config) error {
 		return err
 	}
 	var security uint8
+	var requireTightVNC bool
 	switch client.Version {
 	case 3:
 		var value uint32
@@ -392,6 +400,10 @@ func (client *Client) handshake(config Config) error {
 			return err
 		}
 		security = chooseSecurity(types, config.Password != "" || config.AskPassword != nil, accountCredentials(config))
+		if (security == 0 || security == 1 || security == 2) && slices.Contains(types, securityTight) {
+			requireTightVNC = security == 2
+			security = securityTight
+		}
 		if security == 0 {
 			return fmt.Errorf("%w: the server offers %v", ErrUnsupported, types)
 		}
@@ -399,10 +411,20 @@ func (client *Client) handshake(config Config) error {
 			return err
 		}
 	}
+	if security == securityTight {
+		var err error
+		security, err = client.tightAuthentication(config, requireTightVNC)
+		if err != nil {
+			return err
+		}
+		client.tight = true
+	}
 	client.Security = int(security)
 	switch security {
 	case 30:
 		return client.authenticateARD(config)
+	case securityMSLogonII:
+		return client.authenticateMSLogonII(config)
 	case 5:
 		return client.authenticateRA2(config)
 	case 1:
@@ -468,6 +490,8 @@ func chooseSecurity(offered []byte, havePassword, haveAccount bool) uint8 {
 		return 5
 	case haveAccount && has(30):
 		return 30
+	case haveAccount && has(securityMSLogonII):
+		return securityMSLogonII
 	case havePassword && has(2):
 		return 2
 	case has(1):
@@ -478,6 +502,8 @@ func chooseSecurity(offered []byte, havePassword, haveAccount bool) uint8 {
 		// Select it even without a stored account so the caller hears
 		// ErrAuthRequired and can ask, as it does for VNC Authentication.
 		return 30
+	case has(securityMSLogonII):
+		return securityMSLogonII
 	}
 	return 0
 }
@@ -546,14 +572,23 @@ func (client *Client) init(config Config) error {
 		return err
 	}
 	client.Name = printable(name)
+	if client.tight {
+		if err := client.initTightClipboard(); err != nil {
+			return fmt.Errorf("rfb: reading Tight interaction capabilities: %w", err)
+		}
+	}
 
 	encodings := config.Encodings
 	if encodings == nil {
 		encodings = DefaultEncodings
 	}
 	client.format, client.wireFormat = config.PixelFormat, config.PixelFormat
-	message := append(make([]byte, 0, 20+4+4*len(encodings)), client.format.message()...)
-	return client.write(append(message, encodingsMessage(encodings)...))
+	message := append(make([]byte, 0, 20+4+4*len(encodings)+4), client.format.message()...)
+	message = append(message, encodingsMessage(encodings)...)
+	if client.tightClipboardReceive {
+		message = binary.BigEndian.AppendUint32(message, tightClipboardEnable)
+	}
+	return client.write(message)
 }
 
 // encodingsMessage is the SetEncodings message that lists encodings.
@@ -782,15 +817,13 @@ func (client *Client) ClearClipboard() {
 	client.mu.Unlock()
 }
 
-// SendClipboard gives the server text for its clipboard. A server that speaks
-// the extended clipboard gets UTF-8; any other gets Latin-1, the only text RFC
-// 6143 carries, with the characters it cannot hold sent as '?'. Text beyond
-// MaxClipboard bytes is cut.
+// SendClipboard shares UTF-8 through Extended Clipboard or through TightVNC's
+// clipboard extension. The RFC 6143 fallback substitutes '?' for characters
+// outside Latin-1. Text beyond MaxClipboard bytes is cut.
 //
-// Which of the two the server speaks is known once the connection has started:
-// a server that offers the extended clipboard does so before its first update.
-// Text given earlier is held, only the latest of it, and sent then; sending it
-// at once would give a server that speaks UTF-8 a text already cut to Latin-1.
+// The initial send waits for the server's Extended Clipboard capabilities or
+// its first framebuffer update, whichever arrives first. Only the latest
+// text given before that point is sent.
 func (client *Client) SendClipboard(text string) error {
 	client.mu.Lock()
 	if !client.clipSettled {
@@ -802,6 +835,9 @@ func (client *Client) SendClipboard(text string) error {
 	client.mu.Unlock()
 	if extended {
 		return client.sendExtendedClipboard(text)
+	}
+	if client.tightClipboardSend {
+		return client.sendTightClipboard(text)
 	}
 	data := make([]byte, 0, min(len(text), MaxClipboard))
 	for _, r := range text {
@@ -865,6 +901,8 @@ func (client *Client) Run(sink Sink) error {
 			// the next request, once the one outstanding is answered.
 			client.refresh = true
 			client.mu.Unlock()
+		case tightClipboardMessage >> 24:
+			err = client.tightCutText(sink, kind)
 		case 248:
 			err = client.serverFence()
 		default:
@@ -918,17 +956,14 @@ func (client *Client) keepAlive(done <-chan struct{}) {
 	}
 }
 
-// sendKeepAlive writes the keepalive the server offered. A server that offered
-// both gets the standard Fence, which it answers; the answer is read as an
-// ordinary fence.
+// sendKeepAlive writes UltraVNC's one-byte keepalive when the server offered it.
+// Active Fence keepalives are not sent: libneatvnc (used by wayvnc) deadlocks on
+// client-initiated fence requests while a framebuffer update is outstanding.
 func (client *Client) sendKeepAlive() error {
 	client.mu.Lock()
-	fence, ultra := client.fence, client.ultraKeepAlive
+	ultra := client.ultraKeepAlive
 	client.mu.Unlock()
-	switch {
-	case fence:
-		return client.write(fenceMessage(fenceRequest, nil))
-	case ultra:
+	if ultra {
 		return client.write([]byte{13})
 	}
 	return nil
@@ -944,8 +979,7 @@ func fenceMessage(flags uint32, payload []byte) []byte {
 	return append(message, payload...)
 }
 
-// serverFence reads a ServerFence and answers a request, which is also how the
-// server confirms that it speaks the extension, so the keepalive may use it.
+// serverFence reads a ServerFence and answers a request passively.
 // The extension limits a payload to maxFencePayload bytes.
 func (client *Client) serverFence() error {
 	var header [7]byte // three padding bytes and the flags
@@ -973,10 +1007,6 @@ func (client *Client) serverFence() error {
 			return err
 		}
 	}
-	client.mu.Lock()
-	client.fence = true
-	client.mu.Unlock()
-	client.startKeepAlive()
 	return nil
 }
 
@@ -1002,15 +1032,8 @@ func (client *Client) cutText(sink Sink) error {
 		// A negative length marks an extended clipboard message of -length bytes.
 		return client.extendedCutText(sink, -length)
 	}
-	if length > maxCutText {
-		return fmt.Errorf("%w: a %d byte clipboard", ErrProtocol, length)
-	}
-	if length > MaxClipboard {
-		_, err := io.CopyN(io.Discard, client.r, int64(length))
-		return err
-	}
-	data := make([]byte, length)
-	if _, err := io.ReadFull(client.r, data); err != nil {
+	data, err := client.readCutText(length)
+	if err != nil || data == nil {
 		return err
 	}
 	text := make([]rune, 0, len(data))
@@ -1021,6 +1044,21 @@ func (client *Client) cutText(sink Sink) error {
 	}
 	sink.ServerText(string(text))
 	return nil
+}
+
+// readCutText reads a bounded legacy or TightVNC cut-text payload. A nil
+// result with no error means oversized text was skipped.
+func (client *Client) readCutText(length uint32) ([]byte, error) {
+	if length > maxCutText {
+		return nil, fmt.Errorf("%w: a %d byte clipboard", ErrProtocol, length)
+	}
+	if length > MaxClipboard {
+		_, err := io.CopyN(io.Discard, client.r, int64(length))
+		return nil, err
+	}
+	data := make([]byte, length)
+	_, err := io.ReadFull(client.r, data)
+	return data, err
 }
 
 // update reads one FramebufferUpdate and then, if anyone is looking, asks for the

@@ -19,6 +19,14 @@ const (
 	// its timeout and kill grace. A sample that long is still a live command
 	// making progress, so the watchdog must allow for it on top of the interval.
 	linuxProbeBudget = time.Duration(2*(gpuQueryTimeoutSeconds+gpuKillGraceSeconds)+(gpuProcessTimeoutSeconds+gpuKillGraceSeconds)) * time.Second
+	// Windows can block the first WMI query of a fresh shell while WMI and its
+	// performance providers start; OperationTimeoutSec does not bound that
+	// setup. The first reading must wait it out as well as the script's own
+	// queries, and a later iteration also includes running the GPU adapter and
+	// counter queries after the reading is printed.
+	windowsColdStartAllowance = 30 * time.Second
+	windowsGPUProbeAllowance  = 10 * time.Second
+	windowsQueryBudget        = time.Duration(windowsLoopQueryCount*windowsQueryTimeoutSeconds) * time.Second
 )
 
 // linuxWatchdog returns the first-reading and per-reading watchdog deadlines
@@ -27,12 +35,22 @@ func linuxWatchdog(interval time.Duration) (first, next time.Duration) {
 	return firstReadingTimeout + linuxProbeBudget, interval + readingTimeout + linuxProbeBudget
 }
 
+// windowsWatchdog returns the first-reading and per-reading watchdog deadlines
+// for the Windows sampler. The first sample must cover a cold WMI service and
+// every query before the first protocol line; later iterations additionally
+// run the GPU adapter and counter queries before sleeping for interval.
+func windowsWatchdog(interval time.Duration) (first, next time.Duration) {
+	return firstReadingTimeout + readingTimeout + windowsColdStartAllowance + windowsQueryBudget,
+		interval + readingTimeout + windowsQueryBudget + windowsGPUProbeAllowance
+}
+
 // Result is one completed sample. An error is terminal for the worker so a
 // refused or unsupported command is never retried in the background.
 type Result struct {
 	Sample  Sample
 	Details *Details
 	Err     error
+	Device  DeviceDiagnostics // Also present on partial readings, where Err stays nil.
 }
 
 // commandKind is which output protocol a worker's command speaks. The POSIX

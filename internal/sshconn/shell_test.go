@@ -148,6 +148,57 @@ func TestPtyRequestEnablesIUTF8ByDefaultAndSkipsForLegacyCharset(t *testing.T) {
 	}
 }
 
+func TestOpenShellLangLocale(t *testing.T) {
+	server := startServer(t, func(server *testServer) {
+		server.version = "SSH-2.0-OpenSSH_9.0"
+		server.password = "secret"
+		server.shell = echoShell
+		// A standard OpenSSH server answers the system probe; refusing it
+		// would mark command sessions refused and drop the env request.
+		server.exec = func(string) (string, uint32) { return "kernel=Linux\n", 0 }
+	})
+
+	t.Run("omits LANG without local UTF-8 locale", func(t *testing.T) {
+		t.Setenv("LC_ALL", "")
+		t.Setenv("LC_CTYPE", "")
+		t.Setenv("LANG", "")
+		w := openShell(t, connect(t, server), 80, 24)
+		w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome") })
+		_, _, _, env, _ := fakeShellState(server)
+		if value, ok := env["LANG"]; ok {
+			t.Fatalf("OpenShell sent LANG=%q without a local UTF-8 locale; want omitted so server keeps its default locale", value)
+		}
+	})
+
+	t.Run("forwards local UTF-8 locale", func(t *testing.T) {
+		t.Setenv("LC_ALL", "")
+		t.Setenv("LC_CTYPE", "")
+		t.Setenv("LANG", "zh_CN.UTF-8")
+		w := openShell(t, connect(t, server), 80, 24)
+		w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome") })
+		_, _, _, env, _ := fakeShellState(server)
+		if got := env["LANG"]; got != "zh_CN.UTF-8" {
+			t.Fatalf("OpenShell sent LANG=%q, want zh_CN.UTF-8", got)
+		}
+	})
+
+	t.Run("SetEnv overrides LANG", func(t *testing.T) {
+		t.Setenv("LC_ALL", "")
+		t.Setenv("LC_CTYPE", "")
+		t.Setenv("LANG", "en_US.UTF-8")
+		w := openShellWith(t, connect(t, server), ShellConfig{
+			Cols:   80,
+			Rows:   24,
+			SetEnv: map[string]string{"LANG": "zh_CN.UTF-8"},
+		})
+		w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome") })
+		_, _, _, env, _ := fakeShellState(server)
+		if got := env["LANG"]; got != "zh_CN.UTF-8" {
+			t.Fatalf("OpenShell sent LANG=%q, want zh_CN.UTF-8 from SetEnv", got)
+		}
+	})
+}
+
 // fakeShellState reads the single shell session the server is running.
 func fakeShellState(server *testServer) (term string, cols, rows int, env map[string]string, resizes [][4]int) {
 	server.mu.Lock()

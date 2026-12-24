@@ -21,6 +21,8 @@ func checksumsFor(t *testing.T, signatures []byte) (map[string]string, []byte) {
 		strings.Repeat("d", 64) + "  motty-0.1.6-darwin-amd64.zip",
 		strings.Repeat("e", 64) + "  motty-0.1.6-linux-arm64.tar.gz",
 		strings.Repeat("f", 64) + "  motty-0.1.6-linux-amd64.tar.gz",
+		strings.Repeat("0", 64) + "  motty-0.1.6-linux-arm64.AppImage",
+		strings.Repeat("b", 64) + "  motty-0.1.6-linux-amd64.AppImage",
 		strings.Repeat("1", 64) + "  motty-0.1.6-windows-arm64-setup.exe",
 		strings.Repeat("2", 64) + "  motty-0.1.6-windows-amd64-setup.exe",
 		strings.Repeat("5", 64) + "  motty-0.1.6-windows-arm64.zip",
@@ -59,10 +61,10 @@ func TestParseChecksums(t *testing.T) {
 
 func TestExpectedAssetsCoversTheMatrix(t *testing.T) {
 	assets := expectedAssets(testVersion)
-	if len(assets) != 20 {
-		t.Fatalf("expected 20 assets, got %d", len(assets))
+	if len(assets) != 22 {
+		t.Fatalf("expected 22 assets, got %d", len(assets))
 	}
-	for _, asset := range []string{"motty-0.1.6-linux-amd64.tar.gz", "motty_0.1.6_arm64.deb", "motty-0.1.6-1.x86_64.rpm", "motty-0.1.6-windows-amd64.zip", "SHA256SUMS", "SIGNATURES"} {
+	for _, asset := range []string{"motty-0.1.6-linux-amd64.tar.gz", "motty-0.1.6-linux-arm64.AppImage", "motty_0.1.6_arm64.deb", "motty-0.1.6-1.x86_64.rpm", "motty-0.1.6-windows-amd64.zip", "SHA256SUMS", "SIGNATURES"} {
 		found := false
 		for _, want := range assets {
 			if asset == want {
@@ -78,7 +80,7 @@ func TestExpectedAssetsCoversTheMatrix(t *testing.T) {
 func TestCheckAssets(t *testing.T) {
 	signatures := []byte("one signature line\n")
 	checksums, _ := checksumsFor(t, signatures)
-	assets := make([]githubAsset, 0, 20)
+	assets := make([]githubAsset, 0, 22)
 	for name, digest := range checksums {
 		if name == "SIGNATURES" {
 			continue

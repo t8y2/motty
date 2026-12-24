@@ -17,7 +17,8 @@ func (e *themeEditorState) loadDraft() {
 	e.name.SetText(s.name)
 	e.colors[0], e.colors[1], e.colors[2] = schemeRGB(s.background), schemeRGB(s.foreground), schemeRGB(s.cursor)
 	if !s.customSelection {
-		s.selection = rgb8(e.colors[0].Mix(e.colors[1], .25))
+		tint, alpha := defaultSelectionTint(luminance(s.background) < 0.5, schemeRGB(s.foreground), s.ansi[4])
+		s.selection = rgb8(e.colors[0].Mix(tint, alpha))
 		s.selectionText = s.foreground
 	}
 	e.colors[3], e.colors[4] = schemeRGB(s.selection), schemeRGB(s.selectionText)

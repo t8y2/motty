@@ -47,15 +47,19 @@ type noteViewState struct {
 	treeScratch              noteTreeScratch
 	noteTokens, folderTokens map[string]int
 	tokenNotes, tokenFolders map[int]string
-	inlineID, inlineParent   string
-	inlineFolder, inlineNew  bool
-	inline                   text.Editor
-	focus                    gfx.ID
-	menu                     string
-	menuID                   string
-	menuFolder               bool
-	popup                    string
-	picker                   text.Editor
+	// selection holds the notes chosen in the tree by Shift/Primary click or
+	// keys. The tree keys them by noteTreeKey; resetNoteTreeSelection keeps it
+	// in step with a programmatic single-note selection.
+	selection               ui.Selection
+	inlineID, inlineParent  string
+	inlineFolder, inlineNew bool
+	inline                  text.Editor
+	focus                   gfx.ID
+	menu                    string
+	menuID                  string
+	menuFolder              bool
+	popup                   string
+	picker                  text.Editor
 	// windowMode is the mode a note window opens in, remembered here because
 	// every window is created fresh while the choice outlives it.
 	windowMode noteMode
@@ -220,9 +224,6 @@ func (s *State) commitNoteInline(n *notesUI) bool {
 }
 
 func (s *State) noteViewClick(id gfx.ID) bool {
-	if s.clickNoteFindActions(id) {
-		return true
-	}
 	n, v := s.noteContent(), &s.noteContent().view
 	if id == hitNoteDismiss {
 		v.menu = ""
@@ -240,7 +241,7 @@ func (s *State) noteViewClick(id gfx.ID) bool {
 			if v.menuFolder {
 				n.folder = v.menuID
 
-			} else if !s.selectNote(v.menuID) {
+			} else if !(id == hitNoteDelete && s.noteSelectedCount(n) > 1) && !s.selectNote(v.menuID) {
 				return true
 			}
 		}
@@ -372,7 +373,7 @@ func (s *State) noteViewClick(id gfx.ID) bool {
 			v.menuID = noteID
 			v.menuFolder = false
 			v.overlayFrom = id
-			s.selectNote(noteID)
+			s.noteMenuTarget(n, noteID, false)
 			return true
 		}
 		if token, ok := id.In(hitNoteFolderMore); ok {

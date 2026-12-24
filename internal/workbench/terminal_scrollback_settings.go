@@ -15,7 +15,7 @@ const (
 func (state *State) paintScrollbackSetting(page *settingsPage) {
 	m := state.messages
 	page.lineWith(m.SettingsTerminalScrollback, m.SettingsTerminalScrollbackDescription, scrollbackStepperWidth, func() {
-		ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
+		ui.Row().Gap(6).Shrink(0).Items(ui.Center).Disabled(state.terminalScrollbackUnlimited).Children(func() {
 			page.button(hitSettingsScrollbackMinus, "−", aiButtonOutline, state.terminalScrollback <= minTerminalScrollback)
 			state.declareScrollbackField()
 			page.button(hitSettingsScrollbackPlus, "+", aiButtonOutline, state.terminalScrollback >= maxTerminalScrollback)
@@ -23,8 +23,18 @@ func (state *State) paintScrollbackSetting(page *settingsPage) {
 	})
 }
 
+// paintScrollbackUnlimitedSetting declares the switch that keeps every
+// main-screen history line instead of the line count above it.
+func (state *State) paintScrollbackUnlimitedSetting(page *settingsPage) {
+	m := state.messages
+	page.toggleRow(m.ScrollbackUnlimited, m.ScrollbackUnlimitedDescription, state.terminalScrollbackUnlimited, hitSettingsScrollbackUnlimited)
+}
+
 // beginScrollbackEdit opens the count for typing, seeded with the stored one.
 func (state *State) beginScrollbackEdit() {
+	if state.terminalScrollbackUnlimited {
+		return
+	}
 	state.scrollbackEdit.begin(state.terminalScrollback, 6)
 }
 
@@ -41,6 +51,9 @@ func (state *State) commitScrollbackEdit() {
 // stepTerminalScrollback moves the count by delta, settling a typed number
 // first, and reports whether the setting changed.
 func (state *State) stepTerminalScrollback(delta int) bool {
+	if state.terminalScrollbackUnlimited {
+		return false
+	}
 	state.commitScrollbackEdit()
 	return state.setTerminalScrollback(state.terminalScrollback + delta)
 }
