@@ -24,8 +24,8 @@ func demoTexts(canvas *gfx.Canvas) []string {
 }
 
 // TestRightPasteRowHintsShiftForTheMenu checks that the right-click paste row
-// shows the Shift hint under its name while the switch is on — the demo row
-// leaves out its own description — and drops it when the switch is off.
+// always shows the Shift hint under its name — the demo row leaves out its own
+// description — and keeps showing it whichever way the switch is set.
 func TestRightPasteRowHintsShiftForTheMenu(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.English)
@@ -36,16 +36,12 @@ func TestRightPasteRowHintsShiftForTheMenu(t *testing.T) {
 	hint := state.messages.Tools.RightPasteShiftHint
 
 	var canvas gfx.Canvas
-	state.terminalRightClickPaste = true
-	demoPaint(state, &canvas, size)
-	if texts := demoTexts(&canvas); !contains(texts, hint) {
-		t.Fatalf("right-click paste on: hint %q is not shown", hint)
-	}
-
-	state.terminalRightClickPaste = false
-	demoPaint(state, &canvas, size)
-	if texts := demoTexts(&canvas); contains(texts, hint) {
-		t.Fatalf("right-click paste off: hint %q is still shown", hint)
+	for _, on := range []bool{true, false} {
+		state.terminalRightClickPaste = on
+		demoPaint(state, &canvas, size)
+		if texts := demoTexts(&canvas); !contains(texts, hint) {
+			t.Fatalf("right-click paste on=%v: hint %q is not shown", on, hint)
+		}
 	}
 }
 

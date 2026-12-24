@@ -941,11 +941,9 @@ func (state *State) paintTerminalInputTab(page *settingsPage) {
 	page.group(messages.SettingsSecMouse, func() {
 		page.demoToggleRow(settingsDemoClickMove, state.messages.Tools.InputClickRow, state.messages.Tools.InputClickDescription, !state.terminalInputClickOff, hitSettingsInputClick)
 		// Right-click pasting hides the context menu behind the Shift
-		// modifier; while it is on, the row says so, because the demo row
-		// leaves out its own description.
-		if state.terminalRightClickPaste {
-			page.demoHint = messages.Tools.RightPasteShiftHint
-		}
+		// modifier; the row always says so, because the demo row leaves
+		// out its own description.
+		page.demoHint = messages.Tools.RightPasteShiftHint
 		page.demoToggleRow(settingsDemoRightPaste, state.messages.Tools.RightClickPasteRow, state.messages.Tools.RightClickPasteDescription, state.terminalRightClickPaste, hitSettingsRightClickPaste)
 		page.demoToggleRow(settingsDemoMiddlePaste, state.messages.Tools.MiddleClickPasteRow, state.messages.Tools.MiddleClickPasteDescription, !state.terminalMiddleClickPasteOff, hitSettingsMiddleClickPaste)
 		page.toggleRow(messages.Tools.LinkDetectRow, messages.Tools.LinkDetectDescription, !state.terminalLinkDetectionOff, hitSettingsLinkDetect)
