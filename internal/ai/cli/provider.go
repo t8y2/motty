@@ -311,6 +311,13 @@ func (p *provider) RunSession(parent context.Context, req llm.Request, call func
 		}
 		return runKiroACP(ctx, base, dir, req.Model, input, serverName, endpoint, token, listed, conversationImages(req.Messages), emit)
 	}
+	if p.kind == store.KindOmpCLI {
+		input, err := sessionInput(req)
+		if err != nil {
+			return err
+		}
+		return runOmpACP(ctx, base, dir, req.Model, input, serverName, endpoint, token, listed, conversationImages(req.Messages), emit)
+	}
 	c, err = buildCommand(p.kind, c, req, dir, endpoint, token, extra, serverName)
 	if err != nil {
 		return err

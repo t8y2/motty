@@ -303,7 +303,7 @@ func providerError(raw []byte) error {
 // which can contain credentials, never reaches the user or logs.
 func classifyProviderError(message string) error {
 	text := strings.ToLower(message)
-	for _, hint := range []string{"not logged in", "not authenticated", "authentication required", "authentication failed", "not signed in", "please sign in", "please log in", "please run /login", "please use /login", "login required"} {
+	for _, hint := range []string{"not logged in", "not authenticated", "authentication required", "authentication failed", "not signed in", "please sign in", "please log in", "please run /login", "use /login", "login required"} {
 		if strings.Contains(text, hint) {
 			return errors.New("cli: login_required")
 		}

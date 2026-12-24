@@ -140,6 +140,15 @@ var adapters = map[string]adapter{
 		help:     []string{"acp", "--help"},
 		required: []string{"--agent", "--model"},
 	},
+	// omp (oh-my-pi) runs as an ACP agent with its built-in tools, other MCP
+	// servers, extensions, skills, rules and context files switched off, and
+	// Motty's MCP server given to its session; see ompArgs.
+	store.KindOmpCLI: {
+		program: "omp",
+		required: []string{"--no-tools", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files",
+			"--no-lsp", "--no-title", "--offline", "--only-mcp", "--session-dir", "--approval-mode", "--model"},
+		checks: []capabilityCheck{{label: "acp --help", args: []string{"acp", "--help"}, validate: validateOmpACP}},
+	},
 	store.KindAntigravityCLI: {
 		program: "agy",
 		required: []string{"--input-format", "--output-format", "--settings", "--agent",
