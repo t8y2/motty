@@ -54,7 +54,14 @@ func (client sudoRemote) Close() error {
 }
 
 func OpenSudo(ctx context.Context, client *ssh.Client, password string) (Remote, error) {
-	channel, err := sshconn.OpenSudo(ctx, client, sudoSFTPCommand, password)
+	if client == nil {
+		return nil, errors.New("sftp: SSH client is not connected")
+	}
+	var stream *sftpChannelStream
+	channel, err := sshconn.OpenSudoWith(ctx, func(ctx context.Context) (session *ssh.Session, err error) {
+		session, stream, err = openFileSession(ctx, client)
+		return session, err
+	}, sudoSFTPCommand, password)
 	if err != nil {
 		return nil, err
 	}
@@ -77,5 +84,5 @@ func OpenSudo(ctx context.Context, client *ssh.Client, password string) (Remote,
 		_ = channel.Close()
 		return nil, handshakeErr
 	}
-	return sudoRemote{remote: remote{Client: opened, liveness: &remoteLiveness{}}, session: channel}, nil
+	return sudoRemote{remote: remote{Client: opened, stream: stream, liveness: &remoteLiveness{}}, session: channel}, nil
 }

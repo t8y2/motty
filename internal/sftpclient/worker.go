@@ -3,6 +3,7 @@ package sftpclient
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
@@ -331,10 +332,9 @@ type Result struct {
 // while this mutates the clone.
 type linkJob struct {
 	listID      uint64
-	client      Remote
+	sub         *subsystem
 	directory   string
 	entries     []Entry
-	generation  uint64
 	background  bool
 	approximate bool
 }
@@ -365,6 +365,7 @@ type request struct {
 	startupFolder bool
 	fallback      string // the folder a startup folder listing falls back to, empty for the server's working directory
 	namesOnly     bool   // a listing for path completion: names and the directory bit
+	listing       *pendingList
 	operation     Operation
 	remote        string
 	// archiveCommand runs on the connection that owns this transfer.
@@ -531,9 +532,11 @@ type remoteChtimes interface {
 // transfers goes through one goroutine and one fixed-capacity request queue, in
 // order. A transfer runs on a goroutine of its own, at most Parallel of them at a
 // time, which exists only while the transfer does; an idle worker has no timer.
-// The subsystem is opened only after an explicit request.
+// The subsystem is opened only after an explicit request. A listing the server
+// does not answer can be given up without touching the transfers: they keep the
+// subsystem, and the next request opens another.
 type Worker struct {
-	open     func() (Remote, error)
+	open     func(context.Context) (Remote, error)
 	notify   func()
 	requests chan request
 	results  chan Result
@@ -542,10 +545,15 @@ type Worker struct {
 	close    sync.Once
 
 	mu           sync.Mutex
-	client       Remote
+	client       *subsystem   // where new requests go, nil until one needs it
+	subsystems   []*subsystem // client and the older ones transfers are still on
 	clientEpoch  uint64
 	lastEndpoint EndpointVerifier
 	generation   uint64
+	work         context.Context // ends with generation
+	endWork      context.CancelFunc
+	listings     []*pendingList // in the order of the queue
+	listTimeout  time.Duration
 	nextID       uint64
 	transfers    []transferRecord
 	parallel     int
@@ -599,6 +607,13 @@ type Worker struct {
 }
 
 func NewWorker(open func() (Remote, error), notify func()) *Worker {
+	return NewWorkerContext(func(context.Context) (Remote, error) { return open() }, notify)
+}
+
+// NewWorkerContext is NewWorker for an opener that can be interrupted. Its
+// context ends when nobody waits for the subsystem any longer. It bounds the
+// open, not the life of what was opened.
+func NewWorkerContext(open func(context.Context) (Remote, error), notify func()) *Worker {
 	worker := &Worker{
 		open: open, notify: notify,
 		requests: make(chan request, maxQueuedRequests),
@@ -608,9 +623,11 @@ func NewWorker(open func() (Remote, error), notify func()) *Worker {
 		cancelGrace:     uploadCancelGrace,
 		finalizeTimeout: uploadFinalizeTimeout,
 		commitGrace:     uploadCommitGrace,
+		listTimeout:     listIdleTimeout,
 		handles:         newHandleBudget(defaultInitialOpenHandles, defaultMaxOpenHandles),
 		largeUploads:    newLargeUploadBudget(uploadLargeFilesLimit),
 	}
+	worker.work, worker.endWork = context.WithCancel(context.Background())
 	liveWorkers.Acquire()
 	go worker.run()
 	return worker
@@ -628,18 +645,18 @@ func (worker *Worker) List(remotePath string) bool {
 // so the listing costs one round trip however many links the directory holds.
 // Its Result says NamesOnly.
 func (worker *Worker) ListNames(remotePath string) bool {
-	return worker.enqueue(request{operation: OperationList, remote: remotePath, namesOnly: true})
+	return worker.enqueueList(request{remote: remotePath, namesOnly: true})
 }
 
 func (worker *Worker) ListWithID(remotePath string, id uint64) bool {
-	return worker.enqueue(request{operation: OperationList, remote: remotePath, listID: id})
+	return worker.enqueueList(request{remote: remotePath, listID: id})
 }
 
 // ListStartupFolder lists the configured startup folder, and falls back to
 // fallback when that folder cannot be read; an empty fallback is the server's
 // working directory.
 func (worker *Worker) ListStartupFolder(remotePath, fallback string, id uint64) bool {
-	return worker.enqueue(request{operation: OperationList, remote: remotePath, listID: id, startupFolder: true, fallback: fallback})
+	return worker.enqueueList(request{remote: remotePath, listID: id, startupFolder: true, fallback: fallback})
 }
 
 // Prefetch lists a directory ahead of need, for a caller that keeps what it
@@ -650,7 +667,7 @@ func (worker *Worker) Prefetch(remotePath string) bool {
 }
 
 func (worker *Worker) PrefetchWithID(remotePath string, id uint64) bool {
-	return worker.enqueue(request{operation: OperationList, remote: remotePath, background: true, listID: id})
+	return worker.enqueueList(request{remote: remotePath, background: true, listID: id})
 }
 
 // Download preserves the original single-file API. It still stages and
@@ -1459,13 +1476,9 @@ func (worker *Worker) interruptIfAlone(generation, id uint64) bool {
 			return false
 		}
 	}
-	worker.generation++
-	client := worker.client
-	worker.client = nil
+	ended := worker.interruptLocked(false)
 	worker.mu.Unlock()
-	if client != nil {
-		closeDetached(client)
-	}
+	closeSubsystems(ended)
 	return true
 }
 
@@ -1697,20 +1710,20 @@ func (worker *Worker) CancelTransfer(id uint64) bool {
 	localOrCommand := operation == OperationDownload && (source != nil || record.snapshot.ArchiveStage == ArchiveExtracting)
 	worker.wakeLocked()
 	worker.wakeSerialLocked()
-	worker.mu.Unlock()
-	if source != nil {
-		closeDetached(source)
-	}
+	var ended []*subsystem
 	if active && others == 0 && !localOrCommand && operation != OperationUpload && operation != OperationRemoteCopy {
 		// Nothing else is using the subsystem, and a read that is waiting on the
 		// network only ends when it goes. An upload is given a moment to stop on
 		// its own first, because the subsystem is also what removes its partial
 		// file (see uploadPipelined). A remote copy needs the same moment, for the
 		// same partial file, on its destination side.
-		if client := worker.invalidate(); client != nil {
-			closeDetached(client)
-		}
+		ended = worker.interruptLocked(false)
 	}
+	worker.mu.Unlock()
+	if source != nil {
+		closeDetached(source)
+	}
+	closeSubsystems(ended)
 	worker.changed()
 	return true
 }
@@ -1759,7 +1772,7 @@ func (worker *Worker) Interrupt() {
 	worker.changed()
 }
 
-// Cancel interrupts everything under way and discards the current subsystem.
+// Cancel interrupts everything under way and discards every subsystem.
 func (worker *Worker) Cancel() {
 	worker.mu.Lock()
 	var sources []io.Closer
@@ -1778,14 +1791,18 @@ func (worker *Worker) Cancel() {
 			record.source = nil
 		}
 	}
+	for _, listing := range worker.listings {
+		if listing.running {
+			listing.cancel()
+		}
+	}
+	ended := worker.interruptLocked(true)
 	worker.wakeLocked()
 	worker.mu.Unlock()
 	for _, source := range sources {
 		closeDetached(source)
 	}
-	if client := worker.invalidate(); client != nil {
-		closeDetached(client)
-	}
+	closeSubsystems(ended)
 	worker.changed()
 }
 
@@ -1856,16 +1873,6 @@ func (worker *Worker) changed() {
 	}
 }
 
-func (worker *Worker) invalidate() Remote {
-	worker.mu.Lock()
-	worker.generation++
-	client := worker.client
-	worker.client = nil
-	worker.wakeSerialLocked()
-	worker.mu.Unlock()
-	return client
-}
-
 // DropIdleClient closes and clears any cached subsystem when no transfer is
 // currently active on it, so the next request re-opens the backend.
 func (worker *Worker) DropIdleClient() bool {
@@ -1879,11 +1886,11 @@ func (worker *Worker) DropIdleClient() bool {
 			return false
 		}
 	}
-	client := worker.client
-	worker.client = nil
+	sub := worker.client
+	ended := sub != nil && worker.endLocked(sub)
 	worker.mu.Unlock()
-	if client != nil {
-		closeDetached(client)
+	if ended {
+		closeDetached(sub.remote)
 	}
 	return true
 }
@@ -1908,11 +1915,6 @@ func (worker *Worker) LastEndpoint() EndpointVerifier {
 	}
 	worker.mu.Lock()
 	defer worker.mu.Unlock()
-	if worker.client != nil {
-		if ep, ok := worker.client.(EndpointVerifier); ok {
-			return ep
-		}
-	}
 	return worker.lastEndpoint
 }
 
@@ -2166,6 +2168,9 @@ func (worker *Worker) execute(next request) Result {
 		LocalPath: next.local, Destination: next.destination, Mode: next.mode,
 		Owner: next.owner, Group: next.group,
 	}
+	if next.listing != nil {
+		return worker.executeList(next, result)
+	}
 	// Skip declines the entire picked file, even if the destination has
 	// disappeared. Folder merges still need to download missing children.
 	if next.operation == OperationDownload && next.downloadTarget != nil && next.policy == ExistingSkip {
@@ -2173,33 +2178,15 @@ func (worker *Worker) execute(next request) Result {
 		result.Skipped.Files = 1
 		return result
 	}
-	generation := worker.snapshot()
-	client, err := worker.remote(generation)
+	generation, work := worker.underWay()
+	sub, err := worker.acquire(work, func(sub *subsystem) { sub.users++ })
 	if err != nil {
 		result.Err = err
 		return result
 	}
+	defer worker.release(sub)
+	client := sub.remote
 	switch next.operation {
-	case OperationList:
-		result.NamesOnly = next.namesOnly
-		if next.namesOnly {
-			result.Path, result.Entries, result.Err = worker.listNames(client, next.remote, generation)
-		} else if next.startupFolder {
-			result.Path, result.Entries, result.Err = worker.listStartupFolder(client, next.remote, next.fallback, generation)
-		} else {
-			result.Path, result.Entries, result.Err = worker.list(client, next.remote, generation)
-		}
-		result.Approximate = IsApproximate(client)
-		if result.Err == nil && !next.namesOnly && hasLinks(result.Entries) {
-			if _, ok := client.(remoteLinks); ok {
-				result.LinksPending = true
-				result.links = &linkJob{
-					listID: next.listID,
-					client: client, directory: result.Path, entries: slices.Clone(result.Entries),
-					generation: generation, background: next.background, approximate: result.Approximate,
-				}
-			}
-		}
 	case OperationDownload:
 		result.Files, result.Bytes, result.Resumed, result.Err = worker.download(client, next, generation)
 	case OperationUpload:
@@ -2320,36 +2307,7 @@ func (worker *Worker) execute(next request) Result {
 		result.Err = fmt.Errorf("sftp: unknown operation %d", next.operation)
 	}
 	if result.Err != nil && !worker.canceled(generation) && isDeadRemote(client, result.Err) {
-		worker.dropClient(client)
-		if next.operation == OperationList {
-			// An auxiliary file transport may have disconnected while the
-			// terminal remained alive. Re-open once so an open file panel or
-			// window recovers transparently on browse/refresh.
-			if fresh, reopenErr := worker.remote(generation); reopenErr == nil {
-				result.Err = nil
-				result.LinksPending = false
-				result.links = nil
-				if next.namesOnly {
-					result.Path, result.Entries, result.Err = worker.listNames(fresh, next.remote, generation)
-				} else {
-					result.Path, result.Entries, result.Err = worker.list(fresh, next.remote, generation)
-				}
-				result.Approximate = IsApproximate(fresh)
-				if result.Err == nil && !next.namesOnly && hasLinks(result.Entries) {
-					if _, ok := fresh.(remoteLinks); ok {
-						result.LinksPending = true
-						result.links = &linkJob{
-							listID: next.listID,
-							client: fresh, directory: result.Path, entries: slices.Clone(result.Entries),
-							generation: generation, background: next.background, approximate: result.Approximate,
-						}
-					}
-				}
-				if result.Err != nil && isDeadRemote(fresh, result.Err) {
-					worker.dropClient(fresh)
-				}
-			}
-		}
+		worker.drop(sub)
 	}
 	if worker.canceled(generation) {
 		// A finalization timeout invalidates the subsystem itself; that must not
@@ -2366,53 +2324,7 @@ func isDeadRemote(client Remote, err error) bool {
 	return !IsAlive(client) || errors.Is(err, sftp.ErrSSHFxConnectionLost)
 }
 
-func (worker *Worker) dropClient(stale Remote) {
-	if stale == nil {
-		return
-	}
-	worker.mu.Lock()
-	matched := worker.client == stale
-	if matched {
-		worker.client = nil
-	}
-	worker.mu.Unlock()
-	if matched {
-		_ = stale.Close()
-	}
-}
-
-func (worker *Worker) remote(generation uint64) (Remote, error) {
-	worker.mu.Lock()
-	client := worker.client
-	worker.mu.Unlock()
-	if client != nil {
-		if IsAlive(client) {
-			return client, nil
-		}
-		worker.dropClient(client)
-	}
-	client, err := worker.open()
-	if err != nil {
-		return nil, err
-	}
-	worker.mu.Lock()
-	if worker.generation != generation {
-		worker.mu.Unlock()
-		_ = client.Close()
-		return nil, ErrCanceled
-	}
-	worker.client = client
-	worker.clientEpoch = nextClientEpoch.Add(1)
-	if ep, ok := client.(EndpointVerifier); ok {
-		worker.lastEndpoint = ep
-	} else {
-		worker.lastEndpoint = nil
-	}
-	worker.mu.Unlock()
-	return client, nil
-}
-
-func (worker *Worker) listStartupFolder(client Remote, directory, fallback string, generation uint64) (string, []Entry, error) {
+func (worker *Worker) listStartupFolder(ctx context.Context, client Remote, directory, fallback string) (string, []Entry, error) {
 	suffix, fromHome := StartupHomeSuffix(directory)
 	if fromHome || !path.IsAbs(directory) {
 		cwd, err := client.Getwd()
@@ -2424,11 +2336,11 @@ func (worker *Worker) listStartupFolder(client Remote, directory, fallback strin
 		}
 		directory = path.Join(cwd, directory)
 	}
-	resolved, entries, err := worker.list(client, directory, generation)
-	if err == nil || worker.canceled(generation) {
+	resolved, entries, err := worker.list(ctx, client, directory)
+	if err == nil || ctx.Err() != nil {
 		return resolved, entries, err
 	}
-	return worker.list(client, fallback, generation)
+	return worker.list(ctx, client, fallback)
 }
 
 // Only browsing and path completion can use the safe siblings of an
@@ -2441,7 +2353,7 @@ func readDirForDisplay(client Remote, directory string) ([]os.FileInfo, error) {
 	return infos, err
 }
 
-func (worker *Worker) list(client Remote, remotePath string, generation uint64) (string, []Entry, error) {
+func (worker *Worker) list(ctx context.Context, client Remote, remotePath string) (string, []Entry, error) {
 	if remotePath == "" {
 		resolved, err := client.Getwd()
 		if err != nil {
@@ -2453,11 +2365,11 @@ func (worker *Worker) list(client Remote, remotePath string, generation uint64) 
 	if err != nil {
 		return remotePath, nil, err
 	}
-	if worker.canceled(generation) {
+	if ctx.Err() != nil {
 		return remotePath, nil, ErrCanceled
 	}
 	entries := entriesFrom(infos)
-	worker.describeOwners(client, entries)
+	worker.describeOwners(ctx, client, entries)
 	return remotePath, entries, nil
 }
 
@@ -2469,7 +2381,7 @@ const maxNameEntries = 2048
 // only what a candidate row needs: a name and whether it is a folder. A
 // symbolic link is not followed, so it is offered as a name without a trailing
 // slash; opening it after typing the slash still works.
-func (worker *Worker) listNames(client Remote, remotePath string, generation uint64) (string, []Entry, error) {
+func (worker *Worker) listNames(ctx context.Context, client Remote, remotePath string) (string, []Entry, error) {
 	if remotePath == "" {
 		resolved, err := client.Getwd()
 		if err != nil {
@@ -2481,7 +2393,7 @@ func (worker *Worker) listNames(client Remote, remotePath string, generation uin
 	if err != nil {
 		return remotePath, nil, err
 	}
-	if worker.canceled(generation) {
+	if ctx.Err() != nil {
 		return remotePath, nil, ErrCanceled
 	}
 	entries := entriesFrom(infos)
@@ -2498,7 +2410,7 @@ func (worker *Worker) listNames(client Remote, remotePath string, generation uin
 
 // describeOwners fills in the names of the owners and groups a listing carries
 // as numbers. It reads the account files once, on the first listing.
-func (worker *Worker) describeOwners(client Remote, entries []Entry) {
+func (worker *Worker) describeOwners(ctx context.Context, client Remote, entries []Entry) {
 	needsIDs := false
 	for index := range entries {
 		entry := &entries[index]
@@ -2510,7 +2422,7 @@ func (worker *Worker) describeOwners(client Remote, entries []Entry) {
 	if !needsIDs {
 		return
 	}
-	ids := worker.idNames(client)
+	ids := worker.idNames(ctx, client)
 	for index := range entries {
 		if entry := &entries[index]; entry.HasOwner {
 			if entry.Owner == "" {
@@ -2535,8 +2447,9 @@ func (worker *Worker) Accounts() IDNames {
 
 // idNames returns the account files' user and group names, reading them on
 // first use. A server that does not expose them leaves the maps empty, and
-// numeric ids keep working.
-func (worker *Worker) idNames(client Remote) IDNames {
+// numeric ids keep working. A listing that was given up halfway through leaves
+// the reading to the next one.
+func (worker *Worker) idNames(ctx context.Context, client Remote) IDNames {
 	worker.mu.Lock()
 	tried, ids := worker.idsTried, worker.ids
 	worker.mu.Unlock()
@@ -2544,6 +2457,9 @@ func (worker *Worker) idNames(client Remote) IDNames {
 		return ids
 	}
 	ids = loadIDNames(client)
+	if ctx.Err() != nil {
+		return ids
+	}
 	worker.mu.Lock()
 	worker.ids, worker.idsTried = ids, true
 	worker.mu.Unlock()
@@ -2554,32 +2470,43 @@ func (worker *Worker) idNames(client Remote) IDNames {
 // publishes the same directory once more, as a FollowUp. It runs after the
 // listing went out, so a directory with hundreds of links opens at once instead
 // of waiting two round trips per link.
+//
+// It ends with the subsystem the listing came from rather than moving to the next
+// one, where a link that never answers would hold up the listings again. A caller
+// that asked ahead of need holds the first listing back until this one, so it is
+// told; any other already shows the listing and keeps it.
 func (worker *Worker) resolveLinks(job linkJob) {
-	worker.describeLinks(job.client, job.directory, job.entries, job.generation)
-	if worker.canceled(job.generation) {
-		return
-	}
-	// Resolving a link can reveal that it points at a folder. The listing's
-	// order puts folders first, so the follow-up has to be ordered again now
-	// that those links are known.
-	SortEntries(job.entries)
-	worker.publish(Result{
+	worker.describeLinks(job.sub, job.directory, job.entries)
+	result := Result{
 		ListID:     job.listID,
 		Background: job.background, Operation: OperationList, Path: job.directory,
-		Entries: job.entries, Approximate: job.approximate, FollowUp: true,
-	})
+		Approximate: job.approximate, FollowUp: true,
+	}
+	switch {
+	case !worker.ended(job.sub):
+		// Resolving a link can reveal that it points at a folder. The listing's
+		// order puts folders first, so the follow-up has to be ordered again now
+		// that those links are known.
+		SortEntries(job.entries)
+		result.Entries = job.entries
+	case job.background:
+		result.Err = ErrCanceled
+	default:
+		return
+	}
+	worker.publish(result)
 }
 
 // describeLinks resolves up to maxLinkLookups links of a listing, in place.
-func (worker *Worker) describeLinks(client Remote, directory string, entries []Entry, generation uint64) {
-	links, canLink := client.(remoteLinks)
+func (worker *Worker) describeLinks(sub *subsystem, directory string, entries []Entry) {
+	links, canLink := sub.remote.(remoteLinks)
 	if !canLink {
 		return
 	}
 	lookups := 0
 	for index := range entries {
 		entry := &entries[index]
-		if !entry.IsLink() || lookups >= maxLinkLookups || worker.canceled(generation) {
+		if !entry.IsLink() || lookups >= maxLinkLookups || worker.ended(sub) {
 			continue
 		}
 		lookups++
@@ -7361,7 +7288,7 @@ func (worker *Worker) chown(client Remote, remotePath, owner, group string, gene
 	if !ok {
 		return fmt.Errorf("sftp: ownership is not supported by the remote")
 	}
-	ids := worker.idNames(client)
+	ids := worker.idNames(context.Background(), client)
 	uid, err := namedRequestID(ids.Users, owner, "user")
 	if err != nil {
 		return err

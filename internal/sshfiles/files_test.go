@@ -216,6 +216,42 @@ func TestResolveFileEndpointCanceledPrimaryDoesNotRetry(t *testing.T) {
 	}
 }
 
+// lateRemote reports that it was closed.
+type lateRemote struct {
+	fakeEndpointRemote
+	closed chan struct{}
+}
+
+func (r *lateRemote) Close() error {
+	close(r.closed)
+	return nil
+}
+
+func TestResolveFileEndpointClosesALatePrimary(t *testing.T) {
+	primary, dedicatedClient := &ssh.Client{}, &ssh.Client{}
+	asked, answer := make(chan struct{}), make(chan struct{})
+	late := &lateRemote{closed: make(chan struct{})}
+	open := func(context.Context, *ssh.Client) (sftpclient.Remote, error) {
+		close(asked)
+		<-answer
+		return late, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-asked
+		cancel()
+	}()
+	if _, _, _, _, err := resolveFileEndpointWithIdentity(ctx, open, primary, dedicatedClient, &fakeEndpointRemote{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	close(answer)
+	select {
+	case <-late.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the primary subsystem that opened after the caller had left was never closed")
+	}
+}
+
 func TestReadRemoteHostIdentityWithinTimesOut(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)

@@ -450,7 +450,7 @@ func TestContainerRemoteExclusiveOpenUsesNoclobber(t *testing.T) {
 func TestDescribeOwnersSkipsAccountFilesWhenNamesArePresent(t *testing.T) {
 	worker := &Worker{}
 	entries := []Entry{{Name: "a", HasOwner: true, UID: 0, GID: 0, Owner: "root", Group: "root"}}
-	worker.describeOwners(nil, entries)
+	worker.describeOwners(t.Context(), nil, entries)
 	if entries[0].Owner != "root" || entries[0].Group != "root" {
 		t.Fatalf("entries = %+v", entries)
 	}

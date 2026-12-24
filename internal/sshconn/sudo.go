@@ -56,6 +56,13 @@ func OpenSudo(ctx context.Context, client *ssh.Client, command, password string)
 	if client == nil {
 		return nil, errors.New("sshconn: SSH client is not connected")
 	}
+	return OpenSudoWith(ctx, func(ctx context.Context) (*ssh.Session, error) {
+		return openCommandSession(ctx, client)
+	}, command, password)
+}
+
+// OpenSudoWith is OpenSudo on a session the caller opens itself.
+func OpenSudoWith(ctx context.Context, open func(context.Context) (*ssh.Session, error), command, password string) (*SudoSession, error) {
 	if command == "" {
 		return nil, errors.New("sshconn: empty sudo command")
 	}
@@ -64,12 +71,12 @@ func OpenSudo(ctx context.Context, client *ssh.Client, command, password string)
 	}
 	readyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	session, err := openCommandSession(readyCtx, client)
+	session, err := open(readyCtx)
 	if err != nil {
 		if readyCtx.Err() != nil {
 			return nil, readyCtx.Err()
 		}
-		return nil, err
+		return nil, classifyCommandSessionError(err)
 	}
 	handedOff := false
 	defer func() {

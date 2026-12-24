@@ -330,6 +330,9 @@ func (state *State) cancelSFTPFolder(view *sftpView) {
 // ID and is consumed instead of reaching the panel.
 func (state *State) closeSFTPFolderPicker(view *sftpView) {
 	picker := &view.picker
+	if view.worker != nil {
+		view.worker.CancelListing(picker.listID)
+	}
 	picker.returnTo = sftpDialogNone
 	picker.path = ""
 	picker.crumbs = picker.crumbs[:0]
