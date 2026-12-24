@@ -601,6 +601,32 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	gutterNumberStyle, gutterTimeStyle := gutterStyles(state.terminalFontSize, state.terminalFontFace, pal)
 	labelWidth := float32(math.Ceil(float64(float32(cols)*cellWidth))) + 1
 
+	throttleKey := renderThrottleKey{
+		cols: cols, rows: rows,
+		cellWidth: cellWidth, cellHeight: cellHeight,
+		fontSize: state.terminalFontSize, fontFace: state.terminalFontFace,
+		fg: pal.termFG, bg: pal.terminal, cursorColor: pal.cursor,
+		ligaturesOff: state.terminalLigaturesOff,
+		inactive:     inactive, focused: focused,
+		area: geometry.area, left: geometry.left, top: geometry.top,
+		dark: pal.dark, epoch: pal.epoch, hideAppBG: pal.hideApplicationBackground,
+	}
+	throttleEligible := !gutterShown && !t.unwrapActive() && !t.commandBlocksActive() &&
+		!t.presentedAltScreen() && len(t.screen.Images()) == 0 && len(t.aiRows) == 0 &&
+		t.sync == nil && !composing && !predicting && !t.find.open &&
+		!t.selection.selected && !t.selection.dragging && t.screen.ViewOffset() == 0 &&
+		!t.links.hasHover && t.historyHighlightLogical == 0
+	if remaining, hold := t.renderThrottle.shouldHold(state.now(), throttleKey, throttleEligible); hold {
+		canvas.RequestFrameIn(remaining)
+		state.paintHeldGrid(canvas, session, geometry, id, sensitive, focused, declareHit, pal, style)
+		return
+	}
+	if throttleEligible {
+		t.renderThrottle.beginCapture(state.now(), throttleKey, rows, cursor, caretX, blinkOn, block, labelWidth)
+	} else {
+		t.renderThrottle.valid = false
+	}
+
 	// A find scan deferred by the refresh interval gets the frame that runs it.
 	if t.find.pending {
 		delay := terminalFindRefreshInterval
@@ -749,6 +775,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
 		}
 		y := geometry.top + float32(row)*cellHeight
+		if throttleEligible {
+			t.renderThrottle.captureRow(row, entry)
+		}
 		if gutterShown && row <= lastGutterRow && f.x == 0 {
 			state.paintGutter(canvas, entry, t, grid, row, y, gutterNumberStyle, gutterTimeStyle)
 		}
