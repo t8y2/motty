@@ -86,16 +86,16 @@ func TestHostTypeChoicePageFocus(t *testing.T) {
 	if got := driver.Snapshot().Focused; got != hitHostTypeChoice.At(int(connectionLocal)) {
 		t.Fatalf("focus reopening the chooser = %v, want the local shell", got)
 	}
-	// Up moves a row to Web; Enter chooses it and returns to its form.
+	// Up moves a row to ET; Enter chooses it and returns to its form.
 	if err := driver.Key(gfx.KeyUp, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
 	}
-	web := hitHostTypeChoice.At(int(connectionWeb))
-	if got := driver.Snapshot().Focused; got != web {
-		t.Fatalf("focus after up = %v, want Web (%v)", got, web)
+	et := hitHostTypeChoice.At(int(connectionET))
+	if got := driver.Snapshot().Focused; got != et {
+		t.Fatalf("focus after up = %v, want ET (%v)", got, et)
 	}
 	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
 		t.Fatal(err)
@@ -103,11 +103,11 @@ func TestHostTypeChoicePageFocus(t *testing.T) {
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
 	}
-	if state.editor.choosingType || state.editor.protocol != protocolWeb {
-		t.Fatalf("Enter on a type left choosingType=%v protocol=%v", state.editor.choosingType, state.editor.protocol)
+	if state.editor.choosingType || state.editor.protocol != protocolSSH || state.editor.terminal != terminalET {
+		t.Fatalf("Enter on a type left choosingType=%v protocol=%v terminal=%v", state.editor.choosingType, state.editor.protocol, state.editor.terminal)
 	}
 	if got := driver.Snapshot().Focused; got != hitDialogLabel {
-		t.Fatalf("focus on the Web form = %v, want the label field", got)
+		t.Fatalf("focus on the ET form = %v, want the label field", got)
 	}
 }
 
@@ -146,7 +146,7 @@ func TestHostFormTypeEntryReturnsToTheChooser(t *testing.T) {
 	}
 }
 
-// The chooser's arrow keys move the focus through its two-column grid.
+// The chooser's arrow keys move the focus through its grid.
 func TestHostTypeChooserArrowKeysMoveFocus(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openNewHostDialog()
@@ -156,8 +156,8 @@ func TestHostTypeChooserArrowKeysMoveFocus(t *testing.T) {
 		t.Fatalf("right arrow from SSH: handled=%v focus=%v, want Telnet", result.Handled, result.Focus)
 	}
 	result = state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Modifiers: 0, Target: hitHostTypeChoice.At(int(connectionTelnet))})
-	if !result.Handled || result.Focus != hitHostTypeChoice.At(int(connectionVNC)) {
-		t.Fatalf("down arrow from Telnet: handled=%v focus=%v, want VNC", result.Handled, result.Focus)
+	if !result.Handled || result.Focus != hitHostTypeChoice.At(int(connectionRDP)) {
+		t.Fatalf("down arrow from Telnet: handled=%v focus=%v, want RDP", result.Handled, result.Focus)
 	}
 	// The grid does not run past its edges.
 	result = state.Key(gfx.KeyEvent{Key: gfx.KeyUp, Modifiers: 0, Target: first})

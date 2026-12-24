@@ -28,7 +28,7 @@ const (
 	hostTypeDialogWidth = 440
 	// hostTypeChoiceColumns is the number of choices a chooser row holds; the
 	// arrow keys move by it.
-	hostTypeChoiceColumns = 2
+	hostTypeChoiceColumns = 3
 	// hostTypeChoiceGap separates the chooser's heading and its rows.
 	hostTypeChoiceGap = 8
 	// hostTypeChoiceHeading is the line box of the chooser's heading.
