@@ -150,7 +150,10 @@ func (remote *ftpRemote) Getwd() (string, error) {
 	return directory, nil
 }
 
-// ReadDir lists a folder.
+var errInvalidFTPName = errors.New("ftp: invalid file name in directory listing")
+
+// ReadDir returns the usable entries alongside an error if any name was
+// unsafe. A recursive transfer or removal needs to know the list is partial.
 func (remote *ftpRemote) ReadDir(directory string) ([]os.FileInfo, error) {
 	var entries []ftpclient.Entry
 	err := remote.do(func(session FTPAccount) error {
@@ -164,11 +167,12 @@ func (remote *ftpRemote) ReadDir(directory string) ([]os.FileInfo, error) {
 	infos := make([]os.FileInfo, 0, len(entries))
 	for _, entry := range entries {
 		if entry.Name == "." || entry.Name == ".." || entry.Name == "" || strings.ContainsAny(entry.Name, "/\\\x00\r\n") {
-			return nil, errors.New("ftp: invalid file name in directory listing")
+			err = errInvalidFTPName
+			continue
 		}
 		infos = append(infos, ftpEntryInfo(entry))
 	}
-	return infos, nil
+	return infos, err
 }
 
 // Lstat describes one name itself. FTP resolves nothing on the client's behalf,

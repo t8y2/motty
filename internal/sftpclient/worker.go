@@ -2431,6 +2431,16 @@ func (worker *Worker) listStartupFolder(client Remote, directory, fallback strin
 	return worker.list(client, fallback, generation)
 }
 
+// Only browsing and path completion can use the safe siblings of an
+// unsupported FTP name. Never present an entirely rejected folder as empty.
+func readDirForDisplay(client Remote, directory string) ([]os.FileInfo, error) {
+	infos, err := client.ReadDir(directory)
+	if err == errInvalidFTPName && len(infos) > 0 {
+		return infos, nil
+	}
+	return infos, err
+}
+
 func (worker *Worker) list(client Remote, remotePath string, generation uint64) (string, []Entry, error) {
 	if remotePath == "" {
 		resolved, err := client.Getwd()
@@ -2439,7 +2449,7 @@ func (worker *Worker) list(client Remote, remotePath string, generation uint64) 
 		}
 		remotePath = resolved
 	}
-	infos, err := client.ReadDir(remotePath)
+	infos, err := readDirForDisplay(client, remotePath)
 	if err != nil {
 		return remotePath, nil, err
 	}
@@ -2467,7 +2477,7 @@ func (worker *Worker) listNames(client Remote, remotePath string, generation uin
 		}
 		remotePath = resolved
 	}
-	infos, err := client.ReadDir(remotePath)
+	infos, err := readDirForDisplay(client, remotePath)
 	if err != nil {
 		return remotePath, nil, err
 	}
