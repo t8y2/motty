@@ -2195,6 +2195,7 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	// bytes it is waiting for.
 	if session.transfer.ownsRead {
 		if session.term != nil {
+			session.term.renderThrottle.notePump(false)
 			session.term.stopExpect()
 			session.term.cancelTOTPWait()
 			session.term.triggers.ClearPending()
@@ -2214,6 +2215,7 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	// land here, in the order their bytes arrived.
 	t.screen.ApplyImages()
 	if t.shell == nil {
+		t.renderThrottle.notePump(false)
 		return
 	}
 	if !hidden {

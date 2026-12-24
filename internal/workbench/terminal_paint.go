@@ -611,11 +611,22 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		area: geometry.area, left: geometry.left, top: geometry.top,
 		dark: pal.dark, epoch: pal.epoch, hideAppBG: pal.hideApplicationBackground,
 	}
+	_, cursorTrailEnabled := state.cursorTrailSpec()
+	suggesting := focused || state.ghostMenu.open && state.ghostMenu.session == session.ID
+	var ghostRest string
+	ghostChecked := false
+	hasGhost := false
 	throttleEligible := !gutterShown && !t.unwrapActive() && !t.commandBlocksActive() &&
 		!t.presentedAltScreen() && len(t.screen.Images()) == 0 && len(t.aiRows) == 0 &&
 		t.sync == nil && !composing && !predicting && !t.find.open &&
 		!t.selection.selected && !t.selection.dragging && t.screen.ViewOffset() == 0 &&
-		!t.links.hasHover && t.historyHighlightLogical == 0
+		!t.links.hasHover && t.historyHighlightLogical == 0 &&
+		!cursorTrailEnabled
+	if throttleEligible && !sensitive && suggesting {
+		ghostChecked = true
+		ghostRest, hasGhost = state.commandGhost(session)
+		throttleEligible = !hasGhost
+	}
 	if remaining, hold := t.renderThrottle.shouldHold(state.now(), throttleKey, throttleEligible); hold {
 		canvas.RequestFrameIn(remaining)
 		state.paintHeldGrid(canvas, session, geometry, id, sensitive, focused, declareHit, pal, style)
@@ -882,10 +893,12 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	// The suggestion and its badge stay while their own menu has the keyboard,
 	// as the reference keeps them behind the menu; the other overlays still
 	// need the terminal itself focused.
-	suggesting := focused || state.ghostMenu.open && state.ghostMenu.session == session.ID
 	if !sensitive && suggesting && !composing && !predicting && t.sync == nil {
-		if rest, ok := state.commandGhost(session); ok {
-			if used, limit, painted := state.paintGhost(canvas, t, geometry, cursor, rest, block); painted {
+		if !ghostChecked {
+			ghostRest, hasGhost = state.commandGhost(session)
+		}
+		if hasGhost {
+			if used, limit, painted := state.paintGhost(canvas, t, geometry, cursor, ghostRest, block); painted {
 				hintRect, hintShown = state.paintGhostHint(canvas, session, geometry, cursor, used, limit)
 			}
 		}
