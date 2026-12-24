@@ -126,7 +126,19 @@ func (state *State) terminalStartupDirectory(session *Session) (string, bool) {
 	if session == nil || session.term == nil || session.containerCommand != "" || !session.hasServer() {
 		return "", false
 	}
-	for _, candidate := range []string{session.term.reportedDirectory.Path, session.startDirectory} {
+	candidates := []string{session.term.reportedDirectory.Path, session.startDirectory}
+	if session.host.System == sshconn.SystemWindows {
+		// recordTerminalDirectory refuses native Windows OSC 9;9 reports
+		// (C:\...) because they are not POSIX SFTP paths, so they never reach
+		// reportedDirectory or startDirectory. The terminal keeps the last
+		// report for lookups like this one, where it can be normalized.
+		if session.term.screen != nil {
+			if cwd, ok := session.term.screen.WorkingDirectory(); ok {
+				candidates = append(candidates, cwd.Path)
+			}
+		}
+	}
+	for _, candidate := range candidates {
 		if directory, ok := sftpDirectoryFromTerminal(candidate, session.host.System); ok {
 			return directory, true
 		}

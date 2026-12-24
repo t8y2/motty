@@ -547,20 +547,21 @@ func (state *State) openSFTP(session *Session) {
 	fallback := saved[1].path
 	startPath := remoteStart
 	useStartup := remoteStart != ""
+	var fallbacks []string
 	if cwd, ok := state.terminalStartupDirectory(session); ok {
 		// Opening the files panel from a terminal starts in the shell's current
 		// folder, ahead of the host's startup and last folders. If that folder
-		// has gone, fall back in the old order.
+		// has gone, try the old order in turn: startup folder, saved path, last
+		// remote folder, then the server's working directory.
 		startPath, useStartup = cwd, true
-		if remoteStart != "" {
-			fallback = remoteStart
-		} else if fallback == "" {
-			fallback = state.lastSFTPRemoteDir(host, session.Address)
-		}
-	} else if !useStartup && fallback == "" {
-		if lastRemote := state.lastSFTPRemoteDir(host, session.Address); lastRemote != "" {
-			startPath = lastRemote
-			useStartup = true
+		fallbacks = uniqueSFTPFallbacks(remoteStart, fallback, state.lastSFTPRemoteDir(host, session.Address))
+	} else {
+		fallbacks = uniqueSFTPFallbacks(fallback)
+		if !useStartup && fallback == "" {
+			if lastRemote := state.lastSFTPRemoteDir(host, session.Address); lastRemote != "" {
+				startPath = lastRemote
+				useStartup = true
+			}
 		}
 	}
 	if view.dedicated != nil && !view.dedicated.ready {
@@ -576,11 +577,11 @@ func (state *State) openSFTP(session *Session) {
 		if useStartup {
 			path = startPath
 		}
-		state.startFileConnection(session, view, path, useStartup, fallback)
+		state.startFileConnection(session, view, path, useStartup, fallbacks)
 		return
 	}
 	if useStartup {
-		state.listSFTPStartup(view, startPath, fallback)
+		state.listSFTPStartup(view, startPath, fallbacks...)
 	} else {
 		state.listSFTP(view, fallback)
 	}
@@ -2050,10 +2051,23 @@ func (state *State) listSFTP(view *sftpView, remotePath string) {
 }
 
 // listSFTPStartup lists the host's configured startup folder, falling back to
-// fallback when that folder cannot be read.
-func (state *State) listSFTPStartup(view *sftpView, directory, fallback string) {
+// each fallback in order when a folder cannot be read.
+func (state *State) listSFTPStartup(view *sftpView, directory string, fallbacks ...string) {
 	nav := state.beginSFTPNavigation(view, false, directory, sftpNavigationPassive, 0)
-	state.sftpListingQueued(view, view.worker.ListStartupFolder(directory, fallback, nav.id))
+	state.sftpListingQueued(view, view.worker.ListStartupFolders(directory, fallbacks, nav.id))
+}
+
+// uniqueSFTPFallbacks keeps the first occurrence of each nonempty path so a
+// startup chain never retries the same unavailable folder twice.
+func uniqueSFTPFallbacks(paths ...string) []string {
+	var out []string
+	for _, p := range paths {
+		if p == "" || slices.Contains(out, p) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 func (state *State) queueSFTPListing(view *sftpView, remotePath string, nav sftpNavigation) {

@@ -1384,11 +1384,8 @@ func (tab *sftpPaneTab) startBrowser() {
 		// An explicit transfer opened from a terminal starts in the shell's
 		// current folder, ahead of the host's startup and last folders. If that
 		// folder has since disappeared, fall back in the old order.
-		fallback := remoteStart
-		if fallback == "" {
-			fallback = state.lastSFTPRemoteDir(host, tab.session.Address)
-		}
-		state.listSFTPStartup(tab.view, remote, fallback)
+		state.listSFTPStartup(tab.view, remote,
+			uniqueSFTPFallbacks(remoteStart, state.lastSFTPRemoteDir(host, tab.session.Address))...)
 	case !tab.restoredPath && remoteStart != "":
 		state.listSFTPStartup(tab.view, remoteStart, remote)
 	case !tab.restoredPath && remote == "":
