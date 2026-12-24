@@ -2,9 +2,72 @@ package workbench
 
 import (
  "testing"
+ "strings"
+ "time"
+ "github.com/vivaui/viva/gfx"
  "motty/internal/i18n"
  "motty/internal/term"
 )
+
+func TestSafetyModifiedSubmit(t *testing.T) {
+	for _, event := range []gfx.KeyEvent{{Key:gfx.KeyEnter, Modifiers:gfx.ModifierShift}, {Key:gfx.KeyEnter, Modifiers:gfx.ModifierControl}, {Text:"j", Modifiers:gfx.ModifierControl}, {Text:"m", Modifiers:gfx.ModifierControl}} {
+		state, _, _, shell := liveSession(t)
+		s := &state.sessions[0]
+		s.term.inputGuard.active, s.term.inputGuard.known, s.term.inputGuard.prefix = true, true, "rm sample.txt"
+		key(state, 0, event)
+		if state.modal != modalCommandSafety || shell.typed() != "" { t.Fatalf("not held: %+v, wire %q",event,shell.typed()) }
+		wire := string(state.commandSafety.pending.input.bytes)
+		state.confirmCommandSafety(hitSafetySend)
+		if shell.typed() != wire { t.Fatalf("wire %q want %q",shell.typed(),wire) }
+	}
+}
+
+func TestSafetyUnreviewableInput(t *testing.T) {
+	for _, command := range []string{"echo '\x1b[31m'; rm sample.txt",strings.Repeat("x",16385)} {
+		state, _, _, shell := liveSession(t)
+		state.typed(&state.sessions[0], []byte(command+"\r"))
+		if state.modal != modalCommandSafety || state.commandSafety.pending.rule != "unreviewable" || shell.typed() != "" { t.Fatal("unreviewable input was not held") }
+	}
+}
+
+func TestSafetyOverlongDraftAndSubmission(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	s := &state.sessions[0]
+	s.term.inputGuard.active, s.term.inputGuard.known = true, true
+	s.term.inputGuard.prefix = strings.Repeat("x", 16384)+"suffix"
+	state.typed(s, []byte("suffix\r"))
+	if state.modal != modalCommandSafety || state.commandSafety.pending.rule != "unreviewable" || shell.typed() != "" { t.Fatal("oversize draft was not held") }
+}
+
+func TestSafetyMovedWorkspaceUsesDestination(t *testing.T) {
+	source, _, _, shell := liveSession(t)
+	dest := newTestState(t, testOptions(t))
+	payload, ok := source.detachWorkspace(source.deck.ActiveWorkspace())
+	if !ok || !dest.attachPayload(payload, tabDrop{kind: dropReorder}) { t.Fatal("could not move workspace") }
+	s, ok := dest.sessionByIDPointer(dest.activeSessionID)
+	if !ok { t.Fatal("moved session missing") }
+	dest.typed(s, []byte("rm sample.txt\r"))
+	if source.modal == modalCommandSafety || dest.modal != modalCommandSafety || shell.typed() != "" { t.Fatal("review bound to wrong window") }
+	dest.confirmCommandSafety(hitSafetySend)
+	if shell.typed() != "rm sample.txt\r" { t.Fatalf("wire %q", shell.typed()) }
+}
+
+func TestSafetyPhraseClickKeepsPending(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	state.typed(&state.sessions[0], []byte("rm -rf /\r"))
+	state.Click(hitSafetyPhrase)
+	if state.modal != modalCommandSafety || !state.commandSafety.armed || shell.typed() != "" { t.Fatal("click dismissed the pending command") }
+}
+
+func TestSafetyPasteContinuesAfterConfirmation(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	s := &state.sessions[0]
+	state.startPasteQueue(s, []string{"rm sample.txt", "echo next"}, pasteOptions{submitLast:true, gap:time.Millisecond})
+	if state.modal != modalCommandSafety || !s.term.pasteQueue.active || shell.typed() != "" { t.Fatal("paste was not paused") }
+	state.confirmCommandSafety(hitSafetySend)
+	state.advancePasteQueue(s,state.now()+time.Second)
+	if shell.typed() != "rm sample.txt\recho next\r" { t.Fatalf("wire = %q",shell.typed()) }
+}
 
 func TestSafetyLocalizedWarning(t *testing.T) {
 	for _, lang := range []i18n.Language{i18n.English, i18n.TraditionalChinese} {

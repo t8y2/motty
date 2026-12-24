@@ -18,6 +18,7 @@ var (
 	safetyRuleDelete  = tree.Sub(settingsHits, tree.Name("command-safety-delete"))
 	safetyRuleAdd     = tree.ID(settingsHits, "command-safety-add")
 	safetyRuleExpand  = tree.ID(settingsHits, "command-safety-expand")
+	safetyMasterToggle = tree.ID(settingsHits, "command-safety-enabled")
 	safetyRuleSave    = tree.ID(settingsHits, "command-safety-save")
 	safetyRuleCancel  = tree.ID(settingsHits, "command-safety-cancel")
 	safetyRuleField   = tree.Sub(settingsHits, tree.Name("command-safety-field"))
@@ -75,6 +76,10 @@ func (state *State) clickCommandSafetySettings(id gfx.ID) bool {
 	switch id {
 	case safetyRuleExpand:
 		state.commandSafetyExpanded = !state.commandSafetyExpanded
+		return true
+	case safetyMasterToggle:
+		state.commandSafetyOff = !state.commandSafetyOff
+		state.save()
 		return true
 	case safetyRuleAdd:
 		*edit = commandSafetyRuleEdit{open: true, row: -1}
@@ -141,6 +146,7 @@ func (state *State) paintCommandSafetySettings(page *settingsPage) {
 		return components.ButtonAction{ID: id, Label: title, Variant: components.ButtonDefault}
 	}
 	page.group(l("Dangerous command confirmation", "危险命令确认", "危險命令確認"), func() {
+		page.toggleRow(state.safetyMasterLabel(), "", !state.commandSafetyOff, safetyMasterToggle)
 		label := l("Expand", "展开", "展開")
 		if state.commandSafetyExpanded { label = l("Collapse", "折叠", "收合") }
 		page.actionRow(l("Command rules", "命令规则", "命令規則"), "", false, button(safetyRuleExpand, label))
@@ -186,4 +192,8 @@ func (state *State) paintCommandSafetySettings(page *settingsPage) {
 			})
 		}
 	})
+}
+
+func (state *State) safetyMasterLabel() string {
+	return state.safetySetting("Check dangerous commands", "校验危险命令", "檢查危險命令")
 }

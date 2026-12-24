@@ -39,7 +39,10 @@ func Classify(command string, mode uint8) Review {
 		r.Prefix = command
 		command = strings.TrimSpace(command)
 	}
-	if command == "" || len(command) > 16384 || strings.ContainsAny(command, "\x00\x1b\x03\x04") {
+	if len(command) > 16384 || strings.ContainsAny(command, "\x00\x1b\x03\x04") {
+		return Review{Findings: []Finding{{Level: High, Rule: "unreviewable"}}}
+	}
+	if command == "" {
 		return r
 	}
 	raw := strings.TrimSpace(command)
