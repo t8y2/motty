@@ -485,8 +485,8 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		title, _ := s.syncCategoryText(key)
 		add("sync_scope_"+strings.ReplaceAll(string(key), "-", "_"), title, s.syncScope.allows(key), scope.allows(key))
 	}
-	category, tab = settingsAbout, settingsTabNone
-	section = m.About.UpdateTitle
+	category, tab = settingsUpdates, settingsTabNone
+	section = ""
 	add("update_source", t.GeneralUpdateSource, s.settingsUpdateSourceLabel(s.update.source), s.settingsUpdateSourceLabel(update.ParseSource(p.UpdateSource)), aiChoiceLabels(settingsUpdateSourceChoices[:], s.settingsUpdateSourceLabel))
 	add("update_at_start", t.GeneralUpdateStartup, s.updateAtStart, p.UpdateCheck != "off")
 	return items

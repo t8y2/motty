@@ -154,6 +154,10 @@ type settingsUI struct {
 	// aboutCopied says the About page's build facts have been put on the
 	// clipboard in this visit, so its button says so.
 	aboutCopied bool
+	// changelog is the Updates page's version list and the notes it last laid
+	// out, kept between paints so moving the pointer redeclares them without
+	// reading the embedded files again.
+	changelog changelogState
 	// demo is the row demo that is open, if one is.
 	demo settingsDemoUI
 	// demoHover is where the mouse is for the demos' ▶s.
@@ -919,6 +923,13 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	tab = settingsTabNone
 
 	about := m.About
+	if !updatesManagedByServer() {
+		row(settingsUpdates, tools.GeneralUpdateSource, tools.GeneralUpdateSourceDescription)
+		row(settingsUpdates, tools.GeneralUpdateStartup, tools.GeneralUpdateStartupDescription)
+		row(settingsUpdates, tools.GeneralUpdate, tools.GeneralUpdateDescription)
+	}
+	group(settingsUpdates, tools.ChangelogTitle, tools.ChangelogTitle, "")
+
 	facts := aboutFacts()
 	// The copy row heads the page, above the facts it copies.
 	group(settingsAbout, about.InfoTitle, about.CopyRow, "")
@@ -926,10 +937,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsAbout, about.Platform, facts.platform)
 	row(settingsAbout, about.Build, facts.buildText(about))
 	row(settingsAbout, about.Runtime, facts.runtime)
-	group(settingsAbout, about.UpdateTitle, about.UpdateTitle, "")
-	row(settingsAbout, tools.GeneralUpdateSource, tools.GeneralUpdateSourceDescription)
-	row(settingsAbout, tools.GeneralUpdateStartup, tools.GeneralUpdateStartupDescription)
-	row(settingsAbout, tools.GeneralUpdate, tools.GeneralUpdateDescription)
 	group(settingsAbout, about.CommunityTitle, about.CommunityTitle, "")
 	row(settingsAbout, about.QQ, about.QQDescription)
 	row(settingsAbout, about.WeChat, about.WeChatDescription)

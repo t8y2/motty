@@ -940,6 +940,13 @@ type ToolsMessages struct {
 	UpdateDialogDescriptionFmt      string
 	UpdateNotesEmpty                string
 	UpdateNotesLabel                string
+	ChangelogTitle                  string
+	ChangelogLoadMore               string
+	ChangelogWebsite                string
+	ChangelogPublishedOn            string
+	ChangelogNew                    string
+	ChangelogImprovements           string
+	ChangelogFixes                  string
 	UpdateLater                     string
 	UpdateSkip                      string
 	UpdateInstall                   string
@@ -995,6 +1002,7 @@ type ToolsMessages struct {
 	PreviousCrashRevealMissing      string
 	CatBackup                       string
 	CatMCP                          string
+	CatUpdates                      string
 	BackupGroupFile                 string
 	BackupGroupSync                 string
 	BackupExportRow                 string

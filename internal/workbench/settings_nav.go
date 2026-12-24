@@ -21,6 +21,7 @@ const (
 	settingsAssistant
 	settingsMCP
 	settingsShortcuts
+	settingsUpdates
 	settingsAbout
 	settingsCategoryCount
 )
@@ -54,7 +55,7 @@ var (
 	hitSettingsNavBar  = tree.ID(settingsHits, "nav-bar")
 )
 
-const settingsNavWidthMax = float32(208)
+const settingsNavWidthMax = float32(224)
 
 // The category rows are a fixed height, so what it takes to reveal one is known
 // without laying the list out.
@@ -83,7 +84,7 @@ var settingsNavGroups = [...][]settingsCategory{
 	{settingsGeneral, settingsAppearance, settingsShortcuts},
 	{settingsTerminal, settingsConnection, settingsFiles},
 	{settingsAssistant, settingsMCP},
-	{settingsSecurity, settingsBackup},
+	{settingsSecurity, settingsBackup, settingsUpdates},
 }
 
 // settingsNavEntryTop is where a category's entry starts in the scrolling list,
@@ -134,6 +135,8 @@ func (category settingsCategory) icon() uint8 {
 		return iconPlug
 	case settingsShortcuts:
 		return iconKeyboard
+	case settingsUpdates:
+		return iconRefresh
 	case settingsAbout:
 		return iconInfo
 	}
@@ -162,6 +165,8 @@ func (state *State) settingsCategoryName(category settingsCategory) string {
 		return m.CatMCP
 	case settingsShortcuts:
 		return state.messages.SettingsShortcuts
+	case settingsUpdates:
+		return m.CatUpdates
 	case settingsAbout:
 		return state.messages.About.Title
 	}
@@ -288,38 +293,40 @@ func (page *settingsPage) nav(width float32) {
 					}
 					for _, category := range entries {
 						id := hitSettingsCategoryList.At(int(category))
-						page.hitOn(page.navEntry(id, category.icon(), gfx.Bitmap{}, state.settingsCategoryName(category), "", false, category == state.settingsCategory), id,
-							state.settingsCategoryName(category), gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: category == state.settingsCategory})
+						label := state.settingsCategoryName(category)
+						tag, compact := "", false
+						if category == settingsUpdates && state.updateIndicatorVisible() {
+							tag = state.messages.About.NewVersion
+							compact = !page.navTagFits(width, label, tag)
+						}
+						page.hitOn(page.navEntry(id, category.icon(), gfx.Bitmap{}, label, tag, compact, category == state.settingsCategory), id,
+							label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: category == state.settingsCategory, Hint: tag})
 					}
 				}
 			})
 		})
-		page.navAbout(width)
+		page.navAbout()
 	})
 }
 
 // navAbout declares About at the foot of the column, under a line and outside
 // the scroll, so it is in reach however long the list is. It shows the
-// application's icon in the color chosen for it, and says when a new version
-// is out. The whole foot is the entry's target: the scrolled list ends at its
-// top, and no entry hidden under it takes a press there.
-func (page *settingsPage) navAbout(width float32) {
+// application's icon in the color chosen for it. The whole foot is the entry's
+// target: the scrolled list ends at its top, and no entry hidden under it takes
+// a press there.
+func (page *settingsPage) navAbout() {
 	state := page.state
 	pal := state.pal
 	id := hitSettingsCategoryList.At(int(settingsAbout))
 	label, active := state.settingsCategoryName(settingsAbout), state.settingsCategory == settingsAbout
-	tag := ""
-	if state.updateIndicatorVisible() {
-		tag = state.messages.About.NewVersion
-	}
 	foot := ui.Column().FillWidth().Shrink(0).PadY(8)
 	page.navFoot = foot
 	page.area = areaNavFoot
 	defer func() { page.area = areaNav }()
-	page.hitOn(foot, id, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: active, Hint: tag})
+	page.hitOn(foot, id, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: active})
 	foot.Children(func() {
 		ui.Divider().Background(withAlpha(pal.line, 0.8)).MarginSides(-8, 0, 8, 0)
-		page.navEntry(id, 0, state.iconColor.previewBitmap(), label, tag, !page.navTagFits(width, label, tag), active)
+		page.navEntry(id, 0, state.iconColor.previewBitmap(), label, "", false, active)
 	})
 }
 
