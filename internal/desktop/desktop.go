@@ -8,6 +8,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"time"
 )
@@ -296,6 +297,27 @@ type FileClipboard interface {
 	// Err values below or a failure of the connection; the FileOffer comes back
 	// with it so the path that caused it can be named.
 	SetClipboardFiles(paths []string) (FileOffer, error)
+	// SetClipboardFileSources makes files whose bytes come from somewhere other
+	// than a path on this computer, such as the files another remote desktop
+	// copied, what the remote clipboard holds. The list is made before it
+	// returns; Open is called for a file's bytes only when the remote pastes it,
+	// so nothing is read from the source until then. The error is one of the Err
+	// values below or a failure of the connection.
+	SetClipboardFileSources(files []FileSource) (FileOffer, error)
+}
+
+// FileSource is one file or folder to offer to a remote clipboard whose bytes
+// are not at a path on this computer: Name is its path inside the selection,
+// `\` separated, and Open returns the file's contents when the remote pastes
+// it. It is how the files one remote desktop copied are offered to another.
+type FileSource struct {
+	Name string
+	// Size is the file's length; -1 when the remote did not name it, and
+	// ignored for a folder.
+	Size int64
+	Dir  bool
+	// Open returns the file's contents; nil for a folder.
+	Open func() (io.ReadCloser, error)
 }
 
 // ImageClipboard is a Session that can give the picture on this computer's

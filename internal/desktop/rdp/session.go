@@ -1011,6 +1011,22 @@ func (session *Session) SetClipboardFiles(paths []string) (desktop.FileOffer, er
 	return result, translateClipboardError(err)
 }
 
+// SetClipboardFileSources offers files whose bytes come from elsewhere to the
+// server's clipboard (see desktop.FileClipboard): the server reads each one
+// through its Open only when its user pastes it.
+func (session *Session) SetClipboardFileSources(files []desktop.FileSource) (desktop.FileOffer, error) {
+	if !session.clipboardShared() {
+		return desktop.FileOffer{}, desktop.ErrClipboardOff
+	}
+	sources := make([]rdpcore.ClipboardFileSource, len(files))
+	for index, file := range files {
+		sources[index] = rdpcore.ClipboardFileSource{Name: file.Name, Size: file.Size, Dir: file.Dir, Open: file.Open}
+	}
+	offer, err := session.client.SetClipboardFileSources(sources)
+	result := desktop.FileOffer{Files: offer.Files, Folders: offer.Folders, Bytes: offer.Bytes, Skipped: offer.Skipped, FirstSkipped: offer.FirstSkipped}
+	return result, translateClipboardError(err)
+}
+
 // SetClipboardSharing turns the clipboard exchange on or off while the session
 // runs. The channel is always joined; the handler stops exchanging data and
 // drops what it held, so what the remote copied before is not delivered
