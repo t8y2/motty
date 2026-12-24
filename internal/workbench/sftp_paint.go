@@ -50,7 +50,7 @@ type sftpPanelScratch struct {
 	bounds gfx.Rect
 
 	// headerTools is where orderToolbarTools builds the header's actions.
-	headerTools   [13]barTool
+	headerTools   [14]barTool
 	overflowTools []barTool
 	// overflow is the storage overflowTools reads. It is a copy because the eye
 	// appended to the visible roster would otherwise overwrite the first action
@@ -62,6 +62,7 @@ type sftpPanelScratch struct {
 	headerButtonCount int
 
 	header, crumbs, listHeader, listSlot, moreButton, uploadButton ui.Box
+	displaySettingsButton                                          ui.Box
 	placesAnchor                                                   ui.Box
 	containerAnchor                                                ui.Box
 	// parentRow is the pinned ".." row above the list, kept so a drop on it
@@ -236,7 +237,7 @@ func (state *State) declareSFTPPanel() {
 		width -= sudoWidth + gap
 	}
 	showDocker := !local && session.hasServer() && commandSystem(session) != sshconn.SystemWindows
-	reserve := 1
+	reserve := 2
 	if showDocker {
 		reserve++
 	}
@@ -253,6 +254,11 @@ func (state *State) declareSFTPPanel() {
 		hiddenStyle = iconButtonActive
 	}
 	headerTools = append(headerTools, barTool{id: hitSFTPHiddenToggle, icon: iconEye, hint: messages.Tools.FilesShowHidden, style: hiddenStyle})
+	displayStyle := iconButtonQuiet
+	if folder.displaySettingsOpen {
+		displayStyle = iconButtonActive
+	}
+	headerTools = append(headerTools, barTool{id: hitSFTPDisplaySettings, icon: iconSliders, hint: messages.Tools.FilesDisplaySettings, style: displayStyle})
 	if showDocker {
 		dockerStyle := iconButtonQuiet
 		if view.container || state.panelContainerMenu.open && state.panelContainerMenu.sessionID == session.ID {
@@ -322,14 +328,15 @@ func (state *State) declareSFTPPanel() {
 			headerIcon(hitSFTPHeaderMore, iconEllipsis, messages.Tools.FilesMore, false, iconButtonQuiet)
 		})
 		s.headerButtonCount = s.buttonCount
-		s.moreButton, s.uploadButton, s.placesAnchor = ui.Box{}, ui.Box{}, ui.Box{}
+		s.moreButton, s.uploadButton, s.displaySettingsButton, s.placesAnchor = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
 		for index := range s.buttons[:s.buttonCount] {
-			if s.buttons[index].id == hitSFTPUploadMenu {
+			switch s.buttons[index].id {
+			case hitSFTPUploadMenu:
 				s.uploadButton = s.buttons[index].box
-			}
-			if s.buttons[index].id == hitSFTPHeaderMore {
+			case hitSFTPDisplaySettings:
+				s.displaySettingsButton = s.buttons[index].box
+			case hitSFTPHeaderMore:
 				s.moreButton = s.buttons[index].box
-				break
 			}
 		}
 
@@ -633,6 +640,9 @@ func (state *State) declareSFTPPanel() {
 				state.clickSFTPPanelHeaderAction(session, view, id)
 			})
 		}
+	}
+	if folder.displaySettingsOpen {
+		state.declareSFTPDisplaySettingsPopover(s.displaySettingsButton, &folder.displaySettingsOpen)
 	}
 	if view.bookmarksOpen {
 		if !s.placesAnchor.Valid() {

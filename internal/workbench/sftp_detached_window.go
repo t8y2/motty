@@ -373,6 +373,7 @@ func (w *sftpWindow) closeAllPopovers() {
 		return
 	}
 	w.ui.menuOpen = false
+	w.closeDisplaySettings()
 	w.closeSubtabMenus()
 	w.closeSubtabContextMenu()
 }
