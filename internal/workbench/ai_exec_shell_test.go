@@ -159,9 +159,15 @@ func (w *integratedExecWorld) finishToPrompt() {
 func TestAssistantExecRedrawnMarkerDoesNotInterrupt(t *testing.T) {
 	state, shell := assistantTestSession(t, &scriptedModel{})
 	// JumpServer Koko writes changed rows at column one, padded to width.
-	row := func(y int, text string) string {
-		return fmt.Sprintf("\x1b[%d;1H\x1b[0m\x1b[2K%-68s", y, text)
+	pad := func(text string) string {
+		return text + strings.Repeat(" ", max(0, 68-displayCells(text)))
 	}
+	row := func(y int, text string) string {
+		return fmt.Sprintf("\x1b[%d;1H\x1b[0m\x1b[2K%s", y, pad(text))
+	}
+	const start = "\x1b[?25l\x1b[?6l\x1b[r\x1b[0m"
+	footer := "\x1b[0m\x1b[?6l\x1b[1;22r\x1b[23;1H\x1b[2K" + pad("") +
+		"\x1b[24;1H\x1b[2K" + pad("ctrl+b:会话窗口(1/9)") + "\x1b[4;1H\x1b[?25h"
 	for _, cmd := range []string{"echo hello", "uptime"} {
 		before := len(shell.typed())
 		exec, err := state.beginExec(tools.TerminalExecArgs{Command: cmd})
@@ -175,12 +181,20 @@ func TestAssistantExecRedrawnMarkerDoesNotInterrupt(t *testing.T) {
 			t.Fatalf("unexpected wrapper: %q", wrapped)
 		}
 		nonce, _, _ := strings.Cut(tail, " ")
-		shell.say(row(2, lines[0]) + row(3, "> "+lines[1]) + row(4, "out") + row(5, ""))
-		state.Wake()
-		shell.say(row(6, "GOPAI_"+nonce+"0") + row(7, "$ ") + row(24, "ctrl+b:会话窗口(1/9)"))
+		for _, frame := range []string{
+			row(2, lines[0]) + row(3, "> "+lines[1]) + row(4, "进度 10%"),
+			row(4, "进度 100%") + row(5, "out"),
+		} {
+			shell.say(start + frame + footer)
+			state.Wake()
+			if got := exec.tap.Result(); got.Done || strings.Contains(got.Output, "会话窗口") {
+				t.Fatalf("%s before marker: %+v", cmd, got)
+			}
+		}
+		shell.say(start + row(6, "GOPAI_"+nonce+"0") + row(7, "$ ") + footer)
 		state.Wake()
 		result, err := awaitAIExec(t, state, exec, 100*time.Millisecond, nil)
-		if err != nil || result.TimedOut || result.ExitCode != 0 || result.Output != "out" || strings.Contains(shell.typed(), "\x03") {
+		if err != nil || result.TimedOut || result.ExitCode != 0 || result.Output != "进度 100%\nout" || strings.Contains(shell.typed(), "\x03") {
 			t.Fatalf("%s: result=%+v err=%v input=%q", cmd, result, err, shell.typed())
 		}
 	}

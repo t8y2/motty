@@ -126,6 +126,10 @@ func TestMarkerOnRedrawnRow(t *testing.T) {
 		{"hello   \x1b[7;1H\x1b[0m\x1b[2K", "   \x1b[8;1H"},
 		{"hello\r\n\x1b[K\x1b[1;1H\x1b[2S\x1b[22d", "\x1b[K\r\n"},
 		{"hello\r\n\x1b[K\x1b[2S\x1b[A", "\x1b[K\r\n"},
+		{"hello\x1b[7;1H\x1b[2S\x1b[22d", "\r\n"},
+		{"hello\x1b[7;1H\x1b[A", "\r\n"},
+		{"hello\x1b[1G\x1b[B", "\r\n"},
+		{"hello\x1b[7;9H\x1b[2K\x1b[8D\x1b[A", "\r\n"},
 	} {
 		stream := []byte(tc.before + marker(42) + tc.after + "$ ")
 		want := tc.before + strings.TrimPrefix(tc.after, "\r\n") + "$ "
@@ -133,6 +137,68 @@ func TestMarkerOnRedrawnRow(t *testing.T) {
 			got := feedChunks(stream, func(int) int { return size }, 100)
 			if !got.res.Done || got.res.ExitCode != 42 || got.res.Output != "hello" || got.display != want {
 				t.Fatalf("before %q, chunk %d: display=%q result=%+v", tc.before, size, got.display, got.res)
+			}
+		}
+	}
+}
+
+func TestRedrawReplacesOnlyTheCurrentRow(t *testing.T) {
+	for _, tc := range []struct{ before, want string }{
+		{"loading 10%\x1b[1;1H\x1b[2Kloading 20%", "loading 20%"},
+		{"\x1b[6;1Hone   \x1b[7;1H\x1b[2Kold\x1b[7;1H\x1b[0m\x1b[2Knew", "one\nnew"},
+		{"\x1b[6;1Hone\x1b[7;1H\x1b[A\x1b[2Ktwo", "two"},
+		{"\x1b[4;1Hone\x1b[24;1H\x1b[2Kfooter\x1b[5;1H\x1b[2Ktwo", "one\ntwo"},
+		{"\x1b[1;22r\x1b[22;1Hone\r\ntwo", "one\ntwo"},
+	} {
+		stream := []byte(tc.before + "\r\n" + marker(0) + "\r\n")
+		for size := 1; size <= len(stream); size++ {
+			got := feedChunks(stream, func(int) int { return size }, 100)
+			if !got.res.Done || got.res.Output != tc.want || got.display != tc.before {
+				t.Fatalf("before %q, chunk %d: display=%q result=%+v", tc.before, size, got.display, got.res)
+			}
+		}
+	}
+}
+
+func TestRedrawColumnUsesDisplayCells(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		back int
+		done bool
+	}{
+		{"中文", 4, true},
+		{"中文", 3, false},
+		{"e\u0301", 1, true},
+		{"\t", 1, false},
+	} {
+		before := fmt.Sprintf("\x1b[7;1H%s\x1b[%dD\x1b[A", tc.text, tc.back)
+		stream := []byte(before + marker(42) + "\r\n")
+		for size := 1; size <= len(stream); size++ {
+			got := feedChunks(stream, func(int) int { return size }, 100)
+			want := string(stream)
+			if tc.done {
+				want = before
+			}
+			if got.res.Done != tc.done || got.display != want || tc.done && (got.res.ExitCode != 42 || got.res.Output != tc.text) {
+				t.Fatalf("before %q, chunk %d: display=%q result=%+v", before, size, got.display, got.res)
+			}
+		}
+	}
+}
+
+func TestVerticalMoveKeepsNonFirstColumn(t *testing.T) {
+	for _, move := range []string{
+		"\x1b[8;9H\x1b[A",
+		"\x1b[8;9H\x1b[2K\x1b[22d",
+		"\x1b[9G\x1b[B",
+		"\x1b[5;1H\x1b[3C\x1b[A",
+	} {
+		before := move + marker(0) + "\r\n\x1b[9;1H"
+		stream := []byte(before + marker(42) + "\r\n")
+		for size := 1; size <= len(stream); size++ {
+			got := feedChunks(stream, func(int) int { return size }, 100)
+			if !got.res.Done || got.res.ExitCode != 42 || got.display != before {
+				t.Fatalf("move %q, chunk %d: display=%q result=%+v", move, size, got.display, got.res)
 			}
 		}
 	}
