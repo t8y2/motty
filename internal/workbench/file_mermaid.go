@@ -54,6 +54,7 @@ var mermaidBitmaps atomic.Uint64
 // mermaidDiagram is one block's rendering, keyed by its source, theme and
 // scale.
 type mermaidDiagram struct {
+	key     string
 	pending bool
 	failed  bool
 	bitmap  gfx.Bitmap
@@ -89,6 +90,10 @@ type mermaidDiagrams struct {
 	// end of shown is a block no layout asked for yet, drawn at once.
 	slot  int
 	shown []*mermaidDiagram
+	// sources is the source each slot showed last: a slot keeps its picture
+	// only for an edit of that source, not for another block that moved
+	// into its place.
+	sources []string
 	// layout counts layouts; wanted holds the edited sources waiting for the
 	// quiet timer, with the layout that asked, so only what the last layout
 	// still shows is drawn. quiet is the timer's generation: a newer edit
@@ -114,7 +119,7 @@ func (m *mermaidDiagrams) prepare(owner *State, doc string, scale float32, done 
 		// A picture of the old look, or of another document, is not kept: the
 		// new one is drawn at once.
 		m.version++
-		m.shown = m.shown[:0]
+		m.shown, m.sources = m.shown[:0], m.sources[:0]
 		clear(m.wanted)
 	}
 	m.slot = 0
@@ -139,7 +144,7 @@ func (m *mermaidDiagrams) codeImage(language, code string) (gfx.Bitmap, float32,
 	}
 	m.slot++
 	var previous *mermaidDiagram
-	if slot < len(m.shown) {
+	if slot < len(m.shown) && mermaidEdited(m.sources[slot], code) {
 		previous = m.shown[slot]
 	}
 	key := mermaidKey(code, m.dark, m.scale)
@@ -162,26 +167,60 @@ func (m *mermaidDiagrams) codeImage(language, code string) (gfx.Bitmap, float32,
 		diagram = m.start(key, code)
 	}
 	if diagram.failed {
-		m.show(slot, nil)
+		m.show(slot, nil, code)
 		return gfx.Bitmap{}, 0, false
 	}
 	if diagram.pending {
 		if previous != nil {
 			return previous.bitmap, previous.scale, true
 		}
-		m.show(slot, nil)
+		m.show(slot, nil, code)
 		return gfx.Bitmap{}, 0, false
 	}
-	m.show(slot, diagram)
+	m.show(slot, diagram, code)
 	return diagram.bitmap, diagram.scale, true
 }
 
-// show records the picture slot shows, nil for its code.
-func (m *mermaidDiagrams) show(slot int, diagram *mermaidDiagram) {
+// show records the picture slot shows, nil for its code, and the source it
+// shows. A finished picture the slot no longer shows, and no other slot
+// shows, is dropped from the cache: editing a diagram leaves one picture per
+// quiet pause, each as large as the diagram.
+func (m *mermaidDiagrams) show(slot int, diagram *mermaidDiagram, code string) {
 	for len(m.shown) <= slot {
 		m.shown = append(m.shown, nil)
+		m.sources = append(m.sources, "")
 	}
-	m.shown[slot] = diagram
+	old := m.shown[slot]
+	m.shown[slot], m.sources[slot] = diagram, code
+	if old == nil || old == diagram || old.pending {
+		return
+	}
+	for _, d := range m.shown {
+		if d == old {
+			return
+		}
+	}
+	if m.diagrams[old.key] == old {
+		delete(m.diagrams, old.key)
+	}
+}
+
+// mermaidEdited reports whether code reads as an edit of was rather than a
+// different block: most of the shorter source survives at its start and end.
+func mermaidEdited(was, code string) bool {
+	n := min(len(was), len(code))
+	if n == 0 {
+		return false
+	}
+	prefix := 0
+	for prefix < n && was[prefix] == code[prefix] {
+		prefix++
+	}
+	suffix := 0
+	for suffix < n-prefix && was[len(was)-1-suffix] == code[len(code)-1-suffix] {
+		suffix++
+	}
+	return 2*(prefix+suffix) >= n
 }
 
 // start caches a pending diagram for key and renders it.
@@ -205,7 +244,7 @@ func (m *mermaidDiagrams) start(key, code string) *mermaidDiagram {
 			}
 		}
 	}
-	diagram := &mermaidDiagram{pending: true}
+	diagram := &mermaidDiagram{key: key, pending: true}
 	m.diagrams[key] = diagram
 	m.render(diagram, code, m.dark, m.scale)
 	return diagram
@@ -310,7 +349,14 @@ func renderMermaidBitmap(code string, dark bool, scale float32) (bitmap gfx.Bitm
 			return gfx.Bitmap{}, fmt.Errorf("mermaid: %.0fx%.0f at %gx is too large", w, h, scale)
 		}
 	}
-	shapes, err := raster.RasterizeSVG(mermaidTextRe.ReplaceAll(svg, nil), float64(scale))
+	// go-mermaid draws the labels its embedded font covers, shrunk to the
+	// width layout reserved for them; the others are drawn here.
+	shapes, err := raster.RasterizeSVG(mermaidTextRe.ReplaceAllFunc(svg, func(text []byte) []byte {
+		if mermaidOwnText(string(text)) {
+			return nil
+		}
+		return text
+	}), float64(scale))
 	if err != nil {
 		return gfx.Bitmap{}, err
 	}
@@ -348,6 +394,18 @@ var (
 // drawMermaidLabels draws the SVG's text elements over the rasterized shapes.
 // Text after the content group's translate is moved by it, as go-mermaid's own
 // rasterizer does.
+// mermaidOwnText reports whether a label has characters go-mermaid's
+// embedded Latin font lacks, such as Chinese, Japanese or Korean, so Motty
+// draws it with a system font.
+func mermaidOwnText(text string) bool {
+	for _, r := range text {
+		if r >= 0x2E80 {
+			return true
+		}
+	}
+	return false
+}
+
 func drawMermaidLabels(img *image.RGBA, svg string, scale float64) {
 	fonts := mermaidLabelFonts()
 	if fonts.latin == nil {
@@ -364,6 +422,9 @@ func drawMermaidLabels(img *image.RGBA, svg string, scale float64) {
 		group = loc[0]
 	}
 	for _, loc := range mermaidLabelRe.FindAllStringSubmatchIndex(svg, -1) {
+		if !mermaidOwnText(svg[loc[0]:loc[1]]) {
+			continue
+		}
 		ox, oy := 0.0, 0.0
 		if group >= 0 && loc[0] > group {
 			ox, oy = gx, gy

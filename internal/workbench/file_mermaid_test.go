@@ -105,8 +105,27 @@ func TestMermaidDiagramsDrawAnEditedBlockOnceItIsQuiet(t *testing.T) {
 	if !ok || id == shown {
 		t.Fatalf("after the quiet wait the block shows %d (ok %v), want a new picture", id, ok)
 	}
-	if len(diagrams.diagrams) != 2 {
-		t.Fatalf("%d diagrams cached: only the last keystroke's source should have been drawn", len(diagrams.diagrams))
+	if len(diagrams.diagrams) != 1 {
+		t.Fatalf("%d diagrams cached: only the last keystroke's source should have been drawn, and the picture it replaced dropped", len(diagrams.diagrams))
+	}
+	// A new block above takes the first slot: it is not an edit of the
+	// diagram there, so it shows as code, not that diagram.
+	diagrams.prepare(state, "", 1, func() { done++ })
+	if bitmap, _, ok := diagrams.hook("mermaid", "g"); ok {
+		t.Fatalf("a new block showed picture %d of the block it moved down", bitmap.ID)
+	}
+}
+
+func TestMermaidEdited(t *testing.T) {
+	if !mermaidEdited("flowchart LR\n  A --> B\n", "flowchart LR\n  A --> B\n  B") || mermaidEdited("flowchart LR\n  A --> B\n", "g") ||
+		mermaidEdited("flowchart LR\n  A --> B\n", "sequenceDiagram\n  Alice->>Bob: hi\n") {
+		t.Fatal("edit detection")
+	}
+}
+
+func TestMermaidOwnText(t *testing.T) {
+	if mermaidOwnText(`<text x="1">Initialize configuration</text>`) || !mermaidOwnText(`<text x="1">初始化</text>`) {
+		t.Fatal("label font choice")
 	}
 }
 
