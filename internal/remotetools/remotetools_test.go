@@ -444,6 +444,51 @@ func TestContainerCustomShellCommand(t *testing.T) {
 	}
 }
 
+func TestContainerShellUsesResolvedEnginePath(t *testing.T) {
+	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
+	for _, tc := range []struct {
+		name        string
+		system      string
+		program     string
+		runtime     Runtime
+		wrapContext bool
+		wantPrefix  string
+	}{
+		{"docker_usr_local_bin", "linux", "/usr/local/bin/docker", RuntimeDocker, false, "/usr/local/bin/docker exec -it "},
+		{"docker_homebrew_with_context_runner", "darwin", "/opt/homebrew/bin/docker", RuntimeDocker, true, "/opt/homebrew/bin/docker exec -it "},
+		{"podman_usr_local_bin", "linux", "/usr/local/bin/podman", RuntimePodman, false, "/usr/local/bin/podman exec -it "},
+		{"nerdctl_k8s_usr_local_bin", "linux", "/usr/local/bin/nerdctl", RuntimeContainerdK8s, false, "/usr/local/bin/nerdctl --namespace k8s.io exec -it "},
+		{"crictl_kube_bin", "linux", "/opt/kube/bin/crictl", RuntimeContainerdCRI, false, "/opt/kube/bin/crictl exec -it "},
+		{"windows_keeps_runtime_command", "windows", "docker", RuntimeDocker, false, "docker exec -it "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var runner Runner = &engineRunner{
+				Runner:  &shellProbeRunner{},
+				system:  tc.system,
+				runtime: tc.runtime,
+				program: tc.program,
+			}
+			if tc.wrapContext {
+				runner = ForContext(runner, "colima")
+			}
+			got, err := ShellCommand(context.Background(), runner, tc.runtime, full)
+			if err != nil {
+				t.Fatalf("ShellCommand: %v", err)
+			}
+			if !strings.HasPrefix(got, tc.wantPrefix+full+" ") {
+				t.Fatalf("ShellCommand = %q, want prefix %q", got, tc.wantPrefix+full+" ")
+			}
+			custom, err := CustomShellCommand(context.Background(), runner, tc.runtime, full, "bash -l")
+			if err != nil {
+				t.Fatalf("CustomShellCommand: %v", err)
+			}
+			if !strings.HasPrefix(custom, tc.wantPrefix+full+" bash -l") {
+				t.Fatalf("CustomShellCommand = %q, want prefix %q", custom, tc.wantPrefix+full+" bash -l")
+			}
+		})
+	}
+}
+
 func TestContainerShellLocaleDetectionAndValidation(t *testing.T) {
 	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
 	for _, tc := range []struct {
