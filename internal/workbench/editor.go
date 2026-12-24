@@ -176,9 +176,13 @@ type hostEditor struct {
 	// desktop shell; bastion hosts carry one-time SSO credentials in it.
 	alternateShell text.Editor
 
-	wslDistro                         string
-	wslUseUser, wslNoGUI              bool
-	wslUser, wslDirectory, wslCommand text.Editor
+	wslDistro                                 string
+	wslUseUser, wslNoGUI                      bool
+	wslUser, startupDirectory, startupCommand text.Editor
+	// localShell is the shell choice of a local shell host, or empty for the
+	// settings' default local shell. startupDirectory and startupCommand are
+	// shared with WSL hosts: one startup folder and one command after start.
+	localShell string
 
 	protocol hostProtocol
 	// terminal is an SSH host's terminal transport: SSH itself or mosh.
@@ -368,7 +372,20 @@ func (editor *hostEditor) portNumber() (uint16, bool) {
 // machine under another account, or reached through a bastion under another name,
 // is a different host, and so is the same server filed in a second group.
 func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.Messages) string {
-	if editor.protocol != protocolWSL && (editor.value(fieldAddress) == "" || editor.protocol == protocolWeb && strings.TrimSpace(editor.value(fieldAddress)) == "") {
+	if editor.protocol == protocolLocal {
+		if !validEndpoint(protocolLocal, strings.TrimSpace(editor.localShell)) {
+			return messages.LocalShell.ErrShell
+		}
+		if !validLocalHostDirectory(strings.TrimSpace(editor.startupDirectory.String())) {
+			editor.advancedOpen = true
+			return messages.LocalShell.ErrDirectory
+		}
+		if !validSingleLineCommand(editor.startupCommand.String()) {
+			editor.advancedOpen = true
+			return messages.SettingsLocalStartupInvalid
+		}
+	}
+	if editor.protocol != protocolWSL && editor.protocol != protocolLocal && (editor.value(fieldAddress) == "" || editor.protocol == protocolWeb && strings.TrimSpace(editor.value(fieldAddress)) == "") {
 		if editor.protocol == protocolSerial {
 			return messages.ErrDeviceRequired
 		}
@@ -385,11 +402,11 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 		if editor.wslUseUser && (user == "" || !validWSLUser(user)) {
 			return messages.WSL.ErrUser
 		}
-		if !validWSLDirectory(editor.wslDirectory.String()) {
+		if !validWSLDirectory(editor.startupDirectory.String()) {
 			editor.advancedOpen = true
 			return messages.WSL.ErrDirectory
 		}
-		if !validSingleLineCommand(editor.wslCommand.String()) {
+		if !validSingleLineCommand(editor.startupCommand.String()) {
 			editor.advancedOpen = true
 			return messages.SettingsLocalStartupInvalid
 		}
@@ -408,6 +425,8 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 		if _, err := serial.ParseLine(editor.value(fieldPort), editor.flow); err != nil {
 			return messages.Tools.ErrSerialLine
 		}
+	} else if editor.protocol == protocolLocal {
+		// A local shell host has no network port.
 	} else if _, ok := editor.portNumber(); !ok {
 		return messages.ErrPortInvalid
 	}
@@ -616,7 +635,8 @@ func (editor *hostEditor) load(host Host) {
 	}
 	editor.label.Insert(host.Label)
 	editor.loadWSL(host)
-	if !host.isWSL() {
+	editor.loadLocalHost(host)
+	if !host.isWSL() && !host.isLocalShell() {
 		editor.address.Insert(host.Address)
 		editor.user.Insert(host.User)
 	}
@@ -666,7 +686,7 @@ func (editor *hostEditor) load(host Host) {
 		editor.ports = serialPorts()
 		return
 	}
-	if host.isWeb() {
+	if host.isWeb() || host.isLocalShell() {
 		return
 	}
 	editor.port.Insert(strconv.Itoa(int(host.Port)))
@@ -679,15 +699,30 @@ func (editor *hostEditor) load(host Host) {
 
 func (editor *hostEditor) loadWSL(host Host) {
 	editor.wslDistro, editor.wslUseUser, editor.wslNoGUI = "", false, false
-	editor.wslUser, editor.wslDirectory, editor.wslCommand = text.Editor{}, text.Editor{}, text.Editor{}
+	editor.wslUser = text.Editor{}
 	if !host.isWSL() {
 		return
 	}
 	editor.wslDistro, editor.wslUseUser, editor.wslNoGUI = host.Address, host.User != "", host.WSLNoGUI
 	editor.wslUser.Insert(host.User)
-	editor.wslDirectory.Insert(host.WSLDirectory)
-	editor.wslCommand.Insert(host.LoginCommand)
 	editor.advancedOpen = host.WSLDirectory != "" || host.LoginCommand != "" || host.WSLNoGUI || host.NoHistory || host.AutoRecord
+}
+
+// loadLocalHost fills the shell, startup folder and startup command of a local
+// shell host; a WSL host uses the same folder and command fields.
+func (editor *hostEditor) loadLocalHost(host Host) {
+	editor.localShell = ""
+	editor.startupDirectory, editor.startupCommand = text.Editor{}, text.Editor{}
+	switch {
+	case host.isWSL():
+		editor.startupDirectory.Insert(host.WSLDirectory)
+		editor.startupCommand.Insert(host.LoginCommand)
+	case host.isLocalShell():
+		editor.localShell = host.Address
+		editor.startupDirectory.Insert(host.LocalDirectory)
+		editor.startupCommand.Insert(host.LoginCommand)
+		editor.advancedOpen = host.LocalDirectory != "" || host.LoginCommand != "" || host.NoHistory || host.AutoRecord
+	}
 }
 
 // host builds the host the form currently describes.
@@ -716,8 +751,12 @@ func (editor *hostEditor) host(id uint32) Host {
 		if editor.wslUseUser {
 			host.User = strings.TrimSpace(editor.wslUser.String())
 		}
-		host.WSLDirectory, host.WSLNoGUI = editor.wslDirectory.String(), editor.wslNoGUI
-		host.LoginCommand, host.NoHistory, host.AutoRecord = strings.TrimSpace(editor.wslCommand.String()), editor.noHistory, editor.autoRecord
+		host.WSLDirectory, host.WSLNoGUI = editor.startupDirectory.String(), editor.wslNoGUI
+		host.LoginCommand, host.NoHistory, host.AutoRecord = strings.TrimSpace(editor.startupCommand.String()), editor.noHistory, editor.autoRecord
+	} else if editor.protocol == protocolLocal {
+		host.Address, host.User = strings.TrimSpace(editor.localShell), ""
+		host.LocalDirectory = strings.TrimSpace(editor.startupDirectory.String())
+		host.LoginCommand, host.NoHistory, host.AutoRecord = strings.TrimSpace(editor.startupCommand.String()), editor.noHistory, editor.autoRecord
 	} else if editor.protocol == protocolSerial {
 		host.Line, _ = serial.ParseLine(editor.value(fieldPort), editor.flow)
 	} else if editor.protocol == protocolWeb {
@@ -814,7 +853,7 @@ func (editor *hostEditor) host(id uint32) Host {
 	if editor.protocol == protocolADB {
 		host.AutoMirror = editor.autoMirror
 	}
-	if editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !host.isWSL() {
+	if editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && editor.protocol != protocolLocal && !host.isWSL() {
 		host.Proxy = cloneOutboundProxy(editor.proxy)
 		host.ProxyProfile, host.ProxyBypass = editor.proxyProfile, editor.proxyBypass
 	}
@@ -854,6 +893,7 @@ func (editor *hostEditor) reset() {
 	editor.expect = expectDraft{}
 	editor.cancelADBScan()
 	editor.loadWSL(Host{})
+	editor.loadLocalHost(Host{})
 	editor.sshDefaults, editor.sshOverrides = nil, sshOverrides{}
 	editor.defaultSSHUsername = ""
 	editor.form = hostFormScroll{}
@@ -928,7 +968,7 @@ func (editor *hostEditor) defaultPortText(protocol hostProtocol) string {
 	if protocol == protocolSerial {
 		return serial.Default.String()
 	}
-	if protocol == protocolADB || protocol == protocolWeb {
+	if protocol == protocolADB || protocol == protocolWeb || protocol == protocolLocal {
 		return ""
 	}
 	return strconv.Itoa(int(editor.protocolPort(protocol)))

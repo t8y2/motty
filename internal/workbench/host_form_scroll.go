@@ -44,10 +44,13 @@ type hostFormScroll struct {
 	localStartField, remoteStartField                                dialogField
 	sharedFolderField                                                dialogField
 	alternateShellField                                              dialogField
-	wslUserField, wslDirectoryField, wslCommandField                 dialogField
+	wslUserField, startupDirectoryField, startupCommandField         dialogField
 	wslDistroField                                                   ui.FormFieldState
 	wslDistroBox                                                     ui.Box
 	wslDistroChoices                                                 []string
+	localShellField                                                  ui.FormFieldState
+	localShellBox                                                    ui.Box
+	localShellChoices                                                []string
 	// authField and portsField are the page form fields of the authentication
 	// choice and the detected serial ports; authBox is the choice itself, kept
 	// for the form's tab ring.

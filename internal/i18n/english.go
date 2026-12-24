@@ -3083,6 +3083,7 @@ var englishTools = ToolsMessages{
 	FTPPlaintext:           "Usernames, passwords and files will be sent in cleartext.",
 	ProtocolADB:            "ADB",
 	ProtocolWeb:            "Web",
+	ProtocolLocal:          "Local shell",
 	ProtocolMosh:           "Mosh",
 	MoshHint:               "Mosh keeps the session through network changes. It needs mosh-server on this host and a direct UDP path; the file panel, forwarding and shell integration are unavailable.",
 	ErrMoshEncoding:        "Mosh needs a UTF-8 shell encoding.",

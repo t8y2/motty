@@ -673,6 +673,8 @@ func protocolHostProtocol(protocol string) hostProtocol {
 		return protocolSPICE
 	case "wsl":
 		return protocolWSL
+	case "local":
+		return protocolLocal
 	case "adb":
 		return protocolADB
 	case "web":

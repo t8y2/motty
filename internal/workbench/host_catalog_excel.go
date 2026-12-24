@@ -249,6 +249,8 @@ func hostSheetProtocolOf(host Host) string {
 		return "spice"
 	case protocolWSL:
 		return "wsl"
+	case protocolLocal:
+		return "local"
 	case protocolADB:
 		return "adb"
 	case protocolWeb:
@@ -285,6 +287,8 @@ func hostSheetTransport(name string) (savedTransport, bool) {
 		return savedTransport{Protocol: "spice"}, true
 	case "wsl":
 		return savedTransport{Protocol: "wsl"}, true
+	case "local":
+		return savedTransport{Protocol: "local"}, true
 	case "adb":
 		return savedTransport{Protocol: "adb"}, true
 	case "web":
@@ -468,9 +472,10 @@ func (state *State) readHostCatalogWorkbook(data []byte) (hostCatalogExcelImport
 			// The host form names a host after its address when none is given.
 			name = address
 		}
-		// A WSL host with no distribution runs the default one, so its address
-		// may be blank; every other connection names where it connects.
-		if address == "" && (name == "" || transport.Protocol != "wsl") {
+		// A WSL host with no distribution, or a local shell host with the
+		// default shell, may leave its address blank; every other connection
+		// names where it connects.
+		if address == "" && (name == "" || transport.Protocol != "wsl" && transport.Protocol != "local") {
 			skip(row.Number, m.HostCatalogExcelNoAddress)
 			continue
 		}

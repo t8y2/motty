@@ -56,6 +56,10 @@ type Host struct {
 	// account. Both may be empty to use WSL's defaults.
 	WSLDirectory string
 	WSLNoGUI     bool
+	// A local shell host uses Address for the shell program (empty starts the
+	// shell chosen in Settings) and LocalDirectory for its startup folder.
+	// LoginCommand runs in each new shell once it is ready for input.
+	LocalDirectory string
 	// Algo, when set, replaces the default SSH algorithms for this host. Nil is
 	// the default, so a host that never asked costs one pointer.
 	Algo *hostAlgo
@@ -280,6 +284,9 @@ type reuseHostPolicy struct {
 	wslDirectory      string
 	wslNoGUI          bool
 	wslCommand        string
+	localAddress      string
+	localDirectory    string
+	localCommand      string
 	viaSSH            bool
 	clipboard         bool
 	reconnectOnResize bool
@@ -316,6 +323,9 @@ func reusePolicyFor(host Host) reuseHostPolicy {
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
 	if host.isWSL() {
 		policy.wslDirectory, policy.wslNoGUI, policy.wslCommand = host.WSLDirectory, host.WSLNoGUI, host.LoginCommand
+	}
+	if host.isLocalShell() {
+		policy.localAddress, policy.localDirectory, policy.localCommand = localStartupKey(host.Address), localStartupKey(host.LocalDirectory), host.LoginCommand
 	}
 	return policy
 }

@@ -121,8 +121,9 @@ type Messages struct {
 	// SSHSync holds the texts of the sync with the OpenSSH config; see ssh_sync.go.
 	SSHSync SSHSyncMessages
 	// Desktop holds the remote-desktop tabs' texts; see desktop.go.
-	Desktop DesktopMessages
-	WSL     WSLMessages
+	Desktop    DesktopMessages
+	WSL        WSLMessages
+	LocalShell LocalShellMessages
 	// About holds the About page's texts; see about.go.
 	About AboutMessages
 
@@ -1896,7 +1897,7 @@ func For(language Language) Messages {
 		messages.History = chineseHistory
 		messages.Completion = chineseCompletion
 		messages.SSHSync = chineseSSHSync
-		messages.Desktop, messages.WSL = chineseDesktop, chineseWSL
+		messages.Desktop, messages.WSL, messages.LocalShell = chineseDesktop, chineseWSL, chineseLocalShell
 		messages.About = chineseAbout
 		return messages
 	case TraditionalChinese:
@@ -1913,7 +1914,7 @@ func For(language Language) Messages {
 		messages.History = traditionalHistory
 		messages.Completion = traditionalCompletion
 		messages.SSHSync = traditionalSSHSync
-		messages.Desktop, messages.WSL = traditionalDesktop, traditionalWSL
+		messages.Desktop, messages.WSL, messages.LocalShell = traditionalDesktop, traditionalWSL, traditionalLocalShell
 		messages.About = traditionalAbout
 		return messages
 	default:
@@ -1930,7 +1931,7 @@ func For(language Language) Messages {
 		messages.History = englishHistory
 		messages.Completion = englishCompletion
 		messages.SSHSync = englishSSHSync
-		messages.Desktop, messages.WSL = englishDesktop, englishWSL
+		messages.Desktop, messages.WSL, messages.LocalShell = englishDesktop, englishWSL, englishLocalShell
 		messages.About = englishAbout
 		return messages
 	}

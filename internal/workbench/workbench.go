@@ -2249,14 +2249,16 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitDialogOTP && state.editor.protocol.supportsPasswordTOTP() {
 			return &state.editor.otp
 		}
-		if state.editor.protocol == protocolWSL {
+		if state.editor.protocol == protocolWSL || state.editor.protocol == protocolLocal {
 			switch hit {
 			case hitDialogWSLUser:
-				return &state.editor.wslUser
-			case hitDialogWSLDirectory:
-				return &state.editor.wslDirectory
-			case hitDialogWSLCommand:
-				return &state.editor.wslCommand
+				if state.editor.protocol == protocolWSL {
+					return &state.editor.wslUser
+				}
+			case hitDialogStartupDirectory:
+				return &state.editor.startupDirectory
+			case hitDialogStartupCommand:
+				return &state.editor.startupCommand
 			}
 		}
 	case modalMoveHostGroup:
@@ -3489,7 +3491,7 @@ func (state *State) clickHostDialog(id gfx.ID) {
 	case hitDialogTest:
 		state.startHostTest()
 	case hitHostProxyConfigure:
-		if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL {
+		if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL && state.editor.protocol != protocolLocal {
 			state.openHostProxyDialog()
 		}
 	case hitHostJumpConfigure:

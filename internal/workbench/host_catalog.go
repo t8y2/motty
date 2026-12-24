@@ -234,14 +234,16 @@ type hostMerge struct {
 // it so that a host the user keeps in two groups stays two hosts, while the same
 // host added on two devices, filed alike, still folds to one.
 type mergeKey struct {
-	protocol uint8
-	terminal uint8
-	address  string
-	user     string
-	port     uint16
-	viaSSH   bool
-	label    string
-	group    string
+	protocol       uint8
+	terminal       uint8
+	address        string
+	user           string
+	port           uint16
+	viaSSH         bool
+	localDirectory string
+	localCommand   string
+	label          string
+	group          string
 }
 
 func mergeKeyOf(host Host) mergeKey {
@@ -251,6 +253,10 @@ func mergeKeyOf(host Host) mergeKey {
 	}
 	if host.Protocol != protocolSerial {
 		key.user, key.port, key.viaSSH = host.User, host.Port, host.ViaSSH
+	}
+	if host.isLocalShell() {
+		key.address, key.user, key.port, key.viaSSH = localStartupKey(host.Address), "", 0, false
+		key.localDirectory, key.localCommand = localStartupKey(host.LocalDirectory), host.LoginCommand
 	}
 	return key
 }

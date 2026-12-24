@@ -3082,6 +3082,7 @@ var traditionalTools = ToolsMessages{
 	FTPPlaintext:           "使用者名稱、密碼和檔案將以明文傳輸。",
 	ProtocolADB:            "ADB",
 	ProtocolWeb:            "網頁",
+	ProtocolLocal:          "本機 Shell",
 	ProtocolMosh:           "Mosh",
 	MoshHint:               "Mosh 在網路切換後保持工作階段。需要主機安裝 mosh-server 且 UDP 可直達；檔案面板、連接埠轉發和 shell 整合不可用。",
 	ErrMoshEncoding:        "Mosh 需要 UTF-8 編碼的 shell。",

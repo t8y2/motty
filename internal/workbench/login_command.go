@@ -1137,7 +1137,11 @@ func (t *terminal) armInitialization(state *State, session *Session) {
 			command := session.localLaunchCommand
 			session.localLaunchCommand = ""
 			if command == "" {
-				command = state.localStartupCommand(local.shell)
+				if session.host.isLocalShell() && session.host.LoginCommand != "" {
+					command = session.host.LoginCommand
+				} else {
+					command = state.localStartupCommand(local.shell)
+				}
 			}
 			t.login.armLocal(command)
 		}

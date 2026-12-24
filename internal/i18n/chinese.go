@@ -3083,6 +3083,7 @@ var chineseTools = ToolsMessages{
 	FTPPlaintext:           "用户名、密码和文件将以明文传输。",
 	ProtocolADB:            "ADB",
 	ProtocolWeb:            "网页",
+	ProtocolLocal:          "本地 Shell",
 	ProtocolMosh:           "Mosh",
 	MoshHint:               "Mosh 在网络切换后保持会话。需要主机安装 mosh-server 且 UDP 可直达；文件面板、端口转发和 shell 集成不可用。",
 	ErrMoshEncoding:        "Mosh 需要 UTF-8 编码的 shell。",
