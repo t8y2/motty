@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,5 +140,72 @@ func TestTerminalFindWithoutWrapResumesAfterNewMatch(t *testing.T) {
 	}
 	if last := state.fileNotices.items[len(state.fileNotices.items)-1]; last.detail != state.messages.TerminalFindFirstHint {
 		t.Fatalf("previous past first notices = %+v", state.fileNotices.items)
+	}
+}
+
+func TestTerminalFindCountSlotFitsLongLabels(t *testing.T) {
+	var canvas gfx.Canvas
+	zh := i18n.For(i18n.Chinese)
+	zhTW := i18n.For(i18n.TraditionalChinese)
+	en := i18n.For(i18n.English)
+	labels := []string{
+		fmt.Sprintf(zh.TerminalFindCountFmt, 8, 250),
+		fmt.Sprintf(zh.TerminalFindTruncatedFmt, 1000, 1000),
+		zh.TerminalFindNoMatches,
+		zh.TerminalFindInvalidRegex,
+		fmt.Sprintf(zhTW.TerminalFindTruncatedFmt, 1000, 1000),
+		zhTW.TerminalFindInvalidRegex,
+		fmt.Sprintf(en.TerminalFindCountFmt, 8, 250),
+		fmt.Sprintf(en.TerminalFindTruncatedFmt, 1000, 1000),
+		en.TerminalFindNoMatches,
+		en.TerminalFindInvalidRegex,
+	}
+	for _, label := range labels {
+		textWidth := canvas.TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium)
+		slotWidth := terminalFindCountSlotWidth(&canvas, label, 800)
+		if slotWidth < terminalFindCountWidth {
+			t.Fatalf("%q slotWidth = %.1f, want >= %.1f", label, slotWidth, terminalFindCountWidth)
+		}
+		if slotWidth < textWidth+terminalFindCountPad {
+			t.Fatalf("%q slotWidth = %.1f, want >= %.1f (text %.1f + pad %.1f)", label, slotWidth, textWidth+terminalFindCountPad, textWidth, terminalFindCountPad)
+		}
+		if got, want := terminalFindControlsWidth(slotWidth), slotWidth+terminalFindButtonsWidth; got != want {
+			t.Fatalf("%q controlsWidth = %.1f, want %.1f", label, got, want)
+		}
+		if got := elide(&canvas, label, metrics.FontSizeS, gfx.WeightMedium, slotWidth-terminalFindCountPad); got != label {
+			t.Fatalf("%q elided unexpectedly on wide bar to %q", label, got)
+		}
+	}
+	if got := terminalFindCountSlotWidth(&canvas, "", 800); got != terminalFindCountWidth {
+		t.Fatalf("empty count slotWidth = %.1f, want %.1f", got, terminalFindCountWidth)
+	}
+
+	// At minimum bar width (360px), long labels must stay capped so the query
+	// input keeps at least terminalFindQueryMinWidth and paint with ellipsis.
+	longLabel := en.TerminalFindInvalidRegex
+	narrowSlot := terminalFindCountSlotWidth(&canvas, longLabel, terminalFindMinWidth)
+	if narrowSlot != terminalFindCountWidth {
+		t.Fatalf("narrow slotWidth = %.1f, want %.1f", narrowSlot, terminalFindCountWidth)
+	}
+	if remaining := terminalFindMinWidth - terminalFindControlsWidth(narrowSlot); remaining < terminalFindQueryMinWidth {
+		t.Fatalf("narrow bar leaves %.1fpx for query, want >= %.1fpx", remaining, terminalFindQueryMinWidth)
+	}
+	elided := elide(&canvas, longLabel, metrics.FontSizeS, gfx.WeightMedium, narrowSlot-terminalFindCountPad)
+	if !strings.HasSuffix(elided, "…") {
+		t.Fatalf("narrow elided label = %q, want ellipsis suffix", elided)
+	}
+	if got := canvas.TextWidthWeight(elided, metrics.FontSizeS, gfx.WeightMedium); got > narrowSlot-terminalFindCountPad+0.5 {
+		t.Fatalf("narrow elided width = %.1f, want <= %.1f", got, narrowSlot-terminalFindCountPad)
+	}
+
+	// At a medium split width (420px), the truncated Chinese count fits in full
+	// while the very long English regex error is capped and elided.
+	zhTruncated := fmt.Sprintf(zh.TerminalFindTruncatedFmt, 1000, 1000)
+	mediumSlot := terminalFindCountSlotWidth(&canvas, zhTruncated, 420)
+	if got := elide(&canvas, zhTruncated, metrics.FontSizeS, gfx.WeightMedium, mediumSlot-terminalFindCountPad); got != zhTruncated {
+		t.Fatalf("medium bar elided %q to %q", zhTruncated, got)
+	}
+	if got := terminalFindCountSlotWidth(&canvas, longLabel, 420); got > 420-terminalFindButtonsWidth-terminalFindQueryMinWidth {
+		t.Fatalf("medium bar long label slotWidth = %.1f leaves less than %.1fpx for query", got, terminalFindQueryMinWidth)
 	}
 }
