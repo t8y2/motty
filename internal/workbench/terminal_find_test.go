@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -138,5 +139,40 @@ func TestTerminalFindWithoutWrapResumesAfterNewMatch(t *testing.T) {
 	}
 	if last := state.fileNotices.items[len(state.fileNotices.items)-1]; last.detail != state.messages.TerminalFindFirstHint {
 		t.Fatalf("previous past first notices = %+v", state.fileNotices.items)
+	}
+}
+
+func TestTerminalFindCountSlotFitsLongLabels(t *testing.T) {
+	var canvas gfx.Canvas
+	zh := i18n.For(i18n.Chinese)
+	zhTW := i18n.For(i18n.TraditionalChinese)
+	en := i18n.For(i18n.English)
+	labels := []string{
+		fmt.Sprintf(zh.TerminalFindCountFmt, 8, 250),
+		fmt.Sprintf(zh.TerminalFindTruncatedFmt, 1000, 1000),
+		zh.TerminalFindNoMatches,
+		zh.TerminalFindInvalidRegex,
+		fmt.Sprintf(zhTW.TerminalFindTruncatedFmt, 1000, 1000),
+		zhTW.TerminalFindInvalidRegex,
+		fmt.Sprintf(en.TerminalFindCountFmt, 8, 250),
+		fmt.Sprintf(en.TerminalFindTruncatedFmt, 1000, 1000),
+		en.TerminalFindNoMatches,
+		en.TerminalFindInvalidRegex,
+	}
+	for _, label := range labels {
+		textWidth := canvas.TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium)
+		slotWidth := terminalFindCountSlotWidth(&canvas, label)
+		if slotWidth < terminalFindCountWidth {
+			t.Fatalf("%q slotWidth = %.1f, want >= %.1f", label, slotWidth, terminalFindCountWidth)
+		}
+		if slotWidth < textWidth+terminalFindCountPad {
+			t.Fatalf("%q slotWidth = %.1f, want >= %.1f (text %.1f + pad %.1f)", label, slotWidth, textWidth+terminalFindCountPad, textWidth, terminalFindCountPad)
+		}
+		if got, want := terminalFindControlsWidth(slotWidth), slotWidth+terminalFindButtonsWidth; got != want {
+			t.Fatalf("%q controlsWidth = %.1f, want %.1f", label, got, want)
+		}
+	}
+	if got := terminalFindCountSlotWidth(&canvas, ""); got != terminalFindCountWidth {
+		t.Fatalf("empty count slotWidth = %.1f, want %.1f", got, terminalFindCountWidth)
 	}
 }

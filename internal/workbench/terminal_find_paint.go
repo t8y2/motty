@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"math"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -12,14 +14,31 @@ const (
 	terminalFindButtonSize = float32(24)
 	terminalFindMinWidth   = float32(360)
 	terminalFindCountWidth = float32(64)
+	terminalFindCountPad   = float32(12)
 	// terminalFindButtonCount is the buttons at the field's end: case, whole
 	// word, regexp, history, settings, previous, next and close.
 	terminalFindButtonCount = 8
-	// terminalFindControlsWidth is what the controls at the field's right end
-	// take, with their gaps and the field's inset: the count, the buttons and
-	// the 2 px after each but the last. The field keeps its text clear of it.
-	terminalFindControlsWidth = terminalFindCountWidth + terminalFindButtonCount*terminalFindButtonSize + (terminalFindButtonCount)*2 + 8
+	// terminalFindButtonsWidth is what the buttons at the field's right end
+	// take, with their gaps and the field's inset.
+	terminalFindButtonsWidth = terminalFindButtonCount*terminalFindButtonSize + terminalFindButtonCount*2 + 8
 )
+
+// terminalFindCountSlotWidth returns the width needed to display count without
+// clipping, keeping terminalFindCountWidth as the minimum width so short counts
+// do not shift the field layout.
+func terminalFindCountSlotWidth(canvas *gfx.Canvas, count string) float32 {
+	if count == "" || canvas == nil {
+		return terminalFindCountWidth
+	}
+	measured := float32(math.Ceil(float64(canvas.TextWidthWeight(count, metrics.FontSizeS, gfx.WeightMedium))))
+	return max(terminalFindCountWidth, measured+terminalFindCountPad)
+}
+
+// terminalFindControlsWidth is what the controls at the field's right end take,
+// including the dynamic match count slot, buttons, gaps, and inset.
+func terminalFindControlsWidth(countWidth float32) float32 {
+	return countWidth + terminalFindButtonsWidth
+}
 
 // findBarSlots are the places of the find field and its count, which
 // declareFindBar lays out and paintFindBarSlots fills.
@@ -40,7 +59,8 @@ func (state *State) declareFindBar(session *Session) (slots findBarSlots) {
 		ui.Stack().Grow(1).MinWidth(terminalFindMinWidth).FillHeight().Children(func() {
 			slots.field = ui.Slot().Fill().Draw(session.term.findDraw)
 			ui.Row().Absolute().Top(0).Bottom(0).Right(4).Items(ui.Center).Children(func() {
-				slots.count = ui.Slot().Size(terminalFindCountWidth, 22).Shrink(0).MarginSides(0, 2, 0, 0)
+				countWidth := terminalFindCountSlotWidth(ui.Canvas(), find.count)
+				slots.count = ui.Slot().Size(countWidth, 22).Shrink(0).MarginSides(0, 2, 0, 0)
 				state.declareFindToggle(hitTerminalFindCase, "Aa", state.messages.TerminalFindMatchCase, find.options.MatchCase).MarginSides(0, 2, 0, 0)
 				state.declareFindToggle(hitTerminalFindWord, "W", state.messages.TerminalFindWholeWord, find.options.WholeWord).MarginSides(0, 2, 0, 0)
 				state.declareFindToggle(hitTerminalFindRegexp, ".*", state.messages.TerminalFindRegexp, find.options.Regexp).MarginSides(0, 2, 0, 0)
@@ -83,7 +103,7 @@ func (state *State) drawFindField(d *ui.DrawContext, sessionID uint32) {
 		NativeEditing: focused && value != "",
 		InlineStart:   components.InputGroupSlot{Kind: components.InputGroupSlotIcon, Icon: icons.Search},
 		// An empty addon only reserves the room the declared controls sit in.
-		InlineEnd: components.InputGroupSlot{Kind: components.InputGroupSlotText, Width: terminalFindControlsWidth},
+		InlineEnd: components.InputGroupSlot{Kind: components.InputGroupSlotText, Width: terminalFindControlsWidth(terminalFindCountSlotWidth(d.Canvas, session.term.find.count))},
 	})
 }
 
