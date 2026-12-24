@@ -1460,6 +1460,9 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 		accepted = t.writeShellInput(p)
 	}
 	if accepted {
+		if len(logical) == 1 && (logical[0] == '\r' || logical[0] == '\n' || logical[0] == 3) {
+			t.prediction.forgetInputStart()
+		}
 		if t.promptBlocks {
 			t.promptCommandInput(logical, typing && !unknown)
 		}
