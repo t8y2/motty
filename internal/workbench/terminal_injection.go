@@ -163,6 +163,103 @@ type terminalInjection struct {
 	sourcePrompt   string
 }
 
+// manualShellSwitchLine returns the command line being submitted on Enter.
+// When the user typed the line directly without editing/completion keys, the
+// tracked inputGuard prefix is used. When Tab completion, history recall, or
+// cursor movement cleared inputGuard.known, read the wrapped logical line from
+// the live screen, trimming only trailing grey shell suggestions past the
+// cursor, and strip the shell's own known prompt.
+func (t *terminal) manualShellSwitchLine() (string, bool) {
+	if t.inputGuard.known {
+		return t.inputGuard.prefix, true
+	}
+	sourcePrompt := t.knownPrompt
+	if t.injection.childDirectory && t.inputGuard.trackChild {
+		sourcePrompt = t.inputGuard.childPrompt
+	}
+	if sourcePrompt == "" || cmdhistory.PasswordPrompt(sourcePrompt) || t.screen == nil {
+		return "", false
+	}
+	screen := cmdhistory.TermScreen{Term: t.screen}
+	if screen.Alt() || screen.Scrolled() {
+		return "", false
+	}
+	x, y := screen.Cursor()
+	if x <= 0 {
+		return "", false
+	}
+	const maxRows = 8
+	first := y
+	for first > 0 && screen.Wrapped(first-1) && y-first < maxRows {
+		first--
+	}
+	last := y
+	_, rows := t.screen.Size()
+	for last+1 < rows && screen.Wrapped(last) && last-first < maxRows {
+		last++
+	}
+	// If a long PS1 itself soft-wrapped across rows, knownPrompt/childPrompt
+	// only holds the row where the prompt ended. Start from the first wrapped
+	// row that begins with sourcePrompt.
+	start := first
+	for row := first; row <= y; row++ {
+		if strings.HasPrefix(strings.TrimLeft(screen.Span(row, 0, -1, false), " "), sourcePrompt) {
+			start = row
+			break
+		}
+	}
+	type cellRef struct {
+		row, col int
+		cell     term.Cell
+	}
+	var cells []cellRef
+	cursorIdx := 0
+	for row := start; row <= last; row++ {
+		tr := t.screen.Row(row)
+		for col, c := range tr.Cells {
+			if row == y && col == x {
+				cursorIdx = len(cells)
+			}
+			cells = append(cells, cellRef{row: row, col: col, cell: c})
+		}
+		if row == y && x >= len(tr.Cells) {
+			cursorIdx = len(cells)
+		}
+	}
+	// Trim trailing blanks and grey shell suggestions, but never past the cursor
+	// so genuinely typed text styled dim/grey is preserved.
+	end := len(cells)
+	for end > cursorIdx && (cells[end-1].cell.R == 0 || cells[end-1].cell.R == ' ' || term.GreySuggestion(cells[end-1].cell)) {
+		end--
+	}
+	var line strings.Builder
+	for _, ref := range cells[:end] {
+		c := ref.cell
+		if c.Attr&term.WideTail != 0 {
+			continue
+		}
+		if c.R == 0 || c.Attr&term.Hidden != 0 {
+			line.WriteByte(' ')
+		} else {
+			line.WriteRune(c.R)
+		}
+		for _, mark := range t.screen.Row(ref.row).Marks {
+			if int(mark.Col) == ref.col && c.Attr&term.Hidden == 0 {
+				line.WriteRune(mark.R)
+			}
+		}
+	}
+	full := strings.TrimSpace(line.String())
+	if !strings.HasPrefix(full, sourcePrompt) {
+		return "", false
+	}
+	rest := strings.TrimSpace(full[len(sourcePrompt):])
+	if rest == "" {
+		return "", false
+	}
+	return rest, true
+}
+
 // noteManualShellSwitch observes only an accepted Enter on a known user
 // input line. Never infer a command from output, history or a password prompt.
 // Restrict this to interactive su forms: su -c, su -s and compound lines can
@@ -171,7 +268,7 @@ func (t *terminal) noteManualShellSwitch(line string) {
 	// A directory-only child owns its prompt without reporting command
 	// markers, so the parent's command debt is still outstanding when the
 	// user switches again. Its own prompt proves the line is a shell command.
-	childPrompt := t.injection.childDirectory && t.inputGuard.trackChild && t.inputGuard.known
+	childPrompt := t.injection.childDirectory && t.inputGuard.trackChild
 	if !t.integrated || t.folderToken == "" ||
 		(!childPrompt && (t.commandActive || t.submittedLines != 0)) ||
 		t.injection.probe.kind != shellkind.POSIX || t.screen.Modes().AltScreen {
