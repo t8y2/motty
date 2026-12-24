@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"motty/internal/ai/llm"
 	"motty/internal/ai/store"
@@ -15,7 +16,7 @@ import (
 
 func TestKiroAgentOffersOnlyMottysServer(t *testing.T) {
 	dir := t.TempDir()
-	if err := writeKiroAgent(dir, "motty_abc"); err != nil {
+	if err := writeKiroAgent(dir, "motty_abc", "http://127.0.0.1:1234/mcp"); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, ".kiro", "agents", kiroAgent+".json"))
@@ -23,10 +24,14 @@ func TestKiroAgentOffersOnlyMottysServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	var agent struct {
-		Name           string         `json:"name"`
-		Tools          []string       `json:"tools"`
-		AllowedTools   []string       `json:"allowedTools"`
-		MCPServers     map[string]any `json:"mcpServers"`
+		Name         string   `json:"name"`
+		Tools        []string `json:"tools"`
+		AllowedTools []string `json:"allowedTools"`
+		MCPServers   map[string]struct {
+			URL     string            `json:"url"`
+			Headers map[string]string `json:"headers"`
+			Timeout int               `json:"timeout"`
+		} `json:"mcpServers"`
 		IncludeMCPJSON *bool          `json:"includeMcpJson"`
 		Resources      []string       `json:"resources"`
 		Hooks          map[string]any `json:"hooks"`
@@ -37,12 +42,14 @@ func TestKiroAgentOffersOnlyMottysServer(t *testing.T) {
 	if agent.Name != kiroAgent || !slices.Equal(agent.Tools, []string{"@motty_abc"}) || !slices.Equal(agent.AllowedTools, []string{"@motty_abc"}) {
 		t.Fatalf("agent = %s", raw)
 	}
-	if len(agent.MCPServers) != 0 || agent.IncludeMCPJSON == nil || *agent.IncludeMCPJSON || len(agent.Resources) != 0 || len(agent.Hooks) != 0 {
+	server := agent.MCPServers["motty_abc"]
+	if len(agent.MCPServers) != 1 || server.URL != "http://127.0.0.1:1234/mcp" || server.Headers["Authorization"] != "Bearer ${env:"+kiroTokenEnv+"}" || server.Timeout != 900000 {
+		t.Fatalf("Motty's server = %s", raw)
+	}
+	if agent.IncludeMCPJSON == nil || *agent.IncludeMCPJSON || len(agent.Resources) != 0 || len(agent.Hooks) != 0 {
 		t.Fatalf("the agent loads more than Motty's server: %s", raw)
 	}
-	if strings.Contains(string(raw), "Bearer") {
-		t.Fatal("the agent file holds the token")
-	}
+
 }
 
 func TestKiroArgsChooseTheModelOnlyWhenOneIsPicked(t *testing.T) {
@@ -86,6 +93,18 @@ func TestKiroModelsNeverStartALogin(t *testing.T) {
 	_, err := discoverModels(t.Context(), store.KindKiroCLI, modelHelper(t, store.KindKiroCLI, "signed-out"))
 	if err == nil || err.Error() != "cli: login_required" {
 		t.Fatal(err)
+	}
+}
+
+func TestKiroModelsStopAListingThatWaitsForALogin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	timeout := kiroModelsTimeout
+	kiroModelsTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { kiroModelsTimeout = timeout })
+	start := time.Now()
+	_, err := discoverModels(t.Context(), store.KindKiroCLI, modelHelper(t, store.KindKiroCLI, "expired"))
+	if err == nil || err.Error() != "cli: login_required" || time.Since(start) > 10*time.Second {
+		t.Fatal(err, time.Since(start))
 	}
 }
 
@@ -181,8 +200,11 @@ func TestKiroACPHelper(t *testing.T) {
 	if !slices.Equal(args, []string{"acp", "--agent", kiroAgent, "--model", "chat-one"}) {
 		os.Exit(3)
 	}
-	if raw, err := os.ReadFile(filepath.Join(".kiro", "agents", kiroAgent+".json")); err != nil || !strings.Contains(string(raw), `"@motty_abc"`) {
+	if raw, err := os.ReadFile(filepath.Join(".kiro", "agents", kiroAgent+".json")); err != nil || !strings.Contains(string(raw), `"@motty_abc"`) || strings.Contains(string(raw), "TOKEN123") {
 		os.Exit(4)
+	}
+	if os.Getenv(kiroTokenEnv) != "TOKEN123" {
+		os.Exit(5)
 	}
 	out := json.NewEncoder(os.Stdout)
 	send := func(v map[string]any) {
@@ -208,17 +230,9 @@ func TestKiroACPHelper(t *testing.T) {
 				"mcpCapabilities": map[string]any{"http": true}, "promptCapabilities": map[string]any{"image": true}}}})
 		case "session/new":
 			var params struct {
-				Servers []struct {
-					Type    string `json:"type"`
-					Name    string `json:"name"`
-					Headers []struct {
-						Name  string `json:"name"`
-						Value string `json:"value"`
-					} `json:"headers"`
-				} `json:"mcpServers"`
+				Servers []any `json:"mcpServers"`
 			}
-			if json.Unmarshal(msg.Params, &params) != nil || len(params.Servers) != 1 || params.Servers[0].Type != "http" ||
-				params.Servers[0].Name != "motty_abc" || len(params.Servers[0].Headers) != 1 || params.Servers[0].Headers[0].Value != "Bearer TOKEN123" {
+			if json.Unmarshal(msg.Params, &params) != nil || params.Servers == nil || len(params.Servers) != 0 {
 				os.Exit(7)
 			}
 			agent := kiroAgent

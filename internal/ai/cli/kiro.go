@@ -26,6 +26,15 @@ const (
 
 	// kiroProtocol is the Agent Client Protocol version Motty speaks.
 	kiroProtocol = 1
+
+	// kiroTokenEnv carries the MCP token to the Kiro process; the agent file
+	// refers to it, so the token is never written to disk.
+	kiroTokenEnv = "MOTTY_KIRO_MCP_TOKEN"
+
+	// kiroToolTimeout is how long Kiro waits for one Motty tool call, in
+	// milliseconds: as long as Motty's own limit, which covers the user's
+	// approval. Kiro's default gives up after two minutes.
+	kiroToolTimeout = 15 * 60 * 1000
 )
 
 // kiroSessionID matches the session IDs Kiro prints, so a malformed one is
@@ -34,28 +43,33 @@ var kiroSessionID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
 // writeKiroAgent writes the private agent for a run in dir. Kiro reads agents
 // from the working directory's .kiro/agents, and the run's working directory is
-// dir. The agent lists only Motty's MCP server as its tools, so Kiro's own
-// shell, file, web and AWS tools are not offered to the model; Motty's tools
-// are trusted because Motty's gate decides every call. includeMcpJson keeps
-// the user's global and workspace MCP servers out, and no resources or hooks
-// are loaded.
-func writeKiroAgent(dir, server string) error {
+// dir. Motty's server is the agent's only MCP server and its only tools, so
+// Kiro's own shell, file, web and AWS tools are not offered to the model;
+// Motty's tools are trusted because Motty's gate decides every call.
+// includeMcpJson keeps the user's global and workspace MCP servers out, and no
+// resources or hooks are loaded. The server is declared here rather than over
+// ACP because only here can Kiro be told to wait as long as an approval takes.
+func writeKiroAgent(dir, server, url string) error {
 	agents := filepath.Join(dir, ".kiro", "agents")
 	if err := os.MkdirAll(agents, 0o700); err != nil {
 		return errors.New("cli: runtime_config_failed")
 	}
-	_, err := writePrivate(agents, kiroAgent+".json", kiroAgentConfig(server))
+	_, err := writePrivate(agents, kiroAgent+".json", kiroAgentConfig(server, url))
 	return err
 }
 
-func kiroAgentConfig(server string) map[string]any {
+func kiroAgentConfig(server, url string) map[string]any {
 	return map[string]any{
-		"name":           kiroAgent,
-		"description":    "MoTTY scoped assistant",
-		"prompt":         kiroPrompt,
-		"tools":          []string{"@" + server},
-		"allowedTools":   []string{"@" + server},
-		"mcpServers":     map[string]any{},
+		"name":         kiroAgent,
+		"description":  "MoTTY scoped assistant",
+		"prompt":       kiroPrompt,
+		"tools":        []string{"@" + server},
+		"allowedTools": []string{"@" + server},
+		"mcpServers": map[string]any{server: map[string]any{
+			"url":     url,
+			"headers": map[string]string{"Authorization": "Bearer ${env:" + kiroTokenEnv + "}"},
+			"timeout": kiroToolTimeout,
+		}},
 		"includeMcpJson": false,
 		"resources":      []string{},
 		"hooks":          map[string]any{},
@@ -176,8 +190,8 @@ func kiroPromptBlocks(text string, images []llm.Image) ([]map[string]any, error)
 }
 
 // runKiroACP runs one turn of input with base, the resolved kiro-cli, as an
-// ACP agent in dir, the run's private directory. Motty's MCP server is given
-// to the session as its only server. The session must come up in the private agent: if Kiro fell
+// ACP agent in dir, the run's private directory, whose private agent has
+// Motty's MCP server as its only server. The session must come up in the private agent: if Kiro fell
 // back to its default agent, its native tools would be offered, so the run
 // stops instead. The provider-side session is deleted afterwards, so the
 // conversation is not kept in the user's Kiro history.
@@ -186,13 +200,14 @@ func runKiroACP(ctx context.Context, base command, dir, model, input, server, ur
 	if err != nil {
 		return err
 	}
-	if err = writeKiroAgent(dir, server); err != nil {
+	if err = writeKiroAgent(dir, server, url); err != nil {
 		return err
 	}
 	c := base
 	c.dir = dir
 	c.input = ""
 	c.args = append(append([]string{}, base.args...), kiroArgs(model)...)
+	c.env = append(append([]string{}, base.env...), kiroTokenEnv+"="+token)
 	run := &kiroRun{wake: make(chan struct{}, 1)}
 	rpc, err := startRPC(c, run.notify, kiroServe, true)
 	if err != nil {
@@ -210,29 +225,18 @@ func runKiroACP(ctx context.Context, base command, dir, model, input, server, ur
 	var initialized struct {
 		ProtocolVersion   int `json:"protocolVersion"`
 		AgentCapabilities struct {
-			MCP struct {
-				HTTP bool `json:"http"`
-			} `json:"mcpCapabilities"`
 			Prompt struct {
 				Image bool `json:"image"`
 			} `json:"promptCapabilities"`
 		} `json:"agentCapabilities"`
 	}
-	if json.Unmarshal(raw, &initialized) != nil || initialized.ProtocolVersion != kiroProtocol || !initialized.AgentCapabilities.MCP.HTTP {
+	if json.Unmarshal(raw, &initialized) != nil || initialized.ProtocolVersion != kiroProtocol {
 		return errors.New("cli: unsupported_version")
 	}
 	if len(images) > 0 && !initialized.AgentCapabilities.Prompt.Image {
 		return errors.New("cli: images_unsupported")
 	}
-	raw, err = rpc.request(ctx, "session/new", map[string]any{
-		"cwd": c.dir,
-		"mcpServers": []map[string]any{{
-			"type":    "http",
-			"name":    server,
-			"url":     url,
-			"headers": []map[string]string{{"name": "Authorization", "value": "Bearer " + token}},
-		}},
-	})
+	raw, err = rpc.request(ctx, "session/new", map[string]any{"cwd": c.dir, "mcpServers": []any{}})
 	if err != nil {
 		return kiroError(ctx, rpc, err)
 	}
@@ -338,9 +342,15 @@ func deleteKiroSession(base command, dir, session string) {
 	_, _ = capture(ctx, c, 64<<10)
 }
 
+// kiroModelsTimeout bounds the catalog listing. A listing that needs a
+// login, because the account's token expired although whoami still names it,
+// starts Kiro's device login and waits; it is stopped and reported as a
+// needed login.
+var kiroModelsTimeout = 20 * time.Second
+
 // kiroModels reads Kiro's model catalog as JSON. Signed out, listing models
-// starts Kiro's device login and waits for it, so the login is checked first:
-// discovery never starts a login.
+// starts Kiro's device login and waits for it, so the login is checked first,
+// and a listing that still waits is stopped: discovery leaves no login running.
 func kiroModels(ctx context.Context, c command) ([]llm.ModelInfo, error) {
 	account, err := modelCapture(ctx, c, "whoami", "--format", "json")
 	if err != nil || classifyAuth(store.KindKiroCLI, account, nil, false) != AuthConfigured {
@@ -349,8 +359,13 @@ func kiroModels(ctx context.Context, c command) ([]llm.ModelInfo, error) {
 		}
 		return nil, errors.New("cli: login_required")
 	}
-	raw, err := modelCapture(ctx, c, "chat", "--list-models", "--format", "json")
+	list, cancel := context.WithTimeout(ctx, kiroModelsTimeout)
+	defer cancel()
+	raw, err := modelCapture(list, c, "chat", "--list-models", "--format", "json")
 	if err != nil {
+		if ctx.Err() == nil && list.Err() != nil {
+			return nil, errors.New("cli: login_required")
+		}
 		return nil, err
 	}
 	return parseKiroModels(raw)

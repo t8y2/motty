@@ -73,6 +73,9 @@ func TestModelDiscoveryHelper(t *testing.T) {
 		if mode == "signed-out" || !slices.Contains(args, "chat") || !slices.Contains(args, "json") {
 			os.Exit(8)
 		}
+		if mode == "expired" {
+			time.Sleep(time.Minute)
+		}
 		fmt.Println(`{"models":[{"model_name":"Chat One","model_id":"chat-one"},{"model_name":"chat-two","model_id":"chat-two"},{"model_name":"Duplicate","model_id":"chat-one"}]}`)
 		return
 	}
