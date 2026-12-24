@@ -117,12 +117,12 @@ func TestSettingsChangedKeysNamesSavedFields(t *testing.T) {
 // shows, and a find record that says nothing is the colors it defaults to.
 func TestSettingsChangedPartsNameThePartThatChanged(t *testing.T) {
 	current := savedState{
-		TerminalFind: terminalFindPreferences{Opacity: 40},
+		TerminalFind: terminalFindPreferences{Opacity: 40, NoWrap: true},
 		AutoLog:      autoLogSettings{Days: 7},
 	}
 	keys := []string{"terminal_find", "auto_output_log"}
 	got := settingsChangedParts(current, savedState{}, keys, nil)
-	want := []string{"terminal_find.opacity", "auto_output_log.days"}
+	want := []string{"terminal_find.opacity", "terminal_find.no_wrap", "auto_output_log.days"}
 	if !slices.Equal(got, want) {
 		t.Errorf("changed parts = %v, want %v", got, want)
 	}

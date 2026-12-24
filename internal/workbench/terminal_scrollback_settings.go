@@ -32,6 +32,7 @@ func (state *State) paintScrollbackUnlimitedSetting(page *settingsPage) {
 	if state.terminalScrollbackUnlimited {
 		description = m.ScrollbackUnlimitedDescription
 	}
+	page.editing("terminal_scrollback_unlimited")
 	page.toggleRow(m.ScrollbackUnlimited, description, state.terminalScrollbackUnlimited, hitSettingsScrollbackUnlimited)
 }
 

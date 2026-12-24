@@ -244,6 +244,14 @@ func TestChangedSettingsMarkTheRowsThePagesGained(t *testing.T) {
 		frame(t, view)
 		markedIs(t, state, state.messages.SettingsTerminalCommandBlocks)
 	})
+	t.Run("the scrollback limit", func(t *testing.T) {
+		state := newTestState(t, testOptions(t))
+		view := settingsView(t, state, settingsTerminal, settingsTabTerminalDisplay)
+		state.terminalScrollbackUnlimited = true
+		state.save()
+		frame(t, view)
+		markedIs(t, state, state.messages.ScrollbackUnlimited)
+	})
 }
 
 // A record whose part the page shows as another value is not a change: the auto

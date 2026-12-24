@@ -166,6 +166,9 @@ func (state *State) paintCursorTrailSettings(page *settingsPage) {
 	if state.terminalCursorTrail != cursorTrailOff && page.canvas().ReduceMotion() {
 		hint = t.CursorTrailDescription
 	}
+	// The mode and, for a mode of its own, the four lengths it tracks: each row
+	// names the field it writes.
+	page.editing("terminal_cursor_trail")
 	settingsChoiceRow(page, t.CursorTrailRow, hint, &state.terminalCursorTrail, settingsCursorTrailChoices[:], state.settingsCursorTrailLabel,
 		func() {
 			if state.terminalCursorTrail == cursorTrailOff {
@@ -194,6 +197,7 @@ func (state *State) paintCursorTrailSettings(page *settingsPage) {
 			})
 		})
 	}
+	page.editing("terminal_cursor_trail_dwell_ms")
 	paintTrailSlider(
 		hitCursorTrailDwell,
 		t.CursorTrailDwellRow,
@@ -205,6 +209,7 @@ func (state *State) paintCursorTrailSettings(page *settingsPage) {
 		"ms",
 		nil,
 	)
+	page.editing("terminal_cursor_trail_threshold")
 	paintTrailSlider(
 		hitCursorTrailThreshold,
 		t.CursorTrailThresholdRow,
@@ -216,6 +221,7 @@ func (state *State) paintCursorTrailSettings(page *settingsPage) {
 		t.CursorTrailCellsUnit,
 		nil,
 	)
+	page.editing("terminal_cursor_trail_fast_ms")
 	paintTrailSlider(
 		hitCursorTrailFast,
 		t.CursorTrailFastRow,
@@ -231,6 +237,7 @@ func (state *State) paintCursorTrailSettings(page *settingsPage) {
 			}
 		},
 	)
+	page.editing("terminal_cursor_trail_slow_ms")
 	paintTrailSlider(
 		hitCursorTrailSlow,
 		t.CursorTrailSlowRow,
