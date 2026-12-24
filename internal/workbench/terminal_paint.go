@@ -17,20 +17,29 @@ import (
 // spinnerStep is how long a spinner spoke stays lit.
 const spinnerStep = 125 * time.Millisecond
 
+// defaultSelectionTint is the selection fill for a scheme that carries no
+// selection color of its own, as the tint and the strength it is laid over the
+// background. A dark scheme tints its foreground at half strength, which stays
+// legible; on a light scheme the same dark tint lands as a mid gray that
+// swallows the ANSI colors drawn over it, so the selection takes the scheme's
+// own blue at low strength instead. The theme editor derives its default from
+// the same rule so an edited scheme previews and saves the same selection.
+func defaultSelectionTint(dark bool, foreground gfx.Color, blue [3]uint8) (gfx.Color, float32) {
+	if dark {
+		return foreground, 0.50
+	}
+	return gfx.RGB(blue[0], blue[1], blue[2]), 0.25
+}
+
 // terminalSelectionColor is the fill behind selected cells. A scheme that
-// defines its own selection color keeps it. Otherwise a dark scheme tints its
-// foreground at half strength, which stays legible; on a light scheme the same
-// dark tint lands as a mid gray that swallows the ANSI colors drawn over it, so
-// the selection takes the scheme's own blue at low strength instead.
+// defines its own selection color keeps it; otherwise the fill comes from
+// defaultSelectionTint.
 func terminalSelectionColor(pal *palette) gfx.Color {
 	if pal.customSelection {
 		return pal.selection
 	}
-	if pal.dark {
-		return withAlpha(pal.termFG, 0.50)
-	}
-	blue := pal.ansi[4]
-	return withAlpha(gfx.RGB(blue[0], blue[1], blue[2]), 0.25)
+	tint, alpha := defaultSelectionTint(pal.dark, pal.termFG, pal.ansi[4])
+	return withAlpha(tint, alpha)
 }
 
 func paintBusySpinner(canvas *gfx.Canvas, theme gfx.Theme, bounds gfx.Rect) {
