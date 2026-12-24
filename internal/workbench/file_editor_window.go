@@ -298,6 +298,12 @@ func (m *fileWindowManager) continueClosing() {
 			m.closeQueue = append(m.closeQueue[:index], m.closeQueue[index+1:]...)
 			d.closeCanceled = m.cancelClosing
 			d.requestClose(func() {
+				// A discarded document keeps its confirmation UI state in
+				// the dialog controller, not in requestClose; clear it so the
+				// document stays cleanly reopenable if a later confirmation is
+				// cancelled.
+				d.confirm = ""
+				d.confirmCloseAfter = false
 				d.closeCanceled = nil
 				m.continueClosing()
 			})

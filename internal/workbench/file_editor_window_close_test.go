@@ -52,8 +52,6 @@ func makeDocumentDirty(doc *fileDocument) {
 
 // discardDocument simulates the confirmation dialog's discard action.
 func discardDocument(doc *fileDocument) {
-	doc.confirm = ""
-	doc.confirmCloseAfter = false
 	doc.closeAllowed()
 }
 
@@ -145,6 +143,9 @@ func TestDetachedDocumentWindowDiscardSurvivesCancel(t *testing.T) {
 		}
 		if first.closed || state.fileWindows.documents[first.cacheKey] != first || len(state.fileWindows.order) != 2 {
 			t.Fatalf("first document left before the window closed: closed=%t inMap=%v order=%d", first.closed, state.fileWindows.documents[first.cacheKey] == first, len(state.fileWindows.order))
+		}
+		if first.confirm != "" || first.allowClose != nil {
+			t.Fatalf("discarded document kept its close confirmation: confirm=%q allow=%v", first.confirm, first.allowClose != nil)
 		}
 		cancelDocumentClose(second)
 		if allowed || first.closed || second.closed || len(state.fileWindows.order) != 2 || state.fileWindows.window == nil {
