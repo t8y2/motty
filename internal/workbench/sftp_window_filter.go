@@ -164,6 +164,7 @@ func (w *sftpWindow) clickFilterControl(id gfx.ID) bool {
 		case sftpWindowHidden[side]:
 			w.setActiveSide(side)
 			folder.showHidden = !folder.showHidden
+			folder.revealedHidden = ""
 			w.owner.rememberSFTPShowHidden(local, folder.showHidden)
 			w.applyFolderFilter(side)
 			return true
@@ -333,6 +334,6 @@ func (w *sftpWindow) declareDisplaySettingsPopovers() {
 			w.ui.displaySettingsOpen[side] = false
 			continue
 		}
-		w.owner.declareSFTPDisplaySettingsPopover(w.ui.displaySettingsAnchor[side], &w.ui.displaySettingsOpen[side])
+		w.owner.declareSFTPDisplaySettingsPopover(w.ui.displaySettingsAnchor[side], &w.ui.displaySettingsOpen[side], tab.isLocal())
 	}
 }

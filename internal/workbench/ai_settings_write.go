@@ -771,7 +771,10 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		}
 	case "sftp_columns":
 		columns := restoreSFTPColumnPreferences(str)
-		if columns.String() != str {
+		// A customized layout is persisted with the "custom," marker; callers
+		// may pass the canonical layout with or without it.
+		if strings.TrimPrefix(columns.String(), sftpColumnCustomizedPrefix) !=
+			strings.TrimPrefix(str, sftpColumnCustomizedPrefix) {
 			return nil, invalid
 		}
 		change = func() { s.sftpColumns = columns; s.sftpColumnNameMinWidth = 0 }

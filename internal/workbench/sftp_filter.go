@@ -215,6 +215,7 @@ func (state *State) clickSFTPFilter(view *sftpView, id gfx.ID) bool {
 	case hitSFTPHiddenToggle:
 		folder.rememberSelection()
 		folder.showHidden = !folder.showHidden
+		folder.revealedHidden = ""
 		state.rememberSFTPShowHidden(view.local, folder.showHidden)
 		state.applySFTPFilter(view, folder, false)
 		return true
@@ -403,7 +404,7 @@ func (folder *sftpFolder) filterRows(order sftpWindowSort, clearSelection bool) 
 		if filter.active() {
 			start, end, match = filter.match(row.filenameLabel(), row.sortName)
 		}
-		hidden := row.hidden && !folder.showHidden
+		hidden := folder.hidesRow(row)
 		if hidden && filter.active() && match {
 			folder.hiddenMatch = true
 		}
@@ -516,13 +517,17 @@ func (state *State) refreshSFTPFilterStatus(view *sftpView, folder *sftpFolder) 
 	view.status = fmt.Sprintf(state.sftpItemsFormat(view), len(folder.rows))
 }
 
+func (folder *sftpFolder) hidesRow(row *sftpRow) bool {
+	return row.hidden && !folder.showHidden && row.entry.Name != folder.revealedHidden
+}
+
 func sftpVisibleRowCount(folder *sftpFolder) int {
 	if folder.showHidden {
 		return len(folder.allRows)
 	}
 	count := 0
 	for index := range folder.allRows {
-		if !folder.allRows[index].hidden {
+		if !folder.hidesRow(&folder.allRows[index]) {
 			count++
 		}
 	}

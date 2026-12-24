@@ -415,10 +415,7 @@ func (state *State) revealSFTPSearchResult(view *sftpView, folder *sftpFolder, i
 // revealSFTPEntry goes to the folder of a reveal and selects its entry once the
 // folder is listed. The filter is cleared first: what it hid could be the entry.
 func (state *State) revealSFTPEntry(view *sftpView, folder *sftpFolder, reveal sftpReveal) {
-	folder.clearFilter()
-	stopSFTPSearch(folder)
-	state.applySFTPFilter(view, folder, false)
-	folder.reveal = reveal
+	state.prepareSFTPReveal(view, folder, reveal)
 	if folder == &view.lfolder {
 		_ = state.navigateLocalDirectory(view, reveal.dir)
 	} else {
@@ -428,6 +425,13 @@ func (state *State) revealSFTPEntry(view *sftpView, folder *sftpFolder, reveal s
 	folder.reveal = sftpReveal{}
 }
 
+func (state *State) prepareSFTPReveal(view *sftpView, folder *sftpFolder, reveal sftpReveal) {
+	folder.leaveFilter()
+	stopSFTPSearch(folder)
+	state.applySFTPFilter(view, folder, false)
+	folder.reveal = reveal
+}
+
 // sftpReveal is the entry to select once the folder a search result or a
 // terminal link led to is listed. download asks for it to be downloaded then;
 // search, for a name that may be in a folder further down, asks for the
@@ -435,6 +439,7 @@ func (state *State) revealSFTPEntry(view *sftpView, folder *sftpFolder, reveal s
 type sftpReveal struct {
 	dir, name        string
 	download, search bool
+	status           string // operation feedback to restore when the listing completes
 	// shellStays says the reveal began at the terminal's own text, so with the
 	// panel following the shell it must not type a cd into it.
 	shellStays bool
@@ -487,5 +492,7 @@ func (state *State) settleReveal(view *sftpView) {
 		view.status = fmt.Sprintf(state.messages.Tools.FilesRevealMissingFmt, revealed.name)
 	case revealed.download && !revealed.local:
 		state.downloadSFTP(view)
+	case revealed.status != "":
+		view.status = revealed.status
 	}
 }

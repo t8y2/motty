@@ -137,6 +137,7 @@ type sftpFolder struct {
 	filterMatchCase     bool
 	filterError         string // why the regular expression could not be compiled
 	showHidden          bool
+	revealedHidden      string // one explicitly revealed hidden entry in this folder
 	pathEditing         bool
 	headerMenuOpen      bool
 	displaySettingsOpen bool
@@ -947,7 +948,7 @@ func (state *State) clickSFTP(id gfx.ID) {
 		state.clickSFTPPanelHeaderAction(session, view, id)
 		return
 	}
-	if column, ok := id.In(hitSFTPColumnList); ok && column < int(sftpColumnCount) && state.sftpColumns.enabled(sftpColumnKey(column)) {
+	if column, ok := id.In(hitSFTPColumnList); ok && column < int(sftpColumnCount) && state.sftpPanelColumns().enabled(sftpColumnKey(column)) {
 		state.toggleSFTPSidebarSort(folder, column)
 		return
 	}
@@ -4246,6 +4247,7 @@ func (state *State) pumpSFTP(session *Session) {
 			case sftpclient.OperationCreateDirectory:
 				view.forgetListings()
 				view.refreshStatus = fmt.Sprintf(state.messages.SFTPDirectoryCreatedFmt, result.Path)
+				state.prepareSFTPReveal(view, &view.sftpFolder, sftpReveal{dir: view.path, name: path.Base(result.Path)})
 				state.listSFTP(view, view.path)
 			case sftpclient.OperationRename:
 				view.forgetListings()
