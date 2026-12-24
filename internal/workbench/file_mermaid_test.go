@@ -118,7 +118,8 @@ func TestMermaidDiagramsDrawAnEditedBlockOnceItIsQuiet(t *testing.T) {
 
 func TestMermaidEdited(t *testing.T) {
 	if !mermaidEdited("flowchart LR\n  A --> B\n", "flowchart LR\n  A --> B\n  B") || mermaidEdited("flowchart LR\n  A --> B\n", "g") ||
-		mermaidEdited("flowchart LR\n  A --> B\n", "sequenceDiagram\n  Alice->>Bob: hi\n") {
+		mermaidEdited("flowchart LR\n  A --> B\n", "sequenceDiagram\n  Alice->>Bob: hi\n") ||
+		mermaidEdited("flowchart TD\n  A-->B\n  B-->C\n", "flowchart TD\n") {
 		t.Fatal("edit detection")
 	}
 }

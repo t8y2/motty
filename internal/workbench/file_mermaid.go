@@ -121,6 +121,11 @@ func (m *mermaidDiagrams) prepare(owner *State, doc string, scale float32, done 
 		m.version++
 		m.shown, m.sources = m.shown[:0], m.sources[:0]
 		clear(m.wanted)
+		for key, d := range m.diagrams {
+			if !d.pending {
+				delete(m.diagrams, key)
+			}
+		}
 	}
 	m.slot = 0
 	m.owner, m.doc, m.dark, m.scale = owner, doc, dark, scale
@@ -159,6 +164,8 @@ func (m *mermaidDiagrams) codeImage(language, code string) (gfx.Bitmap, float32,
 			}
 			m.wanted[key] = mermaidWanted{code: code, layout: m.layout}
 			m.waitQuiet()
+			// The next keystroke is compared with this source.
+			m.sources[slot] = code
 			if previous != nil {
 				return previous.bitmap, previous.scale, true
 			}
@@ -206,7 +213,8 @@ func (m *mermaidDiagrams) show(slot int, diagram *mermaidDiagram, code string) {
 }
 
 // mermaidEdited reports whether code reads as an edit of was rather than a
-// different block: most of the shorter source survives at its start and end.
+// different block: what the two share at their start and end is most of the
+// longer one, so a new block that only begins like the old one is not an edit.
 func mermaidEdited(was, code string) bool {
 	n := min(len(was), len(code))
 	if n == 0 {
@@ -220,7 +228,7 @@ func mermaidEdited(was, code string) bool {
 	for suffix < n-prefix && was[len(was)-1-suffix] == code[len(code)-1-suffix] {
 		suffix++
 	}
-	return 2*(prefix+suffix) >= n
+	return 2*(prefix+suffix) >= max(len(was), len(code))
 }
 
 // start caches a pending diagram for key and renders it.
