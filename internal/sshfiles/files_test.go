@@ -323,20 +323,49 @@ func TestRemotesShareEndpointIdentityWithinDedicatedStallPrefersPrimary(t *testi
 	}
 }
 
-func TestWithOpenTimeoutPreservesCallerDeadline(t *testing.T) {
-	want := time.Now().Add(25 * time.Second)
-	parent, parentCancel := context.WithDeadline(context.Background(), want)
-	defer parentCancel()
-	gotCtx, cancel := withOpenTimeout(parent, 3*time.Second)
-	defer cancel()
-	got, ok := gotCtx.Deadline()
-	if !ok || !got.Equal(want) {
-		t.Fatalf("expected caller deadline %v preserved, got %v (ok=%v)", want, got, ok)
+func TestReadRemoteHostIdentityWithinResetsStallOnProgress(t *testing.T) {
+	const step = 25 * time.Millisecond
+	files := map[string]string{
+		"/proc/sys/kernel/random/boot_id": "boot-slow\n",
+		"/etc/machine-id":                 "machine-slow\n",
 	}
+	stalled := &fakeEndpointRemote{
+		cwd: "/home/user",
+		openFn: func(path string) (io.ReadCloser, error) {
+			time.Sleep(step)
+			body, ok := files[path]
+			if !ok {
+				return nil, os.ErrNotExist
+			}
+			return &slowIdentityFile{data: []byte(body), delay: step}, nil
+		},
+	}
+	id, ok := readRemoteHostIdentityWithin(context.Background(), stalled, 65*time.Millisecond)
+	if !ok || id == "" {
+		t.Fatalf("expected identity from a slow link that keeps answering, got id=%q ok=%v", id, ok)
+	}
+}
 
-	bgCtx, bgCancel := withOpenTimeout(context.Background(), 3*time.Second)
-	defer bgCancel()
-	if _, ok := bgCtx.Deadline(); !ok {
-		t.Fatal("expected fallback deadline applied when caller has no deadline")
+type slowIdentityFile struct {
+	data  []byte
+	delay time.Duration
+	sent  bool
+}
+
+func (f *slowIdentityFile) Read(p []byte) (int, error) {
+	time.Sleep(f.delay)
+	if f.sent {
+		return 0, io.EOF
 	}
+	f.sent = true
+	n := copy(p, f.data)
+	if n == len(f.data) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func (f *slowIdentityFile) Close() error {
+	time.Sleep(f.delay)
+	return nil
 }
