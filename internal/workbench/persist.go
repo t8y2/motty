@@ -179,6 +179,7 @@ type savedState struct {
 	DesktopCommandCtrlOff        bool         `json:"desktop_command_ctrl_off,omitempty"`
 	TerminalWordSeparators       string       `json:"terminal_word_separators,omitempty"`
 	TerminalRightClickPaste      bool         `json:"terminal_right_click_paste,omitempty"`
+	TerminalMiddleClickPasteOff  bool         `json:"terminal_middle_click_paste_off,omitempty"`
 	TerminalCtrlVPasteOff        bool         `json:"terminal_ctrl_v_paste_off,omitempty"`
 	TabTitleMode                 tabTitleMode `json:"tab_title_mode,omitempty"`
 	TerminalTabTitle             bool         `json:"terminal_tab_title,omitempty"`
@@ -877,6 +878,7 @@ func (state *State) snapshot() savedState {
 		DesktopCommandCtrlOff:        state.desktopCommandCtrlOff,
 		TerminalWordSeparators:       state.terminalWordSeparators,
 		TerminalRightClickPaste:      state.terminalRightClickPaste,
+		TerminalMiddleClickPasteOff:  state.terminalMiddleClickPasteOff,
 		TerminalCtrlVPasteOff:        state.terminalCtrlVPasteOff,
 		TabTitleMode:                 state.tabTitleMode,
 		TerminalShowLatency:          state.terminalShowLatency,
@@ -1740,6 +1742,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalWordSeparators = saved.TerminalWordSeparators
 	state.terminalWordEditor = *text.NewEditor(saved.TerminalWordSeparators)
 	state.terminalRightClickPaste = saved.TerminalRightClickPaste
+	state.terminalMiddleClickPasteOff = saved.TerminalMiddleClickPasteOff
 	state.terminalCtrlVPasteOff = saved.TerminalCtrlVPasteOff
 	state.numberDuplicateTabs = saved.NumberDuplicateTabs
 	state.tabTitleMode = saved.TabTitleMode

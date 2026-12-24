@@ -354,6 +354,8 @@ type ToolsMessages struct {
 	WordSeparatorsPlaceholder       string
 	RightClickPasteRow              string
 	RightClickPasteDescription      string
+	MiddleClickPasteRow             string
+	MiddleClickPasteDescription     string
 	CtrlVPasteRow                   string
 	CtrlVPasteDescription           string
 	InputClickRow                   string

@@ -52,6 +52,8 @@ func (state *State) settingsDemoCaption(demo settingsDemo) string {
 		return pick(!state.terminalInputClickOff, m.ClickMoveOn, m.ClickMoveOff)
 	case settingsDemoRightPaste:
 		return pick(state.terminalRightClickPaste, m.RightPasteOn, m.RightPasteOff)
+	case settingsDemoMiddlePaste:
+		return pick(!state.terminalMiddleClickPasteOff, m.MiddlePasteOn, m.MiddlePasteOff)
 	case settingsDemoLinkClick:
 		return pick(state.terminalLinkPlainClick, m.LinkOn, fmt.Sprintf(m.LinkOffFmt, settingsDemoModifier()))
 	case settingsDemoCopyOnSelect:
@@ -125,6 +127,8 @@ func (state *State) paintSettingsDemo(demo settingsDemo, s *demoScene) {
 		state.demoClickMove(s)
 	case settingsDemoRightPaste:
 		state.demoRightPaste(s)
+	case settingsDemoMiddlePaste:
+		state.demoMiddlePaste(s)
 	case settingsDemoLinkClick:
 		state.demoLinkClick(s)
 	case settingsDemoCopyOnSelect:
@@ -285,6 +289,17 @@ func (state *State) demoRightPaste(s *demoScene) {
 	if !state.terminalRightClickPaste {
 		s.menu(x-s.rect.X+6, y-s.rect.Y+demoLine, 96, demoMenu{rows: []string{m.MenuCopy, m.MenuPaste, m.MenuSelectAll}, chosen: 1}, s.fx())
 	}
+}
+
+func (state *State) demoMiddlePaste(s *demoScene) {
+	s.terminal()
+	col := s.prompt(0)
+	at := col
+	if !state.terminalMiddleClickPasteOff {
+		at = s.text(0, col, s.typed("kubectl get pods", true), s.fg, 1)
+	}
+	s.cursor(0, at, 1)
+	s.pointerAt(170, 90, 0, col+2)
 }
 
 func (state *State) demoLinkClick(s *demoScene) {
