@@ -285,11 +285,11 @@ func desktopForwardReadOnly() gate.Result {
 // desktopForwardSummary describes what an approval will do with a forward.
 func desktopForwardSummary(action string, forward forwardRecord, host Host) string {
 	destination := "client-chosen destination"
-	if forward.Mode == portforward.ModeLocal || forward.Mode == portforward.ModeRemote {
+	if !portforward.UsesClientDestination(forward.Mode) {
 		destination = net.JoinHostPort(forward.DestinationHost, strconv.Itoa(int(forward.DestinationPort)))
 	}
 	listenerLabel := "Listener"
-	if forward.Mode == portforward.ModeRemote {
+	if portforward.ListensRemotely(forward.Mode) {
 		listenerLabel = "Server listener"
 	}
 	return fmt.Sprintf("%s\nForward: %s\nSSH host: %s (%s:%d)\nMode: %s\n%s: %s\nDestination: %s",

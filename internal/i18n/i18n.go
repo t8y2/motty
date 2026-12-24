@@ -1476,8 +1476,10 @@ type Messages struct {
 	ForwardModeRemote             string
 	ForwardModeSOCKS5             string
 	ForwardModeHTTPConnect        string
+	ForwardModeRemoteSOCKS5       string
 	ForwardSOCKS5Hint             string
 	ForwardHTTPConnectHint        string
+	ForwardRemoteSOCKS5Hint       string
 	ForwardFieldLocalPort         string
 	ForwardFieldRemotePort        string
 	ForwardFieldDestination       string
