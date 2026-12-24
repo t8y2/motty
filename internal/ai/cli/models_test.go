@@ -72,14 +72,18 @@ func TestModelDiscoveryHelper(t *testing.T) {
 		return
 	}
 	if kind == store.KindKiroCLI && slices.Contains(args, "--list-models") {
-		// Signed out, the real CLI starts a device login and waits.
-		if mode == "signed-out" || !slices.Contains(args, "chat") || !slices.Contains(args, "json") {
+		// Headless listing is the only one that must never start a device login.
+		if mode == "signed-out" || !slices.Contains(args, "chat") || !slices.Contains(args, "--no-interactive") || !slices.Contains(args, "json") {
 			os.Exit(8)
 		}
 		if mode == "expired" {
+			fmt.Fprintln(os.Stderr, "Not logged in. Set the KIRO_API_KEY environment variable or run `kiro-cli login` first.")
+			os.Exit(1)
+		}
+		if mode == "prompting" {
 			fmt.Println("Open this URL: https://example.com/start/#/device?user_code=AB-CD")
 		}
-		if mode == "expired" || mode == "slow" {
+		if mode == "prompting" || mode == "slow" {
 			time.Sleep(time.Minute)
 		}
 		fmt.Println(`{"models":[{"model_name":"Chat One","model_id":"chat-one"},{"model_name":"chat-two","model_id":"chat-two"},{"model_name":"Duplicate","model_id":"chat-one"}]}`)

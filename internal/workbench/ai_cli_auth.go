@@ -490,6 +490,10 @@ func (s *State) aiCLIError(message string) string {
 		return m.CLIErrVersion
 	case "login_required":
 		return m.CLIErrLogin
+	case "start_timeout":
+		return m.CLIErrStartTimeout
+	case "mcp_start_failed":
+		return m.CLIErrMCPStart
 	case "images_unsupported":
 		return m.CLIErrImagesUnsupported
 	case "model_discovery_failed":

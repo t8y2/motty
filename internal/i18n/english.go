@@ -2180,6 +2180,8 @@ var englishAISettings = AISettingsMessages{
 	CLIErrVersion:           "This CLI cannot provide the required execution isolation. Check its version and configuration.",
 	CLIErrLogin:             "The CLI reported an authentication error. Check its third-party credentials or use Sign in if needed.",
 	CLIErrRunFmt:            "Local CLI failed (%s). Check its installation, authentication and model settings.",
+	CLIErrStartTimeout:      "CLI startup timed out. Check its login and configuration, then retry.",
+	CLIErrMCPStart:          "CLI could not connect to Motty's tool endpoint. Retry or check the CLI version.",
 	CLIErrImagesUnsupported: "This CLI cannot receive attached images. Remove the images, or pick a provider that supports them.",
 
 	CLIErrCompatibilityFmt: "%s check failed: %s (check command: %s).",
