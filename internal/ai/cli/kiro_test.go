@@ -138,8 +138,14 @@ func kiroHelper(t *testing.T, mode string) (command, string) {
 func runKiroHelper(t *testing.T, mode string) ([]llm.Event, string, error) {
 	t.Helper()
 	base, record := kiroHelper(t, mode)
+	listed := make(chan struct{})
+	switch mode {
+	case "mcp-failed", "mcp-silent", "exit-after-session":
+	default:
+		close(listed)
+	}
 	var events []llm.Event
-	err := runKiroACP(t.Context(), base, t.TempDir(), "chat-one", "hello?", "motty_abc", "http://127.0.0.1:1/mcp", "TOKEN123", nil, func(e llm.Event) { events = append(events, e) })
+	err := runKiroACP(t.Context(), base, t.TempDir(), "chat-one", "hello?", "motty_abc", "http://127.0.0.1:1/mcp", "TOKEN123", listed, nil, func(e llm.Event) { events = append(events, e) })
 	return events, record, err
 }
 
@@ -194,9 +200,17 @@ func TestKiroACPStopsWhenMottysServerIsNotReached(t *testing.T) {
 	timeout := kiroHandshakeTimeout
 	kiroHandshakeTimeout = 2 * time.Second
 	t.Cleanup(func() { kiroHandshakeTimeout = timeout })
-	for _, mode := range []string{"mcp-failed", "mcp-silent"} {
+	for _, mode := range []string{"mcp-failed", "mcp-silent", "exit-after-session"} {
+		start := time.Now()
 		_, record, err := runKiroHelper(t, mode)
-		if err == nil || err.Error() != "cli: mcp_start_failed" {
+		want := "cli: mcp_start_failed"
+		if mode == "exit-after-session" {
+			want = "cli: execution_failed"
+			if time.Since(start) > time.Second+500*time.Millisecond {
+				t.Fatal("an exited Kiro was waited for", time.Since(start))
+			}
+		}
+		if err == nil || err.Error() != want {
 			t.Fatal(mode, err)
 		}
 		if _, err := os.Stat(filepath.Join(record, "prompted")); err == nil {
@@ -274,15 +288,14 @@ func TestKiroACPHelper(t *testing.T) {
 			if mode == "default-agent" {
 				agent = "kiro_default"
 			}
-			switch mode {
-			case "mcp-failed":
+			if mode == "mcp-failed" {
+				send(map[string]any{"method": "_kiro.dev/mcp/server_init_failure", "params": map[string]any{"sessionId": "s1", "serverName": "other", "error": "401"}})
 				send(map[string]any{"method": "_kiro.dev/mcp/server_init_failure", "params": map[string]any{"sessionId": "s1", "serverName": "motty_abc", "error": "401"}})
-			case "mcp-silent":
-			default:
-				send(map[string]any{"method": "_kiro.dev/mcp/server_initialized", "params": map[string]any{"sessionId": "s1", "serverName": "other"}})
-				send(map[string]any{"method": "_kiro.dev/mcp/server_initialized", "params": map[string]any{"sessionId": "s1", "serverName": "motty_abc"}})
 			}
 			send(map[string]any{"id": msg.ID, "result": map[string]any{"sessionId": "s1", "modes": map[string]any{"currentModeId": agent}}})
+			if mode == "exit-after-session" {
+				os.Exit(1)
+			}
 		case "session/prompt":
 			_ = os.WriteFile(filepath.Join(record, "prompted"), nil, 0o600)
 			update := func(session, kind, text string) {

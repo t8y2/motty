@@ -99,10 +99,11 @@ type kiroRun struct {
 	wake    chan struct{}
 	text    bool
 
-	// server is Motty's MCP server; ready receives whether Kiro connected
-	// to it, once.
-	server string
-	ready  chan bool
+	// server is Motty's MCP server; failed is closed if Kiro reports it
+	// could not connect to it.
+	server   string
+	failed   chan struct{}
+	failOnce sync.Once
 }
 
 func (k *kiroRun) push(event llm.Event) {
@@ -130,15 +131,14 @@ func (k *kiroRun) drain(emit func(llm.Event)) {
 // own MCP server.
 func (k *kiroRun) notify(method string, params json.RawMessage) {
 	switch method {
-	case "_kiro.dev/mcp/server_initialized", "_kiro.dev/mcp/server_init_failure":
+	case "_kiro.dev/mcp/server_init_failure":
+		// Kiro's own report of a failed connection only ends the wait early;
+		// success is learned from Motty's server.
 		var server struct {
 			Name string `json:"serverName"`
 		}
 		if json.Unmarshal(params, &server) == nil && server.Name == k.server {
-			select {
-			case k.ready <- method == "_kiro.dev/mcp/server_initialized":
-			default:
-			}
+			k.failOnce.Do(func() { close(k.failed) })
 		}
 		return
 	case "session/update":
@@ -217,7 +217,7 @@ func kiroPromptBlocks(text string, images []llm.Image) ([]map[string]any, error)
 // back to its default agent, its native tools would be offered, so the run
 // stops instead. The provider-side session is deleted afterwards, so the
 // conversation is not kept in the user's Kiro history.
-func runKiroACP(ctx context.Context, base command, dir, model, input, server, url, token string, images []llm.Image, emit func(llm.Event)) error {
+func runKiroACP(ctx context.Context, base command, dir, model, input, server, url, token string, listed <-chan struct{}, images []llm.Image, emit func(llm.Event)) error {
 	blocks, err := kiroPromptBlocks(input, images)
 	if err != nil {
 		return err
@@ -230,7 +230,7 @@ func runKiroACP(ctx context.Context, base command, dir, model, input, server, ur
 	c.input = ""
 	c.args = append(append([]string{}, base.args...), kiroArgs(model)...)
 	c.env = append(append([]string{}, base.env...), kiroTokenEnv+"="+token)
-	run := &kiroRun{wake: make(chan struct{}, 1), server: server, ready: make(chan bool, 1)}
+	run := &kiroRun{wake: make(chan struct{}, 1), server: server, failed: make(chan struct{})}
 	rpc, err := startRPC(c, run.notify, kiroServe, true)
 	if err != nil {
 		return err
@@ -277,18 +277,26 @@ func runKiroACP(ctx context.Context, base command, dir, model, input, server, ur
 	// the session is deleted; close is idempotent.
 	defer func() {
 		rpc.close()
+		if ctx.Err() != nil {
+			// A stopped run returns at once; the session, deleted by its
+			// id, does not need the run's directory.
+			go deleteKiroSession(base, "", session.SessionID)
+			return
+		}
 		deleteKiroSession(base, dir, session.SessionID)
 	}()
 	if session.Modes.Current != kiroAgent {
 		return errors.New("cli: unsafe_config_unverifiable")
 	}
-	// Kiro reports whether it reached Motty's server. Without that report
-	// the model would run with no tools at all, so the run stops instead.
+	// Kiro lists Motty's tools when it connects, before it answers
+	// session/new or soon after. A session that never lists them would run
+	// the model with no tools at all, so the run stops instead.
 	select {
-	case connected := <-run.ready:
-		if !connected {
-			return errors.New("cli: mcp_start_failed")
-		}
+	case <-listed:
+	case <-run.failed:
+		return errors.New("cli: mcp_start_failed")
+	case <-rpc.done:
+		return kiroError(ctx, rpc, errors.New("cli: execution_failed"))
 	case <-handshake.Done():
 		if ctx.Err() != nil {
 			return ctx.Err()

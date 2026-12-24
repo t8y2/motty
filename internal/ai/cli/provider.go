@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -280,9 +281,12 @@ func (p *provider) RunSession(parent context.Context, req llm.Request, call func
 		toolNames = append(toolNames, spec.Name)
 	}
 	serverName := sessionName()
+	// listed is closed once the CLI has listed Motty's tools.
+	listed := make(chan struct{})
+	var listOnce sync.Once
 	server, err := mcp.New(mcp.Config{Token: token, Tools: specs, Dispatch: func(ctx context.Context, name string, args []byte) gate.Result {
 		return call(ctx, llm.ToolCall{Name: name, Arguments: string(args)})
-	}, CallTimeout: 15 * time.Minute})
+	}, CallTimeout: 15 * time.Minute, OnToolsList: func() { listOnce.Do(func() { close(listed) }) }})
 	if err != nil {
 		return errors.New("cli: mcp_start_failed")
 	}
@@ -305,7 +309,7 @@ func (p *provider) RunSession(parent context.Context, req llm.Request, call func
 		if err != nil {
 			return err
 		}
-		return runKiroACP(ctx, base, dir, req.Model, input, serverName, endpoint, token, conversationImages(req.Messages), emit)
+		return runKiroACP(ctx, base, dir, req.Model, input, serverName, endpoint, token, listed, conversationImages(req.Messages), emit)
 	}
 	c, err = buildCommand(p.kind, c, req, dir, endpoint, token, extra, serverName)
 	if err != nil {
