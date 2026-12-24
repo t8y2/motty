@@ -432,6 +432,11 @@ type terminal struct {
 	aiWriting    bool // the current screen write belongs to the command, even if its marker arrived
 	aiAfterClear bool // wait for content after an erase and any cursor positioning
 
+	// rich holds the Markdown presentation of completed output lines. The
+	// cells stay in the emulator; this only styles the view and is cleared
+	// whenever the setting goes off or the screen is cleared.
+	rich terminalRich
+
 	mouseReport        [64]byte
 	mouseButton        term.MouseEventButton
 	mousePosition      term.Position
@@ -487,8 +492,12 @@ func newTerminal(cols, rows int) *terminal {
 
 func newTerminalWithScrollback(cols, rows, scrollback int) *terminal {
 	t := &terminal{screen: term.New(cols, rows, scrollback), find: newTerminalFind(), pumpBudget: pumpBudget}
-	t.screen.SetScreenCleared(t.clearAIMarking)
+	t.screen.SetScreenCleared(func() {
+		t.clearAIMarking()
+		t.resetRich()
+	})
 	t.screen.SetLineDropped(func(id uint64) { delete(t.aiRows, id) })
+	t.screen.SetLineComplete(func(line string, id uint64) { t.observeLineComplete(line, id) })
 	return t
 }
 
@@ -790,6 +799,7 @@ func (state *State) hostAdvertisesSixel(host Host) bool {
 }
 
 func (state *State) configureTerminal(session *Session) {
+	session.term.setRichOutput(!state.terminalRichOutputOff)
 	session.term.screen.SetAdvertiseSixel(state.hostAdvertisesSixel(session.host))
 	session.outputAlert.commandRunning = false
 	session.outputAlert.completionKnown = false

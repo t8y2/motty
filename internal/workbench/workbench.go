@@ -293,6 +293,7 @@ var (
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
 	hitSettingsTerminalWheelZoom        = tree.ID(settingsHits, "settings-terminal-wheel-zoom")
 	hitSettingsCommandBlocks            = tree.ID(settingsHits, "settings-command-blocks")
+	hitSettingsRichOutput               = tree.ID(settingsHits, "settings-rich-output")
 	hitSettingsSixelCompatMode          = tree.ID(settingsHits, "settings-sixel-compat-mode")
 	hitSettingsShellIntegration         = tree.ID(settingsHits, "settings-shell-integration")
 	hitSettingsWordWrap                 = tree.ID(settingsHits, "settings-word-wrap")
@@ -1307,6 +1308,10 @@ type State struct {
 	// primary modifier plus the mouse wheel, leaving the zoom shortcuts as the
 	// only way to change it. Saved as the negative so wheel zoom is on by default.
 	terminalWheelZoomOff bool
+	// terminalRichOutputOff disables the rich presentation of Markdown,
+	// LaTeX formulas and Mermaid diagrams found in terminal output. It is
+	// stored negated so a profile without the key keeps the feature on.
+	terminalRichOutputOff bool
 	// terminalCommandBlocks enables the optional command-block presentation.
 	// It is off in existing and new profiles so shells without Motty's marker
 	// integration retain the ordinary terminal appearance.

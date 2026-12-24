@@ -1,0 +1,57 @@
+# 终端富文本输出
+
+终端可以把命令输出里的 Markdown 结构按语义样式显示出来：`cat` 一个 Markdown 文件或任意程序打印的 Markdown 文本，标题、列表、引用、代码块、表格、粗体/斜体/行内代码/链接都会按语义着色加粗，而终端缓冲区里的文本保持不变。
+
+## 开关
+
+设置 › 终端 › 显示 › **富文本输出**（默认开启）。
+
+- 关闭后立即清除所有样式，恢复纯文本；已打开的会话无需重连。
+- 仅作用于主屏幕（main screen）。alt screen 程序（vim、less、htop 等）和命令行提示符行不会被装饰。
+- 设置持久化在配置里（`terminal_rich_output_off` 键），仅关闭时写入。
+
+## 支持的 Markdown 结构
+
+块级：
+
+| 语法 | 呈现 |
+| --- | --- |
+| `# 标题` … `######` | 强调色加粗；一级标题加下划线 |
+| `- ` / `* ` / `+ ` / `1. ` 列表 | 列表标记用强调色 |
+| `> 引用`（可嵌套） | 正文变淡 |
+| ```` ``` ```` / `~~~` 围栏代码块 | 整行浅底色，围栏行略深 |
+| `---` / `***` / `___` 分隔线 | 变淡 |
+| `\| a \| b \|` + `\| --- \| --- \|` 表格 | 表头加粗，分隔行变淡（识别到分隔行时回填表头），正文行标记为表格行 |
+
+行内：
+
+- `**粗体**`、`__粗体__`
+- `*斜体*`、`_斜体_`（下划线遵循 CommonMark 词内规则，`snake_case` 不触发）
+- `~~删除线~~`
+- `` `行内代码` ``（底色块）
+- `[链接文字](https://…)`（强调色 + 下划线）
+
+反斜杠转义（`\*`）被尊重；未闭合的标记按普通文本处理。
+
+## 行为细节
+
+- 识别在模拟器的输出层按"完成的行"进行（`internal/term` 的 `SetLineComplete` 钩子），因此对本地 shell、SSH、telnet 和所有外部命令的 stdout/stderr 一视同仁。
+- 文本不被修改：复制、查找、导出日志拿到的都是原始 Markdown 文本；查找命中的仍是源文本。
+- 行被改写、屏幕被清空（`CSI 2J` 等）时样式同步失效/重置，不会残留。
+- 软换行（自动折行）按逻辑行生成样式，重新分列后仍按逻辑行对齐。
+- 每个终端最多记住 4096 个已装饰逻辑行，超出按插入顺序淘汰；只扫描已完成的行，且同一行重复上报（同一逻辑行内容未变）不会重复推进围栏/表格状态。
+
+## 后续阶段（进行中）
+
+- Mermaid（` ```mermaid ` 围栏及独立块）→ 透明背景 PNG，贴到对应位置。
+- LaTeX（`$...$`、`$$...$$`、`\[...\]` 等，独立或内嵌在 Markdown 内）→ 透明背景 PNG，贴到对应位置。
+- 完整方案与决策见 `docs/plans/terminal-rich-output.md`。
+
+## 代码位置
+
+- `internal/richtext/richtext.go`：Markdown 行扫描与内联解析（纯 Go，无 UI 依赖）。
+- `internal/term/terminal.go`：`SetLineComplete` 行完成回调。
+- `internal/workbench/terminal_richtext.go`：终端侧状态、行装饰计算与单元格样式合并。
+- `internal/workbench/termview.go`、`terminal_paint.go`：行缓存应用装饰、绘制代码块整行底色。
+- 设置接线：`workbench.go`、`persist.go`、`settings_paint.go`、`settings_search.go`、`settings_reset.go`、`ai_settings_catalog.go`、`ai_settings_write.go`、`broadcast.go`、`terminal.go`（`configureTerminal`）与三语 i18n。
+- 测试：`internal/richtext/richtext_test.go`、`internal/workbench/terminal_richtext_test.go`。

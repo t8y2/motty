@@ -66,7 +66,7 @@ var (
 		"terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady", "terminal_cursor_thickness",
 		"terminal_cursor_trail", "terminal_cursor_trail_dwell_ms", "terminal_cursor_trail_threshold", "terminal_cursor_trail_fast_ms", "terminal_cursor_trail_slow_ms",
 		"terminal_padding", "terminal_gutter", "terminal_gutter_millis", "terminal_scrollback", "terminal_scrollback_unlimited", "terminal_scrollbar_size", "terminal_word_wrap_off", "linux_ssh_bottom_rows",
-		"terminal_sixel_compat_mode",
+		"terminal_sixel_compat_mode", "terminal_rich_output_off",
 	}}
 	terminalInputDefaults = settingsDefaults{fields: []string{
 		"terminalOption", "terminal_ctrl_v_paste_off",

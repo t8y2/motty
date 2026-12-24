@@ -1,0 +1,545 @@
+// Package richtext recognises the Markdown (and later LaTeX and Mermaid)
+// structure in completed terminal output lines and describes the styles a
+// terminal presentation draws them with. It has no UI dependency: the workbench
+// applies the styles to the cell grid it already paints, and the emulator's
+// text stays the source of truth for copying and searching.
+package richtext
+
+import (
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+// Style says how a span of text is presented. The bits combine: a heading's
+// text can also be bold and italic.
+type Style uint16
+
+const (
+	// Bold is strong emphasis (**text** or __text__).
+	Bold Style = 1 << iota
+	// Italic is emphasis (*text* or _text_).
+	Italic
+	// Strike is strikethrough (~~text~~).
+	Strike
+	// Mono is inline code (`code`).
+	Mono
+	// Link is the text of a link ([text](destination)).
+	Link
+	// Heading marks a heading line; Level carries its depth.
+	Heading
+	// Quote marks a block quote line; Level carries the nesting depth.
+	Quote
+	// ListMarker marks a list bullet or number at the start of a line.
+	ListMarker
+	// CodeBlock marks a line inside a fenced code block.
+	CodeBlock
+	// CodeFence marks the opening or closing line of a fenced code block.
+	CodeFence
+	// Rule marks a horizontal rule.
+	Rule
+	// TableHeader marks the header row of a pipe table.
+	TableHeader
+	// TableRow marks a body row of a pipe table.
+	TableRow
+	// TableSeparator marks the |---|: row that separates header from body.
+	TableSeparator
+)
+
+// Span is a half-open byte range of a logical line with one style.
+type Span struct {
+	From, To int
+	Style    Style
+	// Level is the heading level (1-6), the quote nesting depth, or the list
+	// indent in spaces; 0 for everything else.
+	Level int
+}
+
+// Result is one line's styling from a Scanner. Back is 0 for the line just fed
+// and 1 for the line before it, which a table's separator row reclassifies as
+// its header.
+type Result struct {
+	Back  int
+	Spans []Span
+}
+
+// Scanner follows one terminal's main-screen output line by line and reports
+// the Markdown styling of each completed line. Its state (an open code fence,
+// an open table) carries from line to line; call Reset when the screen is
+// cleared.
+type Scanner struct {
+	fence     bool
+	fenceChar byte
+	fenceLen  int
+	table     bool
+	prev      string
+	prevPipe  bool
+}
+
+// Reset drops the carried state, as after a screen clear.
+func (s *Scanner) Reset() {
+	*s = Scanner{}
+}
+
+// Active reports whether the scanner is inside a multi-line construct whose
+// next line needs no Markdown marker to be styled.
+func (s *Scanner) Active() bool { return s.fence || s.table }
+
+// Feed takes one completed logical line (without the newline) and returns its
+// styling. Lines that hold no Markdown construct return no results.
+func (s *Scanner) Feed(line string) []Result {
+	if s.fence {
+		return s.feedCode(line)
+	}
+	text := strings.TrimRight(line, " \t")
+	if _, char, length, ok := openingFence(line); ok {
+		s.fence, s.fenceChar, s.fenceLen = true, char, length
+		s.table, s.prev, s.prevPipe = false, line, false
+		return []Result{{Spans: whole(text, CodeFence, length)}}
+	}
+	if s.table {
+		if strings.Contains(text, "|") && strings.TrimSpace(text) != "" {
+			s.prev, s.prevPipe = line, true
+			return []Result{{Spans: tableRow(text)}}
+		}
+		s.table = false
+	}
+	if delimiterRow(text) {
+		if s.prevPipe && strings.TrimSpace(s.prev) != "" {
+			header := s.prev
+			s.table, s.prev, s.prevPipe = true, line, true
+			return []Result{
+				{Back: 1, Spans: tableHeader(header)},
+				{Spans: whole(text, TableSeparator, 0)},
+			}
+		}
+	}
+	s.prev, s.prevPipe = line, strings.Contains(text, "|")
+	if text == "" {
+		return nil
+	}
+	results := s.block(text, line)
+	if len(results) == 0 {
+		return nil
+	}
+	return results
+}
+
+func (s *Scanner) feedCode(line string) []Result {
+	text := strings.TrimRight(line, " \t")
+	if char, length, ok := closingFence(text); ok && char == s.fenceChar && length >= s.fenceLen {
+		s.fence = false
+		return []Result{{Spans: whole(text, CodeFence, length)}}
+	}
+	return []Result{{Spans: []Span{{From: 0, To: len(line), Style: CodeBlock}}}}
+}
+
+// block styles one line that is not inside a code fence or table.
+func (s *Scanner) block(text, line string) []Result {
+	if level, ok := headingLine(text); ok {
+		spans := []Span{{From: 0, To: len(line), Style: Heading, Level: level}}
+		spans = inlineRange(line, 0, len(line), Heading, level, spans)
+		return []Result{{Spans: merge(spans)}}
+	}
+	if isRule(text) {
+		return []Result{{Spans: whole(text, Rule, 0)}}
+	}
+	// Block quote markers may stack; the whole line reads as quoted.
+	var spans []Span
+	depth, quoteEnd := quotePrefix(line)
+	base := Style(0)
+	if depth > 0 {
+		base |= Quote
+		spans = append(spans, Span{From: 0, To: len(line), Style: Quote, Level: depth})
+	}
+	start := quoteEnd
+	indent := 0
+	for start < len(line) && (line[start] == ' ' || line[start] == '\t') {
+		indent++
+		start++
+	}
+	contentStart := start
+	if _, end, ok := listMarker(line, start); ok {
+		spans = append(spans, Span{From: start, To: end, Style: ListMarker, Level: indent})
+		contentStart = end
+	}
+	if contentStart < len(line) {
+		spans = inlineRange(line, contentStart, len(line), base, 0, spans)
+	}
+	if len(spans) == 0 {
+		return nil
+	}
+	return []Result{{Spans: merge(spans)}}
+}
+
+func whole(text string, style Style, level int) []Span {
+	return []Span{{From: 0, To: len(text), Style: style, Level: level}}
+}
+
+// openingFence recognises an opening code fence: up to three spaces, then at
+// least three backticks or tildes, then an optional info string.
+func openingFence(line string) (bool, byte, int, bool) {
+	indent := 0
+	for indent < len(line) && indent < 4 && line[indent] == ' ' {
+		indent++
+	}
+	if indent > 3 || indent >= len(line) {
+		return false, 0, 0, false
+	}
+	char := line[indent]
+	if char != '`' && char != '~' {
+		return false, 0, 0, false
+	}
+	end := indent
+	for end < len(line) && line[end] == char {
+		end++
+	}
+	length := end - indent
+	if length < 3 {
+		return false, 0, 0, false
+	}
+	if char == '`' && strings.ContainsRune(line[end:], '`') {
+		// An inline code span's backticks cannot open a fence.
+		return false, 0, 0, false
+	}
+	return true, char, length, true
+}
+
+// closingFence recognises a closing fence: up to three spaces, a run of the
+// fence character only, then trailing spaces.
+func closingFence(text string) (byte, int, bool) {
+	indent := 0
+	for indent < len(text) && indent < 4 && text[indent] == ' ' {
+		indent++
+	}
+	if indent > 3 || indent >= len(text) {
+		return 0, 0, false
+	}
+	char := text[indent]
+	if char != '`' && char != '~' {
+		return 0, 0, false
+	}
+	end := indent
+	for end < len(text) && text[end] == char {
+		end++
+	}
+	if end-indent < 3 || strings.TrimRight(text[end:], " \t") != "" {
+		return 0, 0, false
+	}
+	return char, end - indent, true
+}
+
+// headingLine recognises an ATX heading: up to three spaces, one to six '#',
+// then a space (or the end of the line).
+func headingLine(text string) (int, bool) {
+	indent := 0
+	for indent < len(text) && indent < 4 && text[indent] == ' ' {
+		indent++
+	}
+	if indent > 3 || indent >= len(text) || text[indent] != '#' {
+		return 0, false
+	}
+	end := indent
+	for end < len(text) && text[end] == '#' {
+		end++
+	}
+	level := end - indent
+	if level < 1 || level > 6 {
+		return 0, false
+	}
+	if end < len(text) && text[end] != ' ' && text[end] != '\t' {
+		return 0, false
+	}
+	return level, true
+}
+
+// isRule recognises a thematic break: a line of three or more of the same
+// '-', '*' or '_' with optional spaces.
+func isRule(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if len(trimmed) < 3 {
+		return false
+	}
+	char := trimmed[0]
+	if char != '-' && char != '*' && char != '_' {
+		return false
+	}
+	count := 0
+	for _, r := range trimmed {
+		if r == ' ' || r == '\t' {
+			continue
+		}
+		if r != rune(char) {
+			return false
+		}
+		count++
+	}
+	return count >= 3
+}
+
+// quotePrefix counts stacked '>' markers, allowing up to three leading spaces
+// per level, and returns the byte index just past the prefix.
+func quotePrefix(line string) (int, int) {
+	depth := 0
+	index := 0
+	for {
+		start := index
+		spaces := 0
+		for start < len(line) && spaces < 3 && line[start] == ' ' {
+			start++
+			spaces++
+		}
+		if start >= len(line) || line[start] != '>' {
+			break
+		}
+		depth++
+		index = start + 1
+		if index < len(line) && (line[index] == ' ' || line[index] == '\t') {
+			index++
+		}
+	}
+	return depth, index
+}
+
+// listMarker recognises a bullet or ordered list marker at start. It returns
+// the marker's text and the byte index past it (including the following space).
+func listMarker(line string, start int) (string, int, bool) {
+	if start >= len(line) {
+		return "", 0, false
+	}
+	char := line[start]
+	if char == '-' || char == '*' || char == '+' {
+		if start+1 < len(line) && (line[start+1] == ' ' || line[start+1] == '\t') {
+			return line[start : start+1], start + 2, true
+		}
+		return "", 0, false
+	}
+	if char >= '0' && char <= '9' {
+		end := start
+		for end < len(line) && end-start < 9 && line[end] >= '0' && line[end] <= '9' {
+			end++
+		}
+		if end < len(line) && (line[end] == '.' || line[end] == ')') && end+1 < len(line) && (line[end+1] == ' ' || line[end+1] == '\t') {
+			return line[start : end+1], end + 2, true
+		}
+	}
+	return "", 0, false
+}
+
+// delimiterRow reports whether text is a pipe table's |---|: row.
+func delimiterRow(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if !strings.Contains(trimmed, "|") || !strings.Contains(trimmed, "-") {
+		return false
+	}
+	cells := splitCells(trimmed)
+	if len(cells) == 0 {
+		return false
+	}
+	for _, cell := range cells {
+		cell = strings.TrimSpace(cell)
+		cell = strings.TrimPrefix(cell, ":")
+		cell = strings.TrimSuffix(cell, ":")
+		if cell == "" || strings.Trim(cell, "-") != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func splitCells(trimmed string) []string {
+	trimmed = strings.TrimPrefix(trimmed, "|")
+	trimmed = strings.TrimSuffix(trimmed, "|")
+	return strings.Split(trimmed, "|")
+}
+
+func tableRow(text string) []Span {
+	spans := []Span{{From: 0, To: len(text), Style: TableRow}}
+	return merge(inlineRange(text, 0, len(text), TableRow, 0, spans))
+}
+
+func tableHeader(line string) []Span {
+	text := strings.TrimRight(line, " \t")
+	spans := []Span{{From: 0, To: len(text), Style: TableHeader | Bold}}
+	return merge(inlineRange(text, 0, len(text), TableHeader|Bold, 0, spans))
+}
+
+// inlineRange walks text[start:end] and appends a span for every inline
+// construct it recognises. base is applied to nested constructs (the heading or
+// table style the text sits in), so emphasis inside a heading stays a heading.
+func inlineRange(text string, start, end int, base Style, level int, dst []Span) []Span {
+	for index := start; index < end; {
+		char := text[index]
+		switch char {
+		case '\\':
+			if index+1 < end {
+				index += 2
+			} else {
+				index++
+			}
+		case '`':
+			run := 1
+			for index+run < end && text[index+run] == '`' {
+				run++
+			}
+			close := findBacktickRun(text, index+run, end, run)
+			if close < 0 {
+				index += run
+				continue
+			}
+			dst = append(dst, Span{From: index, To: close + run, Style: base | Mono, Level: level})
+			index = close + run
+		case '*', '_', '~':
+			run := 1
+			for index+run < end && text[index+run] == char && run < 2 {
+				run++
+			}
+			if char == '~' && run < 2 {
+				index++
+				continue
+			}
+			if char == '_' && index > start && isWordByte(text[index-1]) {
+				index += run
+				continue
+			}
+			if index+run >= end || text[index+run] == ' ' || text[index+run] == '\t' {
+				index += run
+				continue
+			}
+			close := findEmphasisClose(text, index+run, end, char, run)
+			if close < 0 {
+				index += run
+				continue
+			}
+			inner := base
+			switch {
+			case char == '~':
+				inner |= Strike
+			case run == 2:
+				inner |= Bold
+			default:
+				inner |= Italic
+			}
+			dst = append(dst, Span{From: index + run, To: close, Style: inner, Level: level})
+			dst = inlineRange(text, index+run, close, inner, level, dst)
+			index = close + run
+		case '[':
+			close := strings.IndexByte(text[index:end], ']')
+			if close <= 1 {
+				index++
+				continue
+			}
+			close += index
+			if close+1 >= end || text[close+1] != '(' {
+				index++
+				continue
+			}
+			urlEnd := strings.IndexByte(text[close+2:end], ')')
+			if urlEnd < 0 {
+				index++
+				continue
+			}
+			urlEnd += close + 2
+			if close > index+1 {
+				dst = append(dst, Span{From: index + 1, To: close, Style: base | Link, Level: level})
+				dst = inlineRange(text, index+1, close, base|Link, level, dst)
+			}
+			index = urlEnd + 1
+		default:
+			_, size := utf8.DecodeRuneInString(text[index:end])
+			if size <= 0 {
+				size = 1
+			}
+			index += size
+		}
+	}
+	return dst
+}
+
+// findBacktickRun finds a run of exactly run backticks in text[from:end].
+func findBacktickRun(text string, from, end, run int) int {
+	for index := from; index < end; index++ {
+		if text[index] != '`' {
+			continue
+		}
+		tail := index
+		for tail < end && text[tail] == '`' {
+			tail++
+		}
+		if tail-index == run {
+			return index
+		}
+		index = tail - 1
+	}
+	return -1
+}
+
+// findEmphasisClose finds the closing delimiter for emphasis opened before
+// from. Underscore closers may not sit inside a word, and a closer may not be
+// preceded by a space.
+func findEmphasisClose(text string, from, end int, char byte, run int) int {
+	for index := from; index < end; index++ {
+		if text[index] == '\\' {
+			index++
+			continue
+		}
+		if text[index] != char {
+			continue
+		}
+		tail := index
+		for tail < end && text[tail] == char {
+			tail++
+		}
+		if tail-index < run {
+			index = tail - 1
+			continue
+		}
+		if index == from || text[index-1] == ' ' || text[index-1] == '\t' {
+			index = tail - 1
+			continue
+		}
+		if char == '_' && tail < end && isWordByte(text[tail]) {
+			index = tail - 1
+			continue
+		}
+		return index
+	}
+	return -1
+}
+
+func isWordByte(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+}
+
+// merge sorts spans by start and folds neighbours with the same style.
+func merge(spans []Span) []Span {
+	if len(spans) < 2 {
+		return spans
+	}
+	slices.SortStableFunc(spans, func(a, b Span) int {
+		if a.From != b.From {
+			return a.From - b.From
+		}
+		return b.To - a.To
+	})
+	out := spans[:0]
+	for _, span := range spans {
+		if span.From < 0 {
+			span.From = 0
+		}
+		if span.To <= span.From {
+			continue
+		}
+		if n := len(out); n > 0 {
+			last := &out[n-1]
+			if last.Style == span.Style && last.Level == span.Level && last.To >= span.From {
+				if span.To > last.To {
+					last.To = span.To
+				}
+				continue
+			}
+		}
+		out = append(out, span)
+	}
+	return out
+}

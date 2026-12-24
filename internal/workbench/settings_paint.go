@@ -897,6 +897,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 		page.demoToggleRow(settingsDemoLigatures, messages.SettingsTerminalLigatures, messages.SettingsTerminalLigaturesDescription, !state.terminalLigaturesOff, hitSettingsLigatures)
 		page.toggleRow(messages.SettingsTerminalWheelZoom, messages.SettingsTerminalWheelZoomDescription, !state.terminalWheelZoomOff, hitSettingsTerminalWheelZoom)
 		page.toggleRow(messages.SettingsTerminalCommandBlocks, messages.SettingsTerminalCommandBlocksDescription, state.terminalCommandBlocks, hitSettingsCommandBlocks)
+		page.toggleRow(messages.SettingsTerminalRichOutput, messages.SettingsTerminalRichOutputDescription, !state.terminalRichOutputOff, hitSettingsRichOutput)
 		settingsPictureRow(page, hitSettingsPictureIntense, state.messages.Tools.IntenseRow, state.messages.Tools.IntenseDescription, &state.terminalIntense, settingsIntenseChoices[:], state.settingsIntenseLabel,
 			settingsPictureCard, state.pictureIntense, func() { state.rebuildTerminalLook(); state.save() })
 	})

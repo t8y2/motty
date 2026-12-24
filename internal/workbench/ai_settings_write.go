@@ -601,6 +601,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.setTerminalFontSizeSetting(float32(num)) }
 	case "terminal_command_blocks":
 		change = func() { s.applyTerminalCommandBlocks(on) }
+	case "terminal_rich_output":
+		change = func() { s.applyTerminalRichOutput(on) }
 	case "terminal_intense":
 		change = func() { s.terminalIntense = settingsIntenseChoices[idx]; s.rebuildTerminalLook() }
 	case "terminal_line_height_percent":

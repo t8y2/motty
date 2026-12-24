@@ -192,6 +192,7 @@ type screen struct {
 // Terminal is the emulator. Create it with New.
 type Terminal struct {
 	outputLine     func(string, uint64)
+	lineComplete   func(string, uint64)
 	cols, rows     int
 	wordSeparators string
 
@@ -470,10 +471,24 @@ func (t *Terminal) SetAdvertiseSixel(on bool) { t.hideSixel = !on }
 // exclude local messages and input prediction.
 func (t *Terminal) SetOutputLine(receive func(string, uint64)) { t.outputLine = receive }
 
+// SetLineComplete installs a persistent receiver for every main-screen output
+// line that a hard newline or cursor-moving escape sequence finishes. Unlike
+// SetOutputLine it stays installed across writes, so decoration features
+// (Markdown, formulas) can observe output without knowing who else listens.
+// Soft wraps are joined and ANSI controls have already been interpreted; lines
+// longer than 16 KiB are skipped. The receiver runs inside Write and must not
+// write to the terminal.
+func (t *Terminal) SetLineComplete(receive func(string, uint64)) { t.lineComplete = receive }
+
 func (t *Terminal) emitOutputLine() {
-	if t.outputLine != nil && !t.onAlt {
+	if (t.outputLine != nil || t.lineComplete != nil) && !t.onAlt {
 		if line, id, ok := t.LiveLineText(16 * 1024); ok {
-			t.outputLine(line, id)
+			if t.outputLine != nil {
+				t.outputLine(line, id)
+			}
+			if t.lineComplete != nil {
+				t.lineComplete(line, id)
+			}
 		}
 	}
 }

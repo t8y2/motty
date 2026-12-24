@@ -727,6 +727,8 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.save()
 	case id == hitSettingsCommandBlocks:
 		state.setTerminalCommandBlocks(!state.terminalCommandBlocks)
+	case id == hitSettingsRichOutput:
+		state.setTerminalRichOutput(state.terminalRichOutputOff)
 	case id == hitSettingsSixelCompatMode:
 		state.setTerminalSixelCompatMode(!state.terminalSixelCompatMode)
 	case id == hitSettingsShellIntegration:

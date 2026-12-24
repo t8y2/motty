@@ -638,6 +638,8 @@ var EnglishMessages = Messages{
 	SettingsTerminalWheelZoomDescription:      "When on, holding Ctrl (Command on macOS) while turning the mouse wheel or trackpad changes the terminal font size independently of the zoom shortcuts. When off, only the shortcuts zoom the terminal.",
 	SettingsTerminalCommandBlocks:             "Command blocks",
 	SettingsTerminalCommandBlocksDescription:  "Tint commands and their output. Click the line on the left to fold output.",
+	SettingsTerminalRichOutput:                "Rich output",
+	SettingsTerminalRichOutputDescription:     "Render Markdown, LaTeX formulas and Mermaid diagrams found in command output.",
 	SettingsSixelCompatMode:                   "Compatibility mode (hide Sixel)",
 	SettingsSixelCompatModeDescription:        "Sixel graphics support is advertised by default. Turn on compatibility mode to stop advertising it for interactive login programs (such as relay) that fail to sign in when they see it. A host can override the global setting on its own.",
 	HostSixel:                                 "Sixel advertisement",

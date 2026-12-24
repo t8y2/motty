@@ -715,10 +715,12 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		}
 		t.rowIDs[f.y] = line.ID
 		var entry *rowEntry
+		logical := t.presentedLogicalLine(row)
+		deco := t.richRowDeco(row, line, cols)
 		if predictedRow != nil && row == cursor.Y {
 			entry = predictedRow
 		} else {
-			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
+			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, logical, deco)
 		}
 		y := geometry.top + float32(row)*cellHeight
 		commandRow := t.presentedCommandRow(row)
@@ -726,6 +728,13 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			alpha := float32(0.025)
 			if commandRow.block%2 == 0 {
 				alpha = 0.055
+			}
+			canvas.Fill(gfx.Rect{X: geometry.left, Y: y, Width: float32(cols) * cellWidth, Height: cellHeight}, withAlpha(pal.termFG, alpha))
+		}
+		if deco != nil && deco.background != richBGNone {
+			alpha := float32(0.05)
+			if deco.background == richBGFence {
+				alpha = 0.09
 			}
 			canvas.Fill(gfx.Rect{X: geometry.left, Y: y, Width: float32(cols) * cellWidth, Height: cellHeight}, withAlpha(pal.termFG, alpha))
 		}
@@ -780,10 +789,12 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			column = caretX
 		}
 		var entry *rowEntry
+		logical := t.presentedLogicalLine(row)
+		deco := t.richRowDeco(row, line, cols)
 		if predictedRow != nil && row == cursor.Y {
 			entry = predictedRow
 		} else {
-			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
+			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, logical, deco)
 		}
 		y := geometry.top + float32(row)*cellHeight
 		if throttleEligible {
