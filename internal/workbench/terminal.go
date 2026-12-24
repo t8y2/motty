@@ -3252,8 +3252,7 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 		if state.guardTerminalText(session, event) {
 			return app.TextState{Redraw: true}
 		}
-		redraw = t.prediction.reset()
-		state.typed(session, term.EncodePaste(event.Text, t.screen.Modes().BracketedPaste))
+		_, redraw = state.pasteTerminal(session, event.Text)
 	case app.TextPasteNoText:
 		if state.modal != modalTerminalInput && state.pasteClipboardImage(session) {
 			return app.TextState{}

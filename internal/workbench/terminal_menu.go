@@ -611,5 +611,5 @@ func (state *State) pasteSelectionIntoTerminal(session *Session) {
 	if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: value}) {
 		return
 	}
-	state.typed(session, encodeTerminalPaste(value, session.term))
+	state.pasteTerminal(session, value)
 }
