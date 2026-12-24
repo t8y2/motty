@@ -39,7 +39,7 @@ func Classify(command string, mode uint8) Review {
 		r.Prefix = command
 		command = strings.TrimSpace(command)
 	}
-	if len(command) > 16384 || strings.ContainsAny(command, "\x00\x1b\x03\x04") {
+	if len(command) > 16384 || hasControlInput(command) {
 		return Review{Findings: []Finding{{Level: High, Rule: "unreviewable"}}}
 	}
 	if command == "" {
@@ -99,6 +99,12 @@ func Classify(command string, mode uint8) Review {
 		}
 	})
 	return r
+}
+
+func hasControlInput(command string) bool {
+	return strings.ContainsFunc(command, func(r rune) bool {
+		return r < ' ' && r != '\t' && r != '\r' && r != '\n' || r == '\x7f'
+	})
 }
 
 func add(r *Review, rule, raw, detail string, fatal bool) {

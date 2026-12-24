@@ -314,7 +314,12 @@ func (state *State) confirmCommandSafety(id gfx.ID) {
 	pending.input.approved = true
 	pending.input.approvalToken = state.commandSafetyToken
 	if pending.pasteLine { pending.owner.pasteQueue.writing = true }
-	accepted := pending.owner.deliverLogicalInput(pending.input, false)
+	var accepted bool
+	if pending.pasteLine && pending.owner.pasteQueue.waitForPrompt {
+		accepted = pending.owner.deliverAtPastePrompt(pending.input)
+	} else {
+		accepted = pending.owner.deliverLogicalInput(pending.input, false)
+	}
 	if pending.pasteLine {
 		pending.owner.pasteQueue.writing = false
 		if accepted && pending.owner.pasteQueue.active { state.finishPasteLine(pending.owner, state.now()) } else { state.cancelPasteQueue(pending.owner) }

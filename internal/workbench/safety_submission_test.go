@@ -5,6 +5,7 @@ import (
  "strings"
  "time"
  "github.com/vivaui/viva/gfx"
+ "motty/internal/commandsafety"
  "motty/internal/i18n"
  "motty/internal/term"
 )
@@ -23,11 +24,58 @@ func TestSafetyModifiedSubmit(t *testing.T) {
 }
 
 func TestSafetyUnreviewableInput(t *testing.T) {
-	for _, command := range []string{"echo '\x1b[31m'; rm sample.txt",strings.Repeat("x",16385)} {
+	for _, command := range []string{"echo '\x1b[31m'; rm sample.txt", "echo hi\x15rm sample.txt", "r\x08rm sample.txt", "echo hi\x07", strings.Repeat("x",16385)} {
 		state, _, _, shell := liveSession(t)
 		state.typed(&state.sessions[0], []byte(command+"\r"))
 		if state.modal != modalCommandSafety || state.commandSafety.pending.rule != "unreviewable" || shell.typed() != "" { t.Fatal("unreviewable input was not held") }
 	}
+}
+
+func TestSafetyKittyEncodedEnter(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	s := &state.sessions[0]
+	s.term.screen.Write([]byte("\x1b[>8u"))
+	s.term.inputGuard.active, s.term.inputGuard.known, s.term.inputGuard.prefix = true, true, "rm sample.txt"
+	event := gfx.KeyEvent{Key:gfx.KeyEnter}
+	wire, _ := s.term.encodeTerminalKey(event)
+	if string(wire) != "\x1b[13u" { t.Fatalf("fixture did not enable kitty: %q",wire) }
+	key(state,0,event)
+	if state.modal != modalCommandSafety || shell.typed() != "" { t.Fatal("encoded Return not held") }
+	state.confirmCommandSafety(hitSafetySend)
+	if shell.typed() != string(wire) { t.Fatalf("wire = %q",shell.typed()) }
+}
+
+func TestSafetyBroadcastPasteConfirmsEveryPane(t *testing.T) {
+	state, left, right := twoLivePanes(t)
+	s, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok { t.Fatal("missing active pane") }
+	state.setTabBroadcast(state.deck.ActiveWorkspace(),true)
+	state.startPasteQueue(s, []string{"rm sample.txt","echo next"}, pasteOptions{submitLast:true,gap:time.Millisecond})
+	if state.modal != modalCommandSafety || left.typed()+right.typed() != "" { t.Fatal("first pane not held") }
+	state.confirmCommandSafety(hitSafetySend)
+	if state.modal != modalCommandSafety || left.typed()+right.typed() != "rm sample.txt\r" { t.Fatal("second pane not held independently") }
+	state.confirmCommandSafety(hitSafetySend)
+	state.advancePasteQueue(s,state.now()+time.Second)
+	if want := "rm sample.txt\recho next\r"; left.typed()!=want || right.typed()!=want { t.Fatalf("wire = %q / %q",left.typed(),right.typed()) }
+}
+
+func TestSafetyLineSnippetDoesNotReportDisconnected(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	state.sendResolvedSnippet(snippet{Lines:true,Run:true}, "rm sample.txt\necho next", &state.sessions[0])
+	if state.modal != modalCommandSafety || shell.typed() != "" || state.status == state.messages.Tools.StatusSnippetNotConnected { t.Fatal("first line not held without error") }
+}
+
+func TestSafetyWaitForPromptConfirmationClearsSubmissionDebt(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	s := &state.sessions[0]
+	tr := s.term
+	tr.pasteQueue = terminalPasteQueue{active:true, pasteOptions:pasteOptions{waitForPrompt:true,submitLast:true}, lines:[]string{"# guarded", "echo next"}, token:tr.folderToken}
+	state.setCommandSafetyRules([]commandsafety.Rule{{Name:"fixture",Pattern:`^# guarded`}})
+	tr.submittedLines = 2
+	state.sendPasteLine(s,state.now())
+	if state.modal != modalCommandSafety || tr.submittedLines != 2 || shell.typed() != "" { t.Fatal("review did not preserve pending prompt state") }
+	state.confirmCommandSafety(hitSafetySend)
+	if shell.typed() != "# guarded\r" || tr.submittedLines >= 2 || tr.pasteQueue.next != 1 || tr.pasteQueue.inputSeq != tr.execInputSeq { t.Fatalf("queue did not resume with clean submission state: wire=%q debt=%d next=%d",shell.typed(),tr.submittedLines,tr.pasteQueue.next) }
 }
 
 func TestSafetyOverlongDraftAndSubmission(t *testing.T) {
