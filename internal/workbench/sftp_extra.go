@@ -118,8 +118,6 @@ func (state *State) clickSFTPExtra(session *Session, view *sftpView, id gfx.ID) 
 		state.locateSFTPTerminal(view)
 	case id == hitSFTPPaneToggle:
 		state.toggleSFTPPane(view)
-	case id == hitSFTPDownloadHere && !view.busy:
-		state.downloadHere(view)
 	case id == hitSFTPNewLink && !view.busy:
 		state.openSFTPLinkDialog(view)
 	case id == hitSFTPSaveLinkAs && !view.busy:

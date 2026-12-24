@@ -5,7 +5,7 @@ import (
 	"motty/internal/sshconn"
 )
 
-var sftpWindowActionIDs = [...]gfx.ID{hitSFTPOpenEntry, hitSFTPExecute, hitSFTPDownload, hitSFTPCompressedDownload, hitSFTPDownloadHere, hitSFTPSend, hitSFTPEditExternal, hitSFTPReveal, hitSFTPOpenFolder, hitSFTPGoToLink, hitSFTPRename, hitSFTPMove, hitSFTPChmod, hitSFTPChown, hitSFTPExtract, hitSFTPCompress, hitSFTPDelete, hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPCompressedFile, hitSFTPCompressedFolder, hitSFTPCompressedSend, hitSFTPNewLink, hitSFTPProperties, hitSFTPCalculateDirectorySize, hitSFTPSaveLinkAs, hitSFTPEditCopy}
+var sftpWindowActionIDs = [...]gfx.ID{hitSFTPOpenEntry, hitSFTPExecute, hitSFTPDownload, hitSFTPDownloadTo, hitSFTPCompressedDownload, hitSFTPSend, hitSFTPEditExternal, hitSFTPReveal, hitSFTPOpenFolder, hitSFTPGoToLink, hitSFTPRename, hitSFTPMove, hitSFTPChmod, hitSFTPChown, hitSFTPExtract, hitSFTPCompress, hitSFTPDelete, hitSFTPNewFile, hitSFTPNewDirectory, hitSFTPUpload, hitSFTPUploadDirectory, hitSFTPCompressedFile, hitSFTPCompressedFolder, hitSFTPCompressedSend, hitSFTPNewLink, hitSFTPProperties, hitSFTPCalculateDirectorySize, hitSFTPSaveLinkAs, hitSFTPEditCopy}
 
 func sftpWindowActionIndex(id gfx.ID) int {
 	for i, action := range sftpWindowActionIDs {
@@ -71,12 +71,8 @@ func (w *sftpWindow) selectionActions(side int) []sftpWindowAction {
 		return actions
 	}
 	add(hitSFTPDownload, iconDownload, m.SFTPDownload)
-	if other != nil && other.ready() {
-		if other.isLocal() {
-			add(hitSFTPDownloadHere, iconFileDown, m.Tools.DownloadHere)
-		} else {
-			add(hitSFTPSend, iconCopy, w.transferButtonLabel(side))
-		}
+	if other != nil && other.ready() && !other.isLocal() {
+		add(hitSFTPSend, iconCopy, w.transferButtonLabel(side))
 	}
 	if !browserPlatform() && count > 0 && !selection.hasDirectory {
 		add(hitSFTPEditExternal, iconExternal, m.Tools.ExtEditButton)
@@ -161,8 +157,12 @@ func (w *sftpWindow) fileAction(side int, id gfx.ID) {
 		if !local {
 			w.owner.executeRemoteSFTP(&tab.session, view)
 		}
-	case hitSFTPSend, hitSFTPDownloadHere:
+	case hitSFTPSend:
 		w.queueSelectionFromSide(side)
+	case hitSFTPDownloadTo:
+		if !local {
+			w.owner.downloadSFTPTo(view)
+		}
 	case hitSFTPCompressedDownload:
 		if local {
 			return

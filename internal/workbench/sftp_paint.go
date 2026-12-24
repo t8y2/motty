@@ -543,9 +543,6 @@ func (state *State) declareSFTPPanel() {
 						add(hitSFTPSend, iconSFTPUpload, messages.Tools.SendToServer, false)
 					} else {
 						add(hitSFTPDownload, iconDownload, messages.SFTPDownload, false)
-						if view.lfolder.path != "" {
-							add(hitSFTPDownloadHere, iconFileDown, messages.Tools.DownloadHere, false)
-						}
 					}
 					if !local && view.sftpFolder.selectedFilesOnly() {
 						addIcon(hitSFTPEditExternal, iconExternal, messages.Tools.ExtEditButton, opBusy || !state.externalEditReady(), false)

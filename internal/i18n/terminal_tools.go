@@ -852,6 +852,7 @@ type ToolsMessages struct {
 	LocalFiles                      string
 	SendToServer                    string
 	DownloadHere                    string
+	DownloadTo                      string
 	XYMenu                          string
 	XYTitle                         string
 	XYDescription                   string
