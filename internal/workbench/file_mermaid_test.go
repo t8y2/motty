@@ -1,27 +1,58 @@
 package workbench
 
 import (
-	"strings"
 	"testing"
+	"time"
 )
 
-func TestMermaidFencesFindOnlyMermaidBlocks(t *testing.T) {
-	src := "# T\n\n```go\nx := 1\n```\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n~~~~ Mermaid {.x}\ngraph TD\nC-->D\n~~~~\n\n   ```mermaid\nopen\n"
-	fences := mermaidFences(src)
-	if len(fences) != 3 {
-		t.Fatalf("got %d fences, want 3: %+v", len(fences), fences)
+func TestFenceLanguageIsTheInfoStringsFirstWord(t *testing.T) {
+	for info, want := range map[string]string{"mermaid": "mermaid", " Mermaid {.x}": "Mermaid", "go title=x": "go", "": ""} {
+		if got := fenceLanguage(info); got != want {
+			t.Errorf("fenceLanguage(%q) = %q, want %q", info, got, want)
+		}
 	}
-	if fences[0].code != "flowchart LR\n  A --> B\n" {
-		t.Fatalf("first code = %q", fences[0].code)
+}
+
+func TestMermaidDiagramsRenderAMermaidBlockOnce(t *testing.T) {
+	state := newTestState(t, Options{})
+	done := 0
+	var diagrams mermaidDiagrams
+	hook := diagrams.prepare(state, 2, func() { done++ })
+	if _, _, ok := hook("go", "x := 1"); ok {
+		t.Fatal("a go block was drawn as a picture")
 	}
-	if !strings.HasPrefix(src[fences[0].start:], "```mermaid") || src[fences[0].end-4:fences[0].end] != "```\n" {
-		t.Fatalf("first fence spans %q", src[fences[0].start:fences[0].end])
+	if _, _, ok := hook("mermaid", "   \n"); ok {
+		t.Fatal("an empty mermaid block was drawn as a picture")
 	}
-	if fences[1].code != "graph TD\nC-->D\n" {
-		t.Fatalf("second code = %q", fences[1].code)
+	code := "flowchart LR\n  A[开始] --> B[结束]\n"
+	if _, _, ok := hook("mermaid", code); ok {
+		t.Fatal("the first ask returned a picture before it was rendered")
 	}
-	if fences[2].end != len(src) || fences[2].code != "open\n" {
-		t.Fatalf("unclosed fence = %+v", fences[2])
+	deadline := time.Now().Add(20 * time.Second)
+	for done == 0 && time.Now().Before(deadline) {
+		state.Wake()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if done != 1 {
+		t.Fatalf("done ran %d times", done)
+	}
+	bitmap, scale, ok := hook("Mermaid {.x}", code)
+	if !ok || scale != 2 || bitmap.Width == 0 || bitmap.ID == 0 {
+		t.Fatalf("after rendering: ok %v scale %v bitmap %dx%d id %d", ok, scale, bitmap.Width, bitmap.Height, bitmap.ID)
+	}
+	if len(diagrams.diagrams) != 1 {
+		t.Fatalf("%d diagrams cached, want the one block", len(diagrams.diagrams))
+	}
+	version := diagrams.version
+	diagrams.prepare(state, 1, func() { done++ })
+	if diagrams.version == version {
+		t.Fatal("a new display scale did not change the version")
+	}
+	if _, _, ok := hook("mermaid", code); ok {
+		t.Fatal("a picture drawn for scale 2 was given for scale 1")
+	}
+	if _, _, ok := hook("mermaid", "flowchart LR\n  A -->\n"); ok {
+		t.Fatal("a broken block returned a picture")
 	}
 }
 

@@ -30,14 +30,11 @@ import (
 )
 
 const (
-	// mermaidSchemePrefix marks the image destinations the preview writes in
-	// place of a rendered diagram; no Markdown file links to it on purpose.
-	mermaidSchemePrefix = "motty-mermaid:"
 	// mermaidMaxSource and mermaidMaxPixels bound the work one block can ask
 	// for; a larger diagram stays as its source.
 	mermaidMaxSource = 32 << 10
 	mermaidMaxPixels = 4096 * 4096
-	// mermaidCacheLimit is how many rendered diagrams one document keeps.
+	// mermaidCacheLimit is how many rendered diagrams one preview keeps.
 	mermaidCacheLimit = 64
 )
 
@@ -45,7 +42,8 @@ const (
 // one for the one it holds.
 var mermaidBitmaps atomic.Uint64
 
-// mermaidDiagram is one block's rendering, keyed by its source and theme.
+// mermaidDiagram is one block's rendering, keyed by its source, theme and
+// scale.
 type mermaidDiagram struct {
 	pending bool
 	failed  bool
@@ -55,179 +53,96 @@ type mermaidDiagram struct {
 	scale float32
 }
 
-// mermaidFence is a fenced ```mermaid block of a Markdown source: the bytes
-// from its opening fence to the end of its closing fence line, and its code.
-type mermaidFence struct {
-	start, end int
-	code       string
+// mermaidDiagrams draws the mermaid blocks of one Markdown preview as pictures
+// through the preview's CodeImage hook. A block is rendered off the window
+// thread the first time the preview asks for it and shows as code until then;
+// a block that cannot render keeps showing as code.
+type mermaidDiagrams struct {
+	owner *State
+	dark  bool
+	scale float32
+	// version counts finished renderings and changes of theme or scale, so a
+	// preview that caches its layout knows to lay out again.
+	version  uint64
+	diagrams map[string]*mermaidDiagram
+	hook     func(language, code string) (gfx.Bitmap, float32, bool)
+	// done runs on the window thread when a rendering finished: it lays the
+	// preview out again and repaints it.
+	done func()
 }
 
-// mermaidFences finds the fenced blocks whose info string is "mermaid". A block
-// left open runs to the end of the source, as CommonMark has it.
-func mermaidFences(source string) []mermaidFence {
-	var fences []mermaidFence
-	offset := 0
-	open := -1
-	var marker string
-	var body strings.Builder
-	for offset < len(source) {
-		end := strings.IndexByte(source[offset:], '\n')
-		next := len(source)
-		if end >= 0 {
-			next = offset + end + 1
+// prepare sets the theme and display scale the next layout draws diagrams for
+// and returns the hook to set as the preview's CodeImage. A change of either
+// bumps the version, so the preview lays out again with diagrams drawn for it.
+func (m *mermaidDiagrams) prepare(owner *State, scale float32, done func()) func(string, string) (gfx.Bitmap, float32, bool) {
+	dark := themeIsDark(owner.Theme())
+	scale = mermaidScale(scale)
+	if m.owner != nil && (dark != m.dark || scale != m.scale) {
+		m.version++
+	}
+	m.owner, m.dark, m.scale = owner, dark, scale
+	if done != nil {
+		m.done = done
+	}
+	if m.hook == nil {
+		m.hook = m.codeImage
+	}
+	return m.hook
+}
+
+// codeImage answers the preview's CodeImage hook.
+func (m *mermaidDiagrams) codeImage(language, code string) (gfx.Bitmap, float32, bool) {
+	if !strings.EqualFold(fenceLanguage(language), "mermaid") || strings.TrimSpace(code) == "" || len(code) > mermaidMaxSource || m.owner == nil {
+		return gfx.Bitmap{}, 0, false
+	}
+	key := mermaidKey(code, m.dark, m.scale)
+	diagram := m.diagrams[key]
+	if diagram == nil {
+		if m.diagrams == nil {
+			m.diagrams = map[string]*mermaidDiagram{}
 		}
-		line := strings.TrimRight(source[offset:next], "\r\n")
-		trimmed := strings.TrimLeft(line, " ")
-		indent := len(line) - len(trimmed)
-		if open < 0 {
-			if indent <= 3 {
-				if fence, info, ok := fenceOpen(trimmed); ok {
-					if strings.EqualFold(fenceLanguage(info), "mermaid") {
-						open, marker = offset, fence
-						body.Reset()
-					}
+		if len(m.diagrams) >= mermaidCacheLimit {
+			for k, old := range m.diagrams {
+				if !old.pending {
+					delete(m.diagrams, k)
 				}
 			}
-		} else if indent <= 3 && strings.HasPrefix(trimmed, marker) && strings.Trim(trimmed, marker[:1]) == "" {
-			fences = append(fences, mermaidFence{start: open, end: next, code: body.String()})
-			open = -1
-		} else {
-			body.WriteString(line)
-			body.WriteByte('\n')
 		}
-		offset = next
+		diagram = &mermaidDiagram{pending: true}
+		m.diagrams[key] = diagram
+		m.render(diagram, code, m.dark, m.scale)
 	}
-	if open >= 0 {
-		fences = append(fences, mermaidFence{start: open, end: len(source), code: body.String()})
+	if diagram.pending || diagram.failed {
+		return gfx.Bitmap{}, 0, false
 	}
-	return fences
+	return diagram.bitmap, diagram.scale, true
 }
 
-// fenceOpen reports whether line opens a fenced block, with its fence run and
-// info string.
-func fenceOpen(line string) (fence, info string, ok bool) {
-	if len(line) < 3 || line[0] != '`' && line[0] != '~' {
-		return "", "", false
-	}
-	n := 0
-	for n < len(line) && line[n] == line[0] {
-		n++
-	}
-	if n < 3 {
-		return "", "", false
-	}
-	info = strings.TrimSpace(line[n:])
-	if line[0] == '`' && strings.ContainsRune(info, '`') {
-		return "", "", false
-	}
-	return line[:n], info, true
+// render draws one block off the window thread and hands the picture back to
+// it.
+func (m *mermaidDiagrams) render(diagram *mermaidDiagram, code string, dark bool, scale float32) {
+	owner := m.owner
+	go func() {
+		bitmap, err := renderMermaidBitmap(code, dark, scale)
+		owner.aiPostWithInvalidator(func(*State) {
+			diagram.pending = false
+			diagram.failed = err != nil
+			diagram.bitmap, diagram.scale = bitmap, scale
+			m.version++
+			if m.done != nil {
+				m.done()
+			}
+		}, nil)
+	}()
 }
 
+// fenceLanguage is the first word of a fenced block's info string.
 func fenceLanguage(s string) string {
+	s = strings.TrimSpace(s)
 	if i := strings.IndexAny(s, " \t{"); i >= 0 {
 		return s[:i]
 	}
 	return s
-}
-
-// mermaidPreviewSource returns the source the preview lays out: each mermaid
-// block that has rendered becomes an image of it, and a block not yet rendered
-// starts rendering and shows its code until then. A block that cannot render
-// keeps showing its code.
-func (d *fileDocument) mermaidPreviewSource(source string) string {
-	fences := mermaidFences(source)
-	if len(fences) == 0 {
-		return source
-	}
-	dark := themeIsDark(d.owner.Theme())
-	m := &d.markdown
-	scale := m.pixelScale
-	if scale <= 0 {
-		scale = d.owner.pixelScale
-	}
-	scale = mermaidScale(scale)
-	if m.diagrams == nil {
-		m.diagrams = map[string]*mermaidDiagram{}
-	}
-	var out strings.Builder
-	last := 0
-	for _, fence := range fences {
-		if strings.TrimSpace(fence.code) == "" || len(fence.code) > mermaidMaxSource {
-			continue
-		}
-		key := mermaidKey(fence.code, dark, scale)
-		diagram := m.diagrams[key]
-		if diagram == nil {
-			if len(m.diagrams) >= mermaidCacheLimit {
-				for k, old := range m.diagrams {
-					if !old.pending {
-						delete(m.diagrams, k)
-					}
-				}
-			}
-			diagram = &mermaidDiagram{pending: true}
-			m.diagrams[key] = diagram
-			d.renderMermaid(key, fence.code, dark, scale)
-		}
-		if diagram.pending || diagram.failed {
-			continue
-		}
-		out.WriteString(source[last:fence.start])
-		out.WriteString("![mermaid](" + mermaidSchemePrefix + key + ")\n")
-		last = fence.end
-	}
-	if last == 0 {
-		return source
-	}
-	out.WriteString(source[last:])
-	return out.String()
-}
-
-// mermaidImageHook returns the preview's image hook, made once per document so
-// a paint does not allocate it.
-func (d *fileDocument) mermaidImageHook() func(string) (gfx.Bitmap, bool) {
-	if d.markdown.image == nil {
-		d.markdown.image = d.mermaidImage
-	}
-	return d.markdown.image
-}
-
-// mermaidImageScaleHook returns the preview's image scale hook, made once per
-// document like the image hook.
-func (d *fileDocument) mermaidImageScaleHook() func(string) float32 {
-	if d.markdown.imageScale == nil {
-		d.markdown.imageScale = d.mermaidImageScale
-	}
-	return d.markdown.imageScale
-}
-
-// mermaidImageScale says how many pixels a rendered diagram has per logical
-// pixel, so the preview lays a diagram drawn for a 150% screen out at its
-// logical size.
-func (d *fileDocument) mermaidImageScale(destination string) float32 {
-	key, ok := strings.CutPrefix(destination, mermaidSchemePrefix)
-	if !ok {
-		return 0
-	}
-	if diagram := d.markdown.diagrams[key]; diagram != nil && !diagram.pending && !diagram.failed {
-		return diagram.scale
-	}
-	return 0
-}
-
-// noteMermaidScale records the display scale the preview was painted at. A
-// change, as when the window moves to a screen of another density, lays the
-// preview out again, which renders the diagrams for the new scale.
-func (d *fileDocument) noteMermaidScale(canvas *gfx.Canvas) {
-	m := &d.markdown
-	scale := canvas.PixelScale()
-	if scale <= 0 || scale == m.pixelScale {
-		return
-	}
-	m.pixelScale = scale
-	if len(m.diagrams) > 0 {
-		d.invalidateWindows()
-	}
 }
 
 // mermaidScale bounds a display scale to what a diagram is drawn at.
@@ -236,41 +151,6 @@ func mermaidScale(scale float32) float32 {
 		return 1
 	}
 	return min(max(scale, 1), 4)
-}
-
-// mermaidImage answers the preview's image hook for the diagrams this document
-// rendered.
-func (d *fileDocument) mermaidImage(destination string) (gfx.Bitmap, bool) {
-	key, ok := strings.CutPrefix(destination, mermaidSchemePrefix)
-	if !ok {
-		return gfx.Bitmap{}, false
-	}
-	diagram := d.markdown.diagrams[key]
-	if diagram == nil || diagram.pending || diagram.failed {
-		return gfx.Bitmap{}, false
-	}
-	return diagram.bitmap, true
-}
-
-// renderMermaid renders one block off the window thread and hands the result
-// back to it, which lays the preview out again.
-func (d *fileDocument) renderMermaid(key, code string, dark bool, scale float32) {
-	owner := d.owner
-	go func() {
-		bitmap, err := renderMermaidBitmap(code, dark, scale)
-		owner.aiPostWithInvalidator(func(*State) {
-			diagram := d.markdown.diagrams[key]
-			if diagram == nil {
-				return
-			}
-			diagram.pending = false
-			diagram.failed = err != nil
-			diagram.bitmap = bitmap
-			diagram.scale = scale
-			d.markdown.view.Relayout()
-			d.invalidateWindows()
-		}, nil)
-	}()
 }
 
 func mermaidKey(code string, dark bool, scale float32) string {
