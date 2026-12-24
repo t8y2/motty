@@ -298,7 +298,7 @@ func (m *fileWindowManager) continueClosing() {
 			m.closeQueue = append(m.closeQueue[:index], m.closeQueue[index+1:]...)
 			d.closeCanceled = m.cancelClosing
 			d.requestClose(func() {
-				m.forgetDocument(d)
+				d.closeCanceled = nil
 				m.continueClosing()
 			})
 			if m.window != nil {
@@ -309,21 +309,24 @@ func (m *fileWindowManager) continueClosing() {
 		}
 		index++
 	}
-	for len(m.closeQueue) > 0 {
-		d := m.documents[m.closeQueue[0]]
-		m.closeQueue = m.closeQueue[1:]
-		if d != nil && !d.closed {
-			d.closeCanceled = nil
-			m.forgetDocument(d)
-		}
-	}
+	// Every document has agreed to close. Keep them until onWindowClosed
+	// disposes them: the window is still alive while Viva finishes the close
+	// request, and disposing them here would make the frame it paints before
+	// destroying the window declare no document, no text input and no
+	// accessibility controls. Losing the native text input on that last frame
+	// tears down the input method context just before the window destroys it,
+	// which on Wayland crashes GTK; keeping the documents matches every other
+	// standalone window, which disposes its state in OnClosed.
 	done := m.closeDone
 	m.closeDone = nil
-	m.closingAll = false
 	m.closeQueue = nil
-	if done != nil {
-		done()
+	if done == nil {
+		m.closingAll = false
+		return
 	}
+	// closingAll stays set until onWindowClosed, so a repeated close request
+	// before the native window is gone does not start confirmation again.
+	done()
 }
 
 func (m *fileWindowManager) cancelClosing() {
