@@ -70,6 +70,10 @@ type Session interface {
   `desktop.FileReceiver`. The workbench puts the received paths on the system
   clipboard and remembers them as what the clipboard holds, so the next sync
   does not offer the remote's own files back to it.
+* A backend that can receive a picture through the clipboard implements
+  `desktop.ImageReceiver`. The workbench puts the received PNG on this
+  computer's clipboard and remembers it as what the clipboard holds, so the next
+  sync does not offer the remote's own picture back to it.
 * Passwords are asked through `Options.AskPassword` during the handshake, on the
   same connection. RealVNC system accounts use `Options.AskCredentials` after
   server-key verification. The ordinary password dialog supports vault autofill
@@ -190,10 +194,15 @@ An RDP link can also request the remote resolution with
 opens at that size instead of following the pane. This matters for bastion
 tickets whose one-time password cannot be reused to reconnect after changing
 the resolution. Both sides are required, each within what the RDP display
-channel accepts, and the two forms cannot be combined. Like `shell`, the
-resolution applies to that connection only and is not saved with the host.
-Unknown query parameters, an empty or multi-line shell, and a shell longer than 32767
-characters are refused rather than silently ignored.
+channel accepts, and the two forms cannot be combined. A link can instead ask
+for the content size of its temporary window with `?size=1920x1080`: the link
+cannot also carry a resolution, the window opens at that size (at least the
+minimum window size, 720 × 465, and within what an RDP desktop accepts) in a
+window of its own unless it is the window being opened for that link, and the
+host's desktop stays automatic and follows the pane. Like `shell`, a
+resolution and a window size apply to that connection only and are not saved
+with the host. Unknown query parameters, an empty or multi-line shell, and a
+shell longer than 32767 characters are refused rather than silently ignored.
 
 To add a backend: implement `Session`, add a protocol to the host model
 (`protocol.go`: `protocolRDP`, saved transport, default port) and the editor,
@@ -273,8 +282,10 @@ DesktopSize and ExtendedDesktopSize; pointer, key and cut-text messages.
   pseudo-encoding is not requested). The local pointer over the picture is a
   crosshair.
 * Clipboard sharing is per host and carries text only. Only the selected
-  VNC pane in the active, visible window shares text. The system paste
-  shortcut types the text directly on the remote desktop.
+  VNC pane in the active, visible window shares text. With sharing on, the
+  system paste shortcut gives the text to the remote clipboard and presses the
+  remote's paste chord (Command+V on a macOS desktop, Ctrl+V elsewhere); with
+  sharing off it types the text directly on the remote desktop.
   When you turn sharing back on or go directly from a desktop with
   sharing turned off to another desktop, the current text stays local.
   While it is protected, Motty waits for a new remote copy. Switching
@@ -455,10 +466,10 @@ focused the host's input method is disabled — `TextInput.DisableIME` — so th
 that switch and feed a method reach the remote, which composes with its own),
 pointer with three buttons
 and the mouse's back and forward side buttons (sent as RDP extended mouse
-events), and horizontal/vertical wheel. Clipboard text and pictures from
-this computer, and files in both directions (CLIPRDR, see "Copying a picture to
-the server", "Copying files to the server" and "Copying files from the server"), per host, off
-by default. Audio output over rdpsnd — the static channel, or the
+events), and horizontal/vertical wheel. Clipboard text, pictures and files in
+both directions (CLIPRDR, see "Copying a picture to the server", "Copying a
+picture from the server", "Copying files to the server" and "Copying files from
+the server"), per host, off by default. Audio output over rdpsnd — the static channel, or the
 AUDIO_PLAYBACK_DVC dynamic channel that Windows 11 opens: the server's 16-bit
 PCM, mono or stereo, played on this computer's default output device. An xrdp
 built with lame also offers MP3 at the rate of that PCM, which the client
@@ -562,7 +573,9 @@ Command+V is not translated like the others. Pressing the remote's Ctrl+V alone
 would paste what the remote already held, which is not what is on this computer's
 clipboard unless the two are shared. So the chord takes the path of the
 application's Edit -> Paste entry instead: it gives the remote the clipboard
-first, and types the text when it cannot.
+first, then presses the remote's paste chord (Command+V on a macOS Screen
+Sharing desktop, Ctrl+V elsewhere). A VNC desktop whose sharing is off types the
+text as key events instead.
 
 The Windows key is let go of before the Ctrl chord is sent, masked by a Ctrl
 press of its own, and that mask is a whole press and release: on an RDP server a
@@ -716,8 +729,31 @@ same picture again offers it again. The host's clipboard sharing must be on, or
 turned on from the status line's clipboard switch.
 
 The picture is read as a PNG of at most 32 MiB (`app.MaxClipboardImageBytes`); a
-larger one is not offered. A picture copied on the server does not come back to
-this computer.
+larger one is not offered. A picture copied on the server comes back the other
+way; see "Copying a picture from the server" below.
+
+### Copying a picture from the server
+
+A picture copied on the server comes back the other way: the server announces
+`CF_DIB`, Motty requests it, turns the DIB into a PNG and puts the PNG on this
+computer's clipboard, so it pastes in any application that takes a picture. The
+picture is remembered as what the clipboard holds, so the next sync does not
+offer it back to the server; a later local copy is still offered. A clipboard
+that holds text and a picture arrives as its text, as the other direction
+prefers text over a picture. The host's clipboard sharing must be on, and
+turning it on asks the server for the format its last announcement named. A
+picture announced while the desktop had the keyboard still arrives if the window
+loses focus before the transfer finishes, so a screenshot copied on the server
+can be pasted in a local application straight away; a picture announced while
+the desktop was already unfocused is ignored.
+
+The server's picture is limited by the 64 MiB the cliprdr channel reassembles:
+about 16.7 million pixels at 32 bits per pixel. The PNG put on this computer's
+clipboard must be at most 32 MiB (`app.MaxClipboardImageBytes`) and hold pixels
+the system clipboard can take; a larger picture reports a clipboard error in the
+status line. 24- and 32-bit `CF_DIB` pictures are converted (a 32-bit DIB whose
+fourth byte is zero everywhere is opaque, as many Windows producers leave it
+unused); palette, 16-bit and compressed DIBs are not.
 
 ### Copying files from the server
 

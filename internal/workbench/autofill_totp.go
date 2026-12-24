@@ -81,7 +81,7 @@ func (state *State) sendTOTP(session *Session, original *autofill.Rule, secret o
 		return
 	}
 	account := state.totpWindows().account(session.endpoint, secret)
-	delay, _ := state.writeFreshTOTP(account, secret, func(code string) bool {
+	delay, _ := state.writeFreshTOTP(account, secret, 0, func(code string) bool {
 		return state.writeAutofill(session, rule, code)
 	})
 	if delay > 0 {
@@ -96,7 +96,7 @@ func (state *State) sendTOTP(session *Session, original *autofill.Rule, secret o
 
 // Autofill and timed login steps share one code window. A positive delay
 // requests a retry. Only a successful write consumes the current code.
-func (state *State) writeFreshTOTP(account totpAccount, secret otp.Secret, write func(string) bool) (time.Duration, bool) {
+func (state *State) writeFreshTOTP(account totpAccount, secret otp.Secret, minValidity time.Duration, write func(string) bool) (time.Duration, bool) {
 	windows := state.totpWindows()
 	now := state.options.WallNow().Round(0)
 	for key, until := range windows.used {
@@ -107,10 +107,14 @@ func (state *State) writeFreshTOTP(account totpAccount, secret otp.Secret, write
 	if until, used := windows.used[account]; used {
 		return until.Sub(now), false
 	}
+	remaining := secret.Remaining(now)
+	if remaining <= minValidity {
+		return remaining, false
+	}
 	if !write(secret.Code(now)) {
 		return 0, false
 	}
-	windows.used[account] = now.Add(secret.Remaining(now))
+	windows.used[account] = now.Add(remaining)
 	return 0, true
 }
 

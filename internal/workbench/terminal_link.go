@@ -35,6 +35,26 @@ func terminalLinkShortcut(modifiers gfx.Modifiers) bool {
 	return modifiers == keymap.Primary
 }
 
+// setTerminalLinkDetection toggles automatic detection of web addresses and
+// file paths in terminal output. Every live terminal drops the link it showed,
+// and existing and future terminals read the new value.
+func (state *State) setTerminalLinkDetection(on bool) bool {
+	off := !on
+	if state.terminalLinkDetectionOff == off {
+		return false
+	}
+	state.terminalLinkDetectionOff = off
+	for index := range state.sessions {
+		session := &state.sessions[index]
+		if session.term == nil || session.term.screen == nil {
+			continue
+		}
+		session.term.screen.SetLinkDetection(on)
+		session.term.links.clear()
+	}
+	return true
+}
+
 // terminalLinks tracks the link under the pointer. Detection stays dormant
 // until pointer interaction asks for it, and then looks at the soft-wrapped
 // group under the pointer, not the whole scrollback: a hover over a busy

@@ -264,6 +264,10 @@ type connection struct {
 	// only and is never written to a saved host; the zero value follows the
 	// pane as before.
 	desktopSize desktopSize
+	// windowSize is the content size an rdp:// link asks its temporary window
+	// to open at (size). The desktop still follows the pane; it is zero for a
+	// window of the usual size and is never written to a saved host.
+	windowSize desktopSize
 	// explicitProtocol says the text named the protocol (ssh://, sftp://, the
 	// ssh command, telnet, or a desktop scheme). A target typed without one
 	// may name a saved host of another protocol at the same endpoint.
@@ -377,8 +381,10 @@ func looksLikeConnectionTarget(rawQuery string, parsed connection) bool {
 // ?width=1920&height=1080 or ?resolution=1920x1080, so the first connection
 // opens at that size instead of following the pane. Both resolution forms need
 // both sides and must pass rdp.ValidSize; width/height and resolution cannot be
-// combined. Any other query parameter is refused, and non-RDP links refuse
-// every query parameter.
+// combined with each other or with size. ?size=1920x1080 instead names the
+// content size of the temporary window, whose desktop keeps following the
+// pane. Any other query parameter is refused, and non-RDP links refuse every
+// query parameter.
 func parseDesktopTarget(payload string, protocol hostProtocol, viaSSH bool) (connection, error) {
 	address, query, hasQuery := strings.Cut(payload, "?")
 	parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(address, "/")}, true, Host{Protocol: protocol}.defaultPort())
@@ -424,6 +430,17 @@ func parseDesktopTarget(payload string, protocol hostProtocol, viaSSH bool) (con
 		}
 		size = resolution
 	}
+	var windowSize desktopSize
+	if sizeValue, hasSize := values["size"]; hasSize {
+		if len(sizeValue) != 1 || hasWidth || hasHeight || hasResolution {
+			return connection{}, errBadTarget
+		}
+		var ok bool
+		windowSize, ok = parseWindowSize(sizeValue[0])
+		if !ok {
+			return connection{}, errBadTarget
+		}
+	}
 	for key, value := range values {
 		switch key {
 		case "shell":
@@ -431,11 +448,12 @@ func parseDesktopTarget(payload string, protocol hostProtocol, viaSSH bool) (con
 				return connection{}, errBadTarget
 			}
 			result.alternateShell = value[0]
-		case "width", "height", "resolution":
+		case "width", "height", "resolution", "size":
 		default:
 			return connection{}, errBadTarget
 		}
 	}
 	result.desktopSize = size
+	result.windowSize = windowSize
 	return result, nil
 }

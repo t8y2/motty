@@ -1287,6 +1287,22 @@ func encodeTerminalPaste(value string, terminal *terminal) []byte {
 	return term.EncodePaste(value, terminal.screen.Modes().BracketedPaste)
 }
 
+// pasteTerminal sends pasted text to a session's shell and lets the local
+// prediction model it the way typing is modeled: text that fits the current row
+// is drawn ahead of the server's echo, and the row's echo proof survives the
+// paste for the input that follows. It reports whether the shell accepted the
+// paste and whether the prediction overlay changed.
+func (state *State) pasteTerminal(session *Session, value string) (accepted, redraw bool) {
+	t := session.term
+	if t == nil {
+		return false, false
+	}
+	if !state.typed(session, encodeTerminalPaste(value, t)) {
+		return false, t.prediction.reset()
+	}
+	return true, t.prediction.paste(t, value, state.now(), t.inputLine && !session.isLocal(), t.lastInputID)
+}
+
 // pasteIntoTerminal sends the system clipboard to a live shell as a paste.
 func (state *State) pasteIntoTerminal(session *Session) {
 	if session.term == nil || session.term.shell == nil || state.modal != modalNone {
@@ -1329,7 +1345,7 @@ func (state *State) pasteTerminalText(session *Session, value string) {
 	if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: value}) {
 		return
 	}
-	state.typed(session, encodeTerminalPaste(value, session.term))
+	state.pasteTerminal(session, value)
 }
 
 // clipboardHoldsImage reports whether the system clipboard has a picture, for a

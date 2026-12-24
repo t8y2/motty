@@ -1016,6 +1016,38 @@ func (state *State) startRemoteForward(forward *forwardRecord, session *Session)
 	}()
 }
 
+// claimAutoStartForwards reports whether this window should start the saved
+// forwards marked to start with their server when Motty opens. It returns
+// false when none asks for it, and only the first window of a process claims
+// the start so restored or additional windows do not race for the same
+// listeners.
+func (state *State) claimAutoStartForwards() bool {
+	if !slices.ContainsFunc(state.forwards, func(forward forwardRecord) bool { return forward.AutoStart }) {
+		return false
+	}
+	if state.options.Group != nil {
+		return state.options.Group.claimAutoStartForwards()
+	}
+	return true
+}
+
+// startAutoStartForwards starts the forwards marked to start with their server
+// when Motty opens, dialing a background tunnel for one whose host has no open
+// tab yet. A forward already running, waiting or starting is left alone, and
+// one whose host is no longer saved stays stopped.
+func (state *State) startAutoStartForwards() {
+	for index := range state.forwards {
+		forward := &state.forwards[index]
+		if !forward.AutoStart || forwardRunnerActive(forward) {
+			continue
+		}
+		if _, ok := state.forwardHost(*forward); !ok {
+			continue
+		}
+		state.beginForwardStart(forward)
+	}
+}
+
 // startPendingForwards starts the forwards waiting for this session, and those
 // set to start with their host.
 func (state *State) startPendingForwards(session *Session) {

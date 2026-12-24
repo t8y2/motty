@@ -736,6 +736,9 @@ func appleDisplayInfoUpdate(width, height int, shown uint32, displays ...appleDi
 func TestAppleDisplaySelection(t *testing.T) {
 	session, server := open(t, desktop.Options{})
 	defer session.Close()
+	if session.CommandPastes() {
+		t.Fatal("a server that has not identified itself as a Mac pastes with Command+V")
+	}
 	read := func(n int) []byte {
 		buffer := make([]byte, n)
 		server.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -759,6 +762,9 @@ func TestAppleDisplaySelection(t *testing.T) {
 	}
 	if session.ShownScreen() != 0 || !session.ViewRegion().Empty() {
 		t.Fatalf("shown = %d, view = %v, want all displays together", session.ShownScreen(), session.ViewRegion())
+	}
+	if !session.CommandPastes() {
+		t.Fatal("macOS Screen Sharing's displays were not recognized for Command+V")
 	}
 	// Choosing the second display asks the Mac for it alone.
 	if err := session.SelectScreen(20); err != nil {
@@ -828,5 +834,58 @@ func TestViewChosenBeforeTheFirstUpdateHolds(t *testing.T) {
 			t.Fatal("the picture never became the chosen region")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestSendTextSendsShiftTabAndLineBreaks(t *testing.T) {
+	session, server := open(t, desktop.Options{})
+	defer session.Close()
+	if err := session.SendText("_$A+\t-\r\n中\rX"); err != nil {
+		t.Fatal(err)
+	}
+	want := []struct {
+		down bool
+		sym  uint32
+	}{
+		{true, 0xffe1}, {true, 0x5f}, {false, 0x5f}, {false, 0xffe1},
+		{true, 0xffe1}, {true, 0x24}, {false, 0x24}, {false, 0xffe1},
+		{true, 0xffe1}, {true, 0x41}, {false, 0x41}, {false, 0xffe1},
+		{true, 0xffe1}, {true, 0x2b}, {false, 0x2b}, {false, 0xffe1},
+		{true, 0xff09}, {false, 0xff09},
+		{true, 0x2d}, {false, 0x2d},
+		{true, 0xff0d}, {false, 0xff0d},
+		{true, 0x01004e2d}, {false, 0x01004e2d},
+		{true, 0xff0d}, {false, 0xff0d},
+		{true, 0xffe1}, {true, 0x58}, {false, 0x58}, {false, 0xffe1},
+	}
+	server.SetReadDeadline(time.Now().Add(5 * time.Second))
+	next := func() (down bool, sym uint32) {
+		t.Helper()
+		for {
+			var kind [1]byte
+			if _, err := io.ReadFull(server, kind[:]); err != nil {
+				t.Fatal(err)
+			}
+			if kind[0] == 3 { // a FramebufferUpdateRequest the session sent on its own
+				if _, err := io.ReadFull(server, make([]byte, 9)); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			var rest [7]byte
+			if _, err := io.ReadFull(server, rest[:]); err != nil {
+				t.Fatal(err)
+			}
+			if kind[0] != 4 {
+				t.Fatalf("client message type %d, want a KeyEvent", kind[0])
+			}
+			return rest[0] == 1, binary.BigEndian.Uint32(rest[3:])
+		}
+	}
+	for index, want := range want {
+		down, sym := next()
+		if down != want.down || sym != want.sym {
+			t.Fatalf("key event %d = down %v sym %#x, want down %v sym %#x", index, down, sym, want.down, want.sym)
+		}
 	}
 }

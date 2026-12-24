@@ -50,10 +50,11 @@ startup_enabled startup_reuse sync_auto sz_overwrite tab_double_click
 tab_hover_delay_ms tab_icons tab_number_keys tab_numbers tab_orientation
 tab_title_mode terminal_bell terminal_blur terminal_clipboard terminal_close_confirm
 terminal_command_blocks terminal_copy_on_select terminal_ctrl_v_paste terminal_ctrl_w_close_tab terminal_cursor
-terminal_cursor_blink terminal_cursor_override terminal_cursor_thickness terminal_find_background terminal_find_foreground
+terminal_cursor_blink terminal_cursor_override terminal_cursor_thickness terminal_cursor_trail
+terminal_cursor_trail_dwell_ms terminal_cursor_trail_fast_ms terminal_cursor_trail_slow_ms terminal_cursor_trail_threshold terminal_find_background terminal_find_foreground
 terminal_find_opacity terminal_find_origin terminal_font_fallbacks terminal_font_family terminal_font_size
-terminal_gutter terminal_input_click terminal_intense terminal_ligatures terminal_line_height_percent
-terminal_link_plain_click terminal_notifications terminal_only terminal_option terminal_padding
+terminal_gutter terminal_gutter_millis terminal_input_click terminal_intense terminal_ligatures terminal_line_height_percent
+terminal_link_detect terminal_link_plain_click terminal_notifications terminal_only terminal_option terminal_padding
 terminal_password_hint terminal_paste_confirm terminal_paste_image terminal_paste_line_delay_ms terminal_receive_quiet
 terminal_right_click_paste terminal_scheme terminal_scrollback terminal_scrollbar_size terminal_shortcut_priority
 terminal_show_latency terminal_toolbar terminal_toolbar_position terminal_transparency terminal_word_separators
@@ -115,6 +116,12 @@ func roundTripTarget(s *State, row aiPreference) (any, error) {
 			return v + 1, nil
 		case "terminal_line_height_percent":
 			return v + terminalLineHeightStep, nil
+		case "terminal_cursor_trail_fast_ms", "terminal_cursor_trail_slow_ms":
+			return v + cursorTrailDecayStepMS, nil
+		case "terminal_cursor_trail_threshold":
+			return v + cursorTrailThresholdStep, nil
+		case "terminal_cursor_trail_dwell_ms":
+			return v + cursorTrailDwellStepMS, nil
 		case "terminal_scrollback":
 			return v + terminalScrollbackStep, nil
 		case "interface_background_opacity":

@@ -20,8 +20,9 @@ type expectLabels struct {
 	locked, conflict, invalid, noCode            string
 	cancelled, timeout, done                     string
 	duration, invalidDelay                       string
+	prompts, prompt, promptHint, invalidPrompt   string
 	menuDelay, codeDelay, menuPrompt, codePrompt string
-	freshCode, takeOver                          string
+	freshCode, typingCode, takeOver              string
 	unreadable, missing, damaged, clear, retry   string
 }
 
@@ -36,7 +37,8 @@ func (state *State) expectText() expectLabels {
 			"堡垒机自动输入未获授权或保险库已锁定，请检查配置", "「自动操作堡垒机菜单」与「登录后命令」不能同时启用", "请填写要输入的菜单选项、资产编号或菜单命令。", "请先在上方「动态验证码（OTP）」中填写 TOTP 密钥",
 			"已停止堡垒机自动输入", "第 %d 步超时，已停止自动输入", "堡垒机输入已发送",
 			"最短等待（毫秒）", "延迟请填 1 到 60000 之间的整数，单位为毫秒。",
-			"%d 秒后检查菜单", "%d 秒后检查验证码提示", "等待菜单提示", "等待验证码提示", "%d 秒后生成新验证码", "手动接管",
+			"自定义提示词", "等待提示词", "留空自动识别，填写后匹配完整提示行", "等待提示词须为单行文本，最多 1000 个字符。",
+			"%d 秒后检查菜单", "%d 秒后检查验证码提示", "等待菜单提示", "等待验证码提示", "%d 秒后生成新验证码", "正在输入验证码", "手动接管",
 			"无法读取堡垒机步骤，请解锁保险库后重试。", "未找到已保存的堡垒机步骤。", "保存的堡垒机步骤已损坏。", "清除步骤", "重试",
 		}
 	case i18n.TraditionalChinese:
@@ -48,7 +50,8 @@ func (state *State) expectText() expectLabels {
 			"堡壘機自動輸入未授權或保險庫已鎖定", "「自動操作堡壘機選單」與「登入後命令」不能同時啟用", "請填寫要輸入的選單選項、資產編號或選單指令。", "請先在上方的動態驗證碼設定中填寫 TOTP 金鑰",
 			"已停止堡壘機自動輸入", "第 %d 步逾時，已停止自動輸入", "堡壘機輸入已傳送",
 			"最短等待（毫秒）", "延遲請填 1 到 60000 之間的整數，單位為毫秒。",
-			"%d 秒後檢查選單", "%d 秒後檢查驗證碼提示", "等待選單提示", "等待驗證碼提示", "%d 秒後產生新驗證碼", "手動接管",
+			"自訂提示詞", "等待提示詞", "留空自動辨識，填寫後比對完整提示行", "等待提示詞須為單行文字，最多 1000 個字元。",
+			"%d 秒後檢查選單", "%d 秒後檢查驗證碼提示", "等待選單提示", "等待驗證碼提示", "%d 秒後產生新驗證碼", "正在輸入驗證碼", "手動接管",
 			"無法讀取堡壘機步驟，請解鎖保險庫後重試。", "找不到已儲存的堡壘機步驟。", "儲存的堡壘機步驟已損壞。", "清除步驟", "重試",
 		}
 	default:
@@ -60,31 +63,34 @@ func (state *State) expectText() expectLabels {
 			"Bastion menu automation unavailable. Check approval or unlock the vault.", "Bastion menu automation and a post-login command cannot both be enabled.", "Enter a menu choice, asset ID or menu command.", "Enter a TOTP secret under One-time code (OTP) above.",
 			"Stopped bastion menu automation", "Step %d timed out. Automatic input stopped.", "Bastion menu inputs sent",
 			"Minimum delay (ms)", "Enter a delay between 1 and 60000 milliseconds.",
-			"Checking for menu in %ds", "Checking for code prompt in %ds", "Waiting for menu", "Waiting for code prompt", "Next code in %ds", "Take over",
+			"Custom prompts", "Wait for", "Enter the full prompt or leave blank for automatic detection", "Enter a single-line prompt of up to 1000 characters.",
+			"Checking for menu in %ds", "Checking for code prompt in %ds", "Waiting for menu", "Waiting for code prompt", "Next code in %ds", "Entering code", "Take over",
 			"Can't read bastion steps. Unlock the vault and retry.", "Saved bastion steps not found.", "Saved bastion steps are invalid.", "Clear steps", "Retry",
 		}
 	}
 }
 
 var (
-	expectHits      = tree.Feature("login-expect")
-	hitExpectEnable = tree.ID(expectHits, "enable")
-	hitExpectClear  = tree.ID(expectHits, "clear")
-	hitExpectRetry  = tree.ID(expectHits, "retry")
-	hitExpectAdd    = tree.ID(expectHits, "add")
-	hitExpectField  = tree.Sub(expectHits, tree.Name("field"))
-	hitExpectCode   = tree.ID(expectHits, "add-code")
-	hitExpectUp     = tree.Sub(expectHits, tree.Name("up"))
-	hitExpectDown   = tree.Sub(expectHits, tree.Name("down"))
-	hitExpectRemove = tree.Sub(expectHits, tree.Name("remove"))
-	hitExpectCancel = tree.Sub(expectHits, tree.Name("cancel"))
+	expectHits       = tree.Feature("login-expect")
+	hitExpectEnable  = tree.ID(expectHits, "enable")
+	hitExpectClear   = tree.ID(expectHits, "clear")
+	hitExpectRetry   = tree.ID(expectHits, "retry")
+	hitExpectAdd     = tree.ID(expectHits, "add")
+	hitExpectPrompts = tree.ID(expectHits, "prompts")
+	hitExpectPrompt  = tree.Sub(expectHits, tree.Name("prompt"))
+	hitExpectField   = tree.Sub(expectHits, tree.Name("field"))
+	hitExpectCode    = tree.ID(expectHits, "add-code")
+	hitExpectUp      = tree.Sub(expectHits, tree.Name("up"))
+	hitExpectDown    = tree.Sub(expectHits, tree.Name("down"))
+	hitExpectRemove  = tree.Sub(expectHits, tree.Name("remove"))
+	hitExpectCancel  = tree.Sub(expectHits, tree.Name("cancel"))
 )
 
 const defaultStepDelay = 1000
 
 type expectRow struct {
-	code         bool
-	reply, delay dialogField
+	code                 bool
+	reply, delay, prompt dialogField
 }
 
 func (r *expectRow) delayMS() int {
@@ -104,17 +110,23 @@ const (
 )
 
 type expectDraft struct {
-	enabled, review bool
-	issue           expectIssue
-	loadedKey       string
-	rows            []*expectRow
+	enabled, review, showPrompts bool
+	editDraft                    bool // correcting a disabled plan must not enable it
+	focusField                   gfx.ID
+	issue                        expectIssue
+	loadedKey                    string
+	rows                         []*expectRow
 }
 
-func (d *expectDraft) expanded() bool { return d.enabled || d.review && len(d.rows) > 0 }
+func (d *expectDraft) expanded() bool {
+	return d.enabled || (d.review || d.editDraft) && len(d.rows) > 0
+}
 
 func (d *expectDraft) add(step expectStep) {
 	r := &expectRow{code: step.TOTP}
 	r.reply.input.SetText(step.Reply)
+	r.prompt.input.SetText(step.Prompt)
+	d.showPrompts = d.showPrompts || step.Prompt != ""
 	r.delay.input.SetText(strconv.Itoa(step.DelayMS))
 	d.rows = append(d.rows, r)
 }
@@ -122,7 +134,10 @@ func (d *expectDraft) add(step expectStep) {
 func (d *expectDraft) plan() expectPlan {
 	var p expectPlan
 	for _, r := range d.rows {
-		p.Steps = append(p.Steps, expectStep{Reply: r.reply.input.Text(), TOTP: r.code, DelayMS: r.delayMS()})
+		p.Steps = append(p.Steps, expectStep{
+			Reply: r.reply.input.Text(), TOTP: r.code, DelayMS: r.delayMS(),
+			Prompt: strings.TrimSpace(r.prompt.input.Text()),
+		})
 	}
 	return p
 }
@@ -165,8 +180,14 @@ func (state *State) loadExpect(host Host) {
 }
 
 func (e *hostEditor) stepInput(id gfx.ID) *text.Editor {
+	if !e.showExpect() || !e.expect.expanded() {
+		return nil
+	}
+	if i, ok := id.In(hitExpectPrompt); ok && e.expect.showPrompts && i >= 0 && i < len(e.expect.rows) {
+		return e.expect.rows[i].prompt.input.GetEditor()
+	}
 	i, ok := id.In(hitExpectField)
-	if !ok || !e.showExpect() || !e.expect.expanded() || i < 0 || i/2 >= len(e.expect.rows) {
+	if !ok || i < 0 || i/2 >= len(e.expect.rows) {
 		return nil
 	}
 	row := e.expect.rows[i/2]
@@ -205,7 +226,11 @@ func (e *hostEditor) loginStepsHeight() float32 {
 	if !e.expect.expanded() {
 		return header
 	}
-	return header + stepHintHeight + stepHeaderHeight + float32(len(e.expect.rows))*stepRowHeight + 38
+	rows := len(e.expect.rows)
+	if e.expect.showPrompts {
+		rows *= 2
+	}
+	return header + stepHintHeight + stepHeaderHeight + float32(rows)*stepRowHeight + 38
 }
 
 func (state *State) declareLoginSteps() {
@@ -240,6 +265,10 @@ func (state *State) declareLoginSteps() {
 	if d.review && !d.enabled {
 		m.hint = m.review
 	}
+	if !d.focusField.IsZero() {
+		ui.Canvas().RequestFocusOnce(d.focusField)
+		d.focusField = gfx.ID{}
+	}
 	ui.Paragraph(m.hint, 2).FontSize(ui.PageTheme().Metrics.FontSizeS).Color(state.pal.muted).
 		LineHeight(18).MinHeight(stepHintHeight).MarginLeft(24)
 	field := func(f *dialogField, id gfx.ID, label, hint string) ui.Box {
@@ -251,7 +280,13 @@ func (state *State) declareLoginSteps() {
 	}
 	ui.Row().FillWidth().Gap(8).Height(stepHeaderHeight).Items(ui.Center).Children(func() {
 		ui.Slot().Width(24)
-		ui.Text(m.reply).Grow(1).Color(state.pal.muted)
+		ui.Text(m.reply).Grow(1).Color(state.pal.muted).Ellipsis()
+		chevron := iconChevronRight
+		if d.showPrompts {
+			chevron = iconChevronDown
+		}
+		toggle := ui.Button(m.prompts).XSmall().Ghost().Icon(lucideIcons[chevron]).Shrink(0).Hit(hitExpectPrompts, m.prompts)
+		state.noteCheck(hitExpectPrompts, toggle)
 		ui.Text(m.duration).Width(stepDelayWidth).Shrink(0).Color(state.pal.muted).Ellipsis()
 	})
 	for i, r := range d.rows {
@@ -277,6 +312,13 @@ func (state *State) declareLoginSteps() {
 			})
 			field(&r.delay, hitExpectField.At(i*2+1), m.duration, strconv.Itoa(defaultStepDelay)).Width(stepDelayWidth).Shrink(0)
 		})
+		if d.showPrompts {
+			ui.Row().FillWidth().Gap(8).Height(stepRowHeight).Items(ui.Center).Children(func() {
+				ui.Slot().Width(24)
+				ui.Text(m.prompt).Color(state.pal.muted).Shrink(0)
+				field(&r.prompt, hitExpectPrompt.At(i), m.prompt, m.promptHint).Basis(0).Grow(1)
+			})
+		}
 	}
 	ui.Row().Height(38).FillWidth().Gap(8).Items(ui.Center).Children(func() {
 		if len(d.rows) < maxExpectSteps {
@@ -311,6 +353,7 @@ func (state *State) clickExpect(id gfx.ID) bool {
 	case d.issue != 0 && (id != hitExpectEnable || !d.enabled):
 		return false
 	case id == hitExpectEnable:
+		d.editDraft = false
 		d.enabled = !d.enabled
 		if d.enabled && len(d.rows) == 0 {
 			d.add(expectStep{DelayMS: defaultStepDelay})
@@ -321,6 +364,8 @@ func (state *State) clickExpect(id gfx.ID) bool {
 		}
 	case !d.expanded():
 		return false
+	case id == hitExpectPrompts:
+		d.showPrompts = !d.showPrompts
 	case id == hitExpectAdd || id == hitExpectCode:
 		if len(d.rows) < maxExpectSteps && (id != hitExpectCode || !d.hasCode()) {
 			d.add(expectStep{TOTP: id == hitExpectCode, DelayMS: defaultStepDelay})
@@ -350,7 +395,9 @@ func (e *expectRun) progressLabel(m expectLabels, remaining time.Duration) strin
 	if e.plan.Steps[e.step].TOTP {
 		delay, phase = m.codeDelay, m.codePrompt
 	}
-	if remaining > 0 {
+	if e.typing != nil {
+		phase = m.typingCode
+	} else if remaining > 0 {
 		if e.waitAccount != nil {
 			delay = m.freshCode
 		}

@@ -12,11 +12,11 @@ import (
 func TestSaveTerminalOutputIncludesGutterTimeOnlyWhenEnabled(t *testing.T) {
 	state, session, _ := selectionState()
 	state.viewport.Width = 600
-	stamp := time.Date(2026, 1, 2, 23, 59, 59, 0, time.Local).Unix()
+	stamp := time.Date(2026, 1, 2, 23, 59, 59, 0, time.Local).UnixMilli()
 	state.wallClock = func() int64 { return stamp }
 	state.setTerminalGutter(gutterBoth)
 	session.term.write([]byte("alpha\r\n"))
-	stamp++
+	stamp += 1000
 	session.term.write([]byte("beta"))
 	path := filepath.Join(t.TempDir(), "output.txt")
 	state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return path, nil }

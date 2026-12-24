@@ -82,6 +82,34 @@ func (c *chanList) getChan(id uint32) *channel {
 	return nil
 }
 
+// confirm releases an established channel's contextual slot, so ordinary open
+// channels do not count against the bound on abandoned open attempts.
+func (c *chanList) confirm(id uint32) {
+	id -= c.offset
+	c.Lock()
+	defer c.Unlock()
+	if id < uint32(len(c.chans)) {
+		if ch := c.chans[id]; ch != nil && ch.contextual {
+			ch.contextual = false
+			c.contextual--
+		}
+	}
+}
+
+// abandon counts a channel whose local ID stays allocated until the peer
+// answers its close, even when the open itself had already been confirmed.
+func (c *chanList) abandon(id uint32) {
+	id -= c.offset
+	c.Lock()
+	defer c.Unlock()
+	if id < uint32(len(c.chans)) {
+		if ch := c.chans[id]; ch != nil && !ch.contextual {
+			ch.contextual = true
+			c.contextual++
+		}
+	}
+}
+
 func (c *chanList) remove(id uint32) {
 	id -= c.offset
 	c.Lock()

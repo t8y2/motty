@@ -210,8 +210,13 @@ func (state *State) pressPasteWhenOffered(view *desktopView) bool {
 	return true
 }
 
-// pasteChord presses Ctrl+V on the remote side and lets go of it.
+// pasteChord presses the remote's paste chord and lets go of it: Command+V on
+// a macOS desktop, Ctrl+V elsewhere.
 func (view *desktopView) pasteChord() {
+	if remotePastesWithCommand(view) {
+		view.tap([]desktop.Key{desktop.KeyMeta}, desktop.KeyEvent{Rune: 'v'})
+		return
+	}
 	view.remoteControlChord('v', false)
 }
 

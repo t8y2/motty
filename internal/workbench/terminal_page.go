@@ -100,6 +100,7 @@ func (state *State) installTerminalHandlers(session *Session) {
 		return
 	}
 	sessionID := session.ID
+	t.screen.SetLinkDetection(!state.terminalLinkDetectionOff)
 	// A session can move to another window: its handlers and identity must be
 	// the new window's, naming the session's new number.
 	t.controlDraw = func(d *ui.DrawContext) { state.drawTerminalControl(d, sessionID) }
