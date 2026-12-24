@@ -116,6 +116,70 @@ printf '<<SECOND>>%s\n' "$PS1"
 // TestPtyDirectoryIntegrationSkipsTheThemeLineForTheFirstPrompt keeps the
 // issue #3533 fix on the shared pty hook too: its Zsh branch defines the
 // separator helpers, while the Bash branch defines no-ops for them.
+// TestDirectoryHooksReportWhenPromptCommandIsReadonly guards issue #3636: a
+// site audit hook can make PROMPT_COMMAND readonly. The pty-only directory
+// hook and the manual su child hook both used to assign PROMPT_COMMAND
+// unconditionally, so the assignment failed inside the hidden injection
+// window and the file panel never followed. They must report from PS1's
+// command substitution then, exactly as the uploaded Bash integration does.
+func TestDirectoryHooksReportWhenPromptCommandIsReadonly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash unavailable: %v", err)
+	}
+	cases := []struct {
+		name string
+		line string
+		want string
+	}{
+		{"pty", PtyDirectoryIntegration("issue3636", ""), "\x1b]7;file://host/\a"},
+		{"subshell", SubshellDirectoryIntegration("issue3636"), "\x1b]777;motty-cwd;issue3636;su;file://host/\a"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.line == "" {
+				t.Fatal("empty directory integration line")
+			}
+			if len(tc.line) >= 4096 || strings.Count(tc.line, "\n") != 1 {
+				t.Fatalf("expected one canonical input line, got %d bytes", len(tc.line))
+			}
+			script := "PROMPT_COMMAND='audit_hook'; readonly PROMPT_COMMAND\nPS1='user@host:~$ '\n" + tc.line + `
+eval "printf '%s' \"$PS1\""
+printf '<<NEXT>>'
+cd /tmp
+eval "printf '%s' \"$PS1\""
+`
+			var stderr strings.Builder
+			cmd := exec.Command(bash, "--noprofile", "--norc", "-c", script)
+			cmd.Dir = "/"
+			cmd.Env = append(cmd.Environ(), "HOSTNAME=host")
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("bash failed: %v\nstdout: %q\nstderr: %s", err, out, stderr.String())
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("bash wrote to stderr: %q", stderr.String())
+			}
+			text := string(out)
+			first, second, ok := strings.Cut(text, "<<NEXT>>")
+			if !ok || !strings.Contains(first, tc.want) || !strings.Contains(first, "user@host:~$ ") {
+				t.Fatalf("first prompt did not report through PS1: %q", text)
+			}
+			if !strings.Contains(first, "\x1b]7777;motty-ready;issue3636\x07\r\x1b[2K") {
+				t.Fatalf("hook did not clear the replaced prompt's row: %q", first)
+			}
+			wantDir := strings.Replace(tc.want, "file://host/", "file://host/tmp", 1)
+			if !strings.Contains(second, wantDir) || !strings.Contains(second, "user@host:~$ ") {
+				t.Fatalf("second prompt did not report /tmp through PS1: %q", second)
+			}
+		})
+	}
+}
+
 func TestPtyDirectoryIntegrationSkipsTheThemeLineForTheFirstPrompt(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX shell")
