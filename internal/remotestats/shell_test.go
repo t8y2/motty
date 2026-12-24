@@ -68,7 +68,7 @@ func TestLinuxDiskCollectionThroughLoginShells(t *testing.T) {
 		for name, contents := range map[string]string{
 			"diskstats": "8 1 sda1 1 0 100062690 0 1 0 31164224 0\n8 16 sdb 1 0 107524570 0 1 0 124634976 0\n",
 			"mountinfo": "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 0 8:16 / /mnt/ssd rw - ext4 /dev/sdb rw\n",
-			"df":        "#!/bin/sh\ncat <<'ROWS'\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 29614060 19273152 8811260 69% /\n/dev/sdb 245024372 125400036 107104700 54% /mnt/ssd\nROWS\n",
+			"df":        "#!/bin/sh\ncat <<'ROWS'\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 29614060 19273152 8811260 69% /\n/dev/sdb 245024372 125400036 107104700 54% /mnt/ssd\n//nas/Team Share 2024 976762584 488381292 488381292 50% /mnt/team share\nROWS\n",
 		} {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0700); err != nil {
 				t.Fatal(err)
@@ -89,17 +89,18 @@ func TestLinuxDiskCollectionThroughLoginShells(t *testing.T) {
 			t.Fatalf("disk collector failed: %v: %s", err, output)
 		}
 		details, err := parseDetails(append([]byte("info\t1\t0\t0\t0\t1\ttest\n"), output...))
-		if err != nil || len(details.Disks) != 2 {
+		if err != nil || len(details.Disks) != 3 {
 			t.Fatalf("disks missing: %+v, %v; output: %s", details, err, output)
 		}
 		for i, want := range []struct {
 			path    string
 			percent float64
 			total   uint64
-		}{{"/", 69, 29614060 << 10}, {"/mnt/ssd", 54, 245024372 << 10}} {
+			io      bool
+		}{{"/", 69, 29614060 << 10, true}, {"/mnt/ssd", 54, 245024372 << 10, true}, {"/mnt/team share", 50, 976762584 << 10, false}} {
 			disk := details.Disks[i]
-			if disk.Path != want.path || disk.Percent != want.percent || disk.Total != want.total || disk.Virtual || !disk.ioCounters {
-				t.Fatalf("disk %d = %+v, want %+v with physical device I/O", i, disk, want)
+			if disk.Path != want.path || disk.Percent != want.percent || disk.Total != want.total || disk.Virtual || disk.ioCounters != want.io {
+				t.Fatalf("disk %d = %+v, want %+v", i, disk, want)
 			}
 		}
 	})

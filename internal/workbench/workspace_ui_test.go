@@ -1298,3 +1298,69 @@ func TestSinglePaneConnectionPageDoesNotPaintSplitAccent(t *testing.T) {
 		t.Fatal("an active connection page in a split did not paint the active-pane accent line")
 	}
 }
+
+func TestPaneResizeShortcut(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	openHost(state)
+	openHostInSplit(t, state, 2, layoutcore.Horizontal)
+	openHostInSplit(t, state, 1, layoutcore.Vertical)
+	state.viewport = gfx.Size{Width: 1600, Height: 1000}
+	focus := state.activeTerminalFocusHit()
+	for _, test := range []struct {
+		key    gfx.Key
+		repeat bool
+		x, y   float32
+	}{
+		{gfx.KeyRight, false, .55, .5},
+		{gfx.KeyRight, true, .60, .5},
+		{gfx.KeyLeft, false, .55, .5},
+		{gfx.KeyUp, false, .55, .45},
+		{gfx.KeyDown, false, .55, .5},
+	} {
+		event := gfx.KeyEvent{Target: focus, Key: test.key, Repeat: test.repeat, Modifiers: gfx.ModifierAlt | gfx.ModifierShift}
+		if !state.Key(event).Handled {
+			t.Fatalf("unhandled %v", event)
+		}
+		splits := state.PaneSplits(nil)
+		if len(splits) != 2 || splits[0].Ratio != test.x || splits[1].Ratio != test.y || focus != state.activeTerminalFocusHit() || !state.paneRatioUnsaved {
+			t.Fatalf("%v: %+v", test, splits)
+		}
+	}
+}
+
+func TestPaneResizeShortcutFallsBackToOuterDivider(t *testing.T) {
+	for _, axis := range []layoutcore.Axis{layoutcore.Horizontal, layoutcore.Vertical} {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+		openHost(state)
+		openHostInSplit(t, state, 2, axis)
+		openHostInSplit(t, state, 1, axis)
+		state.viewport = gfx.Size{Width: 2000, Height: 1600}
+		key := gfx.KeyLeft
+		if axis == layoutcore.Vertical {
+			key = gfx.KeyUp
+		}
+		event := gfx.KeyEvent{Target: state.activeTerminalFocusHit(), Key: key, Modifiers: gfx.ModifierAlt | gfx.ModifierShift}
+		state.Key(event)
+		splits := state.PaneSplits(nil)
+		if splits[0].Ratio != .5 || splits[1].Ratio != .45 {
+			t.Fatalf("expected inner divider to move first: %+v", splits)
+		}
+		event.Repeat = true
+		for range 12 {
+			before := splits[1].Ratio
+			state.Key(event)
+			splits = state.PaneSplits(nil)
+			if splits[0].Ratio != .5 {
+				if splits[0].Ratio != .45 || splits[1].Ratio != before {
+					t.Fatalf("expected only outer divider to move: %+v", splits)
+				}
+				break
+			}
+		}
+		if splits[0].Ratio == .5 {
+			t.Fatalf("outer divider never moved: %+v", splits)
+		}
+	}
+}

@@ -140,6 +140,13 @@ func (worker *Worker) replaceDocumentBytes(client Remote, remotePath string, con
 		}
 		return fmt.Errorf("sftp: atomic remote file replacement is not supported")
 	}
+	// A save through a symbolic link writes the file it names and keeps the
+	// link, as a system editor does.
+	target, err := resolveRemotePath(client, remotePath)
+	if err != nil {
+		return err
+	}
+	remotePath = target
 	if err := worker.checkDocumentRevision(client, remotePath, revision, limit, generation); err != nil {
 		return err
 	}
@@ -147,7 +154,7 @@ func (worker *Worker) replaceDocumentBytes(client Remote, remotePath string, con
 	if err != nil {
 		return err
 	}
-	if !exists || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+	if !exists || !info.Mode().IsRegular() {
 		return fmt.Errorf("%w: %s", ErrRemoteChanged, remotePath)
 	}
 	err = worker.replaceDocumentAtomically(client, advanced, remotePath, content, revision, limit, info, generation)
@@ -372,14 +379,13 @@ func (worker *Worker) readFileBytes(client Remote, remotePath string, generation
 		return nil, fmt.Errorf("sftp: remote text path is empty")
 	}
 	if advanced, ok := client.(transferRemote); ok {
-		info, exists, err := remoteLstat(advanced, remotePath)
+		// Stat follows a symbolic link to the regular file it names: opening a
+		// selected link reads its target, as the system's editor does.
+		info, err := statRemote(advanced, remotePath)
 		if err != nil {
 			return nil, err
 		}
-		if !exists {
-			return nil, os.ErrNotExist
-		}
-		if info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		if !info.Mode().IsRegular() {
 			if limit != MaxEditFileBytes {
 				return nil, fmt.Errorf("%w: %s", ErrNotRegularFile, remotePath)
 			}

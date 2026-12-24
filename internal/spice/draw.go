@@ -250,33 +250,23 @@ func blendOver(sp uint32, sa byte, dst uint32, destAlpha bool) uint32 {
 	if sa == 0 {
 		return dst
 	}
-	da := byte(255)
+	da := 255
 	if destAlpha {
-		da = byte(dst >> 24)
+		da = int(dst >> 24)
 	}
-	// Treat a transparent destination as no contribution.
 	sr, sg, sb := int((sp>>16)&0xff), int((sp>>8)&0xff), int(sp&0xff)
 	dr, dg, db := int((dst>>16)&0xff), int((dst>>8)&0xff), int(dst&0xff)
-	if destAlpha && da == 0 {
-		outA := sa
-		if outA == 255 {
-			return (uint32(255) << 24) | (uint32(sr) << 16) | (uint32(sg) << 8) | uint32(sb)
-		}
-		r := (sr*int(sa) + 127) / 255
-		g := (sg*int(sa) + 127) / 255
-		b := (sb*int(sa) + 127) / 255
-		return (uint32(outA) << 24) | (uint32(r) << 16) | (uint32(g) << 8) | uint32(b)
-	}
-	saI, daI := int(sa), int(da)
-	inv := 255 - saI
-	dWeight := (daI * inv) / 255
-	outA := saI + dWeight
+	saI := int(sa)
+	sw := saI * 255
+	dw := da * (255 - saI)
+	denom := sw + dw
+	outA := denom / 255
 	if outA <= 0 {
 		return 0
 	}
-	r := (sr*saI + dr*dWeight) / outA
-	g := (sg*saI + dg*dWeight) / outA
-	b := (sb*saI + db*dWeight) / outA
+	r := (sr*sw + dr*dw) / denom
+	g := (sg*sw + dg*dw) / denom
+	b := (sb*sw + db*dw) / denom
 	var a byte
 	if destAlpha {
 		a = byte(outA)
@@ -774,46 +764,50 @@ func compositePixel(op uint32, s rgba8888, maskA int, d rgba8888, destAlpha bool
 	case 0: // CLEAR
 		return rgba8888{}
 	case 1: // SRC
+		if sa == 0 {
+			return rgba8888{}
+		}
 		out = rgba8888{sr, sg, sb, sa}
 	case 2: // DST
+		if da == 0 {
+			return rgba8888{}
+		}
 		out = rgba8888{dr, dg, db, da}
 	case 3, 9, 10, 4, 5, 6, 7, 8: // OVER and alpha ops
 		// Compute with generic Porter-Duff formulas where needed.
 		switch op {
 		case 3: // OVER
-			outA := sa + da*(255-sa)/255
+			sw, dw := sa*255, da*(255-sa)
+			denom := sw + dw
+			outA := denom / 255
 			if outA == 0 {
 				return rgba8888{}
 			}
 			out = rgba8888{
-				(sr*sa + dr*da*(255-sa)/255) / outA,
-				(sg*sa + dg*da*(255-sa)/255) / outA,
-				(sb*sa + db*da*(255-sa)/255) / outA,
+				(sr*sw + dr*dw) / denom,
+				(sg*sw + dg*dw) / denom,
+				(sb*sw + db*dw) / denom,
 				outA,
 			}
-		case 9: // ATOP: src in dest
-			outA := da
-			if outA == 0 {
+		case 9: // ATOP: src*da + dst*(1-sa)
+			if da == 0 {
 				return rgba8888{}
 			}
-			w := sa * da / 255
 			out = rgba8888{
-				(sr*w + dr*da*(255-sa)/255) / outA,
-				(sg*w + dg*da*(255-sa)/255) / outA,
-				(sb*w + db*da*(255-sa)/255) / outA,
-				outA,
+				(sr*sa + dr*(255-sa)) / 255,
+				(sg*sa + dg*(255-sa)) / 255,
+				(sb*sa + db*(255-sa)) / 255,
+				da,
 			}
-		case 10: // ATOP_REVERSE
-			outA := sa
-			if outA == 0 {
+		case 10: // ATOP_REVERSE: dst*sa + src*(1-da)
+			if sa == 0 {
 				return rgba8888{}
 			}
-			w := da * sa / 255
 			out = rgba8888{
-				(sr*w + dr*sa*(255-da)/255) / outA,
-				(sg*w + dg*sa*(255-da)/255) / outA,
-				(sb*w + db*sa*(255-da)/255) / outA,
-				outA,
+				(dr*da + sr*(255-da)) / 255,
+				(dg*da + sg*(255-da)) / 255,
+				(db*da + sb*(255-da)) / 255,
+				sa,
 			}
 		case 5: // IN: src * da
 			outA := sa * da / 255
@@ -821,36 +815,49 @@ func compositePixel(op uint32, s rgba8888, maskA int, d rgba8888, destAlpha bool
 				return rgba8888{}
 			}
 			out = rgba8888{sr, sg, sb, outA}
-		case 6: // IN_REVERSE: dst * (1-sa)
-			outA := da * (255 - sa) / 255
+		case 6: // IN_REVERSE: dst * sa
+			outA := da * sa / 255
+			if outA == 0 {
+				return rgba8888{}
+			}
 			out = rgba8888{dr, dg, db, outA}
 		case 7: // OUT: src * (1-da)
 			outA := sa * (255 - da) / 255
+			if outA == 0 {
+				return rgba8888{}
+			}
 			out = rgba8888{sr, sg, sb, outA}
 		case 8: // OUT_REVERSE: dst * (1-sa)
 			outA := da * (255 - sa) / 255
+			if outA == 0 {
+				return rgba8888{}
+			}
 			out = rgba8888{dr, dg, db, outA}
 		default: // OVER_REVERSE
-			outA := da + sa*(255-da)/255
+			sw, dw := sa*(255-da), da*255
+			denom := sw + dw
+			outA := denom / 255
 			if outA == 0 {
 				return rgba8888{}
 			}
 			out = rgba8888{
-				(dr*da + sr*sa*(255-da)/255) / outA,
-				(dg*da + sg*sa*(255-da)/255) / outA,
-				(db*da + sb*sa*(255-da)/255) / outA,
+				(sr*sw + dr*dw) / denom,
+				(sg*sw + dg*dw) / denom,
+				(sb*sw + db*dw) / denom,
 				outA,
 			}
 		}
 	case 11: // XOR
-		outA := sa*(255-da)/255 + da*(255-sa)/255
+		sw, dw := sa*(255-da), da*(255-sa)
+		denom := sw + dw
+		outA := denom / 255
 		if outA == 0 {
 			return rgba8888{}
 		}
 		out = rgba8888{
-			(sr*sa*(255-da)/255 + dr*da*(255-sa)/255) / outA,
-			(sg*sa*(255-da)/255 + dg*da*(255-sa)/255) / outA,
-			(sb*sa*(255-da)/255 + db*da*(255-sa)/255) / outA,
+			(sr*sw + dr*dw) / denom,
+			(sg*sw + dg*dw) / denom,
+			(sb*sw + db*dw) / denom,
 			outA,
 		}
 	case 12: // ADD
@@ -859,36 +866,35 @@ func compositePixel(op uint32, s rgba8888, maskA int, d rgba8888, destAlpha bool
 			return rgba8888{}
 		}
 		out = rgba8888{
-			min(255, (sr*sa+dr*da)/255),
-			min(255, (sg*sa+dg*da)/255),
-			min(255, (sb*sa+db*da)/255),
+			min(255, (sr*sa+dr*da)/outA),
+			min(255, (sg*sa+dg*da)/outA),
+			min(255, (sb*sa+db*da)/outA),
 			outA,
 		}
 	case 13: // SATURATE
-		outA := min(255, sa+da)
-		if outA == 0 {
-			return rgba8888{}
-		}
-		f := 255
-		if sa+da > 255 {
-			f = 255 * 255 / (sa + da)
-		}
-		sa2 := sa * f / 255
-		da2 := da * f / 255
-		outA = min(255, sa2+da2)
+		saEff := min(sa, 255-da)
+		outA := saEff + da
 		if outA == 0 {
 			return rgba8888{}
 		}
 		out = rgba8888{
-			(sr*sa2 + dr*da2) / outA,
-			(sg*sa2 + dg*da2) / outA,
-			(sb*sa2 + db*da2) / outA,
+			(sr*saEff + dr*da) / outA,
+			(sg*saEff + dg*da) / outA,
+			(sb*saEff + db*da) / outA,
 			outA,
 		}
 	default:
+		if sa == 0 {
+			return rgba8888{}
+		}
 		out = rgba8888{sr, sg, sb, sa}
 	}
 	if !destAlpha {
+		if out.a < 255 {
+			out.r = out.r * out.a / 255
+			out.g = out.g * out.a / 255
+			out.b = out.b * out.a / 255
+		}
 		out.a = 0
 	}
 	return out
@@ -935,11 +941,25 @@ func transformPoint(t [6]int32, x, y int) (int, int) {
 	return int(fx >> 16), int(fy >> 16)
 }
 
+func surfaceHasAlpha(format uint32) bool {
+	return format == surfaceFmt32ARGB || format == surfaceFmt8A || format == surfaceFmt1A
+}
+
+func opClearsOnZeroSrc(op uint32) bool {
+	switch op {
+	case 0, 1, 5, 6, 7, 10: // CLEAR, SRC, IN, IN_REVERSE, OUT, ATOP_REVERSE
+		return true
+	default:
+		return false
+	}
+}
+
 func (d *display) drawComposite(surf *surface, base displayBase, root *msgReader, flags uint32, src *imageRef, mask *imageRef, srcTransform, maskTransform [6]int32, srcOriginX, srcOriginY, maskOriginX, maskOriginY int) {
 	if src == nil {
 		return
 	}
 	op := flags & 0xff
+	componentAlpha := flags&(1<<18) != 0
 	hasMask := flags&(1<<19) != 0
 	hasSrcT := flags&(1<<20) != 0
 	hasMaskT := flags&(1<<21) != 0
@@ -948,7 +968,7 @@ func (d *display) drawComposite(surf *surface, base displayBase, root *msgReader
 	destOpaque := flags&(1<<24) != 0
 	srcRepeat := int((flags >> 14) & 3)
 	maskRepeat := int((flags >> 16) & 3)
-	destAlpha := surf.format == surfaceFmt32ARGB && !destOpaque
+	destAlpha := surfaceHasAlpha(surf.format) && !destOpaque
 	boxX, boxY := int(base.box.left), int(base.box.top)
 	sw, sh := src.dims()
 	mw, mh := 0, 0
@@ -965,21 +985,16 @@ func (d *display) drawComposite(surf *surface, base displayBase, root *msgReader
 				} else {
 					sx, sy = srcOriginX+lx, srcOriginY+ly
 				}
-				sx, ok := repeatCoord(sx, sw, srcRepeat)
-				if !ok {
-					continue
-				}
-				sy, ok = repeatCoord(sy, sh, srcRepeat)
-				if !ok {
-					continue
-				}
-				sp, ok := src.at(sx, sy)
-				if !ok {
-					continue
-				}
-				sc := unpack(sp)
-				if srcOpaque {
-					sc.a = 255
+				var sc rgba8888
+				if rx, ok := repeatCoord(sx, sw, srcRepeat); ok {
+					if ry, ok := repeatCoord(sy, sh, srcRepeat); ok {
+						if sp, ok := src.at(rx, ry); ok {
+							sc = unpack(sp)
+							if srcOpaque || (src.surf != nil && !surfaceHasAlpha(src.surf.format)) {
+								sc.a = 255
+							}
+						}
+					}
 				}
 				maskA := 255
 				if hasMask && mask != nil {
@@ -989,7 +1004,7 @@ func (d *display) drawComposite(surf *surface, base displayBase, root *msgReader
 					} else {
 						mx, my = maskOriginX+lx, maskOriginY+ly
 					}
-					mx, ok = repeatCoord(mx, mw, maskRepeat)
+					mx, ok := repeatCoord(mx, mw, maskRepeat)
 					if !ok {
 						maskA = 0
 					} else {
@@ -998,9 +1013,13 @@ func (d *display) drawComposite(surf *surface, base displayBase, root *msgReader
 							maskA = 0
 						} else if mp, ok := mask.at(mx, my); ok {
 							mc := unpack(mp)
-							maskA = mc.a * int(mc.r+1) / 256 // component alpha approx
-							if maskOpaque {
+							switch {
+							case componentAlpha:
+								maskA = (mc.r + mc.g + mc.b + 1) / 3
+							case maskOpaque || (mask.surf != nil && !surfaceHasAlpha(mask.surf.format)):
 								maskA = 255
+							default:
+								maskA = mc.a
 							}
 						} else {
 							maskA = 0
@@ -1009,12 +1028,8 @@ func (d *display) drawComposite(surf *surface, base displayBase, root *msgReader
 				} else if hasMask {
 					maskA = 0
 				}
-				if maskA == 0 {
-					// Most ops produce no change with a zero mask; SRC and
-					// CLEAR do clear. Handle those explicitly below.
-					if op != 1 && op != 0 && op != 7 && op != 6 {
-						continue
-					}
+				if (sc.a == 0 || maskA == 0) && !opClearsOnZeroSrc(op) {
+					continue
 				}
 				dp := pixAt(surf.pix, surf.width, x, y)
 				dc := unpack(dp)
@@ -1022,9 +1037,6 @@ func (d *display) drawComposite(surf *surface, base displayBase, root *msgReader
 					dc.a = 255
 				}
 				out := compositePixel(op, sc, maskA, dc, destAlpha)
-				if !destAlpha {
-					out.a = 0
-				}
 				putPix(surf.pix, surf.width, x, y, pack(out))
 			}
 		}

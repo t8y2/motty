@@ -1268,7 +1268,7 @@ func (session *serverSession) streamCommand(raw json.RawMessage) (any, func(), e
 	session.mu.Unlock()
 	after := func() {
 		go func() {
-			err := session.conn.StreamCommand(ctx, args.Command, args.Limit, func(line []byte) bool {
+			line := func(line []byte) bool {
 				if ctx.Err() != nil {
 					return false
 				}
@@ -1276,7 +1276,16 @@ func (session *serverSession) streamCommand(raw json.RawMessage) (any, func(), e
 					return false
 				}
 				return true
-			})
+			}
+			var err error
+			switch {
+			case len(args.Input) > 0:
+				err = session.conn.StreamCommandInput(ctx, args.Command, args.Input, args.Limit, line)
+			case args.SkipLongLines:
+				err = session.conn.StreamCommandSkippingLongLines(ctx, args.Command, args.Limit, line)
+			default:
+				err = session.conn.StreamCommand(ctx, args.Command, args.Limit, line)
+			}
 			session.mu.Lock()
 			delete(session.cancels, id)
 			session.mu.Unlock()

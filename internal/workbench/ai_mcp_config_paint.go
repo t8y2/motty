@@ -48,7 +48,7 @@ func (page *settingsPage) mcpAgentHostsFrame(controlWidth float32) {
 	}
 	control := func() {
 		ui.Row().Gap(8).Items(ui.Center).Children(func() {
-			page.button(hitAISetAgentHostsView, m.AgentHostsView, aiButtonOutline, len(labels) == 0)
+			page.button(hitAISetAgentHostsView, m.AgentHostsSelect, aiButtonOutline, state.sshHostCount() == 0)
 			choice := ui.Choice(&hostMode, agentHostModeChoices[:], state.agentHostModeLabel).Width(controlWidth)
 			if choice.Changed() {
 				state.applyAgentHostMode(hostMode)

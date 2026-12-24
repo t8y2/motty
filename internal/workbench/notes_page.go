@@ -34,9 +34,9 @@ type notePageUI struct {
 	// library is the width of the library beside the note, and side and panel
 	// the two splits of the panel beside the terminals. Their positions are in
 	// pixels, as the application's own saved fields are.
-	library, side, panel                                        ui.SplitterState
-	title, query, inline, picker, find                          ui.Field
-	titleBound, queryBound, inlineBound, pickerBound, findBound bool
+	library, side, panel                             ui.SplitterState
+	title, query, inline, picker                     ui.Field
+	titleBound, queryBound, inlineBound, pickerBound bool
 	// modes shares the three mode actions' outline and outer corners, keeping
 	// the application-owned identities and selection.
 	modes buttongroup.Group

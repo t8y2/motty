@@ -18,11 +18,22 @@ import (
 var ErrArchiveUnavailable = errors.New("sftp: remote tar.gz extraction unavailable")
 
 func (worker *Worker) QueueCompressedUpload(local, remote string, recursive bool, run ArchiveCommand) (uint64, bool) {
+	return worker.queueCompressedUpload(local, remote, recursive, run, false)
+}
+
+// QueueCompressedUploadWithFallback queues an automatic compressed upload.
+// If the server cannot run the archive commands, the worker continues with an
+// ordinary upload instead of failing the transfer.
+func (worker *Worker) QueueCompressedUploadWithFallback(local, remote string, recursive bool, run ArchiveCommand) (uint64, bool) {
+	return worker.queueCompressedUpload(local, remote, recursive, run, true)
+}
+
+func (worker *Worker) queueCompressedUpload(local, remote string, recursive bool, run ArchiveCommand, fallback bool) (uint64, bool) {
 	if run == nil || local == "" || !path.IsAbs(remote) || path.Clean(remote) != remote || remote == "/" {
 		return 0, false
 	}
 	return worker.enqueueTransfer(request{operation: OperationUpload, local: local, remote: remote,
-		recursive: recursive, policy: ExistingFail, archiveCommand: run})
+		recursive: recursive, policy: ExistingFail, archiveCommand: run, archiveFallback: fallback})
 }
 
 func (worker *Worker) ContinueCompressedUpload(snapshot TransferSnapshot, run ArchiveCommand) (uint64, bool) {
@@ -31,9 +42,10 @@ func (worker *Worker) ContinueCompressedUpload(snapshot TransferSnapshot, run Ar
 	}
 	if snapshot.keepBothBase != "" {
 		return worker.enqueueTransfer(request{operation: OperationUpload, local: snapshot.Source,
-			remote: snapshot.keepBothBase, policy: ExistingKeepBoth, archiveCommand: run})
+			remote: snapshot.keepBothBase, policy: ExistingKeepBoth, archiveCommand: run,
+			archiveFallback: snapshot.ArchiveFallback})
 	}
-	return worker.QueueCompressedUpload(snapshot.Source, snapshot.Destination, snapshot.Recursive, run)
+	return worker.queueCompressedUpload(snapshot.Source, snapshot.Destination, snapshot.Recursive, run, snapshot.ArchiveFallback)
 }
 
 func (worker *Worker) uploadCompressed(remote Remote, next request, generation uint64, skipped *UploadSkips) (files int, bytes, resumed int64, err error) {

@@ -194,7 +194,7 @@ func (state *State) finishPasteImage(sessionID uint32, remote string, err error)
 	if session.isLocal() && (session.wslDistro() != "" || filepath.Separator == '\\') {
 		quoted = quotedPaths([]string{remote}, session.wslDistro())
 	}
-	state.typed(session, encodeTerminalPaste(quoted+" ", session.term))
+	state.pasteTerminal(session, quoted+" ")
 }
 
 // shellEscapePath writes a path so a shell and the programs that read dropped

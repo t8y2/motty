@@ -550,15 +550,25 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, m.SettingsSecCursor, m.SettingsSecCursor, "")
 	row(settingsTerminal, tools.CursorShapeRow, "")
 	row(settingsTerminal, tools.CursorThicknessRow, "")
+	rowSearch(settingsTerminal, tools.CursorTrailRow, tools.CursorTrailDescription, "cursor trail smooth kitty dwell decay threshold 光标平滑 拖尾 驻留防抖 起步阈值 前沿速度 尾随速度")
+	if state.terminalCursorTrail == cursorTrailCustom {
+		row(settingsTerminal, tools.CursorTrailDwellRow, tools.CursorTrailDwellDescription)
+		row(settingsTerminal, tools.CursorTrailThresholdRow, tools.CursorTrailThresholdDescription)
+		row(settingsTerminal, tools.CursorTrailFastRow, tools.CursorTrailFastDescription)
+		row(settingsTerminal, tools.CursorTrailSlowRow, tools.CursorTrailSlowDescription)
+	}
 	row(settingsTerminal, tools.CursorRow, tools.CursorDescription)
 	row(settingsTerminal, tools.CursorProgramRow, tools.CursorProgramDescription)
 	group(settingsTerminal, m.SettingsSecLayout, m.SettingsSecLayout, "")
 	row(settingsTerminal, tools.PaddingRow, "")
 	row(settingsTerminal, tools.GutterRow, "")
+	rowSearch(settingsTerminal, tools.GutterMillis, "", "毫秒 时间戳 串口 日志 毫秒级 millisecond milliseconds timestamp time serial ms")
 	row(settingsTerminal, m.SettingsTerminalScrollback, m.SettingsTerminalScrollbackDescription)
+	row(settingsTerminal, m.ScrollbackUnlimited, m.ScrollbackUnlimitedDescription)
 	row(settingsTerminal, m.SettingsTerminalScrollbarSize, "")
 	row(settingsTerminal, tools.MenuWordWrap, tools.WordWrapDescription)
 	row(settingsTerminal, tools.TerminalBottomRows, "")
+	row(settingsTerminal, m.SettingsSixelCompatMode, m.SettingsSixelCompatModeDescription)
 	group(settingsTerminal, tools.BgGroup, tools.BgGroup, "")
 	row(settingsTerminal, tools.BgEnabled, "")
 	row(settingsTerminal, tools.BgRow, tools.BgRowNone)
@@ -575,6 +585,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, m.SettingsSecMouse, m.SettingsSecMouse, "")
 	row(settingsTerminal, tools.InputClickRow, tools.InputClickDescription)
 	row(settingsTerminal, tools.RightClickPasteRow, tools.RightClickPasteDescription)
+	row(settingsTerminal, tools.LinkDetectRow, tools.LinkDetectDescription)
 	row(settingsTerminal, tools.LinkPlainClickRow, tools.LinkPlainClickDescription)
 	row(settingsTerminal, tools.CopyOnSelectRow, "")
 	row(settingsTerminal, tools.WordSeparatorsRow, tools.WordSeparatorsDescription)
@@ -611,9 +622,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	group(settingsTerminal, m.SettingsSecOutputLog, m.SettingsSecOutputLog, "")
 	if !browserPlatform() {
-		rowSearch(settingsTerminal, tools.AutoLogRow, tools.AutoLogNotice, "自动保存 终端日志 输出日志 自動儲存 終端日誌 輸出日誌 auto save terminal log")
+		rowSearch(settingsTerminal, tools.AutoLogRow, tools.AutoLogNotice, "自动保存 终端日志 输出日志 串口 自动日志 轮转 分卷 自动儲存 終端日誌 輸出日誌 串列 自動日誌 輪轉 auto save terminal log serial rotation")
 		row(settingsTerminal, tools.AutoLogFolder, "")
 		row(settingsTerminal, tools.AutoLogRetention, tools.AutoLogLimit)
+		row(settingsTerminal, tools.AutoLogSegment, tools.AutoLogSegmentDescription)
+		row(settingsTerminal, tools.AutoLogKeep, tools.AutoLogKeepDescription)
 	}
 	row(settingsTerminal, tools.OutputSaveTimeRow, tools.OutputSaveTimeDescription)
 	row(settingsTerminal, tools.OutputLogTimeRow, tools.OutputLogTimeDescription)
@@ -622,6 +635,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, m.FindSettings.Background, "")
 	row(settingsTerminal, m.FindSettings.Opacity, "")
 	row(settingsTerminal, m.FindSettings.Origin, "")
+	row(settingsTerminal, m.FindSettings.WrapAround, "")
 	row(settingsTerminal, m.FindSettings.Preview, "")
 
 	tab = settingsTabTerminalAssist
@@ -752,6 +766,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsFiles, tools.FilesClearCompleted, tools.FilesClearCompletedDescription)
 	row(settingsFiles, tools.FilesParallel, "")
 	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)
+	row(settingsFiles, tools.FilesCompressFolders, tools.FilesCompressFoldersDescription)
 	row(settingsFiles, tools.FilesDropRZ, tools.FilesDropRZDescription)
 	group(settingsFiles, m.SettingsSecDownload, m.SettingsSecDownload, "")
 	row(settingsFiles, tools.FilesDownloadDirectory, tools.FilesDownloadAskDescription)

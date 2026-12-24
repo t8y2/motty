@@ -25,6 +25,7 @@ var (
 	hitTabMenuCopyHost      = tree.ID(tabMenuHits, "tab-menu-copy-host")
 	hitTabMenuCopyAddress   = tree.ID(tabMenuHits, "tab-menu-copy-address")
 	hitTabMenuCopyName      = tree.ID(tabMenuHits, "tab-menu-copy-name")
+	hitTabMenuCopySessionID = tree.ID(tabMenuHits, "tab-menu-copy-session-id")
 	hitTabMenuCopyInfo      = tree.ID(tabMenuHits, "tab-menu-copy-info")
 	hitTabMenuCopyPassword  = tree.ID(tabMenuHits, "tab-menu-copy-password")
 	hitTabMenuReconnect     = tree.ID(tabMenuHits, "tab-menu-reconnect")
@@ -182,6 +183,9 @@ func (state *State) declareTabMenu() {
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCopyHost, Label: messages.CopyHostAddress, Icon: icon(iconCopy), Disabled: hostAddress == ""})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCopyAddress, Label: messages.CopyAddressAndPort, Icon: icon(iconCopy), Disabled: address == ""})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCopyName, Label: messages.CopyConnectionName, Icon: icon(iconCopy), Disabled: name == ""})
+	if state.desktopMCPSessionID(session) != "" {
+		rows.add(components.ContextMenuItem{ID: hitTabMenuCopySessionID, Label: messages.CopySessionID, Icon: icon(iconCopy)})
+	}
 	if hasSession {
 		if source, ok := session.conn.(connectionTimer); ok && len(source.ConnectionTimings()) > 0 {
 			rows.add(components.ContextMenuItem{ID: hitConnectionTimings, Label: messages.ConnectionTimings.Title, Icon: icon(iconLatency)})
@@ -205,12 +209,12 @@ func (state *State) declareTabMenu() {
 		desktop := messages.Desktop
 		rows.add(components.ContextMenuItem{ID: hitTabMenuFit, Label: desktop.Fit, Icon: icon(iconDesktop), Kind: components.ContextMenuRadio, Selected: session.desk.fit})
 		rows.add(components.ContextMenuItem{ID: hitTabMenuActual, Label: desktop.Actual, Icon: icon(iconGrid2x2), Kind: components.ContextMenuRadio, Selected: !session.desk.fit})
-		rows.add(components.ContextMenuItem{ID: hitTabMenuCtrlAltDel, Label: desktop.CtrlAltDel, Icon: icon(iconKeyboard), Disabled: session.desk.ended})
+		rows.add(components.ContextMenuItem{ID: hitTabMenuCtrlAltDel, Label: desktop.CtrlAltDel, Icon: icon(iconKeyboard), Disabled: session.desk.ended || session.desk.readOnly})
 		if session.desk.account != nil {
-			rows.add(components.ContextMenuItem{ID: hitTabMenuLogin, Label: desktop.TypeLoginPassword, Icon: icon(iconKey), Disabled: session.desk.ended})
+			rows.add(components.ContextMenuItem{ID: hitTabMenuLogin, Label: desktop.TypeLoginPassword, Icon: icon(iconKey), Disabled: session.desk.ended || session.desk.readOnly})
 		}
 		rows.add(components.ContextMenuItem{ID: hitTabMenuCapture, Label: desktop.CaptureKeyboard, Icon: icon(iconKeyboard), Kind: components.ContextMenuCheckbox,
-			Checked: !session.desk.released && !session.desk.ended, Keys: desktopEscapeKeys, Disabled: session.desk.ended})
+			Checked: !session.desk.released && !session.desk.ended && !session.desk.readOnly, Keys: desktopEscapeKeys, Disabled: session.desk.ended || session.desk.readOnly})
 		rows.add(components.ContextMenuItem{ID: hitTabMenuHideBars, Label: messages.Desktop.HideBars, Icon: icon(iconEyeOff), Kind: components.ContextMenuCheckbox, Checked: session.desk.chromeless})
 		rows.add(components.ContextMenuItem{ID: hitTabMenuFullscreen, Label: desktop.Fullscreen, Icon: icon(iconDesktop), Keys: []string{"Ctrl", "Alt", "Enter"}, Disabled: session.desk.ended})
 		if session.host.Protocol == protocolRDP {
@@ -299,6 +303,9 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 		if session, ok := state.tabMenuSessionFor(workspace); ok {
 			state.copyConnectionText(session.host.Label)
 		}
+	case hitTabMenuCopySessionID:
+		session, _ := state.tabMenuSessionFor(workspace)
+		state.copyConnectionText(state.desktopMCPSessionID(session))
 	case hitTabMenuCopyInfo:
 		if session, ok := state.tabMenuSessionFor(workspace); ok {
 			copyHost := session.host
@@ -362,13 +369,13 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 		case hitTabMenuActual:
 			session.desk.fit = false
 		case hitTabMenuCtrlAltDel:
-			if !session.desk.ended {
+			if !session.desk.ended && !session.desk.readOnly {
 				session.desk.tap([]desktop.Key{desktop.KeyControl, desktop.KeyAlt}, desktop.KeyEvent{Key: desktop.KeyDelete})
 			}
 		case hitTabMenuLogin:
 			session.desk.typeLoginPassword()
 		case hitTabMenuCapture:
-			if !session.desk.ended {
+			if !session.desk.ended && !session.desk.readOnly {
 				state.toggleCapture(session.desk)
 				session.desk.focusPending = !session.desk.released
 			}

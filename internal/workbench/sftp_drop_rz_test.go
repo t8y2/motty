@@ -606,6 +606,68 @@ func settleGatewayDropPrompt(t *testing.T, state *State, session *Session, fake 
 	return shell
 }
 
+func TestGatewayDropAfterMenuShortcutUsesRZ(t *testing.T) {
+	state, session, fake, remote := openTestSFTP(t)
+	fake.mu.Lock()
+	fake.rzAvailability = sshconn.RZUnknown
+	fake.mu.Unlock()
+	session.serverVersion = "SSH-2.0-JumpServer"
+	state.probeShellRZ(session)
+	waitUntil(t, state, "the rz probe", func() bool { return session.shellRZ == sshconn.RZUnknown })
+	tr := session.term
+	tr.integrated = false
+	tr.commandReporting = false
+	tr.folderIntegrationSeen = false
+	tr.promptStarted, tr.promptReady, tr.promptDirty, tr.submittedLines = false, false, false, 0
+	now := time.Second
+	state.options.Now = func() time.Duration { return now }
+	shell := fake.shell(t)
+	shell.say("\r\n[Host]> ")
+	state.Wake()
+	now += aiPromptQuiet + time.Second
+	// The menu opens the asset shell from a shortcut key, without an Enter
+	// to submit a line, so promptDirty remains set over the new prompt.
+	if !state.typed(session, []byte("2")) || !tr.promptDirty {
+		t.Fatalf("menu shortcut did not leave a dirty line: dirty=%v", tr.promptDirty)
+	}
+	shell.say("\r\n[rocky@r2-test data]$ ")
+	state.Wake()
+	now += aiPromptQuiet + time.Second
+	if !tr.promptDirty {
+		t.Fatal("the asset prompt cleared the menu shortcut's dirty line")
+	}
+	local := filepath.Join(t.TempDir(), "shortcut.txt")
+	if err := os.WriteFile(local, []byte("after-menu"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := &rzDropTarget{}
+	serveRZDrop(shell, zmodem.NewReceiver(target))
+	before := shell.typed()
+	if !dropFilesOnTerminal(t, state, session, local).Handled {
+		t.Fatal("gateway drop after a menu shortcut was ignored")
+	}
+	notice := waitRZDropNotice(t, state, session, components.ToastSuccess)
+	if line, _, _ := strings.Cut(typedAfter(before, shell.typed()), "\n"); line != "rz -b -p" || notice.detail != fmt.Sprintf(state.messages.Tools.DropTerminalDoneFmt, 1, state.messages.Tools.DropShellFolder) {
+		t.Fatalf("gateway input %q, notice %q", line, notice.detail)
+	}
+	if target.files["shortcut.txt"] == nil || target.files["shortcut.txt"].String() != "after-menu" {
+		t.Fatal("the asset shell did not receive the dropped file")
+	}
+	if got := remoteFileContent(remote, "/home/test/shortcut.txt"); len(got) != 0 {
+		t.Fatalf("the gateway drop wrote the login SFTP home: %q", got)
+	}
+}
+
+func TestGatewayDropWaitsForPromptAfterPendingInput(t *testing.T) {
+	state, session, _, _ := terminalGatewayRZFixture(t, "[rocky@r2-test data]$ ")
+	if !state.typed(session, []byte("x")) {
+		t.Fatal("the test key was not sent")
+	}
+	if state.terminalDropShellReady(session, false) {
+		t.Fatal("a key not yet reflected on screen was taken as an idle prompt")
+	}
+}
+
 func TestGatewayDropUsesRZAtAssetShellPrompt(t *testing.T) {
 	state, session, shell, remote := terminalGatewayRZFixture(t, "[rocky@r2-test data]$ ")
 	local := filepath.Join(t.TempDir(), "asset.txt")

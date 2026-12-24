@@ -17,6 +17,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/app/singleinstance"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/buildinfo"
 	"motty/internal/i18n"
 	"motty/internal/workbench"
@@ -646,6 +647,21 @@ func (set *windowSet) count() int {
 	set.mu.Lock()
 	defer set.mu.Unlock()
 	return len(set.states)
+}
+
+// pendingLaunchSize is the content size a launch waiting for the first window
+// asks it to open at, when one of them is an RDP link carrying ?size=. A link
+// the system delivers while the application starts (macOS) waits here until
+// the first window exists, as a command-line launch does.
+func (set *windowSet) pendingLaunchSize() (gfx.Size, bool) {
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	for _, args := range set.pending {
+		if size, ok := workbench.LaunchWindowSize(args); ok {
+			return size, true
+		}
+	}
+	return gfx.Size{}, false
 }
 
 // launch hands a request to the window opened last, or keeps it for the first.

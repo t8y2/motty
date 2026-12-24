@@ -20,6 +20,7 @@ func TestOfficialLoginCommandsUseSelectedExecutableAndNoShell(t *testing.T) {
 		{"opencode-cli", false, []string{"auth", "login"}},
 		{"qoder-cli", false, []string{"login"}},
 		{"cursor-cli", false, []string{"login"}},
+		{"codebuddy-cli", false, nil},
 	} {
 		cmd, err := LoginCommand(tc.kind, path, tc.device)
 		if err != nil || cmd.Program != path || !reflect.DeepEqual(cmd.Args, tc.want) {
@@ -34,7 +35,7 @@ func TestOnlyCodexLoginClearsExistingCredentials(t *testing.T) {
 	if !LoginClearsCredentials("codex-cli") {
 		t.Fatal("Codex login must be treated as clearing existing credentials")
 	}
-	for _, kind := range []string{"claude-code-cli", "opencode-cli", "qoder-cli", "cursor-cli", "pi-cli"} {
+	for _, kind := range []string{"claude-code-cli", "opencode-cli", "qoder-cli", "cursor-cli", "pi-cli", "codebuddy-cli"} {
 		if LoginClearsCredentials(kind) {
 			t.Fatalf("%s login does not clear credentials; asking before login would be noise", kind)
 		}

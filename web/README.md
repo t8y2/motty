@@ -102,6 +102,9 @@ saved passwords and the shell are only as private as the transport.
   for Gist in Web mode. The relay does not use its own GitHub CLI login.
 - SSH: host-key confirmation, password and keyboard-interactive prompts, PTY
   sessions, terminal input and output.
+- Telnet: the relay dials the device through the same direct session stream
+  (`dial_direct`) as remote-forward destinations, so the device sees the
+  relay's network.
 - Quick connect (`user@host:port`) and the terminal tab.
 - Port forwards. A page cannot bind a port, so a local forward's listener runs
   on the relay and each connection is carried over the page's SSH connection;

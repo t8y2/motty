@@ -63,6 +63,7 @@ var _ desktop.QualityAdjuster = (*Session)(nil)
 var _ desktop.PointerSource = (*Session)(nil)
 var _ desktop.AccountSource = (*Session)(nil)
 var _ desktop.ClipboardSharer = (*Session)(nil)
+var _ desktop.CommandPaste = (*Session)(nil)
 var _ desktop.ScreenSource = (*Session)(nil)
 var _ desktop.ScreenSelector = (*Session)(nil)
 var _ desktop.RegionViewer = (*Session)(nil)
@@ -426,6 +427,16 @@ func (session *Session) Account() (username, password string, ok bool) {
 		session.accountUsername != "" && session.accountPassword != ""
 }
 
+// CommandPastes implements desktop.CommandPaste: macOS Screen Sharing
+// authenticates with Apple Remote Desktop or describes its displays, and its
+// desktop pastes with Command+V (Meta+V).
+func (session *Session) CommandPastes() bool {
+	session.mu.Lock()
+	apple := session.apple
+	session.mu.Unlock()
+	return apple || session.client.Security == 30
+}
+
 func (session *Session) Info() desktop.Info                 { return session.info }
 func (session *Session) Size() (width, height int)          { return session.frame.Size() }
 func (session *Session) Present(dst desktop.Presenter) bool { return session.frame.Present(dst) }
@@ -581,26 +592,60 @@ func (session *Session) SendKey(event desktop.KeyEvent) error {
 	return session.client.SendKey(keysym, event.Down)
 }
 
-// maxTyped bounds a SendText, which types a character at a time.
-const maxTyped = 16 << 10
+// maxTyped bounds a SendText, which types a character at a time. It is the
+// text limit of a VNC clipboard, so a pasted clipboard is not cut short.
+const maxTyped = rfb.MaxClipboard
+
+// shiftKeysym is the left Shift keysym, sent around a character a US keyboard
+// types with Shift (see shiftedRune).
+var shiftKeysym = keysymFor(desktop.KeyEvent{Key: desktop.KeyShift})
 
 func (session *Session) SendText(text string) error {
 	typed := 0
+	carriageReturn := false
 	for _, r := range text {
+		if carriageReturn {
+			carriageReturn = false
+			if r == '\n' {
+				continue
+			}
+		}
 		if typed++; typed > maxTyped {
 			return errors.New("vnc: text too long to type")
 		}
-		keysym := keysymFor(desktop.KeyEvent{Rune: r})
-		if r == '\n' {
+		if r == '\r' {
+			carriageReturn = true
+			r = '\n'
+		}
+		keysym := uint32(0)
+		shift := false
+		switch r {
+		case '\n':
 			keysym = keysymFor(desktop.KeyEvent{Key: desktop.KeyEnter})
+		case '\t':
+			keysym = keysymFor(desktop.KeyEvent{Key: desktop.KeyTab})
+		default:
+			keysym = keysymFor(desktop.KeyEvent{Rune: r})
+			shift = shiftedRune(r)
 		}
 		if keysym == 0 {
 			continue
 		}
-		if err := session.client.SendKey(keysym, true); err != nil {
-			return err
+		if shift {
+			if err := session.client.SendKey(shiftKeysym, true); err != nil {
+				return err
+			}
 		}
-		if err := session.client.SendKey(keysym, false); err != nil {
+		err := session.client.SendKey(keysym, true)
+		if err == nil {
+			err = session.client.SendKey(keysym, false)
+		}
+		if shift {
+			if upErr := session.client.SendKey(shiftKeysym, false); err == nil {
+				err = upErr
+			}
+		}
+		if err != nil {
 			return err
 		}
 	}

@@ -115,8 +115,7 @@ const (
 	NameToolOutputRead    = "tool_output_read"
 	// NameTerminalSend writes input to the terminal without waiting for a
 	// prompt. A device console or an interactive program may have no prompt to
-	// wait for, and terminal_exec refuses to type into one. Shell sessions
-	// refuse it so raw keys cannot interleave with a stopping command.
+	// wait for. Desktop HTTP MCP also supports authorized SSH sessions.
 	NameTerminalSend = "terminal_send"
 	// The terminal job tools run a command without waiting for it: start returns
 	// a job id, poll reads what it printed since an offset, stop interrupts it.
@@ -161,6 +160,8 @@ const (
 	ScopeScrollback       = "scrollback"
 )
 
+const sendSessionHint = "Full session ID from list_sessions. Required for SSH. Serial and Telnet default to the active session."
+
 // terminalSpecs are the tools of terminal and SFTP sessions.
 var terminalSpecs = []Spec{
 	{
@@ -199,9 +200,9 @@ var terminalSpecs = []Spec{
 	},
 	{
 		Name:        NameTerminalSend,
-		Description: "Send raw input to the user's visible terminal and return at once, without waiting for a prompt. Only for a serial or Telnet device console, for a bare Enter, Ctrl-C or another key an interactive prompt expects. Shell sessions refuse it: use terminal_exec to run a command, or terminal_start and terminal_stop for a background command. The user sees the input and may refuse it.",
+		Description: "Send text or keys to an authorized SSH terminal or a serial or Telnet console. SSH requires the full session ID from list_sessions. Use terminal_read before and after each step, e.g. selecting a bastion host with enter=true. Returns immediately without confirming the result. Never send credentials or verification codes. Use terminal_exec for commands.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
-			`"session":{"type":"string","maxLength":256,"description":"Session id from list_sessions. Defaults to the active session."},` +
+			`"session":{"type":"string","maxLength":256,"description":"` + sendSessionHint + `"},` +
 			`"data":{"type":"string","maxLength":8192,"description":"Bytes to write exactly as given. A control character is a JSON escape, so Ctrl-C is \"\\u0003\"; a bare Enter is enter true with no data."},` +
 			`"enter":{"type":"boolean","default":false,"description":"Append Enter (CR) after data."}` +
 			`},"additionalProperties":false}`),
@@ -322,6 +323,7 @@ func Targeted() []Spec {
 		case NameTerminalExec:
 			spec.Description = "Run one command in the addressed terminal session and return its output and, in a shell, its exit status. On a Telnet or serial device console it is sent exactly as typed and finishes when the prompt returns; there is no exit status. If the session id is omitted, use the locked primary. Explicitly supply the id for an @referenced session; a cross-connection command follows the same approval scope and names the connection it runs on. The command remains visible in that session's tab and must finish within the timeout."
 		case NameTerminalSend:
+			spec.Schema = json.RawMessage(strings.ReplaceAll(string(spec.Schema), sendSessionHint, targetHint))
 			spec.Description = "Send raw input to the addressed terminal session and return at once, without waiting for a prompt. Only for a serial or Telnet device console, for a bare Enter, Ctrl-C or another key an interactive prompt expects. Shell sessions refuse it: use terminal_exec to run a command, or terminal_start and terminal_stop for a background command. If the session id is omitted, use the locked primary. Explicitly supply the id for an @referenced session. The input remains visible in that session's tab."
 		}
 		out = append(out, spec)
@@ -448,6 +450,11 @@ func Lookup(name string) (Spec, bool) {
 		return sudoSpec, true
 	}
 	for _, spec := range shellSpecs {
+		if spec.Name == name {
+			return spec, true
+		}
+	}
+	for _, spec := range settingsSpecs {
 		if spec.Name == name {
 			return spec, true
 		}

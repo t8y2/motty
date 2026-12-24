@@ -354,7 +354,7 @@ func (t *terminal) idleProbeReady(now time.Duration) bool {
 // still printing before it reads input.
 func (t *terminal) idleNestedShellPrompt(now time.Duration) bool {
 	if t.injection.holding() || t.injection.subshell.pending ||
-		t.login.running || t.login.line != "" || t.screen.KeyboardFlags() != 0 {
+		t.initializing() || t.screen.KeyboardFlags() != 0 {
 		return false
 	}
 	if now < t.lastShellOutput || now-t.lastShellOutput < aiPromptQuiet {
@@ -454,7 +454,7 @@ func (state *State) runIdleKeepAlive(session *Session, now time.Duration) {
 	// transfer itself writes straight to the shell and does not refresh
 	// idleLastInput, so the probe must stand aside for it. transferBusy covers
 	// an offered ZMODEM transfer before the user has accepted it.
-	if t.transferHoldsInput || session.transferBusy() {
+	if t.expect != nil || t.transferHoldsInput || session.transferBusy() {
 		t.idleLastInput = now
 		return
 	}

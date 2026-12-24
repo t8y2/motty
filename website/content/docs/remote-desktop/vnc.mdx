@@ -50,10 +50,21 @@ route), or plain SSH on port 22, asks the SSH questions first, and opens
   clipboard sharing and the escape chord.
 - A lost connection keeps the last picture, dimmed, with a Reconnect button.
 
+## Read-only mode
+
+Turn on **Read-only mode** in the VNC host editor to view a remote desktop without
+sending keyboard, pointer, clipboard or dropped-file input. Motty's own shortcuts
+stay active, the picture keeps updating, and the status line shows "Read-only".
+Clipboard sharing is off while the mode is on; the host's saved clipboard
+preference returns when you turn it off.
+
 ## Clipboard
 
 Clipboard sharing is a per-host setting and supports text only. Only the
-selected VNC pane in the active, visible window shares text.
+selected VNC pane in the active, visible window shares text. With sharing on,
+the paste shortcut gives the text to the remote clipboard and presses the
+remote's paste chord; with sharing off it types the text key by key, so the
+text stays off the remote clipboard.
 
 Text copied while sharing is off stays local when you turn sharing back
 on or switch directly to another desktop. To send it, paste it on the

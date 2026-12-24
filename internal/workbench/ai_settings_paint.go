@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"motty/internal/ai/agent"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/probe"
+	"motty/internal/ai/reasoning"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/store"
 )
@@ -1384,8 +1386,23 @@ func (state *State) declareAIProbe() {
 	}
 }
 
+// aiReasoningDialogHasDefault reports whether the dialog offers a default-level
+// choice for the model being edited: always in manual mode, and in auto mode
+// when the model name identifies a reasoning model.
+func (state *State) aiReasoningDialogHasDefault() bool {
+	cfg := &state.ai.cfg
+	switch cfg.reasoningMode {
+	case 1:
+		return true
+	case 0:
+		inferred := reasoning.InferReasoning(cfg.reasoningModelName)
+		return inferred != nil && len(inferred.Levels) > 0
+	}
+	return false
+}
+
 // declareAIReasoning declares the model-reasoning dialog in the window page;
-// its mode and preset choices are page controls.
+// its mode, preset, and default-level choices are page controls.
 func (state *State) declareAIReasoning() {
 	m, cfg := state.messages.AISettings, &state.ai.cfg
 	modeHeight := float32(84)
@@ -1393,9 +1410,16 @@ func (state *State) declareAIReasoning() {
 	if cfg.reasoningMode == 1 {
 		presetHeight = 84
 	}
+	defaultHeight := float32(0)
+	if state.aiReasoningDialogHasDefault() {
+		defaultHeight = 84
+	}
 	bodyHeight := modeHeight + 4
 	if presetHeight > 0 {
 		bodyHeight += presetHeight + 10
+	}
+	if defaultHeight > 0 {
+		bodyHeight += defaultHeight + 10
 	}
 	const width float32 = 520
 	description := fmt.Sprintf("%s (%s)", m.ModelReasoningDesc, cfg.reasoningModelName)
@@ -1440,8 +1464,9 @@ func (state *State) declareAIProbeBody() {
 	})
 }
 
-// declareAIReasoningBody declares the reasoning dialog: the mode, and the effort
-// preset only while the mode gives the model a manual choice.
+// declareAIReasoningBody declares the reasoning dialog: the mode, the effort
+// preset while the mode gives the model a manual choice, and the default level
+// the model uses when a conversation has no override.
 func (state *State) declareAIReasoningBody(height float32) {
 	pal, m, cfg := state.pal, state.messages.AISettings, &state.ai.cfg
 	ui.Column().Height(height).PadSides(2, 4, 0, 4).Gap(10).Children(func() {
@@ -1450,20 +1475,56 @@ func (state *State) declareAIReasoningBody(height float32) {
 		ui.Row().FillWidth().Children(func() {
 			if ui.Choice(&mode, aiReasoningModeChoices[:], state.aiReasoningModeLabel).Fill().Changed() {
 				cfg.reasoningMode = mode
+				switch mode {
+				case 0:
+					cfg.reasoningDefault = ""
+					if inferred := reasoning.InferReasoning(cfg.reasoningModelName); inferred != nil && len(inferred.Levels) > 0 {
+						cfg.reasoningDefault = aiAutoReasoningDefault(inferred, cfg.reasoningAutoDefault)
+					}
+				case 1:
+					preset := &aiReasoningPresetConfigs[cfg.reasoningPreset]
+					if !slices.Contains(preset.Levels, cfg.reasoningDefault) {
+						cfg.reasoningDefault = preset.Default
+					}
+				}
 			}
 		})
 		ui.Text(state.aiReasoningModeDescription(cfg.reasoningMode)).FontSize(metrics.FontSizeS).Color(pal.muted)
-		if cfg.reasoningMode != 1 {
+		if cfg.reasoningMode == 1 {
+			ui.Text(m.ModelReasoningPreset).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).MarginSides(0, 0, 10, 0)
+			preset := cfg.reasoningPreset
+			ui.Row().FillWidth().Children(func() {
+				if ui.Choice(&preset, aiReasoningPresetChoices[:], state.aiReasoningPresetLabel).Fill().Changed() {
+					cfg.reasoningPreset = preset
+					next := &aiReasoningPresetConfigs[preset]
+					if !slices.Contains(next.Levels, cfg.reasoningDefault) {
+						cfg.reasoningDefault = next.Default
+					}
+				}
+			})
+			ui.Text(state.aiReasoningPresetDescription(cfg.reasoningPreset)).FontSize(metrics.FontSizeS).Color(pal.muted)
+		}
+		if !state.aiReasoningDialogHasDefault() {
 			return
 		}
-		ui.Text(m.ModelReasoningPreset).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).MarginSides(0, 0, 10, 0)
-		preset := cfg.reasoningPreset
+		var levels []string
+		if cfg.reasoningMode == 1 {
+			levels = aiReasoningPresetConfigs[cfg.reasoningPreset].Levels
+		} else if inferred := reasoning.InferReasoning(cfg.reasoningModelName); inferred != nil {
+			levels = inferred.Levels
+		}
+		def := cfg.reasoningDefault
+		if !slices.Contains(levels, def) {
+			if inferred := reasoning.InferReasoning(cfg.reasoningModelName); inferred != nil {
+				def = inferred.Default
+			}
+		}
+		ui.Text(m.ModelReasoningDefault).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).MarginSides(0, 0, 10, 0)
 		ui.Row().FillWidth().Children(func() {
-			if ui.Choice(&preset, aiReasoningPresetChoices[:], state.aiReasoningPresetLabel).Fill().Changed() {
-				cfg.reasoningPreset = preset
+			if ui.Choice(&def, levels, state.aiReasoningEffortLabel).Fill().Changed() {
+				cfg.reasoningDefault = def
 			}
 		})
-		ui.Text(state.aiReasoningPresetDescription(cfg.reasoningPreset)).FontSize(metrics.FontSizeS).Color(pal.muted)
 	})
 }
 

@@ -178,9 +178,11 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 	// A gateway with its own menu may end the connection on an env request it
 	// does not implement, before the shell ever starts, so only a standard
 	// implementation is asked, and only when the host has not been confined to
-	// the interactive session. Servers usually accept LANG; without a UTF-8
-	// locale the shell would mangle multibyte input, which the charset handling
-	// then reports, but staying connected comes first. A refusal is harmless.
+	// the interactive session. When the local environment names a UTF-8 locale
+	// it is forwarded via LANG; otherwise LANG is omitted so the server keeps
+	// its own configured locale instead of falling back to an uninstalled
+	// en_US.UTF-8 (which causes programs such as Java to drop to ASCII). A
+	// refusal is harmless.
 	// COLORTERM is how a program learns this terminal draws 24-bit color:
 	// xterm-256color's terminfo still advertises 256 entries. A host that keeps
 	// its own remote charset keeps its locale too, but the charset says nothing
@@ -195,11 +197,17 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 			}
 		}
 		if !config.SkipUTF8Locale {
-			setDefault("LANG", utf8Locale())
+			if locale := utf8Locale(); locale != "" {
+				setDefault("LANG", locale)
+			}
 		}
 		setDefault("COLORTERM", "truecolor")
 		setDefault("TERM_PROGRAM", buildinfo.TerminalProgram)
 		setDefault("TERM_PROGRAM_VERSION", buildinfo.Version)
+		// FORCE_HYPERLINK is how a program that does not know this terminal
+		// yet, such as a coding agent using supports-hyperlinks, learns that
+		// it writes OSC 8 links the terminal can open.
+		setDefault("FORCE_HYPERLINK", "1")
 	}
 	// Explicit assignments also apply to gateways. A server may decline an
 	// individual name through AcceptEnv and still offer a usable shell.
@@ -293,7 +301,7 @@ func utf8Locale() string {
 			return value
 		}
 	}
-	return "en_US.UTF-8"
+	return ""
 }
 
 func (shell *Shell) wake() {

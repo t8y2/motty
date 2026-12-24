@@ -26,6 +26,22 @@ func (state *State) desktopTextHold() *desktopClipboardHold {
 	return &state.clipboardHold
 }
 
+// desktopImageReceive remembers a remote picture copy in flight when the user
+// left the application. The server may finish sending a picture it announced
+// while the desktop had the keyboard after the window loses focus: copying a
+// large screenshot on the server and switching to a local application to paste
+// it would otherwise lose the picture. A picture announced while the desktop
+// was already unfocused is dropped.
+type desktopImageReceive struct {
+	away      bool
+	departure desktopClipboardCopy
+}
+
+func (r *desktopImageReceive) revoke() {
+	r.away = false
+	r.departure = desktopClipboardCopy{}
+}
+
 func clipboardTextDigest(text string) [sha256.Size]byte {
 	// A platform can return different line endings from those written.
 	return sha256.Sum256([]byte(strings.ReplaceAll(text, "\r\n", "\n")))
@@ -80,7 +96,7 @@ func (state *State) desktopTextForOffer() (text string, held bool) {
 
 // Two visible windows must never both share the clipboard.
 func (state *State) desktopHasInput(view *desktopView) bool {
-	return !state.windowInactive && state.selectedDesktop(view)
+	return !view.readOnly && !state.windowInactive && state.selectedDesktop(view)
 }
 
 // selectedDesktop keeps all keyboard ownership checks except window activation.
@@ -93,7 +109,7 @@ func (state *State) selectedDesktop(view *desktopView) bool {
 }
 
 func (state *State) ownsDesktopClipboard(view *desktopView) bool {
-	return view.clipboard && state.desktopHasInput(view)
+	return !view.readOnly && view.clipboard && state.desktopHasInput(view)
 }
 
 // A notification may refer to the text we just put on the clipboard.
@@ -121,6 +137,41 @@ func (state *State) canReceiveDesktopText(view *desktopView) bool {
 	return held && generation == state.clipboardGeneration.Load()
 }
 
+// canReceiveDesktopImage reports whether a remote picture may be put on this
+// computer's clipboard. Besides a focused desktop, a picture the server
+// announced while the desktop owned the keyboard may finish after the user
+// leaves for another application; a picture announced while it was already
+// unfocused is dropped.
+func (state *State) canReceiveDesktopImage(view *desktopView) bool {
+	if state.canReceiveDesktopText(view) {
+		return true
+	}
+	if !view.clipboard || view.readOnly || view.ended || !state.selectedDesktop(view) {
+		return false
+	}
+	receive := &view.imageReceive
+	return receive.away && state.desktopClipboardCopy(view) == receive.departure
+}
+
+// syncImageReceiveFocus notes the clipboard state when the user leaves the
+// application with a remote picture copy in flight. Only a picture the server
+// announced while the desktop owned the keyboard may cross the focus change.
+func (state *State) syncImageReceiveFocus(view *desktopView, active bool) {
+	receive := &view.imageReceive
+	if active {
+		receive.revoke()
+		return
+	}
+	copy := state.desktopClipboardCopy(view)
+	receive.away = state.windowInactive && view.shareActive && !view.ended && !view.readOnly &&
+		view.clipboard && state.selectedDesktop(view) && copy.version != 0
+	if receive.away {
+		receive.departure = copy
+		return
+	}
+	receive.revoke()
+}
+
 // RDP keeps its channel and last offer on focus changes. VNC withdraws
 // the text an inactive session could still serve to a clipboard request.
 func (state *State) syncDesktopSharing(view *desktopView) {
@@ -130,7 +181,7 @@ func (state *State) syncDesktopSharing(view *desktopView) {
 		// clipboard here. Protect it when a desktop next shares it.
 		*state.desktopTextHold() = desktopClipboardHold{unread: true}
 	}
-	active := focused && view.clipboard
+	active := focused && view.clipboard && !view.readOnly
 	if view.shareKnown && active == view.shareActive {
 		return
 	}
@@ -150,6 +201,7 @@ func (state *State) syncDesktopSharing(view *desktopView) {
 		}
 	}
 	state.syncFileReceiveFocus(view, active)
+	state.syncImageReceiveFocus(view, active)
 	view.shareKnown = true
 	view.shareActive = active
 	state.cancelDesktopPaste(view)

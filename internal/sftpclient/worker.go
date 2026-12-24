@@ -212,6 +212,9 @@ type TransferSnapshot struct {
 	BytesTotal  int64
 	// ArchiveStage tracks a compressed transfer across retries and reconnects.
 	ArchiveStage ArchiveStage
+	// ArchiveFallback lets an automatic compressed upload continue as an
+	// ordinary upload when the server cannot run tar and gzip.
+	ArchiveFallback bool
 	// SourceModTime is the local source's modification time when this attempt
 	// read it. A resume adopts the acknowledged prefix only while the source is
 	// still that file: the size alone cannot tell an in-place edit apart.
@@ -366,6 +369,9 @@ type request struct {
 	remote        string
 	// archiveCommand runs on the connection that owns this transfer.
 	archiveCommand ArchiveCommand
+	// archiveFallback falls back to an ordinary upload when compression is
+	// unavailable on the server; explicit compressed uploads leave it false.
+	archiveFallback bool
 	// force makes a removal keep going after an entry fails and treat an
 	// entry that was already gone as removed. It is the panel's forced
 	// delete, not a permission bypass: the server still decides every unlink.
@@ -1078,7 +1084,8 @@ func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 		request: next,
 		snapshot: TransferSnapshot{
 			ID: next.id, Operation: next.operation, Source: source, ArchiveStage: stage,
-			Destination: destination, Recursive: next.recursive, State: TransferQueued, keepBothBase: keepBothBase,
+			ArchiveFallback: next.archiveFallback,
+			Destination:     destination, Recursive: next.recursive, State: TransferQueued, keepBothBase: keepBothBase,
 			downloadTarget: next.downloadTarget,
 			QueuedAt:       worker.clock(), QueueOrder: transferQueueOrder.Add(1),
 		},
@@ -1608,6 +1615,7 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 	}
 	if record.request.archiveCommand != nil {
 		record.snapshot.ArchiveStage = ArchivePacking
+		record.snapshot.ArchiveFallback = record.request.archiveFallback
 		record.snapshot.BytesTotal = 0
 		if policy == ExistingResume {
 			record.request.policy = ExistingFail
@@ -2669,7 +2677,15 @@ func SortEntries(entries []Entry) {
 
 func (worker *Worker) upload(client Remote, next request, generation uint64, skipped *UploadSkips) (files int, bytes, resumed int64, err error) {
 	if next.archiveCommand != nil {
-		return worker.uploadCompressed(client, next, generation, skipped)
+		files, bytes, resumed, err = worker.uploadCompressed(client, next, generation, skipped)
+		// A joined error means cleanup failed too, so do not hide that behind
+		// a fallback upload.
+		if err == nil || !next.archiveFallback || err != ErrArchiveUnavailable {
+			return files, bytes, resumed, err
+		}
+		worker.setArchiveStage(next.id, 0)
+		next.archiveCommand, next.archiveFallback = nil, false
+		return worker.upload(client, next, generation, skipped)
 	}
 	if next.contentOpen != nil {
 		if next.remote == "" {
@@ -4984,7 +5000,7 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 			}
 		}()
 		archive := filepath.Join(dir, "files.tar.gz")
-		if err := worker.fetchDownloadArchive(advanced, next, generation, archive); err != nil {
+		if err := worker.fetchDownloadArchive(advanced, next, generation, archive, plan[0].followedLink); err != nil {
 			return 0, 0, 0, err
 		}
 		worker.setArchiveStage(next.id, ArchiveExtracting)
@@ -5085,6 +5101,9 @@ type remotePlanItem struct {
 	// link is the target text of a symbolic link inside the folder; the link
 	// is recreated at the other end and never followed.
 	link string
+	// followedLink is true when the selected root path was a symbolic link
+	// resolved to a regular file, so compressed downloads dereference it.
+	followedLink bool
 }
 
 func (worker *Worker) scanRemote(client transferRemote, remotePath string, recursive bool, generation, transferID uint64, latchSerial bool) ([]remotePlanItem, int64, error) {
@@ -5125,14 +5144,23 @@ func scanRemoteTree(client transferRemote, remotePath string, recursive bool, pa
 	if !exists {
 		return nil, 0, os.ErrNotExist
 	}
+	followedLink := false
 	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
+		resolved, statErr := statRemote(client, remotePath)
+		if statErr != nil {
+			return nil, 0, statErr
+		}
+		if resolved.Mode()&os.ModeSymlink != 0 || resolved.IsDir() {
+			return nil, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, remotePath)
+		}
+		info = resolved
+		followedLink = true
 	}
 	if !info.IsDir() {
 		if !info.Mode().IsRegular() {
 			return nil, 0, fmt.Errorf("sftp: unsupported remote file type: %s", remotePath)
 		}
-		return []remotePlanItem{{remote: remotePath, relative: ".", mode: info.Mode(), modTime: info.ModTime(), size: info.Size()}}, info.Size(), nil
+		return []remotePlanItem{{remote: remotePath, relative: ".", mode: info.Mode(), modTime: info.ModTime(), size: info.Size(), followedLink: followedLink}}, info.Size(), nil
 	}
 	if !recursive {
 		return nil, 0, fmt.Errorf("sftp: directory download requires recursive mode")
@@ -6527,6 +6555,51 @@ func (worker *Worker) removeRemotePartial(client transferRemote, generation uint
 		return
 	}
 	_ = client.Remove(partial)
+}
+
+// resolveRemotePath follows a symbolic link at remotePath to the path it names,
+// so a document saved through a link replaces its target and keeps the link. A
+// path that is not a link, or that does not exist, is returned as it is for the
+// caller's own read to report.
+func resolveRemotePath(client Remote, remotePath string) (string, error) {
+	current := remotePath
+	lstat, hasLstat := client.(interface {
+		Lstat(string) (os.FileInfo, error)
+	})
+	if !hasLstat {
+		return current, nil
+	}
+	links, hasLink := client.(interface {
+		ReadLink(string) (string, error)
+	})
+	for range 40 {
+		info, err := lstat.Lstat(current)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) || os.IsNotExist(err) {
+				return current, nil
+			}
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return current, nil
+		}
+		if !hasLink {
+			return "", fmt.Errorf("%w: cannot follow symbolic link %s", ErrUnsupported, remotePath)
+		}
+		target, err := links.ReadLink(current)
+		if err != nil {
+			return "", err
+		}
+		if target == "" {
+			return "", fmt.Errorf("%w: empty symbolic link target %s", ErrUnsupported, current)
+		}
+		if path.IsAbs(target) {
+			current = path.Clean(target)
+		} else {
+			current = path.Join(path.Dir(current), target)
+		}
+	}
+	return "", fmt.Errorf("%w: too many symbolic links %s", ErrUnsupported, remotePath)
 }
 
 // statRemote describes a remote file, following a symbolic link to what it

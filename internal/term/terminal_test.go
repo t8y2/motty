@@ -532,21 +532,36 @@ func TestAppendRetainedTextDoesNotExportConcealedCells(t *testing.T) {
 func TestAppendRetainedTextWithTimestampsUsesOnlyLogicalLineHeads(t *testing.T) {
 	screen := New(5, 2, 20)
 	feed(screen, "old\r\n")
-	stamp := time.Date(2026, 1, 2, 23, 59, 59, 0, time.Local).Unix()
-	screen.SetClock(func() int64 { return stamp })
+	stamp := time.Date(2026, 1, 2, 23, 59, 59, 0, time.Local).UnixMilli()
+	screen.SetClockMillis(func() int64 { return stamp })
 	feed(screen, "first")
-	stamp++ // The wrapped continuation arrives after midnight.
+	stamp += 1000 // The wrapped continuation arrives after midnight.
 	feed(screen, "界\r\n     ")
-	stamp++
+	stamp += 1000
 	feed(screen, "下行\r\n\x1b[8mhide\x1b[0m\r\nlast\r\n    ")
-	got := screen.AppendRetainedTextWithTimestamps([]byte("prefix:"))
+	got := screen.AppendRetainedTextWithTimestamps([]byte("prefix:"), false)
 	want := "prefix:old\n2026-01-02 23:59:59 first界\n2026-01-03 00:00:00 下行\n\n2026-01-03 00:00:01 last"
 	if string(got) != want {
 		t.Fatalf("timestamped text = %q, want %q", got, want)
 	}
 	feed(screen, "\x1b[?1049h\x1b[Halt")
-	if got := screen.AppendRetainedTextWithTimestamps(nil); string(got) != "alt" {
+	if got := screen.AppendRetainedTextWithTimestamps(nil, false); string(got) != "alt" {
 		t.Fatalf("alternate screen = %q", got)
+	}
+}
+
+func TestAppendRetainedTextWithTimestampsIncludesMillisecondsWhenAsked(t *testing.T) {
+	screen := New(20, 2, 0)
+	stamp := time.Date(2026, 1, 2, 23, 59, 59, 123000000, time.Local).UnixMilli()
+	screen.SetClockMillis(func() int64 { return stamp })
+	feed(screen, "first\r\n")
+	stamp += 33
+	feed(screen, "second")
+	if got, want := string(screen.AppendRetainedTextWithTimestamps(nil, true)), "2026-01-02 23:59:59.123 first\n2026-01-02 23:59:59.156 second"; got != want {
+		t.Fatalf("millisecond timestamped text = %q, want %q", got, want)
+	}
+	if got, want := string(screen.AppendRetainedTextWithTimestamps(nil, false)), "2026-01-02 23:59:59 first\n2026-01-02 23:59:59 second"; got != want {
+		t.Fatalf("second timestamped text = %q, want %q", got, want)
 	}
 }
 
@@ -563,12 +578,12 @@ func TestAppendRetainedTextAcrossDaylightSavingTransitions(t *testing.T) {
 		{time.Date(2025, 11, 2, 5, 59, 59, 0, time.UTC), "2025-11-02 01:59:59 before\n2025-11-02 01:00:00 after"},
 	} {
 		screen := New(10, 2, 0)
-		stamp := test.start.Unix()
-		screen.SetClock(func() int64 { return stamp })
+		stamp := test.start.UnixMilli()
+		screen.SetClockMillis(func() int64 { return stamp })
 		feed(screen, "before\r\n")
-		stamp++
+		stamp += 1000
 		feed(screen, "after")
-		if got := string(screen.appendRetainedText(nil, zone)); got != test.want {
+		if got := string(screen.appendRetainedText(nil, zone, false)); got != test.want {
 			t.Errorf("output at %v = %q, want %q", test.start, got, test.want)
 		}
 	}
@@ -1303,6 +1318,77 @@ func TestSetScrollbackLimitPreservesNewestHistoryAndReleasesExcess(t *testing.T)
 	terminal.SetScrollbackLimit(0)
 	if terminal.Scrollback() != 0 || terminal.hist != nil || terminal.ViewOffset() != 0 {
 		t.Fatalf("cleared history = %d, slice=%v, view=%d", terminal.Scrollback(), terminal.hist, terminal.ViewOffset())
+	}
+}
+
+func TestSetScrollbackLimitChangesBetweenFiniteAndUnlimited(t *testing.T) {
+	terminal := New(20, 2, UnlimitedScrollback)
+	for index := 0; index < 12; index++ {
+		terminal.Write([]byte(fmt.Sprintf("line-%02d\r\n", index)))
+	}
+	checkInvariants(t, terminal)
+	if got := terminal.Scrollback(); got != 11 {
+		t.Fatalf("unlimited scrollback = %d, want 11", got)
+	}
+	terminal.SetScrollbackLimit(4)
+	checkInvariants(t, terminal)
+	if got := terminal.Scrollback(); got != 4 || cap(terminal.hist) != 4 {
+		t.Fatalf("shrunk to a finite limit: scrollback=%d cap=%d, want 4/4", got, cap(terminal.hist))
+	}
+	if matches, _ := terminal.Search(nil, "line-10", 1); len(matches) != 1 {
+		t.Fatalf("newest history was lost: %+v", matches)
+	}
+	if matches, _ := terminal.Search(nil, "line-06", 1); len(matches) != 0 {
+		t.Fatalf("history past the finite limit remained: %+v", matches)
+	}
+	terminal.SetScrollbackLimit(UnlimitedScrollback)
+	for index := 12; index < 17; index++ {
+		terminal.Write([]byte(fmt.Sprintf("line-%02d\r\n", index)))
+	}
+	checkInvariants(t, terminal)
+	if got := terminal.Scrollback(); got != 9 {
+		t.Fatalf("scrollback after switching back to unlimited = %d, want 9", got)
+	}
+	for _, marker := range []string{"line-07", "line-15"} {
+		if matches, _ := terminal.Search(nil, marker, 1); len(matches) != 1 {
+			t.Fatalf("unlimited history lost %q: %+v", marker, matches)
+		}
+	}
+	terminal.SetScrollbackLimit(0)
+	if terminal.Scrollback() != 0 || terminal.hist != nil || terminal.ViewOffset() != 0 {
+		t.Fatalf("cleared history = %d, slice=%v, view=%d", terminal.Scrollback(), terminal.hist, terminal.ViewOffset())
+	}
+}
+
+func TestUnlimitedScrollbackSurvivesResizeReflow(t *testing.T) {
+	terminal := New(30, 4, UnlimitedScrollback)
+	text := strings.Repeat("x", 20) + " " + strings.Repeat("y", 20)
+	for index := 0; index < 300; index++ {
+		terminal.Write([]byte(fmt.Sprintf("line-%03d %s\r\n", index, text)))
+	}
+	checkInvariants(t, terminal)
+	narrow := terminal.Scrollback()
+	if narrow < 300 {
+		t.Fatalf("wrapped unlimited history holds %d lines, want at least 300", narrow)
+	}
+	terminal.Resize(120, 4)
+	checkInvariants(t, terminal)
+	wide := terminal.Scrollback()
+	if wide <= 0 || wide >= narrow {
+		t.Fatalf("widened scrollback = %d, want fewer rows than %d", wide, narrow)
+	}
+	for _, marker := range []string{"line-002", "line-298"} {
+		if matches, _ := terminal.Search(nil, marker, 1); len(matches) != 1 {
+			t.Fatalf("reflow lost %q: %+v", marker, matches)
+		}
+	}
+	terminal.Resize(30, 4)
+	checkInvariants(t, terminal)
+	if got := terminal.Scrollback(); got <= wide {
+		t.Fatalf("narrowed scrollback = %d, want more rows than %d", got, wide)
+	}
+	if matches, _ := terminal.Search(nil, "line-002", 1); len(matches) != 1 {
+		t.Fatalf("narrowing lost the oldest history: %+v", matches)
 	}
 }
 

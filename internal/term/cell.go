@@ -107,8 +107,8 @@ type Row struct {
 	Version uint32
 	Used    int
 	Wrapped bool
-	// Written is when the line was last written, in unix seconds, or 0 when
-	// stamping is off (see SetClock) or nothing was written to it. Rewriting or
-	// erasing the line moves it forward.
-	Written int64
+	// WrittenMillis is when the line was last written, in unix milliseconds,
+	// or 0 when stamping is off (see SetClockMillis) or nothing was written to
+	// it. Rewriting or erasing the line moves it forward.
+	WrittenMillis int64
 }

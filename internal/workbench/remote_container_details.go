@@ -242,6 +242,16 @@ func (state *State) declareRemoteContainerMenuItems(menu *ui.MenuItems, after fu
 		}
 		fn()
 	}
+	if container, ok := state.selectedContainer(); ok {
+		m := state.messages.Tools
+		if menu.Item(m.RemoteContainerCopyID).Icon(lucideIcons[iconCopy]).Disabled(container.ID == "").Clicked() {
+			run(func() { state.copyRemoteProcessValue(container.ID) })
+		}
+		if menu.Item(m.RemoteContainerCopyName).Icon(lucideIcons[iconCopy]).Disabled(container.Name == "" || container.Name == "—").Clicked() {
+			run(func() { state.copyRemoteProcessValue(container.Name) })
+		}
+		menu.Separator()
+	}
 	emitted := 0
 	for index := 0; index < count; index++ {
 		action := actions[index]
@@ -288,7 +298,7 @@ func (state *State) selectRemoteContainerDetailTab(tab gfx.ID) {
 	default:
 		return
 	}
-	if tab == hitRemoteContainerDetailsNetworks && state.remoteCRIO() {
+	if tab == hitRemoteContainerDetailsNetworks && state.remoteCRI() {
 		return
 	}
 	if details.tab == tab {
@@ -670,10 +680,10 @@ var remoteContainerDetailTabIDs = [4]gfx.ID{
 	hitRemoteContainerDetailsEnvironment,
 }
 
-// containerDetailTabs omits the network tab for CRI-O, whose CRI API has no
+// containerDetailTabs omits the network tab for CRI, whose API has no
 // network attachment operations.
 func (state *State) containerDetailTabs() []gfx.ID {
-	if state.remoteCRIO() {
+	if state.remoteCRI() {
 		return []gfx.ID{
 			hitRemoteContainerDetailsOverview,
 			hitRemoteContainerDetailsProcesses,
@@ -1185,9 +1195,9 @@ func (state *State) declareContainerProcessesTab(rp remoteVisualColors, details 
 	if state.isRemoteChinese() {
 		hintText = "仅显示当前容器内部进程，不混入宿主机系统进程"
 	}
-	bannerText := fmt.Sprintf("%s top %s — %s", state.remote.runtime.CLI(), shortID, hintText)
-	if state.remoteCRIO() {
-		bannerText = fmt.Sprintf("CRI-O %s — %s", shortID, hintText)
+	bannerText := fmt.Sprintf("%s top %s — %s", state.remote.runtime.Command(), shortID, hintText)
+	if state.remoteCRI() {
+		bannerText = fmt.Sprintf("%s %s — %s", state.remote.runtime.DisplayName(), shortID, hintText)
 	}
 	ui.Row().Height(34).FillWidth().Shrink(0).PadSides(0, 8, 0, 12).Radius(8).Items(ui.Center).Gap(8).
 		Draw(func(d *ui.DrawContext) {

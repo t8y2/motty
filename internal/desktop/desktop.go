@@ -308,6 +308,17 @@ type ImageClipboard interface {
 	SetClipboardImage(png []byte) error
 }
 
+// ImageReceiver is a Session that can take the picture the remote system put
+// on its clipboard: RDP does; VNC carries text only. The workbench puts the
+// picture on this computer's clipboard, so the user can paste it where they
+// are working.
+type ImageReceiver interface {
+	Session
+	// RemoteClipboardImage returns the PNG picture the remote clipboard
+	// delivered since the previous call, if any.
+	RemoteClipboardImage() ([]byte, bool)
+}
+
 // ClipboardSharer is a Session whose clipboard exchange can be turned on and
 // off while it runs, as the status line's switch does. Off, the session neither
 // sends the local clipboard nor keeps the remote's. VNC and RDP are.
@@ -317,6 +328,14 @@ type ClipboardSharer interface {
 	// what the remote already copied here; turning it on takes the remote's
 	// next copy.
 	SetClipboardSharing(shared bool)
+}
+
+// CommandPaste is a Session whose remote desktop pastes with Command+V
+// (Meta+V) instead of Ctrl+V, as macOS does. VNC reports it for a macOS
+// Screen Sharing server once it has identified it.
+type CommandPaste interface {
+	Session
+	CommandPastes() bool
 }
 
 // SetClipboardSharing resumes VNC without asking for the server's previous
@@ -619,6 +638,11 @@ type Options struct {
 	// Password is empty. It may block until the user has answered; the same
 	// connection then goes on. An error ends the attempt.
 	AskPassword func() (string, error)
+	// AskAccountPassword is called when an RDP server sends the connection on
+	// to another account (a domain and user name) without its password: the
+	// password of the account the user logged on with is never given to it. It
+	// may block like AskPassword. Nil sends that account an empty password.
+	AskAccountPassword func(domain, username string) (string, error)
 	// AskCredentials obtains a VNC RSA-AES account and its password, separately
 	// from a legacy VNC password.
 	AskCredentials func() (username, password string, err error)

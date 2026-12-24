@@ -42,10 +42,17 @@ A link to a file, as coding agents print them (`file://` or an editor's
 `vscode://file/` link), opens in the file panel instead: **Command+click**
 (**Control+click** elsewhere) opens its folder there with the file selected, on the
 server the session is connected to. Underlined text that names a file, as an agent
-shows a link when it thinks the terminal has none, works the same way. A name
+shows a link when it thinks the terminal has none, works the same way. An absolute
+path in the output, such as `/tmp/compact-avatar.png`, works the same way too: a
+local terminal links a file that exists on this computer, and a path on a server
+or a WSL distribution opens in the file panel. A name
 without a folder is looked for in the shell's current folder, and in the folders
 below it when it is not there. Right-click a file link for **Download**. In a local
-terminal the same link shows the file in the system's file manager.
+terminal the same link opens the file with the system's default application; a
+folder opens in the file manager, and an executable file or a symbolic link is
+only shown in the file manager. Auto-detection of web addresses and file paths
+can be turned off under **Settings → Terminal → Detect links in output**; links
+a program marks with OSC 8 still work.
 Double-click selects a word; dragging after the second click extends the selection
 by whole words. Paths, addresses and dotted names such as `/usr/local/bin`,
 `user@host:22` and `v1.2.3` are selected whole. Under **Settings → Terminal →

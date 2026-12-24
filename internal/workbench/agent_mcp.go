@@ -191,6 +191,7 @@ func (backend *agentBackend) agentConfig() mcp.Config {
 	// Only the separately confirmed full-access mode skips approvals. In other
 	// modes nothing can approve a call, so policy requests remain refusals.
 	agentGate := gate.Gate{Backend: backend, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low}, NotesEnabled: true, NotesWriteFullAccess: true, HostManageEnabled: true, HostWriteFullAccess: true, ForwardManageEnabled: true, ForwardWriteFullAccess: true}
+	agentGate.Settings = savedSettings(backend.hosts)
 	return mcp.Config{
 		Tools:        backend.currentAccess().catalog,
 		Dispatch:     backend.dispatch(agentGate, backend.auditLog),
@@ -1250,6 +1251,7 @@ func (b *agentBackend) audited(agentGate gate.Gate, log *store.Store) func(conte
 // audit records one call: when, which host, which tool, the command or path,
 // and how it ended. Never the output.
 func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string, raw []byte, result gate.Result) {
+	isSettings := name == tools.NameSettingsSearch || name == tools.NameSettingsSet
 	isNote := name == tools.NameNoteQuery || name == tools.NameNoteEdit
 	isHost := name == tools.NameHostQuery || name == tools.NameHostEdit
 	isForward := name == tools.NameForwardList || name == tools.NameForwardUpdate || name == tools.NameForwardCreate || name == tools.NameForwardRemove
@@ -1297,7 +1299,7 @@ func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string,
 			hostIDs, labels = append(hostIDs, id), append(labels, id)
 		}
 	}
-	if len(ids) == 0 && !isNote && !isHost && !isForward && name != tools.NameListSessions && name != tools.NameListHosts {
+	if len(ids) == 0 && !isSettings && !isNote && !isHost && !isForward && name != tools.NameListSessions && name != tools.NameListHosts {
 		if host, err := b.resolve(""); err == nil { // the only host there is
 			hostIDs, labels = []string{host.CatalogID}, []string{host.Label}
 		}
@@ -1328,6 +1330,9 @@ func (b *agentBackend) audit(ctx context.Context, log *store.Store, name string,
 	if name == tools.NameTerminalShellSend {
 		// A PTY write can be a partial command or a response to a secret prompt.
 		summary = fmt.Sprintf("job %q: %d bytes, enter=%t", call.JobID, len(call.Data), call.Enter)
+	}
+	if isSettings {
+		hostIDs, labels, summary = nil, []string{"settings"}, ""
 	}
 	if isNote {
 		hostIDs, labels = nil, []string{"notes"}

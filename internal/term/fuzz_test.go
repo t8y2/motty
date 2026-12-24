@@ -34,7 +34,7 @@ func checkInvariants(t testing.TB, term *Terminal) {
 			checkLine(t, l, cols)
 		}
 	}
-	if term.histCount > term.histMax {
+	if term.histMax >= 0 && term.histCount > term.histMax {
 		t.Fatalf("history holds %d lines, max %d", term.histCount, term.histMax)
 	}
 	if term.histCount > 0 && term.histHead >= len(term.hist) {
@@ -57,6 +57,22 @@ func checkInvariants(t testing.TB, term *Terminal) {
 	}
 	if len(term.title) > 4*maxTitle {
 		t.Fatalf("title is %d bytes", len(term.title))
+	}
+	if len(term.programStatus.records) > maxProgramStatusRecords {
+		t.Fatalf("%d program status records", len(term.programStatus.records))
+	}
+	for id, entry := range term.programStatus.records {
+		if len(id) > maxProgramStatusID || len(entry.record.app) > maxProgramStatusApp ||
+			len(entry.record.title) > maxProgramStatusTitle || len(entry.record.message) > maxProgramStatusMsg {
+			t.Fatalf("program record %q over limit: %+v", id, entry.record)
+		}
+		for _, text := range []string{entry.record.title, entry.record.message} {
+			for _, r := range text {
+				if r <= 0x1f || r >= 0x7f && r <= 0x9f {
+					t.Fatalf("program record %q kept control character %U", id, r)
+				}
+			}
+		}
 	}
 }
 
@@ -112,8 +128,9 @@ func checkLine(t testing.TB, l *line, cols int) {
 func signature(term *Terminal) string {
 	var b strings.Builder
 	cols, rows := term.Size()
-	fmt.Fprintf(&b, "%dx%d cursor=%+v modes=%+v title=%q hist=%d view=%d alt=%v\n",
-		cols, rows, term.Cursor(), term.Modes(), term.Title(), term.Scrollback(), term.ViewOffset(), term.onAlt)
+	program, hasProgram := term.ProgramStatus()
+	fmt.Fprintf(&b, "%dx%d cursor=%+v modes=%+v title=%q hist=%d view=%d alt=%v program=%+v/%v\n",
+		cols, rows, term.Cursor(), term.Modes(), term.Title(), term.Scrollback(), term.ViewOffset(), term.onAlt, program, hasProgram)
 	for i := 0; i < rows; i++ {
 		row := term.Row(i)
 		line := term.lineAt(i)
@@ -141,6 +158,8 @@ var corpus = []string{
 	"\x1b]0;" + strings.Repeat("✳АМНП😀", maxOSC) + "\x07\x1b]2;recovered\x07",
 	"\x1b]8;id=docs;https://example.test/文档\x1b\\linked text\x1b]8;;\x07",
 	"\x1b]52;c;SGVsbG8sIOS4lueVjA==\x07",
+	"\x1b]7501;?\x1b\\\x1b]7501;state=working:progress=42:app=cargo:title=QnVpbGQ:msg=Q29tcGlsaW5n\x07",
+	"\x1b]7501;state=done:msg=ZmluaXNoZWQ=\x1b\\\x1b]7501;state=clear\x07",
 	"\x1b]777;motty-suggestion;owner;#d3aa8d\x07prompt $ git\x1b[38;2;211;170;141m status\x1b[0m",
 	"tab\tseparated\tvalues\r\n\x1b[2Kcleared\r\n",
 	"e\u0301 combining and \U0001F600 emoji\r\n",
@@ -213,7 +232,8 @@ func TestRandomBytesNeverBreakInvariants(t *testing.T) {
 			checkInvariants(t, term)
 		}
 		for _, r := range sent {
-			if len(r) > 64 {
+			// The OSC 7501 feature detection reply lists its states and kinds.
+			if len(r) > 128 {
 				t.Fatalf("a reply is %d bytes", len(r))
 			}
 		}

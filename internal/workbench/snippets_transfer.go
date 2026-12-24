@@ -29,13 +29,14 @@ const maxSnippetImportBytes = 64 << 20
 // portable spelling ("primary+shift+k") so another platform reads its own
 // primary modifier.
 type snippetExportEntry struct {
-	Name     string `json:"name"`
-	Command  string `json:"command"`
-	Group    string `json:"group,omitempty"`
-	Run      bool   `json:"run"`
-	Lines    bool   `json:"lines"`
-	Icon     string `json:"icon,omitempty"`
-	Shortcut string `json:"shortcut,omitempty"`
+	Name       string `json:"name"`
+	Command    string `json:"command"`
+	Group      string `json:"group,omitempty"`
+	Run        bool   `json:"run"`
+	Background bool   `json:"background,omitempty"`
+	Lines      bool   `json:"lines"`
+	Icon       string `json:"icon,omitempty"`
+	Shortcut   string `json:"shortcut,omitempty"`
 }
 
 type snippetExportDocument struct {
@@ -209,12 +210,13 @@ func (state *State) applySnippetImport(parsed snippetimport.Result) (imported, s
 			continue
 		}
 		candidate := snippet{
-			Name:    name,
-			Command: command,
-			Group:   cleanSnippetGroup(item.Group),
-			Run:     item.Run,
-			Lines:   item.Lines,
-			Icon:    snippetIconFrom(item.Icon),
+			Name:       name,
+			Command:    command,
+			Group:      cleanSnippetGroup(item.Group),
+			Run:        item.Run,
+			Background: item.Background,
+			Lines:      item.Lines,
+			Icon:       snippetIconFrom(item.Icon),
 		}
 		if item.Shortcut != "" {
 			if chord, ok := snippetimport.ParseChord(item.Shortcut); ok && validForSnippet(chord) &&
@@ -278,13 +280,14 @@ func (state *State) exportSnippets() {
 	for index := range form.list {
 		entry := form.list[index]
 		document.Snippets = append(document.Snippets, snippetExportEntry{
-			Name:     entry.Name,
-			Command:  entry.Command,
-			Group:    entry.Group,
-			Run:      entry.Run,
-			Lines:    entry.Lines,
-			Icon:     entry.Icon.saved(),
-			Shortcut: snippetimport.ChordText(entry.Shortcut),
+			Name:       entry.Name,
+			Command:    entry.Command,
+			Group:      entry.Group,
+			Run:        entry.Run,
+			Background: entry.Background,
+			Lines:      entry.Lines,
+			Icon:       entry.Icon.saved(),
+			Shortcut:   snippetimport.ChordText(entry.Shortcut),
 		})
 	}
 	data, err := json.MarshalIndent(document, "", "  ")

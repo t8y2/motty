@@ -255,6 +255,7 @@ func (state *State) activateWorkspace(id layoutcore.WorkspaceID) bool {
 	state.workspaceHeaderMenu = workspaceHeaderMenuNone
 	state.workspaceCardDrag = workspaceCardDrag{}
 	state.syncActiveSession()
+	state.markWorkspaceProgramStatusSeen(id)
 	state.setActiveSection(sectionTerminal)
 	state.syncMonitorTarget()
 	state.closeCompletionList()

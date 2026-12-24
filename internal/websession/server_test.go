@@ -294,7 +294,14 @@ func (server *fakeSSH) handleSession(channel ssh.Channel, requests <-chan *ssh.R
 			}
 			reply(true)
 			go func() {
-				_, _ = io.WriteString(channel, "ran:"+payload.Command+"\n")
+				if payload.Command == "echo-stdin" {
+					input, _ := io.ReadAll(channel)
+					_, _ = io.WriteString(channel, "stdin:"+string(input)+"\n")
+				} else if payload.Command == "oversized-line" {
+					_, _ = io.WriteString(channel, strings.Repeat("x", (16<<10)+1)+"\nafter oversized line\n")
+				} else {
+					_, _ = io.WriteString(channel, "ran:"+payload.Command+"\n")
+				}
 				_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 				_ = channel.Close()
 			}()
@@ -527,6 +534,105 @@ func (client *testClient) connect(t *testing.T, port uint16) {
 		case <-deadline:
 			t.Fatal("timed out connecting")
 		}
+	}
+}
+
+func TestStreamCommandLongLines(t *testing.T) {
+	sshServer := startFakeSSH(t)
+	service := &Service{
+		Upgrader:       &websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
+		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+	}
+	httpServer := httptest.NewServer(service)
+	defer httpServer.Close()
+	client := newTestClient(t, "ws"+strings.TrimPrefix(httpServer.URL, "http")+"/session")
+	client.connect(t, sshServer.port)
+
+	for _, tc := range []struct {
+		name string
+		skip bool
+	}{
+		{name: "strict"},
+		{name: "skip", skip: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := client.call("stream_command", StreamCommandArgs{
+				Command: "oversized-line", Limit: 16 << 10, SkipLongLines: tc.skip,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var open StreamOpenResult
+			if err := json.Unmarshal(raw, &open); err != nil {
+				t.Fatal(err)
+			}
+			data, done := client.stream(open.Stream)
+			select {
+			case err := <-done:
+				if !tc.skip {
+					if !errors.Is(err, sshconn.ErrCommandOutputTooLarge) {
+						t.Fatalf("stream error = %v, want %v", err, sshconn.ErrCommandOutputTooLarge)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("stream error after skipping oversized line: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for stream done")
+			}
+			select {
+			case line := <-data:
+				if string(line) != "after oversized line\n" {
+					t.Fatalf("streamed line = %q (%d bytes)", line[:min(len(line), 32)], len(line))
+				}
+			default:
+				t.Fatal("missing output after oversized line")
+			}
+			if len(data) != 0 {
+				t.Fatal("unexpected additional streamed output")
+			}
+		})
+	}
+}
+
+func TestStreamCommandFeedsInput(t *testing.T) {
+	sshServer := startFakeSSH(t)
+	service := &Service{
+		Upgrader:       &websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
+		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+	}
+	httpServer := httptest.NewServer(service)
+	defer httpServer.Close()
+	client := newTestClient(t, "ws"+strings.TrimPrefix(httpServer.URL, "http")+"/session")
+	client.connect(t, sshServer.port)
+
+	raw, err := client.call("stream_command", StreamCommandArgs{
+		Command: "echo-stdin", Input: []byte("payload"), Limit: 4096,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var open StreamOpenResult
+	if err := json.Unmarshal(raw, &open); err != nil {
+		t.Fatal(err)
+	}
+	data, done := client.stream(open.Stream)
+	select {
+	case line := <-data:
+		if string(line) != "stdin:payload\n" {
+			t.Fatalf("streamed line = %q, want the stdin payload", line)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for streamed line")
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("stream_command error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for stream done")
 	}
 }
 
@@ -833,6 +939,12 @@ func TestSessionShareKeepsTransportAfterOwnerLeaves(t *testing.T) {
 	// as unknown operations.
 	if _, err := extra.call("probe_shell", nil); err != nil && strings.Contains(err.Error(), "unknown operation") {
 		t.Fatalf("probe_shell: %v", err)
+	}
+	if _, err := extra.call("upload_integration", UploadIntegrationArgs{
+		ShellPath: "/bin/ash",
+		Token:     "0123456789abcdef",
+	}); !errors.Is(err, sshconn.ErrIntegrationUnsupported) {
+		t.Fatalf("upload_integration(/bin/ash) err = %v, want %v", err, sshconn.ErrIntegrationUnsupported)
 	}
 	if _, err := extra.call("debug_trace", nil); err != nil {
 		t.Fatalf("debug_trace: %v", err)

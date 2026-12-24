@@ -256,22 +256,60 @@ func TestCRIOMissingAndPermissionMessages(t *testing.T) {
 }
 
 // The Unix chain selects crictl when Docker cannot reach an engine, and the
-// system runner hands the command to the CRI-O adapter through its marker.
-func TestCRIOSelectedByUnixChainAndAdapted(t *testing.T) {
-	skipWithoutUnixEngines(t)
-	dir := t.TempDir()
-	writeFakeEngine(t, dir, "docker", "#!/bin/sh\necho 'failed to connect to the docker API'\nexit 1\n")
-	writeFakeEngine(t, dir, "crictl", "#!/bin/sh\n"+
-		"if [ \"$1\" = \"version\" ]; then echo 'RuntimeName: cri-o'; exit 0; fi\n"+
-		"if [ \"$1\" = \"ps\" ]; then printf '%s\\n' '{\"containers\":[{\"id\":\""+crioRunningID+"\",\"metadata\":{\"name\":\"web\"},\"image\":{\"image\":\"docker.io/library/nginx:1.27\"},\"state\":\"CONTAINER_RUNNING\",\"createdAt\":\"1700000000000000000\"}]}'; exit 0; fi\n"+
-		"echo \"unexpected crictl $*\" >&2; exit 1\n")
-	runner := ForSystem(localShellRunner{path: dir}, "linux")
-	containers, err := Containers(context.Background(), runner)
+// system runner hands the command to the CRI adapter through its marker.
+// crictl's RuntimeName decides whether the CRI runtime is CRI-O or containerd.
+func TestCRISelectedByUnixChainAndAdapted(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		runtimeName string
+		want        Runtime
+	}{
+		{"cri-o", "cri-o", RuntimeCRIO},
+		{"containerd", "containerd", RuntimeContainerdCRI},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			skipWithoutUnixEngines(t)
+			dir := t.TempDir()
+			writeFakeEngine(t, dir, "docker", "#!/bin/sh\necho 'failed to connect to the docker API'\nexit 1\n")
+			writeFakeEngine(t, dir, "crictl", "#!/bin/sh\n"+
+				"if [ \"$1\" = \"version\" ]; then echo 'RuntimeName: "+tc.runtimeName+"'; exit 0; fi\n"+
+				"if [ \"$1\" = \"ps\" ]; then printf '%s\\n' '{\"containers\":[{\"id\":\""+crioRunningID+"\",\"metadata\":{\"name\":\"web\"},\"image\":{\"image\":\"docker.io/library/nginx:1.27\"},\"state\":\"CONTAINER_RUNNING\",\"createdAt\":\"1700000000000000000\"}]}'; exit 0; fi\n"+
+				"echo \"unexpected crictl $*\" >&2; exit 1\n")
+			runner := ForSystem(localShellRunner{path: dir}, "linux")
+			containers, err := Containers(context.Background(), runner)
+			if err != nil || len(containers) != 1 || containers[0].Name != "web" || containers[0].State != "running" {
+				t.Fatalf("containers=%+v err=%v", containers, err)
+			}
+			engine, runtime, err := ResolveEngine(context.Background(), runner)
+			if err != nil || runtime != tc.want {
+				t.Fatalf("ResolveEngine = %v %v, want %v", engine, runtime, tc.want)
+			}
+		})
+	}
+}
+
+// A containerd CRI runtime uses the same adapter and capabilities as CRI-O;
+// the engine kind only changes the label and the unsupported save command.
+func TestContainerdCRIUsesCRIAdapter(t *testing.T) {
+	if !RuntimeContainerdCRI.IsCRI() || RuntimeContainerdK8s.IsCRI() || RuntimeContainerd.IsCRI() {
+		t.Fatal("CRI capability set does not match the containerd runtimes")
+	}
+	if RuntimeContainerdCRI.Command() != "crictl" || RuntimeContainerdCRI.DisplayName() != "containerd" {
+		t.Fatalf("containerd CRI command/name = %q/%q", RuntimeContainerdCRI.Command(), RuntimeContainerdCRI.DisplayName())
+	}
+	if command, ok := SaveCommand(RuntimeContainerdCRI, "nginx:1.27", "/tmp/image.tar"); ok || command != "" {
+		t.Fatalf("SaveCommand on containerd CRI = %q %v", command, ok)
+	}
+	rec := &scriptedRunner{results: []scriptedResult{
+		{output: `{"containers":[{"id":"` + crioRunningID + `","metadata":{"name":"web"},` +
+			`"image":{"image":"docker.io/library/nginx:1.27"},"state":"CONTAINER_RUNNING","createdAt":"1700000000000000000"}]}`},
+	}}
+	engine := &engineRunner{Runner: rec, system: "linux", runtime: RuntimeContainerdCRI, program: "crictl"}
+	containers, err := Containers(context.Background(), engine)
 	if err != nil || len(containers) != 1 || containers[0].Name != "web" || containers[0].State != "running" {
 		t.Fatalf("containers=%+v err=%v", containers, err)
 	}
-	engine, runtime, err := ResolveEngine(context.Background(), runner)
-	if err != nil || runtime != RuntimeCRIO {
-		t.Fatalf("ResolveEngine = %v %v", engine, runtime)
+	if got := unwrapPOSIXShell(t, rec.commands[0]); !strings.HasPrefix(got, "crictl ps -a -o json") {
+		t.Fatalf("containerd CRI listing command = %s", got)
 	}
 }

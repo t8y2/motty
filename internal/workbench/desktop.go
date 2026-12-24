@@ -71,6 +71,9 @@ type desktopView struct {
 	session   desktop.Session
 	surface   gfx.Surface
 	clipboard bool
+	// readOnly is a VNC host's choice to show the remote picture without sending
+	// it any keyboard, pointer or clipboard input.
+	readOnly bool
 	// fit scales the picture to the pane; off shows it at its own size, panning
 	// with the pointer when it is larger than the pane.
 	fit bool
@@ -100,6 +103,9 @@ type desktopView struct {
 	pasteStop              func()
 	sentClip               string
 	sentImage              imageDigest
+	// imageReceive is the remote picture that was in flight when the user left
+	// the window for another application.
+	imageReceive desktopImageReceive
 	// ai is the assistant working the desktop, nil when it is not.
 	ai *desktopAI
 	// files is the transfer of files from this computer to the remote clipboard.
@@ -415,7 +421,7 @@ func pointerShapeInverts(kind desktop.PointerKind, shape desktop.PointerShape) b
 // picture under it. scale is the image pixels per logical pixel the shape is
 // made for (pointerScale).
 func (view *desktopView) pointerCursor(scale float32) (gfx.PointerCursor, *gfx.CursorImage) {
-	if view.ended {
+	if view.ended || view.readOnly {
 		return gfx.PointerCursorDefault, nil
 	}
 	switch view.pointerKind {
@@ -652,7 +658,8 @@ func (state *State) openDesktop(session *Session) {
 		return
 	}
 	session.closeDesktop()
-	session.desk = newDesktopView(remote, session.host.Clipboard)
+	session.desk = newDesktopView(remote, session.host.Clipboard && !session.host.desktopReadOnly())
+	session.desk.readOnly = session.host.desktopReadOnly()
 	state.restoreDesktopViewRegion(session)
 	if account, ok := remote.(desktop.AccountSource); ok {
 		if _, _, held := account.Account(); held {
@@ -676,6 +683,9 @@ func (state *State) openDesktop(session *Session) {
 				session.desk.span = state.winChrome.spanMonitors
 			}
 		}
+	}
+	if session.desk.readOnly {
+		session.desk.released = false
 	}
 	session.desk.followScale = session.host.followsDisplayScale()
 	session.desk.chromeless = session.host.Chromeless
@@ -771,17 +781,47 @@ func (state *State) pumpDesktop(session *Session) {
 	if lister, ok := view.session.(desktop.FileLister); ok {
 		state.pumpDesktopFileList(view, lister)
 	}
-	if text, ok := view.session.RemoteClipboard(); ok && !receivedFiles && state.canReceiveDesktopText(view) {
-		view.sentClip = text // what the remote has: not to be sent back
-		state.dropPendingRemoteFiles(view)
-		if err := state.options.SetClipboardText(text); err != nil {
-			state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
-		} else if view.isVNC() {
-			state.holdDesktopText(text, nil)
-		} else {
-			*state.desktopTextHold() = desktopClipboardHold{}
+	text, hasText := view.session.RemoteClipboard()
+	var png []byte
+	var hasImage bool
+	if receiver, ok := view.session.(desktop.ImageReceiver); ok {
+		png, hasImage = receiver.RemoteClipboardImage()
+	}
+	if !receivedFiles {
+		switch {
+		case hasText:
+			if state.canReceiveDesktopText(view) {
+				view.sentClip = text // what the remote has: not to be sent back
+				state.dropPendingRemoteFiles(view)
+				if err := state.options.SetClipboardText(text); err != nil {
+					state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
+				} else if view.isVNC() {
+					state.holdDesktopText(text, nil)
+				} else {
+					*state.desktopTextHold() = desktopClipboardHold{}
+				}
+			}
+		case hasImage:
+			if state.canReceiveDesktopImage(view) {
+				state.receiveDesktopImage(view, png)
+			}
 		}
 	}
+}
+
+// receiveDesktopImage puts the picture the remote system copied on this
+// computer's clipboard. The picture stands for the clipboard from then on: the
+// sync that offers the local clipboard to the remote must not send it back.
+func (state *State) receiveDesktopImage(view *desktopView, png []byte) {
+	view.imageReceive.revoke()
+	view.sentImage = imageDigest(sha256.Sum256(png)) // what the remote has: not to be sent back
+	view.sentClip = ""
+	state.dropPendingRemoteFiles(view)
+	if err := state.options.SetClipboardImage(png); err != nil {
+		state.status = fmt.Sprintf(state.messages.StatusClipboardFailedFmt, err)
+		return
+	}
+	*state.desktopTextHold() = desktopClipboardHold{}
 }
 
 // ClipboardChanged reports that the system clipboard's content changed. It
@@ -946,6 +986,9 @@ func (view *desktopView) remoteHolds(event desktop.KeyEvent, except int) bool {
 // press went to a shortcut of Motty's is not sent, because the remote never had
 // the key down.
 func (view *desktopView) press(local gfx.Key, text string, event desktop.KeyEvent) {
+	if view.readOnly {
+		return
+	}
 	index := view.holding(local, text)
 	if index < 0 {
 		if event.Repeat {
@@ -993,6 +1036,9 @@ func (view *desktopView) releaseInput() {
 
 // tap presses and releases a chord that has no physical keys behind it.
 func (view *desktopView) tap(mods []desktop.Key, event desktop.KeyEvent) {
+	if view.readOnly {
+		return
+	}
 	for _, key := range mods {
 		_ = view.session.SendKey(desktop.KeyEvent{Key: key, Down: true})
 	}
@@ -1033,7 +1079,7 @@ func (state *State) lockKeys() desktop.LockKeys {
 // back into sight, the keyboard being handed to the remote again. A protocol
 // with no such message (VNC) has nothing to tell.
 func (view *desktopView) syncLockKeys(keys desktop.LockKeys) {
-	if view == nil || view.ended {
+	if view == nil || view.ended || view.readOnly {
 		return
 	}
 	if sync, ok := view.session.(desktop.LockKeySynchronizer); ok {
@@ -1078,6 +1124,9 @@ func (view *desktopView) releaseRemoteModifier(key desktop.Key) {
 // where the remote does not have it, as when Shift went down before the
 // desktop took the keyboard.
 func (view *desktopView) remoteControlChord(r rune, shift bool) {
+	if view.readOnly {
+		return
+	}
 	letter := desktop.KeyEvent{Rune: r}
 	mods := []desktop.Key{desktop.KeyControl}
 	if shift && !view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyShift}, -1) {
@@ -1125,7 +1174,7 @@ func desktopControlRune(text string) (rune, bool) {
 // menu or overview and so Enter keys inside SendText are not received as
 // Win+Enter / Super+Enter.
 func (view *desktopView) releaseMetaBeforeTyping() {
-	if !view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyMeta}, -1) {
+	if view.readOnly || !view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyMeta}, -1) {
 		return
 	}
 	controlHeld := view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyControl}, -1)
@@ -1179,7 +1228,7 @@ func (state *State) focusedDesktop(target gfx.ID) (*Session, *desktopView) {
 		return nil, nil
 	}
 	session := state.terminalSession(target)
-	if session == nil || session.desk == nil || session.desk.ended {
+	if session == nil || session.desk == nil || session.desk.ended || session.desk.readOnly {
 		return nil, nil
 	}
 	return session, session.desk
@@ -1191,6 +1240,9 @@ func isEscapeChord(event gfx.KeyEvent) bool {
 
 // toggleCapture hands the keyboard to the remote desktop, or back to Motty.
 func (state *State) toggleCapture(view *desktopView) {
+	if view.readOnly {
+		return
+	}
 	view.released = !view.released
 	if view.released {
 		view.releaseInput()
@@ -1229,7 +1281,7 @@ func (state *State) desktopHoldsTheKeyboard() bool {
 		return false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.desk == nil || session.desk.ended || session.desk.released {
+	if !ok || session.desk == nil || session.desk.ended || session.desk.released || session.desk.readOnly {
 		return false
 	}
 	return state.desktopVisible(session)
@@ -1314,9 +1366,19 @@ func (state *State) desktopControlChord(view *desktopView, event gfx.KeyEvent) b
 	return true
 }
 
+// remotePastesWithCommand reports whether the remote desktop pastes with
+// Command+V instead of Ctrl+V (desktop.CommandPaste).
+func remotePastesWithCommand(view *desktopView) bool {
+	remote, ok := view.session.(desktop.CommandPaste)
+	return ok && remote.CommandPastes()
+}
+
 // desktopShortcut keeps Motty's own shortcuts from running while the keyboard
 // belongs to the remote desktop. Only the escape chord is Motty's then.
 func (state *State) desktopShortcut(view *desktopView, event gfx.KeyEvent) gfx.EventResult {
+	if view.readOnly {
+		return gfx.EventResult{}
+	}
 	if isEscapeChord(event) {
 		if !event.Repeat {
 			state.toggleCapture(view)
@@ -1355,6 +1417,9 @@ func (state *State) desktopKey(session *Session, event gfx.KeyEvent) gfx.EventRe
 		}
 		return gfx.EventResult{Handled: true}
 	}
+	if view.readOnly {
+		return gfx.EventResult{}
+	}
 	if isEscapeChord(event) {
 		return state.desktopShortcut(view, event)
 	}
@@ -1383,7 +1448,8 @@ func (state *State) desktopKey(session *Session, event gfx.KeyEvent) gfx.EventRe
 		return gfx.EventResult{Handled: true}
 	}
 	if key, ok := desktopKeyEvent(event); ok {
-		if event.Modifiers == gfx.ModifierControl && key.Rune == 'v' {
+		if key.Rune == 'v' && (event.Modifiers == gfx.ModifierControl ||
+			view.isVNC() && view.clipboard && event.Modifiers == primaryModifier) {
 			if !event.Repeat {
 				state.pasteDesktopFromClipboard(view)
 			}
@@ -1415,6 +1481,9 @@ func (state *State) desktopPointer(session *Session, event gfx.PointerEvent) gfx
 	view.pointer = gfx.Point{X: event.X, Y: event.Y}
 	moved := view.pointer != before
 	panned := moved && !view.fit
+	if view.readOnly {
+		return gfx.EventResult{Handled: event.Kind != gfx.PointerMove, Repaint: panned && view.width > 0}
+	}
 	x, y := view.remote(geometry.area, event.X, event.Y)
 	var button desktop.Buttons
 	switch event.Button {
@@ -1447,7 +1516,7 @@ func (state *State) desktopScroll(session *Session, event gfx.ScrollEvent) gfx.E
 	if view.ended {
 		return gfx.EventResult{Handled: true}
 	}
-	if view.picking {
+	if view.picking || view.readOnly {
 		return gfx.EventResult{Handled: true}
 	}
 	view.desktopUserInput()
@@ -1474,6 +1543,9 @@ func (state *State) desktopScroll(session *Session, event gfx.ScrollEvent) gfx.E
 // the remote's raw keys, the way the platform's own client behaves.
 func (state *State) desktopTextInput(session *Session) *app.TextInput {
 	view, t := session.desk, session.term
+	if view.readOnly {
+		return nil
+	}
 	t.input.Bounds = gfx.Rect{X: view.pointer.X, Y: view.pointer.Y, Width: 2, Height: 18}
 	t.input.FontSize = 14
 	t.input.Color = state.pal.text
@@ -1496,6 +1568,9 @@ func (state *State) desktopText(sessionID uint32, event app.TextEvent) app.TextS
 		return app.TextState{}
 	}
 	view, t := session.desk, session.term
+	if view.readOnly {
+		return app.TextState{}
+	}
 	typing := !view.released && !view.ended
 	if typing && (event.Kind == app.TextInsert || event.Kind == app.TextPaste || event.Kind == app.TextPasteNoText) {
 		view.desktopUserInput()
@@ -1524,12 +1599,23 @@ func (state *State) desktopText(sessionID uint32, event app.TextEvent) app.TextS
 	return t.preedit
 }
 
-// pasteDesktop gives pasted text to a remote desktop. RDP and SPICE carry it
-// through the remote's clipboard, so the remote pastes it with its own chord;
-// VNC has no clipboard text transfer and types it as key events instead.
+// pasteDesktop gives pasted text to a remote desktop. RDP, SPICE and a VNC
+// desktop whose host shares its clipboard carry it through the remote's
+// clipboard, so the remote pastes it with its own chord. A VNC desktop that
+// does not share its clipboard types it as key events instead, so the text
+// stays off the remote clipboard.
 func (state *State) pasteDesktop(view *desktopView, event app.TextEvent) {
+	if view.readOnly {
+		return
+	}
 	if view.isRDP() || view.isSPICE() {
 		state.pasteDesktopClipboard(view, event)
+		return
+	}
+	if view.isVNC() && view.clipboard {
+		if event.Kind == app.TextPaste && event.Text != "" {
+			state.pasteDesktopClipboard(view, event)
+		}
 		return
 	}
 	if event.Kind == app.TextPaste && event.Text != "" {
@@ -1551,11 +1637,16 @@ func (state *State) pasteDesktop(view *desktopView, event app.TextEvent) {
 }
 
 // pasteDesktopClipboard makes a paste through the remote clipboard for a
-// protocol that carries text (RDP, SPICE): the text is offered to the remote
-// clipboard and the remote's paste chord is pressed. RDP offers text only
-// after its format list is accepted; SPICE hands text to the guest agent,
-// which serves it to the guest while the agent is connected.
+// protocol that carries text (RDP, SPICE, and VNC with clipboard sharing on):
+// the text is offered to the remote clipboard and the remote's paste chord is
+// pressed. RDP offers text only after its format list is accepted; SPICE hands
+// text to the guest agent, which serves it to the guest while the agent is
+// connected; VNC sends it as a ClientCutText, UTF-8 when the server supports
+// it and Latin-1 otherwise.
 func (state *State) pasteDesktopClipboard(view *desktopView, event app.TextEvent) {
+	if view.readOnly {
+		return
+	}
 	if !view.clipboard {
 		view.pasteChord()
 		return
@@ -1576,12 +1667,8 @@ func (state *State) pasteDesktopClipboard(view *desktopView, event app.TextEvent
 		return
 	}
 	if event.Kind == app.TextPaste && event.Text != "" {
-		if view.sentClip != event.Text || view.files.dropped {
-			if err := view.session.SetClipboard(event.Text); err != nil {
-				view.sentClip = ""
-				return
-			}
-			view.sentClip, view.sentImage, view.files.dropped = event.Text, imageDigest{}, false
+		if !state.offerDesktopText(view, event.Text) {
+			return
 		}
 	} else if event.Kind == app.TextPasteNoText {
 		state.syncClipboardImage(view)
@@ -1589,9 +1676,27 @@ func (state *State) pasteDesktopClipboard(view *desktopView, event app.TextEvent
 	state.queueDesktopPaste(view)
 }
 
+// offerDesktopText gives text to the remote clipboard for the paste that
+// follows. It reports whether the remote takes it; a failed write clears what
+// was offered so the next paste sends it again.
+func (state *State) offerDesktopText(view *desktopView, text string) bool {
+	if view.sentClip == text && !view.files.dropped {
+		return true
+	}
+	if err := view.session.SetClipboard(text); err != nil {
+		view.sentClip = ""
+		return false
+	}
+	view.sentClip, view.sentImage, view.files.dropped = text, imageDigest{}, false
+	return true
+}
+
 // pasteDesktopFromClipboard pastes the current system clipboard into a focused
 // remote desktop (used by the application Edit -> Paste menu entry).
 func (state *State) pasteDesktopFromClipboard(view *desktopView) {
+	if view.readOnly {
+		return
+	}
 	if text, err := state.options.ClipboardText(); err == nil && text != "" {
 		state.pasteDesktop(view, app.TextEvent{Kind: app.TextPaste, Text: text})
 		return
@@ -1645,7 +1750,7 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 			}
 		}
 	case hitDesktopCtrlAltDel:
-		if !view.ended {
+		if !view.ended && !view.readOnly {
 			view.desktopUserInput()
 			view.tap([]desktop.Key{desktop.KeyControl, desktop.KeyAlt}, desktop.KeyEvent{Key: desktop.KeyDelete})
 		}
@@ -1665,7 +1770,7 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 // the file paths read, and both change together.
 func (state *State) toggleDesktopClipboard(session *Session) {
 	view := session.desk
-	if view == nil || view.ended {
+	if view == nil || view.ended || view.readOnly {
 		return
 	}
 	state.cancelDesktopPaste(view)
@@ -1719,7 +1824,7 @@ func (state *State) toggleDesktopClipboard(session *Session) {
 // the password has to be typed by hand. Only the user can know that window is
 // what the picture shows, so this runs only when they ask for it.
 func (view *desktopView) typeLoginPassword() {
-	if view.ended || view.account == nil {
+	if view.ended || view.readOnly || view.account == nil {
 		return
 	}
 	_, password, ok := view.account.Account()
@@ -1829,11 +1934,13 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 						}
 						state.declareIconButton(state.paneIdentity(session, hitNotesPanel), iconNotebook, state.noteText("Notes", "笔记"), false, notesStyle).Size(barToolSize, barToolSize).Shrink(0)
 					}
-					captureStyle, captureHint := iconButtonActive, fmt.Sprintf(m.Desktop.TipCapture, desktopEscapeChord)
-					if view.released {
-						captureStyle, captureHint = iconButtonQuiet, fmt.Sprintf(m.Desktop.TipRelease, desktopEscapeChord)
+					if !view.readOnly {
+						captureStyle, captureHint := iconButtonActive, fmt.Sprintf(m.Desktop.TipCapture, desktopEscapeChord)
+						if view.released {
+							captureStyle, captureHint = iconButtonQuiet, fmt.Sprintf(m.Desktop.TipRelease, desktopEscapeChord)
+						}
+						s.capture = state.declareIconButton(state.paneIdentity(session, hitDesktopCapture), iconKeyboard, captureHint, view.ended, captureStyle).Size(barToolSize, barToolSize).Shrink(0)
 					}
-					s.capture = state.declareIconButton(state.paneIdentity(session, hitDesktopCapture), iconKeyboard, captureHint, view.ended, captureStyle).Size(barToolSize, barToolSize).Shrink(0)
 				}
 				if withTools && state.toolbarVisible(toolbarTerminal, hitSwitchConnection) {
 					state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID)))
@@ -1876,7 +1983,7 @@ func (state *State) desktopOwnsNotesToggle(session *Session) bool {
 func (state *State) declareDesktopTools(session *Session, view *desktopView, bounds gfx.Rect) {
 	m := state.messages.Desktop
 	ui.Row().Gap(state.theme.Metrics.GapItem).Shrink(0).Items(ui.Center).Children(func() {
-		if bounds.Width >= 760 {
+		if bounds.Width >= 760 && !view.readOnly {
 			state.declareDesktopTool(session, view, hitDesktopCtrlAltDel, m.CtrlAltDel)
 			if view.account != nil {
 				// A server that signs the account in but runs its own login window
@@ -2044,19 +2151,27 @@ func (state *State) declareDesktopStrip(session *Session, view *desktopView, s *
 			ui.Row().Grow(1).Shrink(1).Items(ui.Center).Children(func() {
 				if facts := state.desktopStripFacts(view, session); facts != "" {
 					ui.Text(facts).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Ellipsis().Shrink(1)
-					ui.Text(" · ").FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Shrink(0)
+					if !view.readOnly {
+						ui.Text(" · ").FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Shrink(0)
+					}
 				}
-				state.declareDesktopClipboardSwitch(session, view)
+				if !view.readOnly {
+					state.declareDesktopClipboardSwitch(session, view)
+				}
 			})
 			if s.latencyShown {
 				s.latency = ui.Slot().Size(s.latencyBadge.width+12, 16).MarginSides(0, 8, 0, 0).Shrink(0)
 			}
 			chordText := m.Desktop.StripCaptured
 			colour := pal.muted
-			if view.released {
-				chordText, colour = m.Desktop.StripReleased, pal.accent
+			if view.readOnly {
+				chordText, colour = m.Desktop.StripReadOnly, pal.faint
+			} else {
+				if view.released {
+					chordText, colour = m.Desktop.StripReleased, pal.accent
+				}
+				chordText = fmt.Sprintf(chordText, desktopEscapeChord)
 			}
-			chordText = fmt.Sprintf(chordText, desktopEscapeChord)
 			ui.Text(chordText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(colour).LineHeight(16).
 				Width(canvas.TextWidthWeight(chordText, metrics.FontSizeS, gfx.WeightMedium) + 2).Shrink(0)
 		})
@@ -2068,6 +2183,9 @@ func (state *State) declareDesktopStrip(session *Session, view *desktopView, s *
 // to, and a click turns the exchange on or off while the desktop runs, saving
 // the choice with the host.
 func (state *State) declareDesktopClipboardSwitch(session *Session, view *desktopView) {
+	if view.readOnly {
+		return
+	}
 	pal, m := state.pal, state.messages.Desktop
 	id := state.paneIdentity(session, hitDesktopClipboard)
 	label, colour := m.StripClipboardShare, pal.accent
@@ -2171,12 +2289,12 @@ func (state *State) paintDesktopPicture(d *ui.DrawContext, session *Session) {
 	name := fmt.Sprintf(m.Desktop.AccessibleFmt, session.Address)
 	cursor, cursorImage := view.pointerCursor(view.pointerScale())
 	var cursorAt gfx.CursorImageFunc
-	if view.inverted {
+	if view.inverted && !view.readOnly {
 		// The remote's shape takes its colour from the picture under it, so the
 		// system is given one it makes for the pointer's place instead.
 		cursor, cursorImage, cursorAt = gfx.PointerCursorImage, nil, view.cursorAt
 	}
-	if view.ended {
+	if view.ended || view.readOnly {
 		cursor, cursorImage, cursorAt = gfx.PointerCursorDefault, nil, nil
 	}
 	if view.picking {
@@ -2427,6 +2545,12 @@ func (state *State) desktopStripFacts(view *desktopView, session *Session) strin
 // and, when the clipboard is shared, that state too.
 func (state *State) desktopStripLeft(view *desktopView, session *Session) string {
 	facts := state.desktopStripFacts(view, session)
+	if view.readOnly {
+		if facts == "" {
+			return state.messages.Desktop.StripReadOnly
+		}
+		return facts + " · " + state.messages.Desktop.StripReadOnly
+	}
 	if !view.clipboard {
 		return facts
 	}

@@ -383,7 +383,7 @@ func (state *State) applyLocalListing(view *sftpView, listing localListing, seq 
 			selected[folder.rows[index].entry.Name] = struct{}{}
 		}
 	}
-	folder.allRows = listing.rows
+	folder.setListingRows(listing.rows)
 	for index := range folder.allRows {
 		if _, ok := selected[folder.allRows[index].entry.Name]; ok {
 			folder.allRows[index].selected = true

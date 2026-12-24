@@ -9,7 +9,7 @@ description: 助手的两种模式、审批门，以及如何防止机密泄露�
 
 ### 本机 CLI 服务商
 
-选择 **Claude Code CLI**、**Codex CLI**、**OpenCode CLI**、**Pi CLI** 或 **Qoder CLI**，即可接入
+选择 **Claude Code CLI**、**Codex CLI**、**OpenCode CLI**、**Pi CLI**、**Qoder CLI** 或 **CodeBuddy CLI**，即可接入
 本机已安装的命令行助手。可执行文件路径留空时自动查找命令，也可填写单个可执行文件路径（支持空格，
 不支持 shell 命令或额外参数）。路径只保存在本机，不随配置同步；服务商名称、类型和模型
 选择仍按现有机制同步。
@@ -23,7 +23,7 @@ Motty 中不需要填写 Endpoint 或 API Key，认证和服务商配置仍由 C
 设置中点击「刷新模型」。所有 CLI 供应商都可以选择「CLI 默认模型」沿用 CLI 的设置，
 也可以手动添加模型 ID。
 
-Claude Code、OpenCode、Pi 和 Qoder 也会从本机 CLI 动态读取模型列表。
+Claude Code、CodeBuddy、OpenCode、Pi 和 Qoder 也会从本机 CLI 动态读取模型列表。
 打开设置、选择已启用的 CLI 服务商或保存配置时会后台刷新，也可以点击「刷新模型」。
 查询不发送对话、不触发推理或登录；没有模型接口的旧版 CLI 保留默认和手动添加入口。
 失败会保留已有列表。完整刷新也不会移除当前会话明确选中的模型，即使它不再出现在列表中。
@@ -47,9 +47,10 @@ Codex 保留模型探测功能；其他 CLI 的列表仅代表查询结果，不
 | Codex | `codex login` | 官方浏览器授权，也可主动选择「设备码登录」。 |
 | OpenCode | `opencode auth login` | 先选择服务商，再使用其支持的浏览器、密钥等方式。 |
 | Pi | `pi` | 打开 Pi 自己的界面，用 `/login` 选择服务商并完成其浏览器或密钥流程。 |
+| CodeBuddy | `codebuddy` | 打开 CodeBuddy 自己的界面，用 `/login` 登录。 |
 
 完成 CLI 提示并关闭登录终端后，手动重试问题。CLI 能可靠报告状态时会重新检查认证；
-OpenCode、Pi、自定义网关或环境变量密钥模式可能仍显示「未知」，这不会阻止正常发起请求。
+OpenCode、Pi、CodeBuddy、自定义网关或环境变量密钥模式可能仍显示「未知」，这不会阻止正常发起请求。
 网络故障、模型权限错误和任意 401/403，不会一概被判为必须登录官方账号。
 
 登录终端的输入输出不会进入 AI 上下文、会话历史、录制或同步。Motty 不会把 CLI 凭据导入

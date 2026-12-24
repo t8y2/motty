@@ -262,6 +262,7 @@ func (state *State) openEditHostID(id uint32) {
 	}
 	state.editor.agentAccess = host.isSSH() && state.agentHosts[host.CatalogID]
 	state.prepareOTPState(host)
+	state.loadExpect(host)
 	state.editor.otpOpen = state.editor.otpSaved || state.editor.appendTOTP
 	state.editor.advancedOpen = state.editor.advancedOpen || state.editor.agentAccess
 	state.hostDialogMode = hostDialogEdit
@@ -417,7 +418,13 @@ func (state *State) submitHostDialog() {
 		state.dialogError = failure
 		return
 	}
+	steps, failure := state.expectChanges(&candidate, previous)
+	if failure != "" {
+		state.dialogError = failure
+		return
+	}
 	changes := append(passwordChanges, proxyChanges...)
+	changes = append(changes, steps...)
 	changes = append(changes, loginPasswordChanges...)
 	changes = append(changes, passphraseChanges...)
 	changes = append(changes, otpChanges...)
@@ -641,7 +648,7 @@ func (state *State) saveEditedHost(updated, previous Host, notify bool) error {
 	if index < 0 || state.hosts[index].CatalogID != previous.CatalogID {
 		return &hostConfigCommitError{err: errors.New(state.messages.HostSaveMissing)}
 	}
-	state.replaceHost(index, previous, updated)
+	updated = state.replaceHost(index, previous, updated)
 	// A host edit must not report success after dropping a conflicting shared
 	// change. Check the saved record in the same transaction, even for a no-op.
 	key := configstore.Key{Kind: kindHost, ID: previous.CatalogID}
@@ -657,7 +664,13 @@ func (state *State) saveEditedHost(updated, previous Host, notify bool) error {
 // replaceHost puts updated in the place of previous, the host at index, and
 // brings what kept a copy of it in step: the tabs open on it, its forwards and
 // the lists that show it.
-func (state *State) replaceHost(index int, previous, updated Host) {
+func (state *State) replaceHost(index int, previous, updated Host) Host {
+	// Edits outside the host dialog carry the old approval, even when the
+	// destination or credentials change. Keep the plan for review only.
+	if key := previous.loginSteps.Approval; key != "" && updated.loginSteps.Approval == key &&
+		(!sameEndpoint(previous, updated) || previous.Credential != updated.Credential || previous.Identity != updated.Identity) {
+		updated.loginSteps = savedLoginSteps{Draft: key}
+	}
 	state.hosts[index] = updated
 	for index := range state.sessions {
 		session := &state.sessions[index]
@@ -702,6 +715,7 @@ func (state *State) replaceHost(index int, previous, updated Host) {
 	state.rebuildTabOptions()
 	state.refreshForwards()
 	state.refreshProxies()
+	return updated
 }
 
 // hostPasswordSecretName is where the password of a host is kept, and false for a
@@ -714,7 +728,7 @@ func hostPasswordSecretName(host Host) (string, bool) {
 		if !host.Auth.usesPassword() {
 			return "", false
 		}
-	case protocolVNC, protocolRDP, protocolSPICE:
+	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE:
 	default:
 		return "", false
 	}
@@ -938,8 +952,8 @@ func (state *State) clickDeleteHostDialog(id gfx.ID) {
 }
 
 // deleteHostSecrets removes the secrets that belong to hosts: each host's own
-// password, one-time code secret, login passwords and proxy password. Shared
-// credentials are not owned by a host and stay in the keychain.
+// password, one-time code secret, login steps, login passwords and proxy password.
+// Shared credentials are not owned by a host and stay in the keychain.
 func (state *State) deleteHostSecrets(hosts []Host) error {
 	vaultFile := state.secrets.vault
 	if vaultFile == nil || vaultFile.Len() == 0 {
@@ -958,6 +972,7 @@ func (state *State) deleteHostSecrets(hosts []Host) error {
 			vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordPart), Delete: true},
 			vault.Change{Name: hostSecretName(host.CatalogID, hostPasswordClaimPart), Delete: true},
 			vault.Change{Name: hostSecretName(host.CatalogID, hostOTPPart), Delete: true},
+			vault.Change{Name: expectName(host), Delete: true},
 			vault.Change{Name: hostLoginPasswordName(host), Delete: true})
 		prefix := hostSecretName(host.CatalogID, "vnc-system-password:")
 		// The passwords of the logins its tabs were asked for (askedUserPasswordPart).

@@ -3,6 +3,7 @@ package term
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Link is one explicit OSC 8 or detected HTTP/HTTPS target in the retained
@@ -55,10 +56,20 @@ func (t *Terminal) Links(dst []Link, limit int) ([]Link, bool) {
 	if limit <= 0 {
 		return dst[:0], false
 	}
-	scanner := linkScanner{dst: dst[:0], limit: limit}
+	scanner := linkScanner{dst: dst[:0], limit: limit, pathCheck: t.pathLink}
 	stopped := t.scanLinks(&scanner, 0, t.bufferLineCount(), linkPane{})
 	return scanner.dst, stopped
 }
+
+// SetPathLink installs the owner's resolver for file paths found in the
+// terminal's text: it returns the target to open for a path the session can
+// show, or false. Nil disables path links.
+func (t *Terminal) SetPathLink(resolve func(string) (string, bool)) { t.pathLink = resolve }
+
+// SetLinkDetection controls automatic detection of HTTP(S) targets and file
+// paths in the terminal's text. Explicit OSC 8 links stay. Detection is on by
+// default.
+func (t *Terminal) SetLinkDetection(on bool) { t.linkDetectionOff = !on }
 
 // linkGroupStart is the first line of the soft-wrapped group that holds line.
 func (t *Terminal) linkGroupStart(line int) int {
@@ -98,7 +109,7 @@ func (t *Terminal) LinksAt(position BufferPosition) (Link, bool, bool) {
 	}
 	pane, bordered := t.linkPaneAt(position)
 	first, last, capped := t.linkChain(position.Line, pane)
-	scanner := linkScanner{want: position, hasWant: true, limit: linksAtLimit, left: pane.left, right: pane.right}
+	scanner := linkScanner{want: position, hasWant: true, limit: linksAtLimit, left: pane.left, right: pane.right, pathCheck: t.pathLink}
 	t.scanLinks(&scanner, first, last, pane)
 	if scanner.found {
 		link := scanner.target
@@ -388,6 +399,9 @@ func (t *Terminal) scanLinks(scanner *linkScanner, first, last int, pane linkPan
 				explicitEnd = end
 				continue
 			}
+			if t.linkDetectionOff {
+				continue
+			}
 			if scanner.write(value, start, end) {
 				return true
 			}
@@ -415,7 +429,10 @@ func (t *Terminal) scanLinks(scanner *linkScanner, first, last int, pane linkPan
 	if finishExplicit() {
 		return true
 	}
-	return scanner.finish()
+	if scanner.finish() {
+		return true
+	}
+	return scanner.finishPath()
 }
 
 type linkScanner struct {
@@ -430,6 +447,9 @@ type linkScanner struct {
 	// left and right are the pane's columns a link crossing rows is clipped
 	// to; right zero means the full width.
 	left, right int
+	// pathCheck, when set, resolves a path-shaped run to the file target to
+	// open; nil disables path links.
+	pathCheck func(string) (string, bool)
 
 	previous rune
 	start    BufferPosition
@@ -444,9 +464,42 @@ type linkScanner struct {
 	parentheses int
 	brackets    int
 	braces      int
+
+	pathActive     bool
+	pathTilde      bool
+	pathTildeStart BufferPosition
+	pathStart      BufferPosition
+	pathBuf        [maxLinkPath]byte
+	pathLen        int
+	pathSafeLen    int
+	pathSafeEnd    BufferPosition
+	pathInvalid    bool
 }
 
+// maxLinkPath bounds one detected file path; longer runs are prose or data.
+const maxLinkPath = 1024
+
 func (s *linkScanner) write(value rune, start, end BufferPosition) bool {
+	if s.pathActive {
+		if pathRune(value) {
+			s.appendPath(value, end)
+			s.previous = value
+			return false
+		}
+		if pathGlob(value) {
+			s.pathInvalid = true
+		}
+		if s.finishPath() {
+			return true
+		}
+	} else if s.pathTilde {
+		s.pathTilde = false
+		if value == '/' {
+			s.startPathTilde(end)
+			s.previous = value
+			return false
+		}
+	}
 	if s.active {
 		if linkTerminator(value) {
 			if s.finish() {
@@ -501,6 +554,19 @@ func (s *linkScanner) write(value rune, start, end BufferPosition) bool {
 	}
 
 	if s.matched == 0 {
+		if s.pathCheck != nil {
+			if value == '/' && pathBoundary(s.previous) {
+				s.startPath(start, end)
+				s.previous = value
+				return false
+			}
+			if value == '~' && pathBoundary(s.previous) {
+				s.pathTilde = true
+				s.pathTildeStart = start
+				s.previous = value
+				return false
+			}
+		}
 		if (value == 'h' || value == 'H') && linkSchemeBoundary(s.previous) {
 			s.start = start
 			s.scheme[0] = value
@@ -568,11 +634,125 @@ func (s *linkScanner) schemeComplete() bool {
 }
 
 func (s *linkScanner) breakLine() bool {
-	truncated := s.finish()
+	stopped := s.finishPath()
+	if !stopped {
+		stopped = s.finish()
+	}
+	s.pathTilde = false
 	s.previous = 0
 	s.matched = 0
 	s.secure = false
-	return truncated
+	return stopped
+}
+
+// startPath begins a path candidate that opened with '/'.
+func (s *linkScanner) startPath(start, end BufferPosition) {
+	s.pathActive = true
+	s.pathInvalid = false
+	s.pathStart = start
+	s.pathLen = 0
+	s.pathSafeLen = 0
+	s.appendPath('/', end)
+	s.pathSafeLen = s.pathLen
+	s.pathSafeEnd = end
+}
+
+// startPathTilde begins a path candidate that opened with "~/".
+func (s *linkScanner) startPathTilde(end BufferPosition) {
+	s.pathActive = true
+	s.pathInvalid = false
+	s.pathStart = s.pathTildeStart
+	s.pathLen = 0
+	s.pathSafeLen = 0
+	s.appendPath('~', end)
+	s.appendPath('/', end)
+	s.pathSafeLen = s.pathLen
+	s.pathSafeEnd = end
+}
+
+// appendPath adds value to the path candidate, keeping the end of its
+// trailing-punctuation-free prefix.
+func (s *linkScanner) appendPath(value rune, end BufferPosition) {
+	if s.pathInvalid {
+		return
+	}
+	size := utf8.RuneLen(value)
+	if size < 0 || s.pathLen+size > len(s.pathBuf) {
+		s.pathInvalid = true
+		return
+	}
+	s.pathLen += utf8.EncodeRune(s.pathBuf[s.pathLen:s.pathLen+size], value)
+	if !linkTrailingPunctuation(value) {
+		s.pathSafeLen = s.pathLen
+		s.pathSafeEnd = end
+	}
+}
+
+// finishPath hands the candidate to the owner's resolver and records it.
+func (s *linkScanner) finishPath() bool {
+	if !s.pathActive {
+		return false
+	}
+	stopped := false
+	if !s.pathInvalid && s.pathCheck != nil && s.pathSafeLen > 0 {
+		if target, ok := s.pathCheck(string(s.pathBuf[:s.pathSafeLen])); ok {
+			link := s.clip(Link{Start: s.pathStart, End: s.pathSafeEnd, Target: target})
+			if s.accept(link) {
+				stopped = true
+			} else if len(s.dst) >= s.limit {
+				stopped = true
+			}
+		}
+	}
+	s.resetPath()
+	return stopped
+}
+
+func (s *linkScanner) resetPath() {
+	s.pathActive = false
+	s.pathTilde = false
+	s.pathLen = 0
+	s.pathSafeLen = 0
+	s.pathInvalid = false
+	s.pathStart = BufferPosition{}
+	s.pathSafeEnd = BufferPosition{}
+}
+
+// pathBoundary reports whether previous lets a path start at the next rune.
+func pathBoundary(previous rune) bool {
+	if previous == 0 {
+		return true
+	}
+	switch previous {
+	case '(', '[', '{', '=', ',', ';', '|':
+		return true
+	}
+	return linkTerminator(previous)
+}
+
+// pathRune reports whether value may continue a detected file path.
+func pathRune(value rune) bool {
+	if value < 0x20 || value >= 0x7f && value < 0xa0 {
+		return false
+	}
+	if linkTerminator(value) {
+		return false
+	}
+	switch value {
+	case '(', ')', '[', ']', '{', '}', '|', '&', ';', ',', '=', '*', '?', '$':
+		return false
+	}
+	return true
+}
+
+// pathGlob reports whether value ends a path candidate that is a pattern
+// rather than a name.
+func pathGlob(value rune) bool {
+	switch value {
+	case '*', '?', '$':
+		return true
+	}
+	return false
 }
 
 func (s *linkScanner) finish() bool {

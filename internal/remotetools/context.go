@@ -90,6 +90,9 @@ func ForContext(runner Runner, contextName string) Runner {
 	}
 	switch r := runner.(type) {
 	case *systemRunner:
+		if r.tool != "" && r.tool != "docker" {
+			return runner
+		}
 		copyRunner := *r
 		copyRunner.dockerContext = contextName
 		return &copyRunner

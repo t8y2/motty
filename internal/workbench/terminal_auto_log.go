@@ -15,13 +15,23 @@ import (
 // Window callbacks only enqueue decoded, filtered output. The writer owns all
 // file operations, including opening the first segment and expiry checks.
 type autoOutputWriter struct {
-	owner   atomic.Pointer[State]
-	days    atomic.Int32
-	mu      sync.Mutex
-	pending []byte
-	ready   chan struct{}
-	done    chan struct{}
-	err     error // published by closing done
+	owner     atomic.Pointer[State]
+	days      atomic.Int32
+	segmentMB atomic.Int32
+	keepFiles atomic.Int32
+	mu        sync.Mutex
+	pending   []byte
+	ready     chan struct{}
+	done      chan struct{}
+	err       error // published by closing done
+}
+
+func (w *autoOutputWriter) config() outputlog.Config {
+	return outputlog.Config{
+		RetentionDays: int(w.days.Load()),
+		SegmentBytes:  int64(w.segmentMB.Load()) << 20,
+		MaxFiles:      int(w.keepFiles.Load()),
+	}
 }
 
 var errLogBacklog = errors.New("terminal output log writer fell behind")
@@ -30,7 +40,7 @@ func (state *State) startAutoOutputLog(session *Session) {
 	cfg := state.autoLog
 	t := session.term
 	if !cfg.Enabled || t.outputLog.active || t.autoLogStopped || session.isLocal() || session.host.isLocal() ||
-		(!session.host.isSSH() && session.host.Protocol != protocolTelnet) || browserPlatform() {
+		(!session.host.isSSH() && session.host.Protocol != protocolTelnet && session.host.Protocol != protocolSerial) || browserPlatform() {
 		return
 	}
 	host := session.host
@@ -45,19 +55,21 @@ func (state *State) startAutoOutputLog(session *Session) {
 	w := &autoOutputWriter{ready: make(chan struct{}, 1), done: make(chan struct{})}
 	w.owner.Store(state)
 	w.days.Store(int32(cfg.retention()))
+	w.segmentMB.Store(int32(cfg.fileSizeMB()))
+	w.keepFiles.Store(int32(cfg.keepFiles()))
 	t.outputLog = terminalOutputLog{auto: w, active: true, timeLayout: state.outputLogTimestamp.layout()}
 	go w.run(cfg.Directory, folder, state.wallNow())
 }
 
 func (w *autoOutputWriter) run(directory, folder string, at time.Time) {
-	file, err := outputlog.Open(directory, folder, at, int(w.days.Load()))
+	file, err := outputlog.Open(directory, folder, at, w.config())
 	if err == nil {
 		var batch []byte
 		for range w.ready {
 			w.mu.Lock()
 			batch, w.pending = w.pending, batch[:0]
 			w.mu.Unlock()
-			file.SetRetention(int(w.days.Load()))
+			file.SetPolicy(w.config())
 			if _, err = file.Write(batch); err != nil {
 				break
 			}

@@ -100,6 +100,7 @@ func (state *State) installTerminalHandlers(session *Session) {
 		return
 	}
 	sessionID := session.ID
+	t.screen.SetLinkDetection(!state.terminalLinkDetectionOff)
 	// A session can move to another window: its handlers and identity must be
 	// the new window's, naming the session's new number.
 	t.controlDraw = func(d *ui.DrawContext) { state.drawTerminalControl(d, sessionID) }
@@ -369,6 +370,7 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 		})
 		state.declarePasteStop(session, bounds.Width, chrome.top)
 		state.declareTOTPWait(session, bounds.Width, chrome.top)
+		state.declareExpectProgress(session, bounds.Width, chrome.top)
 	})
 	state.declareCompletionList(session, bounds, geometry)
 	state.declareAutofillPick(session, bounds, geometry)

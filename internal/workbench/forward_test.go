@@ -13,6 +13,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
+	"motty/internal/sshconn"
 )
 
 // forwardModeChoice finds the forward type switch's segment with label in the
@@ -342,5 +343,95 @@ func addViaShellForwardRule(t testing.TB, state *State, label string, localPort 
 	}
 	if state.modal != modalNone || state.forwardDialogError != "" {
 		t.Fatalf("forward submit modal=%d error=%q", state.modal, state.forwardDialogError)
+	}
+}
+
+func TestForwardWithAutoStartStartsWhenATabConnectsToItsHost(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	addForwardRule(t, state, "Auto", freePort(t), "db.internal", 5432)
+	addForwardRule(t, state, "Manual", freePort(t), "web.internal", 8080)
+	state.selectedForwardID = state.forwards[0].ID
+	state.Click(hitForwardRowEditList.At(int(state.selectedForwardID)))
+	state.Click(hitForwardDialogAutoStart)
+	state.Click(hitForwardDialogSubmit)
+	if !state.forwards[0].AutoStart {
+		t.Fatalf("edited forward = %+v", state.forwards[0])
+	}
+
+	restarted := newTestState(t, options)
+	if !restarted.forwards[0].AutoStart || restarted.forwards[1].AutoStart {
+		t.Fatalf("restored auto-start choices = %+v", restarted.forwards)
+	}
+
+	state.activeSection = sectionHosts
+	fake := connect(t, state, world)
+	if state.forwards[0].runner != nil {
+		t.Fatal("forward started before its host was connected")
+	}
+	fake.set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	if state.forwards[0].runner == nil || state.forwards[0].sessionID != state.sessions[0].ID {
+		t.Fatalf("auto-start forward = %+v", state.forwards[0])
+	}
+	if state.forwards[1].runner != nil {
+		t.Fatalf("forward without auto-start was started: %+v", state.forwards[1])
+	}
+}
+
+func TestForwardWithAutoStartStartsWhenMottyOpens(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	addForwardRule(t, state, "Auto", freePort(t), "db.internal", 5432)
+	addForwardRule(t, state, "Manual", freePort(t), "web.internal", 8080)
+	state.selectedForwardID = state.forwards[0].ID
+	state.Click(hitForwardRowEditList.At(int(state.selectedForwardID)))
+	state.Click(hitForwardDialogAutoStart)
+	state.Click(hitForwardDialogSubmit)
+	if !state.forwards[0].AutoStart || state.forwards[1].AutoStart {
+		t.Fatalf("saved auto-start choices = %+v", state.forwards)
+	}
+
+	restarted := newTestState(t, options)
+	before := len(world.conns)
+	restarted.Wake()
+	if len(world.conns) != before+1 {
+		t.Fatalf("opening Motty dialed %d connections, want one background tunnel", len(world.conns)-before)
+	}
+	if !restarted.forwards[0].pending || restarted.forwards[1].pending || restarted.forwards[1].runner != nil {
+		t.Fatalf("forwards after opening = %+v", restarted.forwards)
+	}
+	world.conns[before].set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseConnected })
+	restarted.Wake()
+	if restarted.forwards[0].runner == nil || restarted.forwards[1].runner != nil {
+		t.Fatalf("forwards after the tunnel connected = %+v", restarted.forwards)
+	}
+}
+
+func TestAutoStartForwardsStartInOnlyOneWindowOfAProcess(t *testing.T) {
+	world, options := newWorld(t)
+	options.Group = NewGroup()
+	state := newTestState(t, options)
+	addForwardRule(t, state, "Auto", freePort(t), "db.internal", 5432)
+	state.Click(hitForwardRowEditList.At(int(state.selectedForwardID)))
+	state.Click(hitForwardDialogAutoStart)
+	state.Click(hitForwardDialogSubmit)
+	if !state.forwards[0].AutoStart {
+		t.Fatalf("saved forward = %+v", state.forwards[0])
+	}
+
+	first := newTestState(t, options)
+	before := len(world.conns)
+	first.Wake()
+	if len(world.conns) != before+1 {
+		t.Fatalf("first window dialed %d connections, want one", len(world.conns)-before)
+	}
+	second := newTestState(t, options)
+	second.Wake()
+	if len(world.conns) != before+1 {
+		t.Fatalf("second window dialed %d extra connections", len(world.conns)-before-1)
+	}
+	if second.forwards[0].pending || second.forwards[0].runner != nil {
+		t.Fatalf("second window started the forward: %+v", second.forwards[0])
 	}
 }
