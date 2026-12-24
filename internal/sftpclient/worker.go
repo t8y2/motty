@@ -2204,8 +2204,11 @@ func (worker *Worker) execute(next request) Result {
 		return result
 	}
 	generation := worker.snapshot()
-	client, err := worker.remote(generation, 0)
+	client, err := worker.remote(generation, next.id)
 	if err != nil {
+		if next.sinkDone != nil && errors.Is(err, ErrCanceled) {
+			next.sinkDone(err) // canceled before download could tell the page
+		}
 		result.Err = err
 		return result
 	}
@@ -2423,7 +2426,8 @@ func (worker *Worker) dropClient(stale Remote) {
 // one there has ended. Listings, removals and every transfer ask from goroutines
 // of their own, so those that need a new subsystem at the same time share one
 // open: a second client would replace the first, and nothing would close it.
-// Canceling transfer id, when not zero, ends its wait for another's open.
+// Canceling transfer id, when not zero, ends its wait for another's open, and is
+// what it reports even if the open then fails.
 func (worker *Worker) remote(generation, id uint64) (Remote, error) {
 	for {
 		worker.mu.Lock()
@@ -2436,7 +2440,11 @@ func (worker *Worker) remote(generation, id uint64) (Remote, error) {
 			opening = &remoteOpen{done: make(chan struct{})}
 			worker.opening = opening
 			worker.mu.Unlock()
-			return worker.openRemote(opening)
+			client, err := worker.openRemote(opening)
+			if err != nil && worker.stopped(generation, id) {
+				err = ErrCanceled
+			}
+			return client, err
 		}
 		worker.mu.Unlock()
 		if client != nil {
@@ -2448,7 +2456,7 @@ func (worker *Worker) remote(generation, id uint64) (Remote, error) {
 		}
 		select {
 		case <-opening.done:
-			if opening.err != nil {
+			if opening.err != nil && !worker.stopped(generation, id) {
 				return nil, opening.err
 			}
 		case <-wake:
@@ -5586,6 +5594,9 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 				// Only the end-of-file reply was lost. Nothing read from the
 				// new handle joins these bytes, and the file still being the
 				// one planned confirms that there were no more.
+				if !worker.holdWhilePaused(generation, transferID) {
+					return written, resumed, ErrCanceled
+				}
 				break
 			}
 		}

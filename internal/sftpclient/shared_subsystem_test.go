@@ -450,18 +450,19 @@ func TestCancelWhileReopening(t *testing.T) {
 // Everything arrived but the reply that says so.
 func TestDownloadLostEndOfFile(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		dead, change bool
-		wantErr      error
+		name                string
+		dead, change, pause bool
+		wantErr             error
 	}{
 		{name: "live transport"},
+		{name: "paused meanwhile", pause: true},
 		{name: "lost transport", dead: true, wantErr: sftp.ErrSSHFxConnectionLost},
 		{name: "changed file", change: true, wantErr: ErrResumeMismatch},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				b := newSubsystemBench(t)
-				b.hold(t, 12*sharedBlock+1, ExistingReplace, "file")
+				id := b.hold(t, 12*sharedBlock+1, ExistingReplace, "file")[0]
 				b.dead.Store(tc.dead)
 				if tc.change {
 					if err := os.WriteFile(filepath.Join(b.dir, "file"), append(bytes.Clone(b.data), '.'), 0o600); err != nil {
@@ -469,7 +470,15 @@ func TestDownloadLostEndOfFile(t *testing.T) {
 					}
 				}
 				b.lose()
+				if tc.pause {
+					b.Pause(id)
+				}
 				b.admit()
+				if tc.pause {
+					synctest.Wait()
+					requireExists(t, b.targets[id], false)
+					b.Resume(id)
+				}
 				result := b.result(t)
 				if tc.wantErr != nil {
 					b.requireKept(t, result, len(b.data), tc.wantErr)
@@ -507,6 +516,91 @@ func TestConcurrentFirstTransfersShareOneSubsystem(t *testing.T) {
 		synctest.Wait()
 		if got := b.opened(); got != 1 {
 			t.Errorf("two first transfers opened %d subsystems, want 1", got)
+		}
+		b.admit()
+		for range 2 {
+			b.requireSaved(t, b.result(t))
+		}
+		b.requireLive(t, 0)
+	})
+}
+
+// Canceling a download holds whether the open it shares then succeeds or fails.
+// The other download goes by the open alone.
+func TestCanceledDownloadStaysCanceled(t *testing.T) {
+	refused := errors.New("no more sessions")
+	for _, tc := range []struct {
+		name     string
+		received int   // before the subsystem was lost, or -1 to share the first open
+		canceled int   // 0 runs the open, 1 waits for it
+		opened   error // how the open ends
+	}{
+		{"waiting for the first open", -1, 1, refused},
+		{"running the first open", -1, 0, refused},
+		{"running the reopen", 4 * sharedBlock, 0, refused},
+		{"running the reopen, everything received", 12*sharedBlock + 17, 0, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newSubsystemBench(t)
+				var ids []uint64
+				if tc.received < 0 {
+					b.gate = make(chan error)
+					for range 2 {
+						ids = append(ids, b.queue(t, "file", ExistingReplace))
+						synctest.Wait()
+					}
+				} else {
+					ids = b.hold(t, uint64(tc.received), ExistingReplace, "file", "file")
+					b.Pause(ids[1]) // so that ids[0] is the one to open
+					b.lose()
+					b.Resume(ids[1])
+				}
+				canceled, other := ids[tc.canceled], ids[1-tc.canceled]
+				b.CancelTransfer(canceled)
+				synctest.Wait()
+				b.settle(t, tc.opened)
+				results := map[uint64]Result{}
+				for range 2 {
+					result := b.result(t)
+					results[result.TransferID] = result
+				}
+				requireExists(t, b.targets[canceled], false)
+				if state := snapshotOf(b.Worker, canceled).State; state != TransferCanceled || !errors.Is(results[canceled].Err, ErrCanceled) {
+					t.Errorf("the canceled download ended as %v: %v", state, results[canceled].Err)
+				}
+				if tc.opened == nil {
+					b.requireSaved(t, results[other])
+				} else if state := snapshotOf(b.Worker, other).State; state != TransferFailed || !errors.Is(results[other].Err, refused) {
+					t.Errorf("the other download ended as %v: %v", state, results[other].Err)
+				}
+			})
+		})
+	}
+}
+
+// A canceled download does not wait for the open another one runs: the next in
+// the queue takes its place, and the page it was for learns that it ended.
+func TestCanceledDownloadStopsWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newSubsystemBench(t)
+		b.gate = make(chan error)
+		b.queue(t, "file", ExistingReplace)
+		synctest.Wait()
+		var told []error
+		canceled, _ := b.QueueDownloadTo("file", io.Discard, func(err error) { told = append(told, err) })
+		next := b.queue(t, "file", ExistingReplace)
+		synctest.Wait()
+		b.CancelTransfer(canceled)
+		if result := b.result(t); result.TransferID != canceled || !errors.Is(result.Err, ErrCanceled) {
+			t.Errorf("download %d ended first: %v", result.TransferID, result.Err)
+		}
+		synctest.Wait()
+		if len(told) != 1 || !errors.Is(told[0], ErrCanceled) {
+			t.Errorf("the page was told %v", told)
+		}
+		if state := snapshotOf(b.Worker, next).State; state != TransferRunning {
+			t.Errorf("the next download is %v", state)
 		}
 		b.admit()
 		for range 2 {
