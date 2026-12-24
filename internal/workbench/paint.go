@@ -288,8 +288,9 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		// A dialog opened by the same click (a quick command with variables)
 		// asks for its first field; let it keep the keyboard. The request is
 		// dropped either way so a later paint does not steal it back.
-		// The terminal has to be the page on screen to take the keyboard too.
-		if state.modal == modalNone && state.terminalPage() && !state.tabInlineActive() {
+		// Focus handoff applies on terminal pages and when the hosts page
+		// quick-connect controls return keyboard focus to the hosts search box.
+		if state.modal == modalNone && !state.tabInlineActive() && (state.terminalPage() || (state.pendingFocus == hitSearch && state.paintsHostsPage())) {
 			canvas.RequestFocusOnce(state.pendingFocus)
 		}
 		state.pendingFocus = gfx.ID{}
@@ -2403,14 +2404,13 @@ func (state *State) paintHostsWorkspace(canvas *gfx.Canvas, bounds gfx.Rect) {
 		state.paintHostGridTable(canvas, list)
 	default:
 		state.hostsContent = 0
-		if len(state.hosts) == 0 {
+		switch {
+		case state.hostsPageQuickConnectPreview().isTemporary:
+			state.paintEmptyPage(canvas, iconPlug)
+		case len(state.hosts) == 0:
 			state.paintEmptyHosts(canvas)
-		} else if len(state.visible) == 0 {
-			if state.inspectQuickConnectQuery(state.typedQuery(), state.hostSearchType).isTemporary {
-				state.paintEmptyPage(canvas, iconPlug)
-			} else {
-				state.paintNoMatches(canvas)
-			}
+		case len(state.visible) == 0:
+			state.paintNoMatches(canvas)
 		}
 	}
 	state.paintHostSortDrag(canvas, list)
@@ -2455,7 +2455,7 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	)
 	viewControlsWidth := float32(82 + 6 + 26 + 6 + 26 + 6 + 26)
 	var plan hostsHeaderPlan
-	preview := state.inspectQuickConnectQuery(state.typedQuery(), state.hostSearchType)
+	preview := state.hostsPageQuickConnectPreview()
 	connectLabel := state.hostsConnectButtonLabel(preview)
 	plan.connectLabel = connectLabel
 	plan.connectPrimary = preview.canConnect && !state.hostSort.enabled

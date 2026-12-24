@@ -12,6 +12,10 @@ func TestQuickConnectHintHostsPageEmptyClickAndExampleFill(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 
+	// Consume the initial window-open focus request so subsequent assertions
+	// verify that quick-connect actions genuinely request focus on Paint.
+	_, _ = paintedTexts(state)
+
 	state.Click(hitConnect)
 	if len(state.sessions) != 0 {
 		t.Fatalf("empty Connect click opened %d sessions, want 0", len(state.sessions))
@@ -19,11 +23,14 @@ func TestQuickConnectHintHostsPageEmptyClickAndExampleFill(t *testing.T) {
 	if !state.chrome.quickConnectHintOpen {
 		t.Fatal("empty Connect click did not open quick-connect syntax popover")
 	}
-	if state.pendingFocus != hitSearch {
-		t.Fatalf("pendingFocus = %v, want %v", state.pendingFocus, hitSearch)
-	}
 
 	canvas, texts := paintedTexts(state)
+	if got := canvas.FocusOnce(); got != hitSearch {
+		t.Fatalf("FocusOnce after empty Connect click = %v, want %v", got, hitSearch)
+	}
+	if !state.pendingFocus.IsZero() {
+		t.Fatalf("pendingFocus after Paint = %v, want cleared", state.pendingFocus)
+	}
 	if !contains(texts, state.messages.QuickConnectHint.Title) {
 		t.Fatalf("popover title %q not painted; texts=%v", state.messages.QuickConnectHint.Title, texts)
 	}
@@ -38,11 +45,14 @@ func TestQuickConnectHintHostsPageEmptyClickAndExampleFill(t *testing.T) {
 	if got, want := state.typedQuery(), quickConnectExamples[0].template; got != want {
 		t.Fatalf("search text = %q, want %q", got, want)
 	}
-	if state.pendingFocus != hitSearch {
-		t.Fatalf("pendingFocus after example fill = %v, want %v", state.pendingFocus, hitSearch)
-	}
 
 	canvas, texts = paintedTexts(state)
+	if got := canvas.FocusOnce(); got != hitSearch {
+		t.Fatalf("FocusOnce after example fill = %v, want %v", got, hitSearch)
+	}
+	if !state.pendingFocus.IsZero() {
+		t.Fatalf("pendingFocus after example fill Paint = %v, want cleared", state.pendingFocus)
+	}
 	wantConnect := fmt.Sprintf(state.messages.ConnectWithProtocolFmt, "SSH")
 	if !contains(texts, wantConnect) {
 		t.Fatalf("expected toolbar connect label %q when typing SSH target; texts=%v", wantConnect, texts)
@@ -50,6 +60,44 @@ func TestQuickConnectHintHostsPageEmptyClickAndExampleFill(t *testing.T) {
 	if hit, ok := hitByID(canvas, hitConnect); !ok || hit.Disabled {
 		t.Fatalf("hitConnect ok=%v disabled=%v, want enabled", ok, hit.Disabled)
 	}
+}
+
+func TestQuickConnectHintHostsPageZeroSavedHostsAndSingleLabelHost(t *testing.T) {
+	t.Run("zero saved hosts shows quick-connect empty state", func(t *testing.T) {
+		state := newTestState(t, freshOptions(t))
+		typeSearch(state, "ssh ops@10.0.0.5")
+
+		canvas, texts := paintedTexts(state)
+		if !contains(texts, state.messages.QuickConnectHint.EmptyTitle) {
+			t.Fatalf("expected quick-connect empty title %q with 0 saved hosts; texts=%v", state.messages.QuickConnectHint.EmptyTitle, texts)
+		}
+		if contains(texts, state.messages.HostsEmpty) {
+			t.Fatalf("HostsEmpty should not shadow temporary-connect empty state; texts=%v", texts)
+		}
+		if hit, ok := hitByID(canvas, hitConnectEmpty); !ok || hit.Disabled {
+			t.Fatalf("hitConnectEmpty ok=%v disabled=%v, want enabled", ok, hit.Disabled)
+		}
+	})
+
+	t.Run("single-label hostname previews and connects when no saved host matches", func(t *testing.T) {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+		typeSearch(state, "localhost")
+
+		canvas, texts := paintedTexts(state)
+		wantConnect := fmt.Sprintf(state.messages.ConnectWithProtocolFmt, "SSH")
+		if !contains(texts, wantConnect) {
+			t.Fatalf("expected connect label %q for single-label host; texts=%v", wantConnect, texts)
+		}
+		if hit, ok := hitByID(canvas, hitConnectEmpty); !ok || hit.Disabled {
+			t.Fatalf("hitConnectEmpty ok=%v disabled=%v, want enabled", ok, hit.Disabled)
+		}
+
+		state.Click(hitConnectEmpty)
+		if len(state.sessions) != 1 || state.sessions[0].host.Address != "localhost" {
+			t.Fatalf("sessions after connecting single-label host = %+v, want localhost", state.sessions)
+		}
+	})
 }
 
 func TestQuickConnectHintHostsPageEmptyStateConnectAndRedaction(t *testing.T) {

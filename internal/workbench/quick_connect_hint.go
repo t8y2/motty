@@ -77,8 +77,11 @@ var quickConnectExamples = [...]quickConnectExampleSpec{
 }
 
 // inspectQuickConnectQuery reports whether raw names a saved host or a valid
-// temporary connection target under the active connection-type filter.
-func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType) quickConnectPreview {
+// temporary connection target under the active connection-type filter. When
+// allowBareHost is true (used on the hosts page once no saved host matches),
+// single-label hostnames such as "localhost" that parseConnection accepts are
+// also treated as temporary targets, matching Enter's connectQuery behavior.
+func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType, allowBareHost bool) quickConnectPreview {
 	query := strings.TrimSpace(raw)
 	if query == "" {
 		return quickConnectPreview{}
@@ -94,7 +97,7 @@ func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType
 		}
 	}
 	parsed, err := parseConnection(query)
-	if err != nil || !looksLikeConnectionTarget(query, parsed) {
+	if err != nil || (!allowBareHost && !looksLikeConnectionTarget(query, parsed)) {
 		return quickConnectPreview{}
 	}
 	if kind != connectionAll && !parsed.explicitProtocol {
@@ -110,6 +113,12 @@ func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType
 		protocolLabel: state.connectPickerQuickProtocolLabel(parsed),
 		displayTarget: redactLaunchText(query),
 	}
+}
+
+// hostsPageQuickConnectPreview evaluates the hosts page's search query with
+// single-label hostnames enabled whenever no saved host matches the filter.
+func (state *State) hostsPageQuickConnectPreview() quickConnectPreview {
+	return state.inspectQuickConnectQuery(state.typedQuery(), state.hostSearchType, len(state.visible) == 0)
 }
 
 // hostsConnectButtonLabel returns the toolbar button text for the current

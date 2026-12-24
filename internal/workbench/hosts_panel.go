@@ -597,7 +597,7 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 				})
 			}
 		})
-		searchPreview := state.inspectQuickConnectQuery(panel.search.Text(), panel.kind)
+		searchPreview := state.inspectQuickConnectQuery(panel.search.Text(), panel.kind, false)
 		searchRow := ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, hostsPanelSidePad, 6, hostsPanelSidePad).Gap(4).Items(ui.Center)
 		searchRow.Children(func() {
 			input := ui.TextField(&panel.search, m.NavSearch, m.SearchPlaceholderCompact, ui.WithID(hitHostsPanelSearch)).
@@ -673,7 +673,7 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 func (state *State) declareHostsPanelBody(panel *hostsPanel) {
 	m, pal := state.messages, state.pal
 	if len(panel.rows) == 0 {
-		if preview := state.inspectQuickConnectQuery(panel.search.Text(), panel.kind); preview.isTemporary {
+		if preview := state.inspectQuickConnectQuery(panel.search.Text(), panel.kind, false); preview.isTemporary {
 			sub := fmt.Sprintf(m.QuickConnectHint.EmptySubFmt, preview.protocolLabel)
 			action := fmt.Sprintf(m.QuickConnectHint.EmptyActionFmt, preview.displayTarget)
 			ui.Column().Grow(1).FillWidth().Items(ui.Center).Gap(8).PadSides(24, 12, 0, 12).Children(func() {
