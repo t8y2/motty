@@ -168,6 +168,28 @@ func TestInjectionAllowsPOSIXBareGTPrompt(t *testing.T) {
 			t.Fatalf("prompt %q: shell received %q, want %q", prompt, got, line)
 		}
 	}
+
+	// Narrow window where the prompt header soft-wraps across multiple rows.
+	screen := term.New(40, 24, 0)
+	screen.Write([]byte("~ ------------------------------------ with root@Fedora-Yui | at 18:54:03\r\n> "))
+	shell := &fakeShell{}
+	t0 := &terminal{screen: screen, folderToken: token, shell: shell}
+	session := &Session{term: t0}
+	state := &State{}
+	t0.injection = terminalInjection{
+		phase:      injectionWaiting,
+		probed:     true,
+		probe:      shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: line},
+		outputSeen: true,
+		lastOutput: 0,
+	}
+	state.advanceInjection(session, 5*time.Second)
+	if t0.injection.phase != injectionSuppressing {
+		t.Fatalf("wrapped header: phase = %v, want injectionSuppressing", t0.injection.phase)
+	}
+	if got := shell.typed(); got != line {
+		t.Fatalf("wrapped header: shell received %q, want %q", got, line)
+	}
 }
 
 // Bare "> " prompts without a shell header above them (other REPLs, startup

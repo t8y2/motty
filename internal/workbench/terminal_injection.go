@@ -928,7 +928,11 @@ func isPOSIXBareGTPrompt(screen *term.Terminal, row string, probe shellProbe) bo
 	if cursor.Y == 0 {
 		return false
 	}
-	prev := strings.TrimSpace(screen.RowText(cursor.Y - 1))
+	prev, _, ok := screen.LogicalLineText(cursor.Y-1, 4096)
+	if !ok {
+		return false
+	}
+	prev = strings.TrimSpace(prev)
 	if prev == "" || shellAwaitsAnswer(prev) {
 		return false
 	}
