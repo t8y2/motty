@@ -276,3 +276,29 @@ func TestTerminalLinkClickWithMouseReporting(t *testing.T) {
 		t.Fatalf("plain click setting stole the program's click: opened=%q input=%q", opened, shell.typed())
 	}
 }
+
+func TestSettingsLinkDetectClickTogglesAndPersists(t *testing.T) {
+	opts := testOptions(t)
+	state := newTestState(t, opts)
+	if state.terminalLinkDetectionOff {
+		t.Fatal("expected terminal link detection to be enabled by default")
+	}
+
+	state.Click(hitSettingsLinkDetect)
+	if !state.terminalLinkDetectionOff {
+		t.Fatal("clicking hitSettingsLinkDetect did not disable terminal link detection")
+	}
+	reloaded := newTestState(t, opts)
+	if !reloaded.terminalLinkDetectionOff {
+		t.Fatal("disabling terminal link detection via settings click was not persisted")
+	}
+
+	state.Click(hitSettingsLinkDetect)
+	if state.terminalLinkDetectionOff {
+		t.Fatal("clicking hitSettingsLinkDetect a second time did not re-enable terminal link detection")
+	}
+	reloaded = newTestState(t, opts)
+	if reloaded.terminalLinkDetectionOff {
+		t.Fatal("re-enabling terminal link detection via settings click was not persisted")
+	}
+}
