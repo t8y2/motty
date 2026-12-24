@@ -1052,6 +1052,9 @@ func (w *sftpWindow) startPathEditing(side int) gfx.EventResult {
 	folder.pathEditing = true
 	w.setActiveSide(side)
 	w.cancelDrag()
+	// Clicking the path asks for the whole path (#3549): the editor opens
+	// with everything selected so a copy or an overwrite is one step.
+	app.TextEvent{Kind: app.TextCommandEvent, Command: app.TextSelectAll}.Apply(folder.pathInput())
 	return gfx.EventResult{Handled: true, Repaint: true, Focus: sftpWindowPath[side], FocusVisible: true}
 }
 

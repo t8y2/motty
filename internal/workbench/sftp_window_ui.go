@@ -696,7 +696,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 					folder.resetPathInput()
 				}
 				icon(sftpWindowUp[side], iconSFTPUp, m.SFTPUp, w.upDisabled(side), iconButtonQuiet)
-				addressWidth := max(bounds.Width-2*10-3*sftpButton-3*2, 80)
+				addressWidth := max(bounds.Width-2*10-4*sftpButton-4*2, 80)
 				if s.addressWidth > 0 {
 					addressWidth = s.addressWidth
 				}
