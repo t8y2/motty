@@ -908,7 +908,8 @@ func TestTerminalAnswersColorQueriesWithItsLook(t *testing.T) {
 // Container logs replay bytes the container's program wrote, including
 // terminal queries. The log command is not waiting for an answer, so answering
 // would leave the reply in the remote tty's input queue for the shell to run
-// once the command exits. The next local input restores answers.
+// once the command exits. Without prompt reports or a recognizable prompt,
+// the next submit restores answers.
 func TestALogCommandDoesNotAnswerQueriesInItsOutput(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	session := &state.sessions[0]
@@ -937,6 +938,90 @@ func TestALogCommandDoesNotAnswerQueriesInItsOutput(t *testing.T) {
 	want := "\x1b]11;rgb:" + oscRGB(theme.terminal) + "\x1b\\"
 	if got := shell.typed()[before:]; got != want {
 		t.Fatalf("after the log view answered %q, want %q", got, want)
+	}
+}
+
+func TestDockerLogsKeepQueriesOutOfShellInput(t *testing.T) {
+	const query = "\x1b]11;?\x07\x1b]10;?\x1b\\"
+	for _, tc := range []struct {
+		name, command string
+		button, plain bool
+	}{
+		{"typed", "docker logs web", false, false},
+		{"typed follow", "docker logs -f web", false, false},
+		{"logs button", "docker logs -f --tail 200 web", true, false},
+		{"plain shell", "docker logs web", false, true},
+		{"plain follow", "docker logs -f web", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _, _, shell := liveSession(t)
+			session := &state.sessions[0]
+			say := func(output string) {
+				shell.say(output)
+				state.Wake()
+			}
+			typeKeys := func(keys string) {
+				t.Helper()
+				if !state.typed(session, []byte(keys)) {
+					t.Fatalf("refused %q", keys)
+				}
+			}
+			prompt := "[root@box ~]# "
+			start := ""
+			if !tc.plain {
+				start = folderSyncMarker(session, "C")
+				prompt = folderSyncMarker(session, "A") + prompt + folderSyncMarker(session, "B")
+				say(start)
+			}
+			say(prompt)
+			if tc.button {
+				if !state.typeRemoteCommand(session, tc.command, true) {
+					t.Fatal("log command refused")
+				}
+			} else {
+				typeKeys("docker ")
+				typeKeys(tc.command[len("docker "):])
+				say(tc.command)
+				typeKeys("\r")
+			}
+			before := len(shell.typed())
+			say("\r\n" + start + "first" + query + "\r\n")
+			want := ""
+			if strings.Contains(tc.command, "-f") {
+				shell.say("queued" + query)
+				typeKeys("x")
+				typeKeys("\r")
+				say("last" + query + "\r\n")
+				typeKeys("\x03")
+				want = "x\r\x03"
+			}
+			say(prompt)
+			typeKeys("echo next\r")
+			if got := shell.typed()[before:]; got != want+"echo next\r" {
+				t.Fatalf("shell input after logs = %q", got)
+			}
+			before = len(shell.typed())
+			say(start + query)
+			if got := shell.typed()[before:]; !strings.Contains(got, "11;rgb:") || !strings.Contains(got, "10;rgb:") {
+				t.Fatalf("next program got %q", got)
+			}
+		})
+	}
+}
+
+func TestDockerLogsTextDoesNotMuteOtherPrograms(t *testing.T) {
+	for _, line := range []string{"echo docker logs web", "docker logs web | less", "docker logs web; vim", "docker login"} {
+		state, _, _, shell := liveSession(t)
+		session := &state.sessions[0]
+		shell.say(folderSyncMarker(session, "C") + folderSyncMarker(session, "A") + "$ " + folderSyncMarker(session, "B"))
+		state.Wake()
+		state.typed(session, []byte(line+"\r"))
+		before := len(shell.typed())
+		shell.say(folderSyncMarker(session, "C") + "\x1b]11;?\x07")
+		state.Wake()
+		if got := shell.typed()[before:]; !strings.Contains(got, "11;rgb:") {
+			t.Errorf("after %q, got %q", line, got)
+		}
 	}
 }
 

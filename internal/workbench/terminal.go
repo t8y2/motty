@@ -403,8 +403,10 @@ type terminal struct {
 	// such as container logs owns the output: its query bytes were written by
 	// the log's producer, not by a program asking this terminal. An answer
 	// would be left in the remote tty's input queue for the shell to run next.
-	// Local input, a reported prompt or a reconnect clears it.
+	// A reported command end, prompt or reconnect clears it. Without shell
+	// integration, remember the prompt to recognize its return.
 	queryRepliesMuted bool
+	logPrompt         string
 
 	// exec is the command the assistant is waiting on in this terminal.
 	exec *aiExec
@@ -1071,6 +1073,7 @@ func (t *terminal) resetFolderSync() {
 	t.folderIntegrationSeen, t.commandReporting = false, false
 	t.commandActive, t.sftpRefreshPending, t.syncCommandPending = false, false, false
 	t.queryRepliesMuted = false
+	t.logPrompt = ""
 	t.reportedDirectory = term.Cwd{}
 	t.directoryConfirmed = false
 	t.reportedHome = ""
@@ -1375,7 +1378,6 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	t.stopExpect()
 	t.cancelTOTPWait()
 	t.cancelTelnetLogin()
-	t.queryRepliesMuted = false
 	p, logical, typing, unknown := input.bytes, input.logical, input.typing, input.unknown
 	if input.encoded {
 		p = logical
@@ -1463,6 +1465,7 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 			t.promptCommandInput(logical, typing && !unknown)
 		}
 		if typing && !unknown {
+			t.noteLogInput(logical)
 			if (t.inputGuard.active || t.inputGuard.trackChild) && t.inputGuard.known &&
 				(string(logical) == "\r" || string(logical) == "\n") {
 				t.noteManualShellSwitch(t.inputGuard.prefix)
@@ -1793,8 +1796,56 @@ func (t *terminal) answerQuery(p []byte) bool {
 	return t.recordProtocol(p, t.shell.Write(p))
 }
 
-// muteQueryReplies drops answers to program queries while a log stream is
-// shown; see queryRepliesMuted.
+// Only an accepted submit at a shell prompt can start a log stream. Keep
+// ordinary keys (including Enter during logs -f) from unmuting a live stream.
+func (t *terminal) noteLogInput(p []byte) {
+	submit := len(p) > 0 && (p[len(p)-1] == '\r' || p[len(p)-1] == '\n')
+	if t.queryRepliesMuted {
+		// A shell with neither markers nor a recognizable prompt can only
+		// fall back to the next submit or interrupt.
+		if !t.commandReporting && (userInterrupts(p) || t.logPrompt == "" && submit) {
+			t.queryRepliesMuted = false
+		}
+		return
+	}
+	if t.commandActive || t.screen.Modes().AltScreen {
+		return
+	}
+	// Without markers, remember only the empty prompt at the first key.
+	// Read the command from its echo on Enter, never from output alone.
+	if !t.commandReporting && !t.promptDirty {
+		t.logPrompt = ""
+		if before, full, ok := t.screen.LiveCursorRow(); emptyShellPrompt(before, full, ok) {
+			t.logPrompt = before
+		}
+	}
+	if !submit {
+		return
+	}
+	line := strings.TrimSuffix(strings.TrimSuffix(string(p), "\n"), "\r")
+	if t.inputGuard.active && t.inputGuard.known {
+		line = t.inputGuard.prefix + line
+	} else if !t.commandReporting && t.logPrompt != "" {
+		text, _, ok := t.screen.LiveLineText(maxInputGuardBytes)
+		echo, match := strings.CutPrefix(text, t.logPrompt)
+		if !ok || !match {
+			return
+		}
+		line = echo + line
+	} else {
+		return
+	}
+	// Restrict this to a single simple command. A pipe or a following
+	// interactive program may need the terminal's replies.
+	if strings.ContainsAny(line, ";&|<>`$()\\\"'\n\r\x1b") {
+		return
+	}
+	args := strings.Fields(line)
+	if len(args) >= 3 && args[0] == "docker" && args[1] == "logs" {
+		t.muteQueryReplies()
+	}
+}
+
 func (t *terminal) muteQueryReplies() { t.queryRepliesMuted = true }
 
 func (t *terminal) recordProtocol(p []byte, accepted bool) bool {
@@ -2438,6 +2489,12 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	// unechoed. Only an observed line-content change (LiveCursorStamp) or a
 	// token-bound OSC 133 prompt acknowledgement may settle pending input.
 	afterID, afterVer := t.screen.LiveCursorStamp()
+	if t.queryRepliesMuted && !t.commandReporting && t.logPrompt != "" && (afterID != beforeID || afterVer != beforeVer) {
+		before, full, ok := t.screen.LiveCursorRow()
+		if ok && before == t.logPrompt && strings.TrimSpace(full) == strings.TrimSpace(before) {
+			t.queryRepliesMuted = false
+		}
+	}
 	t.observePromptOutput(afterID != beforeID || afterVer != beforeVer, t.execPromptReadyChunk)
 	if !hidden && t.injection.childDirectory && !t.inputGuard.trackChild && t.exec == nil &&
 		!t.login.running && t.screen.KeyboardFlags() == 0 && emptyShellPrompt(t.screen.LiveCursorRow()) {
