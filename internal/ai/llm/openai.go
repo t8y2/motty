@@ -142,6 +142,13 @@ type oaTool struct {
 	Function oaToolFunc `json:"function"`
 }
 
+// oaThinking is Zhipu's thinking switch. GLM-4.5 through GLM-5.1 have no
+// reasoning_effort; enabled lets the model think (forced from 4.7 on, decided
+// by the model before that) and disabled turns thinking off.
+type oaThinking struct {
+	Type string `json:"type"`
+}
+
 type oaRequest struct {
 	Model         string      `json:"model"`
 	Messages      []oaMessage `json:"messages"`
@@ -154,10 +161,11 @@ type oaRequest struct {
 	// max_tokens and require max_completion_tokens; the other
 	// OpenAI-compatible endpoints document max_tokens, and some only know that
 	// one. Exactly one is sent, chosen by the model in buildBody.
-	MaxTokens           int      `json:"max_tokens,omitempty"`
-	MaxCompletionTokens int      `json:"max_completion_tokens,omitempty"`
-	Temperature         *float64 `json:"temperature,omitempty"`
-	ReasoningEffort     string   `json:"reasoning_effort,omitempty"`
+	MaxTokens           int         `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int         `json:"max_completion_tokens,omitempty"`
+	Temperature         *float64    `json:"temperature,omitempty"`
+	ReasoningEffort     string      `json:"reasoning_effort,omitempty"`
+	Thinking            *oaThinking `json:"thinking,omitempty"`
 }
 
 // requiresMaxCompletionTokens reports whether a model rejects max_tokens.
@@ -192,6 +200,60 @@ func requiresMaxCompletionTokens(model string) bool {
 	return false
 }
 
+// glmThinking is the thinking switch for a GLM model with no reasoning_effort:
+// GLM-4.5 through GLM-5.1. The level none turns thinking off; every other
+// level, including the app's default for these models, keeps it on. GLM-5.2
+// and later keep reasoning_effort, and older GLM models do not think, so both
+// get nil. A model whose reasoning settings are disabled sends no level and
+// gets no switch either.
+func glmThinking(model, effort string) *oaThinking {
+	if effort == "" {
+		return nil
+	}
+	major, minor, ok := glmGeneration(model)
+	if !ok || !(major == 4 && minor >= 5 || major == 5 && minor <= 1) {
+		return nil
+	}
+	if effort == "none" {
+		return &oaThinking{Type: "disabled"}
+	}
+	return &oaThinking{Type: "enabled"}
+}
+
+// glmGeneration reads the generation of a GLM model name, after any gateway
+// path or vendor prefix (custom-channel/glm-4.7-flash, zai.glm-5.3).
+func glmGeneration(model string) (major, minor int, ok bool) {
+	name := strings.ToLower(strings.TrimSpace(model))
+	for {
+		index := strings.Index(name, "glm-")
+		if index < 0 {
+			return 0, 0, false
+		}
+		if index == 0 || name[index-1] == '/' || name[index-1] == '.' || name[index-1] == ':' {
+			rest := name[index+4:]
+			digits := 0
+			for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+				digits++
+			}
+			if digits > 0 {
+				major, _ = strconv.Atoi(rest[:digits])
+				rest = rest[digits:]
+				if len(rest) > 1 && rest[0] == '.' {
+					end := 1
+					for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+						end++
+					}
+					if end > 1 {
+						minor, _ = strconv.Atoi(rest[1:end])
+					}
+				}
+				return major, minor, true
+			}
+		}
+		name = name[index+4:]
+	}
+}
+
 // toolImagesNote introduces the pictures tool calls returned, which follow the
 // round's results: Chat Completions cannot put them in a tool message, and some
 // Anthropic-compatible gateways drop them from a tool_result.
@@ -214,7 +276,7 @@ func (p *openAI) buildBody(req Request) ([]byte, error) {
 			out.MaxTokens = req.MaxTokens
 		}
 	}
-	if out.ReasoningEffort == "default" {
+	if out.Thinking = glmThinking(req.Model, req.ReasoningEffort); out.Thinking != nil || out.ReasoningEffort == "default" {
 		out.ReasoningEffort = ""
 	}
 	out.StreamOptions = &struct {
