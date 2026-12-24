@@ -53,6 +53,27 @@
 
 完整方案与决策见 `docs/plans/terminal-rich-output.md`。
 
+## 测试示例（注意 shell 引用）
+
+`$$` 与 `\` 在 shell 里会被解释，测试时要让它们原样到达终端：
+
+- bash：`echo '$$x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$$'`（单引号阻止 `$$` 被展开为进程号；bash 内建 echo 默认不解释反斜杠）。
+- zsh：`printf '%s\n' '$$x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$$'` 或 `echo -E '...'`（zsh 的内建 echo 会把 `\f` 解释成换页符，即使参数在单引号里；`-E` 关闭转义解释）。
+- 多行示例用 heredoc：`cat <<'EOF' ... EOF`（带引号的 EOF 阻止展开），例如：
+
+  ```sh
+  cat <<'EOF'
+  $$\int_0^\infty e^{-x^2} dx = \frac{\sqrt{\pi}}{2}$$
+
+  ```mermaid
+  graph TD
+   A-->B
+  ```
+  EOF
+  ```
+
+- 双引号里的 `$$` 会被 shell 展开成 PID，`\f` 在 zsh 的 echo 中会变成换页符，终端收到的已不是公式源码。
+
 ## 代码位置
 
 - `internal/richtext/richtext.go`：Markdown 行扫描与内联解析（纯 Go，无 UI 依赖）。
