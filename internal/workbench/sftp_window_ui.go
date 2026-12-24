@@ -21,6 +21,10 @@ var (
 	sftpWindowListRows           = [2]gfx.Scope{}
 	sftpWindowFilter             = [2]gfx.ID{tree.ID(sftpWindowLocal, "filter"), tree.ID(sftpWindowRemote, "filter")}
 	sftpWindowFilterClear        = [2]gfx.ID{tree.ID(sftpWindowLocal, "filter-clear"), tree.ID(sftpWindowRemote, "filter-clear")}
+	sftpWindowFilterMatchCase    = [2]gfx.ID{tree.ID(sftpWindowLocal, "filter-match-case"), tree.ID(sftpWindowRemote, "filter-match-case")}
+	sftpWindowFilterWildcard     = [2]gfx.ID{tree.ID(sftpWindowLocal, "filter-wildcard"), tree.ID(sftpWindowRemote, "filter-wildcard")}
+	sftpWindowFilterRegexp       = [2]gfx.ID{tree.ID(sftpWindowLocal, "filter-regexp"), tree.ID(sftpWindowRemote, "filter-regexp")}
+	sftpWindowFilterError        = [2]gfx.ID{tree.ID(sftpWindowLocal, "filter-error"), tree.ID(sftpWindowRemote, "filter-error")}
 	sftpWindowTreeToggle         = [2]gfx.ID{tree.ID(sftpWindowLocal, "tree-toggle"), tree.ID(sftpWindowRemote, "tree-toggle")}
 	sftpWindowTreeRows           = [2]gfx.Scope{tree.Sub(sftpWindowLocal, tree.Name("tree-rows")), tree.Sub(sftpWindowRemote, tree.Name("tree-rows"))}
 	sftpWindowTreeDisclosures    = [2]gfx.Scope{tree.Sub(sftpWindowLocal, tree.Name("tree-disclosures")), tree.Sub(sftpWindowRemote, tree.Name("tree-disclosures"))}
@@ -724,12 +728,20 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 				icon(sftpPanePlacesStar[side], star, hint, starDisabled, iconButtonQuiet)
 			})
 			if folder.filterOpen {
-				filter := w.owner.declareSFTPFilterField(folder, sftpWindowFilter[side], func() {
-					w.clickFilterControl(sftpWindowFilterClear[side])
+				ui.Row().Height(32).FillWidth().Shrink(0).Gap(4).Items(ui.Center).Children(func() {
+					filter := w.owner.declareSFTPFilterField(folder, sftpWindowFilter[side], func() {
+						w.clickFilterControl(sftpWindowFilterClear[side])
+					})
+					s.filter = filter.Height(32).Grow(1)
+					if filter.Changed() {
+						w.applyFolderFilter(side)
+					}
+					w.owner.declareFilterToggle(sftpWindowFilterMatchCase[side], "Aa", m.Tools.FilesFilterMatchCase, folder.filterMatchCase)
+					w.owner.declareFilterToggle(sftpWindowFilterWildcard[side], "*?", m.Tools.FilesFilterWildcard, folder.filterMode == sftpFilterWildcard)
+					w.owner.declareFilterToggle(sftpWindowFilterRegexp[side], ".*", m.Tools.FilesFilterRegexp, folder.filterMode == sftpFilterRegexp)
 				})
-				s.filter = filter.Height(32).Shrink(0)
-				if filter.Changed() {
-					w.applyFolderFilter(side)
+				if folder.filterError != "" {
+					w.owner.declareSFTPFilterError(folder, sftpWindowFilterError[side])
 				}
 			}
 			if local {

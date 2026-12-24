@@ -133,6 +133,9 @@ type sftpFolder struct {
 	filterUIBound       bool
 	filterReady         bool
 	filterOpen          bool
+	filterMode          sftpFilterMode
+	filterMatchCase     bool
+	filterError         string // why the regular expression could not be compiled
 	showHidden          bool
 	pathEditing         bool
 	headerMenuOpen      bool

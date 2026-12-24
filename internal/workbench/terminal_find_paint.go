@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"math"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -9,38 +11,69 @@ import (
 )
 
 const (
-	terminalFindButtonSize = float32(24)
-	terminalFindMinWidth   = float32(360)
-	terminalFindCountWidth = float32(64)
+	terminalFindButtonSize    = float32(24)
+	terminalFindMinWidth      = float32(360)
+	terminalFindQueryMinWidth = float32(80)
+	terminalFindCountWidth    = float32(64)
+	terminalFindCountPad      = float32(12)
 	// terminalFindButtonCount is the buttons at the field's end: case, whole
 	// word, regexp, history, settings, previous, next and close.
 	terminalFindButtonCount = 8
-	// terminalFindControlsWidth is what the controls at the field's right end
-	// take, with their gaps and the field's inset: the count, the buttons and
-	// the 2 px after each but the last. The field keeps its text clear of it.
-	terminalFindControlsWidth = terminalFindCountWidth + terminalFindButtonCount*terminalFindButtonSize + (terminalFindButtonCount)*2 + 8
+	// terminalFindButtonsWidth is what the buttons at the field's right end
+	// take, with their gaps and the field's inset.
+	terminalFindButtonsWidth = terminalFindButtonCount*terminalFindButtonSize + terminalFindButtonCount*2 + 8
 )
+
+// terminalFindCountSlotWidth returns the width needed to display count without
+// clipping, keeping terminalFindCountWidth as the minimum width so short counts
+// do not shift the field layout. When fieldWidth is positive, the slot is
+// capped so the query input keeps at least terminalFindQueryMinWidth.
+func terminalFindCountSlotWidth(canvas *gfx.Canvas, count string, fieldWidth float32) float32 {
+	if count == "" || canvas == nil {
+		return terminalFindCountWidth
+	}
+	measured := float32(math.Ceil(float64(canvas.TextWidthWeight(count, metrics.FontSizeS, gfx.WeightMedium))))
+	wanted := max(terminalFindCountWidth, measured+terminalFindCountPad)
+	if fieldWidth <= 0 {
+		return wanted
+	}
+	maxWidth := max(terminalFindCountWidth, fieldWidth-terminalFindButtonsWidth-terminalFindQueryMinWidth)
+	return min(wanted, maxWidth)
+}
+
+// terminalFindControlsWidth is what the controls at the field's right end take,
+// including the dynamic match count slot, buttons, gaps, and inset.
+func terminalFindControlsWidth(countWidth float32) float32 {
+	return countWidth + terminalFindButtonsWidth
+}
 
 // findBarSlots are the places of the find field and its count, which
 // declareFindBar lays out and paintFindBarSlots fills.
 type findBarSlots struct {
 	field, count, settings, history ui.Box
+	countWidth                      float32
 }
 
 // declareFindBar declares the bar of a pane whose search is open: one field
 // across the row, with the magnifier inside its start and the match count, the
 // option toggles, the history, settings, previous, next and close buttons inside
 // its end.
-func (state *State) declareFindBar(session *Session) (slots findBarSlots) {
+func (state *State) declareFindBar(session *Session, barWidth float32) (slots findBarSlots) {
 	find := &session.term.find
 	disabled := len(find.matches) == 0
+	maximized := state.deck.PaneMaximized(state.deck.ActiveWorkspace())
+	fieldWidth := barWidth
+	if maximized && fieldWidth > 0 {
+		fieldWidth = max(0, fieldWidth-30)
+	}
 	// The last pixel row is the bar's divider, which would cover the
 	// field's bottom border.
 	ui.Row().Fill().PadSides(0, 0, 1, 0).Children(func() {
 		ui.Stack().Grow(1).MinWidth(terminalFindMinWidth).FillHeight().Children(func() {
 			slots.field = ui.Slot().Fill().Draw(session.term.findDraw)
 			ui.Row().Absolute().Top(0).Bottom(0).Right(4).Items(ui.Center).Children(func() {
-				slots.count = ui.Slot().Size(terminalFindCountWidth, 22).Shrink(0).MarginSides(0, 2, 0, 0)
+				slots.countWidth = terminalFindCountSlotWidth(ui.Canvas(), find.count, fieldWidth)
+				slots.count = ui.Slot().Size(slots.countWidth, 22).Shrink(0).MarginSides(0, 2, 0, 0)
 				state.declareFindToggle(hitTerminalFindCase, "Aa", state.messages.TerminalFindMatchCase, find.options.MatchCase).MarginSides(0, 2, 0, 0)
 				state.declareFindToggle(hitTerminalFindWord, "W", state.messages.TerminalFindWholeWord, find.options.WholeWord).MarginSides(0, 2, 0, 0)
 				state.declareFindToggle(hitTerminalFindRegexp, ".*", state.messages.TerminalFindRegexp, find.options.Regexp).MarginSides(0, 2, 0, 0)
@@ -51,7 +84,7 @@ func (state *State) declareFindBar(session *Session) (slots findBarSlots) {
 				state.declareFindButton(hitTerminalFindClose, icons.X, state.messages.TerminalFindClose, false)
 			})
 		})
-		if state.deck.PaneMaximized(state.deck.ActiveWorkspace()) {
+		if maximized {
 			state.declareSessionMaximizeButton(session)
 		}
 	})
@@ -83,12 +116,21 @@ func (state *State) drawFindField(d *ui.DrawContext, sessionID uint32) {
 		NativeEditing: focused && value != "",
 		InlineStart:   components.InputGroupSlot{Kind: components.InputGroupSlotIcon, Icon: icons.Search},
 		// An empty addon only reserves the room the declared controls sit in.
-		InlineEnd: components.InputGroupSlot{Kind: components.InputGroupSlotText, Width: terminalFindControlsWidth},
+		InlineEnd: components.InputGroupSlot{Kind: components.InputGroupSlotText, Width: terminalFindControlsWidth(findFieldCountWidth(d.Canvas, session.term))},
 	})
 }
 
+func findFieldCountWidth(canvas *gfx.Canvas, t *terminal) float32 {
+	if t.paintFind.countWidth > 0 {
+		return t.paintFind.countWidth
+	}
+	return terminalFindCountSlotWidth(canvas, t.find.count, 0)
+}
+
 func (state *State) paintFindBarSlots(canvas *gfx.Canvas, session *Session, slots findBarSlots) {
-	canvas.LabelCenter(session.term.find.count, slots.count.Rect(), gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.muted})
+	rect := slots.count.Rect()
+	text := elide(canvas, session.term.find.count, metrics.FontSizeS, gfx.WeightMedium, max(0, rect.Width-terminalFindCountPad))
+	canvas.LabelCenter(text, rect, gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.muted})
 }
 
 // declareFindButton declares one of the bar's icon buttons: quiet until the
@@ -114,11 +156,22 @@ func (state *State) declareFindButton(id gfx.ID, icon gfx.Icon, label string, di
 // reads as pressed when the option is on, as a code editor's find bar shows
 // "Aa", "W" and ".*".
 func (state *State) declareFindToggle(id gfx.ID, caption, label string, active bool) ui.Box {
+	return state.declareOptionToggle(id, caption, label, active, state.pal.accent, state.pal.onAccent)
+}
+
+// declareFilterToggle declares one option toggle beside the file panel's
+// filter: on, it takes the soft accent fill and accent ink of the panel's
+// active toolbar switches rather than the find bar's solid accent block.
+func (state *State) declareFilterToggle(id gfx.ID, caption, label string, active bool) ui.Box {
+	return state.declareOptionToggle(id, caption, label, active, state.pal.accentSoft, state.pal.accent)
+}
+
+func (state *State) declareOptionToggle(id gfx.ID, caption, label string, active bool, activeFill, activeInk gfx.Color) ui.Box {
 	fill := gfx.Color{}
 	foreground := state.pal.muted
 	if active {
-		fill = state.pal.accent
-		foreground = state.pal.onAccent
+		fill = activeFill
+		foreground = activeInk
 	}
 	toggle := ui.Row().Size(terminalFindButtonSize, terminalFindButtonSize).Shrink(0).Center().Radius(radius.item).
 		Background(fill).HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Checked: active, Selected: active, SkipFocus: true})

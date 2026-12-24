@@ -937,6 +937,8 @@ func protocolName(protocol hostProtocol) string {
 		return "SPICE"
 	case protocolWSL:
 		return "WSL"
+	case protocolLocal:
+		return "local"
 	case protocolADB:
 		return "ADB"
 	case protocolWeb:

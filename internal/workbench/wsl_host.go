@@ -68,19 +68,32 @@ func newWSLHostConn(host Host, directory string, resolveDefault func() string, m
 func (state *State) localConnection(session *Session, host Host) *localConn {
 	if !host.isWSL() {
 		shell := state.resolveLocalShell(host)
+		if host.isLocalShell() && host.Address != "" {
+			shell = host.Address
+		}
 		conn := newLocalConn(shell, state.networkProxy)
 		if state.vaultSSHAgent != nil {
 			conn.sshAgentAddress = state.vaultSSHAgent.Address()
 		}
-		if host.localShell == "" && state.localShell == "" {
+		explicit := host.localShell != "" || host.isLocalShell() && host.Address != ""
+		if !explicit && state.localShell == "" {
 			conn.fallbackShells = state.defaultLocalShellFallbacks(shell)
+		}
+		if host.isLocalShell() && shell != "" && !validLocalShell(shell) {
+			conn.startErr = errors.New(state.messages.LocalShell.ErrInvalidHost)
+			return conn
 		}
 		conn.args = state.localShellArguments(conn.shell)
 		conn.env = state.localShellEnvironment(conn.shell)
 		if _, wsl := localshell.WSLDistro(conn.shell); wsl {
 			session.host.System = sshconn.SystemLinux
 		}
-		conn.dir = localStartupDirectory(session.localDirectory, conn.shell)
+		if host.isLocalShell() {
+			session.host.System = localSystem()
+			conn.dir = localHostStartupDirectory(host, session.localDirectory, conn.shell)
+		} else {
+			conn.dir = localStartupDirectory(session.localDirectory, conn.shell)
+		}
 		return conn
 	}
 	if runtime.GOOS != "windows" {

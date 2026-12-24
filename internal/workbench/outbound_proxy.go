@@ -299,7 +299,7 @@ func proxyRouteKey(proxy *sshconn.Proxy) string {
 }
 
 func (state *State) hostProxyPrecheck() string {
-	if state.editor.protocol == protocolSerial || state.editor.protocol == protocolADB || state.editor.protocol == protocolWSL || state.editor.protocol == protocolWeb {
+	if state.editor.protocol == protocolSerial || state.editor.protocol == protocolADB || state.editor.protocol == protocolWSL || state.editor.protocol == protocolLocal || state.editor.protocol == protocolWeb {
 		return ""
 	}
 	proxy := state.editor.proxy

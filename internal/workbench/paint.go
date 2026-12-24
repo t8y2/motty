@@ -3717,7 +3717,7 @@ func (state *State) paintHostCatalogIcon(canvas *gfx.Canvas, host Host, bounds g
 		return
 	}
 	if host.Icon == hostIconAuto {
-		if host.isWSL() {
+		if host.isWSL() || host.isLocalShell() {
 			state.paintLocalShellIcon(canvas, host, bounds, background)
 			return
 		}
@@ -4117,6 +4117,9 @@ func (state *State) declareHostDialog() {
 	if state.editor.protocol == protocolWSL {
 		state.adoptWSLDistros()
 	}
+	if state.editor.protocol == protocolLocal && !state.localShellMenu.loaded {
+		state.refreshLocalShells()
+	}
 	m := state.messages
 	title, submit := m.DialogTitle, m.AddHost
 	switch state.hostDialogMode {
@@ -4226,8 +4229,9 @@ func (state *State) declareHostFormBody(title string) {
 	b := &editor.form.body
 	ssh := editor.protocol == protocolSSH
 	wsl := editor.protocol == protocolWSL
-	terminalHost := idleKeepAliveProtocol(editor.protocol) || wsl
-	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !wsl
+	local := editor.protocol == protocolLocal
+	terminalHost := idleKeepAliveProtocol(editor.protocol) || wsl || local
+	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !wsl && !local
 	vncHost := editor.protocol == protocolVNC || editor.protocol == protocolRDP || editor.protocol == protocolSPICE
 	rowHeight := float32(hostFormRowHeight)
 	// The rows this frame lays out are the ones before a choice writes its new
@@ -4242,7 +4246,7 @@ func (state *State) declareHostFormBody(title string) {
 	// The page controls this form declared last paint are stale now; a box is
 	// valid only until the end of the paint that made it.
 	form.passwordControl = ui.Box{}
-	form.authBox, form.portsBox, form.adbBox, form.wslDistroBox = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
+	form.authBox, form.portsBox, form.adbBox, form.wslDistroBox, form.localShellBox = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
 	form.baudBox = ui.Box{}
 	form.encodingBox, form.iconBox = ui.Box{}, ui.Box{}
 	form.idleIntervalBox, form.idleUnitBox, form.idleInputBox = ui.Box{}, ui.Box{}, ui.Box{}
@@ -4353,6 +4357,8 @@ func (state *State) declareHostFormBody(title string) {
 								})
 							} else if wsl {
 								state.declareWSLAdvanced(rowHeight)
+							} else if local {
+								state.declareLocalHostAdvanced(rowHeight)
 							} else {
 								state.declareHostEnterKey()
 								state.declareHostIdleKeepAliveRows()
@@ -4491,6 +4497,9 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	if form.wslDistroBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.wslDistroBox, hitDialogWSLDistro)
 	}
+	if form.localShellBox.Valid() {
+		state.rememberHostPageSelect(canvas, form.localShellBox, hitDialogLocalShell)
+	}
 	if form.encodingBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.encodingBox, hitDialogEncoding)
 	}
@@ -4504,7 +4513,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	// as the hand-painted endpoint rows paint the protocol now in effect.
 	protocol := form.layoutProtocol
 	ssh := protocol == protocolSSH
-	networkHost := protocol != protocolSerial && protocol != protocolADB && protocol != protocolWeb && protocol != protocolWSL
+	networkHost := protocol != protocolSerial && protocol != protocolADB && protocol != protocolWeb && protocol != protocolWSL && protocol != protocolLocal
 	vncHost := protocol == protocolVNC || protocol == protocolRDP || protocol == protocolSPICE
 	b := &editor.form.body
 	state.paintHostEndpointRows(canvas)
@@ -4519,7 +4528,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	if vncHost {
 		state.paintVNCRows(canvas)
 	}
-	if idleKeepAliveProtocol(protocol) || protocol == protocolWSL {
+	if idleKeepAliveProtocol(protocol) || protocol == protocolWSL || protocol == protocolLocal {
 		if b.startHeader.Valid() {
 			state.paintHostSectionHeader(canvas, hitStartFolders, b.startHeader, b.startIcon, editor.startFoldersOpen)
 			if b.startBrowse.Valid() {

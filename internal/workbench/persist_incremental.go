@@ -316,6 +316,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.System == right.System && left.ProbesAnswered == right.ProbesAnswered && left.ProbesRefused == right.ProbesRefused &&
 		left.Protocol == right.Protocol && left.Encoding == right.Encoding && left.AutoMirror == right.AutoMirror &&
 		left.WSLDirectory == right.WSLDirectory && left.WSLNoGUI == right.WSLNoGUI &&
+		left.LocalDirectory == right.LocalDirectory &&
 		left.Terminal == right.Terminal && left.ETPort == right.ETPort &&
 		left.Line == right.Line && left.Flow == right.Flow && left.Backspace == right.Backspace && left.EnterCRLF == right.EnterCRLF &&
 		sameSavedProxy(left.Proxy, right.Proxy) &&
@@ -334,7 +335,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.IdleKeepAliveSeconds == right.IdleKeepAliveSeconds && left.IdleInput == right.IdleInput &&
 		left.IdleInputCustom == right.IdleInputCustom &&
 		slices.Equal(left.RemoteLogPaths, right.RemoteLogPaths) &&
-		left.ViaSSH == right.ViaSSH && left.Clipboard == right.Clipboard && left.ReadOnly == right.ReadOnly && left.Console == right.Console &&
+		left.ViaSSH == right.ViaSSH && left.Clipboard == right.Clipboard && left.ReadOnly == right.ReadOnly && left.ShowLocalPointer == right.ShowLocalPointer && left.Console == right.Console &&
 		left.NoAudio == right.NoAudio && left.Microphone == right.Microphone && left.AllMonitors == right.AllMonitors && left.SharedFolder == right.SharedFolder && left.AlternateShell == right.AlternateShell &&
 		left.StandardSecurity == right.StandardSecurity && left.StandardFallback == right.StandardFallback && left.TLSOnly == right.TLSOnly && left.LegacyTLS == right.LegacyTLS &&
 		left.RawNTLM == right.RawNTLM && left.NoH264 == right.NoH264 &&

@@ -393,6 +393,67 @@ func TestSessionPointerSource(t *testing.T) {
 	}
 }
 
+// A server that sends no visible pointer, as x0vncserver can on a headless
+// display, keeps the local pointer visible when the host asks for it.
+func TestSessionShowLocalPointerWhenServerSendsNoVisibleCursor(t *testing.T) {
+	woken := make(chan struct{}, 16)
+	session, server := open(t, desktop.Options{Notify: func() { woken <- struct{}{} }, ShowLocalPointer: true})
+	defer session.Close()
+
+	kind, shape, version := session.PointerShape()
+	if kind != desktop.PointerSystem || version != 1 {
+		t.Fatalf("initial pointer = %v, version %d; want PointerSystem, version 1", kind, version)
+	}
+	select {
+	case <-woken:
+	case <-time.After(time.Second):
+		t.Fatal("no initial notify")
+	}
+	io.ReadFull(server, make([]byte, 10)) // first FramebufferUpdateRequest
+
+	// An empty 0x0 cursor.
+	empty := []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0x11}
+	server.Write(empty)
+	io.ReadFull(server, make([]byte, 10))
+	select {
+	case <-woken:
+	case <-time.After(time.Second):
+		t.Fatal("no notify after empty cursor")
+	}
+	kind, shape, version = session.PointerShape()
+	if kind != desktop.PointerSystem || version != 2 || shape.Width != 0 {
+		t.Fatalf("pointer after empty cursor = %v, shape %+v, version %d; want PointerSystem, zero shape, version 2", kind, shape, version)
+	}
+
+	// A 1x1 cursor whose pixel is transparent (mask 0).
+	transparent := []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0xff, 0xff, 0xff, 0x11, 1, 2, 3, 0, 0}
+	server.Write(transparent)
+	io.ReadFull(server, make([]byte, 10))
+	select {
+	case <-woken:
+	case <-time.After(time.Second):
+		t.Fatal("no notify after transparent cursor")
+	}
+	kind, shape, version = session.PointerShape()
+	if kind != desktop.PointerSystem || version != 3 || shape.Width != 0 {
+		t.Fatalf("pointer after transparent cursor = %v, shape %+v, version %d; want PointerSystem, zero shape, version 3", kind, shape, version)
+	}
+
+	// A cursor with an opaque pixel is still the server's own shape.
+	visible := []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0xff, 0xff, 0xff, 0x11, 4, 5, 6, 0, 0x80}
+	server.Write(visible)
+	io.ReadFull(server, make([]byte, 10))
+	select {
+	case <-woken:
+	case <-time.After(time.Second):
+		t.Fatal("no notify after visible cursor")
+	}
+	kind, shape, version = session.PointerShape()
+	if kind != desktop.PointerBitmap || version != 4 || shape.Width != 1 || shape.Height != 1 || !bytes.Equal(shape.BGRA, []byte{4, 5, 6, 255}) {
+		t.Fatalf("pointer after visible cursor = %v, shape %+v, version %d; want PointerBitmap 1x1 BGRA 4,5,6,255, version 4", kind, shape, version)
+	}
+}
+
 func TestSessionSendPointerDeduplicates(t *testing.T) {
 	session, server := open(t, desktop.Options{})
 	defer session.Close()

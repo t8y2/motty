@@ -372,7 +372,8 @@ func (state *State) declareSFTPPanel() {
 			})
 		})
 		if folder.filterOpen {
-			// The filter, and the switch that takes it into the subfolders.
+			// The filter, the matching options, and the switch that takes it
+			// into the subfolders.
 			ui.Row().Height(32).Shrink(0).Gap(4).Items(ui.Center).MarginSides(5, 0, 4, 0).Children(func() {
 				filter := state.declareSFTPFilterField(folder, hitSFTPFilter, func() {
 					state.clickSFTPFilter(view, hitSFTPFilterClear)
@@ -382,6 +383,9 @@ func (state *State) declareSFTPPanel() {
 					folder.rememberSelection()
 					state.applySFTPFilter(view, folder, false)
 				}
+				state.declareFilterToggle(hitSFTPFilterMatchCase, "Aa", messages.Tools.FilesFilterMatchCase, folder.filterMatchCase)
+				state.declareFilterToggle(hitSFTPFilterWildcard, "*?", messages.Tools.FilesFilterWildcard, folder.filterMode == sftpFilterWildcard)
+				state.declareFilterToggle(hitSFTPFilterRegexp, ".*", messages.Tools.FilesFilterRegexp, folder.filterMode == sftpFilterRegexp)
 				if sftpSearchAvailable(view, local) {
 					style := iconButtonQuiet
 					if folder.deep {
@@ -390,6 +394,9 @@ func (state *State) declareSFTPPanel() {
 					icon(sftpButton, hitSFTPSearchToggle, iconFolderOpen, messages.Tools.FilesSearchSubfolders, false, style)
 				}
 			})
+			if folder.filterError != "" {
+				state.declareSFTPFilterError(folder, hitSFTPFilterError)
+			}
 		}
 		ui.Divider().Background(pal.line).MarginSides(2, 0, 3, 0)
 
@@ -1005,10 +1012,11 @@ func (state *State) declareSFTPRowContents(box ui.Box, background gfx.Color, foc
 }
 
 // declareSFTPMatch declares the part of a name the query matched: heavier than
-// the rest, and on a tint of the accent that shows in light and dark alike.
+// the rest, and on the same quiet tint the terminal gives its history
+// highlight, which shows in light and dark without reading as a selected row.
 func (state *State) declareSFTPMatch(match string) {
 	pal := state.pal
-	ui.Text(match).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Background(withAlpha(pal.accent, 0.3)).Radius(radius.control).Shrink(0)
+	ui.Text(match).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.accent).Background(withAlpha(pal.accent, 0.16)).Radius(radius.control).Shrink(0)
 }
 
 // declareSFTPResultLabel declares what a search result says: its name with the

@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -183,6 +184,81 @@ func TestFTPBackendListsAndReads(t *testing.T) {
 	}
 	if _, err := remote.Lstat("/absent"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a missing name gave %v, want a not-exist error", err)
+	}
+}
+
+func TestFTPListingWithBackslashes(t *testing.T) {
+	fake := newFakeFTP()
+	fake.dirs[`/name\1262\`] = true
+	fake.files[`/in\deep.txt`] = "wrong file"
+	fake.files["/in/deep.txt"] = "nested"
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil })
+	worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
+	defer worker.Close()
+
+	for _, list := range []func(string) bool{worker.List, worker.ListNames} {
+		if !list("/") {
+			t.Fatal("list was not queued")
+		}
+		result := waitResult(t, worker)
+		entries := result.Entries
+		if result.Err != nil || len(entries) != 3 || entries[0].Name != "in" || !entries[0].IsDir() ||
+			entries[1].Name != "big.bin" || entries[2].Name != "notes.txt" {
+			t.Fatalf("listing = %+v, %v", entries, result.Err)
+		}
+	}
+
+	// The real subfolder is still downloadable. The backslash in the
+	// sibling's name must never turn into a local or remote path separator.
+	dst := filepath.Join(t.TempDir(), "in")
+	if _, ok := worker.QueueDownload("/in", dst, true, ExistingFail); !ok {
+		t.Fatal("download was not queued")
+	}
+	if result := waitResult(t, worker); result.Err != nil || result.Files != 1 {
+		t.Fatalf("download = %+v", result)
+	}
+	if data, err := os.ReadFile(filepath.Join(dst, "deep.txt")); err != nil || string(data) != "nested" {
+		t.Fatalf("downloaded %q, %v", data, err)
+	}
+	// A transfer of the whole folder must not claim an incomplete copy.
+	if _, _, err := scanRemoteTree(remote.(transferRemote), "/", true, 1, nil); err == nil {
+		t.Fatal("recursive scan accepted an incomplete listing")
+	}
+}
+
+type ftpListing struct {
+	*fakeFTP
+	entries []ftpclient.Entry
+	err     error
+}
+
+func (account *ftpListing) ReadDir(string) ([]ftpclient.Entry, error) {
+	return account.entries, account.err
+}
+
+func TestFTPListingRejectsInvalidNamesAndPreservesReadErrors(t *testing.T) {
+	account := &ftpListing{fakeFTP: newFakeFTP()}
+	remote := OpenFTP(func() (FTPAccount, error) { return account, nil })
+	defer remote.Close()
+	worker := &Worker{}
+	for _, name := range []string{"", ".", "..", "../outside", "/abs", "a/b", `..\outside`, "a\x00b", "a\rb", "a\nb"} {
+		account.entries = []ftpclient.Entry{{Name: "a"}, {Name: name}, {Name: "z"}}
+		_, entries, err := worker.list(remote, "/", 0)
+		if err != nil || len(entries) != 2 || entries[0].Name != "a" || entries[1].Name != "z" {
+			t.Fatalf("listing with %q = %+v, %v", name, entries, err)
+		}
+		if _, err := remote.ReadDir("/"); err == nil {
+			t.Fatalf("accepted %q in a complete listing", name)
+		}
+	}
+	account.entries = []ftpclient.Entry{{Name: `bad\name`}}
+	if _, _, err := worker.list(remote, "/", 0); err == nil {
+		t.Fatal("an entirely rejected listing looked like an empty directory")
+	}
+	account.entries = []ftpclient.Entry{{Name: "a"}}
+	account.err = os.ErrPermission
+	if _, _, err := worker.list(remote, "/", 0); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("listing error = %v, want permission denied", err)
 	}
 }
 

@@ -23,6 +23,28 @@ func demoTexts(canvas *gfx.Canvas) []string {
 	return out
 }
 
+// TestRightPasteRowHintsShiftForTheMenu checks that the right-click paste row
+// always shows the Shift hint under its name — the demo row leaves out its own
+// description — and keeps showing it whichever way the switch is set.
+func TestRightPasteRowHintsShiftForTheMenu(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalInput)
+	size := gfx.Size{Width: 1400, Height: 5000}
+	hint := state.messages.Tools.RightPasteShiftHint
+
+	var canvas gfx.Canvas
+	for _, on := range []bool{true, false} {
+		state.terminalRightClickPaste = on
+		demoPaint(state, &canvas, size)
+		if texts := demoTexts(&canvas); !contains(texts, hint) {
+			t.Fatalf("right-click paste on=%v: hint %q is not shown", on, hint)
+		}
+	}
+}
+
 // Every row with a demo has its ▶ where its description was, on the page the
 // row is on.
 func TestSettingsDemoRowsShowTheirButtonInsteadOfADescription(t *testing.T) {
@@ -40,7 +62,8 @@ func TestSettingsDemoRowsShowTheirButtonInsteadOfADescription(t *testing.T) {
 		{settingsTerminal, settingsTabTerminalDisplay, map[string]string{m.SettingsTerminalLigatures: m.SettingsTerminalLigaturesDescription}},
 		{settingsTerminal, settingsTabTerminalInput, map[string]string{
 			m.Tools.InputClickRow: m.Tools.InputClickDescription, m.Tools.RightClickPasteRow: m.Tools.RightClickPasteDescription,
-			m.Tools.LinkPlainClickRow: m.Tools.LinkPlainClickDescription, m.Tools.CopyOnSelectRow: "",
+			m.Tools.MiddleClickPasteRow: m.Tools.MiddleClickPasteDescription,
+			m.Tools.LinkPlainClickRow:   m.Tools.LinkPlainClickDescription, m.Tools.CopyOnSelectRow: "",
 			m.SettingsTerminalClipboard: m.SettingsTerminalClipboardDescription, m.Tools.PasteConfirmRow: m.Tools.PasteConfirmDescription,
 			m.Tools.PasteImageRow: m.Tools.PasteImageDescription,
 		}},
@@ -79,8 +102,8 @@ func TestSettingsDemoRowsShowTheirButtonInsteadOfADescription(t *testing.T) {
 			seen++
 		}
 	}
-	if seen != 18 {
-		t.Fatalf("checked %d demo rows, want 18", seen)
+	if seen != 19 {
+		t.Fatalf("checked %d demo rows, want 19", seen)
 	}
 }
 

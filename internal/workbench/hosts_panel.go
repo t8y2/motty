@@ -405,9 +405,15 @@ func (state *State) hostsPanelPrivacyAddress(host Host) string {
 			host.Address = hidden
 		}
 		return host.wslTarget(state.messages.WSL.DefaultDistribution)
-	case host.ID == localHostID, host.Protocol == protocolSerial, host.Protocol == protocolADB, host.Protocol == protocolWeb:
+	case host.ID == localHostID, host.Protocol == protocolSerial, host.Protocol == protocolADB, host.Protocol == protocolWeb, host.Protocol == protocolLocal:
 		if addressHidden {
 			return hidden
+		}
+		if host.Protocol == protocolLocal {
+			if host.Address == "" {
+				return state.messages.LocalShell.DefaultShell
+			}
+			return host.Address
 		}
 		return host.Address
 	case host.Protocol == protocolFTP || host.Protocol == protocolTelnet || host.isDesktop():

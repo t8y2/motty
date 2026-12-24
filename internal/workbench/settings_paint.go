@@ -131,6 +131,10 @@ type settingsPage struct {
 	// open demo's row.
 	demo    settingsDemo
 	demoRow ui.Box
+	// demoHint is an extra line under the next demo row's name, for a row
+	// whose explanation changes with its value: a demo row hides its
+	// description, but this hint is still shown while it is set.
+	demoHint string
 	// demoBody is the open demo panel's body, for where the panel lies.
 	demoBody ui.Box
 
@@ -936,7 +940,12 @@ func (state *State) paintTerminalInputTab(page *settingsPage) {
 	})
 	page.group(messages.SettingsSecMouse, func() {
 		page.demoToggleRow(settingsDemoClickMove, state.messages.Tools.InputClickRow, state.messages.Tools.InputClickDescription, !state.terminalInputClickOff, hitSettingsInputClick)
+		// Right-click pasting hides the context menu behind the Shift
+		// modifier; the row always says so, because the demo row leaves
+		// out its own description.
+		page.demoHint = messages.Tools.RightPasteShiftHint
 		page.demoToggleRow(settingsDemoRightPaste, state.messages.Tools.RightClickPasteRow, state.messages.Tools.RightClickPasteDescription, state.terminalRightClickPaste, hitSettingsRightClickPaste)
+		page.demoToggleRow(settingsDemoMiddlePaste, state.messages.Tools.MiddleClickPasteRow, state.messages.Tools.MiddleClickPasteDescription, !state.terminalMiddleClickPasteOff, hitSettingsMiddleClickPaste)
 		page.toggleRow(messages.Tools.LinkDetectRow, messages.Tools.LinkDetectDescription, !state.terminalLinkDetectionOff, hitSettingsLinkDetect)
 		page.demoToggleRow(settingsDemoLinkClick, state.messages.Tools.LinkPlainClickRow, state.messages.Tools.LinkPlainClickDescription, state.terminalLinkPlainClick, hitSettingsLinkPlainClick)
 		page.demoToggleRow(settingsDemoCopyOnSelect, state.messages.Tools.CopyOnSelectRow, "", state.terminalCopyOnSelect, hitSettingsCopyOnSelect)
@@ -1260,6 +1269,8 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 	// it: the demo says it.
 	demo := page.demo
 	page.demo = settingsDemoNone
+	hint := page.demoHint
+	page.demoHint = ""
 	// name is the box that labels the row's control: the words, or beside a
 	// ▶ the name alone, so the ▶ keeps its own press.
 	var name ui.Box
@@ -1269,10 +1280,17 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 			ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(pal.muted).MarginSides(1, 0, 0, 0)
 			return
 		}
-		ui.Row().Items(ui.Center).Children(func() {
-			// The name wraps in a narrow card rather than being cut by the ▶.
-			name = ui.Paragraph(label, 2).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).Shrink(1)
-			page.settingsDemoButton(demo, label)
+		ui.Column().FillWidth().Children(func() {
+			ui.Row().Items(ui.Center).Children(func() {
+				// The name wraps in a narrow card rather than being cut by the ▶.
+				name = ui.Paragraph(label, 2).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).Shrink(1)
+				page.settingsDemoButton(demo, label)
+			})
+			// A demo row leaves out its description, but an explanation
+			// that changes with the value keeps its own line under the name.
+			if hint != "" {
+				ui.Paragraph(hint, 0).FontSize(metrics.FontSizeS).Color(pal.muted).MarginSides(1, 0, 0, 0)
+			}
 		})
 	}
 	withDemo := func() {

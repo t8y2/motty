@@ -56,7 +56,8 @@ type sftpSearch struct {
 	failure string // why the search could not start
 
 	query   string
-	folded  string
+	options sftpFilterOptions
+	filter  sftpFilterMatcher
 	rows    []sftpRow // the matches, up to maxSearchResults, as rows of the list
 	matched int       // matches found, including those past maxSearchResults
 	// selected is the result pressed, or -1.
@@ -124,8 +125,8 @@ func (state *State) syncSFTPSearch(view *sftpView, folder *sftpFolder) {
 	if search == nil && query != "" {
 		search = state.startSFTPSearch(view, folder)
 	}
-	if search != nil && search.query != query {
-		search.match(query)
+	if search != nil && (search.query != query || search.options != folder.filterOptions()) {
+		search.match(query, folder.filterOptions())
 		state.loadTypeIcons(view, search.rows)
 		folder.first, folder.scrollOffset, folder.wheel = 0, 0, 0
 	}
@@ -280,9 +281,13 @@ func (search *sftpSearch) add(items []sftpSearchItem) {
 	}
 }
 
-// match matches every item read so far against a new query.
-func (search *sftpSearch) match(query string) {
-	search.query, search.folded = query, strings.ToLower(query)
+// match matches every item read so far against a new query and its options.
+// The items are kept across queries and mode switches, so changing the query,
+// switching between plain, wildcard and regular-expression matching, or
+// toggling case does not read the tree again.
+func (search *sftpSearch) match(query string, options sftpFilterOptions) {
+	search.query, search.options = query, options
+	search.filter = newSFTPFilterMatcher(query, options)
 	search.rows, search.matched, search.selected = search.rows[:0], 0, -1
 	if query == "" {
 		return
@@ -293,18 +298,25 @@ func (search *sftpSearch) match(query string) {
 }
 
 func (search *sftpSearch) matchItem(item *sftpSearchItem) {
-	if search.folded == "" || !strings.Contains(item.folded, search.folded) {
-		return
-	}
-	search.matched++
-	if len(search.rows) >= maxSearchResults {
+	if !search.filter.active() {
 		return
 	}
 	label := item.label
 	if label == "" {
 		label = item.name
 	}
-	start, end, _ := sftpFilterMatch(label, item.folded, search.folded)
+	folded := item.folded
+	if item.label == "" {
+		folded = strings.ToLower(label)
+	}
+	start, end, ok := search.filter.match(label, folded)
+	if !ok {
+		return
+	}
+	search.matched++
+	if len(search.rows) >= maxSearchResults {
+		return
+	}
 	icon, mono := sftpFileIcon(sftpclient.Entry{Name: item.name, Mode: item.mode})
 	search.rows = append(search.rows, sftpRow{
 		entry: sftpclient.Entry{Name: item.name, Mode: item.mode}, icon: icon, mono: mono,
@@ -465,6 +477,9 @@ func (state *State) settleReveal(view *sftpView) {
 	}
 	switch {
 	case !revealed.found && revealed.search && sftpSearchAvailable(view, revealed.local):
+		// The reveal searches for the name itself, whatever mode the user's
+		// last filter was left in.
+		folder.filterMode, folder.filterMatchCase = sftpFilterNormal, false
 		folder.setFilter(revealed.name)
 		folder.filterOpen, folder.deep = true, true
 		state.applySFTPFilter(view, folder, false)

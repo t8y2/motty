@@ -87,7 +87,9 @@ type Session interface {
 * Fit-to-window and 100% scaling; at 100% one picture pixel is shown on one
   device pixel, as the server's own screen shows it, and a picture larger than
   the pane pans with the pointer so that the remote pixel under the pointer stays
-  under it.
+  under it. The bar's eye button (and the tab menu's checkbox) hides the bar and
+  status line at once, as the host editor's "the picture alone" switch does, and
+  the tab menu's checkbox brings them back while they are hidden.
 * **Fullscreen** in the desktop toolbar or tab menu, or `Ctrl+Alt+Enter`, uses
   Viva's native fullscreen window and gives the whole monitor to the selected
   desktop, hiding other panes, tabs and side panels without changing their saved
@@ -211,12 +213,15 @@ and return it from `openDesktopSession`. The host editor's VNC rows
 
 ## VNC specifics
 
-* **Read-only mode**: the VNC host editor's **Read-only mode** switch opens the
-  session without sending keyboard, pointer, clipboard or dropped-file input.
-  The picture keeps updating and Motty's own shortcuts stay active, while the
-  status line shows "Read-only" and the input controls are hidden or disabled.
-  Clipboard sharing is forced off for the session without changing the host's
-  saved clipboard preference.
+* **Read-only mode**: the VNC host editor's **Read-only mode** switch, the bar's
+  **Read-only** button and the tab menu's checkbox turn the mode on or off in
+  the running session. It sends no keyboard, pointer, clipboard or dropped-file
+  input. Turning it on releases keys still held on the remote, stops the
+  assistant and forces clipboard sharing off without changing the host's saved
+  clipboard preference; turning it off restores that preference and gives the
+  keyboard back. The picture keeps updating and Motty's own shortcuts stay
+  active, while the status line shows "Read-only" and the input controls are
+  hidden or disabled. The choice is saved with the host.
 
 Spoken: RFB 3.3/3.7/3.8, including negotiating RealVNC's 5.0 banner down to 3.8;
 security None, VNC Authentication, and RealVNC RA2 (type 5); a 32-bit true
@@ -791,13 +796,15 @@ releases it.
 Files copied in one remote desktop host can also be pasted into another remote
 desktop host on this computer. Where the local clipboard holds the received
 paths (macOS and Linux), the other host is offered them like any local copy.
-On Windows the promise is saved into a private directory under the system
-temporary directory when the user pastes into another remote desktop — once for
-as long as the clipboard holds that promise — and the other host is offered the
-saved files. A promised file that cannot be read is counted and left out, as in
-a download. A copy the user started keeps going while they switch to another
-host's tab or window or to another application; copying anything else on this
-computer replaces the clipboard and revokes that copy.
+On Windows the promise is offered to another host as a file list whose contents
+are read from the source host when the target pastes them: the other host sees
+the files on its clipboard as soon as it comes to the front, so its own paste
+(Ctrl+V, or Explorer's right-click Paste) works at once, and nothing is saved or
+read here until a paste asks for the bytes. A promised file whose contents
+cannot be read fails that paste without affecting the other files. A copy the
+user started keeps going while they switch to another host's tab or window or
+to another application; copying anything else on this computer replaces the
+clipboard and revokes that copy.
 
 Where the files are downloaded, the clipboard holds paths, not copies: the
 staging directory has to stay while a paste may still read it, and the system's

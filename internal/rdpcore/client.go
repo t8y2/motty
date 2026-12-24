@@ -6485,6 +6485,23 @@ func (c *Client) SetClipboardFiles(paths []string) (ClipboardFileOffer, error) {
 	return handler.SetLocalFiles(paths)
 }
 
+// ClipboardFileSource is one file or folder to offer when its contents are
+// not a path on this computer (see SetClipboardFileSources).
+type ClipboardFileSource = cliprdr.LocalFile
+
+// SetClipboardFileSources makes files whose contents Open supplies what this
+// side's clipboard holds, and tells the server, which pastes them when its
+// user does and reads each one through its Open then. Open is not called
+// before the server asks for the file. It fails when the server did not
+// negotiate file transfer.
+func (c *Client) SetClipboardFileSources(files []ClipboardFileSource) (ClipboardFileOffer, error) {
+	handler := c.clipHandler
+	if handler == nil {
+		return ClipboardFileOffer{}, ErrNotConnected
+	}
+	return handler.SetLocalFileSources(files)
+}
+
 // ClipboardFilesInForce reports whether the server negotiated file transfer.
 func (c *Client) ClipboardFilesInForce() bool {
 	handler := c.clipHandler
