@@ -17,7 +17,8 @@ func waitRichGraphics(t *testing.T, term *terminal) {
 	for attempt := 0; attempt < 400; attempt++ {
 		term.prepareRichGraphics(testRichMetrics, testRichInk, true)
 		pending := false
-		for _, id := range term.rich.order2 {
+		all := append(append([]uint64{}, term.rich.order2...), term.rich.inlineOrder...)
+		for _, id := range all {
 			if graphics := term.rich.graphics[id]; graphics != nil &&
 				(graphics.state == richGraphicPending || graphics.state == richGraphicRendering) {
 				pending = true
@@ -143,5 +144,42 @@ func TestRichGraphicPaintsAndFallsBackOnFailure(t *testing.T) {
 		if graphic != nil && graphic.state == richGraphicReady {
 			t.Fatalf("failed mermaid source rendered: %+v", graphic)
 		}
+	}
+}
+
+func TestInlineMathRendersOverSourceCells(t *testing.T) {
+	_, session, _ := markdownTestSession(t)
+	term := session.term
+	term.write([]byte("Euler: $e^{i\\pi}+1=0$ end\r\n"))
+	waitRichGraphics(t, term)
+	if len(term.rich.inlineOrder) != 1 {
+		t.Fatalf("inline graphics = %v, want one", term.rich.inlineOrder)
+	}
+	graphic := term.rich.graphics[term.rich.inlineOrder[0]]
+	if graphic == nil || graphic.state != richGraphicReady {
+		t.Fatalf("inline graphic = %+v", graphic)
+	}
+	if graphic.bitmap.Pix[3] != 0 {
+		t.Fatalf("inline bitmap corner alpha = %d, want transparent", graphic.bitmap.Pix[3])
+	}
+	row, line := rowForText(t, session, "Euler:")
+	deco := term.richRowDeco(row, line, 40)
+	if deco == nil {
+		t.Fatal("inline math row has no decoration")
+	}
+	hidden := 0
+	for _, cell := range deco.cells {
+		if cell.hidden {
+			hidden++
+		}
+	}
+	if hidden == 0 {
+		t.Fatal("inline math source cells are not hidden")
+	}
+	if len(deco.inline) != 1 || deco.inline[0].col != 7 {
+		t.Fatalf("inline draws = %+v, want one at column 7", deco.inline)
+	}
+	if got := termRowText(line); got != "Euler: $e^{i\\pi}+1=0$ end" {
+		t.Fatalf("source text changed: %q", got)
 	}
 }

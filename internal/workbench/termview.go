@@ -444,6 +444,12 @@ func (cache *rowCache) build(entry *rowEntry, line term.Row, cols, cursor int, c
 		if cell != (term.Cell{}) {
 			usedCols = x + width
 		}
+		if deco != nil && x < len(deco.cells) && deco.cells[x].hidden {
+			// An inline formula draws over these cells; the source stays in the
+			// emulator for copying and searching but is not painted.
+			closeSpan()
+			continue
+		}
 		if covered.holds(x) {
 			closeSpan()
 			continue

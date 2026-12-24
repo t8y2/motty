@@ -78,13 +78,21 @@ type Block struct {
 	Source string
 }
 
+// InlineMath is one inline math expression ($..$ or \(..\)) on a line.
+type InlineMath struct {
+	From, To int // byte range on the line, including the delimiters
+	Source   string
+}
+
 // Result is one line's styling from a Scanner. Back is 0 for the line just fed
 // and 1 for the line before it, which a table's separator row reclassifies as
-// its header. Block carries a rich block opening or closing event.
+// its header. Block carries a rich block opening or closing event, Inline the
+// inline math expressions found on the line.
 type Result struct {
-	Back  int
-	Spans []Span
-	Block *Block
+	Back   int
+	Spans  []Span
+	Block  *Block
+	Inline []InlineMath
 }
 
 // Scanner follows one terminal's main-screen output line by line and reports
@@ -119,6 +127,22 @@ func (s *Scanner) Active() bool { return s.fence || s.table || s.blockKind == Bl
 // Feed takes one completed logical line (without the newline) and returns its
 // styling. Lines that hold no Markdown construct return no results.
 func (s *Scanner) Feed(line string) []Result {
+	inCode := s.blockKind == BlockMath || s.fence
+	results := s.feed(line)
+	if inCode || len(results) > 0 && results[0].Block != nil {
+		return results
+	}
+	trimmed := strings.TrimSpace(line)
+	if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+		return results
+	}
+	if inline := findInlineMath(line); len(inline) > 0 {
+		results = append(results, Result{Inline: inline})
+	}
+	return results
+}
+
+func (s *Scanner) feed(line string) []Result {
 	if s.blockKind == BlockMath {
 		return s.feedMath(line)
 	}
@@ -662,4 +686,116 @@ func merge(spans []Span) []Span {
 		out = append(out, span)
 	}
 	return out
+}
+
+// findInlineMath finds $..$ and \(..\) math expressions on one line. It skips
+// backtick code spans and backslash escapes, and rejects dollar amounts and
+// shell variables (a closer followed by an identifier, or content with no math
+// shape).
+func findInlineMath(line string) []InlineMath {
+	var found []InlineMath
+	for index := 0; index < len(line); {
+		char := line[index]
+		switch char {
+		case '\\':
+			if index+1 < len(line) && line[index+1] == '(' {
+				close := strings.Index(line[index+2:], "\\)")
+				if close >= 0 {
+					end := index + 2 + close
+					source := strings.TrimSpace(line[index+2 : end])
+					if mathLike(source) {
+						found = append(found, InlineMath{From: index, To: end + 2, Source: source})
+						index = end + 2
+						continue
+					}
+				}
+			}
+			if index+1 < len(line) {
+				index += 2
+			} else {
+				index++
+			}
+		case '`':
+			run := 1
+			for index+run < len(line) && line[index+run] == '`' {
+				run++
+			}
+			close := findBacktickRun(line, index+run, len(line), run)
+			if close < 0 {
+				index += run
+			} else {
+				index = close + run
+			}
+		case '$':
+			if index+1 < len(line) && line[index+1] == '$' {
+				index += 2
+				continue
+			}
+			if index > 0 && isMathWordByte(line[index-1]) {
+				index++
+				continue
+			}
+			if index+1 >= len(line) || line[index+1] == ' ' || line[index+1] == '\t' {
+				index++
+				continue
+			}
+			close := -1
+			for scan := index + 1; scan < len(line); scan++ {
+				if line[scan] == '\\' {
+					scan++
+					continue
+				}
+				if line[scan] != '$' {
+					continue
+				}
+				if line[scan-1] == ' ' || line[scan-1] == '\t' {
+					continue
+				}
+				if scan+1 < len(line) && isMathWordByte(line[scan+1]) {
+					break
+				}
+				close = scan
+				break
+			}
+			if close < 0 {
+				index++
+				continue
+			}
+			source := strings.TrimSpace(line[index+1 : close])
+			if !mathLike(source) {
+				index = close + 1
+				continue
+			}
+			found = append(found, InlineMath{From: index, To: close + 1, Source: source})
+			index = close + 1
+		default:
+			index++
+		}
+	}
+	return found
+}
+
+func isMathWordByte(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+}
+
+// mathLike reports whether content looks like a math expression rather than a
+// bare number or plain words.
+func mathLike(content string) bool {
+	if content == "" {
+		return false
+	}
+	hasLetter := false
+	hasOperator := false
+	for _, r := range content {
+		switch {
+		case r == '\\' || r == '^' || r == '_' || r == '=' || r == '{' || r == '}' || r == '[' || r == ']':
+			hasOperator = true
+		case r == '+' || r == '*' || r == '/':
+			hasOperator = true
+		case r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z':
+			hasLetter = true
+		}
+	}
+	return hasOperator || hasLetter
 }

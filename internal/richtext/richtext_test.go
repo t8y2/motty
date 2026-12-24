@@ -246,3 +246,32 @@ func TestTableAndFenceStateCarryAcrossFeedCalls(t *testing.T) {
 		t.Fatalf("styles = %v, want %v", styles, want)
 	}
 }
+
+func TestInlineMathDetection(t *testing.T) {
+	var s Scanner
+	cases := []struct {
+		line string
+		want []string
+	}{
+		{"Euler: $e^{i\\pi}+1=0$ end", []string{`e^{i\pi}+1=0`}},
+		{"inline \\(a+b\\) text", []string{"a+b"}},
+		{"shell $HOME and $PATH", nil},
+		{"cost $5 and $10", nil},
+		{"code `$x^2$` stays", nil},
+		{"escaped \\$x^2\\$ stays", nil},
+		{"$$block not inline$$", nil},
+	}
+	for _, tc := range cases {
+		var results []Result
+		results = append(results, s.Feed(tc.line)...)
+		var got []string
+		for _, result := range results {
+			for _, inline := range result.Inline {
+				got = append(got, inline.Source)
+			}
+		}
+		if strings.Join(got, "|") != strings.Join(tc.want, "|") {
+			t.Errorf("%q: inline math = %q, want %q", tc.line, got, tc.want)
+		}
+	}
+}

@@ -877,6 +877,32 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		if t.sync == nil {
 			state.paintTerminalLink(canvas, t, geometry, row)
 		}
+		if deco != nil {
+			for _, draw := range deco.inline {
+				graphic := draw.graphic
+				if graphic == nil || graphic.state != richGraphicReady || graphic.bitmap.Width <= 0 {
+					continue
+				}
+				width, height := graphic.displayW, graphic.displayH
+				maxWidth := float32(cols-draw.col) * cellWidth
+				if width > maxWidth && width > 0 {
+					ratio := maxWidth / width
+					width *= ratio
+					height *= ratio
+				}
+				if width <= 0 || height <= 0 {
+					continue
+				}
+				baseline := y + cellHeight*0.78
+				top := baseline - (height - graphic.depth*height/graphic.displayH)
+				canvas.DrawBitmapRegion(gfx.Bitmap{
+					Pix: graphic.bitmap.Pix, Width: graphic.bitmap.Width, Height: graphic.bitmap.Height,
+					Stride: graphic.bitmap.Width * 4, ID: graphic.id,
+				}, gfx.Rect{X: 0, Y: 0, Width: float32(graphic.bitmap.Width), Height: float32(graphic.bitmap.Height)}, gfx.Rect{
+					X: geometry.left + float32(draw.col)*cellWidth, Y: top, Width: width, Height: height,
+				})
+			}
+		}
 		if t.unwrapActive() {
 			canvas.Unclip()
 		}

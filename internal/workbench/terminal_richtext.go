@@ -27,8 +27,15 @@ type richLine struct {
 
 // richCell is one column's resolved decoration.
 type richCell struct {
-	style richtext.Style
-	level uint8
+	style  richtext.Style
+	level  uint8
+	hidden bool // an inline formula draws here; the source cells stay blank
+}
+
+// richInlineDraw is one inline formula image to paint over a row.
+type richInlineDraw struct {
+	col     int
+	graphic *richGraphic
 }
 
 // richRowDeco is one row's decoration handed to the row cache. hash changes
@@ -37,6 +44,7 @@ type richRowDeco struct {
 	hash       uint64
 	cells      []richCell
 	background uint8
+	inline     []richInlineDraw
 }
 
 // richRecent remembers the last completed logical lines so a table's separator
@@ -71,8 +79,12 @@ type terminalRich struct {
 	// render to transparent bitmaps and replace their source rows in the view.
 	graphics     map[uint64]*richGraphic
 	order2       []uint64 // insertion order for graphics, for eviction
-	ready        int      // graphics whose bitmap is ready
-	layoutGen    uint64   // changes whenever the projection input changes
+	inlineOrder  []uint64 // inline formula graphics, for apply/eviction
+	inlineByLine map[uint64][]uint64
+	inlineText   map[uint64]string
+	nextInline   uint64
+	ready        int    // graphic blocks whose bitmap is ready
+	layoutGen    uint64 // changes whenever the projection input changes
 	metrics      richMetrics
 	metricsValid bool
 	ink          [4]uint8
@@ -131,6 +143,9 @@ func (t *terminal) resetRich() {
 	t.rich.lastID, t.rich.lastText = 0, ""
 	t.rich.graphics = nil
 	t.rich.order2 = t.rich.order2[:0]
+	t.rich.inlineOrder = t.rich.inlineOrder[:0]
+	t.rich.inlineByLine = nil
+	t.rich.inlineText = nil
 	t.rich.ready = 0
 	t.rich.hasOpenBlock = false
 	t.rich.openBlockID = 0
@@ -154,6 +169,9 @@ func (t *terminal) observeLineComplete(line term.LineComplete) {
 	for _, result := range results {
 		if result.Block != nil {
 			t.observeRichBlock(line, result.Block)
+		}
+		for _, inline := range result.Inline {
+			t.startInlineGraphic(line, inline)
 		}
 		if result.Back == 0 && len(result.Spans) > 0 {
 			t.applyRichLine(line.ID, line.Text, result.Spans)
@@ -262,7 +280,7 @@ func logicalRowsText(rows []term.Row, maxBytes int) (string, []int, bool) {
 // row carries none. The returned pointer is scratch owned by the terminal and
 // valid until the next call.
 func (t *terminal) richRowDeco(row int, source term.Row, cols int) *richRowDeco {
-	if !t.rich.enabled || t.sync != nil || t.presentedAltScreen() || len(t.rich.lines) == 0 {
+	if !t.rich.enabled || t.sync != nil || t.presentedAltScreen() || len(t.rich.lines) == 0 && len(t.rich.inlineByLine) == 0 {
 		return nil
 	}
 	logical := t.presentedLogicalLine(row)
@@ -270,13 +288,23 @@ func (t *terminal) richRowDeco(row int, source term.Row, cols int) *richRowDeco 
 		logical = []term.Row{source}
 	}
 	lineID := source.ID
-	styled, ok := t.rich.lines[logical[0].ID]
-	if !ok {
+	headID := logical[0].ID
+	styled, hasStyled := t.rich.lines[headID]
+	inlineIDs := t.rich.inlineByLine[headID]
+	if !hasStyled && len(inlineIDs) == 0 {
 		return nil
 	}
 	text, starts, ok := logicalRowsText(logical, 16<<10)
-	if !ok || text != styled.text {
+	if !ok {
 		return nil
+	}
+	if hasStyled && text != styled.text {
+		return nil
+	}
+	if len(inlineIDs) > 0 {
+		if stored, ok := t.rich.inlineText[headID]; ok && stored != text {
+			return nil
+		}
 	}
 	rowIndex := -1
 	for index := range logical {
@@ -291,6 +319,22 @@ func (t *terminal) richRowDeco(row int, source term.Row, cols int) *richRowDeco 
 	rowStart, rowEnd := starts[rowIndex], starts[rowIndex+1]
 	deco := &t.rich.deco
 	deco.background = richBGNone
+	deco.inline = deco.inline[:0]
+	type pendingInline struct {
+		from, to int
+		graphic  *richGraphic
+		startCol int
+	}
+	var pending []pendingInline
+	if len(inlineIDs) > 0 {
+		for _, graphicID := range inlineIDs {
+			graphic := t.rich.graphics[graphicID]
+			if graphic == nil || graphic.state != richGraphicReady || graphic.toByte <= rowStart || graphic.fromByte >= rowEnd {
+				continue
+			}
+			pending = append(pending, pendingInline{from: max(graphic.fromByte, rowStart), to: min(graphic.toByte, rowEnd), graphic: graphic, startCol: -1})
+		}
+	}
 	reserve := cols
 	if cap(t.rich.decocells) < reserve {
 		t.rich.decocells = make([]richCell, reserve)
@@ -319,6 +363,17 @@ func (t *terminal) richRowDeco(row int, source term.Row, cols int) *richRowDeco 
 	marks := cellsRow.Marks
 	markIndex := 0
 	apply := func(col, width, from, to int) {
+		hidden := false
+		for index := range pending {
+			entry := &pending[index]
+			if entry.to <= from || entry.from >= to {
+				continue
+			}
+			hidden = true
+			if entry.startCol < 0 {
+				entry.startCol = col
+			}
+		}
 		var style richtext.Style
 		level := uint8(0)
 		for _, span := range styled.spans {
@@ -329,6 +384,12 @@ func (t *terminal) richRowDeco(row int, source term.Row, cols int) *richRowDeco 
 			if span.Level > 0 && uint8(span.Level) > level {
 				level = uint8(span.Level)
 			}
+		}
+		if hidden {
+			for c := col; c < col+width && c < cols; c++ {
+				deco.cells[c] = richCell{style: style, level: level, hidden: true}
+			}
+			return
 		}
 		if style == 0 {
 			return
@@ -374,13 +435,24 @@ func (t *terminal) richRowDeco(row int, source term.Row, cols int) *richRowDeco 
 		}
 		apply(x, width, from, offset)
 	}
+	for _, entry := range pending {
+		if entry.startCol > 0 || (entry.startCol == 0 && entry.graphic != nil) {
+			if entry.startCol >= 0 {
+				deco.inline = append(deco.inline, richInlineDraw{col: entry.startCol, graphic: entry.graphic})
+			}
+		}
+	}
 	hash := fnv.New64a()
-	var buf [4]byte
+	var buf [5]byte
 	for _, cell := range deco.cells {
 		buf[0] = byte(cell.style)
 		buf[1] = byte(cell.style >> 8)
 		buf[2] = cell.level
 		buf[3] = deco.background
+		buf[4] = 0
+		if cell.hidden {
+			buf[4] = 1
+		}
 		hash.Write(buf[:])
 	}
 	deco.hash = hash.Sum64()

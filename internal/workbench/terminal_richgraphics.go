@@ -38,6 +38,7 @@ type richRenderResult struct {
 	bitmap  richtext.Bitmap
 	err     error
 	scale   float32 // bitmap pixels per logical pixel
+	depth   float32 // logical pixels of the image below the text baseline
 	metrics richMetrics
 	ink     [4]uint8
 	dark    bool
@@ -63,6 +64,12 @@ type richGraphic struct {
 	ink          [4]uint8
 	dark         bool
 	result       chan richRenderResult
+	// Inline formula fields: anchored to the logical line key and byte range.
+	inline   bool
+	lineKey  uint64
+	fromByte int
+	toByte   int
+	depth    float32
 }
 
 // setRichWake installs the callback that asks for a frame once a render finishes.
@@ -71,6 +78,9 @@ func (t *terminal) setRichWake(wake func()) { t.rich.wake = wake }
 // observeRichBlock tracks a rich block's opening and creates its graphic when
 // the block closes.
 func (t *terminal) observeRichBlock(line term.LineComplete, block *richtext.Block) {
+	if t.rich.graphics == nil {
+		t.rich.graphics = make(map[uint64]*richGraphic)
+	}
 	if block.Open && !block.Closed {
 		t.rich.openBlockID, t.rich.openKind = block.ID, block.Kind
 		t.rich.openLogical, t.rich.openFirstLine = line.Logical, line.FirstLine
@@ -79,9 +89,6 @@ func (t *terminal) observeRichBlock(line term.LineComplete, block *richtext.Bloc
 	}
 	if !block.Closed {
 		return
-	}
-	if t.rich.graphics == nil {
-		t.rich.graphics = make(map[uint64]*richGraphic)
 	}
 	graphic := &richGraphic{id: block.ID, kind: block.Kind, source: block.Source}
 	if t.rich.hasOpenBlock && t.rich.openBlockID == block.ID {
@@ -112,6 +119,53 @@ func (t *terminal) observeRichBlock(line term.LineComplete, block *richtext.Bloc
 	t.rich.layoutGen++
 }
 
+// startInlineGraphic starts rendering one inline math expression on a line.
+func (t *terminal) startInlineGraphic(line term.LineComplete, inline richtext.InlineMath) {
+	if t.rich.graphics == nil {
+		t.rich.graphics = make(map[uint64]*richGraphic)
+	}
+	if t.rich.inlineByLine == nil {
+		t.rich.inlineByLine = make(map[uint64][]uint64)
+	}
+	if t.rich.inlineText == nil {
+		t.rich.inlineText = make(map[uint64]string)
+	}
+	t.rich.inlineText[line.ID] = line.Text
+	t.rich.nextInline++
+	id := uint64(1)<<62 | t.rich.nextInline
+	graphic := &richGraphic{
+		id: id, kind: richtext.BlockMath, source: inline.Source, inline: true,
+		lineKey: line.ID, fromByte: inline.From, toByte: inline.To,
+		startLogical: line.Logical, endLogical: line.Logical,
+		startLine: line.FirstLine, endLine: line.LastLine,
+	}
+	t.rich.graphics[id] = graphic
+	t.rich.inlineOrder = append(t.rich.inlineOrder, id)
+	t.rich.inlineByLine[line.ID] = append(t.rich.inlineByLine[line.ID], id)
+	for len(t.rich.inlineOrder) > maxRichGraphics*2 {
+		drop := t.rich.inlineOrder[0]
+		t.rich.inlineOrder = append(t.rich.inlineOrder[:0], t.rich.inlineOrder[1:]...)
+		if old, ok := t.rich.graphics[drop]; ok {
+			delete(t.rich.graphics, drop)
+			for key, ids := range t.rich.inlineByLine {
+				filtered := ids[:0]
+				for _, candidate := range ids {
+					if candidate != drop {
+						filtered = append(filtered, candidate)
+					}
+				}
+				if len(filtered) == 0 {
+					delete(t.rich.inlineByLine, key)
+				} else {
+					t.rich.inlineByLine[key] = filtered
+				}
+				_ = old
+			}
+		}
+	}
+	t.rich.layoutGen++
+}
+
 // prepareRichGraphics applies finished renders, picks up new metrics and ink,
 // and starts any render that is due. It runs on the window thread once a frame.
 func (t *terminal) prepareRichGraphics(metrics richMetrics, ink [4]uint8, dark bool) {
@@ -119,7 +173,10 @@ func (t *terminal) prepareRichGraphics(metrics richMetrics, ink [4]uint8, dark b
 		return
 	}
 	changed := false
-	for _, id := range t.rich.order2 {
+	allIDs := make([]uint64, 0, len(t.rich.order2)+len(t.rich.inlineOrder))
+	allIDs = append(allIDs, t.rich.order2...)
+	allIDs = append(allIDs, t.rich.inlineOrder...)
+	for _, id := range allIDs {
 		graphic := t.rich.graphics[id]
 		if graphic == nil {
 			continue
@@ -134,12 +191,15 @@ func (t *terminal) prepareRichGraphics(metrics richMetrics, ink [4]uint8, dark b
 				} else {
 					graphic.bitmap = result.bitmap
 					graphic.scale = result.scale
+					graphic.depth = result.depth
 					if result.scale > 0 {
 						graphic.displayW = float32(result.bitmap.Width) / result.scale
 						graphic.displayH = float32(result.bitmap.Height) / result.scale
 					}
 					graphic.state = richGraphicReady
-					t.rich.ready++
+					if !graphic.inline {
+						t.rich.ready++
+					}
 					changed = true
 				}
 			default:
@@ -150,12 +210,12 @@ func (t *terminal) prepareRichGraphics(metrics richMetrics, ink [4]uint8, dark b
 		t.rich.metrics, t.rich.metricsValid = metrics, true
 		t.rich.ink, t.rich.dark, t.rich.paletteSet = ink, dark, true
 		t.rich.layoutGen++
-		for _, id := range t.rich.order2 {
+		for _, id := range allIDs {
 			graphic := t.rich.graphics[id]
 			if graphic == nil {
 				continue
 			}
-			if graphic.state == richGraphicReady {
+			if graphic.state == richGraphicReady && !graphic.inline {
 				t.rich.ready--
 			}
 			if graphic.state != richGraphicFailed || graphic.metrics != metrics || graphic.ink != ink || graphic.dark != dark {
@@ -165,7 +225,7 @@ func (t *terminal) prepareRichGraphics(metrics richMetrics, ink [4]uint8, dark b
 		changed = true
 	}
 	if t.rich.metricsValid {
-		for _, id := range t.rich.order2 {
+		for _, id := range allIDs {
 			graphic := t.rich.graphics[id]
 			if graphic != nil && graphic.state == richGraphicPending {
 				t.startRichRender(graphic)
@@ -184,10 +244,10 @@ func (t *terminal) startRichRender(graphic *richGraphic) {
 	graphic.metrics, graphic.ink, graphic.dark = metrics, ink, dark
 	result := make(chan richRenderResult, 1)
 	graphic.result = result
-	source, kind := graphic.source, graphic.kind
+	source, kind, inline := graphic.source, graphic.kind, graphic.inline
 	wake := t.rich.wake
 	go func() {
-		computed := renderRichGraphic(source, kind, metrics, ink, dark)
+		computed := renderRichGraphic(source, kind, inline, metrics, ink, dark)
 		result <- computed
 		if wake != nil {
 			wake()
@@ -195,7 +255,7 @@ func (t *terminal) startRichRender(graphic *richGraphic) {
 	}()
 }
 
-func renderRichGraphic(source string, kind richtext.BlockKind, metrics richMetrics, ink [4]uint8, dark bool) richRenderResult {
+func renderRichGraphic(source string, kind richtext.BlockKind, inline bool, metrics richMetrics, ink [4]uint8, dark bool) richRenderResult {
 	const renderScale = float32(2)
 	result := richRenderResult{scale: renderScale, metrics: metrics, ink: ink, dark: dark}
 	switch kind {
@@ -212,15 +272,23 @@ func renderRichGraphic(source string, kind richtext.BlockKind, metrics richMetri
 		result.bitmap = bitmap
 	case richtext.BlockMath:
 		em := float64(metrics.cellH) * 1.12
+		padding := float64(metrics.cellH) * 0.15
+		if inline {
+			em = float64(metrics.cellH) * 0.95
+			padding = float64(metrics.cellH) * 0.05
+		}
 		if em <= 0 {
 			em = 18
 		}
 		bitmap, err := richtextmath.Render(source, richtextmath.Options{
-			FontSize: em, Padding: float64(metrics.cellH) * 0.15, Scale: float64(renderScale), Color: ink,
+			FontSize: em, Padding: padding, Scale: float64(renderScale), Inline: inline, Color: ink,
 		})
 		if err != nil {
 			result.err = err
 			return result
+		}
+		if _, _, depth, sizeErr := richtextmath.Size(source, inline); sizeErr == nil {
+			result.depth = float32(depth * em)
 		}
 		result.bitmap = bitmap
 	default:
