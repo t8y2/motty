@@ -33,3 +33,15 @@ func TestFormatXMLReportsInvalidDocument(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatXMLAcceptsDecodedNonUTF8Declaration(t *testing.T) {
+	for _, encoding := range []string{"ISO-8859-1", "GBK", "UTF-16"} {
+		declaration := `<?xml version="1.0" encoding="` + encoding + `"?>`
+		src := declaration + `<root><item>café 中文</item></root>`
+		want := declaration + "\n<root>\n  <item>café 中文</item>\n</root>\n"
+		got, err := Format(DetectKind("xml"), src, 2)
+		if err != nil || got != want {
+			t.Fatalf("Format(%s) = %q, %v, want %q", encoding, got, err, want)
+		}
+	}
+}

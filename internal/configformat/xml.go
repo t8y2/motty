@@ -14,7 +14,12 @@ func formatXML(src string, indentWidth int) (string, error) {
 	if strings.TrimSpace(src) == "" {
 		return src, nil
 	}
+	// The editor decodes files into UTF-8 before formatting, while an XML
+	// declaration keeps the file's original encoding; accept it as decoded.
 	decoder := xml.NewDecoder(strings.NewReader(src))
+	decoder.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) {
+		return input, nil
+	}
 	fail := func(message string) (string, error) {
 		line, column := decoder.InputPos()
 		return "", &FormatError{Line: line, Column: column, Message: message}
