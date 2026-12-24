@@ -431,6 +431,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsGeneral, m.SettingsSecWorkspace, m.SettingsSecWorkspace, "")
 	row(settingsGeneral, m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanesDescription)
 	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
+	row(settingsGeneral, m.SettingsRDPConfirmFiles, m.SettingsRDPConfirmFilesDescription)
 	if state.options.D3D11Renderer {
 		rowSearch(settingsGeneral, m.SettingsD3D11Memory, m.SettingsD3D11MemoryDescription, "graphics GPU memory")
 	}

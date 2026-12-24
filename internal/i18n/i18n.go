@@ -330,6 +330,8 @@ type Messages struct {
 	SettingsOutputAlerts                      string
 	SettingsFileRenameOnClick                 string
 	SettingsFileRenameOnClickDescription      string
+	SettingsRDPConfirmFiles                   string
+	SettingsRDPConfirmFilesDescription        string
 	SettingsOutputAlertsDescription           string
 	SettingsTabOrientation                    string
 	SettingsHorizontalTabWidth                string

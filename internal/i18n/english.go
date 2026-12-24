@@ -461,6 +461,8 @@ var EnglishMessages = Messages{
 	SettingsOutputAlerts:                      "Background terminal output alerts",
 	SettingsFileRenameOnClick:                 "Confirm file renames when clicking elsewhere",
 	SettingsFileRenameOnClickDescription:      "In the file list, press Enter or click outside the name field to save. Esc cancels.",
+	SettingsRDPConfirmFiles:                   "Ask before receiving files from RDP",
+	SettingsRDPConfirmFilesDescription:        "When you copy files in a remote desktop, choose Receive before downloading them or replacing the local clipboard.",
 	SettingsOutputAlertsDescription:           "Color tab titles for unseen output: blue while receiving, green when quiet, yellow on a reported command failure.",
 	SettingsTabOrientation:                    "Tab orientation",
 	SettingsHorizontalTabWidth:                "Horizontal tab maximum width",

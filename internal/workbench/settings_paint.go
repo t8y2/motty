@@ -708,6 +708,7 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 		page.group(messages.SettingsSecWorkspace, func() {
 			state.paintWorkspacePanesSetting(page)
 			page.toggleRow(messages.SettingsFileRenameOnClick, messages.SettingsFileRenameOnClickDescription, state.sftpRenameOnClick, hitSettingsSFTPRenameOnClick)
+			page.toggleRow(messages.SettingsRDPConfirmFiles, messages.SettingsRDPConfirmFilesDescription, state.rdpConfirmFiles, hitSettingsRDPConfirmFiles)
 			if state.options.D3D11Renderer {
 				page.toggleRow(messages.SettingsD3D11Memory, messages.SettingsD3D11MemoryDescription, state.d3d11LowMemoryUploads, hitD3D11LowMemoryUploads)
 			}

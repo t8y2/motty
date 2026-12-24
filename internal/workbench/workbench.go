@@ -676,6 +676,7 @@ type State struct {
 	terminalOnly     bool
 	appNavigation    appNavigationState
 	rdpFloatingHosts bool
+	rdpConfirmFiles  bool
 	// elevated is set for the window of an elevated copy of the program, and
 	// elevatedShell is the shell its first terminal still has to start (elevated.go).
 	elevated           bool

@@ -18,6 +18,8 @@ import (
 	"motty/internal/desktop"
 )
 
+var hitSettingsRDPConfirmFiles = tree.ID(settingsHits, "rdp-confirm-files")
+
 // Files go from this computer to a remote desktop through the remote clipboard:
 // the user copies files here (or drops them on the picture) and pastes them in
 // the remote system, which then reads them from this computer (RDP's clipboard
@@ -434,9 +436,12 @@ func (state *State) receiveDesktopFiles(view *desktopView, files desktop.Receive
 	state.status = text
 }
 
-// clipboardFilePromises reports whether the system clipboard can hold files
-// whose content is read when the user pastes them.
-func (state *State) clipboardFilePromises() bool {
+// A promise changes the local clipboard immediately. When confirmation is
+// required, use the same receive and focus checks as a manual download.
+func (state *State) clipboardFilePromises(view *desktopView) bool {
+	if state.rdpConfirmFiles && view.isRDP() {
+		return false
+	}
 	if state.options.ClipboardFilePromises != nil {
 		return state.options.ClipboardFilePromises()
 	}
@@ -485,12 +490,12 @@ func (state *State) pumpDesktopFileList(view *desktopView, lister desktop.FileLi
 		lister.ReleaseRemoteFileList(list.Version)
 		return
 	}
-	if state.clipboardFilePromises() {
+	if state.clipboardFilePromises(view) {
 		state.promiseDesktopFiles(view, lister, list)
 		return
 	}
 	pending := summarizeRemoteFiles(list)
-	if pending.sizeKnown && pending.bytes <= autoReceiveBytes {
+	if !(state.rdpConfirmFiles && view.isRDP()) && pending.sizeKnown && pending.bytes <= autoReceiveBytes {
 		state.downloadDesktopFiles(view, lister, list.Version)
 		return
 	}
