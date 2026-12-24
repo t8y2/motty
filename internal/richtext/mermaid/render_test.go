@@ -60,3 +60,31 @@ func TestCommonDiagramsRenderTransparent(t *testing.T) {
 		}
 	}
 }
+
+func TestChineseLabelsUseFallbackFont(t *testing.T) {
+	faces := loadDiagramFaces()
+	if faces.fallback.font == nil {
+		t.Skip("no system CJK font available")
+	}
+	if !faces.fallback.hasGlyph('中') {
+		t.Fatal("fallback font lacks 中")
+	}
+	style := diagramTextStyle{regular: faces.regular.font, bold: faces.bold.font, fallback: faces.fallback.font}
+	runs := diagramRuns("开始 A", style)
+	if len(runs) < 2 {
+		t.Fatalf("expected runs split between CJK and Latin, got %d", len(runs))
+	}
+	if runs[0].face != faces.fallback.font {
+		t.Fatal("Chinese run did not use the fallback font")
+	}
+}
+
+func TestChineseDiagramRenders(t *testing.T) {
+	bitmap, err := Render("flowchart TD\n  A[开始] --> B[结束]", Options{Scale: 2, Theme: ThemeDark})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bitmap.Width <= 0 || bitmap.Height <= 0 || bitmap.Pix[3] != 0 {
+		t.Fatalf("bad bitmap %dx%d alpha %d", bitmap.Width, bitmap.Height, bitmap.Pix[3])
+	}
+}

@@ -281,13 +281,12 @@ func renderRichGraphic(source string, kind richtext.BlockKind, inline bool, metr
 		}
 		result.bitmap = bitmap
 	case richtext.BlockMath:
-		// Display formulas are set noticeably larger than body text: KaTeX
-		// shrinks fractions and scripts twice over, so an em near the cell
-		// height leaves the inner symbols unreadably small and thin.
-		em := float64(metrics.cellH) * 2.2
-		padding := float64(metrics.cellH) * 0.25
+		// Display formulas are set larger than body text: fractions and nested
+		// scripts shrink to 70% twice, so a little extra em keeps them legible.
+		em := float64(metrics.cellH) * 1.75
+		padding := float64(metrics.cellH) * 0.2
 		if inline {
-			em = float64(metrics.cellH) * 1.15
+			em = float64(metrics.cellH) * 1.1
 			padding = float64(metrics.cellH) * 0.08
 		}
 		if em <= 0 {

@@ -17,6 +17,7 @@ require (
 	github.com/pkg/sftp v1.13.11
 	github.com/refraction-networking/utls v1.8.2
 	github.com/shibukawa/hwmediacodec v0.6.0
+	github.com/tdewolff/canvas v0.0.0-20260406091912-5d4f7059846e
 	github.com/vivaui/viva v0.0.0
 	github.com/zkrebbekx/go-mermaid v0.4.3
 	golang.org/x/crypto v0.59.0
@@ -53,7 +54,6 @@ require (
 	github.com/srwiley/oksvg v0.1.0 // indirect
 	github.com/srwiley/rasterx v0.0.0-20261128041338-3ef3aeed05cd // indirect
 	github.com/srwiley/scanx v0.0.0-20190309010443-e94503791388 // indirect
-	github.com/tdewolff/canvas v0.0.0-20260406091912-5d4f7059846e // indirect
 	github.com/tdewolff/font v0.0.0-20260314002930-9f995dac393e // indirect
 	github.com/tdewolff/minify/v2 v2.24.11 // indirect
 	github.com/tdewolff/parse/v2 v2.8.11 // indirect

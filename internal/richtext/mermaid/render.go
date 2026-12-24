@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"image"
+	"image/draw"
 	"image/png"
 
 	"motty/internal/richtext"
@@ -56,7 +58,14 @@ func Render(source string, opts Options) (bitmap richtext.Bitmap, err error) {
 	default:
 		options = append(options, gmermaid.WithTheme(gmermaid.Default))
 	}
-	data, err := raster.PNG(source, scale, options...)
+	svg, err := gmermaid.Render(source, options...)
+	if err != nil {
+		return richtext.Bitmap{}, fmt.Errorf("mermaid: render: %w", err)
+	}
+	// Rasterize the paths and shapes with the labels removed, then draw the
+	// labels here with a CJK-capable fallback font.
+	textless := stripSVGText(string(svg))
+	data, err := raster.RasterizeSVG([]byte(textless), scale)
 	if err != nil {
 		return richtext.Bitmap{}, fmt.Errorf("mermaid: render: %w", err)
 	}
@@ -64,5 +73,16 @@ func Render(source string, opts Options) (bitmap richtext.Bitmap, err error) {
 	if err != nil {
 		return richtext.Bitmap{}, fmt.Errorf("mermaid: decode: %w", err)
 	}
-	return richtext.BitmapFromImage(decoded)
+	canvas := image.NewRGBA(decoded.Bounds())
+	draw.Draw(canvas, canvas.Bounds(), decoded, decoded.Bounds().Min, draw.Src)
+	drawDiagramText(canvas, string(svg), scale, diagramRootFontSize(string(svg)))
+	var out bytes.Buffer
+	if err := png.Encode(&out, canvas); err != nil {
+		return richtext.Bitmap{}, fmt.Errorf("mermaid: encode: %w", err)
+	}
+	final, err := png.Decode(bytes.NewReader(out.Bytes()))
+	if err != nil {
+		return richtext.Bitmap{}, fmt.Errorf("mermaid: decode: %w", err)
+	}
+	return richtext.BitmapFromImage(final)
 }

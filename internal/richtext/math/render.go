@@ -13,7 +13,6 @@ import (
 	"github.com/luo-studio/go-tex/tex/layout"
 	"github.com/luo-studio/go-tex/tex/mathstyle"
 	"github.com/luo-studio/go-tex/tex/parser"
-	texrender "github.com/luo-studio/go-tex/tex/render"
 )
 
 // Options configure one rendering.
@@ -68,15 +67,11 @@ func Render(expr string, opts Options) (bitmap richtext.Bitmap, err error) {
 	if fontSize <= 0 {
 		fontSize = DefaultOptions().FontSize
 	}
-	var buf bytes.Buffer
-	if err := texrender.PNGTo(&buf, list,
-		texrender.WithFontSize(fontSize),
-		texrender.WithPadding(opts.Padding),
-		texrender.WithScale(scale),
-	); err != nil {
+	data, err := renderDisplayList(list, Options{FontSize: fontSize, Padding: opts.Padding, Scale: scale})
+	if err != nil {
 		return richtext.Bitmap{}, fmt.Errorf("math: render: %w", err)
 	}
-	source, err := png.Decode(bytes.NewReader(buf.Bytes()))
+	source, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
 		return richtext.Bitmap{}, fmt.Errorf("math: decode: %w", err)
 	}

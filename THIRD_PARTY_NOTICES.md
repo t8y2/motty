@@ -75,4 +75,7 @@ Mermaid diagrams are rendered by
 Krebbekx, licensed under the MIT License. Its `raster` package uses
 [github.com/srwiley/oksvg](https://github.com/srwiley/oksvg) and
 [github.com/srwiley/rasterx](https://github.com/srwiley/rasterx) (BSD 3-Clause
-and BSD 2-Clause respectively) and the Arimo font (Apache License 2.0).
+and BSD 2-Clause respectively) and embeds the Arimo font, Copyright 2026 The
+Arimo Project Authors, licensed under the SIL Open Font License 1.1 (a copy is
+kept at `internal/richtext/mermaid/fonts/OFL.txt`; the embedded font files
+there are copied from go-mermaid's raster package).

@@ -73,3 +73,32 @@ func TestSizeMatchesExpressionShape(t *testing.T) {
 		t.Fatalf("size = %g x %g depth %g", width, height, depth)
 	}
 }
+
+func TestGlyphsFillTheirEm(t *testing.T) {
+	// A capital at size 40 is about 0.7em tall; the broken canvasr pipeline
+	// drew it at 0.35 of that (tiny, thin, with wide gaps between letters).
+	bitmap, err := Render("A", Options{FontSize: 40, Padding: 2, Scale: 1, Color: [4]uint8{255, 255, 255, 255}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, bottom := bitmap.Height, -1
+	for y := 0; y < bitmap.Height; y++ {
+		for x := 0; x < bitmap.Width; x++ {
+			if bitmap.Pix[(y*bitmap.Width+x)*4+3] > 32 {
+				if y < top {
+					top = y
+				}
+				if y > bottom {
+					bottom = y
+				}
+			}
+		}
+	}
+	if bottom < top {
+		t.Fatal("rendered no ink for A")
+	}
+	height := bottom - top + 1
+	if height < 20 || height > 32 {
+		t.Fatalf("glyph height = %d px at em 40, want about 22-28 (0.7em)", height)
+	}
+}
