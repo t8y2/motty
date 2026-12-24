@@ -49,6 +49,74 @@ func TestForwardTunnelKeepsTheJumpRouteOfItsHost(t *testing.T) {
 	}
 }
 
+// An AutoStart forward saved with the jump-routed host must not borrow a tab
+// (or start a forward) for the plain host at the same destination.
+func TestAutoStartForwardUsesTheHostItWasSavedWith(t *testing.T) {
+	plain := savedHost{ID: "plain", Label: "label-plain", Address: "10.0.0.10", User: "root", Port: 22}
+	routed := savedHost{ID: "routed", Label: "target-via-jump", Address: "10.0.0.10", User: "root", Port: 22}
+	jump := savedHost{ID: "jump", Label: "jump-20", Address: "192.168.1.20", User: "admin", Port: 22}
+	route := savedProxy{TargetID: "routed", JumpID: "jump", TargetAddress: "10.0.0.10", TargetUser: "root", TargetPort: 22,
+		JumpAddress: "192.168.1.20", JumpUser: "admin", JumpPort: 22}
+
+	newState := func(t *testing.T, dialed *[]sshconn.Config) (*State, Host, Host) {
+		t.Helper()
+		_, options := newWorld(t)
+		options.StatePath = filepath.Join(t.TempDir(), "state.json")
+		if err := saveState(options.StatePath, savedState{Hosts: []savedHost{plain, routed, jump}, Proxies: []savedProxy{route}}); err != nil {
+			t.Fatal(err)
+		}
+		options.Dial = func(config sshconn.Config) Connection {
+			*dialed = append(*dialed, config)
+			return &fakeConn{}
+		}
+		state := newTestState(t, options)
+		record := &forwardRecord{ID: 1, Label: "web", Mode: portforward.ModeLocal, AutoStart: true, HostLabel: routed.Label,
+			HostAddress: "10.0.0.10", HostUser: "root", HostPort: 22,
+			DestinationHost: "127.0.0.1", DestinationPort: 18080, LocalPort: freePort(t)}
+		state.forwards = append(state.forwards, *record)
+		hostByLabel := func(label string) Host {
+			for _, host := range state.hosts {
+				if host.Label == label {
+					return host
+				}
+			}
+			t.Fatalf("host %q was not restored", label)
+			return Host{}
+		}
+		return state, hostByLabel(plain.Label), hostByLabel(routed.Label)
+	}
+
+	t.Run("chosen host has a tab", func(t *testing.T) {
+		var dialed []sshconn.Config
+		state, plainHost, routedHost := newState(t, &dialed)
+		defer state.Close()
+		routedSession := Session{ID: 10, host: routedHost, phase: sshconn.PhaseConnected, conn: &fakeConn{}}
+		state.sessions = append(state.sessions, routedSession)
+		plainSession := &Session{ID: 11, host: plainHost, phase: sshconn.PhaseConnected, conn: &fakeConn{}}
+		state.startPendingForwards(plainSession)
+		if got := state.forwards[0]; got.runner == nil || got.sessionID != routedSession.ID {
+			t.Fatalf("auto-start forward = %+v, want started over routed session %d", got, routedSession.ID)
+		}
+		if len(dialed) != 0 {
+			t.Fatalf("auto-start forward dialed %d extra connections, want 0", len(dialed))
+		}
+	})
+
+	t.Run("chosen host has no tab", func(t *testing.T) {
+		var dialed []sshconn.Config
+		state, plainHost, _ := newState(t, &dialed)
+		defer state.Close()
+		plainSession := &Session{ID: 11, host: plainHost, phase: sshconn.PhaseConnected, conn: &fakeConn{}}
+		state.startPendingForwards(plainSession)
+		if got := state.forwards[0]; got.runner != nil || got.sessionID == plainSession.ID {
+			t.Fatalf("auto-start forward used the plain host's tab: %+v", got)
+		}
+		if len(dialed) != 1 || len(dialed[0].ProxyJumps) != 1 || dialed[0].ProxyJumps[0].Host != jump.Address {
+			t.Fatalf("dialed %+v, want one connection through jump %s", dialed, jump.Address)
+		}
+	})
+}
+
 // Agents are authorized for the host a forward actually dials, and refused when
 // the saved destination could also mean a host that is closed to them.
 func TestForwardAgentAccessFollowsTheDialedHost(t *testing.T) {

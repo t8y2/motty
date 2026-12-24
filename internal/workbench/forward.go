@@ -1064,7 +1064,17 @@ func (state *State) startPendingForwards(session *Session) {
 		// tab that connects to it; one already running or waiting is left alone.
 		if forward.AutoStart && forward.matchesHost(session.host) &&
 			forward.runner == nil && !forward.pending && !forward.starting {
-			state.startForward(forward, session)
+			host, ok := state.forwardHost(*forward)
+			if !ok {
+				continue
+			}
+			if host.ID == session.host.ID {
+				state.startForward(forward, session)
+				continue
+			}
+			// The tab shares this host's destination but not its route: start
+			// through the saved host's own tab or tunnel, never this one.
+			state.beginForwardStart(forward)
 		}
 	}
 }
