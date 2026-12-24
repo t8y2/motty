@@ -4410,6 +4410,8 @@ var englishDesktop = DesktopMessages{
 	SPICEPlaintext:            "The SPICE session is not encrypted: the screen, clipboard and keyboard input cross the network in the clear. Enable TLS or connect through SSH.",
 	TipCapture:                "The keyboard goes to the remote desktop. Click to keep it in Motty (%s)",
 	TipRelease:                "The keyboard stays in Motty. Click to send it to the remote desktop (%s)",
+	CaptureOwnerDesktop:       "Keyboard: desktop",
+	CaptureOwnerMotty:         "Keyboard: Motty",
 	AIControlling:             "AI is using this desktop",
 	AIStop:                    "Stop",
 	Fit:                       "Fit",

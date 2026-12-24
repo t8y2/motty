@@ -4410,6 +4410,8 @@ var chineseDesktop = DesktopMessages{
 	SPICEPlaintext:            "SPICE 会话未加密：屏幕、剪贴板和键盘输入都以明文经过网络。请启用 TLS 或通过 SSH 连接。",
 	TipCapture:                "键盘现在交给远程桌面。点击改为留在 Motty（%s）",
 	TipRelease:                "键盘现在留在 Motty。点击交给远程桌面（%s）",
+	CaptureOwnerDesktop:       "键盘：远程桌面",
+	CaptureOwnerMotty:         "键盘：Motty",
 	AIControlling:             "AI 正在操作此桌面",
 	AIStop:                    "停止",
 	Fit:                       "适应",

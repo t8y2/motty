@@ -4409,6 +4409,8 @@ var traditionalDesktop = DesktopMessages{
 	SPICEPlaintext:            "SPICE 工作階段未加密：螢幕、剪貼簿和鍵盤輸入都以明文經過網路。請啟用 TLS 或透過 SSH 連線。",
 	TipCapture:                "鍵盤現在交給遠端桌面。點選改為留在 Motty（%s）",
 	TipRelease:                "鍵盤現在留在 Motty。點選交給遠端桌面（%s）",
+	CaptureOwnerDesktop:       "鍵盤：遠端桌面",
+	CaptureOwnerMotty:         "鍵盤：Motty",
 	AIControlling:             "AI 正在操作此桌面",
 	AIStop:                    "停止",
 	Fit:                       "適應",
