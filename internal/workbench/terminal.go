@@ -801,6 +801,7 @@ func (state *State) hostAdvertisesSixel(host Host) bool {
 }
 
 func (state *State) configureTerminal(session *Session) {
+	state.connectSafetyTerminal(session.term)
 	session.term.screen.SetAdvertiseSixel(state.hostAdvertisesSixel(session.host))
 	session.outputAlert.commandRunning = false
 	session.outputAlert.completionKnown = false

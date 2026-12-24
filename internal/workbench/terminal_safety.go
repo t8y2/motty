@@ -24,6 +24,7 @@ var (
 )
 
 type commandSafetyPending struct {
+	pasteLine bool
 	afterSend func()
 	sessionID uint32
 	owner     *terminal
@@ -45,6 +46,7 @@ type commandSafetyUI struct {
 }
 
 func (state *State) clearCommandSafety() {
+	if p := state.commandSafety.pending; p.pasteLine { state.cancelPasteQueue(p.owner) }
 	state.commandSafety.pending = commandSafetyPending{}
 	state.commandSafety.armed = false
 	state.commandSafety.phrase = ""
@@ -85,7 +87,7 @@ func (state *State) sessionForTerminal(owner *terminal) (*Session, bool) {
 }
 
 func (state *State) safetyOn(session *Session) bool {
-	return session != nil && session.term != nil && !session.isLocal() && session.host.Protocol == protocolSSH && state.options.CommandSafety != nil && state.options.CommandSafety(session.host.Label)
+	return !state.commandSafetyOff && session != nil && session.term != nil && !session.isLocal() && session.host.Protocol == protocolSSH && state.options.CommandSafety != nil && state.options.CommandSafety(session.host.Label)
 }
 
 func (state *State) shellSafetyGateFor(t *terminal, input injectionInput) bool {
@@ -215,12 +217,7 @@ func (state *State) prepareShellWrite(session *Session, t *terminal, input injec
 	// For an Enter, complete the candidate from
 	// the screen; never use replaced context. Normal literal command events
 	// already include every byte they will submit.
-	if len(prior)+len(command) <= 16384 {
-		if prior != "" { command = prior + command }
-	}
-	if len(command) > 16384 {
-		return false
-	}
+	command = prior + command
 	review := state.shellSafetyReview(session, command, prior, true)
 	submission := commandsafety.Review{}
 	for _, f := range review.Findings {
@@ -293,6 +290,9 @@ func (state *State) commandSafetySession() *Session {
 }
 
 func (state *State) confirmCommandSafety(id gfx.ID) {
+	if id != hitSafetySend && id != hitSafetyEdit && id != hitSafetyClose {
+		return
+	}
 	session := state.commandSafetySession()
 	if id != hitSafetySend || session == nil || !state.commandSafetyStillBound(state.commandSafety.pending.owner) {
 		if state.modal == modalCommandSafety {
@@ -304,6 +304,7 @@ func (state *State) confirmCommandSafety(id gfx.ID) {
 		return
 	}
 	pending := state.commandSafety.pending
+	state.commandSafety.pending.pasteLine = false
 	state.clearCommandSafety()
 	state.closeModal()
 	state.modalGeneration++
@@ -312,7 +313,12 @@ func (state *State) confirmCommandSafety(id gfx.ID) {
 	pending.owner.approvalBytes = append([]byte(nil), pending.input.bytes...)
 	pending.input.approved = true
 	pending.input.approvalToken = state.commandSafetyToken
+	if pending.pasteLine { pending.owner.pasteQueue.writing = true }
 	accepted := pending.owner.deliverLogicalInput(pending.input, false)
+	if pending.pasteLine {
+		pending.owner.pasteQueue.writing = false
+		if accepted && pending.owner.pasteQueue.active { state.finishPasteLine(pending.owner, state.now()) } else { state.cancelPasteQueue(pending.owner) }
+	}
 	pending.owner.approvalToken = 0
 	pending.owner.approvalBytes = nil
 	if !accepted {

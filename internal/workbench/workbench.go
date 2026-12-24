@@ -1335,6 +1335,7 @@ type State struct {
 	commandSafetyMatcher commandsafety.Rules
 	commandSafetyEdit commandSafetyRuleEdit
 	commandSafetyExpanded bool
+	commandSafetyOff bool
 	// terminalSixelCompatMode hides Sixel from hosts that do not override it
 	// with their own SixelMode. It is off by default.
 	terminalSixelCompatMode bool

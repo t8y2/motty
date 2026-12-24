@@ -584,7 +584,13 @@ func (input injectionInput) equal(other injectionInput) bool {
 }
 
 func (t *terminal) shellWriteEligible(input injectionInput) bool {
-	return t.shell != nil && input.typing && !input.unknown && !input.verbatim && len(input.logical) > 0 && !t.ended && !t.transferHoldsInput && !t.injection.holding() && !t.loginPassword.open
+	return t.shell != nil && input.typing && !input.unknown && (!input.verbatim || input.literalReturn()) && len(input.logical) > 0 && !t.ended && !t.transferHoldsInput && !t.injection.holding() && !t.loginPassword.open
+}
+
+// Modified Enter and legacy Ctrl+J/M may be sent verbatim, but a literal
+// CR/LF still submits the current shell editor buffer.
+func (input injectionInput) literalReturn() bool {
+	return bytes.Equal(input.bytes, input.logical) && (bytes.Equal(input.logical, []byte("\r")) || bytes.Equal(input.logical, []byte("\n")) || bytes.Equal(input.logical, []byte("\r\n")))
 }
 
 // routeShellInput is the ordinary keyboard entry to the shell. It calls
@@ -607,7 +613,7 @@ func routeShellInput(t *terminal, input injectionInput) bool {
 func (t *terminal) consumeApproval(input injectionInput) bool {
 	if t.approvalToken == 0 || input.approvalToken != t.approvalToken { return false }
 	t.approvalToken = 0
-	if input.unknown || input.verbatim || !input.typing || !bytes.Equal(input.bytes, t.approvalBytes) { return false }
+	if input.unknown || input.verbatim && !input.literalReturn() || !input.typing || !bytes.Equal(input.bytes, t.approvalBytes) { return false }
 	t.approvalBytes = nil
 	return true
 }

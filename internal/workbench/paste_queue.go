@@ -80,6 +80,7 @@ func (state *State) advancePasteQueue(session *Session, now time.Duration) {
 		return
 	}
 	q := &t.pasteQueue
+	if state.modal == modalCommandSafety { return }
 	if q.waitForPrompt {
 		if !state.canWaitForPastePrompt(session) || t.execInputSeq != q.inputSeq {
 			state.failPasteQueue(t)
@@ -107,9 +108,19 @@ func (state *State) sendPasteLine(session *Session, now time.Duration) bool {
 	}
 	q.writing = false
 	if !accepted {
+		if state.modal == modalCommandSafety && state.commandSafety.pending.owner == t {
+			state.commandSafety.pending.pasteLine = true
+			return false
+		}
 		state.failPasteQueue(t)
 		return false
 	}
+	state.finishPasteLine(t, now)
+	return true
+}
+
+func (state *State) finishPasteLine(t *terminal, now time.Duration) {
+	q := &t.pasteQueue
 	q.next++
 	if q.next >= len(q.lines) {
 		state.cancelPasteQueue(t)
@@ -123,7 +134,6 @@ func (state *State) sendPasteLine(session *Session, now time.Duration) bool {
 		}
 		q.due = now + q.gap
 	}
-	return true
 }
 
 // The verified prompt has acknowledged all prior input, including answers

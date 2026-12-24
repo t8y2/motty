@@ -591,6 +591,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.BgBlur, "")
 	safetyGroup := state.safetySetting("Dangerous command confirmation", "危险命令确认", "危險命令確認")
 	group(settingsTerminal, safetyGroup, safetyGroup, "")
+	row(settingsTerminal, state.safetyMasterLabel(), "")
 	row(settingsTerminal, state.safetySetting("Command rules", "命令规则", "命令規則"), "")
 	if state.commandSafetyExpanded {
 		row(settingsTerminal, state.safetySetting("Custom rules", "自定义规则", "自訂規則"), "")
