@@ -3482,7 +3482,7 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		t.noteAcceptedKey(event)
 		return handled
 	}
-	if event.Key == gfx.KeyEnter && event.Modifiers == 0 {
+	if event.Key == gfx.KeyEnter {
 		return state.terminalEnter(session, event)
 	}
 	var bytes []byte
@@ -3588,17 +3588,20 @@ func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.Event
 		if event.Release {
 			return t.sendKeyState(wire)
 		}
-		logical := wire
-		if win32 {
-			logical = term.Win32LogicalKey(event)
-		}
+		logical := []byte("\r")
 		if target == source {
 			result.Repaint = t.prepareTypedKey(logical)
 			if len(logical) > 0 {
 				state.completionFlushPendingCycle(source)
 			}
 		}
-		accepted := t.sendLogicalInput(wire, logical, true, true, len(logical) == 0, false)
+		// Review the semantic Return, but preserve the protocol packet (and
+		// the original line ending for modified Return) when writing it.
+		accepted := t.deliverLogicalInput(injectionInput{
+			bytes: wire, logical: logical, typing: true,
+			encoded: win32 || event.Modifiers != 0 || !bytes.Equal(wire, logical),
+			verbatim: event.Modifiers != 0,
+		}, true)
 		if accepted {
 			state.wakeTypingBehindProbe(target)
 		}

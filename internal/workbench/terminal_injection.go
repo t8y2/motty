@@ -493,7 +493,7 @@ func (t *terminal) shellWriteEligible(input injectionInput) bool {
 // Modified Enter and legacy Ctrl+J/M may be sent verbatim, but a literal
 // CR/LF still submits the current shell editor buffer.
 func (input injectionInput) literalReturn() bool {
-	return bytes.Equal(input.bytes, input.logical) && (bytes.Equal(input.logical, []byte("\r")) || bytes.Equal(input.logical, []byte("\n")) || bytes.Equal(input.logical, []byte("\r\n")))
+	return (input.encoded || bytes.Equal(input.bytes, input.logical)) && (bytes.Equal(input.logical, []byte("\r")) || bytes.Equal(input.logical, []byte("\n")) || bytes.Equal(input.logical, []byte("\r\n")))
 }
 
 // routeShellInput is the ordinary keyboard entry to the shell. It calls
