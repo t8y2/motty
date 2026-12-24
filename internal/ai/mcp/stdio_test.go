@@ -212,3 +212,62 @@ func TestHTTPServerDoesNotDeclareListChanged(t *testing.T) {
 		t.Fatalf("initialize = %s", reply)
 	}
 }
+
+func TestStdioReloadRefusesUnsupportedProtocol(t *testing.T) {
+	g := okGate(&fakeBackend{})
+	server, err := NewStdio(Config{Gate: func() gate.Gate { return g }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Reload.Resume = "unsupported"
+	var out strings.Builder
+	err = server.Serve(context.Background(), strings.NewReader(""), &out)
+	if err == nil || out.Len() != 0 {
+		t.Fatalf("unsupported session resumed: output %q, error %v", out.String(), err)
+	}
+}
+
+// A timeout completes the JSON-RPC request before a slow backend has
+// necessarily finished cleaning up. A replacement must still wait for it.
+func TestStdioReloadWaitsForTimedOutTool(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	release := make(chan struct{})
+	defer close(release)
+	server, err := NewStdio(Config{CallTimeout: 10 * time.Millisecond, Dispatch: func(context.Context, string, []byte) gate.Result {
+		<-release
+		return gate.Result{}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, requests := io.Pipe()
+	defer requests.Close()
+	output, replies := io.Pipe()
+	defer output.Close()
+	check := make(chan bool)
+	defer close(check)
+	server.Reload = StdioReload{Resume: supportedVersions[0], Pending: func() bool { return <-check }, Apply: func(string) { t.Error("reloaded during a tool call") }}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ctx, input, replies); replies.Close() }()
+	read := bufio.NewReader(output)
+	expect := func(want string) {
+		t.Helper()
+		line, err := read.ReadString('\n')
+		if err != nil || !strings.Contains(line, want) {
+			t.Fatalf("expected %s, got %q (%v)", want, line, err)
+		}
+	}
+	expect("notifications/tools/list_changed")
+	check <- false
+	io.WriteString(requests, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_hosts","arguments":{}}}`+"\n")
+	expect("timed out")
+	check <- true
+	io.WriteString(requests, `{"jsonrpc":"2.0","id":2,"method":"ping"}`+"\n")
+	expect(`"id":2`)
+	check <- false
+	requests.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
