@@ -520,6 +520,16 @@ const (
 
 // ---- PuTTY ----
 
+// puttySessionName undoes PuTTY's %XX escapes. They stand for the bytes of the
+// name, which PuTTY on Windows keeps in the system code page and not in UTF-8.
+func puttySessionName(escaped string) string {
+	name, err := url.PathUnescape(escaped)
+	if err != nil {
+		return escaped
+	}
+	return decode([]byte(name))
+}
+
 // ParsePuTTY reads a PuTTY session: a file of a Unix PuTTY's sessions folder
 // (HostName=... lines), or a Windows registry export (.reg) holding any number.
 func ParsePuTTY(path string) (Result, error) {
@@ -533,10 +543,7 @@ func ParsePuTTY(path string) (Result, error) {
 	var result Result
 	// The file is named after the session with no extension, and PuTTY keeps a
 	// '.' as it is: web.example.com is the whole name.
-	name, err := url.PathUnescape(filepath.Base(path))
-	if err != nil {
-		name = filepath.Base(path)
-	}
+	name := puttySessionName(filepath.Base(path))
 	values := map[string]string{}
 	for _, line := range strings.Split(text, "\n") {
 		key, value, ok := strings.Cut(strings.TrimRight(line, "\r"), "=")
@@ -642,11 +649,7 @@ func parsePuTTYRegistry(text, source string) Result {
 				if raw == "" || strings.Contains(raw, `\`) {
 					continue
 				}
-				unescaped, err := url.PathUnescape(raw)
-				if err != nil {
-					unescaped = raw
-				}
-				name, values, inKey = unescaped, map[string]string{}, true
+				name, values, inKey = puttySessionName(raw), map[string]string{}, true
 			}
 			continue
 		}
