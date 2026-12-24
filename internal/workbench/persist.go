@@ -248,6 +248,7 @@ type savedState struct {
 	SFTPHiddenOff                bool         `json:"sftp_hidden_off,omitempty"`
 	SFTPLocalShowHidden          bool         `json:"sftp_local_show_hidden,omitempty"`
 	CommandSafetyRules []commandsafety.Rule `json:"command_safety_rules,omitempty"`
+	CommandSafetyOff bool `json:"command_safety_off,omitempty"`
 	// SFTPPanelSide is where a file of before the panels followed their tools
 	// docked the files panel; it is read once, to put the files tools there.
 	SFTPPanelSide string `json:"sftp_panel_side,omitempty"`
@@ -944,6 +945,7 @@ func (state *State) snapshot() savedState {
 		SFTPDirectoryTree:            state.sftpDirectoryTree,
 		SFTPRenameOnClick:            state.sftpRenameOnClick,
 		CommandSafetyRules: slices.Clone(state.commandSafetyRules),
+		CommandSafetyOff: state.commandSafetyOff,
 		// Stored negated so a state written before the choice was remembered
 		// keeps the server pane's default of showing dotfiles.
 		SFTPHiddenOff:              !state.sftpShowHidden,
@@ -1768,6 +1770,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalWheelZoomOff = saved.TerminalWheelZoomOff
 	state.terminalCommandBlocks = saved.TerminalCommandBlocks
 	state.setCommandSafetyRules(saved.CommandSafetyRules)
+	state.commandSafetyOff = saved.CommandSafetyOff
 	state.shellIntegrationOff = saved.ShellIntegrationOff
 	state.pasteConfirmOff = saved.TerminalPasteConfirmOff
 	state.pasteLineDelayMS = saved.TerminalPasteLineDelayMS
