@@ -350,13 +350,13 @@ func (state *State) declareSFTPPanel() {
 				height = sftpButton
 			}
 			// The path collapses against the room the crumbs actually get: the
-			// panel's padding, the up button, the two side buttons and their
+			// panel's padding, the up button, the three side buttons and their
 			// gaps, as the painted slot was measured.
 			// The painted row folded against the panel less its header buttons,
 			// as the hand-painted path did; the up button and the side buttons
 			// sit inside that room and the overspill is where the last crumb
 			// goes.
-			addressWidth := max(s.bounds.Width-3*sftpButton-6, 80)
+			addressWidth := max(s.bounds.Width-4*sftpButton-8, 80)
 			var panelDrag *sftpPanelDrag
 			if state.sftpPanelCanDrag(view, folder) {
 				panelDrag = state.ensureSFTPPanelDrag(view)
@@ -368,6 +368,7 @@ func (state *State) declareSFTPPanel() {
 			}
 			ui.Row().Gap(2).Shrink(0).Children(func() {
 				s.placesAnchor = icon(sftpButton, listID, iconChevronDown, hint, false, iconButtonQuiet)
+				icon(sftpButton, hitSFTPCopyAddress, iconCopy, messages.SFTPWindow.CopyCurrentPath, folder.path == "", iconButtonQuiet)
 				icon(sftpButton, starID, starIcon, starHint, folder.path == "" || !local && (view.busy || !places.connected() || session.host.CatalogID == ""), iconButtonQuiet)
 			})
 		})
