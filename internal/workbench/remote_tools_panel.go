@@ -306,6 +306,96 @@ func (state *State) popOutDockedRemoteToolPanel(panel sidePanel, drop *gfx.Point
 	return state.popOutRemoteToolPanelAt(w, drop)
 }
 
+// workspaceDrawerCandidate reports whether panel is open in the active
+// workspace (not detached into its own window) and currently overflows the dock
+// plan into a modal drawer at size.
+func (state *State) workspaceDrawerCandidate(panel sidePanel, workspace layoutcore.WorkspaceID, plan dockPlan) bool {
+	if state == nil || workspace == 0 || state.activeSection != sectionTerminal {
+		return false
+	}
+	if plan.docked(panel) {
+		return false
+	}
+	switch panel {
+	case sidePanelMonitor:
+		return state.monitorShown(workspace) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace)
+	case sidePanelFiles:
+		context, ok := state.deck.Context(workspace)
+		return ok && context.Open && context.Kind == layoutcore.ContextSFTP && !state.sidePanelDetachedForWorkspace(sidePanelFiles, workspace)
+	case sidePanelProcesses:
+		return !state.terminalOnly && state.dockedRemoteToolForWorkspace(workspace, remoteModeProcesses) != nil
+	case sidePanelContainers:
+		return !state.terminalOnly && state.dockedRemoteToolForWorkspace(workspace, remoteModeContainers) != nil
+	}
+	return false
+}
+
+// activeWorkspaceDrawerPanel picks the single modal workspace drawer shown at
+// narrow widths across Monitor, Files (SFTP), Processes, and Containers.
+// Keeping this selection separate from closing/disposing panel instances lets
+// narrow resizes hide colliding panels without cancelling in-flight remote
+// actions and automatically reveal them again once room returns.
+func (state *State) activeWorkspaceDrawerPanel(size gfx.Size) (sidePanel, bool) {
+	if state == nil || state.activeSection != sectionTerminal || size.Width <= 0 || size.Height <= 0 {
+		return 0, false
+	}
+	workspace := state.deck.ActiveWorkspace()
+	if workspace == 0 {
+		return 0, false
+	}
+	plan := state.workspaceDockPlan(workspace, size)
+	if pref := state.preferredDrawerPanel; pref != 0 && state.workspaceDrawerCandidate(pref, workspace, plan) {
+		return pref, true
+	}
+	for _, panel := range [...]sidePanel{sidePanelMonitor, sidePanelFiles, sidePanelProcesses, sidePanelContainers} {
+		if state.workspaceDrawerCandidate(panel, workspace, plan) {
+			return panel, true
+		}
+	}
+	return 0, false
+}
+
+// workspacePanelHiddenByDrawer reports whether an open workspace panel is
+// currently hidden behind another modal drawer at size.
+func (state *State) workspacePanelHiddenByDrawer(panel sidePanel, size gfx.Size) bool {
+	if state == nil || size.Width <= 0 || size.Height <= 0 || state.activeSection != sectionTerminal {
+		return false
+	}
+	workspace := state.deck.ActiveWorkspace()
+	if workspace == 0 {
+		return false
+	}
+	plan := state.workspaceDockPlan(workspace, size)
+	if !state.workspaceDrawerCandidate(panel, workspace, plan) {
+		return false
+	}
+	activeDrawer, ok := state.activeWorkspaceDrawerPanel(size)
+	return !ok || activeDrawer != panel
+}
+
+// remoteToolPanelVisibleInMain reports whether w (a Processes or Containers
+// instance hosted in the main window) is currently rendered on screen at size,
+// either docked beside the panes or claiming the active modal drawer slot.
+func (state *State) remoteToolPanelVisibleInMain(w *remoteToolsWindow, size gfx.Size) bool {
+	if state == nil || state.terminalOnly || state.activeSection != sectionTerminal || w == nil || w.closed || !w.inMainPanel {
+		return false
+	}
+	session := state.contextSession()
+	if session == nil || session.conn == nil || w.connection != session.conn {
+		return false
+	}
+	panel := w.sidePanel()
+	if size.Width <= 0 || size.Height <= 0 {
+		return true
+	}
+	workspace := state.deck.ActiveWorkspace()
+	if state.workspaceDockPlan(workspace, size).docked(panel) {
+		return true
+	}
+	activeDrawer, ok := state.activeWorkspaceDrawerPanel(size)
+	return ok && activeDrawer == panel
+}
+
 func (state *State) remoteToolPanelPlacement(panel sidePanel, size gfx.Size) (components.DockPlacement, gfx.Rect, bool) {
 	workspace := state.deck.ActiveWorkspace()
 	if placement := state.workspaceDockPlan(workspace, size).at[panel]; placement.Docked {
@@ -324,21 +414,24 @@ func (state *State) remoteToolPanelPlacement(panel sidePanel, size gfx.Size) (co
 func (state *State) declareDockedRemoteToolsPanels() {
 	if state.terminalOnly || state.activeSection != sectionTerminal {
 		state.remotePanelRects = [2]gfx.Rect{}
+		state.remotePanelDrawerOpen = [2]bool{}
 		return
 	}
 	size := state.viewport
-	var docked [2]*remoteToolsWindow
+	var visible [2]*remoteToolsWindow
 	for slot, mode := range [...]remoteToolsMode{remoteModeProcesses, remoteModeContainers} {
 		w := state.activeDockedRemoteTool(mode)
 		if w == nil || w.closed {
 			state.remotePanelRects[slot] = gfx.Rect{}
+			state.remotePanelDrawerOpen[slot] = false
 			continue
 		}
-		docked[slot] = w
-		state.declareOneDockedRemoteToolPanel(w, slot, size)
+		if state.declareOneDockedRemoteToolPanel(w, slot, size) {
+			visible[slot] = w
+		}
 	}
 	if state.modal == modalNone {
-		for _, w := range docked {
+		for _, w := range visible {
 			if w != nil && !w.closed && state.remoteToolPanelOverlayOpen(w) {
 				w.declareBodyOverlays()
 			}
@@ -346,9 +439,16 @@ func (state *State) declareDockedRemoteToolsPanels() {
 	}
 }
 
-func (state *State) declareOneDockedRemoteToolPanel(w *remoteToolsWindow, slot int, size gfx.Size) {
+func (state *State) declareOneDockedRemoteToolPanel(w *remoteToolsWindow, slot int, size gfx.Size) bool {
 	panel := w.sidePanel()
 	placement, base, drawer := state.remoteToolPanelPlacement(panel, size)
+	if drawer {
+		if activeDrawer, ok := state.activeWorkspaceDrawerPanel(size); !ok || activeDrawer != panel {
+			state.remotePanelRects[slot] = gfx.Rect{}
+			state.remotePanelDrawerOpen[slot] = false
+			return false
+		}
+	}
 	state.remotePanelRects[slot] = base
 	w.syncWindow()
 	w.ensurePresentationCallbacks()
@@ -360,26 +460,42 @@ func (state *State) declareOneDockedRemoteToolPanel(w *remoteToolsWindow, slot i
 		closeID = hitRemoteContainersClose
 	}
 
-	declareInner := func() {
+	declareHeader := func(withDrawerHandle bool) {
 		rp := w.ui.remoteColors()
 		iconGlyph, iconColor, badgeText, badgeBg, badgeFg := w.remoteTitlebarMeta(rp)
-		// Single compact panel header matching the Monitor panel's visual rhythm.
-		ui.Row().Height(infoBarHeight).Shrink(0).FillWidth().Background(state.pal.workspace).
-			PadSides(0, 10, 0, 12).Items(ui.Center).Gap(7).Children(func() {
-			ui.Icon(iconGlyph).Size(16, 16).Color(iconColor).Shrink(0)
-			ui.Text(w.windowTitle()).FontSize(14).Weight(gfx.WeightSemibold).Color(state.pal.text).Shrink(0)
-			if badgeText != "" {
-				ui.Row().Height(20).PadSides(0, 7, 0, 7).Radius(5).Background(badgeBg).Items(ui.Center).Shrink(0).Children(func() {
-					ui.Text(badgeText).FontSize(11).Weight(gfx.WeightMedium).Color(badgeFg).Shrink(0)
-				})
-			}
-			ui.Spacer()
-			closeBtn := ui.Button(state.messages.LabelCloseTab).Icon(lucideIcons[iconClose]).IconOnly().Ghost().
-				Size(24, 24).Shrink(0).Hit(closeID, state.messages.LabelCloseTab).Tooltip(state.messages.LabelCloseTab)
-			if closeBtn.Clicked() {
-				ui.After(func() { w.dispose() })
-			}
+		row := func() {
+			ui.Row().Height(infoBarHeight).Shrink(0).FillWidth().Background(state.pal.workspace).
+				PadSides(0, 10, 0, 12).Items(ui.Center).Gap(7).Children(func() {
+				ui.Icon(iconGlyph).Size(16, 16).Color(iconColor).Shrink(0)
+				ui.Text(w.windowTitle()).FontSize(14).Weight(gfx.WeightSemibold).Color(state.pal.text).Shrink(0)
+				if badgeText != "" {
+					ui.Row().Height(20).PadSides(0, 7, 0, 7).Radius(5).Background(badgeBg).Items(ui.Center).Shrink(0).Children(func() {
+						ui.Text(badgeText).FontSize(11).Weight(gfx.WeightMedium).Color(badgeFg).Shrink(0)
+					})
+				}
+				ui.Spacer()
+				closeBtn := ui.Button(state.messages.LabelCloseTab).Icon(lucideIcons[iconClose]).IconOnly().Ghost().
+					Size(24, 24).Shrink(0).Hit(closeID, state.messages.LabelCloseTab).Tooltip(state.messages.LabelCloseTab)
+				if closeBtn.Clicked() {
+					ui.After(func() { w.dispose() })
+				}
+			})
+		}
+		if !withDrawerHandle {
+			row()
+			return
+		}
+		// Inside a ui.Drawer overlay, declare the dock handle inside the drawer's
+		// own layer behind the header controls so secondary-click menus and
+		// drag-to-pop-out work identically in narrow drawer mode.
+		ui.Stack().Height(infoBarHeight).Shrink(0).FillWidth().Children(func() {
+			ui.Slot().Absolute().Inset(0).HitWith(panelDockHandles[panel], "", gfx.HitOptions{SkipFocus: true, SkipTab: true})
+			row()
 		})
+	}
+
+	declareInner := func(withDrawerHandle bool) {
+		declareHeader(withDrawerHandle)
 		ui.Slot().Height(1).FillWidth().Shrink(0).Background(state.pal.line)
 		ui.Column().Grow(1).Shrink(1).FillWidth().Clip().Children(func() {
 			w.declareBodyContent()
@@ -400,14 +516,17 @@ func (state *State) declareOneDockedRemoteToolPanel(w *remoteToolsWindow, slot i
 			NonModal:     state.aiApprovalPopupVisible(),
 			InitialFocus: closeID,
 		}, func() {
-			ui.Column().Fill().Clip().Background(w.ui.pal.workspace).Children(declareInner)
+			ui.Column().Fill().Clip().Background(w.ui.pal.workspace).Children(func() {
+				declareInner(true)
+			})
 		}, nil)
 		if !state.remotePanelDrawerOpen[slot] {
 			state.after(func() { w.dispose() })
 		}
-		return
+		return true
 	}
 
+	state.remotePanelDrawerOpen[slot] = false
 	if state.remotePanelOverDraw[slot] == nil {
 		p := panel
 		state.remotePanelOverDraw[slot] = func(d *ui.DrawContext) {
@@ -417,8 +536,11 @@ func (state *State) declareOneDockedRemoteToolPanel(w *remoteToolsWindow, slot i
 	state.declareDockHandle(panel, base, infoBarHeight)
 	ui.Part(partName)
 	ui.Column().Absolute().Left(base.X).Top(base.Y).Size(base.Width, base.Height).Clip().Background(w.ui.pal.workspace).
-		DrawOver(state.remotePanelOverDraw[slot]).Children(declareInner)
+		DrawOver(state.remotePanelOverDraw[slot]).Children(func() {
+		declareInner(false)
+	})
 	state.declareDockPlacement(panel, w.windowTitle(), placement)
+	return true
 }
 
 func (state *State) remoteToolPanelModalOpen(w *remoteToolsWindow) bool {
@@ -444,7 +566,7 @@ func (state *State) remoteToolPanelOverlayOpen(w *remoteToolsWindow) bool {
 
 func (state *State) dockedRemoteToolWithModal() *remoteToolsWindow {
 	for _, mode := range [...]remoteToolsMode{remoteModeProcesses, remoteModeContainers} {
-		if w := state.activeDockedRemoteTool(mode); w != nil && state.remoteToolPanelModalOpen(w) {
+		if w := state.activeDockedRemoteTool(mode); w != nil && state.remoteToolPanelVisibleInMain(w, state.viewport) && state.remoteToolPanelModalOpen(w) {
 			return w
 		}
 	}
@@ -456,7 +578,7 @@ func (state *State) dockedRemoteToolWithOverlay() *remoteToolsWindow {
 		return w
 	}
 	for _, mode := range [...]remoteToolsMode{remoteModeProcesses, remoteModeContainers} {
-		if w := state.activeDockedRemoteTool(mode); w != nil && state.remoteToolPanelPopupOpen(w) {
+		if w := state.activeDockedRemoteTool(mode); w != nil && state.remoteToolPanelVisibleInMain(w, state.viewport) && state.remoteToolPanelPopupOpen(w) {
 			return w
 		}
 	}
@@ -532,7 +654,7 @@ func (state *State) dockedRemoteToolForHit(id gfx.ID) *remoteToolsWindow {
 		return w
 	}
 	for _, mode := range [...]remoteToolsMode{remoteModeProcesses, remoteModeContainers} {
-		if w := state.activeDockedRemoteTool(mode); w != nil && state.remoteToolPanelOwns(w, id) {
+		if w := state.activeDockedRemoteTool(mode); w != nil && state.remoteToolPanelVisibleInMain(w, state.viewport) && state.remoteToolPanelOwns(w, id) {
 			return w
 		}
 	}
@@ -544,7 +666,7 @@ func (state *State) dockedRemoteToolAtPoint(x, y float32) *remoteToolsWindow {
 		return nil
 	}
 	for slot, mode := range [...]remoteToolsMode{remoteModeProcesses, remoteModeContainers} {
-		if w := state.activeDockedRemoteTool(mode); w != nil && pointInRect(x, y, state.remotePanelRects[slot]) {
+		if w := state.activeDockedRemoteTool(mode); w != nil && state.remoteToolPanelVisibleInMain(w, state.viewport) && pointInRect(x, y, state.remotePanelRects[slot]) {
 			return w
 		}
 	}

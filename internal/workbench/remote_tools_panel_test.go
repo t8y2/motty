@@ -1,10 +1,12 @@
 package workbench
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"motty/internal/remotetools"
 	"motty/internal/sshconn"
 )
 
@@ -752,39 +755,270 @@ func TestRemoteToolsSidePanelReviewRegressions(t *testing.T) {
 			t.Fatal("drawer fallback mode lost remoteProcessesPanelScope on list rows (P0-1)")
 		}
 
-		// P1-3: Opening a second remote panel in narrow drawer mode reconciles so two drawers never stack.
+		// P1-3: Opening a second remote panel in narrow drawer mode keeps both instances alive
+		// (only showing the newly opened one as the single modal drawer) without cancelling ctx.
 		state.openContainerToolsWindow(source)
 		contWin2 := state.remoteWindows[len(state.remoteWindows)-1]
 		state.dockRemoteToolToPanel(contWin2, &right)
-		if !procWin2.closed || contWin2.closed {
-			t.Fatalf("narrow drawer reconciliation failed: procClosed=%v contClosed=%v", procWin2.closed, contWin2.closed)
+		if procWin2.closed || contWin2.closed || procWin2.ctx.Err() != nil {
+			t.Fatalf("narrow drawer arbitration must preserve both instances: procClosed=%v contClosed=%v ctxErr=%v",
+				procWin2.closed, contWin2.closed, procWin2.ctx.Err())
+		}
+		var narrowBothCanvas gfx.Canvas
+		state.Paint(&narrowBothCanvas, state.viewport)
+		backdrops := 0
+		for _, hit := range narrowBothCanvas.Hits() {
+			if hit.Backdrop {
+				backdrops++
+			}
+		}
+		if backdrops != 1 {
+			t.Fatalf("narrow viewport with Processes + Containers painted %d modal drawer backdrops, want 1", backdrops)
+		}
+		if _, ok := hitByID(&narrowBothCanvas, hitRemoteContainersClose); !ok {
+			t.Fatal("expected Containers to claim the single narrow drawer slot")
+		}
+		if _, ok := hitByID(&narrowBothCanvas, hitRemoteProcessesClose); ok {
+			t.Fatal("hidden Processes panel must not render a second drawer")
 		}
 
-		// Passive narrow resize (keep == 0) preserves Monitor and disposes colliding docked remote panel drawer.
+		// P1-4: closeTerminalOnlyPanels closes docked remote tool panels.
 		state.viewport = gfx.Size{Width: 1600, Height: 900}
+		state.closeTerminalOnlyPanels()
+		if !procWin2.closed || !contWin2.closed || len(state.remoteWindows) != 0 {
+			t.Fatal("closeTerminalOnlyPanels must dispose docked remote tools panels")
+		}
+	})
+}
+
+func TestRemoteToolsDrawerPreservesInFlightActionsSFTPCoexistenceAndPopOut(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, fake, _ := liveSession(t)
+		server := &remoteServer{}
+		fake.runCommand = server.run
+		useTestApplication(state, application)
+		source, _ := state.sessionByIDPointer(state.activeSessionID)
+		state.viewport = gfx.Size{Width: 1600, Height: 900}
+		right := components.DockRight
+		state.setPanelEdge(sidePanelMonitor, right)
+		state.setPanelEdge(sidePanelFiles, right)
+		state.setPanelEdge(sidePanelProcesses, right)
+		state.setPanelEdge(sidePanelContainers, right)
+
+		countBackdrops := func(c *gfx.Canvas) int {
+			n := 0
+			for _, hit := range c.Hits() {
+				if hit.Backdrop {
+					n++
+				}
+			}
+			return n
+		}
+
+		// 1. Narrowing a wide window hides colliding remote tool drawers WITHOUT disposing
+		// the tool instance or cancelling its context, preserves in-flight action feedback,
+		// and automatically reveals the panel again once space returns.
 		state.openMonitor(state.deck.ActiveWorkspace())
 		if !state.monitorShown(state.deck.ActiveWorkspace()) {
 			t.Fatal("expected Monitor to open on wide viewport")
 		}
 		state.openProcessToolsWindow(source)
-		procWin3 := state.remoteWindows[len(state.remoteWindows)-1]
-		host.until(t, func() bool { return !procWin3.ui.remote.loading && len(procWin3.ui.remote.procs) > 0 })
-		state.dockRemoteToolToPanel(procWin3, &right)
-		state.reconcileWorkspacePanels(gfx.Size{Width: 780, Height: 700}, 0)
-		if !state.monitorShown(state.deck.ActiveWorkspace()) || !procWin3.closed {
-			t.Fatalf("passive narrow resize should preserve Monitor and dispose remote panel drawer: monitorShown=%v procClosed=%v",
-				state.monitorShown(state.deck.ActiveWorkspace()), procWin3.closed)
+		procWin := state.remoteWindows[len(state.remoteWindows)-1]
+		host.until(t, func() bool { return !procWin.ui.remote.loading && len(procWin.ui.remote.procs) > 0 })
+		state.dockRemoteToolToPanel(procWin, &right)
+		// Launch a real in-flight runRemoteAction on procWin that blocks until released.
+		actionStarted := make(chan struct{})
+		releaseAction := make(chan struct{})
+		actionCancelled := make(chan error, 1)
+		procWin.ui.runRemoteAction("stopped 2/2 processes", func(ctx context.Context, _ remotetools.Runner) error {
+			close(actionStarted)
+			select {
+			case <-ctx.Done():
+				actionCancelled <- ctx.Err()
+				return ctx.Err()
+			case <-releaseAction:
+				actionCancelled <- nil
+				return nil
+			}
+		}, "proc:101", "proc:102")
+		<-actionStarted
+
+		// Narrow the window passively (keep == 0): Monitor stays open, only one drawer shows,
+		// and procWin remains alive with its context and in-flight action intact.
+		narrow := gfx.Size{Width: 780, Height: 700}
+		state.Resize(narrow)
+		if !state.monitorShown(state.deck.ActiveWorkspace()) {
+			t.Fatal("Monitor should remain open on passive narrow resize")
+		}
+		if procWin.closed || !procWin.inMainPanel {
+			t.Fatal("narrowing the window must not dispose a docked remote tool instance")
+		}
+		if procWin.ctx.Err() != nil {
+			t.Fatalf("narrowing the window cancelled remote tool context: %v", procWin.ctx.Err())
+		}
+		var narrowMonitorCanvas gfx.Canvas
+		state.Paint(&narrowMonitorCanvas, narrow)
+		if got := countBackdrops(&narrowMonitorCanvas); got != 1 {
+			t.Fatalf("Monitor + Processes at narrow width painted %d drawer backdrops, want 1", got)
 		}
 
-		// P1-4: closeTerminalOnlyPanels closes docked remote tool panels.
+		// Let the in-flight remote action complete while Processes is hidden behind Monitor's drawer.
+		close(releaseAction)
+		if err := <-actionCancelled; err != nil {
+			t.Fatalf("in-flight remote action was cancelled by narrow resize: %v", err)
+		}
+		host.until(t, func() bool {
+			return len(procWin.ui.remote.pendingActions) == 0 && !procWin.ui.remote.loading && strings.Contains(procWin.ui.remote.status, "stopped 2/2 processes")
+		})
+
+		// Clicking the hidden Processes toolbar button promotes it to the active drawer instead of disposing it.
+		state.click(hitProcessToolsOpen, true)
+		if procWin.closed || !procWin.inMainPanel {
+			t.Fatal("clicking toolbar button of a narrow-hidden Processes panel must promote it, not dispose it")
+		}
+		var promotedCanvas gfx.Canvas
+		state.Paint(&promotedCanvas, narrow)
+		if got := countBackdrops(&promotedCanvas); got != 1 {
+			t.Fatalf("promoted Processes drawer painted %d backdrops, want 1", got)
+		}
+		if _, ok := hitByID(&promotedCanvas, hitRemoteProcessesClose); !ok {
+			t.Fatal("promoted Processes drawer did not render")
+		}
+		if _, ok := hitByID(&promotedCanvas, hitMonitorClose); ok {
+			t.Fatal("Monitor drawer must yield while Processes is the active narrow drawer")
+		}
+
+		// Restoring wide viewport shows both Monitor and Processes side by side with the preserved result.
+		wide := gfx.Size{Width: 1800, Height: 900}
+		state.Resize(wide)
+		var wideCanvas gfx.Canvas
+		state.Paint(&wideCanvas, wide)
+		if got := countBackdrops(&wideCanvas); got != 0 {
+			t.Fatalf("wide viewport should dock panels without modal drawer backdrops, got %d", got)
+		}
+		if _, ok := hitByID(&wideCanvas, hitMonitorClose); !ok {
+			t.Fatal("Monitor did not reappear after restoring wide viewport")
+		}
+		if _, ok := hitByID(&wideCanvas, hitRemoteProcessesClose); !ok {
+			t.Fatal("Processes did not reappear after restoring wide viewport")
+		}
+		if !strings.Contains(procWin.ui.remote.status, "stopped 2/2 processes") {
+			t.Fatalf("preserved remote tool status = %q, want substring %q", procWin.ui.remote.status, "stopped 2/2 processes")
+		}
+
+		// 2. SFTP (Files) and Processes/Containers share the unified single-drawer rule at narrow widths.
 		state.closeMonitor()
-		state.viewport = gfx.Size{Width: 1600, Height: 900}
+		state.showFilesPanel(source)
+		if !state.filesPanelShown() {
+			t.Fatal("expected SFTP files panel to open")
+		}
+		state.Resize(narrow)
+		var filesAndProcCanvas gfx.Canvas
+		state.Paint(&filesAndProcCanvas, narrow)
+		if got := countBackdrops(&filesAndProcCanvas); got != 1 {
+			t.Fatalf("SFTP + Processes at narrow width painted %d drawer backdrops, want 1", got)
+		}
+		if !state.contextDrawerOpen || state.remotePanelDrawerOpen[0] {
+			t.Fatalf("expected SFTP to own the narrow drawer after showFilesPanel: filesDrawer=%v procDrawer=%v",
+				state.contextDrawerOpen, state.remotePanelDrawerOpen[0])
+		}
+		if procWin.closed || procWin.ctx.Err() != nil {
+			t.Fatal("SFTP taking the narrow drawer must keep Processes instance alive")
+		}
+
+		// Promoting Processes takes the single drawer cleanly without stacking over SFTP.
+		state.click(hitProcessToolsOpen, true)
+		var procOverFilesCanvas gfx.Canvas
+		state.Paint(&procOverFilesCanvas, narrow)
+		if got := countBackdrops(&procOverFilesCanvas); got != 1 {
+			t.Fatalf("Processes promoted over SFTP painted %d drawer backdrops, want 1", got)
+		}
+		if state.contextDrawerOpen || !state.remotePanelDrawerOpen[0] {
+			t.Fatalf("expected Processes to own the narrow drawer over SFTP: filesDrawer=%v procDrawer=%v",
+				state.contextDrawerOpen, state.remotePanelDrawerOpen[0])
+		}
+
+		// 3. In narrow drawer mode, the remote tool header still exposes its dock handle for
+		// both context-menu pop-out and drag-out to a standalone window.
+		handleHit, ok := hitByID(&procOverFilesCanvas, panelDockHandles[sidePanelProcesses])
+		if !ok || handleHit.Bounds.Width <= 0 || handleHit.Bounds.Height <= 0 {
+			t.Fatalf("drawer mode Processes header missing dock handle hit: ok=%v bounds=%+v", ok, handleHit.Bounds)
+		}
+		if _, ok := hitByID(&procOverFilesCanvas, hitRemoteProcessesClose); !ok {
+			t.Fatal("drawer mode Processes header missing close button hit")
+		}
+		// 3a. Secondary-click drawer titlebar -> panelDockMenu paints above drawer -> click Pop out item!
+		res := state.Pointer(gfx.PointerEvent{
+			Kind:   gfx.PointerDown,
+			Button: gfx.PointerButtonSecondary,
+			Target: panelDockHandles[sidePanelProcesses],
+			X:      handleHit.Bounds.X + 40,
+			Y:      handleHit.Bounds.Y + handleHit.Bounds.Height/2,
+		})
+		if !res.Handled || !state.panelDockMenu.open || state.panelDockMenu.panel != sidePanelProcesses {
+			t.Fatalf("secondary-click on drawer header did not open panelDockMenu: handled=%v menu=%+v", res.Handled, state.panelDockMenu)
+		}
+		var menuCanvas gfx.Canvas
+		state.Paint(&menuCanvas, narrow)
+		foundPopOutItem := false
+		for _, hit := range menuCanvas.Hits() {
+			if hit.Label == state.messages.ModuleWindows.PopOut && !hit.Disabled {
+				foundPopOutItem = true
+				break
+			}
+		}
+		if !foundPopOutItem {
+			t.Fatalf("panelDockMenu opened from narrow drawer did not paint enabled %q item", state.messages.ModuleWindows.PopOut)
+		}
+		state.choosePanelDockMenu(hitPanelDockPopOut)
+		state.panelDockMenu.open = false
+		if procWin.closed || procWin.inMainPanel || procWin.window == nil {
+			t.Fatalf("pop-out from narrow drawer menu failed: closed=%v inMain=%v win=%v", procWin.closed, procWin.inMainPanel, procWin.window != nil)
+		}
+		if !strings.Contains(procWin.ui.remote.status, "stopped 2/2 processes") {
+			t.Fatalf("pop-out from drawer lost live status: %q", procWin.ui.remote.status)
+		}
+
+		// 3b. Verify SFTP + Containers narrow drawer coexistence and direct drag-out pop-out from drawer!
 		state.openContainerToolsWindow(source)
-		contWin3 := state.remoteWindows[len(state.remoteWindows)-1]
-		state.dockRemoteToolToPanel(contWin3, &right)
-		state.closeTerminalOnlyPanels()
-		if !contWin3.closed || len(state.remoteWindows) != 0 {
-			t.Fatal("closeTerminalOnlyPanels must dispose docked remote tools panels")
+		contWin := state.remoteWindows[len(state.remoteWindows)-1]
+		state.dockRemoteToolToPanel(contWin, &right)
+		var contOverFilesCanvas gfx.Canvas
+		state.Paint(&contOverFilesCanvas, narrow)
+		if got := countBackdrops(&contOverFilesCanvas); got != 1 {
+			t.Fatalf("SFTP + Containers at narrow width painted %d drawer backdrops, want 1", got)
+		}
+		if state.contextDrawerOpen || !state.remotePanelDrawerOpen[1] {
+			t.Fatalf("expected Containers to own the narrow drawer over SFTP: filesDrawer=%v contDrawer=%v",
+				state.contextDrawerOpen, state.remotePanelDrawerOpen[1])
+		}
+		contHandle, ok := hitByID(&contOverFilesCanvas, panelDockHandles[sidePanelContainers])
+		if !ok {
+			t.Fatal("drawer mode Containers missing dock handle hit")
+		}
+		cx, cy := contHandle.Bounds.X+40, contHandle.Bounds.Y+contHandle.Bounds.Height/2
+		state.Pointer(gfx.PointerEvent{
+			Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary,
+			Target: panelDockHandles[sidePanelContainers], X: cx, Y: cy, ScreenX: cx + 100, ScreenY: cy + 100,
+		})
+		state.Pointer(gfx.PointerEvent{
+			Kind: gfx.PointerMove, Button: gfx.PointerButtonPrimary,
+			X: narrow.Width + 120, Y: cy, ScreenX: narrow.Width + 220, ScreenY: cy + 100,
+		})
+		state.Pointer(gfx.PointerEvent{
+			Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary,
+			X: narrow.Width + 120, Y: cy, ScreenX: narrow.Width + 220, ScreenY: cy + 100,
+		})
+		if contWin.closed || contWin.inMainPanel || contWin.window == nil {
+			t.Fatalf("dragging drawer titlebar outside window did not pop out Containers: closed=%v inMain=%v win=%v",
+				contWin.closed, contWin.inMainPanel, contWin.window != nil)
+		}
+		// After Containers pops out, SFTP drawer automatically reclaims the single narrow drawer slot.
+		var afterPopCanvas gfx.Canvas
+		state.Paint(&afterPopCanvas, narrow)
+		if !state.contextDrawerOpen || countBackdrops(&afterPopCanvas) != 1 {
+			t.Fatalf("SFTP did not reclaim narrow drawer after Containers popped out: filesDrawer=%v backdrops=%d",
+				state.contextDrawerOpen, countBackdrops(&afterPopCanvas))
 		}
 	})
 }

@@ -106,6 +106,14 @@ func (state *State) toggleVisibleDockedRemoteTool(session *Session, mode remoteT
 		return false
 	}
 	if w := state.activeDockedRemoteTool(mode); w != nil && w.connection == session.conn {
+		// If a narrow viewport temporarily hid this panel behind another drawer,
+		// clicking its toolbar button promotes it to the visible drawer instead
+		// of disposing a running tool instance the user cannot see.
+		if !state.remoteToolPanelVisibleInMain(w, state.viewport) {
+			state.preferredDrawerPanel = w.sidePanel()
+			state.invalidateWindow()
+			return true
+		}
 		w.dispose()
 		return true
 	}
@@ -135,6 +143,7 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 						window.ui.remote.stale = false
 					}
 					state.activateWorkspaceForConnection(window.connection)
+					state.reconcileWorkspacePanels(state.viewport, window.sidePanel())
 					state.setActiveSection(sectionTerminal)
 					window.ui.refreshRemoteTools()
 					return

@@ -400,12 +400,15 @@ func (state *State) declareContextPanel() {
 	size := state.viewport
 	workspace := state.deck.ActiveWorkspace()
 	context, ok := state.deck.Context(workspace)
-	if !ok || !context.Open || state.sidePanelDetached(sidePanelFiles) || state.monitorDrawer(size) || context.Kind != layoutcore.ContextSFTP {
+	if !ok || !context.Open || state.sidePanelDetached(sidePanelFiles) || context.Kind != layoutcore.ContextSFTP {
 		return
 	}
 	session := state.contextSession()
 	plan := state.workspaceDockPlan(workspace, size)
 	if !plan.docked(sidePanelFiles) {
+		if activeDrawer, hasDrawer := state.activeWorkspaceDrawerPanel(size); !hasDrawer || activeDrawer != sidePanelFiles {
+			return
+		}
 		// A narrow window shows the panel as a drawer over the workspace. The
 		// page declares its chrome, its body and the panel between them, so the
 		// panel paints after the surface and inside its focus and layer.
