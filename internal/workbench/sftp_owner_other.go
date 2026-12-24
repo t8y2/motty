@@ -8,4 +8,6 @@ import (
 	"motty/internal/sftpclient"
 )
 
-func fillLocalOwnership(*sftpclient.Entry, os.FileInfo) {}
+type localOwnershipResolver struct{}
+
+func (*localOwnershipResolver) fill(*sftpclient.Entry, os.FileInfo) {}

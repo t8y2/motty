@@ -220,4 +220,10 @@ func TestSFTPWorkspaceDisplaySettingsPopover(t *testing.T) {
 			}
 		}
 	}
+
+	// clearTransientUI dismisses the open display settings popover (e.g. when leaving SFTP section or detaching).
+	w.clearTransientUI()
+	if w.displaySettingsOpen() {
+		t.Fatal("clearTransientUI did not close display settings popover")
+	}
 }
