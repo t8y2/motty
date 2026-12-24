@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -310,9 +311,10 @@ type terminal struct {
 	// sync holds the screen as it looked when DECSET 2026 began. While it is
 	// set the grid paints the held screen, not the live one, so a program's
 	// full redraw appears in one frame.
-	sync    *terminalSync
-	syncBuf terminalSync
-	syncAt  time.Duration
+	sync           *terminalSync
+	syncBuf        terminalSync
+	syncAt         time.Duration
+	renderThrottle terminalRenderThrottle
 	// login is the command this shell still has to be given after login; see
 	// login_command.go. integrated says the shell was started with Motty's
 	// prompt reporting, which will announce when it is ready.
@@ -407,6 +409,7 @@ type terminal struct {
 	// integration, remember the prompt to recognize its return.
 	queryRepliesMuted bool
 	logPrompt         string
+	logFollowing      bool
 
 	// exec is the command the assistant is waiting on in this terminal.
 	exec *aiExec
@@ -1074,6 +1077,7 @@ func (t *terminal) resetFolderSync() {
 	t.commandActive, t.sftpRefreshPending, t.syncCommandPending = false, false, false
 	t.queryRepliesMuted = false
 	t.logPrompt = ""
+	t.logFollowing = false
 	t.reportedDirectory = term.Cwd{}
 	t.directoryConfirmed = false
 	t.reportedHome = ""
@@ -1466,9 +1470,11 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 		}
 		if typing && !unknown {
 			t.noteLogInput(logical)
-			if (t.inputGuard.active || t.inputGuard.trackChild) && t.inputGuard.known &&
+			if (t.inputGuard.active || t.inputGuard.trackChild) &&
 				(string(logical) == "\r" || string(logical) == "\n") {
-				t.noteManualShellSwitch(t.inputGuard.prefix)
+				if line, ok := t.manualShellSwitchLine(); ok {
+					t.noteManualShellSwitch(line)
+				}
 			}
 			t.prediction.rememberInputStart(t, logical)
 		}
@@ -1801,9 +1807,12 @@ func (t *terminal) answerQuery(p []byte) bool {
 func (t *terminal) noteLogInput(p []byte) {
 	submit := len(p) > 0 && (p[len(p)-1] == '\r' || p[len(p)-1] == '\n')
 	if t.queryRepliesMuted {
-		// A shell with neither markers nor a recognizable prompt can only
-		// fall back to the next submit or interrupt.
-		if !t.commandReporting && (userInterrupts(p) || t.logPrompt == "" && submit) {
+		// Ctrl+C requests termination; output can still be in flight.
+		// Without markers a changed prompt may be unrecognizable, so
+		// allow the next submit as a fallback after a finite log or ^C.
+		if userInterrupts(p) {
+			t.logFollowing = false
+		} else if !t.commandReporting && submit && (!t.logFollowing || t.logPrompt == "") {
 			t.queryRepliesMuted = false
 		}
 		return
@@ -1825,6 +1834,23 @@ func (t *terminal) noteLogInput(p []byte) {
 	line := strings.TrimSuffix(strings.TrimSuffix(string(p), "\n"), "\r")
 	if t.inputGuard.active && t.inputGuard.known {
 		line = t.inputGuard.prefix + line
+	} else if t.inputGuard.active {
+		// Completion, cursor edits and history recall invalidate the typed
+		// prefix. On Enter read the whole echoed input from OSC 133 B,
+		// including any pipeline or second command beyond the cursor.
+		start, ok := t.screen.InputStart()
+		if !ok || line != "" {
+			return
+		}
+		current, _ := t.screen.CurrentLogical()
+		if id, found := t.screen.LogicalAt(start.Line); !found || id != current {
+			return
+		}
+		_, end := t.screen.LineRange(start)
+		if (end.Line-start.Line+1)*uint64(end.Column+1) > maxInputGuardBytes {
+			return
+		}
+		line = t.screen.SelectedDisplayRange(start, end)
 	} else if !t.commandReporting && t.logPrompt != "" {
 		text, _, ok := t.screen.LiveLineText(maxInputGuardBytes)
 		echo, match := strings.CutPrefix(text, t.logPrompt)
@@ -1835,15 +1861,41 @@ func (t *terminal) noteLogInput(p []byte) {
 	} else {
 		return
 	}
-	// Restrict this to a single simple command. A pipe or a following
-	// interactive program may need the terminal's replies.
-	if strings.ContainsAny(line, ";&|<>`$()\\\"'\n\r\x1b") {
-		return
-	}
-	args := strings.Fields(line)
-	if len(args) >= 3 && args[0] == "docker" && args[1] == "logs" {
+	if args := containerLogArgs(line); len(args) != 0 {
+		t.logFollowing = slices.Contains(args, "-f") || slices.Contains(args, "--follow")
 		t.muteQueryReplies()
 	}
+}
+
+// Match a single log command for the CLIs used by remotetools.LogsCommand.
+// A pipe or a following interactive program may need the terminal's replies.
+func containerLogArgs(line string) []string {
+	if strings.ContainsAny(line, ";&|<>`$()\\\"'\n\r\x1b") {
+		return nil
+	}
+	args := strings.Fields(line)
+	if len(args) > 0 && args[0] == "sudo" {
+		args = args[1:]
+	}
+	if len(args) < 3 {
+		return nil
+	}
+	program, args := args[0], args[1:]
+	switch program {
+	case "docker", "podman", "crictl":
+	case "nerdctl":
+		if args[0] == "--namespace" && !strings.HasPrefix(args[1], "-") {
+			args = args[2:]
+		} else if ns, ok := strings.CutPrefix(args[0], "--namespace="); ok && ns != "" {
+			args = args[1:]
+		}
+	default:
+		return nil
+	}
+	if len(args) < 2 || args[0] != "logs" {
+		return nil
+	}
+	return args[1:]
 }
 
 func (t *terminal) muteQueryReplies() { t.queryRepliesMuted = true }
@@ -2245,6 +2297,7 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	// bytes it is waiting for.
 	if session.transfer.ownsRead {
 		if session.term != nil {
+			session.term.renderThrottle.notePump(false)
 			session.term.stopExpect()
 			session.term.cancelTOTPWait()
 			session.term.triggers.ClearPending()
@@ -2264,6 +2317,7 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	// land here, in the order their bytes arrived.
 	t.screen.ApplyImages()
 	if t.shell == nil {
+		t.renderThrottle.notePump(false)
 		return
 	}
 	if !hidden {
@@ -2322,6 +2376,7 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	// A partial drain says nothing about the prompt. The next wake will
 	// finish parsing before either resuming a wait or scanning a new line.
 	outputPending := consumed < len(data) || backlogged
+	t.renderThrottle.notePump(outputPending && !finished)
 	if t.totpWait != nil {
 		if hidden || finished {
 			t.cancelTOTPWait()
@@ -2489,9 +2544,12 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	// unechoed. Only an observed line-content change (LiveCursorStamp) or a
 	// token-bound OSC 133 prompt acknowledgement may settle pending input.
 	afterID, afterVer := t.screen.LiveCursorStamp()
-	if t.queryRepliesMuted && !t.commandReporting && t.logPrompt != "" && (afterID != beforeID || afterVer != beforeVer) {
+	if t.queryRepliesMuted && !t.commandReporting && (afterID != beforeID || afterVer != beforeVer) {
 		before, full, ok := t.screen.LiveCursorRow()
-		if ok && before == t.logPrompt && strings.TrimSpace(full) == strings.TrimSpace(before) {
+		// A prompt can change with the directory or exit status, or be
+		// appended directly to an unterminated last line of log output.
+		if emptyShellPrompt(before, full, ok) ||
+			(ok && t.logPrompt != "" && strings.HasSuffix(before, t.logPrompt) && strings.TrimSpace(full) == strings.TrimSpace(before)) {
 			t.queryRepliesMuted = false
 		}
 	}

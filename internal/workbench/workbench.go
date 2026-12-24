@@ -287,6 +287,7 @@ var (
 	hitSettingsWordSeparators           = tree.ID(settingsHits, "settings-word-separators")
 	hitSettingsContainerShellCommand    = tree.ID(settingsHits, "settings-container-shell-command")
 	hitSettingsRightClickPaste          = tree.ID(settingsHits, "settings-right-click-paste")
+	hitSettingsMiddleClickPaste         = tree.ID(settingsHits, "settings-middle-click-paste")
 	hitSettingsCtrlVPaste               = tree.ID(settingsHits, "settings-ctrl-v-paste")
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
@@ -1253,10 +1254,12 @@ type State struct {
 	terminalCursorTrailSlow      ui.SliderState
 	// terminalCopyOnSelect copies a selection when the mouse finishes it or Select
 	// All creates it. terminalRightClickPaste makes a right click paste instead of
-	// opening the terminal menu. terminalCtrlVPasteOff sends Control+V to the
-	// foreground program instead of pasting there, for platforms whose terminal
-	// pastes on Control+V by default (Windows and Linux).
+	// opening the terminal menu. terminalMiddleClickPasteOff leaves a middle
+	// click with nothing to do instead of pasting. terminalCtrlVPasteOff sends
+	// Control+V to the foreground program instead of pasting there, for
+	// platforms whose terminal pastes on Control+V by default (Windows and Linux).
 	terminalCopyOnSelect, terminalRightClickPaste bool
+	terminalMiddleClickPasteOff                   bool
 	terminalCtrlVPasteOff                         bool
 	terminalShortcutPriority                      bool
 	// terminalCtrlWCloseTab lets Close tab bound to Control+W close the tab

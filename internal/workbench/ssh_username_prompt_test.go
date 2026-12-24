@@ -181,10 +181,6 @@ func TestSelectedHostsAskForTheirUsernamesInTurn(t *testing.T) {
 	state.Click(hitHostCheckList.At(int(first.ID)))
 	state.Click(hitHostCheckList.At(int(second.ID)))
 	state.Click(hitConnectSelectedHosts)
-	state.Click(hitWorkspaceDraftSubmit)
-	// The launch dialog was still up when the panes dialed; the wake that
-	// follows asks.
-	state.Wake()
 	if state.modal != modalSSHUsername || len(world.configs) != 0 {
 		t.Fatalf("workspace launch did not ask: modal=%v dials=%d", state.modal, len(world.configs))
 	}

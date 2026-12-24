@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -12,19 +13,54 @@ import (
 )
 
 var (
-	hitSFTPFilterToggle = tree.ID(sftpHits, "sftp-filter-toggle")
-	hitSFTPFilter       = tree.ID(sftpHits, "sftp-filter")
-	hitSFTPFilterClear  = tree.ID(sftpHits, "sftp-filter-clear")
-	hitSFTPHiddenToggle = tree.ID(sftpHits, "sftp-hidden-toggle")
-	hitSFTPHeaderMore   = tree.ID(sftpHits, "sftp-header-more")
-	hitSFTPHeaderFilter = tree.ID(sftpHits, "sftp-header-filter")
-	hitSFTPHeaderFollow = tree.ID(sftpHits, "sftp-header-follow")
-	hitSFTPHeaderEditor = tree.ID(sftpHits, "sftp-header-editor")
-	hitSFTPCoverage     = tree.ID(sftpHits, "sftp-local-coverage")
-	hitSFTPErrorCopy    = tree.ID(sftpHits, "sftp-error-copy")
+	hitSFTPFilterToggle    = tree.ID(sftpHits, "sftp-filter-toggle")
+	hitSFTPFilter          = tree.ID(sftpHits, "sftp-filter")
+	hitSFTPFilterClear     = tree.ID(sftpHits, "sftp-filter-clear")
+	hitSFTPFilterMatchCase = tree.ID(sftpHits, "sftp-filter-match-case")
+	hitSFTPFilterWildcard  = tree.ID(sftpHits, "sftp-filter-wildcard")
+	hitSFTPFilterRegexp    = tree.ID(sftpHits, "sftp-filter-regexp")
+	hitSFTPFilterError     = tree.ID(sftpHits, "sftp-filter-error")
+	hitSFTPHiddenToggle    = tree.ID(sftpHits, "sftp-hidden-toggle")
+	hitSFTPHeaderMore      = tree.ID(sftpHits, "sftp-header-more")
+	hitSFTPHeaderFilter    = tree.ID(sftpHits, "sftp-header-filter")
+	hitSFTPHeaderFollow    = tree.ID(sftpHits, "sftp-header-follow")
+	hitSFTPHeaderEditor    = tree.ID(sftpHits, "sftp-header-editor")
+	hitSFTPCoverage        = tree.ID(sftpHits, "sftp-local-coverage")
+	hitSFTPErrorCopy       = tree.ID(sftpHits, "sftp-error-copy")
 )
 
 const sftpFilterMaxRunes = 256
+
+// sftpFilterMode is how the file panel's filter matches a name. Normal keeps
+// the plain name containment it has always had; Wildcard matches the whole
+// name, where "*" stands for any run of characters and "?" for one; Regexp
+// matches the whole name against a Go regular expression the user writes.
+type sftpFilterMode uint8
+
+const (
+	sftpFilterNormal sftpFilterMode = iota
+	sftpFilterWildcard
+	sftpFilterRegexp
+)
+
+type sftpFilterOptions struct {
+	mode      sftpFilterMode
+	matchCase bool
+}
+
+func (folder *sftpFolder) filterOptions() sftpFilterOptions {
+	return sftpFilterOptions{mode: folder.filterMode, matchCase: folder.filterMatchCase}
+}
+
+// toggleFilterMode switches between normal matching and mode: pressing the
+// active mode's toggle again returns to normal, as the find bar's toggles do.
+func (folder *sftpFolder) toggleFilterMode(mode sftpFilterMode) {
+	if folder.filterMode == mode {
+		folder.filterMode = sftpFilterNormal
+		return
+	}
+	folder.filterMode = mode
+}
 
 func sftpFilterRune(value rune) bool { return value != '\r' && value != '\n' }
 
@@ -161,6 +197,21 @@ func (state *State) clickSFTPFilter(view *sftpView, id gfx.ID) bool {
 		folder.clearFilter()
 		state.applySFTPFilter(view, folder, false)
 		return true
+	case hitSFTPFilterMatchCase:
+		folder.rememberSelection()
+		folder.filterMatchCase = !folder.filterMatchCase
+		state.applySFTPFilter(view, folder, false)
+		return true
+	case hitSFTPFilterWildcard:
+		folder.rememberSelection()
+		folder.toggleFilterMode(sftpFilterWildcard)
+		state.applySFTPFilter(view, folder, false)
+		return true
+	case hitSFTPFilterRegexp:
+		folder.rememberSelection()
+		folder.toggleFilterMode(sftpFilterRegexp)
+		state.applySFTPFilter(view, folder, false)
+		return true
 	case hitSFTPHiddenToggle:
 		folder.rememberSelection()
 		folder.showHidden = !folder.showHidden
@@ -257,6 +308,8 @@ func (state *State) declareSFTPFilterField(folder *sftpFolder, id gfx.ID, onClea
 	if folder.deep {
 		placeholder = messages.FilesSearchPlaceholder
 	}
+	folder.filterUI.Invalid = folder.filterError != ""
+	folder.filterUI.Hint = state.sftpFilterErrorText(folder)
 	field := ui.TextField(&folder.filterUI, messages.FilesFilterLabel, placeholder, ui.WithID(id)).
 		Icon(lucideIcons[iconSearch])
 	if folder.filterInputEditor().String() != "" {
@@ -266,6 +319,31 @@ func (state *State) declareSFTPFilterField(folder *sftpFolder, id gfx.ID, onClea
 		}
 	}
 	return field
+}
+
+func (state *State) sftpFilterErrorText(folder *sftpFolder) string {
+	if folder.filterError == "" {
+		return ""
+	}
+	// The syntax package prefixes every error the same way; the reason that
+	// follows is what the panel has room to show.
+	reason := strings.TrimPrefix(folder.filterError, "error parsing regexp: ")
+	return fmt.Sprintf(state.messages.Tools.FilesFilterInvalidRegexpFmt, reason)
+}
+
+// declareSFTPFilterError states why the regular expression beside the filter
+// could not be used, directly under the field that holds it. The same text is
+// the field's accessible hint, set by declareSFTPFilterField.
+func (state *State) declareSFTPFilterError(folder *sftpFolder, id gfx.ID) ui.Box {
+	message := state.sftpFilterErrorText(folder)
+	if message == "" {
+		return ui.Box{}
+	}
+	return ui.Row().Height(20).FillWidth().Shrink(0).PadSides(0, 8, 1, 0).
+		HitWith(id, message, gfx.HitOptions{Role: gfx.RoleStatus, Hint: message, SkipFocus: true}).
+		Children(func() {
+			ui.Text(message).FontSize(metrics.FontSizeS).Color(state.pal.danger).Ellipsis().LineHeight(18)
+		})
 }
 
 func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSelection bool) {
@@ -282,6 +360,8 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 		view.detached.markTabSelectionChanged(view.paneTab)
 	}
 	folder.filterRows(order, clearSelection)
+	folder.filterUI.Invalid = folder.filterError != ""
+	folder.filterUI.Hint = state.sftpFilterErrorText(folder)
 	state.refreshLocalCoverage(folder)
 	if folder.searchShown {
 		folder.first, folder.scrollOffset = shownFirst, shownOffset
@@ -297,7 +377,8 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 }
 
 func (folder *sftpFolder) filterRows(order sftpWindowSort, clearSelection bool) {
-	query := strings.ToLower(folder.filterInputEditor().String())
+	filter := newSFTPFilterMatcher(folder.filterInputEditor().String(), folder.filterOptions())
+	folder.filterError = filter.invalid
 	oldFirst, oldAnchor, oldSelected := folder.first, folder.anchor, folder.selected
 	topName, anchorName, selectedName := "", "", ""
 	if !clearSelection {
@@ -319,11 +400,11 @@ func (folder *sftpFolder) filterRows(order sftpWindowSort, clearSelection bool) 
 	for _, index := range folder.orderedIndexes(order) {
 		row := &folder.allRows[index]
 		start, end, match := 0, 0, true
-		if query != "" {
-			start, end, match = sftpFilterMatch(row.filenameLabel(), row.sortName, query)
+		if filter.active() {
+			start, end, match = filter.match(row.filenameLabel(), row.sortName)
 		}
 		hidden := row.hidden && !folder.showHidden
-		if hidden && query != "" && match {
+		if hidden && filter.active() && match {
 			folder.hiddenMatch = true
 		}
 		// Hidden checks must not be resurrected when the filter is cleared.
@@ -446,6 +527,146 @@ func sftpVisibleRowCount(folder *sftpFolder) int {
 		}
 	}
 	return count
+}
+
+// sftpFilterMatcher is one compiled query: what the filter editor holds and
+// the options beside it. It is made once per filter pass so a pass over a
+// large folder compiles a regular expression or wildcard once, not per row.
+type sftpFilterMatcher struct {
+	query           string
+	options         sftpFilterOptions
+	foldedQuery     string
+	re              *regexp.Regexp
+	highlight       string // the longest literal run a wildcard matched
+	foldedHighlight string
+	invalid         string // why a regular expression could not compile
+}
+
+func newSFTPFilterMatcher(query string, options sftpFilterOptions) sftpFilterMatcher {
+	matcher := sftpFilterMatcher{query: query, options: options}
+	if query == "" {
+		return matcher
+	}
+	switch options.mode {
+	case sftpFilterWildcard:
+		re, highlight, err := compileSFTPWildcard(query, options.matchCase)
+		if err != nil {
+			matcher.invalid = err.Error()
+			return matcher
+		}
+		matcher.re, matcher.highlight = re, highlight
+		if !options.matchCase {
+			matcher.foldedHighlight = strings.ToLower(highlight)
+		}
+	case sftpFilterRegexp:
+		pattern := query
+		if !options.matchCase {
+			pattern = "(?i)" + pattern
+		}
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			matcher.invalid = err.Error()
+			return matcher
+		}
+		matcher.re = re
+	default:
+		if !options.matchCase {
+			matcher.foldedQuery = strings.ToLower(query)
+		}
+	}
+	return matcher
+}
+
+func (matcher sftpFilterMatcher) active() bool { return matcher.query != "" }
+
+// compileSFTPWildcard turns the whole-name wildcard pattern into an anchored
+// regular expression: "*" is any run of characters, "?" one character, and
+// everything else is literal. It also returns the longest literal run, which
+// the list marks in a matched name instead of tinting the whole name.
+func compileSFTPWildcard(pattern string, matchCase bool) (*regexp.Regexp, string, error) {
+	var expression strings.Builder
+	if matchCase {
+		expression.WriteString("(?s)^")
+	} else {
+		expression.WriteString("(?is)^")
+	}
+	var literal strings.Builder
+	longest := ""
+	flush := func() {
+		if literal.Len() == 0 {
+			return
+		}
+		run := literal.String()
+		if utf8.RuneCountInString(run) > utf8.RuneCountInString(longest) {
+			longest = run
+		}
+		expression.WriteString(regexp.QuoteMeta(run))
+		literal.Reset()
+	}
+	for _, value := range pattern {
+		switch value {
+		case '*':
+			flush()
+			expression.WriteString(".*")
+		case '?':
+			flush()
+			expression.WriteString(".")
+		default:
+			literal.WriteRune(value)
+		}
+	}
+	flush()
+	expression.WriteString("$")
+	re, err := regexp.Compile(expression.String())
+	return re, longest, err
+}
+
+// match reports whether name passes the query, and the byte range of name the
+// list marks as the hit. foldedName is name folded when the case-insensitive
+// normal filter needs it; the other modes match name directly.
+func (matcher sftpFilterMatcher) match(name, foldedName string) (int, int, bool) {
+	if !matcher.active() {
+		return 0, 0, true
+	}
+	if matcher.invalid != "" {
+		return 0, 0, false
+	}
+	switch matcher.options.mode {
+	case sftpFilterNormal:
+		if matcher.options.matchCase {
+			index := strings.Index(name, matcher.query)
+			if index < 0 {
+				return 0, 0, false
+			}
+			return index, index + len(matcher.query), true
+		}
+		return sftpFilterMatch(name, foldedName, matcher.foldedQuery)
+	case sftpFilterWildcard:
+		loc := matcher.re.FindStringIndex(name)
+		if loc == nil {
+			return 0, 0, false
+		}
+		if matcher.highlight == "" {
+			return 0, 0, true
+		}
+		if matcher.options.matchCase {
+			if index := strings.Index(name, matcher.highlight); index >= 0 {
+				return index, index + len(matcher.highlight), true
+			}
+		} else if start, end, ok := sftpFilterMatch(name, foldedName, matcher.foldedHighlight); ok {
+			return start, end, true
+		}
+		return 0, 0, true
+	default:
+		loc := matcher.re.FindStringIndex(name)
+		if loc == nil {
+			return 0, 0, false
+		}
+		if loc[1] <= loc[0] {
+			return 0, 0, true
+		}
+		return loc[0], loc[1], true
+	}
 }
 
 func sftpFilterMatch(name, foldedName, foldedQuery string) (int, int, bool) {

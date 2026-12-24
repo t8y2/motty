@@ -40,7 +40,8 @@ func TestSettingsDemoRowsShowTheirButtonInsteadOfADescription(t *testing.T) {
 		{settingsTerminal, settingsTabTerminalDisplay, map[string]string{m.SettingsTerminalLigatures: m.SettingsTerminalLigaturesDescription}},
 		{settingsTerminal, settingsTabTerminalInput, map[string]string{
 			m.Tools.InputClickRow: m.Tools.InputClickDescription, m.Tools.RightClickPasteRow: m.Tools.RightClickPasteDescription,
-			m.Tools.LinkPlainClickRow: m.Tools.LinkPlainClickDescription, m.Tools.CopyOnSelectRow: "",
+			m.Tools.MiddleClickPasteRow: m.Tools.MiddleClickPasteDescription,
+			m.Tools.LinkPlainClickRow:   m.Tools.LinkPlainClickDescription, m.Tools.CopyOnSelectRow: "",
 			m.SettingsTerminalClipboard: m.SettingsTerminalClipboardDescription, m.Tools.PasteConfirmRow: m.Tools.PasteConfirmDescription,
 			m.Tools.PasteImageRow: m.Tools.PasteImageDescription,
 		}},
@@ -79,8 +80,8 @@ func TestSettingsDemoRowsShowTheirButtonInsteadOfADescription(t *testing.T) {
 			seen++
 		}
 	}
-	if seen != 18 {
-		t.Fatalf("checked %d demo rows, want 18", seen)
+	if seen != 19 {
+		t.Fatalf("checked %d demo rows, want 19", seen)
 	}
 }
 

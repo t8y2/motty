@@ -3,6 +3,7 @@ package workbench
 import (
 	"errors"
 	"fmt"
+	"log"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -178,7 +179,7 @@ func (state *State) applyGlobalToggleShortcut(request toggleRequest) {
 		return
 	}
 	if err := state.bindGlobalToggleShortcut(chord, global, request); err != nil {
-		state.NoteGlobalShortcutError(err)
+		state.noteGlobalShortcutError(err, request != toggleStartup)
 		return
 	}
 	state.clearGlobalShortcutError()
@@ -252,13 +253,21 @@ func (state *State) refreshGlobalShortcutError() {
 	state.globalToggleError = state.globalShortcutErrorText(state.globalToggleErr)
 }
 
-// NoteGlobalShortcutError records a registration failure (for example at
-// startup) so it is shown on the Settings row until a valid binding succeeds
-// or the shortcut is cleared. When the desktop session does not support global
-// shortcuts (app.ErrUnsupported), keep the explanation in Settings instead of
-// popping up an error toast on every launch; real registration failures still
-// surface a failure notice.
+// NoteGlobalShortcutError records a registration failure the user asked for,
+// such as a reset or restoring a binding after an edit, so it is shown on the
+// Settings row and raised as a failure notice until a valid binding succeeds
+// or the shortcut is cleared.
 func (state *State) NoteGlobalShortcutError(err error) {
+	state.noteGlobalShortcutError(err, true)
+}
+
+// noteGlobalShortcutError records a registration failure so it is shown on
+// the Settings row until a valid binding succeeds or the shortcut is cleared.
+// notify raises it as a failure notice as well. Startup failures do not, on
+// any platform: a hotkey another application or the system already holds (or
+// a desktop session without global shortcut support) would otherwise pop up
+// an error on every launch, while Settings still explains it.
+func (state *State) noteGlobalShortcutError(err error, notify bool) {
 	if state == nil || err == nil {
 		return
 	}
@@ -266,6 +275,10 @@ func (state *State) NoteGlobalShortcutError(err error) {
 	state.globalToggleErr = err
 	state.globalToggleError = detail
 	if errors.Is(err, app.ErrUnsupported) {
+		return
+	}
+	if !notify {
+		log.Printf("motty: %s: %v", state.messages.ShortcutGlobalToggle, err)
 		return
 	}
 	state.showActionFailure(state.messages.ShortcutGlobalToggle, err, detail)
@@ -423,7 +436,7 @@ func bindGlobalToggleShortcutChecked(state *State, chord keymap.Chord, global ap
 			state.save()
 		}
 		if result.Status == app.GlobalShortcutFailed || request == toggleResume && result.Status == app.GlobalShortcutCanceled {
-			state.NoteGlobalShortcutError(result.Err)
+			state.noteGlobalShortcutError(result.Err, request != toggleStartup)
 		}
 		state.invalidateWindow()
 		if complete != nil {

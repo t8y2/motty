@@ -336,7 +336,7 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 		if inSplit || finding {
 			ui.Stack().Height(infoBarHeight).Shrink(0).Background(barBackground).Children(func() {
 				if finding {
-					t.paintFind = state.declareFindBar(session)
+					t.paintFind = state.declareFindBar(session, bounds.Width)
 				} else {
 					t.paintSpinner, t.paintLight = state.declarePaneBar(bounds.Width, title, status, session, !inactive)
 				}

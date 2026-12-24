@@ -657,6 +657,14 @@ type Options struct {
 	// backend neither sends the local clipboard nor keeps the remote's; a
 	// backend that implements ClipboardSharer can turn it on while it runs.
 	Clipboard bool
+	// ShowLocalPointer keeps the local system pointer visible when a VNC
+	// server sends no visible pointer shape: an empty (0x0) shape or a mask
+	// with no opaque pixel. A server on a headless X display, such as
+	// x0vncserver without a physical mouse, may send such a shape and the
+	// remote desktop shows no pointer to aim with; this shows the local one.
+	// Off keeps the server's pointer hidden, so a pointer the server paints
+	// into the picture is not doubled. RDP and SPICE ignore it.
+	ShowLocalPointer bool
 	// DeferClipboardFiles asks a backend whose protocol can do it to deliver
 	// the remote clipboard's file list without its content, so the caller reads
 	// the content later (see FileLister): when a local paste asks for it, or

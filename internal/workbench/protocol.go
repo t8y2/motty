@@ -361,12 +361,15 @@ type savedTransport struct {
 	// desktop shell. AutoFullscreen is an RDP host's as well: a desktop opened
 	// by the user starts in fullscreen.
 	// Chromeless is a desktop host's: its page shows the picture without the
-	// bars around it. ReadOnly is a VNC host's: it sends no input to the server.
+	// bars around it. ReadOnly and ShowLocalPointer are a VNC host's: it sends
+	// no input to the server, and shows the local pointer when the server sends
+	// no visible pointer shape.
 	// The password is never here: it is asked for, and kept in the vault only if
 	// the user says so.
 	ViaSSH            bool   `json:"via_ssh,omitempty"`
 	Clipboard         bool   `json:"clipboard,omitempty"`
 	ReadOnly          bool   `json:"read_only,omitempty"`
+	ShowLocalPointer  bool   `json:"show_local_pointer,omitempty"`
 	Console           bool   `json:"console,omitempty"`
 	NoAudio           bool   `json:"no_audio,omitempty"`
 	Microphone        bool   `json:"microphone,omitempty"`
@@ -447,6 +450,7 @@ func (host Host) transport() savedTransport {
 		return transport
 	case protocolVNC:
 		transport.Protocol, transport.ViaSSH, transport.Clipboard, transport.Chromeless, transport.ReadOnly = "vnc", host.ViaSSH, host.Clipboard, host.Chromeless, host.ReadOnly
+		transport.ShowLocalPointer = host.ShowLocalPointer
 		transport.ColorDepth, transport.DesktopEncoding = host.ColorDepth, host.PreferredEncoding
 		transport.DesktopScreen = host.DesktopScreen
 		if region := host.DesktopRegion; !region.Empty() {
@@ -631,6 +635,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.Backspace = restoredBackspace(transport.Backspace)
 	case "vnc":
 		host.Protocol, host.ViaSSH, host.Clipboard, host.Chromeless, host.ReadOnly = protocolVNC, transport.ViaSSH, transport.Clipboard, transport.Chromeless, transport.ReadOnly
+		host.ShowLocalPointer = transport.ShowLocalPointer
 		host.ColorDepth, host.PreferredEncoding = vncColorDepth(transport.ColorDepth), transport.DesktopEncoding
 		if !host.PreferredEncoding.ValidVNC() {
 			host.PreferredEncoding = desktop.EncodingAuto

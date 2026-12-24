@@ -1068,8 +1068,8 @@ func TestClipboardBellAndInactiveClientAsksForNothing(t *testing.T) {
 	wait(t, done)
 }
 
-// A server that offers the Fence extension gets its request answered, and an
-// idle connection then uses that extension to keep itself alive.
+// A server that offers the Fence extension gets its request answered, and the
+// client never sends an active fence keepalive on a timer.
 func TestIdleKeepAliveWithFence(t *testing.T) {
 	sink := &canvas{}
 	clientSide, serverSide := pair(t)
@@ -1090,9 +1090,18 @@ func TestIdleKeepAliveWithFence(t *testing.T) {
 	if reply[0] != 248 || binary.BigEndian.Uint32(reply[4:]) != 0 || reply[8] != 4 || !bytes.Equal(reply[9:], payload) {
 		t.Fatalf("fence reply = %v", reply)
 	}
-	keepalive := s.read(9)
-	if keepalive[0] != 248 || binary.BigEndian.Uint32(keepalive[4:]) != 0x80000000 || keepalive[8] != 0 {
-		t.Fatalf("idle keepalive = %v", keepalive)
+	serverSide.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+	extra := make([]byte, 1)
+	n, err := serverSide.Read(extra)
+	serverSide.SetReadDeadline(time.Time{})
+	if n != 0 || err == nil {
+		t.Fatalf("unexpected active fence keepalive: n=%d data=%v", n, extra[:n])
+	}
+	payload2 := u32(1)
+	s.write([]byte{248, 0, 0, 0}, []byte{0x80, 0, 0, 0}, []byte{4}, payload2)
+	reply2 := s.read(9 + 4)
+	if reply2[0] != 248 || !bytes.Equal(reply2[9:], payload2) {
+		t.Fatalf("second fence reply = %v", reply2)
 	}
 	s.finish()
 	wait(t, done)

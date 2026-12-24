@@ -203,7 +203,7 @@ func TestHostColumnDragFitAndRestore(t *testing.T) {
 	}
 }
 
-func TestSelectedHostsOpenPreselectedTemporaryWorkspace(t *testing.T) {
+func TestSelectedHostsConnectInOneClickToTemporaryWorkspace(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)
 	state.Click(hitHostCheckList.At(int(state.hosts[1].ID)))
@@ -213,13 +213,18 @@ func TestSelectedHostsOpenPreselectedTemporaryWorkspace(t *testing.T) {
 		t.Fatalf("batch connect control = %+v found=%v", hit, ok)
 	}
 	state.Click(hitConnectSelectedHosts)
-	if state.modal != modalWorkspaceDraft || state.workspaceDraft.mode != workspaceDraftTemporary ||
-		!state.workspaceDraft.selected[state.hosts[0].CatalogID] || !state.workspaceDraft.selected[state.hosts[1].CatalogID] || !isGrid(state.workspaceDraft.layout, 2) {
-		t.Fatalf("draft = %+v", state.workspaceDraft)
+	workspaceID := state.deck.ActiveWorkspace()
+	if state.modal != modalNone || state.activeSection != sectionTerminal || workspaceID == 0 ||
+		len(state.deck.Panes(workspaceID, nil)) != 2 || len(world.configs) != 2 {
+		t.Fatalf("batch connect left modal=%d section=%d workspace=%d panes=%d dials=%d",
+			state.modal, state.activeSection, workspaceID, len(state.deck.Panes(workspaceID, nil)), len(world.configs))
 	}
-	state.Click(hitWorkspaceDraftSubmit)
-	if len(world.configs) != 2 || len(state.deck.Panes(state.deck.ActiveWorkspace(), nil)) != 2 {
-		t.Fatalf("dials=%d panes=%d", len(world.configs), len(state.deck.Panes(state.deck.ActiveWorkspace(), nil)))
+	want := DefaultWorkspaceLayout(2)
+	if layout, ok := state.temporaryWorkspaceLayouts[workspaceID]; !ok || !layout.Equal(want) {
+		t.Fatalf("temporary layout = %+v recorded=%v, want %+v", layout, ok, want)
+	}
+	if world.configs[0].Host != state.hosts[0].Address || world.configs[1].Host != state.hosts[1].Address {
+		t.Fatalf("connected hosts = %q, %q; want catalog order", world.configs[0].Host, world.configs[1].Host)
 	}
 }
 
@@ -237,8 +242,9 @@ func TestSelectedHostsBeyondPaneLimitCannotOpenWorkspace(t *testing.T) {
 	if hit, ok := hitByID(canvas, hitConnectSelectedHosts); !ok || !hit.Disabled {
 		t.Fatalf("over-limit control = %+v found=%v", hit, ok)
 	}
+	beforeSection, beforeWorkspace := state.activeSection, state.deck.ActiveWorkspace()
 	state.Click(hitConnectSelectedHosts)
-	if state.modal == modalWorkspaceDraft {
+	if state.activeSection != beforeSection || state.deck.ActiveWorkspace() != beforeWorkspace {
 		t.Fatal("over-limit selection opened a workspace")
 	}
 }
@@ -255,8 +261,9 @@ func TestSelectedHostsDoesNotSilentlyDropNonSSHHosts(t *testing.T) {
 	if hit, ok := hitByID(canvas, hitConnectSelectedHosts); !ok || !hit.Disabled {
 		t.Fatalf("mixed selection control = %+v found=%v", hit, ok)
 	}
+	beforeSection, beforeWorkspace := state.activeSection, state.deck.ActiveWorkspace()
 	state.Click(hitConnectSelectedHosts)
-	if state.modal == modalWorkspaceDraft {
+	if state.activeSection != beforeSection || state.deck.ActiveWorkspace() != beforeWorkspace {
 		t.Fatal("mixed selection opened a partial SSH workspace")
 	}
 }

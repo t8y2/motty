@@ -26,6 +26,7 @@ var (
 	hitDialogViaSSH               = tree.ID(hostProtocolUiHits, "dialog-via-ssh")
 	hitDialogClipboard            = tree.ID(hostProtocolUiHits, "dialog-clipboard")
 	hitDialogReadOnly             = tree.ID(hostProtocolUiHits, "dialog-read-only")
+	hitDialogShowLocalPointer     = tree.ID(hostProtocolUiHits, "dialog-show-local-pointer")
 	hitDialogConsole              = tree.ID(hostProtocolUiHits, "dialog-console")
 	hitDialogRemoteAudio          = tree.ID(hostProtocolUiHits, "dialog-remote-audio")
 	hitDialogMicrophone           = tree.ID(hostProtocolUiHits, "dialog-microphone")
@@ -857,6 +858,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.clipboard = !editor.clipboard
 	case id == hitDialogReadOnly && editor.protocol == protocolVNC:
 		editor.readOnly = !editor.readOnly
+	case id == hitDialogShowLocalPointer && editor.protocol == protocolVNC:
+		editor.showLocalPointer = !editor.showLocalPointer
 	case id == hitDialogChromeless:
 		editor.chromeless = !editor.chromeless
 	case id == hitDialogSpiceTLS && editor.protocol == protocolSPICE:
@@ -1442,8 +1445,9 @@ func (state *State) declareHostEnterKey() {
 // vncRowsHeight is the room of the three switches every remote desktop host has.
 const vncRowsHeight = 4 + 20 + (12 + 20) + (12 + 20) + 16
 
-// vncFormRowsHeight is vncRowsHeight plus the read-only switch only a VNC host has.
-const vncFormRowsHeight = vncRowsHeight + (12 + 20)
+// vncFormRowsHeight is vncRowsHeight plus the two switches only a VNC host
+// has: read-only mode and showing the local pointer.
+const vncFormRowsHeight = vncRowsHeight + 2*(12+20)
 
 // spiceRowsHeight is the room of the SPICE switches: the three every remote
 // desktop host has, plus Use TLS.
@@ -1561,6 +1565,9 @@ func (state *State) declareHostVNCRows() {
 			state.declareDialogCheck(hitDialogClipboard, m.ShareClipboard, editor.clipboard, 12, 0)
 		}
 		state.declareDialogCheck(hitDialogChromeless, m.HideBars, editor.chromeless, 12, 0)
+		if editor.protocol == protocolVNC {
+			state.declareDialogCheck(hitDialogShowLocalPointer, m.ShowLocalPointer, editor.showLocalPointer, 12, 0)
+		}
 		if editor.protocol == protocolSPICE {
 			state.declareDialogCheck(hitDialogSpiceTLS, m.SpiceTLS, editor.spiceTLS, 12, 0)
 		}

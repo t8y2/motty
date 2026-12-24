@@ -948,6 +948,12 @@ func TestDockerLogsKeepQueriesOutOfShellInput(t *testing.T) {
 		button, plain bool
 	}{
 		{"typed", "docker logs web", false, false},
+		{"podman", "podman logs web", false, false},
+		{"nerdctl", "nerdctl logs web", false, false},
+		{"containerd namespace", "nerdctl --namespace k8s.io logs -f web", false, false},
+		{"sudo", "sudo docker logs web", false, false},
+		{"sudo namespace", "sudo nerdctl --namespace=demo logs web", false, false},
+		{"cri", "crictl logs web", false, false},
 		{"typed follow", "docker logs -f web", false, false},
 		{"logs button", "docker logs -f --tail 200 web", true, false},
 		{"plain shell", "docker logs web", false, true},
@@ -979,8 +985,9 @@ func TestDockerLogsKeepQueriesOutOfShellInput(t *testing.T) {
 					t.Fatal("log command refused")
 				}
 			} else {
-				typeKeys("docker ")
-				typeKeys(tc.command[len("docker "):])
+				first, rest, _ := strings.Cut(tc.command, " ")
+				typeKeys(first + " ")
+				typeKeys(rest)
 				say(tc.command)
 				typeKeys("\r")
 			}
@@ -993,6 +1000,7 @@ func TestDockerLogsKeepQueriesOutOfShellInput(t *testing.T) {
 				typeKeys("\r")
 				say("last" + query + "\r\n")
 				typeKeys("\x03")
+				say("late" + query + "\r\n")
 				want = "x\r\x03"
 			}
 			say(prompt)
@@ -1009,8 +1017,128 @@ func TestDockerLogsKeepQueriesOutOfShellInput(t *testing.T) {
 	}
 }
 
+func TestDockerLogsPlainPromptReturn(t *testing.T) {
+	const query = "\x1b]11;?\x07"
+	for _, tc := range []struct {
+		name, returned string
+		button, submit bool
+	}{
+		{"changed directory", "\r\nuser@box:/new$ ", false, false},
+		{"no final newline", "tailuser@box:~$ ", false, false},
+		{"custom prompt", "\r\n[15:04:05] project (main) ❯ ", false, true},
+		{"button before first prompt", "\r\nuser@box:~$ ", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _, _, shell := liveSession(t)
+			session := &state.sessions[0]
+			if tc.button {
+				if !state.typeRemoteCommand(session, "docker logs -f web", true) {
+					t.Fatal("log command refused")
+				}
+				state.typed(session, []byte("\x03"))
+			} else {
+				shell.say("user@box:~$ ")
+				state.Wake()
+				state.typed(session, []byte("docker logs web\r"))
+			}
+			before := len(shell.typed())
+			shell.say("\r\nlog" + query + tc.returned)
+			state.Wake()
+			if got := shell.typed()[before:]; got != "" {
+				t.Fatalf("log got %q", got)
+			}
+			if tc.submit {
+				state.typed(session, []byte("vim"))
+				shell.say("vim")
+				state.typed(session, []byte("\r"))
+			}
+			before = len(shell.typed())
+			shell.say(query)
+			state.Wake()
+			if got := shell.typed()[before:]; !strings.Contains(got, "11;rgb:") {
+				t.Fatalf("after prompt return got %q", got)
+			}
+		})
+	}
+}
+
+func TestDockerLogsMiddleClickWaitsForEnter(t *testing.T) {
+	const command = "docker logs web"
+	for _, bracketed := range []bool{false, true} {
+		state, session, geometry := selectionState()
+		shell := &fakeShell{done: make(chan struct{})}
+		session.term.shell = shell
+		if bracketed {
+			session.term.screen.Write([]byte("\x1b[?2004h"))
+		}
+		session.term.screen.Write([]byte("$ "))
+		state.options.PrimarySelection = func() (string, error) { return command, nil }
+		state.options.ClipboardText = state.options.PrimarySelection
+		x, y := cellPoint(geometry, 0, 3, state.cellWidth, state.cellHeight)
+		state.Pointer(gfx.PointerEvent{
+			Kind: gfx.PointerDown, Button: gfx.PointerButtonMiddle,
+			Target: terminalTestHit(state, session), X: x, Y: y, Viewport: state.viewport,
+		})
+		if got := shell.typed(); got != string(term.EncodePaste(command, bracketed)) || session.term.queryRepliesMuted {
+			t.Fatalf("paste before Enter (bracketed=%v): input %q, muted %v", bracketed, got, session.term.queryRepliesMuted)
+		}
+		session.term.screen.Write([]byte(command))
+		if !state.typed(session, []byte("\r")) || !session.term.queryRepliesMuted {
+			t.Fatalf("submitted logs did not mute replies (bracketed=%v)", bracketed)
+		}
+	}
+}
+
+func TestDockerLogsAfterShellEditing(t *testing.T) {
+	const query = "\x1b]11;?\x07\x1b]10;?\x1b\\"
+	for _, tc := range []struct {
+		name, keys, echo string
+		logs             bool
+	}{
+		{"completion", "docker logs we\t", "docker logs web ", true},
+		{"cursor edit", "docker lgs web\x1b[6Do", "docker logs web\x1b[6D", true},
+		{"history", "\x1b[A", "docker logs web", true},
+		{"other history", "\x1b[A", "echo docker logs web", false},
+		{"pipe after cursor", "\x1b[A\x1b[7D", "docker logs web | less\x1b[7D", false},
+		{"different line", "\x1b[A", "\r\n$ docker logs web", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _, _, shell := liveSession(t)
+			session := &state.sessions[0]
+			start := folderSyncMarker(session, "C")
+			prompt := folderSyncMarker(session, "A") + "$ " + folderSyncMarker(session, "B")
+			shell.say(start + prompt)
+			state.Wake()
+			state.typed(session, []byte(tc.keys))
+			shell.say(tc.echo)
+			state.typed(session, []byte("\r"))
+			before := len(shell.typed())
+			shell.say(start + query)
+			state.Wake()
+			if tc.logs {
+				shell.say("\r\n" + prompt)
+				state.Wake()
+				state.typed(session, []byte("echo next\r"))
+				if got := shell.typed()[before:]; got != "echo next\r" {
+					t.Fatalf("shell input after edited logs = %q", got)
+				}
+				before = len(shell.typed())
+				shell.say(start + query)
+				state.Wake()
+			}
+			if got := shell.typed()[before:]; !strings.Contains(got, "11;rgb:") || !strings.Contains(got, "10;rgb:") {
+				t.Fatalf("interactive program got %q", got)
+			}
+		})
+	}
+}
+
 func TestDockerLogsTextDoesNotMuteOtherPrograms(t *testing.T) {
-	for _, line := range []string{"echo docker logs web", "docker logs web | less", "docker logs web; vim", "docker login"} {
+	for _, line := range []string{
+		"echo docker logs web", "docker logs web | less", "docker logs web; vim", "docker login",
+		"sudo echo docker logs web", "sudo podman logs web && vim", "nerdctl --namespace k8s.io exec logs web",
+		"nerdctl --namespace logs web", "nerdctl --namespace= logs web", "sudo docker logs", "crictl ps",
+	} {
 		state, _, _, shell := liveSession(t)
 		session := &state.sessions[0]
 		shell.say(folderSyncMarker(session, "C") + folderSyncMarker(session, "A") + "$ " + folderSyncMarker(session, "B"))

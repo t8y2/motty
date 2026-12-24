@@ -29,6 +29,7 @@ type DesktopMessages struct {
 	ViaSSHRouted              string
 	ShareClipboard            string
 	ReadOnly                  string
+	ShowLocalPointer          string
 	HideBars                  string
 	CaptureKeyboard           string
 	ReconnectOnResize         string
