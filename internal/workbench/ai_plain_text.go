@@ -26,6 +26,7 @@ type aiPlainTextView struct {
 	canvas           *gfx.Canvas
 	rect             gfx.Rect
 	size, lineHeight float32
+	width            float32 // the wrap width of a body layout
 	cell             float32
 	mono             bool
 	selectionScratch []gfx.TextSpan
@@ -40,11 +41,33 @@ func (v *aiPlainTextView) reset(source string) {
 
 func (v *aiPlainTextView) layoutBody(canvas *gfx.Canvas, source string, size, lineHeight, width float32, maxLines int) {
 	v.reset(source)
-	v.size, v.lineHeight, v.mono = size, lineHeight, false
+	v.size, v.lineHeight, v.width, v.mono = size, lineHeight, width, false
 	if source == "" || maxLines <= 0 {
 		return
 	}
-	from := 0
+	v.wrapBody(canvas, 0, maxLines)
+}
+
+// layoutBodyAppend lays source out as layoutBody does, keeping the rows of the
+// last layout when source only grew at its end at the same size and width. A
+// streamed thought grows a few bytes at a time, and wrapping all of it again
+// for every delta would cost the whole thought per frame; text added at the end
+// can change only the last row, so wrapping resumes from its start.
+func (v *aiPlainTextView) layoutBodyAppend(canvas *gfx.Canvas, source string, size, lineHeight, width float32, maxLines int) {
+	if v.mono || len(v.lines) == 0 || v.size != size || v.lineHeight != lineHeight || v.width != width ||
+		len(source) < len(v.source) || !strings.HasPrefix(source, v.source) {
+		v.layoutBody(canvas, source, size, lineHeight, width, maxLines)
+		return
+	}
+	from := v.lines[len(v.lines)-1].start
+	v.lines = v.lines[:len(v.lines)-1]
+	v.source, v.canvas, v.rect = source, nil, gfx.Rect{}
+	v.wrapBody(canvas, from, maxLines)
+}
+
+// wrapBody appends the rows of v.source from byte from on.
+func (v *aiPlainTextView) wrapBody(canvas *gfx.Canvas, from, maxLines int) {
+	source, size, width := v.source, v.size, v.width
 	for from >= 0 && len(v.lines) < maxLines {
 		row, next := canvas.WrapRow(source, from, size, gfx.WeightRegular, width)
 		// WrapLines, which this block replaces for user messages, does not add

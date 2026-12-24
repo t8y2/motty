@@ -277,83 +277,103 @@ type ToolsMessages struct {
 	CatSecurity   string
 
 	// Terminal zoom and padding.
-	ZoomIn                     string
-	ZoomOut                    string
-	ZoomReset                  string
-	StatusFontSizeFmt          string
-	PaddingRow                 string
-	TerminalBottomRows         string
-	PaddingCompact             string
-	PaddingNormal              string
-	PaddingRoomy               string
-	LineHeightRow              string
-	GutterRow                  string
-	GutterMillis               string
-	OutputSaveTimeRow          string
-	OutputSaveTimeDescription  string
-	AutoLogRow                 string
-	AutoLogNotice              string
-	AutoLogFolder              string
-	AutoLogReveal              string
-	AutoLogRetention           string
-	AutoLogLimit               string
-	AutoLogSegment             string
-	AutoLogSegmentDescription  string
-	AutoLogKeep                string
-	AutoLogKeepDescription     string
-	AutoLogDaysFmt             string
-	AutoLogForever             string
-	AutoLogFull                string
-	AutoLogSlow                string
-	OutputLogTimeRow           string
-	OutputLogTimeDescription   string
-	OutputLogSeconds           string
-	OutputLogMilliseconds      string
-	GutterOff                  string
-	GutterNumbers              string
-	GutterTime                 string
-	GutterBoth                 string
-	AIGutterHint               string
-	IntenseRow                 string
-	IntenseDescription         string
-	IntenseBoth                string
-	IntenseBright              string
-	IntenseBold                string
-	IntensePlain               string
-	CursorRow                  string
-	CursorDescription          string
-	CursorThicknessRow         string
-	CursorThin                 string
-	CursorNormal               string
-	CursorThick                string
-	CursorShapeRow             string
-	CursorShapeBlock           string
-	CursorShapeBar             string
-	CursorShapeUnderline       string
-	CursorProgramRow           string
-	CursorProgramDescription   string
-	ScrollbarLabel             string
-	CopyOnSelectRow            string
-	WordSeparatorsRow          string
-	WordSeparatorsDescription  string
-	WordSeparatorsPlaceholder  string
-	RightClickPasteRow         string
-	RightClickPasteDescription string
-	CtrlVPasteRow              string
-	CtrlVPasteDescription      string
-	InputClickRow              string
-	InputClickDescription      string
-	LinkPlainClickRow          string
-	LinkPlainClickDescription  string
-	BellRow                    string
-	BellDescription            string
-	TabTitleConnection         string
-	TabTitleTerminal           string
-	TabTitleDirectory          string
-	TabTitleRow                string
-	TabTitleDescription        string
-	LatencyRow                 string
-	LatencyDescription         string
+	ZoomIn                          string
+	ZoomOut                         string
+	ZoomReset                       string
+	StatusFontSizeFmt               string
+	PaddingRow                      string
+	TerminalBottomRows              string
+	PaddingCompact                  string
+	PaddingNormal                   string
+	PaddingRoomy                    string
+	LineHeightRow                   string
+	GutterRow                       string
+	GutterMillis                    string
+	OutputSaveTimeRow               string
+	OutputSaveTimeDescription       string
+	AutoLogRow                      string
+	AutoLogNotice                   string
+	AutoLogFolder                   string
+	AutoLogReveal                   string
+	AutoLogRetention                string
+	AutoLogLimit                    string
+	AutoLogSegment                  string
+	AutoLogSegmentDescription       string
+	AutoLogKeep                     string
+	AutoLogKeepDescription          string
+	AutoLogDaysFmt                  string
+	AutoLogForever                  string
+	AutoLogFull                     string
+	AutoLogSlow                     string
+	OutputLogTimeRow                string
+	OutputLogTimeDescription        string
+	OutputLogSeconds                string
+	OutputLogMilliseconds           string
+	GutterOff                       string
+	GutterNumbers                   string
+	GutterTime                      string
+	GutterBoth                      string
+	AIGutterHint                    string
+	IntenseRow                      string
+	IntenseDescription              string
+	IntenseBoth                     string
+	IntenseBright                   string
+	IntenseBold                     string
+	IntensePlain                    string
+	CursorRow                       string
+	CursorDescription               string
+	CursorThicknessRow              string
+	CursorThin                      string
+	CursorNormal                    string
+	CursorThick                     string
+	CursorTrailRow                  string
+	CursorTrailDescription          string
+	CursorTrailOff                  string
+	CursorTrailFast                 string
+	CursorTrailSmooth               string
+	CursorTrailCustom               string
+	CursorTrailDwellRow             string
+	CursorTrailDwellDescription     string
+	CursorTrailThresholdRow         string
+	CursorTrailThresholdDescription string
+	CursorTrailCellsUnit            string
+	CursorTrailFastRow              string
+	CursorTrailFastDescription      string
+	CursorTrailSlowRow              string
+	CursorTrailSlowDescription      string
+	CursorShapeRow                  string
+	CursorShapeBlock                string
+	CursorShapeBar                  string
+	CursorShapeUnderline            string
+	CursorProgramRow                string
+	CursorProgramDescription        string
+	ScrollbarLabel                  string
+	CopyOnSelectRow                 string
+	WordSeparatorsRow               string
+	WordSeparatorsDescription       string
+	WordSeparatorsPlaceholder       string
+	RightClickPasteRow              string
+	RightClickPasteDescription      string
+	MiddleClickPasteRow             string
+	MiddleClickPasteDescription     string
+	RightPasteShiftHint             string // shown under the row while right-click pastes
+	CtrlVPasteRow                   string
+	CtrlVPasteDescription           string
+	InputClickRow                   string
+	InputClickDescription           string
+	LinkDetectRow                   string
+	LinkDetectDescription           string
+	LinkPlainClickRow               string
+	LinkPlainClickDescription       string
+	BellRow                         string
+	BellDescription                 string
+	TabTitleConnection              string
+	TabTitleTerminal                string
+	TabTitleDirectory               string
+	TabTitleRow                     string
+	TabTitleDescription             string
+	LatencyRow                      string
+	LatencyDescription              string
 
 	// The terminal's font.
 	FontChoose              string
@@ -577,8 +597,17 @@ type ToolsMessages struct {
 	ProtocolSSH            string
 	ProtocolTelnet         string
 	ProtocolSerial         string
+	ProtocolFTP            string
+	FTPEncryption          string
+	FTPExplicit            string
+	FTPImplicit            string
+	FTPPlain               string
+	FTPCertificateError    string
+	FTPTLSUnavailable      string
+	FTPPlaintext           string
 	ProtocolADB            string
 	ProtocolWeb            string
+	ProtocolLocal          string
 	ProtocolMosh           string
 	MoshHint               string
 	ErrMoshEncoding        string
@@ -692,6 +721,10 @@ type ToolsMessages struct {
 	FilesFilterPlaceholder                         string
 	FilesFilterClear                               string
 	FilesFilterCountFmt                            string
+	FilesFilterMatchCase                           string
+	FilesFilterWildcard                            string
+	FilesFilterRegexp                              string
+	FilesFilterInvalidRegexpFmt                    string
 	FilesBack                                      string
 	FilesForward                                   string
 	FilesRecent                                    string
@@ -819,6 +852,7 @@ type ToolsMessages struct {
 	LocalFiles                      string
 	SendToServer                    string
 	DownloadHere                    string
+	DownloadTo                      string
 	XYMenu                          string
 	XYTitle                         string
 	XYDescription                   string
@@ -862,7 +896,7 @@ type ToolsMessages struct {
 	LaunchDescriptionFmt            string
 	LaunchFilesDescriptionFmt       string // user@host:port
 	LaunchPasswordWarning           string
-	LaunchFTPUnsupported            string
+
 	LaunchJMSUnsupportedFmt         string // protocol name
 	GeneralJMSHandler               string
 	GeneralJMSHandlerThisApp        string
@@ -915,6 +949,13 @@ type ToolsMessages struct {
 	UpdateDialogDescriptionFmt      string
 	UpdateNotesEmpty                string
 	UpdateNotesLabel                string
+	ChangelogTitle                  string
+	ChangelogLoadMore               string
+	ChangelogWebsite                string
+	ChangelogPublishedOn            string
+	ChangelogNew                    string
+	ChangelogImprovements           string
+	ChangelogFixes                  string
 	UpdateLater                     string
 	UpdateSkip                      string
 	UpdateInstall                   string
@@ -970,6 +1011,7 @@ type ToolsMessages struct {
 	PreviousCrashRevealMissing      string
 	CatBackup                       string
 	CatMCP                          string
+	CatUpdates                      string
 	BackupGroupFile                 string
 	BackupGroupSync                 string
 	BackupExportRow                 string
@@ -1514,6 +1556,7 @@ type ToolsMessages struct {
 	BgErrTooLarge                     string
 	BgErrTooManyPixels                string
 	BgErrFormat                       string
+	TabMoveOpening                    string
 	TabMoveBusy                       string
 	OTPSection                        string
 	OTPField                          string
@@ -1633,6 +1676,7 @@ type ToolsMessages struct {
 	LoginFailedFmt                    string
 
 	// The file list's configurable columns and default download destination.
+	FilesDisplaySettings                 string
 	FilesColumns                         string
 	FilesColumnsDescription              string
 	FilesColumnsEnabledFmt               string

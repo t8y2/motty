@@ -106,6 +106,12 @@ type Backend interface {
 	Remove(ctx context.Context, args tools.SFTPRemoveArgs) error
 }
 
+// A desktop terminal can change while the user is considering a request.
+// Bind the destination before approval and recheck it in the returned write.
+type terminalSendPlanner interface {
+	PrepareSend(context.Context, tools.TerminalSendArgs) (label string, write func() (int, error), err error)
+}
+
 // Request is what the user is asked to approve.
 type Request struct {
 	Tool         string
@@ -522,10 +528,18 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 		} else {
 			assessment.Reasons = append(assessment.Reasons, rawInputReason)
 		}
-		if denied := g.ask(ctx, name, tools.Exec, args.Session, tools.TerminalSendSummary(args), assessment); denied != nil {
+		request := Request{Tool: name, Kind: tools.Exec, Session: args.Session, Summary: tools.TerminalSendSummary(args), Assessment: assessment}
+		write := func() (int, error) { return g.Backend.Send(ctx, args) }
+		if planner, ok := g.Backend.(terminalSendPlanner); ok {
+			request.SessionLabel, write, err = planner.PrepareSend(ctx, args)
+			if err != nil {
+				return failure(err)
+			}
+		}
+		if denied := g.AuthorizeAction(ctx, request); denied != nil {
 			return *denied
 		}
-		sent, err := g.Backend.Send(ctx, args)
+		sent, err := write()
 		if err != nil {
 			return failure(err)
 		}

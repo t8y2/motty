@@ -15,7 +15,7 @@ import (
 // the emulator, the PTY or the raw screen.
 type terminalCommandView struct {
 	enabled bool
-	gateway gatewayCommand
+	prompt  promptCommand
 
 	collapsed  map[uint64]bool
 	follow     bool
@@ -56,7 +56,7 @@ type terminalCommandRow struct {
 }
 
 func (view *terminalCommandView) reset() {
-	view.gateway = gatewayCommand{}
+	view.prompt = promptCommand{}
 	view.collapsed = nil
 	view.follow = true
 	view.anchor = 0
@@ -607,6 +607,21 @@ func (t *terminal) scrollToBottom() bool {
 	return t.screen.ScrollToBottom()
 }
 
+// Resolve the ID again at copy time: the scrollback can change while the
+// menu is open. Read the retained rows, including any folded output.
+func (t *terminal) commandBlockText(id uint64) string {
+	blocks := t.screen.CommandBlockList()
+	for i := 0; i < blocks.Len(); i++ {
+		block := blocks.At(i)
+		if block.ID == id && block.Finished {
+			cols, _ := t.screen.Size()
+			return t.screen.SelectedRange(term.Point{Line: t.screen.RetainedLine(block.Start)},
+				term.Point{Line: t.screen.RetainedLine(block.End - 1), Column: cols - 1})
+		}
+	}
+	return ""
+}
+
 func (t *terminal) commandFoldID(block uint64) gfx.ID {
 	return tree.Sub(t.parts, tree.Name("command-fold")).At(int(block))
 }
@@ -626,7 +641,16 @@ func (state *State) commandFoldAt(session *Session, x, y float32) uint64 {
 	}
 	geometry := state.terminalWindowLayout(session.ID)
 	left, width := state.commandRail(t, geometry)
-	if x < left || x >= left+width || y < geometry.top {
+	if x < left || x >= left+width {
+		return 0
+	}
+	return state.finishedCommandAt(t, geometry, y)
+}
+
+// The rail and the menu both target the block on the painted row, even
+// when earlier commands are folded or the viewport is in scrollback.
+func (state *State) finishedCommandAt(t *terminal, geometry terminalGeometry, y float32) uint64 {
+	if y < geometry.top || state.cellHeight <= 0 {
 		return 0
 	}
 	row := int((y - geometry.top) / state.cellHeight)

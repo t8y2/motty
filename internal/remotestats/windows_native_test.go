@@ -1,6 +1,8 @@
 package remotestats
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -56,17 +58,80 @@ func TestFoldAdapterName(t *testing.T) {
 	}
 }
 
-func TestWindowsRemoteMonitorStillUsesScript(t *testing.T) {
+type inputCaptureRunner struct {
+	commands chan string
+	input    chan []byte
+}
+
+func (runner inputCaptureRunner) StreamCommand(ctx context.Context, command string, maxLineBytes int, line func([]byte) bool) error {
+	return runner.StreamCommandInput(ctx, command, nil, maxLineBytes, line)
+}
+
+func (runner inputCaptureRunner) StreamCommandInput(ctx context.Context, command string, input []byte, _ int, _ func([]byte) bool) error {
+	runner.commands <- command
+	runner.input <- append([]byte(nil), input...)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestWindowsRemoteMonitorUsesStdinScript(t *testing.T) {
+	remote := inputCaptureRunner{commands: make(chan string, 1), input: make(chan []byte, 1)}
+	worker := StartWindows(remote, nil, 5)
+	defer worker.Close()
+	var command string
+	select {
+	case command = <-remote.commands:
+	case <-time.After(time.Second):
+		t.Fatal("remote Windows monitor did not start")
+	}
+	if command != windowsInputCommand {
+		t.Fatalf("remote Windows monitor started %q", command)
+	}
+	var script string
+	select {
+	case input := <-remote.input:
+		script = string(input)
+	case <-time.After(time.Second):
+		t.Fatal("remote Windows monitor sent no script on stdin")
+	}
+	if strings.Count(script, "\n") != 1 || !strings.HasSuffix(script, "\n") {
+		t.Fatal("remote Windows monitor script must be one line for PowerShell -Command -")
+	}
+	lower := strings.ToLower(script)
+	for _, forbidden := range []string{"add-type", "frombase64string", "gzipstream", "scriptblock", "-encodedcommand", "$gpuadapters"} {
+		if strings.Contains(lower, forbidden) {
+			t.Fatalf("remote Windows monitor script still contains %q", forbidden)
+		}
+	}
+	for _, want := range []string{"Get-GPUControllers", "Read-GPUs $gpuControllers", "Start-Sleep -Seconds 5"} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("remote Windows monitor script lost %q", want)
+		}
+	}
+	worker.Close()
+	select {
+	case <-worker.Done():
+	case <-time.After(time.Second):
+		t.Fatal("remote Windows monitor did not stop")
+	}
+}
+
+func TestWindowsRemoteMonitorRequiresInputRunner(t *testing.T) {
 	remote := commandCaptureRunner{commands: make(chan string, 1)}
 	worker := StartWindows(remote, nil, 5)
 	defer worker.Close()
 	select {
-	case command := <-remote.commands:
-		if !strings.HasPrefix(command, windowsCommandPrefix) {
-			t.Fatalf("remote Windows monitor started %q", command)
+	case result := <-worker.Results():
+		if !errors.Is(result.Err, errWindowsInputUnsupported) {
+			t.Fatalf("remote Windows monitor error = %v, want %v", result.Err, errWindowsInputUnsupported)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("remote Windows monitor did not start")
+		t.Fatal("remote Windows monitor did not fail without stdin support")
+	}
+	select {
+	case command := <-remote.commands:
+		t.Fatalf("remote Windows monitor ran fallback command %q", command)
+	default:
 	}
 }
 

@@ -294,7 +294,10 @@ func (server *fakeSSH) handleSession(channel ssh.Channel, requests <-chan *ssh.R
 			}
 			reply(true)
 			go func() {
-				if payload.Command == "oversized-line" {
+				if payload.Command == "echo-stdin" {
+					input, _ := io.ReadAll(channel)
+					_, _ = io.WriteString(channel, "stdin:"+string(input)+"\n")
+				} else if payload.Command == "oversized-line" {
 					_, _ = io.WriteString(channel, strings.Repeat("x", (16<<10)+1)+"\nafter oversized line\n")
 				} else {
 					_, _ = io.WriteString(channel, "ran:"+payload.Command+"\n")
@@ -590,6 +593,46 @@ func TestStreamCommandLongLines(t *testing.T) {
 				t.Fatal("unexpected additional streamed output")
 			}
 		})
+	}
+}
+
+func TestStreamCommandFeedsInput(t *testing.T) {
+	sshServer := startFakeSSH(t)
+	service := &Service{
+		Upgrader:       &websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
+		KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+	}
+	httpServer := httptest.NewServer(service)
+	defer httpServer.Close()
+	client := newTestClient(t, "ws"+strings.TrimPrefix(httpServer.URL, "http")+"/session")
+	client.connect(t, sshServer.port)
+
+	raw, err := client.call("stream_command", StreamCommandArgs{
+		Command: "echo-stdin", Input: []byte("payload"), Limit: 4096,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var open StreamOpenResult
+	if err := json.Unmarshal(raw, &open); err != nil {
+		t.Fatal(err)
+	}
+	data, done := client.stream(open.Stream)
+	select {
+	case line := <-data:
+		if string(line) != "stdin:payload\n" {
+			t.Fatalf("streamed line = %q, want the stdin payload", line)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for streamed line")
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("stream_command error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for stream done")
 	}
 }
 

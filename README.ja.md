@@ -6,6 +6,7 @@
     <a href="https://docs.qq.com/doc/DVXBGYnFFdm9UWkVP"><img src="assets/badge-wechat.svg" alt="微信群" /></a>
     <a href="https://discord.gg/6s5tn9H4p2"><img src="assets/badge-discord.svg" alt="Discord" /></a>
     <a href="https://linux.do/t/topic/3086528/1"><img src="assets/badge-linuxdo.svg" alt="LINUX DO Community" /></a>
+    <a href="https://hub.docker.com/r/t8y2/motty-web"><img src="assets/badge-docker.svg" alt="Docker Hub: t8y2/motty-web" /></a>
   </p>
 
   <p>
@@ -23,7 +24,9 @@
 Motty はデスクトップの SSH クライアントです。ターミナル、SFTP パネル、ポート
 フォワーディング、リモートデスクトップ、AI アシスタントがひとつのウィンドウに
 収まっているので、ファイルのために別のアプリを開く必要も、画面を見るために
-ブラウザのタブを開く必要もありません。
+ブラウザのタブを開く必要もありません。同じワークベンチのブラウザー版は Docker
+イメージでも動かせます（NAS、ヘッドレスサーバー、デスクトップアプリを入れたくない
+マシン向け）。
 
 ドキュメントは <https://motty.page/en/docs> にあります（サイトは英語と中国語のみ）。
 このファイルではプロジェクトそのもの、パッケージ、ビルド方法を扱います。
@@ -103,7 +106,7 @@ Motty はデスクトップの SSH クライアントです。ターミナル、
       自分のループバックでしか待ち受けていない場合は SSH ホスト経由で届きます。</p>
     </td>
     <td width="50%" valign="top">
-      <p><strong>トンネルが見える。</strong>ローカル、リモート、SOCKS5、HTTP CONNECT の
+      <p><strong>トンネルが見える。</strong>ローカル、リモート、SOCKS5、HTTP CONNECT、リモート SOCKS5 の
       ルールはループバックにだけバインドし、保存して明示的に開始します。トンネルは
       所有する SSH タブと一緒に止まります。</p>
     </td>
@@ -127,6 +130,7 @@ Motty はデスクトップの SSH クライアントです。ターミナル、
 | macOS (arm64, amd64) | `.dmg`、`.zip` |
 | Windows (amd64, arm64) | `.exe` インストーラー、ポータブル版 `.zip`（データは `motty.exe` の隣の `motty-data` に保存） |
 | Linux (amd64, arm64) | `.deb`、`.rpm`、`.tar.gz`、`.AppImage` |
+| Docker (amd64, arm64) | ブラウザー版：`t8y2/motty-web`、`ghcr.io/t8y2/motty`（[Docker](#docker) を参照） |
 
 Windows 版は Windows 8 または Windows Server 2012 以降が必要です。ローカルターミナルには Windows 10 バージョン 1809 以降が必要です。
 
@@ -134,25 +138,10 @@ macOS のビルドは、リリースに認証情報がある場合に署名と�
 Windows のビルドは、証明書が設定されている場合に署名されます。Linux のパッケージは
 署名されていません。AUR はまだ提供していません。
 
-パッケージマネージャーを使う場合：
-
-```sh
-brew install --cask motty
-```
-
-```powershell
-scoop bucket add t8y2 https://github.com/t8y2/scoop-bucket
-scoop install t8y2/motty
-```
-
-cask は公証済みのディスクイメージをインストールし、自己更新するものとしてマークされているため、
-インストールしたコピーは自動的に更新されます。Scoop はポータブル版をインストールします：その
-`motty-data` フォルダーはバージョンをまたいで保持され、更新には `scoop update motty` を
-使います。
-
 ### Docker
 
-ブラウザー版はコンテナーで実行でき、ポート 8090 でページを配信します。
+ブラウザー版はコンテナーで実行でき、ポート 8090 でページを配信します。NAS、
+ヘッドレスサーバー、デスクトップアプリを入れたくないマシンにも向いています。
 `linux/amd64` と `linux/arm64` のイメージを Docker Hub の `t8y2/motty-web`
 と GitHub Container Registry の `ghcr.io/t8y2/motty` で公開しています。
 
@@ -169,6 +158,22 @@ docker run -d --name motty \
 外部に公開する前に TLS を前段に置き、`MOTTY_SECURE_COOKIES=1` を設定
 してください。オプションと制限は
 [Docker](https://motty.page/en/docs/guides/docker) を参照してください。
+
+### パッケージマネージャー
+
+```sh
+brew install --cask motty
+```
+
+```powershell
+scoop bucket add t8y2 https://github.com/t8y2/scoop-bucket
+scoop install t8y2/motty
+```
+
+cask は公証済みのディスクイメージをインストールし、自己更新するものとしてマークされているため、
+インストールしたコピーは自動的に更新されます。Scoop はポータブル版をインストールします：その
+`motty-data` フォルダーはバージョンをまたいで保持され、更新には `scoop update motty` を
+使います。
 
 ## クイックスタート
 
@@ -311,8 +316,9 @@ VS Code または Zed で開けます。エディターは **Settings > Files** 
 
 ### フォワーディングと踏み台のチェーン
 
-ローカル、リモート、SOCKS5、HTTP CONNECT のルールは、ループバックのみで、永続化され、
-明示的に開始します。トンネルは、それを所有する SSH のタブとともに停止します。踏み台のルートでは、
+ローカル、リモート、SOCKS5、HTTP CONNECT、リモート SOCKS5 のルールは、ループバックのみで、永続化され、
+明示的に開始します。リモート SOCKS5 はサーバー側で待ち受け、選んだ接続先にはこのコンピューターから到達します。
+トンネルは、それを所有する SSH のタブとともに停止します。踏み台のルートでは、
 すべてのホップを個別に検証して認証します。グローバルな送信用の SOCKS5/HTTP
 プロキシで最初の接続を行うこともできます。保存した各ネットワークホストは、それを継承するか、
 直接接続を強制するか、独自の SOCKS5/HTTP プロキシを使うか、`cloudflared access ssh` のような
@@ -452,7 +458,7 @@ Motty は、SSH、認証、SFTP、ターミナルのエミュレーション、�
 | `internal/rfb`, `internal/desktop/vnc` | VNC のプロトコルとデスクトップのバックエンド |
 | `internal/rdpcore`, `internal/desktop/rdp` | RDP のプロトコル（MIT ライセンスのフォーク）とバックエンド |
 | `internal/sftpclient`, `internal/scpclient` | SFTP と SCP のクライアント |
-| `internal/forward` | ローカル、リモート、SOCKS5、HTTP CONNECT のフォワーディング |
+| `internal/forward` | ローカル、リモート、SOCKS5、HTTP CONNECT、リモート SOCKS5 のフォワーディング |
 | `internal/workbench` | アプリケーションの状態、画面、描画、入力 |
 | `internal/ai` | アシスタント、ツール、リスクのゲート、MCP サーバー |
 | `assets`, `docs`, `tools` | ブランディング、技術的なメモ、開発用のツール |

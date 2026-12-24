@@ -72,6 +72,99 @@ func TestTerminalLinkOpensWithModifierNotPlainClick(t *testing.T) {
 	}
 }
 
+// Turning output link detection off leaves auto-detected web addresses and
+// paths as plain text: no hover underline or hand, no modifier click opens
+// them, and double-click selects instead. Program-marked links still work.
+func TestTerminalLinkDetectionOffLeavesAutoLinksPlainText(t *testing.T) {
+	state, session, geometry := selectionState()
+	opened := ""
+	session.term.openLink = func(target string) { opened = target }
+	session.term.screen.SetPathLink(func(raw string) (string, bool) {
+		if raw == "/api/v1/xxx" {
+			return raw, true
+		}
+		return "", false
+	})
+	text := "see https://example.test/x /api/v1/xxx\r\n"
+	session.term.write([]byte(text))
+	state.setTerminalLinkDetection(false)
+	hit := terminalTestHit(state, session)
+	at := func(column int) (float32, float32) {
+		return cellPoint(geometry, 0, column, state.cellWidth, state.cellHeight)
+	}
+	move := func(column int, modifiers gfx.Modifiers) gfx.EventResult {
+		x, y := at(column)
+		return state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Modifiers: modifiers, Target: hit, X: x, Y: y, Viewport: state.viewport})
+	}
+	urlColumn := strings.Index(text, "https") + 4
+	pathColumn := strings.Index(text, "/api") + 2
+	for _, target := range []struct {
+		name   string
+		column int
+	}{{"URL", urlColumn}, {"path", pathColumn}} {
+		move(target.column, 0)
+		if _, ok := session.term.links.hoveredLink(session.term.screen); ok {
+			t.Fatalf("%s hovered as a link with detection off", target.name)
+		}
+		if got := session.term.pointerCursor(); got != gfx.PointerCursorText {
+			t.Fatalf("pointer over %s with detection off = %v, want the I-beam", target.name, got)
+		}
+	}
+	for _, column := range []int{urlColumn, pathColumn} {
+		x, y := at(column)
+		state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Target: hit, X: x, Y: y, Viewport: state.viewport})
+		state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Modifiers: keymap.Primary, Target: hit, X: x, Y: y, Viewport: state.viewport})
+		state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Modifiers: keymap.Primary, Target: hit, X: x, Y: y, Captured: true, Viewport: state.viewport})
+	}
+	if opened != "" {
+		t.Fatalf("modifier click opened %q with detection off", opened)
+	}
+	x, y := at(urlColumn)
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, ClickCount: 2, Target: hit, X: x, Y: y, Viewport: state.viewport})
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, ClickCount: 2, Target: hit, X: x, Y: y, Captured: true, Viewport: state.viewport})
+	if !session.term.selection.selected || opened != "" {
+		t.Fatalf("double click with detection off: selected=%t opened=%q", session.term.selection.selected, opened)
+	}
+	if got := selectedText(session); got != "https://example.test/x" {
+		t.Fatalf("double click selected %q, want the address", got)
+	}
+	state.setTerminalLinkDetection(true)
+	if result := move(urlColumn, 0); !result.Repaint {
+		t.Fatalf("moving onto the URL after enabling detection did not repaint: %+v", result)
+	}
+	if link, ok := session.term.links.hoveredLink(session.term.screen); !ok || link.Target != "https://example.test/x" {
+		t.Fatalf("hovered link after enabling detection = %+v ok=%t", link, ok)
+	}
+	state.setTerminalLinkDetection(false)
+	if _, ok := session.term.links.hoveredLink(session.term.screen); ok {
+		t.Fatal("turning detection off left the link hovering")
+	}
+}
+
+func TestTerminalLinkDetectionOffKeepsExplicitOSC8Links(t *testing.T) {
+	state, session, geometry := selectionState()
+	opened := ""
+	session.term.openLink = func(target string) { opened = target }
+	state.setTerminalLinkDetection(false)
+	session.term.write([]byte("\x1b]8;;https://marked.test/y\x07marked\x1b]8;;\x07\r\n"))
+	hit := terminalTestHit(state, session)
+	x, y := cellPoint(geometry, 0, 2, state.cellWidth, state.cellHeight)
+	if result := state.Pointer(gfx.PointerEvent{Kind: gfx.PointerMove, Target: hit, X: x, Y: y, Viewport: state.viewport}); !result.Repaint {
+		t.Fatalf("hover over an explicit link did not repaint: %+v", result)
+	}
+	if link, ok := session.term.links.hoveredLink(session.term.screen); !ok || link.Target != "https://marked.test/y" {
+		t.Fatalf("hovered explicit link = %+v ok=%t", link, ok)
+	}
+	if got := session.term.pointerCursor(); got != gfx.PointerCursorHand {
+		t.Fatalf("pointer over explicit link = %v, want the hand", got)
+	}
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonPrimary, Modifiers: keymap.Primary, Target: hit, X: x, Y: y, Viewport: state.viewport})
+	state.Pointer(gfx.PointerEvent{Kind: gfx.PointerUp, Button: gfx.PointerButtonPrimary, Modifiers: keymap.Primary, Target: hit, X: x, Y: y, Captured: true, Viewport: state.viewport})
+	if opened != "https://marked.test/y" {
+		t.Fatalf("modifier click on explicit link opened %q", opened)
+	}
+}
+
 // While a program tracks the mouse (tmux, vim), the link hover still marks a
 // link and shows the hand: the shortcut click on it remains the terminal's.
 // Mouse motion without a button is reported only in any-motion mode, and Shift
@@ -181,5 +274,31 @@ func TestTerminalLinkClickWithMouseReporting(t *testing.T) {
 	click(6, 0)
 	if opened != "" || !strings.Contains(shell.typed(), "\x1b[<") {
 		t.Fatalf("plain click setting stole the program's click: opened=%q input=%q", opened, shell.typed())
+	}
+}
+
+func TestSettingsLinkDetectClickTogglesAndPersists(t *testing.T) {
+	opts := testOptions(t)
+	state := newTestState(t, opts)
+	if state.terminalLinkDetectionOff {
+		t.Fatal("expected terminal link detection to be enabled by default")
+	}
+
+	state.Click(hitSettingsLinkDetect)
+	if !state.terminalLinkDetectionOff {
+		t.Fatal("clicking hitSettingsLinkDetect did not disable terminal link detection")
+	}
+	reloaded := newTestState(t, opts)
+	if !reloaded.terminalLinkDetectionOff {
+		t.Fatal("disabling terminal link detection via settings click was not persisted")
+	}
+
+	state.Click(hitSettingsLinkDetect)
+	if state.terminalLinkDetectionOff {
+		t.Fatal("clicking hitSettingsLinkDetect a second time did not re-enable terminal link detection")
+	}
+	reloaded = newTestState(t, opts)
+	if reloaded.terminalLinkDetectionOff {
+		t.Fatal("re-enabling terminal link detection via settings click was not persisted")
 	}
 }

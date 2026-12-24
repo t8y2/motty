@@ -214,25 +214,15 @@ func (state *State) submitWorkspaceDraft() {
 		return
 	}
 	plan.PaneCommands = commands
-	plan = orderedWorkspaceLaunch(plan, hostIDs)
 	if draft.mode == workspaceDraftTemporary {
-		title := state.messages.WorkspaceDraftTemporaryName
-		if len(plan.Hosts) == 1 {
-			title = plan.Hosts[0].Label
-		}
-		workspaceID, _, err := state.launchWorkspaceWithIdentity(plan, title, workspaceLaunchIdentity{
-			managedLayout:   plan.Layout,
-			temporary:       true,
-			temporaryLayout: plan.Layout,
-		})
-		if err != nil {
+		if err := state.launchTemporaryWorkspacePlan(plan, hostIDs); err != nil {
 			draft.error = state.messages.WorkspaceTemplateApplyFailed
 			return
 		}
-		state.fitWorkspaceTerminals(workspaceID)
 		state.closeModal()
 		return
 	}
+	plan = orderedWorkspaceLaunch(plan, hostIDs)
 
 	template, err := NewWorkspaceTemplate(name, state.workspaceDraftHostCatalogIDs(plan.Hosts), plan.Layout)
 	if err != nil {
@@ -257,6 +247,27 @@ func (state *State) submitWorkspaceDraft() {
 		state.messages.WorkspaceLibraryTitle,
 		fmt.Sprintf(state.messages.WorkspaceDraftSavedFmt, template.Name),
 	)
+}
+
+// launchTemporaryWorkspacePlan opens an ordered launch plan as a temporary
+// workspace, recording the same title and layout identity a temporary draft
+// launch does.
+func (state *State) launchTemporaryWorkspacePlan(plan WorkspaceLaunchPlan, hostIDs []string) error {
+	plan = orderedWorkspaceLaunch(plan, hostIDs)
+	title := state.messages.WorkspaceDraftTemporaryName
+	if len(plan.Hosts) == 1 {
+		title = plan.Hosts[0].Label
+	}
+	workspaceID, _, err := state.launchWorkspaceWithIdentity(plan, title, workspaceLaunchIdentity{
+		managedLayout:   plan.Layout,
+		temporary:       true,
+		temporaryLayout: plan.Layout,
+	})
+	if err != nil {
+		return err
+	}
+	state.fitWorkspaceTerminals(workspaceID)
+	return nil
 }
 
 func (state *State) submitWorkspaceDraftEdit(name string, hostIDs []string, commands []WorkspaceCommand) {

@@ -701,7 +701,7 @@ func (state *State) declareAIModelChip() ui.Box {
 	if panel.modelMenu {
 		state.declareAIModelPopover(box)
 	}
-	return box
+	return state.routeChip(box)
 }
 
 // declareAIAutoScopeChip declares the unified mode & execution autonomy button
@@ -840,7 +840,8 @@ func aiModelPopoverHit(id gfx.ID) bool {
 	switch id {
 	case hitAIModelPopover, hitAIModelPopoverDismiss,
 		hitAIReasoningReset, hitAIModelPickerOpen, hitAIModelPickerBack,
-		hitAIModelPickerSearch, hitAIModelPickerSettings:
+		hitAIModelPickerSearch, hitAIModelPickerSettings,
+		hitRouteOriginal, hitRouteBack, hitRouteRestore, hitRouteHistory, hitRouteLock:
 		return true
 	}
 	return id.Scope() == hitAIModelPickerRow
@@ -924,7 +925,9 @@ func (state *State) declareAIModelPopover(anchor ui.Box) {
 		Padding:             10,
 	}
 	if ui.Popover(anchor, &panel.modelMenu, spec, func() {
-		if hasReasoning && !panel.modelPickerView {
+		if panel.routeOriginalView && state.ai.routes.session.Kind != "" {
+			state.declareRouteOriginalView()
+		} else if hasReasoning && !panel.modelPickerView {
 			state.declareAIReasoningPopoverView(levels)
 		} else {
 			state.declareAIModelPickerPopoverView(hasReasoning)
@@ -1187,16 +1190,8 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 
 		ui.Column().FillWidth().Height(1).Background(pal.line)
 
-		var settingsFill gfx.Color
-		settingsColor := pal.muted
-		if canvas := ui.Canvas(); canvas != nil && (canvas.Hovered() == hitAIModelPickerSettings || canvas.Pressed() == hitAIModelPickerSettings || canvas.Focused() == hitAIModelPickerSettings) {
-			settingsFill, settingsColor = pal.surfaceSoft, pal.text
-		}
-		ui.Row().FillWidth().Height(26).PadX(7).Gap(6).Items(ui.Center).Background(settingsFill).Radius(7).
-			HitWith(hitAIModelPickerSettings, m.ModelSettings, gfx.HitOptions{Role: gfx.RoleButton}).Children(func() {
-			ui.Icon(lucideIcons[iconSettings]).Size(13, 13).Color(settingsColor).Shrink(0)
-			ui.Text(m.ModelSettings).FontSize(metrics.FontSizeS).Color(settingsColor)
-		})
+		state.modelPickerAction(hitAIModelPickerSettings, m.ModelSettings, lucideIcons[iconSettings], false, false)
+		state.declareRoutePickerActions()
 	})
 }
 
@@ -1508,4 +1503,7 @@ func (state *State) aiChooseModel(providerIndex, n int) {
 	}
 	state.ai.modelProvider, state.ai.modelName = provider.id, model
 	state.ai.modelPinned = true
+	if state.ai.routes.session.Kind != "" || state.ai.routes.pending != nil || state.ai.routes.Policy.Fail != 0 || state.ai.routes.Policy.Schedule != 0 {
+		state.routeManual()
+	}
 }

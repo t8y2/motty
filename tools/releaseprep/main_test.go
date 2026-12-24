@@ -62,6 +62,7 @@ func (f *fakeRepo) deps() deps {
 			f.writes[file] = string(body)
 			return nil
 		},
+		today: func() string { return "2026-01-02" },
 	}
 }
 
@@ -79,6 +80,7 @@ func (f *fakeRepo) standard(releases, runs string) {
 	f.files[versionFile] = "package buildinfo\n\n// Version is the release version of this build.\nconst Version = \"0.1.6\"\n"
 	f.files[updateFile] = "package update\n\nimport \"motty/internal/buildinfo\"\n\n// Current is the version of this build.\nconst Current = buildinfo.Version\n"
 	f.files["docs/releases/0.1.7.md"] = "Motty 0.1.7：something\n\n## 新功能\n"
+	f.files[datesFile] = "# Release publication dates (UTC), one version per line: version YYYY-MM-DD.\n0.1.6 2026-01-01\n"
 	f.git["status --porcelain"] = "?? docs/releases/0.1.7.md"
 }
 
@@ -102,6 +104,9 @@ func TestPrepareBumpsBothVersionFiles(t *testing.T) {
 	}
 	if got := repo.writes[updateFile]; got != "" {
 		t.Fatalf("the updater file was written without a version literal in it: %q", got)
+	}
+	if got, want := repo.writes[datesFile], "# Release publication dates (UTC), one version per line: version YYYY-MM-DD.\n0.1.7 2026-01-02\n0.1.6 2026-01-01\n"; got != want {
+		t.Fatalf("dates = %q, want %q", got, want)
 	}
 	for _, want := range []string{"next after v0.1.6", "0.1.7 exists neither locally nor on origin", "tests for 0123456 passed"} {
 		if !strings.Contains(out.String(), want) {

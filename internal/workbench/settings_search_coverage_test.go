@@ -607,6 +607,7 @@ func TestSettingsSearchFollowsTheChosenProvider(t *testing.T) {
 		{ID: "cli", Name: "Codex", Kind: store.KindCodexCLI, Enabled: true},
 		{ID: "web", Name: "Work", Kind: store.KindOpenAI, Enabled: true},
 		{ID: "claude", Name: "Claude", Kind: store.KindClaudeCLI, Enabled: true},
+		{ID: "kiro", Name: "Kiro", Kind: store.KindKiroCLI, Enabled: true},
 	} {
 		if err := db.SaveProvider(provider); err != nil {
 			t.Fatal(err)
@@ -637,12 +638,16 @@ func TestSettingsSearchFollowsTheChosenProvider(t *testing.T) {
 	if signIn() {
 		t.Fatal("a sign-in row is still found after choosing a provider without one")
 	}
-	// Only Codex signs in with a device code.
+	// Codex and Kiro sign in with a device code.
 	state.clearSettingsSearch()
 	typeInto(state, hitSettingsSearch, ai.CLIAuthDevice)
 	state.ai.cfg.selected = "cli"
 	if !signIn() {
 		t.Fatal("the device-code words do not find Codex's sign-in row")
+	}
+	state.ai.cfg.selected = "kiro"
+	if !signIn() {
+		t.Fatal("the device-code words do not find Kiro's sign-in row")
 	}
 	state.ai.cfg.selected = "claude"
 	if signIn() {

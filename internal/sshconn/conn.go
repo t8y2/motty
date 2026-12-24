@@ -1168,7 +1168,7 @@ func (conn *Conn) connect() error {
 	// until the answer arrives, so a guess that is about to be checked is not
 	// published at all.
 	guess := classifyBanner(serverVersion)
-	ask := !conn.config.interactiveOnly() && !conn.config.ProbesRefused && !conn.config.NoProbes && standardImplementation(serverVersion) &&
+	ask := !conn.config.interactiveOnly() && !conn.config.ProbesRefused && !conn.config.NoProbes && StandardImplementation(serverVersion) &&
 		(guess == SystemUnknown || guess == SystemUbuntu || guess == SystemDebian)
 	conn.update(func(status *Status) {
 		status.Phase = PhaseConnected

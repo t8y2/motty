@@ -689,17 +689,14 @@ func TestCapsConfirmSetsTheCacheCeiling(t *testing.T) {
 	}
 }
 
-// The built-in H.264 decoder only decodes AVC420 and drops AVC444/AVC444v2.
-// Advertising any v10.x capability set without CapsFlagAVCDisabled tells a
-// conforming MS-RDPEGFX server that AVC444/AVC444v2 is supported, causing
-// servers that prioritize AVC444 to stream frames the client drops (black
-// screen). When H264DecoderFactory is installed, SendCapsAdvertise must offer
-// only v8.1 (with FlagAVC420Enabled) and v8.0.
+// A decoder from H264DecoderFactory returns NV12 planes for AVC444 as well as
+// RGBA for AVC420, so SendCapsAdvertise offers v10.7 through v10.0 without
+// CapsFlagAVCDisabled (MS-RDPEGFX 2.2.3.3-2.2.3.10) next to v8.1 and v8.0.
 //
 // MS-RDPEGFX 2.2.3.2 asks for SMALL_CACHE or THINCLIENT next to
 // AVC420_ENABLED; a Windows server that sees AVC420_ENABLED alone confirms
 // v8.0 instead of v8.1.
-func TestSendCapsAdvertiseBuiltInH264AdvertisesAVC420Only(t *testing.T) {
+func TestSendCapsAdvertiseBuiltInH264AdvertisesAVC444(t *testing.T) {
 	var sent []byte
 	h := NewHandler(func(data []byte) error {
 		sent = make([]byte, len(data))
@@ -719,6 +716,13 @@ func TestSendCapsAdvertiseBuiltInH264AdvertisesAVC420Only(t *testing.T) {
 		ver   uint32
 		flags uint32
 	}{
+		{CapVersion107, 0},
+		{CapVersion106, 0},
+		{CapVersion105, 0},
+		{CapVersion104, 0},
+		{CapVersion103, 0},
+		{CapVersion102, 0},
+		{CapVersion10, 0},
 		{CapVersion81, FlagAVC420Enabled | FlagSmallCache},
 		{CapVersion8, 0},
 	}
@@ -871,6 +875,13 @@ type fakeH264Decoder struct {
 	width  int
 	height int
 	err    error
+
+	yuvInputs [][]byte
+	yuv       H264YUV420
+	yuvOK     bool
+	yuvErr    error
+	// onYUV, when set, returns each AVC444 view's decoded picture by call.
+	onYUV func(accessUnit []byte) (H264YUV420, bool, error)
 }
 
 func (d *fakeH264Decoder) Decode(accessUnit []byte) ([]byte, int, int, int, error) {
@@ -879,6 +890,17 @@ func (d *fakeH264Decoder) Decode(accessUnit []byte) ([]byte, int, int, int, erro
 		return nil, 0, 0, 0, d.err
 	}
 	return d.pix, d.stride, d.width, d.height, nil
+}
+
+func (d *fakeH264Decoder) DecodeYUV420(accessUnit []byte) (H264YUV420, bool, error) {
+	d.yuvInputs = append(d.yuvInputs, append([]byte(nil), accessUnit...))
+	if d.onYUV != nil {
+		return d.onYUV(accessUnit)
+	}
+	if d.yuvErr != nil {
+		return H264YUV420{}, false, d.yuvErr
+	}
+	return d.yuv, d.yuvOK, nil
 }
 
 func (d *fakeH264Decoder) Close() { d.closed = true }
@@ -1010,28 +1032,6 @@ func TestAVC420DecoderFailureLeavesTheSurfaceAlone(t *testing.T) {
 	}
 	if h.surfaces[1].Data[0] != 0xFF {
 		t.Fatal("a failed decoder modified the surface")
-	}
-}
-
-func TestAVC444IsNotDecodedByTheAVC420Decoder(t *testing.T) {
-	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
-	decoder := &fakeH264Decoder{pix: []byte{1, 2, 3, 255}, stride: 4, width: 1, height: 1}
-	h.SetH264DecoderFactory(func() (H264Decoder, error) { return decoder, nil })
-	createData := make([]byte, 7)
-	binary.LittleEndian.PutUint16(createData[0:2], 1)
-	binary.LittleEndian.PutUint16(createData[2:4], 100)
-	binary.LittleEndian.PutUint16(createData[4:6], 100)
-	createData[6] = PixelFormatXRGB8888
-	h.handleCreateSurface(createData)
-	wire := make([]byte, 17+4)
-	binary.LittleEndian.PutUint16(wire[0:2], 1)
-	binary.LittleEndian.PutUint16(wire[2:4], CodecAVC444)
-	binary.LittleEndian.PutUint16(wire[9:11], 100)
-	binary.LittleEndian.PutUint16(wire[11:13], 100)
-	binary.LittleEndian.PutUint32(wire[13:17], 4)
-	h.handleWireToSurface1(wire)
-	if len(decoder.frames) != 0 {
-		t.Fatal("an AVC444 frame reached the AVC420 decoder")
 	}
 }
 

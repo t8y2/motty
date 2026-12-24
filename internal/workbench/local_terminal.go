@@ -341,8 +341,12 @@ func (state *State) sessionAddress(host Host) string {
 	switch {
 	case host.isWSL():
 		return host.wslTarget(state.messages.WSL.DefaultDistribution)
-	case host.ID == localHostID:
-		return host.Address
+	case host.ID == localHostID, host.Protocol == protocolLocal:
+		if host.ID == localHostID {
+			return host.Address
+		}
+		name, _ := localMachineName()
+		return name
 	case host.Protocol == protocolSerial, host.Protocol == protocolADB, host.Protocol == protocolWeb:
 		return host.Address
 	case host.Protocol == protocolTelnet || host.isDesktop():
@@ -365,9 +369,9 @@ func (session *Session) isLocal() bool {
 		if _, local := session.conn.(*localConn); local {
 			return true
 		}
-		return session.dialedProtocol == protocolWSL
+		return session.dialedProtocol == protocolWSL || session.dialedProtocol == protocolLocal
 	}
-	return session.host.isWSL()
+	return session.host.isLocal()
 }
 
 // localMachineName is how the local terminal names this computer. The tests

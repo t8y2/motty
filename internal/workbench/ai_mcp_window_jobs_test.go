@@ -29,37 +29,72 @@ func TestDesktopMCPWindowJobsRouteByID(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.Wake()
-	client := &http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
-	type callResult struct {
-		sid     string
-		text    string
-		isError bool
-		err     error
+	post := desktopHTTPPost(t, state, hub.Address(), state.ai.mcpToken)
+	init := post("", "initialize", `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"window-jobs","version":"1"}}`)
+	if init.sid == "" {
+		t.Fatal("no MCP session")
 	}
-	post := func(sid, method, params string) callResult {
+	call := func(name, args string) desktopHTTPResult {
+		t.Helper()
+		return post(init.sid, "tools/call", fmt.Sprintf(`{"name":%q,"arguments":%s}`, name, args))
+	}
+
+	handle := hubHandle(1, sessionHandle(session.ID))
+	start := call(tools.NameTerminalStart, fmt.Sprintf(`{"session":%q,"command":"echo window-job"}`, handle))
+	if start.isError {
+		t.Fatalf("terminal_start: %s", start.text)
+	}
+	label := strings.LastIndex(start.text, "[job ")
+	if label < 0 {
+		t.Fatalf("terminal_start result has no job label: %q", start.text)
+	}
+	id, _, ok := strings.Cut(start.text[label+len("[job "):], ": ")
+	if !ok || !strings.HasPrefix(id, "w1:") {
+		t.Fatalf("window job id %q has no w<window>: prefix", id)
+	}
+	jobArgs := fmt.Sprintf(`{"job_id":%q}`, id)
+	if poll := call(tools.NameTerminalPoll, jobArgs); poll.isError || !strings.Contains(poll.text, "[job "+id) {
+		t.Fatalf("terminal_poll did not reach the window job: %s", poll.text)
+	}
+	if stop := call(tools.NameTerminalStop, jobArgs); stop.isError || !strings.Contains(stop.text, "[job "+id) {
+		t.Fatalf("terminal_stop did not reach the window job: %s", stop.text)
+	}
+}
+
+type desktopHTTPResult struct {
+	sid     string
+	text    string
+	isError bool
+	err     error
+}
+
+func desktopHTTPPost(t *testing.T, state *State, address, token string) func(string, string, string) desktopHTTPResult {
+	t.Helper()
+	client := &http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	return func(sid, method, params string) desktopHTTPResult {
 		t.Helper()
 		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":%s}`, method, params)
-		done := make(chan callResult, 1)
+		done := make(chan desktopHTTPResult, 1)
 		go func() {
-			request, err := http.NewRequest(http.MethodPost, hub.Address(), strings.NewReader(body))
+			request, err := http.NewRequest(http.MethodPost, address, strings.NewReader(body))
 			if err != nil {
-				done <- callResult{err: err}
+				done <- desktopHTTPResult{err: err}
 				return
 			}
 			request.Header.Set("Content-Type", "application/json")
-			request.Header.Set("Authorization", "Bearer "+state.ai.mcpToken)
+			request.Header.Set("Authorization", "Bearer "+token)
 			if sid != "" {
 				request.Header.Set("Mcp-Session-Id", sid)
 			}
 			response, err := client.Do(request)
 			if err != nil {
-				done <- callResult{err: err}
+				done <- desktopHTTPResult{err: err}
 				return
 			}
 			defer response.Body.Close()
 			data, err := io.ReadAll(response.Body)
 			if err != nil {
-				done <- callResult{err: err}
+				done <- desktopHTTPResult{err: err}
 				return
 			}
 			var out struct {
@@ -72,10 +107,10 @@ func TestDesktopMCPWindowJobsRouteByID(t *testing.T) {
 				Error json.RawMessage `json:"error"`
 			}
 			if err := json.Unmarshal(data, &out); err != nil {
-				done <- callResult{err: fmt.Errorf("HTTP %d: %s", response.StatusCode, data)}
+				done <- desktopHTTPResult{err: fmt.Errorf("HTTP %d: %s", response.StatusCode, data)}
 				return
 			}
-			result := callResult{sid: response.Header.Get("Mcp-Session-Id"), isError: out.Result.IsError || len(out.Error) != 0 || response.StatusCode != http.StatusOK}
+			result := desktopHTTPResult{sid: response.Header.Get("Mcp-Session-Id"), isError: out.Result.IsError || len(out.Error) != 0 || response.StatusCode != http.StatusOK}
 			if len(out.Result.Content) > 0 {
 				result.text = out.Result.Content[0].Text
 			}
@@ -101,34 +136,5 @@ func TestDesktopMCPWindowJobsRouteByID(t *testing.T) {
 				t.Fatal("HTTP MCP call did not finish")
 			}
 		}
-	}
-	init := post("", "initialize", `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"window-jobs","version":"1"}}`)
-	if init.sid == "" {
-		t.Fatal("no MCP session")
-	}
-	call := func(name, args string) callResult {
-		t.Helper()
-		return post(init.sid, "tools/call", fmt.Sprintf(`{"name":%q,"arguments":%s}`, name, args))
-	}
-
-	handle := hubHandle(1, sessionHandle(session.ID))
-	start := call(tools.NameTerminalStart, fmt.Sprintf(`{"session":%q,"command":"echo window-job"}`, handle))
-	if start.isError {
-		t.Fatalf("terminal_start: %s", start.text)
-	}
-	label := strings.LastIndex(start.text, "[job ")
-	if label < 0 {
-		t.Fatalf("terminal_start result has no job label: %q", start.text)
-	}
-	id, _, ok := strings.Cut(start.text[label+len("[job "):], ": ")
-	if !ok || !strings.HasPrefix(id, "w1:") {
-		t.Fatalf("window job id %q has no w<window>: prefix", id)
-	}
-	jobArgs := fmt.Sprintf(`{"job_id":%q}`, id)
-	if poll := call(tools.NameTerminalPoll, jobArgs); poll.isError || !strings.Contains(poll.text, "[job "+id) {
-		t.Fatalf("terminal_poll did not reach the window job: %s", poll.text)
-	}
-	if stop := call(tools.NameTerminalStop, jobArgs); stop.isError || !strings.Contains(stop.text, "[job "+id) {
-		t.Fatalf("terminal_stop did not reach the window job: %s", stop.text)
 	}
 }

@@ -526,6 +526,7 @@ type aiPanel struct {
 	// menusShown records whether the last paint declared one of them.
 	modelMenu            bool
 	modelPickerView      bool
+	routeOriginalView    bool
 	modelPickerFocus     bool
 	modelPickerIndex     int
 	modelPickerQuery     string
@@ -820,6 +821,7 @@ func (state *State) setAIPanelOpen(open bool) {
 		state.syncSideDrawerAssistantOpen(open)
 	}
 	state.aiPanelSync()
+	state.save()
 }
 
 // reconcileWorkspacePanels keeps the open workspace panels within what the
@@ -860,6 +862,25 @@ func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
 		plan := state.workspaceDockPlan(workspace, size)
 		if !plan.docked(sidePanelFiles) || !plan.docked(sidePanelMonitor) {
 			state.closeMonitor()
+		}
+	}
+	// Track which panel won the single narrow-viewport drawer slot without
+	// disposing live remote tool instances or cancelling in-flight actions.
+	// Only claim preference when the panel actually overflows into a drawer;
+	// passive resizes (keep == 0) clear stale preferences once the viewport can
+	// dock panels normally so shrinking later uses the deterministic fallback
+	// order (Monitor > Files > Processes > Containers).
+	plan := state.workspaceDockPlan(workspace, size)
+	switch keep {
+	case sidePanelMonitor, sidePanelFiles, sidePanelProcesses, sidePanelContainers:
+		if state.workspaceDrawerCandidate(keep, workspace, plan) {
+			state.preferredDrawerPanel = keep
+		} else if state.preferredDrawerPanel == keep {
+			state.preferredDrawerPanel = 0
+		}
+	case 0:
+		if pref := state.preferredDrawerPanel; pref != 0 && !state.workspaceDrawerCandidate(pref, workspace, plan) {
+			state.preferredDrawerPanel = 0
 		}
 	}
 }
@@ -1016,6 +1037,8 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		panel.autoMenu = false
 		panel.addMenu = !panel.addMenu
 	case id == hitAIModelChip:
+		panel.routeOriginalView = false
+		state.routePause()
 		panel.targetOpen = false
 		panel.addMenu = false
 		panel.autoMenu = false
@@ -1047,6 +1070,17 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		panel.reasoningEffort = ""
 		state.aiSyncReasoningSliderValue()
 		panel.reasoningSlider.Burst()
+	case id == hitRouteOriginal:
+		panel.routeOriginalView = true
+	case id == hitRouteBack:
+		panel.routeOriginalView = false
+		panel.modelPickerFocus = true
+	case id == hitRouteRestore || id == hitRouteHistory || id == hitRouteLock:
+		panel.modelMenu = false
+		panel.modelPickerView = false
+		panel.routeOriginalView = false
+		panel.reasoningSlider.Reset()
+		state.routePickerAction(id)
 	case id == hitAIModelPickerSettings:
 		panel.modelMenu = false
 		panel.modelPickerView = false
@@ -1130,6 +1164,7 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 	case id.Scope() == hitAIRows:
 		if index, _ := id.In(hitAIRows); index < len(panel.rows) {
 			panel.rows[index].expanded = !panel.rows[index].expanded
+			panel.rows[index].touched = true
 		}
 	case id.Scope() == hitAILinks:
 		if index, ok := id.In(hitAILinks); ok {
@@ -1315,6 +1350,9 @@ func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 		return false
 	}
 	panel := &state.ai.panel
+	if event.Kind == gfx.PointerDown && event.Target != hitAISend && (event.Target == hitAIInput || event.Target == hitAIModelChip || event.Target == hitRouteTarget || pointInRect(event.X, event.Y, panel.composer)) {
+		state.routePause()
+	}
 	navigationChanged := false
 	previousPointer := panel.pointer
 	switch event.Kind {

@@ -380,9 +380,9 @@ func (state *State) sideDrawerPreferredWidth(room float32) float32 {
 	return min(max(width, sideDrawerMinWidth), most)
 }
 
-// workspaceContextSession returns the active pane's session for workspace id
+// sideDrawerWorkspaceSession returns the active pane's session for workspace id
 // even when another section (such as Settings) is currently displayed.
-func (state *State) workspaceContextSession(id layoutcore.WorkspaceID) *Session {
+func (state *State) sideDrawerWorkspaceSession(id layoutcore.WorkspaceID) *Session {
 	if id == 0 {
 		return nil
 	}
@@ -414,7 +414,7 @@ func (state *State) stopWorkspaceMonitorStats(id layoutcore.WorkspaceID) {
 			state.stopRemoteStats(session)
 		}
 	}
-	if session := state.workspaceContextSession(id); session != nil {
+	if session := state.sideDrawerWorkspaceSession(id); session != nil {
 		state.stopRemoteStats(session)
 	}
 }
@@ -495,7 +495,7 @@ func (state *State) reconcileSideDrawerMode(wasEnabled bool) {
 					state.stopWorkspaceMonitorStats(id)
 				}
 				if hadFiles && !state.sideDrawerHostingFor(id, drawerTabFiles) {
-					state.releaseIdleSFTP(state.workspaceContextSession(id))
+					state.releaseIdleSFTP(state.sideDrawerWorkspaceSession(id))
 				}
 			}
 			if v := state.noteSidebars[id]; v != nil && v.open {
@@ -544,7 +544,7 @@ func (state *State) reconcileSideDrawerMode(wasEnabled bool) {
 			}
 			state.ai.openWorkspaces[id] = true
 		}
-		session := state.workspaceContextSession(id)
+		session := state.sideDrawerWorkspaceSession(id)
 		state.deactivateSideDrawerTab(prevTab, id, session, false)
 	}
 	state.aiPanelSync()
@@ -580,7 +580,7 @@ func (state *State) reconcileSideDrawerAssistantFor(id layoutcore.WorkspaceID) {
 	}
 	ws := state.sideDrawerWorkspace(id, false)
 	if state.ai.open && !state.elevated {
-		session := state.workspaceContextSession(id)
+		session := state.sideDrawerWorkspaceSession(id)
 		if !state.sideDrawerTabAvailable(drawerTabAssistant, session) {
 			return
 		}
@@ -606,7 +606,7 @@ func (state *State) reconcileSideDrawerAssistantFor(id layoutcore.WorkspaceID) {
 		ws.open = false
 		state.sideDrawer.overflowOpen = false
 		state.sideDrawer.dockMenuOpen = false
-		state.deactivateSideDrawerTab(drawerTabAssistant, id, state.workspaceContextSession(id), true)
+		state.deactivateSideDrawerTab(drawerTabAssistant, id, state.sideDrawerWorkspaceSession(id), true)
 	}
 }
 
@@ -668,7 +668,7 @@ func (state *State) closeSideDrawer() {
 	state.sideDrawer.dockMenuOpen = false
 	state.sideDrawer.rect = gfx.Rect{}
 	state.sideDrawer.bodyRect = gfx.Rect{}
-	state.deactivateSideDrawerTab(prevTab, id, state.workspaceContextSession(id), true)
+	state.deactivateSideDrawerTab(prevTab, id, state.sideDrawerWorkspaceSession(id), true)
 	if state.modal == modalNone {
 		if focus := state.activeTerminalFocusHit(); !focus.IsZero() {
 			state.pendingFocus = focus

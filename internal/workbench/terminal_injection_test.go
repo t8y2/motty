@@ -11,6 +11,7 @@ import (
 
 	"motty/internal/shellkind"
 	"motty/internal/sshconn"
+	"motty/internal/term"
 )
 
 // The interactive shell answers, but its SSH server never answers the
@@ -127,4 +128,143 @@ func TestTypingBehindStalledProbeWakesTheWindow(t *testing.T) {
 			t.Fatalf("while the probe is stalled: left %q, right %q", left.typed(), right.typed())
 		}
 	})
+}
+
+// Two-line ASCII prompt themes such as Powerlevel10k lean end with a bare "> "
+// on the cursor line beneath a shell header row. cmdhistory.ProgramPrompt still
+// treats "> " as a REPL/PS2 prompt for completion callers, while initial
+// integration of a confirmed POSIX shell proceeds when the row above matches a
+// shell prompt header and no REPL banner is present (issue #4046).
+func TestInjectionAllowsPOSIXBareGTPrompt(t *testing.T) {
+	const token = "p10k-gt-token"
+	line := " : motty-p10k-gt-token; ready\n"
+	for _, prompt := range []string{
+		"~ ------------------------------------ with root@Fedora-Yui | at 18:54:03\r\n> ",
+		"~ \r\n> ",
+		"/etc\r\n> ",
+		"root@host:~/app\r\n> ",
+		"[root@host ~]\r\n> ",
+	} {
+		screen := term.New(100, 30, 0)
+		screen.Write([]byte(prompt))
+		shell := &fakeShell{}
+		t0 := &terminal{screen: screen, folderToken: token, shell: shell}
+		session := &Session{term: t0}
+		state := &State{}
+		t0.injection = terminalInjection{
+			phase:      injectionWaiting,
+			probed:     true,
+			probe:      shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: line},
+			outputSeen: true,
+			lastOutput: 0,
+		}
+
+		state.advanceInjection(session, 5*time.Second)
+
+		if t0.injection.phase != injectionSuppressing {
+			t.Fatalf("prompt %q: phase = %v, want injectionSuppressing", prompt, t0.injection.phase)
+		}
+		if got := shell.typed(); got != line {
+			t.Fatalf("prompt %q: shell received %q, want %q", prompt, got, line)
+		}
+	}
+
+	// Narrow window where the prompt header soft-wraps across multiple rows.
+	screen := term.New(40, 24, 0)
+	screen.Write([]byte("~ ------------------------------------ with root@Fedora-Yui | at 18:54:03\r\n> "))
+	shell := &fakeShell{}
+	t0 := &terminal{screen: screen, folderToken: token, shell: shell}
+	session := &Session{term: t0}
+	state := &State{}
+	t0.injection = terminalInjection{
+		phase:      injectionWaiting,
+		probed:     true,
+		probe:      shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: line},
+		outputSeen: true,
+		lastOutput: 0,
+	}
+	state.advanceInjection(session, 5*time.Second)
+	if t0.injection.phase != injectionSuppressing {
+		t.Fatalf("wrapped header: phase = %v, want injectionSuppressing", t0.injection.phase)
+	}
+	if got := shell.typed(); got != line {
+		t.Fatalf("wrapped header: shell received %q, want %q", got, line)
+	}
+}
+
+// Bare "> " prompts without a shell header above them (other REPLs, startup
+// read prompts), known REPL banners (Node.js, Deno, Lua), directoryOnly probes,
+// and multi-">" prompts must still fail open.
+func TestInjectionStillSkipsREPLAndBareGTPrompts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		screen string
+		probe  shellProbe
+	}{
+		{
+			name:   "node repl banner",
+			screen: "Welcome to Node.js v22.0.0.\r\nType \".help\" for more information.\r\n> ",
+			probe:  shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: " : motty-tok; ready\n"},
+		},
+		{
+			name:   "deno repl banner",
+			screen: "Deno 2.0.0\r\nexit using ctrl+d, ctrl+c, or close()\r\n> ",
+			probe:  shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: " : motty-tok; ready\n"},
+		},
+		{
+			name:   "lua repl banner",
+			screen: "Lua 5.4.6  Copyright (C) 1994-2023 Lua.org, PUC-Rio\r\n> ",
+			probe:  shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: " : motty-tok; ready\n"},
+		},
+		{
+			name:   "bare gt without header",
+			screen: "> ",
+			probe:  shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: " : motty-tok; ready\n"},
+		},
+		{
+			name:   "startup read prompt",
+			screen: "Select an environment\r\n> ",
+			probe:  shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: " : motty-tok; ready\n"},
+		},
+		{
+			name:   "startup question above gt",
+			screen: "Continue? [y/N]\r\n> ",
+			probe:  shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: " : motty-tok; ready\n"},
+		},
+		{
+			name:   "directoryOnly bare gt",
+			screen: "~ \r\n> ",
+			probe:  shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: " : motty-tok; ready\n", directoryOnly: true},
+		},
+		{
+			name:   "python triple gt",
+			screen: "Python 3.13\r\n>>> ",
+			probe:  shellProbe{path: "/bin/zsh", kind: shellkind.POSIX, line: " : motty-tok; ready\n"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			screen := term.New(80, 24, 0)
+			screen.Write([]byte(tc.screen))
+			shell := &fakeShell{}
+			t0 := &terminal{screen: screen, folderToken: "tok", shell: shell}
+			session := &Session{term: t0}
+			state := &State{}
+			t0.injection = terminalInjection{
+				phase:      injectionWaiting,
+				probed:     true,
+				probe:      tc.probe,
+				outputSeen: true,
+				lastOutput: 0,
+			}
+
+			state.advanceInjection(session, 5*time.Second)
+
+			if got := shell.typed(); got != "" {
+				t.Fatalf("typed activation line into %s: %q", tc.name, got)
+			}
+			if t0.injection.phase != injectionFailed {
+				t.Fatalf("phase = %v, want injectionFailed", t0.injection.phase)
+			}
+		})
+	}
 }

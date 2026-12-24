@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"motty/internal/ftpclient"
 	"motty/internal/muxsession"
 	"time"
 
@@ -32,6 +33,7 @@ type Host struct {
 	// Protocol says how the host is reached. A serial host keeps its device in
 	// Address and its line settings in Line; it has no user or port.
 	Protocol hostProtocol
+	FTPMode  ftpclient.TLSMode
 	// AutoMirror opens the device's screen in scrcpy when an ADB host connects.
 	// It is meaningful only for protocolADB, and off unless the user chose it.
 	AutoMirror bool
@@ -54,6 +56,10 @@ type Host struct {
 	// account. Both may be empty to use WSL's defaults.
 	WSLDirectory string
 	WSLNoGUI     bool
+	// A local shell host uses Address for the shell program (empty starts the
+	// shell chosen in Settings) and LocalDirectory for its startup folder.
+	// LoginCommand runs in each new shell once it is ready for input.
+	LocalDirectory string
 	// Algo, when set, replaces the default SSH algorithms for this host. Nil is
 	// the default, so a host that never asked costs one pointer.
 	Algo *hostAlgo
@@ -208,9 +214,12 @@ type Host struct {
 	// without the bar above it and the status line under it.
 	// ReadOnly is a VNC host's: the session shows the remote picture but sends
 	// no keyboard, pointer or clipboard input to the server.
+	// ShowLocalPointer is a VNC host's too: when the server sends no visible
+	// pointer shape, show the local system pointer instead of hiding it.
 	ViaSSH            bool
 	Clipboard         bool
 	ReadOnly          bool
+	ShowLocalPointer  bool
 	Console           bool
 	NoAudio           bool
 	Microphone        bool
@@ -275,6 +284,9 @@ type reuseHostPolicy struct {
 	wslDirectory      string
 	wslNoGUI          bool
 	wslCommand        string
+	localAddress      string
+	localDirectory    string
+	localCommand      string
 	viaSSH            bool
 	clipboard         bool
 	reconnectOnResize bool
@@ -311,6 +323,9 @@ func reusePolicyFor(host Host) reuseHostPolicy {
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
 	if host.isWSL() {
 		policy.wslDirectory, policy.wslNoGUI, policy.wslCommand = host.WSLDirectory, host.WSLNoGUI, host.LoginCommand
+	}
+	if host.isLocalShell() {
+		policy.localAddress, policy.localDirectory, policy.localCommand = localStartupKey(host.Address), localStartupKey(host.LocalDirectory), host.LoginCommand
 	}
 	return policy
 }
@@ -391,13 +406,17 @@ type Session struct {
 	// Mention is this session's unique @ name. A title that normalizes like
 	// another's still gets a distinct mention, so a message names exactly one
 	// terminal.
-	Mention string
+	Mention     string
+	mcpID       string
+	mcpLocalID  uint32
+	mcpWindowID int
 	// Cache the hover identity so a warm paint does not allocate. Reordering
 	// changes the visible number, moving to another window can change the ID.
 	tabHint       string
 	tabHintLabel  string
 	tabHintNumber string
 	tabHintIDFmt  string
+	tabHintMCPID  string
 	tabHintID     uint32
 	// tabDetail caches the connection, tags and notes block a tab's hover
 	// adds below its identity. A warm tab strip must not allocate, so the
@@ -572,6 +591,7 @@ type Session struct {
 	splitFrom                uint32
 	duplicatePending         bool // the copied terminal has not opened its shell yet
 	duplicateReturnWorkspace layoutcore.WorkspaceID
+	mcpDuplicate             *mcpDuplicateRequest
 	// typedPassword is the account password this tab's connection was answered
 	// with, kept in memory for as long as the connection stands: typedPending*
 	// is the answer still waiting for the server's acceptance. inheritedPassword

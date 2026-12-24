@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -47,11 +48,13 @@ func OpenSCP(conn *sshconn.Conn) (sftpclient.Remote, error) {
 // where the backend can honor it.
 type fileOpener func(context.Context, *ssh.Client) (sftpclient.Remote, error)
 
-// fileEndpointProbeTimeout bounds how long the file panel waits for the primary
-// connection to answer a file-subsystem probe. The probe costs one round trip on
-// a connection that is already open; a gateway that accepts the extra session
-// and then never answers it must not hold the panel at "Loading remote files"
-// (issue #3092).
+// fileEndpointProbeTimeout bounds how long the file panel waits for one
+// unanswered request while opening or verifying a file endpoint. It measures
+// silence rather than elapsed time: every answered request gives the next one a
+// fresh bound, so a high-latency link that keeps answering is not cut off by
+// the sum of its round trips, while a gateway that accepts a session and then
+// never answers it must not hold the panel at "Loading remote files" (issue
+// #3092).
 const fileEndpointProbeTimeout = 3 * time.Second
 
 // openFileRemote opens a file backend over FileClient, retrying once on the
@@ -71,6 +74,7 @@ const fileEndpointProbeTimeout = 3 * time.Second
 // another session channel or carries banner noise, the dedicated transport is
 // kept intact.
 func openFileRemote(conn *sshconn.Conn, ctx context.Context, open fileOpener) (sftpclient.Remote, error) {
+	ctx = freshCtx(ctx)
 	inputGen := conn.ShellInputGen()
 	client, err := conn.FileClient(ctx)
 	if err != nil {
@@ -78,22 +82,20 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, open fileOpener) (s
 	}
 	primary, perr := conn.SessionClient(ctx)
 	dedicated := perr == nil && primary != client
-	openCtx, openCancel := withOpenTimeout(ctx, fileEndpointProbeTimeout)
-	remote, err := open(openCtx, client)
-	openCancel()
-	if err != nil && dedicated && errors.Is(err, context.DeadlineExceeded) && (ctx == nil || ctx.Err() == nil) {
-		// The dedicated transport accepted the subsystem request and never
-		// answered (for example, a bastion such as Warpgate whose banner is
-		// SSH-2.0-russh_* waiting for an interactive target choice on the fresh
-		// connection). Drop the dedicated transport and open over primary, where
-		// the interactive shell already selected the target.
-		conn.RejectDedicatedFileClient(client)
-		fallbackCtx, fallbackCancel := withOpenTimeout(ctx, fileEndpointProbeTimeout)
-		primaryRemote, ferr := open(fallbackCtx, primary)
-		fallbackCancel()
+	remote, err := open(ctx, client)
+	if err != nil && dedicated && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		// The dedicated transport went unanswered (for example, a bastion such
+		// as Warpgate whose banner is SSH-2.0-russh_* waiting for an interactive
+		// target choice on the fresh connection). Try primary, where the
+		// interactive shell already selected the target. Only when primary
+		// answers is the dedicated transport rejected; a stall that both share
+		// is a slow or failing link, not proof that the dedicated transport is
+		// unusable, so it stays available for a later attempt.
+		primaryRemote, ferr := open(ctx, primary)
 		if ferr != nil {
 			return nil, ferr
 		}
+		conn.RejectDedicatedFileClient(client)
 		endpointID, _ := readRemoteHostIdentityWithin(ctx, primaryRemote, fileEndpointProbeTimeout)
 		endpoint := conn.NewFileSubsystem(primary, inputGen, false, true, endpointID)
 		live := sftpclient.WithLiveness(primaryRemote, func() bool { return conn.FileClientAlive(primary) })
@@ -103,9 +105,7 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, open fileOpener) (s
 		if fresh, ferr := conn.FileClient(ctx); ferr == nil && fresh != client {
 			client = fresh
 			dedicated = perr == nil && primary != client
-			retryCtx, retryCancel := withOpenTimeout(ctx, fileEndpointProbeTimeout)
-			remote, err = open(retryCtx, fresh)
-			retryCancel()
+			remote, err = open(ctx, fresh)
 		}
 	}
 	if err != nil {
@@ -142,17 +142,6 @@ func freshCtx(ctx context.Context) context.Context {
 	return ctx
 }
 
-// withOpenTimeout applies fallback only when ctx has no deadline of its own,
-// so callers with explicit budgets (such as OpenSudoSFTP's 25s handshake) keep
-// their intended timeout while background OpenSFTP calls cannot hang forever.
-func withOpenTimeout(ctx context.Context, fallback time.Duration) (context.Context, context.CancelFunc) {
-	base := freshCtx(ctx)
-	if _, hasDeadline := base.Deadline(); hasDeadline {
-		return base, func() {}
-	}
-	return context.WithTimeout(base, fallback)
-}
-
 // resolveFileEndpointWithIdentity checks whether a dedicated file transport
 // reaches the same endpoint as the primary interactive connection, reusing the
 // opened primary probe when they differ so primary does not have to open a
@@ -161,15 +150,14 @@ func withOpenTimeout(ctx context.Context, fallback time.Duration) (context.Conte
 // alone to handle servers that allow only one concurrent file session across
 // connections. A transient primary error does not latch primaryUnavailable=true.
 func resolveFileEndpointWithIdentity(ctx context.Context, open fileOpener, primary, dedicatedClient *ssh.Client, dedicated sftpclient.Remote) (*ssh.Client, sftpclient.Remote, bool, string, error) {
-	probeCtx, cancel := context.WithTimeout(ctx, fileEndpointProbeTimeout)
-	defer cancel()
+	ctx = freshCtx(ctx)
 	type probeResult struct {
 		remote sftpclient.Remote
 		err    error
 	}
 	answered := make(chan probeResult, 1)
 	go func() {
-		r, err := open(probeCtx, primary)
+		r, err := open(ctx, primary)
 		if err != nil {
 			answered <- probeResult{err: err}
 			return
@@ -185,8 +173,8 @@ func resolveFileEndpointWithIdentity(ctx context.Context, open fileOpener, prima
 	select {
 	case res := <-answered:
 		probe, err = res.remote, res.err
-	case <-probeCtx.Done():
-		err = probeCtx.Err()
+	case <-ctx.Done():
+		err = ctx.Err()
 	}
 	if err != nil {
 		if sshconn.IsChannelRefused(err) || sftpclient.IsChannelNoise(err) {
@@ -198,7 +186,7 @@ func resolveFileEndpointWithIdentity(ctx context.Context, open fileOpener, prima
 			return nil, nil, false, "", err
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			if ctx != nil && ctx.Err() != nil {
+			if ctx.Err() != nil {
 				_ = dedicated.Close()
 				return nil, nil, false, "", ctx.Err()
 			}
@@ -206,9 +194,7 @@ func resolveFileEndpointWithIdentity(ctx context.Context, open fileOpener, prima
 			return dedicatedClient, dedicated, false, id, nil
 		}
 		_ = dedicated.Close()
-		fallbackCtx, fallbackCancel := withOpenTimeout(ctx, fileEndpointProbeTimeout)
-		probe, err = open(fallbackCtx, primary)
-		fallbackCancel()
+		probe, err = open(ctx, primary)
 		if err == nil {
 			id, _ := readRemoteHostIdentityWithin(ctx, probe, fileEndpointProbeTimeout)
 			return primary, probe, false, id, nil
@@ -216,9 +202,7 @@ func resolveFileEndpointWithIdentity(ctx context.Context, open fileOpener, prima
 		if sftpclient.IsSubsystemRefused(err) {
 			return nil, nil, false, "", err
 		}
-		reopenCtx, reopenCancel := withOpenTimeout(ctx, fileEndpointProbeTimeout)
-		reopened, rerr := open(reopenCtx, dedicatedClient)
-		reopenCancel()
+		reopened, rerr := open(ctx, dedicatedClient)
 		if rerr != nil {
 			return nil, nil, false, "", err
 		}
@@ -228,7 +212,7 @@ func resolveFileEndpointWithIdentity(ctx context.Context, open fileOpener, prima
 		return dedicatedClient, reopened, false, id, nil
 	}
 	same, probeID, dedicatedID := remotesShareEndpointIdentityWithin(ctx, probe, dedicated, fileEndpointProbeTimeout)
-	if cerr := freshCtx(ctx).Err(); cerr != nil {
+	if cerr := ctx.Err(); cerr != nil {
 		_ = probe.Close()
 		_ = dedicated.Close()
 		return nil, nil, false, "", cerr
@@ -259,89 +243,63 @@ func remotesShareEndpointIdentityWithin(ctx context.Context, probe, dedicated sf
 	if sftpclient.IsSCP(probe) || sftpclient.IsSCP(dedicated) {
 		return false, "", ""
 	}
-	probeCtx, cancel := context.WithTimeout(freshCtx(ctx), timeout)
-	defer cancel()
+	ctx = freshCtx(ctx)
 
 	// Stage 1: compare host identities concurrently so mismatches short-circuit
 	// before calling Getwd or ReadDir on either side.
-	type identityOutcome struct {
-		id   string
-		ok   bool
-		done bool
+	var pID, dID remoteIdentity
+	var wait sync.WaitGroup
+	wait.Add(2)
+	go func() {
+		defer wait.Done()
+		pID = readRemoteIdentityWithin(ctx, probe, timeout)
+	}()
+	go func() {
+		defer wait.Done()
+		dID = readRemoteIdentityWithin(ctx, dedicated, timeout)
+	}()
+	wait.Wait()
+	if !pID.finished {
+		return false, "", ""
 	}
-	probeIDCh := make(chan identityOutcome, 1)
-	dedicatedIDCh := make(chan identityOutcome, 1)
-	readID := func(r sftpclient.Remote, out chan<- identityOutcome) {
-		id, ok := readRemoteHostIdentity(r)
-		out <- identityOutcome{id: id, ok: ok, done: true}
+	if !dID.finished {
+		// The dedicated side stopped answering while the shell's probe
+		// finished; keep the primary endpoint rather than trusting a silent
+		// dedicated channel.
+		return false, pID.id, ""
 	}
-	go readID(probe, probeIDCh)
-	go readID(dedicated, dedicatedIDCh)
-
-	var pID, dID identityOutcome
-	for !(pID.done && dID.done) {
-		select {
-		case pID = <-probeIDCh:
-		case dID = <-dedicatedIDCh:
-		case <-probeCtx.Done():
-			// When both file channels are open and the comparison did not
-			// complete, keep primary rather than discarding it for an unverified
-			// (or stalled) dedicated channel.
-			if pID.done {
-				return false, pID.id, ""
-			}
-			return false, "", ""
-		}
-	}
-	if pID.ok || dID.ok {
+	if pID.known || dID.known {
 		// When at least one side exposes a reliable host identity, require both
 		// sides to expose the same identity.
-		if !pID.ok || !dID.ok || pID.id != dID.id {
+		if !pID.known || !dID.known || pID.id != dID.id {
 			return false, pID.id, dID.id
 		}
 	}
 
-	// Stage 2: compare working directory and listing concurrently under the
-	// remaining timeout budget.
-	type dirOutcome struct {
-		cwd    string
-		cwdErr error
-		dirs   []os.FileInfo
-		dirErr error
-		done   bool
+	// Stage 2: compare working directory and listing concurrently.
+	var pDir, dDir remoteDirectory
+	wait.Add(2)
+	go func() {
+		defer wait.Done()
+		pDir = readRemoteDirectoryWithin(ctx, probe, timeout)
+	}()
+	go func() {
+		defer wait.Done()
+		dDir = readRemoteDirectoryWithin(ctx, dedicated, timeout)
+	}()
+	wait.Wait()
+	if !pDir.finished {
+		return false, pID.id, dID.id
 	}
-	probeDirCh := make(chan dirOutcome, 1)
-	dedicatedDirCh := make(chan dirOutcome, 1)
-	readDir := func(r sftpclient.Remote, out chan<- dirOutcome) {
-		var res dirOutcome
-		res.cwd, res.cwdErr = r.Getwd()
-		if res.cwdErr == nil {
-			res.dirs, res.dirErr = r.ReadDir(res.cwd)
-		}
-		res.done = true
-		out <- res
-	}
-	go readDir(probe, probeDirCh)
-	go readDir(dedicated, dedicatedDirCh)
-
-	var pDir, dDir dirOutcome
-	for !(pDir.done && dDir.done) {
-		select {
-		case pDir = <-probeDirCh:
-		case dDir = <-dedicatedDirCh:
-		case <-probeCtx.Done():
-			if pDir.done {
-				return false, pID.id, ""
-			}
-			return false, pID.id, dID.id
-		}
+	if !dDir.finished {
+		return false, pID.id, ""
 	}
 
 	// When both sides lack /proc/sys/kernel/random/boot_id or machine-id (BSD,
 	// macOS, containers without /proc), identity is unknown rather than proven
 	// different: fall back to comparing working directory and directory listing
 	// so dedicated file transfers are not permanently disabled on those hosts.
-	identityUnknown := !pID.ok && !dID.ok
+	identityUnknown := !pID.known && !dID.known
 	if pDir.cwdErr != nil || dDir.cwdErr != nil {
 		return identityUnknown, pID.id, dID.id
 	}
@@ -354,67 +312,187 @@ func remotesShareEndpointIdentityWithin(ctx context.Context, probe, dedicated sf
 	return sameDirectoryEntries(pDir.dirs, dDir.dirs), pID.id, dID.id
 }
 
-func readRemoteHostIdentityWithin(ctx context.Context, r sftpclient.Remote, timeout time.Duration) (string, bool) {
+// remoteIdentity is the outcome of one host-identity probe. finished is false
+// when the probe was abandoned because the remote went quiet for the stall
+// bound or the caller's context ended.
+type remoteIdentity struct {
+	id       string
+	known    bool
+	finished bool
+}
+
+func readRemoteIdentityWithin(ctx context.Context, r sftpclient.Remote, stall time.Duration) remoteIdentity {
 	if r == nil || sftpclient.IsSCP(r) {
-		return "", false
+		return remoteIdentity{finished: true}
 	}
-	probeCtx, cancel := context.WithTimeout(freshCtx(ctx), timeout)
-	defer cancel()
 	type identityResult struct {
-		id string
-		ok bool
+		id    string
+		known bool
 	}
-	done := make(chan identityResult, 1)
-	go func() {
-		id, ok := readRemoteHostIdentity(r)
-		done <- identityResult{id: id, ok: ok}
-	}()
-	select {
-	case res := <-done:
-		return res.id, res.ok
-	case <-probeCtx.Done():
+	res, finished := withStallProgress(ctx, stall, func(progress func()) identityResult {
+		id, known := readRemoteHostIdentityProgress(r, progress)
+		return identityResult{id: id, known: known}
+	})
+	if !finished {
+		return remoteIdentity{}
+	}
+	return remoteIdentity{id: res.id, known: res.known, finished: true}
+}
+
+func readRemoteHostIdentityWithin(ctx context.Context, r sftpclient.Remote, timeout time.Duration) (string, bool) {
+	res := readRemoteIdentityWithin(ctx, r, timeout)
+	if !res.finished {
 		return "", false
+	}
+	return res.id, res.known
+}
+
+func readRemoteDirectoryWithin(ctx context.Context, r sftpclient.Remote, stall time.Duration) remoteDirectory {
+	type dirResult struct {
+		cwd    string
+		cwdErr error
+		dirs   []os.FileInfo
+		dirErr error
+	}
+	res, finished := withStallProgress(ctx, stall, func(progress func()) dirResult {
+		var out dirResult
+		out.cwd, out.cwdErr = r.Getwd()
+		progress()
+		if out.cwdErr == nil {
+			out.dirs, out.dirErr = r.ReadDir(out.cwd)
+			progress()
+		}
+		return out
+	})
+	if !finished {
+		return remoteDirectory{}
+	}
+	return remoteDirectory{
+		cwd:      res.cwd,
+		cwdErr:   res.cwdErr,
+		dirs:     res.dirs,
+		dirErr:   res.dirErr,
+		finished: true,
+	}
+}
+
+type remoteDirectory struct {
+	cwd      string
+	cwdErr   error
+	dirs     []os.FileInfo
+	dirErr   error
+	finished bool
+}
+
+// withStallProgress runs work and reports whether it completed before the
+// server went quiet for stall or ctx ended. The timer restarts every time work
+// reports that the server answered a request, so the bound measures silence
+// rather than the total time a high-latency link needs for several round trips.
+func withStallProgress[T any](ctx context.Context, stall time.Duration, work func(progress func()) T) (T, bool) {
+	var zero T
+	ctx = freshCtx(ctx)
+	if stall <= 0 {
+		stall = fileEndpointProbeTimeout
+	}
+	progress := make(chan struct{}, 1)
+	done := make(chan T, 1)
+	go func() {
+		done <- work(func() {
+			select {
+			case progress <- struct{}{}:
+			default:
+			}
+		})
+	}()
+	timer := time.NewTimer(stall)
+	defer timer.Stop()
+	for {
+		select {
+		case result := <-done:
+			return result, true
+		case <-progress:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(stall)
+		case <-timer.C:
+			return zero, false
+		case <-ctx.Done():
+			return zero, false
+		}
 	}
 }
 
 const maxRemoteIdentityBytes = 4096
 
-// readRemoteHostIdentity reads OS-level machine and host-key discriminators
-// from r and hashes them into a stable fingerprint. Boot ID plus machine-id
-// must both be readable and non-empty so distinct Linux hosts or unprivileged
-// bastions with empty/identical home directories never match; additional
-// host/container discriminators catch containers sharing a host kernel. Returns
-// ("", false) whenever identity cannot be established reliably.
-func readRemoteHostIdentity(r sftpclient.Remote) (string, bool) {
+// readRemoteHostIdentityProgress reads OS-level machine and host-key
+// discriminators from r and hashes them into a stable fingerprint. Boot ID plus
+// machine-id must both be readable and non-empty so distinct Linux hosts or
+// unprivileged bastions with empty/identical home directories never match;
+// additional host/container discriminators catch containers sharing a host
+// kernel. The independent files are read concurrently so the probe costs a few
+// round trips instead of several times their number, and progress is reported
+// after each answered request. Returns ("", false) whenever identity cannot be
+// established reliably.
+func readRemoteHostIdentityProgress(r sftpclient.Remote, progress func()) (string, bool) {
 	if r == nil || sftpclient.IsSCP(r) {
 		return "", false
 	}
-	bootID, ok := readRemoteIdentityFile(r, "/proc/sys/kernel/random/boot_id")
-	if !ok {
-		return "", false
+	if progress == nil {
+		progress = func() {}
 	}
-	machineID, ok := readRemoteMachineID(r)
-	if !ok {
-		return "", false
+	type value struct {
+		val string
+		ok  bool
 	}
-	h := sha256.New()
-	_, _ = io.WriteString(h, "boot:")
-	_, _ = io.WriteString(h, bootID)
-	_, _ = io.WriteString(h, "\x00machine:")
-	_, _ = io.WriteString(h, machineID)
-	for _, path := range []string{
+	read := func(path string) <-chan value {
+		out := make(chan value, 1)
+		go func() {
+			val, ok := readRemoteIdentityFile(r, path, progress)
+			out <- value{val: val, ok: ok}
+		}()
+		return out
+	}
+	extraPaths := []string{
 		"/etc/hostname",
 		"/proc/1/cgroup",
 		"/etc/ssh/ssh_host_ed25519_key.pub",
 		"/etc/ssh/ssh_host_ecdsa_key.pub",
 		"/etc/ssh/ssh_host_rsa_key.pub",
-	} {
-		val, present := readRemoteIdentityFile(r, path)
+	}
+	bootCh := read("/proc/sys/kernel/random/boot_id")
+	etcMachineCh := read("/etc/machine-id")
+	dbusMachineCh := read("/var/lib/dbus/machine-id")
+	extraCh := make([]<-chan value, len(extraPaths))
+	for i, path := range extraPaths {
+		extraCh[i] = read(path)
+	}
+	boot := <-bootCh
+	if !boot.ok {
+		return "", false
+	}
+	machine := <-etcMachineCh
+	if !machine.ok {
+		machine = <-dbusMachineCh
+	}
+	if !machine.ok {
+		return "", false
+	}
+	h := sha256.New()
+	_, _ = io.WriteString(h, "boot:")
+	_, _ = io.WriteString(h, boot.val)
+	_, _ = io.WriteString(h, "\x00machine:")
+	_, _ = io.WriteString(h, machine.val)
+	for i, path := range extraPaths {
+		extra := <-extraCh[i]
 		_, _ = io.WriteString(h, "\x00")
 		_, _ = io.WriteString(h, path)
-		if present {
+		if extra.ok {
 			_, _ = io.WriteString(h, "=1:")
-			_, _ = io.WriteString(h, val)
+			_, _ = io.WriteString(h, extra.val)
 		} else {
 			_, _ = io.WriteString(h, "=0")
 		}
@@ -422,20 +500,16 @@ func readRemoteHostIdentity(r sftpclient.Remote) (string, bool) {
 	return hex.EncodeToString(h.Sum(nil)), true
 }
 
-func readRemoteMachineID(r sftpclient.Remote) (string, bool) {
-	if id, ok := readRemoteIdentityFile(r, "/etc/machine-id"); ok {
-		return id, true
-	}
-	return readRemoteIdentityFile(r, "/var/lib/dbus/machine-id")
-}
-
-func readRemoteIdentityFile(r sftpclient.Remote, path string) (string, bool) {
+func readRemoteIdentityFile(r sftpclient.Remote, path string, progress func()) (string, bool) {
 	f, err := r.Open(path)
+	progress()
 	if err != nil {
 		return "", false
 	}
-	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxRemoteIdentityBytes+1))
+	progress()
+	_ = f.Close()
+	progress()
 	if err != nil || len(data) > maxRemoteIdentityBytes {
 		return "", false
 	}

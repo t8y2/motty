@@ -186,6 +186,14 @@ func main() {
 			place := placement{windowID: id, rememberFrame: first && !elevatedRun, initGlobalShortcut: first && !elevatedRun}
 			if first {
 				place.localTerminal = firstLocal
+				size, sized := workbench.LaunchWindowSize(args)
+				if !sized {
+					size, sized = windows.pendingLaunchSize()
+				}
+				if sized {
+					place.size = size
+					place.sizedForLink = true
+				}
 			}
 			return openWorkbenchWindow(application, status, hub, hotkeys, func() error {
 				return openWindowAt(nextWindowID())
@@ -433,6 +441,12 @@ type placement struct {
 	adopt         func(*workbench.State)
 	blank         bool
 	localTerminal *workbench.LocalTerminalLaunch
+	// size, when positive, is the content size the window opens at; the
+	// default size and the restored frame are skipped.
+	size gfx.Size
+	// sizedForLink says this window was opened at the size its launch
+	// argument's link asked for.
+	sizedForLink bool
 	// windowID is which window of this run it is. Zero takes the next number,
 	// which is what a torn-off window and the New Window command want; a window
 	// restored at start is given the number its record is filed under.
@@ -583,6 +597,10 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		TearOff: func(origin gfx.Point, adopt func(*workbench.State)) error {
 			return openWorkbenchWindow(application, status, hub, hotkeys, newWindow, false, placement{origin: &origin, adopt: adopt, blank: true})
 		},
+		OpenSizedWindow: func(size gfx.Size, adopt func(*workbench.State)) error {
+			return openWorkbenchWindow(application, status, hub, hotkeys, newWindow, false, placement{size: size, adopt: adopt, blank: true})
+		},
+		SizedForLink: place.sizedForLink,
 		OpenDragPreview: func(size gfx.Size, origin gfx.Point, paint func(*gfx.Canvas, gfx.Size)) (workbench.DragPreview, error) {
 			preview, err := application.OpenDragPreview(app.DragPreviewConfig{
 				Width: int(math.Ceil(float64(size.Width))), Height: int(math.Ceil(float64(size.Height))), Origin: origin, Paint: paint,
@@ -636,7 +654,10 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 	width, height := 1400, 900
 	origin := place.origin
 	maximized := false
-	if place.rememberFrame {
+	switch {
+	case place.size.Width >= 1 && place.size.Height >= 1:
+		width, height = int(place.size.Width), int(place.size.Height)
+	case place.rememberFrame:
 		if frame, ok := state.RestoredWindowFrame(); ok {
 			width, height = int(frame.Width), int(frame.Height)
 			origin = &gfx.Point{X: frame.X, Y: frame.Y}
@@ -668,6 +689,9 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			return input
 		}
 		if input := state.DocumentTabInput(context); input != nil {
+			return input
+		}
+		if input := state.RemoteToolPanelInput(context); input != nil {
 			return input
 		}
 		if input := state.RemoteToolsInput(context); input != nil {

@@ -6,6 +6,7 @@
     <a href="https://docs.qq.com/doc/DVXBGYnFFdm9UWkVP"><img src="assets/badge-wechat.svg" alt="微信群" /></a>
     <a href="https://discord.gg/6s5tn9H4p2"><img src="assets/badge-discord.svg" alt="Discord" /></a>
     <a href="https://linux.do/t/topic/3086528/1"><img src="assets/badge-linuxdo.svg" alt="LINUX DO Community" /></a>
+    <a href="https://hub.docker.com/r/t8y2/motty-web"><img src="assets/badge-docker.svg" alt="Docker Hub: t8y2/motty-web" /></a>
   </p>
 
   <p>
@@ -22,6 +23,7 @@
 
 Motty 是一个桌面 SSH 客户端。终端、SFTP 面板、端口转发、远程桌面和 AI 助手
 放在同一个窗口里，一次会话既不用另开文件工具，也不用开浏览器标签页看屏幕。
+浏览器版也可以跑在 Docker 镜像里，适合 NAS、无头服务器，或不想装桌面应用的机器。
 
 完整文档在 <https://motty.page/zh/docs>；本文件讲项目本身、安装包和怎么构建。
 
@@ -98,7 +100,7 @@ Motty 是一个桌面 SSH 客户端。终端、SFTP 面板、端口转发、远�
       回环地址时，还可以借一台 SSH 主机穿过去。</p>
     </td>
     <td width="50%" valign="top">
-      <p><strong>隧道看得见。</strong>本地、远程、SOCKS5 和 HTTP CONNECT 规则默认只绑定
+      <p><strong>隧道看得见。</strong>本地、远程、SOCKS5、HTTP CONNECT 和远程 SOCKS5 规则默认只绑定
       回环地址（监听地址按设备单独设置），显式保存、显式启动；隧道随拥有它的 SSH 标签页一起停止。</p>
     </td>
   </tr>
@@ -119,13 +121,33 @@ RDP 目前做不到什么，发布说明也会写清楚哪些平台在真实硬�
 | macOS（arm64、amd64） | `.dmg`、`.zip` |
 | Windows（amd64、arm64） | 安装程序、便携版 zip（数据保存在 `motty.exe` 旁的 `motty-data`） |
 | Linux（amd64、arm64） | `.deb`、`.rpm`、`.tar.gz`、`.AppImage` |
+| Docker（amd64、arm64） | 浏览器版：`t8y2/motty-web`、`ghcr.io/t8y2/motty`（见 [Docker](#docker)） |
 
 Windows 安装包需要 Windows 8 或 Windows Server 2012 及更高版本；本地终端需要 Windows 10 1809 及更高版本。
 
 macOS 包在发布带证书时签名并公证，Windows 包在配置证书时签名；Linux 包不签名。
 AUR 暂不提供。
 
-也可以用包管理器安装：
+### Docker
+
+浏览器版可以运行在容器里，由容器在 8090 端口提供页面，适合 NAS、无头服务器，
+或不想装桌面应用的机器。镜像同时发布 `linux/amd64` 和 `linux/arm64`：Docker Hub
+上是 `t8y2/motty-web`，GitHub Container Registry 上是 `ghcr.io/t8y2/motty`。
+
+```sh
+docker run -d --name motty \
+  -p 8090:8090 \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
+  t8y2/motty-web:latest
+```
+
+打开 `http://localhost:8090`，登录后即可在浏览器中使用工作台。容器保存的
+所有数据都在 `/data` 卷里。对外提供前请在前面加 TLS，并设置
+`MOTTY_SECURE_COOKIES=1`。参数和限制见
+[Docker](https://motty.page/zh/docs/guides/docker)。
+
+### 包管理器
 
 ```sh
 brew install --cask motty
@@ -140,25 +162,6 @@ cask 安装的是已公证的磁盘映像，并标记为自行更新，安装后
 Windows 便携版在有签名更新时也可原地升级，并保留 `motty-data`。旧版便携版需要先手动
 替换一次 ZIP 中的 `motty.exe` 才能使用应用内更新。Scoop 安装的也是便携版，但其版本
 目录由 Scoop 管理：`motty-data` 会在版本间保留，升级走 `scoop update motty`。
-
-### Docker
-
-浏览器版可以运行在容器里，由容器在 8090 端口提供页面。镜像同时发布
-`linux/amd64` 和 `linux/arm64`：Docker Hub 上是 `t8y2/motty-web`，GitHub
-Container Registry 上是 `ghcr.io/t8y2/motty`。
-
-```sh
-docker run -d --name motty \
-  -p 8090:8090 \
-  -e MOTTY_PASSWORD='change-me' \
-  -v motty-data:/data \
-  t8y2/motty-web:latest
-```
-
-打开 `http://localhost:8090`，登录后即可在浏览器中使用工作台。容器保存的
-所有数据都在 `/data` 卷里。对外提供前请在前面加 TLS，并设置
-`MOTTY_SECURE_COOKIES=1`。参数和限制见
-[Docker](https://motty.page/zh/docs/guides/docker)。
 
 ## 快速开始
 
@@ -277,8 +280,8 @@ Cmd/Ctrl+F、Ctrl+H 查找与替换（区分大小写、全字匹配、正则）
 
 ### 转发与跳板链
 
-本地、远程、SOCKS5 和 HTTP CONNECT 规则只监听 loopback，持久保存并显式启动，
-随所属 SSH 标签页一起停止。跳板链的每一跳单独验证主机密钥和认证。全局出站
+本地、远程、SOCKS5、HTTP CONNECT 和远程 SOCKS5 规则只监听 loopback，持久保存并显式启动，
+随所属 SSH 标签页一起停止。远程 SOCKS5 在服务器上监听，经它选择的每个目标由本机访问。跳板链的每一跳单独验证主机密钥和认证。全局出站
 SOCKS5/HTTP 代理可以承载第一条连接；每台已保存的网络主机也可以继承全局设置、
 强制直连、使用自己的 SOCKS5/HTTP 代理，或通过 `cloudflared access ssh` 这样的
 代理命令（OpenSSH 的 `ProxyCommand`）连接。X11 转发先校验每个会话的假 cookie，
@@ -288,7 +291,7 @@ SOCKS5/HTTP 代理可以承载第一条连接；每台已保存的网络主机�
 
 VNC 支持 RFB 3.3/3.7/3.8、None 和 VNC Authentication、Raw/CopyRect/RRE/
 Hextile/ZRLE、桌面尺寸变化、指针、键盘和文本剪贴板。RDP 使用 TLS，优先 NLA，
-服务器证书在你确认后固定；还支持把本机文件复制到服务器（在远程里粘贴，或拖到画面上）。RDP 主机可设置**启动程序（Alternate shell）**，`rdp://` 链接也可带 `?shell=`，用于兼容把一次性单点登录凭据放在该字段的堡垒机。RDP 链接还可用 `?width=1920&height=1080` 或 `?resolution=1920x1080` 指定首次连接的分辨率，避免改分辨率重连时一次性密码已失效；两种写法都只对本次连接生效。两者都可以经 SSH 连接只监听自己 loopback 的服务器。
+服务器证书在你确认后固定；还支持把本机文件复制到服务器（在远程里粘贴，或拖到画面上）。RDP 主机可设置**启动程序（Alternate shell）**，`rdp://` 链接也可带 `?shell=`，用于兼容把一次性单点登录凭据放在该字段的堡垒机。RDP 链接还可用 `?width=1920&height=1080` 或 `?resolution=1920x1080` 指定首次连接的分辨率，避免改分辨率重连时一次性密码已失效；`?size=1920x1080` 则让链接打开的临时窗口按该尺寸打开，桌面仍自动跟随窗格。这些写法都只对本次连接生效。RDP 和 VNC 都可以经 SSH 连接只监听自己 loopback 的服务器。
 完整边界见 [docs/remote-desktop.md](docs/remote-desktop.md)。
 
 ### AI 助手与 MCP
@@ -317,8 +320,8 @@ agent 通过 stdio 启动它，它只使用你对 agent 开放的主机，没有
 端口转发可通过 `forward_list`、`forward_update`、`forward_create` 和
 `forward_remove` 管理。`forward_list` 返回已保存转发的 id、模式、SSH 主机、监听地址和
 目标；窗口版 HTTP MCP 只列出其 SSH 主机已对 agent 开放的转发并附带运行状态，`mcp-serve`
-列出全部已保存转发。`forward_create` 可为已授权 `host_id` 新建 local、remote、SOCKS5
-或 HTTP CONNECT 转发；`forward_remove` 按 id 删除。窗口版 HTTP 的这些修改遵循访问级别并
+列出全部已保存转发。`forward_create` 可为已授权 `host_id` 新建 local、remote、SOCKS5、
+HTTP CONNECT 或 remote-socks5 转发；`forward_remove` 按 id 删除。窗口版 HTTP 的这些修改遵循访问级别并
 立即生效，修改目标时会像界面编辑一样停止正在运行的转发；`mcp-serve` 仅在“全部允许”下
 提供，保存后由运行中的 Motty 重载时应用。
 
@@ -425,7 +428,7 @@ Viva 负责窗口、输入、文本/输入法、焦点、布局、组件和渲�
 | `internal/rfb`、`internal/desktop/vnc` | VNC 协议与桌面后端 |
 | `internal/rdpcore`、`internal/desktop/rdp` | RDP 协议（MIT fork）与后端 |
 | `internal/sftpclient`、`internal/scpclient` | SFTP 和 SCP 客户端 |
-| `internal/forward` | 本地、远程、SOCKS5、HTTP CONNECT 转发 |
+| `internal/forward` | 本地、远程、SOCKS5、HTTP CONNECT 和远程 SOCKS5 转发 |
 | `internal/workbench` | 应用状态、界面、绘制和输入 |
 | `internal/ai` | 助手、工具、风险门和 MCP 服务器 |
 | `assets`、`docs`、`tools` | 品牌、技术说明和开发工具 |

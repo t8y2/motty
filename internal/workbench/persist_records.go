@@ -128,6 +128,7 @@ const (
 // settings remain shared in local state.
 type savedWorkspace struct {
 	NoteSidebars     *savedNoteSidebars     `json:"note_sidebars,omitempty"`
+	AssistantPanel   *savedAssistantPanel   `json:"assistant_panel,omitempty"`
 	Workspace        string                 `json:"workspace,omitempty"`
 	Sessions         []savedSession         `json:"sessions,omitempty"`
 	ActiveSession    int                    `json:"active_session,omitempty"`
@@ -142,6 +143,7 @@ func clearSavedWorkspace(saved *savedState) {
 	saved.Deck = nil
 	saved.WorkspaceLayouts = nil
 	saved.NoteSidebars = nil
+	saved.AssistantPanel = nil
 }
 
 func applySavedWorkspace(saved *savedState, raw json.RawMessage) error {
@@ -171,6 +173,7 @@ func applySavedWorkspace(saved *savedState, raw json.RawMessage) error {
 	saved.Deck = workspace.Deck
 	saved.WorkspaceLayouts = workspace.WorkspaceLayouts
 	saved.NoteSidebars = workspace.NoteSidebars
+	saved.AssistantPanel = workspace.AssistantPanel
 	return nil
 }
 
@@ -289,72 +292,80 @@ func proxyRecordKey(fields map[string]json.RawMessage) string {
 
 // syncedSettings are the scalar or object settings every device shares.
 var syncedSettings = map[string]bool{
-	"host_order":                   true,
-	"hidden_host_tags":             true,
-	"custom_host_tags":             true,
-	"highlight_builtin":            true,
-	"highlight_off":                true,
-	"terminalOption":               true,
-	"terminal_scrollback":          true,
-	"workspace_max_panes":          true,
-	"terminal_paste_line_delay_ms": true,
-	"terminal_sixel_compat_mode":   true,
-	"connection_timeout_seconds":   true,
-	"default_ssh_port":             true,
-	"default_ssh_username":         true,
-	"default_ssh_prompt_username":  true,
-	"default_ssh_forward_x11":      true,
-	"default_ssh_agent_forward":    true,
-	"default_ssh_share_tabs":       true,
-	"default_ssh_no_history":       true,
-	"default_ssh_auto_record":      true,
-	"default_ssh_idle_seconds":     true,
-	"connection_keepalive_seconds": true,
-	"connection_keepalive_off":     true,
-	"connection_reconnect":         true,
-	"monitor_panel_auto_open":      true,
-	"close_on_end":                 true,
-	"terminal_clipboard":           true,
-	"terminal_cursor_steady":       true,
-	"terminal_cursor_thickness":    true,
-	"terminal_copy_on_select":      true,
-	"terminal_shortcut_priority":   true,
-	"terminal_ctrl_w_close_tab":    true,
+	"host_order":                      true,
+	"hidden_host_tags":                true,
+	"custom_host_tags":                true,
+	"highlight_builtin":               true,
+	"highlight_off":                   true,
+	"terminalOption":                  true,
+	"terminal_scrollback":             true,
+	"workspace_max_panes":             true,
+	"terminal_paste_line_delay_ms":    true,
+	"terminal_sixel_compat_mode":      true,
+	"connection_timeout_seconds":      true,
+	"default_ssh_port":                true,
+	"default_ssh_username":            true,
+	"default_ssh_prompt_username":     true,
+	"default_ssh_forward_x11":         true,
+	"default_ssh_agent_forward":       true,
+	"default_ssh_share_tabs":          true,
+	"default_ssh_no_history":          true,
+	"default_ssh_auto_record":         true,
+	"default_ssh_idle_seconds":        true,
+	"connection_keepalive_seconds":    true,
+	"connection_keepalive_off":        true,
+	"connection_reconnect":            true,
+	"monitor_panel_auto_open":         true,
+	"close_on_end":                    true,
+	"terminal_clipboard":              true,
+	"terminal_cursor_steady":          true,
+	"terminal_cursor_thickness":       true,
+	"terminal_cursor_trail":           true,
+	"terminal_cursor_trail_dwell_ms":  true,
+	"terminal_cursor_trail_threshold": true,
+	"terminal_cursor_trail_fast_ms":   true,
+	"terminal_cursor_trail_slow_ms":   true,
+	"terminal_copy_on_select":         true,
+	"terminal_shortcut_priority":      true,
+	"terminal_ctrl_w_close_tab":       true,
 	// How the editing chords reach a remote desktop is a preference about the
 	// keys, not about this computer: a second Mac wants the same choice. Where
 	// Command is not the primary modifier the field is never read.
-	"desktop_command_ctrl_off":     true,
-	"terminal_word_separators":     true,
-	"terminal_right_click_paste":   true,
-	"terminal_tab_title":           true, // read legacy shared preference
-	"tab_title_mode":               true,
-	"number_duplicate_tabs":        true,
-	"terminal_show_latency":        true,
-	"toolbars":                     true,
-	"toast_position":               true,
-	"terminal_bell_off":            true,
-	"terminal_link_plain_click":    true,
-	"terminal_input_click_off":     true,
-	"terminal_scheme":              true,
-	"terminal_scheme_dark":         true,
-	"terminal_scheme_light":        true,
-	"appearance_follow_terminal":   true,
-	"animations_off":               true,
-	"custom_schemes":               true,
-	"terminal_padding":             true,
-	"linux_ssh_bottom_rows":        true,
-	"terminal_gutter":              true,
-	"terminal_gutter_millis":       true,
-	"terminal_word_wrap_off":       true,
-	"output_save_time":             true,
-	"output_log_timestamp":         true,
-	"terminal_intense":             true,
-	"terminal_line_height":         true,
-	"terminal_line_height_percent": true,
-	"terminal_scrollbar_size":      true,
-	"terminal_notifications":       true,
-	"terminal_paste_image":         true,
-	"container_prefer_bash":        true,
+	"desktop_command_ctrl_off":        true,
+	"rdp_confirm_files":               true,
+	"terminal_word_separators":        true,
+	"terminal_right_click_paste":      true,
+	"terminal_middle_click_paste_off": true,
+	"terminal_tab_title":              true, // read legacy shared preference
+	"tab_title_mode":                  true,
+	"number_duplicate_tabs":           true,
+	"terminal_show_latency":           true,
+	"toolbars":                        true,
+	"toast_position":                  true,
+	"terminal_bell_off":               true,
+	"terminal_link_detection_off":     true,
+	"terminal_link_plain_click":       true,
+	"terminal_input_click_off":        true,
+	"terminal_scheme":                 true,
+	"terminal_scheme_dark":            true,
+	"terminal_scheme_light":           true,
+	"appearance_follow_terminal":      true,
+	"animations_off":                  true,
+	"custom_schemes":                  true,
+	"terminal_padding":                true,
+	"linux_ssh_bottom_rows":           true,
+	"terminal_gutter":                 true,
+	"terminal_gutter_millis":          true,
+	"terminal_word_wrap_off":          true,
+	"output_save_time":                true,
+	"output_log_timestamp":            true,
+	"terminal_intense":                true,
+	"terminal_line_height":            true,
+	"terminal_line_height_percent":    true,
+	"terminal_scrollbar_size":         true,
+	"terminal_notifications":          true,
+	"terminal_paste_image":            true,
+	"container_prefer_bash":           true,
 	// The container shell replaces container_prefer_bash, which every device
 	// shares: the choice it migrates from keeps travelling with the user.
 	"container_shell_mode":    true,
@@ -419,7 +430,7 @@ var stateVersionFields = map[string]bool{"version": true, "host_catalog_version"
 // live in that window's own local value rather than in this device's document,
 // so two windows of one process never write each other's tabs.
 var windowStateFields = map[string]bool{
-	"sessions": true, "active_session": true, "deck": true, "note_sidebars": true,
+	"sessions": true, "active_session": true, "deck": true, "note_sidebars": true, "assistant_panel": true,
 	"workspace": true, "workspace_layouts": true,
 	"window_x": true, "window_y": true, "window_width": true, "window_height": true, "window_maximized": true,
 }
@@ -1358,7 +1369,7 @@ type localWrite struct {
 
 func isWorkspaceField(name string) bool {
 	switch name {
-	case "workspace", "sessions", "active_session", "deck", "workspace_layouts", "note_sidebars":
+	case "workspace", "sessions", "active_session", "deck", "workspace_layouts", "note_sidebars", "assistant_panel":
 		return true
 	default:
 		return false

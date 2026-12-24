@@ -600,7 +600,7 @@ func (state *State) hostOffersCredential() bool {
 	switch editor.protocol {
 	case protocolSSH:
 		return editor.auth.usesPassword()
-	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE:
+	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE, protocolFTP:
 		return true
 	}
 	return false

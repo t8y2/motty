@@ -122,8 +122,9 @@ type Messages struct {
 	// SSHSync holds the texts of the sync with the OpenSSH config; see ssh_sync.go.
 	SSHSync SSHSyncMessages
 	// Desktop holds the remote-desktop tabs' texts; see desktop.go.
-	Desktop DesktopMessages
-	WSL     WSLMessages
+	Desktop    DesktopMessages
+	WSL        WSLMessages
+	LocalShell LocalShellMessages
 	// About holds the About page's texts; see about.go.
 	About AboutMessages
 
@@ -331,6 +332,8 @@ type Messages struct {
 	SettingsOutputAlerts                      string
 	SettingsFileRenameOnClick                 string
 	SettingsFileRenameOnClickDescription      string
+	SettingsRDPConfirmFiles                   string
+	SettingsRDPConfirmFilesDescription        string
 	SettingsOutputAlertsDescription           string
 	SettingsTabOrientation                    string
 	SettingsHorizontalTabWidth                string
@@ -505,6 +508,8 @@ type Messages struct {
 	SettingsTerminalFontFamily               string
 	SettingsTerminalLigatures                string
 	SettingsTerminalLigaturesDescription     string
+	SettingsTerminalWheelZoom                string
+	SettingsTerminalWheelZoomDescription     string
 	SettingsTerminalCommandBlocks            string
 	SettingsTerminalCommandBlocksDescription string
 	SettingsSixelCompatMode                  string
@@ -674,6 +679,8 @@ type Messages struct {
 	CopyAddressAndPort                       string
 	CopyWebAddress                           string
 	CopyConnectionName                       string
+	CopyCommandBlock                         string
+	CopySessionID                            string
 	CopyConnectionInfoWithPassword           string
 	CopyPassword                             string
 	CopyInfoFieldName                        string
@@ -879,6 +886,7 @@ type Messages struct {
 
 	// Encoding is the remote charset of a connection's shell; see the searchable
 	// picker in the New/Edit Host dialog.
+	FieldConnectionType                  string
 	FieldContainerTool                   string
 	FieldEncoding                        string
 	FieldEncodingPlaceholder             string
@@ -1469,8 +1477,10 @@ type Messages struct {
 	ForwardModeRemote             string
 	ForwardModeSOCKS5             string
 	ForwardModeHTTPConnect        string
+	ForwardModeRemoteSOCKS5       string
 	ForwardSOCKS5Hint             string
 	ForwardHTTPConnectHint        string
+	ForwardRemoteSOCKS5Hint       string
 	ForwardFieldLocalPort         string
 	ForwardFieldRemotePort        string
 	ForwardFieldDestination       string
@@ -1891,7 +1901,7 @@ func For(language Language) Messages {
 		messages.History = chineseHistory
 		messages.Completion = chineseCompletion
 		messages.SSHSync = chineseSSHSync
-		messages.Desktop, messages.WSL = chineseDesktop, chineseWSL
+		messages.Desktop, messages.WSL, messages.LocalShell = chineseDesktop, chineseWSL, chineseLocalShell
 		messages.About = chineseAbout
 		return messages
 	case TraditionalChinese:
@@ -1908,7 +1918,7 @@ func For(language Language) Messages {
 		messages.History = traditionalHistory
 		messages.Completion = traditionalCompletion
 		messages.SSHSync = traditionalSSHSync
-		messages.Desktop, messages.WSL = traditionalDesktop, traditionalWSL
+		messages.Desktop, messages.WSL, messages.LocalShell = traditionalDesktop, traditionalWSL, traditionalLocalShell
 		messages.About = traditionalAbout
 		return messages
 	default:
@@ -1925,7 +1935,7 @@ func For(language Language) Messages {
 		messages.History = englishHistory
 		messages.Completion = englishCompletion
 		messages.SSHSync = englishSSHSync
-		messages.Desktop, messages.WSL = englishDesktop, englishWSL
+		messages.Desktop, messages.WSL, messages.LocalShell = englishDesktop, englishWSL, englishLocalShell
 		messages.About = englishAbout
 		return messages
 	}

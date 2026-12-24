@@ -112,6 +112,106 @@ func TestSyncRelayErrors(t *testing.T) {
 	}
 }
 
+func TestSyncRelayExplainsWebDAVFailures(t *testing.T) {
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "sealed backup")
+	}))
+	defer destination.Close()
+	relay := httptest.NewServer(syncHandler(""))
+	defer relay.Close()
+	for _, tc := range []struct {
+		name     string
+		propfind func(http.ResponseWriter)
+		want     []string
+		notWant  []string
+	}{
+		{
+			name:     "no WebDAV version behind a redirect",
+			propfind: func(w http.ResponseWriter) { w.WriteHeader(http.StatusMethodNotAllowed) },
+			want:     []string{"native proxy", "AList or OpenList"},
+			notWant:  []string{"remote operation failed"},
+		},
+		{
+			name:     "file properties request fails",
+			propfind: func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) },
+			want:     []string{"webdav: HTTP 503"},
+			notWant:  []string{"Service Unavailable", "remote operation failed"},
+		},
+		{
+			name: "invalid file properties",
+			propfind: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusMultiStatus)
+				io.WriteString(w, "<not-xml")
+			},
+			want:    []string{"invalid file properties"},
+			notWant: []string{"not-xml", "remote operation failed"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "PROPFIND" {
+					tc.propfind(w)
+					return
+				}
+				http.Redirect(w, r, destination.URL, http.StatusFound)
+			}))
+			defer source.Close()
+			c := syncrelay.Client{URL: relay.URL, Config: syncrelay.Config{DAV: &webdav.Config{URL: source.URL, Path: "motty/backup.mottybak", User: "user", Password: "pass"}}}
+			_, _, err := c.Get(context.Background())
+			if err == nil {
+				t.Fatal("the failure was accepted")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %q, want %q", err, want)
+				}
+			}
+			for _, notWant := range tc.notWant {
+				if strings.Contains(err.Error(), notWant) {
+					t.Errorf("error = %q, must not contain %q", err, notWant)
+				}
+			}
+		})
+	}
+}
+
+func TestSyncRelayExplainsConnectionFailures(t *testing.T) {
+	relay := httptest.NewServer(syncHandler(""))
+	defer relay.Close()
+	ctx := context.Background()
+	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	address := closed.URL
+	closed.Close()
+	c := syncrelay.Client{URL: relay.URL, Config: syncrelay.Config{DAV: &webdav.Config{URL: address + "/dav?access_token=private-token", Path: "backup", User: "user", Password: "pass"}}}
+	err := c.Test(ctx)
+	if err == nil {
+		t.Fatal("connection to a closed port succeeded")
+	}
+	for _, want := range []string{"connection refused", "Web version", "localhost is Motty itself"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("connection error = %q, want %q", err, want)
+		}
+	}
+	for _, notWant := range []string{"private-token", "access_token", "remote operation failed"} {
+		if strings.Contains(err.Error(), notWant) {
+			t.Errorf("connection error = %q, must not contain %q", err, notWant)
+		}
+	}
+
+	untrusted := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusMultiStatus)
+	}))
+	defer untrusted.Close()
+	c.Config = syncrelay.Config{DAV: &webdav.Config{URL: untrusted.URL, Path: "backup", User: "user", Password: "pass"}}
+	err = c.Test(ctx)
+	if err == nil {
+		t.Fatal("the untrusted certificate was accepted")
+	}
+	if !strings.Contains(err.Error(), "cannot verify the TLS certificate") || strings.Contains(err.Error(), "remote operation failed") {
+		t.Fatalf("TLS error = %v", err)
+	}
+}
+
 func TestSyncRelayKeepsReadBranch(t *testing.T) {
 	for _, tc := range []struct{ name, method string }{
 		{"same blob on both branches", http.MethodPut},

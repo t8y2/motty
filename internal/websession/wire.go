@@ -588,6 +588,7 @@ type ExecResult struct {
 
 type StreamCommandArgs struct {
 	Command       string `json:"command"`
+	Input         []byte `json:"input,omitempty"`
 	Limit         int    `json:"limit"`
 	SkipLongLines bool   `json:"skip_long_lines,omitempty"`
 }

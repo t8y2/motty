@@ -140,6 +140,10 @@ func TestCommandWithContext(t *testing.T) {
 	}{
 		{RuntimeDocker, "docker logs -f --tail 200 web", "orbstack", "docker --context orbstack logs -f --tail 200 web"},
 		{RuntimeDocker, "docker exec -it abc sh", "colima", "docker --context colima exec -it abc sh"},
+		{RuntimeDocker, "/usr/local/bin/docker exec -it abc sh", "colima", "/usr/local/bin/docker --context colima exec -it abc sh"},
+		{RuntimeDocker, "/opt/homebrew/bin/docker exec -it abc sh", "orbstack", "/opt/homebrew/bin/docker --context orbstack exec -it abc sh"},
+		{RuntimeDocker, "/usr/local/bin/docker --context already exec -it abc sh", "colima", "/usr/local/bin/docker --context already exec -it abc sh"},
+		{RuntimeDocker, "/usr/local/bin/podman exec -it abc sh", "colima", "/usr/local/bin/podman exec -it abc sh"},
 		{RuntimeDocker, "docker pull nginx:latest", "", "docker pull nginx:latest"},
 		{RuntimeDocker, "docker pull nginx:latest", "bad;ctx", "docker pull nginx:latest"},
 		{RuntimeDocker, "docker --context already ps", "orbstack", "docker --context already ps"},

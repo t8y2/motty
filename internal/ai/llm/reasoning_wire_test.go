@@ -210,3 +210,53 @@ func TestThinkingFromAnotherProviderIsNotReplayed(t *testing.T) {
 		t.Fatalf("an unsigned block went to the Messages API: %s", body)
 	}
 }
+
+// GLM-4.5 through GLM-5.1 have no reasoning_effort: they think through Zhipu's
+// thinking object, where none turns thinking off and every other level keeps
+// it on. GLM-5.2 and later keep reasoning_effort, and models before 4.5 do
+// not think. A disabled model gets no thinking parameter at all.
+func TestOpenAIGLMThinkingWireFormat(t *testing.T) {
+	cases := []struct {
+		model, effort string
+		thinking      string
+		reasoning     string
+	}{
+		{"glm-4.7-flash", "default", "enabled", ""},
+		{"glm-4.7-flash", "none", "disabled", ""},
+		{"custom-channel/glm-4.7-flash-int4", "default", "enabled", ""},
+		{"zai.glm-4.6", "high", "enabled", ""},
+		{"glm-5.1", "none", "disabled", ""},
+		{"glm-4.7-flash", "", "", ""},
+		{"glm-5.2", "minimal", "", "minimal"},
+		{"glm-5.3", "high", "", "high"},
+		{"glm-4", "default", "", ""},
+		{"o3-mini", "high", "", "high"},
+	}
+	for _, c := range cases {
+		body, err := (&openAI{}).buildBody(Request{
+			Model:           c.model,
+			Messages:        []Message{{Role: RoleUser, Text: "hello"}},
+			ReasoningEffort: c.effort,
+		})
+		if err != nil {
+			t.Fatalf("%s: buildBody: %v", c.model, err)
+		}
+		var raw struct {
+			ReasoningEffort string `json:"reasoning_effort"`
+			Thinking        *struct {
+				Type string `json:"type"`
+			} `json:"thinking"`
+		}
+		if err := json.Unmarshal(body, &raw); err != nil {
+			t.Fatalf("%s: unmarshal: %v", c.model, err)
+		}
+		gotThinking := ""
+		if raw.Thinking != nil {
+			gotThinking = raw.Thinking.Type
+		}
+		if gotThinking != c.thinking || raw.ReasoningEffort != c.reasoning {
+			t.Errorf("%s/%s: thinking=%q reasoning_effort=%q, want thinking=%q reasoning_effort=%q (body %s)",
+				c.model, c.effort, gotThinking, raw.ReasoningEffort, c.thinking, c.reasoning, body)
+		}
+	}
+}

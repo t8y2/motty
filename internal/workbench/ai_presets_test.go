@@ -81,6 +81,9 @@ func TestPresetOfSharedHost(t *testing.T) {
 		{store.Provider{Kind: store.KindOpenAI, BaseURL: "https://api.openai.com/v1"}, aiPresetIndex(t, "OpenAI")},
 		{store.Provider{Kind: store.KindOpenCodeCLI}, opencodeCLI},
 		{store.Provider{Kind: store.KindCodeBuddyCLI}, aiPresetIndex(t, "CodeBuddy CLI")},
+		{store.Provider{Kind: store.KindAntigravityCLI}, aiPresetIndex(t, "Antigravity CLI")},
+		{store.Provider{Kind: store.KindKiroCLI}, aiPresetIndex(t, "Kiro CLI")},
+		{store.Provider{Kind: store.KindOmpCLI}, aiPresetIndex(t, "OMP CLI")},
 	} {
 		if got := aiPresetOf(tc.provider); got != tc.want {
 			t.Errorf("aiPresetOf(%+v) = %d, want %d", tc.provider, got, tc.want)

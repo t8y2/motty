@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 
 	"motty/internal/sshconn"
@@ -187,10 +188,11 @@ func TestLoginExpectUnavailable(t *testing.T) {
 func TestLoginExpectDelayGuards(t *testing.T) {
 	m := (&State{}).expectText()
 	for _, invalid := range []expectStep{
+		{DelayMS: 1, TOTP: true, Prompt: "OTP:\nPassword:"},
 		{TOTP: true}, {Reply: "2"}, {DelayMS: -1, Reply: "2"}, {DelayMS: 60001, Reply: "2"},
 		{DelayMS: 1, Reply: "  "}, {DelayMS: 1, TOTP: true, Reply: "2"}, {DelayMS: 50, Reply: "2\n3"},
 	} {
-		if (expectPlan{Steps: []expectStep{invalid}}).validate(m) == "" {
+		if msg, _ := (expectPlan{Steps: []expectStep{invalid}}).validate(m); msg == "" {
 			t.Fatal(invalid)
 		}
 	}
@@ -221,6 +223,162 @@ func TestLoginExpectDelayGuards(t *testing.T) {
 	}
 }
 
+// Drive the remaining five digits and Enter after the first digit.
+func finishExpectCode(advance func(time.Duration)) {
+	for range 6 {
+		advance(30 * time.Millisecond)
+	}
+}
+
+func TestLoginExpectCodePacing(t *testing.T) {
+	state, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 1000, Prompt: "请输入手机令牌OTP:"})
+	s.term.enterCRLF = true
+	sh.say("请输入手机令牌OTP: ")
+	advance(time.Second)
+	const code = "359152"
+	for i := 1; i <= len(code); i++ {
+		sh.say("*")
+		advance(29 * time.Millisecond)
+		if sh.typed() != code[:i] || s.term.expect == nil || s.term.expect.wakeAt != state.now()+time.Millisecond {
+			t.Fatalf("expected exactly %d digits and a scheduled wake", i)
+		}
+		advance(time.Millisecond)
+	}
+	if sh.typed() != code+"\r\n" || s.term.expect != nil || state.status != state.expectText().done {
+		t.Fatal("did not submit the masked code using the host line ending")
+	}
+}
+
+func TestLoginExpectCodeEcho(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		echo []string
+		want string
+	}{
+		{"bullets", []string{"•", "•", "•", "•", "•", "•"}, "359152\r"},
+		{"digits", []string{"3", "5", "9", "1", "5", "2"}, "359152\r"},
+		{"delayed", []string{"", "3", "59", "", "15", "2"}, "359152\r"},
+		{"wrong digit", []string{"3", "6"}, "35"},
+		{"unsent digit", []string{"35"}, "3"},
+		{"extra mask", []string{"••"}, "3"},
+		{"wrong final digit", []string{"3", "5", "9", "1", "5", "0"}, "359152"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 1000, Prompt: "OTP:"})
+			sh.say("OTP: ")
+			advance(time.Second)
+			for _, echo := range tc.echo {
+				sh.say(echo)
+				advance(30 * time.Millisecond)
+			}
+			wantStatus := state.expectText().cancelled
+			if strings.HasSuffix(tc.want, "\r") {
+				wantStatus = state.expectText().done
+			}
+			if sh.typed() != tc.want || s.term.expect != nil || state.status != wantStatus {
+				t.Fatal("unexpected input or completion after echo")
+			}
+		})
+	}
+}
+
+func TestLoginExpectCodePromptDeadline(t *testing.T) {
+	for _, remaining := range []time.Duration{180 * time.Millisecond, 100 * time.Millisecond, time.Millisecond, 0} {
+		t.Run(remaining.String(), func(t *testing.T) {
+			state, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 1000})
+			// The prompt deadline falls at Unix second 96, well inside the fourth code window.
+			state.options.WallNow = func() time.Time { return time.Unix(65, 0).Add(state.now()) }
+			advance(time.Second)
+			sh.say("OTP: ")
+			advance(expectTimeout - remaining)
+			if remaining == 0 {
+				if sh.typed() != "" || s.term.expect != nil {
+					t.Fatal("started typing at the deadline")
+				}
+				return
+			}
+			// Allow for wakes later than the requested 30 ms.
+			for range 6 {
+				advance(33 * time.Millisecond)
+			}
+			if sh.typed() != "969429\r" || s.term.expect != nil || state.status != state.expectText().done {
+				t.Fatalf("sent %d bytes, status %q", len(sh.typed()), state.status)
+			}
+		})
+	}
+}
+
+func TestLoginExpectCodeInterrupted(t *testing.T) {
+	for _, change := range []string{"takeover", "prompt", "approval", "shell", "write", "expired", "secret"} {
+		t.Run(change, func(t *testing.T) {
+			state, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 1000})
+			sh.say("OTP: ")
+			advance(time.Second)
+			next := &fakeShell{}
+			switch change {
+			case "takeover":
+				state.clickExpectCancel(hitExpectCancel.At(int(s.ID)))
+			case "prompt":
+				sh.say("\rPassword: ")
+			case "approval":
+				state.hosts[0].loginSteps.Approval = ""
+			case "shell":
+				s.term.shell = next
+			case "write":
+				sh.refuse = true
+			case "expired":
+				state.options.WallNow = func() time.Time { return time.Unix(90, 0) }
+			case "secret":
+				if err := state.secrets.vault.Set(otpName(s.host), "otpauth://totp/A?secret="+testOTPSeed+"&digits=8"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			finishExpectCode(advance)
+			if sh.typed() != "3" || next.typed() != "" || s.term.expect != nil || state.status == state.expectText().done {
+				t.Fatal("continued after interruption")
+			}
+		})
+	}
+}
+
+func TestLoginExpectCodeLateWake(t *testing.T) {
+	state, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 1000})
+	sh.say("OTP: ")
+	advance(time.Second)
+	confirmRule(t, state, 1, "Code:", "otp")
+	if state.sessions[1].term.totpWait == nil {
+		t.Fatal("another terminal reused a partially sent code")
+	}
+	advance(100 * time.Millisecond)
+	advance(29 * time.Millisecond)
+	if sh.typed() != "35" {
+		t.Fatal("late wake bunched up digits")
+	}
+	advance(time.Millisecond)
+	for range 3 {
+		advance(30 * time.Millisecond)
+	}
+	sh.refuse = true
+	advance(30 * time.Millisecond)
+	if sh.typed() != "359152" || s.term.expect != nil || state.status != state.expectText().cancelled {
+		t.Fatal("reported success after Enter was refused")
+	}
+}
+
+func TestLoginExpectCodeRollover(t *testing.T) {
+	_, _, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 900})
+	sh.say("OTP: ")
+	advance(900 * time.Millisecond)
+	if sh.typed() != "" {
+		t.Fatal("started a code too close to expiry")
+	}
+	advance(100 * time.Millisecond)
+	finishExpectCode(advance)
+	if sh.typed() != "359152\r" {
+		t.Fatal("did not use the next code")
+	}
+}
+
 func TestLoginExpectTimedOTPRetry(t *testing.T) {
 	state, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 500}, expectStep{Reply: "101", DelayMS: 250})
 	confirmRule(t, state, 1, "Code:", "otp")
@@ -230,6 +388,7 @@ func TestLoginExpectTimedOTPRetry(t *testing.T) {
 		t.Fatal("no wake scheduled for fresh code")
 	}
 	advance(500 * time.Millisecond)
+	finishExpectCode(advance)
 	if sh.typed() != "359152\r" || s.term.expect == nil || s.term.expect.sendAt != state.now()+250*time.Millisecond {
 		t.Fatal("target timer did not start after OTP")
 	}
@@ -436,10 +595,11 @@ func TestLoginExpectMenu(t *testing.T) {
 		t.Fatal(got)
 	}
 	code := "2\r359152\r"
-	check(2400, "\r\n请输入手机令牌OTP: ", code)
-	check(3149, "\r\n资产列表\r\n> ", code)
-	check(3150, "", code+"103\r")
-	if !slices.Equal(writes, []string{"2", "\r", "359152\r", "103", "\r"}) {
+	check(2400, "\r\n请输入手机令牌OTP: ", "2\r3")
+	finishExpectCode(advance)
+	check(3329, "\r\n资产列表\r\n> ", code)
+	check(3330, "", code+"103\r")
+	if !slices.Equal(writes, []string{"2", "\r", "3", "5", "9", "1", "5", "2", "\r", "103", "\r"}) {
 		t.Fatalf("unexpected write boundaries: %q", writes)
 	}
 	if s.term.expect != nil {
@@ -517,13 +677,17 @@ func TestLoginExpectTextNeedsMenu(t *testing.T) {
 	send("\r\n> ", 0)
 	send("\r\nSelect: ", 0)
 	send("\r\nPlease select: ", 0)
-	send("\r\n请选择多因子认证方式：\r\n[2] 手机令牌OTP", 0)
+	send("\r\nAfter verification, choose a server.\r\n请选择多因子认证方式：\r\n[2] 手机令牌OTP", 0)
 	send("\r\n> ", 1)
-	send("\r\nCode: ", 2)
+	sh.say("\r\nCode: ")
+	advance(time.Second)
+	finishExpectCode(advance)
 	send("\r\n正在验证，请稍候...", 2)
 	send("\r\n> ", 2)
 	send("\r\nSelect: ", 2)
 	send("\r\nPlease select: ", 2)
+	send("\r\n1) Choose a server\r\n2) Exit\r\n> ", 2)
+	send("\r\n请输入主机名进行搜索，按 q 退出\r\n> ", 2)
 	send("\r\n资产列表\r\n[103] web-03\r\n> ", 3)
 	if s.term.expect != nil || !strings.HasSuffix(sh.typed(), "103\r") {
 		t.Fatal("asset selection did not complete")
@@ -532,6 +696,7 @@ func TestLoginExpectTextNeedsMenu(t *testing.T) {
 		_, s, sh, advance := expectFixture(t, code, asset)
 		sh.say("Code: ")
 		advance(time.Second)
+		finishExpectCode(advance)
 		sh.say("\r\n" + line)
 		advance(time.Second)
 		if s.term.expect != nil || strings.Count(sh.typed(), "\r") != 1 {
@@ -576,7 +741,7 @@ func TestLoginExpectNestedMenus(t *testing.T) {
 }
 
 func TestLoginExpectStops(t *testing.T) {
-	for _, line := range []string{"Password: ", "Password + OTP: ", "demo@bastion:~$ ", "\x1b[?1049hCode: ", "认证失败\r\nCode: ", "Invalid code\r\n请输入手机令牌OTP: "} {
+	for _, line := range []string{"Password: ", "2nd Password: ", "Password + OTP: ", "demo@bastion:~$ ", "\x1b[?1049hCode: ", "认证失败\r\nCode: ", "Invalid code\r\n请输入手机令牌OTP: "} {
 		_, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 100})
 		sh.say(line)
 		advance(time.Second)
@@ -610,4 +775,219 @@ func TestLoginExpectOwnsMenu(t *testing.T) {
 	if s.term.expectGuard {
 		t.Fatal("manual submission did not restore normal rules")
 	}
+}
+
+func TestLoginExpectCustomPrompts(t *testing.T) {
+	state, s, sh, advance := expectFixture(t,
+		expectStep{TOTP: true, DelayMS: 1000, Prompt: "2nd Password:"},
+		expectStep{Reply: "1", DelayMS: 500, Prompt: "请选择目标资产："})
+	sh.say("OTP: ")
+	advance(time.Second)
+	if sh.typed() != "" || s.term.expect == nil {
+		t.Fatal("custom prompt must replace automatic detection")
+	}
+	sh.say("\r\n  2ND Password")
+	advance(0)
+	if sh.typed() != "" || s.term.expect == nil {
+		t.Fatal("acted on a partial prompt")
+	}
+	sh.say("： ")
+	advance(0)
+	finishExpectCode(advance)
+	if sh.typed() != "359152\r" {
+		t.Fatal("missing code at the configured second factor prompt")
+	}
+	sh.say("\r\n请选择资产： ")
+	advance(time.Second)
+	if sh.typed() != "359152\r" || s.term.expect == nil {
+		t.Fatal("selected a different menu")
+	}
+	sh.say("\r\n请选择目标资产: ")
+	advance(0)
+	if sh.typed() != "359152\r1\r" || state.status != state.expectText().done {
+		t.Fatal("did not complete the configured sequence")
+	}
+}
+
+func TestLoginExpectLiteralPrompt(t *testing.T) {
+	step := expectStep{Reply: "1", DelayMS: 100, Prompt: "Node (A):"}
+	_, s, sh, advance := expectFixture(t, step)
+	sh.say("Node A:\r\nSelect Node (A): ")
+	advance(time.Second)
+	if sh.typed() != "" || s.term.expect == nil {
+		t.Fatal("matched a substring or pattern")
+	}
+	sh.say("\r\nNode (A): ")
+	advance(0)
+	if sh.typed() != "1\r" {
+		t.Fatal("literal prompt didn't match")
+	}
+	state, s, sh, advance := expectFixture(t, step)
+	sh.say("Select: ")
+	advance(time.Second)
+	advance(expectTimeout)
+	if sh.typed() != "" || s.term.expect != nil || !strings.Contains(state.status, "timed out") {
+		t.Fatal("unmatched prompt should time out")
+	}
+}
+
+func TestLoginExpectAssetPrompts(t *testing.T) {
+	for _, prompt := range []string{"请选择目标资产：", "请输入目标服务器编号：", "請選擇目標主機：", "Please choose a target server:", "Enter asset ID:"} {
+		_, _, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 100}, expectStep{Reply: "1", DelayMS: 100})
+		sh.say("OTP: ")
+		advance(time.Second)
+		finishExpectCode(advance)
+		sh.say("\r\n" + prompt)
+		advance(time.Second)
+		if sh.typed() != "359152\r1\r" {
+			t.Errorf("did not select asset at %q", prompt)
+		}
+	}
+}
+
+func TestLoginExpectLabeledPrompts(t *testing.T) {
+	for _, prompt := range []string{"Select verification method:", "Enter asset code:", "[Bastion] 请选择目标资产："} {
+		_, _, sh, advance := expectFixture(t, expectStep{Reply: "1", DelayMS: 100, Prompt: prompt})
+		sh.say(prompt)
+		advance(time.Second)
+		if sh.typed() != "1\r" {
+			t.Errorf("custom menu did not match %q", prompt)
+		}
+	}
+	for _, prompt := range []string{"[MFA] OTP:", "[1] OTP:", "[A] OTP:", "[MFA] Password:"} {
+		_, _, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 100, Prompt: prompt})
+		sh.say(prompt)
+		advance(time.Second)
+		if (sh.typed() != "") != (prompt == "[MFA] OTP:") {
+			t.Errorf("unexpected behavior at %q", prompt)
+		}
+	}
+}
+
+func TestLoginExpectQualifiedPassword(t *testing.T) {
+	for _, line := range []string{"MFA password:", "OTP 密码：", "Enter your TOTP password:", "2FA 密碼："} {
+		for _, prompt := range []string{"", "Other:", line} {
+			_, _, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 100, Prompt: prompt})
+			sh.say(line)
+			advance(time.Second)
+			want := ""
+			if prompt == line {
+				finishExpectCode(advance)
+				want = "359152\r"
+			}
+			if sh.typed() != want {
+				t.Errorf("unexpected input at %q with configured prompt %q", line, prompt)
+			}
+		}
+	}
+}
+
+func TestLoginExpectPromptGuards(t *testing.T) {
+	for _, line := range []string{
+		"VSCode password:", "Unicode password:", "PIN + OTP password:", "Passphrase + MFA password:", "TOTP + OTP password:",
+		"Password:", "Enter your password:", "Password + OTP:", "OTP + Password:", "OTP or password:",
+		"密码＋验证码：", "OTP＋密码：", "Password + MFA password:", "demo@bastion:~$", "请选择目标资产：",
+		"Enter asset code:", "Select verification method:", ">", "Authentication failed",
+	} {
+		_, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 100, Prompt: line})
+		sh.say(line)
+		advance(time.Second)
+		if sh.typed() != "" || s.term.expect != nil {
+			t.Errorf("custom code prompt bypassed guard at %q", line)
+		}
+	}
+	for _, line := range []string{"2nd Password:", "MFA password:", "OTP 密码：", "Enter your 6-digit TOTP:", "TOTP (6 digits):"} {
+		_, s, sh, advance := expectFixture(t, expectStep{Reply: "1", DelayMS: 100, Prompt: line})
+		sh.say(line)
+		advance(time.Second)
+		if sh.typed() != "" || s.term.expect != nil {
+			t.Errorf("text step answered %q with %q", line, sh.typed())
+		}
+	}
+}
+
+func TestLoginExpectLegacyPlan(t *testing.T) {
+	const raw = `{"Steps":[{"Reply":"1","TOTP":false,"DelayMS":1000}]}`
+	plan, ok := (&State{}).decodeExpect(raw)
+	b, err := json.Marshal(plan)
+	if !ok || err != nil || string(b) != raw {
+		t.Fatal("saving unchanged steps would invalidate an existing approval")
+	}
+}
+
+func TestLoginExpectPromptEditor(t *testing.T) {
+	state, _ := otpState(t)
+	editProduction(t, state)
+	state.Click(hitExpectEnable)
+	typeInto(state, hitExpectField.At(0), "1")
+	driver := modalEventDriverSize(t, state, 1400, 1050)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if state.EditorFor(hitExpectPrompt.At(0)) != nil {
+		t.Fatal("prompt visible by default")
+	}
+	clickPaintedHit(t, driver, hitExpectField.At(0))
+	if err := driver.Key(gfx.KeyTab, gfx.ModifierShift); err != nil || driver.Snapshot().Focused != hitExpectPrompts {
+		t.Fatal("prompt toggle missing from tab order", err)
+	}
+	if err := driver.Key(gfx.KeySpace, 0); err != nil {
+		t.Fatal(err)
+	}
+	clickPaintedHit(t, driver, hitExpectPrompt.At(0))
+	if err := driver.Type("请选择目标资产："); err != nil {
+		t.Fatal(err)
+	}
+	state.Click(hitExpectCode)
+	typeInto(state, hitExpectPrompt.At(1), " 2nd Password: ")
+	state.Click(hitExpectUp.At(1))
+	typeInto(state, hitDialogOTP, testOTPSeed)
+	state.Click(hitExpectPrompts)
+	h := saveLoginHost(t, state)
+	editProduction(t, state)
+	want := []expectStep{{TOTP: true, DelayMS: 1000, Prompt: "2nd Password:"}, {Reply: "1", DelayMS: 1000, Prompt: "请选择目标资产："}}
+	if !state.editor.expect.showPrompts || !slices.Equal(state.editor.expect.plan().Steps, want) {
+		t.Fatal("custom prompts did not follow the steps through reorder, collapse and reload")
+	}
+	state.editor.expect.rows[0].prompt.input.SetText("OTP:")
+	if saveLoginHost(t, state).loginSteps.Approval == h.loginSteps.Approval {
+		t.Fatal("editing a prompt did not change the approval")
+	}
+}
+
+func TestLoginExpectInvalidDraftPrompt(t *testing.T) {
+	state := &State{modal: modalNewHost}
+	state.editor.protocol = protocolSSH
+	d := &state.editor.expect
+	d.add(expectStep{Reply: "1", DelayMS: 100, Prompt: strings.Repeat("x", maxLoginCommand+1)})
+	d.enabled = true
+	state.Click(hitExpectPrompts)
+	state.Click(hitExpectEnable)
+	_, err := state.expectChanges(&Host{}, nil)
+	if err != state.expectText().invalidPrompt || d.enabled || state.EditorFor(hitExpectPrompt.At(0)) == nil {
+		t.Fatal("invalid prompt must be editable without enabling automation")
+	}
+}
+
+func TestLoginExpectFirstInvalidField(t *testing.T) {
+	state := &State{modal: modalNewHost}
+	state.editor.protocol = protocolSSH
+	d := &state.editor.expect
+	d.enabled = true
+	d.add(expectStep{DelayMS: 0})
+	d.add(expectStep{DelayMS: 100, Reply: "2", Prompt: strings.Repeat("x", maxLoginCommand+1)})
+	d.showPrompts = false
+	m := state.expectText()
+	check := func(message string, field gfx.ID, expanded bool) {
+		t.Helper()
+		_, got := state.expectChanges(&Host{}, nil)
+		if got != message || d.focusField != field || d.showPrompts != expanded {
+			t.Fatalf("validation %q and focus %v, want %q and %v", got, d.focusField, message, field)
+		}
+	}
+	check(m.invalidDelay, hitExpectField.At(1), false)
+	d.rows[0].delay.input.SetText("100")
+	check(m.invalid, hitExpectField.At(0), false)
+	d.rows[0].reply.input.SetText("1")
+	check(m.invalidPrompt, hitExpectPrompt.At(1), true)
 }

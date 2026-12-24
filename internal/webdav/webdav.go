@@ -160,7 +160,7 @@ func (client *Client) Prepare(ctx context.Context) error {
 func (client *Client) Get(ctx context.Context) (data []byte, tag string, err error) {
 	response, tag, err := client.download(ctx, "")
 	metadataTag := ""
-	if errors.Is(err, errDownloadVersion) {
+	if errors.Is(err, ErrDownloadVersion) {
 		metadataTag, err = client.fileETag(ctx)
 		if err == nil {
 			response, tag, err = client.download(ctx, metadataTag)

@@ -66,6 +66,11 @@ func (t *Terminal) Links(dst []Link, limit int) ([]Link, bool) {
 // show, or false. Nil disables path links.
 func (t *Terminal) SetPathLink(resolve func(string) (string, bool)) { t.pathLink = resolve }
 
+// SetLinkDetection controls automatic detection of HTTP(S) targets and file
+// paths in the terminal's text. Explicit OSC 8 links stay. Detection is on by
+// default.
+func (t *Terminal) SetLinkDetection(on bool) { t.linkDetectionOff = !on }
+
 // linkGroupStart is the first line of the soft-wrapped group that holds line.
 func (t *Terminal) linkGroupStart(line int) int {
 	for line > 0 && t.bufferLine(line-1).wrapped {
@@ -392,6 +397,9 @@ func (t *Terminal) scanLinks(scanner *linkScanner, first, last int, pane linkPan
 			}
 			if explicitID != 0 {
 				explicitEnd = end
+				continue
+			}
+			if t.linkDetectionOff {
 				continue
 			}
 			if scanner.write(value, start, end) {

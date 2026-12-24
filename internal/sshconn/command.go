@@ -82,7 +82,7 @@ func (conn *Conn) ExecAgentForwarded(ctx context.Context, command string, maxOut
 // StreamCommandAgentForwarded runs one long-lived command like StreamCommand,
 // with this client's ssh-agent reachable from it.
 func (conn *Conn) StreamCommandAgentForwarded(ctx context.Context, command string, maxLineBytes int, line func([]byte) bool) error {
-	return conn.streamCommand(ctx, command, maxLineBytes, true, true, line)
+	return conn.streamCommand(ctx, command, nil, maxLineBytes, true, true, line)
 }
 
 // Exec runs one command on the authenticated server the way a script would:
@@ -371,17 +371,25 @@ func (output *commandOutput) execResult() ExecResult {
 // than maxLineBytes. When the command ends by itself the result is its exit
 // status. Canceling ctx closes only this command session.
 func (conn *Conn) StreamCommand(ctx context.Context, command string, maxLineBytes int, line func([]byte) bool) error {
-	return conn.streamCommand(ctx, command, maxLineBytes, false, false, line)
+	return conn.streamCommand(ctx, command, nil, maxLineBytes, false, false, line)
+}
+
+// StreamCommandInput runs one long-lived command like StreamCommand while
+// feeding input to its stdin and closing stdin after the last byte. The input
+// travels over the session channel rather than a pty, so a script reaches the
+// command intact instead of entering the shell command line.
+func (conn *Conn) StreamCommandInput(ctx context.Context, command string, input []byte, maxLineBytes int, line func([]byte) bool) error {
+	return conn.streamCommand(ctx, command, input, maxLineBytes, false, false, line)
 }
 
 // StreamCommandSkippingLongLines drains oversized lines without buffering them
 // or interrupting the command. It delivers only complete in-limit lines and
 // the final in-limit partial line, if any.
 func (conn *Conn) StreamCommandSkippingLongLines(ctx context.Context, command string, maxLineBytes int, line func([]byte) bool) error {
-	return conn.streamCommand(ctx, command, maxLineBytes, true, false, line)
+	return conn.streamCommand(ctx, command, nil, maxLineBytes, true, false, line)
 }
 
-func (conn *Conn) streamCommand(ctx context.Context, command string, maxLineBytes int, skipLongLines, agentForward bool, line func([]byte) bool) error {
+func (conn *Conn) streamCommand(ctx context.Context, command string, input []byte, maxLineBytes int, skipLongLines, agentForward bool, line func([]byte) bool) error {
 	if command == "" {
 		return errors.New("sshconn: empty command")
 	}
@@ -441,6 +449,9 @@ func (conn *Conn) streamCommand(ctx context.Context, command string, maxLineByte
 	stdout, err := session.StdoutPipe()
 	if err != nil {
 		return err
+	}
+	if len(input) > 0 {
+		session.Stdin = bytes.NewReader(input)
 	}
 	started := make(chan error, 1)
 	go func() {

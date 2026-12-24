@@ -66,14 +66,19 @@ func LoginCommand(kind, path string, device bool) (AuthCommand, error) {
 		return AuthCommand{}, err
 	}
 	args := []string{"auth", "login"}
-	if kind == store.KindCodexCLI || kind == store.KindQoderCLI || kind == store.KindCursorCLI {
+	if kind == store.KindCodexCLI || kind == store.KindQoderCLI || kind == store.KindCursorCLI || kind == store.KindAntigravityCLI || kind == store.KindKiroCLI || kind == store.KindOmpCLI {
+		// omp's login picks a provider interactively when none is named.
 		args = []string{"login"}
 	}
 	if device {
-		if kind != store.KindCodexCLI {
+		switch kind {
+		case store.KindCodexCLI:
+			args = append(args, "--device-auth")
+		case store.KindKiroCLI:
+			args = append(args, "--use-device-flow")
+		default:
 			return AuthCommand{}, errors.New("cli: unsupported_auth")
 		}
-		args = append(args, "--device-auth")
 	}
 	if kind == store.KindPiCLI || kind == store.KindCodeBuddyCLI {
 		// Pi's `auth login` requires a provider on the command line, and
@@ -132,6 +137,10 @@ func CheckAuth(parent context.Context, kind, path string) (AuthState, error) {
 		// Read the user's real login: status only inspects credentials and runs
 		// no tools, so it needs no private runtime.
 		c.args = append(c.args, "status", "--format", "json")
+	case store.KindAntigravityCLI:
+		c.args = append(c.args, "login", "--status")
+	case store.KindKiroCLI:
+		c.args = append(c.args, "whoami", "--format", "json")
 	case store.KindOpenCodeCLI:
 		if err := probe(ctx, kind, &c); err != nil {
 			return AuthUnknown, err
@@ -146,9 +155,9 @@ func CheckAuth(parent context.Context, kind, path string) (AuthState, error) {
 		// CodeBuddy reports its account only inside a session and has no status
 		// subcommand; its interactive /login is the source of truth.
 		return AuthUnknown, nil
-	case store.KindPiCLI:
-		// Pi checks credentials for a named provider, and this provider entry
-		// selects only "default", so there is no account state to report.
+	case store.KindPiCLI, store.KindOmpCLI:
+		// Pi and omp check credentials for a named provider, and this provider
+		// entry selects only "default", so there is no account state to report.
 		return AuthUnknown, nil
 	default:
 		return AuthUnknown, errors.New("cli: unsupported_provider")
@@ -224,6 +233,36 @@ func classifyAuth(kind string, stdout, stderr []byte, failed bool) AuthState {
 			if strings.EqualFold(status.Status, "authenticated") && !failed {
 				return AuthConfigured
 			}
+		}
+	}
+	if kind == store.KindKiroCLI {
+		// whoami prints the account as JSON, followed by the profile in
+		// plain text; signed out, it says so and fails.
+		// Signed out, it prints {"account":null} and fails.
+		var account map[string]json.RawMessage
+		if start := strings.IndexByte(string(stdout), '{'); start >= 0 {
+			decoder := json.NewDecoder(strings.NewReader(string(stdout[start:])))
+			if decoder.Decode(&account) == nil {
+				var kind string
+				if json.Unmarshal(account["accountType"], &kind) == nil && kind != "" && !failed {
+					return AuthConfigured
+				}
+				if raw, ok := account["account"]; ok && string(raw) == "null" {
+					return AuthSignedOut
+				}
+			}
+		}
+		if strings.Contains(strings.ToLower(string(stdout)+string(stderr)), "not logged in") {
+			return AuthSignedOut
+		}
+	}
+	if kind == store.KindAntigravityCLI {
+		text := strings.ToLower(string(stdout) + string(stderr))
+		if strings.Contains(text, "not signed in") {
+			return AuthSignedOut
+		}
+		if !failed && strings.Contains(text, "signed in as") {
+			return AuthConfigured
 		}
 	}
 	return AuthUnknown

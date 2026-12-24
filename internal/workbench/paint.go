@@ -939,9 +939,14 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 		}
 		return state.Scroll(event)
 	}
-	// An open file dialog or monitor process details dialog owns the wheel over
-	// its backdrop. Nothing behind the dialog may scroll under it.
-	if state.sftpFileDialogOpen() || state.monitorProcessDetailsOpen() {
+	// An open file dialog, monitor process details dialog, or docked remote-tool
+	// sub-dialog/menu owns the wheel over its backdrop. Nothing behind it may scroll.
+	if state.sftpFileDialogOpen() || state.monitorProcessDetailsOpen() || state.remoteToolPanelOverlayOpenActive() {
+		if state.remoteToolPanelOverlayOpenActive() {
+			if result, handled := state.remoteToolPanelScroll(event); handled {
+				return result
+			}
+		}
 		result := state.windowPage().RouteWheel(event)
 		result.Handled = true
 		return result
@@ -977,6 +982,7 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 // open over the assistant.
 func (state *State) aiBackgroundScrollBlocked() bool {
 	return state.modal != modalNone || state.monitorProcessDetailsOpen() ||
+		state.remoteToolPanelOverlayOpenActive() ||
 		state.knownHosts.action != knownHostsActionNone ||
 		(state.aiSettingsVisible() && state.ai.cfg.dialog != aiDialogNone)
 }
@@ -1096,6 +1102,7 @@ func (state *State) declareShell() {
 	// The unified terminal side drawer hosts monitor, files, scripts, AI and
 	// notes inside one tabbed panel when enabled in settings.
 	state.declareSideDrawer()
+	state.declareDockedRemoteToolsPanels()
 	// The bottom strip and each side rail are containers of this page too, at
 	// the outer bands their reserves keep free. Their tools are painted by the
 	// window after the page, into the slots these declarations leave.
@@ -1541,7 +1548,7 @@ func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label, 
 		hint = directory
 	}
 	if session != nil {
-		hint = session.tabHoverLead(session.tabHoverIdentity(hint, number, state.messages.TabSessionIDFmt), state.tabHoverDetail(session))
+		hint = session.tabHoverLead(session.tabHoverIdentity(hint, number, state.messages.TabSessionIDFmt, state.desktopMCPSessionID(session)), state.tabHoverDetail(session))
 	}
 	// A desktop keeps its size and protection in the status line under the
 	// picture, which the host may have hidden: the tab says it on hover instead,
@@ -1636,25 +1643,37 @@ func (state *State) tabHoverDetail(session *Session) string {
 
 // Numbered tabs lead with the shortcut position shown on the tab. Keep the
 // stable ID used by the assistant on its own line, even if the numbers match.
-func (session *Session) tabHoverIdentity(label, number, idFmt string) string {
+func (session *Session) tabHoverIdentity(label, number, idFmt, mcpID string) string {
 	if session.tabHintID == session.ID && session.tabHintLabel == label &&
-		session.tabHintNumber == number && session.tabHintIDFmt == idFmt && session.tabHint != "" {
+		session.tabHintNumber == number && session.tabHintIDFmt == idFmt &&
+		session.tabHintMCPID == mcpID && session.tabHint != "" {
 		return session.tabHint
 	}
 	session.tabHintID, session.tabHintLabel = session.ID, label
-	session.tabHintNumber, session.tabHintIDFmt = number, idFmt
+	session.tabHintNumber, session.tabHintIDFmt, session.tabHintMCPID = number, idFmt, mcpID
 	prefix := number
-	if prefix == "" {
+	if prefix == "" && mcpID == "" {
 		prefix = sessionHandle(session.ID)
 	}
-	if label != "" {
-		prefix += ":" + label
+	identity := label
+	if prefix != "" {
+		identity = prefix
+		if label != "" {
+			identity += ":" + label
+		}
 	}
-	if number != "" {
-		prefix += "\n" + fmt.Sprintf(idFmt, session.ID)
+	if number != "" || mcpID != "" {
+		id := mcpID
+		if id == "" {
+			id = sessionHandle(session.ID)
+		}
+		if identity != "" {
+			identity += "\n"
+		}
+		identity += fmt.Sprintf(idFmt, id)
 	}
-	session.tabHint = prefix
-	return prefix
+	session.tabHint = identity
+	return identity
 }
 
 // tabHoverLead caches the identity line and the detail block joined as the tab
@@ -3709,7 +3728,7 @@ func (state *State) paintHostCatalogIcon(canvas *gfx.Canvas, host Host, bounds g
 		return
 	}
 	if host.Icon == hostIconAuto {
-		if host.isWSL() {
+		if host.isWSL() || host.isLocalShell() {
 			state.paintLocalShellIcon(canvas, host, bounds, background)
 			return
 		}
@@ -4105,11 +4124,22 @@ func (state *State) declareDialogs() {
 	}
 }
 
-// declareHostDialog declares the New/Edit Host form as a dialog of the workbench
-// page.
+// hostDialogWidth fits the form's paired fields and its colour palette.
+const hostDialogWidth = 680
+
+// declareHostDialog declares the New/Edit Host dialog as a dialog of the
+// workbench page: its connection-type chooser first for a new host, else the
+// form itself.
 func (state *State) declareHostDialog() {
+	if state.editor.choosingType {
+		state.declareHostTypeDialog()
+		return
+	}
 	if state.editor.protocol == protocolWSL {
 		state.adoptWSLDistros()
+	}
+	if state.editor.protocol == protocolLocal && !state.localShellMenu.loaded {
+		state.refreshLocalShells()
 	}
 	m := state.messages
 	title, submit := m.DialogTitle, m.AddHost
@@ -4126,9 +4156,9 @@ func (state *State) declareHostDialog() {
 	// and Cancel still cancel it.
 	viewport := dialogViewport()
 	bodyHeight := state.hostFormHeight()
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 680, "", bodyHeight)
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, hostDialogWidth, "", bodyHeight)
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: title, Width: 680, Height: height, Layer: dialogLayer,
+		Title: title, Width: hostDialogWidth, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitDialogClose, InitialFocusID: hitDialogLabel,
 	})
 	dialog.Body(func() { state.declareHostFormBody(title) })
@@ -4209,8 +4239,8 @@ func hostFormChoice[T comparable](title string, height float32, value *T, choice
 	return choice
 }
 
-// declareHostFormBody lays out the host form as one page: the protocol choice,
-// the endpoint fields, the pickers and the sections, all inside the body's own
+// declareHostFormBody lays out the host form as one page: the connection-type
+// entry, the endpoint fields, the pickers and the sections, all inside the body's own
 // scroll area. The fields and selects are page controls; the controls whose
 // popup carries content a page select cannot (the group, tag and icon pickers,
 // the shared-password field) are painted into the slots their rows leave.
@@ -4220,8 +4250,9 @@ func (state *State) declareHostFormBody(title string) {
 	b := &editor.form.body
 	ssh := editor.protocol == protocolSSH
 	wsl := editor.protocol == protocolWSL
-	terminalHost := idleKeepAliveProtocol(editor.protocol) || wsl
-	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !wsl
+	local := editor.protocol == protocolLocal
+	terminalHost := idleKeepAliveProtocol(editor.protocol) || wsl || local
+	networkHost := editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !wsl && !local
 	vncHost := editor.protocol == protocolVNC || editor.protocol == protocolRDP || editor.protocol == protocolSPICE
 	rowHeight := float32(hostFormRowHeight)
 	// The rows this frame lays out are the ones before a choice writes its new
@@ -4236,7 +4267,7 @@ func (state *State) declareHostFormBody(title string) {
 	// The page controls this form declared last paint are stale now; a box is
 	// valid only until the end of the paint that made it.
 	form.passwordControl = ui.Box{}
-	form.authBox, form.portsBox, form.adbBox, form.wslDistroBox = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
+	form.authBox, form.portsBox, form.adbBox, form.wslDistroBox, form.localShellBox = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
 	form.baudBox = ui.Box{}
 	form.encodingBox, form.iconBox = ui.Box{}, ui.Box{}
 	form.idleIntervalBox, form.idleUnitBox, form.idleInputBox = ui.Box{}, ui.Box{}, ui.Box{}
@@ -4347,6 +4378,8 @@ func (state *State) declareHostFormBody(title string) {
 								})
 							} else if wsl {
 								state.declareWSLAdvanced(rowHeight)
+							} else if local {
+								state.declareLocalHostAdvanced(rowHeight)
 							} else {
 								state.declareHostEnterKey()
 								state.declareHostIdleKeepAliveRows()
@@ -4407,7 +4440,7 @@ func (state *State) declareHostFormBody(title string) {
 				}
 				protocol := b.protocol
 				protocol.Children(func() {
-					b.protocol = state.declareHostProtocolChoice()
+					b.protocol = state.declareHostConnectionEntry()
 				})
 			})
 			content.DrawOver(chrome.hostFormFieldsDraw)
@@ -4437,7 +4470,7 @@ const hostFormBarWidth = float32(10)
 // hostFormBodyRect is where the dialog lays the form's body, as the dialog
 // declaration lays it out.
 func (state *State) hostFormBodyRect() gfx.Rect {
-	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), dialogViewport(), 680, "", state.hostFormHeight())
+	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), dialogViewport(), hostDialogWidth, "", state.hostFormHeight())
 	return layout.Body
 }
 
@@ -4485,6 +4518,9 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	if form.wslDistroBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.wslDistroBox, hitDialogWSLDistro)
 	}
+	if form.localShellBox.Valid() {
+		state.rememberHostPageSelect(canvas, form.localShellBox, hitDialogLocalShell)
+	}
 	if form.encodingBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.encodingBox, hitDialogEncoding)
 	}
@@ -4493,12 +4529,11 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	}
 	state.rememberHostIdleSelects(canvas)
 	state.rememberHostColor(canvas)
-	// Which sections this frame's body laid out is fixed before the page's
-	// protocol choice writes the protocol a click chose; paint those sections,
-	// as the hand-painted endpoint rows paint the protocol now in effect.
+	// Paint the sections this frame's body laid out, as the hand-painted
+	// endpoint rows paint the protocol now in effect.
 	protocol := form.layoutProtocol
 	ssh := protocol == protocolSSH
-	networkHost := protocol != protocolSerial && protocol != protocolADB && protocol != protocolWeb && protocol != protocolWSL
+	networkHost := protocol != protocolSerial && protocol != protocolADB && protocol != protocolWeb && protocol != protocolWSL && protocol != protocolLocal
 	vncHost := protocol == protocolVNC || protocol == protocolRDP || protocol == protocolSPICE
 	b := &editor.form.body
 	state.paintHostEndpointRows(canvas)
@@ -4513,7 +4548,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	if vncHost {
 		state.paintVNCRows(canvas)
 	}
-	if idleKeepAliveProtocol(protocol) || protocol == protocolWSL {
+	if idleKeepAliveProtocol(protocol) || protocol == protocolWSL || protocol == protocolLocal {
 		if b.startHeader.Valid() {
 			state.paintHostSectionHeader(canvas, hitStartFolders, b.startHeader, b.startIcon, editor.startFoldersOpen)
 			if b.startBrowse.Valid() {
@@ -4525,7 +4560,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	// The checkboxes and the choices are the page's controls: keep them in the form's
 	// stops, by the identity their paint reported.
 	state.rememberDialogChecks()
-	state.rememberHostChoice(canvas, b.protocol.Rect(), &editor.form.choiceIDs.protocol, state.hostProtocolChoiceLabel(editor.protocol))
+	state.rememberHostControl(hitDialogConnectionType, b.protocol.Rect())
 	if b.flow.Valid() {
 		state.rememberHostChoice(canvas, b.flow.Rect(), &editor.form.choiceIDs.flow, state.hostFlowChoiceLabel(editor.flow))
 	}

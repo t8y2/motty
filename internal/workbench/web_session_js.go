@@ -723,6 +723,10 @@ func (conn *webConn) StreamCommand(ctx context.Context, command string, limit in
 	return conn.streamCommand(ctx, websession.StreamCommandArgs{Command: command, Limit: limit}, line)
 }
 
+func (conn *webConn) StreamCommandInput(ctx context.Context, command string, input []byte, limit int, line func([]byte) bool) error {
+	return conn.streamCommand(ctx, websession.StreamCommandArgs{Command: command, Input: input, Limit: limit}, line)
+}
+
 func (conn *webConn) StreamCommandSkippingLongLines(ctx context.Context, command string, limit int, line func([]byte) bool) error {
 	return conn.streamCommand(ctx, websession.StreamCommandArgs{
 		Command: command, Limit: limit, SkipLongLines: true,

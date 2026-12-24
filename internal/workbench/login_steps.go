@@ -8,8 +8,12 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/vivaui/viva/gfx"
 
 	"motty/internal/cmdhistory"
+	"motty/internal/otp"
 	"motty/internal/sshconn"
 	"motty/internal/vault"
 )
@@ -18,6 +22,7 @@ import (
 // only a device-local approval for the exact host and plan in the profile.
 const maxExpectSteps = 6
 const expectTimeout = 30 * time.Second
+const expectCodeInterval = 30 * time.Millisecond
 const maxExpectDelayMS = 60000
 
 type savedLoginSteps struct {
@@ -35,6 +40,7 @@ type expectStep struct {
 	Reply   string
 	TOTP    bool
 	DelayMS int
+	Prompt  string `json:",omitempty"`
 }
 
 func expectName(host Host) string { return hostSecretName(host.CatalogID, "login-expect") }
@@ -47,19 +53,24 @@ func (state *State) expectApproval(h Host, raw string) string {
 
 func validStepDelay(ms int) bool { return ms >= 1 && ms <= maxExpectDelayMS }
 
-func (p expectPlan) validate(m expectLabels) string {
+// Return the field together with the first error so the editor never has
+// to infer focus from a localized message or a second validation pass.
+func (p expectPlan) validate(m expectLabels) (string, gfx.ID) {
 	if len(p.Steps) == 0 || len(p.Steps) > maxExpectSteps {
-		return m.invalid
+		return m.invalid, gfx.ID{}
 	}
-	for _, s := range p.Steps {
+	for i, s := range p.Steps {
 		if !validStepDelay(s.DelayMS) {
-			return m.invalidDelay
+			return m.invalidDelay, hitExpectField.At(i*2 + 1)
+		}
+		if !validSingleLineCommand(s.Prompt) {
+			return m.invalidPrompt, hitExpectPrompt.At(i)
 		}
 		if s.TOTP && s.Reply != "" || !s.TOTP && (strings.TrimSpace(s.Reply) == "" || !validSingleLineCommand(s.Reply)) {
-			return m.invalid
+			return m.invalid, hitExpectField.At(i * 2)
 		}
 	}
-	return ""
+	return "", gfx.ID{}
 }
 
 // Recheck the vault entry before each send. Only decode it on load.
@@ -81,8 +92,11 @@ func (state *State) readExpect(h Host, key string) (expectPlan, bool) {
 
 func (state *State) decodeExpect(raw string) (expectPlan, bool) {
 	var p expectPlan
-	ok := json.Unmarshal([]byte(raw), &p) == nil && p.validate(state.expectText()) == ""
-	return p, ok
+	if json.Unmarshal([]byte(raw), &p) != nil {
+		return expectPlan{}, false
+	}
+	msg, _ := p.validate(state.expectText())
+	return p, msg == ""
 }
 
 // Stage the plan in the same vault transaction as the host and its OTP secret.
@@ -107,7 +121,12 @@ func (state *State) expectChanges(h *Host, previous *Host) ([]vault.Change, stri
 		return nil, m.conflict
 	}
 	p := d.plan()
-	if msg := p.validate(m); msg != "" {
+	if msg, field := p.validate(m); msg != "" {
+		d.focusField = field
+		d.editDraft = !d.enabled
+		if _, prompt := field.In(hitExpectPrompt); prompt {
+			d.showPrompts = true
+		}
 		return nil, msg
 	}
 	if state.secrets.vault == nil {
@@ -140,8 +159,28 @@ type expectRun struct {
 	menu             stepMenu
 	row, version     uint64
 	waitAccount      *totpAccount
+	typing           *expectCode
 	wakeAt           time.Duration
 	wake             func()
+}
+
+// Regenerate the code in the same window instead of keeping its digits
+// or their echo between wakes.
+type expectCode struct {
+	shell  Shell
+	prompt string
+	until  time.Time
+	next   int
+}
+
+// Echo can lag behind writes. Only accept digits already sent or one
+// mask per digit. An unchanged prompt has an empty echo.
+func matchesCodeEcho(echo, sent string) bool {
+	if strings.HasPrefix(sent, echo) {
+		return true
+	}
+	return utf8.RuneCountInString(echo) <= len(sent) &&
+		(strings.Trim(echo, "*") == "" || strings.Trim(echo, "•") == "")
 }
 
 func (t *terminal) stopExpect() {
@@ -206,7 +245,7 @@ func (e *expectRun) schedule(state *State, at time.Duration) {
 
 func (state *State) startExpectStep(t *terminal, index int) {
 	e := t.expect
-	e.step, e.rejected, e.waitAccount = index, false, nil
+	e.step, e.rejected, e.waitAccount, e.typing = index, false, nil, nil
 	e.menu = stepMenu{}
 	e.sendAt = state.now() + time.Duration(e.plan.Steps[index].DelayMS)*time.Millisecond
 	e.deadline = e.sendAt + expectTimeout
@@ -224,6 +263,33 @@ var codePrompt = regexp.MustCompile(`(?i)^(?:` +
 	`|(?:请|請)?(?:输入|輸入)? *(?:手机|手機|动态|動態|一次性|身份验证|身份驗證|安全)? *(?:验证码|驗證碼|校验码|校驗碼|动态口令|動態口令|一次性口令|令牌 *(?:otp)?|otp|totp)` +
 	`) *[:：]$`)
 
+// Second passwords can be static. Only an exact, host-approved TOTP
+// prompt may opt in to these labels.
+var secondPassword = regexp.MustCompile(`(?i)^(?:(?:please +)?(?:enter|input|provide|type) +(?:your +|the +)?)?(?:2nd|second|secondary) +password *[:：]$`)
+
+// Only for a host-approved, exact TOTP match. A code qualifier directly
+// before the password noun can name one factor. Do not accept a second
+// password field or a connector as in "OTP + Password".
+func qualifiedCodePassword(line string) bool {
+	label := strings.TrimSpace(strings.TrimSuffix(normalizeStepPrompt(line), ":"))
+	for _, word := range passwordPromptWords {
+		prefix, found := strings.CutSuffix(label, word)
+		if !found {
+			continue
+		}
+		prefix = strings.TrimSpace(prefix)
+		parts := strings.Fields(prefix)
+		if len(parts) == 0 {
+			return false
+		}
+		qualifier := parts[len(parts)-1]
+		before := strings.TrimSuffix(prefix, qualifier)
+		return otp.IsQuestionWord(qualifier) && !cmdhistory.PasswordPrompt(before) &&
+			!looksLikePasswordPrompt(before) && classifyOTPPrompt(before) == noOTPPrompt
+	}
+	return false
+}
+
 // The same ">" can end both menus. Only remember evidence printed since
 // the last reply, never the transcript or a previous menu's options.
 type stepMenu struct {
@@ -236,6 +302,16 @@ var (
 	assetMenu  = regexp.MustCompile(`(?i)(?:资产|資產|主机|主機)(?:列表|清单|清單)|(?:选择|選擇)(?:目标|目標)?(?:资产|資產|主机|主機)|(?:asset|host|server) list|select (?:an? )?(?:asset|host|server)\b`)
 	menuOption = regexp.MustCompile(`^\s*(?:\[([^\]]+)\]|([0-9]+)[.)、]|([A-Za-z])\))\s*[^\s>]`)
 	menuPrompt = regexp.MustCompile(`(?i)^(?:opt>|\[host\]>|(?:(?:please\s+)?(?:select|choose)|choice|option)(?: (?:an? )?(?:option|asset|host|server))?\s*[:：>]|(?:请|請)?(?:选择|選擇|输入|輸入)(?:资产|資產|主机|主機|选项|選項|编号|編號|序号|序號)?\s*[:：>])$`)
+	// Only a complete input prompt at the cursor is evidence for these
+	// additional forms. A greeting or a search hint may contain the same words.
+	assetPrompt = regexp.MustCompile(`(?i)^(?:(?:请|請)?(?:选择|選擇|输入|輸入) *(?:目标|目標)? *(?:资产|資產|主机|主機|服务器|伺服器)(?:编号|編號|序号|序號|ID)?` +
+		`|(?:please +)?(?:select|choose|enter|input) +(?:(?:an?|the) +)?(?:target +)?(?:asset|host|server)(?: +(?:id|number))?)\s*[:：>]$`)
+	// These menu labels contain "verification" or "code". Only a configured
+	// whole-line match can distinguish them from the broader OTP heuristic.
+	customMenu = regexp.MustCompile(`(?i)^(?:(?:please +)?(?:select|choose|enter|input) +(?:(?:an?|the) +)?)?(?:verification (?:method|option)|(?:target +)?(?:asset|host|server) code)\s*[:：>]$`)
+	// A literal prompt can include a service label such as "[MFA] OTP:".
+	// Keep numbered options and single-letter shortcuts out of this exception.
+	promptLabel = regexp.MustCompile(`^\[\pL[\pL _-]+\]\s*(.+[:：])$`)
 )
 
 func (e *expectRun) observeLine(line string) {
@@ -265,10 +341,11 @@ func (e *expectRun) observeLine(line string) {
 }
 
 func (e *expectRun) menuReady(line string) bool {
-	if line != ">" && !menuPrompt.MatchString(line) {
+	asset := assetPrompt.MatchString(line)
+	if !asset && line != ">" && !menuPrompt.MatchString(line) {
 		return false
 	}
-	asset := e.menu.asset || assetMenu.MatchString(line) || strings.EqualFold(line, "[Host]>")
+	asset = asset || e.menu.asset || assetMenu.MatchString(line) || strings.EqualFold(line, "[Host]>")
 	if e.step > 0 && e.plan.Steps[e.step-1].TOTP {
 		return asset || e.menu.listed
 	}
@@ -286,6 +363,61 @@ func (e *expectRun) echo(line string) bool {
 	return !prev.TOTP && isEchoOfLoginLine(line, prev.Reply, e.beforePrompt)
 }
 
+func normalizeStepPrompt(line string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(line), "：", ":"))
+}
+
+// A literal prompt replaces detection for one step, never the checks for
+// answering the wrong kind of question.
+func (e *expectRun) checkPrompt(line string) (ready, cancel bool) {
+	step := e.plan.Steps[e.step]
+	custom := step.Prompt != ""
+	if custom {
+		want, got := normalizeStepPrompt(step.Prompt), normalizeStepPrompt(line)
+		// A read can end in the middle of "2nd Password:".
+		if len(got) < len(want) && strings.HasPrefix(want, got) && !strings.HasSuffix(got, ":") {
+			return false, false
+		}
+		ready = got == want
+	}
+	if menuOption.MatchString(line) {
+		label := promptLabel.FindStringSubmatch(line)
+		if !ready || label == nil {
+			return false, false
+		}
+		line = label[1]
+	}
+	if ready && customMenu.MatchString(line) {
+		return !step.TOTP, step.TOTP
+	}
+	code := codePrompt.MatchString(line)
+	if !step.TOTP {
+		if code || cmdhistory.PasswordPrompt(line) || classifyOTPPrompt(line) != noOTPPrompt {
+			return false, true
+		}
+		if !custom {
+			ready = e.menuReady(line)
+		}
+		return ready, false
+	}
+	if ready {
+		if line == ">" || menuPrompt.MatchString(line) || assetPrompt.MatchString(line) || methodMenu.MatchString(line) {
+			return false, true
+		}
+		code = code || secondPassword.MatchString(line) || classifyOTPPrompt(line) == codeOnlyPrompt || qualifiedCodePassword(line)
+	}
+	if !code && cmdhistory.PasswordPrompt(line) {
+		return false, true
+	}
+	return ready || !custom && code, false
+}
+
+// Schedule from the actual write. A late wake must not bunch up digits.
+func (e *expectRun) scheduleNextDigit(state *State) {
+	e.sendAt = state.now() + expectCodeInterval
+	e.schedule(state, e.sendAt)
+}
+
 // A nonempty status ends the sequence. Otherwise keep waiting for output or a wake.
 func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 	t, e := s.term, s.term.expect
@@ -295,7 +427,9 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 		t.transferHoldsInput || t.preedit.Composing || t.autofill.HasInput() || t.scrolledBack() {
 		return m.cancelled
 	}
-	if now >= e.deadline {
+	// The deadline bounds the wait for a prompt. Once typing starts,
+	// the original TOTP window limits how long we can finish the code.
+	if e.typing == nil && now >= e.deadline {
 		return fmt.Sprintf(m.timeout, e.step+1)
 	}
 	current, found := state.expectHost(s)
@@ -303,7 +437,7 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 		return m.cancelled
 	}
 	id, ver := t.screen.LiveCursorStamp()
-	if e.waitAccount != nil && (id != e.row || ver != e.version) {
+	if e.waitAccount != nil && (id != e.row || e.typing == nil && ver != e.version) {
 		return m.cancelled
 	}
 	if now < e.sendAt {
@@ -313,6 +447,18 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 	raw, _, ok := t.screen.LiveLineText(4096)
 	line := strings.TrimSpace(raw)
 	ready := ok && !pending && !t.injection.holding()
+	var echo string
+	if c := e.typing; c != nil {
+		if pending {
+			return ""
+		}
+		suffix, samePrompt := strings.CutPrefix(line, c.prompt)
+		if !ready || t.shell != c.shell || !samePrompt {
+			return m.cancelled
+		}
+		// Check the echo against the current code only after revalidating the account.
+		line, echo = c.prompt, strings.TrimSpace(suffix)
+	}
 	if ready && expectFailure.MatchString(line) {
 		return m.cancelled
 	}
@@ -325,53 +471,93 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 	if familiarShellPrompt.MatchString(line) || windowsPowerShellPrompt.MatchString(line) || windowsCmdPrompt.MatchString(line) {
 		return m.cancelled
 	}
-	if menuBusy.MatchString(line) || menuOption.MatchString(line) {
+	if menuBusy.MatchString(line) {
 		e.schedule(state, e.deadline)
 		return ""
 	}
-	code := codePrompt.MatchString(line)
-	if !code && cmdhistory.PasswordPrompt(line) || !step.TOTP && (code || classifyOTPPrompt(line) != noOTPPrompt) {
+	matched, cancel := e.checkPrompt(line)
+	if cancel {
 		return m.cancelled
 	}
-	if step.TOTP && !code || !step.TOTP && !e.menuReady(line) {
+	if !matched {
 		e.schedule(state, e.deadline)
 		return ""
 	}
 	if _, ok := state.approvedSteps(current, s.dialedStepApproval); !ok {
 		return m.locked
 	}
-	var sent bool
 	if step.TOTP {
-		secret, found := state.savedPasswordTOTP(otpName(current))
-		if !found {
-			return m.noCode
-		}
-		account := state.totpWindows().account(s.endpoint, secret)
-		if e.waitAccount != nil && account != *e.waitAccount {
-			return m.cancelled
-		}
-		var delay time.Duration
-		delay, sent = state.writeFreshTOTP(account, secret, func(code string) bool {
-			return t.sendSecret([]byte(code + "\r"))
-		})
-		if delay > 0 {
-			if e.waitAccount == nil {
-				e.deadline += delay
-			}
-			e.row, e.version, e.waitAccount = id, ver, &account
-			e.sendAt = min(now+delay, e.deadline)
-			e.schedule(state, e.sendAt)
-			return ""
-		}
-	} else {
-		// Some bastion menus ignore a selection and Enter in the same SSH write.
-		sent = t.sendSecret([]byte(step.Reply)) && t.sendSecret([]byte("\r"))
+		return state.advanceExpectCode(s, current, line, echo)
 	}
-	if !sent {
+	// Some bastion menus ignore a selection and Enter in the same SSH write.
+	if !t.sendSecret([]byte(step.Reply)) || !t.sendSecret([]byte("\r")) {
 		return m.cancelled
 	}
+	return state.finishExpectStep(t, line)
+}
+
+func (state *State) advanceExpectCode(s *Session, current Host, line, echo string) string {
+	t, e := s.term, s.term.expect
+	m := state.expectText()
+	secret, found := state.savedPasswordTOTP(otpName(current))
+	if !found {
+		return m.noCode
+	}
+	account := state.totpWindows().account(s.endpoint, secret)
+	if e.waitAccount != nil && account != *e.waitAccount {
+		return m.cancelled
+	}
+	if c := e.typing; c != nil {
+		wall := state.options.WallNow()
+		if !wall.Add(secret.Remaining(wall)).Equal(c.until) {
+			return m.cancelled
+		}
+		code := secret.Code(wall)
+		if !matchesCodeEcho(echo, code[:c.next]) {
+			return m.cancelled
+		}
+		if c.next == secret.Digits {
+			if !t.sendSecret([]byte("\r")) {
+				return m.cancelled
+			}
+			return state.finishExpectStep(t, line)
+		}
+		if !t.sendSecret([]byte{code[c.next]}) {
+			return m.cancelled
+		}
+		c.next++
+		e.scheduleNextDigit(state)
+		return ""
+	}
+
+	// Reserve the window on the first accepted digit so another terminal
+	// cannot start using the same code while we type.
+	duration := time.Duration(secret.Digits) * expectCodeInterval
+	delay, started := state.writeFreshTOTP(account, secret, duration, func(code string) bool {
+		return t.sendSecret([]byte{code[0]})
+	})
+	if delay > 0 && e.waitAccount == nil {
+		e.deadline += delay
+	}
+	e.row, e.version = t.screen.LiveCursorStamp()
+	e.waitAccount = &account
+	if delay > 0 {
+		e.sendAt = min(state.now()+delay, e.deadline)
+		e.schedule(state, e.sendAt)
+		return ""
+	}
+	if !started {
+		return m.cancelled
+	}
+	e.typing = &expectCode{shell: t.shell, prompt: line, until: state.totpWindows().used[account], next: 1}
+	e.scheduleNextDigit(state)
+	return ""
+}
+
+func (state *State) finishExpectStep(t *terminal, line string) string {
+	e := t.expect
 	if e.step+1 == len(e.plan.Steps) {
-		return m.done
+		return state.expectText().done
 	}
 	e.beforePrompt = line
 	state.startExpectStep(t, e.step+1)

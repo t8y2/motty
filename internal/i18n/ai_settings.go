@@ -108,6 +108,8 @@ type AISettingsMessages struct {
 	CLIErrVersion           string
 	CLIErrLogin             string
 	CLIErrRunFmt            string
+	CLIErrStartTimeout      string
+	CLIErrMCPStart          string
 	CLIErrImagesUnsupported string
 
 	CLIErrCompatibilityFmt string

@@ -612,6 +612,36 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.terminalCursorStyle = settingsCursorStyleChoices[idx]; s.applyTerminalCursorStyle() }
 	case "terminal_cursor_thickness":
 		change = func() { s.terminalCursorThickness = settingsCursorThicknessChoices[idx] }
+	case "terminal_cursor_trail":
+		change = func() { s.setTerminalCursorTrail(settingsCursorTrailChoices[idx]) }
+	case "terminal_cursor_trail_dwell_ms":
+		if num < cursorTrailDwellMinMS || num > cursorTrailDwellMaxMS {
+			return nil, invalid
+		}
+		change = func() { s.terminalCursorTrailDwell.Value = float32(num) }
+	case "terminal_cursor_trail_threshold":
+		if num < cursorTrailThresholdMin || num > cursorTrailThresholdMax {
+			return nil, invalid
+		}
+		change = func() { s.terminalCursorTrailThreshold.Value = float32(num) }
+	case "terminal_cursor_trail_fast_ms":
+		if num < cursorTrailFastMinMS || num > cursorTrailFastMaxMS || num%cursorTrailDecayStepMS != 0 {
+			return nil, invalid
+		}
+		change = func() {
+			s.terminalCursorTrailFast.Value = float32(num)
+			if int(s.terminalCursorTrailSlow.Value) < num {
+				s.terminalCursorTrailSlow.Value = float32(num)
+			}
+		}
+	case "terminal_cursor_trail_slow_ms":
+		if num < cursorTrailSlowMinMS || num > cursorTrailSlowMaxMS || num%cursorTrailDecayStepMS != 0 {
+			return nil, invalid
+		}
+		change = func() {
+			fast := normalizeCursorTrailFastMS(int(s.terminalCursorTrailFast.Value))
+			s.terminalCursorTrailSlow.Value = float32(max(num, fast))
+		}
 	case "terminal_cursor_override":
 		change = func() { s.terminalCursorProgram = !on; s.applyTerminalCursorStyle() }
 	case "terminal_padding":
@@ -648,6 +678,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		}
 	case "terminal_option":
 		change = func() { s.terminalOption = settingsOptionChoices[idx] }
+	case "terminal_link_detect":
+		change = func() { s.setTerminalLinkDetection(on) }
 	case "terminal_word_separators":
 		change = func() { s.terminalWordSeparators = str; s.terminalWordEditor = *text.NewEditor(str) }
 	case "terminal_clipboard":
@@ -739,7 +771,10 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		}
 	case "sftp_columns":
 		columns := restoreSFTPColumnPreferences(str)
-		if columns.String() != str {
+		// A customized layout is persisted with the "custom," marker; callers
+		// may pass the canonical layout with or without it.
+		if strings.TrimPrefix(columns.String(), sftpColumnCustomizedPrefix) !=
+			strings.TrimPrefix(str, sftpColumnCustomizedPrefix) {
 			return nil, invalid
 		}
 		change = func() { s.sftpColumns = columns; s.sftpColumnNameMinWidth = 0 }

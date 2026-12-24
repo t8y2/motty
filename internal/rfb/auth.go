@@ -2,6 +2,16 @@ package rfb
 
 import "crypto/des"
 
+// reverseByteBits reverses the bit order of a byte, matching the quirk of the
+// original VNC DES key schedule.
+func reverseByteBits(value byte) byte {
+	var reversed byte
+	for bit := 0; bit < 8; bit++ {
+		reversed |= (value >> bit & 1) << (7 - bit)
+	}
+	return reversed
+}
+
 // vncResponse answers a VNC Authentication challenge: the 16 bytes encrypted,
 // as two DES blocks, under a key made of the password's first eight bytes with
 // the bits of every byte reversed (a quirk of the original implementation that
@@ -14,11 +24,7 @@ func vncResponse(challenge [16]byte, password string) [16]byte {
 	var key [8]byte
 	copy(key[:], password)
 	for index, value := range key {
-		var reversed byte
-		for bit := 0; bit < 8; bit++ {
-			reversed |= (value >> bit & 1) << (7 - bit)
-		}
-		key[index] = reversed
+		key[index] = reverseByteBits(value)
 	}
 	block, err := des.NewCipher(key[:])
 	if err != nil {

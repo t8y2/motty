@@ -14,8 +14,9 @@ import (
 // Testing a connection from the host form dials the host as typed, without
 // saving it, and says how far the attempt got. It asks nobody anything and
 // changes nothing: an unknown host key is never trusted (nothing, least of all
-// a password, is sent to a server the user has not vouched for), and a login
-// that needs something the form cannot supply ends the test as unverified.
+// a password, is sent to a server the user has not vouched for). A saved or
+// typed one-time secret answers a code prompt the same way a real login does.
+// A question the form still cannot answer ends the test as unverified.
 
 var hitDialogTest = tree.ID(hostFormHits, "test-connection")
 
@@ -49,6 +50,9 @@ type hostTest struct {
 	draft                Host
 	otpSeed              string
 	otpRemoved           bool
+	// otpSent records the endpoints that already received a one-time code.
+	// A repeated code prompt is a refusal, not a reason to spend another code.
+	otpSent map[otpEndpoint]bool
 	// signature digests what the test was run against, so a result is shown only
 	// while the form still says the same thing.
 	signature [sha256.Size]byte
@@ -169,10 +173,8 @@ func (state *State) startHostTest() {
 	}
 	test.password, test.passphrase = state.editor.password.String(), state.editor.passphrase.String()
 	test.draft = draft
-	if draft.AppendTOTP {
-		test.otpSeed = state.editor.value(fieldOTP)
-		test.otpRemoved = state.editor.otpRemove && test.otpSeed == ""
-	}
+	test.otpSeed = state.editor.value(fieldOTP)
+	test.otpRemoved = state.editor.otpRemove && test.otpSeed == ""
 	test.conn = state.options.Dial(config)
 	test.outcome = hostTestRunning
 	test.message = m.HostTestRunning
@@ -239,7 +241,21 @@ func (state *State) finishFailedHostTest(status sshconn.Status) {
 
 func (state *State) answerHostTestPassword(status sshconn.Status) {
 	test, m := &state.hostTest, state.messages
+	if isOTPQuestion(status.Questions) {
+		state.answerHostTestOTP(status)
+		return
+	}
+	if len(status.Questions) > 1 {
+		if answers, ok := state.hostTestFactorAnswers(status); ok {
+			test.conn.SubmitAnswers(answers)
+			return
+		}
+		test.finish(hostTestReachable, m.HostTestNeedsInput)
+		return
+	}
 	name := state.hostCatalog.passwordTOTPSecret(test.draft, status.Endpoint, status.EndpointRole)
+	// A later round can be a password change, which this test does not invent.
+	// A code prompt is handled above, including the round after the password.
 	if status.Round > 1 || !isPasswordQuestion(status.Questions, name != "") {
 		test.finish(hostTestReachable, m.HostTestNeedsInput)
 		return
@@ -288,6 +304,164 @@ func (state *State) answerHostTestPassword(status sshconn.Status) {
 		}
 	}
 	test.conn.SubmitPassword(password)
+}
+
+// answerHostTestOTP submits the current code once. The password prompt that
+// came before it already used a round, so a later code question is not itself
+// a refused password.
+func (state *State) answerHostTestOTP(status sshconn.Status) {
+	test, m := &state.hostTest, state.messages
+	if state.hostTestSentOTP(status) {
+		test.finish(hostTestFailed, m.ConnAuthFailed)
+		return
+	}
+	code, ok := state.hostTestOTPCode(status)
+	if !ok {
+		test.finish(hostTestReachable, m.HostTestNeedsInput)
+		return
+	}
+	state.recordHostTestOTP(status)
+	test.conn.SubmitPassword(code)
+}
+
+// hostTestFactorAnswers fills one round that asks for the password and the
+// code as separate fields. The code is not also appended to the password.
+// Any other question in that round is left for the user.
+func (state *State) hostTestFactorAnswers(status sshconn.Status) ([]string, bool) {
+	questions := status.Questions
+	passwordIndex := passwordQuestionIndex(questions)
+	otpIndex := otpQuestionIndex(questions)
+	if otpIndex < 0 || state.hostTestSentOTP(status) {
+		return nil, false
+	}
+	code, ok := state.hostTestOTPCode(status)
+	if !ok {
+		return nil, false
+	}
+	answers := make([]string, len(questions))
+	for index := range questions {
+		switch index {
+		case otpIndex:
+			answers[index] = code
+		case passwordIndex:
+			password := state.hostTestAccountPassword(status)
+			if password == "" {
+				return nil, false
+			}
+			answers[index] = password
+		default:
+			return nil, false
+		}
+	}
+	state.recordHostTestOTP(status)
+	return answers, true
+}
+
+// hostTestAccountPassword is the password typed for the host being tested.
+// A jump host has no field, so only its saved secret is used.
+func (state *State) hostTestAccountPassword(status sshconn.Status) string {
+	if status.EndpointRole == sshconn.EndpointTarget {
+		if state.hostCatalog.usesPasswordCredential(state.hostTest.draft) {
+			if state.secrets.vault == nil {
+				return ""
+			}
+			value, found, err := state.secrets.vault.Get(credentialSecretName(state.hostTest.draft.Credential))
+			if err != nil || !found {
+				return ""
+			}
+			return value
+		}
+		return state.hostTest.password
+	}
+	if state.secrets.vault == nil {
+		return ""
+	}
+	savedName := state.hostCatalog.passwordSecret(state.hostTest.draft, status.Endpoint, status.EndpointRole)
+	if savedName == "" {
+		return ""
+	}
+	value, found, err := state.secrets.vault.Get(savedName)
+	if err != nil || !found {
+		return ""
+	}
+	return value
+}
+
+// hostTestOTPCode is the current time-based code from the secret typed in the
+// form, or from the one already saved when that field was left blank. Remove
+// leaves nothing to send. A counter-based secret is left alone, because
+// spending it here would move the counter without logging in.
+func (state *State) hostTestOTPCode(status sshconn.Status) (string, bool) {
+	raw, ok := state.hostTestOTPSecret(status)
+	if !ok {
+		return "", false
+	}
+	secret, parsed := parsePasswordTOTP(raw)
+	if !parsed {
+		return "", false
+	}
+	now := time.Now()
+	if state.options.WallNow != nil {
+		now = state.options.WallNow()
+	}
+	return secret.Code(now), true
+}
+
+// hostTestOTPSecret is the time-based secret that can answer this prompt.
+// The form's own secret belongs to the target host. A jump host uses only
+// the secret already saved for that jump.
+func (state *State) hostTestOTPSecret(status sshconn.Status) (string, bool) {
+	test := &state.hostTest
+	if status.EndpointRole == sshconn.EndpointTarget {
+		if test.otpRemoved {
+			return "", false
+		}
+		if test.otpSeed != "" {
+			return test.otpSeed, true
+		}
+		return state.hostTestSavedPart(hostOTPPart)
+	}
+	if state.secrets.vault == nil {
+		return "", false
+	}
+	owner := state.secretOwner(Host{}, status.Endpoint, status.EndpointRole)
+	value, found, err := state.secrets.vault.Get(hostSecretName(owner, hostOTPPart))
+	if err != nil || !found {
+		return "", false
+	}
+	return value, true
+}
+
+func (state *State) hostTestSentOTP(status sshconn.Status) bool {
+	return state.hostTest.otpSent[otpEndpoint{status.Endpoint, status.EndpointRole}]
+}
+
+func (state *State) recordHostTestOTP(status sshconn.Status) {
+	if state.hostTest.otpSent == nil {
+		state.hostTest.otpSent = make(map[otpEndpoint]bool)
+	}
+	state.hostTest.otpSent[otpEndpoint{status.Endpoint, status.EndpointRole}] = true
+}
+
+// hostTestSavedPart reads one saved secret of the host this form is editing.
+// A new host has nothing saved yet.
+func (state *State) hostTestSavedPart(part string) (string, bool) {
+	if state.hostDialogMode != hostDialogEdit {
+		return "", false
+	}
+	index := state.hostIndex(state.hostDialogID)
+	if index < 0 {
+		return "", false
+	}
+	id := state.hosts[index].CatalogID
+	if id == "" || state.secrets.vault == nil {
+		return "", false
+	}
+	value, found, err := state.secrets.vault.Get(hostSecretName(id, part))
+	if err != nil || !found {
+		return "", false
+	}
+	return value, true
 }
 
 func (state *State) answerHostTestPassphrase(status sshconn.Status) {
