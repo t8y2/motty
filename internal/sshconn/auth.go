@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -675,10 +676,28 @@ func identityDedupeKey(path string) string {
 	if IsStoredKey(path) {
 		return path
 	}
-	if absolute, err := filepath.Abs(path); err == nil {
-		return filepath.Clean(absolute)
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
 	}
-	return filepath.Clean(path)
+	if absolute, err := filepath.Abs(path); err == nil {
+		path = absolute
+	}
+	path = filepath.Clean(path)
+	if runtime.GOOS == "windows" {
+		path = strings.ToLower(path)
+	}
+	return path
+}
+
+func (conn *Conn) identityHasCertificate(path string) bool {
+	if !IsStoredKey(path) {
+		return CertificateBeside(path)
+	}
+	if conn.config.StoredCertificate == nil {
+		return false
+	}
+	data, err := conn.config.StoredCertificate(path)
+	return err == nil && len(data) > 0
 }
 
 func (conn *Conn) loadIdentities(authentication Authentication, agents []ssh.Signer, offerAgents bool) (signers []ssh.Signer, skipped []string, err error) {
@@ -738,7 +757,7 @@ func (conn *Conn) loadIdentities(authentication Authentication, agents []ssh.Sig
 			signers = append(signers, certified)
 			continue
 		}
-		if public != nil && usedKeys[string(public.Marshal())] {
+		if public != nil && usedKeys[string(public.Marshal())] && !conn.identityHasCertificate(path) {
 			continue
 		}
 		signer, err := conn.loadKey(path, nil)
@@ -776,6 +795,15 @@ func (conn *Conn) loadIdentities(authentication Authentication, agents []ssh.Sig
 		if err != nil {
 			skipped = append(skipped, err.Error())
 			continue
+		}
+		if certPublic := certified.PublicKey(); certPublic != nil {
+			if _, isCert := certPublic.(*ssh.Certificate); isCert {
+				certKey := string(certPublic.Marshal())
+				if usedKeys[certKey] {
+					continue
+				}
+				usedKeys[certKey] = true
+			}
 		}
 		if signerPublic := signer.PublicKey(); signerPublic != nil {
 			usedKeys[string(signerPublic.Marshal())] = true

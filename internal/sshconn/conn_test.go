@@ -1718,3 +1718,68 @@ func TestDuplicateEncryptedIdentityWithPublicKeyDeduplicated(t *testing.T) {
 		t.Fatalf("signers = %d, want 1", len(signers))
 	}
 }
+
+func TestIdentityDedupeKeyNormalizesCaseAndSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "id_rsa")
+	if err := os.WriteFile(path, []byte("placeholder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		upper := strings.ToUpper(path)
+		if identityDedupeKey(path) != identityDedupeKey(upper) {
+			t.Fatalf("dedupe keys differ for Windows casing: %q vs %q", identityDedupeKey(path), identityDedupeKey(upper))
+		}
+		return
+	}
+	link := filepath.Join(dir, "id_rsa_link")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if identityDedupeKey(path) != identityDedupeKey(link) {
+		t.Fatalf("dedupe keys differ for symlink: %q vs %q", identityDedupeKey(path), identityDedupeKey(link))
+	}
+}
+
+func TestDuplicateKeyWithCompanionCertificateIsKept(t *testing.T) {
+	barePath, bareSigner := writeKey(t, t.TempDir())
+	data, err := os.ReadFile(barePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certDir := t.TempDir()
+	certKeyPath := filepath.Join(certDir, "id_ed25519")
+	if err := os.WriteFile(certKeyPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	caSigner := newSigner(t)
+	cert := &ssh.Certificate{
+		Key:             bareSigner.PublicKey(),
+		CertType:        ssh.UserCert,
+		KeyId:           "test-user",
+		ValidPrincipals: []string{"tester"},
+	}
+	if err := cert.SignCert(rand.Reader, caSigner); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certKeyPath+"-cert.pub", ssh.MarshalAuthorizedKey(cert), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn := &Conn{}
+	signers, skipped, err := conn.loadIdentities(Authentication{
+		IdentityFiles:           []string{barePath},
+		AdditionalIdentityFiles: []string{certKeyPath},
+	}, nil, false)
+	if err != nil {
+		t.Fatalf("loadIdentities error = %v", err)
+	}
+	if len(skipped) != 0 {
+		t.Fatalf("skipped = %v", skipped)
+	}
+	if len(signers) != 2 {
+		t.Fatalf("signers = %d, want 2 (bare key and certified copy)", len(signers))
+	}
+	if _, ok := signers[1].PublicKey().(*ssh.Certificate); !ok {
+		t.Fatalf("second signer public key is %T, want *ssh.Certificate", signers[1].PublicKey())
+	}
+}
