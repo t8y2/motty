@@ -128,6 +128,10 @@ func needsEscape(b, previous byte, control bool) bool {
 	switch b {
 	case zdle, 0x10, 0x90, xon, 0x91, xoff, 0x93:
 		return true
+	case 0x03, 0x1c, 0x1a:
+		// An intermediate PTY may still handle interrupt, quit and suspend
+		// even when rz runs in raw mode and does not request ESCCTL.
+		return true
 	case 0x0d, 0x8d:
 		// A carriage return after '@' would start Telnet's command escape.
 		return previous&0x7f == '@'

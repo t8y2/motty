@@ -446,6 +446,66 @@ func TestFiveCancelsFromThePeerEndTheTransfer(t *testing.T) {
 	}
 }
 
+// A buffered ready and cancellation can reach the sender in one read after
+// the file picker closes. The shell must not receive the pending offer.
+func TestPeerCancellationDiscardsUnsentOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply []byte
+	}{
+		{"offer", append(start(), cancelSequence...)},
+		{"data", append(appendHexHeader(start(), zRPOS, positionBytes(0)), cancelSequence...)},
+		{"abort", appendBinaryHeader(start(), zABORT, [4]byte{}, true, false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSender(testFiles(rand.New(rand.NewSource(1)), 1024), SendOptions{})
+			s.Feed(append(tc.reply, "$ "...))
+			if !errors.Is(s.Err(), ErrPeerCancelled) || string(s.Leftover()) != "$ " {
+				t.Fatalf("err %v leftover %q", s.Err(), s.Leftover())
+			}
+			if out := s.TakeOutput(nil); len(out) != 0 {
+				t.Fatalf("queued %d bytes after cancellation", len(out))
+			}
+			if s.Progress().Done != 0 || !strings.Contains(strings.Join(s.Trace(), "\n"), "discarded unsent bytes") {
+				t.Fatalf("cancelled before any output: %+v, trace %v", s.Progress(), s.Trace())
+			}
+		})
+	}
+}
+
+func TestPeerCancellationOnlyDiscountsPendingData(t *testing.T) {
+	for _, tc := range []struct {
+		reply  byte
+		offset uint32
+		take   bool
+		want   int64
+	}{
+		{zACK, 4096, false, 4096}, // last window still queued
+		{zACK, 4096, true, 5000},  // last window already taken
+		{zRPOS, 512, false, 512},  // retransmission from a new offset
+	} {
+		s := NewSender(testFiles(rand.New(rand.NewSource(1)), 5000), SendOptions{Window: 4096})
+		s.Feed(appendHexHeader(start(), zRPOS, positionBytes(0)))
+		s.TakeOutput(nil)
+		s.Feed(appendHexHeader(nil, tc.reply, positionBytes(tc.offset)))
+		if tc.take {
+			s.TakeOutput(nil)
+		}
+		queued := len(s.out)
+		s.Feed(cancelSequence)
+		trace := strings.Join(s.Trace(), "\n")
+		if got := s.Progress().Done; got != tc.want {
+			t.Fatalf("done=%d, want %d, trace %s", got, tc.want, trace)
+		}
+		if tc.take && strings.Contains(trace, "discarded unsent bytes") {
+			t.Fatalf("no pending output, trace %s", trace)
+		}
+		if !tc.take && !strings.Contains(trace, fmt.Sprintf("discarded unsent bytes %d\n", queued)) {
+			t.Fatalf("queued=%d, trace %s", queued, trace)
+		}
+	}
+}
+
 func TestASenderStopsWhenItsFileShrinks(t *testing.T) {
 	file := SendFile{Name: "f", Size: 5000, Source: bytes.NewReader(make([]byte, 100))}
 	sender := NewSender([]SendFile{file}, SendOptions{})
@@ -768,6 +828,38 @@ func TestASilentPeerEndsTheTransferAfterEnoughTimeouts(t *testing.T) {
 		}
 		if !engine.Finished() || !errors.Is(engine.Err(), ErrTimeout) {
 			t.Errorf("%s: finished %v err %v", name, engine.Finished(), engine.Err())
+		}
+	}
+}
+
+// An intermediate terminal can consume signal characters even when rz
+// itself has disabled signals and advertises the usual flags (0x23).
+type signalTerminal struct {
+	*Receiver
+	t *testing.T
+}
+
+func (r *signalTerminal) Feed(data []byte) {
+	if i := bytes.IndexAny(data, "\x03\x1a\x1c"); i >= 0 {
+		r.t.Fatalf("terminal would consume %#x", data[i])
+	}
+	r.Receiver.Feed(data)
+}
+
+func TestUploadEscapesTerminalSignals(t *testing.T) {
+	random := rand.New(rand.NewSource(3955))
+	files := testFiles(random, 10715, 100000)
+	target := &memTarget{}
+	sender := NewSender(files, SendOptions{})
+	receiver := &signalTerminal{NewReceiver(target), t}
+	sender.Feed(start())
+	(&link{random: random}).run(t, sender, receiver, nil)
+	if sender.Err() != nil || receiver.Err() != nil {
+		t.Fatalf("sender %v receiver %v", sender.Err(), receiver.Err())
+	}
+	for _, file := range files {
+		if got := target.files[file.Name]; got == nil || !bytes.Equal(got.Bytes(), contentOf(file)) {
+			t.Fatalf("%s did not arrive intact", file.Name)
 		}
 	}
 }
