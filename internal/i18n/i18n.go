@@ -885,6 +885,7 @@ type Messages struct {
 
 	// Encoding is the remote charset of a connection's shell; see the searchable
 	// picker in the New/Edit Host dialog.
+	FieldConnectionType                  string
 	FieldContainerTool                   string
 	FieldEncoding                        string
 	FieldEncodingPlaceholder             string

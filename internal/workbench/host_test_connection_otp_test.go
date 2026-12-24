@@ -83,6 +83,7 @@ func TestHostTestAnswersThePasswordAndThenTheSavedCode(t *testing.T) {
 func TestHostTestAnswersATypedOneTimeCode(t *testing.T) {
 	state, known := otpState(t)
 	state.Click(hitAddHost)
+	chooseNewHostType(state, connectionSSH)
 	typeInto(state, hitDialogAddress, "new.example.com")
 	typeInto(state, hitDialogUser, "ops")
 	typeInto(state, hitDialogPassword, "hunter2")
@@ -132,6 +133,7 @@ func TestHostTestAnswersPasswordAndCodeInOneRound(t *testing.T) {
 func TestHostTestStillStopsWhenNoOneTimeSecretCanAnswer(t *testing.T) {
 	state, known := otpState(t)
 	state.Click(hitAddHost)
+	chooseNewHostType(state, connectionSSH)
 	typeInto(state, hitDialogAddress, "new.example.com")
 	typeInto(state, hitDialogUser, "ops")
 	typeInto(state, hitDialogPassword, "hunter2")

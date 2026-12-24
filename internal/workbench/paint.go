@@ -4111,13 +4111,17 @@ func (state *State) declareDialogs() {
 	}
 }
 
-// hostDialogWidth leaves room for the protocol choice's segments and the
-// paired fields beside them without squeezing their labels.
-const hostDialogWidth = 760
+// hostDialogWidth fits the form's paired fields and its colour palette.
+const hostDialogWidth = 680
 
-// declareHostDialog declares the New/Edit Host form as a dialog of the workbench
-// page.
+// declareHostDialog declares the New/Edit Host dialog as a dialog of the
+// workbench page: its connection-type chooser first for a new host, else the
+// form itself.
 func (state *State) declareHostDialog() {
+	if state.editor.choosingType {
+		state.declareHostTypeDialog()
+		return
+	}
 	if state.editor.protocol == protocolWSL {
 		state.adoptWSLDistros()
 	}
@@ -4222,8 +4226,8 @@ func hostFormChoice[T comparable](title string, height float32, value *T, choice
 	return choice
 }
 
-// declareHostFormBody lays out the host form as one page: the protocol choice,
-// the endpoint fields, the pickers and the sections, all inside the body's own
+// declareHostFormBody lays out the host form as one page: the connection-type
+// entry, the endpoint fields, the pickers and the sections, all inside the body's own
 // scroll area. The fields and selects are page controls; the controls whose
 // popup carries content a page select cannot (the group, tag and icon pickers,
 // the shared-password field) are painted into the slots their rows leave.
@@ -4423,7 +4427,7 @@ func (state *State) declareHostFormBody(title string) {
 				}
 				protocol := b.protocol
 				protocol.Children(func() {
-					b.protocol = state.declareHostProtocolChoice()
+					b.protocol = state.declareHostConnectionEntry()
 				})
 			})
 			content.DrawOver(chrome.hostFormFieldsDraw)
@@ -4512,9 +4516,8 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	}
 	state.rememberHostIdleSelects(canvas)
 	state.rememberHostColor(canvas)
-	// Which sections this frame's body laid out is fixed before the page's
-	// protocol choice writes the protocol a click chose; paint those sections,
-	// as the hand-painted endpoint rows paint the protocol now in effect.
+	// Paint the sections this frame's body laid out, as the hand-painted
+	// endpoint rows paint the protocol now in effect.
 	protocol := form.layoutProtocol
 	ssh := protocol == protocolSSH
 	networkHost := protocol != protocolSerial && protocol != protocolADB && protocol != protocolWeb && protocol != protocolWSL && protocol != protocolLocal
@@ -4544,7 +4547,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	// The checkboxes and the choices are the page's controls: keep them in the form's
 	// stops, by the identity their paint reported.
 	state.rememberDialogChecks()
-	state.rememberHostChoice(canvas, b.protocol.Rect(), &editor.form.choiceIDs.protocol, state.hostProtocolChoiceLabel(editor.protocol))
+	state.rememberHostControl(hitDialogConnectionType, b.protocol.Rect())
 	if b.flow.Valid() {
 		state.rememberHostChoice(canvas, b.flow.Rect(), &editor.form.choiceIDs.flow, state.hostFlowChoiceLabel(editor.flow))
 	}

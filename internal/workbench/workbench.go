@@ -2989,7 +2989,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitConnect:
 		state.connectTyped()
 	case id == hitAddHost || id == hitAddHostEmpty:
-		state.openHostDialog()
+		state.openNewHostDialog()
 	case id == hitAddHostGroup || id == hitNewHostGroup || id == hitHostsPanelNewGroup:
 		state.openNewHostGroup()
 	case id == hitImportSSHConfig:
@@ -3477,6 +3477,9 @@ func (state *State) clickHostDialog(id gfx.ID) {
 	if state.clickHostTags(id) {
 		return
 	}
+	if state.clickHostType(id) {
+		return
+	}
 	switch id {
 	case hitDialogClose, hitDialogCancel:
 		state.cancelHostTest()
@@ -3501,7 +3504,16 @@ func (state *State) clickHostDialog(id gfx.ID) {
 	}
 }
 
-// openHostDialog resets the form and shows the modal.
+// openNewHostDialog opens the New Host dialog on its connection-type chooser:
+// picking a type shows the form for it.
+func (state *State) openNewHostDialog() {
+	state.openHostDialog()
+	state.editor.choosingType = true
+}
+
+// openHostDialog resets the form and shows the modal on the form itself, for a
+// prefilled target, a host being edited or copied, and the dialogs that add a
+// host for something else.
 func (state *State) openHostDialog() {
 	state.cancelHostTest()
 	state.editor.newSSHPort = state.defaultSSHPort
@@ -4547,6 +4559,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result := state.hostFormKey(event); result.Handled {
+		return result
+	}
+	if result := state.hostTypeKey(event); result.Handled {
 		return result
 	}
 	if result, handled := state.transferCenterKey(event); handled {

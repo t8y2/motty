@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"motty/internal/ftpclient"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -211,10 +210,13 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 	return connectionSSH
 }
 
+// hostConnectionChoices are the connection types the host dialog offers, in
+// the order its chooser lists them.
+var hostConnectionChoices = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionMosh, connectionET, connectionWeb, connectionFTP, connectionLocal, connectionWSL}
+
 // The segmented choices of the host form. Each is a Choice of the form's own
 // page, declared at the row its layout reserved.
 var (
-	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionMosh, connectionET, connectionWeb, connectionFTP, connectionLocal, connectionWSL}
 	hostFlowChoices        = [...]serial.Flow{serial.FlowNone, serial.FlowHardware, serial.FlowSoftware}
 	hostBackspaceChoices   = [...]backspaceKey{backspaceDEL, backspaceCtrlH}
 	hostEnterChoices       = [...]bool{false, true}
@@ -223,8 +225,8 @@ var (
 	hostLoginPolicyChoices = [...]loginFailurePolicy{loginFailureStop, loginFailureContinue}
 )
 
-// hostConnectionChoiceLabel names one connection type as the form's choice
-// shows it.
+// hostConnectionChoiceLabel names one connection type as the form, the type
+// chooser and the host filter show it.
 func (state *State) hostConnectionChoiceLabel(kind hostConnectionType) string {
 	switch kind {
 	case connectionAll:
@@ -235,8 +237,6 @@ func (state *State) hostConnectionChoiceLabel(kind hostConnectionType) string {
 		return state.messages.Tools.ProtocolET
 	case connectionWeb:
 		return state.messages.Tools.ProtocolWeb
-	case connectionLocal:
-		return state.messages.LocalShell.Choice
 	}
 	return state.hostProtocolChoiceLabel(kind.protocol())
 }
@@ -321,29 +321,6 @@ func (state *State) hostLoginPolicyChoiceLabel(policy loginFailurePolicy) string
 	default:
 		return state.messages.Tools.LoginCommandStopOnError
 	}
-}
-
-// declareHostProtocolChoice declares the connection-type choice in the form's
-// page at the slot the body reserved for it. It writes editor.connection; a
-// change maps that to the protocol and terminal transport the form then shows,
-// and applyProtocol is what follows a real protocol change.
-func (state *State) declareHostProtocolChoice() ui.Box {
-	editor := &state.editor
-	editor.connectionBefore = editor.connectionType()
-	editor.connection = editor.connectionBefore
-	choices := hostConnectionChoices[:]
-	if runtime.GOOS != "windows" && editor.protocol != protocolWSL {
-		choices = choices[:len(choices)-1]
-	}
-	choice := ui.Choice(&editor.connection, choices, state.hostConnectionChoiceLabel).Fill()
-	if choice.Changed() {
-		editor.applyConnection(editor.connectionBefore)
-		if editor.protocol == protocolWSL {
-			ui.After(state.listWSLDistros)
-		}
-		state.dialogError = ""
-	}
-	return choice
 }
 
 // declareHostFlowChoice declares the serial flow-control choice in the form's
@@ -1050,7 +1027,7 @@ func (state *State) hostFormHeight() float32 {
 	}
 	if state.editor.protocol == protocolSSH {
 		// The terminal transport choice (with its hint when mosh is chosen)
-		// sits under the protocol choice.
+		// sits under the connection-type entry.
 		if state.editor.bootTerminal() {
 			height += 36
 		}

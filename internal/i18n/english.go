@@ -1006,6 +1006,7 @@ var EnglishMessages = Messages{
 	HostAgentHintFmt:                     "SSH agent: %s. Change it in Settings > Connection.",
 	HostAgentSystemUnset:                 "System (not set)",
 	HostAgentCustom:                      "Custom",
+	FieldConnectionType:                  "Connection type",
 	FieldContainerTool:                   "Container tool",
 	FieldEncoding:                        "Remote encoding",
 	FieldEncodingPlaceholder:             "Search encodings",

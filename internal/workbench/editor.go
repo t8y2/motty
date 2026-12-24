@@ -188,11 +188,11 @@ type hostEditor struct {
 	// terminal is an SSH host's terminal transport: SSH itself or mosh.
 	terminal hostTerminal
 	// connection is the form's connection-type choice (SSH, Mosh, Telnet, ...).
-	// connectionBefore is the type the frame was laid out for: the choice writes
-	// the new one, and applyConnection needs what the form showed before it.
-	connection       hostConnectionType
-	connectionBefore hostConnectionType
-	flow             serial.Flow
+	connection hostConnectionType
+	// choosingType shows the connection-type chooser page before the form, as
+	// the New Host dialog opens and when the form's type entry is pressed.
+	choosingType bool
+	flow         serial.Flow
 	// backspace is the byte the Backspace key of a host that asks for it sends.
 	backspace backspaceKey
 	enterCRLF bool
@@ -557,6 +557,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.defaultSSHUsername = ""
 	editor.cancelADBScan()
 	editor.agentAccessChanged = false
+	editor.choosingType = false
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
 	editor.notes.Insert(host.Notes)
@@ -892,6 +893,7 @@ func (editor *hostEditor) host(id uint32) Host {
 func (editor *hostEditor) reset() {
 	editor.expect = expectDraft{}
 	editor.cancelADBScan()
+	editor.choosingType = false
 	editor.loadWSL(Host{})
 	editor.loadLocalHost(Host{})
 	editor.sshDefaults, editor.sshOverrides = nil, sshOverrides{}

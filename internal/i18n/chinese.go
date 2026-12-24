@@ -1006,6 +1006,7 @@ var ChineseMessages = Messages{
 	HostAgentHintFmt:                     "SSH agent：%s。在“设置 > 连接”中更改。",
 	HostAgentSystemUnset:                 "系统（未设置）",
 	HostAgentCustom:                      "自定义",
+	FieldConnectionType:                  "连接类型",
 	FieldContainerTool:                   "容器工具",
 	FieldEncoding:                        "远端字符编码",
 	FieldEncodingPlaceholder:             "搜索编码",
