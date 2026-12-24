@@ -167,8 +167,8 @@ type terminalInjection struct {
 // When the user typed the line directly without editing/completion keys, the
 // tracked inputGuard prefix is used. When Tab completion, history recall, or
 // cursor movement cleared inputGuard.known, read the wrapped logical line from
-// the live screen, trimming trailing grey shell suggestions, and strip the
-// shell's own known prompt.
+// the live screen, trimming only trailing grey shell suggestions past the
+// cursor, and strip the shell's own known prompt.
 func (t *terminal) manualShellSwitchLine() (string, bool) {
 	if t.inputGuard.known {
 		return t.inputGuard.prefix, true
@@ -198,9 +198,56 @@ func (t *terminal) manualShellSwitchLine() (string, bool) {
 	for last+1 < rows && screen.Wrapped(last) && last-first < maxRows {
 		last++
 	}
+	// If a long PS1 itself soft-wrapped across rows, knownPrompt/childPrompt
+	// only holds the row where the prompt ended. Start from the first wrapped
+	// row that begins with sourcePrompt.
+	start := first
+	for row := first; row <= y; row++ {
+		if strings.HasPrefix(strings.TrimLeft(screen.Span(row, 0, -1, false), " "), sourcePrompt) {
+			start = row
+			break
+		}
+	}
+	type cellRef struct {
+		row, col int
+		cell     term.Cell
+	}
+	var cells []cellRef
+	cursorIdx := 0
+	for row := start; row <= last; row++ {
+		tr := t.screen.Row(row)
+		for col, c := range tr.Cells {
+			if row == y && col == x {
+				cursorIdx = len(cells)
+			}
+			cells = append(cells, cellRef{row: row, col: col, cell: c})
+		}
+		if row == y && x >= len(tr.Cells) {
+			cursorIdx = len(cells)
+		}
+	}
+	// Trim trailing blanks and grey shell suggestions, but never past the cursor
+	// so genuinely typed text styled dim/grey is preserved.
+	end := len(cells)
+	for end > cursorIdx && (cells[end-1].cell.R == 0 || cells[end-1].cell.R == ' ' || term.GreySuggestion(cells[end-1].cell)) {
+		end--
+	}
 	var line strings.Builder
-	for row := first; row <= last; row++ {
-		line.WriteString(screen.Span(row, 0, -1, row == last))
+	for _, ref := range cells[:end] {
+		c := ref.cell
+		if c.Attr&term.WideTail != 0 {
+			continue
+		}
+		if c.R == 0 || c.Attr&term.Hidden != 0 {
+			line.WriteByte(' ')
+		} else {
+			line.WriteRune(c.R)
+		}
+		for _, mark := range t.screen.Row(ref.row).Marks {
+			if int(mark.Col) == ref.col && c.Attr&term.Hidden == 0 {
+				line.WriteRune(mark.R)
+			}
+		}
 	}
 	full := strings.TrimSpace(line.String())
 	if !strings.HasPrefix(full, sourcePrompt) {
