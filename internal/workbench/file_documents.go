@@ -874,6 +874,7 @@ func (d *fileDocument) requestClose(allow func()) {
 	allow()
 }
 func (d *fileDocument) closeAllowed() {
+	d.closeAfter = false
 	d.closeCanceled = nil
 	if d.allowClose != nil {
 		allow := d.allowClose
