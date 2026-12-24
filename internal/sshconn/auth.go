@@ -2,6 +2,7 @@ package sshconn
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -700,11 +701,58 @@ func (conn *Conn) identityHasCertificate(path string) bool {
 	return err == nil && len(data) > 0
 }
 
+// identityOpaqueDigest identifies a key whose public half cannot be read before
+// its passphrase. Copies at different paths and a stored copy of the same bytes
+// must share one prompt; a companion certificate stays part of the identity.
+func (conn *Conn) identityOpaqueDigest(path string) ([32]byte, bool) {
+	stored := IsStoredKey(path)
+	var key []byte
+	var err error
+	if stored {
+		if conn.config.StoredKey == nil {
+			return [32]byte{}, false
+		}
+		key, err = conn.config.StoredKey(path)
+		if err != nil || len(key) == 0 || len(key) > 1<<20 {
+			clear(key)
+			return [32]byte{}, false
+		}
+	} else {
+		info, statErr := os.Stat(path)
+		if statErr != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 1<<20 {
+			return [32]byte{}, false
+		}
+		key, err = os.ReadFile(path)
+		if err != nil || len(key) == 0 || len(key) > 1<<20 {
+			clear(key)
+			return [32]byte{}, false
+		}
+	}
+	defer clear(key)
+	hash := sha256.New()
+	hash.Write(key)
+	if stored {
+		if conn.config.StoredCertificate != nil {
+			if certificate, err := conn.config.StoredCertificate(path); err == nil && len(certificate) > 0 {
+				hash.Write([]byte{1})
+				hash.Write(certificate)
+			}
+		}
+	} else if certificate, err := os.ReadFile(path + "-cert.pub"); err == nil && len(certificate) > 0 {
+		hash.Write([]byte{1})
+		hash.Write(certificate)
+	}
+	var digest [32]byte
+	hash.Sum(digest[:0])
+	return digest, true
+}
+
 func (conn *Conn) loadIdentities(authentication Authentication, agents []ssh.Signer, offerAgents bool) (signers []ssh.Signer, skipped []string, err error) {
 	paths := identityFiles(authentication)
 	usedAgents := make([]bool, len(agents))
 	usedKeys := make(map[string]bool, len(agents))
 	usedPaths := make(map[string]bool, len(paths))
+	usedOpaque := make(map[[32]byte]bool)
 	var preferred []ssh.Signer
 	for _, path := range paths {
 		if path == "none" {
@@ -759,6 +807,14 @@ func (conn *Conn) loadIdentities(authentication Authentication, agents []ssh.Sig
 		}
 		if public != nil && usedKeys[string(public.Marshal())] && !conn.identityHasCertificate(path) {
 			continue
+		}
+		if public == nil {
+			if digest, ok := conn.identityOpaqueDigest(path); ok {
+				if usedOpaque[digest] {
+					continue
+				}
+				usedOpaque[digest] = true
+			}
 		}
 		signer, err := conn.loadKey(path, nil)
 		if err != nil {

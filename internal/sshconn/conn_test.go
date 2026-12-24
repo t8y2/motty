@@ -1783,3 +1783,65 @@ func TestDuplicateKeyWithCompanionCertificateIsKept(t *testing.T) {
 		t.Fatalf("second signer public key is %T, want *ssh.Certificate", signers[1].PublicKey())
 	}
 }
+
+func TestDuplicateEncryptedPEMIdentityAcrossPathsAndStorePromptsOnce(t *testing.T) {
+	for _, stored := range []bool{false, true} {
+		name := "file copy"
+		if stored {
+			name = "stored copy"
+		}
+		t.Run(name, func(t *testing.T) {
+			path, public := encryptedPEMIdentity(t, "secret")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := startServer(t, func(s *testServer) {
+				s.authorized = []ssh.PublicKey{public}
+				s.password = "unused"
+			})
+			second := filepath.Join(t.TempDir(), "id_rsa_copy")
+			if stored {
+				second = StoredKeyPrefix + "copy"
+			} else if err := os.WriteFile(second, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			h := dial(t, server, func(c *Config) {
+				c.IdentityFiles = []string{path}
+				c.AdditionalIdentityFiles = []string{second}
+				if stored {
+					c.StoredKey = func(ref string) ([]byte, error) {
+						if ref != second {
+							return nil, os.ErrNotExist
+						}
+						return append([]byte(nil), data...), nil
+					}
+				}
+			})
+			h.phase(PhaseHostKeyPrompt)
+			h.conn.TrustHostKey(false)
+
+			prompts := 0
+			var lastPrompt uint64
+			for {
+				status := h.until("passphrase prompt or connected", func(s Status) bool {
+					return s.Phase == PhaseConnected || s.Phase == PhaseFailed ||
+						(s.Phase == PhaseKeyPassphrasePrompt && s.Prompt != lastPrompt)
+				})
+				if status.Phase == PhaseKeyPassphrasePrompt {
+					prompts++
+					lastPrompt = status.Prompt
+					h.conn.SubmitKeyPassphrase("secret")
+					continue
+				}
+				if status.Phase != PhaseConnected || status.Method != "publickey" {
+					t.Fatalf("unexpected final status: %+v", status)
+				}
+				break
+			}
+			if prompts != 1 {
+				t.Fatalf("passphrase prompts = %d, want 1", prompts)
+			}
+		})
+	}
+}
