@@ -4339,6 +4339,7 @@ var traditionalDesktop = DesktopMessages{
 	ViaSSHRouted:              "透過 SSH 連線(由該主機的跳板路由接管)",
 	ShareClipboard:            "與遠端桌面共享剪貼簿",
 	ReadOnly:                  "唯讀模式（不傳送鍵盤、滑鼠與剪貼簿）",
+	ShowLocalPointer:          "伺服器未提供指標時顯示本機指標",
 	HideBars:                  "只顯示畫面（隱藏頂部列與狀態列）",
 	CaptureKeyboard:           "鍵盤交給遠端桌面",
 	RemoteAudio:               "播放遠端音訊",

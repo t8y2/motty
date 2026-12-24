@@ -59,6 +59,7 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		ViaSSH:                request.ViaSSH,
 		Encrypted:             request.Tunnel != nil,
 		Clipboard:             host.Clipboard && !host.desktopReadOnly(),
+		ShowLocalPointer:      host.Protocol == protocolVNC && host.ShowLocalPointer,
 		ColorDepth:            host.ColorDepth,
 		Encoding:              host.PreferredEncoding,
 		Width:                 request.Width,

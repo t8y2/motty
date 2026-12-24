@@ -4340,6 +4340,7 @@ var englishDesktop = DesktopMessages{
 	ViaSSHRouted:              "Connect through SSH (the host's jump route carries this)",
 	ShareClipboard:            "Share the clipboard with the remote desktop",
 	ReadOnly:                  "Read-only mode (no keyboard, mouse or clipboard)",
+	ShowLocalPointer:          "Show the local pointer when the server provides none",
 	HideBars:                  "Show the picture alone (no bar above, no status line)",
 	CaptureKeyboard:           "Send the keyboard to the remote desktop",
 	RemoteAudio:               "Play remote audio",

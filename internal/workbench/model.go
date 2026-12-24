@@ -210,9 +210,12 @@ type Host struct {
 	// without the bar above it and the status line under it.
 	// ReadOnly is a VNC host's: the session shows the remote picture but sends
 	// no keyboard, pointer or clipboard input to the server.
+	// ShowLocalPointer is a VNC host's too: when the server sends no visible
+	// pointer shape, show the local system pointer instead of hiding it.
 	ViaSSH            bool
 	Clipboard         bool
 	ReadOnly          bool
+	ShowLocalPointer  bool
 	Console           bool
 	NoAudio           bool
 	Microphone        bool
