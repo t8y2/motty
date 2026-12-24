@@ -691,6 +691,9 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 		if input := state.DocumentTabInput(context); input != nil {
 			return input
 		}
+		if input := state.RemoteToolPanelInput(context); input != nil {
+			return input
+		}
 		if input := state.RemoteToolsInput(context); input != nil {
 			return input
 		}

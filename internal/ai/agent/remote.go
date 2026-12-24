@@ -3,6 +3,7 @@ package agent
 import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
+	"motty/internal/ai/routing"
 )
 
 // RemoteProvider describes the model provider the relay constructs for a
@@ -68,6 +69,7 @@ func DecodeMessages(messages []RemoteMessage) []llm.Message {
 // everything agent.Run needs except the provider object and the tool executor,
 // both of which the relay supplies itself.
 type RemoteStart struct {
+	RetryModel         bool            `json:"retryModel,omitempty"`
 	Provider           RemoteProvider  `json:"provider"`
 	Model              string          `json:"model"`
 	System             string          `json:"system"`
@@ -90,10 +92,19 @@ type RemoteStart struct {
 	Tools              []string        `json:"tools,omitempty"`
 }
 
+// RemoteRetry carries only the provider selected for this attempt.
+// A retry_result without a target declines the retry.
+type RemoteRetry struct {
+	Provider        RemoteProvider `json:"provider"`
+	Model           string         `json:"model"`
+	ReasoningEffort string         `json:"reasoningEffort,omitempty"`
+}
+
 // RemoteClientMessage is a message from the browser page to the relay on the
 // /ai/run socket.
 type RemoteClientMessage struct {
-	Type   string       `json:"type"` // start | steer | tool_result | cancel
+	Retry  *RemoteRetry `json:"retry,omitempty"`
+	Type   string       `json:"type"` // start | steer | tool_result | retry_result | cancel
 	ID     int64        `json:"id,omitempty"`
 	Start  *RemoteStart `json:"start,omitempty"`
 	Text   string       `json:"text,omitempty"`
@@ -104,14 +115,16 @@ type RemoteClientMessage struct {
 // RemoteServerMessage is a message from the relay to the browser page on the
 // /ai/run socket.
 type RemoteServerMessage struct {
-	Type     string          `json:"type"` // event | tool | done
-	Event    *Event          `json:"event,omitempty"`
-	ID       int64           `json:"id,omitempty"`
-	Name     string          `json:"name,omitempty"`
-	Args     string          `json:"args,omitempty"`
-	Messages []RemoteMessage `json:"messages,omitempty"`
-	Error    string          `json:"error,omitempty"`
-	Canceled bool            `json:"canceled,omitempty"`
+	Failure  *routing.Failure `json:"failure,omitempty"`
+	Partial  bool             `json:"partial,omitempty"`
+	Type     string           `json:"type"` // event | tool | retry | done
+	Event    *Event           `json:"event,omitempty"`
+	ID       int64            `json:"id,omitempty"`
+	Name     string           `json:"name,omitempty"`
+	Args     string           `json:"args,omitempty"`
+	Messages []RemoteMessage  `json:"messages,omitempty"`
+	Error    string           `json:"error,omitempty"`
+	Canceled bool             `json:"canceled,omitempty"`
 }
 
 // RemoteToolResult builds the tool_result a browser page sends back to the

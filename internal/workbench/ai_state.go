@@ -86,13 +86,17 @@ type aiAnswer struct {
 // aiRun is one model leg in flight. An Ask escalation and its retry share
 // request-level statistics across two legs.
 type aiRun struct {
-	stats      aiRunStats
-	usageBase  llm.Usage
-	target     gate.SessionInfo
-	extras     []gate.SessionInfo
-	references []gate.SessionInfo // the connections this request may act on, default excluded
-	targetKey  string
-	cancel     context.CancelFunc
+	decideRoute routeDecision
+	routeCount  int
+	routeStep   int // one-based index of the first streamed row since the last tool boundary
+	routeResend bool
+	stats       aiRunStats
+	usageBase   llm.Usage
+	target      gate.SessionInfo
+	extras      []gate.SessionInfo
+	references  []gate.SessionInfo // the connections this request may act on, default excluded
+	targetKey   string
+	cancel      context.CancelFunc
 	// backend is the run's own tool backend. The watchdog closes it when the
 	// transport never returns, so a stop that gives up on the request also
 	// releases the SFTP connections it opened instead of keeping them until the
@@ -129,11 +133,12 @@ type aiRun struct {
 
 // aiPendingRun holds the request while Ask waits for a switch to Agent.
 type aiPendingRun struct {
-	stats      aiRunStats
-	target     gate.SessionInfo
-	extras     []gate.SessionInfo
-	references []gate.SessionInfo
-	backend    *aiBackend // original connection bindings with fresh tool state
+	routeStep, routeError int // one-based failed inference and error rows for a manual resend
+	stats                 aiRunStats
+	target                gate.SessionInfo
+	extras                []gate.SessionInfo
+	references            []gate.SessionInfo
+	backend               *aiBackend // original connection bindings with fresh tool state
 }
 
 // aiSettings are the assistant's choices, kept in the AI database.
@@ -170,6 +175,7 @@ func defaultAISettings() aiSettings {
 // aiState is everything the assistant keeps in a window. It costs nothing until
 // the panel is first opened: no database, no goroutine, no request.
 type aiState struct {
+	routes                aiRouting
 	desktopMCPHub         *AIHub
 	desktopMCPWindowID    int
 	noteMentions          []aiNoteReference
@@ -360,6 +366,7 @@ func (state *State) reloadAI() {
 	if ai.store == nil {
 		return
 	}
+	state.loadRoutes()
 	ai.providers, _ = ai.store.Providers()
 	state.aiAdoptKeys()
 	state.reloadAISettings()
@@ -965,6 +972,7 @@ func (state *State) aiSendIn(fresh bool) bool {
 }
 
 func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly bool) bool {
+	state.loadRoutes()
 	ai := &state.ai
 	retry := pending != nil
 	if retry && (ai.pendingRun != pending || ai.run != nil) {
@@ -972,6 +980,9 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 	}
 	if ai.run != nil {
 		return state.aiInterject()
+	}
+	if !retry && ai.routes.pending != nil {
+		state.routeCancel()
 	}
 	question := strings.TrimSpace(ai.input.String())
 	if retry {
@@ -999,6 +1010,15 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 	if err != nil {
 		ai.notice = err.Error()
 		return false
+	}
+	// Scheduled switches and returns may sit idle before the next request.
+	if x := ai.routes.session; (x.Kind != "" || x.Returned) && x.Current == state.routeCurrent() {
+		var ok bool
+		provider, ok = state.routeTarget(x.Current)
+		if !ok {
+			ai.notice = state.noteText("Routing target unavailable", "路由目标不可用，请检查服务商和模型设置")
+			return false
+		}
 	}
 	var target gate.SessionInfo
 	var extras, references []gate.SessionInfo
@@ -1199,7 +1219,15 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		backend: backend, steerable: ai.mode == agent.ModeAgent && agent.Steerable(config.Provider),
 		scope: config.Gate.Scope,
 	}
+	run.routeResend = retry && pending == ai.routes.retry
+	if run.routeResend {
+		ai.clearRouteStep(pending.routeStep, pending.routeError)
+	}
+	if ai.routes.Policy.Fail != 0 && !store.IsCLIKind(provider.Kind) {
+		config.RetryModel = state.routeRetry(run, state.routeCurrent())
+	}
 	config.Steer = run.steers.take
+	ai.routes.retry = nil
 	ai.run = run
 	ai.requestNoteReferences = append([]aiNoteReference(nil), noteRefs...)
 	for _, ref := range noteRefs {
@@ -1306,6 +1334,9 @@ func (state *State) aiEvent(run *aiRun, event agent.Event) {
 		// buffer the previous item's text still points into.
 		run.text = &strings.Builder{}
 		run.text.WriteString(delta)
+		if run.routeStep == 0 {
+			run.routeStep = len(ai.items) + 1
+		}
 		ai.appendItem(aiItem{kind: kind, text: run.text.String()})
 		run.open = len(ai.items) - 1
 	}
@@ -1321,6 +1352,7 @@ func (state *State) aiEvent(run *aiRun, event agent.Event) {
 		}
 		appendText(aiReasoning, event.Text)
 	case agent.EventToolStart:
+		run.routeStep = 0
 		if run.stats.phase != aiRunStopping {
 			run.stats.phase, run.stats.tool = aiRunUsingTool, event.Call.Name
 		}
@@ -1387,6 +1419,7 @@ func (state *State) aiEvent(run *aiRun, event agent.Event) {
 			run.externalSessions = append(run.externalSessions, event.SessionID)
 		}
 	case agent.EventSteer:
+		run.routeStep = 0
 		state.aiDeliverSteer(run)
 	case agent.EventError:
 		ai.appendItem(aiItem{kind: aiNotice, text: errorText(event.Text)})
@@ -1471,6 +1504,10 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 	} else {
 		state.aiRecordFinishedRun(&stats)
 	}
+	if err != nil && !errors.Is(err, context.Canceled) && (len(messages) > 0 || run.routeResend) && !store.IsCLIKind(run.providerKind) && run.backend != nil {
+		ai.routes.retry = &aiPendingRun{routeStep: run.routeStep, target: run.target, extras: run.extras, references: run.references, backend: &aiBackend{state: state, scoped: true, defaultID: run.target.ID, defaultDone: run.backend.defaultDone, bindings: run.backend.bindings}}
+	}
+	state.routeCancel()
 	ai.run = nil
 	run.cancel()
 	if err != nil {
@@ -1500,9 +1537,26 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 		if n := len(ai.items); n == 0 || ai.items[n-1].kind != aiNotice {
 			ai.appendItem(aiItem{kind: aiNotice, text: state.aiCLIError(err.Error())})
 		}
+		if retry := ai.routes.retry; retry != nil {
+			retry.routeError = len(ai.items)
+		}
 	}
 	ai.history = append(ai.history, messages...)
+	beforeID := ai.conv
 	state.aiPersist(run, messages)
+	if ai.routes.session.Current.ID != "" || ai.routes.session.Locked {
+		if beforeID == 0 && ai.conv != 0 {
+			for i, l := range ai.routes.Log {
+				if l.Conversation == 0 && ai.routes.unbound[l.At.UnixNano()] {
+					ai.routes.Log[i].Conversation = ai.conv
+				}
+			}
+		}
+		state.saveRoutes()
+	}
+	if ai.conv != 0 {
+		ai.routes.unbound = nil
+	}
 	state.aiFinishPending(pending, err == nil && !pendingApproval)
 	if ai.newAfterRun {
 		ai.newAfterRun = false
@@ -1665,6 +1719,10 @@ func (state *State) aiNewConversation() {
 func (state *State) aiResetConversation() {
 	ai := &state.ai
 	ai.replaceItems(nil)
+	state.routeCancel()
+	ai.routes.retry = nil
+	ai.routes.unbound = nil
+	ai.routes.session = routeSession{}
 	ai.history, ai.conv, ai.convTitle, ai.session, ai.notice = nil, 0, "", "", ""
 	ai.requestNoteReferences = nil
 	ai.approvals = nil
@@ -1681,6 +1739,7 @@ func (state *State) aiOpenConversation(id int64) {
 	if ai.run != nil || ai.store == nil {
 		return
 	}
+	state.loadRoutes()
 	conversation, err := ai.store.Conversation(id)
 	if err != nil {
 		ai.notice = err.Error()
@@ -1709,6 +1768,15 @@ func (state *State) aiOpenConversation(id int64) {
 	ai.autoUpTo = nil // another conversation's scope does not follow this one
 	ai.modelPinned = false
 	state.aiSyncModel()
+	state.routeCancel()
+	ai.routes.retry = nil
+	ai.routes.unbound = nil
+	ai.routes.session = ai.routes.Sessions[id]
+	if m := ai.routes.session.Current; state.routeAvailable(m) {
+		state.routePin(m)
+	} else {
+		ai.routes.session = routeSession{}
+	}
 	ai.notice = ""
 	state.dropEscalationApprovals()
 	ai.lastUsage, ai.totalUsage = llm.Usage{}, llm.Usage{}
