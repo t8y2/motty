@@ -788,6 +788,17 @@ contents after the lock. In the promised case the same lock is held for as long
 as the clipboard holds the promise, and a newer remote clipboard or a local copy
 releases it.
 
+Files copied in one remote desktop host can also be pasted into another remote
+desktop host on this computer. Where the local clipboard holds the received
+paths (macOS and Linux), the other host is offered them like any local copy.
+On Windows the promise is saved into a private directory under the system
+temporary directory when the user pastes into another remote desktop — once for
+as long as the clipboard holds that promise — and the other host is offered the
+saved files. A promised file that cannot be read is counted and left out, as in
+a download. A copy the user started keeps going while they switch to another
+host's tab or window or to another application; copying anything else on this
+computer replaces the clipboard and revokes that copy.
+
 Where the files are downloaded, the clipboard holds paths, not copies: the
 staging directory has to stay while a paste may still read it, and the system's
 temporary-directory cleanup or the user removes it afterwards. A promised list

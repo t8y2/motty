@@ -545,6 +545,9 @@ type State struct {
 	// (ClipboardChanged) and cleared on the window's thread (Wake).
 	clipboardDirty atomic.Bool
 	clipboardHold  desktopClipboardHold
+	// desktopPromise is the clipboard file promise when this window is not in
+	// a group; a grouped window uses the group's copy.
+	desktopPromise desktopPromisedClipboard
 	// hostCatalog is the hosts, jump routes, keys, outbound proxy and timeouts a
 	// connection is resolved from; the headless MCP server builds one too.
 	hostCatalog

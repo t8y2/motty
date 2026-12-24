@@ -853,7 +853,15 @@ func (state *State) offerClipboard() {
 		}
 		if state.clipboardDirty.CompareAndSwap(true, false) {
 			if session.desk.sharedGeneration != state.clipboardGeneration.Load() {
-				session.desk.files.epoch.Add(1)
+				samePromise := false
+				if _, seq, ok := state.livePromisedFiles(); ok && session.desk.files.sentKey == promiseFilesKey(seq) {
+					// Our own promise reaching the clipboard while a paste of it
+					// is being offered does not replace what is being pasted.
+					samePromise = true
+				}
+				if !samePromise {
+					session.desk.files.epoch.Add(1)
+				}
 			}
 			if confirmer, ok := session.desk.session.(desktop.ClipboardConfirmer); ok && session.desk.sharedGeneration != state.clipboardGeneration.Load() {
 				confirmer.InvalidateClipboardReads()

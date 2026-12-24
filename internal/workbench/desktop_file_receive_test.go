@@ -130,16 +130,22 @@ func TestDesktopFileCopyFocus(t *testing.T) {
 			case "new server copy":
 				remote.version++
 			case "other tab":
+				// Switching to another host's tab keeps the copy the user made
+				// active; a copy made in that tab would change the clipboard.
 				state.activeSessionID++
 				state.Wake()
 				state.activeSessionID--
+				want = true
 			case "other window":
+				// Switching windows is like leaving for another application: the
+				// copy in flight still lands unless that window copies something.
 				group := NewGroup()
 				state.options.Group = group
 				group.join(state)
 				other := newTestState(t, Options{Group: group})
 				window.OnDeactivate()
 				other.WindowConfig(app.Config{}).OnActivate()
+				want = true
 			case "release keyboard":
 				state.toggleCapture(session.desk)
 			case "sharing off":

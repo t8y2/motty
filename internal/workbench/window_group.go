@@ -30,6 +30,9 @@ type Group struct {
 	// system clipboard cannot name a server path, so the process keeps them.
 	remoteClip    sftpClipboard
 	clipboardHold desktopClipboardHold
+	// desktopPromise is the remote desktop file promise on the system
+	// clipboard, shared so another window's desktop can paste it.
+	desktopPromise desktopPromisedClipboard
 	// primaryOwner is the terminal that last claimed the process-wide selection.
 	primaryOwner terminalPrimaryOwner
 	// reportProgress is what the desktop is told about the work the windows are
