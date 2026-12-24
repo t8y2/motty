@@ -2146,6 +2146,11 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 		keep := old.Manual || !old.Discovered || old.Name == selected ||
 			(cliProvider && (err != nil || pinned)) ||
 			(!cliProvider && old.Enabled)
+		// An excluded name a stale row brought back (a sync record or another
+		// window's list) stays out: the exclusion wins over the row.
+		if old.Discovered && exclusions[old.Name] {
+			keep = false
+		}
 		if !seen[old.Name] && keep {
 			merged = append(merged, old)
 		}
@@ -2166,10 +2171,16 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 		cfg.fetched, cfg.fetchErr = true, state.aiScrub(derr.Error(), key)
 		return
 	}
-	cfg.fetched, cfg.fetchCount = true, len(seen)
-	if cliProvider && seen["default"] {
-		cfg.fetchCount--
+	// The summary counts the discovered rows the catalog now holds — the
+	// delete path recomputes the same way — so a CLI provider's built-in
+	// default option and rows the user added by hand are not part of it.
+	count := 0
+	for _, model := range merged {
+		if model.Discovered {
+			count++
+		}
 	}
+	cfg.fetched, cfg.fetchCount = true, count
 	state.aiWrote()
 }
 

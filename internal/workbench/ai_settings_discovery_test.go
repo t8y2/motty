@@ -336,6 +336,80 @@ func TestAIModelClearKeepsListEmptyUntilManualRefresh(t *testing.T) {
 	}
 }
 
+// TestAIModelExclusionBeatsStaleRow: a discovered row an exclusion covers
+// stays out of the catalog even when a stale copy of it is present (a sync
+// record from another computer, or an older window's saved list).
+func TestAIModelExclusionBeatsStaleRow(t *testing.T) {
+	model := &catalogModel{names: []string{"gpt-4o", "gpt-4o-mini"}}
+	p := store.Provider{ID: "p", Name: "P", Kind: store.KindOpenAI, BaseURL: "https://x", Enabled: true}
+	models := []store.Model{
+		{ProviderID: "p", Name: "gpt-4o", Enabled: true, Discovered: true},
+		{ProviderID: "p", Name: "gpt-4o-mini", Enabled: true, Discovered: true},
+	}
+	state, db := discoveryState(t, model, p, models)
+
+	// Exclude, then let a stale copy come back into the row list.
+	if err := db.ExcludeModel("p", "gpt-4o-mini"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveModels("p", models); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadAI()
+	state.ai.cfg.selected = "p"
+
+	state.aiFetchModels()
+	pumpUntil(t, state, "fetch over stale row", func() bool { return state.ai.cfg.fetch == nil })
+	if got := modelNames(t, state, "p"); len(got) != 1 || got[0] != "gpt-4o" {
+		t.Fatalf("excluded name came back through a stale row: %v", got)
+	}
+	if state.ai.cfg.fetchCount != 1 {
+		t.Fatalf("summary count = %d, want 1", state.ai.cfg.fetchCount)
+	}
+}
+
+// TestAIModelSummaryCountMatchesList: the fetch summary counts discovered rows
+// only — a manual row the provider also returns and the CLI default option are
+// not part of it — so the delete path recomputes the same number.
+func TestAIModelSummaryCountMatchesList(t *testing.T) {
+	model := &catalogModel{names: []string{"gpt-4o", "gpt-4o-mini"}}
+	p := store.Provider{ID: "p", Name: "P", Kind: store.KindOpenAI, BaseURL: "https://x", Enabled: true}
+	models := []store.Model{{ProviderID: "p", Name: "gpt-4o-mini", Enabled: true, Manual: true}}
+	state, _ := discoveryState(t, model, p, models)
+
+	state.aiFetchModels()
+	pumpUntil(t, state, "fetch with manual overlap", func() bool { return state.ai.cfg.fetch == nil })
+	if state.ai.cfg.fetchCount != 1 {
+		t.Fatalf("summary count = %d, want 1 (the manual row is not discovered)", state.ai.cfg.fetchCount)
+	}
+	state.aiDeleteModel(modelRow(t, state, "gpt-4o"))
+	if state.ai.cfg.fetched || state.ai.cfg.fetchCount != 0 {
+		t.Fatalf("after deleting the last discovered row: fetched %v count %d", state.ai.cfg.fetched, state.ai.cfg.fetchCount)
+	}
+
+	// The CLI default option is not counted as a model the fetch found.
+	codex := store.Provider{ID: "codex", Name: "Codex", Kind: store.KindCodexCLI, Enabled: true}
+	expected, _ := state.aiStore()
+	if err := expected.SaveProvider(codex); err != nil {
+		t.Fatal(err)
+	}
+	codexModel := &catalogModel{names: []string{"default", "gpt-5"}}
+	base := state.options.AIProvider
+	state.options.AIProvider = func(provider store.Provider) llm.Provider {
+		if provider.ID == "codex" {
+			return codexModel
+		}
+		return base(provider)
+	}
+	state.reloadAI()
+	state.ai.cfg.selected = "codex"
+	state.aiFetchModels()
+	pumpUntil(t, state, "CLI fetch", func() bool { return state.ai.cfg.fetch == nil })
+	if state.ai.cfg.fetchCount != 1 {
+		t.Fatalf("CLI summary count = %d, want 1 (default is not counted)", state.ai.cfg.fetchCount)
+	}
+}
+
 // TestAIModelDiscoveryOffSurvivesAIProviderImport: sync records never carry the
 // discovery switch, so importing one cannot turn it back on; a provider new to
 // this machine still starts with discovery on.
