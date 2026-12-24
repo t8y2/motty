@@ -58,19 +58,11 @@ func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
 	return result
 }
 
-// Only the UI thread completes a request. Its caller may already have left.
-func (session *Session) finishMCPDuplicate(err error) {
-	if result := session.mcpDuplicate; result != nil {
-		session.mcpDuplicate = nil
-		result <- err
-	}
-}
-
 // closeFailedDuplicate cleans up a failed copy and restores focus if it was still active.
 func closeFailedDuplicate(state *State, session *Session, ended bool) {
 	id, previous, err := session.ID, session.duplicateReturnWorkspace, session.err
 	// Detach before endSession so it cannot replace a refusal with "no session".
-	result := session.mcpDuplicate
+	request := session.mcpDuplicate
 	session.mcpDuplicate = nil
 	workspace, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(id))
 	restore := ok && state.activeSection == sectionTerminal && state.deck.ActiveWorkspace() == workspace && state.deck.ActivePane(workspace) == pane
@@ -89,7 +81,7 @@ func closeFailedDuplicate(state *State, session *Session, ended bool) {
 	if restore && previous != 0 {
 		state.activateWorkspace(previous)
 	}
-	if result == nil {
+	if request == nil {
 		reportDuplicateFailure(state, err)
 		return
 	}
@@ -97,11 +89,11 @@ func closeFailedDuplicate(state *State, session *Session, ended bool) {
 	var refused *ssh.OpenChannelError
 	switch {
 	case errors.As(err, &refused):
-		result <- errors.New("the SSH server refused another terminal on this connection")
+		request.report(errors.New("the SSH server refused another terminal on this connection"))
 	case errors.Is(err, errSharedShellOpenTimeout):
-		result <- errSharedShellOpenTimeout
+		request.report(errSharedShellOpenTimeout)
 	default:
-		result <- errors.New("could not open another SSH terminal on the source connection")
+		request.report(errors.New("could not open another SSH terminal on the source connection"))
 	}
 }
 

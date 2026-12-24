@@ -67,12 +67,12 @@ func duplicateSSHRestriction(state *State, session *Session) string {
 
 type tabDuplicate struct {
 	workspace layoutcore.WorkspaceID // restore focus here on failure
-	result    chan error             // nil for a desktop gesture
+	request   *mcpDuplicateRequest   // nil for a desktop gesture
 }
 
 // copySessionToTab puts either copy next to its source. Only a terminal copy
 // requests the source transport and inherits a custom terminal title.
-func copySessionToTab(state *State, workspace layoutcore.WorkspaceID, session *Session, terminal bool, result chan error) *Session {
+func copySessionToTab(state *State, workspace layoutcore.WorkspaceID, session *Session, terminal bool, request *mcpDuplicateRequest) *Session {
 	index, ok := state.workspaceTab(workspace)
 	if !ok {
 		return nil
@@ -94,13 +94,13 @@ func copySessionToTab(state *State, workspace layoutcore.WorkspaceID, session *S
 		state.pendingSplitFrom = session.ID
 	}
 	state.pendingWorkspace, state.pendingPane, state.pendingDirectory = 0, 0, ""
-	if result == nil && (terminal || (host.isSSH() && !session.isLocal())) {
+	if request == nil && (terminal || (host.isSSH() && !session.isLocal())) {
 		state.pendingDirectory = session.splitDirectory()
 	} else if session.isLocal() && state.localStart == localStartRemember {
 		state.pendingDirectory = session.localDirectory
 	}
 	if terminal {
-		state.pendingDuplicate = tabDuplicate{workspace: state.deck.ActiveWorkspace(), result: result}
+		state.pendingDuplicate = tabDuplicate{workspace: state.deck.ActiveWorkspace(), request: request}
 		if state.pendingDuplicate.workspace == 0 {
 			state.pendingDuplicate.workspace = workspace
 		}

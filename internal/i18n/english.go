@@ -4045,6 +4045,7 @@ var englishTools = ToolsMessages{
 	BgErrTooLarge:                     "The image file is larger than 30 MB.",
 	BgErrTooManyPixels:                "The image has more than 64 million pixels.",
 	BgErrFormat:                       "Only PNG and JPEG images are supported.",
+	TabMoveOpening:                    "Wait for the new terminal to open before moving this tab to another window.",
 	TabMoveBusy:                       "A file transfer is running in that tab, so it cannot move to another window yet.",
 	OTPSection:                        "One-time code (OTP)",
 	OTPField:                          "One-time code secret",

@@ -179,8 +179,10 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 		return *denied
 	}
 	var opened chan error
+	var request *mcpDuplicateRequest
 	if duplicate {
 		opened = make(chan error, 1)
+		request = &mcpDuplicateRequest{result: opened}
 	}
 	status, err := aiCall(state, ctx, func() (desktopSessionStatus, error) {
 		session, host, err := resolve()
@@ -191,7 +193,7 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 			return desktopSessionStatus{}, errors.New("the terminal or saved host changed during this request; list sessions and try again")
 		}
 		if duplicate {
-			return window.duplicateSSH(session, owner, opened)
+			return window.duplicateSSH(session, owner, request)
 		}
 		if closing {
 			state.closeSession(session.ID)
@@ -215,28 +217,52 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 		// thread for PTY and shell acceptance, even if the menu stays silent.
 		select {
 		case err = <-opened:
+			if err == nil && callEnded(ctx) {
+				err = context.Canceled
+			}
 		case <-ctx.Done():
 			err = ctx.Err()
 		}
 	}
+	if duplicate && (err == nil || callEnded(ctx)) {
+		accepted := err == nil
+		state.aiPost(func(s *State) { request.settle(s, accepted) })
+	}
 	if err != nil {
-		if duplicate && ctx.Err() != nil {
-			// Cancellation can also race the UI call that created the tab.
-			state.aiPost(func(s *State) {
-				for i := range s.sessions {
-					if s.sessions[i].mcpDuplicate == opened {
-						closeFailedDuplicate(s, &s.sessions[i], false)
-						return
-					}
-				}
-			})
-		}
 		return desktopHostFailure(err)
 	}
 	return status.result(handle)
 }
 
-func (window *hubWindow) duplicateSSH(session *Session, owner string, opened chan error) (desktopSessionStatus, error) {
+// The UI thread owns this request. Keep it on the tab until the caller
+// accepts the result or cancels, even if the shell opens in the meantime.
+type mcpDuplicateRequest struct {
+	id     uint32
+	result chan<- error
+}
+
+// Closing a tab or window can follow an already reported SSH result.
+func (r *mcpDuplicateRequest) report(err error) {
+	if r != nil && r.result != nil {
+		r.result <- err
+		r.result = nil
+	}
+}
+
+func (r *mcpDuplicateRequest) settle(state *State, accepted bool) {
+	session, ok := state.sessionByIDPointer(r.id)
+	if !ok || session.mcpDuplicate != r {
+		return
+	}
+	if !accepted {
+		closeFailedDuplicate(state, session, false)
+		return
+	}
+	session.mcpDuplicate = nil
+	session.duplicateReturnWorkspace = 0
+}
+
+func (window *hubWindow) duplicateSSH(session *Session, owner string, request *mcpDuplicateRequest) (desktopSessionStatus, error) {
 	state := window.state
 	if state.desktopTerminalPending() {
 		return desktopSessionStatus{}, errors.New("a desktop terminal action is already pending")
@@ -245,10 +271,11 @@ func (window *hubWindow) duplicateSSH(session *Session, owner string, opened cha
 	if !ok {
 		return desktopSessionStatus{}, errNoSession
 	}
-	copied := copySessionToTab(state, workspace, session, true, opened)
+	copied := copySessionToTab(state, workspace, session, true, request)
 	if copied == nil {
 		return desktopSessionStatus{}, errors.New("could not share the source SSH connection")
 	}
+	request.id = copied.ID
 	copied.mcpOwner = owner
 	state.invalidateWindow()
 	return desktopSessionStatus{SessionID: hubHandle(window.id, sessionHandle(copied.ID)), Status: "opened"}, nil

@@ -396,9 +396,15 @@ func (state *State) detachWorkspace(id layoutcore.WorkspaceID) (*tabPayload, boo
 	if !ok {
 		return nil, false
 	}
-	// A transfer in progress owns that terminal's stream and cannot follow the tab.
 	for _, pane := range dto.Panes {
 		session, ok := state.sessionByIDPointer(uint32(pane.SessionID))
+		// The HTTP caller is still waiting for a handle in this window.
+		// Moving the tab would renumber the session before delivery.
+		if ok && session.mcpDuplicate != nil {
+			state.status = state.messages.Tools.TabMoveOpening
+			return nil, false
+		}
+		// A transfer in progress owns the stream and cannot follow the tab.
 		if ok && session.transferBusy() {
 			state.status = state.messages.Tools.TabMoveBusy
 			return nil, false

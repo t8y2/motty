@@ -1738,6 +1738,7 @@ func (state *State) Close() {
 	state.dropExternalEdits(0)
 	for index := range state.sessions {
 		session := &state.sessions[index]
+		session.mcpDuplicate.report(errAIClosed)
 		session.stopLatency()
 		session.closeSSHBrowser()
 		session.stopRemoteLogs()
@@ -3174,7 +3175,7 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	defer state.save()
 	defer memoryTrim.request()
 	session := &state.sessions[index]
-	session.finishMCPDuplicate(errNoSession)
+	session.mcpDuplicate.report(errNoSession)
 	session.stopLatency()
 	if session.term != nil {
 		state.releaseTerminalPrimary(session.term)
@@ -4952,7 +4953,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	session.splitFrom = splitFrom
 	session.duplicatePending = duplicate.workspace != 0
 	session.duplicateReturnWorkspace = duplicate.workspace
-	session.mcpDuplicate = duplicate.result
+	session.mcpDuplicate = duplicate.request
 	session.localLaunchCommand = localCommand
 	if command != "" && sudo {
 		session.containerSudo, session.containerSudoPassword = true, sudoPassword

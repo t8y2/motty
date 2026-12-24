@@ -1989,7 +1989,9 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 		if session.duplicatePending {
 			// A copied tab follows normal tab policy on subsequent reconnects.
 			session.splitFrom = 0
-			session.duplicateReturnWorkspace = 0
+			if session.mcpDuplicate == nil {
+				session.duplicateReturnWorkspace = 0
+			}
 		}
 		session.duplicatePending = false
 	}
@@ -2109,7 +2111,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	// An MCP copy must leave the new PTY at its initial menu. Saved login
 	// steps and commands still apply to a later, explicit reconnect.
 	if session.mcpDuplicate != nil {
-		session.finishMCPDuplicate(nil)
+		session.mcpDuplicate.report(nil)
 	} else {
 		t.armInitialization(state, session)
 	}

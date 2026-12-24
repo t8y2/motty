@@ -52,10 +52,10 @@ type agentServer struct {
 }
 
 func startAgentServer(t *testing.T) *agentServer {
-	return startAgentServerWith(t, nil)
+	return startAgentServerWith(t, nil, nil)
 }
 
-func startAgentServerWith(t *testing.T, challenge func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error)) *agentServer {
+func startAgentServerWith(t *testing.T, challenge func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error), shellHandler func(ssh.Channel)) *agentServer {
 	t.Helper()
 	_, private, err := newTestEd25519()
 	if err != nil {
@@ -71,7 +71,7 @@ func startAgentServerWith(t *testing.T, challenge func(ssh.ConnMetadata, ssh.Key
 	}
 	server := &agentServer{
 		listener: listener, hostKey: signer, password: "pw", root: t.TempDir(),
-		port: uint16(listener.Addr().(*net.TCPAddr).Port), challenge: challenge,
+		port: uint16(listener.Addr().(*net.TCPAddr).Port), challenge: challenge, shellHandler: shellHandler,
 	}
 	server.group.Add(1)
 	go func() {

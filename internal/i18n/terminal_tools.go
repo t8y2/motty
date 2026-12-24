@@ -1531,6 +1531,7 @@ type ToolsMessages struct {
 	BgErrTooLarge                     string
 	BgErrTooManyPixels                string
 	BgErrFormat                       string
+	TabMoveOpening                    string
 	TabMoveBusy                       string
 	OTPSection                        string
 	OTPField                          string

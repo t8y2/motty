@@ -20,20 +20,26 @@ import (
 	"motty/internal/sshconn"
 )
 
-// Exercise real HTTP, SSH authentication, PTYs and the desktop tab model
-// without opening a native window or a profile database.
-func TestDesktopMCPDuplicateBastion(t *testing.T) {
-	var logins, shells, dials atomic.Int32
-	server := startAgentServerWith(t, func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
-		logins.Add(1)
+type testBastion struct {
+	logins, shells, dials atomic.Int32
+	server                *agentServer
+	state                 *State
+	hub                   *AIHub
+}
+
+func newTestBastion(t *testing.T) *testBastion {
+	t.Helper()
+	b := &testBastion{}
+	challenge := func(_ ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+		b.logins.Add(1)
 		answers, err := ask("", "", []string{"Password: ", "Verification code: "}, []bool{false, false})
 		if err != nil || len(answers) != 2 || answers[0] != "test-password" || answers[1] != "123456" {
 			return nil, fmt.Errorf("wrong test answer")
 		}
 		return nil, nil
-	})
-	server.shellHandler = func(ch ssh.Channel) {
-		n := shells.Add(1)
+	}
+	shellHandler := func(ch ssh.Channel) {
+		n := b.shells.Add(1)
 		fmt.Fprintf(ch, "Bastion %d\r\nOpt> ", n)
 		reader := bufio.NewReader(ch)
 		for {
@@ -44,9 +50,10 @@ func TestDesktopMCPDuplicateBastion(t *testing.T) {
 			fmt.Fprintf(ch, "\r\npty-%d@%s$ ", n, strings.TrimSuffix(line, "\r"))
 		}
 	}
+	server := startAgentServerWith(t, challenge, shellHandler)
 	h := Host{ID: 7, CatalogID: "bastion", Label: "Bastion", Address: "127.0.0.1", Port: server.port, User: "ops", InteractiveOnly: true}
 	options := Options{KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"), Invalidate: func() {}, Dial: func(config sshconn.Config) Connection {
-		dials.Add(1)
+		b.dials.Add(1)
 		return realConn{sshconn.Dial(config)}
 	}}
 	s := &State{
@@ -63,7 +70,7 @@ func TestDesktopMCPDuplicateBastion(t *testing.T) {
 	s.ai.inbox = &aiInbox{}
 	source := s.newHostSession(h)
 	t.Cleanup(func() {
-		for len(s.sessions) > 0 {
+		for !s.closed && len(s.sessions) > 0 {
 			s.closeSession(s.sessions[0].ID)
 		}
 	})
@@ -78,6 +85,15 @@ func TestDesktopMCPDuplicateBastion(t *testing.T) {
 	s.hosts[0].LoginCommand = "unexpected-selection"
 	source.host = s.hosts[0]
 	hub := &AIHub{windows: []*hubWindow{{id: 1, state: s}}, mode: gate.ModeAllowAll, calls: t.Context()}
+	b.server, b.state, b.hub = server, s, hub
+	return b
+}
+
+// Exercise real HTTP, SSH authentication, PTYs and the desktop tab model
+// without opening a native window or a profile database.
+func TestDesktopMCPDuplicateBastion(t *testing.T) {
+	bastion := newTestBastion(t)
+	s, hub, server := bastion.state, bastion.hub, bastion.server
 	token := strings.Repeat("x", mcp.MinTokenLen)
 	endpoint, err := mcp.New(mcp.Config{Token: token, Tools: hub.catalog(hub.mode), Dispatch: hub.dispatch})
 	if err != nil {
@@ -100,7 +116,7 @@ func TestDesktopMCPDuplicateBastion(t *testing.T) {
 		}
 		return res.text
 	}
-	original := hubHandle(1, sessionHandle(source.ID))
+	original := hubHandle(1, sessionHandle(s.sessions[0].ID))
 	duplicate := func() string {
 		t.Helper()
 		result := call("terminal_duplicate", fmt.Sprintf(`{"session":%q}`, original))
@@ -113,7 +129,21 @@ func TestDesktopMCPDuplicateBastion(t *testing.T) {
 	if list := call("list_sessions", "{}"); !strings.Contains(list, original) {
 		t.Fatal(list)
 	}
-	a, b := duplicate(), duplicate()
+	read := func(id, want string) {
+		t.Helper()
+		var text string
+		waitUntil(t, s, "screen "+want, func() bool {
+			text = call("terminal_read", fmt.Sprintf(`{"session":%q}`, id))
+			return strings.Contains(text, want)
+		})
+		t.Logf("%s %q", id, text)
+	}
+	// The server starts each menu in its own goroutine. Wait for the
+	// first one to identify itself before asking for another.
+	a := duplicate()
+	read(a, "Bastion 2")
+	b := duplicate()
+	read(b, "Bastion 3")
 	for _, tab := range s.sessions[1:] {
 		if tab.sharedFrom != s.sessions[0].ID || tab.term.initializing() || tab.host.LoginCommand != "unexpected-selection" {
 			t.Fatal("copy changed the saved host, started login automation or borrowed the wrong connection")
@@ -132,17 +162,6 @@ func TestDesktopMCPDuplicateBastion(t *testing.T) {
 	if a == b || len(s.workspaceTabs) != 3 || !strings.Contains(list, a) || !strings.Contains(list, b) {
 		t.Fatal(list)
 	}
-	read := func(id, want string) {
-		t.Helper()
-		var text string
-		waitUntil(t, s, "screen "+want, func() bool {
-			text = call("terminal_read", fmt.Sprintf(`{"session":%q}`, id))
-			return strings.Contains(text, want)
-		})
-		t.Logf("%s %q", id, text)
-	}
-	read(a, "Bastion 2")
-	read(b, "Bastion 3")
 	call("terminal_send", fmt.Sprintf(`{"session":%q,"data":"web-01","enter":true}`, a))
 	s.activateWorkspace(s.workspaceTabs[0].ID)
 	if s.activeSessionID != s.sessions[0].ID {
@@ -168,8 +187,8 @@ func TestDesktopMCPDuplicateBastion(t *testing.T) {
 		t.Fatalf("source changed: %q", text)
 	}
 	conns, live := server.counts()
-	t.Logf("dials=%d auth=%d connections=%d live=%d shells=%d remaining tabs=%d", dials.Load(), logins.Load(), conns, live, shells.Load(), len(s.workspaceTabs))
-	if dials.Load() != 1 || logins.Load() != 1 || conns != 1 || live != 1 || shells.Load() != 3 || len(s.workspaceTabs) != 2 {
+	t.Logf("dials=%d auth=%d connections=%d live=%d shells=%d remaining tabs=%d", bastion.dials.Load(), bastion.logins.Load(), conns, live, bastion.shells.Load(), len(s.workspaceTabs))
+	if bastion.dials.Load() != 1 || bastion.logins.Load() != 1 || conns != 1 || live != 1 || bastion.shells.Load() != 3 || len(s.workspaceTabs) != 2 {
 		t.Fatal("unexpected connection or tab count")
 	}
 }
@@ -230,6 +249,102 @@ func TestDesktopMCPDuplicateDuringApproval(t *testing.T) {
 			res := hub.dispatch(t.Context(), mcpTerminalDuplicate, []byte(`{"session":"w1:2"}`))
 			if !res.IsError || res.Text == errNoSession.Error() || len(s.sessions) != 2 {
 				t.Fatalf("unexpected result: %+v", res)
+			}
+		})
+	}
+}
+
+// Drain only the UI requests, holding the SSH reply until the test chooses
+// to collect it. This exercises both orders without network timing sleeps.
+func TestDesktopMCPDuplicateLifecycle(t *testing.T) {
+	for _, scenario := range []string{"close window", "close tab", "move tab", "cancel before collection", "cancel before cleanup"} {
+		t.Run(scenario, func(t *testing.T) {
+			b := newTestBastion(t)
+			s, hub := b.state, b.hub
+			hub.windows = append(hub.windows, &hubWindow{id: 2, state: &State{}})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan gate.Result, 1)
+			go func() {
+				done <- hub.dispatch(ctx, mcpTerminalDuplicate, []byte(`{"session":"w1:1"}`))
+			}()
+			deadline := time.After(3 * time.Second)
+			tick := time.NewTicker(time.Millisecond)
+			defer tick.Stop()
+			for len(s.sessions) < 2 {
+				select {
+				case r := <-done:
+					t.Fatalf("unexpected early result: %+v", r)
+				case <-deadline:
+					t.Fatal("copy was not created")
+				case <-tick.C:
+					s.drainAI()
+				}
+			}
+			copy := &s.sessions[1]
+			// The result has arrived from the network, but the UI hasn't taken it.
+			for len(copy.term.opening) == 0 {
+				select {
+				case <-deadline:
+					t.Fatal("no SSH reply")
+				case <-tick.C:
+				}
+			}
+			receive := func() gate.Result {
+				t.Helper()
+				select {
+				case r := <-done:
+					return r
+				case <-deadline:
+					t.Fatal("MCP call still waiting")
+					return gate.Result{}
+				}
+			}
+			switch scenario {
+			case "close window":
+				hub.Remove(s)
+				s.Close()
+				if r := receive(); !r.IsError || r.Text != errAIClosed.Error() {
+					t.Fatalf("window close: %+v", r)
+				}
+			case "close tab":
+				s.closeSession(copy.ID)
+				if r := receive(); !r.IsError || r.Text != errNoSession.Error() {
+					t.Fatalf("tab close: %+v", r)
+				}
+			case "move tab":
+				tab := s.deck.ActiveWorkspace()
+				if _, moved := s.detachWorkspace(tab); moved {
+					t.Fatal("moved a pending copy")
+				}
+				s.collectShell(copy)
+				if _, moved := s.detachWorkspace(tab); moved {
+					t.Fatal("moved copy before the result was accepted")
+				}
+				r := receive()
+				var status desktopSessionStatus
+				if r.IsError || json.Unmarshal(r.Structured, &status) != nil || status.SessionID != hubHandle(1, sessionHandle(copy.ID)) {
+					t.Fatalf("copy: %+v", r)
+				}
+				s.drainAI()
+				if payload, moved := s.detachWorkspace(tab); !moved {
+					t.Fatal("finished copy cannot move")
+				} else if !s.attachPayload(payload, tabDrop{kind: dropReorder}) {
+					t.Fatal("could not reattach copy")
+				}
+			default:
+				cancel()
+				if r := receive(); !r.IsError || r.Text != context.Canceled.Error() {
+					t.Fatalf("cancel: %+v", r)
+				}
+				if scenario == "cancel before cleanup" {
+					// Process the successful SSH reply before the queued cancellation.
+					s.collectShell(copy)
+				}
+				s.drainAI()
+				if len(s.sessions) != 1 || s.sessions[0].ID != 1 || len(s.workspaceTabs) != 1 {
+					t.Fatal("canceled copy left a stray tab")
+				}
 			}
 		})
 	}

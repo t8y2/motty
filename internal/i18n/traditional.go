@@ -4044,6 +4044,7 @@ var traditionalTools = ToolsMessages{
 	BgErrTooLarge:                     "圖片檔案超過 30 MB。",
 	BgErrTooManyPixels:                "圖片畫素超過 6400 萬。",
 	BgErrFormat:                       "只支援 PNG 和 JPEG 圖片。",
+	TabMoveOpening:                    "請等待新終端開啟後再將分頁移到其他視窗。",
 	TabMoveBusy:                       "該分頁正在傳輸檔案，暫時不能移到另一個視窗。",
 	OTPSection:                        "動態驗證碼（OTP）",
 	OTPField:                          "一次性驗證碼金鑰",

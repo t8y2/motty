@@ -4045,6 +4045,7 @@ var chineseTools = ToolsMessages{
 	BgErrTooLarge:                     "图片文件超过 30 MB。",
 	BgErrTooManyPixels:                "图片像素超过 6400 万。",
 	BgErrFormat:                       "只支持 PNG 和 JPEG 图片。",
+	TabMoveOpening:                    "请等待新终端打开后再将标签页移到其他窗口。",
 	TabMoveBusy:                       "该标签页正在传输文件，暂时不能移到另一个窗口。",
 	OTPSection:                        "动态验证码（OTP）",
 	OTPField:                          "一次性验证码密钥",
