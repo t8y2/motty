@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { JsonLd } from '@/components/json-ld';
+import { Container } from 'lucide-react';
 import { download, downloadGroups, downloadHref, type Platform } from '@/lib/download-content';
 import { i18n, resolveLang } from '@/lib/i18n';
 import { alternates, downloadPageJsonLd, openGraph, site, twitter } from '@/lib/seo';
@@ -87,6 +88,32 @@ export default async function Page({ params }: PageProps<'/[lang]/download'>) {
       </div>
 
       <p className="mt-6 text-sm text-fd-muted-foreground">{c.requirement}</p>
+
+      <section className="mt-8 rounded-2xl border bg-fd-card p-5 sm:p-6">
+        <div className="grid items-center gap-5 lg:grid-cols-[1fr_1.15fr]">
+          <div>
+            <h2 className="flex items-center gap-3 font-medium">
+              <span className="grid size-9 shrink-0 place-items-center rounded-lg border bg-fd-background">
+                <Container className="size-[18px]" />
+              </span>
+              {c.docker.title}
+            </h2>
+            <p className="mt-3 text-sm leading-relaxed text-fd-muted-foreground">{c.docker.body}</p>
+            <p className="mt-3 text-sm">
+              <Link
+                href={`/${lang}/docs/guides/docker`}
+                className="font-medium underline-offset-4 hover:underline"
+              >
+                {c.docker.link}
+              </Link>
+              <span className="text-fd-muted-foreground"> · {c.docker.docHint}</span>
+            </p>
+          </div>
+          <pre className="overflow-x-auto rounded-xl border bg-fd-background p-4 font-mono text-xs leading-relaxed text-fd-foreground">
+            <code>{c.docker.command}</code>
+          </pre>
+        </div>
+      </section>
 
       <p className="mt-8 text-sm text-fd-muted-foreground">
         {c.sourceNote}{' '}
