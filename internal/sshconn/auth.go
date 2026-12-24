@@ -671,15 +671,31 @@ func (conn *Conn) askPassword(attempt, exchange int, question string) (string, b
 // key. A key the user declines is skipped without canceling the connection, so
 // agent and password authentication can still proceed. A key that is present
 // but unusable is skipped too, with the reason in skipped.
+func identityDedupeKey(path string) string {
+	if IsStoredKey(path) {
+		return path
+	}
+	if absolute, err := filepath.Abs(path); err == nil {
+		return filepath.Clean(absolute)
+	}
+	return filepath.Clean(path)
+}
+
 func (conn *Conn) loadIdentities(authentication Authentication, agents []ssh.Signer, offerAgents bool) (signers []ssh.Signer, skipped []string, err error) {
 	paths := identityFiles(authentication)
 	usedAgents := make([]bool, len(agents))
 	usedKeys := make(map[string]bool, len(agents))
+	usedPaths := make(map[string]bool, len(paths))
 	var preferred []ssh.Signer
 	for _, path := range paths {
 		if path == "none" {
 			continue
 		}
+		dedupeKey := identityDedupeKey(path)
+		if usedPaths[dedupeKey] {
+			continue
+		}
+		usedPaths[dedupeKey] = true
 		public := conn.identityPublicKey(path)
 		securityKey := keyidentity.IsSecurityKey(public)
 		matched := false
@@ -722,6 +738,9 @@ func (conn *Conn) loadIdentities(authentication Authentication, agents []ssh.Sig
 			signers = append(signers, certified)
 			continue
 		}
+		if public != nil && usedKeys[string(public.Marshal())] {
+			continue
+		}
 		signer, err := conn.loadKey(path, nil)
 		if err != nil {
 			var passphrase *ssh.PassphraseMissingError
@@ -757,6 +776,9 @@ func (conn *Conn) loadIdentities(authentication Authentication, agents []ssh.Sig
 		if err != nil {
 			skipped = append(skipped, err.Error())
 			continue
+		}
+		if signerPublic := signer.PublicKey(); signerPublic != nil {
+			usedKeys[string(signerPublic.Marshal())] = true
 		}
 		signers = append(signers, certified)
 	}

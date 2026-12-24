@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net"
@@ -1590,5 +1592,129 @@ func TestCommandReadyWaitsForTheShell(t *testing.T) {
 	}
 	if err := (&Conn{}).CommandReady(context.Background()); err != nil {
 		t.Fatalf("CommandReady without a shell = %v", err)
+	}
+}
+
+func encryptedPEMIdentity(t *testing.T, passphrase string) (string, ssh.PublicKey) {
+	t.Helper()
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der := x509.MarshalPKCS1PrivateKey(private)
+	block, err := x509.EncryptPEMBlock(rand.Reader, "RSA PRIVATE KEY", der, []byte(passphrase), x509.PEMCipherAES128) //nolint:staticcheck
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "id_rsa")
+	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path, signer.PublicKey()
+}
+
+func TestDuplicateEncryptedPEMIdentityPromptsOnce(t *testing.T) {
+	path, public := encryptedPEMIdentity(t, "secret")
+	server := startServer(t, func(s *testServer) {
+		s.authorized = []ssh.PublicKey{public}
+		s.password = "unused"
+	})
+	h := dial(t, server, func(c *Config) {
+		c.IdentityFiles = []string{path}
+		c.AdditionalIdentityFiles = []string{path}
+	})
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+
+	prompts := 0
+	var lastPrompt uint64
+	for {
+		status := h.until("passphrase prompt or connected", func(s Status) bool {
+			return s.Phase == PhaseConnected || s.Phase == PhaseFailed ||
+				(s.Phase == PhaseKeyPassphrasePrompt && s.Prompt != lastPrompt)
+		})
+		if status.Phase == PhaseKeyPassphrasePrompt {
+			prompts++
+			lastPrompt = status.Prompt
+			h.conn.SubmitKeyPassphrase("secret")
+			continue
+		}
+		if status.Phase != PhaseConnected || status.Method != "publickey" {
+			t.Fatalf("unexpected final status: %+v", status)
+		}
+		break
+	}
+	if prompts != 1 {
+		t.Fatalf("passphrase prompts = %d, want 1", prompts)
+	}
+}
+
+func TestDuplicateEncryptedPEMIdentitySkipPromptsOnce(t *testing.T) {
+	path, public := encryptedPEMIdentity(t, "secret")
+	server := startServer(t, func(s *testServer) {
+		s.authorized = []ssh.PublicKey{public}
+		s.password = "pw"
+	})
+	h := dial(t, server, func(c *Config) {
+		c.IdentityFiles = []string{path}
+		c.AdditionalIdentityFiles = []string{path}
+	})
+	h.phase(PhaseHostKeyPrompt)
+	h.conn.TrustHostKey(false)
+
+	prompts := 0
+	var lastPrompt uint64
+	for {
+		status := h.until("passphrase prompt or password prompt", func(s Status) bool {
+			return s.Phase == PhasePasswordPrompt || s.Phase == PhaseFailed ||
+				(s.Phase == PhaseKeyPassphrasePrompt && s.Prompt != lastPrompt)
+		})
+		if status.Phase == PhaseKeyPassphrasePrompt {
+			prompts++
+			lastPrompt = status.Prompt
+			h.conn.SkipIdentity()
+			continue
+		}
+		if status.Phase != PhasePasswordPrompt {
+			t.Fatalf("unexpected status: %+v", status)
+		}
+		break
+	}
+	if prompts != 1 {
+		t.Fatalf("passphrase prompts = %d, want 1", prompts)
+	}
+	h.conn.SubmitPassword("pw")
+	if connected := h.phase(PhaseConnected); connected.Method != "password" {
+		t.Fatalf("connected = %+v", connected)
+	}
+}
+
+func TestDuplicateEncryptedIdentityWithPublicKeyDeduplicated(t *testing.T) {
+	path := encryptedIdentity(t, "locked")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyPath := filepath.Join(t.TempDir(), "id_ed25519_copy")
+	if err := os.WriteFile(copyPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn := &Conn{}
+	signers, skipped, err := conn.loadIdentities(Authentication{
+		IdentityFiles:           []string{path},
+		AdditionalIdentityFiles: []string{path, copyPath},
+	}, nil, false)
+	if err != nil {
+		t.Fatalf("loadIdentities error = %v", err)
+	}
+	if len(skipped) != 0 {
+		t.Fatalf("skipped = %v", skipped)
+	}
+	if len(signers) != 1 {
+		t.Fatalf("signers = %d, want 1", len(signers))
 	}
 }
