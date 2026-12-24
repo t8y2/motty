@@ -484,6 +484,9 @@ func (state *State) sendResolvedSnippet(entry snippet, command string, session *
 	}
 	if entry.Lines && strings.Contains(command, "\n") {
 		if !state.startPasteQueue(session, splitPasteLines(command), pasteOptions{submitLast: entry.Run, gap: pasteLineGap}) {
+			if state.modal == modalCommandSafety {
+				return false
+			}
 			state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
 			return false
 		}

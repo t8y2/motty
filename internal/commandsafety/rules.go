@@ -78,7 +78,7 @@ func (rules Rules) Classify(command string) Review {
 		}
 	}
 	review.Findings = findings
-	if command == "" || len(command) > 16384 || strings.ContainsAny(command, "\x00\x1b\x03\x04") {
+	if command == "" || len(command) > 16384 || hasControlInput(command) {
 		return review
 	}
 	match := func(id string, r compiledRule, required bool) {

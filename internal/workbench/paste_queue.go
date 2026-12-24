@@ -104,12 +104,17 @@ func (state *State) sendPasteLine(session *Session, now time.Duration) bool {
 	if q.waitForPrompt {
 		accepted = t.sendAtPastePrompt(input)
 	} else {
-		accepted = state.typed(session, input)
+		accepted = state.sendReviewedTerminalInput(session, input, true)
 	}
 	q.writing = false
 	if !accepted {
 		if state.modal == modalCommandSafety && state.commandSafety.pending.owner == t {
 			state.commandSafety.pending.pasteLine = true
+			return false
+		}
+		if state.modal == modalCommandSafety {
+			// The source already wrote this line; a broadcast peer is held.
+			state.finishPasteLine(t, now)
 			return false
 		}
 		state.failPasteQueue(t)
@@ -140,9 +145,13 @@ func (state *State) finishPasteLine(t *terminal, now time.Duration) {
 // consumed by a program. Count this submission from a clean line. Reading
 // more output between the check and the write could change the input owner.
 func (t *terminal) sendAtPastePrompt(input []byte) bool {
+	return t.deliverAtPastePrompt(injectionInput{bytes: input, logical: input, typing: true})
+}
+
+func (t *terminal) deliverAtPastePrompt(input injectionInput) bool {
 	dirty, lines := t.promptDirty, t.submittedLines
 	t.promptDirty, t.submittedLines = false, 0
-	if t.sendInput(input, false, true) {
+	if t.deliverLogicalInput(input, false) {
 		return true
 	}
 	t.promptDirty, t.submittedLines = dirty, lines
