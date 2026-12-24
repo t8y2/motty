@@ -149,6 +149,7 @@ func (m *mermaidDiagrams) codeImage(language, code string) (gfx.Bitmap, float32,
 	}
 	slot := m.slot
 	if slot == 0 {
+		m.prune()
 		m.layout++
 		m.asked = map[string]bool{}
 	}
@@ -199,26 +200,24 @@ func (m *mermaidDiagrams) codeImage(language, code string) (gfx.Bitmap, float32,
 }
 
 // show records the picture slot shows, nil for its code, and the source it
-// shows. A finished picture the slot no longer shows, and no other slot
-// shows, is dropped from the cache: editing a diagram leaves one picture per
-// quiet pause, each as large as the diagram.
+// shows.
 func (m *mermaidDiagrams) show(slot int, diagram *mermaidDiagram, code string) {
 	for len(m.shown) <= slot {
 		m.shown = append(m.shown, nil)
 		m.sources = append(m.sources, "")
 	}
-	old := m.shown[slot]
 	m.shown[slot], m.sources[slot] = diagram, code
-	if old == nil || old == diagram || old.pending {
-		return
-	}
-	for _, d := range m.shown {
-		if d == old {
-			return
+}
+
+// prune drops the finished pictures the last layout neither showed nor asked
+// for: editing a diagram leaves one picture per quiet pause, each as large as
+// the diagram. It runs as a layout starts, not during one, because a block
+// that moved may take up its picture further down.
+func (m *mermaidDiagrams) prune() {
+	for key, d := range m.diagrams {
+		if !d.pending && !m.asked[key] && !slices.Contains(m.shown, d) {
+			delete(m.diagrams, key)
 		}
-	}
-	if m.diagrams[old.key] == old {
-		delete(m.diagrams, old.key)
 	}
 }
 
@@ -418,12 +417,13 @@ var (
 // drawMermaidLabels draws the SVG's text elements over the rasterized shapes.
 // Text after the content group's translate is moved by it, as go-mermaid's own
 // rasterizer does.
-// mermaidOwnText reports whether a label has characters go-mermaid's
-// embedded Latin font lacks, such as Chinese, Japanese or Korean, so Motty
-// draws it with a system font.
+// mermaidOwnText reports whether a label may have characters go-mermaid's
+// embedded font lacks, so Motty draws it with a system font. That font covers
+// Latin, Greek, Cyrillic and general punctuation; marks such as ✓ or ★ and
+// other scripts are drawn here.
 func mermaidOwnText(text string) bool {
 	for _, r := range text {
-		if r >= 0x2E80 {
+		if r > 0x52F && (r < 0x2000 || r > 0x206F) {
 			return true
 		}
 	}

@@ -105,6 +105,8 @@ func TestMermaidDiagramsDrawAnEditedBlockOnceItIsQuiet(t *testing.T) {
 	if !ok || id == shown {
 		t.Fatalf("after the quiet wait the block shows %d (ok %v), want a new picture", id, ok)
 	}
+	// The replaced picture is dropped as the next layout starts.
+	ask("flowchart LR\n  A --> B\n  B --> C\n")
 	if len(diagrams.diagrams) != 1 {
 		t.Fatalf("%d diagrams cached: only the last keystroke's source should have been drawn, and the picture it replaced dropped", len(diagrams.diagrams))
 	}
@@ -129,7 +131,8 @@ func TestMermaidEdited(t *testing.T) {
 }
 
 func TestMermaidOwnText(t *testing.T) {
-	if mermaidOwnText(`<text x="1">Initialize configuration</text>`) || !mermaidOwnText(`<text x="1">初始化</text>`) {
+	if mermaidOwnText(`<text x="1">Initialize configuration – Größe</text>`) || !mermaidOwnText(`<text x="1">初始化</text>`) ||
+		!mermaidOwnText(`<text x="1">✓ passed</text>`) || !mermaidOwnText(`<text x="1">สวัสดี</text>`) {
 		t.Fatal("label font choice")
 	}
 }
