@@ -26,7 +26,7 @@ func TestMermaidFencesFindOnlyMermaidBlocks(t *testing.T) {
 }
 
 func TestRenderMermaidBitmap(t *testing.T) {
-	bitmap, err := renderMermaidBitmap("flowchart LR\n  E[eino<br/>稳定] --> P[大型产品底座]\n", true)
+	bitmap, err := renderMermaidBitmap("flowchart LR\n  E[eino<br/>稳定] --> P[大型产品底座]\n", true, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,14 @@ func TestRenderMermaidBitmap(t *testing.T) {
 	if opaque == 0 || opaque == len(bitmap.Pix)/4 {
 		t.Fatalf("%d of %d pixels drawn: want a transparent background with shapes on it", opaque, len(bitmap.Pix)/4)
 	}
-	if _, err := renderMermaidBitmap("not a diagram at all", false); err == nil {
+	sharp, err := renderMermaidBitmap("flowchart LR\n  E[eino<br/>稳定] --> P[大型产品底座]\n", true, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dw, dh := sharp.Width-2*bitmap.Width, sharp.Height-2*bitmap.Height; dw < -2 || dw > 2 || dh < -2 || dh > 2 {
+		t.Fatalf("at scale 2 the bitmap is %dx%d, want about twice %dx%d", sharp.Width, sharp.Height, bitmap.Width, bitmap.Height)
+	}
+	if _, err := renderMermaidBitmap("not a diagram at all", false, 1); err == nil {
 		t.Fatal("garbage rendered without an error")
 	}
 }

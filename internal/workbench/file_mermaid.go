@@ -50,6 +50,9 @@ type mermaidDiagram struct {
 	pending bool
 	failed  bool
 	bitmap  gfx.Bitmap
+	// scale is the bitmap's pixels per logical pixel: the display scale it was
+	// drawn for, so it is sharp on a high-density screen.
+	scale float32
 }
 
 // mermaidFence is a fenced ```mermaid block of a Markdown source: the bytes
@@ -138,6 +141,11 @@ func (d *fileDocument) mermaidPreviewSource(source string) string {
 	}
 	dark := themeIsDark(d.owner.Theme())
 	m := &d.markdown
+	scale := m.pixelScale
+	if scale <= 0 {
+		scale = d.owner.pixelScale
+	}
+	scale = mermaidScale(scale)
 	if m.diagrams == nil {
 		m.diagrams = map[string]*mermaidDiagram{}
 	}
@@ -147,7 +155,7 @@ func (d *fileDocument) mermaidPreviewSource(source string) string {
 		if strings.TrimSpace(fence.code) == "" || len(fence.code) > mermaidMaxSource {
 			continue
 		}
-		key := mermaidKey(fence.code, dark)
+		key := mermaidKey(fence.code, dark, scale)
 		diagram := m.diagrams[key]
 		if diagram == nil {
 			if len(m.diagrams) >= mermaidCacheLimit {
@@ -159,7 +167,7 @@ func (d *fileDocument) mermaidPreviewSource(source string) string {
 			}
 			diagram = &mermaidDiagram{pending: true}
 			m.diagrams[key] = diagram
-			d.renderMermaid(key, fence.code, dark)
+			d.renderMermaid(key, fence.code, dark, scale)
 		}
 		if diagram.pending || diagram.failed {
 			continue
@@ -184,6 +192,52 @@ func (d *fileDocument) mermaidImageHook() func(string) (gfx.Bitmap, bool) {
 	return d.markdown.image
 }
 
+// mermaidImageScaleHook returns the preview's image scale hook, made once per
+// document like the image hook.
+func (d *fileDocument) mermaidImageScaleHook() func(string) float32 {
+	if d.markdown.imageScale == nil {
+		d.markdown.imageScale = d.mermaidImageScale
+	}
+	return d.markdown.imageScale
+}
+
+// mermaidImageScale says how many pixels a rendered diagram has per logical
+// pixel, so the preview lays a diagram drawn for a 150% screen out at its
+// logical size.
+func (d *fileDocument) mermaidImageScale(destination string) float32 {
+	key, ok := strings.CutPrefix(destination, mermaidSchemePrefix)
+	if !ok {
+		return 0
+	}
+	if diagram := d.markdown.diagrams[key]; diagram != nil && !diagram.pending && !diagram.failed {
+		return diagram.scale
+	}
+	return 0
+}
+
+// noteMermaidScale records the display scale the preview was painted at. A
+// change, as when the window moves to a screen of another density, lays the
+// preview out again, which renders the diagrams for the new scale.
+func (d *fileDocument) noteMermaidScale(canvas *gfx.Canvas) {
+	m := &d.markdown
+	scale := canvas.PixelScale()
+	if scale <= 0 || scale == m.pixelScale {
+		return
+	}
+	m.pixelScale = scale
+	if len(m.diagrams) > 0 {
+		d.invalidateWindows()
+	}
+}
+
+// mermaidScale bounds a display scale to what a diagram is drawn at.
+func mermaidScale(scale float32) float32 {
+	if scale <= 0 {
+		return 1
+	}
+	return min(max(scale, 1), 4)
+}
+
 // mermaidImage answers the preview's image hook for the diagrams this document
 // rendered.
 func (d *fileDocument) mermaidImage(destination string) (gfx.Bitmap, bool) {
@@ -200,10 +254,10 @@ func (d *fileDocument) mermaidImage(destination string) (gfx.Bitmap, bool) {
 
 // renderMermaid renders one block off the window thread and hands the result
 // back to it, which lays the preview out again.
-func (d *fileDocument) renderMermaid(key, code string, dark bool) {
+func (d *fileDocument) renderMermaid(key, code string, dark bool, scale float32) {
 	owner := d.owner
 	go func() {
-		bitmap, err := renderMermaidBitmap(code, dark)
+		bitmap, err := renderMermaidBitmap(code, dark, scale)
 		owner.aiPostWithInvalidator(func(*State) {
 			diagram := d.markdown.diagrams[key]
 			if diagram == nil {
@@ -212,19 +266,20 @@ func (d *fileDocument) renderMermaid(key, code string, dark bool) {
 			diagram.pending = false
 			diagram.failed = err != nil
 			diagram.bitmap = bitmap
+			diagram.scale = scale
 			d.markdown.view.Relayout()
 			d.invalidateWindows()
 		}, nil)
 	}()
 }
 
-func mermaidKey(code string, dark bool) string {
+func mermaidKey(code string, dark bool, scale float32) string {
 	sum := sha256.Sum256([]byte(code))
 	theme := "l"
 	if dark {
 		theme = "d"
 	}
-	return theme + hex.EncodeToString(sum[:12])
+	return theme + strconv.FormatFloat(float64(scale), 'g', 4, 32) + "-" + hex.EncodeToString(sum[:12])
 }
 
 // themeIsDark reports whether the theme's page is dark.
@@ -237,7 +292,7 @@ func themeIsDark(theme gfx.Theme) bool {
 // go-mermaid lays the diagram out and draws its shapes; the labels are drawn
 // here so that a character its embedded Latin font lacks, Chinese for one,
 // comes from a system font.
-func renderMermaidBitmap(code string, dark bool) (bitmap gfx.Bitmap, err error) {
+func renderMermaidBitmap(code string, dark bool, scale float32) (bitmap gfx.Bitmap, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("mermaid: %v", r)
@@ -251,7 +306,14 @@ func renderMermaidBitmap(code string, dark bool) (bitmap gfx.Bitmap, err error) 
 	if err != nil {
 		return gfx.Bitmap{}, err
 	}
-	shapes, err := raster.RasterizeSVG(mermaidTextRe.ReplaceAll(svg, nil), 1)
+	if m := mermaidRootSizeRe.FindSubmatch(svg); m != nil {
+		w, _ := strconv.ParseFloat(string(m[1]), 64)
+		h, _ := strconv.ParseFloat(string(m[2]), 64)
+		if w*h*float64(scale)*float64(scale) > mermaidMaxPixels {
+			return gfx.Bitmap{}, fmt.Errorf("mermaid: %.0fx%.0f at %gx is too large", w, h, scale)
+		}
+	}
+	shapes, err := raster.RasterizeSVG(mermaidTextRe.ReplaceAll(svg, nil), float64(scale))
 	if err != nil {
 		return gfx.Bitmap{}, err
 	}
@@ -265,7 +327,7 @@ func renderMermaidBitmap(code string, dark bool) (bitmap gfx.Bitmap, err error) 
 	}
 	img := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
 	draw.Draw(img, img.Bounds(), decoded, bounds.Min, draw.Src)
-	drawMermaidLabels(img, string(svg))
+	drawMermaidLabels(img, string(svg), float64(scale))
 	pix := img.Pix
 	for i := 0; i+3 < len(pix); i += 4 {
 		pix[i], pix[i+2] = pix[i+2], pix[i]
@@ -280,13 +342,15 @@ var (
 	mermaidAttrRe  = regexp.MustCompile(`([\w-]+)="([^"]*)"`)
 	mermaidGroupRe = regexp.MustCompile(`<g transform="translate\(([0-9.-]+),([0-9.-]+)\)">`)
 	mermaidSizeRe  = regexp.MustCompile(`<svg\b[^>]*\bfont-size="([0-9.]+)"`)
-	mermaidTagRe   = regexp.MustCompile(`<[^>]*>`)
+	// mermaidRootSizeRe reads the root element's width and height.
+	mermaidRootSizeRe = regexp.MustCompile(`<svg\b[^>]*\bwidth="([0-9.]+)"[^>]*\bheight="([0-9.]+)"`)
+	mermaidTagRe      = regexp.MustCompile(`<[^>]*>`)
 )
 
 // drawMermaidLabels draws the SVG's text elements over the rasterized shapes.
 // Text after the content group's translate is moved by it, as go-mermaid's own
 // rasterizer does.
-func drawMermaidLabels(img *image.RGBA, svg string) {
+func drawMermaidLabels(img *image.RGBA, svg string, scale float64) {
 	fonts := mermaidLabelFonts()
 	if fonts.latin == nil {
 		return
@@ -315,7 +379,7 @@ func drawMermaidLabels(img *image.RGBA, svg string) {
 		if v, err := strconv.ParseFloat(strings.TrimSuffix(attrs["font-size"], "px"), 64); err == nil && v > 0 {
 			size = v
 		}
-		label := mermaidLabel{fill: mermaidColor(attrs["fill"]), anchor: attrs["text-anchor"], size: size, bold: attrs["font-weight"] == "bold"}
+		label := mermaidLabel{fill: mermaidColor(attrs["fill"]), anchor: attrs["text-anchor"], size: size, bold: attrs["font-weight"] == "bold", scale: scale}
 		dy := mermaidNumber(attrs["dy"], 0)
 		spans := mermaidSpanRe.FindAllStringSubmatch(inner, -1)
 		if len(spans) == 0 {
@@ -337,17 +401,19 @@ type mermaidLabel struct {
 	anchor string
 	size   float64
 	bold   bool
+	scale  float64
 }
 
 func (l mermaidLabel) draw(img *image.RGBA, fonts mermaidFonts, text string, x, y float64) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
-	face := fonts.face(l.size)
+	face := fonts.face(l.size * l.scale)
 	if face == nil {
 		return
 	}
 	defer face.Close()
+	x, y = x*l.scale, y*l.scale
 	advance := float64(font.MeasureString(face, text)) / 64
 	switch l.anchor {
 	case "middle":
@@ -358,7 +424,7 @@ func (l mermaidLabel) draw(img *image.RGBA, fonts mermaidFonts, text string, x, 
 	drawer := &font.Drawer{Dst: img, Src: l.fill, Face: face, Dot: fixed.Point26_6{X: fixed.Int26_6(x * 64), Y: fixed.Int26_6(y * 64)}}
 	drawer.DrawString(text)
 	if l.bold {
-		drawer.Dot = fixed.Point26_6{X: fixed.Int26_6((x + 0.6) * 64), Y: fixed.Int26_6(y * 64)}
+		drawer.Dot = fixed.Point26_6{X: fixed.Int26_6((x + 0.6*l.scale) * 64), Y: fixed.Int26_6(y * 64)}
 		drawer.DrawString(text)
 	}
 }

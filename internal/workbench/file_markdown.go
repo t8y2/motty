@@ -60,6 +60,10 @@ type fileMarkdownState struct {
 	// theme.
 	diagrams map[string]*mermaidDiagram
 	image    func(string) (gfx.Bitmap, bool)
+	// imageScale is the hook that tells the preview a diagram's density, and
+	// pixelScale the display scale the preview was last painted at.
+	imageScale func(string) float32
+	pixelScale float32
 }
 
 func (d *fileDocument) hasMarkdownView() bool {
@@ -115,6 +119,7 @@ func (d *fileDocument) prepareMarkdown() {
 		CodeInset:  28,
 		Highlight:  highlightCode,
 		Image:      d.mermaidImageHook(),
+		ImageScale: d.mermaidImageScaleHook(),
 	}
 	look := components.MarkdownLookFor(d.owner.Theme())
 	look.Code = d.codeColors()
@@ -419,6 +424,7 @@ func (d *fileDocument) finishMarkdownPaint(canvas *gfx.Canvas) {
 		return
 	}
 	m := &d.markdown
+	d.noteMermaidScale(canvas)
 	scrollBounds := d.ui.markdownBox.Rect()
 	m.previewBounds = scrollBounds
 	for _, hit := range canvas.Hits() {
