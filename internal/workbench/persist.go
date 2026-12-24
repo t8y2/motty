@@ -311,11 +311,12 @@ type savedState struct {
 	// CommandCompletionMode is the completion mode as one value: "off", "list"
 	// (automatic) or "inline". It is absent in a file written before the modes
 	// were named; the two booleans are then read instead.
-	CommandCompletionMode string             `json:"command_completion_mode,omitempty"`
-	NoteSidebars          *savedNoteSidebars `json:"note_sidebars,omitempty"`
-	NoteView              savedNoteView      `json:"notes_view,omitempty"`
-	Notes                 []savedNote        `json:"notes,omitempty"`
-	NoteFolders           []savedNoteFolder  `json:"note_folders,omitempty"`
+	CommandCompletionMode string               `json:"command_completion_mode,omitempty"`
+	NoteSidebars          *savedNoteSidebars   `json:"note_sidebars,omitempty"`
+	AssistantPanel        *savedAssistantPanel `json:"assistant_panel,omitempty"`
+	NoteView              savedNoteView        `json:"notes_view,omitempty"`
+	Notes                 []savedNote          `json:"notes,omitempty"`
+	NoteFolders           []savedNoteFolder    `json:"note_folders,omitempty"`
 	// AutoLog is opt-in, local to this installation and separate from the session journal.
 	AutoLog autoLogSettings `json:"auto_output_log,omitzero"`
 	// SessionLogsOff stops the local session journal. Unset means capture is on;
@@ -998,6 +999,7 @@ func (state *State) snapshot() savedState {
 	state.saveProxyProfiles(&saved)
 	saved.NoteView = state.savedNotesView()
 	saved.NoteSidebars = state.savedNoteSidebars()
+	saved.AssistantPanel = state.savedAssistantPanel()
 	saved.Notes = append([]savedNote(nil), state.notes.list...)
 	saved.NoteFolders = append([]savedNoteFolder(nil), state.notes.folders...)
 	for index, entry := range state.snippets.list {
@@ -1417,6 +1419,7 @@ func (state *State) restore(saved savedState) {
 	state.restoreWorkspace(saved.Workspace)
 	state.restoreSFTPWorkspace(saved.SFTPWorkspace)
 	state.restoreNoteSidebars(saved.NoteSidebars, saved.NoteView.Panel)
+	state.restoreAssistantPanel(saved.AssistantPanel)
 	migratedPanels := state.migratePanelDocks(saved)
 	if state.mergedHosts || staleDefaults || migratedPanels || saved.Theme == "terminal" {
 		// What was folded into another host is still in the store, and so is the
@@ -2199,14 +2202,14 @@ func (state *State) restoreSessionHost(entry savedSession) (Host, bool) {
 		}
 		return host, true
 	}
-	if entry.Address == "" && entry.Protocol != "wsl" {
+	if entry.Address == "" && entry.Protocol != "wsl" && entry.Protocol != "local" {
 		return Host{}, false
 	}
 	if entry.Label == "" {
 		entry.Label = entry.Address
 	}
 	host := Host{Label: entry.Label, Address: entry.Address, User: entry.User, Port: entry.Port, System: sshconn.ParseRemoteSystem(entry.System)}
-	if !host.applyTransport(entry.savedTransport) || !validWSLEndpoint(host) {
+	if !host.applyTransport(entry.savedTransport) || !validLocalHostEndpoint(host) {
 		return Host{}, false
 	}
 	host.normalizeEndpoint()

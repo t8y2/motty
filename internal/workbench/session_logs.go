@@ -349,11 +349,15 @@ func (state *State) startSessionLog(session *Session, host Host) {
 		Port:      sessionLogPort(host),
 	}
 	switch {
-	case host.ID == localHostID:
+	case host.ID == localHostID || host.isLocalShell():
 		record.TargetKind = sessionlog.TargetLocal
 		record.Port = 0
-		if host.localShell != "" {
-			record.ShellName = sessionLogText(filepath.Base(host.localShell))
+		shell := host.localShell
+		if shell == "" {
+			shell = host.Address
+		}
+		if shell != "" {
+			record.ShellName = sessionLogText(filepath.Base(shell))
 		}
 	case session.shared || session.containerCommand != "":
 		record.TargetKind = sessionlog.TargetShared

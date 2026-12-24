@@ -38,6 +38,7 @@ const (
 	protocolVNC
 	protocolRDP
 	protocolWSL
+	protocolLocal
 	protocolADB
 	protocolWeb
 	protocolSPICE
@@ -98,7 +99,9 @@ func (host Host) probesDisabled() bool { return host.interactiveOnly() || host.P
 
 func (host Host) isWSL() bool { return host.Protocol == protocolWSL }
 
-func (host Host) isLocal() bool { return host.ID == localHostID || host.isWSL() }
+func (host Host) isLocal() bool {
+	return host.ID == localHostID || host.isWSL() || host.Protocol == protocolLocal
+}
 
 // mosh reports whether this SSH host's interactive terminal runs over mosh.
 // The SSH connection is used only for the bootstrap; the session has no SSH
@@ -151,7 +154,7 @@ func (host Host) defaultPort() uint16 {
 		return defaultRDPPort
 	case protocolSPICE:
 		return defaultSPICEPort
-	case protocolWSL, protocolADB, protocolWeb:
+	case protocolWSL, protocolLocal, protocolADB, protocolWeb:
 		return 0
 	}
 	return defaultPort
@@ -262,6 +265,9 @@ type savedTransport struct {
 	AutoMirror    bool              `json:"auto_mirror,omitempty"` // adb: open scrcpy when the host connects
 	WSLDirectory  string            `json:"wsl_directory,omitempty"`
 	WSLNoGUI      bool              `json:"wsl_no_gui,omitempty"`
+	// LocalDirectory is the startup folder of a local shell host, on this
+	// computer's own filesystem.
+	LocalDirectory string `json:"local_directory,omitempty"`
 	// Terminal is "mosh" or "et" for an SSH host whose interactive session runs
 	// over mosh or Eternal Terminal. Empty is SSH, and a file without it
 	// describes the host as before.
@@ -484,6 +490,9 @@ func (host Host) transport() savedTransport {
 	case protocolWSL:
 		return savedTransport{Protocol: "wsl", WSLDirectory: host.WSLDirectory, WSLNoGUI: host.WSLNoGUI,
 			LoginCommand: host.LoginCommand, NoHistory: host.NoHistory, AutoRecord: host.AutoRecord}
+	case protocolLocal:
+		return savedTransport{Protocol: "local", LocalDirectory: host.LocalDirectory,
+			LoginCommand: host.LoginCommand, NoHistory: host.NoHistory, AutoRecord: host.AutoRecord}
 	case protocolADB:
 		return savedTransport{Protocol: "adb", AutoMirror: host.AutoMirror}
 	case protocolWeb:
@@ -673,6 +682,11 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.WSLDirectory, host.WSLNoGUI = transport.WSLDirectory, transport.WSLNoGUI
 		host.LoginCommand, host.NoHistory, host.AutoRecord = transport.LoginCommand, transport.NoHistory, transport.AutoRecord
 		return validWSLDirectory(host.WSLDirectory) && validSingleLineCommand(host.LoginCommand)
+	case "local":
+		host.Protocol = protocolLocal
+		host.LocalDirectory = strings.TrimSpace(transport.LocalDirectory)
+		host.LoginCommand, host.NoHistory, host.AutoRecord = transport.LoginCommand, transport.NoHistory, transport.AutoRecord
+		return validLocalHostDirectory(host.LocalDirectory) && validSingleLineCommand(host.LoginCommand)
 	case "adb":
 		host.Protocol, host.AutoMirror = protocolADB, transport.AutoMirror
 		_, valid := adb.NormalizeSelector(host.Address)
@@ -726,6 +740,9 @@ func validEndpoint(protocol hostProtocol, address string) bool {
 		_, valid := localshell.WSLDistro(localshell.WSLShell(address))
 		return address == "" || valid
 	}
+	if protocol == protocolLocal {
+		return validLocalHostProgram(address)
+	}
 	if protocol != protocolSerial {
 		return validHost(address)
 	}
@@ -765,6 +782,11 @@ func validWebURL(raw string) bool {
 func sameEndpoint(a Host, b Host) bool {
 	if a.isWSL() && b.isWSL() {
 		return strings.EqualFold(a.Address, b.Address) && a.User == b.User
+	}
+	if a.isLocalShell() && b.isLocalShell() {
+		return localStartupKey(a.Address) == localStartupKey(b.Address) &&
+			localStartupKey(a.LocalDirectory) == localStartupKey(b.LocalDirectory) &&
+			a.LoginCommand == b.LoginCommand
 	}
 	if a.Protocol == protocolFTP && a.FTPMode != b.FTPMode {
 		return false
@@ -978,6 +1000,8 @@ func hostTarget(host Host) string {
 			return "WSL"
 		}
 		return host.Address
+	case protocolLocal:
+		return host.Address
 	case protocolVNC:
 		target := "vnc://" + host.Address
 		if host.ViaSSH {
@@ -1058,6 +1082,13 @@ func (host *Host) normalizeEndpoint() {
 	}
 	if host.isWSL() {
 		host.Port, host.System = 0, wslHostSystem(host.Address)
+		host.Credential, host.Proxy, host.ProxyProfile, host.ProxyBypass = "", nil, "", ""
+		host.Encoding, host.IdleKeepAlive, host.IdleInput, host.IdleInputCustom = "", 0, idleInputProtocolDefault, ""
+		return
+	}
+	if host.Protocol == protocolLocal {
+		host.Address, host.LocalDirectory = strings.TrimSpace(host.Address), strings.TrimSpace(host.LocalDirectory)
+		host.User, host.Port, host.System = "", 0, localSystem()
 		host.Credential, host.Proxy, host.ProxyProfile, host.ProxyBypass = "", nil, "", ""
 		host.Encoding, host.IdleKeepAlive, host.IdleInput, host.IdleInputCustom = "", 0, idleInputProtocolDefault, ""
 		return

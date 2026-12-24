@@ -11,7 +11,7 @@ import (
 
 // hasTerminalSource reports whether a session identifies a terminal, including default WSL.
 func hasTerminalSource(session *Session) bool {
-	return session != nil && session.term != nil && (session.host.Address != "" || session.host.isWSL())
+	return session != nil && session.term != nil && (session.host.Address != "" || session.host.isWSL() || session.host.isLocalShell())
 }
 
 // duplicateTerminal 在新标签页中复制聚焦的终端。

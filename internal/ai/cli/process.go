@@ -84,6 +84,19 @@ func (w *boundedWriter) Write(b []byte) (int, error) {
 	}
 	return n, nil
 }
+
+// loginRequired reports whether a failed CLI's stderr says it needs a login.
+// The output is used only to categorize; it is never echoed.
+func loginRequired(stderr []byte) bool {
+	lower := strings.ToLower(string(stderr))
+	for _, hint := range []string{"not logged", "not authenticated", "authentication required", "authentication failed", "not signed in", "please sign in", "please log in", "please login"} {
+		if strings.Contains(lower, hint) {
+			return true
+		}
+	}
+	return false
+}
+
 func runCommand(ctx context.Context, spec command, stdout io.Writer) ([]byte, error) {
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -102,8 +115,7 @@ func runCommand(ctx context.Context, spec command, stdout io.Writer) ([]byte, er
 	}
 	if err != nil {
 		// Use output only to categorize; never echo raw auth/provider output.
-		lower := strings.ToLower(string(stderr.data))
-		if strings.Contains(lower, "not logged") || strings.Contains(lower, "not authenticated") || strings.Contains(lower, "authentication required") || strings.Contains(lower, "authentication failed") || strings.Contains(lower, "not signed in") || strings.Contains(lower, "please sign in") || strings.Contains(lower, "please log in") || strings.Contains(lower, "please login") {
+		if loginRequired(stderr.data) {
 			return nil, errors.New("cli: login_required")
 		}
 		var missing *exec.Error

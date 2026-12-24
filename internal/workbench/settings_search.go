@@ -796,7 +796,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		// page: the result says what the row is for, and opens it by a name of
 		// its own. The words of its buttons find it too.
 		actions := ai.CLIAuthLogin + " " + ai.CLIAuthRecheck
-		if provider.Kind == store.KindCodexCLI {
+		if cliHasDeviceLogin(provider.Kind) {
 			actions += " " + ai.CLIAuthDevice
 		}
 		add(settingsEntry{category: settingsAssistant, label: ai.CLIAuthTitle + " · " + provider.Name, search: provider.Name + " " + actions,

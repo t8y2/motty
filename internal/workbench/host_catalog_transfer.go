@@ -691,7 +691,7 @@ func (state *State) hostFromCatalogEntry(entry savedHost) (Host, bool) {
 	host.Notes = normalizeHostNotes(entry.Notes)
 	host.Color = color
 	host.Address, host.User, host.Port, host.System = entry.Address, entry.User, entry.Port, sshconn.ParseRemoteSystem(entry.System)
-	if !validWSLEndpoint(host) {
+	if !validLocalHostEndpoint(host) {
 		return Host{}, false
 	}
 	host.normalizeEndpoint()

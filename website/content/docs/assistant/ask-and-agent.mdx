@@ -10,10 +10,11 @@ settings file.
 
 ### Local CLI providers
 
-Choose **Claude Code CLI**, **Codex CLI**, **OpenCode CLI**, **Pi CLI**, **Qoder CLI**, **CodeBuddy CLI**, or **Antigravity CLI** to use
+Choose **Claude Code CLI**, **Codex CLI**, **OpenCode CLI**, **Pi CLI**, **Qoder CLI**, **CodeBuddy CLI**, **Antigravity CLI**, **Kiro CLI**, or **OMP CLI** (oh-my-pi) to use
 an already installed local agent. Leave the executable path empty to discover its command,
 or enter the path to the executable (spaces are supported; shell commands and
-extra arguments are not). Executable paths are local to each computer and are
+extra arguments are not). On Windows, OMP runs from an `omp.exe` build; the npm
+`omp.cmd` launcher is not supported. Executable paths are local to each computer and are
 not copied by configuration sync. Other provider settings and models still sync.
 
 Opening the form or changing the CLI type fills the path field with the discovered
@@ -27,10 +28,12 @@ the provider. Select a model in the conversation or use **Refresh models** in
 settings to check for changes. For any CLI provider, select **CLI default
 model** to follow its configuration, or manually add a model ID.
 
-Claude Code, CodeBuddy, OpenCode, Pi, Qoder and Antigravity also read their model catalogs dynamically from
+Claude Code, CodeBuddy, OpenCode, Pi, Qoder, Antigravity, Kiro and OMP also read their model catalogs dynamically from
 the installed CLI. Opening settings, selecting an enabled CLI provider or saving
 its configuration refreshes the catalog in the background; **Refresh models** is
 also available. Discovery sends no prompt and starts no inference or login.
+Kiro lists models non-interactively, so an expired login fails the refresh
+instead of starting a device-code flow.
 When discovery is unsupported or fails, saved models are kept and default/manual
 entry remains available. A complete refresh also keeps the model explicitly chosen
 for the current conversation, even if it is no longer listed.
@@ -60,10 +63,12 @@ Sign in opens a dedicated **sensitive local terminal**, not an SSH session:
 | Pi | `pi` | Opens Pi's own interface; run `/login` to choose a provider and its browser/key flow. |
 | CodeBuddy | `codebuddy` | Opens CodeBuddy's own interface; run `/login` to sign in. |
 | Antigravity | `agy login` | Official browser authorization and CLI code fallback. |
+| Kiro | `kiro-cli login` | Official browser authorization, or an explicit device-code login. |
+| OMP | `omp login` | Choose a provider, then its browser or key flow. |
 
 Complete the CLI prompts, close the login terminal, and manually retry your
 question. Authentication is rechecked where the CLI supplies reliable status;
-OpenCode, Pi, CodeBuddy and custom/environment-key configurations may remain **unknown**.
+OpenCode, Pi, OMP, CodeBuddy and custom/environment-key configurations may remain **unknown**.
 Unknown does not block sending a request. A provider/model permission or network
 error is not automatically treated as a signed-out account.
 
@@ -75,7 +80,9 @@ private agent directory that links the existing login and provider definitions
 for its duration and is removed afterwards. Antigravity keeps settings, MCP
 servers, plugins, hooks, skills and rules under one Gemini directory, so each
 request runs from a private Gemini directory that shares the existing login and
-model selection for its duration and is removed afterwards. Cancel/Escape,
+model selection for its duration and is removed afterwards. Kiro saves every
+session in its own history, so Motty deletes the request's session when it ends. OMP keeps the request's
+session in the private working directory, which is removed afterwards. Cancel/Escape,
 a 15-minute timeout, provider removal, or window close stops the owned login
 process without logging you out or closing your browser. Original AI requests
 and terminal actions are never automatically resumed after login.
@@ -89,7 +96,15 @@ SFTP operations still go through Motty's normal approval gate. Pi runs with its
 built-in tools, third-party extensions, skills, context files and user-level MCP servers
 disabled, and its private agent directory lists Motty's endpoint as the only
 server. Antigravity runs with a private Gemini directory whose only MCP server
-is Motty's and a custom agent that exposes no built-in tools. Unsupported
+is Motty's and a custom agent that exposes no built-in tools. Kiro runs as an ACP
+agent in a private directory whose private agent offers only Motty's endpoint,
+without user or workspace MCP servers, steering or hooks; any other tool
+permission it asks for is refused, and the run fails if the private agent is not
+in effect. OMP runs as an ACP agent with its built-in tools, other MCP servers,
+LSP, extensions, skills, rules and context files switched off, and Motty's
+endpoint as its session's only server; any permission it asks for is refused.
+A Kiro or OMP run stops before the prompt is sent if the CLI never lists Motty's
+tools. Unsupported
 isolation controls cause a clear failure rather than a weaker fallback. Installed
 CLI executables remain trusted software, not hostile programs sandboxed by Motty.
 

@@ -270,6 +270,7 @@ func TestSelectedHostsDoesNotSilentlyDropNonSSHHosts(t *testing.T) {
 
 func fillNewHost(state *State, label, address, user, password string) {
 	state.Click(hitAddHost)
+	chooseNewHostType(state, connectionSSH)
 	typeInto(state, hitDialogLabel, label)
 	typeInto(state, hitDialogAddress, address)
 	typeInto(state, hitDialogUser, user)
@@ -531,22 +532,29 @@ func TestSwitchingToSSHWithAdvancedOpenDoesNotPaintStaleBoxes(t *testing.T) {
 	state.editor.setProtocol(protocolSSH)
 	state.editor.terminal = terminalMosh
 	state.editor.advancedOpen = true
-	size := gfx.Size{Width: 900, Height: 600}
-	canvas, _ := paintAt(state, size)
+	size := gfx.Size{Width: 900, Height: 1200}
+	paintAt(state, size)
 
-	sshChoice := gfx.ID{}
-	for _, hit := range canvas.Hits() {
-		if hit.Label == "SSH" && hit.Role == gfx.RoleRadio {
-			sshChoice = hit.ID
-			break
-		}
+	// The connection-type entry opens the chooser; choosing SSH switches the
+	// mosh session back to SSH while Advanced is open.
+	driver := modalEventDriverSize(t, state, int(size.Width), int(size.Height))
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
 	}
-	if sshChoice.IsZero() {
-		t.Fatal("no SSH choice hit")
+	clickPaintedHit(t, driver, hitDialogConnectionType)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
 	}
-	clickInEventPass(t, state, size, sshChoice)
+	clickPaintedHit(t, driver, hitHostTypeChoice.At(int(connectionSSH)))
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
 	if state.editor.terminal != terminalSSH {
 		t.Fatalf("terminal = %v, want terminalSSH", state.editor.terminal)
+	}
+	canvas, texts := paintAt(state, size)
+	if _, ok := hitByID(canvas, hitDialogForwardX11); !ok || !contains(texts, state.messages.Tools.AdvancedSession) {
+		t.Fatal("the SSH advanced rows were not painted after changing type")
 	}
 }
 

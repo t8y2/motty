@@ -356,6 +356,7 @@ type ToolsMessages struct {
 	RightClickPasteDescription      string
 	MiddleClickPasteRow             string
 	MiddleClickPasteDescription     string
+	RightPasteShiftHint             string // shown under the row while right-click pastes
 	CtrlVPasteRow                   string
 	CtrlVPasteDescription           string
 	InputClickRow                   string
@@ -606,6 +607,7 @@ type ToolsMessages struct {
 	FTPPlaintext           string
 	ProtocolADB            string
 	ProtocolWeb            string
+	ProtocolLocal          string
 	ProtocolMosh           string
 	MoshHint               string
 	ErrMoshEncoding        string
@@ -850,6 +852,7 @@ type ToolsMessages struct {
 	LocalFiles                      string
 	SendToServer                    string
 	DownloadHere                    string
+	DownloadTo                      string
 	XYMenu                          string
 	XYTitle                         string
 	XYDescription                   string

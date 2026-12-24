@@ -24,7 +24,7 @@ func init() {
 		hitSnippetMenuSend, hitSnippetMenuUp, hitSnippetMenuDown, hitSnippetMenuEdit, hitSnippetMenuDelete, hitWorkspaceTemplateMenuEdit, hitWorkspaceTemplateMenuDelete,
 		hitToolbarDockTop, hitToolbarDockSideTop, hitToolbarDockSideBottom, hitToolbarDockLeftTop, hitToolbarDockLeftBottom, hitToolbarDockBottom, hitToolbarDockBottomRight, hitToolbarDockHide, hitToolbarDockCustomize, hitToolbarDockReset,
 		hitTabMenuRename, hitTabMenuDuplicate, hitTabMenuDuplicateTerminal, hitTabMenuLocateHost, hitTabMenuEditHost, hitTabMenuNewWindow, hitTabMenuCopyHost, hitTabMenuCopyAddress, hitTabMenuCopyName, hitTabMenuCopyInfo, hitTabMenuCopyPassword, hitTabMenuBrowserClose, hitTabMenuBrowserOpen, hitTabMenuFit, hitTabMenuActual, hitTabMenuCtrlAltDel, hitTabMenuLogin, hitTabMenuReadOnly, hitTabMenuCapture, hitTabMenuHideBars, hitTabMenuFullscreen, hitTabMenuLatency, hitTabMenuClose, hitTabMenuCloseOthers, hitTabMenuReconnect, hitTabMenuRestart, hitTabMenuDisconnect, hitTabMenuReconnectAll, hitTabMenuDisconnectAll, hitTabMenuSaveWorkspace, hitTabMenuLock, hitTabMenuCloseRight,
-		hitSFTPMenuOpen, hitSFTPMenuExecute, hitSFTPMenuDownload, hitSFTPMenuDownloadHere, hitSFTPMenuSend, hitSFTPMenuInsertPath, hitSFTPMenuEdit, hitSFTPMenuReveal, hitSFTPMenuOpenFolder, hitSFTPMenuRename, hitSFTPMenuMove, hitSFTPMenuChmod, hitSFTPMenuChown, hitSFTPMenuExtract, hitSFTPMenuCompress, hitSFTPMenuDelete, hitSFTPMenuSudo, hitSFTPMenuCopyFiles, hitSFTPMenuCutFiles, hitSFTPMenuPasteFiles, hitSFTPMenuLocateTerminal, hitSFTPMenuRefresh, hitSFTPMenuAskAI,
+		hitSFTPMenuOpen, hitSFTPMenuExecute, hitSFTPMenuDownload, hitSFTPMenuDownloadTo, hitSFTPMenuSend, hitSFTPMenuInsertPath, hitSFTPMenuEdit, hitSFTPMenuReveal, hitSFTPMenuOpenFolder, hitSFTPMenuRename, hitSFTPMenuMove, hitSFTPMenuChmod, hitSFTPMenuChown, hitSFTPMenuExtract, hitSFTPMenuCompress, hitSFTPMenuDelete, hitSFTPMenuSudo, hitSFTPMenuCopyFiles, hitSFTPMenuCutFiles, hitSFTPMenuPasteFiles, hitSFTPMenuLocateTerminal, hitSFTPMenuRefresh, hitSFTPMenuAskAI,
 		hitAIMenuCopy, hitAIMenuCopyCode, hitAIMenuCopyMessage, hitAIMenuAdd, hitAIMenuAsk, hitAIMenuSelectAll,
 	} {
 		menuRowIDs[id] = true
@@ -314,9 +314,13 @@ func menuLabelOf(state *State, id gfx.ID) string {
 	case hitSFTPMenuExecute:
 		return m.SFTPExecute
 	case hitSFTPMenuDownload:
+		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil &&
+			state.sftpDefaultLocalDownloadDirectory(session.files) != "" {
+			return t.DownloadHere
+		}
 		return m.SFTPDownload
-	case hitSFTPMenuDownloadHere:
-		return t.DownloadHere
+	case hitSFTPMenuDownloadTo:
+		return t.DownloadTo
 	case hitSFTPMenuSend:
 		return t.SendToServer
 	case hitSFTPMenuInsertPath:

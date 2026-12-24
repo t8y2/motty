@@ -336,9 +336,9 @@ func (state *State) applyHostsPanelBatchEdit(ids []uint32, form *formDialog) str
 
 func incompatibleBatchHostField(host Host, form *formDialog) int {
 	switch {
-	case form.selectedFields[batchUser] && (host.Protocol == protocolSerial || host.Protocol == protocolWeb || host.Protocol == protocolSPICE):
+	case form.selectedFields[batchUser] && (host.Protocol == protocolSerial || host.Protocol == protocolWeb || host.Protocol == protocolSPICE || host.Protocol == protocolLocal):
 		return batchUser
-	case form.selectedFields[batchPort] && (host.Protocol == protocolSerial || host.Protocol == protocolWSL || host.Protocol == protocolWeb):
+	case form.selectedFields[batchPort] && (host.Protocol == protocolSerial || host.Protocol == protocolWSL || host.Protocol == protocolWeb || host.Protocol == protocolLocal):
 		return batchPort
 	case form.selectedFields[batchCredential] && !(host.isSSH() && host.Auth.usesPassword() || host.Protocol == protocolFTP || host.Protocol == protocolTelnet || host.Protocol.isDesktop()):
 		return batchCredential

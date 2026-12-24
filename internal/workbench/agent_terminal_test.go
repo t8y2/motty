@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +87,12 @@ func TestListHostsIncludesAndFiltersByGroup(t *testing.T) {
 	prod := call(ctx, tools.NameListHosts, []byte(`{"group":"prod"}`))
 	if prod.IsError || !strings.Contains(prod.Text, "host_web") || strings.Contains(prod.Text, "host_root") || strings.Contains(prod.Text, "host_eu") {
 		t.Fatalf("unexpected prod group output: %+v", prod)
+	}
+
+	sessions := call(ctx, tools.NameListSessions, []byte(`{}`))
+	if sessions.IsError || !strings.Contains(sessions.Text, `host_id="host_web" host_name="web" host_group="prod/web" saved_host=true`) ||
+		!strings.Contains(sessions.Text, `host_id="host_root" host_name="root" host_group="" saved_host=true`) {
+		t.Fatalf("list_sessions disagrees with list_hosts: %s", sessions.Text)
 	}
 }
 
@@ -231,6 +239,126 @@ func TestAgentSudo(t *testing.T) {
 	}
 	if !call(ctx, tools.NameTerminalSudoExec, []byte(`{"command":"id"}`)).Denied {
 		t.Fatal("sudo survived downgrade")
+	}
+}
+
+type deniedAgentKeystore struct{ vault.Keystore }
+
+func (deniedAgentKeystore) LoadIfUnlocked(string, string) ([]byte, error) {
+	return nil, vault.ErrKeystoreDenied
+}
+
+func TestAgentVaultFailureIsNotAMissingPassword(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(*agentWorld)
+		want    string
+	}{
+		{"denied", func(w *agentWorld) { w.options.Keystore = deniedAgentKeystore{w.keys} }, vault.ErrKeystoreDenied.Error()},
+		{"unavailable", func(w *agentWorld) { w.keys.unavailable = true }, vault.ErrUnavailable.Error()},
+		{"key missing", func(w *agentWorld) { w.keys.items = nil }, vault.ErrKeyLost.Error()},
+		{"locked", func(w *agentWorld) { w.keys.locked = true }, "unlock them in Motty"},
+		{"empty", func(w *agentWorld) { w.options.VaultPath += ".absent" }, "no password is saved"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			world := newAgentWorld(t)
+			tc.prepare(world)
+			_, call := testAgentDispatch(t, world)
+			loads := world.keys.loadCount()
+			result := call(context.Background(), tools.NameTerminalExec, []byte(`{"command":"echo hello"}`))
+			if !result.IsError || !strings.Contains(result.Text, tc.want) || world.keys.loadCount() != loads {
+				t.Fatalf("want %q without an unlock prompt, got %s", tc.want, result.Text)
+			}
+			if tc.name != "empty" && strings.Contains(result.Text, "no password is saved") {
+				t.Fatal(result.Text)
+			}
+		})
+	}
+}
+
+func TestAgentReloadPinsHostIDs(t *testing.T) {
+	world := newAgentWorld(t)
+	world.options.HostSelectors = []string{"host_web"}
+	world.options.Reload = AgentReload{Resume: "2025-03-26"}
+	world.catalog.hosts[0].Label = "renamed"
+	other := world.catalog.hosts[0]
+	other.CatalogID, other.Label = "host_new", "web"
+	world.catalog.hosts = append(world.catalog.hosts, other)
+	world.catalog.agentHosts[other.CatalogID] = true
+	for _, open := range []bool{true, false} {
+		world.catalog.agentHosts["host_web"] = open
+		b := world.backend()
+		if err := b.limitToHosts(world.options.HostSelectors); err != nil {
+			t.Fatal(err)
+		}
+		got := b.currentHosts()
+		if open && (len(got) != 1 || got[0].CatalogID != "host_web") || !open && len(got) != 0 {
+			t.Fatalf("initial host allowed=%t, got %+v", open, got)
+		}
+	}
+	world.catalog.hosts = []Host{other}
+	world.catalog.hosts[0].Label = "host_web"
+	b := world.backend()
+	if err := b.limitToHosts(world.options.HostSelectors); err != nil || len(b.currentHosts()) != 0 {
+		t.Fatal("deleted ID resolved to the label of a different host")
+	}
+}
+
+func TestAgentReloadPinsTransferRoots(t *testing.T) {
+	world := newAgentWorld(t)
+	link := filepath.Join(t.TempDir(), "shared")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	world.options.TransferRoots = []string{link}
+	b, _ := testAgentDispatch(t, world)
+	if err := b.refreshAccess(); err != nil {
+		t.Fatal(err)
+	}
+	world.options.Reload.Resume = b.reloadState("2025-03-26")
+	resume := func() error {
+		return ServeAgentMCP(context.Background(), strings.NewReader(""), io.Discard, world.options)
+	}
+	if err := resume(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(link, link+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := resume(); err == nil || !strings.Contains(err.Error(), "transfer directories changed") {
+		t.Fatalf("resuming after the symlink changed: %v", err)
+	}
+}
+
+func TestAgentReloadWaitsForRetainedWork(t *testing.T) {
+	b := newAgentWorld(t).backend()
+	if !b.canReload() {
+		t.Fatal("idle server cannot reload")
+	}
+	b.jobs = map[string]*agentJob{"shell": {interactive: true, state: gate.JobRunning, cancel: func() {}}}
+	if b.canReload() {
+		t.Fatal("reload interrupted a shell")
+	}
+	b.jobs["shell"].state = gate.JobCompleted
+	if b.canReload() {
+		t.Fatal("reload discarded pollable output")
+	}
+	delete(b.jobs, "shell")
+	task := &agentTransfer{}
+	b.transfers = []*agentTransfer{task}
+	if b.canReload() {
+		t.Fatal("reload interrupted a transfer")
+	}
+	task.done, task.finished = true, time.Now()
+	if b.canReload() {
+		t.Fatal("reload discarded a transfer result")
+	}
+	task.finished = time.Now().Add(-agentJobTTL)
+	if !b.canReload() {
+		t.Fatal("finished transfer blocked reload indefinitely")
 	}
 }
 

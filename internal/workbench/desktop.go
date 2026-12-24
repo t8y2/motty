@@ -14,6 +14,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/style"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/desktop"
 	"motty/internal/memlimit"
@@ -64,6 +65,10 @@ const (
 	// that follows it is asked for a desktop of that size: a window being dragged
 	// would otherwise ask for a new desktop at every step.
 	desktopResizeDelay = 250 * time.Millisecond
+	// desktopKeyboardLabelMinWidth is the narrowest desktop bar that names the
+	// keyboard's owner in words on its switch. A narrower bar keeps the compact
+	// icon so its title and other tools still have room.
+	desktopKeyboardLabelMinWidth = float32(900)
 )
 
 // desktopEscapeKeys is the escape chord as the menus show it, one keycap a key.
@@ -2000,11 +2005,7 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 						state.declareIconButton(state.paneIdentity(session, hitNotesPanel), iconNotebook, state.noteText("Notes", "笔记"), false, notesStyle).Size(barToolSize, barToolSize).Shrink(0)
 					}
 					if !view.readOnly {
-						captureStyle, captureHint := iconButtonActive, fmt.Sprintf(m.Desktop.TipCapture, desktopEscapeChord)
-						if view.released {
-							captureStyle, captureHint = iconButtonQuiet, fmt.Sprintf(m.Desktop.TipRelease, desktopEscapeChord)
-						}
-						s.capture = state.declareIconButton(state.paneIdentity(session, hitDesktopCapture), iconKeyboard, captureHint, view.ended, captureStyle).Size(barToolSize, barToolSize).Shrink(0)
+						s.capture, _ = state.declareDesktopKeyboardSwitch(session, view, view.area.Width >= desktopKeyboardLabelMinWidth)
 					}
 				}
 				if withTools && state.toolbarVisible(toolbarTerminal, hitSwitchConnection) {
@@ -2039,6 +2040,47 @@ func (state *State) desktopInfoBarSession() *Session {
 // terminal gets the toggle from that rail instead, so the action has one place.
 func (state *State) desktopOwnsNotesToggle(session *Session) bool {
 	return session != nil && session.ID == state.activeSessionID && (toolbarLayout{State: state}).desktopHasNotesToggle()
+}
+
+// declareDesktopKeyboardSwitch declares the keyboard switch of a desktop bar.
+// Where the bar has room it names the keyboard's owner in words beside the
+// keyboard icon, like the bar's other tools; on a narrow bar it stays a compact
+// icon. While Motty keeps the keyboard the switch takes the warning treatment,
+// as broadcast does, because keystrokes no longer go to the remote desktop. It
+// returns the control and the width it takes so a bar laid out by hand can
+// reserve its room.
+func (state *State) declareDesktopKeyboardSwitch(session *Session, view *desktopView, named bool) (ui.Box, float32) {
+	m := state.messages.Desktop
+	hint := fmt.Sprintf(m.TipCapture, desktopEscapeChord)
+	if view.released {
+		hint = fmt.Sprintf(m.TipRelease, desktopEscapeChord)
+	}
+	id := state.paneIdentity(session, hitDesktopCapture)
+	if !named {
+		style := iconButtonActive
+		if view.released {
+			style = iconButtonWarning
+		}
+		return state.declareIconButton(id, iconKeyboard, hint, view.ended, style).Size(barToolSize, barToolSize), barToolSize
+	}
+	label, variant := m.CaptureOwnerDesktop, ui.ButtonSecondary
+	if view.released {
+		label, variant = m.CaptureOwnerMotty, ui.ButtonWarning
+	}
+	button := ui.Button(label).XSmall().Icon(lucideIcons[iconKeyboard]).Variant(variant).
+		HitWith(id, label, gfx.HitOptions{Hint: hint}).Shrink(0)
+	if view.ended {
+		button = button.Disabled(true)
+	}
+	return button, state.desktopKeyboardLabelWidth(ui.Canvas(), label)
+}
+
+// desktopKeyboardLabelWidth is the width the named keyboard switch takes: an
+// XSmall button with its leading icon and label, measured as ui.Button fits it.
+func (state *State) desktopKeyboardLabelWidth(canvas *gfx.Canvas, label string) float32 {
+	height, padding, fontSize, _ := style.ButtonGeometry(state.theme.Metrics, style.SizeXSmall)
+	return canvas.TextWidthWeight(label, fontSize, gfx.WeightMedium) + 2*padding +
+		style.ButtonIconExtent(height) + style.ButtonIconGap
 }
 
 // declareDesktopTools declares the scaling choice, Ctrl+Alt+Del where the pane
@@ -2242,7 +2284,7 @@ func (state *State) declareDesktopStrip(session *Session, view *desktopView, s *
 				chordText, colour = m.Desktop.StripReadOnly, pal.faint
 			} else {
 				if view.released {
-					chordText, colour = m.Desktop.StripReleased, pal.accent
+					chordText, colour = m.Desktop.StripReleased, pal.warning
 				}
 				chordText = fmt.Sprintf(chordText, desktopEscapeChord)
 			}
@@ -2642,6 +2684,8 @@ func (state *State) hostSubtitle(host Host) string {
 		return state.messages.Tools.ProtocolADB
 	case host.Protocol == protocolWeb:
 		return state.messages.Tools.ProtocolWeb
+	case host.Protocol == protocolLocal:
+		return state.messages.Tools.ProtocolLocal
 	case host.Protocol == protocolRDP:
 		if host.User == "" {
 			return state.messages.Desktop.ProtocolRDP

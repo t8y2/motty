@@ -305,6 +305,13 @@ type Handler struct {
 	lazyContext context.Context
 	lazySerial  uint64
 	onFileList  func(files []RemoteFile, version uint64, err error)
+
+	// promisedQueue holds contents requests for promised files waiting to be
+	// answered off the connection's goroutine, in the order they arrived; a
+	// response names only its stream, so the order is what pairs them.
+	// promisedBusy says one goroutine is working through the queue.
+	promisedQueue []promisedContentsTask
+	promisedBusy  bool
 }
 
 // formatDataRequest is one CB_FORMAT_DATA_REQUEST whose response has not

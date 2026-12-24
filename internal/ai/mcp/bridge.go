@@ -32,14 +32,17 @@ const (
 // are serialised. It returns nil on EOF after pending replies are written, or
 // ctx's error if ctx ends first.
 func Bridge(ctx context.Context, in io.Reader, out io.Writer, endpoint, token string, client *http.Client) error {
+	return newBridgeSession().serve(ctx, in, out, endpoint, token, client, nil)
+}
+
+func (session *bridgeSession) serve(ctx context.Context, in io.Reader, out io.Writer, endpoint, token string, client *http.Client, reload *StdioReload) error {
 	if client == nil {
 		client = http.DefaultClient
 	}
 	var (
-		mu      sync.Mutex
-		wg      sync.WaitGroup
-		sem     = make(chan struct{}, maxBridgeInFlight)
-		session = newBridgeSession()
+		mu  sync.Mutex
+		wg  sync.WaitGroup
+		sem = make(chan struct{}, maxBridgeInFlight)
 	)
 	write := func(b []byte) {
 		mu.Lock()
@@ -52,10 +55,26 @@ func Bridge(ctx context.Context, in io.Reader, out io.Writer, endpoint, token st
 	go func() {
 		defer close(lines)
 		for {
+			// Only hand off between complete lines, before reading any bytes
+			// of the next one. Pending waits for readable input without
+			// consuming it. The reader owns all additions to sem.
+			if reload != nil && reload.Pending != nil && br.Buffered() == 0 && reload.Pending() && len(sem) == 0 && ctx.Err() == nil {
+				session.mu.Lock()
+				id, params := session.id, session.init
+				session.mu.Unlock()
+				if id != "" {
+					reload.Apply(protocolVersion(params))
+				}
+			}
 			line, tooLong, err := readLine(br)
 			if tooLong {
 				write(errorResponse(nil, codeInvalidRequest, fmt.Sprintf("line longer than %d bytes", MaxLine)))
 			} else if len(line) > 0 {
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
 				select {
 				case lines <- line:
 				case <-ctx.Done():
@@ -77,12 +96,6 @@ loop:
 		case line, ok := <-lines:
 			if !ok {
 				break loop
-			}
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-				wg.Wait()
-				return ctx.Err()
 			}
 			wg.Add(1)
 			go func() {

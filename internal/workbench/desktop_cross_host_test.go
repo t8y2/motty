@@ -3,7 +3,7 @@ package workbench
 import (
 	"context"
 	"errors"
-	"os"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -246,58 +246,117 @@ func TestCrossHostCopyFinishesAfterSwitchingTabs(t *testing.T) {
 }
 
 // On Windows the files copied on a remote desktop are promised to the local
-// clipboard until pasted. Pasting them into another remote desktop saves the
-// promised files once and offers them there.
+// clipboard until pasted. Another remote desktop sees those files on its
+// clipboard as soon as the user comes to it, so its own paste is available,
+// and reads their bytes from the source desktop only when it pastes them.
+func TestCrossHostPromisedFilesOfferedWhenSwitchingHosts(t *testing.T) {
+	remoteA := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
+	remoteB := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
+	clipboard := &clipboardFilesFixture{}
+	options := clipboard.options(true)
+	var state *State
+	options.SetClipboardFilePromises = func(files []app.FilePromise, released func()) error {
+		if state != nil {
+			state.ClipboardChanged()
+		}
+		return nil
+	}
+	var sessionA, sessionB *Session
+	state, sessionA, sessionB = crossHostState(t, remoteA, remoteB, options)
+	activateDesktopTab(t, state, sessionA)
+	state.desktopKey(sessionA, gfx.KeyEvent{Text: "c", Modifiers: gfx.ModifierControl})
+	deliverFiles(remoteA, []desktop.FileListing{{Name: "file", Size: 5}}, map[int][]byte{0: []byte("hello")})
+	state.Wake()
+	if got := clipboard.files(); len(got) != 0 {
+		t.Fatalf("promised files were written to the local clipboard as %v", got)
+	}
+	if got := remoteB.offeredSources(); len(got) != 0 {
+		t.Fatalf("the background host was offered %v", got)
+	}
+	activateDesktopTab(t, state, sessionB)
+	waitUntil(t, state, "B offered the promised files", func() bool { return len(remoteB.offeredSources()) > 0 })
+	offers := remoteB.offeredSources()
+	if len(offers) != 1 || len(offers[0]) != 1 {
+		t.Fatalf("B was offered %v, want the one promised file", offers)
+	}
+	source := offers[0][0]
+	if source.Name != "file" || source.Dir || source.Size != 5 || source.Open == nil {
+		t.Fatalf("B was offered %+v, want file of 5 bytes with its content", source)
+	}
+	if reads := remoteA.promisedReads(); len(reads) != 0 {
+		t.Fatalf("offering the promised files read %v from the source host", reads)
+	}
+	if body := readSourceFile(t, source); body != "hello" {
+		t.Fatalf("the offered file read %q, want hello", body)
+	}
+	if reads := remoteA.promisedReads(); len(reads) == 0 {
+		t.Fatal("reading the offered file did not read the source host")
+	}
+}
+
+// readSourceFile opens one offered source and reads it whole.
+func readSourceFile(t *testing.T, source desktop.FileSource) string {
+	t.Helper()
+	if source.Open == nil {
+		t.Fatalf("source %q has no content", source.Name)
+	}
+	reader, err := source.Open()
+	if err != nil {
+		t.Fatalf("opening source %q: %v", source.Name, err)
+	}
+	defer reader.Close()
+	body, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("reading source %q: %v", source.Name, err)
+	}
+	return string(body)
+}
+
+// findSource returns the offered entry named name.
+func findSource(t *testing.T, sources []desktop.FileSource, name string) desktop.FileSource {
+	t.Helper()
+	for _, source := range sources {
+		if source.Name == name {
+			return source
+		}
+	}
+	t.Fatalf("no source named %q in %+v", name, sources)
+	return desktop.FileSource{}
+}
+
+// Pressing paste in the other host offers the same promised files and sends
+// the paste chord; the source is read once when the offer is consumed.
 func TestCrossHostPromisedFilesPasteIntoAnotherHost(t *testing.T) {
 	remoteA := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
 	remoteB := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
 	clipboard := &clipboardFilesFixture{}
 	options := clipboard.options(true)
-	var mu sync.Mutex
-	var promises []app.FilePromise
-	var release func()
-	options.SetClipboardFilePromises = func(files []app.FilePromise, released func()) error {
-		mu.Lock()
-		defer mu.Unlock()
-		promises, release = files, released
-		return nil
-	}
+	options.SetClipboardFilePromises = func(files []app.FilePromise, released func()) error { return nil }
 	state, sessionA, sessionB := crossHostState(t, remoteA, remoteB, options)
 	activateDesktopTab(t, state, sessionA)
 	state.desktopKey(sessionA, gfx.KeyEvent{Text: "c", Modifiers: gfx.ModifierControl})
 	deliverFiles(remoteA, []desktop.FileListing{{Name: "file", Size: 5}}, map[int][]byte{0: []byte("hello")})
 	state.Wake()
-	mu.Lock()
-	if len(promises) != 1 || promises[0].Name != "file" || release == nil {
-		mu.Unlock()
-		t.Fatalf("promises on the clipboard: %+v", promises)
-	}
-	mu.Unlock()
-	if got := clipboard.files(); len(got) != 0 {
-		t.Fatalf("promised files were written to the local clipboard as %v", got)
-	}
 	activateDesktopTab(t, state, sessionB)
 	state.pasteDesktopFromClipboard(sessionB.desk)
-	waitUntil(t, state, "B offered the promised files", func() bool { return len(remoteB.offered()) > 0 })
+	waitUntil(t, state, "B offered the promised files", func() bool { return len(remoteB.offeredSources()) > 0 })
 	waitUntil(t, state, "the paste chord in B", remoteB.pasted)
-	offered := remoteB.offered()
-	if len(offered) != 1 || len(offered[0]) != 1 {
-		t.Fatalf("B offered %v", offered)
+	offers := remoteB.offeredSources()
+	if len(offers) != 1 || len(offers[0]) != 1 {
+		t.Fatalf("B was offered %v, want the one promised file", offers)
 	}
-	staged := offered[0][0]
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(staged)) })
-	if body, err := os.ReadFile(staged); err != nil || string(body) != "hello" {
-		t.Fatalf("staged file %q: %v", body, err)
+	if body := readSourceFile(t, offers[0][0]); body != "hello" {
+		t.Fatalf("the offered file read %q, want hello", body)
 	}
 	reads := remoteA.promisedReads()
 	if len(reads) == 0 {
-		t.Fatal("promised files were not read from the source host")
+		t.Fatal("the promised files were not read from the source host")
 	}
-	// Another paste of the same promise reuses the staged files.
+	// Another paste of the same promise re-offers nothing and reads nothing.
 	state.pasteDesktopFromClipboard(sessionB.desk)
 	state.Wake()
-	if len(remoteB.offered()) != 1 || len(remoteA.promisedReads()) != len(reads) {
-		t.Fatalf("second paste re-offered %v or re-read %d reads, want %d", remoteB.offered(), len(remoteA.promisedReads()), len(reads))
+	if len(remoteB.offeredSources()) != 1 || len(remoteA.promisedReads()) != len(reads) {
+		t.Fatalf("second paste re-offered %v or re-read %d reads, want %d", remoteB.offeredSources(), len(remoteA.promisedReads()), len(reads))
 	}
 }
 
@@ -308,23 +367,29 @@ func TestCrossHostPromiseWaitsAcrossTabSwitch(t *testing.T) {
 	remoteB := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
 	clipboard := &clipboardFilesFixture{}
 	options := clipboard.options(true)
-	options.SetClipboardFilePromises = func(files []app.FilePromise, released func()) error { return nil }
-	state, sessionA, sessionB := crossHostState(t, remoteA, remoteB, options)
+	var state *State
+	options.SetClipboardFilePromises = func(files []app.FilePromise, released func()) error {
+		if state != nil {
+			state.ClipboardChanged()
+		}
+		return nil
+	}
+	var sessionA, sessionB *Session
+	state, sessionA, sessionB = crossHostState(t, remoteA, remoteB, options)
 	activateDesktopTab(t, state, sessionA)
 	state.desktopKey(sessionA, gfx.KeyEvent{Text: "c", Modifiers: gfx.ModifierControl})
 	activateDesktopTab(t, state, sessionB)
 	deliverFiles(remoteA, []desktop.FileListing{{Name: "file", Size: 5}}, map[int][]byte{0: []byte("hello")})
 	state.Wake()
+	waitUntil(t, state, "B offered the promised files", func() bool { return len(remoteB.offeredSources()) > 0 })
 	state.pasteDesktopFromClipboard(sessionB.desk)
-	waitUntil(t, state, "B offered the promised files", func() bool { return len(remoteB.offered()) > 0 })
-	offered := remoteB.offered()
-	if len(offered) != 1 || len(offered[0]) != 1 {
-		t.Fatalf("B offered %v", offered)
+	waitUntil(t, state, "the paste chord in B", remoteB.pasted)
+	offers := remoteB.offeredSources()
+	if len(offers) != 1 || len(offers[0]) != 1 {
+		t.Fatalf("B was offered %v, want the one promised file", offers)
 	}
-	staged := offered[0][0]
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(staged)) })
-	if body, err := os.ReadFile(staged); err != nil || string(body) != "hello" {
-		t.Fatalf("staged file %q: %v", body, err)
+	if body := readSourceFile(t, offers[0][0]); body != "hello" {
+		t.Fatalf("the offered file read %q, want hello", body)
 	}
 }
 
@@ -362,6 +427,9 @@ func TestCrossHostReleasedPromiseIsNotPasted(t *testing.T) {
 	state.pasteDesktopFromClipboard(sessionB.desk)
 	state.Wake()
 	noOffer(t, remoteB.fileDesktop)
+	if got := remoteB.offeredSources(); len(got) != 0 {
+		t.Fatalf("B was offered released files %v", got)
+	}
 }
 
 // Promised files also cross between two windows of this process, and a copy
@@ -400,16 +468,14 @@ func TestCrossHostPromisedFilesPasteAcrossWindows(t *testing.T) {
 		t.Fatalf("promises installed %d, want 1", installed)
 	}
 	stateB.pasteDesktopFromClipboard(sessionB.desk)
-	waitUntil(t, stateB, "B offered the promised files", func() bool { return len(remoteB.offered()) > 0 })
+	waitUntil(t, stateB, "B offered the promised files", func() bool { return len(remoteB.offeredSources()) > 0 })
 	waitUntil(t, stateB, "the paste chord in B", remoteB.pasted)
-	offered := remoteB.offered()
-	if len(offered) != 1 || len(offered[0]) != 1 {
-		t.Fatalf("B offered %v", offered)
+	offers := remoteB.offeredSources()
+	if len(offers) != 1 || len(offers[0]) != 1 {
+		t.Fatalf("B was offered %v, want the one promised file", offers)
 	}
-	staged := offered[0][0]
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(staged)) })
-	if body, err := os.ReadFile(staged); err != nil || string(body) != "hello" {
-		t.Fatalf("staged file %q: %v", body, err)
+	if body := readSourceFile(t, offers[0][0]); body != "hello" {
+		t.Fatalf("the offered file read %q, want hello", body)
 	}
 }
 
@@ -434,61 +500,64 @@ func TestCrossHostStalePromiseNotPastedAfterLocalCopy(t *testing.T) {
 	state.pasteDesktopFromClipboard(sessionB.desk)
 	state.Wake()
 	noOffer(t, remoteB.fileDesktop)
+	if got := remoteB.offeredSources(); len(got) != 0 {
+		t.Fatalf("B was offered stale promised files %v", got)
+	}
 	if got := remoteB.sentTexts(); !slices.Contains(got, "local copy") {
 		t.Fatalf("B was offered text %q, want the local copy", got)
 	}
 }
 
-type blockingReadDesktop struct {
+// blockingSourcesDesktop holds the source offer sent to the target host until
+// released, as a connection still starting its clipboard channel would.
+type blockingSourcesDesktop struct {
 	*fileCopyDesktop
 	started chan struct{}
 	release chan struct{}
 	once    sync.Once
 }
 
-func (remote *blockingReadDesktop) ReadRemoteFile(version uint64, index int, offset int64, length int) ([]byte, error) {
+func (remote *blockingSourcesDesktop) SetClipboardFileSources(files []desktop.FileSource) (desktop.FileOffer, error) {
 	remote.once.Do(func() { close(remote.started) })
 	<-remote.release
-	return remote.fileCopyDesktop.ReadRemoteFile(version, index, offset, length)
+	return remote.fileCopyDesktop.SetClipboardFileSources(files)
 }
 
-// The clipboard notification caused by the promise itself must not cancel a
-// paste into another host that is already saving those files.
+// The clipboard notification caused by the promise itself must not cancel an
+// offer of those files to another host or the paste waiting for it.
 func TestCrossHostPromisePasteSurvivesOwnClipboardNotification(t *testing.T) {
-	remoteA := &blockingReadDesktop{
+	remoteA := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
+	remoteB := &blockingSourcesDesktop{
 		fileCopyDesktop: &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5},
 		started:         make(chan struct{}),
 		release:         make(chan struct{}),
 	}
-	remoteB := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
 	clipboard := &clipboardFilesFixture{}
 	options := clipboard.options(true)
 	options.SetClipboardFilePromises = func(files []app.FilePromise, released func()) error { return nil }
 	state, sessionA, sessionB := crossHostState(t, remoteA, remoteB, options)
 	activateDesktopTab(t, state, sessionA)
 	state.desktopKey(sessionA, gfx.KeyEvent{Text: "c", Modifiers: gfx.ModifierControl})
-	deliverFiles(remoteA.fileCopyDesktop, []desktop.FileListing{{Name: "file", Size: 5}}, map[int][]byte{0: []byte("hello")})
+	deliverFiles(remoteA, []desktop.FileListing{{Name: "file", Size: 5}}, map[int][]byte{0: []byte("hello")})
 	state.Wake()
 	activateDesktopTab(t, state, sessionB)
-	state.pasteDesktopFromClipboard(sessionB.desk)
 	select {
-	case <-remoteA.started:
+	case <-remoteB.started:
 	case <-time.After(5 * time.Second):
-		t.Fatal("saving the promised files did not start")
+		t.Fatal("offering the promised files to B did not start")
 	}
+	state.pasteDesktopFromClipboard(sessionB.desk)
 	state.ClipboardChanged()
 	state.Wake()
-	close(remoteA.release)
-	waitUntil(t, state, "B offered the promised files", func() bool { return len(remoteB.offered()) > 0 })
+	close(remoteB.release)
+	waitUntil(t, state, "B offered the promised files", func() bool { return len(remoteB.offeredSources()) > 0 })
 	waitUntil(t, state, "the paste chord in B", remoteB.pasted)
-	offered := remoteB.offered()
-	if len(offered) != 1 || len(offered[0]) != 1 {
-		t.Fatalf("B offered %v", offered)
+	offers := remoteB.offeredSources()
+	if len(offers) != 1 || len(offers[0]) != 1 {
+		t.Fatalf("B was offered %v, want the one promised file", offers)
 	}
-	staged := offered[0][0]
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(staged)) })
-	if body, err := os.ReadFile(staged); err != nil || string(body) != "hello" {
-		t.Fatalf("staged file %q: %v", body, err)
+	if body := readSourceFile(t, offers[0][0]); body != "hello" {
+		t.Fatalf("the offered file read %q, want hello", body)
 	}
 }
 
@@ -504,9 +573,10 @@ func (remote *failingReadDesktop) ReadRemoteFile(version uint64, index int, offs
 	return remote.fileCopyDesktop.ReadRemoteFile(version, index, offset, length)
 }
 
-// A promised file that cannot be read is counted and left out while the other
-// promised files still reach the other host.
-func TestCrossHostPromiseSkipsUnreadableFile(t *testing.T) {
+// A promised file whose bytes cannot be read refuses only its own content: the
+// other promised files still reach the other host, and the source is read
+// only when the target takes the bytes.
+func TestCrossHostPromiseRefusesUnreadableFile(t *testing.T) {
 	remoteA := &failingReadDesktop{fileCopyDesktop: &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}, fail: 0}
 	remoteB := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
 	clipboard := &clipboardFilesFixture{}
@@ -521,15 +591,22 @@ func TestCrossHostPromiseSkipsUnreadableFile(t *testing.T) {
 	}, map[int][]byte{0: []byte("hello"), 1: []byte("hello")})
 	state.Wake()
 	activateDesktopTab(t, state, sessionB)
-	state.pasteDesktopFromClipboard(sessionB.desk)
-	waitUntil(t, state, "B offered the readable file", func() bool { return len(remoteB.offered()) > 0 })
-	offered := remoteB.offered()
-	if len(offered) != 1 || len(offered[0]) != 1 || filepath.Base(offered[0][0]) != "good" {
-		t.Fatalf("B offered %v, want only good", offered)
+	waitUntil(t, state, "B offered the promised files", func() bool { return len(remoteB.offeredSources()) > 0 })
+	offers := remoteB.offeredSources()
+	if len(offers) != 1 || len(offers[0]) != 2 {
+		t.Fatalf("B was offered %v, want both promised files", offers)
 	}
-	staged := offered[0][0]
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(staged)) })
-	if body, err := os.ReadFile(staged); err != nil || string(body) != "hello" {
-		t.Fatalf("staged file %q: %v", body, err)
+	bad, good := findSource(t, offers[0], "bad"), findSource(t, offers[0], "good")
+	reader, err := bad.Open()
+	if err != nil {
+		t.Fatalf("opening bad: %v", err)
+	}
+	if _, err := io.ReadAll(reader); err == nil {
+		reader.Close()
+		t.Fatal("the unreadable file was read")
+	}
+	reader.Close()
+	if body := readSourceFile(t, good); body != "hello" {
+		t.Fatalf("the good file read %q, want hello", body)
 	}
 }

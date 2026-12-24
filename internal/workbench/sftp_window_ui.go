@@ -1017,7 +1017,7 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 					item.Disabled = item.Disabled || !w.owner.canExecuteRemoteSFTP(&tab.session, tab.view)
 				}
 				other := w.visibleTabOn(1 - side)
-				if action == hitSFTPSend || action == hitSFTPCompressedSend || action == hitSFTPDownloadHere ||
+				if action == hitSFTPSend || action == hitSFTPCompressedSend ||
 					(action == hitSFTPCompressedDownload && other.ready() && other.isLocal()) {
 					item.Disabled = item.Disabled || !w.canTransferFrom(w.activeSide)
 				}

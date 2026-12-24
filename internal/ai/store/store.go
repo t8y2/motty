@@ -290,6 +290,8 @@ const (
 	KindCursorCLI      = "cursor-cli"
 	KindCodeBuddyCLI   = "codebuddy-cli"
 	KindAntigravityCLI = "antigravity-cli"
+	KindKiroCLI        = "kiro-cli"
+	KindOmpCLI         = "omp-cli"
 )
 
 // Authentication styles of an Anthropic provider. The empty value means the
@@ -318,7 +320,7 @@ func ValidAPIFormat(format string) bool {
 }
 
 func IsCLIKind(kind string) bool {
-	return kind == KindClaudeCLI || kind == KindCodexCLI || kind == KindOpenCodeCLI || kind == KindPiCLI || kind == KindQoderCLI || kind == KindCursorCLI || kind == KindCodeBuddyCLI || kind == KindAntigravityCLI
+	return kind == KindClaudeCLI || kind == KindCodexCLI || kind == KindOpenCodeCLI || kind == KindPiCLI || kind == KindQoderCLI || kind == KindCursorCLI || kind == KindCodeBuddyCLI || kind == KindAntigravityCLI || kind == KindKiroCLI || kind == KindOmpCLI
 }
 
 func ValidProviderKind(kind string) bool {

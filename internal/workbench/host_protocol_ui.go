@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"motty/internal/ftpclient"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -110,6 +109,7 @@ const (
 	connectionRDP
 	connectionSPICE
 	connectionWSL
+	connectionLocal
 	connectionADB
 	connectionWeb
 	connectionFTP
@@ -133,6 +133,8 @@ func (kind hostConnectionType) protocol() hostProtocol {
 		return protocolSPICE
 	case connectionWSL:
 		return protocolWSL
+	case connectionLocal:
+		return protocolLocal
 	case connectionADB:
 		return protocolADB
 	case connectionWeb:
@@ -198,6 +200,8 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 		return connectionSPICE
 	case protocolWSL:
 		return connectionWSL
+	case protocolLocal:
+		return connectionLocal
 	case protocolADB:
 		return connectionADB
 	case protocolWeb:
@@ -206,10 +210,13 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 	return connectionSSH
 }
 
+// hostConnectionChoices are the connection types the host dialog offers, in
+// the order its chooser lists them.
+var hostConnectionChoices = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionMosh, connectionET, connectionWeb, connectionFTP, connectionLocal, connectionWSL}
+
 // The segmented choices of the host form. Each is a Choice of the form's own
 // page, declared at the row its layout reserved.
 var (
-	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionMosh, connectionET, connectionWeb, connectionFTP, connectionWSL}
 	hostFlowChoices        = [...]serial.Flow{serial.FlowNone, serial.FlowHardware, serial.FlowSoftware}
 	hostBackspaceChoices   = [...]backspaceKey{backspaceDEL, backspaceCtrlH}
 	hostEnterChoices       = [...]bool{false, true}
@@ -218,8 +225,8 @@ var (
 	hostLoginPolicyChoices = [...]loginFailurePolicy{loginFailureStop, loginFailureContinue}
 )
 
-// hostConnectionChoiceLabel names one connection type as the form's choice
-// shows it.
+// hostConnectionChoiceLabel names one connection type as the form, the type
+// chooser and the host filter show it.
 func (state *State) hostConnectionChoiceLabel(kind hostConnectionType) string {
 	switch kind {
 	case connectionAll:
@@ -253,6 +260,8 @@ func (state *State) hostProtocolChoiceLabel(protocol hostProtocol) string {
 		return state.messages.Tools.ProtocolADB
 	case protocolWSL:
 		return "WSL"
+	case protocolLocal:
+		return state.messages.Tools.ProtocolLocal
 	case protocolWeb:
 		return state.messages.Tools.ProtocolWeb
 	default:
@@ -314,29 +323,6 @@ func (state *State) hostLoginPolicyChoiceLabel(policy loginFailurePolicy) string
 	}
 }
 
-// declareHostProtocolChoice declares the connection-type choice in the form's
-// page at the slot the body reserved for it. It writes editor.connection; a
-// change maps that to the protocol and terminal transport the form then shows,
-// and applyProtocol is what follows a real protocol change.
-func (state *State) declareHostProtocolChoice() ui.Box {
-	editor := &state.editor
-	editor.connectionBefore = editor.connectionType()
-	editor.connection = editor.connectionBefore
-	choices := hostConnectionChoices[:]
-	if runtime.GOOS != "windows" && editor.protocol != protocolWSL {
-		choices = choices[:len(choices)-1]
-	}
-	choice := ui.Choice(&editor.connection, choices, state.hostConnectionChoiceLabel).Fill()
-	if choice.Changed() {
-		editor.applyConnection(editor.connectionBefore)
-		if editor.protocol == protocolWSL {
-			ui.After(state.listWSLDistros)
-		}
-		state.dialogError = ""
-	}
-	return choice
-}
-
 // declareHostFlowChoice declares the serial flow-control choice in the form's
 // page. The click that already wrote editor.flow only has the form's error to
 // clear.
@@ -387,6 +373,8 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 		switch editor.protocol {
 		case protocolWSL:
 			state.declareWSLEndpoint(slots, rowHeight)
+		case protocolLocal:
+			state.declareLocalHostEndpoint(slots, rowHeight)
 		case protocolSerial:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
@@ -990,6 +978,8 @@ func (state *State) hostEndpointRows() int {
 		return 3
 	case protocolWeb:
 		return 1
+	case protocolLocal:
+		return 1
 	case protocolSSH:
 		rows := 2
 		if state.hostAsksKeyPassphrase() {
@@ -1032,12 +1022,12 @@ const hostNotesAreaHeight = loginCommandAreaHeight
 // multiline Notes field.
 func (state *State) hostFormHeight() float32 {
 	height := float32(2+44+3*hostFormRowHeight) + state.hostEndpointHeight() + state.editor.loginStepsHeight() + hostNotesAreaHeight + state.hostDialogExtra()
-	if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL && state.editor.protocol != protocolADB && state.editor.protocol != protocolWeb {
+	if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL && state.editor.protocol != protocolLocal && state.editor.protocol != protocolADB && state.editor.protocol != protocolWeb {
 		height += hostFormRowHeight
 	}
 	if state.editor.protocol == protocolSSH {
 		// The terminal transport choice (with its hint when mosh is chosen)
-		// sits under the protocol choice.
+		// sits under the connection-type entry.
 		if state.editor.bootTerminal() {
 			height += 36
 		}
@@ -1151,6 +1141,9 @@ func (state *State) advancedSectionHeight() float32 {
 	if state.editor.protocol == protocolWSL {
 		return advancedHeaderHeight + 2*hostFormRowHeight + 64 + dialogCheckHeight + 6
 	}
+	if state.editor.protocol == protocolLocal {
+		return advancedHeaderHeight + 2*hostFormRowHeight + 2*dialogCheckHeight + 18
+	}
 	return advancedHeaderHeight + hostFormRowHeight + state.sshAdvancedRowsHeight() + state.idleAdvancedRowsHeight()
 }
 
@@ -1159,7 +1152,7 @@ func (state *State) hostDialogExtra() float32 {
 	if state.editor.protocol == protocolVNC || state.editor.protocol == protocolRDP || state.editor.protocol == protocolSPICE {
 		return state.desktopRowsHeight()
 	}
-	if !idleKeepAliveProtocol(state.editor.protocol) && state.editor.protocol != protocolWSL {
+	if !idleKeepAliveProtocol(state.editor.protocol) && state.editor.protocol != protocolWSL && state.editor.protocol != protocolLocal {
 		return 0
 	}
 	return state.advancedSectionHeight() + state.startFoldersHeight()

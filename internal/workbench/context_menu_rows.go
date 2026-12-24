@@ -31,7 +31,7 @@ func connectionAddressAndPort(host Host) string {
 // pastes where only the host matters. A local shell has no network address and
 // a serial device is not one, so neither copies anything.
 func connectionHostAddress(host Host) string {
-	if host.ID == localHostID || host.Protocol == protocolSerial {
+	if host.ID == localHostID || host.Protocol == protocolSerial || host.isLocalShell() {
 		return ""
 	}
 	return host.Address

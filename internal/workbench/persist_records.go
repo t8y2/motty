@@ -128,6 +128,7 @@ const (
 // settings remain shared in local state.
 type savedWorkspace struct {
 	NoteSidebars     *savedNoteSidebars     `json:"note_sidebars,omitempty"`
+	AssistantPanel   *savedAssistantPanel   `json:"assistant_panel,omitempty"`
 	Workspace        string                 `json:"workspace,omitempty"`
 	Sessions         []savedSession         `json:"sessions,omitempty"`
 	ActiveSession    int                    `json:"active_session,omitempty"`
@@ -142,6 +143,7 @@ func clearSavedWorkspace(saved *savedState) {
 	saved.Deck = nil
 	saved.WorkspaceLayouts = nil
 	saved.NoteSidebars = nil
+	saved.AssistantPanel = nil
 }
 
 func applySavedWorkspace(saved *savedState, raw json.RawMessage) error {
@@ -171,6 +173,7 @@ func applySavedWorkspace(saved *savedState, raw json.RawMessage) error {
 	saved.Deck = workspace.Deck
 	saved.WorkspaceLayouts = workspace.WorkspaceLayouts
 	saved.NoteSidebars = workspace.NoteSidebars
+	saved.AssistantPanel = workspace.AssistantPanel
 	return nil
 }
 
@@ -421,7 +424,7 @@ var stateVersionFields = map[string]bool{"version": true, "host_catalog_version"
 // live in that window's own local value rather than in this device's document,
 // so two windows of one process never write each other's tabs.
 var windowStateFields = map[string]bool{
-	"sessions": true, "active_session": true, "deck": true, "note_sidebars": true,
+	"sessions": true, "active_session": true, "deck": true, "note_sidebars": true, "assistant_panel": true,
 	"workspace": true, "workspace_layouts": true,
 	"window_x": true, "window_y": true, "window_width": true, "window_height": true, "window_maximized": true,
 }
@@ -1360,7 +1363,7 @@ type localWrite struct {
 
 func isWorkspaceField(name string) bool {
 	switch name {
-	case "workspace", "sessions", "active_session", "deck", "workspace_layouts", "note_sidebars":
+	case "workspace", "sessions", "active_session", "deck", "workspace_layouts", "note_sidebars", "assistant_panel":
 		return true
 	default:
 		return false
