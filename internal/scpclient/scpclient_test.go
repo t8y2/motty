@@ -8,6 +8,8 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -574,6 +576,58 @@ garbage
 	items, _ = ParseListing([]byte(busybox), now)
 	if len(items) != 3 || items[0].ModTime.Month() != 10 || items[1].ModTime.Year() != 2019 || items[2].ModTime.Year() != 2025 {
 		t.Fatalf("items = %+v", items)
+	}
+}
+
+// The command runs under a real sh and ls: what `ls` prints for a symbolic link
+// is what is being tested.
+func TestListFollowsLinkedDirectory(t *testing.T) {
+	for _, program := range []string{"sh", "ls"} {
+		if _, err := exec.LookPath(program); err != nil {
+			t.Skipf("%s is not installed", program)
+		}
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "real dir", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "real dir", "file.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{
+		filepath.Join(root, "link"):              "real dir",
+		filepath.Join(root, "real dir", "child"): "sub",
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("symbolic links are not available: %v", err)
+		}
+	}
+	client, _ := newClient(func(command string, p *scriptPeer) {
+		var stdout, stderr bytes.Buffer
+		cmd := exec.Command("sh", "-c", command)
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		p.ch.waitErr = cmd.Run()
+		p.ch.stderr = stderr.String()
+		p.send(stdout.String())
+		p.end()
+	})
+	slashed := filepath.ToSlash(root)
+	for _, directory := range []string{slashed + "/real dir", slashed + "/link", slashed + "/link/"} {
+		items, err := client.List(directory)
+		if err != nil {
+			t.Fatalf("List(%q): %v", directory, err)
+		}
+		found := map[string]Item{}
+		for _, item := range items {
+			found[item.Name] = item
+		}
+		if len(found) != 3 || !found["sub"].Mode.IsDir() || found["file.txt"].Size != 5 {
+			t.Fatalf("List(%q) = %+v, want sub, file.txt and child", directory, items)
+		}
+		// Only the listed folder is resolved, not the links inside it.
+		if child := found["child"]; child.Mode&os.ModeSymlink == 0 || child.LinkTarget != "sub" {
+			t.Fatalf("List(%q): child = %+v, want a link to sub", directory, child)
+		}
 	}
 }
 

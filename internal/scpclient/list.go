@@ -32,8 +32,13 @@ func listCommand(flags, quoted string) string {
 	return "LC_ALL=C ls " + flags + " --time-style=+%s -- " + quoted + " 2>/dev/null || LC_ALL=C ls " + flags + " -- " + quoted
 }
 
-// List reads a directory.
+// List reads a directory. A trailing slash asks `ls` for the contents of the
+// folder a symbolic link points at rather than the link itself, whose name is
+// the path it was given and would be dropped from the listing.
 func (c *Client) List(directory string) ([]Item, error) {
+	if directory != "" && !strings.HasSuffix(directory, "/") {
+		directory += "/"
+	}
 	command, err := Command(listCommand("-lAn", "{}"), directory, directory)
 	if err != nil {
 		return nil, err
