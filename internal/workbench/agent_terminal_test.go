@@ -86,6 +86,12 @@ func TestListHostsIncludesAndFiltersByGroup(t *testing.T) {
 	if prod.IsError || !strings.Contains(prod.Text, "host_web") || strings.Contains(prod.Text, "host_root") || strings.Contains(prod.Text, "host_eu") {
 		t.Fatalf("unexpected prod group output: %+v", prod)
 	}
+
+	sessions := call(ctx, tools.NameListSessions, []byte(`{}`))
+	if sessions.IsError || !strings.Contains(sessions.Text, `host_id="host_web" host_name="web" host_group="prod/web" saved_host=true`) ||
+		!strings.Contains(sessions.Text, `host_id="host_root" host_name="root" host_group="" saved_host=true`) {
+		t.Fatalf("list_sessions disagrees with list_hosts: %s", sessions.Text)
+	}
 }
 
 func TestMCPStandardStdioTools(t *testing.T) {
