@@ -118,6 +118,36 @@ func TestMarkerSplitEverywhere(t *testing.T) {
 	}
 }
 
+func TestMarkerOnRedrawnRow(t *testing.T) {
+	// A terminal relay can draw the marker row with a cursor move instead
+	// of sending the wrapper's newline. Keep the move and the prompt redraw.
+	for _, tc := range []struct{ before, after string }{
+		{"hello\x1b[7;1H", "\r\n"},
+		{"hello   \x1b[7;1H\x1b[0m\x1b[2K", "   \x1b[8;1H"},
+		{"hello\r\n\x1b[K\x1b[1;1H\x1b[2S\x1b[22d", "\x1b[K\r\n"},
+		{"hello\r\n\x1b[K\x1b[2S\x1b[A", "\x1b[K\r\n"},
+	} {
+		stream := []byte(tc.before + marker(42) + tc.after + "$ ")
+		want := tc.before + strings.TrimPrefix(tc.after, "\r\n") + "$ "
+		for size := 1; size <= len(stream); size++ {
+			got := feedChunks(stream, func(int) int { return size }, 100)
+			if !got.res.Done || got.res.ExitCode != 42 || got.res.Output != "hello" || got.display != want {
+				t.Fatalf("before %q, chunk %d: display=%q result=%+v", tc.before, size, got.display, got.res)
+			}
+		}
+	}
+}
+
+func TestRedrawIgnoresEchoStaleAndInlineMarkers(t *testing.T) {
+	stream := "\x1b[7;1H" + string(Wrap("echo hello", testNonce)) +
+		"\x1b[8;1HGOPAI_old0\r\n\x1b[31m" + marker(0) + "\r\n" +
+		"\x1b[8;9H" + marker(0) + "\r\n"
+	got := feedChunks([]byte(stream), func(int) int { return 1 }, 1000)
+	if got.res.Done || got.display != stream {
+		t.Fatalf("display=%q result=%+v", got.display, got.res)
+	}
+}
+
 func TestHoldIsMinimal(t *testing.T) {
 	tp := NewTap(testNonce, 100)
 	d, _ := tp.Feed([]byte("abc\r\nGOPAI_ab"))

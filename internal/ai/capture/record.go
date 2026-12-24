@@ -21,8 +21,10 @@ const (
 // recorder turns raw pty bytes into bounded plain text. It is a byte-wise state
 // machine, so the result does not depend on how the input is chunked.
 type recorder struct {
-	state  ansiState
-	params []byte // CSI parameter bytes (bounded)
+	state      ansiState
+	params     []byte // CSI parameter bytes (bounded)
+	markerRows bool   // only wrapped commands use redrawn rows as marker boundaries
+	rowMove    bool   // cursor positioned at a row start, no text written yet
 
 	cur      []byte // current line
 	col      int    // cursor column within cur
@@ -79,8 +81,14 @@ func (r *recorder) write(p []byte) {
 func (r *recorder) step(b byte) {
 	switch r.state {
 	case stGround:
+		if b != 0x1b {
+			r.rowMove = false
+		}
 		r.ground(b)
 	case stEsc:
+		if b != '[' {
+			r.rowMove = false
+		}
 		switch {
 		case b == '[':
 			r.state = stCSI
@@ -130,17 +138,33 @@ func (r *recorder) step(b byte) {
 }
 
 func (r *recorder) csi(final byte) {
-	if final != 'K' {
-		return
-	}
-	switch string(r.params) {
-	case "", "0":
-		if r.col < len(r.cur) {
-			r.cur = r.cur[:r.col]
+	switch final {
+	case 'H': // CUP, column defaults to 1
+		_, col, _ := bytes.Cut(r.params, []byte{';'})
+		r.rowMove = r.markerRows && (len(col) == 0 || string(col) == "1" || string(col) == "0")
+	case 'd', 'A': // VPA and CUU keep the column
+		r.rowMove = r.markerRows && r.col == 0
+	case 'm': // styling does not move the cursor
+	case 'K':
+		switch string(r.params) {
+		case "", "0":
+			if r.col < len(r.cur) {
+				r.cur = r.cur[:r.col]
+			}
+		case "2":
+			// A relay clearing the next row must not erase the previous
+			// row's output. Its fixed-width padding is not command text.
+			if r.rowMove {
+				r.cur = bytes.TrimRight(r.cur, " ")
+				if len(r.cur) > 0 {
+					r.commitLine()
+				}
+			}
+			r.cur = r.cur[:0]
+			r.col = 0
 		}
-	case "2":
-		r.cur = r.cur[:0]
-		r.col = 0
+	default:
+		r.rowMove = false
 	}
 }
 

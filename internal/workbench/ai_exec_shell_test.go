@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -153,6 +154,36 @@ func (w *integratedExecWorld) finishToPrompt() {
 	w.shell.say("\x1b]133;D;0;motty=" + w.term.folderToken + "\x07" +
 		folderSyncMarker(session, "A") + w.prompt + folderSyncMarker(session, "B"))
 	w.state.Wake()
+}
+
+func TestAssistantExecRedrawnMarkerDoesNotInterrupt(t *testing.T) {
+	state, shell := assistantTestSession(t, &scriptedModel{})
+	// JumpServer Koko writes changed rows at column one, padded to width.
+	row := func(y int, text string) string {
+		return fmt.Sprintf("\x1b[%d;1H\x1b[0m\x1b[2K%-68s", y, text)
+	}
+	for _, cmd := range []string{"echo hello", "uptime"} {
+		before := len(shell.typed())
+		exec, err := state.beginExec(tools.TerminalExecArgs{Command: cmd})
+		if err != nil || !exec.sent {
+			t.Fatalf("beginExec(%q) = %v, %v", cmd, exec, err)
+		}
+		wrapped := shell.typed()[before:]
+		lines := strings.Split(wrapped, "\n")
+		_, tail, ok := strings.Cut(wrapped, "GOPAI_ ")
+		if !ok || len(lines) < 2 {
+			t.Fatalf("unexpected wrapper: %q", wrapped)
+		}
+		nonce, _, _ := strings.Cut(tail, " ")
+		shell.say(row(2, lines[0]) + row(3, "> "+lines[1]) + row(4, "out") + row(5, ""))
+		state.Wake()
+		shell.say(row(6, "GOPAI_"+nonce+"0") + row(7, "$ ") + row(24, "ctrl+b:会话窗口(1/9)"))
+		state.Wake()
+		result, err := awaitAIExec(t, state, exec, 100*time.Millisecond, nil)
+		if err != nil || result.TimedOut || result.ExitCode != 0 || result.Output != "out" || strings.Contains(shell.typed(), "\x03") {
+			t.Fatalf("%s: result=%+v err=%v input=%q", cmd, result, err, shell.typed())
+		}
+	}
 }
 
 // A timed-out command on a shell without prompt markers must not let the next
