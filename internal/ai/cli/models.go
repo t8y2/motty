@@ -28,6 +28,7 @@ var modelDiscoveryAdapters = map[string]func(context.Context, command) ([]llm.Mo
 	store.KindQoderCLI:       modelIDs(qoderModels),
 	store.KindCursorCLI:      modelIDs(cursorModels),
 	store.KindAntigravityCLI: antigravityModels,
+	store.KindKiroCLI:        kiroModels,
 }
 
 // discoverModels reads the installed CLI's own catalog and user routing. Model

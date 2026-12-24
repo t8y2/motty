@@ -21,6 +21,8 @@ func TestOfficialLoginCommandsUseSelectedExecutableAndNoShell(t *testing.T) {
 		{"qoder-cli", false, []string{"login"}},
 		{"cursor-cli", false, []string{"login"}},
 		{"antigravity-cli", false, []string{"login"}},
+		{"kiro-cli", false, []string{"login"}},
+		{"kiro-cli", true, []string{"login", "--use-device-flow"}},
 		{"codebuddy-cli", false, nil},
 	} {
 		cmd, err := LoginCommand(tc.kind, path, tc.device)
@@ -36,7 +38,7 @@ func TestOnlyCodexLoginClearsExistingCredentials(t *testing.T) {
 	if !LoginClearsCredentials("codex-cli") {
 		t.Fatal("Codex login must be treated as clearing existing credentials")
 	}
-	for _, kind := range []string{"claude-code-cli", "opencode-cli", "qoder-cli", "cursor-cli", "pi-cli", "codebuddy-cli", "antigravity-cli"} {
+	for _, kind := range []string{"claude-code-cli", "opencode-cli", "qoder-cli", "cursor-cli", "pi-cli", "codebuddy-cli", "antigravity-cli", "kiro-cli"} {
 		if LoginClearsCredentials(kind) {
 			t.Fatalf("%s login does not clear credentials; asking before login would be noise", kind)
 		}
@@ -82,6 +84,9 @@ func TestAuthStatusClassificationDoesNotExposeDetails(t *testing.T) {
 		{"antigravity-cli", "Signed in as user@example.com (Google OAuth).\n", "", false, AuthConfigured},
 		{"antigravity-cli", "", "Error: not signed in; run 'agy login' to sign in\n", true, AuthSignedOut},
 		{"antigravity-cli", "unexpected", "", true, AuthUnknown},
+		{"kiro-cli", "{\"accountType\":\"IamIdentityCenter\",\"region\":\"us-east-1\"}\n\nProfile:\nDefault\n", "", false, AuthConfigured},
+		{"kiro-cli", "", "error: Not logged in, please log in with kiro-cli login\n", true, AuthSignedOut},
+		{"kiro-cli", "{\"accountType\":\"IamIdentityCenter\"}", "", true, AuthUnknown},
 	}
 	for _, tc := range tests {
 		got := classifyAuth(tc.kind, []byte(tc.stdout), []byte(tc.stderr), tc.failed)
