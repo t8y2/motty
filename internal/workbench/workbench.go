@@ -2799,7 +2799,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.clickX11Access(id)
 		return
 	}
-	if state.clickHostOrder(id) || state.clickHostFields(id) || state.clickHostsPanel(id) || state.clickToolbarDockMenu(id) || state.clickWorkspaceTemplateManagement(id) ||
+	if state.clickHostOrder(id) || state.clickHostFields(id) || state.clickHostsPanel(id) || state.clickQuickConnectHint(id) || state.clickToolbarDockMenu(id) || state.clickWorkspaceTemplateManagement(id) ||
 		state.clickHostGroupActions(id) || state.clickTabMenu(id) {
 		return
 	}
@@ -2970,7 +2970,14 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.desktopCommandCtrlOff = !state.desktopCommandCtrlOff
 		state.save()
 	case id == hitConnect:
-		state.connectTyped()
+		if state.typedQuery() == "" {
+			if !state.hostSort.enabled {
+				state.chrome.quickConnectHintOpen = true
+				state.pendingFocus = hitSearch
+			}
+		} else {
+			state.connectTyped()
+		}
 	case id == hitAddHost || id == hitAddHostEmpty:
 		state.openHostDialog()
 	case id == hitAddHostGroup || id == hitNewHostGroup || id == hitHostsPanelNewGroup:

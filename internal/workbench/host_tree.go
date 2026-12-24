@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -446,7 +447,13 @@ func (state *State) declareHostsWorkspace() {
 		case len(state.hosts) == 0:
 			state.declareEmptyPageRegion(layout.list, m.HostsEmpty, m.HostsEmptySub, m.NewHost, state.pal.muted, hitAddHostEmpty, iconHosts, true)
 		case len(state.visible) == 0:
-			state.declareEmptyPageRegion(layout.list, m.NoMatches, m.NoMatchesSub, "", state.pal.muted, gfx.ID{}, 0, false)
+			if preview := state.inspectQuickConnectQuery(state.typedQuery(), state.hostSearchType); preview.isTemporary {
+				sub := fmt.Sprintf(m.QuickConnectHint.EmptySubFmt, preview.protocolLabel)
+				action := fmt.Sprintf(m.QuickConnectHint.EmptyActionFmt, preview.displayTarget)
+				state.declareEmptyPageRegion(layout.list, m.QuickConnectHint.EmptyTitle, sub, action, state.pal.muted, hitConnectEmpty, iconPlug, true)
+			} else {
+				state.declareEmptyPageRegion(layout.list, m.NoMatches, m.NoMatchesSub, "", state.pal.muted, gfx.ID{}, 0, false)
+			}
 		}
 		// The toolbar is declared after the rows so Tab walks them first, as it did
 		// when the window painted the toolbar by hand after the page.

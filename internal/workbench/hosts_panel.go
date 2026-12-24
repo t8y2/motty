@@ -97,6 +97,7 @@ type hostsPanel struct {
 	batch                         hostsPanelBatch
 	batchDelete, batchGroupAction bool
 	search                        ui.Field
+	hintOpen                      bool
 	kind                          hostConnectionType
 	// body is the room below the header and search box; bounds is the whole
 	// panel, where a secondary press off a row offers the catalog's top-level
@@ -596,14 +597,27 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 				})
 			}
 		})
-		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, hostsPanelSidePad, 6, hostsPanelSidePad).Gap(2).Items(ui.Center).Children(func() {
-			input := ui.TextField(&panel.search, m.NavSearch, m.SearchPlaceholder, ui.WithID(hitHostsPanelSearch)).
+		searchPreview := state.inspectQuickConnectQuery(panel.search.Text(), panel.kind)
+		searchRow := ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, hostsPanelSidePad, 6, hostsPanelSidePad).Gap(4).Items(ui.Center)
+		searchRow.Children(func() {
+			input := ui.TextField(&panel.search, m.NavSearch, m.SearchPlaceholderCompact, ui.WithID(hitHostsPanelSearch)).
 				Icon(lucideIcons[iconSearch]).FontSize(metrics.FontSizeS).Height(28).Grow(1).MinWidth(0)
 			if panel.search.Text() != "" {
+				panel.hintOpen = false
 				input = input.Action(lucideIcons[iconClose], m.SearchClear)
 				if input.ActionClicked() {
 					panel.search.SetText("")
 					panel.stale = true
+				}
+			} else {
+				input = input.Action(lucideIcons[iconHelp], m.QuickConnectHint.Trigger)
+				if input.ActionClicked() {
+					ui.After(func() {
+						panel.hintOpen = !panel.hintOpen
+						if panel.hintOpen {
+							state.pendingFocus = hitHostsPanelSearch
+						}
+					})
 				}
 			}
 			if input.Changed() {
@@ -612,7 +626,13 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 			if input.Submitted() {
 				state.submitHostsPanelSearch(ui.Canvas())
 			}
+			if searchPreview.canConnect {
+				connectLabel := state.hostsConnectButtonLabel(searchPreview)
+				ui.Button(connectLabel).Hit(hitHostsPanelQuickConnect, connectLabel).
+					Icon(lucideIcons[iconPlug]).IconOnly().Primary().Size(28, 28).Shrink(0).Tooltip(connectLabel)
+			}
 		})
+		state.declareQuickConnectHintPopover(searchRow, &panel.hintOpen, true)
 		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, hostsPanelSidePad, 6, hostsPanelSidePad).Gap(2).Items(ui.Center).Children(func() {
 			if state.hostTypeSelect(&panel.kind).Height(28).Grow(1).MinWidth(0).Changed() {
 				panel.stale = true
@@ -653,6 +673,17 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 func (state *State) declareHostsPanelBody(panel *hostsPanel) {
 	m, pal := state.messages, state.pal
 	if len(panel.rows) == 0 {
+		if preview := state.inspectQuickConnectQuery(panel.search.Text(), panel.kind); preview.isTemporary {
+			sub := fmt.Sprintf(m.QuickConnectHint.EmptySubFmt, preview.protocolLabel)
+			action := fmt.Sprintf(m.QuickConnectHint.EmptyActionFmt, preview.displayTarget)
+			ui.Column().Grow(1).FillWidth().Items(ui.Center).Gap(8).PadSides(24, 12, 0, 12).Children(func() {
+				ui.Text(m.QuickConnectHint.EmptyTitle).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).TextCenter().Ellipsis().FillWidth()
+				ui.Paragraph(sub, 3).FontSize(metrics.FontSizeS - 1).Color(pal.muted).LineHeight(16).TextCenter().FillWidth()
+				ui.Button(action).Hit(hitHostsPanelConnectEmpty, action).
+					Icon(lucideIcons[iconPlug]).Primary().XSmall().Height(28).MaxWidth(max(panel.bounds.Width-24, 120)).Tooltip(action)
+			})
+			return
+		}
 		text := m.NoMatches
 		if len(state.hosts) == 0 {
 			text = m.HostsEmpty

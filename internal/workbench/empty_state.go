@@ -130,7 +130,11 @@ func (state *State) declareEmptyPageContent() {
 	ui.Text(e.title).FontSize(emptyStateTitleSize).Weight(gfx.WeightSemibold).Color(pal.text).Width(contentWidth).TextCenter().Ellipsis().MarginSides(20, 0, 0, 0)
 	ui.Paragraph(e.sub, 4).FontSize(metrics.FontSizeM).Color(e.color).LineHeight(23).Width(contentWidth).TextCenter().MarginSides(8, 0, 0, 0)
 	if e.add != "" {
-		e.button = state.declareButtonSized(e.action, e.add, iconPlus, true, false, e.enabled, toolbarFont, false).
+		actionIcon := uint8(iconPlus)
+		if e.action == hitConnectEmpty {
+			actionIcon = iconPlug
+		}
+		e.button = state.declareButtonSized(e.action, e.add, actionIcon, true, false, e.enabled, toolbarFont, false).
 			MinWidth(emptyStateActionWidth).Height(toolbarHeight).MarginSides(20, 0, 0, 0)
 	}
 }
