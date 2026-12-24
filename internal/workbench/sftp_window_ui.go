@@ -937,10 +937,7 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, tab *sftpPaneTab, 
 					text = text[5:]
 				}
 			}
-			cell := ui.Text(text).FontSize(metrics.FontSizeS).Color(pal.muted).Width(columns[column.Key]).Ellipsis().Shrink(0)
-			if column.Key != sftpColumnModified {
-				cell.TextEnd()
-			}
+			ui.Text(text).FontSize(metrics.FontSizeS).Color(pal.muted).Width(columns[column.Key]).Ellipsis().TextEnd().Shrink(0)
 		}
 	})
 }
