@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -42,6 +43,10 @@ const (
 	mermaidQuiet = 500 * time.Millisecond
 )
 
+// mermaidRenders bounds how many diagrams are drawn at once, since each can
+// hold a large raster while it is drawn.
+var mermaidRenders = make(chan struct{}, 2)
+
 // mermaidBitmaps numbers rendered diagrams so a renderer never mistakes a new
 // one for the one it holds.
 var mermaidBitmaps atomic.Uint64
@@ -65,6 +70,9 @@ type mermaidDiagram struct {
 // picture and is drawn again once its source has been quiet for mermaidQuiet.
 type mermaidDiagrams struct {
 	owner *State
+	// doc names the document the blocks belong to: a new one starts with no
+	// pictures to keep, so it never shows another document's diagram.
+	doc   string
 	dark  bool
 	scale float32
 	// version counts finished renderings and changes of theme or scale, so a
@@ -99,16 +107,18 @@ type mermaidWanted struct {
 // prepare sets the theme and display scale the next layout draws diagrams for
 // and returns the hook to set as the preview's CodeImage. A change of either
 // bumps the version, so the preview lays out again with diagrams drawn for it.
-func (m *mermaidDiagrams) prepare(owner *State, scale float32, done func()) func(string, string) (gfx.Bitmap, float32, bool) {
+func (m *mermaidDiagrams) prepare(owner *State, doc string, scale float32, done func()) func(string, string) (gfx.Bitmap, float32, bool) {
 	dark := themeIsDark(owner.Theme())
 	scale = mermaidScale(scale)
-	if m.owner != nil && (dark != m.dark || scale != m.scale) {
-		// A picture of the old look is not kept: the new one is drawn at once.
+	if m.owner != nil && (dark != m.dark || scale != m.scale || doc != m.doc) {
+		// A picture of the old look, or of another document, is not kept: the
+		// new one is drawn at once.
 		m.version++
 		m.shown = m.shown[:0]
+		clear(m.wanted)
 	}
 	m.slot = 0
-	m.owner, m.dark, m.scale = owner, dark, scale
+	m.owner, m.doc, m.dark, m.scale = owner, doc, dark, scale
 	if done != nil {
 		m.done = done
 	}
@@ -180,8 +190,17 @@ func (m *mermaidDiagrams) start(key, code string) *mermaidDiagram {
 		m.diagrams = map[string]*mermaidDiagram{}
 	}
 	if len(m.diagrams) >= mermaidCacheLimit {
+		// Drop finished pictures no block shows; the ones on screen stay, or
+		// every layout would draw them again.
+		onScreen := map[*mermaidDiagram]bool{}
+		for _, d := range m.shown {
+			onScreen[d] = true
+		}
 		for k, old := range m.diagrams {
-			if !old.pending {
+			if len(m.diagrams) < mermaidCacheLimit {
+				break
+			}
+			if !old.pending && !onScreen[old] {
 				delete(m.diagrams, k)
 			}
 		}
@@ -197,6 +216,7 @@ func (m *mermaidDiagrams) start(key, code string) *mermaidDiagram {
 func (m *mermaidDiagrams) waitQuiet() {
 	m.quiet++
 	quiet, owner := m.quiet, m.owner
+	invalidate := owner.options.Invalidate
 	time.AfterFunc(mermaidQuiet, func() {
 		owner.aiPostWithInvalidator(func(*State) {
 			if quiet != m.quiet {
@@ -208,7 +228,7 @@ func (m *mermaidDiagrams) waitQuiet() {
 				}
 			}
 			clear(m.wanted)
-		}, nil)
+		}, invalidate)
 	})
 }
 
@@ -216,8 +236,11 @@ func (m *mermaidDiagrams) waitQuiet() {
 // it.
 func (m *mermaidDiagrams) render(diagram *mermaidDiagram, code string, dark bool, scale float32) {
 	owner := m.owner
+	invalidate := owner.options.Invalidate
 	go func() {
+		mermaidRenders <- struct{}{}
 		bitmap, err := renderMermaidBitmap(code, dark, scale)
+		<-mermaidRenders
 		owner.aiPostWithInvalidator(func(*State) {
 			diagram.pending = false
 			diagram.failed = err != nil
@@ -226,7 +249,7 @@ func (m *mermaidDiagrams) render(diagram *mermaidDiagram, code string, dark bool
 			if m.done != nil {
 				m.done()
 			}
-		}, nil)
+		}, invalidate)
 	}()
 }
 
@@ -319,6 +342,7 @@ var (
 	// mermaidRootSizeRe reads the root element's width and height.
 	mermaidRootSizeRe = regexp.MustCompile(`<svg\b[^>]*\bwidth="([0-9.]+)"[^>]*\bheight="([0-9.]+)"`)
 	mermaidTagRe      = regexp.MustCompile(`<[^>]*>`)
+	mermaidRotateRe   = regexp.MustCompile(`rotate\(\s*([0-9.eE+-]+)[\s,]+([0-9.eE+-]+)[\s,]+([0-9.eE+-]+)\s*\)`)
 )
 
 // drawMermaidLabels draws the SVG's text elements over the rasterized shapes.
@@ -340,9 +364,6 @@ func drawMermaidLabels(img *image.RGBA, svg string, scale float64) {
 		group = loc[0]
 	}
 	for _, loc := range mermaidLabelRe.FindAllStringSubmatchIndex(svg, -1) {
-		if strings.Contains(svg[loc[2]:loc[3]], "rotate(") {
-			continue
-		}
 		ox, oy := 0.0, 0.0
 		if group >= 0 && loc[0] > group {
 			ox, oy = gx, gy
@@ -354,6 +375,17 @@ func drawMermaidLabels(img *image.RGBA, svg string, scale float64) {
 			size = v
 		}
 		label := mermaidLabel{fill: mermaidColor(attrs["fill"]), anchor: attrs["text-anchor"], size: size, bold: attrs["font-weight"] == "bold", scale: scale}
+		if r := mermaidRotateRe.FindStringSubmatch(attrs["transform"]); r != nil {
+			// A quarter turn about a point, as axis titles are drawn; other
+			// angles are left out.
+			angle := mermaidNumber(r[1], 0)
+			turns := int(math.Round(angle / 90))
+			if math.Abs(angle-float64(turns)*90) > 0.01 {
+				continue
+			}
+			label.turns = ((turns % 4) + 4) % 4
+			label.px, label.py = mermaidNumber(r[2], 0)+ox, mermaidNumber(r[3], 0)+oy
+		}
 		dy := mermaidNumber(attrs["dy"], 0)
 		spans := mermaidSpanRe.FindAllStringSubmatch(inner, -1)
 		if len(spans) == 0 {
@@ -376,6 +408,10 @@ type mermaidLabel struct {
 	size   float64
 	bold   bool
 	scale  float64
+	// turns is how many clockwise quarter turns the label is drawn at about
+	// (px, py), in SVG units.
+	turns  int
+	px, py float64
 }
 
 func (l mermaidLabel) draw(img *image.RGBA, fonts mermaidFonts, text string, x, y float64) {
@@ -395,11 +431,47 @@ func (l mermaidLabel) draw(img *image.RGBA, fonts mermaidFonts, text string, x, 
 	case "end":
 		x -= advance
 	}
-	drawer := &font.Drawer{Dst: img, Src: l.fill, Face: face, Dot: fixed.Point26_6{X: fixed.Int26_6(x * 64), Y: fixed.Int26_6(y * 64)}}
+	dst := img
+	if l.turns != 0 {
+		// Draw the label level on its own, then turn it onto the picture.
+		metrics := face.Metrics()
+		dst = image.NewRGBA(image.Rect(int(math.Floor(x))-1, int(math.Floor(y-float64(metrics.Ascent)/64))-1,
+			int(math.Ceil(x+advance))+2, int(math.Ceil(y+float64(metrics.Descent)/64))+1))
+	}
+	drawer := &font.Drawer{Dst: dst, Src: l.fill, Face: face, Dot: fixed.Point26_6{X: fixed.Int26_6(x * 64), Y: fixed.Int26_6(y * 64)}}
 	drawer.DrawString(text)
 	if l.bold {
 		drawer.Dot = fixed.Point26_6{X: fixed.Int26_6((x + 0.6*l.scale) * 64), Y: fixed.Int26_6(y * 64)}
 		drawer.DrawString(text)
+	}
+	if l.turns != 0 {
+		turnOnto(img, dst, l.turns, l.px*l.scale, l.py*l.scale)
+	}
+}
+
+// turnOnto draws src over dst turned clockwise by turns quarter turns about
+// (cx, cy). Both are premultiplied.
+func turnOnto(dst, src *image.RGBA, turns int, cx, cy float64) {
+	cos, sin := [4]float64{1, 0, -1, 0}[turns], [4]float64{0, 1, 0, -1}[turns]
+	b := src.Rect
+	for v := b.Min.Y; v < b.Max.Y; v++ {
+		for u := b.Min.X; u < b.Max.X; u++ {
+			i := src.PixOffset(u, v)
+			a := uint32(src.Pix[i+3])
+			if a == 0 {
+				continue
+			}
+			dx, dy := float64(u)+0.5-cx, float64(v)+0.5-cy
+			x := int(math.Floor(cx + dx*cos - dy*sin))
+			y := int(math.Floor(cy + dx*sin + dy*cos))
+			if !(image.Point{x, y}.In(dst.Rect)) {
+				continue
+			}
+			j := dst.PixOffset(x, y)
+			for k := 0; k < 4; k++ {
+				dst.Pix[j+k] = uint8(uint32(src.Pix[i+k]) + uint32(dst.Pix[j+k])*(255-a)/255)
+			}
+		}
 	}
 }
 

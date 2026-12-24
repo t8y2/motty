@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"image"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -17,7 +19,7 @@ func TestMermaidDiagramsRenderAMermaidBlockOnce(t *testing.T) {
 	state := newTestState(t, Options{})
 	done := 0
 	var diagrams mermaidDiagrams
-	hook := diagrams.prepare(state, 2, func() { done++ })
+	hook := diagrams.prepare(state, "", 2, func() { done++ })
 	if _, _, ok := hook("go", "x := 1"); ok {
 		t.Fatal("a go block was drawn as a picture")
 	}
@@ -44,7 +46,7 @@ func TestMermaidDiagramsRenderAMermaidBlockOnce(t *testing.T) {
 		t.Fatalf("%d diagrams cached, want the one block", len(diagrams.diagrams))
 	}
 	version := diagrams.version
-	diagrams.prepare(state, 1, func() { done++ })
+	diagrams.prepare(state, "", 1, func() { done++ })
 	if diagrams.version == version {
 		t.Fatal("a new display scale did not change the version")
 	}
@@ -72,7 +74,7 @@ func TestMermaidDiagramsDrawAnEditedBlockOnceItIsQuiet(t *testing.T) {
 		}
 	}
 	ask := func(code string) (uint64, bool) {
-		hook := diagrams.prepare(state, 1, func() { done++ })
+		hook := diagrams.prepare(state, "", 1, func() { done++ })
 		bitmap, _, ok := hook("mermaid", code)
 		return bitmap.ID, ok
 	}
@@ -105,6 +107,67 @@ func TestMermaidDiagramsDrawAnEditedBlockOnceItIsQuiet(t *testing.T) {
 	}
 	if len(diagrams.diagrams) != 2 {
 		t.Fatalf("%d diagrams cached: only the last keystroke's source should have been drawn", len(diagrams.diagrams))
+	}
+}
+
+func TestMermaidDiagramsAskForARepaintWhenADiagramIsDrawn(t *testing.T) {
+	var invalidated atomic.Int32
+	state := newTestState(t, Options{Invalidate: func() { invalidated.Add(1) }})
+	done := 0
+	var diagrams mermaidDiagrams
+	hook := diagrams.prepare(state, "", 1, func() { done++ })
+	hook("mermaid", "flowchart LR\n  A --> B\n")
+	deadline := time.Now().Add(20 * time.Second)
+	for invalidated.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if invalidated.Load() == 0 {
+		t.Fatal("a drawn diagram did not ask the window to repaint, so nothing would show it")
+	}
+	state.Wake()
+	if done != 1 {
+		t.Fatalf("done ran %d times after the repaint", done)
+	}
+}
+
+func TestMermaidDiagramsShowNoPictureOfAnotherDocument(t *testing.T) {
+	state := newTestState(t, Options{})
+	done := 0
+	var diagrams mermaidDiagrams
+	ask := func(doc, code string) bool {
+		_, _, ok := diagrams.prepare(state, doc, 1, func() { done++ })("mermaid", code)
+		return ok
+	}
+	ask("a", "flowchart LR\n  A --> B\n")
+	deadline := time.Now().Add(20 * time.Second)
+	for done == 0 && time.Now().Before(deadline) {
+		state.Wake()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !ask("a", "flowchart LR\n  A --> B\n") {
+		t.Fatal("note a's diagram was not drawn")
+	}
+	if ask("b", "sequenceDiagram\n  A->>B: hi\n") {
+		t.Fatal("note b's first block showed note a's picture")
+	}
+}
+
+func TestTurnOntoTurnsALabelAboutItsPivot(t *testing.T) {
+	dst := image.NewRGBA(image.Rect(0, 0, 20, 20))
+	src := image.NewRGBA(image.Rect(10, 10, 13, 11))
+	for x := 10; x < 13; x++ {
+		src.Pix[src.PixOffset(x, 10)+3] = 255
+	}
+	// A quarter turn back about (10, 10), as rotate(-90 10 10): the row going
+	// right becomes a column going up.
+	turnOnto(dst, src, 3, 10, 10)
+	for y := 7; y < 10; y++ {
+		if dst.Pix[dst.PixOffset(10, y)+3] != 255 {
+			t.Errorf("(10,%d) was not drawn", y)
+		}
+	}
+	if dst.Pix[dst.PixOffset(11, 10)+3] != 0 {
+		t.Error("the label was drawn level as well")
 	}
 }
 

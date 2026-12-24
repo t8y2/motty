@@ -118,7 +118,7 @@ func (d *fileDocument) prepareMarkdown() {
 	if scale <= 0 {
 		scale = d.owner.pixelScale
 	}
-	codeImage := m.mermaid.prepare(d.owner, scale, m.mermaidDone)
+	codeImage := m.mermaid.prepare(d.owner, "", scale, m.mermaidDone)
 	if m.mermaid.version != m.mermaidVersion {
 		m.mermaidVersion = m.mermaid.version
 		m.view.Relayout()
