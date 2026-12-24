@@ -673,6 +673,7 @@ type Messages struct {
 	CopyAddressAndPort                       string
 	CopyWebAddress                           string
 	CopyConnectionName                       string
+	CopyCommandBlock                         string
 	CopySessionID                            string
 	CopyConnectionInfoWithPassword           string
 	CopyPassword                             string
