@@ -59,8 +59,10 @@ type hostCatalogList struct {
 	viewport gfx.Rect
 	// rowWidth is the width the Tree gives each row, as the declaration worked
 	// it out from the bar's reserved strip; the row content is laid out to it.
-	rowWidth float32
-	columns  hostListColumns
+	rowWidth     float32
+	dataWidth    float32
+	columns      hostListColumns
+	groupFocused bool
 	// drawers are reused row painters, one per row the Tree declares in a
 	// paint. They carry their own row index, so the Draw of each row reads the
 	// right row after the whole tree has been declared.
@@ -74,6 +76,7 @@ type hostCatalogList struct {
 type hostRowDrawer struct {
 	owner      *State
 	index      int
+	hovered    bool
 	fn         func(*ui.DrawContext)
 	avatar     ui.Box
 	light      ui.Box
@@ -143,7 +146,7 @@ func (state *State) hostListNode(i int) ui.TreeNode {
 		}
 	}
 	host := state.hosts[entry.HostIndex]
-	return ui.TreeNode{Depth: int(entry.Depth), Height: hostRowHeight, Selected: host.ID == state.selectedHostID}
+	return ui.TreeNode{Depth: int(entry.Depth), Height: hostRowHeight, Selected: !state.hostList.groupFocused && host.ID == state.selectedHostID}
 }
 
 // hostListLabel names row i for assistive technology and for typing ahead.
@@ -475,6 +478,9 @@ func (state *State) declareHostsWorkspace() {
 	state.applyHostListScroll(ui.Canvas(), content)
 	list.tree.RowHeight = hostRowHeight
 	state.declareHostColumns(room)
+	// Keep the last host selection, but let a keyboard-focused group have the highlight.
+	focusedKey, ok := state.hostListHitKey(ui.Canvas().FocusVisible())
+	list.groupFocused = ok && focusedKey&1 == 1
 	// The rows are not draggable while they are being sorted by hand: the sort
 	// overlay owns the pointer then.
 	if state.hostSort.enabled {

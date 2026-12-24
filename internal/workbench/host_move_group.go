@@ -12,20 +12,35 @@ var hitHostMoveGroupScroll = tree.ID(shellHits, "host-move-group-scroll")
 type hostMoveGroupMenu struct {
 	tree              components.HierarchyMenuState
 	leading, trailing [1]components.HierarchyMenuAction
+	hasGroupedHosts   bool
 }
 
 func (state *State) openMoveHostGroupMenu() {
-	state.hostsPanel.batchGroupAction = false
+	state.openCopyHostGroupMenu()
 	state.hostGroupCopy = false
+	for _, id := range state.hostActionIDs {
+		if host, ok := state.hostCatalog.hostByID(id); ok && host.Group != "" {
+			state.moveGroups.hasGroupedHosts = true
+			break
+		}
+	}
+}
+
+// openCopyHostGroupMenu asks the same picker for a destination the captured
+// hosts are copied into, instead of moved into.
+func (state *State) openCopyHostGroupMenu() {
+	state.hostsPanel.batchGroupAction = false
 	state.hostBlankMenu.open = false
 	state.hostFieldsMenu = false
 	state.hostGroupMenu = len(state.hostActionIDs) > 0
+	state.hostGroupCopy = state.hostGroupMenu
 	if !state.hostGroupMenu {
 		return
 	}
 	if state.moveGroups == nil {
 		state.moveGroups = &hostMoveGroupMenu{}
 	}
+	state.moveGroups.hasGroupedHosts = false
 	values := make([]string, 0, len(state.hostGroups))
 	for _, group := range state.hostGroups {
 		if !hostGroupIsBucket(group.Name) {
@@ -35,15 +50,6 @@ func (state *State) openMoveHostGroupMenu() {
 	state.moveGroups.tree.Build("/", "", nil, len(values), func(index int) components.HierarchyMenuItem {
 		return components.HierarchyMenuItem{Value: values[index]}
 	})
-}
-
-// openCopyHostGroupMenu asks the same picker for a destination the captured
-// hosts are copied into, instead of moved into.
-func (state *State) openCopyHostGroupMenu() {
-	state.openMoveHostGroupMenu()
-	if state.hostGroupMenu {
-		state.hostGroupCopy = true
-	}
 }
 
 func (state *State) moveGroupTree() *components.HierarchyMenuState {
@@ -105,9 +111,12 @@ func (state *State) paintHostGroupMenu(canvas *gfx.Canvas, bounds, viewport gfx.
 		// destination it can make in the same step as the copy.
 		label = state.messages.CopyHostTo
 	} else {
-		picker.leading[0] = components.HierarchyMenuAction{ID: hitHostGroupNone, Label: state.messages.MoveGroupNone}
+		if picker.hasGroupedHosts {
+			picker.leading[0] = components.HierarchyMenuAction{ID: hitHostGroupNone, Label: state.messages.MoveGroupNone}
+			leading = picker.leading[:]
+		}
 		picker.trailing[0] = components.HierarchyMenuAction{ID: hitHostGroupNew, Label: state.messages.MoveGroupNew}
-		leading, trailing = picker.leading[:], picker.trailing[:]
+		trailing = picker.trailing[:]
 	}
 	components.PaintHierarchyMenu(canvas, state.Theme(), anchor, menu, components.HierarchyMenuOptions{
 		OptionIDs: hitHostGroupItemList, ScrollID: hitHostMoveGroupScroll, Scope: dialogScope, Layer: dialogLayer,
