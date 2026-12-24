@@ -178,3 +178,53 @@ func TestDetachedDocumentWindowDiscardSurvivesCancel(t *testing.T) {
 		}
 	})
 }
+
+// TestDetachedDocumentWindowSaveCloseClearsPendingClose checks that a document
+// saved while the window is closing is no longer close-pending once its close
+// is allowed. Otherwise cancelling a later document's confirmation leaves the
+// saved document able to close the whole window (and discard the other dirty
+// document without confirmation) on its next reload.
+func TestDetachedDocumentWindowSaveCloseClearsPendingClose(t *testing.T) {
+	withRemoteWindowApplication(t, func(application *app.Application, host *remoteWindowHost) {
+		state, _, _ := newModuleWindowTestState(t, application)
+		openMainWindowForTest(t, state, application)
+		window := openDetachedLocalDocument(t, state, host, "one.txt", "one", 1)
+		openDetachedLocalDocument(t, state, host, "two.txt", "two", 2)
+		first := state.fileWindows.tabDocument(0)
+		second := state.fileWindows.tabDocument(1)
+		makeDocumentDirty(first)
+		makeDocumentDirty(second)
+
+		window.config.OnCloseRequest(func() {})
+		if first.confirm != "close" || state.fileWindows.activeDocument() != first {
+			t.Fatalf("first dirty document was not asked first: confirm=%q active=%v", first.confirm, state.fileWindows.activeDocument() == first)
+		}
+		// "Save and close" on the first document, as the confirmation button does.
+		first.saveDirect(true)
+		host.until(t, func() bool {
+			state.pumpFileWindows()
+			return !first.busy && second.confirm == "close"
+		})
+		if first.closeAfter || first.closePending() {
+			t.Fatalf("saved document kept a pending close: closeAfter=%t pending=%t", first.closeAfter, first.closePending())
+		}
+		if second.confirm != "close" || state.fileWindows.activeDocument() != second {
+			t.Fatalf("second dirty document was not asked next: confirm=%q active=%v", second.confirm, state.fileWindows.activeDocument() == second)
+		}
+
+		// Cancel the second confirmation, then reload the saved document: the
+		// window and the still-dirty second document must stay open.
+		cancelDocumentClose(second)
+		if first.closed || second.closed || state.fileWindows.window == nil {
+			t.Fatalf("cancelling the second confirmation closed a document or window: closed=%t/%t window=%v", first.closed, second.closed, state.fileWindows.window != nil)
+		}
+		first.reload()
+		host.until(t, func() bool {
+			state.pumpFileWindows()
+			return !first.busy
+		})
+		if first.closed || second.closed || state.fileWindows.window == nil || state.fileWindows.documents[second.cacheKey] != second || len(state.fileWindows.order) != 2 {
+			t.Fatalf("reloading the saved document closed the window or discarded another document: closed=%t/%t window=%v order=%d", first.closed, second.closed, state.fileWindows.window != nil, len(state.fileWindows.order))
+		}
+	})
+}
