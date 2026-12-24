@@ -98,6 +98,11 @@ type kiroRun struct {
 	events  []llm.Event
 	wake    chan struct{}
 	text    bool
+
+	// server is Motty's MCP server; ready receives whether Kiro connected
+	// to it, once.
+	server string
+	ready  chan bool
 }
 
 func (k *kiroRun) push(event llm.Event) {
@@ -124,7 +129,20 @@ func (k *kiroRun) drain(emit func(llm.Event)) {
 // Motty's events. Tool calls are not reported: Motty sees each one through its
 // own MCP server.
 func (k *kiroRun) notify(method string, params json.RawMessage) {
-	if method != "session/update" {
+	switch method {
+	case "_kiro.dev/mcp/server_initialized", "_kiro.dev/mcp/server_init_failure":
+		var server struct {
+			Name string `json:"serverName"`
+		}
+		if json.Unmarshal(params, &server) == nil && server.Name == k.server {
+			select {
+			case k.ready <- method == "_kiro.dev/mcp/server_initialized":
+			default:
+			}
+		}
+		return
+	case "session/update":
+	default:
 		return
 	}
 	var update struct {
@@ -212,7 +230,7 @@ func runKiroACP(ctx context.Context, base command, dir, model, input, server, ur
 	c.input = ""
 	c.args = append(append([]string{}, base.args...), kiroArgs(model)...)
 	c.env = append(append([]string{}, base.env...), kiroTokenEnv+"="+token)
-	run := &kiroRun{wake: make(chan struct{}, 1)}
+	run := &kiroRun{wake: make(chan struct{}, 1), server: server, ready: make(chan bool, 1)}
 	rpc, err := startRPC(c, run.notify, kiroServe, true)
 	if err != nil {
 		return err
@@ -246,7 +264,6 @@ func runKiroACP(ctx context.Context, base command, dir, model, input, server, ur
 	if err != nil {
 		return kiroHandshakeError(ctx, rpc, err)
 	}
-	stopHandshake()
 	var session struct {
 		SessionID string `json:"sessionId"`
 		Modes     struct {
@@ -265,6 +282,20 @@ func runKiroACP(ctx context.Context, base command, dir, model, input, server, ur
 	if session.Modes.Current != kiroAgent {
 		return errors.New("cli: unsafe_config_unverifiable")
 	}
+	// Kiro reports whether it reached Motty's server. Without that report
+	// the model would run with no tools at all, so the run stops instead.
+	select {
+	case connected := <-run.ready:
+		if !connected {
+			return errors.New("cli: mcp_start_failed")
+		}
+	case <-handshake.Done():
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("cli: mcp_start_failed")
+	}
+	stopHandshake()
 	run.mu.Lock()
 	run.session = session.SessionID
 	run.mu.Unlock()

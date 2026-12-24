@@ -190,6 +190,21 @@ func TestKiroACPReportsASignedOutCLI(t *testing.T) {
 	}
 }
 
+func TestKiroACPStopsWhenMottysServerIsNotReached(t *testing.T) {
+	timeout := kiroHandshakeTimeout
+	kiroHandshakeTimeout = 2 * time.Second
+	t.Cleanup(func() { kiroHandshakeTimeout = timeout })
+	for _, mode := range []string{"mcp-failed", "mcp-silent"} {
+		_, record, err := runKiroHelper(t, mode)
+		if err == nil || err.Error() != "cli: mcp_start_failed" {
+			t.Fatal(mode, err)
+		}
+		if _, err := os.Stat(filepath.Join(record, "prompted")); err == nil {
+			t.Fatal(mode, "a prompt was sent without Motty's tools")
+		}
+	}
+}
+
 func TestKiroACPReportsARefusal(t *testing.T) {
 	if _, _, err := runKiroHelper(t, "refusal"); err == nil || err.Error() != "cli: refused" {
 		t.Fatal(err)
@@ -258,6 +273,14 @@ func TestKiroACPHelper(t *testing.T) {
 			agent := kiroAgent
 			if mode == "default-agent" {
 				agent = "kiro_default"
+			}
+			switch mode {
+			case "mcp-failed":
+				send(map[string]any{"method": "_kiro.dev/mcp/server_init_failure", "params": map[string]any{"sessionId": "s1", "serverName": "motty_abc", "error": "401"}})
+			case "mcp-silent":
+			default:
+				send(map[string]any{"method": "_kiro.dev/mcp/server_initialized", "params": map[string]any{"sessionId": "s1", "serverName": "other"}})
+				send(map[string]any{"method": "_kiro.dev/mcp/server_initialized", "params": map[string]any{"sessionId": "s1", "serverName": "motty_abc"}})
 			}
 			send(map[string]any{"id": msg.ID, "result": map[string]any{"sessionId": "s1", "modes": map[string]any{"currentModeId": agent}}})
 		case "session/prompt":
