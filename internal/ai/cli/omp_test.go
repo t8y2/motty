@@ -15,7 +15,7 @@ import (
 )
 
 func TestOmpArgsSwitchOffEverythingButTheSessionsServers(t *testing.T) {
-	got := ompArgs("subapi/chat-one", "/run/sessions")
+	got := ompArgs("p/chat-one", "/run/sessions")
 	for _, flag := range []string{"--no-tools", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", "--offline"} {
 		if !slices.Contains(got, flag) {
 			t.Fatal("missing", flag, got)
@@ -27,7 +27,7 @@ func TestOmpArgsSwitchOffEverythingButTheSessionsServers(t *testing.T) {
 	if i := slices.Index(got, "--approval-mode"); i < 0 || got[i+1] != "write" {
 		t.Fatal(got)
 	}
-	if i := slices.Index(got, "--model"); i < 0 || got[i+1] != "subapi/chat-one" || got[len(got)-1] != "acp" {
+	if i := slices.Index(got, "--model"); i < 0 || got[i+1] != "p/chat-one" || got[len(got)-1] != "acp" {
 		t.Fatal(got)
 	}
 	if slices.Contains(ompArgs("default", "/s"), "--model") || slices.Contains(ompArgs("", "/s"), "--model") {
