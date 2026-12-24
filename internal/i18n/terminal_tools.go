@@ -717,6 +717,10 @@ type ToolsMessages struct {
 	FilesFilterPlaceholder                         string
 	FilesFilterClear                               string
 	FilesFilterCountFmt                            string
+	FilesFilterMatchCase                           string
+	FilesFilterWildcard                            string
+	FilesFilterRegexp                              string
+	FilesFilterInvalidRegexpFmt                    string
 	FilesBack                                      string
 	FilesForward                                   string
 	FilesRecent                                    string

@@ -114,11 +114,22 @@ func (state *State) declareFindButton(id gfx.ID, icon gfx.Icon, label string, di
 // reads as pressed when the option is on, as a code editor's find bar shows
 // "Aa", "W" and ".*".
 func (state *State) declareFindToggle(id gfx.ID, caption, label string, active bool) ui.Box {
+	return state.declareOptionToggle(id, caption, label, active, state.pal.accent, state.pal.onAccent)
+}
+
+// declareFilterToggle declares one option toggle beside the file panel's
+// filter: on, it takes the soft accent fill and accent ink of the panel's
+// active toolbar switches rather than the find bar's solid accent block.
+func (state *State) declareFilterToggle(id gfx.ID, caption, label string, active bool) ui.Box {
+	return state.declareOptionToggle(id, caption, label, active, state.pal.accentSoft, state.pal.accent)
+}
+
+func (state *State) declareOptionToggle(id gfx.ID, caption, label string, active bool, activeFill, activeInk gfx.Color) ui.Box {
 	fill := gfx.Color{}
 	foreground := state.pal.muted
 	if active {
-		fill = state.pal.accent
-		foreground = state.pal.onAccent
+		fill = activeFill
+		foreground = activeInk
 	}
 	toggle := ui.Row().Size(terminalFindButtonSize, terminalFindButtonSize).Shrink(0).Center().Radius(radius.item).
 		Background(fill).HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton, Checked: active, Selected: active, SkipFocus: true})
