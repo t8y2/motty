@@ -806,6 +806,13 @@ func TestComposeCompatibilityReportsUnsupportedFormatRatherThanEmptyProjects(t *
 	if _, err := Compose(context.Background(), runner); !errors.Is(err, ErrNoCompose) {
 		t.Fatalf("missing plugin reported as an unsupported format: %v", err)
 	}
+	runner = &scriptedRunner{results: []scriptedResult{{
+		output: "Error: looking up compose provider failed\n7 errors occurred:\n\t* exec: \"docker-compose\": executable file not found in $PATH\n",
+		err:    errors.New("exit status 125"),
+	}}}
+	if _, err := Compose(context.Background(), runner); !errors.Is(err, ErrNoCompose) {
+		t.Fatalf("podman missing compose provider was not reported as ErrNoCompose: %v", err)
+	}
 	runner = &scriptedRunner{results: []scriptedResult{{output: "Name Status Config Files\nweb running /srv/web/compose.yml\n"}}}
 	if projects, err := Compose(context.Background(), runner); len(projects) != 0 || !errors.Is(err, ErrMalformed) {
 		t.Fatalf("non-JSON projects=%+v err=%v", projects, err)
