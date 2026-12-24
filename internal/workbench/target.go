@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"errors"
+	"motty/internal/ftpclient"
 	"net"
 	"net/url"
 	"strconv"
@@ -254,7 +255,8 @@ type connection struct {
 	label string
 	// viaSSH is set by the rdp+ssh:// and vnc+ssh:// forms: the desktop is
 	// reached through an SSH connection, as the host form's switch does.
-	viaSSH bool
+	viaSSH  bool
+	ftpMode ftpclient.TLSMode
 	// alternateShell is the program an RDP link asks the server to start
 	// instead of its default desktop shell (the shell query parameter). It is
 	// one-time like the link's password and never written to a saved host.
@@ -328,6 +330,20 @@ func parseConnection(input string) (connection, error) {
 		}
 	}
 	switch {
+	case len(fields) == 1 && (hasScheme(fields[0], "ftp://") || hasScheme(fields[0], "ftps://")):
+		scheme, payload, _ := strings.Cut(fields[0], "://")
+		parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(payload, "/")}, true, defaultFTPPort)
+		if err != nil {
+			return connection{}, err
+		}
+		mode := ftpclient.TLSOff
+		if strings.EqualFold(scheme, "ftps") {
+			mode = ftpclient.TLSRequired
+			if parsed.port == defaultImplicitFTPPort {
+				mode = ftpclient.TLSImplicit
+			}
+		}
+		return connection{target: parsed, protocol: protocolFTP, password: password, files: true, ftpMode: mode, explicitProtocol: true}, nil
 	case len(fields) == 1 && hasScheme(fields[0], "telnet://"):
 		parsed, password, err := parseTargetFields([]string{strings.TrimSuffix(fields[0][len("telnet://"):], "/")}, true, defaultTelnetPort)
 		if err != nil {

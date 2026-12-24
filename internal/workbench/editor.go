@@ -7,6 +7,7 @@ import (
 	"motty/internal/adb"
 	"motty/internal/desktop"
 	"motty/internal/desktop/rdp"
+	"motty/internal/ftpclient"
 	"strconv"
 	"strings"
 
@@ -231,6 +232,7 @@ type hostEditor struct {
 	adbScanGeneration uint64
 	// autoMirror opens scrcpy when this ADB host connects.
 	autoMirror bool
+	ftpMode    ftpclient.TLSMode
 }
 
 type hostField uint8
@@ -576,6 +578,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.sshOptions = host.SSHOptions.Clone()
 	editor.identitiesOnly = host.IdentitiesOnly
 	editor.authOpen, editor.identityOpen, editor.credentialOpen = false, false, false
+	editor.ftpMode = host.FTPMode
 	editor.autoMirror = host.Protocol == protocolADB && host.AutoMirror
 	editor.forwardX11 = host.ForwardX11
 	editor.agentForward = host.AgentForward
@@ -813,6 +816,9 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.Proxy = cloneOutboundProxy(editor.proxy)
 		host.ProxyProfile, host.ProxyBypass = editor.proxyProfile, editor.proxyBypass
 	}
+	if editor.protocol == protocolFTP {
+		host.FTPMode = editor.ftpMode
+	}
 	if host.isSSH() {
 		host.ContainerTool = editor.containerTool
 	}
@@ -827,7 +833,7 @@ func (editor *hostEditor) host(id uint32) Host {
 	// identity shares its password, a key identity shares its key and login
 	// name. A private-key host pinned to a raw key keeps no identity.
 	switch {
-	case editor.protocol == protocolTelnet, editor.protocol == protocolVNC, editor.protocol == protocolRDP, editor.protocol == protocolSPICE:
+	case editor.protocol == protocolTelnet, editor.protocol == protocolVNC, editor.protocol == protocolRDP, editor.protocol == protocolSPICE, editor.protocol == protocolFTP:
 		host.Credential = editor.credential
 	case editor.protocol == protocolSSH && (editor.auth.usesPassword() || editor.auth == authPrivateKey):
 		host.Credential = editor.credential
@@ -881,6 +887,7 @@ func (editor *hostEditor) reset() {
 	editor.sshOptions = nil
 	editor.identitiesOnly = false
 	editor.authOpen, editor.identityOpen, editor.credentialOpen = false, false, false
+	editor.ftpMode = ftpclient.TLSRequired
 	editor.autoMirror = false
 	editor.shareTabs = false
 	editor.forwardX11, editor.agentForward, editor.noHistory, editor.autoRecord, editor.transfer = false, false, false, false, transferAuto
@@ -929,7 +936,7 @@ func (editor *hostEditor) protocolPort(protocol hostProtocol) uint16 {
 	if protocol == protocolSSH && editor.newSSHPort != 0 {
 		return uint16(editor.newSSHPort)
 	}
-	return Host{Protocol: protocol}.defaultPort()
+	return Host{Protocol: protocol, FTPMode: editor.ftpMode}.defaultPort()
 }
 
 // chooseBaud writes a rate the common-rate select chose into the line field,

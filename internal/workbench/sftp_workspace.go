@@ -1007,7 +1007,7 @@ func (w *sftpWindow) openRemoteTabFromSessionAt(side int, source *Session, initi
 }
 
 func (w *sftpWindow) openRemoteTabFromHost(side int, host Host, initialPath string, persist bool) *sftpPaneTab {
-	if !host.isSSH() || host.bootTerminal() || host.ID == localHostID {
+	if !host.fileEndpoint() {
 		return nil
 	}
 	if side < 0 || side > 1 {
@@ -2127,7 +2127,7 @@ func (state *State) restoreSFTPWorkspace(saved *savedSFTPWorkspace) {
 				}
 			case "remote":
 				host, ok := state.hostByID(item.HostID)
-				if !ok || !host.isSSH() || host.bootTerminal() || host.ID == localHostID {
+				if !ok || !host.fileEndpoint() {
 					continue
 				}
 				sessionID := state.nextSessionID
@@ -2236,7 +2236,7 @@ func (w *sftpWindow) findOpenTabForHost(hostID uint32, origin uint64) (*sftpPane
 }
 
 func (state *State) sftpHostFilterMatch(host Host, query, groupFilter string) bool {
-	if !host.isSSH() || host.bootTerminal() || host.ID == localHostID {
+	if !host.fileEndpoint() {
 		return false
 	}
 	switch groupFilter {

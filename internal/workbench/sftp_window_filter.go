@@ -227,7 +227,7 @@ func (w *sftpWindow) headerMenuRows(side int, paneWidth float32) menuRows {
 	})
 	rows.add(components.ContextMenuItem{ID: sftpWindowNewFile[side], Label: m.SFTPNewFile, Icon: lucideIcons[iconSFTPNewFile], Disabled: busy})
 	rows.add(components.ContextMenuItem{ID: sftpWindowNewFolder[side], Label: m.SFTPNewDirectory, Icon: lucideIcons[iconSFTPNewDirectory], Disabled: busy})
-	if !local {
+	if !local && tab.supportsFileAction(hitSFTPNewLink) {
 		rows.add(components.ContextMenuItem{ID: hitSFTPNewLink, Label: tools.TipNewLink, Icon: lucideIcons[iconLink], Disabled: busy})
 	}
 	if paneWidth < sftpPaneTransferWidth {

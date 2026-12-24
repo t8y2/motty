@@ -594,6 +594,14 @@ type ToolsMessages struct {
 	ProtocolSSH            string
 	ProtocolTelnet         string
 	ProtocolSerial         string
+	ProtocolFTP            string
+	FTPEncryption          string
+	FTPExplicit            string
+	FTPImplicit            string
+	FTPPlain               string
+	FTPCertificateError    string
+	FTPTLSUnavailable      string
+	FTPPlaintext           string
 	ProtocolADB            string
 	ProtocolWeb            string
 	ProtocolMosh           string
@@ -879,7 +887,7 @@ type ToolsMessages struct {
 	LaunchDescriptionFmt            string
 	LaunchFilesDescriptionFmt       string // user@host:port
 	LaunchPasswordWarning           string
-	LaunchFTPUnsupported            string
+
 	LaunchJMSUnsupportedFmt         string // protocol name
 	GeneralJMSHandler               string
 	GeneralJMSHandlerThisApp        string

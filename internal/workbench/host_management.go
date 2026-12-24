@@ -739,7 +739,7 @@ func hostPasswordSecretName(host Host) (string, bool) {
 		if !host.Auth.usesPassword() {
 			return "", false
 		}
-	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE:
+	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE, protocolFTP:
 	default:
 		return "", false
 	}

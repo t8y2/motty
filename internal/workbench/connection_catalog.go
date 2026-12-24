@@ -161,6 +161,9 @@ func (catalog *hostCatalog) login(host Host) string {
 	if name := catalog.storedLogin(host); name != "" {
 		return name
 	}
+	if host.Protocol == protocolFTP {
+		return "anonymous"
+	}
 	return catalog.systemUser
 }
 
