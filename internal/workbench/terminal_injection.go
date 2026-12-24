@@ -166,8 +166,9 @@ type terminalInjection struct {
 // manualShellSwitchLine returns the command line being submitted on Enter.
 // When the user typed the line directly without editing/completion keys, the
 // tracked inputGuard prefix is used. When Tab completion, history recall, or
-// cursor movement cleared inputGuard.known, read the live cursor row after
-// stripping the shell's own known prompt.
+// cursor movement cleared inputGuard.known, read the wrapped logical line from
+// the live screen, trimming trailing grey shell suggestions, and strip the
+// shell's own known prompt.
 func (t *terminal) manualShellSwitchLine() (string, bool) {
 	if t.inputGuard.known {
 		return t.inputGuard.prefix, true
@@ -176,18 +177,36 @@ func (t *terminal) manualShellSwitchLine() (string, bool) {
 	if t.injection.childDirectory && t.inputGuard.trackChild {
 		sourcePrompt = t.inputGuard.childPrompt
 	}
-	if sourcePrompt == "" || cmdhistory.PasswordPrompt(sourcePrompt) || t.screen == nil || t.screen.Modes().AltScreen {
+	if sourcePrompt == "" || cmdhistory.PasswordPrompt(sourcePrompt) || t.screen == nil {
 		return "", false
 	}
-	_, full, ok := t.screen.LiveCursorRow()
-	if !ok {
+	screen := cmdhistory.TermScreen{Term: t.screen}
+	if screen.Alt() || screen.Scrolled() {
 		return "", false
 	}
-	row := strings.TrimSpace(full)
-	if !strings.HasPrefix(row, sourcePrompt) {
+	x, y := screen.Cursor()
+	if x <= 0 {
 		return "", false
 	}
-	rest := strings.TrimSpace(row[len(sourcePrompt):])
+	const maxRows = 8
+	first := y
+	for first > 0 && screen.Wrapped(first-1) && y-first < maxRows {
+		first--
+	}
+	last := y
+	_, rows := t.screen.Size()
+	for last+1 < rows && screen.Wrapped(last) && last-first < maxRows {
+		last++
+	}
+	var line strings.Builder
+	for row := first; row <= last; row++ {
+		line.WriteString(screen.Span(row, 0, -1, row == last))
+	}
+	full := strings.TrimSpace(line.String())
+	if !strings.HasPrefix(full, sourcePrompt) {
+		return "", false
+	}
+	rest := strings.TrimSpace(full[len(sourcePrompt):])
 	if rest == "" {
 		return "", false
 	}

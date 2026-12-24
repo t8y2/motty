@@ -647,3 +647,38 @@ func TestManualSuAfterTabRejectsUnsafeAndPasswordRows(t *testing.T) {
 		}
 	})
 }
+
+func TestManualSuIgnoresTrailingGreySuggestionAfterEditing(t *testing.T) {
+	state, s, _ := manualSuSession(t)
+	tr := s.term
+	state.typed(s, []byte("su -"))
+	state.applyOutput(s, []byte("su -\x1b[2m dockeruser\x1b[0m\x1b[11D"))
+	state.typedKey(s, []byte("\x1b[D"))
+	state.applyOutput(s, []byte("\b"))
+	if tr.inputGuard.known {
+		t.Fatal("expected cursor movement to clear inputGuard.known")
+	}
+	state.typedKey(s, []byte("\r"))
+	if !tr.injection.subshell.pending || tr.injection.subshell.targetUser != "root" {
+		t.Fatalf("expected targetUser root ignoring grey suggestion, got %+v", tr.injection.subshell)
+	}
+}
+
+func TestManualSuFollowsWrappedLineAfterTabCompletion(t *testing.T) {
+	state, s, _ := manualSuSession(t)
+	tr := s.term
+	// Resize so the prompt plus "su - dockeruser" wraps onto a continuation row.
+	tr.screen.Resize(20, 24)
+	state.applyOutput(s, []byte("\r\n"+folderSyncMarker(s, "A")+"user@host:~$ "+folderSyncMarker(s, "B")))
+	state.typed(s, []byte("su - dock"))
+	state.applyOutput(s, []byte("su - dock"))
+	state.typedKey(s, []byte("\t"))
+	state.applyOutput(s, []byte("eruser "))
+	if tr.inputGuard.known {
+		t.Fatal("expected tab completion to clear inputGuard.known")
+	}
+	state.typedKey(s, []byte("\r"))
+	if !tr.injection.subshell.pending || tr.injection.subshell.targetUser != "dockeruser" {
+		t.Fatalf("expected wrapped manual su to dockeruser to be armed, got %+v", tr.injection.subshell)
+	}
+}
