@@ -3,6 +3,8 @@ package cli
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -104,12 +106,31 @@ func TestKiroModelsListDespiteAnUnreadableWhoami(t *testing.T) {
 	}
 }
 
-func TestKiroACPReportsAStartThatWaitsAsALogin(t *testing.T) {
+func TestKiroACPReportsAStartThatWaitsAsALoginOnlyOnAPrompt(t *testing.T) {
 	timeout := kiroHandshakeTimeout
 	kiroHandshakeTimeout = 500 * time.Millisecond
 	t.Cleanup(func() { kiroHandshakeTimeout = timeout })
-	if _, _, err := runKiroHelper(t, "stall"); err == nil || err.Error() != "cli: login_required" {
+	if _, _, err := runKiroHelper(t, "stall-login"); err == nil || err.Error() != "cli: login_required" {
 		t.Fatal(err)
+	}
+	if _, _, err := runKiroHelper(t, "stall"); err == nil || err.Error() != "cli: start_timeout" {
+		t.Fatal(err)
+	}
+}
+
+func TestKiroACPDeletesASessionWithABadReply(t *testing.T) {
+	_, record, err := runKiroHelper(t, "bad-modes")
+	if err == nil || err.Error() != "cli: invalid_output" {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(record, "deleted")); err != nil {
+		t.Fatal("the session was not deleted")
+	}
+}
+
+func TestKiroLoginPrompt(t *testing.T) {
+	if !kiroLoginPrompt([]byte("Confirm the following code in the browser\nOpen this URL: https://example.com/start/#/device?user_code=AB-CD\n")) || kiroLoginPrompt([]byte("slow start")) {
+		t.Fatal("login prompt")
 	}
 }
 
@@ -122,6 +143,17 @@ func TestKiroModelsStopAListingThatWaitsForALogin(t *testing.T) {
 	_, err := discoverModels(t.Context(), store.KindKiroCLI, modelHelper(t, store.KindKiroCLI, "expired"))
 	if err == nil || err.Error() != "cli: login_required" || time.Since(start) > 10*time.Second {
 		t.Fatal(err, time.Since(start))
+	}
+}
+
+func TestKiroModelsReportASlowListingAsAFailedDiscovery(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	timeout := kiroModelsTimeout
+	kiroModelsTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { kiroModelsTimeout = timeout })
+	_, err := discoverModels(t.Context(), store.KindKiroCLI, modelHelper(t, store.KindKiroCLI, "slow"))
+	if !errors.Is(err, errModelDiscovery) {
+		t.Fatal(err)
 	}
 }
 
@@ -275,7 +307,14 @@ func TestKiroACPHelper(t *testing.T) {
 			send(map[string]any{"id": msg.ID, "result": map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{
 				"mcpCapabilities": map[string]any{"http": true}, "promptCapabilities": map[string]any{"image": true}}}})
 		case "session/new":
-			if mode == "stall" {
+			if mode == "stall-login" {
+				fmt.Println("Open this URL: https://example.com/start/#/device?user_code=AB-CD")
+			}
+			if mode == "stall" || mode == "stall-login" {
+				continue
+			}
+			if mode == "bad-modes" {
+				send(map[string]any{"id": msg.ID, "result": map[string]any{"sessionId": "s1", "modes": "x"}})
 				continue
 			}
 			var params struct {

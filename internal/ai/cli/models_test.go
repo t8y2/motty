@@ -77,6 +77,9 @@ func TestModelDiscoveryHelper(t *testing.T) {
 			os.Exit(8)
 		}
 		if mode == "expired" {
+			fmt.Println("Open this URL: https://example.com/start/#/device?user_code=AB-CD")
+		}
+		if mode == "expired" || mode == "slow" {
 			time.Sleep(time.Minute)
 		}
 		fmt.Println(`{"models":[{"model_name":"Chat One","model_id":"chat-one"},{"model_name":"chat-two","model_id":"chat-two"},{"model_name":"Duplicate","model_id":"chat-one"}]}`)

@@ -270,11 +270,11 @@ func runKiroACP(ctx context.Context, base command, dir, model, input, server, ur
 			Current string `json:"currentModeId"`
 		} `json:"modes"`
 	}
-	if json.Unmarshal(raw, &session) != nil || !kiroSessionID.MatchString(session.SessionID) {
-		return errors.New("cli: invalid_output")
-	}
+	decodeErr := json.Unmarshal(raw, &session)
 	// Kiro writes the session out until it exits, so it is stopped before
-	// the session is deleted; close is idempotent.
+	// the session is deleted; close is idempotent. The cleanup is set up
+	// before the reply is checked: a session whose id can be read is deleted
+	// whatever else is wrong with the reply.
 	defer func() {
 		rpc.close()
 		if ctx.Err() != nil {
@@ -285,6 +285,9 @@ func runKiroACP(ctx context.Context, base command, dir, model, input, server, ur
 		}
 		deleteKiroSession(base, dir, session.SessionID)
 	}()
+	if decodeErr != nil || !kiroSessionID.MatchString(session.SessionID) {
+		return errors.New("cli: invalid_output")
+	}
 	if session.Modes.Current != kiroAgent {
 		return errors.New("cli: unsafe_config_unverifiable")
 	}
@@ -373,17 +376,31 @@ func kiroError(ctx context.Context, rpc *codexRPC, err error) error {
 }
 
 // kiroHandshakeError reports a failed start. A start that outlasts its bound
-// is waiting on a login.
+// is reported as a needed login only when Kiro showed a login prompt.
 func kiroHandshakeError(ctx context.Context, rpc *codexRPC, err error) error {
 	if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-		return errors.New("cli: login_required")
+		rpc.mu.Lock()
+		prompted := kiroLoginPrompt(rpc.stray)
+		rpc.mu.Unlock()
+		if prompted {
+			return errors.New("cli: login_required")
+		}
+		return errors.New("cli: start_timeout")
 	}
 	return kiroError(ctx, rpc, err)
 }
 
-// deleteKiroSession removes the session Kiro saved for the run, which it
-// files under the run's directory. It is best effort: the run's result does
-// not depend on it.
+// kiroLoginPrompt reports whether out shows Kiro waiting on a device login,
+// which it starts by itself when its token is missing or expired.
+func kiroLoginPrompt(out []byte) bool {
+	text := strings.ToLower(string(out))
+	return strings.Contains(text, "user_code=") || strings.Contains(text, "logging in...") || loginRequired(out)
+}
+
+// deleteKiroSession removes the session Kiro saved for the run. Kiro finds a
+// session by its id from any working directory, so dir may be empty once the
+// run's directory is gone. It is best effort: the run's result does not
+// depend on it.
 func deleteKiroSession(base command, dir, session string) {
 	if !kiroSessionID.MatchString(session) {
 		return
@@ -421,14 +438,23 @@ func kiroModels(ctx context.Context, c command) ([]llm.ModelInfo, error) {
 	}
 	list, cancel := context.WithTimeout(ctx, kiroModelsTimeout)
 	defer cancel()
-	raw, err := modelCapture(list, c, "chat", "--list-models", "--format", "json")
+	listing := c
+	listing.args = append(append([]string{}, c.args...), "chat", "--list-models", "--format", "json")
+	out := &boundedWriter{limit: maxOutput}
+	stderr, err = runCommand(list, listing, out)
 	if err != nil {
-		if ctx.Err() == nil && list.Err() != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if kiroLoginPrompt(out.data) || loginRequired(stderr) {
 			return nil, errors.New("cli: login_required")
+		}
+		if list.Err() != nil {
+			return nil, errModelDiscovery
 		}
 		return nil, err
 	}
-	return parseKiroModels(raw)
+	return parseKiroModels(out.data)
 }
 
 func parseKiroModels(raw []byte) ([]llm.ModelInfo, error) {

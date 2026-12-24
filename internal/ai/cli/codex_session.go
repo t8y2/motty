@@ -775,7 +775,10 @@ type codexRPC struct {
 	version bool
 	// stderr keeps the start of the child's diagnostics, read only after the
 	// process is reaped, to tell a missing login from another failure.
-	stderr    *boundedWriter
+	stderr *boundedWriter
+	// stray keeps the start of what the child printed that is not JSON, such
+	// as a login prompt; guarded by mu.
+	stray     []byte
 	done      chan struct{} // closed when the reader stops
 	waitDone  chan struct{} // closed when the process is reaped
 	closeOnce sync.Once
@@ -866,6 +869,11 @@ func (r *codexRPC) handleLine(line []byte) {
 		Error  json.RawMessage `json:"error"`
 	}
 	if json.Unmarshal(line, &msg) != nil {
+		r.mu.Lock()
+		if len(r.stray) < 8<<10 {
+			r.stray = append(append(r.stray, line[:min(len(line), 8<<10-len(r.stray))]...), '\n')
+		}
+		r.mu.Unlock()
 		return
 	}
 	hasID := len(msg.ID) > 0 && !bytes.Equal(msg.ID, []byte("null"))
