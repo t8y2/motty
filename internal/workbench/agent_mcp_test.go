@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,6 +45,7 @@ type agentServer struct {
 	commandHandler func(ssh.Channel, string, <-chan struct{})
 	refuseSFTP     bool
 	shellHandler   func(ssh.Channel)
+	refuseSession  atomic.Bool
 	// challenge, when set, is the keyboard-interactive login in place of the
 	// password callback.
 	challenge func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error)
@@ -134,6 +136,10 @@ func (server *agentServer) handle(raw net.Conn) {
 	for newChannel := range channels {
 		if newChannel.ChannelType() != "session" {
 			newChannel.Reject(ssh.UnknownChannelType, "no")
+			continue
+		}
+		if server.refuseSession.Load() {
+			newChannel.Reject(ssh.ResourceShortage, "session limit")
 			continue
 		}
 		channel, sessionRequests, err := newChannel.Accept()

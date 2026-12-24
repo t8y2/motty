@@ -52,15 +52,26 @@ func (state *State) duplicateTerminalSession(session *Session) gfx.EventResult {
 		state.showActionError(state.messages.ShortcutDuplicateTerminal, reason)
 		return result
 	}
-	if copySessionToTab(state, workspace, session, true) {
+	if copySessionToTab(state, workspace, session, true, nil) != nil {
 		result.Focus = state.activeTerminalFocusHit()
 	}
 	return result
 }
 
+// Only the UI thread completes a request. Its caller may already have left.
+func (session *Session) finishMCPDuplicate(err error) {
+	if result := session.mcpDuplicate; result != nil {
+		session.mcpDuplicate = nil
+		result <- err
+	}
+}
+
 // closeFailedDuplicate cleans up a failed copy and restores focus if it was still active.
 func closeFailedDuplicate(state *State, session *Session, ended bool) {
 	id, previous, err := session.ID, session.duplicateReturnWorkspace, session.err
+	// Detach before endSession so it cannot replace a refusal with "no session".
+	result := session.mcpDuplicate
+	session.mcpDuplicate = nil
 	workspace, pane, ok := state.deck.PaneForSession(layoutcore.SessionID(id))
 	restore := ok && state.activeSection == sectionTerminal && state.deck.ActiveWorkspace() == workspace && state.deck.ActivePane(workspace) == pane
 	if ok && state.deck.Locked(workspace) && len(state.deck.Panes(workspace, nil)) == 1 {
@@ -78,7 +89,20 @@ func closeFailedDuplicate(state *State, session *Session, ended bool) {
 	if restore && previous != 0 {
 		state.activateWorkspace(previous)
 	}
-	reportDuplicateFailure(state, err)
+	if result == nil {
+		reportDuplicateFailure(state, err)
+		return
+	}
+	// Do not expose arbitrary server-supplied text to the MCP client.
+	var refused *ssh.OpenChannelError
+	switch {
+	case errors.As(err, &refused):
+		result <- errors.New("the SSH server refused another terminal on this connection")
+	case errors.Is(err, errSharedShellOpenTimeout):
+		result <- errSharedShellOpenTimeout
+	default:
+		result <- errors.New("could not open another SSH terminal on the source connection")
+	}
 }
 
 // reportDuplicateFailure distinguishes a refused SSH channel from other errors.
