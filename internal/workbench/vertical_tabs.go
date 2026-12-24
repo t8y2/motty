@@ -185,6 +185,11 @@ func (state *State) setTabOrientation(orientation tabOrientation) bool {
 // applyTabOrientation lays the tabs out for the orientation the page's choice
 // already wrote.
 func (state *State) applyTabOrientation() {
+	state.closeTabGroupEditor()
+	if state.tabOrientation == tabsHorizontal {
+		state.deck.NormalizeGroups()
+		state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	}
 	state.tabStrip = tabStrip{vertical: state.tabOrientation == tabsVertical}
 	state.chrome.geometry.valid = false
 	state.verticalTabs.over, state.verticalTabs.barDrag, state.verticalTabs.resizing = false, false, false
@@ -707,6 +712,9 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 	defer canvas.Unclip()
 	for index := range tabs {
 		tab := &tabs[index]
+		if tab.groupPill {
+			continue
+		}
 		if tab.glided {
 			// The parts move with the tab they sit on: the same place, so the
 			// same offset, as the tab's own group.

@@ -112,7 +112,7 @@ func (state *State) declareSettingsTab(probe bool, geometry barGeometry, index i
 	m, pal := state.messages, state.pal
 	entry := barTab{settings: true, id: hitSettingsTab, closeID: hitSettingsTabClose}
 	if state.tabNumbers {
-		entry.number = tabNumber(index + 1)
+		entry.number = tabNumber(state.windowTabIndex(windowTab{kind: windowTabSettings}) + 1)
 	}
 	active := state.settingsTabActive()
 	hovered := ui.Canvas().Hovered() == hitSettingsTab || ui.Canvas().Hovered() == hitSettingsTabClose

@@ -91,16 +91,26 @@ func (state *State) settingsTabPlace() int {
 	if !state.settingsTabShown() {
 		return -1
 	}
+	place := state.baseTabCount()
 	switch state.settingsTabAnchor.kind {
 	case windowTabStart:
-		return 0
+		place = 0
 	case windowTabNone:
-		return state.baseTabCount()
+		place = state.baseTabCount()
+	default:
+		if index := state.baseTabIndex(state.settingsTabAnchor); index >= 0 {
+			place = index + 1
+		}
 	}
-	if index := state.baseTabIndex(state.settingsTabAnchor); index >= 0 {
-		return index + 1
+	if state.tabOrientation == tabsHorizontal && place > 0 && place < len(state.workspaceTabs) {
+		left := state.workspaceTabs[place-1].GroupID
+		if left != 0 && left == state.workspaceTabs[place].GroupID {
+			for place < len(state.workspaceTabs) && state.workspaceTabs[place].GroupID == left {
+				place++
+			}
+		}
 	}
-	return state.baseTabCount()
+	return place
 }
 
 // windowTabCount is how many tabs the bar shows in the current orientation.
@@ -300,6 +310,36 @@ func (state *State) moveSettingsTab(slot int) bool {
 // that move between them. The slice is reused between key events.
 func (state *State) windowTabOptionsOrdered() []components.TabOption {
 	options := state.windowTabOptions[:0]
+	if state.tabOrientation == tabsHorizontal {
+		for _, it := range state.horizontalBarItems() {
+			switch it.kind {
+			case barItemGroupPill:
+				options = append(options, components.TabOption{ID: hitTabGroupList.At(int(it.group.ID)), Label: state.tabGroupDisplayName(it.group)})
+			case barItemWorkspace:
+				id := hitTabList.At(int(it.workspace.ID))
+				for _, option := range state.tabOptions {
+					if option.ID == id {
+						options = append(options, option)
+						break
+					}
+				}
+			case barItemDocument:
+				if it.doc != nil {
+					id := documentTabID(it.doc.tabID)
+					for _, option := range state.fileTabOptions {
+						if option.ID == id {
+							options = append(options, option)
+							break
+						}
+					}
+				}
+			case barItemSettings:
+				options = append(options, components.TabOption{ID: hitSettingsTab, Label: state.messages.NavSettings})
+			}
+		}
+		state.windowTabOptions = options
+		return options
+	}
 	for index := 0; index < state.windowTabCount(); index++ {
 		tab, ok := state.windowTabAt(index)
 		if !ok {

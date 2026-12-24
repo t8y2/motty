@@ -350,8 +350,10 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	scroll := float32(0)
 	if state.tabOrientation == tabsHorizontal {
-		count := state.windowTabCount()
-		scroll = state.tabStrip.layoutIndex(geometry.area, geometry.contentWidth(count), count, activeIndex, geometry.tabWidth+barGap, geometry.tabWidth, geometry.layoutWidths)
+		items := state.horizontalBarItems()
+		count := len(items)
+		activeSlot := state.horizontalActiveBarSlot(items)
+		scroll = state.tabStrip.layoutIndex(geometry.area, geometry.contentWidth(count), count, activeSlot, geometry.tabWidth+barGap, geometry.tabWidth, geometry.layoutWidths)
 	} else if state.fileTabCount() > 0 {
 		fileTabs := state.fileTabCount()
 		scroll = state.fileTabStrip.layoutIndex(geometry.area, float32(fileTabs)*(geometry.tabWidth+barGap), fileTabs, activeIndex-len(state.workspaceTabs), geometry.tabWidth+barGap, geometry.tabWidth, nil)
@@ -582,6 +584,9 @@ type barTab struct {
 	settings     bool
 	document     bool
 	documentNote bool
+	groupPill    bool
+	group        layoutcore.TabGroup
+	groupCount   int
 	id, closeID  gfx.ID
 	background   gfx.Color
 	// base is the fill before tint colours it; the alert title is backed by it
@@ -603,6 +608,8 @@ type barTab struct {
 type barGeometry struct {
 	width             float32
 	tabCount          int
+	barItemCount      int
+	groupSig          uint64
 	showTabPicker     bool
 	pinnedSFTPVisible bool
 	pinnedSFTPCount   int
@@ -693,35 +700,43 @@ func horizontalTabContentWidth(canvas *gfx.Canvas, label, number string, locked,
 // geometry.layoutWidths. The buffer is kept on chrome so a repaint measures text
 // but allocates nothing.
 func (state *State) windowTabRequestedWidths(canvas *gfx.Canvas) []float32 {
-	if state.tabOrientation != tabsHorizontal || state.horizontalTabWidthMode == tabWidthUniform {
+	if state.tabOrientation != tabsHorizontal {
 		return nil
 	}
-	count := state.windowTabCount()
+	hasGroups := state.hasHorizontalTabGroups()
+	if state.horizontalTabWidthMode == tabWidthUniform && !hasGroups {
+		return nil
+	}
+	items := state.horizontalBarItems()
+	count := len(items)
 	buf := state.chrome.tabWidthsScratch[:0]
 	if cap(buf) < count {
 		buf = make([]float32, 0, count)
 	}
 	maximum := state.horizontalTabMaxWidth()
-	for index := 0; index < count; index++ {
-		tab, _ := state.windowTabAt(index)
+	uniform := state.horizontalTabWidthMode == tabWidthUniform
+	for _, it := range items {
+		if it.kind == barItemGroupPill {
+			buf = append(buf, horizontalGroupPillWidth(canvas, it.group))
+			continue
+		}
+		if uniform {
+			buf = append(buf, maximum)
+			continue
+		}
 		label, number := "", ""
 		locked, light := false, true
 		if state.tabNumbers {
-			number = tabNumber(index + 1)
+			number = tabNumber(it.tabIndex + 1)
 		}
-		switch tab.kind {
-		case windowTabWorkspace:
-			for _, workspace := range state.workspaceTabs {
-				if uint32(workspace.ID) == tab.id {
-					label, locked = state.tabLabel(workspace), workspace.Locked
-					break
-				}
+		switch it.kind {
+		case barItemWorkspace:
+			label, locked = state.tabLabel(it.workspace), it.workspace.Locked
+		case barItemDocument:
+			if it.doc != nil {
+				label, light = state.documentTabTitle(it.doc), false
 			}
-		case windowTabDocument:
-			if doc := state.documentTabByID(tab.id); doc != nil {
-				label, light = state.documentTabTitle(doc), false
-			}
-		case windowTabSettings:
+		case barItemSettings:
 			label, light = state.messages.NavSettings, false
 		}
 		buf = append(buf, horizontalTabContentWidth(canvas, label, number, locked, light, !state.tabIconsHidden, maximum))
@@ -1159,6 +1174,11 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		broadcastLabel = state.activeBroadcastLabel()
 	}
 	tabCount := len(state.workspaceTabs) + state.fileTabCount()
+	barItemCount := tabCount
+	if state.tabOrientation == tabsHorizontal {
+		barItemCount = len(state.horizontalBarItems())
+	}
+	groupSig := state.horizontalTabGroupSignature()
 	pinnedSFTPVisible := state.pinnedSFTPTabVisible()
 	pinnedSFTPCount := state.pinnedSFTPCount()
 	locked := false
@@ -1168,6 +1188,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	tabWidths := state.windowTabRequestedWidths(canvas)
 	geometry := &chrome.geometry
 	if geometry.valid && geometry.width == width && geometry.tabCount == tabCount &&
+		geometry.barItemCount == barItemCount && geometry.groupSig == groupSig &&
 		geometry.pinnedSFTPVisible == pinnedSFTPVisible &&
 		geometry.pinnedSFTPCount == pinnedSFTPCount &&
 		geometry.barButtons == buttons && geometry.leftButtons == leftButtons && geometry.broadcastLabel == broadcastLabel &&
@@ -1194,7 +1215,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 		layoutWidths = append(layoutWidths, probeTab.Rect().Width)
 	}
 	*geometry = barGeometry{
-		width: width, tabCount: tabCount, pinnedSFTPVisible: pinnedSFTPVisible, pinnedSFTPCount: pinnedSFTPCount, barButtons: buttons, leftButtons: leftButtons, leading: leading, trailing: trailing, padLeft: padLeft, padRight: padRight, valid: true,
+		width: width, tabCount: tabCount, barItemCount: barItemCount, groupSig: groupSig, pinnedSFTPVisible: pinnedSFTPVisible, pinnedSFTPCount: pinnedSFTPCount, barButtons: buttons, leftButtons: leftButtons, leading: leading, trailing: trailing, padLeft: padLeft, padRight: padRight, valid: true,
 		locked:         locked,
 		numbers:        state.tabNumbers,
 		orientation:    state.tabOrientation,
@@ -1212,7 +1233,7 @@ func (state *State) windowBarGeometry(canvas *gfx.Canvas, width float32) barGeom
 	}
 	// Reserve the picker only after the probe finds overflow at the tabs'
 	// minimum widths. The picker must not be what causes the overflow.
-	if state.tabOrientation == tabsHorizontal && tabCount > 1 && geometry.contentWidth(tabCount)-barGap > geometry.area.Width {
+	if state.tabOrientation == tabsHorizontal && barItemCount > 1 && geometry.contentWidth(barItemCount)-barGap > geometry.area.Width {
 		geometry.showTabPicker = true
 		geometry.area.Width = max(geometry.area.Width-barButtonSize, 0)
 		geometry.row.Width = max(geometry.row.Width-barButtonSize, 0)
@@ -1321,6 +1342,32 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 				}
 				tabs.Children(func() {
 					firstPending := !probe
+					if state.tabOrientation == tabsHorizontal {
+						items := state.horizontalBarItems()
+						for _, it := range items {
+							first := float32(0)
+							if firstPending {
+								first, firstPending = -scroll, false
+							}
+							slot := len(bar.tabs)
+							switch it.kind {
+							case barItemGroupPill:
+								bar.tabs = append(bar.tabs, state.declareTabGroupPill(it, probe, geometry, slot, first, scroll))
+							case barItemWorkspace:
+								if probe {
+									bar.tabs = append(bar.tabs, state.declareWindowTabProbe(geometry, slot))
+								} else {
+									entry := state.declareWorkspaceTab(it.workspace, geometry.widthAt(slot), barTabHeight, first, gfx.Point{X: scroll}, false, false, it.tabIndex+1)
+									bar.tabs = append(bar.tabs, entry)
+								}
+							case barItemDocument:
+								bar.tabs = append(bar.tabs, state.declareDocumentBarTab(it.doc, probe, geometry, slot, first, scroll))
+							case barItemSettings:
+								bar.tabs = append(bar.tabs, state.declareSettingsTab(probe, geometry, slot, first, scroll))
+							}
+						}
+						return
+					}
 					if settingsPlace == 0 {
 						first := float32(0)
 						if firstPending {
@@ -1328,27 +1375,6 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 						}
 						bar.tabs = append(bar.tabs, state.declareSettingsTab(probe, geometry, len(bar.tabs), first, scroll))
 						settingsDeclared = true
-					}
-					for index := range state.workspaceTabs {
-						if state.tabOrientation == tabsVertical {
-							break
-						}
-						workspace := state.workspaceTabs[index]
-						if probe {
-							bar.tabs = append(bar.tabs, state.declareWindowTabProbe(geometry, len(bar.tabs)))
-						} else {
-							first := float32(0)
-							if firstPending {
-								first, firstPending = -scroll, false
-							}
-							number := state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(workspace.ID)}) + 1
-							entry := state.declareWorkspaceTab(workspace, geometry.widthAt(len(bar.tabs)), barTabHeight, first, gfx.Point{X: scroll}, false, false, number)
-							bar.tabs = append(bar.tabs, entry)
-						}
-						if settingsPlace == index+1 {
-							bar.tabs = append(bar.tabs, state.declareSettingsTab(probe, geometry, len(bar.tabs), 0, scroll))
-							settingsDeclared = true
-						}
 					}
 					visibleFileIndex := 0
 					for _, doc := range state.documentTabs {
@@ -1718,7 +1744,9 @@ func (state *State) barIconButton(id gfx.ID, icon uint8, label, hint string) ui.
 func (state *State) paintWindowBarParts(canvas *gfx.Canvas, strip gfx.Rect) {
 	bar := &state.chrome.bar
 	state.paintPinnedSFTPTab(canvas)
-	state.paintWorkspaceTabParts(canvas, state.windowBarTabsRoom(canvas, strip), bar.tabs)
+	tabsRoom := state.windowBarTabsRoom(canvas, strip)
+	state.paintTabGroupAccents(canvas, tabsRoom, bar.tabs)
+	state.paintWorkspaceTabParts(canvas, tabsRoom, bar.tabs)
 	state.paintWindowBarTitle(canvas)
 	if label := state.chrome.geometry.broadcastLabel; label != "" {
 		state.paintWorkspaceBroadcast(canvas, bar.broadcast.Rect(), label, workspaceConnectionState{}, true)
@@ -2198,6 +2226,7 @@ type chromeLayout struct {
 	// tabWidthsScratch is the reused buffer windowTabRequestedWidths fills, so a
 	// repaint measures each adaptive tab's title without allocating.
 	tabWidthsScratch []float32
+	barItemsScratch  []horizontalBarItem
 	// lockup is where the sidebar header's logo is painted.
 	lockup ui.Box
 	// newTabBadges are the places of the systems' badges on the new-tab page.

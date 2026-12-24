@@ -88,6 +88,7 @@ type WorkspaceInfo struct {
 	// Named is set once the user chose Title; a title the terminal reports then
 	// no longer takes its place on the tab.
 	Named      bool
+	GroupID    TabGroupID
 	ActivePane PaneID
 	PaneCount  int
 }
@@ -99,6 +100,7 @@ type workspaceRecord struct {
 	color         string
 	locked        bool
 	named         bool
+	groupID       TabGroupID
 	layout        Layout
 	panes         []Pane
 	activePane    PaneID
@@ -111,9 +113,11 @@ type workspaceRecord struct {
 // plus compact layout slots rather than pointer-linked trees.
 type Deck struct {
 	workspaces      []workspaceRecord
+	groups          []TabGroup
 	activeWorkspace WorkspaceID
 	nextWorkspace   WorkspaceID
 	nextPane        PaneID
+	nextGroupID     TabGroupID
 	// paneLimit is the configured ceiling for one workspace. Zero means the
 	// deck was built without one, which reads as DefaultMaxPanes.
 	paneLimit int
@@ -162,7 +166,7 @@ func (deck *Deck) Workspaces(dst []WorkspaceInfo) []WorkspaceInfo {
 		workspace := &deck.workspaces[index]
 		dst = append(dst, WorkspaceInfo{
 			ID: workspace.id, Title: workspace.title, Color: workspace.color, Locked: workspace.locked, Named: workspace.named,
-			ActivePane: workspace.activePane, PaneCount: len(workspace.panes),
+			GroupID: workspace.groupID, ActivePane: workspace.activePane, PaneCount: len(workspace.panes),
 		})
 	}
 	return dst
@@ -246,6 +250,7 @@ func (deck *Deck) RemoveWorkspace(id WorkspaceID, sessions []SessionID) ([]Sessi
 		}
 	}
 	deck.workspaces = slices.Delete(deck.workspaces, index, index+1)
+	deck.pruneEmptyGroups()
 	if deck.activeWorkspace == id {
 		if len(deck.workspaces) == 0 {
 			deck.activeWorkspace = 0
@@ -586,6 +591,9 @@ func (deck *Deck) Validate() error {
 	}
 	if !activeFound {
 		return ErrInvalidLayout
+	}
+	if err := deck.validateGroups(); err != nil {
+		return err
 	}
 	return nil
 }

@@ -688,6 +688,8 @@ type State struct {
 	sidebarEditor      sidebarSettingsUI
 	verticalTabs       verticalTabs
 	tabMenu            tabMenu
+	tabGroupEditor     tabGroupEditorState
+	pendingTabGroup    layoutcore.TabGroupID
 	tabPickerOpen      bool
 	tabPickerIDs       []gfx.ID
 	hostMenu           hostMenu
@@ -2140,6 +2142,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 	if hit == hitTabInline && state.tabInlineActive() && state.modal == modalNone {
 		return &state.tabInline.editor
 	}
+	if hit == hitTabGroupNameField && state.tabGroupEditor.open && state.modal == modalNone {
+		return &state.tabGroupEditor.editor
+	}
 	if editor := state.noteEditor(hit); editor != nil {
 		return editor
 	}
@@ -2811,7 +2816,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	}
 	if state.clickHostOrder(id) || state.clickHostFields(id) || state.clickHostsPanel(id) || state.clickToolbarDockMenu(id) || state.clickWorkspaceTemplateManagement(id) ||
-		state.clickHostGroupActions(id) || state.clickTabMenu(id) {
+		state.clickHostGroupActions(id) || state.clickTabMenu(id) || state.clickTabGroupEditor(id) {
 		return
 	}
 	if state.clickExpectCancel(id) || state.clickCancelTOTPWait(id) || state.clickPasteStop(id) || state.clickWorkspaceCommand(id) {
@@ -2907,6 +2912,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.setActiveSection(sectionWorkspaces)
 		state.save()
 	case id == hitNewTab || id == hitVerticalTabsNew:
+		state.pendingTabGroup = 0
 		if state.terminalOnly {
 			state.openLocalTerminal()
 			state.pendingFocus = state.activeTerminalFocusHit()
@@ -3121,6 +3127,11 @@ func (state *State) click(id gfx.ID, feedback bool) {
 			} else if session.files.bookmark.open {
 				sftpPlaceBrowser{owner: state, session: session, view: session.files}.clickBookmarkEditor(id)
 			}
+		}
+	case id.Scope() == hitTabGroupList:
+		groupID := layoutcore.TabGroupID(uint32(item(id)))
+		if groupID != 0 {
+			state.toggleTabGroupCollapsed(groupID)
 		}
 	case id.Scope() == hitTabCloseList:
 		state.closeWorkspace(layoutcore.WorkspaceID(uint32(item(id))))
@@ -4462,6 +4473,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := state.tabMenuColorKey(event); handled {
 		return result
 	}
+	if result, handled := state.tabGroupEditorKey(event); handled {
+		return result
+	}
 	if result, handled := state.pasteReviewKey(event); handled {
 		return result
 	}
@@ -4750,7 +4764,8 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	}
 	tabScope := event.Target.Scope()
 	pageTab := tabScope == docTabList || event.Target == hitSettingsTab
-	if tabScope != hitTabList && !pageTab {
+	groupPill := tabScope == hitTabGroupList && state.tabOrientation == tabsHorizontal
+	if tabScope != hitTabList && !pageTab && !groupPill {
 		return gfx.EventResult{}
 	}
 	options, orientation := state.tabOptions, components.TabsHorizontal
@@ -4950,11 +4965,18 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	state.pendingSplitFrom = 0
 	duplicate := state.pendingDuplicate
 	state.pendingDuplicate = tabDuplicate{}
+	pendingGroup := state.pendingTabGroup
+	state.pendingTabGroup = 0
 	if pane, ok := state.deck.Pane(workspaceID, paneID); !ok || pane.SessionID != 0 {
 		var err error
 		workspaceID, paneID, err = state.deck.Create(title)
 		if err != nil {
 			return nil
+		}
+		if pendingGroup != 0 {
+			_ = state.deck.SetWorkspaceGroup(workspaceID, pendingGroup)
+			state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+			state.chrome.geometry.valid = false
 		}
 	}
 	session := state.bindSessionToPane(workspaceID, paneID, host, address, title, conn, command, relay)

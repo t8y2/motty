@@ -6,6 +6,7 @@ import "fmt"
 func (deck *Deck) ExportWorkspace(id WorkspaceID) (WorkspaceDTO, bool) {
 	for _, workspace := range deck.DTO().Workspaces {
 		if workspace.ID == id {
+			workspace.GroupID = 0
 			return workspace, true
 		}
 	}
@@ -23,6 +24,7 @@ func (deck *Deck) Import(dto WorkspaceDTO, sessions map[SessionID]SessionID, ind
 	if len(deck.workspaces) >= MaxWorkspaces {
 		return 0, ErrWorkspaceFull
 	}
+	dto.GroupID = 0
 	if err := (DeckDTO{Version: DeckDTOVersion, ActiveWorkspace: dto.ID, Workspaces: []WorkspaceDTO{dto}}).ValidateLimit(MaxPanes); err != nil {
 		return 0, err
 	}
@@ -81,6 +83,7 @@ func (deck *Deck) Import(dto WorkspaceDTO, sessions map[SessionID]SessionID, ind
 		workspace.activePane = workspace.panes[0].ID
 	}
 	index = min(max(index, 0), len(deck.workspaces))
+	index = snapOutsideGroup(deck.workspaces, index)
 	deck.workspaces = append(deck.workspaces, workspaceRecord{})
 	copy(deck.workspaces[index+1:], deck.workspaces[index:])
 	deck.workspaces[index] = workspace
