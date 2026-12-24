@@ -833,6 +833,7 @@ func (b *agentBackend) Sessions(context.Context) ([]gate.SessionInfo, error) {
 	for index, host := range listed {
 		sessions[index] = gate.SessionInfo{
 			ID: host.CatalogID, Title: host.Label, Ready: true,
+			HostID: host.CatalogID, HostName: host.Label, HostGroup: normalizeHostGroupPath(host.Group),
 			Address: catalog.login(host) + "@" + host.Address + ":" + strconv.Itoa(int(host.Port)),
 		}
 	}
