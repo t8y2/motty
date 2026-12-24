@@ -77,18 +77,18 @@ func TestKiroAgentNameIsFreshPerRun(t *testing.T) {
 }
 
 func TestKiroRefusesEveryPermissionRequest(t *testing.T) {
-	result, err := kiroServe("session/request_permission", json.RawMessage(`{"toolCall":{"title":"execute_bash"},"options":[{"optionId":"a","kind":"allow_once"},{"optionId":"r","kind":"reject_once"}]}`))
+	result, err := acpServe("session/request_permission", json.RawMessage(`{"toolCall":{"title":"execute_bash"},"options":[{"optionId":"a","kind":"allow_once"},{"optionId":"r","kind":"reject_once"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := json.Marshal(result); string(got) != `{"outcome":{"optionId":"r","outcome":"selected"}}` {
 		t.Fatalf("answer = %s", got)
 	}
-	result, _ = kiroServe("session/request_permission", json.RawMessage(`{"options":[{"optionId":"a","kind":"allow_always"}]}`))
+	result, _ = acpServe("session/request_permission", json.RawMessage(`{"options":[{"optionId":"a","kind":"allow_always"}]}`))
 	if got, _ := json.Marshal(result); string(got) != `{"outcome":{"outcome":"cancelled"}}` {
 		t.Fatalf("answer without a reject option = %s", got)
 	}
-	if _, err := kiroServe("fs/read_text_file", json.RawMessage(`{"path":"/etc/passwd"}`)); err == nil {
+	if _, err := acpServe("fs/read_text_file", json.RawMessage(`{"path":"/etc/passwd"}`)); err == nil {
 		t.Fatal("a file read was answered")
 	}
 }
@@ -120,9 +120,9 @@ func TestKiroModelsListDespiteAnUnreadableWhoami(t *testing.T) {
 }
 
 func TestKiroACPReportsAStartThatWaitsAsALoginOnlyOnAPrompt(t *testing.T) {
-	timeout := kiroHandshakeTimeout
-	kiroHandshakeTimeout = 500 * time.Millisecond
-	t.Cleanup(func() { kiroHandshakeTimeout = timeout })
+	timeout := acpHandshakeTimeout
+	acpHandshakeTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { acpHandshakeTimeout = timeout })
 	if _, _, err := runKiroHelper(t, "stall-login"); err == nil || err.Error() != "cli: login_required" {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestKiroACPReportsAStartThatWaitsAsALoginOnlyOnAPrompt(t *testing.T) {
 
 func TestKiroACPDeletesASessionWithABadReply(t *testing.T) {
 	_, record, err := runKiroHelper(t, "bad-modes")
-	if err == nil || err.Error() != "cli: invalid_output" {
+	if err == nil || err.Error() != "cli: unsafe_config_unverifiable" {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(record, "deleted")); err != nil {
@@ -301,9 +301,9 @@ func TestKiroACPReportsASignedOutCLI(t *testing.T) {
 }
 
 func TestKiroACPStopsWhenMottysServerIsNotReached(t *testing.T) {
-	timeout := kiroHandshakeTimeout
-	kiroHandshakeTimeout = 2 * time.Second
-	t.Cleanup(func() { kiroHandshakeTimeout = timeout })
+	timeout := acpHandshakeTimeout
+	acpHandshakeTimeout = 2 * time.Second
+	t.Cleanup(func() { acpHandshakeTimeout = timeout })
 	for _, mode := range []string{"mcp-failed", "mcp-silent", "exit-after-session"} {
 		start := time.Now()
 		_, record, err := runKiroHelper(t, mode)
@@ -362,7 +362,7 @@ func TestKiroACPSendsImagesInThePrompt(t *testing.T) {
 		params.Prompt[1].Data != base64.StdEncoding.EncodeToString(data) {
 		t.Fatalf("prompt = %s", raw)
 	}
-	if _, err := kiroPromptBlocks("x", []llm.Image{{MediaType: llm.ImagePNG, Data: data}}); err == nil || err.Error() != "cli: invalid_image" {
+	if _, err := acpPromptBlocks("x", []llm.Image{{MediaType: llm.ImagePNG, Data: data}}); err == nil || err.Error() != "cli: invalid_image" {
 		t.Fatalf("mismatched image media type: %v", err)
 	}
 }

@@ -89,6 +89,13 @@ func TestModelDiscoveryHelper(t *testing.T) {
 		fmt.Println(`{"models":[{"model_name":"Chat One","model_id":"chat-one"},{"model_name":"chat-two","model_id":"chat-two"},{"model_name":"Duplicate","model_id":"chat-one"}]}`)
 		return
 	}
+	if kind == store.KindOmpCLI && slices.Contains(args, "models") {
+		if !slices.Contains(args, "--json") || !slices.Contains(args, "--no-extensions") {
+			os.Exit(8)
+		}
+		fmt.Println(`{"models":[{"kind":"chat","selector":"chat-one","name":"Chat One"},{"kind":"chat","selector":"chat-two","name":"chat-two"},{"kind":"embedding","selector":"embed","name":"Embed"}]}`)
+		return
+	}
 	if kind == store.KindAntigravityCLI && slices.Contains(args, "models") {
 		foundGeminiDir := false
 		for _, arg := range args {
@@ -278,7 +285,7 @@ func TestDiscoverOpenCodeV2UsesStandaloneProfile(t *testing.T) {
 }
 
 func TestDiscoverModelsForEveryCLI(t *testing.T) {
-	for _, kind := range []string{store.KindCodexCLI, store.KindClaudeCLI, store.KindCodeBuddyCLI, store.KindOpenCodeCLI, store.KindPiCLI, store.KindQoderCLI, store.KindAntigravityCLI, store.KindKiroCLI} {
+	for _, kind := range []string{store.KindCodexCLI, store.KindClaudeCLI, store.KindCodeBuddyCLI, store.KindOpenCodeCLI, store.KindPiCLI, store.KindQoderCLI, store.KindAntigravityCLI, store.KindKiroCLI, store.KindOmpCLI} {
 		t.Run(kind, func(t *testing.T) {
 			t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
 			t.Setenv("HOME", t.TempDir())
@@ -300,7 +307,7 @@ func TestDiscoverModelsForEveryCLI(t *testing.T) {
 			if kind == store.KindAntigravityCLI && (got[1].DisplayName != "Chat One" || got[2].DisplayName != "Chat Two") {
 				t.Fatalf("Antigravity display labels = %+v", got)
 			}
-			if kind == store.KindKiroCLI && (got[1].DisplayName != "Chat One" || got[2].DisplayName != "") {
+			if (kind == store.KindKiroCLI || kind == store.KindOmpCLI) && (got[1].DisplayName != "Chat One" || got[2].DisplayName != "") {
 				t.Fatalf("Kiro display labels = %+v", got)
 			}
 		})

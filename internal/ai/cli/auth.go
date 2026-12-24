@@ -66,7 +66,8 @@ func LoginCommand(kind, path string, device bool) (AuthCommand, error) {
 		return AuthCommand{}, err
 	}
 	args := []string{"auth", "login"}
-	if kind == store.KindCodexCLI || kind == store.KindQoderCLI || kind == store.KindCursorCLI || kind == store.KindAntigravityCLI || kind == store.KindKiroCLI {
+	if kind == store.KindCodexCLI || kind == store.KindQoderCLI || kind == store.KindCursorCLI || kind == store.KindAntigravityCLI || kind == store.KindKiroCLI || kind == store.KindOmpCLI {
+		// omp's login picks a provider interactively when none is named.
 		args = []string{"login"}
 	}
 	if device {
@@ -154,9 +155,9 @@ func CheckAuth(parent context.Context, kind, path string) (AuthState, error) {
 		// CodeBuddy reports its account only inside a session and has no status
 		// subcommand; its interactive /login is the source of truth.
 		return AuthUnknown, nil
-	case store.KindPiCLI:
-		// Pi checks credentials for a named provider, and this provider entry
-		// selects only "default", so there is no account state to report.
+	case store.KindPiCLI, store.KindOmpCLI:
+		// Pi and omp check credentials for a named provider, and this provider
+		// entry selects only "default", so there is no account state to report.
 		return AuthUnknown, nil
 	default:
 		return AuthUnknown, errors.New("cli: unsupported_provider")
