@@ -316,6 +316,10 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 		if upload.rz && state.uploadToTerminalWithRZ(upload, event.Paths) {
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
+		if session := state.interactiveOnlyTerminalAt(event.X, event.Y); session != nil {
+			state.fileOpenNotice(nil, session.Title, state.messages.SFTPErrInteractiveOnly, components.ToastError)
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
 		return gfx.EventResult{Handled: state.uploadToTerminalFolder(upload, event.Paths), Repaint: true}
 	}
 	if session := state.interactiveOnlyTerminalAt(event.X, event.Y); session != nil {
@@ -436,12 +440,32 @@ func (state *State) dropFolderGuidance(drop terminalDrop) string {
 	return state.messages.Tools.DropChooseSFTPFolder
 }
 
+// interactiveOnlyRZ reports whether a session confined to its interactive
+// shell (and not a network device console) may try rz for a terminal drop
+// without a prior background probe: the probe is withheld by policy, and SFTP
+// is unavailable on the same connection anyway.
+func (session *Session) interactiveOnlyRZ() bool {
+	if session == nil || session.isLocal() || !session.host.isSSH() || session.host.bootTerminal() {
+		return false
+	}
+	if session.deviceConsole || session.host.DeviceConsole {
+		return false
+	}
+	return session.interactiveOnly || session.host.InteractiveOnly
+}
+
 // A nested shell may be ready for rz without reporting any directories.
 // Neither its parent's last report nor the file panel says where it is.
 func (state *State) terminalUploadAt(x, y float32) (terminalDrop, bool) {
 	session, bounds, ok := state.terminalPaneAt(x, y)
-	if !ok || session.isLocal() || !session.canBrowseFiles() || session.host.interactiveOnly() || session.conn == nil || session.phase != sshconn.PhaseConnected || session.containerCommand != "" {
+	if !ok || session.isLocal() || !session.canBrowseFiles() || session.conn == nil || session.phase != sshconn.PhaseConnected || session.containerCommand != "" {
 		return terminalDrop{}, false
+	}
+	if session.host.interactiveOnly() {
+		if !session.interactiveOnlyRZ() || state.sftpDropRZOff || !state.terminalDropShellReady(session, false) {
+			return terminalDrop{}, false
+		}
+		return terminalDrop{session: session.ID, bounds: bounds, rz: true}, true
 	}
 	t := session.term
 	drop := terminalDrop{session: session.ID, bounds: bounds}
