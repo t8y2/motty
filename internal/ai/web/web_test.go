@@ -201,3 +201,58 @@ func TestWebTextLimitAndBinary(t *testing.T) {
 		t.Fatal("accepted binary")
 	}
 }
+
+// Bing sends visitors in mainland China from www.bing.com to cn.bing.com; a
+// search follows it there, and reads the result links cn.bing.com wraps.
+func TestWebSearchFollowsBingRegionalRedirect(t *testing.T) {
+	if !native {
+		t.Skip("native web access is not available in a browser")
+	}
+	encoded := base64.RawURLEncoding.EncodeToString([]byte("https://docs.example.com/guide"))
+	c := client(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "www.bing.com":
+			rsp := response(302, "", "")
+			rsp.Header.Set("Location", "https://cn.bing.com/search?"+r.URL.RawQuery)
+			return rsp, nil
+		case "cn.bing.com":
+			if r.URL.Query().Get("q") != "Linux DNS" || r.URL.Query().Get("format") != "rss" {
+				t.Fatalf("wrong search %s", r.URL)
+			}
+			return response(200, "text/xml; charset=utf-8", `<rss><channel><item><title>Guide</title><link>https://cn.bing.com/ck/a?u=a1`+encoded+`</link><description>Useful guide</description></item></channel></rss>`), nil
+		}
+		t.Fatalf("unexpected request %s", r.URL)
+		return nil, nil
+	})
+	raw, err := c.Search(context.Background(), tools.WebSearchArgs{Query: "Linux DNS", Limit: 5})
+	var got searchResult
+	if err != nil || json.Unmarshal([]byte(raw), &got) != nil || len(got.Results) != 1 || got.Results[0].URL != "https://docs.example.com/guide" {
+		t.Fatalf("%s %v", raw, err)
+	}
+}
+
+// Only the search may follow Bing to another host; a fetch still stops at a
+// redirect off its own host, and a search still stops at any other host.
+func TestWebRedirectAllowanceStaysNarrow(t *testing.T) {
+	if !native {
+		t.Skip("native web access is not available in a browser")
+	}
+	c := client(t, func(r *http.Request) (*http.Response, error) {
+		rsp := response(302, "", "")
+		switch {
+		case r.URL.Host == "www.bing.com":
+			rsp.Header.Set("Location", "https://evil.example.com/search")
+		case r.URL.Host == "example.com":
+			rsp.Header.Set("Location", "https://cn.bing.com/search?q=x")
+		default:
+			t.Fatalf("followed a redirect to %s", r.URL)
+		}
+		return rsp, nil
+	})
+	if _, err := c.Search(context.Background(), tools.WebSearchArgs{Query: "x", Limit: 5}); err == nil || !strings.Contains(err.Error(), "same HTTPS origin") {
+		t.Fatalf("search followed a redirect off Bing: %v", err)
+	}
+	if _, err := c.Fetch(context.Background(), tools.WebFetchArgs{URL: "https://example.com/page"}); err == nil || !strings.Contains(err.Error(), "same HTTPS origin") {
+		t.Fatalf("fetch followed a redirect to Bing: %v", err)
+	}
+}

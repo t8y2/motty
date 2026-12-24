@@ -234,12 +234,15 @@ func (state *State) downloadSFTPFolderToPage(view *sftpView, row sftpRow) {
 func (state *State) queuePickedSFTPFolderDownload(view *sftpView, entry sftpclient.Entry, sink *app.FileSink) {
 	writer := &pickedSinkWriter{sink: sink}
 	var id uint64
+	ready := make(chan struct{})
 	id, queued := view.worker.QueueZipDownload(path.Join(view.path, entry.Name), writer, func(err error) {
+		<-ready
 		skipped := isPickedDownloadSkipped(view.worker, id)
 		state.aiPost(func(state *State) {
 			state.finishPickedSFTPDownload(view, sink, err, skipped)
 		})
 	})
+	close(ready)
 	if !queued {
 		_ = sink.Abort(func(error) {})
 		view.errorText = state.messages.SFTPUnavailable
@@ -256,12 +259,15 @@ func (state *State) queuePickedSFTPFolderDownload(view *sftpView, entry sftpclie
 func (state *State) queuePickedSFTPDownload(view *sftpView, entry sftpclient.Entry, sink *app.FileSink) {
 	writer := &pickedSinkWriter{sink: sink}
 	var id uint64
+	ready := make(chan struct{})
 	id, queued := view.worker.QueueDownloadTo(path.Join(view.path, entry.Name), writer, func(err error) {
+		<-ready
 		skipped := isPickedDownloadSkipped(view.worker, id)
 		state.aiPost(func(state *State) {
 			state.finishPickedSFTPDownload(view, sink, err, skipped)
 		})
 	})
+	close(ready)
 	if !queued {
 		_ = sink.Abort(func(error) {})
 		view.errorText = state.messages.SFTPUnavailable

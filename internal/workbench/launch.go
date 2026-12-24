@@ -333,14 +333,18 @@ func (state *State) openLaunch(args []string) {
 	// A second start of the program brings the window forward even with nothing
 	// to open; without it the user who double-clicks the icon of a program hidden
 	// in the tray sees nothing happen. A start at login (--background) does not.
-	if !slices.Contains(args, "--background") && state.options.Raise != nil {
-		state.options.Raise()
-	}
+	raise := !slices.Contains(args, "--background") && state.options.Raise != nil
 	if text == "" {
+		if raise {
+			state.options.Raise()
+		}
 		return
 	}
 	parsed, err := parseConnection(text)
 	if err != nil {
+		if raise {
+			state.options.Raise()
+		}
 		state.setActiveSection(sectionHosts)
 		var jmsProtocol jmsProtocolError
 		switch {
@@ -365,11 +369,67 @@ func (state *State) openLaunch(args []string) {
 		parsed.label = label
 	}
 	if !link {
+		if raise {
+			state.options.Raise()
+		}
 		state.connectParsed(parsed)
 		return
 	}
+	if state.sizedLinkWindow(&parsed, func(window *State, target connection) {
+		window.launchTarget = target
+		window.modal = modalOpenLink
+	}) {
+		return
+	}
+	if raise {
+		state.options.Raise()
+	}
 	state.launchTarget = parsed
 	state.modal = modalOpenLink
+}
+
+// sizedLinkWindow sends a link carrying ?size= to its own window of that
+// size, through adopt. It reports whether the link was handled that way. A
+// link with no size, or one this window was itself opened for, stays here;
+// so does a link on a host that cannot open sized windows.
+func (state *State) sizedLinkWindow(parsed *connection, adopt func(*State, connection)) bool {
+	if parsed.windowSize == (desktopSize{}) {
+		return false
+	}
+	if state.sizedForLink {
+		state.sizedForLink = false
+		parsed.windowSize = desktopSize{}
+		return false
+	}
+	next := *parsed
+	next.windowSize = desktopSize{}
+	if state.options.OpenSizedWindow == nil {
+		parsed.windowSize = desktopSize{}
+		return false
+	}
+	size := parsed.windowSize
+	err := state.options.OpenSizedWindow(gfx.Size{Width: float32(size.width), Height: float32(size.height)}, func(window *State) {
+		adopt(window, next)
+	})
+	if err != nil {
+		state.showActionFailure(state.messages.NewWindow, err, state.messages.ActionFeedback.NewWindowFailed)
+	}
+	return true
+}
+
+// LaunchWindowSize is the content size a launch asks its window to open at,
+// when its arguments are an RDP link carrying ?size=WxH. Anything else has
+// none and opens at the window's usual size.
+func LaunchWindowSize(args []string) (gfx.Size, bool) {
+	text, _, link, _ := launchText(args)
+	if !link || text == "" {
+		return gfx.Size{}, false
+	}
+	parsed, err := parseConnection(text)
+	if err != nil || parsed.windowSize == (desktopSize{}) {
+		return gfx.Size{}, false
+	}
+	return gfx.Size{Width: float32(parsed.windowSize.width), Height: float32(parsed.windowSize.height)}, true
 }
 
 // reuseWindowOnly reports whether a launch asks only to bring the running

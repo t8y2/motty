@@ -310,7 +310,7 @@ func TestLinuxWatchdogOutlastsSlowGPUProbes(t *testing.T) {
 // cold-start allowance, and the script's timeout must come from the same
 // constant the budget uses.
 func TestWindowsWatchdogOutlastsWMIQueries(t *testing.T) {
-	script := decodeWindowsCommand(t, WindowsCommand(2))
+	script := windowsMonitorScript(2)
 	timeouts := regexp.MustCompile(`-OperationTimeoutSec ([0-9]+)`).FindAllStringSubmatch(script, -1)
 	if len(timeouts) != 1 || strings.Count(script, "Get-CimInstance") != 1 {
 		t.Fatal("the sampler must route every Get-CimInstance through Query's timeout")

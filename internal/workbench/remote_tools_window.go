@@ -288,9 +288,19 @@ func (state *State) postRemoteToolsUpdate(update func(*State)) {
 	state.aiPost(update)
 }
 
-func (state *State) typeRemoteCommand(session *Session, command string) bool {
+// typeRemoteCommand types a command Motty runs for the user into the session's
+// terminal. logStream marks a command that prints a log: its output may hold
+// terminal queries written by whatever produced the log, and answering them
+// would leave bytes in the remote tty's input queue for the shell to run.
+func (state *State) typeRemoteCommand(session *Session, command string, logStream bool) bool {
 	if state.remoteWindow == nil {
-		return state.typed(session, []byte(command+"\r"))
+		if !state.typed(session, []byte(command+"\r")) {
+			return false
+		}
+		if logStream {
+			session.term.muteQueryReplies()
+		}
+		return true
 	}
 	owner, session, ok := state.remoteWindow.source()
 	if !ok || !owner.remoteToolsOffered(session) {
@@ -300,6 +310,9 @@ func (state *State) typeRemoteCommand(session *Session, command string) bool {
 	// broadcasts keyboard input to its other panes.
 	if !session.term.send([]byte(command + "\r")) {
 		return false
+	}
+	if logStream {
+		session.term.muteQueryReplies()
 	}
 	owner.ActivatePane(session.ID)
 	if owner.options.Raise != nil {
@@ -311,20 +324,20 @@ func (state *State) typeRemoteCommand(session *Session, command string) bool {
 	return true
 }
 
-func (state *State) openRemoteContainerTab(sourceID uint32, name, command string) error {
+func (state *State) openRemoteContainerTab(sourceID uint32, target sftpContainerTarget, command string) error {
 	if w := state.remoteWindow; w != nil {
 		owner, source, ok := w.source()
 		if !ok || !owner.remoteToolsOffered(source) {
 			return errors.New(state.messages.History.StatusNotConnected)
 		}
 		owner.pendingContainerTools = w
-		err := owner.openContainerTab(source.ID, name, command)
+		err := owner.openContainerTab(source.ID, target, command)
 		if err == nil && owner.options.Raise != nil {
 			owner.options.Raise()
 		}
 		return err
 	}
-	return state.openContainerTab(sourceID, name, command)
+	return state.openContainerTab(sourceID, target, command)
 }
 
 func (state *State) finishRemoteTerminalAction() {

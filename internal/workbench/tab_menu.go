@@ -25,6 +25,7 @@ var (
 	hitTabMenuCopyHost      = tree.ID(tabMenuHits, "tab-menu-copy-host")
 	hitTabMenuCopyAddress   = tree.ID(tabMenuHits, "tab-menu-copy-address")
 	hitTabMenuCopyName      = tree.ID(tabMenuHits, "tab-menu-copy-name")
+	hitTabMenuCopySessionID = tree.ID(tabMenuHits, "tab-menu-copy-session-id")
 	hitTabMenuCopyInfo      = tree.ID(tabMenuHits, "tab-menu-copy-info")
 	hitTabMenuCopyPassword  = tree.ID(tabMenuHits, "tab-menu-copy-password")
 	hitTabMenuReconnect     = tree.ID(tabMenuHits, "tab-menu-reconnect")
@@ -182,6 +183,9 @@ func (state *State) declareTabMenu() {
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCopyHost, Label: messages.CopyHostAddress, Icon: icon(iconCopy), Disabled: hostAddress == ""})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCopyAddress, Label: messages.CopyAddressAndPort, Icon: icon(iconCopy), Disabled: address == ""})
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCopyName, Label: messages.CopyConnectionName, Icon: icon(iconCopy), Disabled: name == ""})
+	if state.desktopMCPSessionID(session) != "" {
+		rows.add(components.ContextMenuItem{ID: hitTabMenuCopySessionID, Label: messages.CopySessionID, Icon: icon(iconCopy)})
+	}
 	if hasSession {
 		if source, ok := session.conn.(connectionTimer); ok && len(source.ConnectionTimings()) > 0 {
 			rows.add(components.ContextMenuItem{ID: hitConnectionTimings, Label: messages.ConnectionTimings.Title, Icon: icon(iconLatency)})
@@ -299,6 +303,9 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 		if session, ok := state.tabMenuSessionFor(workspace); ok {
 			state.copyConnectionText(session.host.Label)
 		}
+	case hitTabMenuCopySessionID:
+		session, _ := state.tabMenuSessionFor(workspace)
+		state.copyConnectionText(state.desktopMCPSessionID(session))
 	case hitTabMenuCopyInfo:
 		if session, ok := state.tabMenuSessionFor(workspace); ok {
 			copyHost := session.host

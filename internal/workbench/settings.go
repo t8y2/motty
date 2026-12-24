@@ -1135,6 +1135,7 @@ var (
 	settingsOutputLogTimeChoices   = [...]outputLogTimeFormat{outputLogTimeOff, outputLogTimeSeconds, outputLogTimeMilliseconds}
 	settingsIntenseChoices         = [...]terminalIntense{intenseBoth, intenseBright, intenseBold, intensePlain}
 	settingsCursorThicknessChoices = [...]cursorThickness{cursorThin, cursorNormal, cursorThick}
+	settingsCursorTrailChoices     = [...]cursorTrailMode{cursorTrailOff, cursorTrailFast, cursorTrailSmooth, cursorTrailCustom}
 	settingsClipboardChoices       = [...]terminalClipboardPolicy{terminalClipboardBlock, terminalClipboardAsk, terminalClipboardAllow}
 	settingsCursorStyleChoices     = [...]terminalCursorStyle{cursorBlock, cursorBar, cursorUnderline}
 	settingsTabTitleChoices        = [...]tabTitleMode{tabTitleConnection, tabTitleTerminal, tabTitleDirectory}
@@ -1239,6 +1240,19 @@ func (state *State) settingsCursorStyleLabel(style terminalCursorStyle) string {
 		return m.CursorShapeUnderline
 	}
 	return m.CursorShapeBlock
+}
+
+func (state *State) settingsCursorTrailLabel(mode cursorTrailMode) string {
+	m := state.messages.Tools
+	switch mode {
+	case cursorTrailFast:
+		return m.CursorTrailFast
+	case cursorTrailSmooth:
+		return m.CursorTrailSmooth
+	case cursorTrailCustom:
+		return m.CursorTrailCustom
+	}
+	return m.CursorTrailOff
 }
 
 func (state *State) settingsTabTitleLabel(mode tabTitleMode) string {

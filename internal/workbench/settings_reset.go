@@ -64,12 +64,13 @@ var (
 		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off", "terminal_intense",
 		"terminal_line_height", "terminal_line_height_percent",
 		"terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady", "terminal_cursor_thickness",
-		"terminal_padding", "terminal_gutter", "terminal_scrollback", "terminal_scrollback_unlimited", "terminal_scrollbar_size", "terminal_word_wrap_off", "linux_ssh_bottom_rows",
+		"terminal_cursor_trail", "terminal_cursor_trail_dwell_ms", "terminal_cursor_trail_threshold", "terminal_cursor_trail_fast_ms", "terminal_cursor_trail_slow_ms",
+		"terminal_padding", "terminal_gutter", "terminal_gutter_millis", "terminal_scrollback", "terminal_scrollback_unlimited", "terminal_scrollbar_size", "terminal_word_wrap_off", "linux_ssh_bottom_rows",
 		"terminal_sixel_compat_mode",
 	}}
 	terminalInputDefaults = settingsDefaults{fields: []string{
 		"terminalOption", "terminal_ctrl_v_paste_off",
-		"terminal_input_click_off", "terminal_right_click_paste", "terminal_link_plain_click", "terminal_copy_on_select", "terminal_word_separators",
+		"terminal_input_click_off", "terminal_right_click_paste", "terminal_link_detection_off", "terminal_link_plain_click", "terminal_copy_on_select", "terminal_word_separators",
 		"terminal_clipboard", "terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_paste_image",
 	}}
 	terminalBehaviorDefaults = settingsDefaults{fields: []string{

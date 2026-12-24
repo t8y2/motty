@@ -1537,7 +1537,7 @@ func (state *State) workspaceTabHint(workspace layoutcore.WorkspaceInfo, label, 
 		hint = directory
 	}
 	if session != nil {
-		hint = session.tabHoverLead(session.tabHoverIdentity(hint, number, state.messages.TabSessionIDFmt), state.tabHoverDetail(session))
+		hint = session.tabHoverLead(session.tabHoverIdentity(hint, number, state.messages.TabSessionIDFmt, state.desktopMCPSessionID(session)), state.tabHoverDetail(session))
 	}
 	// A desktop keeps its size and protection in the status line under the
 	// picture, which the host may have hidden: the tab says it on hover instead,
@@ -1632,25 +1632,37 @@ func (state *State) tabHoverDetail(session *Session) string {
 
 // Numbered tabs lead with the shortcut position shown on the tab. Keep the
 // stable ID used by the assistant on its own line, even if the numbers match.
-func (session *Session) tabHoverIdentity(label, number, idFmt string) string {
+func (session *Session) tabHoverIdentity(label, number, idFmt, mcpID string) string {
 	if session.tabHintID == session.ID && session.tabHintLabel == label &&
-		session.tabHintNumber == number && session.tabHintIDFmt == idFmt && session.tabHint != "" {
+		session.tabHintNumber == number && session.tabHintIDFmt == idFmt &&
+		session.tabHintMCPID == mcpID && session.tabHint != "" {
 		return session.tabHint
 	}
 	session.tabHintID, session.tabHintLabel = session.ID, label
-	session.tabHintNumber, session.tabHintIDFmt = number, idFmt
+	session.tabHintNumber, session.tabHintIDFmt, session.tabHintMCPID = number, idFmt, mcpID
 	prefix := number
-	if prefix == "" {
+	if prefix == "" && mcpID == "" {
 		prefix = sessionHandle(session.ID)
 	}
-	if label != "" {
-		prefix += ":" + label
+	identity := label
+	if prefix != "" {
+		identity = prefix
+		if label != "" {
+			identity += ":" + label
+		}
 	}
-	if number != "" {
-		prefix += "\n" + fmt.Sprintf(idFmt, session.ID)
+	if number != "" || mcpID != "" {
+		id := mcpID
+		if id == "" {
+			id = sessionHandle(session.ID)
+		}
+		if identity != "" {
+			identity += "\n"
+		}
+		identity += fmt.Sprintf(idFmt, id)
 	}
-	session.tabHint = prefix
-	return prefix
+	session.tabHint = identity
+	return identity
 }
 
 // tabHoverLead caches the identity line and the detail block joined as the tab

@@ -171,6 +171,7 @@ func defaultAISettings() aiSettings {
 // the panel is first opened: no database, no goroutine, no request.
 type aiState struct {
 	desktopMCPHub         *AIHub
+	desktopMCPWindowID    int
 	noteMentions          []aiNoteReference
 	requestNoteReferences []aiNoteReference
 	targetNamespace       string // distinguishes stored context across window lifetimes
@@ -1671,9 +1672,7 @@ func (state *State) aiResetConversation() {
 	ai.lastUsage, ai.totalUsage = llm.Usage{}, llm.Usage{}
 	ai.lastRun = nil
 	ai.pendingRun = nil
-	state.aiPanelResetMessages()
-	ai.panel.contextMenu.open = false
-	ai.panel.clearAITextSelection()
+	state.aiPanelReset()
 }
 
 // aiOpenConversation shows a saved conversation and continues from it.

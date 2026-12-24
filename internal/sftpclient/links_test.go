@@ -628,7 +628,9 @@ func TestQueueDownloadToHonorsSymlinkModes(t *testing.T) {
 		done := make(chan error, 1)
 		var id uint64
 		var queued bool
+		ready := make(chan struct{})
 		id, queued = worker.QueueDownloadTo("/srv/app/link.txt", &saved, func(err error) {
+			<-ready
 			for _, snap := range worker.Transfers(nil) {
 				if snap.ID == id {
 					skippedAtCallback = snap.Skipped.Files
@@ -636,6 +638,7 @@ func TestQueueDownloadToHonorsSymlinkModes(t *testing.T) {
 			}
 			done <- err
 		})
+		close(ready)
 		res := queueResult(t, id, queued, worker)
 		if res.Err != nil || res.Files != 1 || res.Bytes != 0 || res.Skipped.Files != 1 {
 			t.Fatalf("skip QueueDownloadTo = %+v, want nil err, files=1, bytes=0, skipped=1", res)
@@ -730,7 +733,9 @@ func TestQueueZipDownloadTopLevelSymlinkSkip(t *testing.T) {
 	done := make(chan error, 1)
 	var id uint64
 	var queued bool
+	ready := make(chan struct{})
 	id, queued = worker.QueueZipDownload("/srv/app-link", &saved, func(err error) {
+		<-ready
 		for _, snap := range worker.Transfers(nil) {
 			if snap.ID == id {
 				skippedAtCallback = snap.Skipped.Files
@@ -738,6 +743,7 @@ func TestQueueZipDownloadTopLevelSymlinkSkip(t *testing.T) {
 		}
 		done <- err
 	})
+	close(ready)
 	res := queueResult(t, id, queued, worker)
 	if res.Err != nil || res.Files != 1 || res.Bytes != 0 || res.Skipped.Files != 1 {
 		t.Fatalf("zip skip result = %+v, want nil err, files=1, bytes=0, skipped=1", res)

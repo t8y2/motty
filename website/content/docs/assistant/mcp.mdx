@@ -115,7 +115,7 @@ authorized saved hosts.
 | `session_close` | Close an unlocked SSH terminal opened by `terminal_open` in the same initialized MCP client session (desktop HTTP MCP only). |
 | `terminal_read` | Read a terminal's content. |
 | `terminal_exec`, `terminal_exec_many` | Run commands in a terminal. |
-| `terminal_send` | Send raw input — a bare Enter, Ctrl-C, a key — to the terminal without waiting for a prompt (desktop HTTP MCP only). |
+| `terminal_send` | Send text or keys to an authorized SSH terminal, serial console or Telnet console and return immediately (desktop HTTP MCP only). |
 | `terminal_start`, `terminal_poll`, `terminal_stop` | Start a long-running terminal command without waiting, read its new output by offset, and stop it. |
 | `tool_output_read` | Page through retained desktop HTTP `terminal_exec` output without rerunning the command. |
 | `sftp_list`, `sftp_read` | List and read remote files. |
@@ -239,6 +239,22 @@ found", and finished jobs stay readable for ten minutes. If the client
 disconnects the command keeps running, but a new MCP session cannot recover the
 job id; inspect the terminal or press Ctrl-C there. Motty never replays a
 command.
+
+### Select a host in an SSH terminal
+
+Desktop HTTP MCP can send interactive input to a saved SSH host authorized for
+MCP. Find the bastion’s full session ID with `list_sessions` and read its menu
+with `terminal_read`. If session `w1:2` asks for a host name, call `terminal_send`
+with these arguments.
+
+```json
+{"session":"w1:2","data":"web-01","enter":true}
+```
+
+`sent` only means the terminal accepted the input. Use `terminal_read` on the same
+session to confirm you reached the target. Motty refuses input if someone is
+typing or the menu changes during approval. Enter passwords and verification
+codes manually in the desktop app.
 
 ### Device consoles (Telnet and serial)
 

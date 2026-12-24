@@ -496,7 +496,7 @@ func (state *State) probeShellRZ(session *Session) {
 // that prompt: its own hold and pending rz job are not a sign of other work.
 func (state *State) terminalDropShellReady(session *Session, armed bool) bool {
 	t := session.term
-	if t == nil || t.shell == nil || t.ended || t.promptDirty || session.containerCommand != "" ||
+	if t == nil || t.shell == nil || t.ended || session.containerCommand != "" ||
 		t.exec != nil || session.transfer.phase != transferNone ||
 		(!armed && (t.transferHoldsInput || session.rzsz != nil)) ||
 		t.injection.holding() || t.login.running || t.login.line != "" ||
@@ -506,10 +506,26 @@ func (state *State) terminalDropShellReady(session *Session, armed bool) bool {
 	if kind := t.shellKind(); kind != shellkind.POSIX && kind != shellkind.Unknown {
 		return false
 	}
-	if (t.commandReporting || t.folderIntegrationSeen) && t.promptIdle() {
+	if (t.commandReporting || t.folderIntegrationSeen) && t.promptIdle() && !t.promptDirty {
 		return true
 	}
+	// A gateway menu can take a selection key and open the target shell
+	// without an Enter to submit a line, so promptDirty stays set. The
+	// screen row proof below is about the current prompt: it may accept a
+	// redrawn prompt only after the key, never the row the key was typed at.
+	if t.promptDirty && !t.promptDrawnAfterInput() {
+		return false
+	}
 	return t.execQuiet(false) && t.idleNestedShellPrompt(state.now())
+}
+
+// promptDrawnAfterInput reports whether the live cursor row has changed since
+// the latest input was sent. A new shell prompt moves to another row or
+// redraws its content; a key still waiting for the remote to act on leaves
+// the row as it was.
+func (t *terminal) promptDrawnAfterInput() bool {
+	id, version := t.screen.LiveCursorStamp()
+	return id != t.inputLineID || version != t.inputLineVersion
 }
 
 // uploadToTerminalWithRZ sends dropped files with rz in the terminal's shell,
