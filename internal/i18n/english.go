@@ -634,6 +634,8 @@ var EnglishMessages = Messages{
 	SettingsTerminalFontFamily:                "Terminal font family",
 	SettingsTerminalLigatures:                 "Font ligatures",
 	SettingsTerminalLigaturesDescription:      "When off, every character takes its own cell, so a font ligature such as ]# no longer joins them.",
+	SettingsTerminalWheelZoom:                 "Zoom with Ctrl + mouse wheel",
+	SettingsTerminalWheelZoomDescription:      "When on, holding Ctrl (Command on macOS) while turning the mouse wheel or trackpad changes the terminal font size independently of the zoom shortcuts. When off, only the shortcuts zoom the terminal.",
 	SettingsTerminalCommandBlocks:             "Command blocks",
 	SettingsTerminalCommandBlocksDescription:  "Tint commands and their output. Click the line on the left to fold output.",
 	SettingsSixelCompatMode:                   "Compatibility mode (hide Sixel)",

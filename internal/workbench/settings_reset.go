@@ -61,7 +61,7 @@ var (
 	terminalDisplayDefaults = settingsDefaults{fields: []string{
 		"terminal_scheme", "terminal_scheme_dark", "terminal_scheme_light",
 		"terminal_font_size", "terminal_font_size_base", "terminal_font_face", "terminal_font_family",
-		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off", "terminal_intense",
+		"terminal_font_main_weight", "terminal_font_bold_weight", "terminal_font_fallbacks", "terminal_ligatures_off", "terminal_wheel_zoom_off", "terminal_intense",
 		"terminal_line_height", "terminal_line_height_percent",
 		"terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady", "terminal_cursor_thickness",
 		"terminal_cursor_trail", "terminal_cursor_trail_dwell_ms", "terminal_cursor_trail_threshold", "terminal_cursor_trail_fast_ms", "terminal_cursor_trail_slow_ms",

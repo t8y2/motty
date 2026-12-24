@@ -634,6 +634,8 @@ var TraditionalMessages = Messages{
 	SettingsTerminalFontFamily:                "終端機字型",
 	SettingsTerminalLigatures:                 "字體連字",
 	SettingsTerminalLigaturesDescription:      "關閉後每個字元各佔一格，字體裡像 ]# 這樣的連字不會再連在一起。",
+	SettingsTerminalWheelZoom:                 "Ctrl + 滾輪縮放終端機字號",
+	SettingsTerminalWheelZoomDescription:      "開啟後，按住 Ctrl（macOS 為 Command）滾動滑鼠滾輪或觸控板可縮放終端機字號，與縮放快速鍵互不影響；關閉後僅使用縮放快速鍵。",
 	SettingsTerminalCommandBlocks:             "命令區塊",
 	SettingsTerminalCommandBlocksDescription:  "以交替底色區分命令及輸出，點擊左側豎線摺疊輸出。",
 	SettingsSixelCompatMode:                   "相容模式（不宣告 Sixel）",
