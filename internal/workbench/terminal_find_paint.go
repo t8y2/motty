@@ -11,10 +11,11 @@ import (
 )
 
 const (
-	terminalFindButtonSize = float32(24)
-	terminalFindMinWidth   = float32(360)
-	terminalFindCountWidth = float32(64)
-	terminalFindCountPad   = float32(12)
+	terminalFindButtonSize    = float32(24)
+	terminalFindMinWidth      = float32(360)
+	terminalFindQueryMinWidth = float32(80)
+	terminalFindCountWidth    = float32(64)
+	terminalFindCountPad      = float32(12)
 	// terminalFindButtonCount is the buttons at the field's end: case, whole
 	// word, regexp, history, settings, previous, next and close.
 	terminalFindButtonCount = 8
@@ -25,13 +26,19 @@ const (
 
 // terminalFindCountSlotWidth returns the width needed to display count without
 // clipping, keeping terminalFindCountWidth as the minimum width so short counts
-// do not shift the field layout.
-func terminalFindCountSlotWidth(canvas *gfx.Canvas, count string) float32 {
+// do not shift the field layout. When fieldWidth is positive, the slot is
+// capped so the query input keeps at least terminalFindQueryMinWidth.
+func terminalFindCountSlotWidth(canvas *gfx.Canvas, count string, fieldWidth float32) float32 {
 	if count == "" || canvas == nil {
 		return terminalFindCountWidth
 	}
 	measured := float32(math.Ceil(float64(canvas.TextWidthWeight(count, metrics.FontSizeS, gfx.WeightMedium))))
-	return max(terminalFindCountWidth, measured+terminalFindCountPad)
+	wanted := max(terminalFindCountWidth, measured+terminalFindCountPad)
+	if fieldWidth <= 0 {
+		return wanted
+	}
+	maxWidth := max(terminalFindCountWidth, fieldWidth-terminalFindButtonsWidth-terminalFindQueryMinWidth)
+	return min(wanted, maxWidth)
 }
 
 // terminalFindControlsWidth is what the controls at the field's right end take,
@@ -50,7 +57,7 @@ type findBarSlots struct {
 // across the row, with the magnifier inside its start and the match count, the
 // option toggles, the history, settings, previous, next and close buttons inside
 // its end.
-func (state *State) declareFindBar(session *Session) (slots findBarSlots) {
+func (state *State) declareFindBar(session *Session, barWidth float32) (slots findBarSlots) {
 	find := &session.term.find
 	disabled := len(find.matches) == 0
 	// The last pixel row is the bar's divider, which would cover the
@@ -59,7 +66,7 @@ func (state *State) declareFindBar(session *Session) (slots findBarSlots) {
 		ui.Stack().Grow(1).MinWidth(terminalFindMinWidth).FillHeight().Children(func() {
 			slots.field = ui.Slot().Fill().Draw(session.term.findDraw)
 			ui.Row().Absolute().Top(0).Bottom(0).Right(4).Items(ui.Center).Children(func() {
-				countWidth := terminalFindCountSlotWidth(ui.Canvas(), find.count)
+				countWidth := terminalFindCountSlotWidth(ui.Canvas(), find.count, barWidth)
 				slots.count = ui.Slot().Size(countWidth, 22).Shrink(0).MarginSides(0, 2, 0, 0)
 				state.declareFindToggle(hitTerminalFindCase, "Aa", state.messages.TerminalFindMatchCase, find.options.MatchCase).MarginSides(0, 2, 0, 0)
 				state.declareFindToggle(hitTerminalFindWord, "W", state.messages.TerminalFindWholeWord, find.options.WholeWord).MarginSides(0, 2, 0, 0)
@@ -103,12 +110,14 @@ func (state *State) drawFindField(d *ui.DrawContext, sessionID uint32) {
 		NativeEditing: focused && value != "",
 		InlineStart:   components.InputGroupSlot{Kind: components.InputGroupSlotIcon, Icon: icons.Search},
 		// An empty addon only reserves the room the declared controls sit in.
-		InlineEnd: components.InputGroupSlot{Kind: components.InputGroupSlotText, Width: terminalFindControlsWidth(terminalFindCountSlotWidth(d.Canvas, session.term.find.count))},
+		InlineEnd: components.InputGroupSlot{Kind: components.InputGroupSlotText, Width: terminalFindControlsWidth(terminalFindCountSlotWidth(d.Canvas, session.term.find.count, d.Rect.Width))},
 	})
 }
 
 func (state *State) paintFindBarSlots(canvas *gfx.Canvas, session *Session, slots findBarSlots) {
-	canvas.LabelCenter(session.term.find.count, slots.count.Rect(), gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.muted})
+	rect := slots.count.Rect()
+	text := elide(canvas, session.term.find.count, metrics.FontSizeS, gfx.WeightMedium, max(0, rect.Width-terminalFindCountPad))
+	canvas.LabelCenter(text, rect, gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.muted})
 }
 
 // declareFindButton declares one of the bar's icon buttons: quiet until the
