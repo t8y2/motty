@@ -15,11 +15,14 @@ import (
 )
 
 func TestOmpArgsSwitchOffEverythingButTheSessionsServers(t *testing.T) {
-	got := ompArgs("p/chat-one", "/run/sessions")
+	got := ompArgs("p/chat-one", "/run/sessions", "motty_abc")
 	for _, flag := range []string{"--no-tools", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-title", "--offline"} {
 		if !slices.Contains(got, flag) {
 			t.Fatal("missing", flag, got)
 		}
+	}
+	if i := slices.Index(got, "--only-mcp"); i < 0 || got[i+1] != "motty_abc" {
+		t.Fatal(got)
 	}
 	if i := slices.Index(got, "--session-dir"); i < 0 || got[i+1] != "/run/sessions" {
 		t.Fatal(got)
@@ -30,7 +33,7 @@ func TestOmpArgsSwitchOffEverythingButTheSessionsServers(t *testing.T) {
 	if i := slices.Index(got, "--model"); i < 0 || got[i+1] != "p/chat-one" || got[len(got)-1] != "acp" {
 		t.Fatal(got)
 	}
-	if slices.Contains(ompArgs("default", "/s"), "--model") || slices.Contains(ompArgs("", "/s"), "--model") {
+	if slices.Contains(ompArgs("default", "/s", "motty_abc"), "--model") || slices.Contains(ompArgs("", "/s", "motty_abc"), "--model") {
 		t.Fatal("default model passed")
 	}
 	for _, flag := range adapters[store.KindOmpCLI].required {
@@ -126,6 +129,9 @@ func TestOmpACPHelper(t *testing.T) {
 	args := os.Args[slices.Index(os.Args, "--")+1:]
 	if len(args) == 0 || args[len(args)-1] != "acp" || !slices.Contains(args, "--no-tools") {
 		os.Exit(3)
+	}
+	if i := slices.Index(args, "--only-mcp"); i < 0 || i+1 >= len(args) || args[i+1] != "motty_abc" {
+		os.Exit(9)
 	}
 	if i := slices.Index(args, "--session-dir"); i >= 0 {
 		_ = os.WriteFile(filepath.Join(record, "sessions"), []byte(args[i+1]), 0o600)

@@ -14,14 +14,17 @@ import (
 // ompArgs start omp (oh-my-pi) as an ACP agent that offers the model only the
 // MCP servers its session is given. --no-tools removes omp's built-in shell,
 // file, edit, eval, web and task tools and loads no other MCP server, LSP,
-// extension, custom tool or memory; skills, rules and context files such as
-// AGENTS.md are not loaded either. Motty's tools then run without omp asking:
-// the write approval mode asks only for writes, which no remaining tool does,
-// and Motty's gate decides every call. Sessions are kept in sessions, inside
-// the run's directory, so nothing reaches the user's omp history.
-func ompArgs(model, sessions string) []string {
+// extension, custom tool or memory; --only-mcp keeps the user's configured
+// servers in mcp.acpServers from being loaded as well. Skills, rules and
+// context files such as AGENTS.md are not loaded either. Motty's tools then
+// run without omp asking: the write approval mode asks only for writes, which
+// no remaining tool does, and Motty's gate decides every call. Sessions are
+// kept in sessions, inside the run's directory, so nothing reaches the user's
+// omp history.
+func ompArgs(model, sessions, server string) []string {
 	args := []string{"--no-tools", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files",
-		"--no-lsp", "--no-title", "--offline", "--session-dir", sessions, "--approval-mode", "write"}
+		"--no-lsp", "--no-title", "--offline", "--only-mcp", server,
+		"--session-dir", sessions, "--approval-mode", "write"}
 	if model != "" && model != "default" {
 		args = append(args, "--model", model)
 	}
@@ -37,7 +40,7 @@ func runOmpACP(ctx context.Context, base command, dir, model, input, server, url
 		return errors.New("cli: runtime_config_failed")
 	}
 	return runACP(ctx, base, dir, acpAgent{
-		args:       ompArgs(model, sessions),
+		args:       ompArgs(model, sessions, server),
 		mcpServers: []any{acpHTTPServer(server, url, token)},
 	}, input, server, listed, images, emit)
 }
