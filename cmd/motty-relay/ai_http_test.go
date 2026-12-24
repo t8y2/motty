@@ -100,3 +100,49 @@ func TestAIHTTPProxyRefusesWhatIsNotAnHTTPAddress(t *testing.T) {
 		t.Fatalf("wrong token: status = %d", response.StatusCode)
 	}
 }
+
+func TestAIHTTPRecoveryUsesProviderProxy(t *testing.T) {
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("probe bypassed provider proxy")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer direct.Close()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !r.URL.IsAbs() || r.URL.String() != direct.URL+"/v1/chat/completions" {
+			t.Errorf("unexpected proxy request %s", r.URL)
+		}
+		if r.Header.Get("Proxy-Authorization") != "Basic "+base64.StdEncoding.EncodeToString([]byte("tester:secret")) {
+			t.Error("missing proxy authentication")
+		}
+		if r.Header.Get("Authorization") != "Bearer test-key" {
+			t.Error("provider authorization changed")
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer upstream.Close()
+	relay := newAIHTTPProxy()
+	for _, tc := range []struct {
+		name, address string
+		want          int
+	}{
+		{"authenticated", strings.Replace(upstream.URL, "http://", "http://tester@", 1), http.StatusAccepted},
+		{"invalid proxy must not connect directly", "invalid", http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(map[string]any{
+				"method": "POST", "url": direct.URL + "/v1/chat/completions",
+				"headers":  map[string][]string{"Authorization": {"Bearer test-key"}},
+				"proxyUrl": tc.address, "proxyPassword": "secret",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/ai/http?token=token", strings.NewReader(string(data)))
+			out := httptest.NewRecorder()
+			relay.serveOne(out, req, "token")
+			if out.Code != tc.want || strings.Contains(out.Body.String(), "secret") {
+				t.Fatalf("unexpected response, status %d", out.Code)
+			}
+		})
+	}
+}
