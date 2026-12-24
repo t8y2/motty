@@ -491,7 +491,7 @@ func parseDetails(data []byte) (Details, error) {
 				continue
 			}
 			d.Processes = append(d.Processes, Process{
-				PID: pid, Name: name, CPUPercent: min(cpu, 100),
+				PID: pid, Name: name, CPUPercent: cpu,
 				MemoryPercent: min(percent, 100), MemoryBytes: rss,
 			})
 		case "mem":
