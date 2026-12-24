@@ -15,20 +15,26 @@ import (
 )
 
 const (
-	mcpSessionReconnect = "session_reconnect"
-	mcpSessionClose     = "session_close"
+	mcpTerminalDuplicate = "terminal_duplicate"
+	mcpSessionReconnect  = "session_reconnect"
+	mcpSessionClose      = "session_close"
 )
 
 func desktopSessionTools() []tools.Spec {
 	const schema = `{"type":"object","properties":{"session_id":{"type":"string","minLength":1,"maxLength":64}},"required":["session_id"],"additionalProperties":false}`
 	return []tools.Spec{
 		{
+			Name: mcpTerminalDuplicate, Kind: tools.Exec,
+			Description: "Open a visible, independent PTY on the exact authorized desktop SSH connection identified by session (full ID from list_sessions). Never opens a new connection or runs saved login steps. Use terminal_read on the returned session_id before sending menu input.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{"session":{"type":"string","minLength":1,"maxLength":64}},"required":["session"],"additionalProperties":false}`),
+		},
+		{
 			Name: mcpSessionReconnect, Kind: tools.Exec, Schema: json.RawMessage(schema),
 			Description: "Reconnect a disconnected, authorized saved SSH session in its original desktop tab, without replaying tool calls. Pass session_id from list_sessions. A live or connecting session is left unchanged. Status ready means connected. Check terminal_ready in list_sessions before running a command. Reconnecting cannot clear a busy terminal. Host key or authentication prompts still require the desktop.",
 		},
 		{
 			Name: mcpSessionClose, Kind: tools.Exec, Schema: json.RawMessage(schema),
-			Description: "Close an unlocked desktop SSH session opened by terminal_open in this same initialized MCP client session. Pass the session_id returned by terminal_open. Manually opened and other clients' sessions cannot be closed.",
+			Description: "Close an unlocked desktop SSH session opened by terminal_open or terminal_duplicate in this same initialized MCP client session. Pass the returned session_id. Manually opened and other clients' sessions cannot be closed.",
 		},
 	}
 }
@@ -54,7 +60,7 @@ func (state *State) desktopSessionTarget(local, owner string, closing bool) (*Se
 	}
 	if closing {
 		if owner == "" || session.mcpOwner != owner {
-			return nil, Host{}, errors.New("only this MCP client session's own terminal_open sessions can be closed")
+			return nil, Host{}, errors.New("only this MCP client session's own desktop terminals can be closed")
 		}
 		tab, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
 		if !ok || state.deck.Locked(tab) {
@@ -86,7 +92,9 @@ type desktopSessionStatus struct {
 }
 
 func (s desktopSessionStatus) result(handle string) gate.Result {
-	s.SessionID = handle
+	if s.SessionID == "" {
+		s.SessionID = handle
+	}
 	data, _ := json.Marshal(s)
 	return gate.Result{Text: string(data), Structured: data}
 }
@@ -107,11 +115,16 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 	if access.Mode == gate.ModeObserve {
 		return gate.Result{Text: "this connection is read-only", IsError: true, Denied: true}
 	}
+	duplicate := name == mcpTerminalDuplicate
+	field := "session_id"
+	if duplicate {
+		field = "session"
+	}
 	var fields map[string]json.RawMessage
 	var handle string
 	if json.Unmarshal(raw, &fields) != nil || len(fields) != 1 ||
-		json.Unmarshal(fields["session_id"], &handle) != nil || handle == "" || len(handle) > 64 {
-		return desktopHostFailure(errors.New("provide a session_id from list_sessions or terminal_open"))
+		json.Unmarshal(fields[field], &handle) != nil || handle == "" || len(handle) > 64 {
+		return desktopHostFailure(errors.New("provide " + field + " from list_sessions"))
 	}
 	window, local, err := hub.resolve(ctx, handle)
 	if err != nil || local == "" {
@@ -120,16 +133,28 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 	state := window.state
 	owner := gate.OutputOwner(ctx)
 	closing := name == mcpSessionClose
+	resolve := func() (*Session, Host, error) {
+		session, host, err := state.desktopSessionTarget(local, owner, closing)
+		if err == nil && duplicate {
+			if err := state.desktopLiveSSH(session, host); err != nil {
+				return nil, Host{}, err
+			}
+			if reason := duplicateSSHRestriction(state, session); reason != "" {
+				return nil, Host{}, errors.New(reason)
+			}
+		}
+		return session, host, err
+	}
 	type planned struct {
 		target desktopSessionTarget
 		reply  desktopSessionStatus
 	}
 	plan, err := aiCall(state, ctx, func() (planned, error) {
-		session, host, err := state.desktopSessionTarget(local, owner, closing)
+		session, host, err := resolve()
 		if err != nil {
 			return planned{}, err
 		}
-		if !closing && !state.canReconnect(session) {
+		if name == mcpSessionReconnect && !state.canReconnect(session) {
 			return planned{reply: desktopReconnectStatus(session)}, nil
 		}
 		return planned{target: desktopSessionTarget{session.ID, host, session.conn, session.Title}}, nil
@@ -142,7 +167,9 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 	}
 
 	summary := "Reconnect this SSH terminal in its original tab"
-	if closing {
+	if duplicate {
+		summary = "Open a new terminal on this authenticated SSH connection without running login steps"
+	} else if closing {
 		summary = "Close this MCP-opened SSH terminal and end its shell"
 	}
 	if denied := access.AuthorizeAction(ctx, gate.Request{
@@ -151,13 +178,22 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 	}); denied != nil {
 		return *denied
 	}
+	var opened chan error
+	var request *mcpDuplicateRequest
+	if duplicate {
+		opened = make(chan error, 1)
+		request = &mcpDuplicateRequest{result: opened}
+	}
 	status, err := aiCall(state, ctx, func() (desktopSessionStatus, error) {
-		session, host, err := state.desktopSessionTarget(local, owner, closing)
+		session, host, err := resolve()
 		if err != nil {
 			return desktopSessionStatus{}, err
 		}
 		if session.ID != plan.target.id || session.conn != plan.target.conn || !reflect.DeepEqual(host, plan.target.host) {
 			return desktopSessionStatus{}, errors.New("the terminal or saved host changed during this request; list sessions and try again")
+		}
+		if duplicate {
+			return window.duplicateSSH(session, owner, request)
 		}
 		if closing {
 			state.closeSession(session.ID)
@@ -176,8 +212,71 @@ func (hub *AIHub) runDesktopSessionTool(ctx context.Context, name string, raw []
 		}
 		return desktopReconnectStatus(session), nil
 	})
+	if duplicate && err == nil {
+		// The workbench applies its shared shell timeout. Wait off the UI
+		// thread for PTY and shell acceptance, even if the menu stays silent.
+		select {
+		case err = <-opened:
+			if err == nil && callEnded(ctx) {
+				err = context.Canceled
+			}
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	}
+	if duplicate && (err == nil || callEnded(ctx)) {
+		accepted := err == nil
+		state.aiPost(func(s *State) { request.settle(s, accepted) })
+	}
 	if err != nil {
 		return desktopHostFailure(err)
 	}
 	return status.result(handle)
+}
+
+// The UI thread owns this request. Keep it on the tab until the caller
+// accepts the result or cancels, even if the shell opens in the meantime.
+type mcpDuplicateRequest struct {
+	id     uint32
+	result chan<- error
+}
+
+// Closing a tab or window can follow an already reported SSH result.
+func (r *mcpDuplicateRequest) report(err error) {
+	if r != nil && r.result != nil {
+		r.result <- err
+		r.result = nil
+	}
+}
+
+func (r *mcpDuplicateRequest) settle(state *State, accepted bool) {
+	session, ok := state.sessionByIDPointer(r.id)
+	if !ok || session.mcpDuplicate != r {
+		return
+	}
+	if !accepted {
+		closeFailedDuplicate(state, session, false)
+		return
+	}
+	session.mcpDuplicate = nil
+	session.duplicateReturnWorkspace = 0
+}
+
+func (window *hubWindow) duplicateSSH(session *Session, owner string, request *mcpDuplicateRequest) (desktopSessionStatus, error) {
+	state := window.state
+	if state.desktopTerminalPending() {
+		return desktopSessionStatus{}, errors.New("a desktop terminal action is already pending")
+	}
+	workspace, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
+	if !ok {
+		return desktopSessionStatus{}, errNoSession
+	}
+	copied := copySessionToTab(state, workspace, session, true, request)
+	if copied == nil {
+		return desktopSessionStatus{}, errors.New("could not share the source SSH connection")
+	}
+	request.id = copied.ID
+	copied.mcpOwner = owner
+	state.invalidateWindow()
+	return desktopSessionStatus{SessionID: hubHandle(window.id, sessionHandle(copied.ID)), Status: "opened"}, nil
 }

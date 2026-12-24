@@ -35,9 +35,11 @@ type sftpColumnPreferences struct {
 func defaultSFTPColumnPreferences() sftpColumnPreferences {
 	return sftpColumnPreferences{entries: [...]sftpColumnEntry{
 		{Key: sftpColumnName, Enabled: true},
+		{Key: sftpColumnPermissions},
+		{Key: sftpColumnOwner},
+		{Key: sftpColumnGroup},
 		{Key: sftpColumnSize, Enabled: true},
 		{Key: sftpColumnModified, Enabled: true},
-		{Key: sftpColumnOwner}, {Key: sftpColumnGroup}, {Key: sftpColumnPermissions},
 	}}
 }
 
@@ -216,6 +218,18 @@ func (prefs sftpColumnPreferences) String() string {
 	return value
 }
 
+// settingsValue is the form exposed through AI settings. A customized layout
+// that differs from the default keeps that fact when restored, so its marker
+// is redundant there; a customized default layout needs the marker to keep an
+// explicit choice distinct from automatic detail columns.
+func (prefs sftpColumnPreferences) settingsValue() string {
+	value := prefs.String()
+	if prefs.customized && prefs.entries != defaultSFTPColumnPreferences().entries {
+		return strings.TrimPrefix(value, sftpColumnCustomizedPrefix)
+	}
+	return value
+}
+
 var sftpColumnNames = [sftpColumnCount]string{"name", "size", "modified", "owner", "group", "permissions"}
 
 func sftpColumnKeyName(key sftpColumnKey) string {
@@ -231,11 +245,13 @@ func sftpColumnKeyFromName(value string) (sftpColumnKey, bool) {
 	return 0, false
 }
 
+const legacyDefaultSFTPColumns = "name:1,size:1,modified:1,owner:0,group:0,permissions:0"
+
 // restoreSFTPColumnPreferences upgrades the previous comma-separated form.
 // Tokens without an explicit state were visible. Unknown, duplicate and missing
 // optional columns are normalized without ever changing the name column.
 func restoreSFTPColumnPreferences(value string) sftpColumnPreferences {
-	if value == "" {
+	if value == "" || strings.TrimSpace(value) == legacyDefaultSFTPColumns {
 		return defaultSFTPColumnPreferences()
 	}
 	value, customized := strings.CutPrefix(value, sftpColumnCustomizedPrefix)
@@ -275,16 +291,38 @@ func restoreSFTPColumnPreferences(value string) sftpColumnPreferences {
 	if recognized == 0 {
 		return defaultSFTPColumnPreferences()
 	}
-	for key := sftpColumnSize; key < sftpColumnCount; key++ {
-		if seen[key] {
+	defaults := defaultSFTPColumnPreferences()
+	for _, entry := range defaults.entries[1:] {
+		if seen[entry.Key] {
 			continue
 		}
-		result.entries[count] = sftpColumnEntry{Key: key}
+		result.entries[count] = sftpColumnEntry{Key: entry.Key}
 		count++
 	}
-	// Legacy saves include the default layout. Only a different layout is
+	// Legacy saves include the default layout in the old order. Earlier
+	// versions saved name, size and modified as the default layout; treat that
+	// layout as automatic defaults so remote panels fill the detail columns
+	// and pick up the current default order.
+	if !customized && !result.detailsEnabled() {
+		legacyKeys := [...]sftpColumnKey{sftpColumnName, sftpColumnSize, sftpColumnModified}
+		visible := 0
+		for _, entry := range result.entries {
+			if !entry.Enabled {
+				continue
+			}
+			if visible >= len(legacyKeys) || entry.Key != legacyKeys[visible] {
+				visible = -1
+				break
+			}
+			visible++
+		}
+		if visible == len(legacyKeys) {
+			return defaults
+		}
+	}
+	// Only a layout that differs from the default visibility and order is
 	// evidence that the user customized the columns.
-	result.customized = customized || result.entries != defaultSFTPColumnPreferences().entries
+	result.customized = customized || result.entries != defaults.entries
 	return result
 }
 

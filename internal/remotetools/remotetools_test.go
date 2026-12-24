@@ -444,6 +444,51 @@ func TestContainerCustomShellCommand(t *testing.T) {
 	}
 }
 
+func TestContainerShellUsesResolvedEnginePath(t *testing.T) {
+	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
+	for _, tc := range []struct {
+		name        string
+		system      string
+		program     string
+		runtime     Runtime
+		wrapContext bool
+		wantPrefix  string
+	}{
+		{"docker_usr_local_bin", "linux", "/usr/local/bin/docker", RuntimeDocker, false, "/usr/local/bin/docker exec -it "},
+		{"docker_homebrew_with_context_runner", "darwin", "/opt/homebrew/bin/docker", RuntimeDocker, true, "/opt/homebrew/bin/docker exec -it "},
+		{"podman_usr_local_bin", "linux", "/usr/local/bin/podman", RuntimePodman, false, "/usr/local/bin/podman exec -it "},
+		{"nerdctl_k8s_usr_local_bin", "linux", "/usr/local/bin/nerdctl", RuntimeContainerdK8s, false, "/usr/local/bin/nerdctl --namespace k8s.io exec -it "},
+		{"crictl_kube_bin", "linux", "/opt/kube/bin/crictl", RuntimeContainerdCRI, false, "/opt/kube/bin/crictl exec -it "},
+		{"windows_keeps_runtime_command", "windows", "docker", RuntimeDocker, false, "docker exec -it "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var runner Runner = &engineRunner{
+				Runner:  &shellProbeRunner{},
+				system:  tc.system,
+				runtime: tc.runtime,
+				program: tc.program,
+			}
+			if tc.wrapContext {
+				runner = ForContext(runner, "colima")
+			}
+			got, err := ShellCommand(context.Background(), runner, tc.runtime, full)
+			if err != nil {
+				t.Fatalf("ShellCommand: %v", err)
+			}
+			if !strings.HasPrefix(got, tc.wantPrefix+full+" ") {
+				t.Fatalf("ShellCommand = %q, want prefix %q", got, tc.wantPrefix+full+" ")
+			}
+			custom, err := CustomShellCommand(context.Background(), runner, tc.runtime, full, "bash -l")
+			if err != nil {
+				t.Fatalf("CustomShellCommand: %v", err)
+			}
+			if !strings.HasPrefix(custom, tc.wantPrefix+full+" bash -l") {
+				t.Fatalf("CustomShellCommand = %q, want prefix %q", custom, tc.wantPrefix+full+" bash -l")
+			}
+		})
+	}
+}
+
 func TestContainerShellLocaleDetectionAndValidation(t *testing.T) {
 	full := "0f1e2d3c4b5a" + strings.Repeat("0", 52)
 	for _, tc := range []struct {
@@ -805,6 +850,13 @@ func TestComposeCompatibilityReportsUnsupportedFormatRatherThanEmptyProjects(t *
 	runner = &scriptedRunner{results: []scriptedResult{{output: "docker: 'compose' is not a docker command", err: errors.New("exit status 1")}}}
 	if _, err := Compose(context.Background(), runner); !errors.Is(err, ErrNoCompose) {
 		t.Fatalf("missing plugin reported as an unsupported format: %v", err)
+	}
+	runner = &scriptedRunner{results: []scriptedResult{{
+		output: "Error: looking up compose provider failed\n7 errors occurred:\n\t* exec: \"docker-compose\": executable file not found in $PATH\n",
+		err:    errors.New("exit status 125"),
+	}}}
+	if _, err := Compose(context.Background(), runner); !errors.Is(err, ErrNoCompose) {
+		t.Fatalf("podman missing compose provider was not reported as ErrNoCompose: %v", err)
 	}
 	runner = &scriptedRunner{results: []scriptedResult{{output: "Name Status Config Files\nweb running /srv/web/compose.yml\n"}}}
 	if projects, err := Compose(context.Background(), runner); len(projects) != 0 || !errors.Is(err, ErrMalformed) {

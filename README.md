@@ -6,6 +6,7 @@
     <a href="https://docs.qq.com/doc/DVXBGYnFFdm9UWkVP"><img src="assets/badge-wechat.svg" alt="微信群" /></a>
     <a href="https://discord.gg/6s5tn9H4p2"><img src="assets/badge-discord.svg" alt="Discord" /></a>
     <a href="https://linux.do/t/topic/3086528/1"><img src="assets/badge-linuxdo.svg" alt="LINUX DO Community" /></a>
+    <a href="https://hub.docker.com/r/t8y2/motty-web"><img src="assets/badge-docker.svg" alt="Docker Hub: t8y2/motty-web" /></a>
   </p>
 
   <p>
@@ -22,7 +23,9 @@
 
 Motty is a desktop SSH client. The terminal, the SFTP panel, port forwards,
 remote desktops and an AI assistant share one window, so a session does not
-need a second app for files or a browser tab for a screen.
+need a second app for files or a browser tab for a screen. A browser build also
+runs from a Docker image, for a NAS, a headless server or any machine where you
+would rather not install a desktop app.
 
 The full documentation lives at <https://motty.page/en/docs>; this file covers
 the project, the packages and how to build it.
@@ -102,8 +105,8 @@ the project, the packages and how to build it.
       ride an SSH host when the server only listens on its own loopback.</p>
     </td>
     <td width="50%" valign="top">
-      <p><strong>Tunnels you can see.</strong> Local, remote, SOCKS5 and HTTP CONNECT
-      rules bind to loopback by default (a listen address is a per-device choice),
+      <p><strong>Tunnels you can see.</strong> Local, remote, SOCKS5, HTTP CONNECT and
+      remote SOCKS5 rules bind to loopback by default (a listen address is a per-device choice),
       are saved, and start when you say so. A tunnel
       stops with the SSH tab that owns it.</p>
     </td>
@@ -132,6 +135,7 @@ Download the package for your platform from the
 | macOS (arm64, amd64) | `.dmg`, `.zip` |
 | Windows (amd64, arm64) | `.exe` installer, portable `.zip` (data kept in `motty-data` beside `motty.exe`) |
 | Linux (amd64, arm64) | `.deb`, `.rpm`, `.tar.gz`, `.AppImage` |
+| Docker (amd64, arm64) | Browser build: `t8y2/motty-web`, `ghcr.io/t8y2/motty` (see [Docker](#docker)) |
 
 Windows packages require Windows 8 or Windows Server 2012 or later; the local terminal needs Windows 10 version 1809 or later.
 
@@ -139,7 +143,28 @@ macOS builds are signed and notarized when the release has the credentials.
 Windows builds are signed when a certificate is configured. Linux packages are
 not signed. AUR is not available yet.
 
-Through a package manager:
+### Docker
+
+The browser build runs in a container and serves the page itself on port 8090,
+which suits a NAS, a headless server or a machine where you would rather not
+install a desktop app. Images are published for `linux/amd64` and `linux/arm64`
+as `t8y2/motty-web` on Docker Hub and `ghcr.io/t8y2/motty` on GitHub Container
+Registry.
+
+```sh
+docker run -d --name motty \
+  -p 8090:8090 \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
+  t8y2/motty-web:latest
+```
+
+Open `http://localhost:8090`, sign in, and use the workbench in the browser.
+Everything the container saves lives in the `/data` volume. Put TLS in front of
+it and set `MOTTY_SECURE_COOKIES=1` before exposing it. See
+[Docker](https://motty.page/en/docs/guides/docker) for options and limitations.
+
+### Package managers
 
 ```sh
 brew install --cask motty
@@ -157,25 +182,6 @@ Older portable builds need one manual ZIP replacement before this is available.
 Scoop installs the portable copy but manages its version directories: its
 `motty-data` folder is persisted across versions and `scoop update motty` is how
 it updates.
-
-### Docker
-
-The browser build runs in a container and serves the page itself on port 8090.
-Images are published for `linux/amd64` and `linux/arm64` as `t8y2/motty-web`
-on Docker Hub and `ghcr.io/t8y2/motty` on GitHub Container Registry.
-
-```sh
-docker run -d --name motty \
-  -p 8090:8090 \
-  -e MOTTY_PASSWORD='change-me' \
-  -v motty-data:/data \
-  t8y2/motty-web:latest
-```
-
-Open `http://localhost:8090`, sign in, and use the workbench in the browser.
-Everything the container saves lives in the `/data` volume. Put TLS in front of
-it and set `MOTTY_SECURE_COOKIES=1` before exposing it. See
-[Docker](https://motty.page/en/docs/guides/docker) for options and limitations.
 
 ## Quick start
 
@@ -362,8 +368,10 @@ compatibility details.
 
 ### Forwarding and jump chains
 
-Local, remote, SOCKS5 and HTTP CONNECT rules are loopback-only, persisted and
-started explicitly. Tunnels stop with the SSH tab that owns them. Jump routes
+Local, remote, SOCKS5, HTTP CONNECT and remote SOCKS5 rules are loopback-only,
+persisted and started explicitly. Remote SOCKS5 listens on the server and
+reaches each destination chosen through it from this computer. Tunnels stop
+with the SSH tab that owns them. Jump routes
 verify and authenticate every hop independently. A global outbound SOCKS5/HTTP
 proxy can carry the initial connection; each saved network host can inherit it,
 force a direct connection, use its own SOCKS5/HTTP proxy, or connect through a
@@ -439,7 +447,7 @@ saved forward's id, mode, SSH host, listener and destination; desktop HTTP lists
 only forwards whose SSH host is open to agents and includes runtime status,
 while `mcp-serve` lists every saved forward. `forward_update` changes the
 destination host and/or port of a saved local or remote forward;
-`forward_create` adds a local, remote, SOCKS5 or HTTP CONNECT forward for an
+`forward_create` adds a local, remote, SOCKS5, HTTP CONNECT or remote SOCKS5 forward for an
 authorized `host_id`; `forward_remove` deletes one by id. On desktop HTTP these
 writes follow the access level, apply immediately, and stop a running forward
 when its destination changes, as editing it in Motty does. `mcp-serve` offers
@@ -575,7 +583,7 @@ capabilities go into Viva rather than being duplicated here.
 | `internal/rfb`, `internal/desktop/vnc` | VNC protocol and desktop backend |
 | `internal/rdpcore`, `internal/desktop/rdp` | RDP protocol (MIT-licensed fork) and backend |
 | `internal/sftpclient`, `internal/scpclient` | SFTP and SCP clients |
-| `internal/forward` | local, remote, SOCKS5 and HTTP CONNECT forwarding |
+| `internal/forward` | local, remote, SOCKS5, HTTP CONNECT and remote SOCKS5 forwarding |
 | `internal/workbench` | application state, screens, painting and input |
 | `internal/ai` | assistant, tools, risk gate and MCP server |
 | `assets`, `docs`, `tools` | branding, technical notes and development tooling |

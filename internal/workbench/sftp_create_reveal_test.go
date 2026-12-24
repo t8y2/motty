@@ -59,12 +59,29 @@ func TestDockedFilesPanelAlsoShowsOwnershipColumns(t *testing.T) {
 
 func TestSFTPAutoColumnsUseEachPanesGap(t *testing.T) {
 	state := &State{sftpColumns: defaultSFTPColumnPreferences()}
-	const area = sftpColumnMinName + sftpColumnMinSize + sftpColumnMinModified + 3*56
+	area := sftpColumnMinName + sftpColumnMinSize + sftpColumnMinModified +
+		sftpColumnMinimums[sftpColumnOwner] + sftpColumnMinimums[sftpColumnGroup] + sftpColumnMinimums[sftpColumnPermissions]
 	if _, compact := state.sftpPanelColumnPreferences(area, 0, false); compact {
 		t.Fatal("regular columns fit the file panel without gaps")
 	}
 	if _, compact := state.sftpPanelColumnPreferences(area, sftpColumnNameGap, false); !compact {
 		t.Fatal("the same area cannot fit the independent window's column gaps")
+	}
+}
+
+func TestSFTPAutoColumnsCompactIgnoresChosenWidths(t *testing.T) {
+	state := &State{sftpColumns: defaultSFTPColumnPreferences()}
+	state.sftpColumnWidthsChosen = true
+	state.sftpColumnDraggedWidths = sftpColumnMetrics{300, 300, 300, 300, 300, 300}
+	state.sftpColumnNameMinWidth = 300
+	fit := sftpColumnMinName + sftpColumnMinSize + sftpColumnMinModified +
+		sftpColumnMinimums[sftpColumnOwner] + sftpColumnMinimums[sftpColumnGroup] + sftpColumnMinimums[sftpColumnPermissions] +
+		5*sftpColumnNameGap
+	if _, compact := state.sftpPanelColumnPreferences(fit, sftpColumnNameGap, false); compact {
+		t.Fatalf("intrinsic minimum fit %v reported compact because another layout chose widths", fit)
+	}
+	if _, compact := state.sftpPanelColumnPreferences(fit-1, sftpColumnNameGap, false); !compact {
+		t.Fatalf("area %v below the intrinsic minimum fit stayed regular", fit-1)
 	}
 }
 
@@ -155,6 +172,35 @@ func TestRemoteFilesPanelPreservesLegacyColumnLayouts(t *testing.T) {
 				t.Fatalf("remote columns = %s, want saved layout %s", prefs, state.sftpColumns)
 			}
 		})
+	}
+}
+
+func TestSFTPColumnSettingsValueKeepsOnlyNecessaryCustomizedMarker(t *testing.T) {
+	defaults := defaultSFTPColumnPreferences()
+	if got := defaults.settingsValue(); got != defaults.String() {
+		t.Fatalf("default settings value = %q, want %q", got, defaults.String())
+	}
+	const legacy = "name:1,permissions:0,owner:0,group:0,size:0,modified:1"
+	restored := restoreSFTPColumnPreferences(legacy)
+	if !restored.customized || restored.settingsValue() != legacy {
+		t.Fatalf("legacy layout settings value = %q customized=%t, want %q", restored.settingsValue(), restored.customized, legacy)
+	}
+	if back := restoreSFTPColumnPreferences(restored.settingsValue()); back != restored {
+		t.Fatalf("legacy layout settings roundtrip = %q, want %q", back.String(), restored.String())
+	}
+	explicit := defaults.withDetails()
+	for _, key := range []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
+		explicit.setEnabled(key, false)
+	}
+	if !explicit.customized || explicit.entries != defaults.entries {
+		t.Fatal("explicit all-hidden detail columns did not stay customized on the default layout")
+	}
+	want := sftpColumnCustomizedPrefix + defaults.String()
+	if got := explicit.settingsValue(); got != want {
+		t.Fatalf("explicit default settings value = %q, want %q", got, want)
+	}
+	if back := restoreSFTPColumnPreferences(explicit.settingsValue()); back != explicit {
+		t.Fatalf("explicit default settings roundtrip = %q, want %q", back.String(), explicit.String())
 	}
 }
 

@@ -18,15 +18,16 @@ const (
 	sftpColumnPermissionsWidth = float32(88)
 
 	// Narrow detached file panels fit the detail columns by tightening the
-	// optional widths and allowing the name column to give up some room.
+	// optional widths and allowing the name column to give up some room. The
+	// English "Permissions" header needs the regular width even here.
 	sftpCompactColumnSize        = float32(52)
 	sftpCompactColumnModified    = float32(78)
 	sftpCompactColumnDetail      = float32(54)
-	sftpCompactColumnPermissions = float32(70)
+	sftpCompactColumnPermissions = sftpColumnPermissionsWidth
 	sftpCompactMinName           = float32(90)
 )
 
-var sftpColumnMinimums = [sftpColumnCount]float32{sftpColumnMinName, sftpColumnMinSize, sftpColumnMinModified, 56, 56, 56}
+var sftpColumnMinimums = [sftpColumnCount]float32{sftpColumnMinName, sftpColumnMinSize, sftpColumnMinModified, 56, 56, sftpColumnPermissionsWidth}
 
 var sftpColumnResizeHits = tree.Feature("sftp-column-resize")
 
@@ -97,18 +98,12 @@ func (state *State) sftpPanelColumnPreferences(area, gap float32, local bool) (p
 		}
 		if key == sftpColumnName {
 			need += sftpColumnMinName
-			if state.sftpColumnWidthsChosen && state.sftpColumnNameMinWidth > need {
-				need = state.sftpColumnNameMinWidth
-			}
 			continue
 		}
-		if state.sftpColumnWidthsChosen && state.sftpColumnDraggedWidths[key] > 0 {
-			need += state.sftpColumnDraggedWidths[key]
-		} else if state.sftpColumnWidthsChosen {
-			need += widths[key]
-		} else {
-			need += min(widths[key], sftpColumnMinimums[key])
-		}
+		// Auto-filled columns decide compact from their intrinsic minimums only.
+		// Chosen or dragged widths belong to another layout and must not flip
+		// this pane between regular and compact while its own resize is in flight.
+		need += min(widths[key], sftpColumnMinimums[key])
 	}
 	if area >= need {
 		return prefs, false

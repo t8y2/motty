@@ -154,6 +154,10 @@ type settingsUI struct {
 	// aboutCopied says the About page's build facts have been put on the
 	// clipboard in this visit, so its button says so.
 	aboutCopied bool
+	// changelog is the Updates page's version list and the notes it last laid
+	// out, kept between paints so moving the pointer redeclares them without
+	// reading the embedded files again.
+	changelog changelogState
 	// demo is the row demo that is open, if one is.
 	demo settingsDemoUI
 	// demoHover is where the mouse is for the demos' ▶s.
@@ -427,6 +431,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsGeneral, m.SettingsSecWorkspace, m.SettingsSecWorkspace, "")
 	row(settingsGeneral, m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanesDescription)
 	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
+	row(settingsGeneral, m.SettingsRDPConfirmFiles, m.SettingsRDPConfirmFilesDescription)
 	if state.options.D3D11Renderer {
 		rowSearch(settingsGeneral, m.SettingsD3D11Memory, m.SettingsD3D11MemoryDescription, "graphics GPU memory")
 	}
@@ -545,6 +550,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, m.SettingsTerminalFontFamily, "")
 	row(settingsTerminal, tools.FontFallbackRow, tools.FontFallbackEmpty)
 	row(settingsTerminal, m.SettingsTerminalLigatures, m.SettingsTerminalLigaturesDescription)
+	row(settingsTerminal, m.SettingsTerminalWheelZoom, m.SettingsTerminalWheelZoomDescription)
 	row(settingsTerminal, m.SettingsTerminalCommandBlocks, m.SettingsTerminalCommandBlocksDescription)
 	row(settingsTerminal, tools.IntenseRow, tools.IntenseDescription)
 	group(settingsTerminal, m.SettingsSecCursor, m.SettingsSecCursor, "")
@@ -585,6 +591,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, m.SettingsSecMouse, m.SettingsSecMouse, "")
 	row(settingsTerminal, tools.InputClickRow, tools.InputClickDescription)
 	row(settingsTerminal, tools.RightClickPasteRow, tools.RightClickPasteDescription)
+	row(settingsTerminal, tools.MiddleClickPasteRow, tools.MiddleClickPasteDescription)
+	row(settingsTerminal, tools.LinkDetectRow, tools.LinkDetectDescription)
 	row(settingsTerminal, tools.LinkPlainClickRow, tools.LinkPlainClickDescription)
 	row(settingsTerminal, tools.CopyOnSelectRow, "")
 	row(settingsTerminal, tools.WordSeparatorsRow, tools.WordSeparatorsDescription)
@@ -788,7 +796,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		// page: the result says what the row is for, and opens it by a name of
 		// its own. The words of its buttons find it too.
 		actions := ai.CLIAuthLogin + " " + ai.CLIAuthRecheck
-		if provider.Kind == store.KindCodexCLI {
+		if cliHasDeviceLogin(provider.Kind) {
 			actions += " " + ai.CLIAuthDevice
 		}
 		add(settingsEntry{category: settingsAssistant, label: ai.CLIAuthTitle + " · " + provider.Name, search: provider.Name + " " + actions,
@@ -918,6 +926,13 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	tab = settingsTabNone
 
 	about := m.About
+	if !updatesManagedByServer() {
+		row(settingsUpdates, tools.GeneralUpdateSource, tools.GeneralUpdateSourceDescription)
+		row(settingsUpdates, tools.GeneralUpdateStartup, tools.GeneralUpdateStartupDescription)
+		row(settingsUpdates, tools.GeneralUpdate, tools.GeneralUpdateDescription)
+	}
+	group(settingsUpdates, tools.ChangelogTitle, tools.ChangelogTitle, "")
+
 	facts := aboutFacts()
 	// The copy row heads the page, above the facts it copies.
 	group(settingsAbout, about.InfoTitle, about.CopyRow, "")
@@ -925,10 +940,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsAbout, about.Platform, facts.platform)
 	row(settingsAbout, about.Build, facts.buildText(about))
 	row(settingsAbout, about.Runtime, facts.runtime)
-	group(settingsAbout, about.UpdateTitle, about.UpdateTitle, "")
-	row(settingsAbout, tools.GeneralUpdateSource, tools.GeneralUpdateSourceDescription)
-	row(settingsAbout, tools.GeneralUpdateStartup, tools.GeneralUpdateStartupDescription)
-	row(settingsAbout, tools.GeneralUpdate, tools.GeneralUpdateDescription)
 	group(settingsAbout, about.CommunityTitle, about.CommunityTitle, "")
 	row(settingsAbout, about.QQ, about.QQDescription)
 	row(settingsAbout, about.WeChat, about.WeChatDescription)

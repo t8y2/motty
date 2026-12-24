@@ -171,3 +171,22 @@ func TestModelReasoningPresetSwitchResetsDefault(t *testing.T) {
 		t.Fatalf("saved reasoning=%+v, want default/high with high default", model.Reasoning)
 	}
 }
+
+// A GLM model whose API only has a thinking switch still shows the control:
+// GLM-4.7-Flash defaults to thinking and its Off level turns thinking off.
+func TestModelReasoningGLM4FlashThinkingSwitch(t *testing.T) {
+	state, view := openModelReasoningDialog(t, store.Model{Name: "glm-4.7-flash"})
+	if got := state.aiEffectiveReasoningEffort(); got != reasoning.LevelDefault {
+		t.Fatalf("effective effort = %q, want %q", got, reasoning.LevelDefault)
+	}
+	clickRadio(t, view, state.messages.AIPanel.ReasoningNone)
+	clickButton(t, view, state.messages.AISettings.ModelReasoningSave)
+
+	model := savedModel(t, state, "glm-4.7-flash")
+	if model.Reasoning != nil || model.ReasoningDefaultOverride != reasoning.LevelNone {
+		t.Fatalf("saved model reasoning=%+v override=%q, want auto with off default", model.Reasoning, model.ReasoningDefaultOverride)
+	}
+	if got := state.aiEffectiveReasoningEffort(); got != reasoning.LevelNone {
+		t.Fatalf("effective effort = %q, want %q", got, reasoning.LevelNone)
+	}
+}

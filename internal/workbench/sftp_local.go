@@ -21,12 +21,12 @@ import (
 // panel swaps which one it shows and the toolbar changes with it.
 
 var (
-	hitSFTPPaneToggle   = tree.ID(sftpHits, "sftp-pane-toggle")
-	hitSFTPSend         = tree.ID(sftpHits, "sftp-send")
-	hitSFTPDownloadHere = tree.ID(sftpHits, "sftp-download-here")
-	hitSFTPInsertPath   = tree.ID(sftpHits, "sftp-insert-path")
-	hitSFTPReveal       = tree.ID(sftpHits, "sftp-reveal")
-	hitSFTPOpenFolder   = tree.ID(sftpHits, "sftp-open-folder")
+	hitSFTPPaneToggle = tree.ID(sftpHits, "sftp-pane-toggle")
+	hitSFTPSend       = tree.ID(sftpHits, "sftp-send")
+	hitSFTPDownloadTo = tree.ID(sftpHits, "sftp-download-to")
+	hitSFTPInsertPath = tree.ID(sftpHits, "sftp-insert-path")
+	hitSFTPReveal     = tree.ID(sftpHits, "sftp-reveal")
+	hitSFTPOpenFolder = tree.ID(sftpHits, "sftp-open-folder")
 )
 
 // localChmodEnabled is localChmodAvailable, and is what the panel asks before
@@ -298,6 +298,7 @@ func scanLocalListing(dir string, items []os.DirEntry) localListing {
 	coverage := localListingCoverage{truncated: len(items) > maxLocalEntries}
 	entries := make([]sftpclient.Entry, 0, min(len(items), maxLocalEntries))
 	hidden := make([]bool, 0, min(len(items), maxLocalEntries))
+	var ownership localOwnershipResolver
 	for _, item := range items[:min(len(items), maxLocalEntries)] {
 		info, err := item.Info()
 		if err != nil {
@@ -306,6 +307,7 @@ func scanLocalListing(dir string, items []os.DirEntry) localListing {
 		}
 		entry := sftpclient.Entry{Name: item.Name(), Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime()}
 		entry.CreatedTime = localCreationTime(dir, info)
+		ownership.fill(&entry, info)
 		if target, isLink, err := sftpclient.ReadLocalLink(filepath.Join(dir, item.Name()), info); isLink {
 			entry.Mode |= os.ModeSymlink
 			if err == nil {
@@ -667,23 +669,6 @@ func (state *State) sendLocalSelectionWith(view *sftpView, run sftpclient.Archiv
 		}
 	}
 	view.recordUploadBatch(batch)
-}
-
-// downloadHere fetches the selected server items into the local folder on show
-// in the local side, without asking where.
-func (state *State) downloadHere(view *sftpView) {
-	if view.lfolder.path == "" {
-		return
-	}
-	selected := selectedSFTPRows(view)
-	requests := make([]sftpDownloadRequest, 0, len(selected))
-	for _, row := range selected {
-		requests = append(requests, sftpDownloadRequest{
-			view: view, remoteDir: view.path, entry: row.entry,
-			localPath: filepath.Join(view.lfolder.path, safeLocalName(row.filenameLabel())),
-		})
-	}
-	state.queueSFTPDownloads(view, requests)
 }
 
 // submitLocalFile makes a file in the local folder on show.

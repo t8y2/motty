@@ -85,6 +85,11 @@ func (state *State) desktopMCPHost(id string) (Host, error) {
 	return Host{}, errors.New("no authorized plain SSH host with that ID")
 }
 
+func (state *State) desktopTerminalPending() bool {
+	return state.pendingWorkspace != 0 || state.pendingPane != 0 ||
+		state.pendingDirectory != "" || state.pendingSplitFrom != 0 || state.pendingDuplicate.workspace != 0
+}
+
 func desktopHostFailure(err error) gate.Result {
 	return gate.Result{Text: err.Error(), IsError: true}
 }
@@ -147,8 +152,7 @@ func (hub *AIHub) runDesktopHostTool(ctx context.Context, name string, raw []byt
 		}
 		// These fields belong to an existing desktop action. Do not let an
 		// MCP request consume its pane, inherit a split, or share a transport.
-		if state.pendingWorkspace != 0 || state.pendingPane != 0 ||
-			state.pendingDirectory != "" || state.pendingSplitFrom != 0 || state.pendingDuplicateWorkspace != 0 {
+		if state.desktopTerminalPending() {
 			return nil, errors.New("a desktop terminal action is already pending")
 		}
 		current.ShareTabs = false

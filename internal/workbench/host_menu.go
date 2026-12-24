@@ -116,6 +116,9 @@ func (state *State) declareHostMenu() {
 	connectLabel := messages.Connect
 	if host.isWeb() {
 		connectLabel = messages.OpenLink
+	} else if host.Protocol == protocolFTP {
+		connectLabel = messages.SFTPWindow.Open
+		busy = !state.sftpManagersAvailable()
 	}
 	rows.add(components.ContextMenuItem{ID: hitHostMenuConnect, Label: connectLabel, Icon: icon(iconPlug), Disabled: several || busy})
 	if host.Protocol == protocolRDP {

@@ -99,6 +99,16 @@ type ClearCodecDecoder interface {
 	ResetState() // reset sequence number on ResetGraphics (MS-RDPEGFX 3.1.8.1.1)
 }
 
+// H264YUV420 is one decoded picture as YUV 4:2:0 planes in NV12 layout: the
+// full-resolution luma plane Y, then the half-resolution chroma plane UV with
+// U and V interleaved (MS-RDPEGFX 3.3.8.3). Rows are Stride bytes apart and
+// the slices are valid until the decoder's next Decode, DecodeYUV420 or Close.
+type H264YUV420 struct {
+	Y, UV             []byte
+	YStride, UVStride int
+	Width, Height     int
+}
+
 // H264Decoder decodes the H.264 stream of one AVC surface. A surface carries a
 // continuous stream with its own parameter sets and reference pictures, so the
 // handler keeps one decoder per surface. The implementation owns the platform
@@ -110,6 +120,11 @@ type H264Decoder interface {
 	// call. A nil slice, or a zero width or height, means the unit produced no
 	// picture yet.
 	Decode(accessUnit []byte) (pix []byte, stride, width, height int, err error)
+	// DecodeYUV420 feeds one Annex B access unit and returns the picture it
+	// produced as YUV 4:2:0 planes for AVC444 combination. ok is false when
+	// the unit produced no picture yet. The slices belong to the decoder and
+	// stay valid until the next Decode or DecodeYUV420 call.
+	DecodeYUV420(accessUnit []byte) (picture H264YUV420, ok bool, err error)
 	// Close releases the decoder's resources.
 	Close()
 }
@@ -295,10 +310,14 @@ type Handler struct {
 	h264TextureErrors   map[uint16]int
 	h264ReadbackErrors  map[uint16]int
 	h264TextureActive   map[uint16]bool
-	h264Mu              sync.Mutex
-	h264Closed          bool
-	h264LimitWarned     bool
-	avc444Warned        bool
+	// avc444Frames is the combined YUV 4:4:4 picture of each AVC444 surface,
+	// kept between updates because luma-only and chroma-only updates each
+	// carry one view. Guarded by h264Mu and charged to the surface budget.
+	avc444Frames    map[uint16]*yuv444Frame
+	h264Mu          sync.Mutex
+	h264Closed      bool
+	h264LimitWarned bool
+	avc444Warned    bool
 
 	// textureRegions is the part of each surface still supplied by its GPU
 	// texture rather than CPU updates, in surface coordinates. textureRegionMu
@@ -397,6 +416,8 @@ func (h *Handler) Close() {
 		clear(h.h264TextureErrors)
 		clear(h.h264ReadbackErrors)
 		clear(h.h264TextureActive)
+		clear(h.avc444Frames)
+		h.avc444Frames = nil
 		h.clearAllTextureRegions()
 	}
 	h.h264Mu.Unlock()
@@ -493,8 +514,10 @@ func (h *Handler) SetAVCEnabled(v bool) {
 }
 
 // SetH264DecoderFactory installs the platform decoder a session uses for AVC
-// surfaces. Without one, AVC frames are passed through to OnH264Frame, and a
-// session that has neither asks the server for no H.264.
+// surfaces. It decodes AVC420 to RGBA and the YUV 4:2:0 views of AVC444 to
+// NV12, which lets the session advertise AVC444/AVC444v2 as well. Without
+// one, AVC frames are passed through to OnH264Frame, and a session that has
+// neither asks the server for no H.264.
 func (h *Handler) SetH264DecoderFactory(factory H264DecoderFactory) {
 	h.h264Factory = factory
 }
@@ -502,7 +525,8 @@ func (h *Handler) SetH264DecoderFactory(factory H264DecoderFactory) {
 // SetH264TextureDecoderFactory installs the GPU decoder that draws AVC420
 // pictures into a shared surface texture instead of blitting CPU pixels. When
 // both factories are set this one is tried first; a surface whose GPU decoder
-// cannot be created falls back to the CPU decoder factory.
+// cannot be created falls back to the CPU decoder factory. AVC444 pictures
+// always use the CPU decoder factory and drop the surface's texture layer.
 func (h *Handler) SetH264TextureDecoderFactory(factory H264TextureDecoderFactory) {
 	h.h264TextureFactory = factory
 }
@@ -1062,12 +1086,13 @@ const (
 )
 
 // SendCapsAdvertise sends a CAPS_ADVERTISE PDU advertising supported RDPGFX versions.
-// When the built-in H.264 decoder is active (avcEnabled && h264Factory != nil), only
-// v8.1 (with AVC420_ENABLED) and v8.0 are advertised: under MS-RDPEGFX 2.2.3.3–2.2.3.10,
-// any v10.x capability set without AVC_DISABLED advertises AVC444/AVC444v2 support,
-// which the built-in decoder does not decode. Otherwise v10.7 through v8.0 are
-// advertised (highest first), with AVC_DISABLED omitted on v10.x only when avcEnabled
-// is set for raw H.264 pass-through.
+// When the built-in H.264 decoder is active, v10.x without AVC_DISABLED advertises
+// AVC444/AVC444v2 too (MS-RDPEGFX 2.2.3.3–2.2.3.10). A decoder from h264Factory can
+// return the YUV planes AVC444 needs, so those versions are offered; a texture-only
+// decoder (H264TextureDecoderFactory without H264DecoderFactory) decodes AVC420 only,
+// and only v8.1 (with AVC420_ENABLED) and v8.0 are advertised. Otherwise v10.7
+// through v8.0 are advertised (highest first), with AVC_DISABLED omitted on v10.x
+// only when avcEnabled is set for raw H.264 pass-through.
 func (h *Handler) SendCapsAdvertise() error {
 	type capEntry struct {
 		version uint32
@@ -1075,11 +1100,14 @@ func (h *Handler) SendCapsAdvertise() error {
 	}
 
 	var caps []capEntry
-	if h.avcEnabled && h.hasH264Decoder() {
-		// The built-in H.264 decoder decodes AVC420 only, not AVC444/AVC444v2.
-		// Advertising v10.x without CapsFlagAVCDisabled tells the server that
-		// AVC444/AVC444v2 is supported, whereas v8.1 with FlagAVC420Enabled
-		// (MS-RDPEGFX 2.2.3.2) negotiates AVC420 without AVC444.
+	// A CPU decoder also implements DecodeYUV420; a GPU texture decoder is
+	// AVC420 only.
+	yuv420 := h.avcEnabled && h.h264Factory != nil
+	if h.avcEnabled && h.hasH264Decoder() && !yuv420 {
+		// The GPU texture decoder decodes AVC420 only. Advertising v10.x
+		// without CapsFlagAVCDisabled tells the server that AVC444/AVC444v2 is
+		// supported, whereas v8.1 with FlagAVC420Enabled (MS-RDPEGFX 2.2.3.2)
+		// negotiates AVC420 without AVC444.
 		//
 		// That version's flags must carry SMALL_CACHE or THINCLIENT next to
 		// AVC420_ENABLED (MS-RDPEGFX 2.2.3.2). A Windows server that sees
@@ -1269,6 +1297,7 @@ func (h *Handler) handleCreateSurface(data []byte) {
 	held := int64(h.surfaceBytes)
 	if replacing {
 		held -= int64(len(old.Data))
+		held -= int64(h.avc444Bytes(surfId))
 	}
 	if held+need > maxSurfaceBytes {
 		h.log.LogAttrs(context.Background(), slog.LevelWarn, "surface exceeds the client's surface budget, ignoring create",
@@ -1347,8 +1376,29 @@ func (h *Handler) closeSurfaceDecodersLocked(surfID uint16) bool {
 	delete(h.h264ReadbackErrors, surfID)
 	dropped := h.h264TextureActive[surfID]
 	delete(h.h264TextureActive, surfID)
+	h.releaseAVC444Locked(surfID)
 	h.clearTextureRegion(surfID)
 	return dropped
+}
+
+// releaseAVC444Locked drops a surface's combined AVC444 picture and returns
+// its bytes to the surface budget. The caller holds h264Mu and runs on the
+// receive goroutine.
+func (h *Handler) releaseAVC444Locked(surfID uint16) {
+	if frame := h.avc444Frames[surfID]; frame != nil {
+		h.giveSurfaceBytes(frame.allocatedBytes())
+		delete(h.avc444Frames, surfID)
+	}
+}
+
+// avc444Bytes reports the bytes a surface's combined AVC444 picture holds.
+func (h *Handler) avc444Bytes(surfID uint16) int {
+	h.h264Mu.Lock()
+	defer h.h264Mu.Unlock()
+	if frame := h.avc444Frames[surfID]; frame != nil {
+		return frame.allocatedBytes()
+	}
+	return 0
 }
 
 func (h *Handler) handleMapSurfaceToOutput(data []byte) {
@@ -1441,78 +1491,6 @@ func parseAVC420Metablock(dst []H264Region, data []byte) ([]H264Region, []byte, 
 	}
 
 	return dst, data[off:], nil
-}
-
-// parseAVC444 parses an RDPGFX_AVC444_BITMAP_STREAM (MS-RDPEGFX 2.2.4.5).
-// Returns one or two H264Frames depending on the LC field.
-func parseAVC444(data []byte, surfID uint16, left, top, right, bottom int, v2 bool) ([]*H264Frame, error) {
-	if len(data) < 4 {
-		return nil, fmt.Errorf("AVC444 data too short: %d", len(data))
-	}
-	tmp := binary.LittleEndian.Uint32(data[0:4])
-	cbAvc420First := int(tmp & 0x3FFFFFFF)
-	lc := (tmp >> 30) & 0x03
-
-	if lc == 3 {
-		return nil, fmt.Errorf("AVC444 invalid LC value 3")
-	}
-
-	rest := data[4:]
-
-	switch lc {
-	case 0: // both luma + chroma
-		if cbAvc420First < 4 {
-			return nil, fmt.Errorf("AVC444 LC=0 cbAvc420First too small: %d", cbAvc420First)
-		}
-		// cbAvc420EncodedBitstream1 measures the entire first AVC420 stream
-		// (metablock headers + NAL data) from the byte after the uint32 header.
-		// Stream 2 follows immediately after (MS-RDPEGFX 2.2.4.5).
-		if len(rest) < cbAvc420First {
-			return nil, fmt.Errorf("AVC444 LC=0 first stream truncated")
-		}
-		stream1 := rest[:cbAvc420First]
-		stream2 := rest[cbAvc420First:]
-
-		regions1, nal1, err := parseAVC420Metablock(nil, stream1)
-		if err != nil {
-			return nil, fmt.Errorf("AVC444 luma metablock: %w", err)
-		}
-		regions2, nal2, err := parseAVC420Metablock(nil, stream2)
-		if err != nil {
-			return nil, fmt.Errorf("AVC444 chroma metablock: %w", err)
-		}
-		nal1Copy := make([]byte, len(nal1))
-		copy(nal1Copy, nal1)
-		nal2Copy := make([]byte, len(nal2))
-		copy(nal2Copy, nal2)
-		return []*H264Frame{
-			{SurfaceID: surfID, CodecMode: 1, AVC444v2: v2, Left: left, Top: top, Right: right, Bottom: bottom, Regions: regions1, NALData: nal1Copy},
-			{SurfaceID: surfID, CodecMode: 2, AVC444v2: v2, Left: left, Top: top, Right: right, Bottom: bottom, Regions: regions2, NALData: nal2Copy},
-		}, nil
-
-	case 1: // luma only
-		regions, nal, err := parseAVC420Metablock(nil, rest)
-		if err != nil {
-			return nil, fmt.Errorf("AVC444 luma-only metablock: %w", err)
-		}
-		nalCopy := make([]byte, len(nal))
-		copy(nalCopy, nal)
-		return []*H264Frame{
-			{SurfaceID: surfID, CodecMode: 1, AVC444v2: v2, Left: left, Top: top, Right: right, Bottom: bottom, Regions: regions, NALData: nalCopy},
-		}, nil
-
-	case 2: // chroma only
-		regions, nal, err := parseAVC420Metablock(nil, rest)
-		if err != nil {
-			return nil, fmt.Errorf("AVC444 chroma-only metablock: %w", err)
-		}
-		nalCopy := make([]byte, len(nal))
-		copy(nalCopy, nal)
-		return []*H264Frame{
-			{SurfaceID: surfID, CodecMode: 2, AVC444v2: v2, Left: left, Top: top, Right: right, Bottom: bottom, Regions: regions, NALData: nalCopy},
-		}, nil
-	}
-	return nil, nil
 }
 
 func (h *Handler) handleStartFrame(data []byte) {
@@ -1783,44 +1761,7 @@ func (h *Handler) handleWireToSurface1(data []byte) {
 		return
 
 	case CodecAVC444, CodecAVC444v2:
-		// The capabilities this client advertises do not include AVC444, so a
-		// conforming server never sends it. Decoding it needs the luma and
-		// chroma streams combined into one picture, which the platform
-		// decoders do not do for us; a server that sends it anyway gets no
-		// picture rather than a broken one.
-		if h.hasH264Decoder() {
-			if !h.avc444Warned {
-				h.avc444Warned = true
-				h.log.LogAttrs(context.Background(), slog.LevelWarn, "AVC444 frame received but only AVC420 is supported")
-			}
-			return
-		}
-		if h.onH264Frame == nil {
-			h.log.LogAttrs(context.Background(), slog.LevelWarn, "AVC444 data but no H.264 callback set")
-			return
-		}
-		frames, err := parseAVC444(bitmapData, surfId, left, top, right, bottom, codecId == CodecAVC444v2)
-		if err != nil {
-			h.log.LogAttrs(context.Background(), slog.LevelError, "AVC444 parse error", slog.Any("err", err))
-			return
-		}
-		avc444Origin := h.outputMap[surfId]
-		for _, f := range frames {
-			f.OutputOriginX = avc444Origin[0]
-			f.OutputOriginY = avc444Origin[1]
-			h.log.LogAttrs(context.Background(), slog.LevelDebug, "AVC444 frame",
-				slog.Int("codecMode", int(f.CodecMode)),
-				slog.Bool("v2", f.AVC444v2),
-				slog.Int("nalLen", len(f.NALData)),
-				slog.Int("regions", len(f.Regions)))
-		}
-		if h.inFrame {
-			h.frameH264 = append(h.frameH264, frames...)
-		} else {
-			for _, f := range frames {
-				h.onH264Frame(f)
-			}
-		}
+		h.handleAVC444(surfId, codecId, left, top, right, bottom, bitmapData)
 		return
 
 	case CodecRemoteFX:
@@ -2128,6 +2069,11 @@ func (h *Handler) handleCapsConfirm(data []byte) {
 	version := binary.LittleEndian.Uint32(data[0:4])
 	capsDataLength := binary.LittleEndian.Uint32(data[4:8])
 	h.negotiatedCapVersion = version
+	// A server that negotiates capabilities again restarts its graphics
+	// pipeline and numbers the first frame 1. Frame Acknowledge carries the
+	// count of frames decoded since the start of that sequence, and Windows
+	// rejects a count larger than the current frame ID (it restarted at 1).
+	h.framesDecoded = 0
 	// The confirmed capability set says how large the server may keep its
 	// bitmap cache (MS-RDPEGFX 2.2.3.1): SMALL_CACHE and THINCLIENT constrain
 	// it to 16 MB, anything else leaves it at 100 MB. The client's own ceiling

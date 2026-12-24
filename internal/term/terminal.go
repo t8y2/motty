@@ -347,8 +347,10 @@ type Terminal struct {
 	inputEnvironmentFn func(InputEnvironment)
 	homeDirectoryFn    func(string)
 	pathLink           func(string) (string, bool)
-	commandStartFn     func()
-	commandFinishedFn  func(int)
+	// linkDetectionOff leaves only explicit OSC 8 links; see SetLinkDetection.
+	linkDetectionOff  bool
+	commandStartFn    func()
+	commandFinishedFn func(int)
 	// commands records completed shell command blocks for presentation. It is
 	// deliberately independent of the callbacks above, which describe whether
 	// the shell is ready for input and predate command decorations.
@@ -403,6 +405,9 @@ func (t *Terminal) Size() (cols, rows int) { return t.cols, t.rows }
 // reported with OSC 133 A and has not left, which is the state in which the
 // shell redraws the prompt itself after a resize.
 func (t *Terminal) AtPrompt() bool { return t.promptActive && !t.onAlt }
+
+// ScrollRegionActive reports whether DECSTBM restricts scrolling to a subset of rows.
+func (t *Terminal) ScrollRegionActive() bool { return t.top > 0 || t.bot < t.rows-1 }
 
 // PromptRedrawn reports whether the last Write was the shell repainting the
 // prompt it left for the shell to redraw after a resize, rather than producing

@@ -374,6 +374,15 @@ type Options struct {
 	// what dropping a tab outside every window does. Nil means a tab cannot be
 	// torn off.
 	TearOff func(origin gfx.Point, adopt func(*State)) error
+	// OpenSizedWindow opens a new window whose content area is size and calls
+	// adopt with its state before it first paints; it is how a link whose
+	// ?size= names a window size opens that temporary window. Nil leaves the
+	// link in the current window.
+	OpenSizedWindow func(size gfx.Size, adopt func(*State)) error
+	// SizedForLink says this window was opened at the content size its launch
+	// argument's link asked for, so that link opens here instead of in another
+	// window.
+	SizedForLink bool
 	// OpenDragPreview shows a picture of size at origin (screen coordinates),
 	// drawn by paint, above every window; it is what follows a tab dragged out
 	// of every window, where no window can draw it. An error, or nil, means the
@@ -511,6 +520,9 @@ type Options struct {
 	// ClipboardImagePNG reads an image from the system clipboard as PNG bytes.
 	// Nil uses app.ClipboardImagePNG.
 	ClipboardImagePNG func() ([]byte, error)
+	// SetClipboardImage puts a picture the remote desktop copied on the system
+	// clipboard as PNG bytes. Nil uses app.SetClipboardImage.
+	SetClipboardImage func([]byte) error
 	// HistoryPath is the command history's database. Empty means history.db
 	// next to the state file; it is only opened once history is used.
 	HistoryPath string
@@ -689,6 +701,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.ClipboardImagePNG == nil {
 		options.ClipboardImagePNG = app.ClipboardImagePNG
+	}
+	if options.SetClipboardImage == nil {
+		options.SetClipboardImage = app.SetClipboardImage
 	}
 	if options.ClipboardText == nil {
 		options.ClipboardText = app.ClipboardText
@@ -1021,6 +1036,14 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		state.finishStartingConnection(session, automatic)
 		return
 	}
+	if host.Protocol == protocolFTP {
+		// An FTP host has no shell to run. A tab is never opened for one (see
+		// createHostSession), so this is the route a restored or linked session
+		// takes: it gets the file connection and says what it is.
+		session.conn = state.newFTPConn(host, state.notifyFor(session))
+		state.finishStartingConnection(session, automatic)
+		return
+	}
 	if !host.isSSH() {
 		// Telnet and serial: a stream, dialed in the background.
 		session.conn = state.newStreamConn(host, state.notifyFor(session))
@@ -1303,6 +1326,7 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 		t.telnetLoginHandled = false
 		t.focusKnown, t.focusReported = false, false
 		t.endedClean = false
+		t.endedByInput = false
 		t.noShellTold = false
 		t.resetFolderSync()
 		t.rx = t.rx[:0]
@@ -1376,6 +1400,10 @@ func (state *State) Wake() {
 		if state.options.InitialLocalTerminal == nil {
 			state.openStartupSessions()
 		}
+	}
+	if state.forwardStartPending {
+		state.forwardStartPending = false
+		state.startAutoStartForwards()
 	}
 	state.applyLinkChange()
 	state.advanceReconnects()

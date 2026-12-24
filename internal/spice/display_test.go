@@ -2,6 +2,7 @@ package spice
 
 import (
 	"encoding/binary"
+	"math/rand/v2"
 	"testing"
 )
 
@@ -939,6 +940,298 @@ func TestDisplayDrawCompositeOperators(t *testing.T) {
 		}
 		if got := pixAt(d.pix, 2, 1, 0) & 0xffffff; got != 0xff0000 {
 			t.Fatalf("pixel (1,0) = %#06x, want 0xff0000", got)
+		}
+	})
+}
+
+func TestBlendOverMatchesCompositeOver(t *testing.T) {
+	// Transparent ARGB destination must retain straight RGB rather than premultiplying it.
+	sp := uint32(0x80c86432) // R=200, G=100, B=50, A=128
+	got := blendOver(sp, 128, 0x00000000, true)
+	if got != sp {
+		t.Fatalf("blendOver on transparent ARGB = %#08x, want %#08x", got, sp)
+	}
+
+	// Low-alpha translucent destination must retain destination weight instead of truncating it to 0.
+	low := blendOver(0x01000000, 1, 0x01ff0000, true)
+	if r := (low >> 16) & 0xff; r != 127 {
+		t.Fatalf("blendOver low-alpha red = %d (%#08x), want 127", r, low)
+	}
+
+	// Property check: blendOver must match compositePixel(OVER) across boundary and random inputs.
+	check := func(sp uint32, sa byte, dst uint32, destAlpha bool) {
+		t.Helper()
+		got := blendOver(sp, sa, dst, destAlpha)
+		var want uint32
+		if sa == 0 {
+			want = dst
+		} else {
+			sc := unpack(sp)
+			sc.a = 255
+			want = pack(compositePixel(3, sc, int(sa), unpack(dst), destAlpha))
+		}
+		if got != want {
+			t.Fatalf("blendOver(%#08x, %d, %#08x, %v) = %#08x, want %#08x", sp, sa, dst, destAlpha, got, want)
+		}
+	}
+
+	alphas := []byte{0, 1, 2, 63, 127, 128, 254, 255}
+	for _, sa := range alphas {
+		for _, da := range alphas {
+			for _, destAlpha := range []bool{false, true} {
+				dst := uint32(da)<<24 | 0x00336699
+				check(0x00c86432, sa, dst, destAlpha)
+				check(0x00000000, sa, uint32(da)<<24|0x00ffffff, destAlpha)
+				check(0x00ffffff, sa, uint32(da)<<24|0x00000000, destAlpha)
+			}
+		}
+	}
+
+	rng := rand.New(rand.NewPCG(0xb1e4, 0x07e2))
+	for range 5000 {
+		sp := rng.Uint32()
+		sa := byte(rng.UintN(256))
+		dst := rng.Uint32()
+		destAlpha := rng.IntN(2) == 1
+		check(sp, sa, dst, destAlpha)
+	}
+}
+
+func TestDisplayAlphaBlendAndTextPreserveStraightAlpha(t *testing.T) {
+	t.Run("alpha_blend_to_transparent_argb_surface_then_to_primary", func(t *testing.T) {
+		d := testDisplay()
+		if err := d.handle(msgDisplayMode, modeMsg(1, 1)); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.createSurface(1, 1, 1, surfaceFmt32ARGB, false); err != nil {
+			t.Fatal(err)
+		}
+
+		// Step 1: DrawAlphaBlend a semi-transparent pixel onto empty ARGB surface 1.
+		const imageOff = 21 + 1 + 1 + 4 + 16
+		var toOffscreen []byte
+		toOffscreen = append(toOffscreen, baseBytes(1, 0, 0, 1, 1)...)
+		toOffscreen = append(toOffscreen, 1, 255) // DEST_HAS_ALPHA, global alpha=255
+		toOffscreen = le32(toOffscreen, imageOff)
+		toOffscreen = append(toOffscreen, rectBytes(0, 0, 1, 1)...)
+		toOffscreen = append(toOffscreen, inlineBitmap(201, bitmapFormatRGBA, 1, 1, 4, []byte{50, 100, 200, 128})...)
+		if err := d.handle(msgDisplayDrawAlphaBlend, toOffscreen); err != nil {
+			t.Fatal(err)
+		}
+		offPix := pixAt(d.surfaces[1].pix, 1, 0, 0)
+		if offPix != 0x80c86432 {
+			t.Fatalf("offscreen ARGB pixel = %#08x, want straight 0x80c86432", offPix)
+		}
+
+		// Step 2: Blend offscreen surface 1 onto black primary surface 0.
+		var surfImg []byte
+		surfImg = le64(surfImg, 202)
+		surfImg = append(surfImg, imageTypeSurface, 0)
+		surfImg = le32(surfImg, 1)
+		surfImg = le32(surfImg, 1)
+		surfImg = le32(surfImg, 1) // surface ID 1
+
+		var toPrimary []byte
+		toPrimary = append(toPrimary, baseBytes(0, 0, 0, 1, 1)...)
+		toPrimary = append(toPrimary, 2, 255) // SRC_SURFACE_HAS_ALPHA, global alpha=255
+		toPrimary = le32(toPrimary, imageOff)
+		toPrimary = append(toPrimary, rectBytes(0, 0, 1, 1)...)
+		toPrimary = append(toPrimary, surfImg...)
+		if err := d.handle(msgDisplayDrawAlphaBlend, toPrimary); err != nil {
+			t.Fatal(err)
+		}
+		got := pixAt(d.pix, 1, 0, 0)
+		// (200*128)/255=100, (100*128)/255=50, (50*128)/255=25.
+		if r, g, b := (got>>16)&0xff, (got>>8)&0xff, got&0xff; r != 100 || g != 50 || b != 25 {
+			t.Fatalf("primary pixel = %#06x (R=%d G=%d B=%d), want R=100 G=50 B=25", got&0xffffff, r, g, b)
+		}
+	})
+
+	t.Run("draw_text_antialiased_glyph_to_transparent_argb_surface_then_composite", func(t *testing.T) {
+		d := testDisplay()
+		if err := d.handle(msgDisplayMode, modeMsg(1, 1)); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.createSurface(1, 1, 1, surfaceFmt32ARGB, false); err != nil {
+			t.Fatal(err)
+		}
+
+		// Step 1: DrawText an 8-bit anti-aliased glyph (coverage 128) in RGB(200,200,200) onto empty ARGB surface 1.
+		const strOff = 21 + 4 + 16 + 5 + 1 + 2 + 2
+		const glyphOff = strOff + 2 + 1 + 4
+		var msg []byte
+		msg = append(msg, baseBytes(1, 0, 0, 1, 1)...)
+		msg = le32(msg, strOff)
+		msg = append(msg, rectBytes(0, 0, 0, 0)...)
+		msg = append(msg, brushTypeSolid)
+		msg = le32(msg, 0x00c8c8c8)
+		msg = append(msg, brushTypeNone)
+		msg = le16(msg, ropdOpPut)
+		msg = le16(msg, ropdOpPut)
+		msg = le16(msg, 1)
+		msg = append(msg, 4) // A8
+		msg = le32(msg, glyphOff)
+		msg = le32(msg, 0)
+		msg = le32(msg, 0)
+		msg = le32(msg, 0)
+		msg = le32(msg, 0)
+		msg = le16(msg, 1)
+		msg = le16(msg, 1)
+		msg = append(msg, 128)
+		if err := d.handle(msgDisplayDrawText, msg); err != nil {
+			t.Fatal(err)
+		}
+		offPix := pixAt(d.surfaces[1].pix, 1, 0, 0)
+		if offPix != 0x80c8c8c8 {
+			t.Fatalf("offscreen text pixel = %#08x, want straight 0x80c8c8c8", offPix)
+		}
+
+		// Step 2: Composite surface 1 onto black primary surface 0 using OP_OVER.
+		const noMaskHeader = 21 + 4 + 4 + 4 + 4
+		var surfImg []byte
+		surfImg = le64(surfImg, 203)
+		surfImg = append(surfImg, imageTypeSurface, 0)
+		surfImg = le32(surfImg, 1)
+		surfImg = le32(surfImg, 1)
+		surfImg = le32(surfImg, 1)
+		var comp []byte
+		comp = append(comp, baseBytes(0, 0, 0, 1, 1)...)
+		comp = le32(comp, 3) // OP_OVER
+		comp = le32(comp, noMaskHeader)
+		comp = le16(comp, 0)
+		comp = le16(comp, 0)
+		comp = le16(comp, 0)
+		comp = le16(comp, 0)
+		comp = append(comp, surfImg...)
+		if err := d.handle(msgDisplayDrawComposite, comp); err != nil {
+			t.Fatal(err)
+		}
+		got := pixAt(d.pix, 1, 0, 0)
+		if r, g, b := (got>>16)&0xff, (got>>8)&0xff, got&0xff; r != 100 || g != 100 || b != 100 {
+			t.Fatalf("primary text pixel = %#06x (R=%d G=%d B=%d), want R=100 G=100 B=100", got&0xffffff, r, g, b)
+		}
+	})
+}
+
+func TestDisplayAlphaBlendZeroAlphaTouchesImage(t *testing.T) {
+	t.Run("caches_pixmap_for_later_from_cache", func(t *testing.T) {
+		d := testDisplay()
+		if err := d.handle(msgDisplayMode, modeMsg(1, 1)); err != nil {
+			t.Fatal(err)
+		}
+		// Seed primary pixel with blue so we can confirm alpha=0 does not overwrite it.
+		putPix(d.pix, 1, 0, 0, 0x000000ff)
+
+		const imageOff = 21 + 1 + 1 + 4 + 16
+		var img []byte
+		img = le64(img, 301)
+		img = append(img, imageTypeBitmap, imageFlagCacheMe)
+		img = le32(img, 1)
+		img = le32(img, 1)
+		img = append(img, bitmapFormat32Bit, bitmapFlagTopDown)
+		img = le32(img, 1)
+		img = le32(img, 1)
+		img = le32(img, 4)
+		img = le32(img, 0)
+		img = append(img, 0x11, 0x22, 0x33, 0xff) // B=0x11, G=0x22, R=0x33
+
+		var blend []byte
+		blend = append(blend, baseBytes(0, 0, 0, 1, 1)...)
+		blend = append(blend, 0, 0) // flags=0, alpha=0
+		blend = le32(blend, imageOff)
+		blend = append(blend, rectBytes(0, 0, 1, 1)...)
+		blend = append(blend, img...)
+		if err := d.handle(msgDisplayDrawAlphaBlend, blend); err != nil {
+			t.Fatal(err)
+		}
+		if d.changed {
+			t.Fatal("alpha=0 DrawAlphaBlend marked display changed")
+		}
+		if got := pixAt(d.pix, 1, 0, 0) & 0xffffff; got != 0x0000ff {
+			t.Fatalf("alpha=0 modified pixel to %#06x, want 0x0000ff", got)
+		}
+
+		// Subsequent DrawCopy referencing cached image 301 must succeed.
+		const copyOff = 57
+		var fromCache []byte
+		fromCache = le64(fromCache, 301)
+		fromCache = append(fromCache, imageTypeFromCache, 0)
+		fromCache = le32(fromCache, 1)
+		fromCache = le32(fromCache, 1)
+
+		var copyMsg []byte
+		copyMsg = append(copyMsg, baseBytes(0, 0, 0, 1, 1)...)
+		copyMsg = le32(copyMsg, copyOff)
+		copyMsg = append(copyMsg, rectBytes(0, 0, 1, 1)...)
+		copyMsg = le16(copyMsg, ropdOpPut)
+		copyMsg = append(copyMsg, 0)
+		copyMsg = append(copyMsg, maskNone()...)
+		copyMsg = append(copyMsg, fromCache...)
+		if err := d.handle(msgDisplayDrawCopy, copyMsg); err != nil {
+			t.Fatalf("DrawCopy FROM_CACHE after alpha=0 failed: %v", err)
+		}
+		if got := pixAt(d.pix, 1, 0, 0) & 0xffffff; got != 0x332211 {
+			t.Fatalf("cached pixel = %#06x, want 0x332211", got)
+		}
+	})
+
+	t.Run("updates_glz_window_for_later_glz_reference", func(t *testing.T) {
+		d := testDisplay()
+		if err := d.handle(msgDisplayMode, modeMsg(1, 1)); err != nil {
+			t.Fatal(err)
+		}
+		putPix(d.pix, 1, 0, 0, 0x000000ff)
+
+		// GLZ image 0: 1x1 literal B=0x10, G=0x20, R=0x30.
+		s0 := glzHeader(lzImageTypeRGB32, true, 1, 1, 0, 64)
+		s0 = append(s0, 0, 0x10, 0x20, 0x30)
+		var img0 []byte
+		img0 = le64(img0, 302)
+		img0 = append(img0, imageTypeGLZRGB, 0)
+		img0 = le32(img0, 1)
+		img0 = le32(img0, 1)
+		img0 = le32(img0, uint32(len(s0)))
+		img0 = append(img0, s0...)
+
+		const imageOff = 21 + 1 + 1 + 4 + 16
+		var blend []byte
+		blend = append(blend, baseBytes(0, 0, 0, 1, 1)...)
+		blend = append(blend, 0, 0) // alpha=0
+		blend = le32(blend, imageOff)
+		blend = append(blend, rectBytes(0, 0, 1, 1)...)
+		blend = append(blend, img0...)
+		if err := d.handle(msgDisplayDrawAlphaBlend, blend); err != nil {
+			t.Fatal(err)
+		}
+		if got := pixAt(d.pix, 1, 0, 0) & 0xffffff; got != 0x0000ff {
+			t.Fatalf("alpha=0 GLZ modified pixel to %#06x, want 0x0000ff", got)
+		}
+
+		// GLZ image 1 references image 0 at pixel 0, length 1.
+		s1 := glzHeader(lzImageTypeRGB32, true, 1, 1, 1, 64)
+		s1 = append(s1, 0x20, 0x00, 0x01)
+		var img1 []byte
+		img1 = le64(img1, 303)
+		img1 = append(img1, imageTypeGLZRGB, 0)
+		img1 = le32(img1, 1)
+		img1 = le32(img1, 1)
+		img1 = le32(img1, uint32(len(s1)))
+		img1 = append(img1, s1...)
+
+		const copyOff = 57
+		var copyMsg []byte
+		copyMsg = append(copyMsg, baseBytes(0, 0, 0, 1, 1)...)
+		copyMsg = le32(copyMsg, copyOff)
+		copyMsg = append(copyMsg, rectBytes(0, 0, 1, 1)...)
+		copyMsg = le16(copyMsg, ropdOpPut)
+		copyMsg = append(copyMsg, 0)
+		copyMsg = append(copyMsg, maskNone()...)
+		copyMsg = append(copyMsg, img1...)
+		if err := d.handle(msgDisplayDrawCopy, copyMsg); err != nil {
+			t.Fatalf("GLZ image referencing alpha=0 image failed: %v", err)
+		}
+		if got := pixAt(d.pix, 1, 0, 0) & 0xffffff; got != 0x302010 {
+			t.Fatalf("GLZ pixel = %#06x, want 0x302010", got)
 		}
 	})
 }

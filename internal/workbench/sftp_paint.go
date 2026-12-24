@@ -50,7 +50,7 @@ type sftpPanelScratch struct {
 	bounds gfx.Rect
 
 	// headerTools is where orderToolbarTools builds the header's actions.
-	headerTools   [13]barTool
+	headerTools   [14]barTool
 	overflowTools []barTool
 	// overflow is the storage overflowTools reads. It is a copy because the eye
 	// appended to the visible roster would otherwise overwrite the first action
@@ -62,6 +62,7 @@ type sftpPanelScratch struct {
 	headerButtonCount int
 
 	header, crumbs, listHeader, listSlot, moreButton, uploadButton ui.Box
+	displaySettingsButton                                          ui.Box
 	placesAnchor                                                   ui.Box
 	containerAnchor                                                ui.Box
 	// parentRow is the pinned ".." row above the list, kept so a drop on it
@@ -238,7 +239,7 @@ func (state *State) declareSFTPPanel() {
 		width -= sudoWidth + gap
 	}
 	showDocker := !local && session.hasServer() && commandSystem(session) != sshconn.SystemWindows
-	reserve := 1
+	reserve := 2
 	if showDocker {
 		reserve++
 	}
@@ -255,6 +256,11 @@ func (state *State) declareSFTPPanel() {
 		hiddenStyle = iconButtonActive
 	}
 	headerTools = append(headerTools, barTool{id: hitSFTPHiddenToggle, icon: iconEye, hint: messages.Tools.FilesShowHidden, style: hiddenStyle})
+	displayStyle := iconButtonQuiet
+	if folder.displaySettingsOpen {
+		displayStyle = iconButtonActive
+	}
+	headerTools = append(headerTools, barTool{id: hitSFTPDisplaySettings, icon: iconSliders, hint: messages.Tools.FilesDisplaySettings, style: displayStyle})
 	if showDocker {
 		dockerStyle := iconButtonQuiet
 		if view.container || state.panelContainerMenu.open && state.panelContainerMenu.sessionID == session.ID {
@@ -324,14 +330,15 @@ func (state *State) declareSFTPPanel() {
 			headerIcon(hitSFTPHeaderMore, iconEllipsis, messages.Tools.FilesMore, false, iconButtonQuiet)
 		})
 		s.headerButtonCount = s.buttonCount
-		s.moreButton, s.uploadButton, s.placesAnchor = ui.Box{}, ui.Box{}, ui.Box{}
+		s.moreButton, s.uploadButton, s.displaySettingsButton, s.placesAnchor = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
 		for index := range s.buttons[:s.buttonCount] {
-			if s.buttons[index].id == hitSFTPUploadMenu {
+			switch s.buttons[index].id {
+			case hitSFTPUploadMenu:
 				s.uploadButton = s.buttons[index].box
-			}
-			if s.buttons[index].id == hitSFTPHeaderMore {
+			case hitSFTPDisplaySettings:
+				s.displaySettingsButton = s.buttons[index].box
+			case hitSFTPHeaderMore:
 				s.moreButton = s.buttons[index].box
-				break
 			}
 		}
 
@@ -367,7 +374,8 @@ func (state *State) declareSFTPPanel() {
 			})
 		})
 		if folder.filterOpen {
-			// The filter, and the switch that takes it into the subfolders.
+			// The filter, the matching options, and the switch that takes it
+			// into the subfolders.
 			ui.Row().Height(32).Shrink(0).Gap(4).Items(ui.Center).MarginSides(5, 0, 4, 0).Children(func() {
 				filter := state.declareSFTPFilterField(folder, hitSFTPFilter, func() {
 					state.clickSFTPFilter(view, hitSFTPFilterClear)
@@ -377,6 +385,9 @@ func (state *State) declareSFTPPanel() {
 					folder.rememberSelection()
 					state.applySFTPFilter(view, folder, false)
 				}
+				state.declareFilterToggle(hitSFTPFilterMatchCase, "Aa", messages.Tools.FilesFilterMatchCase, folder.filterMatchCase)
+				state.declareFilterToggle(hitSFTPFilterWildcard, "*?", messages.Tools.FilesFilterWildcard, folder.filterMode == sftpFilterWildcard)
+				state.declareFilterToggle(hitSFTPFilterRegexp, ".*", messages.Tools.FilesFilterRegexp, folder.filterMode == sftpFilterRegexp)
 				if sftpSearchAvailable(view, local) {
 					style := iconButtonQuiet
 					if folder.deep {
@@ -385,6 +396,9 @@ func (state *State) declareSFTPPanel() {
 					icon(sftpButton, hitSFTPSearchToggle, iconFolderOpen, messages.Tools.FilesSearchSubfolders, false, style)
 				}
 			})
+			if folder.filterError != "" {
+				state.declareSFTPFilterError(folder, hitSFTPFilterError)
+			}
 		}
 		ui.Divider().Background(pal.line).MarginSides(2, 0, 3, 0)
 
@@ -535,9 +549,6 @@ func (state *State) declareSFTPPanel() {
 						add(hitSFTPSend, iconSFTPUpload, messages.Tools.SendToServer, false)
 					} else {
 						add(hitSFTPDownload, iconDownload, messages.SFTPDownload, false)
-						if view.lfolder.path != "" {
-							add(hitSFTPDownloadHere, iconFileDown, messages.Tools.DownloadHere, false)
-						}
 					}
 					if !local && view.sftpFolder.selectedFilesOnly() {
 						addIcon(hitSFTPEditExternal, iconExternal, messages.Tools.ExtEditButton, opBusy || !state.externalEditReady(), false)
@@ -639,6 +650,9 @@ func (state *State) declareSFTPPanel() {
 				state.clickSFTPPanelHeaderAction(session, view, id)
 			})
 		}
+	}
+	if folder.displaySettingsOpen {
+		state.declareSFTPDisplaySettingsPopover(s.displaySettingsButton, &folder.displaySettingsOpen, local)
 	}
 	if view.bookmarksOpen {
 		if !s.placesAnchor.Valid() {
@@ -1003,10 +1017,11 @@ func (state *State) declareSFTPRowContents(box ui.Box, background gfx.Color, foc
 }
 
 // declareSFTPMatch declares the part of a name the query matched: heavier than
-// the rest, and on a tint of the accent that shows in light and dark alike.
+// the rest, and on the same quiet tint the terminal gives its history
+// highlight, which shows in light and dark without reading as a selected row.
 func (state *State) declareSFTPMatch(match string) {
 	pal := state.pal
-	ui.Text(match).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Background(withAlpha(pal.accent, 0.3)).Radius(radius.control).Shrink(0)
+	ui.Text(match).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.accent).Background(withAlpha(pal.accent, 0.16)).Radius(radius.control).Shrink(0)
 }
 
 // declareSFTPResultLabel declares what a search result says: its name with the

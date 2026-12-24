@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"errors"
 	"strings"
 )
 
@@ -19,10 +18,6 @@ import (
 // the ssh:// or sftp:// URL the target parser already reads, so the rest of the
 // application has one link form to care about.
 
-// errUnsupportedLink is a link Motty understands and cannot open: plain FTP,
-// which the file windows do not speak.
-var errUnsupportedLink = errors.New("workbench: link needs plain FTP")
-
 // launchLink is a link normalized to the URL form the parser reads.
 type launchLink struct {
 	text  string
@@ -32,7 +27,7 @@ type launchLink struct {
 // normalizeLaunchLink turns a bastion's client link into the URL Motty parses.
 // handled is false for the links the parser already reads (ssh://, telnet://)
 // and for anything else. A link for a client Motty cannot be is reported as
-// errUnsupportedLink.
+// errBadTarget.
 func normalizeLaunchLink(text string) (link launchLink, handled bool, err error) {
 	scheme, rest, known := splitLinkScheme(text)
 	if !known {
@@ -55,8 +50,10 @@ func normalizeLaunchLink(text string) (link launchLink, handled bool, err error)
 		inner, payload = name, strings.TrimLeft(after, ":/")
 	}
 	switch inner {
-	case "ftp":
-		return launchLink{}, true, errUnsupportedLink
+	case "ftp", "ftps":
+		if scheme != "xftp" {
+			return launchLink{}, true, errBadTarget
+		}
 	case "ssh", "sftp", "telnet":
 	case "":
 		// A bare payload is Xshell's own default (ssh) and, for a bastion's
@@ -67,10 +64,10 @@ func normalizeLaunchLink(text string) (link launchLink, handled bool, err error)
 			inner = "ssh"
 		}
 	default:
-		return launchLink{}, true, errUnsupportedLink
+		return launchLink{}, true, errBadTarget
 	}
 	if scheme == "xftp" && inner == "telnet" {
-		return launchLink{}, true, errUnsupportedLink
+		return launchLink{}, true, errBadTarget
 	}
 	files := scheme == "xftp" || inner == "sftp"
 	return launchLink{text: inner + "://" + payload, files: files}, true, nil
@@ -80,7 +77,7 @@ func normalizeLaunchLink(text string) (link launchLink, handled bool, err error)
 // forms a launcher page emits. host.example.com is not a scheme even when it
 // starts with a scheme's letters: a scheme is followed by ":" or "/".
 func splitLinkScheme(text string) (scheme, rest string, ok bool) {
-	for _, known := range [...]string{"xshell", "xftp", "sftp", "telnet", "ssh", "ftp"} {
+	for _, known := range [...]string{"xshell", "xftp", "sftp", "telnet", "ssh", "ftp", "ftps"} {
 		if len(text) <= len(known) || !strings.EqualFold(text[:len(known)], known) {
 			continue
 		}

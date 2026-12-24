@@ -714,7 +714,7 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 	p.procs = p.procs[:0]
 	for _, process := range p.data.Processes {
 		p.procs = append(p.procs, monitorProcessText{
-			name: monitorProcessName(process.Name), pid: process.PID,
+			name: process.Name, pid: process.PID,
 			cpu:      fmt.Sprintf("%.1f%%", process.CPUPercent),
 			memory:   fmt.Sprintf("%.1f%%", process.MemoryPercent),
 			rss:      monitorBytes(process.MemoryBytes),
@@ -838,8 +838,6 @@ func monitorCapacity(used, total uint64) string {
 	return fmt.Sprintf("%.1f / %.1f %s", float64(used)/scale, float64(total)/scale, units[i])
 }
 
-// monitorProcessName is what a row calls the process: macOS reports the path of
-// the executable, whose last part is the name the other systems report.
 // refilterProcesses rebuilds the rows the list shows: everything the host
 // reported, narrowed by the search box. The snapshot itself is kept, so
 // clearing the query needs no new reading.
@@ -851,13 +849,6 @@ func (p *monitorView) refilterProcesses() {
 			p.procShown = append(p.procShown, process)
 		}
 	}
-}
-
-func monitorProcessName(name string) string {
-	if index := strings.LastIndexByte(name, '/'); index >= 0 && index < len(name)-1 {
-		return name[index+1:]
-	}
-	return name
 }
 
 // sortMonitorProcesses orders the rows the panel already has, never the host's

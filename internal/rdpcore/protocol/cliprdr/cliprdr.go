@@ -260,6 +260,8 @@ type Handler struct {
 	served           *fileSnapshot
 	servedAt         time.Time
 	remoteFormats    []FormatListEntry // last format list from server
+	remoteHasText    bool              // CF_UNICODETEXT in remoteFormats
+	remoteHasImage   bool              // CF_DIB in remoteFormats
 	remoteFileListID uint32            // the server's FileGroupDescriptorW format, 0 when it offered none
 	remoteContentsID uint32            // the server's FileContents format
 	remoteHasFiles   bool
@@ -303,6 +305,13 @@ type Handler struct {
 	lazyContext context.Context
 	lazySerial  uint64
 	onFileList  func(files []RemoteFile, version uint64, err error)
+
+	// promisedQueue holds contents requests for promised files waiting to be
+	// answered off the connection's goroutine, in the order they arrived; a
+	// response names only its stream, so the order is what pairs them.
+	// promisedBusy says one goroutine is working through the queue.
+	promisedQueue []promisedContentsTask
+	promisedBusy  bool
 }
 
 // formatDataRequest is one CB_FORMAT_DATA_REQUEST whose response has not
@@ -468,6 +477,16 @@ func (h *Handler) OnRemoteCopy(fn func(hasText, hasImage, hasFiles bool)) {
 	h.mu.Lock()
 	h.onRemoteCopy = fn
 	h.mu.Unlock()
+}
+
+// RemoteClipboardFormats reports the formats the server's last format list
+// advertised: text, a picture, and files. A disabled handler still records
+// those lists, so turning sharing on can ask for the clipboard it announced.
+// Before any announcement it reports none.
+func (h *Handler) RemoteClipboardFormats() (hasText, hasImage, hasFiles bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.remoteHasText, h.remoteHasImage, h.remoteHasFiles
 }
 
 // OnRemoteFiles sets the callback invoked when the files the server put on its
@@ -693,6 +712,8 @@ func (h *Handler) handleFormatList(payload []byte) {
 	h.offerVersion++
 	h.offerPending, h.offerAccepted, h.offerRejected = false, false, false
 	formats := h.decodeFormatListLocked(payload)
+	hasText, hasImage, fileListID, contentsID := formatKinds(formats)
+	hasFiles := fileListID != 0 && contentsID != 0
 	// Windows can clear the clipboard and repeat its file formats before
 	// returning a single descriptor list. Track that span for the caller,
 	// without deduplicating wire requests or reusing locks. A different
@@ -703,6 +724,8 @@ func (h *Handler) handleFormatList(payload []byte) {
 	}
 	h.fileOfferClosed = false
 	h.remoteFormats = formats
+	h.remoteHasText, h.remoteHasImage = hasText, hasImage
+	h.remoteFileListID, h.remoteContentsID, h.remoteHasFiles = fileListID, contentsID, hasFiles
 	enabled := h.enabled
 	callback := h.onRemoteCopy
 	// The server's clipboard changed: a file list being read is now stale.
@@ -737,11 +760,14 @@ func (h *Handler) handleFormatList(payload []byte) {
 	if !enabled {
 		return
 	}
+	if callback != nil {
+		callback(hasText, hasImage, hasFiles)
+	}
+}
 
-	hasText := false
-	hasImage := false
-	hasFiles := false
-	fileListID, contentsID := uint32(0), uint32(0)
+// formatKinds reports the formats a server format list advertises: text, a
+// picture, and the file list and contents format IDs (both nonzero for files).
+func formatKinds(formats []FormatListEntry) (hasText, hasImage bool, fileListID, contentsID uint32) {
 	for _, f := range formats {
 		switch {
 		case f.FormatID == CFUnicodeText:
@@ -754,13 +780,7 @@ func (h *Handler) handleFormatList(payload []byte) {
 			contentsID = f.FormatID
 		}
 	}
-	hasFiles = fileListID != 0 && contentsID != 0
-	h.mu.Lock()
-	h.remoteFileListID, h.remoteContentsID, h.remoteHasFiles = fileListID, contentsID, hasFiles
-	h.mu.Unlock()
-	if callback != nil {
-		callback(hasText, hasImage, hasFiles)
-	}
+	return hasText, hasImage, fileListID, contentsID
 }
 
 func (h *Handler) handleFormatListResponse(flags uint16) {

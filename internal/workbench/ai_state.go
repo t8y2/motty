@@ -171,6 +171,7 @@ func defaultAISettings() aiSettings {
 // the panel is first opened: no database, no goroutine, no request.
 type aiState struct {
 	desktopMCPHub         *AIHub
+	desktopMCPWindowID    int
 	noteMentions          []aiNoteReference
 	requestNoteReferences []aiNoteReference
 	targetNamespace       string // distinguishes stored context across window lifetimes

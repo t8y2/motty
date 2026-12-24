@@ -22,7 +22,7 @@ type expectLabels struct {
 	duration, invalidDelay                       string
 	prompts, prompt, promptHint, invalidPrompt   string
 	menuDelay, codeDelay, menuPrompt, codePrompt string
-	freshCode, takeOver                          string
+	freshCode, typingCode, takeOver              string
 	unreadable, missing, damaged, clear, retry   string
 }
 
@@ -38,7 +38,7 @@ func (state *State) expectText() expectLabels {
 			"已停止堡垒机自动输入", "第 %d 步超时，已停止自动输入", "堡垒机输入已发送",
 			"最短等待（毫秒）", "延迟请填 1 到 60000 之间的整数，单位为毫秒。",
 			"自定义提示词", "等待提示词", "留空自动识别，填写后匹配完整提示行", "等待提示词须为单行文本，最多 1000 个字符。",
-			"%d 秒后检查菜单", "%d 秒后检查验证码提示", "等待菜单提示", "等待验证码提示", "%d 秒后生成新验证码", "手动接管",
+			"%d 秒后检查菜单", "%d 秒后检查验证码提示", "等待菜单提示", "等待验证码提示", "%d 秒后生成新验证码", "正在输入验证码", "手动接管",
 			"无法读取堡垒机步骤，请解锁保险库后重试。", "未找到已保存的堡垒机步骤。", "保存的堡垒机步骤已损坏。", "清除步骤", "重试",
 		}
 	case i18n.TraditionalChinese:
@@ -51,7 +51,7 @@ func (state *State) expectText() expectLabels {
 			"已停止堡壘機自動輸入", "第 %d 步逾時，已停止自動輸入", "堡壘機輸入已傳送",
 			"最短等待（毫秒）", "延遲請填 1 到 60000 之間的整數，單位為毫秒。",
 			"自訂提示詞", "等待提示詞", "留空自動辨識，填寫後比對完整提示行", "等待提示詞須為單行文字，最多 1000 個字元。",
-			"%d 秒後檢查選單", "%d 秒後檢查驗證碼提示", "等待選單提示", "等待驗證碼提示", "%d 秒後產生新驗證碼", "手動接管",
+			"%d 秒後檢查選單", "%d 秒後檢查驗證碼提示", "等待選單提示", "等待驗證碼提示", "%d 秒後產生新驗證碼", "正在輸入驗證碼", "手動接管",
 			"無法讀取堡壘機步驟，請解鎖保險庫後重試。", "找不到已儲存的堡壘機步驟。", "儲存的堡壘機步驟已損壞。", "清除步驟", "重試",
 		}
 	default:
@@ -64,7 +64,7 @@ func (state *State) expectText() expectLabels {
 			"Stopped bastion menu automation", "Step %d timed out. Automatic input stopped.", "Bastion menu inputs sent",
 			"Minimum delay (ms)", "Enter a delay between 1 and 60000 milliseconds.",
 			"Custom prompts", "Wait for", "Enter the full prompt or leave blank for automatic detection", "Enter a single-line prompt of up to 1000 characters.",
-			"Checking for menu in %ds", "Checking for code prompt in %ds", "Waiting for menu", "Waiting for code prompt", "Next code in %ds", "Take over",
+			"Checking for menu in %ds", "Checking for code prompt in %ds", "Waiting for menu", "Waiting for code prompt", "Next code in %ds", "Entering code", "Take over",
 			"Can't read bastion steps. Unlock the vault and retry.", "Saved bastion steps not found.", "Saved bastion steps are invalid.", "Clear steps", "Retry",
 		}
 	}
@@ -395,7 +395,9 @@ func (e *expectRun) progressLabel(m expectLabels, remaining time.Duration) strin
 	if e.plan.Steps[e.step].TOTP {
 		delay, phase = m.codeDelay, m.codePrompt
 	}
-	if remaining > 0 {
+	if e.typing != nil {
+		phase = m.typingCode
+	} else if remaining > 0 {
 		if e.waitAccount != nil {
 			delay = m.freshCode
 		}
