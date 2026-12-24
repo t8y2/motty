@@ -1064,7 +1064,17 @@ func (state *State) startPendingForwards(session *Session) {
 		// tab that connects to it; one already running or waiting is left alone.
 		if forward.AutoStart && forward.matchesHost(session.host) &&
 			forward.runner == nil && !forward.pending && !forward.starting {
-			state.startForward(forward, session)
+			host, ok := state.forwardHost(*forward)
+			if !ok {
+				continue
+			}
+			if host.ID == session.host.ID {
+				state.startForward(forward, session)
+				continue
+			}
+			// The tab shares this host's destination but not its route: start
+			// through the saved host's own tab or tunnel, never this one.
+			state.beginForwardStart(forward)
 		}
 	}
 }
@@ -1358,13 +1368,34 @@ func (state *State) refreshForwardCount() {
 	state.forwardCountText = fmt.Sprintf(state.messages.ForwardCountFmt, state.forwardListRows())
 }
 
-func (state *State) forwardHost(forward forwardRecord) (Host, bool) {
+// forwardHostCandidates are the hosts a forward may mean. Several hosts may
+// share its destination while dialing it differently (a jump route, say), so
+// those carrying its HostLabel win; without one, every host at the destination
+// is a candidate.
+func (state *State) forwardHostCandidates(forward forwardRecord) []Host {
+	var labeled, matching []Host
 	for _, host := range state.hosts {
-		if forward.matchesHost(host) {
-			return host, true
+		if !forward.matchesHost(host) {
+			continue
+		}
+		matching = append(matching, host)
+		if host.Label == forward.HostLabel {
+			labeled = append(labeled, host)
 		}
 	}
-	return Host{}, false
+	if len(labeled) > 0 {
+		return labeled
+	}
+	return matching
+}
+
+// forwardHost is the host a forward travels through, the first candidate.
+func (state *State) forwardHost(forward forwardRecord) (Host, bool) {
+	hosts := state.forwardHostCandidates(forward)
+	if len(hosts) == 0 {
+		return Host{}, false
+	}
+	return hosts[0], true
 }
 
 func (state *State) forwardHostAvailable(forward forwardRecord) bool {
