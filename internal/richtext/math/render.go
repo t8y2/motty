@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
+	"sync"
 
 	"motty/internal/richtext"
 
@@ -35,10 +36,18 @@ func DefaultOptions() Options {
 	return Options{FontSize: 28, Padding: 2, Scale: 2, Color: [4]uint8{255, 255, 255, 255}}
 }
 
+// renderMu serialises go-tex calls. Its symbol table builds a package-level
+// index lazily and without locking, so two formulas rendering at once crash the
+// process with "concurrent map writes". A formula takes a few milliseconds, so
+// serialising is cheaper than any workaround.
+var renderMu sync.Mutex
+
 // Render compiles one LaTeX math expression into a transparent bitmap. A
 // malformed or unsupported expression returns an error; it never panics and
 // never leaves a partially drawn image.
 func Render(expr string, opts Options) (bitmap richtext.Bitmap, err error) {
+	renderMu.Lock()
+	defer renderMu.Unlock()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("math: render failed: %v", recovered)
@@ -81,6 +90,8 @@ func Render(expr string, opts Options) (bitmap richtext.Bitmap, err error) {
 // Size returns the formula's width and height in em units, and its depth below
 // the baseline, without rasterising.
 func Size(expr string, inline bool) (width, height, depth float64, err error) {
+	renderMu.Lock()
+	defer renderMu.Unlock()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("math: layout failed: %v", recovered)

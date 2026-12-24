@@ -1,6 +1,7 @@
 package math
 
 import (
+	"sync"
 	"testing"
 )
 
@@ -101,4 +102,22 @@ func TestGlyphsFillTheirEm(t *testing.T) {
 	if height < 20 || height > 32 {
 		t.Fatalf("glyph height = %d px at em 40, want about 22-28 (0.7em)", height)
 	}
+}
+
+func TestConcurrentRendersAreSafe(t *testing.T) {
+	expressions := []string{`x^2+y^2=z^2`, `\frac{a+b}{2}`, `\sqrt{x^2+1}`, `\sum_{i=1}^{n} i`}
+	var group sync.WaitGroup
+	for index := 0; index < 16; index++ {
+		group.Add(1)
+		go func(index int) {
+			defer group.Done()
+			if _, err := Render(expressions[index%len(expressions)], DefaultOptions()); err != nil {
+				t.Errorf("concurrent render %d: %v", index, err)
+			}
+			if _, _, _, err := Size(expressions[index%len(expressions)], false); err != nil {
+				t.Errorf("concurrent size %d: %v", index, err)
+			}
+		}(index)
+	}
+	group.Wait()
 }

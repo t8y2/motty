@@ -46,6 +46,7 @@
 - ```` ```mermaid ```` 围栏（可直接输出，也可出现在 Markdown 文档内）、无围栏的独立 Mermaid 图（`cat diagram.mmd` 或 `echo 'graph TD; A-->B'`，以 `graph`/`flowchart` 加方向或 `sequenceDiagram` 等图类型关键词开头，随后的空行或非图内容结束图形块，单行用分号分隔语句）以及 `$$...$$` / `\[...\]` 的 LaTeX 数学块会被识别为图形块。
 - 图形块在后台渲染为**透明背景位图**：LaTeX 用 `github.com/luo-studio/go-tex`（KaTeX 兼容，纯 Go），Mermaid 用 `github.com/zkrebbekx/go-mermaid` + `raster`。墨色跟随终端前景色，Mermaid 主题跟随终端明暗。
 - 位图按设备像素比（`canvas.PixelScale()`）渲染并与设备像素对齐（左上角吸附到设备像素网格），以 1:1 绘制，避免缩放/亚像素采样把笔画变细。独立公式字号取单元格高度的 1.75 倍，行内公式 1.1 倍。
+- go-tex 的符号表索引是惰性构建且没有加锁，并发渲染多个公式会触发 `fatal error: concurrent map writes`；`internal/richtext/math.Render`/`Size` 用包级互斥锁串行化 go-tex 调用（单个公式几毫秒，串行开销可忽略）。
 - LaTeX 位图由 `internal/richtext/math/canvas.go` 直接遍历 go-tex 的 DisplayList 绘制（`tex/fonts` 的内嵌 KaTeX 字体 + `tdewolff/canvas`）：go-tex 自带的 `tex/render`/`canvasr` 把字形大小按“点”转毫米（0.3527 倍）而坐标按毫米放置，导致字形只有脚本字号的 35%（间距被拉大、根号横线脱离、笔画极细）；本项目渲染器修正该单位换算并重新渲染，字形填满其 em。
 - Mermaid 中文（以及其它非拉丁）标签：go-mermaid 的 PNG 管线固定用内嵌 Arimo 字体，无 CJK 字形，中文会变成方框。渲染 Mermaid 时先取出 SVG，去掉 `<text>` 后光栅化图形，再由 `internal/richtext/mermaid/text.go` 自行绘制文字：拉丁字符用内嵌 Arimo，缺字形时回退到系统 CJK 字体（macOS: PingFang/STHeiti/Songti/Arial Unicode；Linux: NotoSansCJK/wqy；Windows: 微软雅黑/黑体/宋体），找不到则保持原行为。
 - 渲染完成后，源行在视图里替换为等比缩放后的图片（宽度不超过终端宽度，最多 24 行），滚动、折行后仍锚定在原来的位置；源文本仍保留在模拟器里，查找/复制/导出日志仍得到原始文本。
