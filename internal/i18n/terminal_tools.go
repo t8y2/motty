@@ -356,6 +356,7 @@ type ToolsMessages struct {
 	RightClickPasteDescription      string
 	MiddleClickPasteRow             string
 	MiddleClickPasteDescription     string
+	RightPasteShiftHint             string // shown under the row while right-click pastes
 	CtrlVPasteRow                   string
 	CtrlVPasteDescription           string
 	InputClickRow                   string

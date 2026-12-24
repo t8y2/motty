@@ -2855,6 +2855,7 @@ var englishTools = ToolsMessages{
 	RightClickPasteDescription:      "Right-click copies selected text, or pastes when nothing is selected. With Copy on select, it pastes the selection at once. Shift+right-click opens the menu.",
 	MiddleClickPasteRow:             "Middle-click to paste",
 	MiddleClickPasteDescription:     "Middle-click pastes into the terminal. Linux uses the X11 primary selection; other platforms use the system clipboard.",
+	RightPasteShiftHint:             "While on, hold Shift and right-click to open the menu.",
 	CtrlVPasteRow:                   "Paste on Ctrl+V",
 	CtrlVPasteDescription:           "When off, Ctrl+V goes to the foreground program (such as vim's blockwise visual mode); paste with Ctrl+Shift+V.",
 	InputClickRow:                   "Click to move the input cursor",

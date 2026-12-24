@@ -2855,6 +2855,7 @@ var chineseTools = ToolsMessages{
 	RightClickPasteDescription:      "选中文本时右键复制，未选中时右键粘贴；开启「选中即复制」后选中时右键直接粘贴。按住 Shift 右键打开菜单。",
 	MiddleClickPasteRow:             "中键粘贴",
 	MiddleClickPasteDescription:     "在终端中按中键粘贴。Linux 使用 X11 主选区，其他平台使用系统剪贴板。",
+	RightPasteShiftHint:             "当此开关打开时，右键菜单需按住 Shift + 鼠标右键打开。",
 	CtrlVPasteRow:                   "Ctrl+V 粘贴",
 	CtrlVPasteDescription:           "关闭后将 Ctrl+V 发送给终端程序（如 vim 的块选择），粘贴改用 Ctrl+Shift+V。",
 	InputClickRow:                   "单击移动输入光标",

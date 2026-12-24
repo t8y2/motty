@@ -2855,6 +2855,7 @@ var traditionalTools = ToolsMessages{
 	RightClickPasteDescription:      "選取文字時右鍵複製，未選取時右鍵貼上；開啟「選取即複製」後選取時右鍵直接貼上。按住 Shift 右鍵開啟選單。",
 	MiddleClickPasteRow:             "中鍵貼上",
 	MiddleClickPasteDescription:     "在終端機中按中鍵貼上。Linux 使用 X11 主選取區，其他平台使用系統剪貼簿。",
+	RightPasteShiftHint:             "當此開關打開時，右鍵選單需按住 Shift + 滑鼠右鍵開啟。",
 	CtrlVPasteRow:                   "Ctrl+V 貼上",
 	CtrlVPasteDescription:           "關閉後將 Ctrl+V 傳送給終端機程式（如 vim 的區塊選取），貼上改用 Ctrl+Shift+V。",
 	InputClickRow:                   "單擊移動輸入游標",
