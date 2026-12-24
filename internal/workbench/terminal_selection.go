@@ -860,7 +860,7 @@ func (state *State) armSelectionScroll(session *Session, event gfx.PointerEvent,
 	geometry := state.terminalWindowLayout(session.ID)
 	_, rows := session.term.screen.Size()
 	scrollback, offset := session.term.screen.Scrollback(), session.term.screen.ViewOffset()
-	if session.term.commandBlocksActive() {
+	if session.term.projectionActive() {
 		_, rows = session.term.presentedSize()
 		scrollback, offset = session.term.presentedScrollback(), session.term.presentedViewOffset()
 	}
@@ -915,7 +915,7 @@ func (state *State) stepSelectionScroll(terminal *terminal, now time.Duration) {
 	row := 0
 	if edge.direction < 0 {
 		_, rows := terminal.screen.Size()
-		if terminal.commandBlocksActive() {
+		if terminal.projectionActive() {
 			_, rows = terminal.presentedSize()
 		}
 		row = rows - 1

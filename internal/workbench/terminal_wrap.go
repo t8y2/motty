@@ -187,7 +187,7 @@ func (t *terminal) caretGeometry(g terminalGeometry, row int, cw, ch float32) te
 }
 
 func (t *terminal) scrollLines(lines int) bool {
-	if t.commandBlocksActive() {
+	if t.projectionActive() {
 		_, rows := t.presentedSize()
 		return t.commandScrollBy(lines, rows)
 	}

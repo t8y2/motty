@@ -153,6 +153,16 @@ func (t *terminal) resetRich() {
 	t.rich.openBlockID = 0
 	t.rich.openLastLogical = 0
 	t.rich.openLastLine = 0
+	if !t.commandView.enabled {
+		// The projection is shared with the shell command view; without command
+		// blocks only rich graphics use it, so clearing the screen or turning
+		// the feature off returns it to following the live output.
+		t.commandView.follow = true
+		t.commandView.anchor = 0
+		t.commandView.anchorRow = 0
+		t.commandView.generation++
+		t.commandView.layout.valid = false
+	}
 	t.rich.layoutGen++
 }
 

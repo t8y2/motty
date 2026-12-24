@@ -245,7 +245,7 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 	layout.top = 0
 	if view.follow {
 		layout.top = max(0, layout.total-rows)
-	} else if at := t.retainedDisplayIndex(layout.hidden, view.anchorLogical(t), view.anchorRow); at >= 0 {
+	} else if at := t.retainedDisplayIndex(layout, view.anchorLogical(t), view.anchorRow); at >= 0 {
 		layout.top = max(0, min(at, max(0, layout.total-rows)))
 	} else {
 		view.follow = true
@@ -556,7 +556,7 @@ func (t *terminal) logicalRowOffset(retained int) int {
 	return offset
 }
 
-func (t *terminal) retainedDisplayIndex(hidden []commandHiddenRange, logical uint64, row int) int {
+func (t *terminal) retainedDisplayIndex(layout *terminalCommandLayout, logical uint64, row int) int {
 	if logical == 0 {
 		return -1
 	}
@@ -576,7 +576,7 @@ func (t *terminal) retainedDisplayIndex(hidden []commandHiddenRange, logical uin
 		target++
 		row--
 	}
-	for _, span := range hidden {
+	for _, span := range layout.hidden {
 		if target >= span.from && target < span.to {
 			// The anchored row is folded away. Stay on the fold itself so
 			// collapsing a block does not jump the view to the live bottom.
@@ -591,7 +591,6 @@ func (t *terminal) retainedDisplayIndex(hidden []commandHiddenRange, logical uin
 	if target < 0 || target >= total {
 		return -1
 	}
-	layout := terminalCommandLayout{hidden: hidden}
 	return layout.displayIndex(target)
 }
 
@@ -613,6 +612,44 @@ func retainedSourceIndex(total int, hidden []commandHiddenRange, display int) in
 	return source
 }
 
+// sourceAtDisplay maps a display row of the projection back to a retained row,
+// accounting for both folded output and rows a rendered graphic expanded or
+// collapsed. A display row inside a graphic resolves to the graphic's first
+// source row so scrolling stops at the picture instead of jumping over it.
+func sourceAtDisplay(layout *terminalCommandLayout, total, display int) int {
+	if display < 0 {
+		return -1
+	}
+	if len(layout.events) == 0 {
+		return retainedSourceIndex(total, layout.hidden, display)
+	}
+	source, shown := 0, 0
+	for _, event := range layout.events {
+		gap := event.from - source
+		if display < shown+gap {
+			offset := display - shown
+			if source+offset < total {
+				return source + offset
+			}
+			return -1
+		}
+		shown += gap
+		if display < shown+event.rows {
+			if event.from < total {
+				return event.from
+			}
+			return -1
+		}
+		shown += event.rows
+		source = event.to
+	}
+	offset := display - shown
+	if source+offset >= total {
+		return -1
+	}
+	return source + offset
+}
+
 func (layout *terminalCommandLayout) displayIndex(retained int) int {
 	if len(layout.events) > 0 {
 		display := retained
@@ -623,8 +660,9 @@ func (layout *terminalCommandLayout) displayIndex(retained int) int {
 				continue
 			}
 			if retained >= event.from {
+				// Inside a folded or replaced span: report the position
+				// before it, which is the fold's or graphic's own row.
 				display -= retained - event.from
-				display += event.rows
 			}
 			break
 		}
@@ -667,7 +705,7 @@ func (layout *terminalCommandLayout) cursor(rows int, cursor term.Cursor, retain
 }
 
 func (t *terminal) commandScrollBy(lines int, rows int) bool {
-	if !t.commandBlocksActive() {
+	if !t.projectionActive() {
 		return t.screen.Scroll(lines)
 	}
 	view := &t.commandView
@@ -679,7 +717,7 @@ func (t *terminal) commandScrollBy(lines int, rows int) bool {
 	}
 	view.follow = top >= maxTop
 	if !view.follow {
-		if source := retainedSourceIndex(t.screen.RetainedLines(), layout.hidden, top); source >= 0 {
+		if source := sourceAtDisplay(layout, t.screen.RetainedLines(), top); source >= 0 {
 			t.setCommandAnchor(source)
 		}
 	}
@@ -701,7 +739,7 @@ func (t *terminal) commandScrollToBottom() {
 }
 
 func (t *terminal) scrollToBottom() bool {
-	if t.commandBlocksActive() {
+	if t.projectionActive() {
 		changed := !t.commandView.follow || t.presentedViewOffset() != 0
 		if changed {
 			t.commandScrollToBottom()

@@ -492,6 +492,7 @@ func newTerminal(cols, rows int) *terminal {
 
 func newTerminalWithScrollback(cols, rows, scrollback int) *terminal {
 	t := &terminal{screen: term.New(cols, rows, scrollback), find: newTerminalFind(), pumpBudget: pumpBudget}
+	t.commandView.follow = true
 	t.screen.SetScreenCleared(func() {
 		t.clearAIMarking()
 		t.resetRich()

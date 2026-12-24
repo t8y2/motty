@@ -101,7 +101,7 @@ func TestMathBlockRendersToGraphicRows(t *testing.T) {
 func TestRichGraphicPaintsAndFallsBackOnFailure(t *testing.T) {
 	state, session, geometry := selectionState()
 	state.termPal = darkPalette
-	session.term = newTerminal(40, 12)
+	session.term = newTerminal(20, 5)
 	state.installTerminalHandlers(session)
 	session.term.setRichOutput(true)
 	term := session.term
@@ -233,5 +233,46 @@ func TestStandaloneMermaidSingleLineRenders(t *testing.T) {
 	graphic := term.rich.graphics[term.rich.order2[0]]
 	if graphic == nil || graphic.state != richGraphicReady {
 		t.Fatalf("graphic = %+v", graphic)
+	}
+}
+
+func TestRichGraphicsScrollAndCursorStayLive(t *testing.T) {
+	_, session, _ := markdownTestSession(t)
+	term := session.term
+	term.write([]byte("graph TD\r\n  A-->B\r\n  B-->C\r\n  C-->D\r\n  D-->E\r\n\r\n"))
+	waitRichGraphics(t, term)
+	if !term.richLayoutActive() {
+		t.Fatal("rich layout not active with a ready graphic")
+	}
+	_, rows := term.presentedSize()
+	if term.presentedScrollback() <= 0 {
+		t.Fatalf("rendered diagram did not push output into scrollback (total=%d rows=%d)", term.commandLayout(rows).total, rows)
+	}
+	// The shell then draws its prompt below the picture: the cursor must map
+	// into the projected viewport.
+	term.write([]byte("prompt$ "))
+	if cursor := term.presentedCursor(); !cursor.Visible || cursor.Y < 0 || cursor.Y >= rows {
+		layout := term.commandLayout(rows)
+		t.Fatalf("cursor after prompt = %+v (rows=%d rawTotal=%d rawCursor=%+v viewLine=%d total=%d top=%d events=%+v)", cursor, rows, term.screen.RetainedLines(), term.screen.Cursor(), term.screen.ViewLine(term.screen.Cursor().Y), layout.total, layout.top, layout.events)
+	}
+	// Scrolling back through the projection must actually move the view.
+	if !term.scrollLines(4) {
+		t.Fatal("scrollLines did not move a rich-graphic projection")
+	}
+	if term.presentedViewOffset() == 0 {
+		t.Fatal("view offset stayed at the bottom after scrolling back")
+	}
+	// Typing (and Enter) returns to the live bottom and reveals the cursor.
+	if !term.scrollToBottom() && term.presentedViewOffset() != 0 {
+		t.Fatal("scrollToBottom did not move the rich projection")
+	}
+	if offset := term.presentedViewOffset(); offset != 0 {
+		t.Fatalf("view offset = %d after scrollToBottom, want 0", offset)
+	}
+	// More output than fits keeps the cursor on the last visible row.
+	term.write([]byte("\r\none\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\neight\r\nnine\r\nten\r\neleven\r\n"))
+	cursor := term.presentedCursor()
+	if !cursor.Visible || cursor.Y != rows-1 {
+		t.Fatalf("cursor after long output = %+v, want visible on row %d", cursor, rows-1)
 	}
 }

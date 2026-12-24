@@ -706,6 +706,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		canvas.Clip(clip)
 		clear(t.rowIDs)
 	}
+	lastGraphic := uint64(0)
 	for i := 0; i < count; i++ {
 		f := t.fragment(i)
 		row := f.source
@@ -746,23 +747,25 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			}
 			canvas.Fill(gfx.Rect{X: geometry.left, Y: y, Width: float32(cols) * cellWidth, Height: cellHeight}, withAlpha(pal.termFG, alpha))
 		}
-		if commandRow.graphic != 0 && commandRow.graphicRow == 0 {
-			if graphic := t.rich.graphics[commandRow.graphic]; graphic != nil && graphic.state == richGraphicReady {
+		if commandRow.graphic != lastGraphic {
+			lastGraphic = commandRow.graphic
+			if graphic := t.rich.graphics[commandRow.graphic]; commandRow.graphic != 0 && graphic != nil && graphic.state == richGraphicReady {
 				width, height, rows := richGraphicFit(graphic, cols, t.rich.metrics)
 				if width > 0 && height > 0 && rows > 0 {
 					area := float32(rows) * cellHeight
-					if area <= geometry.area.Height+area {
-						left := geometry.left + (float32(cols)*cellWidth-width)/2
-						top := y + (area-height)/2
-						scale := t.rich.metrics.pxScale
-						canvas.DrawBitmapRegion(gfx.Bitmap{
-							Pix: graphic.bitmap.Pix, Width: graphic.bitmap.Width, Height: graphic.bitmap.Height,
-							Stride: graphic.bitmap.Width * 4, ID: graphic.id,
-						}, gfx.Rect{X: 0, Y: 0, Width: float32(graphic.bitmap.Width), Height: float32(graphic.bitmap.Height)}, gfx.Rect{
-							X: snapRichCoordinate(left, scale), Y: snapRichCoordinate(top, scale),
-							Width: width, Height: height,
-						})
-					}
+					// Draw the bitmap once per visible run, offset so row 0 of the
+					// block sits above the first synthetic row when the view is
+					// scrolled into the middle of a picture.
+					left := geometry.left + (float32(cols)*cellWidth-width)/2
+					top := y - float32(commandRow.graphicRow)*cellHeight + (area-height)/2
+					scale := t.rich.metrics.pxScale
+					canvas.DrawBitmapRegion(gfx.Bitmap{
+						Pix: graphic.bitmap.Pix, Width: graphic.bitmap.Width, Height: graphic.bitmap.Height,
+						Stride: graphic.bitmap.Width * 4, ID: graphic.id,
+					}, gfx.Rect{X: 0, Y: 0, Width: float32(graphic.bitmap.Width), Height: float32(graphic.bitmap.Height)}, gfx.Rect{
+						X: snapRichCoordinate(left, scale), Y: snapRichCoordinate(top, scale),
+						Width: width, Height: height,
+					})
 				}
 			}
 		}
