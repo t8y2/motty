@@ -752,11 +752,14 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 				if width > 0 && height > 0 && rows > 0 {
 					area := float32(rows) * cellHeight
 					if area <= geometry.area.Height+area {
+						left := geometry.left + (float32(cols)*cellWidth-width)/2
+						top := y + (area-height)/2
+						scale := t.rich.metrics.pxScale
 						canvas.DrawBitmapRegion(gfx.Bitmap{
 							Pix: graphic.bitmap.Pix, Width: graphic.bitmap.Width, Height: graphic.bitmap.Height,
 							Stride: graphic.bitmap.Width * 4, ID: graphic.id,
 						}, gfx.Rect{X: 0, Y: 0, Width: float32(graphic.bitmap.Width), Height: float32(graphic.bitmap.Height)}, gfx.Rect{
-							X: geometry.left + (float32(cols)*cellWidth-width)/2, Y: y + (area-height)/2,
+							X: snapRichCoordinate(left, scale), Y: snapRichCoordinate(top, scale),
 							Width: width, Height: height,
 						})
 					}
@@ -895,11 +898,13 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 				}
 				baseline := y + cellHeight*0.78
 				top := baseline - (height - graphic.depth*height/graphic.displayH)
+				scale := t.rich.metrics.pxScale
 				canvas.DrawBitmapRegion(gfx.Bitmap{
 					Pix: graphic.bitmap.Pix, Width: graphic.bitmap.Width, Height: graphic.bitmap.Height,
 					Stride: graphic.bitmap.Width * 4, ID: graphic.id,
 				}, gfx.Rect{X: 0, Y: 0, Width: float32(graphic.bitmap.Width), Height: float32(graphic.bitmap.Height)}, gfx.Rect{
-					X: geometry.left + float32(draw.col)*cellWidth, Y: top, Width: width, Height: height,
+					X: snapRichCoordinate(geometry.left+float32(draw.col)*cellWidth, scale),
+					Y: snapRichCoordinate(top, scale), Width: width, Height: height,
 				})
 			}
 		}

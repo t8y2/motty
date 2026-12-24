@@ -183,3 +183,55 @@ func TestInlineMathRendersOverSourceCells(t *testing.T) {
 		t.Fatalf("source text changed: %q", got)
 	}
 }
+
+func TestStandaloneMermaidRendersWithoutFence(t *testing.T) {
+	_, session, _ := markdownTestSession(t)
+	term := session.term
+	term.write([]byte("graph TD\r\n  A-->B\r\n  B-->C\r\nrarnu@MacBook ~ % \r\n"))
+	waitRichGraphics(t, term)
+	if len(term.rich.order2) != 1 {
+		t.Fatalf("graphics = %v, want one", term.rich.order2)
+	}
+	graphic := term.rich.graphics[term.rich.order2[0]]
+	if graphic == nil || graphic.state != richGraphicReady {
+		t.Fatalf("graphic = %+v", graphic)
+	}
+	if graphic.source != "graph TD\n  A-->B\n  B-->C" {
+		t.Fatalf("source = %q", graphic.source)
+	}
+	if graphic.scale != testRichMetrics.pxScale {
+		t.Fatalf("render scale = %v, want device scale %v", graphic.scale, testRichMetrics.pxScale)
+	}
+	// The prompt line that ended the diagram is not part of the replaced rows.
+	if got := graphic.endLine - graphic.startLine; got != 2 {
+		t.Fatalf("block spans %d rows, want 2", got+1)
+	}
+	_, rows := term.presentedSize()
+	layout := term.liveCommandLayout(rows)
+	shown := 0
+	for _, row := range layout.lines {
+		if row.graphic != 0 {
+			shown++
+		}
+	}
+	if shown == 0 {
+		t.Fatal("standalone diagram did not expand into graphic rows")
+	}
+	if matches, _ := term.screen.Search(nil, "B-->C", 4); len(matches) != 1 {
+		t.Fatalf("source lost from emulator: %v", matches)
+	}
+}
+
+func TestStandaloneMermaidSingleLineRenders(t *testing.T) {
+	_, session, _ := markdownTestSession(t)
+	term := session.term
+	term.write([]byte("graph TD; A-->B; B-->C\r\n"))
+	waitRichGraphics(t, term)
+	if len(term.rich.order2) != 1 {
+		t.Fatalf("graphics = %v, want one", term.rich.order2)
+	}
+	graphic := term.rich.graphics[term.rich.order2[0]]
+	if graphic == nil || graphic.state != richGraphicReady {
+		t.Fatalf("graphic = %+v", graphic)
+	}
+}

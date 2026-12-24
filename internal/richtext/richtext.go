@@ -71,11 +71,15 @@ const (
 // assigns ID), and Closed is true when it ends, with Source holding the text
 // between the delimiters.
 type Block struct {
-	Kind   BlockKind
-	ID     uint64
-	Open   bool
-	Closed bool
-	Source string
+	Kind BlockKind
+	ID   uint64
+	Open bool
+	// Trailing marks a closed block whose terminators (a blank line or a
+	// non-diagram line) belong to the output after the block, so the block's
+	// last source line is the line before the one that closed it.
+	Trailing bool
+	Closed   bool
+	Source   string
 }
 
 // InlineMath is one inline math expression ($..$ or \(..\)) on a line.
@@ -113,6 +117,7 @@ type Scanner struct {
 	blockLines []string
 	nextBlock  uint64
 	mathClose  string
+	standalone bool
 }
 
 // Reset drops the carried state, as after a screen clear.
@@ -127,7 +132,7 @@ func (s *Scanner) Active() bool { return s.fence || s.table || s.blockKind == Bl
 // Feed takes one completed logical line (without the newline) and returns its
 // styling. Lines that hold no Markdown construct return no results.
 func (s *Scanner) Feed(line string) []Result {
-	inCode := s.blockKind == BlockMath || s.fence
+	inCode := s.blockKind == BlockMath || s.fence || s.standalone
 	results := s.feed(line)
 	if inCode || len(results) > 0 && results[0].Block != nil {
 		return results
@@ -143,6 +148,9 @@ func (s *Scanner) Feed(line string) []Result {
 }
 
 func (s *Scanner) feed(line string) []Result {
+	if s.standalone {
+		return s.feedStandalone(line)
+	}
 	if s.blockKind == BlockMath {
 		return s.feedMath(line)
 	}
@@ -158,6 +166,9 @@ func (s *Scanner) feed(line string) []Result {
 			return []Result{{Spans: whole(text, CodeFence, length), Block: &Block{Kind: BlockMermaid, ID: s.blockID, Open: true}}}
 		}
 		return []Result{{Spans: whole(text, CodeFence, length)}}
+	}
+	if s.mermaidStart(line) {
+		return s.startStandaloneMermaid(text)
 	}
 	if results, ok := s.mathStart(line); ok {
 		return results
@@ -204,6 +215,99 @@ func (s *Scanner) feedCode(line string) []Result {
 		s.blockLines = append(s.blockLines, line)
 	}
 	return []Result{{Spans: []Span{{From: 0, To: len(line), Style: CodeBlock}}}}
+}
+
+// mermaidStart reports whether a line begins a standalone Mermaid diagram
+// (a .mmd file or an unfenced echo) rather than sitting inside a Markdown doc.
+func (s *Scanner) mermaidStart(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return false
+	}
+	token := trimmed
+	if index := strings.IndexAny(trimmed, " \t;"); index >= 0 {
+		token = trimmed[:index]
+	}
+	switch token {
+	case "sequenceDiagram", "classDiagram", "classDiagram-v2", "stateDiagram", "stateDiagram-v2",
+		"erDiagram", "journey", "gantt", "pie", "quadrantChart", "requirementDiagram",
+		"gitGraph", "mindmap", "timeline", "C4Context", "C4Container", "C4Component",
+		"C4Dynamic", "C4Deployment", "zenuml", "sankey-beta", "xychart-beta",
+		"block-beta", "packet-beta", "architecture-beta", "radar-beta", "treemap-beta", "kanban":
+		return true
+	case "graph", "flowchart":
+		fields := strings.Fields(trimmed)
+		if len(fields) < 2 {
+			return false
+		}
+		direction := strings.TrimRight(strings.ToUpper(fields[1]), ";")
+		switch direction {
+		case "TD", "TB", "BT", "RL", "LR":
+			return true
+		}
+	}
+	return false
+}
+
+// startStandaloneMermaid opens a block for an unfenced diagram. A complete
+// one-line form (statements separated by semicolons) closes at once.
+func (s *Scanner) startStandaloneMermaid(text string) []Result {
+	spans := whole(text, CodeBlock, 0)
+	trimmed := strings.TrimSpace(text)
+	if index := strings.Index(trimmed, ";"); index >= 0 && strings.TrimSpace(trimmed[index+1:]) != "" {
+		id := s.nextBlock + 1
+		s.nextBlock = id
+		return []Result{{Spans: spans, Block: &Block{Kind: BlockMermaid, ID: id, Open: true, Closed: true, Source: trimmed}}}
+	}
+	s.startBlock(BlockMermaid)
+	s.standalone = true
+	if len(s.blockLines) < maxBlockLines {
+		s.blockLines = append(s.blockLines, text)
+	}
+	return []Result{{Spans: spans, Block: &Block{Kind: BlockMermaid, Open: true, ID: s.blockID}}}
+}
+
+// feedStandalone keeps collecting an unfenced diagram until a blank line or a
+// line that cannot belong to the diagram, which closes the block and is then
+// processed as ordinary output. A diagram is also ended by an EOF-style line.
+func (s *Scanner) feedStandalone(line string) []Result {
+	text := strings.TrimRight(line, " \t")
+	if strings.TrimSpace(text) == "" {
+		s.standalone = false
+		block := s.endBlock()
+		block.Trailing = true
+		return []Result{{Block: block}}
+	}
+	if mermaidLineLike(text) {
+		if len(s.blockLines) < maxBlockLines {
+			s.blockLines = append(s.blockLines, text)
+		}
+		return []Result{{Spans: whole(text, CodeBlock, 0)}}
+	}
+	s.standalone = false
+	block := s.endBlock()
+	block.Trailing = true
+	results := []Result{{Block: block}}
+	return append(results, s.feed(line)...)
+}
+
+// mermaidLineLike reports whether a line looks like part of a Mermaid diagram
+// rather than the next command or its prompt.
+func mermaidLineLike(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return false
+	}
+	for _, marker := range []string{"-->", "---", "-.-", "==>", "->", ":", ";", "|", ">", "<",
+		"subgraph", "end", "click", "classDef", "class ", "style ", "linkStyle",
+		"direction ", "participant", "actor ", "note ", "loop ", "alt ", "else", "opt ",
+		"rect ", "title ", "section ", "dateFormat", "excludes ", "%%", "state ",
+		"[", "]", "(", ")", "{", "}"} {
+		if strings.Contains(trimmed, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // maxBlockLines bounds the source kept for one rich block.

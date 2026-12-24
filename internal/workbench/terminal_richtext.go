@@ -92,11 +92,13 @@ type terminalRich struct {
 	paletteSet   bool
 	wake         func()
 	// openBlock tracks a multi-line rich block while its lines arrive.
-	openBlockID   uint64
-	openKind      richtext.BlockKind
-	openLogical   uint64
-	openFirstLine uint64
-	hasOpenBlock  bool
+	openBlockID     uint64
+	openKind        richtext.BlockKind
+	openLogical     uint64
+	openFirstLine   uint64
+	openLastLogical uint64
+	openLastLine    uint64
+	hasOpenBlock    bool
 }
 
 // setTerminalRichOutput enables or disables the rich output setting and saves
@@ -149,6 +151,8 @@ func (t *terminal) resetRich() {
 	t.rich.ready = 0
 	t.rich.hasOpenBlock = false
 	t.rich.openBlockID = 0
+	t.rich.openLastLogical = 0
+	t.rich.openLastLine = 0
 	t.rich.layoutGen++
 }
 
@@ -166,6 +170,15 @@ func (t *terminal) observeLineComplete(line term.LineComplete) {
 	}
 	t.rich.hasLast, t.rich.lastID, t.rich.lastText = true, line.ID, line.Text
 	results := t.rich.scanner.Feed(line.Text)
+	trailingClose := false
+	for _, result := range results {
+		if result.Block != nil && result.Block.Closed && result.Block.Trailing {
+			trailingClose = true
+		}
+	}
+	if t.rich.hasOpenBlock && !trailingClose {
+		t.rich.openLastLogical, t.rich.openLastLine = line.Logical, line.LastLine
+	}
 	for _, result := range results {
 		if result.Block != nil {
 			t.observeRichBlock(line, result.Block)

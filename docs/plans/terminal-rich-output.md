@@ -225,7 +225,7 @@ internal/workbench（视图层）
 - Phase 0（基础管道验证）：待 Phase 2 位图贴附时进行。
 - Phase 1（Markdown 终端渲染 + 总开关）：**已完成**。`internal/richtext` 行扫描/内联解析（块级：标题、列表、引用、围栏代码块、分隔线、表格含表头回填；行内：粗体、斜体、删除线、行内代码、链接、转义）；`internal/term.SetLineComplete` 行完成钩子；`internal/workbench/terminal_richtext.go` 行装饰与单元格样式合并、代码块整行底色、alt screen/同步更新/清屏豁免；「设置 › 终端 › 显示 › 富文本输出」开关全链路接线（持久化、搜索、重置、AI 设置、三语 i18n）。详见 `docs/terminal-rich-output.md`。
 - Phase 2（Mermaid 透明 PNG 贴图）：**已完成首版**。`internal/richtext/mermaid`（go-mermaid + raster，透明底、暗/亮主题）与 `internal/richtext/math`（go-tex，透明底、终端前景色着色）；`richtext.Scanner` 识别 ```` ```mermaid ```` 围栏与 `$$..$$` / `\[..\]` 块；`internal/workbench/terminal_richgraphics.go` 异步渲染、限额与缓存；命令块投影布局扩展为 `layoutEvent`（折叠隐藏 + 图形块替换为合成行），`paintGridBody` 绘制透明 PNG；失败/未就绪回退原文，alt screen/同步更新/命令块开启时回退源文本。测试：`internal/richtext/math`、`internal/richtext/mermaid`、`internal/workbench/terminal_richgraphics_test.go`。
-- Phase 3（LaTeX）：块级与行内均已完成。行内 `$...$` / `\(...\)` 由 `richtext.findInlineMath` 识别（排除代码跨度、转义、金额与 shell 变量），渲染为内联位图覆盖源单元格并做基线对齐（`terminal_richtext.go` 的 `hidden` 单元格与 `richRowDeco.inline`，`terminal_paint.go` 绘制），测试见 `terminal_richgraphics_test.go`。
+- Phase 3（LaTeX）：块级与行内均已完成。无围栏独立 Mermaid（`mermaidStart`：图类型关键词开头，空行/非图行结束，分号单行）已支持；显示公式字号按单元格高度 2.2em、行内 1.15em，位图按设备像素比渲染并吸附设备像素网格（1:1 绘制，防止笔画变细）。行内 `$...$` / `\(...\)` 由 `richtext.findInlineMath` 识别（排除代码跨度、转义、金额与 shell 变量），渲染为内联位图覆盖源单元格并做基线对齐（`terminal_richtext.go` 的 `hidden` 单元格与 `richRowDeco.inline`，`terminal_paint.go` 绘制），测试见 `terminal_richgraphics_test.go`。
 
 ## 9. 已确认决策与待确认事项
 

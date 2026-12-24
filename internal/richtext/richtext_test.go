@@ -275,3 +275,64 @@ func TestInlineMathDetection(t *testing.T) {
 		}
 	}
 }
+
+func TestStandaloneMermaidBlocks(t *testing.T) {
+	// A one-line unfenced diagram closes immediately.
+	var one Scanner
+	results := one.Feed("graph TD; A-->B; B-->C")
+	var blocks []*Block
+	for _, result := range results {
+		if result.Block != nil {
+			blocks = append(blocks, result.Block)
+		}
+	}
+	if len(blocks) != 1 || !blocks[0].Closed || !blocks[0].Open || blocks[0].Kind != BlockMermaid {
+		t.Fatalf("one-line blocks = %+v", blocks)
+	}
+	if blocks[0].Source != "graph TD; A-->B; B-->C" {
+		t.Fatalf("one-line source = %q", blocks[0].Source)
+	}
+
+	// A multi-line diagram closes on the next non-diagram line (the prompt),
+	// which is processed as ordinary output instead of joining the diagram.
+	var multi Scanner
+	multi.Feed("graph TD")
+	multi.Feed("  A[Start] --> B{OK?}")
+	multi.Feed("  B -->|yes| C[Done]")
+	last := multi.Feed("rarnu@MacBook ~ %")
+	closed := (*Block)(nil)
+	for _, result := range last {
+		if result.Block != nil {
+			closed = result.Block
+		}
+	}
+	if closed == nil || !closed.Closed || !closed.Trailing || closed.Kind != BlockMermaid {
+		t.Fatalf("closed block = %+v", closed)
+	}
+	if closed.Source != "graph TD\n  A[Start] --> B{OK?}\n  B -->|yes| C[Done]" {
+		t.Fatalf("multi source = %q", closed.Source)
+	}
+	if multi.Active() {
+		t.Fatal("scanner still active after closing diagram")
+	}
+
+	// A blank line closes a diagram too; plain prose never starts one.
+	var blank Scanner
+	blank.Feed("flowchart LR")
+	blank.Feed("A-->B")
+	closed = nil
+	for _, result := range blank.Feed("") {
+		if result.Block != nil {
+			closed = result.Block
+		}
+	}
+	if closed == nil || !closed.Closed || !closed.Trailing {
+		t.Fatalf("blank close = %+v", closed)
+	}
+	var prose Scanner
+	for _, result := range prose.Feed("graph theory is fun") {
+		if result.Block != nil {
+			t.Fatalf("prose started a block: %+v", result.Block)
+		}
+	}
+}

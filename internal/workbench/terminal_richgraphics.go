@@ -93,11 +93,16 @@ func (t *terminal) observeRichBlock(line term.LineComplete, block *richtext.Bloc
 	graphic := &richGraphic{id: block.ID, kind: block.Kind, source: block.Source}
 	if t.rich.hasOpenBlock && t.rich.openBlockID == block.ID {
 		graphic.startLogical, graphic.startLine = t.rich.openLogical, t.rich.openFirstLine
+		if block.Trailing {
+			graphic.endLogical, graphic.endLine = t.rich.openLastLogical, t.rich.openLastLine
+		} else {
+			graphic.endLogical, graphic.endLine = line.Logical, line.LastLine
+		}
 		t.rich.hasOpenBlock = false
 	} else {
 		graphic.startLogical, graphic.startLine = line.Logical, line.FirstLine
+		graphic.endLogical, graphic.endLine = line.Logical, line.LastLine
 	}
-	graphic.endLogical, graphic.endLine = line.Logical, line.LastLine
 	if existing, ok := t.rich.graphics[block.ID]; ok {
 		if existing.state == richGraphicReady {
 			t.rich.ready--
@@ -256,7 +261,12 @@ func (t *terminal) startRichRender(graphic *richGraphic) {
 }
 
 func renderRichGraphic(source string, kind richtext.BlockKind, inline bool, metrics richMetrics, ink [4]uint8, dark bool) richRenderResult {
-	const renderScale = float32(2)
+	// Match the bitmap's pixels to device pixels so the picture is drawn 1:1
+	// and its thin strokes never pass through a downscaling filter.
+	renderScale := metrics.pxScale
+	if renderScale <= 0 {
+		renderScale = 1
+	}
 	result := richRenderResult{scale: renderScale, metrics: metrics, ink: ink, dark: dark}
 	switch kind {
 	case richtext.BlockMermaid:
@@ -271,11 +281,14 @@ func renderRichGraphic(source string, kind richtext.BlockKind, inline bool, metr
 		}
 		result.bitmap = bitmap
 	case richtext.BlockMath:
-		em := float64(metrics.cellH) * 1.12
-		padding := float64(metrics.cellH) * 0.15
+		// Display formulas are set noticeably larger than body text: KaTeX
+		// shrinks fractions and scripts twice over, so an em near the cell
+		// height leaves the inner symbols unreadably small and thin.
+		em := float64(metrics.cellH) * 2.2
+		padding := float64(metrics.cellH) * 0.25
 		if inline {
-			em = float64(metrics.cellH) * 0.95
-			padding = float64(metrics.cellH) * 0.05
+			em = float64(metrics.cellH) * 1.15
+			padding = float64(metrics.cellH) * 0.08
 		}
 		if em <= 0 {
 			em = 18
@@ -341,3 +354,13 @@ var errRichUnknownBlock = &richRenderError{"unknown rich block"}
 type richRenderError struct{ message string }
 
 func (e *richRenderError) Error() string { return e.message }
+
+// snapRichRect nudges a logical-pixel rectangle's origin onto the device pixel
+// grid so a bitmap rendered at device resolution is sampled 1:1 instead of
+// being blurred and thinned by bilinear filtering at a subpixel offset.
+func snapRichCoordinate(value, pixelScale float32) float32 {
+	if pixelScale <= 0 {
+		return value
+	}
+	return float32(math.Round(float64(value*pixelScale))) / pixelScale
+}
