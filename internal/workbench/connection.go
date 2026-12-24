@@ -356,6 +356,12 @@ type Options struct {
 	GlobalShortcutPortal *GlobalShortcutPortal
 	// CheckUpdate asks the release feed for the newest version using the given HTTP client (or default when nil).
 	CheckUpdate func(*http.Client) (update.Release, error)
+	// ThemeRegistryURL overrides the base URL used to download theme templates by
+	// code (defaults to MOTTY_THEME_REGISTRY_URL or https://motty.page/themes).
+	ThemeRegistryURL string
+	// ThemeHTTPClient overrides the HTTP client used to download theme templates
+	// (defaults to netclient.Client).
+	ThemeHTTPClient *http.Client
 	// Updater installs a newer release over the running program. Nil, or a nil
 	// Quit, offers only the download page.
 	Updater Updater

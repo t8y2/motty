@@ -22,9 +22,12 @@ func (state *State) paintApplicationOpacity(page *settingsPage) {
 			changed := control.Changed()
 			opacity := int(slider.Value)
 			if opacity != state.applicationOpacity() {
-				state.applicationTheme.Opacity = &opacity
+				variant := state.applicationTheme.ensureVariant(state.resolveCustomAppearance())
 				if opacity == 100 {
-					state.applicationTheme.Opacity = nil
+					variant.Opacity = nil
+				} else {
+					value := opacity
+					variant.Opacity = &value
 				}
 			}
 			if !slider.Dragging() && (wasDragging || changed) {
@@ -39,8 +42,9 @@ func (state *State) applicationOpacity() int {
 	if state.appearanceMode != appearanceCustom {
 		return 100
 	}
-	if opacity := state.applicationTheme.Opacity; opacity != nil {
-		return min(max(*opacity, 0), 100)
+	variant := state.applicationTheme.variant(state.resolveCustomAppearance())
+	if variant != nil && variant.Opacity != nil {
+		return min(max(*variant.Opacity, 0), 100)
 	}
 	return 100
 }

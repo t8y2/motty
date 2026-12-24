@@ -72,13 +72,12 @@ var settingsSearchStates = []struct {
 		name: "custom appearance",
 		apply: func(t *testing.T, state *State) {
 			state.appearanceMode = appearanceCustom
-			state.applicationThemeUI.advanced = true
+			state.applicationThemeUI.colorsOpen = true
 		},
 		expect: func(state *State) map[settingsCategory][]string {
 			themes := state.messages.Themes
 			return map[settingsCategory][]string{settingsAppearance: {
-				themes.InterfaceColors, themes.ThemeActions,
-				applicationColors[0].label(themes), applicationColors[len(applicationColors)-1].label(themes),
+				themes.CustomThemeSection, themes.CustomMode, themes.ThemeCode, themes.InterfaceColors,
 			}}
 		},
 	},
@@ -497,7 +496,7 @@ func TestSettingsSearchKeepsTheChosenResultWhenTheRowsChange(t *testing.T) {
 
 	// The custom look adds its colors before the row, in the list and on the page.
 	state.appearanceMode = appearanceCustom
-	state.applicationThemeUI.advanced = true
+	state.applicationThemeUI.colorsOpen = true
 	settingsPreviewSettled(t, state, size)
 	if state.settings.count <= before || state.settings.results[state.settings.selected] != entry {
 		t.Fatalf("the custom look gave %d then %d matches, chosen %q", before, state.settings.count, state.settings.results[state.settings.selected].label)
@@ -831,7 +830,7 @@ func TestSettingsSearchJumpOnAPageThatGotShorter(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.English)
 	state.appearanceMode = appearanceCustom
-	state.applicationThemeUI.advanced = true
+	state.applicationThemeUI.colorsOpen = true
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsAppearance)
 	size := gfx.Size{Width: 1200, Height: 330}

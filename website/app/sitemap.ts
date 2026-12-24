@@ -44,6 +44,14 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     });
 
     entries.push({
+      url: absolute(localePath(lang, '/themes')),
+      lastModified: lastCommitDate('data/themes.json'),
+      changeFrequency: 'weekly',
+      priority: 0.8,
+      alternates: { languages: languages('/themes') },
+    });
+
+    entries.push({
       url: absolute(localePath(lang, '/compare')),
       lastModified: lastCommitDate('lib/compare-content.ts'),
       changeFrequency: 'monthly',

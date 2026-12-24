@@ -1038,6 +1038,7 @@ type Messages struct {
 	LabelGitHub           string
 	LabelThemeToLight     string
 	LabelThemeToDark      string
+	LabelThemeToSystem    string
 	LabelNewTab           string
 	LabelCombinedTab      string
 	NewTabConnectTo       string

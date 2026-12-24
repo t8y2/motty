@@ -225,7 +225,7 @@ func (state *State) rebuildTerminalLook() {
 			state.pal = basePal
 		}
 		if state.appearanceMode == appearanceCustom {
-			state.pal = state.applicationTheme.palette()
+			state.pal = state.applicationTheme.paletteFor(state.resolveCustomAppearance())
 		}
 		state.theme = state.pal.theme()
 		look := *state.pal
@@ -245,7 +245,7 @@ func (state *State) rebuildTerminalLook() {
 	} else {
 		state.pal = basePal
 		if state.appearanceMode == appearanceCustom {
-			state.pal = state.applicationTheme.palette()
+			state.pal = state.applicationTheme.paletteFor(state.resolveCustomAppearance())
 		}
 		state.theme = state.pal.theme()
 		look := *state.pal

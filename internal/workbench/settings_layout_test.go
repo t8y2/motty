@@ -189,7 +189,7 @@ func TestSettingsSearchOpensTheTabsSectionNotTheTabColor(t *testing.T) {
 		state.setLanguage(language)
 		state.Click(hitSettings)
 		state.appearanceMode = appearanceCustom
-		state.applicationThemeUI.advanced = true
+		state.applicationThemeUI.colorsOpen = true
 		state.selectSettingsCategory(settingsAppearance)
 		size := gfx.Size{Width: 960, Height: 620}
 		var canvas gfx.Canvas

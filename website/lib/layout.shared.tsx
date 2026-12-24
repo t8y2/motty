@@ -42,6 +42,11 @@ export function baseOptions(locale: string, options: { starPill?: boolean } = {}
     },
     {
       type: 'main',
+      text: lang === 'zh' ? '主题' : 'Themes',
+      url: `/${lang}/themes`,
+    },
+    {
+      type: 'main',
       text: lang === 'zh' ? '对比' : 'Compare',
       url: `/${lang}/compare`,
     },
