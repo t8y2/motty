@@ -337,9 +337,13 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	client.OnStridedBitmap(session.onStrided)
 	client.OnH264Texture(session.onH264Texture)
 	client.OnH264Drop(session.onH264TextureDrop)
+	// The server has already resized the framebuffer and repaints it itself
+	// (a Deactivation-Reactivation Sequence or EGFX ResetGraphics). Asking for
+	// a Refresh Rect here would race the server's own refresh: Windows servers
+	// fail the graphics subsystem (0x112F) when a legacy Refresh Rect arrives
+	// before that sequence has finished.
 	client.OnResize(func(width, height int) {
 		session.syncSize()
-		_ = client.RefreshRect(0, 0, width, height)
 	})
 	client.OnPointer(session.onPointer)
 	client.OnNetworkRTTChanged(session.wake)

@@ -614,7 +614,7 @@ func (state *State) prefillHostDialogFromConnection(parsed connection) {
 	// text left out; either way it is what such a connection would use.
 	editor.port = text.Editor{}
 	editor.port.Insert(strconv.Itoa(int(parsed.port)))
-	editor.viaSSH = parsed.viaSSH
+	editor.viaSSH, editor.ftpMode = parsed.viaSSH, parsed.ftpMode
 	if parsed.alternateShell != "" {
 		editor.alternateShell.Insert(parsed.alternateShell)
 	}

@@ -23,8 +23,9 @@ type desktopFileReceive struct {
 	// A copy shortcut can precede the server announcement by a round trip.
 	request  desktopClipboardCopy
 	deadline time.Time
-	// away is set only on a transition from owning the keyboard to leaving
-	// the application. A tab change or another window taking over revokes it.
+	// away is set when leaving the foreground with a copy in flight; that copy
+	// may finish until a local copy, releasing the keyboard or disabling
+	// sharing revokes it.
 	away        bool
 	departure   desktopClipboardCopy
 	ignored     uint64
@@ -51,7 +52,7 @@ func (state *State) fileCopyCurrent(view *desktopView, copy desktopClipboardCopy
 }
 
 func (state *State) expectDesktopCopy(view *desktopView) {
-	if !state.ownsDesktopClipboard(view) || view.files.remote == nil || state.clipboardFilePromises() {
+	if !state.ownsDesktopClipboard(view) || view.files.remote == nil {
 		return
 	}
 	r := &view.files.receive
@@ -73,16 +74,18 @@ func (r *desktopFileReceive) permits(copy desktopClipboardCopy, focused bool) bo
 }
 
 func (state *State) syncFileReceiveFocus(view *desktopView, active bool) {
-	if view.files.remote == nil || !view.shareKnown || !view.clipboard || view.readOnly || state.clipboardFilePromises() {
+	if view.files.remote == nil || !view.shareKnown || !view.clipboard || view.readOnly {
 		return
 	}
 	r := &view.files.receive
 	copy := state.desktopClipboardCopy(view)
 	if !active {
-		r.away = state.windowInactive && view.shareActive && !view.ended &&
-			state.selectedDesktop(view) &&
-			copy.sequence != 0 && copy.version != 0 &&
-			view.sharedGeneration == copy.generation
+		// Losing the foreground — another application, another tab or another
+		// window — leaves only the copy that was already the user's to finish.
+		// A released keyboard or a changed local clipboard still revokes it.
+		r.away = view.shareActive && !view.ended && !view.released &&
+			(copy.version != 0 || !r.deadline.IsZero()) &&
+			copy.sequence != 0 && view.sharedGeneration == copy.generation
 		if r.away {
 			r.departure = copy
 		} else {
@@ -103,8 +106,11 @@ func (r *desktopFileReceive) revoke() {
 	r.ignored = r.accepted.version
 }
 
-// All windows in a group run on the same event loop. Switching to another
-// application leaves no new owner here, switching windows does.
+// All windows in a group run on the same event loop. An authorized file copy
+// in one window finishes after another window takes the foreground, like one
+// that continues after switching to another application; a local copy made in
+// that window changes the clipboard and revokes it. Pictures keep their own
+// foreground rule.
 func (state *State) activateFileClipboard() {
 	// Observe the version at activation, before input can start a new copy.
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.desk != nil && session.desk.files.remote != nil {
@@ -116,15 +122,7 @@ func (state *State) activateFileClipboard() {
 				continue
 			}
 			for i := range other.sessions {
-				view := other.sessions[i].desk
-				if view == nil {
-					continue
-				}
-				if view.files.receive.away {
-					view.files.receive.revoke()
-					other.dropPendingRemoteFiles(view)
-				}
-				if view.imageReceive.away {
+				if view := other.sessions[i].desk; view != nil && view.imageReceive.away {
 					view.imageReceive.revoke()
 				}
 			}
@@ -133,8 +131,10 @@ func (state *State) activateFileClipboard() {
 }
 
 func (state *State) fileReceiveTarget(view *desktopView) bool {
-	return view.clipboard && !view.ended && !view.readOnly && state.selectedDesktop(view) &&
-		(!state.windowInactive || view.files.receive.away)
+	if !view.clipboard || view.ended || view.readOnly {
+		return false
+	}
+	return (state.selectedDesktop(view) && !state.windowInactive) || view.files.receive.away
 }
 
 func (state *State) acceptFileList(view *desktopView) bool {
@@ -144,7 +144,8 @@ func (state *State) acceptFileList(view *desktopView) bool {
 		(r.ignored != 0 && copy.first != 0 && copy.first <= r.ignored && r.ignored <= copy.version) {
 		return false
 	}
-	if !r.permits(copy, !state.windowInactive) {
+	focused := state.selectedDesktop(view) && !state.windowInactive
+	if !r.permits(copy, focused) {
 		return false
 	}
 	if r.away {

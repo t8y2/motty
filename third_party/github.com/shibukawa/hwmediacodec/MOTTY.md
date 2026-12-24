@@ -35,3 +35,12 @@ Drop this directory, both `replace` lines in the root `go.mod` and the
 `replace` line in this directory's `go.mod` once hwmediacodec
 releases a decoder that returns each picture without a reorder delay and
 modules that declare a Go version Motty can build Windows packages with.
+
+## Coded-frame output
+
+`WithCodedFrame` asks the Media Foundation, VA-API, Intel VPL and NVDEC
+decoders to return NV12 frames at the stream's coded size instead of cropping
+to the visible display area. MS-RDPEGFX AVC444 keeps auxiliary chroma samples
+in the macroblock padding (and AVC444v2 at half the 32-aligned coded width),
+so Motty's AVC444 decoder requests those frames; without the option the
+backends behave as upstream and crop to the display area.

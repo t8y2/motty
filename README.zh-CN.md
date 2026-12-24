@@ -6,6 +6,7 @@
     <a href="https://docs.qq.com/doc/DVXBGYnFFdm9UWkVP"><img src="assets/badge-wechat.svg" alt="微信群" /></a>
     <a href="https://discord.gg/6s5tn9H4p2"><img src="assets/badge-discord.svg" alt="Discord" /></a>
     <a href="https://linux.do/t/topic/3086528/1"><img src="assets/badge-linuxdo.svg" alt="LINUX DO Community" /></a>
+    <a href="https://hub.docker.com/r/t8y2/motty-web"><img src="assets/badge-docker.svg" alt="Docker Hub: t8y2/motty-web" /></a>
   </p>
 
   <p>
@@ -22,6 +23,7 @@
 
 Motty 是一个桌面 SSH 客户端。终端、SFTP 面板、端口转发、远程桌面和 AI 助手
 放在同一个窗口里，一次会话既不用另开文件工具，也不用开浏览器标签页看屏幕。
+浏览器版也可以跑在 Docker 镜像里，适合 NAS、无头服务器，或不想装桌面应用的机器。
 
 完整文档在 <https://motty.page/zh/docs>；本文件讲项目本身、安装包和怎么构建。
 
@@ -119,13 +121,33 @@ RDP 目前做不到什么，发布说明也会写清楚哪些平台在真实硬�
 | macOS（arm64、amd64） | `.dmg`、`.zip` |
 | Windows（amd64、arm64） | 安装程序、便携版 zip（数据保存在 `motty.exe` 旁的 `motty-data`） |
 | Linux（amd64、arm64） | `.deb`、`.rpm`、`.tar.gz`、`.AppImage` |
+| Docker（amd64、arm64） | 浏览器版：`t8y2/motty-web`、`ghcr.io/t8y2/motty`（见 [Docker](#docker)） |
 
 Windows 安装包需要 Windows 8 或 Windows Server 2012 及更高版本；本地终端需要 Windows 10 1809 及更高版本。
 
 macOS 包在发布带证书时签名并公证，Windows 包在配置证书时签名；Linux 包不签名。
 AUR 暂不提供。
 
-也可以用包管理器安装：
+### Docker
+
+浏览器版可以运行在容器里，由容器在 8090 端口提供页面，适合 NAS、无头服务器，
+或不想装桌面应用的机器。镜像同时发布 `linux/amd64` 和 `linux/arm64`：Docker Hub
+上是 `t8y2/motty-web`，GitHub Container Registry 上是 `ghcr.io/t8y2/motty`。
+
+```sh
+docker run -d --name motty \
+  -p 8090:8090 \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
+  t8y2/motty-web:latest
+```
+
+打开 `http://localhost:8090`，登录后即可在浏览器中使用工作台。容器保存的
+所有数据都在 `/data` 卷里。对外提供前请在前面加 TLS，并设置
+`MOTTY_SECURE_COOKIES=1`。参数和限制见
+[Docker](https://motty.page/zh/docs/guides/docker)。
+
+### 包管理器
 
 ```sh
 brew install --cask motty
@@ -140,25 +162,6 @@ cask 安装的是已公证的磁盘映像，并标记为自行更新，安装后
 Windows 便携版在有签名更新时也可原地升级，并保留 `motty-data`。旧版便携版需要先手动
 替换一次 ZIP 中的 `motty.exe` 才能使用应用内更新。Scoop 安装的也是便携版，但其版本
 目录由 Scoop 管理：`motty-data` 会在版本间保留，升级走 `scoop update motty`。
-
-### Docker
-
-浏览器版可以运行在容器里，由容器在 8090 端口提供页面。镜像同时发布
-`linux/amd64` 和 `linux/arm64`：Docker Hub 上是 `t8y2/motty-web`，GitHub
-Container Registry 上是 `ghcr.io/t8y2/motty`。
-
-```sh
-docker run -d --name motty \
-  -p 8090:8090 \
-  -e MOTTY_PASSWORD='change-me' \
-  -v motty-data:/data \
-  t8y2/motty-web:latest
-```
-
-打开 `http://localhost:8090`，登录后即可在浏览器中使用工作台。容器保存的
-所有数据都在 `/data` 卷里。对外提供前请在前面加 TLS，并设置
-`MOTTY_SECURE_COOKIES=1`。参数和限制见
-[Docker](https://motty.page/zh/docs/guides/docker)。
 
 ## 快速开始
 

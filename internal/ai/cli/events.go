@@ -26,6 +26,9 @@ type parser struct {
 
 func newParser(kind string) *parser { return &parser{kind: kind} }
 func (p *parser) line(line []byte) ([]llm.Event, error) {
+	if p.kind == "antigravity-cli" {
+		return p.antigravityLine(line)
+	}
 	var header struct {
 		Type      string `json:"type"`
 		IsError   bool   `json:"is_error"`
@@ -300,7 +303,7 @@ func providerError(raw []byte) error {
 // which can contain credentials, never reaches the user or logs.
 func classifyProviderError(message string) error {
 	text := strings.ToLower(message)
-	for _, hint := range []string{"not logged in", "not authenticated", "authentication required", "please log in", "please run /login", "please use /login", "login required"} {
+	for _, hint := range []string{"not logged in", "not authenticated", "authentication required", "authentication failed", "not signed in", "please sign in", "please log in", "please run /login", "please use /login", "login required"} {
 		if strings.Contains(text, hint) {
 			return errors.New("cli: login_required")
 		}

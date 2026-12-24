@@ -6,6 +6,7 @@
     <a href="https://docs.qq.com/doc/DVXBGYnFFdm9UWkVP"><img src="assets/badge-wechat.svg" alt="微信群" /></a>
     <a href="https://discord.gg/6s5tn9H4p2"><img src="assets/badge-discord.svg" alt="Discord" /></a>
     <a href="https://linux.do/t/topic/3086528/1"><img src="assets/badge-linuxdo.svg" alt="LINUX DO Community" /></a>
+    <a href="https://hub.docker.com/r/t8y2/motty-web"><img src="assets/badge-docker.svg" alt="Docker Hub: t8y2/motty-web" /></a>
   </p>
 
   <p>
@@ -22,7 +23,9 @@
 
 Motty is a desktop SSH client. The terminal, the SFTP panel, port forwards,
 remote desktops and an AI assistant share one window, so a session does not
-need a second app for files or a browser tab for a screen.
+need a second app for files or a browser tab for a screen. A browser build also
+runs from a Docker image, for a NAS, a headless server or any machine where you
+would rather not install a desktop app.
 
 The full documentation lives at <https://motty.page/en/docs>; this file covers
 the project, the packages and how to build it.
@@ -132,6 +135,7 @@ Download the package for your platform from the
 | macOS (arm64, amd64) | `.dmg`, `.zip` |
 | Windows (amd64, arm64) | `.exe` installer, portable `.zip` (data kept in `motty-data` beside `motty.exe`) |
 | Linux (amd64, arm64) | `.deb`, `.rpm`, `.tar.gz`, `.AppImage` |
+| Docker (amd64, arm64) | Browser build: `t8y2/motty-web`, `ghcr.io/t8y2/motty` (see [Docker](#docker)) |
 
 Windows packages require Windows 8 or Windows Server 2012 or later; the local terminal needs Windows 10 version 1809 or later.
 
@@ -139,7 +143,28 @@ macOS builds are signed and notarized when the release has the credentials.
 Windows builds are signed when a certificate is configured. Linux packages are
 not signed. AUR is not available yet.
 
-Through a package manager:
+### Docker
+
+The browser build runs in a container and serves the page itself on port 8090,
+which suits a NAS, a headless server or a machine where you would rather not
+install a desktop app. Images are published for `linux/amd64` and `linux/arm64`
+as `t8y2/motty-web` on Docker Hub and `ghcr.io/t8y2/motty` on GitHub Container
+Registry.
+
+```sh
+docker run -d --name motty \
+  -p 8090:8090 \
+  -e MOTTY_PASSWORD='change-me' \
+  -v motty-data:/data \
+  t8y2/motty-web:latest
+```
+
+Open `http://localhost:8090`, sign in, and use the workbench in the browser.
+Everything the container saves lives in the `/data` volume. Put TLS in front of
+it and set `MOTTY_SECURE_COOKIES=1` before exposing it. See
+[Docker](https://motty.page/en/docs/guides/docker) for options and limitations.
+
+### Package managers
 
 ```sh
 brew install --cask motty
@@ -157,25 +182,6 @@ Older portable builds need one manual ZIP replacement before this is available.
 Scoop installs the portable copy but manages its version directories: its
 `motty-data` folder is persisted across versions and `scoop update motty` is how
 it updates.
-
-### Docker
-
-The browser build runs in a container and serves the page itself on port 8090.
-Images are published for `linux/amd64` and `linux/arm64` as `t8y2/motty-web`
-on Docker Hub and `ghcr.io/t8y2/motty` on GitHub Container Registry.
-
-```sh
-docker run -d --name motty \
-  -p 8090:8090 \
-  -e MOTTY_PASSWORD='change-me' \
-  -v motty-data:/data \
-  t8y2/motty-web:latest
-```
-
-Open `http://localhost:8090`, sign in, and use the workbench in the browser.
-Everything the container saves lives in the `/data` volume. Put TLS in front of
-it and set `MOTTY_SECURE_COOKIES=1` before exposing it. See
-[Docker](https://motty.page/en/docs/guides/docker) for options and limitations.
 
 ## Quick start
 

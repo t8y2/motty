@@ -819,3 +819,58 @@ func TestGatewayDropWithoutRZDoesNotFallBackToSFTP(t *testing.T) {
 		t.Fatalf("the failed gateway rz fell back to SFTP and wrote %q", got)
 	}
 }
+
+// On an interactive-only SSH host the background rz probe is withheld and SFTP
+// is unavailable, so a dropped file at the shell prompt should still use rz
+// over the interactive session (#3958).
+func TestDroppedFilesOnInteractiveOnlyHostUseRZWithoutProbe(t *testing.T) {
+	state, session, shell, _ := terminalRZFixture(t, "/root/drop", false)
+	session.host.InteractiveOnly = true
+	session.interactiveOnly = true
+	session.shellRZ = sshconn.RZUnknown
+
+	payload := []byte("delivered on interactive-only host through rz")
+	local := filepath.Join(t.TempDir(), "bastion-note.txt")
+	if err := os.WriteFile(local, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := shell.typed()
+
+	target := &rzDropTarget{}
+	receiver := zmodem.NewReceiver(target)
+	serveRZDrop(shell, receiver)
+
+	if result := dropFilesOnTerminal(t, state, session, local); !result.Handled {
+		t.Fatal("the drop was not handled")
+	}
+	notice := waitRZDropNotice(t, state, session, components.ToastSuccess)
+	wantNotice := fmt.Sprintf(state.messages.Tools.DropTerminalDoneFmt, 1, state.messages.Tools.DropShellFolder)
+	if notice.detail != wantNotice {
+		t.Fatalf("notice = %q, want %q", notice.detail, wantNotice)
+	}
+	if extra := typedAfter(before, shell.typed()); !strings.Contains(extra, "rz -b -p") {
+		t.Fatalf("expected rz command in shell, got %q", extra)
+	}
+	if got := target.files["bastion-note.txt"]; got == nil || got.String() != string(payload) {
+		t.Fatalf("received file = %v, want %q", got, payload)
+	}
+}
+
+func TestDroppedFilesOnDeviceConsoleDoNotUseUnprobedRZ(t *testing.T) {
+	state, session, shell, _ := terminalRZFixture(t, "/root/drop", false)
+	session.host.InteractiveOnly = true
+	session.interactiveOnly = true
+	session.host.DeviceConsole = true
+	session.deviceConsole = true
+	session.shellRZ = sshconn.RZUnknown
+
+	local := filepath.Join(t.TempDir(), "switch.cfg")
+	if err := os.WriteFile(local, []byte("cfg"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := shell.typed()
+	dropFilesOnTerminal(t, state, session, local)
+	if extra := typedAfter(before, shell.typed()); strings.Contains(extra, "rz -b -p") {
+		t.Fatalf("typed rz on a device console: %q", extra)
+	}
+}

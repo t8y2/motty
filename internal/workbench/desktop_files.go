@@ -18,6 +18,8 @@ import (
 	"motty/internal/desktop"
 )
 
+var hitSettingsRDPConfirmFiles = tree.ID(settingsHits, "rdp-confirm-files")
+
 // Files go from this computer to a remote desktop through the remote clipboard:
 // the user copies files here (or drops them on the picture) and pastes them in
 // the remote system, which then reads them from this computer (RDP's clipboard
@@ -42,7 +44,9 @@ type desktopFiles struct {
 	// picture, which the local clipboard has not been changed since: a paste
 	// shortcut pastes those. pasteAfter says a paste was asked for while the files
 	// were still being offered, and goes to the remote once they are.
-	dropped, pasteAfter bool
+	// pastePreparing marks a paste waiting for files promised by another remote
+	// desktop, which may take as long as the transfer does.
+	dropped, pasteAfter, pastePreparing bool
 
 	// receiving is how far the files the remote copied have been saved, while
 	// isReceiving; receiveText is its card's byte line.
@@ -81,6 +85,14 @@ type fileOfferRequest struct {
 	key      string
 	explicit bool
 	dropped  bool
+	// promise names files copied by another remote desktop that the local
+	// clipboard holds as promises; they are saved to paths before offering.
+	promise *promisedFileRequest
+}
+
+type promisedFileRequest struct {
+	holder *desktopPromisedClipboard
+	seq    uint64
 }
 
 type fileOfferResult struct {
@@ -123,20 +135,28 @@ func (state *State) syncClipboardFiles(view *desktopView) bool {
 		return false
 	}
 	paths, err := state.options.ClipboardFiles()
-	if err != nil || len(paths) == 0 {
-		view.files.sentKey = ""
-		return false
-	}
-	key := filesKey(paths)
-	if key == view.files.sentKey {
+	if err == nil && len(paths) > 0 {
+		key := filesKey(paths)
+		if key == view.files.sentKey {
+			return true
+		}
+		view.files.sentKey, view.files.dropped = key, false
+		// The files replace what the remote clipboard held, so the next text or
+		// picture is offered again even when it is the same as before the files.
+		view.sentClip, view.sentImage = "", imageDigest{}
+		state.offerDesktopFiles(view, fileOfferRequest{paths: paths, key: key})
 		return true
 	}
-	view.files.sentKey, view.files.dropped = key, false
-	// The files replace what the remote clipboard held, so the next text or
-	// picture is offered again even when it is the same as before the files.
-	view.sentClip, view.sentImage = "", imageDigest{}
-	state.offerDesktopFiles(view, fileOfferRequest{paths: paths, key: key})
-	return true
+	// Promised files from another remote desktop still stand for the clipboard
+	// and are offered when the paste chord asks for them.
+	if _, seq, ok := state.livePromisedFiles(); ok {
+		if view.files.sentKey != promiseFilesKey(seq) {
+			view.sentClip, view.sentImage = "", imageDigest{}
+		}
+		return true
+	}
+	view.files.sentKey = ""
+	return false
 }
 
 // dropDesktopFiles offers files the user dropped on the picture. The local
@@ -182,11 +202,21 @@ func (state *State) pasteFiles(view *desktopView) bool {
 			files.sentKey, files.dropped = key, false
 			state.offerDesktopFiles(view, fileOfferRequest{paths: paths, key: key})
 		}
-		return state.pressPasteWhenOffered(view)
+		return state.pressPasteWhenOffered(view, false)
+	}
+	if holder, seq, ok := state.livePromisedFiles(); ok {
+		key := promiseFilesKey(seq)
+		if key != files.sentKey {
+			files.sentKey, files.dropped = key, false
+			state.offerDesktopFiles(view, fileOfferRequest{
+				key: key, promise: &promisedFileRequest{holder: holder, seq: seq},
+			})
+		}
+		return state.pressPasteWhenOffered(view, true)
 	}
 	if files.dropped {
 		if text, _ := state.options.ClipboardText(); text == view.sentClip {
-			return state.pressPasteWhenOffered(view)
+			return state.pressPasteWhenOffered(view, false)
 		}
 		files.dropped = false
 	}
@@ -194,13 +224,17 @@ func (state *State) pasteFiles(view *desktopView) bool {
 }
 
 // pressPasteWhenOffered presses the remote's paste chord now, or after the offer
-// that is still being made.
-func (state *State) pressPasteWhenOffered(view *desktopView) bool {
+// that is still being made. waitingPromise marks an offer that may stage files
+// copied in another remote desktop first, so the wait has no paste timeout.
+func (state *State) pressPasteWhenOffered(view *desktopView, waitingPromise bool) bool {
 	if view.files.busy() {
 		state.cancelDesktopPaste(view)
 		view.files.pasteAfter = true
-		view.pasteDeadline = time.Now().Add(desktopPasteTimeout)
-		view.pasteStop = state.scheduleWake(desktopPasteTimeout)
+		view.files.pastePreparing = waitingPromise
+		if !waitingPromise {
+			view.pasteDeadline = time.Now().Add(desktopPasteTimeout)
+			view.pasteStop = state.scheduleWake(desktopPasteTimeout)
+		}
 		view.pasteGeneration = state.clipboardGeneration.Load()
 		return true
 	}
@@ -253,6 +287,22 @@ func (state *State) offerDesktopFiles(view *desktopView, request fileOfferReques
 			var err error
 			if request.epoch != files.epoch.Load() {
 				err = desktop.ErrClipboardOff
+			} else if request.promise != nil {
+				var paths []string
+				var skipped int
+				var firstSkipped string
+				paths, skipped, firstSkipped, err = request.promise.holder.stage(request.promise.seq)
+				if request.epoch != files.epoch.Load() {
+					err = desktop.ErrClipboardOff
+				} else if err == nil {
+					offer, err = remote.SetClipboardFiles(paths)
+					if err == nil && skipped > 0 {
+						offer.Skipped += skipped
+						if offer.FirstSkipped == "" {
+							offer.FirstSkipped = firstSkipped
+						}
+					}
+				}
 			} else {
 				offer, err = remote.SetClipboardFiles(request.paths)
 			}
@@ -295,6 +345,13 @@ func (state *State) finishFileOffers(view *desktopView) {
 		if result.request.key != "" && result.request.key != files.sentKey {
 			continue
 		}
+		if errors.Is(result.err, errPromiseGone) {
+			files.offeredKey = ""
+			if result.request.key == files.sentKey {
+				files.sentKey = ""
+			}
+			continue
+		}
 		retryable := errors.Is(result.err, desktop.ErrClipboardNotReady) || errors.Is(result.err, desktop.ErrClipboardOff)
 		if !view.clipboard {
 			files.sentKey, files.dropped = "", false
@@ -315,6 +372,9 @@ func (state *State) finishFileOffers(view *desktopView) {
 		}
 		if result.err != nil {
 			files.offeredKey = ""
+			if result.request.promise != nil && !retryable {
+				files.sentKey = ""
+			}
 			state.status = state.desktopFilesError(result.err, result.offer)
 			if result.request.explicit {
 				state.fileOpenNotice(nil, state.messages.Tools.DesktopFilesTitle, state.desktopFilesError(result.err, result.offer), components.ToastError)
@@ -332,9 +392,17 @@ func (state *State) finishFileOffers(view *desktopView) {
 		}
 	}
 	if files.pasteAfter && len(results) > 0 && !files.busy() {
+		preparing := files.pastePreparing
 		state.cancelDesktopPaste(view)
-		if (pasted || files.offeredKey != "" && files.offeredKey == files.sentKey) && state.ownsDesktopClipboard(view) && view.pasteGeneration == state.clipboardGeneration.Load() {
-			state.queueDesktopPaste(view)
+		ready := pasted || files.offeredKey != "" && files.offeredKey == files.sentKey
+		if ready && state.ownsDesktopClipboard(view) {
+			if preparing {
+				if _, seq, ok := state.livePromisedFiles(); ok && promiseFilesKey(seq) == files.sentKey {
+					state.queueDesktopPaste(view)
+				}
+			} else if view.pasteGeneration == state.clipboardGeneration.Load() {
+				state.queueDesktopPaste(view)
+			}
 		}
 	}
 }
@@ -434,9 +502,12 @@ func (state *State) receiveDesktopFiles(view *desktopView, files desktop.Receive
 	state.status = text
 }
 
-// clipboardFilePromises reports whether the system clipboard can hold files
-// whose content is read when the user pastes them.
-func (state *State) clipboardFilePromises() bool {
+// A promise changes the local clipboard immediately. When confirmation is
+// required, use the same receive and focus checks as a manual download.
+func (state *State) clipboardFilePromises(view *desktopView) bool {
+	if state.rdpConfirmFiles && view.isRDP() {
+		return false
+	}
 	if state.options.ClipboardFilePromises != nil {
 		return state.options.ClipboardFilePromises()
 	}
@@ -470,6 +541,9 @@ func (state *State) pumpDesktopFileList(view *desktopView, lister desktop.FileLi
 	if version := files.promiseReleased.Swap(0); version != 0 && files.promised && version == files.promiseSeq {
 		files.promised = false
 		lister.ReleaseRemoteFileList(files.promiseVersion)
+		if key := promiseFilesKey(version); files.sentKey == key {
+			files.sentKey, files.offeredKey = "", ""
+		}
 	}
 	list, ok := lister.RemoteFileList()
 	if !ok {
@@ -485,12 +559,12 @@ func (state *State) pumpDesktopFileList(view *desktopView, lister desktop.FileLi
 		lister.ReleaseRemoteFileList(list.Version)
 		return
 	}
-	if state.clipboardFilePromises() {
+	if state.clipboardFilePromises(view) {
 		state.promiseDesktopFiles(view, lister, list)
 		return
 	}
 	pending := summarizeRemoteFiles(list)
-	if pending.sizeKnown && pending.bytes <= autoReceiveBytes {
+	if !(state.rdpConfirmFiles && view.isRDP()) && pending.sizeKnown && pending.bytes <= autoReceiveBytes {
 		state.downloadDesktopFiles(view, lister, list.Version)
 		return
 	}
@@ -586,17 +660,30 @@ func (state *State) promiseDesktopFiles(view *desktopView, lister desktop.FileLi
 	promises, err := desktopFilePromises(lister, list.Version, list.Files)
 	if err == nil {
 		files := &view.files
-		files.promiseSeq++
-		seq := files.promiseSeq
-		released := func() {
+		holder := state.promisedFileClipboard()
+		seq := holder.nextSeq()
+		var released atomic.Bool
+		onRelease := func() {
+			released.Store(true)
 			files.promiseReleased.Store(seq)
+			holder.release(seq)
 			if state.options.Invalidate != nil {
 				state.options.Invalidate()
 			}
 		}
-		if setErr := state.options.SetClipboardFilePromises(promises, released); setErr == nil {
-			files.promised, files.promiseVersion = true, list.Version
-
+		if setErr := state.options.SetClipboardFilePromises(promises, onRelease); setErr == nil {
+			var clipboardSeq uint32
+			if state.options.ClipboardSequence != nil {
+				clipboardSeq = state.options.ClipboardSequence()
+			}
+			holder.install(seq, promises, clipboardSeq)
+			if released.Load() {
+				holder.release(seq)
+			}
+			files.promised, files.promiseVersion, files.promiseSeq = true, list.Version, seq
+			key := promiseFilesKey(seq)
+			files.sentKey, files.offeredKey, files.dropped = key, key, false
+			view.sentClip, view.sentImage = "", imageDigest{}
 			return
 		} else {
 			err = setErr

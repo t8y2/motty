@@ -130,16 +130,22 @@ func TestDesktopFileCopyFocus(t *testing.T) {
 			case "new server copy":
 				remote.version++
 			case "other tab":
+				// Switching to another host's tab keeps the copy the user made
+				// active; a copy made in that tab would change the clipboard.
 				state.activeSessionID++
 				state.Wake()
 				state.activeSessionID--
+				want = true
 			case "other window":
+				// Switching windows is like leaving for another application: the
+				// copy in flight still lands unless that window copies something.
 				group := NewGroup()
 				state.options.Group = group
 				group.join(state)
 				other := newTestState(t, Options{Group: group})
 				window.OnDeactivate()
 				other.WindowConfig(app.Config{}).OnActivate()
+				want = true
 			case "release keyboard":
 				state.toggleCapture(session.desk)
 			case "sharing off":
@@ -170,5 +176,36 @@ func TestDesktopFileCopyFocus(t *testing.T) {
 				t.Fatal("late publication or echo after returning")
 			}
 		})
+	}
+}
+
+func TestRDPFileConfirmationBeforeDownloadOrClipboardPromise(t *testing.T) {
+	for _, promises := range []bool{false, true} {
+		remote := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
+		published := false
+		state, session := fileDesktopState(t, remote, true, Options{
+			ClipboardFilePromises: func() bool { return promises },
+			SetClipboardFilePromises: func([]app.FilePromise, func()) error {
+				published = true
+				return nil
+			},
+		})
+		state.WindowConfig(app.Config{}).OnActivate()
+		state.Wake()
+		state.activeSection = sectionSettings
+		if !state.clickSettings(hitSettingsRDPConfirmFiles) || !state.snapshot().RDPConfirmFiles {
+			t.Fatal("confirming RDP file offers was not saved")
+		}
+		state.activeSection = sectionTerminal
+		remote.version++
+		remote.deliverList(1024)
+		state.Wake()
+		if published || len(remote.downloadedVersions()) != 0 || !session.desk.pendingRemoteFiles() {
+			t.Fatalf("promises=%t: expected a pending offer without publishing or downloading", promises)
+		}
+		state.clickDesktopReceiveAccept(hitDesktopReceiveAcceptFor.At(int(session.ID)))
+		if !slices.Equal(remote.downloadedVersions(), []uint64{41}) || session.desk.pendingRemoteFiles() {
+			t.Fatalf("promises=%t: expected one download after confirmation", promises)
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"motty/internal/ftpclient"
 	"strconv"
 	"strings"
 
@@ -228,6 +229,14 @@ func hostSheetProtocolOf(host Host) string {
 		return "et"
 	}
 	switch host.Protocol {
+	case protocolFTP:
+		switch host.FTPMode {
+		case ftpclient.TLSImplicit:
+			return "ftps"
+		case ftpclient.TLSOff:
+			return "ftp"
+		}
+		return "ftpes"
 	case protocolTelnet:
 		return "telnet"
 	case protocolSerial:
@@ -258,6 +267,12 @@ func hostSheetTransport(name string) (savedTransport, bool) {
 		return savedTransport{Terminal: "mosh"}, true
 	case "et":
 		return savedTransport{Terminal: "et"}, true
+	case "ftp":
+		return savedTransport{Protocol: "ftp", FTPMode: ftpclient.TLSOff}, true
+	case "ftps":
+		return savedTransport{Protocol: "ftp", FTPMode: ftpclient.TLSImplicit}, true
+	case "ftpes":
+		return savedTransport{Protocol: "ftp"}, true
 	case "telnet":
 		return savedTransport{Protocol: "telnet"}, true
 	case "serial":

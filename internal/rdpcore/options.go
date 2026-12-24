@@ -127,16 +127,18 @@ type Options struct {
 	NoAVC              bool   // Disable H.264/AVC codec (force RemoteFX/ClearCodec)
 	// H264DecoderFactory, when set, enables H.264/AVC in the graphics
 	// pipeline: the factory is called once per AVC surface to create that
-	// surface's decoder, and the decoded picture is blitted into the surface.
-	// Nil, or NoAVC, leaves H.264 out of the advertised capabilities so the
-	// server sends RemoteFX or ClearCodec.
+	// surface's decoder, the decoded picture is blitted into the surface, and
+	// AVC444/AVC444v2 pictures have their two YUV 4:2:0 views combined. Nil,
+	// or NoAVC, leaves H.264 out of the advertised capabilities so the server
+	// sends RemoteFX or ClearCodec.
 	H264DecoderFactory egfx.H264DecoderFactory
-	// H264TextureDecoderFactory, when set, enables H.264/AVC with a GPU
-	// decoder that draws each surface into a shared texture the window
-	// renderer samples directly, instead of reading the picture back through
-	// memory. It takes precedence over H264DecoderFactory; a surface whose
+	// H264TextureDecoderFactory, when set, enables AVC420 with a GPU decoder
+	// that draws each surface into a shared texture the window renderer
+	// samples directly, instead of reading the picture back through memory.
+	// It takes precedence over H264DecoderFactory for AVC420; a surface whose
 	// GPU decoder cannot be created falls back to H264DecoderFactory when one
-	// is set. Nil leaves the CPU path.
+	// is set, and an AVC444 picture moves the surface to that CPU path. Nil
+	// leaves the CPU path.
 	H264TextureDecoderFactory egfx.H264TextureDecoderFactory
 
 	// Experience (visual effects)

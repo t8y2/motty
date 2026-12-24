@@ -15,6 +15,7 @@ import (
 
 	"motty/internal/buildinfo"
 	"motty/internal/configstore"
+	"motty/internal/ftpclient"
 	"motty/internal/highlight"
 	"motty/internal/i18n"
 	"motty/internal/localshell"
@@ -289,6 +290,7 @@ var (
 	hitSettingsCtrlVPaste               = tree.ID(settingsHits, "settings-ctrl-v-paste")
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
+	hitSettingsTerminalWheelZoom        = tree.ID(settingsHits, "settings-terminal-wheel-zoom")
 	hitSettingsCommandBlocks            = tree.ID(settingsHits, "settings-command-blocks")
 	hitSettingsSixelCompatMode          = tree.ID(settingsHits, "settings-sixel-compat-mode")
 	hitSettingsShellIntegration         = tree.ID(settingsHits, "settings-shell-integration")
@@ -544,6 +546,9 @@ type State struct {
 	// (ClipboardChanged) and cleared on the window's thread (Wake).
 	clipboardDirty atomic.Bool
 	clipboardHold  desktopClipboardHold
+	// desktopPromise is the clipboard file promise when this window is not in
+	// a group; a grouped window uses the group's copy.
+	desktopPromise desktopPromisedClipboard
 	// hostCatalog is the hosts, jump routes, keys, outbound proxy and timeouts a
 	// connection is resolved from; the headless MCP server builds one too.
 	hostCatalog
@@ -675,6 +680,7 @@ type State struct {
 	terminalOnly     bool
 	appNavigation    appNavigationState
 	rdpFloatingHosts bool
+	rdpConfirmFiles  bool
 	// elevated is set for the window of an elevated copy of the program, and
 	// elevatedShell is the shell its first terminal still has to start (elevated.go).
 	elevated           bool
@@ -1117,6 +1123,7 @@ type State struct {
 	// sizedForLink says this window was opened at the content size its launch
 	// argument's link asked for. That link consumes it once and opens here.
 	sizedForLink bool
+	openFTP      func(context.Context, Host, string) (*ftpclient.Client, error)
 	// openStream opens the stream of a Telnet or serial host; tests replace it.
 	openStream func(context.Context, streamRequest) (Shell, error)
 	// dialDesktop opens the remote desktop of a VNC host; tests replace it.
@@ -1293,6 +1300,10 @@ type State struct {
 	// the reader wants apart (such as ]#) can be turned off (#1820). A state file
 	// that says nothing keeps them on.
 	terminalLigaturesOff bool
+	// terminalWheelZoomOff disables resizing the terminal font with the
+	// primary modifier plus the mouse wheel, leaving the zoom shortcuts as the
+	// only way to change it. Saved as the negative so wheel zoom is on by default.
+	terminalWheelZoomOff bool
 	// terminalCommandBlocks enables the optional command-block presentation.
 	// It is off in existing and new profiles so shells without Motty's marker
 	// integration retain the ordinary terminal appearance.
@@ -3613,6 +3624,7 @@ func (state *State) connectQuery(query string, kind hostConnectionType, scope fu
 		parsed.quickConnect = false
 		if protocol, terminal, ok := kind.quickConnectTarget(); ok {
 			parsed.protocol = protocol
+			parsed.files = protocol == protocolFTP
 			parsed.terminal = terminal
 			parsed.explicitProtocol = true
 			if !parsed.explicitPort {
@@ -3689,7 +3701,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	}
 	// Typing out a saved host in full is opening that host.
 	for _, host := range state.hosts {
-		if host.Protocol == parsed.protocol && strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
+		if host.Protocol == parsed.protocol && (host.Protocol != protocolFTP || host.FTPMode == parsed.ftpMode) && strings.EqualFold(host.Address, parsed.host) && host.Port == parsed.port &&
 			(parsed.user == "" || parsed.user == host.User) && open(host) {
 			return
 		}
@@ -3724,7 +3736,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		Protocol: parsed.protocol, Terminal: parsed.terminal, ViaSSH: parsed.viaSSH,
 		AlternateShell: parsed.alternateShell,
 		DesktopWidth:   parsed.desktopSize.width, DesktopHeight: parsed.desktopSize.height,
-		InteractiveOnly: parsed.interactiveOnly, quickConnect: parsed.quickConnect,
+		InteractiveOnly: parsed.interactiveOnly, FTPMode: parsed.ftpMode, quickConnect: parsed.quickConnect,
 	}
 	state.setLinkPassword(&adhoc, parsed.password)
 	adhoc.applyNewHostDefaults()
@@ -3781,7 +3793,7 @@ func (state *State) quickConnectDefaultUser(protocol hostProtocol) string {
 // link opens the session that owns one. newTab always creates a separate
 // session instead of reusing one for the same host.
 func (state *State) openParsedHost(host Host, files, newTab bool) {
-	if files && host.isSSH() && !host.bootTerminal() && state.sftpManagersAvailable() {
+	if (files || host.Protocol == protocolFTP) && host.fileEndpoint() && state.sftpManagersAvailable() {
 		state.openHostSFTPWindow(host)
 		return
 	}
@@ -4914,6 +4926,10 @@ func (state *State) createHostSession(host Host, address string) *Session {
 }
 
 func (state *State) createHostSessionWithConnection(host Host, address string, conn Connection, command string, relay *notifyRelay) *Session {
+	if host.Protocol == protocolFTP {
+		state.openHostSFTPWindow(host)
+		return nil
+	}
 	title := state.autoSessionTitle(host.Label)
 	workspaceID := state.pendingWorkspace
 	paneID := state.pendingPane

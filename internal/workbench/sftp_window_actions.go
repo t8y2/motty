@@ -40,6 +40,9 @@ func (w *sftpWindow) selectionActions(side int) []sftpWindowAction {
 	count, selected := selection.count, selection.index
 	local := tab.isLocal()
 	add := func(id gfx.ID, glyph uint8, label string) {
+		if !tab.supportsFileAction(id) {
+			return
+		}
 		actions = append(actions, sftpWindowAction{sftpWindowActionIndex(id), glyph, label})
 	}
 	if count == 1 {
@@ -102,9 +105,21 @@ func (w *sftpWindow) selectionActions(side int) []sftpWindowAction {
 	return actions
 }
 
+// FTP has no shell, ownership API or atomic no-replace rename.
+func (tab *sftpPaneTab) supportsFileAction(id gfx.ID) bool {
+	if tab.isLocal() || tab.session.host.Protocol != protocolFTP {
+		return true
+	}
+	switch id {
+	case hitSFTPRename, hitSFTPMove, hitSFTPChown, hitSFTPNewLink, hitSFTPExecute, hitSFTPCutFiles, hitSFTPCompress, hitSFTPExtract, hitSFTPCompressedSend, hitSFTPCompressedDownload, hitSFTPCompressedFile, hitSFTPCompressedFolder:
+		return false
+	}
+	return true
+}
+
 func (w *sftpWindow) fileAction(side int, id gfx.ID) {
 	tab := w.visibleTabOn(side)
-	if tab == nil || tab.view == nil {
+	if tab == nil || tab.view == nil || !tab.supportsFileAction(id) {
 		return
 	}
 	defer w.invalidate()

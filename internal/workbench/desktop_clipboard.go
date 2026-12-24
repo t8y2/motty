@@ -252,6 +252,7 @@ func (state *State) syncDesktopSharing(view *desktopView) {
 
 func (state *State) cancelDesktopPaste(view *desktopView) {
 	view.files.pasteAfter = false
+	view.files.pastePreparing = false
 	if view.pasteStop != nil {
 		view.pasteStop()
 		view.pasteStop = nil
@@ -288,14 +289,23 @@ func (state *State) queueDesktopPaste(view *desktopView) {
 }
 
 func (state *State) finishDesktopPaste(view *desktopView) {
-	if view.pasteDeadline.IsZero() {
-		return
-	}
 	if view.files.pasteAfter {
-		if !state.ownsDesktopClipboard(view) || view.pasteGeneration != state.clipboardGeneration.Load() || time.Now().After(view.pasteDeadline) {
-			view.files.pasteAfter = false
+		drop := !state.ownsDesktopClipboard(view)
+		if !drop && view.files.pastePreparing {
+			// Files copied in another remote desktop may take as long as the
+			// transfer needs; only the clipboard changing or leaving ends it.
+			if _, seq, ok := state.livePromisedFiles(); !ok || promiseFilesKey(seq) != view.files.sentKey {
+				drop = true
+			}
+		} else if !drop && (view.pasteGeneration != state.clipboardGeneration.Load() || time.Now().After(view.pasteDeadline)) {
+			drop = true
+		}
+		if drop {
 			state.cancelDesktopPaste(view)
 		}
+		return
+	}
+	if view.pasteDeadline.IsZero() {
 		return
 	}
 	status := view.session.(desktop.ClipboardConfirmer).ClipboardOfferStatus()

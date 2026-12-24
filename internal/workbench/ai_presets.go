@@ -57,6 +57,7 @@ var aiPresets = [...]aiPreset{
 	{label: "Qoder CLI", icon: icons.AiQoder, kind: store.KindQoderCLI},
 	{label: "Cursor CLI", icon: icons.AiCursor, kind: store.KindCursorCLI},
 	{label: "CodeBuddy CLI", icon: icons.AiCodebuddy, kind: store.KindCodeBuddyCLI},
+	{label: "Antigravity CLI", icon: icons.AiAntigravity, kind: store.KindAntigravityCLI},
 	{label: "无限星河AI（Infistar）", icon: icons.AiInfistar, kind: store.KindOpenAI, url: "https://infistar.cc/v1",
 		badge: "低至 0.1 折", badgeEN: "Up to 99% off", badgeTW: "低至 0.1 折",
 		apiKeyURL: "https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link"},

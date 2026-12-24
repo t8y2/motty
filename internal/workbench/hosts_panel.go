@@ -410,7 +410,7 @@ func (state *State) hostsPanelPrivacyAddress(host Host) string {
 			return hidden
 		}
 		return host.Address
-	case host.Protocol == protocolTelnet || host.isDesktop():
+	case host.Protocol == protocolFTP || host.Protocol == protocolTelnet || host.isDesktop():
 		address := host.Address
 		if addressHidden {
 			address = hidden

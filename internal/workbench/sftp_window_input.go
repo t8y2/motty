@@ -336,7 +336,7 @@ func (w *sftpWindow) localListBlocked() bool {
 	if w == nil {
 		return true
 	}
-	return w.anyModalOpen() || w.ui.menuOpen || w.headerMenuOpen() || w.anyPlacesMenuOpen() || w.anySubtabMenuOpen() || w.subtabContextMenu.open || w.subtabInlineActive() || w.containerMenu.open
+	return w.anyModalOpen() || w.ui.menuOpen || w.headerMenuOpen() || w.displaySettingsOpen() || w.anyPlacesMenuOpen() || w.anySubtabMenuOpen() || w.subtabContextMenu.open || w.subtabInlineActive() || w.containerMenu.open
 }
 
 func (w *sftpWindow) anyPlacesMenuOpen() bool {
@@ -424,7 +424,7 @@ func (w *sftpWindow) setListOffset(side int, offset float32) float32 {
 func (w *sftpWindow) dropTargetSide(side int, x, y float32) (target string, row int, valid bool) {
 	row = -1
 	tab := w.visibleTabOn(side)
-	if tab == nil || !tab.ready() || w.sideBusy(side) || w.anyModalOpen() || w.ui.menuOpen || w.headerMenuOpen() || w.anyPlacesMenuOpen() || !pointInRect(x, y, w.ui.list[side]) {
+	if tab == nil || !tab.ready() || w.sideBusy(side) || w.anyModalOpen() || w.ui.menuOpen || w.headerMenuOpen() || w.displaySettingsOpen() || w.anyPlacesMenuOpen() || !pointInRect(x, y, w.ui.list[side]) {
 		return
 	}
 	folder := tab.folder()
@@ -452,7 +452,7 @@ func (w *sftpWindow) sameSideMoveTarget(x, y float32) sftpMoveTarget {
 	}
 	side := w.drag.fromSide
 	tab := w.visibleTabOn(side)
-	if tab == nil || tab.id != w.drag.fromTabID || !tab.ready() || w.sideBusy(side) || w.anyModalOpen() || w.ui.menuOpen || w.headerMenuOpen() || w.anyPlacesMenuOpen() {
+	if tab == nil || tab.id != w.drag.fromTabID || !tab.ready() || w.sideBusy(side) || w.anyModalOpen() || w.ui.menuOpen || w.headerMenuOpen() || w.displaySettingsOpen() || w.anyPlacesMenuOpen() {
 		return sftpMoveTarget{}
 	}
 	local := tab.isLocal()
@@ -1202,7 +1202,9 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		}
 	}
 	if event.Key == gfx.KeyEscape {
-		if w.headerMenuOpen() {
+		if w.displaySettingsOpen() {
+			w.closeDisplaySettings()
+		} else if w.headerMenuOpen() {
 			w.closeHeaderMenu()
 		} else if result, ok := w.filterEscape(event); ok {
 			return result
@@ -1237,7 +1239,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		}
 		return handled
 	}
-	if w.headerMenuOpen() || w.ui.menuOpen || w.anyPlacesMenuOpen() || w.anyModalOpen() {
+	if w.headerMenuOpen() || w.displaySettingsOpen() || w.ui.menuOpen || w.anyPlacesMenuOpen() || w.anyModalOpen() {
 		return gfx.EventResult{}
 	}
 	if !event.Repeat && event.Modifiers == 0 && (event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace) {
@@ -1512,7 +1514,7 @@ func (w *sftpWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
-	if w.openBookmarkTab() != nil || w.headerMenuOpen() || w.ui.menuOpen || w.anyPlacesMenuOpen() || w.subtabContextMenu.open {
+	if w.openBookmarkTab() != nil || w.headerMenuOpen() || w.displaySettingsOpen() || w.ui.menuOpen || w.anyPlacesMenuOpen() || w.subtabContextMenu.open {
 		return gfx.EventResult{}
 	}
 	for side := range 2 {

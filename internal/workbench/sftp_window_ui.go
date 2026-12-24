@@ -30,6 +30,7 @@ var (
 	sftpWindowCoverage           = [2]gfx.ID{tree.ID(sftpWindowLocal, "coverage"), tree.ID(sftpWindowRemote, "coverage")}
 	sftpWindowHeaderEditor       = [2]gfx.ID{tree.ID(sftpWindowLocal, "header-editor"), tree.ID(sftpWindowRemote, "header-editor")}
 	sftpWindowHidden             = [2]gfx.ID{tree.ID(sftpWindowLocal, "hidden"), tree.ID(sftpWindowRemote, "hidden")}
+	sftpWindowDisplaySettings    = [2]gfx.ID{tree.ID(sftpWindowLocal, "display-settings"), tree.ID(sftpWindowRemote, "display-settings")}
 	sftpWindowMore               = [2]gfx.ID{tree.ID(sftpWindowLocal, "more"), tree.ID(sftpWindowRemote, "more")}
 	sftpWindowFilterToggle       = [2]gfx.ID{tree.ID(sftpWindowLocal, "filter-toggle"), tree.ID(sftpWindowRemote, "filter-toggle")}
 	hitSFTPWindowHeaderDismiss   = tree.ID(sftpWindowHits, "header-dismiss")
@@ -65,33 +66,35 @@ var (
 )
 
 type sftpWindowUI struct {
-	panes            [2]sftpWindowScratch
-	body             gfx.Rect
-	connect          [2]sftpWindowConnectScratch
-	size             gfx.Size
-	bounds           gfx.Rect
-	list             [2]gfx.Rect
-	listRows         [2]gfx.Rect
-	parentRow        [2]gfx.Rect
-	offset           [2]float32
-	offsetSynced     [2]float32
-	typeahead        [2]components.MenuTypeahead
-	treeBarDrag      int
-	treeBarGrab      float32
-	columnDragging   [2]bool
-	columnDrag       [2]int
-	columnFitPending [2]bool
-	columnFitDivider [2]int
-	columnArea       [2]gfx.Rect
-	columnWidths     [2]sftpColumnMetrics
-	columnReorder    [2]sftpColumnHeaderDrag
-	split            ui.SplitterState
-	tooltip          components.HoverTooltip
-	menuOpen         bool
-	menuAt           gfx.Point
-	headerAnchor     [2]ui.Box
-	placesAnchor     [2]ui.Box
-	containerAnchor  [2]ui.Box
+	panes                 [2]sftpWindowScratch
+	body                  gfx.Rect
+	connect               [2]sftpWindowConnectScratch
+	size                  gfx.Size
+	bounds                gfx.Rect
+	list                  [2]gfx.Rect
+	listRows              [2]gfx.Rect
+	parentRow             [2]gfx.Rect
+	offset                [2]float32
+	offsetSynced          [2]float32
+	typeahead             [2]components.MenuTypeahead
+	treeBarDrag           int
+	treeBarGrab           float32
+	columnDragging        [2]bool
+	columnDrag            [2]int
+	columnFitPending      [2]bool
+	columnFitDivider      [2]int
+	columnArea            [2]gfx.Rect
+	columnWidths          [2]sftpColumnMetrics
+	columnReorder         [2]sftpColumnHeaderDrag
+	split                 ui.SplitterState
+	tooltip               components.HoverTooltip
+	menuOpen              bool
+	menuAt                gfx.Point
+	headerAnchor          [2]ui.Box
+	displaySettingsAnchor [2]ui.Box
+	displaySettingsOpen   [2]bool
+	placesAnchor          [2]ui.Box
+	containerAnchor       [2]ui.Box
 }
 
 type sftpWindowScratch struct {
@@ -333,6 +336,8 @@ func (w *sftpWindow) declareStatusLine() {
 				status = m.SFTPWindow.PendingConnectHint
 			} else if activeTab.ownsConnection && activeTab.session.reconnectPending {
 				status = w.owner.reconnectStatusText(ui.Canvas(), &activeTab.session)
+			} else if activeTab.session.host.Protocol == protocolFTP && activeTab.session.failed() {
+				status = m.HostStateFailed
 			} else if activeTab.connecting() {
 				status = fmt.Sprintf(m.SFTPWindow.ConnectingFmt, activeTab.session.Title)
 			} else {
@@ -677,6 +682,11 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 					hiddenStyle = iconButtonActive
 				}
 				icon(sftpWindowHidden[side], iconEye, m.Tools.FilesShowHidden, false, hiddenStyle)
+				displayStyle := iconButtonQuiet
+				if w.ui.displaySettingsOpen[side] {
+					displayStyle = iconButtonActive
+				}
+				icon(sftpWindowDisplaySettings[side], iconSliders, m.Tools.FilesDisplaySettings, false, displayStyle)
 				if side == 0 {
 					hint := m.SFTPWindow.BrowseSync
 					if w.browse.enabled {
@@ -758,7 +768,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 						id := sftpWindowSortHits[side].At(column)
 						box := ui.Text(label).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).Ellipsis().Shrink(0).HitWith(id, label, gfx.HitOptions{Role: gfx.RoleButton})
 						box.Width(columns[entry.Key])
-						if entry.Key != sftpColumnName && entry.Key != sftpColumnModified {
+						if entry.Key != sftpColumnName {
 							box.TextEnd()
 						}
 						if columnDrag != nil && entry.Key != sftpColumnName {
@@ -837,6 +847,8 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 		switch button.id {
 		case sftpWindowMore[side]:
 			w.ui.headerAnchor[side] = button.box
+		case sftpWindowDisplaySettings[side]:
+			w.ui.displaySettingsAnchor[side] = button.box
 		case sftpPanePlacesList[side]:
 			w.ui.placesAnchor[side] = button.box
 		}
@@ -927,10 +939,7 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, tab *sftpPaneTab, 
 					text = text[5:]
 				}
 			}
-			cell := ui.Text(text).FontSize(metrics.FontSizeS).Color(pal.muted).Width(columns[column.Key]).Ellipsis().Shrink(0)
-			if column.Key != sftpColumnModified {
-				cell.TextEnd()
-			}
+			ui.Text(text).FontSize(metrics.FontSizeS).Color(pal.muted).Width(columns[column.Key]).Ellipsis().TextEnd().Shrink(0)
 		}
 	})
 }
@@ -965,6 +974,10 @@ func (w *sftpWindow) windowMenuRows() menuRows {
 		action := item.ID
 		if mapped, ok := sftpMenuAction(action); ok {
 			action = mapped
+		}
+		if !tab.supportsFileAction(action) {
+			item.Disabled = true
+			continue
 		}
 		if action == hitSFTPCopyName {
 			item.ID = hitSFTPWindowMenuCopyName

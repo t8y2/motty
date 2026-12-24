@@ -298,6 +298,7 @@ func scanLocalListing(dir string, items []os.DirEntry) localListing {
 	coverage := localListingCoverage{truncated: len(items) > maxLocalEntries}
 	entries := make([]sftpclient.Entry, 0, min(len(items), maxLocalEntries))
 	hidden := make([]bool, 0, min(len(items), maxLocalEntries))
+	var ownership localOwnershipResolver
 	for _, item := range items[:min(len(items), maxLocalEntries)] {
 		info, err := item.Info()
 		if err != nil {
@@ -306,6 +307,7 @@ func scanLocalListing(dir string, items []os.DirEntry) localListing {
 		}
 		entry := sftpclient.Entry{Name: item.Name(), Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime()}
 		entry.CreatedTime = localCreationTime(dir, info)
+		ownership.fill(&entry, info)
 		if target, isLink, err := sftpclient.ReadLocalLink(filepath.Join(dir, item.Name()), info); isLink {
 			entry.Mode |= os.ModeSymlink
 			if err == nil {

@@ -86,7 +86,7 @@ func (w *sftpWindow) targetSide(id gfx.ID) (int, bool) {
 		}
 		for _, ids := range [][2]gfx.ID{
 			sftpWindowPath, sftpWindowFilter, sftpWindowList, sftpWindowMore,
-			sftpWindowFilterClear, sftpWindowFilterToggle, sftpWindowHidden,
+			sftpWindowFilterClear, sftpWindowFilterToggle, sftpWindowHidden, sftpWindowDisplaySettings,
 			sftpWindowRefresh, sftpWindowUp, sftpWindowParentRow, sftpWindowNewFile, sftpWindowNewFolder,
 			sftpWindowTreeBar, sftpWindowTreeSplit, sftpPaneContainer, sftpPaneSudoMode, sftpPanePlacesList, sftpPanePlacesStar,
 			sftpPaneTransferBtn, sftpPaneSubtabAdd, sftpPaneSubtabOverflow, sftpPaneSubtabMenuCard, sftpPaneSelectHostBtn, sftpPaneOpenLocalBtn,
@@ -141,7 +141,15 @@ func (w *sftpWindow) clickFilterControl(id gfx.ID) bool {
 		case sftpWindowMore[side]:
 			w.cancelDrag()
 			w.setActiveSide(side)
+			w.closeDisplaySettings()
 			folder.headerMenuOpen = true
+			return true
+		case sftpWindowDisplaySettings[side]:
+			w.cancelDrag()
+			w.setActiveSide(side)
+			open := !w.ui.displaySettingsOpen[side]
+			w.closeDisplaySettings()
+			w.ui.displaySettingsOpen[side] = open
 			return true
 		case sftpWindowFilterToggle[side]:
 			w.setActiveSide(side)
@@ -227,7 +235,7 @@ func (w *sftpWindow) headerMenuRows(side int, paneWidth float32) menuRows {
 	})
 	rows.add(components.ContextMenuItem{ID: sftpWindowNewFile[side], Label: m.SFTPNewFile, Icon: lucideIcons[iconSFTPNewFile], Disabled: busy})
 	rows.add(components.ContextMenuItem{ID: sftpWindowNewFolder[side], Label: m.SFTPNewDirectory, Icon: lucideIcons[iconSFTPNewDirectory], Disabled: busy})
-	if !local {
+	if !local && tab.supportsFileAction(hitSFTPNewLink) {
 		rows.add(components.ContextMenuItem{ID: hitSFTPNewLink, Label: tools.TipNewLink, Icon: lucideIcons[iconLink], Disabled: busy})
 	}
 	if paneWidth < sftpPaneTransferWidth {
@@ -286,4 +294,29 @@ func (w *sftpWindow) declareHeaderMenus(anchors *[2]ui.Box) {
 			w.click(id)
 		}
 	})
+}
+
+func (w *sftpWindow) displaySettingsOpen() bool {
+	return w != nil && (w.ui.displaySettingsOpen[0] || w.ui.displaySettingsOpen[1])
+}
+
+func (w *sftpWindow) closeDisplaySettings() {
+	if w == nil {
+		return
+	}
+	w.ui.displaySettingsOpen = [2]bool{}
+}
+
+func (w *sftpWindow) declareDisplaySettingsPopovers() {
+	for side := range 2 {
+		if !w.ui.displaySettingsOpen[side] {
+			continue
+		}
+		tab := w.visibleTabOn(side)
+		if tab == nil || !tab.ready() {
+			w.ui.displaySettingsOpen[side] = false
+			continue
+		}
+		w.owner.declareSFTPDisplaySettingsPopover(w.ui.displaySettingsAnchor[side], &w.ui.displaySettingsOpen[side])
+	}
 }
