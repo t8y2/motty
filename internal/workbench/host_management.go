@@ -145,17 +145,34 @@ func (state *State) clickHostManagement(id gfx.ID) bool {
 	return true
 }
 
+// openSelectedHostsWorkspace connects the checked hosts in one temporary
+// workspace, using the layout for their count. Other layouts and saved
+// templates stay available from the workspaces page and the new-tab picker.
 func (state *State) openSelectedHostsWorkspace(ids []uint32) {
 	if !state.selectedHostsWorkspaceEligible(ids) {
 		return
 	}
-	state.openWorkspaceDraft(workspaceDraftTemporary)
+	selected := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		if host, ok := state.hostByID(id); ok {
-			state.workspaceDraft.selected[host.CatalogID] = true
+			selected[host.CatalogID] = true
 		}
 	}
-	state.workspaceDraft.layout = DefaultWorkspaceLayout(state.workspaceDraftSelectionCount())
+	catalog := state.workspaceHosts()
+	hostIDs := make([]string, 0, len(selected))
+	for _, host := range catalog {
+		if selected[host.CatalogID] {
+			hostIDs = append(hostIDs, host.CatalogID)
+		}
+	}
+	plan, err := PlanWorkspaceLaunch(catalog, hostIDs, DefaultWorkspaceLayout(len(hostIDs)), state.workspacePanes())
+	if err != nil {
+		state.showActionWarning(state.messages.WorkspaceDraftTemporaryName, state.messages.WorkspaceDraftHostsRequired)
+		return
+	}
+	if err := state.launchTemporaryWorkspacePlan(plan, hostIDs); err != nil {
+		state.showActionWarning(state.messages.WorkspaceDraftTemporaryName, state.messages.WorkspaceTemplateApplyFailed)
+	}
 }
 
 func (state *State) selectedHostsWorkspaceEligible(ids []uint32) bool {
