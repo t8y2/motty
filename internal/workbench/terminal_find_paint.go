@@ -51,6 +51,7 @@ func terminalFindControlsWidth(countWidth float32) float32 {
 // declareFindBar lays out and paintFindBarSlots fills.
 type findBarSlots struct {
 	field, count, settings, history ui.Box
+	countWidth                      float32
 }
 
 // declareFindBar declares the bar of a pane whose search is open: one field
@@ -60,14 +61,19 @@ type findBarSlots struct {
 func (state *State) declareFindBar(session *Session, barWidth float32) (slots findBarSlots) {
 	find := &session.term.find
 	disabled := len(find.matches) == 0
+	maximized := state.deck.PaneMaximized(state.deck.ActiveWorkspace())
+	fieldWidth := barWidth
+	if maximized && fieldWidth > 0 {
+		fieldWidth = max(0, fieldWidth-30)
+	}
 	// The last pixel row is the bar's divider, which would cover the
 	// field's bottom border.
 	ui.Row().Fill().PadSides(0, 0, 1, 0).Children(func() {
 		ui.Stack().Grow(1).MinWidth(terminalFindMinWidth).FillHeight().Children(func() {
 			slots.field = ui.Slot().Fill().Draw(session.term.findDraw)
 			ui.Row().Absolute().Top(0).Bottom(0).Right(4).Items(ui.Center).Children(func() {
-				countWidth := terminalFindCountSlotWidth(ui.Canvas(), find.count, barWidth)
-				slots.count = ui.Slot().Size(countWidth, 22).Shrink(0).MarginSides(0, 2, 0, 0)
+				slots.countWidth = terminalFindCountSlotWidth(ui.Canvas(), find.count, fieldWidth)
+				slots.count = ui.Slot().Size(slots.countWidth, 22).Shrink(0).MarginSides(0, 2, 0, 0)
 				state.declareFindToggle(hitTerminalFindCase, "Aa", state.messages.TerminalFindMatchCase, find.options.MatchCase).MarginSides(0, 2, 0, 0)
 				state.declareFindToggle(hitTerminalFindWord, "W", state.messages.TerminalFindWholeWord, find.options.WholeWord).MarginSides(0, 2, 0, 0)
 				state.declareFindToggle(hitTerminalFindRegexp, ".*", state.messages.TerminalFindRegexp, find.options.Regexp).MarginSides(0, 2, 0, 0)
@@ -78,7 +84,7 @@ func (state *State) declareFindBar(session *Session, barWidth float32) (slots fi
 				state.declareFindButton(hitTerminalFindClose, icons.X, state.messages.TerminalFindClose, false)
 			})
 		})
-		if state.deck.PaneMaximized(state.deck.ActiveWorkspace()) {
+		if maximized {
 			state.declareSessionMaximizeButton(session)
 		}
 	})
@@ -110,8 +116,15 @@ func (state *State) drawFindField(d *ui.DrawContext, sessionID uint32) {
 		NativeEditing: focused && value != "",
 		InlineStart:   components.InputGroupSlot{Kind: components.InputGroupSlotIcon, Icon: icons.Search},
 		// An empty addon only reserves the room the declared controls sit in.
-		InlineEnd: components.InputGroupSlot{Kind: components.InputGroupSlotText, Width: terminalFindControlsWidth(terminalFindCountSlotWidth(d.Canvas, session.term.find.count, d.Rect.Width))},
+		InlineEnd: components.InputGroupSlot{Kind: components.InputGroupSlotText, Width: terminalFindControlsWidth(findFieldCountWidth(d.Canvas, session.term))},
 	})
+}
+
+func findFieldCountWidth(canvas *gfx.Canvas, t *terminal) float32 {
+	if t.paintFind.countWidth > 0 {
+		return t.paintFind.countWidth
+	}
+	return terminalFindCountSlotWidth(canvas, t.find.count, 0)
 }
 
 func (state *State) paintFindBarSlots(canvas *gfx.Canvas, session *Session, slots findBarSlots) {
