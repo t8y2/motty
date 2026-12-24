@@ -20,13 +20,14 @@ const maxDiscoveredModels = 2000
 // validation, cancellation and the picker do not depend on a CLI's model names
 // or authentication provider. New CLI integrations add one metadata adapter.
 var modelDiscoveryAdapters = map[string]func(context.Context, command) ([]llm.ModelInfo, error){
-	store.KindCodexCLI:     codexCatalogModels,
-	store.KindClaudeCLI:    claudeModels,
-	store.KindCodeBuddyCLI: codebuddyModels,
-	store.KindOpenCodeCLI:  openCodeCatalogModels,
-	store.KindPiCLI:        modelIDs(piModels),
-	store.KindQoderCLI:     modelIDs(qoderModels),
-	store.KindCursorCLI:    modelIDs(cursorModels),
+	store.KindCodexCLI:       codexCatalogModels,
+	store.KindClaudeCLI:      claudeModels,
+	store.KindCodeBuddyCLI:   codebuddyModels,
+	store.KindOpenCodeCLI:    openCodeCatalogModels,
+	store.KindPiCLI:          modelIDs(piModels),
+	store.KindQoderCLI:       modelIDs(qoderModels),
+	store.KindCursorCLI:      modelIDs(cursorModels),
+	store.KindAntigravityCLI: antigravityModels,
 }
 
 // discoverModels reads the installed CLI's own catalog and user routing. Model
