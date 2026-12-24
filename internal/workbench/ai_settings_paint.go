@@ -61,6 +61,9 @@ var (
 	aiFormKindChoices        = [...]string{store.KindOpenAI, store.KindAnthropic}
 	aiFormAuthChoices        = [...]string{store.AuthStyleAPIKey, store.AuthStyleBearer}
 	aiFormFormatChoices      = [...]string{"", store.APIFormatResponses}
+	aiFormAutoModelsOn       = "on"
+	aiFormAutoModelsOff      = "off"
+	aiFormAutoModelsChoices  = [...]string{aiFormAutoModelsOn, aiFormAutoModelsOff}
 	aiModelFilterChoices     = [...]aiModelFilter{
 		aiModelFilterAll,
 		aiModelFilterEnabled,
@@ -190,6 +193,13 @@ func (state *State) aiFormatLabel(format string) string {
 		return state.messages.AISettings.FormFormatResponses
 	}
 	return state.messages.AISettings.FormFormatChat
+}
+
+func (state *State) aiAutoModelsLabel(value string) string {
+	if value == aiFormAutoModelsOff {
+		return state.messages.AISettings.FormAutoModelsOff
+	}
+	return state.messages.AISettings.FormAutoModelsOn
 }
 
 // applyAIMCPMode stores the shared HTTP access level the choice already wrote.
@@ -634,7 +644,11 @@ func (state *State) paintAIModels(page *settingsPage) {
 				if probeLabel == m.ModelsProbeAll {
 					probeButton.Tooltip(m.ModelsProbeTip)
 				}
-				page.button(hitAISetFetchModels, fetchLabel, aiButtonOutline, false)
+				fetch := page.button(hitAISetFetchModels, fetchLabel, aiButtonOutline, !provider.AutoModels)
+				if !provider.AutoModels {
+					fetch.Tooltip(m.ModelsFetchOffTip)
+				}
+				page.button(hitAISetModelsClear, m.ModelsClearAll, aiButtonOutline, total == 0 || cfg.fetch != nil)
 			})
 		})
 
@@ -809,13 +823,10 @@ func (state *State) paintAIModels(page *settingsPage) {
 							Icon(lucideIcons[iconCheck]).IconOnly().Size(modelActionWidth, modelActionHeight).Tooltip(m.ModelUse)
 					}
 					deleteHint := m.ModelDelete
-					switch {
-					case !model.Manual:
-						deleteHint = m.ModelDeleteManualOnly
-					case isDefault:
+					if isDefault {
 						deleteHint = m.ModelDeleteInUse
 					}
-					deleteDisabled := !model.Manual || isDefault || isProbing
+					deleteDisabled := isDefault || isProbing
 					deleteStyle := aiButtonDanger
 					if deleteDisabled {
 						deleteStyle = aiButtonOutline
@@ -1297,7 +1308,7 @@ func (state *State) declareAIDialogs() {
 		state.declareAICLILogin()
 	case aiDialogProvider:
 		state.declareAIProviderFormDialog()
-	case aiDialogDelete, aiDialogClear, aiDialogCLIConfirm, aiDialogMCPAllowAll, aiDialogAgentAllowAll:
+	case aiDialogDelete, aiDialogClear, aiDialogClearModels, aiDialogCLIConfirm, aiDialogMCPAllowAll, aiDialogAgentAllowAll:
 		title, body, action := state.aiConfirmTexts()
 		state.declareAIConfirm(title, body, action)
 	case aiDialogImport:
@@ -1321,6 +1332,9 @@ func (state *State) aiConfirmTexts() (title, body, action string) {
 		return m.DeleteTitle, fmt.Sprintf(m.DeleteBodyFmt, provider.Name), m.DeleteConfirm
 	case aiDialogClear:
 		return m.ClearTitle, m.ClearBody, m.ClearConfirm
+	case aiDialogClearModels:
+		provider, _ := state.aiProviderByID(cfg.deleteID)
+		return m.ClearModelsTitle, fmt.Sprintf(m.ClearModelsBodyFmt, provider.Name), m.ClearModelsConfirm
 	case aiDialogCLIConfirm:
 		return m.CLIAuthReplaceTitle, m.CLIAuthReplaceBody, m.CLIAuthReplaceConfirm
 	case aiDialogMCPAllowAll:

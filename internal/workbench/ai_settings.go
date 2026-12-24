@@ -45,54 +45,55 @@ import (
 var aiSettingsHits = tree.Feature("ai-settings")
 
 var (
-	hitAISetProviderAdd    = tree.ID(aiSettingsHits, "ai-set-provider-add")
-	hitAISetProviderImport = tree.ID(aiSettingsHits, "ai-set-provider-import")
-	hitAISetImportSource   = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-source")) // preview, per source
-	hitAISetImportChoose   = tree.ID(aiSettingsHits, "ai-set-import-choose")
-	hitAISetImportBack     = tree.ID(aiSettingsHits, "ai-set-import-back")
-	hitAISetImportApply    = tree.ID(aiSettingsHits, "ai-set-import-apply")
-	hitAISetImportClose    = tree.ID(aiSettingsHits, "ai-set-import-close")
-	hitAISetImportList     = tree.ID(aiSettingsHits, "ai-set-import-list")            // scroll state and group hit
-	hitAISetImportRow      = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-row")) // select, per candidate
-	hitAISetFormDismiss    = tree.ID(aiSettingsHits, "ai-set-form-dismiss")
-	hitAISetFormClose      = tree.ID(aiSettingsHits, "ai-set-form-close")
-	hitAISetFormCancel     = tree.ID(aiSettingsHits, "ai-set-form-cancel")
-	hitAISetFormSubmit     = tree.ID(aiSettingsHits, "ai-set-form-submit")
-	hitAISetFormName       = tree.ID(aiSettingsHits, "ai-set-form-name")
-	hitAISetFormPreset     = tree.ID(aiSettingsHits, "ai-set-form-preset")            // the field that opens the picker
-	hitAISetPresetRow      = tree.Sub(aiSettingsHits, tree.Name("ai-set-preset-row")) // choose, per preset
-	hitAISetPresetDismiss  = tree.ID(aiSettingsHits, "ai-set-preset-dismiss")
-	hitAISetFormURL        = tree.ID(aiSettingsHits, "ai-set-form-url")
-	hitAISetFormModelsURL  = tree.ID(aiSettingsHits, "ai-set-form-models-url")
-	hitAISetFormProxy      = tree.ID(aiSettingsHits, "ai-set-form-proxy")
-	hitAISetFormKey        = tree.ID(aiSettingsHits, "ai-set-form-key")
-	hitAISetFormGetKey     = tree.ID(aiSettingsHits, "ai-set-form-get-key")
-	hitAISetFormProxyHelp  = tree.ID(aiSettingsHits, "ai-set-form-proxy-help")
-	hitAISetFormFormatHelp = tree.ID(aiSettingsHits, "ai-set-form-format-help")
-	hitAISetFormCLIPath    = tree.ID(aiSettingsHits, "ai-set-form-cli-path")
-	hitAISetConfirmCancel  = tree.ID(aiSettingsHits, "ai-set-confirm-cancel")
-	hitAISetConfirmAction  = tree.ID(aiSettingsHits, "ai-set-confirm-action")
-	hitAISetFetchModels    = tree.ID(aiSettingsHits, "ai-set-fetch-models")
-	hitAISetModelSearch    = tree.ID(aiSettingsHits, "ai-set-model-search")
-	hitAISetModelInput     = tree.ID(aiSettingsHits, "ai-set-model-input")
-	hitAISetModelAdd       = tree.ID(aiSettingsHits, "ai-set-model-add")
-	hitAISetModelsExpand   = tree.ID(aiSettingsHits, "ai-set-models-expand")
-	hitAISetStepsMinus     = tree.ID(aiSettingsHits, "ai-set-steps-minus")
-	hitAISetStepsValue     = tree.ID(aiSettingsHits, "ai-set-steps-value")
-	hitAISetStepsPlus      = tree.ID(aiSettingsHits, "ai-set-steps-plus")
-	hitAISetRedact         = tree.ID(aiSettingsHits, "ai-set-redact")
-	hitAIInstructions      = tree.ID(aiSettingsHits, "ai-instructions")
-	hitAISaveInstructions  = tree.ID(aiSettingsHits, "ai-save-instructions")
-	hitAISetHistory        = tree.ID(aiSettingsHits, "ai-set-history")
-	hitAISetClearHistory   = tree.ID(aiSettingsHits, "ai-set-clear-history")
-	hitAISetMCPEnabled     = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
-	hitAISetMCPPort        = tree.ID(aiSettingsHits, "ai-set-mcp-port")
-	hitAISetMCPListenHost  = tree.ID(aiSettingsHits, "ai-set-mcp-listen-host")
-	hitAISetMCPCopyEntry   = tree.ID(aiSettingsHits, "ai-set-mcp-copy-entry")
-	hitAISetMCPCopy        = tree.ID(aiSettingsHits, "ai-set-mcp-copy")
-	hitAISetMCPCopyURL     = tree.ID(aiSettingsHits, "ai-set-mcp-copy-url")
-	hitAISetMCPCopyToken   = tree.ID(aiSettingsHits, "ai-set-mcp-copy-token")
-	hitAISetMCPReset       = tree.ID(aiSettingsHits, "ai-set-mcp-reset")
+	hitAISetProviderAdd        = tree.ID(aiSettingsHits, "ai-set-provider-add")
+	hitAISetProviderImport     = tree.ID(aiSettingsHits, "ai-set-provider-import")
+	hitAISetImportSource       = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-source")) // preview, per source
+	hitAISetImportChoose       = tree.ID(aiSettingsHits, "ai-set-import-choose")
+	hitAISetImportBack         = tree.ID(aiSettingsHits, "ai-set-import-back")
+	hitAISetImportApply        = tree.ID(aiSettingsHits, "ai-set-import-apply")
+	hitAISetImportClose        = tree.ID(aiSettingsHits, "ai-set-import-close")
+	hitAISetImportList         = tree.ID(aiSettingsHits, "ai-set-import-list")            // scroll state and group hit
+	hitAISetImportRow          = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-row")) // select, per candidate
+	hitAISetFormDismiss        = tree.ID(aiSettingsHits, "ai-set-form-dismiss")
+	hitAISetFormClose          = tree.ID(aiSettingsHits, "ai-set-form-close")
+	hitAISetFormCancel         = tree.ID(aiSettingsHits, "ai-set-form-cancel")
+	hitAISetFormSubmit         = tree.ID(aiSettingsHits, "ai-set-form-submit")
+	hitAISetFormName           = tree.ID(aiSettingsHits, "ai-set-form-name")
+	hitAISetFormPreset         = tree.ID(aiSettingsHits, "ai-set-form-preset")            // the field that opens the picker
+	hitAISetPresetRow          = tree.Sub(aiSettingsHits, tree.Name("ai-set-preset-row")) // choose, per preset
+	hitAISetPresetDismiss      = tree.ID(aiSettingsHits, "ai-set-preset-dismiss")
+	hitAISetFormURL            = tree.ID(aiSettingsHits, "ai-set-form-url")
+	hitAISetFormModelsURL      = tree.ID(aiSettingsHits, "ai-set-form-models-url")
+	hitAISetFormProxy          = tree.ID(aiSettingsHits, "ai-set-form-proxy")
+	hitAISetFormKey            = tree.ID(aiSettingsHits, "ai-set-form-key")
+	hitAISetFormGetKey         = tree.ID(aiSettingsHits, "ai-set-form-get-key")
+	hitAISetFormProxyHelp      = tree.ID(aiSettingsHits, "ai-set-form-proxy-help")
+	hitAISetFormFormatHelp     = tree.ID(aiSettingsHits, "ai-set-form-format-help")
+	hitAISetFormAutoModelsHelp = tree.ID(aiSettingsHits, "ai-set-form-auto-models-help")
+	hitAISetFormCLIPath        = tree.ID(aiSettingsHits, "ai-set-form-cli-path")
+	hitAISetConfirmCancel      = tree.ID(aiSettingsHits, "ai-set-confirm-cancel")
+	hitAISetConfirmAction      = tree.ID(aiSettingsHits, "ai-set-confirm-action")
+	hitAISetFetchModels        = tree.ID(aiSettingsHits, "ai-set-fetch-models")
+	hitAISetModelSearch        = tree.ID(aiSettingsHits, "ai-set-model-search")
+	hitAISetModelInput         = tree.ID(aiSettingsHits, "ai-set-model-input")
+	hitAISetModelAdd           = tree.ID(aiSettingsHits, "ai-set-model-add")
+	hitAISetModelsExpand       = tree.ID(aiSettingsHits, "ai-set-models-expand")
+	hitAISetStepsMinus         = tree.ID(aiSettingsHits, "ai-set-steps-minus")
+	hitAISetStepsValue         = tree.ID(aiSettingsHits, "ai-set-steps-value")
+	hitAISetStepsPlus          = tree.ID(aiSettingsHits, "ai-set-steps-plus")
+	hitAISetRedact             = tree.ID(aiSettingsHits, "ai-set-redact")
+	hitAIInstructions          = tree.ID(aiSettingsHits, "ai-instructions")
+	hitAISaveInstructions      = tree.ID(aiSettingsHits, "ai-save-instructions")
+	hitAISetHistory            = tree.ID(aiSettingsHits, "ai-set-history")
+	hitAISetClearHistory       = tree.ID(aiSettingsHits, "ai-set-clear-history")
+	hitAISetMCPEnabled         = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
+	hitAISetMCPPort            = tree.ID(aiSettingsHits, "ai-set-mcp-port")
+	hitAISetMCPListenHost      = tree.ID(aiSettingsHits, "ai-set-mcp-listen-host")
+	hitAISetMCPCopyEntry       = tree.ID(aiSettingsHits, "ai-set-mcp-copy-entry")
+	hitAISetMCPCopy            = tree.ID(aiSettingsHits, "ai-set-mcp-copy")
+	hitAISetMCPCopyURL         = tree.ID(aiSettingsHits, "ai-set-mcp-copy-url")
+	hitAISetMCPCopyToken       = tree.ID(aiSettingsHits, "ai-set-mcp-copy-token")
+	hitAISetMCPReset           = tree.ID(aiSettingsHits, "ai-set-mcp-reset")
 )
 
 // Rows of the provider and model lists have a block of identities each.
@@ -111,6 +112,7 @@ var (
 	hitAISetModelUse       = tree.Sub(aiSettingsHits, tree.Name("ai-set-model-use"))
 	hitAISetModelSwitch    = tree.Sub(aiSettingsHits, tree.Name("ai-set-model-switch"))
 	hitAISetModelProbeAll  = tree.ID(aiSettingsHits, "ai-set-model-probe-all")
+	hitAISetModelsClear    = tree.ID(aiSettingsHits, "ai-set-models-clear")
 	hitAISetProbeStart     = tree.ID(aiSettingsHits, "ai-set-probe-start")
 	hitAISetModelProbe     = tree.Sub(aiSettingsHits, tree.Name("ai-set-model-probe"))
 
@@ -136,6 +138,7 @@ const (
 	aiDialogProbe
 	aiDialogModelReasoning
 	aiDialogRouteRule
+	aiDialogClearModels
 )
 
 // aiModelFilter specifies the filtering condition for models of a provider.
@@ -332,8 +335,9 @@ type aiSettingsUI struct {
 	inputBound bool
 	// formKeyShown shows the API key instead of its bullets.
 	formKeyShown bool
-	// formKind, formAuth and formFormat are the forms' choices' bound values.
-	formKind, formAuth, formFormat string
+	// formKind, formAuth, formFormat and formAutoModels are the forms'
+	// choices' bound values.
+	formKind, formAuth, formFormat, formAutoModels string
 }
 
 func (state *State) aiSettingsVisible() bool {
@@ -376,7 +380,7 @@ func (state *State) aiAutoRefreshKey(providerID string) [2]string {
 // or invalidated catalog and only uses credentials that are already available.
 func (state *State) aiAutoFetchModels() {
 	provider, ok := state.aiSelectedProvider()
-	if !ok || !provider.Enabled || state.ai.storeErr != nil ||
+	if !ok || !provider.Enabled || !provider.AutoModels || state.ai.storeErr != nil ||
 		state.ai.cfg.fetch != nil || !provider.ModelsRefreshedAt.IsZero() {
 		return
 	}
@@ -695,6 +699,11 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case id.Scope() == hitAISetModelDelete:
 		row, _ := id.In(hitAISetModelDelete)
 		state.aiDeleteModel(row)
+	case id == hitAISetModelsClear:
+		if provider, ok := state.aiSelectedProvider(); ok {
+			cfg.deleteID = provider.ID
+			cfg.dialog = aiDialogClearModels
+		}
 	case id.Scope() == hitAISetModelUse:
 		index, _ := id.In(hitAISetModelUse)
 		state.aiUseModel(index)
@@ -796,6 +805,14 @@ func (state *State) aiDialogClick(id gfx.ID) {
 			state.aiCloseDialog()
 		case hitAISetConfirmAction:
 			state.aiDeleteProvider(cfg.deleteID)
+			state.aiCloseDialog()
+		}
+	case aiDialogClearModels:
+		switch id {
+		case hitAISetConfirmCancel:
+			state.aiCloseDialog()
+		case hitAISetConfirmAction:
+			state.aiClearModels(cfg.deleteID)
 			state.aiCloseDialog()
 		}
 	case aiDialogClear:
@@ -1256,6 +1273,7 @@ func (state *State) aiOpenProviderForm(id string) {
 	cfg.dialog, cfg.kind, cfg.preset = aiDialogProvider, store.KindOpenAI, aiPresetCustom
 	cfg.presetName = ""
 	cfg.formFocus = aiFormFocusNone
+	cfg.formAutoModels = aiFormAutoModelsOn
 	cfg.name.Restrict(printableLine, 64)
 	// The importer accepts a base URL up to MaxURLRunes; the editor must not
 	// silently shorten such a provider when it is opened for an unrelated edit.
@@ -1275,6 +1293,9 @@ func (state *State) aiOpenProviderForm(id string) {
 	cfg.editID, cfg.kind, cfg.hadKey = provider.ID, provider.Kind, provider.HasKey
 	cfg.proxyHadPassword = provider.HasProxyPassword
 	cfg.authStyle, cfg.apiFormat = provider.AuthStyle, provider.APIFormat
+	if !provider.AutoModels {
+		cfg.formAutoModels = aiFormAutoModelsOff
+	}
 	cfg.name.Insert(provider.Name)
 	cfg.baseURL.Insert(provider.BaseURL)
 	cfg.modelsURL.Insert(provider.ModelsURL)
@@ -1388,6 +1409,9 @@ func (state *State) aiSubmitProvider() {
 	} else {
 		provider.APIFormat = cfg.apiFormat
 	}
+	if !cliProvider {
+		provider.AutoModels = cfg.formAutoModels != aiFormAutoModelsOff
+	}
 	connectionChanged := false
 	resetAuth := false
 	old, editing := store.Provider{}, false
@@ -1439,6 +1463,11 @@ func (state *State) aiSubmitProvider() {
 			err = errors.New(state.messages.VaultUnavailable)
 		default:
 			err = state.secrets.vault.ApplyWithCommit(changes, commit)
+		}
+		if err == nil && !cliProvider {
+			// SaveProvider keeps auto_models for every caller, so the form's
+			// choice is stored through the setter that owns the column.
+			err = db.SetProviderAutoModels(provider.ID, provider.AutoModels)
 		}
 	}
 	if err != nil {
@@ -1736,24 +1765,67 @@ func (state *State) aiUseModel(row int) {
 	state.aiWrote()
 }
 
-// aiDeleteModel removes a manually added model that is not in use.
+// aiDeleteModel removes one model row, whether it was added by hand or found
+// by discovery. The model in use keeps its row, and a probing model cannot be
+// removed mid-flight.
 func (state *State) aiDeleteModel(row int) {
 	provider, model, ok := state.aiModelOnRow(row)
-	if !ok || !model.Manual || state.aiIsDefault(provider.ID, model.Name) || state.aiIsProbing(provider.ID, model.Name) {
+	if !ok || state.aiIsDefault(provider.ID, model.Name) || state.aiIsProbing(provider.ID, model.Name) {
 		return
 	}
 	db, err := state.aiStore()
 	if err == nil {
-		err = db.DeleteManualModel(provider.ID, model.Name)
+		err = db.DeleteModel(provider.ID, model.Name)
 	}
 	if err != nil {
 		state.ai.cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
 		return
 	}
+	if model.Discovered && state.ai.cfg.fetched && state.ai.cfg.fetchCount > 0 {
+		// The summary line counts the models the last fetch found; a
+		// discovered row the user removed is no longer part of that count.
+		state.ai.cfg.fetchCount--
+		if state.ai.cfg.fetchCount == 0 {
+			state.ai.cfg.fetched, state.ai.cfg.fetchErr, state.ai.cfg.fetchUnsupported = false, "", false
+		}
+	}
 	delete(state.ai.cfg.probeResults[provider.ID], model.Name)
 	if state.ai.cfg.probeErrModel == model.Name {
 		state.ai.cfg.probeErrModel = ""
 	}
+	state.aiWrote()
+}
+
+// aiClearModels empties one provider's model list after the confirmation:
+// every row goes, the probe results with them, and a fetch or probe in
+// flight is abandoned because its catalog or results would refill the list.
+func (state *State) aiClearModels(providerID string) {
+	cfg := &state.ai.cfg
+	provider, ok := state.aiProviderByID(providerID)
+	if !ok {
+		return
+	}
+	db, err := state.aiStore()
+	if err == nil {
+		_, err = db.ClearModels(providerID)
+	}
+	if err != nil {
+		cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
+		return
+	}
+	if cfg.fetch != nil && cfg.fetch.providerID == providerID {
+		state.cancelAIFetch()
+	}
+	if cfg.probeCancel != nil && cfg.probingProvider == providerID {
+		state.aiCancelProbe()
+		cfg.probeSeq++ // fence off results of probes already in flight
+	}
+	// The fetch summary described a list that no longer exists.
+	cfg.fetched, cfg.fetchCount = false, 0
+	cfg.fetchErr, cfg.fetchUnsupported = "", false
+	delete(cfg.probeResults, providerID)
+	cfg.probeErrModel = ""
+	aiAutoRefreshAttempted.Delete(state.aiAutoRefreshKey(providerID))
 	state.aiWrote()
 }
 
@@ -1864,7 +1936,8 @@ func (state *State) aiModelList(providerID string) []store.Model {
 }
 
 // aiFetchModels asks the selected provider which models it offers, off the
-// window thread. A second press while it runs cancels it.
+// window thread. A second press while it runs cancels it. A provider with
+// discovery off keeps whatever list it holds, so the button stays out.
 func (state *State) aiFetchModels() {
 	cfg := &state.ai.cfg
 	if cfg.fetch != nil {
@@ -1872,7 +1945,7 @@ func (state *State) aiFetchModels() {
 		return
 	}
 	provider, ok := state.aiSelectedProvider()
-	if !ok {
+	if !ok || !provider.AutoModels {
 		return
 	}
 	provider, ready := state.aiKeyedProvider(provider, state.aiFetchModels)

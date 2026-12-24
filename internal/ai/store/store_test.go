@@ -27,6 +27,116 @@ func openTemp(t testing.TB) (*Store, string) {
 	return s, path
 }
 
+// TestProviderAutoModels covers the discovery switch end to end: new
+// providers start with discovery on, the setter persists, a later SaveProvider
+// keeps the user's choice, and a database from before version 16 upgrades
+// with discovery on.
+func TestProviderAutoModels(t *testing.T) {
+	s, _ := openTemp(t)
+	if err := s.SaveProvider(Provider{ID: "p", Name: "P", Kind: KindOpenAI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	providers, err := s.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(providers) != 1 || !providers[0].AutoModels {
+		t.Fatalf("a new provider should discover models: %+v, %v", providers, err)
+	}
+	if err := s.SetProviderAutoModels("p", false); err != nil {
+		t.Fatal(err)
+	}
+	// A plain save from a stale record must not flip the choice back on.
+	if err := s.SaveProvider(Provider{ID: "p", Name: "P", Kind: KindOpenAI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	providers, err = s.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if providers[0].AutoModels {
+		t.Fatal("SaveProvider must keep auto_models off")
+	}
+	if err := s.SetProviderAutoModels("missing", true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown provider = %v, want ErrNotFound", err)
+	}
+	s.Close()
+
+	// A pre-version-16 database has no auto_models column; opening it must
+	// migrate with discovery on, the historical behavior.
+	old := filepath.Join(t.TempDir(), "v15.db")
+	db, err := sql.Open("sqlite", old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(strings.Join(migrations[:15], "\n") + `
+		INSERT INTO providers(id,name,kind,base_url,api_key,enabled) VALUES('old','Old','openai','https://x','',1);
+		PRAGMA user_version=15;`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	migrated, err := Open(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+	providers, err = migrated.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(providers) != 1 || !providers[0].AutoModels {
+		t.Fatalf("a migrated provider should discover models: %+v, %v", providers, err)
+	}
+}
+
+// TestDeleteModelAndClearModels covers the relaxed per-row delete and the
+// clear-all: discovered and manual rows both delete one by one, and clearing
+// empties the catalog and forgets the provider's selection.
+func TestDeleteModelAndClearModels(t *testing.T) {
+	s, _ := openTemp(t)
+	if err := s.SaveProvider(Provider{ID: "p", Name: "P", Kind: KindOpenAI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	models := []Model{
+		{ProviderID: "p", Name: "found", Enabled: true, Discovered: true},
+		{ProviderID: "p", Name: "hand", Enabled: true, Manual: true},
+	}
+	if err := s.SaveModels("p", models); err != nil {
+		t.Fatal(err)
+	}
+	// A discovered row deletes like a manual one.
+	if err := s.DeleteModel("p", "found"); err != nil {
+		t.Fatalf("delete discovered: %v", err)
+	}
+	if err := s.DeleteModel("p", "found"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second delete = %v, want ErrNotFound", err)
+	}
+	if err := s.SetProviderModel("p", "hand"); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := s.ClearModels("p")
+	if err != nil || removed != 1 {
+		t.Fatalf("clear = %d, %v; want 1 row", removed, err)
+	}
+	list, err := s.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 0 {
+		t.Fatalf("models after clear = %+v", list)
+	}
+	providers, err := s.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if providers[0].ModelsRefreshedAt != (time.Time{}) {
+		t.Fatalf("clearing must not touch refresh time: %+v", providers[0])
+	}
+	if _, name, ok, err := s.DefaultModel(); err != nil || ok && name != "" {
+		t.Fatalf("selection survived clear: %q %v %v", name, ok, err)
+	}
+}
+
 // TestProviderModelSelectionsMigration preserves the old default and remembers
 // selections independently after the active provider changes.
 func TestProviderModelSelectionsMigration(t *testing.T) {
@@ -145,6 +255,10 @@ func TestProvidersModelsSettings(t *testing.T) {
 	if err := s.SaveProvider(p); err != nil {
 		t.Fatal(err)
 	}
+	// Catalog discovery starts on for a new provider, so the record read
+	// back carries auto_models even though the save was built from a zero
+	// value; from here on the struct tracks what the row holds.
+	p.AutoModels = true
 	p.Name = "A2"
 	p.Enabled = false
 	p.ModelsURL = "https://models.example.com/v1"
