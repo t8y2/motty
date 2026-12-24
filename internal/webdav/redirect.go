@@ -13,7 +13,9 @@ import (
 	"motty/internal/cloudsync"
 )
 
-var errDownloadVersion = errors.New("webdav: the redirected download has no WebDAV file version; in AList or OpenList, select the native proxy WebDAV policy")
+// ErrDownloadVersion means a cross-origin download redirect gave no WebDAV
+// version to make the next upload conditional on.
+var ErrDownloadVersion = errors.New("webdav: the redirected download has no WebDAV file version; in AList or OpenList, select the native proxy WebDAV policy")
 
 func (client *Client) download(ctx context.Context, metadataTag string) (*http.Response, string, error) {
 	downloadHTTP := *client.http
@@ -39,7 +41,7 @@ func (client *Client) download(ctx context.Context, metadataTag string) (*http.R
 		}
 		if !sameOrigin(request.URL, via[0].URL) {
 			if tag == "" {
-				return errDownloadVersion
+				return ErrDownloadVersion
 			}
 			external = true
 		}
@@ -84,7 +86,7 @@ func (client *Client) fileETag(ctx context.Context) (string, error) {
 	case http.StatusNotFound:
 		return "", ErrNotFound
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect, http.StatusMethodNotAllowed, http.StatusNotImplemented:
-		return "", fmt.Errorf("%w (%s)", errDownloadVersion, response.Status)
+		return "", fmt.Errorf("%w (%s)", ErrDownloadVersion, response.Status)
 	default:
 		return "", fmt.Errorf("webdav: the file properties request answered %s", response.Status)
 	}
@@ -135,5 +137,5 @@ func (client *Client) fileETag(ctx context.Context) (string, error) {
 			}
 		}
 	}
-	return "", errDownloadVersion
+	return "", ErrDownloadVersion
 }

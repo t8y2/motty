@@ -38,6 +38,8 @@ route), or plain SSH on port 22, asks the SSH questions first, and opens
 ## In the tab
 
 - Fit-to-window or 100% scaling; at 100% a larger picture pans with the pointer.
+- The bar's eye button (or the tab menu's "Show the picture alone") hides the bar
+  and status line to give the room to the picture; the tab menu brings them back.
 - The bar's **Displays** menu chooses which part of the remote desktop the picture
   shows: a server that describes its screens is listed screen by screen, and only
   the chosen one is shown and requested (a macOS Screen Sharing server is asked
@@ -52,11 +54,14 @@ route), or plain SSH on port 22, asks the SSH questions first, and opens
 
 ## Read-only mode
 
-Turn on **Read-only mode** in the VNC host editor to view a remote desktop without
-sending keyboard, pointer, clipboard or dropped-file input. Motty's own shortcuts
-stay active, the picture keeps updating, and the status line shows "Read-only".
-Clipboard sharing is off while the mode is on; the host's saved clipboard
-preference returns when you turn it off.
+Turn on **Read-only mode** in the VNC host editor, or switch it in the running
+session from the bar's **Read-only** button or the tab menu's checkbox, to view a
+remote desktop without sending keyboard, pointer, clipboard or dropped-file
+input. Turning it on releases keys still held on the remote, stops the assistant
+and turns clipboard sharing off without changing the host's saved clipboard
+preference; turning it off restores that preference and gives the keyboard back.
+Motty's own shortcuts stay active, the picture keeps updating, and the status
+line shows "Read-only". The choice is saved with the host.
 
 ## Clipboard
 
