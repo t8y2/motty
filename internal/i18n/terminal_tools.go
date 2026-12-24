@@ -1650,6 +1650,7 @@ type ToolsMessages struct {
 	LoginFailedFmt                    string
 
 	// The file list's configurable columns and default download destination.
+	FilesDisplaySettings                 string
 	FilesColumns                         string
 	FilesColumnsDescription              string
 	FilesColumnsEnabledFmt               string

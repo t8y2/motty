@@ -117,26 +117,27 @@ type sftpFolder struct {
 	// keys are on and the multi-selection. selected/anchor/row.selected stay
 	// the model the actions read; they are seeded into the List and mirrored
 	// back out of it.
-	list             ui.ListState
-	selection        ui.Selection
-	listRowsScope    gfx.Scope      // the identity scope of its row elements, for events
-	listNeedsSeed    bool           // the model's selection changed without the List
-	listPendingFirst int            // a row the List should put at its top next paint, or -1
-	listHeight       float32        // the list's height in the last paint
-	crumbBoxes       []sftpCrumbBox // ancestor breadcrumb boxes in the last paint
-	listScroll       *ui.ScrollState
-	listReady        bool
-	pathField        sftpPathField
-	filterEditor     text.Editor
-	filterInput      app.TextInput
-	filterUI         ui.Field
-	filterUIBound    bool
-	filterReady      bool
-	filterOpen       bool
-	showHidden       bool
-	pathEditing      bool
-	headerMenuOpen   bool
-	uploadMenu       bool
+	list                ui.ListState
+	selection           ui.Selection
+	listRowsScope       gfx.Scope      // the identity scope of its row elements, for events
+	listNeedsSeed       bool           // the model's selection changed without the List
+	listPendingFirst    int            // a row the List should put at its top next paint, or -1
+	listHeight          float32        // the list's height in the last paint
+	crumbBoxes          []sftpCrumbBox // ancestor breadcrumb boxes in the last paint
+	listScroll          *ui.ScrollState
+	listReady           bool
+	pathField           sftpPathField
+	filterEditor        text.Editor
+	filterInput         app.TextInput
+	filterUI            ui.Field
+	filterUIBound       bool
+	filterReady         bool
+	filterOpen          bool
+	showHidden          bool
+	pathEditing         bool
+	headerMenuOpen      bool
+	displaySettingsOpen bool
+	uploadMenu          bool
 	// menuWindow is the window view a docked panel's More menu is declared
 	// through: the page owns the menu, but its rows and actions are the
 	// window's. Made when the menu first opens.
@@ -943,6 +944,7 @@ func (state *State) clickSFTP(id gfx.ID) {
 		return
 	}
 	if id == hitSFTPHeaderMore || id == hitSFTPUploadMenu {
+		folder.displaySettingsOpen = false
 		folder.uploadMenu = id == hitSFTPUploadMenu
 		folder.headerMenuOpen = true
 		return
@@ -4565,6 +4567,10 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	}
 	switch event.Key {
 	case gfx.KeyEscape:
+		if folder := view.active(); folder.displaySettingsOpen {
+			folder.displaySettingsOpen = false
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
 		if folder := view.active(); folder.filterOpen && event.Target == hitSFTPFilter {
 			// Escape leaves the filter, not the file panel: the first press drops
 			// the query, the next closes the row, as a find bar does.

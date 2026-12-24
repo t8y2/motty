@@ -167,6 +167,11 @@ func (state *State) clickSFTPFilter(view *sftpView, id gfx.ID) bool {
 		state.rememberSFTPShowHidden(view.local, folder.showHidden)
 		state.applySFTPFilter(view, folder, false)
 		return true
+	case hitSFTPDisplaySettings:
+		folder.headerMenuOpen = false
+		view.bookmarksOpen = false
+		folder.displaySettingsOpen = !folder.displaySettingsOpen
+		return true
 	case hitSFTPSearchToggle:
 		state.toggleSFTPSearch(view)
 		return true
