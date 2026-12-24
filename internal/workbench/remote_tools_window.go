@@ -14,6 +14,11 @@ import (
 	"github.com/vivaui/viva/ui/desktop"
 )
 
+var (
+	hitRemoteToolsDetachedChip = tree.ID(remoteToolsHits, "detached-chip")
+	hitRemoteToolsTitlebarDock = tree.ID(remoteToolsHits, "titlebar-dock")
+)
+
 // A tool window reuses the remote-tools and form presenters in an isolated
 // presentation state. It never starts a second workbench, config store or SSH
 // connection; only the source workbench owns the borrowed session.
@@ -26,11 +31,16 @@ type remoteToolsWindow struct {
 	ui         State
 	window     *app.ContentWindow
 	// invalidate asks the window for a frame: window.Invalidate, replaced in
-	// tests, where a window has no loop to wake.
-	invalidate func()
-	ctx        context.Context
-	cancel     context.CancelFunc
-	closed     bool
+	// tests, where a window has no loop to wake, or owner.invalidateWindow when
+	// hosted inside a main-window tab.
+	invalidate  func()
+	ctx         context.Context
+	cancel      context.CancelFunc
+	closed      bool
+	docking     bool
+	inMainPanel bool
+	windowGen   uint64
+	chipDrag    detachedChipDrag
 
 	// The window's page and the stable callbacks it declares. The callbacks are
 	// made once, not in each paint.
@@ -42,6 +52,72 @@ type remoteToolsWindow struct {
 	refreshDraw     func(*ui.DrawContext)
 	autoDraw        func(*ui.DrawContext)
 	footerFlow      remoteToolsButtonFlow
+}
+
+func remoteToolModule(mode remoteToolsMode) detachableModule {
+	if mode == remoteModeProcesses {
+		return moduleProcesses
+	}
+	return moduleContainers
+}
+
+func (w *remoteToolsWindow) module() detachableModule {
+	return remoteToolModule(w.mode)
+}
+
+func (w *remoteToolsWindow) sidePanel() sidePanel {
+	return remotePanelForMode(w.mode)
+}
+
+func (w *remoteToolsWindow) subtitle() string {
+	sub := w.session.Title
+	if w.session.Address != "" && w.session.Address != w.session.Title {
+		if sub != "" {
+			sub += " · " + w.session.Address
+		} else {
+			sub = w.session.Address
+		}
+	}
+	return sub
+}
+
+func (w *remoteToolsWindow) openStandaloneWindow(drop *gfx.Point) error {
+	if w == nil || w.closed || w.owner == nil || w.owner.options.OpenContentWindow == nil {
+		return errors.New("content windows unavailable")
+	}
+	w.windowGen++
+	width, height, origin := w.owner.detachedWindowBounds(w.module(), drop)
+	window, err := w.owner.options.OpenContentWindow(w.configWithBounds(width, height, origin), nil)
+	if err != nil {
+		return err
+	}
+	w.window, w.invalidate = window, window.Invalidate
+	if w.closed || window.Closed() {
+		w.close()
+		return nil
+	}
+	window.Show()
+	window.Invalidate()
+	return nil
+}
+
+func (state *State) toggleVisibleDockedRemoteTool(session *Session, mode remoteToolsMode) bool {
+	if state == nil || session == nil || session.conn == nil || state.activeSection != sectionTerminal {
+		return false
+	}
+	if w := state.activeDockedRemoteTool(mode); w != nil && w.connection == session.conn {
+		// If a narrow viewport temporarily hid this panel behind another drawer,
+		// clicking its toolbar button promotes it to the visible drawer instead
+		// of disposing a running tool instance the user cannot see.
+		if !state.remoteToolPanelVisibleInMain(w, state.viewport) {
+			state.preferredDrawerPanel = w.sidePanel()
+			state.invalidateWindow()
+			return true
+		}
+		w.dispose()
+		return true
+	}
+	return false
 }
 
 func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, switchTab bool) {
@@ -56,6 +132,22 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 		for _, window := range owner.remoteWindows {
 			if !window.closed && window.connection == session.conn && window.mode == mode {
 				window.bind(state, session)
+				if window.inMainPanel {
+					if switchTab && mode == remoteModeContainers && window.ui.remote.tab != tab {
+						window.ui.remote.tab = tab
+						window.ui.remote.selected = ""
+						clear(window.ui.remote.checkedKeys)
+						window.ui.remote.rows = nil
+						window.ui.remote.resetScroll = true
+						window.ui.remote.collectedAt = time.Time{}
+						window.ui.remote.stale = false
+					}
+					state.activateWorkspaceForConnection(window.connection)
+					state.reconcileWorkspacePanels(state.viewport, window.sidePanel())
+					state.setActiveSection(sectionTerminal)
+					window.ui.refreshRemoteTools()
+					return
+				}
 				if switchTab && mode == remoteModeContainers {
 					window.ui.remote.tab = tab
 				}
@@ -65,7 +157,9 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 				window.ui.remote.resetScroll = true
 				window.ui.remote.collectedAt = time.Time{}
 				window.ui.remote.stale = false
-				window.window.Show()
+				if window.window != nil {
+					window.window.Show()
+				}
 				// The window is a snapshot of a remote host, and a container or
 				// process may have changed since it was read. Bringing the tools
 				// back is a deliberate "show me now", so read the tab again rather
@@ -87,15 +181,19 @@ func (state *State) openRemoteToolsWindowTab(session *Session, tab remoteTab, sw
 		columnWidths:    &w.owner.remoteColumnWidths,
 		shellCustomLast: state.remote.shellCustomLast,
 	}
-	window, err := state.options.OpenContentWindow(w.config(), nil)
-	if err != nil {
+	hostInMain := !state.terminalOnly && state.moduleWindowMode(w.module()) == moduleModeMain
+	if hostInMain {
+		state.remoteWindows = append(state.remoteWindows, w)
+		state.openRemoteToolInMainPanel(w)
+		w.ui.refreshRemoteTools()
+		return
+	}
+	if err := w.openStandaloneWindow(nil); err != nil {
 		w.dispose()
 		state.fileNotices.show(w.windowTitle(), err.Error(), components.ToastError)
 		return
 	}
-	w.window, w.invalidate = window, window.Invalidate
-	if w.closed || window.Closed() {
-		w.close()
+	if w.closed {
 		return
 	}
 	state.remoteWindows = append(state.remoteWindows, w)
@@ -114,17 +212,40 @@ func (w *remoteToolsWindow) windowTitle() string {
 // config is the window's app.Config: the page's own routing, over the window's
 // real handlers for text selection, scrolling and the source's shortcuts.
 func (w *remoteToolsWindow) config() app.Config {
+	width, height, origin := w.owner.detachedWindowBounds(w.module(), nil)
+	return w.configWithBounds(width, height, origin)
+}
+
+func (w *remoteToolsWindow) configWithBounds(width, height int, origin *gfx.Point) app.Config {
+	mod := w.module()
+	gen := w.windowGen
+	title := w.windowTitle()
+	if sub := w.subtitle(); sub != "" {
+		title += " · " + sub
+	}
 	base := app.Config{
-		Title: w.windowTitle() + " · " + w.session.Title + " · " + w.session.Address,
-		Icon:  w.owner.WindowIcon(), Width: 1240, Height: 800, Tree: &tree,
+		Title: title,
+		Icon:  w.owner.WindowIcon(), Width: width, Height: height, Origin: origin, Tree: &tree,
 		WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight,
 		WindowControls: w.ui.WindowControlsStyle,
 		MinWidth:       remoteToolsMinWidth, MinHeight: remoteToolsMinHeight,
 		ClearColor: app.Color{Red: float64(w.ui.pal.workspace.Red), Green: float64(w.ui.pal.workspace.Green), Blue: float64(w.ui.pal.workspace.Blue), Alpha: 1},
-		Paint:      w.paint, OnKey: w.key, OnPointer: w.pointer, OnClosed: w.dispose,
+		Paint:      w.paint, OnKey: w.key, OnPointer: w.pointer,
+		OnClosed: func() {
+			if w.docking || w.inMainPanel || w.windowGen != gen {
+				return
+			}
+			w.chipDrag.cancel()
+			w.dispose()
+		},
+		OnFrameChange: func(frame gfx.Rect) {
+			if w.owner != nil && !w.inMainPanel && w.windowGen == gen {
+				w.owner.rememberModuleWindowFrame(mod, frame)
+			}
+		},
 		OnShortcut: w.shortcut, TextInput: w.textInput,
 		OnMinimize: func(minimized bool) {
-			if minimized || w.closed || w.ui.remote.loading {
+			if minimized || w.closed || w.inMainPanel || w.windowGen != gen || w.ui.remote.loading {
 				return
 			}
 			// A restored window is looked at again, like a reopened one. Its
@@ -143,14 +264,67 @@ func (w *remoteToolsWindow) config() app.Config {
 	// page must not have this handler as its fallback, or a wheel no area under
 	// the pointer uses would come back here from Page.Wheel forever.
 	config.OnScroll = w.scroll
+	pagePointer := config.OnPointer
+	config.OnPointer = func(event gfx.PointerEvent) gfx.EventResult {
+		if w.closed || w.owner == nil {
+			return gfx.EventResult{Handled: true}
+		}
+		if !w.owner.terminalOnly {
+			if res, handled := w.chipDrag.handlePointer(w.owner, event, hitRemoteToolsDetachedChip, mod,
+				w.windowTitle(), w.subtitle(),
+				func(_ *State, edge *components.DockEdge) {
+					w.owner.dockRemoteToolToPanel(w, edge)
+				}); handled {
+				return res
+			}
+		}
+		if pagePointer != nil {
+			return pagePointer(event)
+		}
+		return w.pointer(event)
+	}
+	pageKey := config.OnKey
+	config.OnKey = func(event gfx.KeyEvent) gfx.EventResult {
+		if !event.Release && event.Key == gfx.KeyEscape && w.chipDrag.pressed {
+			w.chipDrag.cancel()
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		if pageKey != nil {
+			return pageKey(event)
+		}
+		return w.key(event)
+	}
 	return config
 }
 
 func (w *remoteToolsWindow) bind(owner *State, source *Session) {
 	if w.owner != owner {
-		w.owner.remoteWindows = slices.DeleteFunc(w.owner.remoteWindows, func(other *remoteToolsWindow) bool { return other == w })
+		oldOwner := w.owner
+		wasInMainPanel := w.inMainPanel
+		if oldOwner != nil {
+			oldOwner.remoteWindows = slices.DeleteFunc(oldOwner.remoteWindows, func(other *remoteToolsWindow) bool { return other == w })
+			if wasInMainPanel {
+				oldOwner.panelDockChanged()
+				oldOwner.invalidateWindow()
+			}
+		}
 		owner.remoteWindows = append(owner.remoteWindows, w)
 		w.owner = owner
+		if wasInMainPanel {
+			if owner.terminalOnly {
+				// Terminal-only windows do not host docked workspace panels;
+				// detach into a standalone window if possible, otherwise close.
+				w.inMainPanel = false
+				if err := w.openStandaloneWindow(nil); err != nil {
+					w.dispose()
+					return
+				}
+			} else {
+				w.invalidate = owner.invalidateWindow
+				owner.panelDockChanged()
+				owner.invalidateWindow()
+			}
+		}
 	}
 	w.session.HostID, w.session.host = source.HostID, source.host
 	w.session.Title, w.session.Address = source.Title, source.Address
@@ -196,10 +370,13 @@ func (w *remoteToolsWindow) source() (*State, *Session, bool) {
 }
 
 func (w *remoteToolsWindow) dispose() {
+	w.chipDrag.cancel()
 	if w.closed {
 		return
 	}
 	w.closed, w.ui.closed = true, true
+	wasInMainPanel := w.inMainPanel
+	w.inMainPanel = false
 	w.ui.sudoSFTP = sudoSFTPDialog{}
 	w.ui.modal = modalNone
 	w.ui.remote.auto.enabled, w.ui.remote.auto.open = false, false
@@ -214,7 +391,22 @@ func (w *remoteToolsWindow) dispose() {
 	w.ui.closeRemoteImageHistory()
 	w.cancel()
 	w.session.sudoCommands, w.session.sudoPassword = false, ""
-	w.owner.remoteWindows = slices.DeleteFunc(w.owner.remoteWindows, func(other *remoteToolsWindow) bool { return other == w })
+	if w.owner != nil {
+		panel := w.sidePanel()
+		if wasInMainPanel {
+			if w.owner.panelDockDrag.pressed && w.owner.panelDockDrag.panel == panel {
+				w.owner.cancelPanelDockDrag()
+			}
+			if w.owner.panelDockMenu.open && w.owner.panelDockMenu.panel == panel {
+				w.owner.panelDockMenu.open = false
+			}
+		}
+		w.owner.remoteWindows = slices.DeleteFunc(w.owner.remoteWindows, func(other *remoteToolsWindow) bool { return other == w })
+		if wasInMainPanel && !w.owner.closed {
+			w.owner.panelDockChanged()
+		}
+		w.owner.invalidateWindow()
+	}
 }
 
 func (w *remoteToolsWindow) close() {
@@ -246,7 +438,9 @@ func (state *State) syncRemoteToolsWindows() {
 
 func (state *State) invalidateRemoteToolsWindows() {
 	for _, w := range state.remoteWindows {
-		w.window.Invalidate()
+		if w.window != nil && !w.inMainPanel {
+			w.window.Invalidate()
+		}
 	}
 }
 
@@ -472,6 +666,9 @@ func (w *remoteToolsWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		}
 	}
 	if event.Key == gfx.KeyEscape && !event.Repeat {
+		if w.inMainPanel {
+			return gfx.EventResult{}
+		}
 		w.close()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
@@ -565,6 +762,9 @@ func (w *remoteToolsWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 // textInput answers for a form or sudo field before the page has declared it,
 // since the platform may ask for an editor as soon as the dialog opens.
 func (w *remoteToolsWindow) textInput(context app.TextInputContext) *app.TextInput {
+	if context.ID == w.ui.remoteSearchID() && w.ui.remoteToolsVisible() {
+		return w.ui.RemoteToolsInput(context)
+	}
 	if w.ui.modal == modalSudoSFTP && context.ID == hitSudoSFTPPassword {
 		return &app.TextInput{Editor: &w.ui.sudoSFTP.password}
 	}

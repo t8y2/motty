@@ -849,6 +849,11 @@ func (state *State) clickSFTP(id gfx.ID) {
 			}
 		}
 		if state.filesPanelShown() {
+			if state.workspacePanelHiddenByDrawer(sidePanelFiles, state.viewport) {
+				state.preferredDrawerPanel = sidePanelFiles
+				state.invalidateWindow()
+				return
+			}
 			state.hideFilesPanel(session)
 			return
 		}

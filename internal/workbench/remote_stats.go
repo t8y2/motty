@@ -82,6 +82,11 @@ func (state *State) clickRemoteStats(id gfx.ID) bool {
 		return true
 	}
 	if state.monitorShown(state.deck.ActiveWorkspace()) {
+		if state.workspacePanelHiddenByDrawer(sidePanelMonitor, state.viewport) {
+			state.preferredDrawerPanel = sidePanelMonitor
+			state.invalidateWindow()
+			return true
+		}
 		state.closeMonitor()
 	} else {
 		state.showMonitor()

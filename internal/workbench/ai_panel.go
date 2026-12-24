@@ -840,6 +840,25 @@ func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
 			state.closeMonitor()
 		}
 	}
+	// Track which panel won the single narrow-viewport drawer slot without
+	// disposing live remote tool instances or cancelling in-flight actions.
+	// Only claim preference when the panel actually overflows into a drawer;
+	// passive resizes (keep == 0) clear stale preferences once the viewport can
+	// dock panels normally so shrinking later uses the deterministic fallback
+	// order (Monitor > Files > Processes > Containers).
+	plan := state.workspaceDockPlan(workspace, size)
+	switch keep {
+	case sidePanelMonitor, sidePanelFiles, sidePanelProcesses, sidePanelContainers:
+		if state.workspaceDrawerCandidate(keep, workspace, plan) {
+			state.preferredDrawerPanel = keep
+		} else if state.preferredDrawerPanel == keep {
+			state.preferredDrawerPanel = 0
+		}
+	case 0:
+		if pref := state.preferredDrawerPanel; pref != 0 && !state.workspaceDrawerCandidate(pref, workspace, plan) {
+			state.preferredDrawerPanel = 0
+		}
+	}
 }
 
 // toggleAIPanel is the window-bar button, the shortcut and the palette entry:
