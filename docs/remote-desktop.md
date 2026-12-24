@@ -87,7 +87,9 @@ type Session interface {
 * Fit-to-window and 100% scaling; at 100% one picture pixel is shown on one
   device pixel, as the server's own screen shows it, and a picture larger than
   the pane pans with the pointer so that the remote pixel under the pointer stays
-  under it.
+  under it. The bar's eye button (and the tab menu's checkbox) hides the bar and
+  status line at once, as the host editor's "the picture alone" switch does, and
+  the tab menu's checkbox brings them back while they are hidden.
 * **Fullscreen** in the desktop toolbar or tab menu, or `Ctrl+Alt+Enter`, uses
   Viva's native fullscreen window and gives the whole monitor to the selected
   desktop, hiding other panes, tabs and side panels without changing their saved
@@ -211,12 +213,15 @@ and return it from `openDesktopSession`. The host editor's VNC rows
 
 ## VNC specifics
 
-* **Read-only mode**: the VNC host editor's **Read-only mode** switch opens the
-  session without sending keyboard, pointer, clipboard or dropped-file input.
-  The picture keeps updating and Motty's own shortcuts stay active, while the
-  status line shows "Read-only" and the input controls are hidden or disabled.
-  Clipboard sharing is forced off for the session without changing the host's
-  saved clipboard preference.
+* **Read-only mode**: the VNC host editor's **Read-only mode** switch, the bar's
+  **Read-only** button and the tab menu's checkbox turn the mode on or off in
+  the running session. It sends no keyboard, pointer, clipboard or dropped-file
+  input. Turning it on releases keys still held on the remote, stops the
+  assistant and forces clipboard sharing off without changing the host's saved
+  clipboard preference; turning it off restores that preference and gives the
+  keyboard back. The picture keeps updating and Motty's own shortcuts stay
+  active, while the status line shows "Read-only" and the input controls are
+  hidden or disabled. The choice is saved with the host.
 
 Spoken: RFB 3.3/3.7/3.8, including negotiating RealVNC's 5.0 banner down to 3.8;
 security None, VNC Authentication, and RealVNC RA2 (type 5); a 32-bit true

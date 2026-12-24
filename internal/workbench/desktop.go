@@ -46,6 +46,8 @@ var (
 	hitDesktopDisplay    = tree.ID(desktopHits, "display")
 	hitDesktopResolution = tree.ID(desktopHits, "resolution")
 	hitDesktopAIStop     = tree.ID(desktopHits, "ai-stop")
+	hitDesktopReadOnly   = tree.ID(desktopHits, "read-only")
+	hitDesktopHideBars   = tree.ID(desktopHits, "hide-bars")
 )
 
 const (
@@ -1749,6 +1751,12 @@ func (state *State) clickDesktop(id gfx.ID) bool {
 		state.toggleCapture(view)
 	case hitDesktopClipboard:
 		state.toggleDesktopClipboard(session)
+	case hitDesktopReadOnly:
+		if !view.ended && session.host.Protocol == protocolVNC {
+			state.setDesktopReadOnly(session, !view.readOnly)
+		}
+	case hitDesktopHideBars:
+		state.setDesktopChromeless(session, true)
 	case hitDesktopAIStop:
 		if view.ai != nil {
 			inApp := view.ai.inApp
@@ -1781,8 +1789,30 @@ func (state *State) toggleDesktopClipboard(session *Session) {
 	if view == nil || view.ended || view.readOnly {
 		return
 	}
-	state.cancelDesktopPaste(view)
 	shared := !view.clipboard
+	state.setDesktopClipboard(view, shared)
+	if index := state.hostIndex(session.HostID); index >= 0 {
+		saved := state.hosts[index]
+		if saved.Clipboard != shared {
+			updated := saved
+			updated.Clipboard = shared
+			state.replaceHost(index, saved, updated)
+			state.save()
+		}
+	} else {
+		session.host.Clipboard = shared
+	}
+	session.reusePolicy.clipboard = shared
+}
+
+// setDesktopClipboard turns the view's clipboard exchange on or off for the
+// running session, without touching the host's saved preference: the status
+// line's switch saves it, while read-only mode forces it off and back.
+func (state *State) setDesktopClipboard(view *desktopView, shared bool) {
+	if view.clipboard == shared {
+		return
+	}
+	state.cancelDesktopPaste(view)
 	view.clipboard = shared
 	keepLocal := false
 	if view.isVNC() {
@@ -1811,18 +1841,44 @@ func (state *State) toggleDesktopClipboard(session *Session) {
 	} else if sharer, ok := view.session.(desktop.ClipboardSharer); ok {
 		sharer.SetClipboardSharing(shared)
 	}
+}
+
+// setDesktopReadOnly turns a VNC session's read-only mode on or off while it
+// runs and saves the choice with its host, as the host editor's switch does.
+// Turning it on lets go of everything the remote holds, stops the assistant
+// and forces the clipboard exchange off without changing the host's clipboard
+// preference; turning it off restores that preference and the keyboard.
+func (state *State) setDesktopReadOnly(session *Session, readOnly bool) {
+	view := session.desk
+	if view == nil || view.ended || session.host.Protocol != protocolVNC || view.readOnly == readOnly {
+		return
+	}
+	if readOnly {
+		view.releaseInput()
+		view.readOnly = true
+		view.released = false
+		view.desktopUserInput()
+		state.setDesktopClipboard(view, false)
+	} else {
+		view.readOnly = false
+		view.released = false
+		state.setDesktopClipboard(view, session.host.Clipboard)
+	}
+	host := session.host
+	host.ReadOnly = readOnly
 	if index := state.hostIndex(session.HostID); index >= 0 {
 		saved := state.hosts[index]
-		if saved.Clipboard != shared {
+		if saved.ReadOnly != readOnly {
 			updated := saved
-			updated.Clipboard = shared
+			updated.ReadOnly = readOnly
 			state.replaceHost(index, saved, updated)
 			state.save()
 		}
 	} else {
-		session.host.Clipboard = shared
+		session.host = host
 	}
-	session.reusePolicy.clipboard = shared
+	session.reusePolicy.clipboard = session.host.Clipboard && !session.host.desktopReadOnly()
+	state.syncShortcutCapture()
 }
 
 // typeLoginPassword types the password of the system account the session's
@@ -1935,6 +1991,7 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 			ui.Row().Gap(barToolGap).Shrink(0).Items(ui.Center).Children(func() {
 				if withTools {
 					state.declareDesktopTools(session, view, bounds)
+					state.declareIconButton(state.paneIdentity(session, hitDesktopHideBars), iconEyeOff, m.Desktop.HideBars, false, iconButtonQuiet).Size(barToolSize, barToolSize).Shrink(0)
 					if state.desktopOwnsNotesToggle(session) && state.toolbarVisible(toolbarTerminal, hitNotesPanel) {
 						notesStyle := iconButtonQuiet
 						if state.notesPanelOpen() {
@@ -2033,6 +2090,15 @@ func (state *State) declareDesktopTools(session *Session, view *desktopView, bou
 				display = display.Disabled(true)
 			}
 			state.declareDesktopDisplayMenu(session, view, display)
+		}
+		if session.host.Protocol == protocolVNC {
+			readOnly := ui.Button(m.StripReadOnly).XSmall().Ghost().Hit(state.paneIdentity(session, hitDesktopReadOnly), m.StripReadOnly)
+			if view.readOnly {
+				readOnly = readOnly.Secondary()
+			}
+			if view.ended {
+				readOnly = readOnly.Disabled(true)
+			}
 		}
 		if rdpBar {
 			state.declareDesktopResolutionMenu(session, view, resolution)

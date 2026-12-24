@@ -32,6 +32,21 @@ func vncReadOnlyState(t *testing.T, fixture *vncFixture) (*State, *Session) {
 	return state, session
 }
 
+// vncLiveState opens an interactive VNC host whose clipboard sharing starts on.
+func vncLiveState(t *testing.T, fixture *vncFixture) (*State, *Session) {
+	t.Helper()
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	state.options.Invalidate = func() {}
+	state.connectionReconnect = reconnectOff
+	_, port, _ := net.SplitHostPort(fixture.listener.Addr().String())
+	number, _ := strconv.Atoi(port)
+	addStreamHost(state, Host{Label: "Desk", Address: "127.0.0.1", Protocol: protocolVNC, Port: uint16(number), Clipboard: true})
+	openHost(state)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	return state, session
+}
+
 // The VNC host form saves the read-only switch, restores it when the host is
 // edited again, and keeps the clipboard preference for when read-only is off.
 func TestVNCHostReadOnlyOptionRoundTrips(t *testing.T) {
@@ -241,6 +256,159 @@ func TestVNCReadOnlySendsNoRFBInput(t *testing.T) {
 	if requests := fixture.gotRequests(); len(requests) == 0 {
 		t.Fatal("read-only desktop stopped asking for framebuffer updates")
 	}
+}
+
+// Turning a VNC desktop read-only from its bar and back from the tab menu
+// takes effect in the running session: it releases keys held on the remote,
+// forces clipboard sharing off without changing the host's saved clipboard
+// preference, saves the read-only choice with the host, and stops sending
+// input until read-only is turned off again.
+func TestVNCReadOnlyTogglesLive(t *testing.T) {
+	fixture := startVNCFixture(t, "secret")
+	state, session := vncLiveState(t, fixture)
+	connectDesktop(t, state, session, "secret")
+	view := session.desk
+	if view.readOnly || !view.clipboard {
+		t.Fatalf("interactive view = readOnly=%v clipboard=%v, want false/true", view.readOnly, view.clipboard)
+	}
+	driver := desktopDriver(t, state)
+	if err := repaintDesktopDriver(driver, state); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []gfx.ID{hitDesktopReadOnly, hitDesktopHideBars, hitDesktopCapture, hitDesktopClipboard} {
+		hitOf(t, driver, id)
+	}
+	picture := hitOf(t, driver, hitTerminalList.At(int(session.ID)))
+	center := gfx.Point{X: picture.Bounds.X + picture.Bounds.Width/2, Y: picture.Bounds.Y + picture.Bounds.Height/2}
+	if err := driver.Click(center.X, center.Y); err != nil {
+		t.Fatal(err)
+	}
+	if err := repaintDesktopDriver(driver, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.KeyDown(gfx.KeyEnter, ""); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, state, "held key on the server", func() bool { return len(keySyms(fixture.got())) > 0 })
+
+	clickDesktopBar(t, driver, state, hitDesktopReadOnly)
+	waitUntil(t, state, "release of the held key", func() bool {
+		keys := keySyms(fixture.got())
+		return len(keys) >= 2 && keys[len(keys)-1] == "up ff0d"
+	})
+	before := len(fixture.got())
+	if !view.readOnly || view.released || view.clipboard {
+		t.Fatalf("after turning read-only on: readOnly=%v released=%v clipboard=%v", view.readOnly, view.released, view.clipboard)
+	}
+	if !session.host.ReadOnly || !session.host.Clipboard {
+		t.Fatalf("session host after read-only on = %+v, want ReadOnly and Clipboard kept", session.host)
+	}
+	if index := state.hostIndex(session.HostID); index < 0 || !state.hosts[index].ReadOnly || !state.hosts[index].Clipboard {
+		t.Fatalf("saved host after read-only on = %+v (index=%d), want ReadOnly with Clipboard kept", state.hosts, index)
+	}
+	if session.reusePolicy.clipboard {
+		t.Fatal("read-only session still advertises clipboard reuse")
+	}
+	if _, ok := hitByIDInSnapshot(driver.Snapshot(), hitDesktopCapture); ok {
+		t.Fatal("read-only desktop still painted the capture button")
+	}
+	if _, ok := hitByIDInSnapshot(driver.Snapshot(), hitDesktopCtrlAltDel); ok {
+		t.Fatal("read-only desktop still painted Ctrl+Alt+Del")
+	}
+	if _, ok := hitByIDInSnapshot(driver.Snapshot(), hitDesktopClipboard); ok {
+		t.Fatal("read-only desktop still painted the clipboard switch")
+	}
+	hitOf(t, driver, hitDesktopReadOnly)
+	hitOf(t, driver, hitDesktopHideBars)
+	if state.desktopTextInput(session) != nil {
+		t.Fatal("read-only desktop exposed a text input surface")
+	}
+	stripLabel := state.messages.Desktop.StripReadOnly
+	shown := 0
+	for _, painted := range driver.Snapshot().Texts {
+		if painted.Value == stripLabel {
+			shown++
+		}
+	}
+	if shown < 2 {
+		t.Fatalf("status line did not show %q beside the bar button: shown %d times", stripLabel, shown)
+	}
+
+	if err := driver.Click(center.X, center.Y); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Move(center.X+20, center.Y+10); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Scroll(gfx.ScrollEvent{X: center.X, Y: center.Y, DeltaY: 120, Precise: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.KeyDown(gfx.KeyEnter, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.KeyUp(gfx.KeyEnter, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Type("typed"); !errors.Is(err, app.ErrNoTextInput) {
+		t.Fatalf("driver.Type in read-only = %v, want no text input", err)
+	}
+	target := hitTerminalList.At(int(session.ID))
+	for _, event := range []gfx.KeyEvent{
+		{Target: target, Text: "a"},
+		{Target: target, Text: "a", Release: true},
+		{Target: target, Text: "v", Modifiers: gfx.ModifierControl},
+	} {
+		state.Key(event)
+	}
+	state.desktopText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "typed"})
+	state.desktopText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "pasted"})
+	state.Click(state.paneIdentity(session, hitDesktopCtrlAltDel))
+	state.toggleCapture(view)
+	state.toggleDesktopClipboard(session)
+	state.Wake()
+	time.Sleep(30 * time.Millisecond)
+	if messages := fixture.got(); len(messages) != before {
+		t.Fatalf("read-only desktop sent %d input messages to the server: %v", len(messages)-before, messages[before:])
+	}
+	if requests := fixture.gotRequests(); len(requests) == 0 {
+		t.Fatal("read-only desktop stopped asking for framebuffer updates")
+	}
+
+	state.tabMenu = tabMenu{open: true, workspace: state.deck.ActiveWorkspace()}
+	canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
+	if !canvasHasMenuRow(canvas, state.messages.Desktop.ReadOnly) {
+		t.Fatalf("tab menu has no %q row", state.messages.Desktop.ReadOnly)
+	}
+	state.chooseTabMenu(hitTabMenuReadOnly)
+	state.tabMenu.open = false
+	if view.readOnly || view.released || !view.clipboard {
+		t.Fatalf("after turning read-only off: readOnly=%v released=%v clipboard=%v", view.readOnly, view.released, view.clipboard)
+	}
+	if session.host.ReadOnly || !session.host.Clipboard {
+		t.Fatalf("session host after read-only off = %+v, want ReadOnly false and Clipboard kept", session.host)
+	}
+	if index := state.hostIndex(session.HostID); index < 0 || state.hosts[index].ReadOnly || !state.hosts[index].Clipboard {
+		t.Fatalf("saved host after read-only off = %+v (index=%d), want ReadOnly false with Clipboard kept", state.hosts, index)
+	}
+	if !session.reusePolicy.clipboard {
+		t.Fatal("interactive session did not restore clipboard reuse")
+	}
+	if err := repaintDesktopDriver(driver, state); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []gfx.ID{hitDesktopReadOnly, hitDesktopHideBars, hitDesktopCapture, hitDesktopClipboard, hitDesktopCtrlAltDel} {
+		hitOf(t, driver, id)
+	}
+	if state.desktopTextInput(session) == nil {
+		t.Fatal("turning read-only off did not give the keyboard back to the desktop")
+	}
+	if err := driver.KeyDown(gfx.KeyEnter, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.KeyUp(gfx.KeyEnter, ""); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, state, "input after read-only off", func() bool { return len(fixture.got()) > before })
 }
 
 func addReadOnlyVNC(t *testing.T, state *State, id uint32) (*clipboardVNC, layoutcore.WorkspaceID) {

@@ -56,6 +56,7 @@ var (
 	hitTabMenuActual     = tree.ID(tabMenuHits, "tab-menu-actual")
 	hitTabMenuCtrlAltDel = tree.ID(tabMenuHits, "tab-menu-ctrl-alt-del")
 	hitTabMenuLogin      = tree.ID(tabMenuHits, "tab-menu-type-login-password")
+	hitTabMenuReadOnly   = tree.ID(tabMenuHits, "tab-menu-read-only")
 	hitTabMenuHideBars   = tree.ID(tabMenuHits, "tab-menu-hide-bars")
 	hitTabMenuFullscreen = tree.ID(tabMenuHits, "tab-menu-fullscreen")
 	hitTabMenuLatency    = tree.ID(tabMenuHits, "tab-menu-latency")
@@ -213,6 +214,9 @@ func (state *State) declareTabMenu() {
 		if session.desk.account != nil {
 			rows.add(components.ContextMenuItem{ID: hitTabMenuLogin, Label: desktop.TypeLoginPassword, Icon: icon(iconKey), Disabled: session.desk.ended || session.desk.readOnly})
 		}
+		if session.host.Protocol == protocolVNC {
+			rows.add(components.ContextMenuItem{ID: hitTabMenuReadOnly, Label: desktop.ReadOnly, Icon: icon(iconLock), Kind: components.ContextMenuCheckbox, Checked: session.desk.readOnly, Disabled: session.desk.ended})
+		}
 		rows.add(components.ContextMenuItem{ID: hitTabMenuCapture, Label: desktop.CaptureKeyboard, Icon: icon(iconKeyboard), Kind: components.ContextMenuCheckbox,
 			Checked: !session.desk.released && !session.desk.ended && !session.desk.readOnly, Keys: desktopEscapeKeys, Disabled: session.desk.ended || session.desk.readOnly})
 		rows.add(components.ContextMenuItem{ID: hitTabMenuHideBars, Label: messages.Desktop.HideBars, Icon: icon(iconEyeOff), Kind: components.ContextMenuCheckbox, Checked: session.desk.chromeless})
@@ -357,7 +361,7 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 				state.openEditHostID(host.ID)
 			}
 		}
-	case hitTabMenuFit, hitTabMenuActual, hitTabMenuCtrlAltDel, hitTabMenuLogin, hitTabMenuCapture, hitTabMenuHideBars, hitTabMenuFullscreen, hitTabMenuLatency:
+	case hitTabMenuFit, hitTabMenuActual, hitTabMenuCtrlAltDel, hitTabMenuLogin, hitTabMenuReadOnly, hitTabMenuCapture, hitTabMenuHideBars, hitTabMenuFullscreen, hitTabMenuLatency:
 		session, ok := state.tabMenuSessionFor(workspace)
 		if !ok || session.desk == nil {
 			return
@@ -374,6 +378,8 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 			}
 		case hitTabMenuLogin:
 			session.desk.typeLoginPassword()
+		case hitTabMenuReadOnly:
+			state.setDesktopReadOnly(session, !session.desk.readOnly)
 		case hitTabMenuCapture:
 			if !session.desk.ended && !session.desk.readOnly {
 				state.toggleCapture(session.desk)
