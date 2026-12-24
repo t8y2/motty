@@ -801,6 +801,7 @@ var EnglishMessages = Messages{
 	CopyAddressAndPort:                        "Copy IP:PORT",
 	CopyWebAddress:                            "Copy URL",
 	CopyConnectionName:                        "Copy Connection Name",
+	CopyCommandBlock:                          "Copy command and output",
 	CopySessionID:                             "Copy Session ID",
 	CopyConnectionInfoWithPassword:            "Copy Connection Info (with Password)",
 	CopyPassword:                              "Copy Password",

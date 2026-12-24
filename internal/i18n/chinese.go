@@ -801,6 +801,7 @@ var ChineseMessages = Messages{
 	CopyAddressAndPort:                        "复制 IP:PORT",
 	CopyWebAddress:                            "复制网址",
 	CopyConnectionName:                        "复制连接名称",
+	CopyCommandBlock:                          "复制命令及其输出",
 	CopySessionID:                             "复制会话 ID",
 	CopyConnectionInfoWithPassword:            "复制连接信息（含密码）",
 	CopyPassword:                              "复制密码",

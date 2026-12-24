@@ -801,6 +801,7 @@ var TraditionalMessages = Messages{
 	CopyAddressAndPort:                        "複製 IP:PORT",
 	CopyWebAddress:                            "複製網址",
 	CopyConnectionName:                        "複製連線名稱",
+	CopyCommandBlock:                          "複製命令及其輸出",
 	CopySessionID:                             "複製工作階段 ID",
 	CopyConnectionInfoWithPassword:            "複製連線資訊（含密碼）",
 	CopyPassword:                              "複製密碼",
