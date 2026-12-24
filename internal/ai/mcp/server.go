@@ -102,6 +102,9 @@ type Config struct {
 	// remote addresses. Tokens resolved via ClientServer remain accessible from
 	// non-loopback addresses.
 	MasterLoopbackOnly bool
+	// OnToolsList, if set, is called for each tools/list the server answers:
+	// it tells a caller that a client reached the server and saw its tools.
+	OnToolsList func()
 }
 
 // Server is the MCP HTTP server.
@@ -116,6 +119,7 @@ type Server struct {
 	dispatch           func(context.Context, string, []byte) gate.Result
 	allowRemote        bool
 	masterLoopbackOnly bool
+	onToolsList        func()
 
 	// catalog is the tools offered now. SetTools replaces it as a whole, so a
 	// tools/list and the tools/call that follows it see one consistent list.
@@ -163,6 +167,7 @@ func New(cfg Config) (*Server, error) {
 		dispatch:           cfg.Dispatch,
 		allowRemote:        cfg.AllowRemote,
 		masterLoopbackOnly: cfg.MasterLoopbackOnly,
+		onToolsList:        cfg.OnToolsList,
 		sessions:           make(map[string]uint64),
 	}
 	s.guidance = cfg.Instructions
@@ -642,6 +647,9 @@ func (s *Server) handleMessage(ctx context.Context, raw []byte) []byte {
 	case "ping":
 		return resultResponse(req.ID, json.RawMessage(`{}`))
 	case "tools/list":
+		if s.onToolsList != nil {
+			s.onToolsList()
+		}
 		return resultResponse(req.ID, s.catalog.Load().list)
 	case "tools/call":
 		result, perr := s.callTool(ctx, req.Params)

@@ -133,6 +133,13 @@ var adapters = map[string]adapter{
 	// private --gemini_dir keeps the user's other customizations out; only the
 	// login file and model selection are shared. The custom agent exposes no
 	// built-in tools, so the model can only call Motty's eager MCP tools.
+	// Kiro runs as an ACP agent in the run's private directory, with a private
+	// agent there that offers only Motty's MCP server; see runKiroACP.
+	store.KindKiroCLI: {
+		program:  "kiro-cli",
+		help:     []string{"acp", "--help"},
+		required: []string{"--agent", "--model"},
+	},
 	store.KindAntigravityCLI: {
 		program: "agy",
 		required: []string{"--input-format", "--output-format", "--settings", "--agent",

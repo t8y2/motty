@@ -450,7 +450,7 @@ func (s *State) paintAICLIAuth(page *settingsPage) {
 			// status words wrap instead.
 			ui.Row().Gap(8).Shrink(0).Children(func() {
 				page.button(hitAICLIRecheck, m.CLIAuthRecheck, aiButtonOutline, s.ai.auth[p.ID] == cli.AuthChecking)
-				if p.Kind == store.KindCodexCLI {
+				if p.Kind == store.KindCodexCLI || p.Kind == store.KindKiroCLI {
 					page.button(hitAICLIDevice, m.CLIAuthDevice, aiButtonOutline, s.ai.login != nil)
 				}
 				page.button(hitAICLILogin, m.CLIAuthLogin, aiButtonPrimary, s.ai.login != nil)
@@ -490,6 +490,10 @@ func (s *State) aiCLIError(message string) string {
 		return m.CLIErrVersion
 	case "login_required":
 		return m.CLIErrLogin
+	case "start_timeout":
+		return m.CLIErrStartTimeout
+	case "mcp_start_failed":
+		return m.CLIErrMCPStart
 	case "images_unsupported":
 		return m.CLIErrImagesUnsupported
 	case "model_discovery_failed":

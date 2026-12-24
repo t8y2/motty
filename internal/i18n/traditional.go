@@ -2180,6 +2180,8 @@ var traditionalAISettings = AISettingsMessages{
 	CLIErrVersion:           "此 CLI 無法提供所需的執行隔離，請檢查版本和設定。",
 	CLIErrLogin:             "CLI 返回認證錯誤。請檢查第三方平台認證資訊，或按需使用「去登入」。",
 	CLIErrRunFmt:            "本機 CLI 執行失敗（%s），請檢查安裝、認證和模型設定。",
+	CLIErrStartTimeout:      "CLI 啟動逾時，請檢查其登入和設定後重試。",
+	CLIErrMCPStart:          "CLI 無法連線到 Motty 的工具入口，請重試或檢查 CLI 版本。",
 	CLIErrImagesUnsupported: "該 CLI 無法接收附加圖片。請移除圖片，或改用支援圖片的服務商。",
 
 	CLIErrCompatibilityFmt: "%s 檢查失敗：%s（檢查指令：%s）。",
