@@ -807,6 +807,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsNumberDuplicateTabs:
 		state.numberDuplicateTabs = !state.numberDuplicateTabs
 		changed = true
+	case hitSettingsRDPConfirmFiles:
+		state.rdpConfirmFiles = !state.rdpConfirmFiles
+		changed = true
 	case hitSettingsSFTPRenameOnClick:
 		state.sftpRenameOnClick = !state.sftpRenameOnClick
 		changed = true
