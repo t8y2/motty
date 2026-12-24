@@ -128,6 +128,21 @@ var adapters = map[string]adapter{
 		required: []string{"--print", "--output-format", "--stream-partial-output", "--approve-mcps",
 			"--trust", "--workspace"},
 	},
+	// Antigravity reads its settings, MCP servers, plugins, hooks, skills and
+	// rules from one Gemini directory, which has no environment override. A
+	// private --gemini_dir keeps the user's other customizations out; only the
+	// login file and model selection are shared. The custom agent exposes no
+	// built-in tools, so the model can only call Motty's eager MCP tools.
+	store.KindAntigravityCLI: {
+		program: "agy",
+		required: []string{"--input-format", "--output-format", "--settings", "--agent",
+			"--disable-slash-commands", "--no-server", "--model"},
+		checks: []capabilityCheck{{
+			label:    "--gemini_dir",
+			args:     []string{"--gemini_dir=.", "--version"},
+			validate: validateVersionOutput,
+		}},
+	},
 }
 
 // validateVersionOutput accepts a --version banner after the settings flags
@@ -758,6 +773,27 @@ func buildCommand(kind string, c command, req llm.Request, dir, url, token strin
 		c.env = append(c.env, "CURSOR_CONFIG_DIR="+configDir, "CURSOR_DATA_DIR="+dataDir)
 		c.args = append(c.args, "-p", "--output-format", "stream-json", "--stream-partial-output",
 			"--approve-mcps", "--trust", "--workspace", dir)
+		if req.Model != "" && req.Model != "default" {
+			c.args = append(c.args, "--model", req.Model)
+		}
+	case store.KindAntigravityCLI:
+		if len(images) > 0 {
+			return command{}, errors.New("cli: images_unsupported")
+		}
+		gemini, err := antigravityGeminiDir(dir)
+		if err != nil {
+			return command{}, err
+		}
+		if err = writeAntigravityAgent(gemini); err != nil {
+			return command{}, err
+		}
+		if err = writeAntigravityMCP(gemini, server, url, token, names); err != nil {
+			return command{}, err
+		}
+		c.env = append(c.env, "AGY_CLI_DISABLE_AUTO_UPDATE=1")
+		c.args = append(c.args, "--gemini_dir="+gemini, "--no-server", "--disable-slash-commands",
+			"--input-format", "stream-json", "--output-format", "stream-json",
+			"--agent", antigravityAgent, "--settings", antigravitySettings(server))
 		if req.Model != "" && req.Model != "default" {
 			c.args = append(c.args, "--model", req.Model)
 		}

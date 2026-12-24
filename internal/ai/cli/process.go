@@ -103,7 +103,7 @@ func runCommand(ctx context.Context, spec command, stdout io.Writer) ([]byte, er
 	if err != nil {
 		// Use output only to categorize; never echo raw auth/provider output.
 		lower := strings.ToLower(string(stderr.data))
-		if strings.Contains(lower, "not logged") || strings.Contains(lower, "not authenticated") || strings.Contains(lower, "please log in") || strings.Contains(lower, "please login") {
+		if strings.Contains(lower, "not logged") || strings.Contains(lower, "not authenticated") || strings.Contains(lower, "authentication required") || strings.Contains(lower, "authentication failed") || strings.Contains(lower, "not signed in") || strings.Contains(lower, "please sign in") || strings.Contains(lower, "please log in") || strings.Contains(lower, "please login") {
 			return nil, errors.New("cli: login_required")
 		}
 		var missing *exec.Error

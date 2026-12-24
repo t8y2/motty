@@ -280,15 +280,16 @@ func toTime(ns int64) time.Time { return time.Unix(0, ns) }
 
 // Provider kinds.
 const (
-	KindOpenAI       = "openai"
-	KindAnthropic    = "anthropic"
-	KindClaudeCLI    = "claude-code-cli"
-	KindCodexCLI     = "codex-cli"
-	KindOpenCodeCLI  = "opencode-cli"
-	KindPiCLI        = "pi-cli"
-	KindQoderCLI     = "qoder-cli"
-	KindCursorCLI    = "cursor-cli"
-	KindCodeBuddyCLI = "codebuddy-cli"
+	KindOpenAI         = "openai"
+	KindAnthropic      = "anthropic"
+	KindClaudeCLI      = "claude-code-cli"
+	KindCodexCLI       = "codex-cli"
+	KindOpenCodeCLI    = "opencode-cli"
+	KindPiCLI          = "pi-cli"
+	KindQoderCLI       = "qoder-cli"
+	KindCursorCLI      = "cursor-cli"
+	KindCodeBuddyCLI   = "codebuddy-cli"
+	KindAntigravityCLI = "antigravity-cli"
 )
 
 // Authentication styles of an Anthropic provider. The empty value means the
@@ -317,7 +318,7 @@ func ValidAPIFormat(format string) bool {
 }
 
 func IsCLIKind(kind string) bool {
-	return kind == KindClaudeCLI || kind == KindCodexCLI || kind == KindOpenCodeCLI || kind == KindPiCLI || kind == KindQoderCLI || kind == KindCursorCLI || kind == KindCodeBuddyCLI
+	return kind == KindClaudeCLI || kind == KindCodexCLI || kind == KindOpenCodeCLI || kind == KindPiCLI || kind == KindQoderCLI || kind == KindCursorCLI || kind == KindCodeBuddyCLI || kind == KindAntigravityCLI
 }
 
 func ValidProviderKind(kind string) bool {
