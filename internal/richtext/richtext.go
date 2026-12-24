@@ -71,6 +71,9 @@ const (
 	// BlockImage is a Markdown image reference (![alt](path)) rendered from a
 	// local image file.
 	BlockImage
+	// BlockTable is a pipe table; updates carry the header and every body row
+	// seen so far, Closed marks the end when a blank or non-table line arrives.
+	BlockTable
 )
 
 // Block is a rich block event: Open is true when a block starts (the Scanner
@@ -106,6 +109,9 @@ type Result struct {
 	Spans  []Span
 	Block  *Block
 	Inline []InlineMath
+	// Collapse marks a fence delimiter line the view hides (the opening and
+	// closing ``` of a plain code block), keeping the code itself styled.
+	Collapse bool
 }
 
 // Scanner follows one terminal's main-screen output line by line and reports
@@ -127,6 +133,10 @@ type Scanner struct {
 	nextBlock  uint64
 	mathClose  string
 	standalone bool
+
+	// tableBlock tracks an open pipe table for the view projection.
+	tableBlock uint64
+	tableLines []string
 }
 
 // Reset drops the carried state, as after a screen clear.
@@ -174,7 +184,7 @@ func (s *Scanner) feed(line string) []Result {
 			s.startBlock(BlockMermaid)
 			return []Result{{Spans: whole(text, CodeFence, length), Block: &Block{Kind: BlockMermaid, ID: s.blockID, Open: true}}}
 		}
-		return []Result{{Spans: whole(text, CodeFence, length)}}
+		return []Result{{Spans: whole(text, CodeFence, length), Collapse: true}}
 	}
 	if s.mermaidStart(line) {
 		return s.startStandaloneMermaid(text)
@@ -185,16 +195,27 @@ func (s *Scanner) feed(line string) []Result {
 	if s.table {
 		if strings.Contains(text, "|") && strings.TrimSpace(text) != "" {
 			s.prev, s.prevPipe = line, true
+			if s.tableBlock != 0 && len(s.tableLines) < maxBlockLines {
+				s.tableLines = append(s.tableLines, text)
+				return []Result{{
+					Spans: tableRow(text),
+					Block: &Block{Kind: BlockTable, ID: s.tableBlock, Source: strings.Join(s.tableLines, "\n")},
+				}}
+			}
 			return []Result{{Spans: tableRow(text)}}
 		}
-		s.table = false
+		closed := s.endTable()
+		return append([]Result{{Block: closed}}, s.feed(line)...)
 	}
 	if delimiterRow(text) {
 		if s.prevPipe && strings.TrimSpace(s.prev) != "" {
 			header := s.prev
 			s.table, s.prev, s.prevPipe = true, line, true
+			s.nextBlock++
+			s.tableBlock = s.nextBlock
+			s.tableLines = append(s.tableLines[:0], header)
 			return []Result{
-				{Back: 1, Spans: tableHeader(header)},
+				{Back: 1, Spans: tableHeader(header), Block: &Block{Kind: BlockTable, ID: s.tableBlock, Open: true, Source: header}},
 				{Spans: whole(text, TableSeparator, 0)},
 			}
 		}
@@ -215,6 +236,15 @@ func (s *Scanner) feed(line string) []Result {
 	return results
 }
 
+// endTable closes the open pipe table block and reports its last row.
+func (s *Scanner) endTable() *Block {
+	block := &Block{Kind: BlockTable, ID: s.tableBlock, Closed: true, Trailing: true, Source: strings.Join(s.tableLines, "\n")}
+	s.table = false
+	s.tableBlock = 0
+	s.tableLines = s.tableLines[:0]
+	return block
+}
+
 func (s *Scanner) feedCode(line string) []Result {
 	text := strings.TrimRight(line, " \t")
 	if char, length, ok := closingFence(text); ok && char == s.fenceChar && length >= s.fenceLen {
@@ -223,7 +253,7 @@ func (s *Scanner) feedCode(line string) []Result {
 			block := s.endBlock()
 			return []Result{{Spans: whole(text, CodeFence, length), Block: block}}
 		}
-		return []Result{{Spans: whole(text, CodeFence, length)}}
+		return []Result{{Spans: whole(text, CodeFence, length), Collapse: true}}
 	}
 	if s.blockKind == BlockMermaid && len(s.blockLines) < maxBlockLines {
 		s.blockLines = append(s.blockLines, line)
@@ -978,4 +1008,10 @@ func imageLine(line string) (alt, dest string, ok bool) {
 		return "", "", false
 	}
 	return alt, dest, true
+}
+
+// InlineSpans parses the inline Markdown constructs in one line of text (or a
+// table cell) without block styling, for renderers that lay text out again.
+func InlineSpans(text string) []Span {
+	return merge(inlineRange(text, 0, len(text), 0, 0, nil))
 }

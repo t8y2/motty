@@ -478,6 +478,9 @@ func (cache *rowCache) build(entry *rowEntry, line term.Row, cols, cursor int, c
 		}
 
 		character := cell.R
+		if deco != nil && x < len(deco.cells) && deco.cells[x].rune != 0 {
+			character = deco.cells[x].rune
+		}
 		if character < 0x20 || (character >= 0x7f && character < 0xa0) {
 			character = 0
 		}

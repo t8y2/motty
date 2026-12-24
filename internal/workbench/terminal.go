@@ -633,7 +633,7 @@ func (t *terminal) presentedScrollback() int {
 	if t.projectionActive() {
 		_, rows := t.presentedSize()
 		layout := t.commandLayout(rows)
-		return max(0, layout.total-rows)
+		return layout.maxTop
 	}
 	if t.sync != nil {
 		return t.sync.scrollback
@@ -647,7 +647,7 @@ func (t *terminal) presentedViewOffset() int {
 	if t.projectionActive() {
 		_, rows := t.presentedSize()
 		layout := t.commandLayout(rows)
-		return max(0, layout.total-rows-layout.top)
+		return max(0, layout.maxTop-layout.top)
 	}
 	if t.sync != nil {
 		return t.sync.viewOffset

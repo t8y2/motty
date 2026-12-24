@@ -30,6 +30,9 @@ type richCell struct {
 	style  richtext.Style
 	level  uint8
 	hidden bool // an inline formula draws here; the source cells stay blank
+	// rune replaces the cell's glyph in the view when nonzero (list bullets
+	// become •); the emulator keeps the source character.
+	rune rune
 }
 
 // richInlineDraw is one inline formula image to paint over a row.
@@ -51,8 +54,11 @@ type richRowDeco struct {
 // richRecent remembers the last completed logical lines so a table's separator
 // row can restyle the header line above it.
 type richRecent struct {
-	id   uint64
-	text string
+	id        uint64
+	text      string
+	logical   uint64
+	firstLine uint64
+	lastLine  uint64
 }
 
 // maxRichLines bounds the remembered logical lines per terminal.
@@ -100,6 +106,18 @@ type terminalRich struct {
 	openLastLogical uint64
 	openLastLine    uint64
 	hasOpenBlock    bool
+
+	// collapses remember fence delimiter lines hidden by the projection.
+	collapses map[uint64]richCollapse
+
+	// tables hold pipe tables rendered with borders as synthetic text rows.
+	tables                map[uint64]*richTextBlock
+	tableOrder            []uint64
+	openTableID           uint64
+	openTableStartLogical uint64
+	openTableStartLine    uint64
+	openTableLastLogical  uint64
+	openTableLastLine     uint64
 }
 
 // setTerminalRichOutput enables or disables the rich output setting and saves
@@ -144,6 +162,14 @@ func (t *terminal) resetRich() {
 	t.rich.recent = t.rich.recent[:0]
 	t.rich.hasLast = false
 	t.rich.lastID, t.rich.lastText = 0, ""
+	t.rich.collapses = nil
+	t.rich.tables = nil
+	t.rich.tableOrder = t.rich.tableOrder[:0]
+	t.rich.openTableID = 0
+	t.rich.openTableStartLogical = 0
+	t.rich.openTableStartLine = 0
+	t.rich.openTableLastLogical = 0
+	t.rich.openTableLastLine = 0
 	t.rich.graphics = nil
 	t.rich.order2 = t.rich.order2[:0]
 	t.rich.inlineOrder = t.rich.inlineOrder[:0]
@@ -191,9 +217,19 @@ func (t *terminal) observeLineComplete(line term.LineComplete) {
 	if t.rich.hasOpenBlock && !trailingClose {
 		t.rich.openLastLogical, t.rich.openLastLine = line.Logical, line.LastLine
 	}
+	if t.rich.openTableID != 0 && !trailingClose {
+		t.rich.openTableLastLogical, t.rich.openTableLastLine = line.Logical, line.LastLine
+	}
 	for _, result := range results {
 		if result.Block != nil {
-			t.observeRichBlock(line, result.Block)
+			if result.Block.Kind == richtext.BlockTable {
+				t.observeRichTable(line, result.Block, result.Back)
+			} else {
+				t.observeRichBlock(line, result.Block)
+			}
+		}
+		if result.Collapse {
+			t.recordRichCollapse(line)
 		}
 		for _, inline := range result.Inline {
 			t.startInlineGraphic(line, inline)
@@ -207,17 +243,18 @@ func (t *terminal) observeLineComplete(line term.LineComplete) {
 			t.applyRichLine(target.id, target.text, result.Spans)
 		}
 	}
-	t.noteRichRecent(line.ID, line.Text)
+	t.noteRichRecent(line)
 }
 
-func (t *terminal) noteRichRecent(id uint64, line string) {
+func (t *terminal) noteRichRecent(line term.LineComplete) {
 	recent := t.rich.recent
-	if n := len(recent); n > 0 && recent[n-1].id == id {
-		recent[n-1].text = line
+	entry := richRecent{id: line.ID, text: line.Text, logical: line.Logical, firstLine: line.FirstLine, lastLine: line.LastLine}
+	if n := len(recent); n > 0 && recent[n-1].id == line.ID {
+		recent[n-1] = entry
 		t.rich.recent = recent
 		return
 	}
-	recent = append(recent, richRecent{id: id, text: line})
+	recent = append(recent, entry)
 	if len(recent) > maxRichRecent {
 		recent = append(recent[:0], recent[len(recent)-maxRichRecent:]...)
 	}
@@ -226,6 +263,7 @@ func (t *terminal) noteRichRecent(id uint64, line string) {
 
 func (t *terminal) applyRichLine(id uint64, text string, spans []richtext.Span) {
 	if len(spans) == 0 {
+		delete(t.rich.collapses, id)
 		delete(t.rich.lines, id)
 		return
 	}
@@ -416,9 +454,16 @@ func (t *terminal) richRowDeco(row int, source term.Row, cols int) *richRowDeco 
 		if style&(richtext.Hide|richtext.TableSeparator) != 0 {
 			hidden = true
 		}
+		replacement := rune(0)
+		if style&richtext.ListMarker != 0 && from < len(text) {
+			switch text[from] {
+			case '-', '*', '+':
+				replacement = '•'
+			}
+		}
 		if hidden {
 			for c := col; c < col+width && c < cols; c++ {
-				deco.cells[c] = richCell{style: style, level: level, hidden: true}
+				deco.cells[c] = richCell{style: style, level: level, hidden: true, rune: replacement}
 			}
 			return
 		}
@@ -426,7 +471,11 @@ func (t *terminal) richRowDeco(row int, source term.Row, cols int) *richRowDeco 
 			return
 		}
 		for c := col; c < col+width && c < cols; c++ {
-			deco.cells[c] = richCell{style: style, level: level}
+			cellRune := rune(0)
+			if c == col {
+				cellRune = replacement
+			}
+			deco.cells[c] = richCell{style: style, level: level, rune: cellRune}
 			if c > col && deco.cells[c].style == 0 {
 				deco.cells[c] = richCell{style: style, level: level}
 			}

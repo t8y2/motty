@@ -67,14 +67,15 @@ func TestMarkdownLinesGetCellStyles(t *testing.T) {
 
 	row, line = rowForText(t, session, "- item")
 	deco = session.term.richRowDeco(row, line, 20)
-	if deco == nil || deco.cells[0].style&richtext.ListMarker == 0 {
-		t.Fatalf("list marker decoration = %+v", deco)
+	if deco == nil || deco.cells[0].style&richtext.ListMarker == 0 || deco.cells[0].rune != '•' {
+		t.Fatalf("list marker decoration = %+v, want a • replacement", deco)
 	}
 
-	row, line = rowForText(t, session, "```go")
-	deco = session.term.richRowDeco(row, line, 20)
-	if deco == nil || deco.background != richBGFence {
-		t.Fatalf("fence background = %+v", deco)
+	if len(session.term.rich.collapses) == 0 {
+		t.Fatal("code fence rows were not collapsed")
+	}
+	if got := termRowText(session.term.presentedRow(4)); got != "func x()" {
+		t.Fatalf("row after collapsed fence = %q, want the code line", got)
 	}
 	row, line = rowForText(t, session, "func x()")
 	deco = session.term.richRowDeco(row, line, 20)
@@ -101,15 +102,43 @@ func TestMarkdownKeepsSourceTextAndSearch(t *testing.T) {
 func TestMarkdownTableHeaderAndRows(t *testing.T) {
 	_, session, _ := markdownTestSession(t)
 	session.term.write([]byte("| Name | Value |\r\n|------|------:|\r\n| a | 1 |\r\n"))
-	row, line := rowForText(t, session, "| Name |")
-	deco := session.term.richRowDeco(row, line, 30)
-	if deco == nil || deco.cells[2].style&(richtext.TableHeader|richtext.Bold) != richtext.TableHeader|richtext.Bold {
-		t.Fatalf("header decoration = %+v", deco)
+	{
+		_, rows := session.term.presentedSize()
+		layout := session.term.liveCommandLayout(rows)
+		t.Logf("rows=%d total=%d top=%d follow=%v events=%+v tables=%d", rows, layout.total, layout.top, session.term.commandView.follow, layout.events, len(session.term.rich.tables))
 	}
-	row, line = rowForText(t, session, "| a | 1 |")
-	deco = session.term.richRowDeco(row, line, 30)
-	if deco == nil || deco.cells[2].style&richtext.TableRow == 0 {
-		t.Fatalf("table row decoration = %+v", deco)
+	rowForText(t, session, "Name")
+	table := session.term.rich.tables[1]
+	if table == nil {
+		t.Fatalf("table block missing: %+v", session.term.rich.tables)
+	}
+	rendered := table.renderedRows(30)
+	if len(rendered) != 5 {
+		t.Fatalf("rendered table rows = %d, want top/header/rule/body/bottom", len(rendered))
+	}
+	if got := termRowText(session.term.presentedRow(0)); !strings.HasPrefix(got, "┌") {
+		t.Fatalf("table top border = %q", got)
+	}
+	headerRow := termRowText(session.term.presentedRow(1))
+	if !strings.Contains(headerRow, "Name") || !strings.Contains(headerRow, "Value") || !strings.HasPrefix(headerRow, "│") {
+		t.Fatalf("table header row = %q", headerRow)
+	}
+	headerCells := rendered[1].cells
+	boldHeader := false
+	for _, cell := range headerCells {
+		if cell.style&richtext.TableHeader != 0 && cell.style&richtext.Bold != 0 {
+			boldHeader = true
+		}
+	}
+	if !boldHeader {
+		t.Fatal("table header cells are not bold TableHeader")
+	}
+	bodyRow := termRowText(session.term.presentedRow(3))
+	if !strings.Contains(bodyRow, "a") || !strings.Contains(bodyRow, "1") {
+		t.Fatalf("table body row = %q", bodyRow)
+	}
+	if got := termRowText(session.term.presentedRow(4)); !strings.HasPrefix(got, "└") {
+		t.Fatalf("table bottom border = %q", got)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -353,25 +354,30 @@ func TestMarkdownImageMissingAndRemoteFallBackToSource(t *testing.T) {
 	}
 }
 
-func TestMarkdownTableHidesPipesAndDrawsHeaderRule(t *testing.T) {
+func TestMarkdownTableRendersWithBorders(t *testing.T) {
 	_, session, _ := markdownTestSession(t)
 	term := session.term
 	term.write([]byte("| 名称 | 值 |\r\n| --- | --- |\r\n| a | 1 |\r\n"))
-	row, line := rowForText(t, session, "| 名称 |")
-	deco := term.richRowDeco(row, line, 30)
-	if deco == nil {
-		t.Fatal("header row has no decoration")
+	rowForText(t, session, "名称")
+	top := termRowText(term.presentedRow(0))
+	if !strings.HasPrefix(top, "┌") || !strings.Contains(top, "┬") {
+		t.Fatalf("table top border = %q", top)
 	}
-	if !deco.cells[0].hidden {
-		t.Fatalf("header pipe not hidden: %+v", deco.cells[0])
+	header := termRowText(term.presentedRow(1))
+	if !strings.Contains(header, "名称") || !strings.HasPrefix(header, "│") {
+		t.Fatalf("table header row = %q", header)
 	}
-	if deco.tableRule {
-		t.Fatal("header row should not draw the separator rule")
+	rule := termRowText(term.presentedRow(2))
+	if !strings.HasPrefix(rule, "├") || !strings.Contains(rule, "┼") {
+		t.Fatalf("table header rule = %q", rule)
 	}
-	sepRow, sepLine := rowForText(t, session, "| --- |")
-	sepDeco := term.richRowDeco(sepRow, sepLine, 30)
-	if sepDeco == nil || !sepDeco.tableRule || !sepDeco.cells[0].hidden {
-		t.Fatalf("separator deco = %+v", sepDeco)
+	bottom := termRowText(term.presentedRow(4))
+	if !strings.HasPrefix(bottom, "└") || !strings.Contains(bottom, "┴") {
+		t.Fatalf("table bottom border = %q", bottom)
+	}
+	// The emulator still holds the original Markdown rows for copy/search.
+	if matches, _ := term.screen.Search(nil, "---", 4); len(matches) == 0 {
+		t.Fatal("source table row lost from emulator")
 	}
 }
 

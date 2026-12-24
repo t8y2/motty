@@ -177,8 +177,8 @@ func TestTableHeaderIsReclassifiedBySeparator(t *testing.T) {
 	if style, _ := styleAt(row, 2); style != TableRow {
 		t.Errorf("row = %v, want TableRow", style)
 	}
-	// A line without a pipe ends the table.
-	if got := s.Feed(""); len(got) != 0 {
+	// A line without a pipe ends the table and closes its block.
+	if got := s.Feed(""); len(got) != 1 || got[0].Block == nil || !got[0].Block.Closed || got[0].Block.Kind != BlockTable {
 		t.Errorf("blank ended table with results %v", got)
 	}
 	if hit := s.Feed("| x | 2 |"); len(hit) != 0 {

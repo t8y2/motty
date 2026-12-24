@@ -823,6 +823,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			continue
 		}
 		line := t.presentedRow(row)
+		commandRow := t.presentedCommandRow(row)
 		column := -1
 		if block && row == cursor.Y {
 			column = caretX
@@ -862,7 +863,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 				state.paintAIMarking(canvas, geometry, y, cellHeight)
 			}
 		}
-		if len(entry.runs) > 0 {
+		if commandRow.textBlock != 0 {
+			state.paintRichTextRow(canvas, t, commandRow, y, geometry, cols, cellWidth, cellHeight, pal, style)
+		} else if entry != nil && len(entry.runs) > 0 {
 			last := entry.runs[len(entry.runs)-1]
 			rowCols := min(int(last.Column+last.Cells)+1, cols)
 			rowWidth := min(float32(math.Ceil(float64(float32(rowCols)*cellWidth)))+1, labelWidth)

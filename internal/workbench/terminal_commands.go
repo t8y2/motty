@@ -33,6 +33,7 @@ type terminalCommandView struct {
 type terminalCommandLayout struct {
 	valid      bool
 	rows       int
+	cols       int
 	version    uint64
 	reflow     uint64
 	generation uint64
@@ -41,6 +42,7 @@ type terminalCommandLayout struct {
 	events     []layoutEvent
 	lines      []terminalCommandRow
 	total      int
+	maxTop     int // largest scroll-back top the raw screen allows
 	top        int // display index
 }
 
@@ -48,9 +50,10 @@ type terminalCommandLayout struct {
 // text: a folded command output (rows == 0) or a rich graphic block replaced
 // by rows synthetic rows.
 type layoutEvent struct {
-	from, to int // retained indexes, to exclusive
-	rows     int // synthetic rows shown instead; 0 for a fold
-	block    uint64
+	from, to  int    // retained indexes, to exclusive
+	rows      int    // synthetic rows shown instead; 0 for a fold
+	block     uint64 // rendered graphic block id
+	textBlock uint64 // rendered synthetic text block id
 }
 
 type commandHiddenRange struct {
@@ -73,6 +76,10 @@ type terminalCommandRow struct {
 	graphic     uint64
 	graphicRow  int
 	graphicRows int
+	// A synthetic row of a rendered text block (bordered table).
+	textBlock uint64
+	textRow   int
+	textRows  int
 }
 
 func (view *terminalCommandView) reset() {
@@ -170,7 +177,8 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 	layout := &view.layout
 	version := t.screen.BufferVersion()
 	reflow := t.screen.ReflowEpoch()
-	if layout.valid && layout.rows == rows && layout.version == version && layout.reflow == reflow &&
+	cols, _ := t.screen.Size()
+	if layout.valid && layout.rows == rows && layout.cols == cols && layout.version == version && layout.reflow == reflow &&
 		layout.generation == view.generation && layout.richGen == t.rich.layoutGen {
 		return layout
 	}
@@ -178,7 +186,7 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 	events := layout.events[:0]
 	lines := layout.lines[:0]
 	*layout = terminalCommandLayout{
-		valid: true, rows: rows, version: version, reflow: reflow,
+		valid: true, rows: rows, cols: cols, version: version, reflow: reflow,
 		generation: view.generation, richGen: t.rich.layoutGen,
 		hidden: hidden, events: events, lines: lines,
 	}
@@ -206,33 +214,39 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 		hiddenCount += to - from
 	}
 	extraRows := 0
+	collapsedRows := 0
 	events = layout.events[:0]
 	for _, span := range layout.hidden {
 		events = append(events, layoutEvent{from: span.from, to: span.to})
 	}
+	overlaps := func(from, to int) bool {
+		if from >= to {
+			return true
+		}
+		for _, span := range layout.hidden {
+			if from < span.to && span.from < to {
+				return true
+			}
+		}
+		for _, event := range events {
+			if from < event.to && event.from < to {
+				return true
+			}
+		}
+		return false
+	}
 	if t.richLayoutActive() {
 		base, ok := t.screen.RetainedFrom()
-		cols, _ := t.screen.Size()
 		if ok {
 			for _, id := range t.rich.order2 {
 				graphic := t.rich.graphics[id]
-				if graphic == nil || graphic.state != richGraphicReady {
+				if graphic == nil || graphic.inline || graphic.state != richGraphicReady {
 					continue
 				}
 				from := int(graphic.startLine - base)
 				to := int(graphic.endLine-base) + 1
 				from, to = max(from, 0), min(to, total)
-				if from >= to {
-					continue
-				}
-				overlap := false
-				for _, span := range layout.hidden {
-					if from < span.to && span.from < to {
-						overlap = true
-						break
-					}
-				}
-				if overlap {
+				if overlaps(from, to) {
 					continue
 				}
 				width, _, blockRows := richGraphicFit(graphic, cols, t.rich.metrics)
@@ -242,21 +256,65 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 				events = append(events, layoutEvent{from: from, to: to, rows: blockRows, block: id})
 				extraRows += blockRows - (to - from)
 			}
+			for _, entry := range t.rich.collapses {
+				from := int(entry.startLine - base)
+				to := int(entry.endLine-base) + 1
+				from, to = max(from, 0), min(to, total)
+				if overlaps(from, to) {
+					continue
+				}
+				events = append(events, layoutEvent{from: from, to: to, rows: 0})
+				collapsedRows += to - from
+			}
+			for _, id := range t.rich.tableOrder {
+				table := t.rich.tables[id]
+				if table == nil {
+					continue
+				}
+				from := int(table.startLine - base)
+				to := int(table.endLine-base) + 1
+				from, to = max(from, 0), min(to, total)
+				if overlaps(from, to) {
+					continue
+				}
+				rendered := table.renderedRows(cols)
+				if len(rendered) == 0 {
+					continue
+				}
+				events = append(events, layoutEvent{from: from, to: to, rows: len(rendered), textBlock: id})
+				extraRows += len(rendered) - (to - from)
+			}
 		}
 		slices.SortFunc(events, func(a, b layoutEvent) int { return a.from - b.from })
 	}
 	layout.events = events
-	layout.total = max(0, total-hiddenCount+extraRows)
+	layout.total = max(0, total-hiddenCount+extraRows-collapsedRows)
+	// The scrollable range follows the raw screen's own top line mapped through
+	// the projection, so expanding a table or picture in a screen that still
+	// has blank rows below does not shift the top border offscreen or report a
+	// phantom scroll-back offset.
+	rawBottomTop := max(0, total-rows)
+	layout.maxTop = max(0, min(layout.displayIndex(rawBottomTop), max(0, layout.total-rows)))
+	// An expanded picture/table can push the live cursor below the viewport
+	// even while the raw screen still had blank rows to spare; allow the view
+	// to follow it down.
+	if cursor := t.screen.Cursor(); cursor.Visible {
+		if retained := t.screen.ViewLine(cursor.Y); retained >= 0 {
+			if needed := layout.displayIndex(retained) - rows + 1; needed > layout.maxTop {
+				layout.maxTop = min(needed, max(0, layout.total-rows))
+			}
+		}
+	}
 	layout.top = 0
 	if view.follow {
-		layout.top = max(0, layout.total-rows)
+		layout.top = layout.maxTop
 	} else if at := t.retainedDisplayIndex(layout, view.anchorLogical(t), view.anchorRow, view.anchorGraphic); at >= 0 {
-		layout.top = max(0, min(at, max(0, layout.total-rows)))
+		layout.top = max(0, min(at, layout.maxTop))
 	} else {
 		view.follow = true
-		layout.top = max(0, layout.total-rows)
+		layout.top = layout.maxTop
 	}
-	if layout.top >= max(0, layout.total-rows) {
+	if layout.top >= layout.maxTop {
 		view.follow = true
 	}
 
@@ -277,13 +335,24 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 				for row := 0; row < event.rows && display < layout.total; row++ {
 					if display >= layout.top && len(layout.lines) < rows {
 						retained := event.from + min(row, span-1)
-						layout.lines = append(layout.lines, terminalCommandRow{
-							retained:    retained,
-							line:        t.screen.RetainedLine(retained),
-							graphic:     event.block,
-							graphicRow:  row,
-							graphicRows: event.rows,
-						})
+						item := terminalCommandRow{
+							retained:   retained,
+							line:       t.screen.RetainedLine(retained),
+							graphicRow: row, graphicRows: event.rows,
+						}
+						if event.textBlock != 0 {
+							item.textBlock = event.textBlock
+							item.textRow = row
+							item.textRows = event.rows
+							if table := t.rich.tables[event.textBlock]; table != nil {
+								if rendered := table.renderedRows(cols); row < len(rendered) {
+									item.row = richTextTermRow(rendered[row])
+								}
+							}
+						} else {
+							item.graphic = event.block
+						}
+						layout.lines = append(layout.lines, item)
 					}
 					display++
 				}
@@ -756,7 +825,7 @@ func (t *terminal) commandScrollBy(lines int, rows int) bool {
 	}
 	view := &t.commandView
 	layout := t.liveCommandLayout(rows)
-	maxTop := max(0, layout.total-rows)
+	maxTop := layout.maxTop
 	top := max(0, min(layout.top-lines, maxTop))
 	if top == layout.top {
 		return false

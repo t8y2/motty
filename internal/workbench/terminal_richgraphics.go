@@ -365,7 +365,8 @@ func richGraphicFit(graphic *richGraphic, cols int, metrics richMetrics) (width,
 // for rendered rows. It stays off in the alternate screen, while a
 // synchronized update is held, and while command blocks own the projection.
 func (t *terminal) richLayoutActive() bool {
-	return t.rich.enabled && t.rich.ready > 0 && !t.presentedAltScreen() && t.sync == nil && !t.commandBlocksActive()
+	return t.rich.enabled && (t.rich.ready > 0 || len(t.rich.tables) > 0 || len(t.rich.collapses) > 0) &&
+		!t.presentedAltScreen() && t.sync == nil && !t.commandBlocksActive()
 }
 
 // projectionActive reports whether the presented frame comes from the command
