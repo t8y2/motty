@@ -55,6 +55,11 @@ type fileMarkdownState struct {
 	linkIndex   int
 
 	focusPending bool
+
+	// diagrams are the rendered mermaid blocks of this document, by source and
+	// theme.
+	diagrams map[string]*mermaidDiagram
+	image    func(string) (gfx.Bitmap, bool)
 }
 
 func (d *fileDocument) hasMarkdownView() bool {
@@ -98,13 +103,18 @@ func (d *fileDocument) prepareMarkdown() {
 		m.source = source
 		m.selection.Clear()
 	}
-	m.view.Source = source
+	preview := d.mermaidPreviewSource(source)
+	if preview != m.view.Source && source == m.source {
+		m.selection.Clear()
+	}
+	m.view.Source = preview
 	m.view.Style = components.MarkdownStyle{
 		Size:       d.owner.terminalFontSize,
 		LineHeight: max(20, d.owner.terminalFontSize+7),
 		MonoFace:   d.owner.terminalFontFace,
 		CodeInset:  28,
 		Highlight:  highlightCode,
+		Image:      d.mermaidImageHook(),
 	}
 	look := components.MarkdownLookFor(d.owner.Theme())
 	look.Code = d.codeColors()
