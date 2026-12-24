@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"motty/internal/ai/llm"
+	"motty/internal/ai/store"
 )
 
 func TestKiroAgentOffersOnlyMottysServer(t *testing.T) {
@@ -77,6 +78,14 @@ func TestParseKiroModels(t *testing.T) {
 	}
 	if _, err := parseKiroModels([]byte("error: not logged in")); err == nil {
 		t.Fatal("text was read as a catalog")
+	}
+}
+
+func TestKiroModelsNeverStartALogin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	_, err := discoverModels(t.Context(), store.KindKiroCLI, modelHelper(t, store.KindKiroCLI, "signed-out"))
+	if err == nil || err.Error() != "cli: login_required" {
+		t.Fatal(err)
 	}
 }
 

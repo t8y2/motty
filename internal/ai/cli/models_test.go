@@ -60,8 +60,17 @@ func TestModelDiscoveryHelper(t *testing.T) {
 		fmt.Println("  --input-format <format>\n  --output-format <format>\n  --list-models\n  --mode <mode>\n  app-server  Run server\n  models  List models")
 		return
 	}
+	if kind == store.KindKiroCLI && slices.Contains(args, "whoami") {
+		if mode == "signed-out" {
+			fmt.Println(`{"account":null}`)
+			os.Exit(1)
+		}
+		fmt.Println(`{"accountType":"BuilderId","region":"us-east-1"}`)
+		return
+	}
 	if kind == store.KindKiroCLI && slices.Contains(args, "--list-models") {
-		if !slices.Contains(args, "chat") || !slices.Contains(args, "json") {
+		// Signed out, the real CLI starts a device login and waits.
+		if mode == "signed-out" || !slices.Contains(args, "chat") || !slices.Contains(args, "json") {
 			os.Exit(8)
 		}
 		fmt.Println(`{"models":[{"model_name":"Chat One","model_id":"chat-one"},{"model_name":"chat-two","model_id":"chat-two"},{"model_name":"Duplicate","model_id":"chat-one"}]}`)

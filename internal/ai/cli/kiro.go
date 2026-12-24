@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"motty/internal/ai/llm"
+	"motty/internal/ai/store"
 )
 
 const (
@@ -337,8 +338,17 @@ func deleteKiroSession(base command, dir, session string) {
 	_, _ = capture(ctx, c, 64<<10)
 }
 
-// kiroModels reads Kiro's model catalog as JSON.
+// kiroModels reads Kiro's model catalog as JSON. Signed out, listing models
+// starts Kiro's device login and waits for it, so the login is checked first:
+// discovery never starts a login.
 func kiroModels(ctx context.Context, c command) ([]llm.ModelInfo, error) {
+	account, err := modelCapture(ctx, c, "whoami", "--format", "json")
+	if err != nil || classifyAuth(store.KindKiroCLI, account, nil, false) != AuthConfigured {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("cli: login_required")
+	}
 	raw, err := modelCapture(ctx, c, "chat", "--list-models", "--format", "json")
 	if err != nil {
 		return nil, err
