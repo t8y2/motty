@@ -2069,6 +2069,11 @@ func (h *Handler) handleCapsConfirm(data []byte) {
 	version := binary.LittleEndian.Uint32(data[0:4])
 	capsDataLength := binary.LittleEndian.Uint32(data[4:8])
 	h.negotiatedCapVersion = version
+	// A server that negotiates capabilities again restarts its graphics
+	// pipeline and numbers the first frame 1. Frame Acknowledge carries the
+	// count of frames decoded since the start of that sequence, and Windows
+	// rejects a count larger than the current frame ID (it restarted at 1).
+	h.framesDecoded = 0
 	// The confirmed capability set says how large the server may keep its
 	// bitmap cache (MS-RDPEGFX 2.2.3.1): SMALL_CACHE and THINCLIENT constrain
 	// it to 16 MB, anything else leaves it at 100 MB. The client's own ceiling
