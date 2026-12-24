@@ -114,6 +114,10 @@ func TestMermaidDiagramsDrawAnEditedBlockOnceItIsQuiet(t *testing.T) {
 	if bitmap, _, ok := diagrams.hook("mermaid", "g"); ok {
 		t.Fatalf("a new block showed picture %d of the block it moved down", bitmap.ID)
 	}
+	diagrams.prepare(state, "", 1, func() { done++ })
+	if bitmap, _, ok := diagrams.hook("mermaid", "gr"); ok {
+		t.Fatalf("the new block's next keystroke showed picture %d of the block it moved down", bitmap.ID)
+	}
 }
 
 func TestMermaidEdited(t *testing.T) {

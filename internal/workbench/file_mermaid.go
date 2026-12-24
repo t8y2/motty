@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -94,6 +95,9 @@ type mermaidDiagrams struct {
 	// only for an edit of that source, not for another block that moved
 	// into its place.
 	sources []string
+	// asked is the keys the last layout asked for: a rendering that ends
+	// when no layout asks for it any more, and no slot shows it, is dropped.
+	asked map[string]bool
 	// layout counts layouts; wanted holds the edited sources waiting for the
 	// quiet timer, with the layout that asked, so only what the last layout
 	// still shows is drawn. quiet is the timer's generation: a newer edit
@@ -146,6 +150,7 @@ func (m *mermaidDiagrams) codeImage(language, code string) (gfx.Bitmap, float32,
 	slot := m.slot
 	if slot == 0 {
 		m.layout++
+		m.asked = map[string]bool{}
 	}
 	m.slot++
 	var previous *mermaidDiagram
@@ -153,6 +158,7 @@ func (m *mermaidDiagrams) codeImage(language, code string) (gfx.Bitmap, float32,
 		previous = m.shown[slot]
 	}
 	key := mermaidKey(code, m.dark, m.scale)
+	m.asked[key] = true
 	diagram := m.diagrams[key]
 	if diagram == nil {
 		if slot < len(m.shown) {
@@ -164,11 +170,15 @@ func (m *mermaidDiagrams) codeImage(language, code string) (gfx.Bitmap, float32,
 			}
 			m.wanted[key] = mermaidWanted{code: code, layout: m.layout}
 			m.waitQuiet()
-			// The next keystroke is compared with this source.
+			// The next keystroke is compared with this source, and a block
+			// that is not an edit of the one before forgets that block's
+			// picture. show is not used: another slot may take the picture
+			// up later in this layout.
 			m.sources[slot] = code
 			if previous != nil {
 				return previous.bitmap, previous.scale, true
 			}
+			m.shown[slot] = nil
 			return gfx.Bitmap{}, 0, false
 		}
 		diagram = m.start(key, code)
@@ -292,6 +302,12 @@ func (m *mermaidDiagrams) render(diagram *mermaidDiagram, code string, dark bool
 			diagram.pending = false
 			diagram.failed = err != nil
 			diagram.bitmap, diagram.scale = bitmap, scale
+			if !m.asked[diagram.key] && !slices.Contains(m.shown, diagram) && m.diagrams[diagram.key] == diagram {
+				// Its source was edited again, deleted, or drawn for an old
+				// look while it rendered.
+				delete(m.diagrams, diagram.key)
+				return
+			}
 			m.version++
 			if m.done != nil {
 				m.done()
