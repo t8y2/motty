@@ -257,3 +257,33 @@ func TestTopBarFileTransferOpensSessionTabBesideLocalTab(t *testing.T) {
 		return rt != nil && rt.ready() && !rt.view.busy && rt.folder().path == "/home/test/docs"
 	})
 }
+
+func TestTopBarFileTransferKeepsManuallyBrowsedFolderForQuickConnect(t *testing.T) {
+	state, source, _, _ := openTestSFTP(t)
+	state.sftpFollowOff = true
+	// Quick-connect hosts are unsaved (ID 0); their tabs still match by
+	// sourceSessionID, so a top-bar switch must not reset manual browsing.
+	source.host.ID = 0
+	source.HostID = 0
+	state.openSFTPWindow(source)
+	w := state.sftpWorkspace
+	waitSFTPWorkspace(t, state, func() bool {
+		rt := w.testRemoteTab()
+		return rt != nil && rt.ready() && !rt.view.busy
+	})
+	w.navigateTab(w.testRemoteTab(), "/home/test")
+	waitSFTPWorkspace(t, state, func() bool {
+		rt := w.testRemoteTab()
+		return rt != nil && !rt.view.busy && rt.folder().path == "/home/test"
+	})
+
+	source.term.reportedDirectory = term.Cwd{Path: "/home/test/docs"}
+	state.setActiveSection(sectionTerminal)
+	state.Click(hitPinnedSFTP)
+	if state.activeSection != sectionSFTP {
+		t.Fatalf("top-bar File transfer tab = %v, want sectionSFTP", state.activeSection)
+	}
+	if got := w.testRemoteTab().folder().path; got != "/home/test" {
+		t.Fatalf("top-bar switch moved quick-connect folder to %q, want /home/test", got)
+	}
+}

@@ -722,17 +722,13 @@ func (state *State) openPinnedSFTPTabInMain() {
 	}
 }
 
-// openSFTPFromCommandPalette opens the dual-pane SFTP workspace from the
-// command palette even when the top-bar File transfer tab is hidden by default.
-// When the workspace currently has no open sub-tabs, it opens the active
-// connected SSH session alongside Local (if any) or starts with Local in the
-// left pane, honoring the configured module window behavior.
 // activeSessionHasSFTPTab reports whether the workspace already has a remote
 // tab for the active session, using the same match as openSFTPWindow so a
 // top-bar switch only focuses an existing tab and never resets manual browsing.
+// Quick-connect hosts have host.ID == 0 and still match by sourceSessionID.
 func (state *State) activeSessionHasSFTPTab() bool {
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session == nil || session.host.ID == 0 {
+	if !ok || session == nil {
 		return false
 	}
 	tab, _ := state.sftpWorkspace.findOpenTabForSession(session)
@@ -755,6 +751,9 @@ func (state *State) openFileTransferFromActiveSession() bool {
 	return true
 }
 
+// openSFTPFromCommandPalette opens the dual-pane SFTP workspace from the
+// command palette even when the top-bar File transfer tab is hidden by default,
+// routing to the active session when possible.
 func (state *State) openSFTPFromCommandPalette() {
 	if !state.sftpManagersAvailable() {
 		return
