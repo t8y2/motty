@@ -60,7 +60,7 @@ func (s *State) aiResetCLIAuth(id string) {
 }
 
 func (s *State) aiCheckCLIAuth(p store.Provider) {
-	if !store.IsCLIKind(p.Kind) {
+	if !store.IsBuiltinCLIKind(p.Kind) {
 		return
 	}
 	if s.ai.authChecks == nil {
@@ -111,7 +111,7 @@ func (s *State) aiStartCLILogin(id string, device bool) {
 		return
 	}
 	p, ok := s.aiProviderByID(id)
-	if !ok || !store.IsCLIKind(p.Kind) {
+	if !ok || !store.IsBuiltinCLIKind(p.Kind) {
 		return
 	}
 	if cli.LoginClearsCredentials(p.Kind) && (s.ai.auth[p.ID] != cli.AuthSignedOut || cli.HasStoredCredentials(p.Kind)) {
@@ -127,7 +127,7 @@ func (s *State) aiBeginCLILogin(id string, device bool) {
 		return
 	}
 	p, ok := s.aiProviderByID(id)
-	if !ok || !store.IsCLIKind(p.Kind) {
+	if !ok || !store.IsBuiltinCLIKind(p.Kind) {
 		return
 	}
 	s.aiCloseDialog()
@@ -425,7 +425,7 @@ func cliHasDeviceLogin(kind string) bool {
 
 func (s *State) paintAICLIAuth(page *settingsPage) {
 	p, ok := s.aiSelectedProvider()
-	if !ok || !store.IsCLIKind(p.Kind) {
+	if !ok || !store.IsBuiltinCLIKind(p.Kind) {
 		return
 	}
 	m := s.messages.AISettings
@@ -469,6 +469,9 @@ func (s *State) aiCLIError(message string) string {
 		return message
 	}
 	m := s.messages.AISettings
+	if reason, ok := strings.CutPrefix(message, "cli: acp_stop:"); ok {
+		return fmt.Sprintf(m.ACPStopReasonFmt, reason)
+	}
 	if diagnostic, ok := cli.ParseCompatibilityDiagnostic(message); ok {
 		var reason string
 		switch diagnostic.Reason {
@@ -502,6 +505,12 @@ func (s *State) aiCLIError(message string) string {
 		return m.CLIErrMCPStart
 	case "images_unsupported":
 		return m.CLIErrImagesUnsupported
+	case "acp_protocol":
+		return m.ACPProtocolError
+	case "acp_model_unsupported":
+		return m.ACPModelUnsupported
+	case "acp_model_unavailable":
+		return m.ACPModelUnavailable
 	case "model_discovery_failed":
 		return m.CLIErrModels
 	default:

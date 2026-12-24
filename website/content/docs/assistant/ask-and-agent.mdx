@@ -8,6 +8,37 @@ Add a provider in **Settings > AI assistant**. OpenAI-compatible endpoints and
 Anthropic are supported. Provider keys are stored in the vault, never in the
 settings file.
 
+### ACP Agent
+
+Choose **ACP Agent** and enter a local ACP v1 stdio command such as `kiro-cli acp`.
+Quote paths containing spaces. The command stays on this computer. Arguments are stored
+in plain text, so keep secrets out of them. Sign in through the agent first.
+After syncing a provider to another computer, enter its command there before using it.
+Motty reads the models advertised by the agent when refreshing models. If the agent
+does not provide a list, use the default model or manually add an ID if the agent
+supports model switching. Refreshing starts a temporary session without sending a
+prompt or attaching Motty tools. When you first configure the local command and no models
+have been discovered, Motty tries to refresh the list once. Changing the command or its
+arguments triggers another refresh attempt.
+
+Motty starts the agent on the first prompt and reuses it for the conversation.
+After ten idle minutes or a cancelled turn, the process exits. Motty sends the
+conversation history to a fresh session on the next prompt.
+The default working directory is a temporary directory outside your workspace.
+It is deleted when the session closes, including on cancellation or idle cleanup.
+To keep files, use a persistent path outside that directory.
+
+Confirm trust when you first save a local command or change its executable or arguments.
+Cancel to leave the saved configuration unchanged. Only trust programs you know.
+Motty may start the program to refresh models as soon as you save.
+
+During a chat turn, Motty automatically approves agent permission requests, preferring
+one-time access. If the only approval option is “Always allow”, the agent may retain that
+permission. Even in Ask mode, the agent may run local commands, read or write files,
+and access the network without further confirmation. Motty MCP tools still follow the
+conversation's scope and approval rules. Motty does not change the agent's permission
+mode or override calls the agent denies on its own.
+
 ### Local CLI providers
 
 Choose **Claude Code CLI**, **Codex CLI**, **OpenCode CLI**, **Pi CLI**, **Qoder CLI**, **CodeBuddy CLI**, **Antigravity CLI**, **Kiro CLI**, or **OMP CLI** (oh-my-pi) to use

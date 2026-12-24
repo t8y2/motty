@@ -799,7 +799,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.ai.storeErr == nil {
 		row(settingsAssistant, ai.ProviderAdd, ai.ProviderImport)
 	}
-	if provider, ok := state.aiSelectedProvider(); ok && store.IsCLIKind(provider.Kind) {
+	if provider, ok := state.aiSelectedProvider(); ok && provider.Kind != store.KindACP && store.IsCLIKind(provider.Kind) {
 		group(settingsAssistant, ai.CLIAuthTitle, ai.CLIAuthTitle, "")
 		// The row is named for the provider, whose name may be any word on the
 		// page: the result says what the row is for, and opens it by a name of

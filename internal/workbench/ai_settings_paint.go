@@ -21,6 +21,7 @@ import (
 	"motty/internal/ai/reasoning"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/store"
+	"motty/internal/localshell"
 )
 
 // Heights of the rows the assistant's section adds to the page. The page's own
@@ -265,6 +266,12 @@ type aiDefaultModelChoice struct {
 // the user configured to reach them.
 func aiProviderDetail(provider store.Provider) string {
 	if store.IsCLIKind(provider.Kind) {
+		if provider.Kind == store.KindACP {
+			if args, err := localshell.ParseUserArgs(provider.CLIPath); err == nil && len(args) > 0 && args[0] != "" {
+				return filepath.Base(args[0])
+			}
+			return provider.Kind
+		}
 		if provider.CLIPath != "" {
 			if base := filepath.Base(provider.CLIPath); base != "." && base != string(filepath.Separator) {
 				return base
@@ -294,7 +301,7 @@ func (state *State) paintAIDefaultModelCard(page *settingsPage) {
 		}
 	}
 	for _, provider := range state.ai.providers {
-		if !provider.Enabled {
+		if !provider.Enabled || provider.MissingLocalCommand() {
 			continue
 		}
 		isCLI := store.IsCLIKind(provider.Kind)
@@ -1297,7 +1304,7 @@ func (state *State) declareAIDialogs() {
 		state.declareAICLILogin()
 	case aiDialogProvider:
 		state.declareAIProviderFormDialog()
-	case aiDialogDelete, aiDialogClear, aiDialogCLIConfirm, aiDialogMCPAllowAll, aiDialogAgentAllowAll:
+	case aiDialogDelete, aiDialogClear, aiDialogCLIConfirm, aiDialogACPTrust, aiDialogMCPAllowAll, aiDialogAgentAllowAll:
 		title, body, action := state.aiConfirmTexts()
 		state.declareAIConfirm(title, body, action)
 	case aiDialogImport:
@@ -1323,6 +1330,12 @@ func (state *State) aiConfirmTexts() (title, body, action string) {
 		return m.ClearTitle, m.ClearBody, m.ClearConfirm
 	case aiDialogCLIConfirm:
 		return m.CLIAuthReplaceTitle, m.CLIAuthReplaceBody, m.CLIAuthReplaceConfirm
+	case aiDialogACPTrust:
+		action := m.ACPTrustAdd
+		if cfg.editID != "" {
+			action = m.ACPTrustSave
+		}
+		return fmt.Sprintf(m.ACPTrustTitleFmt, strings.TrimSpace(cfg.name.String())), m.ACPTrustBody, action
 	case aiDialogMCPAllowAll:
 		body := m.MCPAllowAllBody
 		if cfg.notice != "" {

@@ -1,5 +1,5 @@
-// Package cli integrates installed AI command-line agents without exposing
-// their native execution tools. Motty remains the authority for every MCP call.
+// Package cli integrates local agents. Motty controls its scoped MCP endpoint;
+// external ACP agents retain their own tool and permission policies.
 package cli
 
 import (
@@ -169,24 +169,29 @@ func resolve(kind, path string) (command, error) {
 			}
 		}
 		packages := map[string]string{store.KindCodexCLI: filepath.Join("@openai", "codex", "bin", "codex.js"), store.KindClaudeCLI: filepath.Join("@anthropic-ai", "claude-code", "cli.js"), store.KindQoderCLI: filepath.Join("@qoder-ai", "qodercli", "bundle", "qodercli.js"), store.KindCodeBuddyCLI: filepath.Join("@tencent-ai", "codebuddy-code", "bin", "codebuddy")}
-		entry := filepath.Join(dir, "node_modules", packages[kind])
 		if packages[kind] == "" {
 			return command{}, errors.New("cli: unsupported_launcher")
 		}
-		if st, e := os.Stat(entry); e != nil || st.IsDir() {
-			return command{}, errors.New("cli: unsupported_launcher")
-		}
-		node, e := exec.LookPath(filepath.Join(dir, "node.exe"))
-		if e != nil {
-			node, e = exec.LookPath("node")
-		}
-		if e != nil {
-			return command{}, errors.New("cli: node_required")
-		}
-		c.program = node
-		c.args = []string{entry}
+		return resolveNodeLauncher(resolved, packages[kind])
 	}
 	return c, nil
+}
+
+// resolveNodeLauncher runs an npm entry directly with Node on Windows.
+func resolveNodeLauncher(launcher, entry string) (command, error) {
+	dir := filepath.Dir(launcher)
+	entry = filepath.Join(dir, "node_modules", entry)
+	if st, err := os.Stat(entry); err != nil || st.IsDir() {
+		return command{}, errors.New("cli: unsupported_launcher")
+	}
+	node, err := exec.LookPath(filepath.Join(dir, "node.exe"))
+	if err != nil {
+		node, err = exec.LookPath("node")
+	}
+	if err != nil {
+		return command{}, errors.New("cli: node_required")
+	}
+	return command{program: node, args: []string{entry}}, nil
 }
 
 // openCodeConfigDenied proves the running OpenCode build actually applies the
@@ -225,6 +230,13 @@ func (p *provider) Stream(context.Context, llm.Request) (<-chan llm.Event, error
 // takes at most 30 seconds after compatibility checks (15 seconds for the Codex
 // app-server exchange). Call Models off the UI thread.
 func (p *provider) Models(ctx context.Context) ([]llm.ModelInfo, error) {
+	if p.kind == store.KindACP {
+		c, err := ACPCommand(p.path)
+		if err != nil {
+			return nil, err
+		}
+		return discoverModels(ctx, p.kind, c)
+	}
 	c, err := resolve(p.kind, p.path)
 	if err != nil {
 		return nil, err
@@ -249,6 +261,13 @@ func (p *provider) Models(ctx context.Context) ([]llm.ModelInfo, error) {
 func (p *provider) RunSession(parent context.Context, req llm.Request, call func(context.Context, llm.ToolCall) gate.Result, emit func(llm.Event)) error {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
 	defer cancel()
+	if p.kind == store.KindACP {
+		c, err := ACPCommand(p.path)
+		if err != nil {
+			return err
+		}
+		return serveSession(ctx, p.kind, "acp\x00"+p.path, c, req, call, emit)
+	}
 	if p.kind == store.KindCodexCLI {
 		return runCodexAppServer(ctx, p, req, call, emit)
 	}

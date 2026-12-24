@@ -52,6 +52,7 @@ type AISettingsMessages struct {
 	FormFormatChatRoute      string
 	FormFormatResponsesRoute string
 	FormPreset               string
+	FormPresetPH             string
 	FormPresetCustom         string
 	FormBaseURL              string
 	FormBaseURLOpenAI        string // placeholder: the official default
@@ -80,6 +81,18 @@ type AISettingsMessages struct {
 	CLIPathDetected          string
 	CLIPathNotFound          string
 	CLIFormDescription       string
+	ACPCommand               string
+	ACPCommandPH             string
+	ACPTrustTitleFmt         string
+	ACPTrustBody             string
+	ACPTrustAdd              string
+	ACPTrustSave             string
+	ACPDescription           string
+	ACPInvalid               string
+	ACPProtocolError         string
+	ACPModelUnsupported      string
+	ACPModelUnavailable      string
+	ACPStopReasonFmt         string
 	CLIDefaultModel          string
 	CLIModelsNote            string
 	CLIModelsUnsupported     string

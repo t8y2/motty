@@ -20,6 +20,7 @@ const maxDiscoveredModels = 2000
 // validation, cancellation and the picker do not depend on a CLI's model names
 // or authentication provider. New CLI integrations add one metadata adapter.
 var modelDiscoveryAdapters = map[string]func(context.Context, command) ([]llm.ModelInfo, error){
+	store.KindACP:            acpCatalogModels,
 	store.KindCodexCLI:       codexCatalogModels,
 	store.KindClaudeCLI:      claudeModels,
 	store.KindCodeBuddyCLI:   codebuddyModels,
@@ -59,13 +60,18 @@ func discoverModels(parent context.Context, kind string, c command) (result []ll
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	result = []llm.ModelInfo{{ID: "default"}}
 	if errors.Is(err, ErrModelsUnsupported) {
-		return result, err // fallback, not an authoritative catalog
+		return []llm.ModelInfo{{ID: "default"}}, err // fallback, not an authoritative catalog
 	}
 	if err != nil {
 		return nil, err
 	}
+	return normalizeModelCatalog(names)
+}
+
+// normalizeModelCatalog keeps the CLI default first and bounds unique valid models.
+func normalizeModelCatalog(names []llm.ModelInfo) ([]llm.ModelInfo, error) {
+	result := []llm.ModelInfo{{ID: "default"}}
 	seen := map[string]bool{"default": true}
 	for _, info := range names {
 		name := info.ID

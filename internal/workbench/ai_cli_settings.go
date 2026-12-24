@@ -19,7 +19,7 @@ const aiFormRoot = "ai-form"
 
 func (state *State) aiDiscoverCLIPath() {
 	cfg := &state.ai.cfg
-	if !store.IsCLIKind(cfg.kind) || strings.TrimSpace(cfg.cliPath.String()) != "" {
+	if !store.IsBuiltinCLIKind(cfg.kind) || strings.TrimSpace(cfg.cliPath.String()) != "" {
 		return
 	}
 	path, err := cli.ExecutablePath(cfg.kind, "")
@@ -56,15 +56,14 @@ func (state *State) aiProviderFormGeometry() (title, description, submit string,
 	description = m.FormDescription
 	if cli {
 		description = m.CLIFormDescription
-		height = 182
-		if cfg.editID != "" {
-			title, submit, height = m.FormEditTitle, m.FormSave, 122
-			title += " (" + aiPresets[aiPresetOf(store.Provider{Kind: cfg.kind})].label + ")"
+		if cfg.kind == store.KindACP {
+			description = m.ACPDescription
 		}
-		if cfg.cliAutoPath != "" && cfg.cliPath.String() == cfg.cliAutoPath {
-			height += 28
-		} else if cfg.cliPathMissing && strings.TrimSpace(cfg.cliPath.String()) == "" {
-			height += 28
+	}
+	if cfg.editID == "" && cfg.preset < 0 {
+		height = aiProviderFormPadding + dialogRowHeight(ui.PageTheme())
+		if cfg.presetOpen {
+			height += aiPresetListHeight(aiPresetRows(cfg.presetExpanded)) + aiPresetPanelChrome
 		}
 		return title, description, submit, height
 	}
@@ -77,6 +76,17 @@ func (state *State) aiProviderFormGeometry() (title, description, submit string,
 		presetHeight = row
 	} else {
 		title, submit = m.FormEditTitle, m.FormSave
+		if cli {
+			title += " (" + aiPresets[aiPresetOf(store.Provider{Kind: cfg.kind})].label + ")"
+		}
+	}
+	if cli {
+		height = aiProviderFormPadding + presetHeight + 2*row
+		if store.IsBuiltinCLIKind(cfg.kind) && (cfg.cliAutoPath != "" && cfg.cliPath.String() == cfg.cliAutoPath ||
+			cfg.cliPathMissing && strings.TrimSpace(cfg.cliPath.String()) == "") {
+			height += line
+		}
+		return title, description, submit, height
 	}
 	proxyHint, keyHint := float32(0), float32(0) // a kept secret is a line under its field
 	if cfg.proxyHadPassword {
@@ -94,7 +104,7 @@ func (state *State) aiProviderFormGeometry() (title, description, submit string,
 		formatHeight = row
 	}
 	// name, kind, base URL, models URL and proxy take five rows; the key one more.
-	height = 2 + presetHeight + 5*row + proxyHint + authHeight + formatHeight + row + keyHint + 4
+	height = aiProviderFormPadding + presetHeight + 5*row + proxyHint + authHeight + formatHeight + row + keyHint
 	return title, description, submit, height
 }
 
@@ -105,16 +115,23 @@ func (state *State) declareAIProviderFormDialog() {
 	cfg := &state.ai.cfg
 	cfg.bindAIFormFields()
 	title, description, submit, bodyHeight := state.aiProviderFormGeometry()
+	bodyHeight = withError(bodyHeight, cfg.formErr)
+	initialFocus := hitAISetFormName
+	if cfg.preset < 0 {
+		initialFocus = hitAISetFormPreset
+	}
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: title, Description: description, Width: aiProviderFormWidth, Layer: dialogLayer,
-		Scope: dialogScope, CloseID: hitAISetFormClose, InitialFocusID: hitAISetFormName,
+		Title: title, Description: description, Width: aiProviderFormWidth, BodyHeight: bodyHeight, Layer: dialogLayer,
+		Scope: dialogScope, CloseID: hitAISetFormClose, InitialFocusID: initialFocus,
 	})
-	dialog.Body(func() { state.declareAIProviderForm(withError(bodyHeight, cfg.formErr)) })
+	dialog.Body(func() {
+		ui.Scroll().Fill().Scrollbars().Children(func() { state.declareAIProviderForm(bodyHeight) })
+	})
 	dialog.Footer(func() {
 		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetFormCancel) })
 		}
-		if ui.Button(submit).Primary().Shrink(0).Clicked() {
+		if ui.Button(submit).Primary().Shrink(0).Disabled(cfg.preset < 0).Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetFormSubmit) })
 		}
 	})
@@ -134,9 +151,14 @@ func (state *State) declareAIProviderForm(height float32) {
 	ui.Column().Height(height).PadSides(2, 4, 0, 4).Children(func() {
 		if cfg.editID == "" {
 			state.declareAIPresetField(row)
+			if cfg.preset < 0 {
+				return
+			}
 		}
 		state.aiFormField(hitAISetFormName, &cfg.formName, m.FormName, m.FormNamePH, "", row, aiFormFocusName, aiFormHelp{})
-		if cli {
+		if kind == store.KindACP {
+			state.aiFormField(hitAISetFormCLIPath, &cfg.formCLIPath, m.ACPCommand, m.ACPCommandPH, "", row, aiFormFocusCLIPath, aiFormHelp{})
+		} else if cli {
 			hint := ""
 			if cfg.cliAutoPath != "" && cfg.cliPath.String() == cfg.cliAutoPath {
 				hint = m.CLIPathDetected
@@ -209,15 +231,18 @@ func (state *State) declareAIProviderForm(height float32) {
 // is as wide as the field it opens under and its columns share that width, so the
 // layout works it out; nothing here repeats the dialog's.
 const (
-	aiPresetRowHeight   = float32(32)
-	aiPresetPickerRows  = 12
-	aiProviderFormWidth = float32(760)
-	aiPresetPanelPad    = float32(10)
+	aiPresetRowHeight     = float32(32)
+	aiPresetDividerHeight = float32(9)
+	aiPresetPickerRows    = 12
+	aiProviderFormWidth   = float32(760)
+	aiProviderFormPadding = 2 + 4 // Top inset and space below the last field.
+	aiPresetPanelPad      = float32(10)
 	// aiPresetPanelGap is the room between the panel's two columns, on each side
 	// of the line that divides them.
 	aiPresetPanelGap = float32(10)
 	// aiPresetHeadingHeight is the room a column's heading takes above its list.
 	aiPresetHeadingHeight = float32(22)
+	aiPresetPanelChrome   = 2*aiPresetPanelPad + aiPresetHeadingHeight + 6
 )
 
 // declareAIPresetField declares the provider the form starts from: the field
@@ -241,7 +266,10 @@ func (state *State) declareAIPresetTrigger(height, topGap float32) {
 	metrics := theme.Metrics
 	pal := state.pal
 	index := cfg.preset
-	label := state.aiPresetLabel(index)
+	label := state.messages.AISettings.FormPresetPH
+	if index >= 0 {
+		label = state.aiPresetLabel(index)
+	}
 	trigger := ui.Row().FillWidth().Height(height).MarginSides(topGap, 0, 0, 0).
 		PadX(10).Gap(8).Items(ui.Center).Radius(radius.control).
 		Background(pal.surface).Border(1, pal.line)
@@ -250,11 +278,22 @@ func (state *State) declareAIPresetTrigger(height, topGap float32) {
 	})
 	trigger.Focus(ui.Look{}.Ring(metrics.FocusRing(), pal.focus))
 	trigger.Children(func() {
-		ui.Icon(aiPresets[index].icon).Size(16, 16).Color(pal.text).Shrink(0)
-		ui.Text(label).FontSize(metrics.FontSizeM).Color(pal.text).Grow(1).Ellipsis()
+		color := pal.muted
+		if index >= 0 {
+			ui.Icon(aiPresets[index].icon).Size(16, 16).Color(pal.text).Shrink(0)
+			color = pal.text
+		}
+		ui.Text(label).FontSize(metrics.FontSizeM).Color(color).Grow(1).Ellipsis()
 		ui.Icon(lucideIcons[iconChevronDown]).Size(16, 16).Color(pal.muted).Shrink(0)
 	})
 	state.declareAIPresetPicker(trigger)
+}
+
+// aiPresetListHeight fits both columns up to the picker's scrolling limit.
+func aiPresetListHeight(rows []int) float32 {
+	content := float32(len(rows))*aiPresetRowHeight + aiPresetDividerHeight
+	sponsors := float32(len(aiSponsorPresets)) * aiPresetRowHeight
+	return min(max(content, sponsors), aiPresetPickerRows*aiPresetRowHeight+12)
 }
 
 // declareAIPresetPicker hangs the picker off the field: the providers Motty
@@ -270,8 +309,14 @@ func (state *State) declareAIPresetPicker(anchor ui.Box) {
 	pal := state.pal
 	opens := true
 	sponsored := len(aiSponsorPresets) > 0
-	rows := min(max(len(aiSupportedPresets), len(aiSponsorPresets)), aiPresetPickerRows)
-	listHeight := float32(rows) * aiPresetRowHeight
+	rows := aiPresetRows(cfg.presetExpanded)
+	listHeight := aiPresetListHeight(rows)
+	if !store.IsCLIKind(cfg.kind) {
+		_, description, _, height := state.aiProviderFormGeometry()
+		layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), dialogViewport(), aiProviderFormWidth, description, height)
+		available := layout.Body.Height - dialogRowHeight(ui.PageTheme()) - aiProviderFormPadding - aiPresetPanelChrome
+		listHeight = min(listHeight, max(aiPresetRowHeight, available))
+	}
 	// The panel is as wide as the field it opens under, so the two line up on both
 	// edges however wide the window is, and its columns share that width.
 	ui.Popover(anchor, &opens, ui.PopoverSpec{
@@ -280,26 +325,22 @@ func (state *State) declareAIPresetPicker(anchor ui.Box) {
 		MatchAnchorWidth: true, Padding: aiPresetPanelPad,
 	}, func() {
 		ui.Row().Gap(aiPresetPanelGap).Items(ui.Start).Children(func() {
-			state.declareAIPresetColumn(&cfg.presetLists[0], aiSupportedPresets, m.FormPresetSupported, listHeight)
+			state.declareAIPresetColumn(&cfg.presetLists[0], rows, m.FormPresetSupported, listHeight)
 			if sponsored {
 				ui.Column().Width(1).FillHeight().Background(pal.line).Shrink(0)
 				state.declareAIPresetColumn(&cfg.presetLists[1], aiSponsorPresets, m.FormPresetSponsors, listHeight)
 			}
 		})
-		// The picker opens on the entry the form holds, so the arrows move from
-		// there and Enter keeps it. The custom entry means no provider is chosen
-		// yet: then the list starts at its top, where the picker's own first
-		// entry is, instead of at the bottom the custom entry sits on.
 		if cfg.presetFocus {
 			cfg.presetFocus = false
-			row := slices.Index(aiSupportedPresets, cfg.preset)
-			if cfg.preset == aiPresetCustom || row < 0 {
-				row = 0
-			}
+			row := slices.Index(rows, cfg.preset)
 			list := &cfg.presetLists[0]
+			if sponsor := slices.Index(aiSponsorPresets, cfg.preset); sponsor >= 0 {
+				list, row = &cfg.presetLists[1], sponsor
+			}
 			list.Select(row)
-			list.ScrollTo(row, ui.ListStart)
-			if id := list.RowID(row); !id.IsZero() {
+			list.ScrollTo(max(row, 0), ui.ListCenter)
+			if id := list.RowID(max(row, 0)); !id.IsZero() {
 				ui.Canvas().RequestFocusOnce(id)
 			}
 		}
@@ -308,7 +349,7 @@ func (state *State) declareAIPresetPicker(anchor ui.Box) {
 		cfg.presetOpen = false
 		return
 	}
-	state.aiChoosePresetFromList(&cfg.presetLists[0], aiSupportedPresets)
+	state.aiChoosePresetFromList(&cfg.presetLists[0], rows)
 	if sponsored {
 		state.aiChoosePresetFromList(&cfg.presetLists[1], aiSponsorPresets)
 	}
@@ -321,12 +362,17 @@ func (state *State) declareAIPresetColumn(list *ui.ListState, indexes []int, hea
 	ui.Column().FillWidth().Children(func() {
 		ui.Text(heading).FontSize(ui.PageTheme().Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.muted).
 			LineHeight(aiPresetHeadingHeight).MarginSides(0, 0, 6, 4)
+		list.Key = func(i int) int { return indexes[i] }
 		entries := ui.List(list, len(indexes), func(row ui.ListRow) {
 			state.declareAIPresetRow(row, indexes)
 		}).FillWidth().Height(height)
 		// A column that shows every entry needs no bar: the panel's own edge
 		// already closes it.
-		if float32(len(indexes))*aiPresetRowHeight > height {
+		contentHeight := float32(len(indexes)) * aiPresetRowHeight
+		if list == &state.ai.cfg.presetLists[0] {
+			contentHeight += aiPresetDividerHeight
+		}
+		if contentHeight > height {
 			entries.Scrollbars()
 		}
 		entries.Label(heading)
@@ -343,16 +389,30 @@ func (state *State) declareAIPresetRow(row ui.ListRow, indexes []int) {
 		return
 	}
 	index := indexes[row.Index]
-	preset := aiPresets[index]
+	header := index == aiPresetAPIHeader || index == aiPresetCLIHeader
 	theme := ui.PageTheme()
 	metrics, pal := theme.Metrics, state.pal
 	label := state.aiPresetLabel(index)
 	chosen := cfg.preset == index
 	id := hitAISetPresetRow.At(index)
-	row.Element.Height(aiPresetRowHeight).PadX(2).PadY(2).Items(ui.Center).Label(label)
+	divider := index == aiPresetAPIHeader
+	height := aiPresetRowHeight
+	if divider {
+		height += aiPresetDividerHeight
+	}
+	row.Element.Column().Height(height).PadX(2).PadY(2).Items(ui.Center).Label(label)
 	row.Element.Children(func() {
+		if divider {
+			ui.Row().FillWidth().Height(1).MarginSides(4, 0, 4, 0).Background(pal.line).Shrink(0)
+		}
 		body := ui.Row().FillWidth().Height(aiPresetRowHeight - 4).PadX(8).Gap(8).Items(ui.Center).Radius(cornerPx(4))
-		body.HitWith(id, label, gfx.HitOptions{Role: gfx.RoleOption, SkipFocus: true, Selected: chosen})
+		opts := gfx.HitOptions{Role: gfx.RoleOption, SkipFocus: true, Selected: chosen}
+		if header {
+			opts.Role, opts.Expandable, opts.Expanded = gfx.RoleButton, true, cfg.presetExpanded[index-aiPresetAPIHeader]
+		} else if row.Index >= len(aiPresetShortcuts) && aiPresets[index].badge == "" {
+			body.PadSides(0, 8, 0, 32)
+		}
+		body.HitWith(id, label, opts)
 		switch {
 		case row.Current():
 			body.Background(pal.surfaceSoft)
@@ -362,6 +422,16 @@ func (state *State) declareAIPresetRow(row ui.ListRow, indexes []int) {
 			body.Background(pal.accentSoft)
 		}
 		body.Children(func() {
+			if header {
+				icon := iconChevronRight
+				if opts.Expanded {
+					icon = iconChevronDown
+				}
+				ui.Icon(lucideIcons[icon]).Size(16, 16).Color(pal.muted).Shrink(0)
+				ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+				return
+			}
+			preset := aiPresets[index]
 			ui.Icon(preset.icon).Size(16, 16).Color(pal.text).Shrink(0)
 			ui.Text(label).FontSize(metrics.FontSizeM).Color(pal.text).Grow(1).Ellipsis()
 			if offer := preset.badgeText(state.language); offer != "" {
@@ -385,10 +455,7 @@ func (state *State) aiChoosePresetFromList(list *ui.ListState, indexes []int) bo
 		return false
 	}
 	index := indexes[row]
-	ui.After(func() {
-		state.aiChoosePreset(index)
-		state.ai.cfg.presetOpen = false
-	})
+	ui.After(func() { state.aiChoosePreset(index) })
 	return true
 }
 

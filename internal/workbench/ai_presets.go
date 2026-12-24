@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -60,6 +61,7 @@ var aiPresets = [...]aiPreset{
 	{label: "Antigravity CLI", icon: icons.AiAntigravity, kind: store.KindAntigravityCLI},
 	{label: "Kiro CLI", icon: icons.Bot, kind: store.KindKiroCLI},
 	{label: "OMP CLI", icon: icons.Bot, kind: store.KindOmpCLI},
+	{label: "ACP Agent", icon: icons.AiAcp, kind: store.KindACP},
 	{label: "无限星河AI（Infistar）", icon: icons.AiInfistar, kind: store.KindOpenAI, url: "https://infistar.cc/v1",
 		badge: "低至 0.1 折", badgeEN: "Up to 99% off", badgeTW: "低至 0.1 折",
 		apiKeyURL: "https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link"},
@@ -68,24 +70,43 @@ var aiPresets = [...]aiPreset{
 
 const aiPresetCustom = len(aiPresets) - 1
 
-// aiSupportedPresets and aiSponsorPresets are the picker's two columns, held as
-// indexes into aiPresets in the table's order: the providers Motty supports
-// itself, the custom entry at their bottom, and the sponsors, which are the
-// entries that carry a badge.
-var (
-	aiSupportedPresets, aiSponsorPresets = aiPresetColumns()
+// Group headers have hit IDs outside the range of selectable presets.
+const (
+	aiPresetAPIHeader = len(aiPresets) + iota
+	aiPresetCLIHeader
 )
 
-// aiPresetColumns divides aiPresets into the picker's two columns.
-func aiPresetColumns() (supported, sponsors []int) {
-	for index, preset := range aiPresets {
-		if preset.badge != "" {
+var aiPresetShortcuts, aiPresetGroups, aiSponsorPresets = aiPresetColumns()
+
+// aiPresetColumns keeps direct choices and sponsors separate from collapsible providers.
+func aiPresetColumns() (shortcuts []int, groups [2][]int, sponsors []int) {
+	shortcuts = []int{aiPresetCustom}
+	for index, preset := range aiPresets[:aiPresetCustom] {
+		switch {
+		case preset.badge != "":
 			sponsors = append(sponsors, index)
-			continue
+		case preset.kind == store.KindACP:
+			shortcuts = append(shortcuts, index)
+		case store.IsCLIKind(preset.kind):
+			groups[1] = append(groups[1], index)
+		default:
+			groups[0] = append(groups[0], index)
 		}
-		supported = append(supported, index)
 	}
-	return supported, sponsors
+	return
+}
+
+// aiPresetRows maps visible rows to stable preset or group IDs.
+func aiPresetRows(expanded [2]bool) []int {
+	rows := make([]int, 0, len(aiPresets)+2)
+	rows = append(rows, aiPresetShortcuts...)
+	for i, group := range aiPresetGroups {
+		rows = append(rows, aiPresetAPIHeader+i)
+		if expanded[i] {
+			rows = append(rows, group...)
+		}
+	}
+	return rows
 }
 
 func (preset aiPreset) address(language i18n.Language) string {
@@ -109,7 +130,12 @@ func (preset aiPreset) badgeText(language i18n.Language) string {
 
 // aiPresetLabel is what the preset is called in the list.
 func (state *State) aiPresetLabel(index int) string {
-	if index == aiPresetCustom {
+	switch index {
+	case aiPresetAPIHeader:
+		return "API"
+	case aiPresetCLIHeader:
+		return "CLI"
+	case aiPresetCustom:
 		return state.messages.AISettings.FormPresetCustom
 	}
 	return aiPresets[index].labelIn(state.language)
@@ -142,10 +168,23 @@ func (state *State) aiSponsorPreset() (aiPreset, bool) {
 	return aiPresets[index], true
 }
 
-// aiChoosePreset fills the form from a preset, the form's preset being the one
-// it came from.
+// aiChoosePreset toggles a group in place or applies a provider and closes the picker.
 func (state *State) aiChoosePreset(index int) {
-	state.aiChoosePresetFrom(state.ai.cfg.preset, index)
+	cfg := &state.ai.cfg
+	if index == aiPresetAPIHeader || index == aiPresetCLIHeader {
+		group := index - aiPresetAPIHeader
+		cfg.presetExpanded[group] = !cfg.presetExpanded[group]
+		row := slices.Index(aiPresetRows(cfg.presetExpanded), index)
+		cfg.presetLists[0].Select(row)
+		if cfg.presetExpanded[group] {
+			cfg.presetLists[0].ScrollIntoView(row + 1)
+		} else {
+			cfg.presetLists[0].ScrollIntoView(row)
+		}
+		return
+	}
+	state.aiChoosePresetFrom(cfg.preset, index)
+	cfg.presetOpen = false
 }
 
 // aiChoosePresetFrom fills the form from a preset, from being the preset the
@@ -157,7 +196,7 @@ func (state *State) aiChoosePresetFrom(from, index int) {
 		return
 	}
 	preset := aiPresets[index]
-	if name := cfg.name.String(); name == "" || name == state.aiPresetName(from) {
+	if name := cfg.name.String(); name == "" || from >= 0 && name == state.aiPresetName(from) {
 		cfg.name.SetSelection(text.Range{Start: 0, End: cfg.name.RuneCount()})
 		cfg.name.Insert(state.aiPresetName(index))
 	}
@@ -183,9 +222,9 @@ func (state *State) aiChoosePresetFrom(from, index int) {
 	state.aiDiscoverCLIPath()
 }
 
-// aiPresetName is the name a preset gives a provider: none for the custom one.
+// aiPresetName leaves custom and ACP provider names for the user to enter.
 func (state *State) aiPresetName(index int) string {
-	if index == aiPresetCustom {
+	if index == aiPresetCustom || aiPresets[index].kind == store.KindACP {
 		return ""
 	}
 	return aiPresets[index].label

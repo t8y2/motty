@@ -8,12 +8,26 @@ import (
 	"testing"
 	"time"
 
+	"motty/internal/ai/agent"
 	"motty/internal/ai/cli"
 	"motty/internal/ai/store"
 	"motty/internal/localshell"
 
 	"github.com/vivaui/viva/gfx"
 )
+
+// TestCLILoginPrompt limits the sign-in action to providers with a built-in launcher.
+func TestCLILoginPrompt(t *testing.T) {
+	for _, kind := range []string{store.KindACP, store.KindKiroCLI} {
+		state := &State{}
+		run := &aiRun{providerID: "test", providerKind: kind}
+		state.ai.run = run
+		state.aiEvent(run, agent.Event{Kind: agent.EventError, Text: "cli: login_required"})
+		if (state.ai.needLogin == run.providerID) != (kind == store.KindKiroCLI) {
+			t.Fatalf("%s: login target = %q", kind, state.ai.needLogin)
+		}
+	}
+}
 
 // aiCLILoginTestState prepares the AI settings page with one CLI provider
 // whose executable is the test binary, so login commands resolve without
