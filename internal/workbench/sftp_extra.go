@@ -599,6 +599,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 				func() { state.applySFTPSettings(); state.save() }, nil)
 			page.editing("sftp_keep_times")
 			page.toggleRow(m.FilesKeepTimes, m.FilesKeepTimesDescription, !state.sftpKeepTimesOff, hitSettingsKeepTimesToggle)
+			page.editing("sftp_compress_folders")
 			page.toggleRow(m.FilesCompressFolders, m.FilesCompressFoldersDescription, state.sftpCompressFolders, hitSettingsCompressFolders)
 			page.editing("sftp_drop_rz_off")
 			page.toggleRow(m.FilesDropRZ, m.FilesDropRZDescription, !state.sftpDropRZOff, hitSettingsDropRZ)

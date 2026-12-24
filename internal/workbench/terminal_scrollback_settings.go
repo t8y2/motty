@@ -28,6 +28,7 @@ func (state *State) paintScrollbackSetting(page *settingsPage) {
 // main-screen history line instead of the line count above it.
 func (state *State) paintScrollbackUnlimitedSetting(page *settingsPage) {
 	m := state.messages
+	page.editing("terminal_scrollback_unlimited")
 	page.toggleRow(m.ScrollbackUnlimited, m.ScrollbackUnlimitedDescription, state.terminalScrollbackUnlimited, hitSettingsScrollbackUnlimited)
 }
 

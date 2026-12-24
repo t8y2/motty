@@ -970,7 +970,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 	messages := state.messages
 	state.paintSchemeSettings(page)
 	page.group(messages.SettingsSecFont, func() {
-		page.editing("terminal_font_size")
+		page.editing("terminal_font_size", "terminal_font_size_base")
 		page.actionRow(messages.SettingsTerminalFontSize, "", false,
 			components.ButtonAction{ID: hitSettingsFontSizeDown, Label: "−", Variant: components.ButtonDefault},
 			components.ButtonAction{ID: hitSettingsFontSizeReset, Label: state.fontSizeLabel(), Variant: components.ButtonGhost},
@@ -1011,6 +1011,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 		page.editing("terminal_gutter")
 		settingsPictureRow(page, hitSettingsPictureGutter, state.messages.Tools.GutterRow, "", &state.terminalGutter, settingsGutterChoices[:], state.settingsGutterLabel,
 			settingsPictureCard, state.pictureGutter, func() { state.applyTerminalGutter(); state.save() })
+		page.editing("terminal_gutter_millis")
 		page.toggleRow(state.messages.Tools.GutterMillis, "", state.terminalGutterMillis, hitSettingsGutterMillis)
 		state.paintScrollbackSetting(page)
 		state.paintScrollbackUnlimitedSetting(page)
@@ -1022,6 +1023,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 		page.editing("linux_ssh_bottom_rows")
 		settingsChoiceRow(page, messages.Tools.TerminalBottomRows, "", &state.terminalBottomRows, settingsTerminalBottomRows[:], strconv.Itoa,
 			func() { state.applyTerminalPadding(); state.save() }, nil)
+		page.editing("terminal_sixel_compat_mode")
 		page.toggleRow(messages.SettingsSixelCompatMode, messages.SettingsSixelCompatModeDescription, state.terminalSixelCompatMode, hitSettingsSixelCompatMode)
 	})
 	state.paintBackgroundSettings(page)
@@ -1050,6 +1052,7 @@ func (state *State) paintTerminalInputTab(page *settingsPage) {
 		page.editing("terminal_right_click_paste")
 		page.demoToggleRow(settingsDemoRightPaste, state.messages.Tools.RightClickPasteRow, state.messages.Tools.RightClickPasteDescription, state.terminalRightClickPaste, hitSettingsRightClickPaste)
 		page.demoToggleRow(settingsDemoMiddlePaste, state.messages.Tools.MiddleClickPasteRow, state.messages.Tools.MiddleClickPasteDescription, !state.terminalMiddleClickPasteOff, hitSettingsMiddleClickPaste)
+		page.editing("terminal_link_detection_off")
 		page.toggleRow(messages.Tools.LinkDetectRow, messages.Tools.LinkDetectDescription, !state.terminalLinkDetectionOff, hitSettingsLinkDetect)
 		page.editing("terminal_link_plain_click")
 		page.demoToggleRow(settingsDemoLinkClick, state.messages.Tools.LinkPlainClickRow, state.messages.Tools.LinkPlainClickDescription, state.terminalLinkPlainClick, hitSettingsLinkPlainClick)
