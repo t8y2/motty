@@ -41,7 +41,7 @@ func TestHeadingLevelsAndInline(t *testing.T) {
 	if style, _ := styleAt(spans, 12); style&Bold == 0 || style&Heading == 0 {
 		t.Fatalf("bold inside heading = %v, want Heading|Bold", style)
 	}
-	if style, _ := styleAt(spans, 22); style&Mono == 0 {
+	if style, _ := styleAt(spans, strings.Index("## Hello **bold** and `code`", "code")); style&Mono == 0 {
 		t.Fatalf("inline code inside heading = %v, want Mono", style)
 	}
 	// A '#' without a following space is not a heading.
@@ -80,8 +80,8 @@ func TestInlineStyles(t *testing.T) {
 	if style, _ := styleAt(spans, strings.Index(line, "plain")); style != 0 {
 		t.Errorf("plain text styled %v", style)
 	}
-	if style, _ := styleAt(spans, strings.Index(line, "**")); style != 0 {
-		t.Errorf("marker styled %v", style)
+	if style, _ := styleAt(spans, strings.Index(line, "**")); style != Hide {
+		t.Errorf("marker style = %v, want Hide", style)
 	}
 }
 
@@ -333,6 +333,39 @@ func TestStandaloneMermaidBlocks(t *testing.T) {
 	for _, result := range prose.Feed("graph theory is fun") {
 		if result.Block != nil {
 			t.Fatalf("prose started a block: %+v", result.Block)
+		}
+	}
+}
+
+func TestImageLineRecognition(t *testing.T) {
+	cases := []struct {
+		line string
+		alt  string
+		dest string
+		ok   bool
+	}{
+		{"![demo](images/pic.png)", "demo", "images/pic.png", true},
+		{"  ![图](my pic.png \"title\")", "图", "my pic.png", true},
+		{"![x](<a b.png>)", "x", "a b.png", true},
+		{"![no dest]()", "", "", false},
+		{"text ![inline](a.png) more", "", "", false},
+	}
+	var scanner Scanner
+	for _, tc := range cases {
+		alt, dest, ok := imageLine(tc.line)
+		if ok != tc.ok || alt != tc.alt || dest != tc.dest {
+			t.Errorf("imageLine(%q) = (%q, %q, %v), want (%q, %q, %v)", tc.line, alt, dest, ok, tc.alt, tc.dest, tc.ok)
+		}
+		var results []Result
+		results = append(results, scanner.Feed(tc.line)...)
+		sawBlock := false
+		for _, result := range results {
+			if result.Block != nil && result.Block.Kind == BlockImage && result.Block.Closed {
+				sawBlock = true
+			}
+		}
+		if sawBlock != tc.ok {
+			t.Errorf("Feed(%q) image block = %v, want %v", tc.line, sawBlock, tc.ok)
 		}
 	}
 }

@@ -1,8 +1,16 @@
 package workbench
 
 import (
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"motty/internal/richtext"
+	termpkg "motty/internal/term"
 
 	"github.com/vivaui/viva/gfx"
 )
@@ -274,5 +282,126 @@ func TestRichGraphicsScrollAndCursorStayLive(t *testing.T) {
 	cursor := term.presentedCursor()
 	if !cursor.Visible || cursor.Y != rows-1 {
 		t.Fatalf("cursor after long output = %+v, want visible on row %d", cursor, rows-1)
+	}
+}
+
+func TestMarkdownImageRendersFromLocalFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pic.png")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 80, 40))
+	for y := 0; y < 40; y++ {
+		for x := 0; x < 80; x++ {
+			img.Set(x, y, color.RGBA{R: 200, G: 30, B: 60, A: 255})
+		}
+	}
+	if err := png.Encode(file, img); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+
+	_, session, _ := markdownTestSession(t)
+	term := session.term
+	term.reportedDirectory = termpkg.Cwd{Path: dir}
+	term.write([]byte("![演示](pic.png \"标题\")\r\n"))
+	waitRichGraphics(t, term)
+	if len(term.rich.order2) != 1 {
+		t.Fatalf("graphics = %v, want one image", term.rich.order2)
+	}
+	graphic := term.rich.graphics[term.rich.order2[0]]
+	if graphic == nil || graphic.kind != richtext.BlockImage || graphic.state != richGraphicReady {
+		t.Fatalf("graphic = %+v", graphic)
+	}
+	if graphic.source != "pic.png" || graphic.bitmap.Width != 80 || graphic.bitmap.Height != 40 {
+		t.Fatalf("image source=%q bitmap=%dx%d", graphic.source, graphic.bitmap.Width, graphic.bitmap.Height)
+	}
+	_, rows := term.presentedSize()
+	layout := term.liveCommandLayout(rows)
+	shown := 0
+	for _, row := range layout.lines {
+		if row.graphic != 0 {
+			shown++
+		}
+	}
+	if shown == 0 {
+		t.Fatal("image block did not replace its source row")
+	}
+	if matches, _ := term.screen.Search(nil, "![演示]", 4); len(matches) != 1 {
+		t.Fatalf("source lost from emulator: %v", matches)
+	}
+}
+
+func TestMarkdownImageMissingAndRemoteFallBackToSource(t *testing.T) {
+	_, session, _ := markdownTestSession(t)
+	term := session.term
+	term.write([]byte("![missing](no-such-image.png)\r\n![remote](https://example.com/a.png)\r\n"))
+	waitRichGraphics(t, term)
+	for _, id := range term.rich.order2 {
+		graphic := term.rich.graphics[id]
+		if graphic != nil && graphic.state == richGraphicReady {
+			t.Fatalf("unsupported image rendered: %+v", graphic)
+		}
+	}
+	if _, ok := term.resolveRichImage("https://example.com/a.png"); ok == nil {
+		t.Fatal("http image path was accepted")
+	}
+	if _, line := rowForText(t, session, "![remote]"); line.ID == 0 {
+		t.Fatal("source row lost")
+	}
+}
+
+func TestMarkdownTableHidesPipesAndDrawsHeaderRule(t *testing.T) {
+	_, session, _ := markdownTestSession(t)
+	term := session.term
+	term.write([]byte("| 名称 | 值 |\r\n| --- | --- |\r\n| a | 1 |\r\n"))
+	row, line := rowForText(t, session, "| 名称 |")
+	deco := term.richRowDeco(row, line, 30)
+	if deco == nil {
+		t.Fatal("header row has no decoration")
+	}
+	if !deco.cells[0].hidden {
+		t.Fatalf("header pipe not hidden: %+v", deco.cells[0])
+	}
+	if deco.tableRule {
+		t.Fatal("header row should not draw the separator rule")
+	}
+	sepRow, sepLine := rowForText(t, session, "| --- |")
+	sepDeco := term.richRowDeco(sepRow, sepLine, 30)
+	if sepDeco == nil || !sepDeco.tableRule || !sepDeco.cells[0].hidden {
+		t.Fatalf("separator deco = %+v", sepDeco)
+	}
+}
+
+func TestRichGraphicsScrollsIncrementallyInsidePicture(t *testing.T) {
+	_, session, _ := markdownTestSession(t)
+	term := session.term
+	term.write([]byte("graph TD\r\n  A-->B\r\n  B-->C\r\n  C-->D\r\n  D-->E\r\n\r\n"))
+	waitRichGraphics(t, term)
+	if !term.richLayoutActive() {
+		t.Fatal("rich layout not active")
+	}
+	if term.presentedViewOffset() != 0 {
+		t.Fatalf("initial offset = %d, want 0", term.presentedViewOffset())
+	}
+	if !term.scrollLines(5) {
+		t.Fatal("scrolling up inside the picture did nothing")
+	}
+	if offset := term.presentedViewOffset(); offset != 5 {
+		t.Fatalf("offset after scrolling up 5 = %d, want 5", offset)
+	}
+	for step := 0; step < 5; step++ {
+		if !term.scrollLines(-1) {
+			t.Fatalf("scrolling down step %d did nothing", step)
+		}
+		want := 4 - step
+		if offset := term.presentedViewOffset(); offset != want {
+			t.Fatalf("offset after scrolling down step %d = %d, want %d", step, offset, want)
+		}
+	}
+	if term.presentedViewOffset() != 0 || !term.commandView.follow {
+		t.Fatalf("view did not return to following: offset=%d follow=%v", term.presentedViewOffset(), term.commandView.follow)
 	}
 }

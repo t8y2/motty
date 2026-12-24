@@ -250,9 +250,13 @@ func (t *terminal) startRichRender(graphic *richGraphic) {
 	result := make(chan richRenderResult, 1)
 	graphic.result = result
 	source, kind, inline := graphic.source, graphic.kind, graphic.inline
+	imagePath, imageErr := "", error(nil)
+	if kind == richtext.BlockImage {
+		imagePath, imageErr = t.resolveRichImage(source)
+	}
 	wake := t.rich.wake
 	go func() {
-		computed := renderRichGraphic(source, kind, inline, metrics, ink, dark)
+		computed := renderRichGraphic(source, kind, inline, metrics, ink, dark, imagePath, imageErr)
 		result <- computed
 		if wake != nil {
 			wake()
@@ -260,7 +264,7 @@ func (t *terminal) startRichRender(graphic *richGraphic) {
 	}()
 }
 
-func renderRichGraphic(source string, kind richtext.BlockKind, inline bool, metrics richMetrics, ink [4]uint8, dark bool) richRenderResult {
+func renderRichGraphic(source string, kind richtext.BlockKind, inline bool, metrics richMetrics, ink [4]uint8, dark bool, imagePath string, imageErr error) richRenderResult {
 	// Match the bitmap's pixels to device pixels so the picture is drawn 1:1
 	// and its thin strokes never pass through a downscaling filter.
 	renderScale := metrics.pxScale
@@ -303,6 +307,20 @@ func renderRichGraphic(source string, kind richtext.BlockKind, inline bool, metr
 			result.depth = float32(depth * em)
 		}
 		result.bitmap = bitmap
+	case richtext.BlockImage:
+		if imageErr != nil {
+			result.err = imageErr
+			return result
+		}
+		bitmap, err := renderRichImage(imagePath)
+		if err != nil {
+			result.err = err
+			return result
+		}
+		// Image pixels are logical pixels at 1x; the fit step scales them to
+		// the terminal width and height limits when drawn.
+		result.scale = 1
+		result.bitmap = bitmap
 	default:
 		result.err = errRichUnknownBlock
 	}
@@ -330,6 +348,14 @@ func richGraphicFit(graphic *richGraphic, cols int, metrics richMetrics) (width,
 		rows = 1
 	}
 	if rows > maxRichGraphicRows {
+		// Shrink the picture itself so it fits the reserved row budget rather
+		// than letting it overflow or be cut.
+		allowed := float32(maxRichGraphicRows-1) * metrics.cellH
+		if height > allowed && height > 0 {
+			ratio := allowed / height
+			width *= ratio
+			height = allowed
+		}
 		rows = maxRichGraphicRows
 	}
 	return width, height, rows

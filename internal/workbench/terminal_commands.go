@@ -17,11 +17,15 @@ type terminalCommandView struct {
 	enabled bool
 	prompt  promptCommand
 
-	collapsed  map[uint64]bool
-	follow     bool
-	anchor     uint64 // logical line at the top when !follow
-	anchorRow  int    // rows below that logical line's first retained row
-	generation uint64
+	collapsed map[uint64]bool
+	follow    bool
+	anchor    uint64 // logical line at the top when !follow
+	anchorRow int    // rows below that logical line's first retained row
+	// anchorGraphic is how many synthetic graphic rows below the anchor's
+	// block start the view top sits, so scrolling inside a picture keeps its
+	// exact position instead of snapping back to the picture's first row.
+	anchorGraphic int
+	generation    uint64
 
 	layout terminalCommandLayout
 }
@@ -77,6 +81,7 @@ func (view *terminalCommandView) reset() {
 	view.follow = true
 	view.anchor = 0
 	view.anchorRow = 0
+	view.anchorGraphic = 0
 	view.layout.valid = false
 	view.generation++
 }
@@ -245,7 +250,7 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 	layout.top = 0
 	if view.follow {
 		layout.top = max(0, layout.total-rows)
-	} else if at := t.retainedDisplayIndex(layout, view.anchorLogical(t), view.anchorRow); at >= 0 {
+	} else if at := t.retainedDisplayIndex(layout, view.anchorLogical(t), view.anchorRow, view.anchorGraphic); at >= 0 {
 		layout.top = max(0, min(at, max(0, layout.total-rows)))
 	} else {
 		view.follow = true
@@ -532,6 +537,7 @@ func (view *terminalCommandView) anchorLogical(t *terminal) uint64 {
 // soft-wrapped continuation from snapping back to that line's first row.
 func (t *terminal) setCommandAnchor(source int) {
 	view := &t.commandView
+	view.anchorGraphic = 0
 	if source < 0 || source >= t.screen.RetainedLines() {
 		view.anchor = 0
 		view.anchorRow = 0
@@ -556,7 +562,7 @@ func (t *terminal) logicalRowOffset(retained int) int {
 	return offset
 }
 
-func (t *terminal) retainedDisplayIndex(layout *terminalCommandLayout, logical uint64, row int) int {
+func (t *terminal) retainedDisplayIndex(layout *terminalCommandLayout, logical uint64, row, graphicOffset int) int {
 	if logical == 0 {
 		return -1
 	}
@@ -591,7 +597,16 @@ func (t *terminal) retainedDisplayIndex(layout *terminalCommandLayout, logical u
 	if target < 0 || target >= total {
 		return -1
 	}
-	return layout.displayIndex(target)
+	display := layout.displayIndex(target)
+	if graphicOffset > 0 {
+		for _, event := range layout.events {
+			if event.rows > 0 && target >= event.from && target < event.to {
+				display += min(graphicOffset, event.rows-1)
+				break
+			}
+		}
+	}
+	return display
 }
 
 func retainedSourceIndex(total int, hidden []commandHiddenRange, display int) int {
@@ -682,6 +697,37 @@ func (layout *terminalCommandLayout) displayIndex(retained int) int {
 	return retained - removed
 }
 
+// anchorAtDisplay maps a display row to the retained row to anchor on and,
+// when the row is a synthetic row of a rendered graphic, the offset inside
+// that graphic so the next layout restores the exact same scroll position.
+func anchorAtDisplay(layout *terminalCommandLayout, total, display int) (source, graphicOffset int, ok bool) {
+	if display < 0 {
+		return 0, 0, false
+	}
+	if len(layout.events) == 0 {
+		source = retainedSourceIndex(total, layout.hidden, display)
+		return source, 0, source >= 0
+	}
+	row, shown := 0, 0
+	for _, event := range layout.events {
+		gap := event.from - row
+		if display < shown+gap {
+			source = row + (display - shown)
+			return source, 0, source >= 0 && source < total
+		}
+		shown += gap
+		if display < shown+event.rows {
+			if event.rows > 0 {
+				return event.from, display - shown, event.from >= 0 && event.from < total
+			}
+		}
+		shown += event.rows
+		row = event.to
+	}
+	source = row + (display - shown)
+	return source, 0, source >= 0 && source < total
+}
+
 func (layout *terminalCommandLayout) rowAt(row int) terminalCommandRow {
 	if row < 0 || row >= len(layout.lines) {
 		return terminalCommandRow{}
@@ -717,9 +763,12 @@ func (t *terminal) commandScrollBy(lines int, rows int) bool {
 	}
 	view.follow = top >= maxTop
 	if !view.follow {
-		if source := sourceAtDisplay(layout, t.screen.RetainedLines(), top); source >= 0 {
+		if source, offset, ok := anchorAtDisplay(layout, t.screen.RetainedLines(), top); ok {
 			t.setCommandAnchor(source)
+			view.anchorGraphic = offset
 		}
+	} else {
+		view.anchorGraphic = 0
 	}
 	view.generation++
 	view.layout.valid = false
@@ -734,6 +783,7 @@ func (t *terminal) commandScrollToBottom() {
 	view.follow = true
 	view.anchor = 0
 	view.anchorRow = 0
+	view.anchorGraphic = 0
 	view.generation++
 	view.layout.valid = false
 }

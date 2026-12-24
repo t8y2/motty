@@ -44,6 +44,9 @@ const (
 	TableRow
 	// TableSeparator marks the |---|: row that separates header from body.
 	TableSeparator
+	// Hide marks characters the rendered view blanks out (table pipes and the
+	// separator row's dashes); the emulator keeps them for copying.
+	Hide
 )
 
 // Span is a half-open byte range of a logical line with one style.
@@ -65,6 +68,9 @@ const (
 	BlockMermaid
 	// BlockMath is a $$..$$ or \[..\] display formula.
 	BlockMath
+	// BlockImage is a Markdown image reference (![alt](path)) rendered from a
+	// local image file.
+	BlockImage
 )
 
 // Block is a rich block event: Open is true when a block starts (the Scanner
@@ -74,6 +80,9 @@ type Block struct {
 	Kind BlockKind
 	ID   uint64
 	Open bool
+	// Alt and Destination carry a Markdown image's alt text and file path.
+	Alt         string
+	Destination string
 	// Trailing marks a closed block whose terminators (a blank line or a
 	// non-diagram line) belong to the output after the block, so the block's
 	// last source line is the line before the one that closed it.
@@ -193,6 +202,11 @@ func (s *Scanner) feed(line string) []Result {
 	s.prev, s.prevPipe = line, strings.Contains(text, "|")
 	if text == "" {
 		return nil
+	}
+	if alt, dest, ok := imageLine(text); ok {
+		id := s.nextBlock + 1
+		s.nextBlock = id
+		return []Result{{Block: &Block{Kind: BlockImage, ID: id, Open: true, Closed: true, Alt: alt, Destination: dest, Source: dest}}}
 	}
 	results := s.block(text, line)
 	if len(results) == 0 {
@@ -603,13 +617,26 @@ func splitCells(trimmed string) []string {
 
 func tableRow(text string) []Span {
 	spans := []Span{{From: 0, To: len(text), Style: TableRow}}
-	return merge(inlineRange(text, 0, len(text), TableRow, 0, spans))
+	spans = inlineRange(text, 0, len(text), TableRow, 0, spans)
+	return merge(hideTablePipes(text, spans))
 }
 
 func tableHeader(line string) []Span {
 	text := strings.TrimRight(line, " \t")
 	spans := []Span{{From: 0, To: len(text), Style: TableHeader | Bold}}
-	return merge(inlineRange(text, 0, len(text), TableHeader|Bold, 0, spans))
+	spans = inlineRange(text, 0, len(text), TableHeader|Bold, 0, spans)
+	return merge(hideTablePipes(text, spans))
+}
+
+// hideTablePipes adds Hide spans over the column separators so the rendered
+// table keeps the cells' positions without showing the raw pipes.
+func hideTablePipes(text string, spans []Span) []Span {
+	for index := 0; index < len(text); index++ {
+		if text[index] == '|' {
+			spans = append(spans, Span{From: index, To: index + 1, Style: Hide})
+		}
+	}
+	return spans
 }
 
 // inlineRange walks text[start:end] and appends a span for every inline
@@ -635,7 +662,9 @@ func inlineRange(text string, start, end int, base Style, level int, dst []Span)
 				index += run
 				continue
 			}
-			dst = append(dst, Span{From: index, To: close + run, Style: base | Mono, Level: level})
+			dst = append(dst, Span{From: index, To: index + run, Style: Hide})
+			dst = append(dst, Span{From: index + run, To: close, Style: base | Mono, Level: level})
+			dst = append(dst, Span{From: close, To: close + run, Style: Hide})
 			index = close + run
 		case '*', '_', '~':
 			run := 1
@@ -668,7 +697,9 @@ func inlineRange(text string, start, end int, base Style, level int, dst []Span)
 			default:
 				inner |= Italic
 			}
+			dst = append(dst, Span{From: index, To: index + run, Style: Hide})
 			dst = append(dst, Span{From: index + run, To: close, Style: inner, Level: level})
+			dst = append(dst, Span{From: close, To: close + run, Style: Hide})
 			dst = inlineRange(text, index+run, close, inner, level, dst)
 			index = close + run
 		case '[':
@@ -689,7 +720,9 @@ func inlineRange(text string, start, end int, base Style, level int, dst []Span)
 			}
 			urlEnd += close + 2
 			if close > index+1 {
+				dst = append(dst, Span{From: index, To: index + 1, Style: Hide})
 				dst = append(dst, Span{From: index + 1, To: close, Style: base | Link, Level: level})
+				dst = append(dst, Span{From: close, To: urlEnd + 1, Style: Hide})
 				dst = inlineRange(text, index+1, close, base|Link, level, dst)
 			}
 			index = urlEnd + 1
@@ -902,4 +935,47 @@ func mathLike(content string) bool {
 		}
 	}
 	return hasOperator || hasLetter
+}
+
+// imageLine recognises a standalone Markdown image reference: ![alt](path)
+// or ![alt](path "title"). It returns the alt text and the destination path.
+func imageLine(line string) (alt, dest string, ok bool) {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "![") {
+		return "", "", false
+	}
+	closeAlt := strings.Index(trimmed, "](")
+	if closeAlt < 0 {
+		return "", "", false
+	}
+	if !strings.HasSuffix(trimmed, ")") {
+		return "", "", false
+	}
+	alt = trimmed[2:closeAlt]
+	inner := strings.TrimSpace(trimmed[closeAlt+2 : len(trimmed)-1])
+	if inner == "" {
+		return "", "", false
+	}
+	if strings.HasPrefix(inner, "<") {
+		if end := strings.Index(inner, ">"); end > 1 {
+			dest = inner[1:end]
+		} else {
+			return "", "", false
+		}
+	} else {
+		dest = inner
+		// An optional title is a quoted string after the destination.
+		if last := inner[len(inner)-1]; len(inner) >= 2 && (last == '"' || last == '\'') {
+			if open := strings.LastIndexByte(inner[:len(inner)-1], last); open > 0 {
+				if prefix := strings.TrimSpace(inner[:open]); prefix != "" {
+					dest = prefix
+				}
+			}
+		}
+	}
+	dest = strings.TrimSpace(dest)
+	if dest == "" {
+		return "", "", false
+	}
+	return alt, dest, true
 }

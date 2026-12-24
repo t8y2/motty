@@ -44,6 +44,7 @@ type richRowDeco struct {
 	hash       uint64
 	cells      []richCell
 	background uint8
+	tableRule  bool
 	inline     []richInlineDraw
 }
 
@@ -160,6 +161,7 @@ func (t *terminal) resetRich() {
 		t.commandView.follow = true
 		t.commandView.anchor = 0
 		t.commandView.anchorRow = 0
+		t.commandView.anchorGraphic = 0
 		t.commandView.generation++
 		t.commandView.layout.valid = false
 	}
@@ -342,6 +344,7 @@ func (t *terminal) richRowDeco(row int, source term.Row, cols int) *richRowDeco 
 	rowStart, rowEnd := starts[rowIndex], starts[rowIndex+1]
 	deco := &t.rich.deco
 	deco.background = richBGNone
+	deco.tableRule = false
 	deco.inline = deco.inline[:0]
 	type pendingInline struct {
 		from, to int
@@ -375,6 +378,8 @@ func (t *terminal) richRowDeco(row int, source term.Row, cols int) *richRowDeco 
 			deco.background = richBGFence
 		case span.Style&richtext.CodeBlock != 0 && deco.background == richBGNone:
 			deco.background = richBGCode
+		case span.Style&richtext.TableSeparator != 0:
+			deco.tableRule = true
 		}
 	}
 	cellsRow := logical[rowIndex]
@@ -407,6 +412,9 @@ func (t *terminal) richRowDeco(row int, source term.Row, cols int) *richRowDeco 
 			if span.Level > 0 && uint8(span.Level) > level {
 				level = uint8(span.Level)
 			}
+		}
+		if style&(richtext.Hide|richtext.TableSeparator) != 0 {
+			hidden = true
 		}
 		if hidden {
 			for c := col; c < col+width && c < cols; c++ {
@@ -466,12 +474,15 @@ func (t *terminal) richRowDeco(row int, source term.Row, cols int) *richRowDeco 
 		}
 	}
 	hash := fnv.New64a()
-	var buf [5]byte
+	var buf [6]byte
+	buf[3] = deco.background
+	if deco.tableRule {
+		buf[5] = 1
+	}
 	for _, cell := range deco.cells {
 		buf[0] = byte(cell.style)
 		buf[1] = byte(cell.style >> 8)
 		buf[2] = cell.level
-		buf[3] = deco.background
 		buf[4] = 0
 		if cell.hidden {
 			buf[4] = 1

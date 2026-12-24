@@ -747,6 +747,14 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			}
 			canvas.Fill(gfx.Rect{X: geometry.left, Y: y, Width: float32(cols) * cellWidth, Height: cellHeight}, withAlpha(pal.termFG, alpha))
 		}
+		if deco != nil && deco.tableRule {
+			// The table's |---| row becomes a horizontal rule across the grid.
+			ruleHeight := max(float32(1), cellHeight*0.06)
+			canvas.Fill(gfx.Rect{
+				X: geometry.left, Y: y + (cellHeight-ruleHeight)/2,
+				Width: float32(cols) * cellWidth, Height: ruleHeight,
+			}, withAlpha(pal.termFG, 0.32))
+		}
 		if commandRow.graphic != lastGraphic {
 			lastGraphic = commandRow.graphic
 			if graphic := t.rich.graphics[commandRow.graphic]; commandRow.graphic != 0 && graphic != nil && graphic.state == richGraphicReady {
