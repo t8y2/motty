@@ -17,6 +17,22 @@ import (
 // spinnerStep is how long a spinner spoke stays lit.
 const spinnerStep = 125 * time.Millisecond
 
+// terminalSelectionColor is the fill behind selected cells. A scheme that
+// defines its own selection color keeps it. Otherwise a dark scheme tints its
+// foreground at half strength, which stays legible; on a light scheme the same
+// dark tint lands as a mid gray that swallows the ANSI colors drawn over it, so
+// the selection takes the scheme's own blue at low strength instead.
+func terminalSelectionColor(pal *palette) gfx.Color {
+	if pal.customSelection {
+		return pal.selection
+	}
+	if pal.dark {
+		return withAlpha(pal.termFG, 0.50)
+	}
+	blue := pal.ansi[4]
+	return withAlpha(gfx.RGB(blue[0], blue[1], blue[2]), 0.25)
+}
+
 func paintBusySpinner(canvas *gfx.Canvas, theme gfx.Theme, bounds gfx.Rect) {
 	var phase components.SpinnerPhase
 	if !canvas.ReduceMotion() {
@@ -740,11 +756,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			}
 		}
 		if selected := t.selectedRowBounds(geometry, row, cols, cellWidth, cellHeight); selected.Width > 0 {
-			selectionColor := withAlpha(pal.termFG, 0.50)
-			if pal.customSelection {
-				selectionColor = pal.selection
-			}
-			canvas.Fill(selected, selectionColor)
+			canvas.Fill(selected, terminalSelectionColor(pal))
 		}
 		if !t.presentedAltScreen() && row <= cursor.Y {
 			if _, ok := t.aiRows[line.ID]; ok {
