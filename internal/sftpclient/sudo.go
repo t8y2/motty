@@ -7,7 +7,6 @@ import (
 	"io"
 	"time"
 
-	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 	"motty/internal/sshconn"
 )
@@ -61,7 +60,7 @@ func OpenSudo(ctx context.Context, client *ssh.Client, password string) (Remote,
 	go io.Copy(io.Discard, channel.Stderr)
 	readyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	stop := context.AfterFunc(readyCtx, func() { _ = channel.Close() })
-	opened, err := sftp.NewClientPipe(channel.Stdout, channel.Stdin)
+	opened, err := newClientPipe(channel.Stdout, channel.Stdin)
 	stop()
 	handshakeErr := readyCtx.Err()
 	cancel()

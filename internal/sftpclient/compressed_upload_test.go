@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pkg/sftp"
 )
 
 // The SFTP protocol server and the shell share just the test's directory.
@@ -312,4 +314,43 @@ func TestCompressedMergeRejectsDestinationLinkAndRestoresPermissions(t *testing.
 		t.Fatalf("wrote through a destination link: %v", err)
 	}
 	checkArchiveCleanup(t, parent)
+}
+
+// An unpacked file is renamed over the one already there, so it needs that file's
+// owner as a staged upload does.
+func TestCompressedUploadKeepsTheOwnerOfAReplacedFile(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		server := newAttrServer(1000, 1000)
+		server.folder("/etc", 0o755)
+		server.file("/etc/app.conf", "before", 0o640, 4242, 4343)
+		server.file("/etc/payload", "after", 0o600, 1000, 1000)
+		server.before = func(method, _ string) error {
+			if method == "Chown" && refused {
+				return sftp.ErrSSHFxPermissionDenied
+			}
+			return nil
+		}
+		worker := server.worker(t)
+		generation := worker.snapshot()
+		remote, err := worker.remote(generation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := remote.(transferRemote)
+		payload, err := client.Lstat("/etc/payload")
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = worker.publishArchive(client, "/etc/app.conf", "/etc/payload", payload, ExistingReplace, generation, 0, new(UploadSkips))
+		want := attrNode{0o640, 4242, 4343, "after"}
+		if refused {
+			want.data = "before"
+		}
+		if errors.Is(err, errOwnerUnpreserved) != refused || err != nil && !refused {
+			t.Errorf("publish error = %v, refused = %v", err, refused)
+		}
+		if got := server.node("/etc/app.conf"); got != want {
+			t.Errorf("refused = %v: file = %+v, want %+v", refused, got, want)
+		}
+	}
 }

@@ -572,8 +572,8 @@ type Worker struct {
 	// before the connection is dropped (uploadCancelGrace).
 	cancelGrace time.Duration
 	// finalizeTimeout bounds each step that commits an upload: close, chown,
-	// chmod, times and rename. A server that never answers must not leave
-	// the transfer at "finishing" forever.
+	// chmod, times and rename. A server that never answers one of them must not
+	// leave the transfer at "finishing" forever.
 	finalizeTimeout time.Duration
 	// commitGrace caps the wait for a rename reply that missed its deadline and
 	// is the window of each directory query that then confirms the commit.
@@ -2764,8 +2764,19 @@ func (worker *Worker) upload(client Remote, next request, generation uint64, ski
 		return 0, 0, 0, errors.New("sftp: isolated upload requires a single file")
 	}
 	details := worker.beginTransferFiles(next.id, localTransferPaths(plan, totalFiles))
-	_, rootInfo, err := ensureRemoteRootState(advanced, next.remote, next.policy)
+	// The contents need every folder open until they are in place: a read-only
+	// source folder, or one the destination already had read-only, would keep the
+	// upload out of itself. So the folders take their final mode last.
+	folders := &remoteFolders{worker: worker, client: advanced, generation: generation, transferID: next.id}
+	defer func() { err = folders.finish(err) }()
+	rootFresh, rootInfo, err := ensureRemoteRootState(advanced, next.remote, next.policy)
 	if err != nil {
+		return 0, 0, 0, err
+	}
+	sourceMode := func(remotePath string, info os.FileInfo) directoryMode {
+		return directoryMode{path: remotePath, mode: info.Mode(), skip: !localPermissionBits()}
+	}
+	if err := folders.add(sourceMode(next.remote, info), rootInfo); err != nil {
 		return 0, 0, 0, err
 	}
 	// Directories are made one depth at a time, the ones at a depth together: a
@@ -2774,15 +2785,10 @@ func (worker *Worker) upload(client Remote, next request, generation uint64, ski
 	// empty, and existing folders that hold planned items are listed once so
 	// links and files below do not pay two Lstat round trips apiece.
 	var (
-		levels     [][]string
+		levels     [][]directoryMode
 		links      []plannedLink
 		filesPlan  = make([]plannedUpload, 0, len(plan))
 		activeDirs = make(map[string]bool)
-		// dirSources keeps each folder's source mode until prepareRemoteDirectories
-		// has decided whether that folder already existed. An existing folder keeps
-		// the mode it already had; only a folder the upload creates takes the
-		// source mode.
-		dirSources = []directoryMode{{path: next.remote, mode: info.Mode()}}
 	)
 	for _, item := range plan {
 		if worker.stopped(generation, next.id) {
@@ -2803,8 +2809,7 @@ func (worker *Worker) upload(client Remote, next request, generation uint64, ski
 			for len(levels) <= depth {
 				levels = append(levels, nil)
 			}
-			levels[depth] = append(levels[depth], remotePath)
-			dirSources = append(dirSources, directoryMode{path: remotePath, mode: item.info.Mode()})
+			levels[depth] = append(levels[depth], sourceMode(remotePath, item.info))
 		case item.link != "":
 			target, err := worker.remoteRelative(item.link)
 			if err != nil {
@@ -2816,24 +2821,7 @@ func (worker *Worker) upload(client Remote, next request, generation uint64, ski
 		}
 	}
 	gate := newAdaptiveGate(uploadFilesInFlight, uploadMinFilesInFlight, uploadMaxFilesInFlight)
-	dirStates, err := worker.prepareRemoteDirectories(advanced, next.remote, rootInfo, levels, activeDirs, next.id, generation, gate)
-	// Restore opened folders on every exit, including a rejected ownership
-	// change. Only a complete upload gives new folders their source mode.
-	defer func() {
-		for i := range dirSources {
-			dir := &dirSources[i]
-			state, prepared := dirStates[path.Clean(dir.path)]
-			switch {
-			case !prepared:
-				dir.skip = true
-			case state.fresh:
-				dir.skip = !localPermissionBits()
-			default:
-				dir.mode, dir.restore = state.mode, state.opened
-			}
-		}
-		err = worker.finishRemoteDirectoryModes(advanced, generation, next.id, dirSources, err)
-	}()
+	dirStates, err := worker.prepareRemoteDirectories(advanced, folders, next.remote, rootFresh, levels, activeDirs, next.id, generation, gate)
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -3319,11 +3307,6 @@ func runConcurrentBounded[T any](
 type remoteDirState struct {
 	fresh   bool
 	unknown bool
-	// mode is the existing folder's own permission bits, so a transfer can
-	// restore them after opening the folder for writing. It is zero for a
-	// folder the transfer just created.
-	mode    os.FileMode
-	opened  bool // the upload temporarily changed this directory's mode
 	entries map[string]os.FileInfo
 	folded  map[string]struct{}
 }
@@ -3391,52 +3374,44 @@ func ensureRemoteRootState(client transferRemote, remotePath string, policy Exis
 // prepareRemoteDirectories creates missing remote folders level by level and
 // reads existing folders that contain planned children once, using gate's
 // adaptive concurrency per depth (or serial mode when latched).
-func (worker *Worker) prepareRemoteDirectories(client transferRemote, root string, rootInfo os.FileInfo, levels [][]string, activeDirs map[string]bool, transferID, generation uint64, gate *adaptiveGate) (map[string]remoteDirState, error) {
+func (worker *Worker) prepareRemoteDirectories(client transferRemote, folders *remoteFolders, root string, rootFresh bool, levels [][]directoryMode, activeDirs map[string]bool, transferID, generation uint64, gate *adaptiveGate) (map[string]remoteDirState, error) {
 	cleanRoot := path.Clean(root)
 	states := make(map[string]remoteDirState, len(activeDirs)+1)
-	if rootInfo == nil {
+	if rootFresh {
 		states[cleanRoot] = remoteDirState{fresh: true}
-	} else {
-		states[cleanRoot] = prepareExistingDirectory(client, root, rootInfo, activeDirs[cleanRoot])
+	} else if activeDirs[cleanRoot] {
+		if infos, err := client.ReadDir(root); err == nil {
+			states[cleanRoot] = newListedDirState(infos)
+		} else {
+			states[cleanRoot] = remoteDirState{unknown: true}
+		}
 	}
-	for _, paths := range levels {
-		if len(paths) == 0 {
+	for _, dirs := range levels {
+		if len(dirs) == 0 {
 			continue
 		}
-		if err := worker.prepareRemoteDirectoryLevel(client, transferID, generation, paths, activeDirs, states, gate); err != nil {
-			return states, err
+		if err := worker.prepareRemoteDirectoryLevel(client, folders, transferID, generation, dirs, activeDirs, states, gate); err != nil {
+			return nil, err
 		}
 	}
 	return states, nil
 }
 
-func prepareExistingDirectory(client transferRemote, name string, info os.FileInfo, list bool) remoteDirState {
-	opened := openRemoteDirectoryForWriting(client, name, info)
-	state := remoteDirState{unknown: true}
-	if list {
-		if infos, err := client.ReadDir(name); err == nil {
-			state = newListedDirState(infos)
-		}
-	}
-	state.mode, state.opened = info.Mode(), opened
-	return state
-}
-
 // prepareRemoteDirectoryLevel prepares one depth of directories, falling back
 // to a single-directory serial probe on concurrent SSH_FX_FAILURE and latching
 // serial mode for the active subsystem generation only if that probe succeeds.
-func (worker *Worker) prepareRemoteDirectoryLevel(client transferRemote, transferID, generation uint64, paths []string, activeDirs map[string]bool, states map[string]remoteDirState, gate *adaptiveGate) error {
+func (worker *Worker) prepareRemoteDirectoryLevel(client transferRemote, folders *remoteFolders, transferID, generation uint64, dirs []directoryMode, activeDirs map[string]bool, states map[string]remoteDirState, gate *adaptiveGate) error {
 	serial := worker.uploadInFlightLimit(generation) <= 1
-	done := make([]bool, len(paths))
-	outcomes := make([]remoteDirState, len(paths))
-	prepareOne := func(index int, remotePath string, retrying bool) (bool, error) {
+	done := make([]bool, len(dirs))
+	outcomes := make([]remoteDirState, len(dirs))
+	prepareOne := func(index int, dir directoryMode, retrying bool) (bool, error) {
 		if done[index] {
 			return false, nil
 		}
 		if worker.stopped(generation, transferID) {
 			return false, ErrCanceled
 		}
-		clean := path.Clean(remotePath)
+		remotePath, clean := dir.path, path.Clean(dir.path)
 		var (
 			info          os.FileInfo
 			exists, known bool
@@ -3451,6 +3426,9 @@ func (worker *Worker) prepareRemoteDirectoryLevel(client transferRemote, transfe
 			if err := client.Mkdir(remotePath); err != nil {
 				return false, err
 			}
+			if err := folders.add(dir, nil); err != nil {
+				return false, err
+			}
 			state = remoteDirState{fresh: true}
 		case known && exists:
 			if info.Mode()&os.ModeSymlink != 0 {
@@ -3459,7 +3437,18 @@ func (worker *Worker) prepareRemoteDirectoryLevel(client transferRemote, transfe
 			if !info.IsDir() {
 				return false, &ConflictError{Path: remotePath}
 			}
-			state = prepareExistingDirectory(client, remotePath, info, activeDirs[clean])
+			if err := folders.add(dir, info); err != nil {
+				return false, err
+			}
+			if activeDirs[clean] {
+				if infos, err := client.ReadDir(remotePath); err == nil {
+					state = newListedDirState(infos)
+				} else {
+					state = remoteDirState{unknown: true}
+				}
+			} else {
+				state = remoteDirState{unknown: true}
+			}
 		default:
 			lstatInfo, lstatExists, err := remoteLstat(client, remotePath)
 			if err != nil {
@@ -3472,9 +3461,23 @@ func (worker *Worker) prepareRemoteDirectoryLevel(client transferRemote, transfe
 				if !lstatInfo.IsDir() {
 					return false, &ConflictError{Path: remotePath}
 				}
-				state = prepareExistingDirectory(client, remotePath, lstatInfo, activeDirs[clean])
+				if err := folders.add(dir, lstatInfo); err != nil {
+					return false, err
+				}
+				if activeDirs[clean] {
+					if infos, readErr := client.ReadDir(remotePath); readErr == nil {
+						state = newListedDirState(infos)
+					} else {
+						state = remoteDirState{unknown: true}
+					}
+				} else {
+					state = remoteDirState{unknown: true}
+				}
 			} else {
 				if err := client.Mkdir(remotePath); err != nil {
+					return false, err
+				}
+				if err := folders.add(dir, nil); err != nil {
 					return false, err
 				}
 				state = remoteDirState{fresh: true}
@@ -3484,28 +3487,31 @@ func (worker *Worker) prepareRemoteDirectoryLevel(client transferRemote, transfe
 		done[index] = true
 		return true, nil
 	}
-	failIndex, err := runConcurrentBounded(worker, generation, transferID, paths, serial, gate, func(index int, remotePath string, _ <-chan struct{}) (bool, error) {
-		return prepareOne(index, remotePath, false)
+	failIndex, err := runConcurrentBounded(worker, generation, transferID, dirs, serial, gate, func(index int, dir directoryMode, _ <-chan struct{}) (bool, error) {
+		return prepareOne(index, dir, false)
 	})
-	if err != nil && ((!serial && len(paths) > 1) || worker.isOverlapped(transferID)) && !worker.stopped(generation, transferID) && isConcurrentSFTPFailure(err) {
+	if err != nil && ((!serial && len(dirs) > 1) || worker.isOverlapped(transferID)) && !worker.stopped(generation, transferID) && isConcurrentSFTPFailure(err) {
 		if !worker.acquireSerialSlot(generation, transferID) {
 			return ErrCanceled
 		}
 		defer worker.finishSerialProbe(transferID)
-		if _, err = prepareOne(failIndex, paths[failIndex], true); err == nil {
-			worker.latchSerial(generation)
-			_, err = runConcurrentBounded(worker, generation, transferID, paths, true, nil, func(index int, remotePath string, _ <-chan struct{}) (bool, error) {
-				return prepareOne(index, remotePath, true)
-			})
+		if _, probeErr := prepareOne(failIndex, dirs[failIndex], true); probeErr != nil {
+			return probeErr
 		}
+		worker.latchSerial(generation)
+		_, err = runConcurrentBounded(worker, generation, transferID, dirs, true, nil, func(index int, dir directoryMode, _ <-chan struct{}) (bool, error) {
+			return prepareOne(index, dir, true)
+		})
 	}
-	// Even a partially prepared level can contain folders we opened.
-	for index, remotePath := range paths {
+	if err != nil {
+		return err
+	}
+	for index, dir := range dirs {
 		if done[index] {
-			states[path.Clean(remotePath)] = outcomes[index]
+			states[path.Clean(dir.path)] = outcomes[index]
 		}
 	}
-	return err
+	return nil
 }
 
 // putPlannedLinks writes a directory's symbolic links concurrently once every
@@ -4077,14 +4083,10 @@ func (worker *Worker) uploadStream(client transferRemote, openSource func() (io.
 // copy passes the source server's file handle here.
 func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource func() (io.ReadCloser, error), sourceInfo os.FileInfo, sourceIdentity, remotePath string, policy ExistingPolicy, generation, transferID uint64, trusted int64, sink progressSink, opts uploadStreamOptions) (written, resumed int64, err error) {
 	finalInfo, finalExists := opts.finalInfo, opts.finalExists
-	// READDIR can omit ownership even on a server that returns it in
-	// LSTAT. Recheck only ambiguous replacements, never new or skipped files.
-	lookup := !opts.finalKnown
-	if !lookup && finalExists && policy != ExistingSkip && policy != ExistingFail {
-		_, confirmed := documentOwner(finalInfo)
-		lookup = !confirmed
-	}
-	if lookup {
+	// A listing that leaves owners out shows every file as root's. One that is
+	// about to be replaced is looked up by its path, which tells the two apart.
+	recheck := finalExists && policy != ExistingFail && policy != ExistingSkip && ownedByRoot(finalInfo)
+	if !opts.finalKnown || recheck {
 		finalInfo, finalExists, err = remoteLstat(client, remotePath)
 		if err != nil {
 			return 0, 0, err
@@ -4132,6 +4134,15 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 	}
 	if partialExists && (partialInfo.IsDir() || partialInfo.Mode()&os.ModeSymlink != 0) {
 		return 0, 0, fmt.Errorf("%w: %s", ErrSymbolicLink, partial)
+	}
+	if finalExists {
+		if _, err := replacedOwner(finalInfo); err != nil {
+			// Nothing sent now could be published, nor what an earlier try left.
+			if partialExists {
+				worker.removeRemotePartial(client, generation, partial)
+			}
+			return 0, 0, err
+		}
 	}
 	// Only a resume keeps what a partial already holds. Every other upload
 	// starts from an empty file, which O_TRUNC gives in the open request itself
@@ -4405,9 +4416,9 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 	}
 	closed = true
 	releaseHandle(true)
-	// Rename publishes the staged inode. Restore ownership before chmod
-	// and never replace the destination if the server refuses the change.
 	if finalExists {
+		// The owner comes before the mode, which a server may cut down when a
+		// file changes hands.
 		if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "chown", func() error {
 			return preserveReplacementOwner(client, partial, finalInfo)
 		}); err != nil {
@@ -4544,10 +4555,8 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 	}
 	worker.setTotals(next.id, totalFiles, totalBytes)
 	var details *TransferFiles
-	var dirModes []directoryMode
-	defer func() {
-		err = worker.finishRemoteDirectoryModes(client, generation, next.id, dirModes, err)
-	}()
+	folders := &remoteFolders{worker: worker, client: client, generation: generation, transferID: next.id}
+	defer func() { err = folders.finish(err) }()
 	if hasFolder {
 		paths := make([]string, 0, totalFiles)
 		for _, plan := range plans {
@@ -4568,11 +4577,13 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 		}
 		target := path.Join(next.destination, name)
 		if plan.items[0].directory {
-			dir, err := prepareCopyDirectory(client, target, next.policy, plan.items[0].mode)
+			_, info, err := ensureRemoteRootState(client, target, next.policy)
 			if err != nil {
 				return files, bytes, resumed, err
 			}
-			dirModes = append(dirModes, dir)
+			if err := folders.add(directoryMode{path: target, mode: plan.items[0].mode}, info); err != nil {
+				return files, bytes, resumed, err
+			}
 		}
 		for _, item := range plan.items {
 			if worker.stopped(generation, next.id) {
@@ -4584,11 +4595,13 @@ func (worker *Worker) remoteCopy(destination Remote, next request, generation ui
 			}
 			if item.directory {
 				if item.relative != "." {
-					dir, err := prepareCopyDirectory(client, targetPath, ExistingReplace, item.mode)
+					_, info, err := ensureRemoteRootState(client, targetPath, ExistingReplace)
 					if err != nil {
 						return files, bytes, resumed, err
 					}
-					dirModes = append(dirModes, dir)
+					if err := folders.add(directoryMode{path: targetPath, mode: item.mode}, info); err != nil {
+						return files, bytes, resumed, err
+					}
 				}
 				continue
 			}
@@ -4763,7 +4776,11 @@ func armFinalizeTimer(shared **time.Timer, timeout time.Duration) *time.Timer {
 }
 
 func (worker *Worker) finalizeUploadTimer(shared **time.Timer, generation, transferID uint64, stage string, action func() error) error {
-	timeout := worker.finalizeWindow()
+	return worker.finalizeWithin(shared, worker.finalizeWindow(), generation, transferID, stage, action)
+}
+
+// finalizeWithin is finalizeUploadTimer with a deadline of the caller's choice.
+func (worker *Worker) finalizeWithin(shared **time.Timer, timeout time.Duration, generation, transferID uint64, stage string, action func() error) error {
 	done := make(chan error, 1)
 	go func() { done <- action() }()
 	select {
@@ -6320,8 +6337,7 @@ type directoryMode struct {
 	mode os.FileMode
 	// skip leaves a newly created folder at the server's or the computer's
 	// default mode, for a local source whose permission bits are synthetic.
-	skip    bool
-	restore bool // this transfer temporarily widened an existing folder's mode
+	skip bool
 }
 
 // openRemoteDirectoryForWriting gives an existing destination folder the
@@ -6330,11 +6346,11 @@ type directoryMode struct {
 // previous copy already made read-only, can still be filled. A refusal is left
 // for the write to report: carrying permissions is best-effort, as it is for a
 // file, and a server that refuses SETSTAT must not stop the copy by itself.
-func openRemoteDirectoryForWriting(client transferRemote, remotePath string, info os.FileInfo) bool {
+func openRemoteDirectoryForWriting(client transferRemote, remotePath string, info os.FileInfo) {
 	if info == nil || info.Mode().Perm()&0o300 == 0o300 {
-		return false
+		return
 	}
-	return client.Chmod(remotePath, info.Mode().Perm()|0o700) == nil
+	_ = client.Chmod(remotePath, info.Mode().Perm()|0o700)
 }
 
 // openLocalDirectoryForWriting is openRemoteDirectoryForWriting for a folder
@@ -6346,35 +6362,8 @@ func openLocalDirectoryForWriting(localPath string, info os.FileInfo) {
 	_ = os.Chmod(localPath, info.Mode().Perm()|0o700)
 }
 
-// finishRemoteDirectoryModes works deepest first so a parent cannot close
-// the transfer out of its children. On failure undo only temporary changes.
-// As with file permissions, a server refusing chmod is best-effort.
-func (worker *Worker) finishRemoteDirectoryModes(client transferRemote, generation, transferID uint64, dirs []directoryMode, cause error) error {
-	var timer *time.Timer
-	defer func() {
-		if timer != nil {
-			timer.Stop()
-		}
-	}()
-	for index := len(dirs) - 1; index >= 0; index-- {
-		if worker.stopped(generation, transferID) {
-			break
-		}
-		dir := dirs[index]
-		if dir.skip || cause != nil && !dir.restore {
-			continue
-		}
-		err := worker.finalizeUploadTimer(&timer, generation, transferID, "chmod", func() error {
-			return client.Chmod(dir.path, dir.mode.Perm())
-		})
-		if errors.Is(err, ErrUploadFinalizeTimeout) {
-			return errors.Join(cause, err)
-		}
-	}
-	return cause
-}
-
-// applyLocalDirectoryModes is finishRemoteDirectoryModes for a downloaded tree:
+// applyLocalDirectoryModes sets the modes of a downloaded tree after its contents
+// are in place, deepest first, as remoteFolders.finish does for an uploaded one:
 // the syscall is local, so a refusal can only mean the folder is not ours and
 // the contents are still complete.
 func applyLocalDirectoryModes(dirs []directoryMode) {
@@ -6384,19 +6373,6 @@ func applyLocalDirectoryModes(dirs []directoryMode) {
 		}
 		_ = os.Chmod(dirs[index].path, dirs[index].mode.Perm())
 	}
-}
-
-func prepareCopyDirectory(client transferRemote, name string, policy ExistingPolicy, sourceMode os.FileMode) (directoryMode, error) {
-	fresh, info, err := ensureRemoteRootState(client, name, policy)
-	if err != nil {
-		return directoryMode{}, err
-	}
-	dir := directoryMode{path: name, mode: sourceMode}
-	if !fresh {
-		dir.mode = info.Mode()
-		dir.restore = openRemoteDirectoryForWriting(client, name, info)
-	}
-	return dir, nil
 }
 
 func ensureRemoteDirectory(client transferRemote, remotePath string) (existing bool, info os.FileInfo, err error) {

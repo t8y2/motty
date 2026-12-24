@@ -293,6 +293,11 @@ func (worker *Worker) publishArchive(client transferRemote, dest, payload string
 		skipped.Bytes += info.Size()
 		return nil
 	}
+	if err := worker.finalizeUpload(generation, id, "chown", func() error {
+		return preserveReplacementOwner(client, payload, existing)
+	}); err != nil {
+		return err
+	}
 	if err := client.Chmod(payload, existing.Mode().Perm()); err != nil {
 		return err
 	}
