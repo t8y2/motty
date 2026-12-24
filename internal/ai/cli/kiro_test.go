@@ -96,6 +96,23 @@ func TestKiroModelsNeverStartALogin(t *testing.T) {
 	}
 }
 
+func TestKiroModelsListDespiteAnUnreadableWhoami(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	got, err := discoverModels(t.Context(), store.KindKiroCLI, modelHelper(t, store.KindKiroCLI, "whoami-broken"))
+	if err != nil || len(got) != 3 {
+		t.Fatal(got, err)
+	}
+}
+
+func TestKiroACPReportsAStartThatWaitsAsALogin(t *testing.T) {
+	timeout := kiroHandshakeTimeout
+	kiroHandshakeTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { kiroHandshakeTimeout = timeout })
+	if _, _, err := runKiroHelper(t, "stall"); err == nil || err.Error() != "cli: login_required" {
+		t.Fatal(err)
+	}
+}
+
 func TestKiroModelsStopAListingThatWaitsForALogin(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	timeout := kiroModelsTimeout
@@ -229,6 +246,9 @@ func TestKiroACPHelper(t *testing.T) {
 			send(map[string]any{"id": msg.ID, "result": map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{
 				"mcpCapabilities": map[string]any{"http": true}, "promptCapabilities": map[string]any{"image": true}}}})
 		case "session/new":
+			if mode == "stall" {
+				continue
+			}
 			var params struct {
 				Servers []any `json:"mcpServers"`
 			}

@@ -65,6 +65,9 @@ func TestModelDiscoveryHelper(t *testing.T) {
 			fmt.Println(`{"account":null}`)
 			os.Exit(1)
 		}
+		if mode == "whoami-broken" {
+			os.Exit(2)
+		}
 		fmt.Println(`{"accountType":"BuilderId","region":"us-east-1"}`)
 		return
 	}

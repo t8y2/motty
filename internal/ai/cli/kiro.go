@@ -37,6 +37,10 @@ const (
 	kiroToolTimeout = 15 * 60 * 1000
 )
 
+// kiroHandshakeTimeout bounds starting the agent and its session. A Kiro
+// whose token expired can start a device login there and wait.
+var kiroHandshakeTimeout = 30 * time.Second
+
 // kiroSessionID matches the session IDs Kiro prints, so a malformed one is
 // never passed back to its command line.
 var kiroSessionID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
@@ -214,13 +218,15 @@ func runKiroACP(ctx context.Context, base command, dir, model, input, server, ur
 		return err
 	}
 	defer rpc.close()
-	raw, err := rpc.request(ctx, "initialize", map[string]any{
+	handshake, stopHandshake := context.WithTimeout(ctx, kiroHandshakeTimeout)
+	defer stopHandshake()
+	raw, err := rpc.request(handshake, "initialize", map[string]any{
 		"protocolVersion":    kiroProtocol,
 		"clientCapabilities": map[string]any{"fs": map[string]any{"readTextFile": false, "writeTextFile": false}, "terminal": false},
 		"clientInfo":         map[string]any{"name": "motty", "title": "MoTTY", "version": "1"},
 	})
 	if err != nil {
-		return kiroError(ctx, rpc, err)
+		return kiroHandshakeError(ctx, rpc, err)
 	}
 	var initialized struct {
 		ProtocolVersion   int `json:"protocolVersion"`
@@ -236,10 +242,11 @@ func runKiroACP(ctx context.Context, base command, dir, model, input, server, ur
 	if len(images) > 0 && !initialized.AgentCapabilities.Prompt.Image {
 		return errors.New("cli: images_unsupported")
 	}
-	raw, err = rpc.request(ctx, "session/new", map[string]any{"cwd": c.dir, "mcpServers": []any{}})
+	raw, err = rpc.request(handshake, "session/new", map[string]any{"cwd": c.dir, "mcpServers": []any{}})
 	if err != nil {
-		return kiroError(ctx, rpc, err)
+		return kiroHandshakeError(ctx, rpc, err)
 	}
+	stopHandshake()
 	var session struct {
 		SessionID string `json:"sessionId"`
 		Modes     struct {
@@ -326,6 +333,15 @@ func kiroError(ctx context.Context, rpc *codexRPC, err error) error {
 	return err
 }
 
+// kiroHandshakeError reports a failed start. A start that outlasts its bound
+// is waiting on a login.
+func kiroHandshakeError(ctx context.Context, rpc *codexRPC, err error) error {
+	if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("cli: login_required")
+	}
+	return kiroError(ctx, rpc, err)
+}
+
 // deleteKiroSession removes the session Kiro saved for the run, which it
 // files under the run's directory. It is best effort: the run's result does
 // not depend on it.
@@ -352,11 +368,16 @@ var kiroModelsTimeout = 20 * time.Second
 // starts Kiro's device login and waits for it, so the login is checked first,
 // and a listing that still waits is stopped: discovery leaves no login running.
 func kiroModels(ctx context.Context, c command) ([]llm.ModelInfo, error) {
-	account, err := modelCapture(ctx, c, "whoami", "--format", "json")
-	if err != nil || classifyAuth(store.KindKiroCLI, account, nil, false) != AuthConfigured {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
+	whoami := c
+	whoami.args = append(append([]string{}, c.args...), "whoami", "--format", "json")
+	account := &boundedWriter{limit: 64 << 10}
+	stderr, err := runCommand(ctx, whoami, account)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	// Only a signed-out answer stops here; any other failure is left to the
+	// bounded listing below, which reports its own error.
+	if (err != nil && err.Error() == "cli: login_required") || classifyAuth(store.KindKiroCLI, account.data, stderr, err != nil) == AuthSignedOut {
 		return nil, errors.New("cli: login_required")
 	}
 	list, cancel := context.WithTimeout(ctx, kiroModelsTimeout)
