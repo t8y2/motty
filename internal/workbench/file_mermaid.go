@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	mermaid "github.com/zkrebbekx/go-mermaid"
@@ -36,6 +37,9 @@ const (
 	mermaidMaxPixels = 4096 * 4096
 	// mermaidCacheLimit is how many rendered diagrams one preview keeps.
 	mermaidCacheLimit = 64
+	// mermaidQuiet is how long a diagram's source must stay unchanged before an
+	// edited diagram is drawn again, so typing does not draw every keystroke.
+	mermaidQuiet = 500 * time.Millisecond
 )
 
 // mermaidBitmaps numbers rendered diagrams so a renderer never mistakes a new
@@ -56,7 +60,9 @@ type mermaidDiagram struct {
 // mermaidDiagrams draws the mermaid blocks of one Markdown preview as pictures
 // through the preview's CodeImage hook. A block is rendered off the window
 // thread the first time the preview asks for it and shows as code until then;
-// a block that cannot render keeps showing as code.
+// a block that cannot render keeps showing as code. A block whose source
+// changes while it shows a picture, as while it is being edited, keeps that
+// picture and is drawn again once its source has been quiet for mermaidQuiet.
 type mermaidDiagrams struct {
 	owner *State
 	dark  bool
@@ -69,6 +75,25 @@ type mermaidDiagrams struct {
 	// done runs on the window thread when a rendering finished: it lays the
 	// preview out again and repaints it.
 	done func()
+	// slot numbers the mermaid blocks in the order a layout asks for them, and
+	// shown is the picture each slot showed last (nil for its code), which it
+	// keeps showing while its edited source waits to be drawn. A slot past the
+	// end of shown is a block no layout asked for yet, drawn at once.
+	slot  int
+	shown []*mermaidDiagram
+	// layout counts layouts; wanted holds the edited sources waiting for the
+	// quiet timer, with the layout that asked, so only what the last layout
+	// still shows is drawn. quiet is the timer's generation: a newer edit
+	// starts the wait again.
+	layout uint64
+	wanted map[string]mermaidWanted
+	quiet  uint64
+}
+
+// mermaidWanted is an edited block waiting to be drawn.
+type mermaidWanted struct {
+	code   string
+	layout uint64
 }
 
 // prepare sets the theme and display scale the next layout draws diagrams for
@@ -78,8 +103,11 @@ func (m *mermaidDiagrams) prepare(owner *State, scale float32, done func()) func
 	dark := themeIsDark(owner.Theme())
 	scale = mermaidScale(scale)
 	if m.owner != nil && (dark != m.dark || scale != m.scale) {
+		// A picture of the old look is not kept: the new one is drawn at once.
 		m.version++
+		m.shown = m.shown[:0]
 	}
+	m.slot = 0
 	m.owner, m.dark, m.scale = owner, dark, scale
 	if done != nil {
 		m.done = done
@@ -95,27 +123,93 @@ func (m *mermaidDiagrams) codeImage(language, code string) (gfx.Bitmap, float32,
 	if !strings.EqualFold(fenceLanguage(language), "mermaid") || strings.TrimSpace(code) == "" || len(code) > mermaidMaxSource || m.owner == nil {
 		return gfx.Bitmap{}, 0, false
 	}
+	slot := m.slot
+	if slot == 0 {
+		m.layout++
+	}
+	m.slot++
+	var previous *mermaidDiagram
+	if slot < len(m.shown) {
+		previous = m.shown[slot]
+	}
 	key := mermaidKey(code, m.dark, m.scale)
 	diagram := m.diagrams[key]
 	if diagram == nil {
-		if m.diagrams == nil {
-			m.diagrams = map[string]*mermaidDiagram{}
-		}
-		if len(m.diagrams) >= mermaidCacheLimit {
-			for k, old := range m.diagrams {
-				if !old.pending {
-					delete(m.diagrams, k)
-				}
+		if slot < len(m.shown) {
+			// The block was laid out before and its source changed: draw it
+			// once the source is quiet, showing its last picture, if it had
+			// one, until then.
+			if m.wanted == nil {
+				m.wanted = map[string]mermaidWanted{}
 			}
+			m.wanted[key] = mermaidWanted{code: code, layout: m.layout}
+			m.waitQuiet()
+			if previous != nil {
+				return previous.bitmap, previous.scale, true
+			}
+			return gfx.Bitmap{}, 0, false
 		}
-		diagram = &mermaidDiagram{pending: true}
-		m.diagrams[key] = diagram
-		m.render(diagram, code, m.dark, m.scale)
+		diagram = m.start(key, code)
 	}
-	if diagram.pending || diagram.failed {
+	if diagram.failed {
+		m.show(slot, nil)
 		return gfx.Bitmap{}, 0, false
 	}
+	if diagram.pending {
+		if previous != nil {
+			return previous.bitmap, previous.scale, true
+		}
+		m.show(slot, nil)
+		return gfx.Bitmap{}, 0, false
+	}
+	m.show(slot, diagram)
 	return diagram.bitmap, diagram.scale, true
+}
+
+// show records the picture slot shows, nil for its code.
+func (m *mermaidDiagrams) show(slot int, diagram *mermaidDiagram) {
+	for len(m.shown) <= slot {
+		m.shown = append(m.shown, nil)
+	}
+	m.shown[slot] = diagram
+}
+
+// start caches a pending diagram for key and renders it.
+func (m *mermaidDiagrams) start(key, code string) *mermaidDiagram {
+	if m.diagrams == nil {
+		m.diagrams = map[string]*mermaidDiagram{}
+	}
+	if len(m.diagrams) >= mermaidCacheLimit {
+		for k, old := range m.diagrams {
+			if !old.pending {
+				delete(m.diagrams, k)
+			}
+		}
+	}
+	diagram := &mermaidDiagram{pending: true}
+	m.diagrams[key] = diagram
+	m.render(diagram, code, m.dark, m.scale)
+	return diagram
+}
+
+// waitQuiet starts the wait for the edited sources again; when it ends, the
+// ones the last layout still asked for are drawn.
+func (m *mermaidDiagrams) waitQuiet() {
+	m.quiet++
+	quiet, owner := m.quiet, m.owner
+	time.AfterFunc(mermaidQuiet, func() {
+		owner.aiPostWithInvalidator(func(*State) {
+			if quiet != m.quiet {
+				return
+			}
+			for key, want := range m.wanted {
+				if want.layout == m.layout && m.diagrams[key] == nil {
+					m.start(key, want.code)
+				}
+			}
+			clear(m.wanted)
+		}, nil)
+	})
 }
 
 // render draws one block off the window thread and hands the picture back to

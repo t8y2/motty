@@ -56,6 +56,58 @@ func TestMermaidDiagramsRenderAMermaidBlockOnce(t *testing.T) {
 	}
 }
 
+func TestMermaidDiagramsDrawAnEditedBlockOnceItIsQuiet(t *testing.T) {
+	state := newTestState(t, Options{})
+	done := 0
+	var diagrams mermaidDiagrams
+	wait := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for done < want && time.Now().Before(deadline) {
+			state.Wake()
+			time.Sleep(10 * time.Millisecond)
+		}
+		if done != want {
+			t.Fatalf("done ran %d times, want %d", done, want)
+		}
+	}
+	ask := func(code string) (uint64, bool) {
+		hook := diagrams.prepare(state, 1, func() { done++ })
+		bitmap, _, ok := hook("mermaid", code)
+		return bitmap.ID, ok
+	}
+	first := "flowchart LR\n  A --> B\n"
+	ask(first)
+	wait(1)
+	shown, ok := ask(first)
+	if !ok {
+		t.Fatal("the rendered block has no picture")
+	}
+	// Typing: each keystroke is a new source. The block keeps its picture and
+	// nothing is drawn while the keystrokes come.
+	for _, code := range []string{"flowchart LR\n  A --> B\n  B", "flowchart LR\n  A --> B\n  B -", "flowchart LR\n  A --> B\n  B --> C\n"} {
+		id, ok := ask(code)
+		if !ok || id != shown {
+			t.Fatalf("while typing %q the block showed picture %d (ok %v), want the last one, %d", code, id, ok, shown)
+		}
+	}
+	if len(diagrams.diagrams) != 1 {
+		t.Fatalf("%d diagrams started while typing, want none beyond the first", len(diagrams.diagrams))
+	}
+	start := time.Now()
+	wait(2)
+	if waited := time.Since(start); waited < mermaidQuiet/2 {
+		t.Fatalf("the edit was drawn after %v, before the source was quiet", waited)
+	}
+	id, ok := ask("flowchart LR\n  A --> B\n  B --> C\n")
+	if !ok || id == shown {
+		t.Fatalf("after the quiet wait the block shows %d (ok %v), want a new picture", id, ok)
+	}
+	if len(diagrams.diagrams) != 2 {
+		t.Fatalf("%d diagrams cached: only the last keystroke's source should have been drawn", len(diagrams.diagrams))
+	}
+}
+
 func TestRenderMermaidBitmap(t *testing.T) {
 	bitmap, err := renderMermaidBitmap("flowchart LR\n  E[eino<br/>稳定] --> P[大型产品底座]\n", true, 1)
 	if err != nil {
