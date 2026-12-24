@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -259,23 +260,27 @@ func (b *subsystemBench) requireKept(t *testing.T, result Result, size int, want
 }
 
 func TestConcurrentRecoveriesShareOneSubsystem(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newSubsystemBench(t)
-		b.hold(t, 4*sharedBlock, ExistingReplace, "file", "file")
-		b.lose()
-		if got := b.opened() - 1; got != 1 {
-			t.Errorf("two recoveries opened %d replacements, want 1", got)
-		}
-		b.admit()
-		for range 2 {
-			result := b.result(t)
-			b.requireSaved(t, result)
-			if result.Resumed != 4*sharedBlock {
-				t.Errorf("download %d resumed %d bytes, want %d", result.TransferID, result.Resumed, 4*sharedBlock)
-			}
-		}
-		b.requireLive(t, 1)
-	})
+	for name, received := range map[string]int{"part of each file": 4 * sharedBlock, "nothing yet": 0} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newSubsystemBench(t)
+				b.hold(t, uint64(received), ExistingReplace, "file", "file")
+				b.lose()
+				if got := b.opened() - 1; got != 1 {
+					t.Errorf("two recoveries opened %d replacements, want 1", got)
+				}
+				b.admit()
+				for range 2 {
+					result := b.result(t)
+					b.requireSaved(t, result)
+					if result.Resumed != int64(received) {
+						t.Errorf("download %d resumed %d bytes, want %d", result.TransferID, result.Resumed, received)
+					}
+				}
+				b.requireLive(t, 1)
+			})
+		})
+	}
 }
 
 // The replacement may be the download's own, or one it finds when its turn to
@@ -329,6 +334,42 @@ func TestRetryUsesCurrentSubsystem(t *testing.T) {
 					t.Errorf("pipelined=%v, %d reads after the loss, want 34, one at a time", sub.pipelined, sub.reads.Load())
 				}
 				b.requireLive(t, 1)
+			})
+		})
+	}
+}
+
+// A write on an ended SSH channel fails with io.EOF, and pkg/sftp wraps that in
+// the error of the read it was sending.
+func TestUnsentReadIsNotTheEndOfTheFile(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		received int
+		err      error
+		dead     bool
+	}{
+		{"nothing yet", 0, io.EOF, false},
+		{"part of the file", 4 * sharedBlock, io.EOF, false},
+		{"stream closed", 4 * sharedBlock, io.ErrClosedPipe, false},
+		{"nothing yet, lost transport", 0, io.EOF, true},
+		{"part of the file, lost transport", 4 * sharedBlock, io.EOF, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newSubsystemBench(t)
+				b.read = func(subsystem int, _ []byte, offset uint64) error {
+					if subsystem == 0 && offset >= uint64(tc.received) {
+						b.dead.Store(tc.dead)
+						return tc.err
+					}
+					return nil
+				}
+				b.queue(t, "file", ExistingReplace)
+				if result := b.result(t); tc.dead {
+					b.requireKept(t, result, tc.received, tc.err)
+				} else {
+					b.requireSaved(t, result)
+				}
 			})
 		})
 	}

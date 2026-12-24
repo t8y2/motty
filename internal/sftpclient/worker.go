@@ -2393,7 +2393,15 @@ func (worker *Worker) execute(next request) Result {
 }
 
 func isDeadRemote(client Remote, err error) bool {
-	return !IsAlive(client) || errors.Is(err, sftp.ErrSSHFxConnectionLost)
+	return !IsAlive(client) || isSubsystemLost(err)
+}
+
+// isSubsystemLost reports a request that failed because its subsystem has ended:
+// it got no answer, or could not be sent. pkg/sftp has no type for the latter. An
+// ended SSH channel fails it with io.EOF, which is not the end of the file.
+func isSubsystemLost(err error) bool {
+	return errors.Is(err, sftp.ErrSSHFxConnectionLost) ||
+		err != nil && strings.HasPrefix(err.Error(), "failed to send packet")
 }
 
 func (worker *Worker) dropClient(stale Remote) {
@@ -5534,10 +5542,10 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 			break
 		}
 		// A gateway can close the SFTP subsystem without ending SSH. Recover
-		// one partial file on a live transport.
+		// the file on a live transport.
 		plain, ok := client.(remote)
-		lost := recovery != nil && !recovery.used && offset > 0 && offset <= size &&
-			errors.Is(err, sftp.ErrSSHFxConnectionLost) && ok && plain.transportAlive()
+		lost := recovery != nil && !recovery.used && offset <= size &&
+			isSubsystemLost(err) && ok && plain.transportAlive()
 		if !lost && !errors.Is(err, errTransferPaused) {
 			return written, resumed, err
 		}
@@ -6354,7 +6362,7 @@ func (worker *Worker) copyToPausable(destination io.Writer, source io.Reader, ge
 			}
 		}
 		if readErr != nil {
-			if errors.Is(readErr, io.EOF) {
+			if errors.Is(readErr, io.EOF) && !isSubsystemLost(readErr) {
 				return written, nil
 			}
 			return written, readErr
@@ -6411,7 +6419,7 @@ func (worker *Worker) verifyPrefixSequential(source, partial io.Reader, size int
 		count := min(int64(len(pair[0])), remaining)
 		sourceRead, sourceErr := io.ReadFull(source, pair[0][:count])
 		// A lost read cannot establish that the local prefix differs.
-		if sourceErr != nil && !errors.Is(sourceErr, io.EOF) && !errors.Is(sourceErr, io.ErrUnexpectedEOF) {
+		if sourceErr != nil && (isSubsystemLost(sourceErr) || !errors.Is(sourceErr, io.EOF) && !errors.Is(sourceErr, io.ErrUnexpectedEOF)) {
 			return sourceErr
 		}
 		partialRead, partialErr := io.ReadFull(partial, pair[1][:count])
