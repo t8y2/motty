@@ -1961,6 +1961,7 @@ func (state *State) loadApplicationProfile() {
 	if state.options.Blank {
 		// Settings and hosts, but none of the tabs the last session left.
 		saved.Sessions, saved.Deck, saved.ActiveSession, saved.Workspace = nil, nil, 0, ""
+		saved.AssistantPanel = nil
 	}
 	// The user's schemes are part of the choices restore validates saved ids
 	// against, so they are read before the saved state.

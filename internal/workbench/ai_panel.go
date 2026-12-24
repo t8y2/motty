@@ -799,6 +799,7 @@ func (state *State) setAIPanelOpen(open bool) {
 		ai.panel.clearAITextSelection()
 	}
 	state.aiPanelSync()
+	state.save()
 }
 
 // reconcileWorkspacePanels keeps the open workspace panels within what the
