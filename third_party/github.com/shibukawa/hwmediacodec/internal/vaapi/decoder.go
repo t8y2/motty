@@ -558,6 +558,13 @@ func (d *decoder) copySurface(s *surface) (*codec.Frame, error) {
 	src := unsafe.Slice(base, int(img.DataSize))
 
 	width, height := s.width, s.height
+	x0, y0 := s.cropX, s.cropY
+	if d.cfg.CodedFrame {
+		// AVC444 reads chroma from the coded padding, so keep the whole
+		// decoded surface instead of the cropped display rectangle.
+		width, height = s.codedW, s.codedH
+		x0, y0 = 0, 0
+	}
 	rowBytes := [2]int{width, (width + 1) / 2 * 2}
 	rows := [2]int{height, (height + 1) / 2}
 	total := codec.NV12.FrameSize(width, height)
@@ -569,7 +576,7 @@ func (d *decoder) copySurface(s *surface) (*codec.Frame, error) {
 	strides := make([]int, 2)
 	off := 0
 	for i := 0; i < 2; i++ {
-		x, y := s.cropX, s.cropY
+		x, y := x0, y0
 		if i == 1 {
 			y /= 2
 		}

@@ -823,12 +823,24 @@ with `CGO_ENABLED=0`. Each AVC surface has its own decoder
 and its own stream; the picture is copied into the surface at its destination
 rectangle and then takes the same surface-to-output and dirty-rectangle path as
 every other codec. A stream that errors is dropped, and the next IDR restarts it
-with a fresh decoder. The decoded picture is requested in RGBA display order:
+with a fresh decoder. The AVC420 picture is requested in RGBA display order:
 RDP's low-latency streams have no B-frames, and a remote desktop wants the
-newest picture rather than an intermediate one. AVC444 needs its luma and chroma
-streams combined after decoding, which the platform decoders do not do, so its
-capability flag is not advertised and a server that sends it anyway paints
-nothing rather than a broken picture.
+newest picture rather than an intermediate one.
+
+With a decoder factory installed the client also advertises AVC444 and
+AVC444v2: the v10.x capabilities omit the AVC-disabled flag, and the factory
+returns each view's NV12 planes as the stream's coded picture, including the
+macroblock padding and, for AVC444v2, the width rounded up to 32 pixels that
+the auxiliary chroma view is laid out across. The handler combines the main
+luma view and the auxiliary chroma view into one YUV 4:4:4 picture per surface
+(MS-RDPEGFX 3.3.8.3.2 for AVC444 and 3.3.8.3.3 for AVC444v2), keeps that
+picture for luma-only and chroma-only updates, applies the reverse chroma
+filter with its 30-level cutoff, and converts updated rectangles to RGBA with
+the full-range BT.709 transform. The combined picture is held in the surface
+byte budget: stride and rows are rounded to macroblocks, with two bytes of
+chroma per pixel block. The GPU texture decoder only handles AVC420; a surface
+that receives AVC444 moves to the CPU surface path, tells the display to drop
+its texture layer, and repaints from the surface.
 
 ### Shared folder
 
@@ -854,7 +866,7 @@ Printer, smartcard and USB redirection,
 multiple monitors other than in fullscreen (see Multiple monitors), RD Gateway,
 Kerberos or certificate-based logon
 (NTLM only), network-level authentication to a domain server that disables NTLM,
-AVC444, H.264 on a machine whose operating system has no hardware decoder,
+H.264 on a machine whose operating system has no hardware decoder,
 clipboard formats other than text, images and files, the auto-reconnect
 cookie variant of MS-RDSTLS. A fresh Windows logon
 that finds the user signed in elsewhere asks the usual "sign out the other user?"
@@ -926,10 +938,15 @@ x264 decodes through VideoToolbox into a 64x64 RGBA picture
 handler decodes an AVC420 PDU with a stub decoder, blits it into the surface at
 the PDU's destination rectangle and reports that rectangle
 (`TestAVC420DecodedPictureIsBlittedIntoItsSurface`,
-`TestAVC420DecoderFailureLeavesTheSurfaceAlone`). Not exercised: a live server
-that sends AVC420 (a Windows host with hardware video, or macrdp), the Media
-Foundation and VA-API/VPL/NVDEC decoders, and a picture that changes size
-between IDRs. The workbench's certificate question (new, trusted, changed, rejected) is
+`TestAVC420DecoderFailureLeavesTheSurfaceAlone`). The AVC444 combination is
+covered with a stub decoder against the fixture layouts
+(`TestAVC444V1CombinesAuxiliaryChroma`, `TestAVC444V2CombinesAuxiliaryChroma`,
+`TestAVC444LumaThenChromaOnlyUpdatesCombine` in
+`internal/rdpcore/protocol/egfx`). Not exercised: a live server that sends
+AVC420 or AVC444 (a Windows host with hardware video, or macrdp), the Media
+Foundation, VideoToolbox NV12 and VA-API/VPL/NVDEC decoders, the coded-frame
+output option on real hardware, and a picture that changes size between IDRs.
+The workbench's certificate question (new, trusted, changed, rejected) is
 covered by a unit test with a fake server. Not exercised: a domain-joined server,
 Windows Server editions, Windows 10, an RD Gateway, Kerberos, a real window,
 physical keyboards and input-method composition, the macOS and Linux builds of the
