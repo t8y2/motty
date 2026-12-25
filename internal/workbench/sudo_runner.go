@@ -16,6 +16,20 @@ type sudoCommandRunner struct {
 	password   string
 }
 
+type sudoInputCommandRunner struct {
+	sudoCommandRunner
+	runInput    func(context.Context, string, []byte, string, int) ([]byte, error)
+	streamInput func(context.Context, string, []byte, string, int, func([]byte) bool) error
+}
+
+func (runner sudoInputCommandRunner) RunCommandInput(ctx context.Context, command string, input []byte, limit int) ([]byte, error) {
+	return runner.runInput(ctx, command, input, runner.password, limit)
+}
+
+func (runner sudoInputCommandRunner) StreamCommandInput(ctx context.Context, command string, input []byte, limit int, line func([]byte) bool) error {
+	return runner.streamInput(ctx, command, input, runner.password, limit, line)
+}
+
 // commandRunnerFor is where a session's fixed commands run: this computer for a
 // local terminal, the distribution for a WSL terminal (the processes and
 // containers the tools list live there), and the authenticated connection for a
@@ -31,7 +45,21 @@ func commandRunnerFor(session *Session) sessionRunner {
 	if !session.sudoCommands {
 		return session.conn
 	}
-	return sudoCommandRunner{connection: session.conn, password: session.sudoPassword}
+	base := sudoCommandRunner{connection: session.conn, password: session.sudoPassword}
+	runConn, canRunInput := session.conn.(interface {
+		RunSudoCommandInput(context.Context, string, []byte, string, int) ([]byte, error)
+	})
+	streamConn, canStreamInput := session.conn.(interface {
+		StreamSudoCommandInput(context.Context, string, []byte, string, int, func([]byte) bool) error
+	})
+	if canRunInput && canStreamInput {
+		return sudoInputCommandRunner{
+			sudoCommandRunner: base,
+			runInput:          runConn.RunSudoCommandInput,
+			streamInput:       streamConn.StreamSudoCommandInput,
+		}
+	}
+	return base
 }
 
 func (runner sudoCommandRunner) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {

@@ -518,9 +518,14 @@ func (session *serverSession) dispatch(op string, raw json.RawMessage) (any, fun
 			output []byte
 			err    error
 		)
-		if args.Password != "" {
+		switch {
+		case args.Password != "" && len(args.Input) > 0:
+			output, err = session.conn.RunSudoCommandInput(session.ctx, args.Command, args.Input, args.Password, args.Limit)
+		case args.Password != "":
 			output, err = session.conn.RunSudoCommand(session.ctx, args.Command, args.Password, args.Limit)
-		} else {
+		case len(args.Input) > 0:
+			output, err = session.conn.RunCommandInput(session.ctx, args.Command, args.Input, args.Limit)
+		default:
 			output, err = session.conn.RunCommand(session.ctx, args.Command, args.Limit)
 		}
 		return RunCommandResult{Output: output}, nil, err
@@ -1279,6 +1284,8 @@ func (session *serverSession) streamCommand(raw json.RawMessage) (any, func(), e
 			}
 			var err error
 			switch {
+			case args.Password != "" && len(args.Input) > 0:
+				err = session.conn.StreamSudoCommandInput(ctx, args.Command, args.Input, args.Password, args.Limit, line)
 			case len(args.Input) > 0:
 				err = session.conn.StreamCommandInput(ctx, args.Command, args.Input, args.Limit, line)
 			case args.SkipLongLines:
