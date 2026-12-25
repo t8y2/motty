@@ -856,6 +856,15 @@ chroma per pixel block. The GPU texture decoder only handles AVC420; a surface
 that receives AVC444 moves to the CPU surface path, tells the display to drop
 its texture layer, and repaints from the surface.
 
+AVC420 is requested only through the v10.x capability sets; the v8.1 set
+carries SMALL_CACHE alone. A server limited to RDPGFX 8.1 (Windows 8.1,
+Server 2012 R2) therefore paints with ClearCodec, RemoteFX or
+progressive RemoteFX instead, as with current mstsc, which also does not
+request AVC420 in v8.1. Telling such a server to use H.264 ends the session with
+0x112F when its server-side encoder fails: Server 2012 R2 limits H.264 to
+2048 pixels per side and some virtual machines have no usable encoder.
+Servers that support v10.x still negotiate H.264 and AVC444 there.
+
 ### Shared folder
 
 An RDP host's **Local folder shared as a drive** names a directory on this
