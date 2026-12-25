@@ -127,10 +127,14 @@ func serialTargetName(host Host, conn Connection) string {
 	return serialHostName(host)
 }
 
-// serialActionSummary names what the approved action touches. Closing shows
-// the device the open connection dialled, which a saved host edit does not
-// change; reopening shows the tab's current settings, which the new dial uses.
-func serialActionSummary(name string, host Host, conn Connection) string {
+// serialActionSummary names what the approved action touches. Closing an open
+// port shows the device the connection dialled, which a saved host edit does
+// not change. Reopening and stopping a queued retry show the tab's current
+// settings, because that is what the next dial will use.
+func serialActionSummary(name string, host Host, conn Connection, cancelRetry bool) string {
+	if cancelRetry {
+		return "Stop reconnecting serial port " + serialHostName(host) + "; leave the device released"
+	}
 	if name == mcpSerialReopen {
 		return "Reopen serial port " + serialHostName(host) + " in its original tab using its current settings"
 	}
@@ -261,10 +265,7 @@ func (hub *AIHub) runDesktopSerialTool(ctx context.Context, name string, raw []b
 		return plan.reply.result(handle)
 	}
 
-	summary := serialActionSummary(name, plan.host, plan.conn)
-	if plan.cancelRetry {
-		summary = "Stop reconnecting serial port " + serialTargetName(plan.host, plan.conn) + "; leave the device released"
-	}
+	summary := serialActionSummary(name, plan.host, plan.conn, plan.cancelRetry)
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: name, Kind: tools.Exec, Session: handle, SessionLabel: plan.title,
 		Summary: summary, Assessment: risk.Assessment{Level: risk.Medium},
