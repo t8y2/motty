@@ -376,3 +376,37 @@ func TestParseFileZillaRequiresExplicitTLSFromEncryptionField(t *testing.T) {
 	}
 
 }
+
+// ParseFileZillaWithMode applies the chosen encryption to FTP sites whose export
+// leaves it unsaid, while keeping the mode of sites that name their own.
+func TestParseFileZillaWithMode(t *testing.T) {
+	const content = `<?xml version="1.0" encoding="UTF-8"?>
+<FileZilla3 version="3.66.4"><Servers>
+	<Server><Host>plain.example.com</Host><Protocol>0</Protocol></Server>
+	<Server><Host>explicit.example.com</Host><Protocol>4</Protocol></Server>
+	<Server><Host>implicit.example.com</Host><Protocol>3</Protocol></Server>
+	<Server><Host>insecure.example.com</Host><Protocol>6</Protocol></Server>
+	<Server><Host>require.example.com</Host><Protocol>0</Protocol><Encryption>Require explicit FTP over TLS</Encryption></Server>
+</Servers></FileZilla3>`
+	path := writeFileZilla(t, "sitemanager.xml", content)
+	for _, mode := range []ftpclient.TLSMode{ftpclient.TLSRequired, ftpclient.TLSOff, ftpclient.TLSImplicit} {
+		result, err := ParseFileZillaWithMode(path, mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Entries) != 5 {
+			t.Fatalf("entries = %+v", result.Entries)
+		}
+		got := map[string]ftpclient.TLSMode{}
+		for _, e := range result.Entries {
+			got[e.Host] = e.FTPMode
+		}
+		if got["plain.example.com"] != mode {
+			t.Errorf("default mode %q gave plain.example.com %q", mode, got["plain.example.com"])
+		}
+		if got["explicit.example.com"] != ftpclient.TLSRequired || got["implicit.example.com"] != ftpclient.TLSImplicit ||
+			got["insecure.example.com"] != ftpclient.TLSOff || got["require.example.com"] != ftpclient.TLSRequired {
+			t.Errorf("default mode %q overwrote explicit sites: %+v", mode, got)
+		}
+	}
+}

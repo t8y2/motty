@@ -417,9 +417,12 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 					}
 					return tools.FTPExplicit
 				})
-				if choice.Changed() && (editor.value(fieldPort) == old || editor.value(fieldPort) == "") {
-					editor.port = text.Editor{}
-					editor.port.Insert(editor.defaultPortText(protocolFTP))
+				if choice.Changed() {
+					state.dialogError = ""
+					if editor.value(fieldPort) == old || editor.value(fieldPort) == "" {
+						editor.port = text.Editor{}
+						editor.port.Insert(editor.defaultPortText(protocolFTP))
+					}
 				}
 				if editor.ftpMode == ftpclient.TLSOff {
 					ui.Text(tools.FTPPlaintext).Color(ui.PageTheme().Warning).Height(24)

@@ -1,7 +1,14 @@
 package workbench
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
+	"motty/internal/ftpclient"
+	"motty/internal/sessionimport"
 )
 
 // The FTP form is the endpoint layout's default case: it reserves a password
@@ -34,5 +41,136 @@ func TestFTPFormPaintsAPasswordField(t *testing.T) {
 	}
 	if value, found, err := state.secrets.vault.Get(name); err != nil || !found || value != "ftp secret" {
 		t.Fatalf("saved password = %q found=%v err=%v", value, found, err)
+	}
+}
+
+func clickFTPEncryption(t *testing.T, state *State, label string) {
+	t.Helper()
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	var hit gfx.Hit
+	for _, h := range canvas.Hits() {
+		if h.Role == gfx.RoleRadio && h.Label == label {
+			hit = h
+			break
+		}
+	}
+	if hit.ID == (gfx.ID{}) {
+		t.Fatal("no encryption choice " + label)
+	}
+	canvas.BeginEventPass(hit.ID, gfx.ClickInfo{})
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	canvas.EndEventPass()
+}
+
+func chooseFTPConnection(t *testing.T, state *State) {
+	t.Helper()
+	state.Click(hitDialogConnectionType)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	for _, h := range canvas.Hits() {
+		if h.Label == state.messages.Tools.ProtocolFTP && h.ID.Scope() == hitHostTypeChoice {
+			state.Click(h.ID)
+			return
+		}
+	}
+	t.Fatal("no FTP connection type in the chooser")
+}
+
+// A host imported from FileZilla starts on explicit FTPS. Editing its
+// encryption choice must survive saving and reloading the configuration, and
+// its default port must follow the newly chosen mode.
+func TestFTPEditPersistsEncryptionChoice(t *testing.T) {
+	_, opts := newWorld(t)
+	state := newTestState(t, opts)
+	plan := state.sessionImportPlan(sessionimport.Result{Entries: []sessionimport.Entry{
+		{Protocol: sessionimport.FTP, Name: "files", Host: "files.example.com", Port: 21, User: "ops"},
+	}})
+	if err := state.stageSessionImport(plan, true); err != nil {
+		t.Fatal(err)
+	}
+	state.save()
+	h := state.hosts[0]
+
+	edit := newTestState(t, opts)
+	edit.openEditHostID(h.ID)
+	chooseFTPConnection(t, edit)
+	edit.dialogError = "stale error"
+	clickFTPEncryption(t, edit, edit.messages.Tools.FTPPlain)
+	if edit.dialogError != "" {
+		t.Fatalf("choosing encryption kept an old error: %q", edit.dialogError)
+	}
+	edit.Click(hitDialogSubmit)
+	if edit.modal != modalNone {
+		t.Fatalf("edit failed: %q", edit.dialogError)
+	}
+	edit.save()
+
+	reloaded := newTestState(t, opts)
+	got := reloaded.hosts[0]
+	if got.FTPMode != "plain" || got.Port != 21 {
+		t.Fatalf("persisted FTP host = mode %q port %d, want plain 21", got.FTPMode, got.Port)
+	}
+}
+
+// Choosing implicit FTPS on an explicit FTPS host switches its default port.
+func TestFTPEncryptionChoiceUpdatesDefaultPort(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openHostDialog()
+	chooseFTPConnection(t, state)
+	state.editor.label.Insert("Files")
+	state.editor.address.Insert("files.example.com")
+	state.editor.user.Insert("ops")
+	port := text.Editor{}
+	port.Insert("21")
+	state.editor.port = port
+	typeInto(state, hitDialogPassword, "ftp secret")
+	clickFTPEncryption(t, state, state.messages.Tools.FTPImplicit)
+	if got := state.editor.value(fieldPort); got != "990" {
+		t.Fatalf("port after implicit FTPS = %q, want 990", got)
+	}
+	state.Click(hitDialogSubmit)
+	if state.modal != modalNone {
+		t.Fatalf("save failed: %q", state.dialogError)
+	}
+	if host := state.hosts[len(state.hosts)-1]; host.FTPMode != "implicit" || host.Port != 990 {
+		t.Fatalf("saved FTP host = mode %q port %d, want implicit 990", host.FTPMode, host.Port)
+	}
+}
+
+// The FileZilla import prompt applies the chosen encryption to FTP sites whose
+// export leaves it unspecified and closes on the import action.
+func TestFileZillaEncryptionPromptAppliesChoice(t *testing.T) {
+	_, opts := newWorld(t)
+	state := newTestState(t, opts)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sitemanager.xml")
+	content := `<?xml version="1.0" encoding="UTF-8"?>
+<FileZilla3><Servers>
+	<Server><Host>plain.example.com</Host><Protocol>0</Protocol><User>u</User></Server>
+	<Server><Host>explicit.example.com</Host><Protocol>4</Protocol><User>u</User></Server>
+</Servers></FileZilla3>`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.fileZillaFTPMode = fileZillaEncryptionPrompt{paths: []string{path}, mode: ftpclient.TLSRequired}
+	state.modal = modalFileZillaEncryption
+	clickFTPEncryption(t, state, state.messages.Tools.FTPPlain)
+	if state.fileZillaFTPMode.mode != ftpclient.TLSOff {
+		t.Fatalf("chosen mode = %q, want plain", state.fileZillaFTPMode.mode)
+	}
+	state.Click(hitFileZillaEncryption)
+	if state.modal != modalHostImportResult {
+		t.Fatalf("prompt did not import: modal=%v err=%q", state.modal, state.dialogError)
+	}
+	byAddress := map[string]Host{}
+	for _, h := range state.hosts {
+		byAddress[h.Address] = h
+	}
+	if h, ok := byAddress["plain.example.com"]; !ok || h.FTPMode != ftpclient.TLSOff {
+		t.Fatalf("plain site = %+v, want plain FTP", h)
+	}
+	if h, ok := byAddress["explicit.example.com"]; !ok || h.FTPMode != ftpclient.TLSRequired {
+		t.Fatalf("explicit site = %+v, want explicit FTPS", h)
 	}
 }

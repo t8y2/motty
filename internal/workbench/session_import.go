@@ -41,6 +41,7 @@ var (
 	hitMobaChooseUTF8        = tree.ID(sessionImportHits, "moba-choose-utf8")
 	hitMobaChooseGB18030     = tree.ID(sessionImportHits, "moba-choose-gb18030")
 	hitMobaEncodingCancel    = tree.ID(sessionImportHits, "moba-encoding-cancel")
+	hitFileZillaEncryption   = tree.ID(sessionImportHits, "filezilla-encryption")
 	hitMobaEncodingClose     = tree.ID(sessionImportHits, "moba-encoding-close")
 	hitImportSessionsCancel  = tree.ID(sessionImportHits, "import-sessions-cancel")
 	hitImportSessionsClose   = tree.ID(sessionImportHits, "import-sessions-close")
@@ -86,6 +87,13 @@ type mobaEncodingPrompt struct {
 	paths []string
 	utf8  string
 	gb    string
+}
+
+// fileZillaEncryptionPrompt holds the FileZilla paths waiting for the user to
+// choose the encryption given to FTP sites whose export left it unspecified.
+type fileZillaEncryptionPrompt struct {
+	paths []string
+	mode  ftpclient.TLSMode
 }
 
 func importClientName(client sessionimport.Client) string {
@@ -151,7 +159,7 @@ func (state *State) clickImportSessions(id gfx.ID) {
 	case hitImportTabby:
 		state.importTabby()
 	case hitImportFileZilla:
-		state.importSessions(sessionimport.FileZilla)
+		state.importFileZillaSessions()
 	case hitImportWinSCP:
 		state.importSessions(sessionimport.WinSCP)
 	case hitImportRDM:
@@ -170,6 +178,27 @@ func (state *State) clickImportSessions(id gfx.ID) {
 // importSessions asks for the client's files and adds the hosts they hold.
 func (state *State) importSessions(client sessionimport.Client) {
 	state.importSessionsWithOptions(client, sessionimport.ParseOptions{})
+}
+
+// importFileZillaSessions asks for FileZilla's export and lets the user choose
+// the encryption for FTP sites the export does not settle before reading it.
+func (state *State) importFileZillaSessions() {
+	m := state.messages.Tools
+	paths, err := state.options.OpenFiles(app.OpenFileOptions{
+		Title: fmt.Sprintf(m.ImportPickerFmt, importClientName(sessionimport.FileZilla)), AllowMultiple: true,
+		ShowHiddenFiles: true,
+	})
+	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
+		state.status = m.ImportCanceled
+		return
+	}
+	if err != nil {
+		state.showActionFailure(fmt.Sprintf(m.ImportPickerFmt, importClientName(sessionimport.FileZilla)), err, state.messages.ActionFeedback.FilePickerFailed)
+		return
+	}
+	state.fileZillaFTPMode = fileZillaEncryptionPrompt{paths: paths, mode: ftpclient.TLSRequired}
+	state.dialogError = ""
+	state.modal = modalFileZillaEncryption
 }
 
 // importXshellSessionsFolder asks for the folder that holds an Xshell session
@@ -467,6 +496,58 @@ func (state *State) declareImportSessions() {
 	if dialog.Dismissed() {
 		state.closeModal()
 	}
+}
+
+// declareFileZillaEncryption asks which encryption FileZilla FTP sites without
+// their own encryption setting should get. Sites that name their encryption in
+// the export keep it.
+func (state *State) declareFileZillaEncryption() {
+	if state.modal != modalFileZillaEncryption {
+		return
+	}
+	m := state.messages.Tools
+	const width float32 = 520
+	dialog := ui.Dialog(ui.DialogSpec{
+		Title: m.ImportFTPEncryptionTitle, Description: m.ImportFTPEncryptionBody,
+		Width: width, Layer: dialogLayer,
+		Scope: dialogScope, DismissID: hitMobaEncodingCancel, CloseID: hitMobaEncodingClose,
+	})
+	dialog.Body(func() {
+		hostFormChoice(m.FTPEncryption, hostFormRowHeight, &state.fileZillaFTPMode.mode,
+			[]ftpclient.TLSMode{ftpclient.TLSRequired, ftpclient.TLSImplicit, ftpclient.TLSOff},
+			func(mode ftpclient.TLSMode) string {
+				switch mode {
+				case ftpclient.TLSImplicit:
+					return m.FTPImplicit
+				case ftpclient.TLSOff:
+					return m.FTPPlain
+				}
+				return m.FTPExplicit
+			})
+	})
+	dialog.Footer(func() {
+		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
+			ui.After(func() { state.clickFileZillaEncryption(hitMobaEncodingCancel) })
+		}
+		if ui.Button(m.ImportFTPEncryptionAction).Primary().Shrink(0).AutoFocus().Clicked() {
+			ui.After(func() { state.clickFileZillaEncryption(hitFileZillaEncryption) })
+		}
+	})
+	if dialog.Dismissed() {
+		state.clickFileZillaEncryption(hitMobaEncodingCancel)
+	}
+}
+
+func (state *State) clickFileZillaEncryption(id gfx.ID) {
+	if id == hitMobaEncodingCancel || id == hitMobaEncodingClose {
+		state.fileZillaFTPMode = fileZillaEncryptionPrompt{}
+		state.modal = modalNone
+		return
+	}
+	paths, mode := state.fileZillaFTPMode.paths, state.fileZillaFTPMode.mode
+	state.fileZillaFTPMode = fileZillaEncryptionPrompt{}
+	state.modal = modalNone
+	state.readSessionImport(sessionimport.FileZilla, paths, sessionimport.ParseOptions{FTPMode: mode}, false)
 }
 
 // declareMobaEncoding declares the MobaXterm encoding question in the window

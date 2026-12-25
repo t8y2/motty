@@ -899,6 +899,7 @@ type State struct {
 	sessionImport      sessionImportPreview
 	hostCatalogExcel   hostCatalogExcelImport
 	mobaEncoding       mobaEncodingPrompt
+	fileZillaFTPMode   fileZillaEncryptionPrompt
 	knownHosts         knownHostsView
 	// selectedWorkspaceTemplateID is the template the library will apply next.
 	// It is view state only and is not persisted.
@@ -2666,6 +2667,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	case modalMobaEncoding:
 		state.clickMobaEncoding(id)
+		return
+	case modalFileZillaEncryption:
+		state.clickFileZillaEncryption(id)
 		return
 	case modalNewForward:
 		state.clickForwardDialog(id)

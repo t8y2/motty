@@ -777,6 +777,7 @@ const (
 	modalHostImportResult
 	modalSessionImportPreview
 	modalMobaEncoding
+	modalFileZillaEncryption
 	modalNewForward
 	modalNewProxy
 	modalProxyBatchAssociate

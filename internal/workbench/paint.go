@@ -1120,6 +1120,7 @@ func (state *State) declareShell() {
 	state.declareImportSessions()
 	state.declareImportAgent()
 	state.declareMobaEncoding()
+	state.declareFileZillaEncryption()
 	state.declareSessionImportPreview()
 	state.declareDevelopmentImport()
 	state.declareWorkspaceDraft()

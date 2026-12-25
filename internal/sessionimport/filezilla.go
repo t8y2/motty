@@ -117,6 +117,12 @@ var errFileZillaNotRegular = errors.New("not a regular file")
 
 // ParseFileZilla reads a FileZilla site manager or recent servers file.
 func ParseFileZilla(path string) (Result, error) {
+	return ParseFileZillaWithMode(path, ftpclient.TLSRequired)
+}
+
+// ParseFileZillaWithMode reads a FileZilla site manager or recent servers file,
+// applying defaultMode to FTP sites whose encryption the export does not state.
+func ParseFileZillaWithMode(path string, defaultMode ftpclient.TLSMode) (Result, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return Result{}, err
@@ -138,20 +144,20 @@ func ParseFileZilla(path string) (Result, error) {
 	source := filepath.Base(path)
 	var result Result
 	for _, site := range document.Servers {
-		addFileZillaSite(&result, site, "", source)
+		addFileZillaSite(&result, site, "", source, defaultMode)
 	}
 	for _, site := range document.Recents {
-		addFileZillaSite(&result, site, "", source)
+		addFileZillaSite(&result, site, "", source, defaultMode)
 	}
 	for _, folder := range document.Folders {
-		addFileZillaFolder(&result, folder, "", source, 0)
+		addFileZillaFolder(&result, folder, "", source, 0, defaultMode)
 	}
 	return result, nil
 }
 
 // addFileZillaFolder walks one folder of the site manager, keeping the path the
 // folders make so a tree arrives as a tree.
-func addFileZillaFolder(result *Result, folder fileZillaTree, group, source string, depth int) {
+func addFileZillaFolder(result *Result, folder fileZillaTree, group, source string, depth int, defaultMode ftpclient.TLSMode) {
 	if depth > maxGroupDepth {
 		result.warn("%s: a group more than %d folders deep was left out", source, maxGroupDepth)
 		return
@@ -165,14 +171,14 @@ func addFileZillaFolder(result *Result, folder fileZillaTree, group, source stri
 		}
 	}
 	for _, site := range folder.Sites {
-		addFileZillaSite(result, site, group, source)
+		addFileZillaSite(result, site, group, source, defaultMode)
 	}
 	for _, child := range folder.Folders {
-		addFileZillaFolder(result, child, group, source, depth+1)
+		addFileZillaFolder(result, child, group, source, depth+1, defaultMode)
 	}
 }
 
-func addFileZillaSite(result *Result, site fileZillaSite, group, source string) {
+func addFileZillaSite(result *Result, site fileZillaSite, group, source string, defaultMode ftpclient.TLSMode) {
 	host := strings.TrimSpace(site.Host)
 	if host == "" {
 		result.Skipped++
@@ -236,15 +242,7 @@ func addFileZillaSite(result *Result, site fileZillaSite, group, source string) 
 	}
 	switch protocol {
 	case fileZillaFTP, fileZillaImplicitFTPS, fileZillaFTPES, fileZillaInsecureFTP:
-		enc := strings.ToLower(strings.TrimSpace(site.Encryption))
-		// A site set to try AUTH TLS must never silently become a plain login.
-		mode := ftpclient.TLSRequired
-		switch {
-		case protocol == fileZillaImplicitFTPS || protocol == fileZillaFTP && strings.Contains(enc, "implicit"):
-			mode = ftpclient.TLSImplicit
-		case protocol == fileZillaInsecureFTP || protocol == fileZillaFTP && strings.Contains(enc, "plain"):
-			mode = ftpclient.TLSOff
-		}
+		mode := fileZillaFTPMode(protocol, site.Encryption, defaultMode)
 		result.add(Entry{Protocol: FTP, FTPMode: mode, Name: name, Group: group,
 			Host: host, Port: port, User: user, Password: password, Source: source})
 	case fileZillaSFTP:
@@ -264,4 +262,22 @@ func addFileZillaSite(result *Result, site fileZillaSite, group, source string) 
 	default:
 		result.Skipped++
 	}
+}
+
+// fileZillaFTPMode reads the encryption a site asks for. FileZilla 3.x writes
+// <Protocol> as a number (0 FTP, 3 implicit FTPS, 4 explicit FTPS, 6 plain FTP
+// despite a TLS offer), and older or edited exports spell it in <Encryption>.
+// Sites whose encryption the export does not settle get defaultMode, which the
+// importer lets the user choose before reading the file.
+func fileZillaFTPMode(protocol int, encryption string, defaultMode ftpclient.TLSMode) ftpclient.TLSMode {
+	enc := strings.ToLower(strings.TrimSpace(encryption))
+	switch {
+	case protocol == fileZillaImplicitFTPS || strings.Contains(enc, "implicit"):
+		return ftpclient.TLSImplicit
+	case protocol == fileZillaInsecureFTP || strings.Contains(enc, "plain"):
+		return ftpclient.TLSOff
+	case protocol == fileZillaFTPES || protocol == fileZillaFTP && strings.Contains(enc, "require"):
+		return ftpclient.TLSRequired
+	}
+	return defaultMode
 }

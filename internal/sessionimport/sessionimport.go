@@ -427,6 +427,9 @@ const (
 
 type ParseOptions struct {
 	MobaEncoding MobaEncoding
+	// FTPMode is the encryption given to FileZilla FTP sites whose own
+	// encryption the export does not state.
+	FTPMode ftpclient.TLSMode
 }
 
 // ParseWithOptions resolves BOM-less MobaXterm files whose bytes are valid in
@@ -466,7 +469,7 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 		case Tabby:
 			part, err = ParseTabby(path)
 		case FileZilla:
-			part, err = ParseFileZilla(path)
+			part, err = ParseFileZillaWithMode(path, options.FTPMode)
 		case WinSCP:
 			part, err = ParseWinSCP(path)
 		case RDM:

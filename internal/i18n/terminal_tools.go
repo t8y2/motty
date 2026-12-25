@@ -515,6 +515,9 @@ type ToolsMessages struct {
 	ImportEncodingSampleUTF8Fmt  string
 	ImportEncodingSampleGBFmt    string
 	ImportEncodingOneFile        string
+	ImportFTPEncryptionTitle     string
+	ImportFTPEncryptionBody      string
+	ImportFTPEncryptionAction    string
 	ImportGuide                  string // the link to the docs on exporting from each client
 	ImportGuideURL               string
 	ImportPickerFmt              string // the client's name
