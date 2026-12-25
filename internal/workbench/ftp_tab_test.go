@@ -63,7 +63,7 @@ func TestFTPModeRoundTrip(t *testing.T) {
 
 func TestFTPLaunchConfirmation(t *testing.T) {
 	for _, link := range []string{"ftp://u:p@files.example.org", "ftps://u:p@files.example.org", "xftp://ftp://u:p@files.example.org"} {
-		_, _, confirm, _ := launchText([]string{link})
+		_, _, confirm, _, _ := launchText([]string{link})
 		c, err := parseConnection(link)
 		if !confirm || err != nil || !c.files || c.protocol != protocolFTP || c.user != "u" || c.password != "p" || c.port != 21 {
 			t.Errorf("failed to parse %q: %v", link, err)

@@ -3688,11 +3688,17 @@ func (state *State) connectParsed(parsed connection) {
 
 // setLinkPassword gives host the one-time password a link carried and starts a
 // new link origin for it. The origin outlives the password, which is cleared
-// once answered, so the connection still knows it is a ticket's own.
+// once answered, so the connection still knows it is a ticket's own. The
+// credential is the login the link asked for, so an SSH connection offers the
+// password methods directly instead of probing keys or an agent first;
+// a restricted gateway may end the connection over that probe.
 func (state *State) setLinkPassword(host *Host, password string) {
 	host.linkPassword = password
 	if password == "" {
 		return
+	}
+	if host.isSSH() {
+		host.Auth = authPassword
 	}
 	state.nextLinkOrigin++
 	host.linkOrigin = state.nextLinkOrigin
@@ -3726,6 +3732,9 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		}
 		if parsed.interactiveOnly {
 			chosen.InteractiveOnly = true
+		}
+		if parsed.idleKeepAlive > 0 {
+			chosen.IdleKeepAlive = parsed.idleKeepAlive
 		}
 		state.selectedHostID = chosen.ID
 		state.openParsedHost(chosen, parsed.files, newTab)
@@ -3777,6 +3786,9 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	// on agent or X11 forwarding.
 	if adhoc.quickConnect && adhoc.Protocol == protocolSSH {
 		state.sshHostDefaults.applyTo(&adhoc)
+	}
+	if parsed.idleKeepAlive > 0 {
+		adhoc.IdleKeepAlive = parsed.idleKeepAlive
 	}
 	adhoc.finish()
 	adhoc.Label = adhoc.target

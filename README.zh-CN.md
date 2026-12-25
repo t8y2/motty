@@ -195,6 +195,12 @@ PowerShell 里输入 `wsl`：只有 Motty 自己启动的 Shell 才能上报所�
 添加 `--command "adb devices"` 会在 Shell 就绪后像用户输入一样执行这一行命令，
 执行完仍保留交互 Shell；该命令只对本终端生效，并替代 Shell 已保存的启动命令。
 
+外部启动器可添加 `--interactive-only` 让会话只保留交互 Shell、不发送后台探测，添加
+`--idle-keepalive 1m` 在确认 Shell 提示符空闲后按协议发送空闲探测（SSH 为 NUL）。间隔
+支持 1 秒到 24 小时；两个选项都只作用于本次启动打开的会话，也可与 SecureCRT
+`/SSH2 ...` 命令行一起使用。链接或 SecureCRT `/PASSWORD` 携带的一次性密码会直接使用，
+不先尝试密钥或 agent。
+
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |
 | 命令面板 | Command+Shift+P | Control+Shift+P |

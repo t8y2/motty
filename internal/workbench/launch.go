@@ -63,25 +63,81 @@ type LoginStart struct {
 	Set     func(bool) error
 }
 
+// launchOptions are per-session settings a launch asks for on the connection
+// itself. They are never saved with a host.
+type launchOptions struct {
+	interactiveOnly bool
+	idleKeepAlive   time.Duration
+}
+
+// errLaunchIdleKeepAlive reports a --idle-keepalive value outside the interval
+// the idle probe accepts.
+var errLaunchIdleKeepAlive = errors.New("workbench: --idle-keepalive needs an interval between 1 second and 24 hours")
+
+// takeLaunchOption consumes one launch-only option at args[index]. next is the
+// last word the option used, so a separate value is not read as the target.
+func takeLaunchOption(args []string, index int, options *launchOptions) (next int, handled bool, err error) {
+	next = index
+	arg := args[index]
+	switch {
+	case arg == "--interactive-only":
+		// A bastion's launcher asks for a session that stays on its
+		// interactive shell, with no background probes to close it.
+		options.interactiveOnly = true
+		return index, true, nil
+	case arg == "--idle-keepalive", strings.HasPrefix(arg, "--idle-keepalive="):
+		if options.idleKeepAlive > 0 {
+			return index, true, errLaunchIdleKeepAlive
+		}
+		value := strings.TrimPrefix(arg, "--idle-keepalive=")
+		if arg == "--idle-keepalive" {
+			if index+1 >= len(args) {
+				return index, true, errLaunchIdleKeepAlive
+			}
+			index++
+			next, value = index, args[index]
+		}
+		interval, parseErr := time.ParseDuration(value)
+		if parseErr != nil || !validIdleKeepAliveInterval(interval) {
+			return next, true, errLaunchIdleKeepAlive
+		}
+		options.idleKeepAlive = interval
+		return next, true, nil
+	}
+	return index, false, nil
+}
+
 // launchText turns a command line into the text a connection is parsed from, the
-// name a launcher asked the session to show, and whether it is a link and
-// whether it asked for an interactive-only session. It understands what ssh,
-// PuTTY, Xshell and bastion launchers type:
+// name a launcher asked the session to show, whether it is a link, and the
+// per-session settings it asked for. It understands what ssh, PuTTY, Xshell and
+// bastion launchers type:
 //
 //	user@host            ssh://user@host:2222/       telnet://host
 //	ssh -p 2222 host     -ssh -P 2222 -l user host
 //	xshell -url ssh://user:password@host:22 -newtab name
 //	sftp://user@host:22
 //	--interactive-only ssh://user:password@host:22
+//	--idle-keepalive 1m ssh://user:password@host:22
 //
 // and SecureCRT's slash-switch command line (see secureCRTWords), whose /N or
-// /TITLEBAR names the session.
-func launchText(args []string) (text, label string, link, interactiveOnly bool) {
-	if words, name, ok := secureCRTWords(args); ok {
-		return strings.Join(words, " "), name, false, false
+// /TITLEBAR names the session. --interactive-only and --idle-keepalive apply to
+// a SecureCRT line too and to the one session this launch opens.
+func launchText(args []string) (text, label string, link bool, options launchOptions, err error) {
+	if words, name, crtOptions, ok, crtErr := secureCRTWords(args); ok || crtErr != nil {
+		if crtErr != nil {
+			return "", "", false, launchOptions{}, crtErr
+		}
+		return strings.Join(words, " "), name, false, crtOptions, nil
 	}
 	words := make([]string, 0, len(args))
 	for index := 0; index < len(args); index++ {
+		if next, handled, optErr := takeLaunchOption(args, index, &options); handled {
+			if optErr != nil {
+				return "", "", false, launchOptions{}, optErr
+			}
+			index = next
+			continue
+		}
 		arg := args[index]
 		switch arg {
 		case "":
@@ -97,11 +153,6 @@ func launchText(args []string) (text, label string, link, interactiveOnly bool) 
 				index++
 				label = args[index]
 			}
-			continue
-		case "--interactive-only":
-			// A bastion's launcher asks for a session that stays on its
-			// interactive shell, with no background probes to close it.
-			interactiveOnly = true
 			continue
 		case "-P":
 			arg = "-p"
@@ -120,7 +171,7 @@ func launchText(args []string) (text, label string, link, interactiveOnly bool) 
 		strings.HasPrefix(lower, "vnc://") || strings.HasPrefix(lower, "rdp+ssh://") ||
 		strings.HasPrefix(lower, "vnc+ssh://") || strings.HasPrefix(lower, "xshell://") ||
 		strings.HasPrefix(lower, "xftp://") || strings.HasPrefix(lower, "jms://")
-	return text, label, link, interactiveOnly
+	return text, label, link, options, nil
 }
 
 // secureCRTWords recognizes a SecureCRT command line and rewrites it into the
@@ -140,11 +191,30 @@ func launchText(args []string) (text, label string, link, interactiveOnly bool) 
 // caller keeps reading the other forms. That includes a protocol Motty cannot
 // open this way (/SSH1, /TELNET, ...) and any switch whose meaning this parser
 // does not know: reading it as something else would connect somewhere the user
-// did not ask for.
-func secureCRTWords(args []string) (words []string, label string, ok bool) {
+// did not ask for. The generic --interactive-only and --idle-keepalive launch
+// options may travel with the line, since a wrapper around this executable adds
+// its own switches without changing the SecureCRT line.
+func secureCRTWords(args []string) (words []string, label string, options launchOptions, ok bool, err error) {
+	secure := false
+	for _, arg := range args {
+		if strings.EqualFold(arg, "/SSH2") {
+			secure = true
+			break
+		}
+	}
+	if !secure {
+		return nil, "", launchOptions{}, false, nil
+	}
 	var ssh bool
 	var host, port, login, pass, tab, title string
 	for index := 0; index < len(args); index++ {
+		if next, handled, optErr := takeLaunchOption(args, index, &options); handled {
+			if optErr != nil {
+				return nil, "", launchOptions{}, false, optErr
+			}
+			index = next
+			continue
+		}
 		arg := args[index]
 		value := func() (string, bool) {
 			index++
@@ -159,17 +229,17 @@ func secureCRTWords(args []string) (words []string, label string, ok bool) {
 		case strings.EqualFold(arg, "/SSH1"), strings.EqualFold(arg, "/TELNET"),
 			strings.EqualFold(arg, "/RLOGIN"), strings.EqualFold(arg, "/SERIAL"),
 			strings.EqualFold(arg, "/RAW"), strings.EqualFold(arg, "/LOCAL"):
-			return nil, "", false // a protocol Motty does not open this way
+			return nil, "", launchOptions{}, false, nil // a protocol Motty does not open this way
 		case strings.EqualFold(arg, "/N"):
 			v, has := value()
 			if !has {
-				return nil, "", false
+				return nil, "", launchOptions{}, false, nil
 			}
 			tab = strings.TrimSpace(v)
 		case strings.EqualFold(arg, "/TITLEBAR"):
 			v, has := value()
 			if !has {
-				return nil, "", false
+				return nil, "", launchOptions{}, false, nil
 			}
 			title = strings.TrimSpace(v)
 		case strings.EqualFold(arg, "/T"):
@@ -177,33 +247,35 @@ func secureCRTWords(args []string) (words []string, label string, ok bool) {
 		case strings.EqualFold(arg, "/L"):
 			v, has := value()
 			if !has {
-				return nil, "", false
+				return nil, "", launchOptions{}, false, nil
 			}
 			login = v
 		case strings.EqualFold(arg, "/P"):
 			v, has := value()
 			if !has {
-				return nil, "", false
+				return nil, "", launchOptions{}, false, nil
 			}
 			port = v
 		case strings.EqualFold(arg, "/PASSWORD"):
 			v, has := value()
 			if !has {
-				return nil, "", false
+				return nil, "", launchOptions{}, false, nil
 			}
 			pass = v
+		case strings.EqualFold(arg, "--background"):
+			// What a login start adds; it is not a destination.
 		case strings.HasPrefix(arg, "/"):
 			// A switch this parser does not know; do not guess what it means.
-			return nil, "", false
+			return nil, "", launchOptions{}, false, nil
 		default:
 			if host != "" {
-				return nil, "", false // more than one destination
+				return nil, "", launchOptions{}, false, nil // more than one destination
 			}
 			host = arg
 		}
 	}
 	if !ssh || host == "" {
-		return nil, "", false
+		return nil, "", launchOptions{}, false, nil
 	}
 	words = append(words, "ssh")
 	if port != "" {
@@ -220,7 +292,7 @@ func secureCRTWords(args []string) (words []string, label string, ok bool) {
 	if label == "" {
 		label = title
 	}
-	return words, label, true
+	return words, label, options, true, nil
 }
 
 // Launch handles a request from outside to connect, with the arguments of a
@@ -330,7 +402,7 @@ func (state *State) openLaunch(args []string) {
 		}
 		return
 	}
-	text, label, link, interactiveOnly := launchText(args)
+	text, label, link, options, err := launchText(args)
 	if len(args) == 0 && state.relaunchAction == relaunchNewWindow && state.options.NewWindow != nil {
 		state.openNewWindow()
 		return
@@ -339,6 +411,14 @@ func (state *State) openLaunch(args []string) {
 	// to open; without it the user who double-clicks the icon of a program hidden
 	// in the tray sees nothing happen. A start at login (--background) does not.
 	raise := !slices.Contains(args, "--background") && state.options.Raise != nil
+	if err != nil {
+		if raise {
+			state.options.Raise()
+		}
+		state.setActiveSection(sectionHosts)
+		state.status = state.messages.Tools.ErrIdleKeepAliveInterval
+		return
+	}
 	if text == "" {
 		if raise {
 			state.options.Raise()
@@ -360,10 +440,13 @@ func (state *State) openLaunch(args []string) {
 		}
 		return
 	}
-	if interactiveOnly {
+	if options.interactiveOnly {
 		// The launcher knows this endpoint allows one interactive channel, so
 		// the connection must not open a probe channel that would close it.
 		parsed.interactiveOnly = true
+	}
+	if options.idleKeepAlive > 0 {
+		parsed.idleKeepAlive = options.idleKeepAlive
 	}
 	if label != "" {
 		// A launcher named the session (SecureCRT's /N or /TITLEBAR): show that
@@ -424,8 +507,8 @@ func (state *State) sizedLinkWindow(parsed *connection, adopt func(*State, conne
 // when its arguments are an RDP link carrying ?size=WxH. Anything else has
 // none and opens at the window's usual size.
 func LaunchWindowSize(args []string) (gfx.Size, bool) {
-	text, _, link, _ := launchText(args)
-	if !link || text == "" {
+	text, _, link, _, err := launchText(args)
+	if err != nil || !link || text == "" {
 		return gfx.Size{}, false
 	}
 	parsed, err := parseConnection(text)
