@@ -135,10 +135,23 @@ func (state *State) dismissUpdateFailureDialogs() {
 	}
 }
 
+// dismissUpdateDownloadNotice takes down the "downloading" notice once the
+// background download has finished, failed or been cancelled in any window.
+func (state *State) dismissUpdateDownloadNotice(version string) {
+	if version == "" {
+		return
+	}
+	title := fmt.Sprintf(state.messages.Tools.UpdateDownloadingTitleFmt, version)
+	for _, member := range state.updateWindows() {
+		member.fileNotices.dismissTitle(title)
+	}
+}
+
 // reset clears the run but keeps its serial (so late answers are forgotten) and
 // the version automatic download already tried.
 func (state *State) clearUpdateRun() {
 	run := state.currentUpdateRun()
+	version := run.version
 	if run.phase == updateFailed {
 		state.dismissUpdateFailureDialogs()
 	}
@@ -148,6 +161,7 @@ func (state *State) clearUpdateRun() {
 	}
 	run.serial++
 	*run = updateRun{serial: run.serial, autoTried: run.autoTried}
+	state.dismissUpdateDownloadNotice(version)
 	state.update.failureOffer = false
 	state.invalidateOtherUpdateWindows()
 }
@@ -517,6 +531,7 @@ func (state *State) finishUpdateDownload(serial int, staged selfupdate.Staged, e
 		run.cancel = nil
 	}
 	version, download, destination, auto := run.version, run.download, run.destination, run.auto
+	state.dismissUpdateDownloadNotice(version)
 	if err != nil {
 		if auto {
 			state.clearUpdateRun()

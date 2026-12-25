@@ -110,6 +110,15 @@ func updateNotice(state *State, action gfx.ID) (fileNotice, bool) {
 	return fileNotice{}, false
 }
 
+func hasNoticeTitle(state *State, title string) bool {
+	for _, item := range state.fileNotices.items {
+		if item.title == title {
+			return true
+		}
+	}
+	return false
+}
+
 func readyStaged() selfupdate.Staged {
 	return selfupdate.Staged{Version: "9.9.9", Path: "/staged/motty"}
 }
@@ -174,6 +183,9 @@ func TestUpdateDownloadSavesPackageAndRevealsIt(t *testing.T) {
 		t.Fatal("the background download kept the update dialog open")
 	}
 	waitUntil(t, state, "saved package", func() bool { return state.update.run.phase == updateSaved })
+	if hasNoticeTitle(state, fmt.Sprintf(m.UpdateDownloadingTitleFmt, "9.9.9")) {
+		t.Fatal("a saved download left its progress notice behind")
+	}
 	if updater.downloads.Load() != 1 {
 		t.Fatalf("the package was downloaded %d times, want 1", updater.downloads.Load())
 	}
@@ -313,6 +325,9 @@ func TestUpdateDownloadFailureRetriesDirectlyToTheSameDestination(t *testing.T) 
 	waitUntil(t, state, "failed download", func() bool {
 		return state.update.run.phase == updateFailed && state.modal == modalUpdateProgress
 	})
+	if hasNoticeTitle(state, fmt.Sprintf(m.UpdateDownloadingTitleFmt, "9.9.9")) {
+		t.Fatal("the failed download left its progress notice behind")
+	}
 	if client := receive(t, "first client", clients); client != nil {
 		t.Fatal("the first attempt bypassed the system proxy policy")
 	}
@@ -389,6 +404,9 @@ func TestUpdateInstallDownloadsInTheBackgroundThenInstallsOnRequest(t *testing.T
 	if state.modal != modalNone {
 		t.Fatal("starting the background download kept a modal open")
 	}
+	if !hasNoticeTitle(state, fmt.Sprintf(m.UpdateDownloadingTitleFmt, "9.9.9")) {
+		t.Fatal("the background download did not show its progress notice")
+	}
 	receive(t, "download started", started)
 	if updater.launches.Load() != 0 || len(quit) != 0 {
 		t.Fatal("downloading installed or quit before the user asked")
@@ -417,6 +435,9 @@ func TestUpdateInstallDownloadsInTheBackgroundThenInstallsOnRequest(t *testing.T
 
 	close(release)
 	waitUntil(t, state, "update ready", func() bool { return state.update.run.phase == updateReady })
+	if hasNoticeTitle(state, fmt.Sprintf(m.UpdateDownloadingTitleFmt, "9.9.9")) {
+		t.Fatal("a finished download left its progress notice behind")
+	}
 	if updater.launches.Load() != 0 || len(quit) != 0 {
 		t.Fatal("a finished download installed without the user asking")
 	}
@@ -650,5 +671,8 @@ func TestUpdateBackgroundDownloadCanBeCancelledFromTheDialog(t *testing.T) {
 	}
 	if _, ok := updateNotice(state, hitUpdateReadyAction); ok {
 		t.Fatal("a cancelled download announced a ready update")
+	}
+	if hasNoticeTitle(state, fmt.Sprintf(state.messages.Tools.UpdateDownloadingTitleFmt, "9.9.9")) {
+		t.Fatal("a cancelled download left its progress notice behind")
 	}
 }
