@@ -467,7 +467,7 @@ func (state *State) declareContextPanelBody(rect gfx.Rect, origin gfx.Point, ses
 	state.contextRect = rect
 	state.contextPanelMode = mode
 	chrome := &state.chrome
-	chrome.sftpPanel = sftpPanelScratch{bounds: rect}
+	chrome.sftpPanel = sftpPanelScratch{bounds: rect, buttons: chrome.sftpPanel.buttons[:0]}
 	chrome.sftpEditor = sftpEditorScratch{}
 	chrome.sftpEmpty = sftpEmptyScratch{bounds: rect}
 	switch mode {

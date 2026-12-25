@@ -57,8 +57,7 @@ type sftpPanelScratch struct {
 	// that the same backing array made overflow.
 	overflow [maxBarTools]barTool
 	// buttons are the icon buttons, in the order they were declared.
-	buttons           [32]sftpIconButton
-	buttonCount       int
+	buttons           []sftpIconButton
 	headerButtonCount int
 
 	header, crumbs, listHeader, listSlot, moreButton, uploadButton ui.Box
@@ -98,6 +97,10 @@ type sftpEmptyScratch struct {
 	closeButton  ui.Box
 	sessionTitle ui.Box
 	openButton   ui.Box
+}
+
+func (s *sftpPanelScratch) recordButton(box ui.Box, id gfx.ID) {
+	s.buttons = append(s.buttons, sftpIconButton{box: box, id: id})
 }
 
 // sftpIconButton is an icon button the page declared, kept for the popup
@@ -272,16 +275,14 @@ func (state *State) declareSFTPPanel() {
 	// icon declares an icon button where it goes; it is painted after Draw.
 	icon := func(side float32, id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) ui.Box {
 		box := state.declareIconButton(id, glyph, hint, disabled, style).Size(side, side)
-		s.buttons[s.buttonCount] = sftpIconButton{box: box, id: id}
-		s.buttonCount++
+		s.recordButton(box, id)
 		return box
 	}
 	// A header button stays the target of a secondary press while disabled, so its
 	// visibility menu still opens; the other icons keep ordinary disabled hits.
 	headerIcon := func(id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) {
 		box := state.declareIconButtonWithOptions(id, glyph, hint, disabled, style, 0, gfx.HitOptions{SecondaryWhenDisabled: true})
-		s.buttons[s.buttonCount] = sftpIconButton{box: box.Size(sftpHeaderButton, sftpHeaderButton), id: id}
-		s.buttonCount++
+		s.recordButton(box.Size(sftpHeaderButton, sftpHeaderButton), id)
 	}
 	// A short directory's scroll limit must not clamp another terminal's
 	// first request, or a switch between local and remote files.
@@ -317,8 +318,7 @@ func (state *State) declareSFTPPanel() {
 				if tool.id == hitSFTPContainerMenu {
 					box := state.declareIconButtonWithOptions(tool.id, tool.icon, tool.hint, tool.disabled, tool.style, 0, gfx.HitOptions{SecondaryWhenDisabled: true}).Size(sftpHeaderButton, sftpHeaderButton)
 					s.containerAnchor = box
-					s.buttons[s.buttonCount] = sftpIconButton{box: box, id: tool.id}
-					s.buttonCount++
+					s.recordButton(box, tool.id)
 					continue
 				}
 				headerIcon(tool.id, tool.icon, tool.hint, tool.disabled, tool.style)
@@ -329,9 +329,9 @@ func (state *State) declareSFTPPanel() {
 			}
 			headerIcon(hitSFTPHeaderMore, iconEllipsis, messages.Tools.FilesMore, false, iconButtonQuiet)
 		})
-		s.headerButtonCount = s.buttonCount
+		s.headerButtonCount = len(s.buttons)
 		s.moreButton, s.uploadButton, s.displaySettingsButton, s.placesAnchor = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
-		for index := range s.buttons[:s.buttonCount] {
+		for index := range s.buttons {
 			switch s.buttons[index].id {
 			case hitSFTPUploadMenu:
 				s.uploadButton = s.buttons[index].box
