@@ -144,6 +144,7 @@ type AIPanelMessages struct {
 	HideOutput  string
 	CopyCode    string
 	CopyAnswer  string
+	Rewind      string // takes a user message back into the message box
 	CopyCommand string // copies a tool card's command
 	CopyOutput  string // copies a tool card's output
 	AnswerText  string // the selectable body of an assistant answer

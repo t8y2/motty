@@ -67,6 +67,16 @@ type aiItem struct {
 	// model yet; see ai_interject.go.
 	pending      aiPendingKind
 	pendingRoute string
+	// historyAt is the 1-based index in ai.history of the user message this
+	// row sent, or 0 when no message reached history (a failed send). Rewind
+	// truncates history from here. sentRun marks rows a run still owns so its
+	// finished messages can be attached after pending rows are removed.
+	historyAt int
+	sentRun   *aiRun
+	// steerEnd is the item count when a delivered interjection reached the
+	// agent. Rows before it, although shown below the interjection while the
+	// answer streamed, are part of the history before it and stay on rewind.
+	steerEnd int
 }
 
 // aiApproval is a question to the user from a tool call that needs a yes.
@@ -211,6 +221,7 @@ type aiState struct {
 	items          []aiItem
 	itemsRevision  uint64 // changes whenever conversation row structure changes
 	history        []llm.Message
+	historyStored  []int64 // persisted message IDs parallel to history; 0 when unsaved
 	conv           int64
 	// convTitle is the saved conversation's current title, used to name
 	// provider-side sessions; empty until the conversation is saved.
@@ -309,6 +320,7 @@ func (state *State) initAI() {
 	state.ai.backend = &aiBackend{state: state}
 	state.ai.settings = defaultAISettings()
 	state.ai.panel.scrollToEnd = true
+	state.ai.panel.userHover = -1
 }
 
 func (state *State) closeAI() {
@@ -1117,12 +1129,14 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 	}
 	ai.notice = ""
 	ai.needLogin = ""
+	questionRow := -1
 	if !retry {
 		ai.input = text.Editor{}
 		ai.attachments = nil
 		state.dropEscalationApprovals()
 		state.aiAppendQuestion(question, targetKey, state.aiConversationTargetLabel(target, extras...))
-		ai.items[len(ai.items)-1].attachments = refs
+		questionRow = len(ai.items) - 1
+		ai.items[questionRow].attachments = refs
 	}
 	state.aiMessagesToEnd()
 
@@ -1218,6 +1232,9 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		title: title, target: target, extras: extras, references: references, targetKey: targetKey, attachments: refs,
 		backend: backend, steerable: ai.mode == agent.ModeAgent && agent.Steerable(config.Provider),
 		scope: config.Gate.Scope,
+	}
+	if questionRow >= 0 && questionRow < len(ai.items) {
+		ai.items[questionRow].sentRun = run
 	}
 	run.routeResend = retry && pending == ai.routes.retry
 	if run.routeResend {
@@ -1541,9 +1558,18 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 			retry.routeError = len(ai.items)
 		}
 	}
+	historyBase := len(ai.history)
+	if len(ai.historyStored) > historyBase {
+		clear(ai.historyStored[historyBase:])
+		ai.historyStored = ai.historyStored[:historyBase]
+	}
 	ai.history = append(ai.history, messages...)
+	if len(ai.historyStored) < len(ai.history) {
+		ai.historyStored = append(ai.historyStored, make([]int64, len(ai.history)-len(ai.historyStored))...)
+	}
+	state.aiBindRunHistory(run, messages, historyBase)
 	beforeID := ai.conv
-	state.aiPersist(run, messages)
+	state.aiPersist(run, messages, historyBase)
 	if ai.routes.session.Current.ID != "" || ai.routes.session.Locked {
 		if beforeID == 0 && ai.conv != 0 {
 			for i, l := range ai.routes.Log {
@@ -1578,7 +1604,41 @@ func aiConversationTitle(text, attachmentName string) string {
 	return strings.TrimSpace(title)
 }
 
-func (state *State) aiPersist(run *aiRun, messages []llm.Message) {
+// aiBindRunHistory links the user rows a run owned to the user messages it
+// returned, in order: the question first, then any interjections the agent
+// actually read. Rows whose question never reached history keep a zero index
+// and still rewind on their own.
+func (state *State) aiBindRunHistory(run *aiRun, messages []llm.Message, base int) {
+	ai := &state.ai
+	next := 0
+	hasUser := func() (int, bool) {
+		for next < len(messages) {
+			index := next
+			next++
+			if messages[index].Role == llm.RoleUser {
+				return index, true
+			}
+		}
+		return 0, false
+	}
+	for index := range ai.items {
+		item := &ai.items[index]
+		if item.kind != aiUser || item.sentRun != run {
+			continue
+		}
+		item.sentRun = nil
+		if message, ok := hasUser(); ok {
+			item.historyAt = base + message + 1
+		}
+	}
+	for index := range ai.items {
+		if ai.items[index].sentRun == run {
+			ai.items[index].sentRun = nil
+		}
+	}
+}
+
+func (state *State) aiPersist(run *aiRun, messages []llm.Message, historyBase int) {
 	ai := &state.ai
 	if !ai.settings.keepHistory || ai.store == nil || ai.conv == 0 && len(messages) == 0 {
 		return
@@ -1611,7 +1671,7 @@ func (state *State) aiPersist(run *aiRun, messages []llm.Message) {
 		state.syncExternalSessionTitles(run.providerID, run.providerKind, run.externalSessions, ai.convTitle)
 	}
 	asked := false
-	for _, message := range messages {
+	for index, message := range messages {
 		stored := toStored(message)
 		if message.Role == llm.RoleUser || len(message.ToolCalls) > 0 {
 			var metadata storedTools
@@ -1637,9 +1697,13 @@ func (state *State) aiPersist(run *aiRun, messages []llm.Message) {
 			}
 			stored.ToolJSON, _ = json.Marshal(metadata)
 		}
-		if _, err := ai.store.AppendMessage(ai.conv, stored); err != nil {
+		saved, err := ai.store.AppendMessage(ai.conv, stored)
+		if err != nil {
 			ai.notice = fmt.Sprintf(state.messages.AIPanel.HistorySaveFailedFmt, err)
 			return
+		}
+		if at := historyBase + index; at >= 0 && at < len(ai.historyStored) {
+			ai.historyStored[at] = saved.ID
 		}
 	}
 }
@@ -1691,6 +1755,121 @@ func fromStored(stored store.StoredMessage) llm.Message {
 	return message
 }
 
+// aiCanRewind reports whether a message can be taken back: nothing may be
+// running or waiting for approval, or the run could still append messages to
+// the history the rewind truncates.
+func (state *State) aiCanRewind() bool {
+	ai := &state.ai
+	return ai.run == nil && ai.pendingRun == nil && len(ai.approvals) == 0
+}
+
+// aiRewind takes the conversation back to before the user message at row:
+// that message and every later row leave the conversation and its saved
+// history, and the question returns to the message box for editing or
+// sending again. Earlier messages, the selected model, target connection and
+// attachments in the composer stay. Mistyped commands or files the assistant
+// already changed on a server are not undone.
+func (state *State) aiRewind(row int) bool {
+	ai := &state.ai
+	if !state.aiCanRewind() || row < 0 || row >= len(ai.items) || ai.items[row].kind != aiUser {
+		return false
+	}
+	question := ai.items[row].text
+	cut := -1
+	for index := row; index < len(ai.items); index++ {
+		item := &ai.items[index]
+		if item.kind != aiUser || item.historyAt <= 0 {
+			continue
+		}
+		if at := item.historyAt - 1; at < len(ai.history) && (cut < 0 || at < cut) {
+			cut = at
+		}
+	}
+	empty := len(ai.history) == 0 || cut == 0
+	var deleteFrom int64
+	if !empty && cut > 0 {
+		for index := cut; index < len(ai.history) && index < len(ai.historyStored); index++ {
+			if id := ai.historyStored[index]; id > 0 {
+				deleteFrom = id
+				break
+			}
+		}
+	}
+	if ai.conv != 0 {
+		db := ai.store
+		if db == nil {
+			var err error
+			if db, err = state.aiStore(); err != nil {
+				ai.notice = err.Error()
+				return false
+			}
+		}
+		if db != nil {
+			var err error
+			if empty {
+				err = db.DeleteConversation(ai.conv)
+			} else if deleteFrom > 0 {
+				_, err = db.DeleteMessagesFrom(ai.conv, deleteFrom)
+			}
+			if err != nil {
+				ai.notice = err.Error()
+				return false
+			}
+		}
+	}
+	ai.confirm = text.Editor{}
+	state.aiSetDraft(question)
+	if empty {
+		state.aiResetConversation()
+		ai.panel.focusInput = true
+		return true
+	}
+	keep := row
+	if end := ai.items[row].steerEnd; end > 0 {
+		end = min(end, len(ai.items))
+		for index := row + 1; index < end; index++ {
+			if ai.items[index].kind == aiUser {
+				continue
+			}
+			ai.items[keep] = ai.items[index]
+			keep++
+		}
+	} else {
+		for keep > 0 && ai.items[keep-1].kind == aiTargetChange {
+			keep--
+		}
+	}
+	clear(ai.items[keep:])
+	state.ai.replaceItems(ai.items[:keep])
+	if cut > 0 {
+		clear(ai.history[cut:])
+		ai.history = ai.history[:cut]
+		if cut <= len(ai.historyStored) {
+			clear(ai.historyStored[cut:])
+			ai.historyStored = ai.historyStored[:cut]
+		} else {
+			ai.historyStored = nil
+		}
+	}
+	if len(ai.historyStored) > len(ai.history) {
+		clear(ai.historyStored[len(ai.history):])
+		ai.historyStored = ai.historyStored[:len(ai.history)]
+	}
+	state.routeCancel()
+	ai.routes.retry = nil
+	ai.pendingRun = nil
+	ai.approvals = nil
+	ai.requestNoteReferences = nil
+	ai.newAfterRun = false
+	ai.notice = ""
+	ai.session = ""
+	ai.lastUsage, ai.totalUsage = llm.Usage{}, llm.Usage{}
+	ai.lastRun = nil
+	state.aiPanelReset()
+	ai.panel.focusInput = true
+	return true
+}
+
 // aiNewConversation starts over; the old one stays in the database.
 func (state *State) aiNewConversation() {
 	ai := &state.ai
@@ -1723,7 +1902,7 @@ func (state *State) aiResetConversation() {
 	ai.routes.retry = nil
 	ai.routes.unbound = nil
 	ai.routes.session = routeSession{}
-	ai.history, ai.conv, ai.convTitle, ai.session, ai.notice = nil, 0, "", "", ""
+	ai.history, ai.historyStored, ai.conv, ai.convTitle, ai.session, ai.notice = nil, nil, 0, "", "", ""
 	ai.requestNoteReferences = nil
 	ai.approvals = nil
 	ai.autoUpTo = nil // a new conversation starts from the setting
@@ -1751,7 +1930,7 @@ func (state *State) aiOpenConversation(id int64) {
 		return
 	}
 	ai.replaceItems(nil)
-	ai.history, ai.conv, ai.convTitle, ai.session = nil, id, conversation.Title, ""
+	ai.history, ai.historyStored, ai.conv, ai.convTitle, ai.session = nil, nil, id, conversation.Title, ""
 	ai.noteMentions, ai.requestNoteReferences = nil, nil
 	state.aiClearAttachments()
 	// Persisted terminal IDs are not identities across application restarts.
@@ -1784,15 +1963,17 @@ func (state *State) aiOpenConversation(id int64) {
 	ai.pendingRun = nil
 	state.aiPanelResetMessages()
 	ai.panel.clearAITextSelection()
-	for _, row := range stored {
+	for index, row := range stored {
 		var metadata storedTools
 		_ = json.Unmarshal(row.ToolJSON, &metadata)
 		message := fromStored(row)
 		ai.history = append(ai.history, message)
+		ai.historyStored = append(ai.historyStored, row.ID)
 		switch message.Role {
 		case llm.RoleUser:
 			state.aiAppendQuestion(stripContext(message.Text), metadata.TargetKey, metadata.TargetLabel)
 			ai.items[len(ai.items)-1].attachments = metadata.Attachments
+			ai.items[len(ai.items)-1].historyAt = index + 1
 			for _, ref := range metadata.NoteReferences {
 				state.aiRememberNoteReference(ref)
 			}

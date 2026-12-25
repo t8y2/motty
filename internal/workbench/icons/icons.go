@@ -14,6 +14,8 @@
 // The serial glyph was drawn for the host icon set in the Lucide style.
 // The session-log glyph is Lucide's file-clock, pinned from lucide-static v0.469.0
 // (https://raw.githubusercontent.com/lucide-icons/lucide/0.469.0/icons/file-clock.svg).
+// The rewind glyph is Lucide's undo-2, pinned from lucide-static v0.469.0
+// (https://raw.githubusercontent.com/lucide-icons/lucide/0.469.0/icons/undo-2.svg).
 // It is ISC licensed like the other Lucide icons above.
 // The Alibaba Cloud glyph is pinned from Simple Icons
 // (https://github.com/simple-icons/simple-icons/blob/521c96fd04b0ea93034db8715eda5a4de27a58bb/icons/alibabacloud.svg).
@@ -10274,6 +10276,24 @@ var Ubuntu = gfx.Icon{
 		gfx.CubicTo(190.831, 52.856, 188.041, 42.435, 179.887, 37.725),
 		gfx.CubicTo(171.733, 33.021, 161.313, 35.815, 156.602, 43.969),
 		gfx.CubicTo(151.899, 52.119, 154.694, 62.539, 162.842, 67.244),
+	},
+}
+
+// undo-2 is a compiled vector icon.
+var Undo2 = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(9.0, 14.0),
+		gfx.LineTo(4.0, 9.0),
+		gfx.LineTo(9.0, 4.0),
+		gfx.MoveTo(4.0, 9.0),
+		gfx.LineTo(14.5, 9.0),
+		gfx.CubicTo(17.5376, 9.0, 20.0, 11.4624, 20.0, 14.5),
+		gfx.CubicTo(20.0, 17.5376, 17.5376, 20.0, 14.5, 20.0),
+		gfx.LineTo(11.0, 20.0),
 	},
 }
 

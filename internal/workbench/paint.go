@@ -168,6 +168,8 @@ const (
 	// iconLocateHost marks the tab menu's choice that reveals the tab's host
 	// in the host tree.
 	iconLocateHost
+	// iconUndo takes a user message back into the assistant's message box.
+	iconUndo
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -3826,6 +3828,7 @@ var lucideIcons = [...]gfx.Icon{
 
 	iconBot:                 icons.Bot,
 	iconHistory:             icons.History,
+	iconUndo:                icons.Undo2,
 	iconCopy:                icons.Copy,
 	iconChevronRight:        icons.ChevronRight,
 	iconChevronLeft:         icons.ChevronLeft,

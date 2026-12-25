@@ -2071,6 +2071,7 @@ var traditionalAIPanel = AIPanelMessages{
 	HideOutput:  "隱藏輸出",
 	CopyCode:    "複製程式碼",
 	CopyAnswer:  "複製回答",
+	Rewind:      "回退",
 	CopyCommand: "複製命令",
 	CopyOutput:  "複製輸出",
 	AnswerText:  "回答內容",

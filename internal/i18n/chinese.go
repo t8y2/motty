@@ -2071,6 +2071,7 @@ var chineseAIPanel = AIPanelMessages{
 	HideOutput:  "隐藏输出",
 	CopyCode:    "复制代码",
 	CopyAnswer:  "复制回答",
+	Rewind:      "回退",
 	CopyCommand: "复制命令",
 	CopyOutput:  "复制输出",
 	AnswerText:  "回答内容",

@@ -94,6 +94,7 @@ var (
 	hitAIRows           = tree.Sub(aiPanelHits, tree.Name("ai-rows"))             // collapsible rows of the conversation
 	hitAICopies         = tree.Sub(aiPanelHits, tree.Name("ai-copies"))           // copy buttons of code blocks
 	hitAIAnswerText     = tree.Sub(aiPanelHits, tree.Name("ai-answer-text"))      // selectable primary text of a conversation row
+	hitAIRewind         = tree.Sub(aiPanelHits, tree.Name("ai-rewind"))           // takes a user message back into the message box
 	hitAIModelPickerRow = tree.Sub(aiPanelHits, tree.Name("ai-model-picker-row")) // model rows inside the unified model popover
 	hitAIToolOutputText = tree.Sub(aiPanelHits, tree.Name("ai-tool-output-text")) // selectable output of a tool row
 	hitAICopyAnswer     = tree.ID(aiPanelHits, "ai-copy-answer")                  // copy the last answer
@@ -466,6 +467,9 @@ type aiPanel struct {
 	pointer    gfx.Point
 	answer     gfx.Rect
 	answerOver bool
+	// userHover is the row of the user message whose rewind button was shown
+	// at the last pointer event or paint, or -1.
+	userHover int
 
 	// textSelect is the conversation text selected with the pointer, and the drag
 	// that is extending it. It may run through several messages and is never
@@ -930,6 +934,7 @@ func (state *State) aiPanelReset() {
 	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
 	panel.contextMenu.open = false
 	panel.copied = ""
+	panel.userHover = -1
 	panel.clearAITextSelection()
 }
 
@@ -1144,6 +1149,10 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		}
 	case id == hitAICopyAnswer:
 		state.aiCopyAnswer()
+	case id.Scope() == hitAIRewind:
+		if index, ok := id.In(hitAIRewind); ok {
+			state.aiRewind(index)
+		}
 	case id.Scope() == hitAICopies:
 		if index, _ := id.In(hitAICopies); index < panel.copyCount {
 			if err := state.options.SetClipboardText(panel.copyTargets[index]); err != nil {
@@ -1338,6 +1347,20 @@ func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 	over := pointInRect(panel.pointer.X, panel.pointer.Y, panel.answer)
 	changed := over != panel.answerOver
 	panel.answerOver = over
+	userHover := -1
+	if event.Kind != gfx.PointerExit && state.aiCanRewind() {
+		for index := range panel.paintedRows {
+			painted := &panel.paintedRows[index]
+			if painted.view.kind == aiUser && pointInRect(panel.pointer.X, panel.pointer.Y, painted.view.userHot) {
+				userHover = painted.index
+				break
+			}
+		}
+	}
+	if userHover != panel.userHover {
+		panel.userHover = userHover
+		changed = true
+	}
 	if event.Kind == gfx.PointerExit {
 		if panel.navHovering || panel.navHoverIndex >= 0 {
 			navigationChanged = true

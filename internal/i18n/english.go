@@ -2071,6 +2071,7 @@ var englishAIPanel = AIPanelMessages{
 	HideOutput:  "Hide output",
 	CopyCode:    "Copy code",
 	CopyAnswer:  "Copy answer",
+	Rewind:      "Rewind",
 	CopyCommand: "Copy command",
 	CopyOutput:  "Copy output",
 	AnswerText:  "Answer text",
