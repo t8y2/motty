@@ -227,6 +227,28 @@ func TestQuickConnectHintPreviewMatchesFilterAndEnterRules(t *testing.T) {
 		}
 	})
 
+	t.Run("sidebar bare-host preview ignores matching empty group rows", func(t *testing.T) {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+		state.hostGroups = append(state.hostGroups, hostGroup{Name: "nas", Explicit: true})
+		state.syncVisible()
+		openHostsPanelForTest(t, state)
+
+		state.hostsPanel.search.SetText("nas")
+		state.hostsPanel.stale = true
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+		if len(state.hostsPanel.hosts) != 0 {
+			t.Fatalf("expected 0 matching hosts for empty group query, got %d", len(state.hostsPanel.hosts))
+		}
+		if hit, ok := hitByID(&canvas, hitHostsPanelQuickConnect); !ok || hit.Disabled {
+			t.Fatalf("hitHostsPanelQuickConnect ok=%v disabled=%v when query matches only an empty group", ok, hit.Disabled)
+		}
+		if !state.hostsPanelQueryConnects("nas") {
+			t.Fatal("hostsPanelQueryConnects(\"nas\") = false, want true when only an empty group row matches")
+		}
+	})
+
 	t.Run("plain search word with visible matches does not preview or dial bare host on Enter", func(t *testing.T) {
 		_, options := newWorld(t)
 		state := newTestState(t, options)

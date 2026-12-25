@@ -973,7 +973,7 @@ func (state *State) hostsPanelQueryConnects(query string) bool {
 		kind,
 		func(host Host) bool { return kind.matches(host) },
 		"",
-		len(panel.rows) == 0,
+		len(panel.hosts) == 0,
 	).canConnect
 }
 
