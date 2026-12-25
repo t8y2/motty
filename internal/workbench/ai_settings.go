@@ -1414,7 +1414,7 @@ func (state *State) aiSubmitProvider() {
 	}
 	if cliProvider {
 		provider.CLIPath = strings.TrimSpace(cfg.cliPath.String())
-		if provider.Kind == store.KindACP {
+		if provider.Kind == store.KindACP && (cfg.editID == "" || provider.CLIPath != "") {
 			args, err := localshell.ParseUserArgs(provider.CLIPath)
 			if err != nil || len(args) == 0 || args[0] == "" {
 				cfg.formErr = m.ACPInvalid

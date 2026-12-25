@@ -544,7 +544,9 @@ func (state *State) aiProviderMeta(provider store.Provider) string {
 	m := state.messages.AISettings
 	if store.IsCLIKind(provider.Kind) {
 		path := provider.CLIPath
-		if path == "" {
+		if provider.MissingLocalCommand() {
+			path = m.ACPCommandMissing
+		} else if path == "" {
 			path = m.CLIPathDefault
 		}
 		return aiPresets[aiPresetOf(provider)].label + "  ·  " + path

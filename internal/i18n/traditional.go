@@ -2312,6 +2312,7 @@ var traditionalAISettings = AISettingsMessages{
 	CLIPathNotFound:          "未找到可執行檔案，請安裝或手動填寫路徑。",
 	ACPCommand:               "啟動命令",
 	ACPCommandPH:             "Agent 的 ACP 啟動命令",
+	ACPCommandMissing:        "本機未設定啟動命令",
 	ACPTrustTitleFmt:         "信任並授權「%s」？",
 	ACPTrustBody:             "對話期間，Motty 會自動核准 Agent 的權限要求。\n\n即使在 Ask 模式下，Agent 也可能未經再次確認就執行本機命令、讀寫檔案或存取網路。Motty 提供的工具仍依原有規則審核。請僅新增可信任的 Agent。",
 	ACPTrustAdd:              "信任並新增",

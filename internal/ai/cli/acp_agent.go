@@ -20,7 +20,7 @@ func ACPCommand(line string) (command, error) {
 	if err != nil || len(argv) == 0 || argv[0] == "" {
 		return command{}, errors.New("cli: invalid_argument")
 	}
-	path, ok := locateExecutable("", argv[0])
+	path, ok := locateExecutable("", expandTilde(argv[0]))
 	if !ok {
 		return command{}, errors.New("cli: not_installed")
 	}
@@ -199,9 +199,10 @@ func (a *acpClient) serve(method string, params json.RawMessage) (any, error) {
 func (a *acpClient) open(parent context.Context, s *cliSession, endpoint, token string) error {
 	ctx, cancel := context.WithTimeout(parent, acpHandshakeTimeout)
 	defer cancel()
+	agent := acpAgent{loginPrompt: loginRequired}
 	caps, err := acpInitialize(ctx, s.rpc)
 	if err != nil {
-		return err
+		return acpHandshakeError(parent, s.rpc, agent, err)
 	}
 	var servers []any
 	if endpoint != "" {
@@ -221,12 +222,15 @@ func (a *acpClient) open(parent context.Context, s *cliSession, endpoint, token 
 	}
 	session, err := newACPSessionInfo(ctx, s.rpc, s.dir, servers)
 	if err != nil {
-		return err
+		return acpHandshakeError(parent, s.rpc, agent, err)
 	}
 	a.mu.Lock()
 	a.id, a.images = session.SessionID, caps.Prompt.Image
 	a.mu.Unlock()
-	return session.selectModel(ctx, s.rpc, s.setup.model)
+	if err := session.selectModel(ctx, s.rpc, s.setup.model); err != nil {
+		return acpHandshakeError(parent, s.rpc, agent, err)
+	}
+	return nil
 }
 
 // permission selects the narrowest approval offered for the trusted agent's active turn.
@@ -318,7 +322,7 @@ func (a *acpClient) prompt(ctx context.Context, rpc *stdioRPC, req llm.Request, 
 		return ctx.Err()
 	}
 	if err != nil {
-		return err
+		return acpError(ctx, rpc, err)
 	}
 	if !acpTurnComplete(reason) {
 		return errors.New("cli: acp_stop:" + reason)

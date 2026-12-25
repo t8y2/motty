@@ -2312,6 +2312,7 @@ var englishAISettings = AISettingsMessages{
 	CLIPathNotFound:          "Executable not found. Install it or enter its path.",
 	ACPCommand:               "Launch command",
 	ACPCommandPH:             "ACP launch command for the agent",
+	ACPCommandMissing:        "No launch command on this device",
 	ACPTrustTitleFmt:         "Trust and authorize “%s”?",
 	ACPTrustBody:             "During chats, Motty automatically approves the agent’s permission requests.\n\nEven in Ask mode, the agent may run local commands, read or write files, and access the network without further confirmation. Motty tools keep their existing approval rules. Only add agents you trust.",
 	ACPTrustAdd:              "Trust and add",

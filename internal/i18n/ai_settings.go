@@ -83,6 +83,7 @@ type AISettingsMessages struct {
 	CLIFormDescription       string
 	ACPCommand               string
 	ACPCommandPH             string
+	ACPCommandMissing        string
 	ACPTrustTitleFmt         string
 	ACPTrustBody             string
 	ACPTrustAdd              string

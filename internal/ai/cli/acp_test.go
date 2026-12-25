@@ -10,6 +10,7 @@ import (
 	"motty/internal/ai/mcp"
 	"motty/internal/ai/store"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -17,8 +18,36 @@ import (
 	"time"
 )
 
+// TestACPCommandHome expands only the executable in a launch command.
+func TestACPCommandHome(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", filepath.Dir(exe))
+	t.Setenv("USERPROFILE", filepath.Dir(exe))
+	c, err := ACPCommand(`"~/` + filepath.Base(exe) + `" ~/arg`)
+	if err != nil || c.program != exe || !slices.Equal(c.args, []string{"~/arg"}) {
+		t.Fatalf("command = %q %q, err = %v", c.program, c.args, err)
+	}
+}
+
 // TestACPSession checks the session and scoped MCP endpoint with an optional live agent.
 func TestACPSession(t *testing.T) {
+	if os.Getenv("MOTTY_TEST_ACP") != "" {
+		testACPSession(t)
+		return
+	}
+	t.Run("http", testACPSession)
+	t.Run("stdio", func(t *testing.T) {
+		t.Setenv("MOTTY_ACP_STDIO", "1")
+		testACPSession(t)
+	})
+}
+
+// testACPSession verifies one tool round trip and context reuse across turns.
+func testACPSession(t *testing.T) {
+	t.Helper()
 	line := os.Getenv("MOTTY_TEST_ACP")
 	if line == "" {
 		line = fmt.Sprintf(`"%s" -test.run=^TestACPHelper$`, os.Args[0])
@@ -126,6 +155,31 @@ func TestACPProbePermission(t *testing.T) {
 	}
 }
 
+// TestACPAgentErrors checks startup timeouts and login failures during a turn.
+func TestACPAgentErrors(t *testing.T) {
+	t.Setenv("MOTTY_ACP_HELPER", "1")
+	line := fmt.Sprintf(`"%s" -test.run=^TestACPHelper$`, os.Args[0])
+	p := New(store.KindACP, line).(*provider)
+	req := llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Text: "hello"}}}
+	for _, tc := range []struct{ mode, want string }{
+		{"catalog-stall", "cli: start_timeout"},
+		{"login", "cli: login_required"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Setenv("MOTTY_ACP_MODEL_HELPER", tc.mode)
+			if tc.mode == "catalog-stall" {
+				old := acpHandshakeTimeout
+				t.Cleanup(func() { acpHandshakeTimeout = old })
+				acpHandshakeTimeout = 300 * time.Millisecond
+			}
+			err := p.RunSession(t.Context(), req, nil, func(llm.Event) {})
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("got %v, want %s", err, tc.want)
+			}
+		})
+	}
+}
+
 // TestACPHelper acts as an ACP child and reads a synthetic label via Motty MCP.
 func TestACPHelper(t *testing.T) {
 	if os.Getenv("MOTTY_ACP_HELPER") != "1" {
@@ -133,6 +187,7 @@ func TestACPHelper(t *testing.T) {
 	}
 	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
 	var url, token, label string
+	stdio := os.Getenv("MOTTY_ACP_STDIO") == "1"
 	modelMode := os.Getenv("MOTTY_ACP_MODEL_HELPER")
 	modelApplied := false
 	for {
@@ -145,8 +200,11 @@ func TestACPHelper(t *testing.T) {
 				ModelID    string
 				Value      string
 				MCPServers []struct {
-					URL     string
-					Headers []struct{ Value string }
+					Name, Command string
+					Args          []string
+					Env           []struct{ Name, Value string }
+					URL           string
+					Headers       []struct{ Value string }
 				}
 				Prompt []struct{ Text string }
 			}
@@ -161,6 +219,9 @@ func TestACPHelper(t *testing.T) {
 		switch msg.Method {
 		case "initialize":
 			result = json.RawMessage(`{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true}}}`)
+			if stdio {
+				result = json.RawMessage(`{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":false}}}`)
+			}
 		case "session/new":
 			if modelMode != "" {
 				if len(msg.Params.MCPServers) != 0 {
@@ -197,7 +258,19 @@ func TestACPHelper(t *testing.T) {
 				result = session
 				break
 			}
-			if len(msg.Params.MCPServers) > 0 {
+			if stdio {
+				if len(msg.Params.MCPServers) != 1 {
+					t.Fatal("expected one stdio MCP server")
+				}
+				server := msg.Params.MCPServers[0]
+				exe, err := os.Executable()
+				if err != nil || server.Name == "" || server.Command != exe || server.URL != "" ||
+					len(server.Args) != 3 || server.Args[0] != "mcp-bridge" || server.Args[1] != "--url" ||
+					len(server.Env) != 1 || server.Env[0].Name != "MOTTY_MCP_TOKEN" {
+					t.Fatal("invalid stdio bridge configuration")
+				}
+				url, token = server.Args[2], server.Env[0].Value
+			} else if len(msg.Params.MCPServers) > 0 {
 				server := msg.Params.MCPServers[0]
 				url, token = server.URL, strings.TrimPrefix(server.Headers[0].Value, "Bearer ")
 			}
@@ -209,6 +282,10 @@ func TestACPHelper(t *testing.T) {
 			}
 			result = struct{}{}
 		case "session/prompt":
+			if modelMode == "login" {
+				fmt.Fprintln(os.Stderr, "Please log in")
+				os.Exit(1)
+			}
 			if modelMode != "" {
 				if !modelApplied {
 					t.Fatal("model was not selected")

@@ -133,6 +133,29 @@ func TestACPWithoutLocalCommand(t *testing.T) {
 	}
 }
 
+// TestACPSyncedProviderEdit allows renaming an agent before local setup.
+func TestACPSyncedProviderEdit(t *testing.T) {
+	state, _ := panelState(t, nil)
+	db, err := state.aiStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := store.Provider{ID: "acp", Name: "Agent", Kind: store.KindACP, Enabled: true}
+	if err := db.SaveProvider(p); err != nil {
+		t.Fatal(err)
+	}
+	state.aiWrote()
+	if !strings.Contains(state.aiProviderMeta(p), state.messages.AISettings.ACPCommandMissing) {
+		t.Fatal("missing local command not indicated")
+	}
+	state.aiOpenProviderForm(p.ID)
+	state.ai.cfg.name.Insert(" renamed")
+	state.aiSubmitProvider()
+	if saved, ok := state.aiProviderByID(p.ID); !ok || saved.Name == p.Name || !saved.MissingLocalCommand() {
+		t.Fatalf("rename failed: %s", state.ai.cfg.formErr)
+	}
+}
+
 // TestACPFormAllowsMissingExecutable checks that an unavailable agent can still be edited.
 func TestACPFormAllowsMissingExecutable(t *testing.T) {
 	state, _ := panelState(t, nil)
