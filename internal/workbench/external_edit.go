@@ -1063,7 +1063,7 @@ func (state *State) reloadedExternalEdit(view *sftpView, id uint32, content []by
 	// local edits in place for Keep/Replace rather than truncating them.
 	if err := writePrivateAtomic(edit.local, content); err != nil {
 		edit.asking, edit.conflicted = false, true
-		state.externalOpenError(view, edit.name, fmt.Sprintf(state.messages.Tools.ExtEditOpenFailedFmt, edit.name, err))
+		state.externalOpenError(view, edit.name, fmt.Sprintf(state.messages.Tools.ExtEditReloadWriteFailedFmt, edit.name, err))
 		return
 	}
 	edit.revision, edit.binary, edit.bom = revision, binary, !binary && bytes.HasPrefix(content, externalEditBOM)

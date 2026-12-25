@@ -754,10 +754,14 @@ func (d *fileDocument) click(id gfx.ID) {
 		switch id {
 		case hitDocumentCancel:
 			cancelClose := d.closeCanceled
+			conflict := d.confirm == "conflict"
 			if d.confirm == "close" {
 				d.closeCanceled = nil
 			}
 			d.confirm = ""
+			if conflict {
+				d.problem = ""
+			}
 			d.confirmCloseAfter = false
 			d.allowClose = nil
 			d.afterClosed = nil

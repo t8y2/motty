@@ -66,8 +66,8 @@ func TestLocalFileSaveConflictKeepsDiskAndOffersActions(t *testing.T) {
 	if d.confirm != "conflict" {
 		t.Fatalf("confirm = %q, want conflict after a changed local file", d.confirm)
 	}
-	if d.problem != state.messages.FileWindow.LocalChanged {
-		t.Fatalf("problem = %q, want localized local change message", d.problem)
+	if d.problem != "" {
+		t.Fatalf("problem = %q, want the conflict dialog to be the only explanation", d.problem)
 	}
 	if got, err := os.ReadFile(location); err != nil || string(got) != "theirs\n" {
 		t.Fatalf("disk = %q, %v; the conflicting save must not write", got, err)
@@ -75,8 +75,8 @@ func TestLocalFileSaveConflictKeepsDiskAndOffersActions(t *testing.T) {
 	if got := d.editor.String(); got != "mine\n" {
 		t.Fatalf("editor = %q, want the local edits kept", got)
 	}
-	if len(d.notices.items) != 1 || d.notices.items[0].detail != state.messages.FileWindow.LocalChanged {
-		t.Fatalf("notices = %+v, want the localized local change message", d.notices.items)
+	if len(d.notices.items) != 0 {
+		t.Fatalf("notices = %+v, want no toast duplicating the conflict dialog", d.notices.items)
 	}
 
 	// Keeping the edits closes the dialog without touching either copy.
@@ -121,8 +121,8 @@ func TestRemoteFileSaveConflictUsesLocalizedDialog(t *testing.T) {
 	if d.confirm != "conflict" {
 		t.Fatalf("confirm = %q, want conflict", d.confirm)
 	}
-	if d.problem != state.messages.FileWindow.RemoteChanged {
-		t.Fatalf("problem = %q, want localized remote change message", d.problem)
+	if d.problem != "" {
+		t.Fatalf("problem = %q, want the conflict dialog to be the only explanation", d.problem)
 	}
 	if d.editor.String() != "mine\n" {
 		t.Fatalf("editor = %q, want the local edits kept", d.editor.String())
@@ -130,8 +130,8 @@ func TestRemoteFileSaveConflictUsesLocalizedDialog(t *testing.T) {
 	if strings.Contains(d.problem, "sftp:") {
 		t.Fatalf("problem leaked a raw error: %q", d.problem)
 	}
-	if len(d.notices.items) != 1 || d.notices.items[0].detail != state.messages.FileWindow.RemoteChanged {
-		t.Fatalf("notices = %+v, want the localized remote change message", d.notices.items)
+	if len(d.notices.items) != 0 {
+		t.Fatalf("notices = %+v, want no toast duplicating the conflict dialog", d.notices.items)
 	}
 }
 
@@ -301,6 +301,26 @@ func TestConflictDialogStaysWhenReloadOrCompareCannotStart(t *testing.T) {
 	d.click(hitDocumentCompare)
 	if d.confirm != "conflict" {
 		t.Fatalf("compare cleared the dialog while the view was reverifying: confirm=%q", d.confirm)
+	}
+}
+
+// A compare action whose worker cannot accept the read keeps the dialog open.
+func TestConflictDialogStaysWhenCompareWorkerGone(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.options.Invalidate = func() {}
+	decoded, err := filecontent.Decode([]byte("one\n"), "", 20<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := sftpclient.NewWorker(func() (sftpclient.Remote, error) { return nil, errors.New("closed") }, nil)
+	worker.Close()
+	d := &fileDocument{owner: state, cacheKey: "gone:/notes.txt", location: "/notes.txt", name: "notes.txt", previewMB: 10, worker: worker}
+	d.setText(decoded, nil)
+	d.editor = *text.NewEditor("mine\n")
+	d.apply(fileDocumentEvent{document: d, err: sftpclient.ErrRemoteChanged, saved: true})
+	d.click(hitDocumentCompare)
+	if d.confirm != "conflict" {
+		t.Fatalf("compare cleared the dialog when the worker was gone: confirm=%q", d.confirm)
 	}
 }
 

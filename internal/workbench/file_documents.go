@@ -615,6 +615,7 @@ func (d *fileDocument) saveAs(closeAfter bool) {
 	}
 	d.confirm = ""
 	d.confirmCloseAfter = false
+	d.problem = ""
 	d.notices.show(d.name, fmt.Sprintf(m.SavedAsFmt, chosen), components.ToastSuccess)
 	if closeAfter {
 		d.closeAllowed()
@@ -756,8 +757,6 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 			d.notices.show(d.name, d.problem, components.ToastError)
 			return
 		}
-		d.problem = d.fileProblem(event.err)
-		d.notices.show(d.name, d.problem, components.ToastError)
 		if errors.Is(event.err, sftpclient.ErrRemoteChanged) {
 			if d.comparison.saving {
 				d.comparison.saving = false
@@ -765,8 +764,9 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 				d.status = d.owner.messages.FileWindow.CompareConflict
 				d.problem = d.status
 			} else {
-				// Keep the editor's text and let the conflict dialog offer the
-				// choices; nothing was written to the server or local file.
+				// Keep the editor's text and let the conflict dialog be the only
+				// explanation; nothing was written to the server or local file.
+				d.problem = ""
 				d.confirm = "conflict"
 				if d.window != nil {
 					d.window.Invalidate()
@@ -774,6 +774,8 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 			}
 			return
 		}
+		d.problem = d.fileProblem(event.err)
+		d.notices.show(d.name, d.problem, components.ToastError)
 		if d.comparison.saving {
 			d.comparison.saving = false
 			d.status = d.owner.messages.FileWindow.CompareReady
@@ -995,6 +997,7 @@ func (d *fileDocument) beginComparison() bool {
 		d.notices.show(d.name, d.problem, components.ToastError)
 		d.invalidateWindows()
 		d.resumePendingClose()
+		return false
 	}
 	return true
 }
