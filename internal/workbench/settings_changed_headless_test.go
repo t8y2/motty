@@ -9,6 +9,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"motty/internal/outputlog"
 )
 
 // settingsView opens the workbench with one settings page shown and returns its
@@ -197,6 +198,16 @@ func TestChangedSettingsMarkOnlyTheRowThatChanged(t *testing.T) {
 			},
 		},
 		{
+			name:   "the auto log's segment size",
+			change: func(state *State) { state.autoLog = autoLogSettings{FileSizeMB: 2 * outputlog.DefaultSegmentMiB} },
+			want:   func(state *State) []string { return []string{state.messages.Tools.AutoLogSegment} },
+		},
+		{
+			name:   "the auto log's kept files",
+			change: func(state *State) { state.autoLog = autoLogSettings{KeepFiles: 2 * outputlog.DefaultMaxFiles} },
+			want:   func(state *State) []string { return []string{state.messages.Tools.AutoLogKeep} },
+		},
+		{
 			name:   "the container shell's mode",
 			change: func(state *State) { state.containerShellMode = containerShellSh },
 			want:   func(state *State) []string { return []string{state.messages.Tools.ContainerShellRow} },
@@ -244,6 +255,14 @@ func TestChangedSettingsMarkTheRowsThePagesGained(t *testing.T) {
 		frame(t, view)
 		markedIs(t, state, state.messages.SettingsTerminalCommandBlocks)
 	})
+	t.Run("the RDP receive files switch", func(t *testing.T) {
+		state := newTestState(t, testOptions(t))
+		view := settingsView(t, state, settingsGeneral, settingsTabNone)
+		state.rdpConfirmFiles = true
+		state.save()
+		frame(t, view)
+		markedIs(t, state, state.messages.SettingsRDPConfirmFiles)
+	})
 	t.Run("the scrollback limit", func(t *testing.T) {
 		state := newTestState(t, testOptions(t))
 		view := settingsView(t, state, settingsTerminal, settingsTabTerminalDisplay)
@@ -265,6 +284,16 @@ func TestChangedSettingsReadEquivalentDefaultsAsNoChange(t *testing.T) {
 	}{
 		{name: "the retention the default keeps", change: func(state *State) { state.autoLog = autoLogSettings{Days: 30} }},
 		{name: "the retention left at zero", change: func(state *State) { state.autoLog = autoLogSettings{Days: 0} }},
+		{
+			name:   "the segment size written as the default",
+			change: func(state *State) { state.autoLog = autoLogSettings{FileSizeMB: outputlog.DefaultSegmentMiB} },
+		},
+		{name: "the segment size left at zero", change: func(state *State) { state.autoLog = autoLogSettings{FileSizeMB: 0} }},
+		{
+			name:   "the kept files written as the default",
+			change: func(state *State) { state.autoLog = autoLogSettings{KeepFiles: outputlog.DefaultMaxFiles} },
+		},
+		{name: "the kept files left at zero", change: func(state *State) { state.autoLog = autoLogSettings{KeepFiles: 0} }},
 		{name: "the find colors the record leaves out", change: func(state *State) { state.terminalFindPrefs = terminalFindPreferences{} }},
 		{name: "the find colors written as the defaults", change: func(state *State) { state.terminalFindPrefs = defaultTerminalFindPreferences }},
 	}
@@ -285,7 +314,7 @@ func TestChangedSettingsReadEquivalentDefaultsAsNoChange(t *testing.T) {
 func TestChangedSettingsClearTheMarksOnRestore(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	view := settingsView(t, state, settingsTerminal, settingsTabTerminalBehavior)
-	state.autoLog = autoLogSettings{Enabled: true, Directory: "/var/log/motty", Days: 7}
+	state.autoLog = autoLogSettings{Enabled: true, Directory: "/var/log/motty", Days: 7, FileSizeMB: 2 * outputlog.DefaultSegmentMiB, KeepFiles: 2 * outputlog.DefaultMaxFiles}
 	state.terminalFindPrefs.Opacity = 40
 	state.containerShellMode = containerShellCustom
 	state.containerShellCommand = "/usr/local/bin/xsh"
@@ -299,6 +328,8 @@ func TestChangedSettingsClearTheMarksOnRestore(t *testing.T) {
 		state.messages.Tools.AutoLogRow,
 		state.messages.Tools.AutoLogFolder,
 		state.messages.Tools.AutoLogRetention,
+		state.messages.Tools.AutoLogSegment,
+		state.messages.Tools.AutoLogKeep,
 		state.messages.FindSettings.Opacity)
 	clickSnapshotHit(t, view, hitSettingsRestoreDefaults)
 	clickSnapshotHit(t, view, hitFormSubmit)

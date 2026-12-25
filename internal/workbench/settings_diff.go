@@ -106,10 +106,10 @@ func settingsChangedKeys(current, defaults savedState, keys []string, changed []
 // value differs from its default, as "record.part": the file saves such a record
 // whole, while the page shows it as rows apart, so a change to one part must
 // mark the row that made it and no other. Both sides read by the meaning their
-// rows show: the auto log keeps output for the 30 days its row shows when the
-// record leaves the days at 0, and the find preferences read a record that says
-// nothing as the colors and the place they default to, so a file that writes
-// those defaults out is not a change.
+// rows show: the auto log keeps output for the 30 days, the 64 MiB segments and
+// the 16 files its rows show when the record leaves those at 0, and the find
+// preferences read a record that says nothing as the colors and the place they
+// default to, so a file that writes those defaults out is not a change.
 func settingsChangedParts(current, defaults savedState, keys []string, changed []string) []string {
 	if slices.Contains(keys, "terminal_find") {
 		before, after := defaults.TerminalFind.normalized(), current.TerminalFind.normalized()
@@ -139,6 +139,12 @@ func settingsChangedParts(current, defaults savedState, keys []string, changed [
 		}
 		if before.retention() != after.retention() {
 			changed = append(changed, "auto_output_log.days")
+		}
+		if before.fileSizeMB() != after.fileSizeMB() {
+			changed = append(changed, "auto_output_log.file_size_mb")
+		}
+		if before.keepFiles() != after.keepFiles() {
+			changed = append(changed, "auto_output_log.keep_files")
 		}
 	}
 	return changed

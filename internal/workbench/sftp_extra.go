@@ -581,6 +581,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			labels := [...]string{m.FilesSortName, m.FilesSortCreatedDesc, m.FilesSortCreatedAsc, m.FilesSortModifiedDesc, m.FilesSortModifiedAsc, m.FilesSortSizeAsc, m.FilesSortSizeDesc}
 			page.editing("sftp_default_sort")
 			settingsSelectRow(page, m.FilesDefaultSort, "", &state.sftpDefaultSort, []int{0, 1, 2, 3, 4, 5, 6}, func(i int) string { return labels[i] }, nil, state.save)
+			page.editing("sftp_rename_on_click")
 			page.toggleRow(sec.SettingsFileRenameOnClick, "", state.sftpRenameOnClick, hitSettingsSFTPRenameOnClick)
 			page.editing("sftp_local_double_click")
 			settingsChoiceRow(page, m.FilesLocalDoubleClick, "", &state.sftpLocalDoubleClick, settingsLocalDoubleClickChoices[:], state.localDoubleClickLabel, state.save, nil)
@@ -619,6 +620,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			}
 		})
 		page.group(sec.SettingsSecRemoteDesktop, func() {
+			page.editing("rdp_confirm_files")
 			page.toggleRow(sec.SettingsRDPConfirmFiles, sec.SettingsRDPConfirmFilesDescription, state.rdpConfirmFiles, hitSettingsRDPConfirmFiles)
 		})
 		page.group(sec.SettingsSecTransfer, func() {

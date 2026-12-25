@@ -999,6 +999,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 		page.actionRow(state.messages.Tools.FontFallbackRow, state.fallbackDescription(), false, state.fallbackActions()...)
 		page.editing("terminal_ligatures_off")
 		page.demoToggleRow(settingsDemoLigatures, messages.SettingsTerminalLigatures, messages.SettingsTerminalLigaturesDescription, !state.terminalLigaturesOff, hitSettingsLigatures)
+		page.editing("terminal_wheel_zoom_off")
 		page.toggleRow(state.wheelZoomLabel(), "", !state.terminalWheelZoomOff, hitSettingsTerminalWheelZoom)
 		page.editing("terminal_command_blocks")
 		page.toggleRow(messages.SettingsTerminalCommandBlocks, "", state.terminalCommandBlocks, hitSettingsCommandBlocks)
@@ -1070,6 +1071,7 @@ func (state *State) paintTerminalInputTab(page *settingsPage) {
 		}
 		page.editing("terminal_right_click_paste")
 		page.demoToggleRow(settingsDemoRightPaste, state.messages.Tools.RightClickPasteRow, state.messages.Tools.RightClickPasteDescription, state.terminalRightClickPaste, hitSettingsRightClickPaste)
+		page.editing("terminal_middle_click_paste_off")
 		page.demoToggleRow(settingsDemoMiddlePaste, state.messages.Tools.MiddleClickPasteRow, state.messages.Tools.MiddleClickPasteDescription, !state.terminalMiddleClickPasteOff, hitSettingsMiddleClickPaste)
 		page.editing("terminal_link_detection_off")
 		page.toggleRow(messages.Tools.LinkDetectRow, "", !state.terminalLinkDetectionOff, hitSettingsLinkDetect)
