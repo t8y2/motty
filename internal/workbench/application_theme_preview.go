@@ -109,8 +109,8 @@ func (state *State) applyInterfaceSurfaceOpacity() {
 func (state *State) rebuildInterfaceTheme() {
 	theme := state.pal.theme()
 	if fraction := state.interfaceOpacityFraction(); fraction < 1 {
-		// Keep Popover's RGB unscaled: menus and popovers stay on their default
-		// surface, and our base.PaintDialog hook scales Popover alpha itself.
+		// Keep Popover's RGB unscaled so the dialog and menu/select hooks can
+		// scale its alpha once themselves; popovers/tooltips keep it as is.
 		if state.appearanceMode == appearanceCustom {
 			theme.Popover = state.applicationTheme.palette().surface
 		}

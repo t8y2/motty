@@ -41,6 +41,7 @@ func installDialogTransparency() {
 			}
 			state.paintInterfaceDialog(f, n, fraction)
 		}
+		installMenuSurfaceTransparency()
 	})
 }
 

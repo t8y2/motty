@@ -38,7 +38,7 @@ var ChineseMessages = Messages{
 		ResetChanges:                     "重置修改",
 		ExpandPreview:                    "展开预览",
 		InterfaceBackgroundTransparency:  "界面背景透明度",
-		InterfaceTransparencyDescription: "数值越大界面背景越透明，作用于窗口、弹窗和组件背景（弹窗透出下层窗口内容而非桌面壁纸，需系统支持窗口透明合成）。",
+		InterfaceTransparencyDescription: "数值越大界面背景越透明，作用于窗口、弹窗、菜单、下拉选择和组件背景（透出下层窗口内容而非桌面壁纸，需系统支持窗口透明合成）。",
 		Background:                       "背景",
 		Text:                             "文字",
 		Cursor:                           "光标",

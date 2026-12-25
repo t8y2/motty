@@ -2,6 +2,8 @@ package workbench
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"sort"
 	"testing"
 
@@ -1165,6 +1167,98 @@ func TestDialogsRevealWindowContentBelowNotDesktop(t *testing.T) {
 				t.Fatalf("local proxy fillFound=%v scrimInside=%v, want true/false", lpFill, lpScrim)
 			}
 		})
+	}
+}
+
+func TestMenusAndSelectPanelsMatchInterfaceTransparency(t *testing.T) {
+	for _, transparency := range []int{60, 0} {
+		wantAlpha := 1 - float32(transparency)/100
+		options := testOptions(t)
+		options.TerminalTransparency = true
+		options.DynamicWindowTransparency = true
+		state := newTestState(t, options)
+		state.windowComposited.Store(true)
+		state.chooseAppearanceMode(appearanceCustom)
+		setInterfaceTransparencyForTest(state, transparency)
+		state.syncInterfaceTransparency()
+		size := gfx.Size{Width: 1400, Height: 1000}
+		popover := state.theme.Popover
+
+		t.Run(fmt.Sprintf("menu %d%%", transparency), func(t *testing.T) {
+			pop := pushDialogPaintState(state)
+			defer pop()
+			menuOpen := true
+			page := ui.NewPage(ui.PageConfig{Tree: &tree, Root: "test-menu-transparency", Theme: &state.theme})
+			view := func() {
+				anchor := ui.Row().Absolute().Left(120).Top(120).Width(140).Height(34)
+				ui.Menu(anchor, &menuOpen, func(m *ui.MenuItems) {
+					m.Item("Alpha item")
+					m.Item("Beta item")
+					m.Item("Gamma item")
+				})
+			}
+			var canvas gfx.Canvas
+			for range 3 {
+				canvas.Reset()
+				page.Draw(&canvas, gfx.Rect{Width: size.Width, Height: size.Height}, view)
+			}
+			checkPopupPanelFill(t, canvas.Rectangles(), popover, wantAlpha)
+		})
+
+		t.Run(fmt.Sprintf("select %d%%", transparency), func(t *testing.T) {
+			pop := pushDialogPaintState(state)
+			defer pop()
+			choice := "One"
+			choices := []string{"One", "Two", "Three"}
+			triggerID := gfx.Item(987654)
+			page := ui.NewPage(ui.PageConfig{Tree: &tree, Root: "test-select-transparency", Theme: &state.theme})
+			view := func() {
+				ui.Row().Pad(20).Children(func() {
+					ui.Select(&choice, choices, func(s string) string { return s }, ui.WithID(triggerID)).Width(200)
+				})
+			}
+			var canvas gfx.Canvas
+			for range 2 {
+				canvas.Reset()
+				page.Draw(&canvas, gfx.Rect{Width: size.Width, Height: size.Height}, view)
+			}
+			canvas.Reset()
+			canvas.BeginEventPass(triggerID, gfx.ClickInfo{})
+			page.Draw(&canvas, gfx.Rect{Width: size.Width, Height: size.Height}, view)
+			canvas.EndEventPass()
+			for range 3 {
+				canvas.Reset()
+				page.Draw(&canvas, gfx.Rect{Width: size.Width, Height: size.Height}, view)
+			}
+			checkPopupPanelFill(t, canvas.Rectangles(), popover, wantAlpha)
+		})
+	}
+}
+
+func checkPopupPanelFill(t *testing.T, rects []gfx.Rectangle, popover gfx.Color, wantAlpha float32) {
+	t.Helper()
+	found := false
+	for _, r := range rects {
+		if math.Abs(float64(r.Color.Red-popover.Red)) < 0.005 &&
+			math.Abs(float64(r.Color.Green-popover.Green)) < 0.005 &&
+			math.Abs(float64(r.Color.Blue-popover.Blue)) < 0.005 &&
+			math.Abs(float64(r.Color.Alpha-wantAlpha)) < 0.02 && r.Radius > 0 {
+			found = true
+			// Inner fill rectangle must have been cleared so nothing double-stacks.
+			for _, other := range rects {
+				if other.Color.Alpha <= 0 {
+					continue
+				}
+				if math.Abs(float64(other.Bounds.X-(r.Bounds.X+1))) < 0.01 &&
+					math.Abs(float64(other.Bounds.Y-(r.Bounds.Y+1))) < 0.01 &&
+					other.Bounds.Width < r.Bounds.Width && other.Radius < r.Radius && other.Radius > 0 {
+					t.Fatalf("popup panel still has inner stacked fill %+v under/inside %+v", other.Bounds, r.Bounds)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no popup panel fill with alpha %.2f and popover RGB found in %d rects", wantAlpha, len(rects))
 	}
 }
 
