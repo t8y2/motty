@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"log"
 	"runtime"
-	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -1808,28 +1808,29 @@ func (t *terminal) noteLogInput(p []byte) {
 	submit := len(p) > 0 && (p[len(p)-1] == '\r' || p[len(p)-1] == '\n')
 	if t.queryRepliesMuted {
 		// Ctrl+C requests termination; output can still be in flight.
-		// Without markers a changed prompt may be unrecognizable, so
-		// allow the next submit as a fallback after a finite log or ^C.
 		if userInterrupts(p) {
 			t.logFollowing = false
-		} else if !t.commandReporting && submit && (!t.logFollowing || t.logPrompt == "") {
-			t.queryRepliesMuted = false
+			return
 		}
-		return
+		if t.commandReporting {
+			return
+		}
 	}
 	if t.commandActive || t.screen.Modes().AltScreen {
 		return
 	}
-	// Without markers, remember only the empty prompt at the first key.
-	// Read the command from its echo on Enter, never from output alone.
+	// Without markers a changed prompt may be unrecognizable. After a
+	// finite log or ^C, take the row at the first key as the echo prefix
+	// so the fallback submit can itself start another log command.
+	fallback := t.queryRepliesMuted && !t.logFollowing
 	if !t.commandReporting && !t.promptDirty {
-		t.logPrompt = ""
-		if before, full, ok := t.screen.LiveCursorRow(); emptyShellPrompt(before, full, ok) {
-			t.logPrompt = before
-		}
+		t.logPrompt = t.logPromptAtCursor(fallback)
 	}
 	if !submit {
 		return
+	}
+	if fallback {
+		t.queryRepliesMuted = false
 	}
 	line := strings.TrimSuffix(strings.TrimSuffix(string(p), "\n"), "\r")
 	if t.inputGuard.active && t.inputGuard.known {
@@ -1862,9 +1863,25 @@ func (t *terminal) noteLogInput(p []byte) {
 		return
 	}
 	if args := containerLogArgs(line); len(args) != 0 {
-		t.logFollowing = slices.Contains(args, "-f") || slices.Contains(args, "--follow")
-		t.muteQueryReplies()
+		t.muteQueryReplies(followsContainerLogs(args))
+	} else if strings.TrimSpace(line) != "" {
+		// A follow can end on its own. Require a nonempty command at a
+		// recognizable prompt: the log itself can look just like a prompt.
+		t.queryRepliesMuted = false
 	}
+}
+
+func (t *terminal) logPromptAtCursor(allowCustom bool) string {
+	before, full, ok := t.screen.LiveCursorRow()
+	if emptyShellPrompt(before, full, ok) {
+		return before
+	}
+	// The prompt can be appended directly to an unterminated log line.
+	if ok && (allowCustom || t.queryRepliesMuted && t.logPrompt != "" && strings.HasSuffix(before, t.logPrompt)) &&
+		strings.TrimSpace(full) == strings.TrimSpace(before) && !cmdhistory.PasswordPrompt(full) {
+		return before
+	}
+	return ""
 }
 
 // Match a single log command for the CLIs used by remotetools.LogsCommand.
@@ -1898,7 +1915,43 @@ func containerLogArgs(line string) []string {
 	return args[1:]
 }
 
-func (t *terminal) muteQueryReplies() { t.queryRepliesMuted = true }
+func followsContainerLogs(args []string) bool {
+	follow := false
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		flag, value, assigned := strings.Cut(arg, "=")
+		if flag == "--follow" {
+			flag = "-f"
+		}
+		short, ok := strings.CutPrefix(flag, "-")
+		if !ok {
+			continue
+		}
+		// -t and -f can be grouped. Stop at a value-taking flag: in
+		// -nf the f is the tail argument. An assignment binds to the
+		// last flag in the group and a later -f overrides an earlier one.
+		for i, opt := range short {
+			if opt == 't' {
+				continue
+			}
+			if opt != 'f' {
+				break
+			}
+			follow = true
+			if assigned && i == len(short)-1 {
+				follow, _ = strconv.ParseBool(value)
+			}
+		}
+	}
+	return follow
+}
+
+func (t *terminal) muteQueryReplies(follow bool) {
+	t.queryRepliesMuted = true
+	t.logFollowing = follow
+}
 
 func (t *terminal) recordProtocol(p []byte, accepted bool) bool {
 	if accepted {
@@ -2544,14 +2597,9 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	// unechoed. Only an observed line-content change (LiveCursorStamp) or a
 	// token-bound OSC 133 prompt acknowledgement may settle pending input.
 	afterID, afterVer := t.screen.LiveCursorStamp()
-	if t.queryRepliesMuted && !t.commandReporting && (afterID != beforeID || afterVer != beforeVer) {
-		before, full, ok := t.screen.LiveCursorRow()
-		// A prompt can change with the directory or exit status, or be
-		// appended directly to an unterminated last line of log output.
-		if emptyShellPrompt(before, full, ok) ||
-			(ok && t.logPrompt != "" && strings.HasSuffix(before, t.logPrompt) && strings.TrimSpace(full) == strings.TrimSpace(before)) {
-			t.queryRepliesMuted = false
-		}
+	if t.queryRepliesMuted && !t.logFollowing && !t.commandReporting &&
+		(afterID != beforeID || afterVer != beforeVer) && t.logPromptAtCursor(false) != "" {
+		t.queryRepliesMuted = false
 	}
 	t.observePromptOutput(afterID != beforeID || afterVer != beforeVer, t.execPromptReadyChunk)
 	if !hidden && t.injection.childDirectory && !t.inputGuard.trackChild && t.exec == nil &&

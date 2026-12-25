@@ -908,8 +908,8 @@ func TestTerminalAnswersColorQueriesWithItsLook(t *testing.T) {
 // Container logs replay bytes the container's program wrote, including
 // terminal queries. The log command is not waiting for an answer, so answering
 // would leave the reply in the remote tty's input queue for the shell to run
-// once the command exits. Without prompt reports or a recognizable prompt,
-// the next submit restores answers.
+// once the command exits. Even before the first prompt, the log button
+// follows until interrupted. The next submit can then restore answers.
 func TestALogCommandDoesNotAnswerQueriesInItsOutput(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	session := &state.sessions[0]
@@ -928,6 +928,20 @@ func TestALogCommandDoesNotAnswerQueriesInItsOutput(t *testing.T) {
 	if !state.typed(session, []byte("\r")) {
 		t.Fatal("input was refused")
 	}
+	before = len(shell.typed())
+	shell.say("\x1b]11;?\x1b\\")
+	state.Wake()
+	if got := shell.typed()[before:]; got != "" {
+		t.Fatalf("Enter during follow enabled replies: %q", got)
+	}
+	state.typed(session, []byte("\x03"))
+	before = len(shell.typed())
+	shell.say("late\x1b]11;?\x1b\\")
+	state.Wake()
+	if got := shell.typed()[before:]; got != "" {
+		t.Fatalf("late output got %q", got)
+	}
+	state.typed(session, []byte("vim\r"))
 	before = len(shell.typed())
 	shell.say("\x1b]11;?\x1b\\")
 	state.Wake()
@@ -1057,6 +1071,74 @@ func TestDockerLogsPlainPromptReturn(t *testing.T) {
 			state.Wake()
 			if got := shell.typed()[before:]; !strings.Contains(got, "11;rgb:") {
 				t.Fatalf("after prompt return got %q", got)
+			}
+		})
+	}
+}
+
+func TestDockerLogsPlainFollowNeedsMoreThanPromptText(t *testing.T) {
+	const query = "\x1b]11;?\x07"
+	for _, flags := range []string{"-f", "-tf", "-ft", "--follow=true", "-fn20"} {
+		t.Run(flags, func(t *testing.T) {
+			state, _, _, shell := liveSession(t)
+			session := &state.sessions[0]
+			say := func(out string) {
+				shell.say(out)
+				state.Wake()
+			}
+			say("$ ")
+			state.typed(session, []byte("docker logs "+flags+" web\r"))
+			say("\r\nfirst\r\n")
+			state.typed(session, []byte("\r"))
+			before := len(shell.typed())
+			say(query + "\r\nuser@box:~$ ")
+			say(query + "\r\n$ ")
+			say(query)
+			if got := shell.typed()[before:]; got != "" {
+				t.Fatalf("follow stream got %q", got)
+			}
+
+			// The container can also exit without Ctrl+C.
+			say("\r\nuser@box:/tmp$ ")
+			state.typed(session, []byte("vim"))
+			say("vim")
+			state.typed(session, []byte("\r"))
+			before = len(shell.typed())
+			say(query)
+			if got := shell.typed()[before:]; !strings.Contains(got, "11;rgb:") {
+				t.Fatalf("next program got %q", got)
+			}
+		})
+	}
+}
+
+func TestDockerLogsPlainNextSubmit(t *testing.T) {
+	const query = "\x1b]10;?\x07"
+	for _, tc := range []struct {
+		first, next string
+		logs        bool
+	}{
+		{"docker logs web", "docker logs web", true},
+		{"docker logs web", "docker logs web | less", false},
+		{"docker logs --follow=false web", "vim", false},
+		{"docker logs -tf=false web", "echo docker logs web", false},
+		{"docker logs -f --follow=false web", "vim", false},
+		{"docker logs -nf web", "vim", false},
+	} {
+		t.Run(tc.first+"/"+tc.next, func(t *testing.T) {
+			state, _, _, shell := liveSession(t)
+			session := &state.sessions[0]
+			shell.say("$ ")
+			state.typed(session, []byte(tc.first+"\r"))
+			shell.say("\r\nfirst\r\n[15:04:05] project (main) ❯ ")
+			state.typed(session, []byte(tc.next))
+			shell.say(tc.next)
+			state.typed(session, []byte("\r"))
+			before := len(shell.typed())
+			shell.say("\r\n" + query)
+			state.Wake()
+			if got := shell.typed()[before:]; strings.Contains(got, "10;rgb:") == tc.logs {
+				t.Fatalf("after %q, got %q", tc.next, got)
 			}
 		})
 	}

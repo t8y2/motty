@@ -298,7 +298,7 @@ func (state *State) typeRemoteCommand(session *Session, command string, logStrea
 			return false
 		}
 		if logStream {
-			session.term.muteQueryReplies()
+			session.term.muteQueryReplies(true)
 		}
 		return true
 	}
@@ -312,7 +312,7 @@ func (state *State) typeRemoteCommand(session *Session, command string, logStrea
 		return false
 	}
 	if logStream {
-		session.term.muteQueryReplies()
+		session.term.muteQueryReplies(true)
 	}
 	owner.ActivatePane(session.ID)
 	if owner.options.Raise != nil {
