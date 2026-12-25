@@ -258,3 +258,59 @@ func TestOldVersionRestoreOutranksNewerServerBackup(t *testing.T) {
 		}
 	}
 }
+
+// A deletion in the selected snapshot must also outrank a live value that was
+// recreated on the server after that snapshot.
+func TestOldVersionRestoreKeepsSnapshotTombstone(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	password := "backup password"
+	name := hostSecretName("version-delete-test", hostPasswordPart)
+	old := backup.Document{Format: configFormat, Secrets: []vault.Secret{{Name: name, Deleted: true}}}
+	oldSealed, err := backup.Seal(old, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	future := fmt.Sprintf("%012x.%04x.%s", time.Now().Add(time.Hour).UnixMilli(), 0, "deadbeef")
+	latest := backup.Document{Format: configFormat, Secrets: []vault.Secret{{Name: name, Value: "new", Stamp: future}}}
+	latestSealed, err := backup.Seal(latest, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &versionStore{data: oldSealed, latest: latestSealed, versions: []cloudsync.Version{{ID: "old", When: time.Now()}}}
+	if message := state.runSyncRestore(store, password, state.syncEpoch, "old"); message != "" {
+		t.Fatalf("runSyncRestore = %q", message)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		state.drainAI()
+		if !state.sync.working {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the restore did not finish")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, found, err := state.secrets.vault.Get(name); err != nil || found {
+		t.Fatalf("the restored tombstone is live: found=%v, err=%v", found, err)
+	}
+	upload, err := state.mergeRemote(latest, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upload == nil {
+		t.Fatal("the recreated server value was not marked for replacement")
+	}
+	found := false
+	for _, secret := range upload.Secrets {
+		if secret.Name == name {
+			found = true
+			if !secret.Deleted {
+				t.Fatalf("the next merge uploaded a live value for %q", name)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("the next merge did not carry the restored tombstone")
+	}
+}

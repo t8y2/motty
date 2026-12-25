@@ -542,7 +542,7 @@ func (vault *Vault) apply(changes []Change) error {
 		if change.Name == "" {
 			return errors.New("vault: a secret needs a name")
 		}
-		create = create || !change.Delete
+		create = create || !change.Delete || change.Restamp
 	}
 	if err := vault.prepare(create); err != nil {
 		return err
@@ -563,10 +563,13 @@ func (vault *Vault) apply(changes []Change) error {
 	for _, change := range changes {
 		position, known := positions[change.Name]
 		if change.Delete {
-			if !known || (plains[position].Deleted && !change.Restamp) {
+			if !known && !change.Restamp || known && plains[position].Deleted && !change.Restamp {
 				continue
 			}
 			if vault.stamper == nil {
+				if !known {
+					continue
+				}
 				records = slices.Delete(records, position, position+1)
 				plains = slices.Delete(plains, position, position+1)
 				delete(positions, change.Name)
@@ -585,7 +588,12 @@ func (vault *Vault) apply(changes []Change) error {
 				if err != nil {
 					return err
 				}
-				records[position], plains[position] = sealed, plain
+				if known {
+					records[position], plains[position] = sealed, plain
+				} else {
+					positions[change.Name] = len(records)
+					records, plains = append(records, sealed), append(plains, plain)
+				}
 			}
 			changed = true
 			continue

@@ -373,6 +373,7 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 	}
 	var entries, applied []configstore.Entry
 	seen := map[configstore.Key]bool{}
+	var tombstones []configstore.Key
 	hasCLICollection := false
 	for _, record := range document.Records {
 		hasCLICollection = hasCLICollection || record.Kind == kindAICLIProvider
@@ -381,12 +382,16 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 			return 0, backup.ErrNotBackup
 		}
 		seen[key] = true
-		if !record.Deleted {
-			entry := configstore.Entry{Kind: record.Kind, ID: record.ID, Payload: record.Payload}
-			entries = append(entries, entry)
-			if scope.allowsRecord(record.Kind) {
-				applied = append(applied, entry)
+		if record.Deleted {
+			if restamp && scope.allowsRecord(record.Kind) {
+				tombstones = append(tombstones, key)
 			}
+			continue
+		}
+		entry := configstore.Entry{Kind: record.Kind, ID: record.ID, Payload: record.Payload}
+		entries = append(entries, entry)
+		if scope.allowsRecord(record.Kind) {
+			applied = append(applied, entry)
 		}
 	}
 	_, _, err = joinState(entries, state.configBase.local)
@@ -402,6 +407,7 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 		live[configstore.Key{Kind: entry.Kind, ID: entry.ID}] = true
 	}
 	change := configstore.Change{Writer: configWriter(), Restamp: restamp, Put: applied}
+	deleted := map[configstore.Key]bool{}
 	for _, entry := range current {
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		if !scope.allowsRecord(key.Kind) {
@@ -418,6 +424,15 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 		}
 		if !live[key] {
 			change.Delete = append(change.Delete, key)
+			deleted[key] = true
+		}
+	}
+	if restamp {
+		for _, key := range tombstones {
+			if !deleted[key] {
+				change.Delete = append(change.Delete, key)
+				deleted[key] = true
+			}
 		}
 	}
 	if _, err := state.config.Restore(change); err != nil {
@@ -452,7 +467,13 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 		storedKeysChanged := false
 		present := map[string]bool{}
 		for _, secret := range document.Secrets {
-			if secret.Deleted || excludedFromBackup(secret.Name) || !scope.allowsSecret(secret.Name) {
+			if excludedFromBackup(secret.Name) || !scope.allowsSecret(secret.Name) {
+				continue
+			}
+			if secret.Deleted {
+				if restamp {
+					changes = append(changes, vault.Change{Name: secret.Name, Delete: true, Restamp: true})
+				}
 				continue
 			}
 			present[secret.Name] = true

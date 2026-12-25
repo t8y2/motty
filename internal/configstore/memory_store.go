@@ -240,7 +240,7 @@ func (m *memoryStore) commit(change Change) (int, error) {
 	}
 	for _, key := range change.Delete {
 		record, found := m.records[key]
-		if !found || (record.Deleted && !change.Restamp) {
+		if !found && !change.Restamp || found && record.Deleted && !change.Restamp {
 			continue
 		}
 		m.records[key] = Record{Kind: key.Kind, ID: key.ID, Stamp: m.clock.next(now), Deleted: true}

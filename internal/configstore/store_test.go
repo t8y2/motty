@@ -577,4 +577,17 @@ func TestRestampMovesStampsForIdenticalContent(t *testing.T) {
 	if again[0].Stamp <= deleted[0].Stamp {
 		t.Fatalf("restamp deletion did not move the tombstone stamp: %v -> %v", deleted[0], again[0])
 	}
+	if written, err := store.Commit(Change{Restamp: true, Delete: []Key{{"host", "never"}}}); err != nil || written != 1 {
+		t.Fatalf("restamping an absent record wrote %d, %v", written, err)
+	}
+	records, _ := store.Records()
+	found := false
+	for _, record := range records {
+		if record.Kind == "host" && record.ID == "never" && record.Deleted {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("restamping an absent record did not write its tombstone")
+	}
 }

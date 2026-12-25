@@ -889,7 +889,7 @@ func (s *Store) commit(change Change, restore bool) (written int, err error) {
 		if err != nil {
 			return 0, err
 		}
-		if !found || (deleted && !change.Restamp) {
+		if !found && !change.Restamp || found && deleted && !change.Restamp {
 			continue
 		}
 		if err := writeRecord(ctx, tx, Record{Kind: key.Kind, ID: key.ID, Stamp: s.clock.next(now), Deleted: true}); err != nil {
