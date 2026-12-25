@@ -133,3 +133,36 @@ func TestSafetyPlainShellWithoutHistoryTracksFirstKey(t *testing.T) {
 		}
 	}
 }
+
+func TestSafetyPlainShellFirstKeyBeforeQuietPeriodEnds(t *testing.T) {
+	for _, command := range []string{"rm -rf /", "  rm -rf /", "echo ok", ""} {
+		state, _, _, shell := safetyLiveSession(t)
+		s := &state.sessions[0]
+		s.host.NoHistory = true
+		s.host.NoShellIntegration = true
+		now := state.now()
+		state.options.Now = func() time.Duration { return now }
+		shell.say("\r\nuser@host:$ ")
+		state.Wake()
+		for i, ch := range command {
+			if i == 0 {
+				now += 5 * time.Millisecond
+			}
+			state.terminalText(s.ID, app.TextEvent{Kind: app.TextInsert, Text: string(ch)})
+			state.Wake()
+			now += time.Millisecond
+			shell.say(string(ch))
+			state.Wake()
+		}
+		key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
+		if command == "echo ok" || command == "" {
+			if state.modal != modalNone || shell.typed() != command+"\r" {
+				t.Fatalf("normal input was blocked %q: %v", command, state.modal)
+			}
+			continue
+		}
+		if state.modal != modalCommandSafety || shell.typed() != command {
+			t.Fatal("first key during output bypassed review")
+		}
+	}
+}

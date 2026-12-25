@@ -300,10 +300,34 @@ func (r *Recorder) Line(screen Screen) (string, bool) {
 // SubmissionDraft reads the command Enter would submit, including the text
 // after an editing cursor, without consuming the recorder's pending input.
 func (r *Recorder) SubmissionDraft(screen Screen) (string, bool) {
+	if r.skip && !r.promptOwned {
+		line, ok := r.screenDraft(screen)
+		return line, ok && strings.TrimSpace(line) != ""
+	}
+	if r.skip {
+		return "", false
+	}
 	if line, _, _, ok := r.lineAt(screen, true); ok {
 		return line, true
 	}
 	return r.submissionLine(screen)
+}
+
+// screenDraft reads visible text to the right of the last shell prompt. It is
+// used when the first key arrived before the shell finished redrawing, so its
+// history boundary cannot be trusted. Prompts that were never seen cannot use
+// this fallback.
+func (r *Recorder) screenDraft(screen Screen) (string, bool) {
+	if screen.Alt() || screen.Scrolled() {
+		return "", false
+	}
+	_, y := screen.Cursor()
+	full := strings.TrimRight(screen.Span(y, 0, -1, false), " \t")
+	if i := strings.Index(full, "$ "); i >= 0 {
+		line := strings.TrimSpace(full[i+2:])
+		return line, line != ""
+	}
+	return "", false
 }
 
 // HasVisibleDraft reports whether the current screen still contains input

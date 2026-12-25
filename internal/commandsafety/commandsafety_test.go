@@ -71,6 +71,27 @@ func TestCustomRulesIgnoreLineIndent(t *testing.T) {
 	}
 }
 
+func TestCompleteCommandsDoNotRequireUnreviewableConfirmation(t *testing.T) {
+	for _, command := range []string{"sudo -n ls", "env FOO=1 ls", "command -v git", "echo $(date)", `bash -c "ls"`, "watch ls", "sudo ls"} {
+		t.Run(command, func(t *testing.T) {
+			for _, rule := range []Rules{CompileRules(nil), CompileRules([]Rule{{Name: "watch", Pattern: `^watch\b`}})} {
+				review := rule.Classify(command)
+				if command == "sudo ls" {
+					if len(review.Findings) != 1 || review.Findings[0].Rule != "unreviewable" {
+						t.Fatalf("sudo retains its elevated-privilege review, not an incomplete-analysis finding: %+v", review.Findings)
+					}
+				} else if command == "watch ls" && len(rule.overrides)+len(rule.custom) > 0 {
+					if len(review.Findings) != 1 || review.Findings[0].Rule != "custom" {
+						t.Fatal("custom rule did not match")
+					}
+				} else if review.Submits() {
+					t.Fatalf("safe command required confirmation: %v", review.Findings)
+				}
+			}
+		})
+	}
+}
+
 func TestBuiltinReadOnlyAndDestructiveForms(t *testing.T) {
 	for _, tc := range []struct {
 		command, rule string
