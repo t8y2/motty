@@ -1383,7 +1383,8 @@ func snippetShortcutReachesTerminal(chord keymap.Chord) bool {
 		return false
 	}
 	keyText := string([]byte{chord.Char})
-	return len(term.EncodeKey(chord.Key, chord.Modifiers, keyText, false, 0)) > 0
+	event := gfx.KeyEvent{Key: chord.Key, Modifiers: chord.Modifiers, Text: keyText}
+	return len(term.EncodeKeyEvent(event, 0, false, 0)) > 0
 }
 
 func (state *State) initInlineGroupPicker(value string) {
