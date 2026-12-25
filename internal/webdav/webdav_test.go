@@ -622,3 +622,62 @@ func TestVersionCopiesLiveBesideTheBackup(t *testing.T) {
 		t.Fatalf("the current backup read as a version: %v", err)
 	}
 }
+
+// A nested backup folder is asked with the trailing slash a collection URL
+// needs. Without it the server's redirect would turn PROPFIND into GET and the
+// restore picker would silently lose its list.
+func TestVersionListingUsesTheFolderTrailingSlash(t *testing.T) {
+	when := time.Date(2026, 12, 25, 14, 46, 5, 0, time.UTC)
+	version := cloudsync.VersionPath("motty/backup.mottybak", when, []byte("one"))
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		if r.Method == "PROPFIND" && r.Header.Get("Depth") == "1" {
+			if r.URL.Path != "/dav/motty/" {
+				http.Redirect(w, r, "/dav/motty/", http.StatusMovedPermanently)
+				return
+			}
+			w.WriteHeader(http.StatusMultiStatus)
+			io.WriteString(w, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/`+version+`</d:href></d:response></d:multistatus>`)
+			return
+		}
+		w.WriteHeader(http.StatusMultiStatus)
+	}))
+	t.Cleanup(server.Close)
+	c := client(t, server, nil)
+	versions, err := c.Versions(context.Background())
+	if err != nil || len(versions) != 1 {
+		t.Fatalf("Versions = %+v, %v; requests = %v", versions, err, requests)
+	}
+	if versions[0].ID != version {
+		t.Fatalf("version id = %q, want %q", versions[0].ID, version)
+	}
+}
+
+// A kept copy follows redirects to another origin, without handing the login
+// to that origin, exactly as the current backup does.
+func TestVersionDownloadFollowsACrossOriginRedirect(t *testing.T) {
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("the login was sent to the redirect's destination")
+		}
+		io.WriteString(w, "old backup")
+	}))
+	t.Cleanup(destination.Close)
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("ETag", `"version-1"`)
+		http.Redirect(w, r, destination.URL+"/blob", http.StatusFound)
+	}))
+	t.Cleanup(source.Close)
+	c := client(t, source, nil)
+	when := time.Date(2026, 12, 25, 14, 46, 5, 0, time.UTC)
+	id := cloudsync.VersionPath("motty/backup.mottybak", when, []byte("old backup"))
+	data, err := c.GetVersion(context.Background(), id)
+	if err != nil || string(data) != "old backup" {
+		t.Fatalf("GetVersion = %q, %v", data, err)
+	}
+}

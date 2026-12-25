@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"motty/internal/cloudsync"
-	"motty/internal/gitsmart"
 )
 
 var _ cloudsync.VersionedStore = (*Client)(nil)
@@ -34,7 +33,11 @@ type treeEntry struct {
 // PutVersion stores data as a version copy of the backup beside it.
 func (client *Client) PutVersion(ctx context.Context, when time.Time, data []byte) error {
 	if client.smart != nil {
-		return client.cnbPutVersion(ctx, when, data)
+		// CNB reads every blob of the HEAD tree on each fetch; a copy beside
+		// the backup would make every later sync download it too. Its git
+		// history still holds the earlier backups, but this app does not list
+		// them as separate copies.
+		return nil
 	}
 	target := cloudsync.VersionPath(client.config.Path, when, data)
 	existing, _, err := client.getPath(ctx, target)
@@ -81,7 +84,7 @@ func (client *Client) PutVersion(ctx context.Context, when time.Time, data []byt
 // Versions lists the version copies kept beside the backup.
 func (client *Client) Versions(ctx context.Context) ([]cloudsync.Version, error) {
 	if client.smart != nil {
-		return client.cnbVersions(ctx)
+		return nil, nil
 	}
 	branch, err := client.branch(ctx)
 	if err != nil {
@@ -198,111 +201,8 @@ func (client *Client) GetVersion(ctx context.Context, id string) ([]byte, error)
 		return nil, cloudsync.ErrNotFound
 	}
 	if client.smart != nil {
-		return client.cnbGetVersion(ctx, id)
+		return nil, cloudsync.ErrNotFound
 	}
 	data, _, err := client.getPath(ctx, id)
-	return data, err
-}
-
-// cnbPutVersion adds a commit that creates a version copy, leaving the backup
-// file itself untouched.
-func (client *Client) cnbPutVersion(ctx context.Context, when time.Time, data []byte) error {
-	if len(data) > maxRawBytes {
-		return cloudsync.ErrTooLarge
-	}
-	target := cloudsync.VersionPath(client.config.Path, when, data)
-	branch, err := client.cnbBranch(ctx)
-	if err != nil {
-		return err
-	}
-	refName := "refs/heads/" + branch
-	for range cnbAttempts {
-		advert, err := client.smart.Advertise(ctx, gitsmart.ReceivePack)
-		if err != nil {
-			return client.cnbError(err)
-		}
-		head, exists := advert.Ref(refName)
-		if !exists {
-			return cloudsync.ErrNotFound
-		}
-		objects, err := client.smart.Fetch(ctx, head)
-		if err != nil {
-			return client.cnbError(err)
-		}
-		_, existing, found, err := objects.Lookup(head, target)
-		if err != nil {
-			return client.cnbError(err)
-		}
-		if found {
-			if bytes.Equal(existing, data) {
-				return nil
-			}
-			return cloudsync.ErrChanged
-		}
-		replacement, err := objects.Replace(head, target, data)
-		if err != nil {
-			return client.cnbError(err)
-		}
-		commit := gitsmart.NewCommit(replacement.Tree, head, commitName, commitEmail, versionCommitMessage, time.Now())
-		err = client.smart.Push(ctx, advert, refName, head, commit.ID(), append(replacement.Objects, commit))
-		if err == nil {
-			return nil
-		}
-		var rejected *gitsmart.RejectedError
-		if !errors.As(err, &rejected) {
-			return client.cnbError(err)
-		}
-	}
-	return cloudsync.ErrChanged
-}
-
-// cnbVersions lists the version copies in the backup's folder.
-func (client *Client) cnbVersions(ctx context.Context) ([]cloudsync.Version, error) {
-	branch, err := client.cnbBranch(ctx)
-	if err != nil {
-		return nil, err
-	}
-	advert, err := client.smart.Advertise(ctx, gitsmart.UploadPack)
-	if err != nil {
-		return nil, client.cnbError(err)
-	}
-	head, ok := advert.Ref("refs/heads/" + branch)
-	if !ok {
-		return nil, nil
-	}
-	objects, err := client.smart.Fetch(ctx, head)
-	if err != nil {
-		return nil, client.cnbError(err)
-	}
-	folder := path.Dir(client.config.Path)
-	if folder == "." {
-		folder = ""
-	}
-	entries, err := objects.List(head, folder)
-	if errors.Is(err, gitsmart.ErrNotFile) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, client.cnbError(err)
-	}
-	var versions []cloudsync.Version
-	for _, entry := range entries {
-		if entry.Mode == gitsmart.Directory {
-			continue
-		}
-		rel := path.Join(folder, entry.Name)
-		when, ok := cloudsync.ParseVersionPath(client.config.Path, rel)
-		if !ok {
-			continue
-		}
-		versions = append(versions, cloudsync.Version{ID: rel, When: when})
-	}
-	cloudsync.SortVersions(versions)
-	return versions, nil
-}
-
-// cnbGetVersion downloads one version copy.
-func (client *Client) cnbGetVersion(ctx context.Context, id string) ([]byte, error) {
-	data, _, err := client.cnbGetPath(ctx, id)
 	return data, err
 }

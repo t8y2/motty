@@ -3,9 +3,10 @@
 // CNB — test the token, upload and download. Gitea and GitLab are reached
 // through their REST API; CNB's has no call that makes a commit, so it is reached
 // through git's own HTTP protocol (package gitsmart). Every upload is a commit,
-// so the repository's history keeps the earlier versions of the backup. A sync
-// that replaces the backup also keeps the replaced copy beside it as a dated
-// file, so a service with no history API can list and restore it.
+// so the repository's history keeps the earlier versions of the backup. Gitea
+// and GitLab also keep the replaced copy beside it as a dated file, so the app
+// can list and restore it; CNB leaves it to git history because every fetch
+// downloads the whole HEAD tree.
 package repofile
 
 import (

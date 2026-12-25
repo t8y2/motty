@@ -18,6 +18,12 @@ import (
 var ErrDownloadVersion = errors.New("webdav: the redirected download has no WebDAV file version; in AList or OpenList, select the native proxy WebDAV policy")
 
 func (client *Client) download(ctx context.Context, metadataTag string) (*http.Response, string, error) {
+	return client.downloadPath(ctx, client.config.Path, metadataTag)
+}
+
+// downloadPath is download for any file, so a kept version copy follows the
+// same cross-origin redirect rules as the backup itself.
+func (client *Client) downloadPath(ctx context.Context, filePath, metadataTag string) (*http.Response, string, error) {
 	downloadHTTP := *client.http
 	external, tag := false, metadataTag
 	downloadHTTP.CheckRedirect = func(request *http.Request, via []*http.Request) error {
@@ -56,7 +62,7 @@ func (client *Client) download(ctx context.Context, metadataTag string) (*http.R
 	}
 	download := *client
 	download.http = &downloadHTTP
-	response, err := download.do(ctx, http.MethodGet, client.address(strings.Split(client.config.Path, "/")...), nil, nil)
+	response, err := download.do(ctx, http.MethodGet, client.address(strings.Split(filePath, "/")...), nil, nil)
 	if err != nil {
 		return nil, "", err
 	}

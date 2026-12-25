@@ -243,10 +243,14 @@ func (files *gistFiles) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// gistHistory accepts GitHub's array and Gitee's opaque string.
-type gistHistory []struct {
-	Version string `json:"version"`
+// gistHistoryEntry is one revision GitHub lists in a snippet's history.
+type gistHistoryEntry struct {
+	Version     string `json:"version"`
+	CommittedAt string `json:"committed_at"`
 }
+
+// gistHistory accepts GitHub's array and Gitee's opaque string.
+type gistHistory []gistHistoryEntry
 
 func (history *gistHistory) UnmarshalJSON(data []byte) error {
 	data = bytes.TrimSpace(data)
@@ -268,9 +272,7 @@ func (history *gistHistory) UnmarshalJSON(data []byte) error {
 	if data[0] != '[' {
 		return nil
 	}
-	var parsed []struct {
-		Version string `json:"version"`
-	}
+	var parsed []gistHistoryEntry
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		return err
 	}
@@ -315,9 +317,18 @@ func failure(provider Provider, response *http.Response) error {
 
 // decodeGist accepts both GitHub's object and Gitee's one-element array.
 func decodeGist(reader io.Reader) (apiGist, error) {
-	data, err := io.ReadAll(io.LimitReader(reader, maxRawBytes))
+	return decodeGistLimit(reader, maxRawBytes)
+}
+
+// decodeGistLimit reads one answer, refusing it rather than silently decoding
+// a truncated one when it is past limit.
+func decodeGistLimit(reader io.Reader, limit int64) (apiGist, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
 	if err != nil {
 		return apiGist{}, err
+	}
+	if int64(len(data)) > limit {
+		return apiGist{}, cloudsync.ErrTooLarge
 	}
 	data = bytes.TrimSpace(data)
 	if len(data) > 0 && data[0] == '[' {

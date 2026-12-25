@@ -39,6 +39,24 @@ func (client *Client) PutVersion(ctx context.Context, when time.Time, data []byt
 	return fmt.Errorf("webdav: the server answered %s", response.Status)
 }
 
+// folderAddress is address plus the trailing slash a folder URL needs. Without
+// it a server may answer a redirect, and a PROPFIND turned into a GET loses the
+// listing entirely.
+func (client *Client) folderAddress(parts []string) string {
+	address := client.address(parts...)
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return address
+	}
+	if !strings.HasSuffix(parsed.Path, "/") {
+		parsed.Path += "/"
+		if parsed.RawPath != "" {
+			parsed.RawPath += "/"
+		}
+	}
+	return parsed.String()
+}
+
 // Versions lists the version copies kept beside the backup.
 func (client *Client) Versions(ctx context.Context) ([]cloudsync.Version, error) {
 	folder := path.Dir(client.config.Path)
@@ -46,7 +64,7 @@ func (client *Client) Versions(ctx context.Context) ([]cloudsync.Version, error)
 	if folder != "." && folder != "" {
 		parts = strings.Split(folder, "/")
 	}
-	address := client.address(parts...)
+	address := client.folderAddress(parts)
 	body := []byte(`<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>`)
 	response, err := client.do(ctx, "PROPFIND", address, body, map[string]string{"Depth": "1", "Content-Type": "application/xml; charset=utf-8"})
 	if err != nil {
@@ -120,7 +138,7 @@ func (client *Client) GetVersion(ctx context.Context, id string) ([]byte, error)
 	if _, ok := cloudsync.ParseVersionPath(client.config.Path, id); !ok {
 		return nil, ErrNotFound
 	}
-	response, err := client.do(ctx, http.MethodGet, client.address(strings.Split(id, "/")...), nil, nil)
+	response, _, err := client.downloadPath(ctx, id, "")
 	if err != nil {
 		return nil, err
 	}

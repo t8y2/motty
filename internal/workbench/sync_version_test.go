@@ -2,9 +2,11 @@ package workbench
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
+	"motty/internal/backup"
 	"motty/internal/cloudsync"
 	"motty/internal/i18n"
 )
@@ -103,5 +105,36 @@ func TestRestoreVersionChoicesPutTheNewestBackupFirst(t *testing.T) {
 	state.form.set(0, "not a listed backup")
 	if message := state.form.run(state, &state.form); message != state.messages.Tools.SyncRestoreVersionInvalid {
 		t.Fatalf("unlisted version message = %q", message)
+	}
+}
+
+// A restore of a selected older copy goes through the same download, decrypt
+// and apply path as the newest backup.
+func TestRestoreFromAVersionCopy(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	sealed, err := backup.Seal(backup.Document{Format: configFormat}, "backup password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := cloudsync.Version{ID: "old", When: time.Date(2026, 12, 24, 9, 1, 2, 0, time.UTC)}
+	store := &versionStore{data: sealed, versions: []cloudsync.Version{version}}
+	if message := state.runSyncRestore(store, "backup password", state.syncEpoch, version.ID); message != "" {
+		t.Fatalf("runSyncRestore = %q", message)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		state.drainAI()
+		if !state.sync.working {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the restore did not finish")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	want := fmt.Sprintf(state.messages.Tools.BackupRestoredFmt, len(state.hosts))
+	if state.status != want {
+		t.Fatalf("status = %q, want %q", state.status, want)
 	}
 }
