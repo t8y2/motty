@@ -203,11 +203,15 @@ func (state *State) prepareShellWrite(session *Session, t *terminal, input injec
 		if !prevOK {
 			prior = ""
 		}
+		if prior == "" && t.inputLine && t.screen.KeyboardFlags() == 0 {
+			prior = state.shellPrefix(t)
+			prevOK = prior != ""
+		}
 		if prior == "" {
 			// The history reader is bounded and sometimes cannot reconstruct
 			// an edited, wrapped, or only partially echoed command. Pending
 			// editor input isn't evidence of an empty prompt.
-			if !t.commandActive && t.exec == nil && t.recorder.HasVisibleDraft(cmdhistory.TermScreen{Term: t.screen}) {
+			if !t.commandActive && t.exec == nil && (t.recorder.HasVisibleDraft(cmdhistory.TermScreen{Term: t.screen}) || state.shellPrefix(t) != "") {
 				return state.commandSafetyBlock(t, input, "", commandsafety.Review{Findings: []commandsafety.Finding{{Level: commandsafety.High, Rule: "unreviewable"}}})
 			}
 			return true
