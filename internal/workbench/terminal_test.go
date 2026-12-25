@@ -235,6 +235,22 @@ func TestRawKeysBecomeTheBytesAProgramExpects(t *testing.T) {
 	}
 }
 
+// A terminal delivers Ctrl+Shift+- as the unshifted "-" with Shift; nano binds
+// Ctrl+_ (0x1f) to "Go To Line" (#4121).
+func TestNanoGoToLineChordReachesTheShell(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	target := terminalTestHit(state, &state.sessions[0])
+	shell.input = nil
+	event := gfx.KeyEvent{Target: target, Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "-"}
+	if result := state.Shortcut(event); result.Handled {
+		t.Fatalf("Ctrl+Shift+- was taken by the application: %+v", result)
+	}
+	state.Key(event)
+	if got := string(shell.input); got != "\x1f" {
+		t.Fatalf("Ctrl+Shift+- sent %q, want Ctrl+_ (\\x1f)", got)
+	}
+}
+
 func TestTextPasteAndInputMethodsReachTheProgram(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	// This test checks the paste bytes; the multi-line review is tested
