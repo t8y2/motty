@@ -47,6 +47,9 @@ func Classify(command string, mode uint8) Review {
 	}
 	raw := strings.TrimSpace(command)
 	risk.WalkCommands(command, func(name string, args []string) {
+		if strings.HasPrefix(name, "mkfs.") {
+			name = "mkfs"
+		}
 		switch name {
 		case "rm":
 			found := false
