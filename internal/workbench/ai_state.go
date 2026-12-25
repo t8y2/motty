@@ -68,14 +68,14 @@ type aiItem struct {
 	pending      aiPendingKind
 	pendingRoute string
 	// historyAt is the 1-based index in ai.history of the user message this
-	// row sent, or 0 when no message reached history (a failed send). Rewind
+	// row sent, or 0 when no message reached history (a failed send). Editing
 	// truncates history from here. sentRun marks rows a run still owns so its
 	// finished messages can be attached after pending rows are removed.
 	historyAt int
 	sentRun   *aiRun
 	// steerEnd is the item count when a delivered interjection reached the
 	// agent. Rows before it, although shown below the interjection while the
-	// answer streamed, are part of the history before it and stay on rewind.
+	// answer streamed, are part of the history before it and stay when editing.
 	steerEnd int
 }
 
@@ -993,6 +993,19 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 	if ai.run != nil {
 		return state.aiInterject()
 	}
+	editRow := -1
+	var editDraft string
+	var editDraftAttachments []aiAttachment
+	if state.ai.panel.editRow > 0 {
+		if retry || fresh {
+			return false
+		}
+		editRow = state.ai.panel.editRow - 1
+		if !state.aiCanTruncate() || editRow < 0 || editRow >= len(ai.items) || ai.items[editRow].kind != aiUser {
+			return false
+		}
+		editDraft, editDraftAttachments = state.ai.panel.editDraft, state.ai.panel.editAttachments
+	}
 	if !retry && ai.routes.pending != nil {
 		state.routeCancel()
 	}
@@ -1121,6 +1134,15 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 	if !retry && ai.settings.keepHistory && ai.store != nil && len(sent) > store.MaxTextBytes {
 		ai.notice = fmt.Sprintf(state.messages.AIPanel.MessageTooLargeFmt, formatBytes(store.MaxTextBytes))
 		return false
+	}
+	if editRow >= 0 {
+		// The edit is committed only once every send check has passed. The
+		// conversation is truncated before the request captures its history, and
+		// the draft that waited behind the editor is put back after the send starts.
+		if !state.aiTruncateFrom(editRow) {
+			return false
+		}
+		ai.panel.editRow, ai.panel.editDraft, ai.panel.editAttachments = 0, "", nil
 	}
 	system := agent.DefaultSystem(state.aiSessionSummary(target, references...), ai.settings.instructions) + state.aiNoSessionNote(target, references...)
 	if fresh {
@@ -1252,6 +1274,13 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 	}
 	backend.uploadRun = run
 	ai.lastRun = nil
+	if editRow >= 0 {
+		ai.input = text.Editor{}
+		if editDraft != "" {
+			ai.input.Insert(editDraft)
+		}
+		ai.attachments = editDraftAttachments
+	}
 	if backend.defaultDone != nil && len(backend.bindings) == 1 {
 		go state.aiWatchTarget(ctx, run, backend.defaultDone)
 	}
@@ -1607,7 +1636,7 @@ func aiConversationTitle(text, attachmentName string) string {
 // aiBindRunHistory links the user rows a run owned to the user messages it
 // returned, in order: the question first, then any interjections the agent
 // actually read. Rows whose question never reached history keep a zero index
-// and still rewind on their own.
+// and still truncate on their own.
 func (state *State) aiBindRunHistory(run *aiRun, messages []llm.Message, base int) {
 	ai := &state.ai
 	next := 0
@@ -1755,26 +1784,76 @@ func fromStored(stored store.StoredMessage) llm.Message {
 	return message
 }
 
-// aiCanRewind reports whether a message can be taken back: nothing may be
+// aiCanTruncate reports whether a message can be taken back: nothing may be
 // running or waiting for approval, or the run could still append messages to
-// the history the rewind truncates.
-func (state *State) aiCanRewind() bool {
+// the history the edit truncates.
+func (state *State) aiCanTruncate() bool {
 	ai := &state.ai
 	return ai.run == nil && ai.pendingRun == nil && len(ai.approvals) == 0
 }
 
-// aiRewind takes the conversation back to before the user message at row:
-// that message and every later row leave the conversation and its saved
-// history, and the question returns to the message box for editing or
-// sending again. Earlier messages, the selected model, target connection and
-// attachments in the composer stay. Mistyped commands or files the assistant
-// already changed on a server are not undone.
-func (state *State) aiRewind(row int) bool {
-	ai := &state.ai
-	if !state.aiCanRewind() || row < 0 || row >= len(ai.items) || ai.items[row].kind != aiUser {
+// aiCanEdit reports whether the edit action is offered: the conversation must
+// be editable and not already editing another question, and no files still be
+// waiting to be read into the composer.
+func (state *State) aiCanEdit() bool {
+	return state.aiCanTruncate() && state.ai.panel.editRow == 0 && state.ai.attaching == 0
+}
+
+// aiEditMessage opens the user message at row in the composer for editing.
+// The composer's own draft and waiting files are set aside until the edit is
+// sent or canceled. The conversation is left untouched until Send.
+func (state *State) aiEditMessage(row int) bool {
+	ai, panel := &state.ai, &state.ai.panel
+	if !state.aiCanEdit() || row < 0 || row >= len(ai.items) || ai.items[row].kind != aiUser {
 		return false
 	}
-	question := ai.items[row].text
+	panel.editRow = row + 1
+	panel.editDraft, panel.editAttachments = ai.input.String(), ai.attachments
+	ai.attachments = nil
+	ai.input = text.Editor{}
+	ai.input.Insert(ai.items[row].text)
+	ai.notice = ""
+	panel.contextMenu.open = false
+	panel.targetOpen = false
+	panel.addMenu = false
+	panel.modelMenu = false
+	panel.modelPickerView = false
+	panel.autoMenu = false
+	panel.reasoningSlider.Reset()
+	panel.userHover = -1
+	panel.focusInput = true
+	return true
+}
+
+// aiCancelEdit leaves edit mode without touching the conversation, restoring
+// the draft and waiting files the message box held before editing began.
+func (state *State) aiCancelEdit() bool {
+	ai, panel := &state.ai, &state.ai.panel
+	if panel.editRow == 0 {
+		return false
+	}
+	ai.input = text.Editor{}
+	if panel.editDraft != "" {
+		ai.input.Insert(panel.editDraft)
+	}
+	ai.attachments = panel.editAttachments
+	panel.editRow, panel.editDraft, panel.editAttachments = 0, "", nil
+	panel.userHover = -1
+	panel.focusInput = true
+	return true
+}
+
+// aiTruncateFrom takes the conversation back to before the user message
+// at row: that message and every later row leave the conversation and its saved
+// history. Callers prepare the composer for editing or resending before
+// committing the edit. Earlier messages, the selected model and target
+// connection stay. Commands or files the assistant already changed on a server
+// are not undone.
+func (state *State) aiTruncateFrom(row int) bool {
+	ai := &state.ai
+	if !state.aiCanTruncate() || row < 0 || row >= len(ai.items) || ai.items[row].kind != aiUser {
+		return false
+	}
 	cut := -1
 	for index := row; index < len(ai.items); index++ {
 		item := &ai.items[index]
@@ -1818,7 +1897,6 @@ func (state *State) aiRewind(row int) bool {
 		}
 	}
 	ai.confirm = text.Editor{}
-	state.aiSetDraft(question)
 	if empty {
 		state.aiResetConversation()
 		ai.panel.focusInput = true
@@ -1876,6 +1954,7 @@ func (state *State) aiNewConversation() {
 	if ai.run != nil {
 		return
 	}
+	state.aiCancelEdit()
 	ai.target, ai.extras, ai.targetSet = gate.SessionInfo{}, nil, false
 	ai.panel.targetOpen = false
 	ai.panel.addMenu = false
@@ -1929,6 +2008,7 @@ func (state *State) aiOpenConversation(id int64) {
 		ai.notice = err.Error()
 		return
 	}
+	state.aiCancelEdit()
 	ai.replaceItems(nil)
 	ai.history, ai.historyStored, ai.conv, ai.convTitle, ai.session = nil, nil, id, conversation.Title, ""
 	ai.noteMentions, ai.requestNoteReferences = nil, nil

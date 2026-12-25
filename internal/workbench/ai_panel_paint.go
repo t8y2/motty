@@ -72,9 +72,9 @@ func aiPanelScope() gfx.Scope {
 // aiPanelPageScratch is what the panel's declaration measures before declaring
 // its body, so the body's view reads the values instead of measuring them again.
 type aiPanelPageScratch struct {
-	boxHeight, composerBarHeight float32
-	showSetup                    bool
-	setupLabel, setupSummary     string
+	boxHeight, composerBarHeight, editFooterHeight float32
+	showSetup                                      bool
+	setupLabel, setupSummary                       string
 }
 
 // aiRowView is the measured form of one message: its wrapped lines and the height
@@ -107,7 +107,7 @@ type aiRowView struct {
 	// touched is open while the model writes it and folds once it moves on.
 	touched bool
 	actions bool // the last assistant message reserves room for copy and usage
-	// userHot is a user message and its action strip, where its rewind button
+	// userHot is a user message and its action strip, where its edit button
 	// shows while the pointer rests there.
 	userHot gfx.Rect
 
@@ -398,7 +398,7 @@ const (
 	// chat bubble wraps at in Viva (ui.Bubble): the answer beside it keeps the
 	// full row for its tables and code.
 	aiUserWidth       = 0.8
-	aiUserAction      = float32(26) // the rewind action under a question
+	aiUserAction      = float32(26) // the edit action under a question
 	aiNoticePadY      = float32(8)  // inside a notice
 	aiNoticePadX      = float32(12) //
 	aiReasonHeader    = float32(24) // the line that opens and closes a reasoning row
@@ -1860,14 +1860,14 @@ func (state *State) paintAIAnswerActions(canvas *gfx.Canvas, bounds, list gfx.Re
 	state.paintIconButton(canvas, hitAICopyAnswer, icon, button, m.CopyAnswer, false, iconButtonQuiet, pal.workspace)
 }
 
-// paintAIUserActions paints the rewind button under a user message while the
+// paintAIUserActions paints the edit button under a user message while the
 // pointer is over the bubble or the strip beneath it. The strip is always
 // reserved, so the button appears without moving the conversation.
 func (state *State) paintAIUserActions(canvas *gfx.Canvas, bounds, list gfx.Rect, view *aiRowView, index int) bool {
 	panel, pal := &state.ai.panel, state.pal
 	m := state.messages.AIPanel
 	view.userHot = gfx.Rect{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: bounds.Height + aiUserAction}
-	if bounds.Width <= 0 || bounds.Height <= 0 || !state.aiCanRewind() || !pointInRect(panel.pointer.X, panel.pointer.Y, view.userHot) {
+	if bounds.Width <= 0 || bounds.Height <= 0 || !state.aiCanEdit() || !pointInRect(panel.pointer.X, panel.pointer.Y, view.userHot) {
 		return false
 	}
 	button := gfx.Rect{
@@ -1879,7 +1879,7 @@ func (state *State) paintAIUserActions(canvas *gfx.Canvas, bounds, list gfx.Rect
 	if visible := intersectRect(button, list); visible.Width < button.Width || visible.Height < button.Height {
 		return false
 	}
-	state.paintIconButton(canvas, hitAIRewind.At(index), iconUndo, button, m.Rewind, false, iconButtonQuiet, pal.workspace)
+	state.paintIconButton(canvas, hitAIEdit.At(index), iconPencil, button, m.EditMessage, false, iconButtonQuiet, pal.workspace)
 	return true
 }
 
