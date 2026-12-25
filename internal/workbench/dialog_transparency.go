@@ -1,0 +1,211 @@
+package workbench
+
+import (
+	"sync"
+
+	"github.com/vivaui/viva/base"
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
+)
+
+var (
+	dialogPaintInstallOnce sync.Once
+	dialogCanvasRegistry   = struct {
+		sync.Mutex
+		states   map[*gfx.Canvas]*State
+		fallback *State
+	}{states: make(map[*gfx.Canvas]*State)}
+)
+
+func init() { installDialogTransparency() }
+
+// installDialogTransparency wraps base.PaintDialog so every ui.Dialog in the
+// workbench shares one translucent surface recipe when interface transparency
+// is active. Dialog layout, body/footer declarations, focus groups and
+// Dismissed() handling stay Viva's original ones.
+func installDialogTransparency() {
+	dialogPaintInstallOnce.Do(func() {
+		// Ensure Viva's lazy sync.Once painter installation has already run so
+		// the first ui.Dialog declaration cannot overwrite our hook.
+		ui.InstallPainters()
+		original := base.PaintDialog
+		base.PaintDialog = func(f *base.Frame, n *base.Node) {
+			state := dialogStateForCanvas(f.Surface)
+			fraction := float32(1)
+			if state != nil {
+				fraction = state.interfaceOpacityFraction()
+			}
+			if state == nil || fraction >= 1 {
+				original(f, n)
+				return
+			}
+			state.paintInterfaceDialog(f, n, fraction)
+		}
+	})
+}
+
+func registerDialogPaintCanvas(canvas *gfx.Canvas, state *State) {
+	if canvas == nil || state == nil {
+		return
+	}
+	installDialogTransparency()
+	dialogCanvasRegistry.Lock()
+	dialogCanvasRegistry.states[canvas] = state
+	if dialogCanvasRegistry.fallback == nil {
+		dialogCanvasRegistry.fallback = state
+	}
+	dialogCanvasRegistry.Unlock()
+}
+
+func dialogStateForCanvas(canvas *gfx.Canvas) *State {
+	dialogCanvasRegistry.Lock()
+	defer dialogCanvasRegistry.Unlock()
+	if state := dialogCanvasRegistry.states[canvas]; state != nil {
+		return state
+	}
+	return dialogCanvasRegistry.fallback
+}
+
+var dialogCloseIcon = gfx.Icon{
+	ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(18, 6), gfx.LineTo(6, 18), gfx.MoveTo(6, 6), gfx.LineTo(18, 18),
+	},
+}
+
+// paintInterfaceDialog paints a ui.Dialog over the already-painted window
+// content below it. It never cuts holes in that content and paints no scrim
+// under the card: what shows through the card is the layer below the dialog,
+// tinted once by the unscaled popover surface at alpha fraction. Native window
+// blur on the window applies interface background blur as configured.
+func (state *State) paintInterfaceDialog(f *base.Frame, n *base.Node, fraction float32) {
+	decl := &base.WidgetsOf(f).GetDialogs()[n.Aux]
+	spec := decl.GetSpec()
+	layer := decl.GetLayer()
+	canvas := f.Surface
+	theme := f.Palette
+	metrics := theme.Metrics
+	viewport := n.Rect
+	disabled := n.Flags&base.FlagDisabled != 0
+
+	layout := components.BeginDialog(canvas, theme, viewport, components.DialogOptions{
+		Layer: layer, Scope: spec.Scope, DismissID: spec.DismissID, CloseID: spec.CloseID,
+		InitialFocusID: spec.InitialFocusID, ContentSize: gfx.Size{Width: f.Nodes[n.First].Rect.Width, Height: f.Nodes[n.First].Rect.Height},
+		Header: spec.Header,
+	}).Layout(spec.Description)
+	content := layout.Content
+	radiusSurface := metrics.RadiusSurface
+
+	canvas.PushLayer(layer)
+	if !spec.Scope.IsZero() {
+		canvas.PushFocusScope(spec.Scope)
+	}
+
+	// Scrim outside the card only: under the card the window layer stays clean.
+	scrim := gfx.Color{Alpha: 0.50}
+	if theme.Background.Red >= 0.5 {
+		scrim.Alpha = 0.40
+	}
+	x1, y1 := content.X, content.Y
+	x2, y2 := content.X+content.Width, content.Y+content.Height
+	for _, r := range []gfx.Rect{
+		{X: viewport.X, Y: viewport.Y, Width: viewport.Width, Height: max(y1-viewport.Y, 0)},
+		{X: viewport.X, Y: y2, Width: viewport.Width, Height: max(viewport.Y+viewport.Height-y2, 0)},
+		{X: viewport.X, Y: y1, Width: max(x1-viewport.X, 0), Height: max(y2-y1, 0)},
+		{X: x2, Y: y1, Width: max(viewport.X+viewport.Width-x2, 0), Height: max(y2-y1, 0)},
+	} {
+		if r.Width > 0 && r.Height > 0 {
+			canvas.Fill(r, scrim)
+		}
+	}
+	if !spec.DismissID.IsZero() {
+		canvas.HitWithOptions(spec.DismissID, viewport, "Dismiss dialog", gfx.HitOptions{
+			Role: gfx.RoleButton, Disabled: disabled, SkipFocus: true, Backdrop: true,
+		})
+	}
+
+	// theme.Popover is the unscaled popover color; scale its alpha once by the
+	// interface opacity fraction and draw the outline without a backing rect.
+	fill := theme.Popover
+	fill.Alpha *= fraction
+	if fill.Alpha > 0 {
+		canvas.Rounded(content, radiusSurface, fill)
+	}
+	if theme.Border.Alpha > 0 {
+		canvas.RoundedOutline(content, radiusSurface, 1, theme.Border)
+	}
+	canvas.Block(content)
+
+	header := spec.Header.Resolve(metrics)
+	canvas.Label(spec.Title, gfx.Rect{X: layout.Header.X, Y: layout.Header.Y, Width: layout.Header.Width, Height: header.TitleHeight}, gfx.TextStyle{
+		Size: header.TitleSize, Weight: gfx.WeightMedium, Color: theme.PopoverForeground,
+	})
+	if spec.Description != "" {
+		lines := canvas.WrapLines(nil, spec.Description, metrics.FontSizeM, gfx.WeightRegular, layout.Header.Width, 8)
+		lineHeight := metrics.FontSizeM + 7
+		style := gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightRegular, Color: theme.MutedForeground}
+		for index, line := range lines {
+			row := gfx.Rect{X: layout.Header.X, Y: layout.Header.Y + header.TitleHeight + header.TitleGap + float32(index)*lineHeight, Width: layout.Header.Width, Height: lineHeight}
+			canvas.Label(line, row, style)
+		}
+	}
+
+	if !spec.NoClose {
+		bounds := layout.Close
+		foreground := theme.MutedForeground
+		if !disabled && (canvas.Hovered() == spec.CloseID || canvas.Focused() == spec.CloseID) {
+			closeSide := max(float32(20), metrics.ControlHeight*0.75)
+			closeSide = min(closeSide, min(bounds.Width, bounds.Height))
+			fillBounds := gfx.Rect{X: bounds.X + (bounds.Width-closeSide)/2, Y: bounds.Y + (bounds.Height-closeSide)/2, Width: closeSide, Height: closeSide}
+			canvas.Rounded(fillBounds, metrics.RadiusItem(), theme.Accent)
+			foreground = theme.AccentForeground
+		}
+		if disabled {
+			foreground.Alpha *= 0.50
+		}
+		canvas.DrawIcon(dialogCloseIcon, gfx.Rect{X: bounds.X + (bounds.Width-16)/2, Y: bounds.Y + (bounds.Height-16)/2, Width: 16, Height: 16}, foreground)
+		if !spec.CloseID.IsZero() {
+			canvas.HitWithOptions(spec.CloseID, bounds, "Close dialog", gfx.HitOptions{
+				Role: gfx.RoleButton, Disabled: disabled,
+			})
+		}
+	}
+
+	savedLayer := base.WidgetsOf(f).GetLayer()
+	base.WidgetsOf(f).SetLayer(layer)
+	for c := n.First; c >= 0; c = f.Nodes[c].Next {
+		f.PaintChild(c)
+	}
+	base.WidgetsOf(f).SetLayer(savedLayer)
+
+	if !spec.Scope.IsZero() {
+		canvas.TrapFocus(spec.Scope)
+		if !disabled && !spec.InitialFocusID.IsZero() {
+			canvas.SetInitialFocusWithVisibility(spec.InitialFocusID, dialogInitialFocusVisible(canvas, spec.InitialFocusID))
+		}
+	}
+	escapeTarget := spec.DismissID
+	if escapeTarget.IsZero() {
+		escapeTarget = spec.CloseID
+	}
+	if disabled {
+		escapeTarget = gfx.ID{}
+	}
+	canvas.SetEscapeTarget(escapeTarget)
+	if !spec.Scope.IsZero() {
+		canvas.PopFocusScope()
+	}
+	canvas.PopLayer()
+}
+
+func dialogInitialFocusVisible(canvas *gfx.Canvas, id gfx.ID) bool {
+	hits := canvas.Hits()
+	for i := len(hits) - 1; i >= 0; i-- {
+		hit := &hits[i]
+		if hit.ID == id && hit.Scope == canvas.FocusScope() && hit.Focusable && !hit.IsLabel {
+			return hit.Role == gfx.RoleButton && !hit.Disabled
+		}
+	}
+	return false
+}

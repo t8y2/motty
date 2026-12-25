@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/i18n"
@@ -208,25 +207,28 @@ func TestInterfaceTransparencyAppliesToWindowsPopupsAndComponents(t *testing.T) 
 		t.Fatal("interface blur setting is missing from Appearance -> Window")
 	}
 
+	state.openCommandPalette()
+	size := gfx.Size{Width: 900, Height: 700}
 	var canvas gfx.Canvas
-	viewport := gfx.Rect{Width: 900, Height: 700}
-	layout := components.BeginDialog(&canvas, state.Theme(), viewport, components.DialogOptions{
-		Layer: 30, Scope: gfx.Item(777), DismissID: gfx.Item(778), CloseID: gfx.Item(779),
-		ContentSize: gfx.Size{Width: 380, Height: 200},
-	}).Paint("Opacity", "Translucent dialog surface")
-	cx, cy := layout.Content.X+layout.Content.Width/2, layout.Content.Y+layout.Content.Height/2
-	opaquePopoverFill := false
-	for _, rectangle := range canvas.Rectangles() {
-		b := rectangle.Bounds
-		if cx >= b.X && cx <= b.X+b.Width && cy >= b.Y && cy <= b.Y+b.Height {
-			if rectangle.Color.Alpha == 1 && rectangle.Color == state.theme.Popover {
-				opaquePopoverFill = true
-			}
+	for range 3 {
+		canvas.Reset()
+		state.Paint(&canvas, size)
+	}
+	// Real ui.Dialog goes through our wrapped base.PaintDialog: one card fill at
+	// alpha 0.40 and no scrim over the card interior.
+	dialogFillFound := false
+	for _, r := range canvas.Rectangles() {
+		b := r.Bounds
+		if r.Layer >= dialogLayer && b.Width > 0 && b.Width <= commandPaletteWidth &&
+			abs32f(r.Color.Alpha-0.4) < 0.01 && r.Color.Red == state.theme.Popover.Red && r.Color.Green == state.theme.Popover.Green && r.Color.Blue == state.theme.Popover.Blue {
+			dialogFillFound = true
+			break
 		}
 	}
-	if !opaquePopoverFill {
-		t.Fatal("dialog did not paint its original opaque popover surface")
+	if !dialogFillFound {
+		t.Fatal("command palette dialog did not paint a single 0.40-alpha popover card fill")
 	}
+	state.closeModal()
 
 	if _, err := state.options.OpenContentWindow(app.Config{WindowMode: app.WindowCustomTitlebar, ClearColor: base}, nil); err != nil {
 		t.Fatal(err)
@@ -1011,6 +1013,104 @@ func TestShellGroundCornersMatchRoundedCardArcs(t *testing.T) {
 	state.setAIPanelOpen(false)
 	state.appNavigation.hide = true
 	checkCards("hidden navigation")
+}
+
+func abs32f(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func TestDialogsRevealWindowContentBelowNotDesktop(t *testing.T) {
+	for _, terminal := range []bool{false, true} {
+		name := "settings shell"
+		if terminal {
+			name = "terminal pane"
+		}
+		t.Run(name, func(t *testing.T) {
+			options := testOptions(t)
+			options.TerminalTransparency = true
+			options.DynamicWindowTransparency = true
+			state := newTestState(t, options)
+			state.windowComposited.Store(true)
+			state.chooseAppearanceMode(appearanceCustom)
+			setInterfaceTransparencyForTest(state, 60)
+			state.syncInterfaceTransparency()
+			if terminal {
+				state.setActiveSection(sectionTerminal)
+			}
+			state.openCommandPalette()
+			size := gfx.Size{Width: 1400, Height: 1000}
+			var canvas gfx.Canvas
+			for range 3 {
+				canvas.Reset()
+				state.Paint(&canvas, size)
+			}
+			rects := canvas.Rectangles()
+			cardFound := false
+			var card gfx.Rect
+			for _, r := range rects {
+				if r.Layer >= dialogLayer && r.Color.Alpha > 0.39 && r.Color.Alpha < 0.41 &&
+					r.Bounds.Width == commandPaletteWidth && r.Color.Red == state.theme.Popover.Red {
+					cardFound = true
+					card = r.Bounds
+				}
+			}
+			if !cardFound {
+				t.Fatalf("palette card fill at alpha 0.40 not found")
+			}
+			cx, cy := card.X+card.Width/2, card.Y+card.Height*0.75
+			// Lower window layer still paints under the card (no cutout to desktop).
+			underlying := false
+			scrimUnderCard := false
+			for _, r := range rects {
+				b := r.Bounds
+				if cx < b.X || cx > b.X+b.Width || cy < b.Y || cy > b.Y+b.Height {
+					continue
+				}
+				if r.Layer < dialogLayer && r.Color.Alpha > 0 {
+					underlying = true
+				}
+				if r.Layer >= dialogLayer && r.Color.Alpha >= 0.45 && r.Color.Red == 0 && r.Color.Green == 0 && r.Color.Blue == 0 {
+					scrimUnderCard = true
+				}
+			}
+			if !underlying {
+				t.Fatal("lower window ground was removed under dialog; desktop would show directly")
+			}
+			if scrimUnderCard {
+				t.Fatal("black scrim painted under the dialog card interior")
+			}
+
+			// Local proxy uses the same dialog hook: also single 0.40 fill over lower window content.
+			state.closeModal()
+			state.localProxyUI.session = state.activeSessionID
+			state.modal = modalLocalProxy
+			for range 2 {
+				canvas.Reset()
+				state.Paint(&canvas, size)
+			}
+			vp := gfx.Rect{Width: size.Width, Height: size.Height}
+			bodyH := min(state.localProxyContentHeight(state.localProxySnapshot(state.localProxySession())), max(float32(180), vp.Height-210))
+			lpLayout := dialogContentRect(&canvas, state.Theme(), vp, 520, state.localProxyServerText(state.localProxySession()), bodyH)
+			lpFill := false
+			lpScrim := false
+			for _, r := range canvas.Rectangles() {
+				b := r.Bounds
+				if r.Layer >= dialogLayer && r.Bounds == lpLayout.Content && abs32f(r.Color.Alpha-0.4) < 0.01 {
+					lpFill = true
+				}
+				midX, midY := lpLayout.Content.X+lpLayout.Content.Width/2, lpLayout.Content.Y+lpLayout.Content.Height-12
+				if r.Layer >= dialogLayer && midX >= b.X && midX <= b.X+b.Width && midY >= b.Y && midY <= b.Y+b.Height && r.Color.Alpha >= 0.45 && r.Color.Red == 0 {
+					lpScrim = true
+				}
+			}
+			if !lpFill || lpScrim {
+				t.Fatalf("local proxy fillFound=%v scrimInside=%v, want true/false", lpFill, lpScrim)
+			}
+		})
+	}
 }
 
 func sortedLayerRects(rects []gfx.Rectangle) []gfx.Rectangle {

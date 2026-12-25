@@ -221,6 +221,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	defer state.devEndPaint(canvas, size)
 	canvas.SetTree(&tree)
 	state.syncInterfaceTransparency()
+	registerDialogPaintCanvas(canvas, state)
 	if state.appLocked() {
 		state.paintAppLockPage(canvas, size)
 		return

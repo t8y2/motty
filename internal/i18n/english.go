@@ -38,7 +38,7 @@ var EnglishMessages = Messages{
 		ResetChanges:                     "Reset changes",
 		ExpandPreview:                    "Expand preview",
 		InterfaceBackgroundTransparency:  "Interface background transparency",
-		InterfaceTransparencyDescription: "Applies to window and component backgrounds where window transparency is supported; dialogs and popups keep their default style.",
+		InterfaceTransparencyDescription: "Higher values make window and component backgrounds more transparent where window transparency is supported; dialogs show the window content beneath them.",
 		Background:                       "Background",
 		Text:                             "Text",
 		Cursor:                           "Cursor",
