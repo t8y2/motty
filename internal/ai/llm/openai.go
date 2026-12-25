@@ -548,6 +548,9 @@ func (h *oaHandler) flushTools(em *emitter) error {
 		c := h.calls[i]
 		args, err := validateArgs(c.args.String())
 		if err != nil {
+			if StopsAtLimit(h.stop) && errors.Is(err, ErrInvalidToolArgs) {
+				continue
+			}
 			return fmt.Errorf("tool call %q: %w", c.name, err)
 		}
 		if c.name == "" {

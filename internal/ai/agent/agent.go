@@ -136,6 +136,10 @@ const (
 	// emptyAnswerRetries is how many times a turn that answered with neither
 	// prose nor a tool call is asked again before the run fails.
 	emptyAnswerRetries = 2
+	// invalidToolArgsRetries is how many times a turn whose tool call
+	// arguments failed JSON validation (before any prose was streamed) is
+	// retried before reporting the error.
+	invalidToolArgsRetries = 1
 	summariseNote      = "\n\nThe step limit for this task has been reached and no more tools are available. Summarise what was done, what was found, and what remains, in plain text."
 	// askNote overrides the system prompt's description of running commands:
 	// a model told it can run them, with no tool definitions in the request, emits
@@ -303,8 +307,9 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 		nextID          int
 		lastKey         string
 		streak          int
-		emptyAnswers    int
-		toolSteps       int
+		emptyAnswers       int
+		invalidArgsRetries int
+		toolSteps          int
 	)
 	// What Run returns goes into the conversation's history for later
 	// questions, where a screenshot is long out of date: it keeps the words.
@@ -338,14 +343,11 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 			req.Tools = specs
 		}
 		partial := false
-		send := emit
-		if cfg.RetryModel != nil {
-			send = func(e Event) {
-				if e.Kind == EventText && e.Text != "" {
-					partial = true
-				}
-				emit(e)
+		send := func(e Event) {
+			if e.Kind == EventText && e.Text != "" {
+				partial = true
 			}
+			emit(e)
 		}
 		text, calls, thinking, u, stop, err := stream(ctx, cfg.Provider, req, turn, send)
 		for err != nil && ctx.Err() == nil && cfg.RetryModel != nil {
@@ -366,6 +368,10 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 			return newMsgs(), ctx.Err()
 		}
 		if err != nil {
+			if errors.Is(err, llm.ErrInvalidToolArgs) && !partial && invalidArgsRetries < invalidToolArgsRetries {
+				invalidArgsRetries++
+				continue
+			}
 			emit(Event{Kind: EventError, Text: err.Error(), Step: turn, Usage: usage, UsageIncomplete: usageIncomplete})
 			return newMsgs(), err
 		}
@@ -435,6 +441,7 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 		// Only a new user message or a tool round advances the conversation.
 		// Calls ignored during final summarization must not renew the budget.
 		emptyAnswers = 0
+		invalidArgsRetries = 0
 		toolSteps++
 
 		for i := range calls {

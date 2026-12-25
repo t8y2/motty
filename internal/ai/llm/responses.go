@@ -291,12 +291,16 @@ func (h *rsHandler) finish(em *emitter, reason string, u *rsUsage) error {
 	if err := h.flushReasoning(em); err != nil {
 		return err
 	}
+	truncated := StopsAtLimit(reason)
 	for _, c := range h.calls {
 		if err := h.send(c, em); err != nil {
+			if truncated && errors.Is(err, ErrInvalidToolArgs) {
+				continue
+			}
 			return err
 		}
 	}
-	if err := h.flushText(em, StopsAtLimit(reason)); err != nil {
+	if err := h.flushText(em, truncated); err != nil {
 		return err
 	}
 	if err := h.emitReasoningCalls(em); err != nil {
