@@ -3,6 +3,28 @@
 package i18n
 
 var TraditionalMessages = Messages{
+	HostTypes: HostTypeMessages{
+		SearchPlaceholder: "篩選連線類型",
+		NoMatch:           "找不到符合的連線類型",
+		GroupPopular:      "預設",
+		GroupDesktop:      "遠端桌面",
+		GroupTerminal:     "遠端終端機",
+		GroupFilesWeb:     "檔案與網頁",
+		GroupLocal:        "本機與裝置",
+		DescSSH:           "Linux / 伺服器遠端終端機與 SFTP",
+		DescRDP:           "Windows 遠端桌面與音訊/剪貼簿",
+		DescVNC:           "跨平台圖形桌面共享（macOS / Linux）",
+		DescSPICE:         "KVM / Proxmox 虛擬機高速桌面",
+		DescMosh:          "弱網斷線自動漫遊 UDP 終端機",
+		DescET:            "Eternal Terminal 持久斷線重連",
+		DescTelnet:        "網路裝置與舊型主機明文終端機",
+		DescSerial:        "交換器 / 嵌入式裝置 Console 序列埠",
+		DescFTP:           "FTP / FTPS 遠端檔案管理",
+		DescWeb:           "內網管理後台（支援經由 SSH 跳板）",
+		DescLocal:         "本機 Shell 預設與啟動目錄",
+		DescWSL:           "Windows Linux 子系統發行版",
+		DescADB:           "Android 裝置除錯 Shell 與投螢幕",
+	},
 	ConnectionTimings: ConnectionTimingsMessages{IncludesPrompts: "包含等待確認和輸入的時間。", Title: "連線耗時", Preparation: "準備連線", Transport: "代理 / 跳板傳輸", KeyExchange: "金鑰交換", Authentication: "認證", Running: "進行中", Completed: "完成", Failed: "失敗"},
 	Themes: ThemeMessages{
 		Custom:                      "自訂",

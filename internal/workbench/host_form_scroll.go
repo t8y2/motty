@@ -21,6 +21,11 @@ type hostFormScroll struct {
 	// viewport the pickers clip to and the tab ring reveals inside.
 	scroller ui.Box
 	viewport gfx.Rect
+	// sidebarScroll, sidebarBox and sidebarViewport track the split dialog's
+	// left connection-type navigation scroll area.
+	sidebarScroll   *ui.ScrollState
+	sidebarBox      ui.Box
+	sidebarViewport gfx.Rect
 	// layoutBody is the body rect the dialog's declaration computed last frame.
 	layoutBody        gfx.Rect
 	maxOffset         float32
@@ -275,10 +280,18 @@ func (state *State) hostFormPopupOpen() bool {
 // own routing keeps the same event from falling back to the window's handler.
 func (state *State) scrollHostForm(event gfx.ScrollEvent) gfx.EventResult {
 	if state.editor.choosingType {
-		return gfx.EventResult{Handled: true}
+		result := state.windowPage().RouteWheel(event)
+		result.Handled = true
+		return result
 	}
+	inSidebar := hostFormContains(state.editor.form.sidebarViewport, event.X, event.Y)
 	contained := hostFormContains(state.editor.form.viewport, event.X, event.Y)
 	listOpen := state.hostFormPageListOpen() || state.hostFormOwnPickerOpen()
+	if inSidebar && !listOpen {
+		result := state.windowPage().RouteWheel(event)
+		result.Handled = true
+		return result
+	}
 	if !listOpen && !contained {
 		return gfx.EventResult{Handled: true}
 	}

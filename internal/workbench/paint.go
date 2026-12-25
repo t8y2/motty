@@ -4122,10 +4122,15 @@ func (state *State) declareDialogs() {
 const hostDialogWidth = 680
 
 // declareHostDialog declares the New/Edit Host dialog as a dialog of the
-// workbench page: its connection-type chooser first for a new host, else the
-// form itself.
+// workbench page: a desktop split view with the grouped connection-type sidebar
+// beside the live form, or a compact form with a grouped chooser on narrow
+// windows.
 func (state *State) declareHostDialog() {
-	if state.editor.choosingType {
+	viewport := dialogViewport()
+	split := state.hostDialogUsesSidebar(viewport)
+	if split {
+		state.editor.choosingType = false
+	} else if state.editor.choosingType {
 		state.declareHostTypeDialog()
 		return
 	}
@@ -4148,14 +4153,31 @@ func (state *State) declareHostDialog() {
 	// Not a menu: a press on the dimmed area beside the form does nothing, so a
 	// half-filled form is not lost by a click beside it. Escape, the close button
 	// and Cancel still cancel it.
-	viewport := dialogViewport()
+	width := state.hostDialogWidthFor(viewport)
 	bodyHeight := state.hostFormHeight()
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, hostDialogWidth, "", bodyHeight)
+	if split {
+		bodyHeight = max(bodyHeight, hostTypeSidebarMinHeight)
+	}
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, width, "", bodyHeight)
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: title, Width: hostDialogWidth, Height: height, Layer: dialogLayer,
+		Title: title, Width: width, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitDialogClose, InitialFocusID: hitDialogLabel,
 	})
-	dialog.Body(func() { state.declareHostFormBody(title) })
+	dialog.Body(func() {
+		if split {
+			ui.Row().Fill().Gap(hostTypeSidebarGap).Children(func() {
+				state.declareHostTypeSidebar()
+				ui.Column().Grow(1).Shrink(1).Basis(0).FillHeight().Children(func() {
+					state.declareHostFormBody(title, true)
+				})
+			})
+			return
+		}
+		form.sidebarScroll = nil
+		form.sidebarBox = ui.Box{}
+		form.sidebarViewport = gfx.Rect{}
+		state.declareHostFormBody(title, false)
+	})
 	dialog.Footer(func() { state.declareHostDialogFooter(m.Cancel, submit) })
 }
 
@@ -4238,7 +4260,7 @@ func hostFormChoice[T comparable](title string, height float32, value *T, choice
 // scroll area. The fields and selects are page controls; the controls whose
 // popup carries content a page select cannot (the group, tag and icon pickers,
 // the shared-password field) are painted into the slots their rows leave.
-func (state *State) declareHostFormBody(title string) {
+func (state *State) declareHostFormBody(title string, split bool) {
 	editor := &state.editor
 	form := &editor.form
 	b := &editor.form.body
@@ -4306,7 +4328,11 @@ func (state *State) declareHostFormBody(title string) {
 				content = content.MarginRight(12)
 			}
 			content.Children(func() {
-				b.protocol = ui.Slot().Height(34).MarginSides(0, 0, 10, 0)
+				if split {
+					state.declareHostProtocolBanner()
+				} else {
+					b.protocol = ui.Slot().Height(34).MarginSides(0, 0, 10, 0)
+				}
 				if editor.bootTerminal() {
 					hint := state.messages.Tools.MoshHint
 					if editor.etTerminal() {
@@ -4315,14 +4341,14 @@ func (state *State) declareHostFormBody(title string) {
 					ui.Paragraph(hint, 2).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.muted).LineHeight(16)
 				}
 				ui.Row().Height(rowHeight).Gap(8).Children(func() {
-					b.label = ui.Slot().Grow(1)
+					b.label = ui.Slot().Grow(1).Shrink(1)
 					b.label.Children(func() {
 						form.fieldLabel.declare(state, &editor.label, dialogFieldSpec{
 							ID: hitDialogLabel, Label: state.messages.FieldLabel, Placeholder: state.messages.FieldLabelPlaceholder, Height: rowHeight,
 						})
 					})
 					b.addField(hitDialogLabel, &form.fieldLabel)
-					b.colorField = ui.Slot().Grow(1)
+					b.colorField = ui.Slot().Grow(1).MinWidth(312).Shrink(0)
 					state.declareHostColorChoice(b.colorField, rowHeight)
 				})
 				b.endpoint = ui.Slot().Height(state.hostEndpointHeight())
@@ -4432,10 +4458,12 @@ func (state *State) declareHostFormBody(title string) {
 						b.transfer = state.declareHostTransferChoice()
 					})
 				}
-				protocol := b.protocol
-				protocol.Children(func() {
-					b.protocol = state.declareHostConnectionEntry()
-				})
+				if !split && b.protocol.Valid() {
+					protocol := b.protocol
+					protocol.Children(func() {
+						b.protocol = state.declareHostConnectionEntry()
+					})
+				}
 			})
 			content.DrawOver(chrome.hostFormFieldsDraw)
 		})
@@ -4464,8 +4492,20 @@ const hostFormBarWidth = float32(10)
 // hostFormBodyRect is where the dialog lays the form's body, as the dialog
 // declaration lays it out.
 func (state *State) hostFormBodyRect() gfx.Rect {
-	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), dialogViewport(), hostDialogWidth, "", state.hostFormHeight())
-	return layout.Body
+	viewport := dialogViewport()
+	split := state.hostDialogUsesSidebar(viewport)
+	width := state.hostDialogWidthFor(viewport)
+	bodyHeight := state.hostFormHeight()
+	if split {
+		bodyHeight = max(bodyHeight, hostTypeSidebarMinHeight)
+	}
+	layout := dialogContentRect(ui.Canvas(), *ui.PageTheme(), viewport, width, "", bodyHeight)
+	rect := layout.Body
+	if split {
+		rect.X += hostTypeSidebarWidth + hostTypeSidebarGap
+		rect.Width = max(rect.Width-hostTypeSidebarWidth-hostTypeSidebarGap, 0)
+	}
+	return rect
 }
 
 // hostDialogTitle is the form's title, by the mode the dialog is open in.
@@ -4486,6 +4526,11 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	form := &editor.form
 	if form.scroller.Valid() {
 		form.viewport = form.scroller.Rect()
+	}
+	if form.sidebarBox.Valid() {
+		form.sidebarViewport = form.sidebarBox.Rect()
+	} else {
+		form.sidebarViewport = gfx.Rect{}
 	}
 	if form.pageScroll != nil {
 		form.offset, form.maxOffset = form.pageScroll.Offset, form.pageScroll.Max()
@@ -4554,7 +4599,9 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	// The checkboxes and the choices are the page's controls: keep them in the form's
 	// stops, by the identity their paint reported.
 	state.rememberDialogChecks()
-	state.rememberHostControl(hitDialogConnectionType, b.protocol.Rect())
+	if b.protocol.Valid() {
+		state.rememberHostControl(hitDialogConnectionType, b.protocol.Rect())
+	}
 	if b.flow.Valid() {
 		state.rememberHostChoice(canvas, b.flow.Rect(), &editor.form.choiceIDs.flow, state.hostFlowChoiceLabel(editor.flow))
 	}
