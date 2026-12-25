@@ -3597,18 +3597,48 @@ func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.Event
 		}
 		// Review the semantic Return, but preserve the protocol packet (and
 		// the original line ending for modified Return) when writing it.
-		accepted := t.deliverLogicalInput(injectionInput{
+		input := injectionInput{
 			bytes: wire, logical: logical, typing: true,
 			encoded: win32 || event.Modifiers != 0 || !bytes.Equal(wire, logical),
 			verbatim: event.Modifiers != 0,
-		}, true)
+		}
+		if target.ID != source.ID && state.safetyOn(target) {
+			if !state.commandSafetyOneShotEligible(t) { return false }
+			state.commandSafetyToken++
+			t.approvalToken, t.approvalBytes = state.commandSafetyToken, wire
+			input.approved, input.approvalToken = true, t.approvalToken
+			defer func() { t.approvalToken, t.approvalBytes = 0, nil }()
+		}
+		accepted := t.deliverLogicalInput(input, !input.approved)
 		if accepted {
 			state.wakeTypingBehindProbe(target)
 		}
 		return accepted
 	}
-	if send(source) && state.broadcasting(source.ID) {
-		state.forEachBroadcastPeer(source.ID, func(peer *Session) { send(peer) })
+	if !state.broadcasting(source.ID) {
+		send(source)
+		return result
+	}
+	targets := []reviewedTerminalTarget{snapshotReviewedTarget(source)}
+	state.forEachBroadcastPeer(source.ID, func(peer *Session) {
+		targets = append(targets, snapshotReviewedTarget(peer))
+	})
+	resume := func() {
+		for _, target := range targets[1:] {
+			peer, ok := state.sessionByIDPointer(target.id)
+			if !ok || peer.term != target.owner || peer.term.folderToken != target.token {
+				return
+			}
+			if !send(peer) {
+				return
+			}
+		}
+	}
+	if send(source) {
+		resume()
+	} else if state.modal == modalCommandSafety && state.commandSafety.pending.owner == source.term {
+		state.commandSafety.pending.afterSend = resume
+		result.Repaint = true
 	}
 	return result
 }
@@ -3701,6 +3731,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	}
 	if state.modal == modalPasteReview {
 		return state.scrollPasteReview(event)
+	}
+	if state.modal == modalCommandSafety && state.commandSafety.pending.broadcastPaste != nil {
+		return state.commandSafety.batchPreview.Scroll(event)
 	}
 	if state.activeDocumentTabWindow() == nil {
 		if result := state.notesScroll(event); result.Handled {
