@@ -248,8 +248,11 @@ func (state *State) prefillPasswordAnswers(session *Session, passwordName string
 			return
 		}
 		if secret.Command != "" {
-			state.startDialogOTPRequest(session, secret, index, "", false, nil, "", false, 0)
-		} else if code, codeErr := secret.CodeWithError(state.options.WallNow()); codeErr == nil {
+			// Do not run a command helper merely because the dialog opened.
+			// submitPassword starts it if the user chooses to submit.
+			return
+		}
+		if code, codeErr := secret.CodeWithError(state.options.WallNow()); codeErr == nil {
 			state.passwordFields[index].Insert(code)
 		}
 	}
@@ -313,7 +316,7 @@ func (state *State) submitPassword() {
 		basePassword = answers[passwordIndex]
 		if totpName != "" {
 			if secret, found := state.savedPasswordTOTP(totpName); found && secret.Command != "" {
-				state.startDialogOTPRequest(session, secret, -1, basePassword, true, answers, totpName, usingCredential, passwordIndex)
+				state.startDialogOTPRequest(session, secret, basePassword, answers, totpName, usingCredential, passwordIndex)
 				return
 			}
 		}

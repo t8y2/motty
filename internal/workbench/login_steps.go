@@ -612,12 +612,31 @@ func (state *State) advancePendingExpectCode(s *Session, current Host, promptPen
 		if e.pendingAccount != state.totpWindows().account(s.endpoint, e.pendingSecret) {
 			return m.cancelled
 		}
+		wall := state.options.WallNow()
+		if !wall.Before(e.pendingCodeUntil) {
+			// The result was for the previous code window. Wait for the next
+			// wake, which issues a fresh request in the new window.
+			e.sendAt = state.now()
+			e.schedule(state, e.sendAt)
+			return ""
+		}
+		if until, used := state.totpWindows().used[e.pendingAccount]; used && until.After(wall) {
+			e.sendAt = state.now() + until.Sub(wall)
+			e.schedule(state, e.sendAt)
+			return ""
+		}
+		typing := time.Duration(len(result.Code)) * expectCodeInterval
+		if e.pendingCodeUntil.Sub(wall) <= typing {
+			// The code is real but there is no room to finish typing it.
+			e.sendAt = state.now() + e.pendingCodeUntil.Sub(wall)
+			e.schedule(state, e.sendAt)
+			return ""
+		}
 		id, ver := t.screen.LiveCursorStamp()
 		if id != e.pendingGitID || ver != e.pendingGitVer {
 			return m.cancelled
 		}
-		remaining := e.pendingSecret.Remaining(state.options.WallNow())
-		until := state.options.WallNow().Add(remaining)
+		until := e.pendingCodeUntil
 		state.totpWindows().used[e.pendingAccount] = until
 		if !t.sendSecret([]byte{result.Code[0]}) {
 			return m.cancelled

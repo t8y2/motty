@@ -310,6 +310,9 @@ func (session *Session) recordOTPSent() {
 // connection and is dropped at once, so it is neither saved nor tried again
 // after the server refuses it.
 func (state *State) autofill(session *Session) autofillResult {
+	if session.commandOTPFailed() {
+		return autofillNone
+	}
 	if session.phase == sshconn.PhasePasswordPrompt && isOTPQuestion(session.questions) {
 		return state.autofillOTP(session)
 	}
@@ -346,8 +349,7 @@ func (state *State) autofill(session *Session) autofillResult {
 	case secretPassword:
 		if totpName != "" {
 			if secret, found := state.savedPasswordTOTP(totpName); found && secret.Command != "" {
-				session.pendingCommandOTP = &pendingPromptOTP{request: secret.RequestAsync(state.options.WallNow()), secret: secret, password: value, started: state.now()}
-				state.scheduleWake(time.Millisecond)
+				state.startPendingPromptOTP(session, secret, value)
 				return autofillPending
 			}
 		}
@@ -876,8 +878,7 @@ func (state *State) autofillOTP(session *Session) autofillResult {
 		return autofillNone
 	}
 	if secret.Command != "" {
-		session.pendingCommandOTP = &pendingPromptOTP{request: secret.RequestAsync(state.options.WallNow()), secret: secret, started: state.now()}
-		state.scheduleWake(time.Millisecond)
+		state.startPendingPromptOTP(session, secret, "")
 		return autofillPending
 	}
 	code, err := secret.CodeWithError(state.options.WallNow())

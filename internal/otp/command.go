@@ -1,7 +1,6 @@
 package otp
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -39,7 +38,6 @@ var commandCache = struct {
 	sync.Mutex
 	entries map[string]Result
 	pending map[string]*commandPending
-	changed chan struct{}
 }{
 	entries: map[string]Result{},
 	pending: map[string]*commandPending{},
@@ -59,7 +57,18 @@ var commandNotify atomic.Value // func() callback; nil when no workbench is atta
 
 // SetCommandNotify registers a nonblocking wake callback for completed helpers.
 func SetCommandNotify(notify func()) {
+	if notify == nil {
+		var none func()
+		notify = none
+	}
 	commandNotify.Store(notify)
+}
+
+// SetCommandTimeoutForTest shortens the helper timeout for a workbench
+// integration test and returns a function that restores the previous value.
+func SetCommandTimeoutForTest(timeout time.Duration) func() {
+	old := commandTimeoutValue.Swap(int64(timeout))
+	return func() { commandTimeoutValue.Store(old) }
 }
 
 func commandDuration() time.Duration {
@@ -145,33 +154,18 @@ func (secret Secret) TryResult(now time.Time) (*Result, <-chan Result) {
 	}
 }
 
+// commandCode is the bounded synchronous form for callers that already run on
+// a background worker (MCP and host key deployment). Window-thread prompt code
+// uses RequestAsync and polls from Wake instead of waiting here.
 func commandCode(secret Secret, now time.Time) (string, error) {
-	// Synchronous callers (MCP, host tests and compatibility entry points)
-	// wait for the same async request; UI prompt paths use requestCommand
-	// directly and poll from Wake instead of blocking.
 	result := <-secret.RequestAsync(now)
 	return result.Code, result.Err
 }
 
-// CodeAsync starts any OTP source without blocking the calling thread.
 // WaitCode is the synchronous form for callers that have no UI event loop.
 func (secret Secret) WaitCode(now time.Time) (string, error) {
 	result := <-secret.RequestAsync(now)
 	return result.Code, result.Err
-}
-
-// pollCommand returns a completed response without blocking. nil means the
-// helper is still running and the caller should retry after Wake.
-func pollCommand(ch <-chan Result) (*Result, bool) {
-	select {
-	case result, ok := <-ch:
-		if !ok {
-			return nil, true
-		}
-		return &result, true
-	default:
-		return nil, false
-	}
 }
 
 // commandEnv gives helpers the same login-shell PATH as the other local CLIs
@@ -184,7 +178,3 @@ func commandEnv() []string {
 	}
 	return env
 }
-
-// context import kept for command_exec.go? command.go itself starts background
-// work through requestCommand; command_exec.go owns timeout cancellation.
-var _ = context.Background

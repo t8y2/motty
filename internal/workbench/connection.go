@@ -1296,6 +1296,8 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	session.version = 0
 	session.phase = sshconn.PhaseConnecting
 	session.answered, session.prompt, session.otpSent, session.round = 0, 0, nil, 0
+	session.pendingCommandOTP = nil
+	session.clearCommandOTPFailure()
 	session.passwordSaveChoice = passwordSaveChoice{}
 	session.exchange, session.seenExchange, session.factorAccepted = 0, 0, false
 	session.busy = true
@@ -1498,6 +1500,10 @@ func (state *State) Wake() {
 // apply reads one status into a session: its dot, its busy flag, and the next
 // lines of its story on the screen.
 func (state *State) apply(session *Session, status sshconn.Status) {
+	session.dropStalePendingPromptOTP(status)
+	if session.otpCommandFailPrompt != 0 && (session.otpCommandFailPhase != status.Phase || session.otpCommandFailPrompt != status.Prompt) {
+		session.clearCommandOTPFailure()
+	}
 	if session.autoRestore {
 		if isPromptPhase(status.Phase) && !state.canAutofill(session, status) {
 			// Restore only connects what needs no one; a question for the user

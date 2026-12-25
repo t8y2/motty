@@ -585,6 +585,10 @@ type Session struct {
 	freshOTP bool
 	// pendingCommandOTP is a background cmd: OTP request for this prompt.
 	pendingCommandOTP *pendingPromptOTP
+	// otpCommandFailPrompt/FailPhase remember this prompt's failed helper so
+	// automatic filling hands it to the manual dialog instead of requeueing it.
+	otpCommandFailPrompt uint64
+	otpCommandFailPhase  sshconn.Phase
 	// tabShare records the SSH policy of this attempt. A waiting tab points
 	// to the attempt it joined, even when the sessions slice is rearranged.
 	tabShare, waitingFor *tabShare
@@ -758,9 +762,13 @@ type Session struct {
 
 // pendingPromptOTP is a command-source request owned by one connection prompt.
 type pendingPromptOTP struct {
-	request          <-chan otp.Result
-	secret           otp.Secret
-	password         string
-	passwordAnswered bool
-	started          time.Duration
+	request   <-chan otp.Result
+	secret    otp.Secret
+	password  string
+	started   time.Duration
+	windowEnd time.Time
+	prompt    uint64
+	phase     sshconn.Phase
+	attempt   int
+	round     int
 }

@@ -317,3 +317,20 @@ func TestConcurrentCommandRequestsShareOneHelper(t *testing.T) {
 		t.Fatalf("helper ran %s times for concurrent requests, want 1", strings.TrimSpace(string(got)))
 	}
 }
+
+func TestCommandOutputIsBounded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell loop")
+	}
+	secret, err := Parse("cmd:i=0; while [ $i -lt 1000 ]; do printf '%0100d' 0; i=$((i+1)); done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := <-secret.RequestAsync(time.Unix(7000, 0))
+	if result.Err == nil || result.Code != "" {
+		t.Fatalf("oversized helper result = %+v, want a bounded-output error and no code", result)
+	}
+	if !errors.Is(result.Err, ErrCommandOutput) {
+		t.Fatalf("error = %v, want ErrCommandOutput", result.Err)
+	}
+}

@@ -6,7 +6,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/text"
@@ -175,35 +174,6 @@ func (state *State) savedPasswordTOTP(name string) (otp.Secret, bool) {
 }
 
 func (state *State) passwordWithTOTP(password, name string) (string, bool) {
-	value, ok := state.passwordWithTOTPNow(password, name)
-	return value, ok
-}
-
-// passwordWithTOTPPending defers command sources instead of blocking the UI.
-func (state *State) passwordWithTOTPPending(password, name string, session *Session) (string, bool) {
-	if name == "" {
-		return password, true
-	}
-	secret, ok := state.savedPasswordTOTP(name)
-	if !ok {
-		return "", false
-	}
-	if secret.Command != "" {
-		if session == nil {
-			return "", false
-		}
-		session.pendingCommandOTP = &pendingPromptOTP{request: secret.RequestAsync(state.options.WallNow()), secret: secret, password: password, started: state.now()}
-		state.scheduleWake(time.Millisecond)
-		return "", false
-	}
-	code, err := secret.CodeWithError(state.options.WallNow())
-	if err != nil {
-		return "", false
-	}
-	return password + code, true
-}
-
-func (state *State) passwordWithTOTPNow(password, name string) (string, bool) {
 	if name == "" {
 		return password, true
 	}

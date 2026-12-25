@@ -1,15 +1,55 @@
 package workbench
 
 import (
+	"fmt"
 	"time"
 
 	"motty/internal/otp"
 	"motty/internal/sshconn"
 )
 
-// wireOTPCommandNotify lets otp package request a Wake after background result.
-func (state *State) wireOTPCommandNotify() {
-	otp.SetCommandNotify(func() { state.postWake() })
+// startPendingPromptOTP starts a command-source lookup for one connection
+// prompt. The pending record carries the prompt identity and the code window it
+// was requested for, so a late result cannot answer another challenge.
+func (state *State) startPendingPromptOTP(session *Session, secret otp.Secret, password string) {
+	wall := state.options.WallNow()
+	session.pendingCommandOTP = &pendingPromptOTP{
+		request:   secret.RequestAsync(wall),
+		secret:    secret,
+		password:  password,
+		started:   state.now(),
+		windowEnd: wall.Add(secret.Remaining(wall)),
+		prompt:    session.prompt,
+		phase:     session.phase,
+		attempt:   session.attempt,
+		round:     session.round,
+	}
+	state.scheduleWake(time.Millisecond)
+}
+
+func (session *Session) commandOTPFailed() bool {
+	return session.otpCommandFailPrompt != 0 && session.otpCommandFailPrompt == session.prompt &&
+		session.otpCommandFailPhase == session.phase
+}
+
+func (session *Session) markCommandOTPFailure() {
+	session.otpCommandFailPrompt = session.prompt
+	session.otpCommandFailPhase = session.phase
+}
+
+func (session *Session) clearCommandOTPFailure() {
+	session.otpCommandFailPrompt = 0
+	session.otpCommandFailPhase = 0
+}
+
+// dropStalePendingPromptOTP clears a request whose prompt the connection has
+// already left. It runs on the window thread when a new status arrives.
+func (session *Session) dropStalePendingPromptOTP(status sshconn.Status) {
+	p := session.pendingCommandOTP
+	if p != nil && (p.phase != status.Phase || p.prompt != status.Prompt ||
+		p.attempt != status.Attempt || p.round != status.Round) {
+		session.pendingCommandOTP = nil
+	}
 }
 
 // pumpSessionCommandOTP completes a command-source OTP started for a prompt.
@@ -19,12 +59,28 @@ func (state *State) pumpSessionCommandOTP(session *Session) {
 	if p == nil || p.request == nil {
 		return
 	}
+	if p.phase != session.phase || p.prompt != session.prompt ||
+		p.attempt != session.attempt || p.round != session.round {
+		session.pendingCommandOTP = nil
+		return
+	}
 	select {
 	case result := <-p.request:
 		session.pendingCommandOTP = nil
-		if result.Err != nil || result.Code == "" {
+		wall := state.options.WallNow()
+		if !wall.Before(p.windowEnd) {
+			// The helper answered after the code window moved on. Starting a
+			// fresh request for the new window is safe; submitting this result
+			// is not. showNextPrompt re-runs autofill in this same wake.
+			state.scheduleWake(time.Millisecond)
 			return
 		}
+		if result.Err != nil || result.Code == "" {
+			session.markCommandOTPFailure()
+			state.status = fmt.Sprintf(state.messages.Tools.ErrOTPCheckFmt, result.Err)
+			return
+		}
+		session.clearCommandOTPFailure()
 		if session.phase == sshconn.PhasePasswordPrompt && isOTPQuestion(session.questions) {
 			session.conn.SubmitPassword(result.Code)
 			session.recordOTPSent()
@@ -39,6 +95,8 @@ func (state *State) pumpSessionCommandOTP(session *Session) {
 	default:
 		if p.started+expectTimeout < state.now() {
 			session.pendingCommandOTP = nil
+			session.markCommandOTPFailure()
+			state.status = fmt.Sprintf(state.messages.Tools.ErrOTPCheckFmt, "one-time code helper timed out")
 			return
 		}
 		state.scheduleWake(expectCodeInterval)
@@ -47,68 +105,95 @@ func (state *State) pumpSessionCommandOTP(session *Session) {
 
 type pendingDialogOTP struct {
 	request         <-chan otp.Result
-	session         *Session
-	index           int
+	sessionID       uint32
+	prompt          uint64
+	phase           sshconn.Phase
+	attempt         int
+	round           int
 	password        string
-	submit          bool
 	answers         []string
 	totpName        string
 	usingCredential bool
 	passwordIndex   int
 	started         time.Duration
+	windowEnd       time.Time
 }
 
-func (state *State) startDialogOTPRequest(session *Session, secret otp.Secret, index int, password string, submit bool, answers []string, totpName string, usingCredential bool, passwordIndex int) {
-	state.pendingDialogOTP = &pendingDialogOTP{request: secret.RequestAsync(state.options.WallNow()), session: session, index: index, password: password, submit: submit, answers: answers, totpName: totpName, usingCredential: usingCredential, passwordIndex: passwordIndex, started: state.now()}
+func (state *State) startDialogOTPRequest(session *Session, secret otp.Secret, password string, answers []string, totpName string, usingCredential bool, passwordIndex int) {
+	wall := state.options.WallNow()
+	state.pendingDialogOTP = &pendingDialogOTP{
+		request:         secret.RequestAsync(wall),
+		sessionID:       session.ID,
+		prompt:          session.prompt,
+		phase:           session.phase,
+		attempt:         session.attempt,
+		round:           session.round,
+		password:        password,
+		answers:         answers,
+		totpName:        totpName,
+		usingCredential: usingCredential,
+		passwordIndex:   passwordIndex,
+		started:         state.now(),
+		windowEnd:       wall.Add(secret.Remaining(wall)),
+	}
 	state.scheduleWake(time.Millisecond)
 }
 
-// pumpDialogOTP completes a dialog command-source OTP without blocking Wake.
+// pumpDialogOTP completes a command-source OTP from the password dialog. It
+// re-resolves the session by ID and rechecks the prompt before answering.
 func (state *State) pumpDialogOTP() {
 	p := state.pendingDialogOTP
 	if p == nil || p.request == nil {
 		return
 	}
+	fail := func(reason any) {
+		state.pendingDialogOTP = nil
+		state.passwordError = fmt.Sprintf(state.messages.Tools.ErrOTPCheckFmt, reason)
+	}
 	select {
 	case result := <-p.request:
 		state.pendingDialogOTP = nil
 		if result.Err != nil || result.Code == "" {
+			fail(result.Err)
 			return
 		}
-		if !p.submit {
-			if state.modal == modalPassword && state.modalSession == p.session.ID && p.index >= 0 && p.index < len(state.passwordFields) {
-				state.passwordFields[p.index].Insert(result.Code)
-			}
+		if !state.options.WallNow().Before(p.windowEnd) {
+			fail("one-time code expired; submit again")
 			return
 		}
-		if p.session == nil || p.session.conn == nil || p.passwordIndex < 0 || p.passwordIndex >= len(p.answers) {
+		if state.modal != modalPassword || state.modalSession != p.sessionID {
 			return
 		}
-		password := p.password + result.Code
-		p.answers[p.passwordIndex] = password
-		p.session.conn.SubmitAnswers(p.answers)
-		if p.passwordIndex >= 0 && p.passwordIndex < len(p.answers) {
-			p.session.passwordSaveChoice = passwordSaveChoice{
-				endpoint: p.session.endpoint, role: p.session.role, attempt: p.session.attempt, exchange: p.session.exchange,
-				set: state.secrets.canSave && !p.usingCredential, save: state.secrets.save,
-				password: false,
-			}
-			if p.usingCredential {
-				state.stageCredentialBinding(p.session, state.passwordBindableHostID(p.session), state.passwordCredential)
-			} else {
-				state.stageSecret(p.session, state.passwordName(p.session), p.password)
-			}
-			if _, redirected := rdpRedirectAccount(p.session.host, p.session.endpoint); !redirected {
-				p.session.typedPendingName, p.session.typedPendingValue = state.passwordName(p.session), p.password
-			}
+		session, ok := state.sessionByIDPointer(p.sessionID)
+		if !ok || session.phase != p.phase || session.prompt != p.prompt ||
+			session.attempt != p.attempt || session.round != p.round || session.conn == nil {
+			return
+		}
+		if p.passwordIndex < 0 || p.passwordIndex >= len(p.answers) {
+			return
+		}
+		p.answers[p.passwordIndex] = p.password + result.Code
+		session.conn.SubmitAnswers(p.answers)
+		session.passwordSaveChoice = passwordSaveChoice{
+			endpoint: session.endpoint, role: session.role, attempt: session.attempt, exchange: session.exchange,
+			set: state.secrets.canSave && !p.usingCredential, save: state.secrets.save,
+			password: false,
+		}
+		if p.usingCredential {
+			state.stageCredentialBinding(session, state.passwordBindableHostID(session), state.passwordCredential)
+		} else {
+			state.stageSecret(session, state.passwordName(session), p.password)
+		}
+		if _, redirected := rdpRedirectAccount(session.host, session.endpoint); !redirected {
+			session.typedPendingName, session.typedPendingValue = state.passwordName(session), p.password
 		}
 		if p.totpName != "" || isCombinedOTPQuestion(state.passwordQuestions) {
-			p.session.recordOTPSent()
+			session.recordOTPSent()
 		}
-		state.answered(p.session)
+		state.answered(session)
 	default:
 		if p.started+expectTimeout < state.now() {
-			state.pendingDialogOTP = nil
+			fail("one-time code helper timed out")
 			return
 		}
 		state.scheduleWake(expectCodeInterval)

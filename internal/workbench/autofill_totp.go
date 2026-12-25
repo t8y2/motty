@@ -50,15 +50,16 @@ func (w *totpWindows) account(endpoint sshconn.Endpoint, secret otp.Secret) totp
 }
 
 type pendingOTPCommand struct {
-	request  <-chan otp.Result
-	password string
-	ruleID   string
-	session  uint32
-	secret   otp.Secret
-	account  totpAccount
-	shell    Shell
-	row, ver uint64
-	started  time.Duration
+	request   <-chan otp.Result
+	password  string
+	ruleID    string
+	session   uint32
+	secret    otp.Secret
+	account   totpAccount
+	shell     Shell
+	row, ver  uint64
+	started   time.Duration
+	windowEnd time.Time
 }
 
 type totpWait struct {
@@ -117,8 +118,14 @@ func (state *State) startAutofillOTPCommand(session *Session, rule *autofill.Rul
 	t := session.term
 	t.cancelTOTPWait()
 	row, version := t.screen.LiveCursorStamp()
-	cmd := &pendingOTPCommand{ruleID: rule.ID, session: session.ID, secret: secret, account: account, shell: t.shell, row: row, ver: version, started: state.now()}
-	cmd.request = secret.RequestAsync(state.options.WallNow())
+	wall := state.options.WallNow()
+	if until, used := state.totpWindows().used[account]; used && until.After(wall) {
+		delay := until.Sub(wall)
+		t.totpWait = &totpWait{rule: rule, shell: t.shell, account: account, row: row, version: version, due: state.now() + delay, stop: state.scheduleWake(delay)}
+		return
+	}
+	cmd := &pendingOTPCommand{ruleID: rule.ID, session: session.ID, secret: secret, account: account, shell: t.shell, row: row, ver: version, started: state.now(), windowEnd: wall.Add(secret.Remaining(wall))}
+	cmd.request = secret.RequestAsync(wall)
 	t.totpWait = &totpWait{rule: rule, command: cmd, shell: t.shell, account: account, row: row, version: version, due: state.now(), stop: state.scheduleWake(time.Millisecond)}
 }
 
@@ -232,6 +239,12 @@ func (state *State) advanceAutofillOTPCommand(session *Session, wait *totpWait) 
 	select {
 	case result := <-cmd.request:
 		t.cancelTOTPWait()
+		wall := state.options.WallNow()
+		if !wall.Before(cmd.windowEnd) {
+			// A result from the previous window must not be typed now.
+			state.sendTOTP(session, wait.rule, cmd.secret)
+			return
+		}
 		if result.Err != nil || result.Code == "" {
 			state.status = state.messages.Autofill.StatusTOTPCanceled
 			return
@@ -242,6 +255,11 @@ func (state *State) advanceAutofillOTPCommand(session *Session, wait *totpWait) 
 			state.status = state.messages.Autofill.StatusTOTPCanceled
 			return
 		}
+		if until, used := state.totpWindows().used[cmd.account]; used && until.After(wall) {
+			state.sendTOTP(session, wait.rule, cmd.secret)
+			return
+		}
+		state.totpWindows().used[cmd.account] = cmd.windowEnd
 		if !state.writeAutofill(session, rule, result.Code) {
 			state.status = state.messages.Autofill.StatusTOTPCanceled
 		}
