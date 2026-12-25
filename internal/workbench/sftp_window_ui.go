@@ -122,6 +122,13 @@ type sftpWindowScratch struct {
 	buttonCount    int
 }
 
+func (s *sftpWindowScratch) recordButton(box ui.Box, id gfx.ID) {
+	if s.buttonCount < len(s.buttons) {
+		s.buttons[s.buttonCount] = sftpIconButton{box: box, id: id}
+		s.buttonCount++
+	}
+}
+
 func (s *sftpWindowScratch) columnsResizable() bool {
 	return !s.compactColumns && s.columns.resizeAvailable()
 }
@@ -637,8 +644,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 	}
 	s.scrollX = snapSFTPScroll(min(max(folder.scrollX, 0), maxScrollX))
 	icon := func(id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) {
-		s.buttons[s.buttonCount] = sftpIconButton{box: w.owner.declareIconButton(id, glyph, hint, disabled, style).Size(sftpButton, sftpButton), id: id}
-		s.buttonCount++
+		s.recordButton(w.owner.declareIconButton(id, glyph, hint, disabled, style).Size(sftpButton, sftpButton), id)
 	}
 	controlBg := w.owner.sftpPaneControlBg()
 	listBg := w.owner.sftpPaneListBg()
@@ -662,8 +668,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 					containerDisabled := !tab.connected() || tab.pendingConnect
 					anchor := w.owner.declareIconButton(sftpPaneContainer[side], iconDocker, m.SFTPWindow.ContainerFiles, containerDisabled, containerStyle).Size(sftpButton, sftpButton)
 					w.ui.containerAnchor[side] = anchor
-					s.buttons[s.buttonCount] = sftpIconButton{box: anchor, id: sftpPaneContainer[side]}
-					s.buttonCount++
+					s.recordButton(anchor, sftpPaneContainer[side])
 				}
 				if bounds.Width >= sftpPaneTransferWidth {
 					transferGlyph := uint8(iconSFTPUpload)
