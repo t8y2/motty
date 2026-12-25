@@ -591,7 +591,7 @@ func (h *Handler) decodeAVC420Texture(surfID uint16, surf *Surface, left, top, r
 	}
 	dec := h.h264TextureDecoders[surfID]
 	if dec == nil {
-		if len(h.h264Decoders)+len(h.h264AuxDecoders)+len(h.h264TextureDecoders) >= maxH264Decoders {
+		if h.h264DecoderCountLocked() >= maxH264Decoders {
 			if !h.h264LimitWarned {
 				h.h264LimitWarned = true
 				h.log.LogAttrs(context.Background(), slog.LevelWarn, "too many AVC surfaces, dropping H.264 picture data",
@@ -979,6 +979,12 @@ func (h *Handler) blitAVCRect(surfID uint16, surf *Surface, pix []byte, stride, 
 	h.notifyBitmap(surfID, x1, y1, x2-x1, y2-y1)
 }
 
+// h264DecoderCountLocked returns the total number of live H.264 decoders
+// (main, auxiliary, and GPU texture). The caller holds h264Mu.
+func (h *Handler) h264DecoderCountLocked() int {
+	return len(h.h264Decoders) + len(h.h264AuxDecoders) + len(h.h264TextureDecoders)
+}
+
 // dropH264Decoder closes and forgets a surface's decoders. The caller holds
 // h264Mu.
 func (h *Handler) dropH264Decoder(surfID uint16) {
@@ -1004,7 +1010,7 @@ func (h *Handler) h264Decoder(surfID uint16) H264Decoder {
 	if h.h264Factory == nil {
 		return nil
 	}
-	if len(h.h264Decoders)+len(h.h264AuxDecoders) >= maxH264Decoders {
+	if h.h264DecoderCountLocked() >= maxH264Decoders {
 		if !h.h264LimitWarned {
 			h.h264LimitWarned = true
 			h.log.LogAttrs(context.Background(), slog.LevelWarn, "too many AVC surfaces, dropping H.264 picture data",
@@ -1043,7 +1049,7 @@ func (h *Handler) h264AuxDecoder(surfID uint16) H264Decoder {
 	if h.h264Factory == nil {
 		return nil
 	}
-	if len(h.h264Decoders)+len(h.h264AuxDecoders) >= maxH264Decoders {
+	if h.h264DecoderCountLocked() >= maxH264Decoders {
 		if !h.h264LimitWarned {
 			h.h264LimitWarned = true
 			h.log.LogAttrs(context.Background(), slog.LevelWarn, "too many AVC surfaces, dropping H.264 picture data",
