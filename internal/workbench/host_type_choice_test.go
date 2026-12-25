@@ -1,10 +1,13 @@
 package workbench
 
 import (
+	"context"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/localshell"
 )
 
 // chooseNewHostType picks a connection type on the New Host dialog's chooser
@@ -163,5 +166,27 @@ func TestHostTypeChooserArrowKeysMoveFocus(t *testing.T) {
 	result = state.Key(gfx.KeyEvent{Key: gfx.KeyUp, Modifiers: 0, Target: first})
 	if !result.Handled || !result.Focus.IsZero() {
 		t.Fatalf("up arrow at the top row: handled=%v focus=%v", result.Handled, result.Focus)
+	}
+}
+
+func TestChooseWSLHostDoesNotPanic(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("WSL choice is only offered on Windows")
+	}
+	state := newTestState(t, testOptions(t))
+	listed := make(chan struct{}, 1)
+	state.localShellMenu.discoverWSL = func(context.Context) []localshell.Choice {
+		listed <- struct{}{}
+		return nil
+	}
+	state.Click(hitAddHost)
+	state.Click(hitHostTypeChoice.At(int(connectionWSL)))
+	if state.editor.choosingType || state.editor.protocol != protocolWSL {
+		t.Fatalf("choice left choosingType=%v protocol=%v", state.editor.choosingType, state.editor.protocol)
+	}
+	select {
+	case <-listed:
+	case <-time.After(time.Second):
+		t.Fatal("choosing WSL did not start listing distributions")
 	}
 }
