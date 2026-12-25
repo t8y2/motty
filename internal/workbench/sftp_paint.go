@@ -812,6 +812,10 @@ func (state *State) sftpColumnWidths(width float32) (size, modified float32) {
 		modified, size = 108, 64
 		content = state.sftpColumnModifiedText
 	}
+	if width >= 720 {
+		// Leave room for the full timestamp beside the symbolic permissions.
+		modified = 170
+	}
 	if content > 0 {
 		modified = max(modified, content+sftpColumnNameGap)
 	}
