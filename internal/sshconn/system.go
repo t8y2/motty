@@ -91,7 +91,7 @@ func remoteSystemProbe() string {
 	return `printf 'kernel=%s\n' "$(uname -s 2>/dev/null)"; ` +
 		`for file in /etc/os-release /usr/lib/os-release; do [ -r "$file" ] && grep -E '^(ID|ID_LIKE|PRETTY_NAME)=' "$file" && break; done; ` +
 		`for marker in` + markers.String() + `; do if [ -e "$marker" ]; then printf 'marker=%s\n' "$marker"; fi; done; ` +
-		`if command -v locale >/dev/null 2>&1; then if locale -a 2>/dev/null | grep -iqE '^c\.utf-?8$'; then echo cutf8=1; else echo cutf8=0; fi; else echo cutf8=1; fi`
+		`if command -v locale >/dev/null 2>&1; then if locale -a 2>/dev/null | grep -iqE '^c\.utf-?8$'; then echo cutf8=1; else echo cutf8=0; fi; else echo cutf8=0; fi`
 }
 
 // StandardImplementation reports whether the server's identification string

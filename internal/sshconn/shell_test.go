@@ -159,9 +159,9 @@ func TestOpenShellLangLocale(t *testing.T) {
 			server.exec = func(string) (string, uint32) { return probeOutput, 0 }
 		})
 	}
-	server := newServer("SSH-2.0-OpenSSH_9.0", "kernel=Linux\ncutf8=1\n")
+	server := newServer("SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13", "kernel=Linux\ncutf8=1\n")
 
-	t.Run("omits LANG and sends LC_CTYPE=C.UTF-8 without local UTF-8 locale", func(t *testing.T) {
+	t.Run("omits LANG and sends LC_CTYPE=C.UTF-8 on Ubuntu banner without local UTF-8 locale", func(t *testing.T) {
 		t.Setenv("LC_ALL", "")
 		t.Setenv("LC_CTYPE", "")
 		t.Setenv("LANG", "")
@@ -172,34 +172,58 @@ func TestOpenShellLangLocale(t *testing.T) {
 			t.Fatalf("OpenShell sent LANG=%q without a local UTF-8 locale; want omitted so server keeps its default locale", value)
 		}
 		if got := env["LC_CTYPE"]; got != "C.UTF-8" {
-			t.Fatalf("OpenShell sent LC_CTYPE=%q without a local UTF-8 locale; want C.UTF-8", got)
+			t.Fatalf("OpenShell sent LC_CTYPE=%q on Ubuntu banner without a local UTF-8 locale; want C.UTF-8", got)
 		}
 	})
 
-	t.Run("cached cutf8=0 suppresses fallback LC_CTYPE", func(t *testing.T) {
+	t.Run("primary shell on generic banner with cutf8=0 omits fallback LC_CTYPE", func(t *testing.T) {
 		t.Setenv("LC_ALL", "")
 		t.Setenv("LC_CTYPE", "")
 		t.Setenv("LANG", "")
 		legacy := newServer("SSH-2.0-OpenSSH_7.4", "kernel=Linux\ncutf8=0\n")
-		h := connect(t, legacy)
-		h.conn.setCUTF8Support(false)
+		h := dial(t, legacy, func(config *Config) {
+			config.PrimaryShell = true
+		})
+		h.phase(PhaseHostKeyPrompt)
+		h.conn.TrustHostKey(false)
+		h.phase(PhasePasswordPrompt)
+		h.conn.SubmitPassword("secret")
+		h.phase(PhaseConnected)
 		w := openShell(t, h, 80, 24)
 		w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome") })
 		_, _, _, env, _ := fakeShellState(legacy)
+		if value, ok := env["LANG"]; ok {
+			t.Fatalf("primary shell sent LANG=%q on cutf8=0 host; want omitted", value)
+		}
+		if value, ok := env["LC_CTYPE"]; ok {
+			t.Fatalf("primary shell sent LC_CTYPE=%q on generic banner with cutf8=0; want omitted", value)
+		}
+	})
+
+	t.Run("cached cutf8=0 suppresses fallback LC_CTYPE even on Ubuntu banner", func(t *testing.T) {
+		t.Setenv("LC_ALL", "")
+		t.Setenv("LC_CTYPE", "")
+		t.Setenv("LANG", "")
+		h := connect(t, server)
+		h.conn.setCUTF8Support(false)
+		w := openShell(t, h, 80, 24)
+		w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome") })
+		_, _, _, env, _ := fakeShellState(server)
 		if value, ok := env["LC_CTYPE"]; ok {
 			t.Fatalf("OpenShell sent LC_CTYPE=%q when cached probe reported cutf8=0; want omitted", value)
 		}
 	})
 
-	t.Run("cached cutf8=1 allows fallback LC_CTYPE", func(t *testing.T) {
+	t.Run("cached cutf8=1 allows fallback LC_CTYPE on generic banner", func(t *testing.T) {
 		t.Setenv("LC_ALL", "")
 		t.Setenv("LC_CTYPE", "")
 		t.Setenv("LANG", "")
-		h := connect(t, server)
+		generic := newServer("SSH-2.0-OpenSSH_9.0", "kernel=Linux\ncutf8=1\n")
+		h := connect(t, generic)
 		h.conn.setCUTF8Support(true)
 		w := openShell(t, h, 80, 24)
 		w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome") })
-		_, _, _, env, _ := fakeShellState(server)
+		_, _, _, env, _ := fakeShellState(generic)
 		if got := env["LC_CTYPE"]; got != "C.UTF-8" {
 			t.Fatalf("OpenShell sent LC_CTYPE=%q when cached probe reported cutf8=1; want C.UTF-8", got)
 		}
@@ -215,6 +239,45 @@ func TestOpenShellLangLocale(t *testing.T) {
 		_, _, _, env, _ := fakeShellState(win)
 		if value, ok := env["LC_CTYPE"]; ok {
 			t.Fatalf("OpenShell sent LC_CTYPE=%q for Windows OpenSSH banner; want omitted", value)
+		}
+	})
+
+	t.Run("allowsFallbackCUTF8 matches cached probe and banner whitelist", func(t *testing.T) {
+		unknown := newAuxiliaryProbes()
+		confirmed := newAuxiliaryProbes()
+		confirmed.cUTF8Known, confirmed.cUTF8Supported = true, true
+		denied := newAuxiliaryProbes()
+		denied.cUTF8Known, denied.cUTF8Supported = true, false
+
+		for _, tc := range []struct {
+			name   string
+			probes *auxiliaryProbes
+			banner string
+			want   bool
+		}{
+			{"generic unprobed", unknown, "SSH-2.0-OpenSSH_7.4", false},
+			{"nil probes generic", nil, "SSH-2.0-OpenSSH_9.0", false},
+			{"ubuntu unprobed", unknown, "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13", true},
+			{"debian unprobed", unknown, "SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u2", true},
+			{"windows unprobed", unknown, "SSH-2.0-OpenSSH_for_Windows_9.5", false},
+			{"darwin unprobed", unknown, "SSH-2.0-OpenSSH_9.8 macOS", false},
+			{"freebsd unprobed", unknown, "SSH-2.0-OpenSSH_9.5 FreeBSD-20231004", false},
+			{"cached allow overrides generic", confirmed, "SSH-2.0-OpenSSH_9.0", true},
+			{"cached deny overrides ubuntu", denied, "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13", false},
+		} {
+			if got := allowsFallbackCUTF8(tc.probes, tc.banner); got != tc.want {
+				t.Fatalf("%s: allowsFallbackCUTF8() = %v, want %v", tc.name, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("remoteSystemProbe treats missing locale as cutf8=0", func(t *testing.T) {
+		probe := remoteSystemProbe()
+		if !strings.Contains(probe, "else echo cutf8=0; fi") {
+			t.Fatalf("remoteSystemProbe should emit cutf8=0 when locale is missing, got %q", probe)
+		}
+		if strings.Contains(probe, "else echo cutf8=1; fi") {
+			t.Fatalf("remoteSystemProbe must not emit cutf8=1 when locale is missing, got %q", probe)
 		}
 	})
 

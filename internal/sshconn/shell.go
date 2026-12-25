@@ -181,10 +181,11 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 	// the interactive session. When the local environment names a UTF-8 locale
 	// it is forwarded via LANG. Otherwise LANG is omitted so the server keeps
 	// its own configured locale (avoiding an uninstalled en_US.UTF-8 that makes
-	// programs such as Java drop to ASCII), and LC_CTYPE=C.UTF-8 is sent when
-	// allowed by the cached remote system probe or banner (never issuing an
-	// exec before the primary shell, per ADR 0025), unless the host explicitly
-	// configures a locale variable. A refusal is harmless.
+	// programs such as Java drop to ASCII), and LC_CTYPE=C.UTF-8 is sent only
+	// when the cached remote system probe confirmed cutf8=1 or the banner names
+	// Ubuntu/Debian (never issuing an exec before the primary shell, per
+	// ADR 0025), unless the host explicitly configures a locale variable. A
+	// refusal is harmless.
 	// COLORTERM is how a program learns this terminal draws 24-bit color:
 	// xterm-256color's terminfo still advertises 256 entries. A host that keeps
 	// its own remote charset keeps its locale too, but the charset says nothing
@@ -201,7 +202,7 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 		if !config.SkipUTF8Locale {
 			if locale := utf8Locale(); locale != "" {
 				setDefault("LANG", locale)
-			} else if !hasLocaleOverride(config.SetEnv) && conn.allowFallbackCUTF8() {
+			} else if !hasLocaleOverride(config.SetEnv) && allowsFallbackCUTF8(conn.probeState(), conn.Status().ServerVersion) {
 				setDefault("LC_CTYPE", "C.UTF-8")
 			}
 		}
@@ -299,13 +300,15 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 	return shell, nil
 }
 
-// allowFallbackCUTF8 reports whether LC_CTYPE=C.UTF-8 may be sent when no
-// local UTF-8 locale is set. It reads the verdict cached by detectRemoteSystem
-// on the transport without issuing an extra exec before the shell starts
-// (ADR 0025). Before that probe answers, banners for Windows, macOS and
-// FreeBSD (which lack C.UTF-8) suppress the fallback.
-func (conn *Conn) allowFallbackCUTF8() bool {
-	if probes := conn.probeState(); probes != nil {
+// allowsFallbackCUTF8 reports whether LC_CTYPE=C.UTF-8 may be sent when no
+// local UTF-8 locale is set. It prefers the verdict cached by
+// detectRemoteSystem on the transport without issuing an extra exec before the
+// primary shell starts (ADR 0025). When no cached verdict is available yet,
+// only banners known to ship C.UTF-8 (Ubuntu and Debian) allow the fallback,
+// so generic banners for hosts without C.UTF-8 (RHEL/CentOS 7, Amazon Linux 2,
+// macOS) keep their own LANG undisturbed.
+func allowsFallbackCUTF8(probes *auxiliaryProbes, banner string) bool {
+	if probes != nil {
 		probes.mu.Lock()
 		known, supported := probes.cUTF8Known, probes.cUTF8Supported
 		probes.mu.Unlock()
@@ -313,11 +316,11 @@ func (conn *Conn) allowFallbackCUTF8() bool {
 			return supported
 		}
 	}
-	switch classifyBanner(conn.Status().ServerVersion) {
-	case SystemWindows, SystemDarwin, SystemFreeBSD:
-		return false
-	default:
+	switch classifyBanner(banner) {
+	case SystemUbuntu, SystemDebian:
 		return true
+	default:
+		return false
 	}
 }
 
