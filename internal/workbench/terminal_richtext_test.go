@@ -303,10 +303,29 @@ func TestPromptLinesAreNotDecoratedAndResetUnclosedBlocks(t *testing.T) {
 			t.Fatalf("prompt was treated as diagram source: %q", graphic.source)
 		}
 	}
-	// An open table must not absorb a prompt line containing a pipe.
+	// A valid trailing table ends at the prompt instead of being discarded, and
+	// the prompt line containing a pipe must not be absorbed as a data row.
 	term.write([]byte("\x1b]133;A;motty=tok\x07$ \x1b]133;B;motty=tok\x07cat\r\n| A | B |\r\n|---|---|\r\n| x | y |\r\n\x1b]133;A;motty=tok\x07$ \x1b]133;B;motty=tok\x07echo a |\r\n"))
-	if len(term.rich.tables) != 0 {
-		t.Fatalf("open table survived the next prompt: %d tables", len(term.rich.tables))
+	if len(term.rich.tables) != 1 {
+		t.Fatalf("trailing table was not finalized at the prompt: %d tables", len(term.rich.tables))
+	}
+	// A wrapped output line before the prompt must not break prompt detection
+	// (logical line identity vs physical prompt row number).
+	term2 := newTerminal(20, 8)
+	term2.setRichOutput(true)
+	term2.screen.SetPromptToken("tok")
+	term2.write([]byte(strings.Repeat("w", 25) + "\r\n"))
+	term2.write([]byte("\x1b]133;A;motty=tok\x07# \x1b]133;B;motty=tok\x07echo *foo*\r\n"))
+	if len(term2.rich.lines) != 0 {
+		t.Fatalf("prompt after wrapped output was decorated: %d entries", len(term2.rich.lines))
+	}
+	term2.write([]byte("\x1b]133;A;motty=tok\x07$ \x1b]133;B;motty=tok\x07cat\r\n```\r\ncode\r\n"))
+	if len(term2.rich.collapses) == 0 {
+		t.Fatal("provisional fence was not recorded")
+	}
+	term2.write([]byte("\x1b]133;A;motty=tok\x07$ \x1b]133;B;motty=tok\x07next\r\n"))
+	if len(term2.rich.collapses) != 0 || term2.rich.scanner.InBlock() {
+		t.Fatalf("prompt after wrapped output did not reset unclosed fence: collapses=%d inBlock=%v", len(term2.rich.collapses), term2.rich.scanner.InBlock())
 	}
 }
 
@@ -393,5 +412,26 @@ func TestTableRenderedRowsMapToSourceAndCopyMarkdown(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("copy of rendered table = %q, missing %q", got, want)
 		}
+	}
+}
+
+func TestStandaloneDiagramFinalizedAtPromptBoundary(t *testing.T) {
+	_, session, _ := markdownTestSession(t)
+	term := session.term
+	term.screen.SetPromptToken("tok")
+	term.setRichOutput(true)
+	term.write([]byte("\x1b]133;A;motty=tok\x07$ \x1b]133;B;motty=tok\x07cat d.mmd\r\ngraph TD\r\n A-->B\r\n\x1b]133;A;motty=tok\x07$ \x1b]133;B;motty=tok\x07next\r\n"))
+	waitRichGraphics(t, term)
+	found := false
+	for _, id := range term.rich.order2 {
+		if graphic := term.rich.graphics[id]; graphic != nil && graphic.kind == richtext.BlockMermaid && graphic.source == "graph TD\n A-->B" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("trailing standalone diagram was not finalized: graphics=%d", len(term.rich.order2))
+	}
+	if term.rich.scanner.InBlock() {
+		t.Fatal("scanner stayed open after standalone diagram boundary")
 	}
 }

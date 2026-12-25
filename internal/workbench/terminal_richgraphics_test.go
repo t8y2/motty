@@ -510,3 +510,23 @@ func TestRichProjectionPrunesWhenBlocksScrollOut(t *testing.T) {
 		t.Fatalf("stale collapses kept: %d", len(term.rich.collapses))
 	}
 }
+
+func TestPartiallyEvictedTableDropsProjection(t *testing.T) {
+	term := newTerminalWithScrollback(30, 8, 2)
+	term.setRichOutput(true)
+	term.write([]byte("| Name | Value |\r\n| --- | --- |\r\n"))
+	for index := 0; index < 15; index++ {
+		term.write([]byte("| r" + richTwoDigits(index) + " | v |\r\n"))
+	}
+	term.write([]byte("\r\n"))
+	_, rows := term.presentedSize()
+	layout := term.liveCommandLayout(rows)
+	for _, line := range layout.lines {
+		if line.textBlock != 0 {
+			t.Fatalf("partially evicted table still projected at retained %d", line.retained)
+		}
+	}
+	if len(term.rich.tables) != 0 {
+		t.Fatalf("partially evicted table kept after close: %d", len(term.rich.tables))
+	}
+}

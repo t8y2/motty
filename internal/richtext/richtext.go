@@ -154,6 +154,24 @@ func (s *Scanner) Reset() {
 // next line needs no Markdown marker to be styled.
 func (s *Scanner) Active() bool { return s.fence || s.table || s.blockKind == BlockMath }
 
+// CloseAtBoundary finishes constructs that are valid without a closing
+// delimiter at the end of a command's output: a trailing pipe table and an
+// unfenced standalone diagram. Unclosed code fences and fenced math/Mermaid
+// blocks are left open so the caller can reject them.
+func (s *Scanner) CloseAtBoundary() []Result {
+	var results []Result
+	if s.standalone {
+		s.standalone = false
+		block := s.endBlock()
+		block.Trailing = true
+		results = append(results, Result{Block: block})
+	}
+	if s.table && s.tableBlock != 0 {
+		results = append(results, Result{Block: s.endTable()})
+	}
+	return results
+}
+
 // InBlock reports whether the scanner currently holds unfinished multi-line
 // state (a code fence, pipe table, display formula/mermaid block or an
 // unfenced standalone diagram).

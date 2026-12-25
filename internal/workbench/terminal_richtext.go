@@ -237,6 +237,22 @@ func (t *terminal) observeLineComplete(line term.LineComplete) {
 		// OSC 133 prompt lines carry Prompt; without shell integration the
 		// echoed prompt/typed command still shares the row recorded before the
 		// user's input, so neither is decorated or fed to the scanner.
+		// A pipe table or standalone diagram at the end of the command's output
+		// is valid without a following blank line; finalize those before
+		// discarding genuinely unfinished constructs.
+		for _, result := range t.rich.scanner.CloseAtBoundary() {
+			if result.Block == nil {
+				continue
+			}
+			if result.Block.Kind == richtext.BlockTable {
+				t.observeRichTable(term.LineComplete{}, result.Block, result.Back)
+			} else {
+				t.observeRichBlock(term.LineComplete{}, result.Block)
+			}
+		}
+		if !t.rich.scanner.InBlock() && !t.rich.hasOpenBlock && t.rich.openTableID == 0 {
+			t.rich.openScan = t.rich.openScan[:0]
+		}
 		t.abortRichCommand()
 		return
 	}
@@ -335,7 +351,7 @@ func (t *terminal) abortRichCommand() {
 // implies) does not stay active forever after rich blocks scroll out.
 func (t *terminal) pruneRichProjection() {
 	base, ok := t.screen.RetainedFrom()
-	if !ok || (t.rich.prunedOnce && base == t.rich.prunedBase) {
+	if !ok {
 		return
 	}
 	t.rich.prunedOnce, t.rich.prunedBase = true, base
@@ -346,8 +362,13 @@ func (t *terminal) pruneRichProjection() {
 			changed = true
 		}
 	}
-	for _, id := range t.rich.tableOrder {
-		if table := t.rich.tables[id]; table != nil && table.endLine < base {
+	for id, table := range t.rich.tables {
+		if table == nil || t.rich.openTableID == id {
+			// An open table is still receiving rows; layout skips projection
+			// while its header is evicted, and pruning waits until it closes.
+			continue
+		}
+		if table.startLine < base || table.endLine < base {
 			t.dropRichTable(id)
 		}
 	}

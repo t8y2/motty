@@ -272,7 +272,7 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 			}
 			for _, id := range t.rich.tableOrder {
 				table := t.rich.tables[id]
-				if table == nil {
+				if table == nil || table.startLine < base {
 					continue
 				}
 				from := int(table.startLine - base)
@@ -343,7 +343,8 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 						if event.textBlock != 0 {
 							table = t.rich.tables[event.textBlock]
 							if table != nil {
-								offset = table.sourceOffset(row, event.rows, span)
+								sourceRows := int(table.endLine-table.startLine) + 1
+								offset = table.sourceOffset(row, event.rows, sourceRows)
 							}
 						}
 						retained := event.from + offset

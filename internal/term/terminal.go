@@ -509,8 +509,15 @@ func (t *Terminal) emitOutputLine() {
 				}
 				if index >= 0 && index < t.bufferLineCount() {
 					info.Logical = t.logicalLineNumber(index)
-					if t.promptActive && info.Logical != 0 && info.Logical == t.promptLine {
-						info.Prompt = true
+					if t.promptActive {
+						if promptLogical, ok := t.LogicalAt(t.promptLine); ok {
+							// Compare the row's own logical identity: info.Logical
+							// is the logical sequence number, while LogicalAt
+							// returns the identity stored on the row.
+							if row := t.bufferLine(index); row != nil && row.logical != 0 && row.logical == promptLogical {
+								info.Prompt = true
+							}
+						}
 					}
 					first := index
 					for first > 0 && t.bufferLine(first-1).wrapped {
