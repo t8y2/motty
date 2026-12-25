@@ -2158,6 +2158,11 @@ func (state *State) aiModelReasoningInfo(m *store.Model) (levels []string, def s
 func (state *State) aiEffectiveReasoningEffort() string {
 	m, levels, ok := state.aiCurrentModelReasoning()
 	if !ok || len(levels) == 0 {
+		// Ollama 的思考模型默认开启思考，不发送参数并不会关闭它；强制关闭
+		// 需要显式发送接口认识的关闭档位。其余接口维持不发送任何参数。
+		if m != nil && m.ReasoningDisabled && state.aiOllamaProvider(m.ProviderID) {
+			return reasoning.LevelNone
+		}
 		return ""
 	}
 	override := state.ai.panel.reasoningEffort
@@ -2172,6 +2177,13 @@ func (state *State) aiEffectiveReasoningEffort() string {
 		return aiAutoReasoningDefault(inferred, m.ReasoningDefaultOverride)
 	}
 	return ""
+}
+
+// aiOllamaProvider reports whether a provider targets Ollama, whose models
+// think by default and need an explicit effort to turn thinking off.
+func (state *State) aiOllamaProvider(providerID string) bool {
+	provider, ok := state.aiProviderByID(providerID)
+	return ok && probe.IsOllamaProvider(provider)
 }
 
 // aiReasoningEffortLabel 返回指定档位的国际化展示名称。

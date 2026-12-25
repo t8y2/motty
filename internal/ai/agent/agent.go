@@ -5,6 +5,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -390,15 +391,38 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 		}
 		if cfg.Mode != ModeAgent {
 			// Escalation ends the run before any operations in this batch execute.
+			// A call to a tool Ask withholds asks for the same switch as
+			// request_agent_mode: ending the turn keeps the prose before the
+			// call from passing as the whole answer, and the switch card can
+			// show the command the model wanted to run.
 			var escalation *llm.ToolCall
-			for index := range calls {
-				if calls[index].Name == tools.NameRequestAgentMode {
-					escalation = &calls[index]
-					break
+			if !final && offered[tools.NameRequestAgentMode] {
+				for index := range calls {
+					call := &calls[index]
+					if call.Name == tools.NameRequestAgentMode {
+						escalation = call
+						break
+					}
+					if !askRead(call.Name) || !offered[call.Name] {
+						escalation = call
+						break
+					}
 				}
 			}
-			if escalation != nil && !final && offered[tools.NameRequestAgentMode] {
-				emit(Event{Kind: EventAgentModeRequest, Call: *escalation, Step: turn, Usage: usage, UsageIncomplete: usageIncomplete})
+			if escalation != nil {
+				call := *escalation
+				if call.Name != tools.NameRequestAgentMode {
+					args := tools.RequestAgentModeArgs{}
+					var request struct {
+						Command string `json:"command"`
+					}
+					if json.Unmarshal([]byte(call.Arguments), &request) == nil {
+						args.Command = request.Command
+					}
+					raw, _ := json.Marshal(args)
+					call = llm.ToolCall{ID: call.ID, Name: tools.NameRequestAgentMode, Arguments: string(raw)}
+				}
+				emit(Event{Kind: EventAgentModeRequest, Call: call, Step: turn, Usage: usage, UsageIncomplete: usageIncomplete})
 				return newMsgs(), nil
 			}
 			allowed := make([]llm.ToolCall, 0, len(calls))

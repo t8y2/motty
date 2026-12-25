@@ -527,15 +527,30 @@ func TestAskModeOffersOnlyTheEscalationTool(t *testing.T) {
 	b := &fakeBackend{}
 	cfg := newCfg(p, b, true)
 	cfg.Mode = ModeAsk
-	got, err := Run(context.Background(), cfg, nil, "x", nil)
+	var escalations []Event
+	got, err := Run(context.Background(), cfg, nil, "x", func(event Event) {
+		if event.Kind == EventAgentModeRequest {
+			escalations = append(escalations, event)
+		}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(p.reqs[0].Tools) != 1 || p.reqs[0].Tools[0].Name != tools.NameRequestAgentMode {
 		t.Fatalf("Ask tools = %+v", p.reqs[0].Tools)
 	}
-	if len(b.execs) != 0 || len(got) != 2 {
-		t.Fatalf("execs %v got %d", b.execs, len(got))
+	if len(b.execs) != 0 {
+		t.Fatalf("execs %v, want the withheld call not to run", b.execs)
+	}
+	if len(escalations) != 1 || escalations[0].Call.Name != tools.NameRequestAgentMode {
+		t.Fatalf("escalations = %+v", escalations)
+	}
+	args, err := tools.DecodeRequestAgentMode([]byte(escalations[0].Call.Arguments))
+	if err != nil || args.Command != "ls" {
+		t.Fatalf("escalation args = %+v, err = %v", args, err)
+	}
+	if len(got) != 1 || got[0].Role != llm.RoleUser {
+		t.Fatalf("new messages = %+v, want only the user turn", got)
 	}
 	if !strings.HasSuffix(p.reqs[0].System, askNote) {
 		t.Fatal("the Ask request must describe its one tool")
@@ -819,14 +834,34 @@ func TestEmptyTruncatedAnswerFinishesWithoutError(t *testing.T) {
 	}
 }
 
-// Ask mode offers only the escalation tool; a call to anything else cannot run,
-// and with no prose beside it the turn has nothing to show.
-func TestAskModeDroppedCallIsAnError(t *testing.T) {
-	p := &fakeProvider{turns: []turn{{events: []llm.Event{call("c1", "terminal_exec", `{"command":"uptime"}`), done(3, 0)}}}}
-	_, err := Run(context.Background(), Config{Provider: p, Model: "m", Mode: ModeAsk,
-		Gate: gate.Gate{Policy: risk.Policy{Enabled: false}}}, nil, "run uptime", nil)
-	if err == nil || !strings.Contains(err.Error(), "terminal_exec") {
+// Ask mode offers only the escalation tool; a call to anything else cannot
+// run, and asks for the Agent switch instead of leaving the prose before it
+// as a finished answer.
+func TestAskModeWithheldCallEscalates(t *testing.T) {
+	p := &fakeProvider{turns: []turn{{events: []llm.Event{text("检查一下："), call("c1", "terminal_exec", `{"command":"uptime"}`), done(3, 0)}}}}
+	var requested *Event
+	got, err := Run(context.Background(), Config{Provider: p, Model: "m", Mode: ModeAsk,
+		Gate: gate.Gate{Policy: risk.Policy{Enabled: false}}}, nil, "run uptime", func(ev Event) {
+		if ev.Kind == EventAgentModeRequest {
+			e := ev
+			requested = &e
+		}
+	})
+	if err != nil {
 		t.Fatalf("err = %v", err)
+	}
+	if requested == nil || requested.Call.Name != tools.NameRequestAgentMode {
+		t.Fatalf("escalation = %+v", requested)
+	}
+	args, err := tools.DecodeRequestAgentMode([]byte(requested.Call.Arguments))
+	if err != nil || args.Command != "uptime" {
+		t.Fatalf("escalation args = %+v, err = %v", args, err)
+	}
+	if len(got) != 1 || got[0].Role != llm.RoleUser {
+		t.Fatalf("new messages = %+v, want only the user turn", got)
+	}
+	if len(p.reqs) != 1 {
+		t.Fatalf("requests = %d, want the withheld call to end the Ask turn", len(p.reqs))
 	}
 }
 
@@ -875,16 +910,16 @@ func TestAskNoteQueryExecutesAndCannotEdit(t *testing.T) {
 					t.Fatalf("unexpected Ask tool: %s", s.Name)
 				}
 			}
-			if b.edits != 0 || escalated {
-				t.Fatal("Ask edited or escalated")
+			if b.edits != 0 {
+				t.Fatal("Ask edited")
 			}
 			if editing {
-				if err == nil {
-					t.Fatal("unoffered edit accepted")
+				if err != nil || !escalated {
+					t.Fatalf("withheld edit: err=%v escalated=%v, want the Agent switch request", err, escalated)
 				}
 				return
 			}
-			if err != nil || len(b.query.References) != 1 || len(messages) != 4 || messages[2].Role != llm.RoleTool {
+			if err != nil || escalated || len(b.query.References) != 1 || len(messages) != 4 || messages[2].Role != llm.RoleTool {
 				t.Fatalf("Ask query failed: %+v %v", messages, err)
 			}
 		})

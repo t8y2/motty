@@ -299,3 +299,44 @@ func TestOpenAIGLMThinkingWireFormat(t *testing.T) {
 		}
 	}
 }
+
+// Ollama's OpenAI-compatible endpoint reads reasoning_effort "none" as
+// think=false and enables thinking when the field is absent. Qwen3 models
+// think by default there, so the Off level must send "none" and the model
+// default (or no level) must leave the choice to the model.
+func TestOpenAIQwen3ThinkingWireFormat(t *testing.T) {
+	cases := []struct {
+		model, effort string
+		reasoning     string
+	}{
+		{"qwen3:9b", "none", "none"},
+		{"qwen3:14b", "none", "none"},
+		{"qwen3.5:9b", "none", "none"},
+		{"qwen3-coder:30b", "none", "none"},
+		{"qwen3:14b", "default", ""},
+		{"qwen3:14b", "", ""},
+	}
+	for _, c := range cases {
+		body, err := (&openAI{}).buildBody(Request{
+			Model:           c.model,
+			Messages:        []Message{{Role: RoleUser, Text: "hello"}},
+			ReasoningEffort: c.effort,
+		})
+		if err != nil {
+			t.Fatalf("%s: buildBody: %v", c.model, err)
+		}
+		var raw struct {
+			ReasoningEffort string          `json:"reasoning_effort"`
+			Thinking        json.RawMessage `json:"thinking"`
+		}
+		if err := json.Unmarshal(body, &raw); err != nil {
+			t.Fatalf("%s: unmarshal: %v", c.model, err)
+		}
+		if raw.ReasoningEffort != c.reasoning {
+			t.Errorf("%s/%s: reasoning_effort=%q, want %q (body %s)", c.model, c.effort, raw.ReasoningEffort, c.reasoning, body)
+		}
+		if len(raw.Thinking) != 0 {
+			t.Errorf("%s/%s: unexpected thinking switch %s", c.model, c.effort, raw.Thinking)
+		}
+	}
+}
