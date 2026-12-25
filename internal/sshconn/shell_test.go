@@ -149,14 +149,17 @@ func TestPtyRequestEnablesIUTF8ByDefaultAndSkipsForLegacyCharset(t *testing.T) {
 }
 
 func TestOpenShellLangLocale(t *testing.T) {
-	server := startServer(t, func(server *testServer) {
-		server.version = "SSH-2.0-OpenSSH_9.0"
-		server.password = "secret"
-		server.shell = echoShell
-		// A standard OpenSSH server answers the system probe; refusing it
-		// would mark command sessions refused and drop the env request.
-		server.exec = func(string) (string, uint32) { return "kernel=Linux\n", 0 }
-	})
+	newServer := func(version, probeOutput string) *testServer {
+		return startServer(t, func(server *testServer) {
+			server.version = version
+			server.password = "secret"
+			server.shell = echoShell
+			// A standard OpenSSH server answers the system probe; refusing it
+			// would mark command sessions refused and drop the env request.
+			server.exec = func(string) (string, uint32) { return probeOutput, 0 }
+		})
+	}
+	server := newServer("SSH-2.0-OpenSSH_9.0", "kernel=Linux\ncutf8=1\n")
 
 	t.Run("omits LANG and sends LC_CTYPE=C.UTF-8 without local UTF-8 locale", func(t *testing.T) {
 		t.Setenv("LC_ALL", "")
@@ -170,6 +173,65 @@ func TestOpenShellLangLocale(t *testing.T) {
 		}
 		if got := env["LC_CTYPE"]; got != "C.UTF-8" {
 			t.Fatalf("OpenShell sent LC_CTYPE=%q without a local UTF-8 locale; want C.UTF-8", got)
+		}
+	})
+
+	t.Run("cached cutf8=0 suppresses fallback LC_CTYPE", func(t *testing.T) {
+		t.Setenv("LC_ALL", "")
+		t.Setenv("LC_CTYPE", "")
+		t.Setenv("LANG", "")
+		legacy := newServer("SSH-2.0-OpenSSH_7.4", "kernel=Linux\ncutf8=0\n")
+		h := connect(t, legacy)
+		h.conn.setCUTF8Support(false)
+		w := openShell(t, h, 80, 24)
+		w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome") })
+		_, _, _, env, _ := fakeShellState(legacy)
+		if value, ok := env["LC_CTYPE"]; ok {
+			t.Fatalf("OpenShell sent LC_CTYPE=%q when cached probe reported cutf8=0; want omitted", value)
+		}
+	})
+
+	t.Run("cached cutf8=1 allows fallback LC_CTYPE", func(t *testing.T) {
+		t.Setenv("LC_ALL", "")
+		t.Setenv("LC_CTYPE", "")
+		t.Setenv("LANG", "")
+		h := connect(t, server)
+		h.conn.setCUTF8Support(true)
+		w := openShell(t, h, 80, 24)
+		w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome") })
+		_, _, _, env, _ := fakeShellState(server)
+		if got := env["LC_CTYPE"]; got != "C.UTF-8" {
+			t.Fatalf("OpenShell sent LC_CTYPE=%q when cached probe reported cutf8=1; want C.UTF-8", got)
+		}
+	})
+
+	t.Run("Windows banner suppresses fallback LC_CTYPE", func(t *testing.T) {
+		t.Setenv("LC_ALL", "")
+		t.Setenv("LC_CTYPE", "")
+		t.Setenv("LANG", "")
+		win := newServer("SSH-2.0-OpenSSH_for_Windows_9.5", "kernel=Windows\n")
+		w := openShell(t, connect(t, win), 80, 24)
+		w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome") })
+		_, _, _, env, _ := fakeShellState(win)
+		if value, ok := env["LC_CTYPE"]; ok {
+			t.Fatalf("OpenShell sent LC_CTYPE=%q for Windows OpenSSH banner; want omitted", value)
+		}
+	})
+
+	t.Run("parseCUTF8Probe", func(t *testing.T) {
+		for _, tc := range []struct {
+			out       string
+			supported bool
+			ok        bool
+		}{
+			{"kernel=Linux\ncutf8=1\n", true, true},
+			{"kernel=Linux\ncutf8=0\n", false, true},
+			{"kernel=Linux\n", false, false},
+		} {
+			got, ok := parseCUTF8Probe(tc.out)
+			if got != tc.supported || ok != tc.ok {
+				t.Fatalf("parseCUTF8Probe(%q) = (%v, %v), want (%v, %v)", tc.out, got, ok, tc.supported, tc.ok)
+			}
 		}
 	})
 

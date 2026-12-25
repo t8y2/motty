@@ -187,6 +187,15 @@ func relayNonce() (string, error) {
 // openRelayShell opens a shell on client and starts reading it: the terminal
 // that becomes the relay program's input and output. endpoint is what failure
 // messages name.
+func relayAllowsFallbackCUTF8(banner string) bool {
+	switch classifyBanner(banner) {
+	case SystemWindows, SystemDarwin, SystemFreeBSD:
+		return false
+	default:
+		return true
+	}
+}
+
 func (conn *Conn) openRelayShell(client *ssh.Client, endpoint Endpoint, nonce string) (*relayStart, error) {
 	session, err := client.NewSession()
 	if err != nil {
@@ -198,7 +207,7 @@ func (conn *Conn) openRelayShell(client *ssh.Client, endpoint Endpoint, nonce st
 	if !conn.config.interactiveOnly() && StandardImplementation(string(client.ServerVersion())) {
 		if locale := utf8Locale(); locale != "" {
 			_ = session.Setenv("LANG", locale)
-		} else {
+		} else if relayAllowsFallbackCUTF8(string(client.ServerVersion())) {
 			_ = session.Setenv("LC_CTYPE", "C.UTF-8")
 		}
 	}

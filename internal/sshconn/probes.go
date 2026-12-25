@@ -39,7 +39,11 @@ type auxiliaryProbes struct {
 	// later command sessions on the same transport; it does not prove file
 	// transports are refused, since a bastion may deny exec while serving SFTP.
 	refused bool
-	changed chan struct{}
+	// cUTF8Known/cUTF8Supported cache the one-time probe checking whether the
+	// remote host supports the fallback LC_CTYPE=C.UTF-8 locale.
+	cUTF8Known     bool
+	cUTF8Supported bool
+	changed        chan struct{}
 }
 
 func newAuxiliaryProbes() *auxiliaryProbes {
