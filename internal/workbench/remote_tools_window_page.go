@@ -81,7 +81,7 @@ func (w *remoteToolsWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 // bar, secondary search/filter strip, rich table, context-aware footer/batch
 // bar, and modal overlays.
 func (w *remoteToolsWindow) declareWindow() {
-	pal := w.ui.pal
+	m, pal := w.ui.messages.Tools, w.ui.pal
 	bounds := ui.PageBounds()
 	size := gfx.Size{Width: bounds.Width, Height: bounds.Height}
 	w.ui.viewport = gfx.Size{Width: size.Width, Height: size.Height}
