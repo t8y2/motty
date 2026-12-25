@@ -60,18 +60,28 @@ type agentTransferRoot struct {
 	resolved   string
 }
 
+// expandTransferRoot gives settings and the running services the same local
+// path, without changing the spelling stored in the settings database.
+func expandTransferRoot(root string) (string, error) {
+	if root == "~" || strings.HasPrefix(root, "~/") || (filepath.Separator == '\\' && strings.HasPrefix(root, `~\`)) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resolve transfer root %s: %w", root, err)
+		}
+		root = filepath.Join(home, root[1:])
+	}
+	if !filepath.IsAbs(root) {
+		return "", fmt.Errorf("transfer root must be absolute: %s", root)
+	}
+	return root, nil
+}
+
 func validateTransferRoots(roots []string) ([]agentTransferRoot, error) {
 	validated := make([]agentTransferRoot, 0, len(roots))
-	for _, root := range roots {
-		if root == "~" || strings.HasPrefix(root, "~/") || (filepath.Separator == '\\' && strings.HasPrefix(root, `~\`)) {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return nil, fmt.Errorf("resolve transfer root %s: %w", root, err)
-			}
-			root = filepath.Join(home, root[1:])
-		}
-		if !filepath.IsAbs(root) {
-			return nil, fmt.Errorf("transfer root must be absolute: %s", root)
+	for _, directory := range roots {
+		root, err := expandTransferRoot(directory)
+		if err != nil {
+			return nil, err
 		}
 		resolved, err := filepath.EvalSymlinks(root)
 		if err != nil {

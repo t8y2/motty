@@ -2512,9 +2512,9 @@ var englishAISettings = AISettingsMessages{
 	MCPTransferDirectoryUnset:  "Choose a folder to let agents upload and download files over SFTP.",
 	MCPTransferDirectoryChoose: "Choose folder",
 	TransferPathEnter:          "Enter path",
-	TransferPathDesc:           "Use an absolute path or a path under your home directory, such as ~/Downloads.",
+	TransferPathDesc:           "Enter an absolute path or use ~ for home, as in ~/Downloads.",
 	TransferPathChanged:        "The transfer directory changed while it was being edited. Try again.",
-	TransferPathDuplicate:      "This transfer directory is already in the list. Choose another path or remove the current entry.",
+	TransferPathDuplicate:      "This folder is already in the list. Choose a different folder.",
 }
 var englishTools = ToolsMessages{
 	SchemeGroup:             "Terminal colors",

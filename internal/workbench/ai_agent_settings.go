@@ -120,19 +120,26 @@ func (state *State) aiAgentClick(id gfx.ID) bool {
 // addAgentTransferRoot lets the user pick a local folder agents may transfer
 // files within. A canceled picker changes nothing.
 func (state *State) addAgentTransferRoot() {
-	roots := state.ai.agentTransferRoots
-	if len(roots) >= maxAgentTransferRoots {
+	if len(state.ai.agentTransferRoots) >= maxAgentTransferRoots {
 		return
 	}
 	directory, err := state.options.OpenDirectory(app.OpenDirectoryOptions{Title: state.messages.AISettings.AgentTransferChoose})
 	if err != nil || directory == "" {
 		return
 	}
-	directory = filepath.Clean(directory)
-	if slices.Contains(roots, directory) {
-		return
+	if !state.saveAgentTransferRoot(-1, "", directory) {
+		state.showActionWarning(state.messages.AISettings.AgentTransfer, state.ai.cfg.notice)
+		state.ai.cfg.notice = ""
 	}
-	state.putAgentTransferRoots(append(slices.Clone(roots), directory))
+}
+
+func sameAgentTransferRoot(left, right string) bool {
+	if left == right {
+		return true
+	}
+	leftPath, leftErr := expandTransferRoot(left)
+	rightPath, rightErr := expandTransferRoot(right)
+	return leftErr == nil && rightErr == nil && sameDirectoryTreeLocation(true, leftPath, rightPath)
 }
 
 func (state *State) removeAgentTransferRoot(index int) {
@@ -140,7 +147,11 @@ func (state *State) removeAgentTransferRoot(index int) {
 	if index < 0 || index >= len(roots) {
 		return
 	}
-	state.putAgentTransferRoots(slices.Delete(slices.Clone(roots), index, index+1))
+	// Older lists may grant the same directory through multiple spellings.
+	directory := roots[index]
+	state.putAgentTransferRoots(slices.DeleteFunc(slices.Clone(roots), func(root string) bool {
+		return sameAgentTransferRoot(root, directory)
+	}))
 }
 
 func (state *State) putAgentTransferRoots(roots []string) bool {
@@ -163,25 +174,33 @@ func (state *State) editAgentTransferRoot(index int) {
 		original = roots[index]
 	}
 	state.openMCPTransferRootForm(state.messages.AISettings.AgentTransfer, original, func(state *State, directory string) bool {
-		roots := slices.Clone(state.ai.agentTransferRoots)
-		if index >= len(roots) || index >= 0 && roots[index] != original || index < 0 && len(roots) >= maxAgentTransferRoots {
-			state.ai.cfg.notice = state.messages.AISettings.TransferPathChanged
+		return state.saveAgentTransferRoot(index, original, directory)
+	})
+}
+
+func (state *State) saveAgentTransferRoot(index int, original, directory string) bool {
+	roots := state.ai.agentTransferRoots
+	full := index < 0 && len(roots) >= maxAgentTransferRoots
+	changed := index >= 0 && (index >= len(roots) || roots[index] != original)
+	if full || changed {
+		state.ai.cfg.notice = state.messages.AISettings.TransferPathChanged
+		return false
+	}
+	for i, root := range roots {
+		if i != index && sameAgentTransferRoot(root, directory) {
+			state.ai.cfg.notice = state.messages.AISettings.TransferPathDuplicate
 			return false
 		}
-		if slices.Contains(roots, directory) {
-			if index >= 0 && directory != original {
-				state.ai.cfg.notice = state.messages.AISettings.TransferPathDuplicate
-				return false
-			}
-			return true
-		}
-		if index < 0 {
-			roots = append(roots, directory)
-		} else {
-			roots[index] = directory
-		}
-		return state.putAgentTransferRoots(roots)
-	})
+	}
+	if index < 0 {
+		return state.putAgentTransferRoots(append(slices.Clone(roots), directory))
+	}
+	if directory == original {
+		return true
+	}
+	updated := slices.Clone(roots)
+	updated[index] = directory
+	return state.putAgentTransferRoots(updated)
 }
 
 // applyAIAgentMode stores the stdio server's access level the choice already

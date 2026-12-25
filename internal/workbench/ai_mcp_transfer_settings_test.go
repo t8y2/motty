@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/vivaui/viva/app"
 )
 
 func requireMCPTransferSetting(t *testing.T, state *State, key, want string) {
@@ -20,6 +22,15 @@ func requireMCPTransferSetting(t *testing.T, state *State, key, want string) {
 	}
 }
 
+func transferTestDownloads(t *testing.T) string {
+	t.Helper()
+	downloads := filepath.Join(transferTestHome(t), "Downloads")
+	if err := os.Mkdir(downloads, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return downloads
+}
+
 func TestMCPTransferPathFormsPreserveHomeRelativeSettings(t *testing.T) {
 	for _, desktop := range []bool{true, false} {
 		name := "stdio"
@@ -27,6 +38,7 @@ func TestMCPTransferPathFormsPreserveHomeRelativeSettings(t *testing.T) {
 			name = "http"
 		}
 		t.Run(name, func(t *testing.T) {
+			transferTestDownloads(t)
 			_, options := newWorld(t)
 			state := newTestState(t, options)
 			state.Click(hitSettings)
@@ -45,9 +57,7 @@ func TestMCPTransferPathFormsPreserveHomeRelativeSettings(t *testing.T) {
 			if state.modal != modalForm {
 				t.Fatal("enter path did not open a form")
 			}
-			// The user's existing home directory is enough for validation; the test
-			// never creates files there or changes the process's home directory.
-			const directory = "~/."
+			const directory = "~/Downloads"
 			state.form.set(0, "  "+directory+"  ")
 			state.Click(hitFormSubmit)
 			if state.modal != modalNone {
@@ -91,16 +101,17 @@ func TestMCPTransferPathFormsPreserveHomeRelativeSettings(t *testing.T) {
 }
 
 func TestMCPAgentTransferDuplicateEditRetainsFormAndSetting(t *testing.T) {
+	downloads := transferTestDownloads(t)
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 	state.Click(hitSettings)
 	state.selectSettingsCategory(settingsMCP)
-	roots := []string{t.TempDir(), t.TempDir()}
+	roots := []string{t.TempDir(), downloads}
 	if !state.putAgentTransferRoots(roots) {
 		t.Fatal(state.ai.cfg.notice)
 	}
 	state.Click(hitAISetAgentTransferEdit[0])
-	state.form.set(0, roots[1])
+	state.form.set(0, "~/Downloads/")
 	state.Click(hitFormSubmit)
 	if state.modal != modalForm || state.form.dialogError != state.messages.AISettings.TransferPathDuplicate {
 		t.Fatalf("duplicate edit: modal=%v error=%q", state.modal, state.form.dialogError)
@@ -117,12 +128,64 @@ func TestMCPAgentTransferDuplicateEditRetainsFormAndSetting(t *testing.T) {
 	roots[0] = t.TempDir()
 	state.form.set(0, roots[0])
 	state.Click(hitFormSubmit)
-	if state.modal != modalNone || !slices.Equal(state.ai.agentTransferRoots, roots) {
-		t.Fatalf("corrected edit: modal=%v roots=%q error=%q", state.modal, state.ai.agentTransferRoots, state.form.dialogError)
+	if state.modal != modalNone || !slices.Equal(state.ai.agentTransferRoots, roots) || state.ai.cfg.notice != "" {
+		t.Fatalf("corrected edit: modal=%v roots=%q notice=%q", state.modal, state.ai.agentTransferRoots, state.ai.cfg.notice)
 	}
 	encoded, err = json.Marshal(roots)
 	if err != nil {
 		t.Fatal(err)
 	}
 	requireMCPTransferSetting(t, state, agentTransferRootsSetting, string(encoded))
+}
+
+func TestMCPAgentTransferAliasesAcrossEntryAndPicker(t *testing.T) {
+	downloads := transferTestDownloads(t)
+	options := testOptions(t)
+	options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return downloads, nil }
+	state := newTestState(t, options)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsMCP)
+	state.Click(hitAISetAgentTransferAdd)
+
+	// Changing the spelling of the row being edited must still persist it.
+	state.Click(hitAISetAgentTransferEdit[0])
+	state.form.set(0, "~/Downloads")
+	state.Click(hitFormSubmit)
+	const want = `["~/Downloads"]`
+	requireMCPTransferSetting(t, state, agentTransferRootsSetting, want)
+	state.Click(hitAISetAgentTransferAdd)
+	if len(state.fileNotices.items) != 1 || state.fileNotices.items[0].detail != state.messages.AISettings.TransferPathDuplicate {
+		t.Fatalf("duplicate picker notices = %+v", state.fileNotices.items)
+	}
+	requireMCPTransferSetting(t, state, agentTransferRootsSetting, want)
+
+	state.Click(hitAISetAgentTransferEnter)
+	duplicates := []string{"~/Downloads", "~/Downloads/", downloads}
+	link := filepath.Join(t.TempDir(), "downloads-link")
+	if err := os.Symlink(downloads, link); err == nil {
+		duplicates = append(duplicates, link)
+	}
+	for _, duplicate := range duplicates {
+		state.form.set(0, duplicate)
+		state.Click(hitFormSubmit)
+		if state.modal != modalForm || state.form.dialogError != state.messages.AISettings.TransferPathDuplicate {
+			t.Fatalf("adding %q: modal=%v error=%q", duplicate, state.modal, state.form.dialogError)
+		}
+		requireMCPTransferSetting(t, state, agentTransferRootsSetting, want)
+	}
+}
+
+func TestMCPAgentTransferRemoveRevokesSavedAliases(t *testing.T) {
+	home := transferTestHome(t)
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsMCP)
+	other := t.TempDir()
+	if !state.putAgentTransferRoots([]string{"~", other, home}) {
+		t.Fatal(state.ai.cfg.notice)
+	}
+	state.Click(hitAISetAgentTransferRemove[0])
+	if !slices.Equal(state.ai.agentTransferRoots, []string{other}) {
+		t.Fatalf("after removing the home directory, roots = %q", state.ai.agentTransferRoots)
+	}
 }

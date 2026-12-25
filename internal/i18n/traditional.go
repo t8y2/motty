@@ -2514,7 +2514,7 @@ var traditionalAISettings = AISettingsMessages{
 	TransferPathEnter:          "輸入路徑",
 	TransferPathDesc:           "請輸入絕對路徑，或輸入主目錄下的路徑，例如 ~/Downloads。",
 	TransferPathChanged:        "傳輸目錄在編輯期間發生變化，請重試。",
-	TransferPathDuplicate:      "此傳輸目錄已在清單中，請輸入其他路徑，或移除目前的項目。",
+	TransferPathDuplicate:      "此資料夾已在清單中，請選擇其他資料夾。",
 }
 var traditionalTools = ToolsMessages{
 	SchemeGroup:             "終端機配色",

@@ -25,7 +25,11 @@ func (state *State) openMCPTransferRootForm(title, value string, save func(*Stat
 				return state.aiScrub(err.Error(), "")
 			}
 			if !save(state, directory) {
-				return state.ai.cfg.notice
+				// The form owns this error. A corrected entry or cancellation
+				// must not leave it on the settings page.
+				notice := state.ai.cfg.notice
+				state.ai.cfg.notice = ""
+				return notice
 			}
 			return ""
 		},

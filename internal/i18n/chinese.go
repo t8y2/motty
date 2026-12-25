@@ -2514,7 +2514,7 @@ var chineseAISettings = AISettingsMessages{
 	TransferPathEnter:          "输入路径",
 	TransferPathDesc:           "请输入绝对路径，或输入主目录下的路径，例如 ~/Downloads。",
 	TransferPathChanged:        "传输目录在编辑期间发生变化，请重试。",
-	TransferPathDuplicate:      "此传输目录已在列表中，请输入其他路径，或移除当前条目。",
+	TransferPathDuplicate:      "此文件夹已在列表中，请选择其他文件夹。",
 }
 var chineseTools = ToolsMessages{
 	SchemeGroup:             "终端配色",
