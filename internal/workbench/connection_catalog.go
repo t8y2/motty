@@ -306,6 +306,13 @@ func (catalog *hostCatalog) identityForFingerprint(fingerprint string) (identity
 }
 
 func (catalog *hostCatalog) authenticationFor(host Host) sshconn.Authentication {
+	if host.Auth == authAutomatic && host.Identity != "" {
+		host.Auth = authPrivateKey
+		a := catalog.authenticationFor(host)
+		a.RequirePublicKey = false
+		a.Methods |= sshconn.AuthPassword
+		return a
+	}
 	if host.Auth == authAutomatic {
 		authentication := sshconn.Authentication{Methods: sshconn.AuthAll, Agent: true}
 		options := host.SSHOptions

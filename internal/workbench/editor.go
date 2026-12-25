@@ -821,7 +821,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.Auth, host.Identity = editor.auth, editor.identity
 		host.IdentitiesOnly = editor.identitiesOnly
 		host.Terminal = editor.terminal
-		if host.Auth != authPrivateKey {
+		if host.Auth != authPrivateKey && host.Auth != authAutomatic {
 			host.Identity = ""
 		}
 		host.ForwardX11 = editor.forwardX11

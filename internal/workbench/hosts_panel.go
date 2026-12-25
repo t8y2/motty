@@ -142,7 +142,7 @@ func (state *State) hostsPanelWidth(frameWidth float32) float32 {
 
 // hostsPanelVisible reports whether the window shows the panel now.
 func (state *State) hostsPanelVisible() bool {
-	return state.terminalPage() && state.windowDockPlan(state.viewport).docked(sidePanelHosts)
+	return state.catalogSidebarVisible() || state.terminalPage() && state.windowDockPlan(state.viewport).docked(sidePanelHosts)
 }
 
 func (state *State) toggleHostsPanel() {
@@ -972,7 +972,7 @@ func (state *State) hostsPanelPointer(event gfx.PointerEvent) (gfx.EventResult, 
 	if !panel.open {
 		return gfx.EventResult{}, false
 	}
-	if state.modal != modalNone || !state.terminalPage() {
+	if state.modal != modalNone || !state.hostsPanelVisible() {
 		panel.resizing = false
 		return gfx.EventResult{}, false
 	}
@@ -1038,4 +1038,8 @@ func (state *State) hostsPanelKeyPress(event gfx.KeyEvent) (gfx.EventResult, boo
 		return gfx.EventResult{}, false
 	}
 	return state.connectHostsPanelHost(host), true
+}
+
+func (state *State) catalogSidebarVisible() bool {
+	return !state.chrome.shellFullPage && state.hostsPanel.open && state.viewport.Width >= hostsPanelMinFrame
 }

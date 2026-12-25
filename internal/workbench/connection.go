@@ -953,6 +953,7 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 		session.autoFullscreen = host.Protocol == protocolRDP && host.AutoFullscreen && !session.autoRestore
 	}
 	session.restored, session.restoreNote = false, ""
+	session.retryPrompt = false
 	session.host = host
 	session.dialedProtocol, session.dialedTerminal = host.Protocol, host.Terminal
 	session.freezeDialedSSHPolicy(host)
@@ -1074,7 +1075,16 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 // borrow, if not 0, is the tab a multiplexer tab attaching again was opened
 // on: its connection is borrowed first, as it was when the tab opened.
 func (state *State) connectSSHTransport(s *Session, avoidShare bool, borrow uint32) {
-	config, valid := state.sshConfigFor(s, s.host)
+	dial := s.host
+	if r := s.retryLogin; r != nil {
+		dial.Auth = authPassword
+		dial.Credential = ""
+		dial.Identity = r.key
+		if r.key != "" {
+			dial.Auth = authPrivateKey
+		}
+	}
+	config, valid := state.sshConfigFor(s, dial)
 	s.dialedTarget = sshconn.Endpoint{Host: config.Host, Port: port22(config.Port), User: config.User}
 	s.dialedStepApproval = s.host.loginSteps.Approval
 	// Let the shell receive the login message before any probes (ADR 0025). A
@@ -1579,6 +1589,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		session.busy, session.tone = true, toneBusy
 	case sshconn.PhaseConnected:
 		session.tone = toneOK
+		state.finishSSHRetry(session)
 		session.filledSecret = ""
 		session.inheritedPasswordName, session.inheritedPassword = "", ""
 		if session.typedPendingValue != "" {
@@ -1624,6 +1635,7 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 			state.launchADBMirror(session.host)
 		}
 	case sshconn.PhaseClosed:
+		session.retryLogin = nil
 		session.closeSSHBrowser()
 		session.stopRemoteLogs()
 		session.sudoCommands, session.sudoPassword = false, ""
@@ -1645,6 +1657,8 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		}
 		state.tell(session, toldEnded, status)
 	case sshconn.PhaseFailed:
+		session.retryLogin = nil
+		session.retryPrompt = session.host.isSSH() && session.role == sshconn.EndpointTarget && !session.factorAccepted && (errors.Is(status.Err, sshconn.ErrAuthFailed) || errors.Is(status.Err, sshconn.ErrTooManyAuthAttempts))
 		session.closeSSHBrowser()
 		session.stopRemoteLogs()
 		session.sudoCommands, session.sudoPassword = false, ""
@@ -2055,6 +2069,12 @@ func (state *State) showNextPrompt() {
 		state.openVaultUnlock(nil, nil)
 		return
 	}
+	for i := range state.sessions {
+		if state.sessions[i].retryPrompt {
+			state.offerSSHRetry(&state.sessions[i])
+			return
+		}
+	}
 	for session := range state.connectionSessions() {
 		key := promptKey(session.phase, session.prompt)
 		if session.conn == nil || key == 0 || key == session.answered {
@@ -2063,7 +2083,14 @@ func (state *State) showNextPrompt() {
 		if session.phase == sshconn.PhasePasswordPrompt {
 			// The questions are part of the prompt, not of its key: lay out a
 			// field per question before autofill can answer a single one.
+			savedAttempt := session.filledSecret != "" || session.retryLogin != nil
 			state.preparePassword(session)
+			if savedAttempt && session.host.isSSH() && session.role == sshconn.EndpointTarget && session.attempt > 1 && !session.factorAccepted && session.round <= 1 && isPasswordQuestion(session.questions, false) {
+				if tab, ok := state.sessionByIDPointer(session.ID); ok && tab == session {
+					state.offerSSHRetry(session)
+					return
+				}
+			}
 		}
 		if state.autofill(session) == autofillSent {
 			continue

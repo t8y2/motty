@@ -1054,6 +1054,16 @@ func (state *State) declareShell() {
 		}
 		ui.Row().Grow(1).Shrink(1).MarginSides(0, 0, state.toolbarDockBottomReserve(false), 0).Children(func() {
 			ui.Slot().Width(state.toolbarDockSideReserveFor(true, false)).Shrink(0)
+			if state.catalogSidebarVisible() {
+				panel := state.hostsPanelFns()
+				if panel.stale {
+					state.rebuildHostsPanelRows()
+				}
+				ui.Column().Width(state.hostsPanelWidth(state.viewport.Width)).Shrink(0).Clip().Background(pal.workspace).Children(func() {
+					ui.Text(state.messages.NavHosts).FontSize(metrics.FontSizeM).Color(pal.text)
+					state.declareHostsPanelBody(panel)
+				})
+			}
 			cardLeft := float32(0)
 			if state.navigationRailShown() {
 				state.declareNavigation()
@@ -1282,10 +1292,10 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 		// The terminal-only window has no hosts page or pinned SFTP workspace.
 		if !state.terminalOnly {
 			if state.pinnedSFTPTabVisible() {
-				state.barButton(probe, hitHome, iconHome, m.NavHosts).MarginSides(0, barGap, 0, 0)
+				state.barButton(probe, hitHome, iconDirectoryTree, m.NavHosts).MarginSides(0, barGap, 0, 0)
 				state.declarePinnedSFTPTab(bar, probe)
 			} else {
-				state.barButton(probe, hitHome, iconHome, m.NavHosts).MarginSides(0, barGap+2, 0, 0)
+				state.barButton(probe, hitHome, iconDirectoryTree, m.NavHosts).MarginSides(0, barGap+2, 0, 0)
 			}
 		}
 		state.declareElevatedBadge()
