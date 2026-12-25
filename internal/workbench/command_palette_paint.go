@@ -54,7 +54,6 @@ func (state *State) declareCommandPalette() {
 		palette.listOver = state.paintCommandPaletteListOver
 		palette.chromeOver = state.paintCommandPaletteChrome
 	}
-	height := state.commandPaletteHeight()
 	// The dialog's own rhythm says where its title row sits and how wide its
 	// body is: the same padding, gaps and title height components.Dialog uses,
 	// so the sort switch keeps the place it had when the palette opened the
@@ -68,80 +67,36 @@ func (state *State) declareCommandPalette() {
 	palette.sortTop = -(headerHeight + 4*metricsNow.GapItem)
 	palette.sortHeight = metricsNow.ControlHeight
 	// The palette paints on its own band above the terminal's native view and
-	// the page behind it, but unlike ui.Dialog its scrim covers only the area
-	// outside the card: a scrim painted beneath a translucent card would compound
-	// its alpha and prevent the palette matching the main window transparency.
-	ui.PopupLayer(dialogLayer)
-	pageBounds := ui.PageBounds()
-	theme := state.Theme()
-	layout := components.BeginDialog(ui.Canvas(), theme, pageBounds, components.DialogOptions{
-		ContentSize: gfx.Size{Width: contentWidth}, FitBody: true,
-	}).Layout("")
-	cardRect := gfx.Rect{X: layout.Content.X, Y: layout.Content.Y, Width: contentWidth, Height: height}
-	scrim := gfx.Color{Alpha: 0.5}
-	if theme.Background.Red >= 0.5 {
-		scrim.Alpha = 0.4
-	}
-	hitScrim := func(r gfx.Rect) {
-		if r.Width <= 0 || r.Height <= 0 {
-			return
+	// the page behind it. Its scrim covers only the area outside the card and
+	// lower grounds leave the card's cutout unpainted, so the card's own
+	// theme.Popover fill sets the palette's transparency by itself.
+	layout := state.commandPaletteDialogLayout(ui.Canvas(), ui.PageBounds())
+	titleWidth := layout.Header.Width
+	if palette.connect && !palette.switching() {
+		if sortTitleW := headerTextWidth(layout.Header.Width, palette.sortLeft); sortTitleW > 0 {
+			titleWidth = sortTitleW
 		}
-		ui.Column().Absolute().Left(r.X).Top(r.Y).Width(r.Width).Height(r.Height).
-			Background(scrim).HitWith(hitCommandPaletteDismiss, "Dismiss dialog", gfx.HitOptions{
-			Role: gfx.RoleButton, Disabled: false, SkipFocus: true, Backdrop: true,
-		})
 	}
-	overlay := ui.Overlay(ui.OverlaySpec{Band: ui.Band(dialogLayer), Bounds: pageBounds})
-	overlay.Children(func() {
-		x1, y1 := cardRect.X, cardRect.Y
-		x2, y2 := cardRect.X+cardRect.Width, cardRect.Y+cardRect.Height
-		hitScrim(gfx.Rect{X: 0, Y: 0, Width: pageBounds.Width, Height: max(y1, 0)})
-		hitScrim(gfx.Rect{X: 0, Y: y2, Width: pageBounds.Width, Height: max(pageBounds.Height-y2, 0)})
-		hitScrim(gfx.Rect{X: 0, Y: y1, Width: max(x1, 0), Height: max(y2-y1, 0)})
-		hitScrim(gfx.Rect{X: x2, Y: y1, Width: max(pageBounds.Width-x2, 0), Height: max(y2-y1, 0)})
-
-		cardBg := state.interfaceGroundPassthrough(theme.Popover)
-		card := ui.Column().Absolute().Left(cardRect.X).Top(cardRect.Y).Width(cardRect.Width).Height(cardRect.Height).
-			Pad(padding).Radius(metricsNow.RadiusSurface).Background(cardBg).Border(1, theme.Border)
-		card.Draw(func(d *ui.DrawContext) {
-			d.Canvas.Block(cardRect)
-			d.Canvas.PushFocusScope(dialogScope)
+	state.declareGlassDialog(glassDialogOptions{
+		title:      title,
+		titleWidth: titleWidth,
+		layout:     layout,
+		dismissID:  hitCommandPaletteDismiss,
+		closeID:    hitCommandPaletteClose,
+		under: func(d *ui.DrawContext) {
 			if palette.focusSearch {
 				palette.focusSearch = false
 				d.Canvas.RequestFocusOnce(hitCommandPaletteSearch)
 			}
-		}).DrawOver(func(d *ui.DrawContext) {
-			// Claim the focus trap while dialogScope is still pushed.
-			d.Canvas.TrapFocus(dialogScope)
-			d.Canvas.PopFocusScope()
-		})
-		card.Children(func() {
-			headerRow := ui.Row().Height(layout.Header.Height).Shrink(0).Items(ui.Center)
-			headerRow.Children(func() {
-				ui.Text(title).FontSize(metricsNow.FontSizeM + 2).Weight(gfx.WeightMedium).
-					Color(theme.PopoverForeground).Width(max(headerTextWidth(layout.Header.Width, palette.sortLeft), 0)).Ellipsis()
-			})
-			above := layout.Body.Y - (layout.Header.Y + layout.Header.Height)
-			below := layout.Footer.Y - (layout.Body.Y + layout.Body.Height)
-			ui.Column().Grow(1).Shrink(1).MarginTop(above).MarginBottom(below).Children(palette.body)
-			ui.Row().Height(layout.Footer.Height).Shrink(0)
-			// Close control declared as a real page node at the dialog layout's close
-			// rectangle so click event passes and accessibility find it normally.
-			cardLeft, cardTop := cardRect.X+padding, cardRect.Y+padding
-			closeBox := ui.Row().Absolute().
-				Left(layout.Close.X-cardLeft).Top(layout.Close.Y-cardTop).
-				Width(layout.Close.Width).Height(layout.Close.Height).
-				Radius(radius.item).Items(ui.Center).Justify(ui.Center).
-				Background(gfx.Color{}).
-				HitWith(hitCommandPaletteClose, "Close dialog", gfx.HitOptions{Role: gfx.RoleButton})
-			closeBox.Children(func() {
-				ui.Icon(lucideIcons[iconClose]).Size(16, 16).Color(theme.MutedForeground)
-			})
-		})
+		},
+		body:   palette.body,
+		footer: nil,
+		onClose: func(id gfx.ID) {
+			if state.modal == modalCommandPalette {
+				state.dismissCommandPalette()
+			}
+		},
 	})
-	if ui.Canvas().Clicked(hitCommandPaletteClose) || ui.Canvas().Clicked(hitCommandPaletteDismiss) {
-		state.dismissCommandPalette()
-	}
 }
 
 func headerTextWidth(headerW, sortLeft float32) float32 {
@@ -149,6 +104,13 @@ func headerTextWidth(headerW, sortLeft float32) float32 {
 		return sortLeft - 8
 	}
 	return headerW - 32
+}
+
+func (state *State) commandPaletteDialogLayout(canvas *gfx.Canvas, viewport gfx.Rect) components.DialogLayout {
+	contentWidth := max(min(float32(commandPaletteWidth), viewport.Width-32), 0)
+	return components.BeginDialog(canvas, state.Theme(), gfx.Rect{Width: viewport.Width, Height: viewport.Height}, components.DialogOptions{
+		ContentSize: gfx.Size{Width: contentWidth, Height: state.commandPaletteHeight()},
+	}).Layout("")
 }
 
 // commandPaletteTexts is the dialog's title and the search field's label and

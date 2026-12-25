@@ -561,7 +561,11 @@ func shellCornerPocket(builder *gfx.PathBuilder, rad, ox, oy, ux, uy float32) {
 func (state *State) paintShellGroundGaps(canvas *gfx.Canvas, size gfx.Size) {
 	ground := state.windowFrameColor()
 	for _, region := range state.shellGapRegions(canvas, size) {
-		canvas.Fill(region, ground)
+		if state.glassCutoutOn {
+			paintGroundOutsideGlass(canvas, region, 0, ground, state.glassCutout, state.glassCutoutRad)
+		} else {
+			canvas.Fill(region, ground)
+		}
 	}
 	cards := state.shellRoundedCards(size)
 	if len(cards) == 0 {

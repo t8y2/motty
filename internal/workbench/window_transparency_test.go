@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"math"
 	"sort"
 	"testing"
 
@@ -1033,50 +1034,207 @@ func rectStackAlphaAt(rects []gfx.Rectangle, x, y float32) float32 {
 	return alpha
 }
 
-func TestCommandPaletteAndSnippetPickerMatchMainWindowGround(t *testing.T) {
-	for _, snippet := range []bool{false, true} {
-		options := testOptions(t)
-		options.TerminalTransparency = true
-		options.DynamicWindowTransparency = true
-		state := newTestState(t, options)
-		state.windowComposited.Store(true)
-		state.chooseAppearanceMode(appearanceCustom)
-		setInterfaceTransparencyForTest(state, 60)
-		state.syncInterfaceTransparency()
-		if snippet {
-			state.openSnippetPicker()
-		} else {
-			state.openCommandPalette()
+func assertGlassCardInterior(t *testing.T, label string, canvas *gfx.Canvas, state *State, card gfx.Rect, wantAlpha float32) {
+	t.Helper()
+	rects := canvas.Rectangles()
+	theme := state.Theme()
+	// The card's own material fill must exist at layer >= dialogLayer with the
+	// scaled popover alpha: a bare Alpha=0 passthrough hole fails this check.
+	hasMaterial := false
+	for _, r := range rects {
+		b := r.Bounds
+		if r.Layer >= dialogLayer && math.Abs(float64(r.Color.Alpha-theme.Popover.Alpha)) < 0.01 &&
+			math.Abs(float64(r.Color.Red-theme.Popover.Red)) < 0.01 &&
+			b.X <= card.X+8 && b.X+b.Width >= card.X+card.Width-8 &&
+			b.Y <= card.Y+8 && b.Y+b.Height >= card.Y+card.Height-8 {
+			hasMaterial = true
+			break
 		}
-		size := gfx.Size{Width: 1400, Height: 1000}
-		var canvas gfx.Canvas
-		for range 3 {
-			canvas.Reset()
-			state.Paint(&canvas, size)
-		}
-		if state.modal != modalCommandPalette {
-			t.Fatalf("palette modal closed during paint: modal=%v", state.modal)
-		}
-		pageBounds := gfx.Rect{Width: size.Width, Height: size.Height}
-		layout := components.BeginDialog(&canvas, state.Theme(), pageBounds, components.DialogOptions{
-			ContentSize: gfx.Size{Width: commandPaletteWidth}, FitBody: true,
-		}).Layout("")
-		contentWidth := max(min(float32(commandPaletteWidth), size.Width-32), 0)
-		card := gfx.Rect{X: layout.Content.X, Y: layout.Content.Y, Width: contentWidth, Height: state.commandPaletteHeight()}
-		inner := card.Inset(gfx.All(18))
-		minAlpha := float32(2)
-		for x := inner.X; x <= inner.X+inner.Width; x += inner.Width / 8 {
-			for y := inner.Y; y <= inner.Y+inner.Height; y += inner.Height / 8 {
-				if a := rectStackAlphaAt(canvas.Rectangles(), x, y); a < minAlpha {
-					minAlpha = a
+	}
+	if !hasMaterial {
+		t.Fatalf("%s: no card material fill of alpha %.2f found on dialog layer", label, theme.Popover.Alpha)
+	}
+	// Padding strips inside the card must not be covered by scrim or another surface.
+	for _, p := range [][2]float32{
+		{card.X + card.Width/2, card.Y + 4},
+		{card.X + card.Width/2, card.Y + card.Height - 4},
+		{card.X + 4, card.Y + card.Height/2},
+	} {
+		for _, r := range rects {
+			b := r.Bounds
+			if r.Layer >= dialogLayer && r.Color.Alpha > 0 && p[0] >= b.X && p[0] <= b.X+b.Width && p[1] >= b.Y && p[1] <= b.Y+b.Height {
+				// Only the card's own fill may cover the padding strip.
+				if math.Abs(float64(r.Color.Alpha-theme.Popover.Alpha)) > 0.01 {
+					t.Fatalf("%s: overlay rect alpha=%.3f bounds=%+v covers card interior padding at (%.1f,%.1f)", label, r.Color.Alpha, b, p[0], p[1])
 				}
 			}
 		}
-		if minAlpha < 0.39 || minAlpha > 0.41 {
-			t.Fatalf("snippet=%v palette interior minimum ground alpha = %.3f, want 0.40 matching main window ground", snippet, minAlpha)
+	}
+	inner := card.Inset(gfx.All(24))
+	minAlpha := float32(2)
+	for x := inner.X; x <= inner.X+inner.Width; x += inner.Width / 12 {
+		for y := inner.Y; y <= inner.Y+inner.Height; y += inner.Height / 12 {
+			if a := rectStackAlphaAt(rects, x, y); a < minAlpha {
+				minAlpha = a
+			}
 		}
-		// Main bare ground on the settings side rail frame also measures 0.40.
-		_ = state.messages.Themes.InterfaceBackgroundTransparency
+	}
+	tol := float32(0.01)
+	if wantAlpha > 0.99 {
+		tol = 0.001
+	}
+	if minAlpha < wantAlpha-tol || minAlpha > wantAlpha+tol {
+		t.Fatalf("%s: card interior bare ground alpha = %.3f, want %.2f", label, minAlpha, wantAlpha)
+	}
+}
+
+func TestCommandPaletteAndSnippetPickerMatchMainWindowGround(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		snippet    bool
+		terminal   bool
+		transp     int
+		wantGround float32
+	}{
+		{name: "palette on settings at 60%", transp: 60, wantGround: 0.40},
+		{name: "snippet picker at 60%", snippet: true, transp: 60, wantGround: 0.40},
+		{name: "palette over terminal pane at 60%", terminal: true, transp: 60, wantGround: 0.40},
+		{name: "snippet picker over terminal pane at 60%", terminal: true, snippet: true, transp: 60, wantGround: 0.40},
+		{name: "palette opaque at 0%", transp: 0, wantGround: 1.0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := testOptions(t)
+			options.TerminalTransparency = true
+			options.DynamicWindowTransparency = true
+			state := newTestState(t, options)
+			state.windowComposited.Store(true)
+			state.chooseAppearanceMode(appearanceCustom)
+			setInterfaceTransparencyForTest(state, tc.transp)
+			state.syncInterfaceTransparency()
+			if tc.terminal {
+				state.setActiveSection(sectionTerminal)
+			}
+			if tc.snippet {
+				state.openSnippetPicker()
+			} else {
+				state.openCommandPalette()
+			}
+			size := gfx.Size{Width: 1400, Height: 1000}
+			var canvas gfx.Canvas
+			for range 3 {
+				canvas.Reset()
+				state.Paint(&canvas, size)
+			}
+			if state.modal != modalCommandPalette {
+				t.Fatalf("palette modal closed during paint: modal=%v", state.modal)
+			}
+			layout := state.commandPaletteDialogLayout(&canvas, gfx.Rect{Width: size.Width, Height: size.Height})
+			assertGlassCardInterior(t, tc.name, &canvas, state, layout.Content, tc.wantGround)
+		})
+	}
+}
+
+func TestLocalProxyGlassDialogMatchesInterfaceTransparency(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.options.TerminalTransparency = true
+	state.options.DynamicWindowTransparency = true
+	state.windowComposited.Store(true)
+	state.chooseAppearanceMode(appearanceCustom)
+	setInterfaceTransparencyForTest(state, 60)
+	state.syncInterfaceTransparency()
+	state.setActiveSection(sectionTerminal)
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		t.Fatal("live session missing")
+	}
+	state.localProxyUI.session = session.ID
+	state.localProxyUI.port.Insert("7897")
+	state.modal, state.modalSession = modalLocalProxy, session.ID
+
+	size := gfx.Size{Width: 1400, Height: 1000}
+	var canvas gfx.Canvas
+	for range 3 {
+		canvas.Reset()
+		state.Paint(&canvas, size)
+	}
+	if state.modal != modalLocalProxy {
+		t.Fatalf("local proxy modal closed during paint: modal=%v", state.modal)
+	}
+	_, _, _, _, layout := state.localProxyDialogSpec(&canvas, gfx.Rect{Width: size.Width, Height: size.Height})
+	assertGlassCardInterior(t, "local proxy at 60%", &canvas, state, layout.Content, 0.40)
+
+	// Close button closes via the synchronous event pass path.
+	clickInEventPass(t, state, size, hitLocalProxyClose)
+	if state.modal != modalNone {
+		t.Fatalf("close button left modal = %v, want modalNone", state.modal)
+	}
+
+	// Reopen and verify Escape closes the dialog.
+	state.localProxyUI.session = session.ID
+	state.modal, state.modalSession = modalLocalProxy, session.ID
+	for range 2 {
+		canvas.Reset()
+		state.Paint(&canvas, size)
+	}
+	if result, handled := state.localProxyKey(gfx.KeyEvent{Key: gfx.KeyEscape}); !handled || !result.Handled {
+		t.Fatalf("escape not handled by local proxy: %+v handled=%v", result, handled)
+	}
+	if state.modal != modalNone {
+		t.Fatalf("escape left modal = %v, want modalNone", state.modal)
+	}
+
+	// Docker sub-view is glass too, and Escape returns to the main proxy view.
+	state.localProxyUI.session = session.ID
+	state.localProxyUI.docker = true
+	state.modal, state.modalSession = modalLocalProxy, session.ID
+	for range 2 {
+		canvas.Reset()
+		state.Paint(&canvas, size)
+	}
+	_, _, _, _, dockerLayout := state.localProxyDialogSpec(&canvas, gfx.Rect{Width: size.Width, Height: size.Height})
+	assertGlassCardInterior(t, "local proxy docker view at 60%", &canvas, state, dockerLayout.Content, 0.40)
+	if _, handled := state.localProxyKey(gfx.KeyEvent{Key: gfx.KeyEscape}); !handled {
+		t.Fatal("escape in docker view not handled")
+	}
+	if state.localProxyUI.docker || state.modal != modalLocalProxy {
+		t.Fatalf("docker view escape: docker=%v modal=%v, want back on main proxy view", state.localProxyUI.docker, state.modal)
+	}
+}
+
+func TestMuxPanelMatchesInterfaceTransparencyGround(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.options.TerminalTransparency = true
+	state.options.DynamicWindowTransparency = true
+	state.windowComposited.Store(true)
+	state.chooseAppearanceMode(appearanceCustom)
+	setInterfaceTransparencyForTest(state, 60)
+	state.syncInterfaceTransparency()
+	state.toggleMuxPanel()
+	state.setActiveSection(sectionTerminal)
+	size := gfx.Size{Width: 1400, Height: 1000}
+	var canvas gfx.Canvas
+	for range 3 {
+		canvas.Reset()
+		state.Paint(&canvas, size)
+	}
+	bounds, ok := state.muxPanelBounds()
+	if !ok {
+		t.Fatal("mux panel bounds not available")
+	}
+	rects := canvas.Rectangles()
+	// Sample the lower body area (below header, tabs, search and loading notice).
+	region := gfx.Rect{X: bounds.X + 16, Y: bounds.Y + bounds.Height*0.4, Width: bounds.Width - 40, Height: bounds.Height * 0.5}
+	near, total := 0, 0
+	for x := region.X; x <= region.X+region.Width; x += 8 {
+		for y := region.Y; y <= region.Y+region.Height; y += 8 {
+			total++
+			if a := rectStackAlphaAt(rects, x, y); a >= 0.39 && a <= 0.41 {
+				near++
+			}
+		}
+	}
+	if total == 0 || float64(near)/float64(total) < 0.85 {
+		t.Fatalf("mux panel body ground at alpha 0.40 = %d/%d samples, want >=85%%", near, total)
 	}
 }
 

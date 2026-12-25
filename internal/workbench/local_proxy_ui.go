@@ -463,14 +463,11 @@ func (state *State) localProxyServerText(session *Session) string {
 // declareLocalProxyDialog declares the proxy dialog in the window page: the
 // scrolling body and its rows are page elements, and the field, phase line and
 // buttons are painted into the slots they leave.
-func (state *State) declareLocalProxyDialog() {
+func (state *State) localProxyDialogSpec(canvas *gfx.Canvas, viewport gfx.Rect) (title, description string, closeID, initialFocus gfx.ID, layout components.DialogLayout) {
 	m, theme := state.messages.LocalProxy, state.Theme()
 	session := state.localProxySession()
 	snapshot := state.localProxySnapshot(session)
-	if snapshot.RemotePort != 0 {
-		state.localProxyUI.lastRemotePort = snapshot.RemotePort
-	}
-	title, description, closeID := m.Title, state.localProxyServerText(session), hitLocalProxyClose
+	title, description, closeID = m.Title, state.localProxyServerText(session), hitLocalProxyClose
 	if state.localProxyUI.docker {
 		title, description, closeID = m.DockerTitle, m.DockerHint, hitLocalProxyDockerBack
 	}
@@ -479,7 +476,7 @@ func (state *State) declareLocalProxyDialog() {
 	if state.localProxyUI.docker {
 		width = 620
 	}
-	initialFocus := hitLocalProxyPort
+	initialFocus = hitLocalProxyPort
 	if snapshot.Phase == localProxyConnected {
 		initialFocus = hitLocalProxyEnableCopy
 	} else if snapshot.Phase == localProxyConnecting {
@@ -488,35 +485,63 @@ func (state *State) declareLocalProxyDialog() {
 	if state.localProxyUI.docker {
 		initialFocus = hitLocalProxyDockerBack
 	}
-	viewport := dialogViewport()
 	width = min(width, max(float32(360), viewport.Width-32))
 	bodyHeight := min(contentHeight, max(float32(180), viewport.Height-210))
-	height := dialogContentHeight(ui.Canvas(), theme, viewport, width, description, bodyHeight)
+	layout = dialogContentRect(canvas, theme, viewport, width, description, bodyHeight)
+	return title, description, closeID, initialFocus, layout
+}
+
+func (state *State) declareLocalProxyDialog() {
+	viewport := dialogViewport()
+	session := state.localProxySession()
+	snapshot := state.localProxySnapshot(session)
+	if snapshot.RemotePort != 0 {
+		state.localProxyUI.lastRemotePort = snapshot.RemotePort
+	}
+	title, description, closeID, initialFocus, layout := state.localProxyDialogSpec(ui.Canvas(), viewport)
 	proxy := &state.localProxyUI
-	dialog := ui.Dialog(ui.DialogSpec{
-		Title: title, Description: description, Width: width, Height: height, Layer: dialogLayer,
-		Scope: dialogScope, DismissID: hitLocalProxyDismiss, CloseID: closeID, InitialFocusID: initialFocus,
-	})
-	dialog.Body(func() {
-		area := ui.Scroll().Fill().AlwaysScrollbars().ScrollbarIDs(hitLocalProxyScroll, gfx.ID{}).ScrollbarLabels(title, "")
-		proxy.bodyScroll = area.ScrollState()
-		if proxy.topBody {
-			area.ScrollState().ScrollTo(0)
-			proxy.topBody = false
-		}
-		area.Children(func() {
-			content := ui.Column().FillWidth().PadSides(2, 4, 10, 6).Gap(8)
-			content.Children(func() {
-				if proxy.docker {
-					state.declareLocalProxyDockerBody(snapshot)
-					return
-				}
-				state.declareLocalProxyMainBody(snapshot)
+	state.declareGlassDialog(glassDialogOptions{
+		title: title, description: description, layout: layout,
+		dismissID: hitLocalProxyDismiss, closeID: closeID, escapeID: hitLocalProxyDismiss,
+		initialFocus: initialFocus,
+		body: func() {
+			area := ui.Scroll().Fill().AlwaysScrollbars().ScrollbarIDs(hitLocalProxyScroll, gfx.ID{}).ScrollbarLabels(title, "")
+			proxy.bodyScroll = area.ScrollState()
+			if proxy.topBody {
+				area.ScrollState().ScrollTo(0)
+				proxy.topBody = false
+			}
+			area.Children(func() {
+				content := ui.Column().FillWidth().PadSides(2, 4, 10, 6).Gap(8)
+				content.Children(func() {
+					if proxy.docker {
+						state.declareLocalProxyDockerBody(snapshot)
+						return
+					}
+					state.declareLocalProxyMainBody(snapshot)
+				})
 			})
-		})
-	})
-	dialog.Footer(func() {
-		state.dialogActionFooter(state.localProxyActions(snapshot)...)
+		},
+		footer: func() {
+			state.dialogActionFooter(state.localProxyActions(snapshot)...)
+		},
+		onClose: func(id gfx.ID) {
+			if id != hitLocalProxyClose && id != hitLocalProxyDismiss {
+				if state.modal == modalLocalProxy {
+					state.clickLocalProxy(id)
+				}
+				return
+			}
+			// closeModal resets localProxyUI (including its FormFieldState) and
+			// must run after this frame's layout, not mid-declaration. PointerUp
+			// and keyboard paths already close before paint via localProxyPointer
+			// and localProxyKey.
+			ui.After(func() {
+				if state.modal == modalLocalProxy {
+					state.clickLocalProxy(id)
+				}
+			})
+		},
 	})
 }
 

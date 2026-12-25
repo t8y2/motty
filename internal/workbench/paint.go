@@ -380,6 +380,12 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	chrome.shellCardRight = cardRight
 	chrome.shellCardAssistant = cardAssistant
 	chrome.shellCardBottom = cardBottom
+	state.glassCutoutOn = false
+	if state.interfaceOpacityFraction() < 1 {
+		if rect, rad, ok := state.glassModalGroundCutout(canvas, size); ok {
+			state.glassCutout, state.glassCutoutRad, state.glassCutoutOn = rect, rad, true
+		}
+	}
 	// The files panel is declared in the page and asks for its More menu as it
 	// paints, so the menu lifecycle starts before the page. The embedded file
 	// header also paints a popup: starting before workspace content keeps its
@@ -1071,7 +1077,8 @@ func (state *State) declareShell() {
 				cardLeft = sectionCardMargin
 			}
 			workspace := ui.Slot().Grow(1).MarginSides(0, chrome.shellCardRight, chrome.shellCardBottom, cardLeft+chrome.shellCardAssistant).
-				Radius(radius.surface).Border(workspaceBorder, pal.windowStroke).Background(pal.workspace)
+				Radius(radius.surface).Border(workspaceBorder, pal.windowStroke)
+			workspace = state.glassGroundBox(workspace, pal.workspace, radius.surface)
 			// The hosts page is part of this page like the panes: its header is a
 			// slot the window paints, and its Tree names, scrolls and routes its
 			// rows here rather than in a page of its own.
