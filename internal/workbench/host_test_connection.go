@@ -362,7 +362,11 @@ func (state *State) answerHostTestPassword(status sshconn.Status) {
 			return
 		}
 		if ok {
-			password, ok = state.passwordWithTOTP(password, name)
+			// Use the seed parsed above. When the form typed a seed, it must
+			// win over any saved vault secret, including a saved cmd: source.
+			var codeErr error
+			password, codeErr = appendTOTPCode(password, secret, state.options.WallNow())
+			ok = codeErr == nil
 		}
 		if !ok {
 			test.finish(hostTestReachable, m.Tools.ErrPasswordTOTPRequired)
@@ -608,4 +612,14 @@ func (state *State) paintHostTestMessage(canvas *gfx.Canvas, bounds gfx.Rect) {
 		canvas.Label(line, gfx.Rect{X: bounds.X, Y: top + float32(index)*lineHeight, Width: width, Height: lineHeight},
 			gfx.TextStyle{Size: size, Weight: gfx.WeightMedium, Color: color})
 	}
+}
+
+// appendTOTPCode appends the current code from one parsed secret. It never
+// reloads the saved vault secret, so a typed form seed is authoritative.
+func appendTOTPCode(password string, secret otp.Secret, now time.Time) (string, error) {
+	code, err := secret.CodeWithError(now)
+	if err != nil {
+		return "", err
+	}
+	return password + code, nil
 }
