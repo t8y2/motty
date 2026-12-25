@@ -4091,7 +4091,7 @@ var traditionalTools = ToolsMessages{
 	TabMoveBusy:                       "該分頁正在傳輸檔案，暫時不能移到另一個視窗。",
 	OTPSection:                        "動態驗證碼（OTP）",
 	OTPField:                          "一次性驗證碼金鑰",
-	OTPPlaceholder:                    "可選：otpauth:// 位址或 base32 金鑰",
+	OTPPlaceholder:                    "可選：otpauth:// 位址、base32 金鑰或 cmd:指令",
 	OTPSavedPlaceholder:               "已儲存。輸入新金鑰可取代",
 	OTPRemovingPlaceholder:            "儲存時將被刪除",
 	OTPRemove:                         "刪除",

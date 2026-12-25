@@ -19,6 +19,7 @@ import (
 	"motty/internal/highlight"
 	"motty/internal/i18n"
 	"motty/internal/localshell"
+	"motty/internal/otp"
 	"motty/internal/sessionlog"
 	"motty/internal/sftpclient"
 	"motty/internal/sshagent"
@@ -531,6 +532,7 @@ const (
 // Paint reads it synchronously and never starts work or allocates background
 // resources.
 type State struct {
+	pendingDialogOTP    *pendingDialogOTP
 	connectionTimings   connectionTimingsDialog
 	lockUI              appLockUI
 	cancelLockAction    context.CancelFunc
@@ -1924,6 +1926,7 @@ func New(options Options) *State {
 		state.options.Group.join(state)
 	}
 	state.removeLegacyInstalledCatalog()
+	otp.SetCommandNotify(state.postWake)
 	return state
 }
 

@@ -4092,7 +4092,7 @@ var chineseTools = ToolsMessages{
 	TabMoveBusy:                       "该标签页正在传输文件，暂时不能移到另一个窗口。",
 	OTPSection:                        "动态验证码（OTP）",
 	OTPField:                          "一次性验证码密钥",
-	OTPPlaceholder:                    "可选:otpauth:// 地址或 base32 密钥",
+	OTPPlaceholder:                    "可选：otpauth:// 地址、base32 密钥或 cmd:命令",
 	OTPSavedPlaceholder:               "已保存。输入新密钥可替换",
 	OTPRemovingPlaceholder:            "保存时将被删除",
 	OTPRemove:                         "删除",

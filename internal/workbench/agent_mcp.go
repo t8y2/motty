@@ -1190,7 +1190,11 @@ func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status s
 			if err != nil {
 				return fmt.Errorf("the saved one-time code secret for %s is unusable; replace it in Motty", who)
 			}
-			conn.SubmitPassword(parsed.Code(time.Now()))
+			code, err := parsed.CodeWithError(time.Now())
+			if err != nil {
+				return fmt.Errorf("could not get a one-time code for %s: %w", who, err)
+			}
+			conn.SubmitPassword(code)
 			*otpSent = true
 			if parsed.Kind == otp.HOTP {
 				_ = secrets.vault.Set(name, parsed.Next().String())

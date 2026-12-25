@@ -109,7 +109,7 @@ func autofillSecretName(rule *autofill.Rule) string { return "autofill:" + rule.
 func (state *State) refreshAutofillArmed() {
 	for i := range state.sessions {
 		session := &state.sessions[i]
-		if t := session.term; t != nil && t.totpWait != nil && state.currentTOTPRule(session, t.totpWait.rule) == nil {
+		if t := session.term; t != nil && t.totpWait != nil && (state.currentTOTPRule(session, t.totpWait.rule) == nil) {
 			t.cancelTOTPWait()
 			state.status = state.messages.Autofill.StatusTOTPCanceled
 		}
@@ -281,12 +281,25 @@ func (state *State) sendAutofill(session *Session, rule *autofill.Rule) {
 			var secret otp.Secret
 			secret, result = state.autofillSecret(session)
 			if result == vaultFound {
+				if secret.Command != "" {
+					if session.term == nil || session.term.ended || session.term.shell == nil {
+						state.status = m.StatusTOTPCanceled
+						return
+					}
+					account := state.totpWindows().account(session.endpoint, secret)
+					state.startAutofillOTPCommand(session, rule, secret, account)
+					return
+				}
 				if secret.Kind == otp.TOTP && rule.WaitForTOTP {
 					session.term.autofill.HoldPrompt(rule.ID)
 					state.sendTOTP(session, rule, secret)
 					return
 				}
-				value = secret.Code(state.options.WallNow())
+				var err error
+				if value, err = secret.CodeWithError(state.options.WallNow()); err != nil {
+					state.status = m.StatusTOTPCanceled
+					return
+				}
 			}
 		}
 	case autofill.SendText:

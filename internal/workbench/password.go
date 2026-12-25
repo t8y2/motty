@@ -247,7 +247,11 @@ func (state *State) prefillPasswordAnswers(session *Session, passwordName string
 			// advanced behind its back; it stays the user's to type.
 			return
 		}
-		state.passwordFields[index].Insert(secret.Code(state.options.WallNow()))
+		if secret.Command != "" {
+			state.startDialogOTPRequest(session, secret, index, "", false, nil, "", false, 0)
+		} else if code, codeErr := secret.CodeWithError(state.options.WallNow()); codeErr == nil {
+			state.passwordFields[index].Insert(code)
+		}
 	}
 }
 
@@ -307,6 +311,12 @@ func (state *State) submitPassword() {
 	basePassword := ""
 	if passwordIndex >= 0 && passwordIndex < len(answers) {
 		basePassword = answers[passwordIndex]
+		if totpName != "" {
+			if secret, found := state.savedPasswordTOTP(totpName); found && secret.Command != "" {
+				state.startDialogOTPRequest(session, secret, -1, basePassword, true, answers, totpName, usingCredential, passwordIndex)
+				return
+			}
+		}
 		password, ok := state.passwordWithTOTP(basePassword, totpName)
 		if !ok {
 			state.passwordError = state.messages.Tools.ErrPasswordTOTPRequired

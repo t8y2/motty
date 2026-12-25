@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/otp"
 	"motty/internal/sshconn"
 )
 
@@ -56,6 +57,18 @@ type hostTest struct {
 	// signature digests what the test was run against, so a result is shown only
 	// while the form still says the same thing.
 	signature [sha256.Size]byte
+	// pendingOTP is a command-source request owned by the active challenge.
+	pendingOTP *pendingHostTestOTP
+}
+
+type pendingHostTestOTP struct {
+	request        <-chan otp.Result
+	status         sshconn.Status
+	answers        []string
+	otpIndex       int
+	passwordIndex  int
+	appendPassword bool
+	started        time.Duration
 }
 
 func (test *hostTest) clear() {
@@ -197,6 +210,36 @@ func (state *State) pumpHostTest() {
 		return
 	}
 	status := test.conn.Status()
+	if test.pendingOTP != nil {
+		p := test.pendingOTP
+		select {
+		case result := <-p.request:
+			test.pendingOTP = nil
+			if result.Err != nil || result.Code == "" {
+				test.finish(hostTestReachable, m.Tools.ErrPasswordTOTPRequired)
+				return
+			}
+			if p.answers != nil {
+				if p.appendPassword {
+					test.conn.SubmitPassword(string(p.answers[0]) + result.Code)
+				} else {
+					p.answers[p.otpIndex] = result.Code
+					test.conn.SubmitAnswers(p.answers)
+				}
+			} else {
+				test.conn.SubmitPassword(result.Code)
+			}
+			state.recordHostTestOTP(p.status)
+			return
+		default:
+			if p.started+expectTimeout < state.now() {
+				test.pendingOTP = nil
+				test.finish(hostTestReachable, m.Tools.ErrPasswordTOTPRequired)
+				return
+			}
+			state.scheduleWake(expectCodeInterval)
+		}
+	}
 	if status.Version == test.version {
 		return
 	}
@@ -246,6 +289,23 @@ func (state *State) answerHostTestPassword(status sshconn.Status) {
 		return
 	}
 	if len(status.Questions) > 1 {
+		if secret, ok := state.hostTestOTPSecretParsed(status); ok && secret.Command != "" {
+			password := state.hostTestAccountPassword(status)
+			if password == "" || state.hostTestSentOTP(status) {
+				test.finish(hostTestReachable, m.HostTestNeedsInput)
+				return
+			}
+			answers := make([]string, len(status.Questions))
+			otpIndex := otpQuestionIndex(status.Questions)
+			if otpQuestionIndex(status.Questions) < 0 || passwordQuestionIndex(status.Questions) < 0 {
+				test.finish(hostTestReachable, m.HostTestNeedsInput)
+				return
+			}
+			answers[passwordQuestionIndex(status.Questions)] = password
+			test.pendingOTP = &pendingHostTestOTP{request: secret.RequestAsync(state.options.WallNow()), status: status, answers: answers, otpIndex: otpIndex, passwordIndex: passwordQuestionIndex(status.Questions), started: state.now()}
+			state.scheduleWake(time.Millisecond)
+			return
+		}
 		if answers, ok := state.hostTestFactorAnswers(status); ok {
 			test.conn.SubmitAnswers(answers)
 			return
@@ -287,15 +347,21 @@ func (state *State) answerHostTestPassword(status sshconn.Status) {
 	}
 	if name != "" {
 		var ok bool
+		var secret otp.Secret
 		switch {
 		case status.EndpointRole == sshconn.EndpointTarget && test.otpRemoved:
 			ok = false
 		case status.EndpointRole == sshconn.EndpointTarget && test.otpSeed != "":
-			if secret, parsed := parsePasswordTOTP(test.otpSeed); parsed {
-				password += secret.Code(state.options.WallNow())
-				ok = true
-			}
+			secret, ok = parsePasswordTOTP(test.otpSeed)
 		default:
+			secret, ok = state.savedPasswordTOTP(name)
+		}
+		if ok && secret.Command != "" {
+			test.pendingOTP = &pendingHostTestOTP{request: secret.RequestAsync(state.options.WallNow()), status: status, answers: []string{password}, appendPassword: true, started: state.now()}
+			state.scheduleWake(time.Millisecond)
+			return
+		}
+		if ok {
 			password, ok = state.passwordWithTOTP(password, name)
 		}
 		if !ok {
@@ -313,6 +379,11 @@ func (state *State) answerHostTestOTP(status sshconn.Status) {
 	test, m := &state.hostTest, state.messages
 	if state.hostTestSentOTP(status) {
 		test.finish(hostTestFailed, m.ConnAuthFailed)
+		return
+	}
+	if secret, ok := state.hostTestOTPSecretParsed(status); ok && secret.Command != "" {
+		test.pendingOTP = &pendingHostTestOTP{request: secret.RequestAsync(state.options.WallNow()), status: status, started: state.now()}
+		state.scheduleWake(time.Millisecond)
 		return
 	}
 	code, ok := state.hostTestOTPCode(status)
@@ -391,6 +462,14 @@ func (state *State) hostTestAccountPassword(status sshconn.Status) string {
 // form, or from the one already saved when that field was left blank. Remove
 // leaves nothing to send. A counter-based secret is left alone, because
 // spending it here would move the counter without logging in.
+func (state *State) hostTestOTPSecretParsed(status sshconn.Status) (otp.Secret, bool) {
+	raw, ok := state.hostTestOTPSecret(status)
+	if !ok {
+		return otp.Secret{}, false
+	}
+	return parsePasswordTOTP(raw)
+}
+
 func (state *State) hostTestOTPCode(status sshconn.Status) (string, bool) {
 	raw, ok := state.hostTestOTPSecret(status)
 	if !ok {
@@ -404,7 +483,11 @@ func (state *State) hostTestOTPCode(status sshconn.Status) (string, bool) {
 	if state.options.WallNow != nil {
 		now = state.options.WallNow()
 	}
-	return secret.Code(now), true
+	code, err := secret.CodeWithError(now)
+	if err != nil {
+		return "", false
+	}
+	return code, true
 }
 
 // hostTestOTPSecret is the time-based secret that can answer this prompt.

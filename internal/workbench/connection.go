@@ -1356,6 +1356,7 @@ func (state *State) Wake() {
 	state.drainAppLockResults()
 	state.pumpVaultSSHAgentRequests()
 	state.drainTriggerCommands()
+	state.pumpDialogOTP()
 	state.drainOutputLogs()
 	state.showNextTriggerAlert()
 	if state.appAccessBlocked() {
@@ -2060,12 +2061,19 @@ func (state *State) showNextPrompt() {
 		if session.conn == nil || key == 0 || key == session.answered {
 			continue
 		}
+		state.pumpSessionCommandOTP(session)
+		if session.pendingCommandOTP != nil {
+			continue
+		}
+		if session.conn == nil || key == session.answered {
+			continue
+		}
 		if session.phase == sshconn.PhasePasswordPrompt {
 			// The questions are part of the prompt, not of its key: lay out a
 			// field per question before autofill can answer a single one.
 			state.preparePassword(session)
 		}
-		if state.autofill(session) == autofillSent {
+		if result := state.autofill(session); result == autofillSent || result == autofillPending {
 			continue
 		}
 		state.modalSession = session.ID
@@ -2132,6 +2140,7 @@ func (state *State) showNextPrompt() {
 }
 
 func (state *State) closeModal() {
+	state.pendingDialogOTP = nil
 	if state.modal == modalThemeEditor {
 		state.themeEditor = themeEditorState{}
 	}
