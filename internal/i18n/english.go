@@ -2493,6 +2493,7 @@ var englishAISettings = AISettingsMessages{
 	AgentsDescription:           "The client starts an independent service and connects to authorized saved hosts. Its access level is separate from HTTP; no window is available for approvals.",
 	AgentAllowAllBody:           "On authorized SSH hosts, clients can run critical commands, change or delete files, open persistent shells and run sudo with saved login passwords without approval. This can cause data loss or expose sensitive information. Only enable this for trusted clients. Continue?",
 	AgentAllowAllWarning:        "Full access lets clients run commands, edit files, and use sudo and persistent shells on authorized hosts without approval.",
+	AgentMacUpgrade:             "If this service started with v0.5.5 or earlier, let tasks finish and collect the results after updating Motty. Then restart the stdio service once in your MCP client.",
 	AgentMode:                   "stdio permissions",
 	AgentModeDesc:               "Read only: list and read files. Commands: low risk only. Allow all on hosts: no approval.",
 	AgentModeObserve:            "Read only",
