@@ -167,6 +167,14 @@ func (r *Recorder) begin(screen Screen, now time.Duration) {
 
 // finish decides on the line the Enter key ends.
 func (r *Recorder) finish(screen Screen) (string, bool) {
+	line, ok := r.submissionLine(screen)
+	if !ok {
+		return "", false
+	}
+	return clean(line)
+}
+
+func (r *Recorder) submissionLine(screen Screen) (string, bool) {
 	if !r.armed || r.skip || r.multi || screen.Alt() || screen.Scrolled() {
 		return "", false
 	}
@@ -236,7 +244,7 @@ func (r *Recorder) finish(screen Screen) (string, bool) {
 		}
 		line = string(r.typed)
 	}
-	return clean(line)
+	return line, strings.TrimSpace(line) != ""
 }
 
 // inOrder reports whether the characters of needle appear in order in text.
@@ -295,7 +303,7 @@ func (r *Recorder) SubmissionDraft(screen Screen) (string, bool) {
 	if line, _, _, ok := r.lineAt(screen, true); ok {
 		return line, true
 	}
-	return r.finish(screen)
+	return r.submissionLine(screen)
 }
 
 // LineAllowingSuggestion is Line, except that a shell's own inline suggestion
