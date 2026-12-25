@@ -88,3 +88,10 @@ func TestChineseDiagramRenders(t *testing.T) {
 		t.Fatalf("bad bitmap %dx%d alpha %d", bitmap.Width, bitmap.Height, bitmap.Pix[3])
 	}
 }
+
+func TestOversizedDiagramIsRejectedBeforeRasterizing(t *testing.T) {
+	_, err := Render("graph TD\n A-->B", Options{Scale: 200, Theme: ThemeDark})
+	if err == nil {
+		t.Fatal("oversized diagram was rasterised")
+	}
+}

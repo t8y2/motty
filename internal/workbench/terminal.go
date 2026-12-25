@@ -95,6 +95,9 @@ const (
 // touched only on the window thread: output arrives through Drain, input leaves
 // through Write, and neither blocks.
 type terminal struct {
+	// remoteSession marks a terminal attached to a remote host, whose programs
+	// must not make this client read local files (Markdown image references).
+	remoteSession     bool
 	expect            *expectRun
 	expectResult      string
 	expectResultUntil time.Duration
@@ -497,8 +500,10 @@ func newTerminalWithScrollback(cols, rows, scrollback int) *terminal {
 		t.clearAIMarking()
 		t.resetRich()
 	})
-	t.screen.SetLineDropped(func(id uint64) { delete(t.aiRows, id) })
-	t.screen.SetLineComplete(func(line term.LineComplete) { t.observeLineComplete(line) })
+	t.screen.SetLineDropped(func(id uint64) {
+		delete(t.aiRows, id)
+		t.dropRichLine(id)
+	})
 	return t
 }
 
@@ -679,6 +684,20 @@ func (t *terminal) presentedRow(row int) term.Row {
 
 func (t *terminal) presentedLogicalLine(row int) []term.Row {
 	if t.projectionActive() {
+		item := t.presentedCommandRow(row)
+		if item.textBlock != 0 || item.graphic != 0 {
+			// Synthetic projected rows have no emulator counterpart; the rich
+			// painter gives them their own identities and layout.
+			return []term.Row{t.presentedRow(row)}
+		}
+		// Real rows shown through a projection must still resolve their whole
+		// soft-wrapped logical line, or richRowDeco's logical text comparison
+		// fails and every wrapped Markdown line loses its styling.
+		if top := t.screen.ViewLine(0); top >= 0 && item.retained >= top {
+			if rows := t.screen.LogicalLineRows(item.retained - top); len(rows) > 0 {
+				return rows
+			}
+		}
 		return []term.Row{t.presentedRow(row)}
 	}
 	if !t.logicalReady {
@@ -800,6 +819,7 @@ func (state *State) hostAdvertisesSixel(host Host) bool {
 }
 
 func (state *State) configureTerminal(session *Session) {
+	session.term.remoteSession = !session.isLocal()
 	session.term.setRichOutput(!state.terminalRichOutputOff)
 	session.term.setRichWake(state.options.Invalidate)
 	session.term.screen.SetAdvertiseSixel(state.hostAdvertisesSixel(session.host))

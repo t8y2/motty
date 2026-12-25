@@ -57,6 +57,14 @@ func (t *terminal) observeRichTable(line term.LineComplete, block *richtext.Bloc
 	if t.rich.tables == nil {
 		t.rich.tables = make(map[uint64]*richTextBlock)
 	}
+	if block.Truncated {
+		if _, ok := t.rich.tables[block.ID]; ok {
+			t.dropRichTable(block.ID)
+		} else if t.rich.openTableID == block.ID {
+			t.rich.openTableID = 0
+		}
+		return
+	}
 	entry := t.rich.tables[block.ID]
 	if block.Open && !block.Closed {
 		startLogical, startLine := line.Logical, line.FirstLine
@@ -117,6 +125,30 @@ func (t *terminal) observeRichTable(line term.LineComplete, block *richtext.Bloc
 		}
 	}
 	t.rich.layoutGen++
+}
+
+// sourceOffset maps a rendered table row back to the source row it came
+// from: the top border and header row both belong to the header line, the
+// rule belongs to the |---| line, body rows map one-to-one, and the bottom
+// border belongs to the last source row. Selection, copy and mouse reporting
+// use this retained row, so copying a rendered table returns the original
+// Markdown lines.
+func (block *richTextBlock) sourceOffset(row, renderedRows, sourceRows int) int {
+	if sourceRows <= 1 {
+		return 0
+	}
+	switch {
+	case row <= 1:
+		return 0
+	case row >= renderedRows-1:
+		return sourceRows - 1
+	case renderedRows >= 5 && row == 2:
+		return min(1, sourceRows-1)
+	case renderedRows >= 5:
+		return min(2+(row-3), sourceRows-1)
+	default:
+		return min(row, sourceRows-1)
+	}
 }
 
 func richTextDisplayWidth(text string) int {
@@ -270,13 +302,62 @@ func (block *richTextBlock) renderedRows(cols int) []richTextRow {
 
 func splitTableCells(line string) []string {
 	trimmed := strings.TrimSpace(line)
-	trimmed = strings.TrimPrefix(trimmed, "|")
-	trimmed = strings.TrimSuffix(trimmed, "|")
-	parts := strings.Split(trimmed, "|")
-	for index := range parts {
-		parts[index] = strings.TrimSpace(parts[index])
+	if strings.HasPrefix(trimmed, "|") {
+		trimmed = trimmed[1:]
 	}
+	if endsWithUnescapedPipe(trimmed) {
+		trimmed = trimmed[:len(trimmed)-1]
+	}
+	var parts []string
+	var cell strings.Builder
+	inCode := false
+	codeRun := 0
+	for index := 0; index < len(trimmed); {
+		char := trimmed[index]
+		if char == '\\' && !inCode && index+1 < len(trimmed) {
+			// A backslash escape keeps the following byte (including a pipe or
+			// backtick) inside this cell.
+			cell.WriteByte(char)
+			cell.WriteByte(trimmed[index+1])
+			index += 2
+			continue
+		}
+		if char == '`' {
+			run := 1
+			for index+run < len(trimmed) && trimmed[index+run] == '`' {
+				run++
+			}
+			if !inCode {
+				inCode, codeRun = true, run
+			} else if run == codeRun {
+				inCode = false
+			}
+			cell.WriteString(trimmed[index : index+run])
+			index += run
+			continue
+		}
+		if char == '|' && !inCode {
+			parts = append(parts, strings.TrimSpace(cell.String()))
+			cell.Reset()
+			index++
+			continue
+		}
+		cell.WriteByte(char)
+		index++
+	}
+	parts = append(parts, strings.TrimSpace(cell.String()))
 	return parts
+}
+
+func endsWithUnescapedPipe(text string) bool {
+	if len(text) == 0 || text[len(text)-1] != '|' {
+		return false
+	}
+	backslashes := 0
+	for index := len(text) - 2; index >= 0 && text[index] == '\\'; index-- {
+		backslashes++
+	}
+	return backslashes%2 == 0
 }
 
 // tableCellCells parses inline Markdown in a cell and drops hidden markers so

@@ -39,6 +39,12 @@ func (t *terminal) resolveRichImage(dest string) (string, error) {
 	if dest == "" {
 		return "", errors.New("markdown image: empty path")
 	}
+	if t.remoteSession {
+		// Output from an SSH/telnet program describes paths on that host;
+		// resolving absolute paths or ~ against this machine would read local
+		// files on request of the remote side.
+		return "", errRichImageUnsupported
+	}
 	lower := strings.ToLower(dest)
 	if strings.HasPrefix(lower, "file://") {
 		parsed, err := url.Parse(dest)
@@ -52,7 +58,12 @@ func (t *terminal) resolveRichImage(dest string) (string, error) {
 		if err != nil || path == "" {
 			return "", errRichImageUnsupported
 		}
-		return filepath.Clean(path), nil
+		// file:///C:/... is a Windows drive path; url.Parse keeps the leading
+		// slash, which filepath.Clean would turn into an invalid \C:\... path.
+		if len(path) >= 3 && path[0] == '/' && isASCIIAlpha(path[1]) && path[2] == ':' {
+			path = path[1:]
+		}
+		return filepath.Clean(filepath.FromSlash(path)), nil
 	}
 	if strings.Contains(dest, "://") || strings.HasPrefix(lower, "data:") {
 		return "", errRichImageUnsupported
@@ -95,20 +106,32 @@ func (t *terminal) richImageBase() (string, bool) {
 // renderRichImage decodes one local image file into a premultiplied BGRA
 // bitmap, downscaling pictures above the bitmap pixel budget.
 func renderRichImage(path string) (richtext.Bitmap, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return richtext.Bitmap{}, fmt.Errorf("markdown image: %w", err)
-	}
-	defer file.Close()
-	info, err := file.Stat()
+	// Stat before opening: opening a FIFO blocks until a writer appears, which
+	// would leak a render goroutine per repeated image line.
+	info, err := os.Stat(path)
 	if err != nil {
 		return richtext.Bitmap{}, fmt.Errorf("markdown image: %w", err)
 	}
 	if info.IsDir() {
 		return richtext.Bitmap{}, errors.New("markdown image: path is a directory")
 	}
+	if !info.Mode().IsRegular() {
+		return richtext.Bitmap{}, errors.New("markdown image: path is not a regular file")
+	}
 	if info.Size() <= 0 || info.Size() > maxRichImageFileBytes {
 		return richtext.Bitmap{}, fmt.Errorf("markdown image: file size %d is out of range", info.Size())
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return richtext.Bitmap{}, fmt.Errorf("markdown image: %w", err)
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return richtext.Bitmap{}, fmt.Errorf("markdown image: %w", err)
+	}
+	if !opened.Mode().IsRegular() {
+		return richtext.Bitmap{}, errors.New("markdown image: path is not a regular file")
 	}
 	config, _, err := image.DecodeConfig(file)
 	if err != nil {
@@ -136,3 +159,5 @@ func renderRichImage(path string) (richtext.Bitmap, error) {
 	}
 	return richtext.BitmapFromImage(decoded)
 }
+
+func isASCIIAlpha(b byte) bool { return b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' }

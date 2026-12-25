@@ -8,6 +8,7 @@ import (
 	"motty/internal/i18n"
 	"motty/internal/richtext"
 	"motty/internal/term"
+	termpkg "motty/internal/term"
 )
 
 // markdownTestSession builds a terminal with one visible row per line and the
@@ -230,5 +231,167 @@ func TestRichOutputSettingPersistsAndApplies(t *testing.T) {
 	__.applyTerminalRichOutput(true)
 	if !open.term.rich.enabled {
 		t.Fatal("turning the setting on left an open terminal disabled")
+	}
+}
+
+func TestWrappedMarkdownKeepsStylingUnderProjection(t *testing.T) {
+	_, session, _ := markdownTestSession(t)
+	term := session.term
+	term.setRichOutput(true)
+	term.write([]byte("# 12345678901234567890123456789012345\r\n\r\n```go\r\nx()\r\n```\r\n"))
+	if !term.richLayoutActive() {
+		t.Fatal("fence collapse did not activate rich projection")
+	}
+	decorated := 0
+	for row := 0; row < 12; row++ {
+		line := term.presentedRow(row)
+		text := termRowText(line)
+		if !strings.Contains(text, "2345") {
+			continue
+		}
+		deco := term.richRowDeco(row, line, 30)
+		if deco == nil || deco.cells[0].style&richtext.Heading == 0 {
+			t.Fatalf("wrapped heading row %d (%q) lost its decoration: %+v", row, text, deco)
+		}
+		decorated++
+	}
+	if decorated < 2 {
+		t.Fatalf("expected both wrapped heading rows to be decorated, got %d", decorated)
+	}
+}
+
+func TestPromptLinesAreNotDecoratedAndResetUnclosedBlocks(t *testing.T) {
+	_, session, _ := markdownTestSession(t)
+	term := session.term
+	term.screen.SetPromptToken("tok")
+	term.setRichOutput(true)
+	// A root prompt "# " and a typed command with emphasis markers.
+	term.write([]byte("\x1b]133;A;motty=tok\x07# \x1b]133;B;motty=tok\x07echo *foo*\r\n"))
+	if len(term.rich.lines) != 0 {
+		t.Fatalf("prompt/command line was decorated: %d entries", len(term.rich.lines))
+	}
+	// Without OSC 133 markers the typed prompt/command row (recorded before
+	// input) is also exempt.
+	plain := newTerminal(30, 6)
+	plain.setRichOutput(true)
+	plain.write([]byte("# "))
+	plain.inputLineID, _ = plain.screen.LiveCursorStamp()
+	plain.write([]byte("echo *foo*\r\n"))
+	if len(plain.rich.lines) != 0 {
+		t.Fatalf("plain prompt/command was decorated: %d entries", len(plain.rich.lines))
+	}
+	// An unclosed fence in one command must not style the next command's output.
+	term.write([]byte("\x1b]133;A;motty=tok\x07$ \x1b]133;B;motty=tok\x07cat\r\n```\r\nstill code\r\n"))
+	if len(term.rich.collapses) == 0 {
+		t.Fatal("opening fence did not create provisional styling")
+	}
+	term.write([]byte("\x1b]133;A;motty=tok\x07$ \x1b]133;B;motty=tok\x07next\r\n"))
+	if len(term.rich.collapses) != 0 || len(term.rich.lines) != 0 {
+		t.Fatalf("unclosed fence survived the prompt boundary: collapses=%d lines=%d", len(term.rich.collapses), len(term.rich.lines))
+	}
+	term.write([]byte("\x1b]133;D;0;motty=tok\x07out\r\n# real heading\r\n"))
+	if term.rich.scanner.InBlock() {
+		t.Fatal("scanner state survived the prompt boundary")
+	}
+	// A Linux prompt line must not be swallowed into a standalone diagram.
+	term.write([]byte("\x1b]133;A;motty=tok\x07$ \x1b]133;B;motty=tok\x07printf 'graph TD\\n A-->B\\n'\r\ngraph TD\r\n A-->B\r\n\x1b]133;A;motty=tok\x07user@host:~$ \x1b]133;B;motty=tok\x07next\r\n"))
+	if term.rich.scanner.InBlock() {
+		t.Fatal("standalone diagram swallowed the prompt line")
+	}
+	for _, graphic := range term.rich.graphics {
+		if graphic != nil && graphic.kind == richtext.BlockMermaid && strings.Contains(graphic.source, "user@host") {
+			t.Fatalf("prompt was treated as diagram source: %q", graphic.source)
+		}
+	}
+	// An open table must not absorb a prompt line containing a pipe.
+	term.write([]byte("\x1b]133;A;motty=tok\x07$ \x1b]133;B;motty=tok\x07cat\r\n| A | B |\r\n|---|---|\r\n| x | y |\r\n\x1b]133;A;motty=tok\x07$ \x1b]133;B;motty=tok\x07echo a |\r\n"))
+	if len(term.rich.tables) != 0 {
+		t.Fatalf("open table survived the next prompt: %d tables", len(term.rich.tables))
+	}
+}
+
+func TestTableAndMermaidOverLimitFallBackToSource(t *testing.T) {
+	_, session, _ := markdownTestSession(t)
+	term := session.term
+	term.setRichOutput(true)
+	var table strings.Builder
+	table.WriteString("| Name | Value |\r\n| --- | --- |\r\n")
+	for index := 0; index < 66; index++ {
+		table.WriteString("| r")
+		table.WriteString(richTwoDigits(index))
+		table.WriteString(" | v |\r\n")
+	}
+	table.WriteString("\r\n")
+	term.write([]byte(table.String()))
+	if len(term.rich.tables) != 0 {
+		t.Fatalf("over-limit table was still projected: %d tables", len(term.rich.tables))
+	}
+	if row, line := rowForText(t, session, "| r65 |"); line.ID == 0 {
+		t.Fatalf("last table row vanished from view at row %d", row)
+	}
+	term.setRichOutput(false)
+	term.setRichOutput(true)
+	var diagram strings.Builder
+	diagram.WriteString("```mermaid\r\ngraph TD\r\n")
+	for index := 0; index < 70; index++ {
+		diagram.WriteString(" n")
+		diagram.WriteString(richTwoDigits(index))
+		diagram.WriteString("-->n")
+		diagram.WriteString(richTwoDigits(index + 1))
+		diagram.WriteString("\r\n")
+	}
+	diagram.WriteString("```\r\n")
+	term.write([]byte(diagram.String()))
+	waitRichGraphics(t, term)
+	if len(term.rich.graphics) != 0 {
+		t.Fatalf("over-limit Mermaid block rendered: %d graphics", len(term.rich.graphics))
+	}
+	term.write([]byte("after-block\r\n"))
+	if _, line := rowForText(t, session, "after-block"); line.ID == 0 {
+		t.Fatal("source rows after a truncated diagram were hidden")
+	}
+}
+
+func richTwoDigits(value int) string {
+	return string([]byte{byte('0' + value/10), byte('0' + value%10)})
+}
+
+func TestSplitTableCellsRespectsEscapesAndCodeSpans(t *testing.T) {
+	cells := splitTableCells("| a \\| b | `c|d` | plain |")
+	if len(cells) != 3 {
+		t.Fatalf("cells = %q, want 3", cells)
+	}
+	if cells[0] != "a \\| b" || cells[1] != "`c|d`" || cells[2] != "plain" {
+		t.Fatalf("cells = %q", cells)
+	}
+}
+
+func TestTableRenderedRowsMapToSourceAndCopyMarkdown(t *testing.T) {
+	_, session, _ := markdownTestSession(t)
+	term := session.term
+	term.setRichOutput(true)
+	term.write([]byte("| Name | Value |\r\n| --- | --- |\r\n| a | 1 |\r\n| b | 2 |\r\n\r\n"))
+	headerLine := term.presentedLineNumber(1)
+	if termRowText(term.presentedRow(1)) == "" || !strings.Contains(termRowText(term.presentedRow(1)), "Name") {
+		t.Fatalf("displayed header row = %q", termRowText(term.presentedRow(1)))
+	}
+	if got := term.presentedLineNumber(2); got != headerLine+1 {
+		t.Fatalf("rule row maps to line %d, want separator %d", got, headerLine+1)
+	}
+	if got := term.presentedLineNumber(3); got != headerLine+2 {
+		t.Fatalf("first body row maps to line %d, want %d", got, headerLine+2)
+	}
+	if got := term.presentedLineNumber(4); got != headerLine+3 {
+		t.Fatalf("second body row maps to line %d, want %d", got, headerLine+3)
+	}
+	term.selection.selectRange(
+		termpkg.Point{Line: headerLine, Column: 0},
+		termpkg.Point{Line: headerLine + 3, Column: 20},
+	)
+	got := selectedText(session)
+	for _, want := range []string{"| Name | Value |", "| --- | --- |", "| a | 1 |", "| b | 2 |"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("copy of rendered table = %q, missing %q", got, want)
+		}
 	}
 }

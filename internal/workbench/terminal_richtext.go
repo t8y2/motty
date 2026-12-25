@@ -118,6 +118,26 @@ type terminalRich struct {
 	openTableStartLine    uint64
 	openTableLastLogical  uint64
 	openTableLastLine     uint64
+
+	// openScan remembers the lines of a block still being scanned, so a
+	// prompt/command boundary can discard an unclosed fence or table.
+	openScan   []uint64
+	prunedBase uint64
+	prunedOnce bool
+
+	// paintDecos caches each visible row's computed decoration for one paint
+	// frame, so the background pass and the text pass do not compute it twice.
+	paintFrame uint64
+	paintDecos []richPaintDeco
+}
+
+type richPaintDeco struct {
+	frame    uint64
+	computed bool
+	present  bool
+	deco     richRowDeco
+	cells    []richCell
+	inline   []richInlineDraw
 }
 
 // setTerminalRichOutput enables or disables the rich output setting and saves
@@ -149,8 +169,13 @@ func (t *terminal) setRichOutput(enabled bool) {
 	}
 	t.rich.enabled = enabled
 	if !enabled {
+		// Removing the callback keeps emitOutputLine from building a line
+		// string for every completed output line while the feature is off.
+		t.screen.SetLineComplete(nil)
 		t.resetRich()
+		return
 	}
+	t.screen.SetLineComplete(func(line term.LineComplete) { t.observeLineComplete(line) })
 }
 
 // resetRich forgets the scanner state and every remembered line, as after a
@@ -180,6 +205,8 @@ func (t *terminal) resetRich() {
 	t.rich.openBlockID = 0
 	t.rich.openLastLogical = 0
 	t.rich.openLastLine = 0
+	t.rich.openScan = t.rich.openScan[:0]
+	t.rich.prunedOnce = false
 	if !t.commandView.enabled {
 		// The projection is shared with the shell command view; without command
 		// blocks only rich graphics use it, so clearing the screen or turning
@@ -206,7 +233,16 @@ func (t *terminal) observeLineComplete(line term.LineComplete) {
 		// must not advance the scanner's fence or table state twice.
 		return
 	}
+	if line.Prompt || t.inputLineID != 0 && line.ID == t.inputLineID {
+		// OSC 133 prompt lines carry Prompt; without shell integration the
+		// echoed prompt/typed command still shares the row recorded before the
+		// user's input, so neither is decorated or fed to the scanner.
+		t.abortRichCommand()
+		return
+	}
+	t.pruneRichProjection()
 	t.rich.hasLast, t.rich.lastID, t.rich.lastText = true, line.ID, line.Text
+	busy := t.rich.scanner.InBlock()
 	results := t.rich.scanner.Feed(line.Text)
 	trailingClose := false
 	for _, result := range results {
@@ -220,12 +256,18 @@ func (t *terminal) observeLineComplete(line term.LineComplete) {
 	if t.rich.openTableID != 0 && !trailingClose {
 		t.rich.openTableLastLogical, t.rich.openTableLastLine = line.Logical, line.LastLine
 	}
+	hasBlock := false
 	for _, result := range results {
 		if result.Block != nil {
+			hasBlock = true
 			if result.Block.Kind == richtext.BlockTable {
 				t.observeRichTable(line, result.Block, result.Back)
 			} else {
 				t.observeRichBlock(line, result.Block)
+			}
+			if result.Back == 1 && len(t.rich.recent) > 0 {
+				previous := t.rich.recent[len(t.rich.recent)-1]
+				t.trackRichScanLine(previous.id)
 			}
 		}
 		if result.Collapse {
@@ -243,7 +285,110 @@ func (t *terminal) observeLineComplete(line term.LineComplete) {
 			t.applyRichLine(target.id, target.text, result.Spans)
 		}
 	}
+	stillBusy := t.rich.scanner.InBlock() || t.rich.hasOpenBlock || t.rich.openTableID != 0
+	if busy || stillBusy || hasBlock {
+		t.trackRichScanLine(line.ID)
+	}
+	if !stillBusy {
+		t.rich.openScan = t.rich.openScan[:0]
+	}
 	t.noteRichRecent(line)
+}
+
+func (t *terminal) trackRichScanLine(id uint64) {
+	for _, existing := range t.rich.openScan {
+		if existing == id {
+			return
+		}
+	}
+	t.rich.openScan = append(t.rich.openScan, id)
+}
+
+// abortRichCommand discards scanner state and any unfinished projection when a
+// new shell prompt arrives. An unclosed fence or table from the previous
+// command is not valid Markdown, so its provisional styling is removed and the
+// source rows show plainly again.
+func (t *terminal) abortRichCommand() {
+	if len(t.rich.openScan) > 0 || t.rich.openTableID != 0 || t.rich.hasOpenBlock || t.rich.scanner.InBlock() {
+		for _, id := range t.rich.openScan {
+			delete(t.rich.lines, id)
+			delete(t.rich.collapses, id)
+			delete(t.rich.inlineText, id)
+			delete(t.rich.inlineByLine, id)
+		}
+		if t.rich.openTableID != 0 {
+			t.dropRichTable(t.rich.openTableID)
+		}
+		t.rich.openScan = t.rich.openScan[:0]
+		t.rich.hasOpenBlock = false
+		t.rich.openTableID = 0
+		t.rich.scanner.Reset()
+		t.rich.layoutGen++
+	}
+	t.rich.recent = t.rich.recent[:0]
+	t.rich.hasLast = false
+	t.rich.lastID, t.rich.lastText = 0, ""
+}
+
+// pruneRichProjection drops projected entries whose source rows have left the
+// retained buffer, so projection state (and the gutter/unwrap suspension it
+// implies) does not stay active forever after rich blocks scroll out.
+func (t *terminal) pruneRichProjection() {
+	base, ok := t.screen.RetainedFrom()
+	if !ok || (t.rich.prunedOnce && base == t.rich.prunedBase) {
+		return
+	}
+	t.rich.prunedOnce, t.rich.prunedBase = true, base
+	changed := false
+	for id, entry := range t.rich.collapses {
+		if entry.endLine < base {
+			delete(t.rich.collapses, id)
+			changed = true
+		}
+	}
+	for _, id := range t.rich.tableOrder {
+		if table := t.rich.tables[id]; table != nil && table.endLine < base {
+			t.dropRichTable(id)
+		}
+	}
+	for _, id := range t.rich.order2 {
+		graphic := t.rich.graphics[id]
+		if graphic != nil && !graphic.inline && graphic.endLine < base {
+			if graphic.state == richGraphicReady {
+				t.rich.ready--
+			}
+			delete(t.rich.graphics, id)
+			changed = true
+		}
+	}
+	if changed {
+		t.rich.layoutGen++
+	}
+}
+
+func (t *terminal) dropRichTable(id uint64) {
+	delete(t.rich.tables, id)
+	for index, candidate := range t.rich.tableOrder {
+		if candidate == id {
+			t.rich.tableOrder = append(t.rich.tableOrder[:index], t.rich.tableOrder[index+1:]...)
+			break
+		}
+	}
+	if t.rich.openTableID == id {
+		t.rich.openTableID = 0
+	}
+	t.rich.layoutGen++
+}
+
+// dropRichLine removes decoration state for a line evicted from the buffer.
+func (t *terminal) dropRichLine(id uint64) {
+	if len(t.rich.lines) == 0 && len(t.rich.collapses) == 0 && len(t.rich.inlineByLine) == 0 {
+		return
+	}
+	delete(t.rich.lines, id)
+	delete(t.rich.collapses, id)
+	delete(t.rich.inlineText, id)
+	delete(t.rich.inlineByLine, id)
 }
 
 func (t *terminal) noteRichRecent(line term.LineComplete) {
@@ -276,6 +421,9 @@ func (t *terminal) applyRichLine(id uint64, text string, spans []richtext.Span) 
 			drop := t.rich.order[0]
 			t.rich.order = append(t.rich.order[:0], t.rich.order[1:]...)
 			delete(t.rich.lines, drop)
+			delete(t.rich.collapses, drop)
+			delete(t.rich.inlineText, drop)
+			delete(t.rich.inlineByLine, drop)
 		}
 	}
 	t.rich.lines[id] = richLine{text: text, spans: spans}
@@ -342,6 +490,49 @@ func logicalRowsText(rows []term.Row, maxBytes int) (string, []int, bool) {
 // richRowDeco resolves the decoration of one presented row, or nil when the
 // row carries none. The returned pointer is scratch owned by the terminal and
 // valid until the next call.
+// storePaintDeco snapshots a decoration into the per-frame cache so the
+// second painting pass reuses it instead of running richRowDeco again.
+func (t *terminal) storePaintDeco(row int, deco *richRowDeco, cols int) *richRowDeco {
+	if row < 0 {
+		return deco
+	}
+	if row >= len(t.rich.paintDecos) {
+		grown := make([]richPaintDeco, row+1)
+		copy(grown, t.rich.paintDecos)
+		t.rich.paintDecos = grown
+	}
+	entry := &t.rich.paintDecos[row]
+	entry.frame, entry.computed, entry.present = t.rich.paintFrame, true, deco != nil
+	if deco == nil {
+		return nil
+	}
+	if cap(entry.cells) < cols {
+		entry.cells = make([]richCell, cols)
+	} else {
+		entry.cells = entry.cells[:cols]
+		clear(entry.cells)
+	}
+	copy(entry.cells, deco.cells[:min(len(deco.cells), cols)])
+	entry.inline = append(entry.inline[:0], deco.inline...)
+	entry.deco = *deco
+	entry.deco.cells = entry.cells
+	entry.deco.inline = entry.inline
+	return &entry.deco
+}
+
+func (t *terminal) cachedPaintDeco(row int, source term.Row, cols int) *richRowDeco {
+	if row >= 0 && row < len(t.rich.paintDecos) {
+		entry := &t.rich.paintDecos[row]
+		if entry.computed && entry.frame == t.rich.paintFrame {
+			if !entry.present {
+				return nil
+			}
+			return &entry.deco
+		}
+	}
+	return t.storePaintDeco(row, t.richRowDeco(row, source, cols), cols)
+}
+
 func (t *terminal) richRowDeco(row int, source term.Row, cols int) *richRowDeco {
 	if !t.rich.enabled || t.sync != nil || t.presentedAltScreen() || len(t.rich.lines) == 0 && len(t.rich.inlineByLine) == 0 {
 		return nil
@@ -388,6 +579,7 @@ func (t *terminal) richRowDeco(row int, source term.Row, cols int) *richRowDeco 
 		from, to int
 		graphic  *richGraphic
 		startCol int
+		draw     bool
 	}
 	var pending []pendingInline
 	if len(inlineIDs) > 0 {
@@ -396,7 +588,13 @@ func (t *terminal) richRowDeco(row int, source term.Row, cols int) *richRowDeco 
 			if graphic == nil || graphic.state != richGraphicReady || graphic.toByte <= rowStart || graphic.fromByte >= rowEnd {
 				continue
 			}
-			pending = append(pending, pendingInline{from: max(graphic.fromByte, rowStart), to: min(graphic.toByte, rowEnd), graphic: graphic, startCol: -1})
+			pending = append(pending, pendingInline{
+				from: max(graphic.fromByte, rowStart), to: min(graphic.toByte, rowEnd), graphic: graphic, startCol: -1,
+				// Draw the bitmap only on the row where the formula begins;
+				// continuation rows of a soft wrap hide their source cells but
+				// must not paint a second copy of the whole formula.
+				draw: graphic.fromByte >= rowStart && graphic.fromByte < rowEnd,
+			})
 		}
 	}
 	reserve := cols
@@ -516,10 +714,8 @@ func (t *terminal) richRowDeco(row int, source term.Row, cols int) *richRowDeco 
 		apply(x, width, from, offset)
 	}
 	for _, entry := range pending {
-		if entry.startCol > 0 || (entry.startCol == 0 && entry.graphic != nil) {
-			if entry.startCol >= 0 {
-				deco.inline = append(deco.inline, richInlineDraw{col: entry.startCol, graphic: entry.graphic})
-			}
+		if entry.draw && entry.startCol >= 0 {
+			deco.inline = append(deco.inline, richInlineDraw{col: entry.startCol, graphic: entry.graphic})
 		}
 	}
 	hash := fnv.New64a()

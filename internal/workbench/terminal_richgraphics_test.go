@@ -443,3 +443,70 @@ func TestSyntheticRowsHaveDistinctCacheIdentities(t *testing.T) {
 		t.Fatal("no synthetic rows were laid out")
 	}
 }
+
+func TestInlineFormulaAcrossSoftWrapDrawsOnce(t *testing.T) {
+	state, session, _ := selectionState()
+	state.termPal = darkPalette
+	session.term = newTerminal(20, 6)
+	state.installTerminalHandlers(session)
+	term := session.term
+	term.setRichOutput(true)
+	term.write([]byte(strings.Repeat("a", 18) + " $x+y$ tail\r\n"))
+	waitRichGraphics(t, term)
+	if !term.screen.RowIsWrapped(0) {
+		t.Fatalf("test line did not wrap: row0=%q row1=%q", termRowText(term.presentedRow(0)), termRowText(term.presentedRow(1)))
+	}
+	draws := 0
+	for row := 0; row < 2; row++ {
+		line := term.presentedRow(row)
+		deco := term.richRowDeco(row, line, 20)
+		if deco == nil {
+			continue
+		}
+		draws += len(deco.inline)
+	}
+	if draws != 1 {
+		t.Fatalf("wrapped inline formula drew %d copies, want 1", draws)
+	}
+}
+
+func TestMarkdownImageRequiresLocalSessionAndWindowsFileURL(t *testing.T) {
+	_, session, _ := markdownTestSession(t)
+	term := session.term
+	term.remoteSession = true
+	if path, err := term.resolveRichImage("/etc/hosts"); err == nil {
+		t.Fatalf("remote session resolved local absolute path %q", path)
+	}
+	if path, err := term.resolveRichImage("~/pic.png"); err == nil {
+		t.Fatalf("remote session resolved home path %q", path)
+	}
+	if path, err := term.resolveRichImage("file:///Users/pic.png"); err == nil {
+		t.Fatalf("remote session resolved file URL %q", path)
+	}
+	term.remoteSession = false
+	path, err := term.resolveRichImage("file:///C:/Users/pic.png")
+	if err != nil {
+		t.Fatalf("Windows file URL rejected: %v", err)
+	}
+	if strings.HasPrefix(path, "/") || strings.HasPrefix(path, "\\") || !strings.Contains(path, "C:") {
+		t.Fatalf("Windows file URL path = %q", path)
+	}
+}
+
+func TestRichProjectionPrunesWhenBlocksScrollOut(t *testing.T) {
+	term := newTerminalWithScrollback(30, 5, 3)
+	term.setRichOutput(true)
+	term.write([]byte("```\r\ncode\r\n```\r\n"))
+	if !term.richLayoutActive() {
+		t.Fatal("fence collapse did not activate projection")
+	}
+	for index := 0; index < 12; index++ {
+		term.write([]byte("line\r\n"))
+	}
+	if term.richLayoutActive() {
+		t.Fatalf("projection stayed active after blocks scrolled out: collapses=%d tables=%d ready=%d", len(term.rich.collapses), len(term.rich.tables), term.rich.ready)
+	}
+	if len(term.rich.collapses) != 0 {
+		t.Fatalf("stale collapses kept: %d", len(term.rich.collapses))
+	}
+}

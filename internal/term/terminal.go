@@ -480,6 +480,10 @@ type LineComplete struct {
 	Logical   uint64
 	FirstLine uint64
 	LastLine  uint64
+	// Prompt marks a line that holds the owning shell's prompt/typed command
+	// (OSC 133 prompt region), which decoration must leave alone and which
+	// resets any in-progress block state for the next command.
+	Prompt bool
 }
 
 // SetLineComplete installs a persistent receiver for every main-screen output
@@ -505,6 +509,9 @@ func (t *Terminal) emitOutputLine() {
 				}
 				if index >= 0 && index < t.bufferLineCount() {
 					info.Logical = t.logicalLineNumber(index)
+					if t.promptActive && info.Logical != 0 && info.Logical == t.promptLine {
+						info.Prompt = true
+					}
 					first := index
 					for first > 0 && t.bufferLine(first-1).wrapped {
 						first--

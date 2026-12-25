@@ -9,6 +9,10 @@ import (
 	"image"
 	"image/draw"
 	"image/png"
+	"math"
+	"regexp"
+	"strconv"
+	"strings"
 
 	"motty/internal/richtext"
 
@@ -62,6 +66,12 @@ func Render(source string, opts Options) (bitmap richtext.Bitmap, err error) {
 	if err != nil {
 		return richtext.Bitmap{}, fmt.Errorf("mermaid: render: %w", err)
 	}
+	if width, height, ok := svgPixelSize(string(svg)); ok {
+		pixelWidth, pixelHeight := math.Ceil(width*scale), math.Ceil(height*scale)
+		if pixelWidth > 0 && pixelHeight > 0 && pixelWidth > float64(richtext.MaxBitmapPixels)/pixelHeight {
+			return richtext.Bitmap{}, fmt.Errorf("mermaid: rendered image %dx%d exceeds the pixel limit", int(pixelWidth), int(pixelHeight))
+		}
+	}
 	// Rasterize the paths and shapes with the labels removed, then draw the
 	// labels here with a CJK-capable fallback font.
 	textless := stripSVGText(string(svg))
@@ -85,4 +95,37 @@ func Render(source string, opts Options) (bitmap richtext.Bitmap, err error) {
 		return richtext.Bitmap{}, fmt.Errorf("mermaid: decode: %w", err)
 	}
 	return richtext.BitmapFromImage(final)
+}
+
+var svgRootRe = regexp.MustCompile(`(?s)<svg\b([^>]*)>`)
+var svgNumberRe = regexp.MustCompile(`^([0-9.]+)(px)?$`)
+
+// svgPixelSize reads the root SVG width/height so an oversized diagram is
+// refused before the rasterizer allocates its full-resolution canvas.
+func svgPixelSize(svg string) (width, height float64, ok bool) {
+	root := svgRootRe.FindStringSubmatch(svg)
+	if root == nil {
+		return 0, 0, false
+	}
+	attrs := diagramAttrRe.FindAllStringSubmatch(root[1], -1)
+	for _, match := range attrs {
+		if len(match) < 3 {
+			continue
+		}
+		value := svgNumberRe.FindStringSubmatch(strings.TrimSpace(match[2]))
+		if value == nil {
+			continue
+		}
+		number, err := strconv.ParseFloat(value[1], 64)
+		if err != nil || number <= 0 {
+			continue
+		}
+		switch match[1] {
+		case "width":
+			width = number
+		case "height":
+			height = number
+		}
+	}
+	return width, height, width > 0 && height > 0
 }

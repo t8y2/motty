@@ -91,7 +91,11 @@ type Block struct {
 	// last source line is the line before the one that closed it.
 	Trailing bool
 	Closed   bool
-	Source   string
+	// Truncated marks a block whose source exceeded maxBlockLines. The view
+	// must leave the source rows visible instead of rendering or hiding a
+	// silently shortened block.
+	Truncated bool
+	Source    string
 }
 
 // InlineMath is one inline math expression ($..$ or \(..\)) on a line.
@@ -127,16 +131,18 @@ type Scanner struct {
 	prevPipe  bool
 
 	// block tracks an open rich block (mermaid fence or display math).
-	blockKind  BlockKind
-	blockID    uint64
-	blockLines []string
-	nextBlock  uint64
-	mathClose  string
-	standalone bool
+	blockKind     BlockKind
+	blockID       uint64
+	blockLines    []string
+	nextBlock     uint64
+	mathClose     string
+	standalone    bool
+	blockOverflow bool
 
 	// tableBlock tracks an open pipe table for the view projection.
-	tableBlock uint64
-	tableLines []string
+	tableBlock    uint64
+	tableLines    []string
+	tableOverflow bool
 }
 
 // Reset drops the carried state, as after a screen clear.
@@ -147,6 +153,13 @@ func (s *Scanner) Reset() {
 // Active reports whether the scanner is inside a multi-line construct whose
 // next line needs no Markdown marker to be styled.
 func (s *Scanner) Active() bool { return s.fence || s.table || s.blockKind == BlockMath }
+
+// InBlock reports whether the scanner currently holds unfinished multi-line
+// state (a code fence, pipe table, display formula/mermaid block or an
+// unfenced standalone diagram).
+func (s *Scanner) InBlock() bool {
+	return s.fence || s.table || s.standalone || s.blockKind != BlockNone
+}
 
 // Feed takes one completed logical line (without the newline) and returns its
 // styling. Lines that hold no Markdown construct return no results.
@@ -195,8 +208,18 @@ func (s *Scanner) feed(line string) []Result {
 	if s.table {
 		if strings.Contains(text, "|") && strings.TrimSpace(text) != "" {
 			s.prev, s.prevPipe = line, true
-			if s.tableBlock != 0 && len(s.tableLines) < maxBlockLines {
-				s.tableLines = append(s.tableLines, text)
+			if s.tableBlock != 0 {
+				if len(s.tableLines) >= maxBlockLines {
+					s.tableOverflow = true
+				} else {
+					s.tableLines = append(s.tableLines, text)
+				}
+				if s.tableOverflow {
+					return []Result{{
+						Spans: tableRow(text),
+						Block: &Block{Kind: BlockTable, ID: s.tableBlock, Source: strings.Join(s.tableLines, "\n"), Truncated: true},
+					}}
+				}
 				return []Result{{
 					Spans: tableRow(text),
 					Block: &Block{Kind: BlockTable, ID: s.tableBlock, Source: strings.Join(s.tableLines, "\n")},
@@ -213,6 +236,7 @@ func (s *Scanner) feed(line string) []Result {
 			s.table, s.prev, s.prevPipe = true, line, true
 			s.nextBlock++
 			s.tableBlock = s.nextBlock
+			s.tableOverflow = false
 			s.tableLines = append(s.tableLines[:0], header)
 			return []Result{
 				{Back: 1, Spans: tableHeader(header), Block: &Block{Kind: BlockTable, ID: s.tableBlock, Open: true, Source: header}},
@@ -238,10 +262,11 @@ func (s *Scanner) feed(line string) []Result {
 
 // endTable closes the open pipe table block and reports its last row.
 func (s *Scanner) endTable() *Block {
-	block := &Block{Kind: BlockTable, ID: s.tableBlock, Closed: true, Trailing: true, Source: strings.Join(s.tableLines, "\n")}
+	block := &Block{Kind: BlockTable, ID: s.tableBlock, Closed: true, Trailing: true, Truncated: s.tableOverflow, Source: strings.Join(s.tableLines, "\n")}
 	s.table = false
 	s.tableBlock = 0
 	s.tableLines = s.tableLines[:0]
+	s.tableOverflow = false
 	return block
 }
 
@@ -255,8 +280,12 @@ func (s *Scanner) feedCode(line string) []Result {
 		}
 		return []Result{{Spans: whole(text, CodeFence, length), Collapse: true}}
 	}
-	if s.blockKind == BlockMermaid && len(s.blockLines) < maxBlockLines {
-		s.blockLines = append(s.blockLines, line)
+	if s.blockKind == BlockMermaid {
+		if len(s.blockLines) < maxBlockLines {
+			s.blockLines = append(s.blockLines, line)
+		} else {
+			s.blockOverflow = true
+		}
 	}
 	return []Result{{Spans: []Span{{From: 0, To: len(line), Style: CodeBlock}}}}
 }
@@ -307,6 +336,8 @@ func (s *Scanner) startStandaloneMermaid(text string) []Result {
 	s.standalone = true
 	if len(s.blockLines) < maxBlockLines {
 		s.blockLines = append(s.blockLines, text)
+	} else {
+		s.blockOverflow = true
 	}
 	return []Result{{Spans: spans, Block: &Block{Kind: BlockMermaid, Open: true, ID: s.blockID}}}
 }
@@ -325,6 +356,8 @@ func (s *Scanner) feedStandalone(line string) []Result {
 	if mermaidLineLike(text) {
 		if len(s.blockLines) < maxBlockLines {
 			s.blockLines = append(s.blockLines, text)
+		} else {
+			s.blockOverflow = true
 		}
 		return []Result{{Spans: whole(text, CodeBlock, 0)}}
 	}
@@ -336,20 +369,68 @@ func (s *Scanner) feedStandalone(line string) []Result {
 }
 
 // mermaidLineLike reports whether a line looks like part of a Mermaid diagram
-// rather than the next command or its prompt.
+// rather than the next command or its prompt. It requires actual diagram syntax
+// (an edge/arrow, a diagram keyword at the start of the line, or a node
+// declaration), not just punctuation such as ':' or '>' that ordinary shell
+// prompts and program output contain.
 func mermaidLineLike(line string) bool {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
 		return false
 	}
-	for _, marker := range []string{"-->", "---", "-.-", "==>", "->", ":", ";", "|", ">", "<",
-		"subgraph", "end", "click", "classDef", "class ", "style ", "linkStyle",
-		"direction ", "participant", "actor ", "note ", "loop ", "alt ", "else", "opt ",
-		"rect ", "title ", "section ", "dateFormat", "excludes ", "%%", "state ",
-		"[", "]", "(", ")", "{", "}"} {
+	// Edge syntax used by flowcharts, sequence, state and class diagrams.
+	for _, marker := range []string{"-->", "---", "-.->", "-.-", "==>", "===", "->>", "-->>", "--x", "--o", "->", "=>"} {
 		if strings.Contains(trimmed, marker) {
 			return true
 		}
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) > 0 {
+		switch fields[0] {
+		case "subgraph", "end", "click", "classDef", "class", "style", "linkStyle", "direction",
+			"participant", "actor", "note", "loop", "alt", "else", "opt", "rect", "title",
+			"section", "dateFormat", "excludes", "state", "activate", "deactivate", "autonumber",
+			"destroy", "critical", "break", "par", "and", "option", "accTitle", "accDescr":
+			return true
+		}
+	}
+	if strings.HasPrefix(trimmed, "%%") {
+		return true
+	}
+	// Gantt/pie/class member forms use a spaced colon (" : " or " :"), e.g.
+	// `Task :a1, 2014-01-01, 30d` or `"Dogs" : 386`. Requiring a space before
+	// the colon keeps shell prompts like user@host:~$ out.
+	if strings.Contains(trimmed, " :") {
+		return true
+	}
+	// A bare node declaration such as A[Start] or B{Decision} (no spaces in the
+	// node id) belongs to the active diagram; prose and prompts start with a
+	// command/path instead.
+	if len(fields) > 0 {
+		token := fields[0]
+		if len(token) > 1 && isMermaidNodeToken(token) {
+			return true
+		}
+	}
+	return false
+}
+
+func isMermaidNodeToken(token string) bool {
+	if len(token) < 2 || token[0] == '-' || token[0] == '#' || token[0] == '$' || strings.Contains(token, ":") {
+		return false
+	}
+	open := strings.IndexAny(token[1:], "[{(")
+	if open < 0 {
+		return false
+	}
+	index := open + 1
+	switch token[index] {
+	case '[':
+		return strings.Contains(token[index+1:], "]")
+	case '{':
+		return strings.Contains(token[index+1:], "}")
+	case '(':
+		return strings.Contains(token[index+1:], ")")
 	}
 	return false
 }
@@ -360,11 +441,13 @@ const maxBlockLines = 64
 func (s *Scanner) startBlock(kind BlockKind) {
 	s.nextBlock++
 	s.blockKind, s.blockID, s.blockLines = kind, s.nextBlock, s.blockLines[:0]
+	s.blockOverflow = false
 }
 
 func (s *Scanner) endBlock() *Block {
-	block := &Block{Kind: s.blockKind, ID: s.blockID, Closed: true, Source: strings.Join(s.blockLines, "\n")}
+	block := &Block{Kind: s.blockKind, ID: s.blockID, Closed: true, Truncated: s.blockOverflow, Source: strings.Join(s.blockLines, "\n")}
 	s.blockKind, s.blockID, s.blockLines = BlockNone, 0, s.blockLines[:0]
+	s.blockOverflow = false
 	return block
 }
 
@@ -385,7 +468,11 @@ func (s *Scanner) mathStart(line string) ([]Result, bool) {
 		s.startBlock(BlockMath)
 		s.mathClose = "$$"
 		if body := strings.TrimSpace(rest); body != "" {
-			s.blockLines = append(s.blockLines, body)
+			if len(s.blockLines) < maxBlockLines {
+				s.blockLines = append(s.blockLines, body)
+			} else {
+				s.blockOverflow = true
+			}
 		}
 		return []Result{{Spans: []Span{{From: 0, To: len(line), Style: CodeBlock}}, Block: &Block{Kind: BlockMath, ID: s.blockID, Open: true}}}, true
 	case strings.HasPrefix(trimmed, "\\["):
@@ -402,7 +489,11 @@ func (s *Scanner) mathStart(line string) ([]Result, bool) {
 		s.startBlock(BlockMath)
 		s.mathClose = "\\]"
 		if body := strings.TrimSpace(rest); body != "" {
-			s.blockLines = append(s.blockLines, body)
+			if len(s.blockLines) < maxBlockLines {
+				s.blockLines = append(s.blockLines, body)
+			} else {
+				s.blockOverflow = true
+			}
 		}
 		return []Result{{Spans: []Span{{From: 0, To: len(line), Style: CodeBlock}}, Block: &Block{Kind: BlockMath, ID: s.blockID, Open: true}}}, true
 	}
@@ -414,7 +505,11 @@ func (s *Scanner) feedMath(line string) []Result {
 	if index := strings.Index(text, s.mathClose); index >= 0 {
 		body := text[:index]
 		if body != "" {
-			s.blockLines = append(s.blockLines, body)
+			if len(s.blockLines) < maxBlockLines {
+				s.blockLines = append(s.blockLines, body)
+			} else {
+				s.blockOverflow = true
+			}
 		}
 		block := s.endBlock()
 		s.mathClose = ""
@@ -422,6 +517,8 @@ func (s *Scanner) feedMath(line string) []Result {
 	}
 	if len(s.blockLines) < maxBlockLines {
 		s.blockLines = append(s.blockLines, line)
+	} else {
+		s.blockOverflow = true
 	}
 	return []Result{{Spans: []Span{{From: 0, To: len(line), Style: CodeBlock}}}}
 }

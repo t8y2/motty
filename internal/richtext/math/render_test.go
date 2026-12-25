@@ -121,3 +121,10 @@ func TestConcurrentRendersAreSafe(t *testing.T) {
 	}
 	group.Wait()
 }
+
+func TestOversizedRenderIsRejectedBeforeAllocating(t *testing.T) {
+	_, err := Render(`x^2`, Options{FontSize: 4000, Padding: 2000, Scale: 2, Color: [4]uint8{255, 255, 255, 255}})
+	if err == nil {
+		t.Fatal("oversized formula was rasterised")
+	}
+}

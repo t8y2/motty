@@ -561,6 +561,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	inactive := state.paneIsInactive(session.ID)
 	t.expireSync()
 	cols, rows := t.presentedSize()
+	t.rich.paintFrame++
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
 	cursor := t.presentedCursor()
 	composing := t.preedit.Composing
@@ -725,7 +726,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		t.rowIDs[f.y] = line.ID
 		var entry *rowEntry
 		logical := t.presentedLogicalLine(row)
-		deco := t.richRowDeco(row, line, cols)
+		deco := t.storePaintDeco(row, t.richRowDeco(row, line, cols), cols)
 		if predictedRow != nil && row == cursor.Y {
 			entry = predictedRow
 		} else {
@@ -830,7 +831,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		}
 		var entry *rowEntry
 		logical := t.presentedLogicalLine(row)
-		deco := t.richRowDeco(row, line, cols)
+		deco := t.cachedPaintDeco(row, line, cols)
 		if predictedRow != nil && row == cursor.Y {
 			entry = predictedRow
 		} else {

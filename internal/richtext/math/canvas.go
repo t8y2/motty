@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"image/color"
 	"image/png"
+	stdmath "math"
 	"sync"
+
+	"motty/internal/richtext"
 
 	"github.com/luo-studio/go-tex/tex/fonts"
 	"github.com/luo-studio/go-tex/tex/layout"
@@ -57,6 +60,14 @@ func renderDisplayList(list layout.DisplayList, opts Options) ([]byte, error) {
 	if totalHeight < 1 {
 		totalHeight = 1
 	}
+	scale := opts.Scale
+	if scale <= 0 {
+		scale = 1
+	}
+	pixelWidth, pixelHeight := stdmath.Ceil(totalWidth*scale)+2, stdmath.Ceil(totalHeight*scale)+2
+	if pixelWidth > float64(richtext.MaxBitmapPixels)/pixelHeight {
+		return nil, fmt.Errorf("math: rendered image %dx%d exceeds the pixel limit", int(pixelWidth), int(pixelHeight))
+	}
 	c := canvas.New(totalWidth, totalHeight)
 	ctx := canvas.NewContext(c)
 	ctx.SetCoordSystem(canvas.CartesianIV)
@@ -71,10 +82,6 @@ func renderDisplayList(list layout.DisplayList, opts Options) ([]byte, error) {
 		case layout.PathItem:
 			renderPathItem(ctx, value, em, padding)
 		}
-	}
-	scale := opts.Scale
-	if scale <= 0 {
-		scale = 1
 	}
 	image := rasterizer.Draw(c, canvas.DPMM(scale), canvas.DefaultColorSpace)
 	var buf bytes.Buffer

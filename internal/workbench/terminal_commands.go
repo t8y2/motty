@@ -173,6 +173,10 @@ func (t *terminal) commandLayout(rows int) *terminalCommandLayout {
 }
 
 func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
+
+	if t.rich.enabled {
+		t.pruneRichProjection()
+	}
 	view := &t.commandView
 	layout := &view.layout
 	version := t.screen.BufferVersion()
@@ -334,7 +338,15 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 				span := event.to - event.from
 				for row := 0; row < event.rows && display < layout.total; row++ {
 					if display >= layout.top && len(layout.lines) < rows {
-						retained := event.from + min(row, span-1)
+						offset := min(row, span-1)
+						var table *richTextBlock
+						if event.textBlock != 0 {
+							table = t.rich.tables[event.textBlock]
+							if table != nil {
+								offset = table.sourceOffset(row, event.rows, span)
+							}
+						}
+						retained := event.from + offset
 						item := terminalCommandRow{
 							retained:   retained,
 							line:       t.screen.RetainedLine(retained),
@@ -344,7 +356,7 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 							item.textBlock = event.textBlock
 							item.textRow = row
 							item.textRows = event.rows
-							if table := t.rich.tables[event.textBlock]; table != nil {
+							if table != nil {
 								if rendered := table.renderedRows(cols); row < len(rendered) {
 									item.row = richTextTermRow(rendered[row], richSyntheticRowID(1, event.textBlock, row))
 								}

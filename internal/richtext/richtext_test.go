@@ -369,3 +369,16 @@ func TestImageLineRecognition(t *testing.T) {
 		}
 	}
 }
+
+func TestMermaidLineLikeRejectsPrompts(t *testing.T) {
+	for _, line := range []string{"user@host:~$", "user@host:~$ ls -l", "# comment", "> out", "echo a | grep b"} {
+		if mermaidLineLike(line) {
+			t.Errorf("%q was treated as Mermaid syntax", line)
+		}
+	}
+	for _, line := range []string{"A-->B", "B -->|yes| C", "Alice->>Bob: Hi", "participant Alice", "A[Start]", "Task :a1, 30d", "%% comment"} {
+		if !mermaidLineLike(line) {
+			t.Errorf("%q was not recognised as Mermaid syntax", line)
+		}
+	}
+}

@@ -81,6 +81,21 @@ func (t *terminal) observeRichBlock(line term.LineComplete, block *richtext.Bloc
 	if t.rich.graphics == nil {
 		t.rich.graphics = make(map[uint64]*richGraphic)
 	}
+	if block.Truncated {
+		// A block longer than maxBlockLines stays as its source rows; the
+		// view must neither render a shortened copy nor hide the rest.
+		if t.rich.hasOpenBlock && t.rich.openBlockID == block.ID {
+			t.rich.hasOpenBlock = false
+		}
+		if existing, ok := t.rich.graphics[block.ID]; ok {
+			if existing.state == richGraphicReady {
+				t.rich.ready--
+			}
+			delete(t.rich.graphics, block.ID)
+			t.rich.layoutGen++
+		}
+		return
+	}
 	if block.Open && !block.Closed {
 		t.rich.openBlockID, t.rich.openKind = block.ID, block.Kind
 		t.rich.openLogical, t.rich.openFirstLine = line.Logical, line.FirstLine
@@ -150,22 +165,34 @@ func (t *terminal) startInlineGraphic(line term.LineComplete, inline richtext.In
 	for len(t.rich.inlineOrder) > maxRichGraphics*2 {
 		drop := t.rich.inlineOrder[0]
 		t.rich.inlineOrder = append(t.rich.inlineOrder[:0], t.rich.inlineOrder[1:]...)
-		if old, ok := t.rich.graphics[drop]; ok {
-			delete(t.rich.graphics, drop)
-			for key, ids := range t.rich.inlineByLine {
-				filtered := ids[:0]
-				for _, candidate := range ids {
-					if candidate != drop {
-						filtered = append(filtered, candidate)
-					}
+		old, ok := t.rich.graphics[drop]
+		if !ok {
+			continue
+		}
+		lineKey := old.lineKey
+		delete(t.rich.graphics, drop)
+		stillInline := false
+		for key, ids := range t.rich.inlineByLine {
+			filtered := ids[:0]
+			for _, candidate := range ids {
+				if candidate != drop {
+					filtered = append(filtered, candidate)
 				}
-				if len(filtered) == 0 {
-					delete(t.rich.inlineByLine, key)
-				} else {
-					t.rich.inlineByLine[key] = filtered
-				}
-				_ = old
 			}
+			if len(filtered) == 0 {
+				delete(t.rich.inlineByLine, key)
+				if key == lineKey {
+					stillInline = false
+				}
+			} else {
+				t.rich.inlineByLine[key] = filtered
+				if key == lineKey {
+					stillInline = true
+				}
+			}
+		}
+		if !stillInline {
+			delete(t.rich.inlineText, lineKey)
 		}
 	}
 	t.rich.layoutGen++
