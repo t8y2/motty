@@ -61,6 +61,8 @@ type settingsEntry struct {
 	// tab is the sub-page of the category the entry lives on, for a category
 	// that has them.
 	tab settingsTab
+	// routeTab is the inner tab of the AI routing page the entry lives on.
+	routeTab int
 }
 
 // settingsUI is the state of searching, and of scrolling to a result.
@@ -200,6 +202,7 @@ type settingsIndexShape struct {
 	horizontalTabs, containerCustom    bool
 	customEditor, downloadDirectory    bool
 	vault, aiLoaded, aiFailed          bool
+	routeLoaded, routeCool, routeProbe bool
 	closeAction, jmsHandler            bool
 	providerID, providerName, provider string
 	// models says the chosen provider has models, whose list has a sort, and
@@ -237,6 +240,7 @@ func (state *State) settingsIndexShape() settingsIndexShape {
 		vault:             state.secrets.vault != nil,
 		aiLoaded:          state.ai.storeTried,
 		aiFailed:          state.ai.storeErr != nil,
+		routeLoaded:       state.ai.routes.loaded,
 		closeAction:       state.closeActionVisible(),
 		// With no tag listed the add row says so, which the index offers;
 		// any tag a host has lists it. The hosts' own tags are not read here,
@@ -251,6 +255,10 @@ func (state *State) settingsIndexShape() settingsIndexShape {
 		x11Remote:    state.x11RemoteMode,
 		x11Devices:   strings.Join(state.x11AllowedHosts, ", "),
 		mcpVia:       state.ai.cfg.mcpVia,
+	}
+	if shape.routeLoaded {
+		p := state.routeSettingsPolicy()
+		shape.routeCool, shape.routeProbe = p.Cool, p.Probe
 	}
 	if provider, ok := state.aiSelectedProvider(); ok {
 		shape.providerID, shape.providerName, shape.provider = provider.ID, provider.Name, provider.Kind
@@ -350,7 +358,7 @@ func (state *State) settingsSearching() bool {
 		same := -1
 		for index := range view.count {
 			entry := view.results[index]
-			if !hadChoice || entry.category != chosen.category || entry.anchor != chosen.anchor {
+			if !hadChoice || entry.category != chosen.category || entry.tab != chosen.tab || entry.routeTab != chosen.routeTab || entry.anchor != chosen.anchor {
 				continue
 			}
 			if entry.label == chosen.label {
@@ -849,6 +857,53 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsAssistant, ai.TargetLimit, ai.TargetLimitDesc)
 	group(settingsAssistant, m.SettingsSecPrivacy, m.SettingsSecPrivacy, "")
 	row(settingsAssistant, ai.Redact, ai.RedactDesc)
+	if state.ai.routes.loaded {
+		tab = settingsTabAIRoutes
+		p, t := state.routeSettingsPolicy(), state.noteText
+		routeRow := func(routeTab int, label, description string) {
+			add(settingsEntry{category: settingsAssistant, label: label, description: description, anchor: label, routeTab: routeTab})
+		}
+		routeGroup := func(routeTab int, label string) {
+			add(settingsEntry{category: settingsAssistant, label: label, anchor: label, routeTab: routeTab})
+		}
+
+		// Failover.
+		routeRow(routeSettingsFailover, t("Failover", "故障转移"), t("Retry failed requests with a backup model.", "请求失败时，使用备用模型继续当前任务。"))
+		sourceModels := t("Source models", "生效范围")
+		sourceDescription := t("Choose which current models can trigger routing.", "选择哪些当前模型可以触发路由。")
+		routeRow(routeSettingsFailover, sourceModels, sourceDescription)
+		routeGroup(routeSettingsFailover, t("Backup priority", "备用模型优先级"))
+		routeRow(routeSettingsFailover, t("Advanced rules", "高级自定义规则"), t("Match HTTP status codes and error messages before using the backup list.", "优先按 HTTP 状态码或错误信息匹配转移目标。"))
+		routeGroup(routeSettingsFailover, t("Recovery", "故障恢复"))
+		routeRow(routeSettingsFailover, t("Cooldown", "启用故障冷却"), t("Temporarily exclude failed targets from automatic routing.", "故障模型暂时不参与自动路由。"))
+		if p.Cool {
+			routeRow(routeSettingsFailover, t("Cooldown (min)", "冷却时间（分钟）"), "")
+		}
+		routeRow(routeSettingsFailover, t("Check original model", "检查转移前模型是否恢复"), t("Independent probes may cost tokens. Up to five attempts with increasing delays.", "独立探测可能产生少量费用，逐次延长间隔，最多检查五次。"))
+		if p.Probe {
+			routeRow(routeSettingsFailover, t("Interval (min)", "探测间隔（分钟）"), t("First check after cooldown, or after one interval without cooldown. Retry after 1×, 2×, 4× and 8× the interval.", "冷却结束后首次探测，未启用冷却时先等一个间隔。连续失败后依次等待 1、2、4、8 倍间隔，最多探测 5 次。"))
+		}
+		routeRow(routeSettingsFailover, t("Automatically return when idle", "恢复后空闲时自动切回"), t("When idle, start a cancellable countdown. When off, locked or rate-limited, ask first.", "探测通过且等待输入时开始倒计时，可取消。关闭、已锁定或达到切换上限时，仅提示手动切回。"))
+
+		// Schedule. The second Source models row shares its painted name with
+		// the Failover one; its result names the inner tab to tell them apart.
+		routeRow(routeSettingsSchedule, t("Schedule", "时段路由"), t("Use the preferred model for each time window.", "在指定时段优先使用对应模型。"))
+		add(settingsEntry{category: settingsAssistant, label: sourceModels + " · " + t("Schedule", "时段路由"), description: sourceDescription, anchor: sourceModels, routeTab: routeSettingsSchedule})
+		routeGroup(routeSettingsSchedule, t("Time windows", "时段优先级"))
+
+		// General.
+		routeGroup(routeSettingsGeneral, t("Conversation", "会话策略"))
+		routeRow(routeSettingsGeneral, t("Session affinity", "保持会话模型（会话亲和性）"), t("Keep using the new model to reduce switches and extra token costs. Other chats are unaffected.", "模型切换后，当前会话将继续使用新模型，减少重复切换和额外的 Token 费用。其他会话不受影响。"))
+		routeRow(routeSettingsGeneral, t("Countdown (s)", "自动切换倒计时（秒）"), t("Click the input box to require confirmation.", "点击输入框将取消倒计时，改为手动确认。"))
+		routeRow(routeSettingsGeneral, t("Automatic failovers per task", "单次任务最大自动故障转移次数"), "")
+		routeRow(routeSettingsGeneral, t("Switches per chat per hour", "每会话每小时最大自动切换次数"), t("Further switches require confirmation.", "达到上限后，需手动确认切换。"))
+		routeGroup(routeSettingsGeneral, t("History", "路由日志"))
+		routeRow(routeSettingsGeneral, t("Record events", "记录路由事件"), t("Record model changes and recovery checks.", "记录模型切换和恢复探测结果。"))
+		routeRow(routeSettingsGeneral, t("Retention (days)", "保留天数"), "")
+
+		// History.
+		routeRow(routeSettingsHistory, t("This conversation", "仅当前会话"), t("Filter the history and export by conversation.", "仅显示和导出当前会话的记录。"))
+	}
 	tab = settingsTabNone
 
 	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, "")
@@ -968,9 +1023,16 @@ func (state *State) previewSettingsResult(index int) {
 	// page's own filter would hide the row the result names.
 	state.closeSettingsSheet()
 	state.clearShortcutFilter()
+	changed := false
 	if state.settingsCategory != entry.category || state.settingsSubTab() != entry.tab {
 		state.selectSettingsCategory(entry.category)
 		state.previewSettingsTab(entry.tab)
+		changed = true
+	}
+	if entry.tab == settingsTabAIRoutes && state.showRouteSettingsTab(entry.routeTab) {
+		changed = true
+	}
+	if changed {
 		state.settingsScroll = previous
 	}
 	view.jump = entry.anchor
@@ -998,6 +1060,9 @@ func (state *State) openSettingsResult() {
 	state.clearShortcutFilter()
 	state.selectSettingsCategory(entry.category)
 	state.selectSettingsTab(entry.tab)
+	if entry.tab == settingsTabAIRoutes {
+		state.showRouteSettingsTab(entry.routeTab)
+	}
 	// A setting with a demo opens with it playing: what the search found is
 	// shown, not only named. Any other result closes the demo that was open.
 	state.closeSettingsDemo()
