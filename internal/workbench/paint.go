@@ -2377,7 +2377,7 @@ func (state *State) navigationItem(id gfx.ID, icon uint8, label string, active b
 	ui.Row().Height(navigationItemHeight).MarginSides(0, 9, below, 9).PadSides(0, 9, 0, 15).Gap(12).Items(ui.Center).Radius(radius.control).Background(fill).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: active}).Children(func() {
 		ui.Icon(lucideIcons[icon]).Color(pal.text)
-		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).Grow(1).Ellipsis().EllipsisTooltip(true)
 	})
 }
 

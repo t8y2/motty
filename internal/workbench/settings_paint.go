@@ -609,9 +609,9 @@ func (page *settingsPage) areaRect(area settingsControlArea) gfx.Rect {
 // action against the right edge.
 func (page *settingsPage) header(title string) {
 	pal := page.state.pal
-	row := ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).MarginSides(0, 0, 20, 0)
+	row := ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(10).MarginSides(0, 0, 20, 0)
 	row.Children(func() {
-		ui.Text(title).FontSize(26).Bold().Color(pal.text).LineHeight(34)
+		ui.Text(title).FontSize(26).Bold().Color(pal.text).LineHeight(34).Ellipsis().EllipsisTooltip(true)
 		switch page.state.settingsCategory {
 		case settingsGeneral, settingsAppearance, settingsTerminal, settingsConnection, settingsFiles:
 			page.headerButtons(components.ButtonAction{ID: hitSettingsRestoreDefaults, Label: page.state.messages.SettingsRestoreDefaults, Variant: components.ButtonDefault})
@@ -1155,7 +1155,7 @@ func (page *settingsPage) groupAt(anchor, title string, rows func()) {
 	page.matchAnchor(anchor, wrapper, shift)
 	wrapper.Children(func() {
 		if title != "" {
-			ui.Text(title).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).MarginSides(0, 4, 6, 4)
+			ui.Paragraph(title, 0).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).MarginSides(0, 4, 6, 4)
 		}
 		ui.Column().Background(pal.surface).Radius(radius.surface).Border(1, withAlpha(pal.line, 0.85)).Children(func() {
 			ui.Column().Margin(-1).Children(rows)
@@ -1277,7 +1277,7 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 	var name ui.Box
 	words := func() {
 		if demo == settingsDemoNone {
-			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+			ui.Paragraph(label, 0).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
 			ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(pal.muted).MarginSides(1, 0, 0, 0)
 			return
 		}
