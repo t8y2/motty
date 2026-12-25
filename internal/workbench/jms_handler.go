@@ -235,6 +235,7 @@ func (state *State) paintJMSHandlerSetting(page *settingsPage) {
 		return
 	}
 	m := state.messages.Tools
+	page.editing("jms_handler_previous")
 	page.toggleRow(m.GeneralJMSHandler, state.jmsHandlerDescription(), state.jmsHandlerThisApp, hitSettingsJMSHandlerToggle)
 	if detail := state.jmsHandlerFeedbackText(); detail != "" {
 		if state.jmsHandlerFeedback.kind != jmsHandlerFeedbackError && state.canOpenJMSHandlerSystemSettings() {

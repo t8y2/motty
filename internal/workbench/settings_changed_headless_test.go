@@ -1,0 +1,338 @@
+//go:build darwin || windows || linux
+
+package workbench
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
+	"motty/internal/outputlog"
+)
+
+// settingsView opens the workbench with one settings page shown and returns its
+// headless view, so a test can read the rows the page marks.
+func settingsView(t *testing.T, state *State, category settingsCategory, tab settingsTab) *headless.Session {
+	t.Helper()
+	state.Click(hitSettings)
+	state.selectSettingsCategory(category)
+	state.selectSettingsTab(tab)
+	view, err := headless.Open(state.WindowConfig(app.Config{
+		Title: "Motty", Width: 1280, Height: 900, Tree: Tree(),
+		Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
+	}), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { view.Close() })
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	return view
+}
+
+// frame paints the view once more, after a test changed a setting and saved it.
+func frame(t *testing.T, view *headless.Session) {
+	t.Helper()
+	if err := view.Frame(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// markedRowsOf are the rows the page says it marked, in the order they are drawn.
+func markedRowsOf(state *State) []gfx.Rect {
+	rows := state.settings.declared.marked
+	rects := make([]gfx.Rect, 0, len(rows))
+	for _, row := range rows {
+		rects = append(rects, row.row.Rect())
+	}
+	return rects
+}
+
+// markedLabelsOf are the words of the rows the page marked: the row that shows
+// the option is the row the change is drawn on.
+func markedLabelsOf(state *State) []string {
+	rows := state.settings.declared.marked
+	labels := make([]string, 0, len(rows))
+	for _, row := range rows {
+		labels = append(labels, row.label)
+	}
+	return labels
+}
+
+// markedIs asserts the page marked these rows and no others.
+func markedIs(t *testing.T, state *State, want ...string) {
+	t.Helper()
+	got := markedLabelsOf(state)
+	if !slices.Equal(got, want) {
+		t.Fatalf("marked rows = %q, want %q", got, want)
+	}
+}
+
+// stripe reports whether the row paints the stripe it is marked with.
+func stripe(t *testing.T, view *headless.Session, row gfx.Rect) bool {
+	t.Helper()
+	for _, primitive := range view.Snapshot().Primitives {
+		bounds := primitive.Bounds
+		if bounds.Width != settingsChangedMarkWidth || bounds.Height <= 0 {
+			continue
+		}
+		if bounds.X < row.X || bounds.X > row.X+settingsChangedMarkInset+settingsChangedMarkWidth {
+			continue
+		}
+		if bounds.Y+bounds.Height < row.Y || bounds.Y > row.Bottom() {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// A page marks the rows whose option the saved state holds away from the
+// defaults: changing one setting draws the mark on its row, putting the page back
+// to the defaults takes it away again, and a row that names the several fields
+// one option saves is marked by a change to any of them.
+func TestChangedSettingsCarryAMark(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	view := settingsView(t, state, settingsGeneral, settingsTabNone)
+
+	if rows := markedRowsOf(state); len(rows) != 0 {
+		t.Fatalf("a page nothing changed marks %d rows", len(rows))
+	}
+
+	// Turn one setting away from its default, through the page's own switch.
+	state.Click(hitSettingsOutputAlerts)
+	frame(t, view)
+	rows := markedRowsOf(state)
+	if len(rows) != 1 {
+		t.Fatalf("changing one setting marks %d rows, want 1", len(rows))
+	}
+	if !stripe(t, view, rows[0]) {
+		t.Fatal("the changed row painted no stripe")
+	}
+
+	// Putting the page back takes the mark away with the change.
+	clickSnapshotHit(t, view, hitSettingsRestoreDefaults)
+	clickSnapshotHit(t, view, hitFormSubmit)
+	frame(t, view)
+	markedIs(t, state)
+
+	// The completion mode saves three fields: the mode and the two switches it
+	// replaced. One of the switches changed alone still marks the row that edits
+	// all three, because the row names them.
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalAssist)
+	frame(t, view)
+	if rows := markedRowsOf(state); len(rows) != 0 {
+		t.Fatalf("the assist page nothing changed marks %d rows", len(rows))
+	}
+	state.history.suggestOff = true
+	state.save()
+	frame(t, view)
+	rows = markedRowsOf(state)
+	if len(rows) != 1 {
+		t.Fatalf("changing a field of the completion option marks %d rows, want 1", len(rows))
+	}
+	if !stripe(t, view, rows[0]) {
+		t.Fatal("the completion row painted no stripe")
+	}
+
+	// The rows the pages gained since this branch was cut are marked the same
+	// way: a setting the build hides the tab icons with is a setting like any
+	// other, and its row names the field. The row sits below the fold, where the
+	// stripe is cut, so this reads the mark and not the ink.
+	state.selectSettingsCategory(settingsAppearance)
+	state.tabIconsHidden = true
+	state.save()
+	frame(t, view)
+	rows = markedRowsOf(state)
+	if len(rows) != 1 {
+		t.Fatalf("hiding the tab icons marks %d rows, want 1", len(rows))
+	}
+	if !slices.Contains(state.settings.declared.changed, "tab_icons_hidden") {
+		t.Fatal("the tab icons row names no changed field")
+	}
+}
+
+// A record several rows edit must mark the one row that changed it: the find
+// preferences, the auto log and the container shell each save one record for
+// rows apart, so a change to one part marks that part's row and no other.
+func TestChangedSettingsMarkOnlyTheRowThatChanged(t *testing.T) {
+	cases := []struct {
+		name string
+		// change is the setting the user moved, as the row that edits it writes it.
+		change func(state *State)
+		want   func(state *State) []string
+	}{
+		{
+			name:   "the find highlight's opacity",
+			change: func(state *State) { state.terminalFindPrefs.Opacity = 40 },
+			want:   func(state *State) []string { return []string{state.messages.FindSettings.Opacity} },
+		},
+		{
+			name:   "the find highlight's color",
+			change: func(state *State) { state.terminalFindPrefs.Foreground = "#101010" },
+			want:   func(state *State) []string { return []string{state.messages.FindSettings.Foreground} },
+		},
+		{
+			name:   "the auto log's days",
+			change: func(state *State) { state.autoLog = autoLogSettings{Days: 7} },
+			want:   func(state *State) []string { return []string{state.messages.Tools.AutoLogRetention} },
+		},
+		{
+			name:   "the auto log's folder",
+			change: func(state *State) { state.autoLog = autoLogSettings{Directory: "/var/log/motty"} },
+			want:   func(state *State) []string { return []string{state.messages.Tools.AutoLogFolder} },
+		},
+		{
+			name: "the auto log's switch",
+			change: func(state *State) {
+				state.autoLog = autoLogSettings{Enabled: true, Directory: "/var/log/motty"}
+			},
+			// Turning logging on needs a folder, so the switch's change comes with
+			// the folder's: the two rows mark, and the retention's does not.
+			want: func(state *State) []string {
+				return []string{state.messages.Tools.AutoLogRow, state.messages.Tools.AutoLogFolder}
+			},
+		},
+		{
+			name:   "the auto log's segment size",
+			change: func(state *State) { state.autoLog = autoLogSettings{FileSizeMB: 2 * outputlog.DefaultSegmentMiB} },
+			want:   func(state *State) []string { return []string{state.messages.Tools.AutoLogSegment} },
+		},
+		{
+			name:   "the auto log's kept files",
+			change: func(state *State) { state.autoLog = autoLogSettings{KeepFiles: 2 * outputlog.DefaultMaxFiles} },
+			want:   func(state *State) []string { return []string{state.messages.Tools.AutoLogKeep} },
+		},
+		{
+			name:   "the container shell's mode",
+			change: func(state *State) { state.containerShellMode = containerShellSh },
+			want:   func(state *State) []string { return []string{state.messages.Tools.ContainerShellRow} },
+		},
+		{
+			name: "the container shell's command",
+			change: func(state *State) {
+				state.containerShellMode = containerShellCustom
+				state.containerShellCommand = "/usr/local/bin/xsh"
+			},
+			want: func(state *State) []string {
+				return []string{state.messages.Tools.ContainerShellRow, state.messages.Tools.ContainerShellCustomRow}
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			view := settingsView(t, state, settingsTerminal, settingsTabTerminalBehavior)
+			c.change(state)
+			state.save()
+			frame(t, view)
+			markedIs(t, state, c.want(state)...)
+		})
+	}
+}
+
+// The rows the pages gained after this branch was cut must mark their own
+// option: the horizontal tab width has two rows that write two fields, and the
+// command blocks are a setting like any other on the display page.
+func TestChangedSettingsMarkTheRowsThePagesGained(t *testing.T) {
+	t.Run("the tab width mode", func(t *testing.T) {
+		state := newTestState(t, testOptions(t))
+		view := settingsView(t, state, settingsAppearance, settingsTabNone)
+		state.horizontalTabWidthMode = tabWidthUniform
+		state.save()
+		frame(t, view)
+		markedIs(t, state, state.messages.SettingsHorizontalTabWidthMode)
+	})
+	t.Run("the command blocks", func(t *testing.T) {
+		state := newTestState(t, testOptions(t))
+		view := settingsView(t, state, settingsTerminal, settingsTabTerminalDisplay)
+		state.terminalCommandBlocks = true
+		state.save()
+		frame(t, view)
+		markedIs(t, state, state.messages.SettingsTerminalCommandBlocks)
+	})
+	t.Run("the RDP receive files switch", func(t *testing.T) {
+		state := newTestState(t, testOptions(t))
+		view := settingsView(t, state, settingsGeneral, settingsTabNone)
+		state.rdpConfirmFiles = true
+		state.save()
+		frame(t, view)
+		markedIs(t, state, state.messages.SettingsRDPConfirmFiles)
+	})
+	t.Run("the scrollback limit", func(t *testing.T) {
+		state := newTestState(t, testOptions(t))
+		view := settingsView(t, state, settingsTerminal, settingsTabTerminalDisplay)
+		state.terminalScrollbackUnlimited = true
+		state.save()
+		frame(t, view)
+		markedIs(t, state, state.messages.ScrollbackUnlimited)
+	})
+}
+
+// A record whose part the page shows as another value is not a change: the auto
+// log keeps its output for the thirty days the row shows when the record leaves
+// the days at 0, and the find preferences show the colors they default to when
+// the record says nothing about them.
+func TestChangedSettingsReadEquivalentDefaultsAsNoChange(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(state *State)
+	}{
+		{name: "the retention the default keeps", change: func(state *State) { state.autoLog = autoLogSettings{Days: 30} }},
+		{name: "the retention left at zero", change: func(state *State) { state.autoLog = autoLogSettings{Days: 0} }},
+		{
+			name:   "the segment size written as the default",
+			change: func(state *State) { state.autoLog = autoLogSettings{FileSizeMB: outputlog.DefaultSegmentMiB} },
+		},
+		{name: "the segment size left at zero", change: func(state *State) { state.autoLog = autoLogSettings{FileSizeMB: 0} }},
+		{
+			name:   "the kept files written as the default",
+			change: func(state *State) { state.autoLog = autoLogSettings{KeepFiles: outputlog.DefaultMaxFiles} },
+		},
+		{name: "the kept files left at zero", change: func(state *State) { state.autoLog = autoLogSettings{KeepFiles: 0} }},
+		{name: "the find colors the record leaves out", change: func(state *State) { state.terminalFindPrefs = terminalFindPreferences{} }},
+		{name: "the find colors written as the defaults", change: func(state *State) { state.terminalFindPrefs = defaultTerminalFindPreferences }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			view := settingsView(t, state, settingsTerminal, settingsTabTerminalBehavior)
+			c.change(state)
+			state.save()
+			frame(t, view)
+			markedIs(t, state)
+		})
+	}
+}
+
+// Putting the page back to the defaults takes the mark off every row it marked,
+// one part of a record or several at once.
+func TestChangedSettingsClearTheMarksOnRestore(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	view := settingsView(t, state, settingsTerminal, settingsTabTerminalBehavior)
+	state.autoLog = autoLogSettings{Enabled: true, Directory: "/var/log/motty", Days: 7, FileSizeMB: 2 * outputlog.DefaultSegmentMiB, KeepFiles: 2 * outputlog.DefaultMaxFiles}
+	state.terminalFindPrefs.Opacity = 40
+	state.containerShellMode = containerShellCustom
+	state.containerShellCommand = "/usr/local/bin/xsh"
+	state.save()
+	frame(t, view)
+	// The page draws the container shell and the auto log above the find rows, so
+	// the marks come in that order.
+	markedIs(t, state,
+		state.messages.Tools.ContainerShellRow,
+		state.messages.Tools.ContainerShellCustomRow,
+		state.messages.Tools.AutoLogRow,
+		state.messages.Tools.AutoLogFolder,
+		state.messages.Tools.AutoLogRetention,
+		state.messages.Tools.AutoLogSegment,
+		state.messages.Tools.AutoLogKeep,
+		state.messages.FindSettings.Opacity)
+	clickSnapshotHit(t, view, hitSettingsRestoreDefaults)
+	clickSnapshotHit(t, view, hitFormSubmit)
+	frame(t, view)
+	markedIs(t, state)
+}

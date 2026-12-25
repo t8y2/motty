@@ -202,13 +202,19 @@ func (state *State) paintAutoLog(page *settingsPage) {
 	}
 	m := state.messages.Tools
 	cfg := &state.autoLog
+	// The switch, the folder and the retention save one record, so each row names
+	// its own part of it: turning logging on marks the switch, and a folder chosen
+	// for it marks the folder, not the two rows beside it.
+	page.editing("auto_output_log.enabled")
 	page.toggleRow(m.AutoLogRow, m.AutoLogNotice, cfg.Enabled, hitAutoLog)
 	actions := []components.ButtonAction{{ID: hitAutoLogFolder, Label: m.FilesDownloadChoose, Variant: components.ButtonDefault}}
 	if cfg.Directory != "" {
 		actions = append(actions, components.ButtonAction{ID: hitAutoLogReveal, Label: m.AutoLogReveal, Variant: components.ButtonGhost})
 	}
+	page.editing("auto_output_log.directory")
 	page.actionRow(m.AutoLogFolder, elideMiddleRunes(cfg.Directory, 64), false, actions...)
 	days := cfg.retention()
+	page.editing("auto_output_log.days")
 	settingsSelectRow(page, m.AutoLogRetention, m.AutoLogLimit, &days, []int{7, 30, 90, -1}, func(n int) string {
 		if n < 0 {
 			return m.AutoLogForever
@@ -220,8 +226,12 @@ func (state *State) paintAutoLog(page *settingsPage) {
 		state.applyAutoLog(next)
 		state.save()
 	})
+	// The segment size and the number of files kept are parts of the same record,
+	// so each stepper marks the row it edits rather than the log's rows.
+	page.editing("auto_output_log.file_size_mb")
 	state.paintAutoLogStepper(page, m.AutoLogSegment, m.AutoLogSegmentDescription, hitAutoLogSegmentMinus, hitAutoLogSegmentValue, hitAutoLogSegmentPlus,
 		&state.autoLogFileSizeEdit, cfg.fileSizeMB(), outputlog.MinSegmentMiB, outputlog.MaxSegmentMiB)
+	page.editing("auto_output_log.keep_files")
 	state.paintAutoLogStepper(page, m.AutoLogKeep, m.AutoLogKeepDescription, hitAutoLogKeepMinus, hitAutoLogKeepValue, hitAutoLogKeepPlus,
 		&state.autoLogKeepEdit, cfg.keepFiles(), outputlog.MinMaxFiles, outputlog.MaxMaxFiles)
 }

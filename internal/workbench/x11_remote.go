@@ -630,6 +630,7 @@ func (state *State) commitX11DisplayEdit() {
 // sets the port, how local programs connect, and the devices already allowed.
 func (state *State) paintX11RemoteSettings(page *settingsPage) {
 	m := state.messages
+	page.editing("x11_server")
 	settingsChoiceRow(page, m.X11Server, m.X11ServerDescription, &state.x11Server, settingsX11ServerChoices[:], state.settingsX11ServerLabel,
 		func() { state.save() }, nil)
 	description := ""
@@ -639,12 +640,14 @@ func (state *State) paintX11RemoteSettings(page *settingsPage) {
 	case x11RemoteLAN:
 		description = m.X11RemoteLANDescription
 	}
+	page.editing("x11_remote_access")
 	settingsChoiceRow(page, m.X11RemoteAccess, description, &state.x11RemoteMode, settingsX11RemoteAccessChoices[:], state.settingsX11RemoteLabel,
 		func() { state.applyX11RemoteAccess(); state.save() }, nil)
 	if state.x11RemoteMode == x11RemoteOff {
 		return
 	}
 	port := x11PortBase + state.x11Display
+	page.editing("x11_display")
 	page.lineWith(m.X11RemoteDisplay, fmt.Sprintf(m.X11RemoteDisplayDescriptionFmt, port), 84, func() {
 		state.x11DisplayEdit.declare(hitSettingsX11Display, m.X11RemoteDisplay, 84, state.x11Display, 0)
 	})
@@ -659,6 +662,7 @@ func (state *State) paintX11RemoteSettings(page *settingsPage) {
 		page.hintRow(fmt.Sprintf(m.X11RemoteCookieHintFmt, state.x11Display, state.x11AuthorityPath()))
 	}
 	if len(state.x11AllowedHosts) > 0 {
+		page.editing("x11_allowed_hosts")
 		page.actionRow(m.X11RemoteAllowedDevices, strings.Join(state.x11AllowedHosts, ", "), false,
 			components.ButtonAction{ID: hitSettingsX11ForgetAccess, Label: m.X11RemoteForgetDevices, Variant: components.ButtonDefault})
 	}

@@ -225,6 +225,7 @@ func (state *State) paintLocalShellSetting(page *settingsPage) {
 	}
 	controlWidth := min(localShellControlWidth, max(page.width-60, 0))
 
+	page.editing("local_shell")
 	page.lineWith(m.SettingsLocalShell, m.SettingsLocalShellDescription, controlWidth, func() {
 		// The trigger is a combobox, not a button: a button control declares
 		// its own role and ignores HitWith's options, which loses the value and
