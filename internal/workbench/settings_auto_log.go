@@ -226,8 +226,12 @@ func (state *State) paintAutoLog(page *settingsPage) {
 		state.applyAutoLog(next)
 		state.save()
 	})
+	// The segment size and the number of files kept are parts of the same record,
+	// so each stepper marks the row it edits rather than the log's rows.
+	page.editing("auto_output_log.file_size_mb")
 	state.paintAutoLogStepper(page, m.AutoLogSegment, m.AutoLogSegmentDescription, hitAutoLogSegmentMinus, hitAutoLogSegmentValue, hitAutoLogSegmentPlus,
 		&state.autoLogFileSizeEdit, cfg.fileSizeMB(), outputlog.MinSegmentMiB, outputlog.MaxSegmentMiB)
+	page.editing("auto_output_log.keep_files")
 	state.paintAutoLogStepper(page, m.AutoLogKeep, m.AutoLogKeepDescription, hitAutoLogKeepMinus, hitAutoLogKeepValue, hitAutoLogKeepPlus,
 		&state.autoLogKeepEdit, cfg.keepFiles(), outputlog.MinMaxFiles, outputlog.MaxMaxFiles)
 }

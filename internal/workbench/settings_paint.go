@@ -774,6 +774,7 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 			state.paintWorkspacePanesSetting(page)
 			page.editing("sftp_rename_on_click")
 			page.toggleRow(messages.SettingsFileRenameOnClick, messages.SettingsFileRenameOnClickDescription, state.sftpRenameOnClick, hitSettingsSFTPRenameOnClick)
+			page.editing("rdp_confirm_files")
 			page.toggleRow(messages.SettingsRDPConfirmFiles, messages.SettingsRDPConfirmFilesDescription, state.rdpConfirmFiles, hitSettingsRDPConfirmFiles)
 			if state.options.D3D11Renderer {
 				page.editing("d3d11_low_memory_uploads")
@@ -984,6 +985,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 		page.actionRow(state.messages.Tools.FontFallbackRow, state.fallbackDescription(), false, state.fallbackActions()...)
 		page.editing("terminal_ligatures_off")
 		page.demoToggleRow(settingsDemoLigatures, messages.SettingsTerminalLigatures, messages.SettingsTerminalLigaturesDescription, !state.terminalLigaturesOff, hitSettingsLigatures)
+		page.editing("terminal_wheel_zoom_off")
 		page.toggleRow(messages.SettingsTerminalWheelZoom, messages.SettingsTerminalWheelZoomDescription, !state.terminalWheelZoomOff, hitSettingsTerminalWheelZoom)
 		page.editing("terminal_command_blocks")
 		page.toggleRow(messages.SettingsTerminalCommandBlocks, messages.SettingsTerminalCommandBlocksDescription, state.terminalCommandBlocks, hitSettingsCommandBlocks)
@@ -1051,6 +1053,7 @@ func (state *State) paintTerminalInputTab(page *settingsPage) {
 		page.demoHint = messages.Tools.RightPasteShiftHint
 		page.editing("terminal_right_click_paste")
 		page.demoToggleRow(settingsDemoRightPaste, state.messages.Tools.RightClickPasteRow, state.messages.Tools.RightClickPasteDescription, state.terminalRightClickPaste, hitSettingsRightClickPaste)
+		page.editing("terminal_middle_click_paste_off")
 		page.demoToggleRow(settingsDemoMiddlePaste, state.messages.Tools.MiddleClickPasteRow, state.messages.Tools.MiddleClickPasteDescription, !state.terminalMiddleClickPasteOff, hitSettingsMiddleClickPaste)
 		page.editing("terminal_link_detection_off")
 		page.toggleRow(messages.Tools.LinkDetectRow, messages.Tools.LinkDetectDescription, !state.terminalLinkDetectionOff, hitSettingsLinkDetect)
