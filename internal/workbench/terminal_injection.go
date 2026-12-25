@@ -644,9 +644,9 @@ type injectionInput struct {
 	typing, unknown bool
 	encoded         bool // bytes already have the encoding required by the shell
 	verbatim        bool // exact wire bytes: the host Enter line ending does not apply
-	oneShot bool // this is an immediate explicit snippet submission
-	approved bool
-	approvalToken uint64
+	oneShot         bool // this is an immediate explicit snippet submission
+	approved        bool
+	approvalToken   uint64
 }
 
 func (input injectionInput) equal(other injectionInput) bool {
@@ -668,12 +668,22 @@ func (input injectionInput) literalReturn() bool {
 // input prediction or network I/O, and returns whether the original event
 // should go into the existing delivery path.
 func routeShellInput(t *terminal, input injectionInput) bool {
-	if input.approved && (t == nil || !t.shellWriteEligible(input)) { return false }
-	if t == nil || !t.shellWriteEligible(input) { return true }
-	if t.safety == nil { return !input.approved }
-	if input.approved { return t.consumeApproval(input) }
+	if input.approved && (t == nil || !t.shellWriteEligible(input)) {
+		return false
+	}
+	if t == nil || !t.shellWriteEligible(input) {
+		return true
+	}
+	if t.safety == nil {
+		return !input.approved
+	}
+	if input.approved {
+		return t.consumeApproval(input)
+	}
 	accepted := t.safety(t, input)
-	if !accepted { return false }
+	if !accepted {
+		return false
+	}
 	if t.shellInputCapture != nil {
 		t.shellInputCapture = append(t.shellInputCapture, input)
 	}
@@ -681,9 +691,13 @@ func routeShellInput(t *terminal, input injectionInput) bool {
 }
 
 func (t *terminal) consumeApproval(input injectionInput) bool {
-	if t.approvalToken == 0 || input.approvalToken != t.approvalToken { return false }
+	if t.approvalToken == 0 || input.approvalToken != t.approvalToken {
+		return false
+	}
 	t.approvalToken = 0
-	if input.unknown || input.verbatim && !input.literalReturn() || !input.typing || !bytes.Equal(input.bytes, t.approvalBytes) { return false }
+	if input.unknown || input.verbatim && !input.literalReturn() || !input.typing || !bytes.Equal(input.bytes, t.approvalBytes) {
+		return false
+	}
 	t.approvalBytes = nil
 	return true
 }
@@ -692,8 +706,12 @@ func (t *terminal) consumeApproval(input injectionInput) bool {
 // not when the snippet merely inserts an editable draft. The snippet is
 // tested on the literal line before adding the requested Enter.
 func (t *terminal) submitSnippet(p []byte) bool {
-	if t.transferHoldsInput || len(p) == 0 { return false }
-	if _, submits := safetySubmission(string(p)); submits && t.loginPassword.open { return false }
+	if t.transferHoldsInput || len(p) == 0 {
+		return false
+	}
+	if _, submits := safetySubmission(string(p)); submits && t.loginPassword.open {
+		return false
+	}
 	return t.deliverLogicalInput(injectionInput{bytes: p, logical: p, typing: true, oneShot: true}, true)
 }
 

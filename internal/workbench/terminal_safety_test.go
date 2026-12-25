@@ -51,7 +51,7 @@ func safetyArgumentsForTest(command string) injectionInput {
 }
 
 func TestSafetyConfirmationExactPayload(t *testing.T) {
-	state, _, _, shell := liveSession(t)
+	state, _, _, shell := safetyLiveSession(t)
 	session := &state.sessions[0]
 	safetyGateReadyForTest(state, session)
 	payload := safetyArgumentsForTest("rm -rf -- '/tmp/app copy'\r")
@@ -76,8 +76,12 @@ func TestSafetyConfirmationExactPayload(t *testing.T) {
 	if shell.typed() != "" || state.modal != modalNone {
 		t.Fatalf("cancel emitted %q modal=%v", shell.typed(), state.modal)
 	}
-	if state.modal != modalNone { t.Fatal("cancel left review open") }
-	if session.term.deliverLogicalInput(payload, false) || shell.typed() != "" || state.modal != modalCommandSafety { t.Fatalf("retry not held: %q modal=%v", shell.typed(),state.modal) }
+	if state.modal != modalNone {
+		t.Fatal("cancel left review open")
+	}
+	if session.term.deliverLogicalInput(payload, false) || shell.typed() != "" || state.modal != modalCommandSafety {
+		t.Fatalf("retry not held: %q modal=%v", shell.typed(), state.modal)
+	}
 	state.confirmCommandSafety(hitSafetySend)
 	if !bytes.Equal([]byte(shell.typed()), payload.bytes) || state.modal != modalNone {
 		t.Fatalf("approved data changed or blocked: %q modal=%v", shell.typed(), state.modal)
@@ -92,7 +96,7 @@ func TestSafetyConfirmationExactPayload(t *testing.T) {
 }
 
 func TestSafetyPhysicalTextAndEnterAreChecked(t *testing.T) {
-	state, _, _, shell := liveSession(t)
+	state, _, _, shell := safetyLiveSession(t)
 	session := &state.sessions[0]
 	safetyGateReadyForTest(state, session)
 	for _, b := range []string{"l", "l", "s", "s"} {
@@ -119,7 +123,9 @@ func TestSafetyPhysicalTextAndEnterAreChecked(t *testing.T) {
 		t.Fatalf("Enter sent risky command: %q modal=%v", got, state.modal)
 	}
 	state.confirmCommandSafety(hitSafetyEdit)
-	if state.modal != modalNone { t.Fatal("cancel left review open") }
+	if state.modal != modalNone {
+		t.Fatal("cancel left review open")
+	}
 	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
 	if state.modal != modalCommandSafety || shell.typed() != before {
 		t.Fatalf("retry bypass: %q modal=%v", shell.typed(), state.modal)

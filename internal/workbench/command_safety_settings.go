@@ -12,16 +12,16 @@ import (
 )
 
 var (
-	safetyRuleToggle  = tree.Sub(settingsHits, tree.Name("command-safety-toggle"))
-	safetyRuleEdit    = tree.Sub(settingsHits, tree.Name("command-safety-edit"))
-	safetyRuleRestore = tree.Sub(settingsHits, tree.Name("command-safety-restore"))
-	safetyRuleDelete  = tree.Sub(settingsHits, tree.Name("command-safety-delete"))
-	safetyRuleAdd     = tree.ID(settingsHits, "command-safety-add")
-	safetyRuleExpand  = tree.ID(settingsHits, "command-safety-expand")
+	safetyRuleToggle   = tree.Sub(settingsHits, tree.Name("command-safety-toggle"))
+	safetyRuleEdit     = tree.Sub(settingsHits, tree.Name("command-safety-edit"))
+	safetyRuleRestore  = tree.Sub(settingsHits, tree.Name("command-safety-restore"))
+	safetyRuleDelete   = tree.Sub(settingsHits, tree.Name("command-safety-delete"))
+	safetyRuleAdd      = tree.ID(settingsHits, "command-safety-add")
+	safetyRuleExpand   = tree.ID(settingsHits, "command-safety-expand")
 	safetyMasterToggle = tree.ID(settingsHits, "command-safety-enabled")
-	safetyRuleSave    = tree.ID(settingsHits, "command-safety-save")
-	safetyRuleCancel  = tree.ID(settingsHits, "command-safety-cancel")
-	safetyRuleField   = tree.Sub(settingsHits, tree.Name("command-safety-field"))
+	safetyRuleSave     = tree.ID(settingsHits, "command-safety-save")
+	safetyRuleCancel   = tree.ID(settingsHits, "command-safety-cancel")
+	safetyRuleField    = tree.Sub(settingsHits, tree.Name("command-safety-field"))
 )
 
 type commandSafetyRuleEdit struct {
@@ -78,7 +78,7 @@ func (state *State) clickCommandSafetySettings(id gfx.ID) bool {
 		state.commandSafetyExpanded = !state.commandSafetyExpanded
 		return true
 	case safetyMasterToggle:
-		state.commandSafetyOff = !state.commandSafetyOff
+		state.commandSafetyEnabled = !state.commandSafetyEnabled
 		state.save()
 		return true
 	case safetyRuleAdd:
@@ -146,11 +146,15 @@ func (state *State) paintCommandSafetySettings(page *settingsPage) {
 		return components.ButtonAction{ID: id, Label: title, Variant: components.ButtonDefault}
 	}
 	page.group(l("Dangerous command confirmation", "危险命令确认", "危險命令確認"), func() {
-		page.toggleRow(state.safetyMasterLabel(), "", !state.commandSafetyOff, safetyMasterToggle)
+		page.toggleRow(state.safetyMasterLabel(), "", state.commandSafetyEnabled, safetyMasterToggle)
 		label := l("Expand", "展开", "展開")
-		if state.commandSafetyExpanded { label = l("Collapse", "折叠", "收合") }
+		if state.commandSafetyExpanded {
+			label = l("Collapse", "折叠", "收合")
+		}
 		page.actionRow(l("Command rules", "命令规则", "命令規則"), "", false, button(safetyRuleExpand, label))
-		if !state.commandSafetyExpanded { return }
+		if !state.commandSafetyExpanded {
+			return
+		}
 		page.actionRow(l("Custom rules", "自定义规则", "自訂規則"), l("Rules are checked before submitting commands in supported SSH shells. Regular expressions use Go syntax.", "在支持的 SSH Shell 中提交命令前检查。正则表达式使用 Go 语法。", "在支援的 SSH Shell 中提交命令前檢查。正規表示式使用 Go 語法。"), false, button(safetyRuleAdd, l("Add rule", "新建规则", "新增規則")))
 		edit := &state.commandSafetyEdit
 		if edit.open {

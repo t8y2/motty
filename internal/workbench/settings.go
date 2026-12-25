@@ -803,10 +803,13 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	if state.modal != modalNone || state.activeSection != sectionSettings {
 		return false
 	}
+<<<<<<< HEAD
 	if id == hitSettingsGlobalLogin {
 		state.openGlobalLoginForm()
 		return true
 	}
+=======
+>>>>>>> a56aeef2 (fix(terminal): make command safety opt-in and address review)
 	if state.clickCommandSafetySettings(id) {
 		return true
 	}

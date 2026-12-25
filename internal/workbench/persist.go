@@ -1,4 +1,4 @@
-package workbench
+﻿package workbench
 
 import (
 	"errors"
@@ -15,8 +15,8 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
 	"github.com/vivaui/viva/text"
-	"motty/internal/configstore"
 	"motty/internal/commandsafety"
+	"motty/internal/configstore"
 	"motty/internal/i18n"
 	"motty/internal/monitoring"
 	"motty/internal/muxsession"
@@ -170,92 +170,91 @@ type savedState struct {
 	// sessions at launch switches to an existing session in this window. It
 	// is off by default, so a state without this key opens a separate session
 	// each time; the older negated "startup_no_reuse" key is no longer read.
-	StartupReuse                 bool         `json:"startup_reuse,omitempty"`
-	TerminalClipboard            string       `json:"terminal_clipboard,omitempty"`
-	TerminalCursorSteady         bool         `json:"terminal_cursor_steady,omitempty"`
-	TerminalCursorThickness      string       `json:"terminal_cursor_thickness,omitempty"`
-	TerminalCursorTrail          string       `json:"terminal_cursor_trail,omitempty"`
-	TerminalCursorTrailDwellMS   int          `json:"terminal_cursor_trail_dwell_ms,omitempty"`
-	TerminalCursorTrailThreshold int          `json:"terminal_cursor_trail_threshold,omitempty"`
-	TerminalCursorTrailFastMS    int          `json:"terminal_cursor_trail_fast_ms,omitempty"`
-	TerminalCursorTrailSlowMS    int          `json:"terminal_cursor_trail_slow_ms,omitempty"`
-	TerminalCopyOnSelect         bool         `json:"terminal_copy_on_select,omitempty"`
-	TerminalShortcutPriority     bool         `json:"terminal_shortcut_priority,omitempty"`
-	TerminalCtrlWCloseTab        bool         `json:"terminal_ctrl_w_close_tab,omitempty"`
-	DesktopCommandCtrlOff        bool         `json:"desktop_command_ctrl_off,omitempty"`
-	TerminalWordSeparators       string       `json:"terminal_word_separators,omitempty"`
-	TerminalRightClickPaste      bool         `json:"terminal_right_click_paste,omitempty"`
-	TerminalMiddleClickPasteOff  bool         `json:"terminal_middle_click_paste_off,omitempty"`
-	TerminalCtrlVPasteOff        bool         `json:"terminal_ctrl_v_paste_off,omitempty"`
-	TabTitleMode                 tabTitleMode `json:"tab_title_mode,omitempty"`
-	TerminalTabTitle             bool         `json:"terminal_tab_title,omitempty"`
-	TerminalShowLatency          bool         `json:"terminal_show_latency,omitempty"`
-	TerminalToolbarPosition      string       `json:"terminal_toolbar_position,omitempty"`
-	ToastPlacement               string       `json:"toast_position,omitempty"`
-	TerminalToolbarSize          string       `json:"terminal_toolbar_size,omitempty"`
-	TerminalBellOff              bool         `json:"terminal_bell_off,omitempty"`
-	TerminalLigaturesOff         bool         `json:"terminal_ligatures_off,omitempty"`
-	TerminalWheelZoomOff         bool         `json:"terminal_wheel_zoom_off,omitempty"`
-	TerminalCommandBlocks        bool         `json:"terminal_command_blocks,omitempty"`
-	TerminalSixelCompatMode      bool         `json:"terminal_sixel_compat_mode,omitempty"`
-	ShellIntegrationOff          bool         `json:"shell_integration_off,omitempty"`
-	TerminalPasteConfirmOff      bool         `json:"terminal_paste_confirm_off,omitempty"`
-	TerminalPasteLineDelayMS     int          `json:"terminal_paste_line_delay_ms,omitempty"`
-	TerminalInputClickOff        bool         `json:"terminal_input_click_off,omitempty"`
-	TerminalLinkPlainClick       bool         `json:"terminal_link_plain_click,omitempty"`
-	TerminalLinkDetectionOff     bool         `json:"terminal_link_detection_off,omitempty"`
-	AIPanelWidth                 float32      `json:"ai_panel_width,omitempty"`
-	AIComposerHeight             float32      `json:"ai_composer_height,omitempty"`
-	MonitorPanelWidth            float32      `json:"monitor_panel_width,omitempty"`
-	WindowX                      int          `json:"window_x,omitempty"`
-	WindowY                      int          `json:"window_y,omitempty"`
-	WindowWidth                  int          `json:"window_width,omitempty"`
-	WindowHeight                 int          `json:"window_height,omitempty"`
-	WindowMaximized              bool         `json:"window_maximized,omitempty"`
-	TerminalScheme               string       `json:"terminal_scheme,omitempty"` // read only: before the scheme was kept per look
-	TerminalSchemeDark           string       `json:"terminal_scheme_dark,omitempty"`
-	TerminalSchemeLight          string       `json:"terminal_scheme_light,omitempty"`
-	AppearanceFollowTerminal     bool         `json:"appearance_follow_terminal,omitempty"`
-	AnimationsOff                bool         `json:"animations_off,omitempty"`
-	TerminalPadding              string       `json:"terminal_padding,omitempty"`
-	TerminalBottomRows           int          `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
-	TerminalKeepMargins          bool         `json:"terminal_keep_margins,omitempty"`
-	TerminalGutter               string       `json:"terminal_gutter,omitempty"`
-	TerminalGutterMillis         bool         `json:"terminal_gutter_millis,omitempty"`
-	TerminalWordWrapOff          bool         `json:"terminal_word_wrap_off,omitempty"`
-	OutputSaveTime               bool         `json:"output_save_time,omitempty"`
-	OutputLogTimestamp           string       `json:"output_log_timestamp,omitempty"`
-	TerminalIntense              string       `json:"terminal_intense,omitempty"`
-	TerminalLineHeight           string       `json:"terminal_line_height,omitempty"` // read only: written before the slider
-	TerminalLineHeightPercent    int          `json:"terminal_line_height_percent,omitempty"`
-	TerminalScrollbarSize        string       `json:"terminal_scrollbar_size,omitempty"`
-	TerminalNotifications        string       `json:"terminal_notifications,omitempty"`
-	TerminalPasteImage           string       `json:"terminal_paste_image,omitempty"`
-	ContainerPreferBash          bool         `json:"container_prefer_bash,omitempty"` // legacy: read only for migration
-	ContainerShellMode           string       `json:"container_shell_mode,omitempty"`
-	ContainerShellCommand        string       `json:"container_shell_command,omitempty"`
-	TerminalPasswordHint         string       `json:"terminal_password_hint,omitempty"`
-	TerminalCloseConfirm         string       `json:"terminal_close_confirm,omitempty"`
-	CloseWindowConfirm           string       `json:"close_window_confirm,omitempty"`
-	CopyCredentialConfirm        string       `json:"copy_credential_confirm,omitempty"`
-	SFTPParallel                 int          `json:"sftp_parallel,omitempty"`
-	SFTPKeepTimes                string       `json:"sftp_keep_times,omitempty"`
-	SFTPCompressFolders          bool         `json:"sftp_compress_folders,omitempty"`
-	SFTPFollow                   string       `json:"sftp_follow,omitempty"`
-	SFTPTerminalFollow           bool         `json:"sftp_terminal_follow,omitempty"`
-	SFTPPathInput                bool         `json:"sftp_path_input,omitempty"`
-	SFTPLocalDoubleClick         string       `json:"sftp_local_double_click,omitempty"`
-	SFTPPanelAutoOpen            bool         `json:"sftp_panel_auto_open,omitempty"`
-	SFTPClearCompleted           bool         `json:"sftp_clear_uploads,omitempty"`
-	SFTPDownloadByHostDate       bool         `json:"sftp_download_by_host_date,omitempty"`
-	SFTPTransferAutoOpenOff      bool         `json:"sftp_transfer_auto_open_off,omitempty"`
-	SFTPPinnedTab                bool         `json:"sftp_pinned_tab,omitempty"`
-	SFTPDirectoryTree            bool         `json:"sftp_directory_tree,omitempty"`
-	SFTPRenameOnClick            bool         `json:"sftp_rename_on_click,omitempty"`
-	SFTPHiddenOff                bool         `json:"sftp_hidden_off,omitempty"`
-	SFTPLocalShowHidden          bool         `json:"sftp_local_show_hidden,omitempty"`
-	CommandSafetyRules []commandsafety.Rule `json:"command_safety_rules,omitempty"`
-	CommandSafetyOff bool `json:"command_safety_off,omitempty"`
+	TerminalClipboard            string               `json:"terminal_clipboard,omitempty"`
+	TerminalCursorSteady         bool                 `json:"terminal_cursor_steady,omitempty"`
+	TerminalCursorThickness      string               `json:"terminal_cursor_thickness,omitempty"`
+	TerminalCursorTrail          string               `json:"terminal_cursor_trail,omitempty"`
+	TerminalCursorTrailDwellMS   int                  `json:"terminal_cursor_trail_dwell_ms,omitempty"`
+	TerminalCursorTrailThreshold int                  `json:"terminal_cursor_trail_threshold,omitempty"`
+	TerminalCursorTrailFastMS    int                  `json:"terminal_cursor_trail_fast_ms,omitempty"`
+	TerminalCursorTrailSlowMS    int                  `json:"terminal_cursor_trail_slow_ms,omitempty"`
+	TerminalCopyOnSelect         bool                 `json:"terminal_copy_on_select,omitempty"`
+	TerminalShortcutPriority     bool                 `json:"terminal_shortcut_priority,omitempty"`
+	TerminalCtrlWCloseTab        bool                 `json:"terminal_ctrl_w_close_tab,omitempty"`
+	DesktopCommandCtrlOff        bool                 `json:"desktop_command_ctrl_off,omitempty"`
+	TerminalWordSeparators       string               `json:"terminal_word_separators,omitempty"`
+	TerminalRightClickPaste      bool                 `json:"terminal_right_click_paste,omitempty"`
+	TerminalMiddleClickPasteOff  bool                 `json:"terminal_middle_click_paste_off,omitempty"`
+	TerminalCtrlVPasteOff        bool                 `json:"terminal_ctrl_v_paste_off,omitempty"`
+	TabTitleMode                 tabTitleMode         `json:"tab_title_mode,omitempty"`
+	TerminalTabTitle             bool                 `json:"terminal_tab_title,omitempty"`
+	TerminalShowLatency          bool                 `json:"terminal_show_latency,omitempty"`
+	TerminalToolbarPosition      string               `json:"terminal_toolbar_position,omitempty"`
+	ToastPlacement               string               `json:"toast_position,omitempty"`
+	TerminalToolbarSize          string               `json:"terminal_toolbar_size,omitempty"`
+	TerminalBellOff              bool                 `json:"terminal_bell_off,omitempty"`
+	TerminalLigaturesOff         bool                 `json:"terminal_ligatures_off,omitempty"`
+	TerminalWheelZoomOff         bool                 `json:"terminal_wheel_zoom_off,omitempty"`
+	TerminalCommandBlocks        bool                 `json:"terminal_command_blocks,omitempty"`
+	TerminalSixelCompatMode      bool                 `json:"terminal_sixel_compat_mode,omitempty"`
+	ShellIntegrationOff          bool                 `json:"shell_integration_off,omitempty"`
+	TerminalPasteConfirmOff      bool                 `json:"terminal_paste_confirm_off,omitempty"`
+	TerminalPasteLineDelayMS     int                  `json:"terminal_paste_line_delay_ms,omitempty"`
+	TerminalInputClickOff        bool                 `json:"terminal_input_click_off,omitempty"`
+	TerminalLinkPlainClick       bool                 `json:"terminal_link_plain_click,omitempty"`
+	TerminalLinkDetectionOff     bool                 `json:"terminal_link_detection_off,omitempty"`
+	AIPanelWidth                 float32              `json:"ai_panel_width,omitempty"`
+	AIComposerHeight             float32              `json:"ai_composer_height,omitempty"`
+	MonitorPanelWidth            float32              `json:"monitor_panel_width,omitempty"`
+	WindowX                      int                  `json:"window_x,omitempty"`
+	WindowY                      int                  `json:"window_y,omitempty"`
+	WindowWidth                  int                  `json:"window_width,omitempty"`
+	WindowHeight                 int                  `json:"window_height,omitempty"`
+	WindowMaximized              bool                 `json:"window_maximized,omitempty"`
+	TerminalScheme               string               `json:"terminal_scheme,omitempty"` // read only: before the scheme was kept per look
+	TerminalSchemeDark           string               `json:"terminal_scheme_dark,omitempty"`
+	TerminalSchemeLight          string               `json:"terminal_scheme_light,omitempty"`
+	AppearanceFollowTerminal     bool                 `json:"appearance_follow_terminal,omitempty"`
+	AnimationsOff                bool                 `json:"animations_off,omitempty"`
+	TerminalPadding              string               `json:"terminal_padding,omitempty"`
+	TerminalBottomRows           int                  `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
+	TerminalKeepMargins         bool                 `json:"terminal_keep_margins,omitempty"`
+	TerminalGutter               string               `json:"terminal_gutter,omitempty"`
+	TerminalGutterMillis         bool                 `json:"terminal_gutter_millis,omitempty"`
+	TerminalWordWrapOff          bool                 `json:"terminal_word_wrap_off,omitempty"`
+	OutputSaveTime               bool                 `json:"output_save_time,omitempty"`
+	OutputLogTimestamp           string               `json:"output_log_timestamp,omitempty"`
+	TerminalIntense              string               `json:"terminal_intense,omitempty"`
+	TerminalLineHeight           string               `json:"terminal_line_height,omitempty"` // read only: written before the slider
+	TerminalLineHeightPercent    int                  `json:"terminal_line_height_percent,omitempty"`
+	TerminalScrollbarSize        string               `json:"terminal_scrollbar_size,omitempty"`
+	TerminalNotifications        string               `json:"terminal_notifications,omitempty"`
+	TerminalPasteImage           string               `json:"terminal_paste_image,omitempty"`
+	ContainerPreferBash          bool                 `json:"container_prefer_bash,omitempty"` // legacy: read only for migration
+	ContainerShellMode           string               `json:"container_shell_mode,omitempty"`
+	ContainerShellCommand        string               `json:"container_shell_command,omitempty"`
+	TerminalPasswordHint         string               `json:"terminal_password_hint,omitempty"`
+	TerminalCloseConfirm         string               `json:"terminal_close_confirm,omitempty"`
+	CloseWindowConfirm           string               `json:"close_window_confirm,omitempty"`
+	CopyCredentialConfirm        string               `json:"copy_credential_confirm,omitempty"`
+	SFTPParallel                 int                  `json:"sftp_parallel,omitempty"`
+	SFTPKeepTimes                string               `json:"sftp_keep_times,omitempty"`
+	SFTPCompressFolders          bool                 `json:"sftp_compress_folders,omitempty"`
+	SFTPFollow                   string               `json:"sftp_follow,omitempty"`
+	SFTPTerminalFollow           bool                 `json:"sftp_terminal_follow,omitempty"`
+	SFTPPathInput                bool                 `json:"sftp_path_input,omitempty"`
+	SFTPLocalDoubleClick         string               `json:"sftp_local_double_click,omitempty"`
+	SFTPPanelAutoOpen            bool                 `json:"sftp_panel_auto_open,omitempty"`
+	SFTPClearCompleted           bool                 `json:"sftp_clear_uploads,omitempty"`
+	SFTPDownloadByHostDate       bool                 `json:"sftp_download_by_host_date,omitempty"`
+	SFTPTransferAutoOpenOff      bool                 `json:"sftp_transfer_auto_open_off,omitempty"`
+	SFTPPinnedTab                bool                 `json:"sftp_pinned_tab,omitempty"`
+	SFTPDirectoryTree            bool                 `json:"sftp_directory_tree,omitempty"`
+	SFTPRenameOnClick            bool                 `json:"sftp_rename_on_click,omitempty"`
+	SFTPHiddenOff                bool                 `json:"sftp_hidden_off,omitempty"`
+	SFTPLocalShowHidden          bool                 `json:"sftp_local_show_hidden,omitempty"`
+	CommandSafetyRules           []commandsafety.Rule `json:"command_safety_rules,omitempty"`
+	CommandSafetyEnabled         bool                 `json:"command_safety_enabled,omitempty"`
 	// SFTPPanelSide is where a file of before the panels followed their tools
 	// docked the files panel; it is read once, to put the files tools there.
 	SFTPPanelSide string `json:"sftp_panel_side,omitempty"`
@@ -1028,8 +1027,8 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		SFTPPinnedTab:                state.sftpPinnedTab,
 		SFTPDirectoryTree:            state.sftpDirectoryTree,
 		SFTPRenameOnClick:            state.sftpRenameOnClick,
-		CommandSafetyRules: slices.Clone(state.commandSafetyRules),
-		CommandSafetyOff: state.commandSafetyOff,
+		CommandSafetyRules:           slices.Clone(state.commandSafetyRules),
+		CommandSafetyEnabled:         state.commandSafetyEnabled,
 		// Stored negated so a state written before the choice was remembered
 		// keeps the server pane's default of showing dotfiles.
 		SFTPHiddenOff:              !state.sftpShowHidden,
@@ -1411,7 +1410,7 @@ func (state *State) recoverConflict(err error, previous string, flushSync, notif
 	// Another window changed what this save was built on. Read the shared records
 	// from the store again, then lay the shared records this window changed since
 	// that base over them, so neither window's edit is dropped. Device-local
-	// changes — open sessions, settings, the time just recorded — still go in,
+	// changes 鈥?open sessions, settings, the time just recorded 鈥?still go in,
 	// so a window that read the store a moment ago is not refused until it
 	// restarts.
 	previousBase := state.base()
@@ -1529,7 +1528,7 @@ func (state *State) restore(saved savedState) {
 	// the old one, once. It runs here rather than in restoreSettings because only
 	// a start writes back: another window's change, and a reload, must leave the
 	// table as it is. The chords a snippet already holds keep their owner, and a
-	// table with nothing saved has no stale default to migrate — its defaults are
+	// table with nothing saved has no stale default to migrate 鈥?its defaults are
 	// this build's already, so a first run writes nothing.
 	staleDefaults := saved.ShortcutDefaultsGeneration < shortcutDefaultsGeneration && len(saved.Shortcuts) > 0
 	if staleDefaults {
@@ -1584,8 +1583,8 @@ func (state *State) restoreSettings(saved savedState) {
 // reloadSettings makes this window show the configuration the store now holds,
 // after another window of the process changed it. The windows of one process
 // share one store, so a save is already there; this is the other half, the
-// window that did not save. What belongs to this window alone — the tabs it has
-// open, the deck they fill, the workspace they are in — is left as it is, and
+// window that did not save. What belongs to this window alone 鈥?the tabs it has
+// open, the deck they fill, the workspace they are in 鈥?is left as it is, and
 // nothing is written back.
 func (state *State) reloadSettings() error {
 	entries, local, err := state.store().Load()
@@ -1914,7 +1913,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalWheelZoomOff = saved.TerminalWheelZoomOff
 	state.terminalCommandBlocks = saved.TerminalCommandBlocks
 	state.setCommandSafetyRules(saved.CommandSafetyRules)
-	state.commandSafetyOff = saved.CommandSafetyOff
+	state.commandSafetyEnabled = saved.CommandSafetyEnabled
 	state.shellIntegrationOff = saved.ShellIntegrationOff
 	state.pasteConfirmOff = saved.TerminalPasteConfirmOff
 	state.pasteLineDelayMS = saved.TerminalPasteLineDelayMS
@@ -1931,8 +1930,7 @@ func (state *State) restoreShared(saved savedState) {
 		state.terminalSchemes[appearanceDark] = state.normalizeSchemeID(saved.TerminalSchemeDark)
 		state.terminalSchemes[appearanceLight] = state.normalizeSchemeID(saved.TerminalSchemeLight)
 	}
-	// 旧版自定义外观没有终端配色快照，待终端主题恢复后补齐，保留手动覆盖。
-	if state.appearanceMode == appearanceCustom && len(state.applicationTheme.BaseColors) == 0 {
+	// 鏃х増鑷畾涔夊瑙傛病鏈夌粓绔厤鑹插揩鐓э紝寰呯粓绔富棰樻仮澶嶅悗琛ラ綈锛屼繚鐣欐墜鍔ㄨ鐩栥€?	if state.appearanceMode == appearanceCustom && len(state.applicationTheme.BaseColors) == 0 {
 		state.seedApplicationThemeFromTerminal()
 	}
 	if state.appearanceMode == appearanceCustom {
@@ -1956,8 +1954,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalScrollbarSize = scrollbarSizeFromString(saved.TerminalScrollbarSize)
 	state.appearanceFollowTerminal = saved.AppearanceFollowTerminal
 	state.setAnimationsOff(saved.AnimationsOff)
-	// 迁移早期 PR 的设备本地跟随模式，统一写回可同步的终端配色设置。
-	if saved.Theme == "terminal" {
+	// 杩佺Щ鏃╂湡 PR 鐨勮澶囨湰鍦拌窡闅忔ā寮忥紝缁熶竴鍐欏洖鍙悓姝ョ殑缁堢閰嶈壊璁剧疆銆?	if saved.Theme == "terminal" {
 		state.appearanceFollowTerminal = true
 		look := appearanceDark
 		if state.applicationTheme.FollowBase == "light" {
@@ -2116,7 +2113,7 @@ func (state *State) workspaceName() string {
 // restoreShortcuts applies the bindings the file holds, then fills what the
 // file does not mention with the defaults. The file wins on purpose: a chord
 // saved for one action is not taken by the default of an action a later build
-// added. Such an action stays unbound, reading "—" in the settings until it is
+// added. Such an action stays unbound, reading "鈥? in the settings until it is
 // given a chord, rather than quietly moving a shortcut the user chose. An entry
 // with no key is an action the user removed: it stays unbound instead of taking
 // its default back.

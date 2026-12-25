@@ -60,7 +60,7 @@ func Classify(command string, mode uint8) Review {
 					if strings.ContainsAny(a, "*?[") {
 						detail = "可能通过通配符批量删除：" + a
 					}
-					add(&r, "rm", raw, detail, strings.HasPrefix(a, "/") && strings.Trim(a, "/*") == "" || a == "~")
+					add(&r, "rm", raw, detail, strings.HasPrefix(a, "/") && strings.Trim(a, "/*") == "" || strings.TrimRight(a, "/") == "~")
 				}
 			}
 			helpOnly := false
@@ -127,7 +127,7 @@ func add(r *Review, rule, raw, detail string, fatal bool) {
 }
 func truncZero(args []string) bool {
 	for i, a := range args {
-		if a == "-s" && i+1 < len(args) {
+		if (a == "-s" || a == "--size") && i+1 < len(args) {
 			if args[i+1] == "0" || strings.HasPrefix(args[i+1], "-") {
 				return true
 			}

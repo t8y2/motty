@@ -9,4 +9,6 @@ func defaultCommandSafetyEnabled(host string) bool { return true }
 // routing while the production default remains guarded.
 var commandSafetyTestBuild bool
 
-func (state *State) isWorkspaceSafetyInstance() bool { return !state.testTerminalSafetyOnly && state.options.CommandSafety != nil }
+func (state *State) isWorkspaceSafetyInstance() bool {
+	return !state.testTerminalSafetyOnly && state.options.CommandSafety != nil
+}
