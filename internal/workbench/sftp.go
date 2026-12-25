@@ -4375,20 +4375,22 @@ func prepareSFTPRows(rows []sftpRow, entries []sftpclient.Entry) []sftpRow {
 // prints special bits as prefixes instead of sharing the execute positions.
 func sftpPermissionText(mode os.FileMode) string {
 	text := []byte(mode.Perm().String())
-	switch mode.Type() {
-	case os.ModeDir:
-		text[0] = 'd'
-	case os.ModeSymlink:
+	switch {
+	case mode&os.ModeSymlink != 0:
 		text[0] = 'l'
-	case os.ModeNamedPipe:
+	case mode.IsDir():
+		text[0] = 'd'
+	case mode&os.ModeNamedPipe != 0:
 		text[0] = 'p'
-	case os.ModeSocket:
+	case mode&os.ModeSocket != 0:
 		text[0] = 's'
-	case os.ModeDevice:
-		text[0] = 'b'
-	case os.ModeDevice | os.ModeCharDevice:
-		text[0] = 'c'
-	case os.ModeIrregular:
+	case mode&os.ModeDevice != 0:
+		if mode&os.ModeCharDevice != 0 {
+			text[0] = 'c'
+		} else {
+			text[0] = 'b'
+		}
+	case mode&os.ModeIrregular != 0:
 		text[0] = '?'
 	}
 	special := func(pos int, on, off byte) {
