@@ -131,6 +131,10 @@ type settingsPage struct {
 	// open demo's row.
 	demo    settingsDemo
 	demoRow ui.Box
+	// demoHint is an extra line under the next demo row's name, for a row
+	// whose explanation changes with its value: a demo row hides its
+	// description, but this hint is still shown while it is set.
+	demoHint string
 	// demoBody is the open demo panel's body, for where the panel lies.
 	demoBody ui.Box
 
@@ -656,6 +660,8 @@ func (state *State) paintSettingsCategory(page *settingsPage) {
 		state.paintMCPSettings(page)
 	case settingsShortcuts:
 		state.paintShortcutSettings(page)
+	case settingsUpdates:
+		state.paintUpdatesSettings(page)
 	case settingsAbout:
 		state.paintAboutSettings(page)
 	}
@@ -706,6 +712,7 @@ func (state *State) paintGeneralSettings(page *settingsPage) {
 		page.group(messages.SettingsSecWorkspace, func() {
 			state.paintWorkspacePanesSetting(page)
 			page.toggleRow(messages.SettingsFileRenameOnClick, messages.SettingsFileRenameOnClickDescription, state.sftpRenameOnClick, hitSettingsSFTPRenameOnClick)
+			page.toggleRow(messages.SettingsRDPConfirmFiles, messages.SettingsRDPConfirmFilesDescription, state.rdpConfirmFiles, hitSettingsRDPConfirmFiles)
 			if state.options.D3D11Renderer {
 				page.toggleRow(messages.SettingsD3D11Memory, messages.SettingsD3D11MemoryDescription, state.d3d11LowMemoryUploads, hitD3D11LowMemoryUploads)
 			}
@@ -923,6 +930,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 			components.ButtonAction{ID: hitSettingsFontPick, Label: state.messages.Tools.FontChoose, Variant: components.ButtonDefault})
 		page.actionRow(state.messages.Tools.FontFallbackRow, state.fallbackDescription(), false, state.fallbackActions()...)
 		page.demoToggleRow(settingsDemoLigatures, messages.SettingsTerminalLigatures, messages.SettingsTerminalLigaturesDescription, !state.terminalLigaturesOff, hitSettingsLigatures)
+		page.toggleRow(messages.SettingsTerminalWheelZoom, messages.SettingsTerminalWheelZoomDescription, !state.terminalWheelZoomOff, hitSettingsTerminalWheelZoom)
 		page.toggleRow(messages.SettingsTerminalCommandBlocks, messages.SettingsTerminalCommandBlocksDescription, state.terminalCommandBlocks, hitSettingsCommandBlocks)
 		settingsPictureRow(page, hitSettingsPictureIntense, state.messages.Tools.IntenseRow, state.messages.Tools.IntenseDescription, &state.terminalIntense, settingsIntenseChoices[:], state.settingsIntenseLabel,
 			settingsPictureCard, state.pictureIntense, func() { state.rebuildTerminalLook(); state.save() })
@@ -967,7 +975,13 @@ func (state *State) paintTerminalInputTab(page *settingsPage) {
 	})
 	page.group(messages.SettingsSecMouse, func() {
 		page.demoToggleRow(settingsDemoClickMove, state.messages.Tools.InputClickRow, state.messages.Tools.InputClickDescription, !state.terminalInputClickOff, hitSettingsInputClick)
+		// Right-click pasting hides the context menu behind the Shift
+		// modifier; the row always says so, because the demo row leaves
+		// out its own description.
+		page.demoHint = messages.Tools.RightPasteShiftHint
 		page.demoToggleRow(settingsDemoRightPaste, state.messages.Tools.RightClickPasteRow, state.messages.Tools.RightClickPasteDescription, state.terminalRightClickPaste, hitSettingsRightClickPaste)
+		page.demoToggleRow(settingsDemoMiddlePaste, state.messages.Tools.MiddleClickPasteRow, state.messages.Tools.MiddleClickPasteDescription, !state.terminalMiddleClickPasteOff, hitSettingsMiddleClickPaste)
+		page.toggleRow(messages.Tools.LinkDetectRow, messages.Tools.LinkDetectDescription, !state.terminalLinkDetectionOff, hitSettingsLinkDetect)
 		page.demoToggleRow(settingsDemoLinkClick, state.messages.Tools.LinkPlainClickRow, state.messages.Tools.LinkPlainClickDescription, state.terminalLinkPlainClick, hitSettingsLinkPlainClick)
 		page.demoToggleRow(settingsDemoCopyOnSelect, state.messages.Tools.CopyOnSelectRow, "", state.terminalCopyOnSelect, hitSettingsCopyOnSelect)
 		page.wordSeparatorsRow()
@@ -998,6 +1012,7 @@ func (state *State) paintTerminalBehaviorTab(page *settingsPage) {
 		settingsSelectRow(page, messages.SettingsTabDoubleClick, "", &state.tabDoubleClick, settingsTabDoubleClickChoices[:], state.settingsTabDoubleClickLabel, nil,
 			func() { state.save() })
 		page.toggleRow(messages.SettingsTabNumbers, "", state.tabNumbers, hitSettingsTabNumbers)
+		page.toggleRow(messages.SettingsTabIPSuffix, "", state.tabIPSuffix, hitSettingsTabIPSuffix)
 		page.toggleRow(messages.SettingsNumberDuplicateTabs, messages.SettingsNumberDuplicateTabsDescription, state.numberDuplicateTabs, hitSettingsNumberDuplicateTabs)
 		numberKey := state.tabNumberChoice()
 		settingsChoiceRow(page, messages.SettingsTabNumberKeys, messages.SettingsTabNumberKeysDescription, &numberKey, tabNumberChoices[:], state.tabNumberChoiceLabel,
@@ -1290,6 +1305,8 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 	// it: the demo says it.
 	demo := page.demo
 	page.demo = settingsDemoNone
+	hint := page.demoHint
+	page.demoHint = ""
 	// name is the box that labels the row's control: the words, or beside a
 	// ▶ the name alone, so the ▶ keeps its own press.
 	var name ui.Box
@@ -1299,10 +1316,17 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 			ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(pal.muted).MarginSides(1, 0, 0, 0)
 			return
 		}
-		ui.Row().Items(ui.Center).Children(func() {
-			// The name wraps in a narrow card rather than being cut by the ▶.
-			name = ui.Paragraph(label, 2).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).Shrink(1)
-			page.settingsDemoButton(demo, label)
+		ui.Column().FillWidth().Children(func() {
+			ui.Row().Items(ui.Center).Children(func() {
+				// The name wraps in a narrow card rather than being cut by the ▶.
+				name = ui.Paragraph(label, 2).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).Shrink(1)
+				page.settingsDemoButton(demo, label)
+			})
+			// A demo row leaves out its description, but an explanation
+			// that changes with the value keeps its own line under the name.
+			if hint != "" {
+				ui.Paragraph(hint, 0).FontSize(metrics.FontSizeS).Color(pal.muted).MarginSides(1, 0, 0, 0)
+			}
 		})
 	}
 	withDemo := func() {

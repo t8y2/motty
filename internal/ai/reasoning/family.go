@@ -46,6 +46,12 @@ var (
 		Levels:  []string{LevelNone, LevelMinimal, LevelLow, LevelMedium, LevelHigh, LevelXHigh, LevelMax},
 		Default: LevelMedium,
 	}
+	// GLM-4.5 到 5.1 没有 reasoning_effort，只有 thinking.type 开关：enabled
+	// 让模型思考（4.7 起强制思考，更早代际自行判断），disabled 关闭。
+	cfgGLMThinking = &store.ReasoningConfig{
+		Levels:  []string{LevelNone, LevelDefault},
+		Default: LevelDefault,
+	}
 	// GLM-5.3 起思考恒开：API 只收 low/high/max，none/minimal/medium 等一律 400
 	//（错误码 1210）。默认取 high——官方把 medium 映射到 high，与旧的默认深度一致。
 	cfgGLMAlwaysThink = &store.ReasoningConfig{
@@ -123,9 +129,10 @@ func InferReasoning(rawName string) *store.ReasoningConfig {
 // reasoning_effort 在 GLM-5.2 及以后才存在，而且各代际接受的取值不同：
 //   - 5.3 起（含 5.4、6 及 flash/flashx 变体）思考恒开，只接受 low/high/max；
 //   - 5.2 接受完整阶梯，none/minimal 表示放弃思考；
-//   - 5.1 及更早没有档位，只有 thinking.type 开关，本应用不发送该参数。
+//   - 4.5 到 5.1 没有档位，只有 thinking.type 开关，由 llm 层翻译成请求参数；
+//   - 4.5 之前不支持思考模式。
 //
-// 返回 nil 表示这个代际没有档位可调，界面也就不显示思考水平。
+// 返回 nil 表示这个代际没有思考可调，界面也就不显示思考水平。
 func glmReasoning(base string) *store.ReasoningConfig {
 	match := glmGenRegex.FindStringSubmatch(base)
 	if match == nil {
@@ -146,6 +153,8 @@ func glmReasoning(base string) *store.ReasoningConfig {
 		return cfgGLMAlwaysThink
 	case major == 5 && minor == 2:
 		return cfgGLM52
+	case major == 4 && minor >= 5, major == 5:
+		return cfgGLMThinking
 	default:
 		return nil
 	}

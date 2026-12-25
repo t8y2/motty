@@ -316,7 +316,11 @@ func (state *State) drawForeignModuleDrag(d *ui.DrawContext) {
 			if drag.edge == components.DockBottom {
 				extent = state.panelBottomHeight(panel, area.Height)
 			} else if extent <= 0 {
-				extent = dockBottomDefault
+				if panel == sidePanelProcesses || panel == sidePanelContainers {
+					extent = state.remotePanelPreferredWidth(panel, area.Width)
+				} else {
+					extent = dockBottomDefault
+				}
 			}
 			preview := components.DockPreview(area, drag.edge, extent)
 			canvas.Rounded(preview.Inset(gfx.All(2)), cornerPx(6), withAlpha(state.pal.accent, 0.14))

@@ -83,6 +83,7 @@ type Engine interface {
 // base is the part of both engines that is the same.
 type base struct {
 	p        parser
+	trace    trace
 	out      []byte
 	err      error
 	finished bool
@@ -122,6 +123,16 @@ func (b *base) TakeOutput(dst []byte) []byte {
 		b.out = nil
 	}
 	return dst
+}
+
+// A peer can cancel in the same read that queued a reply. The terminal
+// belongs to the shell again, so those bytes must not reach TakeOutput.
+func (b *base) discardUnsent() {
+	if n := len(b.out); n != 0 {
+		b.trace.note("discarded unsent bytes", uint32(n))
+		b.detailf("discarded %d unsent bytes", n)
+		b.out = b.out[:0]
+	}
 }
 
 func (b *base) Finished() bool   { return b.finished }
@@ -235,7 +246,6 @@ type Receiver struct {
 	skipBS   bool // after the other end cancelled, its backspaces
 	last     []byte
 	timeouts int
-	trace    trace
 }
 
 // NewReceiver starts a receiver. It sends nothing until the other end's first
@@ -289,6 +299,12 @@ func (r *Receiver) Cancel() {
 	r.fail(ErrCancelled)
 }
 
+func (r *Receiver) peerCancelled() {
+	r.Close()
+	r.discardUnsent()
+	r.fail(ErrPeerCancelled)
+}
+
 func (r *Receiver) Feed(data []byte) {
 	for index, b := range data {
 		if r.finished {
@@ -328,9 +344,8 @@ func (r *Receiver) Feed(data []byte) {
 		case evCancel:
 			r.detailf("rx cancel")
 			r.trace.note("rx cancel", 0)
-			r.Close()
 			r.skipBS = true
-			r.fail(ErrPeerCancelled)
+			r.peerCancelled()
 		}
 	}
 }
@@ -425,8 +440,7 @@ func (r *Receiver) header(h header) {
 			r.out = append(r.out, r.last...)
 		}
 	case zABORT, zFERR, zCAN:
-		r.Close()
-		r.fail(ErrPeerCancelled)
+		r.peerCancelled()
 	}
 }
 

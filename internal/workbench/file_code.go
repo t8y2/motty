@@ -131,6 +131,10 @@ func editingLanguage(name string) string {
 	case ".bashrc", ".zshrc", ".profile", ".bash_profile", ".bash_aliases", ".zprofile":
 		return "sh"
 	}
+	// HTML and SVG share XML highlighting, but not its config formatter.
+	if ext := strings.ToLower(filepath.Ext(name)); ext == ".html" || ext == ".svg" {
+		return ext[1:]
+	}
 	return documentLanguage(name)
 }
 

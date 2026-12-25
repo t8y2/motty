@@ -20,17 +20,46 @@ docker run -d --name motty \
   t8y2/motty-web:latest
 ```
 
+Or with Docker Compose:
+
+```yaml
+services:
+  motty:
+    image: t8y2/motty-web:latest
+    ports:
+      - "8090:8090"
+    environment:
+      MOTTY_PASSWORD: change-me
+    volumes:
+      - motty-data:/data
+
+volumes:
+  motty-data:
+```
+
 Open `http://localhost:8090` and sign in with `MOTTY_PASSWORD`. A
 container listening on a non-loopback address requires a password or token;
 for local-only use, bind `-p 127.0.0.1:8090:8090` and leave it unset.
+
+Environment values are taken literally. The shell removes the quotes in the
+`docker run` command, but in the Compose list form
+(`- MOTTY_PASSWORD='change-me'`) they are part of the value, so the
+password becomes `'change-me'` and signing in with `change-me` fails. Use the mapping
+form above, or omit the quotes in the list form.
 
 ## Data
 
 Everything the container saves lives in the `/data` volume: configuration,
 known hosts, saved passwords and vault key, RDP and VNC certificate pins,
 command history, session logs and the assistant's data. Keep the same volume
-when upgrading the image. A host directory also works if it is owned by uid
-1000. A desktop `config.db` placed in the volume seeds the configuration.
+when upgrading the image.
+
+The image runs as uid 1000. A host directory can back `/data` instead of a
+named volume, but it must be writable by that uid: create it with
+`mkdir -p data && sudo chown -R 1000:1000 data` and mount `./data:/data`.
+Running the container as root (`user: 0:0`) is not needed; it only works
+around the ownership and leaves files on the host owned by root. A desktop
+`config.db` placed in the volume seeds the configuration.
 
 ## TLS and access control
 

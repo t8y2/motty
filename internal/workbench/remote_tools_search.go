@@ -44,7 +44,7 @@ func (search *remoteSearch) selectQuery() {
 // RemoteToolsInput exposes native editing without putting user queries in any
 // remote command. Each tab owns its draft independently.
 func (state *State) RemoteToolsInput(context app.TextInputContext) *app.TextInput {
-	if !state.remoteToolsVisible() || context.ID != hitRemoteSearch {
+	if !state.remoteToolsVisible() || context.ID != state.remoteSearchID() {
 		return nil
 	}
 	tab := state.remote.tab
@@ -131,11 +131,12 @@ func (state *State) remoteSearchShortcut(event gfx.KeyEvent) gfx.EventResult {
 	if !ok || state.shortcuts.actionFor(chord) != shortcutFind {
 		return gfx.EventResult{}
 	}
-	if chord.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) == 0 && event.Target == hitRemoteSearch {
+	searchID := state.remoteSearchID()
+	if chord.Modifiers&(gfx.ModifierControl|gfx.ModifierMeta) == 0 && event.Target == searchID {
 		return gfx.EventResult{}
 	}
 	state.remote.searches[state.remote.tab].selectQuery()
-	return gfx.EventResult{Handled: true, Repaint: true, Focus: hitRemoteSearch, FocusVisible: true}
+	return gfx.EventResult{Handled: true, Repaint: true, Focus: searchID, FocusVisible: true}
 }
 
 func (state *State) remoteSearchKey(event gfx.KeyEvent) gfx.EventResult {
@@ -147,9 +148,10 @@ func (state *State) remoteSearchKey(event gfx.KeyEvent) gfx.EventResult {
 		// No query to clear: Escape belongs to the dialog's dismissal.
 		return gfx.EventResult{}
 	}
-	if _, composing := search.queryEditor().Composition(); composing && event.Target == hitRemoteSearch {
+	searchID := state.remoteSearchID()
+	if _, composing := search.queryEditor().Composition(); composing && event.Target == searchID {
 		return gfx.EventResult{Handled: true}
 	}
 	state.clearRemoteSearch()
-	return gfx.EventResult{Handled: true, Repaint: true, Focus: hitRemoteSearch, FocusVisible: true}
+	return gfx.EventResult{Handled: true, Repaint: true, Focus: searchID, FocusVisible: true}
 }

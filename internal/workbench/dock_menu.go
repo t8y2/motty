@@ -22,13 +22,15 @@ var (
 
 // panelDockHandles are the identities of the panel headers.
 var panelDockHandles = [sidePanelCount]gfx.ID{
-	sidePanelHosts:     tree.ID(panelDockHits, "handle-hosts"),
-	sidePanelFiles:     tree.ID(panelDockHits, "handle-files"),
-	sidePanelMonitor:   tree.ID(panelDockHits, "handle-monitor"),
-	sidePanelNotes:     tree.ID(panelDockHits, "handle-notes"),
-	sidePanelAssistant: tree.ID(panelDockHits, "handle-assistant"),
-	sidePanelMux:       tree.ID(panelDockHits, "handle-mux"),
-	sidePanelHistory:   tree.ID(panelDockHits, "handle-history"),
+	sidePanelHosts:      tree.ID(panelDockHits, "handle-hosts"),
+	sidePanelFiles:      tree.ID(panelDockHits, "handle-files"),
+	sidePanelMonitor:    tree.ID(panelDockHits, "handle-monitor"),
+	sidePanelNotes:      tree.ID(panelDockHits, "handle-notes"),
+	sidePanelAssistant:  tree.ID(panelDockHits, "handle-assistant"),
+	sidePanelMux:        tree.ID(panelDockHits, "handle-mux"),
+	sidePanelHistory:    tree.ID(panelDockHits, "handle-history"),
+	sidePanelProcesses:  tree.ID(panelDockHits, "handle-processes"),
+	sidePanelContainers: tree.ID(panelDockHits, "handle-containers"),
 }
 
 // panelDockMenu is the menu a secondary press on a panel header opens.

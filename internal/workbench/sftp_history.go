@@ -4,6 +4,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -170,6 +171,13 @@ func (history *sftpHistory) touch(directory string) {
 // Called only after acceptance guards, before replacing the outgoing rows.
 func (folder *sftpFolder) acceptNavigation(directory string, nav sftpNavigation) (sftpPlace, bool) {
 	folder.stopSizeCalculation()
+	revealing := nav.reveal.dir == directory && nav.reveal.name != ""
+	if directory != folder.path || revealing {
+		folder.revealedHidden = ""
+	}
+	if revealing && !folder.showHidden && strings.HasPrefix(nav.reveal.name, ".") {
+		folder.revealedHidden = nav.reveal.name
+	}
 	h := &folder.history
 	if folder.path == "" && len(h.entries) > 0 && h.entries[h.cursor].path == directory && nav.kind == sftpNavigationPassive {
 		folder.navigation = sftpNavigation{}
@@ -234,7 +242,8 @@ func (state *State) finishSFTPNavigation(view *sftpView, local bool, place sftpP
 	if restore {
 		folder.restorePlace(place)
 	}
-	if landed, found := folder.applyReveal(nav.reveal); landed {
+	landed, found := folder.applyReveal(nav.reveal)
+	if landed {
 		view.revealed = sftpRevealed{sftpReveal: nav.reveal, found: found, local: local}
 	} else if nav.parentEntry != "" {
 		// A removed or hidden directory is normal here; leave it unselected.
@@ -242,7 +251,7 @@ func (state *State) finishSFTPNavigation(view *sftpView, local bool, place sftpP
 	}
 	if w := view.detached; w != nil && view.paneTab != nil {
 		tab := view.paneTab
-		if restore || tab.shownPath != folder.path {
+		if found || restore || tab.shownPath != folder.path {
 			tab.offset = float32(folder.first) * sftpRowHeight
 			if side, ok := w.sideOfTab(tab); ok && w.activeTabOn(side) == tab {
 				w.ui.offset[side] = tab.offset

@@ -473,6 +473,7 @@ func (state *State) declareSFTPWorkspaceIn(w *sftpWindow, bounds gfx.Rect) {
 	w.declareSubtabContextMenu()
 	w.declareWindowMenu()
 	w.declareHeaderMenus(&w.ui.headerAnchor)
+	w.declareDisplaySettingsPopovers()
 	w.declareContainerMenu()
 	state.declareSFTPFileProperties(bounds, &w.fileProperties)
 }

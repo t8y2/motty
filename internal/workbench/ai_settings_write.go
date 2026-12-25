@@ -693,6 +693,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		}
 	case "terminal_option":
 		change = func() { s.terminalOption = settingsOptionChoices[idx] }
+	case "terminal_link_detect":
+		change = func() { s.setTerminalLinkDetection(on) }
 	case "terminal_word_separators":
 		change = func() { s.terminalWordSeparators = str; s.terminalWordEditor = *text.NewEditor(str) }
 	case "terminal_clipboard":
@@ -784,7 +786,10 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		}
 	case "sftp_columns":
 		columns := restoreSFTPColumnPreferences(str)
-		if columns.String() != str {
+		// A customized layout is persisted with the "custom," marker; callers
+		// may pass the canonical layout with or without it.
+		if strings.TrimPrefix(columns.String(), sftpColumnCustomizedPrefix) !=
+			strings.TrimPrefix(str, sftpColumnCustomizedPrefix) {
 			return nil, invalid
 		}
 		change = func() { s.sftpColumns = columns; s.sftpColumnNameMinWidth = 0 }

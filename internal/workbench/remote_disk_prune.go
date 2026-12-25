@@ -16,6 +16,7 @@ import (
 var (
 	hitRemoteDiskUsageDismiss    = tree.ID(remoteToolsHits, "remote-disk-usage-dismiss")
 	hitRemoteDiskUsageClose      = tree.ID(remoteToolsHits, "remote-disk-usage-close")
+	hitRemoteDiskPrunePhrase     = tree.ID(remoteToolsHits, "remote-disk-prune-phrase")
 	hitRemoteComposeCfgDismiss   = tree.ID(remoteToolsHits, "remote-compose-cfg-dismiss")
 	hitRemoteComposeCfgClose     = tree.ID(remoteToolsHits, "remote-compose-cfg-close")
 	hitRemoteComposeCfgText      = tree.ID(remoteToolsHits, "remote-compose-cfg-text")
@@ -323,7 +324,7 @@ func (state *State) declareRemoteDiskUsageDialog() {
 				if active.risky {
 					ui.Row().FillWidth().Items(ui.Center).Gap(10).MarginTop(2).Children(func() {
 						ui.Text(fmt.Sprintf(m.RemotePrunePhraseFieldFmt, phrase)).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.red).Shrink(0)
-						ui.TextField(&d.phraseField, phrase, phrase).Width(180).Height(28).Shrink(0)
+						ui.TextField(&d.phraseField, phrase, phrase, ui.WithID(hitRemoteDiskPrunePhrase)).Width(180).Height(28).Shrink(0)
 					})
 				}
 			})

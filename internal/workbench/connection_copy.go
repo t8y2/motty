@@ -74,7 +74,7 @@ type secretClipboardState struct {
 // fabricate the local OS user.
 func (state *State) connectionCopyUsername(host Host) string {
 	switch {
-	case host.ID == localHostID || host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb:
+	case host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb || host.isLocal():
 		return ""
 	case host.isWSL():
 		return host.User
@@ -97,7 +97,7 @@ func (state *State) hostPasswordSecretNameForCopy(host Host) (string, bool) {
 		if !host.Auth.usesPassword() {
 			return "", false
 		}
-	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE:
+	case protocolTelnet, protocolVNC, protocolRDP, protocolSPICE, protocolFTP:
 	default:
 		return "", false
 	}
@@ -135,6 +135,8 @@ func connectionProtocolName(host Host) string {
 			return "Eternal Terminal"
 		}
 		return "SSH"
+	case protocolFTP:
+		return "FTP"
 	case protocolTelnet:
 		return "Telnet"
 	case protocolSerial:
@@ -147,6 +149,8 @@ func connectionProtocolName(host Host) string {
 		return "SPICE"
 	case protocolWSL:
 		return "WSL"
+	case protocolLocal:
+		return "Local"
 	case protocolADB:
 		return "ADB"
 	case protocolWeb:
@@ -169,7 +173,7 @@ func (state *State) formatConnectionInfoWithPassword(host Host, password string)
 	add(m.CopyInfoFieldName, host.Label)
 	add(m.CopyInfoFieldProtocol, connectionProtocolName(host))
 	add(m.FieldAddress, host.Address)
-	if host.Port != 0 && host.Protocol != protocolSerial && !host.isWSL() {
+	if host.Port != 0 && host.Protocol != protocolSerial && !host.isWSL() && !host.isLocalShell() {
 		add(m.FieldPort, strconv.Itoa(int(host.Port)))
 	}
 	add(m.FieldUser, state.connectionCopyUsername(host))

@@ -642,6 +642,7 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 		}
 	}
 	terminal.screen.SetWordSeparators(state.terminalWordSeparators)
+	terminal.screen.SetLinkDetection(!state.terminalLinkDetectionOff)
 	selection := &terminal.selection
 	position := state.terminalPositionAt(session, event.X, event.Y)
 	adjusted := position
@@ -705,7 +706,11 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 	switch event.Kind {
 	case gfx.PointerDown:
 		if event.Button == gfx.PointerButtonMiddle {
+			wasOpen := state.terminalMenu.open
 			state.terminalMenu.open = false
+			if state.terminalMiddleClickPasteOff {
+				return gfx.EventResult{Handled: true, Repaint: wasOpen}
+			}
 			if runtime.GOOS == "linux" {
 				if state.options.PrimarySelection != nil {
 					if value, err := state.options.PrimarySelection(); err == nil {
@@ -722,6 +727,9 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 			// program that leaves the mouse to the terminal: the menu is the
 			// terminal's own.
 			state.openTerminalMenu(session)
+			if terminal.commandBlocksActive() {
+				state.terminalMenu.block = state.finishedCommandAt(terminal, state.terminalWindowLayout(session.ID), event.Y)
+			}
 			state.offerActionsAt(session, position)
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}

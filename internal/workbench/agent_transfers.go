@@ -27,12 +27,13 @@ var errAgentNoTransferOwner = errors.New("a file transfer needs an MCP client se
 var _ gate.FileTransfers = (*agentBackend)(nil)
 
 type agentTransfer struct {
-	mu     sync.Mutex
-	owner  string
-	value  gate.Transfer
-	worker *sftpclient.Worker
-	cancel context.CancelFunc
-	done   bool
+	mu       sync.Mutex
+	owner    string
+	value    gate.Transfer
+	worker   *sftpclient.Worker
+	cancel   context.CancelFunc
+	done     bool
+	finished time.Time
 }
 
 // workingLocked reports whether the transfer can still touch its paths, which is
@@ -256,6 +257,8 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 		task.done = true
 		if settled != nil {
 			settled <- task.value
+		} else {
+			task.finished = time.Now()
 		}
 		task.mu.Unlock()
 	}()

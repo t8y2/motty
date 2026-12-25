@@ -337,10 +337,18 @@ func (updater *Updater) Launch(staged Staged, quit func()) error {
 		return nil
 	}
 	exe := staged.Install.Exe
-	helper, err := stageHelper(staged.Install, filepath.Join(updater.Dir, "helper"))
+	helperDir := filepath.Join(updater.Dir, helperDirName)
+	helper, err := stageHelper(staged.Install, helperDir)
 	if err != nil {
+		os.RemoveAll(helperDir)
 		return fmt.Errorf("selfupdate: preparing the installer: %w", err)
 	}
+	launched := false
+	defer func() {
+		if !launched {
+			os.RemoveAll(helperDir)
+		}
+	}()
 	job := Job{
 		Kind: staged.Install.Kind, PID: os.Getpid(), Staged: staged.Path,
 		Version: staged.Version, Signature: staged.Signature,
@@ -370,6 +378,9 @@ func (updater *Updater) Launch(staged Staged, quit func()) error {
 	}()
 	select {
 	case err := <-started:
+		if err == nil {
+			launched = true
+		}
 		return err
 	case <-time.After(helperStartTimeout):
 		cmd.Process.Kill()

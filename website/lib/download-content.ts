@@ -1,4 +1,5 @@
 import { site } from '@/lib/seo';
+import { dockerRunCommand } from '@/lib/docker';
 
 /**
  * The /download page. The packages live on the R2 mirror (tools/mirror-release.sh
@@ -38,6 +39,13 @@ export type DownloadContent = {
   sourceNote: string;
   sourceLabel: string;
   install: string;
+  docker: {
+    title: string;
+    body: string;
+    command: string;
+    link: string;
+    docHint: string;
+  };
 };
 
 const kinds: Record<FileKind, { ext: string; en: string; zh: string }> = {
@@ -88,21 +96,35 @@ export const download: Record<'en' | 'zh', DownloadContent> = {
   en: {
     title: 'Download Motty',
     description:
-      'Packages for macOS, Windows and Linux, served from Cloudflare R2. GitHub Releases stays the source of record.',
+      'Packages for macOS, Windows and Linux, or the browser build in Docker, served from Cloudflare R2. GitHub Releases stays the source of record.',
     platformLabels: { macos: 'macOS', windows: 'Windows', linux: 'Linux' },
     requirement: 'Windows packages need Windows 10 or Windows Server 2016 or later.',
     sourceNote: 'The release, its notes and its checksums live on',
     sourceLabel: 'GitHub Releases',
     install: 'Installation notes',
+    docker: {
+      title: 'Docker (browser build)',
+      body: 'Run the same workbench in a container and open it from any browser, including on a NAS or a headless server. Images cover linux/amd64 and linux/arm64 as t8y2/motty-web on Docker Hub and ghcr.io/t8y2/motty on GitHub Container Registry. Data stays in the /data volume.',
+      command: dockerRunCommand,
+      link: 'Docker guide',
+      docHint: 'Flags, TLS and limitations',
+    },
   },
   zh: {
     title: '下载 Motty',
-    description: 'macOS、Windows 和 Linux 安装包，由 Cloudflare R2 提供下载。GitHub Releases 仍是源头。',
+    description: 'macOS、Windows 和 Linux 安装包，或通过 Docker 运行的浏览器版，由 Cloudflare R2 提供下载。GitHub Releases 仍是源头。',
     platformLabels: { macos: 'macOS', windows: 'Windows', linux: 'Linux' },
     requirement: 'Windows 安装包需要 Windows 10 或 Windows Server 2016 及更高版本。',
     sourceNote: '版本本身、更新说明和校验文件都在',
     sourceLabel: 'GitHub Releases',
     install: '安装说明',
+    docker: {
+      title: 'Docker（浏览器版）',
+      body: '在容器里运行同一个工作台，任意浏览器都能打开，也适合装在 NAS 或无头服务器上。镜像覆盖 linux/amd64 和 linux/arm64：Docker Hub 上是 t8y2/motty-web，GitHub Container Registry 上是 ghcr.io/t8y2/motty。数据保存在 /data 卷里。',
+      command: dockerRunCommand,
+      link: 'Docker 说明',
+      docHint: '参数、TLS 与限制',
+    },
   },
 };
 

@@ -46,10 +46,8 @@ type notePageUI struct {
 	label                   func(int) string
 	content                 func(int)
 	drawSource, drawPreview func(*ui.DrawContext)
-	// previewArea is the scroll area of the preview, as this paint declared it,
-	// and previewContent its content height, as the last paint laid it out.
-	previewArea    ui.Box
-	previewContent float32
+	// previewArea is the scroll area of the preview, as this paint declared it.
+	previewArea ui.Box
 	// tagItems are the tag pills the header measured and drawTags paints them;
 	// they belong to the paint that declared them.
 	tagItems   []noteTagLayout
@@ -975,18 +973,12 @@ func (s *State) declareNoteFormattingIn(n *notesUI, width float32, window, flow 
 func (s *State) declareNotePreview(n *notesUI, width float32, fill bool) {
 	s.notePreviewLayoutHeight(n, width)
 	seek := n.previewSeek
-	if !seek && n.previewScroll > 0 && n.page.previewContent == 0 {
-		// The area's state is dropped while its panel is closed; reopening
-		// starts where the application last left it.
-		seek = true
-	}
-	var area ui.Box
-	if seek {
-		area = ui.ScrollAt(n.previewScroll)
-		n.previewSeek = false
-	} else {
-		area = ui.Scroll()
-		n.previewSeek = false
+	n.previewSeek = false
+	area := ui.Scroll()
+	if st := area.ScrollState(); st != nil && (seek || (n.previewScroll > 0 && st.Content == 0)) {
+		// The area's state is dropped while its panel is closed or hidden by a
+		// modal; reopening starts where the application last left it.
+		st.ScrollTo(n.previewScroll)
 	}
 	if fill {
 		area.Grow(1).FillWidth()
@@ -1047,7 +1039,6 @@ func (s *State) drawNotePreview(d *ui.DrawContext, n *notesUI) {
 	n.previewBounds = viewport
 	if st := n.page.previewArea.ScrollState(); st != nil {
 		n.previewScroll = st.Offset
-		n.page.previewContent = st.Content
 	}
 	s.notePreviewFresh(d.Canvas, n)
 	s.paintNotePreviewAt(d.Canvas, d.Rect, viewport, n)

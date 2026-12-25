@@ -1039,13 +1039,13 @@ func settingsTabStripHit(state *State, hit gfx.Hit) bool {
 func TestSettingsNavListsTheCategoriesInGroupsWithAboutAtTheFoot(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)
-	size := gfx.Size{Width: 1000, Height: 640}
+	size := gfx.Size{Width: 1000, Height: 760}
 	var canvas gfx.Canvas
 	state.Paint(&canvas, size)
 
 	want := []settingsCategory{settingsGeneral, settingsAppearance, settingsShortcuts,
 		settingsTerminal, settingsConnection, settingsFiles,
-		settingsAssistant, settingsMCP, settingsSecurity, settingsBackup, settingsAbout}
+		settingsAssistant, settingsMCP, settingsSecurity, settingsBackup, settingsUpdates, settingsAbout}
 	var tops []float32
 	for _, category := range want {
 		hit, ok := hitByID(&canvas, hitSettingsCategoryList.At(int(category)))
@@ -1059,7 +1059,7 @@ func TestSettingsNavListsTheCategoriesInGroupsWithAboutAtTheFoot(t *testing.T) {
 	}
 	// A group ends with a wider step than an entry's: the line between them.
 	step := settingsNavEntryHeight + settingsNavEntryGap
-	for index := 1; index < 10; index++ {
+	for index := 1; index < len(want)-1; index++ {
 		gap := tops[index] - tops[index-1]
 		parted := index == 3 || index == 6 || index == 8
 		if parted != (gap > step+1) {
@@ -1086,7 +1086,7 @@ func TestSettingsNavListsTheCategoriesInGroupsWithAboutAtTheFoot(t *testing.T) {
 	}
 }
 
-func TestSettingsNavAboutShowsTheIconInItsColorAndANewVersion(t *testing.T) {
+func TestSettingsNavAboutShowsTheIconInItsColorAndUpdatesShowTheTag(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setIconColor(iconViolet)
 	state.Click(hitSettings)
@@ -1099,9 +1099,13 @@ func TestSettingsNavAboutShowsTheIconInItsColorAndANewVersion(t *testing.T) {
 	if !contains(texts, state.messages.About.NewVersion) {
 		t.Fatalf("no new-version tag while an update is out: %q", texts)
 	}
+	updates, _ := hitByID(canvas, hitSettingsCategoryList.At(int(settingsUpdates)))
+	if updates.Hint != state.messages.About.NewVersion {
+		t.Fatalf("Updates's hint = %q, want the tag", updates.Hint)
+	}
 	about, _ := hitByID(canvas, hitSettingsCategoryList.At(int(settingsAbout)))
-	if about.Hint != state.messages.About.NewVersion {
-		t.Fatalf("About's hint = %q, want the tag", about.Hint)
+	if about.Hint != "" {
+		t.Fatalf("About's hint = %q, want none; updates are on their own page", about.Hint)
 	}
 	icon := iconViolet.previewBitmap().ID
 	drawn := false
@@ -1271,9 +1275,9 @@ func TestSettingsNavEntriesScrolledUnderTheFootTakeNoPress(t *testing.T) {
 	}
 }
 
-func TestSettingsNavKeepsRoomForAboutsNameBesideTheTag(t *testing.T) {
+func TestSettingsNavKeepsRoomForUpdatesNameBesideTheTag(t *testing.T) {
 	// In a real window wide enough for the column's full width, at either
-	// scale, the tag's words show beside About's name in every language.
+	// scale, the tag's words show beside Updates's name in every language.
 	for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
 		for _, scale := range []float64{1, 2} {
 			for _, width := range []int{1100, 1280, 1600, 2400} {
@@ -1290,25 +1294,28 @@ func TestSettingsNavKeepsRoomForAboutsNameBesideTheTag(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if err := view.Settle(50*time.Millisecond, time.Second); err != nil {
+					t.Fatal(err)
+				}
 				// What is drawn, after clipping: a tag pushed out of the entry
 				// would still be among the painted texts.
 				labels := view.Snapshot().Labels
 				view.Close()
 				name, tag := false, false
 				for _, label := range labels {
-					name = name || label.Value == state.messages.About.Title
+					name = name || label.Value == state.messages.Tools.CatUpdates
 					tag = tag || label.Value == state.messages.About.NewVersion
 				}
 				if !name || !tag {
-					t.Errorf("%v, %dpx at %vx: About's name shown %v, the tag's words shown %v", language, width, scale, name, tag)
+					t.Errorf("%v, %dpx at %vx: Updates's name shown %v, the tag's words shown %v", language, width, scale, name, tag)
 				}
 			}
 		}
 	}
 
 	// A column too narrow for the words shows a dot instead. Under the pointer
-	// it is About, whose hint names the tag in the window's tooltip, and a
-	// press on it opens About; About's name stays whole.
+	// it is Updates, whose hint names the tag in the window's tooltip, and a
+	// press on it opens Updates; Updates's name stays whole.
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.English)
 	state.update.release.Version, state.update.available = "9.9.9", true
@@ -1323,6 +1330,9 @@ func TestSettingsNavKeepsRoomForAboutsNameBesideTheTag(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer view.Close()
+	if err := view.Settle(50*time.Millisecond, time.Second); err != nil {
+		t.Fatal(err)
+	}
 	labels := func() []string {
 		var values []string
 		for _, label := range view.Snapshot().Labels {
@@ -1330,12 +1340,12 @@ func TestSettingsNavKeepsRoomForAboutsNameBesideTheTag(t *testing.T) {
 		}
 		return values
 	}
-	if words := labels(); contains(words, state.messages.About.NewVersion) || !contains(words, state.messages.About.Title) {
+	if words := labels(); contains(words, state.messages.About.NewVersion) || !contains(words, state.messages.Tools.CatUpdates) {
 		t.Fatalf("the narrow column draws %q", words)
 	}
-	about, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSettingsCategoryList.At(int(settingsAbout)))
-	if !ok || about.Hint != state.messages.About.NewVersion {
-		t.Fatalf("About (found %v) has the hint %q", ok, about.Hint)
+	updates, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSettingsCategoryList.At(int(settingsUpdates)))
+	if !ok || updates.Hint != state.messages.About.NewVersion {
+		t.Fatalf("Updates (found %v) has the hint %q", ok, updates.Hint)
 	}
 	var dot app.Primitive
 	for _, fill := range view.Snapshot().Primitives {
@@ -1359,7 +1369,7 @@ func TestSettingsNavKeepsRoomForAboutsNameBesideTheTag(t *testing.T) {
 	if err := view.Driver().Click(x, y); err != nil {
 		t.Fatal(err)
 	}
-	if state.settingsCategory != settingsAbout {
+	if state.settingsCategory != settingsUpdates {
 		t.Fatalf("a press on the dot opened category %d", state.settingsCategory)
 	}
 }

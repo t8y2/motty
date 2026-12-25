@@ -280,7 +280,7 @@ func (state *State) noteTelnetLogin(session *Session, data []byte, hidden bool) 
 			return
 		}
 		t.inputSent = true
-		t.commandView.gateway = gatewayCommand{}
+		t.commandView.prompt = promptCommand{}
 		if t.injection.subshell.pending {
 			t.injection.subshell.outputSeen = false
 		}

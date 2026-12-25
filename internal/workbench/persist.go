@@ -65,12 +65,14 @@ type savedState struct {
 	TabHoverDelayMS            int                     `json:"tab_hover_delay_ms,omitempty"`
 	TabNumbers                 bool                    `json:"tab_numbers,omitempty"`
 	TabIconsHidden             bool                    `json:"tab_icons_hidden,omitempty"`
+	TabIPSuffix                bool                    `json:"tab_ip_suffix,omitempty"`
 	NumberDuplicateTabs        bool                    `json:"number_duplicate_tabs,omitempty"`
 	HiddenNav                  []string                `json:"hidden_nav,omitempty"`
 	NavOrder                   []string                `json:"nav_order,omitempty"`
 	TerminalOnly               bool                    `json:"terminal_only,omitempty"`
 	HideAppNavigation          bool                    `json:"hide_app_navigation,omitempty"`
 	RDPFloatingHosts           bool                    `json:"rdp_floating_hosts,omitempty"`
+	RDPConfirmFiles            bool                    `json:"rdp_confirm_files,omitempty"`
 	VerticalTabsAutoHide       bool                    `json:"vertical_tabs_auto_hide,omitempty"`
 	VerticalTabsGrouping       bool                    `json:"vertical_tabs_grouping,omitempty"`
 	VerticalTabsWidth          float32                 `json:"vertical_tabs_width,omitempty"`
@@ -179,6 +181,7 @@ type savedState struct {
 	DesktopCommandCtrlOff        bool         `json:"desktop_command_ctrl_off,omitempty"`
 	TerminalWordSeparators       string       `json:"terminal_word_separators,omitempty"`
 	TerminalRightClickPaste      bool         `json:"terminal_right_click_paste,omitempty"`
+	TerminalMiddleClickPasteOff  bool         `json:"terminal_middle_click_paste_off,omitempty"`
 	TerminalCtrlVPasteOff        bool         `json:"terminal_ctrl_v_paste_off,omitempty"`
 	TabTitleMode                 tabTitleMode `json:"tab_title_mode,omitempty"`
 	TerminalTabTitle             bool         `json:"terminal_tab_title,omitempty"`
@@ -188,6 +191,7 @@ type savedState struct {
 	TerminalToolbarSize          string       `json:"terminal_toolbar_size,omitempty"`
 	TerminalBellOff              bool         `json:"terminal_bell_off,omitempty"`
 	TerminalLigaturesOff         bool         `json:"terminal_ligatures_off,omitempty"`
+	TerminalWheelZoomOff         bool         `json:"terminal_wheel_zoom_off,omitempty"`
 	TerminalCommandBlocks        bool         `json:"terminal_command_blocks,omitempty"`
 	TerminalSixelCompatMode      bool         `json:"terminal_sixel_compat_mode,omitempty"`
 	ShellIntegrationOff          bool         `json:"shell_integration_off,omitempty"`
@@ -195,6 +199,7 @@ type savedState struct {
 	TerminalPasteLineDelayMS     int          `json:"terminal_paste_line_delay_ms,omitempty"`
 	TerminalInputClickOff        bool         `json:"terminal_input_click_off,omitempty"`
 	TerminalLinkPlainClick       bool         `json:"terminal_link_plain_click,omitempty"`
+	TerminalLinkDetectionOff     bool         `json:"terminal_link_detection_off,omitempty"`
 	AIPanelWidth                 float32      `json:"ai_panel_width,omitempty"`
 	AIComposerHeight             float32      `json:"ai_composer_height,omitempty"`
 	MonitorPanelWidth            float32      `json:"monitor_panel_width,omitempty"`
@@ -308,11 +313,12 @@ type savedState struct {
 	// CommandCompletionMode is the completion mode as one value: "off", "list"
 	// (automatic) or "inline". It is absent in a file written before the modes
 	// were named; the two booleans are then read instead.
-	CommandCompletionMode string             `json:"command_completion_mode,omitempty"`
-	NoteSidebars          *savedNoteSidebars `json:"note_sidebars,omitempty"`
-	NoteView              savedNoteView      `json:"notes_view,omitempty"`
-	Notes                 []savedNote        `json:"notes,omitempty"`
-	NoteFolders           []savedNoteFolder  `json:"note_folders,omitempty"`
+	CommandCompletionMode string               `json:"command_completion_mode,omitempty"`
+	NoteSidebars          *savedNoteSidebars   `json:"note_sidebars,omitempty"`
+	AssistantPanel        *savedAssistantPanel `json:"assistant_panel,omitempty"`
+	NoteView              savedNoteView        `json:"notes_view,omitempty"`
+	Notes                 []savedNote          `json:"notes,omitempty"`
+	NoteFolders           []savedNoteFolder    `json:"note_folders,omitempty"`
 	// AutoLog is opt-in, local to this installation and separate from the session journal.
 	AutoLog autoLogSettings `json:"auto_output_log,omitzero"`
 	// SessionLogsOff stops the local session journal. Unset means capture is on;
@@ -784,12 +790,14 @@ func (state *State) snapshot() savedState {
 		TabHoverDelayMS:              state.tabHoverDelayMS,
 		TabNumbers:                   state.tabNumbers,
 		TabIconsHidden:               state.tabIconsHidden,
+		TabIPSuffix:                  state.tabIPSuffix,
 		NumberDuplicateTabs:          state.numberDuplicateTabs,
 		HiddenNav:                    state.hiddenNav.savedKeys(),
 		NavOrder:                     state.navOrderKeys(),
 		TerminalOnly:                 state.terminalOnly,
 		HideAppNavigation:            state.appNavigation.hide,
 		RDPFloatingHosts:             state.rdpFloatingHosts,
+		RDPConfirmFiles:              state.rdpConfirmFiles,
 		VerticalTabsAutoHide:         state.verticalTabs.autoHide,
 		VerticalTabsGrouping:         state.verticalTabs.grouping,
 		VerticalTabsWidth:            state.verticalTabs.width,
@@ -875,6 +883,7 @@ func (state *State) snapshot() savedState {
 		DesktopCommandCtrlOff:        state.desktopCommandCtrlOff,
 		TerminalWordSeparators:       state.terminalWordSeparators,
 		TerminalRightClickPaste:      state.terminalRightClickPaste,
+		TerminalMiddleClickPasteOff:  state.terminalMiddleClickPasteOff,
 		TerminalCtrlVPasteOff:        state.terminalCtrlVPasteOff,
 		TabTitleMode:                 state.tabTitleMode,
 		TerminalShowLatency:          state.terminalShowLatency,
@@ -883,6 +892,7 @@ func (state *State) snapshot() savedState {
 		ToastPlacement:               state.toastPlacement.String(),
 		TerminalBellOff:              state.terminalBellOff,
 		TerminalLigaturesOff:         state.terminalLigaturesOff,
+		TerminalWheelZoomOff:         state.terminalWheelZoomOff,
 		TerminalCommandBlocks:        state.terminalCommandBlocks,
 		TerminalSixelCompatMode:      state.terminalSixelCompatMode,
 		ShellIntegrationOff:          state.shellIntegrationOff,
@@ -890,6 +900,7 @@ func (state *State) snapshot() savedState {
 		TerminalPasteLineDelayMS:     state.pasteLineDelayMS,
 		TerminalInputClickOff:        state.terminalInputClickOff,
 		TerminalLinkPlainClick:       state.terminalLinkPlainClick,
+		TerminalLinkDetectionOff:     state.terminalLinkDetectionOff,
 		AIPanelWidth:                 state.ai.panelWidth,
 		AIComposerHeight:             state.ai.composerHeight,
 		MonitorPanelWidth:            state.monitorWidth,
@@ -992,6 +1003,7 @@ func (state *State) snapshot() savedState {
 	state.saveProxyProfiles(&saved)
 	saved.NoteView = state.savedNotesView()
 	saved.NoteSidebars = state.savedNoteSidebars()
+	saved.AssistantPanel = state.savedAssistantPanel()
 	saved.Notes = append([]savedNote(nil), state.notes.list...)
 	saved.NoteFolders = append([]savedNoteFolder(nil), state.notes.folders...)
 	for index, entry := range state.snippets.list {
@@ -1411,6 +1423,7 @@ func (state *State) restore(saved savedState) {
 	state.restoreWorkspace(saved.Workspace)
 	state.restoreSFTPWorkspace(saved.SFTPWorkspace)
 	state.restoreNoteSidebars(saved.NoteSidebars, saved.NoteView.Panel)
+	state.restoreAssistantPanel(saved.AssistantPanel)
 	migratedPanels := state.migratePanelDocks(saved)
 	if state.mergedHosts || staleDefaults || migratedPanels || saved.Theme == "terminal" {
 		// What was folded into another host is still in the store, and so is the
@@ -1507,6 +1520,7 @@ func (state *State) restoreLocal(saved savedState) {
 		state.appNavigation = appNavigationState{hide: saved.HideAppNavigation}
 	}
 	state.rdpFloatingHosts = saved.RDPFloatingHosts
+	state.rdpConfirmFiles = saved.RDPConfirmFiles
 	state.setVerticalTabsAutoHide(saved.VerticalTabsAutoHide)
 	state.setVerticalTabsGrouping(saved.VerticalTabsGrouping)
 	state.setVerticalTabsWidth(saved.VerticalTabsWidth)
@@ -1736,7 +1750,9 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalWordSeparators = saved.TerminalWordSeparators
 	state.terminalWordEditor = *text.NewEditor(saved.TerminalWordSeparators)
 	state.terminalRightClickPaste = saved.TerminalRightClickPaste
+	state.terminalMiddleClickPasteOff = saved.TerminalMiddleClickPasteOff
 	state.terminalCtrlVPasteOff = saved.TerminalCtrlVPasteOff
+	state.tabIPSuffix = saved.TabIPSuffix
 	state.numberDuplicateTabs = saved.NumberDuplicateTabs
 	state.tabTitleMode = saved.TabTitleMode
 	if state.tabTitleMode == "" && saved.TerminalTabTitle {
@@ -1758,6 +1774,7 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.terminalBellOff = saved.TerminalBellOff
 	state.terminalLigaturesOff = saved.TerminalLigaturesOff
+	state.terminalWheelZoomOff = saved.TerminalWheelZoomOff
 	state.terminalCommandBlocks = saved.TerminalCommandBlocks
 	state.shellIntegrationOff = saved.ShellIntegrationOff
 	state.pasteConfirmOff = saved.TerminalPasteConfirmOff
@@ -1767,6 +1784,7 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.terminalInputClickOff = saved.TerminalInputClickOff
 	state.terminalLinkPlainClick = saved.TerminalLinkPlainClick
+	state.terminalLinkDetectionOff = saved.TerminalLinkDetectionOff
 	state.restoreCustomSchemes(saved.CustomSchemes)
 	if saved.TerminalSchemeDark == "" && saved.TerminalSchemeLight == "" && saved.TerminalScheme != "" {
 		state.terminalSchemes[appearanceDark], state.terminalSchemes[appearanceLight] = state.migrateTerminalScheme(saved.TerminalScheme)
@@ -2190,14 +2208,14 @@ func (state *State) restoreSessionHost(entry savedSession) (Host, bool) {
 		}
 		return host, true
 	}
-	if entry.Address == "" && entry.Protocol != "wsl" {
+	if entry.Address == "" && entry.Protocol != "wsl" && entry.Protocol != "local" {
 		return Host{}, false
 	}
 	if entry.Label == "" {
 		entry.Label = entry.Address
 	}
 	host := Host{Label: entry.Label, Address: entry.Address, User: entry.User, Port: entry.Port, System: sshconn.ParseRemoteSystem(entry.System)}
-	if !host.applyTransport(entry.savedTransport) || !validWSLEndpoint(host) {
+	if !host.applyTransport(entry.savedTransport) || !validLocalHostEndpoint(host) {
 		return Host{}, false
 	}
 	host.normalizeEndpoint()

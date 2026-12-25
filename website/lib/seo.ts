@@ -31,7 +31,7 @@ export const copy: Record<Locale, { title: string; description: string; keywords
   en: {
     title: 'Motty — free native SSH client with SFTP, VNC and RDP',
     description:
-      'Native desktop SSH workspace: terminal, SFTP/SCP, port forwarding, VNC and RDP desktops, and an AI assistant in one window. Go, no Electron. Free for macOS, Windows and Linux.',
+      'Native desktop SSH workspace: terminal, SFTP/SCP, port forwarding, VNC and RDP desktops, and an AI assistant in one window. Go, no Electron. Free for macOS, Windows and Linux; also runs in a browser via Docker.',
     keywords: [
       'SSH client',
       'SFTP client',
@@ -43,6 +43,9 @@ export const copy: Record<Locale, { title: string; description: string; keywords
       'SSH terminal',
       'MCP server',
       'AI assistant',
+      'Docker',
+      'browser SSH client',
+      'self-hosted',
       'macOS',
       'Windows',
       'Linux',
@@ -51,7 +54,7 @@ export const copy: Record<Locale, { title: string; description: string; keywords
   zh: {
     title: 'Motty — 原生 SSH 客户端：SFTP、VNC 与 RDP',
     description:
-      '原生桌面 SSH 工作台：终端、SFTP/SCP、端口转发、VNC 与 RDP 远程桌面、AI 助手都在一个窗口里。Go 编写，没有 Electron，空闲时保持安静。免费开源，支持 macOS、Windows 和 Linux。',
+      '原生桌面 SSH 工作台：终端、SFTP/SCP、端口转发、VNC 与 RDP 远程桌面、AI 助手都在一个窗口里。Go 编写，没有 Electron，空闲时保持安静。免费开源，支持 macOS、Windows 和 Linux，也可通过 Docker 在浏览器里运行。',
     keywords: [
       'SSH 客户端',
       'SFTP 客户端',
@@ -63,6 +66,9 @@ export const copy: Record<Locale, { title: string; description: string; keywords
       'SSH 终端',
       'MCP 服务器',
       'AI 助手',
+      'Docker',
+      '浏览器 SSH 客户端',
+      '自托管',
       'macOS',
       'Windows',
       'Linux',

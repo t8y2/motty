@@ -56,8 +56,12 @@ func (state *State) declareIndependentMonitor() {
 	}
 	size := state.viewport
 	placement, base, drawer := state.monitorPlacement(size)
-	state.monitorRect = base
 	if drawer {
+		if activeDrawer, ok := state.activeWorkspaceDrawerPanel(size); !ok || activeDrawer != sidePanelMonitor {
+			state.monitorRect = gfx.Rect{}
+			return
+		}
+		state.monitorRect = base
 		side := state.panelDrawerSide(sidePanelMonitor)
 		open := true
 		drawerSize := base.Width
@@ -84,6 +88,7 @@ func (state *State) declareIndependentMonitor() {
 		}
 		return
 	}
+	state.monitorRect = base
 	state.declareDockHandle(sidePanelMonitor, base, infoBarHeight)
 	ui.Column().Absolute().Left(base.X).Top(base.Y).Size(base.Width, base.Height).
 		Draw(func(d *ui.DrawContext) {

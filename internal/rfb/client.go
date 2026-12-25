@@ -188,8 +188,9 @@ type Sink interface {
 
 // Config describes how to connect.
 type Config struct {
-	// Username is the system account for RSA-AES UserPass and Apple Remote
-	// Desktop (ARD) authentication. Traditional VNC Authentication ignores it.
+	// Username is the system account for RSA-AES UserPass, Apple Remote
+	// Desktop (ARD), and UltraVNC MS-Logon II authentication. Traditional VNC
+	// Authentication ignores it.
 	Username string
 	// Password is the VNC password. Empty means none: a server that asks for one
 	// then fails the connection with ErrAuthRequired.
@@ -235,14 +236,18 @@ type Client struct {
 	// Version is the protocol minor version used: 3, 7 or 8.
 	Version int
 	// Security is the security type used: 1 (None), 2 (VNC Authentication),
-	// 5 (RSA-AES, with authentication and session encryption), or 30 (Apple
-	// Remote Desktop authentication, which encrypts only the credentials).
+	// 5 (RSA-AES, with authentication and session encryption), 30 (Apple
+	// Remote Desktop authentication), or 113 (UltraVNC MS-Logon II). Both 30
+	// and 113 encrypt only the credentials.
 	Security int
 	// Encrypted reports protocol encryption; it does not describe an external
 	// SSH tunnel used by the caller. RSA-AES keeps all subsequent RFB encrypted.
 	// Apple Remote Desktop authentication encrypts the credentials only, so a
 	// session that used it is not reported as encrypted.
 	Encrypted bool
+	// Apple reports that the server announced Apple's vendor protocol version
+	// 003.889, as macOS Screen Sharing does. It speaks RFB 3.8 after that.
+	Apple bool
 
 	width, height int
 	timeout       time.Duration
@@ -296,11 +301,11 @@ type Client struct {
 	// means every change it wants announced with a Notify.
 	clipMax int
 
-	// fence and ultraKeepAlive report the idle keepalive the server offered.
-	// keepAliveEvery is how often it is sent (zero means keepAliveInterval;
-	// tests shorten it); keepAliveOnce starts that timer only once, if at all,
-	// and keepAliveDone ends it with Run.
-	fence          bool
+	// ultraKeepAlive reports the idle keepalive the server offered. Fences are
+	// answered passively in serverFence, never sent on a client timer.
+	// keepAliveEvery is how often the UltraVNC keepalive is sent (zero means
+	// keepAliveInterval; tests shorten it); keepAliveOnce starts that timer only
+	// once, if at all, and keepAliveDone ends it with Run.
 	ultraKeepAlive bool
 	keepAliveEvery time.Duration
 	keepAliveOnce  sync.Once
@@ -351,6 +356,7 @@ func (client *Client) handshake(config Config) error {
 	if !ok {
 		return fmt.Errorf("%w: not an RFB server (%q)", ErrProtocol, printable(banner[:]))
 	}
+	client.Apple = major == 3 && minor == 889
 	switch {
 	case major == 4 && (minor == 0 || minor == 1), major == 5 && minor == 0:
 		// RealVNC (4.1, 5.0) and Intel AMT KVM / RealVNC 4.0 announce higher
@@ -421,6 +427,8 @@ func (client *Client) handshake(config Config) error {
 	switch security {
 	case 30:
 		return client.authenticateARD(config)
+	case securityMSLogonII:
+		return client.authenticateMSLogonII(config)
 	case 5:
 		return client.authenticateRA2(config)
 	case 1:
@@ -486,6 +494,8 @@ func chooseSecurity(offered []byte, havePassword, haveAccount bool) uint8 {
 		return 5
 	case haveAccount && has(30):
 		return 30
+	case haveAccount && has(securityMSLogonII):
+		return securityMSLogonII
 	case havePassword && has(2):
 		return 2
 	case has(1):
@@ -496,6 +506,8 @@ func chooseSecurity(offered []byte, havePassword, haveAccount bool) uint8 {
 		// Select it even without a stored account so the caller hears
 		// ErrAuthRequired and can ask, as it does for VNC Authentication.
 		return 30
+	case has(securityMSLogonII):
+		return securityMSLogonII
 	}
 	return 0
 }
@@ -775,6 +787,23 @@ func (client *Client) SendPointer(x, y int, buttons uint8) error {
 	return client.write(message[:])
 }
 
+// SendWheel reports clicks wheel clicks of the button at (x, y), with the
+// buttons in held still down, in one write: each click is the wheel button
+// pressed and released. wheel is a wheel button bit (3 and 4 up and down, 5 and
+// 6 left and right) and held the buttons held (bits 0-2).
+func (client *Client) SendWheel(x, y int, held, wheel uint8, clicks int) error {
+	if clicks <= 0 {
+		return nil
+	}
+	x, y = clamp(x, 0, 65535), clamp(y, 0, 65535)
+	message := make([]byte, 0, clicks*12)
+	for range clicks {
+		message = append(message, 5, held|wheel, byte(x>>8), byte(x), byte(y>>8), byte(y))
+		message = append(message, 5, held, byte(x>>8), byte(x), byte(y>>8), byte(y))
+	}
+	return client.write(message)
+}
+
 // SendKey presses or releases the key with this X11 keysym.
 func (client *Client) SendKey(keysym uint32, down bool) error {
 	var message [8]byte
@@ -948,17 +977,14 @@ func (client *Client) keepAlive(done <-chan struct{}) {
 	}
 }
 
-// sendKeepAlive writes the keepalive the server offered. A server that offered
-// both gets the standard Fence, which it answers; the answer is read as an
-// ordinary fence.
+// sendKeepAlive writes UltraVNC's one-byte keepalive when the server offered it.
+// Active Fence keepalives are not sent: libneatvnc (used by wayvnc) deadlocks on
+// client-initiated fence requests while a framebuffer update is outstanding.
 func (client *Client) sendKeepAlive() error {
 	client.mu.Lock()
-	fence, ultra := client.fence, client.ultraKeepAlive
+	ultra := client.ultraKeepAlive
 	client.mu.Unlock()
-	switch {
-	case fence:
-		return client.write(fenceMessage(fenceRequest, nil))
-	case ultra:
+	if ultra {
 		return client.write([]byte{13})
 	}
 	return nil
@@ -974,8 +1000,7 @@ func fenceMessage(flags uint32, payload []byte) []byte {
 	return append(message, payload...)
 }
 
-// serverFence reads a ServerFence and answers a request, which is also how the
-// server confirms that it speaks the extension, so the keepalive may use it.
+// serverFence reads a ServerFence and answers a request passively.
 // The extension limits a payload to maxFencePayload bytes.
 func (client *Client) serverFence() error {
 	var header [7]byte // three padding bytes and the flags
@@ -1003,10 +1028,6 @@ func (client *Client) serverFence() error {
 			return err
 		}
 	}
-	client.mu.Lock()
-	client.fence = true
-	client.mu.Unlock()
-	client.startKeepAlive()
 	return nil
 }
 

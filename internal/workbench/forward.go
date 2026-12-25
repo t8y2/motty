@@ -251,7 +251,7 @@ func (forward *forwardRecord) destination() string {
 
 func (forward *forwardRecord) displayListener(messages i18n.Messages) string {
 	address := forward.listenAddress()
-	if forward.Mode == portforward.ModeRemote {
+	if portforward.ListensRemotely(forward.Mode) {
 		return fmt.Sprintf(messages.ForwardRemoteListenerFmt, address)
 	}
 	return address
@@ -259,7 +259,7 @@ func (forward *forwardRecord) displayListener(messages i18n.Messages) string {
 
 func (forward *forwardRecord) displayDestination(messages i18n.Messages) string {
 	switch forward.Mode {
-	case portforward.ModeSOCKS5:
+	case portforward.ModeSOCKS5, portforward.ModeRemoteSOCKS5:
 		return messages.ForwardModeSOCKS5
 	case portforward.ModeHTTPConnect:
 		return messages.ForwardModeHTTPConnect
@@ -276,6 +276,8 @@ func (forward *forwardRecord) savedMode() string {
 		return "socks5"
 	case portforward.ModeHTTPConnect:
 		return "http-connect"
+	case portforward.ModeRemoteSOCKS5:
+		return "remote-socks5"
 	default:
 		return ""
 	}
@@ -341,7 +343,7 @@ func forwardFailureText(messages i18n.Messages, forward forwardRecord, err error
 func (forward *forwardRecord) stop() {
 	if forward.runner != nil {
 		runner := forward.runner
-		if forward.Mode == portforward.ModeRemote {
+		if portforward.ListensRemotely(forward.Mode) {
 			go runner.Close()
 		} else {
 			runner.CloseAsync()
@@ -488,10 +490,10 @@ func (editor *forwardEditor) relayCommand() string {
 	return defaultRelayCommand
 }
 
-// modeUsesClientDestination reports whether a forward of this kind ends at the
-// client, so the destination fields are not shown.
+// modeUsesClientDestination reports whether a forward's clients choose their
+// destination, so the destination fields are not shown.
 func modeUsesClientDestination(mode portforward.Mode) bool {
-	return mode == portforward.ModeSOCKS5 || mode == portforward.ModeHTTPConnect
+	return portforward.UsesClientDestination(mode)
 }
 
 // modeUsesServerDestination reports whether a forward of this kind dials its
@@ -499,7 +501,7 @@ func modeUsesClientDestination(mode portforward.Mode) bool {
 // shell can stand in for a forwarded channel. A remote forward listens on the
 // server and dials locally, so it cannot.
 func modeUsesServerDestination(mode portforward.Mode) bool {
-	return mode != portforward.ModeRemote
+	return !portforward.ListensRemotely(mode)
 }
 
 func (editor *forwardEditor) port(field forwardField) (uint16, bool) {
@@ -894,14 +896,14 @@ func (state *State) forwardPortConflict(forward forwardRecord) string {
 		if other.ID == forward.ID || other.runner == nil || !forwardListenersOverlap(*other, forward) {
 			continue
 		}
-		if forward.Mode == portforward.ModeRemote {
-			if other.Mode == portforward.ModeRemote &&
+		if portforward.ListensRemotely(forward.Mode) {
+			if portforward.ListensRemotely(other.Mode) &&
 				other.HostAddress == forward.HostAddress && other.HostUser == forward.HostUser && other.HostPort == forward.HostPort {
 				return state.messages.ErrForwardRemoteTaken
 			}
 			continue
 		}
-		if other.Mode != portforward.ModeRemote {
+		if !portforward.ListensRemotely(other.Mode) {
 			return state.messages.ErrForwardLocalTaken
 		}
 	}
@@ -947,7 +949,7 @@ func (state *State) startForward(forward *forwardRecord, session *Session) {
 		state.failForward(forward, message)
 		return
 	}
-	if forward.Mode == portforward.ModeRemote {
+	if portforward.ListensRemotely(forward.Mode) {
 		state.startRemoteForward(forward, session)
 		return
 	}
@@ -993,7 +995,7 @@ func (state *State) startRemoteForward(forward *forwardRecord, session *Session)
 	listenAddress := forward.listenAddress()
 	destination := forward.destination()
 	listen := session.conn.Listen
-	// A remote forward listens on the server and dials the destination from the
+	// A remote listener opens on the server and dials its destination from the
 	// client. A page has no stack to dial with, so its client side is the relay.
 	dial := (&net.Dialer{}).DialContext
 	if state.options.DialDirect != nil {
@@ -1003,7 +1005,7 @@ func (state *State) startRemoteForward(forward *forwardRecord, session *Session)
 		runner, err := portforward.Start(portforward.Config{
 			ListenAddress:    listenAddress,
 			Destination:      destination,
-			Mode:             portforward.ModeRemote,
+			Mode:             forward.Mode,
 			AllowNonLoopback: true,
 			Listen:           listen,
 			Dial:             dial,
@@ -1014,6 +1016,38 @@ func (state *State) startRemoteForward(forward *forwardRecord, session *Session)
 			state.options.Invalidate()
 		}
 	}()
+}
+
+// claimAutoStartForwards reports whether this window should start the saved
+// forwards marked to start with their server when Motty opens. It returns
+// false when none asks for it, and only the first window of a process claims
+// the start so restored or additional windows do not race for the same
+// listeners.
+func (state *State) claimAutoStartForwards() bool {
+	if !slices.ContainsFunc(state.forwards, func(forward forwardRecord) bool { return forward.AutoStart }) {
+		return false
+	}
+	if state.options.Group != nil {
+		return state.options.Group.claimAutoStartForwards()
+	}
+	return true
+}
+
+// startAutoStartForwards starts the forwards marked to start with their server
+// when Motty opens, dialing a background tunnel for one whose host has no open
+// tab yet. A forward already running, waiting or starting is left alone, and
+// one whose host is no longer saved stays stopped.
+func (state *State) startAutoStartForwards() {
+	for index := range state.forwards {
+		forward := &state.forwards[index]
+		if !forward.AutoStart || forwardRunnerActive(forward) {
+			continue
+		}
+		if _, ok := state.forwardHost(*forward); !ok {
+			continue
+		}
+		state.beginForwardStart(forward)
+	}
 }
 
 // startPendingForwards starts the forwards waiting for this session, and those
@@ -1032,7 +1066,17 @@ func (state *State) startPendingForwards(session *Session) {
 		// tab that connects to it; one already running or waiting is left alone.
 		if forward.AutoStart && forward.matchesHost(session.host) &&
 			forward.runner == nil && !forward.pending && !forward.starting {
-			state.startForward(forward, session)
+			host, ok := state.forwardHost(*forward)
+			if !ok {
+				continue
+			}
+			if host.ID == session.host.ID {
+				state.startForward(forward, session)
+				continue
+			}
+			// The tab shares this host's destination but not its route: start
+			// through the saved host's own tab or tunnel, never this one.
+			state.beginForwardStart(forward)
 		}
 	}
 }
@@ -1308,6 +1352,8 @@ func restoreForwardMode(saved string) (portforward.Mode, bool) {
 		return portforward.ModeSOCKS5, true
 	case "http-connect":
 		return portforward.ModeHTTPConnect, true
+	case "remote-socks5":
+		return portforward.ModeRemoteSOCKS5, true
 	default:
 		return 0, false
 	}
@@ -1326,13 +1372,34 @@ func (state *State) refreshForwardCount() {
 	state.forwardCountText = fmt.Sprintf(state.messages.ForwardCountFmt, state.forwardListRows())
 }
 
-func (state *State) forwardHost(forward forwardRecord) (Host, bool) {
+// forwardHostCandidates are the hosts a forward may mean. Several hosts may
+// share its destination while dialing it differently (a jump route, say), so
+// those carrying its HostLabel win; without one, every host at the destination
+// is a candidate.
+func (state *State) forwardHostCandidates(forward forwardRecord) []Host {
+	var labeled, matching []Host
 	for _, host := range state.hosts {
-		if forward.matchesHost(host) {
-			return host, true
+		if !forward.matchesHost(host) {
+			continue
+		}
+		matching = append(matching, host)
+		if host.Label == forward.HostLabel {
+			labeled = append(labeled, host)
 		}
 	}
-	return Host{}, false
+	if len(labeled) > 0 {
+		return labeled
+	}
+	return matching
+}
+
+// forwardHost is the host a forward travels through, the first candidate.
+func (state *State) forwardHost(forward forwardRecord) (Host, bool) {
+	hosts := state.forwardHostCandidates(forward)
+	if len(hosts) == 0 {
+		return Host{}, false
+	}
+	return hosts[0], true
 }
 
 func (state *State) forwardHostAvailable(forward forwardRecord) bool {

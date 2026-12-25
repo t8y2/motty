@@ -369,12 +369,17 @@ func (d *display) handleLocked(typ uint16, data []byte) error {
 			return r.err
 		}
 		surf := d.surfaces[base.surfaceID]
-		if surf == nil || alpha == 0 {
+		if surf == nil {
 			return nil
 		}
+		// Decode even when alpha == 0 so CACHE_ME pixmaps, palettes, and GLZ
+		// dictionary entries remain synchronized with the server.
 		src, err := d.parseImage(r, ptr, false)
 		if err != nil {
 			return err
+		}
+		if alpha == 0 {
+			return nil
 		}
 		d.drawAlphaBlend(surf, base, src, srcArea, flags, alpha)
 		d.changed = true

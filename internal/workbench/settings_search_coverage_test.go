@@ -44,10 +44,23 @@ func paintedSettingsAnchorsAt(state *State, width float32) map[settingsCategory]
 			if tab != settingsTabNone {
 				state.selectSettingsTab(tab)
 			}
-			state.settings.anchors = names
-			var canvas gfx.Canvas
-			state.Paint(&canvas, gfx.Size{Width: width, Height: 20000})
-			state.settings.anchors = nil
+			routeTabs := []int{routeSettingsFailover}
+			if tab == settingsTabAIRoutes {
+				routeTabs = []int{routeSettingsFailover, routeSettingsSchedule, routeSettingsGeneral, routeSettingsHistory}
+			}
+			savedRouteTab := state.ai.routes.editor.tab
+			for _, routeTab := range routeTabs {
+				if tab == settingsTabAIRoutes {
+					state.ai.routes.editor.tab = routeTab
+				}
+				state.settings.anchors = names
+				var canvas gfx.Canvas
+				state.Paint(&canvas, gfx.Size{Width: width, Height: 20000})
+				state.settings.anchors = nil
+			}
+			if tab == settingsTabAIRoutes {
+				state.ai.routes.editor.tab = savedRouteTab
+			}
 		}
 		painted[category] = names
 	}
@@ -193,6 +206,25 @@ var settingsSearchStates = []struct {
 		apply: func(t *testing.T, state *State) { state.secrets.vault = nil },
 	},
 	{
+		name: "AI routing probe without cooldown",
+		apply: func(t *testing.T, state *State) {
+			if _, err := state.aiStore(); err != nil {
+				t.Fatal(err)
+			}
+			state.ai.routes.Policy.Cool = false
+			state.ai.routes.Policy.Probe = true
+			state.ai.routes.editor.draft = nil
+			state.ai.routes.nextRefresh = time.Now().Add(time.Hour)
+		},
+		expect: func(state *State) map[settingsCategory][]string {
+			return map[settingsCategory][]string{settingsAssistant: {
+				state.noteText("Check original model", "检查转移前模型是否恢复"),
+				state.noteText("Interval (min)", "探测间隔（分钟）"),
+				state.noteText("Automatically return when idle", "恢复后空闲时自动切回"),
+			}}
+		},
+	},
+	{
 		// The user's own names are rows the search does not offer, even one
 		// named like a setting.
 		name: "tags and proxies named like settings",
@@ -245,7 +277,7 @@ func TestSettingsSearchFindsEveryRowThePagesPaint(t *testing.T) {
 					if indexed[entry.category] == nil {
 						indexed[entry.category] = map[string]bool{}
 					}
-					key := settingsEntry{category: entry.category, label: entry.label, anchor: entry.anchor, tab: entry.tab}
+					key := settingsEntry{category: entry.category, label: entry.label, anchor: entry.anchor, tab: entry.tab, routeTab: entry.routeTab}
 					if listed[key] {
 						twice = append(twice, fmt.Sprintf("%s › %s", state.settingsCategoryName(entry.category), entry.label))
 					}
@@ -607,6 +639,7 @@ func TestSettingsSearchFollowsTheChosenProvider(t *testing.T) {
 		{ID: "cli", Name: "Codex", Kind: store.KindCodexCLI, Enabled: true},
 		{ID: "web", Name: "Work", Kind: store.KindOpenAI, Enabled: true},
 		{ID: "claude", Name: "Claude", Kind: store.KindClaudeCLI, Enabled: true},
+		{ID: "kiro", Name: "Kiro", Kind: store.KindKiroCLI, Enabled: true},
 	} {
 		if err := db.SaveProvider(provider); err != nil {
 			t.Fatal(err)
@@ -637,12 +670,16 @@ func TestSettingsSearchFollowsTheChosenProvider(t *testing.T) {
 	if signIn() {
 		t.Fatal("a sign-in row is still found after choosing a provider without one")
 	}
-	// Only Codex signs in with a device code.
+	// Codex and Kiro sign in with a device code.
 	state.clearSettingsSearch()
 	typeInto(state, hitSettingsSearch, ai.CLIAuthDevice)
 	state.ai.cfg.selected = "cli"
 	if !signIn() {
 		t.Fatal("the device-code words do not find Codex's sign-in row")
+	}
+	state.ai.cfg.selected = "kiro"
+	if !signIn() {
+		t.Fatal("the device-code words do not find Kiro's sign-in row")
 	}
 	state.ai.cfg.selected = "claude"
 	if signIn() {
@@ -1763,46 +1800,187 @@ func TestSettingsSearchListsAPageInItsOrder(t *testing.T) {
 		state.setLanguage(language)
 		state.localShellMenu.loaded = true
 		state.Click(hitSettings)
-		painted := map[settingsCategory]map[settingsTab][]string{}
+		painted := map[settingsCategory]map[settingsTab]map[int][]string{}
 		for category := settingsCategory(0); category < settingsCategoryCount; category++ {
 			state.selectSettingsCategory(category)
 			tabs := settingsTabsOf(category)
 			if len(tabs) == 0 {
 				tabs = []settingsTab{settingsTabNone}
 			}
-			painted[category] = map[settingsTab][]string{}
+			painted[category] = map[settingsTab]map[int][]string{}
 			for _, tab := range tabs {
 				if tab != settingsTabNone {
 					state.selectSettingsTab(tab)
 				}
-				var order []string
-				state.settings.anchors, state.settings.anchorOrder = map[string]bool{}, &order
-				var canvas gfx.Canvas
-				state.Paint(&canvas, gfx.Size{Width: 1400, Height: 20000})
-				state.settings.anchors, state.settings.anchorOrder = nil, nil
-				painted[category][tab] = order
+				routeTabs := []int{routeSettingsFailover}
+				if tab == settingsTabAIRoutes {
+					routeTabs = []int{routeSettingsFailover, routeSettingsSchedule, routeSettingsGeneral, routeSettingsHistory}
+				}
+				savedRouteTab := state.ai.routes.editor.tab
+				painted[category][tab] = map[int][]string{}
+				for _, routeTab := range routeTabs {
+					if tab == settingsTabAIRoutes {
+						state.ai.routes.editor.tab = routeTab
+					}
+					var order []string
+					state.settings.anchors, state.settings.anchorOrder = map[string]bool{}, &order
+					var canvas gfx.Canvas
+					state.Paint(&canvas, gfx.Size{Width: 1400, Height: 20000})
+					state.settings.anchors, state.settings.anchorOrder = nil, nil
+					painted[category][tab][routeTab] = order
+				}
+				if tab == settingsTabAIRoutes {
+					state.ai.routes.editor.tab = savedRouteTab
+				}
 			}
 		}
 		// Each entry's place on its page must not come before the one listed
 		// ahead of it on the same page.
-		last := map[settingsCategory]map[settingsTab]int{}
+		last := map[settingsCategory]map[settingsTab]map[int]int{}
 		state.eachSettingsEntry(func(entry settingsEntry) {
-			order := painted[entry.category][entry.tab]
+			routeTab := 0
+			if entry.tab == settingsTabAIRoutes {
+				routeTab = entry.routeTab
+			}
+			order := painted[entry.category][entry.tab][routeTab]
 			at := slices.Index(order, entry.anchor)
 			if at < 0 {
 				return // the coverage test reports an entry with no row
 			}
 			if last[entry.category] == nil {
-				last[entry.category] = map[settingsTab]int{}
+				last[entry.category] = map[settingsTab]map[int]int{}
 			}
-			before, seen := last[entry.category][entry.tab]
+			if last[entry.category][entry.tab] == nil {
+				last[entry.category][entry.tab] = map[int]int{}
+			}
+			before, seen := last[entry.category][entry.tab][routeTab]
 			if seen && at < before {
 				t.Errorf("%v: %s › %q is listed after %q, which the page paints below it",
 					language, state.settingsCategoryName(entry.category), entry.anchor, order[before])
 			}
 			if !seen || at > before {
-				last[entry.category][entry.tab] = at
+				last[entry.category][entry.tab][routeTab] = at
 			}
 		})
+	}
+}
+
+func TestSettingsSearchFindsAIRoutingRowsOnInnerTabs(t *testing.T) {
+	for _, language := range []i18n.Language{i18n.Chinese, i18n.English, i18n.TraditionalChinese} {
+		t.Run(fmt.Sprint(language), func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			state.setLanguage(language)
+			state.localShellMenu.loaded = true
+			if _, err := state.aiStore(); err != nil {
+				t.Fatal(err)
+			}
+			state.Click(hitSettings)
+			size := gfx.Size{Width: 1200, Height: 620}
+			source := state.noteText("Source models", "生效范围")
+			schedule := state.noteText("Schedule", "时段路由")
+			cases := []struct {
+				query    string
+				anchor   string
+				routeTab int
+			}{
+				{state.noteText("Time windows", "时段优先级"), state.noteText("Time windows", "时段优先级"), routeSettingsSchedule},
+				{state.noteText("Retention (days)", "保留天数"), state.noteText("Retention (days)", "保留天数"), routeSettingsGeneral},
+				{state.noteText("This conversation", "仅当前会话"), state.noteText("This conversation", "仅当前会话"), routeSettingsHistory},
+				{source, source, routeSettingsFailover},
+				{source + " · " + schedule, source, routeSettingsSchedule},
+			}
+			for _, c := range cases {
+				opened := settingsSearchEnter(t, state, c.query, size)
+				if opened != c.anchor {
+					t.Fatalf("%q: Enter opened %q, want %q", c.query, opened, c.anchor)
+				}
+				if state.settingsCategory != settingsAssistant || state.settingsSubTab() != settingsTabAIRoutes || state.ai.routes.editor.tab != c.routeTab {
+					t.Fatalf("%q: landed on category %d tab %v route tab %d, want route tab %d", c.query, state.settingsCategory, state.settingsSubTab(), state.ai.routes.editor.tab, c.routeTab)
+				}
+				page := &state.settings.declared
+				if !page.located {
+					t.Fatalf("%q: row %q is not ringed", c.query, c.anchor)
+				}
+				row, view := page.locateBox.Rect(), page.scroll.Rect()
+				if row.Y < view.Y-0.5 || row.Y >= view.Y+view.Height {
+					t.Fatalf("%q: row %q at %v is outside the page %v", c.query, c.anchor, row, view)
+				}
+			}
+		})
+	}
+}
+
+func TestSettingsSearchPreviewsAIRoutingRowsOnInnerTabs(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	state.localShellMenu.loaded = true
+	if _, err := state.aiStore(); err != nil {
+		t.Fatal(err)
+	}
+	state.Click(hitSettings)
+	size := gfx.Size{Width: 1200, Height: 620}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	typeInto(state, hitSettingsSearch, "Source models")
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	found := -1
+	for index := range state.settings.count {
+		entry := state.settings.results[index]
+		if entry.anchor == "Source models" && entry.routeTab == routeSettingsSchedule {
+			found = index
+		}
+	}
+	if found < 0 {
+		t.Fatal("no Source models result opens the Schedule inner tab")
+	}
+	state.previewSettingsResult(found)
+	for range 3 {
+		canvas.Reset()
+		state.Paint(&canvas, size)
+	}
+	if state.ai.routes.editor.tab != routeSettingsSchedule {
+		t.Fatalf("preview left route tab %d, want Schedule", state.ai.routes.editor.tab)
+	}
+	if state.settings.locate != "Source models" || !state.settings.declared.located {
+		t.Fatalf("preview did not ring Source models on Schedule (locate %q, located %t)", state.settings.locate, state.settings.declared.located)
+	}
+}
+
+// TestSettingsSearchFindsAIRoutingRowsAfterTheStoreLoads searches on a restored
+// settings page before the assistant's store was opened: the routing rows
+// arrive once the store and the routing settings it holds are read in.
+func TestSettingsSearchFindsAIRoutingRowsAfterTheStoreLoads(t *testing.T) {
+	options := testOptions(t)
+	options.AIStorePath = filepath.Join(t.TempDir(), "ai.db")
+	options.Invalidate = func() {}
+	state := newTestState(t, options)
+	state.setLanguage(i18n.English)
+	state.localShellMenu.loaded = true
+	state.activeSection, state.settingsTab = sectionSettings, true
+	state.settingsCategory = settingsShortcuts
+	size := gfx.Size{Width: 1200, Height: 700}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+	typeInto(state, hitSettingsSearch, "Time windows")
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	found := func() bool {
+		for index := range state.settings.count {
+			entry := state.settings.results[index]
+			if entry.category == settingsAssistant && entry.label == "Time windows" && entry.routeTab == routeSettingsSchedule {
+				return true
+			}
+		}
+		return false
+	}
+	if found() {
+		t.Fatal("routing rows were found before the assistant's store loaded")
+	}
+	state.Wake()
+	canvas.Reset()
+	state.Paint(&canvas, size)
+	if !found() {
+		t.Fatal("searching on a restored page did not find the routing rows once the store loaded")
 	}
 }

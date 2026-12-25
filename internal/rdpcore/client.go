@@ -372,6 +372,19 @@ type Client struct {
 	// outputSuppressed says the server was told to stop sending picture
 	// updates because nobody is looking at the desktop.
 	outputSuppressed atomic.Bool
+	// outputWanted is the owner's latest request; it is applied once the
+	// connection is active and not reactivating.
+	outputWanted atomic.Bool
+	outputSyncMu sync.Mutex
+
+	// The server's Demand Active General Capability Set declares whether it
+	// accepts Refresh Rect and Suppress Output PDUs (MS-RDPBCGR 2.2.7.1.1).
+	// Both default to supported until a Demand Active says otherwise.
+	refreshRectUnsupported    atomic.Bool
+	suppressOutputUnsupported atomic.Bool
+	// reactivating is set from Deactivate All until the new activation's
+	// capabilities and finalization complete (MS-RDPBCGR 1.3.1.3).
+	reactivating atomic.Bool
 
 	// Control
 	done            chan struct{}
@@ -2692,6 +2705,8 @@ func (c *Client) handleCapabilitiesExchange() error {
 	// Parse server capabilities and build a bitfield for conditional cap echo.
 	c.serverCaps = 0
 	c.serverInputFlags.Store(0)
+	c.refreshRectUnsupported.Store(false)
+	c.suppressOutputUnsupported.Store(false)
 	if serverCaps, err := caps.DecodeCapabilitySets(c.logPdu, da.CapabilitySets, da.NumberCapabilities); err == nil {
 		for _, sc := range serverCaps {
 			if sc.Type < 32 {
@@ -2699,6 +2714,13 @@ func (c *Client) handleCapabilitiesExchange() error {
 			}
 			c.logPdu.LogAttrs(context.Background(), slog.LevelDebug, "server capability", util.Hex4("type", sc.Type), slog.Int("payloadLen", len(sc.Payload)))
 			switch sc.Type {
+			case caps.TypeGeneral:
+				if len(sc.Payload) >= 20 {
+					c.refreshRectUnsupported.Store(sc.Payload[18] == 0)
+					c.suppressOutputUnsupported.Store(sc.Payload[19] == 0)
+					c.logPdu.LogAttrs(context.Background(), slog.LevelDebug, "server refresh/suppress support",
+						slog.Bool("refreshRect", sc.Payload[18] != 0), slog.Bool("suppressOutput", sc.Payload[19] != 0))
+				}
 			case caps.TypeInput:
 				if len(sc.Payload) >= 2 {
 					c.serverInputFlags.Store(uint32(binary.LittleEndian.Uint16(sc.Payload)))
@@ -3301,6 +3323,9 @@ func (c *Client) resetForReconnect() {
 	c.shareID.Store(0)
 	c.serverCaps = 0
 	c.serverInputFlags.Store(0)
+	c.refreshRectUnsupported.Store(false)
+	c.suppressOutputUnsupported.Store(false)
+	c.reactivating.Store(false)
 
 	c.fragBuf = c.fragBuf[:0]
 	c.fragCode = 0
@@ -3771,6 +3796,13 @@ func (c *Client) closeTransport() {
 // (MS-RDPBCGR 1.3.1.3 Deactivation-Reactivation Sequence).
 func (c *Client) handleReactivation() {
 	c.log.LogAttrs(context.Background(), slog.LevelInfo, "reactivation: waiting for new Demand Active")
+	c.reactivating.Store(true)
+	defer func() {
+		c.reactivating.Store(false)
+		if err := c.applyOutputSuppression(); err != nil {
+			c.log.LogAttrs(context.Background(), slog.LevelWarn, "reactivation: applying deferred output suppression failed", slog.Any("err", err))
+		}
+	}()
 
 	// Reset order state and resize framebuffer BEFORE capabilities exchange.
 	// During finalization, readDecryptedPDU dispatches fast-path order updates
@@ -6325,6 +6357,17 @@ func (c *Client) OnClipboardUpdate(fn func(hasText, hasImage, hasFiles bool)) {
 	c.cbMu.Unlock()
 }
 
+// RemoteClipboardFormats reports the formats in the server's last clipboard
+// format list: text, a picture, and files. It reports none before the server
+// announces a clipboard.
+func (c *Client) RemoteClipboardFormats() (hasText, hasImage, hasFiles bool) {
+	handler := c.clipHandler
+	if handler == nil {
+		return false, false, false
+	}
+	return handler.RemoteClipboardFormats()
+}
+
 // OnClipboardText sets the callback invoked when clipboard text data arrives
 // from the server (in response to RequestClipboard).
 func (c *Client) OnClipboardText(fn func(text string)) {
@@ -6440,6 +6483,23 @@ func (c *Client) SetClipboardFiles(paths []string) (ClipboardFileOffer, error) {
 		return ClipboardFileOffer{}, ErrNotConnected
 	}
 	return handler.SetLocalFiles(paths)
+}
+
+// ClipboardFileSource is one file or folder to offer when its contents are
+// not a path on this computer (see SetClipboardFileSources).
+type ClipboardFileSource = cliprdr.LocalFile
+
+// SetClipboardFileSources makes files whose contents Open supplies what this
+// side's clipboard holds, and tells the server, which pastes them when its
+// user does and reads each one through its Open then. Open is not called
+// before the server asks for the file. It fails when the server did not
+// negotiate file transfer.
+func (c *Client) SetClipboardFileSources(files []ClipboardFileSource) (ClipboardFileOffer, error) {
+	handler := c.clipHandler
+	if handler == nil {
+		return ClipboardFileOffer{}, ErrNotConnected
+	}
+	return handler.SetLocalFileSources(files)
 }
 
 // ClipboardFilesInForce reports whether the server negotiated file transfer.
@@ -6772,6 +6832,14 @@ func (c *Client) RefreshRect(x, y, width, height int) error {
 	if c.State() != StateConnected {
 		return ErrNotConnected
 	}
+	// A Demand Active can say the server does not accept Refresh Rect PDUs.
+	// Nor may one be sent while the server is reactivating the session: after
+	// Deactivate All, Windows servers reset their graphics pipeline and fail
+	// it with 0x112F if a legacy Refresh Rect arrives before the new activation
+	// has finished; they repaint the desktop on their own.
+	if c.refreshRectUnsupported.Load() || c.reactivating.Load() {
+		return nil
+	}
 	// RefreshRect coordinates are inclusive: a w×h rect at (x,y) spans
 	// (x,y)..(x+w-1,y+h-1). A zero/negative size underflows x+width-1 to 0xFFFF,
 	// turning an "empty" request (e.g. the keepalive's RefreshRect(0,0,0,0)) into a
@@ -6986,7 +7054,31 @@ func (c *Client) SetOutputSuppressed(suppressed bool) error {
 	if c.State() != StateConnected {
 		return ErrNotConnected
 	}
-	if suppressed {
+	c.outputWanted.Store(suppressed)
+	return c.applyOutputSuppression()
+}
+
+// applyOutputSuppression tells the server whenever the requested suppression
+// differs from what it was last told. A reactivating session waits until the
+// new activation completes, and a server that does not accept Suppress Output
+// PDUs (Demand Active General Capability Set) is never sent one.
+func (c *Client) applyOutputSuppression() error {
+	c.outputSyncMu.Lock()
+	defer c.outputSyncMu.Unlock()
+	if c.State() != StateConnected || c.reactivating.Load() {
+		return nil
+	}
+	wanted := c.outputWanted.Load()
+	if wanted == c.outputSuppressed.Load() {
+		return nil
+	}
+	if c.suppressOutputUnsupported.Load() {
+		if !wanted {
+			c.outputSuppressed.Store(false)
+		}
+		return nil
+	}
+	if wanted {
 		if err := c.sendDataPDU(pdu.PDUType2SuppressOutput, pdu.EncodeSuppressOutput(false, 0, 0, 0, 0)); err != nil {
 			return err
 		}
@@ -7001,10 +7093,7 @@ func (c *Client) SetOutputSuppressed(suppressed bool) error {
 		return err
 	}
 	c.outputSuppressed.Store(false)
-	if err := c.RefreshRect(0, 0, w, h); err != nil {
-		return err
-	}
-	return nil
+	return c.RefreshRect(0, 0, w, h)
 }
 
 type ClipboardOfferStatus = cliprdr.OfferStatus

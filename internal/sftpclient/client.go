@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -256,14 +257,22 @@ func Open(client *ssh.Client) (Remote, error) {
 	return OpenWithin(context.Background(), client)
 }
 
+// subsystemStallTimeout bounds how long one step of starting a subsystem waits
+// for the server: the session channel open, the subsystem request reply and the
+// SFTP version packet. Each answered step gives the next its own bound, so a
+// slow link is not cut off by the sum of its round trips while a server that
+// accepts a session and then never answers is still given up on.
+const subsystemStallTimeout = 3 * time.Second
+
 // OpenWithin starts one SFTP subsystem over an authenticated SSH connection,
-// bounded by ctx. Requesting the subsystem and reading the server's version each
-// wait for the server without a deadline of their own, so a server that accepts
-// the session channel and then never answers would keep the caller forever.
-// When ctx ends before the subsystem is ready, the session is closed and the
-// open fails, so a caller that only compares endpoints can give up instead of
-// blocking. The context stops applying once the subsystem is up: the session
-// then belongs to the remote until it is closed.
+// bounded by ctx. Each step of the open is also bounded by silence: a server
+// that accepts the session channel and then never answers is given up on
+// (subsystemStallTimeout) instead of keeping the caller forever, while a slow
+// link that keeps answering gets a fresh bound at every step. When ctx ends
+// before the subsystem is ready, the session is closed and the open fails, so a
+// caller that only compares endpoints can give up instead of blocking. The
+// context stops applying once the subsystem is up: the session then belongs to
+// the remote until it is closed.
 func OpenWithin(ctx context.Context, client *ssh.Client) (Remote, error) {
 	if client == nil {
 		return nil, fmt.Errorf("sftp: SSH client is not connected")
@@ -323,8 +332,35 @@ func openContext(ctx context.Context, client *ssh.Client) (Remote, error) {
 }
 
 func openChannel(ctx context.Context, client *ssh.Client, bindLifetime bool) (Remote, error) {
-	channel, requests, err := client.OpenChannelContext(ctx, "session", nil)
+	return openChannelStalled(ctx, client, bindLifetime, subsystemStallTimeout)
+}
+
+func openChannelStalled(ctx context.Context, client *ssh.Client, bindLifetime bool, stall time.Duration) (Remote, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if stall <= 0 {
+		stall = subsystemStallTimeout
+	}
+	openCtx, openCancel := context.WithTimeout(ctx, stall)
+	channel, requests, err := client.OpenChannelContext(openCtx, "session", nil)
+	openErr := openCtx.Err()
+	openCancel()
+	if err == nil && openErr != nil {
+		// The confirmation arrived at the stall edge; release the channel
+		// rather than continue on one the caller was told timed out.
+		channel.Abort()
+		if parentErr := ctx.Err(); parentErr != nil {
+			openErr = parentErr
+		}
+		return openedRemote(ctx, nil, nil, openErr)
+	}
 	if err != nil {
+		if parentErr := ctx.Err(); parentErr != nil {
+			err = parentErr
+		} else if openErr != nil {
+			err = openErr
+		}
 		return openedRemote(ctx, nil, nil, err)
 	}
 	stop := context.AfterFunc(ctx, channel.Abort)
@@ -351,38 +387,69 @@ func openChannel(ctx context.Context, client *ssh.Client, bindLifetime bool) (Re
 	}()
 	go io.Copy(io.Discard, channel.Stderr())
 
-	if err := ctx.Err(); err != nil {
+	if canceled := ctx.Err(); canceled != nil {
 		_ = stream.Close()
-		return openedRemote(ctx, nil, nil, err)
+		return openedRemote(ctx, nil, nil, canceled)
 	}
+	reqCtx, reqCancel := context.WithTimeout(ctx, stall)
+	stopReq := context.AfterFunc(reqCtx, channel.Abort)
 	ok, err := channel.SendRequest("subsystem", true, ssh.Marshal(struct{ Name string }{"sftp"}))
+	reqStopped := stopReq()
+	reqErr := reqCtx.Err()
+	reqCancel()
+	if phaseErr := phaseError(ctx, reqErr); phaseErr != nil {
+		err = phaseErr
+	} else if !reqStopped && err == nil {
+		err = context.DeadlineExceeded
+	}
 	if err == nil && !ok {
 		err = errors.New("SSH server refused SFTP")
 	}
 	var opened *sftp.Client
 	if err == nil {
+		verCtx, verCancel := context.WithTimeout(ctx, stall)
+		stopVer := context.AfterFunc(verCtx, channel.Abort)
 		opened, err = sftp.NewClientPipe(stream, stream)
-	}
-	if canceled := ctx.Err(); canceled != nil {
-		_ = stream.Close()
-		if opened != nil {
-			_ = opened.Close()
+		verStopped := stopVer()
+		verErr := verCtx.Err()
+		verCancel()
+		if phaseErr := phaseError(ctx, verErr); phaseErr != nil {
+			err = phaseErr
+		} else if !verStopped && err == nil {
+			err = context.DeadlineExceeded
 		}
-		return openedRemote(ctx, nil, nil, canceled)
 	}
 	if err != nil {
 		_ = stream.Close()
-	} else if !bindLifetime && !stop() {
-		// The deadline fired between the ctx.Err check above and disarming
-		// AfterFunc, so channel.Abort has started or completed. Report ctx.Err
-		// instead of returning a dead channel.
+		if opened != nil {
+			_ = opened.Close()
+		}
+		return openedRemote(ctx, nil, nil, err)
+	}
+	if !bindLifetime && !stop() {
+		// The caller's context ended between the last check and disarming
+		// AfterFunc, so channel.Abort has started or completed. Report the
+		// context result instead of returning a dead channel.
 		_ = stream.Close()
 		if opened != nil {
 			_ = opened.Close()
 		}
-		return openedRemote(ctx, nil, nil, ctx.Err())
+		canceled := ctx.Err()
+		if canceled == nil {
+			canceled = context.Canceled
+		}
+		return openedRemote(ctx, nil, nil, canceled)
 	}
-	return openedRemote(ctx, opened, nil, err)
+	return openedRemote(ctx, opened, nil, nil)
+}
+
+// phaseError reports why a wait ended, preferring the caller's context so a
+// canceled open reports cancellation rather than an inner stall deadline.
+func phaseError(parent context.Context, phaseErr error) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+	return phaseErr
 }
 
 func openedRemote(ctx context.Context, opened *sftp.Client, session *ssh.Session, err error) (Remote, error) {

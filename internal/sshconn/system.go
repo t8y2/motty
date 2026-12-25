@@ -93,7 +93,7 @@ func remoteSystemProbe() string {
 		`for marker in` + markers.String() + `; do if [ -e "$marker" ]; then printf 'marker=%s\n' "$marker"; fi; done`
 }
 
-// standardImplementation reports whether the server's identification string
+// StandardImplementation reports whether the server's identification string
 // names an SSH implementation whose optional protocol behavior is safe to use
 // beside an interactive shell. Only these receive the system and shell
 // integration probes, which open a second session, and the locale environment
@@ -102,7 +102,9 @@ func remoteSystemProbe() string {
 // Tailscale SSH and OrbStack are full servers of their own, not menu gateways:
 // each names itself on the banner line and answers command channels like the
 // servers above. OrbStack's built-in SSH server serves all its Linux machines.
-func standardImplementation(banner string) bool {
+// The workbench also uses it to tell a host shell from a gateway menu whose
+// prompt only looks familiar.
+func StandardImplementation(banner string) bool {
 	banner = strings.ToLower(banner)
 	return strings.Contains(banner, "openssh") ||
 		strings.Contains(banner, "dropbear") ||
@@ -208,7 +210,7 @@ func singleChannelBanner(banner string) bool {
 }
 
 func ptyShellImplementation(banner string) bool {
-	return standardImplementation(banner) || bannerHasSoftware(banner, ptyShellSoftware[:])
+	return StandardImplementation(banner) || bannerHasSoftware(banner, ptyShellSoftware[:])
 }
 
 // InteractiveOnlyBanner reports whether the server's identification string

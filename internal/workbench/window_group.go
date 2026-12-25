@@ -30,6 +30,9 @@ type Group struct {
 	// system clipboard cannot name a server path, so the process keeps them.
 	remoteClip    sftpClipboard
 	clipboardHold desktopClipboardHold
+	// desktopPromise is the remote desktop file promise on the system
+	// clipboard, shared so another window's desktop can paste it.
+	desktopPromise desktopPromisedClipboard
 	// primaryOwner is the terminal that last claimed the process-wide selection.
 	primaryOwner terminalPrimaryOwner
 	// reportProgress is what the desktop is told about the work the windows are
@@ -41,6 +44,9 @@ type Group struct {
 	// x11Remote is the built-in X11 server's TCP listener, which belongs to the
 	// process rather than to one window: every window of the group shares it.
 	x11Remote *x11RemoteManager
+	// autoStartForwardsClaimed is set by the first window that loads the saved
+	// forwards, so later windows do not start the same listeners again.
+	autoStartForwardsClaimed bool
 }
 
 // NewGroup returns an empty group.
@@ -48,6 +54,18 @@ func NewGroup() *Group {
 	group := &Group{}
 	group.x11Remote = newX11RemoteManager(group, nil)
 	return group
+}
+
+// claimAutoStartForwards reports whether the calling window is the first in
+// this process to start the saved auto-start forwards.
+func (group *Group) claimAutoStartForwards() bool {
+	group.mu.Lock()
+	defer group.mu.Unlock()
+	if group.autoStartForwardsClaimed {
+		return false
+	}
+	group.autoStartForwardsClaimed = true
+	return true
 }
 
 // empty reports whether no window of the group is open.
@@ -381,9 +399,15 @@ func (state *State) detachWorkspace(id layoutcore.WorkspaceID) (*tabPayload, boo
 	if !ok {
 		return nil, false
 	}
-	// A transfer in progress owns that terminal's stream and cannot follow the tab.
 	for _, pane := range dto.Panes {
 		session, ok := state.sessionByIDPointer(uint32(pane.SessionID))
+		// The HTTP caller is still waiting for a handle in this window.
+		// Moving the tab would renumber the session before delivery.
+		if ok && session.mcpDuplicate != nil {
+			state.status = state.messages.Tools.TabMoveOpening
+			return nil, false
+		}
+		// A transfer in progress owns the stream and cannot follow the tab.
 		if ok && session.transferBusy() {
 			state.status = state.messages.Tools.TabMoveBusy
 			return nil, false
