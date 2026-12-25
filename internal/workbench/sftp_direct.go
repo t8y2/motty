@@ -139,6 +139,9 @@ func (state *State) queueDirectCopies(dest *sftpView, source remoteCopySource, s
 		if entry.LinkBroken || !safeSFTPName(entry.Name) {
 			return false // let the streamed path report the broken item itself
 		}
+		if entry.IsLink() && state.sftpSymlinkMode != sftpclient.SymlinkPreserve {
+			return false // direct copy always preserves symlinks; relay honors Follow/Skip
+		}
 		sources = append(sources, path.Join(sourceDir, entry.Name))
 		if entry.IsDir() {
 			recursive = true
@@ -151,14 +154,15 @@ func (state *State) queueDirectCopies(dest *sftpView, source remoteCopySource, s
 		sourceRoot = sourceDir
 	}
 	plan := directCopyPlan{
-		runner:     runner,
-		sourceDir:  sourceDir,
-		sources:    sources,
-		recursive:  recursive,
-		knownBytes: knownBytes,
-		target:     target,
-		port:       port,
-		records:    records,
+		runner:      runner,
+		sourceDir:   sourceDir,
+		sources:     sources,
+		recursive:   recursive,
+		knownBytes:  knownBytes,
+		target:      target,
+		port:        port,
+		records:     records,
+		symlinkMode: state.sftpSymlinkMode,
 	}
 	id, ok := dest.worker.QueueDirectCopy(sftpclient.DirectCopyRequest{
 		SourceRoot: sourceRoot, Sources: sources, Destination: targetDir, Recursive: recursive,
@@ -255,6 +259,9 @@ func (state *State) queueSameServerCopies(dest *sftpView, source remoteCopySourc
 		if entry.LinkBroken || !safeSFTPName(entry.Name) {
 			return false // let the streamed path report the broken item itself
 		}
+		if entry.IsLink() && state.sftpSymlinkMode != sftpclient.SymlinkPreserve {
+			return false // direct copy always preserves symlinks; relay honors Follow/Skip
+		}
 		srcPath := path.Join(sourceDir, entry.Name)
 		cleanSrc := path.Clean(srcPath)
 		if entry.IsDir() && (cleanTarget == cleanSrc || strings.HasPrefix(cleanTarget, cleanSrc+"/")) {
@@ -272,10 +279,11 @@ func (state *State) queueSameServerCopies(dest *sftpView, source remoteCopySourc
 		sourceRoot = sourceDir
 	}
 	plan := sameServerCopyPlan{
-		exec:       conn.Exec,
-		sources:    sources,
-		recursive:  recursive,
-		knownBytes: knownBytes,
+		exec:        conn.Exec,
+		sources:     sources,
+		recursive:   recursive,
+		knownBytes:  knownBytes,
+		symlinkMode: state.sftpSymlinkMode,
 	}
 	id, ok := dest.worker.QueueDirectCopy(sftpclient.DirectCopyRequest{
 		SourceRoot: sourceRoot, Sources: sources, Destination: targetDir, Recursive: recursive,
@@ -309,17 +317,18 @@ func (state *State) queueSameServerCopies(dest *sftpView, source remoteCopySourc
 }
 
 type sameServerCopyPlan struct {
-	exec       func(context.Context, string, int) (sshconn.ExecResult, error)
-	sources    []string
-	recursive  bool
-	knownBytes int64
+	exec        func(context.Context, string, int) (sshconn.ExecResult, error)
+	sources     []string
+	recursive   bool
+	knownBytes  int64
+	symlinkMode sftpclient.SymlinkMode
 }
 
 func (plan sameServerCopyPlan) run(ctx context.Context, targetDir string, report func(sftpclient.DirectProgress)) error {
 	if !path.IsAbs(targetDir) {
 		return fmt.Errorf("%w: the destination path is not absolute", sftpclient.ErrDirectUnsupported)
 	}
-	script := buildSameServerCopyScript(targetDir, plan.sources)
+	script := buildSameServerCopyScriptWithMode(targetDir, plan.sources, plan.symlinkMode)
 	result, err := plan.exec(ctx, "sh -c "+shellQuote(script), 4096)
 	stdout := string(result.Stdout)
 	started := strings.Contains(stdout, "motty-direct-tar-started")
@@ -380,6 +389,10 @@ func (plan sameServerCopyPlan) run(ctx context.Context, targetDir string, report
 // rolls back only the entries this run created if a later item fails, so a
 // concurrent writer's data is never deleted by cleanup.
 func buildSameServerCopyScript(targetDir string, sources []string) string {
+	return buildSameServerCopyScriptWithMode(targetDir, sources, sftpclient.SymlinkPreserve)
+}
+
+func buildSameServerCopyScriptWithMode(targetDir string, sources []string, mode sftpclient.SymlinkMode) string {
 	names := make([]string, len(sources))
 	for i, src := range sources {
 		names[i] = path.Base(src)
@@ -401,6 +414,12 @@ func buildSameServerCopyScript(targetDir string, sources []string) string {
 	}
 	b.WriteString("\n")
 	b.WriteString(`for src in "$@"; do if [ ! -e "$src" ] && [ ! -L "$src" ]; then echo motty-direct-missing; exit 1; fi; name=${src##*/}; if [ -e "./$name" ] || [ -L "./$name" ]; then echo motty-direct-exists; exit 1; fi; done` + "\n")
+	if mode != sftpclient.SymlinkPreserve {
+		// cp -pPR always preserves symbolic links; if the source tree holds any
+		// link under Follow or Skip, yield before writing so the streamed copy
+		// applies the configured symlink mode identically to SFTP.
+		b.WriteString(`if find "$@" -type l 2>/dev/null | head -n 1 | grep -q .; then echo motty-direct-no-tool; exit 1; fi` + "\n")
+	}
 	b.WriteString("stage=$(mktemp -d ./.motty-direct-stage.XXXXXX) || exit 1\n")
 	for i, src := range sources {
 		b.WriteString("cp -pPR -- ")
@@ -462,14 +481,15 @@ func (state *State) dropTransferEntry(view *sftpView, id uint64) {
 
 // directCopyPlan is everything one queued server-run copy needs.
 type directCopyPlan struct {
-	runner     directCopyRunner
-	sourceDir  string
-	sources    []string
-	recursive  bool
-	knownBytes int64
-	target     string
-	port       int
-	records    string
+	runner      directCopyRunner
+	sourceDir   string
+	sources     []string
+	recursive   bool
+	knownBytes  int64
+	target      string
+	port        int
+	records     string
+	symlinkMode sftpclient.SymlinkMode
 }
 
 // directSourceCaps records which direct-copy tools are available on the source
@@ -612,6 +632,18 @@ func (plan directCopyPlan) buildScript(targetDir, knownHosts string, caps direct
 	script.WriteString("trap 'rm -f \"$motty_known_hosts\" \"$motty_status\" \"$motty_stage_file\"; exit 143' INT TERM HUP\n")
 	script.WriteString("export LC_ALL=C\n")
 	script.WriteString("motty_dest_caps=$(" + conflictProbe + `) || { rc=$?; if [ "$rc" -eq 1 ]; then echo motty-direct-exists; fi; exit "$rc"; }` + "\n")
+	if plan.symlinkMode != sftpclient.SymlinkPreserve && len(plan.sources) > 0 {
+		// rsync -a and tar -cf - always preserve symbolic links; yield before
+		// transferring if any link is present so the streamed copy applies Follow/Skip.
+		var findCmd strings.Builder
+		findCmd.WriteString("if find")
+		for _, source := range plan.sources {
+			findCmd.WriteString(" ")
+			findCmd.WriteString(shellQuote(source))
+		}
+		findCmd.WriteString(" -type l 2>/dev/null | head -n 1 | grep -q .; then echo motty-direct-no-tool; exit 1; fi\n")
+		script.WriteString(findCmd.String())
+	}
 
 	if caps.rsync {
 		var rsyncCmd strings.Builder

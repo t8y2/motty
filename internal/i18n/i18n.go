@@ -1729,6 +1729,10 @@ type Messages struct {
 	SFTPErrMoveInside           string
 	SFTPErrCopyInside           string
 	SFTPErrCopySymlink          string
+	SFTPErrSymlinkPrivilege     string
+	SFTPSymlinkSkippedBroken    string
+	SFTPSymlinkSkippedLoop      string
+	SFTPErrSymlinkLoop          string
 	SFTPErrCopySpecialFile      string
 	SFTPCopyingCountFmt         string
 	SFTPMovingFmt               string

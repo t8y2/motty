@@ -25,7 +25,12 @@ type TransferFiles struct {
 func localTransferPaths(plan []localPlanItem, count int) []string {
 	paths := make([]string, 0, count)
 	for _, item := range plan {
-		if !item.directory && item.link == "" {
+		if !item.directory && item.link == "" && !item.skipped {
+			paths = append(paths, item.relative)
+		}
+	}
+	for _, item := range plan {
+		if item.skipped {
 			paths = append(paths, item.relative)
 		}
 	}
@@ -91,6 +96,23 @@ func (files *TransferFiles) appendRunning(path string) int {
 	return index
 }
 
+// appendFailed records a failed entry (for example a symbolic link that could
+// not be created locally in Preserve mode) in the transfer detail table.
+func (files *TransferFiles) appendFailed(path, errText string) int {
+	files.mu.Lock()
+	defer files.mu.Unlock()
+	index := len(files.paths)
+	files.paths = append(files.paths, path)
+	files.states = append(files.states, TransferFailed)
+	if errText != "" {
+		if files.errors == nil {
+			files.errors = make(map[int]string)
+		}
+		files.errors[index] = errText
+	}
+	return index
+}
+
 func (files *TransferFiles) start(index int) {
 	files.mu.Lock()
 	files.states[index] = TransferRunning
@@ -99,8 +121,18 @@ func (files *TransferFiles) start(index int) {
 }
 
 func (files *TransferFiles) skip(index int) {
+	files.skipWithReason(index, "")
+}
+
+func (files *TransferFiles) skipWithReason(index int, reason string) {
 	files.mu.Lock()
 	files.states[index] = TransferSkipped
+	if reason != "" {
+		if files.errors == nil {
+			files.errors = make(map[int]string)
+		}
+		files.errors[index] = reason
+	}
 	files.mu.Unlock()
 }
 

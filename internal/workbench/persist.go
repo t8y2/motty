@@ -234,6 +234,7 @@ type savedState struct {
 	CopyCredentialConfirm        string       `json:"copy_credential_confirm,omitempty"`
 	SFTPParallel                 int          `json:"sftp_parallel,omitempty"`
 	SFTPKeepTimes                string       `json:"sftp_keep_times,omitempty"`
+	SFTPSymlinks                 string       `json:"sftp_symlinks,omitempty"`
 	SFTPCompressFolders          bool         `json:"sftp_compress_folders,omitempty"`
 	SFTPFollow                   string       `json:"sftp_follow,omitempty"`
 	SFTPTerminalFollow           bool         `json:"sftp_terminal_follow,omitempty"`
@@ -936,6 +937,7 @@ func (state *State) snapshot() savedState {
 		CommandInlineSuggestOff:      state.history.inlineOff,
 		SFTPParallel:                 state.sftpParallel,
 		SFTPKeepTimes:                notifyString(state.sftpKeepTimesOff),
+		SFTPSymlinks:                 sftpSymlinkModePersist(state.sftpSymlinkMode),
 		SFTPCompressFolders:          state.sftpCompressFolders,
 		SFTPFollow:                   notifyString(state.sftpFollowOff),
 		SFTPTerminalFollow:           state.sftpTerminalFollow,

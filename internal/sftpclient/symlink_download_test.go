@@ -44,7 +44,7 @@ func TestScanRemoteTreeFollowsSymlinkToRegularFile(t *testing.T) {
 		lstatInfo: fakeInfo{name: "photo.jpg", mode: os.ModeSymlink | 0o777},
 		statInfo:  fakeInfo{name: "photo.jpg", mode: 0o644, size: 1234},
 	}
-	plan, total, err := scanRemoteTree(remote, "/data/images/photo.jpg", false, 1, nil)
+	plan, total, err := scanRemoteTree(remote, "/data/images/photo.jpg", false, SymlinkFollow, 1, nil)
 	if err != nil {
 		t.Fatalf("scanRemoteTree returned unexpected error: %v", err)
 	}
@@ -62,20 +62,20 @@ func TestScanRemoteTreeSymlinkEdgeCases(t *testing.T) {
 			lstatInfo: fakeInfo{name: "missing.jpg", mode: os.ModeSymlink | 0o777},
 			statErr:   os.ErrNotExist,
 		}
-		_, _, err := scanRemoteTree(remote, "/data/images/missing.jpg", false, 1, nil)
+		_, _, err := scanRemoteTree(remote, "/data/images/missing.jpg", false, SymlinkFollow, 1, nil)
 		if !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("err = %v, want os.ErrNotExist", err)
 		}
 	})
 
-	t.Run("symlink to directory is still rejected", func(t *testing.T) {
+	t.Run("symlink to directory requires recursive mode", func(t *testing.T) {
 		remote := &symlinkStatRemote{
 			lstatInfo: fakeInfo{name: "dir-link", mode: os.ModeSymlink | 0o777},
 			statInfo:  fakeInfo{name: "dir-link", mode: os.ModeDir | 0o755},
 		}
-		_, _, err := scanRemoteTree(remote, "/data/dir-link", true, 1, nil)
-		if !errors.Is(err, ErrSymbolicLink) {
-			t.Fatalf("err = %v, want ErrSymbolicLink", err)
+		_, _, err := scanRemoteTree(remote, "/data/dir-link", false, SymlinkFollow, 1, nil)
+		if err == nil || !strings.Contains(err.Error(), "recursive") {
+			t.Fatalf("err = %v, want recursive error", err)
 		}
 	})
 
@@ -84,7 +84,7 @@ func TestScanRemoteTreeSymlinkEdgeCases(t *testing.T) {
 			lstatInfo: fakeInfo{name: "still-link", mode: os.ModeSymlink | 0o777},
 			statInfo:  fakeInfo{name: "still-link", mode: os.ModeSymlink | 0o777},
 		}
-		_, _, err := scanRemoteTree(remote, "/data/still-link", false, 1, nil)
+		_, _, err := scanRemoteTree(remote, "/data/still-link", false, SymlinkFollow, 1, nil)
 		if !errors.Is(err, ErrSymbolicLink) {
 			t.Fatalf("err = %v, want ErrSymbolicLink", err)
 		}
@@ -139,6 +139,7 @@ func TestDownloadArchiveCommandDereference(t *testing.T) {
 func TestDownloadFollowsSymlinkToRegularFile(t *testing.T) {
 	requireSymlinkSupport(t)
 	worker, root := newProtocolWorker(t)
+	worker.SetSymlinkMode(SymlinkFollow)
 	defer worker.Close()
 
 	content := []byte("real-image-bytes")

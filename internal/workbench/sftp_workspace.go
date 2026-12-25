@@ -1795,16 +1795,13 @@ func (w *sftpWindow) transferBetweenTabsWith(src, dst *sftpPaneTab, entries []sf
 		queued := 0
 		var batch []uint64
 		for _, entry := range entries {
-			if entry.LinkBroken {
-				continue
-			}
 			name, err := dst.view.remoteFilename(entry.Name)
 			if err != nil {
 				w.notices.show(state.messages.SFTPWindow.Title, state.sftpNameEncodingError(dst.view, entry.Name), components.ToastError)
 				continue
 			}
 			local, remote := filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name)
-			recursive := entry.IsDir() && !entry.IsLink()
+			recursive := entry.IsDir() || (entry.IsLink() && !entry.LinkBroken && entry.LinkTarget == "")
 			entryRun, fallback := run, false
 			if entryRun == nil {
 				entryRun, fallback = state.automaticArchiveUpload(&dst.session, dst.view, recursive)
@@ -1833,7 +1830,7 @@ func (w *sftpWindow) transferBetweenTabsWith(src, dst *sftpPaneTab, entries []sf
 		requests := make([]sftpDownloadRequest, 0, len(entries))
 		for _, entry := range entries {
 			var rejection string
-			if entry.LinkBroken {
+			if entry.LinkBroken && state.sftpSymlinkMode == sftpclient.SymlinkFollow {
 				rejection = state.messages.Tools.LinkBroken
 			}
 			requests = append(requests, sftpDownloadRequest{

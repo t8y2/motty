@@ -416,6 +416,7 @@ func (state *State) openSFTP(session *Session) {
 			view.selected, view.lfolder.selected = -1, -1
 			view.openFiles = session.conn.OpenSFTP
 			view.worker = sftpclient.NewWorker(view.openFiles, state.notifyFor(session))
+			state.configureSFTPWorker(view)
 			session.files = view
 			adbStart := state.adbSFTPStart(session, saved[1].path)
 			if adbStart == "" {
@@ -431,6 +432,7 @@ func (state *State) openSFTP(session *Session) {
 			session.files.resetSharedFiles()
 			session.files.attachFilesTransport(session.files.fileConnection(session), session.host.Transfer)
 			session.files.worker = sftpclient.NewWorker(session.files.openFiles, state.notifyFor(session))
+			state.configureSFTPWorker(session.files)
 			if session.files.path != "" {
 				state.refreshSFTPDirectory(session.files, session.files.path)
 			}
@@ -2376,12 +2378,13 @@ func (state *State) startSFTPDownloads(view *sftpView, requests []sftpDownloadRe
 		var id uint64
 		var ok bool
 		if request.rejection == "" && request.view != nil && request.view.worker != nil {
+			recursive := request.entry.IsDir() || (request.entry.IsLink() && !request.entry.LinkBroken && request.entry.LinkTarget == "")
 			if request.archiveCommand != nil {
-				id, ok = request.view.worker.QueueCompressedDownload(source, request.localPath, request.entry.IsDir(), request.policy, request.target, request.archiveCommand)
+				id, ok = request.view.worker.QueueCompressedDownload(source, request.localPath, recursive, request.policy, request.target, request.archiveCommand)
 			} else if request.target != nil {
 				id, ok = request.view.worker.QueuePickedDownload(source, request.localPath, request.policy, request.target)
 			} else {
-				id, ok = request.view.worker.QueueDownload(source, request.localPath, request.entry.IsDir(), request.policy)
+				id, ok = request.view.worker.QueueDownload(source, request.localPath, recursive, request.policy)
 			}
 		}
 		if !ok {
@@ -2724,12 +2727,12 @@ func (state *State) queueStreamedCopies(dest *sftpView, source remoteCopySource,
 	sources := make([]string, 0, len(entries))
 	recursive := false
 	for _, entry := range entries {
-		if entry.LinkBroken || !safeSFTPName(entry.Name) {
+		if !safeSFTPName(entry.Name) {
 			rejected++
 			continue
 		}
 		sources = append(sources, path.Join(sourceDir, entry.Name))
-		recursive = recursive || entry.IsDir()
+		recursive = recursive || entry.IsDir() || (entry.IsLink() && !entry.LinkBroken && entry.LinkTarget == "")
 	}
 	if len(sources) == 0 {
 		return 0, rejected
@@ -4530,6 +4533,12 @@ func (state *State) formatSFTPError(err error) string {
 	}
 	if errors.Is(err, sftpclient.ErrDestinationExists) || errors.Is(err, os.ErrExist) {
 		return fmt.Sprintf(state.messages.SFTPErrorFmt, state.messages.SFTPErrDirectoryExists)
+	}
+	if errors.Is(err, sftpclient.ErrSymlinkPrivilege) {
+		return fmt.Sprintf(state.messages.SFTPErrorFmt, state.messages.SFTPErrSymlinkPrivilege)
+	}
+	if errors.Is(err, sftpclient.ErrSymlinkLoop) {
+		return fmt.Sprintf(state.messages.SFTPErrorFmt, state.messages.SFTPErrSymlinkLoop)
 	}
 	if errors.Is(err, sshconn.ErrInteractiveOnly) {
 		return fmt.Sprintf(state.messages.SFTPErrorFmt, state.messages.SFTPErrInteractiveOnly)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -460,11 +461,31 @@ const followSetupCommand = `if [ -n "$ZSH_VERSION" ]; then precmd() { printf '\e
 // name them for the widths.
 var (
 	settingsParallelChoices         = [...]int{1, 2, 4}
+	settingsSymlinkChoices          = [...]sftpclient.SymlinkMode{sftpclient.SymlinkPreserve, sftpclient.SymlinkFollow, sftpclient.SymlinkSkip}
 	settingsPathChoices             = [...]bool{false, true} // breadcrumbs, then the input
 	settingsLocalDoubleClickChoices = [...]string{"", localDoubleClickSystem, localDoubleClickUpload}
 )
 
 func (state *State) settingsParallelLabel(count int) string { return strconv.Itoa(count) }
+
+func (state *State) settingsSymlinkLabel(mode sftpclient.SymlinkMode) string {
+	m := &state.messages.Tools
+	switch mode {
+	case sftpclient.SymlinkFollow:
+		return m.FilesSymlinksFollow
+	case sftpclient.SymlinkSkip:
+		return m.FilesSymlinksSkip
+	default:
+		return m.FilesSymlinksPreserve
+	}
+}
+
+func sftpSymlinkModePersist(mode sftpclient.SymlinkMode) string {
+	if mode == sftpclient.SymlinkPreserve {
+		return ""
+	}
+	return mode.String()
+}
 
 // beginFilePreviewEdit opens the stepper's field for typing, seeded with the
 // stored number and selected whole, so the first digit replaces it.
@@ -584,6 +605,12 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			settingsChoiceRow(page, m.FilesParallel, "", &state.sftpParallel, settingsParallelChoices[:], state.settingsParallelLabel,
 				func() { state.applySFTPSettings(); state.save() }, nil)
 			page.toggleRow(m.FilesKeepTimes, m.FilesKeepTimesDescription, !state.sftpKeepTimesOff, hitSettingsKeepTimesToggle)
+			symlinksDesc := m.FilesSymlinksDescription
+			if runtime.GOOS == "windows" && m.FilesSymlinksWindowsNote != "" {
+				symlinksDesc += " " + m.FilesSymlinksWindowsNote
+			}
+			settingsChoiceRow(page, m.FilesSymlinks, symlinksDesc, &state.sftpSymlinkMode, settingsSymlinkChoices[:], state.settingsSymlinkLabel,
+				func() { state.applySFTPSettings(); state.save() }, nil)
 			page.toggleRow(m.FilesCompressFolders, m.FilesCompressFoldersDescription, state.sftpCompressFolders, hitSettingsCompressFolders)
 			page.toggleRow(m.FilesDropRZ, m.FilesDropRZDescription, !state.sftpDropRZOff, hitSettingsDropRZ)
 		})
@@ -721,6 +748,7 @@ func (state *State) applySFTPSettings() {
 func (state *State) configureSFTPWorker(view *sftpView) {
 	view.worker.SetParallel(state.sftpParallel)
 	view.worker.SetPreserveTimes(!state.sftpKeepTimesOff)
+	view.worker.SetSymlinkMode(state.sftpSymlinkMode)
 }
 
 // ---- painting ----
@@ -796,6 +824,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 		state.sftpParallel = saved.SFTPParallel
 	}
 	state.sftpKeepTimesOff = saved.SFTPKeepTimes == "off"
+	state.sftpSymlinkMode = sftpclient.ParseSymlinkMode(saved.SFTPSymlinks)
 	state.sftpCompressFolders = saved.SFTPCompressFolders
 	state.sftpFollowOff = saved.SFTPFollow == "off"
 	state.sftpTerminalFollow = saved.SFTPTerminalFollow

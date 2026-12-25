@@ -664,7 +664,8 @@ func (state *State) sendLocalSelectionWith(view *sftpView, run sftpclient.Archiv
 	}
 	var batch []uint64
 	for _, row := range selectedSFTPRows(view) {
-		if id := state.queueUploadPath(view, filepath.Join(view.lfolder.path, row.entry.Name), row.entry.IsDir() && !row.entry.IsLink(), remoteDir, run); id != 0 {
+		recursive := row.entry.IsDir() || (row.entry.IsLink() && !row.entry.LinkBroken && row.entry.LinkTarget == "")
+		if id := state.queueUploadPath(view, filepath.Join(view.lfolder.path, row.entry.Name), recursive, remoteDir, run); id != 0 {
 			batch = append(batch, id)
 		}
 	}

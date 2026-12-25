@@ -95,7 +95,7 @@ var (
 		"x11_server", "x11_remote_access", "x11_display", "x11_allowed_hosts",
 	}}
 	filesDefaults = settingsDefaults{fields: []string{
-		"sftp_parallel", "sftp_keep_times", "sftp_compress_folders", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",
+		"sftp_parallel", "sftp_keep_times", "sftp_symlinks", "sftp_compress_folders", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",
 		"sftp_panel_auto_open", "sftp_clear_uploads", "sftp_transfer_auto_open_off", "sftp_pinned_tab", "sftp_directory_tree",
 		"sftp_default_sort", "sftp_local_double_click",
 		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "sftp_columns", "sftp_download_directory",

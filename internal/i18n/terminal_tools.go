@@ -754,6 +754,12 @@ type ToolsMessages struct {
 	FilesRevealMissingFmt           string
 	FilesKeepTimes                  string
 	FilesKeepTimesDescription       string
+	FilesSymlinks                   string
+	FilesSymlinksDescription        string
+	FilesSymlinksWindowsNote        string
+	FilesSymlinksFollow             string
+	FilesSymlinksPreserve           string
+	FilesSymlinksSkip               string
 	FilesCompressFolders            string
 	FilesCompressFoldersDescription string
 	FilesFollow                     string

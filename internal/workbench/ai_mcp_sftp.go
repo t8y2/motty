@@ -25,6 +25,7 @@ type desktopSFTPTarget struct {
 	done          <-chan struct{}
 	hostID, title string
 	savedHostID   string // Empty for ad hoc hosts, which still reserve remote paths by hostID.
+	symlinkMode   sftpclient.SymlinkMode
 }
 
 type desktopSFTPTask struct {
@@ -94,6 +95,7 @@ func (hub *AIHub) desktopSFTPTarget(ctx context.Context, handle string) (desktop
 		return desktopSFTPTarget{
 			connection: s.conn, done: s.term.shell.Done(), title: s.Title,
 			hostID: s.host.CatalogID, savedHostID: s.savedCatalogID(),
+			symlinkMode: state.sftpSymlinkMode,
 		}, nil
 	})
 }
@@ -359,6 +361,7 @@ func (hub *AIHub) runDesktopSFTP(ctx context.Context, task *desktopSFTPTask, tar
 	}
 	worker := sftpclient.NewWorker(func() (sftpclient.Remote, error) { return remote, nil }, nil)
 	worker.SetParallel(1)
+	worker.SetSymlinkMode(scopedTransferSymlinkMode(target.symlinkMode))
 	defer func() { worker.Close(); <-worker.Done() }()
 	policy := sftpclient.ExistingFail
 	if args.Existing == "replace" {

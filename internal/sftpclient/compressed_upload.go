@@ -55,9 +55,29 @@ func (worker *Worker) uploadCompressed(remote Remote, next request, generation u
 	}
 	active := func() bool { return worker.holdWhilePaused(generation, next.id) }
 	worker.setArchiveStage(next.id, ArchivePacking)
-	info, plan, err := planLocalChecked(next.local, next.recursive, active)
+	info, plan, err := planLocalChecked(next.local, next.recursive, worker.getSymlinkMode(), active)
 	if err != nil {
 		return 0, 0, 0, err
+	}
+	if len(plan) == 1 && plan[0].relative == "." && plan[0].skipped {
+		worker.setTotals(next.id, 1, 0)
+		if skipped != nil {
+			skipped.Files++
+		}
+		worker.setProgress(next.id, 1, 0, 0)
+		return 1, 0, 0, nil
+	}
+	if len(plan) == 1 && plan[0].relative == "." && plan[0].link != "" {
+		worker.setTotals(next.id, 1, 0)
+		linkTarget, convErr := worker.remoteRelative(plan[0].link)
+		if convErr != nil {
+			return 0, 0, 0, convErr
+		}
+		if err := putRemoteLink(client, next.remote, linkTarget, next.policy); err != nil {
+			return 0, 0, 0, err
+		}
+		worker.setProgress(next.id, 1, 0, 0)
+		return 1, 0, 0, nil
 	}
 	total, logical := planTotals(plan)
 	worker.setTotals(next.id, total, 0)
@@ -197,6 +217,9 @@ func (worker *Worker) packUpload(out io.Writer, root os.FileInfo, plan []localPl
 			return ErrCanceled
 		}
 		item := &plan[i]
+		if item.skipped {
+			continue
+		}
 		relative, err := worker.remoteRelative(item.relative)
 		if err != nil {
 			return err
@@ -348,6 +371,12 @@ func (worker *Worker) mergeArchive(client transferRemote, next request, generati
 	for _, item := range plan {
 		if !worker.holdWhilePaused(generation, next.id) {
 			return ErrCanceled
+		}
+		if item.skipped {
+			if skipped != nil {
+				skipped.Files++
+			}
+			continue
 		}
 		dest := path.Join(next.remote, item.relative)
 		staged := path.Join(payload, item.relative)
