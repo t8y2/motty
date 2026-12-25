@@ -173,6 +173,45 @@ func TestAnthropicMaxTokensSkipsTruncatedToolCall(t *testing.T) {
 	}
 }
 
+func TestResponsesCompletedEmitsCallWhenDoneOmitsStatus(t *testing.T) {
+	body := rsEv("response.output_item.added", `"output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"c1","name":"terminal_exec","status":"in_progress","arguments":""}`) +
+		rsEv("response.output_item.done", `"output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"c1","name":"terminal_exec","arguments":"{\"command\":\"ls\"}"}`) +
+		rsCompleted()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	p := NewOpenAIResponses(Config{BaseURL: srv.URL, APIKey: "test"})
+	ch, err := p.Stream(context.Background(), Request{
+		Model:    "deepseek-v4.1-flash",
+		Messages: []Message{{Role: RoleUser, Text: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	var calls []ToolCall
+	var done Event
+	for ev := range ch {
+		switch ev.Kind {
+		case EventToolCall:
+			calls = append(calls, *ev.ToolCall)
+		case EventError:
+			t.Fatalf("unexpected EventError: %v", ev.Err)
+		case EventDone:
+			done = ev
+		}
+	}
+	if len(calls) != 1 || calls[0].Arguments != `{"command":"ls"}` {
+		t.Fatalf("got calls=%+v, want 1 completed call", calls)
+	}
+	if done.Kind != EventDone || done.StopReason != "tool_calls" {
+		t.Fatalf("got done=%+v, want StopReason=tool_calls", done)
+	}
+}
+
 func TestResponsesRepairsToolCallArgs(t *testing.T) {
 	body := rsToolItem(0, "c1", "terminal_exec", "{\"command\":\"echo a\necho b\",}", 100) + rsCompleted()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -297,7 +297,11 @@ func (h *rsHandler) finish(em *emitter, reason string, u *rsUsage) error {
 	}
 	truncated := StopsAtLimit(reason)
 	emit := func(c *rsCall) error {
-		if c.status != "" && c.status != "completed" {
+		// An item explicitly marked incomplete is never safe to run. When the
+		// whole response was truncated, an item still stuck at in_progress is
+		// likewise partial; on a normal response.completed turn, gateways that
+		// omit status on output_item.done must still emit their calls.
+		if c.status == "incomplete" || (truncated && c.status != "" && c.status != "completed") {
 			return nil
 		}
 		if err := h.send(c, em); err != nil {
