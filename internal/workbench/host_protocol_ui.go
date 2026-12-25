@@ -76,6 +76,7 @@ var (
 	hitDialogAutoRecord           = tree.ID(hostProtocolUiHits, "dialog-auto-record")
 	hitDialogIdentitiesOnly       = tree.ID(hostProtocolUiHits, "dialog-identities-only")
 	hitDialogIdentitiesOnlyHelp   = tree.ID(hostProtocolUiHits, "dialog-identities-only-help")
+	hitDialogNewTabDefault        = tree.ID(hostProtocolUiHits, "dialog-new-tab-default")
 	hitDialogAgentAccess          = tree.ID(hostProtocolUiHits, "dialog-agent-access")
 	hitDialogAgentAccessHelp      = tree.ID(hostProtocolUiHits, "dialog-agent-access-help")
 	hitDialogLoginPassword        = tree.ID(hostProtocolUiHits, "dialog-login-password")
@@ -931,6 +932,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		} else {
 			editor.loginFailurePolicy = loginFailureStop
 		}
+	case id == hitDialogNewTabDefault:
+		editor.newTabDefault = !editor.newTabDefault
 	case id == hitDialogAgentAccess:
 		editor.agentAccess = !editor.agentAccess
 		editor.agentAccessChanged = true
@@ -1021,7 +1024,7 @@ const hostNotesAreaHeight = loginCommandAreaHeight
 // file transfer mode and, on a protocol with a shell, the encoding), and the
 // multiline Notes field.
 func (state *State) hostFormHeight() float32 {
-	height := float32(2+44+3*hostFormRowHeight) + state.hostEndpointHeight() + state.editor.loginStepsHeight() + hostNotesAreaHeight + state.hostDialogExtra()
+	height := float32(2+44+3*hostFormRowHeight) + state.hostEndpointHeight() + state.editor.loginStepsHeight() + hostNotesAreaHeight + dialogCheckHeight + state.hostDialogExtra()
 	if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL && state.editor.protocol != protocolLocal && state.editor.protocol != protocolADB && state.editor.protocol != protocolWeb {
 		height += hostFormRowHeight
 	}

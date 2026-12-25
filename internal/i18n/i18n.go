@@ -894,6 +894,7 @@ type Messages struct {
 	FieldPort                            string
 	FieldTags                            string
 	FieldTagsPlaceholder                 string
+	NewTabDefault                        string
 	FieldHostNotes                       string
 	FieldHostNotesPlaceholder            string
 	HostTagsEmpty                        string

@@ -1379,10 +1379,8 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 					}
 				})
 				state.barButton(probe, hitNewTab, iconPlus, m.LabelNewTab)
-				if state.terminalOnly && !probe {
-					// The button starts the default shell; a secondary press picks
-					// another, as on the sidebar's Local Terminal row.
-					state.openLocalShellPickerOn(ui.Canvas(), hitNewTab, false)
+				if !probe {
+					state.newTabSecondaryPress(ui.Canvas(), hitNewTab)
 				}
 			})
 			if !probe {
@@ -4325,6 +4323,7 @@ func (state *State) declareHostFormBody(title string) {
 					b.colorField = ui.Slot().Grow(1)
 					state.declareHostColorChoice(b.colorField, rowHeight)
 				})
+				state.declareDialogCheck(hitDialogNewTabDefault, state.messages.NewTabDefault, editor.newTabDefault, 0, 0)
 				b.endpoint = ui.Slot().Height(state.hostEndpointHeight())
 				state.declareHostEndpointSlots(b.endpoint, rowHeight)
 				ui.Row().Height(rowHeight).Gap(8).Children(func() {

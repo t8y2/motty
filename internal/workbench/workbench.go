@@ -1008,6 +1008,7 @@ type State struct {
 	// sort beside it, it is the user's choice and the picker opens the way they
 	// left it.
 	localShellsExpanded bool
+	newTabHostID        string // Stable catalog ID, not the window-local host number.
 	recentConnections   map[string]time.Time
 	sftpLastDirs        map[string]savedSFTPLastDir
 	// restoring is set while restore applies a loaded profile. Listings it
@@ -2921,12 +2922,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.setActiveSection(sectionWorkspaces)
 		state.save()
 	case id == hitNewTab || id == hitVerticalTabsNew:
-		if state.terminalOnly {
-			state.openLocalTerminal()
-			state.pendingFocus = state.activeTerminalFocusHit()
-		} else {
-			state.openConnectPicker()
-		}
+		state.newTab()
 	case id == hitTerminalOnlyToggle:
 		state.chooseTerminalOnly(!state.terminalOnly)
 	case id == hitWindowBarTabsList:

@@ -1019,6 +1019,7 @@ var ChineseMessages = Messages{
 	FieldPort:                            "端口",
 	FieldTags:                            "标签",
 	FieldTagsPlaceholder:                 "选择或输入标签",
+	NewTabDefault:                        "设为新标签页的默认主机",
 	FieldHostNotes:                       "备注",
 	FieldHostNotesPlaceholder:            "填写使用说明、部署应用或其它人员使用信息",
 	HostTagsEmpty:                        "暂无标签，输入即可创建",

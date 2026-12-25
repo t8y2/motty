@@ -1019,6 +1019,7 @@ var EnglishMessages = Messages{
 	FieldPort:                            "Port",
 	FieldTags:                            "Tags",
 	FieldTagsPlaceholder:                 "Select or create tags",
+	NewTabDefault:                        "Use as default for new tabs",
 	FieldHostNotes:                       "Notes",
 	FieldHostNotesPlaceholder:            "Usage notes, deployed services, shared account details",
 	HostTagsEmpty:                        "Type to create a tag",

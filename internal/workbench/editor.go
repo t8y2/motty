@@ -142,6 +142,7 @@ type hostEditor struct {
 	// part of the host: it is kept for this computer (see savedState.AgentHosts).
 	agentAccess        bool
 	agentAccessChanged bool
+	newTabDefault      bool
 	// noHistory is the host's "Don't record commands" switch.
 	noHistory bool
 	// noShellIntegration keeps the integration script out of this host's shell.
@@ -551,6 +552,7 @@ func (editor *hostEditor) supportsPasswordTOTP() bool {
 }
 
 func (editor *hostEditor) load(host Host) {
+	editor.newTabDefault = false
 	editor.expect = expectDraft{}
 	editor.sshDefaults, editor.sshOverrides = nil, sshOverrides{}
 	editor.newSSHPort = 0
@@ -891,6 +893,7 @@ func (editor *hostEditor) host(id uint32) Host {
 
 // reset clears every field back to defaults for a fresh dialog session.
 func (editor *hostEditor) reset() {
+	editor.newTabDefault = false
 	editor.expect = expectDraft{}
 	editor.cancelADBScan()
 	editor.choosingType = false

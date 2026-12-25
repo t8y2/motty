@@ -40,7 +40,8 @@ type savedState struct {
 	SFTPLastDirectories map[string]savedSFTPLastDir `json:"sftp_last_directories,omitempty"`
 	// LocalShellsExpanded keeps the new-tab picker listing the shells under the
 	// Local Terminal row once the user has opened it there.
-	LocalShellsExpanded bool `json:"local_shells_expanded,omitempty"`
+	LocalShellsExpanded bool   `json:"local_shells_expanded,omitempty"`
+	NewTabHostID        string `json:"new_tab_host_id,omitempty"`
 
 	MonitorPanels              []monitoring.Panel      `json:"monitor_panels,omitempty"`
 	MonitorActive              string                  `json:"monitor_active,omitempty"`
@@ -814,6 +815,7 @@ func (state *State) snapshot() savedState {
 		LastLocalDirectory:           state.lastLocalDirectory,
 		RecentConnectSort:            state.recentConnectSort,
 		LocalShellsExpanded:          state.localShellsExpanded,
+		NewTabHostID:                 state.newTabHostID,
 		RecentConnections:            maps.Clone(state.recentConnections),
 		SFTPLastDirectories:          cloneSFTPLastDirectories(state.sftpLastDirs),
 		SSHAgent:                     savedAgent,
@@ -1534,6 +1536,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.hiddenShells = cleanShellPaths(saved.HiddenShells)
 	state.recentConnectSort = saved.RecentConnectSort
 	state.localShellsExpanded = saved.LocalShellsExpanded
+	state.newTabHostID = saved.NewTabHostID
 	state.recentConnections = maps.Clone(saved.RecentConnections)
 	state.sftpLastDirs = cleanSFTPLastDirectories(saved.SFTPLastDirectories)
 	state.applyAutoLog(saved.AutoLog)
