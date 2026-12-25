@@ -3493,7 +3493,7 @@ var traditionalTools = ToolsMessages{
 	UpdateInstall:                   "安裝並重啟",
 	UpdateInstallDescriptionFmt:     "目前版本 %s。安裝前會先退出 Motty，完成後自動重新開啟。",
 	UpdateDebDescriptionFmt:         "目前版本 %s。Motty 退出後將請求系統管理員授權，透過 dpkg 安裝 DEB，再以目前使用者重新開啟；不會儲存 sudo 密碼。",
-	UpdateWhyNotUserInstall:         "這份 Motty 不屬於可自行更新的安裝或便攜版，請透過原安裝方式升級。",
+	UpdateWhyNotUserInstall:         "這份 Motty 不是由安裝程式安裝的，也不是可自行更新的便攜版，請透過原安裝方式升級。",
 	UpdateWhyNotWritable:            "沒有權限寫入 Motty 的安裝位置。",
 	UpdateWhyTranslocated:           "macOS 正從臨時位置執行 Motty，請先把它移到「應用程式」資料夾。",
 	UpdateWhySystemInstall:          "這份 Motty 是系統級安裝的，無法自行取代；請用包管理器更新，或重新執行安裝程式。",
