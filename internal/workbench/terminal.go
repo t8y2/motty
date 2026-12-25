@@ -310,9 +310,10 @@ type terminal struct {
 	// sync holds the screen as it looked when DECSET 2026 began. While it is
 	// set the grid paints the held screen, not the live one, so a program's
 	// full redraw appears in one frame.
-	sync    *terminalSync
-	syncBuf terminalSync
-	syncAt  time.Duration
+	sync           *terminalSync
+	syncBuf        terminalSync
+	syncAt         time.Duration
+	renderThrottle terminalRenderThrottle
 	// login is the command this shell still has to be given after login; see
 	// login_command.go. integrated says the shell was started with Motty's
 	// prompt reporting, which will announce when it is ready.
@@ -1459,13 +1460,18 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 		accepted = t.writeShellInput(p)
 	}
 	if accepted {
+		if len(logical) == 1 && (logical[0] == '\r' || logical[0] == '\n' || logical[0] == 3) {
+			t.prediction.forgetInputStart()
+		}
 		if t.promptBlocks {
 			t.promptCommandInput(logical, typing && !unknown)
 		}
 		if typing && !unknown {
-			if (t.inputGuard.active || t.inputGuard.trackChild) && t.inputGuard.known &&
+			if (t.inputGuard.active || t.inputGuard.trackChild) &&
 				(string(logical) == "\r" || string(logical) == "\n") {
-				t.noteManualShellSwitch(t.inputGuard.prefix)
+				if line, ok := t.manualShellSwitchLine(); ok {
+					t.noteManualShellSwitch(line)
+				}
 			}
 			t.prediction.rememberInputStart(t, logical)
 		}
@@ -2194,6 +2200,7 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	// bytes it is waiting for.
 	if session.transfer.ownsRead {
 		if session.term != nil {
+			session.term.renderThrottle.notePump(false)
 			session.term.stopExpect()
 			session.term.cancelTOTPWait()
 			session.term.triggers.ClearPending()
@@ -2213,6 +2220,7 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	// land here, in the order their bytes arrived.
 	t.screen.ApplyImages()
 	if t.shell == nil {
+		t.renderThrottle.notePump(false)
 		return
 	}
 	if !hidden {
@@ -2271,6 +2279,7 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 	// A partial drain says nothing about the prompt. The next wake will
 	// finish parsing before either resuming a wait or scanning a new line.
 	outputPending := consumed < len(data) || backlogged
+	t.renderThrottle.notePump(outputPending && !finished)
 	if t.totpWait != nil {
 		if hidden || finished {
 			t.cancelTOTPWait()
@@ -2710,7 +2719,7 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	finding := !inactive && session.term != nil && session.term.find.open
 	inSplit := state.paneInSplit(sessionID)
 	var chrome terminalChrome
-	if session.HostID == localHostID || (session.hasServer() && session.host.System.IsLinux()) {
+	if session.HostID == localHostID || session.host.isLocalShell() || (session.hasServer() && session.host.System.IsLinux()) {
 		chrome.bottomRows = state.terminalBottomRows
 	}
 	// The margin is for the prompt, which only the main screen has. The
@@ -3893,6 +3902,12 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	// any wheel left over inside the panel stays there instead of leaking to
 	// the desktop or terminal beside it.
 	if state.noteSidebarVisible() && pointInRect(event.X, event.Y, state.noteSidebarState().bounds) {
+		return gfx.EventResult{Handled: true}
+	}
+	// Docked Processes/Containers panels take scrollable wheels through the page;
+	// any leftover wheel over their header, toolbars, footer, or list bounds
+	// stays in the panel instead of leaking to the adjacent terminal.
+	if state.activeSection == sectionTerminal && state.dockedRemoteToolAtPoint(event.X, event.Y) != nil {
 		return gfx.EventResult{Handled: true}
 	}
 	if _, local, ok := state.decodePaneHit(event.Target); ok {

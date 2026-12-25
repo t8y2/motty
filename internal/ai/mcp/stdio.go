@@ -3,6 +3,8 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -27,11 +29,22 @@ func ServeStdio(ctx context.Context, in io.Reader, out io.Writer, cfg Config) er
 	return server.Serve(ctx, in, out)
 }
 
+// StdioReload transfers an initialized stdio connection to an updated
+// executable. Pending waits for input without reading it. Apply runs only
+// with no requests or writes in flight and returns only if the old server
+// should continue. Resume is the negotiated version in the new process.
+type StdioReload struct {
+	Pending func() bool
+	Apply   func(version string)
+	Resume  string
+}
+
 // Stdio is a server on the stdio transport whose tools can change while it
 // runs. Unlike the HTTP transport it has a channel to the client between
 // requests, so it declares the tools capability's listChanged and tells the
 // client when SetTools changed the list.
 type Stdio struct {
+	Reload StdioReload
 	server *Server
 	token  string
 
@@ -72,7 +85,36 @@ func (s *Stdio) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		s.mu.Unlock()
 	}()
 	client := &http.Client{Transport: inProcess{s.server.Handler()}}
-	return Bridge(ctx, in, lines, "http://127.0.0.1"+Path, s.token, client)
+	endpoint := "http://127.0.0.1" + Path
+	session := newBridgeSession()
+	reload := s.Reload
+	if reload.Resume != "" {
+		if !supported(reload.Resume) {
+			return errors.New("cannot resume an unsupported MCP protocol version")
+		}
+		// The client already negotiated. Recreate the internal output owner
+		// before any tool can start a job, without a second initialize reply.
+		params, _ := json.Marshal(map[string]string{"protocolVersion": reload.Resume})
+		session.rememberInitialize(params)
+		if err := session.renew(ctx, client, endpoint, s.token, ""); err != nil {
+			return err
+		}
+		if _, err := lines.Write(listChangedLine); err != nil {
+			return err
+		}
+	}
+	if reload.Apply != nil {
+		reload.Apply = func(version string) {
+			s.mu.Lock() // finish any concurrent tool-list notification
+			defer s.mu.Unlock()
+			if s.server.initialized.Load() && s.server.activeTools.Load() == 0 && ctx.Err() == nil {
+				s.Reload.Apply(version)
+			}
+		}
+	} else {
+		reload.Pending = nil
+	}
+	return session.serve(ctx, in, lines, endpoint, s.token, client, &reload)
 }
 
 // SetTools replaces the tools offered. When the list changed and the client

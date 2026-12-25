@@ -65,6 +65,7 @@ var (
 	sftpPaneSudoMode            = [2]gfx.ID{tree.ID(sftpWindowLocal, "sudo-mode"), tree.ID(sftpWindowRemote, "sudo-mode")}
 	sftpPanePlacesList          = [2]gfx.ID{tree.ID(sftpWindowLocal, "places-list"), tree.ID(sftpWindowRemote, "places-list")}
 	sftpPanePlacesStar          = [2]gfx.ID{tree.ID(sftpWindowLocal, "places-star"), tree.ID(sftpWindowRemote, "places-star")}
+	sftpPanePlacesCopy          = [2]gfx.ID{tree.ID(sftpWindowLocal, "places-copy"), tree.ID(sftpWindowRemote, "places-copy")}
 	sftpPaneTransferBtn         = [2]gfx.ID{tree.ID(sftpWindowLocal, "transfer-btn"), tree.ID(sftpWindowRemote, "transfer-btn")}
 )
 

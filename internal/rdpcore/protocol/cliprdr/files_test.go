@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,15 +22,20 @@ type fileServer struct {
 	h    *Handler
 	mu   sync.Mutex
 	sent [][]byte
+	wake chan struct{}
 }
 
 func newFileServer(t testing.TB, serverCaps uint32) *fileServer {
 	t.Helper()
-	server := &fileServer{}
+	server := &fileServer{wake: make(chan struct{}, 1)}
 	server.h = NewHandler(func(data []byte) error {
 		server.mu.Lock()
-		defer server.mu.Unlock()
 		server.sent = append(server.sent, bytes.Clone(data))
+		server.mu.Unlock()
+		select {
+		case server.wake <- struct{}{}:
+		default:
+		}
 		return nil
 	}, testLog)
 	server.h.ProcessPDU(encodeCapsPDU(CBCapsVersion2, serverCaps))
@@ -48,6 +54,46 @@ func (s *fileServer) take() [][]byte {
 	sent := s.sent
 	s.sent = nil
 	return sent
+}
+
+// waitSent waits for count PDUs to be sent and returns them.
+func (s *fileServer) waitSent(t testing.TB, count int) [][]byte {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		s.mu.Lock()
+		if len(s.sent) >= count {
+			sent := s.sent
+			s.sent = nil
+			s.mu.Unlock()
+			return sent
+		}
+		s.mu.Unlock()
+		select {
+		case <-s.wake:
+		case <-deadline:
+			t.Fatalf("timed out waiting for %d PDUs", count)
+		}
+	}
+}
+
+// waitFileContents asks for file contents and waits for the response, which a
+// source file answers off the handler's goroutine.
+func waitFileContents(t *testing.T, server *fileServer, request []byte) (ok bool, stream uint32, data []byte) {
+	t.Helper()
+	server.h.ProcessPDU(request)
+	sent := server.waitSent(t, 1)
+	if len(sent) != 1 {
+		t.Fatalf("sent %d PDUs, want 1", len(sent))
+	}
+	msgType, flags, payload, err := decodePDU(sent[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msgType != CBFileContentsResponse || len(payload) < 4 {
+		t.Fatalf("response type 0x%04X with %d bytes, want file contents", msgType, len(payload))
+	}
+	return flags == CBResponseOK, binary.LittleEndian.Uint32(payload), payload[4:]
 }
 
 // last decodes the one PDU sent since the last call.
@@ -813,5 +859,247 @@ func TestAListSentWithoutLockingEndsWithItsPaste(t *testing.T) {
 	server.take()
 	if ok, _, _ := fileContents(t, server, contentsRequest(3, 0, FileContentsRange, 0, 6, &zero)); ok {
 		t.Fatal("the list was read after sharing was turned off")
+	}
+}
+
+// sourceBody is a promised file's content with how often its source was
+// opened and read.
+type sourceBody struct {
+	mu    sync.Mutex
+	body  string
+	fail  error
+	short bool
+	opens int
+}
+
+func (s *sourceBody) open() (io.ReadCloser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.opens++
+	if s.fail != nil {
+		return nil, s.fail
+	}
+	body := s.body
+	if s.short && len(body) > 0 {
+		body = body[:len(body)-1]
+	}
+	return io.NopCloser(strings.NewReader(body)), nil
+}
+
+func (s *sourceBody) opened() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.opens
+}
+
+func (s *sourceBody) set(fail error, short bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fail, s.short = fail, short
+}
+
+// A promised file is announced from the list the source named, and its bytes
+// are read from Open only when the server asks for them, in order, once.
+func TestSourceFilesAreOfferedAndReadWhenPasted(t *testing.T) {
+	sourceA := &sourceBody{body: "0123456789"}
+	sourceB := &sourceBody{body: "hello"}
+	server := newFileServer(t, allFileCaps)
+	offer, err := server.h.SetLocalFileSources([]LocalFile{
+		{Name: `dir`, Dir: true},
+		{Name: `dir\a.bin`, Size: 10, Open: sourceA.open},
+		{Name: `b.txt`, Size: 5, Open: sourceB.open},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if offer.Files != 2 || offer.Folders != 1 || offer.Bytes != 15 || offer.Skipped != 0 {
+		t.Fatalf("offer = %+v", offer)
+	}
+	msgType, _, payload := server.last(t)
+	if msgType != CBFormatList {
+		t.Fatalf("type 0x%04X, want a format list", msgType)
+	}
+	if formats := decodeFormatListLong(payload); len(formats) != 2 || formats[0].FormatName != FormatFileGroupDescriptorW || formats[1].FormatName != FormatFileContents {
+		t.Fatalf("formats = %+v, want the file group descriptor and file contents", formats)
+	}
+	if sourceA.opened() != 0 || sourceB.opened() != 0 {
+		t.Fatal("offering promised files opened their source")
+	}
+
+	server.h.ProcessPDU(encodeFormatDataRequest(formatIDFileGroupDescriptorW))
+	msgType, flags, payload := server.last(t)
+	if msgType != CBFormatDataResponse || flags != CBResponseOK {
+		t.Fatalf("file list response type=0x%04X flags=0x%04X", msgType, flags)
+	}
+	list := decodeFileList(t, payload)
+	if len(list) != 3 {
+		t.Fatalf("list has %d entries, want 3", len(list))
+	}
+	if list[0].name != "dir" || list[0].attributes&attrDirectory == 0 || list[1].name != `dir\a.bin` || list[1].size != 10 || list[2].name != "b.txt" || list[2].size != 5 {
+		t.Fatalf("list = %+v", list)
+	}
+	if list[1].flags&fdWriteTime != 0 || list[1].flags&fdFileSize == 0 {
+		t.Fatalf("promised file flags 0x%08X, want a size and no write time", list[1].flags)
+	}
+	if sourceA.opened() != 0 || sourceB.opened() != 0 {
+		t.Fatal("listing promised files opened their source")
+	}
+
+	// The size comes from the list; the first range opens the source once.
+	ok, stream, data := waitFileContents(t, server, contentsRequest(7, 1, FileContentsSize, 0, 8, nil))
+	if !ok || stream != 7 || len(data) != 8 || binary.LittleEndian.Uint64(data) != 10 {
+		t.Fatalf("size: ok=%v stream=%d data=%v", ok, stream, data)
+	}
+	if sourceA.opened() != 0 {
+		t.Fatal("the size request opened the source")
+	}
+	ok, stream, data = waitFileContents(t, server, contentsRequest(8, 1, FileContentsRange, 0, 4, nil))
+	if !ok || stream != 8 || string(data) != "0123" || sourceA.opened() != 1 {
+		t.Fatalf("first range: ok=%v stream=%d data=%q opens=%d", ok, stream, data, sourceA.opened())
+	}
+	ok, _, data = waitFileContents(t, server, contentsRequest(9, 1, FileContentsRange, 4, 100, nil))
+	if !ok || string(data) != "456789" || sourceA.opened() != 1 {
+		t.Fatalf("second range: ok=%v data=%q opens=%d", ok, data, sourceA.opened())
+	}
+	// A range before where the source reached reads it from the start again.
+	ok, _, data = waitFileContents(t, server, contentsRequest(10, 1, FileContentsRange, 2, 2, nil))
+	if !ok || string(data) != "23" || sourceA.opened() != 2 {
+		t.Fatalf("earlier range: ok=%v data=%q opens=%d", ok, data, sourceA.opened())
+	}
+	// Another file reads through its own source.
+	ok, _, data = waitFileContents(t, server, contentsRequest(11, 2, FileContentsRange, 0, 5, nil))
+	if !ok || string(data) != "hello" || sourceB.opened() != 1 {
+		t.Fatalf("second file: ok=%v data=%q opens=%d", ok, data, sourceB.opened())
+	}
+}
+
+// A promised file's source that cannot answer yet does not hold up the
+// remote desktop's other clipboard traffic; the request is answered once it
+// reads, off the connection's goroutine.
+func TestSourceFileReadDoesNotBlockClipboardProcessing(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := newFileServer(t, allFileCaps)
+	if _, err := server.h.SetLocalFileSources([]LocalFile{{
+		Name: "slow.bin", Size: 4,
+		Open: func() (io.ReadCloser, error) {
+			close(started)
+			<-release
+			return io.NopCloser(strings.NewReader("slow")), nil
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	server.take()
+	processed := make(chan struct{})
+	go func() {
+		server.h.ProcessPDU(contentsRequest(3, 0, FileContentsRange, 0, 4, nil))
+		close(processed)
+	}()
+	select {
+	case <-processed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the contents request held up clipboard processing")
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the source was not opened")
+	}
+	server.h.ProcessPDU(encodeFormatDataRequest(formatIDFileGroupDescriptorW))
+	msgType, flags, payload := server.last(t)
+	if msgType != CBFormatDataResponse || flags != CBResponseOK {
+		t.Fatalf("file list response type=0x%04X flags=0x%04X", msgType, flags)
+	}
+	if list := decodeFileList(t, payload); len(list) != 1 || list[0].name != "slow.bin" {
+		t.Fatalf("list = %+v", list)
+	}
+	close(release)
+	sent := server.waitSent(t, 1)
+	if len(sent) != 1 {
+		t.Fatalf("sent %d PDUs, want 1", len(sent))
+	}
+	msgType, flags, payload, err := decodePDU(sent[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msgType != CBFileContentsResponse || flags != CBResponseOK || binary.LittleEndian.Uint32(payload) != 3 || string(payload[4:]) != "slow" {
+		t.Fatalf("response type=0x%04X flags=0x%04X payload=%q", msgType, flags, payload)
+	}
+}
+
+// A source that fails to open, or gives fewer bytes than the list named, is
+// refused rather than answered with part of the file; the next paste tries it
+// again.
+func TestSourceFileRefusesFailedReads(t *testing.T) {
+	source := &sourceBody{body: "ok"}
+	server := newFileServer(t, allFileCaps)
+	if _, err := server.h.SetLocalFileSources([]LocalFile{{Name: "a.bin", Size: 2, Open: source.open}}); err != nil {
+		t.Fatal(err)
+	}
+	server.take()
+	source.set(errors.New("gone"), false)
+	if ok, stream, data := waitFileContents(t, server, contentsRequest(1, 0, FileContentsRange, 0, 2, nil)); ok || stream != 1 || len(data) != 0 {
+		t.Fatalf("failed open: ok=%v stream=%d data=%q", ok, stream, data)
+	}
+	if source.opened() != 1 {
+		t.Fatalf("opened %d times, want 1", source.opened())
+	}
+	source.set(nil, false)
+	if ok, _, data := waitFileContents(t, server, contentsRequest(2, 0, FileContentsRange, 0, 2, nil)); !ok || string(data) != "ok" || source.opened() != 2 {
+		t.Fatalf("retry: ok=%v data=%q opens=%d", ok, data, source.opened())
+	}
+	source.set(nil, true)
+	if ok, stream, data := waitFileContents(t, server, contentsRequest(3, 0, FileContentsRange, 0, 2, nil)); ok || stream != 3 || len(data) != 0 {
+		t.Fatalf("short read: ok=%v stream=%d data=%q", ok, stream, data)
+	}
+}
+
+// Source entries that cannot be listed are left out and counted, and an
+// empty offer is an error.
+func TestSourceOfferLeavesOutWhatItCannotList(t *testing.T) {
+	server := newFileServer(t, allFileCaps)
+	ok := func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("x")), nil }
+	offer, err := server.h.SetLocalFileSources([]LocalFile{
+		{Name: `..\up`, Size: 1, Open: ok},
+		{Name: `a/b`, Size: 1, Open: ok},
+		{Name: "noOpen", Size: 1},
+		{Name: "unknown", Size: -1, Open: ok},
+		{Name: "ok", Size: 1, Open: ok},
+		{Name: "ok", Size: 1, Open: ok},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if offer.Files != 1 || offer.Folders != 0 || offer.Skipped != 5 {
+		t.Fatalf("offer = %+v, want one file and five left out", offer)
+	}
+	server.take()
+	if _, err := server.h.SetLocalFileSources([]LocalFile{{Name: "unknown", Size: -1, Open: ok}}); !errors.Is(err, ErrNothingToOffer) {
+		t.Fatalf("all left out: %v, want ErrNothingToOffer", err)
+	}
+	long := strings.Repeat("a", maxNameUnits+1)
+	if _, err := server.h.SetLocalFileSources([]LocalFile{{Name: long, Size: 1, Open: ok}}); !errors.Is(err, ErrNameTooLong) {
+		t.Fatalf("long name: %v, want ErrNameTooLong", err)
+	}
+}
+
+// Offering promised files needs the same ready, file-capable, sharing-on
+// channel as any file offer.
+func TestSourceOfferNeedsAReadyServerThatNegotiatedIt(t *testing.T) {
+	files := []LocalFile{{Name: "a.txt", Size: 1, Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("a")), nil }}}
+	notReady := NewHandler(func([]byte) error { return nil }, testLog)
+	notReady.ProcessPDU(encodeCapsPDU(CBCapsVersion2, allFileCaps))
+	if _, err := notReady.SetLocalFileSources(files); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("before monitor ready: %v, want ErrNotReady", err)
+	}
+	textOnly := newFileServer(t, CBUseLongFormatNames)
+	if _, err := textOnly.h.SetLocalFileSources(files); !errors.Is(err, ErrFileClipUnsupported) {
+		t.Fatalf("server without file transfer: %v, want ErrFileClipUnsupported", err)
+	}
+	off := newFileServer(t, allFileCaps)
+	off.h.SetEnabled(false)
+	if _, err := off.h.SetLocalFileSources(files); !errors.Is(err, ErrClipboardDisabled) {
+		t.Fatalf("sharing off: %v, want ErrClipboardDisabled", err)
 	}
 }

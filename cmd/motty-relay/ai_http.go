@@ -11,16 +11,20 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"motty/internal/ai/llm"
 )
 
 // aiHTTPRequest is one provider request the page asks the relay to perform.
 // The page cannot reach provider hosts itself: a browser request would be
 // subject to CORS, and the page has no socket to speak HTTP over.
 type aiHTTPRequest struct {
-	Method  string              `json:"method"`
-	URL     string              `json:"url"`
-	Headers map[string][]string `json:"headers"`
-	Body    string              `json:"body"`
+	ProxyURL      string              `json:"proxyUrl,omitempty"`
+	ProxyPassword string              `json:"proxyPassword,omitempty"`
+	Method        string              `json:"method"`
+	URL           string              `json:"url"`
+	Headers       map[string][]string `json:"headers"`
+	Body          string              `json:"body"`
 }
 
 // aiHTTPProxy performs provider requests on behalf of the page and streams the
@@ -99,12 +103,22 @@ func (proxy *aiHTTPProxy) serveOne(w http.ResponseWriter, r *http.Request, token
 			upstream.Header.Add(name, value)
 		}
 	}
-	response, err := proxy.client.Do(upstream)
+	client := proxy.client
+	if request.ProxyURL != "" {
+		// Match /ai/run without sharing credentials or connections across providers.
+		client = llm.NewHTTPClient(llm.Config{ProxyURL: request.ProxyURL, ProxyPassword: request.ProxyPassword})
+		defer client.CloseIdleConnections()
+	}
+	response, err := client.Do(upstream)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return // the page went away; nothing to report
 		}
-		log.Printf("ai http: %s %s: %v", method, target.Redacted(), err)
+		if request.ProxyURL == "" {
+			log.Printf("ai http: %s %s: %v", method, target.Redacted(), err)
+		} else {
+			log.Printf("ai http: %s %s: provider proxy request failed", method, target.Redacted())
+		}
 		http.Error(w, "the provider could not be reached", http.StatusBadGateway)
 		return
 	}

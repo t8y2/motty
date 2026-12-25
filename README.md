@@ -105,8 +105,8 @@ the project, the packages and how to build it.
       ride an SSH host when the server only listens on its own loopback.</p>
     </td>
     <td width="50%" valign="top">
-      <p><strong>Tunnels you can see.</strong> Local, remote, SOCKS5 and HTTP CONNECT
-      rules bind to loopback by default (a listen address is a per-device choice),
+      <p><strong>Tunnels you can see.</strong> Local, remote, SOCKS5, HTTP CONNECT and
+      remote SOCKS5 rules bind to loopback by default (a listen address is a per-device choice),
       are saved, and start when you say so. A tunnel
       stops with the SSH tab that owns it.</p>
     </td>
@@ -162,7 +162,13 @@ docker run -d --name motty \
 Open `http://localhost:8090`, sign in, and use the workbench in the browser.
 Everything the container saves lives in the `/data` volume. Put TLS in front of
 it and set `MOTTY_SECURE_COOKIES=1` before exposing it. See
-[Docker](https://motty.page/en/docs/guides/docker) for options and limitations.
+[Docker](https://motty.page/en/docs/guides/docker) for a Docker Compose example,
+options and limitations.
+
+With Docker Compose, write the password in mapping form; the quotes in the
+list form `- MOTTY_PASSWORD='change-me'` are part of the value. A
+host directory mounted at `/data` must be owned by uid 1000
+(`chown -R 1000:1000`), which is the user the image runs as.
 
 ### Package managers
 
@@ -368,8 +374,10 @@ compatibility details.
 
 ### Forwarding and jump chains
 
-Local, remote, SOCKS5 and HTTP CONNECT rules are loopback-only, persisted and
-started explicitly. Tunnels stop with the SSH tab that owns them. Jump routes
+Local, remote, SOCKS5, HTTP CONNECT and remote SOCKS5 rules are loopback-only,
+persisted and started explicitly. Remote SOCKS5 listens on the server and
+reaches each destination chosen through it from this computer. Tunnels stop
+with the SSH tab that owns them. Jump routes
 verify and authenticate every hop independently. A global outbound SOCKS5/HTTP
 proxy can carry the initial connection; each saved network host can inherit it,
 force a direct connection, use its own SOCKS5/HTTP proxy, or connect through a
@@ -445,7 +453,7 @@ saved forward's id, mode, SSH host, listener and destination; desktop HTTP lists
 only forwards whose SSH host is open to agents and includes runtime status,
 while `mcp-serve` lists every saved forward. `forward_update` changes the
 destination host and/or port of a saved local or remote forward;
-`forward_create` adds a local, remote, SOCKS5 or HTTP CONNECT forward for an
+`forward_create` adds a local, remote, SOCKS5, HTTP CONNECT or remote SOCKS5 forward for an
 authorized `host_id`; `forward_remove` deletes one by id. On desktop HTTP these
 writes follow the access level, apply immediately, and stop a running forward
 when its destination changes, as editing it in Motty does. `mcp-serve` offers
@@ -581,7 +589,7 @@ capabilities go into Viva rather than being duplicated here.
 | `internal/rfb`, `internal/desktop/vnc` | VNC protocol and desktop backend |
 | `internal/rdpcore`, `internal/desktop/rdp` | RDP protocol (MIT-licensed fork) and backend |
 | `internal/sftpclient`, `internal/scpclient` | SFTP and SCP clients |
-| `internal/forward` | local, remote, SOCKS5 and HTTP CONNECT forwarding |
+| `internal/forward` | local, remote, SOCKS5, HTTP CONNECT and remote SOCKS5 forwarding |
 | `internal/workbench` | application state, screens, painting and input |
 | `internal/ai` | assistant, tools, risk gate and MCP server |
 | `assets`, `docs`, `tools` | branding, technical notes and development tooling |

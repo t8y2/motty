@@ -706,7 +706,11 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 	switch event.Kind {
 	case gfx.PointerDown:
 		if event.Button == gfx.PointerButtonMiddle {
+			wasOpen := state.terminalMenu.open
 			state.terminalMenu.open = false
+			if state.terminalMiddleClickPasteOff {
+				return gfx.EventResult{Handled: true, Repaint: wasOpen}
+			}
 			if runtime.GOOS == "linux" {
 				if state.options.PrimarySelection != nil {
 					if value, err := state.options.PrimarySelection(); err == nil {

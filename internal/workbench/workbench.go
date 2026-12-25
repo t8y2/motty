@@ -287,6 +287,7 @@ var (
 	hitSettingsWordSeparators           = tree.ID(settingsHits, "settings-word-separators")
 	hitSettingsContainerShellCommand    = tree.ID(settingsHits, "settings-container-shell-command")
 	hitSettingsRightClickPaste          = tree.ID(settingsHits, "settings-right-click-paste")
+	hitSettingsMiddleClickPaste         = tree.ID(settingsHits, "settings-middle-click-paste")
 	hitSettingsCtrlVPaste               = tree.ID(settingsHits, "settings-ctrl-v-paste")
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
@@ -580,24 +581,32 @@ type State struct {
 	settingsTab bool
 	// settingsTabAnchor is the tab the settings page follows on the bar; zero
 	// leaves it last. When that tab is gone the settings tab comes back last.
-	settingsTabAnchor windowTab
-	fileTabOptions    []components.TabOption
-	windowTabOptions  []components.TabOption
-	fileTabStrip      tabStrip
-	fileManagerRect   gfx.Rect
-	remoteWindows     []*remoteToolsWindow
-	remoteWindow      *remoteToolsWindow  // set only on a native tool window's isolated presenter
-	x11               *x11Windows         // built-in X11 display server, created on first use
-	x11Mu             sync.Mutex          // guards the lazy creation of x11, which TCP clients also start
-	x11Server         x11fwd.ServerMode   // local X server for forwarded X11 sessions
-	x11RemoteMode     x11RemoteAccessMode // reach of the built-in X11 server's TCP port
-	x11Display        int                 // display number of that port: TCP 6000+x11Display
-	x11AllowedHosts   []string            // other computers the user allowed to connect
-	x11DisplayEdit    numberStepperEdit
-	x11RemoteErr      *x11RemoteError
-	x11Remote         *x11RemoteManager // own listener when the window has no Group
-	x11Access         x11AccessState    // pending "allow this device" questions
-	closed            bool
+	settingsTabAnchor     windowTab
+	fileTabOptions        []components.TabOption
+	windowTabOptions      []components.TabOption
+	fileTabStrip          tabStrip
+	fileManagerRect       gfx.Rect
+	remoteWindows         []*remoteToolsWindow
+	remotePanelWidth      [2]float32
+	remotePanelRects      [2]gfx.Rect
+	remotePanelDrawerOpen [2]bool
+	remotePanelOverDraw   [2]func(*ui.DrawContext)
+	// preferredDrawerPanel remembers which workspace panel (Monitor, Files,
+	// Processes, or Containers) should claim the single modal drawer slot when
+	// a narrow viewport cannot dock more than one of them side by side.
+	preferredDrawerPanel sidePanel
+	remoteWindow         *remoteToolsWindow  // set only on a native tool window's isolated presenter
+	x11                  *x11Windows         // built-in X11 display server, created on first use
+	x11Mu                sync.Mutex          // guards the lazy creation of x11, which TCP clients also start
+	x11Server            x11fwd.ServerMode   // local X server for forwarded X11 sessions
+	x11RemoteMode        x11RemoteAccessMode // reach of the built-in X11 server's TCP port
+	x11Display           int                 // display number of that port: TCP 6000+x11Display
+	x11AllowedHosts      []string            // other computers the user allowed to connect
+	x11DisplayEdit       numberStepperEdit
+	x11RemoteErr         *x11RemoteError
+	x11Remote            *x11RemoteManager // own listener when the window has no Group
+	x11Access            x11AccessState    // pending "allow this device" questions
+	closed               bool
 	// saveBlocked is set when the state file came from a newer build: nothing is
 	// ever written over it. stateNotice is the dialog that tells the user why a
 	// state file was not loaded as it was.
@@ -1253,10 +1262,12 @@ type State struct {
 	terminalCursorTrailSlow      ui.SliderState
 	// terminalCopyOnSelect copies a selection when the mouse finishes it or Select
 	// All creates it. terminalRightClickPaste makes a right click paste instead of
-	// opening the terminal menu. terminalCtrlVPasteOff sends Control+V to the
-	// foreground program instead of pasting there, for platforms whose terminal
-	// pastes on Control+V by default (Windows and Linux).
+	// opening the terminal menu. terminalMiddleClickPasteOff leaves a middle
+	// click with nothing to do instead of pasting. terminalCtrlVPasteOff sends
+	// Control+V to the foreground program instead of pasting there, for
+	// platforms whose terminal pastes on Control+V by default (Windows and Linux).
 	terminalCopyOnSelect, terminalRightClickPaste bool
+	terminalMiddleClickPasteOff                   bool
 	terminalCtrlVPasteOff                         bool
 	terminalShortcutPriority                      bool
 	// terminalCtrlWCloseTab lets Close tab bound to Control+W close the tab
@@ -1958,6 +1969,7 @@ func (state *State) loadApplicationProfile() {
 	if state.options.Blank {
 		// Settings and hosts, but none of the tabs the last session left.
 		saved.Sessions, saved.Deck, saved.ActiveSession, saved.Workspace = nil, nil, 0, ""
+		saved.AssistantPanel = nil
 	}
 	// The user's schemes are part of the choices restore validates saved ids
 	// against, so they are read before the saved state.
@@ -2245,14 +2257,16 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitDialogOTP && state.editor.protocol.supportsPasswordTOTP() {
 			return &state.editor.otp
 		}
-		if state.editor.protocol == protocolWSL {
+		if state.editor.protocol == protocolWSL || state.editor.protocol == protocolLocal {
 			switch hit {
 			case hitDialogWSLUser:
-				return &state.editor.wslUser
-			case hitDialogWSLDirectory:
-				return &state.editor.wslDirectory
-			case hitDialogWSLCommand:
-				return &state.editor.wslCommand
+				if state.editor.protocol == protocolWSL {
+					return &state.editor.wslUser
+				}
+			case hitDialogStartupDirectory:
+				return &state.editor.startupDirectory
+			case hitDialogStartupCommand:
+				return &state.editor.startupCommand
 			}
 		}
 	case modalMoveHostGroup:
@@ -2941,6 +2955,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.setActiveSection(sectionForwards)
 		state.save()
 	case state.documentTabClick(id):
+	case state.remoteToolPanelClick(id):
 	case state.clickNotes(id):
 	case id == hitSnippets:
 		state.clearBroadcast()
@@ -2983,7 +2998,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitConnect:
 		state.connectTyped()
 	case id == hitAddHost || id == hitAddHostEmpty:
-		state.openHostDialog()
+		state.openNewHostDialog()
 	case id == hitAddHostGroup || id == hitNewHostGroup || id == hitHostsPanelNewGroup:
 		state.openNewHostGroup()
 	case id == hitImportSSHConfig:
@@ -3471,6 +3486,9 @@ func (state *State) clickHostDialog(id gfx.ID) {
 	if state.clickHostTags(id) {
 		return
 	}
+	if state.clickHostType(id) {
+		return
+	}
 	switch id {
 	case hitDialogClose, hitDialogCancel:
 		state.cancelHostTest()
@@ -3485,7 +3503,7 @@ func (state *State) clickHostDialog(id gfx.ID) {
 	case hitDialogTest:
 		state.startHostTest()
 	case hitHostProxyConfigure:
-		if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL {
+		if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL && state.editor.protocol != protocolLocal {
 			state.openHostProxyDialog()
 		}
 	case hitHostJumpConfigure:
@@ -3495,7 +3513,16 @@ func (state *State) clickHostDialog(id gfx.ID) {
 	}
 }
 
-// openHostDialog resets the form and shows the modal.
+// openNewHostDialog opens the New Host dialog on its connection-type chooser:
+// picking a type shows the form for it.
+func (state *State) openNewHostDialog() {
+	state.openHostDialog()
+	state.editor.choosingType = true
+}
+
+// openHostDialog resets the form and shows the modal on the form itself, for a
+// prefilled target, a host being edited or copied, and the dialogs that add a
+// host for something else.
 func (state *State) openHostDialog() {
 	state.cancelHostTest()
 	state.editor.newSSHPort = state.defaultSSHPort
@@ -4078,6 +4105,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		if result, handled := state.documentTabPointer(event); handled {
 			return result
 		}
+		if result, handled := state.remoteToolPanelPointer(event); handled {
+			return result
+		}
 	}
 	if result, handled := state.monitorPointer(event); handled {
 		return result
@@ -4396,6 +4426,9 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 		if result, handled := state.documentTabKey(event); handled {
 			return result
 		}
+		if result, handled := state.remoteToolPanelKey(event); handled {
+			return result
+		}
 	}
 	if result, handled := state.modalFilePropertiesKey(event); handled {
 		return result
@@ -4541,6 +4574,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result := state.hostFormKey(event); result.Handled {
+		return result
+	}
+	if result := state.hostTypeKey(event); result.Handled {
 		return result
 	}
 	if result, handled := state.transferCenterKey(event); handled {

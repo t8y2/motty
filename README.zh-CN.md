@@ -100,7 +100,7 @@ Motty 是一个桌面 SSH 客户端。终端、SFTP 面板、端口转发、远�
       回环地址时，还可以借一台 SSH 主机穿过去。</p>
     </td>
     <td width="50%" valign="top">
-      <p><strong>隧道看得见。</strong>本地、远程、SOCKS5 和 HTTP CONNECT 规则默认只绑定
+      <p><strong>隧道看得见。</strong>本地、远程、SOCKS5、HTTP CONNECT 和远程 SOCKS5 规则默认只绑定
       回环地址（监听地址按设备单独设置），显式保存、显式启动；隧道随拥有它的 SSH 标签页一起停止。</p>
     </td>
   </tr>
@@ -144,8 +144,12 @@ docker run -d --name motty \
 
 打开 `http://localhost:8090`，登录后即可在浏览器中使用工作台。容器保存的
 所有数据都在 `/data` 卷里。对外提供前请在前面加 TLS，并设置
-`MOTTY_SECURE_COOKIES=1`。参数和限制见
+`MOTTY_SECURE_COOKIES=1`。Docker Compose 示例、参数和限制见
 [Docker](https://motty.page/zh/docs/guides/docker)。
+
+用 Docker Compose 时，password要写成映射形式；列表写法
+`- MOTTY_PASSWORD='change-me'` 里的引号会算进值里。把宿主机目录挂到
+`/data` 时，目录属主需为镜像运行使用的 uid 1000（`chown -R 1000:1000`）。
 
 ### 包管理器
 
@@ -280,8 +284,8 @@ Cmd/Ctrl+F、Ctrl+H 查找与替换（区分大小写、全字匹配、正则）
 
 ### 转发与跳板链
 
-本地、远程、SOCKS5 和 HTTP CONNECT 规则只监听 loopback，持久保存并显式启动，
-随所属 SSH 标签页一起停止。跳板链的每一跳单独验证主机密钥和认证。全局出站
+本地、远程、SOCKS5、HTTP CONNECT 和远程 SOCKS5 规则只监听 loopback，持久保存并显式启动，
+随所属 SSH 标签页一起停止。远程 SOCKS5 在服务器上监听，经它选择的每个目标由本机访问。跳板链的每一跳单独验证主机密钥和认证。全局出站
 SOCKS5/HTTP 代理可以承载第一条连接；每台已保存的网络主机也可以继承全局设置、
 强制直连、使用自己的 SOCKS5/HTTP 代理，或通过 `cloudflared access ssh` 这样的
 代理命令（OpenSSH 的 `ProxyCommand`）连接。X11 转发先校验每个会话的假 cookie，
@@ -320,8 +324,8 @@ agent 通过 stdio 启动它，它只使用你对 agent 开放的主机，没有
 端口转发可通过 `forward_list`、`forward_update`、`forward_create` 和
 `forward_remove` 管理。`forward_list` 返回已保存转发的 id、模式、SSH 主机、监听地址和
 目标；窗口版 HTTP MCP 只列出其 SSH 主机已对 agent 开放的转发并附带运行状态，`mcp-serve`
-列出全部已保存转发。`forward_create` 可为已授权 `host_id` 新建 local、remote、SOCKS5
-或 HTTP CONNECT 转发；`forward_remove` 按 id 删除。窗口版 HTTP 的这些修改遵循访问级别并
+列出全部已保存转发。`forward_create` 可为已授权 `host_id` 新建 local、remote、SOCKS5、
+HTTP CONNECT 或 remote-socks5 转发；`forward_remove` 按 id 删除。窗口版 HTTP 的这些修改遵循访问级别并
 立即生效，修改目标时会像界面编辑一样停止正在运行的转发；`mcp-serve` 仅在“全部允许”下
 提供，保存后由运行中的 Motty 重载时应用。
 
@@ -428,7 +432,7 @@ Viva 负责窗口、输入、文本/输入法、焦点、布局、组件和渲�
 | `internal/rfb`、`internal/desktop/vnc` | VNC 协议与桌面后端 |
 | `internal/rdpcore`、`internal/desktop/rdp` | RDP 协议（MIT fork）与后端 |
 | `internal/sftpclient`、`internal/scpclient` | SFTP 和 SCP 客户端 |
-| `internal/forward` | 本地、远程、SOCKS5、HTTP CONNECT 转发 |
+| `internal/forward` | 本地、远程、SOCKS5、HTTP CONNECT 和远程 SOCKS5 转发 |
 | `internal/workbench` | 应用状态、界面、绘制和输入 |
 | `internal/ai` | 助手、工具、风险门和 MCP 服务器 |
 | `assets`、`docs`、`tools` | 品牌、技术说明和开发工具 |

@@ -206,16 +206,40 @@ printf 'info\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$cores" "$load1" "$load5" "$load15"
 # gives every mount point its device number, which matches the major:minor a
 # /proc/diskstats row carries. The match goes by the mount point, not by the df
 # source name, so partitions, device-mapper volumes and bind mounts resolve to
-# the right device; virtual filesystems (tmpfs, overlay) have no diskstats entry
-# and keep I/O unset rather than reporting zero.
+# the right device; virtual filesystems (tmpfs) have no diskstats entry and
+# overlay mounts get a virtual one, so both keep I/O unset rather than
+# reporting zero.
 # The listing is not restricted to local filesystems: df -l treats a network or
 # FUSE mount as remote (a source such as JuiceFS:vol contains a colon) and drops
 # it, which hid the NAS and object-store volumes most worth watching. timeout(1)
 # bounds the scan so one stale mount cannot stall the sample; rows df already
 # printed survive because awk reads them as they stream.
+# One backing filesystem is listed once: bind mounts and btrfs subvolumes share
+# a device number, and an overlay mount is counted under the device holding its
+# upperdir (or its first lowerdir when read-only), so container roots do not
+# repeat the disk they live on. An overlay whose backing path is outside this
+# mount namespace, as when a container guest sees its own root and container
+# bind mounts, has a virtual device and is matched to another such overlay by
+# its statfs capacity instead; distinct real devices are never merged by size.
 df_cmd="df -Pk"
 if command -v timeout >/dev/null 2>&1; then df_cmd="timeout 2 $df_cmd"; fi
 $df_cmd 2>/dev/null | awk '
+function unescape(s) {
+    gsub(/\\040/, " ", s); gsub(/\\011/, "\t", s); gsub(/\\012/, "\n", s); gsub(/\\134/, "\\", s)
+    return s
+}
+function backingdev(path,    j, mp, best) {
+    best = ""
+    for (j = 1; j <= nmount; j++) {
+        mp = mounts[j]
+        if (fstype[mp] == "overlay") continue
+        if (mp == "/" || path == mp || (length(path) > length(mp) && substr(path, 1, length(mp)) == mp && substr(path, length(mp) + 1, 1) == "/")) {
+            if (length(mp) > length(best)) best = mp
+        }
+    }
+    if (best != "") return devnum[best]
+    return ""
+}
 BEGIN {
     while ((getline line < "/proc/diskstats") > 0) {
         n = split(line, df, " ")
@@ -224,9 +248,27 @@ BEGIN {
     while ((getline line < "/proc/self/mountinfo") > 0) {
         n = split(line, mi, " ")
         if (n >= 5) {
-            mp = mi[5]
-            gsub(/\\040/, " ", mp); gsub(/\\011/, "\t", mp); gsub(/\\012/, "\n", mp); gsub(/\\134/, "\\", mp)
+            mp = unescape(mi[5])
             devnum[mp] = mi[3]
+            fstype[mp] = ""; backing[mp] = ""
+            sep = 0
+            for (i = 6; i <= n; i++) if (mi[i] == "-") { sep = i; break }
+            if (sep && sep + 3 <= n) {
+                fstype[mp] = mi[sep + 1]
+                opts = unescape(mi[sep + 3])
+                upper = ""; lower = ""
+                m = split(opts, opt, ",")
+                for (i = 1; i <= m; i++) {
+                    if (index(opt[i], "upperdir=") == 1) upper = substr(opt[i], 10)
+                    else if (index(opt[i], "lowerdir=") == 1 && lower == "") {
+                        lower = substr(opt[i], 10)
+                        colon = index(lower, ":")
+                        if (colon > 0) lower = substr(lower, 1, colon - 1)
+                    }
+                }
+                backing[mp] = upper != "" ? upper : lower
+            }
+            mounts[++nmount] = mp
         }
     }
 }
@@ -236,14 +278,40 @@ NR>1 && match($0, /[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+%[ \t]+\//) {
     source = substr($0, 1, RSTART - 1); split(substr($0, RSTART, RLENGTH), size, " ")
     mount = substr($0, RSTART + RLENGTH - 1)
     virtual=(source=="tmpfs" || source=="devtmpfs" || mount ~ /^\/(dev|sys|proc|run)(\/|$)/ || mount ~ /^\/snap\// || mount ~ /^\/etc\/(hosts|hostname|resolv.conf)$/)
-    key = devnum[mount]
-    if (key in diskio) {
-        split(diskio[key], io, "\t")
-        printf "disk\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t1\n", size[1],size[2],size[3],size[4],virtual,mount,io[1],io[2]
-    } else {
-        printf "disk\t%s\t%s\t%s\t%s\t%d\t%s\t0\t0\t0\n", size[1],size[2],size[3],size[4],virtual,mount
+    overlay = (fstype[mount] == "overlay")
+    key = ""
+    if (overlay) {
+        backing_dev = backingdev(backing[mount])
+        if (backing_dev != "") key = "dev:" backing_dev
+        else key = "cap:" size[1] ":" size[3]
+    } else if (devnum[mount] != "") {
+        key = "dev:" devnum[mount]
     }
-    if (++count>=64) exit
+    if (!virtual && key != "" && (key in slot)) {
+        old = slot[key]
+        # Prefer / as the row that stands for the filesystem, then a real mount
+        # over an overlay counted under its backing device.
+        if (smount[old] != "/" && (mount == "/" || (soverlay[old] && !overlay))) {
+            smount[old] = mount; stotal[old] = size[1]; sused[old] = size[2]; savail[old] = size[3]; spercent[old] = size[4]; svirtual[old] = virtual; soverlay[old] = overlay
+        }
+        next
+    }
+    if (count >= 64) exit
+    count++
+    idx = ++rows
+    smount[idx] = mount; stotal[idx] = size[1]; sused[idx] = size[2]; savail[idx] = size[3]; spercent[idx] = size[4]; svirtual[idx] = virtual; soverlay[idx] = overlay
+    if (!virtual && key != "") slot[key] = idx
+}
+END {
+    for (i = 1; i <= rows; i++) {
+        key = devnum[smount[i]]
+        if (key in diskio) {
+            split(diskio[key], io, "\t")
+            printf "disk\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t1\n", stotal[i],sused[i],savail[i],spercent[i],svirtual[i],smount[i],io[1],io[2]
+        } else {
+            printf "disk\t%s\t%s\t%s\t%s\t%d\t%s\t0\t0\t0\n", stotal[i],sused[i],savail[i],spercent[i],svirtual[i],smount[i]
+        }
+    }
 }'
 awk 'NR>2 {
     split($0,parts,":"); name=parts[1]; gsub(/^[ \t]+|[ \t]+$/, "", name)

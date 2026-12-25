@@ -405,9 +405,15 @@ func (state *State) hostsPanelPrivacyAddress(host Host) string {
 			host.Address = hidden
 		}
 		return host.wslTarget(state.messages.WSL.DefaultDistribution)
-	case host.ID == localHostID, host.Protocol == protocolSerial, host.Protocol == protocolADB, host.Protocol == protocolWeb:
+	case host.ID == localHostID, host.Protocol == protocolSerial, host.Protocol == protocolADB, host.Protocol == protocolWeb, host.Protocol == protocolLocal:
 		if addressHidden {
 			return hidden
+		}
+		if host.Protocol == protocolLocal {
+			if host.Address == "" {
+				return state.messages.LocalShell.DefaultShell
+			}
+			return host.Address
 		}
 		return host.Address
 	case host.Protocol == protocolFTP || host.Protocol == protocolTelnet || host.isDesktop():
@@ -571,7 +577,7 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 		ui.Row().Height(hostsPanelHeader).Shrink(0).FillWidth().PadSides(0, 6, 0, 12).Gap(2).Items(ui.Center).Children(func() {
 			ui.Text(m.NavHosts).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Grow(1).MinWidth(0)
 			if ui.Button(m.NewHost).Icon(lucideIcons[iconPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewHost).Clicked() {
-				ui.After(state.openHostDialog)
+				ui.After(state.openNewHostDialog)
 			}
 			// The press is taken by the click path through the button's own
 			// identity, the way the page's toolbar buttons are: a second

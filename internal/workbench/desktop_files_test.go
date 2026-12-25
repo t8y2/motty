@@ -26,6 +26,7 @@ type fileDesktop struct {
 	typed        []string
 	keys         []desktop.KeyEvent
 	offers       [][]string
+	sources      [][]desktop.FileSource
 	images       [][]byte
 	remoteImages [][]byte
 	offer        desktop.FileOffer
@@ -50,6 +51,15 @@ func (s *fileDesktop) SetClipboardFiles(paths []string) (desktop.FileOffer, erro
 	if hold {
 		<-release
 	}
+	return offer, err
+}
+
+func (s *fileDesktop) SetClipboardFileSources(files []desktop.FileSource) (desktop.FileOffer, error) {
+	s.mu.Lock()
+	s.sources = append(s.sources, append([]desktop.FileSource(nil), files...))
+	offer, err := s.offer, s.err
+	s.mu.Unlock()
+	s.started <- struct{}{}
 	return offer, err
 }
 
@@ -140,6 +150,13 @@ func (s *fileDesktop) offered() [][]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([][]string(nil), s.offers...)
+}
+
+// offeredSources returns the source offers made so far.
+func (s *fileDesktop) offeredSources() [][]desktop.FileSource {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([][]desktop.FileSource(nil), s.sources...)
 }
 
 func (s *fileDesktop) offeredImages() [][]byte {

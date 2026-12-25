@@ -762,6 +762,9 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if result, handled := state.documentTabShortcut(event); handled {
 		return result
 	}
+	if result, handled := state.remoteToolPanelShortcut(event); handled {
+		return result
+	}
 	if result := state.noteEditingKey(event); result.Handled {
 		return result
 	}
@@ -929,9 +932,17 @@ func (state *State) terminalPasteChord() keymap.Chord {
 // shortcutTextInput includes native inputs owned by embedded presenters, whose
 // editors are resolved separately from EditorFor by the main window.
 func (state *State) shortcutTextInput(target gfx.ID) bool {
+	if target.IsZero() {
+		return false
+	}
 	context := app.TextInputContext{ID: target}
+	if (state.dockedRemoteToolForHit(target) != nil || state.dockedRemoteToolWithModal() != nil) &&
+		state.chrome.windowPage != nil && state.chrome.windowPage.TextInput(context) != nil {
+		return true
+	}
 	return state.EditorFor(target) != nil || state.SFTPTabInput(context) != nil ||
 		state.DocumentTabInput(context) != nil ||
+		state.RemoteToolPanelInput(context) != nil ||
 		state.SFTPInput(context) != nil || state.RemoteToolsInput(context) != nil ||
 		state.AIPanelInput(context) != nil
 }

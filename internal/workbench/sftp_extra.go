@@ -32,6 +32,7 @@ var (
 	hitSFTPSaveLinkAs         = tree.ID(sftpHits, "sftp-save-link-as")
 	hitSFTPBookmarkToggle     = tree.ID(sftpHits, "sftp-bookmark-toggle")
 	hitSFTPBookmarkList       = tree.ID(sftpHits, "sftp-bookmark-list")
+	hitSFTPCopyAddress        = tree.ID(sftpHits, "sftp-copy-address")
 	hitSFTPBookmarkDismiss    = tree.ID(sftpHits, "sftp-bookmark-dismiss")
 	hitSFTPExtract            = tree.ID(sftpHits, "sftp-extract")
 	hitSFTPCompressionCancel  = tree.ID(sftpHits, "compression-cancel")
@@ -118,8 +119,6 @@ func (state *State) clickSFTPExtra(session *Session, view *sftpView, id gfx.ID) 
 		state.locateSFTPTerminal(view)
 	case id == hitSFTPPaneToggle:
 		state.toggleSFTPPane(view)
-	case id == hitSFTPDownloadHere && !view.busy:
-		state.downloadHere(view)
 	case id == hitSFTPNewLink && !view.busy:
 		state.openSFTPLinkDialog(view)
 	case id == hitSFTPSaveLinkAs && !view.busy:
@@ -128,6 +127,8 @@ func (state *State) clickSFTPExtra(session *Session, view *sftpView, id gfx.ID) 
 		// The star keeps the folder a side shows: the editor opens on the
 		// favorite that keeps it already, or on a new one for it.
 		sftpPlaceBrowser{owner: state, session: session, view: view}.editFolderFavorite(id == hitSFTPLocalStar)
+	case id == hitSFTPCopyAddress:
+		state.copySFTPCurrentPath(view)
 	case id == hitSFTPBookmarkList:
 		sftpPlaceBrowser{owner: state, session: session, view: view}.openDirectoryPlaces(false)
 	case id == hitSFTPLocalPlaces:

@@ -4,13 +4,16 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"motty/internal/ai/mcp"
 	"motty/internal/ai/store"
 	"motty/internal/appconfig"
 	"motty/internal/configstore"
+	"motty/internal/workbench"
 )
 
 func TestRunMCPServeAllHostsFlagValidation(t *testing.T) {
@@ -78,5 +81,34 @@ func TestRunMCPServeAllHostsFlagValidation(t *testing.T) {
 	}
 	if !parsed.AllHosts || len(parsed.Hosts) != 0 || !parsed.AllowShell {
 		t.Fatalf("unexpected grant record: %s", record)
+	}
+}
+
+func TestMCPReloadArgsKeepRestrictions(t *testing.T) {
+	flags := flag.NewFlagSet("mcp-serve", flag.ContinueOnError)
+	flags.String("access", "", "")
+	flags.String("data-dir", "", "")
+	flags.Bool("allow-shell", false, "")
+	var options workbench.AgentOptions
+	for name, values := range map[string]*[]string{
+		"host": &options.HostSelectors, "allow-tool": &options.AllowedTools, "transfer-root": &options.TransferRoots,
+	} {
+		flags.Func(name, "", func(value string) error { *values = append(*values, value); return nil })
+	}
+	if err := flags.Parse([]string{
+		"--host", "web", "--host=ops", "--access", "observe", "--allow-shell=false",
+		"--allow-tool", "list_hosts", "--allow-tool", "host_activity",
+		"--transfer-root", "/a", "--transfer-root", "/b", "--data-dir", "/with spaces",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := mcpReloadArgs(flags, options, []string{"host_a", "host_b"})[1:]
+	want := []string{
+		"mcp-serve", "--access=observe", "--allow-shell=false", "--allow-tool=list_hosts",
+		"--allow-tool=host_activity", "--data-dir=/with spaces", "--host=host_a", "--host=host_b",
+		"--transfer-root=/a", "--transfer-root=/b",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("updated arguments: %q", got)
 	}
 }

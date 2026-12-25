@@ -290,6 +290,8 @@ const (
 	KindCursorCLI      = "cursor-cli"
 	KindCodeBuddyCLI   = "codebuddy-cli"
 	KindAntigravityCLI = "antigravity-cli"
+	KindKiroCLI        = "kiro-cli"
+	KindOmpCLI         = "omp-cli"
 )
 
 // Authentication styles of an Anthropic provider. The empty value means the
@@ -318,7 +320,7 @@ func ValidAPIFormat(format string) bool {
 }
 
 func IsCLIKind(kind string) bool {
-	return kind == KindClaudeCLI || kind == KindCodexCLI || kind == KindOpenCodeCLI || kind == KindPiCLI || kind == KindQoderCLI || kind == KindCursorCLI || kind == KindCodeBuddyCLI || kind == KindAntigravityCLI
+	return kind == KindClaudeCLI || kind == KindCodexCLI || kind == KindOpenCodeCLI || kind == KindPiCLI || kind == KindQoderCLI || kind == KindCursorCLI || kind == KindCodeBuddyCLI || kind == KindAntigravityCLI || kind == KindKiroCLI || kind == KindOmpCLI
 }
 
 func ValidProviderKind(kind string) bool {
@@ -453,6 +455,37 @@ func (s *Store) Providers() ([]Provider, error) {
 		out = append(out, p)
 	}
 	return out, wrapDB(rows.Err())
+}
+
+// EnabledModelProvider reads the connection and both enable flags in one
+// snapshot. A selected model name alone cannot authorize a deleted model.
+func (s *Store) EnabledModelProvider(cached Provider, model string) (Provider, bool, error) {
+	var p Provider
+	var legacy bool
+	err := s.db.QueryRow(`SELECT p.id,p.name,p.kind,p.base_url,p.models_url,p.proxy_url,
+		p.has_key,p.has_proxy_password,p.auth_style,p.api_format,p.api_key<>''
+		FROM providers p JOIN models m ON m.provider_id=p.id
+		WHERE p.id=? AND m.name=? AND p.enabled=1 AND m.enabled=1`, cached.ID, model).
+		Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL,
+			&p.HasKey, &p.HasProxyPassword, &p.AuthStyle, &p.APIFormat, &legacy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Provider{}, false, nil
+	}
+	if err != nil {
+		return Provider{}, false, wrapDB(err)
+	}
+	// Only v1 databases can have a legacy key. Migration clears it, so
+	// check its presence without reading or transmitting the secret again.
+	if legacy {
+		if !p.HasKey || cached.APIKey == "" || cached.Kind != p.Kind || cached.BaseURL != p.BaseURL ||
+			cached.ModelsURL != p.ModelsURL || cached.ProxyURL != p.ProxyURL ||
+			cached.AuthStyle != p.AuthStyle || cached.APIFormat != p.APIFormat {
+			return Provider{}, false, nil
+		}
+		p.APIKey = cached.APIKey
+	}
+	p.Enabled = true
+	return p, true, nil
 }
 
 // LegacyKeys returns the plaintext API keys that schema v1 left in the

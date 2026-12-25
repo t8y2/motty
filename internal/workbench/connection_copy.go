@@ -74,7 +74,7 @@ type secretClipboardState struct {
 // fabricate the local OS user.
 func (state *State) connectionCopyUsername(host Host) string {
 	switch {
-	case host.ID == localHostID || host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb:
+	case host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb || host.isLocal():
 		return ""
 	case host.isWSL():
 		return host.User
@@ -149,6 +149,8 @@ func connectionProtocolName(host Host) string {
 		return "SPICE"
 	case protocolWSL:
 		return "WSL"
+	case protocolLocal:
+		return "Local"
 	case protocolADB:
 		return "ADB"
 	case protocolWeb:
@@ -171,7 +173,7 @@ func (state *State) formatConnectionInfoWithPassword(host Host, password string)
 	add(m.CopyInfoFieldName, host.Label)
 	add(m.CopyInfoFieldProtocol, connectionProtocolName(host))
 	add(m.FieldAddress, host.Address)
-	if host.Port != 0 && host.Protocol != protocolSerial && !host.isWSL() {
+	if host.Port != 0 && host.Protocol != protocolSerial && !host.isWSL() && !host.isLocalShell() {
 		add(m.FieldPort, strconv.Itoa(int(host.Port)))
 	}
 	add(m.FieldUser, state.connectionCopyUsername(host))

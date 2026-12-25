@@ -202,6 +202,8 @@ func TestForwardRejectsUnsafeOrInvalidConfiguration(t *testing.T) {
 		{name: "remote missing listener", config: Config{ListenAddress: "127.0.0.1:8080", Destination: "127.0.0.1:80", Mode: ModeRemote, Dial: (&net.Dialer{}).DialContext}},
 		{name: "remote wildcard listener", config: Config{ListenAddress: "0.0.0.0:8080", Destination: "127.0.0.1:80", Mode: ModeRemote, Listen: net.Listen, Dial: (&net.Dialer{}).DialContext}},
 		{name: "remote missing destination", config: Config{ListenAddress: "127.0.0.1:8080", Mode: ModeRemote, Listen: net.Listen, Dial: (&net.Dialer{}).DialContext}},
+		{name: "remote SOCKS5 fixed destination", config: Config{ListenAddress: "127.0.0.1:0", Destination: "example.com:80", Mode: ModeRemoteSOCKS5, Listen: net.Listen, Dial: (&net.Dialer{}).DialContext}},
+		{name: "remote SOCKS5 missing listener", config: Config{ListenAddress: "127.0.0.1:8080", Mode: ModeRemoteSOCKS5, Dial: (&net.Dialer{}).DialContext}},
 		{name: "unknown mode", config: Config{ListenAddress: "127.0.0.1:0", Mode: Mode(99), Dial: (&net.Dialer{}).DialContext}},
 	}
 	for _, test := range tests {
@@ -673,60 +675,79 @@ func (listener *delayedCloseListener) Close() error {
 }
 
 func TestRemoteCloseAsyncDoesNotWaitForTheServer(t *testing.T) {
-	release := make(chan struct{})
-	opened := make(chan struct{})
-	destinationClosed := make(chan struct{})
-	forward, err := Start(Config{
-		Mode: ModeRemote, ListenAddress: "127.0.0.1:0", Destination: "127.0.0.1:7897",
-		Listen: func(network, address string) (net.Listener, error) {
-			listener, err := net.Listen(network, address)
-			if err != nil {
-				return nil, err
+	for _, test := range []struct {
+		name string
+		mode Mode
+	}{
+		{name: "remote", mode: ModeRemote},
+		{name: "remote SOCKS5", mode: ModeRemoteSOCKS5},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			release := make(chan struct{})
+			opened := make(chan struct{})
+			destinationClosed := make(chan struct{})
+			config := Config{
+				Mode: test.mode, ListenAddress: "127.0.0.1:0",
+				Listen: func(network, address string) (net.Listener, error) {
+					listener, err := net.Listen(network, address)
+					if err != nil {
+						return nil, err
+					}
+					return &delayedCloseListener{Listener: listener, release: release}, nil
+				},
+				Dial: func(context.Context, string, string) (net.Conn, error) {
+					near, far := net.Pipe()
+					t.Cleanup(func() { _ = far.Close() })
+					go func() {
+						_, _ = far.Read(make([]byte, 1))
+						close(destinationClosed)
+					}()
+					close(opened)
+					return near, nil
+				},
 			}
-			return &delayedCloseListener{Listener: listener, release: release}, nil
-		},
-		Dial: func(context.Context, string, string) (net.Conn, error) {
-			near, far := net.Pipe()
-			t.Cleanup(func() { _ = far.Close() })
+			if test.mode == ModeRemote {
+				config.Destination = "127.0.0.1:7897"
+			}
+			forward, err := Start(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := net.Dial("tcp", forward.Status().ListenAddress)
+			if err != nil {
+				close(release)
+				forward.Close()
+				t.Fatal(err)
+			}
+			defer client.Close()
+			if test.mode == ModeRemoteSOCKS5 {
+				writeOneByteAtATime(t, client, []byte{socks5Version, 1, socks5MethodNone})
+				readSOCKS5Response(t, client, []byte{socks5Version, socks5MethodNone})
+				writeOneByteAtATime(t, client, socks5ConnectRequest(socks5AddressIPv4, []byte{127, 0, 0, 1}, 7897))
+			}
+			<-opened
+			returned := make(chan struct{})
 			go func() {
-				_, _ = far.Read(make([]byte, 1))
-				close(destinationClosed)
+				forward.CloseAsync()
+				close(returned)
 			}()
-			close(opened)
-			return near, nil
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
+			select {
+			case <-returned:
+			case <-time.After(200 * time.Millisecond):
+				close(release)
+				<-returned
+				forward.Close()
+				t.Fatal("closing a remote forward waited for the server")
+			}
+			select {
+			case <-destinationClosed:
+			case <-time.After(200 * time.Millisecond):
+				close(release)
+				forward.Close()
+				t.Fatal("an existing proxy stream stayed open while the server delayed cancellation")
+			}
+			close(release)
+			forward.Close()
+		})
 	}
-	client, err := net.Dial("tcp", forward.Status().ListenAddress)
-	if err != nil {
-		close(release)
-		forward.Close()
-		t.Fatal(err)
-	}
-	defer client.Close()
-	<-opened
-	returned := make(chan struct{})
-	go func() {
-		forward.CloseAsync()
-		close(returned)
-	}()
-	select {
-	case <-returned:
-	case <-time.After(200 * time.Millisecond):
-		close(release)
-		<-returned
-		forward.Close()
-		t.Fatal("closing a remote forward waited for the server")
-	}
-	select {
-	case <-destinationClosed:
-	case <-time.After(200 * time.Millisecond):
-		close(release)
-		forward.Close()
-		t.Fatal("an existing proxy stream stayed open while the server delayed cancellation")
-	}
-	close(release)
-	forward.Close()
 }

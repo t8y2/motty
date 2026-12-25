@@ -796,13 +796,15 @@ releases it.
 Files copied in one remote desktop host can also be pasted into another remote
 desktop host on this computer. Where the local clipboard holds the received
 paths (macOS and Linux), the other host is offered them like any local copy.
-On Windows the promise is saved into a private directory under the system
-temporary directory when the user pastes into another remote desktop — once for
-as long as the clipboard holds that promise — and the other host is offered the
-saved files. A promised file that cannot be read is counted and left out, as in
-a download. A copy the user started keeps going while they switch to another
-host's tab or window or to another application; copying anything else on this
-computer replaces the clipboard and revokes that copy.
+On Windows the promise is offered to another host as a file list whose contents
+are read from the source host when the target pastes them: the other host sees
+the files on its clipboard as soon as it comes to the front, so its own paste
+(Ctrl+V, or Explorer's right-click Paste) works at once, and nothing is saved or
+read here until a paste asks for the bytes. A promised file whose contents
+cannot be read fails that paste without affecting the other files. A copy the
+user started keeps going while they switch to another host's tab or window or
+to another application; copying anything else on this computer replaces the
+clipboard and revokes that copy.
 
 Where the files are downloaded, the clipboard holds paths, not copies: the
 staging directory has to stay while a paste may still read it, and the system's

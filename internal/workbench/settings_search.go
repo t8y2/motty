@@ -447,7 +447,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		group(settingsGeneral, m.SettingsSidebar, m.HideAppNavigation, m.HideAppNavigationDescription)
 		if state.options.OpenContentWindow != nil {
 			mw := m.ModuleWindows
-			moduleAlias := "separate window pop out detach floating 独立窗口 弹出 分离 弹窗 視窗 彈出"
+			moduleAlias := "separate window pop out detach floating process container docker podman 独立窗口 弹出 分离 弹窗 进程 容器 視窗 彈出 行程"
 			rowSearch(settingsGeneral, mw.Group, mw.GroupDescription, moduleAlias)
 			for mod := detachableModule(0); mod < detachableModuleCount; mod++ {
 				group(settingsGeneral, mw.Group, state.moduleLabel(mod), state.moduleDescription(mod))
@@ -591,6 +591,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, m.SettingsSecMouse, m.SettingsSecMouse, "")
 	row(settingsTerminal, tools.InputClickRow, tools.InputClickDescription)
 	row(settingsTerminal, tools.RightClickPasteRow, tools.RightClickPasteDescription)
+	row(settingsTerminal, tools.MiddleClickPasteRow, tools.MiddleClickPasteDescription)
 	row(settingsTerminal, tools.LinkDetectRow, tools.LinkDetectDescription)
 	row(settingsTerminal, tools.LinkPlainClickRow, tools.LinkPlainClickDescription)
 	row(settingsTerminal, tools.CopyOnSelectRow, "")
@@ -795,7 +796,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		// page: the result says what the row is for, and opens it by a name of
 		// its own. The words of its buttons find it too.
 		actions := ai.CLIAuthLogin + " " + ai.CLIAuthRecheck
-		if provider.Kind == store.KindCodexCLI {
+		if cliHasDeviceLogin(provider.Kind) {
 			actions += " " + ai.CLIAuthDevice
 		}
 		add(settingsEntry{category: settingsAssistant, label: ai.CLIAuthTitle + " · " + provider.Name, search: provider.Name + " " + actions,

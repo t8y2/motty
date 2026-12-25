@@ -25,6 +25,7 @@ type Request struct {
 	TunnelRelay           string           `json:"tunnel_relay,omitempty"`
 	Encrypted             bool             `json:"encrypted,omitempty"`
 	Clipboard             bool             `json:"clipboard,omitempty"`
+	ShowLocalPointer      bool             `json:"show_local_pointer,omitempty"`
 	ColorDepth            int              `json:"color_depth,omitempty"`
 	Encoding              desktop.Encoding `json:"encoding,omitempty"`
 	Width                 int              `json:"width,omitempty"`

@@ -133,6 +133,22 @@ var adapters = map[string]adapter{
 	// private --gemini_dir keeps the user's other customizations out; only the
 	// login file and model selection are shared. The custom agent exposes no
 	// built-in tools, so the model can only call Motty's eager MCP tools.
+	// Kiro runs as an ACP agent in the run's private directory, with a private
+	// agent there that offers only Motty's MCP server; see runKiroACP.
+	store.KindKiroCLI: {
+		program:  "kiro-cli",
+		help:     []string{"acp", "--help"},
+		required: []string{"--agent", "--model"},
+	},
+	// omp (oh-my-pi) runs as an ACP agent with its built-in tools, other MCP
+	// servers, extensions, skills, rules and context files switched off, and
+	// Motty's MCP server given to its session; see ompArgs.
+	store.KindOmpCLI: {
+		program: "omp",
+		required: []string{"--no-tools", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files",
+			"--no-lsp", "--no-title", "--offline", "--only-mcp", "--session-dir", "--approval-mode", "--model"},
+		checks: []capabilityCheck{{label: "acp --help", args: []string{"acp", "--help"}, validate: validateOmpACP}},
+	},
 	store.KindAntigravityCLI: {
 		program: "agy",
 		required: []string{"--input-format", "--output-format", "--settings", "--agent",

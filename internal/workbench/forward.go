@@ -251,7 +251,7 @@ func (forward *forwardRecord) destination() string {
 
 func (forward *forwardRecord) displayListener(messages i18n.Messages) string {
 	address := forward.listenAddress()
-	if forward.Mode == portforward.ModeRemote {
+	if portforward.ListensRemotely(forward.Mode) {
 		return fmt.Sprintf(messages.ForwardRemoteListenerFmt, address)
 	}
 	return address
@@ -259,7 +259,7 @@ func (forward *forwardRecord) displayListener(messages i18n.Messages) string {
 
 func (forward *forwardRecord) displayDestination(messages i18n.Messages) string {
 	switch forward.Mode {
-	case portforward.ModeSOCKS5:
+	case portforward.ModeSOCKS5, portforward.ModeRemoteSOCKS5:
 		return messages.ForwardModeSOCKS5
 	case portforward.ModeHTTPConnect:
 		return messages.ForwardModeHTTPConnect
@@ -276,6 +276,8 @@ func (forward *forwardRecord) savedMode() string {
 		return "socks5"
 	case portforward.ModeHTTPConnect:
 		return "http-connect"
+	case portforward.ModeRemoteSOCKS5:
+		return "remote-socks5"
 	default:
 		return ""
 	}
@@ -341,7 +343,7 @@ func forwardFailureText(messages i18n.Messages, forward forwardRecord, err error
 func (forward *forwardRecord) stop() {
 	if forward.runner != nil {
 		runner := forward.runner
-		if forward.Mode == portforward.ModeRemote {
+		if portforward.ListensRemotely(forward.Mode) {
 			go runner.Close()
 		} else {
 			runner.CloseAsync()
@@ -488,10 +490,10 @@ func (editor *forwardEditor) relayCommand() string {
 	return defaultRelayCommand
 }
 
-// modeUsesClientDestination reports whether a forward of this kind ends at the
-// client, so the destination fields are not shown.
+// modeUsesClientDestination reports whether a forward's clients choose their
+// destination, so the destination fields are not shown.
 func modeUsesClientDestination(mode portforward.Mode) bool {
-	return mode == portforward.ModeSOCKS5 || mode == portforward.ModeHTTPConnect
+	return portforward.UsesClientDestination(mode)
 }
 
 // modeUsesServerDestination reports whether a forward of this kind dials its
@@ -499,7 +501,7 @@ func modeUsesClientDestination(mode portforward.Mode) bool {
 // shell can stand in for a forwarded channel. A remote forward listens on the
 // server and dials locally, so it cannot.
 func modeUsesServerDestination(mode portforward.Mode) bool {
-	return mode != portforward.ModeRemote
+	return !portforward.ListensRemotely(mode)
 }
 
 func (editor *forwardEditor) port(field forwardField) (uint16, bool) {
@@ -894,14 +896,14 @@ func (state *State) forwardPortConflict(forward forwardRecord) string {
 		if other.ID == forward.ID || other.runner == nil || !forwardListenersOverlap(*other, forward) {
 			continue
 		}
-		if forward.Mode == portforward.ModeRemote {
-			if other.Mode == portforward.ModeRemote &&
+		if portforward.ListensRemotely(forward.Mode) {
+			if portforward.ListensRemotely(other.Mode) &&
 				other.HostAddress == forward.HostAddress && other.HostUser == forward.HostUser && other.HostPort == forward.HostPort {
 				return state.messages.ErrForwardRemoteTaken
 			}
 			continue
 		}
-		if other.Mode != portforward.ModeRemote {
+		if !portforward.ListensRemotely(other.Mode) {
 			return state.messages.ErrForwardLocalTaken
 		}
 	}
@@ -947,7 +949,7 @@ func (state *State) startForward(forward *forwardRecord, session *Session) {
 		state.failForward(forward, message)
 		return
 	}
-	if forward.Mode == portforward.ModeRemote {
+	if portforward.ListensRemotely(forward.Mode) {
 		state.startRemoteForward(forward, session)
 		return
 	}
@@ -993,7 +995,7 @@ func (state *State) startRemoteForward(forward *forwardRecord, session *Session)
 	listenAddress := forward.listenAddress()
 	destination := forward.destination()
 	listen := session.conn.Listen
-	// A remote forward listens on the server and dials the destination from the
+	// A remote listener opens on the server and dials its destination from the
 	// client. A page has no stack to dial with, so its client side is the relay.
 	dial := (&net.Dialer{}).DialContext
 	if state.options.DialDirect != nil {
@@ -1003,7 +1005,7 @@ func (state *State) startRemoteForward(forward *forwardRecord, session *Session)
 		runner, err := portforward.Start(portforward.Config{
 			ListenAddress:    listenAddress,
 			Destination:      destination,
-			Mode:             portforward.ModeRemote,
+			Mode:             forward.Mode,
 			AllowNonLoopback: true,
 			Listen:           listen,
 			Dial:             dial,
@@ -1350,6 +1352,8 @@ func restoreForwardMode(saved string) (portforward.Mode, bool) {
 		return portforward.ModeSOCKS5, true
 	case "http-connect":
 		return portforward.ModeHTTPConnect, true
+	case "remote-socks5":
+		return portforward.ModeRemoteSOCKS5, true
 	default:
 		return 0, false
 	}

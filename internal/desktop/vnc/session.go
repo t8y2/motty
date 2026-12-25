@@ -356,12 +356,31 @@ func (s sink) Bell() {
 	s.session.wake()
 }
 
+// cursorVisible reports whether a decoded cursor shape has any opaque pixel.
+func cursorVisible(bgra []byte) bool {
+	for index := 3; index < len(bgra); index += 4 {
+		if bgra[index] != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (s sink) Cursor(hotX, hotY, width, height int, bgra []byte) {
+	empty := width == 0 || height == 0
+	visible := !empty && cursorVisible(bgra)
 	s.session.mu.Lock()
-	if width == 0 || height == 0 {
+	switch {
+	case !visible && s.session.opts.ShowLocalPointer:
+		// The server shows no pointer of its own that it could paint into the
+		// picture, as x0vncserver does on a headless display; keep the local
+		// pointer where the user can find it.
+		s.session.pointerKind = desktop.PointerSystem
+		s.session.pointerShape = desktop.PointerShape{}
+	case empty:
 		s.session.pointerKind = desktop.PointerHidden
 		s.session.pointerShape = desktop.PointerShape{}
-	} else {
+	default:
 		s.session.pointerKind = desktop.PointerBitmap
 		s.session.pointerShape = desktop.PointerShape{
 			Width:  width,

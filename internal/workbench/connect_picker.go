@@ -50,13 +50,14 @@ func (state *State) connectPickerAddHostVisible() bool {
 // a recognizable connection target, its endpoint fields are prefilled.
 func (state *State) openHostDialogFromConnectPicker() {
 	typed := strings.TrimSpace(state.commandPalette.search.String())
-	state.openHostDialog()
-	if typed == "" {
-		return
+	if typed != "" {
+		if parsed, err := parseConnection(typed); err == nil && looksLikeConnectionTarget(typed, parsed) {
+			state.openHostDialog()
+			state.prefillHostDialogFromConnection(parsed)
+			return
+		}
 	}
-	if parsed, err := parseConnection(typed); err == nil && looksLikeConnectionTarget(typed, parsed) {
-		state.prefillHostDialogFromConnection(parsed)
-	}
+	state.openNewHostDialog()
 }
 
 func (state *State) openConnectPicker() {

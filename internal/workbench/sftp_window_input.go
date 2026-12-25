@@ -833,12 +833,19 @@ func (w *sftpWindow) click(id gfx.ID) {
 			w.editFolderFavoriteOnSide(side)
 			return
 		}
+		if id == sftpPanePlacesCopy[side] {
+			if tab := w.visibleTabOn(side); tab != nil {
+				w.setActiveSide(side)
+				w.owner.copySFTPCurrentPath(tab.view)
+			}
+			return
+		}
 		if id == sftpPaneTransferBtn[side] {
 			w.setActiveSide(side)
 			w.queueSelectionFromSide(side)
 			return
 		}
-		if column, ok := id.In(sftpWindowSortHits[side]); ok && column < int(sftpColumnCount) && w.owner.sftpColumns.enabled(sftpColumnKey(column)) {
+		if column, ok := id.In(sftpWindowSortHits[side]); ok && column < int(sftpColumnCount) && w.ui.panes[side].columns.enabled(sftpColumnKey(column)) {
 			if tab := w.visibleTabOn(side); tab != nil {
 				w.cancelDrag()
 				w.setActiveSide(side)
@@ -1045,6 +1052,9 @@ func (w *sftpWindow) startPathEditing(side int) gfx.EventResult {
 	folder.pathEditing = true
 	w.setActiveSide(side)
 	w.cancelDrag()
+	// Clicking the path asks for the whole path (#3549): the editor opens
+	// with everything selected so a copy or an overwrite is one step.
+	app.TextEvent{Kind: app.TextCommandEvent, Command: app.TextSelectAll}.Apply(folder.pathInput())
 	return gfx.EventResult{Handled: true, Repaint: true, Focus: sftpWindowPath[side], FocusVisible: true}
 }
 

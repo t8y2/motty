@@ -87,6 +87,7 @@ func (w *sftpWindow) targetSide(id gfx.ID) (int, bool) {
 		for _, ids := range [][2]gfx.ID{
 			sftpWindowPath, sftpWindowFilter, sftpWindowList, sftpWindowMore,
 			sftpWindowFilterClear, sftpWindowFilterToggle, sftpWindowHidden, sftpWindowDisplaySettings,
+			sftpWindowFilterMatchCase, sftpWindowFilterWildcard, sftpWindowFilterRegexp, sftpWindowFilterError,
 			sftpWindowRefresh, sftpWindowUp, sftpWindowParentRow, sftpWindowNewFile, sftpWindowNewFolder,
 			sftpWindowTreeBar, sftpWindowTreeSplit, sftpPaneContainer, sftpPaneSudoMode, sftpPanePlacesList, sftpPanePlacesStar,
 			sftpPaneTransferBtn, sftpPaneSubtabAdd, sftpPaneSubtabOverflow, sftpPaneSubtabMenuCard, sftpPaneSelectHostBtn, sftpPaneOpenLocalBtn,
@@ -163,12 +164,28 @@ func (w *sftpWindow) clickFilterControl(id gfx.ID) bool {
 		case sftpWindowHidden[side]:
 			w.setActiveSide(side)
 			folder.showHidden = !folder.showHidden
+			folder.revealedHidden = ""
 			w.owner.rememberSFTPShowHidden(local, folder.showHidden)
 			w.applyFolderFilter(side)
 			return true
 		case sftpWindowFilterClear[side]:
 			w.setActiveSide(side)
 			folder.clearFilter()
+			w.applyFolderFilter(side)
+			return true
+		case sftpWindowFilterMatchCase[side]:
+			w.setActiveSide(side)
+			folder.filterMatchCase = !folder.filterMatchCase
+			w.applyFolderFilter(side)
+			return true
+		case sftpWindowFilterWildcard[side]:
+			w.setActiveSide(side)
+			folder.toggleFilterMode(sftpFilterWildcard)
+			w.applyFolderFilter(side)
+			return true
+		case sftpWindowFilterRegexp[side]:
+			w.setActiveSide(side)
+			folder.toggleFilterMode(sftpFilterRegexp)
 			w.applyFolderFilter(side)
 			return true
 		}
@@ -317,6 +334,6 @@ func (w *sftpWindow) declareDisplaySettingsPopovers() {
 			w.ui.displaySettingsOpen[side] = false
 			continue
 		}
-		w.owner.declareSFTPDisplaySettingsPopover(w.ui.displaySettingsAnchor[side], &w.ui.displaySettingsOpen[side])
+		w.owner.declareSFTPDisplaySettingsPopover(w.ui.displaySettingsAnchor[side], &w.ui.displaySettingsOpen[side], tab.isLocal())
 	}
 }

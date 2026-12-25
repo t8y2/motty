@@ -56,7 +56,8 @@ type sftpSearch struct {
 	failure string // why the search could not start
 
 	query   string
-	folded  string
+	options sftpFilterOptions
+	filter  sftpFilterMatcher
 	rows    []sftpRow // the matches, up to maxSearchResults, as rows of the list
 	matched int       // matches found, including those past maxSearchResults
 	// selected is the result pressed, or -1.
@@ -124,8 +125,8 @@ func (state *State) syncSFTPSearch(view *sftpView, folder *sftpFolder) {
 	if search == nil && query != "" {
 		search = state.startSFTPSearch(view, folder)
 	}
-	if search != nil && search.query != query {
-		search.match(query)
+	if search != nil && (search.query != query || search.options != folder.filterOptions()) {
+		search.match(query, folder.filterOptions())
 		state.loadTypeIcons(view, search.rows)
 		folder.first, folder.scrollOffset, folder.wheel = 0, 0, 0
 	}
@@ -280,9 +281,13 @@ func (search *sftpSearch) add(items []sftpSearchItem) {
 	}
 }
 
-// match matches every item read so far against a new query.
-func (search *sftpSearch) match(query string) {
-	search.query, search.folded = query, strings.ToLower(query)
+// match matches every item read so far against a new query and its options.
+// The items are kept across queries and mode switches, so changing the query,
+// switching between plain, wildcard and regular-expression matching, or
+// toggling case does not read the tree again.
+func (search *sftpSearch) match(query string, options sftpFilterOptions) {
+	search.query, search.options = query, options
+	search.filter = newSFTPFilterMatcher(query, options)
 	search.rows, search.matched, search.selected = search.rows[:0], 0, -1
 	if query == "" {
 		return
@@ -293,18 +298,25 @@ func (search *sftpSearch) match(query string) {
 }
 
 func (search *sftpSearch) matchItem(item *sftpSearchItem) {
-	if search.folded == "" || !strings.Contains(item.folded, search.folded) {
-		return
-	}
-	search.matched++
-	if len(search.rows) >= maxSearchResults {
+	if !search.filter.active() {
 		return
 	}
 	label := item.label
 	if label == "" {
 		label = item.name
 	}
-	start, end, _ := sftpFilterMatch(label, item.folded, search.folded)
+	folded := item.folded
+	if item.label == "" {
+		folded = strings.ToLower(label)
+	}
+	start, end, ok := search.filter.match(label, folded)
+	if !ok {
+		return
+	}
+	search.matched++
+	if len(search.rows) >= maxSearchResults {
+		return
+	}
 	icon, mono := sftpFileIcon(sftpclient.Entry{Name: item.name, Mode: item.mode})
 	search.rows = append(search.rows, sftpRow{
 		entry: sftpclient.Entry{Name: item.name, Mode: item.mode}, icon: icon, mono: mono,
@@ -403,10 +415,7 @@ func (state *State) revealSFTPSearchResult(view *sftpView, folder *sftpFolder, i
 // revealSFTPEntry goes to the folder of a reveal and selects its entry once the
 // folder is listed. The filter is cleared first: what it hid could be the entry.
 func (state *State) revealSFTPEntry(view *sftpView, folder *sftpFolder, reveal sftpReveal) {
-	folder.clearFilter()
-	stopSFTPSearch(folder)
-	state.applySFTPFilter(view, folder, false)
-	folder.reveal = reveal
+	state.prepareSFTPReveal(view, folder, reveal)
 	if folder == &view.lfolder {
 		_ = state.navigateLocalDirectory(view, reveal.dir)
 	} else {
@@ -416,6 +425,13 @@ func (state *State) revealSFTPEntry(view *sftpView, folder *sftpFolder, reveal s
 	folder.reveal = sftpReveal{}
 }
 
+func (state *State) prepareSFTPReveal(view *sftpView, folder *sftpFolder, reveal sftpReveal) {
+	folder.leaveFilter()
+	stopSFTPSearch(folder)
+	state.applySFTPFilter(view, folder, false)
+	folder.reveal = reveal
+}
+
 // sftpReveal is the entry to select once the folder a search result or a
 // terminal link led to is listed. download asks for it to be downloaded then;
 // search, for a name that may be in a folder further down, asks for the
@@ -423,6 +439,7 @@ func (state *State) revealSFTPEntry(view *sftpView, folder *sftpFolder, reveal s
 type sftpReveal struct {
 	dir, name        string
 	download, search bool
+	status           string // operation feedback to restore when the listing completes
 	// shellStays says the reveal began at the terminal's own text, so with the
 	// panel following the shell it must not type a cd into it.
 	shellStays bool
@@ -465,6 +482,9 @@ func (state *State) settleReveal(view *sftpView) {
 	}
 	switch {
 	case !revealed.found && revealed.search && sftpSearchAvailable(view, revealed.local):
+		// The reveal searches for the name itself, whatever mode the user's
+		// last filter was left in.
+		folder.filterMode, folder.filterMatchCase = sftpFilterNormal, false
 		folder.setFilter(revealed.name)
 		folder.filterOpen, folder.deep = true, true
 		state.applySFTPFilter(view, folder, false)
@@ -472,5 +492,7 @@ func (state *State) settleReveal(view *sftpView) {
 		view.status = fmt.Sprintf(state.messages.Tools.FilesRevealMissingFmt, revealed.name)
 	case revealed.download && !revealed.local:
 		state.downloadSFTP(view)
+	case revealed.status != "":
+		view.status = revealed.status
 	}
 }

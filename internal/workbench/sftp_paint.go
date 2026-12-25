@@ -73,11 +73,13 @@ type sftpPanelScratch struct {
 	listRows gfx.Rect
 	// How the List's rows were declared this paint: the column widths, the
 	// visible width of a row and the horizontal scroll offset the header used.
-	rowWidth     float32
-	listTopPad   float32
-	scrollX      float32
-	columnArea   gfx.Rect
-	columnWidths sftpColumnMetrics
+	rowWidth       float32
+	listTopPad     float32
+	scrollX        float32
+	columnArea     gfx.Rect
+	columnWidths   sftpColumnMetrics
+	columns        sftpColumnPreferences
+	compactColumns bool
 }
 
 // sftpEditorScratch is the room the editor page leaves for its text area and
@@ -350,13 +352,13 @@ func (state *State) declareSFTPPanel() {
 				height = sftpButton
 			}
 			// The path collapses against the room the crumbs actually get: the
-			// panel's padding, the up button, the two side buttons and their
+			// panel's padding, the up button, the three side buttons and their
 			// gaps, as the painted slot was measured.
 			// The painted row folded against the panel less its header buttons,
 			// as the hand-painted path did; the up button and the side buttons
 			// sit inside that room and the overspill is where the last crumb
 			// goes.
-			addressWidth := max(s.bounds.Width-3*sftpButton-6, 80)
+			addressWidth := max(s.bounds.Width-4*sftpButton-8, 80)
 			var panelDrag *sftpPanelDrag
 			if state.sftpPanelCanDrag(view, folder) {
 				panelDrag = state.ensureSFTPPanelDrag(view)
@@ -368,11 +370,13 @@ func (state *State) declareSFTPPanel() {
 			}
 			ui.Row().Gap(2).Shrink(0).Children(func() {
 				s.placesAnchor = icon(sftpButton, listID, iconChevronDown, hint, false, iconButtonQuiet)
+				icon(sftpButton, hitSFTPCopyAddress, iconCopy, messages.SFTPWindow.CopyCurrentPath, folder.path == "", iconButtonQuiet)
 				icon(sftpButton, starID, starIcon, starHint, folder.path == "" || !local && (view.busy || !places.connected() || session.host.CatalogID == ""), iconButtonQuiet)
 			})
 		})
 		if folder.filterOpen {
-			// The filter, and the switch that takes it into the subfolders.
+			// The filter, the matching options, and the switch that takes it
+			// into the subfolders.
 			ui.Row().Height(32).Shrink(0).Gap(4).Items(ui.Center).MarginSides(5, 0, 4, 0).Children(func() {
 				filter := state.declareSFTPFilterField(folder, hitSFTPFilter, func() {
 					state.clickSFTPFilter(view, hitSFTPFilterClear)
@@ -382,6 +386,9 @@ func (state *State) declareSFTPPanel() {
 					folder.rememberSelection()
 					state.applySFTPFilter(view, folder, false)
 				}
+				state.declareFilterToggle(hitSFTPFilterMatchCase, "Aa", messages.Tools.FilesFilterMatchCase, folder.filterMatchCase)
+				state.declareFilterToggle(hitSFTPFilterWildcard, "*?", messages.Tools.FilesFilterWildcard, folder.filterMode == sftpFilterWildcard)
+				state.declareFilterToggle(hitSFTPFilterRegexp, ".*", messages.Tools.FilesFilterRegexp, folder.filterMode == sftpFilterRegexp)
 				if sftpSearchAvailable(view, local) {
 					style := iconButtonQuiet
 					if folder.deep {
@@ -390,6 +397,9 @@ func (state *State) declareSFTPPanel() {
 					icon(sftpButton, hitSFTPSearchToggle, iconFolderOpen, messages.Tools.FilesSearchSubfolders, false, style)
 				}
 			})
+			if folder.filterError != "" {
+				state.declareSFTPFilterError(folder, hitSFTPFilterError)
+			}
 		}
 		ui.Divider().Background(pal.line).MarginSides(2, 0, 3, 0)
 
@@ -403,18 +413,22 @@ func (state *State) declareSFTPPanel() {
 			viewportRowWidth = max(viewportRowWidth-catalogBarGutter, 0)
 		}
 		columnAreaWidth := max(viewportRowWidth-16, 0)
+		prefs, compactColumns := state.sftpPanelColumnPreferences(columnAreaWidth, 0, local)
+		s.columns, s.compactColumns = prefs, compactColumns
 		s.columnWidths = state.pendingSFTPColumnMetrics(view, folder, ui.Canvas(), columnAreaWidth, 0)
 		contentRowWidth := viewportRowWidth
 		if !searching {
-			contentRowWidth = max(viewportRowWidth, state.sftpColumnTotalWidth(s.columnWidths, 0)+16)
+			contentRowWidth = max(viewportRowWidth, state.sftpColumnTotalWidthFor(prefs, s.columnWidths, 0)+16)
 		}
 		overflowX := !searching && contentRowWidth > viewportRowWidth
 		if overflowX && !scrolls && folder.listHeight > catalogBarGutter && float32(len(rows))*sftpRowHeight > folder.listHeight-catalogBarGutter {
 			scrolls = true
 			viewportRowWidth = max(width-catalogBarGutter, 0)
 			columnAreaWidth = max(viewportRowWidth-16, 0)
+			prefs, compactColumns = state.sftpPanelColumnPreferences(columnAreaWidth, 0, local)
+			s.columns, s.compactColumns = prefs, compactColumns
 			s.columnWidths = state.pendingSFTPColumnMetrics(view, folder, ui.Canvas(), columnAreaWidth, 0)
-			contentRowWidth = max(viewportRowWidth, state.sftpColumnTotalWidth(s.columnWidths, 0)+16)
+			contentRowWidth = max(viewportRowWidth, state.sftpColumnTotalWidthFor(prefs, s.columnWidths, 0)+16)
 		}
 		rightPad, bottomPad := float32(0), float32(0)
 		if scrolls {
@@ -431,7 +445,7 @@ func (state *State) declareSFTPPanel() {
 		s.scrollX = snapSFTPScroll(min(max(folder.scrollX, 0), maxScrollX))
 		if !searching {
 			s.listHeader = ui.Row().Width(viewportRowWidth).Height(sftpListHeaderHeight).Shrink(0).Clip()
-			if state.sftpColumnReorderAvailable() {
+			if state.sftpPanelColumnReorderAvailable() {
 				drag := state.ensureSFTPPanelColumnDrag()
 				s.listHeader = s.listHeader.
 					HitWith(hitSFTPPanelColumnHeader, messages.Tools.FilesColumns, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true}).
@@ -440,7 +454,7 @@ func (state *State) declareSFTPPanel() {
 			}
 			s.listHeader.Children(func() {
 				ui.Row().Width(contentRowWidth).Height(sftpListHeaderHeight).PadX(8).Items(ui.Center).Absolute().Top(0).Left(-s.scrollX).Children(func() {
-					for _, column := range state.sftpColumns.entries {
+					for _, column := range prefs.entries {
 						if column.Enabled {
 							state.declareSFTPColumnHeader(folder, int(column.Key), state.sftpColumnHeaderLabel(column.Key), s.columnWidths[column.Key])
 						}
@@ -536,9 +550,6 @@ func (state *State) declareSFTPPanel() {
 						add(hitSFTPSend, iconSFTPUpload, messages.Tools.SendToServer, false)
 					} else {
 						add(hitSFTPDownload, iconDownload, messages.SFTPDownload, false)
-						if view.lfolder.path != "" {
-							add(hitSFTPDownloadHere, iconFileDown, messages.Tools.DownloadHere, false)
-						}
 					}
 					if !local && view.sftpFolder.selectedFilesOnly() {
 						addIcon(hitSFTPEditExternal, iconExternal, messages.Tools.ExtEditButton, opBusy || !state.externalEditReady(), false)
@@ -642,7 +653,7 @@ func (state *State) declareSFTPPanel() {
 		}
 	}
 	if folder.displaySettingsOpen {
-		state.declareSFTPDisplaySettingsPopover(s.displaySettingsButton, &folder.displaySettingsOpen)
+		state.declareSFTPDisplaySettingsPopover(s.displaySettingsButton, &folder.displaySettingsOpen, local)
 	}
 	if view.bookmarksOpen {
 		if !s.placesAnchor.Valid() {
@@ -667,7 +678,8 @@ func (state *State) declareSFTPPanel() {
 // paintSFTPPanelColumnDividers draws the drag handles over the docked list's
 // header and keeps the geometry the pointer reads.
 func (state *State) paintSFTPPanelColumnDividers(canvas *gfx.Canvas) {
-	if !state.sftpColumnResizeAvailable() {
+	prefs := state.sftpPanelColumns()
+	if !prefs.resizeAvailable() || state.chrome.sftpPanel.compactColumns {
 		return
 	}
 	s := &state.chrome.sftpPanel
@@ -679,7 +691,7 @@ func (state *State) paintSFTPPanelColumnDividers(canvas *gfx.Canvas) {
 		return
 	}
 	s.columnArea = gfx.Rect{X: header.X + 8 - s.scrollX, Y: header.Y, Width: header.Width - 16, Height: header.Height}
-	state.paintSFTPColumnResize(canvas, s.columnArea, header, s.columnWidths, 0, hitSFTPPanelColumnDivider, 0)
+	state.paintSFTPColumnResize(prefs, canvas, s.columnArea, header, s.columnWidths, 0, hitSFTPPanelColumnDivider, 0)
 }
 
 func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, session *Session, view *sftpView) {
@@ -832,7 +844,7 @@ func (state *State) declareSFTPColumnHeader(folder *sftpFolder, column int, labe
 	box := ui.Row().Height(sftpListHeaderHeight).Shrink(0)
 	box = box.Width(width)
 	box = box.Items(ui.Center).HitWith(id, text, gfx.HitOptions{Role: gfx.RoleButton, Selected: active, Hint: label})
-	if column > int(sftpColumnName) && state.sftpColumnReorderAvailable() {
+	if column > int(sftpColumnName) && state.sftpPanelColumnReorderAvailable() {
 		drag := state.ensureSFTPPanelColumnDrag()
 		box = box.DragSource(&drag.state)
 		if drag.state.Dragging() && drag.state.Source() == id {
@@ -959,7 +971,8 @@ func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view 
 				nameText.HitWith(row.ID, name, gfx.HitOptions{Hint: name, SkipFocus: true})
 			}
 		})
-		for _, column := range state.sftpColumns.entries[1:] {
+		panelColumns := state.sftpPanelColumns()
+		for _, column := range panelColumns.entries[1:] {
 			if !column.Enabled || result {
 				continue
 			}
@@ -1005,10 +1018,11 @@ func (state *State) declareSFTPRowContents(box ui.Box, background gfx.Color, foc
 }
 
 // declareSFTPMatch declares the part of a name the query matched: heavier than
-// the rest, and on a tint of the accent that shows in light and dark alike.
+// the rest, and on the same quiet tint the terminal gives its history
+// highlight, which shows in light and dark without reading as a selected row.
 func (state *State) declareSFTPMatch(match string) {
 	pal := state.pal
-	ui.Text(match).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Background(withAlpha(pal.accent, 0.3)).Radius(radius.control).Shrink(0)
+	ui.Text(match).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.accent).Background(withAlpha(pal.accent, 0.16)).Radius(radius.control).Shrink(0)
 }
 
 // declareSFTPResultLabel declares what a search result says: its name with the

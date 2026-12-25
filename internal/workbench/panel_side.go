@@ -22,6 +22,8 @@ const (
 	sidePanelAssistant
 	sidePanelMux
 	sidePanelHistory
+	sidePanelProcesses
+	sidePanelContainers
 	sidePanelCount
 )
 
@@ -40,15 +42,30 @@ func (panel sidePanel) tool() (toolbarGroup, string) {
 		return toolbarTerminal, "mux"
 	case sidePanelHistory:
 		return toolbarTerminal, "history"
+	case sidePanelProcesses:
+		return toolbarTerminal, "processes"
+	case sidePanelContainers:
+		return toolbarTerminal, "containers"
 	}
 	return toolbarWindow, "assistant"
 }
 
-// leftByDefault is the side the panel takes until it is docked elsewhere: the
-// ways to hosts and files at the left, where a window's navigation is read
-// first; the assistant, the monitor and the notes at the right.
+// defaultEdge is the edge the panel takes until the user docks it elsewhere:
+// hosts and files at the left; processes and containers at the bottom for wide
+// tables; assistant, monitor, notes and mux at the right.
+func (panel sidePanel) defaultEdge() components.DockEdge {
+	switch panel {
+	case sidePanelHosts, sidePanelFiles:
+		return components.DockLeft
+	case sidePanelProcesses, sidePanelContainers:
+		return components.DockBottom
+	}
+	return components.DockRight
+}
+
+// leftByDefault is the side the panel takes until it is docked elsewhere.
 func (panel sidePanel) leftByDefault() bool {
-	return panel == sidePanelHosts || panel == sidePanelFiles
+	return panel.defaultEdge() == components.DockLeft
 }
 
 // toolOnLeft reports whether the panel's tool stands in the left rail, which is
@@ -92,6 +109,9 @@ func (state *State) migratePanelDocks(saved savedState) bool {
 	}
 	own := saved.Toolbars == nil || !saved.Toolbars.PanelSides
 	for panel := sidePanel(0); panel < sidePanelCount; panel++ {
+		if panel == sidePanelProcesses || panel == sidePanelContainers {
+			continue
+		}
 		left := state.toolOnLeft(panel)
 		switch {
 		case own && panel == sidePanelFiles:

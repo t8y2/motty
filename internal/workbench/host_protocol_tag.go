@@ -28,7 +28,7 @@ func hostProtocolTagColor(pal *palette, protocol hostProtocol) gfx.Color {
 	switch protocol {
 	case protocolFTP:
 		index = 14
-	case protocolTelnet, protocolWSL:
+	case protocolTelnet, protocolWSL, protocolLocal:
 		index = 6
 	case protocolSerial:
 		index = 2

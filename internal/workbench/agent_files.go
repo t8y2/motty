@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
@@ -121,6 +122,17 @@ func (b *agentBackend) StatFile(ctx context.Context, args tools.SFTPListArgs) (g
 	return result, err
 }
 
+// utf8PageEnd leaves a character spanning the limit for the next read.
+// Malformed bytes still belong to this page and will be replaced as usual.
+func utf8PageEnd(data []byte, limit int) int {
+	if tail := incompleteTail(data[:limit]); tail > 0 {
+		if _, size := utf8.DecodeRune(data[limit-tail:]); size > tail {
+			return limit - tail
+		}
+	}
+	return limit
+}
+
 func (b *agentBackend) ReadRange(ctx context.Context, args tools.FileReadArgs) (gate.FileRange, error) {
 	result := gate.FileRange{Encoding: args.Encoding}
 	err := b.withFiles(ctx, args.Session, func(remote sftpclient.Remote) (operationErr error) {
@@ -153,13 +165,24 @@ func (b *agentBackend) ReadRange(ctx context.Context, args tools.FileReadArgs) (
 				}
 			}
 		}
-		data, err := io.ReadAll(io.LimitReader(file, int64(args.MaxBytes)+1))
+		lookahead := 1
+		if args.Encoding == "utf8" {
+			lookahead = utf8.UTFMax - 1 // enough to finish a character starting at the last byte
+		}
+		data, err := io.ReadAll(io.LimitReader(file, int64(args.MaxBytes+lookahead)))
 		if err != nil {
 			return err
 		}
 		result.Truncated = len(data) > args.MaxBytes
 		if result.Truncated {
-			data = data[:args.MaxBytes]
+			end := args.MaxBytes
+			if args.Encoding == "utf8" {
+				end = utf8PageEnd(data, end)
+				if end == 0 {
+					return errors.New("max_bytes is too small for the next UTF-8 character; use at least 4 bytes or base64")
+				}
+			}
+			data = data[:end]
 		}
 		result.BytesRead = len(data)
 		result.NextOffset = result.Offset + int64(len(data))

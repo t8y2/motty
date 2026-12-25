@@ -44,8 +44,8 @@ type desktopFiles struct {
 	// picture, which the local clipboard has not been changed since: a paste
 	// shortcut pastes those. pasteAfter says a paste was asked for while the files
 	// were still being offered, and goes to the remote once they are.
-	// pastePreparing marks a paste waiting for files promised by another remote
-	// desktop, which may take as long as the transfer does.
+	// pastePreparing marks a paste waiting for an offer of files promised by
+	// another remote desktop, which the target may not have taken yet.
 	dropped, pasteAfter, pastePreparing bool
 
 	// receiving is how far the files the remote copied have been saved, while
@@ -86,7 +86,8 @@ type fileOfferRequest struct {
 	explicit bool
 	dropped  bool
 	// promise names files copied by another remote desktop that the local
-	// clipboard holds as promises; they are saved to paths before offering.
+	// clipboard holds as promises; they are offered by their Open, which reads
+	// the source only when the target pastes them.
 	promise *promisedFileRequest
 }
 
@@ -148,15 +149,30 @@ func (state *State) syncClipboardFiles(view *desktopView) bool {
 		return true
 	}
 	// Promised files from another remote desktop still stand for the clipboard
-	// and are offered when the paste chord asks for them.
-	if _, seq, ok := state.livePromisedFiles(); ok {
-		if view.files.sentKey != promiseFilesKey(seq) {
-			view.sentClip, view.sentImage = "", imageDigest{}
-		}
+	// and are offered to a desktop in front at once, so its own paste is
+	// available; their bytes are read from the source when it pastes them.
+	if holder, seq, ok := state.livePromisedFiles(); ok {
+		state.offerPromisedFiles(view, holder, seq)
 		return true
 	}
 	view.files.sentKey = ""
 	return false
+}
+
+// offerPromisedFiles gives the files promised to the local clipboard to view,
+// once for as long as the clipboard holds this promise. Their contents are
+// read from the source desktop only when the target pastes them.
+func (state *State) offerPromisedFiles(view *desktopView, holder *desktopPromisedClipboard, seq uint64) {
+	files := &view.files
+	key := promiseFilesKey(seq)
+	if key == files.sentKey {
+		return
+	}
+	files.sentKey, files.dropped = key, false
+	// The files replace what the remote clipboard held, so the next text or
+	// picture is offered again even when it is the same as before the files.
+	view.sentClip, view.sentImage = "", imageDigest{}
+	state.offerDesktopFiles(view, fileOfferRequest{key: key, promise: &promisedFileRequest{holder: holder, seq: seq}})
 }
 
 // dropDesktopFiles offers files the user dropped on the picture. The local
@@ -205,13 +221,7 @@ func (state *State) pasteFiles(view *desktopView) bool {
 		return state.pressPasteWhenOffered(view, false)
 	}
 	if holder, seq, ok := state.livePromisedFiles(); ok {
-		key := promiseFilesKey(seq)
-		if key != files.sentKey {
-			files.sentKey, files.dropped = key, false
-			state.offerDesktopFiles(view, fileOfferRequest{
-				key: key, promise: &promisedFileRequest{holder: holder, seq: seq},
-			})
-		}
+		state.offerPromisedFiles(view, holder, seq)
 		return state.pressPasteWhenOffered(view, true)
 	}
 	if files.dropped {
@@ -224,8 +234,9 @@ func (state *State) pasteFiles(view *desktopView) bool {
 }
 
 // pressPasteWhenOffered presses the remote's paste chord now, or after the offer
-// that is still being made. waitingPromise marks an offer that may stage files
-// copied in another remote desktop first, so the wait has no paste timeout.
+// that is still being made. waitingPromise marks an offer of files copied in
+// another remote desktop, which the target may not have taken yet, so the wait
+// has no paste timeout.
 func (state *State) pressPasteWhenOffered(view *desktopView, waitingPromise bool) bool {
 	if view.files.busy() {
 		state.cancelDesktopPaste(view)
@@ -288,20 +299,10 @@ func (state *State) offerDesktopFiles(view *desktopView, request fileOfferReques
 			if request.epoch != files.epoch.Load() {
 				err = desktop.ErrClipboardOff
 			} else if request.promise != nil {
-				var paths []string
-				var skipped int
-				var firstSkipped string
-				paths, skipped, firstSkipped, err = request.promise.holder.stage(request.promise.seq)
-				if request.epoch != files.epoch.Load() {
-					err = desktop.ErrClipboardOff
-				} else if err == nil {
-					offer, err = remote.SetClipboardFiles(paths)
-					if err == nil && skipped > 0 {
-						offer.Skipped += skipped
-						if offer.FirstSkipped == "" {
-							offer.FirstSkipped = firstSkipped
-						}
-					}
+				if promised, ok := request.promise.holder.promised(request.promise.seq); ok {
+					offer, err = remote.SetClipboardFileSources(promiseFileSources(promised))
+				} else {
+					err = errPromiseGone
 				}
 			} else {
 				offer, err = remote.SetClipboardFiles(request.paths)
@@ -372,9 +373,6 @@ func (state *State) finishFileOffers(view *desktopView) {
 		}
 		if result.err != nil {
 			files.offeredKey = ""
-			if result.request.promise != nil && !retryable {
-				files.sentKey = ""
-			}
 			state.status = state.desktopFilesError(result.err, result.offer)
 			if result.request.explicit {
 				state.fileOpenNotice(nil, state.messages.Tools.DesktopFilesTitle, state.desktopFilesError(result.err, result.offer), components.ToastError)
