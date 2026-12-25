@@ -2595,7 +2595,14 @@ func (state *State) shellEnded(session *Session) {
 		// The server ended a shell nobody had written to: an account that only
 		// allows SFTP, a refusal printed and exit 1. The connection is sound and
 		// stays, as when the server refuses the shell outright; the tab closes
-		// it, or Enter dials again.
+		// it, or Enter dials again. Show the files directly instead of leaving
+		// the refusal as the page the user sees (#4019), but never while the
+		// window is in the background, the app is locked, a modal is open, the
+		// window is terminal-only, or the tab is about to close on its own.
+		if !state.windowInactive && !state.appAccessBlocked() && !state.modalBlocksPanel() && !state.terminalOnly &&
+			!state.shouldCloseEndedSession(session) && session.ID == state.activeSessionID && state.activeSection == sectionTerminal {
+			state.showFilesPanelPassively(session)
+		}
 	case state.connectionInUse(session):
 		session.keptAfterShell = true
 	case session.conn != nil:

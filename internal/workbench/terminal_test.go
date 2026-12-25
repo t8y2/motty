@@ -360,6 +360,116 @@ func TestAShellTheServerEndsKeepsTheConnectionForTheFiles(t *testing.T) {
 	}
 }
 
+// The server ends the shell at once for an account that only allows SFTP, and
+// the user has not opened the file panel: the files open on their own instead
+// of leaving the refusal as the page on screen (#4019).
+func TestAShellTheServerEndsOpensTheFilesAutomatically(t *testing.T) {
+	state, _, fake, shell := liveSession(t)
+	remote := testSFTPRemote()
+	fake.mu.Lock()
+	fake.sftp = remote
+	fake.mu.Unlock()
+	if state.filesPanelShown() {
+		t.Fatal("the file panel was already open before the server ended the shell")
+	}
+	shell.say("This service allows sftp connections only.\r\n")
+	shell.end(&exitStatus{1})
+	state.Wake()
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || !session.term.ended || session.files == nil || !state.filesPanelShown() {
+		t.Fatalf("ended=%v files=%v panel=%v, want the files opened automatically",
+			ok && session.term.ended, ok && session.files != nil, state.filesPanelShown())
+	}
+	if got := state.liveSessionCount(); got != 1 {
+		t.Fatalf("live sessions = %d, want 1 while the auto-opened panel uses the connection", got)
+	}
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && len(view.rows) == 2 })
+	t.Cleanup(func() { state.closeSFTP(session) })
+}
+
+// The same server-ended shell must not pop the file panel (which can be a
+// detached window) while the window is inactive, the app is locked, a modal is
+// open, the window is terminal-only, or the tab is about to close on its own.
+func TestAShellTheServerEndsInTheBackgroundDoesNotOpenFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(*State)
+	}{
+		{"inactive window", func(state *State) { state.windowInactive = true }},
+		{"locked app", func(state *State) {
+			state.appProtection = &applicationProtection{}
+			state.appProtection.locked.Store(true)
+		}},
+		{"modal open", func(state *State) { state.modal = modalPassword }},
+		{"terminal only", func(state *State) { state.terminalOnly = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _, fake, shell := liveSession(t)
+			remote := testSFTPRemote()
+			fake.mu.Lock()
+			fake.sftp = remote
+			fake.mu.Unlock()
+			tc.prepare(state)
+			shell.say("This service allows sftp connections only.\r\n")
+			shell.end(&exitStatus{1})
+			state.Wake()
+			session, _ := state.sessionByIDPointer(state.activeSessionID)
+			if session == nil || !session.term.ended || session.files != nil || state.filesPanelShown() {
+				t.Fatalf("session=%v files=%v panel=%v, want no files opened",
+					session != nil, session != nil && session.files != nil, state.filesPanelShown())
+			}
+		})
+	}
+	t.Run("close on end", func(t *testing.T) {
+		state, _, fake, shell := liveSession(t)
+		remote := testSFTPRemote()
+		fake.mu.Lock()
+		fake.sftp = remote
+		fake.mu.Unlock()
+		state.closeOnEnd = closeOnEndAlways
+		shell.say("This service allows sftp connections only.\r\n")
+		shell.end(&exitStatus{1})
+		state.Wake()
+		if _, ok := state.sessionByIDPointer(state.activeSessionID); ok {
+			t.Fatal("the ended tab was not closed by the close-on-end setting")
+		}
+		if state.filesPanelShown() {
+			t.Fatal("the close-on-end tab opened the file panel before closing")
+		}
+	})
+}
+
+// The automatic open must not reconcile the dock and close a panel the user
+// already has open, even when the window is too narrow for both to dock.
+func TestTheAutoOpenedFilesKeepAnOpenMonitor(t *testing.T) {
+	state, _, fake, shell := liveSession(t)
+	state.Resize(gfx.Size{Width: 900, Height: 900})
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		t.Fatal("no active session")
+	}
+	session.stats = &remoteStatsView{state: remoteStatsUnsupported}
+	state.showMonitor()
+	workspace := state.deck.ActiveWorkspace()
+	if !state.monitorShown(workspace) {
+		t.Fatal("test setup: the monitor did not open")
+	}
+	remote := testSFTPRemote()
+	fake.mu.Lock()
+	fake.sftp = remote
+	fake.mu.Unlock()
+	shell.say("This service allows sftp connections only.\r\n")
+	shell.end(&exitStatus{1})
+	state.Wake()
+	if !state.monitorShown(workspace) {
+		t.Fatal("the auto-opened files panel closed the open monitor")
+	}
+	if !state.filesPanelShown() || session.files == nil {
+		t.Fatalf("files=%v panel=%v, want the files open without closing the monitor", session.files != nil, state.filesPanelShown())
+	}
+	t.Cleanup(func() { state.closeSFTP(session) })
+}
+
 // When the user ends the shell, the file panel still keeps the connection up
 // until it is closed, like OpenSSH waiting for its other channels.
 func TestTheConnectionOutlivesAUsersShellWhileTheFilesUseIt(t *testing.T) {

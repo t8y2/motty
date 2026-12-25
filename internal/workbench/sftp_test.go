@@ -477,10 +477,8 @@ func (info workbenchFileInfo) ModTime() time.Time { return info.when }
 func (info workbenchFileInfo) IsDir() bool        { return info.mode.IsDir() }
 func (info workbenchFileInfo) Sys() any           { return nil }
 
-func openTestSFTP(t testing.TB) (*State, *Session, *fakeConn, *workbenchSFTPRemote) {
-	t.Helper()
-	state, _, fake, _ := liveSession(t)
-	remote := &workbenchSFTPRemote{
+func testSFTPRemote() *workbenchSFTPRemote {
+	return &workbenchSFTPRemote{
 		cwd: "/home/test",
 		entries: map[string][]os.FileInfo{
 			"/home/test": {
@@ -496,6 +494,12 @@ func openTestSFTP(t testing.TB) (*State, *Session, *fakeConn, *workbenchSFTPRemo
 			"/home/test/docs/guide.md": []byte("guide\n"),
 		},
 	}
+}
+
+func openTestSFTP(t testing.TB) (*State, *Session, *fakeConn, *workbenchSFTPRemote) {
+	t.Helper()
+	state, _, fake, _ := liveSession(t)
+	remote := testSFTPRemote()
 	fake.mu.Lock()
 	fake.sftp = remote
 	fake.mu.Unlock()
