@@ -67,6 +67,9 @@ type Config struct {
 	Tools    []tools.Spec // Agent: nil means tools.All(); Ask: only approved local reads are eligible.
 	Gate     gate.Gate
 
+	// RetryModel may replace the transport for one failed inference without replaying tools.
+	RetryModel func(context.Context, error, bool) (llm.Provider, string, string, bool)
+
 	// UserInHistory says history already ends with the user message to answer;
 	// Run then returns only the new assistant and tool messages. It is used when
 	// an Ask run hands the same request to a new Agent run.
@@ -334,7 +337,29 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 		default:
 			req.Tools = specs
 		}
-		text, calls, thinking, u, stop, err := stream(ctx, cfg.Provider, req, turn, emit)
+		partial := false
+		send := emit
+		if cfg.RetryModel != nil {
+			send = func(e Event) {
+				if e.Kind == EventText && e.Text != "" {
+					partial = true
+				}
+				emit(e)
+			}
+		}
+		text, calls, thinking, u, stop, err := stream(ctx, cfg.Provider, req, turn, send)
+		for err != nil && ctx.Err() == nil && cfg.RetryModel != nil {
+			next, model, effort, ok := cfg.RetryModel(ctx, err, partial)
+			if !ok || ctx.Err() != nil {
+				break
+			}
+			usage = usage.Add(u)
+			usageIncomplete = true
+			cfg.Provider, cfg.Model, cfg.ReasoningEffort = next, model, effort
+			req.Model, req.ReasoningEffort = model, effort
+			partial = false
+			text, calls, thinking, u, stop, err = stream(ctx, next, req, turn, send)
+		}
 		usage = usage.Add(u)
 		usageIncomplete = usageIncomplete || u == (llm.Usage{})
 		if ctx.Err() != nil {

@@ -674,7 +674,7 @@ func (state *State) sendLocalSelectionWith(view *sftpView, run sftpclient.Archiv
 // submitLocalFile makes a file in the local folder on show.
 func (state *State) submitLocalFile(view *sftpView, name string) bool {
 	return state.submitLocalEntry(view, name, state.messages.SFTPErrFileRequired, state.messages.SFTPErrRenameInvalid,
-		state.messages.SFTPFileCreatedFmt, func(target string) error {
+		state.messages.SFTPFileCreatedFmt, false, func(target string) error {
 			file, err := os.OpenFile(target, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
 			if err != nil {
 				return err
@@ -686,12 +686,12 @@ func (state *State) submitLocalFile(view *sftpView, name string) bool {
 // submitLocalDirectory makes a folder in the local folder on show.
 func (state *State) submitLocalDirectory(view *sftpView, name string) bool {
 	return state.submitLocalEntry(view, name, state.messages.SFTPErrDirectoryRequired, state.messages.Tools.ExtractErrorFolder,
-		state.messages.SFTPDirectoryCreatedFmt, func(target string) error { return os.Mkdir(target, 0o755) })
+		state.messages.SFTPDirectoryCreatedFmt, true, func(target string) error { return os.Mkdir(target, 0o755) })
 }
 
 // submitLocalEntry checks the name typed in a create dialog, makes the entry
 // with create, and shows the folder again; a failure stays in the dialog.
-func (state *State) submitLocalEntry(view *sftpView, name, required, invalid, createdFmt string, create func(target string) error) bool {
+func (state *State) submitLocalEntry(view *sftpView, name, required, invalid, createdFmt string, reveal bool, create func(target string) error) bool {
 	if name == "" {
 		view.dialogError = required
 		return false
@@ -717,8 +717,12 @@ func (state *State) submitLocalEntry(view *sftpView, name, required, invalid, cr
 		return false
 	}
 	state.closeSFTPDialog(view)
+	status := fmt.Sprintf(createdFmt, target)
+	if reveal {
+		state.prepareSFTPReveal(view, &view.lfolder, sftpReveal{dir: view.lfolder.path, name: name, status: status})
+	}
 	state.listLocal(view, view.lfolder.path)
-	view.status = fmt.Sprintf(createdFmt, target)
+	view.status = status
 	return true
 }
 

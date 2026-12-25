@@ -73,10 +73,12 @@ func (state *State) clickSFTPColumnSettings(id gfx.ID) {
 		state.sftpColumns.reset()
 	case id.Scope() == hitSFTPColumnSettingsToggles:
 		key := sftpColumnKey(item(id))
+		prefs := state.sftpColumns.withDetails()
 		if key <= sftpColumnName || key >= sftpColumnCount ||
-			!state.sftpColumns.setEnabled(key, !state.sftpColumns.enabled(key)) {
+			!prefs.setEnabled(key, !prefs.enabled(key)) {
 			return
 		}
+		state.sftpColumns = prefs
 	default:
 		return
 	}
@@ -87,10 +89,8 @@ func (state *State) afterSFTPColumnsChanged() {
 	state.sftpColumnNameMinWidth = 0
 	state.save()
 	state.invalidateWindow()
+	state.invalidateSFTPWindows()
 	state.invalidateDetachedPanels()
-	if state.sftpWorkspace != nil {
-		state.sftpWorkspace.invalidate()
-	}
 }
 
 var sftpDisplaySettingsOrder = [sftpColumnCount]sftpColumnKey{
@@ -112,8 +112,10 @@ func (prefs *sftpColumnPreferences) entryByKey(key sftpColumnKey) *sftpColumnEnt
 }
 
 // declareSFTPDisplaySettingsPopover declares the lightweight column visibility
-// popover anchored to a file panel's top-bar display settings button.
-func (state *State) declareSFTPDisplaySettingsPopover(anchor ui.Box, open *bool) {
+// popover anchored to a file panel's top-bar display settings button. Remote
+// panels show the automatic detail columns as enabled; changing any switch
+// records the effective order as the user's own choice.
+func (state *State) declareSFTPDisplaySettingsPopover(anchor ui.Box, open *bool, local bool) {
 	if open == nil || !*open {
 		return
 	}
@@ -132,9 +134,13 @@ func (state *State) declareSFTPDisplaySettingsPopover(anchor ui.Box, open *bool)
 		Title:               m.FilesDisplaySettings,
 		ConsumeOutsidePress: true,
 	}, func() {
+		prefs := state.sftpColumns
+		if !local {
+			prefs = prefs.withDetails()
+		}
 		ui.Column().FillWidth().Gap(4).Children(func() {
 			for _, key := range sftpDisplaySettingsOrder {
-				entry := state.sftpColumns.entryByKey(key)
+				entry := prefs.entryByKey(key)
 				if entry == nil {
 					continue
 				}
@@ -147,6 +153,8 @@ func (state *State) declareSFTPDisplaySettingsPopover(anchor ui.Box, open *bool)
 						return
 					}
 					if ui.Checkbox(&entry.Enabled, label).Hit(id, label).Color(theme.PopoverForeground).Grow(1).Changed() {
+						prefs.customized = true
+						state.sftpColumns = prefs
 						state.afterSFTPColumnsChanged()
 					}
 				})
@@ -166,9 +174,11 @@ func (state *State) moveSFTPColumn(from, to int) {
 	if to > from {
 		to--
 	}
-	if !state.sftpColumns.moveOptional(from, to) {
+	prefs := state.sftpColumns.withDetails()
+	if !prefs.moveOptional(from, to) {
 		return
 	}
+	state.sftpColumns = prefs
 	state.afterSFTPColumnsChanged()
 }
 
@@ -236,7 +246,7 @@ func (state *State) declareSFTPColumnSettings() {
 // declareSFTPColumn declares one column's row: its name and its switch.
 func (state *State) declareSFTPColumn(row ui.ListRow) {
 	theme := state.Theme()
-	entry := state.sftpColumns.entries[row.Index]
+	entry := state.sftpColumns.withDetails().entries[row.Index]
 	index := int(entry.Key)
 	label := state.sftpColumnLabel(entry.Key)
 	fixed := entry.Key == sftpColumnName

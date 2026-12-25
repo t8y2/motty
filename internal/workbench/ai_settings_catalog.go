@@ -412,7 +412,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	add("sftp_directory_tree", t.FilesDirectoryTree, s.sftpDirectoryTree, p.SFTPDirectoryTree)
 	add("sftp_pinned_tab", t.FilesPinnedTab, s.sftpPinnedTab, p.SFTPPinnedTab)
 	section = m.SettingsSecFileList
-	add("sftp_columns", t.FilesColumns, s.sftpColumns.String(), restoreSFTPColumnPreferences(p.SFTPColumns).String())
+	add("sftp_columns", t.FilesColumns, s.sftpColumns.settingsValue(), restoreSFTPColumnPreferences(p.SFTPColumns).settingsValue())
 	add("sftp_path_input", t.FilesPathStyle, s.settingsPathLabel(s.sftpPathInput), s.settingsPathLabel(p.SFTPPathInput), aiChoiceLabels(settingsPathChoices[:], s.settingsPathLabel))
 	sorts := []aiPreferenceChoice{{"name", t.FilesSortName}, {"created_desc", t.FilesSortCreatedDesc}, {"created_asc", t.FilesSortCreatedAsc}, {"modified_desc", t.FilesSortModifiedDesc}, {"modified_asc", t.FilesSortModifiedAsc}, {"size_asc", t.FilesSortSizeAsc}, {"size_desc", t.FilesSortSizeDesc}}
 	sort := p.SFTPDefaultSort

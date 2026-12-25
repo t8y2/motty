@@ -169,9 +169,17 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if hint, style, offered := state.remoteStatsToggle(session); offered {
 		tools = append(tools, barTool{id: hitRemoteStats, icon: iconGauge, hint: hint, style: style})
 	}
+	containerStyle := iconButtonQuiet
+	if state.dockedRemoteToolForSession(session, remoteModeContainers) != nil {
+		containerStyle = iconButtonActive
+	}
+	processStyle := iconButtonQuiet
+	if state.dockedRemoteToolForSession(session, remoteModeProcesses) != nil {
+		processStyle = iconButtonActive
+	}
 	tools = append(tools,
-		barTool{id: hitContainerToolsOpen, icon: iconDocker, hint: state.messages.Tools.RemoteContainersMenu, disabled: !state.remoteToolsOffered(session), style: iconButtonQuiet},
-		barTool{id: hitProcessToolsOpen, icon: iconProcess, hint: state.messages.Tools.RemoteProcessesMenu, disabled: !state.remoteToolsOffered(session), style: iconButtonQuiet},
+		barTool{id: hitContainerToolsOpen, icon: iconDocker, hint: state.messages.Tools.RemoteContainersMenu, disabled: !state.remoteToolsOffered(session), style: containerStyle},
+		barTool{id: hitProcessToolsOpen, icon: iconProcess, hint: state.messages.Tools.RemoteProcessesMenu, disabled: !state.remoteToolsOffered(session), style: processStyle},
 	)
 	if tool, ok := state.serverLogsRailTool(session, true); ok {
 		tools = append(tools, tool)

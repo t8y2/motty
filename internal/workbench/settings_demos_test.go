@@ -123,19 +123,10 @@ func demoWindow(t *testing.T, state *State) *headless.Session {
 }
 
 // demoPress presses the control itself, not the words that label it.
-func demoPress(t *testing.T, view *headless.Session, id gfx.ID) {
+func demoPress(t *testing.T, view *headless.Session, state *State, id gfx.ID) {
 	t.Helper()
-	var hit gfx.Hit
-	ok := false
-	for _, candidate := range view.Snapshot().Hits {
-		if candidate.ID == id && !candidate.IsLabel && !candidate.Offscreen {
-			hit, ok = candidate, true
-		}
-	}
-	if !ok {
-		t.Fatalf("%v is not on the page", id)
-	}
-	if err := view.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+	hit := demoHit(t, view, state, id)
+	if err := view.Click(hit.X+hit.Width/2, hit.Y+hit.Height/2); err != nil {
 		t.Fatal(err)
 	}
 	if err := view.Rest(); err != nil {
@@ -166,11 +157,11 @@ func TestSettingsDemoOpensOneAtATimeAndFollowsTheValue(t *testing.T) {
 	view := demoWindow(t, state)
 	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
 
-	demoPress(t, view, rightPaste)
+	demoPress(t, view, state, rightPaste)
 	if state.settings.demo.open != settingsDemoRightPaste {
 		t.Fatalf("pressing ▶ opened %v", state.settings.demo.open)
 	}
-	demoPress(t, view, hitSettingsRightClickPaste)
+	demoPress(t, view, state, hitSettingsRightClickPaste)
 	if !state.terminalRightClickPaste {
 		t.Fatal("the row's switch did not flip under its open demo")
 	}
@@ -185,27 +176,27 @@ func TestSettingsDemoOpensOneAtATimeAndFollowsTheValue(t *testing.T) {
 	if state.settings.demo.open != settingsDemoNone {
 		t.Fatal("Escape left the demo open")
 	}
-	demoPress(t, view, rightPaste)
+	demoPress(t, view, state, rightPaste)
 	if state.settings.demo.open != settingsDemoRightPaste {
 		t.Fatal("the ▶ did not open the demo again after Escape")
 	}
 	// Its own ▶ closes it.
-	demoPress(t, view, rightPaste)
+	demoPress(t, view, state, rightPaste)
 	if state.settings.demo.open != settingsDemoNone {
 		t.Fatal("its own ▶ left the demo open")
 	}
 	// Another ▶ replaces it, and a press on another row closes it.
-	demoPress(t, view, rightPaste)
-	demoPress(t, view, hitSettingsDemos.At(int(settingsDemoClickMove)))
+	demoPress(t, view, state, rightPaste)
+	demoPress(t, view, state, hitSettingsDemos.At(int(settingsDemoClickMove)))
 	if state.settings.demo.open != settingsDemoClickMove {
 		t.Fatalf("the second ▶ opened %v", state.settings.demo.open)
 	}
-	demoPress(t, view, hitSettingsLinkDetect)
+	demoPress(t, view, state, hitSettingsLinkDetect)
 	if state.settings.demo.open != settingsDemoNone {
 		t.Fatalf("a press on another row left %v open", state.settings.demo.open)
 	}
 	// Tab moves from the ▶ to the row's own switch, then on, which closes it.
-	demoPress(t, view, rightPaste)
+	demoPress(t, view, state, rightPaste)
 	demoKey(t, view, gfx.KeyTab)
 	if got := view.Snapshot().Focused; got != hitSettingsRightClickPaste {
 		t.Fatalf("Tab from the ▶ went to %v, want the row's switch", got)
@@ -218,7 +209,7 @@ func TestSettingsDemoOpensOneAtATimeAndFollowsTheValue(t *testing.T) {
 		t.Fatal("Tab out of the row left the demo over the next one")
 	}
 	// Another sub-page closes it.
-	demoPress(t, view, rightPaste)
+	demoPress(t, view, state, rightPaste)
 	state.selectSettingsTab(settingsTabTerminalAssist)
 	if state.settings.demo.open != settingsDemoNone {
 		t.Fatal("another sub-page left the demo open")
@@ -332,7 +323,7 @@ func TestSettingsDemoClosesOnAPressPastItsEdge(t *testing.T) {
 	state.selectSettingsCategory(settingsTerminal)
 	state.selectSettingsTab(settingsTabTerminalInput)
 	view := demoWindow(t, state)
-	demoPress(t, view, hitSettingsDemos.At(int(settingsDemoRightPaste)))
+	demoPress(t, view, state, hitSettingsDemos.At(int(settingsDemoRightPaste)))
 	scene, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSettingsDemoScene)
 	if !ok {
 		t.Fatal("the panel has no scene")
@@ -405,11 +396,26 @@ func TestSettingsDemoStandsStillWithAnimationsOff(t *testing.T) {
 }
 
 // demoHit is where the control is in the window, not the words that label it.
-func demoHit(t *testing.T, view *headless.Session, id gfx.ID) gfx.Rect {
+func demoHit(t *testing.T, view *headless.Session, state *State, id gfx.ID) gfx.Rect {
 	t.Helper()
 	for _, candidate := range view.Snapshot().Hits {
 		if candidate.ID == id && !candidate.IsLabel && !candidate.Offscreen {
 			return candidate.Bounds
+		}
+	}
+	// The page may hold the control below its view: scroll it on as a reader
+	// would, through the state the page lays out from, repainting so the
+	// page's hits carry the new offset.
+	maxScroll := max(state.settingsContent-state.settings.pageView, 0)
+	for offset := float32(120); offset <= maxScroll+120; offset += 120 {
+		state.settingsScroll = min(offset, maxScroll)
+		if err := view.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		for _, candidate := range view.Snapshot().Hits {
+			if candidate.ID == id && !candidate.IsLabel && !candidate.Offscreen {
+				return candidate.Bounds
+			}
 		}
 	}
 	t.Fatalf("%v is not on the page", id)
@@ -417,9 +423,9 @@ func demoHit(t *testing.T, view *headless.Session, id gfx.ID) gfx.Rect {
 }
 
 // demoMove moves the mouse to the middle of a control.
-func demoMove(t *testing.T, view *headless.Session, id gfx.ID) {
+func demoMove(t *testing.T, view *headless.Session, state *State, id gfx.ID) {
 	t.Helper()
-	at := demoHit(t, view, id)
+	at := demoHit(t, view, state, id)
 	if err := view.Move(at.X+at.Width/2, at.Y+at.Height/2); err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +457,7 @@ func TestSettingsDemoOpensWhenTheMouseRestsOnItsButton(t *testing.T) {
 	}
 	away()
 
-	demoMove(t, view, rightPaste)
+	demoMove(t, view, state, rightPaste)
 	demoAdvance(t, view, 300*time.Millisecond)
 	away()
 	demoAdvance(t, view, time.Second)
@@ -459,7 +465,7 @@ func TestSettingsDemoOpensWhenTheMouseRestsOnItsButton(t *testing.T) {
 		t.Fatal("a pointer passing over the ▶ opened its demo")
 	}
 
-	demoMove(t, view, rightPaste)
+	demoMove(t, view, state, rightPaste)
 	demoAdvance(t, view, 400*time.Millisecond)
 	if state.settings.demo.open != settingsDemoNone {
 		t.Fatal("the demo opened before the half second")
@@ -470,17 +476,17 @@ func TestSettingsDemoOpensWhenTheMouseRestsOnItsButton(t *testing.T) {
 	}
 
 	// The pointer moves along the row to its switch and flips it.
-	demoMove(t, view, hitSettingsRightClickPaste)
+	demoMove(t, view, state, hitSettingsRightClickPaste)
 	demoAdvance(t, view, time.Second)
 	if state.settings.demo.open != settingsDemoRightPaste {
 		t.Fatal("moving to the row's switch closed the hover demo")
 	}
-	demoPress(t, view, hitSettingsRightClickPaste)
+	demoPress(t, view, state, hitSettingsRightClickPaste)
 	if !state.terminalRightClickPaste || state.settings.demo.open != settingsDemoRightPaste {
 		t.Fatal("flipping the switch under a hover demo did not keep it playing the new value")
 	}
 	// Onto the panel, then off both.
-	demoMove(t, view, hitSettingsDemoScene)
+	demoMove(t, view, state, hitSettingsDemoScene)
 	demoAdvance(t, view, time.Second)
 	if state.settings.demo.open != settingsDemoRightPaste {
 		t.Fatal("the pointer on the panel closed it")
@@ -516,14 +522,14 @@ func TestSettingsDemoPressedStaysWhenThePointerLeaves(t *testing.T) {
 
 	// Pressed: no hover timer closes it, and resting on the same ▶ after the
 	// press does not reopen or close it.
-	demoPress(t, view, rightPaste)
+	demoPress(t, view, state, rightPaste)
 	demoAdvance(t, view, time.Second)
 	away()
 	demoAdvance(t, view, time.Second)
 	if state.settings.demo.open != settingsDemoRightPaste || state.settings.demo.hover {
 		t.Fatal("a pressed demo closed when the pointer left")
 	}
-	demoMove(t, view, clickMove)
+	demoMove(t, view, state, clickMove)
 	demoAdvance(t, view, time.Second)
 	if state.settings.demo.open != settingsDemoRightPaste {
 		t.Fatalf("hovering another ▶ replaced a pressed demo with %v", state.settings.demo.open)
@@ -532,8 +538,8 @@ func TestSettingsDemoPressedStaysWhenThePointerLeaves(t *testing.T) {
 
 	// The press that closes a demo is not followed by its hover opening it
 	// again while the pointer stays on the ▶.
-	demoPress(t, view, rightPaste)
-	demoPress(t, view, rightPaste)
+	demoPress(t, view, state, rightPaste)
+	demoPress(t, view, state, rightPaste)
 	demoAdvance(t, view, time.Second)
 	if state.settings.demo.open != settingsDemoNone {
 		t.Fatal("the ▶ that closed its demo opened it again by hover")
@@ -542,12 +548,12 @@ func TestSettingsDemoPressedStaysWhenThePointerLeaves(t *testing.T) {
 	// Hover opens, a press on its ▶ keeps it.
 	away()
 	demoAdvance(t, view, 50*time.Millisecond)
-	demoMove(t, view, rightPaste)
+	demoMove(t, view, state, rightPaste)
 	demoAdvance(t, view, 600*time.Millisecond)
 	if !state.settings.demo.hover {
 		t.Fatal("resting on the ▶ did not open its demo")
 	}
-	demoPress(t, view, rightPaste)
+	demoPress(t, view, state, rightPaste)
 	if state.settings.demo.open != settingsDemoRightPaste || state.settings.demo.hover {
 		t.Fatal("a press on a hover demo's ▶ did not keep it")
 	}
@@ -559,9 +565,9 @@ func TestSettingsDemoPressedStaysWhenThePointerLeaves(t *testing.T) {
 
 	// A hover demo is replaced by resting on another ▶.
 	demoKey(t, view, gfx.KeyEscape)
-	demoMove(t, view, rightPaste)
+	demoMove(t, view, state, rightPaste)
 	demoAdvance(t, view, 600*time.Millisecond)
-	demoMove(t, view, clickMove)
+	demoMove(t, view, state, clickMove)
 	demoAdvance(t, view, 600*time.Millisecond)
 	if state.settings.demo.open != settingsDemoClickMove || !state.settings.demo.hover {
 		t.Fatalf("resting on another ▶ showed %v", state.settings.demo.open)
@@ -580,7 +586,7 @@ func TestSettingsDemoButtonHasNoTooltip(t *testing.T) {
 	if err := view.Move(4, 4); err != nil {
 		t.Fatal(err)
 	}
-	demoMove(t, view, rightPaste)
+	demoMove(t, view, state, rightPaste)
 	demoAdvance(t, view, 400*time.Millisecond)
 	if view.HasText(state.messages.SettingsDemos.Show) {
 		t.Fatal("the ▶ shows a tooltip")
@@ -600,12 +606,12 @@ func TestSettingsDemoHoverWithTheKeyboardElsewhere(t *testing.T) {
 	state.selectSettingsTab(settingsTabTerminalInput)
 	view := demoWindow(t, state)
 	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
-	demoPress(t, view, hitSettingsLinkDetect)
+	demoPress(t, view, state, hitSettingsLinkDetect)
 	demoKey(t, view, gfx.KeyTab)
 	if focused := view.Snapshot().Focused; focused.IsZero() || focused == rightPaste || focused == hitSettingsRightClickPaste {
 		t.Fatalf("the keyboard is on %v, want a control outside the demo's row", focused)
 	}
-	demoMove(t, view, rightPaste)
+	demoMove(t, view, state, rightPaste)
 	demoAdvance(t, view, 600*time.Millisecond)
 	if state.settings.demo.open != settingsDemoRightPaste {
 		t.Fatal("resting on the ▶ did not open its demo")
@@ -631,7 +637,7 @@ func TestSettingsDemoHoverTimerEndsWithAKeyOrThePage(t *testing.T) {
 	state.selectSettingsTab(settingsTabTerminalInput)
 	view := demoWindow(t, state)
 	rightPaste := hitSettingsDemos.At(int(settingsDemoRightPaste))
-	demoMove(t, view, rightPaste)
+	demoMove(t, view, state, rightPaste)
 	demoAdvance(t, view, 300*time.Millisecond)
 	demoKey(t, view, gfx.KeyEnd)
 	demoAdvance(t, view, time.Second)
@@ -641,7 +647,7 @@ func TestSettingsDemoHoverTimerEndsWithAKeyOrThePage(t *testing.T) {
 	if err := view.Move(4, 4); err != nil {
 		t.Fatal(err)
 	}
-	demoMove(t, view, rightPaste)
+	demoMove(t, view, state, rightPaste)
 	demoAdvance(t, view, 300*time.Millisecond)
 	// Away from Settings past the half second, then back: the hover that
 	// was counting does not open the demo at once.
@@ -673,18 +679,16 @@ func TestSettingsDemoHoverWaitsForThePointerToMove(t *testing.T) {
 	view := demoWindow(t, state)
 	const demo = settingsDemoCopyOnSelect
 	button := hitSettingsDemos.At(int(demo))
-	before := demoHit(t, view, button)
+	before := demoHit(t, view, state, button)
+	maxScroll := max(state.settingsContent-state.settings.pageView, 0)
+	if maxScroll <= 0 {
+		t.Fatalf("settings page does not scroll (content=%v view=%v)", state.settingsContent, state.settings.pageView)
+	}
 	// The pointer above the ▶, still, while the wheel brings it there. The
 	// wheel moves one notch or, on a shorter page, all the remaining scroll,
 	// so place the pointer that far above the ▶ instead of assuming a layout.
-	scroll := min(max(state.settingsContent-state.settings.pageView, 0), float32(120))
-	if scroll <= 0 {
-		t.Fatalf("settings page does not scroll (content=%v view=%v)", state.settingsContent, state.settings.pageView)
-	}
+	scroll := min(maxScroll, float32(120))
 	x, y := before.X+before.Width/2, before.Y+before.Height/2-scroll
-	if y <= 0 {
-		t.Fatalf("no room above %v to put the pointer %v higher", before, scroll)
-	}
 	if err := view.Move(x, y); err != nil {
 		t.Fatal(err)
 	}

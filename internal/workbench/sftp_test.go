@@ -1817,7 +1817,7 @@ func TestSFTPDeleteRequiresConfirmationAndDistinguishesDirectories(t *testing.T)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
 		return !view.busy && sftpRowIndexOrNegative(view, "empty") >= 0
 	})
-	clickSFTPRow(t, state, view, "empty")
+	// Creating a folder reveals it, so the new row is already selected.
 	state.Click(hitSFTPDelete)
 	if !view.dialogEntry.IsDir() {
 		t.Fatal("directory delete did not retain entry type")
