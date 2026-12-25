@@ -289,12 +289,13 @@ func (r *Recorder) Line(screen Screen) (string, bool) {
 	return line, ok
 }
 
-// TypedPrefix is the input before the cursor only when the current line was
-// positively identified by Line. A right prompt or suggestion is omitted.
-func (r *Recorder) TypedPrefix(screen Screen) (string, bool) {
-	line, _, _, ok := r.lineAt(screen, false)
-	if !ok { return "", false }
-	return line, true
+// SubmissionDraft reads the command Enter would submit, including the text
+// after an editing cursor, without consuming the recorder's pending input.
+func (r *Recorder) SubmissionDraft(screen Screen) (string, bool) {
+	if line, _, _, ok := r.lineAt(screen, true); ok {
+		return line, true
+	}
+	return r.finish(screen)
 }
 
 // LineAllowingSuggestion is Line, except that a shell's own inline suggestion

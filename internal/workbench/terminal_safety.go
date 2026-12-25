@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"bytes"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -17,30 +16,30 @@ import (
 
 var safetyHits = tree.Feature("terminal-command-safety")
 var (
-	hitSafetyClose  = tree.ID(safetyHits, "close")
-	hitSafetyEdit   = tree.ID(safetyHits, "cancel")
-	hitSafetySend   = tree.ID(safetyHits, "send")
-	hitSafetyPhrase = tree.ID(safetyHits, "phrase")
+	hitSafetyClose       = tree.ID(safetyHits, "close")
+	hitSafetyEdit        = tree.ID(safetyHits, "cancel")
+	hitSafetySend        = tree.ID(safetyHits, "send")
+	hitSafetyPhrase      = tree.ID(safetyHits, "phrase")
 	hitSafetyBatchScroll = tree.ID(safetyHits, "batch-scroll")
 )
 
 type commandSafetyPending struct {
 	broadcastPaste *terminalPasteQueue
-	targetNames string
-	pasteLine bool
-	afterSend func()
-	sessionID uint32
-	owner     *terminal
+	targetNames    string
+	pasteLine      bool
+	afterSend      func()
+	sessionID      uint32
+	owner          *terminal
 	// The original event retains the shell encoding, key protocol and payload.
 	input    injectionInput
 	command  string
 	required string
-	detail string
-	rule string
+	detail   string
+	rule     string
 }
 
 type commandSafetyUI struct {
-	batchPreview components.CodeEditor
+	batchPreview    components.CodeEditor
 	pending         commandSafetyPending
 	armed           bool
 	phrase          string
@@ -51,7 +50,9 @@ type commandSafetyUI struct {
 
 func (state *State) clearCommandSafety() {
 	state.commandSafety.batchPreview = components.CodeEditor{}
-	if p := state.commandSafety.pending; p.pasteLine { state.cancelPasteQueue(p.owner) }
+	if p := state.commandSafety.pending; p.pasteLine {
+		state.cancelPasteQueue(p.owner)
+	}
 	state.commandSafety.pending = commandSafetyPending{}
 	state.commandSafety.armed = false
 	state.commandSafety.phrase = ""
@@ -92,7 +93,7 @@ func (state *State) sessionForTerminal(owner *terminal) (*Session, bool) {
 }
 
 func (state *State) safetyOn(session *Session) bool {
-	return !state.commandSafetyOff && session != nil && session.term != nil && !session.isLocal() && session.host.Protocol == protocolSSH && state.options.CommandSafety != nil && state.options.CommandSafety(session.host.Label)
+	return state.commandSafetyEnabled && session != nil && session.term != nil && !session.isLocal() && session.host.Protocol == protocolSSH && state.options.CommandSafety != nil && state.options.CommandSafety(session.host.Label)
 }
 
 func (state *State) shellSafetyGateFor(t *terminal, input injectionInput) bool {
@@ -131,7 +132,7 @@ func (state *State) shellDraft(t *terminal, input injectionInput) string {
 	if input.unknown || t.exec != nil || len(t.rx) > 0 || t.screen.Modes().AltScreen {
 		return ""
 	}
-	line, ok := t.recorder.TypedPrefix(cmdhistory.TermScreen{Term: t.screen})
+	line, ok := t.recorder.SubmissionDraft(cmdhistory.TermScreen{Term: t.screen})
 	if !ok {
 		// At a verified shell prompt, the append-only input tracker also
 		// knows the draft before the server's last echo arrives.
@@ -139,13 +140,6 @@ func (state *State) shellDraft(t *terminal, input injectionInput) string {
 			return ""
 		}
 		line = t.inputGuard.prefix
-	}
-	// At a recovered prompt the slash is absent until the command is processed.
-	rawBytes := bytes.TrimRight(input.logical, "\r\n")
-	if len(line) > 0 && len(rawBytes) > 0 && !bytes.Equal([]byte(line), rawBytes) && !strings.HasSuffix(line, string(rawBytes)) {
-		// If Enter itself is the event, line is the validated typed buffer.
-		// Otherwise an edit motion may have moved the cursor in the meantime.
-		return ""
 	}
 	return line
 }
@@ -205,7 +199,7 @@ func (state *State) prepareShellWrite(session *Session, t *terminal, input injec
 	prevOK := prior != ""
 	// A standalone Enter has no command bytes of its own. Its bytes live in
 	// the validated editable line parsed from the screen.
-	if len(command) <= 2 && strings.ContainsAny(command, "\r\n") && (!input.encoded || strings.TrimRight(command, "\r\n") == "") {
+	if submitted && strings.Trim(command, "\r\n") == "" {
 		if !prevOK {
 			prior = ""
 		}
@@ -218,7 +212,9 @@ func (state *State) prepareShellWrite(session *Session, t *terminal, input injec
 		}
 		return true
 	}
-	if !submitted { return true }
+	if !submitted {
+		return true
+	}
 	// For an Enter, complete the candidate from
 	// the screen; never use replaced context. Normal literal command events
 	// already include every byte they will submit.
@@ -309,6 +305,15 @@ func (state *State) confirmCommandSafety(id gfx.ID) {
 		return
 	}
 	pending := state.commandSafety.pending
+	if pending.owner.takeOutput != nil {
+		pending.owner.takeOutput()
+	}
+	if state.modal != modalCommandSafety || state.commandSafetySession() == nil || !state.commandSafetyStillBound(pending.owner) || len(pending.owner.rx) != 0 {
+		if state.modal == modalCommandSafety {
+			state.cancelCommandSafety()
+		}
+		return
+	}
 	state.commandSafety.pending.pasteLine = false
 	state.clearCommandSafety()
 	state.closeModal()
@@ -327,7 +332,9 @@ func (state *State) confirmCommandSafety(id gfx.ID) {
 	pending.owner.approvalBytes = append([]byte(nil), pending.input.bytes...)
 	pending.input.approved = true
 	pending.input.approvalToken = state.commandSafetyToken
-	if pending.pasteLine { pending.owner.pasteQueue.writing = true }
+	if pending.pasteLine {
+		pending.owner.pasteQueue.writing = true
+	}
 	var accepted bool
 	if pending.pasteLine && pending.owner.pasteQueue.waitForPrompt {
 		accepted = pending.owner.deliverAtPastePrompt(pending.input)
@@ -336,7 +343,11 @@ func (state *State) confirmCommandSafety(id gfx.ID) {
 	}
 	if pending.pasteLine {
 		pending.owner.pasteQueue.writing = false
-		if accepted && pending.owner.pasteQueue.active { state.finishPasteLine(pending.owner, state.now()) } else { state.cancelPasteQueue(pending.owner) }
+		if accepted && pending.owner.pasteQueue.active {
+			state.finishPasteLine(pending.owner, state.now())
+		} else {
+			state.cancelPasteQueue(pending.owner)
+		}
 	}
 	pending.owner.approvalToken = 0
 	pending.owner.approvalBytes = nil
@@ -378,7 +389,9 @@ func (state *State) declareCommandSafetyDialog() {
 	m := state.messages.CommandSafety
 	width := min(float32(620), max(float32(340), dialogViewport().Width-28))
 	body := m.RuleDetail(p.rule)
-	if p.detail != "" { body = p.detail }
+	if p.detail != "" {
+		body = p.detail
+	}
 	command := p.command
 	if len(command) > 2400 && p.broadcastPaste == nil {
 		command = command[:2400]
@@ -400,7 +413,9 @@ func (state *State) declareCommandSafetyDialog() {
 		ui.Column().FillWidth().Gap(8).Children(func() {
 			ui.Text(body).FontSize(metrics.FontSizeM).Color(state.pal.danger).Weight(gfx.WeightMedium).FillWidth()
 			name := sessionSafetyName(state, p.sessionID)
-			if p.targetNames != "" { name = p.targetNames }
+			if p.targetNames != "" {
+				name = p.targetNames
+			}
 			if p.broadcastPaste == nil {
 				if state.broadcasting(p.sessionID) || ask.background {
 					name = fmt.Sprintf("%s (#%d)", name, p.sessionID)
@@ -412,11 +427,13 @@ func (state *State) declareCommandSafetyDialog() {
 				preview := m.TargetLabel + ": " + name + "\n\n" + command
 				box := ui.Slot().FillWidth().Height(120)
 				box.DrawOver(func(d *ui.DrawContext) {
-					ask.batchPreview.Paint(d.Canvas, *d.Theme, box.Rect(), components.CodeEditorSnapshot{Value: preview, ReadOnly: true, Wrap: true, ScrollbarID: hitSafetyBatchScroll, FontSize:state.terminalFontSize, MonoFace:state.terminalFontFace})
+					ask.batchPreview.Paint(d.Canvas, *d.Theme, box.Rect(), components.CodeEditorSnapshot{Value: preview, ReadOnly: true, Wrap: true, ScrollbarID: hitSafetyBatchScroll, FontSize: state.terminalFontSize, MonoFace: state.terminalFontFace})
 				})
-			} else { ui.Slot().FillWidth().Height(56).Background(state.pal.surface).Border(1, state.pal.line).Radius(radius.control).Children(func() {
-				ui.Paragraph(command, 2).FontSize(state.terminalFontSize).Color(state.pal.text).FillWidth().PadSides(10, 10, 6, 6)
-			}) }
+			} else {
+				ui.Slot().FillWidth().Height(56).Background(state.pal.surface).Border(1, state.pal.line).Radius(radius.control).Children(func() {
+					ui.Paragraph(command, 2).FontSize(state.terminalFontSize).Color(state.pal.text).FillWidth().PadSides(10, 10, 6, 6)
+				})
+			}
 			ui.Text(m.Hint).FontSize(metrics.FontSizeS).Color(state.pal.muted).FillWidth()
 			if p.required != "" {
 				ui.Text(fmt.Sprintf(m.PhraseHintFmt, m.Confirm)).FontSize(metrics.FontSizeS).Color(state.pal.text).FillWidth()

@@ -2179,7 +2179,9 @@ func (state *State) closeModal() {
 	if state.modal == modalPasteReview {
 		state.pasteReview = pasteReviewUI{}
 	}
-	if state.modal == modalCommandSafety { state.clearCommandSafety() }
+	if state.modal == modalCommandSafety {
+		state.clearCommandSafety()
+	}
 	if state.modal == modalAgentHosts {
 		state.ai.cfg.agentHostsView = agentHostsViewUI{}
 	}

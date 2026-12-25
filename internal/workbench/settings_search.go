@@ -597,7 +597,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsTerminal, state.safetySetting("Custom rules", "自定义规则", "自訂規則"), "")
 		for _, rule := range state.safetyRuleRows() {
 			name := rule.Name
-			if name == "" { name = rule.Builtin }
+			if name == "" {
+				name = rule.Builtin
+			}
 			row(settingsTerminal, name, rule.Pattern)
 		}
 	}

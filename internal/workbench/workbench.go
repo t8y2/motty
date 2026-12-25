@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"motty/internal/buildinfo"
+	"motty/internal/commandsafety"
 	"motty/internal/configstore"
 	"motty/internal/ftpclient"
-	"motty/internal/commandsafety"
 	"motty/internal/highlight"
 	"motty/internal/i18n"
 	"motty/internal/localshell"
@@ -560,14 +560,14 @@ type State struct {
 	revealBusy        bool // only the window thread changes it; a worker returns over revealResults
 	inputConfirmation terminalInputConfirmation
 	// pasteReview holds the multi-line paste confirmation; see paste_review.go.
-	pasteReview pasteReviewUI
-	commandSafety commandSafetyUI
-	testTerminalSafetyOnly bool
-	modalGeneration uint64
-	commandSafetyOneShot *terminal
-	commandSafetyOneShotInput injectionInput
+	pasteReview                    pasteReviewUI
+	commandSafety                  commandSafetyUI
+	testTerminalSafetyOnly         bool
+	modalGeneration                uint64
+	commandSafetyOneShot           *terminal
+	commandSafetyOneShotInput      injectionInput
 	commandSafetyOneShotGeneration uint64
-	commandSafetyToken uint64
+	commandSafetyToken             uint64
 	// reveal is which password fields show their text rather than bullets.
 	reveal secretReveal
 	// sftpWorkspace is the singleton dual-pane multi-tab SFTP workspace hosted
@@ -1331,11 +1331,11 @@ type State struct {
 	// It is off in existing and new profiles so shells without Motty's marker
 	// integration retain the ordinary terminal appearance.
 	terminalCommandBlocks bool
-	commandSafetyRules []commandsafety.Rule
-	commandSafetyMatcher commandsafety.Rules
-	commandSafetyEdit commandSafetyRuleEdit
+	commandSafetyRules    []commandsafety.Rule
+	commandSafetyMatcher  commandsafety.Rules
+	commandSafetyEdit     commandSafetyRuleEdit
 	commandSafetyExpanded bool
-	commandSafetyOff bool
+	commandSafetyEnabled  bool
 	// terminalSixelCompatMode hides Sixel from hosts that do not override it
 	// with their own SixelMode. It is off by default.
 	terminalSixelCompatMode bool

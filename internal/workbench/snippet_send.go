@@ -174,7 +174,10 @@ func (state *State) submitSend() {
 		}
 		return input
 	}, 0, func(sent int) {
-		if sent == 0 { state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected); return }
+		if sent == 0 {
+			state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
+			return
+		}
 		sender.input = text.Editor{}
 		state.closeCommandPalette()
 		state.returnKeyboardToTerminal()

@@ -100,9 +100,9 @@ type terminal struct {
 	expectResultUntil time.Duration
 	expectGuard       bool // after handoff, ignore stale automation until the next manual submission
 	screen            *term.Terminal
-	safety      func(*terminal, injectionInput) bool
-	approvalToken uint64
-	approvalBytes []byte
+	safety            func(*terminal, injectionInput) bool
+	approvalToken     uint64
+	approvalBytes     []byte
 	shellInputCapture []injectionInput
 	// commandView owns only the optional presentation of shell command blocks.
 	// screen remains the source of every cell and every live-screen coordinate.
@@ -499,7 +499,9 @@ func newTerminalWithScrollback(cols, rows, scrollback int) *terminal {
 // withTerminalSafety connects a terminal built without New to its owning
 // window. A new or restored session registers this before it receives input.
 func (state *State) withTerminalSafety(t *terminal) *terminal {
-	if t != nil && t.screen != nil { t.safety = state.shellSafetyGateFor }
+	if t != nil && t.screen != nil {
+		t.safety = state.shellSafetyGateFor
+	}
 	return t
 }
 
@@ -3588,7 +3590,7 @@ func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.Event
 	if source.term.transferHoldsInput {
 		return result
 	}
-	send := func(target *Session) bool {
+	send := func(target *Session, approved bool) bool {
 		t := target.term
 		wire, win32 := t.encodeTerminalKey(event)
 		if len(wire) == 0 {
@@ -3608,11 +3610,13 @@ func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.Event
 		// the original line ending for modified Return) when writing it.
 		input := injectionInput{
 			bytes: wire, logical: logical, typing: true,
-			encoded: win32 || event.Modifiers != 0 || !bytes.Equal(wire, logical),
+			encoded:  win32 || event.Modifiers != 0 || !bytes.Equal(wire, logical),
 			verbatim: event.Modifiers != 0,
 		}
-		if target.ID != source.ID && state.safetyOn(target) {
-			if !state.commandSafetyOneShotEligible(t) { return false }
+		if approved && state.safetyOn(target) {
+			if !state.commandSafetyOneShotEligible(t) {
+				return false
+			}
 			state.commandSafetyToken++
 			t.approvalToken, t.approvalBytes = state.commandSafetyToken, wire
 			input.approved, input.approvalToken = true, t.approvalToken
@@ -3625,28 +3629,32 @@ func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.Event
 		return accepted
 	}
 	if !state.broadcasting(source.ID) {
-		send(source)
+		send(source, false)
 		return result
 	}
 	targets := []reviewedTerminalTarget{snapshotReviewedTarget(source)}
 	state.forEachBroadcastPeer(source.ID, func(peer *Session) {
 		targets = append(targets, snapshotReviewedTarget(peer))
 	})
-	resume := func() {
-		for _, target := range targets[1:] {
+	var resume func([]reviewedTerminalTarget, bool)
+	resume = func(remaining []reviewedTerminalTarget, approved bool) {
+		for i, target := range remaining {
 			peer, ok := state.sessionByIDPointer(target.id)
 			if !ok || peer.term != target.owner || peer.term.folderToken != target.token {
-				return
+				continue
 			}
-			if !send(peer) {
+			if !send(peer, approved) && state.modal == modalCommandSafety {
+				if state.commandSafety.pending.owner == peer.term {
+					state.commandSafety.pending.afterSend = func() { resume(remaining[i+1:], false) }
+				}
 				return
 			}
 		}
 	}
-	if send(source) {
-		resume()
+	if send(source, false) {
+		resume(targets[1:], false)
 	} else if state.modal == modalCommandSafety && state.commandSafety.pending.owner == source.term {
-		state.commandSafety.pending.afterSend = resume
+		state.commandSafety.pending.afterSend = func() { resume(targets[1:], true) }
 		result.Repaint = true
 	}
 	return result

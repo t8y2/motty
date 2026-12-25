@@ -66,6 +66,9 @@ const broadcastPaneLimit = 16
 // typed sends what the user typed to a session's shell and, when its tab is
 // broadcasting, to the shells of the other panes of the tab.
 func (state *State) typed(session *Session, input []byte) bool {
+	if _, submit := safetySubmission(string(input)); submit && state.broadcasting(session.ID) && !userInterrupts(input) {
+		return state.sendReviewedTerminalInput(session, input, true)
+	}
 	if len(input) > 0 && !userInterrupts(input) {
 		state.completionFlushPendingCycle(session)
 	}
@@ -91,7 +94,11 @@ func (state *State) sendReviewedTerminalInput(session *Session, input []byte, br
 	return state.sendReviewedTargets(targets, func(*Session) []byte { return input }, 0, nil)
 }
 
-type reviewedTerminalTarget struct { id uint32; owner *terminal; token string }
+type reviewedTerminalTarget struct {
+	id    uint32
+	owner *terminal
+	token string
+}
 
 func snapshotReviewedTarget(session *Session) reviewedTerminalTarget {
 	return reviewedTerminalTarget{session.ID, session.term, session.term.folderToken}
@@ -100,29 +107,44 @@ func snapshotReviewedTarget(session *Session) reviewedTerminalTarget {
 // A confirmation resumes the remaining snapshot, never the original send
 // form or a fresh broadcast selection. Cancel discards the remainder.
 func (state *State) sendReviewedTargets(targets []reviewedTerminalTarget, encode func(*Session) []byte, sent int, done func(int)) bool {
-	if state.modal == modalCommandSafety { return false }
+	return state.sendReviewedTargetInputs(targets, func(s *Session) bool { return s.term.submitSnippet(encode(s)) }, sent, done)
+}
+
+func (state *State) sendReviewedTargetInputs(targets []reviewedTerminalTarget, send func(*Session) bool, sent int, done func(int)) bool {
+	if state.modal == modalCommandSafety {
+		return false
+	}
 	for i, target := range targets {
 		session, ok := state.sessionByIDPointer(target.id)
-		if !ok || session.term == nil || session.term != target.owner || session.term.folderToken != target.token { continue }
+		if !ok || session.term == nil || session.term != target.owner || session.term.folderToken != target.token {
+			continue
+		}
 		state.completionFlushPendingCycle(session)
-		if session.term.submitSnippet(encode(session)) {
+		if send(session) {
 			sent++
 			state.wakeTypingBehindProbe(session)
 		}
 		if state.modal == modalCommandSafety {
 			if state.commandSafety.pending.owner == target.owner {
-				state.commandSafety.pending.afterSend = func() { state.sendReviewedTargets(targets[i+1:], encode, sent+1, done) }
+				state.commandSafety.pending.afterSend = func() { state.sendReviewedTargetInputs(targets[i+1:], send, sent+1, done) }
 			}
 			return false
 		}
 	}
-	if done != nil { done(sent) }
+	if done != nil {
+		done(sent)
+	}
 	return sent > 0
 }
 
 // typedKey sends bytes a key encoder produced for the session's program. They
 // go out as encoded, so a modified Enter chord keeps its bytes on a CR LF host.
 func (state *State) typedKey(session *Session, input []byte) bool {
+	if (injectionInput{bytes: input, logical: input}).literalReturn() && state.broadcasting(session.ID) {
+		targets := []reviewedTerminalTarget{snapshotReviewedTarget(session)}
+		state.forEachBroadcastPeer(session.ID, func(peer *Session) { targets = append(targets, snapshotReviewedTarget(peer)) })
+		return state.sendReviewedTargetInputs(targets, func(s *Session) bool { return s.term.sendKey(input) }, 0, nil)
+	}
 	if len(input) > 0 && !userInterrupts(input) {
 		state.completionFlushPendingCycle(session)
 	}

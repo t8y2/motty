@@ -30,10 +30,10 @@ type terminalPasteQueue struct {
 	lines   []string
 
 	pasteOptions
-	next     int
-	due      time.Duration
-	inputSeq uint64 // other input, including assistant input, invalidates a prompt wait
-	broadcast []broadcastPasteTarget
+	next            int
+	due             time.Duration
+	inputSeq        uint64 // other input, including assistant input, invalidates a prompt wait
+	broadcast       []broadcastPasteTarget
 	broadcastWrites int
 }
 
@@ -72,7 +72,9 @@ func (state *State) startPasteQueue(session *Session, lines []string, options pa
 }
 
 func (state *State) reviewBroadcastPaste(s *Session, lines []string, options pasteOptions) bool {
-	if state.modal == modalCommandSafety { return false }
+	if state.modal == modalCommandSafety {
+		return false
+	}
 	targets := []reviewedTerminalTarget{snapshotReviewedTarget(s)}
 	state.forEachBroadcastPeer(s.ID, func(peer *Session) { targets = append(targets, snapshotReviewedTarget(peer)) })
 	q := terminalPasteQueue{pasteOptions: options, active: true, token: s.term.folderToken, lines: slices.Clone(lines)}
@@ -81,39 +83,55 @@ func (state *State) reviewBroadcastPaste(s *Session, lines []string, options pas
 	var names []string
 	for _, target := range targets {
 		peer, ok := state.sessionByIDPointer(target.id)
-		if !ok || peer.term != target.owner || !state.commandSafetyOneShotEligible(target.owner) || target.owner.pasteQueue.active { return false }
+		if !ok || peer.term != target.owner || !state.commandSafetyOneShotEligible(target.owner) || target.owner.pasteQueue.active {
+			return false
+		}
 		names = append(names, sessionSafetyName(state, target.id))
 		if state.safetyOn(peer) {
 			for _, f := range state.commandSafetyMatcher.Classify(state.shellDraft(peer.term, injectionInput{}) + command).Findings {
-				if finding.Rule == "" || f.Required != "" { finding = f }
+				if finding.Rule == "" || f.Required != "" {
+					finding = f
+				}
 			}
 		}
 		q.broadcast = append(q.broadcast, broadcastPasteTarget{target, target.owner.execInputSeq})
 	}
-	pending := commandSafetyPending{owner: s.term, input: injectionInput{bytes:q.input(0)}, command: command, required:finding.Required, broadcastPaste:&q, targetNames:strings.Join(names, ", ")}
+	if finding.Rule == "" {
+		s.term.pasteQueue = q
+		return state.sendPasteLine(s, state.now())
+	}
+	pending := commandSafetyPending{owner: s.term, input: injectionInput{bytes: q.input(0)}, command: command, required: finding.Required, broadcastPaste: &q, targetNames: strings.Join(names, ", ")}
 	return state.openCommandSafety(s, s.term, pending, finding)
 }
 
 func (state *State) broadcastPasteReady(q *terminalPasteQueue) bool {
 	for _, target := range q.broadcast {
 		s, ok := state.sessionByIDPointer(target.id)
-		if !ok || s.term != target.owner || !state.commandSafetyOneShotEligible(s.term) || s.term.folderToken != target.token || s.term.execInputSeq != target.seq { return false }
+		if !ok || s.term != target.owner || !state.commandSafetyOneShotEligible(s.term) || s.term.folderToken != target.token || s.term.execInputSeq != target.seq {
+			return false
+		}
 	}
 	return true
 }
 
 func (state *State) sendApprovedBroadcastLine(t *terminal, now time.Duration) bool {
 	q := &t.pasteQueue
-	if !state.broadcastPasteReady(q) { state.failPasteQueue(t); return false }
+	if !state.broadcastPasteReady(q) {
+		state.failPasteQueue(t)
+		return false
+	}
 	for i := range q.broadcast {
 		peer := q.broadcast[i].owner
 		input := q.input(q.next)
 		state.commandSafetyToken++
 		peer.approvalToken = state.commandSafetyToken
 		peer.approvalBytes = input
-		accepted := peer.deliverLogicalInput(injectionInput{bytes:input, logical:input, typing:true, approved:true, approvalToken:peer.approvalToken}, false)
+		accepted := peer.deliverLogicalInput(injectionInput{bytes: input, logical: input, typing: true, approved: true, approvalToken: peer.approvalToken}, false)
 		peer.approvalToken, peer.approvalBytes = 0, nil
-		if !accepted { state.failPasteQueue(t); return false }
+		if !accepted {
+			state.failPasteQueue(t)
+			return false
+		}
 		q.broadcastWrites++
 		q.broadcast[i].seq = peer.execInputSeq
 	}
@@ -143,7 +161,9 @@ func (state *State) advancePasteQueue(session *Session, now time.Duration) {
 		return
 	}
 	q := &t.pasteQueue
-	if state.modal == modalCommandSafety { return }
+	if state.modal == modalCommandSafety {
+		return
+	}
 	if q.waitForPrompt {
 		if !state.canWaitForPastePrompt(session) || t.execInputSeq != q.inputSeq {
 			state.failPasteQueue(t)
