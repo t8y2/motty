@@ -34,23 +34,31 @@ import (
 
 const (
 	// mermaidMaxSource and mermaidMaxPixels bound the work one block can ask
-	// for; a larger diagram stays as its source.
+	// for; a larger diagram stays as its source. A picture at the pixel limit
+	// holds 64 MiB.
 	mermaidMaxSource = 32 << 10
 	mermaidMaxPixels = 4096 * 4096
-	// mermaidCacheLimit is how many rendered diagrams one preview keeps.
-	mermaidCacheLimit = 64
+	// mermaidCacheBytes is how many bytes of pictures one preview holds, so a
+	// document with many large diagrams has a predictable cost: a diagram
+	// past it shows as its source until pictures that make room are dropped.
+	mermaidCacheBytes = 256 << 20
 	// mermaidQuiet is how long a diagram's source must stay unchanged before an
 	// edited diagram is drawn again, so typing does not draw every keystroke.
 	mermaidQuiet = 500 * time.Millisecond
 )
 
 // mermaidRenders bounds how many diagrams are drawn at once, since each can
-// hold a large raster while it is drawn.
+// hold a large raster while it is drawn. A rendering whose preview moved on
+// gives up its place in the queue rather than drawing for nobody.
 var mermaidRenders = make(chan struct{}, 2)
 
 // mermaidBitmaps numbers rendered diagrams so a renderer never mistakes a new
 // one for the one it holds.
 var mermaidBitmaps atomic.Uint64
+
+// renderMermaid draws a diagram off the window thread; tests count the
+// renderings through it.
+var renderMermaid = renderMermaidBitmap
 
 // mermaidDiagram is one block's rendering, keyed by its source, theme and
 // scale.
@@ -62,6 +70,9 @@ type mermaidDiagram struct {
 	// scale is the bitmap's pixels per logical pixel: the display scale it was
 	// drawn for, so it is sharp on a high-density screen.
 	scale float32
+	// need is the size of a picture that did not fit in mermaidCacheBytes;
+	// the diagram shows as code and is drawn again once that much is free.
+	need int
 }
 
 // mermaidDiagrams draws the mermaid blocks of one Markdown preview as pictures
@@ -81,7 +92,15 @@ type mermaidDiagrams struct {
 	// preview that caches its layout knows to lay out again.
 	version  uint64
 	diagrams map[string]*mermaidDiagram
-	hook     func(language, code string) (gfx.Bitmap, float32, bool)
+	// bytes is the size of the finished pictures in diagrams.
+	bytes int
+	// epoch counts changes of theme, scale or document and closing: a
+	// rendering started before the current one is not wanted. stop is closed
+	// as the epoch moves on, so a rendering waiting for its turn leaves the
+	// queue at once.
+	epoch atomic.Uint64
+	stop  chan struct{}
+	hook  func(language, code string) (gfx.Bitmap, float32, bool)
 	// done runs on the window thread when a rendering finished: it lays the
 	// preview out again and repaints it.
 	done func()
@@ -91,6 +110,9 @@ type mermaidDiagrams struct {
 	// end of shown is a block no layout asked for yet, drawn at once.
 	slot  int
 	shown []*mermaidDiagram
+	// count is how many mermaid blocks the last layout had: slots past it
+	// are blocks that were deleted, and their pictures are not on screen.
+	count int
 	// sources is the source each slot showed last: a slot keeps its picture
 	// only for an edit of that source, not for another block that moved
 	// into its place.
@@ -124,12 +146,10 @@ func (m *mermaidDiagrams) prepare(owner *State, doc string, scale float32, done 
 		// new one is drawn at once.
 		m.version++
 		m.shown, m.sources = m.shown[:0], m.sources[:0]
-		clear(m.wanted)
-		for key, d := range m.diagrams {
-			if !d.pending {
-				delete(m.diagrams, key)
-			}
-		}
+		m.cancel()
+	}
+	if m.slot > 0 {
+		m.count = m.slot
 	}
 	m.slot = 0
 	m.owner, m.doc, m.dark, m.scale = owner, doc, dark, scale
@@ -141,6 +161,42 @@ func (m *mermaidDiagrams) prepare(owner *State, doc string, scale float32, done 
 	}
 	return m.hook
 }
+
+// cancel drops every picture and stops the renderings in flight: they were
+// asked for by a look, document or preview that is gone.
+func (m *mermaidDiagrams) cancel() {
+	m.epoch.Add(1)
+	if m.stop != nil {
+		close(m.stop)
+		m.stop = nil
+	}
+	clear(m.wanted)
+	clear(m.diagrams)
+	m.bytes = 0
+}
+
+// close stops the preview's renderings and frees its pictures; it is called
+// when the preview goes away.
+func (m *mermaidDiagrams) close() {
+	if m == nil {
+		return
+	}
+	m.cancel()
+	m.shown, m.sources = m.shown[:0], m.sources[:0]
+	m.count = 0
+	m.owner = nil
+}
+
+// drop removes one diagram from the cache.
+func (m *mermaidDiagrams) drop(key string, d *mermaidDiagram) {
+	delete(m.diagrams, key)
+	if !d.pending {
+		m.bytes -= mermaidBitmapBytes(d.bitmap)
+	}
+}
+
+// mermaidBitmapBytes is the memory a finished picture holds.
+func mermaidBitmapBytes(b gfx.Bitmap) int { return b.Stride * b.Height }
 
 // codeImage answers the preview's CodeImage hook.
 func (m *mermaidDiagrams) codeImage(language, code string) (gfx.Bitmap, float32, bool) {
@@ -162,7 +218,7 @@ func (m *mermaidDiagrams) codeImage(language, code string) (gfx.Bitmap, float32,
 	m.asked[key] = true
 	diagram := m.diagrams[key]
 	if diagram == nil {
-		if slot < len(m.shown) {
+		if slot < len(m.shown) && m.sources[slot] != code {
 			// The block was laid out before and its source changed: draw it
 			// once the source is quiet, showing its last picture, if it had
 			// one, until then.
@@ -212,11 +268,20 @@ func (m *mermaidDiagrams) show(slot int, diagram *mermaidDiagram, code string) {
 // prune drops the finished pictures the last layout neither showed nor asked
 // for: editing a diagram leaves one picture per quiet pause, each as large as
 // the diagram. It runs as a layout starts, not during one, because a block
-// that moved may take up its picture further down.
+// that moved may take up its picture further down. A diagram that did not fit
+// is forgotten once there is room for it, so this layout draws it again.
 func (m *mermaidDiagrams) prune() {
+	if n := min(m.count, len(m.shown)); n < len(m.shown) {
+		m.shown, m.sources = m.shown[:n], m.sources[:n]
+	}
 	for key, d := range m.diagrams {
 		if !d.pending && !m.asked[key] && !slices.Contains(m.shown, d) {
-			delete(m.diagrams, key)
+			m.drop(key, d)
+		}
+	}
+	for key, d := range m.diagrams {
+		if d.need > 0 && m.bytes+d.need <= mermaidCacheBytes {
+			m.drop(key, d)
 		}
 	}
 }
@@ -244,22 +309,6 @@ func mermaidEdited(was, code string) bool {
 func (m *mermaidDiagrams) start(key, code string) *mermaidDiagram {
 	if m.diagrams == nil {
 		m.diagrams = map[string]*mermaidDiagram{}
-	}
-	if len(m.diagrams) >= mermaidCacheLimit {
-		// Drop finished pictures no block shows; the ones on screen stay, or
-		// every layout would draw them again.
-		onScreen := map[*mermaidDiagram]bool{}
-		for _, d := range m.shown {
-			onScreen[d] = true
-		}
-		for k, old := range m.diagrams {
-			if len(m.diagrams) < mermaidCacheLimit {
-				break
-			}
-			if !old.pending && !onScreen[old] {
-				delete(m.diagrams, k)
-			}
-		}
 	}
 	diagram := &mermaidDiagram{key: key, pending: true}
 	m.diagrams[key] = diagram
@@ -293,18 +342,40 @@ func (m *mermaidDiagrams) waitQuiet() {
 func (m *mermaidDiagrams) render(diagram *mermaidDiagram, code string, dark bool, scale float32) {
 	owner := m.owner
 	invalidate := owner.options.Invalidate
+	if m.stop == nil {
+		m.stop = make(chan struct{})
+	}
+	epoch, stop := m.epoch.Load(), m.stop
+	renders, draw := mermaidRenders, renderMermaid
 	go func() {
-		mermaidRenders <- struct{}{}
-		bitmap, err := renderMermaidBitmap(code, dark, scale)
-		<-mermaidRenders
+		select {
+		case renders <- struct{}{}:
+		case <-stop:
+			return
+		}
+		if m.epoch.Load() != epoch {
+			<-renders
+			return
+		}
+		bitmap, err := draw(code, dark, scale)
+		<-renders
 		owner.aiPostWithInvalidator(func(*State) {
+			if m.diagrams[diagram.key] != diagram {
+				// The preview moved on to another look, document, or closed
+				// while it rendered.
+				return
+			}
 			diagram.pending = false
 			diagram.failed = err != nil
-			diagram.bitmap, diagram.scale = bitmap, scale
-			if !m.asked[diagram.key] && !slices.Contains(m.shown, diagram) && m.diagrams[diagram.key] == diagram {
-				// Its source was edited again, deleted, or drawn for an old
-				// look while it rendered.
-				delete(m.diagrams, diagram.key)
+			if size := mermaidBitmapBytes(bitmap); err == nil && m.bytes+size > mermaidCacheBytes {
+				diagram.failed, diagram.need = true, size
+			} else {
+				diagram.bitmap, diagram.scale = bitmap, scale
+				m.bytes += size
+			}
+			if !m.asked[diagram.key] && !slices.Contains(m.shown, diagram) {
+				// Its source was edited again or deleted while it rendered.
+				m.drop(diagram.key, diagram)
 				return
 			}
 			m.version++

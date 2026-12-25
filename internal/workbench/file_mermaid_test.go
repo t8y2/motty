@@ -2,10 +2,166 @@ package workbench
 
 import (
 	"image"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/vivaui/viva/gfx"
 )
+
+// stubMermaidRenders replaces the renderer with draw, and the shared queue with
+// one of width slots, for the test.
+func stubMermaidRenders(t *testing.T, slots int, draw func(code string, dark bool, scale float32) (gfx.Bitmap, error)) {
+	t.Helper()
+	renders, render := mermaidRenders, renderMermaid
+	mermaidRenders, renderMermaid = make(chan struct{}, slots), draw
+	t.Cleanup(func() { mermaidRenders, renderMermaid = renders, render })
+}
+
+func TestMermaidDiagramsDropQueuedRendersOfAnOldLook(t *testing.T) {
+	state := newTestState(t, Options{})
+	started, release := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	var drawn []string
+	stubMermaidRenders(t, 1, func(code string, dark bool, scale float32) (gfx.Bitmap, error) {
+		mu.Lock()
+		drawn = append(drawn, code)
+		first := len(drawn) == 1
+		mu.Unlock()
+		if first {
+			close(started)
+			<-release
+		}
+		return gfx.Bitmap{Width: 1, Height: 1, Stride: 4, Pix: make([]byte, 4)}, nil
+	})
+	done := 0
+	var diagrams mermaidDiagrams
+	hook := diagrams.prepare(state, "a", 1, func() { done++ })
+	// The first block holds the only slot; the others queue behind it.
+	hook("mermaid", "old 1")
+	<-started
+	for _, code := range []string{"old 2", "old 3", "old 4"} {
+		hook("mermaid", code)
+	}
+	// Switching the document drops the queued renderings of the old one.
+	hook = diagrams.prepare(state, "b", 1, func() { done++ })
+	hook("mermaid", "new")
+	close(release)
+	deadline := time.Now().Add(10 * time.Second)
+	for done == 0 && time.Now().Before(deadline) {
+		state.Wake()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, _, ok := diagrams.prepare(state, "b", 1, nil)("mermaid", "new"); !ok {
+		t.Fatal("the new document's diagram was not drawn")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, code := range []string{"old 2", "old 3", "old 4"} {
+		if slices.Contains(drawn, code) {
+			t.Fatalf("queued rendering %q of the old document ran after it was left: drew %q", code, drawn)
+		}
+	}
+	if len(diagrams.diagrams) != 1 {
+		t.Fatalf("%d diagrams cached, want only the new document's", len(diagrams.diagrams))
+	}
+}
+
+func TestMermaidDiagramsCloseStopsQueuedRenders(t *testing.T) {
+	state := newTestState(t, Options{})
+	started, release := make(chan struct{}), make(chan struct{})
+	var drawn atomic.Int32
+	stubMermaidRenders(t, 1, func(string, bool, float32) (gfx.Bitmap, error) {
+		if drawn.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		return gfx.Bitmap{Width: 1, Height: 1, Stride: 4, Pix: make([]byte, 4)}, nil
+	})
+	var diagrams mermaidDiagrams
+	hook := diagrams.prepare(state, "", 1, func() {})
+	hook("mermaid", "a")
+	<-started
+	for _, code := range []string{"b", "c"} {
+		hook("mermaid", code)
+	}
+	diagrams.close()
+	close(release)
+	// The one in progress ends; the queued ones must not take the slot.
+	time.Sleep(100 * time.Millisecond)
+	state.Wake()
+	if n := drawn.Load(); n != 1 {
+		t.Fatalf("%d renderings ran after the preview closed, want only the one already drawing", n)
+	}
+	if len(diagrams.diagrams) != 0 || diagrams.bytes != 0 {
+		t.Fatalf("closing kept %d diagrams, %d bytes", len(diagrams.diagrams), diagrams.bytes)
+	}
+}
+
+func TestMermaidDiagramsKeepPicturesWithinTheByteBudget(t *testing.T) {
+	state := newTestState(t, Options{})
+	// Each picture is a little over a third of the budget, so two fit and a
+	// third does not. Only the size is read, so no pixels are allocated.
+	size := mermaidCacheBytes/3 + 1
+	stubMermaidRenders(t, 2, func(string, bool, float32) (gfx.Bitmap, error) {
+		return gfx.Bitmap{Width: 1, Height: 1, Stride: size}, nil
+	})
+	done := 0
+	var diagrams mermaidDiagrams
+	layout := func(codes ...string) []bool {
+		hook := diagrams.prepare(state, "", 1, func() { done++ })
+		var shown []bool
+		for _, code := range codes {
+			_, _, ok := hook("mermaid", code)
+			shown = append(shown, ok)
+		}
+		return shown
+	}
+	wait := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for done < want && time.Now().Before(deadline) {
+			state.Wake()
+			time.Sleep(5 * time.Millisecond)
+		}
+		if done < want {
+			t.Fatalf("done ran %d times, want %d", done, want)
+		}
+	}
+	layout("a", "b", "c")
+	wait(3)
+	shown := layout("a", "b", "c")
+	if diagrams.bytes > mermaidCacheBytes {
+		t.Fatalf("%d bytes of pictures held, over the %d budget", diagrams.bytes, mermaidCacheBytes)
+	}
+	if n := len(slices.DeleteFunc(slices.Clone(shown), func(ok bool) bool { return !ok })); n != 2 {
+		t.Fatalf("%d of three pictures shown, want the two that fit the budget: %v", n, shown)
+	}
+	// Once a block that holds a picture is deleted, the one that did not fit
+	// is drawn: the first layout without the block frees its picture, and the
+	// next starts the one that waited.
+	var left string
+	for i, ok := range shown {
+		if !ok {
+			left = []string{"a", "b", "c"}[i]
+		}
+	}
+	keep := "a"
+	if left == "a" {
+		keep = "b"
+	}
+	layout(keep, left)
+	layout(keep, left)
+	wait(4)
+	if got := layout(keep, left); !got[0] || !got[1] {
+		t.Fatalf("after a picture was freed the blocks show %v, want both", got)
+	}
+	if diagrams.bytes != 2*size {
+		t.Fatalf("%d bytes held, want the two pictures shown, %d", diagrams.bytes, 2*size)
+	}
+}
 
 func TestFenceLanguageIsTheInfoStringsFirstWord(t *testing.T) {
 	for info, want := range map[string]string{"mermaid": "mermaid", " Mermaid {.x}": "Mermaid", "go title=x": "go", "": ""} {
