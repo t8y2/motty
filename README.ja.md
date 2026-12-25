@@ -156,8 +156,13 @@ docker run -d --name motty \
 `http://localhost:8090` を開いてログインすると、ブラウザーでワークベンチを
 使えます。コンテナーが保存するデータはすべて `/data` ボリュームにあります。
 外部に公開する前に TLS を前段に置き、`MOTTY_SECURE_COOKIES=1` を設定
-してください。オプションと制限は
+してください。Docker Compose の例、オプションと制限は
 [Docker](https://motty.page/en/docs/guides/docker) を参照してください。
+
+Docker Compose では passwordをマッピング形式で書いてください。リスト形式の
+`- MOTTY_PASSWORD='change-me'` ではクォートも値に含まれます。`/data` に
+ホストのディレクトリをマウントする場合は、イメージの実行ユーザーである uid 1000 が
+所有者になるようにしてください（`chown -R 1000:1000`）。
 
 ### パッケージマネージャー
 

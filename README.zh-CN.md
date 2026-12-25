@@ -144,8 +144,12 @@ docker run -d --name motty \
 
 打开 `http://localhost:8090`，登录后即可在浏览器中使用工作台。容器保存的
 所有数据都在 `/data` 卷里。对外提供前请在前面加 TLS，并设置
-`MOTTY_SECURE_COOKIES=1`。参数和限制见
+`MOTTY_SECURE_COOKIES=1`。Docker Compose 示例、参数和限制见
 [Docker](https://motty.page/zh/docs/guides/docker)。
+
+用 Docker Compose 时，password要写成映射形式；列表写法
+`- MOTTY_PASSWORD='change-me'` 里的引号会算进值里。把宿主机目录挂到
+`/data` 时，目录属主需为镜像运行使用的 uid 1000（`chown -R 1000:1000`）。
 
 ### 包管理器
 

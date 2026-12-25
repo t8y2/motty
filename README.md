@@ -162,7 +162,13 @@ docker run -d --name motty \
 Open `http://localhost:8090`, sign in, and use the workbench in the browser.
 Everything the container saves lives in the `/data` volume. Put TLS in front of
 it and set `MOTTY_SECURE_COOKIES=1` before exposing it. See
-[Docker](https://motty.page/en/docs/guides/docker) for options and limitations.
+[Docker](https://motty.page/en/docs/guides/docker) for a Docker Compose example,
+options and limitations.
+
+With Docker Compose, write the password in mapping form; the quotes in the
+list form `- MOTTY_PASSWORD='change-me'` are part of the value. A
+host directory mounted at `/data` must be owned by uid 1000
+(`chown -R 1000:1000`), which is the user the image runs as.
 
 ### Package managers
 
