@@ -469,6 +469,11 @@ type Messages struct {
 	SettingsToolbarSizeSmall                 string
 	SettingsToolbarSizeMedium                string
 	SettingsToolbarSizeLarge                 string
+	SettingsTerminalCtrlCMode                string
+	SettingsTerminalCtrlCDescription         string
+	SettingsTerminalCtrlCClassic             string
+	SettingsTerminalCtrlCLocal               string
+	SettingsTerminalCtrlCAll                 string
 	SettingsTerminalOption                   string
 	SettingsTerminalOptionDescription        string
 	SettingsTerminalOptionText               string

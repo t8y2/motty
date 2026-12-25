@@ -593,6 +593,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	tab = settingsTabTerminalInput
 	group(settingsTerminal, m.SettingsSecKeyboard, m.SettingsSecKeyboard, "")
 	row(settingsTerminal, m.SettingsTerminalOption, m.SettingsTerminalOptionDescription)
+	row(settingsTerminal, m.SettingsTerminalCtrlCMode, m.SettingsTerminalCtrlCDescription)
 	if platformPastesOnCtrlV() {
 		row(settingsTerminal, tools.CtrlVPasteRow, tools.CtrlVPasteDescription)
 	}

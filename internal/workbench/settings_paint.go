@@ -934,6 +934,8 @@ func (state *State) paintTerminalInputTab(page *settingsPage) {
 	page.group(messages.SettingsSecKeyboard, func() {
 		settingsChoiceRow(page, messages.SettingsTerminalOption, messages.SettingsTerminalOptionDescription, &state.terminalOption, settingsOptionChoices[:], state.settingsOptionLabel,
 			func() { state.save() }, nil)
+		settingsChoiceRow(page, messages.SettingsTerminalCtrlCMode, messages.SettingsTerminalCtrlCDescription, &state.terminalCtrlCMode, terminalCtrlCChoices[:], state.terminalCtrlCLabel,
+			func() { state.cancelCtrlCArm(); state.save() }, nil)
 		if platformPastesOnCtrlV() {
 			page.toggleRow(state.messages.Tools.CtrlVPasteRow, state.messages.Tools.CtrlVPasteDescription, !state.terminalCtrlVPasteOff, hitSettingsCtrlVPaste)
 		}

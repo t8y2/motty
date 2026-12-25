@@ -676,6 +676,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 				s.reblurBackground(s.bg.serial)
 			}
 		}
+	case "terminal_ctrl_c_mode":
+		change = func() { s.terminalCtrlCMode = terminalCtrlCChoices[idx]; s.cancelCtrlCArm() }
 	case "terminal_option":
 		change = func() { s.terminalOption = settingsOptionChoices[idx] }
 	case "terminal_link_detect":

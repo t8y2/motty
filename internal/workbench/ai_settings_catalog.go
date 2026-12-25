@@ -272,6 +272,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	tab = settingsTabTerminalInput
 	section = m.SettingsSecKeyboard
 	add("terminal_option", m.SettingsTerminalOption, s.settingsOptionLabel(s.terminalOption), s.settingsOptionLabel(terminalOptionModeFromString(p.TerminalOption)), aiChoiceLabels(settingsOptionChoices[:], s.settingsOptionLabel))
+	add("terminal_ctrl_c_mode", m.SettingsTerminalCtrlCMode, s.terminalCtrlCLabel(s.terminalCtrlCMode), s.terminalCtrlCLabel(normalizeTerminalCtrlCMode(terminalCtrlCMode(p.TerminalCtrlCMode))), aiChoiceLabels(terminalCtrlCChoices[:], s.terminalCtrlCLabel))
 	addBool("terminal_ctrl_v_paste", t.CtrlVPasteRow, &s.terminalCtrlVPasteOff, !p.TerminalCtrlVPasteOff, true)
 	section = m.SettingsSecMouse
 	addBool("terminal_input_click", t.InputClickRow, &s.terminalInputClickOff, !p.TerminalInputClickOff, true)
