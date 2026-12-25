@@ -433,9 +433,11 @@ const maxRemoteIdentityBytes = 4096
 // machine-id must both be readable and non-empty so distinct Linux hosts or
 // unprivileged bastions with empty/identical home directories never match;
 // additional host/container discriminators catch containers sharing a host
-// kernel. The independent files are read concurrently so the probe costs a few
-// round trips instead of several times their number, and progress is reported
-// after each answered request. Returns ("", false) whenever identity cannot be
+// kernel. Each file is read one at a time: some bastion SFTP proxies stop
+// answering when several requests are in flight on one subsystem, and a host
+// that does not expose its identity must not leave optional probes behind.
+// Progress is reported after each answered request so a slow link still gets a
+// fresh stall bound. Returns ("", false) whenever identity cannot be
 // established reliably.
 func readRemoteHostIdentityProgress(r sftpclient.Remote, progress func()) (string, bool) {
 	if r == nil || sftpclient.IsSCP(r) {
@@ -444,55 +446,35 @@ func readRemoteHostIdentityProgress(r sftpclient.Remote, progress func()) (strin
 	if progress == nil {
 		progress = func() {}
 	}
-	type value struct {
-		val string
-		ok  bool
+	boot, ok := readRemoteIdentityFile(r, "/proc/sys/kernel/random/boot_id", progress)
+	if !ok {
+		return "", false
 	}
-	read := func(path string) <-chan value {
-		out := make(chan value, 1)
-		go func() {
-			val, ok := readRemoteIdentityFile(r, path, progress)
-			out <- value{val: val, ok: ok}
-		}()
-		return out
+	machine, ok := readRemoteIdentityFile(r, "/etc/machine-id", progress)
+	if !ok {
+		machine, ok = readRemoteIdentityFile(r, "/var/lib/dbus/machine-id", progress)
 	}
-	extraPaths := []string{
+	if !ok {
+		return "", false
+	}
+	h := sha256.New()
+	_, _ = io.WriteString(h, "boot:")
+	_, _ = io.WriteString(h, boot)
+	_, _ = io.WriteString(h, "\x00machine:")
+	_, _ = io.WriteString(h, machine)
+	for _, path := range []string{
 		"/etc/hostname",
 		"/proc/1/cgroup",
 		"/etc/ssh/ssh_host_ed25519_key.pub",
 		"/etc/ssh/ssh_host_ecdsa_key.pub",
 		"/etc/ssh/ssh_host_rsa_key.pub",
-	}
-	bootCh := read("/proc/sys/kernel/random/boot_id")
-	etcMachineCh := read("/etc/machine-id")
-	dbusMachineCh := read("/var/lib/dbus/machine-id")
-	extraCh := make([]<-chan value, len(extraPaths))
-	for i, path := range extraPaths {
-		extraCh[i] = read(path)
-	}
-	boot := <-bootCh
-	if !boot.ok {
-		return "", false
-	}
-	machine := <-etcMachineCh
-	if !machine.ok {
-		machine = <-dbusMachineCh
-	}
-	if !machine.ok {
-		return "", false
-	}
-	h := sha256.New()
-	_, _ = io.WriteString(h, "boot:")
-	_, _ = io.WriteString(h, boot.val)
-	_, _ = io.WriteString(h, "\x00machine:")
-	_, _ = io.WriteString(h, machine.val)
-	for i, path := range extraPaths {
-		extra := <-extraCh[i]
+	} {
+		extra, present := readRemoteIdentityFile(r, path, progress)
 		_, _ = io.WriteString(h, "\x00")
 		_, _ = io.WriteString(h, path)
-		if extra.ok {
+		if present {
 			_, _ = io.WriteString(h, "=1:")
-			_, _ = io.WriteString(h, extra.val)
+			_, _ = io.WriteString(h, extra)
 		} else {
 			_, _ = io.WriteString(h, "=0")
 		}
