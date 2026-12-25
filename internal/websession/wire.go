@@ -577,6 +577,7 @@ type ExecArgs struct {
 	Input    []byte `json:"input,omitempty"`
 	Limit    int    `json:"limit"`
 	Password string `json:"password,omitempty"`
+	Sudo     bool   `json:"sudo,omitempty"`
 }
 
 type ExecResult struct {
@@ -591,6 +592,7 @@ type StreamCommandArgs struct {
 	Command       string `json:"command"`
 	Input         []byte `json:"input,omitempty"`
 	Password      string `json:"password,omitempty"`
+	Sudo          bool   `json:"sudo,omitempty"`
 	Limit         int    `json:"limit"`
 	SkipLongLines bool   `json:"skip_long_lines,omitempty"`
 }

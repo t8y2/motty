@@ -683,23 +683,23 @@ func (conn *webConn) ListenContext(ctx context.Context, network, address string,
 }
 
 func (conn *webConn) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {
-	return conn.runCommand(ctx, command, nil, "", limit)
+	return conn.runCommand(ctx, command, nil, "", false, limit)
 }
 
 func (conn *webConn) RunCommandInput(ctx context.Context, command string, input []byte, limit int) ([]byte, error) {
-	return conn.runCommand(ctx, command, input, "", limit)
+	return conn.runCommand(ctx, command, input, "", false, limit)
 }
 
 func (conn *webConn) RunSudoCommand(ctx context.Context, command, password string, limit int) ([]byte, error) {
-	return conn.runCommand(ctx, command, nil, password, limit)
+	return conn.runCommand(ctx, command, nil, password, true, limit)
 }
 
 func (conn *webConn) RunSudoCommandInput(ctx context.Context, command string, input []byte, password string, limit int) ([]byte, error) {
-	return conn.runCommand(ctx, command, input, password, limit)
+	return conn.runCommand(ctx, command, input, password, true, limit)
 }
 
-func (conn *webConn) runCommand(ctx context.Context, command string, input []byte, password string, limit int) ([]byte, error) {
-	raw, callErr := conn.call(ctx, "run_command", websession.ExecArgs{Command: command, Input: input, Limit: limit, Password: password})
+func (conn *webConn) runCommand(ctx context.Context, command string, input []byte, password string, sudo bool, limit int) ([]byte, error) {
+	raw, callErr := conn.call(ctx, "run_command", websession.ExecArgs{Command: command, Input: input, Limit: limit, Password: password, Sudo: sudo})
 	var result websession.RunCommandResult
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &result)
@@ -736,7 +736,7 @@ func (conn *webConn) StreamCommandInput(ctx context.Context, command string, inp
 }
 
 func (conn *webConn) StreamSudoCommandInput(ctx context.Context, command string, input []byte, password string, limit int, line func([]byte) bool) error {
-	return conn.streamCommand(ctx, websession.StreamCommandArgs{Command: command, Input: input, Password: password, Limit: limit}, line)
+	return conn.streamCommand(ctx, websession.StreamCommandArgs{Command: command, Input: input, Password: password, Sudo: true, Limit: limit}, line)
 }
 
 func (conn *webConn) StreamCommandSkippingLongLines(ctx context.Context, command string, limit int, line func([]byte) bool) error {
