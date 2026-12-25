@@ -259,10 +259,11 @@ func (state *State) advanceAutofillOTPCommand(session *Session, wait *totpWait) 
 			state.sendTOTP(session, wait.rule, cmd.secret)
 			return
 		}
-		state.totpWindows().used[cmd.account] = cmd.windowEnd
 		if !state.writeAutofill(session, rule, result.Code) {
 			state.status = state.messages.Autofill.StatusTOTPCanceled
+			return
 		}
+		state.totpWindows().used[cmd.account] = cmd.windowEnd
 	default:
 		if cmd.started+expectTimeout < state.now() {
 			t.cancelTOTPWait()

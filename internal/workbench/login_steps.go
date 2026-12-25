@@ -561,12 +561,19 @@ func (state *State) advanceExpectCode(s *Session, current Host, line, echo strin
 	// A command source runs off the window thread. Start it and let Wake
 	// continue once its result is ready; never wait here.
 	if secret.Command != "" {
+		wall := state.options.WallNow()
+		if until, used := state.totpWindows().used[account]; used && until.After(wall) {
+			e.sendAt = state.now() + until.Sub(wall)
+			e.schedule(state, e.sendAt)
+			return ""
+		}
 		id, ver := t.screen.LiveCursorStamp()
 		e.pendingSecret = secret
 		e.pendingAccount = account
 		e.pendingPrompt = line
 		e.pendingGitID, e.pendingGitVer = id, ver
-		e.pendingCode = secret.RequestAsync(state.options.WallNow())
+		e.pendingCodeUntil = wall.Add(secret.Remaining(wall))
+		e.pendingCode = secret.RequestAsync(wall)
 		e.schedule(state, state.now()+expectCodeInterval)
 		return ""
 	}

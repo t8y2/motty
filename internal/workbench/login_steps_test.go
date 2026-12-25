@@ -2,6 +2,9 @@ package workbench
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -990,4 +993,36 @@ func TestLoginExpectFirstInvalidField(t *testing.T) {
 	check(m.invalid, hitExpectField.At(0), false)
 	d.rows[0].reply.input.SetText("1")
 	check(m.invalidPrompt, hitExpectPrompt.At(1), true)
+}
+
+// A command-source login step must record the requested window so its result
+// is accepted, then type the whole token before that window ends.
+func TestLoginExpectCommandCode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell command")
+	}
+	state, s, sh, advance := expectFixture(t, expectStep{TOTP: true, DelayMS: 1000, Prompt: "OTP:"})
+	script := filepath.Join(t.TempDir(), "code.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 0.05\nprintf 654321\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.secrets.vault.Set(otpName(s.host), "cmd:sh "+script); err != nil {
+		t.Fatal(err)
+	}
+	sh.say("OTP:")
+	advance(time.Second)
+	if s.term.expect == nil || s.term.expect.pendingCode == nil {
+		t.Fatal("the command request did not start")
+	}
+	if s.term.expect.pendingCodeUntil.IsZero() {
+		t.Fatal("pendingCodeUntil was not recorded at request time")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for sh.typed() != "654321\r" && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		advance(30 * time.Millisecond)
+	}
+	if got := sh.typed(); got != "654321\r" {
+		t.Fatalf("typed %q, want the command token and Enter", got)
+	}
 }
