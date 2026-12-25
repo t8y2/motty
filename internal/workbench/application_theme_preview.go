@@ -56,14 +56,23 @@ func (state *State) refreshInterfaceTransparency() {
 	state.applyInterfaceSurfaceOpacity()
 }
 
+// interfaceNativeTransparencyActive reports desktop composition behind the window.
+func (state *State) interfaceNativeTransparencyActive() bool {
+	return state.options.TerminalTransparency && state.windowComposited.Load() && !state.appLocked()
+}
+
 // effectiveInterfaceTransparency is the transparency surfaces may actually use:
-// the host offers alpha windows and this window composited over the desktop, and
-// the full-page application lock screen is not covering the workbench.
+// an in-canvas background picture is already behind them and needs no desktop
+// composition, otherwise the host and window must really composite over desktop.
+// The lock screen always forces opaque surfaces.
 func (state *State) effectiveInterfaceTransparency() int {
-	if !state.options.TerminalTransparency || !state.windowComposited.Load() || state.appLocked() {
+	if state.appLocked() {
 		return 0
 	}
-	return state.applicationTransparency()
+	if state.showsBackground() || state.interfaceNativeTransparencyActive() {
+		return state.applicationTransparency()
+	}
+	return 0
 }
 
 func (state *State) interfaceOpacityFraction() float32 {
@@ -127,7 +136,8 @@ func (state *State) windowBlurStyle(mainWindow bool) app.BlurStyle {
 	radius := 0
 	if mainWindow && state.desktopTransparency() > 0 && state.terminalBlur.Value > 0 {
 		radius = int(state.terminalBlur.Value)
-	} else if state.effectiveInterfaceTransparency() > 0 && state.interfaceBlur.Value > 0 {
+	} else if state.interfaceNativeTransparencyActive() && state.applicationTransparency() > 0 && state.interfaceBlur.Value > 0 {
+		// Native blur is only meaningful where the desktop really shows through.
 		radius = int(state.interfaceBlur.Value)
 	}
 	return app.BlurStyle{Radius: radius, Dark: state.pal.dark}

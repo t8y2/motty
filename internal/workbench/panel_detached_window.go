@@ -807,7 +807,7 @@ func (w *detachedPanelWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 		canvas.AfterPaint(func() { w.click(id) })
 	}
 	full := gfx.Rect{Width: size.Width, Height: size.Height}
-	canvas.Fill(full, state.pal.workspace)
+	canvas.Fill(standaloneBodyBounds(size), state.pal.workspace)
 	w.withDetachedContext(w.panel != sidePanelAssistant, func() {
 		if w.panel == sidePanelAssistant {
 			state.ai.panel.targetBounds = gfx.Rect{}

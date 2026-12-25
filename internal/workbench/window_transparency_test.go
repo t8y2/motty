@@ -819,3 +819,113 @@ func TestNonTerminalAndEmptyPanesDoNotStackShellGround(t *testing.T) {
 	}
 	state.deck.ActivateWorkspace(workspace)
 }
+
+func TestDetachedWindowsDoNotStackTitlebarGround(t *testing.T) {
+	checkTitlebar := func(label string, size gfx.Size, paintFn func(*gfx.Canvas, gfx.Size)) {
+		t.Helper()
+		var canvas gfx.Canvas
+		for range 2 {
+			canvas.Reset()
+			paintFn(&canvas, size)
+		}
+		// Ground rectangle is the widest background band in the titlebar area.
+		bestW := float32(0)
+		groundAlpha := float32(0)
+		for _, r := range canvas.Rectangles() {
+			b := r.Bounds
+			if b.Y == 0 && b.Height >= standaloneTitlebarHeight-1 && b.Height <= standaloneTitlebarHeight && b.Width > bestW && r.Color.Alpha > 0 {
+				bestW = b.Width
+				groundAlpha = r.Color.Alpha
+			}
+		}
+		if bestW < size.Width*0.8 {
+			t.Fatalf("%s: titlebar ground rectangle not found", label)
+		}
+		// Minimum cumulative rectangle alpha across interior X positions finds
+		// bare ground between chips, labels and buttons (which have own fills).
+		minAlpha := float32(2)
+		for i := 1; i <= 9; i++ {
+			x := size.Width * (0.3 + float32(i)*0.05)
+			y := float32(13)
+			alpha := float32(0)
+			for _, r := range canvas.Rectangles() {
+				b := r.Bounds
+				if b.X <= x && b.X+b.Width >= x && b.Y <= y && b.Y+b.Height >= y {
+					alpha = r.Color.Alpha + alpha*(1-r.Color.Alpha)
+				}
+			}
+			if alpha < minAlpha {
+				minAlpha = alpha
+			}
+		}
+		if groundAlpha < 0.39 || groundAlpha > 0.41 || minAlpha < 0.39 || minAlpha > 0.41 {
+			t.Fatalf("%s titlebar ground stacked: groundRectAlpha=%.3f minCumulativeAlpha=%.3f, want 0.40", label, groundAlpha, minAlpha)
+		}
+	}
+
+	size := gfx.Size{Width: 1100, Height: 760}
+	{
+		state, _, w, _, _, _, _ := openSFTPWorkspaceFixture(t)
+		state.options.TerminalTransparency = true
+		state.options.DynamicWindowTransparency = true
+		state.windowComposited.Store(true)
+		state.chooseAppearanceMode(appearanceCustom)
+		setInterfaceTransparencyForTest(state, 60)
+		state.syncInterfaceTransparency()
+		checkTitlebar("sftp detached", size, w.paintDetachedWindow)
+	}
+	{
+		options := testOptions(t)
+		options.TerminalTransparency = true
+		options.DynamicWindowTransparency = true
+		state := newTestState(t, options)
+		state.windowComposited.Store(true)
+		state.chooseAppearanceMode(appearanceCustom)
+		setInterfaceTransparencyForTest(state, 60)
+		state.syncInterfaceTransparency()
+		mod, ok := sidePanelDetachable(sidePanelNotes)
+		if !ok {
+			t.Fatal("notes panel is not detachable")
+		}
+		w := &detachedPanelWindow{owner: state, panel: sidePanelNotes, module: mod}
+		checkTitlebar("detached panel window", size, w.paint)
+	}
+}
+
+func TestInterfaceTransparencyOverPictureWithoutDesktopComposition(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	// Host cannot composite windows over desktop (web/GTK or disabled composition).
+	state.options.TerminalTransparency = false
+	state.options.DynamicWindowTransparency = false
+	state.windowComposited.Store(false)
+	state.chooseAppearanceMode(appearanceCustom)
+	state.bg.set, state.bg.disabled, state.bg.pix = true, false, make([]byte, 4*4*4)
+	state.bg.width, state.bg.height, state.bg.id = 4, 4, 1
+	if !state.showsBackground() {
+		t.Fatal("expected background picture to be showing in-canvas")
+	}
+	setInterfaceTransparencyForTest(state, 40)
+	state.syncInterfaceTransparency()
+	if state.effectiveInterfaceTransparency() != 40 {
+		t.Fatalf("picture-backed effective transparency = %d, want 40", state.effectiveInterfaceTransparency())
+	}
+	if got := state.pal.workspace.Alpha; got < 0.59 || got > 0.61 {
+		t.Fatalf("surface alpha over picture = %.3f, want 0.60", got)
+	}
+	config := state.WindowConfig(app.Config{WindowMode: app.WindowCustomTitlebar})
+	if config.Transparent || config.WindowTransparency != nil {
+		t.Fatal("picture-backed interface transparency must not request native desktop composition")
+	}
+	// Interface blur does not run for picture ground without desktop composition.
+	state.interfaceBlur.Value = 30
+	if config.WindowBlur != nil && config.WindowBlur().Radius != 0 {
+		t.Fatalf("native blur radius over picture without composition = %d, want 0", config.WindowBlur().Radius)
+	}
+
+	// Removing the picture restores the composition guard.
+	state.bg.set = false
+	state.syncInterfaceTransparency()
+	if state.effectiveInterfaceTransparency() != 0 || state.pal.workspace.Alpha != 1 {
+		t.Fatalf("removing picture did not restore opaque fallback: eff=%d alpha=%v", state.effectiveInterfaceTransparency(), state.pal.workspace.Alpha)
+	}
+}

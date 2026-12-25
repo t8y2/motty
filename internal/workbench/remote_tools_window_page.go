@@ -74,20 +74,23 @@ func (w *remoteToolsWindow) declareWindow() {
 	bounds := ui.PageBounds()
 	size := gfx.Size{Width: bounds.Width, Height: bounds.Height}
 	w.ui.viewport = gfx.Size{Width: size.Width, Height: size.Height}
-	ui.Column().Fill().Background(pal.workspace).Children(func() {
+	ui.Column().Fill().Children(func() {
+		// The titlebar paints rp.shell itself; body ground starts below it.
 		w.declarePrototypeTitlebar()
-		tab := w.declarePrototypePrimaryToolbar()
-		w.declarePrototypeSecondaryBar(tab)
-		w.declareTable(tab)
-		w.declarePrototypeFooterBar(tab)
-		// Dialogs are overlays of this page: they take no room in the column.
-		w.declareProcessDetails(m)
-		w.declareContainerDetails(m)
-		w.ui.declareRemoteDiskUsageDialog()
-		w.ui.declareRemoteComposeConfigDialog()
-		w.ui.declareRemoteImageHistoryDialog()
-		w.declareFormDialog()
-		w.declareSudoDialog()
+		ui.Column().Grow(1).FillWidth().Background(pal.workspace).Children(func() {
+			tab := w.declarePrototypePrimaryToolbar()
+			w.declarePrototypeSecondaryBar(tab)
+			w.declareTable(tab)
+			w.declarePrototypeFooterBar(tab)
+			// Dialogs are overlays of this page: they take no room in the column.
+			w.declareProcessDetails(m)
+			w.declareContainerDetails(m)
+			w.ui.declareRemoteDiskUsageDialog()
+			w.ui.declareRemoteComposeConfigDialog()
+			w.ui.declareRemoteImageHistoryDialog()
+			w.declareFormDialog()
+			w.declareSudoDialog()
+		})
 	})
 }
 

@@ -781,7 +781,10 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	if state.options.DynamicWindowTransparency {
 		config.WindowTransparency = func() bool {
 			terminalWantsDesktop := state.options.TerminalTransparency && state.terminalTransparency.Value > 0 && state.terminalPage() && !state.appLocked()
-			return terminalWantsDesktop || state.interfaceCompositionWanted()
+			// Over a background picture the picture is drawn in-canvas, so interface
+			// transparency does not ask the OS window to composite over the desktop.
+			interfaceWantsDesktop := state.interfaceCompositionWanted() && !state.showsBackground()
+			return terminalWantsDesktop || interfaceWantsDesktop
 		}
 	} else if state.options.TerminalTransparency {
 		// These platforms need the alpha surface at window creation.

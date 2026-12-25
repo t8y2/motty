@@ -55,6 +55,17 @@ type detachedTitlebarSpec struct {
 	onDock       func()
 }
 
+// standaloneBodyBounds is the area below a detached window's titlebar row and its
+// 1px divider: body ground fills stop here so titlebar ground never stacks.
+func standaloneBodyBounds(size gfx.Size) gfx.Rect {
+	return gfx.Rect{
+		X:      0,
+		Y:      standaloneTitlebarHeight,
+		Width:  size.Width,
+		Height: max(size.Height-standaloneTitlebarHeight, 0),
+	}
+}
+
 func declareDetachedTitlebar(pal *palette, spec detachedTitlebarSpec) {
 	leading, trailing := ui.TitlebarInsets()
 	fontSize := ui.PageTheme().Metrics.FontSizeS

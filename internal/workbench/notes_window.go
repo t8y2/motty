@@ -126,7 +126,7 @@ func (d *fileDocument) paintNoteWindow(c *gfx.Canvas, size gfx.Size) {
 	if id, ok := c.ClickTarget(); ok {
 		c.AfterPaint(func() { d.click(id) })
 	}
-	c.Fill(n.viewport, s.Theme().Background)
+	c.Fill(standaloneBodyBounds(size), s.Theme().Background)
 	d.windowPage().Draw(c, n.viewport, d.declareNoteWindow)
 	s.fileWindows.paintTabsScrollbar(c)
 	if _, formatting := c.Hovered().In(hitNoteFormats); !formatting {
