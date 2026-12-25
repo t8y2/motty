@@ -205,9 +205,7 @@ func (d *decoder) readGeometry(a *sys.IMFAttributes) {
 	}
 	d.outputStride = 0
 	if v, ok := a.UINT32(&sys.MF_MT_DEFAULT_STRIDE); ok {
-		if s := int32(v); s > 0 {
-			d.outputStride = int(s)
-		}
+		d.outputStride = int(int32(v))
 	}
 	d.crop = rect{0, 0, d.codedW, d.codedH}
 	for _, key := range []*sys.GUID{&sys.MF_MT_MINIMUM_DISPLAY_APERTURE, &sys.MF_MT_GEOMETRIC_APERTURE} {
@@ -566,7 +564,10 @@ func (d *decoder) readLinear(buf *sys.IMFMediaBuffer, pts int64) (*codec.Frame, 
 		return nil, &codec.BackendError{Backend: Name, Op: "read frame", Message: "empty output buffer"}
 	}
 	pitch := d.outputStride
-	if pitch <= 0 {
+	if pitch < 0 {
+		return nil, &codec.BackendError{Backend: Name, Op: "read frame", Message: "bottom-up output stride is not supported"}
+	}
+	if pitch == 0 {
 		pitch = d.codedW
 	}
 	if pitch <= 0 {
