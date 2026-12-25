@@ -509,7 +509,8 @@ func TestSafetyRootRequiresPhrase(t *testing.T) {
 			if shell.typed() != "" || state.modal != modalCommandSafety {
 				t.Fatal("missing phrase did not keep the command held")
 			}
-			state.commandSafety.phrase = state.messages.CommandSafety.Confirm
+			paintedTexts(state)
+			typeInto(state, hitSafetyPhrase, state.messages.CommandSafety.Confirm)
 			state.confirmCommandSafety(hitSafetySend)
 			if shell.typed() != command+"\r" {
 				t.Fatalf("unexpected wire: %q", shell.typed())

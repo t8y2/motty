@@ -52,10 +52,13 @@ func Classify(command string, mode uint8) Review {
 		}
 		switch name {
 		case "rm":
-			found := false
+			options := true
 			for _, a := range args {
-				if !strings.HasPrefix(a, "-") && a != "--" {
-					found = true
+				if options && a == "--" {
+					options = false
+					continue
+				}
+				if !options || !strings.HasPrefix(a, "-") || a == "-" {
 					detail := "删除目标：" + a
 					if a == "/" || a == "~" {
 						detail = "可能删除根系统或整个用户目录：" + a
@@ -66,42 +69,48 @@ func Classify(command string, mode uint8) Review {
 					add(&r, "rm", raw, detail, strings.HasPrefix(a, "/") && strings.Trim(a, "/*") == "" || strings.TrimRight(a, "/") == "~")
 				}
 			}
-			helpOnly := false
-			for _, a := range args {
-				if a == "--help" {
-					helpOnly = true
-				}
-			}
-			if !found && len(args) > 0 && !helpOnly {
-				add(&r, "rm", raw, "删除命令（目标由变量或扩展提供）", false)
-			}
 		case "dd":
 			for _, a := range args {
-				if strings.HasPrefix(a, "of=/dev/") {
+				if strings.HasPrefix(a, "of=/dev/") && a != "of=/dev/null" {
 					add(&r, "dd", raw, "直接写入设备可能覆写磁盘数据："+a, true)
 				}
 			}
-		case "mkfs", "fdisk", "sfdisk", "wipefs", "blkdiscard", "shred":
+		case "mkfs", "mke2fs", "mkdosfs", "mkntfs", "mkswap", "fdisk", "sfdisk", "wipefs", "blkdiscard", "shred":
 			add(&r, "device", raw, "可能格式化、分区或擦除磁盘数据", true)
 		case "truncate":
 			if truncZero(args) {
 				add(&r, "truncate", raw, "可能截断或清空文件原有内容", false)
 			}
 		case "git":
-			for _, a := range args {
-				switch a {
-				case "--hard":
-					add(&r, "git-reset", raw, "硬重置可能丢弃已提交与未提交的工作", false)
-				case "-f", "--force":
-					add(&r, "git-clean", raw, "强制清理可能删除未跟踪的文件", false)
+			sub, flags := gitSubcommand(args)
+			for _, a := range flags {
+				if a == "--" {
+					break
 				}
-				if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "f") {
+				if sub == "reset" && a == "--hard" {
+					add(&r, "git-reset", raw, "硬重置可能丢弃已提交与未提交的工作", false)
+				}
+				if sub == "clean" && (a == "--force" || strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "f")) {
 					add(&r, "git-clean", raw, "强制清理可能删除未跟踪的文件", false)
 				}
 			}
 		}
 	})
 	return r
+}
+
+func gitSubcommand(args []string) (string, []string) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !strings.HasPrefix(a, "-") {
+			return a, args[i+1:]
+		}
+		switch a {
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env":
+			i++
+		}
+	}
+	return "", nil
 }
 
 func hasControlInput(command string) bool {

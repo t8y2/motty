@@ -2176,6 +2176,13 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 	if state.noteExit != nil {
 		return nil
 	}
+	if state.modal == modalNone && state.activeSection == sectionSettings && state.commandSafetyExpanded && state.commandSafetyEdit.open {
+		for i := range state.commandSafetyEdit.fields {
+			if hit == safetyRuleField.At(i+1) {
+				return state.commandSafetyEdit.fields[i].GetEditor()
+			}
+		}
+	}
 	if hit.Scope() == hitComposeInput && state.commands.composer.open && state.modal == modalNone {
 		if s := state.composerSession(); s != nil && hit == hitComposeInput.At(int(s.ID)) && s.term.commandDraft != nil {
 			return s.term.commandDraft.GetEditor()
@@ -2393,6 +2400,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 			return &state.pasteReview.editor
 		}
 	case modalCommandSafety:
+		if hit == hitSafetyPhrase && state.commandSafety.pending.required != "" {
+			return state.commandSafety.phrase.GetEditor()
+		}
 	case modalForm:
 		return state.formEditor(hit)
 	case modalCredential:

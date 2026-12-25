@@ -25,10 +25,18 @@ var (
 )
 
 type commandSafetyRuleEdit struct {
-	open bool
-	row  int
-	rule commandsafety.Rule
-	err  string
+	open   bool
+	row    int
+	rule   commandsafety.Rule
+	err    string
+	fields [3]ui.Field
+}
+
+func (edit *commandSafetyRuleEdit) load(rule commandsafety.Rule, row int) {
+	*edit = commandSafetyRuleEdit{open: true, row: row, rule: rule}
+	for i, value := range []string{rule.Name, rule.Pattern, rule.Detail} {
+		edit.fields[i].SetText(value)
+	}
 }
 
 func (state *State) setCommandSafetyRules(records []commandsafety.Rule) {
@@ -82,7 +90,7 @@ func (state *State) clickCommandSafetySettings(id gfx.ID) bool {
 		state.save()
 		return true
 	case safetyRuleAdd:
-		*edit = commandSafetyRuleEdit{open: true, row: -1}
+		edit.load(commandsafety.Rule{}, -1)
 		return true
 	case safetyRuleCancel:
 		*edit = commandSafetyRuleEdit{}
@@ -92,7 +100,9 @@ func (state *State) clickCommandSafetySettings(id gfx.ID) bool {
 			return true
 		}
 		rule := edit.rule
-		rule.Name = strings.TrimSpace(rule.Name)
+		rule.Name = strings.TrimSpace(edit.fields[0].Text())
+		rule.Pattern = edit.fields[1].Text()
+		rule.Detail = edit.fields[2].Text()
 		if err := rule.Validate(); err != nil {
 			edit.err = err.Error()
 			return true
@@ -120,7 +130,7 @@ func (state *State) clickCommandSafetySettings(id gfx.ID) bool {
 			state.storeSafetyRuleRows(rows)
 			return true
 		case safetyRuleEdit.At(index):
-			*edit = commandSafetyRuleEdit{open: true, row: row, rule: rule}
+			edit.load(rule, row)
 			return true
 		case safetyRuleRestore.At(index):
 			if rule.Builtin != "" {
@@ -158,17 +168,14 @@ func (state *State) paintCommandSafetySettings(page *settingsPage) {
 		page.actionRow(l("Custom rules", "自定义规则", "自訂規則"), l("Rules are checked before submitting commands in supported SSH shells. Regular expressions use Go syntax.", "在支持的 SSH Shell 中提交命令前检查。正则表达式使用 Go 语法。", "在支援的 SSH Shell 中提交命令前檢查。正規表示式使用 Go 語法。"), false, button(safetyRuleAdd, l("Add rule", "新建规则", "新增規則")))
 		edit := &state.commandSafetyEdit
 		if edit.open {
-			fields := []struct {
-				label string
-				value *string
-			}{
-				{l("Rule name", "规则名称", "規則名稱"), &edit.rule.Name},
-				{l("Regular expression", "正则表达式", "正規表示式"), &edit.rule.Pattern},
-				{l("Warning text", "确认提示", "確認提示"), &edit.rule.Detail},
+			labels := []string{
+				l("Rule name", "规则名称", "規則名稱"),
+				l("Regular expression", "正则表达式", "正規表示式"),
+				l("Warning text", "确认提示", "確認提示"),
 			}
-			for i, field := range fields {
+			for i, label := range labels {
 				id := safetyRuleField.At(i + 1)
-				page.lineFor(id, field.label, "", 240, func() { ui.TextField(field.value, field.label, "", ui.WithID(id)).FillWidth().Height(32) })
+				page.lineFor(id, label, "", 240, func() { ui.TextField(&edit.fields[i], label, "", ui.WithID(id)).FillWidth().Height(32) })
 			}
 			page.actionRowFlow(l("Edit rule", "编辑规则", "編輯規則"), edit.err, false, button(safetyRuleCancel, l("Cancel", "取消", "取消")), button(safetyRuleSave, l("Save", "保存", "儲存")))
 		}

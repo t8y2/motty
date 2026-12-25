@@ -42,7 +42,7 @@ type commandSafetyUI struct {
 	batchPreview    components.CodeEditor
 	pending         commandSafetyPending
 	armed           bool
-	phrase          string
+	phrase          ui.Field
 	valid           bool
 	modalGeneration uint64
 	background      bool // a snippet may execute on a non-selected SSH terminal
@@ -55,7 +55,7 @@ func (state *State) clearCommandSafety() {
 	}
 	state.commandSafety.pending = commandSafetyPending{}
 	state.commandSafety.armed = false
-	state.commandSafety.phrase = ""
+	state.commandSafety.phrase = ui.Field{}
 	state.commandSafety.valid = false
 	state.commandSafety.background = false
 }
@@ -204,6 +204,12 @@ func (state *State) prepareShellWrite(session *Session, t *terminal, input injec
 			prior = ""
 		}
 		if prior == "" {
+			// The history reader is bounded and sometimes cannot reconstruct
+			// an edited, wrapped, or only partially echoed command. Pending
+			// editor input isn't evidence of an empty prompt.
+			if !t.commandActive && t.exec == nil && (t.inputLine || t.execPendingText || t.execPendingLiteral || t.keyedSincePrompt) && !t.screen.InputEmpty() {
+				return state.commandSafetyBlock(t, input, "", commandsafety.Review{Findings: []commandsafety.Finding{{Level: commandsafety.High, Rule: "unreviewable"}}})
+			}
 			return true
 		}
 		review := state.shellSafetyReview(session, prior, prior, true)
@@ -301,7 +307,7 @@ func (state *State) confirmCommandSafety(id gfx.ID) {
 		}
 		return
 	}
-	if state.commandSafety.pending.required != "" && strings.TrimSpace(state.commandSafety.phrase) != state.messages.CommandSafety.Confirm {
+	if state.commandSafety.pending.required != "" && strings.TrimSpace(state.commandSafety.phrase.Text()) != state.messages.CommandSafety.Confirm {
 		return
 	}
 	pending := state.commandSafety.pending
@@ -438,7 +444,7 @@ func (state *State) declareCommandSafetyDialog() {
 			if p.required != "" {
 				ui.Text(fmt.Sprintf(m.PhraseHintFmt, m.Confirm)).FontSize(metrics.FontSizeS).Color(state.pal.text).FillWidth()
 				_ = ui.TextField(&ask.phrase, m.PhraseField, m.Confirm, ui.WithID(hitSafetyPhrase), ui.MaxLength(64)).FillWidth()
-				ask.valid = strings.TrimSpace(ask.phrase) == m.Confirm
+				ask.valid = strings.TrimSpace(ask.phrase.Text()) == m.Confirm
 				_ = ui.Button(m.Send).Danger().Hit(hitSafetySend, m.Send).Disabled(!ask.valid).Clicked()
 			}
 		})
