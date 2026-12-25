@@ -313,6 +313,20 @@ func tableCellCells(text string, base richtext.Style, level uint8) []richTextCel
 	return cells
 }
 
+// richTextTermRow exposes a synthetic rendered row as a term.Row so readers
+// such as copy, tests and accessibility see its text.
+func richTextTermRow(row richTextRow) term.Row {
+	cells := make([]term.Cell, 0, len(row.cells))
+	for _, cell := range row.cells {
+		if cell.width >= 2 {
+			cells = append(cells, term.Cell{R: cell.r, Attr: term.WideHead}, term.Cell{Attr: term.WideTail})
+			continue
+		}
+		cells = append(cells, term.Cell{R: cell.r, Attr: term.WideHead})
+	}
+	return term.Row{Cells: cells, Used: len(cells)}
+}
+
 // paintRichTextRow draws one synthetic text row of a projected Markdown block.
 func (state *State) paintRichTextRow(canvas *gfx.Canvas, t *terminal, commandRow terminalCommandRow, y float32, geometry terminalGeometry, cols int, cellWidth, cellHeight float32, pal *palette, style gfx.TextStyle) {
 	table := t.rich.tables[commandRow.textBlock]
@@ -324,14 +338,51 @@ func (state *State) paintRichTextRow(canvas *gfx.Canvas, t *terminal, commandRow
 		return
 	}
 	row := rows[commandRow.textRow]
-	if row.header {
-		canvas.Fill(gfx.Rect{X: geometry.left, Y: y, Width: float32(cols) * cellWidth, Height: cellHeight}, withAlpha(pal.accent, 0.08))
+	rowCells := min(len(row.cells), cols)
+	if rowCells <= 0 {
+		return
 	}
+	rowWidth := float32(rowCells) * cellWidth
+	// The header band stops at the table's own right border instead of running
+	// across the whole terminal.
+	if row.header {
+		canvas.Fill(gfx.Rect{X: geometry.left, Y: y, Width: rowWidth, Height: cellHeight}, withAlpha(pal.accent, 0.08))
+	}
+	borderInk := withAlpha(pal.termFG, 0.45)
+	lineThickness := max(float32(1), cellHeight*0.07)
+
 	var text []byte
 	runs := make([]gfx.TextRun, 0, len(row.cells))
 	column := 0
+	horizontal := false
+	for _, cell := range row.cells {
+		if cell.style&richtext.TableSeparator != 0 && cell.r == '─' {
+			horizontal = true
+			break
+		}
+	}
 	for _, cell := range row.cells {
 		width := max(1, cell.width)
+		if cell.style&richtext.TableSeparator != 0 {
+			centerX := geometry.left + (float32(column)+0.5)*cellWidth - lineThickness/2
+			switch cell.r {
+			case '│':
+				canvas.Fill(gfx.Rect{X: centerX, Y: y, Width: lineThickness, Height: cellHeight}, borderInk)
+			case '─':
+				// The horizontal rule is filled once across the whole row below.
+			default:
+				// Corners and tees connect the border row's horizontal line to
+				// the vertical borders in the adjacent data rows.
+				if horizontal {
+					canvas.Fill(gfx.Rect{X: centerX, Y: y, Width: lineThickness, Height: cellHeight}, borderInk)
+				}
+			}
+			column += width
+			if column >= cols {
+				break
+			}
+			continue
+		}
 		ink := cellStyle{fg: pal.termFG, weight: gfx.WeightRegular}
 		applyRichCell(&ink, richCell{style: cell.style, level: cell.level}, pal)
 		if ink.hasBG {
@@ -351,24 +402,15 @@ func (state *State) paintRichTextRow(canvas *gfx.Canvas, t *terminal, commandRow
 			break
 		}
 	}
+	if horizontal {
+		left := geometry.left + 0.5*cellWidth - lineThickness/2
+		right := geometry.left + (float32(rowCells)-0.5)*cellWidth + lineThickness/2
+		canvas.Fill(gfx.Rect{X: left, Y: y + cellHeight*0.5 - lineThickness/2, Width: right - left, Height: lineThickness}, borderInk)
+	}
 	if len(runs) == 0 {
 		return
 	}
 	canvas.LabelRunsWithIdentity(gfx.TextIdentity{}, string(text), gfx.Rect{
-		X: geometry.left, Y: y, Width: float32(cols) * cellWidth, Height: cellHeight,
+		X: geometry.left, Y: y, Width: rowWidth, Height: cellHeight,
 	}, style, cellWidth, runs)
-}
-
-// richTextTermRow exposes a synthetic rendered row as a term.Row so readers
-// such as copy, tests and accessibility see its text.
-func richTextTermRow(row richTextRow) term.Row {
-	cells := make([]term.Cell, 0, len(row.cells))
-	for _, cell := range row.cells {
-		if cell.width >= 2 {
-			cells = append(cells, term.Cell{R: cell.r, Attr: term.WideHead}, term.Cell{Attr: term.WideTail})
-			continue
-		}
-		cells = append(cells, term.Cell{R: cell.r, Attr: term.WideHead})
-	}
-	return term.Row{Cells: cells, Used: len(cells)}
 }
