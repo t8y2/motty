@@ -929,3 +929,81 @@ func TestInterfaceTransparencyOverPictureWithoutDesktopComposition(t *testing.T)
 		t.Fatalf("removing picture did not restore opaque fallback: eff=%d alpha=%v", state.effectiveInterfaceTransparency(), state.pal.workspace.Alpha)
 	}
 }
+
+func TestShellGroundCornersMatchRoundedCardArcs(t *testing.T) {
+	options := testOptions(t)
+	options.TerminalTransparency = true
+	options.DynamicWindowTransparency = true
+	state := newTestState(t, options)
+	state.windowComposited.Store(true)
+	state.chooseAppearanceMode(appearanceCustom)
+	setInterfaceTransparencyForTest(state, 60)
+	size := gfx.Size{Width: 1400, Height: 1000}
+
+	checkCards := func(label string) {
+		t.Helper()
+		state.Paint(&gfx.Canvas{}, size) // sync window layout geometry (viewport etc.)
+		var ground gfx.Canvas
+		state.paintShellGroundGaps(&ground, size)
+		cards := state.shellRoundedCards(size)
+		if len(cards) == 0 {
+			t.Fatalf("%s: no rounded shell cards found", label)
+		}
+		coverInfo := func(x, y float32) (maxAlpha float32, count int) {
+			insideTri := func(tri gfx.Triangle) bool {
+				p := [3]gfx.Point{tri.Points[0], tri.Points[1], tri.Points[2]}
+				cross := func(a, b, c gfx.Point) float32 { return (b.X-a.X)*(c.Y-a.Y) - (b.Y-a.Y)*(c.X-a.X) }
+				d1, d2, d3 := cross(p[0], p[1], gfx.Point{X: x, Y: y}), cross(p[1], p[2], gfx.Point{X: x, Y: y}), cross(p[2], p[0], gfx.Point{X: x, Y: y})
+				return !(d1 < 0 || d2 < 0 || d3 < 0) || !(d1 > 0 || d2 > 0 || d3 > 0)
+			}
+			consider := func(a float32) {
+				count++
+				if a > maxAlpha {
+					maxAlpha = a
+				}
+			}
+			for _, r := range ground.Rectangles() {
+				b := r.Bounds
+				if x >= b.X && x <= b.X+b.Width && y >= b.Y && y <= b.Y+b.Height {
+					consider(r.Color.Alpha)
+				}
+			}
+			for _, tri := range ground.Triangles() {
+				if insideTri(tri) {
+					consider(tri.Color.Alpha)
+				}
+			}
+			return maxAlpha, count
+		}
+		for _, card := range cards {
+			r, rad := card.rect, card.rad
+			corners := [4][4]float32{
+				{r.X, r.Y, 1, 1},
+				{r.X + r.Width, r.Y, -1, 1},
+				{r.X, r.Y + r.Height, 1, -1},
+				{r.X + r.Width, r.Y + r.Height, -1, -1},
+			}
+			for _, c := range corners {
+				// Just outside the circle arc -> shell ground alone at alpha 0.40.
+				ox, oy := c[0]+c[2]*1.5, c[1]+c[3]*1.5
+				// Inside the circle arc -> card fill paints there, shell ground must be 0.
+				ix, iy := c[0]+c[2]*rad*0.3, c[1]+c[3]*rad*0.3
+				maxA, nOutside := coverInfo(ox, oy)
+				if nOutside == 0 || maxA < 0.39 || maxA > 0.41 {
+					t.Fatalf("%s corner outside arc (%.1f,%.1f) shell coverage count=%d maxAlpha=%.3f, want covered at alpha 0.40", label, ox, oy, nOutside, maxA)
+				}
+				if _, nInside := coverInfo(ix, iy); nInside != 0 {
+					t.Fatalf("%s corner inside arc (%.1f,%.1f) has %d shell ground primitives (would stack under card)", label, ix, iy, nInside)
+				}
+			}
+		}
+	}
+
+	state.openSettingsCategory(settingsAppearance)
+	checkCards("settings")
+	state.setAIPanelOpen(true)
+	checkCards("settings with section assistant")
+	state.setAIPanelOpen(false)
+	state.appNavigation.hide = true
+	checkCards("hidden navigation")
+}

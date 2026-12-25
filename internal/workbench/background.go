@@ -522,10 +522,71 @@ func (state *State) shellGapRegions(canvas *gfx.Canvas, size gfx.Size) []gfx.Rec
 	return regions
 }
 
+func (state *State) shellRoundedCards(size gfx.Size) []struct {
+	rect gfx.Rect
+	rad  float32
+} {
+	type card = struct {
+		rect gfx.Rect
+		rad  float32
+	}
+	cards := make([]card, 0, 2)
+	if state.chrome.shellFullPage {
+		return cards
+	}
+	workspaceRect, _ := state.nonFullPageShellRects(size)
+	if workspaceRect.Width > 0 && workspaceRect.Height > 0 {
+		cards = append(cards, card{rect: workspaceRect, rad: radius.surface})
+	}
+	if section := state.aiSection(size); section.ok && section.card.Width > 0 && section.card.Height > 0 && section.card != workspaceRect {
+		cards = append(cards, card{rect: section.card, rad: radius.surface})
+	}
+	return cards
+}
+
+// shellCornerPocket draws the closed region inside one corner square outside the
+// rounded fill's quarter circle, so shell ground and rounded card fill meet on
+// the exact circle arc without holes or stacked interiors.
+func shellCornerPocket(builder *gfx.PathBuilder, rad, ox, oy, ux, uy float32) {
+	const kappa = 0.5522847498
+	k := kappa * rad
+	mapX := func(x float32) float32 { return ox + ux*x }
+	mapY := func(y float32) float32 { return oy + uy*y }
+	builder.MoveTo(mapX(0), mapY(0))
+	builder.LineTo(mapX(rad), mapY(0))
+	builder.CubicTo(mapX(rad-k), mapY(0), mapX(0), mapY(rad-k), mapX(0), mapY(rad))
+	builder.Close()
+}
+
 func (state *State) paintShellGroundGaps(canvas *gfx.Canvas, size gfx.Size) {
 	ground := state.windowFrameColor()
 	for _, region := range state.shellGapRegions(canvas, size) {
 		canvas.Fill(region, ground)
+	}
+	cards := state.shellRoundedCards(size)
+	if len(cards) == 0 {
+		return
+	}
+	viewBox := gfx.Rect{Width: size.Width, Height: size.Height}
+	var builder gfx.PathBuilder
+	for _, card := range cards {
+		r := card.rect
+		rad := min(card.rad, r.Width/2, r.Height/2)
+		if rad <= 0 {
+			continue
+		}
+		corners := [4][4]float32{
+			{r.X, r.Y, 1, 1},
+			{r.X + r.Width, r.Y, -1, 1},
+			{r.X, r.Y + r.Height, 1, -1},
+			{r.X + r.Width, r.Y + r.Height, -1, -1},
+		}
+		for _, c := range corners {
+			builder.Reset()
+			shellCornerPocket(&builder, rad, c[0], c[1], c[2], c[3])
+			path := builder.Path(size.Width, size.Height)
+			canvas.DrawPath(path, viewBox, gfx.PathStyle{Fill: ground, FillRule: gfx.PathFillNonZero})
+		}
 	}
 }
 
