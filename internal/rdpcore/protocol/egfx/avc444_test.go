@@ -739,6 +739,66 @@ func TestAVC444PassThroughFrames(t *testing.T) {
 	}
 }
 
+func TestAVC444AuxFailureDoesNotBlockMainView(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	mainNAL := []byte{0, 0, 0, 1, 0x65, 1}
+	auxNAL := []byte{0, 0, 0, 1, 0x65, 2}
+	main := nv12ForTest(4, 2)
+	for i := range main.Y {
+		main.Y[i] = 160
+	}
+	mainDec := decoderWithAVC444(mainNAL, auxNAL, main, nv12ForTest(4, 2))
+	calls := 0
+	h.SetH264DecoderFactory(func() (H264Decoder, error) {
+		calls++
+		if calls == 1 {
+			return mainDec, nil
+		}
+		return nil, errors.New("aux decoder unavailable")
+	})
+	var bitmaps int
+	h.OnStridedBitmap(func(uint16, int, int, int, int, []byte, int) { bitmaps++ })
+	createTestSurface(h, 1, 4, 2)
+
+	stream := avc444StreamForTest(0,
+		avc420MetaForTest([]avcRect{{0, 0, 4, 2}}, mainNAL),
+		avc420MetaForTest([]avcRect{{0, 0, 4, 2}}, auxNAL))
+	h.handleWireToSurface1(avc444WireForTest(1, CodecAVC444, avcRect{0, 0, 4, 2}, stream))
+
+	if bitmaps != 1 {
+		t.Fatalf("bitmaps = %d, want 1 (main view should still paint when aux decoder fails)", bitmaps)
+	}
+	if _, failed := h.h264Failed[1]; failed {
+		t.Fatal("aux decoder failure must not be recorded in h264Failed")
+	}
+	if _, failed := h.h264AuxFailed[1]; !failed {
+		t.Fatal("aux decoder failure was not recorded in h264AuxFailed")
+	}
+}
+
+func TestAVC444AuxDecoderRespectsDecoderLimit(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	calls := 0
+	h.SetH264DecoderFactory(func() (H264Decoder, error) {
+		calls++
+		return &fakeH264Decoder{}, nil
+	})
+	for i := uint16(1); i <= maxH264Decoders; i++ {
+		if h.h264Decoder(i) == nil {
+			t.Fatalf("main decoder %d unexpectedly nil", i)
+		}
+	}
+	if got := h.h264AuxDecoder(1); got != nil {
+		t.Fatalf("aux decoder should be rejected at maxH264Decoders=%d, got %v", maxH264Decoders, got)
+	}
+	if calls != maxH264Decoders {
+		t.Fatalf("factory calls = %d, want %d", calls, maxH264Decoders)
+	}
+	if !h.h264LimitWarned {
+		t.Fatal("expected h264LimitWarned to be set when aux decoder hits limit")
+	}
+}
+
 func BenchmarkAVC444Render1080p(b *testing.B) {
 	const width, height = 1920, 1080
 	frame := newYUV444Frame(width, height)

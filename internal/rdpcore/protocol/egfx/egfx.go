@@ -304,6 +304,7 @@ type Handler struct {
 	h264Factory         H264DecoderFactory
 	h264Decoders        map[uint16]H264Decoder
 	h264AuxDecoders     map[uint16]H264Decoder
+	h264AuxFailed       map[uint16]struct{}
 	h264Failed          map[uint16]struct{}
 	h264TextureFactory  H264TextureDecoderFactory
 	h264TextureDecoders map[uint16]H264TextureDecoder
@@ -415,6 +416,7 @@ func (h *Handler) Close() {
 		}
 		clear(h.h264Decoders)
 		clear(h.h264AuxDecoders)
+		clear(h.h264AuxFailed)
 		clear(h.h264Failed)
 		clear(h.h264TextureDecoders)
 		clear(h.h264TextureFailed)
@@ -589,7 +591,7 @@ func (h *Handler) decodeAVC420Texture(surfID uint16, surf *Surface, left, top, r
 	}
 	dec := h.h264TextureDecoders[surfID]
 	if dec == nil {
-		if len(h.h264Decoders)+len(h.h264TextureDecoders) >= maxH264Decoders {
+		if len(h.h264Decoders)+len(h.h264AuxDecoders)+len(h.h264TextureDecoders) >= maxH264Decoders {
 			if !h.h264LimitWarned {
 				h.h264LimitWarned = true
 				h.log.LogAttrs(context.Background(), slog.LevelWarn, "too many AVC surfaces, dropping H.264 picture data",
@@ -1002,7 +1004,7 @@ func (h *Handler) h264Decoder(surfID uint16) H264Decoder {
 	if h.h264Factory == nil {
 		return nil
 	}
-	if len(h.h264Decoders) >= maxH264Decoders {
+	if len(h.h264Decoders)+len(h.h264AuxDecoders) >= maxH264Decoders {
 		if !h.h264LimitWarned {
 			h.h264LimitWarned = true
 			h.log.LogAttrs(context.Background(), slog.LevelWarn, "too many AVC surfaces, dropping H.264 picture data",
@@ -1035,18 +1037,26 @@ func (h *Handler) h264AuxDecoder(surfID uint16) H264Decoder {
 	if dec := h.h264AuxDecoders[surfID]; dec != nil {
 		return dec
 	}
-	if _, failed := h.h264Failed[surfID]; failed {
+	if _, failed := h.h264AuxFailed[surfID]; failed {
 		return nil
 	}
 	if h.h264Factory == nil {
 		return nil
 	}
+	if len(h.h264Decoders)+len(h.h264AuxDecoders) >= maxH264Decoders {
+		if !h.h264LimitWarned {
+			h.h264LimitWarned = true
+			h.log.LogAttrs(context.Background(), slog.LevelWarn, "too many AVC surfaces, dropping H.264 picture data",
+				slog.Int("surfaceId", int(surfID)), slog.Int("limit", maxH264Decoders))
+		}
+		return nil
+	}
 	dec, err := h.h264Factory()
 	if err != nil {
-		if h.h264Failed == nil {
-			h.h264Failed = make(map[uint16]struct{})
+		if h.h264AuxFailed == nil {
+			h.h264AuxFailed = make(map[uint16]struct{})
 		}
-		h.h264Failed[surfID] = struct{}{}
+		h.h264AuxFailed[surfID] = struct{}{}
 		h.log.LogAttrs(context.Background(), slog.LevelError, "cannot create an auxiliary H.264 decoder for the surface",
 			slog.Int("surfaceId", int(surfID)), slog.Any("err", err))
 		return nil
@@ -1422,6 +1432,7 @@ func (h *Handler) closeSurfaceDecodersLocked(surfID uint16) bool {
 		delete(h.h264TextureDecoders, surfID)
 	}
 	delete(h.h264Failed, surfID)
+	delete(h.h264AuxFailed, surfID)
 	delete(h.h264TextureFailed, surfID)
 	delete(h.h264TextureErrors, surfID)
 	delete(h.h264ReadbackErrors, surfID)

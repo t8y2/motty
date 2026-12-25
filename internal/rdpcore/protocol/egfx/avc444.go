@@ -281,25 +281,23 @@ func (h *Handler) decodeAVC444(surfID uint16, v2 bool, dest avcRect, views avc44
 	}
 	if views.hasAux {
 		auxDec := h.h264AuxDecoder(surfID)
-		if auxDec == nil {
-			finish()
-			return
-		}
-		pic, ok, err := auxDec.DecodeYUV420(views.aux.nal)
-		if err != nil {
-			fail("AVC444 H.264 decode error", err)
-			return
-		}
-		if ok && (pic.Width <= 0 || pic.Height <= 0 || len(pic.Y) == 0 || len(pic.UV) == 0) {
-			h.log.LogAttrs(context.Background(), slog.LevelError, "AVC444 auxiliary view has no usable picture",
-				slog.Int("surfaceId", int(surfID)), slog.Int("width", pic.Width), slog.Int("height", pic.Height))
-			ok = false
-		}
-		if ok {
-			auxPic, auxOK = pic, true
-		} else {
-			h.log.LogAttrs(context.Background(), slog.LevelDebug, "AVC444 auxiliary view produced no picture yet",
-				slog.Int("surfaceId", int(surfID)))
+		if auxDec != nil {
+			pic, ok, err := auxDec.DecodeYUV420(views.aux.nal)
+			if err != nil {
+				fail("AVC444 H.264 decode error", err)
+				return
+			}
+			if ok && (pic.Width <= 0 || pic.Height <= 0 || len(pic.Y) == 0 || len(pic.UV) == 0) {
+				h.log.LogAttrs(context.Background(), slog.LevelError, "AVC444 auxiliary view has no usable picture",
+					slog.Int("surfaceId", int(surfID)), slog.Int("width", pic.Width), slog.Int("height", pic.Height))
+				ok = false
+			}
+			if ok {
+				auxPic, auxOK = pic, true
+			} else {
+				h.log.LogAttrs(context.Background(), slog.LevelDebug, "AVC444 auxiliary view produced no picture yet",
+					slog.Int("surfaceId", int(surfID)))
+			}
 		}
 	}
 	if views.hasMain {
