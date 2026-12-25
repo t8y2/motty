@@ -1257,6 +1257,7 @@ var TraditionalMessages = Messages{
 	StatusClipboardFailedFmt:       "無法更新剪貼簿：%s",
 	StatusClipboardReadFailedFmt:   "無法讀取剪貼簿：%s",
 	ConnShellFailedFmt:             "無法啟動 Shell:%s",
+	ConnLocalShellUnsupported:      "本機終端機需要 Windows 10 1809 或更新版本。",
 	SessionEnded:                   "[工作階段已結束]",
 	SessionEndedStatusFmt:          "[工作階段已結束，退出狀態 %d]",
 	SessionRestoredTitle:           "工作階段已恢復",

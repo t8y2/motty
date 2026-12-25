@@ -1257,6 +1257,7 @@ var ChineseMessages = Messages{
 	StatusClipboardFailedFmt:       "无法更新剪贴板:%s",
 	StatusClipboardReadFailedFmt:   "无法读取剪贴板:%s",
 	ConnShellFailedFmt:             "无法启动 Shell:%s",
+	ConnLocalShellUnsupported:      "本地终端需要 Windows 10 1809 或更高版本。",
 	SessionEnded:                   "[会话已结束]",
 	SessionEndedStatusFmt:          "[会话已结束,退出状态 %d]",
 	SessionRestoredTitle:           "会话已恢复",

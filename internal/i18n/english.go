@@ -1257,6 +1257,7 @@ var EnglishMessages = Messages{
 	StatusClipboardFailedFmt:       "Could not update clipboard: %s",
 	StatusClipboardReadFailedFmt:   "Could not read clipboard: %s",
 	ConnShellFailedFmt:             "Could not start a shell: %s",
+	ConnLocalShellUnsupported:      "Local terminal requires Windows 10 1809 or later.",
 	SessionEnded:                   "[Session ended]",
 	SessionEndedStatusFmt:          "[Session ended with exit status %d]",
 	SessionRestoredTitle:           "Session restored",

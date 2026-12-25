@@ -2028,7 +2028,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	}
 	if err != nil {
 		t.ended = true
-		t.say(sgrFail, fmt.Sprintf(state.messages.ConnShellFailedFmt, err))
+		t.say(sgrFail, state.shellFailureLine(err))
 		session.tone = toneFail
 		session.err, session.shellFailed = err, true
 		session.finished = state.now()
