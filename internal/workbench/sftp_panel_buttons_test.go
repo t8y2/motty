@@ -23,7 +23,7 @@ func setSFTPTestPanelWidth(t *testing.T, state *State, width float32) {
 }
 
 func hasSFTPPanelButton(s *sftpPanelScratch, id gfx.ID) bool {
-	for _, b := range s.buttons[:s.buttonCount] {
+	for _, b := range s.buttons {
 		if b.id == id {
 			return true
 		}
@@ -70,12 +70,9 @@ func TestSFTPPanelWideSelectionDoesNotOverflowButtons(t *testing.T) {
 
 			_ = openSFTPColumnPreview(t, state)
 			s := &state.chrome.sftpPanel
-			if s.buttonCount > len(s.buttons) {
-				t.Fatalf("buttonCount %d exceeds capacity %d", s.buttonCount, len(s.buttons))
-			}
 			for _, id := range tc.wantIDs {
 				if !hasSFTPPanelButton(s, id) {
-					t.Fatalf("expected button %v to be recorded (buttonCount=%d)", id, s.buttonCount)
+					t.Fatalf("expected button %v to be recorded (buttons=%d)", id, len(s.buttons))
 				}
 			}
 		})

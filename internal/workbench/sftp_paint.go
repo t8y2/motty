@@ -57,8 +57,7 @@ type sftpPanelScratch struct {
 	// that the same backing array made overflow.
 	overflow [maxBarTools]barTool
 	// buttons are the icon buttons, in the order they were declared.
-	buttons           [48]sftpIconButton
-	buttonCount       int
+	buttons           []sftpIconButton
 	headerButtonCount int
 
 	header, crumbs, listHeader, listSlot, moreButton, uploadButton ui.Box
@@ -101,10 +100,7 @@ type sftpEmptyScratch struct {
 }
 
 func (s *sftpPanelScratch) recordButton(box ui.Box, id gfx.ID) {
-	if s.buttonCount < len(s.buttons) {
-		s.buttons[s.buttonCount] = sftpIconButton{box: box, id: id}
-		s.buttonCount++
-	}
+	s.buttons = append(s.buttons, sftpIconButton{box: box, id: id})
 }
 
 // sftpIconButton is an icon button the page declared, kept for the popup
@@ -333,9 +329,9 @@ func (state *State) declareSFTPPanel() {
 			}
 			headerIcon(hitSFTPHeaderMore, iconEllipsis, messages.Tools.FilesMore, false, iconButtonQuiet)
 		})
-		s.headerButtonCount = s.buttonCount
+		s.headerButtonCount = len(s.buttons)
 		s.moreButton, s.uploadButton, s.displaySettingsButton, s.placesAnchor = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
-		for index := range s.buttons[:s.buttonCount] {
+		for index := range s.buttons {
 			switch s.buttons[index].id {
 			case hitSFTPUploadMenu:
 				s.uploadButton = s.buttons[index].box

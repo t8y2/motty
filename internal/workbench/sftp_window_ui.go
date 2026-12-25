@@ -118,15 +118,11 @@ type sftpWindowScratch struct {
 	treeSet        bool
 	filter         ui.Box
 	sudoMode       ui.Box
-	buttons        [24]sftpIconButton
-	buttonCount    int
+	buttons        []sftpIconButton
 }
 
 func (s *sftpWindowScratch) recordButton(box ui.Box, id gfx.ID) {
-	if s.buttonCount < len(s.buttons) {
-		s.buttons[s.buttonCount] = sftpIconButton{box: box, id: id}
-		s.buttonCount++
-	}
+	s.buttons = append(s.buttons, sftpIconButton{box: box, id: id})
 }
 
 func (s *sftpWindowScratch) columnsResizable() bool {
@@ -223,7 +219,7 @@ func (w *sftpWindow) declarePaneSide(side int, bounds gfx.Rect, part bool) {
 		return
 	}
 	s := &w.ui.panes[side]
-	*s = sftpWindowScratch{side: side, bounds: bounds}
+	*s = sftpWindowScratch{side: side, bounds: bounds, buttons: s.buttons[:0]}
 	if part {
 		name := fileTabLocalPart
 		if side == 1 {
@@ -872,7 +868,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 			})
 		}
 	})
-	for _, button := range s.buttons[:s.buttonCount] {
+	for _, button := range s.buttons {
 		switch button.id {
 		case sftpWindowMore[side]:
 			w.ui.headerAnchor[side] = button.box
