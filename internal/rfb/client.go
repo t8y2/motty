@@ -245,6 +245,9 @@ type Client struct {
 	// Apple Remote Desktop authentication encrypts the credentials only, so a
 	// session that used it is not reported as encrypted.
 	Encrypted bool
+	// Apple reports that the server announced Apple's vendor protocol version
+	// 003.889, as macOS Screen Sharing does. It speaks RFB 3.8 after that.
+	Apple bool
 
 	width, height int
 	timeout       time.Duration
@@ -353,6 +356,7 @@ func (client *Client) handshake(config Config) error {
 	if !ok {
 		return fmt.Errorf("%w: not an RFB server (%q)", ErrProtocol, printable(banner[:]))
 	}
+	client.Apple = major == 3 && minor == 889
 	switch {
 	case major == 4 && (minor == 0 || minor == 1), major == 5 && minor == 0:
 		// RealVNC (4.1, 5.0) and Intel AMT KVM / RealVNC 4.0 announce higher
@@ -781,6 +785,23 @@ func (client *Client) SendPointer(x, y int, buttons uint8) error {
 	binary.BigEndian.PutUint16(message[2:], uint16(clamp(x, 0, 65535)))
 	binary.BigEndian.PutUint16(message[4:], uint16(clamp(y, 0, 65535)))
 	return client.write(message[:])
+}
+
+// SendWheel reports clicks wheel clicks of the button at (x, y), with the
+// buttons in held still down, in one write: each click is the wheel button
+// pressed and released. wheel is a wheel button bit (3 and 4 up and down, 5 and
+// 6 left and right) and held the buttons held (bits 0-2).
+func (client *Client) SendWheel(x, y int, held, wheel uint8, clicks int) error {
+	if clicks <= 0 {
+		return nil
+	}
+	x, y = clamp(x, 0, 65535), clamp(y, 0, 65535)
+	message := make([]byte, 0, clicks*12)
+	for range clicks {
+		message = append(message, 5, held|wheel, byte(x>>8), byte(x), byte(y>>8), byte(y))
+		message = append(message, 5, held, byte(x>>8), byte(x), byte(y>>8), byte(y))
+	}
+	return client.write(message)
 }
 
 // SendKey presses or releases the key with this X11 keysym.

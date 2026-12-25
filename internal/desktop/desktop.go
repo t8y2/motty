@@ -360,6 +360,16 @@ type CommandPaste interface {
 	CommandPastes() bool
 }
 
+// WheelScaler is a Session whose server scrolls a different distance per wheel
+// notch than the workbench's default. VNC reports it for macOS Screen Sharing,
+// which scrolls one point per notch rather than whole lines.
+type WheelScaler interface {
+	Session
+	// WheelPixelsPerNotch reports how many logical pixels of a scroll gesture
+	// one wheel notch moves on this server. Zero keeps the workbench's default.
+	WheelPixelsPerNotch() float32
+}
+
 // SetClipboardSharing resumes VNC without asking for the server's previous
 // copy when that answer would overwrite text the user has kept locally.
 func SetClipboardSharing(session Session, shared, keepLocal bool) {

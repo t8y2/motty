@@ -283,6 +283,13 @@ DesktopSize and ExtendedDesktopSize; pointer, key and cut-text messages.
   the rectangle, RRE sub-rectangles at most the pixels), every rectangle and copy
   must lie inside the desktop, and decoders read no further than the structure
   they decode. Fuzz tests cover the message loop, ZRLE tiles and the handshake.
+* **Scrolling**: macOS Screen Sharing scrolls one point per RFB wheel notch,
+  while other servers scroll lines. A session that recognizes it (Apple's RFB
+  003.889 banner, Apple Remote Desktop authentication, or its DisplayInfo2
+  displays) sends a scroll gesture as one notch per logical pixel, paced at
+  2000 notches a second, the rate the server keeps up with without scrolling
+  on after the fingers stop; a classic wheel notch still moves the 40 logical
+  pixels of a notch. Other servers keep one notch per 40 logical pixels.
 * The remote cursor is drawn by the server into the framebuffer (the cursor
   pseudo-encoding is not requested). The local pointer over the picture is a
   crosshair.

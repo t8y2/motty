@@ -1538,14 +1538,20 @@ func (state *State) desktopScroll(session *Session, event gfx.ScrollEvent) gfx.E
 	area := state.desktopGeometryAtSize(session, event.Viewport).area
 	view.wheel.X += event.StepXIn(desktopWheelStep, area.Width)
 	view.wheel.Y += event.StepYIn(desktopWheelStep, area.Height)
+	notchStep := desktopWheelStep
+	if scaler, ok := view.session.(desktop.WheelScaler); ok {
+		if step := scaler.WheelPixelsPerNotch(); step > 0 {
+			notchStep = step
+		}
+	}
 	notches := func(accumulated *float32) int {
-		whole := int(*accumulated / desktopWheelStep)
-		*accumulated -= float32(whole) * desktopWheelStep
+		whole := int(*accumulated / notchStep)
+		*accumulated -= float32(whole) * notchStep
 		return whole
 	}
 	wheel := desktop.Wheel{X: notches(&view.wheel.X), Y: notches(&view.wheel.Y)}
 	if wheel != (desktop.Wheel{}) {
-		x, y := view.remote(state.desktopGeometryAtSize(session, event.Viewport).area, event.X, event.Y)
+		x, y := view.remote(area, event.X, event.Y)
 		_ = view.session.SendWheel(x, y, wheel, view.buttons)
 	}
 	return gfx.EventResult{Handled: true}

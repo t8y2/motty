@@ -17,7 +17,12 @@ import (
 // records the client's messages.
 func fakeServer(t *testing.T, conn net.Conn) {
 	t.Helper()
-	conn.Write([]byte("RFB 003.008\n"))
+	fakeServerWithBanner(t, conn, "RFB 003.008\n")
+}
+
+func fakeServerWithBanner(t *testing.T, conn net.Conn, banner string) {
+	t.Helper()
+	conn.Write([]byte(banner))
 	io.ReadFull(conn, make([]byte, 12))
 	conn.Write([]byte{1, 1})
 	io.ReadFull(conn, make([]byte, 1))
@@ -30,6 +35,11 @@ func fakeServer(t *testing.T, conn net.Conn) {
 }
 
 func open(t *testing.T, opts desktop.Options) (*Session, net.Conn) {
+	t.Helper()
+	return openWithBanner(t, opts, "RFB 003.008\n")
+}
+
+func openWithBanner(t *testing.T, opts desktop.Options, banner string) (*Session, net.Conn) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -48,7 +58,7 @@ func open(t *testing.T, opts desktop.Options) (*Session, net.Conn) {
 	handshake := make(chan struct{})
 	go func() {
 		defer close(handshake)
-		fakeServer(t, serverSide)
+		fakeServerWithBanner(t, serverSide, banner)
 	}()
 	session, err := Open(context.Background(), func(context.Context, string, string) (net.Conn, error) { return clientSide, nil }, "x:5900", opts)
 	if err != nil {
@@ -800,6 +810,9 @@ func TestAppleDisplaySelection(t *testing.T) {
 	if session.CommandPastes() {
 		t.Fatal("a server that has not identified itself as a Mac pastes with Command+V")
 	}
+	if step := session.WheelPixelsPerNotch(); step != 0 {
+		t.Fatalf("WheelPixelsPerNotch = %v before DisplayInfo2, want the default", step)
+	}
 	read := func(n int) []byte {
 		buffer := make([]byte, n)
 		server.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -826,6 +839,9 @@ func TestAppleDisplaySelection(t *testing.T) {
 	}
 	if !session.CommandPastes() {
 		t.Fatal("macOS Screen Sharing's displays were not recognized for Command+V")
+	}
+	if step := session.WheelPixelsPerNotch(); step != 1 {
+		t.Fatalf("WheelPixelsPerNotch = %v for macOS Screen Sharing, want 1", step)
 	}
 	// Choosing the second display asks the Mac for it alone.
 	if err := session.SelectScreen(20); err != nil {
@@ -947,6 +963,93 @@ func TestSendTextSendsShiftTabAndLineBreaks(t *testing.T) {
 		down, sym := next()
 		if down != want.down || sym != want.sym {
 			t.Fatalf("key event %d = down %v sym %#x, want down %v sym %#x", index, down, sym, want.down, want.sym)
+		}
+	}
+}
+
+// A server that announces Apple's vendor version is macOS Screen Sharing, and
+// its wheel moves a point per notch, so the workbench sends it a notch per
+// pixel.
+func TestAppleBannerUsesPerPixelWheel(t *testing.T) {
+	session, _ := openWithBanner(t, desktop.Options{}, "RFB 003.889\n")
+	defer session.Close()
+	if step := session.WheelPixelsPerNotch(); step != 1 {
+		t.Fatalf("WheelPixelsPerNotch = %v for RFB 003.889, want 1", step)
+	}
+}
+
+// Wheel clicks to macOS Screen Sharing are sent in one write, and paced so a
+// gesture cannot hand the server more than it keeps up with.
+func TestAppleScreenSharingWheelIsBatchedAndPaced(t *testing.T) {
+	session, server := openWithBanner(t, desktop.Options{}, "RFB 003.889\n")
+	defer session.Close()
+	read := func(n int) []byte {
+		t.Helper()
+		server.SetReadDeadline(time.Now().Add(5 * time.Second))
+		buffer := make([]byte, n)
+		if _, err := io.ReadFull(server, buffer); err != nil {
+			t.Fatal(err)
+		}
+		return buffer
+	}
+	read(10) // the first update request
+	clock := time.Unix(1000, 0)
+	session.wheelClock = func() time.Time { return clock }
+	if err := session.SendWheel(3, 4, desktop.Wheel{Y: 300}, desktop.ButtonLeft); err != nil {
+		t.Fatal(err)
+	}
+	// The burst is 200 notches; the remaining 100 are held back.
+	burst := read(appleWheelBurst * 12)
+	for index := 0; index < appleWheelBurst; index++ {
+		press := burst[index*12 : index*12+6]
+		release := burst[index*12+6 : index*12+12]
+		if press[0] != 5 || press[1] != 1|rfbWheelDown || press[2] != 0 || press[3] != 3 || press[4] != 0 || press[5] != 4 {
+			t.Fatalf("press %d = %v, want wheel down at 3,4 with left held", index, press)
+		}
+		if release[0] != 5 || release[1] != 1 || release[2] != 0 || release[3] != 3 || release[4] != 0 || release[5] != 4 {
+			t.Fatalf("release %d = %v, want left held at 3,4", index, release)
+		}
+	}
+	// With the burst spent, a notch now waits for the clock.
+	if err := session.SendWheel(3, 4, desktop.Wheel{Y: -1}, 0); err != nil {
+		t.Fatal(err)
+	}
+	server.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if n, err := server.Read(make([]byte, 12)); err == nil {
+		t.Fatalf("a notch past the burst sent %d bytes, want none", n)
+	}
+	// Half a second refills the budget, capped at the burst, so a wheel up goes.
+	clock = clock.Add(500 * time.Millisecond)
+	if err := session.SendWheel(3, 4, desktop.Wheel{Y: -1}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(12); !bytes.Equal(got, []byte{5, rfbWheelUp, 0, 3, 0, 4, 5, 0, 0, 3, 0, 4}) {
+		t.Fatalf("wheel up after refill = %v", got)
+	}
+}
+
+// Servers that scroll lines keep one wheel message sequence per notch, bounded
+// to what one gesture sends.
+func TestStandardWheelIsBatchedAndBounded(t *testing.T) {
+	session, server := open(t, desktop.Options{})
+	defer session.Close()
+	server.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(server, make([]byte, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.SendWheel(3, 4, desktop.Wheel{Y: 30}, 0); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, maxNotches*12)
+	if _, err := io.ReadFull(server, got); err != nil {
+		t.Fatal(err)
+	}
+	for index := 0; index < maxNotches; index++ {
+		if press := got[index*12 : index*12+6]; !bytes.Equal(press, []byte{5, rfbWheelDown, 0, 3, 0, 4}) {
+			t.Fatalf("press %d = %v", index, press)
+		}
+		if release := got[index*12+6 : index*12+12]; !bytes.Equal(release, []byte{5, 0, 0, 3, 0, 4}) {
+			t.Fatalf("release %d = %v", index, release)
 		}
 	}
 }
