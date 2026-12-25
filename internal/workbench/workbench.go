@@ -1733,9 +1733,9 @@ func (state *State) Close() {
 		x11.closeAll()
 	}
 	state.closeSFTPWindows()
-	if state.update.install.cancel != nil {
-		state.update.install.cancel()
-		state.update.install.cancel = nil
+	if state.update.run.cancel != nil {
+		state.update.run.cancel()
+		state.update.run.cancel = nil
 	}
 	state.closeCompletionWorkers()
 	state.stopUpdateCheck()

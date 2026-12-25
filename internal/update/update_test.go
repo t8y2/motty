@@ -610,3 +610,37 @@ func TestReleaseNotesEmptyWhenBothFail(t *testing.T) {
 		t.Fatalf("expected empty notes, got %q", notes)
 	}
 }
+
+func TestAssetFileName(t *testing.T) {
+	for name, test := range map[string]struct {
+		asset Asset
+		want  string
+	}{
+		"versioned official url": {
+			Asset{Name: "motty-linux-amd64.tar.gz", URL: "https://dl.motty.page/releases/v1.2.3/motty-1.2.3-linux-amd64.tar.gz"},
+			"motty-1.2.3-linux-amd64.tar.gz",
+		},
+		"query and fragment": {
+			Asset{URL: "https://dl.motty.page/releases/v1.2.3/motty_1.2.3_amd64.deb?token=x#part"},
+			"motty_1.2.3_amd64.deb",
+		},
+		"windows installer": {
+			Asset{URL: "https://example.test/download/motty-1.2.3-windows-amd64-setup.exe"},
+			"motty-1.2.3-windows-amd64-setup.exe",
+		},
+		"url without a usable name falls back to the feed name": {
+			Asset{Name: "motty-darwin-arm64.zip", URL: "https://example.test/"},
+			"motty-darwin-arm64.zip",
+		},
+		"reserved characters are refused": {
+			Asset{Name: "motty:bad", URL: "https://example.test/.."},
+			"motty-update",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := test.asset.FileName(); got != test.want {
+				t.Fatalf("FileName() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
