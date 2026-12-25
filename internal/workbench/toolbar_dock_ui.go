@@ -387,7 +387,7 @@ func (layout toolbarLayout) sideReserve(left, includeTerminal bool) float32 {
 			continue
 		}
 		spec, ok := toolbarSpecFor(entry.Group, entry.Key)
-		if ok && state.toolbarVisible(entry.Group, spec.id) && windowDockToolAvailable(spec.id, includeTerminal) {
+		if ok && state.toolbarVisible(entry.Group, spec.id) && state.windowDockToolAvailable(spec.id, includeTerminal) {
 			return state.terminalToolbarMetrics().railExtent
 		}
 	}
@@ -618,7 +618,7 @@ func (layout toolbarLayout) bottomReserve(includeTerminal bool) float32 {
 		if !ok || !state.toolbarVisible(entry.Group, spec.id) {
 			continue
 		}
-		if entry.Group == toolbarWindow && !windowDockToolAvailable(spec.id, includeTerminal) {
+		if entry.Group == toolbarWindow && !state.windowDockToolAvailable(spec.id, includeTerminal) {
 			continue
 		}
 		if entry.Group == toolbarTerminal && (!includeTerminal || session == nil) && !(notesFallback && spec.id == hitNotesPanel) {

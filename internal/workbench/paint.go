@@ -125,6 +125,7 @@ const (
 	iconDocker
 	iconProcess
 	iconDirectoryTree
+	iconSessionSidebar
 	iconListTree
 	iconWrapText
 	iconFollowFolder
@@ -375,7 +376,11 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	chrome.shellGeometry = geometry
 	chrome.shellScroll = scroll
 	chrome.shellFullPage = fullPage
+	chrome.shellSidebarMargin = cardRight
 	chrome.shellCardRight = cardRight
+	if state.catalogSidebarVisible() {
+		chrome.shellCardRight += state.hostsPanelWidth(size.Width) + sectionCardMargin
+	}
 	chrome.shellCardAssistant = cardAssistant
 	chrome.shellCardBottom = cardBottom
 	// The files panel is declared in the page and asks for its More menu as it
@@ -1054,15 +1059,9 @@ func (state *State) declareShell() {
 		}
 		ui.Row().Grow(1).Shrink(1).MarginSides(0, 0, state.toolbarDockBottomReserve(false), 0).Children(func() {
 			ui.Slot().Width(state.toolbarDockSideReserveFor(true, false)).Shrink(0)
+			right := chrome.shellCardRight
 			if state.catalogSidebarVisible() {
-				panel := state.hostsPanelFns()
-				if panel.stale {
-					state.rebuildHostsPanelRows()
-				}
-				ui.Column().Width(state.hostsPanelWidth(state.viewport.Width)).Shrink(0).Clip().Background(pal.workspace).Children(func() {
-					ui.Text(state.messages.NavHosts).FontSize(metrics.FontSizeM).Color(pal.text)
-					state.declareHostsPanelBody(panel)
-				})
+				right = sectionCardMargin
 			}
 			cardLeft := float32(0)
 			if state.navigationRailShown() {
@@ -1070,7 +1069,7 @@ func (state *State) declareShell() {
 			} else {
 				cardLeft = sectionCardMargin
 			}
-			workspace := ui.Slot().Grow(1).MarginSides(0, chrome.shellCardRight, chrome.shellCardBottom, cardLeft+chrome.shellCardAssistant).
+			workspace := ui.Slot().Grow(1).MarginSides(0, right, chrome.shellCardBottom, cardLeft+chrome.shellCardAssistant).
 				Radius(radius.surface).Border(workspaceBorder, pal.windowStroke).Background(state.applicationGround(pal.workspace))
 			// The hosts page is part of this page like the panes: its header is a
 			// slot the window paints, and its Tree names, scrolls and routes its
@@ -1084,6 +1083,16 @@ func (state *State) declareShell() {
 			// lays out once the page has placed them.
 			workspace.Children(func() { state.declareCatalogSection() })
 			chrome.workspaceSlot = workspace
+			if state.catalogSidebarVisible() {
+				panel := state.hostsPanelFns()
+				if panel.stale {
+					state.rebuildHostsPanelRows()
+				}
+				ui.Column().Width(state.hostsPanelWidth(state.viewport.Width)).Shrink(0).MarginSides(0, chrome.shellSidebarMargin, chrome.shellCardBottom, 0).Clip().Background(pal.workspace).Children(func() {
+					ui.Text(state.messages.NavHosts).FontSize(metrics.FontSizeM).Color(pal.text)
+					state.declareHostsPanelBody(panel)
+				})
+			}
 		})
 	})
 	if chrome.shellFullPage {
@@ -1292,10 +1301,10 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 		// The terminal-only window has no hosts page or pinned SFTP workspace.
 		if !state.terminalOnly {
 			if state.pinnedSFTPTabVisible() {
-				state.barButton(probe, hitHome, iconDirectoryTree, m.NavHosts).MarginSides(0, barGap, 0, 0)
+				state.barButton(probe, hitHome, iconHome, m.NavHosts).MarginSides(0, barGap, 0, 0)
 				state.declarePinnedSFTPTab(bar, probe)
 			} else {
-				state.barButton(probe, hitHome, iconDirectoryTree, m.NavHosts).MarginSides(0, barGap+2, 0, 0)
+				state.barButton(probe, hitHome, iconHome, m.NavHosts).MarginSides(0, barGap+2, 0, 0)
 			}
 		}
 		state.declareElevatedBadge()
@@ -2144,14 +2153,14 @@ type chromeLayout struct {
 	// shell* fields are what the cached view reads for the paint in progress.
 	// probePage declares the window bar once without its contents to find how wide
 	// the tabs come out; probeInput is what its cached view reads.
-	windowPage     *ui.Page
-	workspaceSlot  ui.Box
-	shellBackdrop  bool
-	shellHeight    float32
-	shellGeometry  barGeometry
-	shellScroll    float32
-	shellFullPage  bool
-	shellCardRight float32
+	windowPage                         *ui.Page
+	workspaceSlot                      ui.Box
+	shellBackdrop                      bool
+	shellHeight                        float32
+	shellGeometry                      barGeometry
+	shellScroll                        float32
+	shellFullPage                      bool
+	shellCardRight, shellSidebarMargin float32
 	// shellCardAssistant is the room left of the section card that the
 	// assistant's card takes when it docks at the left.
 	shellCardAssistant float32
@@ -3873,6 +3882,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconDocker:              icons.LinuxDocker,
 	iconProcess:             icons.Process,
 	iconDirectoryTree:       icons.PanelLeft,
+	iconSessionSidebar:      sessionSidebarIcon,
 	iconListTree:            icons.ListTree,
 	iconWrapText:            icons.WrapText,
 	iconArrowUpDown:         icons.ArrowUpDown,

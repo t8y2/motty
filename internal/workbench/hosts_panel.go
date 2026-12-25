@@ -164,7 +164,7 @@ func (state *State) refitForHostsPanel() {
 func (state *State) clickHostsPanel(id gfx.ID) bool {
 	switch id {
 	case hitHostsPanel:
-		if state.hostsPanelRevealable() {
+		if state.canToggleSessionSidebar() {
 			state.toggleHostsPanel()
 		}
 		return true
@@ -1044,5 +1044,32 @@ func (state *State) hostsPanelKeyPress(event gfx.KeyEvent) (gfx.EventResult, boo
 }
 
 func (state *State) catalogSidebarVisible() bool {
-	return !state.chrome.shellFullPage && state.hostsPanel.open && state.viewport.Width >= hostsPanelMinFrame
+	return state.catalogSidebarPage() && state.hostsPanel.open && state.viewport.Width >= hostsPanelMinFrame
+}
+
+func (state *State) catalogSidebarPage() bool {
+	return !state.terminalOnly && !state.terminalPage() && state.activeSFTPWindow() == nil && state.activeDocumentTabWindow() == nil
+}
+func (state *State) canToggleSessionSidebar() bool {
+	return state.hostsPanelRevealable() || state.catalogSidebarPage() && state.viewport.Width >= hostsPanelMinFrame
+}
+
+var sessionSidebarIcon = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(19.0, 3.0),
+		gfx.CubicTo(20.1046, 3.0, 21.0, 3.89543, 21.0, 5.0),
+		gfx.LineTo(21.0, 19.0),
+		gfx.CubicTo(21.0, 20.1046, 20.1046, 21.0, 19.0, 21.0),
+		gfx.LineTo(5.0, 21.0),
+		gfx.CubicTo(3.89543, 21.0, 3.0, 20.1046, 3.0, 19.0),
+		gfx.LineTo(3.0, 5.0),
+		gfx.CubicTo(3.0, 3.89543, 3.89543, 3.0, 5.0, 3.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(15.0, 3.0),
+		gfx.LineTo(15.0, 21.0),
+	},
 }

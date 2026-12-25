@@ -32,7 +32,7 @@ the project, the packages and how to build it.
 
 ## Motty Custom
 
-Use the top bar’s sidebar button to show or hide saved sessions. Expand a group and double-click a host to connect. In SSH **Automatic** mode, select a key and enter a password to try the key first. If saved credentials fail, enter a password or select a library key. Only check **Replace saved login after success** to change the saved method. [Fork history](CUSTOM_CHANGELOG.md)
+Use the top-left grid to return to Hosts. The top-right sidebar button toggles the saved session tree on the right. Expand a group and double-click a host to connect. In SSH **Automatic** mode, select a key and enter a password to try the key first. If saved credentials fail, enter a password or select a library key. Only check **Replace saved login after success** to change the saved method. [Fork history](CUSTOM_CHANGELOG.md)
 
 ## Sponsors
 

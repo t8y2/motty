@@ -2899,8 +2899,6 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		}
 	case id.Scope() == connHits:
 		state.clickConnection(id)
-	case id == hitHome && (state.hostsPanelRevealable() || !state.chrome.shellFullPage):
-		state.toggleHostsPanel()
 	case id == hitHosts || id == hitHome:
 		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
 			state.suspendIdleSFTP(session)
