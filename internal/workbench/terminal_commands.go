@@ -346,11 +346,12 @@ func (t *terminal) liveCommandLayout(rows int) *terminalCommandLayout {
 							item.textRows = event.rows
 							if table := t.rich.tables[event.textBlock]; table != nil {
 								if rendered := table.renderedRows(cols); row < len(rendered) {
-									item.row = richTextTermRow(rendered[row])
+									item.row = richTextTermRow(rendered[row], richSyntheticRowID(1, event.textBlock, row))
 								}
 							}
 						} else {
 							item.graphic = event.block
+							item.row = term.Row{ID: richSyntheticRowID(2, event.block, row)}
 						}
 						layout.lines = append(layout.lines, item)
 					}

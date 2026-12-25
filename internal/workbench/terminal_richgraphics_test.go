@@ -411,3 +411,35 @@ func TestRichGraphicsScrollsIncrementallyInsidePicture(t *testing.T) {
 		t.Fatalf("view did not return to following: offset=%d follow=%v", term.presentedViewOffset(), term.commandView.follow)
 	}
 }
+
+func TestSyntheticRowsHaveDistinctCacheIdentities(t *testing.T) {
+	state, session, _ := selectionState()
+	state.termPal = darkPalette
+	session.term = newTerminal(40, 30)
+	state.installTerminalHandlers(session)
+	term := session.term
+	term.setRichOutput(true)
+	term.write([]byte("| Name | Value |\r\n| --- | --- |\r\n| a | 1 |\r\n\r\n```mermaid\r\ngraph TD\r\n A-->B\r\n```\r\n"))
+	waitRichGraphics(t, term)
+	_, rows := term.presentedSize()
+	layout := term.liveCommandLayout(rows)
+	seen := make(map[uint64]int)
+	synthetic := 0
+	for index, item := range layout.lines {
+		if item.graphic == 0 && item.textBlock == 0 {
+			continue
+		}
+		synthetic++
+		id := term.presentedRow(index).ID
+		if id == 0 {
+			t.Fatalf("synthetic row %d (%+v) has zero cache identity", index, item)
+		}
+		if previous, ok := seen[id]; ok {
+			t.Fatalf("synthetic rows %d and %d share cache identity %d", previous, index, id)
+		}
+		seen[id] = index
+	}
+	if synthetic == 0 {
+		t.Fatal("no synthetic rows were laid out")
+	}
+}

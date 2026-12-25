@@ -313,9 +313,17 @@ func tableCellCells(text string, base richtext.Style, level uint8) []richTextCel
 	return cells
 }
 
+// richSyntheticRowID gives a projected synthetic row (rendered picture or
+// table row) an identity that cannot collide with real emulator line IDs.
+// The row cache is keyed by term.Row.ID: leaving synthetic rows at zero made
+// every picture row reuse the cached table-border row and paint it again.
+func richSyntheticRowID(kind uint64, block uint64, row int) uint64 {
+	return 1<<63 | (kind&3)<<60 | (block&0xfffff)<<20 | uint64(row)&0xfffff
+}
+
 // richTextTermRow exposes a synthetic rendered row as a term.Row so readers
 // such as copy, tests and accessibility see its text.
-func richTextTermRow(row richTextRow) term.Row {
+func richTextTermRow(row richTextRow, id uint64) term.Row {
 	cells := make([]term.Cell, 0, len(row.cells))
 	for _, cell := range row.cells {
 		if cell.width >= 2 {
@@ -324,7 +332,7 @@ func richTextTermRow(row richTextRow) term.Row {
 		}
 		cells = append(cells, term.Cell{R: cell.r, Attr: term.WideHead})
 	}
-	return term.Row{Cells: cells, Used: len(cells)}
+	return term.Row{Cells: cells, Used: len(cells), ID: id}
 }
 
 // paintRichTextRow draws one synthetic text row of a projected Markdown block.
