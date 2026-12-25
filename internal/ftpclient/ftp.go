@@ -1042,7 +1042,7 @@ func isNotFoundFTP(err error) bool {
 		return false
 	}
 	t := strings.ToLower(fe.text)
-	for _, p := range []string{"no such", "not found", "doesn't exist", "does not exist", "cannot find", "can't find", "no file", "not exist"} {
+	for _, p := range []string{"no such", "not found", "doesn't exist", "does not exist", "cannot find", "can't find", "can't check for file existence", "cannot check for file existence", "no file", "not exist"} {
 		if strings.Contains(t, p) {
 			return true
 		}

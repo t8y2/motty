@@ -1314,3 +1314,22 @@ func TestDialDataUsesClientContext(t *testing.T) {
 	}
 	<-released
 }
+
+func TestIsNotFoundFTP_PureFTPd(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		text string
+		want bool
+	}{
+		{550, "550 Can't check for file existence", true},
+		{550, "550 Cannot check for file existence", true},
+		{450, "450 Can't check for file existence", true},
+		{550, "550 Permission denied", false},
+		{500, "500 Can't check for file existence", false},
+	} {
+		got := isNotFoundFTP(&ftpError{code: tc.code, text: tc.text})
+		if got != tc.want {
+			t.Errorf("isNotFoundFTP(%d %q) = %v, want %v", tc.code, tc.text, got, tc.want)
+		}
+	}
+}
