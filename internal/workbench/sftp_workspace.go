@@ -154,6 +154,7 @@ type sftpPaneTab struct {
 	customTitle      string
 	locked           bool
 	restoredPath     bool
+	fromTerminalCwd  bool
 	pendingConnect   bool
 	pendingContainer *sftpPendingContainer
 	closed           bool
@@ -722,22 +723,44 @@ func (state *State) openPinnedSFTPTabInMain() {
 	}
 }
 
+// activeSessionHasSFTPTab reports whether the workspace already has a remote
+// tab for the active session, using the same match as openSFTPWindow so a
+// top-bar switch only focuses an existing tab and never resets manual browsing.
+// Quick-connect hosts have host.ID == 0 and still match by sourceSessionID.
+func (state *State) activeSessionHasSFTPTab() bool {
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session == nil {
+		return false
+	}
+	tab, _ := state.sftpWorkspace.findOpenTabForSession(session)
+	return tab != nil
+}
+
+// openFileTransferFromActiveSession routes an explicit "File transfer" action
+// to the active connected server, opening or focusing its tab and moving it to
+// the terminal's current directory.
+func (state *State) openFileTransferFromActiveSession() bool {
+	if state.terminalOnly || !state.sftpManagersAvailable() {
+		return false
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || session.conn == nil || !session.hasServer() || session.phase != sshconn.PhaseConnected {
+		return false
+	}
+	state.suspendIdleSFTP(session)
+	state.openSFTPWindow(session)
+	return true
+}
+
 // openSFTPFromCommandPalette opens the dual-pane SFTP workspace from the
-// command palette even when the top-bar File transfer tab is hidden by default.
-// When the workspace currently has no open sub-tabs, it opens the active
-// connected SSH session alongside Local (if any) or starts with Local in the
-// left pane, honoring the configured module window behavior.
+// command palette even when the top-bar File transfer tab is hidden by default,
+// routing to the active session when possible.
 func (state *State) openSFTPFromCommandPalette() {
 	if !state.sftpManagersAvailable() {
 		return
 	}
-	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
-		state.suspendIdleSFTP(session)
-		if !state.sftpPinnedTab && state.pinnedSFTPCount() == 0 &&
-			session.conn != nil && session.hasServer() && session.phase == sshconn.PhaseConnected {
-			state.openSFTPWindow(session)
-			return
-		}
+	if state.openFileTransferFromActiveSession() {
+		return
 	}
 	state.openPinnedSFTPTab()
 }
@@ -864,10 +887,12 @@ func (w *sftpWindow) openRemoteTabFromSession(side int, source *Session, persist
 	if source.files != nil && source.files.container && source.filesContainer != nil {
 		return w.openRemoteTabFromSessionInContainer(side, source, persist)
 	}
-	if directory, ok := w.owner.followedTerminalDirectory(source); ok {
+	fromTerminalCwd := false
+	if directory, ok := w.owner.terminalStartupDirectory(source); ok {
 		initialRemote = directory
+		fromTerminalCwd = true
 	}
-	return w.openRemoteTabFromSessionAt(side, source, initialRemote, false, persist)
+	return w.openRemoteTabFromSessionAt(side, source, initialRemote, false, fromTerminalCwd, persist)
 }
 
 func sessionContainerDirectory(view *sftpView) string {
@@ -981,7 +1006,7 @@ func (w *sftpWindow) showSessionContainerOnTab(tab *sftpPaneTab, side int, sourc
 	return true
 }
 
-func (w *sftpWindow) openRemoteTabFromSessionAt(side int, source *Session, initialRemote string, explicitPath bool, persist bool) *sftpPaneTab {
+func (w *sftpWindow) openRemoteTabFromSessionAt(side int, source *Session, initialRemote string, explicitPath, fromTerminalCwd, persist bool) *sftpPaneTab {
 	if source == nil {
 		return nil
 	}
@@ -992,6 +1017,7 @@ func (w *sftpWindow) openRemoteTabFromSessionAt(side int, source *Session, initi
 	if explicitPath && initialRemote != "" {
 		tab.restoredPath = true
 	}
+	tab.fromTerminalCwd = fromTerminalCwd && initialRemote != ""
 	pane := &w.panes[side]
 	pane.tabs = append(pane.tabs, tab)
 	pane.activeTabID = tab.id
@@ -1021,7 +1047,7 @@ func (w *sftpWindow) openRemoteTabFromHost(side int, host Host, initialPath stri
 	if host.ID != 0 {
 		if live := state.connectedSessionForHostID(host.ID, host.linkOrigin); live != nil {
 			if initialPath != "" {
-				return w.openRemoteTabFromSessionAt(side, live, initialPath, true, persist)
+				return w.openRemoteTabFromSessionAt(side, live, initialPath, true, false, persist)
 			}
 			return w.openRemoteTabFromSession(side, live, persist)
 		}
@@ -1059,13 +1085,19 @@ func (state *State) connectedSessionForHostID(hostID uint32, origin uint64) *Ses
 	if hostID == 0 {
 		return nil
 	}
+	var match *Session
 	for i := range state.sessions {
 		s := &state.sessions[i]
 		if s.HostID == hostID && s.host.linkOrigin == origin && s.hasServer() && s.conn != nil && s.conn.Status().Phase == sshconn.PhaseConnected {
-			return s
+			if s.ID == state.activeSessionID {
+				return s
+			}
+			if match == nil {
+				match = s
+			}
 		}
 	}
-	return nil
+	return match
 }
 
 func (w *sftpWindow) connectPendingTab(tab *sftpPaneTab, persist bool) {
@@ -1360,6 +1392,12 @@ func (tab *sftpPaneTab) startBrowser() {
 	host := tab.session.host
 	_, remoteStart := hostStartupFolders(host)
 	switch {
+	case !tab.restoredPath && tab.fromTerminalCwd && remote != "":
+		// An explicit transfer opened from a terminal starts in the shell's
+		// current folder, ahead of the host's startup and last folders. If that
+		// folder has since disappeared, fall back in the old order.
+		state.listSFTPStartup(tab.view, remote,
+			uniqueSFTPFallbacks(remoteStart, state.lastSFTPRemoteDir(host, tab.session.Address))...)
 	case !tab.restoredPath && remoteStart != "":
 		state.listSFTPStartup(tab.view, remoteStart, remote)
 	case !tab.restoredPath && remote == "":

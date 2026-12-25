@@ -23,6 +23,8 @@ func (state *State) openHostSFTPWindow(host Host) {
 			w.selectPaneTab(side, existing.id)
 			if existing.pendingConnect {
 				w.connectPendingTab(existing, false)
+			} else if live := state.connectedSessionForHostID(host.ID, host.linkOrigin); live != nil {
+				state.syncTerminalDirectoryToTab(live, existing)
 			}
 			state.presentSFTPWorkspace(useWindow)
 			state.save()

@@ -117,6 +117,58 @@ func (state *State) followedTerminalDirectory(session *Session) (string, bool) {
 	return path.Clean(directory), true
 }
 
+// terminalStartupDirectory is the remote folder the terminal currently sits in
+// when a file transfer is opened from it. Unlike followedTerminalDirectory this
+// is a one-shot lookup for an explicit open action: it is not gated by automatic
+// folder following, and it also falls back to the last directory the shell's own
+// prompt confirmed when no live report is available.
+func (state *State) terminalStartupDirectory(session *Session) (string, bool) {
+	if session == nil || session.term == nil || session.containerCommand != "" || !session.hasServer() {
+		return "", false
+	}
+	candidates := []string{session.term.reportedDirectory.Path, session.startDirectory}
+	if session.host.System == sshconn.SystemWindows {
+		// recordTerminalDirectory refuses native Windows OSC 9;9 reports
+		// (C:\...) because they are not POSIX SFTP paths, so they never reach
+		// reportedDirectory or startDirectory. The terminal keeps the last
+		// report for lookups like this one, where it can be normalized.
+		if session.term.screen != nil {
+			if cwd, ok := session.term.screen.WorkingDirectory(); ok {
+				candidates = append(candidates, cwd.Path)
+			}
+		}
+	}
+	for _, candidate := range candidates {
+		if directory, ok := sftpDirectoryFromTerminal(candidate, session.host.System); ok {
+			return directory, true
+		}
+	}
+	return "", false
+}
+
+// sftpDirectoryFromTerminal converts a directory reported by a remote shell
+// into the path form the host's SFTP server uses. PowerShell integration already
+// reports /C:/..., but plain OSC 9;9 on a Windows host reports C:\..., which is
+// not a POSIX SFTP path.
+func sftpDirectoryFromTerminal(directory string, system sshconn.RemoteSystem) (string, bool) {
+	if system == sshconn.SystemWindows && len(directory) >= 2 && directory[1] == ':' &&
+		('a' <= directory[0] && directory[0] <= 'z' || 'A' <= directory[0] && directory[0] <= 'Z') {
+		rest := directory[2:]
+		switch {
+		case rest == "" || rest == "\\" || rest == "/":
+			directory = "/" + string(directory[0]) + ":/"
+		case rest[0] == '\\' || rest[0] == '/':
+			directory = "/" + string(directory[0]) + ":" + strings.ReplaceAll(rest, "\\", "/")
+		default:
+			return "", false
+		}
+	}
+	if !validSyncDirectory(directory) {
+		return "", false
+	}
+	return path.Clean(directory), true
+}
+
 func (state *State) navigateSFTPDirectory(view *sftpView, directory string) {
 	state.navigateSFTPDirectoryNavigation(view, directory, sftpNavigationManual, 0)
 }

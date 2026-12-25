@@ -2910,8 +2910,12 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		if !state.pinnedSFTPTabVisible() {
 			break
 		}
-		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
-			state.suspendIdleSFTP(session)
+		// Returning to an already open tab for this session is just a section
+		// switch: focus it without discarding the folder the user browsed to by
+		// hand. When the session has no tab yet, still open it at the terminal
+		// cwd even if the workspace holds a local or another host's tab.
+		if state.activeSection != sectionSFTP && !state.activeSessionHasSFTPTab() && state.openFileTransferFromActiveSession() {
+			break
 		}
 		state.openPinnedSFTPTab()
 	case id == hitPinnedSFTPClose:
