@@ -191,7 +191,7 @@ func (state *State) declareRemoteDiskUsageDialog() {
 			// 4 custom-drawn Monitor-style metric cards from `docker system df`.
 			if d.loading {
 				ui.Row().Height(74).FillWidth().Items(ui.Center).Justify(ui.Center).Gap(8).
-					Draw(func(dc *ui.DrawContext) { dc.Canvas.RoundedBorder(dc.Rect, 8, 1, rp.border, rp.recessed) }).Children(func() {
+					Draw(func(dc *ui.DrawContext) { paintRoundedBorder(dc.Canvas, dc.Rect, 8, 1, rp.border, rp.recessed) }).Children(func() {
 					ui.Spinner().Size(16, 16)
 					ui.Text(m.RemoteDiskUsageLoading).FontSize(12.5).Color(pal.muted)
 				})
@@ -238,7 +238,7 @@ func (state *State) declareRemoteDiskUsageDialog() {
 								if selected {
 									borderCol, fillCol = rp.blue, rp.blueSoft
 								}
-								dc.Canvas.RoundedBorder(dc.Rect, 8, 1, borderCol, fillCol)
+								paintRoundedBorder(dc.Canvas, dc.Rect, 8, 1, borderCol, fillCol)
 							})
 						card.Children(func() {
 							ui.Column().Fill().Gap(4).Children(func() {
@@ -289,7 +289,7 @@ func (state *State) declareRemoteDiskUsageDialog() {
 					} else if active.confirm {
 						borderCol = rp.amberBorder
 					}
-					dc.Canvas.RoundedBorder(dc.Rect, 8, 1, borderCol, rp.recessed)
+					paintRoundedBorder(dc.Canvas, dc.Rect, 8, 1, borderCol, rp.recessed)
 				}).Children(func() {
 				ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
 					ui.Text(active.label).FontSize(12).Weight(gfx.WeightSemibold).Color(rp.text).Grow(1)
@@ -545,7 +545,7 @@ func (state *State) declareRemoteComposeConfigDialog() {
 				}
 				ui.Row().Height(34).FillWidth().Shrink(0).PadSides(0, 8, 0, 10).Radius(8).Items(ui.Center).Gap(8).
 					Draw(func(dc *ui.DrawContext) {
-						dc.Canvas.RoundedBorder(dc.Rect, 8, 1, rp.border, rp.shell)
+						paintRoundedBorder(dc.Canvas, dc.Rect, 8, 1, rp.border, rp.shell)
 					}).Children(func() {
 					ui.Icon(lucideIcons[iconFile]).Size(13, 13).Color(rp.blue).Shrink(0)
 					ui.Text(d.path).FontSize(11.5).Color(rp.muted).Ellipsis().Grow(1)
@@ -617,7 +617,7 @@ func (state *State) declareRemoteComposeConfigDialog() {
 					}).Grow(1).Shrink(1).FillWidth().AlwaysScrollbars().ScrollbarSize(8).Label(m.RemoteComposeConfigTitle)
 				}
 				ui.Slot().Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(dc *ui.DrawContext) {
-					dc.Canvas.RoundedBorder(dc.Rect, 8, 1, rp.border, gfx.Color{})
+					paintRoundedBorder(dc.Canvas, dc.Rect, 8, 1, rp.border, gfx.Color{})
 				})
 			})
 		})
@@ -902,7 +902,7 @@ func (state *State) declareRemoteImageHistoryDialog() {
 					}).Grow(1).Shrink(1).FillWidth().AlwaysScrollbars().ScrollbarSize(8).Label(m.RemoteImageHistoryTitle)
 				}
 				ui.Slot().Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(dc *ui.DrawContext) {
-					dc.Canvas.RoundedBorder(dc.Rect, 8, 1, rp.border, gfx.Color{})
+					paintRoundedBorder(dc.Canvas, dc.Rect, 8, 1, rp.border, gfx.Color{})
 				})
 			})
 
@@ -921,7 +921,7 @@ func (state *State) declareRemoteImageHistoryDialog() {
 				}
 				ui.Column().Height(80).FillWidth().Shrink(0).PadSides(8, 10, 8, 12).Gap(5).Radius(8).
 					Draw(func(dc *ui.DrawContext) {
-						dc.Canvas.RoundedBorder(dc.Rect, 8, 1, rp.border, rp.shell)
+						paintRoundedBorder(dc.Canvas, dc.Rect, 8, 1, rp.border, rp.shell)
 					}).Children(func() {
 					ui.Row().Height(22).FillWidth().Items(ui.Center).Gap(8).Children(func() {
 						ui.Text(layerHeader).FontSize(11).Weight(gfx.WeightMedium).Color(rp.muted).Grow(1)

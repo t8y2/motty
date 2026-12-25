@@ -370,3 +370,44 @@ func (pal *palette) theme() gfx.Theme {
 	}
 	return theme
 }
+
+// paintRoundedBorder paints a border and fill without laying a full-size border
+// rectangle underneath a translucent fill, which would double the fill alpha.
+func paintRoundedBorder(canvas *gfx.Canvas, bounds gfx.Rect, radius, width float32, border, fill gfx.Color) {
+	if canvas == nil {
+		return
+	}
+	if fill.Alpha < 1 {
+		if fill.Alpha > 0 {
+			canvas.Rounded(bounds, radius, fill)
+		}
+		if border.Alpha > 0 && width > 0 {
+			canvas.RoundedOutline(bounds, radius, width, border)
+		}
+		return
+	}
+	canvas.RoundedBorder(bounds, radius, width, border, fill)
+}
+
+// monitorBlockGround lets the monitor panel's single ground show through block
+// interiors while interface transparency is active; blocks keep their outline.
+func (state *State) monitorBlockGround(color gfx.Color) gfx.Color {
+	if state.interfaceOpacityFraction() < 1 {
+		color.Alpha = 0
+	}
+	return color
+}
+
+// interfaceGroundPassthrough makes an inner surface transparent over the
+// surrounding ground while interface transparency is active, so the ground's
+// alpha is not compounded by a second surface fill.
+func (state *State) interfaceGroundPassthrough(color gfx.Color) gfx.Color {
+	target := state
+	if state.remoteWindow != nil && state.remoteWindow.owner != nil {
+		target = state.remoteWindow.owner
+	}
+	if target.interfaceOpacityFraction() < 1 {
+		color.Alpha = 0
+	}
+	return color
+}

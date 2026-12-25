@@ -459,7 +459,7 @@ func (state *State) demoShare(s *demoScene) {
 	split(8, 1, 1)
 	split(52, 2, s.ramp(0.38, 0.42))
 	host := gfx.Rect{X: s.rect.X + s.rect.Width - 80, Y: s.rect.Y + 28, Width: 70, Height: 30}
-	s.canvas.RoundedBorder(host, 6, 1, pal.line, pal.surface)
+	paintRoundedBorder(s.canvas, host, 6, 1, pal.line, pal.surface)
 	s.canvas.LabelCenter("prod", host, gfx.TextStyle{Size: metrics.FontSizeS, Color: pal.text})
 	left, mid := float32(84), s.rect.Width/2
 	hostX := host.X - s.rect.X

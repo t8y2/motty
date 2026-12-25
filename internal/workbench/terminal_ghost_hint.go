@@ -79,7 +79,7 @@ func (state *State) paintGhostHint(canvas *gfx.Canvas, session *Session, geometr
 	if fill.Alpha > 0 {
 		canvas.Rounded(pill, radius, fill)
 	}
-	canvas.RoundedBorder(pill, radius, 1, line, gfx.Color{})
+	paintRoundedBorder(canvas, pill, radius, 1, line, gfx.Color{})
 	chevron := gfx.Rect{
 		X: pill.X + pill.Width - ghostHintPad - ghostHintChevron, Y: pill.Y + (height-ghostHintChevron)/2,
 		Width: ghostHintChevron, Height: ghostHintChevron,

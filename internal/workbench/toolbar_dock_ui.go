@@ -1200,7 +1200,7 @@ func (state *State) drawToolbarDockDrag(d *ui.DrawContext) {
 	box := gfx.Rect{X: drag.at.X + 12, Y: drag.at.Y + 12, Width: 36, Height: 36}
 	box.X = min(box.X, state.viewport.Width-box.Width-4)
 	box.Y = min(box.Y, state.viewport.Height-box.Height-4)
-	canvas.RoundedBorder(box, cornerPx(7), 1, state.pal.accent, state.pal.workspace)
+	paintRoundedBorder(canvas, box, cornerPx(7), 1, state.pal.accent, state.pal.workspace)
 	if drag.tool.id == hitToolbarLatency {
 		if session, ok := state.terminalSideRailSession(); ok {
 			if text, color, ok := state.latencyInfo(session); ok {

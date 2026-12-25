@@ -2212,6 +2212,7 @@ func (state *State) closeModal() {
 	if returnToPicker {
 		state.commandPalette.returnToPicker = false
 		state.modal = modalCommandPalette
+		state.commandPalette.focusSearch = true
 		state.rebuildCommandPalette()
 	}
 	if returnToRules {

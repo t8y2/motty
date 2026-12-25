@@ -270,7 +270,7 @@ func (state *State) drawPanelDockDrag(d *ui.DrawContext) {
 				preview = top
 			}
 			canvas.Rounded(preview.Inset(gfx.All(2)), cornerPx(6), withAlpha(state.pal.accent, 0.12))
-			canvas.RoundedBorder(preview.Inset(gfx.All(2)), cornerPx(6), 2, state.pal.accent, gfx.Color{})
+			paintRoundedBorder(canvas, preview.Inset(gfx.All(2)), cornerPx(6), 2, state.pal.accent, gfx.Color{})
 		}
 	} else {
 		for _, edge := range [...]components.DockEdge{components.DockLeft, components.DockRight, components.DockBottom} {
@@ -289,7 +289,7 @@ func (state *State) drawPanelDockDrag(d *ui.DrawContext) {
 			}
 			preview := components.DockPreview(area, drag.edge, extent)
 			canvas.Rounded(preview.Inset(gfx.All(2)), cornerPx(6), withAlpha(state.pal.accent, 0.12))
-			canvas.RoundedBorder(preview.Inset(gfx.All(2)), cornerPx(6), 2, state.pal.accent, gfx.Color{})
+			paintRoundedBorder(canvas, preview.Inset(gfx.All(2)), cornerPx(6), 2, state.pal.accent, gfx.Color{})
 		}
 	}
 	group, key := drag.panel.tool()
@@ -297,7 +297,7 @@ func (state *State) drawPanelDockDrag(d *ui.DrawContext) {
 		box := gfx.Rect{X: drag.at.X + 12, Y: drag.at.Y + 12, Width: 36, Height: 36}
 		box.X = min(box.X, state.viewport.Width-box.Width-4)
 		box.Y = min(box.Y, state.viewport.Height-box.Height-4)
-		canvas.RoundedBorder(box, cornerPx(7), 1, state.pal.accent, state.pal.workspace)
+		paintRoundedBorder(canvas, box, cornerPx(7), 1, state.pal.accent, state.pal.workspace)
 		canvas.DrawIcon(lucideIcons[spec.icon], box.Inset(gfx.All(9)), state.pal.text)
 	}
 }

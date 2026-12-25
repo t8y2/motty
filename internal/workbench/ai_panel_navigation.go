@@ -422,7 +422,7 @@ func (state *State) paintAIMessageNavigation(canvas *gfx.Canvas, bounds gfx.Rect
 			focus.Y -= 2
 			focus.Width += 4
 			focus.Height += 4
-			canvas.RoundedBorder(focus, 4, 1, withAlpha(pal.focus, alpha), gfx.Color{})
+			paintRoundedBorder(canvas, focus, 4, 1, withAlpha(pal.focus, alpha), gfx.Color{})
 		}
 		canvas.Rounded(marker, marker.Height/2, color)
 	}
@@ -504,7 +504,7 @@ func (state *State) paintAIMessageNavigation(canvas *gfx.Canvas, bounds gfx.Rect
 	// Keep one preview in flight. The same pose moves the card and its hit
 	// rectangle, and Viva handles interrupted motion and reduced motion.
 	canvas.BeginGlide(hitAIMessageNavigationTooltip, 0, gfx.Point{Y: tooltip.Y}, aiMessageNavigationPreviewMotion)
-	canvas.RoundedBorder(tooltip, 8, 1, pal.line, pal.surface)
+	paintRoundedBorder(canvas, tooltip, 8, 1, pal.line, pal.surface)
 	for index, line := range panel.navQuestionLines {
 		canvas.Label(line, gfx.Rect{
 			X: tooltip.X + 10, Y: tooltip.Y + 8 + float32(index)*lineHeight,

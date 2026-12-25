@@ -114,14 +114,10 @@ func (state *State) paintMonitorSurfaceWithHeader(canvas *gfx.Canvas, b gfx.Rect
 	}
 	colors := state.monitorColors()
 	canvas.Fill(b, colors.background)
+	// Header and footer already stand on the panel ground above; painting their
+	// fills again would double the interface transparency alpha there.
 	if showHeader {
-		canvas.Fill(gfx.Rect{X: b.X, Y: b.Y, Width: b.Width, Height: infoBarHeight}, state.pal.workspace)
 		canvas.Fill(gfx.Rect{X: b.X, Y: b.Y + infoBarHeight - 1, Width: b.Width, Height: 1}, state.pal.line)
-	}
-	if monitorShowsBody(state.contextSession()) {
-		// The footer band is the sections' freshness line. A panel with nothing
-		// to report has no footer, as the hand-painted one returned before it.
-		canvas.Fill(gfx.Rect{X: b.X, Y: b.Y + b.Height - 24, Width: b.Width, Height: 24}, colors.background)
 	}
 }
 
@@ -442,7 +438,7 @@ func (state *State) declareMonitorProcessCard(p *monitorView) {
 	// thing on the page.
 	card := ui.Column().FillWidth().Height(monitorProcessHeight(p)).
 		MarginSides(0, monitorInset, 0, monitorInset).
-		Background(colors.surface).Radius(cornerPx(10)).Border(1, colors.border)
+		Background(state.monitorBlockGround(colors.surface)).Radius(cornerPx(10)).Border(1, colors.border)
 	card.Children(func() {
 		ui.Slot().FillWidth().Height(32).Draw(func(d *ui.DrawContext) {
 			state.paintMonitorProcessHeader(d.Canvas, p, d.Rect)

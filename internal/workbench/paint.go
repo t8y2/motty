@@ -2006,7 +2006,7 @@ func (state *State) paintPinnedSFTPTab(canvas *gfx.Canvas) {
 			if !pal.dark {
 				badgeBg = pal.workspace
 			}
-			canvas.RoundedBorder(badgeRect, cornerPx(8), 1, state.sftpPaneDivider(), badgeBg)
+			paintRoundedBorder(canvas, badgeRect, cornerPx(8), 1, state.sftpPaneDivider(), badgeBg)
 			canvas.LabelCenter(label, badgeRect, gfx.TextStyle{
 				Size:   10,
 				Weight: gfx.WeightMedium,
@@ -3220,7 +3220,7 @@ func (state *State) paintButtonSized(canvas *gfx.Canvas, id gfx.ID, bounds gfx.R
 	// Icon and label are centered together as one group, so the button reads as
 	// balanced at any label width; the label has a little air after it.
 	if background.Alpha > 0 {
-		canvas.RoundedBorder(bounds, radius.control, 1, border.Over(pal.workspace), background.Over(pal.workspace))
+		paintRoundedBorder(canvas, bounds, radius.control, 1, border.Over(pal.workspace), background.Over(pal.workspace))
 	}
 	style := gfx.TextStyle{Size: font, Weight: gfx.WeightSemibold, Color: foreground}
 	const glyphSide = float32(16)
@@ -3652,7 +3652,7 @@ func (state *State) paintHostTreeRow(canvas *gfx.Canvas, row, content gfx.Rect, 
 	}
 	switch {
 	case state.hostSortTarget(host.ID):
-		canvas.RoundedBorder(row, radius.control, 2, pal.accent, rowBackground)
+		paintRoundedBorder(canvas, row, radius.control, 2, pal.accent, rowBackground)
 	case rowBackground != pal.workspace || hasColor:
 		canvas.Rounded(row, radius.control, rowBackground)
 	}

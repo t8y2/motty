@@ -1,11 +1,14 @@
 package workbench
 
 import (
+	"context"
+	"sort"
 	"testing"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 	"motty/internal/i18n"
 	layoutcore "motty/internal/workspace"
 )
@@ -1006,4 +1009,190 @@ func TestShellGroundCornersMatchRoundedCardArcs(t *testing.T) {
 	state.setAIPanelOpen(false)
 	state.appNavigation.hide = true
 	checkCards("hidden navigation")
+}
+
+func sortedLayerRects(rects []gfx.Rectangle) []gfx.Rectangle {
+	out := append([]gfx.Rectangle(nil), rects...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Layer != out[j].Layer {
+			return out[i].Layer < out[j].Layer
+		}
+		return out[i].Order < out[j].Order
+	})
+	return out
+}
+
+func rectStackAlphaAt(rects []gfx.Rectangle, x, y float32) float32 {
+	alpha := float32(0)
+	for _, r := range sortedLayerRects(rects) {
+		b := r.Bounds
+		if r.Color.Alpha > 0 && x >= b.X && x <= b.X+b.Width && y >= b.Y && y <= b.Y+b.Height {
+			alpha = r.Color.Alpha + alpha*(1-r.Color.Alpha)
+		}
+	}
+	return alpha
+}
+
+func TestCommandPaletteAndSnippetPickerMatchMainWindowGround(t *testing.T) {
+	for _, snippet := range []bool{false, true} {
+		options := testOptions(t)
+		options.TerminalTransparency = true
+		options.DynamicWindowTransparency = true
+		state := newTestState(t, options)
+		state.windowComposited.Store(true)
+		state.chooseAppearanceMode(appearanceCustom)
+		setInterfaceTransparencyForTest(state, 60)
+		state.syncInterfaceTransparency()
+		if snippet {
+			state.openSnippetPicker()
+		} else {
+			state.openCommandPalette()
+		}
+		size := gfx.Size{Width: 1400, Height: 1000}
+		var canvas gfx.Canvas
+		for range 3 {
+			canvas.Reset()
+			state.Paint(&canvas, size)
+		}
+		if state.modal != modalCommandPalette {
+			t.Fatalf("palette modal closed during paint: modal=%v", state.modal)
+		}
+		pageBounds := gfx.Rect{Width: size.Width, Height: size.Height}
+		layout := components.BeginDialog(&canvas, state.Theme(), pageBounds, components.DialogOptions{
+			ContentSize: gfx.Size{Width: commandPaletteWidth}, FitBody: true,
+		}).Layout("")
+		contentWidth := max(min(float32(commandPaletteWidth), size.Width-32), 0)
+		card := gfx.Rect{X: layout.Content.X, Y: layout.Content.Y, Width: contentWidth, Height: state.commandPaletteHeight()}
+		inner := card.Inset(gfx.All(18))
+		minAlpha := float32(2)
+		for x := inner.X; x <= inner.X+inner.Width; x += inner.Width / 8 {
+			for y := inner.Y; y <= inner.Y+inner.Height; y += inner.Height / 8 {
+				if a := rectStackAlphaAt(canvas.Rectangles(), x, y); a < minAlpha {
+					minAlpha = a
+				}
+			}
+		}
+		if minAlpha < 0.39 || minAlpha > 0.41 {
+			t.Fatalf("snippet=%v palette interior minimum ground alpha = %.3f, want 0.40 matching main window ground", snippet, minAlpha)
+		}
+		// Main bare ground on the settings side rail frame also measures 0.40.
+		_ = state.messages.Themes.InterfaceBackgroundTransparency
+	}
+}
+
+func TestRemoteLogsBoxFollowsInterfaceTransparency(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	state.options.TerminalTransparency = true
+	state.options.DynamicWindowTransparency = true
+	state.windowComposited.Store(true)
+	state.chooseAppearanceMode(appearanceCustom)
+	setInterfaceTransparencyForTest(state, 60)
+	state.syncInterfaceTransparency()
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		t.Fatal("session not found")
+	}
+	session.remoteLogs = &remoteLogView{follow: true, height: 360, pathSplit: ui.SplitterState{Pos: 280}}
+	state.setActiveSection(sectionTerminal)
+	size := gfx.Size{Width: 1400, Height: 1000}
+	var canvas gfx.Canvas
+	for range 3 {
+		canvas.Reset()
+		state.Paint(&canvas, size)
+	}
+	var boxRect gfx.Rect
+	for _, h := range canvas.Hits() {
+		if h.ID == hitRemoteLogOutput {
+			boxRect = h.Bounds
+		}
+	}
+	if boxRect.Width <= 0 || boxRect.Height <= 0 {
+		t.Fatal("remote log output box not laid out")
+	}
+	inner := boxRect.Inset(gfx.All(10))
+	minAlpha := float32(2)
+	for x := inner.X; x <= inner.X+inner.Width; x += max(inner.Width/10, 1) {
+		for y := inner.Y; y <= inner.Y+inner.Height; y += max(inner.Height/6, 1) {
+			if a := rectStackAlphaAt(canvas.Rectangles(), x, y); a < minAlpha {
+				minAlpha = a
+			}
+		}
+	}
+	if minAlpha < 0.39 || minAlpha > 0.41 {
+		t.Fatalf("remote log box minimum ground alpha = %.3f, want 0.40 (no opaque black backing)", minAlpha)
+	}
+}
+
+func TestMonitorBlocksAndTranslucentBorderSingleFill(t *testing.T) {
+	options := testOptions(t)
+	options.TerminalTransparency = true
+	options.DynamicWindowTransparency = true
+	state := newTestState(t, options)
+	state.chooseAppearanceMode(appearanceCustom)
+	setInterfaceTransparencyForTest(state, 60)
+	state.windowComposited.Store(true)
+	state.syncInterfaceTransparency()
+	c := state.pal.surface
+	if got := state.monitorBlockGround(c); got.Alpha != 0 {
+		t.Fatalf("monitor block ground under transparency = %+v, want alpha 0 pass-through", got)
+	}
+	setInterfaceTransparencyForTest(state, 0)
+	state.syncInterfaceTransparency()
+	if got := state.monitorBlockGround(c); got != c {
+		t.Fatalf("opaque mode changed monitor block color: %+v", got)
+	}
+
+	var canvas gfx.Canvas
+	border := gfx.Color{Red: 0.2, Green: 0.3, Blue: 0.4, Alpha: 0.4}
+	fill := gfx.Color{Red: 0.1, Green: 0.1, Blue: 0.1, Alpha: 0.4}
+	paintRoundedBorder(&canvas, gfx.Rect{Width: 100, Height: 60}, 8, 1, border, fill)
+	for _, r := range canvas.Rectangles() {
+		if r.Color == border {
+			t.Fatalf("translucent RoundedBorder helper still painted a border backing rectangle: %+v", r)
+		}
+	}
+}
+
+func TestRemoteToolsWindowSingleBodyGround(t *testing.T) {
+	state, source, _, _ := openTestSFTP(t)
+	state.options.TerminalTransparency = true
+	state.options.DynamicWindowTransparency = true
+	state.windowComposited.Store(true)
+	state.chooseAppearanceMode(appearanceCustom)
+	setInterfaceTransparencyForTest(state, 60)
+	state.syncInterfaceTransparency()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := &remoteToolsWindow{owner: state, group: state.options.Group, connection: source.conn, mode: remoteModeProcesses, ctx: ctx, cancel: cancel}
+	w.session.ID = source.ID
+	w.bind(state, source)
+	w.ui.language, w.ui.messages = state.language, state.messages
+	w.ui.appearance, w.ui.pal, w.ui.theme = state.appearance, state.pal, state.theme
+	w.ui.modal, w.ui.activeSessionID, w.ui.remoteWindow = modalRemoteTools, source.ID, w
+	w.ui.remote = remoteToolsView{session: source.ID, title: source.Title, mode: remoteModeProcesses, tab: remoteProcesses, sort: state.remote.sort, serial: 1, columnWidths: &state.remoteColumnWidths, shellCustomLast: state.remote.shellCustomLast}
+	size := gfx.Size{Width: 1240, Height: 800}
+	var canvas gfx.Canvas
+	for range 2 {
+		canvas.Reset()
+		w.paint(&canvas, size)
+	}
+	// Use sorted rects helper for stacking alpha at bare ground points.
+	for _, y := range []float32{14, 400, 785} {
+		minAlpha := float32(2)
+		for x := float32(40); x < size.Width-40; x += 40 {
+			alpha := float32(0)
+			for _, r := range sortedLayerRects(canvas.Rectangles()) {
+				b := r.Bounds
+				if r.Color.Alpha > 0 && x >= b.X && x <= b.X+b.Width && y >= b.Y && y <= b.Y+b.Height {
+					alpha = r.Color.Alpha + alpha*(1-r.Color.Alpha)
+				}
+			}
+			if alpha < minAlpha {
+				minAlpha = alpha
+			}
+		}
+		if minAlpha < 0.39 || minAlpha > 0.41 {
+			t.Fatalf("remote tools window y=%v minimum ground alpha = %.3f, want 0.40", y, minAlpha)
+		}
+	}
 }

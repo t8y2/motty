@@ -63,7 +63,7 @@ func (w *remoteToolsWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 	defer canvas.SetReduceMotion(w.owner.beginInterfacePaint(canvas))
 	w.syncWindow()
 	w.ui.viewport = gfx.Size{Width: size.Width, Height: size.Height}
-	w.windowPage().Paint(canvas, size)
+	w.windowPage().Draw(canvas, gfx.Rect{Width: size.Width, Height: size.Height}, w.declareWindow)
 }
 
 // declareWindow is the window's page: its 1:1 prototype titlebar, primary tab
@@ -77,6 +77,8 @@ func (w *remoteToolsWindow) declareWindow() {
 	ui.Column().Fill().Children(func() {
 		// The titlebar paints rp.shell itself; body ground starts below it.
 		w.declarePrototypeTitlebar()
+		// One body ground below the titlebar; full-width bars and table surfaces
+		// pass it through rather than painting another layer over it.
 		ui.Column().Grow(1).FillWidth().Background(pal.workspace).Children(func() {
 			tab := w.declarePrototypePrimaryToolbar()
 			w.declarePrototypeSecondaryBar(tab)

@@ -1202,6 +1202,6 @@ func (state *State) paintSettingsLocate(canvas *gfx.Canvas, page *settingsPage) 
 			return
 		}
 	}
-	canvas.RoundedBorder(gfx.Rect{X: x1, Y: y1, Width: x2 - x1, Height: y2 - y1},
+	paintRoundedBorder(canvas, gfx.Rect{X: x1, Y: y1, Width: x2 - x1, Height: y2 - y1},
 		radius.control, 2, withAlpha(state.pal.focus, 0.95), gfx.Color{})
 }
