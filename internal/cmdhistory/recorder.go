@@ -306,6 +306,29 @@ func (r *Recorder) SubmissionDraft(screen Screen) (string, bool) {
 	return r.submissionLine(screen)
 }
 
+// HasVisibleDraft reports whether the current screen still contains input
+// after the prompt boundary captured for this edit. Unlike history collection,
+// this also checks lines that have wrapped beyond the reconstruction limit.
+func (r *Recorder) HasVisibleDraft(screen Screen) bool {
+	if !r.armed || r.promptX == 0 || screen.Alt() || screen.Scrolled() {
+		return false
+	}
+	_, y := screen.Cursor()
+	first := y
+	for first > 0 && screen.Wrapped(first-1) {
+		first--
+	}
+	row := first + r.promptRows
+	if row > y {
+		return false
+	}
+	if row == y {
+		line := strings.TrimSpace(screen.Span(y, r.promptX, -1, false))
+		return line != "" && line != r.rightShown
+	}
+	return true
+}
+
 // LineAllowingSuggestion is Line, except that a shell's own inline suggestion
 // after the cursor does not hide the line. The completion list sits above or
 // below the line and does not collide with inline shell predictions.
