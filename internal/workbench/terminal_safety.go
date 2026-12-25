@@ -21,9 +21,12 @@ var (
 	hitSafetyEdit   = tree.ID(safetyHits, "cancel")
 	hitSafetySend   = tree.ID(safetyHits, "send")
 	hitSafetyPhrase = tree.ID(safetyHits, "phrase")
+	hitSafetyBatchScroll = tree.ID(safetyHits, "batch-scroll")
 )
 
 type commandSafetyPending struct {
+	broadcastPaste *terminalPasteQueue
+	targetNames string
 	pasteLine bool
 	afterSend func()
 	sessionID uint32
@@ -37,6 +40,7 @@ type commandSafetyPending struct {
 }
 
 type commandSafetyUI struct {
+	batchPreview components.CodeEditor
 	pending         commandSafetyPending
 	armed           bool
 	phrase          string
@@ -46,6 +50,7 @@ type commandSafetyUI struct {
 }
 
 func (state *State) clearCommandSafety() {
+	state.commandSafety.batchPreview = components.CodeEditor{}
 	if p := state.commandSafety.pending; p.pasteLine { state.cancelPasteQueue(p.owner) }
 	state.commandSafety.pending = commandSafetyPending{}
 	state.commandSafety.armed = false
@@ -308,6 +313,15 @@ func (state *State) confirmCommandSafety(id gfx.ID) {
 	state.clearCommandSafety()
 	state.closeModal()
 	state.modalGeneration++
+	if q := pending.broadcastPaste; q != nil {
+		if !state.broadcastPasteReady(q) || pending.owner.pasteQueue.active {
+			state.status = state.messages.CommandSafety.Canceled
+			return
+		}
+		pending.owner.pasteQueue = *q
+		state.sendPasteLine(session, state.now())
+		return
+	}
 	state.commandSafetyToken++
 	pending.owner.approvalToken = state.commandSafetyToken
 	pending.owner.approvalBytes = append([]byte(nil), pending.input.bytes...)
@@ -366,7 +380,7 @@ func (state *State) declareCommandSafetyDialog() {
 	body := m.RuleDetail(p.rule)
 	if p.detail != "" { body = p.detail }
 	command := p.command
-	if len(command) > 2400 {
+	if len(command) > 2400 && p.broadcastPaste == nil {
 		command = command[:2400]
 		for len(command) > 0 && !utf8.ValidString(command) {
 			command = command[:len(command)-1]
@@ -376,7 +390,7 @@ func (state *State) declareCommandSafetyDialog() {
 	// A UTF-8 slice may include only part of a grapheme. Render as text, not as
 	// control sequences in the terminal. Carriage-returns and lines are visible.
 	command = strings.ReplaceAll(command, "\r", "␍")
-	if newline := strings.IndexByte(command, '\n'); newline >= 0 {
+	if newline := strings.IndexByte(command, '\n'); newline >= 0 && p.broadcastPaste == nil {
 		command = command[:newline] + " ⏎ …"
 	}
 	dialog := ui.Dialog(ui.DialogSpec{Title: m.Title, Description: m.Description, Width: width,
@@ -385,11 +399,24 @@ func (state *State) declareCommandSafetyDialog() {
 	dialog.Body(func() {
 		ui.Column().FillWidth().Gap(8).Children(func() {
 			ui.Text(body).FontSize(metrics.FontSizeM).Color(state.pal.danger).Weight(gfx.WeightMedium).FillWidth()
-			ui.Text(m.TargetLabel + "：" + sessionSafetyName(state, p.sessionID)).FontSize(metrics.FontSizeS).Color(state.pal.muted).Ellipsis().FillWidth()
+			name := sessionSafetyName(state, p.sessionID)
+			if p.targetNames != "" { name = p.targetNames }
+			if p.broadcastPaste == nil {
+				if state.broadcasting(p.sessionID) || ask.background {
+					name = fmt.Sprintf("%s (#%d)", name, p.sessionID)
+				}
+				ui.Text(m.TargetLabel + "：" + name).FontSize(metrics.FontSizeS).Color(state.pal.muted).Ellipsis().FillWidth()
+			}
 			ui.Text(m.OriginalLabel).FontSize(metrics.FontSizeS).Color(state.pal.muted).FillWidth()
-			ui.Slot().FillWidth().Height(56).Background(state.pal.surface).Border(1, state.pal.line).Radius(radius.control).Children(func() {
+			if p.broadcastPaste != nil {
+				preview := m.TargetLabel + ": " + name + "\n\n" + command
+				box := ui.Slot().FillWidth().Height(120)
+				box.DrawOver(func(d *ui.DrawContext) {
+					ask.batchPreview.Paint(d.Canvas, *d.Theme, box.Rect(), components.CodeEditorSnapshot{Value: preview, ReadOnly: true, Wrap: true, ScrollbarID: hitSafetyBatchScroll, FontSize:state.terminalFontSize, MonoFace:state.terminalFontFace})
+				})
+			} else { ui.Slot().FillWidth().Height(56).Background(state.pal.surface).Border(1, state.pal.line).Radius(radius.control).Children(func() {
 				ui.Paragraph(command, 2).FontSize(state.terminalFontSize).Color(state.pal.text).FillWidth().PadSides(10, 10, 6, 6)
-			})
+			}) }
 			ui.Text(m.Hint).FontSize(metrics.FontSizeS).Color(state.pal.muted).FillWidth()
 			if p.required != "" {
 				ui.Text(fmt.Sprintf(m.PhraseHintFmt, m.Confirm)).FontSize(metrics.FontSizeS).Color(state.pal.text).FillWidth()

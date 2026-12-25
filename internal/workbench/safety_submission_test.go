@@ -45,18 +45,102 @@ func TestSafetyKittyEncodedEnter(t *testing.T) {
 	if shell.typed() != string(wire) { t.Fatalf("wire = %q",shell.typed()) }
 }
 
-func TestSafetyBroadcastPasteConfirmsEveryPane(t *testing.T) {
+func TestSafetyBroadcastPasteConfirmsBatchOnce(t *testing.T) {
 	state, left, right := twoLivePanes(t)
 	s, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok { t.Fatal("missing active pane") }
 	state.setTabBroadcast(state.deck.ActiveWorkspace(),true)
 	state.startPasteQueue(s, []string{"rm sample.txt","echo next"}, pasteOptions{submitLast:true,gap:time.Millisecond})
-	if state.modal != modalCommandSafety || left.typed()+right.typed() != "" { t.Fatal("first pane not held") }
+	if state.modal != modalCommandSafety || left.typed()+right.typed() != "" { t.Fatal("batch not held before first write") }
 	state.confirmCommandSafety(hitSafetySend)
-	if state.modal != modalCommandSafety || left.typed()+right.typed() != "rm sample.txt\r" { t.Fatal("second pane not held independently") }
-	state.confirmCommandSafety(hitSafetySend)
+	if state.modal != modalNone || left.typed() != "rm sample.txt\r" || right.typed() != "rm sample.txt\r" { t.Fatal("approval did not send once to both panes") }
 	state.advancePasteQueue(s,state.now()+time.Second)
 	if want := "rm sample.txt\recho next\r"; left.typed()!=want || right.typed()!=want { t.Fatalf("wire = %q / %q",left.typed(),right.typed()) }
+}
+
+func TestSafetyBroadcastPasteCancellationSendsNothing(t *testing.T) {
+	state, left, right := twoLivePanes(t)
+	s, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.setTabBroadcast(state.deck.ActiveWorkspace(), true)
+	state.startPasteQueue(s, []string{"echo first", "rm sample.txt"}, pasteOptions{submitLast:true})
+	if state.modal != modalCommandSafety { t.Fatal("no batch review") }
+	state.confirmCommandSafety(hitSafetyEdit)
+	state.advancePasteQueue(s, state.now()+time.Second)
+	if left.typed()+right.typed() != "" || s.term.pasteQueue.active { t.Fatal("canceled batch sent input") }
+}
+
+func TestSafetyBroadcastManualReturnResumesPeers(t *testing.T) {
+	state, left, right := twoLivePanes(t)
+	s, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok { t.Fatal("missing active pane") }
+	state.setTabBroadcast(state.deck.ActiveWorkspace(), true)
+	for i := range state.sessions {
+		g := &state.sessions[i].term.inputGuard
+		g.active, g.known, g.prefix = true, true, "rm sample.txt"
+	}
+	state.terminalEnter(s, gfx.KeyEvent{Key: gfx.KeyEnter})
+	if state.modal != modalCommandSafety || left.typed()+right.typed() != "" { t.Fatal("source was not held") }
+	state.confirmCommandSafety(hitSafetySend)
+	if state.modal != modalNone || left.typed() != "\r" || right.typed() != "\r" { t.Fatalf("wire = %q / %q", left.typed(), right.typed()) }
+}
+
+func TestSafetyBroadcastPasteStaleTargetSendsNothing(t *testing.T) {
+	state, left, right := twoLivePanes(t)
+	s, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.setTabBroadcast(state.deck.ActiveWorkspace(), true)
+	state.startPasteQueue(s, []string{"echo first", "echo next"}, pasteOptions{submitLast: true})
+	q := state.commandSafety.pending.broadcastPaste
+	if q == nil || len(q.broadcast) != 2 { t.Fatal("missing target snapshot") }
+	q.broadcast[1].owner.folderToken += "-reconnected"
+	state.confirmCommandSafety(hitSafetySend)
+	if left.typed()+right.typed() != "" || s.term.pasteQueue.active { t.Fatal("stale batch sent input") }
+}
+
+func TestSafetyBroadcastPasteDoesNotAddNewRecipient(t *testing.T) {
+	state, left, right := twoLivePanes(t)
+	s, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.setTabBroadcast(state.deck.ActiveWorkspace(), true)
+	var peer *Session
+	state.forEachBroadcastPeer(s.ID, func(p *Session) { peer = p })
+	if peer == nil { t.Fatal("no peer") }
+	state.toggleBroadcastPause(peer.ID)
+	state.startPasteQueue(s, []string{"echo first", "echo next"}, pasteOptions{submitLast: true})
+	q := state.commandSafety.pending.broadcastPaste
+	if q == nil || len(q.broadcast) != 1 { t.Fatal("paused pane included in review") }
+	state.toggleBroadcastPause(peer.ID)
+	state.confirmCommandSafety(hitSafetySend)
+	state.advancePasteQueue(s, state.now()+time.Second)
+	if left.typed() != "" && right.typed() != "" || left.typed()+right.typed() != "echo first\recho next\r" { t.Fatalf("broadcast changed: %q / %q",left.typed(),right.typed()) }
+}
+
+func TestSafetyBroadcastPasteCompactDialog(t *testing.T) {
+	state, _, _ := twoLivePanes(t)
+	s, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.setTabBroadcast(state.deck.ActiveWorkspace(), true)
+	lines := make([]string, 80)
+	for i := range lines { lines[i] = "echo review line" }
+	state.startPasteQueue(s, lines, pasteOptions{submitLast:true})
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width:640, Height:480})
+	for _, id := range []gfx.ID{hitSafetyEdit, hitSafetySend, hitSafetyBatchScroll} {
+		hit, ok := hitByID(&canvas, id)
+		if !ok || hit.Bounds.Width <= 0 || hit.Bounds.Height <= 0 { t.Fatalf("missing control %v",id) }
+	}
+}
+
+func TestSafetyBroadcastPasteStopsOnFailure(t *testing.T) {
+	state, left, right := twoLivePanes(t)
+	s, _ := state.sessionByIDPointer(state.activeSessionID)
+	state.setTabBroadcast(state.deck.ActiveWorkspace(), true)
+	state.startPasteQueue(s, []string{"echo first", "echo next"}, pasteOptions{submitLast:true,gap:time.Millisecond})
+	if state.modal != modalCommandSafety { t.Fatal("no batch review") }
+	state.confirmCommandSafety(hitSafetySend)
+	right.refuse = true
+	state.advancePasteQueue(s,state.now()+time.Second)
+	if s.term.pasteQueue.active { t.Fatal("failed batch still active") }
+	before := left.typed()+right.typed()
+	state.advancePasteQueue(s,state.now()+2*time.Second)
+	if left.typed()+right.typed() != before { t.Fatal("failed batch resumed") }
 }
 
 func TestSafetyLineSnippetDoesNotReportDisconnected(t *testing.T) {
