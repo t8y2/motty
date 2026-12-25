@@ -319,8 +319,8 @@ agent 通过 stdio 启动它，它只使用你对 agent 开放的主机，没有
 
 窗口版 HTTP MCP 还提供 `serial_close` 和 `serial_reopen` 控制桌面上已打开的串口
 控制台：`serial_close` 关闭端口并把设备释放给其他程序，标签页和已保留的屏幕内容
-保持不变；`serial_reopen` 按该标签页打开时的参数在原标签页里重新打开端口。传入
-`list_sessions` 给出的会话 `session_id`。正在执行的命令或文件传输须先结束。
+保持不变；`serial_reopen` 按该标签页当前的串口参数（包含已保存的主机修改）在原标签页里
+重新打开端口。传入 `list_sessions` 给出的会话 `session_id`。正在执行的命令或文件传输须先结束。
 `serial_reopen` 返回 `ready`、`connecting` 或设备错误，对已打开的串口不做改动。
 两个工具都遵循 HTTP MCP 访问级别。
 

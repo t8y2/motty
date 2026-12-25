@@ -98,13 +98,19 @@ func TestDesktopSerialCloseAndReopen(t *testing.T) {
 		t.Fatalf("list_sessions after close = %+v", res)
 	}
 
-	// A device another program holds is reported by serial_reopen itself.
+	// A device another program holds is reported by serial_reopen itself, and
+	// the user's reconnect policy must not keep retrying for it in the
+	// background after the tool has reported that the port stayed closed.
+	state.connectionReconnect = reconnectThree
 	streams.err = errors.New("device busy")
 	if res := call(mcpSerialReopen); !res.IsError || !strings.Contains(res.Text, "device busy") {
 		t.Fatalf("serial_reopen with busy device = %+v", res)
 	}
 	if len(streams.shells) != 1 || session.term.shell != nil {
 		t.Fatal("a failed reopen handed out a shell")
+	}
+	if session.reconnectPending || session.reconnectAttempt != 0 {
+		t.Fatalf("failed serial_reopen armed a background retry: pending=%v attempt=%d", session.reconnectPending, session.reconnectAttempt)
 	}
 
 	// Once released, reopening in the same tab works and dials the saved
@@ -206,5 +212,49 @@ func TestDesktopSerialToolsGuards(t *testing.T) {
 	got := serialStructured(t, hub.dispatch(t.Context(), mcpSerialReopen, []byte(fmt.Sprintf(`{"session_id":%q}`, handle))))
 	if got["status"] != "ready" || len(streams.requests()) != dials {
 		t.Fatalf("serial_reopen on open console = %v, dials %d -> %d", got, dials, len(streams.requests()))
+	}
+}
+
+func TestDesktopSerialCloseStopsPendingReconnect(t *testing.T) {
+	hub, state, session, streams := serialMCPFixture(t)
+	handle := hubHandle(1, sessionHandle(session.ID))
+	args := []byte(fmt.Sprintf(`{"session_id":%q}`, handle))
+	call := func(name string) gate.Result {
+		t.Helper()
+		return hub.dispatch(t.Context(), name, args)
+	}
+	if got := serialStructured(t, call(mcpSerialClose)); got["status"] != "closed" {
+		t.Fatalf("serial_close result = %v", got)
+	}
+	// A device that dropped under the reconnect policy leaves a retry waiting.
+	// serial_close has to stop it even though no port is open at that moment.
+	state.connectionReconnect = reconnectThree
+	if !state.queueReconnect(session) || !session.reconnectPending {
+		t.Fatal("fixture could not queue a reconnect")
+	}
+	if got := serialStructured(t, call(mcpSerialClose)); got["status"] != "closed" {
+		t.Fatalf("serial_close over a pending retry = %v", got)
+	}
+	if session.reconnectPending || session.reconnectAttempt != 0 {
+		t.Fatalf("serial_close left a retry armed: pending=%v attempt=%d", session.reconnectPending, session.reconnectAttempt)
+	}
+	if len(streams.requests()) != 1 || !session.disconnected {
+		t.Fatalf("serial_close over a pending retry dialled again: dials=%d disconnected=%v", len(streams.requests()), session.disconnected)
+	}
+}
+
+func TestDesktopSerialActionNamesDialledTarget(t *testing.T) {
+	_, _, session, _ := serialMCPFixture(t)
+	// A saved host edit updates the tab's host settings, but the open
+	// connection still holds the device it was actually dialled with.
+	session.host.Address = "/dev/ttyUSB9"
+	session.host.Line = serial.Settings{Baud: 9600, DataBits: 7, Parity: serial.ParityEven, StopBits: 2}
+	closeSummary := serialActionSummary(mcpSerialClose, session.host, session.conn)
+	if !strings.Contains(closeSummary, "/dev/ttyUSB0 (115200 8N1)") || strings.Contains(closeSummary, "/dev/ttyUSB9") {
+		t.Fatalf("close summary names settings other than the open device: %q", closeSummary)
+	}
+	reopenSummary := serialActionSummary(mcpSerialReopen, session.host, session.conn)
+	if !strings.Contains(reopenSummary, "/dev/ttyUSB9 (9600 7E2)") {
+		t.Fatalf("reopen summary does not name the settings the new dial will use: %q", reopenSummary)
 	}
 }

@@ -444,8 +444,9 @@ by `terminal_open` once `list_sessions` shows it is ready.
 In windowed HTTP MCP, `serial_close` closes the port held by a desktop serial
 console session and releases the device for another program, while the tab and
 its retained screen stay open; `serial_reopen` opens the port again in that tab
-with the settings it was opened with. Pass the console's `session_id` from
-`list_sessions`. A command or file transfer using the console must finish first.
+with the tab's current serial settings (saved host edits included). Pass the
+console's `session_id` from `list_sessions`. A command or file transfer using
+the console must finish first.
 `serial_reopen` reports `ready`, `connecting`, or the device error, and leaves an
 already open console unchanged. Both follow the HTTP MCP access level.
 

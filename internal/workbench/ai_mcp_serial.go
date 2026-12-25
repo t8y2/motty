@@ -42,7 +42,7 @@ func desktopSerialTools() []tools.Spec {
 		},
 		{
 			Name: mcpSerialReopen, Kind: tools.Exec, Schema: json.RawMessage(schema),
-			Description: "Open the port again for a closed desktop serial console session in its original tab, using the settings that tab was opened with. Pass session_id from list_sessions. Returns status ready once the port is open, connecting if it is still opening, or an error when the device is missing or cannot be opened. An already open session is left unchanged. Follows the HTTP MCP access level.",
+			Description: "Open the port again for a closed desktop serial console session in its original tab, using that tab's current serial settings (saved host edits included). Pass session_id from list_sessions. Returns status ready once the port is open, connecting if it is still opening, or an error when the device is missing or cannot be opened. An already open session is left unchanged. Follows the HTTP MCP access level.",
 		},
 	}
 }
@@ -82,31 +82,72 @@ func serialPortOpen(session *Session) bool {
 		session.phase == sshconn.PhaseConnected && session.term.shell != nil && !session.term.ended
 }
 
-// serialCloseRefusal explains why the port cannot be released right now, or
-// returns nil. A running command or transfer owns the port until it finishes;
-// closing under it would leave the caller of that work with a half-done
-// operation and no result.
-func serialCloseRefusal(state *State, session *Session) error {
+// serialClosePlan says how serial_close can make the port stay closed. An open
+// port is disconnected; a closed port with a reconnect waiting in the
+// background only needs that retry stopped. A running command or transfer owns
+// the port until it finishes; closing under it would leave the caller of that
+// work with a half-done operation and no result.
+func serialClosePlan(state *State, session *Session) (cancelRetry bool, err error) {
 	if !state.canDisconnect(session) {
-		return errors.New("the serial port is not open")
+		if session.term != nil && session.reconnectPending {
+			return true, nil
+		}
+		return false, errors.New("the serial port is not open")
 	}
 	t := session.term
 	if t.exec != nil {
-		return errors.New("a command is running in this serial terminal; wait for it to finish before closing the port")
+		return false, errors.New("a command is running in this serial terminal; wait for it to finish before closing the port")
 	}
 	if session.transferBusy() {
-		return errors.New("a file transfer is using this serial terminal; finish or cancel it before closing the port")
+		return false, errors.New("a file transfer is using this serial terminal; finish or cancel it before closing the port")
 	}
-	return nil
+	return false, nil
 }
 
-// serialReopenResult reads the outcome of a reopen attempt from the session.
-func serialReopenResult(session *Session) (desktopSessionStatus, error) {
+// serialHostName names the target the tab's host settings would dial now.
+func serialHostName(host Host) string {
+	name := host.Address
+	if settings := lineText(host.Line); settings != "" {
+		name += " (" + settings + ")"
+	}
+	return name
+}
+
+// serialTargetName names the serial target a connection actually dialled.
+func serialTargetName(host Host, conn Connection) string {
+	if stream, ok := conn.(*streamConn); ok {
+		if device, line, ok := stream.serialTarget(); ok {
+			name := device
+			if settings := lineText(line); settings != "" {
+				name += " (" + settings + ")"
+			}
+			return name
+		}
+	}
+	return serialHostName(host)
+}
+
+// serialActionSummary names what the approved action touches. Closing shows
+// the device the open connection dialled, which a saved host edit does not
+// change; reopening shows the tab's current settings, which the new dial uses.
+func serialActionSummary(name string, host Host, conn Connection) string {
+	if name == mcpSerialReopen {
+		return "Reopen serial port " + serialHostName(host) + " in its original tab using its current settings"
+	}
+	return "Close serial port " + serialTargetName(host, conn) + " and release the device; the tab stays open"
+}
+
+// serialReopenResult reads the outcome of an MCP reopen attempt from the
+// session. A failed attempt stops any automatic retry the user's reconnect
+// policy queued: the caller was told the port stayed closed, so the app must
+// not take the device again in the background once another program releases it.
+func serialReopenResult(state *State, session *Session) (desktopSessionStatus, error) {
 	if serialPortOpen(session) {
 		return desktopSessionStatus{Status: "ready"}, nil
 	}
 	switch session.phase {
 	case sshconn.PhaseFailed, sshconn.PhaseClosed:
+		state.cancelReconnect(session)
 		detail := session.err
 		if detail == nil {
 			detail = errors.New("the connection ended")
@@ -136,7 +177,7 @@ func waitDesktopSerialReopen(ctx context.Context, state *State, id uint32) (desk
 					state.apply(session, got)
 				}
 			}
-			return serialReopenResult(session)
+			return serialReopenResult(state, session)
 		})
 		if err != nil {
 			return desktopSessionStatus{}, err
@@ -179,12 +220,13 @@ func (hub *AIHub) runDesktopSerialTool(ctx context.Context, name string, raw []b
 	// different transport, tab, or saved serial settings means the target
 	// changed while the user was reading the question; the call then stops.
 	type serialPlan struct {
-		id    uint32
-		title string
-		host  Host
-		conn  Connection
-		term  *terminal
-		reply desktopSessionStatus
+		id          uint32
+		title       string
+		host        Host
+		conn        Connection
+		term        *terminal
+		cancelRetry bool
+		reply       desktopSessionStatus
 	}
 	plan, err := aiCall(state, ctx, func() (serialPlan, error) {
 		session, err := state.desktopSerialTarget(local)
@@ -193,9 +235,11 @@ func (hub *AIHub) runDesktopSerialTool(ctx context.Context, name string, raw []b
 		}
 		p := serialPlan{id: session.ID, title: session.Title, host: session.host, conn: session.conn, term: session.term}
 		if name == mcpSerialClose {
-			if err := serialCloseRefusal(state, session); err != nil {
+			cancelRetry, err := serialClosePlan(state, session)
+			if err != nil {
 				return serialPlan{}, err
 			}
+			p.cancelRetry = cancelRetry
 			return p, nil
 		}
 		switch {
@@ -217,13 +261,9 @@ func (hub *AIHub) runDesktopSerialTool(ctx context.Context, name string, raw []b
 		return plan.reply.result(handle)
 	}
 
-	port := plan.host.Address
-	if settings := lineText(plan.host.Line); settings != "" {
-		port += " (" + settings + ")"
-	}
-	summary := "Close serial port " + port + " and release the device; the tab stays open"
-	if name == mcpSerialReopen {
-		summary = "Reopen serial port " + port + " in its original tab"
+	summary := serialActionSummary(name, plan.host, plan.conn)
+	if plan.cancelRetry {
+		summary = "Stop reconnecting serial port " + serialTargetName(plan.host, plan.conn) + "; leave the device released"
 	}
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: name, Kind: tools.Exec, Session: handle, SessionLabel: plan.title,
@@ -241,8 +281,20 @@ func (hub *AIHub) runDesktopSerialTool(ctx context.Context, name string, raw []b
 			return desktopSessionStatus{}, errors.New("the serial session changed during this request; list sessions and try again")
 		}
 		if name == mcpSerialClose {
-			if err := serialCloseRefusal(state, session); err != nil {
+			if plan.cancelRetry {
+				// The port is already closed; stop the queued reconnect so it
+				// cannot take the device back while it is released.
+				state.cancelReconnect(session)
+				state.invalidateWindow()
+				if session.reconnectPending || serialPortOpen(session) {
+					return desktopSessionStatus{}, errors.New("the serial reconnect was not stopped")
+				}
+				return desktopSessionStatus{Status: "closed"}, nil
+			}
+			if cancelRetry, err := serialClosePlan(state, session); err != nil {
 				return desktopSessionStatus{}, err
+			} else if cancelRetry {
+				return desktopSessionStatus{}, errors.New("the serial session changed during this request; list sessions and try again")
 			}
 			// The same path the tab menu uses: close the transport and hand the
 			// device back, while the terminal keeps the screen it showed.

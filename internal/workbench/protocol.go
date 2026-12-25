@@ -863,6 +863,11 @@ type streamConn struct {
 	method string
 	notify func()
 	cancel context.CancelFunc
+	// The serial target this connection was dialled with. Saved host edits
+	// update the tab's settings, but the open device is still the one named
+	// here until the tab is dialled again.
+	serialDevice string
+	serialLine   serial.Settings
 
 	mu     sync.Mutex
 	status sshconn.Status
@@ -875,6 +880,7 @@ func (state *State) newStreamConn(host Host, notify func()) *streamConn {
 	conn := &streamConn{notify: notify, cancel: cancel, method: "telnet"}
 	if host.Protocol == protocolSerial {
 		conn.method = "serial"
+		conn.serialDevice, conn.serialLine = host.Address, host.Line
 	}
 	conn.status = sshconn.Status{Version: 1, Phase: sshconn.PhaseConnecting}
 	request := streamRequest{Host: host, Timeout: state.connectionTimeout, Proxy: state.proxyForHost(host), Direct: state.options.DialDirect, Notify: notify}
@@ -884,6 +890,15 @@ func (state *State) newStreamConn(host Host, notify func()) *streamConn {
 	}
 	go conn.run(ctx, open, request)
 	return conn
+}
+
+// serialTarget reports the device and line settings this connection was
+// dialled with. It is false for a Telnet connection.
+func (conn *streamConn) serialTarget() (string, serial.Settings, bool) {
+	if conn == nil || conn.serialDevice == "" {
+		return "", serial.Settings{}, false
+	}
+	return conn.serialDevice, conn.serialLine, true
 }
 
 func (conn *streamConn) run(ctx context.Context, open func(context.Context, streamRequest) (Shell, error), request streamRequest) {
