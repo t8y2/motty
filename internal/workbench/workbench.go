@@ -3930,6 +3930,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	if state.modal == modalPasteReview {
 		return state.pasteReview.code.Pointer(event)
 	}
+	if state.modal == modalCommandSafety && state.commandSafety.pending.broadcastPaste != nil && event.Target == hitSafetyBatchScroll {
+		return state.commandSafety.batchPreview.Pointer(event)
+	}
 	if state.trackHostListBar(event) {
 		defer func() { outcome.Repaint = true }()
 	}
