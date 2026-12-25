@@ -4349,7 +4349,7 @@ func prepareSFTPRows(rows []sftpRow, entries []sftpclient.Entry) []sftpRow {
 	return rows
 }
 
-// sftpPermissionText includes the special POSIX bits above the nine rwx bits.
+// sftpPermissionBits includes the special POSIX bits above the nine rwx bits.
 func sftpPermissionBits(mode os.FileMode) uint32 {
 	bits := uint32(mode.Perm())
 	if mode&os.ModeSetuid != 0 {
@@ -4364,8 +4364,43 @@ func sftpPermissionBits(mode os.FileMode) uint32 {
 	return bits
 }
 
+// sftpPermissionText uses the same ten characters as ls -l. Go's FileMode
+// prints special bits as prefixes instead of sharing the execute positions.
 func sftpPermissionText(mode os.FileMode) string {
-	return fmt.Sprintf("%04o", sftpPermissionBits(mode))
+	text := []byte(mode.Perm().String())
+	switch mode.Type() {
+	case os.ModeDir:
+		text[0] = 'd'
+	case os.ModeSymlink:
+		text[0] = 'l'
+	case os.ModeNamedPipe:
+		text[0] = 'p'
+	case os.ModeSocket:
+		text[0] = 's'
+	case os.ModeDevice:
+		text[0] = 'b'
+	case os.ModeDevice | os.ModeCharDevice:
+		text[0] = 'c'
+	case os.ModeIrregular:
+		text[0] = '?'
+	}
+	special := func(pos int, on, off byte) {
+		if text[pos] == 'x' {
+			text[pos] = on
+		} else {
+			text[pos] = off
+		}
+	}
+	if mode&os.ModeSetuid != 0 {
+		special(3, 's', 'S')
+	}
+	if mode&os.ModeSetgid != 0 {
+		special(6, 's', 'S')
+	}
+	if mode&os.ModeSticky != 0 {
+		special(9, 't', 'T')
+	}
+	return string(text)
 }
 
 func (row *sftpRow) columnText(key sftpColumnKey) string {
