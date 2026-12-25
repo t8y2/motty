@@ -9,6 +9,7 @@ import (
 
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
+	"motty/internal/i18n"
 	"motty/internal/serial"
 	"motty/internal/sshconn"
 )
@@ -249,17 +250,17 @@ func TestDesktopSerialActionNamesDialledTarget(t *testing.T) {
 	// connection still holds the device it was actually dialled with.
 	session.host.Address = "/dev/ttyUSB9"
 	session.host.Line = serial.Settings{Baud: 9600, DataBits: 7, Parity: serial.ParityEven, StopBits: 2}
-	closeSummary := serialActionSummary(mcpSerialClose, session.host, session.conn, false)
+	closeSummary := serialActionSummary(i18n.English, mcpSerialClose, session.host, session.conn, false)
 	if !strings.Contains(closeSummary, "/dev/ttyUSB0 (115200 8N1)") || strings.Contains(closeSummary, "/dev/ttyUSB9") {
 		t.Fatalf("close summary names settings other than the open device: %q", closeSummary)
 	}
-	reopenSummary := serialActionSummary(mcpSerialReopen, session.host, session.conn, false)
+	reopenSummary := serialActionSummary(i18n.English, mcpSerialReopen, session.host, session.conn, false)
 	if !strings.Contains(reopenSummary, "/dev/ttyUSB9 (9600 7E2)") {
 		t.Fatalf("reopen summary does not name the settings the new dial will use: %q", reopenSummary)
 	}
 	// Stopping a queued retry names the settings that retry would dial, not
 	// the device of a previous failed attempt.
-	retrySummary := serialActionSummary(mcpSerialClose, session.host, session.conn, true)
+	retrySummary := serialActionSummary(i18n.English, mcpSerialClose, session.host, session.conn, true)
 	if !strings.Contains(retrySummary, "/dev/ttyUSB9 (9600 7E2)") || strings.Contains(retrySummary, "/dev/ttyUSB0") {
 		t.Fatalf("stop-reconnect summary names the stale dialled device: %q", retrySummary)
 	}

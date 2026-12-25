@@ -155,10 +155,7 @@ func (state *State) declareRemoteToolsTable(tab remoteTab, fallbackWidth float32
 						ui.Slot().Fill().Draw(view.columnResize.draw)
 					})
 					if actionsWidth > 0 {
-						actLabel := "Actions"
-						if state.isRemoteChinese() {
-							actLabel = "快捷操作"
-						}
+						actLabel := state.remoteText("Actions", "快捷操作", "Действия")
 						ui.Row().Width(actionsWidth).Height(headerHeight).Shrink(0).PadSides(0, 12, 0, 4).
 							Justify(ui.End).Items(ui.Center).Children(func() {
 							ui.Text(actLabel).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).Shrink(0)

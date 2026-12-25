@@ -308,7 +308,7 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 	case hitServerLogs:
 		return m.RemoteLogs.Title
 	case hitNotesPanel:
-		return state.noteText("Notes", "笔记")
+		return state.noteText("Notes", "笔记", "Заметки")
 	case hitMuxToggle:
 		return m.Mux.Title
 	case hitTerminalRecord:

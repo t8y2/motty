@@ -184,7 +184,7 @@ func (s *State) commitNoteInline(n *notesUI) bool {
 	}
 	name := strings.TrimSpace(v.inline.String())
 	if name == "" {
-		n.error = s.noteText("Name cannot be empty.", "名称不能为空。")
+		n.error = s.noteText("Name cannot be empty.", "名称不能为空。", "Введите название.")
 		return false
 	}
 	if v.inlineFolder {
@@ -463,7 +463,7 @@ func (s *State) noteCanExpandAll() bool {
 }
 func (s *State) noteExpandLabel() string {
 	if s.noteCanExpandAll() || len(s.notes.folders) == 0 {
-		return s.noteText("Expand all", "展开全部")
+		return s.noteText("Expand all", "展开全部", "Развернуть всё")
 	}
-	return s.noteText("Collapse all", "收起全部")
+	return s.noteText("Collapse all", "收起全部", "Свернуть всё")
 }

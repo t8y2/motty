@@ -62,7 +62,7 @@ func TestAIRouteScheduleExplainsManualConfirmation(t *testing.T) {
 	r := &s.ai.routes
 	r.session.Locked = true
 	s.routeIdle()
-	if r.pending == nil || r.pending.manualReason != s.noteText("Model locked", "当前模型已锁定") {
+	if r.pending == nil || r.pending.manualReason != s.noteText("Model locked", "当前模型已锁定", "Модель закреплена") {
 		t.Fatalf("lock: %+v", r.pending)
 	}
 	s.routeCancel()
@@ -73,7 +73,7 @@ func TestAIRouteScheduleExplainsManualConfirmation(t *testing.T) {
 	r.session = routeSession{Switches: []time.Time{time.Now()}}
 	r.Policy.Hourly = 1
 	s.routeIdle()
-	if r.pending == nil || r.pending.manualReason != s.noteText("Hourly limit reached", "本会话已达每小时自动切换上限") {
+	if r.pending == nil || r.pending.manualReason != s.noteText("Hourly limit reached", "本会话已达每小时自动切换上限", "Достигнут часовой лимит") {
 		t.Fatalf("limit: %+v", r.pending)
 	}
 }

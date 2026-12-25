@@ -139,23 +139,14 @@ type pruneOptionCard struct {
 
 func (state *State) pruneOptionCards() []pruneOptionCard {
 	m := state.messages.Tools
-	if state.isRemoteChinese() {
-		return []pruneOptionCard{
-			{remotetools.PruneDanglingImages, m.RemotePruneDangling, "仅清理未标记 (<none>:<none>) 且未被引用的悬空层，安全无损。", false, false},
-			{remotetools.PruneStoppedContainers, m.RemotePruneStoppedContainers, "将永久移除所有已停止容器及其可写层中的数据（未挂载到数据卷的改动将永久丢失，无法恢复）。", true, false},
-			{remotetools.PruneUnusedNetworks, m.RemotePruneUnusedNetworks, "移除无容器接入的自定义网络（保留内置网络）。", false, false},
-			{remotetools.PruneBuildCache, m.RemotePruneBuildCache, "清理 Docker BuildKit / 构建缓存，下次构建会重新拉层。", false, false},
-			{remotetools.PruneUnusedImages, m.RemotePruneUnusedImages, "高危：移除所有无容器引用的镜像（含带标签备用镜像）。", true, true},
-			{remotetools.PruneUnusedVolumes, m.RemotePruneUnusedVolumes, "高危：清理未挂载的数据卷，删除后数据不可恢复。", true, true},
-		}
-	}
+	t := state.remoteText
 	return []pruneOptionCard{
-		{remotetools.PruneDanglingImages, m.RemotePruneDangling, "Remove only untagged (<none>:<none>) layers with no references.", false, false},
-		{remotetools.PruneStoppedContainers, m.RemotePruneStoppedContainers, "Permanently removes all stopped containers and any data in their writable layers (unmounted changes cannot be recovered).", true, false},
-		{remotetools.PruneUnusedNetworks, m.RemotePruneUnusedNetworks, "Remove custom networks with no connected containers.", false, false},
-		{remotetools.PruneBuildCache, m.RemotePruneBuildCache, "Clear Docker build cache; future builds will rebuild layers.", false, false},
-		{remotetools.PruneUnusedImages, m.RemotePruneUnusedImages, "High risk: removes all unreferenced images including tagged ones.", true, true},
-		{remotetools.PruneUnusedVolumes, m.RemotePruneUnusedVolumes, "High risk: deletes unmounted volumes permanently.", true, true},
+		{remotetools.PruneDanglingImages, m.RemotePruneDangling, t("Remove only untagged (<none>:<none>) layers with no references.", "仅清理未标记 (<none>:<none>) 且未被引用的悬空层，安全无损。", "Удалятся только слои без тегов (<none>:<none>), на которые нет ссылок."), false, false},
+		{remotetools.PruneStoppedContainers, m.RemotePruneStoppedContainers, t("Permanently removes all stopped containers and any data in their writable layers (unmounted changes cannot be recovered).", "将永久移除所有已停止容器及其可写层中的数据（未挂载到数据卷的改动将永久丢失，无法恢复）。", "Все остановленные контейнеры и данные в их записываемых слоях удалятся безвозвратно. Восстановить изменения вне томов не получится."), true, false},
+		{remotetools.PruneUnusedNetworks, m.RemotePruneUnusedNetworks, t("Remove custom networks with no connected containers.", "移除无容器接入的自定义网络（保留内置网络）。", "Удалятся пользовательские сети без подключённых контейнеров. Встроенные сети останутся."), false, false},
+		{remotetools.PruneBuildCache, m.RemotePruneBuildCache, t("Clear Docker build cache; future builds will rebuild layers.", "清理 Docker BuildKit / 构建缓存，下次构建会重新拉层。", "Кэш сборки Docker будет очищен. При следующей сборке слои придётся создать заново."), false, false},
+		{remotetools.PruneUnusedImages, m.RemotePruneUnusedImages, t("High risk: removes all unreferenced images including tagged ones.", "高危：移除所有无容器引用的镜像（含带标签备用镜像）。", "Высокий риск: удалятся все образы, на которые не ссылаются контейнеры, включая образы с тегами."), true, true},
+		{remotetools.PruneUnusedVolumes, m.RemotePruneUnusedVolumes, t("High risk: deletes unmounted volumes permanently.", "高危：清理未挂载的数据卷，删除后数据不可恢复。", "Высокий риск: неподключённые тома удалятся безвозвратно вместе с данными."), true, true},
 	}
 }
 
@@ -211,8 +202,8 @@ func (state *State) declareRemoteDiskUsageDialog() {
 							}
 						}
 						sub := row.Reclaimable
-						if sub != "" && state.isRemoteChinese() {
-							sub = "可回收 " + sub
+						if sub != "" {
+							sub = state.remoteText("", "可回收 ", "Можно освободить: ") + sub
 						}
 						lbl, val := row.Type, row.Size
 						ui.Slot().Grow(1).Basis(0).FillHeight().Draw(func(dc *ui.DrawContext) {
@@ -223,10 +214,7 @@ func (state *State) declareRemoteDiskUsageDialog() {
 			}
 
 			// 2-column selectable prune category cards (1:1 prototype).
-			catHeading := "Select Prune Category"
-			if state.isRemoteChinese() {
-				catHeading = "选择清理类别"
-			}
+			catHeading := state.remoteText("Select Prune Category", "选择清理类别", "Что очистить")
 			ui.Text(catHeading).FontSize(12).Weight(gfx.WeightSemibold).Color(rp.text)
 			for rowIdx := 0; rowIdx < len(options); rowIdx += 2 {
 				ui.Row().FillWidth().Gap(8).Shrink(0).Children(func() {
@@ -245,22 +233,13 @@ func (state *State) declareRemoteDiskUsageDialog() {
 							ui.Column().Fill().Gap(4).Children(func() {
 								ui.Row().FillWidth().Items(ui.Center).Gap(6).Children(func() {
 									ui.Text(opt.label).FontSize(12).Weight(gfx.WeightSemibold).Color(rp.text).Ellipsis().Grow(1)
-									badgeText, badgeBg, badgeFg := "Safe", rp.greenSoft, rp.green
-									if state.isRemoteChinese() {
-										badgeText = "安全范围"
-									}
+									badgeText, badgeBg, badgeFg := state.remoteText("Safe", "安全范围", "Безопасно"), rp.greenSoft, rp.green
 									if opt.risky {
 										badgeBg, badgeFg = rp.redSoft, rp.red
-										badgeText = "High Risk"
-										if state.isRemoteChinese() {
-											badgeText = "高危清理"
-										}
+										badgeText = state.remoteText("High Risk", "高危清理", "Высокий риск")
 									} else if opt.confirm {
 										badgeBg, badgeFg = rp.amberSoft, rp.amber
-										badgeText = "Confirm"
-										if state.isRemoteChinese() {
-											badgeText = "需确认"
-										}
+										badgeText = state.remoteText("Confirm", "需确认", "Подтвердить")
 									}
 									ui.Row().Height(18).PadSides(0, 6, 0, 6).Radius(9).Background(badgeBg).Items(ui.Center).Shrink(0).Children(func() {
 										ui.Text(badgeText).FontSize(10.5).Weight(gfx.WeightMedium).Color(badgeFg).Shrink(0)
@@ -295,32 +274,23 @@ func (state *State) declareRemoteDiskUsageDialog() {
 				ui.Row().FillWidth().Items(ui.Center).Gap(8).Children(func() {
 					ui.Text(active.label).FontSize(12).Weight(gfx.WeightSemibold).Color(rp.text).Grow(1)
 					if active.risky {
-						warnTag := "Phrase Required"
-						if state.isRemoteChinese() {
-							warnTag = "高危操作 · 需输入确认短语"
-						}
+						warnTag := state.remoteText("Phrase Required", "高危操作 · 需输入确认短语", "Введите фразу для подтверждения")
 						ui.Row().Height(20).PadSides(0, 8, 0, 8).Radius(5).Background(rp.redSoft).Items(ui.Center).Shrink(0).Children(func() {
 							ui.Text(warnTag).FontSize(11).Weight(gfx.WeightMedium).Color(rp.red).Shrink(0)
 						})
 					} else if active.confirm {
-						confirmTag := "Deletes Writable Layer · Confirmation Required"
-						if state.isRemoteChinese() {
-							confirmTag = "清除可写层数据 · 需二次确认"
-						}
+						confirmTag := state.remoteText("Deletes Writable Layer · Confirmation Required", "清除可写层数据 · 需二次确认", "Данные слоя удалятся · Подтвердите удаление")
 						ui.Row().Height(20).PadSides(0, 8, 0, 8).Radius(5).Background(rp.amberSoft).Items(ui.Center).Shrink(0).Children(func() {
 							ui.Text(confirmTag).FontSize(11).Weight(gfx.WeightMedium).Color(rp.amber).Shrink(0)
 						})
 					} else {
-						safeTag := "Safe Scope"
-						if state.isRemoteChinese() {
-							safeTag = "安全清理范围"
-						}
+						safeTag := state.remoteText("Safe Scope", "安全清理范围", "Безопасная очистка")
 						ui.Row().Height(20).PadSides(0, 8, 0, 8).Radius(5).Background(rp.greenSoft).Items(ui.Center).Shrink(0).Children(func() {
 							ui.Text(safeTag).FontSize(11).Weight(gfx.WeightMedium).Color(rp.green).Shrink(0)
 						})
 					}
 				})
-				ui.Text(active.desc).FontSize(11.5).Color(rp.muted).FillWidth()
+				ui.Wrap(active.desc).FontSize(11.5).Color(rp.muted).FillWidth()
 				if active.risky {
 					ui.Row().FillWidth().Items(ui.Center).Gap(10).MarginTop(2).Children(func() {
 						ui.Text(fmt.Sprintf(m.RemotePrunePhraseFieldFmt, phrase)).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.red).Shrink(0)
@@ -540,10 +510,8 @@ func (state *State) declareRemoteComposeConfigDialog() {
 		ui.Column().Fill().PadSides(4, 6, 4, 6).Gap(8).Children(func() {
 			// Compact file path & actions header strip
 			if d.path != "" {
-				copyPathLbl, copyAllLbl := "Copy Path", "Copy YAML"
-				if state.isRemoteChinese() {
-					copyPathLbl, copyAllLbl = "复制路径", "复制全文"
-				}
+				copyPathLbl := state.remoteText("Copy Path", "复制路径", "Копировать путь")
+				copyAllLbl := state.remoteText("Copy YAML", "复制全文", "Копировать YAML")
 				ui.Row().Height(34).FillWidth().Shrink(0).PadSides(0, 8, 0, 10).Radius(8).Items(ui.Center).Gap(8).
 					Draw(func(dc *ui.DrawContext) {
 						dc.Canvas.RoundedBorder(dc.Rect, 8, 1, rp.border, rp.shell)
@@ -551,10 +519,7 @@ func (state *State) declareRemoteComposeConfigDialog() {
 					ui.Icon(lucideIcons[iconFile]).Size(13, 13).Color(rp.blue).Shrink(0)
 					ui.Text(d.path).FontSize(11.5).Color(rp.muted).Ellipsis().Grow(1)
 					if len(d.lines) > 0 {
-						lineLbl := fmt.Sprintf("%d lines", len(d.lines))
-						if state.isRemoteChinese() {
-							lineLbl = fmt.Sprintf("%d 行", len(d.lines))
-						}
+						lineLbl := fmt.Sprintf(state.remoteText("%d lines", "%d 行", "Строк: %d"), len(d.lines))
 						ui.Row().Height(20).PadSides(0, 7, 0, 7).Radius(5).Background(rp.card).Items(ui.Center).Shrink(0).Children(func() {
 							ui.Text(lineLbl).FontSize(10.5).Color(rp.faint).Shrink(0)
 						})
@@ -763,14 +728,9 @@ func (state *State) declareRemoteImageHistoryDialog() {
 						nonZero++
 					}
 				}
-				totalLbl := fmt.Sprintf("%d layers", len(d.layers))
-				dataLbl := fmt.Sprintf("%d with data", nonZero)
-				hintLbl := "Select a layer below to inspect or copy its full command"
-				if state.isRemoteChinese() {
-					totalLbl = fmt.Sprintf("共 %d 层", len(d.layers))
-					dataLbl = fmt.Sprintf("%d 个数据层", nonZero)
-					hintLbl = "点击任意层可在下方查看并一键复制完整构建指令"
-				}
+				totalLbl := fmt.Sprintf(state.remoteText("%d layers", "共 %d 层", "Слоёв: %d"), len(d.layers))
+				dataLbl := fmt.Sprintf(state.remoteText("%d with data", "%d 个数据层", "С данными: %d"), nonZero)
+				hintLbl := state.remoteText("Select a layer below to inspect or copy its full command", "点击任意层可在下方查看并一键复制完整构建指令", "Выберите слой, чтобы посмотреть или скопировать команду целиком")
 				ui.Row().Height(24).FillWidth().Shrink(0).Items(ui.Center).Gap(8).Children(func() {
 					ui.Row().Height(22).PadSides(0, 8, 0, 8).Radius(6).Background(rp.blueSoft).Items(ui.Center).Shrink(0).Children(func() {
 						ui.Text(totalLbl).FontSize(11).Weight(gfx.WeightMedium).Color(rp.blue).Shrink(0)
@@ -785,10 +745,10 @@ func (state *State) declareRemoteImageHistoryDialog() {
 			// Structured layer history table card
 			ui.Column().Grow(1).Shrink(1).FillWidth().Radius(8).Background(rp.recessed).Children(func() {
 				// Table header
-				colSize, colID, colAge, colCmd := "Size", "Layer ID", "Created", "Instruction"
-				if state.isRemoteChinese() {
-					colSize, colID, colAge, colCmd = "大小", "层 ID", "创建于", "构建指令"
-				}
+				colSize := state.remoteText("Size", "大小", "Размер")
+				colID := state.remoteText("Layer ID", "层 ID", "ID слоя")
+				colAge := state.remoteText("Created", "创建于", "Создан")
+				colCmd := state.remoteText("Instruction", "构建指令", "Инструкция")
 				ui.Row().Height(30).FillWidth().Shrink(0).Background(rp.shell).PadSides(0, 10, 0, 8).Items(ui.Center).Children(func() {
 					ui.Text("#").Width(32).FontSize(11).Weight(gfx.WeightMedium).Color(rp.faint).TextCenter().Shrink(0)
 					ui.Text(colSize).Width(78).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).TextEnd().PadSides(0, 8, 0, 0).Shrink(0)
@@ -914,12 +874,8 @@ func (state *State) declareRemoteImageHistoryDialog() {
 					sel = 0
 				}
 				layer := d.layers[sel]
-				copyLbl := "Copy Command"
-				layerHeader := fmt.Sprintf("Layer #%d · %s · %s", sel+1, layer.Size, layer.CreatedSince)
-				if state.isRemoteChinese() {
-					copyLbl = "复制指令"
-					layerHeader = fmt.Sprintf("第 %d 层 · %s · %s", sel+1, layer.Size, layer.CreatedSince)
-				}
+				copyLbl := state.remoteText("Copy Command", "复制指令", "Копировать команду")
+				layerHeader := fmt.Sprintf(state.remoteText("Layer #%d · %s · %s", "第 %d 层 · %s · %s", "Слой № %d · %s · %s"), sel+1, layer.Size, layer.CreatedSince)
 				ui.Column().Height(80).FillWidth().Shrink(0).PadSides(8, 10, 8, 12).Gap(5).Radius(8).
 					Draw(func(dc *ui.DrawContext) {
 						dc.Canvas.RoundedBorder(dc.Rect, 8, 1, rp.border, rp.shell)

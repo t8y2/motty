@@ -174,7 +174,7 @@ func (state *State) toggleTerminalOutputLog(session *Session) {
 		Title:            m.OutputLogFileTitle,
 		SuggestedName:    outputLogName(session.Title, time.Now()),
 		DefaultExtension: "txt",
-		Filters:          []app.FileFilter{{Name: "Text", Pattern: "*.txt"}},
+		Filters:          []app.FileFilter{{Name: state.noteText("Text", "文本", "Текст"), Pattern: "*.txt"}},
 	})
 	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
 		return

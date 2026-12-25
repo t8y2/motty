@@ -15,8 +15,11 @@ import (
 	"github.com/vivaui/viva/ui"
 )
 
-func (state *State) isRemoteChinese() bool {
-	return state.language == i18n.Chinese || state.language == i18n.TraditionalChinese
+func (state *State) remoteText(en, zh, ru string) string {
+	if state.language == i18n.TraditionalChinese {
+		return zh
+	}
+	return state.noteText(en, zh, ru)
 }
 
 // remoteVisualColors holds the semantic accent & surface tokens used to render
@@ -745,10 +748,7 @@ func (state *State) paintRemoteSingleCell(
 						cursorX += pw + 8
 					}
 				} else {
-					hostLbl := "Host"
-					if state.isRemoteChinese() {
-						hostLbl = "宿主机"
-					}
+					hostLbl := state.remoteText("Host", "宿主机", "Хост")
 					pw := paintRemotePill(canvas, cursorX, cell.Y+(cell.Height-20)/2, 20, hostLbl,
 						gfx.TextStyle{Size: 11, Weight: gfx.WeightMedium, Color: rp.muted},
 						rp.card, gfx.Color{}, gfx.Color{}, false, 72)
@@ -896,10 +896,7 @@ func (state *State) remoteStatusLabel(rawState, fallback string) string {
 	case "running":
 		return m.RemoteFilterRunning
 	case "paused":
-		if state.isRemoteChinese() {
-			return "已暂停"
-		}
-		return "Paused"
+		return state.remoteText("Paused", "已暂停", "Приостановлен")
 	case "exited", "dead", "created":
 		return m.RemoteFilterStopped
 	}
@@ -1168,10 +1165,7 @@ func (w *remoteToolsWindow) declareContainerTabStrip(rp remoteVisualColors, dang
 					ui.Text(strconv.Itoa(count)).FontSize(11).Color(rp.faint).Shrink(0)
 				}
 				if candidate == remoteImages && dangling > 0 {
-					warnTxt := fmt.Sprintf("%d dangling", dangling)
-					if w.ui.isRemoteChinese() {
-						warnTxt = fmt.Sprintf("%d 悬空", dangling)
-					}
+					warnTxt := fmt.Sprintf(w.ui.remoteText("%d dangling", "%d 悬空", "Без тегов: %d"), dangling)
 					ui.Row().Height(18).PadSides(0, 6, 0, 6).Radius(9).Background(rp.amberSoft).Items(ui.Center).Shrink(0).Children(func() {
 						ui.Text(warnTxt).FontSize(10.5).Weight(gfx.WeightMedium).Color(rp.amber).Shrink(0)
 					})
@@ -1281,19 +1275,17 @@ func (w *remoteToolsWindow) declarePrototypeSudo(rp remoteVisualColors) {
 
 func (state *State) remoteSearchPlaceholder(tab remoteTab) string {
 	m := state.messages.Tools
-	if state.isRemoteChinese() {
-		switch tab {
-		case remoteContainers:
-			return "搜索容器名、镜像、端口、Compose 项目"
-		case remoteCompose:
-			return "搜索 Compose 项目名、服务名、配置文件路径"
-		case remoteImages:
-			return "搜索镜像仓库、标签、ID"
-		case remoteVolumes, remoteNetworks:
-			return "搜索名称、ID、网段或驱动"
-		case remoteProcesses:
-			return "搜索 PID、用户、命令行或所属容器"
-		}
+	switch tab {
+	case remoteContainers:
+		return state.remoteText(m.RemoteSearchPlaceholder, "搜索容器名、镜像、端口、Compose 项目", "Контейнер, образ, порт, проект Compose")
+	case remoteCompose:
+		return state.remoteText(m.RemoteSearchPlaceholder, "搜索 Compose 项目名、服务名、配置文件路径", "Проект Compose, сервис, путь к файлу")
+	case remoteImages:
+		return state.remoteText(m.RemoteSearchPlaceholder, "搜索镜像仓库、标签、ID", "Репозиторий, тег или ID образа")
+	case remoteVolumes, remoteNetworks:
+		return state.remoteText(m.RemoteSearchPlaceholder, "搜索名称、ID、网段或驱动", "Имя, ID, подсеть или драйвер")
+	case remoteProcesses:
+		return state.remoteText(m.RemoteSearchPlaceholder, "搜索 PID、用户、命令行或所属容器", "PID, пользователь, команда, контейнер")
 	}
 	return m.RemoteSearchPlaceholder
 }
@@ -1717,18 +1709,10 @@ func (w *remoteToolsWindow) declarePrototypeFooterBar(tab remoteTab) {
 		status = ""
 	}
 	if status == "" && !view.failed && !view.loading && len(view.rows) > 0 {
-		if w.ui.isRemoteChinese() {
-			if tab == remoteProcesses {
-				status = "点击行可直接查看进程详情；勾选复选框可批量终止（StartIdentity 防 PID 复用保护）"
-			} else {
-				status = "双击行可查看详情；勾选左侧复选框触发批量操作，悬停操作图标可查看提示"
-			}
+		if tab == remoteProcesses {
+			status = w.ui.remoteText("Click a row to inspect details · Check rows to signal in batch (StartIdentity guarded)", "点击行可直接查看进程详情；勾选复选框可批量终止（StartIdentity 防 PID 复用保护）", "Нажмите на строку для просмотра. Отметьте процессы для отправки сигнала с проверкой StartIdentity.")
 		} else {
-			if tab == remoteProcesses {
-				status = "Click a row to inspect details · Check rows to signal in batch (StartIdentity guarded)"
-			} else {
-				status = "Double-click a row for details · Check rows for batch actions"
-			}
+			status = w.ui.remoteText("Double-click a row for details · Check rows for batch actions", "双击行可查看详情；勾选左侧复选框触发批量操作，悬停操作图标可查看提示", "Дважды нажмите на строку для просмотра. Отметьте строки для групповых действий.")
 		}
 	}
 	statusColor := rp.muted

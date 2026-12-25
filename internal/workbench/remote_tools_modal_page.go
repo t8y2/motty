@@ -432,11 +432,7 @@ func (state *State) objectTableSchema(tab remoteTab, width float32) ([]component
 		// always twelve characters.
 		portsCol := m.RemoteColID
 		if state.remoteWindow != nil {
-			if state.isRemoteChinese() {
-				portsCol = "端口 / ID"
-			} else {
-				portsCol = "Ports / ID"
-			}
+			portsCol = state.remoteText("Ports / ID", "端口 / ID", "Порты / ID")
 		}
 		view.columns = [remoteMaxColumns]string{
 			m.RemoteColName, m.RemoteColImage, m.RemoteColCPU, m.RemoteColContainerMemory,

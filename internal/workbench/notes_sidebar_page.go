@@ -48,7 +48,7 @@ func (s *State) declareNoteSidebar() {
 	column.Children(func() {
 		s.declareNoteSidebarColumn(n, b, b.Width)
 	})
-	s.declareDockPlacement(sidePanelNotes, s.noteText("Resize notes panel", "调整笔记侧栏宽度"), placement)
+	s.declareDockPlacement(sidePanelNotes, s.noteText("Resize notes panel", "调整笔记侧栏宽度", "Изменить ширину панели заметок"), placement)
 	s.declareNoteOverlays(n)
 	if focus := n.view.focus; !focus.IsZero() {
 		// A one-shot request: the terminal beside the panel asks for the keyboard
@@ -88,7 +88,7 @@ func (s *State) declareNoteSidebarColumn(n *notesUI, b gfx.Rect, maxWidth float3
 					s.declareNoteSidebarTree(n, b.Width-2, top)
 				})
 				p.side.StepFraction = .05
-				ui.Splitter(&p.side).SplitterThickness(1).Mins(minTop, minBottom).Label(s.noteText("Resize note browser sections", "调整笔记上下区域"))
+				ui.Splitter(&p.side).SplitterThickness(1).Mins(minTop, minBottom).Label(s.noteText("Resize note browser sections", "调整笔记上下区域", "Изменить высоту разделов панели заметок"))
 				ui.Column().Grow(1).FillWidth().Children(func() {
 					s.declareNoteSidebarEditor(n, b.Width-2)
 				})
@@ -121,12 +121,12 @@ func (s *State) declareNoteSidebarEditor(n *notesUI, width float32) {
 	ui.Column().FillWidth().FillHeight().MarginSides(6, 6, 6, 6).Children(func() {
 		ui.Row().Height(28).Items(ui.Center).Children(func() {
 			p.title.Bind(&n.title)
-			ui.TextField(&p.title, s.noteText("Title", "标题"), s.noteText("Untitled", "无标题"), ui.WithID(hitNoteTitle)).
+			ui.TextField(&p.title, s.noteText("Title", "标题", "Заголовок"), s.noteText("Untitled", "无标题", "Без названия"), ui.WithID(hitNoteTitle)).
 				Height(28).FontSize(16).Grow(1)
 			if hasImages {
-				s.declareNoteToolbarButton(hitNoteLoadImages, s.noteText("Load images", "加载图片"), icons.Image, false)
+				s.declareNoteToolbarButton(hitNoteLoadImages, s.noteText("Load images", "加载图片", "Загрузить изображения"), icons.Image, false)
 			}
-			s.declareNoteToolbarButton(hitNoteSideOpen, s.noteText("Open in window", "在窗口中打开"), icons.ExternalLink, false)
+			s.declareNoteToolbarButton(hitNoteSideOpen, s.noteText("Open in window", "在窗口中打开", "Открыть в окне"), icons.ExternalLink, false)
 			s.declareNoteModeSwitch(n)
 		})
 		ui.Divider().Height(1).MarginSides(4, 0, 0, 0).Background(s.pal.line)
@@ -174,14 +174,14 @@ func (s *State) declareNoteSidebarEditor(n *notesUI, width float32) {
 func (s *State) declareNoteSidebarTree(n *notesUI, width, height float32) {
 	p := &n.page
 	rows := n.view.treeScratch.rows
-	expandLabel := s.noteText("Collapse all", "收起全部")
+	expandLabel := s.noteText("Collapse all", "收起全部", "Свернуть всё")
 	expandIcon := icons.ListX
 	if s.noteSidebarCanExpandAll() || len(s.notes.folders) == 0 {
-		expandLabel = s.noteText("Expand all", "展开全部")
+		expandLabel = s.noteText("Expand all", "展开全部", "Развернуть всё")
 		expandIcon = icons.ListTree
 	}
 	disabled := len(s.notes.folders) == 0 || n.query.String() != ""
-	linked := s.noteText("Linked only", "只看关联")
+	linked := s.noteText("Linked only", "只看关联", "Только связанные")
 	ui.Column().FillWidth().Height(height).Children(func() {
 		ui.Row().Height(30).MarginSides(8, 8, 0, 8).Gap(6).Items(ui.Center).Children(func() {
 			// The expand control was a ghost button, not a quiet icon: its
@@ -191,9 +191,9 @@ func (s *State) declareNoteSidebarTree(n *notesUI, width, height float32) {
 			// New note is the row's compose action, beside the search, not a
 			// button of its own: the panel is narrow, and the small icon
 			// leaves the list the height the full-width button took.
-			s.noteIconButton(hitNoteSideAdd, icons.SquarePen, s.noteText("New note", "新建笔记"), 28, false)
+			s.noteIconButton(hitNoteSideAdd, icons.SquarePen, s.noteText("New note", "新建笔记", "Новая заметка"), 28, false)
 			p.query.Bind(&n.query)
-			field := ui.TextField(&p.query, s.noteText("Search title, body and tags", "搜索标题、正文和标签"), s.noteText("Search title, body and tags", "搜索标题、正文和标签"), ui.WithID(hitNoteSearch)).
+			field := ui.TextField(&p.query, s.noteText("Search title, body and tags", "搜索标题、正文和标签", "Поиск по названию, тексту и меткам"), s.noteText("Search title, body and tags", "搜索标题、正文和标签", "Поиск по названию, тексту и меткам"), ui.WithID(hitNoteSearch)).
 				Height(30).Grow(1)
 			if field.Changed() {
 				s.noteSearchChanged(n)
@@ -203,28 +203,28 @@ func (s *State) declareNoteSidebarTree(n *notesUI, width, height float32) {
 				ui.Text(linked).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(s.pal.text)
 			})
 			if !s.sidePanelDetached(sidePanelNotes) {
-				s.noteIconButton(hitNoteSideClose, icons.X, s.noteText("Close notes sidebar", "关闭笔记侧栏"), 24, true)
+				s.noteIconButton(hitNoteSideClose, icons.X, s.noteText("Close notes sidebar", "关闭笔记侧栏", "Закрыть панель заметок"), 24, true)
 			}
 		})
 		ui.Divider().Height(1).MarginSides(7, 8, 0, 8).Background(s.pal.line)
 		area := ui.Column().Grow(1).FillWidth().MarginSides(6, 6, 6, 6).
-			HitWith(hitNoteListScroll, s.noteText("Scroll notes", "滚动笔记"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
+			HitWith(hitNoteListScroll, s.noteText("Scroll notes", "滚动笔记", "Прокрутить заметки"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 		area.Children(func() {
 			// An empty list says why, where its first row would be: nothing
 			// matches the search, the host has no notes linked to it while
 			// Linked only hides the rest, or there are no notes at all.
 			if len(rows) == 0 {
-				message := s.noteText("No notes yet.", "暂无笔记。")
+				message := s.noteText("No notes yet.", "暂无笔记。", "Заметок пока нет.")
 				switch {
 				case n.query.String() != "":
-					message = s.noteText("No matching notes.", "没有匹配的笔记。")
+					message = s.noteText("No matching notes.", "没有匹配的笔记。", "Заметки не найдены.")
 				case !n.sideAll && len(s.notes.list) > 0:
-					message = s.noteText("No notes are linked to this host.", "此主机还没有关联的笔记。")
+					message = s.noteText("No notes are linked to this host.", "此主机还没有关联的笔记。", "С этим хостом не связано ни одной заметки.")
 				}
 				ui.Text(message).FontSize(12).Color(s.pal.muted).MarginSides(8, 0, 0, 8)
 			}
 			ui.Tree(&p.tree, len(rows), p.label, p.content).Grow(1).FillWidth().Scrollbars().
-				Label(s.noteText("Scroll notes", "滚动笔记"))
+				Label(s.noteText("Scroll notes", "滚动笔记", "Прокрутить заметки"))
 			s.noteTreeChanges(n, true)
 		})
 	})

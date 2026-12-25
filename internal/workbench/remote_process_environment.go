@@ -140,10 +140,7 @@ func (state *State) declareRemoteProcessDetailsBody(width float32, process remot
 					ui.Text(process.ContainerName).FontSize(11).Weight(gfx.WeightMedium).Color(rp.blue).Shrink(0)
 				})
 			} else if state.remote.hasContainerEngine {
-				hostLbl := "Host"
-				if state.isRemoteChinese() {
-					hostLbl = "宿主机"
-				}
+				hostLbl := state.remoteText("Host", "宿主机", "Хост")
 				ui.Row().Height(22).PadSides(0, 8, 0, 8).Radius(6).Items(ui.Center).Shrink(0).
 					Draw(func(d *ui.DrawContext) { d.Canvas.RoundedBorder(d.Rect, 6, 1, rp.border, rp.recessed) }).Children(func() {
 					ui.Text(hostLbl).FontSize(11).Color(rp.muted).Shrink(0)
@@ -233,10 +230,7 @@ func (state *State) declareRemoteProcessDetailsBody(width float32, process remot
 			})
 			ui.Spacer()
 			if activeTab != hitRemoteProcessDetailsEnv && details.commandValue != "" {
-				copyLbl := "Copy Command"
-				if state.isRemoteChinese() {
-					copyLbl = "复制命令"
-				}
+				copyLbl := state.remoteText("Copy Command", "复制命令", "Копировать команду")
 				if ui.Button(copyLbl).Icon(lucideIcons[iconCopy]).Outline().Small().Shrink(0).Clicked() {
 					cmd := details.commandValue
 					ui.After(func() { state.copyRemoteProcessValue(cmd) })
