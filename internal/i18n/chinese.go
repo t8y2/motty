@@ -2747,6 +2747,7 @@ var chineseTools = ToolsMessages{
 	SnippetBGRunFmt:           "后台运行“%s” · %s",
 	SnippetBGDoneFmt:          "“%s”已在%s执行完成。",
 	SnippetBGFailedFmt:        "“%s”后台运行失败：%v",
+	SnippetShowBarHint:        "悬停在按钮上时显示命令内容",
 	SnippetLines:              "多行命令逐行发送",
 	SnippetShortcut:           "快捷键",
 	SnippetShortcutNone:       "设置快捷键",

@@ -185,6 +185,7 @@ type ToolsMessages struct {
 	SnippetBGRunFmt           string
 	SnippetBGDoneFmt          string
 	SnippetBGFailedFmt        string
+	SnippetShowBarHint        string
 	SnippetLines              string
 	SnippetShortcut           string
 	SnippetShortcutNone       string
