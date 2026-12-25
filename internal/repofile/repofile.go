@@ -4,9 +4,9 @@
 // through their REST API; CNB's has no call that makes a commit, so it is reached
 // through git's own HTTP protocol (package gitsmart). Every upload is a commit,
 // so the repository's history keeps the earlier versions of the backup. Gitea
-// and GitLab also keep the replaced copy beside it as a dated file, so the app
-// can list and restore it; CNB leaves it to git history because every fetch
-// downloads the whole HEAD tree.
+// and GitLab list and restore those commits directly; CNB exposes no history
+// here, and every fetch would download the whole HEAD tree, so it lists only
+// the current backup.
 package repofile
 
 import (
@@ -390,7 +390,12 @@ func (client *Client) getPath(ctx context.Context, filePath string) (data []byte
 	if err != nil {
 		return nil, "", err
 	}
-	response, err := client.do(ctx, http.MethodGet, client.fileRoute(filePath)+"?ref="+url.QueryEscape(branch), nil)
+	return client.getPathAt(ctx, filePath, branch)
+}
+
+// getPathAt downloads one file at a branch or commit.
+func (client *Client) getPathAt(ctx context.Context, filePath, ref string) (data []byte, tag string, err error) {
+	response, err := client.do(ctx, http.MethodGet, client.fileRoute(filePath)+"?ref="+url.QueryEscape(ref), nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -422,7 +427,7 @@ func (client *Client) getPath(ctx context.Context, filePath string) (data []byte
 	if f.Content == "" && f.Size > 0 {
 		// Gitea leaves the content out of files above its blob limit; the raw
 		// route has the whole file.
-		if f.Content, err = client.raw(ctx, branch, filePath); err != nil {
+		if f.Content, err = client.raw(ctx, ref, filePath); err != nil {
 			return nil, "", err
 		}
 	}

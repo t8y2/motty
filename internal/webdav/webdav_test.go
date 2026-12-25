@@ -129,6 +129,14 @@ func (state *fakeServer) handler() http.Handler {
 			}
 			w.Header().Set("ETag", `"v`+strconv.Itoa(state.version)+`"`)
 			w.Write(body)
+		case http.MethodDelete:
+			if _, ok := state.files[r.URL.Path]; !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			delete(state.files, r.URL.Path)
+			state.version++
+			w.WriteHeader(http.StatusNoContent)
 		}
 	})
 }
@@ -707,5 +715,48 @@ func TestVersionDownloadUsesMetadataETagWhenRedirectHasNone(t *testing.T) {
 	data, err := c.GetVersion(context.Background(), id)
 	if err != nil || string(data) != "old backup" {
 		t.Fatalf("GetVersion = %q, %v", data, err)
+	}
+}
+
+// Keeping a bounded history removes only the older copies, never the backup.
+func TestPruneVersionsKeepsNewestCopies(t *testing.T) {
+	server, state := newFakeServer(t)
+	c := client(t, server, nil)
+	ctx := context.Background()
+	if _, err := c.Put(ctx, []byte("main"), ""); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	for index := range 3 {
+		if err := c.PutVersion(ctx, base.Add(time.Duration(index)*time.Hour), []byte{byte('a' + index)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if versions, err := c.Versions(ctx); err != nil || len(versions) != 3 {
+		t.Fatalf("Versions = %+v, %v", versions, err)
+	}
+	if err := c.PruneVersions(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	versions, err := c.Versions(ctx)
+	if err != nil || len(versions) != 2 {
+		t.Fatalf("after prune = %+v, %v", versions, err)
+	}
+	if data, _, err := c.Get(ctx); err != nil || string(data) != "main" {
+		t.Fatalf("the main backup after prune = %q, %v", data, err)
+	}
+	for _, version := range versions {
+		if _, err := c.GetVersion(ctx, version.ID); err != nil {
+			t.Fatalf("kept version %q: %v", version.ID, err)
+		}
+	}
+	if err := c.PruneVersions(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if versions, err := c.Versions(ctx); err != nil || len(versions) != 1 {
+		t.Fatalf("keep one = %+v, %v", versions, err)
+	}
+	if _, ok := state.files["/dav/motty/backup.mottybak"]; !ok {
+		t.Fatal("prune removed the main backup")
 	}
 }

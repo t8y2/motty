@@ -343,6 +343,13 @@ func (state *State) applyBackup(document backup.Document) (hosts int, err error)
 // records, passwords and host keys of a closed category are left as they are.
 // A zero scope restores everything, which is what a backup file does.
 func (state *State) applyBackupScope(document backup.Document, scope syncScope) (hosts int, err error) {
+	return state.applyBackupScopeRestamp(document, scope, false)
+}
+
+// applyBackupScopeRestamp is applyBackupScope with the option to make the whole
+// restored snapshot newer than every version already seen, so a later sync
+// sends that snapshot instead of being overwritten by a newer server version.
+func (state *State) applyBackupScopeRestamp(document backup.Document, scope syncScope, restamp bool) (hosts int, err error) {
 	if state.appAccessBlocked() {
 		return 0, errAppLocked
 	}
@@ -394,7 +401,7 @@ func (state *State) applyBackupScope(document backup.Document, scope syncScope) 
 	for _, entry := range applied {
 		live[configstore.Key{Kind: entry.Kind, ID: entry.ID}] = true
 	}
-	change := configstore.Change{Writer: configWriter(), Put: applied}
+	change := configstore.Change{Writer: configWriter(), Restamp: restamp, Put: applied}
 	for _, entry := range current {
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		if !scope.allowsRecord(key.Kind) {
@@ -443,12 +450,28 @@ func (state *State) applyBackupScope(document backup.Document, scope syncScope) 
 	if opened != nil {
 		var changes []vault.Change
 		storedKeysChanged := false
+		present := map[string]bool{}
 		for _, secret := range document.Secrets {
 			if secret.Deleted || excludedFromBackup(secret.Name) || !scope.allowsSecret(secret.Name) {
 				continue
 			}
-			changes = append(changes, vault.Change{Name: secret.Name, Value: secret.Value})
+			present[secret.Name] = true
+			changes = append(changes, vault.Change{Name: secret.Name, Value: secret.Value, Restamp: restamp})
 			storedKeysChanged = storedKeysChanged || sshconn.IsStoredKey(secret.Name)
+		}
+		if restamp {
+			// A snapshot restore replaces the selected categories, not only the
+			// names that happen to be in the snapshot.
+			if exported, err := opened.Export(); err != nil {
+				return len(state.hosts), &partialRestoreError{fmt.Sprintf(m.BackupSecretsFailedFmt, state.vaultErrorText(err))}
+			} else {
+				for _, secret := range exported {
+					if secret.Deleted || excludedFromBackup(secret.Name) || !scope.allowsSecret(secret.Name) || present[secret.Name] {
+						continue
+					}
+					changes = append(changes, vault.Change{Name: secret.Name, Delete: true, Restamp: true})
+				}
+			}
 		}
 		if err := opened.Apply(changes); err != nil {
 			return len(state.hosts), &partialRestoreError{fmt.Sprintf(m.BackupSecretsFailedFmt, state.vaultErrorText(err))}
@@ -464,6 +487,27 @@ func (state *State) applyBackupScope(document backup.Document, scope syncScope) 
 		}
 	}
 	return len(state.hosts), incomplete
+}
+
+// observeRemoteStamps moves this computer's clock past the current server
+// backup's versions, so a restored old snapshot stamped afterwards outranks
+// them on every computer.
+func (state *State) observeRemoteStamps(document backup.Document) {
+	if state.config == nil {
+		return
+	}
+	stamps := make([]configstore.Stamp, 0, len(document.Records)+len(document.Secrets))
+	for _, record := range document.Records {
+		if record.Kind != kindDeviceSetting {
+			stamps = append(stamps, record.Stamp)
+		}
+	}
+	for _, secret := range document.Secrets {
+		stamps = append(stamps, configstore.Stamp(secret.Stamp))
+	}
+	if len(stamps) > 0 {
+		_ = state.config.Observe(stamps...)
+	}
 }
 
 // mergeKnownHosts adds the backup's trusted keys that this computer lacks;
@@ -993,12 +1037,18 @@ func (state *State) runSyncRestore(store cloudsync.Store, password string, epoch
 		defer cancel()
 		var data []byte
 		tag := ""
+		var latest backup.Document
 		var err error
 		if versionID != "" {
 			versioned, ok := store.(cloudsync.VersionedStore)
 			if !ok {
 				err = errors.New(m.SyncErrVersionsUnavailable)
 			} else {
+				// Read the current server version too, only to move this
+				// computer's clock past it before the old snapshot is stamped.
+				if latestData, _, latestErr := store.Get(ctx); latestErr == nil {
+					latest, _ = backup.Open(latestData, password)
+				}
 				data, err = versioned.GetVersion(ctx, versionID)
 			}
 		} else {
@@ -1008,7 +1058,7 @@ func (state *State) runSyncRestore(store cloudsync.Store, password string, epoch
 		if err == nil {
 			remote, err = backup.Open(data, password)
 		}
-		state.aiPost(func(state *State) { state.finishSyncRestore(epoch, remote, tag, err) })
+		state.aiPost(func(state *State) { state.finishSyncRestore(epoch, remote, tag, err, versionID != "", latest) })
 	}()
 	return ""
 }
@@ -1021,7 +1071,7 @@ func (state *State) runSyncRestore(store cloudsync.Store, password string, epoch
 // stamps, and the next sync, after any later change or at the next start, sends
 // the ones that differ from the server's. That is the same data; what it can do
 // is not surprise the user with an upload a few seconds after asking to restore.
-func (state *State) finishSyncRestore(epoch uint32, remote backup.Document, tag string, err error) {
+func (state *State) finishSyncRestore(epoch uint32, remote backup.Document, tag string, err error, restamp bool, latest backup.Document) {
 	if state.syncEpoch != epoch {
 		// The service was changed or cleared while the download ran; the new one
 		// owns the working flag and nothing of this belongs to it.
@@ -1052,8 +1102,11 @@ func (state *State) finishSyncRestore(epoch uint32, remote backup.Document, tag 
 	}
 
 	state.stopSyncTimer()
+	if restamp {
+		state.observeRemoteStamps(latest)
+	}
 	state.sync.holdBack = true
-	_, err = state.applyBackupScope(remote, state.syncScope)
+	_, err = state.applyBackupScopeRestamp(remote, state.syncScope, restamp)
 	// What the restore itself asks of the sync engine (a saved password changed
 	// by the vault is posted from the vault) is queued ahead of this.
 	if !state.aiPost(func(state *State) { state.sync.holdBack = false }) {

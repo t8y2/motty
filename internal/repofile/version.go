@@ -1,17 +1,13 @@
 package repofile
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"path"
-	"strings"
 	"time"
 
 	"motty/internal/cloudsync"
@@ -19,69 +15,27 @@ import (
 
 var _ cloudsync.VersionedStore = (*Client)(nil)
 
-// versionCommitMessage is the message of the commit that adds or removes a
-// version copy in a repository.
-const versionCommitMessage = "Motty backup version"
+// PutVersion keeps nothing: every upload to a repository is already a commit,
+// and the repository's history holds the earlier backups without adding a
+// second blob to the current tree. CNB does not expose that history here, so
+// it lists no versions either.
+func (client *Client) PutVersion(context.Context, time.Time, []byte) error { return nil }
 
-type treeEntry struct {
-	Name string `json:"name"`
-	Path string `json:"path"`
-	Type string `json:"type"`
-	Size int64  `json:"size"`
+// commitHistory is one commit that touched the backup file. Gitea and GitLab
+// spell its identity and date differently.
+type commitHistory struct {
+	SHA           string `json:"sha"`
+	ID            string `json:"id"`
+	CommittedDate string `json:"committed_date"`
+	Commit        struct {
+		Committer struct {
+			Date string `json:"date"`
+		} `json:"committer"`
+	} `json:"commit"`
 }
 
-// PutVersion stores data as a version copy of the backup beside it.
-func (client *Client) PutVersion(ctx context.Context, when time.Time, data []byte) error {
-	if client.smart != nil {
-		// CNB reads every blob of the HEAD tree on each fetch; a copy beside
-		// the backup would make every later sync download it too. Its git
-		// history still holds the earlier backups, but this app does not list
-		// them as separate copies.
-		return nil
-	}
-	target := cloudsync.VersionPath(client.config.Path, when, data)
-	existing, _, err := client.getPath(ctx, target)
-	switch {
-	case err == nil:
-		if bytes.Equal(existing, data) {
-			return nil
-		}
-		return cloudsync.ErrChanged
-	case !errors.Is(err, cloudsync.ErrNotFound):
-		return err
-	}
-	branch, err := client.branch(ctx)
-	if err != nil {
-		return err
-	}
-	content := base64.StdEncoding.EncodeToString(data)
-	if len(content) > maxRawBytes {
-		return cloudsync.ErrTooLarge
-	}
-	body := map[string]any{"branch": branch, "content": content, "commit_message": versionCommitMessage}
-	if client.config.Provider == GitLab {
-		body["encoding"] = "base64"
-	}
-	response, err := client.do(ctx, http.MethodPost, client.fileRoute(target), body)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode == http.StatusOK || response.StatusCode == http.StatusCreated {
-		return nil
-	}
-	err = client.refused(response)
-	if errors.Is(err, cloudsync.ErrChanged) {
-		// Another computer created the same version between the read and the
-		// write. It is the content that matters, not which of us wrote it.
-		if existing, _, readErr := client.getPath(ctx, target); readErr == nil && bytes.Equal(existing, data) {
-			return nil
-		}
-	}
-	return err
-}
-
-// Versions lists the version copies kept beside the backup.
+// Versions lists the commits that held an older backup. The newest commit is
+// the current backup, which the restore picker names separately.
 func (client *Client) Versions(ctx context.Context) ([]cloudsync.Version, error) {
 	if client.smart != nil {
 		return nil, nil
@@ -90,44 +44,48 @@ func (client *Client) Versions(ctx context.Context) ([]cloudsync.Version, error)
 	if err != nil {
 		return nil, err
 	}
-	folder := path.Dir(client.config.Path)
-	if folder == "." {
-		folder = ""
-	}
-	var entries []treeEntry
-	if client.config.Provider == GitLab {
-		entries, err = client.gitlabEntries(ctx, branch, folder)
-	} else {
-		entries, err = client.giteaEntries(ctx, branch, folder)
-	}
+	commits, err := client.history(ctx, branch)
 	if err != nil {
 		return nil, err
 	}
 	var versions []cloudsync.Version
-	for _, entry := range entries {
-		if entry.Type != "" && entry.Type != "file" && entry.Type != "blob" {
+	for index, commit := range commits {
+		if index == 0 {
 			continue
 		}
-		rel := entry.Path
-		if rel == "" {
-			rel = path.Join(folder, entry.Name)
+		id := commit.SHA
+		if client.config.Provider == GitLab {
+			id = commit.ID
 		}
-		when, ok := cloudsync.ParseVersionPath(client.config.Path, rel)
-		if !ok {
+		if id == "" {
 			continue
 		}
-		versions = append(versions, cloudsync.Version{ID: rel, When: when, Size: entry.Size})
+		when, _ := time.Parse(time.RFC3339Nano, commit.Commit.Committer.Date)
+		if client.config.Provider == GitLab {
+			when, _ = time.Parse(time.RFC3339Nano, commit.CommittedDate)
+		}
+		versions = append(versions, cloudsync.Version{ID: id, When: when})
 	}
 	cloudsync.SortVersions(versions)
 	return versions, nil
 }
 
-func (client *Client) giteaEntries(ctx context.Context, branch, folder string) ([]treeEntry, error) {
-	route := client.projectRoute() + "/contents"
-	if folder != "" {
-		route += "/" + encodePath(Gitea, folder)
+// history reads the commits that touched the backup file, newest first.
+func (client *Client) history(ctx context.Context, branch string) ([]commitHistory, error) {
+	query := url.Values{}
+	query.Set("path", client.config.Path)
+	query.Set("page", "1")
+	if client.config.Provider == GitLab {
+		query.Set("ref_name", branch)
+		query.Set("per_page", "50")
+	} else {
+		query.Set("sha", branch)
+		query.Set("limit", "50")
 	}
-	route += "?ref=" + url.QueryEscape(branch)
+	route := client.projectRoute() + "/repository/commits?" + query.Encode()
+	if client.config.Provider != GitLab {
+		route = client.projectRoute() + "/commits?" + query.Encode()
+	}
 	response, err := client.do(ctx, http.MethodGet, route, nil)
 	if err != nil {
 		return nil, err
@@ -144,65 +102,34 @@ func (client *Client) giteaEntries(ctx context.Context, branch, folder string) (
 	if err != nil {
 		return nil, err
 	}
-	var entries []treeEntry
-	if err := json.Unmarshal(data, &entries); err != nil {
-		return nil, fmt.Errorf("repofile: the answer could not be read: %w", err)
+	var commits []commitHistory
+	if err := json.Unmarshal(data, &commits); err != nil {
+		return nil, fmt.Errorf("repofile: the history could not be read: %w", err)
 	}
-	return entries, nil
+	return commits, nil
 }
 
-func (client *Client) gitlabEntries(ctx context.Context, branch, folder string) ([]treeEntry, error) {
-	var entries []treeEntry
-	page := "1"
-	for range 100 {
-		query := url.Values{}
-		if folder != "" {
-			query.Set("path", folder)
-		}
-		query.Set("ref", branch)
-		query.Set("per_page", "100")
-		query.Set("page", page)
-		route := client.projectRoute() + "/repository/tree?" + query.Encode()
-		response, err := client.do(ctx, http.MethodGet, route, nil)
-		if err != nil {
-			return nil, err
-		}
-		if response.StatusCode == http.StatusNotFound {
-			response.Body.Close()
-			return entries, nil
-		}
-		if response.StatusCode != http.StatusOK {
-			err := client.failure(response)
-			response.Body.Close()
-			return nil, err
-		}
-		data, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
-		next := strings.TrimSpace(response.Header.Get("X-Next-Page"))
-		response.Body.Close()
-		if err != nil {
-			return nil, err
-		}
-		var pageEntries []treeEntry
-		if err := json.Unmarshal(data, &pageEntries); err != nil {
-			return nil, fmt.Errorf("repofile: the answer could not be read: %w", err)
-		}
-		entries = append(entries, pageEntries...)
-		if next == "" || next == page {
-			break
-		}
-		page = next
-	}
-	return entries, nil
-}
-
-// GetVersion downloads one version copy.
+// GetVersion downloads the backup as it was at one of those commits.
 func (client *Client) GetVersion(ctx context.Context, id string) ([]byte, error) {
-	if _, ok := cloudsync.ParseVersionPath(client.config.Path, id); !ok {
+	if client.smart != nil || !validRevision(id) {
 		return nil, cloudsync.ErrNotFound
 	}
-	if client.smart != nil {
-		return nil, cloudsync.ErrNotFound
+	data, _, err := client.getPathAt(ctx, client.config.Path, id)
+	if errors.Is(err, cloudsync.ErrNotFound) {
+		return nil, err
 	}
-	data, _, err := client.getPath(ctx, id)
 	return data, err
+}
+
+// validRevision keeps a commit id to the hexadecimal form both APIs name.
+func validRevision(id string) bool {
+	if len(id) != 40 {
+		return false
+	}
+	for _, char := range id {
+		if (char < '0' || char > '9') && (char < 'a' || char > 'f') && (char < 'A' || char > 'F') {
+			return false
+		}
+	}
+	return true
 }

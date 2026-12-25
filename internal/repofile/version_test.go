@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path"
 	"strings"
 	"sync"
 	"testing"
@@ -17,14 +16,43 @@ import (
 	"motty/internal/cloudsync"
 )
 
-// fakeVersionRepo is the file API a version test needs: one branch, a folder of
-// files, listing and creation. It is separate from fakeGit so the round-trip
-// tests can keep their one-file fixture unchanged.
+// repoSnapshot is one commit that held the backup.
+type repoSnapshot struct {
+	id   string
+	data []byte
+	when time.Time
+}
+
+// fakeVersionRepo is the file API and the commit history of each provider: the
+// backup is one file, and every update adds a commit.
 type fakeVersionRepo struct {
-	mu       sync.Mutex
-	provider Provider
-	files    map[string][]byte
-	commits  int
+	mu        sync.Mutex
+	provider  Provider
+	files     map[string][]byte
+	snapshots []repoSnapshot
+}
+
+func (fake *fakeVersionRepo) add(path string, data []byte) string {
+	id := fmt.Sprintf("%040x", len(fake.snapshots)+1)
+	fake.files[path] = data
+	fake.snapshots = append(fake.snapshots, repoSnapshot{id: id, data: data, when: time.Date(2026, 12, 25, 14, 46, len(fake.snapshots), 0, time.UTC)})
+	return id
+}
+
+func (fake *fakeVersionRepo) atRef(path, ref string) ([]byte, string, bool) {
+	if len(fake.snapshots) == 0 {
+		return nil, "", false
+	}
+	if ref == "" || ref == "main" {
+		last := fake.snapshots[len(fake.snapshots)-1]
+		return last.data, last.id, true
+	}
+	for _, snapshot := range fake.snapshots {
+		if snapshot.id == ref {
+			return snapshot.data, snapshot.id, true
+		}
+	}
+	return nil, "", false
 }
 
 func newFakeVersionRepo(t *testing.T, provider Provider) (*httptest.Server, *fakeVersionRepo) {
@@ -47,35 +75,35 @@ func newFakeVersionRepo(t *testing.T, provider Provider) (*httptest.Server, *fak
 			json.NewEncoder(w).Encode(body)
 		}
 		escaped := r.URL.EscapedPath()
+		history := func() []map[string]any {
+			entries := make([]map[string]any, 0, len(fake.snapshots))
+			for index := len(fake.snapshots) - 1; index >= 0; index-- {
+				snapshot := fake.snapshots[index]
+				if provider == GitLab {
+					entries = append(entries, map[string]any{"id": snapshot.id, "committed_date": snapshot.when.Format(time.RFC3339)})
+				} else {
+					entries = append(entries, map[string]any{"sha": snapshot.id, "commit": map[string]any{"committer": map[string]any{"date": snapshot.when.Format(time.RFC3339)}}})
+				}
+			}
+			return entries
+		}
 		if provider == GitLab {
 			switch {
 			case escaped == project && r.Method == http.MethodGet:
 				write(200, map[string]any{"default_branch": "main"})
-			case strings.HasPrefix(escaped, project+"/repository/tree"):
-				page := r.URL.Query().Get("page")
-				if page != "" && page != "1" {
-					write(200, []any{})
-					return
-				}
-				folder := r.URL.Query().Get("path")
-				var entries []map[string]any
-				for name, data := range fake.files {
-					if path.Dir(name) == folder || folder == "" && !strings.Contains(name, "/") {
-						entries = append(entries, map[string]any{"name": path.Base(name), "path": name, "type": "blob", "size": len(data)})
-					}
-				}
-				write(200, entries)
+			case strings.HasPrefix(escaped, project+"/repository/commits"):
+				write(200, history())
 			case strings.HasPrefix(escaped, project+"/repository/files/"):
 				filePath := decodeGitLabPath(strings.TrimPrefix(escaped, project+"/repository/files/"))
-				data, exists := fake.files[filePath]
+				data, id, exists := fake.atRef(filePath, r.URL.Query().Get("ref"))
 				switch r.Method {
 				case http.MethodGet:
 					if !exists {
 						write(404, map[string]string{"message": "404 File Not Found"})
 						return
 					}
-					write(200, map[string]any{"content": base64.StdEncoding.EncodeToString(data), "size": len(data), "last_commit_id": fmt.Sprintf("commit%d", fake.commits)})
-				case http.MethodPost:
+					write(200, map[string]any{"content": base64.StdEncoding.EncodeToString(data), "size": len(data), "last_commit_id": id})
+				case http.MethodPost, http.MethodPut:
 					var body struct {
 						Content  string `json:"content"`
 						Branch   string `json:"branch"`
@@ -86,13 +114,13 @@ func newFakeVersionRepo(t *testing.T, provider Provider) (*httptest.Server, *fak
 						write(400, map[string]string{"message": "encoding or branch is missing"})
 						return
 					}
-					if exists {
+					if r.Method == http.MethodPost && exists {
 						write(400, map[string]string{"message": "A file with this name already exists"})
 						return
 					}
-					fake.files[filePath], _ = base64.StdEncoding.DecodeString(body.Content)
-					fake.commits++
-					write(201, map[string]any{"file_path": filePath})
+					decoded, _ := base64.StdEncoding.DecodeString(body.Content)
+					fake.add(filePath, decoded)
+					write(200, map[string]any{"file_path": filePath})
 				}
 			default:
 				write(404, map[string]string{"message": "Not Found"})
@@ -103,40 +131,36 @@ func newFakeVersionRepo(t *testing.T, provider Provider) (*httptest.Server, *fak
 		switch {
 		case escaped == project && r.Method == http.MethodGet:
 			write(200, map[string]any{"default_branch": "main"})
-		case escaped == contents+"/motty" && r.Method == http.MethodGet:
-			var entries []map[string]any
-			for name, data := range fake.files {
-				if path.Dir(name) == "motty" {
-					entries = append(entries, map[string]any{"name": path.Base(name), "path": name, "type": "file", "size": len(data)})
+		case escaped == project+"/commits" && r.Method == http.MethodGet:
+			write(200, history())
+		case strings.HasPrefix(escaped, contents+"/"):
+			filePath := strings.TrimPrefix(escaped, contents+"/")
+			data, id, exists := fake.atRef(filePath, r.URL.Query().Get("ref"))
+			switch r.Method {
+			case http.MethodGet:
+				if !exists {
+					write(404, map[string]string{"message": "404 File Not Found"})
+					return
 				}
+				write(200, map[string]any{"content": base64.StdEncoding.EncodeToString(data), "size": len(data), "sha": id, "type": "file"})
+			case http.MethodPost, http.MethodPut:
+				var body struct {
+					Content string `json:"content"`
+					Branch  string `json:"branch"`
+				}
+				json.NewDecoder(r.Body).Decode(&body)
+				if body.Branch != "main" {
+					write(400, map[string]string{"message": "branch is missing"})
+					return
+				}
+				if r.Method == http.MethodPost && exists {
+					write(422, map[string]string{"message": "repository file already exists"})
+					return
+				}
+				decoded, _ := base64.StdEncoding.DecodeString(body.Content)
+				newID := fake.add(filePath, decoded)
+				write(201, map[string]any{"content": map[string]any{"sha": newID}})
 			}
-			write(200, entries)
-		case strings.HasPrefix(escaped, contents+"/") && r.Method == http.MethodGet:
-			filePath := strings.TrimPrefix(escaped, contents+"/")
-			data, exists := fake.files[filePath]
-			if !exists {
-				write(404, map[string]string{"message": "404 File Not Found"})
-				return
-			}
-			write(200, map[string]any{"content": base64.StdEncoding.EncodeToString(data), "size": len(data), "sha": fmt.Sprintf("sha%d", fake.commits), "type": "file"})
-		case strings.HasPrefix(escaped, contents+"/") && r.Method == http.MethodPost:
-			filePath := strings.TrimPrefix(escaped, contents+"/")
-			var body struct {
-				Content string `json:"content"`
-				Branch  string `json:"branch"`
-			}
-			json.NewDecoder(r.Body).Decode(&body)
-			if body.Branch != "main" {
-				write(400, map[string]string{"message": "branch is missing"})
-				return
-			}
-			if _, exists := fake.files[filePath]; exists {
-				write(422, map[string]string{"message": "repository file already exists"})
-				return
-			}
-			fake.files[filePath], _ = base64.StdEncoding.DecodeString(body.Content)
-			fake.commits++
-			write(201, map[string]any{"content": map[string]any{"sha": fmt.Sprintf("sha%d", fake.commits)}})
 		default:
 			write(404, map[string]string{"message": "Not Found"})
 		}
@@ -150,7 +174,9 @@ func decodeGitLabPath(encoded string) string {
 	return replacer.Replace(encoded)
 }
 
-func TestVersionCopiesLiveBesideTheRepositoryFile(t *testing.T) {
+// Repository versions come from the commits that touched the backup, not from
+// extra files in the current tree.
+func TestVersionsComeFromTheRepositoryHistory(t *testing.T) {
 	for _, provider := range []Provider{Gitea, GitLab} {
 		t.Run(provider.String(), func(t *testing.T) {
 			server, fake := newFakeVersionRepo(t, provider)
@@ -159,30 +185,38 @@ func TestVersionCopiesLiveBesideTheRepositoryFile(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := context.Background()
-			when := time.Date(2026, 12, 25, 14, 46, 5, 0, time.UTC)
 			if versions, err := client.Versions(ctx); err != nil || len(versions) != 0 {
 				t.Fatalf("before the backup exists: %v, %v", versions, err)
 			}
 			if _, err := client.Put(ctx, []byte("one"), ""); err != nil {
 				t.Fatal(err)
 			}
-			if err := client.PutVersion(ctx, when, []byte("one")); err != nil {
+			_, first, err := client.Get(ctx)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if err := client.PutVersion(ctx, when, []byte("one")); err != nil {
-				t.Fatalf("storing the same copy again: %v", err)
+			if versions, err := client.Versions(ctx); err != nil || len(versions) != 0 {
+				t.Fatalf("a single backup already has versions: %v, %v", versions, err)
 			}
-			fake.files["motty/other.20261225-144605-deadbeef1234.mottybak"] = []byte("x")
-			fake.files["motty/notes.txt"] = []byte("x")
+			if err := client.PutVersion(ctx, time.Now(), []byte("ignored")); err != nil {
+				t.Fatalf("PutVersion: %v", err)
+			}
+			if len(fake.snapshots) != 1 {
+				t.Fatalf("PutVersion added a commit: %d snapshots", len(fake.snapshots))
+			}
+			second, err := client.Put(ctx, []byte("two"), first)
+			if err != nil || second == first && provider == Gitea {
+				t.Fatalf("the upload after a version: %q, %v", second, err)
+			}
 			versions, err := client.Versions(ctx)
 			if err != nil || len(versions) != 1 {
 				t.Fatalf("Versions = %+v, %v", versions, err)
 			}
-			wantID := cloudsync.VersionPath(DefaultPath, when, []byte("one"))
-			if versions[0].ID != wantID || !versions[0].When.Equal(when) {
-				t.Fatalf("version = %+v, want id %q", versions[0], wantID)
+			want := fake.snapshots[0]
+			if versions[0].ID != want.id || !versions[0].When.Equal(want.when) {
+				t.Fatalf("version = %+v, want id %q at %v", versions[0], want.id, want.when)
 			}
-			data, err := client.GetVersion(ctx, wantID)
+			data, err := client.GetVersion(ctx, want.id)
 			if err != nil || string(data) != "one" {
 				t.Fatalf("GetVersion = %q, %v", data, err)
 			}
@@ -191,9 +225,6 @@ func TestVersionCopiesLiveBesideTheRepositoryFile(t *testing.T) {
 			}
 			if _, _, err := client.Get(ctx); err != nil {
 				t.Fatal(err)
-			}
-			if fake.commits != 2 {
-				t.Fatalf("commits = %d, want the backup and one version write", fake.commits)
 			}
 		})
 	}

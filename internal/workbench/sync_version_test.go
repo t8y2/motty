@@ -9,10 +9,12 @@ import (
 	"motty/internal/backup"
 	"motty/internal/cloudsync"
 	"motty/internal/i18n"
+	"motty/internal/vault"
 )
 
 type versionStore struct {
 	data       []byte
+	latest     []byte
 	versions   []cloudsync.Version
 	putVersion []struct {
 		when time.Time
@@ -22,10 +24,14 @@ type versionStore struct {
 
 func (store *versionStore) Test(context.Context) error { return nil }
 func (store *versionStore) Get(context.Context) ([]byte, string, error) {
-	if store.data == nil {
+	data := store.data
+	if store.latest != nil {
+		data = store.latest
+	}
+	if data == nil {
 		return nil, "", cloudsync.ErrNotFound
 	}
-	return store.data, `"v1"`, nil
+	return data, `"v1"`, nil
 }
 func (store *versionStore) Put(_ context.Context, data []byte, _ string) (string, error) {
 	store.data = data
@@ -136,5 +142,119 @@ func TestRestoreFromAVersionCopy(t *testing.T) {
 	want := fmt.Sprintf(state.messages.Tools.BackupRestoredFmt, len(state.hosts))
 	if state.status != want {
 		t.Fatalf("status = %q, want %q", state.status, want)
+	}
+}
+
+// Restoring an older snapshot must make that snapshot newer than the server's
+// latest, so the next sync does not merge the newer server value back over it.
+func TestRestoredOldVersionWinsTheNextMerge(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	if state.secrets.vault == nil {
+		t.Fatal("the test state has no vault")
+	}
+	name := hostSecretName("version-test", hostPasswordPart)
+	if err := state.secrets.vault.Set(name, "new"); err != nil {
+		t.Fatal(err)
+	}
+	exported, err := state.secrets.vault.Export()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var serverStamp string
+	for _, secret := range exported {
+		if secret.Name == name {
+			serverStamp = secret.Stamp
+		}
+	}
+	if serverStamp == "" {
+		t.Fatal("the server value has no stamp")
+	}
+	old := backup.Document{Format: configFormat, Secrets: []vault.Secret{{Name: name, Value: "old"}}}
+	if _, err := state.applyBackupScopeRestamp(old, syncScope{}, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := state.secrets.vault.Get(name); err != nil || !found || got != "old" {
+		t.Fatalf("restored secret = %q, %v, found=%v", got, err, found)
+	}
+	exported, err = state.secrets.vault.Export()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restoredStamp string
+	for _, secret := range exported {
+		if secret.Name == name {
+			restoredStamp = secret.Stamp
+		}
+	}
+	if restoredStamp <= serverStamp {
+		t.Fatalf("restored stamp %q did not pass the server's %q", restoredStamp, serverStamp)
+	}
+	remote := backup.Document{Format: configFormat, Secrets: []vault.Secret{{Name: name, Value: "new", Stamp: serverStamp}}}
+	upload, err := state.mergeRemote(remote, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upload == nil {
+		t.Fatal("the next merge saw nothing to upload; the newer server value was not replaced")
+	}
+	var uploaded string
+	for _, secret := range upload.Secrets {
+		if secret.Name == name {
+			uploaded = secret.Value
+		}
+	}
+	if uploaded != "old" {
+		t.Fatalf("the next merge would upload %q, want the restored old value", uploaded)
+	}
+}
+
+// The real restore path must move the clock past a server backup stamped after
+// this computer's clock, then stamp the old snapshot later still.
+func TestOldVersionRestoreOutranksNewerServerBackup(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.English)
+	password := "backup password"
+	name := hostSecretName("version-test", hostPasswordPart)
+	old := backup.Document{Format: configFormat, Secrets: []vault.Secret{{Name: name, Value: "old"}}}
+	oldSealed, err := backup.Seal(old, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	future := fmt.Sprintf("%012x.%04x.%s", time.Now().Add(time.Hour).UnixMilli(), 0, "deadbeef")
+	latest := backup.Document{Format: configFormat, Secrets: []vault.Secret{{Name: name, Value: "new", Stamp: future}}}
+	latestSealed, err := backup.Seal(latest, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &versionStore{data: oldSealed, latest: latestSealed, versions: []cloudsync.Version{{ID: "old", When: time.Now()}}}
+	if message := state.runSyncRestore(store, password, state.syncEpoch, "old"); message != "" {
+		t.Fatalf("runSyncRestore = %q", message)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		state.drainAI()
+		if !state.sync.working {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the restore did not finish")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got, found, err := state.secrets.vault.Get(name); err != nil || !found || got != "old" {
+		t.Fatalf("restored secret = %q, %v, found=%v", got, err, found)
+	}
+	upload, err := state.mergeRemote(latest, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upload == nil {
+		t.Fatal("the newer server value was not replaced")
+	}
+	for _, secret := range upload.Secrets {
+		if secret.Name == name && secret.Value != "old" {
+			t.Fatalf("the next merge uploaded %q, want old", secret.Value)
+		}
 	}
 }

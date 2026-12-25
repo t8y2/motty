@@ -319,4 +319,7 @@ func TestSyncRelayVersions(t *testing.T) {
 	if err != nil || string(data) != "one" {
 		t.Fatalf("GetVersion = %q, %v", data, err)
 	}
+	if err := c.PruneVersions(ctx, 10); err != nil {
+		t.Fatalf("PruneVersions: %v", err)
+	}
 }

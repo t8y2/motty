@@ -37,6 +37,14 @@ type VersionedStore interface {
 	GetVersion(ctx context.Context, id string) ([]byte, error)
 }
 
+// VersionPruner is a service that can delete old version copies. Gist and a
+// Git repository keep their history themselves, so they do not implement it.
+type VersionPruner interface {
+	// PruneVersions keeps the newest keep copies and deletes the older ones.
+	// It never deletes the main backup.
+	PruneVersions(ctx context.Context, keep int) error
+}
+
 const versionStampLayout = "20060102-150405"
 
 // versionParts splits a backup path into its folder (with its trailing slash)

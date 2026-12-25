@@ -217,6 +217,13 @@ func newFakeS3(t *testing.T) (*httptest.Server, *fakeS3) {
 			if r.Method == http.MethodGet {
 				w.Write(fake.objects[key])
 			}
+		case http.MethodDelete:
+			if !exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			delete(fake.objects, key)
+			w.WriteHeader(http.StatusNoContent)
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -444,5 +451,40 @@ func TestVersionCopiesLiveBesideTheBackup(t *testing.T) {
 	}
 	if _, err := client.GetVersion(ctx, "my backups/backup.mottybak"); !errors.Is(err, cloudsync.ErrNotFound) {
 		t.Fatalf("the current backup read as a version: %v", err)
+	}
+}
+
+// Keeping a bounded history removes only the older copies, never the backup.
+func TestPruneVersionsKeepsNewestCopies(t *testing.T) {
+	server, fake := newFakeS3(t)
+	client := testClient(t, server, DefaultKey)
+	ctx := context.Background()
+	if _, err := client.Put(ctx, []byte("main"), ""); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	for index := range 3 {
+		if err := client.PutVersion(ctx, base.Add(time.Duration(index)*time.Hour), []byte{byte('a' + index)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := client.PruneVersions(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	versions, err := client.Versions(ctx)
+	if err != nil || len(versions) != 2 {
+		t.Fatalf("after prune = %+v, %v", versions, err)
+	}
+	if data, _, err := client.Get(ctx); err != nil || string(data) != "main" {
+		t.Fatalf("the main backup after prune = %q, %v", data, err)
+	}
+	if err := client.PruneVersions(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if versions, err := client.Versions(ctx); err != nil || len(versions) != 1 {
+		t.Fatalf("keep one = %+v, %v", versions, err)
+	}
+	if _, ok := fake.objects[DefaultKey]; !ok {
+		t.Fatal("prune removed the main backup")
 	}
 }

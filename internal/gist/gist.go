@@ -1,8 +1,8 @@
 // Package gist keeps the encrypted backup in one file of a secret GitHub Gist
-// or Gitee snippet, through their REST APIs: test the token, upload and
-// download it, and keep and read dated copies of it in the same snippet. A
-// snippet is text, so the sealed bytes are stored base64-encoded. It does not
-// delete files of the snippet.
+// or Gitee snippet, through their REST APIs: test the token, upload, and
+// download. A snippet is text, so the sealed bytes are stored base64-encoded.
+// GitHub's own revision history supplies older versions; Gitee keeps only the
+// current backup. It does not delete files of the snippet.
 package gist
 
 import (
@@ -294,6 +294,19 @@ func contentTag(content string) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// tagFor names the revision an upload condition compares with. GitHub names
+// the snippet's newest commit, which changes only when a file changes. Gitee
+// has no revision field, so the content itself names it.
+func (client *Client) tagFor(g apiGist, content string) string {
+	if client.config.Provider == GitHub {
+		if len(g.History) > 0 && g.History[0].Version != "" {
+			return g.History[0].Version
+		}
+		return g.UpdatedAt
+	}
+	return contentTag(content)
+}
+
 // failure turns an error response into an error, with the service's own message.
 func failure(provider Provider, response *http.Response) error {
 	data, _ := io.ReadAll(io.LimitReader(response.Body, 8<<10))
@@ -368,6 +381,34 @@ func (client *Client) fetch(ctx context.Context, token string) (g apiGist, found
 	return g, true, nil
 }
 
+// commits lists the snippet's revisions without reading any file's content.
+func (client *Client) commits(ctx context.Context, token string) ([]gistHistoryEntry, error) {
+	response, err := client.do(ctx, token, http.MethodGet, "/gists/"+client.config.ID+"/commits?per_page=50", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, nil
+	default:
+		return nil, failure(client.config.Provider, response)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxRawBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxRawBytes {
+		return nil, cloudsync.ErrTooLarge
+	}
+	var commits []gistHistoryEntry
+	if err := json.Unmarshal(data, &commits); err != nil {
+		return nil, fmt.Errorf("gist: the history could not be read: %w", err)
+	}
+	return commits, nil
+}
+
 // Test checks the token. With a snippet id it also checks that the snippet is there.
 func (client *Client) Test(ctx context.Context) error {
 	token, err := client.token(ctx)
@@ -413,7 +454,7 @@ func (client *Client) Get(ctx context.Context) (data []byte, tag string, err err
 	if data, content, err = client.readFile(ctx, g, file); err != nil {
 		return nil, "", err
 	}
-	return data, contentTag(content), nil
+	return data, client.tagFor(g, content), nil
 }
 
 // readFile decodes one file of the snippet, reading it back through its raw URL
@@ -505,23 +546,45 @@ func (client *Client) Put(ctx context.Context, data []byte, previous string) (ta
 		if client.config.Provider == Gitee {
 			body = map[string]any{"description": "Motty encrypted backup", "files": files}
 		}
-		g, found, err := client.fetch(ctx, token)
-		if err != nil {
-			return "", err
-		}
-		file, has := g.Files[client.config.File]
-		if found && has {
-			// The revision is the backup file's own content, not the snippet's
-			// newest commit: a version copy added beside it must not make this
-			// upload look stale.
-			var current string
-			if _, current, err = client.readFile(ctx, g, file); err != nil {
+		switch {
+		case client.config.Provider == GitHub && previous != "":
+			// The newest snippet commit is the revision without reading the
+			// backup's inline content.
+			commits, err := client.commits(ctx, token)
+			if err != nil {
 				return "", err
 			}
-			tag = contentTag(current)
-		}
-		if previous != "" && (!found || tag != previous) || previous == "" && found && has {
-			return "", cloudsync.ErrChanged
+			if len(commits) == 0 || commits[0].Version != previous {
+				return "", cloudsync.ErrChanged
+			}
+		case client.config.Provider == GitHub:
+			// Creating the backup still needs to know whether a file with that
+			// name is already there; other files in the snippet do not matter.
+			g, found, err := client.fetch(ctx, token)
+			if err != nil {
+				return "", err
+			}
+			if found {
+				if _, has := g.Files[client.config.File]; has {
+					return "", cloudsync.ErrChanged
+				}
+			}
+		default:
+			g, found, err := client.fetch(ctx, token)
+			if err != nil {
+				return "", err
+			}
+			file, has := g.Files[client.config.File]
+			if found && has {
+				var current string
+				if _, current, err = client.readFile(ctx, g, file); err != nil {
+					return "", err
+				}
+				tag = contentTag(current)
+			}
+			if previous != "" && (!found || tag != previous) || previous == "" && found && has {
+				return "", cloudsync.ErrChanged
+			}
 		}
 	}
 	response, err := client.do(ctx, token, method, route, body)
@@ -539,5 +602,5 @@ func (client *Client) Put(ctx context.Context, data []byte, previous string) (ta
 	if client.config.ID == "" {
 		client.config.ID = g.ID
 	}
-	return contentTag(content), nil
+	return client.tagFor(g, content), nil
 }

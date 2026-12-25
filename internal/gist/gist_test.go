@@ -100,6 +100,20 @@ func newFakeGitHub(t *testing.T) (*httptest.Server, *fakeGitHub) {
 			reply(415, map[string]string{"message": "Unsupported"})
 			return
 		}
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/gists/") && strings.HasSuffix(r.URL.Path, "/commits") {
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/gists/"), "/commits")
+			g, ok := fake.gists[id]
+			if !ok {
+				reply(404, map[string]string{"message": "Not Found"})
+				return
+			}
+			entries := []map[string]any{}
+			for index := len(g.commits) - 1; index >= 0; index-- {
+				entries = append(entries, map[string]any{"version": g.commits[index], "committed_at": "2026-01-01T00:00:00Z"})
+			}
+			reply(200, entries)
+			return
+		}
 		var body struct {
 			Description string `json:"description"`
 			Public      *bool  `json:"public"`

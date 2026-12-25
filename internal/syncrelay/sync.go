@@ -44,6 +44,7 @@ type Request struct {
 	// ID and When name a version copy for the version operations.
 	ID   string    `json:",omitempty"`
 	When time.Time `json:",omitempty"`
+	Keep int       `json:",omitempty"`
 }
 
 type Response struct {
@@ -126,6 +127,11 @@ func (r Request) run(ctx context.Context, out *Response) error {
 		}
 		out.Data, err = versioned.GetVersion(ctx, r.ID)
 		return err
+	case "prune_versions":
+		if pruner, ok := store.(cloudsync.VersionPruner); ok {
+			return pruner.PruneVersions(ctx, r.Keep)
+		}
+		return nil
 	}
 	return errors.New("invalid sync operation")
 }

@@ -33,6 +33,9 @@ const (
 	// shorter than the sync timeout so a slow version write cannot consume the
 	// time the real upload needs.
 	syncVersionTimeout = 20 * time.Second
+	// versionKeep is how many replaced backups the file stores keep. Gist and
+	// repository history are not pruned by the app.
+	versionKeep = 10
 )
 
 // syncNow merges this computer's data with the server's. The network work is on
@@ -149,6 +152,13 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 			// The server did not say which version it stored; reading it back does.
 			if _, read, readErr := store.Get(ctx); readErr == nil {
 				newTag = read
+			}
+		}
+		if err == nil {
+			if pruner, ok := store.(cloudsync.VersionPruner); ok {
+				pruneCtx, pruneCancel := context.WithTimeout(ctx, syncVersionTimeout)
+				_ = pruner.PruneVersions(pruneCtx, versionKeep)
+				pruneCancel()
 			}
 		}
 		created := ""

@@ -24,21 +24,21 @@ func (client *Client) Versions(ctx context.Context) ([]cloudsync.Version, error)
 	if err != nil {
 		return nil, err
 	}
-	g, found, err := client.fetch(ctx, token)
+	commits, err := client.commits(ctx, token)
 	if err != nil {
 		return nil, err
 	}
-	if !found || len(g.History) < 2 {
+	if len(commits) < 2 {
 		return nil, nil
 	}
 	var versions []cloudsync.Version
 	// The first revision is the backup itself; the restore picker names that
 	// one separately, so only older revisions are version copies.
-	for _, entry := range g.History[1:] {
+	for _, entry := range commits[1:] {
 		if entry.Version == "" {
 			continue
 		}
-		when, _ := time.Parse(time.RFC3339, entry.CommittedAt)
+		when, _ := time.Parse(time.RFC3339Nano, entry.CommittedAt)
 		versions = append(versions, cloudsync.Version{ID: entry.Version, When: when})
 	}
 	cloudsync.SortVersions(versions)

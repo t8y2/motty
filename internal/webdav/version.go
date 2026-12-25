@@ -79,7 +79,7 @@ func (client *Client) Versions(ctx context.Context) ([]cloudsync.Version, error)
 	default:
 		return nil, fmt.Errorf("webdav: the file properties request answered %s", response.Status)
 	}
-	const limit = 1 << 20
+	const limit = 8 << 20
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {
 		return nil, err
@@ -166,4 +166,43 @@ func (client *Client) GetVersion(ctx context.Context, id string) ([]byte, error)
 		return nil, ErrTooLarge
 	}
 	return data, nil
+}
+
+// PruneVersions keeps the newest keep copies and deletes the older ones. The
+// main backup is not a version and is never touched.
+func (client *Client) PruneVersions(ctx context.Context, keep int) error {
+	if keep < 1 {
+		keep = 1
+	}
+	versions, err := client.Versions(ctx)
+	if err != nil {
+		return err
+	}
+	if len(versions) <= keep {
+		return nil
+	}
+	for _, version := range versions[keep:] {
+		if err := client.deleteVersion(ctx, version.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (client *Client) deleteVersion(ctx context.Context, id string) error {
+	if _, ok := cloudsync.ParseVersionPath(client.config.Path, id); !ok {
+		return ErrNotFound
+	}
+	response, err := client.do(ctx, http.MethodDelete, client.address(strings.Split(id, "/")...), nil, nil)
+	if err != nil {
+		return err
+	}
+	response.Body.Close()
+	switch {
+	case response.StatusCode >= 200 && response.StatusCode <= 299:
+		return nil
+	case response.StatusCode == http.StatusNotFound:
+		return nil
+	}
+	return fmt.Errorf("webdav: the server answered %s", response.Status)
 }

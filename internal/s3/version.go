@@ -115,3 +115,40 @@ func encodeQuery(values map[string]string) string {
 	sort.Strings(pairs)
 	return strings.Join(pairs, "&")
 }
+
+// PruneVersions keeps the newest keep copies and deletes the older ones. The
+// main backup is not a version and is never touched.
+func (client *Client) PruneVersions(ctx context.Context, keep int) error {
+	if keep < 1 {
+		keep = 1
+	}
+	versions, err := client.Versions(ctx)
+	if err != nil {
+		return err
+	}
+	if len(versions) <= keep {
+		return nil
+	}
+	for _, version := range versions[keep:] {
+		if err := client.deleteVersion(ctx, version.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (client *Client) deleteVersion(ctx context.Context, id string) error {
+	if _, ok := cloudsync.ParseVersionPath(client.config.Key, id); !ok {
+		return cloudsync.ErrNotFound
+	}
+	response, err := client.doTarget(ctx, http.MethodDelete, client.addressForKey(id), nil, nil)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	_, err = check(response)
+	return err
+}

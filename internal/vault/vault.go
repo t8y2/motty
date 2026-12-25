@@ -146,6 +146,9 @@ type Change struct {
 	Name   string
 	Value  string
 	Delete bool
+	// Restamp writes the value again even when it already matches, so a
+	// restored snapshot takes a newer version stamp.
+	Restamp bool
 }
 
 // SetStamper sets the source of version stamps. Stamps are opaque strings that
@@ -560,7 +563,7 @@ func (vault *Vault) apply(changes []Change) error {
 	for _, change := range changes {
 		position, known := positions[change.Name]
 		if change.Delete {
-			if !known || plains[position].Deleted {
+			if !known || (plains[position].Deleted && !change.Restamp) {
 				continue
 			}
 			if vault.stamper == nil {
@@ -588,7 +591,7 @@ func (vault *Vault) apply(changes []Change) error {
 			continue
 		}
 
-		if known && !plains[position].Deleted && plains[position].Value == change.Value {
+		if known && !plains[position].Deleted && plains[position].Value == change.Value && !change.Restamp {
 			continue
 		}
 		stamp, err := vault.stamp()

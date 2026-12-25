@@ -121,3 +121,10 @@ func (c *Client) GetVersion(ctx context.Context, id string) ([]byte, error) {
 	}
 	return r.Data, nil
 }
+func (c *Client) PruneVersions(ctx context.Context, keep int) error {
+	if c.Config.DAV == nil && c.Config.S3 == nil {
+		return nil // Gist and repositories keep their own history.
+	}
+	_, err := c.send(ctx, Request{Config: c.Config, Op: "prune_versions", Keep: keep})
+	return err
+}
