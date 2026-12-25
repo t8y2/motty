@@ -147,7 +147,7 @@ func (s *State) routePickerAction(id gfx.ID) {
 			s.routeAccept(q, false)
 		}
 	case hitRouteHistory:
-		r.editor.tab = 3
+		r.editor.tab = routeSettingsHistory
 		r.editor.only = true
 		s.openSettingsCategory(settingsAssistant)
 		s.selectSettingsTab(settingsTabAIRoutes)
