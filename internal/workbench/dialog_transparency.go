@@ -119,6 +119,24 @@ func (state *State) paintInterfaceDialog(f *base.Frame, n *base.Node, fraction f
 			canvas.Fill(r, scrim)
 		}
 	}
+	// Fill the four corner pockets between the card's bounding box and its
+	// rounded corners with the same scrim so un-scrimmed wedges do not stick out.
+	if rad := min(radiusSurface, content.Width/2, content.Height/2); rad > 0 {
+		viewBox := gfx.Rect{Width: viewport.Width, Height: viewport.Height}
+		corners := [4][4]float32{
+			{content.X, content.Y, 1, 1},
+			{content.X + content.Width, content.Y, -1, 1},
+			{content.X, content.Y + content.Height, 1, -1},
+			{content.X + content.Width, content.Y + content.Height, -1, -1},
+		}
+		var builder gfx.PathBuilder
+		for _, c := range corners {
+			builder.Reset()
+			shellCornerPocket(&builder, rad, c[0], c[1], c[2], c[3])
+			path := builder.Path(viewport.Width, viewport.Height)
+			canvas.DrawPath(path, viewBox, gfx.PathStyle{Fill: scrim, FillRule: gfx.PathFillNonZero})
+		}
+	}
 	if !spec.DismissID.IsZero() {
 		canvas.HitWithOptions(spec.DismissID, viewport, "Dismiss dialog", gfx.HitOptions{
 			Role: gfx.RoleButton, Disabled: disabled, SkipFocus: true, Backdrop: true,

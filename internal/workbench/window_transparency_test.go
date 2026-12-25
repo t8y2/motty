@@ -1015,6 +1015,41 @@ func TestShellGroundCornersMatchRoundedCardArcs(t *testing.T) {
 	checkCards("hidden navigation")
 }
 
+func dialogScrimAlphaAt(canvas *gfx.Canvas, x, y float32) float32 {
+	alpha := float32(0)
+	apply := func(a float32) {
+		alpha = a + alpha*(1-a)
+	}
+	for _, r := range sortedLayerRects(canvas.Rectangles()) {
+		b := r.Bounds
+		if r.Layer >= dialogLayer && r.Color.Alpha > 0.44 && r.Color.Red == 0 && r.Color.Green == 0 && r.Color.Blue == 0 &&
+			x >= b.X && x <= b.X+b.Width && y >= b.Y && y <= b.Y+b.Height {
+			apply(r.Color.Alpha)
+		}
+	}
+	for _, tr := range canvas.Triangles() {
+		if tr.Layer >= dialogLayer && !tr.Shaded && tr.Color.Alpha > 0.44 && tr.Color.Red == 0 && tr.Color.Green == 0 && tr.Color.Blue == 0 &&
+			pointInWorkTriangle(x, y, tr) {
+			apply(tr.Color.Alpha)
+		}
+	}
+	return alpha
+}
+
+func pointInWorkTriangle(px, py float32, t gfx.Triangle) bool {
+	ax, ay := t.Points[0].X, t.Points[0].Y
+	bx, by := t.Points[1].X, t.Points[1].Y
+	cx, cy := t.Points[2].X, t.Points[2].Y
+	d := (by-cy)*(ax-cx) + (cx-bx)*(ay-cy)
+	if d == 0 {
+		return false
+	}
+	l1 := ((by-cy)*(px-cx) + (cx-bx)*(py-cy)) / d
+	l2 := ((cy-ay)*(px-cx) + (ax-cx)*(py-cy)) / d
+	l3 := 1 - l1 - l2
+	return l1 >= 0 && l2 >= 0 && l3 >= 0
+}
+
 func abs32f(v float32) float32 {
 	if v < 0 {
 		return -v
@@ -1081,6 +1116,26 @@ func TestDialogsRevealWindowContentBelowNotDesktop(t *testing.T) {
 			}
 			if scrimUnderCard {
 				t.Fatal("black scrim painted under the dialog card interior")
+			}
+			// Corner pockets between bounding box and rounded arc must be covered
+			// once by scrim, while interior arc points get zero scrim.
+			rad := state.Theme().Metrics.RadiusSurface
+			cornerSpecs := [4][4]float32{
+				{card.X, card.Y, 1, 1},
+				{card.X + card.Width, card.Y, -1, 1},
+				{card.X, card.Y + card.Height, 1, -1},
+				{card.X + card.Width, card.Y + card.Height, -1, -1},
+			}
+			for _, cs := range cornerSpecs {
+				ox, oy, ux, uy := cs[0], cs[1], cs[2], cs[3]
+				outX, outY := ox+ux*rad*0.07, oy+uy*rad*0.23
+				inX, inY := ox+ux*rad*0.82, oy+uy*rad*0.91
+				if got := dialogScrimAlphaAt(&canvas, outX, outY); got < 0.49 || got > 0.51 {
+					t.Fatalf("corner pocket (%.1f,%.1f) scrim alpha = %.3f, want 0.50 (no un-scrimmed ghost wedge)", outX, outY, got)
+				}
+				if got := dialogScrimAlphaAt(&canvas, inX, inY); got > 0.001 {
+					t.Fatalf("inside rounded corner (%.1f,%.1f) scrim alpha = %.3f, want 0", inX, inY, got)
+				}
 			}
 
 			// Local proxy uses the same dialog hook: also single 0.40 fill over lower window content.
