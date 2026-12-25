@@ -211,6 +211,7 @@ func tooltipSide(id gfx.ID) components.TooltipSide {
 
 // Paint renders the application from state using stable hit identities.
 func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
+	defer pushDialogPaintState(state)()
 	defer state.syncShortcutCapture()
 	defer state.requestTabHoverFrame(canvas)
 	defer canvas.SetReduceMotion(state.beginInterfacePaint(canvas))
@@ -221,7 +222,6 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	defer state.devEndPaint(canvas, size)
 	canvas.SetTree(&tree)
 	state.syncInterfaceTransparency()
-	registerDialogPaintCanvas(canvas, state)
 	if state.appLocked() {
 		state.paintAppLockPage(canvas, size)
 		return

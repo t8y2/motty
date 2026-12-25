@@ -11,11 +11,10 @@ import (
 
 var (
 	dialogPaintInstallOnce sync.Once
-	dialogCanvasRegistry   = struct {
+	dialogPaintStack       = struct {
 		sync.Mutex
-		states   map[*gfx.Canvas]*State
-		fallback *State
-	}{states: make(map[*gfx.Canvas]*State)}
+		states []*State
+	}{}
 )
 
 func init() { installDialogTransparency() }
@@ -31,7 +30,7 @@ func installDialogTransparency() {
 		ui.InstallPainters()
 		original := base.PaintDialog
 		base.PaintDialog = func(f *base.Frame, n *base.Node) {
-			state := dialogStateForCanvas(f.Surface)
+			state := currentDialogPaintState()
 			fraction := float32(1)
 			if state != nil {
 				fraction = state.interfaceOpacityFraction()
@@ -45,26 +44,28 @@ func installDialogTransparency() {
 	})
 }
 
-func registerDialogPaintCanvas(canvas *gfx.Canvas, state *State) {
-	if canvas == nil || state == nil {
-		return
+// pushDialogPaintState scopes dialog painting to the window currently being
+// painted so dialogs inside it read that window's composition state without
+// retaining closed windows or their canvases globally. Pages painted outside
+// State.Paint find an empty stack and keep Viva's original PaintDialog.
+func pushDialogPaintState(state *State) func() {
+	dialogPaintStack.Lock()
+	dialogPaintStack.states = append(dialogPaintStack.states, state)
+	dialogPaintStack.Unlock()
+	return func() {
+		dialogPaintStack.Lock()
+		dialogPaintStack.states = dialogPaintStack.states[:len(dialogPaintStack.states)-1]
+		dialogPaintStack.Unlock()
 	}
-	installDialogTransparency()
-	dialogCanvasRegistry.Lock()
-	dialogCanvasRegistry.states[canvas] = state
-	if dialogCanvasRegistry.fallback == nil {
-		dialogCanvasRegistry.fallback = state
-	}
-	dialogCanvasRegistry.Unlock()
 }
 
-func dialogStateForCanvas(canvas *gfx.Canvas) *State {
-	dialogCanvasRegistry.Lock()
-	defer dialogCanvasRegistry.Unlock()
-	if state := dialogCanvasRegistry.states[canvas]; state != nil {
-		return state
+func currentDialogPaintState() *State {
+	dialogPaintStack.Lock()
+	defer dialogPaintStack.Unlock()
+	if len(dialogPaintStack.states) == 0 {
+		return nil
 	}
-	return dialogCanvasRegistry.fallback
+	return dialogPaintStack.states[len(dialogPaintStack.states)-1]
 }
 
 var dialogCloseIcon = gfx.Icon{
@@ -146,6 +147,9 @@ func (state *State) paintInterfaceDialog(f *base.Frame, n *base.Node, fraction f
 	// theme.Popover is the unscaled popover color; scale its alpha once by the
 	// interface opacity fraction and draw the outline without a backing rect.
 	fill := theme.Popover
+	if state.appearanceMode == appearanceCustom {
+		fill = state.applicationTheme.palette().surface
+	}
 	fill.Alpha *= fraction
 	if fill.Alpha > 0 {
 		canvas.Rounded(content, radiusSurface, fill)
