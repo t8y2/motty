@@ -180,6 +180,7 @@ type rsOutItem struct {
 	CallID    string `json:"call_id"`
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
+	Status    string `json:"status"`
 }
 
 type rsUsage struct {
@@ -215,16 +216,19 @@ type rsEvent struct {
 
 type rsCall struct {
 	callID, name string
+	status       string
 	args         strings.Builder
+	done         bool
 	sent         bool
 }
 
 type rsHandler struct {
-	calls   []*rsCall
-	byID    map[string]*rsCall
-	byIndex map[int]*rsCall
-	sentAny bool
-	ev      rsEvent
+	calls     []*rsCall
+	doneCalls []*rsCall
+	byID      map[string]*rsCall
+	byIndex   map[int]*rsCall
+	sentAny   bool
+	ev        rsEvent
 	// dsml recovers tool calls a provider wrote as text, and recovered says
 	// one was, so the stop reason can name the turn a tool turn.
 	dsml      dsmlFilter
@@ -292,11 +296,25 @@ func (h *rsHandler) finish(em *emitter, reason string, u *rsUsage) error {
 		return err
 	}
 	truncated := StopsAtLimit(reason)
-	for _, c := range h.calls {
+	emit := func(c *rsCall) error {
+		if c.status != "" && c.status != "completed" {
+			return nil
+		}
 		if err := h.send(c, em); err != nil {
 			if truncated && errors.Is(err, ErrInvalidToolArgs) {
-				continue
+				return nil
 			}
+			return err
+		}
+		return nil
+	}
+	for _, c := range h.doneCalls {
+		if err := emit(c); err != nil {
+			return err
+		}
+	}
+	for _, c := range h.calls {
+		if err := emit(c); err != nil {
 			return err
 		}
 	}
@@ -355,6 +373,9 @@ func (h *rsHandler) event(ev sseEvent, em *emitter) (bool, error) {
 			if e.Item.Name != "" {
 				c.name = e.Item.Name
 			}
+			if e.Item.Status != "" {
+				c.status = e.Item.Status
+			}
 			c.args.WriteString(e.Item.Arguments)
 		}
 	case "response.function_call_arguments.delta":
@@ -374,11 +395,21 @@ func (h *rsHandler) event(ev sseEvent, em *emitter) (bool, error) {
 			if e.Item.Name != "" {
 				c.name = e.Item.Name
 			}
+			if e.Item.Status != "" {
+				c.status = e.Item.Status
+			}
 			if e.Item.Arguments != "" {
 				c.args.Reset()
 				c.args.WriteString(e.Item.Arguments)
 			}
-			return false, h.send(c, em)
+			// Defer validation and emission until finish() so stop reason
+			// (e.g. response.incomplete) is known before rejecting partial args.
+			// Preserve output_item.done completion order.
+			if !c.done {
+				c.done = true
+				h.doneCalls = append(h.doneCalls, c)
+			}
+			return false, nil
 		}
 	case "response.completed":
 		var u *rsUsage

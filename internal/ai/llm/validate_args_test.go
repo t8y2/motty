@@ -68,9 +68,76 @@ func TestValidateArgsRepairAndReject(t *testing.T) {
 }
 
 func TestResponsesIncompleteSkipsTruncatedToolCall(t *testing.T) {
-	body := rsEv("response.output_item.added", `"output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"c1","name":"terminal_exec","arguments":""}`) +
-		rsEv("response.function_call_arguments.delta", `"item_id":"fc_1","output_index":0,"delta":"{\"command\":\"echo hell"`) +
-		rsEv("response.incomplete", `"response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":100,"output_tokens":4096}}`)
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "no_output_item_done",
+			body: rsEv("response.output_item.added", `"output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"c1","name":"terminal_exec","arguments":""}`) +
+				rsEv("response.function_call_arguments.delta", `"item_id":"fc_1","output_index":0,"delta":"{\"command\":\"echo hell"`) +
+				rsEv("response.incomplete", `"response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":100,"output_tokens":4096}}`),
+		},
+		{
+			name: "output_item_done_incomplete_before_response_incomplete",
+			body: rsEv("response.output_item.added", `"output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"c1","name":"terminal_exec","status":"in_progress","arguments":""}`) +
+				rsEv("response.function_call_arguments.delta", `"item_id":"fc_1","output_index":0,"delta":"{\"command\":\"echo hell"`) +
+				rsEv("response.output_item.done", `"output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"c1","name":"terminal_exec","status":"incomplete","arguments":"{\"command\":\"echo hell"}`) +
+				rsEv("response.incomplete", `"response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":100,"output_tokens":4096}}`),
+		},
+		{
+			name: "output_item_done_in_progress_even_with_valid_json",
+			body: rsEv("response.output_item.added", `"output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"c1","name":"terminal_exec","status":"in_progress","arguments":""}`) +
+				rsEv("response.output_item.done", `"output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"c1","name":"terminal_exec","status":"in_progress","arguments":"{\"command\":\"ls\",}"}`) +
+				rsEv("response.incomplete", `"response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":100,"output_tokens":4096}}`),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			p := NewOpenAIResponses(Config{BaseURL: srv.URL, APIKey: "test"})
+			ch, err := p.Stream(context.Background(), Request{
+				Model:    "deepseek-v4.1-flash",
+				Messages: []Message{{Role: RoleUser, Text: "hi"}},
+			})
+			if err != nil {
+				t.Fatalf("Stream: %v", err)
+			}
+			var gotCalls int
+			var done Event
+			for ev := range ch {
+				switch ev.Kind {
+				case EventToolCall:
+					gotCalls++
+				case EventError:
+					t.Fatalf("unexpected EventError: %v", ev.Err)
+				case EventDone:
+					done = ev
+				}
+			}
+			if gotCalls != 0 {
+				t.Fatalf("got %d tool calls, want 0 for truncated/incomplete call", gotCalls)
+			}
+			if done.Kind != EventDone || done.StopReason != "length" {
+				t.Fatalf("got done=%+v, want StopReason=length", done)
+			}
+		})
+	}
+}
+
+func TestAnthropicMaxTokensSkipsTruncatedToolCall(t *testing.T) {
+	body := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10}}}\n\n" +
+		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"terminal_exec\"}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\\\"echo\"}}\n\n" +
+		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":20}}\n\n" +
+		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -78,9 +145,9 @@ func TestResponsesIncompleteSkipsTruncatedToolCall(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p := NewOpenAIResponses(Config{BaseURL: srv.URL, APIKey: "test"})
+	p := NewAnthropic(Config{BaseURL: srv.URL, APIKey: "test"})
 	ch, err := p.Stream(context.Background(), Request{
-		Model:    "deepseek-v4.1-flash",
+		Model:    "claude-test",
 		Messages: []Message{{Role: RoleUser, Text: "hi"}},
 	})
 	if err != nil {
@@ -99,10 +166,10 @@ func TestResponsesIncompleteSkipsTruncatedToolCall(t *testing.T) {
 		}
 	}
 	if gotCalls != 0 {
-		t.Fatalf("got %d tool calls, want 0 for truncated call", gotCalls)
+		t.Fatalf("got %d tool calls, want 0", gotCalls)
 	}
-	if done.Kind != EventDone || done.StopReason != "length" {
-		t.Fatalf("got done=%+v, want StopReason=length", done)
+	if done.Kind != EventDone || done.StopReason != "max_tokens" {
+		t.Fatalf("got done=%+v, want StopReason=max_tokens", done)
 	}
 }
 

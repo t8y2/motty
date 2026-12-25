@@ -140,7 +140,7 @@ const (
 	// arguments failed JSON validation (before any prose was streamed) is
 	// retried before reporting the error.
 	invalidToolArgsRetries = 1
-	summariseNote      = "\n\nThe step limit for this task has been reached and no more tools are available. Summarise what was done, what was found, and what remains, in plain text."
+	summariseNote          = "\n\nThe step limit for this task has been reached and no more tools are available. Summarise what was done, what was found, and what remains, in plain text."
 	// askNote overrides the system prompt's description of running commands:
 	// a model told it can run them, with no tool definitions in the request, emits
 	// its native call markup as plain text (DeepSeek's DSML).
@@ -302,11 +302,11 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 	}
 
 	var (
-		usage           llm.Usage
-		usageIncomplete bool
-		nextID          int
-		lastKey         string
-		streak          int
+		usage              llm.Usage
+		usageIncomplete    bool
+		nextID             int
+		lastKey            string
+		streak             int
 		emptyAnswers       int
 		invalidArgsRetries int
 		toolSteps          int
