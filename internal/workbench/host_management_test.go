@@ -535,13 +535,9 @@ func TestSwitchingToSSHWithAdvancedOpenDoesNotPaintStaleBoxes(t *testing.T) {
 	size := gfx.Size{Width: 900, Height: 1200}
 	paintAt(state, size)
 
-	// The connection-type entry opens the chooser; choosing SSH switches the
-	// mosh session back to SSH while Advanced is open.
+	// The split connection-type sidebar switches the mosh session back to SSH in
+	// one click while Advanced is open.
 	driver := modalEventDriverSize(t, state, int(size.Width), int(size.Height))
-	if err := driver.Paint(); err != nil {
-		t.Fatal(err)
-	}
-	clickPaintedHit(t, driver, hitDialogConnectionType)
 	if err := driver.Paint(); err != nil {
 		t.Fatal(err)
 	}

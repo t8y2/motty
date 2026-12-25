@@ -3,6 +3,28 @@ package i18n
 // The English catalog lives here, one file per language.
 
 var EnglishMessages = Messages{
+	HostTypes: HostTypeMessages{
+		SearchPlaceholder: "Filter connection types",
+		NoMatch:           "No matching connection type",
+		GroupDefault:      "Default",
+		GroupDesktop:      "Remote desktop",
+		GroupTerminal:     "Remote terminal",
+		GroupFilesWeb:     "Files & web",
+		GroupLocal:        "Local & devices",
+		DescSSH:           "Linux & server terminal with SFTP",
+		DescRDP:           "Windows remote desktop with audio & clipboard",
+		DescVNC:           "Cross-platform screen sharing (macOS / Linux)",
+		DescSPICE:         "KVM / Proxmox virtual machine desktop",
+		DescMosh:          "Roaming UDP terminal for unstable networks",
+		DescET:            "Eternal Terminal with persistent sessions",
+		DescTelnet:        "Legacy network device & host terminal",
+		DescSerial:        "Hardware console over COM / TTY port",
+		DescFTP:           "FTP & FTPS remote file browser",
+		DescWeb:           "Internal web console (supports SSH jump)",
+		DescLocal:         "Saved local shell preset & startup folder",
+		DescWSL:           "Windows Subsystem for Linux distribution",
+		DescADB:           "Android debug shell & screen mirroring",
+	},
 	ConnectionTimings: ConnectionTimingsMessages{IncludesPrompts: "Includes time waiting for confirmation and input.", Title: "Connection timings", Preparation: "Preparation", Transport: "Proxy / jump transport", KeyExchange: "Key exchange", Authentication: "Authentication", Running: "In progress", Completed: "Completed", Failed: "Failed"},
 	Themes: ThemeMessages{
 		Custom:                      "Custom",

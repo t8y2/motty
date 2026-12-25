@@ -3518,11 +3518,11 @@ func (state *State) clickHostDialog(id gfx.ID) {
 	}
 }
 
-// openNewHostDialog opens the New Host dialog on its connection-type chooser:
-// picking a type shows the form for it.
+// openNewHostDialog opens the New Host dialog directly on its form (defaulting
+// to SSH) with the grouped connection-type sidebar beside it on desktop-width
+// windows so SSH and RDP users need no extra modal step.
 func (state *State) openNewHostDialog() {
 	state.openHostDialog()
-	state.editor.choosingType = true
 }
 
 // openHostDialog resets the form and shows the modal on the form itself, for a
