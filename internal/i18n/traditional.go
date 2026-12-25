@@ -449,6 +449,7 @@ var TraditionalMessages = Messages{
 	SettingsLanguageEnglish:                   "English",
 	SettingsLanguageChinese:                   "简体中文",
 	SettingsLanguageTraditionalChinese:        "繁體中文",
+	SettingsLanguageRussian:                   "Русский",
 	SettingsAppearance:                        "主題",
 	SettingsAppearanceSystem:                  "跟隨系統",
 	SettingsAppearanceDark:                    "深色",

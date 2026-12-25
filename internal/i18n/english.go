@@ -449,6 +449,7 @@ var EnglishMessages = Messages{
 	SettingsLanguageEnglish:                   "English",
 	SettingsLanguageChinese:                   "简体中文",
 	SettingsLanguageTraditionalChinese:        "繁體中文",
+	SettingsLanguageRussian:                   "Русский",
 	SettingsAppearance:                        "Theme",
 	SettingsAppearanceSystem:                  "System",
 	SettingsAppearanceDark:                    "Dark",
