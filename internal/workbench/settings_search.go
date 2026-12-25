@@ -607,6 +607,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.TabTitleRow, tools.TabTitleDescription)
 	row(settingsTerminal, m.SettingsTabDoubleClick, "")
 	row(settingsTerminal, m.SettingsTabNumbers, "")
+	row(settingsTerminal, m.SettingsTabIPSuffix, "")
 	row(settingsTerminal, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription)
 	row(settingsTerminal, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
 	group(settingsTerminal, m.SettingsSecAlerts, m.SettingsSecAlerts, "")
