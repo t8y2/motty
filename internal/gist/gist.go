@@ -1,7 +1,8 @@
 // Package gist keeps the encrypted backup in one file of a secret GitHub Gist
-// or Gitee snippet, through their REST APIs: test the token, upload, and
-// download. A snippet is text, so the sealed bytes are stored base64-encoded.
-// It never lists, deletes or touches any other file of the snippet.
+// or Gitee snippet, through their REST APIs: test the token, upload and
+// download it, and keep and read dated copies of it in the same snippet. A
+// snippet is text, so the sealed bytes are stored base64-encoded. It does not
+// delete files of the snippet.
 package gist
 
 import (
@@ -413,7 +414,21 @@ func (client *Client) Get(ctx context.Context) (data []byte, tag string, err err
 	if !found || !has {
 		return nil, "", cloudsync.ErrNotFound
 	}
-	content := file.Content
+	var content string
+	if data, content, err = client.readFile(ctx, g, file); err != nil {
+		return nil, "", err
+	}
+	tag = client.tag(g)
+	if tag == "" && client.config.Provider == Gitee && content != "" {
+		tag = contentTag(content)
+	}
+	return data, tag, nil
+}
+
+// readFile decodes one file of the snippet, reading it back through its raw URL
+// when the API truncated it. content is the base64 text as stored.
+func (client *Client) readFile(ctx context.Context, g apiGist, file gistFile) (data []byte, content string, err error) {
+	content = file.Content
 	if file.Truncated || g.Truncated && content == "" {
 		if content, err = client.raw(ctx, file); err != nil {
 			return nil, "", err
@@ -421,13 +436,9 @@ func (client *Client) Get(ctx context.Context) (data []byte, tag string, err err
 	}
 	data, err = base64.StdEncoding.DecodeString(strings.TrimSpace(content))
 	if err != nil {
-		return nil, "", errors.New("gist: the file is not a Motty backup")
+		return nil, content, errors.New("gist: the file is not a Motty backup")
 	}
-	tag = client.tag(g)
-	if tag == "" && client.config.Provider == Gitee && content != "" {
-		tag = contentTag(content)
-	}
-	return data, tag, nil
+	return data, content, nil
 }
 
 // raw downloads a file the API truncated, from the raw URL it names, which holds

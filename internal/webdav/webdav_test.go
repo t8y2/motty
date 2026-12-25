@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"motty/internal/cloudsync"
 )
@@ -70,11 +71,24 @@ func (state *fakeServer) handler() http.Handler {
 		}
 		switch r.Method {
 		case "PROPFIND":
-			if !state.collections[strings.TrimSuffix(r.URL.Path, "/")] {
+			collection := strings.TrimSuffix(r.URL.Path, "/")
+			if !state.collections[collection] {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
 			w.WriteHeader(http.StatusMultiStatus)
+			if r.Header.Get("Depth") != "1" {
+				return
+			}
+			folder := collection + "/"
+			io.WriteString(w, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">`)
+			io.WriteString(w, `<d:response><d:href>`+folder+`</d:href></d:response>`)
+			for path := range state.files {
+				if rest, ok := strings.CutPrefix(path, folder); ok && !strings.Contains(rest, "/") {
+					io.WriteString(w, `<d:response><d:href>`+path+`</d:href></d:response>`)
+				}
+			}
+			io.WriteString(w, `</d:multistatus>`)
 		case "MKCOL":
 			if state.collections[r.URL.Path] {
 				w.WriteHeader(http.StatusMethodNotAllowed)
@@ -569,5 +583,42 @@ func TestAFileTheServerGivesNoVersionForIsReplacedRatherThanRecreated(t *testing
 	}
 	if got, _, _ := c.Get(ctx); string(got) != "two" {
 		t.Fatalf("the server holds %q", got)
+	}
+}
+
+// Every upload keeps the copy it replaces as a dated file beside the backup,
+// and the restore picker finds those copies without showing other files.
+func TestVersionCopiesLiveBesideTheBackup(t *testing.T) {
+	server, state := newFakeServer(t)
+	c := client(t, server, nil)
+	ctx := context.Background()
+	when := time.Date(2026, 12, 25, 14, 46, 5, 0, time.UTC)
+	if versions, err := c.Versions(ctx); err != nil || len(versions) != 0 {
+		t.Fatalf("before the backup exists: %v, %v", versions, err)
+	}
+	if _, err := c.Put(ctx, []byte("one"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PutVersion(ctx, when, []byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PutVersion(ctx, when, []byte("one")); err != nil {
+		t.Fatalf("storing the same copy again: %v", err)
+	}
+	state.files["/dav/motty/other.20261225-144605-deadbeef1234.mottybak"] = []byte("x")
+	state.files["/dav/motty/notes.txt"] = []byte("x")
+	versions, err := c.Versions(ctx)
+	if err != nil || len(versions) != 1 {
+		t.Fatalf("Versions = %+v, %v", versions, err)
+	}
+	if !versions[0].When.Equal(when) || versions[0].ID != cloudsync.VersionPath("motty/backup.mottybak", when, []byte("one")) {
+		t.Fatalf("version = %+v", versions[0])
+	}
+	data, err := c.GetVersion(ctx, versions[0].ID)
+	if err != nil || string(data) != "one" {
+		t.Fatalf("GetVersion = %q, %v", data, err)
+	}
+	if _, err := c.GetVersion(ctx, "motty/backup.mottybak"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the current backup read as a version: %v", err)
 	}
 }

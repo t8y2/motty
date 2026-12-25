@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"motty/internal/cloudsync"
 )
@@ -553,5 +554,45 @@ func TestGiteeUsesItsOwnDefaultAPIAndAcceptsItsSnippetIDs(t *testing.T) {
 	}
 	if _, err := New(Config{Provider: Gitee, Token: "t", ID: "../users"}, nil); err == nil {
 		t.Fatal("a path in the snippet id accepted")
+	}
+}
+
+// Version copies are files beside the backup in the same snippet, and the
+// restore picker finds them without showing other files.
+func TestVersionCopiesLiveInTheSnippet(t *testing.T) {
+	server, fake := newFakeGitHub(t)
+	client := newTestClient(t, server, "")
+	ctx := context.Background()
+	when := time.Date(2026, 12, 25, 14, 46, 5, 0, time.UTC)
+	if versions, err := client.Versions(ctx); err != nil || len(versions) != 0 {
+		t.Fatalf("before the snippet exists: %v, %v", versions, err)
+	}
+	if _, err := client.Put(ctx, []byte("one"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.PutVersion(ctx, when, []byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.PutVersion(ctx, when, []byte("one")); err != nil {
+		t.Fatalf("storing the same copy again: %v", err)
+	}
+	fake.gists["abc123"].files["other.20261225-144605-deadbeef1234.mottybak.b64"] = "eA=="
+	versions, err := client.Versions(ctx)
+	if err != nil || len(versions) != 1 {
+		t.Fatalf("Versions = %+v, %v", versions, err)
+	}
+	wantID := cloudsync.VersionPath(DefaultFile, when, []byte("one"))
+	if versions[0].ID != wantID || !versions[0].When.Equal(when) {
+		t.Fatalf("version = %+v, want id %q", versions[0], wantID)
+	}
+	data, err := client.GetVersion(ctx, wantID)
+	if err != nil || string(data) != "one" {
+		t.Fatalf("GetVersion = %q, %v", data, err)
+	}
+	if _, err := client.GetVersion(ctx, DefaultFile); !errors.Is(err, cloudsync.ErrNotFound) {
+		t.Fatalf("the current backup read as a version: %v", err)
+	}
+	if got, _, err := client.Get(ctx); err != nil || string(got) != "one" {
+		t.Fatalf("the current backup after keeping a version: %q, %v", got, err)
 	}
 }

@@ -327,6 +327,36 @@ func (objects *Objects) Lookup(commit, path string) (id string, data []byte, fou
 	return "", nil, false, nil
 }
 
+// List returns the entries of the tree at dir in commit. A folder that does not
+// exist has no entries; ErrNotFile says a file is in the way of the folder.
+func (objects *Objects) List(commit, dir string) ([]Entry, error) {
+	object, err := objects.get(commit, Commit)
+	if err != nil {
+		return nil, err
+	}
+	treeID, err := commitTree(object.Data)
+	if err != nil {
+		return nil, err
+	}
+	if dir = strings.Trim(dir, "/"); dir != "" {
+		for _, name := range strings.Split(dir, "/") {
+			entries, err := objects.tree(treeID)
+			if err != nil {
+				return nil, err
+			}
+			position := entryIndex(entries, name)
+			if position < 0 {
+				return nil, nil
+			}
+			if entries[position].Mode != Directory {
+				return nil, ErrNotFile
+			}
+			treeID = entries[position].ID
+		}
+	}
+	return objects.tree(treeID)
+}
+
 func entryIndex(entries []Entry, name string) int {
 	for index, entry := range entries {
 		if entry.Name == name {

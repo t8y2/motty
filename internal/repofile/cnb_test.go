@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"motty/internal/cloudsync"
 )
@@ -169,5 +170,51 @@ func TestCNBRepositoryNeedsAnOrganization(t *testing.T) {
 	}
 	if _, err := New(Config{Provider: CNB, Token: "x", Repository: "org/group/backups"}, nil); err != nil {
 		t.Fatalf("a nested path: %v", err)
+	}
+}
+
+// A version copy is a commit of its own beside the backup; the backup itself is
+// untouched, and the history can be read back.
+func TestCNBVersionCopies(t *testing.T) {
+	f := newCNB(t)
+	client := f.client(t)
+	ctx := context.Background()
+	when := time.Date(2026, 12, 25, 14, 46, 5, 0, time.UTC)
+	if err := client.PutVersion(ctx, when, []byte("one")); !errors.Is(err, cloudsync.ErrNotFound) {
+		t.Fatalf("a version before the backup exists: %v", err)
+	}
+	if _, err := client.Put(ctx, []byte("one"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.PutVersion(ctx, when, []byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.PutVersion(ctx, when, []byte("one")); err != nil {
+		t.Fatalf("storing the same copy again: %v", err)
+	}
+	versions, err := client.Versions(ctx)
+	if err != nil || len(versions) != 1 {
+		t.Fatalf("Versions = %+v, %v", versions, err)
+	}
+	wantID := cloudsync.VersionPath(DefaultPath, when, []byte("one"))
+	if versions[0].ID != wantID || !versions[0].When.Equal(when) {
+		t.Fatalf("version = %+v, want id %q", versions[0], wantID)
+	}
+	data, err := client.GetVersion(ctx, wantID)
+	if err != nil || string(data) != "one" {
+		t.Fatalf("GetVersion = %q, %v", data, err)
+	}
+	if _, err := client.GetVersion(ctx, DefaultPath); !errors.Is(err, cloudsync.ErrNotFound) {
+		t.Fatalf("the current backup read as a version: %v", err)
+	}
+	if got := runGit(t, f.bare, "show", "main:"+DefaultPath); got != "one" {
+		t.Fatalf("the backup after keeping a version = %q", got)
+	}
+	if files := runGit(t, f.bare, "ls-tree", "-r", "--name-only", "main"); !strings.Contains(files, wantID) {
+		t.Fatalf("the version file is not in the commit:\n%s", files)
+	}
+	runGit(t, f.bare, "fsck", "--strict")
+	if count := strings.TrimSpace(runGit(t, f.bare, "rev-list", "--count", "main")); count != "2" {
+		t.Fatalf("commits = %s, want the backup and one version commit", count)
 	}
 }

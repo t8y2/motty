@@ -6,6 +6,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"time"
 
 	"motty/internal/cloudsync"
 	"motty/internal/gist"
@@ -40,13 +41,17 @@ type Request struct {
 	Op     string
 	Data   []byte
 	Tag    string
+	// ID and When name a version copy for the version operations.
+	ID   string    `json:",omitempty"`
+	When time.Time `json:",omitempty"`
 }
 
 type Response struct {
 	Data          []byte
 	Tag, ID, Code string
-	Branch        string `json:",omitempty"`
-	Detail        string `json:",omitempty"`
+	Branch        string              `json:",omitempty"`
+	Detail        string              `json:",omitempty"`
+	Versions      []cloudsync.Version `json:",omitempty"`
 }
 
 var codes = map[string]error{
@@ -100,6 +105,26 @@ func (r Request) run(ctx context.Context, out *Response) error {
 		if g, ok := store.(*gist.Client); ok {
 			out.ID = g.ID()
 		}
+		return err
+	case "put_version":
+		versioned, ok := store.(cloudsync.VersionedStore)
+		if !ok {
+			return errors.New("this sync service keeps no versions")
+		}
+		return versioned.PutVersion(ctx, r.When, r.Data)
+	case "versions":
+		versioned, ok := store.(cloudsync.VersionedStore)
+		if !ok {
+			return errors.New("this sync service keeps no versions")
+		}
+		out.Versions, err = versioned.Versions(ctx)
+		return err
+	case "get_version":
+		versioned, ok := store.(cloudsync.VersionedStore)
+		if !ok {
+			return errors.New("this sync service keeps no versions")
+		}
+		out.Data, err = versioned.GetVersion(ctx, r.ID)
 		return err
 	}
 	return errors.New("invalid sync operation")

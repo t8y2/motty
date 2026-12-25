@@ -877,18 +877,100 @@ func (state *State) openSyncRestore() {
 		return
 	}
 	epoch := state.syncEpoch
-	state.openForm(formDialog{
+	versioned, ok := store.(cloudsync.VersionedStore)
+	if !ok {
+		state.openSyncRestoreDialog(store, password, epoch, nil)
+		return
+	}
+	// Asking for the copies is a request of its own; the dialog opens when it
+	// answers. A service that cannot list them still restores its newest backup.
+	state.status = m.SyncRestoreVersions
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
+		defer cancel()
+		versions, err := versioned.Versions(ctx)
+		state.aiPost(func(state *State) {
+			if state.status == m.SyncRestoreVersions {
+				state.status = ""
+			}
+			if state.syncEpoch != epoch || state.sync.working {
+				return
+			}
+			if err != nil {
+				versions = nil
+			}
+			state.openSyncRestoreDialog(store, password, epoch, versions)
+		})
+	}()
+}
+
+// restoreVersionChoice is one row of the restore dialog's version picker: the
+// text the user sees and the copy it names ("" is the newest backup).
+type restoreVersionChoice struct{ label, id string }
+
+// restoreVersionChoices puts the newest backup first, then every older copy the
+// service kept, each named by when it was made.
+func (state *State) restoreVersionChoices(versions []cloudsync.Version) []restoreVersionChoice {
+	m := state.messages.Tools
+	if len(versions) == 0 {
+		return nil
+	}
+	choices := []restoreVersionChoice{{label: m.SyncRestoreLatest}}
+	seen := map[string]bool{m.SyncRestoreLatest: true}
+	for _, version := range versions {
+		label := m.SyncRestoreVersionUnknown
+		if !version.When.IsZero() {
+			label = version.When.Local().Format("2006-01-02 15:04:05")
+		}
+		base := label
+		for index := 2; seen[label]; index++ {
+			label = fmt.Sprintf("%s (%d)", base, index)
+		}
+		seen[label] = true
+		choices = append(choices, restoreVersionChoice{label: label, id: version.ID})
+	}
+	return choices
+}
+
+// openSyncRestoreDialog asks before replacing this computer's shared state with
+// the server's: the newest backup, or an older copy the service kept.
+func (state *State) openSyncRestoreDialog(store cloudsync.Store, password string, epoch uint32, versions []cloudsync.Version) {
+	m := state.messages.Tools
+	choices := state.restoreVersionChoices(versions)
+	var fields []formField
+	if len(choices) > 0 {
+		labels := make([]string, len(choices))
+		for index, choice := range choices {
+			labels[index] = choice.label
+		}
+		fields = append(fields, formField{label: m.SyncRestoreVersion, choices: labels})
+	}
+	form := state.openForm(formDialog{
 		title: m.SyncRestoreTitle, description: m.SyncRestoreWarning, submit: m.SyncRestoreConfirm, danger: true,
-		run: func(state *State, _ *formDialog) string {
-			return state.runSyncRestore(store, password, epoch)
+		run: func(state *State, form *formDialog) string {
+			versionID := ""
+			if len(choices) > 0 {
+				selected := form.value(0)
+				for _, choice := range choices {
+					if choice.label == selected {
+						versionID = choice.id
+						break
+					}
+				}
+			}
+			return state.runSyncRestore(store, password, epoch, versionID)
 		},
-	})
+	}, fields...)
+	if len(choices) > 0 {
+		form.set(0, choices[0].label)
+	}
 }
 
 // runSyncRestore reads the remote backup and applies it on the window thread.
 // The dialog may have been open while a sync started or the service was changed;
-// store and epoch are the service the user confirmed.
-func (state *State) runSyncRestore(store cloudsync.Store, password string, epoch uint32) string {
+// store and epoch are the service the user confirmed. An empty versionID reads
+// the newest backup; otherwise the named older copy is read.
+func (state *State) runSyncRestore(store cloudsync.Store, password string, epoch uint32, versionID string) string {
 	m := state.messages.Tools
 	switch {
 	case state.syncEpoch != epoch:
@@ -905,7 +987,19 @@ func (state *State) runSyncRestore(store cloudsync.Store, password string, epoch
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 		defer cancel()
-		data, tag, err := store.Get(ctx)
+		var data []byte
+		tag := ""
+		var err error
+		if versionID != "" {
+			versioned, ok := store.(cloudsync.VersionedStore)
+			if !ok {
+				err = errors.New(m.SyncErrVersionsUnavailable)
+			} else {
+				data, err = versioned.GetVersion(ctx, versionID)
+			}
+		} else {
+			data, tag, err = store.Get(ctx)
+		}
 		var remote backup.Document
 		if err == nil {
 			remote, err = backup.Open(data, password)

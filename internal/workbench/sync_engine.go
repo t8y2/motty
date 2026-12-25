@@ -89,7 +89,7 @@ func (state *State) syncRound(store cloudsync.Store, password string, attempt in
 		}
 		state.aiPost(func(state *State) {
 			if generation == state.syncGeneration {
-				state.syncMerge(store, password, attempt, remote, tag, missing, err)
+				state.syncMerge(store, password, attempt, remote, tag, missing, data, err)
 			}
 		})
 	}()
@@ -97,7 +97,7 @@ func (state *State) syncRound(store cloudsync.Store, password string, attempt in
 
 // syncMerge takes the server's data in and, if the server lacks anything, sends
 // the union back.
-func (state *State) syncMerge(store cloudsync.Store, password string, attempt int, remote backup.Document, tag string, missing bool, err error) {
+func (state *State) syncMerge(store cloudsync.Store, password string, attempt int, remote backup.Document, tag string, missing bool, previousData []byte, err error) {
 	if err != nil {
 		state.syncFailed(err)
 		return
@@ -120,12 +120,21 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 	if state.sync.retryTag != "" && state.sync.retryTag == tag && tag != cloudsync.NoVersion {
 		previous = cloudsync.NoVersion
 	}
+	// A version copy is named after when the backup it holds was made, so two
+	// computers that keep the same copy name it the same.
+	versionWhen := remote.Created
+	if versionWhen.IsZero() {
+		versionWhen = state.options.WallNow().UTC()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	state.cancelSync = cancel
 	generation := state.syncGeneration
 	go func() {
 		defer cancel()
 		sealed, err := backup.Seal(*upload, password)
+		if err == nil {
+			archivePrevious(ctx, store, versionWhen, previousData)
+		}
 		newTag := ""
 		if err == nil {
 			newTag, err = store.Put(ctx, sealed, previous)
@@ -486,4 +495,16 @@ func hasNewLines(local, remote string) bool {
 		}
 	}
 	return false
+}
+
+// archivePrevious keeps the copy a sync replaces before it is overwritten. A
+// service that refuses a second file still syncs as before: the history is a
+// convenience, not something to fail a sync over.
+func archivePrevious(ctx context.Context, store cloudsync.Store, when time.Time, data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	if versioned, ok := store.(cloudsync.VersionedStore); ok {
+		_ = versioned.PutVersion(ctx, when, data)
+	}
 }
