@@ -49,8 +49,53 @@ func TestHandoffResolvesBareDirectoryRelativeToCaller(t *testing.T) {
 	args := handoffArguments([]string{"项目 B"}, false)
 	t.Chdir(t.TempDir()) // 模拟已运行副本的工作目录不同
 	request, ok := workbench.ParseLocalTerminalLaunch(args)
-	if !ok || request.Directory != sub || !request.ReuseWindow {
-		t.Fatalf("forwarded bare directory = %+v, %v; want dir=%q reuse=true", request, ok, sub)
+	if !ok || request.Directory != sub || request.ReuseWindow {
+		t.Fatalf("forwarded bare directory = %+v, %v; want dir=%q reuse=false", request, ok, sub)
+	}
+}
+
+func TestHandoffMultipleDirectoriesPreservesAllPaths(t *testing.T) {
+	caller := t.TempDir()
+	first := filepath.Join(caller, "dir-a")
+	second := filepath.Join(caller, "dir-b")
+	if err := os.MkdirAll(first, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(second, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(caller)
+	args := handoffArguments([]string{"dir-a", "dir-b"}, false)
+	t.Chdir(t.TempDir())
+	request, ok := workbench.ParseLocalTerminalLaunch(args)
+	if !ok || request.Directory != first || !reflect.DeepEqual(request.ExtraDirectories, []string{second}) || request.ReuseWindow {
+		t.Fatalf("forwarded multi-dir = %+v, %v; want dir=%q extra=%q reuse=false", request, ok, first, []string{second})
+	}
+}
+
+func TestEphemeralLocalStartupPlacementDoesNotClaimWindow1(t *testing.T) {
+	dir := t.TempDir()
+	newWinReq := &workbench.LocalTerminalLaunch{Directory: dir, ReuseWindow: false}
+	reuseReq := &workbench.LocalTerminalLaunch{Directory: dir, ReuseWindow: true}
+
+	if !isEphemeralLocalStartup(false, newWinReq) {
+		t.Fatal("expected non-reuse local launch to be ephemeral")
+	}
+	if isEphemeralLocalStartup(false, reuseReq) {
+		t.Fatal("expected --reuse-window local launch not to be ephemeral")
+	}
+	if isEphemeralLocalStartup(true, newWinReq) {
+		t.Fatal("expected elevated run not to use ephemeral local startup")
+	}
+
+	ephemeralPlace := initialWindowPlacement(3, true, false, true, newWinReq)
+	if !ephemeralPlace.blank || !ephemeralPlace.ephemeralTerminalOnly || ephemeralPlace.rememberFrame || !ephemeralPlace.initGlobalShortcut || ephemeralPlace.windowID != 3 || ephemeralPlace.localTerminal != newWinReq {
+		t.Fatalf("ephemeral startup placement = %+v, want blank ephemeral window 3 without rememberFrame", ephemeralPlace)
+	}
+
+	regularPlace := initialWindowPlacement(1, true, false, false, reuseReq)
+	if regularPlace.blank || regularPlace.ephemeralTerminalOnly || !regularPlace.rememberFrame || !regularPlace.initGlobalShortcut || regularPlace.windowID != 1 || regularPlace.localTerminal != reuseReq {
+		t.Fatalf("regular startup placement = %+v, want regular window 1 with rememberFrame", regularPlace)
 	}
 }
 

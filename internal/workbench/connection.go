@@ -261,6 +261,10 @@ type Options struct {
 	// NewLocalTerminalWindow opens a separate window for a command-line request.
 	// A nil callback disables all forwarded local shells, including tab reuse.
 	NewLocalTerminalWindow func(LocalTerminalLaunch) error
+	// EphemeralTerminalOnly opens this window in a temporary local-terminal-only
+	// mode without overwriting the saved global TerminalOnly preference or the
+	// primary window's saved record.
+	EphemeralTerminalOnly bool
 	// OpenContentWindow is Viva's reusable native content-window factory.
 	OpenContentWindow func(app.Config, *gfx.Canvas) (*app.ContentWindow, error)
 	// CloseWindow closes this window the way its close button does. Command+W

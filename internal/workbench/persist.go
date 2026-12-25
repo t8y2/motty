@@ -792,7 +792,7 @@ func (state *State) snapshot() savedState {
 		NumberDuplicateTabs:          state.numberDuplicateTabs,
 		HiddenNav:                    state.hiddenNav.savedKeys(),
 		NavOrder:                     state.navOrderKeys(),
-		TerminalOnly:                 state.terminalOnly,
+		TerminalOnly:                 state.persistedTerminalOnly(),
 		HideAppNavigation:            state.appNavigation.hide,
 		RDPFloatingHosts:             state.rdpFloatingHosts,
 		RDPConfirmFiles:              state.rdpConfirmFiles,
@@ -1513,7 +1513,12 @@ func (state *State) restoreLocal(saved savedState) {
 	state.tabIconsHidden = saved.TabIconsHidden
 	state.hiddenNav = hiddenNavPages(saved.HiddenNav)
 	state.setNavOrder(saved.NavOrder)
-	state.setTerminalOnly(saved.TerminalOnly)
+	state.savedTerminalOnly = saved.TerminalOnly
+	if state.temporaryTerminalOnly {
+		state.setTerminalOnly(true)
+	} else {
+		state.setTerminalOnly(saved.TerminalOnly)
+	}
 	if state.appNavigation.hide != saved.HideAppNavigation {
 		state.appNavigation = appNavigationState{hide: saved.HideAppNavigation}
 	}

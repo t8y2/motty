@@ -32,18 +32,29 @@ type quitKeepWindowsPrompt struct {
 // KeepsWindowsOnExit reports whether a quit leaves this window's record for the
 // next launch. Preserve records when a locked window cannot ask the user.
 func (state *State) KeepsWindowsOnExit() bool {
+	if state.isEphemeralTerminalOnly() {
+		return false
+	}
 	return state.keepWindows == keepWindowsAlways || state.keepWindows == keepWindowsAsk && state.appAccessBlocked()
 }
 
 // AsksAboutWindowsOnExit reports whether a quit with windows open must ask
 // whether to keep them.
 func (state *State) AsksAboutWindowsOnExit() bool {
+	if state.isEphemeralTerminalOnly() {
+		return false
+	}
 	return !state.appAccessBlocked() && state.keepWindows == keepWindowsAsk
 }
 
 // DiscardsWindowsOnExit reports whether a quit throws the windows away without
 // asking.
-func (state *State) DiscardsWindowsOnExit() bool { return state.keepWindows == keepWindowsNever }
+func (state *State) DiscardsWindowsOnExit() bool {
+	if state.isEphemeralTerminalOnly() {
+		return true
+	}
+	return state.keepWindows == keepWindowsNever
+}
 
 // AskKeepWindowsOnExit shows the question and reports whether it took over. A
 // setting that does not ask leaves the caller to quit directly. answer runs

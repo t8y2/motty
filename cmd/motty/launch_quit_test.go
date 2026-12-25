@@ -267,3 +267,16 @@ func TestCancelledDocumentCloseAbortsTheQuit(t *testing.T) {
 		t.Fatalf("allowed=%d quitting=%v, want 0 and false", allowed, set.isQuitting())
 	}
 }
+
+func TestVisibleQuitWindowPrefersRegularWindowOverEphemeral(t *testing.T) {
+	ephemeral := &fakeQuitWindow{visible: true, discards: true}
+	asking := &fakeQuitWindow{visible: true, asks: true}
+	if got := visibleQuitWindow([]quitWindow{ephemeral, asking}); got != asking {
+		t.Fatal("expected visibleQuitWindow to pick the asking regular window over an ephemeral window")
+	}
+
+	keeping := &fakeQuitWindow{visible: true, keeps: true}
+	if got := visibleQuitWindow([]quitWindow{ephemeral, keeping}); got != keeping {
+		t.Fatal("expected visibleQuitWindow to pick the keeping regular window over an ephemeral window")
+	}
+}

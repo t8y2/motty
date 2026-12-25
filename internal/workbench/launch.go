@@ -319,6 +319,18 @@ func (state *State) openLaunch(args []string) {
 		if state.elevated {
 			return
 		}
+		if state.options.NewLocalTerminalWindow != nil {
+			request := LocalTerminalLaunch{
+				Directory: dirs[0],
+			}
+			if len(dirs) > 1 {
+				request.ExtraDirectories = dirs[1:]
+			}
+			if err := state.options.NewLocalTerminalWindow(request); err != nil {
+				state.showActionFailure(state.messages.NewWindow, err, state.messages.ActionFeedback.NewWindowFailed)
+			}
+			return
+		}
 		if !slices.Contains(args, "--background") && state.options.Raise != nil {
 			state.options.Raise()
 		}

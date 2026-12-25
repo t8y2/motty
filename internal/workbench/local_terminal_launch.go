@@ -36,6 +36,15 @@ func (state *State) openInitialLocalTerminal(request LocalTerminalLaunch) {
 	}
 	state.ActivatePane(session.ID)
 	state.pendingFocus = state.activeTerminalFocusHit()
+	for _, dir := range request.ExtraDirectories {
+		if dir == "" {
+			continue
+		}
+		state.openInitialLocalTerminal(LocalTerminalLaunch{
+			Shell:     request.Shell,
+			Directory: dir,
+		})
+	}
 }
 
 // A name selects a shell from the same list as the picker. A full program

@@ -49,6 +49,28 @@ func (state *State) setTerminalOnly(on bool) bool {
 	return true
 }
 
+// IsEphemeralTerminalOnly reports whether this window is an external-launch
+// local terminal window that has not been promoted to the full interface.
+func (state *State) IsEphemeralTerminalOnly() bool {
+	return state.isEphemeralTerminalOnly()
+}
+
+// isEphemeralTerminalOnly reports whether this window is an external-launch
+// local terminal window that has not been promoted to the full interface.
+func (state *State) isEphemeralTerminalOnly() bool {
+	return state.ephemeralWindow && state.temporaryTerminalOnly
+}
+
+// persistedTerminalOnly returns the global TerminalOnly preference to write
+// back to config.db, keeping a window-local temporary override from polluting
+// the user's saved interface preference.
+func (state *State) persistedTerminalOnly() bool {
+	if state.temporaryTerminalOnly {
+		return state.savedTerminalOnly
+	}
+	return state.terminalOnly
+}
+
 // chooseTerminalOnly is the user's switch between the interfaces, from the
 // window bar, the command palette or the settings. Going local-terminal only
 // hides much of the window at once, so it asks first and says what goes and
@@ -58,7 +80,18 @@ func (state *State) chooseTerminalOnly(on bool) {
 		return // an elevated window is only ever a terminal
 	}
 	if !on {
-		if state.setTerminalOnly(false) {
+		wasTemporary := state.temporaryTerminalOnly
+		state.temporaryTerminalOnly = false
+		changed := state.setTerminalOnly(false)
+		if wasTemporary {
+			if state.savedTerminalOnly {
+				state.savedTerminalOnly = false
+				state.save()
+			}
+			return
+		}
+		if changed {
+			state.savedTerminalOnly = false
 			state.save()
 		}
 		return
@@ -70,6 +103,8 @@ func (state *State) chooseTerminalOnly(on bool) {
 	state.openForm(formDialog{
 		title: m.SettingsInterfaceConfirmTitle, description: m.SettingsInterfaceConfirmBody, submit: m.SettingsInterfaceConfirm,
 		run: func(state *State, _ *formDialog) string {
+			state.temporaryTerminalOnly = false
+			state.savedTerminalOnly = true
 			state.setTerminalOnly(true)
 			state.openTerminalOnlyHome()
 			state.save()
