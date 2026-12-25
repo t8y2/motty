@@ -2590,12 +2590,24 @@ func (state *State) shellEnded(session *Session) {
 	session.tone = toneBusy
 	session.busy = false
 	state.stopRemoteStats(session)
+	// A shell the server ended carries an exit status; a connection that
+	// dropped under the shell does not, and its files panel has no connection
+	// to browse, so only the former opens the files on its own. A command tab
+	// (a container, a multiplexer attach) is not the host's login shell either.
+	serverEnded := err == nil || exit != nil
 	switch {
-	case session.hasServer() && !t.inputSent && session.phase == sshconn.PhaseConnected:
+	case serverEnded && session.hasServer() && session.containerCommand == "" && !t.inputSent && session.phase == sshconn.PhaseConnected:
 		// The server ended a shell nobody had written to: an account that only
 		// allows SFTP, a refusal printed and exit 1. The connection is sound and
 		// stays, as when the server refuses the shell outright; the tab closes
-		// it, or Enter dials again.
+		// it, or Enter dials again. Show the files directly instead of leaving
+		// the refusal as the page the user sees (#4019), but never while the
+		// window is in the background, the app is locked, a modal is open, the
+		// window is terminal-only, or the tab is about to close on its own.
+		if !state.windowInactive && !state.appAccessBlocked() && !state.modalBlocksPanel() && !state.terminalOnly &&
+			!state.shouldCloseEndedSession(session) && session.ID == state.activeSessionID && state.activeSection == sectionTerminal {
+			state.showFilesPanel(session)
+		}
 	case state.connectionInUse(session):
 		session.keptAfterShell = true
 	case session.conn != nil:
