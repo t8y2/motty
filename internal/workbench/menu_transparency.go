@@ -77,7 +77,10 @@ func scaleMenuSurfacePair(canvas *gfx.Canvas, palette *gfx.Theme, before int) {
 		rects[i].Color = fillColor
 		rects[i+1].Color = gfx.Color{}
 		// Outline is appended after rows; keep it on the panel's own layer so it
-		// is not buried beneath the panel rectangle.
+		// is not buried beneath the panel rectangle. a.Bounds and borderColor are
+		// read after original's EndPresence already applied this frame's presence
+		// transform and fade to panel rects, so the outline lands on the same
+		// entrance position and opacity.
 		canvas.PushLayer(a.Layer)
 		canvas.RoundedOutline(a.Bounds, a.Radius, 1, borderColor)
 		canvas.PopLayer()

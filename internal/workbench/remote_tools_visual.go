@@ -1108,7 +1108,7 @@ func (w *remoteToolsWindow) declarePrototypePrimaryToolbar() remoteTab {
 
 func (w *remoteToolsWindow) declareContainerTabStrip(rp remoteVisualColors, dangling int) {
 	view := &w.ui.remote
-	ui.Row().Height(34).PadSides(2, 3, 2, 3).Radius(9).Background(rp.shell).Items(ui.Center).Gap(2).Shrink(1).
+	ui.Row().Height(34).PadSides(2, 3, 2, 3).Radius(9).Items(ui.Center).Gap(2).Shrink(1).
 		Draw(func(d *ui.DrawContext) {
 			paintRoundedBorder(d.Canvas, d.Rect, 9, 1, rp.border, rp.shell)
 		}).Children(func() {
@@ -1177,7 +1177,7 @@ func (w *remoteToolsWindow) declareProcessScopeStrip(rp remoteVisualColors) {
 		}
 	}
 	counts := [3]int{total, hostCount, containerCount}
-	ui.Row().Height(34).PadSides(3, 4, 3, 4).Radius(8).Background(rp.shell).Items(ui.Center).Gap(2).Shrink(1).
+	ui.Row().Height(34).PadSides(3, 4, 3, 4).Radius(8).Items(ui.Center).Gap(2).Shrink(1).
 		Draw(func(d *ui.DrawContext) {
 			paintRoundedBorder(d.Canvas, d.Rect, 8, 1, rp.border, rp.shell)
 		}).Children(func() {
@@ -1306,7 +1306,7 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 			}
 			stoppedCount := len(view.containers) - runningCount
 			counts := [3]int{len(view.containers), runningCount, stoppedCount}
-			ui.Row().Height(30).PadSides(2, 3, 2, 3).Radius(7).Background(rp.recessed).Items(ui.Center).Gap(2).Shrink(0).
+			ui.Row().Height(30).PadSides(2, 3, 2, 3).Radius(7).Items(ui.Center).Gap(2).Shrink(0).
 				Draw(func(d *ui.DrawContext) {
 					paintRoundedBorder(d.Canvas, d.Rect, 7, 1, rp.border, rp.recessed)
 				}).Children(func() {
@@ -1394,7 +1394,7 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 		case remoteImages:
 			dangling := w.ui.danglingImageCount()
 			counts := [2]int{len(view.resources), dangling}
-			ui.Row().Height(30).PadSides(2, 3, 2, 3).Radius(7).Background(rp.recessed).Items(ui.Center).Gap(2).Shrink(0).
+			ui.Row().Height(30).PadSides(2, 3, 2, 3).Radius(7).Items(ui.Center).Gap(2).Shrink(0).
 				Draw(func(d *ui.DrawContext) {
 					paintRoundedBorder(d.Canvas, d.Rect, 7, 1, rp.border, rp.recessed)
 				}).Children(func() {

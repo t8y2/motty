@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"sync"
+	"time"
 
 	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/components"
@@ -99,11 +100,27 @@ func (state *State) paintInterfaceDialog(f *base.Frame, n *base.Node, fraction f
 	content := layout.Content
 	radiusSurface := metrics.RadiusSurface
 
+	center := func(r gfx.Rect) gfx.Point { return gfx.Point{X: r.X + r.Width/2, Y: r.Y + r.Height/2} }
+	scrimMotion := gfx.Presence{}
+	if theme.Transition.Duration > 0 {
+		scrimMotion = gfx.Presence{Motion: gfx.Motion{Duration: 100 * time.Millisecond, Easing: gfx.EaseCSS}, Fade: true}
+	}
+	key := spec.DismissID
+	if key.IsZero() {
+		key = spec.CloseID
+	}
+	if key.IsZero() {
+		key = spec.Scope
+	}
+
 	canvas.PushLayer(layer)
 	if !spec.Scope.IsZero() {
 		canvas.PushFocusScope(spec.Scope)
 	}
 
+	// Backdrop presence group (slot 0 = Viva's overlayBackdropPart), closed before
+	// the surface group so scrim and card fade with Viva's own motion timing.
+	canvas.BeginPresence(key, 0, scrimMotion, center(viewport))
 	// Scrim outside the card only: under the card the window layer stays clean.
 	scrim := gfx.Color{Alpha: 0.50}
 	if theme.Background.Red >= 0.5 {
@@ -139,12 +156,16 @@ func (state *State) paintInterfaceDialog(f *base.Frame, n *base.Node, fraction f
 			canvas.DrawPath(path, viewBox, gfx.PathStyle{Fill: scrim, FillRule: gfx.PathFillNonZero})
 		}
 	}
+	canvas.EndPresence()
 	if !spec.DismissID.IsZero() {
 		canvas.HitWithOptions(spec.DismissID, viewport, "Dismiss dialog", gfx.HitOptions{
 			Role: gfx.RoleButton, Disabled: disabled, SkipFocus: true, Backdrop: true,
 		})
 	}
 
+	// Surface presence group (slot 1 = Viva's overlaySurfacePart) stays open across
+	// children and closes before focus/Escape setup, matching dialog.End.
+	canvas.BeginPresence(key, 1, scrimMotion, center(content))
 	// theme.Popover is the unscaled popover color; scale its alpha once by the
 	// interface opacity fraction and draw the outline without a backing rect.
 	fill := theme.Popover
@@ -201,6 +222,7 @@ func (state *State) paintInterfaceDialog(f *base.Frame, n *base.Node, fraction f
 		f.PaintChild(c)
 	}
 	base.WidgetsOf(f).SetLayer(savedLayer)
+	canvas.EndPresence()
 
 	if !spec.Scope.IsZero() {
 		canvas.TrapFocus(spec.Scope)

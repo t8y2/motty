@@ -406,7 +406,10 @@ func (state *State) interfaceGroundPassthrough(color gfx.Color) gfx.Color {
 	if state.remoteWindow != nil && state.remoteWindow.owner != nil {
 		target = state.remoteWindow.owner
 	}
-	if target.interfaceOpacityFraction() < 1 {
+	// Over a background picture the shell ground pass is skipped, so the picture
+	// is the only backdrop: keep the panel's own scaled surface tint instead of
+	// dropping its alpha and showing the picture at full strength.
+	if target.interfaceOpacityFraction() < 1 && !state.showsBackground() {
 		color.Alpha = 0
 	}
 	return color

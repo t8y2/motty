@@ -99,6 +99,7 @@ type fileDocumentUI struct {
 }
 
 func (d *fileDocument) paint(canvas *gfx.Canvas, size gfx.Size) {
+	defer pushDialogPaintState(d.owner)()
 	defer canvas.SetReduceMotion(d.owner.beginInterfacePaint(canvas))
 	if d.note != nil {
 		d.paintNoteWindow(canvas, size)

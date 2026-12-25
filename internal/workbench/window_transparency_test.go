@@ -6,6 +6,7 @@ import (
 	"math"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -1167,6 +1168,134 @@ func TestDialogsRevealWindowContentBelowNotDesktop(t *testing.T) {
 				t.Fatalf("local proxy fillFound=%v scrimInside=%v, want true/false", lpFill, lpScrim)
 			}
 		})
+	}
+}
+
+func TestPictureBackdropKeepsPassThroughPanelTint(t *testing.T) {
+	state, _, _, _ := openTestSFTP(t)
+	state.options.TerminalTransparency = true
+	state.options.DynamicWindowTransparency = true
+	state.windowComposited.Store(true)
+	state.chooseAppearanceMode(appearanceCustom)
+	state.bg.set, state.bg.disabled = false, false
+	setInterfaceTransparencyForTest(state, 60)
+	state.syncInterfaceTransparency()
+	surface := state.pal.workspace
+	if got := state.interfaceGroundPassthrough(surface); got.Alpha != 0 {
+		t.Fatalf("without picture pass-through alpha = %v, want 0", got.Alpha)
+	}
+
+	// With a background picture showing on the terminal page, shell ground gaps are
+	// skipped, so pass-through surfaces must keep their own scaled tint over picture.
+	state.bg.set, state.bg.pix = true, make([]byte, 4*4*4)
+	state.bg.width, state.bg.height, state.bg.id = 4, 4, 1
+	state.syncInterfaceTransparency()
+	if !state.showsBackground() {
+		t.Fatal("expected background picture showing on terminal page")
+	}
+	got := state.interfaceGroundPassthrough(surface)
+	if got.Alpha < surface.Alpha-0.001 || got.Alpha > surface.Alpha+0.001 || got.Alpha < 0.39 || got.Alpha > 0.41 {
+		t.Fatalf("over picture pass-through alpha = %.3f, want single surface alpha %.3f (~0.40)", got.Alpha, surface.Alpha)
+	}
+}
+
+func TestRemoteToolsStripsDoNotStackDuplicateFills(t *testing.T) {
+	state, source, _, _ := openTestSFTP(t)
+	state.options.TerminalTransparency = true
+	state.options.DynamicWindowTransparency = true
+	state.windowComposited.Store(true)
+	state.chooseAppearanceMode(appearanceCustom)
+	setInterfaceTransparencyForTest(state, 60)
+	state.syncInterfaceTransparency()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := &remoteToolsWindow{owner: state, group: state.options.Group, connection: source.conn, mode: remoteModeProcesses, ctx: ctx, cancel: cancel}
+	w.session.ID = source.ID
+	w.bind(state, source)
+	w.ui.language, w.ui.messages = state.language, state.messages
+	w.ui.appearance, w.ui.pal, w.ui.theme = state.appearance, state.pal, state.theme
+	w.ui.modal, w.ui.activeSessionID, w.ui.remoteWindow = modalRemoteTools, source.ID, w
+	w.ui.remote = remoteToolsView{session: source.ID, title: source.Title, mode: remoteModeProcesses, tab: remoteProcesses, sort: state.remote.sort, serial: 1, columnWidths: &state.remoteColumnWidths, shellCustomLast: state.remote.shellCustomLast}
+
+	stackDepth := func() int {
+		dialogPaintStack.Lock()
+		defer dialogPaintStack.Unlock()
+		return len(dialogPaintStack.states)
+	}
+	beforeDepth := stackDepth()
+	size := gfx.Size{Width: 1240, Height: 800}
+	var canvas gfx.Canvas
+	for range 3 {
+		canvas.Reset()
+		w.paint(&canvas, size)
+	}
+	if afterDepth := stackDepth(); afterDepth != beforeDepth {
+		t.Fatalf("remote tools paint leaked dialog paint stack depth: before=%d after=%d", beforeDepth, afterDepth)
+	}
+	for _, r := range canvas.Rectangles() {
+		if r.Color.Alpha <= 0 || (r.Radius != 7 && r.Radius != 8 && r.Radius != 9) || r.Bounds.Height < 28 || r.Bounds.Height > 36 || r.Bounds.Width < 100 {
+			continue
+		}
+		count := 0
+		for _, other := range canvas.Rectangles() {
+			if other.Color.Alpha > 0 && other.Bounds == r.Bounds && other.Radius == r.Radius {
+				count++
+			}
+		}
+		if count > 1 {
+			t.Fatalf("strip rect %+v radius %.1f has %d stacked full-size fills, want 1", r.Bounds, r.Radius, count)
+		}
+	}
+}
+
+func TestDialogPresenceTransitionRunsWithInterfaceTransparency(t *testing.T) {
+	options := testOptions(t)
+	options.TerminalTransparency = true
+	options.DynamicWindowTransparency = true
+	state := newTestState(t, options)
+	state.windowComposited.Store(true)
+	state.chooseAppearanceMode(appearanceCustom)
+	setInterfaceTransparencyForTest(state, 60)
+	state.syncInterfaceTransparency()
+	state.theme.Transition.Duration = 120 * time.Millisecond
+	state.openCommandPalette()
+
+	clockNow := 1000 * time.Millisecond
+	var canvas gfx.Canvas
+	canvas.SetClock(func() time.Duration { return clockNow })
+	size := gfx.Size{Width: 1400, Height: 1000}
+	cardAlpha := func() float32 {
+		canvas.Reset()
+		canvas.BeginFrame()
+		state.Paint(&canvas, size)
+		canvas.EndFrame()
+		var lastAlpha float32 = -1
+		var lastOrder uint32
+		for _, r := range canvas.Rectangles() {
+			if r.Bounds.Width == commandPaletteWidth && math.Abs(float64(r.Color.Red-state.theme.Popover.Red)) < 0.005 {
+				if lastAlpha < 0 || r.Order >= lastOrder {
+					lastAlpha, lastOrder = r.Color.Alpha, r.Order
+				}
+			}
+		}
+		return lastAlpha
+	}
+	first := cardAlpha()
+	if first < 0 || first >= 0.39 {
+		t.Fatalf("dialog first fade-in frame alpha = %.3f, want below 0.40 (presence fade active)", first)
+	}
+	clockNow += 25 * time.Millisecond
+	mid := cardAlpha()
+	if mid <= first || mid >= 0.39 {
+		t.Fatalf("dialog mid fade-in alpha = %.3f (first %.3f), want increasing and below 0.40", mid, first)
+	}
+	clockNow += 500 * time.Millisecond
+	settled := cardAlpha()
+	if settled < 0.39 || settled > 0.41 {
+		t.Fatalf("dialog settled alpha = %.3f, want 0.40 after presence fade completes", settled)
+	}
+	if canvas.Animating() {
+		t.Fatal("canvas still animating after dialog presence transition duration elapsed")
 	}
 }
 

@@ -801,6 +801,7 @@ func (w *detachedPanelWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 	if w == nil || w.closed || w.owner == nil || w.owner.closed {
 		return
 	}
+	defer pushDialogPaintState(w.owner)()
 	state := w.owner
 	canvas.SetTree(&tree)
 	if id, ok := canvas.ClickTarget(); ok {
