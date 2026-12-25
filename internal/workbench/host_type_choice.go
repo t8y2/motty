@@ -3,6 +3,7 @@ package workbench
 import (
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -506,12 +507,22 @@ func (state *State) declareHostTypeDialog() {
 		Scope: dialogScope, CloseID: hitDialogClose, InitialFocusID: initial,
 	})
 	dialog.Body(func() {
+		form := &state.editor.form
+		form.chooserItemCount = 0
+		chrome := &state.chrome
+		if chrome.hostTypeChooserDraw == nil {
+			chrome.hostTypeChooserDraw = state.drawHostTypeChooserOverlay
+		}
 		ui.Column().Fill().Gap(10).Children(func() {
 			state.declareHostTypeSearchField(visible)
-			ui.Scroll().FillWidth().Grow(1).Basis(0).Scrollbars().ScrollbarSize(6).
+			scroller := ui.Scroll().FillWidth().Grow(1).Basis(0).Scrollbars().ScrollbarSize(6).
 				ScrollbarIDs(hitHostTypeChooserScroll, gfx.ID{}).
-				ScrollbarLabels(m.FieldConnectionType, "").Children(func() {
-				ui.Column().FillWidth().PadSides(2, 8, 4, 2).Gap(10).Children(func() {
+				ScrollbarLabels(m.FieldConnectionType, "")
+			form.chooserScroll = scroller.ScrollState()
+			form.chooserBox = scroller
+			scroller.Children(func() {
+				content := ui.Column().FillWidth().PadSides(2, 8, 4, 2).Gap(10)
+				content.Children(func() {
 					if len(visible) == 0 {
 						ui.Text(m.HostTypes.NoMatch).FontSize(metrics.FontSizeS).Color(pal.muted).
 							LineHeight(18).MarginSides(12, 8, 8, 8)
@@ -536,10 +547,20 @@ func (state *State) declareHostTypeDialog() {
 								first := groupItems[index]
 								hasSecond := index+1 < groupCount
 								ui.Row().FillWidth().Gap(8).Children(func() {
-									state.declareHostTypeChooserCard(first, first.kind == current)
+									firstBox := state.declareHostTypeChooserCard(first, first.kind == current)
+									if form.chooserItemCount < len(form.chooserItemBoxes) {
+										form.chooserItemBoxes[form.chooserItemCount] = firstBox
+										form.chooserItemKinds[form.chooserItemCount] = first.kind
+										form.chooserItemCount++
+									}
 									if hasSecond {
 										second := groupItems[index+1]
-										state.declareHostTypeChooserCard(second, second.kind == current)
+										secondBox := state.declareHostTypeChooserCard(second, second.kind == current)
+										if form.chooserItemCount < len(form.chooserItemBoxes) {
+											form.chooserItemBoxes[form.chooserItemCount] = secondBox
+											form.chooserItemKinds[form.chooserItemCount] = second.kind
+											form.chooserItemCount++
+										}
 									} else {
 										ui.Slot().Grow(1).Basis(0)
 									}
@@ -548,6 +569,7 @@ func (state *State) declareHostTypeDialog() {
 						})
 					}
 				})
+				content.DrawOver(chrome.hostTypeChooserDraw)
 			})
 		})
 	})
@@ -556,7 +578,30 @@ func (state *State) declareHostTypeDialog() {
 	})
 }
 
-func (state *State) declareHostTypeChooserCard(spec hostTypeSpec, active bool) {
+func (state *State) drawHostTypeChooserOverlay(d *ui.DrawContext) {
+	form := &state.editor.form
+	if !form.chooserBox.Valid() {
+		form.chooserViewport = gfx.Rect{}
+		return
+	}
+	form.chooserViewport = form.chooserBox.Rect()
+	focused := d.Canvas.Focused()
+	for i := 0; i < form.chooserItemCount; i++ {
+		if !form.chooserItemBoxes[i].Valid() {
+			continue
+		}
+		id := hitHostTypeChoice.At(int(form.chooserItemKinds[i]))
+		if focused == id && form.lastFocus != id {
+			form.lastFocus = id
+			if form.revealChooser(form.chooserItemBoxes[i].Rect()) {
+				d.Canvas.RequestFrameIn(time.Nanosecond)
+			}
+			break
+		}
+	}
+}
+
+func (state *State) declareHostTypeChooserCard(spec hostTypeSpec, active bool) ui.Box {
 	pal := state.pal
 	canvas := ui.Canvas()
 	id := hitHostTypeChoice.At(int(spec.kind))
@@ -594,6 +639,7 @@ func (state *State) declareHostTypeChooserCard(spec hostTypeSpec, active bool) {
 			ui.Text(desc).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(17).Ellipsis()
 		})
 	})
+	return card
 }
 
 // declareHostConnectionEntry declares the narrow-window form's connection-type
@@ -705,12 +751,16 @@ func (state *State) hostTypeKey(event gfx.KeyEvent) gfx.EventResult {
 		if at == 0 {
 			return gfx.EventResult{Handled: true}
 		}
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitHostTypeChoice.At(int(specs[at-1].kind)), FocusVisible: true}
+		nextKind := specs[at-1].kind
+		state.editor.form.revealSidebarKind(nextKind)
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitHostTypeChoice.At(int(nextKind)), FocusVisible: true}
 	case gfx.KeyDown, gfx.KeyRight:
 		if at+1 >= len(specs) {
 			return gfx.EventResult{Handled: true}
 		}
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitHostTypeChoice.At(int(specs[at+1].kind)), FocusVisible: true}
+		nextKind := specs[at+1].kind
+		state.editor.form.revealSidebarKind(nextKind)
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitHostTypeChoice.At(int(nextKind)), FocusVisible: true}
 	default:
 		return gfx.EventResult{}
 	}
@@ -778,10 +828,12 @@ func (state *State) hostTypeGridKey(specs []hostTypeSpec, targetKind hostConnect
 	default:
 		return gfx.EventResult{}
 	}
+	nextKind := rows[nextRow][nextCol]
+	state.editor.form.revealChooserKind(nextKind)
 	return gfx.EventResult{
 		Handled:      true,
 		Repaint:      true,
-		Focus:        hitHostTypeChoice.At(int(rows[nextRow][nextCol])),
+		Focus:        hitHostTypeChoice.At(int(nextKind)),
 		FocusVisible: true,
 	}
 }

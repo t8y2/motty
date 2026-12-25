@@ -30,6 +30,14 @@ type hostFormScroll struct {
 	sidebarItemBoxes [len(hostTypeCatalog)]ui.Box
 	sidebarItemKinds [len(hostTypeCatalog)]hostConnectionType
 	sidebarItemCount int
+	// chooserScroll, chooserBox and chooserViewport track the narrow-window
+	// grouped chooser scroll area so arrow navigation keeps focused cards visible.
+	chooserScroll    *ui.ScrollState
+	chooserBox       ui.Box
+	chooserViewport  gfx.Rect
+	chooserItemBoxes [len(hostTypeCatalog)]ui.Box
+	chooserItemKinds [len(hostTypeCatalog)]hostConnectionType
+	chooserItemCount int
 	typeCache        hostTypeFilterCache
 	// layoutBody is the body rect the dialog's declaration computed last frame.
 	layoutBody        gfx.Rect
@@ -551,21 +559,45 @@ func (f *hostFormScroll) reveal(bounds gfx.Rect) {
 	f.scrollTo(offset)
 }
 
-func (f *hostFormScroll) revealSidebar(bounds gfx.Rect) {
-	if f.sidebarScroll == nil || bounds.Height <= 0 {
-		return
+func (f *hostFormScroll) revealSidebar(bounds gfx.Rect) bool {
+	return revealScrollRect(f.sidebarScroll, f.sidebarViewport, bounds)
+}
+
+func (f *hostFormScroll) revealSidebarKind(kind hostConnectionType) bool {
+	for i := 0; i < f.sidebarItemCount; i++ {
+		if f.sidebarItemKinds[i] == kind && f.sidebarItemBoxes[i].Valid() {
+			return f.revealSidebar(f.sidebarItemBoxes[i].Rect())
+		}
 	}
-	view := f.sidebarViewport
-	if view.Height <= 0 {
-		return
+	return false
+}
+
+func (f *hostFormScroll) revealChooser(bounds gfx.Rect) bool {
+	return revealScrollRect(f.chooserScroll, f.chooserViewport, bounds)
+}
+
+func (f *hostFormScroll) revealChooserKind(kind hostConnectionType) bool {
+	for i := 0; i < f.chooserItemCount; i++ {
+		if f.chooserItemKinds[i] == kind && f.chooserItemBoxes[i].Valid() {
+			return f.revealChooser(f.chooserItemBoxes[i].Rect())
+		}
 	}
-	offset := f.sidebarScroll.Offset
+	return false
+}
+
+func revealScrollRect(scroll *ui.ScrollState, view, bounds gfx.Rect) bool {
+	if scroll == nil || bounds.Height <= 0 || view.Height <= 0 {
+		return false
+	}
+	before := scroll.Offset
+	offset := before
 	if bounds.Y < view.Y {
 		offset += bounds.Y - view.Y
 	} else if bottom := bounds.Y + bounds.Height; bottom > view.Y+view.Height {
 		offset += bottom - (view.Y + view.Height)
 	}
-	f.sidebarScroll.ScrollTo(max(0, min(f.sidebarScroll.Max(), offset)))
+	scroll.ScrollTo(max(0, min(scroll.Max(), offset)))
+	return scroll.Offset != before
 }
 
 // Host selectors paint while the body clip is open. Their popups belong to the

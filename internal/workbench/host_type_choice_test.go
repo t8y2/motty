@@ -329,6 +329,63 @@ func TestNarrowWindowFallsBackToGroupedTypeChooserWithSearchAndGridKeys(t *testi
 	}
 }
 
+// Arrow-key navigation past the visible fold scrolls the target protocol item
+// into view immediately in both the split sidebar and the narrow chooser.
+func TestHostTypeKeyboardNavigationScrollsOffscreenItemsIntoView(t *testing.T) {
+	// 1. Split sidebar on a short window (1000x500): stepping down to the last
+	// item (ADB) scrolls the sidebar on the very same key/paint cycle.
+	state := newTestState(t, testOptions(t))
+	state.openNewHostDialog()
+	driver := modalEventDriverSize(t, state, 1000, 500)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if state.editor.form.sidebarScroll == nil || state.editor.form.sidebarScroll.Max() <= 0 {
+		t.Fatalf("expected scrollable sidebar at 1000x500, scroll=%v", state.editor.form.sidebarScroll)
+	}
+	target := hitHostTypeChoice.At(int(connectionSSH))
+	for range len(hostTypeCatalog) {
+		res := state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: target})
+		if !res.Focus.IsZero() {
+			target = res.Focus
+		}
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if state.editor.form.sidebarScroll.Offset <= 0 {
+		t.Fatalf("sidebar did not scroll to reveal offscreen focused item: offset=%v max=%v",
+			state.editor.form.sidebarScroll.Offset, state.editor.form.sidebarScroll.Max())
+	}
+
+	// 2. Narrow chooser on a short window (700x500): stepping down across card
+	// rows scrolls the chooser scroller so bottom cards stay visible.
+	narrowState := newTestState(t, testOptions(t))
+	narrowState.openNewHostDialog()
+	narrowState.openHostTypeChooser()
+	narrowDriver := modalEventDriverSize(t, narrowState, 700, 500)
+	if err := narrowDriver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if narrowState.editor.form.chooserScroll == nil || narrowState.editor.form.chooserScroll.Max() <= 0 {
+		t.Fatalf("expected scrollable narrow chooser at 700x500, scroll=%v", narrowState.editor.form.chooserScroll)
+	}
+	target = hitHostTypeChoice.At(int(connectionSSH))
+	for range 8 {
+		res := narrowState.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: target})
+		if !res.Focus.IsZero() {
+			target = res.Focus
+		}
+		if err := narrowDriver.Paint(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if narrowState.editor.form.chooserScroll.Offset <= 0 {
+		t.Fatalf("narrow chooser did not scroll to reveal offscreen focused card: offset=%v max=%v",
+			narrowState.editor.form.chooserScroll.Offset, narrowState.editor.form.chooserScroll.Max())
+	}
+}
+
 func BenchmarkHostDialogSplitPaint(b *testing.B) {
 	state := newTestState(b, testOptions(b))
 	state.openHostDialog()

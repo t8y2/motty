@@ -2179,6 +2179,7 @@ type chromeLayout struct {
 	hostDialogSubmitLabel string
 	hostFormViewportDraw  func(*ui.DrawContext)
 	hostFormFieldsDraw    func(*ui.DrawContext)
+	hostTypeChooserDraw   func(*ui.DrawContext)
 	// hostTestButton, hostTestMessage, hostCancelButton and hostSubmitButton are
 	// the host form footer's page controls; the message slot's Draw keeps the
 	// controls in the form's tab ring and paints what the last test found.
@@ -4556,7 +4557,9 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 			form.addSidebarStop(id, rect)
 			if focused == id && form.lastFocus != id {
 				form.lastFocus = id
-				form.revealSidebar(rect)
+				if form.revealSidebar(rect) {
+					canvas.RequestFrameIn(time.Nanosecond)
+				}
 			}
 		}
 	} else {
