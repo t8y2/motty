@@ -47,6 +47,10 @@ type Group struct {
 	// autoStartForwardsClaimed is set by the first window that loads the saved
 	// forwards, so later windows do not start the same listeners again.
 	autoStartForwardsClaimed bool
+	// forwardShares are the active port forwards of this process, keyed by the
+	// saved forward's ID. They belong to the group because a listener or remote
+	// bind can only exist once, whichever window holds the tab.
+	forwardShares map[uint32]*forwardShare
 }
 
 // NewGroup returns an empty group.
@@ -233,6 +237,7 @@ func (group *Group) join(state *State) {
 	if job != nil {
 		job.subscribe(state.options.Invalidate)
 	}
+	state.syncSharedForwards()
 }
 
 func (group *Group) leave(state *State) {
@@ -245,7 +250,29 @@ func (group *Group) leave(state *State) {
 			break
 		}
 	}
+	removedShare := false
+	for id, share := range group.forwardShares {
+		if share != nil && share.owner == state {
+			delete(group.forwardShares, id)
+			removedShare = true
+		}
+	}
+	var members []*State
+	if removedShare {
+		members = append(members, group.members...)
+	}
 	group.mu.Unlock()
+	if removedShare {
+		for _, member := range members {
+			if member == nil || member == state || member.closed || member.callbacksClosed.Load() {
+				continue
+			}
+			member.syncSharedForwards()
+			if member.options.Invalidate != nil {
+				member.options.Invalidate()
+			}
+		}
+	}
 	if left {
 		// The work the window was doing left with it: the icon stands for the
 		// windows that remain.
