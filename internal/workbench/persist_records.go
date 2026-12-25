@@ -338,6 +338,7 @@ var syncedSettings = map[string]bool{
 	"terminal_middle_click_paste_off": true,
 	"terminal_tab_title":              true, // read legacy shared preference
 	"tab_title_mode":                  true,
+	"tab_ip_suffix":                   true,
 	"number_duplicate_tabs":           true,
 	"terminal_show_latency":           true,
 	"toolbars":                        true,

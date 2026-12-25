@@ -263,16 +263,49 @@ func TestAgentVaultFailureIsNotAMissingPassword(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			world := newAgentWorld(t)
 			tc.prepare(world)
+			// Even after an update, a locked or missing credential needs its
+			// own remedy. Keep the denied case without a replacement watcher.
+			if tc.name != "denied" {
+				world.options.Reload.Changed = func() bool { return true }
+			}
 			_, call := testAgentDispatch(t, world)
 			loads := world.keys.loadCount()
 			result := call(context.Background(), tools.NameTerminalExec, []byte(`{"command":"echo hello"}`))
 			if !result.IsError || !strings.Contains(result.Text, tc.want) || world.keys.loadCount() != loads {
 				t.Fatalf("want %q without an unlock prompt, got %s", tc.want, result.Text)
 			}
+			if strings.Contains(result.Text, "restart") {
+				t.Fatalf("unexpected restart advice: %s", result.Text)
+			}
 			if tc.name != "empty" && strings.Contains(result.Text, "no password is saved") {
 				t.Fatal(result.Text)
 			}
 		})
+	}
+}
+
+func TestAgentVaultDeniedAfterReplacement(t *testing.T) {
+	world := newAgentWorld(t)
+	world.options.Keystore = deniedAgentKeystore{world.keys}
+	replaced := false
+	world.options.Reload.Changed = func() bool { return replaced }
+	_, call := testAgentDispatch(t, world)
+	loads := world.keys.loadCount()
+	for _, changed := range []bool{false, true} {
+		replaced = changed
+		result := call(context.Background(), tools.NameTerminalExec, []byte(`{"command":"echo hello"}`))
+		if !result.IsError || !strings.Contains(result.Text, vault.ErrKeystoreDenied.Error()) {
+			t.Fatalf("lost the original credential error: %s", result.Text)
+		}
+		if strings.Contains(result.Text, "restart") != changed {
+			t.Fatalf("replacement=%t, unexpected recovery advice: %s", changed, result.Text)
+		}
+		if changed && (!strings.Contains(result.Text, "MCP client") || !strings.Contains(result.Text, "results")) {
+			t.Fatalf("missing client-side restart or result retention guidance: %s", result.Text)
+		}
+	}
+	if world.keys.loadCount() != loads || len(world.server.ran()) != 0 {
+		t.Fatal("credential failure prompted for unlock or executed the command")
 	}
 }
 

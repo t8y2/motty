@@ -24,6 +24,9 @@ type command struct {
 	args, env []string
 	dir       string
 	input     string
+	// features is the CLI's own feature list, when its probe reads one. A key
+	// present with either value means the installed build supports it.
+	features map[string]bool
 }
 
 // PathEnv carries the user's login PATH into a process Motty starts on its own

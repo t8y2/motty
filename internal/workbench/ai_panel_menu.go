@@ -15,6 +15,7 @@ var (
 	hitAIMenuCopy        = tree.ID(aiMenuHits, "ai-menu-copy")
 	hitAIMenuCopyCode    = tree.ID(aiMenuHits, "ai-menu-copy-code")
 	hitAIMenuCopyMessage = tree.ID(aiMenuHits, "ai-menu-copy-message")
+	hitAIMenuEdit        = tree.ID(aiMenuHits, "ai-menu-edit")
 	hitAIMenuAsk         = tree.ID(aiMenuHits, "ai-menu-ask")
 	hitAIMenuAdd         = tree.ID(aiMenuHits, "ai-menu-add")
 	hitAIMenuSelectAll   = tree.ID(aiMenuHits, "ai-menu-select-all")
@@ -169,6 +170,11 @@ func (state *State) declareAIMenu() {
 	rows.add(components.ContextMenuItem{
 		ID: hitAIMenuCopyMessage, Label: aiMessages.MenuCopyMessage, Icon: icon(iconCopy), Disabled: menu.messageText == "",
 	})
+	if menu.row >= 0 && menu.row < len(state.ai.items) && state.ai.items[menu.row].kind == aiUser && state.aiCanEdit() {
+		rows.add(components.ContextMenuItem{
+			ID: hitAIMenuEdit, Label: aiMessages.EditMessage, Icon: icon(iconPencil),
+		})
+	}
 	rows.separate()
 	if hasSelection {
 		rows.add(components.ContextMenuItem{
@@ -213,6 +219,8 @@ func (state *State) chooseAIMenu(id gfx.ID) {
 				panel.copied, panel.copiedAt = menu.messageText, state.now()
 			}
 		}
+	case hitAIMenuEdit:
+		state.aiEditMessage(menu.row)
 	case hitAIMenuAdd:
 		if selected, ok := state.aiTextSelectionText(); ok {
 			state.addAISelection(selected)

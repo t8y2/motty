@@ -425,13 +425,47 @@ func (s *codexSession) onNotification(method string, params json.RawMessage) {
 	}
 }
 
-func codexMCPOverrides(foreign []string, url, server string, names []string) []string {
+// Codex publishes MCP tools under a per-server namespace (for example
+// mcp__motty_ab12) and routes a call without a namespace only to the default
+// functions namespace. Models and relays that omit the namespace field get
+// "unsupported call: terminal_exec" for every Motty tool. Codex's
+// non_prefixed_mcp_tool_names option can place a server named functions in
+// that default namespace, so both bare and namespaced calls resolve.
+const (
+	codexDefaultNamespaceServer = "functions"
+	codexNonPrefixedFeature     = "non_prefixed_mcp_tool_names"
+)
+
+// codexDefaultNamespace reports whether this Codex build can publish Motty's
+// tools in the default functions namespace. A user-defined server of the same
+// name keeps the isolated per-session server name, because config layers
+// merge that server's fields with the override.
+func codexDefaultNamespace(c command, foreign []string) bool {
+	if _, ok := c.features[codexNonPrefixedFeature]; !ok {
+		return false
+	}
+	for _, name := range foreign {
+		if name == codexDefaultNamespaceServer {
+			return false
+		}
+	}
+	return true
+}
+
+func codexMCPOverrides(foreign []string, url, server string, names []string, defaultNamespace bool) []string {
 	entries := make([]string, 0, len(foreign)+1)
 	for _, name := range foreign {
+		if defaultNamespace && name == server {
+			continue
+		}
 		entries = append(entries, strconv.Quote(name)+"={enabled=false}")
 	}
 	entries = append(entries, strconv.Quote(server)+"={url="+strconv.Quote(url)+`,bearer_token_env_var="MOTTY_CLI_TOKEN",required=true,default_tools_approval_mode="approve",enabled_tools=`+jsonString(names)+",tool_timeout_sec=900}")
-	return append(append([]string{}, codexControls...), "mcp_servers={"+strings.Join(entries, ",")+"}")
+	overrides := append([]string{}, codexControls...)
+	if defaultNamespace {
+		overrides = append(overrides, `features.`+codexNonPrefixedFeature+`={enabled=true,server_names=["functions"]}`)
+	}
+	return append(overrides, "mcp_servers={"+strings.Join(entries, ",")+"}")
 }
 
 func newCodexSession(parent context.Context, kind string, base command, req llm.Request, setup codexSetup, key string) (*codexSession, error) {
@@ -454,6 +488,10 @@ func newCodexSession(parent context.Context, kind string, base command, req llm.
 	foreign, err := foreignMCP(parent, kind, base, dir)
 	if err != nil {
 		return fail(err)
+	}
+	defaultNamespace := codexDefaultNamespace(base, foreign)
+	if defaultNamespace {
+		s.serverName = codexDefaultNamespaceServer
 	}
 	token := mcp.GenerateToken()
 	names := make([]string, 0, len(req.Tools))
@@ -486,7 +524,7 @@ func newCodexSession(parent context.Context, kind string, base command, req llm.
 	c := base
 	c.dir = dir
 	args := append(append([]string{}, base.args...), "app-server", "--listen", "stdio://")
-	c.args = withOverrides(args, codexMCPOverrides(foreign, endpoint, s.serverName, names))
+	c.args = withOverrides(args, codexMCPOverrides(foreign, endpoint, s.serverName, names, defaultNamespace))
 	c.env = append(append([]string{}, base.env...), "MOTTY_CLI_TOKEN="+token)
 	rpc, err := startCodexRPC(c, s.onNotification)
 	if err != nil {

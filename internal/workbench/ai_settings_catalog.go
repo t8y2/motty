@@ -307,6 +307,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		}
 	}
 	add("tab_number_keys", m.SettingsTabNumberKeys, s.tabNumberChoiceLabel(s.tabNumberChoice()), modifier, aiChoiceLabels(tabNumberChoices[:], s.tabNumberChoiceLabel))
+	addBool("tab_ip_suffix", m.SettingsTabIPSuffix, &s.tabIPSuffix, p.TabIPSuffix, false)
 	addBool("number_duplicate_tabs", m.SettingsNumberDuplicateTabs, &s.numberDuplicateTabs, p.NumberDuplicateTabs, false)
 	section = m.SettingsSecAlerts
 	addBool("terminal_bell", t.BellRow, &s.terminalBellOff, !p.TerminalBellOff, true)

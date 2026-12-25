@@ -996,6 +996,10 @@ func (h *Handler) dropH264Decoder(surfID uint16) {
 		dec.Close()
 		delete(h.h264AuxDecoders, surfID)
 	}
+	// A restarted stream must be able to recreate the auxiliary decoder too;
+	// otherwise one transient creation failure leaves the surface main-only
+	// for the rest of its lifetime.
+	delete(h.h264AuxFailed, surfID)
 }
 
 // h264Decoder returns the surface's decoder, creating it on first use. The
@@ -1149,6 +1153,15 @@ const (
 // and only v8.1 (with AVC420_ENABLED) and v8.0 are advertised. Otherwise v10.7
 // through v8.0 are advertised (highest first), with AVC_DISABLED omitted on v10.x
 // only when avcEnabled is set for raw H.264 pass-through.
+//
+// The v10.x-capable path never sets AVC420_ENABLED in the v8.1 set, even when
+// H.264 is enabled. A server that tops out at RDPGFX 8.1 (Windows 8.1, Server
+// 2012 R2) takes the flag as permission to encode frames in H.264 and ends the
+// session with ERRINFO_GRAPHICS_SUBSYSTEM_FAILED (0x112F) when its server-side
+// encoder fails, which Windows Server 2012 R2 does on virtual machines and for
+// resolutions above its 2048-pixel limit. Current Windows mstsc does not request
+// AVC420 in its v8.1 set either; servers that can use H.264 over EGFX negotiate
+// one of the v10.x sets, whose flags stay AVC-enabled here.
 func (h *Handler) SendCapsAdvertise() error {
 	type capEntry struct {
 		version uint32
@@ -1187,7 +1200,11 @@ func (h *Handler) SendCapsAdvertise() error {
 				// matching mstsc's capability negotiation.
 				v103flags = FlagAVCThinclient
 			}
-			v81flags = FlagAVC420Enabled | FlagSmallCache
+			// SMALL_CACHE alone is a valid v8.1 combination (MS-RDPEGFX
+			// 2.2.3.2) and keeps the server's bitmap cache within the 16 MB
+			// this client then allows. AVC420_ENABLED is left out on purpose:
+			// see the comment above SendCapsAdvertise.
+			v81flags = FlagSmallCache
 		}
 		caps = []capEntry{
 			{CapVersion107, v103flags},

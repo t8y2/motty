@@ -555,6 +555,10 @@ func (state *State) clickUpdateDialog(id gfx.ID) {
 		state.update.skipped = state.update.release.Version
 		state.save()
 	case hitUpdateDownload:
+		if state.canDownloadUpdate() {
+			state.askDownloadUpdate()
+			return
+		}
 		state.openExternal(state.update.release.URL)
 	case hitUpdateInstall:
 		state.askInstall()
@@ -596,7 +600,7 @@ type updateState struct {
 	offer       bool   // a dialog about release is waiting for its turn
 	skipped     string // the version the user asked not to be reminded of
 	announced   string // the version a background check already told the user about
-	install     updateInstall
+	run         updateRun
 	notes       updateNotes
 }
 
@@ -654,7 +658,7 @@ func (state *State) paintUpdateRows(page *settingsPage) {
 	}
 	if state.update.available {
 		label := m.GeneralUpdateDownload
-		if state.canInstallUpdate() {
+		if state.canInstallUpdate() || state.canDownloadUpdate() {
 			label = m.GeneralUpdateInstall
 		}
 		actions = append(actions, components.ButtonAction{ID: hitSettingsUpdateDownload, Label: label})
@@ -738,10 +742,10 @@ func (state *State) announceUpdate(version string) {
 }
 
 // openUpdateOffer shows what the update would do, or the release page when this
-// program cannot replace itself.
+// program can neither install nor download the update itself.
 func (state *State) openUpdateOffer() {
 	switch {
-	case state.canInstallUpdate():
+	case state.canInstallUpdate(), state.canDownloadUpdate():
 		state.update.offer = true
 		state.showNextPrompt()
 	case state.update.available:

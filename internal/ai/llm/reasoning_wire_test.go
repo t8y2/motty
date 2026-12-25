@@ -184,6 +184,45 @@ func TestOpenAIReasoningContentRoundTrip(t *testing.T) {
 	}
 }
 
+// A reasoning-only assistant turn carried into a retry keeps its reasoning
+// on the Chat Completions wire, with an empty content so it stays a turn
+// that answered nothing visible.
+func TestReasoningOnlyTurnWireFormat(t *testing.T) {
+	carried, ok := ReasoningOnlyTurn([]ThinkingBlock{{Text: "checked df; next read the mount table"}})
+	if !ok {
+		t.Fatal("replayable reasoning did not produce a turn")
+	}
+	body, err := (&openAI{}).buildBody(Request{
+		Model:    "deepseek-flash",
+		Messages: []Message{{Role: RoleUser, Text: "check the disk"}, carried},
+		Tools:    []ToolSpec{{Name: "run"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		Messages []struct {
+			Role             string          `json:"role"`
+			Content          json.RawMessage `json:"content"`
+			ReasoningContent string          `json:"reasoning_content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw.Messages) != 2 {
+		t.Fatalf("messages = %s", body)
+	}
+	turn := raw.Messages[1]
+	if turn.Role != "assistant" || string(turn.Content) != `""` ||
+		turn.ReasoningContent != "checked df; next read the mount table" {
+		t.Fatalf("reasoning-only turn = %+v, body %s", turn, body)
+	}
+	if _, ok := ReasoningOnlyTurn([]ThinkingBlock{{Text: "signed", Signature: "sig"}}); ok {
+		t.Fatal("a signed block from another API was carried to Chat Completions")
+	}
+}
+
 // Thinking another API wrote is not the provider's own and must not leak into
 // its request, and an unsigned block must not reach the Messages API, which
 // rejects what it did not sign.

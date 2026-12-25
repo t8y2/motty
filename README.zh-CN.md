@@ -321,6 +321,13 @@ agent 通过 stdio 启动它，它只使用你对 agent 开放的主机，没有
 打开的终端会话，其会话 ID 与主机 ID 不同；独立服务的 `list_sessions` 仍以主机 ID
 列出已授权主机，供其命令和文件工具使用。
 
+窗口版 HTTP MCP 还提供 `serial_close` 和 `serial_reopen` 控制桌面上已打开的串口
+控制台：`serial_close` 关闭端口并把设备释放给其他程序，标签页和已保留的屏幕内容
+保持不变；`serial_reopen` 按该标签页当前的串口参数（包含已保存的主机修改）在原标签页里
+重新打开端口。传入 `list_sessions` 给出的会话 `session_id`。正在执行的命令或文件传输须先结束。
+`serial_reopen` 返回 `ready`、`connecting` 或设备错误，对已打开的串口不做改动。
+两个工具都遵循 HTTP MCP 访问级别。
+
 端口转发可通过 `forward_list`、`forward_update`、`forward_create` 和
 `forward_remove` 管理。`forward_list` 返回已保存转发的 id、模式、SSH 主机、监听地址和
 目标；窗口版 HTTP MCP 只列出其 SSH 主机已对 agent 开放的转发并附带运行状态，`mcp-serve`

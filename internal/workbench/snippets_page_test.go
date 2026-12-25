@@ -6,7 +6,20 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/keymap"
 )
+
+func TestSnippetShortcutReachesTerminalWithShiftedPunctuation(t *testing.T) {
+	for _, chord := range []keymap.Chord{
+		{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Char: '-'},
+		{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Char: '`'},
+		{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Char: '/'},
+	} {
+		if !snippetShortcutReachesTerminal(chord) {
+			t.Fatalf("chord %+v was not seen as reaching the terminal", chord)
+		}
+	}
+}
 
 // Committing an input-method composition whose text matches the preedit must
 // still reach the snippet name; otherwise the sidebar keeps the old name.

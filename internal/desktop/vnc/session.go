@@ -8,6 +8,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"time"
 
 	"motty/internal/desktop"
 	"motty/internal/rfb"
@@ -56,6 +57,12 @@ type Session struct {
 	// pixels; the zero Rect shows all of it. The frame shows the same region,
 	// which is set again whenever the desktop is resized. Guarded by mu.
 	view desktop.Rect
+	// wheelAt and wheelBudget pace wheel notches sent to a macOS Screen
+	// Sharing server (see takeWheelNotches). Guarded by mu. wheelClock is
+	// time.Now; tests may replace it.
+	wheelAt     time.Time
+	wheelBudget float32
+	wheelClock  func() time.Time
 }
 
 var _ desktop.Session = (*Session)(nil)
@@ -64,6 +71,7 @@ var _ desktop.PointerSource = (*Session)(nil)
 var _ desktop.AccountSource = (*Session)(nil)
 var _ desktop.ClipboardSharer = (*Session)(nil)
 var _ desktop.CommandPaste = (*Session)(nil)
+var _ desktop.WheelScaler = (*Session)(nil)
 var _ desktop.ScreenSource = (*Session)(nil)
 var _ desktop.ScreenSelector = (*Session)(nil)
 var _ desktop.RegionViewer = (*Session)(nil)
@@ -204,6 +212,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 		Username: opts.Username, Password: opts.Password,
 		AskPassword: opts.AskPassword, AskCredentials: opts.AskCredentials,
 		PixelFormat: pixelFormat(opts.ColorDepth), Encodings: encodings(opts.Encoding),
+		Clipboard: opts.Clipboard,
 	}
 	// Keep the system account the server accepts: macOS Screen Sharing shows its
 	// own login window after authenticating it, and the workbench types this
@@ -446,14 +455,31 @@ func (session *Session) Account() (username, password string, ok bool) {
 		session.accountUsername != "" && session.accountPassword != ""
 }
 
+// appleScreenSharing reports whether the server is macOS Screen Sharing: it
+// announced Apple's vendor protocol version, authenticated with Apple Remote
+// Desktop, or described its displays in DisplayInfo2.
+func (session *Session) appleScreenSharing() bool {
+	session.mu.Lock()
+	apple := session.apple
+	session.mu.Unlock()
+	return apple || session.client.Security == 30 || session.client.Apple
+}
+
 // CommandPastes implements desktop.CommandPaste: macOS Screen Sharing
 // authenticates with Apple Remote Desktop or describes its displays, and its
 // desktop pastes with Command+V (Meta+V).
 func (session *Session) CommandPastes() bool {
-	session.mu.Lock()
-	apple := session.apple
-	session.mu.Unlock()
-	return apple || session.client.Security == 30
+	return session.appleScreenSharing()
+}
+
+// WheelPixelsPerNotch implements desktop.WheelScaler: macOS Screen Sharing
+// scrolls one point per standard wheel notch, so the workbench sends it a
+// notch per logical pixel of the gesture. Other servers keep its default.
+func (session *Session) WheelPixelsPerNotch() float32 {
+	if session.appleScreenSharing() {
+		return 1
+	}
+	return 0
 }
 
 func (session *Session) Info() desktop.Info                 { return session.info }
@@ -507,7 +533,10 @@ func (session *Session) SetClipboard(text string) error {
 // local clipboard. Turning it on requests the server's current text.
 func (session *Session) SetClipboardSharing(shared bool) {
 	if shared {
-		session.ShareNextClipboardCopy()
+		session.mu.Lock()
+		session.sharing = true
+		session.remote, session.hasText = "", false
+		session.mu.Unlock()
 		// What the remote copied while the exchange was off is still on its
 		// clipboard; ask for it now instead of waiting for the next copy.
 		_ = session.client.RequestClipboard()
@@ -528,6 +557,7 @@ func (session *Session) ShareNextClipboardCopy() {
 	session.sharing = true
 	session.remote, session.hasText = "", false
 	session.mu.Unlock()
+	_ = session.client.ResumeClipboard()
 }
 
 func (session *Session) clipboardShared() bool {
@@ -574,31 +604,75 @@ func (session *Session) SendPointer(x, y int, buttons desktop.Buttons) error {
 	return session.client.SendPointer(x, y, rfbButtons(buttons))
 }
 
-// maxNotches bounds what one wheel gesture sends.
+// maxNotches bounds what one wheel gesture sends to a server that scrolls
+// lines per notch.
 const maxNotches = 10
+
+// macOS Screen Sharing scrolls one point per wheel notch, so a scroll gesture
+// is sent it as a notch per logical pixel. It keeps up with about 2000 notches
+// a second; beyond that the backlog keeps the remote scrolling after the
+// fingers stop. appleWheelRate paces the notches, and appleWheelBurst is the
+// most that may be taken at once (a tenth of a second's worth).
+const (
+	appleWheelRate  = 2000
+	appleWheelBurst = 200
+)
 
 func (session *Session) SendWheel(x, y int, wheel desktop.Wheel, buttons desktop.Buttons) error {
 	x, y = session.framebufferPoint(x, y)
 	base := rfbButtons(buttons)
-	notch := func(count int, negative, positive uint8) error {
+	apple := session.appleScreenSharing()
+	notch := func(count int, negative, positive uint8, limit int) error {
 		button := positive
 		if count < 0 {
 			button, count = negative, -count
 		}
-		for range min(count, maxNotches) {
-			if err := session.client.SendPointer(x, y, base|button); err != nil {
-				return err
-			}
-			if err := session.client.SendPointer(x, y, base); err != nil {
-				return err
-			}
-		}
-		return nil
+		return session.client.SendWheel(x, y, base, button, min(count, limit))
 	}
-	if err := notch(wheel.Y, rfbWheelUp, rfbWheelDown); err != nil {
+	if !apple {
+		if err := notch(wheel.Y, rfbWheelUp, rfbWheelDown, maxNotches); err != nil {
+			return err
+		}
+		return notch(wheel.X, rfbWheelLeft, rfbWheelRight, maxNotches)
+	}
+	budget := session.takeWheelNotches(max(wheel.Y, -wheel.Y) + max(wheel.X, -wheel.X))
+	paced := func(count int) int {
+		allowed := min(max(count, -count), budget)
+		budget -= allowed
+		if count < 0 {
+			return -allowed
+		}
+		return allowed
+	}
+	if err := notch(paced(wheel.Y), rfbWheelUp, rfbWheelDown, appleWheelBurst); err != nil {
 		return err
 	}
-	return notch(wheel.X, rfbWheelLeft, rfbWheelRight)
+	return notch(paced(wheel.X), rfbWheelLeft, rfbWheelRight, appleWheelBurst)
+}
+
+// takeWheelNotches takes up to want notches from the macOS Screen Sharing
+// wheel budget, refilling it at appleWheelRate up to appleWheelBurst. What
+// does not fit is dropped: the fingers are held to that pace.
+func (session *Session) takeWheelNotches(want int) int {
+	if want <= 0 {
+		return 0
+	}
+	now := time.Now()
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.wheelClock != nil {
+		now = session.wheelClock()
+	}
+	if session.wheelAt.IsZero() {
+		session.wheelAt = now
+		session.wheelBudget = appleWheelBurst
+	} else if elapsed := now.Sub(session.wheelAt); elapsed > 0 {
+		session.wheelAt = now
+		session.wheelBudget = min(float32(appleWheelBurst), session.wheelBudget+float32(elapsed)*appleWheelRate/float32(time.Second))
+	}
+	allowed := min(want, int(session.wheelBudget))
+	session.wheelBudget -= float32(allowed)
+	return allowed
 }
 
 // SendKey sends a key by keysym. RFB auto-repeat is driven by the client:

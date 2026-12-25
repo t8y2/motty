@@ -356,8 +356,9 @@ type Options struct {
 	GlobalShortcutPortal *GlobalShortcutPortal
 	// CheckUpdate asks the release feed for the newest version using the given HTTP client (or default when nil).
 	CheckUpdate func(*http.Client) (update.Release, error)
-	// Updater installs a newer release over the running program. Nil, or a nil
-	// Quit, offers only the download page.
+	// Updater installs a newer release over the running program, or downloads
+	// its package when the installation cannot replace itself. Nil offers only
+	// the release page.
 	Updater Updater
 	// Quit ends the application, every window of it. An update needs it to hand
 	// over to the new version.
@@ -1468,6 +1469,7 @@ func (state *State) Wake() {
 	}
 	state.refreshOutputAlerts(nil)
 	state.pumpForwardTunnels()
+	state.pumpWebBrowsers()
 	state.pumpForwards()
 	state.pumpTransfer()
 	defer state.syncShortcutCapture()
@@ -2285,6 +2287,9 @@ func (state *State) promptSession() *Session {
 	}
 	if tunnel := state.forwardTunnelByID(state.modalSession); tunnel != nil && !tunnel.closed {
 		return &tunnel.session
+	}
+	if web := state.webRouteBrowserBySession(state.modalSession); web != nil {
+		return &web.session
 	}
 	if w := state.sftpWorkspace; w != nil && !w.closed {
 		for _, tab := range w.allTabs() {

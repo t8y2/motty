@@ -36,6 +36,9 @@ func done(in, out int) llm.Event {
 func call(id, name, args string) llm.Event {
 	return llm.Event{Kind: llm.EventToolCall, ToolCall: &llm.ToolCall{ID: id, Name: name, Arguments: args}}
 }
+func think(s string) llm.Event {
+	return llm.Event{Kind: llm.EventThinking, Thinking: &llm.ThinkingBlock{Text: s}}
+}
 
 type fakeProvider struct {
 	mu    sync.Mutex
@@ -722,6 +725,74 @@ func TestEmptyAnswerIsRetried(t *testing.T) {
 	}
 	if len(p.reqs[1].Messages) != len(p.reqs[0].Messages) {
 		t.Fatalf("retry sent %d messages, want the same %d as the empty turn", len(p.reqs[1].Messages), len(p.reqs[0].Messages))
+	}
+}
+
+// A reasoning model that stops after its thinking with no prose and no tool
+// call is retried with that thinking carried back as the assistant turn the
+// provider reads reasoning_content from. The empty turn stays out of the
+// conversation once the retry answers.
+func TestEmptyAnswerReplaysReasoningOnRetry(t *testing.T) {
+	p := &fakeProvider{turns: []turn{
+		{events: []llm.Event{think("checked df; next read the mount table"), done(3, 10)}},
+		{events: []llm.Event{text("recovered"), done(4, 2)}},
+	}}
+	var last Event
+	got, err := Run(context.Background(), Config{Provider: p, Model: "m", Mode: ModeAgent,
+		Gate: gate.Gate{Policy: risk.Policy{Enabled: false}}}, nil, "hi", func(ev Event) { last = ev })
+	if err != nil {
+		t.Fatalf("err = %v, want the retried answer", err)
+	}
+	if last.Kind != EventDone {
+		t.Fatalf("last event = %+v, want done", last)
+	}
+	if len(p.reqs) != 2 {
+		t.Fatalf("requests = %d, want 2", len(p.reqs))
+	}
+	retry := p.reqs[1].Messages
+	if len(retry) != 3 || retry[0].Role != llm.RoleUser || retry[1].Role != llm.RoleAssistant ||
+		retry[1].Text != "" || len(retry[1].ToolCalls) != 0 ||
+		len(retry[1].Thinking) != 1 || retry[1].Thinking[0].Text != "checked df; next read the mount table" ||
+		retry[2].Role != llm.RoleUser || retry[2].Text != reasoningContinueNote {
+		t.Fatalf("retry messages = %+v, want the user message, the empty turn's reasoning and the continuation", retry)
+	}
+	if len(got) != 2 || got[0].Role != llm.RoleUser || got[1].Role != llm.RoleAssistant || got[1].Text != "recovered" {
+		t.Fatalf("new messages = %+v, want only the user message and the answer", got)
+	}
+}
+
+// The way a reasoning-only turn recovers in an agent run: the model continues
+// from its thought with a tool call. The earlier empty turn is only carried on
+// the retry, never again after the call runs or in the saved history.
+func TestReasoningOnlyRetryContinuesWithToolCall(t *testing.T) {
+	p := &fakeProvider{turns: []turn{
+		{events: []llm.Event{think("need the uptime first"), done(3, 10)}},
+		{events: []llm.Event{think("calling uptime now"), call("c1", tools.NameTerminalExec, `{"command":"uptime"}`), done(4, 2)}},
+		{events: []llm.Event{text("load is low"), done(5, 2)}},
+	}}
+	backend := &fakeBackend{}
+	got, err := Run(context.Background(), newCfg(p, backend, true), nil, "check load", func(Event) {})
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if len(p.reqs) != 3 {
+		t.Fatalf("requests = %d, want 3", len(p.reqs))
+	}
+	if len(backend.execs) != 1 || backend.execs[0] != "uptime" {
+		t.Fatalf("execs = %v, want the recovered call to have run", backend.execs)
+	}
+	if msgs := p.reqs[1].Messages; len(msgs) != 3 || msgs[1].Thinking[0].Text != "need the uptime first" ||
+		msgs[2].Role != llm.RoleUser || msgs[2].Text != reasoningContinueNote {
+		t.Fatalf("retry messages = %+v, want the empty turn's reasoning and the continuation", msgs)
+	}
+	for _, m := range p.reqs[2].Messages {
+		if m.Role == llm.RoleAssistant && m.Text == "" && len(m.ToolCalls) == 0 {
+			t.Fatalf("request after the tool round still carried the empty turn: %+v", p.reqs[2].Messages)
+		}
+	}
+	if len(got) != 4 || got[1].Role != llm.RoleAssistant || len(got[1].ToolCalls) != 1 ||
+		got[2].Role != llm.RoleTool || got[3].Text != "load is low" {
+		t.Fatalf("new messages = %+v, want the call, its result and the answer", got)
 	}
 }
 

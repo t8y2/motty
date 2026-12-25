@@ -208,7 +208,7 @@ func (state *State) liveSessionCount() int {
 		case workspacePaneSettled:
 			// The shell ended, but a file panel may still be transferring over
 			// the same connection; a restart ends that work too.
-			if session.keptAfterShell {
+			if session.keptAfterShell || state.connectionInUse(session) {
 				count++
 			}
 		}
