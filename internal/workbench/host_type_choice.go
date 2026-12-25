@@ -133,7 +133,7 @@ func (state *State) chooseHostConnection(kind hostConnectionType) {
 	editor.connection = kind
 	editor.applyConnection(previous)
 	if editor.protocol == protocolWSL {
-		ui.After(state.listWSLDistros)
+		state.listWSLDistros()
 	}
 	editor.choosingType = false
 	state.dialogError = ""
