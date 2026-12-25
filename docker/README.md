@@ -12,7 +12,7 @@ published at `ghcr.io/t8y2/motty`.
 ```sh
 docker run -d --name motty \
   -p 8090:8090 \
-  -e MOTTY_PASSWORD='change-me' \
+  -e 'MOTTY_PASSWORD=change-me' \
   -v motty-data:/data \
   t8y2/motty-web:latest
 ```
@@ -21,13 +21,30 @@ Open `http://localhost:8090` and sign in with `MOTTY_PASSWORD`. A
 container listening on a non-loopback address requires a password or token;
 for local-only use, bind `-p 127.0.0.1:8090:8090` and leave it unset.
 
+Replace `change-me` with your password. In Docker Compose, use a mapping
+under the Motty service.
+
+```yaml
+environment:
+  MOTTY_PASSWORD: 'change-me'
+```
+
+This sets the password to `change-me`. In a list entry such as
+`- MOTTY_PASSWORD='change-me'`, the single quotes become part of the password.
+In a NAS or container UI, enter the raw value in the password field. Recreate
+the container with the same data volume after changing the environment.
+
 ## Data
 
 Everything the container saves lives in the `/data` volume: configuration, known
 hosts, saved password and vault key, RDP and VNC certificate pins, command
 history, session logs and the assistant's data. Keep the same volume when
-upgrading the image. A host directory works too if it is owned by uid 1000. A
-desktop `config.db` placed in the volume seeds the configuration.
+upgrading the image. A desktop `config.db` placed in the volume seeds the
+configuration.
+
+If a bind mount gives `open /data/config.db: permission denied`, check that
+the container user (`1000:1000`) can read and write the directory and any
+existing database files. The container can stay unprivileged.
 
 ## TLS and access control
 
