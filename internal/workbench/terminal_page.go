@@ -329,7 +329,7 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	ui.Part(terminalPanePart)
 	ui.Column().Fill().Children(func() {
 		if inSplit || finding {
-			state.glassGroundBox(ui.Stack().Height(infoBarHeight).Shrink(0), barBackground, 0).Children(func() {
+			ui.Stack().Height(infoBarHeight).Shrink(0).Background(barBackground).Children(func() {
 				if finding {
 					t.paintFind = state.declareFindBar(session)
 				} else {
@@ -347,7 +347,7 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 			case showingInputNotice:
 				state.declareTerminalInputNotice(session, bounds.Width)
 			case noticeReserved:
-				state.glassGroundBox(ui.Slot().Height(inputNoticeHeight).FillWidth().Shrink(0), state.terminalGround(), 0)
+				ui.Slot().Height(inputNoticeHeight).FillWidth().Shrink(0).Background(state.terminalGround())
 			}
 			ui.Part(terminalControlPart)
 			label := t.accessibleName(state.messages.LabelTerminalFmt, session.Address)
@@ -359,18 +359,9 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 			if session.ID == state.activeSessionID && !t.find.open {
 				terminal.AutoFocus()
 			}
-			terminal = terminal.Grow(1).FillWidth()
-			if state.glassCutoutOn {
-				ground, controlDraw := state.terminalGround(), t.controlDraw
-				terminal = terminal.Background(gfx.Color{}).Draw(func(d *ui.DrawContext) {
-					paintGroundOutsideGlass(d.Canvas, d.Rect, 0, ground, state.glassCutout, state.glassCutoutRad)
-					controlDraw(d)
-				})
-			} else {
-				terminal = terminal.Background(state.terminalGround()).Draw(t.controlDraw)
-			}
+			terminal.Grow(1).FillWidth().Background(state.terminalGround()).Draw(t.controlDraw)
 			if geometry.bottomGap > 0 {
-				state.glassGroundBox(ui.Slot().Height(geometry.bottomGap).FillWidth().Shrink(0), state.terminalGround(), 0)
+				ui.Slot().Height(geometry.bottomGap).FillWidth().Shrink(0).Background(state.terminalGround())
 			}
 			if chrome.bottom > 0 {
 				state.declareContainerBar(session, chrome.bottom)

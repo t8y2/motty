@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 )
@@ -54,6 +53,7 @@ func (state *State) declareCommandPalette() {
 		palette.listOver = state.paintCommandPaletteListOver
 		palette.chromeOver = state.paintCommandPaletteChrome
 	}
+	height := state.commandPaletteHeight()
 	// The dialog's own rhythm says where its title row sits and how wide its
 	// body is: the same padding, gaps and title height components.Dialog uses,
 	// so the sort switch keeps the place it had when the palette opened the
@@ -66,51 +66,21 @@ func (state *State) declareCommandPalette() {
 	palette.sortLeft = contentWidth - metricsNow.PadSurface - metricsNow.ControlHeight - commandPaletteSortWidth - commandPaletteSortGap - padding
 	palette.sortTop = -(headerHeight + 4*metricsNow.GapItem)
 	palette.sortHeight = metricsNow.ControlHeight
-	// The palette paints on its own band above the terminal's native view and
-	// the page behind it. Its scrim covers only the area outside the card and
-	// lower grounds leave the card's cutout unpainted, so the card's own
-	// theme.Popover fill sets the palette's transparency by itself.
-	layout := state.commandPaletteDialogLayout(ui.Canvas(), ui.PageBounds())
-	titleWidth := layout.Header.Width
-	if palette.connect && !palette.switching() {
-		if sortTitleW := headerTextWidth(layout.Header.Width, palette.sortLeft); sortTitleW > 0 {
-			titleWidth = sortTitleW
-		}
-	}
-	state.declareGlassDialog(glassDialogOptions{
-		title:      title,
-		titleWidth: titleWidth,
-		layout:     layout,
-		dismissID:  hitCommandPaletteDismiss,
-		closeID:    hitCommandPaletteClose,
-		under: func(d *ui.DrawContext) {
-			if palette.focusSearch {
-				palette.focusSearch = false
-				d.Canvas.RequestFocusOnce(hitCommandPaletteSearch)
-			}
-		},
-		body:   palette.body,
-		footer: nil,
-		onClose: func(id gfx.ID) {
-			if state.modal == modalCommandPalette {
-				state.dismissCommandPalette()
-			}
-		},
+	// The palette is a dialog's peer: on its own layer it paints over a terminal's
+	// native view and over the page behind it.
+	ui.PopupLayer(dialogLayer)
+	// The palette's Dialog is declared in the workbench page: the page names its
+	// controls, and the explicit layer keeps its paint above the assistant
+	// drawer's.
+	dialog := ui.Dialog(ui.DialogSpec{
+		Title: title, Width: commandPaletteWidth, Height: height, Layer: dialogLayer,
+		Scope: dialogScope, DismissID: hitCommandPaletteDismiss, CloseID: hitCommandPaletteClose,
+		InitialFocusID: hitCommandPaletteSearch,
 	})
-}
-
-func headerTextWidth(headerW, sortLeft float32) float32 {
-	if sortLeft > 0 && sortLeft < headerW-32 {
-		return sortLeft - 8
+	dialog.Body(palette.body)
+	if dialog.Dismissed() {
+		state.dismissCommandPalette()
 	}
-	return headerW - 32
-}
-
-func (state *State) commandPaletteDialogLayout(canvas *gfx.Canvas, viewport gfx.Rect) components.DialogLayout {
-	contentWidth := max(min(float32(commandPaletteWidth), viewport.Width-32), 0)
-	return components.BeginDialog(canvas, state.Theme(), gfx.Rect{Width: viewport.Width, Height: viewport.Height}, components.DialogOptions{
-		ContentSize: gfx.Size{Width: contentWidth, Height: state.commandPaletteHeight()},
-	}).Layout("")
 }
 
 // commandPaletteTexts is the dialog's title and the search field's label and

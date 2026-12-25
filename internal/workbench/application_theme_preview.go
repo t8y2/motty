@@ -109,6 +109,11 @@ func (state *State) applyInterfaceSurfaceOpacity() {
 func (state *State) rebuildInterfaceTheme() {
 	theme := state.pal.theme()
 	if fraction := state.interfaceOpacityFraction(); fraction < 1 {
+		// Dialogs, command palette, menus and popovers keep their original opaque
+		// popover surface; only window/interface chrome surfaces scale alpha.
+		if state.appearanceMode == appearanceCustom {
+			theme.Popover = state.applicationTheme.palette().surface
+		}
 		if state.pal.dark && !state.pal.customApplicationColors {
 			theme.Input.Alpha *= fraction
 		}

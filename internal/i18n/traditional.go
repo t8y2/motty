@@ -38,7 +38,7 @@ var TraditionalMessages = Messages{
 		ResetChanges:                     "重設修改",
 		ExpandPreview:                    "展開預覽",
 		InterfaceBackgroundTransparency:  "介面背景透明度",
-		InterfaceTransparencyDescription: "數值越大介面背景越透明，作用於視窗、彈層和元件背景（需系統支援視窗透明合成）。",
+		InterfaceTransparencyDescription: "數值越大介面背景越透明，作用於視窗與元件背景（需系統支援視窗透明合成，彈窗與彈層保持預設樣式）。",
 		Background:                       "背景",
 		Text:                             "文字",
 		Cursor:                           "游標",

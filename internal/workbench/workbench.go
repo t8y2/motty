@@ -971,9 +971,6 @@ type State struct {
 	// interfaceBlur applies to every app-owned window with a translucent interface ground.
 	interfaceBlur                ui.SliderState
 	appliedInterfaceTransparency int
-	glassCutout                  gfx.Rect
-	glassCutoutRad               float32
-	glassCutoutOn                bool
 	// Viva reads the upload preference when it creates each window's renderer.
 	d3d11LowMemoryUploads bool
 	// playback is the recording being played, while its dialog is open.
