@@ -510,6 +510,11 @@ func (d *fileDocument) fileProblem(err error) string {
 		return m.Unsupported
 	case errors.Is(err, sftpclient.ErrEndpointChanged):
 		return m.EndpointStale
+	case errors.Is(err, sftpclient.ErrRemoteChanged):
+		if d.local {
+			return m.LocalChanged
+		}
+		return m.RemoteChanged
 	case errors.Is(err, filecontent.ErrChooseEncoding):
 		return m.ChooseEncoding
 	default:
@@ -552,7 +557,7 @@ func (d *fileDocument) markEndpointStale() {
 	}
 	d.endpointStale = true
 	d.ui.saveMenuOpen = false
-	if d.confirm == "save" || d.confirm == "reload" {
+	if d.confirm == "save" || d.confirm == "reload" || d.confirm == "conflict" {
 		d.confirm = ""
 		d.confirmCloseAfter = false
 	}
@@ -610,6 +615,7 @@ func (d *fileDocument) saveAs(closeAfter bool) {
 	}
 	d.confirm = ""
 	d.confirmCloseAfter = false
+	d.problem = ""
 	d.notices.show(d.name, fmt.Sprintf(m.SavedAsFmt, chosen), components.ToastSuccess)
 	if closeAfter {
 		d.closeAllowed()
@@ -751,14 +757,26 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 			d.notices.show(d.name, d.problem, components.ToastError)
 			return
 		}
+		if errors.Is(event.err, sftpclient.ErrRemoteChanged) {
+			if d.comparison.saving {
+				d.comparison.saving = false
+				d.comparison.conflict = true
+				d.status = d.owner.messages.FileWindow.CompareConflict
+				d.problem = d.status
+			} else {
+				// Keep the editor's text and let the conflict dialog be the only
+				// explanation; nothing was written to the server or local file.
+				d.problem = ""
+				d.confirm = "conflict"
+				if d.window != nil {
+					d.window.Invalidate()
+				}
+			}
+			return
+		}
 		d.problem = d.fileProblem(event.err)
 		d.notices.show(d.name, d.problem, components.ToastError)
-		if d.comparison.saving && errors.Is(event.err, sftpclient.ErrRemoteChanged) {
-			d.comparison.saving = false
-			d.comparison.conflict = true
-			d.status = d.owner.messages.FileWindow.CompareConflict
-			d.problem = d.status
-		} else if d.comparison.saving {
+		if d.comparison.saving {
 			d.comparison.saving = false
 			d.status = d.owner.messages.FileWindow.CompareReady
 		}
@@ -797,29 +815,37 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 	}
 }
 
-// A comparison is of the text as the server held it when it was read, so neither a reload nor
-// a new encoding, which would replace the editor under it, is offered while one is open.
-func (d *fileDocument) reload() {
+// reload starts a fresh read of the local or server file. It reports whether
+// the read started; a caller showing a confirmation keeps it open otherwise.
+// A comparison is of the text as the server held it when it was read, so
+// neither a reload nor a new encoding, which would replace the editor under
+// it, is offered while one is open.
+func (d *fileDocument) reload() bool {
 	if d.busy || d.comparison.active || d.endpointStale || (!d.local && (d.worker == nil || (d.view != nil && d.view.reverifyPending))) {
-		return
+		return false
 	}
-	d.confirm = ""
 	d.busy = true
 	d.status = d.owner.messages.FileWindow.Loading
 	d.problem = ""
 	if d.local {
+		d.confirm = ""
 		go func() {
 			data, err := readLocalDocument(d.location, d.previewLimitBytes())
 			d.owner.postFileEvent(decodeFileEvent(d, data, err))
 		}()
-	} else if !d.worker.OpenDocument(d.location, d.previewLimitBytes()) {
+		return true
+	}
+	if !d.worker.OpenDocument(d.location, d.previewLimitBytes()) {
 		d.busy = false
 		d.closeAfter = false
 		d.afterClosed = nil
 		d.cancelFailedClose()
 		d.problem = d.owner.messages.SFTPUnavailable
 		d.notices.show(d.name, d.problem, components.ToastError)
+		return false
 	}
+	d.confirm = ""
+	return true
 }
 
 func (d *fileDocument) cancelFailedClose() {
@@ -931,22 +957,25 @@ func (d *fileDocument) onClosed() {
 	d.dispose()
 }
 
-func (d *fileDocument) beginComparison() {
+// beginComparison opens the compare-and-save window or reports why it cannot.
+// It reports whether the request was accepted, so a conflict dialog can stay
+// visible when the action could not run.
+func (d *fileDocument) beginComparison() bool {
 	if d.comparison.active {
 		if d.comparison.window != nil {
 			d.comparison.window.Show()
 		}
-		return
+		return true
 	}
 	if d.busy || !d.ready || d.image != nil || d.local || d.endpointStale || (d.view != nil && d.view.reverifyPending) {
-		return
+		return false
 	}
 	if !fileDiffWithinLimit(d.editor.String()) {
 		d.rejectComparisonLimit()
-		return
+		return true
 	}
 	if d.worker == nil {
-		return
+		return false
 	}
 	d.ui.saveMenuOpen = false
 	d.stopComparison()
@@ -968,7 +997,9 @@ func (d *fileDocument) beginComparison() {
 		d.notices.show(d.name, d.problem, components.ToastError)
 		d.invalidateWindows()
 		d.resumePendingClose()
+		return false
 	}
+	return true
 }
 
 func (d *fileDocument) applyComparisonRead(event fileDocumentEvent) {

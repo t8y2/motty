@@ -18,4 +18,8 @@ type FileWindowMessages struct {
 	MoveToTab, PopOutWindow                                                    string
 	ViewMode, Source, Split, Preview, MarkdownPreview, ScrollMarkdown          string
 	EndpointStale, SaveAs, SavedAsFmt                                          string
+	RemoteChanged, LocalChanged                                                string
+	ConflictRemoteTitle, ConflictRemoteDescriptionFmt                          string
+	ConflictLocalTitle, ConflictLocalDescriptionFmt                            string
+	ConflictKeepLocal, ConflictReloadRemote, ConflictReloadLocal               string
 }

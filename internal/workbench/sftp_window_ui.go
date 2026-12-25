@@ -55,6 +55,7 @@ var (
 	hitSFTPWindowCloseConfirm    = tree.ID(sftpWindowHits, "close-confirm")
 	hitSFTPWindowExternalReplace = tree.ID(sftpWindowHits, "external-replace")
 	hitSFTPWindowExternalKeep    = tree.ID(sftpWindowHits, "external-keep")
+	hitSFTPWindowExternalReload  = tree.ID(sftpWindowHits, "external-reload")
 	hitSFTPWindowMenuDismiss     = tree.ID(sftpWindowHits, "menu-dismiss")
 	hitSFTPWindowMenuCopy        = tree.ID(sftpWindowHits, "menu-copy")
 	hitSFTPWindowMenuCopyName    = tree.ID(sftpWindowHits, "menu-copy-name")
@@ -204,9 +205,11 @@ func (w *sftpWindow) declareConfirmations() {
 				InitialFocusID: hitSFTPWindowExternalKeep, NoClose: true,
 			})
 			dialog.Footer(func() {
+				busy := !w.owner.externalEditReady()
 				w.owner.dialogActionFooter(
-					components.ButtonAction{ID: hitSFTPWindowExternalKeep, Label: m.Cancel, Variant: components.ButtonDefault},
-					components.ButtonAction{ID: hitSFTPWindowExternalReplace, Label: tools.ExtEditReplace, Variant: components.ButtonDanger},
+					components.ButtonAction{ID: hitSFTPWindowExternalKeep, Label: tools.ExtEditKeepLocal, Variant: components.ButtonDefault},
+					components.ButtonAction{ID: hitSFTPWindowExternalReload, Label: tools.ExtEditReloadServer, Variant: components.ButtonDefault, Disabled: busy},
+					components.ButtonAction{ID: hitSFTPWindowExternalReplace, Label: tools.ExtEditReplace, Variant: components.ButtonDanger, Disabled: busy},
 				)
 			})
 		}

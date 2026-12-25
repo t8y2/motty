@@ -1520,10 +1520,14 @@ type ToolsMessages struct {
 	ExtEditTooLargeFmt                string
 	ExtEditRefused                    string
 	ExtEditOpenFailedFmt              string
+	ExtEditReloadWriteFailedFmt       string
 	ExtEditConflictTitle              string
 	ExtEditConflictDescriptionFmt     string
 	ExtEditReplace                    string
 	ExtEditReplaceBusy                string
+	ExtEditKeepLocal                  string
+	ExtEditReloadServer               string
+	ExtEditReloadedFmt                string
 	HostViewList                      string
 	HostViewGrid                      string
 	HostViewTree                      string
