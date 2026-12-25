@@ -592,7 +592,17 @@ func TestVersionCopiesLiveInTheSnippet(t *testing.T) {
 	if _, err := client.GetVersion(ctx, DefaultFile); !errors.Is(err, cloudsync.ErrNotFound) {
 		t.Fatalf("the current backup read as a version: %v", err)
 	}
-	if got, _, err := client.Get(ctx); err != nil || string(got) != "one" {
+	got, tag, err := client.Get(ctx)
+	if err != nil || string(got) != "one" {
 		t.Fatalf("the current backup after keeping a version: %q, %v", got, err)
+	}
+	// Adding a version file changes the snippet's newest revision. The upload's
+	// condition is the backup file's content, so the next upload still goes in.
+	newTag, err := client.Put(ctx, []byte("two"), tag)
+	if err != nil || newTag == tag {
+		t.Fatalf("the upload after a version copy: %q, %v", newTag, err)
+	}
+	if got, _, err := client.Get(ctx); err != nil || string(got) != "two" {
+		t.Fatalf("the backup after the upload: %q, %v", got, err)
 	}
 }

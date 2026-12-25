@@ -287,22 +287,6 @@ type apiGist struct {
 	Truncated bool        `json:"truncated"`
 }
 
-// tag identifies a revision. GitHub's newest commit changes on every edit
-// (updated_at has only second resolution). Gitee has no revision field, so the
-// content itself names the revision.
-func (client *Client) tag(g apiGist) string {
-	if client.config.Provider == Gitee {
-		if file, ok := g.Files[client.config.File]; ok && !file.Truncated {
-			return contentTag(file.Content)
-		}
-		return ""
-	}
-	if len(g.History) > 0 && g.History[0].Version != "" {
-		return g.History[0].Version
-	}
-	return g.UpdatedAt
-}
-
 func contentTag(content string) string {
 	sum := sha256.Sum256([]byte(content))
 	return "sha256:" + hex.EncodeToString(sum[:])
@@ -418,11 +402,7 @@ func (client *Client) Get(ctx context.Context) (data []byte, tag string, err err
 	if data, content, err = client.readFile(ctx, g, file); err != nil {
 		return nil, "", err
 	}
-	tag = client.tag(g)
-	if tag == "" && client.config.Provider == Gitee && content != "" {
-		tag = contentTag(content)
-	}
-	return data, tag, nil
+	return data, contentTag(content), nil
 }
 
 // readFile decodes one file of the snippet, reading it back through its raw URL
@@ -519,11 +499,15 @@ func (client *Client) Put(ctx context.Context, data []byte, previous string) (ta
 			return "", err
 		}
 		file, has := g.Files[client.config.File]
-		tag = client.tag(g)
-		if tag == "" && client.config.Provider == Gitee && has && (file.Truncated || g.Truncated) && file.RawURL != "" {
-			if rawContent, err := client.raw(ctx, file); err == nil {
-				tag = contentTag(rawContent)
+		if found && has {
+			// The revision is the backup file's own content, not the snippet's
+			// newest commit: a version copy added beside it must not make this
+			// upload look stale.
+			var current string
+			if _, current, err = client.readFile(ctx, g, file); err != nil {
+				return "", err
 			}
+			tag = contentTag(current)
 		}
 		if previous != "" && (!found || tag != previous) || previous == "" && found && has {
 			return "", cloudsync.ErrChanged
@@ -544,10 +528,5 @@ func (client *Client) Put(ctx context.Context, data []byte, previous string) (ta
 	if client.config.ID == "" {
 		client.config.ID = g.ID
 	}
-	if tag = client.tag(g); tag != "" {
-		return tag, nil
-	}
-	// A service may answer an update without the file body. The content just
-	// sent is still the revision this client now knows.
 	return contentTag(content), nil
 }

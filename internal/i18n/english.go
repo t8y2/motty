@@ -3638,6 +3638,7 @@ var englishTools = ToolsMessages{
 	SyncRestoreVersion:                   "Version",
 	SyncRestoreLatest:                    "Newest backup",
 	SyncRestoreVersionUnknown:            "Unknown time",
+	SyncRestoreVersionInvalid:            "Choose a backup from the list.",
 	SyncRestoreVersions:                  "Checking earlier backups",
 	SyncErrVersionsUnavailable:           "This sync service keeps no earlier backups.",
 	SyncAuto:                             "Sync automatically",

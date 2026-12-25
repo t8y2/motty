@@ -1079,6 +1079,7 @@ type ToolsMessages struct {
 	SyncRestoreVersion                   string
 	SyncRestoreLatest                    string
 	SyncRestoreVersionUnknown            string
+	SyncRestoreVersionInvalid            string
 	SyncRestoreVersions                  string
 	SyncErrVersionsUnavailable           string
 	SyncAuto                             string

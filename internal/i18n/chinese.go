@@ -3638,6 +3638,7 @@ var chineseTools = ToolsMessages{
 	SyncRestoreVersion:                   "版本",
 	SyncRestoreLatest:                    "最新备份",
 	SyncRestoreVersionUnknown:            "未知时间",
+	SyncRestoreVersionInvalid:            "请从列表中选择一个备份。",
 	SyncRestoreVersions:                  "正在查找更早的备份",
 	SyncErrVersionsUnavailable:           "此同步服务不支持保留更早的备份。",
 	SyncAuto:                             "自动同步",

@@ -29,6 +29,10 @@ const (
 	// tombstoneKeep is how long a deletion is remembered, so that a computer
 	// that was away for less than this still hears of it.
 	tombstoneKeep = 90 * 24 * time.Hour
+	// syncVersionTimeout bounds keeping the copy an upload replaces. It is
+	// shorter than the sync timeout so a slow version write cannot consume the
+	// time the real upload needs.
+	syncVersionTimeout = 20 * time.Second
 )
 
 // syncNow merges this computer's data with the server's. The network work is on
@@ -133,7 +137,9 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 		defer cancel()
 		sealed, err := backup.Seal(*upload, password)
 		if err == nil {
-			archivePrevious(ctx, store, versionWhen, previousData)
+			archiveCtx, archiveCancel := context.WithTimeout(ctx, syncVersionTimeout)
+			archivePrevious(archiveCtx, store, versionWhen, previousData)
+			archiveCancel()
 		}
 		newTag := ""
 		if err == nil {

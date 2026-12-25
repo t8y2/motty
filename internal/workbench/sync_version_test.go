@@ -100,4 +100,8 @@ func TestRestoreVersionChoicesPutTheNewestBackupFirst(t *testing.T) {
 	if got := state.form.value(0); got != choices[0].label {
 		t.Fatalf("initial version = %q, want %q", got, choices[0].label)
 	}
+	state.form.set(0, "not a listed backup")
+	if message := state.form.run(state, &state.form); message != state.messages.Tools.SyncRestoreVersionInvalid {
+		t.Fatalf("unlisted version message = %q", message)
+	}
 }

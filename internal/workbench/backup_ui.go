@@ -951,11 +951,15 @@ func (state *State) openSyncRestoreDialog(store cloudsync.Store, password string
 			versionID := ""
 			if len(choices) > 0 {
 				selected := form.value(0)
+				found := false
 				for _, choice := range choices {
 					if choice.label == selected {
-						versionID = choice.id
+						versionID, found = choice.id, true
 						break
 					}
+				}
+				if !found {
+					return m.SyncRestoreVersionInvalid
 				}
 			}
 			return state.runSyncRestore(store, password, epoch, versionID)

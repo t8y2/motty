@@ -3637,6 +3637,7 @@ var traditionalTools = ToolsMessages{
 	SyncRestoreVersion:                   "版本",
 	SyncRestoreLatest:                    "最新備份",
 	SyncRestoreVersionUnknown:            "未知時間",
+	SyncRestoreVersionInvalid:            "請從清單中選擇一個備份。",
 	SyncRestoreVersions:                  "正在尋找更早的備份",
 	SyncErrVersionsUnavailable:           "此同步服務不支援保留更早的備份。",
 	SyncAuto:                             "自動同步",
