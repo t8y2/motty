@@ -3,6 +3,7 @@ package webdav
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -139,6 +140,14 @@ func (client *Client) GetVersion(ctx context.Context, id string) ([]byte, error)
 		return nil, ErrNotFound
 	}
 	response, _, err := client.downloadPath(ctx, id, "")
+	if errors.Is(err, ErrDownloadVersion) {
+		// The redirect named no version. Read one for this file and retry, as
+		// the newest backup's download does.
+		var tag string
+		if tag, err = client.fileETagPath(ctx, id); err == nil {
+			response, _, err = client.downloadPath(ctx, id, tag)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

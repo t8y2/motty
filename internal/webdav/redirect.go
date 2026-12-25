@@ -80,7 +80,11 @@ func sameOrigin(left, right *url.URL) bool {
 }
 
 func (client *Client) fileETag(ctx context.Context) (string, error) {
-	address := client.address(strings.Split(client.config.Path, "/")...)
+	return client.fileETagPath(ctx, client.config.Path)
+}
+
+func (client *Client) fileETagPath(ctx context.Context, filePath string) (string, error) {
+	address := client.address(strings.Split(filePath, "/")...)
 	body := []byte(`<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>`)
 	response, err := client.do(ctx, "PROPFIND", address, body, map[string]string{"Depth": "0", "Content-Type": "application/xml; charset=utf-8"})
 	if err != nil {

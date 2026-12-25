@@ -681,3 +681,31 @@ func TestVersionDownloadFollowsACrossOriginRedirect(t *testing.T) {
 		t.Fatalf("GetVersion = %q, %v", data, err)
 	}
 }
+
+// A cross-origin redirect without an ETag is retried with the version PROPFIND
+// names, the same fallback the newest backup uses.
+func TestVersionDownloadUsesMetadataETagWhenRedirectHasNone(t *testing.T) {
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "old backup")
+	}))
+	t.Cleanup(destination.Close)
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			http.Redirect(w, r, destination.URL+"/blob", http.StatusFound)
+		case "PROPFIND":
+			w.WriteHeader(http.StatusMultiStatus)
+			io.WriteString(w, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>`+r.URL.Path+`</d:href><d:propstat><d:prop><d:getetag>"version-1"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(source.Close)
+	c := client(t, source, nil)
+	when := time.Date(2026, 12, 25, 14, 46, 5, 0, time.UTC)
+	id := cloudsync.VersionPath("motty/backup.mottybak", when, []byte("old backup"))
+	data, err := c.GetVersion(context.Background(), id)
+	if err != nil || string(data) != "old backup" {
+		t.Fatalf("GetVersion = %q, %v", data, err)
+	}
+}
