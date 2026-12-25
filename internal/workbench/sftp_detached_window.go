@@ -147,7 +147,6 @@ func (w *sftpWindow) declareDetachedWindowView() {
 	if w == nil || w.closed || w.owner == nil {
 		return
 	}
-	defer pushDialogPaintState(w.owner)()
 	state := w.owner
 	bounds := ui.PageBounds()
 	bodyBounds := gfx.Rect{
@@ -262,6 +261,7 @@ func (w *sftpWindow) paintDetachedWindow(canvas *gfx.Canvas, size gfx.Size) {
 	if w == nil || w.closed || w.owner == nil {
 		return
 	}
+	defer pushDialogPaintState(w.owner)()
 	state := w.owner
 	w.language, w.pal = state.language, state.pal
 	canvas.SetTree(&tree)

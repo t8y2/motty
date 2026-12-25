@@ -833,10 +833,19 @@ func TestNonTerminalAndEmptyPanesDoNotStackShellGround(t *testing.T) {
 func TestDetachedWindowsDoNotStackTitlebarGround(t *testing.T) {
 	checkTitlebar := func(label string, size gfx.Size, paintFn func(*gfx.Canvas, gfx.Size)) {
 		t.Helper()
+		stackDepth := func() int {
+			dialogPaintStack.Lock()
+			defer dialogPaintStack.Unlock()
+			return len(dialogPaintStack.states)
+		}
+		beforeDepth := stackDepth()
 		var canvas gfx.Canvas
 		for range 2 {
 			canvas.Reset()
 			paintFn(&canvas, size)
+		}
+		if afterDepth := stackDepth(); afterDepth != beforeDepth {
+			t.Fatalf("%s: detached paint leaked dialog paint stack depth: before=%d after=%d", label, beforeDepth, afterDepth)
 		}
 		// Ground rectangle is the widest background band in the titlebar area.
 		bestW := float32(0)
