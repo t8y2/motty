@@ -63,7 +63,11 @@ func (state *State) openHostDialogFromConnectPicker() {
 func (state *State) newTab() {
 	if !state.terminalOnly {
 		if host, ok := state.hostByCatalogID(state.newTabHostID); ok {
+			previous := state.activeSessionID
 			state.clickConnectPick(hitConnectPickList.At(int(host.ID)))
+			if state.activeSessionID != previous && state.modal == modalNone && state.terminalPage() && state.pendingFocus.IsZero() {
+				state.returnKeyboardToTerminal()
+			}
 			return
 		}
 		if localShellSettingVisible() {

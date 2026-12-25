@@ -45,6 +45,9 @@ func TestNewTabDefaultHost(t *testing.T) {
 	if state.modal != modalNone || len(state.sessions) != 1 || state.sessions[0].host.CatalogID != host.CatalogID {
 		t.Fatal("new tab did not connect to the saved default after restart")
 	}
+	if want := state.activeTerminalFocusHit(); want.IsZero() || state.pendingFocus != want {
+		t.Fatalf("default host focus = %v, want %v", state.pendingFocus, want)
+	}
 	pointer(state, gfx.PointerEvent{Kind: gfx.PointerDown, Button: gfx.PointerButtonSecondary, Target: hitNewTab})
 	if state.modal != modalCommandPalette || !state.commandPalette.connect {
 		t.Fatal("secondary press should still open the picker")
