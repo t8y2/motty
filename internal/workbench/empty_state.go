@@ -131,11 +131,19 @@ func (state *State) declareEmptyPageContent() {
 	ui.Paragraph(e.sub, 4).FontSize(metrics.FontSizeM).Color(e.color).LineHeight(23).Width(contentWidth).TextCenter().MarginSides(8, 0, 0, 0)
 	if e.add != "" {
 		actionIcon := uint8(iconPlus)
+		label := e.add
+		maxBtnW := float32(0)
 		if e.action == hitConnectEmpty {
 			actionIcon = iconPlug
+			maxBtnW = min(max(contentWidth, emptyStateActionWidth), 360)
+			label = truncateSingleLine(ui.Canvas(), e.add, toolbarFont, gfx.WeightMedium, max(maxBtnW-56, 80))
 		}
-		e.button = state.declareButtonSized(e.action, e.add, actionIcon, true, false, e.enabled, toolbarFont, false).
+		btn := state.declareButtonSized(e.action, label, actionIcon, true, false, e.enabled, toolbarFont, false).
 			MinWidth(emptyStateActionWidth).Height(toolbarHeight).MarginSides(20, 0, 0, 0)
+		if maxBtnW > 0 {
+			btn = btn.MaxWidth(maxBtnW).Tooltip(e.add)
+		}
+		e.button = btn
 	}
 }
 

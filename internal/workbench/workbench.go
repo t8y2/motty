@@ -2973,7 +2973,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		if state.typedQuery() == "" {
 			if !state.hostSort.enabled {
 				state.chrome.quickConnectHintOpen = true
-				state.pendingFocus = hitSearch
+				state.chrome.quickConnectHintIndex = 0
 			}
 		} else {
 			state.connectTyped()
@@ -4373,6 +4373,9 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 	if result := state.workspacePaneTabsKey(event); result.Handled {
 		return result
 	}
+	if result, handled := state.quickConnectHintKeyPress(event); handled {
+		return result
+	}
 	if result, handled := state.hostsPanelKeyPress(event); handled {
 		return result
 	}
@@ -5108,7 +5111,11 @@ func (state *State) hostsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		switch {
 		case event.Target == hitSearch:
 			if state.typedQuery() != "" {
-				state.connectTyped()
+				if state.hostsPageQuickConnectPreview().canConnect || len(state.visible) == 0 {
+					state.connectTyped()
+					return handled, true
+				}
+				state.connectSelectedHost()
 				return handled, true
 			}
 			// The window opens with the keyboard in this box, so an empty box

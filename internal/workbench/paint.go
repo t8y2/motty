@@ -2163,9 +2163,10 @@ type chromeLayout struct {
 	// flags are the values the page's checkboxes and switches are declared over.
 	flags pageFlags
 	// searchField is the hosts toolbar's page search field over state.search.
-	searchField          ui.Field
-	searchBound          bool
-	quickConnectHintOpen bool
+	searchField           ui.Field
+	searchBound           bool
+	quickConnectHintOpen  bool
+	quickConnectHintIndex int
 	// hostDialogTitle labels the host form's scroll viewport. The handlers below
 	// are the form's Draw and DrawOver declarations kept once, so a warm repaint
 	// of the form allocates nothing.
@@ -2242,6 +2243,7 @@ type hostsHeaderPlan struct {
 	connectIcon, importIcon      uint8
 	connectLabel                 string
 	connectPrimary               bool
+	quickConnect                 quickConnectPreview
 	newHostIcon                  uint8
 	anySelected                  bool
 	actions                      [7]hostsHeaderAction
@@ -2405,7 +2407,7 @@ func (state *State) paintHostsWorkspace(canvas *gfx.Canvas, bounds gfx.Rect) {
 	default:
 		state.hostsContent = 0
 		switch {
-		case state.hostsPageQuickConnectPreview().isTemporary:
+		case state.chrome.headerPlan.quickConnect.isTemporary:
 			state.paintEmptyPage(canvas, iconPlug)
 		case len(state.hosts) == 0:
 			state.paintEmptyHosts(canvas)
@@ -2457,6 +2459,7 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	var plan hostsHeaderPlan
 	preview := state.hostsPageQuickConnectPreview()
 	connectLabel := state.hostsConnectButtonLabel(preview)
+	plan.quickConnect = preview
 	plan.connectLabel = connectLabel
 	plan.connectPrimary = preview.canConnect && !state.hostSort.enabled
 	// A section squeezed by the assistant panel has no room for the labels: the
@@ -2592,13 +2595,15 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 					ui.After(func() {
 						state.chrome.quickConnectHintOpen = !state.chrome.quickConnectHintOpen
 						if state.chrome.quickConnectHintOpen {
+							state.chrome.quickConnectHintIndex = 0
+						} else {
 							state.pendingFocus = hitSearch
 						}
 					})
 				}
 			}
 		})
-		state.declareQuickConnectHintPopover(b.search, &state.chrome.quickConnectHintOpen, false)
+		state.declareQuickConnectHintPopover(b.search, &state.chrome.quickConnectHintOpen, &state.chrome.quickConnectHintIndex, false)
 		if !state.hostFiltersBelow(width) {
 			state.declareHostsFilters()
 		}

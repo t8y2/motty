@@ -285,8 +285,8 @@ var EnglishMessages = Messages{
 	NavSettings:              "Settings",
 	NavDebug:                 "Debug",
 	NavSearch:                "Search",
-	SearchPlaceholder:        "Search hosts, or type user@ip to quick connect",
-	SearchPlaceholderCompact: "Search or user@ip to connect",
+	SearchPlaceholder:        "Search hosts, or type user@host to quick connect",
+	SearchPlaceholderCompact: "Search or type user@host",
 	SearchClear:              "Clear search",
 	ConnectWithProtocolFmt:   "Connect %s",
 	QuickConnectHint: QuickConnectHintMessages{

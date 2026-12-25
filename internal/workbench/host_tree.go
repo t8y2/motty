@@ -443,7 +443,7 @@ func (state *State) declareHostsWorkspace() {
 		// The page owns the empty state too: the window paints only its icon and
 		// action after the page has laid them out.
 		m := state.messages
-		preview := state.hostsPageQuickConnectPreview()
+		preview := state.chrome.headerPlan.quickConnect
 		switch {
 		case preview.isTemporary:
 			sub := fmt.Sprintf(m.QuickConnectHint.EmptySubFmt, preview.protocolLabel)

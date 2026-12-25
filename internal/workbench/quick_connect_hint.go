@@ -76,18 +76,27 @@ var quickConnectExamples = [...]quickConnectExampleSpec{
 	},
 }
 
-// inspectQuickConnectQuery reports whether raw names a saved host or a valid
-// temporary connection target under the active connection-type filter. When
-// allowBareHost is true (used on the hosts page once no saved host matches),
-// single-label hostnames such as "localhost" that parseConnection accepts are
-// also treated as temporary targets, matching Enter's connectQuery behavior.
-func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType, allowBareHost bool) quickConnectPreview {
+// inspectQuickConnectQuery mirrors connectQuery and connectParsedInScope so
+// that preview state and actual connection submission agree on saved-host
+// filtering, hidden matches, and single-label hostnames.
+//
+// When allowBareHost is true (both host lists use visibleCount == 0), a
+// single-label hostname such as "localhost" or "nas" that parseConnection
+// accepts is treated as a temporary connection target. When allowBareHost is
+// false, plain search words stay filters unless they name a visible saved host
+// or look like a network endpoint.
+func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType, scope func(Host) bool, tag string, allowBareHost bool) quickConnectPreview {
 	query := strings.TrimSpace(raw)
 	if query == "" {
 		return quickConnectPreview{}
 	}
+	hiddenMatch := false
 	for _, host := range state.hosts {
 		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
+			if (kind != connectionAll && scope != nil && !scope(host)) || (tag != "" && !matchesHostTag(host.Tags, tag)) {
+				hiddenMatch = true
+				continue
+			}
 			return quickConnectPreview{
 				canConnect:    true,
 				isTemporary:   false,
@@ -96,16 +105,60 @@ func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType
 			}
 		}
 	}
+	if hiddenMatch {
+		return quickConnectPreview{}
+	}
 	parsed, err := parseConnection(query)
 	if err != nil || (!allowBareHost && !looksLikeConnectionTarget(query, parsed)) {
 		return quickConnectPreview{}
 	}
+	var allowed func(Host) bool
 	if kind != connectionAll && !parsed.explicitProtocol {
 		if protocol, terminal, ok := kind.quickConnectTarget(); ok {
 			parsed.protocol = protocol
 			parsed.terminal = terminal
 			parsed.explicitProtocol = true
+			if !parsed.explicitPort {
+				parsed.port = Host{Protocol: protocol}.defaultPort()
+			}
 		}
+		allowed = scope
+	} else if tag != "" {
+		allowed = func(host Host) bool { return matchesHostTag(host.Tags, tag) }
+	}
+	endpointHidden := false
+	for _, host := range state.hosts {
+		if targetNamesHost(host, parsed) {
+			if allowed != nil && !allowed(host) {
+				endpointHidden = true
+				continue
+			}
+			return quickConnectPreview{
+				canConnect:    true,
+				isTemporary:   false,
+				protocolLabel: state.hostProtocolChoiceLabel(host.Protocol),
+				displayTarget: redactLaunchText(query),
+			}
+		}
+	}
+	if !parsed.explicitProtocol {
+		for _, host := range state.hosts {
+			if targetNamesEndpoint(host, parsed) {
+				if allowed != nil && !allowed(host) {
+					endpointHidden = true
+					continue
+				}
+				return quickConnectPreview{
+					canConnect:    true,
+					isTemporary:   false,
+					protocolLabel: state.hostProtocolChoiceLabel(host.Protocol),
+					displayTarget: redactLaunchText(query),
+				}
+			}
+		}
+	}
+	if endpointHidden {
+		return quickConnectPreview{}
 	}
 	return quickConnectPreview{
 		canConnect:    true,
@@ -115,10 +168,31 @@ func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType
 	}
 }
 
-// hostsPageQuickConnectPreview evaluates the hosts page's search query with
-// single-label hostnames enabled whenever no saved host matches the filter.
+// hostsPageQuickConnectPreview evaluates the hosts page's search query under
+// its active connection-type, group, and tag filters.
 func (state *State) hostsPageQuickConnectPreview() quickConnectPreview {
-	return state.inspectQuickConnectQuery(state.typedQuery(), state.hostSearchType, len(state.visible) == 0)
+	return state.inspectQuickConnectQuery(
+		state.typedQuery(),
+		state.hostSearchType,
+		state.matchesSearchScope,
+		state.hostSearchTag,
+		len(state.visible) == 0,
+	)
+}
+
+// hostsPanelQuickConnectPreview evaluates the sidebar hosts panel's search
+// query under its active connection-type filter with the same bare-host rule
+// as the hosts page.
+func (state *State) hostsPanelQuickConnectPreview() quickConnectPreview {
+	panel := &state.hostsPanel
+	kind := panel.kind
+	return state.inspectQuickConnectQuery(
+		panel.search.Text(),
+		kind,
+		func(host Host) bool { return kind.matches(host) },
+		"",
+		len(panel.rows) == 0,
+	)
 }
 
 // hostsConnectButtonLabel returns the toolbar button text for the current
@@ -131,16 +205,50 @@ func (state *State) hostsConnectButtonLabel(preview quickConnectPreview) string 
 	return state.messages.Connect
 }
 
+// truncateSingleLine fits value within maxWidth on a single line, adding an
+// ellipsis only when measurement shows it would overflow.
+func truncateSingleLine(canvas *gfx.Canvas, value string, fontSize, weight, maxWidth float32) string {
+	if canvas == nil || value == "" || maxWidth <= 0 {
+		return value
+	}
+	var scratch [1]string
+	lines := canvas.WrapLines(scratch[:0], value, fontSize, weight, maxWidth, 1)
+	if len(lines) == 0 {
+		return value
+	}
+	return lines[0]
+}
+
+// clampQuickConnectIndex keeps the active example index in range.
+func clampQuickConnectIndex(index int) int {
+	if index < 0 || index >= len(quickConnectExamples) {
+		return 0
+	}
+	return index
+}
+
 // declareQuickConnectHintPopover declares the syntax-example popover anchored
 // to either the hosts page search bar or the sidebar hosts panel search box.
-func (state *State) declareQuickConnectHintPopover(anchor ui.Box, open *bool, forPanel bool) {
+func (state *State) declareQuickConnectHintPopover(anchor ui.Box, open *bool, activeIndex *int, forPanel bool) {
 	if open == nil || !*open {
 		return
+	}
+	scope := hitQuickConnectExample
+	returnFocus := hitSearch
+	if forPanel {
+		scope = hitQuickConnectPanelExample
+		returnFocus = hitHostsPanelSearch
+	}
+	active := 0
+	if activeIndex != nil {
+		active = clampQuickConnectIndex(*activeIndex)
+		*activeIndex = active
 	}
 	ui.PopupLayer(dialogLayer)
 	spec := ui.PopoverSpec{
 		Scope:               hitQuickConnectPopover,
 		DismissID:           hitQuickConnectPopoverDismiss,
+		InitialFocusID:      scope.At(active),
 		ConsumeOutsidePress: true,
 		KeepOpenOnAnchor:    true,
 		Side:                components.PopoverBottom,
@@ -150,19 +258,16 @@ func (state *State) declareQuickConnectHintPopover(anchor ui.Box, open *bool, fo
 		Padding:             12,
 	}
 	if ui.Popover(anchor, open, spec, func() {
-		state.declareQuickConnectHintBody(forPanel)
+		state.declareQuickConnectHintBody(scope, active)
 	}) {
 		*open = false
+		state.pendingFocus = returnFocus
 	}
 }
 
-func (state *State) declareQuickConnectHintBody(forPanel bool) {
+func (state *State) declareQuickConnectHintBody(scope gfx.Scope, active int) {
 	pal := state.pal
 	m := state.messages.QuickConnectHint
-	scope := hitQuickConnectExample
-	if forPanel {
-		scope = hitQuickConnectPanelExample
-	}
 	canvas := ui.Canvas()
 	ui.Column().FillWidth().Gap(8).Children(func() {
 		ui.Column().FillWidth().Gap(2).Children(func() {
@@ -173,11 +278,16 @@ func (state *State) declareQuickConnectHintBody(forPanel bool) {
 			for index, ex := range quickConnectExamples {
 				id := scope.At(index)
 				var bg gfx.Color
-				if canvas != nil && (canvas.Hovered() == id || canvas.Pressed() == id) {
+				if canvas != nil && (canvas.FocusVisible() == id || canvas.Hovered() == id || canvas.Pressed() == id) {
 					bg = pal.surfaceSoft
 				}
-				ui.Column().FillWidth().PadSides(6, 8, 6, 8).Gap(2).Radius(6).Background(bg).
-					HitWith(id, ex.template, gfx.HitOptions{Role: gfx.RoleButton, Hint: ex.desc(m)}).Children(func() {
+				ui.Column().FillWidth().PadSides(6, 8, 6, 8).Gap(2).Radius(radius.control).Background(bg).
+					Focus(ui.Look{}.Ring(1.5, pal.focus)).
+					HitWith(id, ex.template, gfx.HitOptions{
+						Role:    gfx.RoleButton,
+						Hint:    ex.desc(m),
+						SkipTab: index != active,
+					}).Children(func() {
 					ui.Row().FillWidth().Gap(6).Items(ui.Center).Children(func() {
 						ui.Row().PadSides(1, 5, 1, 5).Radius(4).Background(pal.surface).Shrink(0).Children(func() {
 							ui.Text(ex.badge).FontSize(metrics.FontSizeS - 1).Weight(gfx.WeightSemibold).Color(pal.accent)
@@ -210,14 +320,89 @@ func (state *State) fillHostsPanelSearch(template string) {
 	state.pendingFocus = hitHostsPanelSearch
 }
 
+// quickConnectHintKeyPress handles arrow/Home/End navigation, Enter/Space
+// activation, and Escape dismissal with focus return for the syntax popover.
+func (state *State) quickConnectHintKeyPress(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if event.Release || state.modal != modalNone {
+		return gfx.EventResult{}, false
+	}
+	var (
+		open        *bool
+		activeIndex *int
+		scope       gfx.Scope
+		searchHit   gfx.ID
+		forPanel    bool
+	)
+	switch {
+	case state.chrome.quickConnectHintOpen && state.paintsHostsPage():
+		open = &state.chrome.quickConnectHintOpen
+		activeIndex = &state.chrome.quickConnectHintIndex
+		scope = hitQuickConnectExample
+		searchHit = hitSearch
+	case state.hostsPanel.hintOpen && state.hostsPanelVisible():
+		open = &state.hostsPanel.hintOpen
+		activeIndex = &state.hostsPanel.hintIndex
+		scope = hitQuickConnectPanelExample
+		searchHit = hitHostsPanelSearch
+		forPanel = true
+	default:
+		return gfx.EventResult{}, false
+	}
+
+	if event.Key == gfx.KeyEscape && event.Modifiers == 0 {
+		*open = false
+		state.pendingFocus = searchHit
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: searchHit, FocusVisible: true}, true
+	}
+
+	index, onExample := event.Target.In(scope)
+	if !onExample || index < 0 || index >= len(quickConnectExamples) {
+		return gfx.EventResult{}, false
+	}
+
+	count := len(quickConnectExamples)
+	switch event.Key {
+	case gfx.KeyDown:
+		next := (index + 1) % count
+		*activeIndex = next
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: scope.At(next), FocusVisible: true}, true
+	case gfx.KeyUp:
+		next := (index - 1 + count) % count
+		*activeIndex = next
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: scope.At(next), FocusVisible: true}, true
+	case gfx.KeyHome:
+		*activeIndex = 0
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: scope.At(0), FocusVisible: true}, true
+	case gfx.KeyEnd:
+		last := count - 1
+		*activeIndex = last
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: scope.At(last), FocusVisible: true}, true
+	case gfx.KeyEnter, gfx.KeySpace:
+		if event.Modifiers != 0 {
+			return gfx.EventResult{}, false
+		}
+		*activeIndex = index
+		template := quickConnectExamples[index].template
+		if forPanel {
+			state.fillHostsPanelSearch(template)
+		} else {
+			state.fillHostsPageSearch(template)
+		}
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: searchHit, FocusVisible: true}, true
+	}
+	return gfx.EventResult{}, false
+}
+
 // clickQuickConnectHint handles clicks on syntax popover examples, empty-state
 // quick-connect buttons, and the sidebar quick-connect trigger.
 func (state *State) clickQuickConnectHint(id gfx.ID) bool {
 	if index, ok := id.In(hitQuickConnectExample); ok && index >= 0 && index < len(quickConnectExamples) {
+		state.chrome.quickConnectHintIndex = index
 		state.fillHostsPageSearch(quickConnectExamples[index].template)
 		return true
 	}
 	if index, ok := id.In(hitQuickConnectPanelExample); ok && index >= 0 && index < len(quickConnectExamples) {
+		state.hostsPanel.hintIndex = index
 		state.fillHostsPanelSearch(quickConnectExamples[index].template)
 		return true
 	}
@@ -227,8 +412,11 @@ func (state *State) clickQuickConnectHint(id gfx.ID) bool {
 		return true
 	case hitHostsPanelQuickConnect, hitHostsPanelConnectEmpty:
 		panel := &state.hostsPanel
+		if panel.stale {
+			state.rebuildHostsPanelRows()
+		}
 		query := strings.TrimSpace(panel.search.Text())
-		if query != "" && state.hostsPanelQueryConnects(query) {
+		if query != "" && state.hostsPanelQuickConnectPreview().canConnect {
 			kind := panel.kind
 			state.pendingWorkspace, state.pendingPane = 0, 0
 			state.connectQuery(query, kind, func(host Host) bool { return kind.matches(host) }, "")

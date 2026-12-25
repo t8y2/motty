@@ -8,57 +8,134 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
-func TestQuickConnectHintHostsPageEmptyClickAndExampleFill(t *testing.T) {
+func TestQuickConnectHintHostsPagePopoverKeyboardAndDismissFocus(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
+	driver := modalEventDriverSize(t, state, 1200, 800)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
 
-	// Consume the initial window-open focus request so subsequent assertions
-	// verify that quick-connect actions genuinely request focus on Paint.
-	_, _ = paintedTexts(state)
-
-	state.Click(hitConnect)
+	// Empty Connect click opens the popover and places initial focus on example 0.
+	clickPaintedHit(t, driver, hitConnect)
 	if len(state.sessions) != 0 {
 		t.Fatalf("empty Connect click opened %d sessions, want 0", len(state.sessions))
 	}
 	if !state.chrome.quickConnectHintOpen {
 		t.Fatal("empty Connect click did not open quick-connect syntax popover")
 	}
-
-	canvas, texts := paintedTexts(state)
-	if got := canvas.FocusOnce(); got != hitSearch {
-		t.Fatalf("FocusOnce after empty Connect click = %v, want %v", got, hitSearch)
-	}
-	if !state.pendingFocus.IsZero() {
-		t.Fatalf("pendingFocus after Paint = %v, want cleared", state.pendingFocus)
-	}
-	if !contains(texts, state.messages.QuickConnectHint.Title) {
-		t.Fatalf("popover title %q not painted; texts=%v", state.messages.QuickConnectHint.Title, texts)
-	}
-	if _, ok := hitByID(canvas, hitQuickConnectExample.At(0)); !ok {
-		t.Fatal("first quick-connect example hit not found in popover")
+	if got := driver.Snapshot().Focused; got != hitQuickConnectExample.At(0) {
+		t.Fatalf("initial popover focus = %v, want %v", got, hitQuickConnectExample.At(0))
 	}
 
-	state.Click(hitQuickConnectExample.At(0))
+	// Only the active example row is a Tab stop (roving tabindex).
+	tabStops := 0
+	for i := range quickConnectExamples {
+		var found bool
+		for _, hit := range driver.Snapshot().Hits {
+			if hit.ID == hitQuickConnectExample.At(i) {
+				found = true
+				if !hit.SkipTab {
+					tabStops++
+				}
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("example %d hit missing", i)
+		}
+	}
+	if tabStops != 1 {
+		t.Fatalf("example tab stops = %d, want 1", tabStops)
+	}
+
+	// Tab leaves the single-stop example list instead of stepping to example 1.
+	if err := driver.Key(gfx.KeyTab, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := driver.Snapshot().Focused; got == hitQuickConnectExample.At(1) {
+		t.Fatalf("Tab stepped into example 1; example list should be a single Tab stop")
+	}
+	// Shift+Tab returns to the active example row (example 0).
+	if err := driver.Key(gfx.KeyTab, gfx.ModifierShift); err != nil {
+		t.Fatal(err)
+	}
+	if got := driver.Snapshot().Focused; got != hitQuickConnectExample.At(0) {
+		t.Fatalf("Shift+Tab focus = %v, want %v", got, hitQuickConnectExample.At(0))
+	}
+
+	// Arrow Down/Up/End/Home move focus across examples.
+	if err := driver.Key(gfx.KeyDown, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := driver.Snapshot().Focused; got != hitQuickConnectExample.At(1) {
+		t.Fatalf("focus after Down = %v, want example 1", got)
+	}
+	if err := driver.Key(gfx.KeyEnd, 0); err != nil {
+		t.Fatal(err)
+	}
+	last := len(quickConnectExamples) - 1
+	if got := driver.Snapshot().Focused; got != hitQuickConnectExample.At(last) {
+		t.Fatalf("focus after End = %v, want example %d", got, last)
+	}
+	if err := driver.Key(gfx.KeyUp, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := driver.Snapshot().Focused; got != hitQuickConnectExample.At(last-1) {
+		t.Fatalf("focus after Up = %v, want example %d", got, last-1)
+	}
+	if err := driver.Key(gfx.KeyHome, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := driver.Snapshot().Focused; got != hitQuickConnectExample.At(0) {
+		t.Fatalf("focus after Home = %v, want example 0", got)
+	}
+
+	// Esc dismisses the popover and returns focus to the search input.
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
 	if state.chrome.quickConnectHintOpen {
-		t.Fatal("popover remained open after clicking an example")
+		t.Fatal("Esc did not close quick-connect syntax popover")
+	}
+	if got := driver.Snapshot().Focused; got != hitSearch {
+		t.Fatalf("focus after Esc = %v, want %v", got, hitSearch)
+	}
+
+	// Re-open, click outside to dismiss, and verify focus returns to search.
+	clickPaintedHit(t, driver, hitConnect)
+	if !state.chrome.quickConnectHintOpen {
+		t.Fatal("second Connect click did not open popover")
+	}
+	if err := driver.Click(1180, 780); err != nil {
+		t.Fatal(err)
+	}
+	if state.chrome.quickConnectHintOpen {
+		t.Fatal("clicking outside did not close quick-connect syntax popover")
+	}
+	if got := driver.Snapshot().Focused; got != hitSearch {
+		t.Fatalf("focus after outside click = %v, want %v", got, hitSearch)
+	}
+
+	// Re-open, press Enter on example 0 to fill template and focus search.
+	clickPaintedHit(t, driver, hitConnect)
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if state.chrome.quickConnectHintOpen {
+		t.Fatal("popover remained open after Enter on example")
 	}
 	if got, want := state.typedQuery(), quickConnectExamples[0].template; got != want {
 		t.Fatalf("search text = %q, want %q", got, want)
 	}
+	if got := driver.Snapshot().Focused; got != hitSearch {
+		t.Fatalf("focus after Enter on example = %v, want %v", got, hitSearch)
+	}
 
-	canvas, texts = paintedTexts(state)
-	if got := canvas.FocusOnce(); got != hitSearch {
-		t.Fatalf("FocusOnce after example fill = %v, want %v", got, hitSearch)
-	}
-	if !state.pendingFocus.IsZero() {
-		t.Fatalf("pendingFocus after example fill Paint = %v, want cleared", state.pendingFocus)
-	}
+	_, texts := paintedTexts(state)
 	wantConnect := fmt.Sprintf(state.messages.ConnectWithProtocolFmt, "SSH")
 	if !contains(texts, wantConnect) {
 		t.Fatalf("expected toolbar connect label %q when typing SSH target; texts=%v", wantConnect, texts)
-	}
-	if hit, ok := hitByID(canvas, hitConnect); !ok || hit.Disabled {
-		t.Fatalf("hitConnect ok=%v disabled=%v, want enabled", ok, hit.Disabled)
 	}
 }
 
@@ -79,7 +156,7 @@ func TestQuickConnectHintHostsPageZeroSavedHostsAndSingleLabelHost(t *testing.T)
 		}
 	})
 
-	t.Run("single-label hostname previews and connects when no saved host matches", func(t *testing.T) {
+	t.Run("single-label hostname previews and connects on both hosts page and sidebar", func(t *testing.T) {
 		_, options := newWorld(t)
 		state := newTestState(t, options)
 		typeSearch(state, "localhost")
@@ -96,6 +173,79 @@ func TestQuickConnectHintHostsPageZeroSavedHostsAndSingleLabelHost(t *testing.T)
 		state.Click(hitConnectEmpty)
 		if len(state.sessions) != 1 || state.sessions[0].host.Address != "localhost" {
 			t.Fatalf("sessions after connecting single-label host = %+v, want localhost", state.sessions)
+		}
+
+		// Same single-label hostname in the sidebar hosts panel when no saved host matches.
+		state.hostsPanel.open = true
+		state.hostsPanel.search.SetText("nas")
+		state.hostsPanel.stale = true
+		var panelCanvas gfx.Canvas
+		state.Paint(&panelCanvas, gfx.Size{Width: 1400, Height: 900})
+		if hit, ok := hitByID(&panelCanvas, hitHostsPanelQuickConnect); !ok || hit.Disabled {
+			t.Fatalf("sidebar hitHostsPanelQuickConnect ok=%v disabled=%v for single-label host", ok, hit.Disabled)
+		}
+		if hit, ok := hitByID(&panelCanvas, hitHostsPanelConnectEmpty); !ok || hit.Disabled {
+			t.Fatalf("sidebar hitHostsPanelConnectEmpty ok=%v disabled=%v for single-label host", ok, hit.Disabled)
+		}
+		pressHostsPanelSearchEnter(t, state)
+		if len(state.sessions) != 2 || state.sessions[1].host.Address != "nas" {
+			t.Fatalf("sidebar Enter on single-label host opened %+v, want nas", state.sessions)
+		}
+	})
+}
+
+func TestQuickConnectHintPreviewMatchesFilterAndEnterRules(t *testing.T) {
+	t.Run("sidebar connection-type filter hides filtered saved SSH host from quick-connect", func(t *testing.T) {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+		openHostsPanelForTest(t, state)
+
+		// Saved host[0] is SSH; filtering by Mosh should not preview it as connectable.
+		state.hostsPanel.kind = connectionMosh
+		state.hostsPanel.search.SetText(state.hosts[0].Label)
+		state.hostsPanel.stale = true
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+		if _, ok := hitByID(&canvas, hitHostsPanelQuickConnect); ok {
+			t.Fatalf("filtered-out saved host %q should not show sidebar quick-connect button", state.hosts[0].Label)
+		}
+		if _, ok := hitByID(&canvas, hitHostsPanelConnectEmpty); ok {
+			t.Fatalf("filtered-out saved host %q should not show sidebar empty quick-connect button", state.hosts[0].Label)
+		}
+	})
+
+	t.Run("hosts page tag filter hides filtered saved host from primary Connect", func(t *testing.T) {
+		state := hostTagFilterState()
+		state.hostSearchTag = "Prod"
+		for _, q := range []string{"Staging", "192.0.2.2", "ops@192.0.2.2", "ssh://ops@192.0.2.2"} {
+			state.clearSearch()
+			state.search.Insert(q)
+			state.syncVisible()
+			if preview := state.hostsPageQuickConnectPreview(); preview.canConnect {
+				t.Fatalf("query %q filtered out by tag should not preview as connectable: %+v", q, preview)
+			}
+		}
+	})
+
+	t.Run("plain search word with visible matches does not preview or dial bare host on Enter", func(t *testing.T) {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+		typeSearch(state, "Prod")
+		if len(state.visible) == 0 {
+			t.Fatal("expected visible matches for 'Prod'")
+		}
+		if preview := state.hostsPageQuickConnectPreview(); preview.canConnect {
+			t.Fatalf("plain search word with matches should not preview as connectable: %+v", preview)
+		}
+
+		// Enter on hitSearch should connect the selected visible host, not an ad-hoc host "Prod".
+		state.selectedHostID = state.hosts[state.visible[0]].ID
+		state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitSearch})
+		if len(state.sessions) != 1 {
+			t.Fatalf("sessions after Enter = %d, want 1", len(state.sessions))
+		}
+		if state.sessions[0].host.Address == "Prod" {
+			t.Fatalf("Enter dialed plain search word as bare host: %+v", state.sessions[0].host)
 		}
 	})
 }
@@ -130,30 +280,92 @@ func TestQuickConnectHintHostsPageEmptyStateConnectAndRedaction(t *testing.T) {
 	}
 }
 
+func TestQuickConnectHintLongTargetEllipsisInNarrowContainers(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+
+	longTarget := "ssh://alice@[2001:db8:85a3:0000:0000:8a2e:0370:7334]:2222"
+	typeSearch(state, longTarget)
+	canvas, _ := paintedTexts(state)
+	hit, ok := hitByID(canvas, hitConnectEmpty)
+	if !ok {
+		t.Fatal("hitConnectEmpty not found for long IPv6 target")
+	}
+	if hit.Bounds.Width > 361 {
+		t.Fatalf("hosts-page empty connect button width = %v, want <= 360", hit.Bounds.Width)
+	}
+
+	openHostsPanelForTest(t, state)
+	state.hostsPanel.search.SetText(longTarget)
+	state.hostsPanel.stale = true
+	var panelCanvas gfx.Canvas
+	state.Paint(&panelCanvas, gfx.Size{Width: 1400, Height: 900})
+	panelHit, ok := hitByID(&panelCanvas, hitHostsPanelConnectEmpty)
+	if !ok {
+		t.Fatal("hitHostsPanelConnectEmpty not found for long IPv6 target")
+	}
+	if panelHit.Bounds.Width > state.hostsPanel.bounds.Width {
+		t.Fatalf("sidebar empty connect button width = %v overflows panel width %v", panelHit.Bounds.Width, state.hostsPanel.bounds.Width)
+	}
+}
+
 func TestQuickConnectHintHostsPanelPopoverAndEmptyConnect(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
 	openHostsPanelForTest(t, state)
-
-	state.hostsPanel.hintOpen = true
-	var canvas gfx.Canvas
-	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
-	if _, ok := hitByID(&canvas, hitQuickConnectPanelExample.At(3)); !ok {
-		t.Fatal("telnet example hit not found in sidebar quick-connect popover")
+	driver := modalEventDriverSize(t, state, 1400, 900)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
 	}
 
-	state.Click(hitQuickConnectPanelExample.At(3))
+	state.hostsPanel.hintOpen = true
+	state.hostsPanel.hintIndex = 0
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if got := driver.Snapshot().Focused; got != hitQuickConnectPanelExample.At(0) {
+		t.Fatalf("sidebar popover initial focus = %v, want %v", got, hitQuickConnectPanelExample.At(0))
+	}
+
+	// Esc closes sidebar popover and returns focus to sidebar search box.
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
 	if state.hostsPanel.hintOpen {
-		t.Fatal("sidebar popover stayed open after selecting an example")
+		t.Fatal("Esc did not close sidebar quick-connect popover")
+	}
+	if got := driver.Snapshot().Focused; got != hitHostsPanelSearch {
+		t.Fatalf("focus after sidebar popover Esc = %v, want %v", got, hitHostsPanelSearch)
+	}
+
+	// Re-open, navigate to Telnet example (index 3), press Enter to fill.
+	state.hostsPanel.hintOpen = true
+	state.hostsPanel.hintIndex = 0
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if err := driver.Key(gfx.KeyDown, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := driver.Snapshot().Focused; got != hitQuickConnectPanelExample.At(3) {
+		t.Fatalf("focus after 3x Down = %v, want example 3", got)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if state.hostsPanel.hintOpen {
+		t.Fatal("sidebar popover stayed open after Enter on example")
 	}
 	if got, want := state.hostsPanel.search.Text(), quickConnectExamples[3].template; got != want {
 		t.Fatalf("sidebar search text = %q, want %q", got, want)
 	}
-	if state.pendingFocus != hitHostsPanelSearch {
-		t.Fatalf("pendingFocus = %v, want %v", state.pendingFocus, hitHostsPanelSearch)
+	if got := driver.Snapshot().Focused; got != hitHostsPanelSearch {
+		t.Fatalf("focus after sidebar example Enter = %v, want %v", got, hitHostsPanelSearch)
 	}
 
-	canvas = gfx.Canvas{}
+	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
 	if hit, ok := hitByID(&canvas, hitHostsPanelQuickConnect); !ok || hit.Disabled {
 		t.Fatalf("hitHostsPanelQuickConnect ok=%v disabled=%v, want enabled", ok, hit.Disabled)

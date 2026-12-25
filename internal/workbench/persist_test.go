@@ -170,9 +170,6 @@ func TestFirstRunHasNoInventedHosts(t *testing.T) {
 	if !state.chrome.quickConnectHintOpen {
 		t.Fatal("clicking Connect with empty search did not open quick-connect syntax hint")
 	}
-	if state.pendingFocus != hitSearch {
-		t.Fatalf("pendingFocus = %v, want %v", state.pendingFocus, hitSearch)
-	}
 	state.Click(hitAddHostEmpty)
 	if state.modal != modalNewHost {
 		t.Fatal("the empty-state button does not open the New Host dialog")
