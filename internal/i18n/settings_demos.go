@@ -13,6 +13,7 @@ type SettingsDemoMessages struct {
 	LigaturesOn, LigaturesOff                  string
 	ClickMoveOn, ClickMoveOff                  string
 	RightPasteOn, RightPasteOff                string
+	MiddlePasteOn, MiddlePasteOff              string
 	LinkOn, LinkOffFmt                         string // the modifier held
 	CopyOn, CopyOffFmt                         string // the copy chord
 	ClipboardAllow, ClipboardAsk               string
@@ -61,6 +62,8 @@ var englishSettingsDemos = SettingsDemoMessages{
 	ClickMoveOff:    "A click does not move the cursor",
 	RightPasteOn:    "A right click pastes",
 	RightPasteOff:   "A right click opens the menu",
+	MiddlePasteOn:   "A middle click pastes",
+	MiddlePasteOff:  "A middle click does not paste",
 	LinkOn:          "A click opens the link",
 	LinkOffFmt:      "Hold %s and click to open the link",
 	CopyOn:          "Selecting copies",
@@ -127,6 +130,8 @@ var chineseSettingsDemos = SettingsDemoMessages{
 	ClickMoveOff:    "单击不移动光标",
 	RightPasteOn:    "右键直接粘贴",
 	RightPasteOff:   "右键打开菜单",
+	MiddlePasteOn:   "中键直接粘贴",
+	MiddlePasteOff:  "中键不粘贴",
 	LinkOn:          "单击就打开链接",
 	LinkOffFmt:      "按住 %s 单击才打开链接",
 	CopyOn:          "选中即复制",

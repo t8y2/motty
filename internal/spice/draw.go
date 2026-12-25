@@ -250,33 +250,23 @@ func blendOver(sp uint32, sa byte, dst uint32, destAlpha bool) uint32 {
 	if sa == 0 {
 		return dst
 	}
-	da := byte(255)
+	da := 255
 	if destAlpha {
-		da = byte(dst >> 24)
+		da = int(dst >> 24)
 	}
-	// Treat a transparent destination as no contribution.
 	sr, sg, sb := int((sp>>16)&0xff), int((sp>>8)&0xff), int(sp&0xff)
 	dr, dg, db := int((dst>>16)&0xff), int((dst>>8)&0xff), int(dst&0xff)
-	if destAlpha && da == 0 {
-		outA := sa
-		if outA == 255 {
-			return (uint32(255) << 24) | (uint32(sr) << 16) | (uint32(sg) << 8) | uint32(sb)
-		}
-		r := (sr*int(sa) + 127) / 255
-		g := (sg*int(sa) + 127) / 255
-		b := (sb*int(sa) + 127) / 255
-		return (uint32(outA) << 24) | (uint32(r) << 16) | (uint32(g) << 8) | uint32(b)
-	}
-	saI, daI := int(sa), int(da)
-	inv := 255 - saI
-	dWeight := (daI * inv) / 255
-	outA := saI + dWeight
+	saI := int(sa)
+	sw := saI * 255
+	dw := da * (255 - saI)
+	denom := sw + dw
+	outA := denom / 255
 	if outA <= 0 {
 		return 0
 	}
-	r := (sr*saI + dr*dWeight) / outA
-	g := (sg*saI + dg*dWeight) / outA
-	b := (sb*saI + db*dWeight) / outA
+	r := (sr*sw + dr*dw) / denom
+	g := (sg*sw + dg*dw) / denom
+	b := (sb*sw + db*dw) / denom
 	var a byte
 	if destAlpha {
 		a = byte(outA)

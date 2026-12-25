@@ -366,7 +366,7 @@ func (state *State) failureLine(session *Session) string {
 	case err == nil:
 		return ""
 	case session.shellFailed:
-		return fmt.Sprintf(m.ConnShellFailedFmt, err)
+		return state.shellFailureLine(err)
 	case errors.Is(err, sshconn.ErrHostKeyChanged):
 		return m.ConnChangedShort
 	case errors.Is(err, sshconn.ErrHostKeyRejected):

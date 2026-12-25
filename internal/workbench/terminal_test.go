@@ -1243,3 +1243,51 @@ func TestAWakeOverSeveralPanesParsesUnderOneBudget(t *testing.T) {
 		t.Fatalf("the second pane parsed %d bytes of its own budget, more than the one slice the first pane left it", parsed(1))
 	}
 }
+
+// Wheel zoom has its own switch, independent of whether the zoom shortcuts are
+// bound: with the switch on (the default) a cleared shortcut no longer stops
+// the wheel from zooming; with it off the wheel scrolls and the shortcuts stay
+// the only way to zoom.
+func TestTerminalWheelZoomHasItsOwnSettingsSwitch(t *testing.T) {
+	options := freshOptions(t)
+	options.Keystore = &memKeys{}
+	clock := 10 * time.Second
+	options.Now = func() time.Duration { return clock }
+	state := newTestState(t, options)
+	state.sessions = append(state.sessions, Session{ID: 1, term: newTerminal(80, 24)})
+	state.activeSessionID = 1
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	session := &state.sessions[0]
+	session.term.screen.Write([]byte(strings.Repeat("line\r\n", 300)))
+	session.term.screen.ScrollToBottom()
+	state.shortcuts.unbind(shortcutZoomIn)
+	state.shortcuts.unbind(shortcutZoomOut)
+	start := state.terminalFontSize
+	state.terminalScroll(session, gfx.ScrollEvent{Modifiers: keymap.Primary, DeltaY: -120})
+	if state.terminalFontSize != start+1 {
+		t.Fatalf("primary+wheel with the switch on zoomed to %v, want %v", state.terminalFontSize, start+1)
+	}
+	state.stopTerminalZoomSave()
+
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.Click(hitSettingsTerminalWheelZoom)
+	if !state.terminalWheelZoomOff {
+		t.Fatal("wheel-zoom click did not turn the wheel gesture off")
+	}
+	clock += terminalZoomSaveDelay + time.Millisecond
+	before := state.terminalFontSize
+	state.terminalScroll(session, gfx.ScrollEvent{Modifiers: keymap.Primary, DeltaY: -120})
+	if state.terminalFontSize != before {
+		t.Fatalf("primary+wheel zoomed to %v with the switch off, want %v", state.terminalFontSize, before)
+	}
+	if state.terminalZoomSaveTimer != nil {
+		t.Fatal("a disabled wheel gesture scheduled a font-size save")
+	}
+	state.save()
+	restored := newTestState(t, options)
+	if !restored.terminalWheelZoomOff {
+		t.Fatal("wheel-zoom setting did not persist")
+	}
+}

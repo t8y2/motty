@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"motty/internal/ftpclient"
 	"strconv"
 	"strings"
 
@@ -228,6 +229,14 @@ func hostSheetProtocolOf(host Host) string {
 		return "et"
 	}
 	switch host.Protocol {
+	case protocolFTP:
+		switch host.FTPMode {
+		case ftpclient.TLSImplicit:
+			return "ftps"
+		case ftpclient.TLSOff:
+			return "ftp"
+		}
+		return "ftpes"
 	case protocolTelnet:
 		return "telnet"
 	case protocolSerial:
@@ -240,6 +249,8 @@ func hostSheetProtocolOf(host Host) string {
 		return "spice"
 	case protocolWSL:
 		return "wsl"
+	case protocolLocal:
+		return "local"
 	case protocolADB:
 		return "adb"
 	case protocolWeb:
@@ -258,6 +269,12 @@ func hostSheetTransport(name string) (savedTransport, bool) {
 		return savedTransport{Terminal: "mosh"}, true
 	case "et":
 		return savedTransport{Terminal: "et"}, true
+	case "ftp":
+		return savedTransport{Protocol: "ftp", FTPMode: ftpclient.TLSOff}, true
+	case "ftps":
+		return savedTransport{Protocol: "ftp", FTPMode: ftpclient.TLSImplicit}, true
+	case "ftpes":
+		return savedTransport{Protocol: "ftp"}, true
 	case "telnet":
 		return savedTransport{Protocol: "telnet"}, true
 	case "serial":
@@ -270,6 +287,8 @@ func hostSheetTransport(name string) (savedTransport, bool) {
 		return savedTransport{Protocol: "spice"}, true
 	case "wsl":
 		return savedTransport{Protocol: "wsl"}, true
+	case "local":
+		return savedTransport{Protocol: "local"}, true
 	case "adb":
 		return savedTransport{Protocol: "adb"}, true
 	case "web":
@@ -453,9 +472,10 @@ func (state *State) readHostCatalogWorkbook(data []byte) (hostCatalogExcelImport
 			// The host form names a host after its address when none is given.
 			name = address
 		}
-		// A WSL host with no distribution runs the default one, so its address
-		// may be blank; every other connection names where it connects.
-		if address == "" && (name == "" || transport.Protocol != "wsl") {
+		// A WSL host with no distribution, or a local shell host with the
+		// default shell, may leave its address blank; every other connection
+		// names where it connects.
+		if address == "" && (name == "" || transport.Protocol != "wsl" && transport.Protocol != "local") {
 			skip(row.Number, m.HostCatalogExcelNoAddress)
 			continue
 		}

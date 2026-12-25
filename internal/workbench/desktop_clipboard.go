@@ -26,6 +26,22 @@ func (state *State) desktopTextHold() *desktopClipboardHold {
 	return &state.clipboardHold
 }
 
+// desktopImageReceive remembers a remote picture copy in flight when the user
+// left the application. The server may finish sending a picture it announced
+// while the desktop had the keyboard after the window loses focus: copying a
+// large screenshot on the server and switching to a local application to paste
+// it would otherwise lose the picture. A picture announced while the desktop
+// was already unfocused is dropped.
+type desktopImageReceive struct {
+	away      bool
+	departure desktopClipboardCopy
+}
+
+func (r *desktopImageReceive) revoke() {
+	r.away = false
+	r.departure = desktopClipboardCopy{}
+}
+
 func clipboardTextDigest(text string) [sha256.Size]byte {
 	// A platform can return different line endings from those written.
 	return sha256.Sum256([]byte(strings.ReplaceAll(text, "\r\n", "\n")))
@@ -121,6 +137,41 @@ func (state *State) canReceiveDesktopText(view *desktopView) bool {
 	return held && generation == state.clipboardGeneration.Load()
 }
 
+// canReceiveDesktopImage reports whether a remote picture may be put on this
+// computer's clipboard. Besides a focused desktop, a picture the server
+// announced while the desktop owned the keyboard may finish after the user
+// leaves for another application; a picture announced while it was already
+// unfocused is dropped.
+func (state *State) canReceiveDesktopImage(view *desktopView) bool {
+	if state.canReceiveDesktopText(view) {
+		return true
+	}
+	if !view.clipboard || view.readOnly || view.ended || !state.selectedDesktop(view) {
+		return false
+	}
+	receive := &view.imageReceive
+	return receive.away && state.desktopClipboardCopy(view) == receive.departure
+}
+
+// syncImageReceiveFocus notes the clipboard state when the user leaves the
+// application with a remote picture copy in flight. Only a picture the server
+// announced while the desktop owned the keyboard may cross the focus change.
+func (state *State) syncImageReceiveFocus(view *desktopView, active bool) {
+	receive := &view.imageReceive
+	if active {
+		receive.revoke()
+		return
+	}
+	copy := state.desktopClipboardCopy(view)
+	receive.away = state.windowInactive && view.shareActive && !view.ended && !view.readOnly &&
+		view.clipboard && state.selectedDesktop(view) && copy.version != 0
+	if receive.away {
+		receive.departure = copy
+		return
+	}
+	receive.revoke()
+}
+
 // RDP keeps its channel and last offer on focus changes. VNC withdraws
 // the text an inactive session could still serve to a clipboard request.
 func (state *State) syncDesktopSharing(view *desktopView) {
@@ -150,6 +201,7 @@ func (state *State) syncDesktopSharing(view *desktopView) {
 		}
 	}
 	state.syncFileReceiveFocus(view, active)
+	state.syncImageReceiveFocus(view, active)
 	view.shareKnown = true
 	view.shareActive = active
 	state.cancelDesktopPaste(view)
@@ -200,6 +252,7 @@ func (state *State) syncDesktopSharing(view *desktopView) {
 
 func (state *State) cancelDesktopPaste(view *desktopView) {
 	view.files.pasteAfter = false
+	view.files.pastePreparing = false
 	if view.pasteStop != nil {
 		view.pasteStop()
 		view.pasteStop = nil
@@ -236,14 +289,23 @@ func (state *State) queueDesktopPaste(view *desktopView) {
 }
 
 func (state *State) finishDesktopPaste(view *desktopView) {
-	if view.pasteDeadline.IsZero() {
-		return
-	}
 	if view.files.pasteAfter {
-		if !state.ownsDesktopClipboard(view) || view.pasteGeneration != state.clipboardGeneration.Load() || time.Now().After(view.pasteDeadline) {
-			view.files.pasteAfter = false
+		drop := !state.ownsDesktopClipboard(view)
+		if !drop && view.files.pastePreparing {
+			// Files copied in another remote desktop may take as long as the
+			// transfer needs; only the clipboard changing or leaving ends it.
+			if _, seq, ok := state.livePromisedFiles(); !ok || promiseFilesKey(seq) != view.files.sentKey {
+				drop = true
+			}
+		} else if !drop && (view.pasteGeneration != state.clipboardGeneration.Load() || time.Now().After(view.pasteDeadline)) {
+			drop = true
+		}
+		if drop {
 			state.cancelDesktopPaste(view)
 		}
+		return
+	}
+	if view.pasteDeadline.IsZero() {
 		return
 	}
 	status := view.session.(desktop.ClipboardConfirmer).ClipboardOfferStatus()

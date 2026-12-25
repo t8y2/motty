@@ -67,7 +67,8 @@ func relayDesktopOptions(request desktopremote.Request, ask desktopremote.AskFun
 	options := desktop.Options{
 		AskPassword: ask.AskPassword, AskCredentials: ask.AskCredentials,
 		Notify: notify, Encrypted: request.Encrypted, Clipboard: request.Clipboard,
-		ColorDepth: request.ColorDepth, Encoding: request.Encoding,
+		ShowLocalPointer: request.ShowLocalPointer,
+		ColorDepth:       request.ColorDepth, Encoding: request.Encoding,
 		Username: request.Username, Domain: request.Domain,
 		Width: request.Width, Height: request.Height, Scale: request.Scale,
 		Console: request.Console, AlternateShell: request.AlternateShell,

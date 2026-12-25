@@ -122,7 +122,7 @@ func (d *fileDocument) formatIndentWidth() int {
 	return 2
 }
 
-// formatDocument 沿用文件自身缩进格式化 YAML/TOML/JSON，支持一步撤销与语法错误定位。
+// formatDocument 沿用文件自身缩进格式化 YAML/TOML/JSON/XML，支持一步撤销与语法错误定位。
 func (d *fileDocument) formatDocument() {
 	if !d.canEditCode() || !d.canFormatConfig() {
 		return

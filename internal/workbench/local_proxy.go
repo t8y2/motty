@@ -44,30 +44,32 @@ const (
 )
 
 type localProxySnapshot struct {
-	Target     localProxyTarget
-	Phase      localProxyPhase
-	LocalPort  uint16
-	RemotePort uint16
-	Err        error
-	TestPhase  localProxyTestPhase
-	TestErr    error
+	Target           localProxyTarget
+	Phase            localProxyPhase
+	LocalPort        uint16
+	RemotePort       uint16
+	Err              error
+	TestPhase        localProxyTestPhase
+	TestErr          error
+	DockerConfigured bool
 }
 
 type localProxyOperation struct {
-	target     localProxyTarget
-	source     Connection
-	transport  Connection
-	forward    *portforward.Forward
-	ctx        context.Context
-	cancel     context.CancelFunc
-	localPort  uint16
-	remotePort uint16
-	phase      localProxyPhase
-	err        error
-	testPhase  localProxyTestPhase
-	testErr    error
-	testSerial uint64
-	users      map[localProxySubscription]struct{}
+	target           localProxyTarget
+	source           Connection
+	transport        Connection
+	forward          *portforward.Forward
+	ctx              context.Context
+	cancel           context.CancelFunc
+	localPort        uint16
+	remotePort       uint16
+	phase            localProxyPhase
+	err              error
+	testPhase        localProxyTestPhase
+	testErr          error
+	testSerial       uint64
+	users            map[localProxySubscription]struct{}
+	dockerConfigured bool
 }
 
 // localProxyManager owns the process's explicit proxy tunnels. Its mutex
@@ -255,6 +257,19 @@ func (manager *localProxyManager) Stop(target localProxyTarget) {
 	manager.mu.Unlock()
 	closeLocalProxyResources(forward, transport)
 	manager.wakeWindows()
+}
+
+// MarkDockerConfigured records that this tunnel's connection handed out the
+// Docker setup command, so stopping the tunnel also restores Docker.
+func (manager *localProxyManager) MarkDockerConfigured(target localProxyTarget) {
+	if manager == nil {
+		return
+	}
+	manager.mu.Lock()
+	if operation := manager.operations[target]; operation != nil {
+		operation.dockerConfigured = true
+	}
+	manager.mu.Unlock()
 }
 
 func (manager *localProxyManager) Snapshot(target localProxyTarget) localProxySnapshot {
@@ -486,6 +501,7 @@ func localProxySnapshotFromOperation(operation *localProxyOperation) localProxyS
 		Target: operation.target, Phase: operation.phase, LocalPort: operation.localPort,
 		RemotePort: operation.remotePort, Err: operation.err,
 		TestPhase: operation.testPhase, TestErr: operation.testErr,
+		DockerConfigured: operation.dockerConfigured,
 	}
 }
 

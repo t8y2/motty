@@ -937,6 +937,7 @@ func (state *State) declareAIPanelBody() {
 				panel.body.list.Shrink(1)
 			}
 		}
+		state.routeBanner()
 		state.declareAIBottom(&panel.body, s.boxHeight)
 	})
 	state.declareAIMenu()

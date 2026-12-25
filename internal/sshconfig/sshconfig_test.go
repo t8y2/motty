@@ -202,7 +202,7 @@ Host safe
     ProxyCommand nc gateway %h
     ForwardAgent yes
 Host dynamic
-    HostName %h.example
+    HostName %n.example
     IdentityFile "~/keys/%h"
     ProxyJump jump-%h
 `,
@@ -220,6 +220,23 @@ Host dynamic
 			},
 		},
 		{
+			name: "HostName tokens",
+			config: `
+Host web1 db
+    HostName %h.example.com
+Host linklocal
+    HostName fe80::1%%eth0
+Host escaped
+    HostName %%h.example.com
+`,
+			wantHosts: []Host{
+				{Alias: "web1", HostName: "web1.example.com"},
+				{Alias: "db", HostName: "db.example.com"},
+				{Alias: "linklocal", HostName: "fe80::1%eth0"},
+				{Alias: "escaped", HostName: "%h.example.com"},
+			},
+		},
+		{
 			name: "invalid first port blocks later fallback",
 			config: `
 Host bad-port
@@ -234,7 +251,7 @@ Host *
 			name: "dynamic first value blocks static fallback",
 			config: `
 Host dynamic-first
-    HostName %h.internal
+    HostName %n.internal
     IdentityFile "~/keys/%h"
     ProxyJump jump-%h
 Host *

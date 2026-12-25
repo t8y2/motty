@@ -46,6 +46,7 @@ func TestSettingsCategoriesWithSubPagesShowOneAtATime(t *testing.T) {
 		settingsTabAIProviders:      m.AISettings.ProvidersTitle,
 		settingsTabAIBehavior:       m.AISettings.ContextLines,
 		settingsTabAISafety:         m.AISettings.AutoRun,
+		settingsTabAIRoutes:         state.noteText("Failover", "故障转移"),
 		settingsTabBackupSync:       m.Tools.SyncAuto,
 		settingsTabBackupScope:      m.Tools.SyncScopeHosts,
 		settingsTabBackupFile:       m.Tools.BackupExportRow,
@@ -283,9 +284,25 @@ func TestSettingsSearchFindsEveryRowOnItsSubPage(t *testing.T) {
 			state.selectSettingsCategory(category)
 			for _, tab := range settingsTabsOf(category) {
 				state.selectSettingsTab(tab)
-				var canvas gfx.Canvas
-				state.Paint(&canvas, gfx.Size{Width: 1400, Height: 20000})
-				painted[tab] = settingsTexts(&canvas)
+				painted[tab] = map[string]bool{}
+				routeTabs := []int{routeSettingsFailover}
+				if tab == settingsTabAIRoutes {
+					routeTabs = []int{routeSettingsFailover, routeSettingsSchedule, routeSettingsGeneral, routeSettingsHistory}
+				}
+				savedRouteTab := state.ai.routes.editor.tab
+				for _, routeTab := range routeTabs {
+					if tab == settingsTabAIRoutes {
+						state.ai.routes.editor.tab = routeTab
+					}
+					var canvas gfx.Canvas
+					state.Paint(&canvas, gfx.Size{Width: 1400, Height: 20000})
+					for text := range settingsTexts(&canvas) {
+						painted[tab][text] = true
+					}
+				}
+				if tab == settingsTabAIRoutes {
+					state.ai.routes.editor.tab = savedRouteTab
+				}
 			}
 		}
 		state.eachSettingsEntry(func(entry settingsEntry) {

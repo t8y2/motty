@@ -1320,12 +1320,13 @@ func TestSFTPSaveAsFileSymlink(t *testing.T) {
 				}
 			case "link takes numbered copy":
 				state.Click(hitSFTPDialogSubmit)
+				msg := state.messages.SFTPErrDownloadSymlink
+				wantError := fmt.Sprintf(state.messages.SFTPErrorFmt, msg)
 				waitSFTP(t, state, session, func(v *sftpView) bool {
-					return len(v.transfers) == 1 && v.transfers[0].State == sftpclient.TransferFailed
+					return len(v.transfers) == 1 && v.transfers[0].State == sftpclient.TransferFailed && v.errorText == wantError
 				})
 				checkLink(first)
-				msg := state.messages.SFTPErrDownloadSymlink
-				if view.errorText != fmt.Sprintf(state.messages.SFTPErrorFmt, msg) || state.transfers.entries[0].snapshot.Error != msg {
+				if view.errorText != wantError || state.transfers.entries[0].snapshot.Error != msg {
 					t.Fatalf("panel %q, row %q", view.errorText, state.transfers.entries[0].snapshot.Error)
 				}
 			}
@@ -1816,7 +1817,7 @@ func TestSFTPDeleteRequiresConfirmationAndDistinguishesDirectories(t *testing.T)
 	waitSFTP(t, state, session, func(view *sftpView) bool {
 		return !view.busy && sftpRowIndexOrNegative(view, "empty") >= 0
 	})
-	clickSFTPRow(t, state, view, "empty")
+	// Creating a folder reveals it, so the new row is already selected.
 	state.Click(hitSFTPDelete)
 	if !view.dialogEntry.IsDir() {
 		t.Fatal("directory delete did not retain entry type")

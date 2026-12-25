@@ -284,11 +284,12 @@ func (state *State) declareForwardDialog() {
 		bodyHeight += 38
 	}
 	viewport := dialogViewport()
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 560, messages.ForwardDialogDescription, bodyHeight)
+	width := state.forwardDialogWidth()
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, width, messages.ForwardDialogDescription, bodyHeight)
 	// No scrim dismiss: a press beside the form must not discard its input.
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: dialogTitle, Description: messages.ForwardDialogDescription,
-		Width: 560, Height: height, Layer: dialogLayer,
+		Width: width, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitForwardDialogClose, InitialFocusID: hitForwardDialogLabel,
 	})
 	dialog.Body(func() { state.declareForwardDialogBody() })
@@ -310,8 +311,11 @@ func (state *State) declareForwardDialogBody() {
 	b := &editor.dialogBody
 	*b = forwardDialogBody{}
 	hint := messages.ForwardSOCKS5Hint
-	if mode == portforward.ModeHTTPConnect {
+	switch mode {
+	case portforward.ModeHTTPConnect:
 		hint = messages.ForwardHTTPConnectHint
+	case portforward.ModeRemoteSOCKS5:
+		hint = messages.ForwardRemoteSOCKS5Hint
 	}
 	rowHeight := dialogRowHeight(ui.PageTheme())
 	column := ui.Column().Fill().PadSides(2, 4, 0, 4)
@@ -330,7 +334,7 @@ func (state *State) declareForwardDialogBody() {
 		ui.Column().Height(rowHeight).Children(func() { state.declareForwardMode() })
 		ui.Row().Height(rowHeight).Children(func() {
 			portTitle := messages.ForwardFieldLocalPort
-			if mode == portforward.ModeRemote {
+			if portforward.ListensRemotely(mode) {
 				portTitle = messages.ForwardFieldRemotePort
 			}
 			state.declareForwardDialogField(hitForwardDialogBindAddress, forwardFieldBindAddress, messages.ForwardFieldBindAddress, messages.ForwardBindPlaceholder).Grow(30)
@@ -382,9 +386,9 @@ func (state *State) paintForwardDialogFields(canvas *gfx.Canvas, mode portforwar
 	state.paintHelpIcon(canvas, hitForwardDialogResumeHelp, messages.ForwardResumeHelp, b.resumeHelp.Rect())
 }
 
-// forwardModeChoices are the four kinds of forward the dialog offers.
+// forwardModeChoices are the kinds of forward the dialog offers.
 var forwardModeChoices = [...]portforward.Mode{
-	portforward.ModeLocal, portforward.ModeRemote, portforward.ModeSOCKS5, portforward.ModeHTTPConnect,
+	portforward.ModeLocal, portforward.ModeRemote, portforward.ModeSOCKS5, portforward.ModeHTTPConnect, portforward.ModeRemoteSOCKS5,
 }
 
 func (state *State) forwardModeLabel(mode portforward.Mode) string {
@@ -396,8 +400,26 @@ func (state *State) forwardModeLabel(mode portforward.Mode) string {
 		return m.ForwardModeSOCKS5
 	case portforward.ModeHTTPConnect:
 		return m.ForwardModeHTTPConnect
+	case portforward.ModeRemoteSOCKS5:
+		return m.ForwardModeRemoteSOCKS5
 	}
 	return m.ForwardModeLocal
+}
+
+// forwardDialogWidth is the editor's width: the narrowest the type switch's
+// labels are whole at, inside the dialog's padding and the body's field inset,
+// and never narrower than the dialog the editor has always opened at.
+func (state *State) forwardDialogWidth() float32 {
+	metrics := ui.PageTheme().Metrics
+	var options [len(forwardModeChoices)]components.SegmentOption
+	for index, mode := range forwardModeChoices {
+		options[index] = components.SegmentOption{Label: state.forwardModeLabel(mode)}
+	}
+	// The body is inset by the dialog's surface and item padding on both sides,
+	// and its field column by four pixels on each side.
+	const fieldInset = 8
+	width := components.SegmentedControlWidth(ui.Canvas(), *ui.PageTheme(), options[:]) + fieldInset + 2*(metrics.PadSurface+metrics.GapItem)
+	return max(float32(560), width)
 }
 
 // declareForwardMode declares the forward type switch in the dialog body. It is

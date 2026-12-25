@@ -12,7 +12,7 @@ import (
 // opens a new tab (reusing any live terminal connection to that host when
 // present, or dialing an owned SSH connection).
 func (state *State) openHostSFTPWindow(host Host) {
-	if !host.isSSH() || host.bootTerminal() || host.ID == localHostID || state.terminalOnly {
+	if !host.fileEndpoint() || state.terminalOnly {
 		return
 	}
 	useWindow := state.sftpWorkspaceDetached() || state.moduleDefaultDetached(moduleSFTPWorkspace)
@@ -74,6 +74,13 @@ func (tab *sftpPaneTab) dialOwned(automatic bool) {
 	s.err, s.hostKey, s.identity = nil, sshconn.HostKeyInfo{}, ""
 	s.pendingSecretName, s.pendingSecretValue = "", ""
 	s.endpoint = sshconn.Endpoint{Host: s.host.Address, Port: s.host.Port, User: state.login(s.host)}
+	if s.host.Protocol == protocolFTP {
+		s.conn = state.newFTPConn(s.host, state.notifyFor(s))
+		s.relay.set(w.invalidate)
+		state.pumpSFTPConnections()
+		w.invalidate()
+		return
+	}
 	s.freezeDialedSSHPolicy(s.host)
 	config, valid := state.sshConfigFor(s, s.host)
 	if !valid {

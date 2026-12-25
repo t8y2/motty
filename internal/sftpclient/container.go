@@ -197,7 +197,7 @@ func (remote *containerRemote) ReadDir(directory string) ([]os.FileInfo, error) 
 	if target != "/" && !strings.HasSuffix(target, "/") {
 		target += "/"
 	}
-	command, err := scpclient.Command("LC_ALL=C ls -lA -- {}", target)
+	command, err := scpclient.Command(scpclient.PlainListEnv+" ls -lA -- {}", target)
 	if err != nil {
 		return nil, err
 	}
@@ -279,12 +279,12 @@ func (remote *containerRemote) Close() error {
 
 // Lstat describes a path inside the container without following a symbolic link.
 func (remote *containerRemote) Lstat(name string) (os.FileInfo, error) {
-	return remote.stat("LC_ALL=C ls -ld -- {}", name)
+	return remote.stat(scpclient.PlainListEnv+" ls -ld -- {}", name)
 }
 
 // Stat follows symbolic links to their final target.
 func (remote *containerRemote) Stat(name string) (os.FileInfo, error) {
-	info, err := remote.stat("LC_ALL=C ls -ldL -- {}", name)
+	info, err := remote.stat(scpclient.PlainListEnv+" ls -ldL -- {}", name)
 	if err != nil {
 		return nil, err
 	}

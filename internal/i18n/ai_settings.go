@@ -108,6 +108,8 @@ type AISettingsMessages struct {
 	CLIErrVersion           string
 	CLIErrLogin             string
 	CLIErrRunFmt            string
+	CLIErrStartTimeout      string
+	CLIErrMCPStart          string
 	CLIErrImagesUnsupported string
 
 	CLIErrCompatibilityFmt string
@@ -360,6 +362,7 @@ type AISettingsMessages struct {
 	// Agents that work without the window (motty mcp-serve).
 	AgentsTitle              string
 	AgentsDescription        string
+	AgentMacUpgrade          string
 	AgentAllowAllBody        string
 	AgentAllowAllWarning     string
 	AgentMode                string

@@ -50,10 +50,12 @@ type Sender struct {
 	// control is the receiver's request to escape every control character.
 	control bool
 	window  int
-	trace   trace
 
 	position uint32
-	rewinds  uint64
+	// pendingFrom is the file offset before the data still in out.
+	// Wire bytes include framing and escapes, so len(out) cannot undo position.
+	pendingFrom uint32
+	rewinds     uint64
 	// waitAck is set after a subpacket the receiver has to answer, until it does.
 	waitAck bool
 	ackPos  uint32
@@ -102,6 +104,11 @@ func (s *Sender) Progress() Progress {
 }
 
 func (s *Sender) Close() {}
+
+func (s *Sender) TakeOutput(dst []byte) []byte {
+	s.pendingFrom = s.position
+	return s.base.TakeOutput(dst)
+}
 
 // Trace is the frames exchanged most recently, and the state the sender is in.
 func (s *Sender) Trace() []string {
@@ -189,11 +196,19 @@ func (s *Sender) Feed(data []byte) {
 			s.detailf("rx cancel")
 			s.trace.note("rx cancel", 0)
 			s.skipBS = true
-			s.fail(ErrPeerCancelled)
+			s.peerCancelled()
 		case evNone:
 			s.noteNoise(b)
 		}
 	}
+}
+
+func (s *Sender) peerCancelled() {
+	if len(s.out) != 0 && (s.state == sData || s.state == sWaitEOF) {
+		s.position = s.pendingFrom
+	}
+	s.discardUnsent()
+	s.fail(ErrPeerCancelled)
 }
 
 // remember keeps the headers that have to be sent again when the receiver
@@ -255,6 +270,7 @@ func (s *Sender) header(h header) {
 			}
 		}
 		s.resumeAt, s.resumeHeld = h.position, true
+		s.pendingFrom = h.position
 		s.position, s.waitAck, s.blocks = h.position, false, 0
 		s.state = sData
 		s.detailf("resend from %d", h.position)
@@ -297,7 +313,7 @@ func (s *Sender) header(h header) {
 			s.fill()
 		}
 	case zABORT, zFERR, zCAN:
-		s.fail(ErrPeerCancelled)
+		s.peerCancelled()
 	}
 }
 

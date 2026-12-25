@@ -362,6 +362,7 @@ func (pal *palette) theme() gfx.Theme {
 	theme.AccentForeground = pal.text
 	theme.Ring = pal.focus
 	theme.Success = pal.success
+	theme.Warning = pal.warning
 	theme.Danger = pal.danger
 	if pal.dark && !pal.customApplicationColors {
 		theme.Input = gfx.Color{Red: 1, Green: 1, Blue: 1, Alpha: 0.16}

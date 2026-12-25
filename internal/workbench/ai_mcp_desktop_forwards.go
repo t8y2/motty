@@ -55,19 +55,21 @@ func decodeDesktopForwardID(raw []byte) (uint32, error) {
 	return *w.ForwardID, nil
 }
 
-// desktopMCPForwardHost finds the authorized plain SSH host that carries
-// forward. A forward belongs to a destination, not to one host profile, so any
-// matching host that is open to agents authorizes it.
+// desktopMCPForwardHost is the host that carries forward, the same one
+// forwardHost dials, if agents may use it. When several hosts could be meant,
+// all of them must be open to agents.
 func (state *State) desktopMCPForwardHost(forward forwardRecord) (Host, error) {
-	for _, host := range state.hosts {
-		if !forward.matchesHost(host) || !state.agentHosts[host.CatalogID] {
-			continue
-		}
-		if host.isSSH() && !host.mosh() && !host.et() {
-			return host, nil
+	refused := errors.New("the SSH host of this port forward is not open to agents")
+	hosts := state.forwardHostCandidates(forward)
+	if len(hosts) == 0 || !hosts[0].isSSH() || hosts[0].mosh() || hosts[0].et() {
+		return Host{}, refused
+	}
+	for _, host := range hosts {
+		if !state.agentHosts[host.CatalogID] {
+			return Host{}, refused
 		}
 	}
-	return Host{}, errors.New("the SSH host of this port forward is not open to agents")
+	return hosts[0], nil
 }
 
 // desktopMCPForward returns a saved forward and its carrying host, refusing
@@ -283,11 +285,11 @@ func desktopForwardReadOnly() gate.Result {
 // desktopForwardSummary describes what an approval will do with a forward.
 func desktopForwardSummary(action string, forward forwardRecord, host Host) string {
 	destination := "client-chosen destination"
-	if forward.Mode == portforward.ModeLocal || forward.Mode == portforward.ModeRemote {
+	if !portforward.UsesClientDestination(forward.Mode) {
 		destination = net.JoinHostPort(forward.DestinationHost, strconv.Itoa(int(forward.DestinationPort)))
 	}
 	listenerLabel := "Listener"
-	if forward.Mode == portforward.ModeRemote {
+	if portforward.ListensRemotely(forward.Mode) {
 		listenerLabel = "Server listener"
 	}
 	return fmt.Sprintf("%s\nForward: %s\nSSH host: %s (%s:%d)\nMode: %s\n%s: %s\nDestination: %s",
@@ -524,11 +526,12 @@ func (hub *AIHub) runDesktopForwardRuntime(ctx context.Context, state *State, wi
 		return *denied
 	}
 	result, err := aiCall(state, ctx, func() (map[string]any, error) {
-		current, _, err := state.desktopMCPForward(id)
+		current, host, err := state.desktopMCPForward(id)
 		if err != nil {
 			return nil, err
 		}
-		if savedForwardOf(current) != savedForwardOf(plan.forward) {
+		// The approval named plan.host: do not dial through another one.
+		if savedForwardOf(current) != savedForwardOf(plan.forward) || host.CatalogID != plan.host.CatalogID {
 			return nil, errors.New("forward changed during this request; list forwards and try again")
 		}
 		if name == mcpForwardStart {

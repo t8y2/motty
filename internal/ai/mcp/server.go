@@ -102,6 +102,9 @@ type Config struct {
 	// remote addresses. Tokens resolved via ClientServer remain accessible from
 	// non-loopback addresses.
 	MasterLoopbackOnly bool
+	// OnToolsList, if set, is called for each tools/list the server answers:
+	// it tells a caller that a client reached the server and saw its tools.
+	OnToolsList func()
 }
 
 // Server is the MCP HTTP server.
@@ -116,6 +119,7 @@ type Server struct {
 	dispatch           func(context.Context, string, []byte) gate.Result
 	allowRemote        bool
 	masterLoopbackOnly bool
+	onToolsList        func()
 
 	// catalog is the tools offered now. SetTools replaces it as a whole, so a
 	// tools/list and the tools/call that follows it see one consistent list.
@@ -127,6 +131,7 @@ type Server struct {
 	// initialized is set once a client sent notifications/initialized, after
 	// which the server may notify it.
 	initialized atomic.Bool
+	activeTools atomic.Int32 // includes timed-out calls still winding down
 
 	base   context.Context
 	cancel context.CancelFunc
@@ -162,6 +167,7 @@ func New(cfg Config) (*Server, error) {
 		dispatch:           cfg.Dispatch,
 		allowRemote:        cfg.AllowRemote,
 		masterLoopbackOnly: cfg.MasterLoopbackOnly,
+		onToolsList:        cfg.OnToolsList,
 		sessions:           make(map[string]uint64),
 	}
 	s.guidance = cfg.Instructions
@@ -641,6 +647,9 @@ func (s *Server) handleMessage(ctx context.Context, raw []byte) []byte {
 	case "ping":
 		return resultResponse(req.ID, json.RawMessage(`{}`))
 	case "tools/list":
+		if s.onToolsList != nil {
+			s.onToolsList()
+		}
 		return resultResponse(req.ID, s.catalog.Load().list)
 	case "tools/call":
 		result, perr := s.callTool(ctx, req.Params)
@@ -660,22 +669,25 @@ func validID(id json.RawMessage) bool {
 	return false
 }
 
-func (s *Server) initialize(params json.RawMessage) json.RawMessage {
+func protocolVersion(params json.RawMessage) string {
 	var p struct {
 		ProtocolVersion string `json:"protocolVersion"`
 	}
 	_ = json.Unmarshal(params, &p)
-	version := supportedVersions[0]
 	if supported(p.ProtocolVersion) {
-		version = p.ProtocolVersion
+		return p.ProtocolVersion
 	}
+	return supportedVersions[0]
+}
+
+func (s *Server) initialize(params json.RawMessage) json.RawMessage {
 	b, _ := json.Marshal(struct {
 		ProtocolVersion string         `json:"protocolVersion"`
 		Capabilities    map[string]any `json:"capabilities"`
 		ServerInfo      map[string]any `json:"serverInfo"`
 		Instructions    string         `json:"instructions"`
 	}{
-		ProtocolVersion: version,
+		ProtocolVersion: protocolVersion(params),
 		Capabilities:    map[string]any{"tools": map[string]any{"listChanged": s.listChanged}},
 		ServerInfo:      map[string]any{"name": s.name, "version": s.ver},
 		Instructions:    s.guidance,
@@ -781,7 +793,9 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (json.Raw
 	defer context.AfterFunc(s.base, cancel)()
 
 	done := make(chan gate.Result, 1)
+	s.activeTools.Add(1)
 	go func() {
+		defer s.activeTools.Add(-1)
 		defer func() {
 			if recover() != nil {
 				done <- gate.Result{Text: "internal error while running the tool", IsError: true}

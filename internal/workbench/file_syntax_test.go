@@ -311,3 +311,20 @@ func TestDocumentSyntaxFooterFitsAtMinimumWidth(t *testing.T) {
 		}
 	}
 }
+
+func TestDocumentFormatXMLShortcutAndUndo(t *testing.T) {
+	const source = "<config><host>dev</host></config>"
+	d := newSyntaxTestDocument(t, "settings.XML", source)
+	d.foldOrFormatShortcut(gfx.KeyEvent{Target: hitDocumentInput, Text: "f", Modifiers: gfx.ModifierShift | gfx.ModifierAlt})
+	if got := d.editor.String(); got != "<config>\n  <host>dev</host>\n</config>\n" {
+		t.Fatalf("formatted XML = %q", got)
+	}
+	if !d.editor.Undo() || d.editor.String() != source {
+		t.Fatal("one undo did not restore the original XML")
+	}
+	for _, name := range []string{"page.html", "icon.svg"} {
+		if newSyntaxTestDocument(t, name, source).canFormatConfig() {
+			t.Fatalf("shared syntax highlighting enabled XML formatting for %s", name)
+		}
+	}
+}

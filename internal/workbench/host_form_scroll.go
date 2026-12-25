@@ -44,10 +44,13 @@ type hostFormScroll struct {
 	localStartField, remoteStartField                                dialogField
 	sharedFolderField                                                dialogField
 	alternateShellField                                              dialogField
-	wslUserField, wslDirectoryField, wslCommandField                 dialogField
+	wslUserField, startupDirectoryField, startupCommandField         dialogField
 	wslDistroField                                                   ui.FormFieldState
 	wslDistroBox                                                     ui.Box
 	wslDistroChoices                                                 []string
+	localShellField                                                  ui.FormFieldState
+	localShellBox                                                    ui.Box
+	localShellChoices                                                []string
 	// authField and portsField are the page form fields of the authentication
 	// choice and the detected serial ports; authBox is the choice itself, kept
 	// for the form's tab ring.
@@ -116,15 +119,14 @@ type hostFormScroll struct {
 	loginPasswordLayout bool
 	// loginPromptLayout is the same for the login command's prompt pattern.
 	loginPromptLayout bool
-	// layoutProtocol is the protocol this frame's body was laid out for, before
-	// the page's choice writes the protocol a click chose.
+	// layoutProtocol is the protocol this frame's body was laid out for.
 	layoutProtocol hostProtocol
 	// layoutAdvancedOpen is whether the advanced rows were laid out this frame,
 	// before a page control can change the open state.
 	layoutAdvancedOpen bool
-	// algoBootTerminal and algoAuthAutomatic are the
-	// conditions the advanced rows were laid out under, captured before the
-	// connection choice can change the protocol or authentication mid-frame.
+	// algoBootTerminal and algoAuthAutomatic are the conditions the advanced
+	// rows were laid out under, captured before a page control can change
+	// the protocol or authentication mid-frame.
 	algoBootTerminal  bool
 	algoAuthAutomatic bool
 	// choiceIDs are the last painted option of each page Choice, kept so the
@@ -149,7 +151,7 @@ type hostFormScroll struct {
 
 // hostFormChoiceIDs is the chosen option hit of each Choice of the host form.
 type hostFormChoiceIDs struct {
-	protocol, flow, backspace, enterKey, algo, transfer, loginPolicy gfx.ID
+	flow, backspace, enterKey, algo, transfer, loginPolicy gfx.ID
 }
 
 // hostFormBody is where the host form's body put each control: the slots it
@@ -272,6 +274,9 @@ func (state *State) hostFormPopupOpen() bool {
 // its backdrop: a wheel the body cannot use goes nowhere else, and the page's
 // own routing keeps the same event from falling back to the window's handler.
 func (state *State) scrollHostForm(event gfx.ScrollEvent) gfx.EventResult {
+	if state.editor.choosingType {
+		return gfx.EventResult{Handled: true}
+	}
 	contained := hostFormContains(state.editor.form.viewport, event.X, event.Y)
 	listOpen := state.hostFormPageListOpen() || state.hostFormOwnPickerOpen()
 	if !listOpen && !contained {
@@ -364,7 +369,7 @@ func hostFormContains(b gfx.Rect, x, y float32) bool {
 }
 
 func (state *State) hostFormKey(event gfx.KeyEvent) gfx.EventResult {
-	if state.modal != modalNewHost || state.hostFormPopupOpen() || event.Release {
+	if state.modal != modalNewHost || state.editor.choosingType || state.hostFormPopupOpen() || event.Release {
 		return gfx.EventResult{}
 	}
 	f := &state.editor.form

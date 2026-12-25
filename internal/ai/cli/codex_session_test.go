@@ -39,6 +39,7 @@ func TestCodexAppServerHelper(t *testing.T) {
 			}
 		}
 	}
+	logLine("args:" + strings.Join(os.Args, "\x00"))
 	logLine("start:" + mode)
 	out := json.NewEncoder(os.Stdout)
 	send := func(v any) { _ = out.Encode(v) }
@@ -289,5 +290,65 @@ func TestCodexSessionCancellationEndsPromptly(t *testing.T) {
 	}
 	if s := codexLookup(key); s != nil {
 		t.Fatal("canceled session stayed cached")
+	}
+}
+
+func TestCodexFeatureObservation(t *testing.T) {
+	c := command{}
+	observeCodexFeatures(&c, []byte("Feature Stage Enabled\nnon_prefixed_mcp_tool_names under development false\ngoals stable true\n"))
+	if _, ok := c.features[codexNonPrefixedFeature]; !ok || !c.features["goals"] {
+		t.Fatalf("features = %v", c.features)
+	}
+}
+
+func TestCodexSessionPublishesToolsInDefaultNamespaceWhenSupported(t *testing.T) {
+	features := map[string]bool{codexNonPrefixedFeature: false}
+	if codexDefaultNamespace(command{}, nil) {
+		t.Fatal("unknown feature build must keep the isolated server")
+	}
+	if codexDefaultNamespace(command{features: features}, []string{codexDefaultNamespaceServer}) {
+		t.Fatal("user functions server collision must keep the isolated server")
+	}
+	for _, tc := range []struct {
+		name       string
+		features   map[string]bool
+		defaultFns bool
+	}{
+		{"supported", features, true},
+		{"legacy Codex", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logPath := t.TempDir() + "/codex.log"
+			base := codexHelperCommand(t, "stream", logPath)
+			base.features = tc.features
+			req := llm.Request{Tools: []llm.ToolSpec{{Name: "terminal_exec", Description: "run", Schema: json.RawMessage(`{"type":"object"}`)}}}
+			s, err := newCodexSession(t.Context(), store.KindCodexCLI, base, req, codexSetup{}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.close()
+			var args string
+			for _, line := range readCodexLog(t, logPath) {
+				if line, ok := strings.CutPrefix(line, "args:"); ok {
+					args = line
+				}
+			}
+			featureArg := `features.non_prefixed_mcp_tool_names={enabled=true,server_names=["functions"]}`
+			if tc.defaultFns {
+				if s.serverName != codexDefaultNamespaceServer {
+					t.Fatalf("serverName = %q", s.serverName)
+				}
+				if !strings.Contains(args, featureArg) || !strings.Contains(args, `mcp_servers={"functions"={url=`) {
+					t.Fatalf("supported build args lack the default namespace config: %q", args)
+				}
+			} else {
+				if !strings.HasPrefix(s.serverName, "motty_") {
+					t.Fatalf("serverName = %q", s.serverName)
+				}
+				if strings.Contains(args, "non_prefixed_mcp_tool_names") || !strings.Contains(args, `mcp_servers={"motty_`) {
+					t.Fatalf("legacy build args changed: %q", args)
+				}
+			}
+		})
 	}
 }

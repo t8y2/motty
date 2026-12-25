@@ -23,13 +23,15 @@ var terminalMenuHits = tree.Feature("terminal-menu")
 
 // Two more rows of the menu, outside the range the window's other menus use.
 var (
-	hitTerminalMenuFolder  = tree.ID(terminalMenuHits, "terminal-menu-folder")
-	hitTerminalMenuSave    = tree.ID(terminalMenuHits, "terminal-menu-save")
-	hitTerminalMenuLog     = tree.ID(terminalMenuHits, "terminal-menu-log")
-	hitTerminalMenuSearch  = tree.ID(terminalMenuHits, "terminal-menu-search")
-	hitTerminalMenuHistory = tree.ID(terminalMenuHits, "terminal-menu-history")
-	hitTerminalMenuRename  = tree.ID(terminalMenuHits, "terminal-menu-rename")
-	hitTerminalMenuSwitch  = tree.ID(terminalMenuHits, "terminal-menu-switch-connection")
+	hitTerminalMenuFolder        = tree.ID(terminalMenuHits, "terminal-menu-folder")
+	hitTerminalMenuSave          = tree.ID(terminalMenuHits, "terminal-menu-save")
+	hitTerminalMenuLog           = tree.ID(terminalMenuHits, "terminal-menu-log")
+	hitTerminalMenuSearch        = tree.ID(terminalMenuHits, "terminal-menu-search")
+	hitTerminalMenuHistory       = tree.ID(terminalMenuHits, "terminal-menu-history")
+	hitTerminalMenuRename        = tree.ID(terminalMenuHits, "terminal-menu-rename")
+	hitTerminalMenuCopyBlock     = tree.ID(terminalMenuHits, "terminal-menu-copy-block")
+	hitTerminalMenuCopySessionID = tree.ID(terminalMenuHits, "terminal-menu-copy-session-id")
+	hitTerminalMenuSwitch        = tree.ID(terminalMenuHits, "terminal-menu-switch-connection")
 	// hits of the gutter the terminal paints beside its columns.
 	hitTerminalMenuGutterNumbers  = tree.ID(terminalMenuHits, "terminal-menu-gutter-numbers")
 	hitTerminalMenuGutterTime     = tree.ID(terminalMenuHits, "terminal-menu-gutter-time")
@@ -56,6 +58,7 @@ const maxSearchQuery = 300
 type terminalMenu struct {
 	open    bool
 	session uint32
+	block   uint64    // completed command under the pointer, independent of later scrolling
 	at      gfx.Point // window coordinates of the press that opened it
 	pointer gfx.Point // window coordinates of the latest pointer event
 	// found is what can be done with the text the menu was opened on.
@@ -318,6 +321,12 @@ func (state *State) declareTerminalMenu() {
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuCopy, Label: messages.MenuCopy, Mnemonic: "C", Icon: icon(iconCopy), Disabled: !hasSelection})
 	rows.chord(chord(shortcutCopy))
+	if state.terminalMenu.block != 0 {
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuCopyBlock, Label: messages.CopyCommandBlock, Icon: icon(iconCopy)})
+	}
+	if state.desktopMCPSessionID(session) != "" {
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuCopySessionID, Label: messages.CopySessionID, Icon: icon(iconCopy)})
+	}
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuPaste, Label: messages.MenuPaste, Icon: icon(iconPaste), Disabled: !live})
 	rows.chord(state.terminalPasteChord())
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuPasteSelection, Label: messages.MenuPasteSelection, Mnemonic: "E", Icon: icon(iconPaste), Disabled: !live || !hasSelection})
@@ -479,6 +488,10 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 				state.status = err.Error()
 			}
 		}
+	case hitTerminalMenuCopyBlock:
+		state.copyConnectionText(session.term.commandBlockText(state.terminalMenu.block))
+	case hitTerminalMenuCopySessionID:
+		state.copyConnectionText(state.desktopMCPSessionID(session))
 	case hitTerminalMenuPaste:
 		state.pasteIntoTerminal(session)
 	case hitTerminalMenuPasteSelection:
@@ -605,5 +618,5 @@ func (state *State) pasteSelectionIntoTerminal(session *Session) {
 	if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: value}) {
 		return
 	}
-	state.typed(session, encodeTerminalPaste(value, session.term))
+	state.pasteTerminal(session, value)
 }

@@ -50,7 +50,7 @@ func (conn *Conn) ProbeShell(ctx context.Context) (path string, kind shellkind.K
 // Callers use that to tell an unreachable integration apart from an unreachable
 // shell: the first can still be typed into the pty, the second cannot.
 func (conn *Conn) ProbeShellResult(ctx context.Context) (path string, kind shellkind.Kind, err error) {
-	if conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
+	if conn.commandSessionsDisabled() || !StandardImplementation(conn.Status().ServerVersion) {
 		return "", shellkind.Unknown, ErrIntegrationUnavailable
 	}
 	probes := conn.probeState()
@@ -99,7 +99,7 @@ func validUnixUsername(user string) bool {
 // not a standard POSIX host, the user name is invalid, or the account database
 // does not name an absolute shell path.
 func (conn *Conn) ProbeUserShell(ctx context.Context, user string) string {
-	if !validUnixUsername(user) || conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
+	if !validUnixUsername(user) || conn.commandSessionsDisabled() || !StandardImplementation(conn.Status().ServerVersion) {
 		return ""
 	}
 	cmd := `_motty_s=$(getent passwd ` + shellQuote(user) + ` 2>/dev/null | cut -d: -f7); ` +
@@ -136,7 +136,7 @@ const (
 // ProbeRZ reports whether rz is on the login account's path. RZUnknown means
 // there was no answer, for instance when a gateway refuses command sessions.
 func (conn *Conn) ProbeRZ(ctx context.Context) RZAvailability {
-	if conn.commandSessionsDisabled() || !standardImplementation(conn.Status().ServerVersion) {
+	if conn.commandSessionsDisabled() || !StandardImplementation(conn.Status().ServerVersion) {
 		return RZUnknown
 	}
 	probes := conn.probeState()
@@ -290,11 +290,13 @@ func integrationActivation(name, token, file, dir string) string {
 // the branch the other shell would take is never run. It reports the folder with
 // OSC 7 on every prompt, percent-encoding the path the way the uploaded script
 // does, and clears the hidden injection line's leftover from the first prompt.
+// When Bash has a readonly PROMPT_COMMAND (a site audit hook), it reports from
+// PS1's command substitution instead, as the uploaded Bash integration does.
 // It does not report the command/prompt markers, which the uploaded file adds;
 // a pty-only shell follows the folder but does not get their extra behaviour.
 const ptyDirectoryInstall = `__motty_encode_path() { local LC_ALL=C _motty_char _motty_hex _motty_i; _motty_path=; for ((_motty_i=0; _motty_i<${#1}; _motty_i++)); do _motty_char=${1:_motty_i:1}; case $_motty_char in [a-zA-Z0-9/._~-]) _motty_path=$_motty_path$_motty_char ;; *) printf -v _motty_hex '%%%02X' "'$_motty_char"; _motty_path=$_motty_path%${_motty_hex: -2} ;; esac; done; }
 __motty_oscdir() { local _motty_status=$?; local _motty_path=; __motty_encode_path "$PWD"; printf '\033]__MOTTY_DIRECTORY__file://%s%s\007' "${HOSTNAME:-${HOST:-}}" "$_motty_path"; if [ -n "${_motty_first_prompt-}" ]; then PS1=$_motty_first_prompt_erase$PS1; unset _motty_first_prompt; __motty_theme_separator_hide; elif [ -n "${_motty_first_prompt_erase-}" ]; then PS1=${PS1/"$_motty_first_prompt_erase"/}; __motty_theme_separator_restore; fi; return "$_motty_status"; }
-if [ -n "${BASH_VERSION-}" ]; then __motty_theme_separator_hide() { :; }; __motty_theme_separator_restore() { :; }; _motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; case ${PROMPT_COMMAND-} in *__motty_oscdir*) ;; *) PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; elif [ -n "${ZSH_VERSION-}" ]; then ` + promptThemeSeparator + `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; typeset -ga precmd_functions; case " ${precmd_functions[*]} " in *"__motty_oscdir"*) ;; *) precmd_functions+=(__motty_oscdir) ;; esac; fi; _motty_first_prompt=1`
+if [ -n "${BASH_VERSION-}" ]; then __motty_theme_separator_hide() { :; }; __motty_theme_separator_restore() { :; }; _motty_first_prompt_erase='\[\e]7777;motty-first-prompt\a\r\e[2K\]'; _motty_pc=$(declare -p PROMPT_COMMAND 2>/dev/null); _motty_pc=${_motty_pc#declare -}; _motty_pc=${_motty_pc%% *}; if [[ $_motty_pc == *r* ]]; then _motty_ps=$(declare -p PS1 2>/dev/null); _motty_ps=${_motty_ps#declare -}; _motty_ps=${_motty_ps%% *}; case $_motty_ps in *r*) ;; *) shopt -s promptvars; case $PS1 in *__motty_oscdir*) ;; *) PS1='$(__motty_oscdir)'$PS1 ;; esac; _motty_ps1=1; _motty_first_prompt= ;; esac; else case ${PROMPT_COMMAND-} in *__motty_oscdir*) ;; *) PROMPT_COMMAND="__motty_oscdir${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;; esac; fi; unset _motty_pc _motty_ps; elif [ -n "${ZSH_VERSION-}" ]; then ` + promptThemeSeparator + `_motty_first_prompt_erase=$'%{\e]7777;motty-first-prompt\a\r\033[2K%}'; typeset -ga precmd_functions; case " ${precmd_functions[*]} " in *"__motty_oscdir"*) ;; *) precmd_functions+=(__motty_oscdir) ;; esac; fi; _motty_first_prompt=${_motty_first_prompt-1}`
 
 // PtyDirectoryIntegration returns the line that installs folder reporting by
 // typing it into the running shell, for a server that will not open the command
@@ -332,7 +334,8 @@ func ptyDirectoryIntegration(token, directory, report string) string {
 	guard := " " + integrationEchoTag + token + "; _motty_hist_on=; " +
 		`if [ -z "${BASH_VERSION-}" ] && [ -n "${ZSH_VERSION-}" ]; then fc -p 2>/dev/null; _motty_hist_on=z; fi; `
 	restore := `; if [ -n "${BASH_VERSION-}" ]; then if [[ -o history ]]; then ` + bashHistoryPrune +
-		`; fi; elif [ "${_motty_hist_on-}" = z ]; then fc -P 2>/dev/null; fi; unset _motty_hist_on; ` + ready + "\n"
+		`; fi; elif [ "${_motty_hist_on-}" = z ]; then fc -P 2>/dev/null; fi; unset _motty_hist_on; ` + ready +
+		`; [ -z "${_motty_ps1-}" ] || printf '\r\033[2K'; unset _motty_ps1` + "\n"
 	// One physical line, terminated once at the end. An interactive line editor
 	// that changes history state cannot reorder the rest of a line it has already
 	// buffered as typeahead, as it could reorder later lines of a multi-line

@@ -29,7 +29,9 @@ type LocalProxyMessages struct {
 	SetupNotice          string
 	DockerSetupNotice    string
 	RestoreNotice        string
+	RestoreDockerNotice  string
 	StoppedNotice        string
+	StoppedDockerNotice  string
 	StopHint             string
 	More                 string
 	Less                 string
@@ -97,7 +99,9 @@ var englishLocalProxy = LocalProxyMessages{
 	SetupNotice:          "Setup command copied. Paste and run it in this terminal, then retry the download.",
 	DockerSetupNotice:    "Docker setup command copied. Paste and run it in this server's terminal, then retry pulling images.",
 	RestoreNotice:        "Restore command copied. Paste and run it to restore this terminal's previous proxy settings.",
+	RestoreDockerNotice:  "Restore command copied. Paste and run it to restore this terminal's and Docker's previous proxy settings.",
 	StoppedNotice:        "Proxy tunnel stopped. Restore command copied. Paste and run it to restore this terminal's proxy settings.",
+	StoppedDockerNotice:  "Proxy tunnel stopped. Restore command copied. Paste and run it to restore this terminal's and Docker's proxy settings.",
 	StopHint:             "Stopping interrupts downloads using this tunnel. Run the restore command afterward.",
 	More:                 "More options",
 	Less:                 "Fewer options",
@@ -165,7 +169,9 @@ var chineseLocalProxy = LocalProxyMessages{
 	SetupNotice:          "配置命令已复制，请在当前终端粘贴并执行，然后重试下载。",
 	DockerSetupNotice:    "Docker 配置命令已复制，请在当前服务器终端粘贴并执行，然后重试拉取镜像。",
 	RestoreNotice:        "撤销命令已复制，请粘贴并执行，恢复当前终端原有的代理配置。",
+	RestoreDockerNotice:  "撤销命令已复制，请粘贴并执行，恢复当前终端及 Docker 原有的代理配置。",
 	StoppedNotice:        "隧道已停止，撤销命令已复制。请粘贴并执行，恢复终端原有的代理配置。",
+	StoppedDockerNotice:  "隧道已停止，撤销命令已复制。请粘贴并执行，恢复终端及 Docker 原有的代理配置。",
 	StopHint:             "停止会中断经此隧道进行的下载，之后请执行撤销命令。",
 	More:                 "更多操作",
 	Less:                 "收起更多操作",

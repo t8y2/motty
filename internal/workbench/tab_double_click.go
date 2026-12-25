@@ -49,7 +49,7 @@ func (state *State) duplicateTab(workspace layoutcore.WorkspaceID) bool {
 	if !ok {
 		return false
 	}
-	return copySessionToTab(state, workspace, session, false)
+	return copySessionToTab(state, workspace, session, false, nil) != nil
 }
 
 // duplicateSSHRestriction checks whether an explicit SSH copy can be attempted.
@@ -65,12 +65,17 @@ func duplicateSSHRestriction(state *State, session *Session) string {
 	return reason
 }
 
+type tabDuplicate struct {
+	workspace layoutcore.WorkspaceID // restore focus here on failure
+	request   *mcpDuplicateRequest   // nil for a desktop gesture
+}
+
 // copySessionToTab puts either copy next to its source. Only a terminal copy
 // requests the source transport and inherits a custom terminal title.
-func copySessionToTab(state *State, workspace layoutcore.WorkspaceID, session *Session, terminal bool) bool {
+func copySessionToTab(state *State, workspace layoutcore.WorkspaceID, session *Session, terminal bool, request *mcpDuplicateRequest) *Session {
 	index, ok := state.workspaceTab(workspace)
 	if !ok {
-		return false
+		return nil
 	}
 	host, title, custom := session.host, session.Title, session.customTitle
 	if terminal && host.isWSL() && host.Address == "" {
@@ -84,30 +89,30 @@ func copySessionToTab(state *State, workspace layoutcore.WorkspaceID, session *S
 		reason := duplicateSSHRestriction(state, session)
 		if reason != "" {
 			state.showActionError(state.messages.ShortcutDuplicateTerminal, reason)
-			return false
+			return nil
 		}
 		state.pendingSplitFrom = session.ID
 	}
 	state.pendingWorkspace, state.pendingPane, state.pendingDirectory = 0, 0, ""
-	if terminal || (host.isSSH() && !session.isLocal()) {
+	if request == nil && (terminal || (host.isSSH() && !session.isLocal())) {
 		state.pendingDirectory = session.splitDirectory()
 	} else if session.isLocal() && state.localStart == localStartRemember {
 		state.pendingDirectory = session.localDirectory
 	}
 	if terminal {
-		state.pendingDuplicateWorkspace = state.deck.ActiveWorkspace()
-		if state.pendingDuplicateWorkspace == 0 {
-			state.pendingDuplicateWorkspace = workspace
+		state.pendingDuplicate = tabDuplicate{workspace: state.deck.ActiveWorkspace(), request: request}
+		if state.pendingDuplicate.workspace == 0 {
+			state.pendingDuplicate.workspace = workspace
 		}
 	}
 	copied := state.newHostSession(host)
-	state.pendingDuplicateWorkspace = 0
+	state.pendingDuplicate = tabDuplicate{}
 	if copied == nil {
-		return false
+		return nil
 	}
 	if copied.duplicatePending && (copied.conn == nil || copied.shellFailed) {
 		closeFailedDuplicate(state, copied, false)
-		return false
+		return nil
 	}
 	if terminal && custom {
 		state.renameSession(copied, title)
@@ -118,5 +123,5 @@ func copySessionToTab(state *State, workspace layoutcore.WorkspaceID, session *S
 		state.rebuildTabOptions()
 		state.save()
 	}
-	return true
+	return copied
 }

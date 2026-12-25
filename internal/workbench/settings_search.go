@@ -61,6 +61,8 @@ type settingsEntry struct {
 	// tab is the sub-page of the category the entry lives on, for a category
 	// that has them.
 	tab settingsTab
+	// routeTab is the inner tab of the AI routing page the entry lives on.
+	routeTab int
 }
 
 // settingsUI is the state of searching, and of scrolling to a result.
@@ -154,6 +156,10 @@ type settingsUI struct {
 	// aboutCopied says the About page's build facts have been put on the
 	// clipboard in this visit, so its button says so.
 	aboutCopied bool
+	// changelog is the Updates page's version list and the notes it last laid
+	// out, kept between paints so moving the pointer redeclares them without
+	// reading the embedded files again.
+	changelog changelogState
 	// demo is the row demo that is open, if one is.
 	demo settingsDemoUI
 	// demoHover is where the mouse is for the demos' ▶s.
@@ -196,6 +202,7 @@ type settingsIndexShape struct {
 	horizontalTabs, containerCustom    bool
 	customEditor, downloadDirectory    bool
 	vault, aiLoaded, aiFailed          bool
+	routeLoaded, routeCool, routeProbe bool
 	closeAction, jmsHandler            bool
 	providerID, providerName, provider string
 	// models says the chosen provider has models, whose list has a sort, and
@@ -233,6 +240,7 @@ func (state *State) settingsIndexShape() settingsIndexShape {
 		vault:             state.secrets.vault != nil,
 		aiLoaded:          state.ai.storeTried,
 		aiFailed:          state.ai.storeErr != nil,
+		routeLoaded:       state.ai.routes.loaded,
 		closeAction:       state.closeActionVisible(),
 		// With no tag listed the add row says so, which the index offers;
 		// any tag a host has lists it. The hosts' own tags are not read here,
@@ -247,6 +255,10 @@ func (state *State) settingsIndexShape() settingsIndexShape {
 		x11Remote:    state.x11RemoteMode,
 		x11Devices:   strings.Join(state.x11AllowedHosts, ", "),
 		mcpVia:       state.ai.cfg.mcpVia,
+	}
+	if shape.routeLoaded {
+		p := state.routeSettingsPolicy()
+		shape.routeCool, shape.routeProbe = p.Cool, p.Probe
 	}
 	if provider, ok := state.aiSelectedProvider(); ok {
 		shape.providerID, shape.providerName, shape.provider = provider.ID, provider.Name, provider.Kind
@@ -346,7 +358,7 @@ func (state *State) settingsSearching() bool {
 		same := -1
 		for index := range view.count {
 			entry := view.results[index]
-			if !hadChoice || entry.category != chosen.category || entry.anchor != chosen.anchor {
+			if !hadChoice || entry.category != chosen.category || entry.tab != chosen.tab || entry.routeTab != chosen.routeTab || entry.anchor != chosen.anchor {
 				continue
 			}
 			if entry.label == chosen.label {
@@ -427,6 +439,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsGeneral, m.SettingsSecWorkspace, m.SettingsSecWorkspace, "")
 	row(settingsGeneral, m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanesDescription)
 	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
+	row(settingsGeneral, m.SettingsRDPConfirmFiles, m.SettingsRDPConfirmFilesDescription)
 	if state.options.D3D11Renderer {
 		rowSearch(settingsGeneral, m.SettingsD3D11Memory, m.SettingsD3D11MemoryDescription, "graphics GPU memory")
 	}
@@ -442,7 +455,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		group(settingsGeneral, m.SettingsSidebar, m.HideAppNavigation, m.HideAppNavigationDescription)
 		if state.options.OpenContentWindow != nil {
 			mw := m.ModuleWindows
-			moduleAlias := "separate window pop out detach floating 独立窗口 弹出 分离 弹窗 視窗 彈出"
+			moduleAlias := "separate window pop out detach floating process container docker podman 独立窗口 弹出 分离 弹窗 进程 容器 視窗 彈出 行程"
 			rowSearch(settingsGeneral, mw.Group, mw.GroupDescription, moduleAlias)
 			for mod := detachableModule(0); mod < detachableModuleCount; mod++ {
 				group(settingsGeneral, mw.Group, state.moduleLabel(mod), state.moduleDescription(mod))
@@ -548,6 +561,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, m.SettingsTerminalFontFamily, "")
 	row(settingsTerminal, tools.FontFallbackRow, tools.FontFallbackEmpty)
 	row(settingsTerminal, m.SettingsTerminalLigatures, m.SettingsTerminalLigaturesDescription)
+	row(settingsTerminal, m.SettingsTerminalWheelZoom, m.SettingsTerminalWheelZoomDescription)
 	row(settingsTerminal, m.SettingsTerminalCommandBlocks, m.SettingsTerminalCommandBlocksDescription)
 	row(settingsTerminal, tools.IntenseRow, tools.IntenseDescription)
 	group(settingsTerminal, m.SettingsSecCursor, m.SettingsSecCursor, "")
@@ -588,6 +602,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, m.SettingsSecMouse, m.SettingsSecMouse, "")
 	row(settingsTerminal, tools.InputClickRow, tools.InputClickDescription)
 	row(settingsTerminal, tools.RightClickPasteRow, tools.RightClickPasteDescription)
+	row(settingsTerminal, tools.MiddleClickPasteRow, tools.MiddleClickPasteDescription)
+	row(settingsTerminal, tools.LinkDetectRow, tools.LinkDetectDescription)
 	row(settingsTerminal, tools.LinkPlainClickRow, tools.LinkPlainClickDescription)
 	row(settingsTerminal, tools.CopyOnSelectRow, "")
 	row(settingsTerminal, tools.WordSeparatorsRow, tools.WordSeparatorsDescription)
@@ -602,6 +618,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.TabTitleRow, tools.TabTitleDescription)
 	row(settingsTerminal, m.SettingsTabDoubleClick, "")
 	row(settingsTerminal, m.SettingsTabNumbers, "")
+	row(settingsTerminal, m.SettingsTabIPSuffix, "")
 	row(settingsTerminal, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription)
 	row(settingsTerminal, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
 	group(settingsTerminal, m.SettingsSecAlerts, m.SettingsSecAlerts, "")
@@ -791,7 +808,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		// page: the result says what the row is for, and opens it by a name of
 		// its own. The words of its buttons find it too.
 		actions := ai.CLIAuthLogin + " " + ai.CLIAuthRecheck
-		if provider.Kind == store.KindCodexCLI {
+		if cliHasDeviceLogin(provider.Kind) {
 			actions += " " + ai.CLIAuthDevice
 		}
 		add(settingsEntry{category: settingsAssistant, label: ai.CLIAuthTitle + " · " + provider.Name, search: provider.Name + " " + actions,
@@ -844,6 +861,53 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsAssistant, ai.TargetLimit, ai.TargetLimitDesc)
 	group(settingsAssistant, m.SettingsSecPrivacy, m.SettingsSecPrivacy, "")
 	row(settingsAssistant, ai.Redact, ai.RedactDesc)
+	if state.ai.routes.loaded {
+		tab = settingsTabAIRoutes
+		p, t := state.routeSettingsPolicy(), state.noteText
+		routeRow := func(routeTab int, label, description string) {
+			add(settingsEntry{category: settingsAssistant, label: label, description: description, anchor: label, routeTab: routeTab})
+		}
+		routeGroup := func(routeTab int, label string) {
+			add(settingsEntry{category: settingsAssistant, label: label, anchor: label, routeTab: routeTab})
+		}
+
+		// Failover.
+		routeRow(routeSettingsFailover, t("Failover", "故障转移"), t("Retry failed requests with a backup model.", "请求失败时，使用备用模型继续当前任务。"))
+		sourceModels := t("Source models", "生效范围")
+		sourceDescription := t("Choose which current models can trigger routing.", "选择哪些当前模型可以触发路由。")
+		routeRow(routeSettingsFailover, sourceModels, sourceDescription)
+		routeGroup(routeSettingsFailover, t("Backup priority", "备用模型优先级"))
+		routeRow(routeSettingsFailover, t("Advanced rules", "高级自定义规则"), t("Match HTTP status codes and error messages before using the backup list.", "优先按 HTTP 状态码或错误信息匹配转移目标。"))
+		routeGroup(routeSettingsFailover, t("Recovery", "故障恢复"))
+		routeRow(routeSettingsFailover, t("Cooldown", "启用故障冷却"), t("Temporarily exclude failed targets from automatic routing.", "故障模型暂时不参与自动路由。"))
+		if p.Cool {
+			routeRow(routeSettingsFailover, t("Cooldown (min)", "冷却时间（分钟）"), "")
+		}
+		routeRow(routeSettingsFailover, t("Check original model", "检查转移前模型是否恢复"), t("Independent probes may cost tokens. Up to five attempts with increasing delays.", "独立探测可能产生少量费用，逐次延长间隔，最多检查五次。"))
+		if p.Probe {
+			routeRow(routeSettingsFailover, t("Interval (min)", "探测间隔（分钟）"), t("First check after cooldown, or after one interval without cooldown. Retry after 1×, 2×, 4× and 8× the interval.", "冷却结束后首次探测，未启用冷却时先等一个间隔。连续失败后依次等待 1、2、4、8 倍间隔，最多探测 5 次。"))
+		}
+		routeRow(routeSettingsFailover, t("Automatically return when idle", "恢复后空闲时自动切回"), t("When idle, start a cancellable countdown. When off, locked or rate-limited, ask first.", "探测通过且等待输入时开始倒计时，可取消。关闭、已锁定或达到切换上限时，仅提示手动切回。"))
+
+		// Schedule. The second Source models row shares its painted name with
+		// the Failover one; its result names the inner tab to tell them apart.
+		routeRow(routeSettingsSchedule, t("Schedule", "时段路由"), t("Use the preferred model for each time window.", "在指定时段优先使用对应模型。"))
+		add(settingsEntry{category: settingsAssistant, label: sourceModels + " · " + t("Schedule", "时段路由"), description: sourceDescription, anchor: sourceModels, routeTab: routeSettingsSchedule})
+		routeGroup(routeSettingsSchedule, t("Time windows", "时段优先级"))
+
+		// General.
+		routeGroup(routeSettingsGeneral, t("Conversation", "会话策略"))
+		routeRow(routeSettingsGeneral, t("Session affinity", "保持会话模型（会话亲和性）"), t("Keep using the new model to reduce switches and extra token costs. Other chats are unaffected.", "模型切换后，当前会话将继续使用新模型，减少重复切换和额外的 Token 费用。其他会话不受影响。"))
+		routeRow(routeSettingsGeneral, t("Countdown (s)", "自动切换倒计时（秒）"), t("Click the input box to require confirmation.", "点击输入框将取消倒计时，改为手动确认。"))
+		routeRow(routeSettingsGeneral, t("Automatic failovers per task", "单次任务最大自动故障转移次数"), "")
+		routeRow(routeSettingsGeneral, t("Switches per chat per hour", "每会话每小时最大自动切换次数"), t("Further switches require confirmation.", "达到上限后，需手动确认切换。"))
+		routeGroup(routeSettingsGeneral, t("History", "路由日志"))
+		routeRow(routeSettingsGeneral, t("Record events", "记录路由事件"), t("Record model changes and recovery checks.", "记录模型切换和恢复探测结果。"))
+		routeRow(routeSettingsGeneral, t("Retention (days)", "保留天数"), "")
+
+		// History.
+		routeRow(routeSettingsHistory, t("This conversation", "仅当前会话"), t("Filter the history and export by conversation.", "仅显示和导出当前会话的记录。"))
+	}
 	tab = settingsTabNone
 
 	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, "")
@@ -851,7 +915,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsMCP, ai.MCPSecConnect, ai.MCPSecConnect, "")
 	// The two ways a client connects are the choice's options, and what they
 	// were called as sections still finds it.
-	rowSearch(settingsMCP, ai.MCPSecConnectVia, ai.MCPHTTPDescription+" "+ai.AgentsDescription, ai.MCPHTTPTitle+" "+ai.AgentsTitle+" stdio http mcp-serve")
+	stdioDescription := ai.AgentsDescription
+	if state.ai.cfg.mcpVia == mcpViaStdio {
+		stdioDescription = state.mcpViaDescription(mcpViaStdio)
+	}
+	rowSearch(settingsMCP, ai.MCPSecConnectVia, ai.MCPHTTPDescription+" "+stdioDescription, ai.MCPHTTPTitle+" "+ai.AgentsTitle+" stdio http mcp-serve")
 	// The command a client runs is asked for only when it starts the server.
 	if state.ai.cfg.mcpVia == mcpViaStdio {
 		rowSearch(settingsMCP, ai.AgentCommandPath, ai.AgentCommandPathDesc, "命令路径 command path mcp-serve")
@@ -921,6 +989,13 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	tab = settingsTabNone
 
 	about := m.About
+	if !updatesManagedByServer() {
+		row(settingsUpdates, tools.GeneralUpdateSource, tools.GeneralUpdateSourceDescription)
+		row(settingsUpdates, tools.GeneralUpdateStartup, tools.GeneralUpdateStartupDescription)
+		row(settingsUpdates, tools.GeneralUpdate, tools.GeneralUpdateDescription)
+	}
+	group(settingsUpdates, tools.ChangelogTitle, tools.ChangelogTitle, "")
+
 	facts := aboutFacts()
 	// The copy row heads the page, above the facts it copies.
 	group(settingsAbout, about.InfoTitle, about.CopyRow, "")
@@ -928,10 +1003,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsAbout, about.Platform, facts.platform)
 	row(settingsAbout, about.Build, facts.buildText(about))
 	row(settingsAbout, about.Runtime, facts.runtime)
-	group(settingsAbout, about.UpdateTitle, about.UpdateTitle, "")
-	row(settingsAbout, tools.GeneralUpdateSource, tools.GeneralUpdateSourceDescription)
-	row(settingsAbout, tools.GeneralUpdateStartup, tools.GeneralUpdateStartupDescription)
-	row(settingsAbout, tools.GeneralUpdate, tools.GeneralUpdateDescription)
 	group(settingsAbout, about.CommunityTitle, about.CommunityTitle, "")
 	row(settingsAbout, about.QQ, about.QQDescription)
 	row(settingsAbout, about.WeChat, about.WeChatDescription)
@@ -960,9 +1031,16 @@ func (state *State) previewSettingsResult(index int) {
 	// page's own filter would hide the row the result names.
 	state.closeSettingsSheet()
 	state.clearShortcutFilter()
+	changed := false
 	if state.settingsCategory != entry.category || state.settingsSubTab() != entry.tab {
 		state.selectSettingsCategory(entry.category)
 		state.previewSettingsTab(entry.tab)
+		changed = true
+	}
+	if entry.tab == settingsTabAIRoutes && state.showRouteSettingsTab(entry.routeTab) {
+		changed = true
+	}
+	if changed {
 		state.settingsScroll = previous
 	}
 	view.jump = entry.anchor
@@ -990,6 +1068,9 @@ func (state *State) openSettingsResult() {
 	state.clearShortcutFilter()
 	state.selectSettingsCategory(entry.category)
 	state.selectSettingsTab(entry.tab)
+	if entry.tab == settingsTabAIRoutes {
+		state.showRouteSettingsTab(entry.routeTab)
+	}
 	// A setting with a demo opens with it playing: what the search found is
 	// shown, not only named. Any other result closes the demo that was open.
 	state.closeSettingsDemo()

@@ -1,11 +1,13 @@
 package workbench
 
 import (
+	"errors"
 	"testing"
 
 	"motty/internal/i18n"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
 )
@@ -148,5 +150,66 @@ func TestGlobalToggleReservesDormantKey(t *testing.T) {
 	state.clearGlobalToggleShortcut()
 	if !state.setTabNumberModifier(hitSettingsTabNumbersAlt) {
 		t.Fatal("clearing the saved key did not free the digit row")
+	}
+}
+
+// TestGlobalToggleStartupFailureStaysInSettings keeps a hotkey another
+// application already holds from raising a startup error notice while the
+// Settings row still explains why the shortcut is not registered. Trying a
+// binding the user asked for keeps its own visible feedback.
+func TestGlobalToggleStartupFailureStaysInSettings(t *testing.T) {
+	conflict := errors.New("windows: register global shortcut: Hot key is already registered.")
+	state := &State{shortcuts: defaultShortcuts(), messages: i18n.EnglishMessages}
+	state.options.SetGlobalToggleShortcut = func(app.GlobalShortcut, bool) error { return conflict }
+	state.restoreGlobalToggleShortcut(nil)
+	state.ApplyGlobalToggleShortcut()
+	if state.globalToggleErr != conflict || state.globalToggleError != state.globalShortcutErrorText(conflict) {
+		t.Fatalf("startup conflict not explained in settings: err=%v text=%q", state.globalToggleErr, state.globalToggleError)
+	}
+	if len(state.fileNotices.items) != 0 {
+		t.Fatalf("startup conflict raised a notice: %+v", state.fileNotices.items)
+	}
+
+	// An edit the user asks for reports the refused key inside the capture dialog.
+	state.openGlobalShortcutCapture()
+	state.captureGlobalShortcut(gfx.KeyEvent{}, keymap.Chord{Modifiers: gfx.ModifierControl | gfx.ModifierAlt | gfx.ModifierShift, Key: gfx.KeyF12})
+	if state.shortcutError != state.globalShortcutErrorText(conflict) || !state.globalShortcutCapture || state.modal != modalShortcutCapture {
+		t.Fatalf("capture conflict: error=%q capture=%v modal=%v", state.shortcutError, state.globalShortcutCapture, state.modal)
+	}
+	if len(state.fileNotices.items) != 0 {
+		t.Fatalf("capture conflict raised a notice: %+v", state.fileNotices.items)
+	}
+
+	// Resetting the shortcut the user asked for still raises its failure notice.
+	state.resetGlobalToggleShortcut()
+	if len(state.fileNotices.items) != 1 || state.fileNotices.items[0].kind != components.ToastError {
+		t.Fatalf("reset conflict notice = %+v", state.fileNotices.items)
+	}
+}
+
+func TestGlobalTogglePortalStartupFailureStaysInSettings(t *testing.T) {
+	conflict := errors.New("portal: BindShortcuts failed")
+	state := &State{shortcuts: defaultShortcuts(), messages: i18n.EnglishMessages}
+	var reply func(app.GlobalShortcutResult)
+	state.options.SetGlobalToggleShortcut = func(app.GlobalShortcut, bool) error { return nil }
+	state.options.GlobalShortcutPortal = &GlobalShortcutPortal{
+		// A saved, approved binding requested at startup completes asynchronously.
+		Request: func(_ app.GlobalShortcut, done func(app.GlobalShortcutResult)) error {
+			reply = done
+			return nil
+		},
+		Binding: func() (keymap.Chord, bool) { return defaultGlobalToggleShortcut(), true },
+	}
+	state.restoreGlobalToggleShortcut(&savedGlobalShortcut{Key: "m", Modifiers: uint8(gfx.ModifierControl | gfx.ModifierAlt), PortalApproved: true})
+	state.ApplyGlobalToggleShortcut()
+	if reply == nil {
+		t.Fatal("startup did not request the approved binding")
+	}
+	reply(app.GlobalShortcutResult{Status: app.GlobalShortcutFailed, Err: conflict})
+	if state.globalToggleErr != conflict || state.globalToggleError != state.globalShortcutErrorText(conflict) {
+		t.Fatalf("portal startup failure not explained in settings: err=%v text=%q", state.globalToggleErr, state.globalToggleError)
+	}
+	if len(state.fileNotices.items) != 0 {
+		t.Fatalf("portal startup failure raised a notice: %+v", state.fileNotices.items)
 	}
 }

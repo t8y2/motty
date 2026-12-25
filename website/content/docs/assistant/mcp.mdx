@@ -111,11 +111,12 @@ authorized saved hosts.
 | --- | --- |
 | `list_sessions` | List open sessions. |
 | `list_hosts`, `terminal_open` | List authorized saved hosts (with `group` display and optional `group` filter, `""` for ungrouped) and open a new interactive SSH tab for a `host_id` (desktop HTTP MCP only). |
+| `terminal_duplicate` | Open an independent terminal tab on a specific existing SSH connection (desktop HTTP MCP only). |
 | `session_reconnect` | Reconnect an existing authorized SSH terminal in its original tab by `session_id` (desktop HTTP MCP only). |
-| `session_close` | Close an unlocked SSH terminal opened by `terminal_open` in the same initialized MCP client session (desktop HTTP MCP only). |
+| `session_close` | Close an unlocked SSH terminal opened by `terminal_open` or `terminal_duplicate` in the same initialized MCP client session (desktop HTTP MCP only). |
 | `terminal_read` | Read a terminal's content. |
 | `terminal_exec`, `terminal_exec_many` | Run commands in a terminal. |
-| `terminal_send` | Send raw input — a bare Enter, Ctrl-C, a key — to the terminal without waiting for a prompt (desktop HTTP MCP only). |
+| `terminal_send` | Send text or keys to an authorized SSH terminal, serial console or Telnet console and return immediately (desktop HTTP MCP only). |
 | `terminal_start`, `terminal_poll`, `terminal_stop` | Start a long-running terminal command without waiting, read its new output by offset, and stop it. |
 | `tool_output_read` | Page through retained desktop HTTP `terminal_exec` output without rerunning the command. |
 | `sftp_list`, `sftp_read` | List and read remote files. |
@@ -134,7 +135,7 @@ scrollback without replaying previous tool calls. It reports `ready`,
 `connecting` or `needs_attention`; check `list_sessions` for readiness and handle
 SSH authentication or host-key prompts in Motty. It does not restart a live or
 already connecting terminal. To close a tab through MCP, keep the same
-`Mcp-Session-Id` used when calling `terminal_open`; manually opened tabs, restored
+`Mcp-Session-Id` used for `terminal_open` or `terminal_duplicate`. Manually opened tabs, restored
 tabs and tabs created through a different MCP session cannot be closed this way.
 
 In Observe mode only the read tools are available. The note tools act on this
@@ -240,6 +241,34 @@ disconnects the command keeps running, but a new MCP session cannot recover the
 job id; inspect the terminal or press Ctrl-C there. Motty never replays a
 command.
 
+### Select a host in an SSH terminal
+
+After signing in to an authorized bastion in Motty, find its full session ID
+with `list_sessions`. To keep the original terminal open, call
+`terminal_duplicate` with the source ID.
+
+```json
+{"session":"w1:1"}
+```
+
+Each successful call returns a new `session_id`. The tab shares the SSH connection
+and has its own PTY. It skips saved login steps and commands on initial open.
+If sharing is disabled, the source disconnects or the server refuses another
+channel, the call fails without starting a separate connection.
+
+`opened` means the server accepted the new terminal. Use `terminal_read` on the
+new session to check for a menu. If the new session is `w1:2` and the menu asks
+for a host name, call `terminal_send` with these arguments.
+
+```json
+{"session":"w1:2","data":"web-01","enter":true}
+```
+
+`sent` only means the terminal accepted the input. Use `terminal_read` on the same
+session to confirm you reached the target. Motty refuses input if someone is
+typing or the menu changes during approval. Enter passwords and verification
+codes manually in the desktop app.
+
 ### Device consoles (Telnet and serial)
 
 A serial or Telnet console has no shell marker to wait for: `terminal_exec`
@@ -278,6 +307,22 @@ the entry for the client you chose.
 ```sh
 claude mcp add motty-hosts -- /path/to/motty mcp-serve
 ```
+
+**On macOS, an `mcp-serve` process started with v0.5.5 or earlier cannot switch
+versions automatically.** Restarting the Motty app leaves that process running.
+If a new process can sign in to the same host with the same settings but the
+old one reports missing credentials, it may have lost access to Keychain.
+
+Let jobs and file transfers finish, close persistent shells when safe, and
+collect the results. Then restart the affected stdio server once in your MCP
+client. If the client has no per-server restart, restart the client itself.
+
+On macOS, a standalone server with live update support (v0.5.6 or later)
+checks for a newer Motty app on the next request. It verifies the signature and tests
+startup before switching, keeping the client connected and refreshing the
+tool list. It waits for requests, background commands, persistent shells and
+file transfers to finish, then allows ten minutes to read background job and
+asynchronous transfer results. SSH connections reopen on demand.
 
 It works on the saved hosts you opened to agents, over connections of its own. A
 host is closed to agents until you turn on **Allow MCP agents to connect to this host**

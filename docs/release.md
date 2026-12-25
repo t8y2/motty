@@ -9,8 +9,9 @@ is the approval — the notes were read in the commit, and the workflow checks t
 artifacts before anything goes public.
 
 ```sh
-# 1. write docs/releases/<version>.md, then bump both version files and run the
-#    preflight (clean main, tag free, last release, exact-head tests):
+# 1. write docs/releases/<version>.md, then bump the version files and record
+#    the release date and run the preflight (clean main, tag free, last release,
+#    exact-head tests):
 go run ./tools/releaseprep -version 0.1.7
 # 2. commit, and tag with the notes as the tag body. --cleanup=verbatim keeps
 #    the "## " headings that git tag would otherwise strip as comments:
@@ -29,7 +30,9 @@ go run ./tools/releaseverify -tag v0.1.7
 `tools/releaseprep` refuses a dirty or non-main checkout, a tag that already
 exists, a version that is not newer than the last published release, and an
 exact-head `tests.yml` that is not green (`-allow-ci-pending` only skips queued or
-running tests, never a failure). It never commits, tags or creates anything.
+running tests, never a failure). It writes the version bump and adds the
+release's UTC preparation date to `docs/releases/dates.txt`, which the
+application embeds for its changelog. It never commits, tags or creates anything.
 `tools/release.sh` still refuses a tag that is not `v` plus the version in
 `viva.toml`, and the *Release draft ready* job refuses a tag whose commit or body
 does not carry the committed notes.
@@ -297,7 +300,11 @@ no `.p12` is needed. See `viva help package` for every variable.
 
 The website's `/en/changelog` and `/zh/changelog` are built from
 `docs/releases/<version>.md`: no release writes the page separately, and there
-is no second copy to fall out of step. `website.yml` watches `docs/releases/**`,
+is no second copy to fall out of step. The application's Settings > Updates
+page embeds the same files (`docs/releases/releases.go`) for its changelog,
+along with `docs/releases/dates.txt`, which `tools/releaseprep` adds to each
+release; the app formats those dates in the interface language. `website.yml`
+watches `docs/releases/**`,
 so the release commit itself rebuilds the page. `website/lib/releases.ts` parses the
 `## 新功能`, `## 改进` and `## 修复` sections at build time and takes each
 release's date from GitHub, falling back to the notes' commit date when the

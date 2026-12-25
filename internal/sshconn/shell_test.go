@@ -153,6 +153,9 @@ func TestOpenShellLangLocale(t *testing.T) {
 		server.version = "SSH-2.0-OpenSSH_9.0"
 		server.password = "secret"
 		server.shell = echoShell
+		// A standard OpenSSH server answers the system probe; refusing it
+		// would mark command sessions refused and drop the env request.
+		server.exec = func(string) (string, uint32) { return "kernel=Linux\n", 0 }
 	})
 
 	t.Run("omits LANG without local UTF-8 locale", func(t *testing.T) {

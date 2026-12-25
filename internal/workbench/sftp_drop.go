@@ -316,6 +316,10 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 		if upload.rz && state.uploadToTerminalWithRZ(upload, event.Paths) {
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
+		if session := state.interactiveOnlyTerminalAt(event.X, event.Y); session != nil {
+			state.fileOpenNotice(nil, session.Title, state.messages.SFTPErrInteractiveOnly, components.ToastError)
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
 		return gfx.EventResult{Handled: state.uploadToTerminalFolder(upload, event.Paths), Repaint: true}
 	}
 	if session := state.interactiveOnlyTerminalAt(event.X, event.Y); session != nil {
@@ -436,12 +440,32 @@ func (state *State) dropFolderGuidance(drop terminalDrop) string {
 	return state.messages.Tools.DropChooseSFTPFolder
 }
 
+// interactiveOnlyRZ reports whether a session confined to its interactive
+// shell (and not a network device console) may try rz for a terminal drop
+// without a prior background probe: the probe is withheld by policy, and SFTP
+// is unavailable on the same connection anyway.
+func (session *Session) interactiveOnlyRZ() bool {
+	if session == nil || session.isLocal() || !session.host.isSSH() || session.host.bootTerminal() {
+		return false
+	}
+	if session.deviceConsole || session.host.DeviceConsole {
+		return false
+	}
+	return session.interactiveOnly || session.host.InteractiveOnly
+}
+
 // A nested shell may be ready for rz without reporting any directories.
 // Neither its parent's last report nor the file panel says where it is.
 func (state *State) terminalUploadAt(x, y float32) (terminalDrop, bool) {
 	session, bounds, ok := state.terminalPaneAt(x, y)
-	if !ok || session.isLocal() || !session.canBrowseFiles() || session.host.interactiveOnly() || session.conn == nil || session.phase != sshconn.PhaseConnected || session.containerCommand != "" {
+	if !ok || session.isLocal() || !session.canBrowseFiles() || session.conn == nil || session.phase != sshconn.PhaseConnected || session.containerCommand != "" {
 		return terminalDrop{}, false
+	}
+	if session.host.interactiveOnly() {
+		if !session.interactiveOnlyRZ() || state.sftpDropRZOff || !state.terminalDropShellReady(session, false) {
+			return terminalDrop{}, false
+		}
+		return terminalDrop{session: session.ID, bounds: bounds, rz: true}, true
 	}
 	t := session.term
 	drop := terminalDrop{session: session.ID, bounds: bounds}
@@ -496,7 +520,7 @@ func (state *State) probeShellRZ(session *Session) {
 // that prompt: its own hold and pending rz job are not a sign of other work.
 func (state *State) terminalDropShellReady(session *Session, armed bool) bool {
 	t := session.term
-	if t == nil || t.shell == nil || t.ended || t.promptDirty || session.containerCommand != "" ||
+	if t == nil || t.shell == nil || t.ended || session.containerCommand != "" ||
 		t.exec != nil || session.transfer.phase != transferNone ||
 		(!armed && (t.transferHoldsInput || session.rzsz != nil)) ||
 		t.injection.holding() || t.login.running || t.login.line != "" ||
@@ -506,10 +530,26 @@ func (state *State) terminalDropShellReady(session *Session, armed bool) bool {
 	if kind := t.shellKind(); kind != shellkind.POSIX && kind != shellkind.Unknown {
 		return false
 	}
-	if (t.commandReporting || t.folderIntegrationSeen) && t.promptIdle() {
+	if (t.commandReporting || t.folderIntegrationSeen) && t.promptIdle() && !t.promptDirty {
 		return true
 	}
+	// A gateway menu can take a selection key and open the target shell
+	// without an Enter to submit a line, so promptDirty stays set. The
+	// screen row proof below is about the current prompt: it may accept a
+	// redrawn prompt only after the key, never the row the key was typed at.
+	if t.promptDirty && !t.promptDrawnAfterInput() {
+		return false
+	}
 	return t.execQuiet(false) && t.idleNestedShellPrompt(state.now())
+}
+
+// promptDrawnAfterInput reports whether the live cursor row has changed since
+// the latest input was sent. A new shell prompt moves to another row or
+// redraws its content; a key still waiting for the remote to act on leaves
+// the row as it was.
+func (t *terminal) promptDrawnAfterInput() bool {
+	id, version := t.screen.LiveCursorStamp()
+	return id != t.inputLineID || version != t.inputLineVersion
 }
 
 // uploadToTerminalWithRZ sends dropped files with rz in the terminal's shell,

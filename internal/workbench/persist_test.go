@@ -177,6 +177,7 @@ func TestAddedHostsAndChoicesSurviveARestart(t *testing.T) {
 	options := freshOptions(t)
 	first := newTestState(t, options)
 	first.Click(hitAddHost)
+	chooseNewHostType(first, connectionSSH)
 	typeInto(first, hitDialogLabel, "Edge")
 	typeInto(first, hitDialogAddress, " edge.example.com ")
 	typeInto(first, hitDialogUser, "ops")
