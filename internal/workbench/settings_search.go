@@ -911,7 +911,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsMCP, ai.MCPSecConnect, ai.MCPSecConnect, "")
 	// The two ways a client connects are the choice's options, and what they
 	// were called as sections still finds it.
-	rowSearch(settingsMCP, ai.MCPSecConnectVia, ai.MCPHTTPDescription+" "+ai.AgentsDescription, ai.MCPHTTPTitle+" "+ai.AgentsTitle+" stdio http mcp-serve")
+	stdioDescription := ai.AgentsDescription
+	if state.ai.cfg.mcpVia == mcpViaStdio {
+		stdioDescription = state.mcpViaDescription(mcpViaStdio)
+	}
+	rowSearch(settingsMCP, ai.MCPSecConnectVia, ai.MCPHTTPDescription+" "+stdioDescription, ai.MCPHTTPTitle+" "+ai.AgentsTitle+" stdio http mcp-serve")
 	// The command a client runs is asked for only when it starts the server.
 	if state.ai.cfg.mcpVia == mcpViaStdio {
 		rowSearch(settingsMCP, ai.AgentCommandPath, ai.AgentCommandPathDesc, "命令路径 command path mcp-serve")

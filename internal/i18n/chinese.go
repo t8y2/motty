@@ -2492,6 +2492,7 @@ var chineseAISettings = AISettingsMessages{
 	MCPHTTPTitle:                "使用 Motty 会话（HTTP）",
 	MCPHTTPDescription:          "连接运行中的 Motty，操作窗口会话和已授权的 SSH 主机。",
 	AgentsDescription:           "由客户端启动独立服务，按需连接已授权的主机。此处权限与 HTTP 独立，没有窗口处理审批。",
+	AgentMacUpgrade:             "如果服务由 v0.5.5 或更早版本启动，升级 Motty 后，请等任务完成并取回结果，再在 MCP 客户端中重启一次该 stdio 服务。",
 	AgentAllowAllBody:           "客户端可在已授权的 SSH 主机上免审批执行高危命令、读写和删除文件、开启持久 Shell，并可使用已保存的登录密码执行 sudo。这可能造成数据丢失或敏感信息泄露。请仅对可信客户端启用，是否继续？",
 	AgentAllowAllWarning:        "已为授权主机配置全部允许。执行命令、修改文件、使用 sudo 和持久 Shell 均无需审批。",
 	AgentMode:                   "stdio 权限",

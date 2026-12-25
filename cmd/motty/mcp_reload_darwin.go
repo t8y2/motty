@@ -36,6 +36,7 @@ func mcpReload(ctx context.Context, flags *flag.FlagSet, options workbench.Agent
 		return reload
 	}
 	var retry time.Time
+	reload.Changed = watch.Changed
 	reload.Pending = func() bool {
 		return mcpInputReady(os.Stdin) && time.Now().After(retry) && watch.Changed()
 	}

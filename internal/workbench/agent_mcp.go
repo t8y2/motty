@@ -67,7 +67,9 @@ const (
 // AgentReload carries the selected host IDs and the opaque resume state
 // across executable changes. A reused host label must never be resolved again.
 type AgentReload struct {
-	Resume  string
+	Resume string
+	// Changed checks for a replaced executable without waiting for client input.
+	Changed func() bool
 	Pending func() bool
 	Apply   func(resume string, hostIDs []string)
 }
@@ -1049,6 +1051,8 @@ func (b *agentBackend) openAgentVault() (*vault.Vault, error) {
 		return nil, errAgentVaultLocked
 	case errors.Is(err, vault.ErrNeedsConversion):
 		return nil, errAgentVaultLegacy
+	case errors.Is(err, vault.ErrKeystoreDenied) && b.options.Reload.Changed != nil && b.options.Reload.Changed():
+		return nil, fmt.Errorf("%w. If you updated Motty, finish active tasks and collect their results before you restart this stdio server in your MCP client", err)
 	default:
 		return nil, err
 	}

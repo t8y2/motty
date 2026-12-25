@@ -2492,6 +2492,7 @@ var traditionalAISettings = AISettingsMessages{
 	MCPHTTPTitle:                "使用 Motty 工作階段（HTTP）",
 	MCPHTTPDescription:          "連線到執行中的 Motty，操作視窗工作階段和已授權的 SSH 主機。",
 	AgentsDescription:           "由用戶端啟動獨立服務，按需連線已授權的主機。此處權限與 HTTP 獨立，沒有視窗處理核准。",
+	AgentMacUpgrade:             "如果服務由 v0.5.5 或更早版本啟動，升級 Motty 後，請等任務完成並取回結果，再在 MCP 用戶端中重啟一次該 stdio 服務。",
 	AgentAllowAllBody:           "用戶端可在已授權的 SSH 主機上免核准執行高危指令、讀寫和刪除檔案、開啟持久 Shell，並可使用已儲存的登入密碼執行 sudo。這可能造成資料丟失或敏感資訊洩露。請僅對可信用戶端啟用，是否繼續？",
 	AgentAllowAllWarning:        "已為授權主機設定全部允許。執行指令、修改檔案、使用 sudo 和持久 Shell 均無需核准。",
 	AgentMode:                   "stdio 權限",

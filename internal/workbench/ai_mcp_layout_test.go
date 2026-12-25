@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -23,6 +24,26 @@ func TestMCPPageShowsOneWayInAtATime(t *testing.T) {
 		return &canvas
 	}
 	canvas := paint()
+	checkUpgradeHint := func(visible bool) {
+		t.Helper()
+		if canvasTextContains(canvas, "v0.5.5") != visible {
+			t.Fatalf("expected legacy stdio upgrade instructions visible=%t", visible)
+		}
+		typeInto(state, hitSettingsSearch, "v0.5.5")
+		state.settingsSearching()
+		results := state.settings.results[:state.settings.count]
+		found := false
+		for _, result := range results {
+			if result.category == settingsMCP && result.anchor == state.messages.AISettings.MCPSecConnectVia {
+				found = true
+			}
+		}
+		if found != visible {
+			t.Fatalf("upgrade instructions visible=%t, search results %v", visible, results)
+		}
+		state.clearSettingsSearch()
+	}
+	checkUpgradeHint(false)
 	if _, ok := hitByID(canvas, hitAISetMCPCopy); !ok {
 		t.Fatal("the HTTP client configuration is not shown first")
 	}
@@ -35,6 +56,7 @@ func TestMCPPageShowsOneWayInAtATime(t *testing.T) {
 	m := state.messages.AISettings
 	clickSettingsChoiceInRow(t, state, m.MCPSecConnectVia, state.mcpViaLabel(mcpViaStdio))
 	canvas = paint()
+	checkUpgradeHint(runtime.GOOS == "darwin")
 	if _, ok := hitByID(canvas, hitAISetAgentCopy); !ok {
 		t.Fatal("choosing stdio did not show its configuration")
 	}
