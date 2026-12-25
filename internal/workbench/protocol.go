@@ -126,8 +126,8 @@ func (state *State) sshHostCount() int {
 	return count
 }
 
-// routeTargetCount is how many hosts a jump route can reach: SSH hosts and
-// remote desktops.
+// routeTargetCount is how many hosts a jump route can reach: SSH hosts, remote
+// desktops and web links.
 func (state *State) routeTargetCount() int {
 	count := 0
 	for _, host := range state.hosts {
@@ -201,9 +201,10 @@ func (host *Host) applyNewHostDefaults() {
 }
 
 // isRouteTarget reports whether a jump route can reach the host as its target:
-// an SSH host, whose connection the route extends, or a remote desktop, whose
-// port the route's jump host forwards. A jump itself is always an SSH host.
-func (host Host) isRouteTarget() bool { return host.isSSH() || host.isDesktop() }
+// an SSH host, whose connection the route extends, a remote desktop, whose
+// port the route's jump host forwards, or a web link, which opens in the SSH
+// browser through the route's jump host. A jump itself is always an SSH host.
+func (host Host) isRouteTarget() bool { return host.isSSH() || host.isDesktop() || host.isWeb() }
 
 // tunneled reports whether the host is reached through an SSH connection of its
 // own: a remote desktop whose server is only listening on the SSH server's own

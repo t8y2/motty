@@ -1468,6 +1468,7 @@ func (state *State) Wake() {
 	}
 	state.refreshOutputAlerts(nil)
 	state.pumpForwardTunnels()
+	state.pumpWebBrowsers()
 	state.pumpForwards()
 	state.pumpTransfer()
 	defer state.syncShortcutCapture()
@@ -2285,6 +2286,9 @@ func (state *State) promptSession() *Session {
 	}
 	if tunnel := state.forwardTunnelByID(state.modalSession); tunnel != nil && !tunnel.closed {
 		return &tunnel.session
+	}
+	if web := state.webRouteBrowserBySession(state.modalSession); web != nil {
+		return &web.session
 	}
 	if w := state.sftpWorkspace; w != nil && !w.closed {
 		for _, tab := range w.allTabs() {

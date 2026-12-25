@@ -4350,7 +4350,7 @@ func (state *State) declareHostFormBody(title string) {
 					// icon value and the proxy summary on VNC, RDP and Telnet.
 					b.proxy = state.declareHostProxyRow()
 				}
-				if ssh || vncHost {
+				if ssh || vncHost || editor.protocol == protocolWeb {
 					b.jump = state.declareHostJumpRow()
 				}
 				if editor.showsStartFolders() {
@@ -4536,7 +4536,7 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	if networkHost {
 		state.paintHostProxyRow(canvas)
 	}
-	if ssh || vncHost {
+	if ssh || vncHost || protocol == protocolWeb {
 		state.paintHostJumpRow(canvas)
 	}
 	if vncHost {

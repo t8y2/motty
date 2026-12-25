@@ -38,7 +38,7 @@ func openFakeSSHBrowser(t *testing.T, state *State, listen string) *fakeSSHBrows
 	t.Helper()
 	browser := &fakeSSHBrowser{listen: listen, stopped: make(chan struct{})}
 	previous := startSSHBrowser
-	startSSHBrowser = func(portforward.DialFunc, sshbrowser.PipeFunc, sshbrowser.Family) (sshBrowser, error) {
+	startSSHBrowser = func(portforward.DialFunc, sshbrowser.PipeFunc, sshbrowser.Family, string) (sshBrowser, error) {
 		return browser, nil
 	}
 	t.Cleanup(func() { startSSHBrowser = previous })
