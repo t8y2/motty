@@ -529,8 +529,12 @@ func encodeModifyOtherKey(event gfx.KeyEvent, level uint8, backspace byte) []byt
 // is never shifted a second time.
 func keyTextForEncoding(event gfx.KeyEvent) string {
 	if event.Key == gfx.KeyUnknown && event.Modifiers&(gfx.ModifierControl|gfx.ModifierShift) == gfx.ModifierControl|gfx.ModifierShift {
-		if event.Typed != "" {
-			if _, ok := singlePrintableRune(event.Typed); ok {
+		if typed, ok := singlePrintableRune(event.Typed); ok {
+			// Typed is only the layout's character when the control table knows
+			// it. Shifted punctuation such as "{" or a non-Latin letter has no
+			// control code: keep the base Text below, as before this fallback
+			// existed, instead of dropping the key.
+			if _, known := controlCode(typed); known {
 				return event.Typed
 			}
 		}
