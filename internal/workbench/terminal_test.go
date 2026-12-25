@@ -389,7 +389,10 @@ func TestAShellTheServerEndsOpensTheFilesAutomatically(t *testing.T) {
 
 // The same server-ended shell must not pop the file panel (which can be a
 // detached window) while the window is inactive, the app is locked, a modal is
-// open, the window is terminal-only, or the tab is about to close on its own.
+// open, the window is terminal-only, the tab is about to close on its own, or
+// the connection dropped instead of the server ending the shell. A command
+// tab (container, multiplexer attach) is not a host login shell and never
+// opens the files on its own.
 func TestAShellTheServerEndsInTheBackgroundDoesNotOpenFiles(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -420,6 +423,21 @@ func TestAShellTheServerEndsInTheBackgroundDoesNotOpenFiles(t *testing.T) {
 			}
 		})
 	}
+	t.Run("connection lost", func(t *testing.T) {
+		state, _, fake, shell := liveSession(t)
+		remote := testSFTPRemote()
+		fake.mu.Lock()
+		fake.sftp = remote
+		fake.mu.Unlock()
+		shell.say("This service allows sftp connections only.\r\n")
+		shell.end(errors.New("connection lost"))
+		state.Wake()
+		session, _ := state.sessionByIDPointer(state.activeSessionID)
+		if session != nil && session.files != nil || state.filesPanelShown() {
+			t.Fatalf("files=%v panel=%v, want no files opened for a dropped connection",
+				session != nil && session.files != nil, state.filesPanelShown())
+		}
+	})
 	t.Run("close on end", func(t *testing.T) {
 		state, _, fake, shell := liveSession(t)
 		remote := testSFTPRemote()
@@ -439,35 +457,84 @@ func TestAShellTheServerEndsInTheBackgroundDoesNotOpenFiles(t *testing.T) {
 	})
 }
 
-// The automatic open must not reconcile the dock and close a panel the user
-// already has open, even when the window is too narrow for both to dock.
-func TestTheAutoOpenedFilesKeepAnOpenMonitor(t *testing.T) {
-	state, _, fake, shell := liveSession(t)
-	state.Resize(gfx.Size{Width: 900, Height: 900})
-	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok {
-		t.Fatal("no active session")
+// The automatic open reconciles the dock the same way the manual one does
+// (#3182): the files panel stays visible and docked, and no monitor or
+// assistant is left overflowing into a drawer over it. On a wide window the
+// monitor stays docked beside the files; in a crowded one the panel that
+// cannot dock closes instead.
+func TestAutoOpenedFilesReconcileTheDock(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		width     float32
+		assistant bool
+	}{
+		{"wide window keeps the monitor", 1600, false},
+		{"crowded window keeps the files panel visible", 1150, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _, fake, shell := liveSession(t)
+			size := gfx.Size{Width: tc.width, Height: 900}
+			state.Resize(size)
+			session, ok := state.sessionByIDPointer(state.activeSessionID)
+			if !ok {
+				t.Fatal("no active session")
+			}
+			session.stats = &remoteStatsView{state: remoteStatsUnsupported}
+			workspace := state.deck.ActiveWorkspace()
+			if tc.assistant {
+				state.setAIPanelOpen(true)
+			}
+			state.showMonitor()
+			before := state.workspaceDockPlan(workspace, size)
+			if !state.monitorShown(workspace) || !before.docked(sidePanelMonitor) || state.monitorDrawer(size) {
+				t.Fatal("test setup: the monitor should dock before the shell ends")
+			}
+			if tc.assistant && (!state.aiPanelVisible() || !before.docked(sidePanelAssistant)) {
+				t.Fatal("test setup: the assistant should dock before the shell ends")
+			}
+			remote := testSFTPRemote()
+			fake.mu.Lock()
+			fake.sftp = remote
+			fake.mu.Unlock()
+			shell.say("This service allows sftp connections only.\r\n")
+			shell.end(&exitStatus{1})
+			state.Wake()
+			if !state.filesPanelShown() || session.files == nil {
+				t.Fatalf("files=%v panel=%v, want the files opened automatically", session.files != nil, state.filesPanelShown())
+			}
+			monitor, assistant := state.monitorShown(workspace), state.aiPanelVisible()
+			plan := state.workspaceDockPlan(workspace, size)
+			if !plan.docked(sidePanelFiles) {
+				t.Fatal("the auto-opened files panel did not dock")
+			}
+			if monitor && !plan.docked(sidePanelMonitor) {
+				t.Fatal("the monitor stayed open without a dock beside the auto-opened files panel")
+			}
+			if assistant && !plan.docked(sidePanelAssistant) {
+				t.Fatal("the assistant stayed open without a dock beside the auto-opened files panel")
+			}
+			if panel, ok := state.activeWorkspaceDrawerPanel(size); ok {
+				t.Fatalf("panel %d opened a drawer over the auto-opened files panel", panel)
+			}
+			var canvas gfx.Canvas
+			state.Paint(&canvas, size)
+			if _, ok := hitByID(&canvas, hitContextDivider); !ok {
+				t.Fatal("the auto-opened files panel was not painted")
+			}
+			if _, ok := hitByID(&canvas, hitMonitorClose); ok != monitor {
+				t.Fatalf("monitor controls painted=%v, want %v", ok, monitor)
+			}
+			if _, ok := hitByID(&canvas, hitAIClose); ok != assistant {
+				t.Fatalf("assistant controls painted=%v, want %v", ok, assistant)
+			}
+			for _, hit := range canvas.Hits() {
+				if hit.Backdrop {
+					t.Fatalf("a drawer backdrop covered the workspace: %+v", hit)
+				}
+			}
+			t.Cleanup(func() { state.closeSFTP(session) })
+		})
 	}
-	session.stats = &remoteStatsView{state: remoteStatsUnsupported}
-	state.showMonitor()
-	workspace := state.deck.ActiveWorkspace()
-	if !state.monitorShown(workspace) {
-		t.Fatal("test setup: the monitor did not open")
-	}
-	remote := testSFTPRemote()
-	fake.mu.Lock()
-	fake.sftp = remote
-	fake.mu.Unlock()
-	shell.say("This service allows sftp connections only.\r\n")
-	shell.end(&exitStatus{1})
-	state.Wake()
-	if !state.monitorShown(workspace) {
-		t.Fatal("the auto-opened files panel closed the open monitor")
-	}
-	if !state.filesPanelShown() || session.files == nil {
-		t.Fatalf("files=%v panel=%v, want the files open without closing the monitor", session.files != nil, state.filesPanelShown())
-	}
-	t.Cleanup(func() { state.closeSFTP(session) })
 }
 
 // When the user ends the shell, the file panel still keeps the connection up

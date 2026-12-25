@@ -704,17 +704,6 @@ func (state *State) filesPanelShown() bool {
 // view is already there, so callers that merely need the panel open can call it
 // without toggling the panel shut.
 func (state *State) showFilesPanel(session *Session) {
-	state.showFilesPanelFrom(session, true)
-}
-
-// showFilesPanelPassively opens the file panel without reconciling the dock:
-// an automatic open must not close a monitor or assistant panel the user
-// already has open or claim the narrow drawer slot.
-func (state *State) showFilesPanelPassively(session *Session) {
-	state.showFilesPanelFrom(session, false)
-}
-
-func (state *State) showFilesPanelFrom(session *Session, reconcile bool) {
 	workspace := state.deck.ActiveWorkspace()
 	context, _ := state.deck.Context(workspace)
 	if !context.Open && session != nil && session.files != nil && session.files.localOnly {
@@ -733,7 +722,7 @@ func (state *State) showFilesPanelFrom(session *Session, reconcile bool) {
 	}
 	if state.sidePanelDetachedForSession(sidePanelFiles, sid) || state.moduleDefaultDetached(moduleFilesPanel) {
 		state.detachSidePanelForSessionAt(sidePanelFiles, sid, nil)
-	} else if reconcile {
+	} else {
 		// The files panel takes room from the same dock as the assistant and the
 		// monitor; when the three no longer fit side by side, the assistant yields.
 		state.reconcileWorkspacePanels(state.viewport, sidePanelFiles)
