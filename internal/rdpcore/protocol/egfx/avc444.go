@@ -255,9 +255,10 @@ func (h *Handler) decodeAVC444(surfID uint16, v2 bool, dest avcRect, views avc44
 		finish()
 	}
 
-	// Decode both views before combining them. Both access units are fed to
-	// the surface's one decoder even when a view returns no picture, so the
-	// two H.264 streams stay on the same picture boundary for the next update.
+	// Decode both views with independent decoders before combining them: main
+	// (luma) and auxiliary (chroma) are separate H.264 streams with their own
+	// parameter sets and reference frames. Both access units are fed even when
+	// one returns no picture yet, so both streams stay aligned.
 	var mainPic, auxPic H264YUV420
 	var mainOK, auxOK bool
 	if views.hasMain {
@@ -279,7 +280,12 @@ func (h *Handler) decodeAVC444(surfID uint16, v2 bool, dest avcRect, views avc44
 		}
 	}
 	if views.hasAux {
-		pic, ok, err := dec.DecodeYUV420(views.aux.nal)
+		auxDec := h.h264AuxDecoder(surfID)
+		if auxDec == nil {
+			finish()
+			return
+		}
+		pic, ok, err := auxDec.DecodeYUV420(views.aux.nal)
 		if err != nil {
 			fail("AVC444 H.264 decode error", err)
 			return

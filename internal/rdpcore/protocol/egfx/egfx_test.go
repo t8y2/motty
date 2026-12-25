@@ -716,11 +716,11 @@ func TestSendCapsAdvertiseBuiltInH264AdvertisesAVC444(t *testing.T) {
 		ver   uint32
 		flags uint32
 	}{
-		{CapVersion107, 0},
-		{CapVersion106, 0},
-		{CapVersion105, 0},
-		{CapVersion104, 0},
-		{CapVersion103, 0},
+		{CapVersion107, FlagAVCThinclient},
+		{CapVersion106, FlagAVCThinclient},
+		{CapVersion105, FlagAVCThinclient},
+		{CapVersion104, FlagAVCThinclient},
+		{CapVersion103, FlagAVCThinclient},
 		{CapVersion102, 0},
 		{CapVersion10, 0},
 		{CapVersion81, FlagAVC420Enabled | FlagSmallCache},

@@ -303,6 +303,7 @@ type Handler struct {
 	// still decodes a PDU.
 	h264Factory         H264DecoderFactory
 	h264Decoders        map[uint16]H264Decoder
+	h264AuxDecoders     map[uint16]H264Decoder
 	h264Failed          map[uint16]struct{}
 	h264TextureFactory  H264TextureDecoderFactory
 	h264TextureDecoders map[uint16]H264TextureDecoder
@@ -403,6 +404,9 @@ func (h *Handler) Close() {
 		for _, dec := range h.h264Decoders {
 			dec.Close()
 		}
+		for _, dec := range h.h264AuxDecoders {
+			dec.Close()
+		}
 		for id, dec := range h.h264TextureDecoders {
 			dec.Close()
 			if h.h264TextureActive[id] {
@@ -410,6 +414,7 @@ func (h *Handler) Close() {
 			}
 		}
 		clear(h.h264Decoders)
+		clear(h.h264AuxDecoders)
 		clear(h.h264Failed)
 		clear(h.h264TextureDecoders)
 		clear(h.h264TextureFailed)
@@ -972,12 +977,16 @@ func (h *Handler) blitAVCRect(surfID uint16, surf *Surface, pix []byte, stride, 
 	h.notifyBitmap(surfID, x1, y1, x2-x1, y2-y1)
 }
 
-// dropH264Decoder closes and forgets a surface's decoder. The caller holds
+// dropH264Decoder closes and forgets a surface's decoders. The caller holds
 // h264Mu.
 func (h *Handler) dropH264Decoder(surfID uint16) {
 	if dec := h.h264Decoders[surfID]; dec != nil {
 		dec.Close()
 		delete(h.h264Decoders, surfID)
+	}
+	if dec := h.h264AuxDecoders[surfID]; dec != nil {
+		dec.Close()
+		delete(h.h264AuxDecoders, surfID)
 	}
 }
 
@@ -1015,6 +1024,37 @@ func (h *Handler) h264Decoder(surfID uint16) H264Decoder {
 		h.h264Decoders = make(map[uint16]H264Decoder)
 	}
 	h.h264Decoders[surfID] = dec
+	return dec
+}
+
+// h264AuxDecoder returns the surface's AVC444 auxiliary view decoder,
+// creating it on first use. Main (luma) and auxiliary (chroma) views are
+// independent H.264 streams with their own reference frames and parameter sets.
+// The caller holds h264Mu.
+func (h *Handler) h264AuxDecoder(surfID uint16) H264Decoder {
+	if dec := h.h264AuxDecoders[surfID]; dec != nil {
+		return dec
+	}
+	if _, failed := h.h264Failed[surfID]; failed {
+		return nil
+	}
+	if h.h264Factory == nil {
+		return nil
+	}
+	dec, err := h.h264Factory()
+	if err != nil {
+		if h.h264Failed == nil {
+			h.h264Failed = make(map[uint16]struct{})
+		}
+		h.h264Failed[surfID] = struct{}{}
+		h.log.LogAttrs(context.Background(), slog.LevelError, "cannot create an auxiliary H.264 decoder for the surface",
+			slog.Int("surfaceId", int(surfID)), slog.Any("err", err))
+		return nil
+	}
+	if h.h264AuxDecoders == nil {
+		h.h264AuxDecoders = make(map[uint16]H264Decoder)
+	}
+	h.h264AuxDecoders[surfID] = dec
 	return dec
 }
 
@@ -1121,17 +1161,24 @@ func (h *Handler) SendCapsAdvertise() error {
 		}
 	} else {
 		v10flags := uint32(CapsFlagAVCDisabled)
+		v103flags := uint32(CapsFlagAVCDisabled)
 		v81flags := uint32(0)
 		if h.avcEnabled {
 			v10flags = 0 // omit AVC_DISABLED → server may send H.264 (AVC420/AVC444)
+			v103flags = 0
+			if yuv420 {
+				// Signal preference for AVC444 on v10.3+ (MS-RDPEGFX 2.2.3.6-2.2.3.10),
+				// matching mstsc's capability negotiation.
+				v103flags = FlagAVCThinclient
+			}
 			v81flags = FlagAVC420Enabled | FlagSmallCache
 		}
 		caps = []capEntry{
-			{CapVersion107, v10flags},
-			{CapVersion106, v10flags},
-			{CapVersion105, v10flags},
-			{CapVersion104, v10flags},
-			{CapVersion103, v10flags},
+			{CapVersion107, v103flags},
+			{CapVersion106, v103flags},
+			{CapVersion105, v103flags},
+			{CapVersion104, v103flags},
+			{CapVersion103, v103flags},
 			{CapVersion102, v10flags},
 			{CapVersion10, v10flags},
 			{CapVersion81, v81flags},
@@ -1365,6 +1412,10 @@ func (h *Handler) closeSurfaceDecodersLocked(surfID uint16) bool {
 	if dec := h.h264Decoders[surfID]; dec != nil {
 		dec.Close()
 		delete(h.h264Decoders, surfID)
+	}
+	if dec := h.h264AuxDecoders[surfID]; dec != nil {
+		dec.Close()
+		delete(h.h264AuxDecoders, surfID)
 	}
 	if dec := h.h264TextureDecoders[surfID]; dec != nil {
 		dec.Close()

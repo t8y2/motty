@@ -410,8 +410,8 @@ func TestAVC444LumaThenChromaOnlyUpdatesCombine(t *testing.T) {
 	// px2 keeps the main view's block chroma (100,150): the reverse filter
 	// change is below the threshold.
 	checkSurfaceRectForTest(t, h.surfaces[1], avcRect{0, 0, 4, 2}, want)
-	if created != 1 {
-		t.Fatalf("decoder factory calls = %d, want 1 (both updates share the surface decoder)", created)
+	if created != 2 {
+		t.Fatalf("decoder factory calls = %d, want 2 (main and auxiliary views use separate decoders)", created)
 	}
 	if len(decoder.yuvInputs) != 2 || !bytes.Equal(decoder.yuvInputs[0], mainNAL) || !bytes.Equal(decoder.yuvInputs[1], auxNAL) {
 		t.Fatalf("decoder inputs = %x, want main then aux", decoder.yuvInputs)
