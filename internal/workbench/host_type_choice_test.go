@@ -32,8 +32,8 @@ func TestNewHostDialogOpensSplitSidebarDirectlyOnSSH(t *testing.T) {
 	if _, ok := hitByID(canvas, hitHostTypeSearch); !ok {
 		t.Fatal("the sidebar search field was not painted")
 	}
-	if !contains(texts, state.messages.HostTypes.GroupPopular) {
-		t.Fatal("the sidebar Popular group heading was not painted")
+	if !contains(texts, state.messages.HostTypes.GroupDefault) {
+		t.Fatal("the sidebar Default group heading was not painted")
 	}
 	for _, kind := range state.editor.connectionChoices() {
 		label := state.hostConnectionChoiceLabel(kind)
@@ -75,8 +75,8 @@ func TestHostTypeSidebarFocusAndKeyboardNavigation(t *testing.T) {
 		t.Fatalf("initial focus opening New Host = %v, want label field %v", got, hitDialogLabel)
 	}
 
-	// Arrow navigation from SSH moves to RDP (next in the Popular group), and Up
-	// at the first item does not wrap past the top.
+	// Arrow navigation from SSH (Default group) moves to RDP (first item of
+	// Remote desktop), and Up at the first item does not wrap past the top.
 	first := hitHostTypeChoice.At(int(connectionSSH))
 	result := state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Modifiers: 0, Target: first})
 	if !result.Handled || result.Focus != hitHostTypeChoice.At(int(connectionRDP)) {
@@ -98,6 +98,126 @@ func TestHostTypeSidebarFocusAndKeyboardNavigation(t *testing.T) {
 	}
 }
 
+// Typing in the sidebar filter and pressing Enter through the real event driver
+// selects the first matching protocol, clears the query, and moves focus to the
+// Name field without panicking outside paint.
+func TestHostTypeSidebarSearchEnterSubmitViaDriver(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitAddHost)
+	driver := modalEventDriver(t, state)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unique match: "proxmox" -> SPICE.
+	clickPaintedHit(t, driver, hitHostTypeSearch)
+	if err := driver.Type("proxmox"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if state.editor.protocol != protocolSPICE {
+		t.Fatalf("after Enter on 'proxmox': protocol = %v, want SPICE", state.editor.protocol)
+	}
+	if got := state.editor.typeSearch.Text(); got != "" {
+		t.Fatalf("search query after submit = %q, want empty", got)
+	}
+	if got := driver.Snapshot().Focused; got != hitDialogLabel {
+		t.Fatalf("focus after search submit = %v, want label field %v", got, hitDialogLabel)
+	}
+
+	// No-match query + Enter must stay safe and keep current protocol.
+	clickPaintedHit(t, driver, hitHostTypeSearch)
+	if err := driver.Type("zzzz-no-match"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if state.editor.protocol != protocolSPICE {
+		t.Fatalf("no-match Enter changed protocol to %v", state.editor.protocol)
+	}
+}
+
+// Keyboard users can reach the sidebar search and every protocol choice from
+// the form's initial focus via Tab and Shift+Tab, and complete one full cycle.
+func TestHostTypeSidebarReachableInTabRing(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitAddHost)
+	driver := modalEventDriver(t, state)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if got := driver.Snapshot().Focused; got != hitDialogLabel {
+		t.Fatalf("initial focus = %v, want label", got)
+	}
+
+	// Shift+Tab from the first form control steps directly into the sidebar.
+	if err := driver.Key(gfx.KeyTab, gfx.ModifierShift); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if got := driver.Snapshot().Focused; got.Scope() != hitHostTypeChoice {
+		t.Fatalf("Shift+Tab from label focused %v, want a sidebar protocol choice", got)
+	}
+
+	// Stepping back to label, then cycling forward with Tab reaches search, SSH,
+	// RDP, and eventually wraps cleanly back to label.
+	if err := driver.Key(gfx.KeyTab, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if got := driver.Snapshot().Focused; got != hitDialogLabel {
+		t.Fatalf("Tab back from last sidebar item = %v, want label", got)
+	}
+	sawSearch, sawSSH, sawRDP, wrapped := false, false, false, false
+	for step := 0; step < 120; step++ {
+		if err := driver.Key(gfx.KeyTab, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
+		focused := driver.Snapshot().Focused
+		switch focused {
+		case hitHostTypeSearch:
+			sawSearch = true
+		case hitHostTypeChoice.At(int(connectionSSH)):
+			sawSSH = true
+		case hitHostTypeChoice.At(int(connectionRDP)):
+			sawRDP = true
+		case hitDialogLabel:
+			wrapped = true
+		}
+		if wrapped {
+			break
+		}
+	}
+	if !sawSearch || !sawSSH || !sawRDP || !wrapped {
+		t.Fatalf("Tab cycle incomplete: search=%v ssh=%v rdp=%v wrapped=%v", sawSearch, sawSSH, sawRDP, wrapped)
+	}
+}
+
 // Typing in the sidebar filter narrows the visible connection types across
 // names, descriptions and aliases.
 func TestHostTypeSidebarSearchFiltersChoices(t *testing.T) {
@@ -114,11 +234,16 @@ func TestHostTypeSidebarSearchFiltersChoices(t *testing.T) {
 }
 
 // Switching connection types in the sidebar keeps shared fields like the host's
-// label while updating protocol-specific defaults.
-func TestHostTypeSidebarPreservesSharedFields(t *testing.T) {
+// label, resets protocol defaults, clears any search filter, and cancels any
+// running connection test.
+func TestHostTypeSidebarPreservesSharedFieldsAndCancelsRunningTest(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openHostDialog()
 	state.editor.label.Insert("Dev box")
+	state.editor.typeSearch.SetText("rdp")
+	fake := &fakeConn{}
+	state.hostTest.outcome = hostTestRunning
+	state.hostTest.conn = fake
 
 	state.Click(hitHostTypeChoice.At(int(connectionRDP)))
 	if state.editor.choosingType || state.editor.protocol != protocolRDP {
@@ -130,13 +255,22 @@ func TestHostTypeSidebarPreservesSharedFields(t *testing.T) {
 	if state.editor.port.String() != "3389" {
 		t.Fatalf("RDP port after changing type = %q, want 3389", state.editor.port.String())
 	}
+	if state.editor.typeSearch.Text() != "" {
+		t.Fatalf("typeSearch was not cleared on pick: %q", state.editor.typeSearch.Text())
+	}
+	if fake.canceled != 1 || state.hostTest.outcome != hostTestIdle || state.hostTest.conn != nil {
+		t.Fatalf("running test was not cancelled on protocol switch: canceled=%d outcome=%v conn=%v", fake.canceled, state.hostTest.outcome, state.hostTest.conn)
+	}
 }
 
 // On narrow windows where the split sidebar cannot fit, the form shows the
-// compact connection-type entry button that opens the grouped chooser overlay.
-func TestNarrowWindowFallsBackToGroupedTypeChooser(t *testing.T) {
+// compact connection-type entry button that opens the grouped chooser overlay,
+// including the filter field and empty-state recovery when a query carried over
+// from a wider viewport.
+func TestNarrowWindowFallsBackToGroupedTypeChooserWithSearchAndGridKeys(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openHostDialog()
+	state.editor.typeSearch.SetText("zzzz-no-match")
 	narrow := gfx.Size{Width: 700, Height: 700}
 	canvas, _ := paintAt(state, narrow)
 	if _, ok := hitByID(canvas, hitDialogConnectionType); !ok {
@@ -150,16 +284,61 @@ func TestNarrowWindowFallsBackToGroupedTypeChooser(t *testing.T) {
 	if !state.editor.choosingType {
 		t.Fatal("clicking connection-type entry on a narrow window did not open the chooser")
 	}
+	canvas, texts := paintAt(state, narrow)
+	if _, ok := hitByID(canvas, hitHostTypeSearch); !ok {
+		t.Fatal("narrow chooser did not paint the search field to recover from an active filter")
+	}
+	if !contains(texts, state.messages.HostTypes.NoMatch) {
+		t.Fatal("narrow chooser did not show empty-state text for a non-matching filter")
+	}
+
+	// Clearing the filter restores all grouped cards and two-column grid keys.
+	state.editor.typeSearch.SetText("")
 	canvas, _ = paintAt(state, narrow)
 	if _, ok := hitByID(canvas, hitHostTypeChoice.At(int(connectionRDP))); !ok {
-		t.Fatal("narrow chooser did not paint RDP card")
+		t.Fatal("narrow chooser did not paint RDP card after clearing filter")
 	}
 	if _, ok := hitByID(canvas, hitDialogLabel); ok {
 		t.Fatal("narrow chooser kept the form painted underneath")
 	}
 
+	// Two-column grid navigation:
+	// Row 0 (Default): [SSH]
+	// Row 1 (Desktop): [RDP, VNC]
+	// Row 2 (Desktop): [SPICE]
+	res := state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitHostTypeChoice.At(int(connectionSSH))})
+	if !res.Handled || res.Focus != hitHostTypeChoice.At(int(connectionRDP)) {
+		t.Fatalf("narrow Down from SSH = %v, want RDP", res.Focus)
+	}
+	res = state.Key(gfx.KeyEvent{Key: gfx.KeyRight, Target: hitHostTypeChoice.At(int(connectionRDP))})
+	if !res.Handled || res.Focus != hitHostTypeChoice.At(int(connectionVNC)) {
+		t.Fatalf("narrow Right from RDP = %v, want VNC", res.Focus)
+	}
+	res = state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitHostTypeChoice.At(int(connectionRDP))})
+	if !res.Handled || res.Focus != hitHostTypeChoice.At(int(connectionSPICE)) {
+		t.Fatalf("narrow Down from RDP = %v, want SPICE (next visual row)", res.Focus)
+	}
+	res = state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: hitHostTypeChoice.At(int(connectionVNC))})
+	if !res.Handled || res.Focus != hitHostTypeChoice.At(int(connectionSPICE)) {
+		t.Fatalf("narrow Down from VNC = %v, want SPICE (clamped single-card row)", res.Focus)
+	}
+
 	state.Click(hitHostTypeChoice.At(int(connectionRDP)))
 	if state.editor.choosingType || state.editor.protocol != protocolRDP {
 		t.Fatalf("narrow chooser left choosingType=%v protocol=%v", state.editor.choosingType, state.editor.protocol)
+	}
+}
+
+func BenchmarkHostDialogSplitPaint(b *testing.B) {
+	state := newTestState(b, testOptions(b))
+	state.openHostDialog()
+	size := gfx.Size{Width: 1000, Height: 700}
+	var canvas gfx.Canvas
+	// Warm up one frame so caches and page state are populated.
+	state.Paint(&canvas, size)
+	b.ReportAllocs()
+	for b.Loop() {
+		canvas.Reset()
+		state.Paint(&canvas, size)
 	}
 }

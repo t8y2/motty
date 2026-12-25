@@ -22,17 +22,22 @@ type hostFormScroll struct {
 	scroller ui.Box
 	viewport gfx.Rect
 	// sidebarScroll, sidebarBox and sidebarViewport track the split dialog's
-	// left connection-type navigation scroll area.
-	sidebarScroll   *ui.ScrollState
-	sidebarBox      ui.Box
-	sidebarViewport gfx.Rect
+	// left connection-type navigation scroll area and its keyboard stops.
+	sidebarScroll    *ui.ScrollState
+	sidebarBox       ui.Box
+	sidebarViewport  gfx.Rect
+	sidebarSearchBox ui.Box
+	sidebarItemBoxes [len(hostTypeCatalog)]ui.Box
+	sidebarItemKinds [len(hostTypeCatalog)]hostConnectionType
+	sidebarItemCount int
+	typeCache        hostTypeFilterCache
 	// layoutBody is the body rect the dialog's declaration computed last frame.
 	layoutBody        gfx.Rect
 	maxOffset         float32
 	dragging, clipped bool
 	lastFocus         gfx.ID
 	lastError         string
-	stops             [96]hostFormStop
+	stops             [128]hostFormStop
 	count             int
 	// body is the slots the page laid out for the controls painted by hand.
 	body hostFormBody
@@ -207,6 +212,14 @@ type hostEndpointSlots struct {
 	address, picker, second, password, third, authentication, identity, passphrase, etPort ui.Box
 }
 
+type hostFormStopArea uint8
+
+const (
+	hostStopSidebar hostFormStopArea = iota
+	hostStopBody
+	hostStopFooter
+)
+
 type hostFormStop struct {
 	id gfx.ID
 	// focus is the identity the stop's control paints, when it paints one of
@@ -214,10 +227,22 @@ type hostFormStop struct {
 	// the handler and moves the keyboard to this one.
 	focus  gfx.ID
 	bounds gfx.Rect
-	body   bool
+	area   hostFormStopArea
 }
 
 func (f *hostFormScroll) addStop(id gfx.ID, bounds gfx.Rect, body bool) {
+	area := hostStopFooter
+	if body {
+		area = hostStopBody
+	}
+	f.addStopInArea(id, bounds, area)
+}
+
+func (f *hostFormScroll) addSidebarStop(id gfx.ID, bounds gfx.Rect) {
+	f.addStopInArea(id, bounds, hostStopSidebar)
+}
+
+func (f *hostFormScroll) addStopInArea(id gfx.ID, bounds gfx.Rect, area hostFormStopArea) {
 	if id.IsZero() || f.count == len(f.stops) {
 		return
 	}
@@ -227,17 +252,23 @@ func (f *hostFormScroll) addStop(id gfx.ID, bounds gfx.Rect, body bool) {
 		}
 	}
 	at := f.count
-	if body {
-		for at > 0 {
-			p := f.stops[at-1]
-			if p.body && (p.bounds.Y < bounds.Y || p.bounds.Y == bounds.Y && p.bounds.X <= bounds.X) {
+	for at > 0 {
+		p := f.stops[at-1]
+		if p.area < area {
+			break
+		}
+		if p.area == area {
+			if area != hostStopBody {
 				break
 			}
-			f.stops[at] = p
-			at--
+			if p.bounds.Y < bounds.Y || p.bounds.Y == bounds.Y && p.bounds.X <= bounds.X {
+				break
+			}
 		}
+		f.stops[at] = p
+		at--
 	}
-	f.stops[at] = hostFormStop{id: id, focus: id, bounds: bounds, body: body}
+	f.stops[at] = hostFormStop{id: id, focus: id, bounds: bounds, area: area}
 	f.count++
 }
 
@@ -407,8 +438,11 @@ func (state *State) hostFormKey(event gfx.KeyEvent) gfx.EventResult {
 			at = (at + 1) % f.count
 		}
 		next := f.stops[at]
-		if next.body {
+		switch next.area {
+		case hostStopBody:
 			f.reveal(next.bounds)
+		case hostStopSidebar:
+			f.revealSidebar(next.bounds)
 		}
 		focus := next.focus
 		if focus.IsZero() {
@@ -515,6 +549,23 @@ func (f *hostFormScroll) reveal(bounds gfx.Rect) {
 		offset += bottom - view.Y - view.Height
 	}
 	f.scrollTo(offset)
+}
+
+func (f *hostFormScroll) revealSidebar(bounds gfx.Rect) {
+	if f.sidebarScroll == nil || bounds.Height <= 0 {
+		return
+	}
+	view := f.sidebarViewport
+	if view.Height <= 0 {
+		return
+	}
+	offset := f.sidebarScroll.Offset
+	if bounds.Y < view.Y {
+		offset += bounds.Y - view.Y
+	} else if bottom := bounds.Y + bounds.Height; bottom > view.Y+view.Height {
+		offset += bottom - (view.Y + view.Height)
+	}
+	f.sidebarScroll.ScrollTo(max(0, min(f.sidebarScroll.Max(), offset)))
 }
 
 // Host selectors paint while the body clip is open. Their popups belong to the

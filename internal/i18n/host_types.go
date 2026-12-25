@@ -5,7 +5,7 @@ package i18n
 type HostTypeMessages struct {
 	SearchPlaceholder string
 	NoMatch           string
-	GroupPopular      string
+	GroupDefault      string
 	GroupDesktop      string
 	GroupTerminal     string
 	GroupFilesWeb     string

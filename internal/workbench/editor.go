@@ -194,6 +194,7 @@ type hostEditor struct {
 	// narrow windows where the split sidebar cannot sit beside the form.
 	choosingType bool
 	typeSearch   ui.Field
+	pendingFocus gfx.ID
 	flow         serial.Flow
 	// backspace is the byte the Backspace key of a host that asks for it sends.
 	backspace backspaceKey
@@ -561,6 +562,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.agentAccessChanged = false
 	editor.choosingType = false
 	editor.typeSearch.SetText("")
+	editor.pendingFocus = gfx.ID{}
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
 	editor.notes.Insert(host.Notes)
@@ -898,6 +900,7 @@ func (editor *hostEditor) reset() {
 	editor.cancelADBScan()
 	editor.choosingType = false
 	editor.typeSearch.SetText("")
+	editor.pendingFocus = gfx.ID{}
 	editor.loadWSL(Host{})
 	editor.loadLocalHost(Host{})
 	editor.sshDefaults, editor.sshOverrides = nil, sshOverrides{}

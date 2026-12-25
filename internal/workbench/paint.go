@@ -4126,6 +4126,12 @@ const hostDialogWidth = 680
 // beside the live form, or a compact form with a grouped chooser on narrow
 // windows.
 func (state *State) declareHostDialog() {
+	if !state.editor.pendingFocus.IsZero() {
+		if canvas := ui.Canvas(); canvas != nil {
+			canvas.RequestFocus(state.editor.pendingFocus)
+		}
+		state.editor.pendingFocus = gfx.ID{}
+	}
 	viewport := dialogViewport()
 	split := state.hostDialogUsesSidebar(viewport)
 	if split {
@@ -4176,6 +4182,8 @@ func (state *State) declareHostDialog() {
 		form.sidebarScroll = nil
 		form.sidebarBox = ui.Box{}
 		form.sidebarViewport = gfx.Rect{}
+		form.sidebarSearchBox = ui.Box{}
+		form.sidebarItemCount = 0
 		state.declareHostFormBody(title, false)
 	})
 	dialog.Footer(func() { state.declareHostDialogFooter(m.Cancel, submit) })
@@ -4492,6 +4500,12 @@ const hostFormBarWidth = float32(10)
 // hostFormBodyRect is where the dialog lays the form's body, as the dialog
 // declaration lays it out.
 func (state *State) hostFormBodyRect() gfx.Rect {
+	if !state.editor.pendingFocus.IsZero() {
+		if canvas := ui.Canvas(); canvas != nil {
+			canvas.RequestFocus(state.editor.pendingFocus)
+		}
+		state.editor.pendingFocus = gfx.ID{}
+	}
 	viewport := dialogViewport()
 	split := state.hostDialogUsesSidebar(viewport)
 	width := state.hostDialogWidthFor(viewport)
@@ -4529,6 +4543,22 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	}
 	if form.sidebarBox.Valid() {
 		form.sidebarViewport = form.sidebarBox.Rect()
+		if form.sidebarSearchBox.Valid() {
+			form.addSidebarStop(hitHostTypeSearch, form.sidebarSearchBox.Rect())
+		}
+		focused := canvas.Focused()
+		for i := 0; i < form.sidebarItemCount; i++ {
+			if !form.sidebarItemBoxes[i].Valid() {
+				continue
+			}
+			id := hitHostTypeChoice.At(int(form.sidebarItemKinds[i]))
+			rect := form.sidebarItemBoxes[i].Rect()
+			form.addSidebarStop(id, rect)
+			if focused == id && form.lastFocus != id {
+				form.lastFocus = id
+				form.revealSidebar(rect)
+			}
+		}
 	} else {
 		form.sidebarViewport = gfx.Rect{}
 	}

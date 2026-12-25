@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"runtime"
-	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -23,7 +22,8 @@ var (
 	// hitHostTypeChoice is one connection type in the sidebar or chooser, keyed
 	// by hostConnectionType.
 	hitHostTypeChoice = tree.Sub(hostTypeChoiceHits, tree.Name("host-type-choice"))
-	// hitHostTypeSearch is the filter input at the top of the connection-type sidebar.
+	// hitHostTypeSearch is the filter input at the top of the connection-type
+	// sidebar and the narrow-window chooser.
 	hitHostTypeSearch = tree.ID(hostTypeChoiceHits, "type-search")
 	// hitHostTypeSidebarScroll is the scrollbar of the connection-type sidebar.
 	hitHostTypeSidebarScroll = tree.ID(hostTypeChoiceHits, "type-sidebar-scroll")
@@ -43,7 +43,7 @@ const (
 	// hostTypeSidebarGap separates the sidebar from the live host form.
 	hostTypeSidebarGap = 14
 	// hostTypeSidebarMinHeight keeps the sidebar tall enough to display the
-	// popular and grouped connection types comfortably even on short forms.
+	// default and grouped connection types comfortably even on short forms.
 	hostTypeSidebarMinHeight = 460
 	// hostTypeBannerHeight is the compact active-protocol heading at the top of
 	// the right-hand form in split mode (32px row + 12px bottom gap = 44px,
@@ -59,7 +59,7 @@ const (
 type hostTypeGroup uint8
 
 const (
-	hostTypeGroupPopular hostTypeGroup = iota
+	hostTypeGroupDefault hostTypeGroup = iota
 	hostTypeGroupDesktop
 	hostTypeGroupTerminal
 	hostTypeGroupFilesWeb
@@ -87,8 +87,20 @@ type hostTypeSpec struct {
 	desc    func(i18n.HostTypeMessages) string
 }
 
+// hostTypeFilterCache keeps the visible protocol specs across steady-state
+// paints so the dialog allocates nothing while the query, language and WSL
+// visibility stay unchanged.
+type hostTypeFilterCache struct {
+	valid    bool
+	query    string
+	lang     i18n.Language
+	allowWSL bool
+	count    int
+	specs    [len(hostTypeCatalog)]hostTypeSpec
+}
+
 var hostTypeGroupOrder = [...]hostTypeGroup{
-	hostTypeGroupPopular,
+	hostTypeGroupDefault,
 	hostTypeGroupDesktop,
 	hostTypeGroupTerminal,
 	hostTypeGroupFilesWeb,
@@ -96,11 +108,12 @@ var hostTypeGroupOrder = [...]hostTypeGroup{
 }
 
 // hostTypeCatalog orders every connection type by everyday frequency and usage
-// scenario: SSH and RDP sit pinned under Popular at the top, followed by
-// grouped desktop, terminal, file/web and local/device protocols.
+// scenario: SSH sits pinned in the Default group at the top, followed by
+// Remote desktop (RDP, VNC, SPICE), Remote terminal, Files & web, and Local &
+// devices.
 var hostTypeCatalog = [...]hostTypeSpec{
 	{
-		kind: connectionSSH, group: hostTypeGroupPopular, tone: hostTypeToneSSH,
+		kind: connectionSSH, group: hostTypeGroupDefault, tone: hostTypeToneSSH,
 		icon: icons.Terminal, port: "22", aliases: "ssh sftp linux server unix",
 		desc: func(m i18n.HostTypeMessages) string { return m.DescSSH },
 	},
@@ -166,6 +179,20 @@ var hostTypeCatalog = [...]hostTypeSpec{
 	},
 }
 
+// hostTypeKindsAll and hostTypeKindsNoWSL keep connectionChoices allocation-free.
+var (
+	hostTypeKindsAll = [...]hostConnectionType{
+		connectionSSH, connectionRDP, connectionVNC, connectionSPICE,
+		connectionMosh, connectionET, connectionTelnet, connectionSerial,
+		connectionFTP, connectionWeb, connectionLocal, connectionWSL, connectionADB,
+	}
+	hostTypeKindsNoWSL = [...]hostConnectionType{
+		connectionSSH, connectionRDP, connectionVNC, connectionSPICE,
+		connectionMosh, connectionET, connectionTelnet, connectionSerial,
+		connectionFTP, connectionWeb, connectionLocal, connectionADB,
+	}
+)
+
 func hostTypeSpecFor(kind hostConnectionType) hostTypeSpec {
 	for _, spec := range hostTypeCatalog {
 		if spec.kind == kind {
@@ -177,8 +204,8 @@ func hostTypeSpecFor(kind hostConnectionType) hostTypeSpec {
 
 func hostTypeGroupLabel(m i18n.HostTypeMessages, group hostTypeGroup) string {
 	switch group {
-	case hostTypeGroupPopular:
-		return m.GroupPopular
+	case hostTypeGroupDefault:
+		return m.GroupDefault
 	case hostTypeGroupDesktop:
 		return m.GroupDesktop
 	case hostTypeGroupTerminal:
@@ -234,17 +261,17 @@ func (state *State) hostDialogWidthFor(viewport gfx.Rect) float32 {
 	return hostDialogWidth
 }
 
+func (editor *hostEditor) allowsWSLChoice() bool {
+	return runtime.GOOS == "windows" || editor.protocol == protocolWSL
+}
+
 // connectionChoices are the connection types the host dialog offers: WSL is only
 // offered where it can run, or when a WSL host is what the form already shows.
 func (editor *hostEditor) connectionChoices() []hostConnectionType {
-	choices := make([]hostConnectionType, 0, len(hostTypeCatalog))
-	for _, spec := range hostTypeCatalog {
-		if spec.kind == connectionWSL && runtime.GOOS != "windows" && editor.protocol != protocolWSL {
-			continue
-		}
-		choices = append(choices, spec.kind)
+	if editor.allowsWSLChoice() {
+		return hostTypeKindsAll[:]
 	}
-	return choices
+	return hostTypeKindsNoWSL[:]
 }
 
 func (state *State) hostTypeMatches(spec hostTypeSpec, query string) bool {
@@ -262,18 +289,30 @@ func (state *State) hostTypeMatches(spec hostTypeSpec, query string) bool {
 
 func (state *State) visibleHostTypeSpecs() []hostTypeSpec {
 	editor := &state.editor
-	query := strings.ToLower(strings.TrimSpace(editor.typeSearch.Text()))
-	visible := make([]hostTypeSpec, 0, len(hostTypeCatalog))
-	for _, spec := range hostTypeCatalog {
-		if spec.kind == connectionWSL && runtime.GOOS != "windows" && editor.protocol != protocolWSL {
-			continue
-		}
-		if !state.hostTypeMatches(spec, query) {
-			continue
-		}
-		visible = append(visible, spec)
+	cache := &editor.form.typeCache
+	raw := editor.typeSearch.Text()
+	allowWSL := editor.allowsWSLChoice()
+	if cache.valid && cache.query == raw && cache.lang == state.language && cache.allowWSL == allowWSL {
+		return cache.specs[:cache.count]
 	}
-	return visible
+	query := strings.ToLower(strings.TrimSpace(raw))
+	count := 0
+	for _, spec := range hostTypeCatalog {
+		if spec.kind == connectionWSL && !allowWSL {
+			continue
+		}
+		if query != "" && !state.hostTypeMatches(spec, query) {
+			continue
+		}
+		cache.specs[count] = spec
+		count++
+	}
+	cache.valid = true
+	cache.query = raw
+	cache.lang = state.language
+	cache.allowWSL = allowWSL
+	cache.count = count
+	return cache.specs[:count]
 }
 
 func (state *State) declareHostTypeIconTile(spec hostTypeSpec, tileSize, iconSize, tileRadius float32) {
@@ -282,6 +321,26 @@ func (state *State) declareHostTypeIconTile(spec hostTypeSpec, tileSize, iconSiz
 		Items(ui.Center).Justify(ui.Center).Shrink(0).Children(func() {
 		ui.Icon(spec.icon).Size(iconSize, iconSize).Color(fg)
 	})
+}
+
+func (state *State) declareHostTypeSearchField(visible []hostTypeSpec) ui.Box {
+	editor, m := &state.editor, state.messages
+	field := ui.TextField(&editor.typeSearch, m.FieldConnectionType, m.HostTypes.SearchPlaceholder, ui.WithID(hitHostTypeSearch)).
+		Icon(lucideIcons[iconSearch]).Height(30).FillWidth().Shrink(0)
+	if editor.typeSearch.Text() != "" {
+		field = field.Action(lucideIcons[iconClose], m.SearchClear)
+		if field.ActionClicked() {
+			editor.typeSearch.SetText("")
+		}
+	}
+	if field.Submitted() && len(visible) > 0 {
+		first := visible[0].kind
+		ui.After(func() {
+			state.chooseHostConnection(first)
+			editor.pendingFocus = hitDialogLabel
+		})
+	}
+	return field
 }
 
 // declareHostTypeSidebar declares the left-hand grouped connection-type
@@ -295,29 +354,13 @@ func (state *State) declareHostTypeSidebar() {
 		sidebarBg = pal.shell
 	}
 	visible := state.visibleHostTypeSpecs()
+	form.sidebarItemCount = 0
 
 	panel := ui.Column().Width(hostTypeSidebarWidth).FillHeight().Shrink(0).
 		Background(sidebarBg).Border(1, withAlpha(pal.line, 0.9)).Radius(radius.popup).
 		PadSides(10, 8, 8, 8).Gap(8)
 	panel.Children(func() {
-		field := ui.TextField(&editor.typeSearch, m.FieldConnectionType, m.HostTypes.SearchPlaceholder, ui.WithID(hitHostTypeSearch)).
-			Icon(lucideIcons[iconSearch]).Height(30).FillWidth().Shrink(0)
-		if editor.typeSearch.Text() != "" {
-			field = field.Action(lucideIcons[iconClose], m.SearchClear)
-			if field.ActionClicked() {
-				editor.typeSearch.SetText("")
-			}
-		}
-		if field.Submitted() && len(visible) > 0 {
-			first := visible[0].kind
-			ui.After(func() {
-				state.chooseHostConnection(first)
-				editor.typeSearch.SetText("")
-				if canvas := ui.Canvas(); canvas != nil {
-					canvas.RequestFocus(hitDialogLabel)
-				}
-			})
-		}
+		form.sidebarSearchBox = state.declareHostTypeSearchField(visible)
 
 		scroller := ui.Scroll().FillWidth().Grow(1).Basis(0).
 			Scrollbars().ScrollbarSize(6).
@@ -334,23 +377,31 @@ func (state *State) declareHostTypeSidebar() {
 				}
 				groupPainted := 0
 				for _, group := range hostTypeGroupOrder {
-					var items []hostTypeSpec
+					var groupItems [len(hostTypeCatalog)]hostTypeSpec
+					groupCount := 0
 					for _, spec := range visible {
 						if spec.group == group {
-							items = append(items, spec)
+							groupItems[groupCount] = spec
+							groupCount++
 						}
 					}
-					if len(items) == 0 {
+					if groupCount == 0 {
 						continue
 					}
 					if groupPainted > 0 {
 						ui.Divider().Background(withAlpha(pal.line, 0.7)).MarginSides(5, 6, 4, 6)
 					}
 					ui.Text(hostTypeGroupLabel(m.HostTypes, group)).
-						FontSize(max(metrics.FontSizeS-1, 10.5)).Weight(gfx.WeightSemibold).Color(pal.faint).
+						FontSize(max(metrics.FontSizeS-1, 10.5)).Weight(gfx.WeightSemibold).Color(pal.muted).
 						LineHeight(16).MarginSides(2, 6, 3, 8)
-					for _, spec := range items {
-						state.declareHostTypeSidebarItem(spec, spec.kind == current)
+					for index := 0; index < groupCount; index++ {
+						spec := groupItems[index]
+						box := state.declareHostTypeSidebarItem(spec, spec.kind == current)
+						if form.sidebarItemCount < len(form.sidebarItemBoxes) {
+							form.sidebarItemBoxes[form.sidebarItemCount] = box
+							form.sidebarItemKinds[form.sidebarItemCount] = spec.kind
+							form.sidebarItemCount++
+						}
 					}
 					groupPainted++
 				}
@@ -359,7 +410,7 @@ func (state *State) declareHostTypeSidebar() {
 	})
 }
 
-func (state *State) declareHostTypeSidebarItem(spec hostTypeSpec, active bool) {
+func (state *State) declareHostTypeSidebarItem(spec hostTypeSpec, active bool) ui.Box {
 	pal := state.pal
 	canvas := ui.Canvas()
 	id := hitHostTypeChoice.At(int(spec.kind))
@@ -408,10 +459,11 @@ func (state *State) declareHostTypeSidebarItem(spec hostTypeSpec, active bool) {
 				portBg = pal.surfaceSoft
 			}
 			ui.Row().Height(18).PadX(5).Items(ui.Center).Radius(4).Background(portBg).Shrink(0).Children(func() {
-				ui.Text(spec.port).Mono().FontSize(max(metrics.FontSizeS-1.5, 10)).Color(pal.faint).LineHeight(14)
+				ui.Text(spec.port).Mono().FontSize(max(metrics.FontSizeS-1.5, 10)).Color(pal.muted).LineHeight(14)
 			})
 		}
 	})
+	return row
 }
 
 // declareHostProtocolBanner declares the minimal active-protocol heading at the
@@ -436,59 +488,66 @@ func (state *State) declareHostTypeDialog() {
 	editor, pal, m := &state.editor, state.pal, state.messages
 	current := editor.connectionType()
 	visible := state.visibleHostTypeSpecs()
-	initial := hitHostTypeChoice.At(int(current))
+	initial := hitHostTypeSearch
 	if len(visible) > 0 {
-		found := false
+		initial = hitHostTypeChoice.At(int(visible[0].kind))
 		for _, spec := range visible {
 			if spec.kind == current {
-				found = true
+				initial = hitHostTypeChoice.At(int(current))
 				break
 			}
 		}
-		if !found {
-			initial = hitHostTypeChoice.At(int(visible[0].kind))
-		}
 	}
 	viewport := dialogViewport()
-	bodyHeight := min(float32(480), max(viewport.Height-220, 260))
+	bodyHeight := min(float32(500), max(viewport.Height-220, 260))
 	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, hostTypeDialogWidth, "", bodyHeight)
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: state.hostDialogTitle(), Width: hostTypeDialogWidth, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitDialogClose, InitialFocusID: initial,
 	})
 	dialog.Body(func() {
-		ui.Scroll().Fill().Scrollbars().ScrollbarSize(6).
-			ScrollbarIDs(hitHostTypeChooserScroll, gfx.ID{}).
-			ScrollbarLabels(m.FieldConnectionType, "").Children(func() {
-			ui.Column().FillWidth().PadSides(2, 8, 4, 2).Gap(10).Children(func() {
-				for _, group := range hostTypeGroupOrder {
-					var items []hostTypeSpec
-					for _, spec := range visible {
-						if spec.group == group {
-							items = append(items, spec)
-						}
+		ui.Column().Fill().Gap(10).Children(func() {
+			state.declareHostTypeSearchField(visible)
+			ui.Scroll().FillWidth().Grow(1).Basis(0).Scrollbars().ScrollbarSize(6).
+				ScrollbarIDs(hitHostTypeChooserScroll, gfx.ID{}).
+				ScrollbarLabels(m.FieldConnectionType, "").Children(func() {
+				ui.Column().FillWidth().PadSides(2, 8, 4, 2).Gap(10).Children(func() {
+					if len(visible) == 0 {
+						ui.Text(m.HostTypes.NoMatch).FontSize(metrics.FontSizeS).Color(pal.muted).
+							LineHeight(18).MarginSides(12, 8, 8, 8)
+						return
 					}
-					if len(items) == 0 {
-						continue
-					}
-					ui.Column().FillWidth().Gap(6).Children(func() {
-						ui.Text(hostTypeGroupLabel(m.HostTypes, group)).
-							FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.muted).LineHeight(16)
-						for index := 0; index < len(items); index += 2 {
-							first := items[index]
-							hasSecond := index+1 < len(items)
-							ui.Row().FillWidth().Gap(8).Children(func() {
-								state.declareHostTypeChooserCard(first, first.kind == current)
-								if hasSecond {
-									second := items[index+1]
-									state.declareHostTypeChooserCard(second, second.kind == current)
-								} else {
-									ui.Slot().Grow(1).Basis(0)
-								}
-							})
+					for _, group := range hostTypeGroupOrder {
+						var groupItems [len(hostTypeCatalog)]hostTypeSpec
+						groupCount := 0
+						for _, spec := range visible {
+							if spec.group == group {
+								groupItems[groupCount] = spec
+								groupCount++
+							}
 						}
-					})
-				}
+						if groupCount == 0 {
+							continue
+						}
+						ui.Column().FillWidth().Gap(6).Children(func() {
+							ui.Text(hostTypeGroupLabel(m.HostTypes, group)).
+								FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.muted).LineHeight(16)
+							for index := 0; index < groupCount; index += 2 {
+								first := groupItems[index]
+								hasSecond := index+1 < groupCount
+								ui.Row().FillWidth().Gap(8).Children(func() {
+									state.declareHostTypeChooserCard(first, first.kind == current)
+									if hasSecond {
+										second := groupItems[index+1]
+										state.declareHostTypeChooserCard(second, second.kind == current)
+									} else {
+										ui.Slot().Grow(1).Basis(0)
+									}
+								})
+							}
+						})
+					}
+				})
 			})
 		})
 	})
@@ -529,7 +588,7 @@ func (state *State) declareHostTypeChooserCard(spec hostTypeSpec, active bool) {
 			ui.Row().Gap(6).Items(ui.Center).Children(func() {
 				ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(19).Ellipsis()
 				if spec.port != "" {
-					ui.Text(spec.port).Mono().FontSize(max(metrics.FontSizeS-1.5, 10)).Color(pal.faint).LineHeight(14)
+					ui.Text(spec.port).Mono().FontSize(max(metrics.FontSizeS-1.5, 10)).Color(pal.muted).LineHeight(14)
 				}
 			})
 			ui.Text(desc).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(17).Ellipsis()
@@ -565,11 +624,15 @@ func (state *State) openHostTypeChooser() {
 }
 
 // chooseHostConnection switches the form to kind in place. Shared fields like
-// name, group, tags, color and notes survive; protocol-specific fields reset
-// cleanly and the form scrolls back to the top.
+// name, group, tags, color and notes survive; any running connection test is
+// cancelled, protocol-specific credentials follow applyConnection's rules, and
+// the form scrolls back to the top.
 func (state *State) chooseHostConnection(kind hostConnectionType) {
 	editor := &state.editor
 	previous := editor.connectionType()
+	if kind != previous {
+		state.cancelHostTest()
+	}
 	editor.connection = kind
 	editor.applyConnection(previous)
 	if editor.protocol == protocolWSL {
@@ -578,6 +641,7 @@ func (state *State) chooseHostConnection(kind hostConnectionType) {
 	if editor.protocol == protocolLocal && !state.localShellMenu.loaded {
 		state.refreshLocalShells()
 	}
+	editor.typeSearch.SetText("")
 	editor.choosingType = false
 	editor.identityOpen, editor.credentialOpen = false, false
 	editor.groupPicker.control.Open = false
@@ -597,14 +661,18 @@ func (state *State) clickHostType(id gfx.ID) bool {
 		return false
 	}
 	kind := hostConnectionType(item(id))
-	if slices.Contains(state.editor.connectionChoices(), kind) {
-		state.chooseHostConnection(kind)
+	for _, allowed := range state.editor.connectionChoices() {
+		if allowed == kind {
+			state.chooseHostConnection(kind)
+			break
+		}
 	}
 	return true
 }
 
 // hostTypeKey handles arrow navigation and Enter/Space activation for focused
-// connection-type items in both the split sidebar and the narrow chooser.
+// connection-type items in both the single-column split sidebar and the
+// two-column narrow chooser.
 func (state *State) hostTypeKey(event gfx.KeyEvent) gfx.EventResult {
 	if state.modal != modalNewHost || event.Release || event.Modifiers != 0 ||
 		event.Target.Scope() != hitHostTypeChoice {
@@ -615,6 +683,13 @@ func (state *State) hostTypeKey(event gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	targetKind := hostConnectionType(item(event.Target))
+	if event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace {
+		state.chooseHostConnection(targetKind)
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitDialogLabel, FocusVisible: true}
+	}
+	if state.editor.choosingType {
+		return state.hostTypeGridKey(specs, targetKind, event.Key)
+	}
 	at := -1
 	for index, spec := range specs {
 		if spec.kind == targetKind {
@@ -626,9 +701,6 @@ func (state *State) hostTypeKey(event gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	switch event.Key {
-	case gfx.KeyEnter, gfx.KeySpace:
-		state.chooseHostConnection(targetKind)
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitDialogLabel, FocusVisible: true}
 	case gfx.KeyUp, gfx.KeyLeft:
 		if at == 0 {
 			return gfx.EventResult{Handled: true}
@@ -641,5 +713,75 @@ func (state *State) hostTypeKey(event gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitHostTypeChoice.At(int(specs[at+1].kind)), FocusVisible: true}
 	default:
 		return gfx.EventResult{}
+	}
+}
+
+// hostTypeGridKey moves focus across the narrow chooser's two-column grouped
+// card grid according to each card's visual row and column.
+func (state *State) hostTypeGridKey(specs []hostTypeSpec, targetKind hostConnectionType, key gfx.Key) gfx.EventResult {
+	var rows [len(hostTypeCatalog)][2]hostConnectionType
+	var rowLens [len(hostTypeCatalog)]int
+	rowCount := 0
+	curRow, curCol := -1, -1
+	for _, group := range hostTypeGroupOrder {
+		var groupItems [len(hostTypeCatalog)]hostConnectionType
+		groupCount := 0
+		for _, spec := range specs {
+			if spec.group == group {
+				groupItems[groupCount] = spec.kind
+				groupCount++
+			}
+		}
+		for index := 0; index < groupCount; index += 2 {
+			rows[rowCount][0] = groupItems[index]
+			rowLens[rowCount] = 1
+			if groupItems[index] == targetKind {
+				curRow, curCol = rowCount, 0
+			}
+			if index+1 < groupCount {
+				rows[rowCount][1] = groupItems[index+1]
+				rowLens[rowCount] = 2
+				if groupItems[index+1] == targetKind {
+					curRow, curCol = rowCount, 1
+				}
+			}
+			rowCount++
+		}
+	}
+	if curRow < 0 {
+		return gfx.EventResult{}
+	}
+	nextRow, nextCol := curRow, curCol
+	switch key {
+	case gfx.KeyLeft:
+		if curCol == 0 {
+			return gfx.EventResult{Handled: true}
+		}
+		nextCol = curCol - 1
+	case gfx.KeyRight:
+		if curCol+1 >= rowLens[curRow] {
+			return gfx.EventResult{Handled: true}
+		}
+		nextCol = curCol + 1
+	case gfx.KeyUp:
+		if curRow == 0 {
+			return gfx.EventResult{Handled: true}
+		}
+		nextRow = curRow - 1
+		nextCol = min(curCol, rowLens[nextRow]-1)
+	case gfx.KeyDown:
+		if curRow+1 >= rowCount {
+			return gfx.EventResult{Handled: true}
+		}
+		nextRow = curRow + 1
+		nextCol = min(curCol, rowLens[nextRow]-1)
+	default:
+		return gfx.EventResult{}
+	}
+	return gfx.EventResult{
+		Handled:      true,
+		Repaint:      true,
+		Focus:        hitHostTypeChoice.At(int(rows[nextRow][nextCol])),
+		FocusVisible: true,
 	}
 }

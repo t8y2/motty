@@ -6,7 +6,7 @@ var EnglishMessages = Messages{
 	HostTypes: HostTypeMessages{
 		SearchPlaceholder: "Filter connection types",
 		NoMatch:           "No matching connection type",
-		GroupPopular:      "Default",
+		GroupDefault:      "Default",
 		GroupDesktop:      "Remote desktop",
 		GroupTerminal:     "Remote terminal",
 		GroupFilesWeb:     "Files & web",
@@ -16,7 +16,7 @@ var EnglishMessages = Messages{
 		DescVNC:           "Cross-platform screen sharing (macOS / Linux)",
 		DescSPICE:         "KVM / Proxmox virtual machine desktop",
 		DescMosh:          "Roaming UDP terminal for unstable networks",
-		DescET:            "Eternal Terminal with persistent reconnect",
+		DescET:            "Eternal Terminal with persistent sessions",
 		DescTelnet:        "Legacy network device & host terminal",
 		DescSerial:        "Hardware console over COM / TTY port",
 		DescFTP:           "FTP & FTPS remote file browser",
