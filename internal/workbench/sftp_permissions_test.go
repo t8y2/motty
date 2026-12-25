@@ -15,6 +15,8 @@ func TestSFTPListSymbolicPermissions(t *testing.T) {
 		{0o640, "-rw-r-----"},
 		{os.ModeDir | 0o755, "drwxr-xr-x"},
 		{os.ModeSymlink | 0o777, "lrwxrwxrwx"},
+		{os.ModeIrregular | os.ModeSymlink | 0o777, "lrwxrwxrwx"},
+		{os.ModeIrregular | 0o600, "?rw-------"},
 		{os.ModeNamedPipe | 0o600, "prw-------"},
 		{os.ModeSocket | 0o660, "srw-rw----"},
 		{os.ModeDevice | 0o660, "brw-rw----"},
