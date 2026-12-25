@@ -124,9 +124,11 @@ type externalEdits struct {
 	next uint32
 	// opening is the read that starts an edit, or, with replace set, the one that
 	// refreshes the revision of an edit the user chose to send over a conflict,
-	// or, with refresh set, the one that brings an idle copy up to date.
-	// worker is what it was asked of, so a read whose connection ended cannot
-	// keep every later edit of the run waiting for an answer.
+	// or, with refresh set, the one that brings an idle copy up to date, or,
+	// with reload set, the one that loads the server's version over a
+	// conflicting copy. worker is what it was asked of, so a read whose
+	// connection ended cannot keep every later edit of the run waiting for an
+	// answer.
 	opening struct {
 		origin    *sftpWindow
 		originTab *sftpPaneTab
@@ -138,6 +140,9 @@ type externalEdits struct {
 		// refresh is the edit already open whose copy the read brings up to date
 		// before the editor is shown it again.
 		refresh uint32
+		// reload is the conflicting edit whose local copy the read replaces with
+		// the server's current version, discarding the local changes.
+		reload uint32
 		// binary says the text read was refused and the file is being read as bytes.
 		binary bool
 		worker *sftpclient.Worker
@@ -267,7 +272,7 @@ func (state *State) openExternalEditFile(session *Session, view *sftpView, remot
 		return false
 	}
 	opening := &state.edits.opening
-	opening.active, opening.session, opening.remote, opening.replace, opening.refresh = true, session.ID, remote, 0, 0
+	opening.active, opening.session, opening.remote, opening.replace, opening.refresh, opening.reload = true, session.ID, remote, 0, 0, 0
 	if existing != nil {
 		// The copy is what the server had when it was made; the server may have
 		// moved on since, so asking again reads it again.
@@ -401,15 +406,18 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 			opening.binary = true
 			return true
 		}
-		replace, refresh, binary := opening.replace, opening.refresh, opening.binary
-		opening.active, opening.replace, opening.refresh, opening.binary, opening.worker = false, 0, 0, false, nil
+		replace, refresh, reload, binary := opening.replace, opening.refresh, opening.reload, opening.binary
+		opening.active, opening.replace, opening.refresh, opening.reload, opening.binary, opening.worker = false, 0, 0, 0, false, nil
 		opening.originTab, opening.view = nil, nil
 		if remaining := opening.remaining; len(remaining) != 0 {
 			defer state.openNextExternalEdit(session, view, remaining)
 		}
 		if result.Err != nil {
-			if replace != 0 {
-				if edit := state.editByID(replace); edit != nil {
+			for _, id := range []uint32{replace, reload} {
+				if id == 0 {
+					continue
+				}
+				if edit := state.editByID(id); edit != nil {
 					edit.asking, edit.conflicted = false, true
 				}
 			}
@@ -441,6 +449,10 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 		}
 		if refresh != 0 {
 			state.refreshExternalEdit(view, refresh, content, revision, binary)
+			return true
+		}
+		if reload != 0 {
+			state.reloadedExternalEdit(view, reload, content, revision, binary)
 			return true
 		}
 		state.openInSystemEditor(session, view, result.Path, content, revision, binary)
@@ -898,6 +910,17 @@ func (state *State) askExternalConflict() {
 		state.openForm(formDialog{
 			title: m.ExtEditConflictTitle, description: fmt.Sprintf(m.ExtEditConflictDescriptionFmt, edit.name),
 			submit: m.ExtEditReplace, danger: true,
+			initial:     hitFormCancel,
+			cancelLabel: m.ExtEditKeepLocal,
+			altLabel:    m.ExtEditReloadServer,
+			alt: func(state *State) {
+				if problem := state.reloadOverConflict(id); problem != "" {
+					if edit := state.editByID(id); edit != nil {
+						edit.asking, edit.conflicted = false, true
+					}
+					state.fileOpenNotice(nil, m.ExtEditConflictTitle, problem, components.ToastWarning)
+				}
+			},
 			run: func(state *State, _ *formDialog) string {
 				return state.replaceOverConflict(id)
 			},
@@ -951,7 +974,7 @@ func (state *State) replaceOverConflict(id uint32) string {
 		return state.messages.SFTPUnavailable
 	}
 	state.edits.opening.active, state.edits.opening.session, state.edits.opening.remote, state.edits.opening.replace = true, edit.session, edit.remote, id
-	state.edits.opening.refresh = 0
+	state.edits.opening.refresh, state.edits.opening.reload = 0, 0
 	state.edits.opening.binary = edit.binary
 	state.edits.opening.origin = edit.origin
 	state.edits.opening.originTab = edit.originTab
@@ -962,6 +985,79 @@ func (state *State) replaceOverConflict(id uint32) string {
 		edit.seenSize, edit.seenTime = info.Size(), info.ModTime()
 	}
 	return ""
+}
+
+// reloadOverConflict reads the server's current copy and replaces the local
+// copy with it, discarding the edits that conflicted. The editor is opened on
+// the refreshed copy again.
+func (state *State) reloadOverConflict(id uint32) string {
+	edit := state.editByID(id)
+	if edit == nil {
+		return ""
+	}
+	var view *sftpView
+	var ok bool
+	if edit.originTab != nil {
+		ok = !edit.originTab.closed
+		view = edit.originTab.view
+	} else if session, found := state.sessionByIDPointer(edit.session); found {
+		ok = true
+		view = session.files
+	}
+	if !ok || view == nil || view.worker == nil {
+		return state.messages.SFTPUnavailable
+	}
+	if !state.externalEditReady() {
+		return state.messages.Tools.ExtEditReplaceBusy
+	}
+	if !state.openExternalEditRead(view.worker, edit) {
+		return state.messages.SFTPUnavailable
+	}
+	state.edits.opening.active, state.edits.opening.session, state.edits.opening.remote, state.edits.opening.replace = true, edit.session, edit.remote, 0
+	state.edits.opening.refresh, state.edits.opening.reload = 0, id
+	state.edits.opening.binary = edit.binary
+	state.edits.opening.origin = edit.origin
+	state.edits.opening.originTab = edit.originTab
+	state.edits.opening.view = view
+	state.edits.opening.worker = view.worker
+	edit.asking, edit.conflicted = true, false
+	if info, err := os.Stat(edit.local); err == nil {
+		edit.seenSize, edit.seenTime = info.Size(), info.ModTime()
+	}
+	return ""
+}
+
+// reloadedExternalEdit overwrites the local copy with the server's version
+// after a conflict, clearing the state that held the discarded edits, and
+// opens the refreshed copy in the system editor.
+func (state *State) reloadedExternalEdit(view *sftpView, id uint32, content []byte, revision sftpclient.Revision, binary bool) {
+	edit := state.editByID(id)
+	if edit == nil || view == nil {
+		return
+	}
+	sum := sha256.Sum256(content)
+	if err := os.WriteFile(edit.local, content, 0o600); err != nil {
+		edit.asking, edit.conflicted = false, true
+		state.externalOpenError(view, edit.name, fmt.Sprintf(state.messages.Tools.ExtEditOpenFailedFmt, edit.name, err))
+		return
+	}
+	edit.revision, edit.binary, edit.bom = revision, binary, !binary && bytes.HasPrefix(content, externalEditBOM)
+	edit.synced, edit.seenSum = sum, sum
+	if info, err := os.Stat(edit.local); err == nil {
+		edit.seenSize, edit.seenTime = info.Size(), info.ModTime()
+	}
+	edit.dirty, edit.forceSend, edit.conflicted, edit.asking, edit.remoteDiverged = false, false, false, false, false
+	edit.kept = [sha256.Size]byte{}
+	edit.invalid, edit.badFile = false, false
+	edit.retryAt, edit.retryWait = time.Time{}, 0
+	view.status = fmt.Sprintf(state.messages.Tools.ExtEditReloadedFmt, edit.name)
+	view.errorText = ""
+	// Writing the copy wakes the directory watch; read the settled file on
+	// the next pass so it is not mistaken for a new edit.
+	state.lookAtExternalEdit(edit, 0)
+	if err := state.openWithConfiguredEditor(edit.local, view.detached); err != nil {
+		state.externalOpenError(view, edit.name, fmt.Sprintf(state.messages.Tools.ExtEditOpenFailedFmt, edit.name, err))
+	}
 }
 
 // dropExternalEdits ends the edits of a session (all of them for 0) and removes

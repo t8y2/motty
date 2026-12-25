@@ -655,6 +655,32 @@ func (d *fileDocument) declareComparisonConfirmation() {
 // reloaded, closed or saved over the server's copy.
 func (d *fileDocument) declareConfirmation() {
 	m := d.owner.messages.FileWindow
+	if d.confirm == "conflict" {
+		title, description := m.ConflictRemoteTitle, fmt.Sprintf(m.ConflictRemoteDescriptionFmt, d.name)
+		reloadLabel := m.ConflictReloadRemote
+		if d.local {
+			title, description = m.ConflictLocalTitle, fmt.Sprintf(m.ConflictLocalDescriptionFmt, d.name)
+			reloadLabel = m.ConflictReloadLocal
+		}
+		dialog := ui.Dialog(ui.DialogSpec{
+			Title: title, Description: description, Width: 520, Layer: dialogLayer,
+			Scope: dialogScope, CloseID: hitDocumentCancel, InitialFocusID: hitDocumentCancel, NoClose: true,
+		})
+		dialog.Footer(func() {
+			keep := components.ButtonAction{ID: hitDocumentCancel, Label: m.ConflictKeepLocal, Variant: components.ButtonDefault}
+			reload := components.ButtonAction{ID: hitDocumentDiscard, Label: reloadLabel, Variant: components.ButtonDanger}
+			if d.local {
+				d.owner.dialogActionFooterSmall(keep,
+					components.ButtonAction{ID: hitDocumentSaveAs, Label: m.SaveAs, Variant: components.ButtonDefault},
+					reload)
+				return
+			}
+			d.owner.dialogActionFooterSmall(keep,
+				components.ButtonAction{ID: hitDocumentCompare, Label: m.CompareSave, Variant: components.ButtonDefault},
+				reload)
+		})
+		return
+	}
 	if d.confirm == "reload" {
 		dialog := ui.Dialog(ui.DialogSpec{
 			Title: m.ConfirmTitle, Description: m.ConfirmReload, Width: 512, Layer: dialogLayer,
@@ -748,7 +774,17 @@ func (d *fileDocument) click(id gfx.ID) {
 			d.confirm = ""
 			d.confirmCloseAfter = false
 			d.saveDirect(closeAfter)
+		case hitDocumentCompare:
+			if d.confirm == "conflict" {
+				d.confirm = ""
+				d.beginComparison()
+			}
 		case hitDocumentDiscard:
+			if d.confirm == "conflict" {
+				d.confirm = ""
+				d.reload()
+				return
+			}
 			if d.confirm == "reload" {
 				d.reload()
 			} else {

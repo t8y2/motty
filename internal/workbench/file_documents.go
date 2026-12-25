@@ -510,6 +510,11 @@ func (d *fileDocument) fileProblem(err error) string {
 		return m.Unsupported
 	case errors.Is(err, sftpclient.ErrEndpointChanged):
 		return m.EndpointStale
+	case errors.Is(err, sftpclient.ErrRemoteChanged):
+		if d.local {
+			return m.LocalChanged
+		}
+		return m.RemoteChanged
 	case errors.Is(err, filecontent.ErrChooseEncoding):
 		return m.ChooseEncoding
 	default:
@@ -753,12 +758,23 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 		}
 		d.problem = d.fileProblem(event.err)
 		d.notices.show(d.name, d.problem, components.ToastError)
-		if d.comparison.saving && errors.Is(event.err, sftpclient.ErrRemoteChanged) {
-			d.comparison.saving = false
-			d.comparison.conflict = true
-			d.status = d.owner.messages.FileWindow.CompareConflict
-			d.problem = d.status
-		} else if d.comparison.saving {
+		if errors.Is(event.err, sftpclient.ErrRemoteChanged) {
+			if d.comparison.saving {
+				d.comparison.saving = false
+				d.comparison.conflict = true
+				d.status = d.owner.messages.FileWindow.CompareConflict
+				d.problem = d.status
+			} else {
+				// Keep the editor's text and let the conflict dialog offer the
+				// choices; nothing was written to the server or local file.
+				d.confirm = "conflict"
+				if d.window != nil {
+					d.window.Invalidate()
+				}
+			}
+			return
+		}
+		if d.comparison.saving {
 			d.comparison.saving = false
 			d.status = d.owner.messages.FileWindow.CompareReady
 		}
