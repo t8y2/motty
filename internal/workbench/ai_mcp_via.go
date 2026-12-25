@@ -1,5 +1,7 @@
 package workbench
 
+import "runtime"
+
 // mcpVia is how an MCP client reaches Motty: through the running Motty's
 // HTTP service, or a server the client starts on its own (motty mcp-serve).
 // The MCP page shows the configuration of one of them at a time.
@@ -29,6 +31,9 @@ func (state *State) mcpViaLabel(via mcpVia) string {
 func (state *State) mcpViaDescription(via mcpVia) string {
 	m := state.messages.AISettings
 	if via == mcpViaStdio {
+		if runtime.GOOS == "darwin" {
+			return m.AgentsDescription + "\n" + m.AgentMacUpgrade
+		}
 		return m.AgentsDescription
 	}
 	return m.MCPHTTPDescription

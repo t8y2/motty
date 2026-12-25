@@ -186,6 +186,9 @@ func (state *State) declareUpdateDialog() {
 	why := state.whyNoInstall()
 	primary := components.ButtonAction{ID: hitUpdateDownload, Label: m.GeneralUpdateDownload}
 	description := fmt.Sprintf(m.UpdateDialogDescriptionFmt, update.Current)
+	if state.canDownloadUpdate() {
+		description = fmt.Sprintf(m.UpdateDownloadDescriptionFmt, update.Current)
+	}
 	if install {
 		primary = components.ButtonAction{ID: hitUpdateInstall, Label: m.UpdateInstall}
 		description = fmt.Sprintf(m.UpdateInstallDescriptionFmt, update.Current)

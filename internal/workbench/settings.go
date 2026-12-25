@@ -804,6 +804,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.chrome.geometry.valid = false
 		state.fileWindows.invalidate()
 		changed = true
+	case hitSettingsTabIPSuffix:
+		state.tabIPSuffix = !state.tabIPSuffix
+		changed = true
 	case hitSettingsNumberDuplicateTabs:
 		state.numberDuplicateTabs = !state.numberDuplicateTabs
 		changed = true

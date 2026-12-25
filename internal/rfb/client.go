@@ -222,6 +222,11 @@ type Config struct {
 	PixelFormat PixelFormat
 	// Timeout bounds the handshake. Zero means 20 seconds.
 	Timeout time.Duration
+	// Clipboard starts the server's clipboard exchange during the handshake
+	// for servers that need one: macOS Screen Sharing's pasteboard protocol
+	// uses ViewerInfo, SetMode and AutoPasteboard before it sends anything.
+	// Servers whose clipboard is driven by ServerCutText ignore it.
+	Clipboard bool
 }
 
 // Client is one connection to a server. Methods other than Run may be called from
@@ -245,6 +250,9 @@ type Client struct {
 	// Apple Remote Desktop authentication encrypts the credentials only, so a
 	// session that used it is not reported as encrypted.
 	Encrypted bool
+	// Apple reports that the server announced Apple's vendor protocol version
+	// 003.889, as macOS Screen Sharing does. It speaks RFB 3.8 after that.
+	Apple bool
 
 	width, height int
 	timeout       time.Duration
@@ -297,6 +305,17 @@ type Client struct {
 	// clipMax is the largest unsolicited text the server said it takes; zero
 	// means every change it wants announced with a Notify.
 	clipMax int
+
+	// appleStarted, appleMonitoring and the fetch state belong to macOS
+	// Screen Sharing's pasteboard protocol (see apple_clipboard.go).
+	appleStarted       bool
+	appleMonitoring    bool
+	appleLocal         string
+	appleNextID        uint32
+	appleFetch         *appleFetch
+	appleBaseline      string
+	appleBaselineReady bool
+	appleChangeWaiting bool
 
 	// ultraKeepAlive reports the idle keepalive the server offered. Fences are
 	// answered passively in serverFence, never sent on a client timer.
@@ -353,6 +372,7 @@ func (client *Client) handshake(config Config) error {
 	if !ok {
 		return fmt.Errorf("%w: not an RFB server (%q)", ErrProtocol, printable(banner[:]))
 	}
+	client.Apple = major == 3 && minor == 889
 	switch {
 	case major == 4 && (minor == 0 || minor == 1), major == 5 && minor == 0:
 		// RealVNC (4.1, 5.0) and Intel AMT KVM / RealVNC 4.0 announce higher
@@ -588,7 +608,13 @@ func (client *Client) init(config Config) error {
 	if client.tightClipboardReceive {
 		message = binary.BigEndian.AppendUint32(message, tightClipboardEnable)
 	}
-	return client.write(message)
+	if err := client.write(message); err != nil {
+		return err
+	}
+	if config.Clipboard {
+		return client.startAppleClipboard()
+	}
+	return nil
 }
 
 // encodingsMessage is the SetEncodings message that lists encodings.
@@ -783,6 +809,23 @@ func (client *Client) SendPointer(x, y int, buttons uint8) error {
 	return client.write(message[:])
 }
 
+// SendWheel reports clicks wheel clicks of the button at (x, y), with the
+// buttons in held still down, in one write: each click is the wheel button
+// pressed and released. wheel is a wheel button bit (3 and 4 up and down, 5 and
+// 6 left and right) and held the buttons held (bits 0-2).
+func (client *Client) SendWheel(x, y int, held, wheel uint8, clicks int) error {
+	if clicks <= 0 {
+		return nil
+	}
+	x, y = clamp(x, 0, 65535), clamp(y, 0, 65535)
+	message := make([]byte, 0, clicks*12)
+	for range clicks {
+		message = append(message, 5, held|wheel, byte(x>>8), byte(x), byte(y>>8), byte(y))
+		message = append(message, 5, held, byte(x>>8), byte(x), byte(y>>8), byte(y))
+	}
+	return client.write(message)
+}
+
 // SendKey presses or releases the key with this X11 keysym.
 func (client *Client) SendKey(keysym uint32, down bool) error {
 	var message [8]byte
@@ -794,11 +837,15 @@ func (client *Client) SendKey(keysym uint32, down bool) error {
 	return client.write(message[:])
 }
 
-// RequestClipboard asks an extended-clipboard server for what its clipboard
-// holds now (a Peek). A server that did not agree to the extension is left
-// alone: the older cut text has no way to ask. The server answers with a
-// Notify, which the client turns into a Request for the text.
+// RequestClipboard asks a server for what its clipboard holds now. For
+// macOS Screen Sharing it starts the pasteboard exchange if needed and fetches
+// the pasteboard; for an extended-clipboard server it sends a Peek, whose
+// Notify the client turns into a Request. A server that did not agree to the
+// extension is left alone: the older cut text has no way to ask.
 func (client *Client) RequestClipboard() error {
+	if client.appleCapable() {
+		return client.requestAppleClipboard()
+	}
 	client.mu.Lock()
 	extended := client.extClipboard
 	client.mu.Unlock()
@@ -808,13 +855,28 @@ func (client *Client) RequestClipboard() error {
 	return client.write(extendedMessage(clipPeek, nil))
 }
 
+// ResumeClipboard starts a stopped clipboard exchange again without taking the
+// text the server holds now, for a macOS Screen Sharing pasteboard. Only
+// copies made from now on are delivered. Other servers need nothing here: they
+// send their clipboard when they choose to.
+func (client *Client) ResumeClipboard() error {
+	if client.appleCapable() {
+		return client.resumeAppleClipboard()
+	}
+	return nil
+}
+
 // ClearClipboard forgets the text last given to the server, so a server that
 // asks for it afterwards (an extended clipboard Request or Peek) finds nothing.
+// A macOS Screen Sharing pasteboard monitor is stopped too.
 func (client *Client) ClearClipboard() {
 	client.mu.Lock()
 	client.clip = nil
 	client.clipPending, client.clipWaiting = "", false
 	client.mu.Unlock()
+	if client.appleCapable() {
+		client.clearAppleClipboard()
+	}
 }
 
 // SendClipboard shares UTF-8 through Extended Clipboard or through TightVNC's
@@ -825,6 +887,9 @@ func (client *Client) ClearClipboard() {
 // its first framebuffer update, whichever arrives first. Only the latest
 // text given before that point is sent.
 func (client *Client) SendClipboard(text string) error {
+	if client.appleCapable() {
+		return client.sendAppleClipboard(text)
+	}
 	client.mu.Lock()
 	if !client.clipSettled {
 		client.clipPending, client.clipWaiting = text, true
@@ -894,6 +959,18 @@ func (client *Client) Run(sink Sink) error {
 			err = client.cutText(sink)
 		case 13:
 			err = client.offerUltraVNCKeepAlive()
+		case messageAppleMiscStatus:
+			if client.appleCapable() {
+				err = client.appleMiscStatus()
+			} else {
+				err = fmt.Errorf("%w: message type %d", ErrProtocol, kind)
+			}
+		case messageAppleClipboardSend:
+			if client.appleCapable() {
+				err = client.appleClipboardMessage(sink)
+			} else {
+				err = fmt.Errorf("%w: message type %d", ErrProtocol, kind)
+			}
 		case messageDisplayInfo2:
 			err = client.decodeDisplayInfo(sink)
 			client.mu.Lock()

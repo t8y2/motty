@@ -33,6 +33,9 @@ var (
 	// 6. Qwen 阿里系列：qwq, qvq 等思考型号
 	qwenGenRegex = regexp.MustCompile(`(?i)^(?:qwq|qvq)\b`)
 
+	// 7. Qwen3 代际（含 qwen3.5、qwen3-coder、qwen3-vl 等变体）：混合思考，默认开启
+	qwen3GenRegex = regexp.MustCompile(`(?i)^qwen3(?:[.\-_]|$)`)
+
 	// 预分配各厂商标准阶梯配置，避免重复堆分配
 	cfgOpenAIO = &store.ReasoningConfig{
 		Levels:  []string{LevelLow, LevelMedium, LevelHigh},
@@ -69,6 +72,13 @@ var (
 	}
 	cfgQwen = &store.ReasoningConfig{
 		Levels:  []string{LevelNone, LevelDefault, LevelHigh},
+		Default: LevelDefault,
+	}
+	// Qwen3 系列只有思考开关（关闭 / 模型默认）：接口不接受档位阶梯，
+	// Ollama 等 OpenAI 兼容端点用 reasoning_effort "none" 关闭思考，
+	// 默认留给模型自身设定（通常开启）。
+	cfgQwen3 = &store.ReasoningConfig{
+		Levels:  []string{LevelNone, LevelDefault},
 		Default: LevelDefault,
 	}
 	cfgSemantic = &store.ReasoningConfig{
@@ -114,6 +124,10 @@ func InferReasoning(rawName string) *store.ReasoningConfig {
 
 	if qwenGenRegex.MatchString(base) {
 		return cfgQwen
+	}
+
+	if qwen3GenRegex.MatchString(base) {
+		return cfgQwen3
 	}
 
 	// 第三步：通用语义线索兜底（支持各类开源自建、私有微调或新厂商未知模型）

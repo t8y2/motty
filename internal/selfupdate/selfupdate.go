@@ -5,7 +5,9 @@
 //
 // User-owned installations and self-managed Windows portable copies are replaced
 // directly. A dpkg-registered Linux DEB instead goes through Polkit and dpkg;
-// system installs and externally managed copies use the download page.
+// everything else can still have its package downloaded and checked for the
+// user to install, or use the download page where the feed has no package
+// that fits the installation.
 package selfupdate
 
 import (

@@ -675,6 +675,7 @@ type State struct {
 	tabHover               windowTabHover
 	tabNumbers             bool // each tab shows its place number next to the name
 	tabIconsHidden         bool // the tab icons are hidden, keeping the label and the connection light
+	tabIPSuffix            bool
 	numberDuplicateTabs    bool
 	// hiddenNav is the set of page rows the sidebar leaves out. Hiding is the
 	// entry only: the page keeps its section, shortcuts and command entry.
@@ -721,7 +722,10 @@ type State struct {
 	forwards           []forwardRecord
 	// forwardTunnels are the SSH transports forwards use when no open tab
 	// carries one. They have no terminal and are never saved.
-	forwardTunnels     []*forwardTunnel
+	forwardTunnels []*forwardTunnel
+	// webBrowsers are the SSH browser windows web links opened through a jump
+	// route; they have no terminal or tab and live while their browser does.
+	webBrowsers        []*webRouteBrowser
 	selectedIdentityID uint32
 	selectedForwardID  uint32
 	selectedProxyID    uint32
@@ -1729,9 +1733,9 @@ func (state *State) Close() {
 		x11.closeAll()
 	}
 	state.closeSFTPWindows()
-	if state.update.install.cancel != nil {
-		state.update.install.cancel()
-		state.update.install.cancel = nil
+	if state.update.run.cancel != nil {
+		state.update.run.cancel()
+		state.update.run.cancel = nil
 	}
 	state.closeCompletionWorkers()
 	state.stopUpdateCheck()
@@ -1801,6 +1805,7 @@ func (state *State) Close() {
 		state.forwards[index].stop()
 	}
 	state.closeForwardTunnels()
+	state.closeWebBrowsers()
 	if p := state.appProtection; p != nil && (state.appLockEnabled() || p.busy) && len(state.profileWindows()) == 0 {
 		state.sealProfile()
 	}
@@ -3513,11 +3518,11 @@ func (state *State) clickHostDialog(id gfx.ID) {
 	}
 }
 
-// openNewHostDialog opens the New Host dialog on its connection-type chooser:
-// picking a type shows the form for it.
+// openNewHostDialog opens the New Host dialog directly on its form (defaulting
+// to SSH) with the grouped connection-type sidebar beside it on desktop-width
+// windows so SSH and RDP users need no extra modal step.
 func (state *State) openNewHostDialog() {
 	state.openHostDialog()
-	state.editor.choosingType = true
 }
 
 // openHostDialog resets the form and shows the modal on the form itself, for a
@@ -4937,11 +4942,13 @@ func (state *State) sessionOnSerialDevice(device string) *Session {
 	return nil
 }
 
-// openWebHost opens a web-link host in the system browser: it has no session,
-// no tab and no connection of its own.
+// openWebHost opens a web-link host: through its jump route in the isolated
+// SSH browser when one applies, and otherwise in the system browser.
 func (state *State) openWebHost(host Host) {
 	state.selectedHostID = host.ID
-	state.openExternal(host.Address)
+	if !state.openRoutedWebHost(host) {
+		state.openExternal(host.Address)
+	}
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()
 	}

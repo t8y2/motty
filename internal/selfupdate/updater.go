@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -166,28 +167,8 @@ func (updater *Updater) Prepare(ctx context.Context, client *http.Client, releas
 	if install.Kind != KindLinuxDeb {
 		updater.clean(release.Version)
 	}
-	if phase != nil {
-		phase(PhaseDownloading)
-	}
-	var lastProgress time.Time
-	archive, err := update.Download(ctx, client, release.Asset, dir, func(done, total int64) {
-		if progress == nil {
-			return
-		}
-		now := time.Now()
-		if done != total && now.Sub(lastProgress) < progressEvery {
-			return
-		}
-		lastProgress = now
-		progress(Progress{Done: done, Size: total})
-	})
+	archive, err := fetchPackage(ctx, client, release, dir, progress, phase)
 	if err != nil {
-		return Staged{}, err
-	}
-	if phase != nil {
-		phase(PhaseVerifying)
-	}
-	if err := verifyReleasePackage(archive, release); err != nil {
 		return Staged{}, err
 	}
 	staged := Staged{Install: install, Version: release.Version, Signature: release.Asset.Signature}
@@ -244,6 +225,106 @@ func (updater *Updater) Prepare(ctx context.Context, client *http.Client, releas
 		staged.Path = archive
 	}
 	return staged, nil
+}
+
+// Download fetches the release's package into the updater's directory and
+// checks it, for an installation that cannot replace itself and leaves the
+// package for the user instead. It changes nothing on the system; the returned
+// path is the checked file, kept so a retry or a later install continues from
+// it. Unlike Prepare it accepts every installation kind, since nothing is
+// replaced, but a package without the release's signature is still refused.
+func (updater *Updater) Download(ctx context.Context, client *http.Client, release update.Release, progress func(Progress), phase func(Phase)) (string, error) {
+	if !release.Asset.Has() {
+		return "", ErrUnsupported
+	}
+	if client == nil {
+		client = updater.Client
+	}
+	if !release.Asset.FeedVerified {
+		if err := updatesign.UsableWith(releaseKey(), release.Asset.Signature); err != nil {
+			return "", err
+		}
+	}
+	updater.clean(release.Version)
+	return fetchPackage(ctx, client, release, filepath.Join(updater.Dir, release.Version), progress, phase)
+}
+
+// fetchPackage downloads the release's full package into dir and checks it,
+// reporting the download and the check through progress and phase.
+func fetchPackage(ctx context.Context, client *http.Client, release update.Release, dir string, progress func(Progress), phase func(Phase)) (string, error) {
+	if phase != nil {
+		phase(PhaseDownloading)
+	}
+	var lastProgress time.Time
+	archive, err := update.Download(ctx, client, release.Asset, dir, func(done, total int64) {
+		if progress == nil {
+			return
+		}
+		now := time.Now()
+		if done != total && now.Sub(lastProgress) < progressEvery {
+			return
+		}
+		lastProgress = now
+		progress(Progress{Done: done, Size: total})
+	})
+	if err != nil {
+		return "", err
+	}
+	if phase != nil {
+		phase(PhaseVerifying)
+	}
+	if err := verifyReleasePackage(archive, release); err != nil {
+		return "", err
+	}
+	return archive, nil
+}
+
+// SavePackage copies a downloaded package to the destination the user chose.
+// It writes a temporary file beside the destination and renames it into place
+// only once the copy is complete, so an interrupted copy never leaves a
+// truncated package under the chosen name.
+func SavePackage(source, destination string) error {
+	if filepath.Clean(source) == filepath.Clean(destination) {
+		return nil
+	}
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	info, err := input.Stat()
+	if err != nil {
+		return err
+	}
+	output, err := os.CreateTemp(filepath.Dir(destination), ".motty-update-*")
+	if err != nil {
+		return err
+	}
+	temporary := output.Name()
+	committed := false
+	defer func() {
+		output.Close()
+		if !committed {
+			os.Remove(temporary)
+		}
+	}()
+	if err := output.Chmod(info.Mode().Perm()); err != nil {
+		return err
+	}
+	if _, err := io.Copy(output, input); err != nil {
+		return err
+	}
+	if err := output.Sync(); err != nil {
+		return err
+	}
+	if err := output.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temporary, destination); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 // preparePatch downloads a delta and applies it to the running installation in

@@ -237,6 +237,11 @@ func (state *State) connectionSessions() func(func(*Session) bool) {
 				return
 			}
 		}
+		for _, web := range state.webBrowsers {
+			if !web.closed && !yield(&web.session) {
+				return
+			}
+		}
 		if w := state.sftpWorkspace; w != nil && !w.closed {
 			for _, tab := range w.allTabs() {
 				if !tab.isLocal() && tab.ownsConnection && !tab.pendingConnect {

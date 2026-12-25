@@ -346,6 +346,44 @@ func TestReadRemoteHostIdentityWithinResetsStallOnProgress(t *testing.T) {
 	}
 }
 
+// TestReadRemoteHostIdentityProbesOneFileAtATime pins the identity probe to one
+// outstanding SFTP request: some bastion SFTP proxies stop answering when a
+// client opens several identity files at once, which leaves the file panel at
+// "Loading remote files" forever (#4098).
+func TestReadRemoteHostIdentityProbesOneFileAtATime(t *testing.T) {
+	files := map[string]string{
+		"/proc/sys/kernel/random/boot_id": "boot-serial\n",
+		"/etc/machine-id":                 "machine-serial\n",
+	}
+	var active, maxActive atomic.Int32
+	remote := &fakeEndpointRemote{
+		cwd: "/home/user",
+		openFn: func(path string) (io.ReadCloser, error) {
+			n := active.Add(1)
+			defer active.Add(-1)
+			for {
+				seen := maxActive.Load()
+				if n <= seen || maxActive.CompareAndSwap(seen, n) {
+					break
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+			body, ok := files[path]
+			if !ok {
+				return nil, os.ErrNotExist
+			}
+			return io.NopCloser(strings.NewReader(body)), nil
+		},
+	}
+	id, ok := readRemoteHostIdentityWithin(context.Background(), remote, time.Second)
+	if !ok || id == "" {
+		t.Fatalf("expected identity from serial probe, got id=%q ok=%v", id, ok)
+	}
+	if got := maxActive.Load(); got != 1 {
+		t.Fatalf("identity probe kept %d SFTP requests in flight, want 1", got)
+	}
+}
+
 type slowIdentityFile struct {
 	data  []byte
 	delay time.Duration

@@ -112,6 +112,8 @@ type Messages struct {
 	ProxyProfiles ProxyProfileMessages
 	// HostTags holds the host tag manager's texts; see host_tags.go.
 	HostTags HostTagMessages
+	// HostTypes holds the host dialog's connection-type sidebar texts; see host_types.go.
+	HostTypes HostTypeMessages
 	// History holds the command history's texts; see history.go.
 	History HistoryMessages
 	// SessionLogs holds the local session-log page's texts; see session_logs.go.
@@ -349,6 +351,7 @@ type Messages struct {
 	SettingsTabsVertical                      string
 	SettingsTabNumbers                        string
 	SettingsTabIcons                          string
+	SettingsTabIPSuffix                       string
 	SettingsNumberDuplicateTabs               string
 	SettingsNumberDuplicateTabsDescription    string
 	SettingsTabNumberKeys                     string
@@ -1158,13 +1161,14 @@ type Messages struct {
 	StatusClipboardReadFailedFmt string
 
 	// Connection and session failures. Fmt fields take one %s.
-	ConnShellFailedFmt    string
-	SessionEnded          string
-	SessionEndedStatusFmt string
-	SessionRestoredTitle  string
-	SessionRestoredBody   string
-	SessionReconnect      string
-	SessionReconnectHint  string
+	ConnShellFailedFmt        string
+	ConnLocalShellUnsupported string
+	SessionEnded              string
+	SessionEndedStatusFmt     string
+	SessionRestoredTitle      string
+	SessionRestoredBody       string
+	SessionReconnect          string
+	SessionReconnectHint      string
 	// SessionReconnectHintFmt takes the key that closes the tab, so the ended
 	// screen names the platform's own shortcut instead of asking the reader to
 	// remember it.

@@ -715,9 +715,9 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 		}
 		editing := !tab.compact && state.tabInlineEditing(tab.workspace.ID)
 		alert := tab.program != programAlertNone || tab.output != outputAlertNone
-		if tab.pathLabel != "" && !alert && !editing {
+		if tab.keepLabelEnd && !alert && !editing {
 			bounds := tab.title.Rect()
-			label := elideTabDirectory(tab.pathLabel, func(value string) bool {
+			label := elideTabLabel(tab.label, func(value string) bool {
 				return canvas.TextWidthWeight(value, metrics.FontSizeS, gfx.WeightMedium) <= bounds.Width
 			})
 			canvas.Label(label, bounds, gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: tab.foreground})

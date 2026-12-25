@@ -190,3 +190,67 @@ func TestModelReasoningGLM4FlashThinkingSwitch(t *testing.T) {
 		t.Fatalf("effective effort = %q, want %q", got, reasoning.LevelNone)
 	}
 }
+
+// Qwen3 models think by default on Ollama, so their reasoning dialog must
+// offer the Off level and save it as the model's default effort.
+func TestModelReasoningQwen3ThinkingSwitch(t *testing.T) {
+	state, view := openModelReasoningDialog(t, store.Model{Name: "qwen3:14b"})
+	if got := state.aiEffectiveReasoningEffort(); got != reasoning.LevelDefault {
+		t.Fatalf("effective effort = %q, want %q", got, reasoning.LevelDefault)
+	}
+	clickRadio(t, view, state.messages.AIPanel.ReasoningNone)
+	clickButton(t, view, state.messages.AISettings.ModelReasoningSave)
+
+	model := savedModel(t, state, "qwen3:14b")
+	if model.Reasoning != nil || model.ReasoningDefaultOverride != reasoning.LevelNone {
+		t.Fatalf("saved model reasoning=%+v override=%q, want auto with off default", model.Reasoning, model.ReasoningDefaultOverride)
+	}
+	if got := state.aiEffectiveReasoningEffort(); got != reasoning.LevelNone {
+		t.Fatalf("effective effort = %q, want %q", got, reasoning.LevelNone)
+	}
+}
+
+// A forced-off model on Ollama must request the explicit off level, because
+// omitting thinking parameters leaves Ollama models thinking by default.
+// Other endpoints keep omitting every thinking parameter.
+func TestDisabledReasoningEffortOnOllama(t *testing.T) {
+	ollama := store.Provider{ID: "p", Name: "Local Ollama", Kind: store.KindOpenAI, BaseURL: "http://localhost:11434/v1", Enabled: true}
+	ollamaNamed := store.Provider{ID: "p", Name: "Ollama", Kind: store.KindOpenAI, BaseURL: "http://192.168.1.9:8080/v1", Enabled: true}
+	remote := store.Provider{ID: "p", Name: "OpenAI", Kind: store.KindOpenAI, BaseURL: "https://api.openai.com/v1", Enabled: true}
+	cases := []struct {
+		name     string
+		provider store.Provider
+		model    store.Model
+		want     string
+	}{
+		{"ollama endpoint disabled", ollama, store.Model{Name: "qwen3:14b", ReasoningDisabled: true}, reasoning.LevelNone},
+		{"ollama by name disabled", ollamaNamed, store.Model{Name: "qwen3:14b", ReasoningDisabled: true}, reasoning.LevelNone},
+		{"ollama endpoint auto", ollama, store.Model{Name: "qwen3:14b"}, reasoning.LevelDefault},
+		{"ollama endpoint non-reasoning", ollama, store.Model{Name: "llama3.2"}, ""},
+		{"other endpoint disabled", remote, store.Model{Name: "qwen3:14b", ReasoningDisabled: true}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			state, _ := panelState(t, quietModel{})
+			db, err := state.aiStore()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.SaveProvider(c.provider); err != nil {
+				t.Fatal(err)
+			}
+			model := c.model
+			model.ProviderID, model.Enabled = c.provider.ID, true
+			if err := db.SaveModels(c.provider.ID, []store.Model{model}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.SetDefaultModel(c.provider.ID, model.Name); err != nil {
+				t.Fatal(err)
+			}
+			state.reloadAI()
+			if got := state.aiEffectiveReasoningEffort(); got != c.want {
+				t.Fatalf("effective effort = %q, want %q", got, c.want)
+			}
+		})
+	}
+}

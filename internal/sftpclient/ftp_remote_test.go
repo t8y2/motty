@@ -465,3 +465,32 @@ func TestFTPBackendCreateFile_StatErrorPropagates(t *testing.T) {
 		t.Fatal("CreateFile must not create when stat fails non-NotExist")
 	}
 }
+
+func TestFTPBackend_PureFTPdFileExistenceMapsToNotExist(t *testing.T) {
+	fake := newFakeFTP()
+	fake.statErrs = map[string]error{"/new.bin": errors.New("ftp: 550 Can't check for file existence")}
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }).(*ftpRemote)
+
+	if _, err := remote.Lstat("/new.bin"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Lstat(/new.bin) = %v, want os.ErrNotExist", err)
+	}
+	if err := remote.CreateFile("/new.bin"); err != nil {
+		t.Fatalf("CreateFile(/new.bin) failed: %v", err)
+	}
+
+	fake.statErrs["/upload.bin"] = errors.New("ftp: 550 Can't check for file existence")
+	tf, err := remote.OpenTransferFile("/upload.bin", os.O_WRONLY|os.O_CREATE)
+	if err != nil {
+		t.Fatalf("OpenTransferFile(/upload.bin) failed: %v", err)
+	}
+	if _, err := tf.Write([]byte("payload")); err != nil {
+		_ = tf.Close()
+		t.Fatalf("Write failed: %v", err)
+	}
+	if err := tf.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if got := string(fake.files["/upload.bin"]); got != "payload" {
+		t.Fatalf("uploaded content = %q, want %q", got, "payload")
+	}
+}

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -15,14 +17,19 @@ import (
 	"motty/internal/update"
 )
 
-// Updater replaces the running program with a release. selfupdate.Updater is
-// the real one; the window needs only this, so a test can stand in for it.
+// Updater replaces the running program with a release, or downloads the
+// package for a user who has to install it. selfupdate.Updater is the real
+// one; the window needs only this, so a test can stand in for it.
 type Updater interface {
 	// Support says whether this installation can update itself, and if not why.
 	Support() selfupdate.Reason
 	Package() update.Package
 	// Prepare downloads the release's package and checks it; it changes nothing.
 	Prepare(ctx context.Context, client *http.Client, release update.Release, progress func(selfupdate.Progress), phase func(selfupdate.Phase)) (selfupdate.Staged, error)
+	// Download downloads the release's package and checks it, returning the
+	// verified file for an installation that cannot replace itself. It changes
+	// nothing.
+	Download(ctx context.Context, client *http.Client, release update.Release, progress func(selfupdate.Progress), phase func(selfupdate.Phase)) (string, error)
 	// Launch stages the release and starts the helper that replaces the program
 	// once this process has quit. It copies the new application and checks its
 	// signature, so it must run off the window's thread; quit is called when the
@@ -32,26 +39,35 @@ type Updater interface {
 	TakeFailure() string
 }
 
-type installPhase uint8
+type updatePhase uint8
 
 const (
-	installDownloading installPhase = iota
-	// installVerifying covers the checks and the work that turns the download
+	updateDownloading updatePhase = iota
+	// updateVerifying covers the checks and the work that turns the download
 	// into an application: applying a delta patch, or unpacking and checking
-	// the archive.
-	installVerifying
-	// installInstalling is the step that copies the new application beside the
+	// the archive. A package kept for the user is checked and copied to the
+	// destination they chose in the same step.
+	updateVerifying
+	// updateInstalling is the step that copies the new application beside the
 	// installation and starts the helper replacing it. Nothing after this can
 	// be cancelled: the helper is about to run.
-	installInstalling
-	installRestarting
-	installFailed
+	updateInstalling
+	updateRestarting
+	// updateSaved is the end of a download-only attempt: the package is saved at
+	// the destination the user chose.
+	updateSaved
+	updateFailed
 )
 
-// updateInstall is one attempt to install the offered release.
-type updateInstall struct {
-	phase    installPhase
-	progress selfupdate.Progress
+// updateRun is one attempt to install the offered release, or to download its
+// package for the user to install by hand.
+type updateRun struct {
+	// download is true when the package is only saved; otherwise the attempt
+	// installs it and restarts the program.
+	download    bool
+	destination string // where a download-only attempt saves the package
+	phase       updatePhase
+	progress    selfupdate.Progress
 	// failure is what to show the user: the system's refusal is explained
 	// rather than quoted, since the same sentence covers a missing ticket and
 	// a machine that cannot reach Apple.
@@ -72,6 +88,7 @@ var (
 	hitUpdateProgressCancel      = tree.ID(launchHits, "update-progress-cancel")
 	hitUpdateProgressDirectRetry = tree.ID(launchHits, "update-progress-direct-retry")
 	hitUpdateProgressPage        = tree.ID(launchHits, "update-progress-page")
+	hitUpdateProgressReveal      = tree.ID(launchHits, "update-progress-reveal")
 )
 
 // canInstallUpdate reports whether the offered release can replace this program.
@@ -79,6 +96,21 @@ func (state *State) canInstallUpdate() bool {
 	return state.update.available && state.options.Updater != nil && state.options.Quit != nil &&
 		state.update.release.Asset.Has() && state.update.release.Asset.Signed() &&
 		state.options.Updater.Support() == selfupdate.ReasonNone
+}
+
+// canDownloadUpdate reports whether the offered release has a signed package
+// this build can fetch inside the app. Every installation that cannot replace
+// itself is covered, except an AppImage: the package the feed names for Linux
+// is the tar.gz archive, not the AppImage file the running copy needs, so that
+// one keeps the release page.
+func (state *State) canDownloadUpdate() bool {
+	if !state.update.available || state.options.Updater == nil {
+		return false
+	}
+	if state.options.Updater.Support() == selfupdate.ReasonAppImage {
+		return false
+	}
+	return state.update.release.Asset.Has() && state.update.release.Asset.Signed()
 }
 
 // whyNoInstall says in words why the offered release has to be downloaded by
@@ -139,44 +171,85 @@ func (state *State) askInstall() {
 
 // startInstall downloads and checks the release on a goroutine, then hands it to
 // the installer, which replaces the application once this process quits.
-// Everything the goroutine reports goes through aiPost, so the state is only
-// touched on the window's thread.
 func (state *State) startInstall() {
-	install := &state.update.install
-	serial := install.serial + 1
-	*install = updateInstall{serial: serial}
+	state.startUpdateRun(false, "")
+}
+
+// askDownloadUpdate asks where to keep the update package and downloads it
+// there. Cancelling the save dialog leaves the update dialog where it was.
+func (state *State) askDownloadUpdate() {
+	m := state.messages.Tools
+	name := state.update.release.Asset.FileName()
+	path, err := state.options.SaveFile(app.SaveFileOptions{
+		Title:            m.GeneralUpdateDownload,
+		SuggestedName:    name,
+		DefaultExtension: strings.TrimPrefix(filepath.Ext(name), "."),
+	})
+	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
+		return
+	}
+	if err != nil {
+		state.showFileSaveFailure(m.GeneralUpdateDownload, err)
+		return
+	}
+	state.startUpdateRun(true, path)
+}
+
+// startUpdateRun downloads the release on a goroutine and either hands the
+// package to the installer, which replaces the application once this process
+// quits, or saves it at destination for the user to install. Everything the
+// goroutine reports goes through aiPost, so the state is only touched on the
+// window's thread.
+func (state *State) startUpdateRun(download bool, destination string) {
+	run := &state.update.run
+	serial := run.serial + 1
+	*run = updateRun{download: download, destination: destination, serial: serial}
 	ctx, cancel := context.WithCancel(context.Background())
-	install.cancel = cancel
+	run.cancel = cancel
 	state.modal = modalUpdateProgress
 	release, updater := state.update.release, state.options.Updater
 	var client *http.Client
 	if state.update.direct {
 		client = netclient.DirectClient(0)
 	}
+	report := func(progress selfupdate.Progress) {
+		state.aiPost(func(state *State) {
+			if run := &state.update.run; run.serial == serial {
+				run.progress = progress
+			}
+		})
+	}
+	phases := func(phase selfupdate.Phase) {
+		state.aiPost(func(state *State) {
+			if run := &state.update.run; run.serial == serial && run.phase != updateFailed {
+				run.phase = updateDownloading
+				if phase == selfupdate.PhaseVerifying {
+					run.phase = updateVerifying
+				}
+			}
+		})
+	}
 	go func() {
-		staged, err := updater.Prepare(ctx, client, release,
-			func(progress selfupdate.Progress) {
-				state.aiPost(func(state *State) {
-					if install := &state.update.install; install.serial == serial {
-						install.progress = progress
-					}
-				})
-			},
-			func(phase selfupdate.Phase) {
-				state.aiPost(func(state *State) {
-					if install := &state.update.install; install.serial == serial && install.phase != installFailed {
-						install.phase = installDownloading
-						if phase == selfupdate.PhaseVerifying {
-							install.phase = installVerifying
-						}
-					}
-				})
-			})
-		if err == nil && ctx.Err() == nil {
-			state.aiPost(func(state *State) { state.installStaged(serial, staged) })
-			return
+		var err error
+		if download {
+			var path string
+			if path, err = updater.Download(ctx, client, release, report, phases); err == nil {
+				if ctx.Err() != nil {
+					return
+				}
+				err = selfupdate.SavePackage(path, destination)
+			}
+		} else {
+			var staged selfupdate.Staged
+			if staged, err = updater.Prepare(ctx, client, release, report, phases); err == nil {
+				if ctx.Err() != nil {
+					return
+				}
+				state.aiPost(func(state *State) { state.installStaged(serial, staged) })
+				return
+			}
 		}
-		state.aiPost(func(state *State) { state.finishInstall(serial, err) })
+		state.aiPost(func(state *State) { state.finishRun(serial, err) })
 	}()
 }
 
@@ -186,117 +259,165 @@ func (state *State) startInstall() {
 // also where a cancel would arrive: a cancel that lost the race is impossible
 // once this returns, because the dialog stops offering one.
 func (state *State) installStaged(serial int, staged selfupdate.Staged) {
-	install := &state.update.install
-	if install.serial != serial || install.cancel == nil || install.phase == installFailed {
+	run := &state.update.run
+	if run.serial != serial || run.cancel == nil || run.phase == updateFailed {
 		return // cancelled while the release was being prepared
 	}
-	install.phase = installInstalling
+	run.phase = updateInstalling
 	updater := state.options.Updater
 	go func() {
 		// The installer asks for the application to quit once the helper that
-		// replaces it is running. The quit is finishInstall's, on the window's
+		// replaces it is running. The quit is finishRun's, on the window's
 		// thread, and Launch returns right after the helper starts, so the
 		// application still quits right after that request.
 		err := updater.Launch(staged, func() {})
-		state.aiPost(func(state *State) { state.finishInstall(serial, err) })
+		state.aiPost(func(state *State) { state.finishRun(serial, err) })
 	}()
 }
 
-// finishInstall ends an attempt that has installed nothing yet, or one whose
-// installer has finished: it saves the state and quits so the replacement can
-// run.
-func (state *State) finishInstall(serial int, err error) {
-	install := &state.update.install
-	if install.serial != serial || install.cancel == nil {
+// finishRun ends an attempt: a package kept for the user reports where it was
+// saved, a failed one says why, and an installed one saves the state and quits
+// so the replacement can run.
+func (state *State) finishRun(serial int, err error) {
+	run := &state.update.run
+	if run.serial != serial || run.cancel == nil {
 		return // cancelled, or the window went away
 	}
-	install.cancel()
-	install.cancel = nil
+	run.cancel()
+	run.cancel = nil
 	if errors.Is(err, context.Canceled) {
 		return
 	}
 	if err != nil {
-		install.phase, install.err = installFailed, err
-		install.failure = strings.TrimPrefix(err.Error(), "selfupdate: ")
+		run.phase, run.err = updateFailed, err
+		run.failure = strings.TrimPrefix(err.Error(), "selfupdate: ")
 		if errors.Is(err, selfupdate.ErrNotAccepted) {
-			install.failure = state.messages.Tools.UpdateBlockedBySystem
+			run.failure = state.messages.Tools.UpdateBlockedBySystem
 		} else if errors.Is(err, update.ErrInterrupted) {
-			install.failure = state.messages.Tools.UpdateDownloadInterrupted
+			run.failure = state.messages.Tools.UpdateDownloadInterrupted
 		}
 		return
 	}
-	install.phase = installRestarting
+	if run.download {
+		run.phase = updateSaved
+		return
+	}
+	run.phase = updateRestarting
 	state.save()
 	state.options.Quit()
 }
 
 // cancelInstall stops a download and closes its dialog.
 func (state *State) cancelInstall() {
-	install := &state.update.install
-	if install.cancel != nil {
-		install.cancel()
-		install.cancel = nil
+	run := &state.update.run
+	if run.cancel != nil {
+		run.cancel()
+		run.cancel = nil
 	}
-	install.serial++
+	run.serial++
 	state.closeModal()
 	state.showNextPrompt()
 }
 
 func (state *State) clickUpdateProgress(id gfx.ID) {
-	install := &state.update.install
+	run := &state.update.run
 	switch id {
 	case hitUpdateProgressCancel:
-		if install.phase == installFailed {
+		switch run.phase {
+		case updateFailed, updateSaved:
 			state.closeModal()
 			state.showNextPrompt()
-		} else if install.phase != installRestarting && install.phase != installInstalling {
+		case updateRestarting, updateInstalling:
+		default:
 			state.cancelInstall()
 		}
 	case hitUpdateProgressDimiss:
-		if install.phase == installFailed {
+		if run.phase == updateFailed || run.phase == updateSaved {
 			state.closeModal()
 			state.showNextPrompt()
 		}
 	case hitUpdateProgressDirectRetry:
-		if install.phase == installFailed && netclient.IsProxyFailure(install.err) {
+		if run.phase == updateFailed && netclient.IsProxyFailure(run.err) {
 			state.update.direct = true
-			state.startInstall()
+			if run.download {
+				state.startUpdateRun(true, run.destination)
+			} else {
+				state.startInstall()
+			}
+		}
+	case hitUpdateProgressReveal:
+		if run.phase == updateSaved && run.destination != "" {
+			path := run.destination
+			state.closeModal()
+			state.showNextPrompt()
+			m := state.messages.Tools
+			state.revealLocalPath(path, m.ActionReveal, m.ActionRevealFailed, m.ActionRevealMissing)
 		}
 	case hitUpdateProgressPage:
-		if install.phase == installFailed {
+		if run.phase == updateFailed {
 			state.openExternal(state.update.release.URL)
 		}
 	}
 }
 
 func (state *State) declareUpdateProgress() {
-	install, m, pal := &state.update.install, state.messages.Tools, state.pal
+	run, m, pal := &state.update.run, state.messages.Tools, state.pal
 	title := fmt.Sprintf(m.UpdateDownloadingTitleFmt, state.update.release.Version)
 	bodyHeight := float32(68)
-	switch install.phase {
-	case installVerifying, installInstalling:
-		// The download is done: what is left is turning it into the new
-		// application, which the title should say rather than "downloading".
-		title = fmt.Sprintf(m.UpdateInstallingTitleFmt, state.update.release.Version)
-	case installRestarting:
+	switch run.phase {
+	case updateVerifying, updateInstalling:
+		if !run.download {
+			// The download is done: what is left is turning it into the new
+			// application, which the title should say rather than "downloading".
+			title = fmt.Sprintf(m.UpdateInstallingTitleFmt, state.update.release.Version)
+		}
+	case updateRestarting:
 		title = m.UpdateRestarting
 		bodyHeight = 40
-	case installFailed:
+	case updateSaved:
+		title = fmt.Sprintf(m.UpdateDownloadedTitleFmt, state.update.release.Version)
+		bodyHeight = 2 * 20
+	case updateFailed:
 		title = m.UpdateFailedTitle
+		if run.download {
+			title = m.UpdateDownloadFailedTitle
+		}
 		bodyHeight = 4 * 20
 	}
 	viewport := dialogViewport()
 	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 540, "", bodyHeight)
+	focus := hitUpdateProgressCancel
+	if run.phase == updateSaved {
+		focus = hitUpdateProgressReveal
+	}
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: title, Width: 540, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitUpdateProgressDimiss, CloseID: hitUpdateProgressCancel,
-		InitialFocusID: hitUpdateProgressCancel,
+		InitialFocusID: focus,
 	})
-	if install.phase == installFailed {
+	switch run.phase {
+	case updateSaved:
 		dialog.Body(func() {
 			ui.Column().Fill().Children(func() {
-				body := fmt.Sprintf(m.UpdateFailedBodyFmt, install.failure)
-				if netclient.IsProxyFailure(install.err) {
+				body := fmt.Sprintf(m.UpdateDownloadedBodyFmt, run.destination)
+				ui.Paragraph(body, 2).FontSize(metrics.FontSizeS).Color(pal.text).LineHeight(20).MarginSides(4, 0, 0, 0)
+			})
+		})
+		dialog.Footer(func() {
+			state.dialogActionFooter(
+				components.ButtonAction{ID: hitUpdateProgressCancel, Label: state.messages.LabelWindowClose, Variant: components.ButtonSecondary},
+				components.ButtonAction{ID: hitUpdateProgressReveal, Label: m.ActionReveal},
+			)
+		})
+	case updateFailed:
+		dialog.Body(func() {
+			ui.Column().Fill().Children(func() {
+				format := m.UpdateFailedBodyFmt
+				if run.download {
+					format = m.UpdateDownloadFailedBodyFmt
+				}
+				body := fmt.Sprintf(format, run.failure)
+				if netclient.IsProxyFailure(run.err) {
 					body += "\n\n" + m.GeneralUpdateDirectRetryNote
 				}
 				ui.Paragraph(body, 4).FontSize(metrics.FontSizeS).Color(pal.danger).LineHeight(20).MarginSides(4, 0, 0, 0)
@@ -305,33 +426,33 @@ func (state *State) declareUpdateProgress() {
 		actions := []components.ButtonAction{
 			{ID: hitUpdateProgressCancel, Label: state.messages.LabelWindowClose, Variant: components.ButtonSecondary},
 		}
-		if netclient.IsProxyFailure(install.err) {
+		if netclient.IsProxyFailure(run.err) {
 			actions = append(actions, components.ButtonAction{ID: hitUpdateProgressDirectRetry, Label: m.GeneralUpdateDirectRetry, Variant: components.ButtonDefault})
 		}
 		actions = append(actions, components.ButtonAction{ID: hitUpdateProgressPage, Label: m.UpdateOpenPage})
 		dialog.Footer(func() {
 			state.dialogActionFooter(actions...)
 		})
-	} else {
+	default:
 		line, fraction := "", float32(1)
-		switch install.phase {
-		case installDownloading:
-			progress := install.progress
-			if install.text.done != progress.Done || install.text.size != progress.Size {
-				install.text.done, install.text.size = progress.Done, progress.Size
-				install.text.line = formatBytes(progress.Done)
+		switch run.phase {
+		case updateDownloading:
+			progress := run.progress
+			if run.text.done != progress.Done || run.text.size != progress.Size {
+				run.text.done, run.text.size = progress.Done, progress.Size
+				run.text.line = formatBytes(progress.Done)
 				if progress.Size > 0 {
-					install.text.line += " / " + formatBytes(progress.Size)
+					run.text.line += " / " + formatBytes(progress.Size)
 				}
 			}
-			line = install.text.line
+			line = run.text.line
 			fraction = 0
 			if progress.Size > 0 {
 				fraction = float32(float64(progress.Done) / float64(progress.Size))
 			}
-		case installVerifying:
+		case updateVerifying:
 			line = m.UpdateVerifying
-		case installInstalling:
+		case updateInstalling:
 			line = m.UpdateInstalling
 		}
 		dialog.Body(func() {
@@ -341,12 +462,12 @@ func (state *State) declareUpdateProgress() {
 				ui.Text(line).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginSides(10, 0, 0, 0)
 			})
 		})
-		if install.phase != installRestarting {
+		if run.phase != updateRestarting {
 			action := components.ButtonAction{ID: hitUpdateProgressCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary}
 			// The installer is replacing the application either way once it has
 			// started, so the button stays where it was and stops offering what it
 			// cannot do.
-			action.Disabled = install.phase == installInstalling
+			action.Disabled = run.phase == updateInstalling
 			dialog.Footer(func() {
 				state.dialogActionFooter(action)
 			})

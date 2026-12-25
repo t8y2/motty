@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"motty/internal/i18n"
 	"motty/internal/localshell"
 	"motty/internal/remotestats"
 	"motty/internal/sshconn"
@@ -17,6 +20,18 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 )
+
+func TestShellFailureLineNamesUnsupportedPseudoConsole(t *testing.T) {
+	state := &State{messages: i18n.For(i18n.English)}
+	unsupported := fmt.Errorf("wrapped: %w", localshell.ErrPseudoConsoleUnsupported)
+	if got, want := state.shellFailureLine(unsupported), state.messages.ConnLocalShellUnsupported; got != want {
+		t.Fatalf("unsupported ConPTY failure = %q, want %q", got, want)
+	}
+	other := errors.New("program missing")
+	if got, want := state.shellFailureLine(other), fmt.Sprintf(state.messages.ConnShellFailedFmt, other); got != want {
+		t.Fatalf("other shell failure = %q, want %q", got, want)
+	}
+}
 
 func TestLocalShellOpeningDoesNotBlockTheWindow(t *testing.T) {
 	conn := newLocalConn("shell", networkProxyDirect)
