@@ -691,16 +691,22 @@ func (state *State) chooseLanguage(language i18n.Language) bool {
 	return state.setLanguage(language) || !wasChosen
 }
 
-// systemLanguage is the catalog for the first of the system's preferred languages
-// that has one, and English when none does.
-func (state *State) systemLanguage() i18n.Language {
-	for _, tag := range state.options.PreferredLanguages() {
-		primary, _, _ := strings.Cut(strings.ToLower(tag), "-")
-		switch primary {
+// PreferredLanguage selects the first supported language for both the workbench
+// and early launch messages. MOTTY_LANG can supply a raw POSIX locale.
+func PreferredLanguage(tags []string) i18n.Language {
+	for _, tag := range tags {
+		tag = strings.TrimSpace(tag)
+		primary := tag
+		if i := strings.IndexAny(tag, "-_.@"); i >= 0 {
+			primary = tag[:i]
+		}
+		switch strings.ToLower(primary) {
 		case "zh":
 			return i18n.ChineseVariant(tag)
 		case "en":
 			return i18n.English
+		case "ru":
+			return i18n.Russian
 		}
 	}
 	return i18n.English
@@ -737,6 +743,12 @@ func (state *State) applyLanguage() {
 	state.messages = i18n.For(state.language)
 	state.applyTextLanguage()
 	state.refreshEditMenu()
+	state.refreshLanguageViews()
+}
+
+// A settings reload from another window already replaced the catalog. Refresh
+// the labels cached by open views just as a local language change would.
+func (state *State) refreshLanguageViews() {
 	state.invalidateRemoteToolsWindows()
 	state.rebuildTransferCenter()
 	state.status = state.messages.StatusReadyIdle
@@ -989,7 +1001,7 @@ func (state *State) applyTerminalScrollback() {
 // The choices behind the General page's choice rows: a page Choice binds the
 // value itself, so these are the values it offers.
 var (
-	settingsLanguageChoices               = [...]i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese}
+	settingsLanguageChoices               = [...]i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese, i18n.Russian}
 	settingsAppearanceChoices             = [...]appearanceMode{appearanceFollowSystem, appearancePinnedDark, appearancePinnedLight, appearanceCustom}
 	settingsCornerChoices                 = [...]cornerStyle{cornersRounded, cornersSquare}
 	settingsWindowButtonChoices           = [...]windowButtonStyle{windowButtonsDesktop, windowButtonsTrafficLights}
@@ -1018,6 +1030,8 @@ func (state *State) settingsLanguageLabel(language i18n.Language) string {
 		return state.messages.SettingsLanguageChinese
 	case i18n.TraditionalChinese:
 		return state.messages.SettingsLanguageTraditionalChinese
+	case i18n.Russian:
+		return state.messages.SettingsLanguageRussian
 	}
 	return state.messages.SettingsLanguageEnglish
 }
