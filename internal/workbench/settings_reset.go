@@ -74,7 +74,7 @@ var (
 		"terminal_clipboard", "terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_paste_image",
 	}}
 	terminalBehaviorDefaults = settingsDefaults{fields: []string{
-		"tab_title_mode", "terminal_tab_title", "tab_double_click", "tab_numbers", "number_duplicate_tabs",
+		"tab_title_mode", "terminal_tab_title", "tab_double_click", "tab_numbers", "tab_ip_suffix", "number_duplicate_tabs",
 		"terminal_bell_off", "terminal_notifications", "terminal_show_latency",
 		"terminal_close_confirm", "close_window_confirm", "copy_credential_confirm",
 		"local_shell", "local_start", "container_prefer_bash",

@@ -349,6 +349,7 @@ type Messages struct {
 	SettingsTabsVertical                      string
 	SettingsTabNumbers                        string
 	SettingsTabIcons                          string
+	SettingsTabIPSuffix                       string
 	SettingsNumberDuplicateTabs               string
 	SettingsNumberDuplicateTabsDescription    string
 	SettingsTabNumberKeys                     string

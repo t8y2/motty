@@ -483,6 +483,7 @@ var ChineseMessages = Messages{
 	SettingsTabsVertical:                      "垂直",
 	SettingsTabNumbers:                        "显示标签编号",
 	SettingsTabIcons:                          "显示标签图标",
+	SettingsTabIPSuffix:                       "标签过窄时优先显示 IP 地址末尾",
 	SettingsNumberDuplicateTabs:               "自动编号同名标签",
 	SettingsNumberDuplicateTabsDescription:    "只影响新建标签，手动命名不受影响。",
 	HideAppNavigation:                         "隐藏应用导航栏",

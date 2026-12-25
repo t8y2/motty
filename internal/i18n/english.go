@@ -483,6 +483,7 @@ var EnglishMessages = Messages{
 	SettingsTabsVertical:                      "Vertical",
 	SettingsTabNumbers:                        "Tab numbers",
 	SettingsTabIcons:                          "Tab icons",
+	SettingsTabIPSuffix:                       "Keep the end of IP addresses visible in narrow tabs",
 	SettingsNumberDuplicateTabs:               "Number duplicate tab names",
 	SettingsNumberDuplicateTabsDescription:    "Only affects new tabs, not manually named tabs.",
 	HideAppNavigation:                         "Hide app navigation",

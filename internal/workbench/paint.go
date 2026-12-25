@@ -569,7 +569,7 @@ type windowBar struct {
 type barTab struct {
 	badge, light ui.Box
 	box          ui.Box // the tab's place, for a file drag looking for a target
-	pathLabel    string
+	keepLabelEnd bool
 	foreground   gfx.Color
 	title        ui.Box
 	output       outputAlertKind
@@ -1494,10 +1494,10 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 			titleColor.Alpha = 0
 		}
 		var title ui.Box
-		if state.tabDirectory(workspace) != "" {
-			// Reserve the same layout space as text, then shorten the path once
-			// the actual width is known. Ordinary names keep tail ellipsis.
-			entry.pathLabel = label
+		if state.tabDirectory(workspace) != "" || state.tabIPSuffix && isTabIPLabel(label) {
+			// Both paths and IP addresses can be shortened from the left once
+			// the actual width is known. Keep the full label for hover and edit.
+			entry.keepLabelEnd = true
 			title = ui.Slot().Size(ui.Canvas().TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium), 20).Shrink(1)
 		} else {
 			title = ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(titleColor).LineHeight(20).Ellipsis()

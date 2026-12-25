@@ -64,6 +64,7 @@ type savedState struct {
 	TabHoverDelayMS            int                     `json:"tab_hover_delay_ms,omitempty"`
 	TabNumbers                 bool                    `json:"tab_numbers,omitempty"`
 	TabIconsHidden             bool                    `json:"tab_icons_hidden,omitempty"`
+	TabIPSuffix                bool                    `json:"tab_ip_suffix,omitempty"`
 	NumberDuplicateTabs        bool                    `json:"number_duplicate_tabs,omitempty"`
 	HiddenNav                  []string                `json:"hidden_nav,omitempty"`
 	NavOrder                   []string                `json:"nav_order,omitempty"`
@@ -787,6 +788,7 @@ func (state *State) snapshot() savedState {
 		TabHoverDelayMS:              state.tabHoverDelayMS,
 		TabNumbers:                   state.tabNumbers,
 		TabIconsHidden:               state.tabIconsHidden,
+		TabIPSuffix:                  state.tabIPSuffix,
 		NumberDuplicateTabs:          state.numberDuplicateTabs,
 		HiddenNav:                    state.hiddenNav.savedKeys(),
 		NavOrder:                     state.navOrderKeys(),
@@ -1747,6 +1749,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalRightClickPaste = saved.TerminalRightClickPaste
 	state.terminalMiddleClickPasteOff = saved.TerminalMiddleClickPasteOff
 	state.terminalCtrlVPasteOff = saved.TerminalCtrlVPasteOff
+	state.tabIPSuffix = saved.TabIPSuffix
 	state.numberDuplicateTabs = saved.NumberDuplicateTabs
 	state.tabTitleMode = saved.TabTitleMode
 	if state.tabTitleMode == "" && saved.TerminalTabTitle {

@@ -977,6 +977,7 @@ func (state *State) paintTerminalBehaviorTab(page *settingsPage) {
 		settingsSelectRow(page, messages.SettingsTabDoubleClick, "", &state.tabDoubleClick, settingsTabDoubleClickChoices[:], state.settingsTabDoubleClickLabel, nil,
 			func() { state.save() })
 		page.toggleRow(messages.SettingsTabNumbers, "", state.tabNumbers, hitSettingsTabNumbers)
+		page.toggleRow(messages.SettingsTabIPSuffix, "", state.tabIPSuffix, hitSettingsTabIPSuffix)
 		page.toggleRow(messages.SettingsNumberDuplicateTabs, messages.SettingsNumberDuplicateTabsDescription, state.numberDuplicateTabs, hitSettingsNumberDuplicateTabs)
 		numberKey := state.tabNumberChoice()
 		settingsChoiceRow(page, messages.SettingsTabNumberKeys, messages.SettingsTabNumberKeysDescription, &numberKey, tabNumberChoices[:], state.tabNumberChoiceLabel,

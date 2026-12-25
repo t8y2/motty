@@ -675,6 +675,7 @@ type State struct {
 	tabHover               windowTabHover
 	tabNumbers             bool // each tab shows its place number next to the name
 	tabIconsHidden         bool // the tab icons are hidden, keeping the label and the connection light
+	tabIPSuffix            bool
 	numberDuplicateTabs    bool
 	// hiddenNav is the set of page rows the sidebar leaves out. Hiding is the
 	// entry only: the page keeps its section, shortcuts and command entry.

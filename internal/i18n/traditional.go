@@ -483,6 +483,7 @@ var TraditionalMessages = Messages{
 	SettingsTabsVertical:                      "垂直",
 	SettingsTabNumbers:                        "顯示標籤編號",
 	SettingsTabIcons:                          "顯示分頁圖示",
+	SettingsTabIPSuffix:                       "標籤過窄時優先顯示 IP 位址末尾",
 	SettingsNumberDuplicateTabs:               "自動編號同名標籤",
 	SettingsNumberDuplicateTabsDescription:    "只影響新建標籤，手動命名不受影響。",
 	HideAppNavigation:                         "隱藏應用程式導覽列",
