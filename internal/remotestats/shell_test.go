@@ -1,13 +1,16 @@
 package remotestats
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Execute the SSH command through real login shells, including fish's distinct
@@ -62,34 +65,106 @@ func TestLinuxShellCommandPreservesScriptBytes(t *testing.T) {
 	})
 }
 
-// runLinuxDiskCollector runs the production disk collector with fixture
-// kernel files and df output, keeping the row parsing and dedupe intact.
-func runLinuxDiskCollector(t *testing.T, shell string, args []string, diskstats, mountinfo, df string) string {
+// diskCollectorOptions drives the production Linux disk section between
+// `df_cmd=` and the network awk with fake df (and optionally timeout) tools on
+// PATH. Fake df bodies run under /bin/sh and log each invocation's arguments to
+// df-calls.log so tests can prove local -l and network probes really ran.
+type diskCollectorOptions struct {
+	diskstats     string
+	mountinfo     string
+	dfScript      string
+	timeoutScript string
+	// isolatedPath restricts PATH inside the script to its bin dir, which holds
+	// wrappers for the non-timeout core tools plus fake df and fake timeout (if
+	// set) but no system timeout. The original PATH is in MOTTY_TEST_REAL_PATH.
+	isolatedPath bool
+}
+
+func runDiskCollector(t *testing.T, shell string, args []string, opts diskCollectorOptions) (string, time.Duration, string) {
 	t.Helper()
 	dir := t.TempDir()
-	for name, contents := range map[string]string{
-		"diskstats": diskstats,
-		"mountinfo": mountinfo,
-		"df":        "#!/bin/sh\ncat <<'ROWS'\n" + df + "ROWS\n",
-	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0700); err != nil {
+	binDir := filepath.Join(dir, "bin")
+	for _, d := range []string{binDir, filepath.Join(dir, "tmp")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	start := strings.Index(detailsCommand, "$df_cmd 2>/dev/null")
+	files := map[string]string{
+		"diskstats":                opts.diskstats,
+		"mountinfo":                opts.mountinfo,
+		filepath.Join("bin", "df"): "#!/bin/sh\nprintf '%s|' \"$@\" >> df-calls.log\n" + opts.dfScript + "\n",
+	}
+	if opts.timeoutScript != "" {
+		files[filepath.Join("bin", "timeout")] = "#!/bin/sh\nprintf '%s|' \"$@\" >> timeout-calls.log\n" + opts.timeoutScript + "\n"
+	}
+	for name, contents := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if opts.isolatedPath {
+		// Real tools are reached through wrappers that restore the original
+		// PATH; timeout deliberately gets no wrapper.
+		for _, tool := range []string{"awk", "cat", "rm", "mktemp", "date", "sleep"} {
+			body := "#!/bin/sh\nPATH=\"$MOTTY_TEST_REAL_PATH\"\nexport PATH\nexec " + tool + " \"$@\"\n"
+			if err := os.WriteFile(filepath.Join(binDir, tool), []byte(body), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	start := strings.Index(detailsCommand, "df_cmd=")
 	end := strings.Index(detailsCommand, "\nawk 'NR>2")
 	if start < 0 || end <= start {
 		t.Fatal("disk collector boundaries missing")
 	}
-	script := "df_cmd='" + filepath.Join(dir, "df") + "'\n" + detailsCommand[start:end]
-	script = strings.NewReplacer("/proc/diskstats", filepath.Join(dir, "diskstats"), "/proc/self/mountinfo", filepath.Join(dir, "mountinfo")).Replace(script)
+	script := "TMPDIR=$(pwd)/tmp\nexport TMPDIR\n"
+	if opts.isolatedPath {
+		script += "MOTTY_TEST_REAL_PATH=$PATH\nexport MOTTY_TEST_REAL_PATH\nPATH=bin\nexport PATH\n"
+	}
+	script += strings.NewReplacer("/proc/diskstats", "diskstats", "/proc/self/mountinfo", "mountinfo").Replace(detailsCommand[start:end])
 	ctx, cancel := context.WithTimeout(context.Background(), statsWait())
 	defer cancel()
-	output, err := exec.CommandContext(ctx, shell, append(args, "-c", linuxShellCommand(script))...).CombinedOutput()
-	if err != nil {
-		t.Fatalf("disk collector failed: %v: %s", err, output)
+	cmd := exec.CommandContext(ctx, shell, append(args, "-c", linuxShellCommand(script))...)
+	cmd.Dir = dir
+	pathEnv := binDir + string(os.PathListSeparator) + os.Getenv("PATH")
+	if opts.isolatedPath {
+		pathEnv = os.Getenv("PATH")
 	}
-	return string(output)
+	cmd.Env = append(os.Environ(), "PATH="+pathEnv)
+	// Shell job-control messages ("Killed") go to stderr, not into the protocol.
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.WaitDelay = 15 * time.Second
+	started := time.Now()
+	err := cmd.Run()
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatalf("disk collector failed: %v: %s (stdout %s)", err, stderr.String(), stdout.String())
+	}
+	return stdout.String(), elapsed, dir
+}
+
+func runLinuxDiskCollector(t *testing.T, shell string, args []string, diskstats, mountinfo, df string) string {
+	t.Helper()
+	out, _, _ := runDiskCollector(t, shell, args, diskCollectorOptions{
+		diskstats: diskstats,
+		mountinfo: mountinfo,
+		dfScript:  "cat <<'ROWS'\n" + df + "ROWS",
+	})
+	return out
+}
+
+func parseDiskOutput(t *testing.T, output string) map[string]Disk {
+	t.Helper()
+	details, err := parseDetails(append([]byte("info\t1\t0\t0\t0\t1\ttest\n"), output...))
+	if err != nil {
+		t.Fatalf("parseDetails failed: %v; output: %s", err, output)
+	}
+	got := make(map[string]Disk, len(details.Disks))
+	for _, disk := range details.Disks {
+		got[disk.Path] = disk
+	}
+	return got
 }
 
 func TestLinuxDiskCollectionThroughLoginShells(t *testing.T) {
@@ -235,6 +310,351 @@ func TestLinuxMonitorSamplesThroughFishWithoutGPUFiles(t *testing.T) {
 		t.Skip("fish unavailable")
 	}
 	checkLinuxMonitorSamples(t, fish, "--no-config")
+}
+
+func requireGNUKillTimeout(t *testing.T) {
+	t.Helper()
+	timeoutPath, err := exec.LookPath("timeout")
+	if err != nil {
+		t.Skipf("timeout unavailable: %v", err)
+	}
+	if err := exec.Command(timeoutPath, "-k", "1", "1", "true").Run(); err != nil {
+		t.Skipf("timeout has no -k support: %v", err)
+	}
+}
+
+// A hung network mount must not take / and the other local disks down with it,
+// nor hide another healthy network mount. Exercises the real shell collector,
+// timeout and awk with a fake df that only answers local -l calls immediately.
+func TestLinuxDiskCollectorKeepsLocalDisksWhenNetworkMountsHang(t *testing.T) {
+	const mountinfo = `1 0 8:1 / / rw - ext4 /dev/sda1 rw
+2 1 8:16 / /mnt/ssd rw - ext4 /dev/sdb rw
+3 1 0:44 / /mnt/nfs-ok rw - nfs4 nas-ok:/export rw
+4 1 0:45 / /mnt/nfs-hung rw - nfs4 nas-hung:/export rw
+`
+	const diskstats = "8 1 sda1 1 0 100 0 1 0 31164224 0\n8 16 sdb 1 0 100 0 1 0 124634976 0\n"
+	const localCase = `case " $* " in
+    *" -l "*)
+        printf '%s\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on' '/dev/sda1 29614060 19273152 8811260 69% /' '/dev/sdb 245024372 125400036 107104700 54% /mnt/ssd'
+        exit 0
+        ;;
+esac
+last=
+for last in "$@"; do :; done
+if [ "$last" = "/mnt/nfs-ok" ]; then
+    printf '%s\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on' 'nas-ok:/export 1000000 300000 700000 30% /mnt/nfs-ok'
+    exit 0
+fi
+`
+	monitorLoginShells(t, func(t *testing.T, shell string, args []string) {
+		requireGNUKillTimeout(t)
+		for _, hang := range []struct {
+			name, script string
+		}{
+			{"sleep hangs", "sleep 30\n"},
+			{"ignores SIGTERM", "trap '' TERM\nwhile :; do sleep 5; done\n"},
+		} {
+			t.Run(hang.name, func(t *testing.T) {
+				out, elapsed, dir := runDiskCollector(t, shell, args, diskCollectorOptions{
+					diskstats: diskstats,
+					mountinfo: mountinfo,
+					dfScript:  localCase + hang.script,
+				})
+				if elapsed > 4*time.Second {
+					t.Fatalf("collector took %v with a hung network mount; want under 4s", elapsed)
+				}
+				got := parseDiskOutput(t, out)
+				for path, want := range map[string]Disk{
+					"/":           {Path: "/", Total: 29614060 << 10, Percent: 69},
+					"/mnt/ssd":    {Path: "/mnt/ssd", Total: 245024372 << 10, Percent: 54},
+					"/mnt/nfs-ok": {Path: "/mnt/nfs-ok", Total: 1000000 << 10, Percent: 30},
+				} {
+					disk, ok := got[path]
+					if !ok || disk.Total != want.Total || disk.Percent != want.Percent || disk.Virtual {
+						t.Errorf("disk %q = %+v (present=%v), want %+v; all: %+v", path, disk, ok, want, got)
+					}
+				}
+				if got["/"].ioCounters != true || got["/mnt/nfs-ok"].ioCounters {
+					t.Errorf("ioCounters not preserved for local / or omitted for NFS: %+v", got)
+				}
+				if _, ok := got["/mnt/nfs-hung"]; ok {
+					t.Errorf("hung mount appeared without data: %+v", got["/mnt/nfs-hung"])
+				}
+				calls, err := os.ReadFile(filepath.Join(dir, "df-calls.log"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(calls), "-Pk|-l|") || !strings.Contains(string(calls), "-Pk|/mnt/nfs") {
+					t.Fatalf("fake df was not exercised for both local -l and network probes:\n%s", calls)
+				}
+				if entries, err := os.ReadDir(filepath.Join(dir, "tmp")); err != nil || len(entries) != 0 {
+					t.Fatalf("probe temp dir was not cleaned up: %v, %v", entries, err)
+				}
+			})
+		}
+	})
+}
+
+// SMB sources and mount points can both contain spaces (and NFS sources too);
+// local and network rows merge, headers repeat and overlapping rows dedupe.
+func TestLinuxDiskCollectorMergesNetworkMountsWithSpaces(t *testing.T) {
+	const mountinfo = `1 0 8:1 / / rw - ext4 /dev/sda1 rw
+2 1 8:16 / /mnt/ssd rw - ext4 /dev/sdb rw
+3 1 0:44 / /mnt/my\040share rw - nfs nas:/my share rw
+4 1 0:45 / /mnt/team\040share rw - cifs //nas/Team Share rw
+5 1 0:46 / /mnt/smb3 rw - smb3 //nas/smb3 rw
+`
+	const dfScript = `case " $* " in
+    *" -l "*)
+        printf '%s\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on' '/dev/sda1 29614060 19273152 8811260 69% /' '/dev/sdb 245024372 125400036 107104700 54% /mnt/ssd'
+        ;;
+    *)
+        printf '%s\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on' \
+            'nas:/my share 976762584 488381292 488381292 50% /mnt/my share' \
+            '//nas/Team Share 2000000 840000 1160000 42% /mnt/team share' \
+            '//nas/smb3 500000 100000 400000 20% /mnt/smb3'
+        ;;
+esac
+`
+	monitorLoginShells(t, func(t *testing.T, shell string, args []string) {
+		requireGNUKillTimeout(t)
+		out, _, _ := runDiskCollector(t, shell, args, diskCollectorOptions{
+			diskstats: "8 1 sda1 1 0 100 0 1 0 31164224 0\n8 16 sdb 1 0 100 0 1 0 124634976 0\n",
+			mountinfo: mountinfo,
+			dfScript:  dfScript,
+		})
+		details, err := parseDetails(append([]byte("info\t1\t0\t0\t0\t1\ttest\n"), out...))
+		if err != nil {
+			t.Fatalf("parseDetails: %v; output: %s", err, out)
+		}
+		want := []Disk{
+			{Path: "/", Percent: 69, Total: 29614060 << 10},
+			{Path: "/mnt/ssd", Percent: 54, Total: 245024372 << 10},
+			{Path: "/mnt/my share", Percent: 50, Total: 976762584 << 10},
+			{Path: "/mnt/team share", Percent: 42, Total: 2000000 << 10},
+			{Path: "/mnt/smb3", Percent: 20, Total: 500000 << 10},
+		}
+		if len(details.Disks) != len(want) {
+			t.Fatalf("disks = %+v, want %d merged deduplicated rows", details.Disks, len(want))
+		}
+		for i, w := range want {
+			disk := details.Disks[i]
+			if disk.Path != w.Path || disk.Percent != w.Percent || disk.Total != w.Total || disk.Virtual || disk.ioCounters != (i < 2) {
+				t.Errorf("disk %d = %+v, want %+v", i, disk, w)
+			}
+		}
+	})
+}
+
+// Older BusyBox timeout rejects -k and requires -t SECONDS. Network probes use
+// that -t form (bounded), while local -l output is unaffected.
+func TestLinuxDiskCollectorBusyBoxTimeout(t *testing.T) {
+	realTimeout, err := exec.LookPath("timeout")
+	if err != nil {
+		t.Skipf("timeout unavailable to back fake BusyBox timeout: %v", err)
+	}
+	quotedTimeout := "'" + strings.ReplaceAll(filepath.ToSlash(realTimeout), "'", `'\''`) + "'"
+	const mountinfo = `1 0 8:1 / / rw - ext4 /dev/sda1 rw
+2 1 8:16 / /mnt/local-data rw - ext4 /dev/sdb rw
+3 1 0:44 / /mnt/nfs-bb-ok rw - nfs nas:/ok rw
+4 1 0:45 / /mnt/nfs-bb-hung rw - nfs nas:/hung rw
+`
+	const dfScript = `case " $* " in
+    *" -l "*)
+        printf '%s\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on' '/dev/sda1 100000 30000 70000 30% /' '/dev/sdb 200000 50000 150000 25% /mnt/local-data'
+        exit 0
+        ;;
+esac
+last=
+for last in "$@"; do :; done
+case "$last" in
+    /mnt/nfs-bb-ok) printf '%s\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on' 'nas:/ok 1000000 400000 600000 40% /mnt/nfs-bb-ok' ;;
+    *) exec sleep 30 ;;
+esac
+`
+	monitorLoginShells(t, func(t *testing.T, shell string, args []string) {
+		timeoutScript := `case "${1:-}" in
+    -k) echo "timeout: invalid option -- 'k'" >&2; exit 1 ;;
+    -t)
+        shift
+        secs=$1
+        shift
+        exec ` + quotedTimeout + ` "$secs" "$@"
+        ;;
+    *) exit 1 ;;
+esac
+`
+		// Without -k, timeout cannot force-kill a process that ignores SIGTERM;
+		// the collector's own network deadline must still bound the sample.
+		for _, hang := range []string{"exec sleep 30", "trap '' TERM\nsleep 30"} {
+			out, elapsed, dir := runDiskCollector(t, shell, args, diskCollectorOptions{
+				diskstats:     "8 1 sda1 1 0 100 0 1 0 10 0\n",
+				mountinfo:     mountinfo,
+				dfScript:      strings.Replace(dfScript, "exec sleep 30", hang, 1),
+				timeoutScript: timeoutScript,
+			})
+			if elapsed > 4*time.Second {
+				t.Fatalf("BusyBox timeout collector (%q) took %v, want under 4s", hang, elapsed)
+			}
+			timeoutCalls, err := os.ReadFile(filepath.Join(dir, "timeout-calls.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(timeoutCalls), "-k|1|1|true|") || !strings.Contains(string(timeoutCalls), "-t|2|df|") {
+				t.Fatalf("expected rejected -k probe and -t 2 network probes, got timeout calls:\n%s", timeoutCalls)
+			}
+			got := parseDiskOutput(t, out)
+			for _, path := range []string{"/", "/mnt/local-data", "/mnt/nfs-bb-ok"} {
+				if disk, ok := got[path]; !ok || disk.Virtual {
+					t.Errorf("missing non-virtual disk %q: %+v", path, got)
+				}
+			}
+			if _, ok := got["/mnt/nfs-bb-hung"]; ok {
+				t.Errorf("hung BusyBox network mount should have been bounded: %+v", got)
+			}
+		}
+	})
+}
+
+// With no timeout(1) on PATH at all, the collector must fall back to df -Pk -l
+// alone and never launch an unbounded network df that could hang forever.
+func TestLinuxDiskCollectorFallsBackToLocalWithoutTimeout(t *testing.T) {
+	const mountinfo = `1 0 8:1 / / rw - ext4 /dev/sda1 rw
+2 1 8:16 / /mnt/local rw - ext4 /dev/sdb rw
+3 1 0:44 / /mnt/nfs rw - nfs4 nas:/export rw
+4 1 0:45 / /mnt/nas rw - cifs //nas/share rw
+`
+	const dfScript = `case " $* " in
+    *" -l "*)
+        printf '%s\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on' '/dev/sda1 100000 30000 70000 30% /' '/dev/sdb 200000 50000 150000 25% /mnt/local'
+        ;;
+    *)
+        printf 'called\n' >> unbounded-network.log
+        exec sleep 60
+        ;;
+esac
+`
+	monitorLoginShells(t, func(t *testing.T, shell string, args []string) {
+		out, elapsed, dir := runDiskCollector(t, shell, args, diskCollectorOptions{
+			diskstats:    "8 1 sda1 1 0 100 0 1 0 10 0\n8 16 sdb 1 0 100 0 1 0 10 0\n",
+			mountinfo:    mountinfo,
+			dfScript:     dfScript,
+			isolatedPath: true,
+		})
+		if elapsed > 2*time.Second {
+			t.Fatalf("local fallback took %v, want under 2s", elapsed)
+		}
+		got := parseDiskOutput(t, out)
+		if len(got) != 2 || got["/"].Percent != 30 || got["/mnt/local"].Percent != 25 {
+			t.Fatalf("local fallback disks = %+v, want / and /mnt/local", got)
+		}
+		calls, err := os.ReadFile(filepath.Join(dir, "df-calls.log"))
+		if err != nil || strings.TrimSpace(string(calls)) == "" {
+			t.Fatalf("fake df did not run: %v, %q", err, calls)
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+			if line != "-Pk|-l|" {
+				t.Fatalf("unexpected df invocation without timeout: %q (all calls: %s)", line, calls)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(dir, "unbounded-network.log")); !os.IsNotExist(err) {
+			t.Fatalf("an unbounded network df ran without timeout (err=%v)", err)
+		}
+	})
+}
+
+// With more than 64 virtual mounts arriving before real local and network
+// volumes, real disks must not be crowded out before the 64-row cut.
+func TestLinuxDiskCollectorKeepsRealDisksBeforeVirtualCap(t *testing.T) {
+	var mountinfo, localRows, netCases strings.Builder
+	mountinfo.WriteString("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n")
+	localRows.WriteString("Filesystem 1024-blocks Used Available Capacity Mounted on\n")
+	for i := 0; i < 80; i++ {
+		fmt.Fprintf(&mountinfo, "%d 1 0:%d / /run/virt%d rw - tmpfs tmpfs rw\n", 10+i, 1000+i, i)
+		fmt.Fprintf(&localRows, "tmpfs 500000 5000 495000 1%% /run/virt%d\n", i)
+	}
+	localRows.WriteString("/dev/sda1 1000000 100000 900000 10% /\n")
+	for i := 0; i < 12; i++ {
+		fmt.Fprintf(&mountinfo, "%d 1 0:%d / /mnt/nfs%d rw - nfs4 nas:/exp%d rw\n", 200+i, 2000+i, i, i)
+		fmt.Fprintf(&netCases, "    /mnt/nfs%d) printf '%%s\\n' 'Filesystem 1024-blocks Used Available Capacity Mounted on' 'nas:/exp%d 2000000 %d %d %d%% /mnt/nfs%d' ;;\n",
+			i, i, 400000+i*10000, 1600000-i*10000, 20+i, i)
+	}
+	dfScript := "case \" $* \" in\n    *\" -l \"*) cat <<'ROWS'\n" + localRows.String() + "ROWS\n        exit 0 ;;\nesac\n" +
+		"last=\nfor last in \"$@\"; do :; done\ncase \"$last\" in\n" + netCases.String() + "esac\n"
+
+	monitorLoginShells(t, func(t *testing.T, shell string, args []string) {
+		requireGNUKillTimeout(t)
+		out, _, _ := runDiskCollector(t, shell, args, diskCollectorOptions{
+			diskstats: "8 1 sda1 1 0 100 0 1 0 100 0\n",
+			mountinfo: mountinfo.String(),
+			dfScript:  dfScript,
+		})
+		details, err := parseDetails(append([]byte("info\t1\t0\t0\t0\t1\ttest\n"), out...))
+		if err != nil {
+			t.Fatalf("parseDetails: %v", err)
+		}
+		if len(details.Disks) != 64 {
+			t.Fatalf("Disks length = %d, want 64 (total=%d rows seen)", len(details.Disks), len(details.Disks))
+		}
+		if details.Disks[0].Path != "/" || details.Disks[0].Virtual {
+			t.Fatalf("first disk = %+v, want /", details.Disks[0])
+		}
+		gotReal := map[string]bool{}
+		for i := 0; i < 13; i++ {
+			disk := details.Disks[i]
+			if disk.Virtual {
+				t.Fatalf("disk %d (%+v) is virtual; non-virtual disks were crowded out: %+v", i, disk, details.Disks)
+			}
+			gotReal[disk.Path] = true
+		}
+		for i := 0; i < 12; i++ {
+			path := fmt.Sprintf("/mnt/nfs%d", i)
+			if !gotReal[path] {
+				t.Errorf("NFS disk %s missing from non-virtual top rows: %+v", path, details.Disks[:13])
+			}
+		}
+		for i := 13; i < len(details.Disks); i++ {
+			if !details.Disks[i].Virtual {
+				t.Errorf("non-virtual disk %+v placed after virtual disks", details.Disks[i])
+			}
+		}
+	})
+}
+
+// parseDetails itself must sort before applying the 64-row bound, not just rely
+// on the awk collector having done so. Runs without a shell on any host OS.
+func TestParseDetailsSortsDisksBeforeLimit(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("info\t4\t0\t0\t0\t10\ttest\n")
+	for i := 0; i < 100; i++ {
+		fmt.Fprintf(&b, "disk\t1000\t900\t100\t90%%\t1\t/run/virt%d\t0\t0\t0\n", i)
+	}
+	b.WriteString("disk\t10000\t1000\t9000\t10%\t0\t/\t5\t6\t1\n")
+	for i := 0; i < 10; i++ {
+		fmt.Fprintf(&b, "disk\t500000\t250000\t250000\t50%%\t0\t/mnt/nfs%d\t0\t0\t0\n", i)
+	}
+	d, err := parseDetails([]byte(b.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Disks) != 64 {
+		t.Fatalf("len(Disks) = %d, want 64", len(d.Disks))
+	}
+	if d.Disks[0].Path != "/" || d.Disks[0].Virtual {
+		t.Fatalf("first disk = %+v, want non-virtual /", d.Disks[0])
+	}
+	seen := map[string]bool{}
+	for i := 0; i < 11; i++ {
+		if d.Disks[i].Virtual {
+			t.Fatalf("virtual disk at index %d crowded out non-virtual disks: %+v", i, d.Disks)
+		}
+		seen[d.Disks[i].Path] = true
+	}
+	for i := 0; i < 10; i++ {
+		if path := fmt.Sprintf("/mnt/nfs%d", i); !seen[path] {
+			t.Fatalf("NFS disk %s missing from top 11: %v", path, seen)
+		}
+	}
 }
 
 // macOS reports the path of the executable, which is often longer than the

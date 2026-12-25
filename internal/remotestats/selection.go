@@ -134,6 +134,8 @@ func selectedDetails(script string, darwin bool, m Metrics) string {
 			script = replaceSection(script, "[ -r /proc/stat ]", "df_cmd=", "printf 'info\\t1\\t0\\t0\\t0\\t0\\t-\\n'\n")
 		}
 		if m&Disks == 0 {
+			// df_cmd= starts the local and network disk collectors and their awk;
+			// awk 'NR>2 starts the network interface section.
 			script = replaceSection(script, "df_cmd=", "awk 'NR>2", "")
 		}
 		if m&NetworkIO == 0 {
