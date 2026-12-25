@@ -26,6 +26,7 @@ import (
 	"motty/internal/ai/reasoning"
 	"motty/internal/ai/store"
 	"motty/internal/aiproviderimport"
+	"motty/internal/localshell"
 	"motty/internal/vault"
 
 	"github.com/vivaui/viva/gfx"
@@ -130,6 +131,7 @@ const (
 	aiDialogClear
 	aiDialogCLILogin
 	aiDialogCLIConfirm
+	aiDialogACPTrust
 	aiDialogImport
 	aiDialogMCPAllowAll
 	aiDialogAgentAllowAll
@@ -203,6 +205,7 @@ type aiSettingsUI struct {
 	// keep their rows, pointers and scroll between paints.
 	presetOpen     bool
 	presetFocus    bool
+	presetExpanded [2]bool
 	presetLists    [2]ui.ListState
 	name           text.Editor
 	baseURL        text.Editor
@@ -381,7 +384,14 @@ func (state *State) aiAutoFetchModels() {
 	isCLI := store.IsCLIKind(provider.Kind)
 	if !provider.ModelsInvalidated {
 		for _, model := range state.ai.models {
-			if model.ProviderID == provider.ID && (!isCLI || model.Name != "default") {
+			if model.ProviderID != provider.ID {
+				continue
+			}
+			if provider.Kind == store.KindACP {
+				if model.Discovered {
+					return
+				}
+			} else if !isCLI || model.Name != "default" {
 				return
 			}
 		}
@@ -765,6 +775,13 @@ func (state *State) aiDialogClick(id gfx.ID) {
 		if id == hitAISetFormDismiss || id == hitAISetFormClose || id == hitAISetFormCancel {
 			state.aiStopCLILogin()
 		}
+	case aiDialogACPTrust:
+		switch id {
+		case hitAISetConfirmCancel:
+			cfg.dialog = aiDialogProvider
+		case hitAISetConfirmAction:
+			state.aiSubmitProvider()
+		}
 	case aiDialogCLIConfirm:
 		switch id {
 		case hitAISetConfirmCancel:
@@ -780,12 +797,14 @@ func (state *State) aiDialogClick(id gfx.ID) {
 		case id == hitAISetFormSubmit:
 			state.aiSubmitProvider()
 		case id == hitAISetFormPreset:
-			cfg.presetOpen = !cfg.presetOpen
-			cfg.presetFocus = cfg.presetOpen
+			if cfg.presetOpen {
+				cfg.presetOpen = false
+			} else {
+				state.aiOpenPresetPicker()
+			}
 		case id.Scope() == hitAISetPresetRow:
 			if index, ok := id.In(hitAISetPresetRow); ok {
 				state.aiChoosePreset(index)
-				cfg.presetOpen = false
 			}
 		}
 	case aiDialogDelete:
@@ -969,7 +988,7 @@ func (state *State) aiSettingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false
 	}
 	cfg := &state.ai.cfg
-	if cfg.dialog == aiDialogMCPAllowAll || cfg.dialog == aiDialogAgentAllowAll || cfg.dialog == aiDialogCLIConfirm {
+	if cfg.dialog == aiDialogMCPAllowAll || cfg.dialog == aiDialogAgentAllowAll || cfg.dialog == aiDialogCLIConfirm || cfg.dialog == aiDialogACPTrust {
 		return gfx.EventResult{}, false // the alert's focus trap owns its keys
 	}
 	if cfg.dialog == aiDialogNone {
@@ -1242,6 +1261,15 @@ func (state *State) aiToggleProvider(index int) {
 	state.aiWrote()
 }
 
+// aiOpenPresetPicker reveals the selected provider and collapses other groups.
+func (state *State) aiOpenPresetPicker() {
+	cfg := &state.ai.cfg
+	for i, group := range aiPresetGroups {
+		cfg.presetExpanded[i] = slices.Contains(group, cfg.preset)
+	}
+	cfg.presetOpen, cfg.presetFocus = true, true
+}
+
 // aiOpenProviderForm opens the provider dialog for a new provider (id empty)
 // or to edit one. Editing puts the saved key in the field, masked, as the host
 // dialog does with a saved password; the field's eye button shows it.
@@ -1262,6 +1290,11 @@ func (state *State) aiOpenProviderForm(id string) {
 	cfg.apiKey.Restrict(printableLine, 600)
 	cfg.cliPath.Restrict(printableLine, 4096)
 	if id == "" {
+		cfg.preset = -1
+		for i := range cfg.presetLists {
+			cfg.presetLists[i].Select(-1)
+		}
+		state.aiOpenPresetPicker()
 		return
 	}
 	provider, ok := state.aiProviderByID(id)
@@ -1330,6 +1363,10 @@ func validBaseURL(raw string) bool {
 
 func (state *State) aiSubmitProvider() {
 	cfg := &state.ai.cfg
+	confirmed := cfg.dialog == aiDialogACPTrust
+	if confirmed {
+		cfg.dialog = aiDialogProvider
+	}
 	m := state.messages.AISettings
 	name := strings.TrimSpace(cfg.name.String())
 	base := strings.TrimSpace(cfg.baseURL.String())
@@ -1377,6 +1414,14 @@ func (state *State) aiSubmitProvider() {
 	}
 	if cliProvider {
 		provider.CLIPath = strings.TrimSpace(cfg.cliPath.String())
+		if provider.Kind == store.KindACP && (cfg.editID == "" || provider.CLIPath != "") {
+			args, err := localshell.ParseUserArgs(provider.CLIPath)
+			if err != nil || len(args) == 0 || args[0] == "" {
+				cfg.formErr = m.ACPInvalid
+				cfg.formFocus = aiFormFocusCLIPath
+				return
+			}
+		}
 		if provider.CLIPath == cfg.cliAutoPath {
 			provider.CLIPath = ""
 		}
@@ -1400,6 +1445,10 @@ func (state *State) aiSubmitProvider() {
 			provider.ProxyURL != old.ProxyURL || proxyPassword != "" || keyChanged || provider.AuthStyle != old.AuthStyle ||
 			provider.CLIPath != old.CLIPath
 		resetAuth = cliProvider && (provider.Kind != old.Kind || provider.CLIPath != old.CLIPath)
+	}
+	if provider.Kind == store.KindACP && provider.CLIPath != "" && (!editing || resetAuth) && !confirmed {
+		cfg.dialog = aiDialogACPTrust
+		return
 	}
 	// A proxy password is a secret like the API key: the URL keeps only the
 	// address and user name, and the password goes to the vault.

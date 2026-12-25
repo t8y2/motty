@@ -159,7 +159,7 @@ func TestCodexSessionStreamsReusesAndResetsOnHistoryChange(t *testing.T) {
 	sid := "conv-" + t.Name()
 	key := "fake-codex\x00" + sid
 	t.Cleanup(func() {
-		if s := codexLookup(key); s != nil {
+		if s := sessionLookup(key); s != nil {
 			s.close()
 		}
 	})
@@ -168,7 +168,7 @@ func TestCodexSessionStreamsReusesAndResetsOnHistoryChange(t *testing.T) {
 	run := func(req llm.Request) []llm.Event {
 		t.Helper()
 		var events []llm.Event
-		err := serveCodexSession(t.Context(), store.KindCodexCLI, "fake-codex", base, req, call, func(e llm.Event) { events = append(events, e) })
+		err := serveSession(t.Context(), store.KindCodexCLI, "fake-codex", base, req, call, func(e llm.Event) { events = append(events, e) })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -258,7 +258,7 @@ func TestCodexSessionFailureIsClassifiedAndDiscarded(t *testing.T) {
 	sid := "fail-" + t.Name()
 	key := "fake-codex\x00" + sid
 	req := llm.Request{SessionID: sid, Messages: []llm.Message{{Role: llm.RoleUser, Text: "hi"}}}
-	err := serveCodexSession(t.Context(), store.KindCodexCLI, "fake-codex", base, req,
+	err := serveSession(t.Context(), store.KindCodexCLI, "fake-codex", base, req,
 		func(context.Context, llm.ToolCall) gate.Result { return gate.Result{} }, func(llm.Event) {})
 	if err == nil || err.Error() != "cli: login_required" {
 		t.Fatalf("err = %v", err)
@@ -266,7 +266,7 @@ func TestCodexSessionFailureIsClassifiedAndDiscarded(t *testing.T) {
 	if strings.Contains(err.Error(), "PRIVATE_TOKEN") {
 		t.Fatal("raw provider output leaked")
 	}
-	if s := codexLookup(key); s != nil {
+	if s := sessionLookup(key); s != nil {
 		t.Fatal("failed session stayed cached")
 	}
 }
@@ -280,7 +280,7 @@ func TestCodexSessionCancellationEndsPromptly(t *testing.T) {
 	defer cancel()
 	req := llm.Request{SessionID: sid, Messages: []llm.Message{{Role: llm.RoleUser, Text: "hi"}}}
 	start := time.Now()
-	err := serveCodexSession(ctx, store.KindCodexCLI, "fake-codex", base, req,
+	err := serveSession(ctx, store.KindCodexCLI, "fake-codex", base, req,
 		func(context.Context, llm.ToolCall) gate.Result { return gate.Result{} }, func(llm.Event) {})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v", err)
@@ -288,7 +288,7 @@ func TestCodexSessionCancellationEndsPromptly(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("cancellation took %v", elapsed)
 	}
-	if s := codexLookup(key); s != nil {
+	if s := sessionLookup(key); s != nil {
 		t.Fatal("canceled session stayed cached")
 	}
 }
@@ -322,7 +322,7 @@ func TestCodexSessionPublishesToolsInDefaultNamespaceWhenSupported(t *testing.T)
 			base := codexHelperCommand(t, "stream", logPath)
 			base.features = tc.features
 			req := llm.Request{Tools: []llm.ToolSpec{{Name: "terminal_exec", Description: "run", Schema: json.RawMessage(`{"type":"object"}`)}}}
-			s, err := newCodexSession(t.Context(), store.KindCodexCLI, base, req, codexSetup{}, "")
+			s, err := newSession(t.Context(), store.KindCodexCLI, base, req, sessionSetup{}, "")
 			if err != nil {
 				t.Fatal(err)
 			}

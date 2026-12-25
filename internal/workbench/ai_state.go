@@ -558,7 +558,7 @@ func (state *State) aiKeyedProvider(provider store.Provider, retry func()) (stor
 	if store.IsCLIKind(provider.Kind) {
 		provider.APIKey, provider.HasKey = "", false
 		provider.ProxyPassword, provider.HasProxyPassword = "", false
-		return provider, true
+		return provider, !provider.MissingLocalCommand()
 	}
 	needKey := provider.APIKey == "" && provider.HasKey
 	needProxyPassword := provider.ProxyURL != "" && provider.HasProxyPassword
@@ -624,7 +624,7 @@ func (state *State) aiModelAvailable(providerID, model string) bool {
 		return false
 	}
 	provider, ok := state.aiProviderByID(providerID)
-	if !ok || !provider.Enabled {
+	if !ok || !provider.Enabled || provider.MissingLocalCommand() {
 		return false
 	}
 	if model == state.aiProviderModel(provider) {
@@ -640,6 +640,10 @@ func (state *State) aiModelAvailable(providerID, model string) bool {
 
 // aiProviderModel resolves the model marked as in use on one provider's list.
 func (state *State) aiProviderModel(provider store.Provider) string {
+	// ACP commands are local to each computer and may be missing after sync.
+	if provider.MissingLocalCommand() {
+		return ""
+	}
 	if selection := state.ai.providerModels[provider.ID]; selection != "" {
 		return selection
 	}
@@ -1304,7 +1308,7 @@ func (state *State) aiStopExpired(run *aiRun) {
 
 func (state *State) aiEvent(run *aiRun, event agent.Event) {
 	if event.Kind == agent.EventError {
-		if state.ai.run == run && event.Text == "cli: login_required" {
+		if state.ai.run == run && event.Text == "cli: login_required" && store.IsBuiltinCLIKind(run.providerKind) {
 			state.ai.needLogin = run.providerID
 		}
 		event.Text = state.aiCLIError(event.Text)

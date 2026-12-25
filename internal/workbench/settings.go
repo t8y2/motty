@@ -1365,7 +1365,7 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if cfg := &state.ai.cfg; cfg.dialog == aiDialogProvider && !cfg.presetOpen &&
 		event.Target == hitAISetFormPreset && !event.Release &&
 		(event.Key == gfx.KeyEnter || event.Key == gfx.KeySpace || event.Key == gfx.KeyDown) {
-		cfg.presetOpen, cfg.presetFocus = true, true
+		state.aiOpenPresetPicker()
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
 	return state.settingsScrollKey(event)

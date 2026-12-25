@@ -9,7 +9,7 @@ import (
 
 func TestCLIProvidersRoundTripAndRejectHTTPCredentials(t *testing.T) {
 	s, _ := openTemp(t)
-	for _, kind := range []string{"claude-code-cli", "codex-cli", "opencode-cli", "codebuddy-cli", "antigravity-cli", "kiro-cli", "omp-cli"} {
+	for _, kind := range []string{"claude-code-cli", "codex-cli", "opencode-cli", "codebuddy-cli", "antigravity-cli", "kiro-cli", "omp-cli", "acp"} {
 		p := Provider{ID: kind, Name: kind, Kind: kind, CLIPath: "/path with spaces/agent", Enabled: true}
 		if err := s.SaveProvider(p); err != nil {
 			t.Fatal(err)
@@ -23,7 +23,7 @@ func TestCLIProvidersRoundTripAndRejectHTTPCredentials(t *testing.T) {
 		}
 	}
 	got, err := s.Providers()
-	if err != nil || len(got) != 7 {
+	if err != nil || len(got) != 8 {
 		t.Fatal(got, err)
 	}
 	for _, p := range got {

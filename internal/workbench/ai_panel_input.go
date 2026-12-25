@@ -854,7 +854,7 @@ func (state *State) aiMenuProviders() []aiMenuProvider {
 	ai := &state.ai
 	var list []aiMenuProvider
 	for _, provider := range ai.providers {
-		if !provider.Enabled {
+		if !provider.Enabled || provider.MissingLocalCommand() {
 			continue
 		}
 		entry := aiMenuProvider{id: provider.ID, name: provider.Name, icon: aiProviderIcon(provider)}

@@ -282,6 +282,7 @@ func toTime(ns int64) time.Time { return time.Unix(0, ns) }
 const (
 	KindOpenAI         = "openai"
 	KindAnthropic      = "anthropic"
+	KindACP            = "acp"
 	KindClaudeCLI      = "claude-code-cli"
 	KindCodexCLI       = "codex-cli"
 	KindOpenCodeCLI    = "opencode-cli"
@@ -320,6 +321,11 @@ func ValidAPIFormat(format string) bool {
 }
 
 func IsCLIKind(kind string) bool {
+	return kind == KindACP || IsBuiltinCLIKind(kind)
+}
+
+// IsBuiltinCLIKind reports whether Motty manages the CLI launcher and login.
+func IsBuiltinCLIKind(kind string) bool {
 	return kind == KindClaudeCLI || kind == KindCodexCLI || kind == KindOpenCodeCLI || kind == KindPiCLI || kind == KindQoderCLI || kind == KindCursorCLI || kind == KindCodeBuddyCLI || kind == KindAntigravityCLI || kind == KindKiroCLI || kind == KindOmpCLI
 }
 
@@ -356,6 +362,11 @@ type Provider struct {
 	APIFormat         string
 	ModelsRefreshedAt time.Time
 	ModelsInvalidated bool
+}
+
+// MissingLocalCommand reports whether a synced provider still needs a launch command.
+func (p Provider) MissingLocalCommand() bool {
+	return p.Kind == KindACP && strings.TrimSpace(p.CLIPath) == ""
 }
 
 func (p Provider) redacted() string {
