@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -277,6 +278,114 @@ func TestFileConflictDialogPaintsLocalizedActions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A conflict action that cannot start must leave the dialog visible instead of
+// dismissing it with nothing done.
+func TestConflictDialogStaysWhenReloadOrCompareCannotStart(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.options.Invalidate = func() {}
+	decoded, err := filecontent.Decode([]byte("one\n"), "", 20<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &fileDocument{owner: state, cacheKey: "blocked:/notes.txt", location: "/notes.txt", name: "notes.txt", previewMB: 10, view: &sftpView{reverifyPending: true}}
+	d.setText(decoded, nil)
+	d.editor = *text.NewEditor("mine\n")
+	d.apply(fileDocumentEvent{document: d, err: sftpclient.ErrRemoteChanged, saved: true})
+	d.click(hitDocumentDiscard)
+	if d.confirm != "conflict" {
+		t.Fatalf("reload cleared the dialog while the view was reverifying: confirm=%q", d.confirm)
+	}
+	d.click(hitDocumentCompare)
+	if d.confirm != "conflict" {
+		t.Fatalf("compare cleared the dialog while the view was reverifying: confirm=%q", d.confirm)
+	}
+}
+
+// An endpoint change closes the conflict dialog whose actions can no longer run.
+func TestEndpointChangeClosesConflictDialog(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.options.Invalidate = func() {}
+	decoded, err := filecontent.Decode([]byte("one\n"), "", 20<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &fileDocument{owner: state, cacheKey: "stale:/notes.txt", location: "/notes.txt", name: "notes.txt", previewMB: 10}
+	d.setText(decoded, nil)
+	d.editor = *text.NewEditor("mine\n")
+	d.apply(fileDocumentEvent{document: d, err: sftpclient.ErrRemoteChanged, saved: true})
+	if d.confirm != "conflict" {
+		t.Fatalf("confirm = %q, want conflict", d.confirm)
+	}
+	d.markEndpointStale()
+	if d.confirm != "" || !d.endpointStale {
+		t.Fatalf("after endpoint change: confirm=%q endpointStale=%v", d.confirm, d.endpointStale)
+	}
+}
+
+// A look read started before the server copy replaced the local edits must not
+// publish the discarded bytes afterwards.
+func TestExternalEditReloadIgnoresInFlightLookOfDiscardedEdits(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.options.Invalidate = func() {}
+	state.options.OpenPath = func(string) error { return nil }
+	dir := t.TempDir()
+	location := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(location, []byte("my edits\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldInfo, err := os.Stat(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldData, err := os.ReadFile(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.edits.list = []externalEdit{{
+		id: 1, dir: dir, local: location, name: "notes.txt", remote: "/notes.txt",
+		conflicted: true, asking: true, looking: true, lookGeneration: 4,
+	}}
+	oldLook := externalEditFile{id: 1, path: location, limit: 1 << 20, generation: 4, data: oldData, info: oldInfo}
+	state.reloadedExternalEdit(&sftpView{}, 1, []byte("server\n"), sftpclient.NewRevision([]byte("server\n"), ""), false)
+	edit := &state.edits.list[0]
+	state.finishExternalEditLook(oldLook)
+	wantSum := sha256.Sum256([]byte("server\n"))
+	if edit.dirty || edit.seenSum != wantSum || edit.looking {
+		t.Fatalf("stale look changed reloaded state: dirty=%v seenSum=%x looking=%v", edit.dirty, edit.seenSum, edit.looking)
+	}
+	if data, err := os.ReadFile(location); err != nil || string(data) != "server\n" {
+		t.Fatalf("local copy = %q, %v; want the server version", data, err)
+	}
+}
+
+// If the worker reading the server copy dies before answering, the edit goes
+// back to the conflict state so the dialog can be offered again.
+func TestDeadReloadWorkerReturnsEditToConflict(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.options.Invalidate = func() {}
+	state.edits.list = []externalEdit{{id: 7, name: "notes.txt", asking: true}}
+	worker := sftpclient.NewWorker(func() (sftpclient.Remote, error) { return nil, errors.New("closed") }, nil)
+	worker.Close()
+	select {
+	case <-worker.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not finish")
+	}
+	state.edits.opening.active = true
+	state.edits.opening.worker = worker
+	state.edits.opening.reload = 7
+	if !state.externalEditReady() {
+		t.Fatal("externalEditReady did not recover the dead worker")
+	}
+	edit := &state.edits.list[0]
+	if edit.asking || !edit.conflicted {
+		t.Fatalf("dead worker left conflict state stuck: asking=%v conflicted=%v", edit.asking, edit.conflicted)
+	}
+	if state.edits.opening.active || state.edits.opening.reload != 0 {
+		t.Fatalf("opening was not cleared: %+v", state.edits.opening)
 	}
 }
 

@@ -775,13 +775,11 @@ func (d *fileDocument) click(id gfx.ID) {
 			d.confirmCloseAfter = false
 			d.saveDirect(closeAfter)
 		case hitDocumentCompare:
-			if d.confirm == "conflict" {
+			if d.confirm == "conflict" && d.beginComparison() {
 				d.confirm = ""
-				d.beginComparison()
 			}
 		case hitDocumentDiscard:
 			if d.confirm == "conflict" {
-				d.confirm = ""
 				d.reload()
 				return
 			}

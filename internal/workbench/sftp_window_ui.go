@@ -202,10 +202,11 @@ func (w *sftpWindow) declareConfirmations() {
 				InitialFocusID: hitSFTPWindowExternalKeep, NoClose: true,
 			})
 			dialog.Footer(func() {
+				busy := !w.owner.externalEditReady()
 				w.owner.dialogActionFooter(
 					components.ButtonAction{ID: hitSFTPWindowExternalKeep, Label: tools.ExtEditKeepLocal, Variant: components.ButtonDefault},
-					components.ButtonAction{ID: hitSFTPWindowExternalReload, Label: tools.ExtEditReloadServer, Variant: components.ButtonDefault},
-					components.ButtonAction{ID: hitSFTPWindowExternalReplace, Label: tools.ExtEditReplace, Variant: components.ButtonDanger},
+					components.ButtonAction{ID: hitSFTPWindowExternalReload, Label: tools.ExtEditReloadServer, Variant: components.ButtonDefault, Disabled: busy},
+					components.ButtonAction{ID: hitSFTPWindowExternalReplace, Label: tools.ExtEditReplace, Variant: components.ButtonDanger, Disabled: busy},
 				)
 			})
 		}

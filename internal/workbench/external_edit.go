@@ -114,9 +114,12 @@ type externalEdit struct {
 	// lookAt is when the file is next read, zero for not until the folder
 	// reports a write; lookStop cancels the wake asked for it. looking says a
 	// read is on its way, and lookAgain that a write came in meanwhile.
+	// lookGeneration invalidates a read whose bytes predate a copy replaced by
+	// the server's version, so its late answer cannot overwrite newer state.
 	lookAt             time.Time
 	lookStop           func()
 	looking, lookAgain bool
+	lookGeneration     uint64
 }
 
 type externalEdits struct {
@@ -377,12 +380,29 @@ func (state *State) externalEditReady() bool {
 	}
 	select {
 	case <-opening.worker.Done():
-		opening.active, opening.worker = false, nil
-		opening.remaining = nil
+		state.clearExternalEditOpening()
 		return true
 	default:
 		return false
 	}
+}
+
+// clearExternalEditOpening abandons a read whose worker ended before answering.
+// Conflict actions that were waiting for its revision go back to the conflict
+// state so the dialog can be offered again instead of leaving asking set.
+func (state *State) clearExternalEditOpening() {
+	opening := &state.edits.opening
+	for _, id := range []uint32{opening.replace, opening.reload} {
+		if id == 0 {
+			continue
+		}
+		if edit := state.editByID(id); edit != nil {
+			edit.asking, edit.conflicted = false, true
+		}
+	}
+	opening.active, opening.worker = false, nil
+	opening.remaining = nil
+	opening.replace, opening.refresh, opening.reload = 0, 0, 0
 }
 
 // externalEditResult takes the worker results that belong to an external edit.
@@ -577,6 +597,7 @@ func (state *State) lookAtExternalEdit(edit *externalEdit, delay time.Duration) 
 // ended, and starts the reads that are due. Wake calls it.
 func (state *State) pumpExternalEdits() {
 	now := time.Now()
+	state.externalEditReady()
 	for index := range state.edits.list {
 		edit := &state.edits.list[index]
 		state.watchExternalEdit(edit)
@@ -622,7 +643,8 @@ func (state *State) startExternalEditLook(edit *externalEdit) {
 		return
 	}
 	edit.looking = true
-	file := externalEditFile{id: edit.id, path: edit.local, limit: externalEditLimit(edit.binary)}
+	edit.lookGeneration++
+	file := externalEditFile{id: edit.id, path: edit.local, limit: externalEditLimit(edit.binary), generation: edit.lookGeneration}
 	go func() {
 		file.data, file.info, file.err = readExternalEditFile(file.path, file.limit)
 		state.aiPost(func(state *State) { state.finishExternalEditLook(file) })
@@ -631,7 +653,7 @@ func (state *State) startExternalEditLook(edit *externalEdit) {
 
 func (state *State) finishExternalEditLook(file externalEditFile) {
 	edit := state.editByID(file.id)
-	if edit == nil || edit.local != file.path {
+	if edit == nil || edit.local != file.path || edit.lookGeneration != file.generation {
 		return
 	}
 	edit.looking = false
@@ -661,12 +683,13 @@ func closeExternalEdit(edit *externalEdit) {
 }
 
 type externalEditFile struct {
-	id    uint32
-	path  string
-	limit int
-	data  []byte
-	info  os.FileInfo
-	err   error
+	id         uint32
+	path       string
+	limit      int
+	generation uint64
+	data       []byte
+	info       os.FileInfo
+	err        error
 }
 
 func readExternalEditFile(path string, limit int) ([]byte, os.FileInfo, error) {
@@ -1036,7 +1059,9 @@ func (state *State) reloadedExternalEdit(view *sftpView, id uint32, content []by
 		return
 	}
 	sum := sha256.Sum256(content)
-	if err := os.WriteFile(edit.local, content, 0o600); err != nil {
+	// Replace the copy atomically: a failed write must leave the conflicting
+	// local edits in place for Keep/Replace rather than truncating them.
+	if err := writePrivateAtomic(edit.local, content); err != nil {
 		edit.asking, edit.conflicted = false, true
 		state.externalOpenError(view, edit.name, fmt.Sprintf(state.messages.Tools.ExtEditOpenFailedFmt, edit.name, err))
 		return
@@ -1050,6 +1075,10 @@ func (state *State) reloadedExternalEdit(view *sftpView, id uint32, content []by
 	edit.kept = [sha256.Size]byte{}
 	edit.invalid, edit.badFile = false, false
 	edit.retryAt, edit.retryWait = time.Time{}, 0
+	// A look started before this replacement may still return the old edits;
+	// bump the generation so that answer is ignored.
+	edit.lookGeneration++
+	edit.looking, edit.lookAgain = false, false
 	view.status = fmt.Sprintf(state.messages.Tools.ExtEditReloadedFmt, edit.name)
 	view.errorText = ""
 	// Writing the copy wakes the directory watch; read the settled file on
