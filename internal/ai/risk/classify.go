@@ -6,9 +6,12 @@ import (
 )
 
 type state struct {
-	budget int
-	funcs  map[string]bool // shell functions defined by the scripts being analyzed
-	visit  func(string, []string)
+	budget         int
+	funcs          map[string]bool // shell functions defined by the scripts being analyzed
+	visit          func(string, []string)
+	walk           bool
+	incomplete     *bool
+	visitCallIndex map[string]int
 }
 
 type stdinKind uint8
@@ -27,13 +30,14 @@ type stdin struct {
 
 // call is one simple command whose wrappers have been removed.
 type call struct {
-	s     *state
-	name  string
-	args  []word
-	in    stdin
-	depth int
-	label string // name plus the subcommand, for reasons
-	subAt int    // index in args of the subcommand, or -1
+	s        *state
+	name     string
+	args     []word
+	in       stdin
+	depth    int
+	label    string // name plus the subcommand, for reasons
+	subAt    int    // index in args of the subcommand, or -1
+	walkDone bool
 }
 
 func (c *call) inner(ws []word, a *acc) {
@@ -43,10 +47,12 @@ func (c *call) inner(ws []word, a *acc) {
 func (s *state) analyze(src string, depth int) acc {
 	var a acc
 	if depth > maxDepth {
+		s.markIncomplete()
 		a.add(High, "nesting too deep to review", "Split the command into separate steps")
 		return a
 	}
 	if s.budget--; s.budget < 0 {
+		s.markIncomplete()
 		a.add(High, "command too complex to review", "Split the command into separate steps")
 		return a
 	}
@@ -54,6 +60,7 @@ func (s *state) analyze(src string, depth int) acc {
 	p.run()
 	a.merge(p.acc)
 	if p.err != "" {
+		s.markIncomplete()
 		a.add(High, "could not parse the command: "+p.err, "Rewrite it as simpler, well-formed commands")
 	}
 	saved := s.funcs
@@ -207,10 +214,12 @@ func isInterpreter(name string) bool {
 
 func (s *state) words(ws []word, in stdin, depth int, a *acc) {
 	if s.budget--; s.budget < 0 {
+		s.markIncomplete()
 		a.add(High, "command too complex to review", "Split the command into separate steps")
 		return
 	}
 	if depth > maxDepth {
+		s.markIncomplete()
 		a.add(High, "nesting too deep to review", "Split the command into separate steps")
 		return
 	}
@@ -224,6 +233,7 @@ func (s *state) words(ws []word, in stdin, depth int, a *acc) {
 	n := ws[0]
 	args := ws[1:]
 	if n.dyn() || n.glob || n.indirect {
+		s.markIncomplete()
 		a.add(High, "command name is built from a variable, glob or substitution (possible obfuscation)", "Write the command name literally")
 		for _, w := range args {
 			if w.text == "/" || w.text == "/*" || w.text == "~" {
@@ -239,7 +249,18 @@ func (s *state) words(ws []word, in stdin, depth int, a *acc) {
 		for i, arg := range args {
 			values[i] = arg.text
 		}
+		s.ensureVisitIndex()[name]++
+		if n.text == "/" || n.text == "~" {
+			s.markIncomplete()
+		}
 		s.visit(name, values)
+	}
+	if s.visit != nil && lookupRule(name) == nil && wrappers[name] == nil && !shells[name] && !isInterpreter(name) && strings.Contains(n.text, "/") {
+		// An explicit path reaches the kernel without consulting shell aliases
+		// or functions. Its command name still needs the terminal safety check.
+		a.add(High, "runs a local program or script that cannot be reviewed: "+short(n.text), "Read the script first (cat), then run it")
+		s.visitMissing(-1)
+		return
 	}
 	if s.funcs[n.text] && lookupRule(name) == nil && wrappers[name] == nil && !shells[name] && !isInterpreter(name) {
 		return // a function defined in the script; its body is classified where it is defined
@@ -249,19 +270,23 @@ func (s *state) words(ws []word, in stdin, depth int, a *acc) {
 		name = "service"
 	}
 	c := &call{s: s, name: name, args: args, in: in, depth: depth, label: name, subAt: -1}
+	s.visitPending(c)
 	switch {
 	case wrappers[name] != nil:
 		s.wrapper(wrappers[name], c, a)
 		return
 	case shells[name]:
 		s.shell(c, a)
+		s.visitCompleted(c)
 		return
 	case isInterpreter(name):
 		s.interpreter(c, a)
+		s.visitCompleted(c)
 		return
 	}
 	r := lookupRule(name)
 	if r == nil {
+		s.visitCompleted(c)
 		if strings.Contains(n.text, "/") {
 			a.add(High, "runs a local program or script that cannot be reviewed: "+short(n.text), "Read the script first (cat), then run it")
 		} else {
@@ -270,6 +295,14 @@ func (s *state) words(ws []word, in stdin, depth int, a *acc) {
 		return
 	}
 	s.apply(r, c, a)
+	s.visitCompleted(c)
+}
+
+func (s *state) ensureVisitIndex() map[string]int {
+	if s.visitCallIndex == nil {
+		s.visitCallIndex = make(map[string]int)
+	}
+	return s.visitCallIndex
 }
 
 func phrase(l Level) string {
@@ -542,14 +575,17 @@ done:
 
 func (s *state) envSplitString(w *wrapSpec, c *call, split word, rest []word, a *acc) {
 	if c.depth+1 > maxDepth {
+		s.markIncomplete()
 		a.add(High, "nesting too deep to review", "Split the command into separate steps")
 		return
 	}
 	if s.budget--; s.budget < 0 {
+		s.markIncomplete()
 		a.add(High, "command too complex to review", "Split the command into separate steps")
 		return
 	}
 	if split.dyn() {
+		s.visitIncomplete()
 		a.add(High, "env -S runs a command line built from variables or substitutions", "Write the command literally")
 		for _, rw := range rest {
 			if rw.text == "/" || rw.text == "/*" || rw.text == "~" {
@@ -561,6 +597,7 @@ func (s *state) envSplitString(w *wrapSpec, c *call, split word, rest []word, a 
 	}
 	words, err := splitEnvArgs(split.text)
 	if err != nil {
+		s.visitIncomplete()
 		a.add(High, "could not parse env -S command: "+err.Error(), "Rewrite it as simpler, well-formed commands")
 		if len(rest) > 0 {
 			s.words(rest, c.in, c.depth+1, a)
@@ -574,12 +611,22 @@ func (s *state) envSplitString(w *wrapSpec, c *call, split word, rest []word, a 
 		return
 	}
 	next := &call{s: s, name: c.name, args: combined, in: c.in, depth: c.depth + 1, label: c.label, subAt: -1}
+	s.visitCompleted(c)
 	s.wrapper(w, next, a)
 }
 
 func (s *state) wrapper(w *wrapSpec, c *call, a *acc) {
 	if c.name == "command" && hasFlag(c.args, "vV") {
 		return
+	}
+	var wargs []string
+	if s.visit != nil {
+		for _, arg := range c.args {
+			wargs = append(wargs, arg.text)
+		}
+		s.ensureVisitIndex()[c.name]++
+		s.visit(c.name, wargs)
+		defer s.visitCompleted(c)
 	}
 	a.add(w.level, c.name+": "+w.why, w.safer)
 	args := c.args
@@ -627,12 +674,14 @@ func (s *state) wrapper(w *wrapSpec, c *call, a *acc) {
 		var parts []string
 		for _, x := range inner {
 			if x.dyn() {
+				s.visitIncomplete()
 				a.add(High, c.name+" runs a command line built from variables", "")
 				return
 			}
 			parts = append(parts, x.text)
 		}
 		a.merge(s.analyze(strings.Join(parts, " "), c.depth+1))
+		s.visitMissing(1)
 		return
 	}
 	in := c.in
@@ -685,10 +734,12 @@ func (s *state) shell(c *call, a *acc) {
 		}
 		sc := rest[0]
 		if sc.dyn() {
+			s.visitIncomplete()
 			a.add(High, c.name+" -c runs a script built from variables or substitutions", "Write the script out literally")
 			return
 		}
 		a.merge(s.analyze(sc.text, c.depth+1))
+		s.visitMissing(1)
 		return
 	}
 	if len(rest) == 0 && len(args) > 0 {
@@ -718,6 +769,7 @@ func (s *state) shell(c *call, a *acc) {
 	}
 	if c.in.text != "" {
 		a.merge(s.analyze(c.in.text, c.depth+1))
+		s.visitMissing(1)
 	}
 }
 

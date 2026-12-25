@@ -72,10 +72,69 @@ func Classify(command string) Assessment {
 	return classify(command, nil)
 }
 
-// WalkCommands visits literal command names and their unevaluated arguments
-// using the same bounded analysis as Classify. Nothing is executed.
-func WalkCommands(command string, visit func(name string, args []string)) {
-	classify(command, visit)
+// WalkCommands visits literal command names and their unevaluated arguments.
+// It reports whether analysis was complete. Callers can classify the command
+// as uncertain without treating unrelated resource limits as destructive.
+func WalkCommands(command string, visit func(name string, args []string)) (complete bool) {
+	st := &state{budget: workBudget, visit: visit, walk: true}
+	complete = len(command) <= maxInput && strings.IndexByte(command, 0) < 0
+	st.incomplete = &complete
+	st.analyze(command, 0)
+	st.visitDone()
+	return complete
+}
+
+func (s *state) markIncomplete() {
+	if s.incomplete != nil {
+		*s.incomplete = false
+	}
+}
+
+func (s *state) visitIncomplete() {
+	if s.walk {
+		s.markIncomplete()
+	}
+}
+
+func (s *state) visitMissing(n int) {
+	if s.visit == nil {
+		return
+	}
+	if n > 0 {
+		s.markIncomplete()
+	}
+}
+
+func (s *state) visitCompleted(c *call) {
+	if s.visit == nil || c.walkDone {
+		return
+	}
+	if c.depth >= maxDepth {
+		s.markIncomplete()
+	}
+	c.walkDone = true
+	s.ensureVisitIndex()[c.name]--
+}
+
+func (s *state) visitPending(c *call) {
+	if s.visit == nil {
+		return
+	}
+	if c.depth >= maxDepth {
+		s.markIncomplete()
+	}
+}
+
+func (s *state) visitDone() {
+	if s.visit == nil {
+		return
+	}
+	for _, n := range s.visitCallIndex {
+		if n != 0 {
+			s.markIncomplete()
+			return
+		}
+	}
 }
 
 func classify(command string, visit func(string, []string)) Assessment {

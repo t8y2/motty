@@ -16,6 +16,9 @@ func TestSafetyPlainShellDraft(t *testing.T) {
 			s := &state.sessions[0]
 			now := state.now()
 			state.options.Now = func() time.Duration { return now }
+			if state.now() != now {
+				t.Fatal("wrong clock")
+			}
 			shell.say("\r\nuser@host:~$ ")
 			state.Wake()
 			now += time.Second
@@ -86,5 +89,47 @@ func TestSafetyPlainShellEnterInMainScreenProgram(t *testing.T) {
 	key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
 	if state.modal == modalCommandSafety || shell.typed() != "cat\rhello\r" {
 		t.Fatalf("program input held: modal=%v wire=%q", state.modal, shell.typed())
+	}
+}
+
+func TestSafetyPlainShellWithoutHistoryTracksFirstKey(t *testing.T) {
+	for _, command := range []string{"rm -rf /", "echo ok"} {
+		state, _, _, shell := safetyLiveSession(t)
+		s := &state.sessions[0]
+		s.host.NoHistory = true
+		s.term.historyOn = func() bool { return false }
+		now := state.now()
+		shell.say("\r\nuser@host:~$ ")
+		state.options.Now = func() time.Duration { return now }
+		state.Wake()
+		now += time.Second
+		// Deliberately no silence wait between the first key and prompt.
+		for i, r := range command {
+			state.terminalText(s.ID, app.TextEvent{Kind: app.TextInsert, Text: string(r)})
+			if len([]rune(shell.typed())) == i+1 {
+				state.Wake()
+				now += time.Millisecond
+				shell.say(string(r))
+				state.Wake()
+				now += time.Millisecond
+			}
+		}
+		if shell.typed() != command {
+			t.Fatalf("not sent: %q", shell.typed())
+		}
+		key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
+		if want := command == "rm -rf /"; want {
+			if state.modal != modalCommandSafety || state.commandSafety.pending.rule != "rm" {
+				t.Fatalf("not reviewed: modal %v rule %q", state.modal, state.commandSafety.pending.rule)
+			}
+			paintedTexts(state)
+			typeInto(state, hitSafetyPhrase, state.messages.CommandSafety.Confirm)
+			state.confirmCommandSafety(hitSafetySend)
+			if shell.typed() != command+"\r" {
+				t.Fatalf("approval did not send: %q", shell.typed())
+			}
+		} else if state.modal != modalNone || shell.typed() != command+"\r" {
+			t.Fatalf("safe input was held: %q", shell.typed())
+		}
 	}
 }
