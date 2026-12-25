@@ -59,11 +59,12 @@ type Browser struct {
 	stop    sync.Once
 }
 
-// Start opens a new private browser window of the given family. The browser
-// uses its own profile and proxy, so other browser windows are unaffected.
-// FamilyAuto takes the first browser installed in the usual order. pipe, when
-// not nil, runs the helper that looks names up on the SSH host.
-func Start(dial portforward.DialFunc, pipe PipeFunc, family Family) (*Browser, error) {
+// Start opens a new private browser window of the given family, at startURL
+// or an empty new tab when startURL is empty. The browser uses its own profile
+// and proxy, so other browser windows are unaffected. FamilyAuto takes the
+// first browser installed in the usual order. pipe, when not nil, runs the
+// helper that looks names up on the SSH host.
+func Start(dial portforward.DialFunc, pipe PipeFunc, family Family, startURL string) (*Browser, error) {
 	path, err := findBrowser(family)
 	if err != nil {
 		return nil, err
@@ -85,7 +86,7 @@ func Start(dial portforward.DialFunc, pipe PipeFunc, family Family) (*Browser, e
 		return nil, err
 	}
 	listen := forward.Status().ListenAddress
-	cmd := exec.Command(path, browserArgs(profile, listen)...)
+	cmd := exec.Command(path, browserArgs(profile, listen, startURL)...)
 	if err := cmd.Start(); err != nil {
 		forward.CloseAsync()
 		resolver.Close()
@@ -101,7 +102,10 @@ func Start(dial portforward.DialFunc, pipe PipeFunc, family Family) (*Browser, e
 	return browser, nil
 }
 
-func browserArgs(profile, proxy string) []string {
+func browserArgs(profile, proxy, startURL string) []string {
+	if strings.TrimSpace(startURL) == "" {
+		startURL = "about:blank"
+	}
 	return []string{
 		"--user-data-dir=" + profile,
 		"--proxy-server=socks5://" + proxy,
@@ -118,7 +122,7 @@ func browserArgs(profile, proxy string) []string {
 		"--no-default-browser-check",
 		"--incognito",
 		"--new-window",
-		"about:blank",
+		startURL,
 	}
 }
 

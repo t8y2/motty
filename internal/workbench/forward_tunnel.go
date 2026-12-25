@@ -180,7 +180,7 @@ func (state *State) adoptForwardTunnelStatus(tunnel *forwardTunnel, status sshco
 func (state *State) startForwardTunnelForwards(tunnel *forwardTunnel) {
 	for index := range state.forwards {
 		forward := &state.forwards[index]
-		if forward.sessionID == tunnel.id && forward.pending {
+		if forward.mirrorOwner == nil && forward.sessionID == tunnel.id && forward.pending {
 			state.startForward(forward, &tunnel.session)
 		}
 	}
@@ -201,7 +201,7 @@ func (state *State) failForwardTunnel(tunnel *forwardTunnel, err error) {
 	waiting := 0
 	for index := range state.forwards {
 		forward := &state.forwards[index]
-		if forward.sessionID != tunnel.id {
+		if forward.mirrorOwner != nil || forward.sessionID != tunnel.id {
 			continue
 		}
 		if forward.runner != nil {
@@ -214,6 +214,7 @@ func (state *State) failForwardTunnel(tunnel *forwardTunnel, err error) {
 			forward.pending = true
 			forward.lastError = ""
 			forward.refresh(state.messages, state.forwardHostAvailable(*forward))
+			state.publishForward(forward)
 			waiting++
 			continue
 		}
@@ -224,6 +225,7 @@ func (state *State) failForwardTunnel(tunnel *forwardTunnel, err error) {
 		forward.stop()
 		forward.lastError = lastError
 		forward.refresh(state.messages, state.forwardHostAvailable(*forward))
+		state.publishForward(forward)
 	}
 	if waiting > 0 {
 		tunnel.retryAttempt++
@@ -253,19 +255,20 @@ func (state *State) failForwardTunnel(tunnel *forwardTunnel, err error) {
 func (state *State) abandonForwardTunnel(tunnel *forwardTunnel) {
 	for index := range state.forwards {
 		forward := &state.forwards[index]
-		if forward.sessionID != tunnel.id {
+		if forward.mirrorOwner != nil || forward.sessionID != tunnel.id {
 			continue
 		}
 		forward.stop()
 		forward.lastError = state.messages.ForwardConnectionClosed
 		forward.refresh(state.messages, state.forwardHostAvailable(*forward))
+		state.publishForward(forward)
 	}
 	state.closeForwardTunnel(tunnel)
 }
 
 func (state *State) forwardTunnelBound(id uint32) bool {
 	for index := range state.forwards {
-		if state.forwards[index].sessionID == id {
+		if state.forwards[index].mirrorOwner == nil && state.forwards[index].sessionID == id {
 			return true
 		}
 	}

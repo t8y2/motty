@@ -212,6 +212,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 		Username: opts.Username, Password: opts.Password,
 		AskPassword: opts.AskPassword, AskCredentials: opts.AskCredentials,
 		PixelFormat: pixelFormat(opts.ColorDepth), Encodings: encodings(opts.Encoding),
+		Clipboard: opts.Clipboard,
 	}
 	// Keep the system account the server accepts: macOS Screen Sharing shows its
 	// own login window after authenticating it, and the workbench types this
@@ -532,7 +533,10 @@ func (session *Session) SetClipboard(text string) error {
 // local clipboard. Turning it on requests the server's current text.
 func (session *Session) SetClipboardSharing(shared bool) {
 	if shared {
-		session.ShareNextClipboardCopy()
+		session.mu.Lock()
+		session.sharing = true
+		session.remote, session.hasText = "", false
+		session.mu.Unlock()
 		// What the remote copied while the exchange was off is still on its
 		// clipboard; ask for it now instead of waiting for the next copy.
 		_ = session.client.RequestClipboard()
@@ -553,6 +557,7 @@ func (session *Session) ShareNextClipboardCopy() {
 	session.sharing = true
 	session.remote, session.hasText = "", false
 	session.mu.Unlock()
+	_ = session.client.ResumeClipboard()
 }
 
 func (session *Session) clipboardShared() bool {

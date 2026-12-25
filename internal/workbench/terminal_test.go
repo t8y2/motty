@@ -235,6 +235,22 @@ func TestRawKeysBecomeTheBytesAProgramExpects(t *testing.T) {
 	}
 }
 
+// A terminal delivers Ctrl+Shift+- as the unshifted "-" with Shift; nano binds
+// Ctrl+_ (0x1f) to "Go To Line" (#4121).
+func TestNanoGoToLineChordReachesTheShell(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	target := terminalTestHit(state, &state.sessions[0])
+	shell.input = nil
+	event := gfx.KeyEvent{Target: target, Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "-"}
+	if result := state.Shortcut(event); result.Handled {
+		t.Fatalf("Ctrl+Shift+- was taken by the application: %+v", result)
+	}
+	state.Key(event)
+	if got := string(shell.input); got != "\x1f" {
+		t.Fatalf("Ctrl+Shift+- sent %q, want Ctrl+_ (\\x1f)", got)
+	}
+}
+
 func TestTextPasteAndInputMethodsReachTheProgram(t *testing.T) {
 	state, _, _, shell := liveSession(t)
 	// This test checks the paste bytes; the multi-line review is tested
@@ -357,6 +373,183 @@ func TestAShellTheServerEndsKeepsTheConnectionForTheFiles(t *testing.T) {
 	state.releaseIdleSFTP(session)
 	if fake.canceled != 0 {
 		t.Fatalf("canceled=%d, want the connection kept until the tab closes", fake.canceled)
+	}
+}
+
+// The server ends the shell at once for an account that only allows SFTP, and
+// the user has not opened the file panel: the files open on their own instead
+// of leaving the refusal as the page on screen (#4019).
+func TestAShellTheServerEndsOpensTheFilesAutomatically(t *testing.T) {
+	state, _, fake, shell := liveSession(t)
+	remote := testSFTPRemote()
+	fake.mu.Lock()
+	fake.sftp = remote
+	fake.mu.Unlock()
+	if state.filesPanelShown() {
+		t.Fatal("the file panel was already open before the server ended the shell")
+	}
+	shell.say("This service allows sftp connections only.\r\n")
+	shell.end(&exitStatus{1})
+	state.Wake()
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || !session.term.ended || session.files == nil || !state.filesPanelShown() {
+		t.Fatalf("ended=%v files=%v panel=%v, want the files opened automatically",
+			ok && session.term.ended, ok && session.files != nil, state.filesPanelShown())
+	}
+	if got := state.liveSessionCount(); got != 1 {
+		t.Fatalf("live sessions = %d, want 1 while the auto-opened panel uses the connection", got)
+	}
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && len(view.rows) == 2 })
+	t.Cleanup(func() { state.closeSFTP(session) })
+}
+
+// The same server-ended shell must not pop the file panel (which can be a
+// detached window) while the window is inactive, the app is locked, a modal is
+// open, the window is terminal-only, the tab is about to close on its own, or
+// the connection dropped instead of the server ending the shell. A command
+// tab (container, multiplexer attach) is not a host login shell and never
+// opens the files on its own.
+func TestAShellTheServerEndsInTheBackgroundDoesNotOpenFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(*State)
+	}{
+		{"inactive window", func(state *State) { state.windowInactive = true }},
+		{"locked app", func(state *State) {
+			state.appProtection = &applicationProtection{}
+			state.appProtection.locked.Store(true)
+		}},
+		{"modal open", func(state *State) { state.modal = modalPassword }},
+		{"terminal only", func(state *State) { state.terminalOnly = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _, fake, shell := liveSession(t)
+			remote := testSFTPRemote()
+			fake.mu.Lock()
+			fake.sftp = remote
+			fake.mu.Unlock()
+			tc.prepare(state)
+			shell.say("This service allows sftp connections only.\r\n")
+			shell.end(&exitStatus{1})
+			state.Wake()
+			session, _ := state.sessionByIDPointer(state.activeSessionID)
+			if session == nil || !session.term.ended || session.files != nil || state.filesPanelShown() {
+				t.Fatalf("session=%v files=%v panel=%v, want no files opened",
+					session != nil, session != nil && session.files != nil, state.filesPanelShown())
+			}
+		})
+	}
+	t.Run("connection lost", func(t *testing.T) {
+		state, _, fake, shell := liveSession(t)
+		remote := testSFTPRemote()
+		fake.mu.Lock()
+		fake.sftp = remote
+		fake.mu.Unlock()
+		shell.say("This service allows sftp connections only.\r\n")
+		shell.end(errors.New("connection lost"))
+		state.Wake()
+		session, _ := state.sessionByIDPointer(state.activeSessionID)
+		if session != nil && session.files != nil || state.filesPanelShown() {
+			t.Fatalf("files=%v panel=%v, want no files opened for a dropped connection",
+				session != nil && session.files != nil, state.filesPanelShown())
+		}
+	})
+	t.Run("close on end", func(t *testing.T) {
+		state, _, fake, shell := liveSession(t)
+		remote := testSFTPRemote()
+		fake.mu.Lock()
+		fake.sftp = remote
+		fake.mu.Unlock()
+		state.closeOnEnd = closeOnEndAlways
+		shell.say("This service allows sftp connections only.\r\n")
+		shell.end(&exitStatus{1})
+		state.Wake()
+		if _, ok := state.sessionByIDPointer(state.activeSessionID); ok {
+			t.Fatal("the ended tab was not closed by the close-on-end setting")
+		}
+		if state.filesPanelShown() {
+			t.Fatal("the close-on-end tab opened the file panel before closing")
+		}
+	})
+}
+
+// The automatic open reconciles the dock the same way the manual one does
+// (#3182): the files panel stays visible and docked, and no monitor or
+// assistant is left overflowing into a drawer over it. On a wide window the
+// monitor stays docked beside the files; in a crowded one the panel that
+// cannot dock closes instead.
+func TestAutoOpenedFilesReconcileTheDock(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		width     float32
+		assistant bool
+	}{
+		{"wide window keeps the monitor", 1600, false},
+		{"crowded window keeps the files panel visible", 1150, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _, fake, shell := liveSession(t)
+			size := gfx.Size{Width: tc.width, Height: 900}
+			state.Resize(size)
+			session, ok := state.sessionByIDPointer(state.activeSessionID)
+			if !ok {
+				t.Fatal("no active session")
+			}
+			session.stats = &remoteStatsView{state: remoteStatsUnsupported}
+			workspace := state.deck.ActiveWorkspace()
+			if tc.assistant {
+				state.setAIPanelOpen(true)
+			}
+			state.showMonitor()
+			before := state.workspaceDockPlan(workspace, size)
+			if !state.monitorShown(workspace) || !before.docked(sidePanelMonitor) || state.monitorDrawer(size) {
+				t.Fatal("test setup: the monitor should dock before the shell ends")
+			}
+			if tc.assistant && (!state.aiPanelVisible() || !before.docked(sidePanelAssistant)) {
+				t.Fatal("test setup: the assistant should dock before the shell ends")
+			}
+			remote := testSFTPRemote()
+			fake.mu.Lock()
+			fake.sftp = remote
+			fake.mu.Unlock()
+			shell.say("This service allows sftp connections only.\r\n")
+			shell.end(&exitStatus{1})
+			state.Wake()
+			if !state.filesPanelShown() || session.files == nil {
+				t.Fatalf("files=%v panel=%v, want the files opened automatically", session.files != nil, state.filesPanelShown())
+			}
+			monitor, assistant := state.monitorShown(workspace), state.aiPanelVisible()
+			plan := state.workspaceDockPlan(workspace, size)
+			if !plan.docked(sidePanelFiles) {
+				t.Fatal("the auto-opened files panel did not dock")
+			}
+			if monitor && !plan.docked(sidePanelMonitor) {
+				t.Fatal("the monitor stayed open without a dock beside the auto-opened files panel")
+			}
+			if assistant && !plan.docked(sidePanelAssistant) {
+				t.Fatal("the assistant stayed open without a dock beside the auto-opened files panel")
+			}
+			if panel, ok := state.activeWorkspaceDrawerPanel(size); ok {
+				t.Fatalf("panel %d opened a drawer over the auto-opened files panel", panel)
+			}
+			var canvas gfx.Canvas
+			state.Paint(&canvas, size)
+			if _, ok := hitByID(&canvas, hitContextDivider); !ok {
+				t.Fatal("the auto-opened files panel was not painted")
+			}
+			if _, ok := hitByID(&canvas, hitMonitorClose); ok != monitor {
+				t.Fatalf("monitor controls painted=%v, want %v", ok, monitor)
+			}
+			if _, ok := hitByID(&canvas, hitAIClose); ok != assistant {
+				t.Fatalf("assistant controls painted=%v, want %v", ok, assistant)
+			}
+			for _, hit := range canvas.Hits() {
+				if hit.Backdrop {
+					t.Fatalf("a drawer backdrop covered the workspace: %+v", hit)
+				}
+			}
+			t.Cleanup(func() { state.closeSFTP(session) })
+		})
 	}
 }
 

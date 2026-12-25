@@ -392,10 +392,14 @@ func (state *State) declareRemoteLogOutput(session *Session, view *remoteLogView
 				}
 				view.lastOffset = area.Offset
 			} else if area.Offset != view.lastOffset {
-				// The wheel or a drag moved the log: following follows only
-				// while the view is still at its end, as the old log's switch
-				// showed.
-				view.follow = area.AtEnd()
+				// The wheel or a drag moved the log: scrolling away from the
+				// end pauses following. Reaching the end again does not resume
+				// it: the auto-scroll switch stays off until the switch or End
+				// turns it back on, so an explicit pause is not undone by a
+				// scroll gesture or its momentum.
+				if view.follow {
+					view.follow = area.AtEnd()
+				}
 				view.lastFollow = view.follow
 				view.lastOffset = area.Offset
 			}
@@ -1029,7 +1033,9 @@ func (view *remoteLogView) keyLogOutput(event gfx.KeyEvent) gfx.EventResult {
 	default:
 		return gfx.EventResult{}
 	}
-	view.follow = area.AtEnd()
+	if view.follow {
+		view.follow = area.AtEnd()
+	}
 	view.lastFollow = view.follow
 	view.lastOffset = area.Offset
 	return gfx.EventResult{Handled: true, Repaint: true}

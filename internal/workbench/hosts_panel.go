@@ -699,7 +699,8 @@ func (state *State) declareHostsPanelBody(panel *hostsPanel) {
 // selects it and visits its open terminal. Only a double click or Enter starts
 // a connection. Changes to the active pane or the rows wait until after paint.
 func (state *State) hostsPanelChanges(panel *hostsPanel) {
-	if i, ok := panel.tree.Toggled(); ok {
+	fold := treeClickOnce(ui.Canvas())
+	if i, ok := panel.tree.Toggled(); ok && fold {
 		if entry, found := state.hostsPanelEntry(i); found && entry.Kind == hostTreeGroup {
 			group := entry.GroupIndex
 			ui.After(func() { state.toggleHostsPanelGroup(group) })
@@ -708,8 +709,10 @@ func (state *State) hostsPanelChanges(panel *hostsPanel) {
 	if i, ok := panel.tree.Chosen(); ok {
 		if entry, found := state.hostsPanelEntry(i); found {
 			if entry.Kind == hostTreeGroup {
-				group := entry.GroupIndex
-				ui.After(func() { state.toggleHostsPanelGroup(group) })
+				if fold {
+					group := entry.GroupIndex
+					ui.After(func() { state.toggleHostsPanelGroup(group) })
+				}
 			} else {
 				hostID := state.hosts[entry.HostIndex].ID
 				panel.chooseOne(hostID)

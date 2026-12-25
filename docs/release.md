@@ -524,7 +524,8 @@ next to itself (`internal/datadir`). The `conpty` folder is the Windows local
 terminal's ConPTY pair; the installer carries the same tree.
 Self-managed copies can update in place using this signed ZIP, without overwriting
 their data. Scoop-managed copies must use `scoop update motty`; read-only or otherwise
-unsupported copies still go to the download page.
+unsupported copies download the signed package in the app and show where it was
+saved. An AppImage keeps the download page, because the feed carries no AppImage.
 
 The Linux AppImages prepend the AppImage type 2 runtime to the SquashFS image.
 The runtime is not built by Viva: `tools/release.sh` downloads the prebuilt ELF

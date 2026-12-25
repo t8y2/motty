@@ -947,6 +947,7 @@ type ToolsMessages struct {
 	UpdateAvailableFmt              string
 	UpdateDialogTitleFmt            string
 	UpdateDialogDescriptionFmt      string
+	UpdateDownloadDescriptionFmt    string
 	UpdateNotesEmpty                string
 	UpdateNotesLabel                string
 	ChangelogTitle                  string
@@ -978,11 +979,15 @@ type ToolsMessages struct {
 	UpdateConfirmSubmit             string
 	UpdateDownloadingTitleFmt       string
 	UpdateVerifying                 string
+	UpdateDownloadedTitleFmt        string
+	UpdateDownloadedBodyFmt         string
 	UpdateInstallingTitleFmt        string
 	UpdateInstalling                string
 	UpdateRestarting                string
 	UpdateFailedTitle               string
 	UpdateFailedBodyFmt             string
+	UpdateDownloadFailedTitle       string
+	UpdateDownloadFailedBodyFmt     string
 	UpdateBlockedBySystem           string
 	UpdateDownloadInterrupted       string
 	UpdateOpenPage                  string

@@ -1161,3 +1161,37 @@ func (s *Store) AppendMessage(conversationID int64, m StoredMessage) (StoredMess
 	m.Created = toTime(now)
 	return m, nil
 }
+
+// DeleteMessagesFrom removes messageID and every later message of the
+// conversation, in insertion order. It bumps the conversation's Updated time
+// when anything was removed and returns how many messages left. An absent
+// conversation or a message ID past the newest message removes nothing and is
+// not an error, so a retried truncation is harmless.
+func (s *Store) DeleteMessagesFrom(conversationID, messageID int64) (int64, error) {
+	if conversationID <= 0 || messageID <= 0 {
+		return 0, ErrInvalid
+	}
+	var deleted int64
+	err := s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM messages WHERE conversation_id=? AND id>=?`, conversationID, messageID)
+		if err != nil {
+			return wrapDB(err)
+		}
+		deleted, err = res.RowsAffected()
+		if err != nil {
+			return wrapDB(err)
+		}
+		if deleted == 0 {
+			return nil
+		}
+		now := time.Now().UnixNano()
+		if _, err := tx.Stmt(s.stBump).Exec(now, conversationID); err != nil {
+			return wrapDB(err)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return deleted, nil
+}

@@ -338,3 +338,124 @@ func TestFailedDuplicateRestoresOnlyItsOwnFocus(t *testing.T) {
 		t.Fatalf("unexpected unavailable message: %q", state.status)
 	}
 }
+
+// TestDuplicateTerminalKeepsOriginalAccountAfterHostEdit checks that a copy of
+// a live terminal stays on the authorization the source holds when the saved
+// account has been edited for the next dial, and that the copy's own reconnect
+// follows the edit.
+func TestDuplicateTerminalKeepsOriginalAccountAfterHostEdit(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	world.connectFirst(t, state)
+	source, ok := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
+	if !ok || source.Address == "" || source.host.User == "other" {
+		t.Fatalf("unexpected source session: %+v", source)
+	}
+	original, dialed := source.Address, source.dialedTarget
+	edited := state.hosts[0]
+	edited.User = "other"
+	state.replaceHost(0, state.hosts[0], edited)
+	if source.host.User != "other" || source.Address != original {
+		t.Fatalf("edit reached the live transport: user=%q address=%q", source.host.User, source.Address)
+	}
+	state.duplicateTerminalSession(source)
+	copied, ok := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
+	if !ok || copied.ID == source.ID {
+		t.Fatalf("no copy: status=%q tabs=%d", state.status, len(state.workspaceTabs))
+	}
+	if len(world.conns) != 1 || len(world.shared) != 1 || !copied.shared || copied.conn == nil {
+		t.Fatalf("copy did not borrow the source transport: status=%q dials=%d shares=%d", state.status, len(world.conns), len(world.shared))
+	}
+	if copied.Address != original || copied.dialedTarget != dialed || copied.host.User != "other" {
+		t.Fatalf("copy authorization: address=%q dialed=%+v host user=%q, want source transport %q %+v and edited host", copied.Address, copied.dialedTarget, copied.host.User, original, dialed)
+	}
+	if state.status == state.messages.ConnShareUnavailable {
+		t.Fatalf("copy reported the connection unavailable: %q", state.status)
+	}
+
+	// The copy follows the edited host on its next dial, as the source does.
+	state.disconnect(copied)
+	state.reconnect(copied)
+	if len(world.configs) != 2 || world.configs[1].User != "other" {
+		t.Fatalf("reconnected copy did not dial the edited account: dials=%+v", world.configs)
+	}
+}
+
+// TestSplitKeepsOriginalAccountAfterHostEdit checks that a split of a live
+// terminal borrows its source's transport and dialed authorization after the
+// saved host's account has been edited.
+func TestSplitKeepsOriginalAccountAfterHostEdit(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	world.connectFirst(t, state)
+	source, ok := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
+	if !ok || source.Address == "" || source.host.User == "other" {
+		t.Fatalf("unexpected source session: %+v", source)
+	}
+	original, dialed, sourceID := source.Address, source.dialedTarget, source.ID
+	edited := state.hosts[0]
+	edited.User = "other"
+	state.replaceHost(0, state.hosts[0], edited)
+	state.Click(hitPaneSplitHorizontal)
+	split, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || split.ID == sourceID || split.splitFrom != sourceID {
+		t.Fatalf("split session: %+v", split)
+	}
+	if len(world.conns) != 1 || len(world.shared) != 1 || !split.shared || split.Address != original ||
+		split.dialedTarget != dialed || split.host.User != "other" {
+		t.Fatalf("split authorization: status=%q dials=%d shares=%d address=%q dialed=%+v host user=%q", state.status, len(world.conns), len(world.shared), split.Address, split.dialedTarget, split.host.User)
+	}
+}
+
+// TestDuplicateTabDialsEditedAccount checks that a tab copy still asks for a
+// new connection to the edited account instead of borrowing the old transport.
+func TestDuplicateTabDialsEditedAccount(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	world.connectFirst(t, state)
+	edited := state.hosts[0]
+	edited.User = "other"
+	state.replaceHost(0, state.hosts[0], edited)
+	if !state.duplicateTab(state.deck.ActiveWorkspace()) {
+		t.Fatal("could not duplicate the tab")
+	}
+	if len(world.conns) != 2 || world.configs[1].User != "other" || len(world.shared) != 0 {
+		t.Fatalf("tab copy reused the old authorization: dials=%d configs=%+v shares=%d", len(world.conns), world.configs, len(world.shared))
+	}
+}
+
+// TestDuplicateTerminalKeepsOriginalCredentialAfterIdentityEdit checks that
+// switching the host to another saved identity leaves the live terminal's
+// authorization on its copy; the copy follows the new identity on reconnect.
+func TestDuplicateTerminalKeepsOriginalCredentialAfterIdentityEdit(t *testing.T) {
+	world, options := newSharingWorld(t)
+	state := newTestState(t, options)
+	state.credentials = []credential{
+		{ID: "cred_one", Name: "one", User: "deploy"},
+		{ID: "cred_two", Name: "two", User: "other"},
+	}
+	state.hosts[0].Credential, state.hosts[0].User = "cred_one", ""
+	world.connectFirst(t, state)
+	source, ok := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
+	if !ok || source.dialedHostCredential != "cred_one" || len(world.configs) != 1 || world.configs[0].User != "deploy" {
+		t.Fatalf("source did not dial the first identity: %+v dials=%+v", source, world.configs)
+	}
+	original := source.Address
+	edited := state.hosts[0]
+	edited.Credential = "cred_two"
+	state.replaceHost(0, state.hosts[0], edited)
+	state.duplicateTerminalSession(source)
+	copied, ok := state.tabSessionForWorkspace(state.deck.ActiveWorkspace())
+	if !ok || copied.ID == source.ID {
+		t.Fatalf("no copy: status=%q tabs=%d", state.status, len(state.workspaceTabs))
+	}
+	if len(world.conns) != 1 || len(world.shared) != 1 || !copied.shared || copied.dialedHostCredential != "cred_one" ||
+		copied.Address != original || copied.host.Credential != "cred_two" {
+		t.Fatalf("copy authorization: status=%q dials=%d shares=%d credential=%q address=%q host=%q", state.status, len(world.conns), len(world.shared), copied.dialedHostCredential, copied.Address, copied.host.Credential)
+	}
+	state.disconnect(copied)
+	state.reconnect(copied)
+	if len(world.configs) != 2 || world.configs[1].User != "other" {
+		t.Fatalf("reconnected copy did not dial the edited identity: dials=%+v", world.configs)
+	}
+}
