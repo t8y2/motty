@@ -989,6 +989,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if !updatesManagedByServer() {
 		row(settingsUpdates, tools.GeneralUpdateSource, tools.GeneralUpdateSourceDescription)
 		row(settingsUpdates, tools.GeneralUpdateStartup, tools.GeneralUpdateStartupDescription)
+		if state.supportsInPlaceUpdate() {
+			row(settingsUpdates, tools.GeneralUpdateAutoDownload, tools.GeneralUpdateAutoDownloadDescription)
+		}
 		row(settingsUpdates, tools.GeneralUpdate, tools.GeneralUpdateDescription)
 	}
 	group(settingsUpdates, tools.ChangelogTitle, tools.ChangelogTitle, "")

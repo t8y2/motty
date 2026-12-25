@@ -42,15 +42,18 @@ var (
 )
 
 var (
-	hitSettingsLoginToggle       = tree.ID(launchHits, "settings-login")
-	hitSettingsTrayIconToggle    = tree.ID(launchHits, "settings-tray-icon")
-	hitSettingsUpdateCheck       = tree.ID(launchHits, "settings-update-check")
-	hitSettingsUpdateDirectRetry = tree.ID(launchHits, "settings-update-direct-retry")
-	hitSettingsUpdateDownload    = tree.ID(launchHits, "settings-update-download")
-	hitUpdateNoticeAction        = tree.ID(launchHits, "update-notice-action")
-	hitUpdateToolbar             = tree.ID(launchHits, "update-toolbar")
-	hitSettingsUpdateStartToggle = tree.ID(launchHits, "settings-update-start")
-	hitSettingsDiagnostics       = tree.ID(launchHits, "settings-diagnostics")
+	hitSettingsLoginToggle              = tree.ID(launchHits, "settings-login")
+	hitSettingsTrayIconToggle           = tree.ID(launchHits, "settings-tray-icon")
+	hitSettingsUpdateCheck              = tree.ID(launchHits, "settings-update-check")
+	hitSettingsUpdateDirectRetry        = tree.ID(launchHits, "settings-update-direct-retry")
+	hitSettingsUpdateDownload           = tree.ID(launchHits, "settings-update-download")
+	hitUpdateNoticeAction               = tree.ID(launchHits, "update-notice-action")
+	hitUpdateReadyAction                = tree.ID(launchHits, "update-ready-action")
+	hitUpdateSavedAction                = tree.ID(launchHits, "update-saved-action")
+	hitUpdateToolbar                    = tree.ID(launchHits, "update-toolbar")
+	hitSettingsUpdateStartToggle        = tree.ID(launchHits, "settings-update-start")
+	hitSettingsUpdateAutoDownloadToggle = tree.ID(launchHits, "settings-update-auto-download")
+	hitSettingsDiagnostics              = tree.ID(launchHits, "settings-diagnostics")
 
 	hitChangelogRows         = tree.Sub(launchHits, tree.Name("changelog-rows"))
 	hitSettingsChangelogMore = tree.ID(launchHits, "settings-changelog-more")
@@ -636,16 +639,28 @@ func (state *State) clickUpdateDialog(id gfx.ID) {
 	case hitUpdateDismiss, hitUpdateClose, hitUpdateLater:
 	case hitUpdateSkip:
 		state.update.skipped = state.update.release.Version
+		state.clearUpdateRun()
 		state.save()
 	case hitUpdateDownload:
+		if state.canInstallUpdate() {
+			state.startUpdateDownload(false, "", false)
+			state.closeModal()
+			state.showNextPrompt()
+			return
+		}
 		if state.canDownloadUpdate() {
 			state.askDownloadUpdate()
 			return
 		}
 		state.openExternal(state.update.release.URL)
+	case hitUpdateCancelDownload:
+		state.cancelUpdateDownload()
+		return
 	case hitUpdateInstall:
 		state.askInstall()
 		return
+	case hitUpdateReveal:
+		state.revealUpdateSaved()
 	default:
 		return
 	}
@@ -683,8 +698,11 @@ type updateState struct {
 	offer       bool   // a dialog about release is waiting for its turn
 	skipped     string // the version the user asked not to be reminded of
 	announced   string // the version a background check already told the user about
-	run         updateRun
-	notes       updateNotes
+	// run is this process's background download and install, shared through
+	// the windows' Group.
+	run          *updateRun
+	failureOffer bool // the failure dialog waits for the current modal to close
+	notes        updateNotes
 }
 
 func (state *State) settingsLoginEnabled() bool {
@@ -731,8 +749,13 @@ func (state *State) paintUpdateRows(page *settingsPage) {
 	m := state.messages.Tools
 	settingsChoiceRow(page, m.GeneralUpdateSource, m.GeneralUpdateSourceDescription, &state.update.source, settingsUpdateSourceChoices[:], state.settingsUpdateSourceLabel, state.changeUpdateSource, nil)
 	page.toggleRow(m.GeneralUpdateStartup, m.GeneralUpdateStartupDescription, state.updateAtStart, hitSettingsUpdateStartToggle)
+	if state.supportsInPlaceUpdate() {
+		page.toggleRow(m.GeneralUpdateAutoDownload, m.GeneralUpdateAutoDownloadDescription, state.updateAutoDownload, hitSettingsUpdateAutoDownloadToggle)
+	}
 	description := m.GeneralUpdateDescription
-	if state.update.text != "" {
+	if status := state.updateStatusDescription(); status != "" {
+		description = status
+	} else if state.update.text != "" {
 		description = state.update.text
 	}
 	actions := []components.ButtonAction{{ID: hitSettingsUpdateCheck, Label: m.GeneralUpdateCheck, Variant: components.ButtonDefault, Disabled: state.update.checking}}
@@ -788,6 +811,13 @@ func (state *State) clickLaunchSettings(id gfx.ID) bool {
 			state.stopUpdateCheck()
 		}
 		state.save()
+	case hitSettingsUpdateAutoDownloadToggle:
+		state.updateAutoDownload = !state.updateAutoDownload
+		state.save()
+		if state.updateAutoDownload {
+			state.currentUpdateRun().autoTried = ""
+			state.maybeAutoDownloadUpdate()
+		}
 	case hitSettingsUpdateCheck:
 		state.checkForUpdates(true)
 	case hitSettingsUpdateDirectRetry:
@@ -800,6 +830,12 @@ func (state *State) clickLaunchSettings(id gfx.ID) bool {
 		state.fileNotices.dismissAction(hitUpdateNoticeAction)
 		state.update.offer = true
 		state.showNextPrompt()
+	case hitUpdateReadyAction:
+		state.fileNotices.dismissAction(hitUpdateReadyAction)
+		state.askInstall()
+	case hitUpdateSavedAction:
+		state.fileNotices.dismissAction(hitUpdateSavedAction)
+		state.revealUpdateSaved()
 	case hitSettingsUpdateDownload:
 		state.openUpdateOffer()
 	default:
@@ -934,19 +970,27 @@ func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
 			case update.Newer(update.Current, release.Version):
 				state.update.proxyFailed = false
 				state.update.direct = direct
+				if run := state.currentUpdateRun(); run.version != "" && run.version != release.Version {
+					state.clearUpdateRun()
+				}
 				state.update.release, state.update.available = release, true
 				state.update.notes = updateNotes{text: release.Notes}
 				state.update.text = fmt.Sprintf(m.UpdateAvailableFmt, release.Version)
 				state.status = state.update.text
+				handled := state.maybeAutoDownloadUpdate()
+				if state.currentUpdateRun().covers(release.Version) {
+					handled = true
+				}
 				// A check the user asked for always answers; one made at startup
-				// leaves alone a version that was skipped.
+				// leaves alone a version that was skipped or already downloading
+				// or downloaded in the background.
 				switch {
 				case asked:
 					if state.modal != modalUpdate {
 						state.update.offer = true
 						state.showNextPrompt()
 					}
-				case release.Version != state.update.skipped && release.Version != state.update.announced:
+				case release.Version != state.update.skipped && release.Version != state.update.announced && !handled:
 					// A check nobody asked for must not take the screen: a
 					// dialog would land on whatever the user is typing. Say it
 					// once per version and let them open it.
@@ -957,6 +1001,9 @@ func (state *State) checkForUpdatesWithClient(asked bool, direct bool) {
 				state.update.proxyFailed = false
 				state.update.direct = false
 				state.update.available = false
+				if state.currentUpdateRun().version != "" {
+					state.clearUpdateRun()
+				}
 				if asked {
 					state.update.text = fmt.Sprintf(m.UpdateLatestFmt, update.Current)
 				} else {
@@ -983,6 +1030,8 @@ func (state *State) changeUpdateSource() {
 // refreshUpdateSource clears cached results and checks the selected feed.
 func (state *State) refreshUpdateSource() {
 	inDialog := state.modal == modalUpdate
+	state.clearUpdateRun()
+	state.currentUpdateRun().autoTried = ""
 	state.update.checkSerial++
 	state.update.checking = false
 	state.update.proxyFailed = false

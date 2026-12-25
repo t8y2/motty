@@ -228,6 +228,10 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 				row.setBool(before)
 				return false
 			}
+			if row.id == "update_auto_download" && on {
+				s.currentUpdateRun().autoTried = ""
+				s.maybeAutoDownloadUpdate()
+			}
 			return true
 		}, nil
 	}

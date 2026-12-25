@@ -492,5 +492,8 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	section = ""
 	add("update_source", t.GeneralUpdateSource, s.settingsUpdateSourceLabel(s.update.source), s.settingsUpdateSourceLabel(update.ParseSource(p.UpdateSource)), aiChoiceLabels(settingsUpdateSourceChoices[:], s.settingsUpdateSourceLabel))
 	add("update_at_start", t.GeneralUpdateStartup, s.updateAtStart, p.UpdateCheck != "off")
+	if s.supportsInPlaceUpdate() {
+		addBool("update_auto_download", t.GeneralUpdateAutoDownload, &s.updateAutoDownload, p.UpdateAutoDownload, false)
+	}
 	return items
 }

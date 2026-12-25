@@ -272,6 +272,7 @@ type savedState struct {
 	CustomEditorPath      string              `json:"custom_editor_path,omitempty"`
 	Toolbars              *savedToolbars      `json:"toolbars,omitempty"`
 	UpdateCheck           string              `json:"update_check,omitempty"`
+	UpdateAutoDownload    bool                `json:"update_auto_download,omitempty"`
 	UpdateSource          string              `json:"update_source,omitempty"`
 	CloseAction           string              `json:"close_action,omitempty"`
 	KeepWindowsOnExit     string              `json:"keep_windows_on_exit,omitempty"`
@@ -965,6 +966,7 @@ func (state *State) snapshot() savedState {
 		CustomEditorPath:           state.customEditorPath,
 		Toolbars:                   state.toolbars.sharedSnapshot(state.terminalToolbarPosition, state.terminalToolbarSize),
 		UpdateCheck:                updateCheckString(state.updateAtStart),
+		UpdateAutoDownload:         state.updateAutoDownload,
 		UpdateSource:               state.update.source.String(),
 		CloseAction:                state.closeAction.String(),
 		KeepWindowsOnExit:          state.keepWindows.String(),

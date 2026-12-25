@@ -1153,13 +1153,14 @@ type State struct {
 	xy             xySetup
 	// Requests from outside to connect (see launch.go), the link being asked
 	// about, and the update check.
-	launchBacklog [][]string
-	launchTarget  connection
-	update        updateState
-	updateAtStart bool
-	updateStarted bool
-	loginOn       bool
-	closeAction   closeAction
+	launchBacklog      [][]string
+	launchTarget       connection
+	update             updateState
+	updateAtStart      bool
+	updateAutoDownload bool
+	updateStarted      bool
+	loginOn            bool
+	closeAction        closeAction
 	// keepWindows is what quitting does with this window's record for the next
 	// launch: keep it, discard it, or ask first.
 	keepWindows keepWindowsPolicy
@@ -1733,9 +1734,13 @@ func (state *State) Close() {
 		x11.closeAll()
 	}
 	state.closeSFTPWindows()
-	if state.update.run.cancel != nil {
-		state.update.run.cancel()
-		state.update.run.cancel = nil
+	if run := state.currentUpdateRun(); run.cancel != nil &&
+		(state.options.Group == nil || !state.options.Group.hasOtherUpdateWindow(state)) {
+		// Another open window carries the download on; the last one stops it.
+		run.cancel()
+		run.cancel = nil
+		run.serial++
+		*run = updateRun{serial: run.serial, autoTried: run.autoTried}
 	}
 	state.closeCompletionWorkers()
 	state.stopUpdateCheck()
@@ -1872,8 +1877,11 @@ func New(options Options) *State {
 		lookupSystemProxy:     systemproxy.Lookup,
 		syncDelay:             syncDelayDefault,
 		syncRetryBase:         syncRetryBaseDefault,
-		update:                updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault},
+		update:                updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault, run: &updateRun{}},
 		winChrome:             windowChrome{remember: options.RememberWindowFrame},
+	}
+	if options.Group != nil {
+		state.update.run = options.Group.sharedUpdateRun()
 	}
 	state.hostCatalog.syncedHostKeys = state.syncedHostKeysNow
 	state.restoreGlobalToggleShortcut(nil)
