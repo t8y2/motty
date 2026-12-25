@@ -32,6 +32,14 @@ const (
 	// The title row is as tall as the terminal's info bar and its buttons are that
 	// bar's size, so the two rows share a center line across the window.
 	sftpHeaderButton = float32(24)
+
+	// maxSFTPPanelButtons is the room one paint of the docked panel can need: the
+	// detach and close buttons, the fourteen header actions the header holds at
+	// its widest, the header's More button, the path row's four controls, the
+	// filter's search switch and a single archive row's twelve actions — 34 in
+	// all. The roster is sized past that so a control added later has somewhere to
+	// go; recordButton keeps a paint inside it whatever the counts become.
+	maxSFTPPanelButtons = 40
 )
 
 // The docked files panel is part of the workbench page: its view is declared in
@@ -57,7 +65,7 @@ type sftpPanelScratch struct {
 	// that the same backing array made overflow.
 	overflow [maxBarTools]barTool
 	// buttons are the icon buttons, in the order they were declared.
-	buttons           [32]sftpIconButton
+	buttons           [maxSFTPPanelButtons]sftpIconButton
 	buttonCount       int
 	headerButtonCount int
 
@@ -105,6 +113,19 @@ type sftpEmptyScratch struct {
 type sftpIconButton struct {
 	box ui.Box
 	id  gfx.ID
+}
+
+// recordButton keeps a declared icon button for the passes that read the roster
+// after layout: the header's own range, and the boxes a menu hangs off. The
+// roster is an array so that a repaint allocates nothing for it, so a frame that
+// declares more buttons than it holds leaves the surplus out rather than writing
+// past its end.
+func (s *sftpPanelScratch) recordButton(box ui.Box, id gfx.ID) {
+	if s.buttonCount == len(s.buttons) {
+		return
+	}
+	s.buttons[s.buttonCount] = sftpIconButton{box: box, id: id}
+	s.buttonCount++
 }
 
 // paintSFTPPanelDetails paints what the panel's view lays out but does not
@@ -272,16 +293,14 @@ func (state *State) declareSFTPPanel() {
 	// icon declares an icon button where it goes; it is painted after Draw.
 	icon := func(side float32, id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) ui.Box {
 		box := state.declareIconButton(id, glyph, hint, disabled, style).Size(side, side)
-		s.buttons[s.buttonCount] = sftpIconButton{box: box, id: id}
-		s.buttonCount++
+		s.recordButton(box, id)
 		return box
 	}
 	// A header button stays the target of a secondary press while disabled, so its
 	// visibility menu still opens; the other icons keep ordinary disabled hits.
 	headerIcon := func(id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) {
 		box := state.declareIconButtonWithOptions(id, glyph, hint, disabled, style, 0, gfx.HitOptions{SecondaryWhenDisabled: true})
-		s.buttons[s.buttonCount] = sftpIconButton{box: box.Size(sftpHeaderButton, sftpHeaderButton), id: id}
-		s.buttonCount++
+		s.recordButton(box.Size(sftpHeaderButton, sftpHeaderButton), id)
 	}
 	// A short directory's scroll limit must not clamp another terminal's
 	// first request, or a switch between local and remote files.
@@ -317,8 +336,7 @@ func (state *State) declareSFTPPanel() {
 				if tool.id == hitSFTPContainerMenu {
 					box := state.declareIconButtonWithOptions(tool.id, tool.icon, tool.hint, tool.disabled, tool.style, 0, gfx.HitOptions{SecondaryWhenDisabled: true}).Size(sftpHeaderButton, sftpHeaderButton)
 					s.containerAnchor = box
-					s.buttons[s.buttonCount] = sftpIconButton{box: box, id: tool.id}
-					s.buttonCount++
+					s.recordButton(box, tool.id)
 					continue
 				}
 				headerIcon(tool.id, tool.icon, tool.hint, tool.disabled, tool.style)
