@@ -78,11 +78,20 @@ func (rules Rules) Classify(command string) Review {
 		}
 	}
 	review.Findings = findings
-	if command == "" || len(command) > 16384 || hasControlInput(command) {
+	if command == "" || len(command) > maxReviewInput || hasControlInput(command) {
+		if len(command) != 0 && len(review.Findings) == 0 {
+			return Review{Findings: []Finding{{Level: High, Rule: "unreviewable"}}}
+		}
 		return review
 	}
+	for _, f := range review.Findings {
+		if f.Rule == "unreviewable" {
+			return review
+		}
+	}
+	matcher := canonicalRuleCommand(command)
 	match := func(id string, r compiledRule, required bool) {
-		if r.Disabled || r.re == nil || !r.re.MatchString(command) {
+		if r.Disabled || r.re == nil || !r.re.MatchString(matcher) {
 			return
 		}
 		detail := r.Detail
@@ -102,4 +111,12 @@ func (rules Rules) Classify(command string) Review {
 		match("custom", r, false)
 	}
 	return review
+}
+
+func canonicalRuleCommand(command string) string {
+	lines := strings.Split(strings.ReplaceAll(command, "\r\n", "\n"), "\n")
+	for i := range lines {
+		lines[i] = strings.Trim(lines[i], " \t")
+	}
+	return strings.Join(lines, " ")
 }

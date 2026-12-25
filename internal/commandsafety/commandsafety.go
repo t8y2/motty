@@ -26,6 +26,8 @@ type Review struct {
 
 func (r Review) Submits() bool { return len(r.Findings) > 0 }
 
+const maxReviewInput = 8192
+
 // Classify handles shell words, quotes, certain command prefixes, sequences,
 // pipelines, comments and nested sh -c / bash -c bodies. Substitutions,
 // functions, aliases, unknown encodings and other programs are outside this
@@ -39,14 +41,14 @@ func Classify(command string, mode uint8) Review {
 		r.Prefix = command
 		command = strings.TrimSpace(command)
 	}
-	if len(command) > 16384 || hasControlInput(command) {
+	if len(command) > maxReviewInput || hasControlInput(command) {
 		return Review{Findings: []Finding{{Level: High, Rule: "unreviewable"}}}
 	}
 	if command == "" {
 		return r
 	}
 	raw := strings.TrimSpace(command)
-	risk.WalkCommands(command, func(name string, args []string) {
+	complete := risk.WalkCommands(command, func(name string, args []string) {
 		if strings.HasPrefix(name, "mkfs.") {
 			name = "mkfs"
 		}
@@ -96,6 +98,9 @@ func Classify(command string, mode uint8) Review {
 			}
 		}
 	})
+	if !complete {
+		add(&r, "unreviewable", raw, "无法完整分析此命令，请核对完整内容", false)
+	}
 	return r
 }
 

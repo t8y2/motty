@@ -150,7 +150,7 @@ func (r *Recorder) begin(screen Screen, now time.Duration) {
 		r.skip = true
 		return
 	}
-	if !r.promptOwned && r.heard && now-r.lastOutput < QuietBefore {
+	if !r.promptOwned && r.heard && now >= r.lastOutput && now-r.lastOutput < QuietBefore {
 		r.skip = true
 		return
 	}

@@ -360,9 +360,10 @@ type terminal struct {
 	passwordOffered terminalPasswordPrompt
 	// recorder decides which typed lines the command history may keep; it is
 	// only fed while historyOn says the history is wanted for this terminal.
-	recorder  cmdhistory.Recorder
-	historyOn func() bool
-	onCommand func(string)
+	recorder   cmdhistory.Recorder
+	historyOn  func() bool
+	safetyFeed func() bool
+	onCommand  func(string)
 	// takeOutput brings in what the shell has already echoed, so the screen is
 	// read after the echo of the keys that came before an Enter. It parses one
 	// slice at most: a key is never made to wait for a backlog, whose echo of it
@@ -1446,6 +1447,10 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	if !feed && t.completionFeed != nil {
 		feed = t.completionFeed()
 	}
+	if !feed && t.safetyFeed != nil {
+		feed = t.safetyFeed()
+	}
+	remember := feed && t.historyOn != nil && t.historyOn()
 	if feed {
 		promptOwned := t.inputGuard.active || (t.promptStarted && t.inputLine && !t.commandActive && !t.screen.Modes().AltScreen)
 		t.recorder.SetPromptOwned(promptOwned)
@@ -1456,7 +1461,7 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 		if drain && t.takeOutput != nil && bytes.ContainsAny(logical, "\r\n") {
 			t.takeOutput()
 		}
-		if command, ok := t.recorder.Typed(logical, cmdhistory.TermScreen{Term: t.screen}, t.recordingNow()); ok && t.onCommand != nil {
+		if command, ok := t.recorder.Typed(logical, cmdhistory.TermScreen{Term: t.screen}, t.recordingNow()); ok && remember && t.onCommand != nil {
 			t.onCommand(command)
 		}
 	}

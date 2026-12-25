@@ -162,6 +162,12 @@ func (state *State) attachHistory(session *Session) {
 		session, ok := state.sessionByIDPointer(sessionID)
 		return ok && state.historyAvailable(session) && !session.host.NoHistory
 	}
+	t.safetyFeed = func() bool {
+		if p, ok := state.sessionByIDPointer(sessionID); ok {
+			return state.safetyOn(p)
+		}
+		return false
+	}
 	t.onCommand = func(command string) { state.rememberCommand(sessionID, command) }
 	t.takeOutput = func() {
 		if session, ok := state.sessionByIDPointer(sessionID); ok {
