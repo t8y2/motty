@@ -386,16 +386,123 @@ func cutSuffixFold(s, suf string) (string, bool) {
 	return s, false
 }
 
+// ErrInvalidToolArgs is returned when a model emits tool call arguments that
+// cannot be parsed as a JSON object even after safe repairs.
+var ErrInvalidToolArgs = errors.New("llm: tool arguments are not a valid JSON object")
+
 // validateArgs returns arguments as a JSON object text, "{}" when empty.
+// It applies a small set of unambiguous repairs (single-layer double-encoded
+// JSON string, unescaped control whitespace inside strings, and trailing
+// commas) before rejecting malformed input.
 func validateArgs(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return "{}", nil
 	}
-	if s[0] != '{' || !json.Valid([]byte(s)) {
-		return "", errors.New("llm: tool arguments are not a valid JSON object")
+	if s[0] == '{' && json.Valid([]byte(s)) {
+		return s, nil
 	}
-	return s, nil
+	if repaired, ok := repairArgsObject(s); ok {
+		return repaired, nil
+	}
+	return "", fmt.Errorf("%w (%d bytes, %s)", ErrInvalidToolArgs, len(s), describeInvalidArgs(s))
+}
+
+func repairArgsObject(s string) (string, bool) {
+	candidate := s
+	if candidate[0] == '"' {
+		var inner string
+		if err := json.Unmarshal([]byte(candidate), &inner); err != nil {
+			if err2 := json.Unmarshal([]byte(repairJSONControlsAndCommas(candidate)), &inner); err2 != nil {
+				return "", false
+			}
+		}
+		candidate = strings.TrimSpace(inner)
+		if candidate == "" {
+			return "{}", true
+		}
+		if candidate[0] == '{' && json.Valid([]byte(candidate)) {
+			return candidate, true
+		}
+	}
+	if candidate[0] != '{' {
+		return "", false
+	}
+	repaired := repairJSONControlsAndCommas(candidate)
+	if len(repaired) > 0 && repaired[0] == '{' && json.Valid([]byte(repaired)) {
+		return repaired, true
+	}
+	return "", false
+}
+
+func repairJSONControlsAndCommas(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inString := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inString {
+			if escaped {
+				b.WriteByte(ch)
+				escaped = false
+				continue
+			}
+			switch ch {
+			case '\\':
+				b.WriteByte(ch)
+				escaped = true
+			case '"':
+				b.WriteByte(ch)
+				inString = false
+			case '\n':
+				b.WriteString(`\n`)
+			case '\r':
+				b.WriteString(`\r`)
+			case '\t':
+				b.WriteString(`\t`)
+			default:
+				b.WriteByte(ch)
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			b.WriteByte(ch)
+			inString = true
+		case ',':
+			j := i + 1
+			for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\r' || s[j] == '\n') {
+				j++
+			}
+			if j < len(s) && (s[j] == '}' || s[j] == ']') {
+				continue
+			}
+			b.WriteByte(ch)
+		default:
+			b.WriteByte(ch)
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func describeInvalidArgs(s string) string {
+	if s[0] != '{' {
+		return "does not start with '{'"
+	}
+	var raw json.RawMessage
+	err := json.Unmarshal([]byte(s), &raw)
+	if err == nil {
+		return "not a JSON object"
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || strings.Contains(err.Error(), "unexpected end of JSON input") {
+		return "unexpected end of JSON input"
+	}
+	var se *json.SyntaxError
+	if errors.As(err, &se) {
+		return fmt.Sprintf("syntax error at byte %d", se.Offset)
+	}
+	return "invalid JSON syntax"
 }
 
 func validateSchema(raw json.RawMessage) (json.RawMessage, error) {
