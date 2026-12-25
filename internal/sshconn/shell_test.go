@@ -158,7 +158,7 @@ func TestOpenShellLangLocale(t *testing.T) {
 		server.exec = func(string) (string, uint32) { return "kernel=Linux\n", 0 }
 	})
 
-	t.Run("omits LANG without local UTF-8 locale", func(t *testing.T) {
+	t.Run("omits LANG and sends LC_CTYPE=C.UTF-8 without local UTF-8 locale", func(t *testing.T) {
 		t.Setenv("LC_ALL", "")
 		t.Setenv("LC_CTYPE", "")
 		t.Setenv("LANG", "")
@@ -167,6 +167,9 @@ func TestOpenShellLangLocale(t *testing.T) {
 		_, _, _, env, _ := fakeShellState(server)
 		if value, ok := env["LANG"]; ok {
 			t.Fatalf("OpenShell sent LANG=%q without a local UTF-8 locale; want omitted so server keeps its default locale", value)
+		}
+		if got := env["LC_CTYPE"]; got != "C.UTF-8" {
+			t.Fatalf("OpenShell sent LC_CTYPE=%q without a local UTF-8 locale; want C.UTF-8", got)
 		}
 	})
 
@@ -179,6 +182,9 @@ func TestOpenShellLangLocale(t *testing.T) {
 		_, _, _, env, _ := fakeShellState(server)
 		if got := env["LANG"]; got != "zh_CN.UTF-8" {
 			t.Fatalf("OpenShell sent LANG=%q, want zh_CN.UTF-8", got)
+		}
+		if value, ok := env["LC_CTYPE"]; ok {
+			t.Fatalf("OpenShell sent LC_CTYPE=%q when local LANG is UTF-8; want omitted", value)
 		}
 	})
 
@@ -195,6 +201,59 @@ func TestOpenShellLangLocale(t *testing.T) {
 		_, _, _, env, _ := fakeShellState(server)
 		if got := env["LANG"]; got != "zh_CN.UTF-8" {
 			t.Fatalf("OpenShell sent LANG=%q, want zh_CN.UTF-8 from SetEnv", got)
+		}
+	})
+
+	t.Run("SetEnv locale suppresses fallback LC_CTYPE", func(t *testing.T) {
+		t.Setenv("LC_ALL", "")
+		t.Setenv("LC_CTYPE", "")
+		t.Setenv("LANG", "")
+		for _, tc := range []struct {
+			name string
+			env  map[string]string
+		}{
+			{name: "LANG", env: map[string]string{"LANG": "zh_CN.UTF-8"}},
+			{name: "LC_ALL", env: map[string]string{"LC_ALL": "C"}},
+			{name: "LC_CTYPE", env: map[string]string{"LC_CTYPE": "POSIX"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := openShellWith(t, connect(t, server), ShellConfig{
+					Cols:   80,
+					Rows:   24,
+					SetEnv: tc.env,
+				})
+				w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome") })
+				_, _, _, env, _ := fakeShellState(server)
+				for key, want := range tc.env {
+					if got := env[key]; got != want {
+						t.Fatalf("OpenShell sent %s=%q, want %q", key, got, want)
+					}
+				}
+				if _, explicitlySet := tc.env["LC_CTYPE"]; !explicitlySet {
+					if value, ok := env["LC_CTYPE"]; ok {
+						t.Fatalf("OpenShell sent fallback LC_CTYPE=%q when SetEnv specifies %s", value, tc.name)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("SkipUTF8Locale omits LANG and LC_CTYPE", func(t *testing.T) {
+		t.Setenv("LC_ALL", "")
+		t.Setenv("LC_CTYPE", "")
+		t.Setenv("LANG", "")
+		w := openShellWith(t, connect(t, server), ShellConfig{
+			Cols:           80,
+			Rows:           24,
+			SkipUTF8Locale: true,
+		})
+		w.until("the greeting", func(output string) bool { return strings.Contains(output, "welcome") })
+		_, _, _, env, _ := fakeShellState(server)
+		if value, ok := env["LANG"]; ok {
+			t.Fatalf("SkipUTF8Locale shell sent LANG=%q", value)
+		}
+		if value, ok := env["LC_CTYPE"]; ok {
+			t.Fatalf("SkipUTF8Locale shell sent LC_CTYPE=%q", value)
 		}
 	})
 }

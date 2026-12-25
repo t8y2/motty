@@ -179,10 +179,12 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 	// does not implement, before the shell ever starts, so only a standard
 	// implementation is asked, and only when the host has not been confined to
 	// the interactive session. When the local environment names a UTF-8 locale
-	// it is forwarded via LANG; otherwise LANG is omitted so the server keeps
-	// its own configured locale instead of falling back to an uninstalled
-	// en_US.UTF-8 (which causes programs such as Java to drop to ASCII). A
-	// refusal is harmless.
+	// it is forwarded via LANG. Otherwise LANG is omitted so the server keeps
+	// its own configured locale (avoiding an uninstalled en_US.UTF-8 that makes
+	// programs such as Java drop to ASCII), and LC_CTYPE=C.UTF-8 is sent unless
+	// the host explicitly configures a locale variable so tools like tmux still
+	// treat the session as UTF-8 when the server defaults to C/POSIX. A refusal
+	// is harmless.
 	// COLORTERM is how a program learns this terminal draws 24-bit color:
 	// xterm-256color's terminfo still advertises 256 entries. A host that keeps
 	// its own remote charset keeps its locale too, but the charset says nothing
@@ -199,6 +201,8 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 		if !config.SkipUTF8Locale {
 			if locale := utf8Locale(); locale != "" {
 				setDefault("LANG", locale)
+			} else if !hasLocaleOverride(config.SetEnv) {
+				setDefault("LC_CTYPE", "C.UTF-8")
 			}
 		}
 		setDefault("COLORTERM", "truecolor")
@@ -293,6 +297,15 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 	}
 	go shell.sendLoop(stdin)
 	return shell, nil
+}
+
+func hasLocaleOverride(env map[string]string) bool {
+	for _, name := range []string{"LC_ALL", "LC_CTYPE", "LANG"} {
+		if _, ok := env[name]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func utf8Locale() string {
