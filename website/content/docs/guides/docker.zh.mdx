@@ -13,16 +13,27 @@ Motty 的浏览器版把页面和 SSH、SFTP、端口转发、远程桌面与 AI
 ```sh
 docker run -d --name motty \
   -p 8090:8090 \
-  -e MOTTY_PASSWORD='change-me' \
+  -e 'MOTTY_PASSWORD=change-me' \
   -v motty-data:/data \
   t8y2/motty-web:latest
 ```
 
 打开 `http://localhost:8090`，用 `MOTTY_PASSWORD` 登录。容器监听非回环地址时必须设置密码或 token；只在本机访问时可改用 `-p 127.0.0.1:8090:8090` 并省略密码。
 
+请将 `change-me` 换成自己的密码。使用 Docker Compose 时，可在 Motty 服务下用映射写法配置密码。
+
+```yaml
+environment:
+  MOTTY_PASSWORD: 'change-me'
+```
+
+上例的登录密码是 `change-me`。如果写成列表项 `- MOTTY_PASSWORD='change-me'`，两侧的单引号也会成为密码的一部分。在 NAS 等管理界面中直接填写密码值即可。更改环境变量后，请重新创建容器并保留原来的数据卷。
+
 ## 数据
 
-容器保存的数据都在 `/data` 卷里：配置、已知主机、已保存的密码和密钥、RDP/VNC 证书指纹、命令历史、会话日志和 AI 助手数据。升级镜像时保留同一个卷即可。也可以把宿主机目录挂到 `/data`，目录属主需为 uid 1000。把桌面版的 `config.db` 放进卷里可以作为起始配置。
+容器保存的数据都在 `/data` 卷里：配置、已知主机、已保存的密码和密钥、RDP/VNC 证书指纹、命令历史、会话日志和 AI 助手数据。升级镜像时保留同一个卷即可。把桌面版的 `config.db` 放进卷里可以作为起始配置。
+
+如果把宿主机目录挂到 `/data`，请确保容器用户 `1000:1000` 对该目录和已有数据库文件有读写权限。若出现 `open /data/config.db: permission denied`，请检查挂载目录权限，无需以 root 身份运行容器。
 
 ## TLS 与访问控制
 
