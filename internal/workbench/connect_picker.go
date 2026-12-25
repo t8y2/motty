@@ -66,16 +66,12 @@ func (state *State) newTab() {
 			state.clickConnectPick(hitConnectPickList.At(int(host.ID)))
 			return
 		}
-		if len(state.hosts) != 0 {
-			state.openConnectPicker()
-			return
-		}
 		if localShellSettingVisible() {
 			state.refreshLocalShells()
-			if state.visibleShellCount() > 1 {
-				state.showConnectPicker(0)
-				return
-			}
+		}
+		if len(state.hosts) > 0 || localShellSettingVisible() && state.visibleShellCount() > 1 {
+			state.showConnectPicker(0)
+			return
 		}
 	}
 	state.clickConnectPick(hitConnectPickLocal)

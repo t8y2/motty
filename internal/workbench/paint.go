@@ -4323,13 +4323,13 @@ func (state *State) declareHostFormBody(title string) {
 					b.colorField = ui.Slot().Grow(1)
 					state.declareHostColorChoice(b.colorField, rowHeight)
 				})
-				state.declareDialogCheck(hitDialogNewTabDefault, state.messages.NewTabDefault, editor.newTabDefault, 0, 0)
 				b.endpoint = ui.Slot().Height(state.hostEndpointHeight())
 				state.declareHostEndpointSlots(b.endpoint, rowHeight)
 				ui.Row().Height(rowHeight).Gap(8).Children(func() {
 					b.group = ui.Slot().Grow(1)
 					b.tags = ui.Slot().Grow(1)
 				})
+				state.declareDialogCheck(hitDialogNewTabDefault, state.messages.NewTabDefault, editor.newTabDefault, 0, 0)
 				state.declareLoginSteps()
 				ui.Row().Height(rowHeight).Gap(8).Children(func() {
 					b.iconField = ui.Slot().Grow(1)
