@@ -96,6 +96,13 @@ func (t *Terminal) InputEmpty() bool {
 	return t.inputEmpty(false)
 }
 
+// InputContinuesBelow reports whether the shell's edit buffer still has
+// text on a lower row, even if the user erased the prompt's first line.
+func (t *Terminal) InputContinuesBelow() bool {
+	cursor, ok := t.CursorPoint()
+	return ok && t.inputStartSet && t.inputBottom(t.lineBase(), uint64(t.bufferLineCount()), cursor) > cursor.Line
+}
+
 // InputEmptyIgnoringRightPrompt checks the editable part of a fresh prompt.
 // Callers must already know no input has been sent since the prompt appeared.
 func (t *Terminal) InputEmptyIgnoringRightPrompt() bool {

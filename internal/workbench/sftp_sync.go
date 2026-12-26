@@ -346,8 +346,8 @@ func (state *State) terminalLocateReady(session *Session) bool {
 		return true
 	}
 	t := session.term
-	if !session.hasServer() || session.containerCommand != "" || session.phase != sshconn.PhaseConnected ||
-		t == nil || t.shell == nil || t.ended || t.folderIntegrationSeen || t.commandReporting || t.promptDirty ||
+	if session.containerCommand != "" || session.phase != sshconn.PhaseConnected ||
+		t == nil || t.shell == nil || t.ended ||
 		t.exec != nil || t.pasteQueue.active || t.transferHoldsInput || session.transferBusy() || t.injection.holding() || len(t.rx) != 0 ||
 		t.screen.Modes().AltScreen || t.scrolledBack() || t.screen.KeyboardFlags() != 0 || t.screen.Modes().Win32Input ||
 		session.host.System == sshconn.SystemWindows {
@@ -356,8 +356,16 @@ func (state *State) terminalLocateReady(session *Session) bool {
 	if kind := t.shellKind(); kind != shellkind.Unknown && kind != shellkind.POSIX {
 		return false
 	}
+	// An explicit retry can use the same integrated prompt after the shell
+	// echoed an erase. Automatic following still needs a fresh prompt.
+	if t.folderIntegrationSeen || t.commandReporting {
+		return t.commandReporting && !t.injection.sharedToken && !t.preedit.Composing &&
+			t.inputGuard.active && t.inputGuard.erased &&
+			t.execEditedAtPrompt && t.execRowEchoed && t.submittedLines == 0 &&
+			t.settledIntegratedPrompt() && t.atCleanKnownPrompt() && !t.screen.InputContinuesBelow()
+	}
 	// Input without a subsequent remote echo must not reuse the old prompt.
-	if t.screen.Version() <= t.inputScreenVersion {
+	if t.promptDirty || t.screen.Version() <= t.inputScreenVersion {
 		return false
 	}
 	cursor := t.screen.Cursor()

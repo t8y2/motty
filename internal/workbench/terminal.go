@@ -1692,7 +1692,7 @@ func (t *terminal) noteShellInput(p []byte) {
 	if bytes.ContainsFunc(p, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 		t.inputLine = false // Enter, Tab, an arrow or Ctrl-R: the line is no longer what was typed
 	}
-	t.inputGuard.observe(p)
+	t.inputGuard.observe(p, t.execInputSawText)
 	atPrompt := t.promptReady
 	t.promptReady, t.promptStarted = false, false
 	t.promptVersion++
