@@ -697,7 +697,7 @@ func (state *State) openSyncConfigure() {
 		formField{label: m.SyncURL, placeholder: "https://dav.example.com/dav"},
 		formField{label: m.SyncUser},
 		formField{label: m.SyncPassword, secure: true},
-		formField{label: m.SyncPath, placeholder: defaultSyncPath},
+		formField{label: m.SyncPath, placeholder: defaultSyncPath, path: true},
 		formField{label: m.BackupPassword, placeholder: m.BackupPasswordPlaceholder, secure: true},
 	)
 	form.set(0, state.sync.url)

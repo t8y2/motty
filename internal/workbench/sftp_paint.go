@@ -1111,6 +1111,9 @@ func (state *State) declareSFTPAddressWithDrag(folder *sftpFolder, fieldID, edit
 				Hint:            placeholder,
 				Focused:         focused,
 				PlatformEditing: focused && value != "",
+				// The box holds a path: the keyboard's entry into it selects the
+				// whole path, so the next paste replaces it (#3549).
+				SelectAllOnFocus: true,
 			})
 		})
 	}
@@ -1121,6 +1124,8 @@ func (state *State) declareSFTPAddressWithDrag(folder *sftpFolder, fieldID, edit
 // the current one and folding the rest into an ellipsis when the path is wider
 // than width.
 func (state *State) declareSFTPBreadcrumbs(folder *sftpFolder, edit gfx.ID, links gfx.Scope, width float32, placeholder string, drag *sftpPanelDrag) ui.Box {
+	// The box is links, not a field: the press that opens it puts the keyboard
+	// in the path field, whose own declaration selects the whole path (#3549).
 	crumbs := folder.crumbs
 	folder.crumbBoxes = folder.crumbBoxes[:0]
 	// The path reads at the size of the list under it, not the theme's caption.
@@ -1439,23 +1444,41 @@ func (state *State) declareSFTPDialogField(view *sftpView, i int, label string) 
 	}
 	view.dialogTexts[i].Disabled = disabled
 	view.dialogTexts[i].Invalid = invalid
+	// The dialog's field that asks where to put something, and the link target a
+	// symlink asks for, are paths: the keyboard's entry into one selects the
+	// whole path (#3549).
+	pathField := i == 0 && sftpDialogPathField(view)
+	if i == 1 && view.dialog == sftpDialogSymlink {
+		pathField = true
+	}
+	pathSelect := pathField && !disabled
 	height := dialogRowHeight(ui.PageTheme())
 	if view.dialog == sftpDialogExtract || view.dialog == sftpDialogCompress {
 		height = withError(height, row.Error)
 	}
 	ui.FormField(row, label).FillWidth().Height(height).Shrink(0).Children(func() {
+		opts := []ui.Option{ui.WithID(id)}
+		if pathSelect {
+			opts = append(opts, ui.SelectAllOnFocus())
+		}
 		if i == 0 && view.dialog == sftpDialogMove {
 			browse := state.messages.SFTPFolderBrowse
 			ui.Row().FillWidth().Height(ui.PageTheme().Metrics.ControlHeight).Gap(8).Items(ui.Center).Children(func() {
-				ui.TextField(&view.dialogTexts[i], label, "", ui.WithID(id)).Disabled(disabled).Grow(1)
+				ui.TextField(&view.dialogTexts[i], label, "", opts...).Disabled(disabled).Grow(1)
 				ui.Button(browse).Icon(lucideIcons[iconFolderOpen]).Outline().
 					Height(ui.PageTheme().Metrics.ControlHeight).Hit(hitSFTPFolderBrowse, browse).
 					Disabled(view.worker == nil).Shrink(0)
 			})
 			return
 		}
-		ui.TextField(&view.dialogTexts[i], label, "", ui.WithID(id)).Disabled(disabled)
+		ui.TextField(&view.dialogTexts[i], label, "", opts...).Disabled(disabled)
 	})
+}
+
+// sftpDialogPathField reports whether the open dialog's first field holds a
+// folder to put something in, rather than a name to give it.
+func sftpDialogPathField(view *sftpView) bool {
+	return view.dialog == sftpDialogMove || view.dialog == sftpDialogExtract && !view.extractIntoCurrent
 }
 
 // declareSFTPOwnershipFields declares the ownership dialog's two editable
