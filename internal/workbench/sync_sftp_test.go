@@ -15,6 +15,7 @@ import (
 	"motty/internal/configstore"
 	"motty/internal/sftpsync"
 	"motty/internal/sshconn"
+	"motty/internal/vault"
 )
 
 func pumpSyncUntil(t *testing.T, timeout time.Duration, states []*State, cond func() bool) {
@@ -570,5 +571,108 @@ func TestSFTPPollStaleFinishDoesNotClearActivePollState(t *testing.T) {
 	state.finishSFTPPoll(2, 4, sftpsync.RemoteStat{}, nil)
 	if !state.sync.sftpPolling || state.sync.sftpPollCancel == nil || canceled {
 		t.Fatal("stale finishSFTPPoll cleared active poll state")
+	}
+}
+
+func TestSFTPSyncMergeProtectsTargetCredentialsFromPeerTombstones(t *testing.T) {
+	state := newIsolatedSyncState(t, nil)
+	jump := addTestSSHHost(t, state, "jump-bastion", "Bastion", "10.0.0.1", 22, "ops", "jump-pass")
+	target := addTestSSHHost(t, state, "sftp-target", "Sync Target", "10.0.0.2", 22222, "motty-sync", "target-pass")
+	state.proxies = append(state.proxies, proxyRecord{ID: 1, TargetID: target.ID, JumpID: jump.ID})
+	state.switchSync(syncState{kind: syncSFTP, sftp: sftpSyncSettings{hostID: target.CatalogID, pollIntervalSec: -1}})
+	state.save()
+
+	targetSecret := hostSecretName(target.CatalogID, passwordPart(target, sshconn.Endpoint{Host: target.Address, Port: target.Port, User: state.login(target)}))
+	jumpSecret := hostSecretName(jump.CatalogID, passwordPart(jump, sshconn.Endpoint{Host: jump.Address, Port: jump.Port, User: state.login(jump)}))
+	future := configstore.CutoffStamp(state.options.WallNow().Add(time.Hour))
+
+	// A peer deletes the sync target, its jump host and both passwords.
+	doc := backup.Document{
+		Format: configFormat,
+		Records: []configstore.Record{
+			{Kind: "host", ID: target.CatalogID, Stamp: future, Deleted: true},
+			{Kind: "host", ID: jump.CatalogID, Stamp: future, Deleted: true},
+		},
+		Secrets: []vault.Secret{
+			{Name: targetSecret, Stamp: string(future), Deleted: true},
+			{Name: jumpSecret, Stamp: string(future), Deleted: true},
+		},
+	}
+	if _, err := state.mergeRemote(doc, false); err != nil {
+		t.Fatalf("mergeRemote: %v", err)
+	}
+	if !hasHostID(state, target.CatalogID) || !hasHostID(state, jump.CatalogID) {
+		t.Fatal("peer tombstones deleted the SFTP sync target or its jump host")
+	}
+	for name, want := range map[string]string{targetSecret: "target-pass", jumpSecret: "jump-pass"} {
+		got, found, err := state.secrets.vault.Get(name)
+		if err != nil || !found || got != want {
+			t.Fatalf("vault secret %q = (%q, %v, %v), want %q kept", name, got, found, err, want)
+		}
+	}
+}
+
+func TestSFTPSyncRestoreKeepsCurrentTargetConfigAndCredentials(t *testing.T) {
+	state := newIsolatedSyncState(t, nil)
+	target := addTestSSHHost(t, state, "sftp-target", "Sync Target", "10.0.0.2", 22222, "motty-sync", "target-pass")
+	state.switchSync(syncState{kind: syncSFTP, sftp: sftpSyncSettings{hostID: target.CatalogID, pollIntervalSec: -1}})
+	state.save()
+
+	targetSecret := hostSecretName(target.CatalogID, passwordPart(target, sshconn.Endpoint{Host: target.Address, Port: target.Port, User: state.login(target)}))
+	future := configstore.CutoffStamp(state.options.WallNow().Add(time.Hour))
+	oldPayload, err := json.Marshal(recordPayload{
+		Ord:  1,
+		Data: json.RawMessage(`{"id":"sftp-target","label":"Sync Target","address":"10.0.0.99","port":22,"user":"motty-sync"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := backup.Document{
+		Format: configFormat,
+		Records: []configstore.Record{
+			{Kind: "host", ID: target.CatalogID, Stamp: future, Payload: oldPayload},
+		},
+		Secrets: []vault.Secret{{Name: targetSecret, Value: "old-pass", Stamp: string(future)}},
+	}
+	if _, err := state.applyBackupScope(doc, syncScope{}); err != nil {
+		t.Fatalf("applyBackupScope: %v", err)
+	}
+	host, ok := state.hostByCatalogID(target.CatalogID)
+	if !ok || host.Address != "10.0.0.2" || host.Port != 22222 {
+		t.Fatalf("restore overwrote the sync target host: %+v", host)
+	}
+	got, found, err := state.secrets.vault.Get(targetSecret)
+	if err != nil || !found || got != "target-pass" {
+		t.Fatalf("restore overwrote the sync target password: (%q, %v, %v)", got, found, err)
+	}
+}
+
+func TestSFTPInternalAgentHostFollowsMergedID(t *testing.T) {
+	state := newIsolatedSyncState(t, nil)
+	target := addTestSSHHost(t, state, "sftp-target-new", "Sync Target", "10.0.0.2", 22222, "motty-sync", "")
+	state.switchSync(syncState{kind: syncSFTP, sftp: sftpSyncSettings{hostID: "sftp-target-old", pollIntervalSec: -1}})
+	if state.hostCatalog.merged == nil {
+		state.hostCatalog.merged = make(map[string]string)
+	}
+	state.hostCatalog.merged["sftp-target-old"] = target.CatalogID
+	if !state.isSyncInternalAgentHost(target) {
+		t.Fatal("merged sync target not recognized as internal")
+	}
+	state.agentHostMode = agentHostModeAll
+	if mode := state.effectiveAgentHostMode(); mode != agentHostModeAll {
+		t.Fatalf("effectiveAgentHostMode = %v, want All (internal sync host must not downgrade)", mode)
+	}
+}
+
+func TestSFTPProtectedKeysCoverRawPortZeroRoute(t *testing.T) {
+	state := newIsolatedSyncState(t, nil)
+	target := addTestSSHHost(t, state, "legacy-target", "Legacy", "10.0.0.2", 0, "ops", "")
+	state.switchSync(syncState{kind: syncSFTP, sftp: sftpSyncSettings{hostID: target.CatalogID, pollIntervalSec: -1}})
+	protected := state.sftpSyncProtectedKeys()
+	for _, port := range []string{"0", "22"} {
+		key := configstore.Key{Kind: "proxy", ID: joinKey(target.User, target.Address, port)}
+		if !protected[key] {
+			t.Fatalf("protected keys missing route key for port %q", port)
+		}
 	}
 }

@@ -104,6 +104,7 @@ type syncState struct {
 	sftpPollCancel context.CancelFunc
 	sftpPollSeq    uint64
 	sftpPollFails  int
+	sftpDeepPolls  int
 	sftpPolling    bool
 	// etag identifies the version of the file this computer last uploaded or
 	// downloaded, so an upload never replaces one it has not seen.
@@ -172,7 +173,7 @@ func (state *State) restoreSync(saved *savedSync) {
 			state.sync.sftpLive, state.sync.sftpLiveKey = work.sftpLive, work.sftpLiveKey
 			state.sync.sftpLastStat, state.sync.sftpHasStat = work.sftpLastStat, work.sftpHasStat
 			state.sync.sftpPollTimer, state.sync.sftpPollCancel, state.sync.sftpPollSeq = work.sftpPollTimer, work.sftpPollCancel, work.sftpPollSeq
-			state.sync.sftpPollFails, state.sync.sftpPolling = work.sftpPollFails, work.sftpPolling
+			state.sync.sftpPollFails, state.sync.sftpDeepPolls, state.sync.sftpPolling = work.sftpPollFails, work.sftpDeepPolls, work.sftpPolling
 			state.sync.rowText = work.rowText
 		} else {
 			if work.sftpPollTimer != nil {
@@ -434,6 +435,8 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 	if _, refused := holdableRecords(document.Records); refused > 0 {
 		return 0, backup.ErrNotBackup
 	}
+	protectedKeys := state.sftpSyncProtectedKeys()
+	protectedSecret := state.sftpSyncProtectedSecretMatcher()
 	var entries, applied []configstore.Entry
 	seen := map[configstore.Key]bool{}
 	var tombstones []configstore.Key
@@ -445,6 +448,12 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 			return 0, backup.ErrNotBackup
 		}
 		seen[key] = true
+		if protectedKeys[key] {
+			// Keep the active SFTP sync target, its jump chain and dependencies
+			// exactly as they are: an old backup must neither delete nor
+			// overwrite the route this machine syncs through.
+			continue
+		}
 		if record.Deleted {
 			if restamp && scope.allowsRecord(record.Kind) {
 				tombstones = append(tombstones, key)
@@ -471,7 +480,6 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 	}
 	wasAllAgentHosts := state.effectiveAgentHostMode() == agentHostModeAll
 	change := configstore.Change{Writer: configWriter(), Restamp: restamp, Put: applied}
-	protectedKeys := state.sftpSyncProtectedKeys()
 	deleted := map[configstore.Key]bool{}
 	for _, entry := range current {
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
@@ -551,6 +559,9 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 			if excludedFromBackup(secret.Name) || !scope.allowsSecret(secret.Name) {
 				continue
 			}
+			if protectedSecret != nil && protectedSecret(secret.Name) {
+				continue // the sync route's credentials keep their current values
+			}
 			if secret.Deleted {
 				if restamp {
 					changes = append(changes, vault.Change{Name: secret.Name, Delete: true, Restamp: true})
@@ -569,6 +580,9 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 			} else {
 				for _, secret := range exported {
 					if secret.Deleted || excludedFromBackup(secret.Name) || !scope.allowsSecret(secret.Name) || present[secret.Name] {
+						continue
+					}
+					if protectedSecret != nil && protectedSecret(secret.Name) {
 						continue
 					}
 					changes = append(changes, vault.Change{Name: secret.Name, Delete: true, Restamp: true})

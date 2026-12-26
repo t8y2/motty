@@ -173,8 +173,12 @@ func (state *State) isLocalSFTPServerHost(host Host) bool {
 // effectiveAgentHostMode checks so syncing a peer entry never exposes the sync
 // endpoint to MCP or downgrades agentHostModeAll to Follow.
 func (state *State) isSyncInternalAgentHost(host Host) bool {
-	if host.CatalogID != "" && state.sync.kind == syncSFTP && host.CatalogID == state.sync.sftp.hostID {
-		return true
+	if host.CatalogID != "" && state.sync.kind == syncSFTP {
+		// Follow merged catalog IDs: after host deduplication the configured
+		// hostID may name an old entry that now resolves to this host.
+		if target, ok := state.resolveSFTPSyncHost(state.sync.sftp.hostID); ok && target.CatalogID == host.CatalogID {
+			return true
+		}
 	}
 	return state.isLocalSFTPServerHost(host)
 }

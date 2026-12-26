@@ -252,6 +252,7 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 	}
 	var received []vault.Secret
 	var stamps []configstore.Stamp
+	protectedSecret := state.sftpSyncProtectedSecretMatcher()
 	for _, secret := range remote.Secrets {
 		if excludedFromBackup(secret.Name) {
 			continue
@@ -260,6 +261,11 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 		// chooses not to take: an edit made here later must still be the later one.
 		stamps = append(stamps, configstore.Stamp(secret.Stamp))
 		if !scope.allowsSecret(secret.Name) || !state.config.Acceptable(configstore.Stamp(secret.Stamp)) {
+			continue
+		}
+		// A peer's deletion tombstone must not clear the credentials this
+		// machine's active SFTP sync route authenticates with.
+		if secret.Deleted && protectedSecret != nil && protectedSecret(secret.Name) {
 			continue
 		}
 		received = append(received, secret)

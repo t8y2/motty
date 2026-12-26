@@ -8,6 +8,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"net"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,6 +37,9 @@ const (
 	// independent of syncRetryBaseDefault (30s).
 	sftpPollBackoffBase = 1 * time.Second
 	sftpPollBackoffMax  = 30 * time.Second
+	// sftpDeepCheckEvery is how many unchanged Stat polls trigger a full fetch,
+	// bounding missed same-second equal-length writes on standard SFTP servers.
+	sftpDeepCheckEvery = 20
 )
 
 // sftpSyncSettings points cloud sync at a saved SSH host in this installation.
@@ -136,10 +140,27 @@ func (state *State) sftpSyncLocation() string {
 	return "SFTP " + label + " (" + addr + ")/" + strings.TrimPrefix(remotePath, "/")
 }
 
-// sftpSyncProtectedKeys returns every configstore.Key that one-way Sync Restore
-// must preserve so SFTP sync remains connected: the target host, every jump
-// host in its route, the jump routes ("proxy") connecting them, and any
-// referenced "credential" or "proxy-profile" records.
+// sftpSyncProtectedHosts returns the active SFTP sync target host and every
+// jump host in its route, following merged catalog IDs left by deduplication.
+func (state *State) sftpSyncProtectedHosts() []Host {
+	if state.sync.kind != syncSFTP || state.sync.sftp.hostID == "" {
+		return nil
+	}
+	target, ok := state.resolveSFTPSyncHost(state.sync.sftp.hostID)
+	if !ok {
+		return nil
+	}
+	hosts := []Host{target}
+	if chain, valid := state.hostCatalog.proxyChainFor(target); valid {
+		hosts = append(hosts, chain...)
+	}
+	return hosts
+}
+
+// sftpSyncProtectedKeys returns every configstore.Key that sync merges and
+// one-way Sync Restore must preserve so SFTP sync remains connected: the target
+// host, every jump host in its route, the jump routes ("proxy") connecting them,
+// and any referenced "credential" or "proxy-profile" records.
 func (state *State) sftpSyncProtectedKeys() map[configstore.Key]bool {
 	if state.sync.kind != syncSFTP || state.sync.sftp.hostID == "" {
 		return nil
@@ -147,24 +168,18 @@ func (state *State) sftpSyncProtectedKeys() map[configstore.Key]bool {
 	protected := map[configstore.Key]bool{
 		{Kind: "host", ID: state.sync.sftp.hostID}: true,
 	}
-	target, ok := state.resolveSFTPSyncHost(state.sync.sftp.hostID)
-	if !ok {
-		return protected
-	}
-	hosts := []Host{target}
-	if chain, valid := state.hostCatalog.proxyChainFor(target); valid {
-		hosts = append(hosts, chain...)
-	}
-	for _, h := range hosts {
+	for _, h := range state.sftpSyncProtectedHosts() {
 		if h.CatalogID != "" {
 			protected[configstore.Key{Kind: "host", ID: h.CatalogID}] = true
 			protected[configstore.Key{Kind: "proxy", ID: joinKey("host", h.CatalogID)}] = true
 		}
-		port := h.Port
-		if port == 0 {
-			port = 22
+		// proxyRecordKey names a route by the target's raw stored port, which is
+		// "0" for old hosts that never wrote one; the normalized 22 spelling is
+		// protected too so either record form survives.
+		protected[configstore.Key{Kind: "proxy", ID: joinKey(h.User, h.Address, strconv.Itoa(int(h.Port)))}] = true
+		if h.Port == 0 {
+			protected[configstore.Key{Kind: "proxy", ID: joinKey(h.User, h.Address, "22")}] = true
 		}
-		protected[configstore.Key{Kind: "proxy", ID: joinKey(h.User, h.Address, strconv.Itoa(int(port)))}] = true
 		if h.Credential != "" {
 			protected[configstore.Key{Kind: "credential", ID: h.Credential}] = true
 		}
@@ -175,10 +190,79 @@ func (state *State) sftpSyncProtectedKeys() map[configstore.Key]bool {
 	return protected
 }
 
+// sftpSyncProtectedSecretMatcher names the vault secrets that keep the active
+// SFTP sync route authenticating: the target's and jump hosts' passwords, OTP,
+// login and proxy passwords, their key passphrases and stored keys, and the
+// shared credentials / proxy profiles / outbound proxy they reference. Peer
+// deletion tombstones must not clear them and a one-way restore must not
+// overwrite them with an old backup's values. It returns nil when no SFTP sync
+// target is configured.
+func (state *State) sftpSyncProtectedSecretMatcher() func(string) bool {
+	hosts := state.sftpSyncProtectedHosts()
+	if len(hosts) == 0 {
+		return nil
+	}
+	var prefixes []string
+	names := map[string]bool{}
+	protectIdentity := func(ref string) {
+		if ref == "" {
+			return
+		}
+		if sshconn.IsStoredKey(ref) {
+			names[ref] = true
+		}
+		names[passphraseSecretName(ref)] = true
+	}
+	for _, h := range hosts {
+		if h.CatalogID != "" {
+			prefixes = append(prefixes, hostSecretName(h.CatalogID, ""), hostProxyPasswordPrefix+h.CatalogID+":")
+		}
+		protectIdentity(h.Identity)
+		if h.Credential != "" {
+			names[credentialSecretName(h.Credential)] = true
+			if cred, ok := state.hostCatalog.credentialByID(h.Credential); ok && cred.usesKey() {
+				for _, identity := range state.hostCatalog.identities {
+					if identity.Stored && identity.Fingerprint == cred.Key {
+						protectIdentity(identity.Path)
+					}
+				}
+			}
+		}
+		if h.ProxyProfile != "" {
+			names[legacyProxyProfileSecretName(h.ProxyProfile)] = true
+			if profile, ok := state.hostCatalog.proxyProfileByID(h.ProxyProfile); ok {
+				if name := profile.passwordSecretName(); name != "" {
+					names[name] = true
+				}
+			}
+		}
+		if h.Proxy == nil && h.ProxyProfile == "" && state.hostCatalog.proxy.kind != sshconn.ProxyNone {
+			// This hop rides the global outbound proxy; its password authenticates
+			// the sync route too.
+			names[proxyPasswordSecret] = true
+		}
+	}
+	return func(name string) bool {
+		if names[name] {
+			return true
+		}
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(name, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
 // snapshotCatalogForSFTPSync builds a goroutine-safe copy of hostCatalog
 // including stored vault identities, matching agentBackend.dial.
 func (state *State) snapshotCatalogForSFTPSync() hostCatalog {
 	src := &state.hostCatalog
+	// The synced-host-keys policy is re-read from disk on demand, exactly like
+	// agentBackend does: copying the State-bound method value would let a
+	// background dial race the UI thread's ssh-config-sync writes.
+	syncPath := filepath.Join(filepath.Dir(state.options.StatePath), "ssh-config-sync.json")
 	catalog := hostCatalog{
 		hosts:               slices.Clone(src.hosts),
 		proxies:             slices.Clone(src.proxies),
@@ -188,7 +272,7 @@ func (state *State) snapshotCatalogForSFTPSync() hostCatalog {
 		proxy:               src.proxy,
 		connectionTimeout:   src.connectionTimeout,
 		acceptNewHostKeys:   src.acceptNewHostKeys,
-		syncedHostKeys:      src.syncedHostKeys,
+		syncedHostKeys:      func() syncedHostKeys { return readSyncedHostKeys(syncPath) },
 		sshAgent:            src.sshAgent,
 		connectionKeepAlive: src.connectionKeepAlive,
 		systemUser:          src.systemUser,
@@ -613,6 +697,17 @@ func (state *State) finishSFTPPoll(epoch uint32, seq uint64, st sftpsync.RemoteS
 	}
 	state.sync.sftpPollFails = 0
 	if !state.sync.sftpHasStat || st != state.sync.sftpLastStat {
+		state.sync.sftpDeepPolls = 0
+		state.runSync(true)
+		return
+	}
+	// Standard sshd/NAS servers stamp mtime with second precision, so two
+	// equal-length writes within one second can leave Stat unchanged. Fetch the
+	// file periodically anyway so such a write is still noticed within about a
+	// minute; the embedded server's monotonic mtime makes this redundant there.
+	state.sync.sftpDeepPolls++
+	if state.sync.sftpDeepPolls >= sftpDeepCheckEvery {
+		state.sync.sftpDeepPolls = 0
 		state.runSync(true)
 		return
 	}
