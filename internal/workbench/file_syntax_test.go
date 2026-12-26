@@ -241,6 +241,72 @@ func TestDocumentSyntaxKotlinNamesUnified(t *testing.T) {
 	}
 }
 
+func TestDocumentSyntaxPHPHighlighting(t *testing.T) {
+	runClasses := func(line string) map[string]components.MarkdownCodeClass {
+		t.Helper()
+		runs := highlightCode("php", line, nil)
+		got := make(map[string]components.MarkdownCodeClass, len(runs))
+		for _, r := range runs {
+			got[line[r.Start:r.End]] = r.Class
+		}
+		return got
+	}
+
+	assertClass := func(line, token string, want components.MarkdownCodeClass) {
+		t.Helper()
+		got := runClasses(line)
+		if class, ok := got[token]; !ok || class != want {
+			t.Fatalf("highlightCode(php, %q): token %q got (%v, ok=%v), want %v; all=%v", line, token, class, ok, want, got)
+		}
+	}
+
+	assertClass("<?php echo $name; ?>", "<?php", components.CodeKeyword)
+	assertClass("<?php echo $name; ?>", "echo", components.CodeKeyword)
+	assertClass("<?php echo $name; ?>", "$name", components.CodeVariable)
+	assertClass("<?php echo $name; ?>", "?>", components.CodeKeyword)
+	assertClass("<?PHP", "<?PHP", components.CodeKeyword)
+	assertClass("<?= $user->greet('https://example.com') ?>", "<?=", components.CodeKeyword)
+	assertClass("<?= $user->greet('https://example.com') ?>", "$user", components.CodeVariable)
+	assertClass("<?= $user->greet('https://example.com') ?>", "greet", components.CodeFunction)
+	assertClass("<?= $user->greet('https://example.com') ?>", "'https://example.com'", components.CodeString)
+	assertClass("<? $flag = TRUE; $n = 42;", "<?", components.CodeKeyword)
+	assertClass("<? $flag = TRUE; $n = 42;", "TRUE", components.CodeKeyword)
+	assertClass("<? $flag = TRUE; $n = 42;", "42", components.CodeNumber)
+	assertClass("  # hash comment", "# hash comment", components.CodeComment)
+	assertClass("  // slash comment", "// slash comment", components.CodeComment)
+	assertClass("  /* block */ $x = 1;", "/* block */", components.CodeComment)
+	assertClass("  /* block */ $x = 1;", "$x", components.CodeVariable)
+	assertClass("#[Route('/api')]", "Route", components.CodeFunction)
+	assertClass("#[Route('/api')]", "'/api'", components.CodeString)
+	if got := runClasses("#[Route('/api')]"); got["#[Route('/api')]"] == components.CodeComment {
+		t.Fatalf("PHP 8 attribute was highlighted as a comment: %v", got)
+	}
+	if got := runClasses("<?xml version=\"1.0\"?>"); got["<?xml"] == components.CodeKeyword {
+		t.Fatalf("XML declaration was highlighted as a PHP tag: %v", got)
+	}
+	if got := runClasses("$x = $y - 1;"); len(got) != 3 {
+		t.Fatalf("unexpected PHP runs (flags/commands must not apply): %v", got)
+	}
+
+	d := newSyntaxTestDocument(t, "index.php", "<?php\n$greeting = 'hello';\necho $greeting;\n")
+	if d.syntaxLanguage() != "php" {
+		t.Fatalf("index.php syntaxLanguage = %q, want php", d.syntaxLanguage())
+	}
+	if runs := d.highlight(d.syntaxLanguage(), "echo $greeting;", nil); len(runs) == 0 {
+		t.Fatal("index.php produced no highlight runs")
+	}
+	foundChoice := false
+	for _, choice := range documentSyntaxChoices {
+		if choice.language == "php" && choice.label == "PHP" {
+			foundChoice = true
+			break
+		}
+	}
+	if !foundChoice {
+		t.Fatal("documentSyntaxChoices missing PHP entry")
+	}
+}
+
 func TestDocumentSyntaxFooterFitsAtMinimumWidth(t *testing.T) {
 	cases := []struct {
 		name  string

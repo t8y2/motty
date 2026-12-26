@@ -23,7 +23,7 @@ var documentSyntaxChoices = []documentSyntax{
 	{"c", "C"}, {"cs", "C#"}, {"cpp", "C++"}, {"diff", "Diff"},
 	{"go", "Go"}, {"xml", "HTML / XML"}, {"ini", "INI"},
 	{"java", "Java"}, {"js", "JavaScript"}, {"jsx", "JavaScript (JSX)"},
-	{"json", "JSON"}, {"kt", "Kotlin"}, {"markdown", "Markdown"},
+	{"json", "JSON"}, {"kt", "Kotlin"}, {"markdown", "Markdown"}, {"php", "PHP"},
 	{"py", "Python"}, {"rs", "Rust"}, {"sh", "Shell"}, {"sql", "SQL"},
 	{"swift", "Swift"}, {"toml", "TOML"}, {"ts", "TypeScript"},
 	{"tsx", "TypeScript (TSX)"}, {"yaml", "YAML"},
