@@ -44,7 +44,7 @@ func (state *State) paintSessionLogSettingsGroup(page *settingsPage) {
 	}
 	page.group(m.SettingsGroup, func() {
 		page.toggleRow(m.SettingsCaptureRow, m.SettingsCaptureDescription, !state.sessionLogsOff, hitSessionLogsSettingsToggle)
-		page.actionRow(m.SettingsStorageRow, state.sessionLogs.settings.text, state.sessionLogs.store == nil, actions...)
+		page.actionRowFlow(m.SettingsStorageRow, state.sessionLogs.settings.text, state.sessionLogs.store == nil, actions...)
 	})
 }
 
