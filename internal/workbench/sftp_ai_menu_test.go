@@ -25,7 +25,7 @@ func TestSFTPAskAIPathsAndFormatting(t *testing.T) {
 			local: false,
 			sftpFolder: sftpFolder{
 				path: "/etc/nginx",
-				rows: []sftpRow{
+				rows: []*sftpRow{
 					{entry: sftpclient.Entry{Name: "conf.d", Mode: os.ModeDir | 0o755}},
 					{entry: sftpclient.Entry{Name: "nginx.conf", Mode: 0o644}},
 					{entry: sftpclient.Entry{Name: "my `weird` file.conf", Mode: 0o644}},
@@ -80,7 +80,7 @@ func TestSFTPAskAIPathsAndFormatting(t *testing.T) {
 			sftpFolder: sftpFolder{
 				path:             rawDir,
 				filenameEncoding: "GBK",
-				rows: []sftpRow{
+				rows: []*sftpRow{
 					{entry: sftpclient.Entry{Name: rawName, Mode: 0o644}, selected: true},
 				},
 			},
@@ -97,7 +97,7 @@ func TestSFTPAskAIPathsAndFormatting(t *testing.T) {
 			local: true,
 			lfolder: sftpFolder{
 				path: dir,
-				rows: []sftpRow{
+				rows: []*sftpRow{
 					{entry: sftpclient.Entry{Name: "report 2026.txt", Mode: 0o644}, selected: true},
 				},
 			},
@@ -286,7 +286,7 @@ func TestSFTPMenuAskAIRemoteVsLocalMentionIsolation(t *testing.T) {
 		localOnly: true,
 		lfolder: sftpFolder{
 			path: dir,
-			rows: []sftpRow{
+			rows: []*sftpRow{
 				{entry: sftpclient.Entry{Name: "report.txt", Mode: 0o644}, selected: true},
 			},
 		},
@@ -345,7 +345,7 @@ func TestSFTPMenuAskAIFocusAcrossAllPresentationModes(t *testing.T) {
 				local: false,
 				sftpFolder: sftpFolder{
 					path: "/var/log",
-					rows: []sftpRow{
+					rows: []*sftpRow{
 						{entry: sftpclient.Entry{Name: "syslog", Mode: 0o644}, selected: true},
 					},
 				},
@@ -377,7 +377,7 @@ func TestSFTPMenuAskAIFocusAcrossAllPresentationModes(t *testing.T) {
 				localOnly: true,
 				lfolder: sftpFolder{
 					path: dir,
-					rows: []sftpRow{
+					rows: []*sftpRow{
 						{entry: sftpclient.Entry{Name: "report.txt", Mode: 0o644}, selected: true},
 					},
 				},
@@ -681,7 +681,7 @@ func TestSFTPMenuAskAILiteralPathsKeepRequestReferencesClean(t *testing.T) {
 		local: false,
 		sftpFolder: sftpFolder{
 			path: "/srv/@prod/@note:ops",
-			rows: []sftpRow{
+			rows: []*sftpRow{
 				{entry: sftpclient.Entry{Name: "nginx.conf", Mode: 0o644}, selected: true},
 			},
 		},
@@ -725,7 +725,7 @@ func TestSFTPMenuAskAILiteralPathsKeepRequestReferencesClean(t *testing.T) {
 		local: false,
 		sftpFolder: sftpFolder{
 			path: "/srv",
-			rows: []sftpRow{
+			rows: []*sftpRow{
 				{entry: sftpclient.Entry{Name: "@prod/nginx.conf", Mode: 0o644}, selected: true},
 				{entry: sftpclient.Entry{Name: "@db/my.cnf", Mode: 0o644}, selected: true},
 				{entry: sftpclient.Entry{Name: "`@prod`/override.conf", Mode: 0o644}, selected: true},
@@ -834,7 +834,7 @@ func TestSFTPMenuAskAIPreservedDraftBacktickKeepsRequestReferencesClean(t *testi
 				local: false,
 				sftpFolder: sftpFolder{
 					path: "/srv",
-					rows: append([]sftpRow(nil), paths...),
+					rows: projectSFTPRows(nil, append([]sftpRow(nil), paths...)),
 				},
 			}
 			for i := 0; i < tc.count; i++ {
@@ -1001,7 +1001,7 @@ func TestSFTPMenuAskAIDetachedFilesSidebarResolvesPersistentTarget(t *testing.T)
 			local: false,
 			sftpFolder: sftpFolder{
 				path: "/srv/@alpha",
-				rows: []sftpRow{
+				rows: []*sftpRow{
 					{entry: sftpclient.Entry{Name: "hosts", Mode: 0o644}, selected: true},
 				},
 			},

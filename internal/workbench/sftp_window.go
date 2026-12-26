@@ -18,6 +18,7 @@ import (
 // independent list of local and remote tabs.
 type sftpWindow struct {
 	owner              *State
+	wakeMain           func() // captured before workers start
 	panes              [2]sftpWorkspacePane
 	retired            []*sftpPaneTab // closed tabs awaiting document or outgoing-copy settlement before releasing their SSH connection
 	activeSide         int
@@ -53,9 +54,10 @@ type sftpWindow struct {
 	sudoSFTPOpen      bool
 	// foreign is kept for cross-window drag highlight compatibility.
 	foreign sftpForeignDrag
-	// Detached system window host state (sftp_detached_window.go).
+	// Only the wake target crosses threads. The UI owns detached and the
+	// rest of the host state; workers must not query the native window.
 	detached         bool
-	detachedWindow   *app.ContentWindow
+	detachedWindow   atomic.Pointer[app.ContentWindow]
 	detachedPage     *ui.Page
 	detachedRoot     string
 	detachedSubLeft  string
@@ -144,7 +146,7 @@ func (w *sftpWindow) wakeEmbedded() {
 }
 
 func (view *sftpView) invalidateDetached() {
-	if view != nil && view.detached != nil {
+	if view != nil && view.detached != nil && (view.paneTab == nil || !view.paneTab.closedSignal.Load()) {
 		view.detached.invalidate()
 	}
 }
@@ -249,7 +251,7 @@ func (state *State) confirmSFTPWindows(allow func()) bool {
 				}
 			}
 			if state.sftpWorkspaceDetached() {
-				w.detachedWindow.Show()
+				w.detachedWindow.Load().Show()
 			} else {
 				state.revealPinnedSFTPTab()
 				state.setActiveSection(sectionSFTP)
@@ -274,11 +276,12 @@ func (w *sftpWindow) invalidate() {
 	if w == nil || w.closedSignal.Load() || w.owner == nil {
 		return
 	}
-	if w.detached && w.detachedWindow != nil && !w.detachedWindow.Closed() {
-		w.detachedWindow.Invalidate()
+	// Viva's invalidator is safe even if docking closes the window after Load.
+	if win := w.detachedWindow.Load(); win != nil {
+		win.Invalidate()
 	}
-	if w.owner.options.Invalidate != nil {
-		w.owner.options.Invalidate()
+	if w.wakeMain != nil {
+		w.wakeMain()
 	}
 }
 
@@ -286,9 +289,9 @@ func (w *sftpWindow) reveal() {
 	if w == nil || w.closed || w.owner == nil {
 		return
 	}
-	if w.detached && w.detachedWindow != nil && !w.detachedWindow.Closed() {
-		w.detachedWindow.Show()
-		w.detachedWindow.Invalidate()
+	if win := w.detachedWindow.Load(); w.detached && !win.Closed() {
+		win.Show()
+		win.Invalidate()
 		return
 	}
 	w.owner.openPinnedSFTPTab()

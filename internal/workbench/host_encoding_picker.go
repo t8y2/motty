@@ -43,9 +43,10 @@ func shellEncodingProtocol(protocol hostProtocol, mosh bool) bool {
 	return false
 }
 
-// hostShowsEncoding reports whether the form asks for the remote encoding.
+// hostShowsEncoding reports whether the form asks for the remote encoding:
+// a shell's byte stream or an FTP server's file names.
 func (state *State) hostShowsEncoding() bool {
-	return shellEncodingProtocol(state.editor.protocol, state.editor.moshTerminal())
+	return state.editor.protocol == protocolFTP || shellEncodingProtocol(state.editor.protocol, state.editor.moshTerminal())
 }
 
 // declareHostEncodingPicker declares the remote encoding as a page combobox:

@@ -405,7 +405,7 @@ func (state *State) declareDocumentTab() {
 	ui.Part(documentTabPart)
 	ui.Key(fmt.Sprintf("doc-%d", d.tabID))
 	ui.Column().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
-		Clip().Background(state.Theme().Background).Children(func() {
+		Clip().Background(state.wallpaperSurface(state.Theme().Background)).Children(func() {
 		if d.note != nil {
 			d.declareNoteTabBody(bounds)
 			return

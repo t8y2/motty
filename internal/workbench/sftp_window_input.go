@@ -943,7 +943,7 @@ func (w *sftpWindow) activate() {
 			continue
 		}
 		folder := tab.folder()
-		if folder == nil || folder.pathEditing || tab.view.editPath != "" {
+		if folder == nil || folder.pathEditing {
 			continue
 		}
 		if tab.isLocal() {

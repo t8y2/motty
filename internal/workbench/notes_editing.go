@@ -52,8 +52,10 @@ type noteEditing struct {
 
 type notePreviewLayout struct {
 	assetVersion uint64
-	ready        bool
-	source       string
+	// mermaid is the version of the note's diagrams the layout drew.
+	mermaid uint64
+	ready   bool
+	source  string
 	// width is the width the text is laid out in, after the content inset; the
 	// page measured it and paints at that width.
 	width, height float32

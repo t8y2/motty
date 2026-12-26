@@ -54,9 +54,12 @@ func (state *State) iconColorLabel(color iconColor) string {
 		m.SettingsIconViolet, m.SettingsIconOrange, m.SettingsIconGraphite}[color.normalized()]
 }
 
+// A workbench owns just its current sidebar artwork. A detached window
+// or tray that still uses an older image owns its pixels independently.
 type iconArtwork struct {
-	window      app.WindowIcon
-	dark, light gfx.Bitmap
+	color  iconColor
+	bitmap gfx.Bitmap
+	dark   bool
 }
 
 // Keep brand variants apart from file icons' sequential IDs under 1<<60.
@@ -87,30 +90,49 @@ func (color iconColor) previewBitmap() gfx.Bitmap {
 	return cache.bitmap
 }
 
-var iconArt [iconColorCount]struct {
-	once sync.Once
-	art  iconArtwork
+// The startup path and the first window request the same icon. Share
+// the last recoloring without keeping every previously selected palette.
+var windowArtwork struct {
+	sync.Mutex
+	color iconColor
+	icon  app.WindowIcon
 }
 
-// artwork recolors the existing artwork once per choice. The mark's shading,
-// alpha, neutral background and wordmark are preserved, and painting reuses the
-// cached bitmaps with distinct renderer identities.
-func (color iconColor) artwork() *iconArtwork {
+func (color iconColor) windowIcon() app.WindowIcon {
 	color = color.normalized()
-	cache := &iconArt[color]
-	cache.once.Do(func() {
-		art := iconArtwork{window: AppIcon(), dark: lockupDark(), light: lockupLight()}
+	windowArtwork.Lock()
+	defer windowArtwork.Unlock()
+	if windowArtwork.color != color || len(windowArtwork.icon.RGBA) == 0 {
+		icon := AppIcon()
 		if color != iconMint {
-			art.window.RGBA = slices.Clone(art.window.RGBA)
-			color.recolor(art.window.RGBA, false)
-			art.dark.Pix, art.light.Pix = slices.Clone(art.dark.Pix), slices.Clone(art.light.Pix)
-			color.recolor(art.dark.Pix, true)
-			color.recolor(art.light.Pix, true)
-			art.dark.ID, art.light.ID = color.bitmapID(0), color.bitmapID(1)
+			icon.RGBA = slices.Clone(icon.RGBA)
+			color.recolor(icon.RGBA, false)
 		}
-		cache.art = art
-	})
-	return &cache.art
+		windowArtwork.color, windowArtwork.icon = color, icon
+	}
+	return windowArtwork.icon
+}
+
+func (state *State) lockupBitmap() gfx.Bitmap {
+	color, dark := state.iconColor.normalized(), state.pal.dark
+	art := &state.iconArt
+	if art.color != color || art.dark != dark || art.bitmap.Pix == nil {
+		var bitmap gfx.Bitmap
+		part := uint64(0)
+		if dark {
+			bitmap = lockupDark()
+		} else {
+			bitmap = lockupLight()
+			part = 1
+		}
+		if color != iconMint {
+			bitmap.Pix = slices.Clone(bitmap.Pix)
+			color.recolor(bitmap.Pix, true)
+			bitmap.ID = color.bitmapID(part)
+		}
+		*art = iconArtwork{color: color, dark: dark, bitmap: bitmap}
+	}
+	return art.bitmap
 }
 
 // recolor changes only the green mark, preserving its value, alpha, highlights
@@ -154,7 +176,7 @@ func (state *State) WindowIcon() app.WindowIcon {
 	if state == nil {
 		return AppIcon()
 	}
-	return state.iconColor.artwork().window
+	return state.iconColor.windowIcon()
 }
 
 // StartupIcon returns the logo the saved settings choose for the Dock and
@@ -176,7 +198,7 @@ func StartupIcon(path string) app.WindowIcon {
 	if err := json.Unmarshal(local[localKey], &saved); err != nil {
 		return AppIcon()
 	}
-	return iconColorFromString(saved.IconColor).artwork().window
+	return iconColorFromString(saved.IconColor).windowIcon()
 }
 
 func (state *State) setIconColor(color iconColor) bool {

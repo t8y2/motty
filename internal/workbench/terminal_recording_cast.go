@@ -95,12 +95,12 @@ func encodeAsciicast(recording *terminalRecording, title string) []byte {
 	// holds valid text, as a recorder that reads a stream does.
 	var held [2][]byte
 	var scratch []byte
-	for _, event := range recording.events {
+	for i, event := range recording.events {
 		slot := 0
 		if event.direction == terminalRecordingOutput {
 			slot = 1
 		}
-		data := event.data
+		data := recording.eventData(i)
 		if len(held[slot]) > 0 {
 			scratch = append(append(scratch[:0], held[slot]...), data...)
 			data = scratch

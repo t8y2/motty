@@ -56,8 +56,10 @@ type Engine interface {
 	// Finished reports that the transfer is over, successfully or not.
 	Finished() bool
 	// Settled reports that nothing more of it will arrive. It is later than
-	// Finished by the two bytes "OO" that a sender puts after its last frame, so
-	// an owner keeps feeding the engine until then and shows what is left over.
+	// Finished by the two bytes "OO" that a sender puts after its last frame, or
+	// by the receiver's answer to a sender that was cancelled, so an owner keeps
+	// feeding the engine until then and shows what is left over. The answer may
+	// never come: an owner stops waiting after about a second.
 	Settled() bool
 	// Err is why it failed; nil while it runs and after it succeeded.
 	Err() error
@@ -88,7 +90,8 @@ type base struct {
 	err      error
 	finished bool
 	// settled is set once nothing more of the transfer can arrive: it is later
-	// than finished by the "OO" a sender puts after its last frame.
+	// than finished by the "OO" a sender puts after its last frame, and by what
+	// a receiver still had to say when the sender was cancelled.
 	settled  bool
 	leftover []byte
 	// badRun counts damaged frames in a row.

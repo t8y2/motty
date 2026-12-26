@@ -486,6 +486,101 @@ func TestARightHandPromptDoesNotHideTheLine(t *testing.T) {
 	}
 }
 
+func TestCompletionWithGreySuggestionBeforeRightPrompt(t *testing.T) {
+	const grey = "\x1b[90mt status --short\x1b[39m\x1b[16D"
+	for _, tc := range []struct {
+		name     string
+		prompt   string
+		typed    string
+		keys     string
+		redraw   string
+		want     bool
+		wantLine string
+	}{
+		{name: "default grey without shell integration", redraw: grey, want: true},
+		{name: "dim grey", redraw: "\x1b[2mt status --short\x1b[22m\x1b[16D", want: true},
+		{name: "indexed grey", redraw: "\x1b[38;5;242mt status --short\x1b[39m\x1b[16D", want: true},
+		{name: "truecolor grey", redraw: "\x1b[38;2;128;128;128mt status --short\x1b[39m\x1b[16D", want: true},
+		{name: "wide chars and combining marks", prompt: "你$ \x1b7\x1b[28G中e\u030112:00 \x1b8", typed: "echo 你", redraw: "\x1b[90m好\x1b[39m\x1b[2D", want: true, wantLine: "echo 你"},
+		{name: "partially grey right prompt", prompt: "$ \x1b7\x1b[27G\x1b[90mat \x1b[39m12:00\x1b8", redraw: grey, want: true},
+		{name: "all grey right prompt", prompt: "$ \x1b7\x1b[30G\x1b[90m12:00\x1b[39m\x1b8", redraw: grey, want: true},
+		{name: "normal text before all grey right prompt", prompt: "$ \x1b7\x1b[30G\x1b[90m12:00\x1b[39m\x1b8", redraw: "test\x1b[4D"},
+		{name: "normal text", redraw: "test\x1b[4D"},
+		{name: "normal text after grey", redraw: grey + "\x1b[16C!\x1b[17D"},
+		{name: "unreported custom color", redraw: "\x1b[31mtest\x1b[39m\x1b[4D"},
+		{name: "changed right prompt", redraw: grey + "\x1b7\x1b[30G12:01\x1b8"},
+		{name: "shifted right prompt", redraw: grey + "\x1b7\x1b[30G 12:00\x1b8"},
+		{name: "after editing", keys: "\x1b[D", redraw: grey},
+		{name: "echo does not match keys", keys: "t", redraw: grey},
+		{name: "wrapped suggestion", redraw: "\x1b[90m" + strings.Repeat("x", 42) + "\x1b[39m\x1b[A\x1b[5G"},
+		{name: "leading space", typed: " gi", redraw: grey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newShell(t, 40)
+			prompt := tc.prompt
+			if prompt == "" {
+				prompt = "$ \x1b7\x1b[30G12:00\x1b8"
+			}
+			typed := tc.typed
+			if typed == "" {
+				typed = "gi"
+			}
+			wantLine := tc.wantLine
+			if wantLine == "" {
+				wantLine = typed
+			}
+			s.prompt(prompt)
+			s.typeEchoed(typed)
+			screen := TermScreen{s.screen}
+			if typed[0] != ' ' {
+				if line, ok := s.rec.LineAllowingSuggestion(screen); !ok || line != wantLine {
+					t.Fatalf("before redraw: line = %q, %v", line, ok)
+				}
+			}
+			s.send(tc.keys)
+			s.out(tc.redraw)
+			if line, ok := s.rec.LineAllowingSuggestion(screen); ok != tc.want || ok && line != wantLine {
+				t.Fatalf("after redraw: line = %q, %v, want visibility %v", line, ok, tc.want)
+			}
+			if s.rec.ShellSuggestion(screen) != tc.want {
+				t.Fatalf("want shell suggestion %v", tc.want)
+			}
+			if _, ok := s.line(); ok {
+				t.Fatal("inline completion would overlap the text after the cursor")
+			}
+		})
+	}
+
+	t.Run("clearing suggestion restores plain line", func(t *testing.T) {
+		s := newShell(t, 40)
+		s.prompt("$ \x1b7\x1b[30G12:00\x1b8")
+		s.typeEchoed("gi")
+		s.out(grey)
+		screen := TermScreen{s.screen}
+		if !s.rec.ShellSuggestion(screen) {
+			t.Fatal("expected shell suggestion while grey suffix is visible")
+		}
+		s.out(strings.Repeat(" ", 16) + "\x1b[16D")
+		if line, ok := s.line(); !ok || line != "gi" {
+			t.Fatalf("after clearing grey suffix: line = %q, %v", line, ok)
+		}
+		if s.rec.ShellSuggestion(screen) {
+			t.Fatal("did not expect shell suggestion after clearing grey suffix")
+		}
+	})
+
+	t.Run("resized narrower than right prompt", func(t *testing.T) {
+		s := newShell(t, 40)
+		s.prompt("$ \x1b7\x1b[30G12:00\x1b8")
+		s.typeEchoed("gi")
+		s.out(grey)
+		s.screen.Resize(20, 10)
+		if line, ok := s.rec.LineAllowingSuggestion(TermScreen{s.screen}); ok {
+			t.Fatalf("after resize narrower than right prompt: line = %q, %v", line, ok)
+		}
+	})
+}
+
 func TestCompletionWithCustomZshSuggestionColor(t *testing.T) {
 	const color = "\x1b[38;2;211;170;141m"
 	for _, tc := range []struct {

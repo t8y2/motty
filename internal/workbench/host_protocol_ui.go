@@ -565,6 +565,16 @@ func (state *State) declareHostTextField(parent ui.Box, field *dialogField, id g
 	state.editor.form.body.addField(id, field)
 }
 
+// declareHostPathField is declareHostTextField for a field that holds a path: the
+// keyboard's entry into it selects the whole path, so the paste that follows
+// replaces it (#3549, ui.SelectAllOnFocus).
+func (state *State) declareHostPathField(parent ui.Box, field *dialogField, id gfx.ID, editor *text.Editor, label, placeholder string, height float32) {
+	parent.Children(func() {
+		field.declare(state, editor, dialogFieldSpec{ID: id, Label: label, Placeholder: placeholder, Path: true, Height: height})
+	})
+	state.editor.form.body.addField(id, field)
+}
+
 func (state *State) declareHostTextAreaField(parent ui.Box, field *dialogField, id gfx.ID, editor *text.Editor, label, placeholder string, height float32) {
 	parent.Children(func() {
 		field.declare(state, editor, dialogFieldSpec{ID: id, Label: label, Placeholder: placeholder, Multiline: true, Height: height})

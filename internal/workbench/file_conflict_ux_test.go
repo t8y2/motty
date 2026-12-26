@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/text"
 	"motty/internal/filecontent"
@@ -226,58 +228,73 @@ func TestExternalConflictDialogKeepsChangesAsDefaultAction(t *testing.T) {
 // offers the actions the document handles.
 func TestFileConflictDialogPaintsLocalizedActions(t *testing.T) {
 	for _, local := range []bool{false, true} {
-		name := "remote"
-		if local {
-			name = "local"
+		for _, contentWindow := range []bool{false, true} {
+			name := "remote"
+			if local {
+				name = "local"
+			}
+			if contentWindow {
+				name += "_content_window"
+			} else {
+				name += "_web"
+			}
+			t.Run(name, func(t *testing.T) {
+				state := newTestState(t, freshOptions(t))
+				state.options.Invalidate = func() {}
+				if contentWindow {
+					state.options.OpenContentWindow = func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) { return nil, nil }
+				}
+				decoded, err := filecontent.Decode([]byte("one\n"), "", 20<<20)
+				if err != nil {
+					t.Fatal(err)
+				}
+				d := &fileDocument{owner: state, cacheKey: "dialog:" + name, location: "/tmp/notes.txt", name: "notes.txt", local: local, previewMB: 10}
+				if local {
+					d.location = filepath.Join(t.TempDir(), "notes.txt")
+					d.source = state.messages.FileWindow.Local
+				} else {
+					d.source = state.messages.FileWindow.Remote
+				}
+				d.setText(decoded, nil)
+				d.confirm = "conflict"
+				config := d.config()
+				config.Width, config.Height = 900, 650
+				view, err := headless.Open(config, nil, headless.Options{Scale: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer view.Close()
+				if err := view.Resize(900, 650); err != nil {
+					t.Fatal(err)
+				}
+				if err := view.Rest(); err != nil {
+					t.Fatal(err)
+				}
+				painted := map[string]bool{}
+				for _, hit := range view.Snapshot().Hits {
+					if hit.Label != "" {
+						painted[hit.Label] = true
+					}
+				}
+				m := state.messages.FileWindow
+				want := []string{m.ConflictKeepLocal}
+				if local {
+					want = append(want, m.SaveAs, m.ConflictReloadLocal)
+				} else if contentWindow {
+					want = append(want, m.CompareSave, m.ConflictReloadRemote)
+				} else {
+					want = append(want, m.ConflictReloadRemote)
+				}
+				for _, label := range want {
+					if !painted[label] {
+						t.Fatalf("conflict dialog missing %q, painted labels: %v", label, painted)
+					}
+				}
+				if !local && !contentWindow && painted[m.CompareSave] {
+					t.Fatalf("conflict dialog offered compare without content windows: %v", painted)
+				}
+			})
 		}
-		t.Run(name, func(t *testing.T) {
-			state := newTestState(t, freshOptions(t))
-			state.options.Invalidate = func() {}
-			decoded, err := filecontent.Decode([]byte("one\n"), "", 20<<20)
-			if err != nil {
-				t.Fatal(err)
-			}
-			d := &fileDocument{owner: state, cacheKey: "dialog:" + name, location: "/tmp/notes.txt", name: "notes.txt", local: local, previewMB: 10}
-			if local {
-				d.location = filepath.Join(t.TempDir(), "notes.txt")
-				d.source = state.messages.FileWindow.Local
-			} else {
-				d.source = state.messages.FileWindow.Remote
-			}
-			d.setText(decoded, nil)
-			d.confirm = "conflict"
-			config := d.config()
-			config.Width, config.Height = 900, 650
-			view, err := headless.Open(config, nil, headless.Options{Scale: 1})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer view.Close()
-			if err := view.Resize(900, 650); err != nil {
-				t.Fatal(err)
-			}
-			if err := view.Rest(); err != nil {
-				t.Fatal(err)
-			}
-			painted := map[string]bool{}
-			for _, hit := range view.Snapshot().Hits {
-				if hit.Label != "" {
-					painted[hit.Label] = true
-				}
-			}
-			m := state.messages.FileWindow
-			want := []string{m.ConflictKeepLocal}
-			if local {
-				want = append(want, m.SaveAs, m.ConflictReloadLocal)
-			} else {
-				want = append(want, m.CompareSave, m.ConflictReloadRemote)
-			}
-			for _, label := range want {
-				if !painted[label] {
-					t.Fatalf("conflict dialog missing %q, painted labels: %v", label, painted)
-				}
-			}
-		})
 	}
 }
 
@@ -286,6 +303,7 @@ func TestFileConflictDialogPaintsLocalizedActions(t *testing.T) {
 func TestConflictDialogStaysWhenReloadOrCompareCannotStart(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
 	state.options.Invalidate = func() {}
+	state.options.OpenContentWindow = func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) { return nil, nil }
 	decoded, err := filecontent.Decode([]byte("one\n"), "", 20<<20)
 	if err != nil {
 		t.Fatal(err)
@@ -308,6 +326,7 @@ func TestConflictDialogStaysWhenReloadOrCompareCannotStart(t *testing.T) {
 func TestConflictDialogStaysWhenCompareWorkerGone(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
 	state.options.Invalidate = func() {}
+	state.options.OpenContentWindow = func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) { return nil, nil }
 	decoded, err := filecontent.Decode([]byte("one\n"), "", 20<<20)
 	if err != nil {
 		t.Fatal(err)
@@ -378,6 +397,156 @@ func TestExternalEditReloadIgnoresInFlightLookOfDiscardedEdits(t *testing.T) {
 	}
 	if data, err := os.ReadFile(location); err != nil || string(data) != "server\n" {
 		t.Fatalf("local copy = %q, %v; want the server version", data, err)
+	}
+}
+
+// A save that lands while the server's copy is being read is newer than the
+// agreement the user made by choosing to reload, so the replacement leaves it
+// alone and the conflict is asked about again.
+func TestExternalEditReloadKeepsSaveFromPendingRead(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.options.Invalidate = func() {}
+	state.options.OpenPath = func(string) error { return nil }
+	dir := t.TempDir()
+	location := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(location, []byte("my edits\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.edits.list = []externalEdit{{
+		id: 1, dir: dir, local: location, name: "notes.txt", remote: "/notes.txt",
+		conflicted: true, asking: true,
+		reloadSum:    sha256.Sum256([]byte("my edits\n")),
+		reloadSize:   info.Size(),
+		reloadTime:   info.ModTime(),
+		reloadSummed: true,
+		reloadBound:  true,
+	}}
+	// The editor saves while the read of the server's copy is on its way.
+	if err := os.WriteFile(location, []byte("newer edits\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadedExternalEdit(&sftpView{}, 1, []byte("server\n"), sftpclient.NewRevision([]byte("server\n"), ""), false)
+	if data, err := os.ReadFile(location); err != nil || string(data) != "newer edits\n" {
+		t.Fatalf("local copy = %q, %v; want the newer save", data, err)
+	}
+	edit := &state.edits.list[0]
+	if !edit.conflicted || edit.asking || edit.reloadBound {
+		t.Fatalf("edit was not offered again: asking=%v conflicted=%v reloadBound=%v", edit.asking, edit.conflicted, edit.reloadBound)
+	}
+	if len(state.fileNotices.items) != 1 {
+		t.Fatalf("notices = %+v, want one reload-kept toast", state.fileNotices.items)
+	}
+	if state.fileNotices.items[0].title != edit.name ||
+		!strings.Contains(state.fileNotices.items[0].detail, "notes.txt") {
+		t.Fatalf("toast = %q / %q, want the file title and the keep notice",
+			state.fileNotices.items[0].title, state.fileNotices.items[0].detail)
+	}
+	state.askExternalConflict()
+	if state.modal != modalForm {
+		t.Fatalf("conflict dialog was not offered again: modal=%v", state.modal)
+	}
+}
+
+// Without the captured digest (the copy could not be read when the reload was
+// asked for) the replacement overwrites the copy as before.
+func TestExternalEditReloadWithoutSnapshotReplacesCopy(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.options.Invalidate = func() {}
+	state.options.OpenPath = func(string) error { return nil }
+	dir := t.TempDir()
+	location := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(location, []byte("my edits\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.edits.list = []externalEdit{{
+		id: 1, dir: dir, local: location, name: "notes.txt", remote: "/notes.txt",
+		conflicted: true, asking: true,
+	}}
+	state.reloadedExternalEdit(&sftpView{}, 1, []byte("server\n"), sftpclient.NewRevision([]byte("server\n"), ""), false)
+	if data, err := os.ReadFile(location); err != nil || string(data) != "server\n" {
+		t.Fatalf("local copy = %q, %v; want the server version", data, err)
+	}
+	edit := &state.edits.list[0]
+	if edit.conflicted || edit.asking || edit.reloadBound {
+		t.Fatalf("reloaded edit state = asking=%v conflicted=%v reloadBound=%v", edit.asking, edit.conflicted, edit.reloadBound)
+	}
+}
+
+// When the content could not be read at the moment of the choice (a save
+// in flight holds the file), the size and time alone bind the copy. A save
+// that lands while the server's copy is read changes them, and is kept.
+func TestExternalEditReloadUnreadableCopyKeepsLaterSave(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.options.Invalidate = func() {}
+	state.options.OpenPath = func(string) error { return nil }
+	dir := t.TempDir()
+	location := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(location, []byte("my edits\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.edits.list = []externalEdit{{
+		id: 1, dir: dir, local: location, name: "notes.txt", remote: "/notes.txt",
+		conflicted: true, asking: true,
+		reloadSize:   info.Size(),
+		reloadTime:   info.ModTime(),
+		reloadSummed: false,
+		reloadBound:  true,
+	}}
+	// The editor saves while the read of the server's copy is on its way.
+	if err := os.WriteFile(location, []byte("much newer and longer edits\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadedExternalEdit(&sftpView{}, 1, []byte("server\n"), sftpclient.NewRevision([]byte("server\n"), ""), false)
+	if data, err := os.ReadFile(location); err != nil || string(data) != "much newer and longer edits\n" {
+		t.Fatalf("local copy = %q, %v; want the newer save", data, err)
+	}
+	edit := &state.edits.list[0]
+	if !edit.conflicted || edit.asking || edit.reloadBound {
+		t.Fatalf("edit was not offered again: asking=%v conflicted=%v reloadBound=%v", edit.asking, edit.conflicted, edit.reloadBound)
+	}
+	if len(state.fileNotices.items) != 1 {
+		t.Fatalf("notices = %+v, want one reload-kept toast", state.fileNotices.items)
+	}
+}
+
+// A copy that was unreadable at the choice and unchanged since is still the
+// copy the user agreed to discard, so the server's version replaces it.
+func TestExternalEditReloadStatOnlyBindingReplacesUnchangedCopy(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.options.Invalidate = func() {}
+	state.options.OpenPath = func(string) error { return nil }
+	dir := t.TempDir()
+	location := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(location, []byte("my edits\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.edits.list = []externalEdit{{
+		id: 1, dir: dir, local: location, name: "notes.txt", remote: "/notes.txt",
+		conflicted: true, asking: true,
+		reloadSize:   info.Size(),
+		reloadTime:   info.ModTime(),
+		reloadSummed: false,
+		reloadBound:  true,
+	}}
+	state.reloadedExternalEdit(&sftpView{}, 1, []byte("server\n"), sftpclient.NewRevision([]byte("server\n"), ""), false)
+	if data, err := os.ReadFile(location); err != nil || string(data) != "server\n" {
+		t.Fatalf("local copy = %q, %v; want the server version", data, err)
+	}
+	edit := &state.edits.list[0]
+	if edit.conflicted || edit.asking {
+		t.Fatalf("reloaded edit state = asking=%v conflicted=%v", edit.asking, edit.conflicted)
 	}
 }
 

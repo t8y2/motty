@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"motty/internal/shellkind"
+	"motty/internal/termoutput"
 	"motty/internal/termsize"
 )
 
@@ -288,7 +289,7 @@ func (session *Session) Drain(dst []byte) []byte {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	dst = append(dst, session.output...)
-	session.output = session.output[:0]
+	session.output = termoutput.AfterDrain(session.output)
 	return dst
 }
 

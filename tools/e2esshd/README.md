@@ -22,9 +22,13 @@ port argument; all other destinations are rejected, so the fixture is never a
 general proxy. Remote `tcpip-forward` requests must name a literal loopback IP;
 their listeners close on cancellation or with the owning SSH connection, and
 the server logs each `remote-listen` and `remote-forward` event for path checks.
-The terminal resource-monitor fixture accepts only the fixed
-`motty-stats-v2` exec protocol and streams deterministic CPU, memory, and
-network counters, a reading every 200 ms until the client closes the session; arbitrary exec requests are rejected unless the server is started with `E2E_ALLOW_EXEC=1`, which runs them with `/bin/sh -c` (for checking features that run a command on the server).
+The terminal resource-monitor fixture accepts the fixed `motty-stats-v2`
+protocol either on channel stdin after `exec /bin/sh -s` (the default) or on
+the exec command line (the fallback), and streams deterministic CPU, memory, and
+network counters, a reading every 200 ms until the client closes the session;
+arbitrary exec requests are rejected unless the server is started with
+`E2E_ALLOW_EXEC=1`, which runs them with `/bin/sh -c` (or `/bin/sh -s` for stdin
+scripts, for checking features that run a command on the server).
 This permits one instance to act as a jump host for another local fixture:
 
 With `E2E_ALLOW_EXEC=1` a command requested together with a terminal runs on a pty, as sshd does, which is how Motty starts its folder-reporting shell. `E2E_LOGIN_SHELL=/path/to/bash` makes that shell the account's login shell: `$SHELL` names it for the client's probe, and a plain shell request starts it too. Use it to check Bash versions older than the system's.

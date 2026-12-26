@@ -11,6 +11,7 @@ import (
 	"github.com/vivaui/viva/leaks"
 	"io"
 	"motty/internal/shellkind"
+	"motty/internal/termoutput"
 	"motty/internal/termsize"
 	"strings"
 	"sync"
@@ -360,11 +361,7 @@ func (shell *Shell) wait() {
 func (shell *Shell) Drain(dst []byte) []byte {
 	shell.mu.Lock()
 	dst = append(dst, shell.data...)
-	if cap(shell.data) > 4*maxPendingOutput {
-		shell.data = nil
-	} else {
-		shell.data = shell.data[:0]
-	}
+	shell.data = termoutput.AfterDrain(shell.data)
 	shell.mu.Unlock()
 	shell.space.Broadcast()
 	return dst

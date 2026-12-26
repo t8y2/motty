@@ -5,7 +5,11 @@ import (
 	"motty/internal/configformat"
 )
 
-const fileFooterSingleRowMinWidth = float32(800)
+// fileFooterSingleRowMinWidth is the least width of the footer's content for
+// one row to hold the encoding, line ending, indentation, language, wrap and
+// view controls beside the save actions, in the longer of the catalogs. A
+// narrower footer splits into two rows whatever state the document is in.
+const fileFooterSingleRowMinWidth = float32(1040)
 
 type documentSyntax struct {
 	language string
@@ -20,7 +24,7 @@ var documentSyntaxChoices = []documentSyntax{
 	{"go", "Go"}, {"xml", "HTML / XML"}, {"ini", "INI"},
 	{"java", "Java"}, {"js", "JavaScript"}, {"jsx", "JavaScript (JSX)"},
 	{"json", "JSON"}, {"kt", "Kotlin"}, {"markdown", "Markdown"},
-	{"py", "Python"}, {"rs", "Rust"}, {"sh", "Shell"}, {"sql", "SQL"},
+	{"php", "PHP"}, {"py", "Python"}, {"rs", "Rust"}, {"sh", "Shell"}, {"sql", "SQL"},
 	{"swift", "Swift"}, {"toml", "TOML"}, {"ts", "TypeScript"},
 	{"tsx", "TypeScript (TSX)"}, {"yaml", "YAML"},
 }

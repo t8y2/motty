@@ -51,6 +51,9 @@ type Group struct {
 	// saved forward's ID. They belong to the group because a listener or remote
 	// bind can only exist once, whichever window holds the tab.
 	forwardShares map[uint32]*forwardShare
+	// updateRun is the process's background update download and install. Its
+	// directory and installation are shared, so every window works with one run.
+	updateRun *updateRun
 }
 
 // NewGroup returns an empty group.
@@ -77,6 +80,40 @@ func (group *Group) empty() bool {
 	group.mu.Lock()
 	defer group.mu.Unlock()
 	return len(group.members) == 0
+}
+
+// sharedUpdateRun is the one background update run of the process.
+func (group *Group) sharedUpdateRun() *updateRun {
+	group.mu.Lock()
+	defer group.mu.Unlock()
+	if group.updateRun == nil {
+		group.updateRun = &updateRun{}
+	}
+	return group.updateRun
+}
+
+// updateWindows lists the windows still able to show the shared update state.
+func (group *Group) updateWindows() []*State {
+	group.mu.Lock()
+	defer group.mu.Unlock()
+	windows := make([]*State, 0, len(group.members))
+	for _, member := range group.members {
+		if member != nil && !member.closed && !member.callbacksClosed.Load() {
+			windows = append(windows, member)
+		}
+	}
+	return windows
+}
+
+// hasOtherUpdateWindow reports whether another open window would carry on this
+// window's background update work when it closes.
+func (group *Group) hasOtherUpdateWindow(state *State) bool {
+	for _, member := range group.updateWindows() {
+		if member != state {
+			return true
+		}
+	}
+	return false
 }
 
 // remoteClipboard returns the server files the user copied last.

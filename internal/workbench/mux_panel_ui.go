@@ -53,7 +53,7 @@ func (state *State) declareMuxPanel() {
 	}
 	state.declareDockHandle(sidePanelMux, bounds, muxPanelHeader)
 	ui.Part("mux-panel")
-	ui.Column().Absolute().Left(bounds.X).Top(bounds.Y).Size(bounds.Width, bounds.Height).Clip().Background(pal.workspace).Children(func() {
+	ui.Column().Absolute().Left(bounds.X).Top(bounds.Y).Size(bounds.Width, bounds.Height).Clip().Background(state.wallpaperSurface(pal.workspace)).Children(func() {
 		ui.Row().Height(muxPanelHeader).Shrink(0).FillWidth().PadSides(0, 6, 0, 12).Gap(2).Items(ui.Center).Children(func() {
 			ui.Text(m.Title).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Shrink(0)
 			title := ""
