@@ -3322,7 +3322,7 @@ var traditionalTools = ToolsMessages{
 	FilesLocateTerminalMissing:      "遠端目錄已不存在，無法定位終端機。檔案面板仍停留在伺服器。",
 	FilesFollowDescription:          "檔案面板跟隨 SSH 與本機終端機 shell 所在目錄（OSC 7）。新啟動的 bash / zsh / PowerShell 會自動啟用上報。",
 	FilesTerminalFollow:             "終端機跟隨檔案欄目錄",
-	FilesTerminalFollowDescription:  "預設關閉。進入遠端資料夾時，僅在已驗證的空提示符下同步終端機目錄。需要 Motty 自動啟用的 Bash / zsh 整合。",
+	FilesTerminalFollowDescription:  "預設關閉。在檔案欄進入資料夾時，僅在已驗證的空提示符下同步終端機目錄。需要 Motty 自動啟用的 Bash / zsh 整合。",
 	FilesTerminalFollowSkipped:      "終端機目錄未同步。請結束目前指令；必要時在空提示符按 Ctrl+C 後重新進入目錄。",
 	FilesTerminalFollowUnsupported:  "終端機目錄未同步。此 Shell 沒有上報指令開始，無法確認目前是空提示符。可能是 Shell 不是 Bash / zsh，或自己的啟動檔案覆蓋了 Motty 的 DEBUG trap。",
 	FilesFollowSetup:                "bash / zsh 目錄上報",

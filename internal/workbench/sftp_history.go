@@ -340,14 +340,18 @@ func (state *State) navigateSFTPFolder(view *sftpView, local bool, directory str
 		return
 	}
 	if local {
-		_ = state.listLocalNavigation(view, directory, kind, index, false)
+		_ = state.navigateLocalDirectoryNavigation(view, directory, kind, index)
 	} else {
 		state.navigateSFTPDirectoryNavigation(view, directory, kind, index)
 	}
 }
 
 func (state *State) navigateLocalDirectory(view *sftpView, directory string) error {
-	return state.listLocalNavigation(view, directory, sftpNavigationManual, 0, false)
+	return state.navigateLocalDirectoryNavigation(view, directory, sftpNavigationManual, 0)
+}
+
+func (state *State) navigateLocalDirectoryNavigation(view *sftpView, directory string, kind sftpNavigationKind, index int) error {
+	return state.listLocalNavigation(view, directory, kind, index, false, true)
 }
 
 func (state *State) cancelSFTPNavigation(view *sftpView) {
@@ -376,6 +380,9 @@ func (state *State) cancelSFTPLocalNavigation(view *sftpView) {
 	view.lfolder.navigation = sftpNavigation{}
 	if view.paneTab != nil {
 		view.paneTab.pendingLocal = ""
+	}
+	if view.localOnly {
+		view.terminalPath, view.terminalSyncSkipped, view.terminalLocate = "", false, false
 	}
 	state.retireLocalListingStatus(view)
 }
