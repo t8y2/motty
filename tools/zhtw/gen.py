@@ -26,6 +26,7 @@ SIDE_CATALOGS = [
     "local_proxy.go",
     "monitor.go",
     "mux.go",
+    "netscan.go",
     "remote_logs.go",
     "session_logs.go",
     "settings_demos.go",

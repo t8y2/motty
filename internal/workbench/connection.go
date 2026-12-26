@@ -1444,6 +1444,7 @@ func (state *State) Wake() {
 	state.applyLinkChange()
 	state.advanceReconnects()
 	state.pumpHostTest()
+	state.pumpNetScan()
 	state.pollHostKeyDeployment()
 	state.probeLatency()
 	findNow := state.now()

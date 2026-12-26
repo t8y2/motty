@@ -141,6 +141,7 @@ var EnglishMessages = Messages{
 	Monitor:        englishMonitor,
 	Dashboard:      englishDashboard,
 	SessionLogs:    englishSessionLogs,
+	NetScan:        englishNetScan,
 	SFTPWindow: SFTPWindowMessages{
 		LocalPlaces: "Favorites and places", DirectoryFavorites: "Folder favorites", CommonFolders: "Quick access", LocalDrives: "Drives", FavoriteAdd: "Bookmark current folder", FavoriteEdit: "Edit folder bookmark", FavoriteRemove: "Remove", FavoriteLimit: "The folder bookmark limit has been reached. Remove an unused bookmark first.",
 		LocationProfiles: "Location profiles", FavoriteProfileAdd: "New location profile", FavoriteProfileTitle: "Location profile",

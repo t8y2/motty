@@ -23,6 +23,7 @@ const (
 	navPageKnownHosts
 	navPageSnippets
 	navPageNotes
+	navPageNetScan
 	navPageCount
 )
 
@@ -69,6 +70,8 @@ func (page navPage) key() string {
 		return "snippets"
 	case navPageNotes:
 		return "notes"
+	case navPageNetScan:
+		return "netscan"
 	}
 	return ""
 }
@@ -134,6 +137,7 @@ var sidebarPages = [...]sidebarPage{
 	{navPageKnownHosts, hitKnownHosts, iconKnown, sectionKnownHosts},
 	{navPageSnippets, hitSnippets, iconSnippets, sectionSnippets},
 	{navPageNotes, hitNotes, iconNotebook, sectionNotes},
+	{navPageNetScan, hitNetScan, iconRadio, sectionNetScan},
 }
 
 // sidebarPageFor names a page's row in the table.
@@ -250,6 +254,8 @@ func (state *State) navPageLabel(page navPage) string {
 		return m.NavSnippets
 	case navPageNotes:
 		return state.noteText("Notes", "笔记", "Заметки")
+	case navPageNetScan:
+		return m.NetScan.Title
 	}
 	return ""
 }
