@@ -3732,6 +3732,7 @@ var chineseTools = ToolsMessages{
 	OutputSaveTitle:                      "保存终端输出",
 	OutputSavedFmt:                       "终端输出已保存到 %s。",
 	OutputSaveFailedFmt:                  "无法保存终端输出：%s",
+	OutputTruncatedFmt:                   "已超出回滚上限，文件中缺少较早的输出。下次采集前可在设置中开启「%s」。",
 	OutputEmpty:                          "终端里没有可保存的输出。",
 	CloseAppTitle:                        "关闭 Motty？",
 	CloseAppDescriptionFmt:               "有 %d 个会话仍然打开，关闭后会断开连接。",

@@ -3732,6 +3732,7 @@ var englishTools = ToolsMessages{
 	OutputSaveTitle:                      "Save terminal output",
 	OutputSavedFmt:                       "Saved the terminal output to %s.",
 	OutputSaveFailedFmt:                  "Could not save the terminal output: %s",
+	OutputTruncatedFmt:                   "Earlier output exceeded the scrollback limit and is missing from the file. To keep it next time, enable “%s” in Settings before you start.",
 	OutputEmpty:                          "The terminal has no output to save.",
 	CloseAppTitle:                        "Close Motty?",
 	CloseAppDescriptionFmt:               "%d sessions are open and will be disconnected.",

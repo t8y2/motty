@@ -2580,6 +2580,7 @@ var russianMessages = Messages{
 		OutputSaveTitle:                           "Сохранить вывод терминала",
 		OutputSavedFmt:                            "Вывод терминала сохранён в %s.",
 		OutputSaveFailedFmt:                       "Не удалось сохранить вывод терминала: %s",
+		OutputTruncatedFmt:                        "Из-за ограничения буфера прокрутки начало вывода не попало в файл. В следующий раз заранее включите «%s» в настройках.",
 		OutputEmpty:                               "В терминале нет вывода для сохранения.",
 		CloseAppTitle:                             "Закрыть Motty?",
 		CloseAppDescriptionFmt:                    "Открыто сеансов: %d. При закрытии Motty все соединения в этих сеансах будут разорваны.",

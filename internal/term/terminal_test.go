@@ -1538,3 +1538,58 @@ func TestALongPlainASCIITextRunKeepsItsCellsAndColor(t *testing.T) {
 		t.Fatalf("cursor = %+v", cursor)
 	}
 }
+
+func TestRetainedTextTruncated(t *testing.T) {
+	screen := New(10, 2, 2)
+	feed(screen, "1\r\n2\r\n3\r\n4")
+	if screen.RetainedTextTruncated() {
+		t.Fatal("filling history exactly did not evict a row")
+	}
+	feed(screen, "\r\n5")
+	screen.SetScrollbackLimit(UnlimitedScrollback)
+	if !screen.RetainedTextTruncated() {
+		t.Fatal("raising the limit cannot recover the oldest row")
+	}
+	feed(screen, "\x1b[?1049h")
+	if screen.RetainedTextTruncated() {
+		t.Fatal("main history loss reported on the alternate screen")
+	}
+	feed(screen, "\x1b[?1049l")
+	if !screen.RetainedTextTruncated() {
+		t.Fatal("lost main history state after alternate screen")
+	}
+	screen.ClearScrollback()
+	if screen.RetainedTextTruncated() {
+		t.Fatal("a user clear must start a new history")
+	}
+	feed(screen, "\r\n6\r\n7\r\n8")
+	if screen.RetainedTextTruncated() {
+		t.Fatal("unlimited history dropped rows")
+	}
+	screen.SetScrollbackLimit(1)
+	if !screen.RetainedTextTruncated() {
+		t.Fatal("lowering the limit dropped rows without reporting it")
+	}
+	feed(screen, "\x1b[3J")
+	if screen.RetainedTextTruncated() {
+		t.Fatal("explicit history erase left a stale warning")
+	}
+	feed(screen, "\r\n9")
+	screen.SetScrollbackLimit(0)
+	if !screen.RetainedTextTruncated() {
+		t.Fatal("disabling history dropped a retained row")
+	}
+	screen.ClearScrollback()
+	if screen.RetainedTextTruncated() {
+		t.Fatal("clearing empty history left a stale warning")
+	}
+}
+
+func TestRetainedTextTruncatedByByteBudget(t *testing.T) {
+	screen := New(10, 2, 50)
+	screen.histBudget = 1
+	feed(screen, "old\r\nnew\r\nend")
+	if !screen.RetainedTextTruncated() || screen.Scrollback() != 0 {
+		t.Fatal("the byte budget can evict a row before the line limit")
+	}
+}

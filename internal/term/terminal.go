@@ -228,6 +228,7 @@ type Terminal struct {
 	// been dropped. See LogicalLineNumbers.
 	droppedContinuations uint64
 	droppedWrapped       bool
+	historyTruncated     bool               // a retention limit evicted rows since the last explicit clear
 	logicalNumbers       logicalNumberCache // logicalNumbers caches the line number of one buffer row between gutter frames; see LogicalLineNumbers.
 	clock                func() int64       // stamps lines when they are written; nil records nothing
 	clockAt              int64              // clock() for the current Write, see clockNow
@@ -531,10 +532,14 @@ func (t *Terminal) SetDefaultColors(foreground, background [3]uint8) {
 // Scrollback is the number of history lines above the screen.
 func (t *Terminal) Scrollback() int { return t.histCount }
 
+// RetainedTextTruncated reports whether a scrollback limit removed older
+// rows from the active buffer. The alternate screen has no scrollback.
+func (t *Terminal) RetainedTextTruncated() bool { return !t.onAlt && t.historyTruncated }
+
 // ClearScrollback drops the history above the screen and returns the view to
 // the live screen. The screen itself is untouched.
 func (t *Terminal) ClearScrollback() {
-	if t.histCount == 0 && t.view == 0 {
+	if t.histCount == 0 && t.view == 0 && !t.historyTruncated {
 		return
 	}
 	t.clearHistory()
@@ -622,7 +627,7 @@ func (t *Terminal) SetScrollbackLimit(limit int) {
 		return
 	}
 	if limit == 0 {
-		t.clearHistory()
+		t.discardHistory()
 		t.version++
 		return
 	}
@@ -756,6 +761,7 @@ func (t *Terminal) historyBytes() int {
 // line numbers the gutter shows keep counting past it as if nothing had been
 // dropped. See LogicalLineNumbers.
 func (t *Terminal) noteDropped(l *line) {
+	t.historyTruncated = true
 	if t.lineDroppedFn != nil {
 		t.lineDroppedFn(l.id)
 	}
@@ -1210,6 +1216,13 @@ func (t *Terminal) popHistory() *line {
 }
 
 func (t *Terminal) clearHistory() {
+	t.discardHistory()
+	// An explicit clear starts a new history. Reducing the limit to zero
+	// also discards every row, but leaves the truncation visible.
+	t.historyTruncated = false
+}
+
+func (t *Terminal) discardHistory() {
 	if t.images != nil {
 		for i := 0; i < t.histCount; i++ {
 			t.images.dropLine(t.histAt(i).id)

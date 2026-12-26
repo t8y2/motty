@@ -3731,6 +3731,7 @@ var traditionalTools = ToolsMessages{
 	OutputSaveTitle:                      "儲存終端機輸出",
 	OutputSavedFmt:                       "終端機輸出已儲存到 %s。",
 	OutputSaveFailedFmt:                  "無法儲存終端機輸出：%s",
+	OutputTruncatedFmt:                   "已超過回捲上限，檔案中缺少較早的輸出。下次擷取前可在設定中開啟「%s」。",
 	OutputEmpty:                          "終端機裡沒有可儲存的輸出。",
 	CloseAppTitle:                        "關閉 Motty？",
 	CloseAppDescriptionFmt:               "有 %d 個工作階段仍然開啟，關閉後會中斷連線。",
