@@ -828,6 +828,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 	}
 	deactivate := config.OnDeactivate
 	config.OnDeactivate = func() gfx.EventResult {
+		state.cancelCtrlCArm()
 		state.tabHover = windowTabHover{}
 		state.appLockWindowDeactivated()
 		state.setMenuBarTerminalInput(false)
@@ -845,11 +846,20 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 		}
 		return gfx.EventResult{}
 	}
+	focusLost := config.OnFocusLost
+	config.OnFocusLost = func() gfx.EventResult {
+		state.cancelCtrlCArm()
+		if focusLost != nil {
+			return focusLost()
+		}
+		return gfx.EventResult{}
+	}
 	// A lock may arrive between the previous paint and the next input. Do not
 	// let a stale business control in the page consume that event before the
 	// workbench handler can check the profile lock.
 	key, shortcut, pointer, input := config.OnKey, config.OnShortcut, config.OnPointer, config.TextInput
 	config.OnKey = func(event gfx.KeyEvent) gfx.EventResult {
+		state.observeCtrlCKey(event)
 		if state.modal == modalAppLock && state.appLockBusy() {
 			return gfx.EventResult{Handled: true}
 		}
@@ -868,12 +878,16 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 		return result
 	}
 	config.OnShortcut = func(event gfx.KeyEvent) gfx.EventResult {
+		state.observeCtrlCKey(event)
 		if state.appAccessBlocked() || state.modal == modalAppLock {
 			return state.Shortcut(event)
 		}
 		return shortcut(event)
 	}
 	config.OnPointer = func(event gfx.PointerEvent) gfx.EventResult {
+		if event.Kind == gfx.PointerDown {
+			state.cancelCtrlCArm()
+		}
 		if state.modal == modalAppLock && state.appLockBusy() {
 			return gfx.EventResult{Handled: true}
 		}
@@ -909,6 +923,7 @@ func (state *State) WindowConfig(base app.Config) app.Config {
 // the wheel over its backdrop: the panel keeps still behind it, as it did when
 // its list was painted by hand and the window's own handler saw the event first.
 func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
+	state.cancelCtrlCArm()
 	state.tabHover = windowTabHover{}
 	if state.appAccessBlocked() {
 		return gfx.EventResult{Handled: true}

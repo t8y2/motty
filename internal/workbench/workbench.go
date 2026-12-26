@@ -1273,6 +1273,8 @@ type State struct {
 	terminalCopyOnSelect, terminalRightClickPaste bool
 	terminalMiddleClickPasteOff                   bool
 	terminalCtrlVPasteOff                         bool
+	terminalCtrlCMode                             terminalCtrlCMode
+	ctrlCGuard                                    ctrlCGuard
 	terminalShortcutPriority                      bool
 	// terminalCtrlWCloseTab lets Close tab bound to Control+W close the tab
 	// while a terminal holds the keyboard, instead of Ctrl+W going to the shell
@@ -2500,6 +2502,7 @@ func (state *State) WindowControlsStyle() app.WindowControlsStyle {
 
 // Click applies one stable hit action and plays the motion of the row's icon.
 func (state *State) Click(id gfx.ID) {
+	state.cancelCtrlCArm()
 	defer state.syncWindowTitle()
 	if state.appAccessBlocked() || state.modal == modalAppLock {
 		state.clickAppLock(id)
@@ -3871,6 +3874,9 @@ func (state *State) hostForRow(id gfx.ID) (Host, bool) {
 // Pointer handles the pointer events the runtime does not turn into clicks. A
 // double click on a host row connects to it.
 func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
+	if event.Kind == gfx.PointerDown {
+		state.cancelCtrlCArm()
+	}
 	if state.trackTabHover(event) {
 		defer func() { outcome.Repaint = true }()
 	}
@@ -4365,6 +4371,7 @@ func fieldForDialogHit(id gfx.ID) hostField {
 
 // Key provides roving keyboard focus for terminal tabs.
 func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
+	state.observeCtrlCKey(event)
 	// A key press belongs to the tab in front, not to a hover that has not
 	// fired yet; typing or switching tabs must not be undone by its timer.
 	state.tabHover = windowTabHover{}

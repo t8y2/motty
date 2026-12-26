@@ -1120,6 +1120,9 @@ func (state *State) paintSnippetsWorkspace(canvas *gfx.Canvas) {
 // setActiveSection switches the active workbench section and flushes any
 // pending inline snippet edits when leaving the Snippets page.
 func (state *State) setActiveSection(section uint8) {
+	if section != state.activeSection {
+		state.cancelCtrlCArm()
+	}
 	section = state.terminalOnlySection(section)
 	if state.activeSection == sectionSnippets && section != sectionSnippets {
 		state.leaveSnippetsSection()

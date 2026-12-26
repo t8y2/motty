@@ -3212,6 +3212,9 @@ func (state *State) discardBlurredStartupText(focus gfx.ID) {
 
 // terminalText applies a text-system event to a session's terminal.
 func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.TextState {
+	if event.Kind == app.TextInsert || event.Kind == app.TextPaste || (event.Kind == app.TextSetMarked && event.Text != "") {
+		state.cancelCtrlCArm()
+	}
 	var session *Session
 	for index := range state.sessions {
 		if state.sessions[index].ID == sessionID {
@@ -3374,6 +3377,10 @@ func (t *terminal) consumeAcceptedKey(event gfx.KeyEvent) bool {
 // macOS, before that, Command+Left, Command+Right and Command+Backspace are
 // line edits: Control chords for a shell, Home and End for a full-screen program.
 func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventResult {
+	return state.terminalKeyWithBroadcast(session, event, true)
+}
+
+func (state *State) terminalKeyWithBroadcast(session *Session, event gfx.KeyEvent, broadcast bool) gfx.EventResult {
 	t := session.term
 	if !event.Release && !event.Repeat {
 		t.screen.MarkProgramStatusSeen()
@@ -3518,9 +3525,9 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 			// Key state is not typing: it reaches the program, but leaves the
 			// selection and the scrollback view where the user put them.
 			if win32Key {
-				state.typedWin32Key(session, bytes, nil, false)
+				state.typedWin32Key(session, bytes, nil, false, broadcast)
 			} else {
-				state.typedKeyState(session, bytes)
+				state.typedKeyState(session, bytes, broadcast)
 			}
 			return handled
 		}
@@ -3532,9 +3539,9 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		proof := t.inputLine && !session.isLocal()
 		var accepted bool
 		if win32Key {
-			accepted = state.typedWin32Key(session, bytes, logical, true)
+			accepted = state.typedWin32Key(session, bytes, logical, true, broadcast)
 		} else {
-			accepted = state.typedKey(session, bytes)
+			accepted = state.typedKeyWithBroadcast(session, bytes, broadcast)
 		}
 		if accepted {
 			handled.Repaint = t.applyTypedKeyPrediction(logical, state.now(), proof) || scrolled
@@ -3695,6 +3702,7 @@ func (state *State) copySelection(session *Session) gfx.EventResult {
 // Scroll turns the wheel into scrollback, or arrow keys on the alternate
 // screen, where a pager or editor owns the display and has no scrollback.
 func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
+	state.cancelCtrlCArm()
 	if state.noteExit != nil {
 		return gfx.EventResult{Handled: true}
 	}
