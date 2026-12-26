@@ -663,3 +663,97 @@ func TestDirSyncIncompleteSourceDisablesDestinationDeletion(t *testing.T) {
 		}
 	}
 }
+
+func TestDirSyncUnreadableSourceDirCollidingWithDestFile(t *testing.T) {
+	t0 := time.Unix(1700004000, 0)
+
+	// Source A has an unreadable directory "collision"; Dest B has a regular file "collision".
+	serverA := newSyncMemFS()
+	serverA.addDir("/a/collision")
+	serverA.addFile("/a/collision/hidden.txt", "secret", t0)
+	serverA.failReadDir["/a/collision"] = errors.New("permission denied")
+
+	serverB := newSyncMemFS()
+	serverB.addFile("/b/collision", "precious-dest-file", t0)
+
+	sideA := SyncSide{Root: "/a", OpenRemote: serverA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: serverB.open}
+
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	if !res.SourceDirUnreadable(SyncAToB, "collision") {
+		t.Fatalf("expected SourceDirUnreadable(SyncAToB, collision) = true (unreadable=%v)", res.UnreadableDirsA)
+	}
+
+	// Even with deleteExtra=false, BuildSyncPlan must NOT select a destructive
+	// type replacement that would remove /b/collision while /a/collision cannot be read.
+	plan := BuildSyncPlan(res, SyncAToB, false)
+	if len(plan) != 1 || plan[0].RelPath != "collision" {
+		t.Fatalf("unexpected plan: %+v", plan)
+	}
+	if plan[0].Action != SyncActionNone || plan[0].Selected {
+		t.Fatalf("unreadable source dir collision must not be actionable: %+v", plan[0])
+	}
+
+	// Defense-in-depth: even if a caller forces ExecuteSync with TypeMismatch=true
+	// against an unreadable source directory, ExecuteSync must refuse before
+	// removing /b/collision.
+	forced := plan[0]
+	forced.Action = SyncActionUpdate
+	forced.Selected = true
+	summary := ExecuteSync(context.Background(), sideA, sideB, []SyncPlanItem{forced}, nil)
+	if summary.Failed != 1 || summary.Succeeded != 0 {
+		t.Fatalf("forced execute summary = %+v, want 1 failed, 0 succeeded", summary)
+	}
+	got := serverB.nodes["/b/collision"]
+	if got == nil || got.isDir || string(got.data) != "precious-dest-file" {
+		t.Fatalf("/b/collision was damaged: %+v", got)
+	}
+}
+
+func TestDirSyncDeleteValidatesDestinationIdentityOnRetry(t *testing.T) {
+	t0 := time.Unix(1700004500, 0)
+	tModified := t0.Add(30 * time.Second)
+
+	serverA := newSyncMemFS()
+	serverA.addDir("/a")
+	serverB := newSyncMemFS()
+	serverB.addFile("/b/extra.txt", "old", t0)
+	serverB.failRemove["/b/extra.txt"] = errors.New("temporary busy")
+
+	sideA := SyncSide{Root: "/a", OpenRemote: serverA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: serverB.open}
+
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	plan := BuildSyncPlan(res, SyncAToB, true)
+
+	// First attempt fails to delete /b/extra.txt.
+	first := ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	if first.Failed != 1 || first.Succeeded != 0 {
+		t.Fatalf("first summary = %+v, want 1 failed", first)
+	}
+
+	// Destination file changes before the retry.
+	delete(serverB.failRemove, "/b/extra.txt")
+	serverB.addFile("/b/extra.txt", "newly-written-important-content", tModified)
+
+	var lastEv SyncItemEvent
+	retry := ExecuteSync(context.Background(), sideA, sideB, plan, func(ev SyncItemEvent) {
+		lastEv = ev
+	})
+	if retry.Failed != 1 || retry.Succeeded != 0 {
+		t.Fatalf("retry summary = %+v, want 1 failed, 0 succeeded", retry)
+	}
+	if !strings.Contains(lastEv.Err, ErrSyncDestChanged.Error()) {
+		t.Fatalf("retry err = %q, want %q", lastEv.Err, ErrSyncDestChanged.Error())
+	}
+	got := serverB.nodes["/b/extra.txt"]
+	if got == nil || string(got.data) != "newly-written-important-content" {
+		t.Fatalf("modified destination file was deleted or altered: %+v", got)
+	}
+}

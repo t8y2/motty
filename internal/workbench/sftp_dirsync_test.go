@@ -581,15 +581,20 @@ func TestSFTPDirSyncSameServerStagedPublishProtectsExistingFiles(t *testing.T) {
 	}
 	script := buildSameServerDirectSyncScript("/srv/src", "/srv/dst", items)
 	for _, want := range []string{
-		"mktemp -d ./.motty-direct-stage.XXXXXX",
+		"publish_rename()",
+		"motty-direct-no-rename",
 		"trap cleanup_stage EXIT",
 		"motty-direct-sync-started",
-		`cp -p -- '/srv/src/existing.txt' "$stage"/'existing.txt'`,
-		`mv -f -- "$stage"/'existing.txt' './existing.txt'`,
+		`mktemp './.motty-sync.XXXXXX'`,
+		`mktemp './nested/.motty-sync.XXXXXX'`,
+		`publish_rename "$st_1" './existing.txt'`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("buildSameServerDirectSyncScript missing %q:\n%s", want, script)
 		}
+	}
+	if strings.Contains(script, "mv -f") || strings.Contains(script, "mv --") {
+		t.Fatalf("script must require rename-only publication instead of mv:\n%s", script)
 	}
 
 	if runtime.GOOS == "windows" {
@@ -628,8 +633,8 @@ func TestSFTPDirSyncSameServerStagedPublishProtectsExistingFiles(t *testing.T) {
 	}
 	entries, _ := os.ReadDir(dstDir)
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".motty-direct-stage.") {
-			t.Fatalf("leftover staging directory %q after failure", e.Name())
+		if strings.HasPrefix(e.Name(), ".motty-sync.") {
+			t.Fatalf("leftover staging file %q after failure", e.Name())
 		}
 	}
 
@@ -650,11 +655,177 @@ func TestSFTPDirSyncSameServerStagedPublishProtectsExistingFiles(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(dstDir, "nested", "new.txt")); err != nil || string(got) != "nested-body" {
 		t.Fatalf("nested/new.txt = %q (%v), want nested-body", got, err)
 	}
-	entries, _ = os.ReadDir(dstDir)
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".motty-direct-stage.") {
-			t.Fatalf("leftover staging directory %q after success", e.Name())
+	for _, dir := range []string{dstDir, filepath.Join(dstDir, "nested")} {
+		entries, _ = os.ReadDir(dir)
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".motty-sync.") {
+				t.Fatalf("leftover staging file %q in %q after success", e.Name(), dir)
+			}
 		}
+	}
+}
+
+func TestSFTPDirSyncNestedMountStagesOnTargetFilesystemAndRequiresRenameOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	// Simulate a nested destination mount: dstRoot is read-only (0555), while
+	// dstRoot/mnt is a writable nested mount (0755). Staging under dstRoot would
+	// fail or cross filesystems; staging inside ./mnt succeeds on the target fs.
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	srcMnt := filepath.Join(srcDir, "mnt")
+	dstMnt := filepath.Join(dstDir, "mnt")
+	if err := os.MkdirAll(srcMnt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dstMnt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcMnt, "data.bin"), []byte("updated-on-mount"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dstMnt, "data.bin"), []byte("original-on-mount"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dstDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dstDir, 0o755) })
+
+	items := []sftpclient.SyncPlanItem{
+		{RelPath: "mnt/data.bin", Action: sftpclient.SyncActionUpdate, Selected: true},
+	}
+
+	// 1) Verify rename-only failure (simulated EXDEV from rename(2)) refuses to
+	// copy over the destination file and cleans up the sibling staging file.
+	fakeBin := t.TempDir()
+	exdevPython := filepath.Join(fakeBin, "python3")
+	if err := os.WriteFile(exdevPython, []byte("#!/bin/sh\necho 'OSError: [Errno 18] Invalid cross-device link' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := buildSameServerDirectSyncScript(srcDir, dstDir, items)
+	exdevCmd := osexec.Command("sh", "-c", script)
+	exdevCmd.Env = append(os.Environ(), "PATH="+fakeBin+":"+os.Getenv("PATH"))
+	if out, err := exdevCmd.CombinedOutput(); err == nil {
+		t.Fatalf("expected EXDEV rename failure, got success: %s", out)
+	}
+	if got, err := os.ReadFile(filepath.Join(dstMnt, "data.bin")); err != nil || string(got) != "original-on-mount" {
+		t.Fatalf("EXDEV failure modified destination file: %q (%v)", got, err)
+	}
+	mntEntries, _ := os.ReadDir(dstMnt)
+	for _, e := range mntEntries {
+		if strings.HasPrefix(e.Name(), ".motty-sync.") {
+			t.Fatalf("leftover staging file %q on nested mount after EXDEV", e.Name())
+		}
+	}
+
+	// 2) Verify missing rename-only tool causes runSameServerDirectSync to return
+	// ErrDirectUnsupported before touching anything (safe relay fallback).
+	err := runSameServerDirectSync(context.Background(), func(_ context.Context, _ string, _ int) (sshconn.ExecResult, error) {
+		return sshconn.ExecResult{Stdout: []byte("motty-direct-no-rename\n"), ExitCode: 1}, nil
+	}, srcDir, dstDir, items)
+	if !errors.Is(err, sftpclient.ErrDirectUnsupported) {
+		t.Fatalf("expected ErrDirectUnsupported when no rename-only tool exists, got %v", err)
+	}
+
+	// 3) Verify actual staged rename-only publish succeeds directly inside the
+	// writable nested mount even while dstRoot itself is read-only.
+	if out, err := osexec.Command("sh", "-c", script).CombinedOutput(); err != nil {
+		t.Fatalf("nested mount staged publish failed: %v\n%s", err, out)
+	}
+	if got, err := os.ReadFile(filepath.Join(dstMnt, "data.bin")); err != nil || string(got) != "updated-on-mount" {
+		t.Fatalf("nested mount data.bin = %q (%v), want updated-on-mount", got, err)
+	}
+	mntEntries, _ = os.ReadDir(dstMnt)
+	for _, e := range mntEntries {
+		if strings.HasPrefix(e.Name(), ".motty-sync.") {
+			t.Fatalf("leftover staging file %q on nested mount after publish", e.Name())
+		}
+	}
+}
+
+func TestSFTPDirSyncRetryAfterDestinationChangesProtectsDest(t *testing.T) {
+	t0 := time.Unix(1700008000, 0)
+	tNew := t0.Add(60 * time.Second)
+
+	// Case A: sibling copy succeeded (inventoryStale=true) while delete failed.
+	// Retry must NOT reuse the stale delete.
+	fsA := newDirSyncFakeFS()
+	fsA.putFile("/srv/a/ok.txt", "from-a", t0)
+	fsB := newDirSyncFakeFS()
+	fsB.putFile("/srv/b/extra.txt", "old-b", t0)
+	fsB.failRemove["/srv/b/extra.txt"] = errors.New("busy")
+
+	state, w, _, _ := newTwoRemoteSFTPWorkspace(t, fsA, fsB, "/srv/a", "/srv/b")
+	w.click(hitSFTPDirSync)
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.comparing && w.dirSync.hasCompare
+	})
+	w.click(hitSFTPDirSyncDeleteExtra)
+	w.click(hitSFTPDirSyncStart)
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.syncing && w.dirSync.syncFinished
+	})
+	if !w.dirSync.inventoryStale {
+		t.Fatal("expected inventoryStale=true after ok.txt succeeded")
+	}
+
+	// Clear remove failure and change destination file; stale delete must NOT be retryable.
+	fsB.mu.Lock()
+	delete(fsB.failRemove, "/srv/b/extra.txt")
+	fsB.mu.Unlock()
+	fsB.putFile("/srv/b/extra.txt", "modified-content", tNew)
+
+	if c := w.dirSync.counts(); c.retryableFailCnt != 0 {
+		t.Fatalf("expected 0 retryable failures for stale delete, got %+v", c)
+	}
+	w.click(hitSFTPDirSyncRetry)
+	if w.dirSync.syncing {
+		t.Fatal("stale delete retry should not start")
+	}
+	if got := fsB.nodes["/srv/b/extra.txt"]; got == nil || string(got.data) != "modified-content" {
+		t.Fatalf("extra.txt was modified or deleted on stale retry: %+v", got)
+	}
+
+	// Case B: zero sibling writes (inventoryStale=false), delete failed, destination
+	// changes externally, then user clicks Retry failed -> destination identity check
+	// must abort deletion and preserve the changed file.
+	fsA2 := newDirSyncFakeFS()
+	fsA2.mkdirAll("/srv/a")
+	fsB2 := newDirSyncFakeFS()
+	fsB2.putFile("/srv/b/extra.txt", "old-b", t0)
+	fsB2.failRemove["/srv/b/extra.txt"] = errors.New("temporary lock")
+
+	state2, w2, _, _ := newTwoRemoteSFTPWorkspace(t, fsA2, fsB2, "/srv/a", "/srv/b")
+	w2.click(hitSFTPDirSync)
+	waitSFTPWorkspace(t, state2, func() bool {
+		return !w2.dirSync.comparing && w2.dirSync.hasCompare
+	})
+	w2.click(hitSFTPDirSyncDeleteExtra)
+	w2.click(hitSFTPDirSyncStart)
+	waitSFTPWorkspace(t, state2, func() bool {
+		return !w2.dirSync.syncing && w2.dirSync.syncFinished
+	})
+	if w2.dirSync.inventoryStale {
+		t.Fatal("expected inventoryStale=false when zero writes succeeded")
+	}
+
+	fsB2.mu.Lock()
+	delete(fsB2.failRemove, "/srv/b/extra.txt")
+	fsB2.mu.Unlock()
+	fsB2.putFile("/srv/b/extra.txt", "externally-updated", tNew)
+
+	w2.click(hitSFTPDirSyncRetry)
+	waitSFTPWorkspace(t, state2, func() bool {
+		return !w2.dirSync.syncing && w2.dirSync.syncFinished
+	})
+	if w2.dirSync.syncFailed != 1 || w2.dirSync.syncDone != 0 {
+		t.Fatalf("expected retry to abort with identity mismatch: done=%d failed=%d", w2.dirSync.syncDone, w2.dirSync.syncFailed)
+	}
+	if got := fsB2.nodes["/srv/b/extra.txt"]; got == nil || string(got.data) != "externally-updated" {
+		t.Fatalf("externally updated extra.txt was deleted: %+v", got)
 	}
 }
 

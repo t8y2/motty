@@ -477,16 +477,33 @@ func (d *sftpDirSync) toggleItemSelected(planIdx int) {
 }
 
 type dirSyncCounts struct {
-	total         int
-	newCount      int
-	changedCount  int
-	missingCount  int
-	failedCount   int
-	selectedCopy  int
-	selectedUpd   int
-	selectedDel   int
-	selectedTotal int
-	selectedBytes int64
+	total            int
+	newCount         int
+	changedCount     int
+	missingCount     int
+	failedCount      int
+	retryableFailCnt int
+	selectedCopy     int
+	selectedUpd      int
+	selectedDel      int
+	selectedTotal    int
+	selectedBytes    int64
+}
+
+func (d *sftpDirSync) itemDestructive(item *sftpclient.SyncPlanItem) bool {
+	return item.Action == sftpclient.SyncActionDelete || item.TypeMismatch
+}
+
+func (d *sftpDirSync) itemRetryable(item *sftpclient.SyncPlanItem) bool {
+	if item.State != sftpclient.SyncItemFailed || item.Action == sftpclient.SyncActionNone {
+		return false
+	}
+	// Never reuse a stale delete or destructive type replacement on retry
+	// without re-comparing first.
+	if d.itemDestructive(item) && (d.inventoryStale || d.sourceIncomplete()) {
+		return false
+	}
+	return true
 }
 
 func (d *sftpDirSync) counts() dirSyncCounts {
@@ -504,6 +521,9 @@ func (d *sftpDirSync) counts() dirSyncCounts {
 		}
 		if item.State == sftpclient.SyncItemFailed {
 			c.failedCount++
+			if d.itemRetryable(item) {
+				c.retryableFailCnt++
+			}
 		}
 		if item.Selected && item.Action != sftpclient.SyncActionNone {
 			c.selectedTotal++
@@ -536,16 +556,15 @@ func (w *sftpWindow) startDirSync(retryOnly bool) {
 	for i := range d.plan {
 		item := &d.plan[i]
 		if retryOnly {
-			if item.State != sftpclient.SyncItemFailed || item.Action == sftpclient.SyncActionNone {
-				continue
-			}
-			if item.Action == sftpclient.SyncActionDelete && d.sourceIncomplete() {
+			if !d.itemRetryable(item) {
 				continue
 			}
 			item.Selected = true
 		} else if !item.Selected || item.Action == sftpclient.SyncActionNone {
 			continue
 		} else if item.Action == sftpclient.SyncActionDelete && d.deleteExtraBlocked() {
+			continue
+		} else if item.TypeMismatch && d.sourceIncomplete() {
 			continue
 		}
 		item.State = sftpclient.SyncItemPending
@@ -803,51 +822,103 @@ func (w *sftpWindow) prepareDirectSyncRunner(srcEp, dstEp dirSyncEndpoint, enabl
 	}
 }
 
-// buildSameServerDirectSyncScript stages every file copy into a private 0700
-// directory inside dstRoot before publishing anything. If copying fails or is
-// interrupted (e.g. out of space or signal), the staging directory is removed
-// and no existing destination file is truncated. Publishing then uses same-
-// filesystem atomic mv -f to replace each destination file cleanly.
+// buildSameServerDirectSyncScript stages each regular file directly inside its
+// target parent directory (so staging always lives on the actual target
+// filesystem, even across nested mount points) and requires rename-only
+// publication via POSIX rename(2) (python3 os.replace, perl rename, or python
+// os.rename) so cross-device moves never silently fall back to cp -a.
+// If no rename-only tool is available, the script reports motty-direct-no-rename
+// before creating or modifying anything so the caller falls back to SFTP.
 func buildSameServerDirectSyncScript(srcRoot, dstRoot string, items []sftpclient.SyncPlanItem) string {
-	var b strings.Builder
-	b.WriteString("set -u\nexport LC_ALL=C\n")
-	b.WriteString("mkdir -p -- " + shellQuote(dstRoot) + " || exit 1\n")
-	b.WriteString("cd -- " + shellQuote(dstRoot) + " || exit 1\n")
-	b.WriteString("stage=\n")
-	b.WriteString("cleanup_stage() { [ -z \"$stage\" ] || rm -rf -- \"$stage\"; }\n")
-	b.WriteString("trap cleanup_stage EXIT\n")
-	b.WriteString("trap 'cleanup_stage; exit 143' INT TERM HUP\n")
-	b.WriteString("stage=$(mktemp -d ./.motty-direct-stage.XXXXXX) || exit 1\n")
-
-	// Phase 1: validate sources/targets and stage all regular files into $stage.
+	type stagedFile struct {
+		varName string
+		srcPath string
+		relPath string
+		relDir  string
+	}
+	var dirs []string
+	var files []stagedFile
 	for _, item := range items {
 		if item.IsDir {
-			dstRel := "./" + item.RelPath
-			b.WriteString("if [ -L " + shellQuote(dstRel) + " ] || { [ -e " + shellQuote(dstRel) + " ] && [ ! -d " + shellQuote(dstRel) + " ]; }; then echo motty-direct-type-conflict; exit 1; fi\n")
+			dirs = append(dirs, item.RelPath)
 			continue
 		}
-		srcPath := path.Join(srcRoot, item.RelPath)
-		dstRel := "./" + item.RelPath
-		b.WriteString("if [ ! -f " + shellQuote(srcPath) + " ] || [ -L " + shellQuote(srcPath) + " ]; then echo motty-direct-type-conflict; exit 1; fi\n")
-		b.WriteString("if [ -L " + shellQuote(dstRel) + " ] || [ -d " + shellQuote(dstRel) + " ]; then echo motty-direct-type-conflict; exit 1; fi\n")
-		if dir := path.Dir(item.RelPath); dir != "" && dir != "." {
-			b.WriteString("mkdir -p -- \"$stage\"/" + shellQuote(dir) + " || exit 1\n")
+		relDir := path.Dir(item.RelPath)
+		if relDir == "." {
+			relDir = ""
 		}
-		b.WriteString("cp -p -- " + shellQuote(srcPath) + " \"$stage\"/" + shellQuote(item.RelPath) + " || exit 1\n")
+		files = append(files, stagedFile{
+			varName: fmt.Sprintf("st_%d", len(files)),
+			srcPath: path.Join(srcRoot, item.RelPath),
+			relPath: item.RelPath,
+			relDir:  relDir,
+		})
 	}
 
-	// Phase 2: publish directories and atomically rename staged files onto their
-	// final destinations (same filesystem as dstRoot, so mv -f is atomic).
+	var b strings.Builder
+	b.WriteString("set -u\nexport LC_ALL=C\n")
+	// Require a rename-only publisher (literal rename(2), never mv's EXDEV copy
+	// fallback) before touching the destination.
+	b.WriteString("if command -v python3 >/dev/null 2>&1; then\n")
+	b.WriteString("  publish_rename() { python3 -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' \"$1\" \"$2\"; }\n")
+	b.WriteString("elif command -v perl >/dev/null 2>&1; then\n")
+	b.WriteString("  publish_rename() { perl -e 'rename($ARGV[0], $ARGV[1]) or die \"rename: $!\\n\"' \"$1\" \"$2\"; }\n")
+	b.WriteString("elif command -v python >/dev/null 2>&1; then\n")
+	b.WriteString("  publish_rename() { python -c 'import os,sys; os.rename(sys.argv[1], sys.argv[2])' \"$1\" \"$2\"; }\n")
+	b.WriteString("else\n")
+	b.WriteString("  echo motty-direct-no-rename\n")
+	b.WriteString("  exit 1\n")
+	b.WriteString("fi\n")
+
+	b.WriteString("if [ ! -d " + shellQuote(dstRoot) + " ]; then mkdir -p -- " + shellQuote(dstRoot) + " || exit 1; fi\n")
+	b.WriteString("cd -- " + shellQuote(dstRoot) + " || exit 1\n")
+
+	for _, f := range files {
+		b.WriteString(f.varName + "=\n")
+	}
+	b.WriteString("cleanup_stage() {\n")
+	if len(files) == 0 {
+		b.WriteString("  :\n")
+	} else {
+		for _, f := range files {
+			b.WriteString("  [ -z \"$" + f.varName + "\" ] || rm -f -- \"$" + f.varName + "\"\n")
+		}
+	}
+	b.WriteString("}\n")
+	b.WriteString("trap cleanup_stage EXIT\n")
+	b.WriteString("trap 'cleanup_stage; exit 143' INT TERM HUP\n")
+
+	// Phase 1: validate sources/targets and stage each regular file inside its
+	// own target parent directory (on the actual target filesystem).
+	for _, relDir := range dirs {
+		dstRel := "./" + relDir
+		b.WriteString("if [ -L " + shellQuote(dstRel) + " ] || { [ -e " + shellQuote(dstRel) + " ] && [ ! -d " + shellQuote(dstRel) + " ]; }; then echo motty-direct-type-conflict; exit 1; fi\n")
+	}
+	for _, f := range files {
+		dstRel := "./" + f.relPath
+		b.WriteString("if [ ! -f " + shellQuote(f.srcPath) + " ] || [ -L " + shellQuote(f.srcPath) + " ]; then echo motty-direct-type-conflict; exit 1; fi\n")
+		b.WriteString("if [ -L " + shellQuote(dstRel) + " ] || [ -d " + shellQuote(dstRel) + " ]; then echo motty-direct-type-conflict; exit 1; fi\n")
+		template := "./.motty-sync.XXXXXX"
+		if f.relDir != "" {
+			parentRel := "./" + f.relDir
+			b.WriteString("if [ ! -d " + shellQuote(parentRel) + " ]; then mkdir -p -- " + shellQuote(parentRel) + " || exit 1; fi\n")
+			template = parentRel + "/.motty-sync.XXXXXX"
+		}
+		b.WriteString(f.varName + "=$(mktemp " + shellQuote(template) + ") || exit 1\n")
+		b.WriteString("cp -p -- " + shellQuote(f.srcPath) + " \"$" + f.varName + "\" || exit 1\n")
+	}
+
+	// Phase 2: create directories and publish every staged sibling via strict
+	// rename(2) without ever falling back to copying across filesystems.
 	b.WriteString("echo motty-direct-sync-started\n")
-	for _, item := range items {
-		if item.IsDir {
-			b.WriteString("mkdir -p -- " + shellQuote("./"+item.RelPath) + " || exit 1\n")
-			continue
-		}
-		if dir := path.Dir(item.RelPath); dir != "" && dir != "." {
-			b.WriteString("mkdir -p -- " + shellQuote("./"+dir) + " || exit 1\n")
-		}
-		b.WriteString("mv -f -- \"$stage\"/" + shellQuote(item.RelPath) + " " + shellQuote("./"+item.RelPath) + " || exit 1\n")
+	for _, relDir := range dirs {
+		dstRel := "./" + relDir
+		b.WriteString("if [ ! -d " + shellQuote(dstRel) + " ]; then mkdir -p -- " + shellQuote(dstRel) + " || exit 1; fi\n")
+	}
+	for _, f := range files {
+		dstRel := "./" + f.relPath
+		b.WriteString("publish_rename \"$" + f.varName + "\" " + shellQuote(dstRel) + " || exit 1\n")
+		b.WriteString(f.varName + "=\n")
 	}
 	return b.String()
 }
@@ -872,7 +943,7 @@ func runSameServerDirectSync(ctx context.Context, exec func(context.Context, str
 		return err
 	}
 	if result.ExitCode != 0 {
-		if !started && strings.Contains(stdout, "motty-direct-type-conflict") {
+		if !started && (strings.Contains(stdout, "motty-direct-type-conflict") || strings.Contains(stdout, "motty-direct-no-rename")) {
 			return sftpclient.ErrDirectUnsupported
 		}
 		detail := strings.TrimSpace(string(result.Stderr))
