@@ -450,7 +450,7 @@ func (state *State) deleteProxyProfile(id string) {
 // data, which Restore defaults leaves alone.
 func (state *State) paintProxyProfileSettings(page *settingsPage) {
 	m := state.messages.ProxyProfiles
-	page.manageRow(m.Group, state.settingsManageSummary(len(state.proxyProfiles))+" · "+m.RowDescription, hitSettingsProxyProfilesManage)
+	page.manageRow(m.Group, state.settingsManageSummary(len(state.proxyProfiles)), hitSettingsProxyProfilesManage)
 }
 
 // declareProxyProfileRows is the list the Manage dialog shows: each profile

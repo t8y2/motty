@@ -96,7 +96,7 @@ var englishCredentials = CredentialMessages{
 
 var chineseCredentials = CredentialMessages{
 	Title:           "身份",
-	Description:     "保存一套登录信息：用户名和密码或私钥，供多台主机使用。在这里修改后，所有使用它的主机自动生效。在主机表单中选用。",
+	Description:     "保存常用账号、密码或私钥，供多台主机复用，修改后统一生效。",
 	Empty:           "尚未添加身份",
 	ColumnUsage:     "使用情况",
 	CountFmt:        "%d 个身份",
@@ -130,12 +130,12 @@ var chineseCredentials = CredentialMessages{
 	FieldSource:     "密码来源",
 	SourceOwn:       "仅此主机",
 	SourceMissing:   "身份已不存在",
-	StatusRefused:   "身份的密码被拒绝。因为其他主机也在使用，所以没有删除；请在密钥链中修改。",
+	StatusRefused:   "该身份的密码被拒绝，因仍有其他主机引用而未删除，请在密钥链中修改。",
 }
 
 var traditionalCredentials = CredentialMessages{
 	Title:           "身份",
-	Description:     "把登入帳號與密碼或私鑰統一儲存一份，供多台主機使用。在這裡修改後，所有使用它的主機自動生效。在主機表單中選用。",
+	Description:     "儲存常用帳號、密碼或私密金鑰，供多台主機重複使用，修改後統一生效。",
 	Empty:           "尚未新增身份",
 	ColumnUsage:     "使用情況",
 	CountFmt:        "%d 個身份",
@@ -169,5 +169,5 @@ var traditionalCredentials = CredentialMessages{
 	FieldSource:     "密碼來源",
 	SourceOwn:       "僅此主機",
 	SourceMissing:   "身份已不存在",
-	StatusRefused:   "身份的密碼被拒絕。因為其他主機也在使用，所以沒有刪除；請在金鑰中修改。",
+	StatusRefused:   "該身份的密碼被拒絕，因仍有其他主機引用而未刪除，請在金鑰中修改。",
 }

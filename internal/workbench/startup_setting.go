@@ -97,7 +97,7 @@ func (state *State) startupHostsSettingVisible() bool {
 // that opens the menu of what a launch connects, and the reuse switch.
 func (state *State) paintStartupSettings(page *settingsPage) {
 	m := state.messages
-	page.toggleRow(m.SettingsStartupEnable, m.SettingsStartupEnableDescription, state.startupEnabled, hitSettingsStartupEnable)
+	page.toggleRow(m.SettingsStartupEnable, "", state.startupEnabled, hitSettingsStartupEnable)
 	state.declareStartupPicker(page)
 	page.toggleRow(m.SettingsStartupReuse, m.SettingsStartupReuseDescription, state.startupReuse, hitSettingsStartupReuse)
 }

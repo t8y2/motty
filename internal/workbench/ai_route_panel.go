@@ -54,7 +54,7 @@ func (s *State) routeChip(box ui.Box) ui.Box {
 		case x.Attempts > 0:
 			status = t("Check failed", "检测失败")
 			if next := r.nextProbe(); !next.IsZero() {
-				status += t(" · Next check ", " · 下次检测 ") + next.Local().Format("01-02 15:04:05")
+				status += t(" · Next check ", "，下次检测 ") + next.Local().Format("01-02 15:04:05")
 			}
 		}
 	}
