@@ -12,6 +12,12 @@ const (
 	transferRowHeight   = float32(38)
 	transferCenterGap   = float32(8)
 	transferCenterInset = float32(12)
+
+	compactHeaderHeight = float32(28)
+	compactFooterHeight = float32(26)
+	compactSpacing      = float32(8)
+	// Two gaps around the list and two insets inside it.
+	compactFrameHeight = compactHeaderHeight + compactFooterHeight + 4*compactSpacing
 )
 
 func (state *State) declareTransferCenter() {
@@ -98,7 +104,7 @@ func (center *transferCenter) compactPreferredHeight() float32 {
 	if visible == 0 {
 		return 108
 	}
-	return 86 + float32(visible)*compactTransferRowHeight
+	return compactFrameHeight + float32(visible)*compactTransferRowHeight
 }
 
 // transferCenterArea bounds the progress notice's width, right edge and bottom.
@@ -202,18 +208,28 @@ func (state *State) declareTransferCompact(width, height float32) {
 	center.handlers(state)
 	padding := ui.PageTheme().Metrics.PadSurface
 	center.list = gfx.Rect{}
-	ui.Column().FillWidth().Height(height).Gap(8).Children(func() {
-		ui.Row().Height(28).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
+	// Bottom panels can leave room for just one task. Move Details into the
+	// header and share the space left by that task among the gap and insets.
+	short := len(center.compactRows) > 0 && height < compactFrameHeight+compactTransferRowHeight
+	spacing := compactSpacing
+	if short {
+		spacing = min(spacing, max(0, (height-compactHeaderHeight-compactTransferRowHeight)/3))
+	}
+	ui.Column().FillWidth().Height(height).Gap(spacing).Children(func() {
+		ui.Row().Height(compactHeaderHeight).Shrink(0).Gap(8).Items(ui.Center).Children(func() {
 			ui.Icon(lucideIcons[iconTransfer]).Size(16, 16).Color(state.transferBlue()).Shrink(0)
 			ui.Text(m.Title).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Grow(1).MinWidth(0).Ellipsis()
-			if width < 240 {
+			if width < 240 || short {
 				state.declareIconButton(hitTransfersCompactClear, iconTrash, m.Clear, center.ended == 0, iconButtonQuiet).Size(26, 26)
 			} else {
 				state.declareTransferAction(hitTransfersCompactClear, iconTrash, m.Clear, center.ended == 0, false, false)
 			}
+			if short {
+				state.declareIconButton(hitTransfersExpand, iconChevronRight, m.Details, false, iconButtonQuiet).Size(26, 26)
+			}
 			state.declareIconButton(hitTransfersClose, iconClose, m.Close, false, iconButtonQuiet).Size(26, 26)
 		})
-		ui.Column().FillWidth().Grow(1).MinHeight(0).Pad(8).Gap(4).Radius(radius.surface).
+		ui.Column().FillWidth().Grow(1).MinHeight(0).PadX(compactSpacing).PadY(spacing).Gap(4).Radius(radius.surface).
 			Border(1, pal.line).Background(withAlpha(pal.surfaceHot, 0.28)).Children(func() {
 			if len(center.compactRows) == 0 {
 				empty := m.Empty
@@ -231,7 +247,10 @@ func (state *State) declareTransferCompact(width, height float32) {
 				_ = list.AlwaysScrollbars()
 			}
 		})
-		ui.Row().Height(26).Shrink(0).FillWidth().Gap(4).Items(ui.Center).
+		if short {
+			return
+		}
+		ui.Row().Height(compactFooterHeight).Shrink(0).FillWidth().Gap(4).Items(ui.Center).
 			Radius(radius.control).Focus(ui.Look{}.Ring(1.5, pal.focus)).
 			HitWith(hitTransfersExpand, m.Details, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.Details}).Children(func() {
 			ui.Text(m.Details).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Grow(1)
