@@ -257,6 +257,6 @@ func (state *State) aiFinishPending(messages []aiPendingMessage, completed bool)
 	}
 	state.aiSetDraft(question)
 	if changed {
-		state.ai.notice = state.noteText("The connection selection or tab numbers changed. Check the targets and resend the queued message.", "连接选择或标签编号已变更。请核对目标后重新发送排队消息。")
+		state.ai.notice = state.noteText("The connection selection or tab numbers changed. Check the targets and resend the queued message.", "连接选择或标签编号已变更。请核对目标后重新发送排队消息。", "Выбранные подключения или номера вкладок изменились. Проверьте получателей и повторно отправьте сообщение из очереди.")
 	}
 }

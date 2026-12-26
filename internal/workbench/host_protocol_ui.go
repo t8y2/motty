@@ -478,9 +478,13 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				if editor.auth == authPrivateKey {
 					slots.identity = ui.Slot().Grow(1)
 				} else if editor.auth.usesPassword() {
-					// Widen the password field so the English placeholder fits.
+					// Leave room for the empty-field warning between the two icons.
 					slots.authentication.Grow(0.75)
 					slots.password = ui.Slot().Grow(1.25)
+					if state.language == i18n.Russian {
+						slots.second.Grow(0.85)
+						slots.password.Grow(1.4)
+					}
 					state.declareHostPasswordField(slots.password, m.FieldPassword)
 				}
 			})

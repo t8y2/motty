@@ -107,14 +107,11 @@ func checkedPreference(s *State, a tools.SettingsArgs) (aiPreference, error) {
 
 // preferenceSummary displays the exact change with native labels and relevant consequences.
 func preferenceSummary(s *State, row aiPreference, target any) string {
-	// Mirror the visible toggle only in the approval prompt.
-	if row.id == "animations_off" {
-		row.title = s.messages.SettingsAnimations
-		row.current = !row.current.(bool)
-		target = !target.(bool)
-	}
 	label := func(v any) string {
 		if on, ok := v.(bool); ok {
+			if row.id == "animations_off" {
+				on = !on // The approval shows the visible animation toggle.
+			}
 			if on {
 				return s.messages.AIPanel.SettingsOn
 			}

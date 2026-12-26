@@ -199,8 +199,8 @@ func (s *State) linkNotes() {
 		return
 	}
 	paths, err := s.options.OpenFiles(app.OpenFileOptions{
-		Title: s.noteText("Link Markdown file", "链接 Markdown 文件"), AllowMultiple: true,
-		Filters: []app.FileFilter{{Name: s.noteText("Markdown", "Markdown"), Pattern: "*.md;*.markdown"}},
+		Title: s.noteText("Link Markdown file", "链接 Markdown 文件", "Связать с файлом Markdown"), AllowMultiple: true,
+		Filters: []app.FileFilter{{Name: s.noteText("Markdown", "Markdown", "Markdown"), Pattern: "*.md;*.markdown"}},
 	})
 	if errors.Is(err, app.ErrCanceled) {
 		return
@@ -246,7 +246,7 @@ func (s *State) linkNotePaths(paths []string) bool {
 		now := s.options.WallNow().UTC().Format(time.RFC3339Nano)
 		note := savedNote{Revision: noteID(), ID: noteID(), Title: strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), Body: file.body, Folder: s.notes.folder, Created: now, Updated: now, Order: len(s.notes.list) + len(added), Link: &noteLink{Path: path}}
 		if len(mustNoteJSON(recordPayload{Data: mustNoteJSON(note)})) > configstore.MaxPayload {
-			s.notes.error = s.noteText("Linked note exceeds 1 MiB; no files linked.", "链接的笔记超过 1 MiB，未链接任何文件。")
+			s.notes.error = s.noteText("Linked note exceeds 1 MiB; no files linked.", "链接的笔记超过 1 MiB，未链接任何文件。", "Размер заметки превышает 1 МиБ. Ни один файл не связан.")
 			return false
 		}
 		added = append(added, fresh{note, file})
@@ -392,7 +392,7 @@ func (s *State) noteLinkAdoptAt(id, path string, file linkedFile, idx int, save 
 		// change since undone is over.
 		st.conflict = false
 		if s.notes.list[idx].Link.WriteBase != "" && noteHash(s.notes.list[idx].Body) != disk {
-			st.problem = s.noteText("File save is pending; committed note text is retained.", "文件尚未保存，已提交的笔记正文已保留。")
+			st.problem = s.noteText("File save is pending; committed note text is retained.", "文件尚未保存，已提交的笔记正文已保留。", "Файл ещё не сохранён. Текст заметки остался в библиотеке.")
 		}
 		return false
 	}
@@ -469,27 +469,27 @@ func (s *State) noteLinkNotice(id string) (noteLinkNotice, bool) {
 	switch {
 	case st.conflict:
 		return noteLinkNotice{
-			text: s.noteText("The file changed on disk while this note has unsaved edits.", "文件在磁盘上已更改，而此笔记含有未保存的编辑。"),
+			text: s.noteText("The file changed on disk while this note has unsaved edits.", "文件在磁盘上已更改，而此笔记含有未保存的编辑。", "Файл на диске изменился, а в заметке есть несохранённые правки."),
 			actions: []noteLinkAction{
-				{hitNoteLinkLoad, s.noteText("Load disk version", "载入磁盘版本")},
-				{hitNoteLinkOverwrite, s.noteText("Keep mine and overwrite", "保留我的并覆盖")},
-				{hitNoteLinkFork, s.noteText("Save mine as a note", "另存我的为笔记")},
+				{hitNoteLinkLoad, s.noteText("Load disk version", "载入磁盘版本", "Загрузить с диска")},
+				{hitNoteLinkOverwrite, s.noteText("Keep mine and overwrite", "保留我的并覆盖", "Записать мои правки поверх файла")},
+				{hitNoteLinkFork, s.noteText("Save mine as a note", "另存我的为笔记", "Сохранить правки в новой заметке")},
 			},
 		}, true
 	case st.missing:
 		return noteLinkNotice{
-			text: s.noteText("Source file is missing: ", "源文件已丢失：") + path,
+			text: s.noteText("Source file is missing: ", "源文件已丢失：", "Исходный файл не найден: ") + path,
 			actions: []noteLinkAction{
-				{hitNoteLinkLocate, s.noteText("Locate", "重新定位")},
-				{hitNoteLinkUnlink, s.noteText("Convert to library note", "转为库内笔记")},
+				{hitNoteLinkLocate, s.noteText("Locate", "重新定位", "Найти файл")},
+				{hitNoteLinkUnlink, s.noteText("Convert to library note", "转为库内笔记", "Перенести в библиотеку")},
 			},
 		}, true
 	case st.problem != "":
 		return noteLinkNotice{
 			text: st.problem,
 			actions: []noteLinkAction{
-				{hitNoteLinkOverwrite, s.noteText("Write to file", "写入文件")},
-				{hitNoteLinkLoad, s.noteText("Load disk version", "载入磁盘版本")},
+				{hitNoteLinkOverwrite, s.noteText("Write to file", "写入文件", "Записать в файл")},
+				{hitNoteLinkLoad, s.noteText("Load disk version", "载入磁盘版本", "Загрузить с диска")},
 			},
 		}, true
 	}
@@ -567,7 +567,7 @@ func (s *State) noteLinkOverwrite(id string) {
 	}
 	note := s.notes.list[i]
 	if err := writeLinkedFile(note.Link.Path, note.Body, st.bom); err != nil {
-		st.problem = s.noteText("Could not write the file: ", "无法写入文件：") + err.Error()
+		st.problem = s.noteText("Could not write the file: ", "无法写入文件：", "Не удалось записать файл: ") + err.Error()
 		return
 	}
 	st.bodyHash = noteHash(note.Body)
@@ -584,7 +584,7 @@ func (s *State) noteLinkFork(id string) {
 	now := s.options.WallNow().UTC().Format(time.RFC3339Nano)
 	copyNote := s.notes.list[i]
 	copyNote.ID, copyNote.Revision, copyNote.Ancestors, copyNote.Link = noteID(), noteID(), nil, nil
-	copyNote.Title += s.noteText(" (my edits)", "（我的编辑）")
+	copyNote.Title += s.noteText(" (my edits)", "（我的编辑）", " (мои правки)")
 	copyNote.Created, copyNote.Updated, copyNote.Order = now, now, len(s.notes.list)
 	s.notes.list = append(s.notes.list, copyNote)
 	s.noteLinkLoadDisk(id)
@@ -593,7 +593,7 @@ func (s *State) noteLinkFork(id string) {
 
 // noteLinkLocate points a note whose file is gone at another file.
 func (s *State) noteLinkLocate(id string) {
-	paths, err := s.options.OpenFiles(app.OpenFileOptions{Title: s.noteText("Locate Markdown file", "重新定位 Markdown 文件")})
+	paths, err := s.options.OpenFiles(app.OpenFileOptions{Title: s.noteText("Locate Markdown file", "重新定位 Markdown 文件", "Найти файл Markdown")})
 	if errors.Is(err, app.ErrCanceled) {
 		return
 	}
@@ -679,7 +679,7 @@ func (s *State) syncNoteWatches() {
 			// Not watchable (missing, too large, unsupported): it is read when the
 			// notes are opened, and the watch is tried again then.
 			if errors.Is(err, app.ErrWatchTooLarge) {
-				s.notes.error = s.noteText("The folder is too large to watch; it is read when you open Notes.", "文件夹过大无法实时监听；打开笔记时会重新读取。")
+				s.notes.error = s.noteText("The folder is too large to watch; it is read when you open Notes.", "文件夹过大无法实时监听；打开笔记时会重新读取。", "Папка слишком большая для отслеживания изменений. Motty перечитает её при открытии заметок.")
 			}
 			continue
 		}
@@ -806,11 +806,11 @@ func (s *State) noteLinkStatus(id string, width func(string) float32, room float
 	if path == "" {
 		return "", false
 	}
-	full := s.noteText("Linked to ", "链接到 ") + path
+	full := s.noteText("Linked to ", "链接到 ", "Связано с файлом ") + path
 	if width(full) <= room {
 		return full, true
 	}
-	short := s.noteText("Linked: ", "链接：") + filepath.Base(path)
+	short := s.noteText("Linked: ", "链接：", "Файл: ") + filepath.Base(path)
 	if width(short) <= room {
 		return short, true
 	}

@@ -37,6 +37,10 @@ func preferencePath(s *State, row aiPreference) []string {
 	if row.section != "" && row.section != row.title {
 		path = append(path, row.section)
 	}
+	// The path follows the UI, even when the public key describes the inverse.
+	if row.id == "animations_off" {
+		return append(path, s.messages.SettingsAnimations)
+	}
 	path = append(path, row.title)
 	return path
 }
@@ -57,7 +61,7 @@ func readAISettings(s *State, source *aiBackend, a tools.SettingsArgs, writable 
 	})
 	query := strings.ToLower(a.Query)
 	switch query {
-	case "settings", "preferences", "设置", "配置", "設定", "設置", "全部", "all", "*":
+	case "settings", "preferences", "设置", "配置", "設定", "設置", "全部", "all", "*", "настройки", "параметры", "все", "всё":
 		query = ""
 	}
 	terms := strings.Fields(query)
@@ -87,13 +91,8 @@ func readAISettings(s *State, source *aiBackend, a tools.SettingsArgs, writable 
 		if live == nil && (row.category == settingsAssistant || row.category == settingsMCP) {
 			continue
 		}
-		label := row.title
-		if row.id == "animations_off" {
-			// The page indexes the positive toggle, but the public key means disabled.
-			label = s.messages.SettingsAnimations
-		}
-		e := index[key{row.category, row.tab, label}]
 		path := preferencePath(s, row)
+		e := index[key{row.category, row.tab, path[len(path)-1]}]
 		if row.id == tools.TabDoubleClick {
 			e.description = "duplicate_terminal attempts to reuse the current SSH connection. duplicate opens a separate session and may require authentication. Clarify ambiguous copy requests. Reuse is not guaranteed."
 		}
@@ -178,13 +177,13 @@ func matchesPreference(row aiPreference, path []string, e settingsEntry, query s
 	haystack := strings.ToLower(strings.Join(path[1:], " ") + " " + row.id + " " + strings.ReplaceAll(row.id, "_", " ") + " " + e.description + " " + e.search)
 	switch row.id {
 	case "terminal_font_size":
-		haystack += " 终端字体大小 终端文字大小 終端字體大小 終端字型大小 字号 字號"
+		haystack += " 终端字体大小 终端文字大小 終端字體大小 終端字型大小 字号 字號 размер шрифта терминала"
 	case "interface_text_size":
-		haystack += " 界面字号 界面字体大小 介面字體大小 介面字型大小 interface font size"
+		haystack += " 界面字号 界面字体大小 介面字體大小 介面字型大小 interface font size размер шрифта интерфейса"
 	case "connection_keepalive_seconds":
 		haystack += " ssh keepalive keep alive ssh保活 心跳"
 	case "terminal_scrollback":
-		haystack += " 滚动缓冲区 历史行数 回滚行数 捲動緩衝區 scrollback lines"
+		haystack += " 滚动缓冲区 历史行数 回滚行数 捲動緩衝區 scrollback lines буфер прокрутки строк истории"
 	case tools.TabDoubleClick:
 		for _, term := range []string{"双击标签", "雙擊分頁", "按兩下分頁", "免密", "再次登录", "复用", "重用", "another login", "reuse ssh", "duplicate terminal", "new tab"} {
 			if strings.Contains(query, term) {
@@ -357,12 +356,7 @@ func savedSettings(hosts *headlessHosts) func(context.Context, string, []byte) g
 		if err != nil {
 			return gate.Result{Text: "settings unavailable", IsError: true}
 		}
-		language := i18n.English
-		if saved.Language == i18n.Chinese.String() {
-			language = i18n.Chinese
-		} else if saved.Language == i18n.TraditionalChinese.String() {
-			language = i18n.TraditionalChinese
-		}
+		language, _ := languageChoice(saved.Language)
 		s := &State{language: language, messages: i18n.For(language), shareConnections: shareConnectionsPolicyFromString(saved.ShareConnections)}
 		return readAISettings(s, nil, a, false, &saved, nil, true)
 	}

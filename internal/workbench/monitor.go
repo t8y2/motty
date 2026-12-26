@@ -639,7 +639,7 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 		if n, err := strconv.Atoi(id); err == nil {
 			name = strconv.Itoa(n + 1)
 		}
-		p.cores = append(p.cores, monitorCoreText{label: "Core " + name, percent: fmt.Sprintf("%.1f%%", core.Percent), value: core.Percent})
+		p.cores = append(p.cores, monitorCoreText{label: state.noteText("Core ", "核心 ", "Ядро ") + name, percent: fmt.Sprintf("%.1f%%", core.Percent), value: core.Percent})
 	}
 	p.coresTitle = fmt.Sprintf(m.CoresTitleFmt, max(p.data.CPUCount, len(p.cores)))
 	if p.data.CPUCount == 0 && len(p.cores) == 0 {

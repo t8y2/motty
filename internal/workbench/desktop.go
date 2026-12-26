@@ -2008,7 +2008,7 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 					if state.notesPanelOpen() {
 						notesStyle = iconButtonActive
 					}
-					state.declareIconButton(state.paneIdentity(session, hitNotesPanel), iconNotebook, state.noteText("Notes", "笔记"), false, notesStyle).Size(barToolSize, barToolSize).Shrink(0)
+					state.declareIconButton(state.paneIdentity(session, hitNotesPanel), iconNotebook, state.noteText("Notes", "笔记", "Заметки"), false, notesStyle).Size(barToolSize, barToolSize).Shrink(0)
 				}
 				if !view.readOnly {
 					s.capture, _ = state.declareDesktopKeyboardSwitch(session, view, view.area.Width >= desktopKeyboardLabelMinWidth)

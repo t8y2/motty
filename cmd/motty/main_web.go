@@ -59,6 +59,10 @@ func main() {
 		ListenLocal:    webListenLocal,
 		Post:           postToPage,
 		PostAfter:      postAfterPage,
+		SetTextLanguage: func(language string) bool {
+			js.Global().Get("document").Get("documentElement").Set("lang", language)
+			return app.SetTextLanguage(language)
+		},
 		// A browser answers its file dialogs with a Promise, so uploads and
 		// downloads use the asynchronous pickers.
 		PickFiles:          app.OpenFilesAsync,

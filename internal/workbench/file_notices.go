@@ -18,6 +18,7 @@ const maxFileNoticeDetailRunes = 240
 type fileNotice struct {
 	id            gfx.ID
 	title, detail string
+	label         *string // Catalog-backed notices follow a language change while visible.
 	kind          components.ToastType
 	// action is the button beside the text, when the notice offers one.
 	action      gfx.ID
@@ -42,9 +43,17 @@ func (notices *fileNotices) show(title, detail string, kind components.ToastType
 	if utf8.RuneCountInString(detail) > maxFileNoticeDetailRunes {
 		detail = string([]rune(detail)[:maxFileNoticeDetailRunes]) + "…"
 	}
+	notices.enqueue(title, detail, nil, kind)
+}
+
+func (notices *fileNotices) showLabel(title string, label *string, kind components.ToastType) {
+	notices.enqueue(title, "", label, kind)
+}
+
+func (notices *fileNotices) enqueue(title, detail string, label *string, kind components.ToastType) {
 	now := time.Now()
 	for _, item := range notices.items {
-		if item.title == title && item.detail == detail {
+		if item.title == title && item.detail == detail && item.label == label {
 			notices.queue.Remove(item.id)
 			notices.queue.Add(item.id, now, false)
 			return
@@ -53,7 +62,7 @@ func (notices *fileNotices) show(title, detail string, kind components.ToastType
 	id := notices.nextID()
 	if evicted, ok := notices.queue.Add(id, now, false); ok {
 		notices.removeItem(evicted)
-		notices.items = append(notices.items, fileNotice{id: id, title: title, detail: detail, kind: kind})
+		notices.items = append(notices.items, fileNotice{id: id, title: title, detail: detail, label: label, kind: kind})
 	}
 }
 
@@ -69,7 +78,7 @@ func (notices *fileNotices) update(title, detail string, kind components.ToastTy
 			continue
 		}
 		item := &notices.items[index]
-		item.detail, item.kind = detail, kind
+		item.detail, item.kind, item.label = detail, kind, nil
 		notices.queue.Remove(item.id)
 		if evicted, ok := notices.queue.Add(item.id, time.Now(), false); ok {
 			notices.removeItem(evicted)
@@ -208,7 +217,11 @@ func (notices *fileNotices) paintAt(canvas *gfx.Canvas, theme gfx.Theme, bounds 
 	}
 	offset := float32(0)
 	for _, item := range notices.items {
-		snapshot := components.ToastSnapshot{Title: item.title, Description: item.detail, Type: item.kind, OffsetY: offset}
+		detail := item.detail
+		if item.label != nil {
+			detail = *item.label
+		}
+		snapshot := components.ToastSnapshot{Title: item.title, Description: detail, Type: item.kind, OffsetY: offset}
 		layout := components.PaintToast(canvas, theme, bounds, snapshot, components.ToastOptions{Layer: tooltipLayer + 1, DismissID: item.id, ActionID: item.action, ActionLabel: item.actionLabel, Position: position})
 		offset += layout.Bounds.Height + 8
 		hovered, focused := canvas.Hovered(), canvas.Focused()

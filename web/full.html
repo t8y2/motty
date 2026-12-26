@@ -99,7 +99,10 @@
   instantiateWasm(go)
     .then(result => go.run(result.instance))
     .catch(error => {
-      document.body.textContent = "Failed to start: " + error;
+      const preferred = navigator.languages.find(tag => /^(en|zh|ru)(-|$)/i.test(tag));
+      const russian = /^ru(-|$)/i.test(preferred);
+      document.documentElement.lang = russian ? "ru" : "en";
+      document.body.textContent = (russian ? "Не удалось запустить Motty: " : "Failed to start: ") + error;
       document.body.style.color = "#f08a8a";
     });
 </script>

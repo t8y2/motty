@@ -435,8 +435,8 @@ func (state *State) paintProxyHops(canvas *gfx.Canvas, c4 gfx.Rect, route *proxy
 	hops := route.hops
 	if len(hops) == 0 {
 		hops = []proxyHop{
-			{ID: route.JumpID, Label: route.cells[1], Address: "Jump"},
-			{ID: route.TargetID, Label: route.cells[0], Address: "Target"},
+			{ID: route.JumpID, Label: route.cells[1], Address: state.noteText("Jump", "跳板机", "Промежуточный")},
+			{ID: route.TargetID, Label: route.cells[0], Address: state.noteText("Target", "目标", "Целевой")},
 		}
 	}
 	cardW := float32(104)

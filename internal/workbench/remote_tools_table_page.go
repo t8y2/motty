@@ -101,6 +101,31 @@ func (state *State) prepareRemoteTable(tab remoteTab, width float32) {
 		for index := 0; index+1 < view.tableCount; index++ {
 			view.tableColumns[index].Width = chosen.widths[index]
 		}
+	} else if tab == remoteContainers {
+		// Fitting translated headings can consume the flexible status column.
+		// Recover its space from data columns before shrinking the whole table.
+		cols := view.tableColumns[:view.tableCount]
+		m := &state.messages.Tools
+		for _, label := range [...]string{
+			m.RemoteStateRunning, m.RemoteStatePaused, m.RemoteStateExited, m.RemoteStateCreated,
+			m.RemoteStateRestarting, m.RemoteStateRemoving, m.RemoteStateDead,
+		} {
+			// A status pill has 14px of cell margins, 14px padding and an 11px dot slot.
+			cols[4].Width = max(cols[4].Width, ui.Canvas().TextWidthWeight(label, 11.5, gfx.WeightMedium)+40)
+		}
+		need := remoteContainerStatusWidth - width
+		for _, col := range cols[:len(cols)-1] {
+			need += col.Width
+		}
+		for _, i := range [...]int{0, 3, 6, 5, 1} {
+			if need <= 0 {
+				break
+			}
+			floor := ui.Canvas().TextWidthWeight(headings[i], 12, gfx.WeightMedium) + 2*theme.Metrics.GapItem + remoteTableSortIconSize + remoteTableSortIconGap
+			gain := min(need, max(0, cols[i].Width-max(floor, columns[i].Width*0.6)))
+			cols[i].Width -= gain
+			need -= gain
+		}
 	}
 	fitRemoteTableColumns(view.tableColumns[:view.tableCount], width)
 }
@@ -138,7 +163,7 @@ func (state *State) declareRemoteToolsTable(tab remoteTab, fallbackWidth float32
 						allChecked, partial, total := state.selectAllState()
 						selectAllID := state.remoteSelectAllID()
 						box := ui.Checkbox(state.pageFlag(allChecked), "").Hit(selectAllID, state.messages.Tools.RemoteSelectAll).
-							Mixed(partial).Shrink(0)
+							Mixed(partial).Fill().HitExact()
 						if total == 0 || view.loading {
 							box.Disabled(true)
 						}
@@ -155,10 +180,7 @@ func (state *State) declareRemoteToolsTable(tab remoteTab, fallbackWidth float32
 						ui.Slot().Fill().Draw(view.columnResize.draw)
 					})
 					if actionsWidth > 0 {
-						actLabel := "Actions"
-						if state.isRemoteChinese() {
-							actLabel = "快捷操作"
-						}
+						actLabel := state.remoteText("Actions", "快捷操作", "Действия")
 						ui.Row().Width(actionsWidth).Height(headerHeight).Shrink(0).PadSides(0, 12, 0, 4).
 							Justify(ui.End).Items(ui.Center).Children(func() {
 							ui.Text(actLabel).FontSize(11.5).Weight(gfx.WeightMedium).Color(rp.muted).Shrink(0)
@@ -369,7 +391,7 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 		ui.Row().Width(remoteTableCheckWidth).Height(height).Shrink(0).Justify(ui.Center).Items(ui.Center).Children(func() {
 			if record.selectable {
 				checkID := state.remoteRowCheckScope().At(row.Index)
-				box := ui.Checkbox(state.pageFlag(checked), "").Hit(checkID, record.cells[0]).Mixed(partial).Shrink(0)
+				box := ui.Checkbox(state.pageFlag(checked), "").Hit(checkID, record.cells[0]).Mixed(partial).Fill().HitExact()
 				if view.loading {
 					box.Disabled(true)
 				}

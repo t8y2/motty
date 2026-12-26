@@ -30,19 +30,22 @@ var (
 
 // builtinHostTag is a tag the host form suggests before any host has one.
 type builtinHostTag struct {
-	key                     string
-	simplified, traditional string
+	key                              string
+	simplified, traditional, russian string
 }
 
 var builtinHostTags = [...]builtinHostTag{
-	{key: "dev", simplified: "开发", traditional: "開發"},
-	{key: "test", simplified: "测试", traditional: "測試"},
-	{key: "prod", simplified: "生产", traditional: "生產"},
+	{key: "dev", simplified: "开发", traditional: "開發", russian: "Разработка"},
+	{key: "test", simplified: "测试", traditional: "測試", russian: "Тестирование"},
+	{key: "prod", simplified: "生产", traditional: "生產", russian: "Продакшен"},
 }
 
 func (tag builtinHostTag) name(language i18n.Language) string {
-	if language == i18n.TraditionalChinese {
+	switch language {
+	case i18n.TraditionalChinese:
 		return tag.traditional
+	case i18n.Russian:
+		return tag.russian
 	}
 	return tag.simplified
 }

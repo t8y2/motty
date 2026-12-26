@@ -194,7 +194,7 @@ func (state *State) restoreSettingsDefaults(category settingsCategory, tab setti
 	// The page's own choices apply what they wrote to what is already open; so
 	// does the page's restore.
 	if state.language != language {
-		state.applyLanguage()
+		state.refreshLanguageViews()
 	}
 	if state.terminalToolbarPosition != position {
 		state.applyTerminalToolbarPosition()

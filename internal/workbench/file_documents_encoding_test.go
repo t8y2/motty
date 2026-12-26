@@ -120,8 +120,8 @@ func TestRemoteANSIFileOpensInWebDocumentTab(t *testing.T) {
 	if doc.name != "ansi.txt" || !doc.inMainTab {
 		t.Fatalf("opened document = %+v, want ansi.txt hosted in a main-window tab", doc)
 	}
-	if doc.ready || doc.status != state.messages.FileWindow.ChooseEncoding {
-		t.Fatalf("opened ANSI file: ready=%v status=%q problem=%q, want the encoding choice", doc.ready, doc.status, doc.problem)
+	if status := doc.footerStatus(); doc.ready || status != state.messages.FileWindow.ChooseEncoding {
+		t.Fatalf("opened ANSI file: ready=%v status=%q problem=%q, want the encoding choice", doc.ready, status, doc.problem)
 	}
 	if strings.Contains(strings.ToLower(doc.problem), "utf-8") || strings.Contains(strings.ToLower(view.errorText), "utf-8") {
 		t.Fatalf("ANSI file was rejected as non-UTF-8: problem=%q error=%q", doc.problem, view.errorText)

@@ -294,24 +294,40 @@ func TestAISettingsCatalog(t *testing.T) {
 
 func TestAISettingsAnimationsOffCompatibility(t *testing.T) {
 	s, _ := assistantTestSession(t, &scriptedModel{})
-	s.language = i18n.Chinese
-	s.messages = i18n.For(s.language)
 	s.animationsOff = false
 	s.pristine.AnimationsOff = true
-	for _, query := range []string{"animations_off", s.messages.SettingsAnimations, s.messages.SettingsAnimationsOff, "reduce motion"} {
-		result := readAISettings(s, nil, tools.SettingsArgs{Query: query}, true, nil, &s.ai.settings, false)
-		var page struct {
-			Results []struct {
-				ID, Title        string
-				Current, Default bool
+	for _, lang := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese, i18n.Russian} {
+		s.language = lang
+		s.messages = i18n.For(lang)
+		for _, query := range []string{"animations_off", s.messages.SettingsAnimations, s.messages.SettingsAnimationsOff, "reduce motion"} {
+			result := readAISettings(s, nil, tools.SettingsArgs{Query: query}, true, nil, &s.ai.settings, false)
+			var page struct {
+				Results []struct {
+					ID, Title        string
+					Path             []string
+					Current, Default any
+				}
 			}
-		}
-		if err := json.Unmarshal(result.Structured, &page); err != nil || len(page.Results) != 1 {
-			t.Fatalf("query %q: %s", query, result.Text)
-		}
-		got := page.Results[0]
-		if got.ID != "animations_off" || got.Title != s.messages.SettingsAnimationsOff || got.Current || !got.Default {
-			t.Fatalf("query %q: %+v", query, got)
+			if err := json.Unmarshal(result.Structured, &page); err != nil {
+				t.Fatal(err)
+			}
+			// "reduce motion" also matches cursor smoothing in English.
+			matches := 0
+			for _, got := range page.Results {
+				if got.ID != "animations_off" {
+					continue
+				}
+				matches++
+				if len(got.Path) == 0 || got.Path[len(got.Path)-1] != s.messages.SettingsAnimations {
+					t.Fatalf("query %q: unexpected UI path %v", query, got.Path)
+				}
+				if got.Title != s.messages.SettingsAnimationsOff || got.Current != false || got.Default != true {
+					t.Fatalf("query %q: %+v", query, got)
+				}
+			}
+			if matches != 1 {
+				t.Fatalf("query %q: got %d results for animations_off", query, matches)
+			}
 		}
 	}
 
