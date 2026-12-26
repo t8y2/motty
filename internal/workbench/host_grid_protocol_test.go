@@ -11,7 +11,11 @@ import (
 func TestHostGridProtocolLeavesConnectionLineFree(t *testing.T) {
 	state := newTestState(t, Options{})
 	state.hostView = hostViewGrid
-	host := addStreamHost(state, Host{Label: "Build", Protocol: protocolRDP, Address: "192.0.2.12", User: "admin"})
+	// The longer account used to elide the end of the address in a
+	// three-column grid. The adjacent card has the same protocol badge.
+	host := addStreamHost(state, Host{Label: "Staging", Protocol: protocolRDP, Address: "192.0.2.14", User: "Administrator"})
+	addStreamHost(state, Host{Label: "Build", Protocol: protocolRDP, Address: "192.0.2.12", User: "admin"})
+	addStreamHost(state, Host{Label: "Development", Address: "192.0.2.13", User: "ops"})
 	view := gridPageWindow(t, state, gfx.Size{Width: 1280, Height: 800})
 	if err := view.Rest(); err != nil {
 		t.Fatal(err)
@@ -29,7 +33,7 @@ func TestHostGridProtocolLeavesConnectionLineFree(t *testing.T) {
 	}
 	var name, protocol, connection gfx.Rect
 	for _, label := range snapshot.Texts {
-		if label.Bounds.Y < card.Bounds.Y || label.Bounds.Y >= card.Bounds.Y+card.Bounds.Height {
+		if !pointInRect(label.Bounds.X, label.Bounds.Y, card.Bounds) {
 			continue
 		}
 		switch label.Value {
@@ -37,7 +41,7 @@ func TestHostGridProtocolLeavesConnectionLineFree(t *testing.T) {
 			name = label.Bounds
 		case "RDP":
 			protocol = label.Bounds
-		case "admin · rdp://192.0.2.12":
+		case "Administrator · rdp://192.0.2.14":
 			connection = label.Bounds
 		}
 	}
