@@ -22,8 +22,8 @@ type historyGlyph uint32
 const runeBits = 21
 const glyphMask = 1<<runeBits - 1
 
-func glyphOf(c Cell) historyGlyph { return historyGlyph(c.R) | historyGlyph(c.Attr)<<runeBits }
-func (g historyGlyph) cell() Cell { return Cell{R: rune(g & glyphMask), Attr: Attr(g >> runeBits)} }
+func glyphOf(c *Cell) historyGlyph { return historyGlyph(c.R) | historyGlyph(c.Attr)<<runeBits }
+func (g historyGlyph) cell() Cell  { return Cell{R: rune(g & glyphMask), Attr: Attr(g >> runeBits)} }
 
 type styleRun struct {
 	fg, bg Color
@@ -52,7 +52,8 @@ func (l *line) pack(src []Cell) bool {
 	if p := l.packed; p != nil && len(p.runs) == 0 && cap(p.chars) >= len(src) && !historyCellCapExcess(cap(p.chars), len(src)) && p.bytes() < len(src)*historyCellBytes {
 		chars := p.chars[:len(src)]
 		var flags uint32
-		for i, c := range src {
+		for i := range src {
+			c := &src[i]
 			chars[i] = glyphOf(c)
 			flags |= uint32(c.FG|c.BG) | uint32(c.Attr)>>(32-runeBits) | uint32(c.tab)
 		}
@@ -63,7 +64,8 @@ func (l *line) pack(src []Cell) bool {
 	}
 	var prev styleRun
 	n := 0
-	for _, c := range src {
+	for i := range src {
+		c := &src[i]
 		if c.tab != 0 || c.Attr>>(32-runeBits) != 0 {
 			return false
 		}
@@ -91,12 +93,14 @@ func (l *line) pack(src []Cell) bool {
 	}
 	p.runs = p.runs[:0]
 	if n == 0 {
-		for i, c := range src {
+		for i := range src {
+			c := &src[i]
 			p.chars[i] = glyphOf(c)
 		}
 	} else {
 		prev = styleRun{fg: src[0].FG, bg: src[0].BG}
-		for i, c := range src {
+		for i := range src {
+			c := &src[i]
 			p.chars[i] = glyphOf(c)
 			if c.FG != prev.fg || c.BG != prev.bg {
 				prev.end = uint16(i)
