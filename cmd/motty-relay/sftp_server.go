@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/user"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -32,9 +33,13 @@ const (
 	relaySFTPServerPasswordSecret = "sftpsync:server_password"
 	relayBackupPasswordSecret     = "backup:password"
 	relaySFTPServerStorageFile    = "sftp-sync-server.mottybak"
+	relaySFTPServerPendingDir     = "sftp-sync-pending"
 	relayKindDeviceSetting        = "device-setting"
+	relaySyncRecordID             = "sync"
 	relaySFTPServerRecordID       = "sftp_sync_server"
 	relaySFTPPublishDelay         = 2 * time.Second
+	relayMergeRetryBaseDefault    = 2 * time.Second
+	relayMergeRetryMax            = 30 * time.Second
 	relayMaxQueuedMerges          = 32
 	relayTombstoneKeep            = 30 * 24 * time.Hour
 )
@@ -85,11 +90,6 @@ type relaySFTPRuntimeKey struct {
 	hostKeyFingerprint string
 }
 
-type queuedRelayWrite struct {
-	data []byte
-	stat sftpsync.RemoteStat
-}
-
 // relaySFTPServer runs Motty's embedded single-file SFTP sync server directly
 // inside motty-relay so desktop Motty clients can sync with the relay's
 // /data/config.db, vault, and known_hosts even when no browser tab is open.
@@ -100,6 +100,12 @@ type relaySFTPServer struct {
 	vaultReader    *relayVault
 	token          string
 	serverEpoch    string
+	spool          *sftpsync.PendingSpool
+
+	// Optional test overrides; zero uses production defaults.
+	maxQueuedMerges int
+	mergeRetryBase  time.Duration
+	mergeHook       func(data []byte) error
 
 	// reconcileMu serializes Reconcile() calls so concurrent HTTP requests
 	// never race to bind the same port or generate duplicate host keys.
@@ -124,12 +130,16 @@ type relaySFTPServer struct {
 	revision    uint64
 	runtimeKey  relaySFTPRuntimeKey
 
-	mergeQueue     []queuedRelayWrite
-	merging        bool
-	pendingPublish bool
-	publishing     bool
-	publishAgain   bool
-	publishTimer   *time.Timer
+	mergeQueue      []sftpsync.PendingUpload
+	stagingCount    int
+	merging         bool
+	mergeRetryTimer *time.Timer
+	mergeRetryDelay time.Duration
+	pendingPublish  bool
+	publishing      bool
+	publishAgain    bool
+	publishTimer    *time.Timer
+	mergedHostIDs   map[string]string
 }
 
 func newRelaySFTPServer(dataDir, knownHostsPath string, store *configstore.Store, vaultReader *relayVault, token string) *relaySFTPServer {
@@ -142,7 +152,22 @@ func newRelaySFTPServer(dataDir, knownHostsPath string, store *configstore.Store
 		vaultReader:    vaultReader,
 		token:          token,
 		serverEpoch:    hex.EncodeToString(raw[:]),
+		spool:          sftpsync.NewPendingSpool(filepath.Join(dataDir, relaySFTPServerPendingDir)),
 	}
+}
+
+func (r *relaySFTPServer) maxQueued() int {
+	if r.maxQueuedMerges > 0 {
+		return r.maxQueuedMerges
+	}
+	return relayMaxQueuedMerges
+}
+
+func (r *relaySFTPServer) retryBaseDelay() time.Duration {
+	if r.mergeRetryBase > 0 {
+		return r.mergeRetryBase
+	}
+	return relayMergeRetryBaseDefault
 }
 
 func registerRelaySFTPServer(mux *http.ServeMux, srv *relaySFTPServer) {
@@ -218,7 +243,13 @@ func (r *relaySFTPServer) stop() {
 	r.copyAddr = ""
 	r.runtimeKey = relaySFTPRuntimeKey{}
 	r.mergeQueue = nil
+	r.stagingCount = 0
 	r.merging = false
+	r.mergeRetryDelay = 0
+	if r.mergeRetryTimer != nil {
+		r.mergeRetryTimer.Stop()
+		r.mergeRetryTimer = nil
+	}
 	r.pendingPublish = false
 	r.publishing = false
 	r.publishAgain = false
@@ -296,6 +327,7 @@ func (r *relaySFTPServer) Reconcile() {
 		r.errMsg = ""
 		r.mu.Unlock()
 		r.stop()
+		_ = r.reconcileRelayAgentHosts()
 		return
 	}
 
@@ -396,16 +428,28 @@ func (r *relaySFTPServer) Reconcile() {
 
 	r.mu.Lock()
 	alreadySame := r.running && r.server != nil && r.runtimeKey == key
+	sameGen := r.generation
+	hasPending := len(r.mergeQueue) > 0
 	r.mu.Unlock()
 	if alreadySame {
+		if hasPending {
+			r.kickMergeWorker(sameGen)
+		}
 		return
 	}
 
 	r.stop()
 
+	pending, err := r.spool.Load()
+	if err != nil {
+		fail(err.Error())
+		return
+	}
+
 	r.mu.Lock()
 	r.generation++
 	gen := r.generation
+	r.mergeQueue = pending
 	r.mu.Unlock()
 
 	storagePath := filepath.Join(r.dataDir, relaySFTPServerStorageFile)
@@ -417,8 +461,11 @@ func (r *relaySFTPServer) Reconcile() {
 		HostKey:        hostKey,
 		StoragePath:    storagePath,
 		ValidateUpload: relayValidateBackupHeader,
-		OnRemoteWrite: func(data []byte, stat sftpsync.RemoteStat) {
-			r.enqueueRemoteMerge(gen, data, stat)
+		StageRemoteWrite: func(data []byte, stat sftpsync.RemoteStat) (func(), error) {
+			return r.stageRemoteMerge(gen, data, stat)
+		},
+		OnRemoteWrite: func(_ []byte, _ sftpsync.RemoteStat) {
+			r.kickMergeWorker(gen)
 		},
 	})
 	if err != nil {
@@ -444,9 +491,20 @@ func (r *relaySFTPServer) Reconcile() {
 	r.fingerprint = fp
 	r.errMsg = ""
 	r.runtimeKey = key
+	needDrain := len(r.mergeQueue) > 0
+	if needDrain {
+		r.pendingPublish = true
+	}
 	r.mu.Unlock()
 
 	log.Printf("sftp sync server listening on %s (user=%s, %s)", actualAddr, user, fp)
+	if err := r.reconcileRelayAgentHosts(); err != nil {
+		log.Printf("sftp sync server: update agent_hosts: %v", err)
+	}
+	if needDrain {
+		r.kickMergeWorker(gen)
+		return
+	}
 	r.workers.Add(1)
 	go func() {
 		defer r.workers.Done()
@@ -454,17 +512,68 @@ func (r *relaySFTPServer) Reconcile() {
 	}()
 }
 
-func (r *relaySFTPServer) enqueueRemoteMerge(gen uint64, data []byte, stat sftpsync.RemoteStat) {
-	cp := append([]byte(nil), data...)
+// stageRemoteMerge durably persists an incoming upload to the pending spool
+// BEFORE the SFTP server acknowledges it, applying backpressure when the queue
+// is full so previously acknowledged snapshots are never dropped.
+func (r *relaySFTPServer) stageRemoteMerge(gen uint64, data []byte, stat sftpsync.RemoteStat) (func(), error) {
 	r.mu.Lock()
-	if gen != r.generation || !r.running || r.server == nil {
+	if gen != r.generation {
+		r.mu.Unlock()
+		return nil, sftpsync.ErrServerClosed
+	}
+	if len(r.mergeQueue)+r.stagingCount >= r.maxQueued() {
+		r.mu.Unlock()
+		return nil, sftpsync.ErrMergeQueueFull
+	}
+	r.stagingCount++
+	r.mu.Unlock()
+
+	item, removeFile, err := r.spool.Stage(data, stat)
+
+	r.mu.Lock()
+	r.stagingCount--
+	if err != nil {
+		r.mu.Unlock()
+		return nil, err
+	}
+	if gen != r.generation {
+		r.mu.Unlock()
+		if removeFile != nil {
+			removeFile()
+		}
+		return nil, sftpsync.ErrServerClosed
+	}
+	r.mergeQueue = append(r.mergeQueue, item)
+	r.mu.Unlock()
+
+	rollback := func() {
+		r.mu.Lock()
+		if gen == r.generation {
+			for i := len(r.mergeQueue) - 1; i >= 0; i-- {
+				if r.mergeQueue[i].Path == item.Path {
+					r.mergeQueue = append(r.mergeQueue[:i], r.mergeQueue[i+1:]...)
+					break
+				}
+			}
+		}
+		r.mu.Unlock()
+		if removeFile != nil {
+			removeFile()
+		}
+	}
+	return rollback, nil
+}
+
+func (r *relaySFTPServer) kickMergeWorker(gen uint64) {
+	r.mu.Lock()
+	if gen != r.generation || !r.running || r.server == nil || len(r.mergeQueue) == 0 {
 		r.mu.Unlock()
 		return
 	}
-	if len(r.mergeQueue) >= relayMaxQueuedMerges {
-		r.mergeQueue = r.mergeQueue[1:]
+	if r.mergeRetryTimer != nil {
+		r.mergeRetryTimer.Stop()
+		r.mergeRetryTimer = nil
 	}
-	r.mergeQueue = append(r.mergeQueue, queuedRelayWrite{data: cp, stat: stat})
 	if r.merging || r.publishing {
 		r.mu.Unlock()
 		return
@@ -476,6 +585,35 @@ func (r *relaySFTPServer) enqueueRemoteMerge(gen uint64, data []byte, stat sftps
 		defer r.workers.Done()
 		r.drainMerges(gen)
 	}()
+}
+
+func (r *relaySFTPServer) scheduleMergeRetryLocked(gen uint64) {
+	if r.mergeRetryTimer != nil || !r.running || r.server == nil || len(r.mergeQueue) == 0 {
+		return
+	}
+	delay := r.mergeRetryDelay
+	if delay <= 0 {
+		delay = r.retryBaseDelay()
+	} else {
+		delay *= 2
+		if delay > relayMergeRetryMax {
+			delay = relayMergeRetryMax
+		}
+	}
+	r.mergeRetryDelay = delay
+	r.mergeRetryTimer = time.AfterFunc(delay, func() {
+		r.mu.Lock()
+		r.mergeRetryTimer = nil
+		if gen != r.generation || !r.running || r.server == nil || len(r.mergeQueue) == 0 || r.merging || r.publishing {
+			r.mu.Unlock()
+			return
+		}
+		r.merging = true
+		r.workers.Add(1)
+		r.mu.Unlock()
+		defer r.workers.Done()
+		r.drainMerges(gen)
+	})
 }
 
 func (r *relaySFTPServer) drainMerges(gen uint64) {
@@ -493,6 +631,7 @@ func (r *relaySFTPServer) drainMerges(gen uint64) {
 		}
 		if len(r.mergeQueue) == 0 {
 			r.merging = false
+			r.mergeRetryDelay = 0
 			needPub := r.pendingPublish || r.publishAgain
 			r.pendingPublish = false
 			r.publishAgain = false
@@ -505,20 +644,65 @@ func (r *relaySFTPServer) drainMerges(gen uint64) {
 			r.mu.Unlock()
 			return
 		}
+		// Peek the head item without dequeuing until merge succeeds so failed
+		// merges stay queued and recoverable across retries and restarts.
 		item := r.mergeQueue[0]
-		r.mergeQueue = r.mergeQueue[1:]
 		srv := r.server
 		r.mu.Unlock()
 
-		if err := r.mergeAndRepublish(gen, srv, item.data, true, item.stat.ModTime); err != nil {
-			log.Printf("sftp sync server: merge failed: %v", err)
+		payload, readErr := r.spool.Read(item)
+		if readErr != nil {
+			if errors.Is(readErr, os.ErrNotExist) {
+				r.mu.Lock()
+				if gen == r.generation && len(r.mergeQueue) > 0 && r.mergeQueue[0].Path == item.Path {
+					r.mergeQueue = r.mergeQueue[1:]
+				}
+				r.mu.Unlock()
+				continue
+			}
+			log.Printf("sftp sync server: read pending upload failed: %v", readErr)
 			r.mu.Lock()
 			if gen == r.generation {
-				r.errMsg = err.Error()
+				r.merging = false
+				r.errMsg = readErr.Error()
+				r.scheduleMergeRetryLocked(gen)
 			}
 			r.mu.Unlock()
+			return
 		}
+
+		if err := r.mergeAndRepublish(gen, srv, payload, true, item.Stat.ModTime); err != nil {
+			log.Printf("sftp sync server: merge failed (will retry): %v", err)
+			r.mu.Lock()
+			if gen == r.generation {
+				r.merging = false
+				r.errMsg = err.Error()
+				r.scheduleMergeRetryLocked(gen)
+			}
+			r.mu.Unlock()
+			return
+		}
+
+		_ = r.spool.Remove(item)
+		r.mu.Lock()
+		if gen == r.generation {
+			if len(r.mergeQueue) > 0 && r.mergeQueue[0].Path == item.Path {
+				r.mergeQueue = r.mergeQueue[1:]
+			}
+			r.mergeRetryDelay = 0
+		}
+		r.mu.Unlock()
 	}
+}
+
+// OnStateChange is called after browser mutations commit to the relay's SQLite
+// store: it keeps local MCP agent_hosts aligned with updated hosts or sync
+// settings and debounces publishing the updated snapshot.
+func (r *relaySFTPServer) OnStateChange() {
+	if err := r.reconcileRelayAgentHosts(); err != nil {
+		log.Printf("sftp sync server: reconcile agent_hosts on state change: %v", err)
+	}
+	r.SchedulePublish()
 }
 
 // SchedulePublish debounces local relay mutations (from the browser UI) and
@@ -531,7 +715,12 @@ func (r *relaySFTPServer) SchedulePublish() {
 	}
 	if r.merging || len(r.mergeQueue) > 0 {
 		r.pendingPublish = true
+		gen := r.generation
+		shouldKick := !r.merging && !r.publishing && len(r.mergeQueue) > 0
 		r.mu.Unlock()
+		if shouldKick {
+			r.kickMergeWorker(gen)
+		}
 		return
 	}
 	if r.publishing {
@@ -664,6 +853,11 @@ func (r *relaySFTPServer) mergeAndRepublish(gen uint64, srv *sftpsync.Server, pa
 		return nil
 	}
 
+	if r.mergeHook != nil {
+		if err := r.mergeHook(payload); err != nil {
+			return err
+		}
+	}
 	backupPW, err := r.currentBackupPassword()
 	if err != nil {
 		return err
@@ -1045,8 +1239,9 @@ func relayFormatDisplayAddrs(configured, actual string) (displayAddr, copyAddr s
 const relayLocalStateKey = "state"
 
 type relayAgentHostsRequest struct {
-	AgentHostMode string   `json:"agent_host_mode,omitempty"`
-	AgentHosts    []string `json:"agent_hosts,omitempty"`
+	AgentHostMode string            `json:"agent_host_mode,omitempty"`
+	AgentHosts    []string          `json:"agent_hosts,omitempty"`
+	MergedHostIDs map[string]string `json:"merged_host_ids,omitempty"`
 }
 
 // serveAgentHosts mirrors the browser's MCP agent_host_mode and agent_hosts
@@ -1072,6 +1267,18 @@ func (r *relaySFTPServer) serveAgentHosts(w http.ResponseWriter, req *http.Reque
 		http.Error(w, "invalid agent_host_mode", http.StatusBadRequest)
 		return
 	}
+	if len(body.MergedHostIDs) > 0 {
+		r.mu.Lock()
+		if r.mergedHostIDs == nil {
+			r.mergedHostIDs = make(map[string]string, len(body.MergedHostIDs))
+		}
+		for k, v := range body.MergedHostIDs {
+			if k != "" && v != "" && k != v {
+				r.mergedHostIDs[k] = v
+			}
+		}
+		r.mu.Unlock()
+	}
 	if err := r.saveRelayAgentHosts(body.AgentHostMode, body.AgentHosts); err != nil {
 		log.Printf("mcp agent hosts: save: %v", err)
 		http.Error(w, "cannot save agent hosts", http.StatusInternalServerError)
@@ -1089,21 +1296,8 @@ func (r *relaySFTPServer) saveRelayAgentHosts(mode string, hosts []string) error
 	if raw := localMap[relayLocalStateKey]; len(raw) > 0 {
 		_ = json.Unmarshal(raw, &stateObj)
 	}
-	if mode == "all" {
-		hosts = r.eligibleRelaySSHHostIDs(entries)
-	} else {
-		valid := r.eligibleRelaySSHHostSet(entries)
-		filtered := make([]string, 0, len(hosts))
-		seen := make(map[string]bool, len(hosts))
-		for _, id := range hosts {
-			if id != "" && valid[id] && !seen[id] {
-				seen[id] = true
-				filtered = append(filtered, id)
-			}
-		}
-		sort.Strings(filtered)
-		hosts = filtered
-	}
+	candidates, policy := r.relayAgentHostPolicy(entries)
+	hosts = sftpsync.NormalizeAgentHosts(mode, hosts, candidates, policy)
 	if mode == "" {
 		delete(stateObj, "agent_host_mode")
 	} else {
@@ -1147,91 +1341,154 @@ func (r *relaySFTPServer) reconcileRelayAgentHosts() error {
 	return r.saveRelayAgentHosts(current.AgentHostMode, current.AgentHosts)
 }
 
-func (r *relaySFTPServer) isInternalSyncHost(address string, port uint16) bool {
-	r.mu.Lock()
-	running := r.running
-	listenAddr := r.listenAddr
-	r.mu.Unlock()
-	if !running || listenAddr == "" {
-		return false
+func relaySystemUser() string {
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		return u.Username
 	}
-	lhost, lportStr, err := net.SplitHostPort(listenAddr)
-	if err != nil {
-		return false
-	}
-	lport, err := strconv.Atoi(lportStr)
-	if err != nil || lport <= 0 {
-		return false
-	}
-	if port == 0 {
-		port = 22
-	}
-	if int(port) != lport {
-		return false
-	}
-	addr := strings.Trim(strings.TrimSpace(address), "[]")
-	if strings.EqualFold(addr, "localhost") || strings.EqualFold(addr, strings.Trim(lhost, "[]")) {
-		return true
-	}
-	ip := net.ParseIP(addr)
-	if ip == nil {
-		return false
-	}
-	if ip.IsLoopback() {
-		return true
-	}
-	if lip := net.ParseIP(strings.Trim(lhost, "[]")); lip != nil && !lip.IsUnspecified() && lip.Equal(ip) {
-		return true
-	}
-	if addrs, err := net.InterfaceAddrs(); err == nil {
-		for _, a := range addrs {
-			if ipNet, ok := a.(*net.IPNet); ok && ipNet.IP.Equal(ip) {
-				return true
+	return ""
+}
+
+func (r *relaySFTPServer) relayAgentHostPolicy(entries []configstore.Entry) ([]sftpsync.AgentHostCandidate, sftpsync.AgentHostExclusionPolicy) {
+	credUsers := make(map[string]string)
+	var outboundHostID string
+	var outboundPort uint16
+	var savedSrv relaySavedSFTPServer
+
+	for _, entry := range entries {
+		switch entry.Kind {
+		case "credential":
+			var env struct {
+				Data struct {
+					ID   string `json:"id"`
+					User string `json:"user"`
+				} `json:"d"`
+			}
+			if err := json.Unmarshal(entry.Payload, &env); err == nil {
+				id := env.Data.ID
+				if id == "" {
+					id = entry.ID
+				}
+				if id != "" && strings.TrimSpace(env.Data.User) != "" {
+					credUsers[id] = strings.TrimSpace(env.Data.User)
+				}
+			}
+		case relayKindDeviceSetting:
+			switch entry.ID {
+			case relaySyncRecordID:
+				var env struct {
+					Data struct {
+						Kind string `json:"kind"`
+						SFTP *struct {
+							HostID string `json:"host_id"`
+							Port   uint16 `json:"port"`
+						} `json:"sftp"`
+					} `json:"d"`
+				}
+				if err := json.Unmarshal(entry.Payload, &env); err == nil && env.Data.Kind == "sftp" && env.Data.SFTP != nil {
+					outboundHostID = strings.TrimSpace(env.Data.SFTP.HostID)
+					outboundPort = env.Data.SFTP.Port
+				}
+			case relaySFTPServerRecordID:
+				var env struct {
+					Data relaySavedSFTPServer `json:"d"`
+				}
+				if err := json.Unmarshal(entry.Payload, &env); err == nil {
+					savedSrv = env.Data.normalized()
+				}
 			}
 		}
 	}
-	return false
-}
 
-func (r *relaySFTPServer) eligibleRelaySSHHostIDs(entries []configstore.Entry) []string {
-	var ids []string
+	sysUser := relaySystemUser()
+	candidates := make([]sftpsync.AgentHostCandidate, 0, len(entries))
 	for _, entry := range entries {
 		if entry.Kind != "host" {
 			continue
 		}
 		var env struct {
 			Data struct {
-				ID       string `json:"id"`
-				Protocol string `json:"protocol"`
-				Address  string `json:"address"`
-				Port     uint16 `json:"port"`
+				ID         string `json:"id"`
+				Protocol   string `json:"protocol"`
+				Address    string `json:"address"`
+				Port       uint16 `json:"port"`
+				User       string `json:"user"`
+				Credential string `json:"credential"`
+				Label      string `json:"label"`
+				Group      string `json:"group"`
+				ViaSSH     bool   `json:"via_ssh"`
 			} `json:"d"`
 		}
 		if err := json.Unmarshal(entry.Payload, &env); err != nil {
-			continue
-		}
-		proto := strings.ToLower(strings.TrimSpace(env.Data.Protocol))
-		if proto != "" && proto != "ssh" {
 			continue
 		}
 		id := env.Data.ID
 		if id == "" {
 			id = entry.ID
 		}
-		if id == "" || r.isInternalSyncHost(env.Data.Address, env.Data.Port) {
+		if id == "" {
 			continue
 		}
-		ids = append(ids, id)
+		effectiveUser := strings.TrimSpace(env.Data.User)
+		if effectiveUser == "" && env.Data.Credential != "" {
+			effectiveUser = credUsers[env.Data.Credential]
+		}
+		if effectiveUser == "" {
+			effectiveUser = sysUser
+		}
+		candidates = append(candidates, sftpsync.AgentHostCandidate{
+			ID:       id,
+			Protocol: env.Data.Protocol,
+			Address:  env.Data.Address,
+			Port:     env.Data.Port,
+			User:     effectiveUser,
+			RawUser:  env.Data.User,
+			Label:    env.Data.Label,
+			Group:    env.Data.Group,
+			ViaSSH:   env.Data.ViaSSH,
+		})
 	}
-	sort.Strings(ids)
-	return ids
-}
 
-func (r *relaySFTPServer) eligibleRelaySSHHostSet(entries []configstore.Entry) map[string]bool {
-	ids := r.eligibleRelaySSHHostIDs(entries)
-	set := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		set[id] = true
+	r.mu.Lock()
+	running := r.running
+	listenAddr := r.listenAddr
+	copyAddr := r.copyAddr
+	runningUser := r.user
+	var mergedCopy map[string]string
+	if len(r.mergedHostIDs) > 0 {
+		mergedCopy = make(map[string]string, len(r.mergedHostIDs))
+		for k, v := range r.mergedHostIDs {
+			mergedCopy[k] = v
+		}
 	}
-	return set
+	r.mu.Unlock()
+
+	policy := sftpsync.AgentHostExclusionPolicy{
+		OutboundHostID: outboundHostID,
+		OutboundPort:   outboundPort,
+		MergedIDs:      mergedCopy,
+	}
+	if savedSrv.Enabled || running {
+		addr := listenAddr
+		if !running || addr == "" {
+			addr = savedSrv.ListenAddr
+			if addr == "" {
+				addr = relayDefaultSFTPListenAddr()
+			}
+		}
+		srvUser := runningUser
+		if srvUser == "" {
+			srvUser = savedSrv.effectiveUser()
+		}
+		var aliases []string
+		if copyAddr != "" {
+			if h, _, err := net.SplitHostPort(copyAddr); err == nil && h != "" {
+				aliases = append(aliases, h)
+			}
+		}
+		policy.LocalServerEnabled = true
+		policy.LocalServerAddr = addr
+		policy.LocalServerAliasHosts = aliases
+		policy.LocalServerUser = srvUser
+	}
+	return candidates, policy
 }

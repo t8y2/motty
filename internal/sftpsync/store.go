@@ -1,8 +1,10 @@
 package sftpsync
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -10,11 +12,22 @@ import (
 	"os"
 	"path"
 	"sync"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
 	"motty/internal/cloudsync"
+)
+
+const (
+	// lockAcquireTimeout bounds how long Put waits for another client's short
+	// compare-and-rename critical section before returning ErrLockBusy.
+	lockAcquireTimeout = 10 * time.Second
+	// lockStaleAge is how old a sibling lockfile must be (measured strictly on
+	// the remote server's own clock against our freshly written temp file)
+	// before a crashed writer's lock may be reclaimed.
+	lockStaleAge = 60 * time.Second
 )
 
 // DialFunc establishes a fresh authenticated SSH client for SFTP sync.
@@ -93,6 +106,11 @@ type LiveStore struct {
 	closed       bool
 	activeCancel context.CancelFunc
 	active       *liveConn
+
+	// beforeLockHook is an optional test hook invoked in Put after uploading
+	// the temp file and before acquiring the remote lock, allowing deterministic
+	// interleaved-commit concurrency tests.
+	beforeLockHook func()
 }
 
 // NewLiveStore constructs an SFTP sync store targeting remotePath via dial.
@@ -231,7 +249,7 @@ func (s *LiveStore) ensureClientLocked(ctx context.Context) (*liveConn, *sftp.Cl
 
 // withClient runs fn with a live *sftp.Client, retrying once with a fresh
 // connection if an existing cached connection fails due to transport loss.
-func (s *LiveStore) withClient(ctx context.Context, fn func(*sftp.Client) error) error {
+func (s *LiveStore) withClient(ctx context.Context, fn func(context.Context, *sftp.Client) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -252,7 +270,7 @@ func (s *LiveStore) withClient(ctx context.Context, fn func(*sftp.Client) error)
 		if err != nil {
 			return err
 		}
-		err = runWithContext(opCtx, func() error { return fn(cli) }, func() {
+		err = runWithContext(opCtx, func() error { return fn(opCtx, cli) }, func() {
 			// Abort stalled I/O on half-open TCP by closing the underlying SSH
 			// transport first (liveConn.close).
 			conn.close()
@@ -308,7 +326,7 @@ func isTerminalSFTPError(err error) bool {
 	if errors.As(err, &hostKeyErr) {
 		return true
 	}
-	if errors.Is(err, ErrInteractiveOnly) || errors.Is(err, ErrNoCredentials) || errors.Is(err, ErrUnsupportedAuth) || errors.Is(err, ErrHostMissing) || errors.Is(err, ErrStoreClosed) || errors.Is(err, cloudsync.ErrChanged) {
+	if errors.Is(err, ErrInteractiveOnly) || errors.Is(err, ErrNoCredentials) || errors.Is(err, ErrUnsupportedAuth) || errors.Is(err, ErrHostMissing) || errors.Is(err, ErrStoreClosed) || errors.Is(err, ErrLockBusy) || errors.Is(err, ErrLockUnsupported) || errors.Is(err, cloudsync.ErrChanged) {
 		return true
 	}
 	return false
@@ -330,7 +348,7 @@ func mapSFTPError(err error) error {
 // Test verifies SSH login and SFTP subsystem responsiveness. A missing remote
 // backup file is allowed (first upload creates it).
 func (s *LiveStore) Test(ctx context.Context) error {
-	return s.withClient(ctx, func(cli *sftp.Client) error {
+	return s.withClient(ctx, func(_ context.Context, cli *sftp.Client) error {
 		info, err := cli.Stat(s.remotePath)
 		if err == nil {
 			if info.IsDir() {
@@ -339,7 +357,7 @@ func (s *LiveStore) Test(ctx context.Context) error {
 			s.recordStat(RemoteStat{Size: info.Size(), ModTime: info.ModTime().Unix()})
 			return nil
 		}
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, sftp.ErrSSHFxNoSuchFile) {
+		if isSFTPNotExist(err) {
 			// Verify the SFTP session itself is healthy by querying working directory.
 			if _, wdErr := cli.Getwd(); wdErr != nil {
 				return mapSFTPError(wdErr)
@@ -353,7 +371,7 @@ func (s *LiveStore) Test(ctx context.Context) error {
 // Stat performs a lightweight SSH_FXP_STAT on the remote backup file.
 func (s *LiveStore) Stat(ctx context.Context) (RemoteStat, error) {
 	var out RemoteStat
-	err := s.withClient(ctx, func(cli *sftp.Client) error {
+	err := s.withClient(ctx, func(_ context.Context, cli *sftp.Client) error {
 		info, err := cli.Stat(s.remotePath)
 		if err != nil {
 			return mapSFTPError(err)
@@ -367,16 +385,37 @@ func (s *LiveStore) Stat(ctx context.Context) (RemoteStat, error) {
 	return out, err
 }
 
-func formatStatTag(st RemoteStat) string {
-	return fmt.Sprintf("%d:%d", st.Size, st.ModTime)
+func formatContentTag(data []byte) string {
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// Get downloads the remote backup file and returns its pre-Open "size:mtime"
-// tag (or cloudsync.NoVersion if the file changed while reading).
+func isSFTPNotExist(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, sftp.ErrSSHFxNoSuchFile)
+}
+
+func readRemoteBytes(cli *sftp.Client, remotePath string, maxBytes int64) ([]byte, error) {
+	file, err := cli.Open(remotePath)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, cloudsync.ErrTooLarge
+	}
+	return raw, nil
+}
+
+// Get downloads the remote backup file and returns its content-based SHA-256
+// version tag so conditional Put detects even same-second, equal-length edits.
 func (s *LiveStore) Get(ctx context.Context) ([]byte, string, error) {
 	var data []byte
 	tag := cloudsync.NoVersion
-	err := s.withClient(ctx, func(cli *sftp.Client) error {
+	err := s.withClient(ctx, func(_ context.Context, cli *sftp.Client) error {
 		// Stat BEFORE Open so we never record a newer post-Open Fstat for old
 		// bytes (which would cause polling to permanently miss the newer version).
 		preInfo, preErr := cli.Stat(s.remotePath)
@@ -387,29 +426,18 @@ func (s *LiveStore) Get(ctx context.Context) ([]byte, string, error) {
 			if preInfo.Size() > s.maxBytes {
 				return cloudsync.ErrTooLarge
 			}
-		} else if errors.Is(preErr, os.ErrNotExist) || errors.Is(preErr, sftp.ErrSSHFxNoSuchFile) {
+		} else if isSFTPNotExist(preErr) {
 			return cloudsync.ErrNotFound
 		}
 
-		file, err := cli.Open(s.remotePath)
+		raw, err := readRemoteBytes(cli, s.remotePath, s.maxBytes)
 		if err != nil {
 			return mapSFTPError(err)
-		}
-		defer file.Close()
-
-		limited := io.LimitReader(file, s.maxBytes+1)
-		raw, err := io.ReadAll(limited)
-		if err != nil {
-			return mapSFTPError(err)
-		}
-		if int64(len(raw)) > s.maxBytes {
-			return cloudsync.ErrTooLarge
 		}
 		if preErr == nil && int64(len(raw)) == preInfo.Size() {
-			st := RemoteStat{Size: preInfo.Size(), ModTime: preInfo.ModTime().Unix()}
-			s.recordStat(st)
-			tag = formatStatTag(st)
+			s.recordStat(RemoteStat{Size: preInfo.Size(), ModTime: preInfo.ModTime().Unix()})
 		}
+		tag = formatContentTag(raw)
 		data = raw
 		return nil
 	})
@@ -419,29 +447,21 @@ func (s *LiveStore) Get(ctx context.Context) ([]byte, string, error) {
 	return data, tag, nil
 }
 
-// Put uploads data atomically via a temporary sibling file and PosixRename
-// (using a safe .old swap fallback when posix-rename@openssh.com is unsupported).
-// When previous is a "size:mtime" tag from Get, it verifies the remote Stat
-// still matches before replacing and returns cloudsync.ErrChanged on mismatch.
+// Put uploads data to a temporary sibling file, acquires an exclusive sibling
+// lock (O_CREATE|O_EXCL), verifies the remote content matches previous under
+// the lock, and atomically replaces the target before releasing the lock.
+//
+// Holding the exclusive lock across both the version check and replacement
+// prevents two clients that observed the same version from interleaving and
+// overwriting each other on generic SFTP servers as well as Motty's embedded
+// server. If the remote server refuses exclusive lock creation, Put fails
+// rather than falling back to an unsafe unconditional overwrite.
 func (s *LiveStore) Put(ctx context.Context, data []byte, previous string) (string, error) {
 	if int64(len(data)) > s.maxBytes {
 		return "", cloudsync.ErrTooLarge
 	}
 	newTag := cloudsync.NoVersion
-	err := s.withClient(ctx, func(cli *sftp.Client) error {
-		// Pre-write concurrency guard for standard sshd servers.
-		curInfo, curErr := cli.Stat(s.remotePath)
-		switch {
-		case previous == "" && curErr == nil:
-			return cloudsync.ErrChanged
-		case previous != "" && previous != cloudsync.NoVersion && curErr == nil:
-			curTag := formatStatTag(RemoteStat{Size: curInfo.Size(), ModTime: curInfo.ModTime().Unix()})
-			if curTag != previous {
-				return cloudsync.ErrChanged
-			}
-		case curErr != nil && !errors.Is(curErr, os.ErrNotExist) && !errors.Is(curErr, sftp.ErrSSHFxNoSuchFile):
-			return mapSFTPError(curErr)
-		}
+	err := s.withClient(ctx, func(opCtx context.Context, cli *sftp.Client) error {
 		dir := path.Dir(s.remotePath)
 		if dir != "" && dir != "." && dir != "/" {
 			if err := cli.MkdirAll(dir); err != nil {
@@ -470,14 +490,50 @@ func (s *LiveStore) Put(ctx context.Context, data []byte, previous string) (stri
 		if err := file.Close(); err != nil {
 			return mapSFTPError(err)
 		}
+		if s.beforeLockHook != nil {
+			s.beforeLockHook()
+		}
+
+		lockPath := lockSiblingPath(s.remotePath)
+		releaseLock, err := acquireRemoteLock(opCtx, cli, lockPath, tmpName)
+		if err != nil {
+			return err
+		}
+		defer releaseLock()
+
+		// Perform the version check INSIDE the exclusive lock so no concurrent
+		// writer can slip between checking and replacing the target file.
+		switch previous {
+		case "":
+			_, curErr := cli.Stat(s.remotePath)
+			if curErr == nil {
+				return cloudsync.ErrChanged
+			}
+			if !isSFTPNotExist(curErr) {
+				return mapSFTPError(curErr)
+			}
+		case cloudsync.NoVersion:
+			// Explicit unconditional replace, still serialized under the lock.
+		default:
+			curData, curErr := readRemoteBytes(cli, s.remotePath, s.maxBytes)
+			if isSFTPNotExist(curErr) {
+				return cloudsync.ErrChanged
+			}
+			if curErr != nil {
+				return mapSFTPError(curErr)
+			}
+			if formatContentTag(curData) != previous {
+				return cloudsync.ErrChanged
+			}
+		}
+
 		if err := replaceRemoteFile(cli, tmpName, s.remotePath); err != nil {
 			return mapSFTPError(err)
 		}
 		cleanup = false
+		newTag = formatContentTag(data)
 		if st, err := cli.Stat(s.remotePath); err == nil && st.Size() == int64(len(data)) {
-			rs := RemoteStat{Size: st.Size(), ModTime: st.ModTime().Unix()}
-			s.recordStat(rs)
-			newTag = formatStatTag(rs)
+			s.recordStat(RemoteStat{Size: st.Size(), ModTime: st.ModTime().Unix()})
 		}
 		return nil
 	})
@@ -485,6 +541,92 @@ func (s *LiveStore) Put(ctx context.Context, data []byte, previous string) (stri
 		return "", err
 	}
 	return newTag, nil
+}
+
+func acquireRemoteLock(ctx context.Context, cli *sftp.Client, lockPath, tmpName string) (func(), error) {
+	var tokenRaw [16]byte
+	_, _ = rand.Read(tokenRaw[:])
+	token := []byte(hex.EncodeToString(tokenRaw[:]))
+
+	deadline := time.Now().Add(lockAcquireTimeout)
+	backoff := 25 * time.Millisecond
+	reclaimedStale := false
+
+	for {
+		lockFile, err := cli.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+		if err == nil {
+			_ = cli.Chmod(lockPath, 0o600)
+			_, writeErr := lockFile.Write(token)
+			closeErr := lockFile.Close()
+			if writeErr != nil || closeErr != nil {
+				_ = cli.Remove(lockPath)
+				if writeErr != nil {
+					return nil, mapSFTPError(writeErr)
+				}
+				return nil, mapSFTPError(closeErr)
+			}
+			return func() {
+				// Only remove the lock if our owner token is still inside it.
+				if cur, readErr := readRemoteBytes(cli, lockPath, 256); readErr == nil && !bytes.Equal(cur, token) {
+					return
+				}
+				_ = cli.Remove(lockPath)
+			}, nil
+		}
+
+		if errors.Is(err, sftp.ErrSSHFxOpUnsupported) || errors.Is(err, sftp.ErrSSHFxPermissionDenied) || errors.Is(err, os.ErrPermission) {
+			return nil, fmt.Errorf("%w: %v", ErrLockUnsupported, err)
+		}
+
+		lockInfo, statErr := cli.Stat(lockPath)
+		if statErr != nil {
+			if isSFTPNotExist(statErr) {
+				// Previous holder just released the lock; retry immediately.
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				continue
+			}
+			return nil, mapSFTPError(err)
+		}
+
+		// Reclaim an abandoned lock only when its server-side ModTime is
+		// strictly older than our freshly written temp file by lockStaleAge.
+		if !reclaimedStale {
+			if tmpInfo, tmpErr := cli.Stat(tmpName); tmpErr == nil && tmpInfo.ModTime().Sub(lockInfo.ModTime()) >= lockStaleAge {
+				reclaimedStale = true
+				_ = cli.Remove(lockPath)
+				continue
+			}
+		}
+
+		if time.Now().After(deadline) {
+			return nil, ErrLockBusy
+		}
+		t := time.NewTimer(backoff)
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+			return nil, ctx.Err()
+		}
+		if backoff < 250*time.Millisecond {
+			backoff *= 2
+			if backoff > 250*time.Millisecond {
+				backoff = 250 * time.Millisecond
+			}
+		}
+	}
+}
+
+func lockSiblingPath(target string) string {
+	dir := path.Dir(target)
+	base := path.Base(target)
+	name := fmt.Sprintf(".%s.mottylock", base)
+	if dir == "." || dir == "" {
+		return name
+	}
+	return path.Join(dir, name)
 }
 
 func replaceRemoteFile(cli *sftp.Client, tmpName, target string) error {

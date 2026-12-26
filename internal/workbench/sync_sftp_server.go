@@ -24,6 +24,7 @@ const (
 	sftpServerHostKeySecret  = "sftpsync:hostkey"
 	sftpServerPasswordSecret = "sftpsync:server_password"
 	sftpServerStorageFile    = "sftp-sync-server.mottybak"
+	sftpServerPendingDir     = "sftp-sync-pending"
 	maxQueuedServerMerges    = 32
 )
 
@@ -93,78 +94,88 @@ func validateBackupEnvelopeHeader(data []byte) error {
 // isLocalMachineAddress reports whether rawAddr resolves to this machine
 // (loopback, localhost, explicit listen host, or any local interface address).
 func isLocalMachineAddress(rawAddr, listenHost string) bool {
-	addr := strings.Trim(strings.TrimSpace(rawAddr), "[]")
-	if addr == "" {
-		return false
-	}
-	if strings.EqualFold(addr, "localhost") {
-		return true
-	}
-	lh := strings.Trim(strings.TrimSpace(listenHost), "[]")
-	if lh != "" && lh != "0.0.0.0" && lh != "::" && strings.EqualFold(addr, lh) {
-		return true
-	}
-	ip := net.ParseIP(addr)
-	if ip == nil {
-		return false
-	}
-	if ip.IsLoopback() {
-		return true
-	}
-	if lh != "" {
-		if lip := net.ParseIP(lh); lip != nil && !lip.IsUnspecified() && lip.Equal(ip) {
-			return true
+	return sftpsync.IsLocalMachineAddress(rawAddr, listenHost, nil)
+}
+
+func (state *State) agentHostCandidates() []sftpsync.AgentHostCandidate {
+	out := make([]sftpsync.AgentHostCandidate, 0, len(state.hosts))
+	for _, h := range state.hosts {
+		proto := "ssh"
+		if !h.isSSH() {
+			proto = "other"
 		}
+		out = append(out, sftpsync.AgentHostCandidate{
+			ID:       h.CatalogID,
+			Protocol: proto,
+			Address:  h.Address,
+			Port:     h.Port,
+			User:     state.login(h),
+			RawUser:  h.User,
+			Label:    h.Label,
+			Group:    h.Group,
+			ViaSSH:   h.ViaSSH,
+		})
 	}
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return false
+	return out
+}
+
+func (state *State) agentHostCandidateOf(host Host) sftpsync.AgentHostCandidate {
+	proto := "ssh"
+	if !host.isSSH() {
+		proto = "other"
 	}
-	for _, a := range addrs {
-		var lip net.IP
-		switch v := a.(type) {
-		case *net.IPNet:
-			lip = v.IP
-		case *net.IPAddr:
-			lip = v.IP
+	return sftpsync.AgentHostCandidate{
+		ID:       host.CatalogID,
+		Protocol: proto,
+		Address:  host.Address,
+		Port:     host.Port,
+		User:     state.login(host),
+		RawUser:  host.User,
+		Label:    host.Label,
+		Group:    host.Group,
+		ViaSSH:   host.ViaSSH,
+	}
+}
+
+func (state *State) agentHostExclusionPolicy() sftpsync.AgentHostExclusionPolicy {
+	policy := sftpsync.AgentHostExclusionPolicy{
+		MergedIDs: state.hostCatalog.merged,
+	}
+	if state.sync.kind == syncSFTP && state.sync.sftp.hostID != "" {
+		policy.OutboundHostID = state.sync.sftp.hostID
+		policy.OutboundPort = state.sync.sftp.port
+	}
+	if state.sftpServer.Enabled {
+		mgr := state.sftpServerManager()
+		mgr.mu.Lock()
+		running, boundAddr, copyAddr := mgr.running, mgr.addr, mgr.copyAddr
+		mgr.mu.Unlock()
+		addr := boundAddr
+		if !running || addr == "" {
+			addr = state.sftpServer.normalized().effectiveListenAddr()
 		}
-		if lip != nil && lip.Equal(ip) {
-			return true
+		var aliases []string
+		if copyAddr != "" {
+			if h, _, err := net.SplitHostPort(copyAddr); err == nil && h != "" {
+				aliases = append(aliases, h)
+			}
 		}
+		policy.LocalServerEnabled = true
+		policy.LocalServerAddr = addr
+		policy.LocalServerAliasHosts = aliases
+		policy.LocalServerUser = state.sftpServer.normalized().effectiveUser()
 	}
-	return false
+	return policy
 }
 
 // isLocalSFTPServerHost reports whether host points at this machine's own
 // embedded SFTP sync server (matching local address, port, and user), so
 // agentHostModeAll never auto-exposes a loopback/peer sync target entry to MCP.
 func (state *State) isLocalSFTPServerHost(host Host) bool {
-	if !state.sftpServer.Enabled {
-		return false
-	}
-	mgr := state.sftpServerManager()
-	mgr.mu.Lock()
-	running, boundAddr := mgr.running, mgr.addr
-	mgr.mu.Unlock()
-	addr := boundAddr
-	if !running || addr == "" {
-		addr = state.sftpServer.normalized().effectiveListenAddr()
-	}
-	listenHost, portStr, err := net.SplitHostPort(addr)
-	if err != nil {
-		return false
-	}
-	serverPort, err := strconv.Atoi(portStr)
-	if err != nil || serverPort <= 0 {
-		return false
-	}
-	hostPort := int(host.Port)
-	if hostPort == 0 {
-		hostPort = 22
-	}
-	return hostPort == serverPort &&
-		state.login(host) == state.sftpServer.normalized().effectiveUser() &&
-		isLocalMachineAddress(host.Address, listenHost)
+	policy := state.agentHostExclusionPolicy()
+	policy.OutboundHostID = ""
+	policy.OutboundPort = 0
+	return sftpsync.IsSyncInternalAgentHost(state.agentHostCandidateOf(host), nil, policy)
 }
 
 // isSyncInternalAgentHost reports whether host is an internal SFTP sync target
@@ -173,14 +184,7 @@ func (state *State) isLocalSFTPServerHost(host Host) bool {
 // effectiveAgentHostMode checks so syncing a peer entry never exposes the sync
 // endpoint to MCP or downgrades agentHostModeAll to Follow.
 func (state *State) isSyncInternalAgentHost(host Host) bool {
-	if host.CatalogID != "" && state.sync.kind == syncSFTP {
-		// Follow merged catalog IDs: after host deduplication the configured
-		// hostID may name an old entry that now resolves to this host.
-		if target, ok := state.resolveSFTPSyncHost(state.sync.sftp.hostID); ok && target.CatalogID == host.CatalogID {
-			return true
-		}
-	}
-	return state.isLocalSFTPServerHost(host)
+	return sftpsync.IsSyncInternalAgentHost(state.agentHostCandidateOf(host), state.agentHostCandidates(), state.agentHostExclusionPolicy())
 }
 
 func (state *State) effectiveAgentHostMode() agentHostMode {
@@ -208,13 +212,10 @@ func (state *State) setAgentHostMode(mode agentHostMode) {
 	case agentHostModeNone:
 		state.agentHosts = nil
 	case agentHostModeAll:
-		if state.agentHosts == nil {
-			state.agentHosts = make(map[string]bool)
-		}
-		for _, host := range state.hosts {
-			if host.isSSH() && !state.isSyncInternalAgentHost(host) {
-				state.agentHosts[host.CatalogID] = true
-			}
+		eligible := sftpsync.EligibleAgentHostIDs(state.agentHostCandidates(), state.agentHostExclusionPolicy())
+		state.agentHosts = make(map[string]bool, len(eligible))
+		for _, id := range eligible {
+			state.agentHosts[id] = true
 		}
 	case agentHostModeFollow:
 	default:
@@ -235,6 +236,7 @@ type sftpServerRuntimeKey struct {
 
 type queuedServerWrite struct {
 	data []byte
+	path string
 	stat sftpsync.RemoteStat
 }
 
@@ -246,6 +248,7 @@ type sftpSyncServerManager struct {
 	group                *Group
 	solo                 *State
 	server               *sftpsync.Server
+	spool                *sftpsync.PendingSpool
 	generation           uint64
 	runtimeKey           sftpServerRuntimeKey
 	running              bool
@@ -263,6 +266,7 @@ type sftpSyncServerManager struct {
 	mergeOwner           *State
 	inFlightMerge        *queuedServerWrite
 	mergeQueue           []queuedServerWrite
+	stagingCount         int
 	mergeRetryTimer      *time.Timer
 	publishTimer         *time.Timer
 	publishing           bool
@@ -382,6 +386,7 @@ func (mgr *sftpSyncServerManager) stop() {
 	mgr.mergeOwner = nil
 	mgr.inFlightMerge = nil
 	mgr.mergeQueue = nil
+	mgr.stagingCount = 0
 	if mgr.mergeRetryTimer != nil {
 		mgr.mergeRetryTimer.Stop()
 		mgr.mergeRetryTimer = nil
@@ -562,19 +567,28 @@ func (state *State) reconcileSFTPServer() {
 	}
 	if sameTransport {
 		// Only the backup encryption password changed: try merging any existing
-		// snapshot on disk under the new password first so correcting a wrong
-		// password merges pending peer uploads instead of wiping them; only if
-		// opening fails with ErrWrongPassword will forceRepublish re-seal local
-		// state under the rotated password.
+		// pending/disk snapshot under the new password first so correcting a
+		// wrong password merges pending peer uploads instead of wiping them;
+		// only if opening fails with ErrWrongPassword will forceRepublish
+		// re-seal local state under the rotated password.
 		mgr.mu.Lock()
 		mgr.runtimeKey = key
 		mgr.forceRepublish = true
 		srv := mgr.server
 		gen := mgr.generation
+		hasQueued := len(mgr.mergeQueue) > 0
+		if mgr.mergeRetryTimer != nil {
+			mgr.mergeRetryTimer.Stop()
+			mgr.mergeRetryTimer = nil
+		}
 		mgr.mu.Unlock()
+		if hasQueued {
+			state.resumeSFTPServerPendingMerges()
+			return
+		}
 		if srv != nil {
 			if existing, st, ok := srv.CurrentData(); ok && len(existing) > 0 {
-				mgr.onRemoteWrite(gen, existing, st)
+				mgr.enqueueUnspooledWrite(gen, existing, st)
 				return
 			}
 		}
@@ -585,9 +599,22 @@ func (state *State) reconcileSFTPServer() {
 	// Stop any previous listener before binding the new configuration.
 	mgr.stop()
 
+	var spool *sftpsync.PendingSpool
+	var recovered []queuedServerWrite
+	if storagePath != "" {
+		spool = sftpsync.NewPendingSpool(filepath.Join(filepath.Dir(storagePath), sftpServerPendingDir))
+		if pending, loadErr := spool.Load(); loadErr == nil {
+			for _, p := range pending {
+				recovered = append(recovered, queuedServerWrite{path: p.Path, stat: p.Stat})
+			}
+		}
+	}
+
 	mgr.mu.Lock()
 	gen := mgr.generation + 1
 	mgr.generation = gen
+	mgr.spool = spool
+	mgr.mergeQueue = recovered
 	mgr.mu.Unlock()
 
 	srv, err := sftpsync.StartServer(sftpsync.ServerConfig{
@@ -598,8 +625,11 @@ func (state *State) reconcileSFTPServer() {
 		AuthorizedKeys: authKeys,
 		StoragePath:    storagePath,
 		ValidateUpload: validateBackupEnvelopeHeader,
-		OnRemoteWrite: func(data []byte, stat sftpsync.RemoteStat) {
-			mgr.onRemoteWrite(gen, data, stat)
+		StageRemoteWrite: func(data []byte, stat sftpsync.RemoteStat) (func(), error) {
+			return mgr.stageRemoteWrite(gen, data, stat)
+		},
+		OnRemoteWrite: func(_ []byte, _ sftpsync.RemoteStat) {
+			mgr.wakeMergeDrain(gen)
 		},
 	})
 	if err != nil {
@@ -625,10 +655,16 @@ func (state *State) reconcileSFTPServer() {
 	mgr.copyAddr = copyAddr
 	mgr.fingerprint = srv.Fingerprint()
 	mgr.err = ""
+	hasRecovered := len(mgr.mergeQueue) > 0
+	if hasRecovered {
+		mgr.pendingPublish = true
+	}
 	mgr.mu.Unlock()
 
-	if existing, st, ok := srv.CurrentData(); ok && len(existing) > 0 {
-		mgr.onRemoteWrite(gen, existing, st)
+	if hasRecovered {
+		mgr.wakeMergeDrain(gen)
+	} else if existing, st, ok := srv.CurrentData(); ok && len(existing) > 0 {
+		mgr.enqueueUnspooledWrite(gen, existing, st)
 	} else {
 		state.scheduleSFTPServerPublishNow()
 	}
@@ -642,21 +678,84 @@ func (mgr *sftpSyncServerManager) setError(msg string) {
 	mgr.notifyAllWindows()
 }
 
-func (mgr *sftpSyncServerManager) onRemoteWrite(gen uint64, data []byte, stat sftpsync.RemoteStat) {
-	item := queuedServerWrite{
-		data: append([]byte(nil), data...),
-		stat: stat,
+func (mgr *sftpSyncServerManager) stageRemoteWrite(gen uint64, data []byte, stat sftpsync.RemoteStat) (func(), error) {
+	mgr.mu.Lock()
+	if gen != mgr.generation {
+		mgr.mu.Unlock()
+		return nil, sftpsync.ErrServerClosed
 	}
+	if len(mgr.mergeQueue)+mgr.stagingCount >= maxQueuedServerMerges {
+		mgr.mu.Unlock()
+		return nil, sftpsync.ErrMergeQueueFull
+	}
+	spool := mgr.spool
+	mgr.stagingCount++
+	mgr.mu.Unlock()
+
+	var item queuedServerWrite
+	var removeFile func()
+	if spool != nil {
+		staged, rm, err := spool.Stage(data, stat)
+		if err != nil {
+			mgr.mu.Lock()
+			mgr.stagingCount--
+			mgr.mu.Unlock()
+			return nil, err
+		}
+		item = queuedServerWrite{path: staged.Path, stat: staged.Stat}
+		removeFile = rm
+	} else {
+		item = queuedServerWrite{data: append([]byte(nil), data...), stat: stat}
+	}
+
+	mgr.mu.Lock()
+	mgr.stagingCount--
+	if gen != mgr.generation {
+		mgr.mu.Unlock()
+		if removeFile != nil {
+			removeFile()
+		}
+		return nil, sftpsync.ErrServerClosed
+	}
+	mgr.mergeQueue = append(mgr.mergeQueue, item)
+	mgr.mu.Unlock()
+
+	rollback := func() {
+		mgr.mu.Lock()
+		if gen == mgr.generation {
+			for i := len(mgr.mergeQueue) - 1; i >= 0; i-- {
+				if (item.path != "" && mgr.mergeQueue[i].path == item.path) || (item.path == "" && mgr.mergeQueue[i].stat == item.stat) {
+					mgr.mergeQueue = append(mgr.mergeQueue[:i], mgr.mergeQueue[i+1:]...)
+					break
+				}
+			}
+		}
+		mgr.mu.Unlock()
+		if removeFile != nil {
+			removeFile()
+		}
+	}
+	return rollback, nil
+}
+
+func (mgr *sftpSyncServerManager) enqueueUnspooledWrite(gen uint64, data []byte, stat sftpsync.RemoteStat) {
+	item := queuedServerWrite{data: append([]byte(nil), data...), stat: stat}
 	mgr.mu.Lock()
 	if gen != mgr.generation {
 		mgr.mu.Unlock()
 		return
 	}
-	if len(mgr.mergeQueue) >= maxQueuedServerMerges {
-		// Drop the oldest queued snapshot only if flooded while locked.
-		mgr.mergeQueue = mgr.mergeQueue[1:]
-	}
 	mgr.mergeQueue = append(mgr.mergeQueue, item)
+	mgr.mu.Unlock()
+	mgr.wakeMergeDrain(gen)
+}
+
+func (mgr *sftpSyncServerManager) wakeMergeDrain(gen uint64) {
+	mgr.mu.Lock()
+	if gen != mgr.generation {
+		mgr.mu.Unlock()
+		return
+	}
 	owner := mgr.ownerWindow()
 	if owner == nil || owner.appAccessBlocked() {
 		mgr.pendingMerge = true
@@ -774,8 +873,17 @@ func (state *State) drainSFTPServerMerges() {
 	}
 
 	// Decrypt off the window thread so Argon2id never stalls UI painting.
+	spool := mgr.spool
 	go func() {
-		remote, openErr := backup.Open(item.data, backupPassword)
+		payload := item.data
+		var openErr error
+		if len(payload) == 0 && item.path != "" && spool != nil {
+			payload, openErr = spool.Read(sftpsync.PendingUpload{Path: item.path, Stat: item.stat})
+		}
+		var remote backup.Document
+		if openErr == nil {
+			remote, openErr = backup.Open(payload, backupPassword)
+		}
 		if !mgr.postToOwner(func(s *State) {
 			s.applySFTPServerMerge(mgr, gen, opID, srv, backupPassword, item, remote, openErr)
 		}) {
@@ -795,7 +903,10 @@ func (state *State) drainSFTPServerMerges() {
 func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID uint64, srv *sftpsync.Server, backupPassword string, item queuedServerWrite, remote backup.Document, openErr error) {
 	// finish always runs on the window that is alive right now (s), never on a
 	// captured one that may have closed while the decrypt/seal was in flight.
-	finish := func(s *State, errMsg string) {
+	finish := func(s *State, errMsg string, removeSpool bool) {
+		if removeSpool && item.path != "" && mgr.spool != nil {
+			_ = mgr.spool.Remove(sftpsync.PendingUpload{Path: item.path})
+		}
 		mgr.mu.Lock()
 		if gen != mgr.generation || opID != mgr.mergeOpID {
 			mgr.mu.Unlock()
@@ -859,10 +970,24 @@ func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID u
 		if rotateFallback {
 			// Explicit backup password rotation onto existing ciphertext: fall
 			// through to publishSFTPServerSnapshot which re-seals local state.
-			finish(state, "")
+			finish(state, "", true)
 			return
 		}
-		finish(state, state.backupErrorText(openErr))
+		// Keep failed uploads in the pending queue so fixing the backup
+		// password or recovering from transient I/O errors merges them instead
+		// of silently losing an acknowledged snapshot.
+		mgr.mu.Lock()
+		if gen == mgr.generation && opID == mgr.mergeOpID {
+			mgr.merging = false
+			mgr.mergeOwner = nil
+			mgr.inFlightMerge = nil
+			mgr.pendingMerge = true
+			mgr.err = state.backupErrorText(openErr)
+			mgr.mergeQueue = append([]queuedServerWrite{item}, mgr.mergeQueue...)
+			mgr.scheduleMergeRetry(gen)
+		}
+		mgr.mu.Unlock()
+		mgr.notifyAllWindows()
 		return
 	}
 	mgr.mu.Lock()
@@ -871,7 +996,7 @@ func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID u
 	}
 	mgr.mu.Unlock()
 	if state.syncScope.empty() {
-		finish(state, "")
+		finish(state, "", true)
 		return
 	}
 
@@ -899,7 +1024,7 @@ func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID u
 		return
 	}
 	if upload == nil || srv == nil {
-		finish(state, "")
+		finish(state, "", true)
 		return
 	}
 
@@ -918,11 +1043,21 @@ func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID u
 		}
 		if !mgr.postToOwner(func(s *State) {
 			if sealErr != nil {
-				finish(s, s.backupErrorText(sealErr))
+				mgr.mu.Lock()
+				if gen == mgr.generation && opID == mgr.mergeOpID {
+					mgr.pendingPublish = true
+				}
+				mgr.mu.Unlock()
+				finish(s, s.backupErrorText(sealErr), true)
 				return
 			}
 			if pubErr != nil && !errors.Is(pubErr, sftpsync.ErrServerClosed) {
-				finish(s, pubErr.Error())
+				mgr.mu.Lock()
+				if gen == mgr.generation && opID == mgr.mergeOpID {
+					mgr.pendingPublish = true
+				}
+				mgr.mu.Unlock()
+				finish(s, pubErr.Error(), true)
 				return
 			}
 			if !applied && pubErr == nil {
@@ -933,7 +1068,7 @@ func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID u
 				}
 				mgr.mu.Unlock()
 			}
-			finish(s, "")
+			finish(s, "", true)
 		}) {
 			mgr.mu.Lock()
 			if gen == mgr.generation && opID == mgr.mergeOpID {

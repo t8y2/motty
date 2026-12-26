@@ -805,3 +805,326 @@ func TestLiveConnClosesUnderlyingTransportBeforeSFTP(t *testing.T) {
 		t.Fatalf("unexpected close sequence: %v", order)
 	}
 }
+
+// startGenericOSSFTPServer starts a standard filesystem-backed SSH+SFTP server
+// (using github.com/pkg/sftp.NewServer) rooted at rootDir, simulating a generic
+// OS sshd SFTP server.
+func startGenericOSSFTPServer(t *testing.T, rootDir string) (addr string, hostKey ssh.PublicKey, stop func()) {
+	t.Helper()
+	_, signer, err := GenerateHostKey()
+	if err != nil {
+		t.Fatalf("GenerateHostKey: %v", err)
+	}
+	cfg := &ssh.ServerConfig{
+		PasswordCallback: func(meta ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+			if meta.User() == DefaultUser && string(pass) == "generic-pass" {
+				return &ssh.Permissions{}, nil
+			}
+			return nil, errors.New("bad auth")
+		},
+	}
+	cfg.AddHostKey(signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			raw, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Add(1)
+			go func(c net.Conn) {
+				defer wg.Done()
+				defer c.Close()
+				sc, chans, reqs, err := ssh.NewServerConn(c, cfg)
+				if err != nil {
+					return
+				}
+				defer sc.Close()
+				go ssh.DiscardRequests(reqs)
+				for nc := range chans {
+					if nc.ChannelType() != "session" {
+						_ = nc.Reject(ssh.Prohibited, "no")
+						continue
+					}
+					ch, chReqs, err := nc.Accept()
+					if err != nil {
+						continue
+					}
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						defer ch.Close()
+						for req := range chReqs {
+							if req.Type == "subsystem" && isSFTPSubsystemPayload(req.Payload) {
+								if req.WantReply {
+									_ = req.Reply(true, nil)
+								}
+								go ssh.DiscardRequests(chReqs)
+								sftpSrv, sErr := sftp.NewServer(ch, sftp.WithServerWorkingDirectory(rootDir))
+								if sErr != nil {
+									return
+								}
+								_ = sftpSrv.Serve()
+								_ = sftpSrv.Close()
+								return
+							}
+							if req.WantReply {
+								_ = req.Reply(false, nil)
+							}
+						}
+					}()
+				}
+			}(raw)
+		}
+	}()
+	return ln.Addr().String(), signer.PublicKey(), func() {
+		_ = ln.Close()
+		wg.Wait()
+	}
+}
+
+func TestLiveStoreGenericSFTPInterleavedConditionalCommits(t *testing.T) {
+	rootDir := t.TempDir()
+	addr, hostPub, stop := startGenericOSSFTPServer(t, rootDir)
+	defer stop()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	remotePath := filepath.ToSlash(filepath.Join(rootDir, "motty", "backup.mottybak"))
+	clientA, err := NewLiveStore(remotePath, dialPassword(addr, DefaultUser, "generic-pass", hostPub))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientA.Close()
+	clientB, err := NewLiveStore(remotePath, dialPassword(addr, DefaultUser, "generic-pass", hostPub))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientB.Close()
+
+	// 1. Interleaved first-create race (previous == ""): both upload temp files
+	// before either acquires the lock; exactly one may succeed and the other
+	// must receive cloudsync.ErrChanged without overwriting.
+	var createBarrier sync.WaitGroup
+	createBarrier.Add(2)
+	hookCreate := func() {
+		createBarrier.Done()
+		createBarrier.Wait()
+	}
+	clientA.beforeLockHook = hookCreate
+	clientB.beforeLockHook = hookCreate
+
+	initA := []byte(`{"format":"motty-backup","version":1,"from":"client-A"}`)
+	initB := []byte(`{"format":"motty-backup","version":1,"from":"client-B"}`)
+	type putRes struct {
+		tag string
+		err error
+	}
+	resA := make(chan putRes, 1)
+	resB := make(chan putRes, 1)
+	go func() {
+		tag, err := clientA.Put(ctx, initA, "")
+		resA <- putRes{tag, err}
+	}()
+	go func() {
+		tag, err := clientB.Put(ctx, initB, "")
+		resB <- putRes{tag, err}
+	}()
+	rA, rB := <-resA, <-resB
+	if (rA.err == nil) == (rB.err == nil) {
+		t.Fatalf("first-create race must have exactly 1 winner: A=%v B=%v", rA.err, rB.err)
+	}
+	var winnerBytes []byte
+	if rA.err == nil {
+		winnerBytes = initA
+		if !errors.Is(rB.err, cloudsync.ErrChanged) {
+			t.Fatalf("loser B got %v, want ErrChanged", rB.err)
+		}
+	} else {
+		winnerBytes = initB
+		if !errors.Is(rA.err, cloudsync.ErrChanged) {
+			t.Fatalf("loser A got %v, want ErrChanged", rA.err)
+		}
+	}
+	got, baseTag, err := clientA.Get(ctx)
+	if err != nil {
+		t.Fatalf("Get after create: %v", err)
+	}
+	if !bytes.Equal(got, winnerBytes) {
+		t.Fatalf("remote file = %q, want winner %q", got, winnerBytes)
+	}
+	if _, baseTagB, err := clientB.Get(ctx); err != nil || baseTagB != baseTag {
+		t.Fatalf("clientB.Get tag = (%q, %v), want %q", baseTagB, err, baseTag)
+	}
+
+	// 2. Interleaved conditional update from the SAME baseTag using equal-length
+	// payloads written in the same second: both finish uploading their temp
+	// files before either locks, yet exactly one succeeds and the loser gets
+	// cloudsync.ErrChanged without overwriting the winner.
+	var updateBarrier sync.WaitGroup
+	updateBarrier.Add(2)
+	hookUpdate := func() {
+		updateBarrier.Done()
+		updateBarrier.Wait()
+	}
+	clientA.beforeLockHook = hookUpdate
+	clientB.beforeLockHook = hookUpdate
+
+	payloadA := []byte(`{"format":"motty-backup","version":2,"writer":"client-1"}`)
+	payloadB := []byte(`{"format":"motty-backup","version":2,"writer":"client-2"}`)
+	if len(payloadA) != len(payloadB) {
+		t.Fatalf("test requires equal-length payloads: %d vs %d", len(payloadA), len(payloadB))
+	}
+	go func() {
+		tag, err := clientA.Put(ctx, payloadA, baseTag)
+		resA <- putRes{tag, err}
+	}()
+	go func() {
+		tag, err := clientB.Put(ctx, payloadB, baseTag)
+		resB <- putRes{tag, err}
+	}()
+	rA, rB = <-resA, <-resB
+	if (rA.err == nil) == (rB.err == nil) {
+		t.Fatalf("interleaved update must have exactly 1 winner: A=%v B=%v", rA.err, rB.err)
+	}
+	var loser *LiveStore
+	var expectedAfterRace []byte
+	if rA.err == nil {
+		expectedAfterRace = payloadA
+		loser = clientB
+		if !errors.Is(rB.err, cloudsync.ErrChanged) {
+			t.Fatalf("loser B got %v, want ErrChanged", rB.err)
+		}
+	} else {
+		expectedAfterRace = payloadB
+		loser = clientA
+		if !errors.Is(rA.err, cloudsync.ErrChanged) {
+			t.Fatalf("loser A got %v, want ErrChanged", rA.err)
+		}
+	}
+
+	// Loser reloads the winner's bytes + new tag and commits the merged result.
+	clientA.beforeLockHook = nil
+	clientB.beforeLockHook = nil
+	seen, newTag, err := loser.Get(ctx)
+	if err != nil {
+		t.Fatalf("loser Get: %v", err)
+	}
+	if !bytes.Equal(seen, expectedAfterRace) {
+		t.Fatalf("winner's bytes were overwritten: got %q, want %q", seen, expectedAfterRace)
+	}
+	if newTag == baseTag {
+		t.Fatalf("expected content tag to change on equal-length update, still %q", newTag)
+	}
+	merged := []byte(`{"format":"motty-backup","version":3,"writers":["client-1","client-2"]}`)
+	if _, err := loser.Put(ctx, merged, newTag); err != nil {
+		t.Fatalf("loser retry Put with fresh tag failed: %v", err)
+	}
+	final, _, err := clientA.Get(ctx)
+	if err != nil || !bytes.Equal(final, merged) {
+		t.Fatalf("final remote = (%q, %v), want %q", final, err, merged)
+	}
+}
+
+func TestEmbeddedServerInterleavedConditionalCommitsAndBackpressure(t *testing.T) {
+	_, hostKey, err := GenerateHostKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rejectUploads sync.Mutex
+	rejecting := false
+	srv, err := StartServer(ServerConfig{
+		ListenAddr:  "127.0.0.1:0",
+		HostKey:     hostKey,
+		User:        DefaultUser,
+		Password:    "pw",
+		StoragePath: filepath.Join(t.TempDir(), "server.mottybak"),
+		StageRemoteWrite: func(_ []byte, _ RemoteStat) (func(), error) {
+			rejectUploads.Lock()
+			rej := rejecting
+			rejectUploads.Unlock()
+			if rej {
+				return nil, errors.New("merge queue full")
+			}
+			return nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	initial := []byte(`{"format":"motty-backup","version":1,"seq":0}`)
+	if err := srv.Publish(initial); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	clientA, err := NewLiveStore(DefaultPath, dialPassword(srv.Addr(), DefaultUser, "pw", hostKey.PublicKey()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientA.Close()
+	clientB, err := NewLiveStore(DefaultPath, dialPassword(srv.Addr(), DefaultUser, "pw", hostKey.PublicKey()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientB.Close()
+
+	_, baseTag, err := clientA.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var barrier sync.WaitGroup
+	barrier.Add(2)
+	hook := func() {
+		barrier.Done()
+		barrier.Wait()
+	}
+	clientA.beforeLockHook = hook
+	clientB.beforeLockHook = hook
+
+	payA := []byte(`{"format":"motty-backup","version":1,"seq":1,"who":"A"}`)
+	payB := []byte(`{"format":"motty-backup","version":1,"seq":1,"who":"B"}`)
+	errA := make(chan error, 1)
+	errB := make(chan error, 1)
+	go func() { _, e := clientA.Put(ctx, payA, baseTag); errA <- e }()
+	go func() { _, e := clientB.Put(ctx, payB, baseTag); errB <- e }()
+	eA, eB := <-errA, <-errB
+	if (eA == nil) == (eB == nil) {
+		t.Fatalf("embedded interleaved commits must have exactly 1 winner: A=%v B=%v", eA, eB)
+	}
+	if eA != nil && !errors.Is(eA, cloudsync.ErrChanged) {
+		t.Fatalf("loser A got %v, want ErrChanged", eA)
+	}
+	if eB != nil && !errors.Is(eB, cloudsync.ErrChanged) {
+		t.Fatalf("loser B got %v, want ErrChanged", eB)
+	}
+
+	// Verify StageRemoteWrite backpressure rejects Put without mutating CurrentData.
+	clientA.beforeLockHook = nil
+	beforeData, beforeTag, err := clientA.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejectUploads.Lock()
+	rejecting = true
+	rejectUploads.Unlock()
+	if _, err := clientA.Put(ctx, []byte(`{"format":"motty-backup","version":1,"seq":99}`), beforeTag); err == nil {
+		t.Fatal("expected Put to fail under StageRemoteWrite backpressure")
+	}
+	afterData, _, ok := srv.CurrentData()
+	if !ok || !bytes.Equal(afterData, beforeData) {
+		t.Fatalf("backpressured Put mutated server snapshot: got %q, want %q", afterData, beforeData)
+	}
+}

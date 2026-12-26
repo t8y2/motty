@@ -303,6 +303,7 @@ func (settings s3Settings) config(secret string) s3.Config {
 // switchSync makes next the service, forgetting what was known of the file on
 // the previous one, and drops the secrets of the services no longer used.
 func (state *State) switchSync(next syncState) {
+	wasAllAgentHosts := state.effectiveAgentHostMode() == agentHostModeAll
 	if opened := state.secrets.vault; opened != nil && state.sync.secretName() != "" && (next.kind != state.sync.kind || next.secretName() != state.sync.secretName()) {
 		_ = opened.Delete(state.sync.secretName())
 	}
@@ -313,6 +314,10 @@ func (state *State) switchSync(next syncState) {
 	state.syncEpoch++
 	next.working = false
 	state.sync = next
+	if wasAllAgentHosts {
+		state.setAgentHostMode(agentHostModeAll)
+		state.syncWebAgentHosts()
+	}
 }
 
 // keepSyncSecrets stores the service's secret and the backup password in the

@@ -55,6 +55,14 @@ var (
 	ErrServerClosed = errors.New("sftpsync: server is closed")
 	// ErrStoreClosed reports an operation against a permanently closed LiveStore.
 	ErrStoreClosed = errors.New("sftpsync: store is closed")
+	// ErrLockBusy reports that another client held the remote publish lock for
+	// longer than the wait window. It is distinct from cloudsync.ErrChanged so
+	// callers retry without downgrading to an unconditional overwrite.
+	ErrLockBusy = errors.New("sftpsync: remote publish lock is busy")
+	// ErrLockUnsupported reports that the remote SFTP server refused exclusive
+	// lockfile creation (O_CREATE|O_EXCL), so atomic conditional publish cannot
+	// be guaranteed.
+	ErrLockUnsupported = errors.New("sftpsync: remote server does not support atomic publish locking")
 )
 
 // HostKeyError reports an untrusted or changed SSH host key presented during

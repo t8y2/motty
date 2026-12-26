@@ -10,14 +10,15 @@ import (
 
 // ServerConfig configures an embedded SFTP sync server (unsupported in js builds).
 type ServerConfig struct {
-	ListenAddr     string
-	HostKey        ssh.Signer
-	User           string
-	Password       string
-	AuthorizedKeys []ssh.PublicKey
-	StoragePath    string
-	ValidateUpload func(data []byte) error
-	OnRemoteWrite  func(data []byte, stat RemoteStat)
+	ListenAddr       string
+	HostKey          ssh.Signer
+	User             string
+	Password         string
+	AuthorizedKeys   []ssh.PublicKey
+	StoragePath      string
+	ValidateUpload   func(data []byte) error
+	StageRemoteWrite func(data []byte, stat RemoteStat) (rollback func(), err error)
+	OnRemoteWrite    func(data []byte, stat RemoteStat)
 }
 
 // Server is a stub on Web/WASM builds.

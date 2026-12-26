@@ -307,11 +307,13 @@ func (state *State) syncWebAgentHosts() {
 	}
 	sort.Strings(hosts)
 	body, err := json.Marshal(struct {
-		AgentHostMode string   `json:"agent_host_mode,omitempty"`
-		AgentHosts    []string `json:"agent_hosts,omitempty"`
+		AgentHostMode string            `json:"agent_host_mode,omitempty"`
+		AgentHosts    []string          `json:"agent_hosts,omitempty"`
+		MergedHostIDs map[string]string `json:"merged_host_ids,omitempty"`
 	}{
 		AgentHostMode: mode,
 		AgentHosts:    hosts,
+		MergedHostIDs: state.hostCatalog.merged,
 	})
 	if err != nil {
 		return

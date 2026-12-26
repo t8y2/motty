@@ -52,6 +52,13 @@ type ServerConfig struct {
 	// ValidateUpload, when set, validates an uploaded payload (e.g. envelope
 	// header check) synchronously before committing and persisting it.
 	ValidateUpload func(data []byte) error
+	// StageRemoteWrite, when set, is called synchronously under the server's
+	// commit lock BEFORE the uploaded payload replaces the published snapshot
+	// or is acknowledged to the SFTP client. Returning a non-nil error applies
+	// backpressure or reports a durability failure without mutating the
+	// published snapshot. The returned rollback callback, if non-nil, is called
+	// if persisting the published snapshot itself fails after staging.
+	StageRemoteWrite func(data []byte, stat RemoteStat) (rollback func(), err error)
 	// OnRemoteWrite is invoked non-blockingly for every completed remote upload
 	// with the exact RemoteStat recorded at commit time.
 	OnRemoteWrite func(data []byte, stat RemoteStat)
@@ -64,15 +71,20 @@ type Server struct {
 	listener net.Listener
 	sshCfg   *ssh.ServerConfig
 
-	mu         sync.Mutex
-	closed     bool
-	closedCh   chan struct{}
-	data       []byte
-	hasData    bool
-	mtime      int64 // monotonic Unix seconds
-	conns      map[net.Conn]string
-	connsPerIP map[string]int
-	authFails  map[string]*authRateEntry
+	commitMu sync.Mutex // serializes remote commits & publishes with StageRemoteWrite
+
+	mu          sync.Mutex
+	closed      bool
+	closedCh    chan struct{}
+	data        []byte
+	hasData     bool
+	mtime       int64 // monotonic Unix seconds
+	conns       map[net.Conn]string
+	connsPerIP  map[string]int
+	authFails   map[string]*authRateEntry
+	lockHolder  *virtualFSHandler
+	lockData    []byte
+	lockModTime time.Time
 
 	wg sync.WaitGroup
 }
@@ -189,6 +201,8 @@ func (s *Server) Publish(data []byte) error {
 		return ErrTooLarge
 	}
 	cp := append([]byte(nil), data...)
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -214,6 +228,8 @@ func (s *Server) PublishIfMatch(expectHasData bool, expectedMtime int64, data []
 		return false, ErrTooLarge
 	}
 	cp := append([]byte(nil), data...)
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -261,13 +277,16 @@ func (s *Server) Close() error {
 	return err
 }
 
-func (s *Server) bumpMtimeLocked() {
+func (s *Server) nextMtimeLocked() int64 {
 	now := time.Now().Unix()
 	if now <= s.mtime {
-		s.mtime++
-	} else {
-		s.mtime = now
+		return s.mtime + 1
 	}
+	return now
+}
+
+func (s *Server) bumpMtimeLocked() {
+	s.mtime = s.nextMtimeLocked()
 }
 
 func (s *Server) persistLocked(data []byte) error {
@@ -318,25 +337,105 @@ func (s *Server) commitRemoteUpload(data []byte) error {
 		}
 	}
 	cp := append([]byte(nil), data...)
+
+	s.commitMu.Lock()
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		s.commitMu.Unlock()
+		return sftp.ErrSSHFxFailure
+	}
+	nextMtime := s.nextMtimeLocked()
+	stagedStat := RemoteStat{Size: int64(len(cp)), ModTime: nextMtime}
+	s.mu.Unlock()
+
+	var rollback func()
+	if s.config.StageRemoteWrite != nil {
+		var err error
+		rollback, err = s.config.StageRemoteWrite(cp, stagedStat)
+		if err != nil {
+			s.commitMu.Unlock()
+			return sftp.ErrSSHFxFailure
+		}
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		if rollback != nil {
+			rollback()
+		}
+		s.commitMu.Unlock()
 		return sftp.ErrSSHFxFailure
 	}
 	if err := s.persistLocked(cp); err != nil {
 		s.mu.Unlock()
+		if rollback != nil {
+			rollback()
+		}
+		s.commitMu.Unlock()
 		return sftp.ErrSSHFxFailure
 	}
 	s.data = cp
 	s.hasData = true
-	s.bumpMtimeLocked()
+	s.mtime = nextMtime
 	committedStat := RemoteStat{Size: int64(len(cp)), ModTime: s.mtime}
 	s.mu.Unlock()
+	s.commitMu.Unlock()
 
 	if s.config.OnRemoteWrite != nil {
 		s.config.OnRemoteWrite(cp, committedStat)
 	}
 	return nil
+}
+
+func (s *Server) tryAcquireLock(h *virtualFSHandler) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.lockHolder != nil {
+		return false
+	}
+	s.lockHolder = h
+	s.lockData = nil
+	s.lockModTime = time.Now()
+	return true
+}
+
+func (s *Server) setLockData(h *virtualFSHandler, data []byte) {
+	s.mu.Lock()
+	if s.lockHolder == h {
+		s.lockData = append([]byte(nil), data...)
+	}
+	s.mu.Unlock()
+}
+
+func (s *Server) releaseLock(h *virtualFSHandler) {
+	s.mu.Lock()
+	if s.lockHolder == h || (s.lockHolder != nil && time.Since(s.lockModTime) >= lockStaleAge) {
+		s.lockHolder = nil
+		s.lockData = nil
+		s.lockModTime = time.Time{}
+	}
+	s.mu.Unlock()
+}
+
+func (s *Server) releaseSessionLocks(h *virtualFSHandler) {
+	s.mu.Lock()
+	if s.lockHolder == h {
+		s.lockHolder = nil
+		s.lockData = nil
+		s.lockModTime = time.Time{}
+	}
+	s.mu.Unlock()
+}
+
+func (s *Server) readLock() ([]byte, time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lockHolder == nil {
+		return nil, time.Time{}, false
+	}
+	return append([]byte(nil), s.lockData...), s.lockModTime, true
 }
 
 func (s *Server) sleepOrClosed(d time.Duration) {
@@ -548,6 +647,7 @@ func (s *Server) handleSession(channel ssh.Channel, requests <-chan *ssh.Request
 			// SFTP serves so the SSH channel mux buffer can never fill and deadlock.
 			go ssh.DiscardRequests(requests)
 			handler := newVirtualFSHandler(s)
+			defer s.releaseSessionLocks(handler)
 			reqServer := sftp.NewRequestServer(channel, sftp.Handlers{
 				FileGet:  handler,
 				FilePut:  handler,
@@ -606,6 +706,7 @@ const (
 	vpathMottyDir
 	vpathCanonical
 	vpathTemp
+	vpathLock
 )
 
 func classifyVirtualPath(raw string) (string, virtualPathKind) {
@@ -629,26 +730,49 @@ func classifyVirtualPath(raw string) (string, virtualPathKind) {
 	}
 	dir := path.Dir(cleaned)
 	base := path.Base(cleaned)
-	if (dir == "/motty" || dir == "/") && strings.HasPrefix(base, ".") && strings.Contains(base, ".mottytmp.") {
-		return cleaned, vpathTemp
+	if (dir == "/motty" || dir == "/") && strings.HasPrefix(base, ".") {
+		if strings.Contains(base, ".mottytmp.") {
+			return cleaned, vpathTemp
+		}
+		if strings.HasSuffix(base, ".mottylock") {
+			return cleaned, vpathLock
+		}
 	}
 	return "", vpathInvalid
 }
 
 func (h *virtualFSHandler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 	_, kind := classifyVirtualPath(r.Filepath)
-	if kind != vpathCanonical {
+	switch kind {
+	case vpathCanonical:
+		data, _, ok := h.server.CurrentData()
+		if !ok {
+			return nil, sftp.ErrSSHFxNoSuchFile
+		}
+		return bytes.NewReader(data), nil
+	case vpathLock:
+		data, _, ok := h.server.readLock()
+		if !ok {
+			return nil, sftp.ErrSSHFxNoSuchFile
+		}
+		return bytes.NewReader(data), nil
+	default:
 		return nil, sftp.ErrSSHFxNoSuchFile
 	}
-	data, _, ok := h.server.CurrentData()
-	if !ok {
-		return nil, sftp.ErrSSHFxNoSuchFile
-	}
-	return bytes.NewReader(data), nil
 }
 
 func (h *virtualFSHandler) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 	cleaned, kind := classifyVirtualPath(r.Filepath)
+	if kind == vpathLock {
+		flags := r.Pflags()
+		if !flags.Creat || !flags.Excl {
+			return nil, sftp.ErrSSHFxPermissionDenied
+		}
+		if !h.server.tryAcquireLock(h) {
+			return nil, sftp.ErrSSHFxFailure
+		}
+		return &virtualLockWriter{handler: h, limit: 256}, nil
+	}
 	// Only permit writing to temp sibling files, committed atomically via
 	// PosixRename/Rename, so mid-upload disconnects can never truncate the
 	// canonical backup file.
@@ -687,6 +811,10 @@ func (h *virtualFSHandler) Filecmd(r *sftp.Request) error {
 		return sftp.ErrSSHFxPermissionDenied
 	case "Remove":
 		cleaned, kind := classifyVirtualPath(r.Filepath)
+		if kind == vpathLock {
+			h.server.releaseLock(h)
+			return nil
+		}
 		if kind != vpathTemp {
 			// Refuse deleting the canonical backup file or directories.
 			return sftp.ErrSSHFxPermissionDenied
@@ -768,6 +896,17 @@ func (h *virtualFSHandler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 				mode:    0o600,
 				modTime: time.Now(),
 			}}, nil
+		case vpathLock:
+			data, modTime, ok := h.server.readLock()
+			if !ok {
+				return nil, sftp.ErrSSHFxNoSuchFile
+			}
+			return virtualLister{virtualFileInfo{
+				name:    path.Base(cleaned),
+				size:    int64(len(data)),
+				mode:    0o600,
+				modTime: modTime,
+			}}, nil
 		default:
 			return nil, sftp.ErrSSHFxNoSuchFile
 		}
@@ -793,6 +932,37 @@ func (h *virtualFSHandler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 	default:
 		return nil, sftp.ErrSSHFxOpUnsupported
 	}
+}
+
+type virtualLockWriter struct {
+	handler *virtualFSHandler
+	limit   int64
+	mu      sync.Mutex
+	buf     []byte
+}
+
+func (w *virtualLockWriter) WriteAt(p []byte, off int64) (int, error) {
+	if off < 0 || off > w.limit || int64(len(p)) > w.limit-off {
+		return 0, sftp.ErrSSHFxFailure
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	end := int(off) + len(p)
+	if end > len(w.buf) {
+		grown := make([]byte, end)
+		copy(grown, w.buf)
+		w.buf = grown
+	}
+	copy(w.buf[off:], p)
+	return len(p), nil
+}
+
+func (w *virtualLockWriter) Close() error {
+	w.mu.Lock()
+	data := append([]byte(nil), w.buf...)
+	w.mu.Unlock()
+	w.handler.server.setLockData(w.handler, data)
+	return nil
 }
 
 type virtualWriter struct {

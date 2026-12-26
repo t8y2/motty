@@ -173,7 +173,7 @@ func main() {
 	http.HandleFunc("/forward", forwardHandler(upgrader, tokenValue))
 
 	stateSvc := registerState(http.DefaultServeMux, state, tokenValue)
-	stateSvc.onChange = relaySFTP.SchedulePublish
+	stateSvc.onChange = relaySFTP.OnStateChange
 	relaySFTP.Reconcile()
 
 	http.HandleFunc("/known-hosts", func(w http.ResponseWriter, r *http.Request) {

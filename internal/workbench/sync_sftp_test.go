@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -751,5 +752,86 @@ func TestSFTPSyncHostEditWithPasswordDoesNotDeadlock(t *testing.T) {
 	}
 	if state.sync.sftpLive != nil {
 		t.Fatal("expected cached sftpLive store to reset after vault version changed")
+	}
+}
+
+func TestSFTPInternalAgentHostPortOverrideAndFoldMergedHostID(t *testing.T) {
+	state := newIsolatedSyncState(t, nil)
+	normal := addTestSSHHost(t, state, "host-normal", "Normal", "10.0.0.10", 22, "ops", "")
+	// Outbound sync target uses port 22 on the host record with a 22222 port override.
+	target := addTestSSHHost(t, state, "host-sync-target", "NAS", "10.0.0.20", 22, "ops", "")
+
+	state.setAgentHostMode(agentHostModeAll)
+	if !state.agentHosts[target.CatalogID] {
+		t.Fatal("target should initially be authorized before SFTP sync is configured")
+	}
+
+	// Configuring outbound SFTP sync with a port override must immediately
+	// exclude target in "all" mode and agree with sftpsync.EligibleAgentHostIDs.
+	state.switchSync(syncState{kind: syncSFTP, sftp: sftpSyncSettings{
+		hostID:          target.CatalogID,
+		port:            22222,
+		pollIntervalSec: -1,
+	}})
+	if !state.isSyncInternalAgentHost(target) {
+		t.Fatal("outbound sync target with port override not recognized as internal")
+	}
+	if state.agentHosts[target.CatalogID] {
+		t.Fatal("switchSync left outbound sync target with port override authorized under agentHostModeAll")
+	}
+	if !state.agentHosts[normal.CatalogID] {
+		t.Fatal("normal host should remain authorized")
+	}
+	if mode := state.effectiveAgentHostMode(); mode != agentHostModeAll {
+		t.Fatalf("effectiveAgentHostMode = %v, want All", mode)
+	}
+	shared := sftpsync.EligibleAgentHostIDs(state.agentHostCandidates(), state.agentHostExclusionPolicy())
+	if !slices.Equal(shared, []string{normal.CatalogID}) {
+		t.Fatalf("shared EligibleAgentHostIDs = %v, want [%s]", shared, normal.CatalogID)
+	}
+
+	// Simulate host deduplication folding "host-sync-target-z" into "host-sync-target-a"
+	// while saved.Sync.SFTP still references the dropped ID with port override 22222.
+	kept := addTestSSHHost(t, state, "host-sync-target-a", "DupPeer", "10.0.0.30", 22, "ops", "")
+	dropped := addTestSSHHost(t, state, "host-sync-target-z", "DupPeer", "10.0.0.30", 22, "ops", "")
+	state.hosts = slices.DeleteFunc(state.hosts, func(h Host) bool { return h.CatalogID == dropped.CatalogID })
+	state.hostCatalog.indexHosts()
+	state.sync = syncState{kind: syncSFTP, sftp: sftpSyncSettings{
+		hostID:          dropped.CatalogID,
+		port:            22222,
+		pollIntervalSec: -1,
+	}}
+	saved := savedState{
+		Sync: &savedSync{
+			Kind: "sftp",
+			SFTP: &savedSFTPSync{HostID: dropped.CatalogID, Port: 22222},
+		},
+	}
+	folded, err := state.foldMergedHosts(saved, []hostMerge{{dropped: dropped, kept: kept}})
+	if err != nil {
+		t.Fatalf("foldMergedHosts: %v", err)
+	}
+	if folded.Sync == nil || folded.Sync.SFTP == nil || folded.Sync.SFTP.HostID != kept.CatalogID {
+		t.Fatalf("foldMergedHosts did not rewrite saved.Sync.SFTP.HostID to %q: %+v", kept.CatalogID, folded.Sync)
+	}
+	if state.sync.sftp.hostID != kept.CatalogID {
+		t.Fatalf("state.sync.sftp.hostID = %q, want %q", state.sync.sftp.hostID, kept.CatalogID)
+	}
+	if !state.isSyncInternalAgentHost(kept) {
+		t.Fatal("surviving merged sync target not recognized as internal")
+	}
+
+	// Verify local embedded SFTP server alias host (copyAddr LAN IP when bound
+	// to 0.0.0.0, as in Web/WASM) is also excluded via the shared policy.
+	lanEntry := addTestSSHHost(t, state, "host-lan-self", "LAN Self", "192.0.2.55", 22222, "motty-sync", "")
+	state.sftpServer = savedSFTPServer{Enabled: true, ListenAddr: "0.0.0.0:22222", User: "motty-sync"}
+	mgr := state.sftpServerManager()
+	mgr.mu.Lock()
+	mgr.running = true
+	mgr.addr = "0.0.0.0:22222"
+	mgr.copyAddr = "192.0.2.55:22222"
+	mgr.mu.Unlock()
+	if !state.isSyncInternalAgentHost(lanEntry) {
+		t.Fatal("local embedded SFTP server alias host from copyAddr not excluded")
 	}
 }
