@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"testing"
+	"testing/synctest"
 
 	"motty/internal/rdpcore/protocol/disp"
 	"motty/internal/rdpcore/protocol/dvc"
@@ -368,6 +369,68 @@ func TestInitDVCRejectsUnhandledChannels(t *testing.T) {
 	if len(sent) == 0 || len(sent[0]) < 6 || binary.LittleEndian.Uint32(sent[0][2:]) != statusUnsuccessful || c.egfxHandler != nil {
 		t.Fatal("late graphics channel survived client shutdown")
 	}
+}
+
+// Motty: the server can reuse a channel ID as soon as it sees the close reply.
+func TestEGFXPendingAckOnReusedChannel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const id = 8
+		log := slog.New(slog.DiscardHandler)
+		c := &Client{opts: &Options{Logger: log, GFX: true}, log: log, done: make(chan struct{})}
+		defer c.Close()
+		// Single uncompressed ZGFX segment containing an EndFrame PDU.
+		endFrame := func(frame byte) []byte {
+			return []byte{0xe0, 0x04, egfx.CmdEndFrame, 0, 0, 0, 12, 0, 0, 0, frame, 0, 0, 0}
+		}
+		// Hold the first ACK at the transport, after the channel has admitted
+		// it. A second ACK will be queued behind it when the server closes.
+		started, release := make(chan struct{}), make(chan struct{})
+		var sent [][]byte
+		c.initDVC(1600, func(pdu []byte) error {
+			if len(pdu) == 22 && binary.LittleEndian.Uint16(pdu[2:]) == egfx.CmdFrameAcknowledge && pdu[14] == 1 {
+				close(started)
+				<-release
+			}
+			sent = append(sent, pdu)
+			return nil
+		})
+		open := func() {
+			t.Helper()
+			c.dvc.ProcessPDU(makeDVCCreateReq(id, egfx.ChannelName))
+			if c.egfxHandler == nil || len(sent) != 2 || sent[0][0]>>4 != dvc.CmdCreate || sent[1][0]>>4 != dvc.CmdData {
+				t.Fatalf("expected create and graphics capabilities, got %x", sent)
+			}
+			sent = nil
+		}
+		open()
+		old := c.egfxHandler
+		old.ProcessPDU(endFrame(1))
+		<-started
+		old.ProcessPDU(endFrame(2))
+		go c.dvc.ProcessPDU([]byte{dvc.CmdClose << 4, id})
+		synctest.Wait()
+		if len(sent) != 0 {
+			t.Errorf("close overtook an ACK waiting to write: %x", sent)
+		}
+		close(release)
+		synctest.Wait()
+		if len(sent) != 2 || len(sent[0]) != 22 || sent[0][14] != 1 || !bytes.Equal(sent[1], []byte{dvc.CmdClose << 4, id}) {
+			t.Fatalf("want first ACK then close, got %x", sent)
+		}
+		sent = nil
+		open()
+		// A delayed call through the old send function must not reach the
+		// replacement. The new sender must still deliver its own frame ACK.
+		if err := old.SendCapsAdvertise(); err != nil {
+			t.Fatal(err)
+		}
+		c.dvc.ProcessPDU(append([]byte{dvc.CmdData << 4, id}, endFrame(3)...))
+		synctest.Wait()
+		if len(sent) != 1 || len(sent[0]) != 22 || sent[0][0] != dvc.CmdData<<4 || sent[0][1] != id ||
+			binary.LittleEndian.Uint16(sent[0][2:]) != egfx.CmdFrameAcknowledge || binary.LittleEndian.Uint32(sent[0][14:]) != 3 {
+			t.Fatalf("expected only the replacement's ACK, got %x", sent)
+		}
+	})
 }
 
 func TestBitmapSessionRejectsUnadvertisedGFXButKeepsDisplayControl(t *testing.T) {

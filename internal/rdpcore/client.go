@@ -1936,10 +1936,7 @@ func (c *Client) initDVC(maxPDUPayload int, sendFn func([]byte) error) {
 			handled = true
 			// Motty: the graphics channel can open after Connect has returned.
 			// Publish a fully configured handler, or stop it if Close won.
-			channels := c.dvc
-			h := egfx.NewHandler(func(data []byte) error {
-				return channels.SendData(ch.ID, data)
-			}, c.opts.Logger.With("component", "EGFX"))
+			h := egfx.NewHandler(ch.SendData, c.opts.Logger.With("component", "EGFX"))
 			h.SetClearCodecDecoder(clearcodec.New(c.opts.Logger.With("component", "CLEARCODEC")))
 			if !c.opts.NoAVC && (c.opts.H264TextureDecoderFactory != nil || c.opts.H264DecoderFactory != nil) {
 				if c.opts.H264DecoderFactory != nil {

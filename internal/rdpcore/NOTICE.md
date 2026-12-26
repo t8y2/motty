@@ -29,7 +29,9 @@ Changed:
   closed without sending a request. The attempt that builds the channel
   handlers releases them if the connection does not come up. A graphics
   channel opened during shutdown cannot leave an acknowledgement goroutine
-  running.
+  running. EGFX writes belong to the dynamic channel instance. Closing the
+  channel finishes an ongoing write and retires its sender before the close
+  response, so pending frame acknowledgements cannot reach a reused ID.
 * After CredSSP, leave `INFO_AUTOLOGON` clear in the Client Info PDU.
   Requesting automatic logon again can leave an existing Windows session
   locked at "Please wait" on reconnect. Keep `INFO_LOGONNOTIFY` and the
