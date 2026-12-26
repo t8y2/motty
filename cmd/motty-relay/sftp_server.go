@@ -672,6 +672,35 @@ func (r *relaySFTPServer) drainMerges(gen uint64) {
 		}
 
 		if err := r.mergeAndRepublish(gen, srv, payload, true, item.Stat.ModTime); err != nil {
+			if errors.Is(err, sftpsync.ErrServerClosed) {
+				// Generation changed or server stopped mid-merge; keep the
+				// spool file intact so the new generation recovers it.
+				r.mu.Lock()
+				if gen == r.generation {
+					r.merging = false
+				}
+				r.mu.Unlock()
+				return
+			}
+			if errors.Is(err, backup.ErrNotBackup) || errors.Is(err, backup.ErrTooLarge) {
+				// Permanently malformed payload that can never decrypt under
+				// any password: record the error and remove it so it cannot
+				// wedge subsequent valid uploads.
+				log.Printf("sftp sync server: discarding corrupt upload: %v", err)
+				r.mu.Lock()
+				owned := gen == r.generation
+				if owned {
+					r.errMsg = err.Error()
+					if len(r.mergeQueue) > 0 && r.mergeQueue[0].Path == item.Path {
+						r.mergeQueue = r.mergeQueue[1:]
+					}
+				}
+				r.mu.Unlock()
+				if owned {
+					_ = r.spool.Remove(item)
+				}
+				continue
+			}
 			log.Printf("sftp sync server: merge failed (will retry): %v", err)
 			r.mu.Lock()
 			if gen == r.generation {
@@ -683,15 +712,18 @@ func (r *relaySFTPServer) drainMerges(gen uint64) {
 			return
 		}
 
-		_ = r.spool.Remove(item)
 		r.mu.Lock()
-		if gen == r.generation {
+		owned := gen == r.generation
+		if owned {
 			if len(r.mergeQueue) > 0 && r.mergeQueue[0].Path == item.Path {
 				r.mergeQueue = r.mergeQueue[1:]
 			}
 			r.mergeRetryDelay = 0
 		}
 		r.mu.Unlock()
+		if owned {
+			_ = r.spool.Remove(item)
+		}
 	}
 }
 
@@ -850,7 +882,7 @@ func (r *relaySFTPServer) mergeAndRepublish(gen uint64, srv *sftpsync.Server, pa
 	stale := gen != r.generation
 	r.mu.Unlock()
 	if stale {
-		return nil
+		return sftpsync.ErrServerClosed
 	}
 
 	if r.mergeHook != nil {

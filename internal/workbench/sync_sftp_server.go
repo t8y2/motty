@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -904,14 +905,12 @@ func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID u
 	// finish always runs on the window that is alive right now (s), never on a
 	// captured one that may have closed while the decrypt/seal was in flight.
 	finish := func(s *State, errMsg string, removeSpool bool) {
-		if removeSpool && item.path != "" && mgr.spool != nil {
-			_ = mgr.spool.Remove(sftpsync.PendingUpload{Path: item.path})
-		}
 		mgr.mu.Lock()
 		if gen != mgr.generation || opID != mgr.mergeOpID {
 			mgr.mu.Unlock()
 			return
 		}
+		spool := mgr.spool
 		mgr.merging = false
 		mgr.mergeOwner = nil
 		mgr.inFlightMerge = nil
@@ -927,6 +926,9 @@ func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID u
 			mgr.pendingMerge = true
 		}
 		mgr.mu.Unlock()
+		if removeSpool && item.path != "" && spool != nil {
+			_ = spool.Remove(sftpsync.PendingUpload{Path: item.path})
+		}
 		mgr.notifyAllWindows()
 		if s.closed || s.appAccessBlocked() {
 			return
@@ -973,9 +975,20 @@ func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID u
 			finish(state, "", true)
 			return
 		}
-		// Keep failed uploads in the pending queue so fixing the backup
-		// password or recovering from transient I/O errors merges them instead
-		// of silently losing an acknowledged snapshot.
+		if errors.Is(openErr, os.ErrNotExist) {
+			// Already removed spool file; advance to the next item.
+			finish(state, "", false)
+			return
+		}
+		if errors.Is(openErr, backup.ErrNotBackup) || errors.Is(openErr, backup.ErrTooLarge) {
+			// Permanently malformed payload that can never decrypt under any
+			// password: surface the error and remove it so subsequent valid
+			// uploads are not blocked forever.
+			finish(state, state.backupErrorText(openErr), true)
+			return
+		}
+		// Keep retryable failures (wrong password before correction, transient
+		// I/O errors) in the pending queue instead of silently losing them.
 		mgr.mu.Lock()
 		if gen == mgr.generation && opID == mgr.mergeOpID {
 			mgr.merging = false
@@ -1408,6 +1421,7 @@ func (state *State) defaultSFTPServerListenAddrForUI() string {
 }
 
 func (state *State) toggleSFTPServer() {
+	wasAll := state.effectiveAgentHostMode() == agentHostModeAll
 	if !state.sftpServer.Enabled {
 		// If credentials or backup password are not set yet, open config dialog.
 		hasPW := state.hasSyncSecret(sftpServerPasswordSecret)
@@ -1420,6 +1434,10 @@ func (state *State) toggleSFTPServer() {
 		state.sftpServer.Enabled = true
 	} else {
 		state.sftpServer.Enabled = false
+	}
+	if wasAll {
+		state.setAgentHostMode(agentHostModeAll)
+		state.syncWebAgentHosts()
 	}
 	state.save()
 	state.reconcileSFTPServer()
@@ -1512,12 +1530,17 @@ func (state *State) runSFTPServerConfigure(form *formDialog, enableOnSave bool) 
 			}
 		}
 	}
+	wasAll := state.effectiveAgentHostMode() == agentHostModeAll
 	enabled := state.sftpServer.Enabled || enableOnSave
 	state.sftpServer = savedSFTPServer{
 		Enabled:        enabled,
 		ListenAddr:     listenAddr,
 		User:           user,
 		AuthorizedKeys: authKeysText,
+	}
+	if wasAll {
+		state.setAgentHostMode(agentHostModeAll)
+		state.syncWebAgentHosts()
 	}
 	state.save()
 	state.reconcileSFTPServer()

@@ -26,8 +26,9 @@ const (
 	lockAcquireTimeout = 10 * time.Second
 	// lockStaleAge is how old a sibling lockfile must be (measured strictly on
 	// the remote server's own clock against our freshly written temp file)
-	// before a crashed writer's lock may be reclaimed.
-	lockStaleAge = 60 * time.Second
+	// before a crashed writer's lock may be reclaimed. Set well above syncTimeout
+	// so an active writer on a slow link is never preempted mid-commit.
+	lockStaleAge = 5 * time.Minute
 )
 
 // DialFunc establishes a fresh authenticated SSH client for SFTP sync.
@@ -391,7 +392,27 @@ func formatContentTag(data []byte) string {
 }
 
 func isSFTPNotExist(err error) bool {
-	return errors.Is(err, os.ErrNotExist) || errors.Is(err, sftp.ErrSSHFxNoSuchFile)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, sftp.ErrSSHFxNoSuchFile) {
+		return true
+	}
+	var se *sftp.StatusError
+	return errors.As(err, &se) && se.Code == uint32(sftp.ErrSSHFxNoSuchFile)
+}
+
+func isSFTPPermissionDenied(err error) bool {
+	if errors.Is(err, os.ErrPermission) || errors.Is(err, sftp.ErrSSHFxPermissionDenied) {
+		return true
+	}
+	var se *sftp.StatusError
+	return errors.As(err, &se) && se.Code == uint32(sftp.ErrSSHFxPermissionDenied)
+}
+
+func isSFTPOpUnsupported(err error) bool {
+	if errors.Is(err, sftp.ErrSSHFxOpUnsupported) {
+		return true
+	}
+	var se *sftp.StatusError
+	return errors.As(err, &se) && se.Code == uint32(sftp.ErrSSHFxOpUnsupported)
 }
 
 func readRemoteBytes(cli *sftp.Client, remotePath string, maxBytes int64) ([]byte, error) {
@@ -551,6 +572,7 @@ func acquireRemoteLock(ctx context.Context, cli *sftp.Client, lockPath, tmpName 
 	deadline := time.Now().Add(lockAcquireTimeout)
 	backoff := 25 * time.Millisecond
 	reclaimedStale := false
+	missingLockRetries := 0
 
 	for {
 		lockFile, err := cli.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
@@ -574,28 +596,46 @@ func acquireRemoteLock(ctx context.Context, cli *sftp.Client, lockPath, tmpName 
 			}, nil
 		}
 
-		if errors.Is(err, sftp.ErrSSHFxOpUnsupported) || errors.Is(err, sftp.ErrSSHFxPermissionDenied) || errors.Is(err, os.ErrPermission) {
+		if isSFTPOpUnsupported(err) || isSFTPPermissionDenied(err) {
 			return nil, fmt.Errorf("%w: %v", ErrLockUnsupported, err)
 		}
 
 		lockInfo, statErr := cli.Stat(lockPath)
 		if statErr != nil {
 			if isSFTPNotExist(statErr) {
-				// Previous holder just released the lock; retry immediately.
+				// A previous holder may have just released the lock between
+				// OpenFile and Stat. Allow a couple of bounded retries, then
+				// fail fast as ErrLockUnsupported if O_EXCL keeps failing while
+				// no lockfile exists.
+				missingLockRetries++
+				if missingLockRetries > 2 {
+					return nil, fmt.Errorf("%w: %v", ErrLockUnsupported, err)
+				}
+				if time.Now().After(deadline) {
+					return nil, ErrLockBusy
+				}
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
 				continue
 			}
-			return nil, mapSFTPError(err)
+			return nil, mapSFTPError(statErr)
 		}
+		missingLockRetries = 0
 
 		// Reclaim an abandoned lock only when its server-side ModTime is
 		// strictly older than our freshly written temp file by lockStaleAge.
+		// Move the stale lock aside via Rename before Remove so two concurrent
+		// reclaimers cannot delete each other's newly created lock.
 		if !reclaimedStale {
 			if tmpInfo, tmpErr := cli.Stat(tmpName); tmpErr == nil && tmpInfo.ModTime().Sub(lockInfo.ModTime()) >= lockStaleAge {
 				reclaimedStale = true
-				_ = cli.Remove(lockPath)
+				staleTmp := tempSiblingPath(lockPath) + ".stale"
+				if renErr := cli.Rename(lockPath, staleTmp); renErr == nil {
+					_ = cli.Remove(staleTmp)
+				} else if isSFTPOpUnsupported(renErr) {
+					_ = cli.Remove(lockPath)
+				}
 				continue
 			}
 		}
@@ -637,13 +677,13 @@ func replaceRemoteFile(cli *sftp.Client, tmpName, target string) error {
 		}
 		// Never fall back to non-atomic replacement on generic SSH_FX_FAILURE
 		// when posix-rename is advertised (quota/disk/read-only error).
-		if !errors.Is(err, sftp.ErrSSHFxOpUnsupported) {
+		if !isSFTPOpUnsupported(err) {
 			return err
 		}
 	} else {
 		if err := cli.PosixRename(tmpName, target); err == nil {
 			return nil
-		} else if !errors.Is(err, sftp.ErrSSHFxOpUnsupported) {
+		} else if !isSFTPOpUnsupported(err) {
 			return err
 		}
 	}
