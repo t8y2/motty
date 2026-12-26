@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/keymap"
@@ -101,6 +102,7 @@ func (state *State) prepareSnippetTree() {
 		}
 	}
 	form.drawInlineFields = func(d *ui.DrawContext) { state.paintSnippetInlineFields(d.Canvas) }
+	form.drawCommandBar = state.paintSnippetCommandBar
 }
 
 func (state *State) snippetTreeAfterLayout() {
@@ -1078,6 +1080,7 @@ func (state *State) declareSnippetInlineEditor(width float32, showAdd bool) {
 					ui.Spacer().Grow(1)
 				})
 				area := ui.TextArea(&inline.commandArea.input, m.SnippetCommand, m.SnippetCommandPlaceholder, ui.WithID(hitSnippetInlineCommand)).FillWidth().Grow(1)
+				area.DrawOver(form.drawCommandBar)
 				if area.Changed() {
 					state.applyInlineSnippetEdits()
 				}
@@ -1119,6 +1122,26 @@ func (state *State) declareSnippetInlineEditor(width float32, showAdd bool) {
 
 func (state *State) paintSnippetInlineFields(canvas *gfx.Canvas) {
 	state.paintSnippetInlineGroupField(canvas, state.snippets.inline.groupSlot.Rect())
+}
+
+// Keep the thumb in the field's right padding. The text area owns the
+// wrapped rows and the offset, so wheel, caret and drag share one view.
+func (state *State) paintSnippetCommandBar(d *ui.DrawContext) {
+	inline := &state.snippets.inline
+	area := inline.commandArea.input.GetArea()
+	height := float32(len(area.Rows)) * area.LineHeight
+	if height <= area.Content.Height {
+		return
+	}
+	track := area.Content
+	track.X += track.Width
+	track.Width = d.Rect.X + d.Rect.Width - track.X - 1
+	bar := base.LayoutScrollArea(track, gfx.Size{Height: height}, base.ScrollAreaLayout{BarSize: track.Width, OffsetY: area.Scroll})
+	paintScrollbarBar(d.Canvas, *d.Theme, bar, true, hitSnippetInlineCommandBar, state.messages.Tools.SnippetCommand, "", true, false)
+	drag := &inline.commandDrag
+	drag.Content, drag.Viewport, drag.Offset = height, track.Height, area.Scroll
+	d.Frame.DragScrollbar(drag, hitSnippetInlineCommandBar, bar, base.AxisY)
+	area.ScrollBy(drag.Offset - area.Scroll)
 }
 
 // paintSnippetsWorkspace records the Send button anchor and paints the empty

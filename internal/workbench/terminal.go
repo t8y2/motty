@@ -3912,6 +3912,16 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 			return gfx.EventResult{Handled: true, Repaint: menu.Wheel(event)}
 		}
 	}
+	if state.snippetGroupPickerOpen() {
+		inline := &state.snippets.inline
+		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, inline.groupPopup) && inline.groupPicker.Wheel(event)}
+	}
+	if event.Target == hitSnippetInlineCommandBar {
+		// The bar sits beside the text, just outside the area's wheel bounds.
+		area := state.snippets.inline.commandArea.input.GetArea()
+		event.X = area.Content.X
+		return gfx.EventResult{Handled: true, Repaint: area.Wheel(event)}
+	}
 	if result, handled := state.scrollHostFormPicker(event); handled {
 		return result
 	}
