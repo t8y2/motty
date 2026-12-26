@@ -97,6 +97,8 @@ type hostsPanel struct {
 	batch                         hostsPanelBatch
 	batchDelete, batchGroupAction bool
 	search                        ui.Field
+	hintOpen                      bool
+	hintIndex                     int
 	kind                          hostConnectionType
 	// body is the room below the header and search box; bounds is the whole
 	// panel, where a secondary press off a row offers the catalog's top-level
@@ -606,14 +608,32 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 				})
 			}
 		})
-		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, hostsPanelSidePad, 6, hostsPanelSidePad).Gap(2).Items(ui.Center).Children(func() {
-			input := ui.TextField(&panel.search, m.NavSearch, m.SearchPlaceholder, ui.WithID(hitHostsPanelSearch)).
+		if panel.stale {
+			state.rebuildHostsPanelRows()
+		}
+		searchPreview := state.hostsPanelQuickConnectPreview()
+		searchRow := ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, hostsPanelSidePad, 6, hostsPanelSidePad).Gap(4).Items(ui.Center)
+		searchRow.Children(func() {
+			input := ui.TextField(&panel.search, m.NavSearch, m.SearchPlaceholderCompact, ui.WithID(hitHostsPanelSearch)).
 				Icon(lucideIcons[iconSearch]).FontSize(metrics.FontSizeS).Height(28).Grow(1).MinWidth(0)
 			if panel.search.Text() != "" {
+				panel.hintOpen = false
 				input = input.Action(lucideIcons[iconClose], m.SearchClear)
 				if input.ActionClicked() {
 					panel.search.SetText("")
 					panel.stale = true
+				}
+			} else {
+				input = input.Action(lucideIcons[iconHelp], m.QuickConnectHint.Trigger)
+				if input.ActionClicked() {
+					ui.After(func() {
+						panel.hintOpen = !panel.hintOpen
+						if panel.hintOpen {
+							panel.hintIndex = 0
+						} else {
+							state.pendingFocus = hitHostsPanelSearch
+						}
+					})
 				}
 			}
 			if input.Changed() {
@@ -622,7 +642,13 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 			if input.Submitted() {
 				state.submitHostsPanelSearch(ui.Canvas())
 			}
+			if searchPreview.canConnect {
+				connectLabel := state.hostsConnectButtonLabel(searchPreview)
+				ui.Button(connectLabel).Hit(hitHostsPanelQuickConnect, connectLabel).
+					Icon(lucideIcons[iconPlug]).IconOnly().Primary().Size(28, 28).Shrink(0).Tooltip(connectLabel)
+			}
 		})
+		state.declareQuickConnectHintPopover(searchRow, &panel.hintOpen, &panel.hintIndex, true)
 		ui.Row().Height(hostsPanelSearch).Shrink(0).FillWidth().PadSides(0, hostsPanelSidePad, 6, hostsPanelSidePad).Gap(2).Items(ui.Center).Children(func() {
 			if state.hostTypeSelect(&panel.kind).Height(28).Grow(1).MinWidth(0).Changed() {
 				panel.stale = true
@@ -631,6 +657,7 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 			// the bulk controls are available.
 			if panel.stale {
 				state.rebuildHostsPanelRows()
+				searchPreview = state.hostsPanelQuickConnectPreview()
 			}
 			expand, collapse := state.hostsPanelExpansionActions()
 			if ui.Button(m.HostGroupActions.ExpandAll).Hit(hitHostsPanelExpand, m.HostGroupActions.ExpandAll).Icon(lucideIcons[iconChevronsExpand]).IconOnly().Ghost().Size(28, 28).Shrink(0).
@@ -650,7 +677,7 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 		if len(panel.batch.ids) != 0 {
 			panel.body.Height = max(0, panel.body.Height-hostsPanelSearch)
 		}
-		state.declareHostsPanelBody(panel)
+		state.declareHostsPanelBody(panel, searchPreview)
 		if len(panel.batch.ids) != 0 {
 			state.declareHostsPanelBatch()
 		}
@@ -660,9 +687,22 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 
 // declareHostsPanelBody declares the host tree, or what stands in its place
 // while the catalog is empty or the search finds nothing.
-func (state *State) declareHostsPanelBody(panel *hostsPanel) {
+func (state *State) declareHostsPanelBody(panel *hostsPanel, preview quickConnectPreview) {
 	m, pal := state.messages, state.pal
 	if len(panel.rows) == 0 {
+		if preview.isTemporary {
+			sub := fmt.Sprintf(m.QuickConnectHint.EmptySubFmt, preview.protocolLabel)
+			action := fmt.Sprintf(m.QuickConnectHint.EmptyActionFmt, preview.displayTarget)
+			maxBtnW := max(panel.bounds.Width-24, 120)
+			label := truncateSingleLine(ui.Canvas(), action, metrics.FontSizeS, gfx.WeightMedium, max(maxBtnW-44, 60))
+			ui.Column().Grow(1).FillWidth().Items(ui.Center).Gap(8).PadSides(24, 12, 0, 12).Children(func() {
+				ui.Text(m.QuickConnectHint.EmptyTitle).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).TextCenter().Ellipsis().FillWidth()
+				ui.Paragraph(sub, 3).FontSize(metrics.FontSizeS - 1).Color(pal.muted).LineHeight(16).TextCenter().FillWidth()
+				ui.Button(label).Hit(hitHostsPanelConnectEmpty, action).
+					Icon(lucideIcons[iconPlug]).Primary().XSmall().Height(28).MaxWidth(maxBtnW).Tooltip(action)
+			})
+			return
+		}
 		text := m.NoMatches
 		if len(state.hosts) == 0 {
 			text = m.HostsEmpty
@@ -939,13 +979,15 @@ func (state *State) connectHostsPanelHost(host Host) gfx.EventResult {
 // "ssh user@host" or "telnet host" (see looksLikeConnectionTarget). A plain
 // search word stays a filter.
 func (state *State) hostsPanelQueryConnects(query string) bool {
-	for _, host := range state.hosts {
-		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
-			return true
-		}
-	}
-	parsed, err := parseConnection(query)
-	return err == nil && looksLikeConnectionTarget(query, parsed)
+	panel := &state.hostsPanel
+	kind := panel.kind
+	return state.inspectQuickConnectQuery(
+		query,
+		kind,
+		func(host Host) bool { return kind.matches(host) },
+		"",
+		len(panel.hosts) == 0,
+	).canConnect
 }
 
 // submitHostsPanelSearch acts on Enter in the session manager's search box. A
@@ -956,6 +998,9 @@ func (state *State) hostsPanelQueryConnects(query string) bool {
 // scope, as the hosts page's protocol filter leaves its text search out.
 func (state *State) submitHostsPanelSearch(canvas *gfx.Canvas) {
 	panel := &state.hostsPanel
+	if panel.stale {
+		state.rebuildHostsPanelRows()
+	}
 	query := strings.TrimSpace(panel.search.Text())
 	if query != "" && state.hostsPanelQueryConnects(query) {
 		kind := panel.kind

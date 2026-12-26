@@ -2837,7 +2837,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.clickX11Access(id)
 		return
 	}
-	if state.clickHostOrder(id) || state.clickHostFields(id) || state.clickHostsPanel(id) || state.clickToolbarDockMenu(id) || state.clickWorkspaceTemplateManagement(id) ||
+	if state.clickHostOrder(id) || state.clickHostFields(id) || state.clickHostsPanel(id) || state.clickQuickConnectHint(id) || state.clickToolbarDockMenu(id) || state.clickWorkspaceTemplateManagement(id) ||
 		state.clickHostGroupActions(id) || state.clickTabMenu(id) {
 		return
 	}
@@ -3009,7 +3009,14 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.desktopCommandCtrlOff = !state.desktopCommandCtrlOff
 		state.save()
 	case id == hitConnect:
-		state.connectTyped()
+		if state.typedQuery() == "" {
+			if !state.hostSort.enabled {
+				state.chrome.quickConnectHintOpen = true
+				state.chrome.quickConnectHintIndex = 0
+			}
+		} else {
+			state.connectTyped()
+		}
 	case id == hitAddHost || id == hitAddHostEmpty:
 		state.openNewHostDialog()
 	case id == hitAddHostGroup || id == hitNewHostGroup || id == hitHostsPanelNewGroup:
@@ -4437,6 +4444,9 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 	if result := state.workspacePaneTabsKey(event); result.Handled {
 		return result
 	}
+	if result, handled := state.quickConnectHintKeyPress(event); handled {
+		return result
+	}
 	if result, handled := state.hostsPanelKeyPress(event); handled {
 		return result
 	}
@@ -5185,7 +5195,11 @@ func (state *State) hostsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		switch {
 		case event.Target == hitSearch:
 			if state.typedQuery() != "" {
-				state.connectTyped()
+				if state.hostsPageQuickConnectPreview().canConnect || len(state.visible) == 0 {
+					state.connectTyped()
+					return handled, true
+				}
+				state.connectSelectedHost()
 				return handled, true
 			}
 			// The window opens with the keyboard in this box, so an empty box
