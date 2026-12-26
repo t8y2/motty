@@ -214,6 +214,9 @@ func (state *State) backupDocument() (backup.Document, error) {
 	}
 	state.save()
 	if state.hasUnsavedNotes() {
+		if state.notes.saveDetail != "" {
+			return backup.Document{}, errors.New(state.noteSaveFailure())
+		}
 		return backup.Document{}, errors.New(state.notes.error)
 	}
 	if state.config == nil {

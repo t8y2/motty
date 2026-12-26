@@ -1274,35 +1274,19 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 		return errAppLocked
 	}
 	defer func() {
-		message := state.noteSaveFailure()
-		// Pending note text is not by itself a failure: a draft inside an IME
-		// composition is deliberately left unflushed by flushNoteBuffer, and a
-		// save made through pauseSave never reached the store. Only a write the
-		// store actually refused may claim the notes could not be saved.
-		failed := saveErr != nil && state.config != nil && state.pauseSave == 0 && state.hasUnsavedNotes()
-		for id, d := range state.noteDrafts() {
-			if state.noteIndex(id) < 0 {
-				continue
-			}
-			if !failed && d.problem == message {
-				d.problem = ""
-			}
-			if failed && d.problem == "" {
-				d.problem = message
-			}
+		// A skipped save is neither a refusal nor evidence of recovery.
+		if state.config == nil || state.pauseSave > 0 {
+			return
 		}
-		// The store's own words go beside the notice, so the user and a report
-		// can tell a full disk from a locked or read-only database. They are
-		// cleared with the notice they belong to.
-		switch {
-		case failed && state.notes.error == "":
-			state.notes.error = message
+		// A successful snapshot saves the previously refused records, even if
+		// an editor has since started a new IME composition. A newer build's
+		// write guard, on the other hand, fails before drafts can be flushed.
+		if saveErr != nil && (state.noteRecordsChanged() || state.saveBlocked && state.hasUnsavedNotes()) {
+			if state.notes.saveDetail == "" {
+				state.logNoteSaveFailure(saveErr)
+			}
 			state.notes.saveDetail = saveErr.Error()
-			state.logNoteSaveFailure(saveErr)
-		case failed && state.notes.error == message:
-			state.notes.saveDetail = saveErr.Error()
-		case !failed && state.notes.error == message:
-			state.notes.error = ""
+		} else {
 			state.notes.saveDetail = ""
 		}
 	}()

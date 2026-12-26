@@ -141,11 +141,7 @@ func (s *State) declareNoteSidebarEditor(n *notesUI, width float32) {
 		if mode != notePreview {
 			s.declareNoteFormattingFlow(n)
 		}
-		if n.error != "" || n.problem != "" {
-			message := n.error
-			if n.problem != "" {
-				message = n.problem
-			}
+		if message, _ := s.noteNotice(n); message != "" {
 			ui.TextSelectionArea(&n.errorSelection).Children(func() {
 				ui.Text(message).FontSize(11).Color(s.pal.danger).MarginSides(4, 0, 0, 0)
 			})

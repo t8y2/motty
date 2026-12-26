@@ -863,12 +863,9 @@ func (s *State) declareNoteEditorBody(n *notesUI, width float32, window bool) {
 	if mode != notePreview {
 		s.declareNoteFormatting(n, width, window)
 	}
-	if message := n.error; message != "" || n.problem != "" {
-		if n.problem != "" {
-			message = n.problem
-		}
+	if message, detail := s.noteNotice(n); message != "" {
 		ui.Text(message).FontSize(12).Color(s.pal.danger).MarginSides(0, 16, 0, 16)
-		if detail := n.saveDetail; detail != "" && message == s.noteSaveFailure() {
+		if detail != "" {
 			ui.Text(s.noteText("Cause: ", "原因：")+detail).FontSize(11).Color(s.pal.muted).MarginSides(0, 16, 0, 16)
 		}
 	}

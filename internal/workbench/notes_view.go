@@ -218,7 +218,6 @@ func (s *State) commitNoteInline(n *notesUI) bool {
 	v.inlineID = ""
 	v.inlineNew = false
 	n.error = ""
-	n.saveDetail = ""
 	s.noteTokens()
 	s.save()
 	return true

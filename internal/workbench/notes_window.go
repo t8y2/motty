@@ -239,10 +239,7 @@ func (s *State) declareNoteWindowBody(n *notesUI, width float32) {
 	if mode != notePreview {
 		s.declareNoteFormatting(n, width, true)
 	}
-	if message := n.error; message != "" || n.problem != "" {
-		if n.problem != "" {
-			message = n.problem
-		}
+	if message, _ := s.noteNotice(n); message != "" {
 		ui.Text(message).FontSize(12).Color(s.pal.danger)
 	}
 	s.declareNoteLinkNotice(n, width, 0, 0)

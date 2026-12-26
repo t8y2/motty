@@ -107,6 +107,12 @@ func (s *State) hasUnsavedNotes() bool {
 			return true
 		}
 	}
+	return s.noteRecordsChanged()
+}
+
+// Only these changes can reach the store. A composing or invalid draft can
+// still be pending after every record in the snapshot was saved.
+func (s *State) noteRecordsChanged() bool {
 	if len(s.notes.list) == 0 && len(s.notes.folders) == 0 && len(s.lastSaved.Notes) == 0 && len(s.lastSaved.NoteFolders) == 0 {
 		return false
 	}
