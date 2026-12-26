@@ -44,13 +44,13 @@ func (t *Terminal) logicalLineText(index, maxBytes int, preserveSpaces bool) (te
 	data := scratch[:0]
 	for index := first; index <= last; index++ {
 		line := t.bufferLine(index)
-		end := min(line.used, len(line.cells), t.cols)
+		end := min(line.used, line.cellCount(), t.cols)
 		marked := 0
 		if len(line.marks) > 0 {
 			marked = int(line.marks[len(line.marks)-1].Col) + 1
 		}
 		for end > marked {
-			cell := line.cells[end-1]
+			cell := line.cellAt(end - 1)
 			if cell.Attr&WideTail != 0 || cell.R != 0 && (preserveSpaces || index != last || cell.R != ' ') {
 				break
 			}
@@ -58,7 +58,7 @@ func (t *Terminal) logicalLineText(index, maxBytes int, preserveSpaces bool) (te
 		}
 		mark := 0
 		for x := 0; x < end; x++ {
-			cell := line.cells[x]
+			cell := line.cellAt(x)
 			if cell.Attr&WideTail != 0 {
 				continue
 			}

@@ -559,12 +559,12 @@ func (t *Terminal) rewrap(first, last int, anchors *reflowAnchors) {
 				if a.cursor {
 					// A cursor past the text keeps its column: the blanks up to
 					// it are part of the line.
-					width = max(width, min(a.col+1, len(l.cells)))
+					width = max(width, min(a.col+1, l.cellCount()))
 				}
 				a.offset, a.inRun = base+min(a.col, max(width-1, 0)), true
 			}
 		}
-		r.cells = append(r.cells, l.cells[:width]...)
+		r.cells = l.appendCells(r.cells, width)
 		if l.hyperlinks != nil && !linked {
 			linked = true
 			r.links = append(r.links[:0], make([]uint32, base)...)
@@ -612,23 +612,22 @@ func (t *Terminal) rewrap(first, last int, anchors *reflowAnchors) {
 			l = &line{id: t.nextID, at: r.run[0].at}
 		}
 		l.logical = logical
-		need := to - from
-		if cap(l.cells) < need {
-			l.cells = make([]Cell, need)
-		} else {
-			l.cells = l.cells[:need]
-		}
-		copy(l.cells, r.cells[from:to])
-		for x := range l.cells {
-			// A wide character in a one-column terminal, or half of one, cannot
-			// be shown; its cell is left blank.
-			c := l.cells[x]
-			if c.Attr&WideHead != 0 && (x+1 >= len(l.cells) || l.cells[x+1].Attr&WideTail == 0) ||
-				c.Attr&WideTail != 0 && (x == 0 || l.cells[x-1].Attr&WideHead == 0) {
-				l.cells[x] = Cell{BG: c.BG}
+		cells := r.cells[from:to]
+		for x, c := range cells {
+			// A one-column terminal cannot show a wide character.
+			if c.Attr&WideHead != 0 && (x+1 >= len(cells) || cells[x+1].Attr&WideTail == 0) ||
+				c.Attr&WideTail != 0 && (x == 0 || cells[x-1].Attr&WideHead == 0) {
+				cells[x] = Cell{BG: c.BG}
 			}
 		}
-		l.used = len(l.cells)
+		// Rewrap directly into compact rows. Expanding the entire history
+		// at once would defeat its budget during a resize. fitCols restores
+		// writable storage for the rows that end up on screen.
+		if first >= t.histCount || !l.pack(cells) {
+			l.packed = nil
+			l.cells = append(l.cells[:0], cells...)
+		}
+		l.used = len(cells)
 		l.hyperlinks = nil
 		if linked {
 			links := append([]uint32(nil), r.links[from:to]...)
@@ -636,7 +635,7 @@ func (t *Terminal) rewrap(first, last int, anchors *reflowAnchors) {
 		}
 		l.marks = l.marks[:0]
 		for _, m := range r.marks {
-			if m.offset >= from && m.offset < to && len(l.marks) < maxMarks && l.cells[m.offset-from].R != 0 {
+			if m.offset >= from && m.offset < to && len(l.marks) < maxMarks && cells[m.offset-from].R != 0 {
 				l.marks = append(l.marks, Mark{Col: uint16(m.offset - from), R: m.r})
 			}
 		}
@@ -686,10 +685,7 @@ func (t *Terminal) refillHistory(lines []*line) {
 	// numbers they showed before the resize.
 	t.scrolled = t.scrolled - uint64(oldCount) + uint64(rows)
 	if len(lines) > 0 && (t.hist == nil || len(t.hist) < len(lines)) {
-		capacity := t.histMax
-		if capacity <= 0 {
-			capacity = nextHistoryCapacity(len(t.hist), len(lines))
-		}
+		capacity := t.nextHistoryCapacity(len(lines))
 		t.hist = make([]*line, capacity)
 	}
 	clear(t.hist)
@@ -705,9 +701,15 @@ func (t *Terminal) refillHistory(lines []*line) {
 
 // trimForHistory drops l's trailing empty cells, as history stores them.
 func (l *line) trimForHistory() {
-	used := l.historyUsed(len(l.cells))
+	used := l.historyUsed(l.cellCount())
+	if l.packed != nil {
+		if used == l.cellCount() {
+			return
+		}
+		l.unpack()
+	}
 	l.used = used
-	if used == 0 {
+	if used == 0 || l.pack(l.cells[:used]) {
 		l.cells = nil
 	} else if cap(l.cells) > used+used/4+16 {
 		cells := make([]Cell, used)
@@ -733,9 +735,9 @@ func (l *line) trimForHistory() {
 // through a reflow: a character, an attribute or a link. A blank that only
 // carries a background color is padding.
 func (l *line) contentWidth() int {
-	used := len(l.cells)
+	used := l.cellCount()
 	for used > 0 {
-		c := l.cells[used-1]
+		c := l.cellAt(used - 1)
 		if c.R != 0 || c.Attr != 0 || c.tab != 0 || l.hyperlinkAt(used-1) != 0 {
 			break
 		}
@@ -759,7 +761,7 @@ func (l *line) endWidth() int {
 		minUsed = int(l.marks[len(l.marks)-1].Col) + 1
 	}
 	for used > minUsed {
-		c := l.cells[used-1]
+		c := l.cellAt(used - 1)
 		if c.R != 0 && c.R != ' ' || c.Attr&(WideHead|WideTail) != 0 || c.tab != 0 || l.hyperlinkAt(used-1) != 0 {
 			break
 		}
