@@ -1042,6 +1042,7 @@ type State struct {
 	// an open RDP session.
 	desktopResolution  desktopResolutionDialog
 	localStart         localStartPolicy
+	closedLocalTabs    []closedLocalTab
 	lastLocalDirectory string // where a local shell last was; a new local terminal starts there when no local tab is in front
 	localShellMenu     localShellSelect
 	// hiddenShells are the shells the pickers leave out, by their choice path.
@@ -3019,6 +3020,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.startElevatedTerminal("")
 	case id == hitWindowLocalTerminal || id == hitHostsLocalTerminal:
 		state.openLocalTerminal()
+	case id == hitReopenLocalTab:
+		state.reopenLocalTab()
 	case id == hitGitHub:
 		state.openExternal(aboutRepoURL)
 	case id == hitTheme:
@@ -3422,6 +3425,7 @@ func (state *State) closeWorkspace(id layoutcore.WorkspaceID) {
 // closeWorkspaceNow releases a tab after the caller has handled confirmation.
 func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
 	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	state.rememberClosedLocalTab(id)
 	place := state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(id)})
 	previousSection := state.activeSection
 	wasActive := previousSection == sectionTerminal && state.deck.ActiveWorkspace() == id

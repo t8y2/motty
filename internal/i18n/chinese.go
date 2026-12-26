@@ -857,6 +857,7 @@ var ChineseMessages = Messages{
 	MenuResourceMonitor:                       "资源监控",
 	LocalTerminal:                             "本地终端",
 	LocalTerminalTitle:                        "本机",
+	ReopenLocalTab:                            "重新打开已关闭的本地标签页",
 	TipStatsStart:                             "显示主机的 CPU、内存、网络和 GPU",
 	TipStatsStop:                              "停止资源监控",
 	TipStatsRetry:                             "重试资源监控",

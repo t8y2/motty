@@ -702,6 +702,7 @@ type Messages struct {
 	MenuResourceMonitor                      string
 	LocalTerminal                            string
 	LocalTerminalTitle                       string
+	ReopenLocalTab                           string
 
 	TipStatsStart                        string
 	TipStatsStop                         string
