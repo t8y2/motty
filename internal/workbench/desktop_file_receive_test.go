@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -306,6 +307,49 @@ func TestRDPDelayedFileWriteNotification(t *testing.T) {
 			}
 			if got := clipboard.files(); !slices.Equal(got, want) {
 				t.Fatalf("clipboard = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestRDPFileNotificationWithResolvedStagingDirectory(t *testing.T) {
+	paths := copiedFiles(t, "a.txt", "b.txt")
+	stage := filepath.Dir(paths[0])
+	link := filepath.Join(t.TempDir(), "temp")
+	requireWorkbenchSymlink(t, filepath.Dir(stage), link)
+	staged := make([]string, len(paths))
+	for i, path := range paths {
+		staged[i] = filepath.Join(link, filepath.Base(stage), filepath.Base(path))
+		resolved, err := filepath.EvalSymlinks(staged[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths[i] = resolved
+	}
+	other := copiedFiles(t, "b.txt")
+	for _, tc := range []struct {
+		name             string
+		staged, reported []string
+		accept           bool
+	}{
+		{"resolved", staged, paths, true},
+		{"link only on clipboard", paths, staged, false},
+		{"other directory", staged, []string{paths[0], other[0]}, false},
+		{"reordered", staged, []string{paths[1], paths[0]}, false},
+		{"partial", staged, paths[:1], false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
+			clipboard := &clipboardFilesFixture{}
+			state, session := singleHostWindow(t, "Win", remote, clipboard.options(false))
+			state.WindowConfig(app.Config{}).OnActivate()
+			state.Wake()
+			state.options.ClipboardFiles = func() ([]string, error) { return tc.reported, nil }
+			state.receiveDesktopFiles(session.desk, desktop.ReceivedFiles{Paths: tc.staged, Files: len(tc.staged)})
+			remote.version++
+			state.ClipboardChanged()
+			if got := state.acceptFileList(session.desk); got != tc.accept {
+				t.Fatalf("accepted next file list = %t, want %t", got, tc.accept)
 			}
 		})
 	}
