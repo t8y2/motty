@@ -144,8 +144,12 @@ docker run -d --name motty \
 
 打开 `http://localhost:8090`，登录后即可在浏览器中使用工作台。容器保存的
 所有数据都在 `/data` 卷里。对外提供前请在前面加 TLS，并设置
-`MOTTY_SECURE_COOKIES=1`。参数和限制见
+`MOTTY_SECURE_COOKIES=1`。Docker Compose 示例、参数和限制见
 [Docker](https://motty.page/zh/docs/guides/docker)。
+
+用 Docker Compose 时，password要写成映射形式；列表写法
+`- MOTTY_PASSWORD='change-me'` 里的引号会算进值里。把宿主机目录挂到
+`/data` 时，目录属主需为镜像运行使用的 uid 1000（`chown -R 1000:1000`）。
 
 ### 包管理器
 
@@ -190,6 +194,12 @@ PowerShell 里输入 `wsl`：只有 Motty 自己启动的 Shell 才能上报所�
 例如 `motty --reuse-window --dir "项目 A"`。首次启动时会照常打开窗口。
 添加 `--command "adb devices"` 会在 Shell 就绪后像用户输入一样执行这一行命令，
 执行完仍保留交互 Shell；该命令只对本终端生效，并替代 Shell 已保存的启动命令。
+
+外部启动器可添加 `--interactive-only` 让会话只保留交互 Shell、不发送后台探测，添加
+`--idle-keepalive 1m` 在确认 Shell 提示符空闲后按协议发送空闲探测（SSH 为 NUL）。间隔
+支持 1 秒到 24 小时；两个选项都只作用于本次启动打开的会话，也可与 SecureCRT
+`/SSH2 ...` 命令行一起使用。链接或 SecureCRT `/PASSWORD` 携带的一次性密码会直接使用，
+不先尝试密钥或 agent。
 
 | 操作 | macOS | Windows / Linux |
 | --- | --- | --- |
@@ -316,6 +326,13 @@ agent 通过 stdio 启动它，它只使用你对 agent 开放的主机，没有
 窗口版 HTTP MCP 与独立 stdio MCP 都不会列出未授权主机。窗口版 `list_sessions` 只列出
 打开的终端会话，其会话 ID 与主机 ID 不同；独立服务的 `list_sessions` 仍以主机 ID
 列出已授权主机，供其命令和文件工具使用。
+
+窗口版 HTTP MCP 还提供 `serial_close` 和 `serial_reopen` 控制桌面上已打开的串口
+控制台：`serial_close` 关闭端口并把设备释放给其他程序，标签页和已保留的屏幕内容
+保持不变；`serial_reopen` 按该标签页当前的串口参数（包含已保存的主机修改）在原标签页里
+重新打开端口。传入 `list_sessions` 给出的会话 `session_id`。正在执行的命令或文件传输须先结束。
+`serial_reopen` 返回 `ready`、`connecting` 或设备错误，对已打开的串口不做改动。
+两个工具都遵循 HTTP MCP 访问级别。
 
 端口转发可通过 `forward_list`、`forward_update`、`forward_create` 和
 `forward_remove` 管理。`forward_list` 返回已保存转发的 id、模式、SSH 主机、监听地址和

@@ -260,14 +260,19 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 		config.Drives = append(config.Drives, rdpcore.DriveRedirect{Name: folder.Name, LocalPath: folder.Path})
 	}
 	// H.264 is offered only where this machine has a decoder for it. Without
-	// one the capability is not advertised, and the server paints with
-	// RemoteFX or ClearCodec instead of sending pictures the client cannot show.
+	// one the capability is not advertised, and default automatic encoding
+	// falls back to lossless 32-bit bitmap instead of lossy ClearCodec/NSCodec.
 	if config.GFX && !opts.NoH264 {
+		hasCPU := h264Supported()
 		if gpuH264Supported() {
 			config.H264TextureDecoderFactory = newH264TextureDecoder
+			if hasCPU {
+				config.H264DecoderFactory = newH264Decoder
+			}
+		} else if hasCPU {
 			config.H264DecoderFactory = newH264Decoder
-		} else if h264Supported() {
-			config.H264DecoderFactory = newH264Decoder
+		} else if opts.Encoding == desktop.EncodingAuto {
+			config.GFX = false
 		}
 	}
 	config.Dial = transport.dialConn

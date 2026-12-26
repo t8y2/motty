@@ -20,7 +20,11 @@ import (
 // pictures. A machine without a decoder keeps the old behavior, where the
 // server paints with RemoteFX or ClearCodec instead.
 var h264Supported = sync.OnceValue(func() bool {
-	decoder, err := hwmediacodec.NewDecoder(context.Background(), hwmediacodec.H264)
+	decoder, err := hwmediacodec.NewDecoder(context.Background(), hwmediacodec.H264,
+		hwmediacodec.WithOutputFormat(hwmediacodec.NV12),
+		hwmediacodec.WithDecodeOrder(),
+		hwmediacodec.WithCodedFrame(),
+		hwmediacodec.WithSoftwareFallback())
 	if err != nil {
 		return false
 	}
@@ -95,7 +99,8 @@ func (d *h264TextureDecoder) Close() {
 func newH264Decoder() (egfx.H264Decoder, error) {
 	decoder, err := hwmediacodec.NewDecoder(context.Background(), hwmediacodec.H264,
 		hwmediacodec.WithOutputFormat(hwmediacodec.RGBA),
-		hwmediacodec.WithDecodeOrder())
+		hwmediacodec.WithDecodeOrder(),
+		hwmediacodec.WithSoftwareFallback())
 	if err != nil {
 		return nil, err
 	}
@@ -130,6 +135,7 @@ func (d *h264Decoder) ensureFormat(ctx context.Context, format hwmediacodec.Pixe
 	opts := []hwmediacodec.DecoderOption{
 		hwmediacodec.WithOutputFormat(format),
 		hwmediacodec.WithDecodeOrder(),
+		hwmediacodec.WithSoftwareFallback(),
 	}
 	if format == hwmediacodec.NV12 {
 		// AVC444 places its auxiliary view across padded macroblocks and

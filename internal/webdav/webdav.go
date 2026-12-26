@@ -1,5 +1,6 @@
-// Package webdav is the small part of WebDAV needed to keep one file on a
-// server: test the connection, upload, and download. It never lists or deletes.
+// Package webdav is the small part of WebDAV needed to keep the backup on a
+// server: test the connection, upload and download it, list the dated copies
+// kept beside it, and read one of those copies. It does not delete.
 package webdav
 
 import (

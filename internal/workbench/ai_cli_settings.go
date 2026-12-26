@@ -109,7 +109,11 @@ func (state *State) declareAIProviderFormDialog() {
 		Title: title, Description: description, Width: aiProviderFormWidth, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitAISetFormClose, InitialFocusID: hitAISetFormName,
 	})
-	dialog.Body(func() { state.declareAIProviderForm(withError(bodyHeight, cfg.formErr)) })
+	dialog.Body(func() {
+		ui.Scroll().FillWidth().MaxHeight(dialogViewport().Height).Shrink(1).Scrollbars().Children(func() {
+			state.declareAIProviderForm(withError(bodyHeight, cfg.formErr))
+		})
+	})
 	dialog.Footer(func() {
 		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetFormCancel) })

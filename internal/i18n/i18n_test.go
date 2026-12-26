@@ -135,3 +135,35 @@ func hasHan(value string) bool {
 	}
 	return false
 }
+
+// Chinese UI copy uses natural Chinese punctuation instead of middle dots.
+func TestChineseCatalogsAvoidMiddleDotSeparator(t *testing.T) {
+	for _, language := range []Language{Chinese, TraditionalChinese} {
+		checkNoMiddleDot(t, reflect.ValueOf(For(language)), language.String())
+	}
+}
+
+func checkNoMiddleDot(t *testing.T, value reflect.Value, path string) {
+	t.Helper()
+	switch value.Kind() {
+	case reflect.String:
+		if strings.Contains(value.String(), "·") {
+			t.Errorf("%s: %q contains middle dot separator", path, value.String())
+		}
+	case reflect.Struct:
+		for index := 0; index < value.NumField(); index++ {
+			if field := value.Type().Field(index); field.PkgPath == "" {
+				checkNoMiddleDot(t, value.Field(index), path+"."+field.Name)
+			}
+		}
+	}
+}
+
+func TestSessionLogUserClosedUsesNaturalChinese(t *testing.T) {
+	if got := For(Chinese).SessionLogs.ReasonUserClosed; got == "由你关闭" || strings.Contains(got, "由你") {
+		t.Errorf("Chinese ReasonUserClosed = %q, want natural wording", got)
+	}
+	if got := For(TraditionalChinese).SessionLogs.ReasonUserClosed; got == "由你關閉" || strings.Contains(got, "由你") {
+		t.Errorf("TraditionalChinese ReasonUserClosed = %q, want natural wording", got)
+	}
+}

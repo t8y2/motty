@@ -188,7 +188,7 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 				continue
 			}
 			if column == 2 {
-				if target := forward.listenerURL(); target != "" {
+				if target := state.forwardListenerURL(forward); target != "" {
 					ui.Button(label).Link().TextStart().PadX(pad).Width(width).Height(height).Shrink(0).
 						HitWith(hitForwardListenerLinks.At(int(forward.ID)), label, gfx.HitOptions{Role: gfx.RoleLink, Cursor: gfx.PointerCursorHand}).
 						Tooltip(target).Children(func() {
@@ -201,7 +201,7 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 		}
 		label, color := forward.status.badge(messages, state.pal)
 		state.declareForwardBadge(pad, label, color)
-		running := forward.runner != nil || forward.pending || forward.starting
+		running := state.forwardActive(forward)
 		toggleIcon, toggleLabel := uint8(iconPlay), messages.ForwardStart
 		if running {
 			toggleIcon, toggleLabel = iconStop, messages.ForwardStop

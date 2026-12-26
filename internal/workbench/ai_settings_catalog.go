@@ -265,6 +265,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		}
 	}
 	add("background_enabled", t.BgEnabled, s.bg.set && !s.bg.disabled, bg != nil && !bg.Disabled)
+	addBool("background_global", t.BgGlobal, &s.bg.global, bg != nil && bg.Global, false)
 	addBool("background_hide_application", t.BgHideApplication, &s.bg.hideApplicationBackground, bg != nil && bg.HideApplicationBackground, false)
 	add("background_visibility", t.BgVisibility, int(s.bg.visibility.Value), visibility)
 	add("background_blur", t.BgBlur, int(s.bg.blur.Value), blur)
@@ -307,6 +308,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		}
 	}
 	add("tab_number_keys", m.SettingsTabNumberKeys, s.tabNumberChoiceLabel(s.tabNumberChoice()), modifier, aiChoiceLabels(tabNumberChoices[:], s.tabNumberChoiceLabel))
+	addBool("tab_ip_suffix", m.SettingsTabIPSuffix, &s.tabIPSuffix, p.TabIPSuffix, false)
 	addBool("number_duplicate_tabs", m.SettingsNumberDuplicateTabs, &s.numberDuplicateTabs, p.NumberDuplicateTabs, false)
 	section = m.SettingsSecAlerts
 	addBool("terminal_bell", t.BellRow, &s.terminalBellOff, !p.TerminalBellOff, true)
@@ -491,5 +493,8 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	section = ""
 	add("update_source", t.GeneralUpdateSource, s.settingsUpdateSourceLabel(s.update.source), s.settingsUpdateSourceLabel(update.ParseSource(p.UpdateSource)), aiChoiceLabels(settingsUpdateSourceChoices[:], s.settingsUpdateSourceLabel))
 	add("update_at_start", t.GeneralUpdateStartup, s.updateAtStart, p.UpdateCheck != "off")
+	if s.supportsInPlaceUpdate() {
+		addBool("update_auto_download", t.GeneralUpdateAutoDownload, &s.updateAutoDownload, p.UpdateAutoDownload, false)
+	}
 	return items
 }

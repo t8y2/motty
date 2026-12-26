@@ -211,7 +211,7 @@ func TestExportSnippetsRoundTrips(t *testing.T) {
 	seedSnippets(t, options,
 		snippet{
 			Name: "Tail logs", Command: "tail -f /var/log/syslog\nls", Group: "Ops/Web",
-			Run: false, Lines: true, Shortcut: chord, Icon: snippetIconServer,
+			Run: false, Lines: true, NoBarHint: true, Shortcut: chord, Icon: snippetIconServer,
 		},
 		snippet{Name: "Uptime", Command: "uptime", Run: true},
 	)

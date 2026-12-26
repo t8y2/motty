@@ -96,6 +96,29 @@ func TestStatsFixtureAcceptsOnlyTheResourceProtocol(t *testing.T) {
 			t.Fatalf("arbitrary command %q accepted", command)
 		}
 	}
+	for _, command := range []string{"exec /bin/sh -s", "/bin/sh -s"} {
+		if !isStdinShellCommand(command) {
+			t.Fatalf("stdin shell command %q was refused", command)
+		}
+	}
+	for _, command := range []string{"exec /bin/sh -c 'id'", "sh -s", "uname -a", ""} {
+		if isStdinShellCommand(command) {
+			t.Fatalf("non-stdin shell command %q accepted", command)
+		}
+	}
+}
+
+func TestGPUProbeHandlesStdinAndQuotedScripts(t *testing.T) {
+	t.Setenv("E2E_ALLOW_EXEC", "1")
+	want := "# gpu-probe-begin\ngpu_probe() { echo 'ok'; }\n\ngpu_probe\n"
+	raw := "# motty-stats-v2\n# gpu-probe-begin\ngpu_probe() { echo 'ok'; }\n# gpu-probe-end\n"
+	if got := gpuProbe(raw); got != want {
+		t.Fatalf("raw gpuProbe = %q, want %q", got, want)
+	}
+	quoted := "exec /bin/sh -c '# motty-stats-v2\n# gpu-probe-begin\ngpu_probe() { echo '\\''ok'\\''; }\n# gpu-probe-end\n'"
+	if got := gpuProbe(quoted); got != want {
+		t.Fatalf("quoted gpuProbe = %q, want %q", got, want)
+	}
 }
 
 func TestRemoteForwardRequestRequiresLiteralLoopback(t *testing.T) {

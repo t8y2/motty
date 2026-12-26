@@ -5,6 +5,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -136,12 +137,21 @@ const (
 	// emptyAnswerRetries is how many times a turn that answered with neither
 	// prose nor a tool call is asked again before the run fails.
 	emptyAnswerRetries = 2
-	summariseNote      = "\n\nThe step limit for this task has been reached and no more tools are available. Summarise what was done, what was found, and what remains, in plain text."
+	// invalidToolArgsRetries is how many times a turn whose tool call
+	// arguments failed JSON validation (before any prose was streamed) is
+	// retried before reporting the error.
+	invalidToolArgsRetries = 1
+	summariseNote          = "\n\nThe step limit for this task has been reached and no more tools are available. Summarise what was done, what was found, and what remains, in plain text."
 	// askNote overrides the system prompt's description of running commands:
 	// a model told it can run them, with no tool definitions in the request, emits
 	// its native call markup as plain text (DeepSeek's DSML).
 	askNote           = "\n\nAsk mode is active. Use settings_search directly when offered. If note_query is offered, use it directly to search and read the note library without switching modes. All edits, saved-connection changes and terminal operations require switching to Agent. request_agent_mode runs nothing; call it when the user asks for an operation this mode withholds. The application will ask the user to switch to Agent mode and retry. Do not claim you lack permission, do not write tool-call markup as text, and do not ask the user to run commands themselves when request_agent_mode can ask for the switch."
 	noToolsAnswerNote = "\n\nAsk mode is active and the user declined switching to Agent. No tools are available. Answer from the attached terminal text and the conversation; do not claim a permission problem, do not write a tool call, and do not ask the user to run commands unless the answer genuinely cannot be given otherwise."
+	// reasoningContinueNote follows a reasoning-only turn on the request that
+	// retries it. The provider needs a user message after the assistant turn
+	// to continue it, and the note asks for what the turn stopped before
+	// producing rather than for the reasoning again.
+	reasoningContinueNote = "Continue from where your previous turn stopped. Do not repeat your reasoning; give the final answer or make the tool call now."
 )
 
 // maxToolImages is how many tool results keep their pictures in a request. A
@@ -298,13 +308,18 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 	}
 
 	var (
-		usage           llm.Usage
-		usageIncomplete bool
-		nextID          int
-		lastKey         string
-		streak          int
-		emptyAnswers    int
-		toolSteps       int
+		usage              llm.Usage
+		usageIncomplete    bool
+		nextID             int
+		lastKey            string
+		streak             int
+		emptyAnswers       int
+		invalidArgsRetries int
+		toolSteps          int
+		// replay holds reasoning-only assistant turns for the next request.
+		// They carry the thinking back so the model can continue from it,
+		// but never join the conversation history below.
+		replay []llm.Message
 	)
 	// What Run returns goes into the conversation's history for later
 	// questions, where a screenshot is long out of date: it keeps the words.
@@ -316,10 +331,14 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 
 	for turn := 1; ; turn++ {
 		final := toolSteps >= cfg.MaxSteps
+		requestMessages := msgs
+		if len(replay) > 0 {
+			requestMessages = append(append([]llm.Message(nil), msgs...), replay...)
+		}
 		req := llm.Request{
 			Model:           cfg.Model,
 			System:          cfg.System,
-			Messages:        msgs,
+			Messages:        requestMessages,
 			MaxTokens:       cfg.MaxTokens,
 			Temperature:     cfg.Temperature,
 			ReasoningEffort: cfg.ReasoningEffort,
@@ -338,14 +357,11 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 			req.Tools = specs
 		}
 		partial := false
-		send := emit
-		if cfg.RetryModel != nil {
-			send = func(e Event) {
-				if e.Kind == EventText && e.Text != "" {
-					partial = true
-				}
-				emit(e)
+		send := func(e Event) {
+			if e.Kind == EventText && e.Text != "" {
+				partial = true
 			}
+			emit(e)
 		}
 		text, calls, thinking, u, stop, err := stream(ctx, cfg.Provider, req, turn, send)
 		for err != nil && ctx.Err() == nil && cfg.RetryModel != nil {
@@ -366,20 +382,47 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 			return newMsgs(), ctx.Err()
 		}
 		if err != nil {
+			if errors.Is(err, llm.ErrInvalidToolArgs) && !partial && invalidArgsRetries < invalidToolArgsRetries {
+				invalidArgsRetries++
+				continue
+			}
 			emit(Event{Kind: EventError, Text: err.Error(), Step: turn, Usage: usage, UsageIncomplete: usageIncomplete})
 			return newMsgs(), err
 		}
 		if cfg.Mode != ModeAgent {
 			// Escalation ends the run before any operations in this batch execute.
+			// A call to a tool Ask withholds asks for the same switch as
+			// request_agent_mode: ending the turn keeps the prose before the
+			// call from passing as the whole answer, and the switch card can
+			// show the command the model wanted to run.
 			var escalation *llm.ToolCall
-			for index := range calls {
-				if calls[index].Name == tools.NameRequestAgentMode {
-					escalation = &calls[index]
-					break
+			if !final && offered[tools.NameRequestAgentMode] {
+				for index := range calls {
+					call := &calls[index]
+					if call.Name == tools.NameRequestAgentMode {
+						escalation = call
+						break
+					}
+					if !askRead(call.Name) || !offered[call.Name] {
+						escalation = call
+						break
+					}
 				}
 			}
-			if escalation != nil && !final && offered[tools.NameRequestAgentMode] {
-				emit(Event{Kind: EventAgentModeRequest, Call: *escalation, Step: turn, Usage: usage, UsageIncomplete: usageIncomplete})
+			if escalation != nil {
+				call := *escalation
+				if call.Name != tools.NameRequestAgentMode {
+					args := tools.RequestAgentModeArgs{}
+					var request struct {
+						Command string `json:"command"`
+					}
+					if json.Unmarshal([]byte(call.Arguments), &request) == nil {
+						args.Command = request.Command
+					}
+					raw, _ := json.Marshal(args)
+					call = llm.ToolCall{ID: call.ID, Name: tools.NameRequestAgentMode, Arguments: string(raw)}
+				}
+				emit(Event{Kind: EventAgentModeRequest, Call: call, Step: turn, Usage: usage, UsageIncomplete: usageIncomplete})
 				return newMsgs(), nil
 			}
 			allowed := make([]llm.ToolCall, 0, len(calls))
@@ -401,6 +444,7 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 			// not been read yet: the answer so far stays in the history and the
 			// run goes on with the interjections, rather than ending unheard.
 			if steers := takeSteers(cfg); len(steers) > 0 {
+				replay = nil
 				if strings.TrimSpace(text) != "" {
 					msgs = append(msgs, llm.Message{Role: llm.RoleAssistant, Text: text, Thinking: thinking})
 				}
@@ -411,9 +455,11 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 			}
 			// A turn with no prose and no calls is never a real answer: ask
 			// again before giving up on it, as a reasoning model can end a
-			// turn empty. The exception is an answer the provider cut off at
-			// its output limit before any prose arrived: report that as the
-			// truncation it is.
+			// turn empty. A reasoning model that stops after its thinking is
+			// handed that thinking back on the retry, the way thinking-mode
+			// providers continue from their own chain of thought. The
+			// exception is an answer the provider cut off at its output limit
+			// before any prose arrived: report that as the truncation it is.
 			if strings.TrimSpace(text) == "" {
 				if llm.StopsAtLimit(stop) {
 					emit(Event{Kind: EventDone, Step: turn, Usage: usage, StopReason: stop, UsageIncomplete: usageIncomplete})
@@ -421,12 +467,16 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 				}
 				if emptyAnswers < emptyAnswerRetries {
 					emptyAnswers++
+					if carried, ok := llm.ReasoningOnlyTurn(thinking); ok {
+						replay = append(replay, carried, llm.Message{Role: llm.RoleUser, Text: reasoningContinueNote})
+					}
 					continue
 				}
 				err := errors.New("agent: the model returned an empty answer")
 				emit(Event{Kind: EventError, Text: err.Error(), Step: turn, Usage: usage, UsageIncomplete: usageIncomplete})
 				return newMsgs(), err
 			}
+			replay = nil
 			msgs = append(msgs, llm.Message{Role: llm.RoleAssistant, Text: text, Thinking: thinking})
 			safe = len(msgs)
 			emit(Event{Kind: EventDone, Step: turn, Usage: usage, StopReason: stop, UsageIncomplete: usageIncomplete})
@@ -435,6 +485,7 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 		// Only a new user message or a tool round advances the conversation.
 		// Calls ignored during final summarization must not renew the budget.
 		emptyAnswers = 0
+		invalidArgsRetries = 0
 		toolSteps++
 
 		for i := range calls {
@@ -458,6 +509,7 @@ func Run(ctx context.Context, cfg Config, history []llm.Message, userText string
 			seen[calls[i].ID] = true
 		}
 		msgs = append(msgs, llm.Message{Role: llm.RoleAssistant, Text: text, ToolCalls: calls, Thinking: thinking})
+		replay = nil
 
 		stuck := false
 		for _, call := range calls {

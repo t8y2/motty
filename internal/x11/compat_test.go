@@ -1392,3 +1392,273 @@ func TestSetPointerMappingRemapsDeliveredButtons(t *testing.T) {
 		t.Fatalf("release detail=%d state=%#x; want button 3 with Button3Mask", ev[1], binary.LittleEndian.Uint16(ev[28:]))
 	}
 }
+
+func TestRenderARGB32GlyphsAndComponentAlpha(t *testing.T) {
+	server, c := startTestServer(t)
+	winID := c.base | 1
+	c.createTestWindow(winID, 0, 0, 6, 2, 0, 0)
+	c.mapTestWindow(winID)
+
+	dst := c.base | 2
+	src := c.base | 3
+	gsID := c.base | 4
+	maskPix := c.base | 5
+	maskPic := c.base | 6
+	gcID := c.base | 7
+	a8Pix := c.base | 8
+	a8Pic := c.base | 9
+	a8GC := c.base | 10
+	argbPix := c.base | 11
+	argbDst := c.base | 12
+	c.sync()
+
+	// Destination picture backed by the 6x2 window, cleared to opaque white.
+	var payload []byte
+	put32(&payload, dst)
+	put32(&payload, winID)
+	put32(&payload, formatRGB24)
+	put32(&payload, 0)
+	c.send(renderMajor, 4, payload)
+
+	payload = nil
+	payload = append(payload, pictOpSrc, 0, 0, 0)
+	put32(&payload, dst)
+	put16(&payload, 0xffff)
+	put16(&payload, 0xffff)
+	put16(&payload, 0xffff)
+	put16(&payload, 0xffff)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 6)
+	put16(&payload, 2)
+	c.send(renderMajor, 26, payload)
+
+	// Solid opaque #2e3436 source.
+	payload = nil
+	put32(&payload, src)
+	put16(&payload, 0x2e2e)
+	put16(&payload, 0x3434)
+	put16(&payload, 0x3636)
+	put16(&payload, 0xffff)
+	c.send(renderMajor, 33, payload)
+
+	// 1. ARGB32 glyph set with two consecutive glyphs (1x1 + 0x0 space + 2x1)
+	// so stride/framing and empty-glyph advance are all exercised.
+	payload = nil
+	put32(&payload, gsID)
+	put32(&payload, formatARGB32)
+	c.send(renderMajor, 17, payload)
+
+	payload = nil
+	put32(&payload, gsID)
+	put32(&payload, 3)
+	put32(&payload, 1) // id 1: 1x1 component-alpha pixel
+	put32(&payload, 2) // id 2: 0x0 space with xOff=1
+	put32(&payload, 3) // id 3: 2x1 pixel pair (0xff000000 empty + 0xff0080ff subpixel)
+	// glyph 1 info
+	put16(&payload, 1)
+	put16(&payload, 1)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 1)
+	put16(&payload, 0)
+	// glyph 2 info (0x0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 1)
+	put16(&payload, 0)
+	// glyph 3 info (2x1)
+	put16(&payload, 2)
+	put16(&payload, 1)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 2)
+	put16(&payload, 0)
+	// glyph 1 data: full R=255, G=0, B=0 with A=255
+	put32(&payload, 0xffff0000)
+	// glyph 3 data: empty background (A=255, RGB=0) followed by R=0, G=128, B=255
+	put32(&payload, 0xff000000)
+	put32(&payload, 0xff0080ff)
+	c.send(renderMajor, 20, payload)
+
+	payload = nil
+	payload = append(payload, pictOpOver, 0, 0, 0)
+	put32(&payload, src)
+	put32(&payload, dst)
+	put32(&payload, 0)
+	put32(&payload, gsID)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put32(&payload, 3)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put32(&payload, 1)
+	put32(&payload, 2)
+	put32(&payload, 3)
+	c.send(renderMajor, 25, payload)
+
+	// 2. Transparent ARGB32 destination: empty LCD glyph background (0xff000000)
+	// must leave destination alpha and color untouched at 0x00000000.
+	payload = nil
+	put32(&payload, argbPix)
+	put32(&payload, winID)
+	put16(&payload, 2)
+	put16(&payload, 1)
+	c.send(53, 32, payload) // CreatePixmap depth=32
+
+	payload = nil
+	put32(&payload, argbDst)
+	put32(&payload, argbPix)
+	put32(&payload, formatARGB32)
+	put32(&payload, 0)
+	c.send(renderMajor, 4, payload)
+
+	payload = nil
+	payload = append(payload, pictOpOver, 0, 0, 0)
+	put32(&payload, src)
+	put32(&payload, argbDst)
+	put32(&payload, 0)
+	put32(&payload, gsID)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put32(&payload, 1)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put32(&payload, 3)
+	c.send(renderMajor, 25, payload)
+
+	// 3. Composite with ARGB32 componentAlpha=1 mask at (4, 0).
+	payload = nil
+	put32(&payload, maskPix)
+	put32(&payload, winID)
+	put16(&payload, 1)
+	put16(&payload, 1)
+	c.send(53, 32, payload)
+
+	payload = nil
+	put32(&payload, gcID)
+	put32(&payload, maskPix)
+	put32(&payload, 0)
+	c.send(55, 0, payload)
+
+	payload = nil
+	put32(&payload, maskPix)
+	put32(&payload, gcID)
+	put16(&payload, 1)
+	put16(&payload, 1)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	payload = append(payload, 0, 32, 0, 0)
+	put32(&payload, 0xff0080ff)
+	c.send(72, 2, payload)
+
+	payload = nil
+	put32(&payload, maskPic)
+	put32(&payload, maskPix)
+	put32(&payload, formatARGB32)
+	put32(&payload, 1<<12) // CPComponentAlpha
+	put32(&payload, 1)
+	c.send(renderMajor, 4, payload)
+
+	payload = nil
+	payload = append(payload, pictOpOver, 0, 0, 0)
+	put32(&payload, src)
+	put32(&payload, maskPic)
+	put32(&payload, dst)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 4)
+	put16(&payload, 0)
+	put16(&payload, 1)
+	put16(&payload, 1)
+	c.send(renderMajor, 8, payload)
+
+	// 4. Composite with A8 mask that also sets componentAlpha=1 must still
+	// apply scalar alpha instead of zeroing RGB.
+	payload = nil
+	put32(&payload, a8Pix)
+	put32(&payload, winID)
+	put16(&payload, 1)
+	put16(&payload, 1)
+	c.send(53, 8, payload)
+
+	payload = nil
+	put32(&payload, a8GC)
+	put32(&payload, a8Pix)
+	put32(&payload, 0)
+	c.send(55, 0, payload)
+
+	payload = nil
+	put32(&payload, a8Pix)
+	put32(&payload, a8GC)
+	put16(&payload, 1)
+	put16(&payload, 1)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	payload = append(payload, 0, 8, 0, 0)
+	payload = append(payload, 0x80, 0, 0, 0)
+	c.send(72, 2, payload)
+
+	payload = nil
+	put32(&payload, a8Pic)
+	put32(&payload, a8Pix)
+	put32(&payload, formatA8)
+	put32(&payload, 1<<12)
+	put32(&payload, 1)
+	c.send(renderMajor, 4, payload)
+
+	payload = nil
+	payload = append(payload, pictOpOver, 0, 0, 0)
+	put32(&payload, src)
+	put32(&payload, a8Pic)
+	put32(&payload, dst)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 0)
+	put16(&payload, 5)
+	put16(&payload, 0)
+	put16(&payload, 1)
+	put16(&payload, 1)
+	c.send(renderMajor, 8, payload)
+	c.sync()
+
+	// x=0: glyph 1 mask 0xffff0000 => R=0x2e, G=0xff, B=0xff.
+	if b, g, r := testSnapshotPixel(t, server, winID, 0, 0); r != 0x2e || g != 0xff || b != 0xff {
+		t.Fatalf("glyph1 RGB=(%d,%d,%d), want (46,255,255)", r, g, b)
+	}
+	// x=1: skipped by 0x0 space glyph => white.
+	// x=2: glyph 3 first pixel 0xff000000 => white.
+	for _, x := range []int{1, 2} {
+		if b, g, r := testSnapshotPixel(t, server, winID, x, 0); r != 0xff || g != 0xff || b != 0xff {
+			t.Fatalf("x=%d RGB=(%d,%d,%d), want white (255,255,255)", x, r, g, b)
+		}
+	}
+	// x=3: glyph 3 second pixel 0xff0080ff => R=255, G~153, B=0x36.
+	if b, g, r := testSnapshotPixel(t, server, winID, 3, 0); r != 0xff || g < 145 || g > 160 || b != 0x36 {
+		t.Fatalf("glyph3 pixel RGB=(%d,%d,%d), want (255,~153,54)", r, g, b)
+	}
+	// x=4: Composite with ARGB32 componentAlpha mask 0xff0080ff => R=255, G~153, B=0x36.
+	if b, g, r := testSnapshotPixel(t, server, winID, 4, 0); r != 0xff || g < 145 || g > 160 || b != 0x36 {
+		t.Fatalf("componentAlpha Composite RGB=(%d,%d,%d), want (255,~153,54)", r, g, b)
+	}
+	// x=5: Composite with A8 mask (componentAlpha ignored) => neutral gray ~ (150,153,154).
+	if b, g, r := testSnapshotPixel(t, server, winID, 5, 0); r < 140 || r > 165 || g < 140 || g > 165 || b < 140 || b > 165 {
+		t.Fatalf("A8 mask with componentAlpha RGB=(%d,%d,%d), want neutral gray", r, g, b)
+	}
+
+	server.mu.Lock()
+	emptyPix := server.pixmaps[argbPix].surf.at(0, 0)
+	glyphPix := server.pixmaps[argbPix].surf.at(1, 0)
+	server.mu.Unlock()
+	if emptyPix != 0 {
+		t.Fatalf("empty LCD glyph background stamped transparent pixmap: got %#08x, want 0", emptyPix)
+	}
+	if glyphPix == 0 || (glyphPix>>24)&0xff != 0xff {
+		t.Fatalf("LCD glyph pixel missing on transparent pixmap: got %#08x", glyphPix)
+	}
+}

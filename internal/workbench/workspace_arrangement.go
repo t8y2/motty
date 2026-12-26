@@ -144,6 +144,9 @@ func orderedWorkspaceLaunch(plan WorkspaceLaunchPlan, ids []string) WorkspaceLau
 		}
 	}
 	plan.Hosts = hosts
+	if len(plan.localDirectories) == len(ids) {
+		plan.localDirectories = permuteWorkspaceItems(plan.localDirectories, kept)
+	}
 	if len(plan.PaneCommands) == len(ids) {
 		plan.PaneCommands = permuteWorkspaceItems(plan.PaneCommands, kept)
 	}
@@ -168,6 +171,9 @@ func permuteWorkspaceItems[T any](items []T, order []int) []T {
 func (state *State) reorderWorkspaceTemplatePanes(template *WorkspaceTemplate, order []int) {
 	commands := permuteWorkspaceItems(template.paneCommands(), order)
 	template.HostIDs = permuteWorkspaceItems(template.HostIDs, order)
+	if template.localDirectories != nil {
+		template.localDirectories = permuteWorkspaceItems(template.localDirectories, order)
+	}
 	template.setPaneCommands(commands)
 	if edit := &state.workspaceCommandEdit; edit.template == template.ID {
 		if pane := slices.Index(order, edit.pane+1); pane >= 0 {

@@ -1,13 +1,12 @@
-/* A scroll-pinned product tour. The window stands up as the section enters,
-   then sticks under the site header while each step reveals one state of the
-   same capture in place. The step images must be the same size and the same
-   session as the base: the reveal only masks, so a different layout would show
-   through. Scroll progress is written to custom properties by
-   landing-showcase.tsx; nothing here polls or animates on its own. */
+/* A scroll-pinned product tour. The window sits upright and sticks under the
+   site header while each step reveals one state of the same capture in place.
+   The step images must be the same size and the same session as the base: the
+   reveal only masks, so a different layout would show through. Scroll
+   progress is written to custom properties by landing-showcase.tsx; nothing
+   here polls or animates on its own. */
 
 .section {
   --showcase-nav: 3.5rem; /* replaced with the measured header height */
-  --showcase-enter: 1;
   --showcase-steps: 3;
   position: relative;
   margin-inline: auto;
@@ -68,19 +67,12 @@
   height: calc(100vh - var(--showcase-nav));
   height: calc(100svh - var(--showcase-nav));
   padding-top: 0;
-  perspective: 2000px;
-  perspective-origin: 50% 30%;
 }
 
 .section[data-live] .window {
   width: min(100%, calc((100vh - var(--showcase-nav) - 200px) * 1.6));
   width: min(100%, calc((100svh - var(--showcase-nav) - 200px) * 1.6));
   flex-shrink: 0;
-  transform-origin: 50% 100%;
-  transform: translateY(calc((1 - var(--showcase-enter)) * -20%))
-    rotateX(calc((1 - var(--showcase-enter)) * 24deg))
-    scale(calc(0.88 + 0.12 * var(--showcase-enter)));
-  will-change: transform;
 }
 
 .section[data-live] .step {

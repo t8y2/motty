@@ -25,6 +25,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"motty/internal/charset"
 )
 
 // Dialer opens a connection to the server. A host reached through a proxy or a
@@ -40,6 +42,11 @@ type Config struct {
 	User     string
 	Password string
 	TLS      TLSMode
+	// Encoding is the character set of the server's file names, one of
+	// charset.Encodings; empty or UTF-8 is the default. A legacy encoding asks
+	// a server that advertises UTF8 in FEAT to turn UTF-8 off instead of on,
+	// leaving its names in the encoding the host was set to.
+	Encoding string
 	// Timeout bounds each command and idle data I/O. Zero uses the default.
 	Timeout time.Duration
 	Dialer  Dialer
@@ -162,6 +169,13 @@ func (client *Client) dialLocked(address string) (net.Conn, error) {
 	return dialer.DialContext(ctx, "tcp", address)
 }
 
+// filenameEncodingUTF8 reports whether the configured filename encoding uses
+// UTF-8, which is also the default when none was chosen.
+func filenameEncodingUTF8(name string) bool {
+	name = strings.TrimSpace(name)
+	return name == "" || name == charset.UTF8
+}
+
 // login walks the server from its greeting to a usable account.
 func (client *Client) login(ctx context.Context) error {
 	// The greeting's code decides. A multiline banner (Pure-FTPd's, for one) has
@@ -226,7 +240,11 @@ func (client *Client) login(ctx context.Context) error {
 		return err
 	}
 	if client.feat["utf8"] {
-		if _, _, err := client.commandLocked("OPTS UTF8 ON"); err != nil {
+		option := "OPTS UTF8 OFF"
+		if filenameEncodingUTF8(client.config.Encoding) {
+			option = "OPTS UTF8 ON"
+		}
+		if _, _, err := client.commandLocked(option); err != nil {
 			return err
 		}
 	}
@@ -1042,7 +1060,7 @@ func isNotFoundFTP(err error) bool {
 		return false
 	}
 	t := strings.ToLower(fe.text)
-	for _, p := range []string{"no such", "not found", "doesn't exist", "does not exist", "cannot find", "can't find", "no file", "not exist"} {
+	for _, p := range []string{"no such", "not found", "doesn't exist", "does not exist", "cannot find", "can't find", "can't check for file existence", "cannot check for file existence", "no file", "not exist"} {
 		if strings.Contains(t, p) {
 			return true
 		}

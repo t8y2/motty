@@ -89,6 +89,7 @@ func (state *State) desktopMCPForward(id uint32) (forwardRecord, Host, error) {
 // desktopMCPForwardList lists the saved forwards whose SSH host is open to
 // agents, with their runtime status.
 func (state *State) desktopMCPForwardList() []forwardView {
+	state.syncSharedForwards()
 	views := make([]forwardView, 0, len(state.forwards))
 	for _, forward := range state.forwards {
 		if _, err := state.desktopMCPForwardHost(forward); err != nil {
@@ -126,12 +127,10 @@ func (state *State) desktopMCPUpdateForward(previous forwardRecord, a tools.Forw
 		return map[string]any{"status": "saved", "forward": forwardViewOf(*forward, true)}, nil
 	}
 	oldRecord := savedForwardOf(*forward)
-	tunnelID := forward.sessionID
-	forward.stop()
+	state.stopForwardRuntime(forward)
 	forward.DestinationHost, forward.DestinationPort = updated.DestinationHost, updated.DestinationPort
 	forward.lastError = ""
 	forward.refresh(state.messages, state.forwardHostAvailable(*forward))
-	state.releaseForwardTunnel(tunnelID)
 	state.syncLinkWatch()
 	state.status = state.messages.ForwardUpdated + forward.Label
 	oldKey := configstore.Key{Kind: "forward", ID: savedForwardRecordID(oldRecord)}
@@ -197,10 +196,8 @@ func (state *State) desktopMCPRemoveForward(previous forwardRecord) (map[string]
 	oldKey := configstore.Key{Kind: "forward", ID: savedForwardRecordID(oldRecord)}
 	id, label := forward.ID, forward.Label
 	view := forwardViewOf(*forward, false)
-	tunnelID := forward.sessionID
-	forward.stop()
+	state.stopForwardRuntime(forward)
 	state.forwards = slices.Delete(state.forwards, index, index+1)
-	state.releaseForwardTunnel(tunnelID)
 	state.syncLinkWatch()
 	if state.selectedForwardID == id {
 		state.selectedForwardID = 0
@@ -233,7 +230,7 @@ func (state *State) desktopMCPStartForward(previous forwardRecord) (map[string]a
 	if savedForwardOf(*forward) != savedForwardOf(previous) {
 		return nil, errors.New("forward changed during this request; list forwards and try again")
 	}
-	if !forwardRunnerActive(forward) {
+	if !state.forwardActive(forward) {
 		state.beginForwardStart(forward)
 		if forward.status == forwardStoppedError || forward.status == forwardHostUnavailable {
 			if forward.lastError != "" {

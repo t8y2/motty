@@ -21,6 +21,7 @@ import (
 // stream in each direction. The caller builds the script with quoted paths;
 // the transport wraps it as `docker exec` through the host connection.
 type ContainerRunner interface {
+	// Run returns what the script printed as well when it exits non-zero.
 	Run(ctx context.Context, script string) ([]byte, error)
 	OpenRead(ctx context.Context, script string) (io.ReadCloser, error)
 	OpenWrite(ctx context.Context, script string) (io.WriteCloser, error)
@@ -197,15 +198,15 @@ func (remote *containerRemote) ReadDir(directory string) ([]os.FileInfo, error) 
 	if target != "/" && !strings.HasSuffix(target, "/") {
 		target += "/"
 	}
-	command, err := scpclient.Command("LC_ALL=C ls -lA -- {}", target)
+	command, err := scpclient.Command(scpclient.PlainListEnv+" "+listFolder, target)
 	if err != nil {
 		return nil, err
 	}
-	out, err := remote.runScript(command)
+	infos, err := parseFolderListing(remote.runScript(command))
 	if err != nil {
 		return nil, mapContainerError(err, directory)
 	}
-	return parseDeviceListing(out), nil
+	return infos, nil
 }
 
 // Open streams one file out of the container.
@@ -279,12 +280,12 @@ func (remote *containerRemote) Close() error {
 
 // Lstat describes a path inside the container without following a symbolic link.
 func (remote *containerRemote) Lstat(name string) (os.FileInfo, error) {
-	return remote.stat("LC_ALL=C ls -ld -- {}", name)
+	return remote.stat(scpclient.PlainListEnv+" ls -ld -- {}", name)
 }
 
 // Stat follows symbolic links to their final target.
 func (remote *containerRemote) Stat(name string) (os.FileInfo, error) {
-	info, err := remote.stat("LC_ALL=C ls -ldL -- {}", name)
+	info, err := remote.stat(scpclient.PlainListEnv+" ls -ldL -- {}", name)
 	if err != nil {
 		return nil, err
 	}

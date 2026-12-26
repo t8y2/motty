@@ -204,7 +204,11 @@ func snippetRecordFits(entry snippet, order int) bool {
 // primary modifier is written as the primary one, not as the key it is on this
 // platform, so another platform reads it as its own.
 func (entry snippet) saved(order int) savedSnippet {
-	saved := savedSnippet{RecordID: entry.recordID, Name: entry.Name, Command: entry.Command, Run: entry.Run, Background: entry.Background, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: order}
+	saved := savedSnippet{
+		RecordID: entry.recordID, Name: entry.Name, Command: entry.Command,
+		Run: entry.Run, Background: entry.Background, Lines: entry.Lines, NoBarHint: entry.NoBarHint,
+		Group: entry.Group, Icon: entry.Icon.saved(), Order: order,
+	}
 	if entry.Shortcut.Valid() {
 		saved.Shortcut = entry.Shortcut.Name()
 		saved.ShortcutModifiers = uint8(entry.Shortcut.Modifiers &^ keymap.Primary)
@@ -338,6 +342,7 @@ var syncedSettings = map[string]bool{
 	"terminal_middle_click_paste_off": true,
 	"terminal_tab_title":              true, // read legacy shared preference
 	"tab_title_mode":                  true,
+	"tab_ip_suffix":                   true,
 	"number_duplicate_tabs":           true,
 	"terminal_show_latency":           true,
 	"toolbars":                        true,

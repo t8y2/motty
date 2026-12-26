@@ -11,6 +11,7 @@ A remote-desktop host opens as a tab that shows a picture instead of a terminal.
 - Encodings Raw, CopyRect, RRE, Hextile and ZRLE
 - Desktop resize, including ExtendedDesktopSize with its list of screens and macOS Screen Sharing's DisplayInfo2 display list with SetDisplay
 - Pointer, keyboard and text clipboard
+- Scrolling a macOS Screen Sharing server follows the gesture's distance: a trackpad gesture moves the remote content as many points as it travels, and a mouse wheel notch scrolls about a notch's worth
 
 ## RealVNC system accounts
 
@@ -79,8 +80,10 @@ the same text, use Paste.
 To send text from one VNC session to another desktop, paste it there.
 Switching tabs or windows and clicking the target desktop won't send it.
 
-Servers that support Extended Clipboard can exchange UTF-8 text. Other
-servers use Latin-1 and receive `?` for characters outside that range.
+Servers that support Extended Clipboard can exchange UTF-8 text. macOS Screen
+Sharing exchanges UTF-8 text through its own pasteboard protocol, in both
+directions. Other servers use Latin-1 and receive `?` for characters outside
+that range.
 
 ## Not supported
 

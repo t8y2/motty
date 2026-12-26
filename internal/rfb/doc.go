@@ -17,7 +17,9 @@
 // display list (as a pseudo-rectangle or the 0x51 server message) and its
 // SetDisplay client message; pointer, key and clipboard messages: UTF-8 text
 // through Extended Clipboard or TightVNC's clipboard capabilities where the
-// server supports them, and Latin-1 text otherwise. What it does not: VeNCrypt
+// server supports them, macOS Screen Sharing's own pasteboard messages
+// (ViewerInfo, AutoPasteboard, MiscStatus, ClipboardFetch and ClipboardSend)
+// for a Mac, and Latin-1 text otherwise. What it does not: VeNCrypt
 // and other TLS security types, the cursor shape pseudo-encoding (the server
 // then draws the cursor into the framebuffer), the extended clipboard's other
 // formats (RTF, HTML, images, files), Tight and the other encodings, audio.

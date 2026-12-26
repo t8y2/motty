@@ -148,8 +148,8 @@ func (state *State) paintTabAlertTitle(canvas *gfx.Canvas, tab *barTab, strip gf
 	}
 	style := gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.success}
 	label := canvas.FitLine(tab.label, style.Size, style.Weight, bounds.Width)
-	if tab.pathLabel != "" {
-		label = elideTabDirectory(tab.pathLabel, func(value string) bool {
+	if tab.keepLabelEnd {
+		label = elideTabLabel(tab.label, func(value string) bool {
 			return canvas.TextWidthWeight(value, style.Size, style.Weight) <= bounds.Width
 		})
 	}

@@ -5,7 +5,11 @@ import (
 	"motty/internal/configformat"
 )
 
-const fileFooterSingleRowMinWidth = float32(800)
+// fileFooterSingleRowMinWidth is the least width of the footer's content for
+// one row to hold the encoding, line ending, indentation, language, wrap and
+// view controls beside the save actions, in the longer of the catalogs. A
+// narrower footer splits into two rows whatever state the document is in.
+const fileFooterSingleRowMinWidth = float32(1040)
 
 type documentSyntax struct {
 	language string

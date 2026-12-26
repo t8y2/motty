@@ -35,6 +35,8 @@ const shortcutSchemaVersion = 1
 // workspace metadata to restore tabs without reconnecting. Run-local numeric
 // IDs are not saved; stable host catalog IDs are.
 type savedState struct {
+	WorkspaceDirectories map[string]savedWorkspaceDirectories `json:"workspace_directories,omitempty"`
+
 	RecentConnectSort   bool                        `json:"recent_connect_sort,omitempty"`
 	RecentConnections   map[string]time.Time        `json:"recent_connections,omitempty"`
 	SFTPLastDirectories map[string]savedSFTPLastDir `json:"sftp_last_directories,omitempty"`
@@ -65,6 +67,7 @@ type savedState struct {
 	TabHoverDelayMS            int                     `json:"tab_hover_delay_ms,omitempty"`
 	TabNumbers                 bool                    `json:"tab_numbers,omitempty"`
 	TabIconsHidden             bool                    `json:"tab_icons_hidden,omitempty"`
+	TabIPSuffix                bool                    `json:"tab_ip_suffix,omitempty"`
 	NumberDuplicateTabs        bool                    `json:"number_duplicate_tabs,omitempty"`
 	HiddenNav                  []string                `json:"hidden_nav,omitempty"`
 	NavOrder                   []string                `json:"nav_order,omitempty"`
@@ -272,6 +275,7 @@ type savedState struct {
 	CustomEditorPath      string              `json:"custom_editor_path,omitempty"`
 	Toolbars              *savedToolbars      `json:"toolbars,omitempty"`
 	UpdateCheck           string              `json:"update_check,omitempty"`
+	UpdateAutoDownload    bool                `json:"update_auto_download,omitempty"`
 	UpdateSource          string              `json:"update_source,omitempty"`
 	CloseAction           string              `json:"close_action,omitempty"`
 	KeepWindowsOnExit     string              `json:"keep_windows_on_exit,omitempty"`
@@ -444,6 +448,7 @@ type savedSnippet struct {
 	Run        bool   `json:"run,omitempty"`
 	Background bool   `json:"background,omitempty"`
 	Lines      bool   `json:"lines,omitempty"`
+	NoBarHint  bool   `json:"no_bar_hint,omitempty"`
 	Group      string `json:"group,omitempty"`
 	Icon       string `json:"icon,omitempty"`
 	Order      int    `json:"order,omitempty"`
@@ -788,6 +793,7 @@ func (state *State) snapshot() savedState {
 		TabHoverDelayMS:              state.tabHoverDelayMS,
 		TabNumbers:                   state.tabNumbers,
 		TabIconsHidden:               state.tabIconsHidden,
+		TabIPSuffix:                  state.tabIPSuffix,
 		NumberDuplicateTabs:          state.numberDuplicateTabs,
 		HiddenNav:                    state.hiddenNav.savedKeys(),
 		NavOrder:                     state.navOrderKeys(),
@@ -965,6 +971,7 @@ func (state *State) snapshot() savedState {
 		CustomEditorPath:           state.customEditorPath,
 		Toolbars:                   state.toolbars.sharedSnapshot(state.terminalToolbarPosition, state.terminalToolbarSize),
 		UpdateCheck:                updateCheckString(state.updateAtStart),
+		UpdateAutoDownload:         state.updateAutoDownload,
 		UpdateSource:               state.update.source.String(),
 		CloseAction:                state.closeAction.String(),
 		KeepWindowsOnExit:          state.keepWindows.String(),
@@ -983,12 +990,12 @@ func (state *State) snapshot() savedState {
 		HostCatalogVersion:         hostCatalogSchemaVersion,
 		Hosts:                      make([]savedHost, 0, len(state.hosts)),
 		HostGroups:                 make([]savedHostGroup, 0, len(state.hostGroups)),
-		WorkspaceTemplates:         cloneWorkspaceTemplates(state.templates),
 		IdentityFiles:              make([]string, 0, len(state.identities)),
 		Forwards:                   make([]savedForward, 0, len(state.forwards)),
 		Proxies:                    make([]savedProxy, 0, len(state.proxies)),
 		Sessions:                   make([]savedSession, 0, len(state.sessions)),
 	}
+	saved.saveWorkspaceTemplates(state.templates)
 	if state.localProxyPortSet {
 		saved.LocalProxyPort = int(state.localProxyPort)
 	}
@@ -1750,6 +1757,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalRightClickPaste = saved.TerminalRightClickPaste
 	state.terminalMiddleClickPasteOff = saved.TerminalMiddleClickPasteOff
 	state.terminalCtrlVPasteOff = saved.TerminalCtrlVPasteOff
+	state.tabIPSuffix = saved.TabIPSuffix
 	state.numberDuplicateTabs = saved.NumberDuplicateTabs
 	state.tabTitleMode = saved.TabTitleMode
 	if state.tabTitleMode == "" && saved.TerminalTabTitle {
@@ -1910,12 +1918,7 @@ func (state *State) restoreShared(saved savedState) {
 		saved = folded
 	}
 	state.applyTerminalSixelCompatMode(saved.TerminalSixelCompatMode)
-	state.templates = state.templates[:0]
-	for _, template := range saved.WorkspaceTemplates {
-		if normalized, err := normalizeWorkspaceTemplate(template); err == nil {
-			state.templates = append(state.templates, normalized)
-		}
-	}
+	state.restoreWorkspaceTemplates(saved)
 	state.hostGroups = state.hostGroups[:0]
 	for _, entry := range saved.HostGroups {
 		name := normalizeHostGroupPath(entry.Name)
