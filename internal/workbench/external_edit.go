@@ -102,11 +102,14 @@ type externalEdit struct {
 	// was captured, with the size and time recorded alongside. A save that
 	// lands while the server's copy is being read makes the file newer than
 	// that agreement, and the replacement must then leave it alone and ask
-	// again.
-	reloadSum   [sha256.Size]byte
-	reloadSize  int64
-	reloadTime  time.Time
-	reloadBound bool
+	// again. When the content could not be read at the moment of the choice,
+	// reloadSummed is false and the size and time alone say which copy that
+	// is.
+	reloadSum    [sha256.Size]byte
+	reloadSize   int64
+	reloadTime   time.Time
+	reloadSummed bool
+	reloadBound  bool
 	// kept is the content digest the user kept over a conflict; waiting for new save.
 	kept           [sha256.Size]byte
 	forceSend      bool
@@ -1056,16 +1059,27 @@ func (state *State) reloadOverConflict(id uint32) string {
 	// Snapshot the copy the user agreed to discard before anything is set to
 	// waiting, so the binding is complete the moment the reload is in flight.
 	// The read of the server's copy takes a while, and a save that lands
-	// meanwhile must survive it; the digest, size and time together say
-	// which local content that is.
-	if data, info, err := readExternalEditFile(edit.local, externalEditLimit(edit.binary)); err == nil {
-		edit.reloadSum, edit.reloadBound = sha256.Sum256(data), true
-		edit.reloadSize, edit.reloadTime = info.Size(), info.ModTime()
+	// meanwhile must survive it. The stat goes first, the content second:
+	// a save in flight can make either observation, and binding to the older
+	// one means the settling pass sees the newer save as a change — the same
+	// stat-first order there keeps that check closest to the replacement.
+	// When the content cannot be read (a save holds the file), the size and
+	// time alone still bind the copy, and a later save changes them.
+	edit.reloadBound = true
+	info, err := os.Stat(edit.local)
+	if err != nil {
+		edit.reloadSum, edit.reloadSize = [sha256.Size]byte{}, 0
+		edit.reloadTime, edit.reloadSummed = time.Time{}, false
 	} else {
-		edit.reloadBound = false
+		edit.reloadSize, edit.reloadTime = info.Size(), info.ModTime()
+	}
+	if data, _, err := readExternalEditFile(edit.local, externalEditLimit(edit.binary)); err == nil {
+		edit.reloadSum, edit.reloadSummed = sha256.Sum256(data), true
+	} else {
+		edit.reloadSum, edit.reloadSummed = [sha256.Size]byte{}, false
 	}
 	edit.asking, edit.conflicted = true, false
-	if info, err := os.Stat(edit.local); err == nil {
+	if info != nil {
 		edit.seenSize, edit.seenTime = info.Size(), info.ModTime()
 	}
 	return ""
@@ -1081,23 +1095,35 @@ func (state *State) reloadedExternalEdit(view *sftpView, id uint32, content []by
 	}
 	// The user agreed to discard the copy as it was when the reload was
 	// asked for, not whatever the editor saved while the server's copy was
-	// being read. A copy that changed in content, size or time goes back to
-	// the conflict state, which the next pass offers again, so the newer
-	// save is decided about, not lost.
+	// being read. The stat says whether the copy still is that copy; when it
+	// was readable at the moment of the choice, the content must match too,
+	// which catches a replacement that kept the size and time. A copy that
+	// changed goes back to the conflict state, which the next pass offers
+	// again, so the newer save is decided about, not lost.
 	if edit.reloadBound {
-		if data, info, err := readExternalEditFile(edit.local, externalEditLimit(edit.binary)); err != nil ||
-			sha256.Sum256(data) != edit.reloadSum || info.Size() != edit.reloadSize || !info.ModTime().Equal(edit.reloadTime) {
-			edit.reloadSum, edit.reloadBound = [sha256.Size]byte{}, false
+		info, err := os.Stat(edit.local)
+		if err != nil || info.Size() != edit.reloadSize || !info.ModTime().Equal(edit.reloadTime) {
+			edit.reloadSum, edit.reloadSummed = [sha256.Size]byte{}, false
+			edit.reloadSize, edit.reloadTime, edit.reloadBound = 0, time.Time{}, false
 			edit.asking, edit.conflicted = false, true
 			state.fileOpenNotice(view.detached, edit.name,
 				fmt.Sprintf(state.messages.Tools.ExtEditReloadChangedFmt, edit.name), components.ToastWarning)
 			return
 		}
+		if edit.reloadSummed {
+			data, _, err := readExternalEditFile(edit.local, externalEditLimit(edit.binary))
+			if err != nil || sha256.Sum256(data) != edit.reloadSum {
+				edit.reloadSum, edit.reloadSummed = [sha256.Size]byte{}, false
+				edit.reloadSize, edit.reloadTime, edit.reloadBound = 0, time.Time{}, false
+				edit.asking, edit.conflicted = false, true
+				state.fileOpenNotice(view.detached, edit.name,
+					fmt.Sprintf(state.messages.Tools.ExtEditReloadChangedFmt, edit.name), components.ToastWarning)
+				return
+			}
+		}
 	}
-	// A copy whose snapshot could not be taken was unreadable at the moment
-	// of the choice, so no later save can exist to protect; replacing it is
-	// then as safe as the pre-conflict behavior.
-	edit.reloadSum, edit.reloadBound = [sha256.Size]byte{}, false
+	edit.reloadSum, edit.reloadSummed = [sha256.Size]byte{}, false
+	edit.reloadSize, edit.reloadTime, edit.reloadBound = 0, time.Time{}, false
 	sum := sha256.Sum256(content)
 	// Replace the copy atomically: a failed write must leave the conflicting
 	// local edits in place for Keep/Replace rather than truncating them.
