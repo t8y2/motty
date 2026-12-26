@@ -35,7 +35,7 @@ volumes:
   motty-data:
 ```
 
-打开 `http://localhost:8090`，用 `MOTTY_PASSWORD` 登录。容器监听非回环地址时必须设置密码或 token；只在本机访问时可改用 `-p 127.0.0.1:8090:8090` 并省略密码。
+打开 `http://localhost:8090`，用 `MOTTY_PASSWORD` 登录。只在本机访问时可改用 `-p 127.0.0.1:8090:8090`，仍需设置密码或 token。
 
 环境变量的值按原样读取。`docker run` 示例里的引号由 shell 去掉；Compose 的列表写法（`- MOTTY_PASSWORD='change-me'`）不会去掉引号，password会变成 `'change-me'`，直接输入 `change-me` 会提示密码错误。请用上面的映射写法，或在列表写法里不加引号。
 
@@ -47,7 +47,7 @@ volumes:
 
 ## TLS 与访问控制
 
-对外暴露前，在容器前放一个提供 TLS 的反向代理，并设置 `-e MOTTY_SECURE_COOKIES=1`，让登录 Cookie 只经 HTTPS 发送。会话、保存的密码和本地 Shell 的安全性取决于这层传输。
+对外提供服务前，请配置 TLS 反向代理，保留浏览器原始的 `Host`（含非默认端口）和 `Origin`。设置 `-e MOTTY_SECURE_COOKIES=1`，让 relay 按 HTTPS 校验来源，并让登录 Cookie 只经 HTTPS 发送。使用 token 时也需要开启此选项。若只允许一个访问域名，可设置 `-e MOTTY_PUBLIC_HOST=relay.example.com`，使用非默认端口时需带上端口号。
 
 也可以用 `-e MOTTY_TOKEN=...` 使用固定 token 访问，或用 `-allow host:port,...` 限制 relay 代为拨号的目标（例如远程转发的目的端）。
 
