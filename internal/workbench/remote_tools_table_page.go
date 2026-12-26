@@ -138,7 +138,7 @@ func (state *State) declareRemoteToolsTable(tab remoteTab, fallbackWidth float32
 						allChecked, partial, total := state.selectAllState()
 						selectAllID := state.remoteSelectAllID()
 						box := ui.Checkbox(state.pageFlag(allChecked), "").Hit(selectAllID, state.messages.Tools.RemoteSelectAll).
-							Mixed(partial).Shrink(0)
+							Mixed(partial).Fill().HitExact()
 						if total == 0 || view.loading {
 							box.Disabled(true)
 						}
@@ -366,7 +366,7 @@ func (state *State) declareRemoteTableRow(row ui.ListRow) {
 		ui.Row().Width(remoteTableCheckWidth).Height(height).Shrink(0).Justify(ui.Center).Items(ui.Center).Children(func() {
 			if record.selectable {
 				checkID := state.remoteRowCheckScope().At(row.Index)
-				box := ui.Checkbox(state.pageFlag(checked), "").Hit(checkID, record.cells[0]).Mixed(partial).Shrink(0)
+				box := ui.Checkbox(state.pageFlag(checked), "").Hit(checkID, record.cells[0]).Mixed(partial).Fill().HitExact()
 				if view.loading {
 					box.Disabled(true)
 				}

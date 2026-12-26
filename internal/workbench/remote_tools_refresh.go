@@ -82,29 +82,32 @@ func (state *State) drawRemoteRefreshControl(d *ui.DrawContext) {
 	}, foreground)
 }
 
+// The clock and chevron reserve the same space in both presentations. Keep
+// the button stable when switching from the action name to a short interval.
+const remoteAutoInsets = 56
+
+func (state *State) remoteAutoWidth() float32 {
+	canvas, size := ui.Canvas(), state.Theme().Metrics.FontSizeM
+	label := state.messages.Tools.RemoteAutoRefresh
+	width := canvas.TextWidthWeight(label, size, gfx.WeightMedium)
+	if state.remote.auto.enabled {
+		state.remoteAutoAccessibleLabel()
+		width = max(width, canvas.TextWidthWeight(state.remote.auto.label, size, gfx.WeightMedium))
+	}
+	return width + remoteAutoInsets
+}
+
 // drawRemoteAutoControl paints the auto-refresh button, including its countdown
 // and its clock hands.
 func (state *State) drawRemoteAutoControl(d *ui.DrawContext) {
 	canvas := d.Canvas
-	m, theme, auto := state.messages.Tools, *d.Theme, &state.remote.auto
+	theme, auto := *d.Theme, &state.remote.auto
 	auto.now = canvas.Now()
 	if auto.enabled && (auto.now < auto.started || auto.next > auto.now+auto.period()) {
 		// Moving between the main window and a standalone window switches to a
 		// canvas with a different monotonic clock epoch; re-anchor cleanly.
 		auto.started = auto.now
 		auto.next = auto.now + auto.period()
-	}
-	format, seconds := m.RemoteAutoRefresh, 0
-	if auto.enabled {
-		format, seconds = m.RemoteRefreshIntervalFmt, int(auto.period()/time.Second)
-	}
-	if auto.label == "" || auto.labelFormat != format || auto.labelSeconds != seconds || auto.labelAction != m.RemoteAutoRefresh {
-		auto.labelFormat, auto.labelSeconds, auto.labelAction = format, seconds, m.RemoteAutoRefresh
-		auto.label = format
-		if auto.enabled {
-			auto.label = fmt.Sprintf(format, seconds)
-		}
-		auto.accessibleLabel = m.RemoteAutoRefresh + ": " + auto.label
 	}
 	label, foreground := auto.label, theme.MutedForeground
 	buttonTheme := theme
@@ -125,7 +128,7 @@ func (state *State) drawRemoteAutoControl(d *ui.DrawContext) {
 	}
 	canvas.DrawIcon(remoteRefreshClock, clock, foreground)
 	canvas.DrawIcon(remoteRefreshHands[phase], clock, foreground)
-	canvas.Label(label, gfx.Rect{X: clock.X + 24, Y: d.Rect.Y, Width: max(d.Rect.Width-56, 0), Height: d.Rect.Height}, gfx.TextStyle{Size: theme.Metrics.FontSizeM, Weight: gfx.WeightMedium, Color: foreground})
+	canvas.Label(label, gfx.Rect{X: clock.X + 24, Y: d.Rect.Y, Width: max(d.Rect.Width-remoteAutoInsets, 0), Height: d.Rect.Height}, gfx.TextStyle{Size: theme.Metrics.FontSizeM, Weight: gfx.WeightMedium, Color: foreground})
 	canvas.DrawIcon(icons.ChevronDown, gfx.Rect{X: d.Rect.X + d.Rect.Width - 20, Y: d.Rect.Y + (d.Rect.Height-12)/2, Width: 12, Height: 12}, foreground)
 	if auto.enabled {
 		remaining := max(auto.next-auto.now, 0)

@@ -107,8 +107,16 @@ func (state *State) ensureRemoteToolsModalControls() {
 	view.imageFilterLbl = state.remoteImageFilterLabel
 	view.autoMenu = state.declareRemoteAutoMenu
 	view.autoDraw = state.drawRemoteAutoControl
-	view.body = func() { state.declareRemoteToolsBody() }
-	view.footer = func() { state.declareRemoteToolActions() }
+	// Viva's dialog footer has room for one line. Keep its final line in the
+	// footer and let earlier lines take space from the flexible table above it.
+	var actions [10]components.ButtonAction
+	var first, count int
+	view.body = func() {
+		state.declareRemoteToolsBody()
+		actions, count = state.remoteToolActions()
+		first = state.declareRemoteActionOverflow(actions[:count])
+	}
+	view.footer = func() { state.declareRemoteToolActions(actions[first:count]) }
 	view.detailsAct = state.clickRemoteTools
 	view.processMenu = func(menu *ui.MenuItems) {
 		after := func(fn func()) { ui.After(fn) }
@@ -120,18 +128,27 @@ func (state *State) ensureRemoteToolsModalControls() {
 	}
 }
 
+func remoteChoiceWidth[T comparable](theme gfx.Theme, choices []T, label func(T) string, minimum float32) float32 {
+	var options [len(containerTabChoices)]components.SegmentOption
+	for i, choice := range choices {
+		options[i].Label = label(choice)
+	}
+	return max(minimum, components.SegmentedControlWidth(ui.Canvas(), theme, options[:len(choices)]))
+}
+
 // declareRemoteToolsBody declares the tools dialog's body: the toolbar, the
 // table of the tab the paint started with, and the status line under it.
 func (state *State) declareRemoteToolsBody() {
 	view := &state.remote
 	m := state.messages.Tools
 	tab := view.tab
-	ui.Container().Fill().Children(func() {
+	theme := state.Theme()
+	ui.Container().Grow(1).Shrink(1).Children(func() {
 		// The tabs and the refresh controls share a line once the dialog's body
 		// is wide enough for both; a narrower body puts the controls on a line
 		// of their own under the tabs.
-		ui.Column().Shrink(0).Gap(8).From(ui.Width(remoteToolsInlineToolbarWidth), func(b ui.Box) { b.Row().Gap(12) }).Children(func() {
-			ui.Row().Height(remoteToolbarHeight).Grow(1).Shrink(1).Items(ui.Center).Children(func() {
+		ui.Flow().Shrink(0).Gap(remoteToolsToolbarGap).LineGap(8).Children(func() {
+			ui.Row().Height(remoteToolbarHeight).Shrink(1).Items(ui.Center).Children(func() {
 				if view.mode == remoteModeProcesses {
 					if view.hasContainerEngine {
 						if ui.Choice(&view.processScope, remoteProcessScopeChoices[:], view.processScopeLabel).Width(360).Shrink(1).FillHeight().Changed() {
@@ -142,13 +159,14 @@ func (state *State) declareRemoteToolsBody() {
 						ui.Text(m.RemoteProcessesTitle).FontSize(state.Theme().Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text)
 					}
 				} else {
-					if ui.Choice(&view.tab, state.containerTabs(), view.tabLabel).Width(520).Shrink(1).FillHeight().Changed() {
+					tabs := state.containerTabs()
+					width := remoteChoiceWidth(theme, tabs, view.tabLabel, 520)
+					if ui.Choice(&view.tab, tabs, view.tabLabel).Width(width).Shrink(1).FillHeight().Changed() {
 						state.applyRemoteTab()
 					}
 				}
 			})
-			ui.Row().Height(remoteToolbarHeight).Shrink(0).Items(ui.Center).Gap(6).Children(func() {
-				ui.Spacer()
+			ui.Flow().Grow(1).Justify(ui.End).Items(ui.Center).Gap(6).Children(func() {
 				if view.mode == remoteModeContainers && len(view.dockerContexts) > 1 {
 					activeCtx := state.activeDockerContext()
 					ctxTip := fmt.Sprintf(m.RemoteDockerContextFmt, activeCtx)
@@ -211,12 +229,13 @@ func (state *State) declareRemoteFilterBar(tab remoteTab, act func(gfx.ID)) {
 	view, m := &state.remote, state.messages.Tools
 	switch tab {
 	case remoteContainers:
-		ui.Row().Height(30).Shrink(0).FillWidth().Items(ui.Center).Gap(8).MarginSides(4, 0, 2, 0).Children(func() {
+		ui.Flow().MinHeight(30).Shrink(0).FillWidth().Items(ui.Center).Gap(8).MarginSides(4, 0, 2, 0).Children(func() {
 			labelFn := view.containerFilterLbl
 			if labelFn == nil {
 				labelFn = state.remoteContainerFilterLabel
 			}
-			if ui.Choice(&view.containerFilter, remoteContainerFilterChoices[:], labelFn).Width(240).Height(28).Shrink(1).Changed() {
+			width := remoteChoiceWidth(state.Theme(), remoteContainerFilterChoices[:], labelFn, 240)
+			if ui.Choice(&view.containerFilter, remoteContainerFilterChoices[:], labelFn).Width(width).Height(28).Shrink(1).Changed() {
 				view.resetScroll = true
 				state.rebuildRemoteRows()
 			}
@@ -251,12 +270,13 @@ func (state *State) declareRemoteFilterBar(tab remoteTab, act func(gfx.ID)) {
 			state.declareRemoteGroupFoldButtons(hitRemoteGroupExpandAll, hitRemoteGroupCollapseAll, 28, act)
 		})
 	case remoteImages:
-		ui.Row().Height(30).Shrink(0).FillWidth().Items(ui.Center).Gap(8).MarginSides(4, 0, 2, 0).Children(func() {
+		ui.Flow().MinHeight(30).Shrink(0).FillWidth().Items(ui.Center).Gap(8).MarginSides(4, 0, 2, 0).Children(func() {
 			labelFn := view.imageFilterLbl
 			if labelFn == nil {
 				labelFn = state.remoteImageFilterLabel
 			}
-			if ui.Choice(&view.imageFilter, remoteImageFilterChoices[:], labelFn).Width(220).Height(28).Shrink(1).Changed() {
+			width := remoteChoiceWidth(state.Theme(), remoteImageFilterChoices[:], labelFn, 220)
+			if ui.Choice(&view.imageFilter, remoteImageFilterChoices[:], labelFn).Width(width).Height(28).Shrink(1).Changed() {
 				view.resetScroll = true
 				state.rebuildRemoteRows()
 			}
@@ -294,7 +314,7 @@ func (state *State) declareRemoteRefreshControls() {
 		ui.After(state.refreshRemoteToolsExplicit)
 	}
 	auto := ui.Control(state.remoteAutoAccessibleLabel(), &view.autoHandlers).
-		Size(134, remoteToolbarHeight).Shrink(0).MarginLeft(8).Draw(view.autoDraw)
+		Size(max(134, state.remoteAutoWidth()), remoteToolbarHeight).Shrink(0).MarginLeft(8).Draw(view.autoDraw)
 	ui.Menu(auto, &view.auto.open, view.autoMenu)
 	if session, ok := state.remoteSession(); ok && commandSystem(session) != sshconn.SystemWindows && !session.isLocal() {
 		label := state.messages.SudoCommandsEnable
@@ -379,12 +399,30 @@ func (state *State) declareRemoteToolsStatus(tab remoteTab) {
 	})
 }
 
-// declareRemoteToolActions declares the footer's action buttons.
-func (state *State) declareRemoteToolActions() {
-	actions, count := state.remoteToolActions()
-	for index := 0; index < count; index++ {
-		action := actions[index]
-		button := ui.Button(action.Label).Shrink(0)
+func (state *State) declareRemoteActionOverflow(actions []components.ButtonAction) int {
+	theme := state.Theme()
+	gap := theme.Metrics.GapItem
+	width := min(remoteToolsModalWidth, dialogViewport().Width-32) - 2*(theme.Metrics.PadSurface+gap)
+	button := components.BeginButton(ui.Canvas(), theme, gfx.ID{}, gfx.Rect{})
+	first, used := 0, float32(0)
+	for i, action := range actions {
+		w := max(button.SizeToFit(action.Label).BoundsWidth(), remoteActionMinWidth)
+		if i > first && used+w > width {
+			ui.Row().FillWidth().Shrink(0).MarginTop(gap).Gap(gap).Justify(ui.End).Children(func() {
+				state.declareRemoteToolActions(actions[first:i])
+			})
+			first, used = i, 0
+		}
+		used += w + gap
+	}
+	return first
+}
+
+const remoteActionMinWidth = 64
+
+func (state *State) declareRemoteToolActions(actions []components.ButtonAction) {
+	for _, action := range actions {
+		button := ui.Button(action.Label).MinWidth(remoteActionMinWidth).Shrink(0)
 		button = remoteToolsButton(button, action.Variant)
 		if action.Disabled {
 			button = button.Disabled(true)
