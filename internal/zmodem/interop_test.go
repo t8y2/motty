@@ -187,3 +187,47 @@ func TestLrzszRepeatsALostWindowAcknowledgement(t *testing.T) {
 		t.Fatalf("lost ack: %v, sender: %v, file: %v (%d bytes)", s.lost, s.Err(), err, len(got))
 	}
 }
+
+// Lose every reply for the 32 KiB position, including answers to repeated
+// probes for that same offset. No other traffic in either direction is lost.
+type missingBoundaryAck struct {
+	*Sender
+	decoder parser
+	header  []byte
+	dropped int
+}
+
+func (s *missingBoundaryAck) Feed(data []byte) {
+	for _, b := range data {
+		if !s.waitAck {
+			s.Sender.Feed([]byte{b})
+			continue
+		}
+		s.header = append(s.header, b)
+		if s.decoder.step(b) != evHeader {
+			continue
+		}
+		if h := s.decoder.hdr; h.kind == zACK && h.position == 32<<10 {
+			s.dropped++
+			if s.Progress().Done == 32<<10 {
+				// Run the quiet clock immediately if nothing else can be sent.
+				s.Timeout()
+			}
+		} else {
+			s.Sender.Feed(s.header)
+		}
+		s.header = s.header[:0]
+	}
+}
+
+func TestLrzszKeepsSendingWithoutTheFirstBoundaryAck(t *testing.T) {
+	dir := t.TempDir()
+	files := testFiles(rand.New(rand.NewSource(4071)), 100000)
+	peer := startProc(t, dir, "rz", "--binary", "--zmodem", "--quiet")
+	s := &missingBoundaryAck{Sender: NewSender(files, SendOptions{})}
+	peer.pump(t, s)
+	got, err := os.ReadFile(filepath.Join(dir, files[0].Name))
+	if s.dropped == 0 || s.Err() != nil || err != nil || !bytes.Equal(got, contentOf(files[0])) {
+		t.Fatalf("dropped %d replies, sender: %v at %d, file: %v (%d bytes)", s.dropped, s.Err(), s.Progress().Done, err, len(got))
+	}
+}

@@ -23,7 +23,7 @@ type SendFile struct {
 type SendOptions struct {
 	// BlockSize is the data in one subpacket. Default 1024.
 	BlockSize int
-	// Window is how much is sent before the receiver has to answer. Default
+	// Window limits the number of unacknowledged file bytes. Default
 	// 32 KiB; the receiver's own buffer limit lowers it.
 	Window int
 }
@@ -56,10 +56,14 @@ type Sender struct {
 	// Wire bytes include framing and escapes, so len(out) cannot undo position.
 	pendingFrom uint32
 	rewinds     uint64
-	// waitAck is set after a subpacket the receiver has to answer, until it does.
+	// acked is the receiver's last confirmed offset. Only a full duplex
+	// receiver with overlapped I/O and no buffer limit can slide the window.
+	acked   uint32
+	sliding bool
 	waitAck bool
-	ackPos  uint32
-	blocks  int
+	// A ZCRCW requires an exact answer, even on a full duplex link. Use
+	// one after a rewind to flush replies from the rejected stream.
+	syncAck bool
 	// resumeAt is the offset already resent during this Feed. lrz sends another
 	// ZRPOS for every header that is not at the byte it has, and it stops after
 	// 20, so the rest of that one read must not send the window again. The next
@@ -145,18 +149,20 @@ func (s *Sender) Timeout() {
 		s.out = append(s.out, s.last...)
 		s.trace.note("tx repeat", uint32(len(s.last)))
 	case sData:
-		// The receiver drives recovery of lost data, but an acknowledgement
-		// that was lost is the sender's to ask for again.
 		if s.waitAck {
-			// Ask at the same offset with an empty, acknowledged data
-			// frame. A peer that has the window repeats its ZACK; one
-			// missing bytes can send ZRPOS. Silence never opens a window.
-			s.out = appendBinaryHeader(s.out, zDATA, positionBytes(s.ackPos), s.wide, s.control)
-			s.out = appendSubpacket(s.out, nil, zcrcw, s.wide, s.control)
-			s.trace.tx(zDATA, s.ackPos)
-			s.trace.txData(zcrcw, s.ackPos)
+			s.askPosition()
 		}
 	}
+}
+
+// askPosition probes without sending more file data. A receiver missing
+// bytes replies with ZRPOS. A lost acknowledgement is repeated as ZACK.
+func (s *Sender) askPosition() {
+	s.syncAck = true
+	s.out = appendBinaryHeader(s.out, zDATA, positionBytes(s.position), s.wide, s.control)
+	s.out = appendSubpacket(s.out, nil, zcrcw, s.wide, s.control)
+	s.trace.tx(zDATA, s.position)
+	s.trace.txData(zcrcw, s.position)
 }
 
 // Cancel leaves the transfer unsettled: the receiver answers the data that is
@@ -238,7 +244,11 @@ func (s *Sender) Feed(data []byte) {
 		switch s.p.step(b) {
 		case evHeader:
 			s.flushNoise()
-			s.badRun, s.timeouts = 0, 0
+			s.badRun = 0
+			// An old ZACK cannot replenish a stalled sender's retry budget.
+			if s.p.hdr.kind != zACK {
+				s.timeouts = 0
+			}
 			s.trace.rx(s.p.hdr.kind, s.p.hdr.position)
 			s.header(s.p.hdr)
 		case evBadHeader, evBadData:
@@ -281,8 +291,10 @@ func (s *Sender) header(h header) {
 			s.wide = h.flags[3]&canFC32 != 0
 			s.control = h.flags[3]&escCtl != 0
 			s.window = s.options.Window
-			if buffer := int(h.flags[0]) | int(h.flags[1])<<8; buffer > 0 {
-				s.window = max(min(s.window, buffer), s.options.BlockSize)
+			buffer := int(h.flags[0]) | int(h.flags[1])<<8
+			s.sliding = buffer == 0 && h.flags[3]&(canFDX|canOVIO) == canFDX|canOVIO
+			if buffer > 0 {
+				s.window = min(s.window, buffer)
 			}
 			s.startFile()
 		case sWaitRPOS:
@@ -326,15 +338,25 @@ func (s *Sender) header(h header) {
 		}
 		s.resumeAt, s.resumeHeld = h.position, true
 		s.pendingFrom = h.position
-		s.position, s.waitAck, s.blocks = h.position, false, 0
+		s.syncAck = s.state != sWaitRPOS || !s.sliding
+		s.position, s.acked = h.position, h.position
+		s.waitAck = false
 		s.state = sData
 		s.detailf("resend from %d", h.position)
 		s.fill()
 	case zACK:
-		if s.state == sData && s.waitAck && h.position >= s.ackPos {
-			s.waitAck, s.resumeHeld = false, false
-			s.fill()
+		// Several replies can arrive together. No ACK can cover bytes
+		// still queued in out, nor can an old ACK open the window twice.
+		if s.state != sData || !s.waitAck || h.position <= s.acked || h.position > s.pendingFrom {
+			return
 		}
+		if s.syncAck && h.position != s.position {
+			return
+		}
+		s.timeouts = 0
+		s.acked = h.position
+		s.waitAck, s.resumeHeld, s.syncAck = false, false, !s.sliding
+		s.fill()
 	case zSKIP:
 		if s.state == sWaitRPOS || s.state == sData {
 			s.nextFile()
@@ -361,11 +383,9 @@ func (s *Sender) header(h header) {
 		case sWaitRPOS, sWaitEOF, sWaitFIN:
 			s.out = append(s.out, s.last...)
 		case sData:
-			s.out = s.out[:0]
-			s.waitAck = false
-			s.resumeAt, s.resumeHeld = s.position, true
-			s.detailf("ZNAK, resend from %d", s.position)
-			s.fill()
+			// ZNAK reports a damaged header. It does not acknowledge data.
+			// Keep any data queued for an earlier reply in this read.
+			s.askPosition()
 		}
 	case zABORT, zFERR, zCAN:
 		s.peerCancelled()
@@ -382,7 +402,7 @@ func (s *Sender) startFile() {
 		s.state = sWaitFIN
 		return
 	}
-	s.position, s.waitAck, s.blocks = 0, false, 0
+	s.position, s.waitAck = 0, false
 	s.resumeHeld = false
 	s.sendFileHeader()
 	s.state = sWaitRPOS
@@ -435,13 +455,17 @@ func (s *Sender) nextFile() {
 // the window is too far apart for it to find.
 func (s *Sender) fill() {
 	file := s.files[s.index]
-	ackEvery := max(s.window/s.options.BlockSize, 1)
+	credit := s.window - int(s.position-s.acked)
+	// As in sz -w, space the requests a quarter window apart. A delayed
+	// or lost reply need not stall the sender at a single fixed offset.
+	spacing := max(s.window/4, s.options.BlockSize)
+	sinceRequest := 0
 	span := max(2048/s.options.BlockSize, 1)
 	for s.state == sData && !s.waitAck {
 		s.out = appendBinaryHeader(s.out, zDATA, positionBytes(s.position), s.wide, s.control)
 		s.trace.tx(zDATA, s.position)
 		for nblock := 0; nblock < span && s.state == sData && !s.waitAck; nblock++ {
-			n := int64(s.options.BlockSize)
+			n := int64(min(s.options.BlockSize, credit))
 			if left := file.Size - int64(s.position); left < n {
 				n = left
 			}
@@ -458,15 +482,17 @@ func (s *Sender) fill() {
 				}
 			}
 			last := int64(s.position)+n >= file.Size
-			s.blocks++
-			// ZCRCE ends the frame so the next header can follow. ZCRCW also
-			// asks for an acknowledgement, which holds the window.
+			credit -= int(n)
+			sinceRequest += int(n)
 			end := byte(zcrcg)
 			switch {
 			case last:
 				end = zcrce
-			case s.blocks%ackEvery == 0:
+			case s.syncAck && credit == 0:
 				end = zcrcw
+			case !s.syncAck && (credit == 0 || sinceRequest >= spacing):
+				end = zcrcq
+				sinceRequest = 0
 			case nblock == span-1:
 				end = zcrce
 			}
@@ -475,9 +501,14 @@ func (s *Sender) fill() {
 			if end != zcrcg {
 				s.trace.txData(end, s.position)
 			}
+			s.waitAck = !last && credit == 0
 			switch end {
-			case zcrcw:
-				s.waitAck, s.ackPos = true, s.position
+			case zcrcq:
+				// ZCRCQ keeps the frame open. Close it before the next
+				// ZDATA header, preserving the same recovery boundaries.
+				if nblock == span-1 || s.waitAck {
+					s.out = appendSubpacket(s.out, nil, zcrce, s.wide, s.control)
+				}
 			case zcrce:
 				if last {
 					start := len(s.out)
