@@ -15,6 +15,9 @@ type forwardSectionUI struct {
 	addWidth   float32
 	addIcon    uint8
 	condensed  bool
+	// The release pass keeps the captured row for the list's after-paint
+	// reorder. Keyboard reorders have no pointer source.
+	dropSource gfx.ID
 	// listScroll is the page list's scroll area, so a long list can be moved
 	// from elsewhere.
 	listScroll *ui.ScrollState
@@ -66,6 +69,9 @@ func (state *State) declareForwardsWorkspace() {
 	view := &state.sectionBodies.forwards
 	draw := view.draw
 	*view = forwardSectionUI{addWidth: addWidth, addIcon: addIcon, condensed: condensed}
+	if event, _, ok := canvas.PointerPass(); ok && event.Kind == gfx.PointerUp {
+		view.dropSource = event.Target
+	}
 	if draw == nil {
 		draw = func(d *ui.DrawContext) { state.paintForwardsWorkspace(d.Canvas) }
 	}

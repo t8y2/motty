@@ -123,6 +123,11 @@ func (state *State) reorderForward(rows []int, to int) {
 	if from < 0 || from >= len(state.forwards) || to < 0 {
 		return
 	}
+	// The list remembers a row index, but a press captures the forward's
+	// stable ID. An MCP edit or a sync can put another rule at that index.
+	if source := state.sectionBodies.forwards.dropSource; !source.IsZero() && state.forwardList.RowID(from) != source {
+		return
+	}
 	to = min(to, len(state.forwards))
 	if to > from {
 		to--

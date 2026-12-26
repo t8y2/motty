@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"slices"
 	"testing"
 
 	"motty/internal/sshconn"
@@ -63,6 +64,47 @@ func TestForwardListDragKeepsTheRunningForward(t *testing.T) {
 	if reopened.forwards[2].ID != id || reopened.forwards[0].Label != "Reports" || reopened.forwards[0].LocalPort != 18082 {
 		t.Fatal("forward order was lost on reload")
 	}
+}
+
+func TestForwardListDragCancelsWhenMCPRemovesAnEarlierRule(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	for i, name := range []string{"Alpha", "Bravo", "Charlie", "Delta"} {
+		addForwardRule(t, state, name, uint16(18080+i), "example.test", 8080)
+	}
+	view := openWorkbenchHeadless(t, state)
+	start := findPaintedText(t, view, "Bravo")
+	end := findPaintedText(t, view, "Delta")
+	x, y := start.X+15, start.Y+8
+	drop := end.Y + end.Height - 2
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(view.Press(x, y))
+	must(view.Move(x, y+12))
+	must(view.Move(x, drop))
+	must(view.Frame())
+	// Bravo's old row now holds Charlie. Releasing must not move it.
+	_, err := state.desktopMCPRemoveForward(state.forwards[0])
+	must(err)
+	must(view.Frame())
+	must(view.Release(x, drop))
+	must(view.Rest())
+	check := func(where string, s *State) {
+		t.Helper()
+		var names []string
+		for _, f := range s.forwards {
+			names = append(names, f.Label)
+		}
+		if !slices.Equal(names, []string{"Bravo", "Charlie", "Delta"}) {
+			t.Errorf("%s: order after removing Alpha = %v, want [Bravo Charlie Delta]", where, names)
+		}
+	}
+	check("after drop", state)
+	check("after reload", newTestState(t, options))
 }
 
 func TestForwardListDoubleClickTogglesOnlyThatRow(t *testing.T) {
