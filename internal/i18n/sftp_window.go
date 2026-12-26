@@ -52,4 +52,17 @@ type SFTPWindowMessages struct {
 	ContainerItemsFmt                                                                                                    string
 	ContainerMenuSearchPlaceholder, ContainerMenuNoMatch                                                                 string
 	ContainerTitleFmt, ContainerTransferBadge                                                                            string
+	DirSyncButton, DirSyncTitle                                                                                          string
+	DirSyncDirectionAToB, DirSyncDirectionBToA                                                                           string
+	DirSyncDeleteExtra, DirSyncDirectTransfer, DirSyncDirectFallbackNote                                                 string
+	DirSyncExcludeLabel, DirSyncExcludePlaceholder, DirSyncCompare, DirSyncStopCompare                                   string
+	DirSyncComparingFmt, DirSyncIdenticalFmt, DirSyncSummaryIdenticalFmt                                                 string
+	DirSyncFilterAllFmt, DirSyncFilterNewFmt, DirSyncFilterChangedFmt, DirSyncFilterMissingFmt, DirSyncFilterFailedFmt   string
+	DirSyncSelectAll, DirSyncDeselectAll                                                                                 string
+	DirSyncBadgeCopy, DirSyncBadgeUpdate, DirSyncBadgeDelete, DirSyncBadgeKept                                           string
+	DirSyncStatusDone, DirSyncStatusRunning, DirSyncStatusFailed                                                         string
+	DirSyncPlannedSummaryFmt, DirSyncProgressFmt                                                                         string
+	DirSyncCompletedFmt, DirSyncCompletedWithErrorsFmt, DirSyncCanceledFmt                                               string
+	DirSyncStartBtnFmt, DirSyncRetryFailedFmt, DirSyncCancelSync, DirSyncNoMatchingFilter                                string
+	DirSyncIncompleteSourceWarn, DirSyncIncompleteIdenticalWarn, DirSyncStaleWarn                                        string
 }

@@ -125,6 +125,7 @@ func (w *sftpWindow) closeAllPaneTabs() {
 		return
 	}
 	w.clearCloseConfirm()
+	w.closeDirSync()
 	w.fileProperties.close()
 	w.clearPendingSudoSFTP()
 	w.clearTransientUI()
@@ -476,6 +477,7 @@ func (state *State) declareSFTPWorkspaceIn(w *sftpWindow, bounds gfx.Rect) {
 	w.declareHeaderMenus(&w.ui.headerAnchor)
 	w.declareDisplaySettingsPopovers()
 	w.declareContainerMenu()
+	w.declareDirSyncDialog(bounds)
 	state.declareSFTPFileProperties(bounds, &w.fileProperties)
 }
 

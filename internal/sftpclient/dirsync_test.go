@@ -1,0 +1,1097 @@
+package sftpclient
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// syncMemNode is one file or directory in an in-memory SFTP server used to
+// test server-to-server directory comparison and sync without touching disk.
+type syncMemNode struct {
+	name    string
+	isDir   bool
+	isLink  bool
+	mode    os.FileMode
+	modTime time.Time
+	data    []byte
+}
+
+type syncMemInfo struct {
+	node syncMemNode
+}
+
+func (i syncMemInfo) Name() string       { return i.node.name }
+func (i syncMemInfo) Size() int64        { return int64(len(i.node.data)) }
+func (i syncMemInfo) Mode() os.FileMode  { return i.node.mode }
+func (i syncMemInfo) ModTime() time.Time { return i.node.modTime }
+func (i syncMemInfo) IsDir() bool        { return i.node.isDir }
+func (i syncMemInfo) Sys() any           { return nil }
+
+type syncMemFS struct {
+	mu           sync.Mutex
+	nodes        map[string]*syncMemNode
+	readDirCalls []string
+	failReadDir  map[string]error
+	failMkdir    map[string]error
+	failOpen     map[string]error
+	failWrite    map[string]error
+	failRemove   map[string]error
+	failStageMk  error
+	failStagePub error
+	onStageClose func(stagePath string)
+	noPosix      bool
+}
+
+func newSyncMemFS() *syncMemFS {
+	return &syncMemFS{
+		nodes: map[string]*syncMemNode{
+			"/": {name: "/", isDir: true, mode: os.ModeDir | 0o755, modTime: time.Unix(1700000000, 0)},
+		},
+		failReadDir: map[string]error{},
+		failMkdir:   map[string]error{},
+		failOpen:    map[string]error{},
+		failWrite:   map[string]error{},
+		failRemove:  map[string]error{},
+	}
+}
+
+func (fs *syncMemFS) addDir(p string) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	p = path.Clean(p)
+	parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	cur := ""
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		cur += "/" + part
+		if _, ok := fs.nodes[cur]; !ok {
+			fs.nodes[cur] = &syncMemNode{name: part, isDir: true, mode: os.ModeDir | 0o755, modTime: time.Unix(1700000000, 0)}
+		}
+	}
+}
+
+func (fs *syncMemFS) addFile(p string, data string, modTime time.Time) {
+	fs.addDir(path.Dir(p))
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	p = path.Clean(p)
+	fs.nodes[p] = &syncMemNode{
+		name:    path.Base(p),
+		mode:    0o644,
+		modTime: modTime,
+		data:    []byte(data),
+	}
+}
+
+func (fs *syncMemFS) addSymlink(p string) {
+	fs.addDir(path.Dir(p))
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	p = path.Clean(p)
+	fs.nodes[p] = &syncMemNode{
+		name:    path.Base(p),
+		isLink:  true,
+		mode:    os.ModeSymlink | 0o777,
+		modTime: time.Unix(1700000000, 0),
+	}
+}
+
+func (fs *syncMemFS) open() (Remote, error) {
+	return &syncMemRemote{fs: fs}, nil
+}
+
+type syncMemRemote struct {
+	fs *syncMemFS
+}
+
+func (r *syncMemRemote) Getwd() (string, error) { return "/", nil }
+func (r *syncMemRemote) Close() error           { return nil }
+
+func (r *syncMemRemote) HasExtension(name string) (string, bool) {
+	if name == posixRenameExtension && !r.fs.noPosix {
+		return "1", true
+	}
+	return "", false
+}
+
+func (r *syncMemRemote) ReadDir(dir string) ([]os.FileInfo, error) {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	dir = path.Clean(dir)
+	r.fs.readDirCalls = append(r.fs.readDirCalls, dir)
+	if err := r.fs.failReadDir[dir]; err != nil {
+		return nil, err
+	}
+	node, ok := r.fs.nodes[dir]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	if !node.isDir {
+		return nil, errors.New("not a directory")
+	}
+	var out []os.FileInfo
+	for p, child := range r.fs.nodes {
+		if p == "/" || path.Dir(p) != dir {
+			continue
+		}
+		out = append(out, syncMemInfo{node: *child})
+	}
+	return out, nil
+}
+
+func (r *syncMemRemote) Open(p string) (io.ReadCloser, error) {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	p = path.Clean(p)
+	if err := r.fs.failOpen[p]; err != nil {
+		return nil, err
+	}
+	node, ok := r.fs.nodes[p]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return io.NopCloser(bytes.NewReader(slices.Clone(node.data))), nil
+}
+
+func (r *syncMemRemote) Lstat(p string) (os.FileInfo, error) {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	node, ok := r.fs.nodes[path.Clean(p)]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return syncMemInfo{node: *node}, nil
+}
+
+func (r *syncMemRemote) Mkdir(p string) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	p = path.Clean(p)
+	if err := r.fs.failMkdir[p]; err != nil {
+		return err
+	}
+	if r.fs.failStageMk != nil && strings.Contains(path.Base(p), ".part") {
+		return r.fs.failStageMk
+	}
+	if _, ok := r.fs.nodes[p]; ok {
+		return os.ErrExist
+	}
+	if _, ok := r.fs.nodes[path.Dir(p)]; !ok {
+		return os.ErrNotExist
+	}
+	r.fs.nodes[p] = &syncMemNode{name: path.Base(p), isDir: true, mode: os.ModeDir | 0o755, modTime: time.Now()}
+	return nil
+}
+
+func (r *syncMemRemote) Chmod(p string, mode os.FileMode) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	node, ok := r.fs.nodes[path.Clean(p)]
+	if !ok {
+		return os.ErrNotExist
+	}
+	node.mode = (node.mode &^ os.ModePerm) | mode.Perm()
+	return nil
+}
+
+func (r *syncMemRemote) Chtimes(p string, _, mtime time.Time) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	node, ok := r.fs.nodes[path.Clean(p)]
+	if !ok {
+		return os.ErrNotExist
+	}
+	node.modTime = mtime
+	return nil
+}
+
+func (r *syncMemRemote) moveSubtreeLocked(oldPath, newPath string) {
+	node := r.fs.nodes[oldPath]
+	delete(r.fs.nodes, oldPath)
+	node.name = path.Base(newPath)
+	r.fs.nodes[newPath] = node
+	if !node.isDir {
+		return
+	}
+	prefix := oldPath + "/"
+	var childKeys []string
+	for p := range r.fs.nodes {
+		if strings.HasPrefix(p, prefix) {
+			childKeys = append(childKeys, p)
+		}
+	}
+	for _, oldChild := range childKeys {
+		child := r.fs.nodes[oldChild]
+		delete(r.fs.nodes, oldChild)
+		newChild := newPath + "/" + strings.TrimPrefix(oldChild, prefix)
+		r.fs.nodes[newChild] = child
+	}
+}
+
+func (r *syncMemRemote) Rename(oldPath, newPath string) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	oldPath, newPath = path.Clean(oldPath), path.Clean(newPath)
+	if r.fs.failStagePub != nil && strings.Contains(path.Base(oldPath), ".part") {
+		return r.fs.failStagePub
+	}
+	if err := r.fs.failWrite[newPath]; err != nil {
+		return err
+	}
+	if _, exists := r.fs.nodes[newPath]; exists {
+		return os.ErrExist
+	}
+	if _, ok := r.fs.nodes[oldPath]; !ok {
+		return os.ErrNotExist
+	}
+	r.moveSubtreeLocked(oldPath, newPath)
+	return nil
+}
+
+func (r *syncMemRemote) PosixRename(oldPath, newPath string) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	oldPath, newPath = path.Clean(oldPath), path.Clean(newPath)
+	if r.fs.failStagePub != nil && strings.Contains(path.Base(oldPath), ".part") {
+		return r.fs.failStagePub
+	}
+	if err := r.fs.failWrite[newPath]; err != nil {
+		return err
+	}
+	if _, ok := r.fs.nodes[oldPath]; !ok {
+		return os.ErrNotExist
+	}
+	r.moveSubtreeLocked(oldPath, newPath)
+	return nil
+}
+
+func (r *syncMemRemote) Remove(p string) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	p = path.Clean(p)
+	if err := r.fs.failRemove[p]; err != nil {
+		return err
+	}
+	node, ok := r.fs.nodes[p]
+	if !ok {
+		return os.ErrNotExist
+	}
+	if node.isDir {
+		return errors.New("is a directory")
+	}
+	delete(r.fs.nodes, p)
+	return nil
+}
+
+func (r *syncMemRemote) RemoveDirectory(p string) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	p = path.Clean(p)
+	if err := r.fs.failRemove[p]; err != nil {
+		return err
+	}
+	node, ok := r.fs.nodes[p]
+	if !ok {
+		return os.ErrNotExist
+	}
+	if !node.isDir {
+		return errors.New("not a directory")
+	}
+	for other := range r.fs.nodes {
+		if other != p && path.Dir(other) == p {
+			return errors.New("directory not empty")
+		}
+	}
+	delete(r.fs.nodes, p)
+	return nil
+}
+
+type syncMemFile struct {
+	fs   *syncMemFS
+	path string
+	buf  bytes.Buffer
+	rd   *bytes.Reader
+	wr   bool
+}
+
+func (f *syncMemFile) Read(p []byte) (int, error) {
+	if f.rd == nil {
+		return 0, io.EOF
+	}
+	return f.rd.Read(p)
+}
+
+func (f *syncMemFile) Write(p []byte) (int, error) {
+	if !f.wr {
+		return 0, errors.New("read-only")
+	}
+	return f.buf.Write(p)
+}
+
+func (f *syncMemFile) Seek(offset int64, whence int) (int64, error) {
+	if f.rd != nil {
+		return f.rd.Seek(offset, whence)
+	}
+	return int64(f.buf.Len()), nil
+}
+
+func (f *syncMemFile) Stat() (os.FileInfo, error) {
+	f.fs.mu.Lock()
+	defer f.fs.mu.Unlock()
+	node, ok := f.fs.nodes[f.path]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return syncMemInfo{node: *node}, nil
+}
+
+func (f *syncMemFile) Sync() error          { return nil }
+func (f *syncMemFile) Truncate(int64) error { return nil }
+
+func (f *syncMemFile) Close() error {
+	if !f.wr {
+		return nil
+	}
+	f.fs.mu.Lock()
+	node, ok := f.fs.nodes[f.path]
+	if ok {
+		node.data = slices.Clone(f.buf.Bytes())
+	}
+	hook := f.fs.onStageClose
+	f.fs.mu.Unlock()
+	if hook != nil && strings.Contains(f.path, ".part") {
+		hook(f.path)
+	}
+	return nil
+}
+
+func (r *syncMemRemote) OpenTransferFile(p string, flags int) (TransferFile, error) {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	p = path.Clean(p)
+	if flags&(os.O_WRONLY|os.O_RDWR|os.O_CREATE) != 0 {
+		if err := r.fs.failOpen[p]; err != nil {
+			return nil, err
+		}
+		if err := r.fs.failOpen["*stage*"]; err != nil && strings.Contains(path.Base(p), ".part") {
+			return nil, err
+		}
+		if _, ok := r.fs.nodes[path.Dir(p)]; !ok {
+			return nil, os.ErrNotExist
+		}
+		if flags&os.O_EXCL != 0 {
+			if _, exists := r.fs.nodes[p]; exists {
+				return nil, os.ErrExist
+			}
+		}
+		r.fs.nodes[p] = &syncMemNode{name: path.Base(p), mode: 0o644, modTime: time.Now()}
+		return &syncMemFile{fs: r.fs, path: p, wr: true}, nil
+	}
+	if err := r.fs.failOpen[p]; err != nil {
+		return nil, err
+	}
+	node, ok := r.fs.nodes[p]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return &syncMemFile{fs: r.fs, path: p, rd: bytes.NewReader(slices.Clone(node.data))}, nil
+}
+
+func TestDirSyncExcludeMatcher(t *testing.T) {
+	patterns := ParseExcludePatterns(".git, .svn; build/\n*.tmp\nsrc/out\n**/cache")
+	matcher := NewExcludeMatcher(patterns)
+
+	wantExcluded := []struct {
+		rel   string
+		isDir bool
+	}{
+		{".git", true},
+		{".git/config", false},
+		{"sub/.svn/entries", false},
+		{"build", true},
+		{"build/app.bin", false},
+		{"deep/build/obj.o", false},
+		{"notes.tmp", false},
+		{"a/b/c.tmp", false},
+		{"src/out", true},
+		{"src/out/bundle.js", false},
+		{"a/b/cache/data", false},
+	}
+	for _, tc := range wantExcluded {
+		if !matcher.Match(tc.rel, tc.isDir) {
+			t.Errorf("expected %q (dir=%v) to be excluded", tc.rel, tc.isDir)
+		}
+	}
+
+	wantIncluded := []struct {
+		rel   string
+		isDir bool
+	}{
+		{"build", false}, // dir-only pattern "build/" should not exclude a plain file named "build"
+		{"src/main.go", false},
+		{"other/out/bundle.js", false},
+		{".env", false},
+	}
+	for _, tc := range wantIncluded {
+		if matcher.Match(tc.rel, tc.isDir) {
+			t.Errorf("expected %q (dir=%v) NOT to be excluded", tc.rel, tc.isDir)
+		}
+	}
+}
+
+func TestDirSyncCompareAndPlanRemoteToRemote(t *testing.T) {
+	t0 := time.Unix(1700000100, 0)
+	tNewer := t0.Add(60 * time.Second)
+
+	serverA := newSyncMemFS()
+	serverA.addFile("/srv/app/same.txt", "identical", t0)
+	serverA.addFile("/srv/app/new.txt", "only-on-a", t0)
+	serverA.addFile("/srv/app/sub/changed.txt", "updated-content", tNewer)
+	serverA.addFile("/srv/app/.git/HEAD", "ref: refs/heads/main", t0)
+	serverA.addFile("/srv/app/build/output.bin", "1234", t0)
+	serverA.addSymlink("/srv/app/link")
+
+	serverB := newSyncMemFS()
+	serverB.addFile("/srv/app/same.txt", "identical", t0.Add(time.Second)) // within 2s tolerance
+	serverB.addFile("/srv/app/sub/changed.txt", "old", t0)
+	serverB.addFile("/srv/app/extra.txt", "only-on-b", t0)
+	serverB.addFile("/srv/app/.svn/entries", "svn", t0)
+
+	sideA := SyncSide{Root: "/srv/app", OpenRemote: serverA.open}
+	sideB := SyncSide{Root: "/srv/app", OpenRemote: serverB.open}
+
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{
+		Excludes: ParseExcludePatterns(".git, .svn, build/"),
+	})
+	if err != nil {
+		t.Fatalf("CompareDirectories failed: %v", err)
+	}
+	if res.IdenticalFiles != 1 || res.IdenticalDirs != 1 {
+		t.Fatalf("identical counts = (%d files, %d dirs), want (1, 1)", res.IdenticalFiles, res.IdenticalDirs)
+	}
+	if res.SkippedSymlinks != 1 {
+		t.Fatalf("SkippedSymlinks = %d, want 1", res.SkippedSymlinks)
+	}
+	// Excluded folders must have been pruned without descending into them.
+	for _, called := range serverA.readDirCalls {
+		if strings.Contains(called, ".git") || strings.Contains(called, "build") {
+			t.Errorf("walk descended into excluded folder %q", called)
+		}
+	}
+
+	// Default A -> B plan with deleteExtra = false: extra.txt is shown as
+	// DiffMissing with SyncActionNone and Selected = false.
+	planAB := BuildSyncPlan(res, SyncAToB, false)
+	byPath := map[string]SyncPlanItem{}
+	for _, item := range planAB {
+		byPath[item.RelPath] = item
+	}
+	if len(byPath) != 3 {
+		t.Fatalf("planAB has %d items, want 3: %+v", len(byPath), planAB)
+	}
+	if got := byPath["new.txt"]; got.Status != DiffNew || got.Action != SyncActionCopy || !got.Selected {
+		t.Errorf("new.txt = %+v, want DiffNew/Copy/Selected", got)
+	}
+	if got := byPath["sub/changed.txt"]; got.Status != DiffChanged || got.Action != SyncActionUpdate || !got.Selected {
+		t.Errorf("sub/changed.txt = %+v, want DiffChanged/Update/Selected", got)
+	}
+	if got := byPath["extra.txt"]; got.Status != DiffMissing || got.Action != SyncActionNone || got.Selected {
+		t.Errorf("extra.txt = %+v, want DiffMissing/None/Unselected", got)
+	}
+
+	// Flip direction to B -> A with deleteExtra = true without re-scanning.
+	planBA := BuildSyncPlan(res, SyncBToA, true)
+	byPathBA := map[string]SyncPlanItem{}
+	for _, item := range planBA {
+		byPathBA[item.RelPath] = item
+	}
+	if got := byPathBA["extra.txt"]; got.Status != DiffNew || got.Action != SyncActionCopy || !got.Selected {
+		t.Errorf("B->A extra.txt = %+v, want DiffNew/Copy/Selected", got)
+	}
+	if got := byPathBA["new.txt"]; got.Status != DiffMissing || got.Action != SyncActionDelete || !got.Selected {
+		t.Errorf("B->A new.txt = %+v, want DiffMissing/Delete/Selected", got)
+	}
+}
+
+func TestDirSyncExecuteRelayedSelectiveDeleteAndRetry(t *testing.T) {
+	t0 := time.Unix(1700001000, 0)
+	tNew := t0.Add(120 * time.Second)
+
+	serverA := newSyncMemFS()
+	serverA.addFile("/a/nested/deep/file.txt", "hello-deep", tNew)
+	serverA.addFile("/a/update.txt", "v2-bytes", tNew)
+	serverA.addFile("/a/skip-me.txt", "not-selected", tNew)
+	serverA.addFile("/a/flaky.txt", "retry-payload", tNew)
+
+	serverB := newSyncMemFS()
+	serverB.noPosix = true // exercise SFTP v3 fallback replace as well
+	serverB.addFile("/b/update.txt", "v1", t0)
+	serverB.addFile("/b/old-dir/remove.txt", "gone", t0)
+	serverB.addFile("/b/old-dir/keep.txt", "stay", t0)
+	serverB.failWrite["/b/flaky.txt"] = errors.New("temporary permission error")
+
+	sideA := SyncSide{Root: "/a", OpenRemote: serverA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: serverB.open}
+
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	plan := BuildSyncPlan(res, SyncAToB, true)
+	for i := range plan {
+		switch plan[i].RelPath {
+		case "skip-me.txt", "old-dir/keep.txt":
+			plan[i].Selected = false
+		case "old-dir":
+			// Keep old-dir selected to verify non-empty dir is NOT wiped while
+			// keep.txt remains unchecked.
+			plan[i].Selected = true
+		}
+	}
+
+	events := map[string]SyncItemEvent{}
+	summary := ExecuteSync(context.Background(), sideA, sideB, plan, func(ev SyncItemEvent) {
+		events[ev.RelPath] = ev
+	})
+	if summary.Canceled {
+		t.Fatal("unexpected cancel")
+	}
+	if events["flaky.txt"].State != SyncItemFailed {
+		t.Fatalf("flaky.txt state = %v, want Failed", events["flaky.txt"].State)
+	}
+	if events["nested/deep/file.txt"].State != SyncItemDone {
+		t.Fatalf("nested/deep/file.txt state = %v, want Done (err=%s)", events["nested/deep/file.txt"].State, events["nested/deep/file.txt"].Err)
+	}
+	if events["update.txt"].State != SyncItemDone {
+		t.Fatalf("update.txt state = %v, want Done (err=%s)", events["update.txt"].State, events["update.txt"].Err)
+	}
+	if events["old-dir/remove.txt"].State != SyncItemDone {
+		t.Fatalf("old-dir/remove.txt state = %v, want Done", events["old-dir/remove.txt"].State)
+	}
+	// Unselected files must not be touched.
+	if _, exists := serverB.nodes["/b/skip-me.txt"]; exists {
+		t.Fatal("unselected skip-me.txt was copied")
+	}
+	if _, exists := serverB.nodes["/b/old-dir/keep.txt"]; !exists {
+		t.Fatal("unselected old-dir/keep.txt was deleted")
+	}
+	// Updated content and modTime must match source.
+	gotUpdate := serverB.nodes["/b/update.txt"]
+	if gotUpdate == nil || string(gotUpdate.data) != "v2-bytes" {
+		t.Fatalf("update.txt on B = %+v, want v2-bytes", gotUpdate)
+	}
+	if !gotUpdate.modTime.Equal(tNew) {
+		t.Fatalf("update.txt modTime = %v, want %v", gotUpdate.modTime, tNew)
+	}
+
+	// Retry only the failed item flaky.txt after clearing the simulated error.
+	delete(serverB.failWrite, "/b/flaky.txt")
+	var retryPlan []SyncPlanItem
+	for _, item := range plan {
+		if ev, ok := events[item.RelPath]; ok && ev.State == SyncItemFailed && item.RelPath == "flaky.txt" {
+			retryPlan = append(retryPlan, item)
+		}
+	}
+	retrySummary := ExecuteSync(context.Background(), sideA, sideB, retryPlan, func(ev SyncItemEvent) {
+		events[ev.RelPath] = ev
+	})
+	if retrySummary.Failed != 0 || retrySummary.Succeeded != 1 {
+		t.Fatalf("retry summary = %+v, want 1 succeeded, 0 failed", retrySummary)
+	}
+	if got := serverB.nodes["/b/flaky.txt"]; got == nil || string(got.data) != "retry-payload" {
+		t.Fatalf("flaky.txt on B = %+v, want retry-payload", got)
+	}
+}
+
+func TestDirSyncLocalToRemoteRoundTrip(t *testing.T) {
+	localDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(localDir, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	filePath := filepath.Join(localDir, "docs", "readme.txt")
+	if err := os.WriteFile(filePath, []byte("local-body"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fixed := time.Unix(1700002000, 0)
+	_ = os.Chtimes(filePath, fixed, fixed)
+
+	remoteFS := newSyncMemFS()
+	remoteFS.addDir("/remote")
+
+	sideA := SyncSide{Root: localDir, Local: true}
+	sideB := SyncSide{Root: "/remote", OpenRemote: remoteFS.open}
+
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	plan := BuildSyncPlan(res, SyncAToB, false)
+	summary := ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	if summary.Failed != 0 || summary.Succeeded != 2 { // docs dir + docs/readme.txt
+		t.Fatalf("summary = %+v, want 2 succeeded, 0 failed", summary)
+	}
+
+	// Re-compare immediately: should report zero differences.
+	res2, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("re-compare: %v", err)
+	}
+	if len(res2.Records) != 0 {
+		t.Fatalf("expected 0 diffs after sync, got %+v", res2.Records)
+	}
+}
+
+func TestDirSyncIncompleteSourceDisablesDestinationDeletion(t *testing.T) {
+	t0 := time.Unix(1700003000, 0)
+
+	// Case 1: unreadable subfolder on source A (SummaryA.Failed > 0).
+	serverA := newSyncMemFS()
+	serverA.addFile("/a/ok.txt", "ok", t0)
+	serverA.addFile("/a/secret/important.txt", "keep-me", t0)
+	serverA.failReadDir["/a/secret"] = errors.New("permission denied")
+
+	serverB := newSyncMemFS()
+	serverB.addFile("/b/ok.txt", "ok", t0)
+	serverB.addFile("/b/secret/important.txt", "keep-me", t0)
+	serverB.addFile("/b/extra.txt", "extra", t0)
+
+	sideA := SyncSide{Root: "/a", OpenRemote: serverA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: serverB.open}
+
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	if !res.SourceIncomplete(SyncAToB) {
+		t.Fatalf("expected SourceIncomplete(SyncAToB) = true (summaryA=%+v)", res.SummaryA)
+	}
+	if res.SourceIncomplete(SyncBToA) {
+		t.Fatalf("expected SourceIncomplete(SyncBToA) = false (summaryB=%+v)", res.SummaryB)
+	}
+	// Even when deleteExtra=true is requested, A->B must NOT schedule deletions
+	// because A's inventory is incomplete.
+	planAB := BuildSyncPlan(res, SyncAToB, true)
+	for _, item := range planAB {
+		if item.Action == SyncActionDelete || (item.Status == DiffMissing && item.Selected) {
+			t.Fatalf("incomplete source scheduled deletion for %+v", item)
+		}
+	}
+
+	// Case 2: truncated source scan (MaxEntries hit).
+	serverA2 := newSyncMemFS()
+	serverA2.addFile("/a/1.txt", "1", t0)
+	serverA2.addFile("/a/2.txt", "2", t0)
+	serverA2.addFile("/a/3.txt", "3", t0)
+	serverB2 := newSyncMemFS()
+	serverB2.addFile("/b/1.txt", "1", t0)
+	serverB2.addFile("/b/2.txt", "2", t0)
+	serverB2.addFile("/b/3.txt", "3", t0)
+	resTrunc, err := CompareDirectories(context.Background(),
+		SyncSide{Root: "/a", OpenRemote: serverA2.open},
+		SyncSide{Root: "/b", OpenRemote: serverB2.open},
+		CompareOptions{MaxEntries: 1},
+	)
+	if err != nil {
+		t.Fatalf("CompareDirectories truncated: %v", err)
+	}
+	if !resTrunc.SourceIncomplete(SyncAToB) {
+		t.Fatalf("expected truncated walk to mark SourceIncomplete=true (summaryA=%+v)", resTrunc.SummaryA)
+	}
+	planTrunc := BuildSyncPlan(resTrunc, SyncAToB, true)
+	for _, item := range planTrunc {
+		if item.Action == SyncActionDelete {
+			t.Fatalf("truncated source scheduled deletion for %+v", item)
+		}
+	}
+}
+
+func TestDirSyncUnreadableSourceDirCollidingWithDestFile(t *testing.T) {
+	t0 := time.Unix(1700004000, 0)
+
+	// Source A has an unreadable directory "collision"; Dest B has a regular file "collision".
+	serverA := newSyncMemFS()
+	serverA.addDir("/a/collision")
+	serverA.addFile("/a/collision/hidden.txt", "secret", t0)
+	serverA.failReadDir["/a/collision"] = errors.New("permission denied")
+
+	serverB := newSyncMemFS()
+	serverB.addFile("/b/collision", "precious-dest-file", t0)
+
+	sideA := SyncSide{Root: "/a", OpenRemote: serverA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: serverB.open}
+
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	if !res.SourceDirUnreadable(SyncAToB, "collision") {
+		t.Fatalf("expected SourceDirUnreadable(SyncAToB, collision) = true (unreadable=%v)", res.UnreadableDirsA)
+	}
+
+	// Even with deleteExtra=false, BuildSyncPlan must NOT select a destructive
+	// type replacement that would remove /b/collision while /a/collision cannot be read.
+	plan := BuildSyncPlan(res, SyncAToB, false)
+	if len(plan) != 1 || plan[0].RelPath != "collision" {
+		t.Fatalf("unexpected plan: %+v", plan)
+	}
+	if plan[0].Action != SyncActionNone || plan[0].Selected {
+		t.Fatalf("unreadable source dir collision must not be actionable: %+v", plan[0])
+	}
+
+	// Defense-in-depth: even if a caller forces ExecuteSync with TypeMismatch=true
+	// against an unreadable source directory, ExecuteSync must refuse before
+	// removing /b/collision.
+	forced := plan[0]
+	forced.Action = SyncActionUpdate
+	forced.Selected = true
+	summary := ExecuteSync(context.Background(), sideA, sideB, []SyncPlanItem{forced}, nil)
+	if summary.Failed != 1 || summary.Succeeded != 0 {
+		t.Fatalf("forced execute summary = %+v, want 1 failed, 0 succeeded", summary)
+	}
+	got := serverB.nodes["/b/collision"]
+	if got == nil || got.isDir || string(got.data) != "precious-dest-file" {
+		t.Fatalf("/b/collision was damaged: %+v", got)
+	}
+}
+
+func TestDirSyncDeleteValidatesDestinationIdentityOnRetry(t *testing.T) {
+	t0 := time.Unix(1700004500, 0)
+	tModified := t0.Add(30 * time.Second)
+
+	serverA := newSyncMemFS()
+	serverA.addDir("/a")
+	serverB := newSyncMemFS()
+	serverB.addFile("/b/extra.txt", "old", t0)
+	serverB.failRemove["/b/extra.txt"] = errors.New("temporary busy")
+
+	sideA := SyncSide{Root: "/a", OpenRemote: serverA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: serverB.open}
+
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	plan := BuildSyncPlan(res, SyncAToB, true)
+
+	// First attempt fails to delete /b/extra.txt.
+	first := ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	if first.Failed != 1 || first.Succeeded != 0 {
+		t.Fatalf("first summary = %+v, want 1 failed", first)
+	}
+
+	// Destination file changes before the retry.
+	delete(serverB.failRemove, "/b/extra.txt")
+	serverB.addFile("/b/extra.txt", "newly-written-important-content", tModified)
+
+	var lastEv SyncItemEvent
+	retry := ExecuteSync(context.Background(), sideA, sideB, plan, func(ev SyncItemEvent) {
+		lastEv = ev
+	})
+	if retry.Failed != 1 || retry.Succeeded != 0 {
+		t.Fatalf("retry summary = %+v, want 1 failed, 0 succeeded", retry)
+	}
+	if !strings.Contains(lastEv.Err, ErrSyncDestChanged.Error()) {
+		t.Fatalf("retry err = %q, want %q", lastEv.Err, ErrSyncDestChanged.Error())
+	}
+	got := serverB.nodes["/b/extra.txt"]
+	if got == nil || string(got.data) != "newly-written-important-content" {
+		t.Fatalf("modified destination file was deleted or altered: %+v", got)
+	}
+}
+
+func TestDirSyncTypeReplacementPreservesAndRestoresOnFailure(t *testing.T) {
+	t0 := time.Unix(1700005000, 0)
+
+	// Direction 1: replacing a destination FILE with a source DIRECTORY.
+	// 1a) Staging Mkdir fails -> existing destination file must remain intact.
+	srcA := newSyncMemFS()
+	srcA.addDir("/a/swap")
+	dstB := newSyncMemFS()
+	dstB.addFile("/b/swap", "original-dest-file", t0)
+	dstB.failStageMk = errors.New("no space for mkdir")
+
+	sideA := SyncSide{Root: "/a", OpenRemote: srcA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: dstB.open}
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories file->dir: %v", err)
+	}
+	plan := BuildSyncPlan(res, SyncAToB, false)
+	summary := ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	if summary.Failed != 1 || summary.Succeeded != 0 {
+		t.Fatalf("file->dir staging failure summary = %+v, want 1 failed", summary)
+	}
+	if got := dstB.nodes["/b/swap"]; got == nil || got.isDir || string(got.data) != "original-dest-file" {
+		t.Fatalf("existing file lost when staging mkdir failed: %+v", got)
+	}
+
+	// 1b) Staging Mkdir succeeds and existing file is moved aside, then
+	// publishing stageDir -> /b/swap fails -> existing file MUST be restored!
+	dstB.failStageMk = nil
+	dstB.failStagePub = errors.New("publish rename failed")
+	summary = ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	if summary.Failed != 1 || summary.Succeeded != 0 {
+		t.Fatalf("file->dir publish failure summary = %+v, want 1 failed", summary)
+	}
+	if got := dstB.nodes["/b/swap"]; got == nil || got.isDir || string(got.data) != "original-dest-file" {
+		t.Fatalf("existing file was not restored after publish failure: %+v", got)
+	}
+
+	// 1c) Clearing the publish error allows clean replacement.
+	dstB.failStagePub = nil
+	summary = ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	if summary.Failed != 0 || summary.Succeeded != 1 {
+		t.Fatalf("file->dir success summary = %+v, want 1 succeeded", summary)
+	}
+	if got := dstB.nodes["/b/swap"]; got == nil || !got.isDir {
+		t.Fatalf("expected /b/swap to become directory, got %+v", got)
+	}
+
+	// Direction 2: replacing an empty destination DIRECTORY with a source FILE.
+	// 2a) Opening/staging the replacement file fails -> existing directory must remain intact.
+	srcA2 := newSyncMemFS()
+	srcA2.addFile("/a/swap", "replacement-file-body", t0)
+	dstB2 := newSyncMemFS()
+	dstB2.addDir("/b/swap")
+	dstB2.failOpen["*stage*"] = errors.New("disk full opening stage")
+
+	sideA2 := SyncSide{Root: "/a", OpenRemote: srcA2.open}
+	sideB2 := SyncSide{Root: "/b", OpenRemote: dstB2.open}
+	res2, err := CompareDirectories(context.Background(), sideA2, sideB2, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories dir->file: %v", err)
+	}
+	plan2 := BuildSyncPlan(res2, SyncAToB, false)
+	summary = ExecuteSync(context.Background(), sideA2, sideB2, plan2, nil)
+	if summary.Failed != 1 || summary.Succeeded != 0 {
+		t.Fatalf("dir->file stage open failure summary = %+v, want 1 failed", summary)
+	}
+	if got := dstB2.nodes["/b/swap"]; got == nil || !got.isDir {
+		t.Fatalf("existing directory was removed before staging file: %+v", got)
+	}
+
+	// 2b) Staged file copies completely and directory is moved aside, then
+	// publishing stageFile -> /b/swap fails -> directory MUST be restored!
+	delete(dstB2.failOpen, "*stage*")
+	dstB2.failStagePub = errors.New("publish rename failed")
+	summary = ExecuteSync(context.Background(), sideA2, sideB2, plan2, nil)
+	if summary.Failed != 1 || summary.Succeeded != 0 {
+		t.Fatalf("dir->file publish failure summary = %+v, want 1 failed", summary)
+	}
+	if got := dstB2.nodes["/b/swap"]; got == nil || !got.isDir {
+		t.Fatalf("existing directory was not restored after publish failure: %+v", got)
+	}
+
+	// 2c) Clearing the publish error allows clean replacement.
+	dstB2.failStagePub = nil
+	summary = ExecuteSync(context.Background(), sideA2, sideB2, plan2, nil)
+	if summary.Failed != 0 || summary.Succeeded != 1 {
+		t.Fatalf("dir->file success summary = %+v, want 1 succeeded", summary)
+	}
+	if got := dstB2.nodes["/b/swap"]; got == nil || got.isDir || string(got.data) != "replacement-file-body" {
+		t.Fatalf("expected /b/swap to become file, got %+v", got)
+	}
+}
+
+func TestDirSyncPublishBoundaryDetectsEditsDuringStaging(t *testing.T) {
+	t0 := time.Unix(1700006000, 0)
+	tSrc := t0.Add(60 * time.Second)
+	tConcurrent := t0.Add(120 * time.Second)
+
+	// Case A: SyncActionUpdate — destination is modified while replacement is staged.
+	srcA := newSyncMemFS()
+	srcA.addFile("/a/doc.txt", "from-source", tSrc)
+	dstB := newSyncMemFS()
+	dstB.addFile("/b/doc.txt", "before", t0)
+
+	sideA := SyncSide{Root: "/a", OpenRemote: srcA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: dstB.open}
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	plan := BuildSyncPlan(res, SyncAToB, false)
+
+	// Simulate another client editing /b/doc.txt right after stage bytes finish writing.
+	dstB.onStageClose = func(string) {
+		dstB.addFile("/b/doc.txt", "concurrent-edit-during-staging", tConcurrent)
+	}
+	var lastEv SyncItemEvent
+	summary := ExecuteSync(context.Background(), sideA, sideB, plan, func(ev SyncItemEvent) {
+		lastEv = ev
+	})
+	if summary.Failed != 1 || summary.Succeeded != 0 {
+		t.Fatalf("mid-staging edit summary = %+v, want 1 failed, 0 succeeded", summary)
+	}
+	if !strings.Contains(lastEv.Err, ErrSyncDestChanged.Error()) {
+		t.Fatalf("mid-staging edit err = %q, want %q", lastEv.Err, ErrSyncDestChanged.Error())
+	}
+	if got := dstB.nodes["/b/doc.txt"]; got == nil || string(got.data) != "concurrent-edit-during-staging" {
+		t.Fatalf("concurrent edit was clobbered: %+v", got)
+	}
+	for p := range dstB.nodes {
+		if strings.Contains(path.Base(p), ".part") {
+			t.Fatalf("leftover stage file %q after conflict", p)
+		}
+	}
+
+	// Case B: SyncActionCopy (new entry expected absent) — destination file is
+	// created by another client while the copy is staged.
+	srcA2 := newSyncMemFS()
+	srcA2.addFile("/a/fresh.txt", "from-source", tSrc)
+	dstB2 := newSyncMemFS()
+	dstB2.addDir("/b")
+
+	sideA2 := SyncSide{Root: "/a", OpenRemote: srcA2.open}
+	sideB2 := SyncSide{Root: "/b", OpenRemote: dstB2.open}
+	res2, err := CompareDirectories(context.Background(), sideA2, sideB2, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories new: %v", err)
+	}
+	plan2 := BuildSyncPlan(res2, SyncAToB, false)
+
+	dstB2.onStageClose = func(string) {
+		dstB2.addFile("/b/fresh.txt", "created-by-other-client", tConcurrent)
+	}
+	lastEv = SyncItemEvent{}
+	summary2 := ExecuteSync(context.Background(), sideA2, sideB2, plan2, func(ev SyncItemEvent) {
+		lastEv = ev
+	})
+	if summary2.Failed != 1 || summary2.Succeeded != 0 {
+		t.Fatalf("mid-staging create summary = %+v, want 1 failed, 0 succeeded", summary2)
+	}
+	if !strings.Contains(lastEv.Err, ErrSyncDestChanged.Error()) {
+		t.Fatalf("mid-staging create err = %q, want %q", lastEv.Err, ErrSyncDestChanged.Error())
+	}
+	if got := dstB2.nodes["/b/fresh.txt"]; got == nil || string(got.data) != "created-by-other-client" {
+		t.Fatalf("concurrently created file was clobbered: %+v", got)
+	}
+}
+
+func TestDirSyncFileToDirSubtreePreservesOriginalOnChildFailureAndCancel(t *testing.T) {
+	t0 := time.Unix(1700007000, 0)
+
+	// Source A has directory "swap" with nested children; Dest B has regular file "swap".
+	srcA := newSyncMemFS()
+	srcA.addFile("/a/swap/sub/ok.txt", "ok-payload", t0)
+	srcA.addFile("/a/swap/bad.txt", "bad-payload", t0)
+
+	dstB := newSyncMemFS()
+	dstB.addFile("/b/swap", "original-file", t0)
+
+	sideA := SyncSide{Root: "/a", OpenRemote: srcA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: dstB.open}
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	plan := BuildSyncPlan(res, SyncAToB, false)
+	if len(plan) != 4 {
+		t.Fatalf("expected 4 plan items (swap, swap/sub, swap/bad.txt, swap/sub/ok.txt), got %d: %+v", len(plan), plan)
+	}
+
+	assertNoLeftovers := func(fs *syncMemFS) {
+		t.Helper()
+		for p := range fs.nodes {
+			if strings.Contains(p, ".part") || strings.Contains(p, ".old") {
+				t.Fatalf("leftover temporary entry %q", p)
+			}
+		}
+	}
+
+	// Case 1: a selected child becomes unreadable after comparison.
+	// The original destination file /b/swap must remain untouched and staging cleaned up.
+	srcA.failOpen["/a/swap/bad.txt"] = errors.New("permission denied")
+	summary := ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	if summary.Failed != 4 || summary.Succeeded != 0 {
+		t.Fatalf("unreadable child summary = %+v, want 4 failed, 0 succeeded", summary)
+	}
+	if got := dstB.nodes["/b/swap"]; got == nil || got.isDir || string(got.data) != "original-file" {
+		t.Fatalf("original file was lost when child failed to read: %+v", got)
+	}
+	assertNoLeftovers(dstB)
+
+	// Case 2: context is canceled mid-subtree after one child has been staged.
+	delete(srcA.failOpen, "/a/swap/bad.txt")
+	ctx, cancel := context.WithCancel(context.Background())
+	dstB.onStageClose = func(string) {
+		cancel()
+	}
+	summary = ExecuteSync(ctx, sideA, sideB, plan, nil)
+	dstB.onStageClose = nil
+	if !summary.Canceled || summary.Succeeded != 0 {
+		t.Fatalf("canceled subtree summary = %+v, want Canceled=true, Succeeded=0", summary)
+	}
+	if got := dstB.nodes["/b/swap"]; got == nil || got.isDir || string(got.data) != "original-file" {
+		t.Fatalf("original file was lost when subtree staging was canceled: %+v", got)
+	}
+	assertNoLeftovers(dstB)
+
+	// Case 3: once all children succeed, the complete staged directory replaces /b/swap.
+	summary = ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	if summary.Failed != 0 || summary.Succeeded != 4 {
+		t.Fatalf("happy-path subtree summary = %+v, want 4 succeeded, 0 failed", summary)
+	}
+	if got := dstB.nodes["/b/swap"]; got == nil || !got.isDir {
+		t.Fatalf("expected /b/swap to be a directory after publish, got %+v", got)
+	}
+	if got := dstB.nodes["/b/swap/sub/ok.txt"]; got == nil || string(got.data) != "ok-payload" {
+		t.Fatalf("expected /b/swap/sub/ok.txt = ok-payload, got %+v", got)
+	}
+	if got := dstB.nodes["/b/swap/bad.txt"]; got == nil || string(got.data) != "bad-payload" {
+		t.Fatalf("expected /b/swap/bad.txt = bad-payload, got %+v", got)
+	}
+	assertNoLeftovers(dstB)
+
+	// Case 4: local destination follows the same subtree staging guarantee.
+	localDst := t.TempDir()
+	localSwap := filepath.Join(localDst, "swap")
+	if err := os.WriteFile(localSwap, []byte("local-original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	localSide := SyncSide{Root: localDst, Local: true}
+	localRes, err := CompareDirectories(context.Background(), sideA, localSide, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories local: %v", err)
+	}
+	localPlan := BuildSyncPlan(localRes, SyncAToB, false)
+
+	srcA.failOpen["/a/swap/bad.txt"] = errors.New("permission denied")
+	localFail := ExecuteSync(context.Background(), sideA, localSide, localPlan, nil)
+	if localFail.Failed != 4 || localFail.Succeeded != 0 {
+		t.Fatalf("local unreadable child summary = %+v, want 4 failed, 0 succeeded", localFail)
+	}
+	if got, err := os.ReadFile(localSwap); err != nil || string(got) != "local-original" {
+		t.Fatalf("local original file damaged: %q (%v)", got, err)
+	}
+	entries, _ := os.ReadDir(localDst)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".motty-sync-") {
+			t.Fatalf("leftover local staging entry %q after failure", e.Name())
+		}
+	}
+
+	delete(srcA.failOpen, "/a/swap/bad.txt")
+	localOK := ExecuteSync(context.Background(), sideA, localSide, localPlan, nil)
+	if localOK.Failed != 0 || localOK.Succeeded != 4 {
+		t.Fatalf("local happy-path subtree summary = %+v, want 4 succeeded, 0 failed", localOK)
+	}
+	if got, err := os.ReadFile(filepath.Join(localSwap, "sub", "ok.txt")); err != nil || string(got) != "ok-payload" {
+		t.Fatalf("local ok.txt = %q (%v)", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(localSwap, "bad.txt")); err != nil || string(got) != "bad-payload" {
+		t.Fatalf("local bad.txt = %q (%v)", got, err)
+	}
+}
