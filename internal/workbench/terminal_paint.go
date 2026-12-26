@@ -180,6 +180,9 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 		barTool{id: hitContainerToolsOpen, icon: iconDocker, hint: state.messages.Tools.RemoteContainersMenu, disabled: !state.remoteToolsOffered(session), style: containerStyle},
 		barTool{id: hitProcessToolsOpen, icon: iconProcess, hint: state.messages.Tools.RemoteProcessesMenu, disabled: !state.remoteToolsOffered(session), style: processStyle},
 	)
+	if state.kvmHost(session) {
+		tools = append(tools, barTool{id: hitKVMToolsOpen, icon: iconKVM, hint: state.messages.KVM.Title, disabled: !state.remoteToolsOffered(session), style: iconButtonQuiet})
+	}
 	if tool, ok := state.serverLogsRailTool(session, true); ok {
 		tools = append(tools, tool)
 	}

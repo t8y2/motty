@@ -1524,6 +1524,7 @@ func (state *State) Wake() {
 	state.advanceTabHover()
 	state.syncNoteWindows()
 	state.aiPumpCLILogin()
+	state.syncKVMWindows()
 	state.syncRemoteToolsWindows()
 	state.pumpExternalEdits()
 	// Sessions were created, ended, or moved into a retry above: the network

@@ -53,12 +53,15 @@ type savedModuleWindows struct {
 	Processes      string                      `json:"processes,omitempty"`
 	Containers     string                      `json:"containers,omitempty"`
 	Frames         map[string]savedModuleFrame `json:"frames,omitempty"`
+	KVMWindow      *savedModuleFrame           `json:"kvm_window,omitempty"`
 }
 
 type moduleWindowsState struct {
-	modes    [detachableModuleCount]moduleWindowMode
-	frames   [detachableModuleCount]gfx.Rect
-	hasFrame [detachableModuleCount]bool
+	modes       [detachableModuleCount]moduleWindowMode
+	frames      [detachableModuleCount]gfx.Rect
+	hasFrame    [detachableModuleCount]bool
+	kvmFrame    gfx.Rect
+	hasKVMFrame bool
 
 	// panels holds live detached ContentWindow hosts for global detachable
 	// side panels (notes, assistant). detached mirrors whether each global slot
@@ -437,6 +440,17 @@ func (state *State) savedModuleWindows() *savedModuleWindows {
 			}
 		}
 	}
+	if state.moduleWindows.hasKVMFrame {
+		if frame, ok := validateKVMWindowFrame(state.moduleWindows.kvmFrame); ok {
+			out.KVMWindow = &savedModuleFrame{
+				X:      frame.X,
+				Y:      frame.Y,
+				Width:  frame.Width,
+				Height: frame.Height,
+			}
+			hasAny = true
+		}
+	}
 	if !hasAny {
 		return nil
 	}
@@ -447,8 +461,19 @@ func (state *State) restoreModuleWindows(saved *savedModuleWindows) {
 	state.initModuleWindows()
 	state.moduleWindows.frames = [detachableModuleCount]gfx.Rect{}
 	state.moduleWindows.hasFrame = [detachableModuleCount]bool{}
+	state.moduleWindows.kvmFrame = gfx.Rect{}
+	state.moduleWindows.hasKVMFrame = false
 	if saved == nil {
 		return
+	}
+	if saved.KVMWindow != nil {
+		if frame, valid := validateKVMWindowFrame(gfx.Rect{
+			X: saved.KVMWindow.X, Y: saved.KVMWindow.Y,
+			Width: saved.KVMWindow.Width, Height: saved.KVMWindow.Height,
+		}); valid {
+			state.moduleWindows.kvmFrame = frame
+			state.moduleWindows.hasKVMFrame = true
+		}
 	}
 	for m := detachableModule(0); m < detachableModuleCount; m++ {
 		if slot := saved.field(m); slot != nil {

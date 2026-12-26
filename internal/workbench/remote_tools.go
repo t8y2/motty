@@ -84,6 +84,7 @@ var (
 	hitProcessToolsOpen       = tree.ID(remoteToolsHits, "process-tools-open")
 	hitContainerToolsOpenOnly = tree.ID(remoteToolsHits, "container-tools-open-only")
 	hitProcessToolsOpenOnly   = tree.ID(remoteToolsHits, "process-tools-open-only")
+	hitKVMToolsOpen           = tree.ID(remoteToolsHits, "kvm-tools-open")
 )
 
 const (
@@ -116,7 +117,7 @@ const (
 // buttons) the dedicated tools surface for the active session.
 func (state *State) clickRemoteToolsOpen(id gfx.ID) bool {
 	if id != hitRemoteToolsOpen && id != hitContainerToolsOpen && id != hitProcessToolsOpen &&
-		id != hitContainerToolsOpenOnly && id != hitProcessToolsOpenOnly {
+		id != hitContainerToolsOpenOnly && id != hitProcessToolsOpenOnly && id != hitKVMToolsOpen {
 		return false
 	}
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && state.modal == modalNone {
@@ -129,6 +130,8 @@ func (state *State) clickRemoteToolsOpen(id gfx.ID) bool {
 			state.openContainerToolsWindow(session)
 		case hitProcessToolsOpenOnly:
 			state.openProcessToolsWindow(session)
+		case hitKVMToolsOpen:
+			state.openKVMWindow(session)
 		default:
 			state.openRemoteTools(session)
 		}

@@ -72,6 +72,7 @@ type Messages struct {
 	AppLock           AppLockMessages
 	RemoteLogs        RemoteLogMessages
 	Mux               MuxMessages
+	KVM               KVMMessages
 	HostsPanel        HostsPanelMessages
 	ActionFeedback    ActionFeedbackMessages
 	Monitor           MonitorMessages

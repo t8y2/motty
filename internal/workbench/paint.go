@@ -168,6 +168,8 @@ const (
 	// iconLocateHost marks the tab menu's choice that reveals the tab's host
 	// in the host tree.
 	iconLocateHost
+	// iconKVM is the server with a play triangle: virtual machine management.
+	iconKVM
 )
 
 // terminalPage reports whether the window shows the panes of a workspace rather
@@ -3900,6 +3902,7 @@ var lucideIcons = [...]gfx.Icon{
 	iconCodeXml:             icons.CodeXml,
 	iconTags:                icons.Tags,
 	iconLocateHost:          icons.LocateFixed,
+	iconKVM:                 icons.KvmServer,
 }
 
 func paintIcon(canvas *gfx.Canvas, kind uint8, bounds gfx.Rect, foreground gfx.Color) {

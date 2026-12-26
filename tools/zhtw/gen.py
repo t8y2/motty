@@ -23,6 +23,7 @@ SIDE_CATALOGS = [
     "code_editor.go",
     "dashboard.go",
     "hosts_panel.go",
+    "kvm.go",
     "local_proxy.go",
     "monitor.go",
     "mux.go",

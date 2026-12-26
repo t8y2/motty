@@ -51,6 +51,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"file-transfer", hitSFTPDetach, iconSFTPTransfer},
 		{"containers", hitContainerToolsOpen, iconDocker},
 		{"processes", hitProcessToolsOpen, iconProcess},
+		{"kvm", hitKVMToolsOpen, iconKVM},
 		{"remote-logs", hitServerLogs, iconFileClock},
 		{"mux", hitMuxToggle, iconPanelsTopLeft}, {"history", hitHistoryOpen, iconHistory},
 	},
@@ -303,6 +304,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.Tools.RemoteContainersMenu
 	case hitToolbarLatency:
 		return m.Tools.LatencyRow
+	case hitKVMToolsOpen:
+		return m.KVM.Title
 	case hitProcessToolsOpen:
 		return m.Tools.RemoteProcessesMenu
 	case hitServerLogs:

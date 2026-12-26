@@ -136,6 +136,7 @@ var EnglishMessages = Messages{
 	},
 	RemoteLogs:     remoteLogsEnglish,
 	Mux:            muxEnglish,
+	KVM:            englishKVM,
 	HostsPanel:     hostsPanelEnglish,
 	ActionFeedback: englishActionFeedback,
 	Monitor:        englishMonitor,

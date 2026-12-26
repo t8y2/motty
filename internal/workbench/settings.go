@@ -338,6 +338,7 @@ func (state *State) applyMetrics() {
 	applyMetrics(state.interfaceTextSize.factor(), state.cornerStyle)
 	state.theme = state.pal.theme()
 	state.invalidateRemoteToolsWindows()
+	state.invalidateKVMWindows()
 }
 
 // interfaceTextSizeLabel is the body size named beside the stepper's buttons,
@@ -738,6 +739,7 @@ func (state *State) applyLanguage() {
 	state.applyTextLanguage()
 	state.refreshEditMenu()
 	state.invalidateRemoteToolsWindows()
+	state.invalidateKVMWindows()
 	state.rebuildTransferCenter()
 	state.status = state.messages.StatusReadyIdle
 	state.refreshHostSelection()
