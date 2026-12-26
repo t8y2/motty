@@ -40,8 +40,8 @@ func declareWindowTitlebar(pal *palette, title, subtitle string) {
 
 // detachedTitlebarSpec configures a standalone module window's custom titlebar:
 // a draggable module chip on the left (for ghost-dragging back into the main
-// window), a native move region in the middle, and a one-click dock-back button
-// before the platform window controls on the right.
+// window), a native move region in the middle, and one-click dock-back and
+// pin-on-top buttons before the platform window controls on the right.
 type detachedTitlebarSpec struct {
 	icon         gfx.Icon
 	title        string
@@ -49,6 +49,11 @@ type detachedTitlebarSpec struct {
 	chipID       gfx.ID
 	chipHint     string
 	extraActions func()
+	pinID        gfx.ID
+	pinHint      string
+	unpinHint    string
+	pinned       bool
+	onPin        func()
 	dockID       gfx.ID
 	dockHint     string
 	dockDisabled bool
@@ -90,6 +95,21 @@ func declareDetachedTitlebar(pal *palette, spec detachedTitlebarSpec) {
 		})
 		if spec.extraActions != nil {
 			ui.Row().Shrink(0).Gap(4).Items(ui.Center).Children(spec.extraActions)
+		}
+		// The pin shares the dock button's Clicked() pattern: the click routes
+		// here once, while w.click() keeps panel hit IDs away from the panels.
+		if !spec.pinID.IsZero() {
+			icon, hint := icons.Pin, spec.pinHint
+			if spec.pinned {
+				icon, hint = icons.PinOff, spec.unpinHint
+			}
+			btn := ui.Button(hint).Icon(icon).IconOnly().Ghost().
+				Size(24, 24).Shrink(0).Hit(spec.pinID, hint).
+				Tooltip(hint)
+			if btn.Clicked() && spec.onPin != nil {
+				onPin := spec.onPin
+				ui.After(onPin)
+			}
 		}
 		if !spec.dockID.IsZero() {
 			btn := ui.Button(spec.dockHint).Icon(icons.PanelsTopLeft).IconOnly().Ghost().

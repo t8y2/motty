@@ -244,6 +244,8 @@ var EnglishMessages = Messages{
 		ContainersDesc:     "Where Docker, Podman and container management opens by default",
 		PopOut:             "Open in separate window",
 		DockBack:           "Dock back to main window",
+		Pin:                "Keep this window on top",
+		Unpin:              "Stop keeping this window on top",
 		DragChipHint:       "Drag onto the main window to dock back",
 		DragOutHint:        "Release to open in separate window",
 		DragBackHint:       "Release to dock back into main window",

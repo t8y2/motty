@@ -244,6 +244,8 @@ var ChineseMessages = Messages{
 		ContainersDesc:     "Docker / Podman 等容器管理工具的默认打开位置",
 		PopOut:             "弹出为独立窗口",
 		DockBack:           "收回主窗口",
+		Pin:                "窗口置顶",
+		Unpin:              "取消窗口置顶",
 		DragChipHint:       "拖回主窗口即可重新停靠或合并",
 		DragOutHint:        "松开以弹出独立窗口",
 		DragBackHint:       "松开以收回主窗口",
