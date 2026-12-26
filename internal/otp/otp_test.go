@@ -1,6 +1,10 @@
 package otp
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -142,5 +146,191 @@ func TestQuestionWordingIsRecognised(t *testing.T) {
 		if got := LooksLikeQuestion(question); got != want {
 			t.Errorf("%q: %v", question, got)
 		}
+	}
+}
+
+func echoCode(code string) string {
+	if runtime.GOOS == "windows" {
+		if code == "" {
+			return "rem"
+		}
+		return "echo " + code
+	}
+	if code == "" {
+		return "true"
+	}
+	return "printf " + code
+}
+
+func TestParseReadsACommandSource(t *testing.T) {
+	command := echoCode("123456")
+	secret, err := Parse("cmd:" + command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secret.Kind != TOTP || secret.Command != command || secret.Digits != 0 || secret.Period != 30 {
+		t.Fatalf("secret = %+v", secret)
+	}
+	code, err := secret.CodeWithError(time.Unix(100, 0))
+	if err != nil || code != "123456" {
+		t.Fatalf("code = %q, err = %v", code, err)
+	}
+	again, err := Parse(secret.String())
+	if err != nil || again.Command != command {
+		t.Fatalf("round trip = %+v, %v", again, err)
+	}
+}
+
+func TestCommandSourceAcceptsNonNumericAndAnyLength(t *testing.T) {
+	for _, output := range []string{"123456", "12345678", "1234", "ABCD-EF", "otp-token"} {
+		secret, err := Parse("cmd:" + echoCode(output))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Separate windows keep the cache from masking a failed stdout check.
+		code, err := secret.CodeWithError(time.Unix(100, 0))
+		if err != nil || code != output {
+			t.Errorf("output %q: code = %q, err = %v", output, code, err)
+		}
+	}
+}
+
+func TestCommandSourceRejectsEmptyOutput(t *testing.T) {
+	if _, err := Parse("cmd:   "); !errors.Is(err, ErrCommand) {
+		t.Fatalf("empty command err = %v, want ErrCommand", err)
+	}
+	empty, err := Parse("cmd:" + echoCode(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, err := empty.CodeWithError(time.Unix(200, 0)); !errors.Is(err, ErrCommandOutput) || code != "" {
+		t.Fatalf("empty output = %q, err = %v; want empty code and ErrCommandOutput", code, err)
+	}
+}
+
+func TestCommandSourceRunsOncePerWindow(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "otp.sh")
+	count := filepath.Join(dir, "count")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nn=$(cat \"$1\" 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > \"$1\"\nprintf 654321\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(count, []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secret, err := Parse("cmd:sh " + script + " " + count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(300, 0)
+	for i := 0; i < 2; i++ {
+		if code, err := secret.CodeWithError(now); err != nil || code != "654321" {
+			t.Fatalf("call %d: code = %q, err = %v", i, code, err)
+		}
+	}
+	got, err := os.ReadFile(count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(got)) != "1" {
+		t.Fatalf("command ran %s times in one window, want 1", strings.TrimSpace(string(got)))
+	}
+	if _, err := secret.CodeWithError(now.Add(31 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = os.ReadFile(count)
+	if strings.TrimSpace(string(got)) != "2" {
+		t.Fatalf("command ran %s times after the window changed, want 2", strings.TrimSpace(string(got)))
+	}
+}
+
+func TestCommandSourceRejectsMultilineOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script")
+	}
+	secret, err := Parse("cmd:sh -c 'echo 654321; echo extra'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, err := secret.CodeWithError(time.Unix(400, 0)); err == nil || code != "" {
+		t.Fatalf("multiline output = %q, err = %v; want rejected", code, err)
+	}
+}
+
+func TestCommandTimeoutKillsChildHoldingStdout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell sleep")
+	}
+	commandTimeoutValue.Store(int64(150 * time.Millisecond))
+	t.Cleanup(func() { commandTimeoutValue.Store(0) })
+	secret, err := Parse("cmd:sh -c 'sleep 5 & sleep 5'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	code, err := secret.CodeWithError(time.Unix(500, 0))
+	if err == nil || code != "" {
+		t.Fatalf("timed-out command = %q, err = %v", code, err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("timed-out command returned after %s; process tree was not terminated", elapsed)
+	}
+}
+
+func TestConcurrentCommandRequestsShareOneHelper(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "otp.sh")
+	count := filepath.Join(dir, "count")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 0.15\nn=$(cat \"$1\" 2>/dev/null || echo 0)\necho $((n+1)) > \"$1\"\nprintf 654321\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(count, []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secret, err := Parse("cmd:sh " + script + " " + count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(600, 0)
+	results := make(chan Result, 8)
+	for range 8 {
+		ch := secret.RequestAsync(now)
+		go func() { results <- <-ch }()
+	}
+	for range 8 {
+		result := <-results
+		if result.Err != nil || result.Code != "654321" {
+			t.Fatalf("result = %+v", result)
+		}
+	}
+	got, err := os.ReadFile(count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(got)) != "1" {
+		t.Fatalf("helper ran %s times for concurrent requests, want 1", strings.TrimSpace(string(got)))
+	}
+}
+
+func TestCommandOutputIsBounded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell loop")
+	}
+	secret, err := Parse("cmd:i=0; while [ $i -lt 1000 ]; do printf '%0100d' 0; i=$((i+1)); done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := <-secret.RequestAsync(time.Unix(7000, 0))
+	if result.Err == nil || result.Code != "" {
+		t.Fatalf("oversized helper result = %+v, want a bounded-output error and no code", result)
+	}
+	if !errors.Is(result.Err, ErrCommandOutput) {
+		t.Fatalf("error = %v, want ErrCommandOutput", result.Err)
 	}
 }

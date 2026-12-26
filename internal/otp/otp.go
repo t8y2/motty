@@ -1,6 +1,7 @@
 // Package otp makes the one-time codes of RFC 4226 (HOTP) and RFC 6238 (TOTP)
-// from the secret an authenticator app would be given: a bare base32 seed, or
-// an otpauth:// address as a QR code carries.
+// from the secret an authenticator app would be given: a bare base32 seed, an
+// otpauth:// address as a QR code carries, or a local command that prints a
+// current code.
 package otp
 
 import (
@@ -33,8 +34,12 @@ const (
 // Secret is what is needed to make codes. Its zero value is not usable; read one
 // with Parse.
 type Secret struct {
-	Kind      Kind
-	Key       []byte
+	Kind Kind
+	Key  []byte
+	// Command, when set, is a local command whose stdout is the current code.
+	// It is an alternative to Key for hosts whose code comes from outside this
+	// process, such as a chat bot.
+	Command   string
 	Digits    int    // 6 to 8
 	Period    int    // seconds, TOTP only
 	Algorithm string // "SHA1", "SHA256" or "SHA512"
@@ -45,11 +50,13 @@ type Secret struct {
 
 // Errors Parse returns.
 var (
-	ErrEmpty       = errors.New("otp: nothing to read")
-	ErrSecret      = errors.New("otp: the secret is not valid base32")
-	ErrScheme      = errors.New("otp: not an otpauth://totp or otpauth://hotp address")
-	ErrParameter   = errors.New("otp: a parameter is out of range")
-	ErrNoSecretKey = errors.New("otp: the address has no secret")
+	ErrEmpty         = errors.New("otp: nothing to read")
+	ErrSecret        = errors.New("otp: the secret is not valid base32")
+	ErrScheme        = errors.New("otp: not an otpauth://totp or otpauth://hotp address")
+	ErrParameter     = errors.New("otp: a parameter is out of range")
+	ErrNoSecretKey   = errors.New("otp: the address has no secret")
+	ErrCommand       = errors.New("otp: command source is empty or spans more than one line")
+	ErrCommandOutput = errors.New("otp: command source printed nothing")
 )
 
 const (
@@ -61,11 +68,18 @@ const (
 	maxKeyBytes = 1024
 )
 
-// Parse reads a bare base32 seed (blanks and case ignored) or an otpauth:// address.
+// Parse reads a bare base32 seed (blanks and case ignored), an otpauth://
+// address, or cmd:<command>.
 func Parse(input string) (Secret, error) {
 	input = strings.TrimSpace(input)
 	if input == "" {
 		return Secret{}, ErrEmpty
+	}
+	if command, ok := commandSource(input); ok {
+		if command == "" || strings.ContainsAny(command, "\r\n") {
+			return Secret{}, ErrCommand
+		}
+		return Secret{Kind: TOTP, Command: command, Digits: 0, Period: defaultPeriod, Algorithm: "SHA1"}, nil
 	}
 	if !strings.HasPrefix(strings.ToLower(input), "otpauth:") {
 		key, err := decodeKey(input)
@@ -180,12 +194,43 @@ func (secret Secret) hotp(counter uint64) string {
 }
 
 // Code is the code to use now. For HOTP it is the one for the current counter;
-// call Next to move on once it has been used.
+// call Next to move on once it has been used. A command source returns whatever
+// credential its output contains: it is not restricted to RFC digits (a token
+// may be a passcode, number or other value the remote accepts), and its length
+// is not known in advance. A failed command yields an empty string; callers
+// serving a prompt should use CodeWithError so they do not submit an empty one.
 func (secret Secret) Code(now time.Time) string {
+	code, _ := secret.CodeWithError(now)
+	return code
+}
+
+// CodeWithError is Code with the command source's failure exposed. It is what
+// prompt handlers use: an unavailable external code must stop the answer, not
+// send a blank one. For a command source the returned length is the actual
+// output length; callers must not slice it by Secret.Digits.
+func (secret Secret) CodeWithError(now time.Time) (string, error) {
+	if secret.Command != "" {
+		return commandCode(secret, now)
+	}
+	return secret.code(now), nil
+}
+
+func (secret Secret) code(now time.Time) string {
 	if secret.Kind == HOTP {
 		return secret.hotp(secret.Counter)
 	}
 	return secret.hotp(uint64(now.Unix()) / uint64(secret.Period))
+}
+
+// Fingerprint identifies the source that produced a code. A command source
+// has no Key, so it must not share its "this code was already used" window
+// with every other command for the same host.
+func (secret Secret) Fingerprint() []byte {
+	if secret.Command != "" {
+		sum := sha256.Sum256([]byte(secret.Command))
+		return sum[:]
+	}
+	return secret.Key
 }
 
 // Next is the secret after one HOTP code was used; a TOTP secret is unchanged.
@@ -206,8 +251,12 @@ func (secret Secret) Remaining(now time.Time) time.Duration {
 }
 
 // String is the secret as an otpauth:// address, with the counter a HOTP secret
-// has reached, so storing it keeps the place.
+// has reached, so storing it keeps the place. A command source keeps its
+// original cmd: form.
 func (secret Secret) String() string {
+	if secret.Command != "" {
+		return commandPrefix + secret.Command
+	}
 	kind := "totp"
 	if secret.Kind == HOTP {
 		kind = "hotp"

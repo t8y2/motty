@@ -162,6 +162,14 @@ type expectRun struct {
 	typing           *expectCode
 	wakeAt           time.Duration
 	wake             func()
+	// A cmd: OTP source may take time; the window thread must not wait for it.
+	pendingCode      <-chan otp.Result
+	pendingSecret    otp.Secret
+	pendingAccount   totpAccount
+	pendingCodeUntil time.Time
+	pendingPrompt    string
+	pendingGitID     uint64
+	pendingGitVer    uint64
 }
 
 // Regenerate the code in the same window instead of keeping its digits
@@ -436,6 +444,9 @@ func (state *State) advanceExpect(s *Session, pending, stopped bool) string {
 	if !found {
 		return m.cancelled
 	}
+	if e.pendingCode != nil {
+		return state.advancePendingExpectCode(s, current, pending, now)
+	}
 	id, ver := t.screen.LiveCursorStamp()
 	if e.waitAccount != nil && (id != e.row || e.typing == nil && ver != e.version) {
 		return m.cancelled
@@ -512,11 +523,28 @@ func (state *State) advanceExpectCode(s *Session, current Host, line, echo strin
 		if !wall.Add(secret.Remaining(wall)).Equal(c.until) {
 			return m.cancelled
 		}
-		code := secret.Code(wall)
+		code := ""
+		if secret.Command != "" {
+			if completed, _ := secret.TryResult(wall); completed != nil {
+				code = completed.Code
+			} else {
+				e.schedule(state, state.now()+expectCodeInterval)
+				return ""
+			}
+		} else {
+			var codeErr error
+			code, codeErr = secret.CodeWithError(wall)
+			if codeErr != nil {
+				code = ""
+			}
+		}
+		if len(code) == 0 {
+			return m.noCode
+		}
 		if !matchesCodeEcho(echo, code[:c.next]) {
 			return m.cancelled
 		}
-		if c.next == secret.Digits {
+		if c.next == len(code) {
 			if !t.sendSecret([]byte("\r")) {
 				return m.cancelled
 			}
@@ -530,12 +558,34 @@ func (state *State) advanceExpectCode(s *Session, current Host, line, echo strin
 		return ""
 	}
 
+	// A command source runs off the window thread. Start it and let Wake
+	// continue once its result is ready; never wait here.
+	if secret.Command != "" {
+		wall := state.options.WallNow()
+		if until, used := state.totpWindows().used[account]; used && until.After(wall) {
+			e.sendAt = state.now() + until.Sub(wall)
+			e.schedule(state, e.sendAt)
+			return ""
+		}
+		id, ver := t.screen.LiveCursorStamp()
+		e.pendingSecret = secret
+		e.pendingAccount = account
+		e.pendingPrompt = line
+		e.pendingGitID, e.pendingGitVer = id, ver
+		e.pendingCodeUntil = wall.Add(secret.Remaining(wall))
+		e.pendingCode = secret.RequestAsync(wall)
+		e.schedule(state, state.now()+expectCodeInterval)
+		return ""
+	}
 	// Reserve the window on the first accepted digit so another terminal
 	// cannot start using the same code while we type.
 	duration := time.Duration(secret.Digits) * expectCodeInterval
-	delay, started := state.writeFreshTOTP(account, secret, duration, func(code string) bool {
+	delay, started, err := state.writeFreshTOTPWithError(account, secret, duration, func(code string) bool {
 		return t.sendSecret([]byte{code[0]})
 	})
+	if err != nil {
+		return m.noCode
+	}
 	if delay > 0 && e.waitAccount == nil {
 		e.deadline += delay
 	}
@@ -551,6 +601,67 @@ func (state *State) advanceExpectCode(s *Session, current Host, line, echo strin
 	}
 	e.typing = &expectCode{shell: t.shell, prompt: line, until: state.totpWindows().used[account], next: 1}
 	e.scheduleNextDigit(state)
+	return ""
+}
+
+// advancePendingExpectCode polls a command-source OTP without blocking. The
+// helper runs on its own goroutine; Wake checks its result through the event
+// loop and advances the login steps once it arrives.
+func (state *State) advancePendingExpectCode(s *Session, current Host, promptPending bool, nowDuration time.Duration) string {
+	t, e := s.term, s.term.expect
+	m := state.expectText()
+	select {
+	case result, ok := <-e.pendingCode:
+		e.pendingCode = nil
+		if !ok || result.Err != nil || result.Code == "" {
+			return m.noCode
+		}
+		if e.pendingAccount != state.totpWindows().account(s.endpoint, e.pendingSecret) {
+			return m.cancelled
+		}
+		wall := state.options.WallNow()
+		if !wall.Before(e.pendingCodeUntil) {
+			// The result was for the previous code window. Wait for the next
+			// wake, which issues a fresh request in the new window.
+			e.sendAt = state.now()
+			e.schedule(state, e.sendAt)
+			return ""
+		}
+		if until, used := state.totpWindows().used[e.pendingAccount]; used && until.After(wall) {
+			e.sendAt = state.now() + until.Sub(wall)
+			e.schedule(state, e.sendAt)
+			return ""
+		}
+		typing := time.Duration(len(result.Code)) * expectCodeInterval
+		if e.pendingCodeUntil.Sub(wall) <= typing {
+			// The code is real but there is no room to finish typing it.
+			e.sendAt = state.now() + e.pendingCodeUntil.Sub(wall)
+			e.schedule(state, e.sendAt)
+			return ""
+		}
+		id, ver := t.screen.LiveCursorStamp()
+		if id != e.pendingGitID || ver != e.pendingGitVer {
+			return m.cancelled
+		}
+		until := e.pendingCodeUntil
+		state.totpWindows().used[e.pendingAccount] = until
+		if !t.sendSecret([]byte{result.Code[0]}) {
+			return m.cancelled
+		}
+		e.row, e.version = id, ver
+		e.waitAccount = &e.pendingAccount
+		e.typing = &expectCode{shell: t.shell, prompt: e.pendingPrompt, until: until, next: 1}
+		e.scheduleNextDigit(state)
+		return ""
+	default:
+	}
+	if nowDuration >= e.deadline {
+		return fmt.Sprintf(m.timeout, e.step+1)
+	}
+	// A timer wakes the loop; it never synchronously waits for the helper.
+	if e.wakeAt <= nowDuration {
+		e.schedule(state, state.now()+expectCodeInterval)
+	}
 	return ""
 }
 

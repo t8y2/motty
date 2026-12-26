@@ -1332,6 +1332,8 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	session.version = 0
 	session.phase = sshconn.PhaseConnecting
 	session.answered, session.prompt, session.otpSent, session.round = 0, 0, nil, 0
+	session.pendingCommandOTP = nil
+	session.clearCommandOTPFailure()
 	session.passwordSaveChoice = passwordSaveChoice{}
 	session.exchange, session.seenExchange, session.factorAccepted = 0, 0, false
 	session.busy = true
@@ -1392,6 +1394,7 @@ func (state *State) Wake() {
 	state.drainAppLockResults()
 	state.pumpVaultSSHAgentRequests()
 	state.drainTriggerCommands()
+	state.pumpDialogOTP()
 	state.drainOutputLogs()
 	state.showNextTriggerAlert()
 	if state.appAccessBlocked() {
@@ -1534,6 +1537,10 @@ func (state *State) Wake() {
 // apply reads one status into a session: its dot, its busy flag, and the next
 // lines of its story on the screen.
 func (state *State) apply(session *Session, status sshconn.Status) {
+	session.dropStalePendingPromptOTP(status)
+	if session.otpCommandFailPrompt != 0 && (session.otpCommandFailPhase != status.Phase || session.otpCommandFailPrompt != status.Prompt) {
+		session.clearCommandOTPFailure()
+	}
 	if session.autoRestore {
 		if isPromptPhase(status.Phase) && !state.canAutofill(session, status) {
 			// Restore only connects what needs no one; a question for the user
@@ -2097,12 +2104,19 @@ func (state *State) showNextPrompt() {
 		if session.conn == nil || key == 0 || key == session.answered {
 			continue
 		}
+		state.pumpSessionCommandOTP(session)
+		if session.pendingCommandOTP != nil {
+			continue
+		}
+		if session.conn == nil || key == session.answered {
+			continue
+		}
 		if session.phase == sshconn.PhasePasswordPrompt {
 			// The questions are part of the prompt, not of its key: lay out a
 			// field per question before autofill can answer a single one.
 			state.preparePassword(session)
 		}
-		if state.autofill(session) == autofillSent {
+		if result := state.autofill(session); result == autofillSent || result == autofillPending {
 			continue
 		}
 		state.modalSession = session.ID
@@ -2172,6 +2186,7 @@ func (state *State) showNextPrompt() {
 }
 
 func (state *State) closeModal() {
+	state.pendingDialogOTP = nil
 	if state.modal == modalThemeEditor {
 		state.themeEditor = themeEditorState{}
 	}

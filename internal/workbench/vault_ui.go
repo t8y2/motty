@@ -283,6 +283,7 @@ type autofillResult uint8
 const (
 	autofillNone autofillResult = iota
 	autofillSent
+	autofillPending
 )
 
 type otpEndpoint struct {
@@ -309,6 +310,9 @@ func (session *Session) recordOTPSent() {
 // connection and is dropped at once, so it is neither saved nor tried again
 // after the server refuses it.
 func (state *State) autofill(session *Session) autofillResult {
+	if session.commandOTPFailed() {
+		return autofillNone
+	}
 	if session.phase == sshconn.PhasePasswordPrompt && isOTPQuestion(session.questions) {
 		return state.autofillOTP(session)
 	}
@@ -343,6 +347,12 @@ func (state *State) autofill(session *Session) autofillResult {
 	}
 	switch kind {
 	case secretPassword:
+		if totpName != "" {
+			if secret, found := state.savedPasswordTOTP(totpName); found && secret.Command != "" {
+				state.startPendingPromptOTP(session, secret, value)
+				return autofillPending
+			}
+		}
 		password, ok := state.passwordWithTOTP(value, totpName)
 		if !ok {
 			return autofillNone
@@ -867,7 +877,15 @@ func (state *State) autofillOTP(session *Session) autofillResult {
 	if err != nil {
 		return autofillNone
 	}
-	session.conn.SubmitPassword(secret.Code(state.options.WallNow()))
+	if secret.Command != "" {
+		state.startPendingPromptOTP(session, secret, "")
+		return autofillPending
+	}
+	code, err := secret.CodeWithError(state.options.WallNow())
+	if err != nil {
+		return autofillNone
+	}
+	session.conn.SubmitPassword(code)
 	session.recordOTPSent()
 	session.answered = promptKey(session.phase, session.prompt)
 	if secret.Kind == otp.HOTP {

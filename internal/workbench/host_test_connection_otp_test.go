@@ -1,7 +1,9 @@
 package workbench
 
 import (
+	"runtime"
 	"testing"
+	"time"
 
 	"motty/internal/sshconn"
 )
@@ -211,5 +213,40 @@ func TestHostTestDoesNotSendTheTargetCodeToAJumpHost(t *testing.T) {
 	}
 	if len(known.conns[0].passwords) != 0 {
 		t.Fatalf("the target host's code was sent to the jump: %q", known.conns[0].passwords)
+	}
+}
+
+// A TOTP seed typed in the form must win over a saved vault secret. The saved
+// cmd: source here sleeps whenever it runs, so reloading it instead of using
+// the typed seed either blocks the window thread or sends the wrong answer.
+func TestHostTestTypedSeedWinsOverSavedCommandSecret(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX sleep command")
+	}
+	state, known := otpState(t)
+	if err := state.secrets.vault.Set(prodOTPName, "cmd:sleep 5"); err != nil {
+		t.Fatal(err)
+	}
+	editProduction(t, state)
+	state.Click(hitDialogOTPSection)
+	state.Click(hitDialogAppendTOTP)
+	typeInto(state, hitDialogOTP, testOTPSeed)
+	typeInto(state, hitDialogPassword, "hunter2")
+	state.Click(hitDialogTest)
+	conn := known.conns[0]
+	conn.set(func(status *sshconn.Status) {
+		status.Phase = sshconn.PhasePasswordPrompt
+		status.Attempt = 1
+		status.Round = 1
+		status.Questions = []sshconn.Question{{Text: "Password: ", Secret: true}}
+		status.Endpoint = sshconn.Endpoint{Host: "prod.example.com", Port: 22, User: "deploy"}
+	})
+	start := time.Now()
+	state.Wake()
+	if time.Since(start) > time.Second {
+		t.Fatalf("host test blocked for %s while the saved command secret should not have run", time.Since(start))
+	}
+	if len(conn.passwords) != 1 || conn.passwords[0] != "hunter2"+testOTPCode {
+		t.Fatalf("typed seed password+code = %q, want %q", conn.passwords, "hunter2"+testOTPCode)
 	}
 }

@@ -3,6 +3,7 @@ package workbench
 import (
 	"motty/internal/ftpclient"
 	"motty/internal/muxsession"
+	"motty/internal/otp"
 	"time"
 
 	"motty/internal/desktop"
@@ -589,6 +590,12 @@ type Session struct {
 	avoidShare bool
 	// A refused cross-tab shell needs a separate login with a fresh code.
 	freshOTP bool
+	// pendingCommandOTP is a background cmd: OTP request for this prompt.
+	pendingCommandOTP *pendingPromptOTP
+	// otpCommandFailPrompt/FailPhase remember this prompt's failed helper so
+	// automatic filling hands it to the manual dialog instead of requeueing it.
+	otpCommandFailPrompt uint64
+	otpCommandFailPhase  sshconn.Phase
 	// tabShare records the SSH policy of this attempt. A waiting tab points
 	// to the attempt it joined, even when the sessions slice is rearranged.
 	tabShare, waitingFor *tabShare
@@ -758,4 +765,17 @@ type Session struct {
 	// localProxy is this session's subscription to the process-owned tunnel for
 	// its exact authenticated SSH transport. Zero means it has not joined one.
 	localProxy localProxySubscription
+}
+
+// pendingPromptOTP is a command-source request owned by one connection prompt.
+type pendingPromptOTP struct {
+	request   <-chan otp.Result
+	secret    otp.Secret
+	password  string
+	started   time.Duration
+	windowEnd time.Time
+	prompt    uint64
+	phase     sshconn.Phase
+	attempt   int
+	round     int
 }

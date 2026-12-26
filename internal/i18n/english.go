@@ -4146,7 +4146,7 @@ var englishTools = ToolsMessages{
 	TabMoveBusy:                       "A file transfer is running in that tab, so it cannot move to another window yet.",
 	OTPSection:                        "One-time code (OTP)",
 	OTPField:                          "One-time code secret",
-	OTPPlaceholder:                    "Optional: otpauth:// address or base32 secret",
+	OTPPlaceholder:                    "Optional: otpauth:// address, base32 secret, or cmd:command",
 	OTPSavedPlaceholder:               "Saved. Type a new secret to replace it",
 	OTPRemovingPlaceholder:            "It will be removed when you save",
 	OTPRemove:                         "Remove",
