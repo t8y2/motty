@@ -531,7 +531,7 @@ func (state *State) tabDropAt(at gfx.Point, source layoutcore.WorkspaceID, panes
 	if state.activeSection != sectionTerminal || workspaceID == 0 || workspaceID == source {
 		return tabDrop{}
 	}
-	if source != 0 && !state.deck.CanDock(workspaceID, source) ||
+	if source != 0 && (!state.deck.CanDock(workspaceID, source) || state.aiWorkspaceBusyForMove(source) || state.aiDockWouldDiscardWorkspace(workspaceID, source)) ||
 		source == 0 && len(state.deck.Panes(workspaceID, nil))+panes > state.workspacePanes() {
 		return tabDrop{}
 	}
@@ -691,7 +691,11 @@ func (state *State) moveTabOut(drag tabDrag) {
 			state.closeIfEmptied()
 			return
 		}
+		dockBlocked := drag.drop.kind == dropDock && drag.peer.aiDockWouldDiscard(drag.peer.deck.ActiveWorkspace(), payload.aiSlot)
 		state.attachPayload(payload, tabDrop{kind: dropReorder, boundary: len(state.workspaceTabs)})
+		if dockBlocked {
+			state.status = state.aiDockBlockedStatus()
+		}
 		return
 	}
 	// The new window's top-left puts its tab strip under the pointer.
@@ -757,6 +761,14 @@ func (state *State) closeIfEmptied() {
 func (state *State) dockWorkspace(src layoutcore.WorkspaceID, target layoutcore.PaneID, edge dockEdge) bool {
 	dst := state.deck.ActiveWorkspace()
 	if dst == 0 || edge == dockNone {
+		return false
+	}
+	if state.aiWorkspaceBusyForMove(src) {
+		state.status = state.messages.Tools.TabMoveBusy
+		return false
+	}
+	if state.aiDockWouldDiscardWorkspace(dst, src) {
+		state.status = state.aiDockBlockedStatus()
 		return false
 	}
 	sourceIdentity := state.workspaceIdentity(src)
