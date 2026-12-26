@@ -245,9 +245,7 @@ func TestStdioReloadWaitsForTimedOutTool(t *testing.T) {
 	defer requests.Close()
 	output, replies := io.Pipe()
 	defer output.Close()
-	check := make(chan bool)
-	defer close(check)
-	server.Reload = StdioReload{Resume: supportedVersions[0], Pending: func() bool { return <-check }, Apply: func(string) { t.Error("reloaded during a tool call") }}
+	server.Reload.Resume = supportedVersions[0]
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(ctx, input, replies); replies.Close() }()
 	read := bufio.NewReader(output)
@@ -259,13 +257,13 @@ func TestStdioReloadWaitsForTimedOutTool(t *testing.T) {
 		}
 	}
 	expect("notifications/tools/list_changed")
-	check <- false
 	io.WriteString(requests, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_hosts","arguments":{}}}`+"\n")
 	expect("timed out")
-	check <- true
+	if server.idle() {
+		t.Fatal("worker reported idle during a timed-out tool call")
+	}
 	io.WriteString(requests, `{"jsonrpc":"2.0","id":2,"method":"ping"}`+"\n")
 	expect(`"id":2`)
-	check <- false
 	requests.Close()
 	if err := <-done; err != nil {
 		t.Fatal(err)

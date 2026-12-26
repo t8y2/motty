@@ -99,8 +99,7 @@ func runMCPServe(args []string) int {
 	// alive holding motty.exe open; watchParent ends it with the client. Where
 	// the pipe closes by itself, watchParent does nothing.
 	defer watchParent(cancel)()
-	options.Reload = mcpReload(ctx, flags, options)
-	err := workbench.ServeAgentMCP(ctx, os.Stdin, os.Stdout, options)
+	err := serveMCP(ctx, flags, options)
 	if err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "motty mcp-serve:", err)
 		return 1

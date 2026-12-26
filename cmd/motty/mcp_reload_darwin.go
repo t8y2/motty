@@ -1,100 +1,148 @@
 package main
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
-	"strings"
-	"syscall"
+	"path/filepath"
 	"time"
 
-	"golang.org/x/sys/unix"
+	"motty/internal/ai/mcp"
 	"motty/internal/buildinfo"
 	"motty/internal/selfupdate"
+	"motty/internal/update"
 	"motty/internal/workbench"
 )
 
-const mcpResumeState = "MOTTY_MCP_RESUME_STATE"
+const (
+	mcpResumeState = "MOTTY_MCP_RESUME_STATE" // also set by pre-supervisor builds
+	mcpWorkerMode  = "MOTTY_MCP_WORKER"
+	mcpSavedRoots  = "MOTTY_MCP_SAVED_ROOTS"
+)
 
-func mcpReload(ctx context.Context, flags *flag.FlagSet, options workbench.AgentOptions) workbench.AgentReload {
-	reload := workbench.AgentReload{Resume: os.Getenv(mcpResumeState)}
-	os.Unsetenv(mcpResumeState)
-	if buildinfo.Development {
-		return reload
+// A replacement needs the original target hashes even when the directories
+// are offline. Keep them out of the command line and the client's protocol.
+func mcpWorkerEnv(resume string, previous *mcp.WorkerState) []string {
+	mode := "start"
+	env := os.Environ()
+	if previous != nil {
+		mode, resume = "restore", previous.Resume
+		roots, _ := json.Marshal(previous.SavedRoots) // map[string]string
+		env = append(env, mcpSavedRoots+"="+string(roots))
 	}
-	check, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	watch, err := selfupdate.New("").WatchMacReplacement(check)
+	return append(env, mcpWorkerMode+"="+mode, mcpResumeState+"="+resume)
+}
+
+func serveMCP(ctx context.Context, flags *flag.FlagSet, options workbench.AgentOptions) error {
+	resume, mode := os.Getenv(mcpResumeState), os.Getenv(mcpWorkerMode)
+	roots := os.Getenv(mcpSavedRoots)
+	os.Unsetenv(mcpResumeState)
+	os.Unsetenv(mcpWorkerMode)
+	os.Unsetenv(mcpSavedRoots)
+	exe, err := os.Executable()
 	if err != nil {
-		if !errors.Is(err, selfupdate.ErrUnsupported) {
+		return err
+	}
+	exe, err = filepath.EvalSymlinks(exe)
+	if err != nil {
+		return err
+	}
+	current, err := os.Lstat(exe)
+	if err != nil {
+		return err
+	}
+	changed := func() bool {
+		now, err := os.Lstat(exe)
+		return err == nil && !os.SameFile(current, now)
+	}
+	if mode != "" {
+		if mode != "start" && mode != "restore" {
+			return errors.New("invalid MCP worker mode")
+		}
+		options.Reload = workbench.AgentReload{
+			Supervised: true, Restoring: mode == "restore",
+			Resume: resume, Changed: changed,
+		}
+		if options.Reload.Restoring {
+			if err := json.Unmarshal([]byte(roots), &options.Reload.SavedRoots); err != nil || options.Reload.SavedRoots == nil {
+				return errors.New("missing or invalid MCP transfer directory bindings")
+			}
+		}
+		return workbench.ServeAgentMCP(ctx, os.Stdin, os.Stdout, options)
+	}
+
+	var watch *selfupdate.MacReplacement
+	if !buildinfo.Development {
+		check, cancel := context.WithTimeout(ctx, 3*time.Second)
+		watch, err = selfupdate.New("").WatchMacReplacement(check)
+		cancel()
+		if err != nil && !errors.Is(err, selfupdate.ErrUnsupported) {
 			fmt.Fprintln(os.Stderr, "motty mcp-serve: automatic updates unavailable:", err)
 		}
-		return reload
 	}
-	var retry time.Time
-	reload.Changed = watch.Changed
-	reload.Pending = func() bool {
-		return mcpInputReady(os.Stdin) && time.Now().After(retry) && watch.Changed()
+
+	supervisor := mcp.Supervisor{
+		Log:     os.Stderr,
+		Pending: func() bool { return watch != nil && changed() },
+		Command: func(ctx context.Context, previous *mcp.WorkerState) (*exec.Cmd, func(mcp.WorkerState) error, error) {
+			verified := current
+			version := buildinfo.Version
+			ids := options.HostSelectors
+			if previous != nil {
+				ids, version = previous.HostIDs, previous.Version
+			}
+			if len(options.HostSelectors) != 0 && len(ids) == 0 {
+				return nil, nil, errors.New("missing MCP host scope")
+			}
+			// Even crash recovery may encounter a different binary. Retain
+			// the original signer and compare against the last accepted build.
+			if changed() {
+				if watch == nil || previous == nil {
+					return nil, nil, errors.New("MCP executable changed unexpectedly")
+				}
+				_, candidate, err := watch.VerifiedExecutable(ctx, applicationID, version)
+				if err != nil {
+					return nil, nil, err
+				}
+				verified = candidate
+			}
+			if err := checkMCPExecutable(exe, verified); err != nil {
+				return nil, nil, err
+			}
+			cmd := exec.Command(exe, mcpReloadArgs(flags, options, ids)[1:]...)
+			cmd.Stderr = os.Stderr
+			cmd.Env = mcpWorkerEnv(resume, previous)
+			commit := func(ready mcp.WorkerState) error {
+				if err := checkMCPExecutable(exe, verified); err != nil {
+					return err
+				}
+				if os.SameFile(current, verified) {
+					if ready.Version != version {
+						return errors.New("unexpected MCP worker version")
+					}
+				} else if !update.Newer(version, ready.Version) {
+					return errors.New("MCP worker did not upgrade")
+				}
+				current = verified
+				return nil
+			}
+			return cmd, commit, nil
+		},
 	}
-	reload.Apply = func(resume string, hostIDs []string) {
-		check, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		exe, verified, err := watch.VerifiedExecutable(check, applicationID, buildinfo.Version)
-		if err == nil && check.Err() == nil {
-			err = execMCP(check, exe, verified, resume, mcpReloadArgs(flags, options, hostIDs))
-		}
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "motty mcp-serve: keeping the current server after update:", err)
-			retry = time.Now().Add(time.Minute)
-		}
-	}
-	return reload
+	return supervisor.Serve(ctx, os.Stdin, os.Stdout)
 }
 
-// Wait without reading ahead: the next request belongs to the new server
-// if an update arrived while the client was idle.
-func mcpInputReady(in *os.File) bool {
-	fds := []unix.PollFd{{Fd: int32(in.Fd()), Events: unix.POLLIN}}
-	for {
-		_, err := unix.Poll(fds, -1)
-		if err != unix.EINTR {
-			return err == nil && fds[0].Revents&unix.POLLIN != 0
-		}
-	}
-}
-
-// Probe the replacement on private pipes with the same restrictions. A
-// missing transfer root, incompatible flag or unreadable database must not
-// cost the client its connection. Never send a real request to the probe.
-func execMCP(ctx context.Context, exe string, verified os.FileInfo, resume string, args []string) error {
-	before, err := os.Lstat(exe)
+func checkMCPExecutable(exe string, verified os.FileInfo) error {
+	now, err := os.Lstat(exe)
 	if err != nil {
 		return err
 	}
-	if !os.SameFile(verified, before) {
-		return errors.New("replacement changed after verification")
+	if !now.Mode().IsRegular() || !os.SameFile(verified, now) {
+		return errors.New("MCP executable changed after verification")
 	}
-	probe := exec.CommandContext(ctx, exe, args[1:]...)
-	probe.Env = append(os.Environ(), mcpResumeState+"="+resume)
-	probe.Stdin = strings.NewReader(`{"jsonrpc":"2.0","method":"ping","id":1}` + "\n")
-	probe.Stderr = os.Stderr
-	reply, err := probe.Output()
-	if err != nil {
-		return fmt.Errorf("starting the replacement: %w", err)
-	}
-	if !bytes.Contains(reply, []byte(`"notifications/tools/list_changed"`)) || !bytes.Contains(reply, []byte(`"result":{}`)) {
-		return errors.New("replacement did not resume the MCP session")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if now, err := os.Lstat(exe); err != nil || !os.SameFile(verified, now) {
-		return errors.New("replacement changed during startup")
-	}
-	// Retain the client's PID, stdin and stdout. Only exec failure returns.
-	return syscall.Exec(exe, args, probe.Env)
+	return nil
 }
