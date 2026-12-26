@@ -337,6 +337,10 @@ func isSnippetInlineGroupTarget(id gfx.ID) bool {
 	return id == hitSnippetInlineGroup || id == hitSnippetInlineGroupTrigger || id == hitSnippetInlineGroupClear || id == hitSnippetInlineGroupScroll || id.Scope() == hitSnippetInlineGroupChoices
 }
 
+func (state *State) snippetGroupPickerOpen() bool {
+	return state.modal == modalNone && state.activeSection == sectionSnippets && state.snippets.inline.groupPicker.Open
+}
+
 func (state *State) clickSnippetInlineGroup(id gfx.ID) bool {
 	control := &state.snippets.inline.groupPicker
 	changed := false
@@ -368,11 +372,8 @@ func (state *State) clickSnippetInlineGroup(id gfx.ID) bool {
 // snippetGroupPointer keeps a press outside the open list from reaching the
 // page: it only closes the list.
 func (state *State) snippetGroupPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
-	if state.modal == modalNone && state.activeSection == sectionSnippets {
+	if state.snippetGroupPickerOpen() {
 		control := &state.snippets.inline.groupPicker
-		if !control.Open {
-			return gfx.EventResult{}, false
-		}
 		if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary && !isSnippetInlineGroupTarget(event.Target) {
 			control.Open = false
 			return gfx.EventResult{Handled: true, Repaint: true}, true
@@ -435,9 +436,10 @@ func (state *State) paintSnippetInlineGroupField(canvas *gfx.Canvas, bounds gfx.
 		query := strings.TrimSpace(control.Query.String())
 		invalid = query != "" && !validSnippetGroup(query)
 	}
-	components.PaintSingleSelect(canvas, theme, input, control, components.SingleSelectOptions{
+	layout := components.PaintSingleSelect(canvas, theme, input, control, components.SingleSelectOptions{
 		InputID: hitSnippetInlineGroup, TriggerID: hitSnippetInlineGroupTrigger, ClearID: hitSnippetInlineGroupClear, DismissID: hitSnippetInlineGroupDismiss, Scope: snippetInlineGroupScope, ScrollID: hitSnippetInlineGroupScroll, OptionIDs: hitSnippetInlineGroupChoices,
 		Label: state.messages.FieldGroup, Placeholder: state.messages.FieldGroupPlaceholder, EmptyLabel: state.messages.HostGroupsEmpty, CreatePrefix: state.messages.HostGroupCreatePrefix, ClearLabel: state.messages.MoveGroupNone,
 		Viewport: gfx.Rect{Width: state.viewport.Width, Height: state.viewport.Height}, Layer: dialogLayer + 2, Invalid: invalid,
 	})
+	form.inline.groupPopup = layout.Popup
 }
