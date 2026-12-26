@@ -572,8 +572,12 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 			gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 	}
 	state.declareDockHandle(sidePanelHosts, placement.Panel, hostsPanelHeader)
+	background := pal.workspace
+	if !floating {
+		background = state.wallpaperSurface(background)
+	}
 	ui.Part("hosts-panel")
-	ui.Column().Absolute().Left(x).Top(y).Size(width, height).Clip().Background(pal.workspace).Children(func() {
+	ui.Column().Absolute().Left(x).Top(y).Size(width, height).Clip().Background(background).Children(func() {
 		ui.Row().Height(hostsPanelHeader).Shrink(0).FillWidth().PadSides(0, 6, 0, 12).Gap(2).Items(ui.Center).Children(func() {
 			ui.Text(m.NavHosts).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Grow(1).MinWidth(0)
 			if ui.Button(m.NewHost).Icon(lucideIcons[iconPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewHost).Clicked() {

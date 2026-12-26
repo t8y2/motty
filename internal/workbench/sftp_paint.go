@@ -287,7 +287,7 @@ func (state *State) declareSFTPPanel() {
 	// A short directory's scroll limit must not clamp another terminal's
 	// first request, or a switch between local and remote files.
 	ui.KeyInt(int(session.ID)*2 + sideIndex(local))
-	ui.Column().Fill().PadSides(0, sftpPad, 6, sftpPad).Background(pal.workspace).Children(func() {
+	ui.Column().Fill().PadSides(0, sftpPad, 6, sftpPad).Background(state.filesPanelGround()).Children(func() {
 		// Keep the panel's title, docking and close buttons on their own row when
 		// docked in the main window. Detached windows hoist those controls into the
 		// single system titlebar so there is no stacked double header.
@@ -1215,7 +1215,7 @@ func (state *State) declareSFTPEditor() {
 		statusColor = pal.danger
 	}
 
-	ui.Column().Fill().PadSides(14, 18, 10, 18).Background(pal.workspace).Children(func() {
+	ui.Column().Fill().PadSides(14, 18, 10, 18).Background(state.filesPanelGround()).Children(func() {
 		// Back on the left, the file's name and place beside it, the actions from
 		// the right.
 		ui.Row().Height(36).Shrink(0).Children(func() {

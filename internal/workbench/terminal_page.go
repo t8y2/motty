@@ -304,11 +304,7 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 	geometry := terminalPaneGeometry(bounds, state.cellWidth, state.cellHeight, chrome, state.paddingFor(t))
 	inactive := state.paneIsInactive(session.ID)
 	inSplit := state.paneInSplit(session.ID)
-	barBackground, barBorder := state.pal.workspace, state.pal.line
-	if inSplit && !inactive {
-		barBackground = barBackground.Mix(state.pal.accent, .045)
-		barBorder = state.activePaneAccent()
-	}
+	barBackground, barBorder, rule := state.splitPaneHeader(!inactive)
 	finding := !inactive && session.term.find.open
 	showingInputNotice := !inactive && state.terminalInputNoticeVisible(session)
 	status, _ := state.sessionStatus(session)
@@ -335,7 +331,7 @@ func (state *State) declareTerminalPane(session *Session, bounds gfx.Rect) {
 		if inSplit {
 			ui.Stack().Height(infoBarHeight).Shrink(0).Background(barBackground).Children(func() {
 				t.paintSpinner, t.paintLight = state.declarePaneBar(bounds.Width, title, status, session, !inactive)
-				ui.Row().FillWidth().Height(1).Self(ui.End).Background(barBorder)
+				ui.Row().FillWidth().Height(rule).Self(ui.End).Background(barBorder)
 			})
 		}
 		ui.Part(terminalBodyPart)

@@ -61,7 +61,7 @@ func preferenceUnavailable(s *State, row aiPreference) string {
 		if !s.canSetTerminalTransparency() || row.id == "terminal_blur" && !s.options.WindowBlur {
 			return "window transparency or blur is unavailable on this platform"
 		}
-	case "background_enabled", "background_hide_application", "background_visibility", "background_blur",
+	case "background_enabled", "background_global", "background_hide_application", "background_visibility", "background_blur",
 		"auto_output_log", "auto_log_retention_days":
 		if browserPlatform() {
 			return "unavailable in the browser"

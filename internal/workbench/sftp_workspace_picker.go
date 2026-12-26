@@ -19,7 +19,7 @@ func (w *sftpWindow) declarePaneEmpty(side int, bounds gfx.Rect) {
 	pal, m := state.pal, state.messages.SFTPWindow
 	theme := state.Theme()
 	divider := state.sftpPaneDivider()
-	ui.Column().Fill().Center().Pad(24).Background(state.sftpPaneListBg()).Children(func() {
+	ui.Column().Fill().Center().Pad(24).Children(func() {
 		ui.Column().Width(min(300, max(bounds.Width-32, 160))).Gap(10).Items(ui.Center).Children(func() {
 			ui.Row().Size(44, 44).Center().Radius(cornerPx(10)).Background(state.sftpPaneControlBg()).Border(1, divider).Children(func() {
 				ui.Icon(lucideIcons[iconFolderOpen]).Size(20, 20).Color(pal.muted)

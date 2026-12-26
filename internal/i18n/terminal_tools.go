@@ -1573,6 +1573,7 @@ type ToolsMessages struct {
 	BgEnabled                         string
 	BgHideApplication                 string
 	BgHideApplicationDescription      string
+	BgGlobal                          string
 	BgVisibility                      string
 	BgBlur                            string
 	BgLoading                         string

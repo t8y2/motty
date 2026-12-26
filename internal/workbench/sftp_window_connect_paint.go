@@ -75,7 +75,7 @@ func (w *sftpWindow) declarePaneConnecting(side int, tab *sftpPaneTab, bounds gf
 			}
 		}
 	}
-	ui.Column().Fill().Center().Pad(20).Background(state.sftpPaneListBg()).Children(func() {
+	ui.Column().Fill().Center().Pad(20).Children(func() {
 		ui.Column().Width(min(400, max(bounds.Width-40, 160))).Gap(12).Items(ui.Center).Children(func() {
 			w.ui.connect[side].badge = ui.Slot().Size(72, 72)
 			ui.Text(title).FontSize(16).Weight(gfx.WeightSemibold).Color(pal.text).FillWidth().Ellipsis().TextCenter().LineHeight(24)
