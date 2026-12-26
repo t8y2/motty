@@ -239,11 +239,91 @@ printf 'info\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$cores" "$load1" "$load5" "$load15"
 # the right device; virtual filesystems (tmpfs) have no diskstats entry and
 # overlay mounts get a virtual one, so both keep I/O unset rather than
 # reporting zero.
-# The listing is not restricted to local filesystems: df -l treats a network or
-# FUSE mount as remote (a source such as JuiceFS:vol contains a colon) and drops
-# it, which hid the NAS and object-store volumes most worth watching. timeout(1)
-# bounds the scan so one stale mount cannot stall the sample; rows df already
-# printed survive because awk reads them as they stream.
+df_cmd="df -Pk"
+# Local filesystems come from df -Pk -l, which never queries network mounts, so
+# local volumes (including /) are listed even when a network mount hangs.
+# GNU df stats every filesystem it is asked about before printing anything, so
+# wrapping one unfiltered df in timeout(1) loses the whole table (local rows
+# included) as soon as one mount stalls and the timeout kills df; rows a killed
+# df did not print do not survive in awk. On a hard mount df may also ignore
+# SIGTERM or stay in uninterruptible sleep past SIGKILL.
+#
+# Network filesystems (plus FUSE and colon-suffixed sources, which df -l treats
+# as remote, such as JuiceFS) are therefore listed from mountinfo, a kernel text
+# file read with no filesystem I/O, and each mount point is probed separately
+# with df on that path under its own timeout(1). timeout is probed on true (no
+# sleep) for GNU -k support first, then BusyBox -t, then bare seconds; when no
+# form works, network probes are skipped and df -Pk -l output is still returned.
+# Per-mount probes keep one stale export from hiding other network mounts, and
+# each probe writes to its own file rather than this pipe, so a stuck df or a
+# process it leaves behind never holds the pipe to awk open. Probes still
+# unfinished when the network budget (at most ~3s) ends are dropped for this
+# reading; local and completed network rows go to the same awk below.
+df_net_timeout=
+if timeout -k 1 1 true >/dev/null 2>&1; then
+    df_net_timeout="timeout -k 1 2"
+elif command -v timeout >/dev/null 2>&1 && timeout -t 1 true >/dev/null 2>&1; then
+    df_net_timeout="timeout -t 2"
+elif command -v timeout >/dev/null 2>&1 && timeout 1 true >/dev/null 2>&1; then
+    df_net_timeout="timeout 2"
+fi
+{
+    $df_cmd -l 2>/dev/null
+    if [ -n "$df_net_timeout" ]; then
+        net_tmp=$(mktemp -d "${TMPDIR:-/tmp}/motty-df.XXXXXX" 2>/dev/null)
+        if [ -n "$net_tmp" ] && [ -d "$net_tmp" ]; then
+            awk '
+function unescape(s) {
+    gsub(/\\040/, " ", s); gsub(/\\011/, "\t", s); gsub(/\\012/, "\n", s); gsub(/\\134/, "\\", s)
+    return s
+}
+{
+    n = split($0, mi, " ")
+    if (n < 6) next
+    for (i = 6; i <= n; i++) if (mi[i] == "-") {
+        if (i + 2 <= n) {
+            type = mi[i + 1]; source = mi[i + 2]
+            if (type ~ /^(nfs|nfs4|cifs|smb3|smb2|smbfs|sshfs|ceph|glusterfs|lustre|9p|afs|vboxsf|hgfs|virtiofs)$/ || type ~ /^fuse\./ || source ~ /:/) {
+                mp = unescape(mi[5])
+                if (mp ~ /^\// && !(mp in seen)) { seen[mp] = 1; print mp }
+            }
+        }
+        break
+    }
+}' /proc/self/mountinfo > "$net_tmp/targets" 2>/dev/null
+            n=0
+            while IFS= read -r mp; do
+                if [ "$n" -ge 64 ]; then break; fi
+                case "$mp" in /*) ;; *) continue ;; esac
+                n=$((n + 1))
+                ( $df_net_timeout $df_cmd "$mp" > "$net_tmp/p$n" 2>/dev/null </dev/null; : > "$net_tmp/p$n.done" ) >/dev/null 2>&1 &
+            done < "$net_tmp/targets"
+            if [ "$n" -gt 0 ]; then
+                net_deadline=$(( $(date +%s) + 3 ))
+                net_ticks=0
+                while [ "$net_ticks" -lt 30 ]; do
+                    net_left=0
+                    i=1
+                    while [ "$i" -le "$n" ]; do
+                        if [ ! -f "$net_tmp/p$i.done" ]; then net_left=$((net_left + 1)); fi
+                        i=$((i + 1))
+                    done
+                    if [ "$net_left" -eq 0 ]; then break; fi
+                    if [ "$(date +%s)" -ge "$net_deadline" ]; then break; fi
+                    sleep 0.1 2>/dev/null || sleep 1
+                    net_ticks=$((net_ticks + 1))
+                done
+                i=1
+                while [ "$i" -le "$n" ]; do
+                    if [ -f "$net_tmp/p$i.done" ] && [ -f "$net_tmp/p$i" ]; then
+                        cat "$net_tmp/p$i" 2>/dev/null
+                    fi
+                    i=$((i + 1))
+                done
+            fi
+            rm -rf "$net_tmp" 2>/dev/null
+        fi
+    fi
 # One backing filesystem is listed once: bind mounts and btrfs subvolumes share
 # a device number, and an overlay mount is counted under the device holding its
 # upperdir (or its first lowerdir when read-only), so container roots do not
@@ -251,9 +331,29 @@ printf 'info\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$cores" "$load1" "$load5" "$load15"
 # mount namespace, as when a container guest sees its own root and container
 # bind mounts, has a virtual device and is matched to another such overlay by
 # its statfs capacity instead; distinct real devices are never merged by size.
-df_cmd="df -Pk"
-if command -v timeout >/dev/null 2>&1; then df_cmd="timeout 2 $df_cmd"; fi
-$df_cmd 2>/dev/null | awk '
+} | awk '
+function before(a, b,    ra, rb) {
+    ra = (smount[a] == "/") ? 0 : (svirtual[a] ? 2 : 1)
+    rb = (smount[b] == "/") ? 0 : (svirtual[b] ? 2 : 1)
+    if (ra != rb) return ra < rb
+    if ((spercent[a] + 0) != (spercent[b] + 0)) return (spercent[a] + 0) > (spercent[b] + 0)
+    return (a + 0) < (b + 0)
+}
+function swap(a, i, j,    t) {
+    t = a[i]; a[i] = a[j]; a[j] = t
+}
+function qsort(a, lo, hi,    i, j, p) {
+    if (lo >= hi) return
+    i = lo; j = hi
+    p = a[int((lo + hi) / 2)]
+    while (i <= j) {
+        while (before(a[i], p)) i++
+        while (before(p, a[j])) j--
+        if (i <= j) { swap(a, i, j); i++; j--; }
+    }
+    if (lo < j) qsort(a, lo, j)
+    if (i < hi) qsort(a, i, hi)
+}
 function unescape(s) {
     gsub(/\\040/, " ", s); gsub(/\\011/, "\t", s); gsub(/\\012/, "\n", s); gsub(/\\134/, "\\", s)
     return s
@@ -304,9 +404,12 @@ BEGIN {
 }
 # The source may contain spaces (an SMB share such as //nas/Team Share), so the
 # columns are found by their shape, not by counting fields from the left.
-NR>1 && match($0, /[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+%[ \t]+\//) {
+# Merged local and network df output repeats headers and can repeat a mount
+# point; skip headers and deduplicate mount points before backing-device dedupe.
+NR>1 && $1 != "Filesystem" && match($0, /[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+%[ \t]+\//) {
     source = substr($0, 1, RSTART - 1); split(substr($0, RSTART, RLENGTH), size, " ")
     mount = substr($0, RSTART + RLENGTH - 1)
+    if (mount in mseen) next
     virtual=(source=="tmpfs" || source=="devtmpfs" || mount ~ /^\/(dev|sys|proc|run)(\/|$)/ || mount ~ /^\/snap\// || mount ~ /^\/etc\/(hosts|hostname|resolv.conf)$/)
     overlay = (fstype[mount] == "overlay")
     key = ""
@@ -322,18 +425,24 @@ NR>1 && match($0, /[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+%[ \t]+\//) {
         # Prefer / as the row that stands for the filesystem, then a real mount
         # over an overlay counted under its backing device.
         if (smount[old] != "/" && (mount == "/" || (soverlay[old] && !overlay))) {
+            mseen[mount] = 1
             smount[old] = mount; stotal[old] = size[1]; sused[old] = size[2]; savail[old] = size[3]; spercent[old] = size[4]; svirtual[old] = virtual; soverlay[old] = overlay
         }
         next
     }
-    if (count >= 64) exit
-    count++
     idx = ++rows
+    mseen[mount] = 1
     smount[idx] = mount; stotal[idx] = size[1]; sused[idx] = size[2]; savail[idx] = size[3]; spercent[idx] = size[4]; svirtual[idx] = virtual; soverlay[idx] = overlay
     if (!virtual && key != "") slot[key] = idx
 }
+# Sort all collected rows before cutting to 64 so trailing NFS/SMB volumes are
+# not crowded out by earlier tmpfs or other virtual mounts. Non-virtual mounts
+# come first (with / first of all), ordered by fill percent.
 END {
-    for (i = 1; i <= rows; i++) {
+    for (i = 1; i <= rows; i++) ord[i] = i
+    qsort(ord, 1, rows)
+    for (k = 1; k <= rows && k <= 64; k++) {
+        i = ord[k]
         key = devnum[smount[i]]
         if (key in diskio) {
             split(diskio[key], io, "\t")
@@ -462,6 +571,10 @@ const maxNetworkAddresses = 4
 // full container stack settles well below it.
 const maxListens = 64
 
+// maxDetailsDisks bounds the filesystems one reading reports, applied after
+// sorting so virtual mounts cannot push real local or network volumes out.
+const maxDetailsDisks = 64
+
 // maxProcesses bounds the process rows one host reports. It is a bound on one
 // reading, not a screenful: a busy container host runs a few hundred, and the
 // panel scrolls and searches them like any other list.
@@ -526,7 +639,7 @@ func parseDetails(data []byte) (Details, error) {
 			}
 		case "disk":
 			// disk\t<total>\t<used>\t<available>\t<percent>%\t<virtual>\t<mount>[\t<sectors read>\t<sectors written>\t<has io>]
-			if len(p) < 7 || len(d.Disks) >= 64 || !strings.HasPrefix(p[6], "/") {
+			if len(p) < 7 || !strings.HasPrefix(p[6], "/") {
 				continue
 			}
 			total, ok1 := detailBytes(p[1])
@@ -656,6 +769,9 @@ func parseDetails(data []byte) (Details, error) {
 		}
 		return a.Percent > b.Percent
 	})
+	if len(d.Disks) > maxDetailsDisks {
+		d.Disks = d.Disks[:maxDetailsDisks]
+	}
 	return d, nil
 }
 
