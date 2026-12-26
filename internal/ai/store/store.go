@@ -71,7 +71,7 @@ func (e *LimitError) Error() string {
 // Is makes errors.Is(err, ErrTooLarge) true.
 func (e *LimitError) Is(target error) bool { return target == ErrTooLarge }
 
-const schemaVersion = 15
+const schemaVersion = 17
 
 var migrations = [...]string{
 	// version 1
@@ -172,6 +172,17 @@ var migrations = [...]string{
 		PRIMARY KEY (conversation_id, session_id)
 	);
 	CREATE INDEX conversation_sessions_conversation ON conversation_sessions(conversation_id, created);`,
+	// version 16: a provider can keep model catalog discovery off, so an
+	// aggregator endpoint whose /models returns hundreds of entries never
+	// floods the list.
+	`ALTER TABLE providers ADD COLUMN auto_models INTEGER NOT NULL DEFAULT 1;`,
+	// version 17: a model the user removed from a discovered catalog stays
+	// removed across refreshes; the exclusion is a tombstone, not a row.
+	`CREATE TABLE model_exclusions (
+		provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+		name        TEXT NOT NULL,
+		PRIMARY KEY (provider_id, name)
+	);`,
 }
 
 // Store is a handle to the sqlite file. It is safe for concurrent use.
@@ -356,6 +367,12 @@ type Provider struct {
 	APIFormat         string
 	ModelsRefreshedAt time.Time
 	ModelsInvalidated bool
+	// AutoModels says the provider's model catalog may be fetched: once
+	// automatically and then by the refresh button. Aggregator endpoints can
+	// return hundreds of models, so a provider may keep discovery off and a
+	// hand-picked list instead. Machine-local like CLIPath; the sync records
+	// never carry it, so a restore cannot turn it back on by accident.
+	AutoModels bool
 }
 
 func (p Provider) redacted() string {
@@ -420,6 +437,7 @@ func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 		base_url=excluded.base_url, models_url=excluded.models_url, proxy_url=excluded.proxy_url,
 		has_key=excluded.has_key, has_proxy_password=excluded.has_proxy_password, enabled=excluded.enabled,
 		cli_path=excluded.cli_path, auth_style=excluded.auth_style, api_format=excluded.api_format,
+		auto_models=providers.auto_models,
 		models_refreshed_at=CASE WHEN ? THEN 0 ELSE providers.models_refreshed_at END,
 		models_invalidated=CASE WHEN ? THEN 1 ELSE providers.models_invalidated END`,
 			p.ID, p.Name, p.Kind, p.BaseURL, p.ModelsURL, p.ProxyURL, b2i(p.HasKey), b2i(p.HasProxyPassword), b2i(p.Enabled), p.CLIPath, authStyle, apiFormat, invalidateCatalog, invalidateCatalog)
@@ -432,7 +450,7 @@ func (s *Store) saveProvider(p Provider, invalidateCatalog bool) error {
 
 // Providers lists all providers ordered by name then ID.
 func (s *Store) Providers() ([]Provider, error) {
-	rows, err := s.db.Query(`SELECT id,name,kind,base_url,models_url,proxy_url,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format,models_refreshed_at,models_invalidated FROM providers ORDER BY name, id`)
+	rows, err := s.db.Query(`SELECT id,name,kind,base_url,models_url,proxy_url,has_key,has_proxy_password,enabled,cli_path,auth_style,api_format,models_refreshed_at,models_invalidated,auto_models FROM providers ORDER BY name, id`)
 	if err != nil {
 		return nil, wrapDB(err)
 	}
@@ -440,9 +458,9 @@ func (s *Store) Providers() ([]Provider, error) {
 	var out []Provider
 	for rows.Next() {
 		var p Provider
-		var hk, hpk, en, invalidated int
+		var hk, hpk, en, invalidated, autoModels int
 		var refreshedAt int64
-		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL, &hk, &hpk, &en, &p.CLIPath, &p.AuthStyle, &p.APIFormat, &refreshedAt, &invalidated); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Kind, &p.BaseURL, &p.ModelsURL, &p.ProxyURL, &hk, &hpk, &en, &p.CLIPath, &p.AuthStyle, &p.APIFormat, &refreshedAt, &invalidated, &autoModels); err != nil {
 			return nil, wrapDB(err)
 		}
 		if refreshedAt != 0 {
@@ -452,6 +470,7 @@ func (s *Store) Providers() ([]Provider, error) {
 		p.HasProxyPassword = hpk != 0
 		p.Enabled = en != 0
 		p.ModelsInvalidated = invalidated != 0
+		p.AutoModels = autoModels != 0
 		out = append(out, p)
 	}
 	return out, wrapDB(rows.Err())
@@ -739,9 +758,88 @@ func (s *Store) Models() ([]Model, error) {
 	return out, wrapDB(rows.Err())
 }
 
-// DeleteManualModel removes a model explicitly added by the user.
-func (s *Store) DeleteManualModel(providerID, name string) error {
-	res, err := s.db.Exec(`DELETE FROM models WHERE provider_id=? AND name=? AND manual=1`, providerID, name)
+// ExcludeModel removes one model row (whether the user added it by hand or
+// discovery found it) and records its name as an exclusion, so a later
+// catalog refresh does not bring it back. ErrNotFound if the row does not
+// exist.
+func (s *Store) ExcludeModel(providerID, name string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM models WHERE provider_id=? AND name=?`, providerID, name)
+		if err != nil {
+			return wrapDB(err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO model_exclusions(provider_id,name) VALUES(?,?)`, providerID, name); err != nil {
+			return wrapDB(err)
+		}
+		return nil
+	})
+}
+
+// UnexcludeModel forgets a name's exclusion, so a model the user adds back
+// by hand may also be discovered again.
+func (s *Store) UnexcludeModel(providerID, name string) error {
+	_, err := s.db.Exec(`DELETE FROM model_exclusions WHERE provider_id=? AND name=?`, providerID, name)
+	return wrapDB(err)
+}
+
+// ModelExclusions lists the model names the user removed from a provider's
+// discovered catalog; the fetch merge skips them.
+func (s *Store) ModelExclusions(providerID string) (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT name FROM model_exclusions WHERE provider_id=?`, providerID)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, wrapDB(err)
+		}
+		out[name] = true
+	}
+	return out, wrapDB(rows.Err())
+}
+
+// ClearModels empties one provider's catalog: the rows, the exclusion
+// tombstones and the selection all go, and the refresh time is stamped so the
+// list stays empty until a manual refresh. A CLI provider keeps its built-in
+// default row, as after any catalog replacement. It reports how many model
+// rows were removed.
+func (s *Store) ClearModels(providerID string) (int, error) {
+	var removed int
+	err := s.tx(func(tx *sql.Tx) error {
+		var kind string
+		if err := tx.QueryRow(`SELECT kind FROM providers WHERE id=?`, providerID).Scan(&kind); err != nil {
+			return wrapDB(err)
+		}
+		res, err := tx.Exec(`DELETE FROM models WHERE provider_id=?`, providerID)
+		if err != nil {
+			return wrapDB(err)
+		}
+		n, _ := res.RowsAffected()
+		removed = int(n)
+		if _, err := tx.Exec(`DELETE FROM model_exclusions WHERE provider_id=?`, providerID); err != nil {
+			return wrapDB(err)
+		}
+		if IsCLIKind(kind) {
+			if _, err := tx.Exec(insertCLIDefaultSQL, providerID); err != nil {
+				return wrapDB(err)
+			}
+		}
+		_, err = tx.Exec(`UPDATE providers SET selected_model='', models_refreshed_at=?, models_invalidated=0 WHERE id=?`,
+			time.Now().UnixNano(), providerID)
+		return wrapDB(err)
+	})
+	return removed, err
+}
+
+// SetModelEnabled toggles one model; ErrNotFound if it does not exist.
+func (s *Store) SetModelEnabled(providerID, name string, enabled bool) error {
+	res, err := s.db.Exec(`UPDATE models SET enabled=? WHERE provider_id=? AND name=?`, b2i(enabled), providerID, name)
 	if err != nil {
 		return wrapDB(err)
 	}
@@ -751,9 +849,12 @@ func (s *Store) DeleteManualModel(providerID, name string) error {
 	return nil
 }
 
-// SetModelEnabled toggles one model; ErrNotFound if it does not exist.
-func (s *Store) SetModelEnabled(providerID, name string, enabled bool) error {
-	res, err := s.db.Exec(`UPDATE models SET enabled=? WHERE provider_id=? AND name=?`, b2i(enabled), providerID, name)
+// SetProviderAutoModels turns one provider's model catalog discovery on or
+// off; ErrNotFound if the provider does not exist. This is the only write of
+// auto_models: SaveProvider keeps the column, so edits, imports and sync
+// restores never disturb the user's choice.
+func (s *Store) SetProviderAutoModels(providerID string, on bool) error {
+	res, err := s.db.Exec(`UPDATE providers SET auto_models=? WHERE id=?`, b2i(on), providerID)
 	if err != nil {
 		return wrapDB(err)
 	}

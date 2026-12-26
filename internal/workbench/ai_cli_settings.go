@@ -93,8 +93,10 @@ func (state *State) aiProviderFormGeometry() (title, description, submit string,
 	if cfg.kind == store.KindOpenAI {
 		formatHeight = row
 	}
+	// An HTTP provider can keep its model catalog discovery off.
+	autoModelsHeight := row
 	// name, kind, base URL, models URL and proxy take five rows; the key one more.
-	height = 2 + presetHeight + 5*row + proxyHint + authHeight + formatHeight + row + keyHint + 4
+	height = 2 + presetHeight + 5*row + proxyHint + authHeight + formatHeight + autoModelsHeight + row + keyHint + 4
 	return title, description, submit, height
 }
 
@@ -191,6 +193,8 @@ func (state *State) declareAIProviderForm(height float32) {
 				state.aiFormChoice(m.FormFormat, aiFormHelp{hitAISetFormFormatHelp, route}, &cfg.formFormat, aiFormFormatChoices[:], state.aiFormatLabel, row,
 					func() { cfg.apiFormat = cfg.formFormat })
 			}
+			// The submit reads the choice directly, so the change needs no sync.
+			state.aiFormChoice(m.FormAutoModels, aiFormHelp{hitAISetFormAutoModelsHelp, m.FormAutoModelsHelp}, &cfg.formAutoModels, aiFormAutoModelsChoices[:], state.aiAutoModelsLabel, row, func() {})
 			hint := ""
 			keyHeight := row
 			if cfg.hadKey && !cfg.keySaved {

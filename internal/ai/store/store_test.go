@@ -27,6 +27,157 @@ func openTemp(t testing.TB) (*Store, string) {
 	return s, path
 }
 
+// TestProviderAutoModels covers the discovery switch end to end: new
+// providers start with discovery on, the setter persists, a later SaveProvider
+// keeps the user's choice, and a database from before version 16 upgrades
+// with discovery on.
+func TestProviderAutoModels(t *testing.T) {
+	s, _ := openTemp(t)
+	if err := s.SaveProvider(Provider{ID: "p", Name: "P", Kind: KindOpenAI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	providers, err := s.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(providers) != 1 || !providers[0].AutoModels {
+		t.Fatalf("a new provider should discover models: %+v, %v", providers, err)
+	}
+	if err := s.SetProviderAutoModels("p", false); err != nil {
+		t.Fatal(err)
+	}
+	// A plain save from a stale record must not flip the choice back on.
+	if err := s.SaveProvider(Provider{ID: "p", Name: "P", Kind: KindOpenAI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	providers, err = s.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if providers[0].AutoModels {
+		t.Fatal("SaveProvider must keep auto_models off")
+	}
+	if err := s.SetProviderAutoModels("missing", true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown provider = %v, want ErrNotFound", err)
+	}
+	s.Close()
+
+	// A pre-version-16 database has no auto_models column; opening it must
+	// migrate with discovery on, the historical behavior.
+	old := filepath.Join(t.TempDir(), "v15.db")
+	db, err := sql.Open("sqlite", old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(strings.Join(migrations[:15], "\n") + `
+		INSERT INTO providers(id,name,kind,base_url,api_key,enabled) VALUES('old','Old','openai','https://x','',1);
+		PRAGMA user_version=15;`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	migrated, err := Open(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+	providers, err = migrated.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(providers) != 1 || !providers[0].AutoModels {
+		t.Fatalf("a migrated provider should discover models: %+v, %v", providers, err)
+	}
+}
+
+// TestExcludeModelAndClearModels covers the exclusion tombstones and
+// clear-all: excluding removes the row and keeps the name out of later
+// catalogs, clearing wipes rows, exclusions and selection, stamps the refresh
+// time so the list stays empty until a manual refresh, and a CLI provider
+// keeps its built-in default row.
+func TestExcludeModelAndClearModels(t *testing.T) {
+	s, _ := openTemp(t)
+	if err := s.SaveProvider(Provider{ID: "p", Name: "P", Kind: KindOpenAI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	models := []Model{
+		{ProviderID: "p", Name: "found", Enabled: true, Discovered: true},
+		{ProviderID: "p", Name: "hand", Enabled: true, Manual: true},
+	}
+	if err := s.SaveModels("p", models); err != nil {
+		t.Fatal(err)
+	}
+	// Excluding a discovered row removes it and remembers the name.
+	if err := s.ExcludeModel("p", "found"); err != nil {
+		t.Fatalf("exclude discovered: %v", err)
+	}
+	if err := s.ExcludeModel("p", "found"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second exclude = %v, want ErrNotFound", err)
+	}
+	excluded, err := s.ModelExclusions("p")
+	if err != nil || !excluded["found"] || len(excluded) != 1 {
+		t.Fatalf("exclusions = %v, %v", excluded, err)
+	}
+	// A manual row excludes too, and unexcluding forgets the name.
+	if err := s.ExcludeModel("p", "hand"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UnexcludeModel("p", "hand"); err != nil {
+		t.Fatal(err)
+	}
+	if excluded, err = s.ModelExclusions("p"); err != nil || excluded["hand"] || !excluded["found"] {
+		t.Fatalf("after unexclude = %v, %v", excluded, err)
+	}
+
+	if err := s.SaveModels("p", models); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetProviderModel("p", "hand"); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := s.ClearModels("p")
+	if err != nil || removed != 2 {
+		t.Fatalf("clear = %d, %v; want 2 rows", removed, err)
+	}
+	if excluded, err = s.ModelExclusions("p"); err != nil || len(excluded) != 0 {
+		t.Fatalf("clear must wipe exclusions: %v, %v", excluded, err)
+	}
+	list, err := s.Models()
+	if err != nil || len(list) != 0 {
+		t.Fatalf("models after clear = %+v, %v", list, err)
+	}
+	providers, err := s.Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if providers[0].ModelsRefreshedAt.IsZero() {
+		t.Fatal("clearing must stamp the refresh time")
+	}
+	if _, name, ok, err := s.DefaultModel(); err != nil || ok && name != "" {
+		t.Fatalf("selection survived clear: %q %v %v", name, ok, err)
+	}
+
+	// A CLI provider keeps its built-in default row through clear-all.
+	if err := s.SaveProvider(Provider{ID: "codex", Name: "Codex", Kind: KindCodexCLI, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClearModels("codex"); err != nil {
+		t.Fatal(err)
+	}
+	list, err = s.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := false
+	for _, m := range list {
+		if m.ProviderID == "codex" && m.Name == "default" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatalf("CLI default row did not survive clear: %+v", list)
+	}
+}
+
 // TestProviderModelSelectionsMigration preserves the old default and remembers
 // selections independently after the active provider changes.
 func TestProviderModelSelectionsMigration(t *testing.T) {
@@ -145,6 +296,10 @@ func TestProvidersModelsSettings(t *testing.T) {
 	if err := s.SaveProvider(p); err != nil {
 		t.Fatal(err)
 	}
+	// Catalog discovery starts on for a new provider, so the record read
+	// back carries auto_models even though the save was built from a zero
+	// value; from here on the struct tracks what the row holds.
+	p.AutoModels = true
 	p.Name = "A2"
 	p.Enabled = false
 	p.ModelsURL = "https://models.example.com/v1"
