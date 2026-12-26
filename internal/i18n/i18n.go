@@ -121,6 +121,8 @@ type Messages struct {
 	History HistoryMessages
 	// SessionLogs holds the local session-log page's texts; see session_logs.go.
 	SessionLogs SessionLogsMessages
+	// NetScan holds the built-in network and port scanner's texts; see netscan.go.
+	NetScan NetScanMessages
 	// Completion holds the command completion's texts; see completion.go.
 	Completion CompletionMessages
 	// SSHSync holds the texts of the sync with the OpenSSH config; see ssh_sync.go.

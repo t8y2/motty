@@ -141,6 +141,7 @@ var ChineseMessages = Messages{
 	Monitor:        chineseMonitor,
 	Dashboard:      chineseDashboard,
 	SessionLogs:    chineseSessionLogs,
+	NetScan:        chineseNetScan,
 	SFTPWindow: SFTPWindowMessages{
 		LocalPlaces: "收藏与快捷位置", DirectoryFavorites: "目录收藏", CommonFolders: "常用目录", LocalDrives: "磁盘", FavoriteAdd: "收藏当前目录", FavoriteEdit: "编辑收藏", FavoriteRemove: "移除收藏", FavoriteLimit: "目录收藏已达上限，请先移除不再使用的收藏。",
 		LocationProfiles: "位置档案", FavoriteProfileAdd: "新建位置档案", FavoriteProfileTitle: "位置档案",

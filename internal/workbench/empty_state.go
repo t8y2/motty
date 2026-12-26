@@ -24,6 +24,7 @@ type sectionBodies struct {
 	proxies          proxySectionUI
 	snippets         snippetsSectionUI
 	sessionLogs      sessionLogsSectionUI
+	netScan          netScanSectionUI
 	workspaceLibrary workspaceLibrarySectionUI
 	dashboard        dashboardSectionUI
 }
@@ -68,6 +69,8 @@ func (state *State) declareCatalogSection() {
 		state.declareDashboardWorkspace()
 	case sectionNotes:
 		state.declareNotesWorkspace()
+	case sectionNetScan:
+		state.declareNetScanWorkspace()
 	}
 }
 

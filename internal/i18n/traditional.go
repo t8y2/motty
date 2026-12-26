@@ -141,6 +141,7 @@ var TraditionalMessages = Messages{
 	Monitor:        traditionalMonitor,
 	Dashboard:      traditionalDashboard,
 	SessionLogs:    traditionalSessionLogs,
+	NetScan:        traditionalNetScan,
 	SFTPWindow: SFTPWindowMessages{
 		LocalPlaces: "收藏與快捷位置", DirectoryFavorites: "目錄收藏", CommonFolders: "常用目錄", LocalDrives: "磁碟", FavoriteAdd: "收藏目前目錄", FavoriteEdit: "編輯收藏", FavoriteRemove: "移除收藏", FavoriteLimit: "目錄收藏已達上限，請先移除不再使用的收藏。",
 		LocationProfiles: "位置檔案", FavoriteProfileAdd: "新增位置檔案", FavoriteProfileTitle: "位置檔案",
@@ -4784,6 +4785,75 @@ var traditionalRemoteLogs = RemoteLogMessages{
 	DuplicatePath: "此路徑已儲存。", PathLimit: "最多可儲存 64 個路徑。",
 	PathChanged: "已儲存的路徑發生了變化，請重新開啟後再試。",
 	Unavailable: "伺服器只接受互動式終端工作階段（如堡壘機），無法在此讀取它的記錄。請直連目標主機，或在主機設定中為該主機設定跳板機或 Shell 中繼。",
+}
+
+var traditionalNetScan = NetScanMessages{
+	Title:       "網路掃描",
+	Description: "純本機掃描存活主機與開放連接埠，不向外部傳送任何資料。",
+
+	TabNetwork: "網路掃描",
+	TabPorts:   "連接埠掃描",
+
+	TargetLabel:       "IP 段或網段",
+	TargetPlaceholder: "192.168.1.1-254 或 192.168.1.0/24",
+	HostLabel:         "目標主機或 IP",
+	HostPlaceholder:   "192.168.1.10",
+	PortsLabel:        "連接埠範圍",
+	PortsPlaceholder:  "22, 80, 443, 3389, 5900-5905",
+
+	PresetCommon: "常用連接埠",
+	PresetRemote: "SSH / RDP / VNC",
+	PresetTop:    "1–1024",
+
+	Scan:      "開始掃描",
+	Stop:      "停止",
+	Clear:     "清空",
+	ScanPorts: "掃連接埠",
+	Connect:   "連線",
+	AddHost:   "加入主機",
+
+	ColumnIP:      "IP 位址",
+	ColumnHost:    "主機名稱",
+	ColumnMAC:     "MAC 位址",
+	ColumnPorts:   "開放連接埠",
+	ColumnLatency: "延遲",
+	ColumnActions: "操作",
+	ColumnPort:    "連接埠",
+	ColumnService: "服務",
+	ColumnBanner:  "識別",
+
+	NetworkListLabel: "存活主機清單",
+	PortsListLabel:   "開放連接埠清單",
+
+	EmptyNetworkTitle: "準備掃描本機網路",
+	EmptyNetworkSub:   "輸入 IP 段或網段（如 192.168.1.1-254）後點擊開始掃描，列出存活主機、主機名稱、MAC 及常用遠端連接埠。",
+	EmptyPortsTitle:   "準備掃描目標連接埠",
+	EmptyPortsSub:     "輸入目標主機 IP 和連接埠範圍後點擊開始掃描，列出開放連接埠與對應服務名稱。",
+	NoHostsTitle:      "未找到存活主機",
+	NoHostsSub:        "目前掃描範圍內沒有主機回應，請檢查網段或防火牆設定後重試。",
+	NoOpenPortsTitle:  "未找到開放連接埠",
+	NoOpenPortsSub:    "目標主機在所選連接埠範圍內未偵測到開放的 TCP 連接埠。",
+	UnavailableTitle:  "目前環境不支援本機掃描",
+	UnavailableSub:    "直接 TCP 與本機 ARP 掃描僅在桌面端可用。",
+
+	ScanningProgressFmt: "正在掃描 %d / %d…",
+	HostCountFmt:        "共 %d 台主機",
+	PortCountFmt:        "共 %d 個開放連接埠",
+	ScanCompleted:       "掃描完成",
+	ScanStopped:         "已停止掃描",
+	ResolvedIPFmt:       "目標 IP：%s",
+
+	ErrEmptyTarget:    "請輸入 IP 位址、IP 段（如 192.168.1.1-254）或 CIDR 網段。",
+	ErrInvalidTarget:  "IP 位址、IP 段或網段格式無效。",
+	ErrTooManyHosts:   "掃描範圍過大（單次最多支援 4,096 個主機位址）。",
+	ErrEmptyPorts:     "請輸入至少一個連接埠或連接埠範圍（1–65535）。",
+	ErrInvalidPorts:   "連接埠格式無效，請使用類似 22, 80, 3389, 5900-5905 的寫法。",
+	ErrResolveHostFmt: "無法解析目標主機：%s",
+	ErrScanFailedFmt:  "掃描失敗：%s",
+
+	ConnectProtocolFmt: "連線 %s（%s）",
+	ScanPortsOfFmt:     "掃描 %s 的連接埠",
+	AddHostOfFmt:       "將 %s 加入主機清單",
 }
 
 var traditionalSessionLogs = SessionLogsMessages{

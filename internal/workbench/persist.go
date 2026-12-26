@@ -1986,6 +1986,8 @@ func (state *State) workspaceName() string {
 		return "monitor"
 	case sectionSessionLogs:
 		return "session-logs"
+	case sectionNetScan:
+		return "netscan"
 	case sectionTerminal:
 		return "terminal"
 	case sectionKeys:
@@ -2069,6 +2071,8 @@ func (state *State) restoreWorkspace(workspace string) {
 		state.activeSection = sectionDashboard
 	case "session-logs":
 		state.activeSection = sectionSessionLogs
+	case "netscan":
+		state.activeSection = sectionNetScan
 	case "terminal":
 		if state.activeSessionID != 0 {
 			state.activeSection = sectionTerminal

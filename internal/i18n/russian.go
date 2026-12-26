@@ -3631,6 +3631,7 @@ var russianMessages = Messages{
 		StatusSessionClosed:   "Сеанс, в котором выполнялась эта команда, закрыт.",
 		StatusScrollbackGone:  "Этой команды больше нет в буфере прокрутки терминала.",
 	},
+	NetScan: russianNetScan,
 	SessionLogs: SessionLogsMessages{
 		ApplyRange:                 "Применить период",
 		DateToday:                  "Сегодня",
