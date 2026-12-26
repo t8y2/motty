@@ -403,8 +403,8 @@ func (w *sftpWindow) declareDirSyncFooter(pal *palette, theme gfx.Theme, counts 
 			ui.Button(m.DirSyncCancelSync).Danger().Hit(hitSFTPDirSyncCancelSync, m.DirSyncCancelSync).Shrink(0)
 			return
 		}
-		if counts.failedCount > 0 {
-			retryLabel := fmt.Sprintf(m.DirSyncRetryFailedFmt, counts.failedCount)
+		if counts.retryableFailCnt > 0 {
+			retryLabel := fmt.Sprintf(m.DirSyncRetryFailedFmt, counts.retryableFailCnt)
 			ui.Button(retryLabel).Primary().Hit(hitSFTPDirSyncRetry, retryLabel).Shrink(0)
 		}
 		ui.Button(w.owner.messages.LabelWindowClose).Secondary().Hit(hitSFTPDirSyncClose, w.owner.messages.LabelWindowClose).Shrink(0)

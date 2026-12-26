@@ -23,6 +23,10 @@ const (
 	syncProgressInterval     = 50 * time.Millisecond
 )
 
+// ErrSyncDestChanged reports that a destination entry changed (type, size, or
+// modification time) after comparison, so a destructive operation was aborted.
+var ErrSyncDestChanged = errors.New("sftp: destination changed since comparison")
+
 var syncPrunedSystemDirs = []string{"/proc", "/sys", "/dev"}
 
 // SyncDirection selects which side is the authoritative source of a one-way
@@ -118,6 +122,8 @@ type CompareResult struct {
 	SkippedSymlinks int
 	SummaryA        WalkSummary
 	SummaryB        WalkSummary
+	UnreadableDirsA []string
+	UnreadableDirsB []string
 }
 
 // SyncPlanItem is one actionable (or informational kept) entry in the sync
@@ -355,10 +361,11 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 	}
 
 	type walkSideResult struct {
-		entries  map[string]SyncEntry
-		symlinks int
-		summary  WalkSummary
-		err      error
+		entries    map[string]SyncEntry
+		unreadable []string
+		symlinks   int
+		summary    WalkSummary
+		err        error
 	}
 
 	walkOne := func(side SyncSide, isA bool) walkSideResult {
@@ -390,6 +397,7 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 			parallel = 1
 		}
 
+		tracked := &trackingDirReader{inner: reader, local: side.Local, root: root}
 		entries := make(map[string]SyncEntry)
 		symlinks := 0
 		walkOpts := WalkOptions{
@@ -409,7 +417,7 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 			},
 		}
 
-		summary := Walk(ctx, reader, root, walkOpts, func(found []Found) {
+		summary := Walk(ctx, tracked, root, walkOpts, func(found []Found) {
 			if len(found) == 0 {
 				return
 			}
@@ -456,10 +464,11 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 				emitProgress(false)
 			}
 		})
+		unreadable := tracked.failedDirs()
 		if summary.RootErr != nil {
-			return walkSideResult{entries: entries, symlinks: symlinks, summary: summary, err: summary.RootErr}
+			return walkSideResult{entries: entries, unreadable: unreadable, symlinks: symlinks, summary: summary, err: summary.RootErr}
 		}
-		return walkSideResult{entries: entries, symlinks: symlinks, summary: summary}
+		return walkSideResult{entries: entries, unreadable: unreadable, symlinks: symlinks, summary: summary}
 	}
 
 	var resA, resB walkSideResult
@@ -497,6 +506,8 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 		SkippedSymlinks: resA.symlinks + resB.symlinks,
 		SummaryA:        resA.summary,
 		SummaryB:        resB.summary,
+		UnreadableDirsA: resA.unreadable,
+		UnreadableDirsB: resB.unreadable,
 	}
 
 	seen := make(map[string]struct{}, len(resA.entries)+len(resB.entries))
@@ -558,14 +569,37 @@ func walkSummaryIncomplete(s WalkSummary) bool {
 	return s.Failed > 0 || s.Truncated || s.Canceled || s.RootErr != nil
 }
 
+// SourceDirUnreadable reports whether rel (or an ancestor directory) failed to
+// read on the authoritative source side during comparison.
+func (r CompareResult) SourceDirUnreadable(direction SyncDirection, rel string) bool {
+	dirs := r.UnreadableDirsA
+	if direction == SyncBToA {
+		dirs = r.UnreadableDirsB
+	}
+	if len(dirs) == 0 {
+		return false
+	}
+	rel = path.Clean(rel)
+	for _, d := range dirs {
+		if d == "" || rel == d || strings.HasPrefix(rel, d+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // BuildSyncPlan converts a direction-independent CompareResult into an ordered
 // preview of planned transfers and optional deletions for one direction.
 // Deletions are disabled when deleteExtra is false OR when the source scan was
 // incomplete (unreadable or truncated subtrees): items missing on the source
 // remain visible as DiffMissing with SyncActionNone so users can inspect them
-// without risking unintended data loss.
+// without risking unintended data loss. Destructive type replacements (such as
+// replacing an existing destination file with a source directory) are also
+// disabled when the source scan is incomplete or the source directory could not
+// be read.
 func BuildSyncPlan(result CompareResult, direction SyncDirection, deleteExtra bool) []SyncPlanItem {
-	allowDelete := deleteExtra && !result.SourceIncomplete(direction)
+	sourceIncomplete := result.SourceIncomplete(direction)
+	allowDelete := deleteExtra && !sourceIncomplete
 	items := make([]SyncPlanItem, 0, len(result.Records))
 	for _, rec := range result.Records {
 		src, dst := rec.SideA, rec.SideB
@@ -589,12 +623,20 @@ func BuildSyncPlan(result CompareResult, direction SyncDirection, deleteExtra bo
 			}
 		case src != nil && dst != nil:
 			item.Status = DiffChanged
-			item.Action = SyncActionUpdate
 			item.IsDir = src.IsDir
 			item.TypeMismatch = src.IsDir != dst.IsDir
-			item.Selected = true
-			if !src.IsDir {
-				item.BytesTotal = src.Size
+			if item.TypeMismatch && (sourceIncomplete || result.SourceDirUnreadable(direction, rec.RelPath)) {
+				// Never destroy an existing destination file/directory when the
+				// source tree is incomplete or the replacing directory could not
+				// be read.
+				item.Action = SyncActionNone
+				item.Selected = false
+			} else {
+				item.Action = SyncActionUpdate
+				item.Selected = true
+				if !src.IsDir {
+					item.BytesTotal = src.Size
+				}
 			}
 		case src == nil && dst != nil:
 			item.Status = DiffMissing
@@ -705,6 +747,12 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 	}
 
 	needSource := len(copyFiles) > 0
+	for _, dirItem := range copyDirs {
+		if dirItem.TypeMismatch {
+			needSource = true
+			break
+		}
+	}
 	var srcRemote Remote
 	if needSource && !sourceSide.Local {
 		if sourceSide.OpenRemote == nil {
@@ -763,14 +811,14 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 		switch item.Action {
 		case SyncActionCopy, SyncActionUpdate:
 			if item.IsDir {
-				err = syncEnsureDir(destSide.Local, dstRemote, dstRoot, item.RelPath, item.Source, item.TypeMismatch)
+				err = syncEnsureDir(sourceSide.Local, srcRemote, srcRoot, destSide.Local, dstRemote, dstRoot, item)
 			} else {
 				written, err = syncCopyFile(ctx, sourceSide.Local, srcRemote, srcRoot, destSide.Local, dstRemote, dstRoot, item, func(done int64) {
 					emit(SyncItemEvent{RelPath: item.RelPath, State: SyncItemRunning, BytesDone: done, BytesTotal: item.BytesTotal})
 				})
 			}
 		case SyncActionDelete:
-			err = syncDeleteEntry(destSide.Local, dstRemote, dstRoot, item.RelPath, item.IsDir)
+			err = syncDeleteEntry(destSide.Local, dstRemote, dstRoot, item.RelPath, item.IsDir, item.Dest)
 		}
 
 		if err != nil {
@@ -791,7 +839,77 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 	return summary
 }
 
-func syncEnsureDir(destLocal bool, dstRemote transferRemote, dstRoot, rel string, source *SyncEntry, typeMismatch bool) error {
+type trackingDirReader struct {
+	inner  DirReader
+	local  bool
+	root   string
+	mu     sync.Mutex
+	failed []string
+}
+
+func (r *trackingDirReader) ReadDir(dir string) ([]os.FileInfo, error) {
+	entries, err := r.inner.ReadDir(dir)
+	if err != nil {
+		rel := relativeFromRoot(r.local, r.root, dir)
+		r.mu.Lock()
+		r.failed = append(r.failed, rel)
+		r.mu.Unlock()
+	}
+	return entries, err
+}
+
+func (r *trackingDirReader) failedDirs() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.failed) == 0 {
+		return nil
+	}
+	out := slices.Clone(r.failed)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func verifySourceDirReadable(srcLocal bool, srcRemote Remote, srcRoot, rel string) error {
+	if srcLocal {
+		srcPath, err := joinLocalSyncPath(srcRoot, rel)
+		if err != nil {
+			return err
+		}
+		_, err = os.ReadDir(srcPath)
+		return err
+	}
+	if srcRemote == nil {
+		return errors.New("sftp: source connection is unavailable")
+	}
+	srcPath, err := joinRemoteWithin(srcRoot, rel)
+	if err != nil {
+		return err
+	}
+	_, err = srcRemote.ReadDir(srcPath)
+	return err
+}
+
+func verifyDestIdentity(target string, info os.FileInfo, expected *SyncEntry) error {
+	if expected == nil {
+		return nil
+	}
+	if info.IsDir() != expected.IsDir {
+		return fmt.Errorf("%w: %s (entry type changed)", ErrSyncDestChanged, target)
+	}
+	if expected.IsDir {
+		return nil
+	}
+	if info.Size() != expected.Size {
+		return fmt.Errorf("%w: %s (size changed from %d to %d)", ErrSyncDestChanged, target, expected.Size, info.Size())
+	}
+	if !expected.ModTime.IsZero() && !info.ModTime().IsZero() && !info.ModTime().Equal(expected.ModTime) {
+		return fmt.Errorf("%w: %s (modified since comparison)", ErrSyncDestChanged, target)
+	}
+	return nil
+}
+
+func syncEnsureDir(srcLocal bool, srcRemote Remote, srcRoot string, destLocal bool, dstRemote transferRemote, dstRoot string, item SyncPlanItem) error {
+	rel, source, typeMismatch := item.RelPath, item.Source, item.TypeMismatch
 	mode := os.FileMode(0o755)
 	if source != nil && source.Mode.Perm() != 0 {
 		mode = source.Mode.Perm()
@@ -803,6 +921,15 @@ func syncEnsureDir(destLocal bool, dstRemote transferRemote, dstRoot, rel string
 		}
 		if typeMismatch {
 			if info, err := os.Lstat(target); err == nil && !info.IsDir() {
+				if info.Mode()&os.ModeSymlink != 0 {
+					return fmt.Errorf("%w: %s", ErrSymbolicLink, target)
+				}
+				if err := verifySourceDirReadable(srcLocal, srcRemote, srcRoot, rel); err != nil {
+					return fmt.Errorf("sftp: source directory %s is unreadable: %w", rel, err)
+				}
+				if err := verifyDestIdentity(target, info, item.Dest); err != nil {
+					return err
+				}
 				if err := os.Remove(target); err != nil {
 					return err
 				}
@@ -819,6 +946,15 @@ func syncEnsureDir(destLocal bool, dstRemote transferRemote, dstRoot, rel string
 	}
 	if typeMismatch {
 		if info, exists, err := remoteLstat(dstRemote, target); err == nil && exists && !info.IsDir() {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%w: %s", ErrSymbolicLink, target)
+			}
+			if err := verifySourceDirReadable(srcLocal, srcRemote, srcRoot, rel); err != nil {
+				return fmt.Errorf("sftp: source directory %s is unreadable: %w", rel, err)
+			}
+			if err := verifyDestIdentity(target, info, item.Dest); err != nil {
+				return err
+			}
 			if err := dstRemote.Remove(target); err != nil {
 				return err
 			}
@@ -871,12 +1007,12 @@ func syncCopyFile(ctx context.Context, srcLocal bool, srcRemote Remote, srcRoot 
 	}
 
 	if destLocal {
-		return syncWriteLocalFile(ctx, reader, dstRoot, item.RelPath, mode, modTime, item.TypeMismatch, report)
+		return syncWriteLocalFile(ctx, reader, dstRoot, item.RelPath, mode, modTime, item.TypeMismatch, item.Dest, report)
 	}
-	return syncWriteRemoteFile(ctx, reader, dstRemote, dstRoot, item.RelPath, mode, modTime, item.TypeMismatch, report)
+	return syncWriteRemoteFile(ctx, reader, dstRemote, dstRoot, item.RelPath, mode, modTime, item.TypeMismatch, item.Dest, report)
 }
 
-func syncWriteLocalFile(ctx context.Context, src io.Reader, dstRoot, rel string, mode os.FileMode, modTime time.Time, typeMismatch bool, report func(int64)) (int64, error) {
+func syncWriteLocalFile(ctx context.Context, src io.Reader, dstRoot, rel string, mode os.FileMode, modTime time.Time, typeMismatch bool, expectedDest *SyncEntry, report func(int64)) (int64, error) {
 	target, err := joinLocalSyncPath(dstRoot, rel)
 	if err != nil {
 		return 0, err
@@ -884,12 +1020,25 @@ func syncWriteLocalFile(ctx context.Context, src io.Reader, dstRoot, rel string,
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return 0, err
 	}
-	if typeMismatch {
-		if info, err := os.Lstat(target); err == nil && info.IsDir() {
+	if info, statErr := os.Lstat(target); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return 0, fmt.Errorf("%w: %s", ErrSymbolicLink, target)
+		}
+		if expectedDest != nil {
+			if err := verifyDestIdentity(target, info, expectedDest); err != nil {
+				return 0, err
+			}
+		}
+		if info.IsDir() {
+			if !typeMismatch {
+				return 0, fmt.Errorf("sftp: destination %s is a directory", target)
+			}
 			if err := os.Remove(target); err != nil {
 				return 0, fmt.Errorf("destination is a non-empty directory: %w", err)
 			}
 		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return 0, statErr
 	}
 	stage, err := os.CreateTemp(filepath.Dir(target), ".motty-sync-*.part")
 	if err != nil {
@@ -924,7 +1073,7 @@ func syncWriteLocalFile(ctx context.Context, src io.Reader, dstRoot, rel string,
 	return written, nil
 }
 
-func syncWriteRemoteFile(ctx context.Context, src io.Reader, dstRemote transferRemote, dstRoot, rel string, mode os.FileMode, modTime time.Time, typeMismatch bool, report func(int64)) (int64, error) {
+func syncWriteRemoteFile(ctx context.Context, src io.Reader, dstRemote transferRemote, dstRoot, rel string, mode os.FileMode, modTime time.Time, typeMismatch bool, expectedDest *SyncEntry, report func(int64)) (int64, error) {
 	target, err := joinRemoteWithin(dstRoot, rel)
 	if err != nil {
 		return 0, err
@@ -941,6 +1090,11 @@ func syncWriteRemoteFile(ctx context.Context, src io.Reader, dstRemote transferR
 	if exists {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return 0, fmt.Errorf("%w: %s", ErrSymbolicLink, target)
+		}
+		if expectedDest != nil {
+			if err := verifyDestIdentity(target, info, expectedDest); err != nil {
+				return 0, err
+			}
 		}
 		if info.IsDir() {
 			if !typeMismatch {
@@ -992,7 +1146,7 @@ func syncWriteRemoteFile(ctx context.Context, src io.Reader, dstRemote transferR
 	return written, nil
 }
 
-func syncDeleteEntry(destLocal bool, dstRemote transferRemote, dstRoot, rel string, isDir bool) error {
+func syncDeleteEntry(destLocal bool, dstRemote transferRemote, dstRoot, rel string, isDir bool, expected *SyncEntry) error {
 	if destLocal {
 		target, err := joinLocalSyncPath(dstRoot, rel)
 		if err != nil {
@@ -1009,7 +1163,10 @@ func syncDeleteEntry(destLocal bool, dstRemote transferRemote, dstRoot, rel stri
 			return fmt.Errorf("%w: %s", ErrSymbolicLink, target)
 		}
 		if info.IsDir() != isDir {
-			return fmt.Errorf("sftp: entry type changed at %s", target)
+			return fmt.Errorf("%w: %s (entry type changed)", ErrSyncDestChanged, target)
+		}
+		if err := verifyDestIdentity(target, info, expected); err != nil {
+			return err
 		}
 		err = os.Remove(target)
 		if errors.Is(err, os.ErrNotExist) {
@@ -1032,7 +1189,10 @@ func syncDeleteEntry(destLocal bool, dstRemote transferRemote, dstRoot, rel stri
 		return fmt.Errorf("%w: %s", ErrSymbolicLink, target)
 	}
 	if info.IsDir() != isDir {
-		return fmt.Errorf("sftp: entry type changed at %s", target)
+		return fmt.Errorf("%w: %s (entry type changed)", ErrSyncDestChanged, target)
+	}
+	if err := verifyDestIdentity(target, info, expected); err != nil {
+		return err
 	}
 	if isDir {
 		remover, ok := dstRemote.(remoteDirectoryRemover)
