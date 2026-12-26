@@ -128,6 +128,49 @@ func TestWorkspaceTabHoverYieldsToTerminalText(t *testing.T) {
 	}
 }
 
+// The platform can deliver these events without a preceding key.
+func TestWorkspaceTabHoverYieldsToNativeInput(t *testing.T) {
+	check := func(t *testing.T, state *State, driver *app.Driver, input *app.TextInput, event app.TextEvent) {
+		t.Helper()
+		if input == nil || input.OnEvent == nil {
+			t.Fatal("missing native input")
+		}
+		before := state.activeSessionID
+		state.tabHoverDelayMS = 200
+		moveToTabHit(t, driver, hitWorkspacePaneTabs.At(1))
+		if _, err := input.OnEvent(event); err != nil {
+			t.Fatal(err)
+		}
+		advanceHover(t, driver, 250*time.Millisecond)
+		if state.activeSessionID != before {
+			t.Fatal("hover changed sessions during native input")
+		}
+	}
+
+	compose := app.TextEvent{Kind: app.TextSetMarked, Text: "pin"}
+	t.Run("find composition", func(t *testing.T) {
+		state, first, _ := paneTabsWorkspace(t)
+		first.term.live = true
+		openFindForTest(t, state)
+		driver := tabHoverDriver(t, state)
+		check(t, state, driver, state.TerminalFindInput(app.TextInputContext{ID: hitTerminalFindField}), compose)
+	})
+	t.Run("assistant composition", func(t *testing.T) {
+		state, first, _ := paneTabsWorkspace(t)
+		first.term.live = true
+		state.setAIPanelVisibility(true)
+		driver := tabHoverDriver(t, state)
+		check(t, state, driver, state.AIPanelInput(app.TextInputContext{ID: hitAIInput}), compose)
+	})
+	t.Run("paste without text", func(t *testing.T) {
+		state, first, _ := paneTabsWorkspace(t)
+		first.term.live = true
+		driver := tabHoverDriver(t, state)
+		input := state.TerminalInput(app.TextInputContext{ID: terminalOf(state, first), Terminal: true})
+		check(t, state, driver, input, app.TextEvent{Kind: app.TextPasteNoText})
+	})
+}
+
 func TestWorkspaceTabHoverYieldsToDesktopText(t *testing.T) {
 	state, first, _ := paneTabsWorkspace(t)
 	first.term.live = true

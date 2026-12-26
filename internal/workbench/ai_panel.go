@@ -2211,6 +2211,7 @@ func (state *State) AIPanelInput(context app.TextInputContext) *app.TextInput {
 }
 
 func (state *State) aiPanelText(event app.TextEvent) app.TextState {
+	state.tabHover = windowTabHover{}
 	ai := &state.ai
 	if event.Kind == app.TextPasteNoText || event.Kind == app.TextPaste {
 		// What a file manager copied is attached before anything else is done
