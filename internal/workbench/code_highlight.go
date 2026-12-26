@@ -124,7 +124,9 @@ func highlightCode(language, line string, dst []components.MarkdownCodeRun) []co
 			mark(i, len(line), components.CodeComment)
 			return dst
 		case lang.phpTags && (c == '<' || c == '?'):
-			if end := phpTagEnd(line, i); end > i {
+			if end := xmlDeclEnd(line, i); end > i {
+				i = end
+			} else if end := phpTagEnd(line, i); end > i {
 				mark(i, end, components.CodeKeyword)
 				i = end
 			} else {
@@ -238,6 +240,22 @@ func variableEnd(line string, start int) int {
 		i++
 	}
 	return i
+}
+
+// xmlDeclEnd skips an XML declaration or processing instruction (<?xml ... ?>)
+// so its attributes and closing ?> are not highlighted as PHP code or tags.
+func xmlDeclEnd(line string, start int) int {
+	rest := line[start:]
+	if len(rest) < 5 || !strings.EqualFold(rest[:5], "<?xml") {
+		return start
+	}
+	if len(rest) > 5 && isCodeWord(rest[5], "") {
+		return start
+	}
+	if at := strings.Index(rest[5:], "?>"); at >= 0 {
+		return start + 5 + at + 2
+	}
+	return len(line)
 }
 
 // phpTagEnd is where a PHP open or close tag at line[start] ends, or start if

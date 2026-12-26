@@ -281,8 +281,11 @@ func TestDocumentSyntaxPHPHighlighting(t *testing.T) {
 	if got := runClasses("#[Route('/api')]"); got["#[Route('/api')]"] == components.CodeComment {
 		t.Fatalf("PHP 8 attribute was highlighted as a comment: %v", got)
 	}
-	if got := runClasses("<?xml version=\"1.0\"?>"); got["<?xml"] == components.CodeKeyword {
-		t.Fatalf("XML declaration was highlighted as a PHP tag: %v", got)
+	if got := runClasses("<?xml version=\"1.0\"?>"); len(got) != 0 {
+		t.Fatalf("XML declaration produced highlight runs: %v", got)
+	}
+	if got := runClasses("<?xml version=\"1.0\"?> <?php echo $x; ?>"); got["<?php"] != components.CodeKeyword || got["$x"] != components.CodeVariable || got["?>"] != components.CodeKeyword || len(got) != 4 {
+		t.Fatalf("PHP after XML declaration got unexpected runs: %v", got)
 	}
 	if got := runClasses("$x = $y - 1;"); len(got) != 3 {
 		t.Fatalf("unexpected PHP runs (flags/commands must not apply): %v", got)
