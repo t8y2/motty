@@ -87,6 +87,30 @@ func (t *fileTransport) close() {
 	_ = t.client.Close()
 }
 
+// retire ends a transport that new file sessions no longer go to. Transfers may
+// still be running on it, or be paused there, and they did nothing wrong: it
+// closes once the last of its channels has.
+func (t *fileTransport) retire(stop <-chan struct{}) {
+	inUse, ended := t.client.ChannelsInUse()
+	if inUse == 0 {
+		t.close()
+		return
+	}
+	go func() {
+		defer t.close()
+		for inUse > 0 {
+			select {
+			case <-ended:
+				inUse, ended = t.client.ChannelsInUse()
+			case <-t.done:
+				return
+			case <-stop:
+				return
+			}
+		}
+	}()
+}
+
 // fileAuthSnapshot holds the verified host key and reusable non-interactive
 // credentials captured during the target endpoint's primary handshake, so
 // FileClient can open a separate auxiliary TCP/SSH transport for bulk file
@@ -424,8 +448,9 @@ func (conn *Conn) FileClientAlive(client *ssh.Client) bool {
 }
 
 // InvalidateFileClient drops stale if it is currently cached as this
-// connection's dedicated auxiliary file client, closes it synchronously, and
-// reports whether it was invalidated. It never touches the primary SSH
+// connection's dedicated auxiliary file client and reports whether it was
+// invalidated. It is closed synchronously unless file sessions are still open on
+// it, which keep it until they are done. It never touches the primary SSH
 // connection.
 func (conn *Conn) InvalidateFileClient(stale *ssh.Client) bool {
 	if stale == nil {
@@ -441,7 +466,7 @@ func (conn *Conn) InvalidateFileClient(stale *ssh.Client) bool {
 	}
 	owner.fileMu.Unlock()
 	if matched {
-		entry.close()
+		entry.retire(owner.fileStop)
 	}
 	return matched
 }
@@ -521,7 +546,7 @@ func (s *FileSubsystem) NeedsReverify(atInitialHome bool) bool {
 }
 
 // RejectDedicatedFileClient drops stale if it is cached as this connection's
-// dedicated auxiliary file client, closes it synchronously, and latches
+// dedicated auxiliary file client, as InvalidateFileClient does, and latches
 // fileFallback so future file operations stay on the primary connection.
 func (conn *Conn) RejectDedicatedFileClient(stale *ssh.Client) {
 	if conn == nil || stale == nil {
@@ -537,7 +562,7 @@ func (conn *Conn) RejectDedicatedFileClient(stale *ssh.Client) {
 	}
 	owner.fileMu.Unlock()
 	if entry != nil {
-		entry.close()
+		entry.retire(owner.fileStop)
 	}
 }
 

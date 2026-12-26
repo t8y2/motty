@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"context"
+
 	"github.com/vivaui/viva/base"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
@@ -200,14 +202,21 @@ func (state *State) switchSudoSFTP(session *Session, view *sftpView, password st
 		// another channel on the session's transport (see sftp_connection.go).
 		connection = view.dedicated.conn
 	}
-	view.openFiles = func() (sftpclient.Remote, error) { return openRemoteFiles(connection, mode) }
+	open := remoteFilesOpener(connection, mode)
 	if elevated {
-		opener := connection.(interface {
+		sudo := connection.(interface {
 			OpenSudoSFTP(string) (sftpclient.Remote, error)
 		})
-		view.openFiles = func() (sftpclient.Remote, error) { return opener.OpenSudoSFTP(password) }
+		open = func(ctx context.Context) (sftpclient.Remote, error) {
+			if opener, ok := connection.(interface {
+				OpenSudoSFTPContext(context.Context, string) (sftpclient.Remote, error)
+			}); ok {
+				return opener.OpenSudoSFTPContext(ctx, password)
+			}
+			return sudo.OpenSudoSFTP(password)
+		}
 	}
-	view.worker = sftpclient.NewWorker(view.openFiles, state.notifyForView(session, view))
+	view.startFileWorker(open, state.notifyForView(session, view))
 	view.adoptSFTPFilenameEncoding(session.host.Encoding)
 	state.configureSFTPWorker(view)
 	// The tree prefetch must run on the replacement worker: the unelevated

@@ -90,6 +90,8 @@ type subsystemBench struct {
 	admit   func()            // lets the opens waiting at the gate, and later ones, succeed
 	dead    atomic.Bool       // the SSH connection under the subsystems is gone
 
+	unwatched bool // no subsystem learns by itself that it has ended
+
 	// read sees each read of a file before it is sent. It may spoil the packet,
 	// leave the read without an answer, or fail to send it.
 	read func(subsystem int, packet []byte, offset uint64) error
@@ -145,6 +147,9 @@ func (b *subsystemBench) openSubsystem() (Remote, error) {
 		return nil, err
 	}
 	opened, err := openedRemote(context.Background(), client, nil, nil)
+	if b.unwatched {
+		opened = remote{Client: client, liveness: &remoteLiveness{}}
+	}
 	return WithLiveness(opened, func() bool { return !b.dead.Load() }), err
 }
 
@@ -269,6 +274,7 @@ func TestConcurrentRecoveriesShareOneSubsystem(t *testing.T) {
 				if got := b.opened() - 1; got != 1 {
 					t.Errorf("two recoveries opened %d replacements, want 1", got)
 				}
+				b.requireLive(t, 1) // the lost one is closed first: the server may allow only one
 				b.admit()
 				for range 2 {
 					result := b.result(t)
@@ -292,15 +298,18 @@ func TestRetryUsesCurrentSubsystem(t *testing.T) {
 		subsystem int    // where the server refuses one read ...
 		offset    uint64 // ... at this offset
 		resumed   int64  // by both downloads
+		unwatched bool
 	}{
-		{"refused after recovering", ExistingReplace, 1, 5 * sharedBlock, 4 * sharedBlock},
-		{"refused after recovering, resumed", ExistingResume, 1, 5 * sharedBlock, (4 + 5) * sharedBlock},
-		{"refused before the loss", ExistingReplace, 0, 2 * sharedBlock, 4 * sharedBlock},
-		{"refused before the loss, resumed", ExistingResume, 0, 2 * sharedBlock, (4 + 2) * sharedBlock},
+		{"refused after recovering", ExistingReplace, 1, 5 * sharedBlock, 4 * sharedBlock, false},
+		{"refused after recovering, resumed", ExistingResume, 1, 5 * sharedBlock, (4 + 5) * sharedBlock, false},
+		{"refused before the loss", ExistingReplace, 0, 2 * sharedBlock, 4 * sharedBlock, false},
+		{"refused before the loss, resumed", ExistingResume, 0, 2 * sharedBlock, (4 + 2) * sharedBlock, false},
+		{"refused before the loss, unwatched", ExistingReplace, 0, 2 * sharedBlock, 4 * sharedBlock, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				b := newSubsystemBench(t)
+				b.unwatched = tc.unwatched
 				b.hold(t, 4*sharedBlock, tc.policy, "file")
 				var refused atomic.Bool
 				held := b.read
@@ -402,13 +411,13 @@ func TestCancelWhileReopening(t *testing.T) {
 		opens  int // replacements, with one more download asked for meanwhile
 	}{
 		{"the one waiting", func(b *subsystemBench, _, waiter uint64) { b.CancelTransfer(waiter) }, 1, 2, 1},
-		{"the one opening", func(b *subsystemBench, opener, _ uint64) { b.CancelTransfer(opener) }, 0, 2, 1},
+		{"the one opening", func(b *subsystemBench, opener, _ uint64) { b.CancelTransfer(opener) }, 1, 2, 1},
 		{"both", func(b *subsystemBench, opener, waiter uint64) {
 			b.CancelTransfer(waiter)
 			synctest.Wait()
 			b.CancelTransfer(opener) // the only one left, so the subsystem goes too
-		}, 1, 1, 2},
-		{"the worker", func(b *subsystemBench, _, _ uint64) { b.Cancel() }, 1, 1, 2},
+		}, 2, 1, 2},
+		{"the worker", func(b *subsystemBench, _, _ uint64) { b.Cancel() }, 2, 1, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -555,6 +564,7 @@ func TestCanceledDownloadStaysCanceled(t *testing.T) {
 					b.Pause(ids[1]) // so that ids[0] is the one to open
 					b.lose()
 					b.Resume(ids[1])
+					synctest.Wait() // for ids[1] to share the open
 				}
 				canceled, other := ids[tc.canceled], ids[1-tc.canceled]
 				b.CancelTransfer(canceled)

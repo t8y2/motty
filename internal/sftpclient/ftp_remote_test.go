@@ -244,7 +244,7 @@ func TestFTPListingRejectsInvalidNamesAndPreservesReadErrors(t *testing.T) {
 	worker := &Worker{}
 	for _, name := range []string{"", ".", "..", "../outside", "/abs", "a/b", `..\outside`, "a\x00b", "a\rb", "a\nb"} {
 		account.entries = []ftpclient.Entry{{Name: "a"}, {Name: name}, {Name: "z"}}
-		_, entries, err := worker.list(remote, "/", 0)
+		_, entries, err := worker.list(t.Context(), remote, "/")
 		if err != nil || len(entries) != 2 || entries[0].Name != "a" || entries[1].Name != "z" {
 			t.Fatalf("listing with %q = %+v, %v", name, entries, err)
 		}
@@ -253,12 +253,12 @@ func TestFTPListingRejectsInvalidNamesAndPreservesReadErrors(t *testing.T) {
 		}
 	}
 	account.entries = []ftpclient.Entry{{Name: `bad\name`}}
-	if _, _, err := worker.list(remote, "/", 0); err == nil {
+	if _, _, err := worker.list(t.Context(), remote, "/"); err == nil {
 		t.Fatal("an entirely rejected listing looked like an empty directory")
 	}
 	account.entries = []ftpclient.Entry{{Name: "a"}}
 	account.err = os.ErrPermission
-	if _, _, err := worker.list(remote, "/", 0); !errors.Is(err, os.ErrPermission) {
+	if _, _, err := worker.list(t.Context(), remote, "/"); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("listing error = %v, want permission denied", err)
 	}
 }

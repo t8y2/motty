@@ -152,8 +152,18 @@ func (conn realConn) OpenSFTP() (sftpclient.Remote, error) {
 	return sshfiles.OpenSFTP(conn.Conn)
 }
 
+// OpenSFTPContext is OpenSFTP for a caller that may stop waiting, such as a file
+// panel whose user left the folder. The shell and other file sessions stay up.
+func (conn realConn) OpenSFTPContext(ctx context.Context) (sftpclient.Remote, error) {
+	return sshfiles.OpenSFTPContext(ctx, conn.Conn)
+}
+
 func (conn realConn) OpenSudoSFTP(password string) (sftpclient.Remote, error) {
 	return sshfiles.OpenSudoSFTP(conn.Conn, password)
+}
+
+func (conn realConn) OpenSudoSFTPContext(ctx context.Context, password string) (sftpclient.Remote, error) {
+	return sshfiles.OpenSudoSFTPContext(ctx, conn.Conn, password)
 }
 
 // OpenSCP is the file backend for a server that has no SFTP subsystem.
@@ -178,6 +188,20 @@ var errNoSCP = errors.New("scp: this connection cannot use SCP")
 // SFTP and falls back to SCP only when the server refuses the SFTP subsystem,
 // never for a connection that failed.
 func openRemoteFiles(conn Connection, mode transferMode) (sftpclient.Remote, error) {
+	return openRemoteFilesContext(context.Background(), conn, mode)
+}
+
+// openRemoteFilesContext is openRemoteFiles for a caller that may stop waiting.
+// The wait ends in the connection where that can be interrupted.
+func openRemoteFilesContext(ctx context.Context, conn Connection, mode transferMode) (sftpclient.Remote, error) {
+	openSFTP := func() (sftpclient.Remote, error) {
+		if opener, ok := conn.(interface {
+			OpenSFTPContext(context.Context) (sftpclient.Remote, error)
+		}); ok {
+			return opener.OpenSFTPContext(ctx)
+		}
+		return conn.OpenSFTP()
+	}
 	scp, canSCP := conn.(scpOpener)
 	switch mode {
 	case transferSCP:
@@ -186,13 +210,20 @@ func openRemoteFiles(conn Connection, mode transferMode) (sftpclient.Remote, err
 		}
 		return scp.OpenSCP()
 	case transferAuto:
-		remote, err := conn.OpenSFTP()
+		remote, err := openSFTP()
 		if err != nil && canSCP && sftpclient.IsSubsystemRefused(err) {
 			return scp.OpenSCP()
 		}
 		return remote, err
 	}
-	return conn.OpenSFTP()
+	return openSFTP()
+}
+
+// remoteFilesOpener opens connection's files the way mode asks for.
+func remoteFilesOpener(connection Connection, mode transferMode) func(context.Context) (sftpclient.Remote, error) {
+	return func(ctx context.Context) (sftpclient.Remote, error) {
+		return openRemoteFilesContext(ctx, connection, mode)
+	}
 }
 
 // Options configures the parts of the workbench that touch the outside world.

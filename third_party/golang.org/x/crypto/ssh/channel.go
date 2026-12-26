@@ -12,6 +12,7 @@ import (
 	"log"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const (
@@ -671,13 +672,19 @@ func (ch *channel) Close() error {
 		PeersID: ch.remoteId})
 }
 
+// Heard is when the peer last sent data, or made room for ours, on any channel
+// of the connection.
+func (ch *channel) Heard() time.Time {
+	return ch.mux.started.Add(time.Duration(ch.mux.heard.Load()))
+}
+
 // Aborted is closed when the local caller abandons the channel.
 func (ch *channel) Aborted() <-chan struct{} { return ch.aborted }
 
 // Abort stops local I/O without waiting for the peer to answer this channel.
 func (ch *channel) Abort() {
 	ch.abortOnce.Do(func() {
-		ch.mux.chanList.abandon(ch.localId)
+		ch.mux.chanList.abandon(ch)
 		close(ch.aborted)
 		ch.pending.discard()
 		ch.extPending.discard()

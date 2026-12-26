@@ -1,6 +1,7 @@
 package sftpclient
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 // approximate.
 type scpRemote struct {
 	start    scpclient.Start
+	stop     context.CancelFunc // ends the commands that are still starting, nil without a connection
 	client   *scpclient.Client
 	endpoint atomic.Pointer[EndpointVerifier]
 
@@ -41,11 +43,22 @@ func OpenSCP(client *ssh.Client) (Remote, error) {
 	if client == nil {
 		return nil, fmt.Errorf("scp: SSH client is not connected")
 	}
-	return NewSCP(scpclient.SSH(client)), nil
+	life, stop := context.WithCancel(context.Background())
+	remote := newSCP(scpclient.SSH(func() (*ssh.Session, error) {
+		session, stream, err := openFileSession(life, client)
+		if err == nil {
+			stream.stop = context.AfterFunc(life, stream.Abort)
+		}
+		return session, err
+	}))
+	remote.stop = stop
+	return remote, nil
 }
 
 // NewSCP returns the SCP backend over any command starter.
-func NewSCP(start scpclient.Start) Remote {
+func NewSCP(start scpclient.Start) Remote { return newSCP(start) }
+
+func newSCP(start scpclient.Start) *scpRemote {
 	remote := &scpRemote{start: start, active: map[*trackedChannel]struct{}{}}
 	remote.client = scpclient.New(remote.track)
 	return remote
@@ -136,6 +149,9 @@ func (r *scpRemote) Close() error {
 		running = append(running, channel)
 	}
 	r.mu.Unlock()
+	if r.stop != nil {
+		r.stop()
+	}
 	for _, channel := range running {
 		_ = channel.Close()
 	}

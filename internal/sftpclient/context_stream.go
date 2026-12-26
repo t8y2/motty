@@ -73,6 +73,14 @@ func (ch *sftpChannelStream) await(ioCall func() (int, error)) (int, error) {
 	return 0, io.ErrClosedPipe
 }
 
+// CloseWrite does not follow a write that Close has just given up on.
+func (ch *sftpChannelStream) CloseWrite() error {
+	if ch.aborted() {
+		return io.EOF
+	}
+	return ch.AbortableChannel.CloseWrite()
+}
+
 func (ch *sftpChannelStream) Close() error {
 	ch.Abort()
 	if ch.stop != nil {
