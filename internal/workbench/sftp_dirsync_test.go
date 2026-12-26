@@ -876,6 +876,137 @@ func TestSFTPDirSyncDirectPublishRevalidatesDestinationWhileStaged(t *testing.T)
 	}
 }
 
+func TestSFTPDirSyncPartialPublishDoesNotReplayPublishedItems(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	realPython, err := osexec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+
+	origTime := time.Unix(1700009700, 0)
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcDir, "first.txt"), []byte("new-first"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "second.txt"), []byte("new-second"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dstFirst := filepath.Join(dstDir, "first.txt")
+	if err := os.WriteFile(dstFirst, []byte("old-first"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(dstFirst, origTime, origTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrap python3 so publishing first.txt succeeds via the real helper, while
+	// publishing second.txt simulates os.link returning EPERM (exit 3 +
+	// motty-direct-no-rename). Because publication has already started and
+	// first.txt was published, runDirectThenRelaySync must NOT fall back to SFTP
+	// or replay first.txt.
+	fakeBin := t.TempDir()
+	pyWrapper := filepath.Join(fakeBin, "python3")
+	wrapperScript := "#!/bin/sh\n" +
+		`for arg in "$@"; do` + "\n" +
+		`  if [ "$arg" = "./second.txt" ]; then` + "\n" +
+		`    echo motty-direct-no-rename >&2` + "\n" +
+		`    exit 3` + "\n" +
+		`  fi` + "\n" +
+		`done` + "\n" +
+		`exec ` + shellQuote(realPython) + ` "$@"` + "\n"
+	if err := os.WriteFile(pyWrapper, []byte(wrapperScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	items := []sftpclient.SyncPlanItem{
+		{
+			RelPath:    "first.txt",
+			Action:     sftpclient.SyncActionUpdate,
+			Selected:   true,
+			BytesTotal: int64(len("new-first")),
+			Dest:       &sftpclient.SyncEntry{RelPath: "first.txt", Size: int64(len("old-first")), ModTime: origTime},
+		},
+		{
+			RelPath:    "second.txt",
+			Action:     sftpclient.SyncActionCopy,
+			Selected:   true,
+			BytesTotal: int64(len("new-second")),
+		},
+	}
+
+	execLocal := func(_ context.Context, command string, _ int) (sshconn.ExecResult, error) {
+		cmd := osexec.Command("sh", "-c", command)
+		cmd.Env = append(os.Environ(), "PATH="+fakeBin+":"+os.Getenv("PATH"))
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		runErr := cmd.Run()
+		code := 0
+		if exitErr, ok := errors.AsType[*osexec.ExitError](runErr); ok {
+			code = exitErr.ExitCode()
+		} else if runErr != nil {
+			return sshconn.ExecResult{}, runErr
+		}
+		return sshconn.ExecResult{Stdout: stdout.Bytes(), Stderr: stderr.Bytes(), ExitCode: code}, nil
+	}
+
+	directRunner := func(ctx context.Context, copyItems []sftpclient.SyncPlanItem, _ func(int64, int64)) error {
+		return runSameServerDirectSync(ctx, execLocal, srcDir, dstDir, copyItems)
+	}
+
+	var relayOpens int
+	countingSide := func(root string) sftpclient.SyncSide {
+		return sftpclient.SyncSide{
+			Root: root,
+			OpenRemote: func() (sftpclient.Remote, error) {
+				relayOpens++
+				return nil, errors.New("unexpected SFTP replay")
+			},
+		}
+	}
+
+	finalStates := map[string]sftpclient.SyncItemState{}
+	summary, fellBack := runDirectThenRelaySync(
+		context.Background(),
+		directRunner,
+		countingSide(srcDir),
+		countingSide(dstDir),
+		items,
+		func(ev sftpclient.SyncItemEvent) {
+			finalStates[ev.RelPath] = ev.State
+		},
+	)
+	if fellBack {
+		t.Fatal("expected fellBack=false once publication has started")
+	}
+	if relayOpens != 0 {
+		t.Fatalf("SFTP relay was invoked %d times after partial direct publish, want 0", relayOpens)
+	}
+	if summary.Succeeded != 1 || summary.Failed != 1 || summary.Total != 2 {
+		t.Fatalf("partial publish summary = %+v, want Succeeded=1 Failed=1 Total=2", summary)
+	}
+	if finalStates["first.txt"] != sftpclient.SyncItemDone {
+		t.Fatalf("first.txt final state = %v, want SyncItemDone", finalStates["first.txt"])
+	}
+	if finalStates["second.txt"] != sftpclient.SyncItemFailed {
+		t.Fatalf("second.txt final state = %v, want SyncItemFailed", finalStates["second.txt"])
+	}
+	if got, err := os.ReadFile(dstFirst); err != nil || string(got) != "new-first" {
+		t.Fatalf("dst first.txt = %q (%v), want new-first", got, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dstDir, "second.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("second.txt should not exist after publish failure, stat err = %v", err)
+	}
+	entries, _ := os.ReadDir(dstDir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".motty-sync.") {
+			t.Fatalf("leftover staging file %q after partial publish failure", e.Name())
+		}
+	}
+}
+
 func TestSFTPDirSyncRetryAfterDestinationChangesProtectsDest(t *testing.T) {
 	t0 := time.Unix(1700008000, 0)
 	tNew := t0.Add(60 * time.Second)

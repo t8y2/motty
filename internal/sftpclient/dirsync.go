@@ -722,12 +722,60 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 	sortDeepFirst(delFiles)
 	sortDeepFirst(delDirs)
 
-	ordered := make([]SyncPlanItem, 0, len(copyDirs)+len(copyFiles)+len(delFiles)+len(delDirs))
-	ordered = append(ordered, copyDirs...)
-	ordered = append(ordered, copyFiles...)
-	ordered = append(ordered, delFiles...)
-	ordered = append(ordered, delDirs...)
-	summary.Total = len(ordered)
+	// Group file-to-directory type replacements with all selected descendants
+	// under them so the entire selected replacement subtree is staged before
+	// moving or removing the original destination file.
+	type fileToDirGroup struct {
+		root       SyncPlanItem
+		childDirs  []SyncPlanItem
+		childFiles []SyncPlanItem
+	}
+	var (
+		regularDirs   []SyncPlanItem
+		regularFiles  []SyncPlanItem
+		replaceGroups []fileToDirGroup
+	)
+	for _, dirItem := range copyDirs {
+		if dirItem.TypeMismatch {
+			replaceGroups = append(replaceGroups, fileToDirGroup{root: dirItem})
+		} else {
+			regularDirs = append(regularDirs, dirItem)
+		}
+	}
+	attachToGroup := func(rel string) int {
+		for gi := range replaceGroups {
+			if strings.HasPrefix(rel, replaceGroups[gi].root.RelPath+"/") {
+				return gi
+			}
+		}
+		return -1
+	}
+	if len(replaceGroups) > 0 {
+		filteredDirs := regularDirs[:0]
+		for _, dirItem := range regularDirs {
+			if gi := attachToGroup(dirItem.RelPath); gi >= 0 {
+				replaceGroups[gi].childDirs = append(replaceGroups[gi].childDirs, dirItem)
+			} else {
+				filteredDirs = append(filteredDirs, dirItem)
+			}
+		}
+		regularDirs = filteredDirs
+		for _, fileItem := range copyFiles {
+			if gi := attachToGroup(fileItem.RelPath); gi >= 0 {
+				replaceGroups[gi].childFiles = append(replaceGroups[gi].childFiles, fileItem)
+			} else {
+				regularFiles = append(regularFiles, fileItem)
+			}
+		}
+	} else {
+		regularFiles = copyFiles
+	}
+
+	totalItems := len(regularDirs) + len(regularFiles) + len(delFiles) + len(delDirs)
+	for _, g := range replaceGroups {
+		totalItems += 1 + len(g.childDirs) + len(g.childFiles)
+	}
+	summary.Total = totalItems
 	if summary.Total == 0 {
 		return summary
 	}
@@ -739,20 +787,35 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 	}
 	failAll := func(err error) SyncRunSummary {
 		msg := err.Error()
-		for _, item := range ordered {
+		failItem := func(item SyncPlanItem) {
 			emit(SyncItemEvent{RelPath: item.RelPath, State: SyncItemFailed, BytesTotal: item.BytesTotal, Err: msg})
 			summary.Failed++
+		}
+		for _, item := range regularDirs {
+			failItem(item)
+		}
+		for _, item := range regularFiles {
+			failItem(item)
+		}
+		for _, g := range replaceGroups {
+			failItem(g.root)
+			for _, c := range g.childDirs {
+				failItem(c)
+			}
+			for _, c := range g.childFiles {
+				failItem(c)
+			}
+		}
+		for _, item := range delFiles {
+			failItem(item)
+		}
+		for _, item := range delDirs {
+			failItem(item)
 		}
 		return summary
 	}
 
-	needSource := len(copyFiles) > 0
-	for _, dirItem := range copyDirs {
-		if dirItem.TypeMismatch {
-			needSource = true
-			break
-		}
-	}
+	needSource := len(regularFiles) > 0 || len(replaceGroups) > 0
 	var srcRemote Remote
 	if needSource && !sourceSide.Local {
 		if sourceSide.OpenRemote == nil {
@@ -792,15 +855,15 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 	srcRoot := cleanSideRoot(sourceSide)
 	dstRoot := cleanSideRoot(destSide)
 
-	for _, item := range ordered {
+	runSingle := func(item SyncPlanItem) (stop bool) {
 		if ctx.Err() != nil {
 			summary.Canceled = true
-			return summary
+			return true
 		}
 		if !validSyncRelPath(item.RelPath) {
 			emit(SyncItemEvent{RelPath: item.RelPath, State: SyncItemFailed, BytesTotal: item.BytesTotal, Err: ErrPathTraversal.Error()})
 			summary.Failed++
-			continue
+			return false
 		}
 		emit(SyncItemEvent{RelPath: item.RelPath, State: SyncItemRunning, BytesTotal: item.BytesTotal})
 
@@ -826,15 +889,46 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 				summary.Canceled = true
 				emit(SyncItemEvent{RelPath: item.RelPath, State: SyncItemFailed, BytesDone: written, BytesTotal: item.BytesTotal, Err: ErrCanceled.Error()})
 				summary.Failed++
-				return summary
+				return true
 			}
 			emit(SyncItemEvent{RelPath: item.RelPath, State: SyncItemFailed, BytesDone: written, BytesTotal: item.BytesTotal, Err: err.Error()})
 			summary.Failed++
-			continue
+			return false
 		}
 		summary.Succeeded++
 		summary.BytesDone += written
 		emit(SyncItemEvent{RelPath: item.RelPath, State: SyncItemDone, BytesDone: item.BytesTotal, BytesTotal: item.BytesTotal})
+		return false
+	}
+
+	for _, item := range regularDirs {
+		if runSingle(item) {
+			return summary
+		}
+	}
+	for _, item := range regularFiles {
+		if runSingle(item) {
+			return summary
+		}
+	}
+	for _, group := range replaceGroups {
+		if ctx.Err() != nil {
+			summary.Canceled = true
+			return summary
+		}
+		if syncReplaceFileWithDirSubtree(ctx, sourceSide.Local, srcRemote, srcRoot, destSide.Local, dstRemote, dstRoot, group.root, group.childDirs, group.childFiles, emit, &summary) {
+			return summary
+		}
+	}
+	for _, item := range delFiles {
+		if runSingle(item) {
+			return summary
+		}
+	}
+	for _, item := range delDirs {
+		if runSingle(item) {
+			return summary
+		}
 	}
 	return summary
 }
@@ -1104,6 +1198,408 @@ func localSyncAsideName(target string) string {
 	var nonce [6]byte
 	_, _ = rand.Read(nonce[:])
 	return filepath.Join(filepath.Dir(target), fmt.Sprintf(".motty-sync-aside.%s.%s", filepath.Base(target), hex.EncodeToString(nonce[:])))
+}
+
+// syncReplaceFileWithDirSubtree replaces an existing destination file with a
+// source directory AND all of its selected descendant directories and files by
+// staging the entire replacement subtree inside a sibling staging directory
+// first. The existing destination file is never moved or removed until every
+// selected child has been staged cleanly; if any child fails or ctx is
+// canceled, the staging subtree is cleaned up and the original file remains
+// completely intact. If publishing stageDir -> target fails after moving the
+// original file aside, the original file is restored.
+func syncReplaceFileWithDirSubtree(
+	ctx context.Context,
+	srcLocal bool, srcRemote Remote, srcRoot string,
+	destLocal bool, dstRemote transferRemote, dstRoot string,
+	rootItem SyncPlanItem, childDirs, childFiles []SyncPlanItem,
+	emit func(SyncItemEvent), summary *SyncRunSummary,
+) (canceled bool) {
+	failGroup := func(failedRel string, err error) bool {
+		isCanceled := ctx.Err() != nil || errors.Is(err, ErrCanceled) || errors.Is(err, context.Canceled)
+		if isCanceled {
+			summary.Canceled = true
+			err = ErrCanceled
+		}
+		msg := err.Error()
+		markFail := func(item SyncPlanItem) {
+			reason := msg
+			if failedRel != "" && item.RelPath != failedRel && !isCanceled {
+				reason = fmt.Sprintf("aborted because %s failed: %s", failedRel, msg)
+			}
+			emit(SyncItemEvent{RelPath: item.RelPath, State: SyncItemFailed, BytesTotal: item.BytesTotal, Err: reason})
+			summary.Failed++
+		}
+		markFail(rootItem)
+		for _, c := range childDirs {
+			markFail(c)
+		}
+		for _, c := range childFiles {
+			markFail(c)
+		}
+		return isCanceled
+	}
+
+	if !validSyncRelPath(rootItem.RelPath) {
+		return failGroup(rootItem.RelPath, ErrPathTraversal)
+	}
+	emit(SyncItemEvent{RelPath: rootItem.RelPath, State: SyncItemRunning, BytesTotal: rootItem.BytesTotal})
+
+	if err := verifySourceDirReadable(srcLocal, srcRemote, srcRoot, rootItem.RelPath); err != nil {
+		return failGroup(rootItem.RelPath, fmt.Errorf("sftp: source directory %s is unreadable: %w", rootItem.RelPath, err))
+	}
+
+	mode := os.FileMode(0o755)
+	if rootItem.Source != nil && rootItem.Source.Mode.Perm() != 0 {
+		mode = rootItem.Source.Mode.Perm()
+	}
+
+	var (
+		target     string
+		stageDir   string
+		err        error
+		stagedDirs []string // remote cleanup tracking (deepest-first on rollback)
+		stagedFile []string
+	)
+	if destLocal {
+		target, err = joinLocalSyncPath(dstRoot, rootItem.RelPath)
+		if err != nil {
+			return failGroup(rootItem.RelPath, err)
+		}
+		info, statErr := os.Lstat(target)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				return failGroup(rootItem.RelPath, fmt.Errorf("%w: %s (removed since comparison)", ErrSyncDestChanged, target))
+			}
+			return failGroup(rootItem.RelPath, statErr)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return failGroup(rootItem.RelPath, fmt.Errorf("%w: %s", ErrSymbolicLink, target))
+		}
+		if err := verifyDestIdentity(target, info, rootItem.Dest); err != nil {
+			return failGroup(rootItem.RelPath, err)
+		}
+		stageDir, err = os.MkdirTemp(filepath.Dir(target), ".motty-sync-dir-*")
+		if err != nil {
+			return failGroup(rootItem.RelPath, err)
+		}
+		_ = os.Chmod(stageDir, mode|0o700)
+	} else {
+		target, err = joinRemoteWithin(dstRoot, rootItem.RelPath)
+		if err != nil {
+			return failGroup(rootItem.RelPath, err)
+		}
+		if err := ensureRemoteParentDirs(dstRemote, dstRoot, path.Dir(rootItem.RelPath)); err != nil {
+			return failGroup(rootItem.RelPath, err)
+		}
+		info, exists, statErr := remoteLstat(dstRemote, target)
+		if statErr != nil {
+			return failGroup(rootItem.RelPath, statErr)
+		}
+		if !exists {
+			return failGroup(rootItem.RelPath, fmt.Errorf("%w: %s (removed since comparison)", ErrSyncDestChanged, target))
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return failGroup(rootItem.RelPath, fmt.Errorf("%w: %s", ErrSymbolicLink, target))
+		}
+		if err := verifyDestIdentity(target, info, rootItem.Dest); err != nil {
+			return failGroup(rootItem.RelPath, err)
+		}
+		stageDir = remoteSyncStageName(target)
+		if err := dstRemote.Mkdir(stageDir); err != nil {
+			return failGroup(rootItem.RelPath, err)
+		}
+	}
+
+	stagePublished := false
+	defer func() {
+		if stagePublished {
+			return
+		}
+		if destLocal {
+			_ = os.RemoveAll(stageDir)
+			return
+		}
+		for i := len(stagedFile) - 1; i >= 0; i-- {
+			_ = dstRemote.Remove(stagedFile[i])
+		}
+		if remover, ok := dstRemote.(remoteDirectoryRemover); ok {
+			for i := len(stagedDirs) - 1; i >= 0; i-- {
+				_ = remover.RemoveDirectory(stagedDirs[i])
+			}
+			_ = remover.RemoveDirectory(stageDir)
+		}
+	}()
+
+	prefix := rootItem.RelPath + "/"
+	// Stage all selected child directories inside stageDir (shallow-first).
+	for _, dirItem := range childDirs {
+		if ctx.Err() != nil {
+			return failGroup(dirItem.RelPath, ErrCanceled)
+		}
+		childRel := strings.TrimPrefix(dirItem.RelPath, prefix)
+		if !validSyncRelPath(childRel) {
+			return failGroup(dirItem.RelPath, ErrPathTraversal)
+		}
+		emit(SyncItemEvent{RelPath: dirItem.RelPath, State: SyncItemRunning})
+		childMode := os.FileMode(0o755)
+		if dirItem.Source != nil && dirItem.Source.Mode.Perm() != 0 {
+			childMode = dirItem.Source.Mode.Perm()
+		}
+		if destLocal {
+			p, pathErr := joinLocalSyncPath(stageDir, childRel)
+			if pathErr != nil {
+				return failGroup(dirItem.RelPath, pathErr)
+			}
+			if mkErr := os.MkdirAll(p, childMode|0o700); mkErr != nil {
+				return failGroup(dirItem.RelPath, mkErr)
+			}
+		} else {
+			if mkErr := ensureStagedRemoteDirs(dstRemote, stageDir, childRel, &stagedDirs); mkErr != nil {
+				return failGroup(dirItem.RelPath, mkErr)
+			}
+		}
+	}
+
+	// Stage all selected child files inside stageDir BEFORE touching target.
+	var totalBytes int64
+	for _, fileItem := range childFiles {
+		if ctx.Err() != nil {
+			return failGroup(fileItem.RelPath, ErrCanceled)
+		}
+		childRel := strings.TrimPrefix(fileItem.RelPath, prefix)
+		if !validSyncRelPath(childRel) {
+			return failGroup(fileItem.RelPath, ErrPathTraversal)
+		}
+		emit(SyncItemEvent{RelPath: fileItem.RelPath, State: SyncItemRunning, BytesTotal: fileItem.BytesTotal})
+		written, copyErr := stageChildFileInSubtree(
+			ctx,
+			srcLocal, srcRemote, srcRoot, fileItem,
+			destLocal, dstRemote, stageDir, childRel,
+			&stagedDirs, &stagedFile,
+			func(done int64) {
+				emit(SyncItemEvent{RelPath: fileItem.RelPath, State: SyncItemRunning, BytesDone: done, BytesTotal: fileItem.BytesTotal})
+			},
+		)
+		if copyErr != nil {
+			return failGroup(fileItem.RelPath, copyErr)
+		}
+		totalBytes += written
+	}
+
+	if ctx.Err() != nil {
+		return failGroup(rootItem.RelPath, ErrCanceled)
+	}
+
+	// Revalidate the original destination file right at the publish boundary,
+	// move it aside, publish the complete staged directory, and restore on failure.
+	if destLocal {
+		live, statErr := os.Lstat(target)
+		if statErr != nil {
+			return failGroup(rootItem.RelPath, fmt.Errorf("%w: %s (changed before publish)", ErrSyncDestChanged, target))
+		}
+		if live.Mode()&os.ModeSymlink != 0 {
+			return failGroup(rootItem.RelPath, fmt.Errorf("%w: %s", ErrSymbolicLink, target))
+		}
+		if err := verifyDestIdentity(target, live, rootItem.Dest); err != nil {
+			return failGroup(rootItem.RelPath, err)
+		}
+		aside := localSyncAsideName(target)
+		if err := os.Rename(target, aside); err != nil {
+			return failGroup(rootItem.RelPath, fmt.Errorf("sftp: move existing file aside: %w", err))
+		}
+		if err := os.Rename(stageDir, target); err != nil {
+			if restoreErr := os.Rename(aside, target); restoreErr != nil {
+				return failGroup(rootItem.RelPath, fmt.Errorf("sftp: publish directory %s: %w; previous file kept as %s: %v", target, err, aside, restoreErr))
+			}
+			return failGroup(rootItem.RelPath, fmt.Errorf("sftp: publish directory %s: %w", target, err))
+		}
+		stagePublished = true
+		_ = os.Remove(aside)
+		for i := len(childDirs) - 1; i >= 0; i-- {
+			if childDirs[i].Source != nil && childDirs[i].Source.Mode.Perm() != 0 {
+				if p, err := joinLocalSyncPath(dstRoot, childDirs[i].RelPath); err == nil {
+					_ = os.Chmod(p, childDirs[i].Source.Mode.Perm())
+				}
+			}
+		}
+		if rootItem.Source != nil && rootItem.Source.Mode.Perm() != 0 {
+			_ = os.Chmod(target, rootItem.Source.Mode.Perm())
+		}
+	} else {
+		live, liveExists, statErr := remoteLstat(dstRemote, target)
+		if statErr != nil {
+			return failGroup(rootItem.RelPath, statErr)
+		}
+		if !liveExists {
+			return failGroup(rootItem.RelPath, fmt.Errorf("%w: %s (removed before publish)", ErrSyncDestChanged, target))
+		}
+		if live.Mode()&os.ModeSymlink != 0 {
+			return failGroup(rootItem.RelPath, fmt.Errorf("%w: %s", ErrSymbolicLink, target))
+		}
+		if err := verifyDestIdentity(target, live, rootItem.Dest); err != nil {
+			return failGroup(rootItem.RelPath, err)
+		}
+		aside := remoteAsideName(target)
+		if err := dstRemote.Rename(target, aside); err != nil {
+			return failGroup(rootItem.RelPath, fmt.Errorf("sftp: move existing file aside: %w", err))
+		}
+		if err := dstRemote.Rename(stageDir, target); err != nil {
+			if restoreErr := dstRemote.Rename(aside, target); restoreErr != nil {
+				return failGroup(rootItem.RelPath, fmt.Errorf("sftp: publish directory %s: %w; previous file kept as %s: %v", target, err, aside, restoreErr))
+			}
+			return failGroup(rootItem.RelPath, fmt.Errorf("sftp: publish directory %s: %w", target, err))
+		}
+		stagePublished = true
+		_ = dstRemote.Remove(aside)
+		for i := len(childDirs) - 1; i >= 0; i-- {
+			if childDirs[i].Source != nil && childDirs[i].Source.Mode.Perm() != 0 {
+				if p, err := joinRemoteWithin(dstRoot, childDirs[i].RelPath); err == nil {
+					_ = dstRemote.Chmod(p, childDirs[i].Source.Mode.Perm())
+				}
+			}
+		}
+		if rootItem.Source != nil && rootItem.Source.Mode.Perm() != 0 {
+			_ = dstRemote.Chmod(target, rootItem.Source.Mode.Perm())
+		}
+	}
+
+	summary.BytesDone += totalBytes
+	summary.Succeeded++
+	emit(SyncItemEvent{RelPath: rootItem.RelPath, State: SyncItemDone, BytesDone: rootItem.BytesTotal, BytesTotal: rootItem.BytesTotal})
+	for _, c := range childDirs {
+		summary.Succeeded++
+		emit(SyncItemEvent{RelPath: c.RelPath, State: SyncItemDone})
+	}
+	for _, c := range childFiles {
+		summary.Succeeded++
+		emit(SyncItemEvent{RelPath: c.RelPath, State: SyncItemDone, BytesDone: c.BytesTotal, BytesTotal: c.BytesTotal})
+	}
+	return false
+}
+
+func ensureStagedRemoteDirs(dstRemote transferRemote, stageRoot, relDir string, created *[]string) error {
+	if relDir == "" || relDir == "." {
+		return nil
+	}
+	cur := stageRoot
+	for _, part := range strings.Split(relDir, "/") {
+		if !safeRemoteName(part) {
+			return fmt.Errorf("%w: %q", ErrPathTraversal, part)
+		}
+		cur = path.Join(cur, part)
+		existing, _, err := ensureRemoteDirectory(dstRemote, cur)
+		if err != nil {
+			return err
+		}
+		if !existing {
+			*created = append(*created, cur)
+		}
+	}
+	return nil
+}
+
+func stageChildFileInSubtree(
+	ctx context.Context,
+	srcLocal bool, srcRemote Remote, srcRoot string, item SyncPlanItem,
+	destLocal bool, dstRemote transferRemote, stageRoot, childRel string,
+	stagedDirs, stagedFiles *[]string, report func(int64),
+) (int64, error) {
+	var (
+		reader io.ReadCloser
+		err    error
+	)
+	if srcLocal {
+		srcPath, pathErr := joinLocalSyncPath(srcRoot, item.RelPath)
+		if pathErr != nil {
+			return 0, pathErr
+		}
+		reader, err = os.Open(srcPath)
+	} else {
+		srcPath, pathErr := joinRemoteWithin(srcRoot, item.RelPath)
+		if pathErr != nil {
+			return 0, pathErr
+		}
+		if tr, ok := srcRemote.(transferRemote); ok {
+			reader, err = tr.OpenTransferFile(srcPath, os.O_RDONLY)
+		} else {
+			reader, err = srcRemote.Open(srcPath)
+		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer reader.Close()
+
+	mode := os.FileMode(0o644)
+	var modTime time.Time
+	if item.Source != nil {
+		if perm := item.Source.Mode.Perm(); perm != 0 {
+			mode = perm
+		}
+		modTime = item.Source.ModTime
+	}
+
+	if destLocal {
+		dstPath, pathErr := joinLocalSyncPath(stageRoot, childRel)
+		if pathErr != nil {
+			return 0, pathErr
+		}
+		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+			return 0, err
+		}
+		out, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return 0, err
+		}
+		written, copyErr := copyWithProgress(ctx, out, reader, report)
+		if copyErr == nil {
+			_ = out.Chmod(mode)
+		}
+		closeErr := out.Close()
+		if copyErr != nil {
+			return written, copyErr
+		}
+		if closeErr != nil {
+			return written, closeErr
+		}
+		if !modTime.IsZero() {
+			_ = os.Chtimes(dstPath, modTime, modTime)
+		}
+		return written, nil
+	}
+
+	if parent := path.Dir(childRel); parent != "." && parent != "" {
+		if err := ensureStagedRemoteDirs(dstRemote, stageRoot, parent, stagedDirs); err != nil {
+			return 0, err
+		}
+	}
+	dstPath, pathErr := joinRemoteWithin(stageRoot, childRel)
+	if pathErr != nil {
+		return 0, pathErr
+	}
+	out, err := dstRemote.OpenTransferFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if err != nil {
+		return 0, err
+	}
+	*stagedFiles = append(*stagedFiles, dstPath)
+	written, copyErr := copyWithProgress(ctx, out, reader, report)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return written, copyErr
+	}
+	if closeErr != nil {
+		return written, closeErr
+	}
+	if mode != 0 {
+		_ = dstRemote.Chmod(dstPath, mode)
+	}
+	if !modTime.IsZero() {
+		if timer, ok := dstRemote.(remoteChtimes); ok {
+			_ = timer.Chtimes(dstPath, modTime, modTime)
+		}
+	}
+	return written, nil
 }
 
 func syncCopyFile(ctx context.Context, srcLocal bool, srcRemote Remote, srcRoot string, destLocal bool, dstRemote transferRemote, dstRoot string, item SyncPlanItem, report func(int64)) (int64, error) {
