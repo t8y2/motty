@@ -862,6 +862,9 @@ func TestSFTPDetachedCloseDiscardsOnlyIdleUnlockedTabs(t *testing.T) {
 	local.view.localBusy = true
 	expectQuestion()
 	local.view.localBusy = false
+	remote.view.deleteTotal = 2
+	expectQuestion()
+	remote.view.deleteTotal = 0
 	closeWindow()
 	if allowed != 1 || w.closeConfirm || w.totalTabCount() != 0 {
 		t.Fatalf("idle close: allowed=%d confirm=%v tabs=%d", allowed, w.closeConfirm, w.totalTabCount())

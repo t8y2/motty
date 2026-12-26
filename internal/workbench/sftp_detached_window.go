@@ -317,7 +317,7 @@ func (w *sftpWindow) canDiscardDetachedTabs() bool {
 			return false
 		}
 		for _, view := range tab.locationViews() {
-			if view.busy || view.localBusy {
+			if view.busy || view.localBusy || view.deletingRemote() {
 				return false
 			}
 		}
