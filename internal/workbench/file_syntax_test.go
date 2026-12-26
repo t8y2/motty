@@ -91,6 +91,24 @@ func openSyntaxTestWindow(t *testing.T, d *fileDocument, width, height int, scal
 	return window
 }
 
+func TestRussianEncodingFitsNarrowWebTab(t *testing.T) {
+	d := newSyntaxTestDocument(t, "config.yaml", "key: value\n")
+	d.owner.setLanguage(i18n.Russian)
+	d.owner.options.OpenContentWindow = nil
+	d.inMainTab = true
+	const width = 220
+	view := openSyntaxTestWindow(t, d, width, 640, 1)
+	for _, hit := range view.Snapshot().Hits {
+		if hit.Role == gfx.RoleCombobox && hit.Label == d.owner.messages.FileWindow.Encoding {
+			if b := hit.Bounds; b.Width <= 0 || b.X < 0 || b.X+b.Width > width {
+				t.Fatalf("encoding selector outside tab: %+v", b)
+			}
+			return
+		}
+	}
+	t.Fatal("missing encoding selector")
+}
+
 func TestOpenDocumentFollowsLanguage(t *testing.T) {
 	d := newSyntaxTestDocument(t, "config.yaml", "key: value\n")
 	d.local = true

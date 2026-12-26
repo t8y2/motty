@@ -403,6 +403,9 @@ func (d *fileDocument) declareEncoding(bounds gfx.Rect) {
 		selector := ui.Select(&d.ui.encodingChoice, d.ui.encodingChoices, d.encodingLabel).
 			Label(m.Encoding).Height(32).Grow(1).
 			Disabled(d.busy || d.comparison.active)
+		if d.owner.language == i18n.Russian {
+			selector.Basis(0).MinWidth(0).Shrink(1)
+		}
 		if d.ui.focusEncoding {
 			selector.AutoFocus()
 			d.ui.focusEncoding = false
