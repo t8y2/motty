@@ -348,6 +348,9 @@ func TestSFTPWorkspaceDragOutGhostDetachedAndChipDragBack(t *testing.T) {
 		if _, ok := detachedCanvas.HitBounds(hitSFTPDetachedDock); !ok {
 			t.Fatal("detached SFTP window missing titlebar dock-back button hit")
 		}
+		if _, ok := detachedCanvas.HitBounds(hitSFTPDetachedPin); !ok {
+			t.Fatal("detached SFTP window missing titlebar pin button hit")
+		}
 
 		// 3. Drag the titlebar chip over the main window (frame 100..1500, 100..1000) -> highlights main window -> docks back.
 		win.config.OnPointer(gfx.PointerEvent{
@@ -653,6 +656,9 @@ func TestDocumentAndNoteEditorDefaultWindowDragOutAndChipDockBack(t *testing.T) 
 		}
 		if _, ok := c.HitBounds(hitDocumentTitlebarDock); !ok {
 			t.Fatal("detached document window missing titlebar dock-back hit")
+		}
+		if _, ok := c.HitBounds(hitDocumentTitlebarPin); !ok {
+			t.Fatal("detached document window missing titlebar pin hit")
 		}
 		if _, dup := c.HitBounds(hitDocumentMoveToTab); dup {
 			t.Fatal("detached document window should not render duplicate inner move-to-tab button")

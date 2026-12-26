@@ -244,6 +244,8 @@ var TraditionalMessages = Messages{
 		ContainersDesc:     "Docker / Podman 等容器管理工具的預設開啟位置",
 		PopOut:             "彈出為獨立視窗",
 		DockBack:           "收回主視窗",
+		Pin:                "視窗置頂",
+		Unpin:              "取消視窗置頂",
 		DragChipHint:       "拖回主視窗即可重新停靠或合併",
 		DragOutHint:        "放開以彈出獨立視窗",
 		DragBackHint:       "放開以收回主視窗",

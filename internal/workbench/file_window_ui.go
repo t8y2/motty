@@ -59,6 +59,7 @@ var (
 	hitDocumentDiffViewport  = tree.ID(documentHits, "diff-viewport")
 	hitDocumentMoveToTab     = tree.ID(documentHits, "move-to-tab")
 	hitDocumentTitlebarDock  = tree.ID(documentHits, "titlebar-dock")
+	hitDocumentTitlebarPin   = tree.ID(documentHits, "titlebar-pin")
 	hitDocumentDetachedChip  = tree.ID(documentHits, "detached-chip")
 	hitDocumentPopOut        = tree.ID(documentHits, "pop-out")
 )
@@ -179,6 +180,15 @@ func (d *fileDocument) windowPage() *ui.Page {
 	return d.documentPage()
 }
 
+// titlebarWindow is the window whose titlebar is being painted: the shared
+// tab window while the manager paints it, else this document's own window.
+func (d *fileDocument) titlebarWindow() *app.ContentWindow {
+	if d.owner.fileWindows.painting {
+		return d.owner.fileWindows.window
+	}
+	return d.window
+}
+
 // declareEditWindow declares the document window: the tab strip when it shares a
 // window, the problem line, the room the editor takes, and the footer. What the
 // editor, the image and the footer's menus paint themselves goes into the slots
@@ -193,6 +203,11 @@ func (d *fileDocument) declareEditWindow() {
 			subtitle:     d.source,
 			chipID:       hitDocumentDetachedChip,
 			chipHint:     d.owner.messages.ModuleWindows.DragChipHint,
+			pinID:        hitDocumentTitlebarPin,
+			pinHint:      d.owner.messages.ModuleWindows.Pin,
+			unpinHint:    d.owner.messages.ModuleWindows.Unpin,
+			pinned:       pinnedContentWindow(d.titlebarWindow()),
+			onPin:        func() { toggleContentWindowPinned(d.titlebarWindow()) },
 			dockID:       hitDocumentTitlebarDock,
 			dockHint:     d.owner.messages.ModuleWindows.DockBack,
 			dockDisabled: d.closePending() || d.owner.fileWindows.closingAll,
@@ -848,8 +863,9 @@ func (d *fileDocument) click(id gfx.ID) {
 	if d.owner.clickNoteExit(id) {
 		return
 	}
-	// Dock-back from the custom titlebar is handled once by declareDetachedTitlebar's btn.Clicked().
-	if id == hitDocumentTitlebarDock {
+	// Dock-back and pin from the custom titlebar are handled once by
+	// declareDetachedTitlebar's btn.Clicked().
+	if id == hitDocumentTitlebarDock || id == hitDocumentTitlebarPin {
 		return
 	}
 	if id == hitDocumentMoveToTab {
