@@ -1163,6 +1163,7 @@ func (state *State) setActiveSection(section uint8) {
 	if returning {
 		if fromTransfer {
 			state.refreshActivatedFiles()
+			state.ensureContextSFTP() // Reattaching a suspended worker reads the folder itself.
 		} else {
 			state.refreshReturnedLocalFiles()
 		}

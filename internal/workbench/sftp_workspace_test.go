@@ -450,6 +450,24 @@ func TestSFTPWorkspaceDeleteRefreshesReturningFilesPanel(t *testing.T) {
 	}
 }
 
+func TestSFTPPinnedTabReturnReadsPanelOnce(t *testing.T) {
+	state, source, _, remote := openTestSFTP(t)
+	panel := source.files
+	state.sftpPinnedTab = true
+	state.Click(hitPinnedSFTP)
+	if state.activeSection != sectionSFTP || panel.worker != nil {
+		t.Fatal("the pinned transfer tab did not suspend the idle files panel")
+	}
+	before := remote.readCount(panel.path)
+	if !state.activateTopTab(0) {
+		t.Fatal("could not return to the terminal")
+	}
+	waitSFTPWorkspace(t, state, func() bool { return panel.worker != nil && len(panel.prefetching) == 0 })
+	if reads := remote.readCount(panel.path) - before; reads != 1 {
+		t.Fatalf("returning to the terminal listed %q %d times, want once", panel.path, reads)
+	}
+}
+
 func TestSFTPWorkspaceDismissUnsupportedPreview(t *testing.T) {
 	state, w, _, host, dir := dualSFTPFixture(t, 1)
 	view := host.windows[0].view

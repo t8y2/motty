@@ -343,7 +343,11 @@ func (state *State) syncActiveSession() {
 	}
 	previous := state.activeSessionID
 	state.activeSessionID = uint32(pane.SessionID)
-	state.ensureContextSFTP()
+	// File transfer reattaches a suspended panel on return, after refreshing
+	// panels that kept their worker. A detached panel stays visible.
+	if state.activeSection != sectionSFTP || state.sidePanelDetached(sidePanelFiles) {
+		state.ensureContextSFTP()
+	}
 	if previous != state.activeSessionID {
 		state.muxTerminalSwitched()
 	}
