@@ -31,12 +31,12 @@ func workspacePickerWindows(t testing.TB) (*world, *State, *State) {
 func TestConnectPickerRemembersSearchAndSelectionAcrossOpenings(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)
-	host := state.hosts[0]
+	host := state.hosts[1]
 	state.Click(hitNewTab)
 	if state.modal != modalCommandPalette || !state.commandPalette.connect {
 		t.Fatal("clicking New Tab did not open the connect picker")
 	}
-	query := host.Address
+	const query = "example.com"
 	setCommandPaletteQuery(state, query)
 	palette := &state.commandPalette
 	target := hitConnectPickList.At(int(host.ID))
@@ -47,8 +47,8 @@ func TestConnectPickerRemembersSearchAndSelectionAcrossOpenings(t *testing.T) {
 			break
 		}
 	}
-	if row < 0 {
-		t.Fatalf("host %s not listed for query %q: %+v", host.Label, query, connectPickerVisibleEntries(state))
+	if row < 0 || row == palette.selected {
+		t.Fatalf("host %s should be a non-default match for %q", host.Label, query)
 	}
 	palette.selected = row
 	state.closeCommandPalette()
@@ -63,6 +63,28 @@ func TestConnectPickerRemembersSearchAndSelectionAcrossOpenings(t *testing.T) {
 	selected := state.commandPalette.entries[state.commandPalette.visible[state.commandPalette.selected]]
 	if selected.target != target {
 		t.Fatalf("reopened picker selected %q, want host %q", selected.label, host.Label)
+	}
+}
+
+func TestConnectPickerDoesNotRestoreCredentialLinks(t *testing.T) {
+	for _, tt := range []struct {
+		name, query string
+	}{
+		{"URI password", "ssh://deploy:temporary-secret@prod.example.com"},
+		{"redaction marker as password", "ssh://deploy:***@prod.example.com"},
+		{"RDP shell credential", "rdp://prod.example.com?shell=one-time-credential"},
+		{"unrecognized bastion payload", "jms://one-time-credential"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			state.Click(hitNewTab)
+			setCommandPaletteQuery(state, tt.query)
+			state.dismissCommandPalette()
+			state.Click(hitNewTab)
+			if got := state.commandPalette.search.String(); got != "" {
+				t.Fatal("the new-tab picker restored a credential-bearing query")
+			}
+		})
 	}
 }
 

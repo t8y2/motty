@@ -93,8 +93,18 @@ func (state *State) rememberConnectPicker() {
 	if !palette.connect || palette.snippets || palette.workspaces || palette.switchSession != 0 {
 		return
 	}
-	palette.connectLastQuery = strings.TrimSpace(palette.search.String())
+	palette.connectLastQuery = ""
 	palette.connectLastTarget = gfx.ID{}
+	query := strings.TrimSpace(palette.search.String())
+	// The search field also accepts launch links, including one-time credentials.
+	// Never restore such a link as an editable or actionable search.
+	parsed, _ := parseConnection(query)
+	normalized := strings.Join(strings.Fields(query), " ")
+	if parsed.password != "" || parsed.alternateShell != "" || parsed.interactiveOnly ||
+		redactLaunchText(normalized) != normalized {
+		return
+	}
+	palette.connectLastQuery = query
 	if palette.selected < 0 || palette.selected >= len(palette.visible) {
 		return
 	}
