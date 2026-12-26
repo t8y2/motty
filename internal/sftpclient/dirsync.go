@@ -536,12 +536,36 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 	return result, nil
 }
 
+// SourceIncomplete reports whether the authoritative source side failed to read
+// one or more subfolders, hit a walk bound (MaxEntries/MaxDepth), or was
+// canceled. When true, missing entries on the source cannot be distinguished
+// from unread entries, so destination deletion must be disabled.
+func (r CompareResult) SourceIncomplete(direction SyncDirection) bool {
+	s := r.SummaryA
+	if direction == SyncBToA {
+		s = r.SummaryB
+	}
+	return walkSummaryIncomplete(s)
+}
+
+// Incomplete reports whether either side's recursive scan failed on any
+// subfolder, hit a walk bound, or was canceled.
+func (r CompareResult) Incomplete() bool {
+	return walkSummaryIncomplete(r.SummaryA) || walkSummaryIncomplete(r.SummaryB)
+}
+
+func walkSummaryIncomplete(s WalkSummary) bool {
+	return s.Failed > 0 || s.Truncated || s.Canceled || s.RootErr != nil
+}
+
 // BuildSyncPlan converts a direction-independent CompareResult into an ordered
 // preview of planned transfers and optional deletions for one direction.
-// Deletions are disabled when deleteExtra is false: items missing on the source
+// Deletions are disabled when deleteExtra is false OR when the source scan was
+// incomplete (unreadable or truncated subtrees): items missing on the source
 // remain visible as DiffMissing with SyncActionNone so users can inspect them
 // without risking unintended data loss.
 func BuildSyncPlan(result CompareResult, direction SyncDirection, deleteExtra bool) []SyncPlanItem {
+	allowDelete := deleteExtra && !result.SourceIncomplete(direction)
 	items := make([]SyncPlanItem, 0, len(result.Records))
 	for _, rec := range result.Records {
 		src, dst := rec.SideA, rec.SideB
@@ -575,7 +599,7 @@ func BuildSyncPlan(result CompareResult, direction SyncDirection, deleteExtra bo
 		case src == nil && dst != nil:
 			item.Status = DiffMissing
 			item.IsDir = dst.IsDir
-			if deleteExtra {
+			if allowDelete {
 				item.Action = SyncActionDelete
 				item.Selected = true
 			} else {

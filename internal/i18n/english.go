@@ -199,6 +199,7 @@ var EnglishMessages = Messages{
 		DirSyncPlannedSummaryFmt: "Selected: %d copy, %d update, %d delete (%s)", DirSyncProgressFmt: "Syncing %d / %d (%s / %s)",
 		DirSyncCompletedFmt: "Sync finished: %d succeeded", DirSyncCompletedWithErrorsFmt: "Sync finished: %d succeeded, %d failed", DirSyncCanceledFmt: "Sync canceled: %d succeeded",
 		DirSyncStartBtnFmt: "Sync selected (%d)", DirSyncRetryFailedFmt: "Retry failed (%d)", DirSyncCancelSync: "Cancel sync", DirSyncNoMatchingFilter: "No items in this category",
+		DirSyncIncompleteSourceWarn: "Source scan was incomplete (unreadable or truncated folders) — destination deletion is disabled", DirSyncIncompleteIdenticalWarn: "No differences found in scanned folders, but the scan was incomplete", DirSyncStaleWarn: "Files changed during sync — click Compare before running another sync",
 	},
 	FileWindow: FileWindowMessages{
 		Title: "File preview and editor", Save: "Save", Reload: "Reload", Encoding: "Encoding", Auto: "Auto", Fit: "Fit", Actual: "Actual size", ZoomIn: "Zoom in", ZoomOut: "Zoom out",

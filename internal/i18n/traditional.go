@@ -199,6 +199,7 @@ var TraditionalMessages = Messages{
 		DirSyncPlannedSummaryFmt: "已選：%d 複製，%d 更新，%d 刪除（%s）", DirSyncProgressFmt: "正在同步 %d / %d（%s / %s）",
 		DirSyncCompletedFmt: "同步完成：%d 項成功", DirSyncCompletedWithErrorsFmt: "同步完成：%d 項成功，%d 項失敗", DirSyncCanceledFmt: "同步已取消：%d 項成功",
 		DirSyncStartBtnFmt: "同步所選 (%d)", DirSyncRetryFailedFmt: "重試失敗項 (%d)", DirSyncCancelSync: "取消同步", DirSyncNoMatchingFilter: "目前分類下沒有項目",
+		DirSyncIncompleteSourceWarn: "來源目錄掃描不完整（存在無法讀取或被截斷的子目錄），已停用目標端刪除", DirSyncIncompleteIdenticalWarn: "已掃描的目錄未發現差異，但本次掃描不完整", DirSyncStaleWarn: "同步已修改目錄內容，再次同步或切換方向前請先重新比對",
 	},
 	FileWindow: FileWindowMessages{
 		Title: "檔案預覽與編輯", Save: "儲存", Reload: "重新載入", Encoding: "編碼", Auto: "自動", Fit: "適應視窗", Actual: "實際大小", ZoomIn: "放大", ZoomOut: "縮小",

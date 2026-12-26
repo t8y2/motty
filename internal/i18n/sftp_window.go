@@ -64,4 +64,5 @@ type SFTPWindowMessages struct {
 	DirSyncPlannedSummaryFmt, DirSyncProgressFmt                                                                         string
 	DirSyncCompletedFmt, DirSyncCompletedWithErrorsFmt, DirSyncCanceledFmt                                               string
 	DirSyncStartBtnFmt, DirSyncRetryFailedFmt, DirSyncCancelSync, DirSyncNoMatchingFilter                                string
+	DirSyncIncompleteSourceWarn, DirSyncIncompleteIdenticalWarn, DirSyncStaleWarn                                        string
 }

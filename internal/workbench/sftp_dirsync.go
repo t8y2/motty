@@ -65,6 +65,7 @@ type sftpDirSync struct {
 	compareProgress sftpclient.CompareProgress
 	compareErr      string
 	hasCompare      bool
+	inventoryStale  bool
 	compareResult   sftpclient.CompareResult
 
 	plan       []sftpclient.SyncPlanItem
@@ -110,13 +111,31 @@ func (w *sftpWindow) canOpenDirSync() bool {
 	if lp == "" || rp == "" {
 		return false
 	}
-	if l.isLocal() && r.isLocal() && sameLocalFolder(lp, rp) {
+	if l.isLocal() && r.isLocal() && localPathsOverlap(lp, rp) {
 		return false
 	}
-	if !l.isLocal() && !r.isLocal() && lp == rp && sameRemoteServerTab(l, r) {
+	if !l.isLocal() && !r.isLocal() && sameRemoteServerTab(l, r) && remotePathsOverlap(lp, rp) {
 		return false
 	}
 	return true
+}
+
+func localPathsOverlap(a, b string) bool {
+	if sameLocalFolder(a, b) {
+		return true
+	}
+	if rel, err := filepath.Rel(a, b); err == nil && (rel == "." || filepath.IsLocal(rel)) {
+		return true
+	}
+	if rel, err := filepath.Rel(b, a); err == nil && (rel == "." || filepath.IsLocal(rel)) {
+		return true
+	}
+	return false
+}
+
+func remotePathsOverlap(a, b string) bool {
+	a, b = path.Clean(a), path.Clean(b)
+	return a == b || a == "/" || b == "/" || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
 func dirSyncTabEligible(tab *sftpPaneTab) bool {
@@ -252,6 +271,7 @@ func (w *sftpWindow) startDirSyncCompare() {
 	d.compareErr = ""
 	d.compareProgress = sftpclient.CompareProgress{}
 	d.hasCompare = false
+	d.inventoryStale = false
 	d.plan = nil
 	d.indexByRel = nil
 	d.visible = nil
@@ -279,7 +299,7 @@ func (w *sftpWindow) startDirSyncCompare() {
 				if !shouldPost {
 					return
 				}
-				state.aiPostWithInvalidator(func(*State) {
+				state.aiPost(func(*State) {
 					d.pendingMu.Lock()
 					latest := d.pendingScan
 					d.pendingScan = nil
@@ -289,10 +309,11 @@ func (w *sftpWindow) startDirSyncCompare() {
 						return
 					}
 					d.compareProgress = *latest
-				}, w.invalidate)
+					w.invalidate()
+				})
 			},
 		})
-		state.aiPostWithInvalidator(func(*State) {
+		state.aiPost(func(*State) {
 			if !d.open || d.compareGen != gen {
 				return
 			}
@@ -300,16 +321,52 @@ func (w *sftpWindow) startDirSyncCompare() {
 			d.compareCancel = nil
 			if err != nil {
 				if errors.Is(err, sftpclient.ErrCanceled) {
+					w.invalidate()
 					return
 				}
 				d.compareErr = err.Error()
+				w.invalidate()
 				return
 			}
 			d.hasCompare = true
+			d.inventoryStale = false
 			d.compareResult = result
 			w.rebuildDirSyncPlan()
-		}, w.invalidate)
+			w.invalidate()
+		})
 	}()
+}
+
+func (d *sftpDirSync) sourceIncomplete() bool {
+	return d.hasCompare && d.compareResult.SourceIncomplete(d.direction)
+}
+
+func (d *sftpDirSync) deleteExtraBlocked() bool {
+	return d.inventoryStale || d.sourceIncomplete()
+}
+
+func (w *sftpWindow) setDirSyncDirection(direction sftpclient.SyncDirection) {
+	d := &w.dirSync
+	if !d.open || d.syncing || d.direction == direction {
+		return
+	}
+	d.direction = direction
+	if d.inventoryStale {
+		// Previous writes invalidated the comparison inventory; clear it and
+		// run a fresh comparison before planning or deleting in the new direction.
+		d.deleteExtra = false
+		d.hasCompare = false
+		d.plan = nil
+		d.indexByRel = nil
+		d.visible = nil
+		d.directAvail = w.dirSyncDirectAvailable()
+		if !d.directAvail {
+			d.useDirect = false
+		}
+		w.startDirSyncCompare()
+		return
+	}
+	w.rebuildDirSyncPlan()
 }
 
 func (w *sftpWindow) rebuildDirSyncPlan() {
@@ -318,11 +375,15 @@ func (w *sftpWindow) rebuildDirSyncPlan() {
 	if !d.directAvail {
 		d.useDirect = false
 	}
-	if !d.hasCompare {
+	if !d.hasCompare || d.inventoryStale {
+		d.deleteExtra = false
 		d.plan = nil
 		d.indexByRel = nil
 		d.visible = nil
 		return
+	}
+	if d.sourceIncomplete() {
+		d.deleteExtra = false
 	}
 	d.plan = sftpclient.BuildSyncPlan(d.compareResult, d.direction, d.deleteExtra)
 	d.indexByRel = make(map[string]int, len(d.plan))
@@ -346,7 +407,7 @@ func (w *sftpWindow) rebuildDirSyncPlan() {
 }
 
 func (d *sftpDirSync) setDeleteExtra(enabled bool) {
-	if d.syncing || d.deleteExtra == enabled {
+	if d.syncing || d.comparing || (enabled && d.deleteExtraBlocked()) || d.deleteExtra == enabled {
 		return
 	}
 	d.deleteExtra = enabled
@@ -466,6 +527,9 @@ func (w *sftpWindow) startDirSync(retryOnly bool) {
 	if !d.open || d.comparing || d.syncing || len(d.plan) == 0 {
 		return
 	}
+	if !retryOnly && d.inventoryStale {
+		return
+	}
 
 	var batch []sftpclient.SyncPlanItem
 	var totalBytes int64
@@ -475,8 +539,13 @@ func (w *sftpWindow) startDirSync(retryOnly bool) {
 			if item.State != sftpclient.SyncItemFailed || item.Action == sftpclient.SyncActionNone {
 				continue
 			}
+			if item.Action == sftpclient.SyncActionDelete && d.sourceIncomplete() {
+				continue
+			}
 			item.Selected = true
 		} else if !item.Selected || item.Action == sftpclient.SyncActionNone {
+			continue
+		} else if item.Action == sftpclient.SyncActionDelete && d.deleteExtraBlocked() {
 			continue
 		}
 		item.State = sftpclient.SyncItemPending
@@ -522,9 +591,10 @@ func (w *sftpWindow) startDirSync(retryOnly bool) {
 		if !shouldPost {
 			return
 		}
-		state.aiPostWithInvalidator(func(*State) {
+		state.aiPost(func(*State) {
 			w.drainDirSyncEvents(gen)
-		}, w.invalidate)
+			w.invalidate()
+		})
 	}
 
 	go func() {
@@ -543,7 +613,7 @@ func (w *sftpWindow) startDirSync(retryOnly bool) {
 			summary = sftpclient.ExecuteSync(ctx, srcSide, dstSide, batch, postEvent)
 		}
 
-		state.aiPostWithInvalidator(func(*State) {
+		state.aiPost(func(*State) {
 			w.drainDirSyncEvents(gen)
 			if !d.open || d.syncGen != gen {
 				return
@@ -555,11 +625,25 @@ func (w *sftpWindow) startDirSync(retryOnly bool) {
 			d.syncCurrent = ""
 			d.directUsed = usedDirect
 			d.directFallback = directFellBak
+			// Any completed write/delete (or a direct run that started publishing)
+			// makes the pre-sync comparison inventory stale; prevent destructive
+			// follow-up runs or reversed plans until the user re-compares.
+			if summary.Succeeded > 0 || usedDirect {
+				d.inventoryStale = true
+				d.deleteExtra = false
+				for i := range d.plan {
+					if d.plan[i].Status == sftpclient.DiffMissing && d.plan[i].State != sftpclient.SyncItemDone && d.plan[i].State != sftpclient.SyncItemFailed {
+						d.plan[i].Action = sftpclient.SyncActionNone
+						d.plan[i].Selected = false
+					}
+				}
+			}
 			d.rebuildVisible()
 			if summary.Succeeded > 0 {
 				w.refreshDirSyncDestination(dstTabID)
 			}
-		}, w.invalidate)
+			w.invalidate()
+		})
 	}()
 }
 
@@ -719,39 +803,81 @@ func (w *sftpWindow) prepareDirectSyncRunner(srcEp, dstEp dirSyncEndpoint, enabl
 	}
 }
 
+// buildSameServerDirectSyncScript stages every file copy into a private 0700
+// directory inside dstRoot before publishing anything. If copying fails or is
+// interrupted (e.g. out of space or signal), the staging directory is removed
+// and no existing destination file is truncated. Publishing then uses same-
+// filesystem atomic mv -f to replace each destination file cleanly.
+func buildSameServerDirectSyncScript(srcRoot, dstRoot string, items []sftpclient.SyncPlanItem) string {
+	var b strings.Builder
+	b.WriteString("set -u\nexport LC_ALL=C\n")
+	b.WriteString("mkdir -p -- " + shellQuote(dstRoot) + " || exit 1\n")
+	b.WriteString("cd -- " + shellQuote(dstRoot) + " || exit 1\n")
+	b.WriteString("stage=\n")
+	b.WriteString("cleanup_stage() { [ -z \"$stage\" ] || rm -rf -- \"$stage\"; }\n")
+	b.WriteString("trap cleanup_stage EXIT\n")
+	b.WriteString("trap 'cleanup_stage; exit 143' INT TERM HUP\n")
+	b.WriteString("stage=$(mktemp -d ./.motty-direct-stage.XXXXXX) || exit 1\n")
+
+	// Phase 1: validate sources/targets and stage all regular files into $stage.
+	for _, item := range items {
+		if item.IsDir {
+			dstRel := "./" + item.RelPath
+			b.WriteString("if [ -L " + shellQuote(dstRel) + " ] || { [ -e " + shellQuote(dstRel) + " ] && [ ! -d " + shellQuote(dstRel) + " ]; }; then echo motty-direct-type-conflict; exit 1; fi\n")
+			continue
+		}
+		srcPath := path.Join(srcRoot, item.RelPath)
+		dstRel := "./" + item.RelPath
+		b.WriteString("if [ ! -f " + shellQuote(srcPath) + " ] || [ -L " + shellQuote(srcPath) + " ]; then echo motty-direct-type-conflict; exit 1; fi\n")
+		b.WriteString("if [ -L " + shellQuote(dstRel) + " ] || [ -d " + shellQuote(dstRel) + " ]; then echo motty-direct-type-conflict; exit 1; fi\n")
+		if dir := path.Dir(item.RelPath); dir != "" && dir != "." {
+			b.WriteString("mkdir -p -- \"$stage\"/" + shellQuote(dir) + " || exit 1\n")
+		}
+		b.WriteString("cp -p -- " + shellQuote(srcPath) + " \"$stage\"/" + shellQuote(item.RelPath) + " || exit 1\n")
+	}
+
+	// Phase 2: publish directories and atomically rename staged files onto their
+	// final destinations (same filesystem as dstRoot, so mv -f is atomic).
+	b.WriteString("echo motty-direct-sync-started\n")
+	for _, item := range items {
+		if item.IsDir {
+			b.WriteString("mkdir -p -- " + shellQuote("./"+item.RelPath) + " || exit 1\n")
+			continue
+		}
+		if dir := path.Dir(item.RelPath); dir != "" && dir != "." {
+			b.WriteString("mkdir -p -- " + shellQuote("./"+dir) + " || exit 1\n")
+		}
+		b.WriteString("mv -f -- \"$stage\"/" + shellQuote(item.RelPath) + " " + shellQuote("./"+item.RelPath) + " || exit 1\n")
+	}
+	return b.String()
+}
+
 func runSameServerDirectSync(ctx context.Context, exec func(context.Context, string, int) (sshconn.ExecResult, error), srcRoot, dstRoot string, items []sftpclient.SyncPlanItem) error {
 	if !path.IsAbs(srcRoot) || !path.IsAbs(dstRoot) {
 		return sftpclient.ErrDirectUnsupported
 	}
-	var b strings.Builder
-	b.WriteString("set -eu\nexport LC_ALL=C\n")
-	b.WriteString("mkdir -p -- " + shellQuote(dstRoot) + "\n")
 	for _, item := range items {
 		if item.TypeMismatch {
 			return sftpclient.ErrDirectUnsupported
 		}
-		srcPath := path.Join(srcRoot, item.RelPath)
-		dstPath := path.Join(dstRoot, item.RelPath)
-		if item.IsDir {
-			b.WriteString("mkdir -p -- " + shellQuote(dstPath) + "\n")
-			continue
-		}
-		if dir := path.Dir(dstPath); dir != "" && dir != "." {
-			b.WriteString("mkdir -p -- " + shellQuote(dir) + "\n")
-		}
-		b.WriteString("cp -p -- " + shellQuote(srcPath) + " " + shellQuote(dstPath) + "\n")
 	}
-	result, err := exec(ctx, "sh -c "+shellQuote(b.String()), 4096)
+	script := buildSameServerDirectSyncScript(srcRoot, dstRoot, items)
+	result, err := exec(ctx, "sh -c "+shellQuote(script), 4096)
+	stdout := string(result.Stdout)
+	started := strings.Contains(stdout, "motty-direct-sync-started")
 	if err != nil {
-		if errors.Is(err, sshconn.ErrCommandRefused) || errors.Is(err, sshconn.ErrInteractiveOnly) {
+		if !started && (errors.Is(err, sshconn.ErrCommandRefused) || errors.Is(err, sshconn.ErrInteractiveOnly)) {
 			return fmt.Errorf("%w: %v", sftpclient.ErrDirectUnsupported, err)
 		}
 		return err
 	}
 	if result.ExitCode != 0 {
+		if !started && strings.Contains(stdout, "motty-direct-type-conflict") {
+			return sftpclient.ErrDirectUnsupported
+		}
 		detail := strings.TrimSpace(string(result.Stderr))
 		if detail == "" {
-			detail = strings.TrimSpace(string(result.Stdout))
+			detail = strings.TrimSpace(stdout)
 		}
 		if detail == "" {
 			detail = fmt.Sprintf("exit %d", result.ExitCode)
@@ -782,7 +908,7 @@ func buildDirectSyncScript(srcRoot, dstRoot, target string, port int, knownHosts
 	s.WriteString("case \"$motty_probe\" in *motty-dest-rsync*) ;; *) echo motty-direct-unsupported; exit 1 ;; esac\n")
 	s.WriteString("echo motty-direct-started\n")
 	rsyncCmd := fmt.Sprintf(
-		`rsync -s -a --no-implied-dirs --files-from="$motty_files" --from0 --info=progress2 --timeout=300 -e "ssh -p %d -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$motty_known_hosts" -- %s %s`,
+		`rsync -s -a --no-inplace --no-implied-dirs --files-from="$motty_files" --from0 --info=progress2 --timeout=300 -e "ssh -p %d -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$motty_known_hosts" -- %s %s`,
 		port,
 		shellQuote(strings.TrimRight(srcRoot, "/")+"/"),
 		shellQuote(target+":"+strings.TrimRight(dstRoot, "/")+"/"),

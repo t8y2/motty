@@ -41,6 +41,7 @@ type syncMemFS struct {
 	mu           sync.Mutex
 	nodes        map[string]*syncMemNode
 	readDirCalls []string
+	failReadDir  map[string]error
 	failWrite    map[string]error
 	failRemove   map[string]error
 	noPosix      bool
@@ -51,8 +52,9 @@ func newSyncMemFS() *syncMemFS {
 		nodes: map[string]*syncMemNode{
 			"/": {name: "/", isDir: true, mode: os.ModeDir | 0o755, modTime: time.Unix(1700000000, 0)},
 		},
-		failWrite:  map[string]error{},
-		failRemove: map[string]error{},
+		failReadDir: map[string]error{},
+		failWrite:   map[string]error{},
+		failRemove:  map[string]error{},
 	}
 }
 
@@ -122,6 +124,9 @@ func (r *syncMemRemote) ReadDir(dir string) ([]os.FileInfo, error) {
 	defer r.fs.mu.Unlock()
 	dir = path.Clean(dir)
 	r.fs.readDirCalls = append(r.fs.readDirCalls, dir)
+	if err := r.fs.failReadDir[dir]; err != nil {
+		return nil, err
+	}
 	node, ok := r.fs.nodes[dir]
 	if !ok {
 		return nil, os.ErrNotExist
@@ -592,5 +597,69 @@ func TestDirSyncLocalToRemoteRoundTrip(t *testing.T) {
 	}
 	if len(res2.Records) != 0 {
 		t.Fatalf("expected 0 diffs after sync, got %+v", res2.Records)
+	}
+}
+
+func TestDirSyncIncompleteSourceDisablesDestinationDeletion(t *testing.T) {
+	t0 := time.Unix(1700003000, 0)
+
+	// Case 1: unreadable subfolder on source A (SummaryA.Failed > 0).
+	serverA := newSyncMemFS()
+	serverA.addFile("/a/ok.txt", "ok", t0)
+	serverA.addFile("/a/secret/important.txt", "keep-me", t0)
+	serverA.failReadDir["/a/secret"] = errors.New("permission denied")
+
+	serverB := newSyncMemFS()
+	serverB.addFile("/b/ok.txt", "ok", t0)
+	serverB.addFile("/b/secret/important.txt", "keep-me", t0)
+	serverB.addFile("/b/extra.txt", "extra", t0)
+
+	sideA := SyncSide{Root: "/a", OpenRemote: serverA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: serverB.open}
+
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	if !res.SourceIncomplete(SyncAToB) {
+		t.Fatalf("expected SourceIncomplete(SyncAToB) = true (summaryA=%+v)", res.SummaryA)
+	}
+	if res.SourceIncomplete(SyncBToA) {
+		t.Fatalf("expected SourceIncomplete(SyncBToA) = false (summaryB=%+v)", res.SummaryB)
+	}
+	// Even when deleteExtra=true is requested, A->B must NOT schedule deletions
+	// because A's inventory is incomplete.
+	planAB := BuildSyncPlan(res, SyncAToB, true)
+	for _, item := range planAB {
+		if item.Action == SyncActionDelete || (item.Status == DiffMissing && item.Selected) {
+			t.Fatalf("incomplete source scheduled deletion for %+v", item)
+		}
+	}
+
+	// Case 2: truncated source scan (MaxEntries hit).
+	serverA2 := newSyncMemFS()
+	serverA2.addFile("/a/1.txt", "1", t0)
+	serverA2.addFile("/a/2.txt", "2", t0)
+	serverA2.addFile("/a/3.txt", "3", t0)
+	serverB2 := newSyncMemFS()
+	serverB2.addFile("/b/1.txt", "1", t0)
+	serverB2.addFile("/b/2.txt", "2", t0)
+	serverB2.addFile("/b/3.txt", "3", t0)
+	resTrunc, err := CompareDirectories(context.Background(),
+		SyncSide{Root: "/a", OpenRemote: serverA2.open},
+		SyncSide{Root: "/b", OpenRemote: serverB2.open},
+		CompareOptions{MaxEntries: 1},
+	)
+	if err != nil {
+		t.Fatalf("CompareDirectories truncated: %v", err)
+	}
+	if !resTrunc.SourceIncomplete(SyncAToB) {
+		t.Fatalf("expected truncated walk to mark SourceIncomplete=true (summaryA=%+v)", resTrunc.SummaryA)
+	}
+	planTrunc := BuildSyncPlan(resTrunc, SyncAToB, true)
+	for _, item := range planTrunc {
+		if item.Action == SyncActionDelete {
+			t.Fatalf("truncated source scheduled deletion for %+v", item)
+		}
 	}
 }

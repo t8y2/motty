@@ -121,8 +121,19 @@ func (w *sftpWindow) declareDirSyncControls(pal *palette, theme gfx.Theme) {
 			ui.Spacer().Grow(1)
 			ui.Checkbox(w.owner.pageFlag(d.deleteExtra), m.DirSyncDeleteExtra).
 				Hit(hitSFTPDirSyncDeleteExtra, m.DirSyncDeleteExtra).
-				Disabled(locked).Shrink(0)
+				Disabled(locked || d.comparing || d.deleteExtraBlocked()).Shrink(0)
 		})
+		if d.sourceIncomplete() {
+			ui.Row().FillWidth().Shrink(0).Gap(6).Items(ui.Center).Children(func() {
+				ui.Icon(lucideIcons[iconAlert]).Size(13, 13).Color(pal.warning).Shrink(0)
+				ui.Text(m.DirSyncIncompleteSourceWarn).FontSize(theme.Metrics.FontSizeS).Color(pal.warning).Ellipsis().Grow(1)
+			})
+		} else if d.inventoryStale && !d.syncing {
+			ui.Row().FillWidth().Shrink(0).Gap(6).Items(ui.Center).Children(func() {
+				ui.Icon(lucideIcons[iconInfo]).Size(13, 13).Color(pal.warning).Shrink(0)
+				ui.Text(m.DirSyncStaleWarn).FontSize(theme.Metrics.FontSizeS).Color(pal.warning).Ellipsis().Grow(1)
+			})
+		}
 		if !d.sideA.local && !d.sideB.local {
 			ui.Row().FillWidth().Shrink(0).Gap(8).Items(ui.Center).Children(func() {
 				ui.Checkbox(w.owner.pageFlag(d.useDirect), m.DirSyncDirectTransfer).
@@ -281,6 +292,11 @@ func (w *sftpWindow) declareDirSyncList(pal *palette, theme gfx.Theme) {
 		}
 		if d.hasCompare && len(d.plan) == 0 {
 			ui.Column().Fill().Pad(16).Items(ui.Center).Justify(ui.Center).Gap(6).Children(func() {
+				if d.compareResult.Incomplete() {
+					ui.Icon(lucideIcons[iconAlert]).Size(20, 20).Color(pal.warning)
+					ui.Text(m.DirSyncIncompleteIdenticalWarn).FontSize(theme.Metrics.FontSizeM).Color(pal.warning)
+					return
+				}
 				ui.Icon(lucideIcons[iconCircleCheck]).Size(20, 20).Color(pal.success)
 				ui.Text(fmt.Sprintf(m.DirSyncIdenticalFmt, d.compareResult.IdenticalFiles, d.compareResult.IdenticalDirs)).
 					FontSize(theme.Metrics.FontSizeM).Color(pal.muted)
@@ -394,7 +410,7 @@ func (w *sftpWindow) declareDirSyncFooter(pal *palette, theme gfx.Theme, counts 
 		ui.Button(w.owner.messages.LabelWindowClose).Secondary().Hit(hitSFTPDirSyncClose, w.owner.messages.LabelWindowClose).Shrink(0)
 		syncLabel := fmt.Sprintf(m.DirSyncStartBtnFmt, counts.selectedTotal)
 		btn := ui.Button(syncLabel).Hit(hitSFTPDirSyncStart, syncLabel).
-			Disabled(d.comparing || !d.hasCompare || counts.selectedTotal == 0).Shrink(0)
+			Disabled(d.comparing || !d.hasCompare || d.inventoryStale || counts.selectedTotal == 0).Shrink(0)
 		if counts.selectedDel > 0 {
 			btn.Danger()
 		} else {
@@ -419,16 +435,10 @@ func (w *sftpWindow) clickDirSync(id gfx.ID) bool {
 		}
 		return true
 	case hitSFTPDirSyncDirAB:
-		if !d.syncing && d.direction != sftpclient.SyncAToB {
-			d.direction = sftpclient.SyncAToB
-			w.rebuildDirSyncPlan()
-		}
+		w.setDirSyncDirection(sftpclient.SyncAToB)
 		return true
 	case hitSFTPDirSyncDirBA:
-		if !d.syncing && d.direction != sftpclient.SyncBToA {
-			d.direction = sftpclient.SyncBToA
-			w.rebuildDirSyncPlan()
-		}
+		w.setDirSyncDirection(sftpclient.SyncBToA)
 		return true
 	case hitSFTPDirSyncDeleteExtra:
 		d.setDeleteExtra(!d.deleteExtra)

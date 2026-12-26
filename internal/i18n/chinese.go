@@ -199,6 +199,7 @@ var ChineseMessages = Messages{
 		DirSyncPlannedSummaryFmt: "已选：%d 复制，%d 更新，%d 删除（%s）", DirSyncProgressFmt: "正在同步 %d / %d（%s / %s）",
 		DirSyncCompletedFmt: "同步完成：%d 项成功", DirSyncCompletedWithErrorsFmt: "同步完成：%d 项成功，%d 项失败", DirSyncCanceledFmt: "同步已取消：%d 项成功",
 		DirSyncStartBtnFmt: "同步所选 (%d)", DirSyncRetryFailedFmt: "重试失败项 (%d)", DirSyncCancelSync: "取消同步", DirSyncNoMatchingFilter: "当前分类下没有项目",
+		DirSyncIncompleteSourceWarn: "源目录扫描不完整（存在无法读取或被截断的子目录），已禁用目标端删除", DirSyncIncompleteIdenticalWarn: "已扫描的目录未发现差异，但本次扫描不完整", DirSyncStaleWarn: "同步已修改目录内容，再次同步或切换方向前请先重新对比",
 	},
 	FileWindow: FileWindowMessages{
 		Title: "文件预览与编辑", Save: "保存", Reload: "重新载入", Encoding: "编码", Auto: "自动", Fit: "适应窗口", Actual: "实际大小", ZoomIn: "放大", ZoomOut: "缩小",

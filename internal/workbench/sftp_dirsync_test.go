@@ -6,7 +6,10 @@ import (
 	"errors"
 	"io"
 	"os"
+	osexec "os/exec"
 	"path"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -420,12 +423,30 @@ func TestSFTPDirSyncTwoRemoteServersWorkflow(t *testing.T) {
 		t.Fatalf("flaky.txt on B = %+v, want retry-me", got)
 	}
 
-	// Enable deleteExtra, select extra.txt only, and delete it.
+	// After writes, inventory is stale: enabling deleteExtra or starting a new
+	// sync without re-comparing must be blocked until a fresh compare completes.
+	if !w.dirSync.inventoryStale {
+		t.Fatal("expected inventoryStale=true after writes")
+	}
+	w.click(hitSFTPDirSyncDeleteExtra)
+	if w.dirSync.deleteExtra {
+		t.Fatal("deleteExtra must stay disabled while inventory is stale")
+	}
+
+	// Re-compare fresh, then enable deleteExtra, select extra.txt only, and delete it.
+	w.click(hitSFTPDirSyncCompare)
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.comparing && w.dirSync.hasCompare
+	})
+	if w.dirSync.inventoryStale {
+		t.Fatal("expected inventoryStale=false after fresh compare")
+	}
 	w.click(hitSFTPDirSyncSelectNone)
 	w.click(hitSFTPDirSyncDeleteExtra)
 	if !w.dirSync.deleteExtra {
-		t.Fatal("expected deleteExtra=true after toggling checkbox")
+		t.Fatal("expected deleteExtra=true after toggling checkbox on fresh inventory")
 	}
+	extraIdx = w.dirSync.indexByRel["extra.txt"]
 	if got := w.dirSync.plan[extraIdx]; got.Action != sftpclient.SyncActionDelete || !got.Selected {
 		t.Fatalf("extra.txt with deleteExtra=true: %+v", got)
 	}
@@ -450,6 +471,7 @@ func TestSFTPDirSyncDirectScriptAndFallbackToRelay(t *testing.T) {
 	for _, want := range []string{
 		"ConnectTimeout=10",
 		"StrictHostKeyChecking=yes",
+		"--no-inplace",
 		`--files-from="$motty_files" --from0`,
 		"motty-direct-unsupported",
 		"motty-direct-started",
@@ -512,5 +534,140 @@ func TestSFTPDirSyncClosingTabClosesDialog(t *testing.T) {
 	w.removePaneTab(tabA, false)
 	if w.dirSync.open {
 		t.Fatal("expected closing participating tab to close dirSync dialog")
+	}
+}
+
+func TestSFTPDirSyncReverseDirectionAfterWritesRecompares(t *testing.T) {
+	t0 := time.Unix(1700007000, 0)
+	fsA := newDirSyncFakeFS()
+	fsA.putFile("/srv/a/copied.txt", "precious-data", t0)
+	fsB := newDirSyncFakeFS()
+	fsB.mkdirAll("/srv/b")
+
+	state, w, _, _ := newTwoRemoteSFTPWorkspace(t, fsA, fsB, "/srv/a", "/srv/b")
+	w.click(hitSFTPDirSync)
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.comparing && w.dirSync.hasCompare
+	})
+
+	// Sync A -> B: copied.txt now exists on both A and B.
+	w.click(hitSFTPDirSyncStart)
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.syncing && w.dirSync.syncFinished
+	})
+	if !w.dirSync.inventoryStale {
+		t.Fatal("expected inventoryStale=true after A -> B write")
+	}
+
+	// Reversing direction to B -> A must invalidate the pre-sync inventory and
+	// re-compare rather than showing copied.txt as an extra file on A.
+	w.click(hitSFTPDirSyncDirBA)
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.comparing && w.dirSync.hasCompare
+	})
+	if w.dirSync.direction != sftpclient.SyncBToA {
+		t.Fatal("expected SyncBToA")
+	}
+	if len(w.dirSync.plan) != 0 {
+		t.Fatalf("expected 0 diffs after reversing direction post-sync, got %+v", w.dirSync.plan)
+	}
+}
+
+func TestSFTPDirSyncSameServerStagedPublishProtectsExistingFiles(t *testing.T) {
+	items := []sftpclient.SyncPlanItem{
+		{RelPath: "nested", IsDir: true, Action: sftpclient.SyncActionCopy, Selected: true},
+		{RelPath: "nested/new.txt", Action: sftpclient.SyncActionCopy, Selected: true},
+		{RelPath: "existing.txt", Action: sftpclient.SyncActionUpdate, Selected: true},
+	}
+	script := buildSameServerDirectSyncScript("/srv/src", "/srv/dst", items)
+	for _, want := range []string{
+		"mktemp -d ./.motty-direct-stage.XXXXXX",
+		"trap cleanup_stage EXIT",
+		"motty-direct-sync-started",
+		`cp -p -- '/srv/src/existing.txt' "$stage"/'existing.txt'`,
+		`mv -f -- "$stage"/'existing.txt' './existing.txt'`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("buildSameServerDirectSyncScript missing %q:\n%s", want, script)
+		}
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	// Run the generated POSIX script against real temp directories to verify:
+	// 1) A Phase-1 failure leaves existing destination files intact and removes staging.
+	// 2) A complete run atomically replaces existing files and removes staging.
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcDir, "existing.txt"), []byte("new-version-v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dstDir, "existing.txt"), []byte("original-v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing second file ("missing.txt") fails in Phase 1 before publish.
+	failItems := []sftpclient.SyncPlanItem{
+		{RelPath: "existing.txt", Action: sftpclient.SyncActionUpdate, Selected: true},
+		{RelPath: "missing.txt", Action: sftpclient.SyncActionCopy, Selected: true},
+	}
+	failScript := buildSameServerDirectSyncScript(srcDir, dstDir, failItems)
+	cmd := osexec.Command("sh", "-c", failScript)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected Phase-1 failure for missing source, got success: %s", out)
+	}
+	if strings.Contains(string(out), "motty-direct-sync-started") {
+		t.Fatalf("publish started despite Phase-1 failure: %s", out)
+	}
+	got, readErr := os.ReadFile(filepath.Join(dstDir, "existing.txt"))
+	if readErr != nil || string(got) != "original-v1" {
+		t.Fatalf("existing.txt after aborted staging = %q (%v), want original-v1", got, readErr)
+	}
+	entries, _ := os.ReadDir(dstDir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".motty-direct-stage.") {
+			t.Fatalf("leftover staging directory %q after failure", e.Name())
+		}
+	}
+
+	// Now create nested/new.txt and verify staged atomic publish succeeds cleanly.
+	if err := os.MkdirAll(filepath.Join(srcDir, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "nested", "new.txt"), []byte("nested-body"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	okScript := buildSameServerDirectSyncScript(srcDir, dstDir, items)
+	if out, err := osexec.Command("sh", "-c", okScript).CombinedOutput(); err != nil {
+		t.Fatalf("staged direct sync failed: %v\n%s", err, out)
+	}
+	if got, err := os.ReadFile(filepath.Join(dstDir, "existing.txt")); err != nil || string(got) != "new-version-v2" {
+		t.Fatalf("existing.txt = %q (%v), want new-version-v2", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dstDir, "nested", "new.txt")); err != nil || string(got) != "nested-body" {
+		t.Fatalf("nested/new.txt = %q (%v), want nested-body", got, err)
+	}
+	entries, _ = os.ReadDir(dstDir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".motty-direct-stage.") {
+			t.Fatalf("leftover staging directory %q after success", e.Name())
+		}
+	}
+}
+
+func TestSFTPDirSyncRejectsNestedRoots(t *testing.T) {
+	if !remotePathsOverlap("/srv/app", "/srv/app/sub") || !remotePathsOverlap("/srv/app/sub", "/srv/app") {
+		t.Fatal("expected nested remote paths to be rejected")
+	}
+	if remotePathsOverlap("/srv/app", "/srv/app2") {
+		t.Fatal("sibling remote paths with common prefix should be allowed")
+	}
+	base := t.TempDir()
+	sub := filepath.Join(base, "sub")
+	if !localPathsOverlap(base, sub) || !localPathsOverlap(sub, base) {
+		t.Fatal("expected nested local paths to be rejected")
 	}
 }
