@@ -1180,6 +1180,63 @@ func TestDialogsRevealWindowContentBelowNotDesktop(t *testing.T) {
 	}
 }
 
+func TestDockedMonitorUsesPassedGroundWithoutFooterStacking(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	session := state.contextSession()
+	if session == nil {
+		t.Fatal("context session missing")
+	}
+	session.stats = &remoteStatsView{}
+	session.stats.panel.count = 2
+	if !monitorShowsBody(session) {
+		t.Fatal("expected monitorShowsBody true for fixture")
+	}
+	bounds := gfx.Rect{X: 0, Y: 0, Width: 300, Height: 500}
+	ground := gfx.Color{Red: 0.3, Green: 0.35, Blue: 0.4, Alpha: 0.4}
+	var canvas gfx.Canvas
+	state.paintMonitorSurfaceWithBackground(&canvas, bounds, true, ground)
+
+	footerPoint := gfx.Point{X: bounds.X + bounds.Width/2, Y: bounds.Y + bounds.Height - 12}
+	footerRects := 0
+	groundFound := false
+	for _, r := range canvas.Rectangles() {
+		b := r.Bounds
+		if b == bounds && r.Color == ground {
+			groundFound = true
+		}
+		if r.Color.Alpha > 0 && footerPoint.X >= b.X && footerPoint.X <= b.X+b.Width && footerPoint.Y >= b.Y && footerPoint.Y <= b.Y+b.Height {
+			footerRects++
+		}
+	}
+	if !groundFound {
+		t.Fatal("monitor panel did not paint the background color passed by caller")
+	}
+	if footerRects != 1 {
+		t.Fatalf("footer band covered by %d background rects, want 1 (no stacked footer fill)", footerRects)
+	}
+}
+
+func TestSideFilePanelGroundFadesWithGlobalWallpaper(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.chooseAppearanceMode(appearanceCustom)
+	state.bg.set, state.bg.disabled, state.bg.pix = true, false, make([]byte, 4*4*4)
+	state.bg.width, state.bg.height, state.bg.id = 4, 4, 1
+	state.bg.global = true
+	state.bg.visibility.Value = 80
+	state.chrome.shellBackdrop = true
+	if !state.showsGlobalBackground() {
+		t.Fatal("expected global background showing")
+	}
+	got := state.sideFilePanelGround()
+	want := state.wallpaperSurface(state.pal.workspace)
+	if math.Abs(float64(got.Alpha-want.Alpha)) > 0.001 {
+		t.Fatalf("sideFilePanelGround alpha = %.3f, want wallpaperSurface alpha %.3f", got.Alpha, want.Alpha)
+	}
+	if got.Alpha >= state.pal.workspace.Alpha {
+		t.Fatalf("side files panel ground alpha %.3f did not fade below raw workspace alpha %.3f", got.Alpha, state.pal.workspace.Alpha)
+	}
+}
+
 func TestPictureBackdropKeepsPassThroughPanelTint(t *testing.T) {
 	state, _, _, _ := openTestSFTP(t)
 	state.options.TerminalTransparency = true

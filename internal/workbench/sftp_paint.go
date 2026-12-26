@@ -1798,7 +1798,7 @@ func (state *State) sideFilePanelGround() gfx.Color {
 	// skipped (picture, terminal or interface transparency). Otherwise the root
 	// fill or the detached window's full-window fill already supplies it.
 	if !state.sidePanelDetached(sidePanelFiles) && state.chrome.shellBackdrop {
-		return state.pal.workspace
+		return state.wallpaperSurface(state.pal.workspace)
 	}
 	return gfx.Color{}
 }

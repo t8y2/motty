@@ -695,7 +695,7 @@ func (state *State) paintBackground(canvas *gfx.Canvas, size gfx.Size) bool {
 	}
 	global := state.showsGlobalBackground()
 	area := gfx.Rect{Y: windowBarHeight, Width: size.Width, Height: max(size.Height-windowBarHeight, 0)}
-	if state.effectiveInterfaceTransparency() > 0 {
+	if global || state.effectiveInterfaceTransparency() > 0 {
 		area = gfx.Rect{Width: size.Width, Height: size.Height}
 	}
 	if area.Width <= 0 || area.Height <= 0 {
