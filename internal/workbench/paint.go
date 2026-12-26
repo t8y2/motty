@@ -1116,6 +1116,7 @@ func (state *State) declareShell() {
 	// The workbench's modal dialogs are overlays of this same page.
 	state.declareAIDialogs()
 	state.declareCredentialDialog()
+	state.declareProxmoxDialog()
 	state.declareImportSessions()
 	state.declareImportAgent()
 	state.declareMobaEncoding()
@@ -2861,6 +2862,12 @@ func (state *State) declareImportMenu(anchor ui.Box) {
 		for _, source := range sources {
 			if menu.Item(source.label).Clicked() {
 				ui.After(func() { state.click(source.id, true) })
+			}
+		}
+		if !browserPlatform() {
+			menu.Separator()
+			if menu.Item(proxmoxTitle).Clicked() {
+				ui.After(state.openProxmox)
 			}
 		}
 		// With nothing checked the row of actions is away, and exporting the whole

@@ -57,6 +57,9 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		ColorDepth: host.ColorDepth, Encoding: host.PreferredEncoding, LockKeys: request.LockKeys,
 		ShowLocalPointer: host.Protocol == protocolVNC && host.ShowLocalPointer,
 	}
+	if request.pve != nil {
+		return openProxmoxDesktop(ctx, request.pve, options)
+	}
 	if host.Protocol == protocolRDP {
 		options.DirectTCP = request.Tunnel == nil && request.Direct == nil && !request.Proxy.Uses(address)
 		options.Username, options.Domain = rdpAccount(host.User)

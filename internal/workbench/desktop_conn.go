@@ -48,6 +48,7 @@ func rdpAccount(account string) (user, domain string) {
 
 // desktopRequest is what opening a remote desktop needs.
 type desktopRequest struct {
+	pve       *proxmoxDesktop
 	Host      Host
 	Timeout   time.Duration
 	KeepAlive time.Duration
@@ -452,13 +453,16 @@ func (conn *desktopConn) askCredentials() (username, password string, err error)
 // run connects, asking again when the password was refused, and then waits for
 // the session to end.
 func (conn *desktopConn) run() {
+	if p := conn.request.pve; p != nil && p.client != nil {
+		defer p.client.Close()
+	}
 	var session desktop.Session
 	var err error
 	for {
 		session, err = conn.open(conn.ctx, conn.request)
 		// A password the server's redirection sent is not the user's: asking
 		// the user again would blame, and forget, the user's own.
-		if !isDesktopAuthFailure(err) || errors.Is(err, rdp.ErrRedirectPasswordRefused) || conn.ctx.Err() != nil {
+		if conn.request.pve != nil || !isDesktopAuthFailure(err) || errors.Is(err, rdp.ErrRedirectPasswordRefused) || conn.ctx.Err() != nil {
 			break
 		}
 		// Refused: the next attempt asks again, and the dialog says so.
@@ -789,7 +793,9 @@ func (state *State) newDesktopConn(session *Session, host Host, target desktopTa
 		}
 		runningRoute, routeRunning = state.hostCatalog.proxyRoute(host.ID)
 	}
-	if host.Protocol == protocolVNC {
+	if host.pve.id != 0 {
+		conn.request.pve = state.prepareProxmox(host.pve)
+	} else if host.Protocol == protocolVNC {
 		if conn.credentialUser == "" {
 			owner := state.secretOwner(host, sshconn.Endpoint{}, sshconn.EndpointTarget)
 			account, ok, err := state.singleSavedVNCAccount(owner)

@@ -301,6 +301,7 @@ type savedState struct {
 	SnippetShortcuts     []savedSnippetKey   `json:"snippet_shortcuts,omitempty"` // read to move shortcuts kept before they were part of the snippet; no longer written
 	Triggers             []*trigger.Rule     `json:"output_triggers,omitempty"`
 	Autofill             []savedAutofill     `json:"autofill_rules,omitempty"`
+	ProxmoxServers       []proxmoxServer     `json:"proxmox_servers,omitempty"`
 	Credentials          []savedCredential   `json:"credentials,omitempty"`
 	ProxyProfiles        []savedProxyProfile `json:"proxy_profiles,omitempty"`
 	CommandHistory       bool                `json:"command_history,omitempty"`
@@ -563,6 +564,9 @@ type savedProxy struct {
 }
 
 type savedSession struct {
+	PVEServer        string           `json:"pve_server,omitempty"`
+	PVEVM            int              `json:"pve_vm,omitempty"`
+	PVEMode          string           `json:"pve_mode,omitempty"`
 	CustomTitle      *bool            `json:"custom_title,omitempty"`
 	WorkspaceCommand WorkspaceCommand `json:"workspace_command,omitzero"`
 	Label            string           `json:"label,omitempty"`
@@ -1061,6 +1065,7 @@ func (state *State) snapshotWithHosts(previousHosts []savedHost) savedState {
 	state.saveAutofillRules(&saved)
 	saved.Triggers = state.savedTriggers()
 	saved.Credentials = state.savedCredentials()
+	saved.ProxmoxServers = slices.Clone(state.proxmoxServers)
 	state.saveProxyProfiles(&saved)
 	saved.NoteView = state.savedNotesView()
 	saved.NoteSidebars = state.savedNoteSidebars()
@@ -1180,6 +1185,7 @@ func (state *State) snapshotWithHosts(previousHosts []savedHost) savedState {
 			entry = savedSession{CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Local: true, LocalDirectory: session.localDirectory, LocalShell: session.host.localShell}
 		} else {
 			entry = savedSession{
+				PVEServer: session.host.pve.server, PVEVM: session.host.pve.id, PVEMode: session.host.pve.mode,
 				CustomTitle: savedCustomSessionTitle(session.customTitle), Label: session.Title, Mention: session.Mention, Address: session.host.Address, User: session.host.User,
 				Port: session.host.Port, System: session.host.System.String(), SavedHost: session.HostID != 0, QuickConnect: session.HostID == 0 && session.host.quickConnect && session.usernameAsked,
 				CatalogID: session.savedCatalogID(), RemoteDirectory: session.startDirectory, LocalDirectory: session.localDirectory,
@@ -1904,6 +1910,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.restoreAutofill(saved)
 	state.restoreTriggers(saved)
 	state.restoreCredentials(saved)
+	state.proxmoxServers = slices.Clone(saved.ProxmoxServers)
 	state.restoreProxyProfiles(saved)
 
 	// A host keeps the number the sessions and the selection know it by.
@@ -2231,6 +2238,16 @@ func (session *Session) savedCatalogID() string {
 }
 
 func (state *State) restoreSessionHost(entry savedSession) (Host, bool) {
+	if entry.PVEServer != "" || entry.PVEVM != 0 || entry.PVEMode != "" {
+		if entry.PVEVM > 0 && (entry.PVEMode == "auto" || entry.PVEMode == "vnc" || entry.PVEMode == "spice") {
+			for _, server := range state.proxmoxServers {
+				if server.ID == entry.PVEServer && server.ID != "" {
+					return proxmoxHost(proxmoxTarget{server.ID, entry.PVEVM, entry.PVEMode}, entry.Label), true
+				}
+			}
+		}
+		return Host{}, false
+	}
 	if entry.Local {
 		host := localHost(state.messages.LocalTerminalTitle)
 		if validLocalShell(entry.LocalShell) {

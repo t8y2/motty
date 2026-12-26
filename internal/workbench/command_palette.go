@@ -264,6 +264,7 @@ func (state *State) rebuildCommandPalette() {
 		palette.add(messages.NewGroup, hitNewHostGroup)
 		palette.add(messages.SSHConfigImport, hitImportSSHConfig)
 		if !browserPlatform() {
+			palette.add(proxmoxTitle, hitProxmox)
 			palette.add(messages.Tools.ImportSessions, hitImportSessions)
 		}
 		for _, host := range state.hosts {

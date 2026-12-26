@@ -1,0 +1,89 @@
+package workbench
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+
+	"motty/internal/proxmox"
+)
+
+const protocolProxmoxAuto hostProtocol = 255
+
+type proxmoxTarget struct {
+	server string
+	id     int
+	mode   string
+}
+
+type proxmoxDesktop struct {
+	target proxmoxTarget
+	client *proxmox.Client
+	err    error
+}
+
+type proxmoxFingerprintError struct{ fingerprint string }
+
+func (e *proxmoxFingerprintError) Error() string { return "SHA256: " + e.fingerprint }
+
+func proxmoxConfig(s proxmoxServer, secret string) proxmox.Config {
+	pin := strings.ReplaceAll(s.Fingerprint, ":", "")
+	return proxmox.Config{Endpoint: s.URL, Username: s.User, TokenID: s.TokenID, Secret: secret, SpiceProxy: s.SPICEProxy, RequirePin: pin != "", Verify: func(_ string, der []byte) error {
+		sum := sha256.Sum256(der)
+		got := hex.EncodeToString(sum[:])
+		if !strings.EqualFold(pin, got) {
+			return &proxmoxFingerprintError{got}
+		}
+		return nil
+	}}
+}
+
+func listProxmoxVMs(ctx context.Context, server proxmoxServer, password string) ([]proxmox.VM, error) {
+	c, err := proxmox.New(proxmoxConfig(server, password))
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	return c.List(ctx)
+}
+
+func (state *State) connectProxmoxVM(server proxmoxServer, vm proxmox.VM, protocol hostProtocol) {
+	mode := "vnc"
+	switch protocol {
+	case protocolSPICE:
+		mode = "spice"
+	case protocolProxmoxAuto:
+		mode = "auto"
+	}
+	state.newHostSession(proxmoxHost(proxmoxTarget{server.ID, vm.ID, mode}, fmt.Sprintf("%s · %d %s", server.Name, vm.ID, vm.Name)))
+}
+
+func proxmoxHost(t proxmoxTarget, label string) Host {
+	protocol := protocolVNC
+	if t.mode == "spice" {
+		protocol = protocolSPICE
+	}
+	// Never identify a transient console as a direct VNC endpoint on the API host.
+	return Host{Label: label, Address: fmt.Sprintf("vm-%d.%s.invalid", t.id, t.server), Protocol: protocol, Clipboard: true, SpiceTLS: protocol == protocolSPICE, pve: t}
+}
+
+// Resolve the current credential on the UI thread on every dial. Only the
+// client, never a vault or mutable workbench state, crosses to the worker.
+func (state *State) prepareProxmox(t proxmoxTarget) *proxmoxDesktop {
+	p := &proxmoxDesktop{target: t, err: errors.New(state.messages.Proxmox.Missing)}
+	for _, s := range state.proxmoxServers {
+		if s.ID != t.server {
+			continue
+		}
+		if pw, ok := state.proxmoxPassword(s); ok {
+			cfg := proxmoxConfig(s, pw)
+			cfg.Dial = state.options.DialDirect
+			p.client, p.err = proxmox.New(cfg)
+		}
+		break
+	}
+	return p
+}
