@@ -963,25 +963,64 @@ func TestAIPagingContinuesWhenFocusedAnswerScrollsOutOfView(t *testing.T) {
 			aiItem{kind: aiAssistant, text: strings.Repeat("answer line\n", 50)},
 		)
 	}
+	last := len(state.ai.items) - 1
+	state.ai.items[last].text = "```sh\necho first\n```\n" + strings.Repeat("answer line\n", 28) +
+		"```sh\necho last\n```\n[docs](https://example.invalid)"
 	state.ai.panel.scrollToEnd = true
+	var copied string
+	state.options.SetClipboardText = func(value string) error { copied = value; return nil }
+	state.options.OpenURL = func(string) error { return nil }
 	view := openWorkbenchHeadless(t, state)
-	last := hitAIAnswerText.At(len(state.ai.items) - 1)
-	clickSnapshotHit(t, view, last)
-	if got := view.Snapshot().Focused; got != last {
-		t.Fatalf("click focused %v, want last answer %v", got, last)
+	for _, target := range []gfx.ID{hitAIAnswerText.At(last), hitAICopies.At(0), hitAILinks.At(0)} {
+		clickSnapshotHit(t, view, target)
+		if got := view.Snapshot().Focused; got != target {
+			t.Fatalf("click focused %v, want %v", got, target)
+		}
+		for i, key := range []gfx.Key{gfx.KeyPageUp, gfx.KeyPageUp, gfx.KeyPageUp, gfx.KeyPageDown, gfx.KeyPageDown, gfx.KeyPageDown} {
+			before := aiListScroll(t, state).Offset
+			if err := view.Driver().Key(key, 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.Rest(); err != nil {
+				t.Fatal(err)
+			}
+			after := aiListScroll(t, state).Offset
+			if key == gfx.KeyPageUp && after >= before || key == gfx.KeyPageDown && after <= before {
+				t.Fatalf("page %d from %v moved from %v to %v with focus %v", i+1, target, before, after, view.Snapshot().Focused)
+			}
+			if slot, ok := view.Snapshot().Focused.In(hitAICopies); ok && state.ai.panel.copyTargets[slot] != copied {
+				t.Fatal("paging moved focus to another code block's copy button")
+			}
+		}
 	}
-	for i, key := range []gfx.Key{gfx.KeyPageUp, gfx.KeyPageUp, gfx.KeyPageUp, gfx.KeyPageDown} {
-		before := aiListScroll(t, state).Offset
+}
+
+func TestAIPagingDoesNotFocusAnotherAnswersLink(t *testing.T) {
+	state, _ := panelState(t, nil)
+	state.setAIPanelVisibility(true)
+	for i := range 15 {
+		answer := strings.Repeat("answer line\n", 20) + fmt.Sprintf("[docs%d](https://example.invalid/%d)", i, i)
+		state.ai.items = append(state.ai.items, aiItem{kind: aiUser, text: "question"}, aiItem{kind: aiAssistant, text: answer})
+	}
+	state.ai.panel.scrollToEnd = true
+	var opened string
+	state.options.OpenURL = func(url string) error { opened = url; return nil }
+	view := openWorkbenchHeadless(t, state)
+	clickRectCenter(t, view, findPaintedText(t, view, "docs14"))
+	if opened != "https://example.invalid/14" {
+		t.Fatalf("click opened %q, want the last link", opened)
+	}
+	opened = ""
+	for _, key := range []gfx.Key{gfx.KeyPageUp, gfx.KeyEnter} {
 		if err := view.Driver().Key(key, 0); err != nil {
 			t.Fatal(err)
 		}
 		if err := view.Rest(); err != nil {
 			t.Fatal(err)
 		}
-		after := aiListScroll(t, state).Offset
-		if key == gfx.KeyPageUp && after >= before || key == gfx.KeyPageDown && after <= before {
-			t.Fatalf("page %d moved from %v to %v with focus %v", i+1, before, after, view.Snapshot().Focused)
-		}
+	}
+	if opened != "" {
+		t.Fatalf("Enter after paging opened %q", opened)
 	}
 }
 
