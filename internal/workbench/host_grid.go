@@ -612,9 +612,6 @@ func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host, 
 	// the checkbox. The connection's state is a light on the avatar's corner.
 	_, dot := state.hostStatus(host)
 	kind, _ := state.hostLight(host)
-	// Keep the account and the destination on one line, each named once, then
-	// show as many whole tag pills as fit before the checkbox's full interaction
-	// region.
 	subtitle := state.hostCardConnection(host)
 	checkWidth, checkHeight := components.CheckboxHitExtent(state.Theme())
 	left := card.X + 14
@@ -623,49 +620,35 @@ func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host, 
 	check := gfx.Rect{X: right - checkWidth, Y: card.Y + (card.Height-checkHeight)/2, Width: checkWidth, Height: checkHeight}
 	textX := left + 36 + 12
 	textWidth := max(check.X-12-textX, 0)
-	tagCount := 0
-	var tagList [maxHostTags]string
+	// Give the connection its own line. Keep the protocol against the
+	// right edge of the title, clear of the checkbox even before hover.
 	protocolLabel := state.hostProtocolTagLabel(host)
 	protocolWidth := canvas.TextWidthWeight(protocolLabel, metrics.FontSizeS, gfx.WeightMedium) + 15
-	fullSubtitleWidth := canvas.TextWidth(subtitle, metrics.FontSizeS) + 1
-	if state.hostPrivacy.enabled {
-		fullSubtitleWidth = state.hostPrivacyConnectionWidth(canvas, host, textWidth)
-	}
-	subtitleLimit := textWidth
-	reservedTags := float32(0)
-	if protocolWidth+8 <= textWidth {
-		// Reserve the protocol tag first, then any user tags that still leave
-		// the connection line readable, so a long account or address truncates
-		// instead of pushing tags off the card.
-		subtitleLimit = textWidth - protocolWidth - 8
-		if host.Tags != "" {
-			minSubtitle := min(fullSubtitleWidth, hostCardMinSubtitleWidth)
-			tagBudget := max(subtitleLimit-minSubtitle-5, 0)
-			if _, width := fitHostCardTags(canvas, host.Tags, tagBudget, &tagList); width > 0 {
-				reservedTags = width
-				subtitleLimit -= reservedTags + 5
-			}
-		}
-	}
-	subtitleWidth := min(fullSubtitleWidth, subtitleLimit)
-	if state.hostPrivacy.enabled {
-		subtitleWidth = state.hostPrivacyConnectionWidth(canvas, host, subtitleLimit)
-	}
-	room := textWidth - subtitleWidth - 8
-	showProtocol := room >= protocolWidth
+	nameWidth := textWidth
+	showProtocol := protocolWidth+8 <= textWidth
 	if showProtocol {
-		tagRoom := max(room-protocolWidth-5, 0)
-		if reservedTags > 0 && subtitleWidth <= subtitleLimit {
-			tagRoom = max(tagRoom, reservedTags)
+		nameWidth -= protocolWidth + 8
+	}
+
+	var tagList [maxHostTags]string
+	subtitleWidth := textWidth
+	tagCount := 0
+	if host.Tags != "" {
+		fullWidth := canvas.TextWidth(subtitle, metrics.FontSizeS) + 1
+		if state.hostPrivacy.enabled {
+			fullWidth = state.hostPrivacyConnectionWidth(canvas, host, textWidth)
 		}
-		tagCount, _ = fitHostCardTags(canvas, host.Tags, tagRoom, &tagList)
-	} else if room >= 40 {
-		tagCount, _ = fitHostCardTags(canvas, host.Tags, room, &tagList)
+		budget := max(textWidth-min(fullWidth, hostCardMinSubtitleWidth)-8, 0)
+		var used float32
+		tagCount, used = fitHostCardTags(canvas, host.Tags, budget, &tagList)
+		if tagCount > 0 {
+			subtitleWidth = min(fullWidth, textWidth-used-8)
+		}
 	}
 	// The title and the connection line are 22 and 1+19 tall, centered as the
 	// column was in the card's row.
 	columnTop := card.Y + (card.Height-42)/2
-	nameBounds := gfx.Rect{X: textX, Y: columnTop, Width: textWidth, Height: 22}
+	nameBounds := gfx.Rect{X: textX, Y: columnTop, Width: nameWidth, Height: 22}
 	connectionBounds := gfx.Rect{X: textX, Y: columnTop + 23, Width: subtitleWidth, Height: 19}
 	if state.hostPrivacy.enabled {
 		if state.hostPrivacy.nameHidden() {
@@ -678,14 +661,13 @@ func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host, 
 		paintHostGridLine(canvas, host.Label, nameBounds, 22, gfx.TextStyle{Size: metrics.FontSizeM, Weight: gfx.WeightSemibold, Color: pal.text})
 		paintHostGridLine(canvas, subtitle, connectionBounds, 19, gfx.TextStyle{Size: metrics.FontSizeS, Color: pal.muted})
 	}
-	if showProtocol || tagCount > 0 {
+	if showProtocol {
+		pill := gfx.Rect{X: textX + textWidth - protocolWidth, Y: columnTop + 2, Width: protocolWidth, Height: 18}
+		paintHostProtocolTag(canvas, pill, protocolLabel, hostProtocolTagColor(pal, host.Protocol))
+	}
+	if tagCount > 0 {
 		pillX := textX + subtitleWidth + 8
 		pillY := columnTop + 23 + (19-18)/2
-		if showProtocol {
-			pill := gfx.Rect{X: pillX, Y: pillY, Width: protocolWidth, Height: 18}
-			paintHostProtocolTag(canvas, pill, protocolLabel, hostProtocolTagColor(pal, host.Protocol))
-			pillX += pill.Width + 5
-		}
 		for _, tag := range tagList[:tagCount] {
 			width := canvas.TextWidthWeight(tag, metrics.FontSizeS, gfx.WeightMedium)
 			pill := gfx.Rect{X: pillX, Y: pillY, Width: width + 15, Height: 18}
