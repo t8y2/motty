@@ -763,5 +763,12 @@ func (state *State) followLocalTerminalDirectory(session *Session, view *sftpVie
 	t.followPath = ""
 	if filepath.Clean(view.lfolder.path) != filepath.Clean(directory) {
 		_ = state.listLocal(view, directory)
+		return
+	}
+	// The terminal came back to the folder on show while a listing of another
+	// folder is still pending; reread this folder so the stale answer cannot
+	// land after the terminal has left it.
+	if view.lfolder.navigation.id != 0 && filepath.Clean(view.lfolder.navigation.path) != filepath.Clean(directory) {
+		_ = state.refreshLocalDirectory(view)
 	}
 }

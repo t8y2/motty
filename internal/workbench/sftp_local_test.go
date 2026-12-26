@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	layoutcore "motty/internal/workspace"
 )
 
 func localFixture(t *testing.T) string {
@@ -130,6 +132,28 @@ func TestFollowLocalTerminalDirectoryLargeFolder(t *testing.T) {
 		t.Fatalf("localSeq = %d after concurrent refreshes, want %d", view.localSeq, seqBefore+1)
 	}
 
+	// Returning to the terminal page and reopening the panel are passive refreshes too.
+	workspace := state.deck.ActiveWorkspace()
+	context, ok := state.deck.Context(workspace)
+	if !ok || !context.Open || context.Kind != layoutcore.ContextSFTP {
+		t.Fatalf("files panel context = %+v, %v; want open SFTP context", context, ok)
+	}
+	state.refreshReturnedLocalFiles()
+	if view.localSeq != seqBefore+1 {
+		t.Fatalf("localSeq = %d after returning from another page, want %d", view.localSeq, seqBefore+1)
+	}
+	context.Open = false
+	if err := state.deck.SetContext(workspace, context); err != nil {
+		t.Fatal(err)
+	}
+	state.showFilesPanel(session)
+	if view.localSeq != seqBefore+1 {
+		t.Fatalf("localSeq = %d after reopening the panel, want %d", view.localSeq, seqBefore+1)
+	}
+	if view.lfolder.navigation.id == 0 {
+		t.Fatal("reopening the panel dropped the pending local navigation")
+	}
+
 	waitLocalRows(t, state, view, localListingInlineEntries+1)
 	if !sameLocalFolder(view.lfolder.path, dir513) {
 		t.Fatalf("513-entry follow got path=%q, want %q", view.lfolder.path, dir513)
@@ -139,5 +163,66 @@ func TestFollowLocalTerminalDirectoryLargeFolder(t *testing.T) {
 	}
 	if !state.canRefreshShownLocalFiles(session, view) {
 		t.Fatal("canRefreshShownLocalFiles returned false after local navigation finished")
+	}
+}
+
+func TestFollowLocalTerminalDirectoryReturningToShownFolder(t *testing.T) {
+	smallDir := localFixture(t)
+	dir513 := localManyFiles(t, localListingInlineEntries+1)
+
+	state := newTestState(t, testOptions(t))
+	closeShells(t, state)
+	state.options.Invalidate = func() {}
+	state.Click(hitHostsLocalTerminal)
+	state.Wake()
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		t.Fatal("no local session opened")
+	}
+	if session.term != nil && session.term.shell != nil {
+		session.term.shell.Close()
+		session.term.shell = nil
+	}
+	state.Click(hitSFTPOpen)
+	view := session.files
+	if view == nil || !view.localOnly {
+		t.Fatalf("expected localOnly files view, got %+v", view)
+	}
+	if err := state.listLocal(view, smallDir); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.lfolder.rows) != 3 || !sameLocalFolder(view.lfolder.path, smallDir) {
+		t.Fatalf("initial listing = %q with %d rows, want %q with 3", view.lfolder.path, len(view.lfolder.rows), smallDir)
+	}
+
+	// The terminal enters a large folder whose listing scans asynchronously,
+	// then returns to the folder on show before the scan lands.
+	session.term.followPath = dir513
+	state.followTerminalDirectory(session)
+	if view.lfolder.navigation.id == 0 || !sameLocalFolder(view.lfolder.path, smallDir) {
+		t.Fatalf("pending large follow: path=%q navigation=%+v", view.lfolder.path, view.lfolder.navigation)
+	}
+	seqPending := view.localSeq
+
+	session.term.followPath = smallDir
+	state.followTerminalDirectory(session)
+	if view.localSeq == seqPending {
+		t.Fatal("returning to the shown folder left the pending navigation in place")
+	}
+	if view.lfolder.navigation.id != 0 && !sameLocalFolder(view.lfolder.navigation.path, smallDir) {
+		t.Fatalf("pending navigation still targets %q", view.lfolder.navigation.path)
+	}
+
+	// Give the superseded scan time to deliver its answer; it must not land.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		state.Wake()
+		if !sameLocalFolder(view.lfolder.path, smallDir) || len(view.lfolder.rows) != 3 {
+			t.Fatalf("stale listing landed: path=%q rows=%d", view.lfolder.path, len(view.lfolder.rows))
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if view.lfolder.navigation.id != 0 {
+		t.Fatalf("navigation did not settle on the shown folder: %+v", view.lfolder.navigation)
 	}
 }
