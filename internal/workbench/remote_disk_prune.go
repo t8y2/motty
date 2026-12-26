@@ -205,7 +205,7 @@ func (state *State) declareRemoteDiskUsageDialog() {
 						if sub != "" {
 							sub = state.remoteText("", "可回收 ", "Можно освободить: ") + sub
 						}
-						lbl, val := row.Type, row.Size
+						lbl, val := state.diskUsageLabel(row.Type), row.Size
 						ui.Slot().Grow(1).Basis(0).FillHeight().Draw(func(dc *ui.DrawContext) {
 							paintRemoteMetricCard(dc.Canvas, dc.Rect, rp, lbl, val, sub, reclaimColor)
 						})
@@ -221,7 +221,8 @@ func (state *State) declareRemoteDiskUsageDialog() {
 					for j := rowIdx; j < rowIdx+2 && j < len(options); j++ {
 						opt := options[j]
 						selected := d.selected == opt.target
-						card := ui.ButtonBase(opt.label).Grow(1).Basis(0).Height(68).Radius(8).PadSides(8, 12, 8, 12).Ghost().
+						title, summary := state.pruneCardText(opt)
+						card := ui.ButtonBase(title).Grow(1).Basis(0).Height(68).Radius(8).PadSides(8, 12, 8, 12).Ghost().
 							Draw(func(dc *ui.DrawContext) {
 								borderCol, fillCol := rp.border, rp.recessed
 								if selected {
@@ -232,7 +233,7 @@ func (state *State) declareRemoteDiskUsageDialog() {
 						card.Children(func() {
 							ui.Column().Fill().Gap(4).Children(func() {
 								ui.Row().FillWidth().Items(ui.Center).Gap(6).Children(func() {
-									ui.Text(opt.label).FontSize(12).Weight(gfx.WeightSemibold).Color(rp.text).Ellipsis().Grow(1)
+									ui.Text(title).FontSize(12).Weight(gfx.WeightSemibold).Color(rp.text).Ellipsis().Grow(1)
 									badgeText, badgeBg, badgeFg := state.remoteText("Safe", "安全范围", "Безопасно"), rp.greenSoft, rp.green
 									if opt.risky {
 										badgeBg, badgeFg = rp.redSoft, rp.red
@@ -245,7 +246,7 @@ func (state *State) declareRemoteDiskUsageDialog() {
 										ui.Text(badgeText).FontSize(10.5).Weight(gfx.WeightMedium).Color(badgeFg).Shrink(0)
 									})
 								})
-								ui.Text(opt.desc).FontSize(11).Color(rp.muted).Ellipsis().FillWidth()
+								ui.Text(summary).FontSize(11).Color(rp.muted).Ellipsis().FillWidth()
 							})
 						})
 						if card.Clicked() {

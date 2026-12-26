@@ -890,6 +890,46 @@ func paintRemoteCellText(canvas *gfx.Canvas, cell gfx.Rect, value string, style 
 	}
 }
 
+// Keep the full action and warning in the confirmation panel. The two-column
+// chooser has room for only a short title beside the risk badge.
+func (state *State) pruneCardText(opt pruneOptionCard) (string, string) {
+	if state.language != i18n.Russian {
+		return opt.label, opt.desc
+	}
+	switch opt.target {
+	case remotetools.PruneDanglingImages:
+		return "Образы без тегов", "Только слои, на которые нет ссылок."
+	case remotetools.PruneStoppedContainers:
+		return "Остановленные контейнеры", "Изменения вне томов пропадут безвозвратно."
+	case remotetools.PruneUnusedNetworks:
+		return "Неиспользуемые сети", "Встроенные сети останутся."
+	case remotetools.PruneBuildCache:
+		return "Кэш сборки", "Docker создаст слои заново при следующей сборке."
+	case remotetools.PruneUnusedImages:
+		return "Все неиспользуемые образы", "Удалятся и образы с тегами."
+	case remotetools.PruneUnusedVolumes:
+		return "Анонимные тома", "Данные неподключённых томов пропадут навсегда."
+	}
+	return opt.label, opt.desc
+}
+
+// Localize only known categories. Keep unknown engine output verbatim.
+func (state *State) diskUsageLabel(label string) string {
+	if state.language == i18n.Russian {
+		switch label {
+		case "Images":
+			return "Образы"
+		case "Containers":
+			return "Контейнеры"
+		case "Local Volumes":
+			return "Локальные тома"
+		case "Build Cache":
+			return "Кэш сборки"
+		}
+	}
+	return label
+}
+
 func (state *State) remoteStatusLabel(rawState, fallback string) string {
 	m := state.messages.Tools
 	if state.language == i18n.Russian {
