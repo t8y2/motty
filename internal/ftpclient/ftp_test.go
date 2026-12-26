@@ -1363,3 +1363,380 @@ func TestIsNotFoundFTP_PureFTPd(t *testing.T) {
 		}
 	}
 }
+
+func startScriptedFTPServer(t *testing.T, handler func(cmd, arg string, say func(string), openData func() net.Conn)) (string, *[]string, *sync.Mutex) {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var mu sync.Mutex
+	var cmds []string
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				var dataLn net.Listener
+				defer func() {
+					if dataLn != nil {
+						_ = dataLn.Close()
+					}
+				}()
+				say := func(s string) { _, _ = c.Write([]byte(s + "\r\n")) }
+				listenData := func() int {
+					if dataLn != nil {
+						_ = dataLn.Close()
+					}
+					var lerr error
+					dataLn, lerr = net.Listen("tcp4", "127.0.0.1:0")
+					if lerr != nil {
+						return 0
+					}
+					return dataLn.Addr().(*net.TCPAddr).Port
+				}
+				openData := func() net.Conn {
+					if dataLn == nil {
+						return nil
+					}
+					dc, lerr := dataLn.Accept()
+					if lerr != nil {
+						return nil
+					}
+					return dc
+				}
+				say("220 test")
+				for {
+					line, err := br.ReadString('\n')
+					if err != nil {
+						return
+					}
+					cmd, arg, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
+					cmd = strings.ToUpper(cmd)
+					mu.Lock()
+					cmds = append(cmds, cmd)
+					mu.Unlock()
+					switch cmd {
+					case "USER":
+						say("331 pass")
+					case "PASS":
+						say("230 ok")
+					case "TYPE", "OPTS":
+						say("200 ok")
+					case "PWD":
+						say(`257 "/"`)
+					case "PASV":
+						port := listenData()
+						say(fmt.Sprintf("227 Entering Passive Mode (127,0,0,1,%d,%d)", port>>8, port&255))
+					case "QUIT":
+						say("221 bye")
+						return
+					default:
+						if cmd == "EPSV" {
+							port := listenData()
+							arg = fmt.Sprintf("%d", port)
+						}
+						handler(cmd, arg, say, openData)
+					}
+				}
+			}(conn)
+		}
+	}()
+	return ln.Addr().String(), &cmds, &mu
+}
+
+func TestClientCachesMLSDAndEPSVFallback(t *testing.T) {
+	addr, cmds, mu := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n MLST type*;size*;modify*;\n UTF8\n EPSV\n211 End")
+		case "EPSV":
+			say("502 EPSV not implemented")
+		case "MLSD":
+			say("502 MLSD not implemented")
+		case "LIST":
+			dc := openData()
+			if dc == nil {
+				say("425 no data")
+				return
+			}
+			say("150 Opening")
+			_, _ = dc.Write([]byte("drwxr-xr-x 2 u g 4096 Jan 01 00:00 sub\r\n"))
+			_ = dc.Close()
+			say("226 Complete")
+		default:
+			say("502 unsupported")
+		}
+	})
+	client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	mu.Lock()
+	*cmds = nil
+	mu.Unlock()
+
+	for i := 0; i < 3; i++ {
+		entries, err := client.ReadDir(fmt.Sprintf("/dir%d", i))
+		if err != nil || len(entries) != 1 || entries[0].Name != "sub" {
+			t.Fatalf("ReadDir %d = %+v, %v", i, entries, err)
+		}
+	}
+	mu.Lock()
+	got := append([]string(nil), (*cmds)...)
+	mu.Unlock()
+	want := []string{"EPSV", "PASV", "MLSD", "PASV", "LIST", "PASV", "LIST", "PASV", "LIST"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("commands = %v, want %v", got, want)
+	}
+}
+
+func TestClientDisablesEPSVOnBad229AndMLSD502Not550(t *testing.T) {
+	mlsdCode := "550"
+	var codeMu sync.Mutex
+	addr, cmds, mu := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n MLSD\n EPSV\n211 End")
+		case "EPSV":
+			say("229 bad reply without port")
+		case "MLSD":
+			codeMu.Lock()
+			c := mlsdCode
+			codeMu.Unlock()
+			say(c + " rejected")
+		case "LIST":
+			dc := openData()
+			if dc == nil {
+				say("425 no data")
+				return
+			}
+			say("150 Opening")
+			_, _ = dc.Write([]byte("-rw-r--r-- 1 u g 5 Jan 01 00:00 a.txt\r\n"))
+			_ = dc.Close()
+			say("226 Complete")
+		default:
+			say("502 unsupported")
+		}
+	})
+	client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	mu.Lock()
+	*cmds = nil
+	mu.Unlock()
+
+	if _, err := client.ReadDir("/one"); err != nil {
+		t.Fatal(err)
+	}
+	if !client.noEPSV {
+		t.Fatal("expected malformed 229 EPSV reply to disable EPSV")
+	}
+	if !client.feat["mlsd"] {
+		t.Fatal("expected per-directory 550 MLSD reply to keep MLSD enabled")
+	}
+	codeMu.Lock()
+	mlsdCode = "502"
+	codeMu.Unlock()
+	if _, err := client.ReadDir("/two"); err != nil {
+		t.Fatal(err)
+	}
+	if client.feat["mlsd"] {
+		t.Fatal("expected 502 MLSD reply to disable MLSD")
+	}
+	if _, err := client.ReadDir("/three"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	got := append([]string(nil), (*cmds)...)
+	mu.Unlock()
+	want := []string{
+		"EPSV", "PASV", "MLSD", "PASV", "LIST",
+		"PASV", "MLSD", "PASV", "LIST",
+		"PASV", "LIST",
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("commands = %v, want %v", got, want)
+	}
+}
+
+func TestClientStatDisablesMLSDOn502(t *testing.T) {
+	addr, cmds, mu := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n MLSD\n EPSV\n211 End")
+		case "EPSV":
+			say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+		case "MLSD":
+			say("502 MLSD not implemented")
+		case "SIZE":
+			say("550 not a file")
+		case "LIST":
+			dc := openData()
+			if dc == nil {
+				say("425 no data")
+				return
+			}
+			say("150 Opening")
+			_, _ = dc.Write([]byte("-rw-r--r-- 1 u g 5 Jan 01 00:00 a.txt\r\n"))
+			_ = dc.Close()
+			say("226 Complete")
+		default:
+			say("502 unsupported")
+		}
+	})
+	client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	mu.Lock()
+	*cmds = nil
+	mu.Unlock()
+
+	if _, err := client.Stat("/dir"); err != nil {
+		t.Fatal(err)
+	}
+	if client.feat["mlsd"] {
+		t.Fatal("expected Stat 502 MLSD reply to disable MLSD")
+	}
+	if _, err := client.ReadDir("/dir"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	got := append([]string(nil), (*cmds)...)
+	mu.Unlock()
+	want := []string{"EPSV", "MLSD", "SIZE", "EPSV", "LIST", "EPSV", "LIST"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("commands = %v, want %v", got, want)
+	}
+}
+
+func TestClientMLSDPdirOnlyEmptyDirDoesNotFallbackToList(t *testing.T) {
+	addr, cmds, mu := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n MLSD\n EPSV\n211 End")
+		case "EPSV":
+			say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+		case "MLSD":
+			dc := openData()
+			if dc == nil {
+				say("425 no data")
+				return
+			}
+			say("150 Opening")
+			_, _ = dc.Write([]byte("type=pdir;modify=20250101000000; ..\r\n"))
+			_ = dc.Close()
+			say("226 Complete")
+		case "LIST":
+			t.Error("unexpected LIST fallback for pdir-only empty MLSD listing")
+			say("502 unexpected")
+		default:
+			say("502 unsupported")
+		}
+	})
+	client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	mu.Lock()
+	*cmds = nil
+	mu.Unlock()
+
+	entries, err := client.ReadDir("/empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("entries = %+v, want empty", entries)
+	}
+	mu.Lock()
+	got := append([]string(nil), (*cmds)...)
+	mu.Unlock()
+	want := []string{"EPSV", "MLSD"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("commands = %v, want %v", got, want)
+	}
+}
+
+func TestClientDataHostReusesResolvedControlIP(t *testing.T) {
+	addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n MLSD\n EPSV\n211 End")
+		case "EPSV":
+			say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+		case "MLSD":
+			dc := openData()
+			if dc == nil {
+				say("425 no data")
+				return
+			}
+			say("150 Opening")
+			_, _ = dc.Write([]byte("type=file;size=1;modify=20250101000000; x\r\n"))
+			_ = dc.Close()
+			say("226 Complete")
+		default:
+			say("502 unsupported")
+		}
+	})
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostAddr := net.JoinHostPort("localhost", port)
+
+	direct, err := Dial(context.Background(), Config{Address: hostAddr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer direct.Close()
+	if got := direct.dataHost(); got != "127.0.0.1" {
+		t.Fatalf("direct dataHost() = %q, want %q", got, "127.0.0.1")
+	}
+	if _, err := direct.ReadDir("/"); err != nil {
+		t.Fatal(err)
+	}
+
+	var dialedData string
+	d := net.Dialer{Timeout: 5 * time.Second}
+	proxied, err := Dial(context.Background(), Config{
+		Address:  hostAddr,
+		User:     "u",
+		Password: "p",
+		TLS:      TLSOff,
+		Dialer: func(ctx context.Context, target string) (net.Conn, error) {
+			if target != hostAddr {
+				dialedData = target
+			}
+			return d.DialContext(ctx, "tcp4", target)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxied.Close()
+	if got := proxied.dataHost(); got != "localhost" {
+		t.Fatalf("proxied dataHost() = %q, want %q", got, "localhost")
+	}
+	if _, err := proxied.ReadDir("/"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(dialedData, "localhost:") {
+		t.Fatalf("proxied data dial target = %q, want localhost:<port>", dialedData)
+	}
+}
