@@ -85,3 +85,114 @@ func TestDashboardWindowsRatesDoNotInventByteTotals(t *testing.T) {
 		t.Fatal("missing totals were exposed as real zeros or rates were lost")
 	}
 }
+
+type detailCaptureRunner struct {
+	commands chan string
+}
+
+func (r detailCaptureRunner) RunCommand(ctx context.Context, command string, _ int) ([]byte, error) {
+	r.commands <- command
+	return []byte("info\t2\t0.1\t0.2\t0.3\t10\tlinux\t2\n"), nil
+}
+
+type posixInputCaptureRunner struct {
+	runCmds    chan capturedInput
+	streamCmds chan capturedInput
+}
+
+type capturedInput struct {
+	command string
+	input   string
+}
+
+func (r posixInputCaptureRunner) RunCommand(ctx context.Context, command string, limit int) ([]byte, error) {
+	return r.RunCommandInput(ctx, command, nil, limit)
+}
+
+func (r posixInputCaptureRunner) RunCommandInput(_ context.Context, command string, input []byte, _ int) ([]byte, error) {
+	r.runCmds <- capturedInput{command: command, input: string(input)}
+	return []byte("info\t2\t0.1\t0.2\t0.3\t10\tlinux\t2\n"), nil
+}
+
+func (r posixInputCaptureRunner) StreamCommand(ctx context.Context, command string, limit int, line func([]byte) bool) error {
+	return r.StreamCommandInput(ctx, command, nil, limit, line)
+}
+
+func (r posixInputCaptureRunner) StreamCommandInput(ctx context.Context, command string, input []byte, _ int, _ func([]byte) bool) error {
+	r.streamCmds <- capturedInput{command: command, input: string(input)}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestLinuxDetailsUsesStdinWhenRunnerSupportsInput(t *testing.T) {
+	r := posixInputCaptureRunner{runCmds: make(chan capturedInput, 1)}
+	w := StartDetailsWithInterval(r, nil, 5)
+	defer w.Close()
+	select {
+	case got := <-r.runCmds:
+		if got.command != linuxInputCommand {
+			t.Fatalf("command = %q, want %q", got.command, linuxInputCommand)
+		}
+		if got.input != detailsCommand {
+			t.Fatalf("input length = %d, want detailsCommand (%d)", len(got.input), len(detailsCommand))
+		}
+		if !strings.HasSuffix(got.input, "\n") {
+			t.Fatal("details stdin script does not end with a newline")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("details worker did not run")
+	}
+	select {
+	case res := <-w.Results():
+		if res.Err != nil || res.Details.CPUCount != 2 {
+			t.Fatalf("details result = %+v, err = %v", res.Details, res.Err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("details worker did not publish result")
+	}
+}
+
+func TestLinuxDetailsFallsBackToShellCommand(t *testing.T) {
+	r := detailCaptureRunner{commands: make(chan string, 1)}
+	w := StartDetailsWithInterval(r, nil, 5)
+	defer w.Close()
+	select {
+	case cmd := <-r.commands:
+		if cmd != linuxShellCommand(detailsCommand) {
+			t.Fatalf("fallback command length = %d, want linuxShellCommand(detailsCommand) (%d)", len(cmd), len(linuxShellCommand(detailsCommand)))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("details worker did not run")
+	}
+}
+
+func TestLinuxSamplerUsesStdinWhenRunnerSupportsInput(t *testing.T) {
+	for name, start := range map[string]func(Runner) *Worker{
+		"Start":             func(r Runner) *Worker { return Start(r, nil) },
+		"StartWithInterval": func(r Runner) *Worker { return StartWithInterval(r, nil, 60) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := posixInputCaptureRunner{streamCmds: make(chan capturedInput, 1)}
+			w := start(r)
+			defer w.Close()
+			select {
+			case got := <-r.streamCmds:
+				if got.command != linuxInputCommand {
+					t.Fatalf("command = %q, want %q", got.command, linuxInputCommand)
+				}
+				if !strings.HasPrefix(got.input, "# motty-stats-v2\n") {
+					t.Fatalf("unexpected sampler script prefix: %q", got.input[:min(len(got.input), 40)])
+				}
+				wantSuffix := "sleep 1\ndone\n"
+				if name == "StartWithInterval" {
+					wantSuffix = "sleep 60\ndone\n"
+				}
+				if !strings.HasSuffix(got.input, wantSuffix) {
+					t.Fatalf("sampler stdin script suffix mismatch, want %q", wantSuffix)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("sampler did not start")
+			}
+		})
+	}
+}
