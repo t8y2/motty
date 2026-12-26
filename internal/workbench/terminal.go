@@ -2621,7 +2621,9 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	if !hidden {
 		state.notePasswordPrompt(session)
 	}
-	t.login.output(state.now())
+	if mosh, ok := t.shell.(*moshShell); !ok || !mosh.LastReceived().IsZero() {
+		t.login.output(state.now())
+	}
 	if t.injection.phase == injectionWaiting {
 		t.injection.lastOutput, t.injection.outputSeen = state.now(), true
 	}
