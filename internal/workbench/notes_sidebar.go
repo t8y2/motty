@@ -141,7 +141,7 @@ func (s *State) syncNoteSidebarContent(n *notesUI) {
 		n.selected = ""
 		n.noteDraft = &noteDraft{}
 		n.view.clearPreviewSelection()
-		n.clearNoteImages()
+		n.clearNotePreview()
 		return
 	}
 	incoming := s.notes.list[i]
@@ -152,7 +152,7 @@ func (s *State) syncNoteSidebarContent(n *notesUI) {
 		// identity check puts it back on the note the library now has.
 		n.noteDraft = s.noteBuffer(n.selected)
 		n.view.clearPreviewSelection()
-		n.clearNoteImages()
+		n.clearNotePreview()
 		return
 	}
 	if !n.changed() && !n.composing() && string(mustNoteJSON(incoming)) != string(mustNoteJSON(n.draft)) {
@@ -179,7 +179,7 @@ func (s *State) storeNoteSidebarSelection(n *notesUI, id string) bool {
 	if n.selected == id {
 		return true
 	}
-	n.clearNoteImages()
+	n.clearNotePreview()
 	n.error = ""
 	n.view.codeActions.source = ""
 	n.view.codeActions.targets = nil

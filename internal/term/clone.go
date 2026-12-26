@@ -66,6 +66,7 @@ func (t *Terminal) Clone() *Terminal {
 	clone.itermFile = nil
 	clone.kitty = nil
 	clone.imageOps = nil
+	clone.imageCancel = nil
 	clone.imageBytes = 0
 	clone.imageWake = nil
 	clone.parser.osc = append([]byte(nil), t.parser.osc...)

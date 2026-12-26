@@ -848,18 +848,19 @@ type State struct {
 	desktopBar desktopFullscreenBar
 	// desktopAwake says this window already holds the sleep request for a visible
 	// remote desktop; see keepAwakeForDesktop.
-	desktopAwake    bool
-	hostView        hostViewMode
-	hostOrder       hostOrderMode
-	hostOrderMenu   bool
-	hostFields      hostListFields
-	hostFieldsMenu  bool
-	hostOrderButton gfx.Rect
-	hostSort        hostSortState
-	bg              backgroundState
-	hostsContent    float32
-	hostGroupMenu   bool
-	importMenu      bool
+	desktopAwake                           bool
+	hostView                               hostViewMode
+	hostOrder                              hostOrderMode
+	hostOrderMenu                          bool
+	hostFields                             hostListFields
+	hostFieldsMenu                         bool
+	hostOrderButton                        gfx.Rect
+	hostSort                               hostSortState
+	bg                                     backgroundState
+	backgroundDecoding, backgroundBlurring bool
+	hostsContent                           float32
+	hostGroupMenu                          bool
+	importMenu                             bool
 	// keysMenu is the open menu under the Keychain page's Add Key button.
 	keysMenu bool
 	// keysMore is the open menu under the Keychain page's More button, and
@@ -995,6 +996,7 @@ type State struct {
 	// as the platform reported when it opened: the setting means nothing without it.
 	windowComposited atomic.Bool
 	iconColor        iconColor
+	iconArt          iconArtwork
 	logoSize         logoSize
 	networkProxy     networkProxyMode
 	// sshBrowser is the Chromium-family browser the SSH tab's browser opens.
@@ -1709,7 +1711,7 @@ func (state *State) Close() {
 	state.noteActiveLocalDirectory()
 	state.save()
 	state.closeNoteWatches()
-	state.notes.clearNoteImages()
+	state.notes.clearNotePreview()
 	for id := range state.noteSidebars {
 		state.closeNoteSidebar(id)
 	}
@@ -1782,6 +1784,9 @@ func (state *State) Close() {
 			// output log its buffered tail and close the file here, or the
 			// shell's release below would drop the last chunks unwritten.
 			state.stopTerminalOutputLog(session.term)
+			if session.term.screen != nil {
+				session.term.screen.DiscardPendingImages()
+			}
 		}
 		if session.term != nil && session.term.shell != nil {
 			releaseShell(session.term.shell)
@@ -3236,6 +3241,9 @@ func (state *State) endSession(id uint32, keepPane bool) {
 		// Closing removes the session before the next pump can report shell
 		// termination. Complete any waiter and start background result expiry.
 		session.term.finishExec(endShell)
+		if session.term.screen != nil {
+			session.term.screen.DiscardPendingImages()
+		}
 		if session.term.shell != nil {
 			session.term.recording.stop()
 			releaseShell(session.term.shell)

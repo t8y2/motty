@@ -6,17 +6,27 @@ import (
 )
 
 // The live grid supports random writes. History is read mostly in order:
-// keep a rune per column and the ends of equal-style spans. The ordinary
+// keep a glyph per column and the ends of equal-color spans. The ordinary
 // cell representation remains available for tabs and fragmented styles.
 // Combining marks and OSC 8 links keep their original column indices.
 type packedLine struct {
-	chars []rune
+	chars []historyGlyph
 	runs  []styleRun // nil for default text
 }
 
+// The Unicode scalar and the cell attributes fit in one word. Wide
+// heads and tails alternate on every CJK glyph and must not create a
+// separate style run for each column.
+type historyGlyph uint32
+
+const runeBits = 21
+const glyphMask = 1<<runeBits - 1
+
+func glyphOf(c Cell) historyGlyph { return historyGlyph(c.R) | historyGlyph(c.Attr)<<runeBits }
+func (g historyGlyph) cell() Cell { return Cell{R: rune(g & glyphMask), Attr: Attr(g >> runeBits)} }
+
 type styleRun struct {
 	fg, bg Color
-	attr   Attr
 	end    uint16 // exclusive, bounded by maxCols
 }
 
@@ -43,8 +53,8 @@ func (l *line) pack(src []Cell) bool {
 		chars := p.chars[:len(src)]
 		var flags uint32
 		for i, c := range src {
-			chars[i] = c.R
-			flags |= uint32(c.FG|c.BG) | uint32(c.Attr) | uint32(c.tab)
+			chars[i] = glyphOf(c)
+			flags |= uint32(c.FG|c.BG) | uint32(c.Attr)>>(32-runeBits) | uint32(c.tab)
 		}
 		if flags == 0 {
 			p.chars = chars
@@ -54,15 +64,15 @@ func (l *line) pack(src []Cell) bool {
 	var prev styleRun
 	n := 0
 	for _, c := range src {
-		if c.tab != 0 {
+		if c.tab != 0 || c.Attr>>(32-runeBits) != 0 {
 			return false
 		}
-		if c.FG != prev.fg || c.BG != prev.bg || c.Attr != prev.attr {
-			prev = styleRun{fg: c.FG, bg: c.BG, attr: c.Attr}
+		if c.FG != prev.fg || c.BG != prev.bg {
+			prev = styleRun{fg: c.FG, bg: c.BG}
 			n++
 		}
 	}
-	if n != 0 && src[0].FG == 0 && src[0].BG == 0 && src[0].Attr == 0 {
+	if n != 0 && src[0].FG == 0 && src[0].BG == 0 {
 		n++
 	}
 	if packedHeader+n*styleBytes >= len(src)*(historyCellBytes-4) {
@@ -73,7 +83,7 @@ func (l *line) pack(src []Cell) bool {
 		p = &packedLine{}
 	}
 	if cap(p.chars) < len(src) || historyCellCapExcess(cap(p.chars), len(src)) || packedHeader+4*cap(p.chars)+styleBytes*n >= historyCellBytes*len(src) {
-		p.chars = make([]rune, len(src))
+		p.chars = make([]historyGlyph, len(src))
 	}
 	p.chars = p.chars[:len(src)]
 	if cap(p.runs) < n || p.bytes() >= len(src)*historyCellBytes || cap(p.runs) > 2*n {
@@ -82,16 +92,16 @@ func (l *line) pack(src []Cell) bool {
 	p.runs = p.runs[:0]
 	if n == 0 {
 		for i, c := range src {
-			p.chars[i] = c.R
+			p.chars[i] = glyphOf(c)
 		}
 	} else {
-		prev = styleRun{fg: src[0].FG, bg: src[0].BG, attr: src[0].Attr}
+		prev = styleRun{fg: src[0].FG, bg: src[0].BG}
 		for i, c := range src {
-			p.chars[i] = c.R
-			if c.FG != prev.fg || c.BG != prev.bg || c.Attr != prev.attr {
+			p.chars[i] = glyphOf(c)
+			if c.FG != prev.fg || c.BG != prev.bg {
 				prev.end = uint16(i)
 				p.runs = append(p.runs, prev)
-				prev = styleRun{fg: c.FG, bg: c.BG, attr: c.Attr}
+				prev = styleRun{fg: c.FG, bg: c.BG}
 			}
 		}
 		prev.end = uint16(len(src))
@@ -116,7 +126,7 @@ func (l *line) cellAt(i int) Cell {
 }
 
 func (p *packedLine) cellAt(i int) Cell {
-	c := Cell{R: p.chars[i]}
+	c := p.chars[i].cell()
 	if len(p.runs) > 0 {
 		lo, hi := 0, len(p.runs)-1
 		for lo < hi {
@@ -128,7 +138,7 @@ func (p *packedLine) cellAt(i int) Cell {
 			}
 		}
 		run := p.runs[lo]
-		c.FG, c.BG, c.Attr = run.fg, run.bg, run.attr
+		c.FG, c.BG = run.fg, run.bg
 	}
 	return c
 }
@@ -143,7 +153,9 @@ func (l *line) appendCells(dst []Cell, width int) []Cell {
 	for _, r := range p.runs {
 		end := min(width, int(r.end))
 		for _, ch := range p.chars[start:end] {
-			dst = append(dst, Cell{R: ch, FG: r.fg, BG: r.bg, Attr: r.attr})
+			c := ch.cell()
+			c.FG, c.BG = r.fg, r.bg
+			dst = append(dst, c)
 		}
 		if end == width {
 			return dst
@@ -151,7 +163,7 @@ func (l *line) appendCells(dst []Cell, width int) []Cell {
 		start = end
 	}
 	for _, ch := range p.chars[start:width] {
-		dst = append(dst, Cell{R: ch})
+		dst = append(dst, ch.cell())
 	}
 	return dst
 }

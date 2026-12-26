@@ -94,9 +94,9 @@ func TestInitialLocalRestorePublishesTextInputBeforeTheFirstWindowWake(t *testin
 		t.Fatal(err)
 	}
 	var input strings.Builder
-	for _, e := range session.term.recording.events {
+	for i, e := range session.term.recording.events {
 		if e.direction == terminalRecordingInput {
-			input.Write(e.data)
+			input.Write(session.term.recording.eventData(i))
 		}
 	}
 	if got := input.String(); got != "你" {

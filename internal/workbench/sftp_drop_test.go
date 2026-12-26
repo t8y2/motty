@@ -287,10 +287,8 @@ func TestDroppingAFileOnAnInteractiveOnlyTerminalExplainsWhyItCannotUpload(t *te
 func TestDroppingARecordingOutsideTerminalsStillPlaysIt(t *testing.T) {
 	state, _, _, _ := liveSession(t)
 	state.activeSection = sectionHosts
-	recording := terminalRecording{
-		cols: 80, rows: 24,
-		events: []terminalRecordingEvent{{direction: terminalRecordingOutput, data: []byte("hello\r\n")}},
-	}
+	recording := terminalRecording{cols: 80, rows: 24, active: true}
+	recording.append(0, terminalRecordingOutput, []byte("hello\r\n"))
 	path := filepath.Join(t.TempDir(), "demo.cast")
 	if err := os.WriteFile(path, encodeAsciicast(&recording, "demo"), 0o600); err != nil {
 		t.Fatal(err)

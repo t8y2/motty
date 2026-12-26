@@ -113,3 +113,18 @@ func BenchmarkRetainPlainHistory(b *testing.B) {
 		})
 	}
 }
+
+func TestPackedHistoryGlyphBounds(t *testing.T) {
+	src := make([]Cell, 80)
+	for i := range src {
+		src[i] = Cell{R: 0x10ffff, Attr: 1<<(32-runeBits) - 1}
+	}
+	var l line
+	if !l.pack(src) || !slices.Equal(l.appendCells(nil, len(src)), src) {
+		t.Fatal("packed glyph lost a scalar or attribute bit")
+	}
+	src[len(src)-1].Attr++
+	if l.pack(src) {
+		t.Fatal("an attribute outside the glyph must keep the full cells")
+	}
+}

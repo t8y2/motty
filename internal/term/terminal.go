@@ -277,9 +277,10 @@ type Terminal struct {
 	kitty             *kittyTransfer
 	// imageOps are the inline images whose decode or placement has not been
 	// applied yet, in parse order; see image_decode.go.
-	imageOps   []*imageJob
-	imageBytes int
-	imageWake  func()
+	imageOps    []*imageJob
+	imageCancel chan struct{}
+	imageBytes  int
+	imageWake   func()
 
 	replyFn func([]byte)
 	// isolatedScreenReflow makes a width change reflow the visible screen
@@ -852,7 +853,7 @@ func (t *Terminal) Reset() {
 	t.keypadRedraw = false
 	t.scrollbackErased = false
 	t.kitty = nil
-	t.discardImageJobs()
+	t.DiscardPendingImages()
 	if t.images != nil {
 		t.images.deleteAll()
 	}
