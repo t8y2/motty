@@ -560,7 +560,13 @@ func validVariableName(name string) bool {
 // process, so it runs only when the folder has changed. A path with a control
 // character is not reported at all: it could end the report early and have the
 // rest read as terminal output.
-const wslReportFunction = `__motty_report() {
+const wslReportFunction = `__motty_wsl_cd() {
+    local directory
+    directory=$(command wslpath -u "$1") || return
+    [[ $directory == /* ]] || return 1
+    builtin cd -- "$directory"
+}
+__motty_report() {
     local _motty_status=$?
     ` + reportAllexportOff + `
     __motty_input_report

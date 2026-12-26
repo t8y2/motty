@@ -47,27 +47,21 @@ func openFakeLocalTerminalSFTP(t *testing.T, startDir string, kind shellkind.Kin
 	t.Helper()
 	t.Setenv("HOME", startDir)
 	t.Setenv("USERPROFILE", startDir)
-	state := newTestState(t, testOptions(t))
+	// Use the connected test shell, then give its session local file semantics.
+	// Starting a real shell would let its prompt reports leak into this fixture.
+	state, _, _, shell := liveSession(t)
 	closeShells(t, state)
-	state.options.Invalidate = func() {}
-	state.Click(hitHostsLocalTerminal)
-	state.Wake()
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok {
-		t.Fatal("no local session opened")
+		t.Fatal("no session opened")
 	}
-	if session.term != nil && session.term.shell != nil {
-		session.term.shell.Close()
-		session.term.shell = nil
-	}
-	shell := &fakeShell{done: make(chan struct{})}
-	if kind == shellkind.Unknown {
-		session.term.shell = shell
-	} else {
+	session.HostID = localHostID
+	session.host = localHost(state.messages.LocalTerminalTitle)
+	session.conn = newLocalConn("", networkProxyDirect)
+	session.localDirectory = startDir
+	if kind != shellkind.Unknown {
 		session.term.shell = kindFakeShell{fakeShell: shell, kind: kind}
 	}
-	session.term.ended = false
-	session.phase = sshconn.PhaseConnected
 	state.Click(hitSFTPOpen)
 	view := session.files
 	if view == nil || !view.localOnly {
@@ -193,6 +187,30 @@ func TestLocalTerminalFollowSafetyGuards(t *testing.T) {
 		}
 		if view.status != state.messages.Tools.FilesTerminalFollowSkipped {
 			t.Fatalf("status = %q, want %q", view.status, state.messages.Tools.FilesTerminalFollowSkipped)
+		}
+	})
+
+	t.Run("queued paste owns the empty prompt", func(t *testing.T) {
+		state, session, view, shell := openFakeLocalTerminalSFTP(t, root, shellkind.POSIX)
+		state.sftpTerminalFollow = true
+		seedLocalIdlePrompt(t, state, session, shell)
+		if !state.startPasteQueue(session, []string{"echo first", "echo second"}, pasteOptions{gap: time.Minute}) {
+			t.Fatal("could not start paste")
+		}
+		shell.say(folderSyncMarker(session, "C") + folderSyncMarker(session, "A") + "user@local:~$ " + folderSyncMarker(session, "B"))
+		state.Wake()
+		if !session.term.promptReady {
+			t.Fatal("expected idle prompt between paste lines")
+		}
+		before := folderSyncInput(shell)
+		if err := state.navigateLocalDirectory(view, photos); err != nil {
+			t.Fatal(err)
+		}
+		if got := folderSyncInput(shell); got != before {
+			t.Fatalf("navigation interrupted the paste: %q", got)
+		}
+		if q := session.term.pasteQueue; !q.active || q.next != 1 {
+			t.Fatal("navigation discarded the remaining paste line")
 		}
 	})
 
@@ -406,7 +424,7 @@ func TestLocalTerminalFollowLargeAsyncFolder(t *testing.T) {
 	})
 }
 
-func TestLocalTerminalDirectoryPathWSL(t *testing.T) {
+func TestLocalTerminalDirectoryArgumentWSL(t *testing.T) {
 	wslSession := &Session{
 		HostID: localHostID,
 		conn:   newLocalConn(localshell.WSLShell("Ubuntu"), networkProxyDirect),
@@ -418,14 +436,14 @@ func TestLocalTerminalDirectoryPathWSL(t *testing.T) {
 	}{
 		{`\\wsl.localhost\Ubuntu\home\me\proj`, "/home/me/proj", true},
 		{`\\wsl$\Ubuntu\var\log`, "/var/log", true},
-		{`C:\Users\me\proj`, "/mnt/c/Users/me/proj", true},
+		{`C:\Users\me\proj`, `C:\Users\me\proj`, true},
 		{`\\wsl.localhost\Debian\etc`, "", false},
 		{`\\wsl.localhost\Ubuntu\bad` + "\npath", "", false},
 	}
 	for _, tc := range cases {
-		got, ok := localTerminalDirectoryPath(wslSession, tc.input)
+		got, ok := localTerminalDirectoryArgument(wslSession, tc.input)
 		if ok != tc.ok || got != tc.want {
-			t.Errorf("localTerminalDirectoryPath(%q) = (%q, %v), want (%q, %v)", tc.input, got, ok, tc.want, tc.ok)
+			t.Errorf("localTerminalDirectoryArgument(%q) = (%q, %v), want (%q, %v)", tc.input, got, ok, tc.want, tc.ok)
 		}
 	}
 }

@@ -270,29 +270,19 @@ func (state *State) terminalDirectorySession(view *sftpView) (session *Session, 
 	return session, false, true
 }
 
-// localTerminalDirectoryPath maps a local file-panel folder to the POSIX path
-// the paired local shell accepts. WSL distributions translate Windows paths
-// (including UNC paths inside the same distribution) to their Linux path;
-// non-WSL shells accept native POSIX paths only.
-func localTerminalDirectoryPath(session *Session, directory string) (string, bool) {
+// localTerminalDirectoryArgument names a file-panel folder for its local shell.
+// WSL drive paths are translated by the shell integration when it changes
+// directory, so they can follow the active distribution's mount layout.
+func localTerminalDirectoryArgument(session *Session, directory string) (string, bool) {
 	if distro := session.wslDistro(); distro != "" {
-		if len(directory) > 2048 || hasASCIIControlByte(directory) {
-			return "", false
-		}
-		linux, ok := localshell.WSLPath(directory, distro)
-		if !ok || !validSyncDirectory(linux) {
-			return "", false
-		}
-		return path.Clean(linux), true
+		argument := localshell.WSLDirectoryArgument(directory, distro)
+		return argument, argument != ""
 	}
 	if !validLocalDirectory(directory) {
 		return "", false
 	}
 	clean := filepath.Clean(directory)
-	if !validSyncDirectory(clean) {
-		return "", false
-	}
-	return clean, true
+	return clean, validSyncDirectory(clean)
 }
 
 func (state *State) prepareTerminalDirectory(view *sftpView, directory string, locate, shellStays bool) {
@@ -316,7 +306,7 @@ func (state *State) prepareTerminalDirectory(view *sftpView, directory string, l
 	var target string
 	var pathOK bool
 	if local {
-		_, pathOK = localTerminalDirectoryPath(session, directory)
+		_, pathOK = localTerminalDirectoryArgument(session, directory)
 		target = filepath.Clean(directory)
 	} else {
 		pathOK = validSyncDirectory(directory)
@@ -358,7 +348,7 @@ func (state *State) terminalLocateReady(session *Session) bool {
 	t := session.term
 	if !session.hasServer() || session.containerCommand != "" || session.phase != sshconn.PhaseConnected ||
 		t == nil || t.shell == nil || t.ended || t.folderIntegrationSeen || t.commandReporting || t.promptDirty ||
-		t.exec != nil || t.transferHoldsInput || session.transferBusy() || t.injection.holding() || len(t.rx) != 0 ||
+		t.exec != nil || t.pasteQueue.active || t.transferHoldsInput || session.transferBusy() || t.injection.holding() || len(t.rx) != 0 ||
 		t.screen.Modes().AltScreen || t.scrolledBack() || t.screen.KeyboardFlags() != 0 || t.screen.Modes().Win32Input ||
 		session.host.System == sshconn.SystemWindows {
 		return false
@@ -508,10 +498,12 @@ func (state *State) locateSFTPTerminal(view *sftpView) {
 }
 
 func (state *State) terminalDirectoryReady(session *Session) bool {
+	if session == nil || (!session.hasServer() && !session.isLocal()) || session.containerCommand != "" || session.phase != sshconn.PhaseConnected {
+		return false
+	}
 	t := session.term
-	if session == nil || (!session.hasServer() && !session.isLocal()) || session.containerCommand != "" || session.phase != sshconn.PhaseConnected ||
-		t == nil || t.shell == nil || t.ended || !t.promptReady || t.promptDirty || t.exec != nil ||
-		t.screen.Modes().AltScreen || session.transferBusy() {
+	if t == nil || t.shell == nil || t.ended || !t.promptReady || t.promptDirty || t.exec != nil ||
+		t.pasteQueue.active || t.screen.Modes().AltScreen || session.transferBusy() {
 		return false
 	}
 	if kind := t.shellKind(); kind != shellkind.Unknown && kind != shellkind.POSIX {
@@ -556,8 +548,12 @@ func (state *State) syncTerminalDirectory(view *sftpView) {
 	ready := state.terminalDirectoryReady(session)
 	if local {
 		var target string
-		target, pathOK = localTerminalDirectoryPath(session, directory)
+		target, pathOK = localTerminalDirectoryArgument(session, directory)
 		command = "builtin cd -- " + shellQuote(target) + "\r"
+		if pathOK && !path.IsAbs(target) {
+			ready = ready && session.term.folderIntegrationSeen
+			command = "__motty_wsl_cd " + shellQuote(target) + "\r"
+		}
 	} else {
 		argument := view.displayFilename(directory)
 		raw, encodeErr := charset.EncodeFilename(argument, view.filenameEncoding)
