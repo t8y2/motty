@@ -963,6 +963,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearAll, m.SessionLogs.ClearAllPrompt)
 	rowSearch(settingsSecurity, m.VaultSSHAgentToggle, m.VaultSSHAgentDescription, "ssh-agent vault SSH_AUTH_SOCK git lazygit sign key agent")
 	if state.secrets.vault != nil {
+		if m.SettingsGroupSecurity != m.SettingsVault {
+			group(settingsSecurity, m.SettingsGroupSecurity, m.SettingsGroupSecurity, "")
+		}
 		row(settingsSecurity, m.SettingsVault, m.SettingsVaultEmpty)
 	}
 
