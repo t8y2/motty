@@ -883,6 +883,7 @@ type Dialer func(ctx context.Context, network, address string) (net.Conn, error)
 type ClipboardOfferStatus struct {
 	Version                            uint64
 	Ready, Pending, Accepted, Rejected bool
+	FileListPending                    bool // waiting for the current remote file descriptors
 }
 type ClipboardConfirmer interface {
 	ClipboardOfferStatus() ClipboardOfferStatus

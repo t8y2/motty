@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -476,9 +478,15 @@ func (state *State) receiveDesktopFiles(view *desktopView, files desktop.Receive
 	// Publish immediately after checking the clipboard sequence. Walking
 	// metadata for a large selection before the write can take long enough
 	// for the user to make another copy.
+	r := &view.files.receive
+	r.written = desktopFileWrite{generation: state.clipboardGeneration.Load()}
 	if err := state.options.SetClipboardFiles(files.Paths); err != nil {
 		state.status = fmt.Sprintf(m.DesktopFilesReceiveFailedFmt, err)
 		return
+	}
+	var sequence uint32
+	if state.options.ClipboardSequence != nil {
+		sequence = state.options.ClipboardSequence()
 	}
 	view.files.dropped = false
 	// Remember what the system clipboard now reports, not only the paths that
@@ -487,6 +495,9 @@ func (state *State) receiveDesktopFiles(view *desktopView, files desktop.Receive
 	paths := files.Paths
 	if copied, err := state.options.ClipboardFiles(); err == nil && len(copied) > 0 {
 		paths = copied
+		if sequence != 0 && sequence != r.accepted.sequence && sameStagedFiles(files.Paths, copied) {
+			r.written.sequence = sequence
+		}
 	}
 	view.files.sentKey = filesKey(paths)
 	view.files.offeredKey = view.files.sentKey
@@ -498,6 +509,28 @@ func (state *State) receiveDesktopFiles(view *desktopView, files desktop.Receive
 		text += " " + fmt.Sprintf(m.DesktopFilesReceivedSkippedFmt, files.Skipped)
 	}
 	state.status = text
+}
+
+// File URLs can resolve a symlink in the temporary directory. Resolve only
+// our own staging directory, once, and compare the reported paths literally.
+func sameStagedFiles(staged, reported []string) bool {
+	if slices.Equal(staged, reported) {
+		return true
+	}
+	if len(staged) != len(reported) || filepath.Base(staged[0]) != filepath.Base(reported[0]) {
+		return false
+	}
+	dir := filepath.Dir(staged[0])
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil || resolved == dir {
+		return false
+	}
+	for i, path := range staged {
+		if filepath.Dir(path) != dir || reported[i] != filepath.Join(resolved, filepath.Base(path)) {
+			return false
+		}
+	}
+	return true
 }
 
 // A promise changes the local clipboard immediately. When confirmation is
@@ -669,6 +702,8 @@ func (state *State) promiseDesktopFiles(view *desktopView, lister desktop.FileLi
 				state.options.Invalidate()
 			}
 		}
+		r := &files.receive
+		r.written = desktopFileWrite{generation: state.clipboardGeneration.Load(), promise: seq}
 		if setErr := state.options.SetClipboardFilePromises(promises, onRelease); setErr == nil {
 			var clipboardSeq uint32
 			if state.options.ClipboardSequence != nil {
@@ -677,6 +712,9 @@ func (state *State) promiseDesktopFiles(view *desktopView, lister desktop.FileLi
 			holder.install(seq, promises, clipboardSeq)
 			if released.Load() {
 				holder.release(seq)
+			}
+			if clipboardSeq != r.accepted.sequence {
+				r.written.sequence = clipboardSeq
 			}
 			files.promised, files.promiseVersion, files.promiseSeq = true, list.Version, seq
 			key := promiseFilesKey(seq)
