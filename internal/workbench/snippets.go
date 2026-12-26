@@ -37,6 +37,9 @@ type snippet struct {
 	// choice does; Run then decides only the last line. Without it the lines go
 	// as one paste.
 	Lines bool
+	// NoBarHint suppresses the script preview on the bottom and side bars.
+	// Older snippets have no such flag and keep showing their preview.
+	NoBarHint bool
 	// Shortcut sends the snippet from the terminal; the zero chord is none. It
 	// travels with the snippet, its primary modifier read per platform.
 	Shortcut keymap.Chord
@@ -118,6 +121,7 @@ var (
 	snippetInlineGroupScope      = tree.ID(snippetsHits, "snippet-inline-group-scope")
 	hitSnippetInlineRun          = tree.ID(snippetsHits, "snippet-inline-run")
 	hitSnippetInlineBackground   = tree.ID(snippetsHits, "snippet-inline-background")
+	hitSnippetInlineBarHint      = tree.ID(snippetsHits, "snippet-inline-bar-hint")
 	hitSnippetInlineLines        = tree.ID(snippetsHits, "snippet-inline-lines")
 	hitSnippetInlineShortcut     = tree.ID(snippetsHits, "snippet-inline-shortcut")
 	hitSnippetInlineShortcutOff  = tree.ID(snippetsHits, "snippet-inline-shortcut-clear")

@@ -445,6 +445,7 @@ type savedSnippet struct {
 	Run        bool   `json:"run,omitempty"`
 	Background bool   `json:"background,omitempty"`
 	Lines      bool   `json:"lines,omitempty"`
+	NoBarHint  bool   `json:"no_bar_hint,omitempty"`
 	Group      string `json:"group,omitempty"`
 	Icon       string `json:"icon,omitempty"`
 	Order      int    `json:"order,omitempty"`

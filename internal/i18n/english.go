@@ -2748,6 +2748,7 @@ var englishTools = ToolsMessages{
 	SnippetBGRunFmt:           "Running %q in background · %s",
 	SnippetBGDoneFmt:          "%q completed on %s.",
 	SnippetBGFailedFmt:        "Background run of %q failed: %v",
+	SnippetShowBarHint:        "Show command on button hover",
 	SnippetLines:              "Send multi-line commands one line at a time",
 	SnippetShortcut:           "Shortcut",
 	SnippetShortcutNone:       "Set shortcut",
