@@ -149,10 +149,16 @@ func TestRussianSettingsSearch(t *testing.T) {
 		t.Fatal("the Russian language choice is not searchable from English")
 	}
 	state.setLanguage(i18n.Russian)
-	state.clearSettingsSearch()
-	state.settings.search.Insert("поддержание соединения")
-	if !state.settingsSearching() || state.settings.count == 0 || state.settings.results[0].anchor != state.messages.SettingsConnectionKeepAlive {
-		t.Fatal("Russian SSH keepalive alias did not lead to the connection setting")
+	for _, tc := range []struct{ query, anchor string }{
+		{"поддержание соединения", state.messages.SettingsConnectionKeepAlive},
+		{"StrictHostKeyChecking", state.messages.SettingsSSHAcceptNewHostKeys},
+		{"accept-new", state.messages.SettingsSSHAcceptNewHostKeys},
+	} {
+		state.clearSettingsSearch()
+		state.settings.search.Insert(tc.query)
+		if !state.settingsSearching() || state.settings.count == 0 || state.settings.results[0].anchor != tc.anchor {
+			t.Errorf("search for %q did not lead to %q", tc.query, tc.anchor)
+		}
 	}
 }
 
