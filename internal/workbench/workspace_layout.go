@@ -370,14 +370,11 @@ func (state *State) syncCachedWorkspacePane(workspaceID layoutcore.WorkspaceID, 
 // when the panel is up but has no list yet: after a restart that reconnected the
 // session, or after moving to a session that was connected without it.
 func (state *State) ensureContextSFTP() {
-	if !state.sidePanelDetached(sidePanelFiles) {
-		context, ok := state.deck.Context(state.deck.ActiveWorkspace())
-		if !ok || !context.Open || context.Kind != layoutcore.ContextSFTP {
-			return
-		}
+	if !state.sidePanelDetached(sidePanelFiles) && !state.filesPanelShown() {
+		return
 	}
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
-		if view := session.files; view == nil || !view.local && view.worker == nil {
+		if view := session.files; view == nil || (!view.localOnly && view.worker == nil) {
 			state.openSFTP(session) // a session that is not connected is left alone
 		}
 	}
@@ -389,8 +386,7 @@ func (state *State) ensureContextSFTP() {
 // way back, the way the remote side reads its folder again when it reattaches
 // its worker. It must not run from syncActiveSession: that runs on every paint.
 func (state *State) refreshReturnedLocalFiles() {
-	context, ok := state.deck.Context(state.deck.ActiveWorkspace())
-	if !ok || !context.Open || context.Kind != layoutcore.ContextSFTP {
+	if !state.filesPanelShown() {
 		return
 	}
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && session.files.local &&
@@ -414,8 +410,7 @@ func (state *State) refreshActivatedFiles(previousSession uint32) {
 	if previousSession == state.activeSessionID {
 		return
 	}
-	context, ok := state.deck.Context(state.deck.ActiveWorkspace())
-	if !ok || !context.Open || context.Kind != layoutcore.ContextSFTP {
+	if !state.filesPanelShown() {
 		return
 	}
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok {
@@ -447,7 +442,7 @@ func (state *State) ensureSessionContextSFTP(session *Session) {
 	if session == nil {
 		return
 	}
-	if view := session.files; view != nil && (view.local || view.worker != nil) {
+	if view := session.files; view != nil && (view.localOnly || view.worker != nil) {
 		return
 	}
 	if session.ID == state.activeSessionID {
@@ -455,11 +450,7 @@ func (state *State) ensureSessionContextSFTP(session *Session) {
 		return
 	}
 	workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID))
-	if !ok {
-		return
-	}
-	context, ok := state.deck.Context(workspaceID)
-	if !ok || !context.Open || context.Kind != layoutcore.ContextSFTP {
+	if !ok || !state.filesPanelShownFor(workspaceID) {
 		return
 	}
 	state.openSFTP(session)

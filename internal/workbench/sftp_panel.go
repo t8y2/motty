@@ -17,6 +17,10 @@ var hitSFTPDetachPanel = tree.ID(sftpHits, "detach-panel")
 // user opened stays open and one they closed stays closed; a workspace saved
 // before the panel had a state starts from the configured default.
 func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring bool) {
+	if state.sideDrawer.enabled && !state.terminalOnly {
+		state.initializeSideDrawer(id, restoring)
+		return
+	}
 	context, ok := state.deck.Context(id)
 	if !ok || context.Kind != layoutcore.ContextNone && (!restoring || context.Kind != layoutcore.ContextSFTP) {
 		return

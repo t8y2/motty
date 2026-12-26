@@ -99,6 +99,9 @@ func (s *State) noteSidebarFor(id layoutcore.WorkspaceID) *noteSidebar {
 
 func (s *State) notesPanelOpen() bool { return s.notesPanelOpenFor(s.deck.ActiveWorkspace()) }
 func (s *State) notesPanelOpenFor(id layoutcore.WorkspaceID) bool {
+	if s.sideDrawer.enabled && !s.terminalOnly {
+		return s.sideDrawerHostingFor(id, drawerTabNotes)
+	}
 	v := s.noteSidebars[id]
 	return v != nil && v.open
 }
@@ -191,6 +194,10 @@ func (s *State) storeNoteSidebarSelection(n *notesUI, id string) bool {
 }
 func (s *State) clickNoteSidebar(id gfx.ID) bool {
 	if id == hitNoteSideClose {
+		if s.sideDrawerHosting(drawerTabNotes) {
+			s.closeSideDrawer()
+			return true
+		}
 		if s.notesPanelOpen() {
 			s.clickNotes(hitNotesPanel)
 		}

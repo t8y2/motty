@@ -638,6 +638,9 @@ func (state *State) aiPanelWorkspace() layoutcore.WorkspaceID {
 }
 
 func (state *State) aiPanelVisible() bool {
+	if state.sideDrawerActive() {
+		return state.ai.open && state.sideDrawerHosting(drawerTabAssistant)
+	}
 	if workspace := state.aiPanelWorkspace(); workspace != 0 {
 		return state.ai.openWorkspaces[workspace]
 	}
@@ -663,6 +666,9 @@ func (state *State) setAIPanelVisibility(open bool) {
 // aiDocked reports whether the open panel has its place beside the panes of the
 // workspace; when it has not, it is a drawer over them.
 func (state *State) aiDocked(workspace layoutcore.WorkspaceID, size gfx.Size) bool {
+	if state.sideDrawerActive() {
+		return state.sideDrawerHostingFor(workspace, drawerTabAssistant) && state.workspaceDockPlan(workspace, size).docked(sidePanelDrawer)
+	}
 	return state.workspaceDockPlan(workspace, size).docked(sidePanelAssistant)
 }
 
@@ -767,21 +773,33 @@ func (state *State) aiPanelSync() {
 
 // setAIPanelOpen shows or hides the panel.
 func (state *State) setAIPanelOpen(open bool) {
+	if state.sideDrawerActive() {
+		if open {
+			state.openSideDrawer(drawerTabAssistant)
+		} else if state.sideDrawerHosting(drawerTabAssistant) {
+			state.closeSideDrawer()
+		} else {
+			state.ai.open = false
+		}
+		return
+	}
 	ai := &state.ai
 	ai.panel.focusInput = false
 	if !open {
 		state.closeDetachedSidePanel(sidePanelAssistant)
 	}
 	if state.aiPanelVisible() == open {
-		if open && state.sidePanelDetached(sidePanelAssistant) {
+		if state.sideDrawer.enabled && !state.terminalOnly {
+			state.syncSideDrawerAssistantOpen(open)
+		} else if open && state.sidePanelDetached(sidePanelAssistant) {
 			state.detachSidePanelAt(sidePanelAssistant, nil)
 		}
 		return
 	}
-	willDetach := open && (state.sidePanelDetached(sidePanelAssistant) || state.moduleDefaultDetached(moduleAssistantPanel))
+	willDetach := open && !state.sideDrawer.enabled && (state.sidePanelDetached(sidePanelAssistant) || state.moduleDefaultDetached(moduleAssistantPanel))
 	if open {
 		id := state.aiPanelWorkspace()
-		if id != 0 && !willDetach && state.monitorShown(id) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, id) && !state.monitorAndAICanCoexist(id, state.viewport) {
+		if !state.sideDrawer.enabled && id != 0 && !willDetach && state.monitorShown(id) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, id) && !state.monitorAndAICanCoexist(id, state.viewport) {
 			state.closeMonitor()
 		}
 		// A stale hand-back from an earlier close must not fire after a reopen.
@@ -811,6 +829,9 @@ func (state *State) setAIPanelOpen(open bool) {
 		ai.panel.contextMenu.open = false
 		ai.panel.clearAITextSelection()
 	}
+	if state.sideDrawer.enabled && !state.terminalOnly {
+		state.syncSideDrawerAssistantOpen(open)
+	}
 	state.aiPanelSync()
 	state.save()
 }
@@ -829,6 +850,9 @@ func (state *State) setAIPanelOpen(open bool) {
 // also closes a monitor that cannot dock beside it, so the files panel the user
 // asked for is the one shown.
 func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
+	if state.sideDrawer.enabled && !state.terminalOnly {
+		return
+	}
 	if size.Width <= 0 || size.Height <= 0 {
 		return
 	}
@@ -878,6 +902,10 @@ func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
 func (state *State) toggleAIPanel() {
 	if state.elevated {
 		return // no agent belongs in an administrator's shell
+	}
+	if state.sideDrawerActive() {
+		state.toggleSideDrawerTab(drawerTabAssistant)
+		return
 	}
 	if state.aiPanelVisible() {
 		state.setAIPanelOpen(false)

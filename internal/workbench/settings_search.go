@@ -654,6 +654,23 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, m.FindSettings.Origin, "")
 	row(settingsTerminal, m.FindSettings.WrapAround, "")
 	row(settingsTerminal, m.FindSettings.Preview, "")
+	if !state.terminalOnly {
+		sd := m.SideDrawer
+		group(settingsTerminal, sd.Group, sd.Group, sd.EnableDesc)
+		rowSearch(settingsTerminal, sd.Enable, sd.EnableDesc, "drawer side panel monitor files scripts ai notes 抽屉 侧边面板 监控 文件 脚本 助手")
+		row(settingsTerminal, sd.DockPosition, sd.DockPositionDesc)
+		row(settingsTerminal, sd.TabsRow, sd.TabsHint)
+		drawerMonitorAutoAlias := "resource monitor auto open"
+		switch state.language {
+		case i18n.Chinese:
+			drawerMonitorAutoAlias = "资源监控 自动打开 随连接"
+		case i18n.TraditionalChinese:
+			drawerMonitorAutoAlias = "資源監控 自動開啟 隨連線"
+		}
+		rowSearch(settingsTerminal, sd.AutoOpenRemote, sd.AutoOpenRemoteDesc, drawerMonitorAutoAlias)
+		row(settingsTerminal, sd.AutoOpenLocal, sd.AutoOpenLocalDesc)
+		row(settingsTerminal, sd.DefaultTab, sd.DefaultTabDesc)
+	}
 
 	tab = settingsTabTerminalAssist
 	group(settingsTerminal, m.Completion.Group, m.Completion.Group, "")
@@ -704,14 +721,16 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsConnection, m.SettingsStartupEnable, m.SettingsStartupEnableDescription)
 	row(settingsConnection, m.SettingsStartupRow, m.SettingsStartupDescription)
 	row(settingsConnection, m.SettingsStartupReuse, m.SettingsStartupReuseDescription)
-	monitorAutoAlias := "resource monitor auto open"
-	switch state.language {
-	case i18n.Chinese:
-		monitorAutoAlias = "资源监控 自动打开 随连接"
-	case i18n.TraditionalChinese:
-		monitorAutoAlias = "資源監控 自動開啟 隨連線"
+	if !state.sideDrawer.enabled || state.terminalOnly {
+		monitorAutoAlias := "resource monitor auto open"
+		switch state.language {
+		case i18n.Chinese:
+			monitorAutoAlias = "资源监控 自动打开 随连接"
+		case i18n.TraditionalChinese:
+			monitorAutoAlias = "資源監控 自動開啟 隨連線"
+		}
+		rowSearch(settingsConnection, m.SettingsMonitorAutoOpen, "", monitorAutoAlias)
 	}
-	rowSearch(settingsConnection, m.SettingsMonitorAutoOpen, "", monitorAutoAlias)
 	group(settingsConnection, m.SettingsSecProxy, m.SettingsSecProxy, "")
 	row(settingsConnection, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
 	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)

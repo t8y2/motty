@@ -29,6 +29,7 @@ SIDE_CATALOGS = [
     "remote_logs.go",
     "session_logs.go",
     "settings_demos.go",
+    "side_drawer.go",
     "ssh_sync.go",
     "triggers.go",
 ]

@@ -3912,6 +3912,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if result, handled := state.scrollHostFormPicker(event); handled {
 		return result
 	}
+	if state.modal == modalSideDrawerSettings {
+		return state.sideDrawerSettingsScroll(event)
+	}
 	if state.modal == modalModuleWindows {
 		return state.moduleWindowsDialogScroll(event)
 	}

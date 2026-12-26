@@ -23,6 +23,9 @@ func (s *State) noteSidebarCanExpandAll() bool {
 // workbench page: its width splitter, its tree and the preview of the selected
 // note.
 func (s *State) declareNoteSidebar() {
+	if s.sideDrawer.enabled && !s.terminalOnly {
+		return
+	}
 	if !s.noteSidebarVisible() || s.sidePanelDetached(sidePanelNotes) {
 		return
 	}
@@ -206,7 +209,7 @@ func (s *State) declareNoteSidebarTree(n *notesUI, width, height float32) {
 				s.switchBox(hitNoteSideLinked, s.pageFlag(!n.sideAll), linked)
 				ui.Text(linked).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(s.pal.text)
 			})
-			if !s.sidePanelDetached(sidePanelNotes) {
+			if !s.sideDrawerHosting(drawerTabNotes) && !s.sidePanelDetached(sidePanelNotes) {
 				s.noteIconButton(hitNoteSideClose, icons.X, s.noteText("Close notes sidebar", "关闭笔记侧栏"), 24, true)
 			}
 		})

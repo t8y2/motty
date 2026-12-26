@@ -1005,6 +1005,7 @@ func (state *State) paintTerminalBehaviorTab(page *settingsPage) {
 			func() { state.save() }, nil)
 	})
 	state.paintTerminalFindSettingsGroup(page)
+	state.paintSideDrawerSettings(page)
 }
 
 // paintTerminalAssistTab is Terminal › Completion & automation: what the
@@ -1102,7 +1103,9 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 			settingsChoiceRow(page, messages.SettingsRestore, messages.SettingsRestoreDescription, &state.restoreConnect, settingsRestoreChoices[:], state.settingsRestoreLabel,
 				func() { state.save() }, nil)
 			state.paintStartupSettings(page)
-			page.toggleRow(messages.SettingsMonitorAutoOpen, "", state.monitorPanelAutoOpen, hitSettingsMonitorAutoOpen)
+			if !state.sideDrawer.enabled || state.terminalOnly {
+				page.toggleRow(messages.SettingsMonitorAutoOpen, "", state.monitorPanelAutoOpen, hitSettingsMonitorAutoOpen)
+			}
 		})
 		page.group(messages.SettingsSecProxy, func() {
 			settingsChoiceRow(page, messages.SettingsNetworkProxy, messages.SettingsNetworkProxyDescription, &state.networkProxy, settingsNetworkProxyChoices[:], state.settingsNetworkProxyLabel,

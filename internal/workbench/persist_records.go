@@ -410,6 +410,12 @@ var syncedSettings = map[string]bool{
 	"command_inline_suggest_off":  true,
 	"command_accept_hint_off":     true,
 	"command_tab_cycle":           true,
+	"side_drawer_enabled":         true,
+	"side_drawer_auto_open":       true,
+	"side_drawer_auto_open_set":   true,
+	"side_drawer_local_auto_open": true,
+	"side_drawer_default_tab":     true,
+	"side_drawer_tabs":            true,
 }
 
 // deviceSettings are the savedState fields kept as installation records rather

@@ -797,6 +797,19 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitModuleWindowsSettingsOpen:
 		state.openModuleWindowsSettings()
 		return true
+	case hitSideDrawerSettingsOpen:
+		state.openSideDrawerSettings()
+		return true
+	case hitSettingsSideDrawerEnabled:
+		state.setSideDrawerEnabled(!state.sideDrawer.enabled)
+		return true
+	case hitSettingsSideDrawerAutoOpen:
+		state.sideDrawer.autoOpenRemote = !state.sideDrawer.autoOpenRemote
+		state.sideDrawer.autoOpenRemoteSet = true
+		changed = true
+	case hitSettingsSideDrawerLocalAutoOpen:
+		state.sideDrawer.autoOpenLocal = !state.sideDrawer.autoOpenLocal
+		changed = true
 	case hitSettingsTabNumbers:
 		changed = state.setTabNumbers(!state.tabNumbers)
 	case hitSettingsTabIcons:
@@ -908,6 +921,9 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		changed = true
 	case hitSettingsMonitorAutoOpen:
 		state.monitorPanelAutoOpen = !state.monitorPanelAutoOpen
+		if !state.sideDrawer.autoOpenRemoteSet {
+			state.sideDrawer.autoOpenRemote = state.monitorPanelAutoOpen
+		}
 		changed = true
 	case hitSettingsSSHPromptUsername:
 		state.sshPromptUsername = !state.sshPromptUsername
