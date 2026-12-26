@@ -1649,6 +1649,7 @@ var russianMessages = Messages{
 		SnippetBGRunFmt:                           "Выполняется в фоновом режиме: %q · %s",
 		SnippetBGDoneFmt:                          "Выполнение %q на %s завершено.",
 		SnippetBGFailedFmt:                        "Ошибка фонового выполнения %q: %v",
+		SnippetShowBarHint:                        "Показывать команду при наведении на кнопку",
 		SnippetLines:                              "Отправлять многострочные команды построчно",
 		SnippetShortcut:                           "Сочетание клавиш",
 		SnippetShortcutNone:                       "Задать сочетание клавиш",
