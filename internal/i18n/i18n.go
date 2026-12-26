@@ -99,6 +99,9 @@ type Messages struct {
 	// PasteReview holds the multi-line paste confirmation's texts; see
 	// paste_review.go.
 	PasteReview PasteReviewMessages
+	// PasteFiles holds the texts for pasting copied files into a terminal; see
+	// paste_files.go.
+	PasteFiles PasteFilesMessages
 	// SettingsDemos holds the settings rows' demos; see settings_demos.go.
 	SettingsDemos SettingsDemoMessages
 	// Autofill holds the autofill rules' texts; see autofill.go.

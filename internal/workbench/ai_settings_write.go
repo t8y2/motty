@@ -695,6 +695,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.pasteLineDelayMS = num }
 	case "terminal_paste_image":
 		change = func() { s.setPasteImage(on) }
+	case "terminal_paste_files":
+		change = func() { s.terminalPasteFiles = settingsPasteFilesChoices[idx] }
 	case "tab_title_mode":
 		change = func() { s.tabTitleMode = settingsTabTitleChoices[idx] }
 	case "tab_numbers":

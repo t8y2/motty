@@ -610,6 +610,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.PasteConfirmRow, tools.PasteConfirmDescription)
 	row(settingsTerminal, m.PasteReview.Interval, m.PasteReview.IntervalDescription)
 	row(settingsTerminal, tools.PasteImageRow, tools.PasteImageDescription)
+	row(settingsTerminal, m.PasteFiles.SettingRow, m.PasteFiles.SettingDescription)
 
 	tab = settingsTabTerminalBehavior
 	group(settingsTerminal, m.SettingsSecTabs, m.SettingsSecTabs, "")
