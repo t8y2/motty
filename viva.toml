@@ -15,7 +15,11 @@ url_schemes = ["ssh", "telnet", "sftp", "xshell", "xftp", "jms"]
 [[app.file_types]]
 name = "Markdown document"
 extensions = ["md", "markdown"]
-mime = "text/markdown"
+# Keep this association off Linux: viva would otherwise install a MIME package
+# and glob for these extensions, which makes GIO reclassify .md files to
+# Motty's private MIME. macOS and Windows keep their associations; leaving MIME
+# unset also avoids claiming the shared text/markdown handler.
+platforms = ["darwin", "windows"]
 uti = "net.daringfireball.markdown"
 
 [[app.file_types]]
