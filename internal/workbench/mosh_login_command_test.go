@@ -99,7 +99,7 @@ func TestMoshWaitingNoticeDoesNotTriggerLoginCommand(t *testing.T) {
 	options.Now = func() time.Duration { return now }
 	options.Invalidate = func() {}
 	state := newTestState(t, options)
-	state.hosts[0].LoginCommand = "echo ready"
+	state.hosts[0].LoginCommand = "echo first\necho second"
 
 	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
@@ -140,16 +140,22 @@ func TestMoshWaitingNoticeDoesNotTriggerLoginCommand(t *testing.T) {
 
 	ms.noticeIfSilent()
 	state.Wake()
-	now += loginCommandGrace + time.Second
+	now += loginCommandExecTimeout + time.Second
 	state.Wake()
 
 	if !session.term.initializing() {
-		t.Fatal("local MoshWaiting notice prematurely consumed the pending login command")
+		t.Fatal("local MoshWaiting notice prematurely consumed or aborted the pending login command")
 	}
 	if session.term.login.seen {
 		t.Fatal("local MoshWaiting notice marked remote output as seen")
 	}
-	if client.LastRecv().IsZero() == false {
+	if session.term.login.armedAt != 0 {
+		t.Fatalf("armedAt = %v while mosh link is still silent, want 0", session.term.login.armedAt)
+	}
+	if got := session.LoginCommandAborted(); got != "" {
+		t.Fatalf("multi-line login command aborted before first UDP datagram: %q", got)
+	}
+	if !client.LastRecv().IsZero() {
 		t.Fatal("expected no UDP response from silent peer")
 	}
 }
