@@ -54,10 +54,11 @@ type commandBlock struct {
 }
 
 type commandBlockRecorder struct {
-	enabled bool
-	nextID  uint64
-	stack   []commandContext
-	blocks  []commandBlock
+	enabled        bool
+	nextID         uint64
+	stack          []commandContext
+	blocks         []commandBlock
+	awaitingPrompt uint64 // completed block eligible only at the very next A
 
 	revision        uint64
 	cached          bool
@@ -87,11 +88,19 @@ func (t *Terminal) commandMarker(kind commandMarkerKind) {
 	t.commands.changed()
 	line, ok := t.CurrentLogical()
 	recorder := &t.commands
+	previous := recorder.awaitingPrompt
+	recorder.awaitingPrompt = 0
 	switch kind {
 	case commandMarkerPrompt:
 		if !ok || t.cx != 0 {
 			recorder.discardPrompt()
 			return
+		}
+		if previous != 0 && len(recorder.stack) == 0 && len(recorder.blocks) > 0 {
+			block := &recorder.blocks[len(recorder.blocks)-1]
+			if block.id == previous {
+				t.completeCommandBacktrace(block, t.histCount+t.cy)
+			}
 		}
 		if n := len(recorder.stack); n > 0 && recorder.stack[n-1].state == commandPrompt {
 			recorder.stack[n-1].prompt = line
@@ -190,6 +199,9 @@ func (t *Terminal) commandMarker(kind commandMarkerKind) {
 			block.resolvedStart, block.resolvedOutput, block.resolvedEnd = start, output, end
 		}
 		block.foldable = block.resolved && t.captureCommandStampRange(block, start, output, end)
+		if block.foldable {
+			recorder.awaitingPrompt = block.id
+		}
 	}
 }
 
@@ -267,25 +279,24 @@ func (t *Terminal) captureCommandStampRange(block *commandBlock, start, output, 
 	if start < 0 || output <= start || block.lastOutput == 0 || end <= output {
 		return false
 	}
-	block.stamps = block.stamps[:0]
+	block.stamps = t.appendCommandStamps(block.stamps[:0], start, end)
+	block.reflow = t.reflowEpoch
+	return len(block.stamps) > output-start && block.stamps[len(block.stamps)-1].logical == block.lastOutput
+}
+
+func (t *Terminal) appendCommandStamps(stamps []commandRowStamp, start, end int) []commandRowStamp {
 	for index := start; index < end; index++ {
 		line := t.bufferLine(index)
-		if line == nil {
-			return false
+		if line == nil || t.images != nil && t.images.hasLine(line.id) {
+			return nil
 		}
-		if t.images != nil && t.images.hasLine(line.id) {
-			return false
-		}
-		block.stamps = append(block.stamps, commandRowStamp{logical: line.logical, id: line.id, version: line.version})
+		stamps = append(stamps, commandRowStamp{logical: line.logical, id: line.id, version: line.version})
 	}
-	block.reflow = t.reflowEpoch
-	if len(block.stamps) == 0 || block.stamps[len(block.stamps)-1].logical != block.lastOutput {
-		return false
-	}
-	return len(block.stamps) > output-start
+	return stamps
 }
 
 func (recorder *commandBlockRecorder) reset() {
+	recorder.awaitingPrompt = 0
 	recorder.stack = recorder.stack[:0]
 	recorder.blocks = recorder.blocks[:0]
 	recorder.layoutCached = false
