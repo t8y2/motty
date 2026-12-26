@@ -283,6 +283,35 @@ func TestCancelListingReachesTheQueue(t *testing.T) {
 	panel.refresh(3)
 }
 
+// endsOnceAsked is the context of a listing that is given up right after the
+// worker has looked whether it still is wanted.
+type endsOnceAsked struct {
+	context.Context
+	end context.CancelFunc
+}
+
+func (ctx endsOnceAsked) Err() error {
+	defer ctx.end()
+	return ctx.Context.Err()
+}
+
+// The user leaves a folder before the goroutine that is to read it has begun. What
+// that then does with the result of the listing is for the race detector to see.
+func TestCancelListingBeforeItIsRead(t *testing.T) {
+	root, _ := fileTree(t)
+	peer, client := newScriptedPeer(t, root, func(*scriptedPeer) {})
+	panel := openFilePanel(t, client, OpenWithin)
+	ctx, end := context.WithCancel(context.Background())
+	listing := &pendingList{id: 1, ctx: endsOnceAsked{ctx, end}, cancel: end}
+	if result := panel.executeList(request{remote: "docs", listing: listing}, Result{}); !errors.Is(result.Err, ErrCanceled) {
+		t.Fatalf("listing = %v, want it canceled", result.Err)
+	}
+	panel.refresh(2)
+	if opened, _ := peer.counts(); opened != 1 {
+		t.Fatalf("%d channels opened, want that of the next listing only", opened)
+	}
+}
+
 // The server answers neither the listing nor the close of its channel.
 func TestRefreshWhenTheServerIgnoresTheClose(t *testing.T) {
 	for _, session := range fileSessions {

@@ -87,7 +87,9 @@ func (worker *Worker) executeList(next request, result Result) Result {
 		return result
 	}
 	answered := make(chan Result, 1)
-	go func() { answered <- worker.readListing(next, result) }()
+	// It fills in a result of its own: giving up writes to this one, maybe before
+	// the goroutine has begun.
+	go func(result Result) { answered <- worker.readListing(next, result) }(result)
 	silence := time.NewTimer(worker.listTimeout)
 	defer silence.Stop()
 	for {
