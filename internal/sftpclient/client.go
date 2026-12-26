@@ -419,7 +419,7 @@ func openChannelStalled(ctx context.Context, client *ssh.Client, bindLifetime bo
 	if err == nil {
 		verCtx, verCancel := context.WithTimeout(ctx, stall)
 		stopVer := context.AfterFunc(verCtx, channel.Abort)
-		opened, err = sftp.NewClientPipe(stream, stream)
+		opened, err = newClientPipe(stream, stream)
 		verStopped := stopVer()
 		verErr := verCtx.Err()
 		verCancel()

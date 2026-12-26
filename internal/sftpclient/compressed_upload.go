@@ -171,7 +171,7 @@ func (worker *Worker) uploadCompressed(remote Remote, next request, generation u
 	if info.IsDir() && existing != nil {
 		err = worker.mergeArchive(client, next, generation, payload, info, plan, skipped)
 	} else {
-		err = worker.publishArchive(client, next.remote, payload, info, next.policy, generation, next.id, skipped)
+		err = worker.publishArchive(newFileOwners(client), next.remote, payload, info, next.policy, generation, next.id, skipped)
 	}
 	if err != nil {
 		return 0, bytes, 0, err
@@ -276,7 +276,8 @@ func archiveDestination(client transferRemote, name string, source os.FileInfo, 
 	return info, nil
 }
 
-func (worker *Worker) publishArchive(client transferRemote, dest, payload string, info os.FileInfo, policy ExistingPolicy, generation, id uint64, skipped *UploadSkips) error {
+func (worker *Worker) publishArchive(owners *fileOwners, dest, payload string, info os.FileInfo, policy ExistingPolicy, generation, id uint64, skipped *UploadSkips) error {
+	client := owners.client
 	existing, err := archiveDestination(client, dest, info, policy)
 	if err != nil {
 		return err
@@ -292,6 +293,16 @@ func (worker *Worker) publishArchive(client transferRemote, dest, payload string
 		skipped.Files++
 		skipped.Bytes += info.Size()
 		return nil
+	}
+	if err := worker.finalizeUpload(generation, id, "chown", func() error {
+		owner, err := owners.original(dest, existing)
+		if err != nil {
+			return err
+		}
+		// Everything was unpacked before the first listing, so one will do for all.
+		return owners.carry(payload, owner, 0)
+	}); err != nil {
+		return err
 	}
 	if err := client.Chmod(payload, existing.Mode().Perm()); err != nil {
 		return err
@@ -312,6 +323,7 @@ func (worker *Worker) publishArchive(client transferRemote, dest, payload string
 // confirmed merge needs the same per-entry checks as an ordinary upload.
 // WalkDir ordered parents first. Restore their modes last, even on failure.
 func (worker *Worker) mergeArchive(client transferRemote, next request, generation uint64, payload string, root os.FileInfo, plan []localPlanItem, skipped *UploadSkips) (err error) {
+	owners := newFileOwners(client)
 	var modes []directoryMode
 	defer func() {
 		for i := len(modes) - 1; i >= 0; i-- {
@@ -357,7 +369,7 @@ func (worker *Worker) mergeArchive(client transferRemote, next request, generati
 		case item.link != "":
 			err = putRemoteLink(client, dest, item.link, next.policy)
 		default:
-			err = worker.publishArchive(client, dest, staged, item.info, next.policy, generation, next.id, skipped)
+			err = worker.publishArchive(owners, dest, staged, item.info, next.policy, generation, next.id, skipped)
 		}
 		if err != nil {
 			return err

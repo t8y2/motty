@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pkg/sftp"
 )
 
 // The SFTP protocol server and the shell share just the test's directory.
@@ -312,4 +314,86 @@ func TestCompressedMergeRejectsDestinationLinkAndRestoresPermissions(t *testing.
 		t.Fatalf("wrote through a destination link: %v", err)
 	}
 	checkArchiveCleanup(t, parent)
+}
+
+// An unpacked file is renamed over the one already there, so it needs that file's
+// owner as a staged upload does.
+func TestCompressedUploadKeepsTheOwnerOfAReplacedFile(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		server := newAttrServer(1000, 1000)
+		server.folder("/etc", 0o755)
+		server.file("/etc/app.conf", "before", 0o640, 4242, 4343)
+		server.file("/etc/payload", "after", 0o600, 1000, 1000)
+		server.before = func(method, _ string) error {
+			if method == "Chown" && refused {
+				return sftp.ErrSSHFxPermissionDenied
+			}
+			return nil
+		}
+		worker := server.worker(t)
+		generation := worker.snapshot()
+		remote, err := server.open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = remote.Close() })
+		client := remote.(transferRemote)
+		payload, err := client.Lstat("/etc/payload")
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = worker.publishArchive(newFileOwners(client), "/etc/app.conf", "/etc/payload", payload, ExistingReplace, generation, 0, new(UploadSkips))
+		want := attrNode{0o640, 4242, 4343, "after"}
+		if refused {
+			want.data = "before"
+		}
+		if errors.Is(err, errOwnerUnpreserved) != refused || err != nil && !refused {
+			t.Errorf("publish error = %v, refused = %v", err, refused)
+		}
+		if got := server.node("/etc/app.conf"); got != want {
+			t.Errorf("refused = %v: file = %+v, want %+v", refused, got, want)
+		}
+	}
+}
+
+// One listing of the folder they were unpacked into covers all files of an archive,
+// but each has to be in it with its own owner.
+func TestCompressedMergeLooksAtEveryFile(t *testing.T) {
+	for _, untold := range []bool{false, true} {
+		server := newAttrServer(1000, 1000)
+		server.folder("/etc", 0o755)
+		server.folder("/payload", 0o700)
+		server.ownerless = func(name string, listing bool) bool {
+			return !listing || untold && name == "/payload/b"
+		}
+		var plan []localPlanItem
+		for _, name := range []string{"a", "b"} {
+			server.file("/etc/"+name, "before", 0o640, 1000, 1000)
+			server.file("/payload/"+name, "after", 0o600, 1000, 1000)
+			plan = append(plan, localPlanItem{relative: name, info: attrInfo{name, server.node("/payload/" + name)}})
+		}
+		worker := server.worker(t)
+		client, err := server.open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = client.Close() })
+		err = worker.mergeArchive(client.(transferRemote), request{remote: "/etc", policy: ExistingReplace}, worker.snapshot(),
+			"/payload", attrInfo{"payload", server.node("/payload")}, plan, new(UploadSkips))
+		if errors.Is(err, errOwnerUnpreserved) != untold || err != nil && !untold {
+			t.Errorf("merge error = %v, second file untold = %v", err, untold)
+		}
+		want := attrNode{0o640, 1000, 1000, "after"}
+		if got := server.node("/etc/a"); got != want {
+			t.Errorf("untold = %v: first file = %+v, want %+v", untold, got, want)
+		}
+		if untold {
+			want.data = "before"
+		} else if server.listings != 2 {
+			t.Errorf("the files took %d listings, want one of each folder", server.listings)
+		}
+		if got := server.node("/etc/b"); got != want {
+			t.Errorf("untold = %v: second file = %+v, want %+v", untold, got, want)
+		}
+	}
 }
