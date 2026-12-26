@@ -94,6 +94,7 @@ func (s *State) closeNoteSidebar(id layoutcore.WorkspaceID) {
 		if v.content.imageCancel != nil {
 			v.content.imageCancel()
 		}
+		v.content.mermaid.close()
 		delete(s.noteSidebars, id)
 	}
 }

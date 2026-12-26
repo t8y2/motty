@@ -930,7 +930,9 @@ func (d *fileDocument) dispose() {
 		if cancel := d.note.content.imageCancel; cancel != nil {
 			cancel()
 		}
+		d.note.content.mermaid.close()
 	}
+	d.markdown.mermaid.close()
 
 	d.closeCanceled = nil
 	d.markdown.selection.EndDrag()
