@@ -136,9 +136,10 @@ type Host struct {
 	// itself. Empty keeps the quiet-output rule.
 	LoginPrompt    string
 	RemoteLogPaths []remoteLogPath
-	// Encoding is the character set of the remote shell's byte stream. Empty
-	// means UTF-8. A legacy server whose LANG names GB18030, Big5 or Shift_JIS
-	// needs its output decoded and its input encoded with that charset.
+	// Encoding is the character set of the remote shell's byte stream or an
+	// FTP server's file names. Empty means UTF-8. A legacy server whose LANG
+	// names GB18030, Big5 or Shift_JIS needs its output decoded and its input
+	// encoded with that charset.
 	Encoding string
 	// IdleKeepAlive types input into an idle shell at this interval, which some
 	// servers require to keep a session from being closed for inactivity. Zero

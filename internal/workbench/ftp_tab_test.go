@@ -61,6 +61,21 @@ func TestFTPModeRoundTrip(t *testing.T) {
 	}
 }
 
+func TestFTPEncodingRoundTrip(t *testing.T) {
+	for _, encoding := range []string{"GBK", "Shift_JIS"} {
+		h := Host{Protocol: protocolFTP, Address: "files.example.org", User: "alice", FTPMode: ftpclient.TLSRequired, Encoding: encoding}
+		h.normalizeEndpoint()
+		saved := savedHost{ID: "host_ftp", Label: "files", Address: h.Address, User: h.User, Port: h.Port, savedTransport: h.transport()}
+		if saved.Encoding != encoding {
+			t.Fatalf("saved encoding = %q, want %q", saved.Encoding, encoding)
+		}
+		hosts, _ := decodeHosts([]savedHost{saved}, nil, 1)
+		if len(hosts) != 1 || hosts[0].Encoding != encoding {
+			t.Fatalf("restored hosts = %+v, want encoding %q", hosts, encoding)
+		}
+	}
+}
+
 func TestFTPLaunchConfirmation(t *testing.T) {
 	for _, link := range []string{"ftp://u:p@files.example.org", "ftps://u:p@files.example.org", "xftp://ftp://u:p@files.example.org"} {
 		_, _, confirm, _, _ := launchText([]string{link})
