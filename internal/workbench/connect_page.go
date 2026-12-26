@@ -366,7 +366,7 @@ func (state *State) failureLine(session *Session) string {
 	case err == nil:
 		return ""
 	case session.shellFailed:
-		return fmt.Sprintf(m.ConnShellFailedFmt, err)
+		return state.shellFailureLine(err)
 	case errors.Is(err, sshconn.ErrHostKeyChanged):
 		return m.ConnChangedShort
 	case errors.Is(err, sshconn.ErrHostKeyRejected):
@@ -658,7 +658,7 @@ func (state *State) declareConnectionBody(session *Session, frame gfx.Rect) {
 		}
 		button.Variant(variant)
 	}
-	ui.Column().Fill().Background(pal.workspace).Items(ui.Center).Children(func() {
+	ui.Column().Fill().Background(state.wallpaperSurface(pal.workspace)).Items(ui.Center).Children(func() {
 		ui.Spacer().Grow(0.42)
 		// The card is a stack so its edge is a layer of its own: a border drawn by
 		// the content column would take a pixel from the layout.
@@ -1031,7 +1031,7 @@ func (state *State) declareRestoredSessionBody(session *Session, area gfx.Rect) 
 		ui.Button(label).Hit(state.paneIdentity(session, id), label).MinWidth(96).Variant(variant)
 	}
 
-	ui.Column().Fill().Background(pal.workspace).PadSides(max(24, area.Height*0.34), 0, 0, 0).Items(ui.Center).Children(func() {
+	ui.Column().Fill().Background(state.wallpaperSurface(pal.workspace)).PadSides(max(24, area.Height*0.34), 0, 0, 0).Items(ui.Center).Children(func() {
 		ui.Row().Gap(16).Items(ui.Center).Children(func() {
 			s.avatar = ui.Slot().Size(avatarSize, avatarSize)
 			ui.Column().Children(func() {

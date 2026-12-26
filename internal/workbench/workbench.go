@@ -403,7 +403,6 @@ var (
 	hitSFTPFolderBrowse    = tree.ID(sftpHits, "sftp-folder-browse")
 	hitSFTPPickerUp        = tree.ID(sftpHits, "sftp-picker-up")
 	hitSFTPPickerCrumbs    = tree.Sub(sftpHits, tree.Name("sftp-picker-crumb")) // + the ancestor index
-	hitSFTPEditor          = tree.ID(sftpHits, "sftp-editor")
 	hitSFTPBreadcrumbList  = tree.Sub(sftpHits, tree.Name("sftp-breadcrumb"))
 	hitSFTPEntryList       = tree.Sub(sftpHits, tree.Name("sftp-entry"))
 	hitSFTPColumnList      = tree.Sub(sftpHits, tree.Name("sftp-column"))
@@ -581,24 +580,32 @@ type State struct {
 	settingsTab bool
 	// settingsTabAnchor is the tab the settings page follows on the bar; zero
 	// leaves it last. When that tab is gone the settings tab comes back last.
-	settingsTabAnchor windowTab
-	fileTabOptions    []components.TabOption
-	windowTabOptions  []components.TabOption
-	fileTabStrip      tabStrip
-	fileManagerRect   gfx.Rect
-	remoteWindows     []*remoteToolsWindow
-	remoteWindow      *remoteToolsWindow  // set only on a native tool window's isolated presenter
-	x11               *x11Windows         // built-in X11 display server, created on first use
-	x11Mu             sync.Mutex          // guards the lazy creation of x11, which TCP clients also start
-	x11Server         x11fwd.ServerMode   // local X server for forwarded X11 sessions
-	x11RemoteMode     x11RemoteAccessMode // reach of the built-in X11 server's TCP port
-	x11Display        int                 // display number of that port: TCP 6000+x11Display
-	x11AllowedHosts   []string            // other computers the user allowed to connect
-	x11DisplayEdit    numberStepperEdit
-	x11RemoteErr      *x11RemoteError
-	x11Remote         *x11RemoteManager // own listener when the window has no Group
-	x11Access         x11AccessState    // pending "allow this device" questions
-	closed            bool
+	settingsTabAnchor     windowTab
+	fileTabOptions        []components.TabOption
+	windowTabOptions      []components.TabOption
+	fileTabStrip          tabStrip
+	fileManagerRect       gfx.Rect
+	remoteWindows         []*remoteToolsWindow
+	remotePanelWidth      [2]float32
+	remotePanelRects      [2]gfx.Rect
+	remotePanelDrawerOpen [2]bool
+	remotePanelOverDraw   [2]func(*ui.DrawContext)
+	// preferredDrawerPanel remembers which workspace panel (Monitor, Files,
+	// Processes, or Containers) should claim the single modal drawer slot when
+	// a narrow viewport cannot dock more than one of them side by side.
+	preferredDrawerPanel sidePanel
+	remoteWindow         *remoteToolsWindow  // set only on a native tool window's isolated presenter
+	x11                  *x11Windows         // built-in X11 display server, created on first use
+	x11Mu                sync.Mutex          // guards the lazy creation of x11, which TCP clients also start
+	x11Server            x11fwd.ServerMode   // local X server for forwarded X11 sessions
+	x11RemoteMode        x11RemoteAccessMode // reach of the built-in X11 server's TCP port
+	x11Display           int                 // display number of that port: TCP 6000+x11Display
+	x11AllowedHosts      []string            // other computers the user allowed to connect
+	x11DisplayEdit       numberStepperEdit
+	x11RemoteErr         *x11RemoteError
+	x11Remote            *x11RemoteManager // own listener when the window has no Group
+	x11Access            x11AccessState    // pending "allow this device" questions
+	closed               bool
 	// saveBlocked is set when the state file came from a newer build: nothing is
 	// ever written over it. stateNotice is the dialog that tells the user why a
 	// state file was not loaded as it was.
@@ -667,6 +674,7 @@ type State struct {
 	tabHover               windowTabHover
 	tabNumbers             bool // each tab shows its place number next to the name
 	tabIconsHidden         bool // the tab icons are hidden, keeping the label and the connection light
+	tabIPSuffix            bool
 	numberDuplicateTabs    bool
 	// hiddenNav is the set of page rows the sidebar leaves out. Hiding is the
 	// entry only: the page keeps its section, shortcuts and command entry.
@@ -713,7 +721,10 @@ type State struct {
 	forwards           []forwardRecord
 	// forwardTunnels are the SSH transports forwards use when no open tab
 	// carries one. They have no terminal and are never saved.
-	forwardTunnels     []*forwardTunnel
+	forwardTunnels []*forwardTunnel
+	// webBrowsers are the SSH browser windows web links opened through a jump
+	// route; they have no terminal or tab and live while their browser does.
+	webBrowsers        []*webRouteBrowser
 	selectedIdentityID uint32
 	selectedForwardID  uint32
 	selectedProxyID    uint32
@@ -836,18 +847,19 @@ type State struct {
 	desktopBar desktopFullscreenBar
 	// desktopAwake says this window already holds the sleep request for a visible
 	// remote desktop; see keepAwakeForDesktop.
-	desktopAwake    bool
-	hostView        hostViewMode
-	hostOrder       hostOrderMode
-	hostOrderMenu   bool
-	hostFields      hostListFields
-	hostFieldsMenu  bool
-	hostOrderButton gfx.Rect
-	hostSort        hostSortState
-	bg              backgroundState
-	hostsContent    float32
-	hostGroupMenu   bool
-	importMenu      bool
+	desktopAwake                           bool
+	hostView                               hostViewMode
+	hostOrder                              hostOrderMode
+	hostOrderMenu                          bool
+	hostFields                             hostListFields
+	hostFieldsMenu                         bool
+	hostOrderButton                        gfx.Rect
+	hostSort                               hostSortState
+	bg                                     backgroundState
+	backgroundDecoding, backgroundBlurring bool
+	hostsContent                           float32
+	hostGroupMenu                          bool
+	importMenu                             bool
 	// keysMenu is the open menu under the Keychain page's Add Key button.
 	keysMenu bool
 	// keysMore is the open menu under the Keychain page's More button, and
@@ -893,6 +905,8 @@ type State struct {
 	selectedWorkspaceTemplateID   string
 	workspaceLibraryExpanded      bool
 	workspaceLibraryPointerID     string
+	workspaceLibraryDrag          ui.DragState
+	workspaceLibraryDrop          func(gfx.ID, gfx.ID)
 	workspaceLibraryScroll        float32
 	workspaceLibraryScrollSynced  float32
 	workspaceLibraryBounds        gfx.Rect
@@ -983,6 +997,7 @@ type State struct {
 	// as the platform reported when it opened: the setting means nothing without it.
 	windowComposited atomic.Bool
 	iconColor        iconColor
+	iconArt          iconArtwork
 	logoSize         logoSize
 	networkProxy     networkProxyMode
 	// sshBrowser is the Chromium-family browser the SSH tab's browser opens.
@@ -1030,6 +1045,7 @@ type State struct {
 	// an open RDP session.
 	desktopResolution  desktopResolutionDialog
 	localStart         localStartPolicy
+	closedLocalTabs    []closedLocalTab
 	lastLocalDirectory string // where a local shell last was; a new local terminal starts there when no local tab is in front
 	localShellMenu     localShellSelect
 	// hiddenShells are the shells the pickers leave out, by their choice path.
@@ -1053,10 +1069,9 @@ type State struct {
 	workspaceMaxPanes           int
 	terminalFindPrefs           terminalFindPreferences
 	findSettingsUI              terminalFindSettingsUI
-	// terminalFindHistory is the recent find queries offered by the bar's
-	// drop-down, most recent first; findHistoryOpen is that drop-down's state.
+	// terminalFindHistory is the recent find queries the find field walks with
+	// the Up and Down keys, most recent first.
 	terminalFindHistory []string
-	findHistoryOpen     bool
 	// terminalZoomSaveTimer coalesces a primary+wheel burst into one save once the
 	// gesture settles; see scheduleTerminalZoomSave.
 	terminalZoomSaveTimer *time.Timer
@@ -1141,13 +1156,14 @@ type State struct {
 	xy             xySetup
 	// Requests from outside to connect (see launch.go), the link being asked
 	// about, and the update check.
-	launchBacklog [][]string
-	launchTarget  connection
-	update        updateState
-	updateAtStart bool
-	updateStarted bool
-	loginOn       bool
-	closeAction   closeAction
+	launchBacklog      [][]string
+	launchTarget       connection
+	update             updateState
+	updateAtStart      bool
+	updateAutoDownload bool
+	updateStarted      bool
+	loginOn            bool
+	closeAction        closeAction
 	// keepWindows is what quitting does with this window's record for the next
 	// launch: keep it, discard it, or ask first.
 	keepWindows keepWindowsPolicy
@@ -1696,7 +1712,7 @@ func (state *State) Close() {
 	state.noteActiveLocalDirectory()
 	state.save()
 	state.closeNoteWatches()
-	state.notes.clearNoteImages()
+	state.notes.clearNotePreview()
 	for id := range state.noteSidebars {
 		state.closeNoteSidebar(id)
 	}
@@ -1721,9 +1737,13 @@ func (state *State) Close() {
 		x11.closeAll()
 	}
 	state.closeSFTPWindows()
-	if state.update.install.cancel != nil {
-		state.update.install.cancel()
-		state.update.install.cancel = nil
+	if run := state.currentUpdateRun(); run.cancel != nil &&
+		(state.options.Group == nil || !state.options.Group.hasOtherUpdateWindow(state)) {
+		// Another open window carries the download on; the last one stops it.
+		run.cancel()
+		run.cancel = nil
+		run.serial++
+		*run = updateRun{serial: run.serial, autoTried: run.autoTried}
 	}
 	state.closeCompletionWorkers()
 	state.stopUpdateCheck()
@@ -1765,16 +1785,16 @@ func (state *State) Close() {
 			// output log its buffered tail and close the file here, or the
 			// shell's release below would drop the last chunks unwritten.
 			state.stopTerminalOutputLog(session.term)
+			if session.term.screen != nil {
+				session.term.screen.DiscardPendingImages()
+			}
 		}
 		if session.term != nil && session.term.shell != nil {
 			releaseShell(session.term.shell)
 		}
 		session.term.abandonShell()
 		session.term.stopIdleKeepAlive()
-		session.closeDesktop()
-		if session.conn != nil {
-			session.conn.Cancel()
-		}
+		session.endConnection()
 	}
 	for _, writer := range state.finishingLogs {
 		<-writer.done
@@ -1793,6 +1813,7 @@ func (state *State) Close() {
 		state.forwards[index].stop()
 	}
 	state.closeForwardTunnels()
+	state.closeWebBrowsers()
 	if p := state.appProtection; p != nil && (state.appLockEnabled() || p.busy) && len(state.profileWindows()) == 0 {
 		state.sealProfile()
 	}
@@ -1859,8 +1880,11 @@ func New(options Options) *State {
 		lookupSystemProxy:     systemproxy.Lookup,
 		syncDelay:             syncDelayDefault,
 		syncRetryBase:         syncRetryBaseDefault,
-		update:                updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault},
+		update:                updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault, run: &updateRun{}},
 		winChrome:             windowChrome{remember: options.RememberWindowFrame},
+	}
+	if options.Group != nil {
+		state.update.run = options.Group.sharedUpdateRun()
 	}
 	state.hostCatalog.syncedHostKeys = state.syncedHostKeysNow
 	state.restoreGlobalToggleShortcut(nil)
@@ -2947,6 +2971,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.setActiveSection(sectionForwards)
 		state.save()
 	case state.documentTabClick(id):
+	case state.remoteToolPanelClick(id):
 	case state.clickNotes(id):
 	case id == hitSnippets:
 		state.clearBroadcast()
@@ -2989,7 +3014,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case id == hitConnect:
 		state.connectTyped()
 	case id == hitAddHost || id == hitAddHostEmpty:
-		state.openHostDialog()
+		state.openNewHostDialog()
 	case id == hitAddHostGroup || id == hitNewHostGroup || id == hitHostsPanelNewGroup:
 		state.openNewHostGroup()
 	case id == hitImportSSHConfig:
@@ -2998,6 +3023,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.startElevatedTerminal("")
 	case id == hitWindowLocalTerminal || id == hitHostsLocalTerminal:
 		state.openLocalTerminal()
+	case id == hitReopenLocalTab:
+		state.reopenLocalTab()
 	case id == hitGitHub:
 		state.openExternal(aboutRepoURL)
 	case id == hitTheme:
@@ -3159,6 +3186,14 @@ func (state *State) openNewWindow() {
 	}
 }
 
+// Cancel first: closing the picture can wait for I/O on the connection's tunnel.
+func (session *Session) endConnection() {
+	if session.conn != nil {
+		session.conn.Cancel()
+	}
+	session.closeDesktop()
+}
+
 // closeSession ends a tab: its connection and shell are released and the
 // neighbouring tab, or the host list when it was the last, takes over.
 func (state *State) closeSession(id uint32) {
@@ -3208,11 +3243,18 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	state.finishSessionLog(session, sessionlog.StatusEnded, sessionlog.ReasonUserClosed)
 	state.cancelReconnect(session)
 	state.stopSessionForwards(session.ID, false)
-	if session.term != nil && session.term.shell != nil {
-		session.term.recording.stop()
-		releaseShell(session.term.shell)
-	}
 	if session.term != nil {
+		// Closing removes the session before the next pump can report shell
+		// termination. Complete any waiter and start background result expiry.
+		session.term.finishExec(endShell)
+		if session.term.screen != nil {
+			session.term.screen.DiscardPendingImages()
+		}
+		if session.term.shell != nil {
+			session.term.recording.stop()
+			releaseShell(session.term.shell)
+			session.term.shell = nil
+		}
 		state.stopTerminalOutputLog(session.term)
 	}
 	session.term.abandonShell()
@@ -3223,10 +3265,7 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	state.closeSFTP(session)
 	state.stopRemoteStats(session)
 	state.forgetMuxLogin(session.ID)
-	session.closeDesktop()
-	if session.conn != nil {
-		session.conn.Cancel()
-	}
+	session.endConnection()
 	if state.modalSession == id {
 		state.closeModal()
 	}
@@ -3401,6 +3440,7 @@ func (state *State) closeWorkspace(id layoutcore.WorkspaceID) {
 // closeWorkspaceNow releases a tab after the caller has handled confirmation.
 func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
 	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	state.rememberClosedLocalTab(id)
 	place := state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(id)})
 	previousSection := state.activeSection
 	wasActive := previousSection == sectionTerminal && state.deck.ActiveWorkspace() == id
@@ -3477,6 +3517,9 @@ func (state *State) clickHostDialog(id gfx.ID) {
 	if state.clickHostTags(id) {
 		return
 	}
+	if state.clickHostType(id) {
+		return
+	}
 	switch id {
 	case hitDialogClose, hitDialogCancel:
 		state.cancelHostTest()
@@ -3501,7 +3544,16 @@ func (state *State) clickHostDialog(id gfx.ID) {
 	}
 }
 
-// openHostDialog resets the form and shows the modal.
+// openNewHostDialog opens the New Host dialog directly on its form (defaulting
+// to SSH) with the grouped connection-type sidebar beside it on desktop-width
+// windows so SSH and RDP users need no extra modal step.
+func (state *State) openNewHostDialog() {
+	state.openHostDialog()
+}
+
+// openHostDialog resets the form and shows the modal on the form itself, for a
+// prefilled target, a host being edited or copied, and the dialogs that add a
+// host for something else.
 func (state *State) openHostDialog() {
 	state.cancelHostTest()
 	state.editor.newSSHPort = state.defaultSSHPort
@@ -3662,11 +3714,17 @@ func (state *State) connectParsed(parsed connection) {
 
 // setLinkPassword gives host the one-time password a link carried and starts a
 // new link origin for it. The origin outlives the password, which is cleared
-// once answered, so the connection still knows it is a ticket's own.
+// once answered, so the connection still knows it is a ticket's own. The
+// credential is the login the link asked for, so an SSH connection offers the
+// password methods directly instead of probing keys or an agent first;
+// a restricted gateway may end the connection over that probe.
 func (state *State) setLinkPassword(host *Host, password string) {
 	host.linkPassword = password
 	if password == "" {
 		return
+	}
+	if host.isSSH() {
+		host.Auth = authPassword
 	}
 	state.nextLinkOrigin++
 	host.linkOrigin = state.nextLinkOrigin
@@ -3700,6 +3758,9 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		}
 		if parsed.interactiveOnly {
 			chosen.InteractiveOnly = true
+		}
+		if parsed.idleKeepAlive > 0 {
+			chosen.IdleKeepAlive = parsed.idleKeepAlive
 		}
 		state.selectedHostID = chosen.ID
 		state.openParsedHost(chosen, parsed.files, newTab)
@@ -3751,6 +3812,9 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 	// on agent or X11 forwarding.
 	if adhoc.quickConnect && adhoc.Protocol == protocolSSH {
 		state.sshHostDefaults.applyTo(&adhoc)
+	}
+	if parsed.idleKeepAlive > 0 {
+		adhoc.IdleKeepAlive = parsed.idleKeepAlive
 	}
 	adhoc.finish()
 	adhoc.Label = adhoc.target
@@ -4084,6 +4148,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		if result, handled := state.documentTabPointer(event); handled {
 			return result
 		}
+		if result, handled := state.remoteToolPanelPointer(event); handled {
+			return result
+		}
 	}
 	if result, handled := state.monitorPointer(event); handled {
 		return result
@@ -4402,6 +4469,9 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 		if result, handled := state.documentTabKey(event); handled {
 			return result
 		}
+		if result, handled := state.remoteToolPanelKey(event); handled {
+			return result
+		}
 	}
 	if result, handled := state.modalFilePropertiesKey(event); handled {
 		return result
@@ -4547,6 +4617,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result := state.hostFormKey(event); result.Handled {
+		return result
+	}
+	if result := state.hostTypeKey(event); result.Handled {
 		return result
 	}
 	if result, handled := state.transferCenterKey(event); handled {
@@ -4907,11 +4980,13 @@ func (state *State) sessionOnSerialDevice(device string) *Session {
 	return nil
 }
 
-// openWebHost opens a web-link host in the system browser: it has no session,
-// no tab and no connection of its own.
+// openWebHost opens a web-link host: through its jump route in the isolated
+// SSH browser when one applies, and otherwise in the system browser.
 func (state *State) openWebHost(host Host) {
 	state.selectedHostID = host.ID
-	state.openExternal(host.Address)
+	if !state.openRoutedWebHost(host) {
+		state.openExternal(host.Address)
+	}
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()
 	}

@@ -361,6 +361,9 @@ func TestHandshakeVersionsAndSecurity(t *testing.T) {
 		if int(client.Security) != int(test.security) {
 			t.Fatalf("security = %d", client.Security)
 		}
+		if client.Apple != (test.version == "889") {
+			t.Fatalf("Apple = %v for RFB 003.%s", client.Apple, test.version)
+		}
 		if len(encodings) != len(DefaultEncodings) || encodings[0] != EncodingZRLE {
 			t.Fatalf("encodings = %v", encodings)
 		}

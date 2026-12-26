@@ -114,7 +114,6 @@ func (m *sftpMarquee) apply() {
 		}
 		if rows[i].selected != selected {
 			rows[i].selected = selected
-			rows[i].cells[0] = sftpSelectionCell(selected)
 		}
 	}
 	m.folder.selected = min(max(m.row, -1), len(rows)-1)
@@ -209,7 +208,7 @@ func (state *State) sftpMarqueePointer(event gfx.PointerEvent) (gfx.EventResult,
 		if event.Button != gfx.PointerButtonPrimary || event.ClickCount < 1 {
 			return gfx.EventResult{}, false
 		}
-		if view.dialog != sftpDialogNone || view.editPath != "" {
+		if view.dialog != sftpDialogNone {
 			return gfx.EventResult{}, false
 		}
 		folder := view.active()
@@ -217,7 +216,7 @@ func (state *State) sftpMarqueePointer(event gfx.PointerEvent) (gfx.EventResult,
 			return gfx.EventResult{}, false
 		}
 		s := &state.chrome.sftpPanel
-		if s.view != view || !s.listSlot.Valid() || s.listRows.Width <= 0 {
+		if s.view.Value() != view || !s.listSlot.Valid() || s.listRows.Width <= 0 {
 			return gfx.EventResult{}, false
 		}
 		marquee.begin(folder, view.local, s.listRows, gfx.Point{X: event.X, Y: event.Y}, event.Modifiers)

@@ -394,7 +394,7 @@ func TestCopyToFTPSetsFolderModes(t *testing.T) {
 		source.folder("/tree/closed", 0)
 		source.file("/tree/file", "new", 0o600, 1000, 1000)
 		server := modeFTP{newFakeFTP(), refuse}
-		remote := OpenFTP(func() (FTPAccount, error) { return server, nil })
+		remote := OpenFTP(func() (FTPAccount, error) { return server, nil }, "")
 		worker := NewWorker(func() (Remote, error) { return remote, nil }, nil)
 		defer worker.Close()
 		worker.QueueRemoteCopy(RemoteCopyRequest{

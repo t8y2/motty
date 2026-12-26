@@ -85,11 +85,13 @@ func TestSFTPSidebarDisplaySettingsPopover(t *testing.T) {
 		}
 	}
 
-	// Default: name, size, modified visible; owner, group, permissions hidden.
-	for _, hidden := range []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
-		if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSFTPColumnList.At(int(hidden))); ok {
-			t.Fatalf("column %v should be hidden by default", hidden)
-		}
+	// The saved defaults keep detail columns hidden so local panels stay compact;
+	// remote panels fill them in automatically.
+	if state.sftpColumns.detailsEnabled() {
+		t.Fatal("saved default columns should not store detail columns")
+	}
+	if !state.sftpPanelColumns().detailsEnabled() {
+		t.Fatal("remote sidebar should show automatic detail columns")
 	}
 
 	// Legacy untouched default string migrates to the new default order.
@@ -111,14 +113,30 @@ func TestSFTPSidebarDisplaySettingsPopover(t *testing.T) {
 		if key == sftpColumnName && !hit.Disabled {
 			t.Fatal("name column checkbox should be disabled")
 		}
+		if !hit.Checked {
+			t.Fatalf("popover checkbox for column %v should be checked", key)
+		}
 		if hit.Bounds.Y <= prevY {
 			t.Fatalf("popover checkbox for %v at y=%v is not below previous y=%v", key, hit.Bounds.Y, prevY)
 		}
 		prevY = hit.Bounds.Y
 	}
 
-	// Enable permissions, owner, and group; columns should become active immediately.
-	for _, key := range []sftpColumnKey{sftpColumnPermissions, sftpColumnOwner, sftpColumnGroup} {
+	// Turning the automatic detail columns off records the choice and updates
+	// the panel immediately.
+	details := []sftpColumnKey{sftpColumnPermissions, sftpColumnOwner, sftpColumnGroup}
+	for _, key := range details {
+		clickHitID(t, view, hitSFTPDisplaySettingsChecks.At(int(key)))
+		if state.sftpColumns.enabled(key) {
+			t.Fatalf("column %v should be disabled after clicking checkbox", key)
+		}
+		if !state.sftpColumns.customized {
+			t.Fatalf("disabling column %v should record a customized layout", key)
+		}
+	}
+
+	// Turning them back on keeps the same explicit layout.
+	for _, key := range details {
 		clickHitID(t, view, hitSFTPDisplaySettingsChecks.At(int(key)))
 		if !state.sftpColumns.enabled(key) {
 			t.Fatalf("column %v should be enabled after clicking checkbox", key)
@@ -186,9 +204,13 @@ func TestSFTPWorkspaceDisplaySettingsPopover(t *testing.T) {
 		if _, ok := hitByIDSnapshot(view.Snapshot().Hits, sftpWindowDisplaySettings[side]); !ok {
 			t.Fatalf("display settings button missing on workspace side %d", side)
 		}
-		for _, hidden := range []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
-			if _, ok := hitByIDSnapshot(view.Snapshot().Hits, sftpWindowSortHits[side].At(int(hidden))); ok {
-				t.Fatalf("side %d column %v should be hidden by default", side, hidden)
+		wantDetails := side == 1
+		if got := w.ui.panes[side].columns.detailsEnabled(); got != wantDetails {
+			t.Fatalf("side %d detail columns = %t, want %t", side, got, wantDetails)
+		}
+		for _, key := range []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
+			if got := w.ui.panes[side].columns.enabled(key); got != wantDetails {
+				t.Fatalf("side %d column %v enabled = %t, want %t", side, key, got, wantDetails)
 			}
 		}
 	}
@@ -205,18 +227,26 @@ func TestSFTPWorkspaceDisplaySettingsPopover(t *testing.T) {
 	// Both local (0) and remote (1) panes immediately show the enabled columns.
 	for side := range 2 {
 		for _, key := range []sftpColumnKey{sftpColumnPermissions, sftpColumnOwner, sftpColumnGroup} {
+			if !w.ui.panes[side].columns.enabled(key) {
+				t.Fatalf("side %d column %v missing after enabling", side, key)
+			}
 			if _, ok := hitByIDSnapshot(view.Snapshot().Hits, sftpWindowSortHits[side].At(int(key))); !ok {
 				t.Fatalf("side %d header missing column %v after enabling", side, key)
 			}
 		}
 	}
 
-	// Reset restores defaults across both panes.
+	// Reset restores the saved defaults: the local pane hides detail columns
+	// again while the remote pane refills them automatically.
 	clickHitID(t, view, hitSFTPDisplaySettingsReset)
 	for side := range 2 {
+		wantDetails := side == 1
 		for _, key := range []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
-			if _, ok := hitByIDSnapshot(view.Snapshot().Hits, sftpWindowSortHits[side].At(int(key))); ok {
-				t.Fatalf("side %d header still shows %v after reset", side, key)
+			if got := w.ui.panes[side].columns.enabled(key); got != wantDetails {
+				t.Fatalf("side %d column %v after reset enabled = %t, want %t", side, key, got, wantDetails)
+			}
+			if _, ok := hitByIDSnapshot(view.Snapshot().Hits, sftpWindowSortHits[side].At(int(key))); ok != wantDetails {
+				t.Fatalf("side %d header for %v after reset visible = %t, want %t", side, key, ok, wantDetails)
 			}
 		}
 	}

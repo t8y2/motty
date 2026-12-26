@@ -1,7 +1,9 @@
 package sshconn
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -298,5 +300,53 @@ func TestSubshellDirectoryIntegration(t *testing.T) {
 				t.Fatalf("directory report: %v %q", err, out)
 			}
 		})
+	}
+}
+
+func TestWSLIntegrationChangesToTranslatedDriveDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash unavailable: %v", err)
+	}
+	root := t.TempDir()
+	mount := filepath.Join(root, "custom mount", "project")
+	if err := os.MkdirAll(mount, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Stand in for wslpath, which runs inside the same distribution as the shell.
+	stub := `#!/bin/sh
+[ "$1" = -u ] && [ "$2" = 'C:\some project' ] || exit 1
+printf '%s\n' ` + shellQuote(mount) + "\n"
+	if err := os.WriteFile(filepath.Join(root, "wslpath"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	script := wslReportFunction + `
+__motty_wsl_cd 'C:\some project' || exit 2
+printf '%s\n' "$PWD"
+if __motty_wsl_cd 'D:\unavailable'; then exit 3; fi
+printf '%s\n' "$PWD"
+`
+	command := exec.Command(bash, "-c", script)
+	command.Dir = root
+	command.Env = append(os.Environ(), "PATH="+root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("change directory: %v\n%s", err, output)
+	}
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	if len(lines) != 2 || lines[0] != lines[1] {
+		t.Fatalf("working directories changed after failed translation: %q", output)
+	}
+	got, err := os.Stat(lines[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.Stat(mount)
+	if err != nil || !os.SameFile(got, want) {
+		t.Fatalf("working directory = %q, want %q", lines[0], mount)
 	}
 }

@@ -60,6 +60,8 @@ type fakeServer struct {
 	deny map[string]int
 	// sizeReply maps a path to a SIZE reply code (e.g. 502 not implemented).
 	sizeReply map[string]int
+	// opts records the arguments of OPTS commands the client sent at login.
+	opts []string
 
 	data chan net.Conn
 }
@@ -161,6 +163,11 @@ func (server *fakeServer) handle(conn net.Conn) {
 			}
 			say("230 logged in")
 		case "TYPE", "UTF8", "PBSZ", "PROT":
+			say("200 ok")
+		case "OPTS":
+			server.mu.Lock()
+			server.opts = append(server.opts, argument)
+			server.mu.Unlock()
 			say("200 ok")
 		case "QUIT":
 			// The flag goes up before the reply, so a client that reads the 221
@@ -480,6 +487,29 @@ func TestClientAcceptsAMultilineGreeting(t *testing.T) {
 	client := server.dial(t, Config{TLS: TLSOff})
 	if cwd, err := client.Getwd(); err != nil || cwd != "/" {
 		t.Fatalf("Getwd = %q, %v", cwd, err)
+	}
+}
+
+// A server that advertises UTF8 is asked to use UTF-8 for the default
+// filename encoding, and to leave its own names alone when a legacy charset is
+// configured.
+func TestFTPClientFilenameEncodingOption(t *testing.T) {
+	for _, test := range []struct {
+		encoding string
+		want     string
+	}{
+		{"", "UTF8 ON"},
+		{"UTF-8", "UTF8 ON"},
+		{"GBK", "UTF8 OFF"},
+	} {
+		server := newFakeServer(t)
+		server.dial(t, Config{TLS: TLSOff, Encoding: test.encoding})
+		server.mu.Lock()
+		opts := append([]string(nil), server.opts...)
+		server.mu.Unlock()
+		if len(opts) != 1 || opts[0] != test.want {
+			t.Fatalf("encoding %q sent OPTS %v, want [%s]", test.encoding, opts, test.want)
+		}
 	}
 }
 
@@ -1313,4 +1343,23 @@ func TestDialDataUsesClientContext(t *testing.T) {
 		t.Fatal("dialLocked did not unblock on context cancel")
 	}
 	<-released
+}
+
+func TestIsNotFoundFTP_PureFTPd(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		text string
+		want bool
+	}{
+		{550, "550 Can't check for file existence", true},
+		{550, "550 Cannot check for file existence", true},
+		{450, "450 Can't check for file existence", true},
+		{550, "550 Permission denied", false},
+		{500, "500 Can't check for file existence", false},
+	} {
+		got := isNotFoundFTP(&ftpError{code: tc.code, text: tc.text})
+		if got != tc.want {
+			t.Errorf("isNotFoundFTP(%d %q) = %v, want %v", tc.code, tc.text, got, tc.want)
+		}
+	}
 }

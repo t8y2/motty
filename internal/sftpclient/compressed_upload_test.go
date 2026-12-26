@@ -332,10 +332,11 @@ func TestCompressedUploadKeepsTheOwnerOfAReplacedFile(t *testing.T) {
 		}
 		worker := server.worker(t)
 		generation := worker.snapshot()
-		remote, err := worker.remote(generation)
+		remote, err := server.open()
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = remote.Close() })
 		client := remote.(transferRemote)
 		payload, err := client.Lstat("/etc/payload")
 		if err != nil {

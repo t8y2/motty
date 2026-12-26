@@ -26,6 +26,7 @@ type x11WindowView struct {
 	server  *x11.Server
 	window  *app.ContentWindow
 	surface gfx.Surface
+	present *x11.PresentBuffer
 	hit     gfx.ID
 
 	width, height int // X window size in pixels
@@ -297,7 +298,7 @@ func (view *x11WindowView) paint(canvas *gfx.Canvas, size gfx.Size) {
 	if view.closed {
 		return
 	}
-	view.server.PresentWindow(view.id, &view.surface)
+	view.present, _ = view.server.PresentWindow(view.id, &view.surface, view.present)
 	sw, sh := view.surface.Size()
 	if sw > 0 && sh > 0 {
 		view.width, view.height = sw, sh

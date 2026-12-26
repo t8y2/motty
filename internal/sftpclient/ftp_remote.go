@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"motty/internal/charset"
 	"motty/internal/ftpclient"
 )
 
@@ -43,9 +44,10 @@ type FTPOpener func() (FTPAccount, error)
 // OpenFTP returns the file backend for an FTP or FTPS server. Its listing is
 // MLSD where the server speaks it and ls-style text where it does not, so a size
 // or a time is as exact as the server chooses to be, and an account has no owner
-// to name.
-func OpenFTP(open FTPOpener) Remote {
-	return &ftpRemote{open: open}
+// to name. encoding is the charset of the server's file names, one of
+// charset.Encodings; empty is UTF-8.
+func OpenFTP(open FTPOpener, encoding string) Remote {
+	return &ftpRemote{open: open, encoding: encoding}
 }
 
 // IsFTP reports the FTP backend, so the panel leaves out what FTP cannot do:
@@ -58,7 +60,8 @@ func IsFTP(remote Remote) bool {
 // ftpRemote is one FTP account as the file panel sees it: a session for its
 // commands and one session per transfer in flight.
 type ftpRemote struct {
-	open FTPOpener
+	open     FTPOpener
+	encoding string
 
 	mu        sync.Mutex
 	session   FTPAccount
@@ -166,13 +169,25 @@ func (remote *ftpRemote) ReadDir(directory string) ([]os.FileInfo, error) {
 	}
 	infos := make([]os.FileInfo, 0, len(entries))
 	for _, entry := range entries {
-		if entry.Name == "." || entry.Name == ".." || entry.Name == "" || strings.ContainsAny(entry.Name, "/\\\x00\r\n") {
+		if !validFTPName(entry.Name, remote.encoding) {
 			err = errInvalidFTPName
 			continue
 		}
 		infos = append(infos, ftpEntryInfo(entry))
 	}
 	return infos, err
+}
+
+// validFTPName reports whether a listed name is one path component under the
+// server's filename encoding. A legacy multibyte encoding such as GBK or
+// Shift_JIS can use 0x5C as a character's trailing byte, so raw bytes are
+// judged only after decoding the name the way the panel displays it; a real
+// separator or control byte remains in the decoded text and is refused.
+func validFTPName(name, encoding string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	return !strings.ContainsAny(charset.DecodeFilename(name, encoding), "/\\\x00\r\n")
 }
 
 // Lstat describes one name itself. FTP resolves nothing on the client's behalf,
@@ -572,7 +587,9 @@ func mapFTPError(err error) error {
 	text := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(text, "no such file"), strings.Contains(text, "not found"),
-		strings.Contains(text, "cannot find"), strings.Contains(text, "nothing to"):
+		strings.Contains(text, "cannot find"), strings.Contains(text, "nothing to"),
+		strings.Contains(text, "can't check for file existence"),
+		strings.Contains(text, "cannot check for file existence"):
 		return fmt.Errorf("%w: %s", os.ErrNotExist, err)
 	case strings.Contains(text, "permission"), strings.Contains(text, "denied"),
 		strings.Contains(text, "not allowed"), strings.Contains(text, "read-only"),

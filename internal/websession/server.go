@@ -29,8 +29,8 @@ import (
 // session: the browser's Connection adapter and this service own one
 // sshconn.Conn, its shells, file backends and forwarded streams.
 type Service struct {
-	// Upgrader upgrades the HTTP request. A nil Upgrader allows any origin, as
-	// the spike's relay does; a deployment can set its own.
+	// Upgrader upgrades the HTTP request. A nil Upgrader uses
+	// gorilla/websocket's default origin check.
 	Upgrader *websocket.Upgrader
 	// StoredKey and StoredCertificate answer the identity references the
 	// browser sends. Nil skips stored identities, as sshconn does.
@@ -131,7 +131,7 @@ func (service *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	upgrader := service.Upgrader
 	if upgrader == nil {
-		upgrader = &websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		upgrader = &websocket.Upgrader{}
 	}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -518,9 +518,15 @@ func (session *serverSession) dispatch(op string, raw json.RawMessage) (any, fun
 			output []byte
 			err    error
 		)
-		if args.Password != "" {
+		useSudo := args.Sudo || args.Password != ""
+		switch {
+		case useSudo && len(args.Input) > 0:
+			output, err = session.conn.RunSudoCommandInput(session.ctx, args.Command, args.Input, args.Password, args.Limit)
+		case useSudo:
 			output, err = session.conn.RunSudoCommand(session.ctx, args.Command, args.Password, args.Limit)
-		} else {
+		case len(args.Input) > 0:
+			output, err = session.conn.RunCommandInput(session.ctx, args.Command, args.Input, args.Limit)
+		default:
 			output, err = session.conn.RunCommand(session.ctx, args.Command, args.Limit)
 		}
 		return RunCommandResult{Output: output}, nil, err
@@ -1278,7 +1284,16 @@ func (session *serverSession) streamCommand(raw json.RawMessage) (any, func(), e
 				return true
 			}
 			var err error
+			useSudo := args.Sudo || args.Password != ""
 			switch {
+			case useSudo && len(args.Input) > 0 && args.SkipLongLines:
+				err = errors.New("websession: sudo stdin streaming cannot skip long lines")
+			case useSudo && len(args.Input) > 0:
+				err = session.conn.StreamSudoCommandInput(ctx, args.Command, args.Input, args.Password, args.Limit, line)
+			case useSudo && args.SkipLongLines:
+				err = session.conn.StreamSudoCommandSkippingLongLines(ctx, args.Command, args.Password, args.Limit, line)
+			case useSudo:
+				err = session.conn.StreamSudoCommand(ctx, args.Command, args.Password, args.Limit, line)
 			case len(args.Input) > 0:
 				err = session.conn.StreamCommandInput(ctx, args.Command, args.Input, args.Limit, line)
 			case args.SkipLongLines:

@@ -220,6 +220,9 @@ func applyAudio(config *rdpcore.Options, opts desktop.Options) {
 // returns ErrAuthFailed when the server refused the account, and
 // ErrAuthRequired when there is no password to try.
 func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop.Options) (*Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	host, portText, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, fmt.Errorf("rdp: address %q: %w", address, err)
@@ -260,14 +263,19 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 		config.Drives = append(config.Drives, rdpcore.DriveRedirect{Name: folder.Name, LocalPath: folder.Path})
 	}
 	// H.264 is offered only where this machine has a decoder for it. Without
-	// one the capability is not advertised, and the server paints with
-	// RemoteFX or ClearCodec instead of sending pictures the client cannot show.
+	// one the capability is not advertised, and default automatic encoding
+	// falls back to lossless 32-bit bitmap instead of lossy ClearCodec/NSCodec.
 	if config.GFX && !opts.NoH264 {
+		hasCPU := h264Supported()
 		if gpuH264Supported() {
 			config.H264TextureDecoderFactory = newH264TextureDecoder
+			if hasCPU {
+				config.H264DecoderFactory = newH264Decoder
+			}
+		} else if hasCPU {
 			config.H264DecoderFactory = newH264Decoder
-		} else if h264Supported() {
-			config.H264DecoderFactory = newH264Decoder
+		} else if opts.Encoding == desktop.EncodingAuto {
+			config.GFX = false
 		}
 	}
 	config.Dial = transport.dialConn
@@ -499,16 +507,6 @@ func (t *sessionTransport) connected() {
 	}
 }
 
-// close shuts the connection the library dialed last: when the library ends
-// a connection on its own account it leaves the socket open.
-func (t *sessionTransport) close() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.current != nil {
-		t.current.Close()
-	}
-}
-
 // clampSize holds a requested desktop to what the server's display channel
 // accepts: an even width, and sides between minSize and maxSize.
 func clampSize(width, height int) (int, int) {
@@ -637,7 +635,6 @@ func (session *Session) finish(err error) {
 	session.pointerVersion++
 	close(session.done)
 	session.mu.Unlock()
-	session.transport.close()
 	session.wake()
 }
 

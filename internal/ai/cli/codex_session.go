@@ -425,13 +425,47 @@ func (s *codexSession) onNotification(method string, params json.RawMessage) {
 	}
 }
 
-func codexMCPOverrides(foreign []string, url, server string, names []string) []string {
+// Codex publishes MCP tools under a per-server namespace (for example
+// mcp__motty_ab12) and routes a call without a namespace only to the default
+// functions namespace. Models and relays that omit the namespace field get
+// "unsupported call: terminal_exec" for every Motty tool. Codex's
+// non_prefixed_mcp_tool_names option can place a server named functions in
+// that default namespace, so both bare and namespaced calls resolve.
+const (
+	codexDefaultNamespaceServer = "functions"
+	codexNonPrefixedFeature     = "non_prefixed_mcp_tool_names"
+)
+
+// codexDefaultNamespace reports whether this Codex build can publish Motty's
+// tools in the default functions namespace. A user-defined server of the same
+// name keeps the isolated per-session server name, because config layers
+// merge that server's fields with the override.
+func codexDefaultNamespace(c command, foreign []string) bool {
+	if _, ok := c.features[codexNonPrefixedFeature]; !ok {
+		return false
+	}
+	for _, name := range foreign {
+		if name == codexDefaultNamespaceServer {
+			return false
+		}
+	}
+	return true
+}
+
+func codexMCPOverrides(foreign []string, url, server string, names []string, defaultNamespace bool) []string {
 	entries := make([]string, 0, len(foreign)+1)
 	for _, name := range foreign {
+		if defaultNamespace && name == server {
+			continue
+		}
 		entries = append(entries, strconv.Quote(name)+"={enabled=false}")
 	}
 	entries = append(entries, strconv.Quote(server)+"={url="+strconv.Quote(url)+`,bearer_token_env_var="MOTTY_CLI_TOKEN",required=true,default_tools_approval_mode="approve",enabled_tools=`+jsonString(names)+",tool_timeout_sec=900}")
-	return append(append([]string{}, codexControls...), "mcp_servers={"+strings.Join(entries, ",")+"}")
+	overrides := append([]string{}, codexControls...)
+	if defaultNamespace {
+		overrides = append(overrides, `features.`+codexNonPrefixedFeature+`={enabled=true,server_names=["functions"]}`)
+	}
+	return append(overrides, "mcp_servers={"+strings.Join(entries, ",")+"}")
 }
 
 func newCodexSession(parent context.Context, kind string, base command, req llm.Request, setup codexSetup, key string) (*codexSession, error) {
@@ -454,6 +488,10 @@ func newCodexSession(parent context.Context, kind string, base command, req llm.
 	foreign, err := foreignMCP(parent, kind, base, dir)
 	if err != nil {
 		return fail(err)
+	}
+	defaultNamespace := codexDefaultNamespace(base, foreign)
+	if defaultNamespace {
+		s.serverName = codexDefaultNamespaceServer
 	}
 	token := mcp.GenerateToken()
 	names := make([]string, 0, len(req.Tools))
@@ -486,7 +524,7 @@ func newCodexSession(parent context.Context, kind string, base command, req llm.
 	c := base
 	c.dir = dir
 	args := append(append([]string{}, base.args...), "app-server", "--listen", "stdio://")
-	c.args = withOverrides(args, codexMCPOverrides(foreign, endpoint, s.serverName, names))
+	c.args = withOverrides(args, codexMCPOverrides(foreign, endpoint, s.serverName, names, defaultNamespace))
 	c.env = append(append([]string{}, base.env...), "MOTTY_CLI_TOKEN="+token)
 	rpc, err := startCodexRPC(c, s.onNotification)
 	if err != nil {
@@ -767,7 +805,18 @@ type codexRPC struct {
 	pending map[int]chan codexReply
 	closed  bool
 
-	notify    func(method string, params json.RawMessage)
+	notify func(method string, params json.RawMessage)
+	// serve answers a request the child sends; nil refuses every one. version
+	// marks each message as JSON-RPC 2.0, which ACP agents require and the
+	// Codex app server does not.
+	serve   func(method string, params json.RawMessage) (any, error)
+	version bool
+	// stderr keeps the start of the child's diagnostics, read only after the
+	// process is reaped, to tell a missing login from another failure.
+	stderr *boundedWriter
+	// stray keeps the start of what the child printed that is not JSON, such
+	// as a login prompt; guarded by mu.
+	stray     []byte
 	done      chan struct{} // closed when the reader stops
 	waitDone  chan struct{} // closed when the process is reaped
 	closeOnce sync.Once
@@ -780,6 +829,12 @@ type codexReply struct {
 }
 
 func startCodexRPC(c command, notify func(string, json.RawMessage)) (*codexRPC, error) {
+	return startRPC(c, notify, nil, false)
+}
+
+// startRPC starts the child and reads its messages. serve, when set, answers
+// the child's requests in the reader's goroutine.
+func startRPC(c command, notify func(string, json.RawMessage), serve func(string, json.RawMessage) (any, error), version bool) (*codexRPC, error) {
 	childCtx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(childCtx, c.program, c.args...)
 	cmd.Dir = c.dir
@@ -798,8 +853,9 @@ func startCodexRPC(c command, notify func(string, json.RawMessage)) (*codexRPC, 
 		return nil, errors.New("cli: execution_failed")
 	}
 	// The process can warn on stderr for its whole life; an unread pipe would
-	// eventually block it.
-	cmd.Stderr = io.Discard
+	// eventually block it. Past its limit the writer drops what comes.
+	stderr := &boundedWriter{limit: maxStderr}
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		cancel()
 		var missing *exec.Error
@@ -814,6 +870,9 @@ func startCodexRPC(c command, notify func(string, json.RawMessage)) (*codexRPC, 
 		stdin:    stdin,
 		pending:  map[int]chan codexReply{},
 		notify:   notify,
+		serve:    serve,
+		version:  version,
+		stderr:   stderr,
 		done:     make(chan struct{}),
 		waitDone: make(chan struct{}),
 	}
@@ -848,10 +907,21 @@ func (r *codexRPC) handleLine(line []byte) {
 		Error  json.RawMessage `json:"error"`
 	}
 	if json.Unmarshal(line, &msg) != nil {
+		r.mu.Lock()
+		if len(r.stray) < 8<<10 {
+			r.stray = append(append(r.stray, line[:min(len(line), 8<<10-len(r.stray))]...), '\n')
+		}
+		r.mu.Unlock()
 		return
 	}
 	hasID := len(msg.ID) > 0 && !bytes.Equal(msg.ID, []byte("null"))
 	if hasID && msg.Method != "" {
+		if r.serve != nil {
+			if result, err := r.serve(msg.Method, msg.Params); err == nil {
+				_ = r.write(map[string]any{"id": msg.ID, "result": result})
+				return
+			}
+		}
 		// A server-to-client request (approval, user input, dynamic tool). None
 		// is enabled for Motty's sessions; refusing it keeps the turn from
 		// waiting forever on an unanswered request.
@@ -897,6 +967,9 @@ func (r *codexRPC) write(v any) error {
 	r.mu.Unlock()
 	if closed {
 		return errors.New("cli: execution_failed")
+	}
+	if m, ok := v.(map[string]any); ok && r.version {
+		m["jsonrpc"] = "2.0"
 	}
 	if err := json.NewEncoder(r.stdin).Encode(v); err != nil {
 		return errors.New("cli: execution_failed")
@@ -947,6 +1020,17 @@ func (r *codexRPC) request(ctx context.Context, method string, params any) (json
 		delete(r.pending, id)
 		r.mu.Unlock()
 		return nil, ctx.Err()
+	}
+}
+
+// exitedForLogin waits briefly for a child that stopped answering to exit,
+// and reports whether its stderr says it needs a login.
+func (r *codexRPC) exitedForLogin() bool {
+	select {
+	case <-r.waitDone:
+		return loginRequired(r.stderr.data)
+	case <-time.After(2 * time.Second):
+		return false
 	}
 }
 

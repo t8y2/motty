@@ -68,7 +68,6 @@ func (state *State) findOriginLabel(origin terminalFindOrigin) string {
 
 var findSettingsHits = tree.Feature("terminal-find-preferences")
 var (
-	hitFindSettingsDismiss = tree.ID(findSettingsHits, "dismiss")
 	hitFindSettingsReset   = tree.ID(findSettingsHits, "reset")
 	hitFindSettingsOpacity = tree.ID(findSettingsHits, "opacity")
 	hitFindSettingsOrigin  = tree.ID(findSettingsHits, "origin")
@@ -89,8 +88,6 @@ const (
 )
 
 type terminalFindSettingsUI struct {
-	open    bool
-	session uint32
 	// foreground and background are the colors the page pickers are bound to:
 	// copied from the preferences as the page declares them, and written back
 	// when a picker applies its panel.
@@ -101,14 +98,9 @@ type terminalFindSettingsUI struct {
 	// preferences as the page declares them and written back when they change.
 	opacity      ui.SliderState
 	originChoice terminalFindOrigin
-	// focus is the control the next paint gives the keyboard back to, after the
-	// settings popover closes.
-	focus gfx.ID
 }
 
 func (v *terminalFindSettingsUI) close() {
-	v.open = false
-	v.focus = gfx.ID{}
 	// A picker whose surface left the window would otherwise reopen its panel
 	// the next time the surface is declared; the zero value is closed.
 	v.foregroundPicker = ui.ColorPickerState{}
@@ -118,12 +110,6 @@ func (v *terminalFindSettingsUI) close() {
 func (state *State) findSettingsOnPage() bool {
 	return state.modal == modalNone && state.activeSection == sectionSettings &&
 		state.settingsCategory == settingsTerminal
-}
-
-func (state *State) findSettingsOnBar() bool {
-	v := &state.findSettingsUI
-	session, ok := state.activeTerminalFind()
-	return v.open && ok && session.ID == v.session && session.term.find.open
 }
 
 // applyFindPreferences stores the preferences and repaints an open find bar.
@@ -306,72 +292,19 @@ func (state *State) declareFindPreview() ui.Box {
 	return preview
 }
 
-// settleFindPreferences gives the keyboard back to where the settings were
-// closed from, and leaves the pickers when neither surface shows them.
-func (state *State) settleFindPreferences(canvas *gfx.Canvas) {
-	v := &state.findSettingsUI
-	if !v.focus.IsZero() {
-		canvas.RequestFocus(v.focus)
-		v.focus = gfx.ID{}
-	}
-	if !state.findSettingsOnBar() && !state.findSettingsOnPage() {
-		v.close()
-	}
-}
-
-// declareFindSettingsPopover declares the preferences popover of the find bar in
-// the page, hanging off the settings button. The settings page's copy of these
-// controls is declared in its own rows.
-func (state *State) declareFindSettingsPopover(anchor ui.Box) {
-	v, m := &state.findSettingsUI, state.messages.FindSettings
-	if !v.open || !state.findSettingsOnBar() {
-		return
-	}
-	dismissed := ui.Popover(anchor, &v.open, ui.PopoverSpec{
-		Scope: hitFindSettingsDismiss, DismissID: hitFindSettingsDismiss,
-		Align: ui.End, Offset: 6, Width: 370, Title: m.Title,
-		ConsumeOutsidePress: true,
-	}, func() {
-		for _, setting := range [...]struct {
-			which findPreference
-			label string
-		}{
-			{findPreferenceForeground, m.Foreground}, {findPreferenceBackground, m.Background},
-			{findPreferenceOpacity, m.Opacity}, {findPreferenceOrigin, m.Origin},
-			{findPreferenceWrap, m.WrapAround},
-		} {
-			ui.Row().Height(32).Gap(8).Items(ui.Center).Shrink(0).Children(func() {
-				ui.Text(setting.label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(state.pal.text).Width(144).Shrink(0).Ellipsis()
-				state.declareFindPreference(setting.which)
-			})
-		}
-		state.declareFindPreview().FillWidth().Height(32)
-		ui.Button(m.Reset).Outline().Hit(hitFindSettingsReset, m.Reset).FillWidth().Shrink(0)
-	})
-	if dismissed {
-		// The page closed the panel; the keyboard goes back to the find field,
-		// as it does when the application's own dismiss handler closes it.
-		ui.After(func() {
-			v.focus = hitTerminalFindField
-			if session, ok := state.activeTerminalFind(); ok {
-				v.focus = state.paneIdentity(session, hitTerminalFindField)
-			}
-		})
+// settleFindPreferences leaves the pickers when the settings page stops showing
+// them, so a panel does not reopen when the page is shown again.
+func (state *State) settleFindPreferences(_ *gfx.Canvas) {
+	if !state.findSettingsOnPage() {
+		state.findSettingsUI.close()
 	}
 }
 
 func (state *State) clickFindPreferences(id gfx.ID) bool {
-	v := &state.findSettingsUI
-	if !state.findSettingsOnBar() && !state.findSettingsOnPage() {
+	if !state.findSettingsOnPage() {
 		return false
 	}
 	switch id {
-	case hitFindSettingsDismiss:
-		v.close()
-		v.focus = hitTerminalFindField
-		if session, ok := state.activeTerminalFind(); ok {
-			v.focus = state.paneIdentity(session, hitTerminalFindField)
-		}
 	case hitFindSettingsReset:
 		state.setFindPreferences(defaultTerminalFindPreferences)
 	case hitFindSettingsWrap:

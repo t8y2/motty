@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 
 	"motty/internal/shellkind"
+	"motty/internal/termoutput"
 	"motty/internal/termsize"
 )
 
@@ -417,11 +418,7 @@ func (session *Session) fail(err error) {
 func (session *Session) Drain(dst []byte) []byte {
 	session.mu.Lock()
 	dst = append(dst, session.data...)
-	if cap(session.data) > 4*maxPendingOutput {
-		session.data = nil
-	} else {
-		session.data = session.data[:0]
-	}
+	session.data = termoutput.AfterDrain(session.data)
 	session.mu.Unlock()
 	session.space.Broadcast()
 	return dst

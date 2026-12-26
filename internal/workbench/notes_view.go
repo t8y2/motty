@@ -55,6 +55,7 @@ type noteViewState struct {
 	inlineFolder, inlineNew bool
 	inline                  text.Editor
 	focus                   gfx.ID
+	outline                 noteOutline
 	menu                    string
 	menuID                  string
 	menuFolder              bool
@@ -217,7 +218,6 @@ func (s *State) commitNoteInline(n *notesUI) bool {
 	v.inlineID = ""
 	v.inlineNew = false
 	n.error = ""
-	n.saveDetail = ""
 	s.noteTokens()
 	s.save()
 	return true
@@ -251,6 +251,8 @@ func (s *State) noteViewClick(id gfx.ID) bool {
 		return true
 	}
 	switch id {
+	case hitNoteOutline:
+		n.openNoteOutline()
 	case hitNoteTreeMore:
 		v.menu = "tree"
 		v.overlayFrom = id

@@ -74,7 +74,9 @@ func (state *State) localShellChoiceLabel(program string) string {
 func (state *State) declareLocalStartupFields(height float32, directoryLabel, directoryHint, commandLabel string) {
 	editor, form := &state.editor, &state.editor.form
 	directory := ui.Slot().Height(height)
-	state.declareHostTextField(directory, &form.startupDirectoryField, hitDialogStartupDirectory, &editor.startupDirectory, directoryLabel, directoryHint, false, height)
+	// The folder is a path: the keyboard's entry into it selects the whole
+	// value, so a paste replaces it (#3549).
+	state.declareHostPathField(directory, &form.startupDirectoryField, hitDialogStartupDirectory, &editor.startupDirectory, directoryLabel, directoryHint, height)
 	command := ui.Slot().Height(height)
 	state.declareHostTextField(command, &form.startupCommandField, hitDialogStartupCommand, &editor.startupCommand, commandLabel, "", false, height)
 }

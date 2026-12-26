@@ -762,6 +762,9 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if result, handled := state.documentTabShortcut(event); handled {
 		return result
 	}
+	if result, handled := state.remoteToolPanelShortcut(event); handled {
+		return result
+	}
 	if result := state.noteEditingKey(event); result.Handled {
 		return result
 	}
@@ -777,7 +780,7 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 	if result, handled := state.sftpClipboardShortcut(event, action); handled {
 		return result
 	}
-	if result, handled := state.sftpEditorClipboardShortcut(event, action); handled {
+	if result, handled := state.sftpDialogClipboardShortcut(event, action); handled {
 		return result
 	}
 	if action == shortcutSelectAll {
@@ -929,9 +932,17 @@ func (state *State) terminalPasteChord() keymap.Chord {
 // shortcutTextInput includes native inputs owned by embedded presenters, whose
 // editors are resolved separately from EditorFor by the main window.
 func (state *State) shortcutTextInput(target gfx.ID) bool {
+	if target.IsZero() {
+		return false
+	}
 	context := app.TextInputContext{ID: target}
+	if (state.dockedRemoteToolForHit(target) != nil || state.dockedRemoteToolWithModal() != nil) &&
+		state.chrome.windowPage != nil && state.chrome.windowPage.TextInput(context) != nil {
+		return true
+	}
 	return state.EditorFor(target) != nil || state.SFTPTabInput(context) != nil ||
 		state.DocumentTabInput(context) != nil ||
+		state.RemoteToolPanelInput(context) != nil ||
 		state.SFTPInput(context) != nil || state.RemoteToolsInput(context) != nil ||
 		state.AIPanelInput(context) != nil
 }
@@ -1366,16 +1377,16 @@ func editorSelectedText(editor *text.Editor) string {
 	return editor.String()[editor.ByteOffset(selection.Start):editor.ByteOffset(selection.End)]
 }
 
-// sftpEditorClipboardShortcut handles copy/paste while the docked SFTP editor
-// or dialog is open, keeping non-editor panel focus from leaking to the
-// terminal command line or multi-line paste review modal.
-func (state *State) sftpEditorClipboardShortcut(event gfx.KeyEvent, action shortcutAction) (gfx.EventResult, bool) {
+// sftpDialogClipboardShortcut handles copy/paste while an SFTP dialog is open,
+// keeping non-editor panel focus from leaking to the terminal command line or
+// multi-line paste review modal.
+func (state *State) sftpDialogClipboardShortcut(event gfx.KeyEvent, action shortcutAction) (gfx.EventResult, bool) {
 	if (action != shortcutCopy && action != shortcutPaste) ||
 		state.activeSection != sectionTerminal || state.modalBlocksPanel() || !state.filesPanelShown() {
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.files == nil || (session.files.editPath == "" && !session.files.dialogOpen()) {
+	if !ok || session.files == nil || !session.files.dialogOpen() {
 		return gfx.EventResult{}, false
 	}
 	_, target, embedded := state.decodePaneHit(event.Target)
@@ -1393,11 +1404,7 @@ func (state *State) sftpEditorClipboardShortcut(event gfx.KeyEvent, action short
 			if state.options.ClipboardText != nil {
 				value, err := state.options.ClipboardText()
 				if err == nil && value != "" {
-					if target == hitSFTPEditor {
-						value = strings.ReplaceAll(strings.ReplaceAll(value, "\r\n", "\n"), "\r", "\n")
-					} else {
-						value = text.SingleLine(value)
-					}
+					value = text.SingleLine(value)
 					app.TextEvent{Kind: app.TextPaste, Text: value}.Apply(editor)
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}

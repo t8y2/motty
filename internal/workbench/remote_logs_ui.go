@@ -162,7 +162,7 @@ func (state *State) declareRemoteLogs() {
 	}
 	ui.Part("remote-logs")
 	ui.Column().Absolute().Left(frame.X).Top(frame.Y+frame.Height-height).
-		Size(frame.Width, height).Clip().Background(p.workspace).Children(func() {
+		Size(frame.Width, height).Clip().Background(state.wallpaperSurface(p.workspace)).Children(func() {
 		ui.Slot().Height(remoteLogSplitHeight).FillWidth().Background(p.surface).HitWith(hitRemoteLogDivider, m.Title, gfx.HitOptions{SkipFocus: true, Cursor: gfx.PointerCursorResizeVertical}).
 			Draw(func(d *ui.DrawContext) {
 				d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: d.Rect.Width, Height: 1}, p.line)
@@ -392,10 +392,14 @@ func (state *State) declareRemoteLogOutput(session *Session, view *remoteLogView
 				}
 				view.lastOffset = area.Offset
 			} else if area.Offset != view.lastOffset {
-				// The wheel or a drag moved the log: following follows only
-				// while the view is still at its end, as the old log's switch
-				// showed.
-				view.follow = area.AtEnd()
+				// The wheel or a drag moved the log: scrolling away from the
+				// end pauses following. Reaching the end again does not resume
+				// it: the auto-scroll switch stays off until the switch or End
+				// turns it back on, so an explicit pause is not undone by a
+				// scroll gesture or its momentum.
+				if view.follow {
+					view.follow = area.AtEnd()
+				}
 				view.lastFollow = view.follow
 				view.lastOffset = area.Offset
 			}
@@ -481,6 +485,8 @@ func (view *remoteLogView) editPath(mode remoteLogForm, path remoteLogPath) {
 	view.formMode, view.formOriginal, view.formError = mode, path, ""
 	view.name.SetText(path.Name)
 	view.path = *text.NewEditor(path.Path)
+	// The dialog opens on the name field; the path field selects its whole value
+	// when the keyboard enters it (ui.SelectAllOnFocus).
 }
 
 func (state *State) declareRemoteLogForm(session *Session, view *remoteLogView) {
@@ -508,6 +514,8 @@ func (state *State) declareRemoteLogForm(session *Session, view *remoteLogView) 
 				ui.Text(m.Name)
 				ui.TextField(&view.name, m.Name, "", ui.WithID(hitRemoteLogName)).Height(32)
 				ui.Text(m.Path)
+				// The field holds a path: the keyboard's entry into it selects the
+				// whole path, so a paste replaces it (#3549).
 				ui.Slot().FillWidth().Height(32).Draw(func(d *ui.DrawContext) {
 					value := view.path.String()
 					focused := d.Canvas.Focused() == hitRemoteLogPath
@@ -515,6 +523,7 @@ func (state *State) declareRemoteLogForm(session *Session, view *remoteLogView) 
 					components.PaintInput(d.Canvas, *d.Theme, d.Rect, components.InputSnapshot{
 						ID: hitRemoteLogPath, Label: m.Path, Value: value, Placeholder: "/var/log/app*.log",
 						Focused: focused, PlatformEditing: focused && value != "",
+						SelectAllOnFocus: true,
 					})
 				})
 			}
@@ -1029,7 +1038,9 @@ func (view *remoteLogView) keyLogOutput(event gfx.KeyEvent) gfx.EventResult {
 	default:
 		return gfx.EventResult{}
 	}
-	view.follow = area.AtEnd()
+	if view.follow {
+		view.follow = area.AtEnd()
+	}
 	view.lastFollow = view.follow
 	view.lastOffset = area.Offset
 	return gfx.EventResult{Handled: true, Repaint: true}

@@ -204,7 +204,11 @@ func snippetRecordFits(entry snippet, order int) bool {
 // primary modifier is written as the primary one, not as the key it is on this
 // platform, so another platform reads it as its own.
 func (entry snippet) saved(order int) savedSnippet {
-	saved := savedSnippet{RecordID: entry.recordID, Name: entry.Name, Command: entry.Command, Run: entry.Run, Background: entry.Background, Lines: entry.Lines, Group: entry.Group, Icon: entry.Icon.saved(), Order: order}
+	saved := savedSnippet{
+		RecordID: entry.recordID, Name: entry.Name, Command: entry.Command,
+		Run: entry.Run, Background: entry.Background, Lines: entry.Lines, NoBarHint: entry.NoBarHint,
+		Group: entry.Group, Icon: entry.Icon.saved(), Order: order,
+	}
 	if entry.Shortcut.Valid() {
 		saved.Shortcut = entry.Shortcut.Name()
 		saved.ShortcutModifiers = uint8(entry.Shortcut.Modifiers &^ keymap.Primary)
@@ -338,6 +342,7 @@ var syncedSettings = map[string]bool{
 	"terminal_middle_click_paste_off": true,
 	"terminal_tab_title":              true, // read legacy shared preference
 	"tab_title_mode":                  true,
+	"tab_ip_suffix":                   true,
 	"number_duplicate_tabs":           true,
 	"terminal_show_latency":           true,
 	"toolbars":                        true,
@@ -702,6 +707,13 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 	for _, entity := range entityFields {
 		if entity.kind == kindHost && uniqueHostIDs(saved.Hosts) {
 			entries, base.maxOrd, err = appendHostEntries(entries, base, defaults, saved.Hosts, base.maxOrd)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			continue
+		}
+		if entity.kind == kindWorkspaceTemplate {
+			entries, base.maxOrd, err = appendEntityEntries(entries, base, defaults, entity, saved.WorkspaceTemplates, base.maxOrd)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -1298,18 +1310,17 @@ func (base *configBase) acceptLocal(entries []configstore.Entry, local localWrit
 	for _, entry := range entries {
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		payloads[key] = entry.Payload
-		// A host's ordinal is the catalog position the user can change, so it has
-		// to be read back from the record that was just written. Every other kind
-		// keeps the ordinal this base already knows: their payloads do not carry a
-		// meaningful one (recordPayload.Ord is omitted when it is zero, and synced
-		// settings never set it), so decoding would replace a known ordinal with 0.
-		var payload recordPayload
-		decoded := json.Unmarshal(entry.Payload, &payload) == nil
-		if ord, known := base.ords[key]; known && !(decoded && entry.Kind == kindHost) {
+		// Keep known positions for unchanged records and for settings,
+		// which have no ordinal. A moved item carries its new position in
+		// the payload we just wrote, even when its data is unchanged.
+		if ord, known := base.ords[key]; known {
 			ords[key] = ord
-			continue
+			if entry.Kind == kindSetting || entry.Kind == kindDeviceSetting || bytes.Equal(base.payloads[key], entry.Payload) {
+				continue
+			}
 		}
-		if decoded {
+		var payload recordPayload
+		if json.Unmarshal(entry.Payload, &payload) == nil {
 			ords[key] = payload.Ord
 		}
 	}

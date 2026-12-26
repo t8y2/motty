@@ -631,6 +631,59 @@ func TestListFollowsLinkedDirectory(t *testing.T) {
 	}
 }
 
+// The fake ls behaves like the BusyBox one: no --time-style, "?" for anything
+// outside ASCII unless the locale is UTF-8, and dates in the zone of TZ.
+func TestListWithoutTimeStyleKeepsNamesAndTimes(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh is not installed")
+	}
+	bin := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in *--time-style*) echo "ls: unrecognized option: time-style=+%s" >&2; exit 1;; esac
+case "$LC_ALL" in *UTF-8*) name='报告.txt';; *) name='??????.txt';; esac
+case "$TZ" in UTC0) clock=00:15;; *) clock=08:15;; esac
+echo "-rw-r--r--    1 0        0                5 Mar  2 $clock $name"
+`
+	if err := os.WriteFile(filepath.Join(bin, "ls"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	client, _ := newClient(func(command string, p *scriptPeer) {
+		var stdout, stderr bytes.Buffer
+		cmd := exec.Command("sh", "-c", command)
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "TZ=CST-8")
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		p.ch.waitErr = cmd.Run()
+		p.ch.stderr = stderr.String()
+		p.send(stdout.String())
+		p.end()
+	})
+	items, err := client.List("/data")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("List = %+v, %v", items, err)
+	}
+	stat, err := client.Stat("/data/报告.txt", true)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	for _, item := range []Item{items[0], stat} {
+		if item.Name != "报告.txt" {
+			t.Errorf("name = %q, want 报告.txt", item.Name)
+		}
+		if got := item.ModTime.UTC().Format("Jan _2 15:04"); got != "Mar  2 00:15" {
+			t.Errorf("time = %s, want Mar  2 00:15 UTC", got)
+		}
+	}
+}
+
+// The dates are UTC, so the year they leave out is the one in UTC as well.
+func TestParseListingTakesTheYearInUTC(t *testing.T) {
+	now := time.Date(2025, 12, 31, 20, 0, 0, 0, time.FixedZone("", -5*3600))
+	items, _ := ParseListing([]byte("-rw-r--r-- 1 0 0 5 Jan  1 00:30 new\n"), now)
+	if len(items) != 1 || !items[0].ModTime.Equal(time.Date(2026, 1, 1, 0, 30, 0, 0, time.UTC)) {
+		t.Fatalf("items = %+v", items)
+	}
+}
+
 func TestRunBoundsOutput(t *testing.T) {
 	client, _ := newClient(func(_ string, p *scriptPeer) {
 		defer p.end()

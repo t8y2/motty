@@ -967,8 +967,10 @@ func remoteModifier(key gfx.Key) (desktop.Key, bool) {
 		return desktop.KeyShift, true
 	case gfx.KeyControlLeft, gfx.KeyControlRight:
 		return desktop.KeyControl, true
-	case gfx.KeyAltLeft, gfx.KeyAltRight:
+	case gfx.KeyAltLeft:
 		return desktop.KeyAlt, true
+	case gfx.KeyAltRight:
+		return desktop.KeyAltRight, true
 	case gfx.KeyMetaLeft, gfx.KeyMetaRight:
 		return desktop.KeyMeta, true
 	}
@@ -1538,14 +1540,20 @@ func (state *State) desktopScroll(session *Session, event gfx.ScrollEvent) gfx.E
 	area := state.desktopGeometryAtSize(session, event.Viewport).area
 	view.wheel.X += event.StepXIn(desktopWheelStep, area.Width)
 	view.wheel.Y += event.StepYIn(desktopWheelStep, area.Height)
+	notchStep := desktopWheelStep
+	if scaler, ok := view.session.(desktop.WheelScaler); ok {
+		if step := scaler.WheelPixelsPerNotch(); step > 0 {
+			notchStep = step
+		}
+	}
 	notches := func(accumulated *float32) int {
-		whole := int(*accumulated / desktopWheelStep)
-		*accumulated -= float32(whole) * desktopWheelStep
+		whole := int(*accumulated / notchStep)
+		*accumulated -= float32(whole) * notchStep
 		return whole
 	}
 	wheel := desktop.Wheel{X: notches(&view.wheel.X), Y: notches(&view.wheel.Y)}
 	if wheel != (desktop.Wheel{}) {
-		x, y := view.remote(state.desktopGeometryAtSize(session, event.Viewport).area, event.X, event.Y)
+		x, y := view.remote(area, event.X, event.Y)
 		_ = view.session.SendWheel(x, y, wheel, view.buttons)
 	}
 	return gfx.EventResult{Handled: true}
@@ -1588,6 +1596,7 @@ func (state *State) desktopText(sessionID uint32, event app.TextEvent) app.TextS
 	}
 	typing := !view.released && !view.ended
 	if typing && (event.Kind == app.TextInsert || event.Kind == app.TextPaste || event.Kind == app.TextPasteNoText) {
+		state.tabHover = windowTabHover{}
 		view.desktopUserInput()
 	}
 	switch event.Kind {
@@ -1943,11 +1952,12 @@ func (state *State) declareDesktopBody(session *Session, bounds gfx.Rect) {
 		}
 	}
 	if view.chromeless || view.fullscreen {
+		// The picture fills the pane or the whole window: a view that shows the
+		// picture alone drops the bars, and a fullscreen view keeps only its
+		// floating bar over the picture. Absolute children paint after the
+		// picture, so declaring the bars here would lay them over it.
 		ui.Stack().Fill().Background(pal.workspace).Children(func() {
-			state.declareDesktopInfoBar(session, view, s, bounds, title, status, showStatus, false)
-			state.declareDesktopStrip(session, view, s, true)
-			ui.Slot().Absolute().Left(0).Right(0).Top(infoBarHeight).Bottom(desktopStripHeight).
-				Background(state.ground(state.termPal.terminal)).Draw(s.pictureDraw)
+			ui.Slot().Fill().Background(state.ground(state.termPal.terminal)).Draw(s.pictureDraw)
 			state.declareDesktopEnded(session, view.area.X-bounds.X, view.area.Y-bounds.Y)
 			state.declareDesktopAI(session, view.area.X-bounds.X, view.area.Y-bounds.Y)
 			if view.fullscreen {
@@ -1957,31 +1967,28 @@ func (state *State) declareDesktopBody(session *Session, bounds gfx.Rect) {
 		return
 	}
 	ui.Column().Fill().Background(pal.workspace).Children(func() {
-		state.declareDesktopInfoBar(session, view, s, bounds, title, status, showStatus, true)
+		state.declareDesktopInfoBar(session, view, s, bounds, title, status, showStatus)
 		ui.Stack().Grow(1).Children(func() {
 			ui.Slot().Fill().Background(state.ground(state.termPal.terminal)).Draw(s.pictureDraw)
 			state.declareDesktopEnded(session, 0, 0)
 			state.declareDesktopAI(session, 0, 0)
 		})
-		state.declareDesktopStrip(session, view, s, false)
+		state.declareDesktopStrip(session, view, s)
 	})
 }
 
 // declareDesktopInfoBar declares the line over the picture: the light, the
 // title and state, the controls that act on the desktop, and the keyboard
-// switch. withTools is off where the view shows the picture alone.
-func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s *sessionPaneUI, bounds gfx.Rect, title, status string, showStatus, withTools bool) {
+// switch. Only a windowed view with its bars shows it.
+func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s *sessionPaneUI, bounds gfx.Rect, title, status string, showStatus bool) {
 	pal, m := state.pal, state.messages
 	canvas := ui.Canvas()
 	bar := ui.Stack().Height(infoBarHeight).Shrink(0).Background(pal.workspace)
-	if !withTools {
-		bar = bar.Absolute().Left(0).Right(0).Top(0)
-	}
 	bar.Children(func() {
 		ui.Row().Fill().PadSides(0, termPadX, 0, termPadX-2).Items(ui.Center).Children(func() {
 			ui.Row().Grow(1).Gap(8).MarginSides(0, 10, 0, 0).Items(ui.Center).Children(func() {
 				s.light = ui.Slot().Size(16, 16)
-				if withTools && session.busy {
+				if session.busy {
 					// The page's spinner paints the light's place while the
 					// connection is busy and asks for frames itself.
 					s.light = s.light.Children(func() { ui.Spinner().Size(16, 16) })
@@ -1994,24 +2001,22 @@ func (state *State) declareDesktopInfoBar(session *Session, view *desktopView, s
 				}
 			})
 			ui.Row().Gap(barToolGap).Shrink(0).Items(ui.Center).Children(func() {
-				if withTools {
-					state.declareDesktopTools(session, view, bounds)
-					state.declareIconButton(state.paneIdentity(session, hitDesktopHideBars), iconEyeOff, m.Desktop.HideBars, false, iconButtonQuiet).Size(barToolSize, barToolSize).Shrink(0)
-					if state.desktopOwnsNotesToggle(session) && state.toolbarVisible(toolbarTerminal, hitNotesPanel) {
-						notesStyle := iconButtonQuiet
-						if state.notesPanelOpen() {
-							notesStyle = iconButtonActive
-						}
-						state.declareIconButton(state.paneIdentity(session, hitNotesPanel), iconNotebook, state.noteText("Notes", "笔记"), false, notesStyle).Size(barToolSize, barToolSize).Shrink(0)
+				state.declareDesktopTools(session, view, bounds)
+				state.declareIconButton(state.paneIdentity(session, hitDesktopHideBars), iconEyeOff, m.Desktop.HideBars, false, iconButtonQuiet).Size(barToolSize, barToolSize).Shrink(0)
+				if state.desktopOwnsNotesToggle(session) && state.toolbarVisible(toolbarTerminal, hitNotesPanel) {
+					notesStyle := iconButtonQuiet
+					if state.notesPanelOpen() {
+						notesStyle = iconButtonActive
 					}
-					if !view.readOnly {
-						s.capture, _ = state.declareDesktopKeyboardSwitch(session, view, view.area.Width >= desktopKeyboardLabelMinWidth)
-					}
+					state.declareIconButton(state.paneIdentity(session, hitNotesPanel), iconNotebook, state.noteText("Notes", "笔记"), false, notesStyle).Size(barToolSize, barToolSize).Shrink(0)
 				}
-				if withTools && state.toolbarVisible(toolbarTerminal, hitSwitchConnection) {
+				if !view.readOnly {
+					s.capture, _ = state.declareDesktopKeyboardSwitch(session, view, view.area.Width >= desktopKeyboardLabelMinWidth)
+				}
+				if state.toolbarVisible(toolbarTerminal, hitSwitchConnection) {
 					state.declareSwitchConnectionButton(hitPaneSwitchConnectionList.At(int(session.ID)))
 				}
-				if withTools && state.paneInSplit(session.ID) {
+				if state.paneInSplit(session.ID) {
 					state.declareSessionMaximizeButton(session)
 					state.declarePaneBarClose(session)
 				}
@@ -2249,15 +2254,12 @@ func (state *State) paintDesktopAI(canvas *gfx.Canvas, view *desktopView, area g
 }
 
 // declareDesktopStrip declares the status line under the picture: what the
-// picture shows, the escape chord, and the latency badge. absolute puts it on
-// the bottom edge of the stack that holds the picture, for a fullscreen view.
-func (state *State) declareDesktopStrip(session *Session, view *desktopView, s *sessionPaneUI, absolute bool) {
+// picture shows, the escape chord, and the latency badge. Only a windowed view
+// with its bars shows it.
+func (state *State) declareDesktopStrip(session *Session, view *desktopView, s *sessionPaneUI) {
 	pal, m := state.pal, state.messages
 	canvas := ui.Canvas()
 	strip := ui.Stack().Height(desktopStripHeight).Shrink(0).Background(pal.workspace)
-	if absolute {
-		strip = strip.Absolute().Left(0).Right(0).Bottom(0)
-	}
 	strip.Children(func() {
 		ui.Row().FillWidth().Height(1).Self(ui.Start).Background(pal.line)
 		ui.Row().Fill().PadX(termPadX).Items(ui.Center).Children(func() {

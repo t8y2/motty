@@ -308,8 +308,17 @@ the entry for the client you chose.
 claude mcp add motty-hosts -- /path/to/motty mcp-serve
 ```
 
-On macOS, a standalone server that supports live updates checks for a newer
-Motty app when the next request arrives. It verifies the signature and tests
+**On macOS, an `mcp-serve` process started with v0.5.5 or earlier cannot switch
+versions automatically.** Restarting the Motty app leaves that process running.
+If a new process can sign in to the same host with the same settings but the
+old one reports missing credentials, it may have lost access to Keychain.
+
+Let jobs and file transfers finish, close persistent shells when safe, and
+collect the results. Then restart the affected stdio server once in your MCP
+client. If the client has no per-server restart, restart the client itself.
+
+On macOS, a standalone server with live update support (v0.5.6 or later)
+checks for a newer Motty app on the next request. It verifies the signature and tests
 startup before switching, keeping the client connected and refreshing the
 tool list. It waits for requests, background commands, persistent shells and
 file transfers to finish, then allows ten minutes to read background job and

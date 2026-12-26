@@ -65,6 +65,7 @@ var (
 	sftpPaneSudoMode            = [2]gfx.ID{tree.ID(sftpWindowLocal, "sudo-mode"), tree.ID(sftpWindowRemote, "sudo-mode")}
 	sftpPanePlacesList          = [2]gfx.ID{tree.ID(sftpWindowLocal, "places-list"), tree.ID(sftpWindowRemote, "places-list")}
 	sftpPanePlacesStar          = [2]gfx.ID{tree.ID(sftpWindowLocal, "places-star"), tree.ID(sftpWindowRemote, "places-star")}
+	sftpPanePlacesCopy          = [2]gfx.ID{tree.ID(sftpWindowLocal, "places-copy"), tree.ID(sftpWindowRemote, "places-copy")}
 	sftpPaneTransferBtn         = [2]gfx.ID{tree.ID(sftpWindowLocal, "transfer-btn"), tree.ID(sftpWindowRemote, "transfer-btn")}
 )
 
@@ -616,6 +617,7 @@ func (state *State) ensureSFTPWorkspace() *sftpWindow {
 	}
 	w := &sftpWindow{
 		owner:      state,
+		wakeMain:   state.options.Invalidate,
 		notices:    fileNotices{mount: sftpWindowHits},
 		activeSide: 0,
 		language:   state.language,
@@ -682,8 +684,9 @@ func (state *State) openPinnedSFTPTab() {
 	}
 	if state.sftpWorkspaceDetached() {
 		state.ensureSFTPWorkspaceOnEntry(true)
-		state.sftpWorkspace.detachedWindow.Show()
-		state.sftpWorkspace.detachedWindow.Invalidate()
+		win := state.sftpWorkspace.detachedWindow.Load()
+		win.Show()
+		win.Invalidate()
 		return
 	}
 	if state.moduleDefaultDetached(moduleSFTPWorkspace) &&

@@ -126,8 +126,8 @@ func (state *State) sshHostCount() int {
 	return count
 }
 
-// routeTargetCount is how many hosts a jump route can reach: SSH hosts and
-// remote desktops.
+// routeTargetCount is how many hosts a jump route can reach: SSH hosts, remote
+// desktops and web links.
 func (state *State) routeTargetCount() int {
 	count := 0
 	for _, host := range state.hosts {
@@ -201,9 +201,10 @@ func (host *Host) applyNewHostDefaults() {
 }
 
 // isRouteTarget reports whether a jump route can reach the host as its target:
-// an SSH host, whose connection the route extends, or a remote desktop, whose
-// port the route's jump host forwards. A jump itself is always an SSH host.
-func (host Host) isRouteTarget() bool { return host.isSSH() || host.isDesktop() }
+// an SSH host, whose connection the route extends, a remote desktop, whose
+// port the route's jump host forwards, or a web link, which opens in the SSH
+// browser through the route's jump host. A jump itself is always an SSH host.
+func (host Host) isRouteTarget() bool { return host.isSSH() || host.isDesktop() || host.isWeb() }
 
 // tunneled reports whether the host is reached through an SSH connection of its
 // own: a remote desktop whose server is only listening on the SSH server's own
@@ -274,8 +275,9 @@ type savedTransport struct {
 	Terminal string `json:"terminal,omitempty"`
 	// ETPort is etserver's port for an "et" host; zero is the default.
 	ETPort uint16 `json:"et_port,omitempty"`
-	// Encoding is the charset of the remote shell's byte stream. Empty (or
-	// "UTF-8") is the default; any other value names a charset.Encodings entry.
+	// Encoding is the charset of the remote shell's byte stream or an FTP
+	// server's file names. Empty (or "UTF-8") is the default; any other value
+	// names a charset.Encodings entry.
 	Encoding string `json:"encoding,omitempty"`
 	Line     string `json:"line,omitempty"` // serial: "115200 8N1"
 	Flow     string `json:"flow,omitempty"` // serial: "rtscts" or "xonxoff"
@@ -447,7 +449,7 @@ func (host Host) transport() savedTransport {
 	}
 	switch host.Protocol {
 	case protocolFTP:
-		return savedTransport{Protocol: "ftp", FTPMode: host.FTPMode, Proxy: transport.Proxy, ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass, Credential: host.Credential}
+		return savedTransport{Protocol: "ftp", FTPMode: host.FTPMode, Proxy: transport.Proxy, ProxyProfile: host.ProxyProfile, ProxyBypass: host.ProxyBypass, Credential: host.Credential, Encoding: transport.Encoding}
 	case protocolTelnet:
 		transport.Protocol = "telnet"
 		if host.Backspace == backspaceCtrlH {
@@ -863,6 +865,11 @@ type streamConn struct {
 	method string
 	notify func()
 	cancel context.CancelFunc
+	// The serial target this connection was dialled with. Saved host edits
+	// update the tab's settings, but the open device is still the one named
+	// here until the tab is dialled again.
+	serialDevice string
+	serialLine   serial.Settings
 
 	mu     sync.Mutex
 	status sshconn.Status
@@ -875,6 +882,7 @@ func (state *State) newStreamConn(host Host, notify func()) *streamConn {
 	conn := &streamConn{notify: notify, cancel: cancel, method: "telnet"}
 	if host.Protocol == protocolSerial {
 		conn.method = "serial"
+		conn.serialDevice, conn.serialLine = host.Address, host.Line
 	}
 	conn.status = sshconn.Status{Version: 1, Phase: sshconn.PhaseConnecting}
 	request := streamRequest{Host: host, Timeout: state.connectionTimeout, Proxy: state.proxyForHost(host), Direct: state.options.DialDirect, Notify: notify}
@@ -884,6 +892,15 @@ func (state *State) newStreamConn(host Host, notify func()) *streamConn {
 	}
 	go conn.run(ctx, open, request)
 	return conn
+}
+
+// serialTarget reports the device and line settings this connection was
+// dialled with. It is false for a Telnet connection.
+func (conn *streamConn) serialTarget() (string, serial.Settings, bool) {
+	if conn == nil || conn.serialDevice == "" {
+		return "", serial.Settings{}, false
+	}
+	return conn.serialDevice, conn.serialLine, true
 }
 
 func (conn *streamConn) run(ctx context.Context, open func(context.Context, streamRequest) (Shell, error), request streamRequest) {

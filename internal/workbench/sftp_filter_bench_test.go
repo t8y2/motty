@@ -50,7 +50,6 @@ func BenchmarkSFTPFolderFilter(b *testing.B) {
 						state.applySFTPFilter(view, folder, true)
 					} else {
 						folder.setFilter(tc.queries[i%2])
-						folder.rememberSelection()
 						state.applySFTPFilter(view, folder, false)
 						i++
 					}

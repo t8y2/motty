@@ -76,15 +76,14 @@ const (
 )
 
 // paintTerminalPaneDetails paints what the pane declares but the page does not
-// own as elements: the find bar's text surface, the spinner and status light of
-// a split bar, the completion popover and the input notice. It runs after the
-// page painted the pane, clipped to the pane as the old embedded view was.
+// own as elements: the find bar, the spinner and status light of a split bar,
+// the completion popover and the input notice. It runs after the page painted
+// the pane, clipped to the pane as the old embedded view was.
 //
 // Active panes get a configurable tool rail with only connection latency and
 // actions. Every split pane reserves the same bar height and identifies its own
-// session there, so switching focus cannot move or resize a PTY. Find mode puts
-// its search controls in that strip, as a macOS terminal puts its search bar
-// above the text rather than over it, and leaves the shared rail where it is.
+// session there, so switching focus cannot move or resize a PTY. The find bar
+// floats over the terminal's upper-right corner and takes no rows from it.
 func (state *State) paintTerminalPaneDetails(canvas *gfx.Canvas, session *Session, bounds gfx.Rect) {
 	if session.term == nil {
 		return
@@ -97,7 +96,7 @@ func (state *State) paintTerminalPaneDetails(canvas *gfx.Canvas, session *Sessio
 	defer state.paintADBStartupNotice(canvas, session, bounds)
 	switch {
 	case t.paintFinding:
-		state.paintFindBarSlots(canvas, session, t.paintFind)
+		state.paintTerminalFindBar(canvas, session)
 	case t.paintInSplit:
 		switch {
 		case session.busy:
@@ -169,9 +168,17 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	if hint, style, offered := state.remoteStatsToggle(session); offered {
 		tools = append(tools, barTool{id: hitRemoteStats, icon: iconGauge, hint: hint, style: style})
 	}
+	containerStyle := iconButtonQuiet
+	if state.dockedRemoteToolForSession(session, remoteModeContainers) != nil {
+		containerStyle = iconButtonActive
+	}
+	processStyle := iconButtonQuiet
+	if state.dockedRemoteToolForSession(session, remoteModeProcesses) != nil {
+		processStyle = iconButtonActive
+	}
 	tools = append(tools,
-		barTool{id: hitContainerToolsOpen, icon: iconDocker, hint: state.messages.Tools.RemoteContainersMenu, disabled: !state.remoteToolsOffered(session), style: iconButtonQuiet},
-		barTool{id: hitProcessToolsOpen, icon: iconProcess, hint: state.messages.Tools.RemoteProcessesMenu, disabled: !state.remoteToolsOffered(session), style: iconButtonQuiet},
+		barTool{id: hitContainerToolsOpen, icon: iconDocker, hint: state.messages.Tools.RemoteContainersMenu, disabled: !state.remoteToolsOffered(session), style: containerStyle},
+		barTool{id: hitProcessToolsOpen, icon: iconProcess, hint: state.messages.Tools.RemoteProcessesMenu, disabled: !state.remoteToolsOffered(session), style: processStyle},
 	)
 	if tool, ok := state.serverLogsRailTool(session, true); ok {
 		tools = append(tools, tool)

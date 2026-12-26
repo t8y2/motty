@@ -50,13 +50,14 @@ func (state *State) connectPickerAddHostVisible() bool {
 // a recognizable connection target, its endpoint fields are prefilled.
 func (state *State) openHostDialogFromConnectPicker() {
 	typed := strings.TrimSpace(state.commandPalette.search.String())
-	state.openHostDialog()
-	if typed == "" {
-		return
+	if typed != "" {
+		if parsed, err := parseConnection(typed); err == nil && looksLikeConnectionTarget(typed, parsed) {
+			state.openHostDialog()
+			state.prefillHostDialogFromConnection(parsed)
+			return
+		}
 	}
-	if parsed, err := parseConnection(typed); err == nil && looksLikeConnectionTarget(typed, parsed) {
-		state.prefillHostDialogFromConnection(parsed)
-	}
+	state.openNewHostDialog()
 }
 
 func (state *State) openConnectPicker() {
@@ -77,8 +78,62 @@ func (state *State) openConnectPickerFor(switchSession uint32) {
 	state.commandPalette.localShells = state.localShellsExpanded
 	state.modal = modalCommandPalette
 	state.commandPalette.search = text.Editor{}
+	if switchSession == 0 {
+		state.restoreConnectPickerQuery()
+	}
 	state.commandPalette.filtered = false
 	state.rebuildCommandPalette()
+	if switchSession == 0 {
+		state.restoreConnectPickerSelection()
+	}
+}
+
+func (state *State) rememberConnectPicker() {
+	palette := &state.commandPalette
+	if !palette.connect || palette.snippets || palette.workspaces || palette.switchSession != 0 {
+		return
+	}
+	palette.connectLastQuery = ""
+	palette.connectLastTarget = gfx.ID{}
+	query := strings.TrimSpace(palette.search.String())
+	// The search field also accepts launch links, including one-time credentials.
+	// Never restore such a link as an editable or actionable search.
+	parsed, _ := parseConnection(query)
+	normalized := strings.Join(strings.Fields(query), " ")
+	if parsed.password != "" || parsed.alternateShell != "" || parsed.interactiveOnly ||
+		redactLaunchText(normalized) != normalized {
+		return
+	}
+	palette.connectLastQuery = query
+	if palette.selected < 0 || palette.selected >= len(palette.visible) {
+		return
+	}
+	entry := &palette.entries[palette.visible[palette.selected]]
+	if (!entry.header || entry.folds()) && !entry.target.IsZero() {
+		palette.connectLastTarget = entry.target
+	}
+}
+
+func (state *State) restoreConnectPickerQuery() {
+	if query := state.commandPalette.connectLastQuery; query != "" {
+		state.commandPalette.search.Insert(query)
+	}
+}
+
+func (state *State) restoreConnectPickerSelection() {
+	target := state.commandPalette.connectLastTarget
+	if target.IsZero() {
+		return
+	}
+	state.refreshCommandPalette()
+	palette := &state.commandPalette
+	for row, index := range palette.visible {
+		if palette.entries[index].target == target {
+			palette.selected = row
+			palette.follow()
+			return
+		}
+	}
 }
 
 // setLocalShellsExpanded opens or folds the shells under the picker's Local

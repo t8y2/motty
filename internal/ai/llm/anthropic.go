@@ -414,6 +414,7 @@ type anHandler struct {
 	// are held until the turn ends and only act when nothing else answered.
 	reasoning      dsmlFilter
 	reasoningCalls []ToolCall
+	pendingTools   []*anBlockState
 	toolSent       bool
 	texted         bool
 }
@@ -553,15 +554,13 @@ func (h *anHandler) event(ev sseEvent, em *emitter) (bool, error) {
 		if b == nil || !b.tool {
 			return false, nil
 		}
-		args, err := validateArgs(b.args.String())
-		if err != nil {
-			return false, fmt.Errorf("tool call %q: %w", b.name, err)
-		}
 		if b.name == "" || b.id == "" {
 			return false, errors.New("llm: tool_use block without id or name")
 		}
-		h.toolSent = true
-		return false, em.send(Event{Kind: EventToolCall, ToolCall: &ToolCall{ID: b.id, Name: b.name, Arguments: args}})
+		// Defer validation and emission until finish() so message_delta's
+		// stop_reason (e.g. max_tokens) is known before rejecting partial args.
+		h.pendingTools = append(h.pendingTools, b)
+		return false, nil
 	case "message_delta":
 		if e.Delta.StopReason != "" {
 			h.stop = e.Delta.StopReason
@@ -575,8 +574,30 @@ func (h *anHandler) event(ev sseEvent, em *emitter) (bool, error) {
 	return false, nil
 }
 
+func (h *anHandler) flushTools(em *emitter) error {
+	truncated := StopsAtLimit(h.stop)
+	for _, b := range h.pendingTools {
+		args, err := validateArgs(b.args.String())
+		if err != nil {
+			if truncated && errors.Is(err, ErrInvalidToolArgs) {
+				continue
+			}
+			return fmt.Errorf("tool call %q: %w", b.name, err)
+		}
+		h.toolSent = true
+		if err := em.send(Event{Kind: EventToolCall, ToolCall: &ToolCall{ID: b.id, Name: b.name, Arguments: args}}); err != nil {
+			return err
+		}
+	}
+	h.pendingTools = nil
+	return nil
+}
+
 func (h *anHandler) finish(em *emitter) error {
 	if err := h.flushReasoning(em); err != nil {
+		return err
+	}
+	if err := h.flushTools(em); err != nil {
 		return err
 	}
 	if err := h.flushText(em); err != nil {

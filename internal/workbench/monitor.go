@@ -235,14 +235,11 @@ func (state *State) monitorAndAICanCoexist(workspace layoutcore.WorkspaceID, siz
 	return plan.docked(sidePanelAssistant) && plan.docked(sidePanelMonitor)
 }
 
-// monitorDrawer reports whether the monitor is open but has no room beside the
-// panes, so it shows as a drawer over them.
+// monitorDrawer reports whether the monitor is currently the active workspace
+// modal drawer over the panes at narrow widths.
 func (state *State) monitorDrawer(size gfx.Size) bool {
-	workspace := state.deck.ActiveWorkspace()
-	if state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) {
-		return false
-	}
-	return state.monitorShown(workspace) && !state.workspaceDockPlan(workspace, size).docked(sidePanelMonitor)
+	panel, ok := state.activeWorkspaceDrawerPanel(size)
+	return ok && panel == sidePanelMonitor
 }
 
 func (state *State) ensureMonitor(session *Session) {
@@ -329,6 +326,8 @@ func (state *State) openMonitor(workspaceID layoutcore.WorkspaceID) {
 		state.contextRect = gfx.Rect{}
 		if willDetach {
 			state.detachSidePanelForSessionAt(sidePanelMonitor, wsSessionID, nil)
+		} else if state.viewport.Width > 0 && state.viewport.Height > 0 {
+			state.reconcileWorkspacePanels(state.viewport, sidePanelMonitor)
 		}
 		state.fitWorkspaceTerminals(workspaceID)
 		state.fitSFTP(state.viewport)

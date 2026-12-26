@@ -52,7 +52,7 @@ func (state *State) declareHostBlankMenu() {
 func (state *State) chooseHostBlankMenu(id gfx.ID) {
 	switch id {
 	case hitHostBlankNewHost:
-		state.openHostDialog()
+		state.openNewHostDialog()
 	case hitHostBlankNewGroup:
 		state.openNewHostGroup()
 	case hitHostBlankPaste:

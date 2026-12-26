@@ -28,7 +28,8 @@ type sftpColumnEntry struct {
 // sftpColumnPreferences keeps the file list's visual column order and
 // visibility together. The name column is always first and visible.
 type sftpColumnPreferences struct {
-	entries [sftpColumnCount]sftpColumnEntry
+	entries    [sftpColumnCount]sftpColumnEntry
+	customized bool
 }
 
 func defaultSFTPColumnPreferences() sftpColumnPreferences {
@@ -46,7 +47,7 @@ func (prefs *sftpColumnPreferences) reset() {
 	*prefs = defaultSFTPColumnPreferences()
 }
 
-func (prefs *sftpColumnPreferences) enabled(key sftpColumnKey) bool {
+func (prefs sftpColumnPreferences) enabled(key sftpColumnKey) bool {
 	if key == sftpColumnName {
 		return true
 	}
@@ -70,6 +71,7 @@ func (prefs *sftpColumnPreferences) setEnabled(key sftpColumnKey, enabled bool) 
 			return false
 		}
 		prefs.entries[index].Enabled = enabled
+		prefs.customized = true
 		return true
 	}
 	return false
@@ -92,6 +94,7 @@ func (prefs *sftpColumnPreferences) moveOptional(from, to int) bool {
 		copy(prefs.entries[to+1:from+1], prefs.entries[to:from])
 	}
 	prefs.entries[to] = entry
+	prefs.customized = true
 	return true
 }
 
@@ -151,6 +154,39 @@ func (prefs *sftpColumnPreferences) moveVisibleOptional(sourceKey sftpColumnKey,
 	return prefs.moveOptional(fromIdx, toIdx)
 }
 
+// withDetails supplies the remote file list's automatic detail columns.
+func (prefs sftpColumnPreferences) withDetails() sftpColumnPreferences {
+	if prefs.customized || prefs.detailsEnabled() {
+		return prefs
+	}
+	for i := range prefs.entries {
+		if prefs.entries[i].Key >= sftpColumnOwner {
+			prefs.entries[i].Enabled = true
+		}
+	}
+	return prefs
+}
+
+// detailsEnabled reports whether any ownership or permission column is shown.
+func (prefs sftpColumnPreferences) detailsEnabled() bool {
+	for _, entry := range prefs.entries {
+		if entry.Key >= sftpColumnOwner && entry.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+// resizeAvailable reports whether the visible optional columns can be resized.
+// Size or date alone uses the file lists' compact layout; ownership and
+// permissions can be resized even when they are the only optional column.
+func (prefs sftpColumnPreferences) resizeAvailable() bool {
+	if prefs.detailsEnabled() {
+		return true
+	}
+	return prefs.visibleOptional() >= 2
+}
+
 func (prefs sftpColumnPreferences) visibleOptional() int {
 	count := 0
 	for _, entry := range prefs.entries {
@@ -161,7 +197,11 @@ func (prefs sftpColumnPreferences) visibleOptional() int {
 	return count
 }
 
-// String is the persisted form: name:1,size:0,modified:1.
+// Older readers ignore this token. Keeping it in the same setting as the
+// columns makes the layout and the user's choice travel together during sync.
+const sftpColumnCustomizedPrefix = "custom,"
+
+// String is the persisted form: custom,name:1,size:0,modified:1.
 func (prefs sftpColumnPreferences) String() string {
 	var values [sftpColumnCount]string
 	for index, entry := range prefs.entries {
@@ -171,7 +211,23 @@ func (prefs sftpColumnPreferences) String() string {
 		}
 		values[index] = sftpColumnKeyName(entry.Key) + ":" + enabled
 	}
-	return strings.Join(values[:], ",")
+	value := strings.Join(values[:], ",")
+	if prefs.customized {
+		return sftpColumnCustomizedPrefix + value
+	}
+	return value
+}
+
+// settingsValue is the form exposed through AI settings. A customized layout
+// that differs from the default keeps that fact when restored, so its marker
+// is redundant there; a customized default layout needs the marker to keep an
+// explicit choice distinct from automatic detail columns.
+func (prefs sftpColumnPreferences) settingsValue() string {
+	value := prefs.String()
+	if prefs.customized && prefs.entries != defaultSFTPColumnPreferences().entries {
+		return strings.TrimPrefix(value, sftpColumnCustomizedPrefix)
+	}
+	return value
 }
 
 var sftpColumnNames = [sftpColumnCount]string{"name", "size", "modified", "owner", "group", "permissions"}
@@ -198,7 +254,8 @@ func restoreSFTPColumnPreferences(value string) sftpColumnPreferences {
 	if value == "" || strings.TrimSpace(value) == legacyDefaultSFTPColumns {
 		return defaultSFTPColumnPreferences()
 	}
-	var result sftpColumnPreferences
+	value, customized := strings.CutPrefix(value, sftpColumnCustomizedPrefix)
+	result := sftpColumnPreferences{customized: customized}
 	seen := [sftpColumnCount]bool{}
 	recognized := 0
 	result.entries[0] = sftpColumnEntry{Key: sftpColumnName, Enabled: true}
@@ -242,6 +299,30 @@ func restoreSFTPColumnPreferences(value string) sftpColumnPreferences {
 		result.entries[count] = sftpColumnEntry{Key: entry.Key}
 		count++
 	}
+	// Legacy saves include the default layout in the old order. Earlier
+	// versions saved name, size and modified as the default layout; treat that
+	// layout as automatic defaults so remote panels fill the detail columns
+	// and pick up the current default order.
+	if !customized && !result.detailsEnabled() {
+		legacyKeys := [...]sftpColumnKey{sftpColumnName, sftpColumnSize, sftpColumnModified}
+		visible := 0
+		for _, entry := range result.entries {
+			if !entry.Enabled {
+				continue
+			}
+			if visible >= len(legacyKeys) || entry.Key != legacyKeys[visible] {
+				visible = -1
+				break
+			}
+			visible++
+		}
+		if visible == len(legacyKeys) {
+			return defaults
+		}
+	}
+	// Only a layout that differs from the default visibility and order is
+	// evidence that the user customized the columns.
+	result.customized = customized || result.entries != defaults.entries
 	return result
 }
 
@@ -264,7 +345,7 @@ type sftpFilesSettingsCache struct {
 }
 
 func (state *State) sftpFilesColumnsSummary() string {
-	prefs, cache, m := &state.sftpColumns, &state.sftpFilesSettings, state.messages.Tools
+	prefs, cache, m := state.sftpColumns.withDetails(), &state.sftpFilesSettings, state.messages.Tools
 	visible, total := prefs.visibleOptional(), int(sftpColumnCount)-1
 	if cache.columnsFormat != m.FilesColumnsEnabledFmt || cache.columnsVisible != visible || cache.columnsTotal != total {
 		cache.columnsFormat = m.FilesColumnsEnabledFmt
