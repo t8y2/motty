@@ -1,0 +1,596 @@
+package sftpclient
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// syncMemNode is one file or directory in an in-memory SFTP server used to
+// test server-to-server directory comparison and sync without touching disk.
+type syncMemNode struct {
+	name    string
+	isDir   bool
+	isLink  bool
+	mode    os.FileMode
+	modTime time.Time
+	data    []byte
+}
+
+type syncMemInfo struct {
+	node syncMemNode
+}
+
+func (i syncMemInfo) Name() string       { return i.node.name }
+func (i syncMemInfo) Size() int64        { return int64(len(i.node.data)) }
+func (i syncMemInfo) Mode() os.FileMode  { return i.node.mode }
+func (i syncMemInfo) ModTime() time.Time { return i.node.modTime }
+func (i syncMemInfo) IsDir() bool        { return i.node.isDir }
+func (i syncMemInfo) Sys() any           { return nil }
+
+type syncMemFS struct {
+	mu           sync.Mutex
+	nodes        map[string]*syncMemNode
+	readDirCalls []string
+	failWrite    map[string]error
+	failRemove   map[string]error
+	noPosix      bool
+}
+
+func newSyncMemFS() *syncMemFS {
+	return &syncMemFS{
+		nodes: map[string]*syncMemNode{
+			"/": {name: "/", isDir: true, mode: os.ModeDir | 0o755, modTime: time.Unix(1700000000, 0)},
+		},
+		failWrite:  map[string]error{},
+		failRemove: map[string]error{},
+	}
+}
+
+func (fs *syncMemFS) addDir(p string) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	p = path.Clean(p)
+	parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	cur := ""
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		cur += "/" + part
+		if _, ok := fs.nodes[cur]; !ok {
+			fs.nodes[cur] = &syncMemNode{name: part, isDir: true, mode: os.ModeDir | 0o755, modTime: time.Unix(1700000000, 0)}
+		}
+	}
+}
+
+func (fs *syncMemFS) addFile(p string, data string, modTime time.Time) {
+	fs.addDir(path.Dir(p))
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	p = path.Clean(p)
+	fs.nodes[p] = &syncMemNode{
+		name:    path.Base(p),
+		mode:    0o644,
+		modTime: modTime,
+		data:    []byte(data),
+	}
+}
+
+func (fs *syncMemFS) addSymlink(p string) {
+	fs.addDir(path.Dir(p))
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	p = path.Clean(p)
+	fs.nodes[p] = &syncMemNode{
+		name:    path.Base(p),
+		isLink:  true,
+		mode:    os.ModeSymlink | 0o777,
+		modTime: time.Unix(1700000000, 0),
+	}
+}
+
+func (fs *syncMemFS) open() (Remote, error) {
+	return &syncMemRemote{fs: fs}, nil
+}
+
+type syncMemRemote struct {
+	fs *syncMemFS
+}
+
+func (r *syncMemRemote) Getwd() (string, error) { return "/", nil }
+func (r *syncMemRemote) Close() error           { return nil }
+
+func (r *syncMemRemote) HasExtension(name string) (string, bool) {
+	if name == posixRenameExtension && !r.fs.noPosix {
+		return "1", true
+	}
+	return "", false
+}
+
+func (r *syncMemRemote) ReadDir(dir string) ([]os.FileInfo, error) {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	dir = path.Clean(dir)
+	r.fs.readDirCalls = append(r.fs.readDirCalls, dir)
+	node, ok := r.fs.nodes[dir]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	if !node.isDir {
+		return nil, errors.New("not a directory")
+	}
+	var out []os.FileInfo
+	for p, child := range r.fs.nodes {
+		if p == "/" || path.Dir(p) != dir {
+			continue
+		}
+		out = append(out, syncMemInfo{node: *child})
+	}
+	return out, nil
+}
+
+func (r *syncMemRemote) Open(p string) (io.ReadCloser, error) {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	node, ok := r.fs.nodes[path.Clean(p)]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return io.NopCloser(bytes.NewReader(slices.Clone(node.data))), nil
+}
+
+func (r *syncMemRemote) Lstat(p string) (os.FileInfo, error) {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	node, ok := r.fs.nodes[path.Clean(p)]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return syncMemInfo{node: *node}, nil
+}
+
+func (r *syncMemRemote) Mkdir(p string) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	p = path.Clean(p)
+	if _, ok := r.fs.nodes[p]; ok {
+		return os.ErrExist
+	}
+	if _, ok := r.fs.nodes[path.Dir(p)]; !ok {
+		return os.ErrNotExist
+	}
+	r.fs.nodes[p] = &syncMemNode{name: path.Base(p), isDir: true, mode: os.ModeDir | 0o755, modTime: time.Now()}
+	return nil
+}
+
+func (r *syncMemRemote) Chmod(p string, mode os.FileMode) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	node, ok := r.fs.nodes[path.Clean(p)]
+	if !ok {
+		return os.ErrNotExist
+	}
+	node.mode = (node.mode &^ os.ModePerm) | mode.Perm()
+	return nil
+}
+
+func (r *syncMemRemote) Chtimes(p string, _, mtime time.Time) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	node, ok := r.fs.nodes[path.Clean(p)]
+	if !ok {
+		return os.ErrNotExist
+	}
+	node.modTime = mtime
+	return nil
+}
+
+func (r *syncMemRemote) Rename(oldPath, newPath string) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	oldPath, newPath = path.Clean(oldPath), path.Clean(newPath)
+	if err := r.fs.failWrite[newPath]; err != nil {
+		return err
+	}
+	if _, exists := r.fs.nodes[newPath]; exists {
+		return os.ErrExist
+	}
+	node, ok := r.fs.nodes[oldPath]
+	if !ok {
+		return os.ErrNotExist
+	}
+	delete(r.fs.nodes, oldPath)
+	node.name = path.Base(newPath)
+	r.fs.nodes[newPath] = node
+	return nil
+}
+
+func (r *syncMemRemote) PosixRename(oldPath, newPath string) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	oldPath, newPath = path.Clean(oldPath), path.Clean(newPath)
+	if err := r.fs.failWrite[newPath]; err != nil {
+		return err
+	}
+	node, ok := r.fs.nodes[oldPath]
+	if !ok {
+		return os.ErrNotExist
+	}
+	delete(r.fs.nodes, oldPath)
+	node.name = path.Base(newPath)
+	r.fs.nodes[newPath] = node
+	return nil
+}
+
+func (r *syncMemRemote) Remove(p string) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	p = path.Clean(p)
+	if err := r.fs.failRemove[p]; err != nil {
+		return err
+	}
+	node, ok := r.fs.nodes[p]
+	if !ok {
+		return os.ErrNotExist
+	}
+	if node.isDir {
+		return errors.New("is a directory")
+	}
+	delete(r.fs.nodes, p)
+	return nil
+}
+
+func (r *syncMemRemote) RemoveDirectory(p string) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	p = path.Clean(p)
+	if err := r.fs.failRemove[p]; err != nil {
+		return err
+	}
+	node, ok := r.fs.nodes[p]
+	if !ok {
+		return os.ErrNotExist
+	}
+	if !node.isDir {
+		return errors.New("not a directory")
+	}
+	for other := range r.fs.nodes {
+		if other != p && path.Dir(other) == p {
+			return errors.New("directory not empty")
+		}
+	}
+	delete(r.fs.nodes, p)
+	return nil
+}
+
+type syncMemFile struct {
+	fs   *syncMemFS
+	path string
+	buf  bytes.Buffer
+	rd   *bytes.Reader
+	wr   bool
+}
+
+func (f *syncMemFile) Read(p []byte) (int, error) {
+	if f.rd == nil {
+		return 0, io.EOF
+	}
+	return f.rd.Read(p)
+}
+
+func (f *syncMemFile) Write(p []byte) (int, error) {
+	if !f.wr {
+		return 0, errors.New("read-only")
+	}
+	return f.buf.Write(p)
+}
+
+func (f *syncMemFile) Seek(offset int64, whence int) (int64, error) {
+	if f.rd != nil {
+		return f.rd.Seek(offset, whence)
+	}
+	return int64(f.buf.Len()), nil
+}
+
+func (f *syncMemFile) Stat() (os.FileInfo, error) {
+	f.fs.mu.Lock()
+	defer f.fs.mu.Unlock()
+	node, ok := f.fs.nodes[f.path]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return syncMemInfo{node: *node}, nil
+}
+
+func (f *syncMemFile) Sync() error          { return nil }
+func (f *syncMemFile) Truncate(int64) error { return nil }
+
+func (f *syncMemFile) Close() error {
+	if !f.wr {
+		return nil
+	}
+	f.fs.mu.Lock()
+	defer f.fs.mu.Unlock()
+	node, ok := f.fs.nodes[f.path]
+	if ok {
+		node.data = slices.Clone(f.buf.Bytes())
+	}
+	return nil
+}
+
+func (r *syncMemRemote) OpenTransferFile(p string, flags int) (TransferFile, error) {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	p = path.Clean(p)
+	if flags&(os.O_WRONLY|os.O_RDWR|os.O_CREATE) != 0 {
+		if _, ok := r.fs.nodes[path.Dir(p)]; !ok {
+			return nil, os.ErrNotExist
+		}
+		if flags&os.O_EXCL != 0 {
+			if _, exists := r.fs.nodes[p]; exists {
+				return nil, os.ErrExist
+			}
+		}
+		r.fs.nodes[p] = &syncMemNode{name: path.Base(p), mode: 0o644, modTime: time.Now()}
+		return &syncMemFile{fs: r.fs, path: p, wr: true}, nil
+	}
+	node, ok := r.fs.nodes[p]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return &syncMemFile{fs: r.fs, path: p, rd: bytes.NewReader(slices.Clone(node.data))}, nil
+}
+
+func TestDirSyncExcludeMatcher(t *testing.T) {
+	patterns := ParseExcludePatterns(".git, .svn; build/\n*.tmp\nsrc/out\n**/cache")
+	matcher := NewExcludeMatcher(patterns)
+
+	wantExcluded := []struct {
+		rel   string
+		isDir bool
+	}{
+		{".git", true},
+		{".git/config", false},
+		{"sub/.svn/entries", false},
+		{"build", true},
+		{"build/app.bin", false},
+		{"deep/build/obj.o", false},
+		{"notes.tmp", false},
+		{"a/b/c.tmp", false},
+		{"src/out", true},
+		{"src/out/bundle.js", false},
+		{"a/b/cache/data", false},
+	}
+	for _, tc := range wantExcluded {
+		if !matcher.Match(tc.rel, tc.isDir) {
+			t.Errorf("expected %q (dir=%v) to be excluded", tc.rel, tc.isDir)
+		}
+	}
+
+	wantIncluded := []struct {
+		rel   string
+		isDir bool
+	}{
+		{"build", false}, // dir-only pattern "build/" should not exclude a plain file named "build"
+		{"src/main.go", false},
+		{"other/out/bundle.js", false},
+		{".env", false},
+	}
+	for _, tc := range wantIncluded {
+		if matcher.Match(tc.rel, tc.isDir) {
+			t.Errorf("expected %q (dir=%v) NOT to be excluded", tc.rel, tc.isDir)
+		}
+	}
+}
+
+func TestDirSyncCompareAndPlanRemoteToRemote(t *testing.T) {
+	t0 := time.Unix(1700000100, 0)
+	tNewer := t0.Add(60 * time.Second)
+
+	serverA := newSyncMemFS()
+	serverA.addFile("/srv/app/same.txt", "identical", t0)
+	serverA.addFile("/srv/app/new.txt", "only-on-a", t0)
+	serverA.addFile("/srv/app/sub/changed.txt", "updated-content", tNewer)
+	serverA.addFile("/srv/app/.git/HEAD", "ref: refs/heads/main", t0)
+	serverA.addFile("/srv/app/build/output.bin", "1234", t0)
+	serverA.addSymlink("/srv/app/link")
+
+	serverB := newSyncMemFS()
+	serverB.addFile("/srv/app/same.txt", "identical", t0.Add(time.Second)) // within 2s tolerance
+	serverB.addFile("/srv/app/sub/changed.txt", "old", t0)
+	serverB.addFile("/srv/app/extra.txt", "only-on-b", t0)
+	serverB.addFile("/srv/app/.svn/entries", "svn", t0)
+
+	sideA := SyncSide{Root: "/srv/app", OpenRemote: serverA.open}
+	sideB := SyncSide{Root: "/srv/app", OpenRemote: serverB.open}
+
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{
+		Excludes: ParseExcludePatterns(".git, .svn, build/"),
+	})
+	if err != nil {
+		t.Fatalf("CompareDirectories failed: %v", err)
+	}
+	if res.IdenticalFiles != 1 || res.IdenticalDirs != 1 {
+		t.Fatalf("identical counts = (%d files, %d dirs), want (1, 1)", res.IdenticalFiles, res.IdenticalDirs)
+	}
+	if res.SkippedSymlinks != 1 {
+		t.Fatalf("SkippedSymlinks = %d, want 1", res.SkippedSymlinks)
+	}
+	// Excluded folders must have been pruned without descending into them.
+	for _, called := range serverA.readDirCalls {
+		if strings.Contains(called, ".git") || strings.Contains(called, "build") {
+			t.Errorf("walk descended into excluded folder %q", called)
+		}
+	}
+
+	// Default A -> B plan with deleteExtra = false: extra.txt is shown as
+	// DiffMissing with SyncActionNone and Selected = false.
+	planAB := BuildSyncPlan(res, SyncAToB, false)
+	byPath := map[string]SyncPlanItem{}
+	for _, item := range planAB {
+		byPath[item.RelPath] = item
+	}
+	if len(byPath) != 3 {
+		t.Fatalf("planAB has %d items, want 3: %+v", len(byPath), planAB)
+	}
+	if got := byPath["new.txt"]; got.Status != DiffNew || got.Action != SyncActionCopy || !got.Selected {
+		t.Errorf("new.txt = %+v, want DiffNew/Copy/Selected", got)
+	}
+	if got := byPath["sub/changed.txt"]; got.Status != DiffChanged || got.Action != SyncActionUpdate || !got.Selected {
+		t.Errorf("sub/changed.txt = %+v, want DiffChanged/Update/Selected", got)
+	}
+	if got := byPath["extra.txt"]; got.Status != DiffMissing || got.Action != SyncActionNone || got.Selected {
+		t.Errorf("extra.txt = %+v, want DiffMissing/None/Unselected", got)
+	}
+
+	// Flip direction to B -> A with deleteExtra = true without re-scanning.
+	planBA := BuildSyncPlan(res, SyncBToA, true)
+	byPathBA := map[string]SyncPlanItem{}
+	for _, item := range planBA {
+		byPathBA[item.RelPath] = item
+	}
+	if got := byPathBA["extra.txt"]; got.Status != DiffNew || got.Action != SyncActionCopy || !got.Selected {
+		t.Errorf("B->A extra.txt = %+v, want DiffNew/Copy/Selected", got)
+	}
+	if got := byPathBA["new.txt"]; got.Status != DiffMissing || got.Action != SyncActionDelete || !got.Selected {
+		t.Errorf("B->A new.txt = %+v, want DiffMissing/Delete/Selected", got)
+	}
+}
+
+func TestDirSyncExecuteRelayedSelectiveDeleteAndRetry(t *testing.T) {
+	t0 := time.Unix(1700001000, 0)
+	tNew := t0.Add(120 * time.Second)
+
+	serverA := newSyncMemFS()
+	serverA.addFile("/a/nested/deep/file.txt", "hello-deep", tNew)
+	serverA.addFile("/a/update.txt", "v2-bytes", tNew)
+	serverA.addFile("/a/skip-me.txt", "not-selected", tNew)
+	serverA.addFile("/a/flaky.txt", "retry-payload", tNew)
+
+	serverB := newSyncMemFS()
+	serverB.noPosix = true // exercise SFTP v3 fallback replace as well
+	serverB.addFile("/b/update.txt", "v1", t0)
+	serverB.addFile("/b/old-dir/remove.txt", "gone", t0)
+	serverB.addFile("/b/old-dir/keep.txt", "stay", t0)
+	serverB.failWrite["/b/flaky.txt"] = errors.New("temporary permission error")
+
+	sideA := SyncSide{Root: "/a", OpenRemote: serverA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: serverB.open}
+
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	plan := BuildSyncPlan(res, SyncAToB, true)
+	for i := range plan {
+		switch plan[i].RelPath {
+		case "skip-me.txt", "old-dir/keep.txt":
+			plan[i].Selected = false
+		case "old-dir":
+			// Keep old-dir selected to verify non-empty dir is NOT wiped while
+			// keep.txt remains unchecked.
+			plan[i].Selected = true
+		}
+	}
+
+	events := map[string]SyncItemEvent{}
+	summary := ExecuteSync(context.Background(), sideA, sideB, plan, func(ev SyncItemEvent) {
+		events[ev.RelPath] = ev
+	})
+	if summary.Canceled {
+		t.Fatal("unexpected cancel")
+	}
+	if events["flaky.txt"].State != SyncItemFailed {
+		t.Fatalf("flaky.txt state = %v, want Failed", events["flaky.txt"].State)
+	}
+	if events["nested/deep/file.txt"].State != SyncItemDone {
+		t.Fatalf("nested/deep/file.txt state = %v, want Done (err=%s)", events["nested/deep/file.txt"].State, events["nested/deep/file.txt"].Err)
+	}
+	if events["update.txt"].State != SyncItemDone {
+		t.Fatalf("update.txt state = %v, want Done (err=%s)", events["update.txt"].State, events["update.txt"].Err)
+	}
+	if events["old-dir/remove.txt"].State != SyncItemDone {
+		t.Fatalf("old-dir/remove.txt state = %v, want Done", events["old-dir/remove.txt"].State)
+	}
+	// Unselected files must not be touched.
+	if _, exists := serverB.nodes["/b/skip-me.txt"]; exists {
+		t.Fatal("unselected skip-me.txt was copied")
+	}
+	if _, exists := serverB.nodes["/b/old-dir/keep.txt"]; !exists {
+		t.Fatal("unselected old-dir/keep.txt was deleted")
+	}
+	// Updated content and modTime must match source.
+	gotUpdate := serverB.nodes["/b/update.txt"]
+	if gotUpdate == nil || string(gotUpdate.data) != "v2-bytes" {
+		t.Fatalf("update.txt on B = %+v, want v2-bytes", gotUpdate)
+	}
+	if !gotUpdate.modTime.Equal(tNew) {
+		t.Fatalf("update.txt modTime = %v, want %v", gotUpdate.modTime, tNew)
+	}
+
+	// Retry only the failed item flaky.txt after clearing the simulated error.
+	delete(serverB.failWrite, "/b/flaky.txt")
+	var retryPlan []SyncPlanItem
+	for _, item := range plan {
+		if ev, ok := events[item.RelPath]; ok && ev.State == SyncItemFailed && item.RelPath == "flaky.txt" {
+			retryPlan = append(retryPlan, item)
+		}
+	}
+	retrySummary := ExecuteSync(context.Background(), sideA, sideB, retryPlan, func(ev SyncItemEvent) {
+		events[ev.RelPath] = ev
+	})
+	if retrySummary.Failed != 0 || retrySummary.Succeeded != 1 {
+		t.Fatalf("retry summary = %+v, want 1 succeeded, 0 failed", retrySummary)
+	}
+	if got := serverB.nodes["/b/flaky.txt"]; got == nil || string(got.data) != "retry-payload" {
+		t.Fatalf("flaky.txt on B = %+v, want retry-payload", got)
+	}
+}
+
+func TestDirSyncLocalToRemoteRoundTrip(t *testing.T) {
+	localDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(localDir, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	filePath := filepath.Join(localDir, "docs", "readme.txt")
+	if err := os.WriteFile(filePath, []byte("local-body"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fixed := time.Unix(1700002000, 0)
+	_ = os.Chtimes(filePath, fixed, fixed)
+
+	remoteFS := newSyncMemFS()
+	remoteFS.addDir("/remote")
+
+	sideA := SyncSide{Root: localDir, Local: true}
+	sideB := SyncSide{Root: "/remote", OpenRemote: remoteFS.open}
+
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	plan := BuildSyncPlan(res, SyncAToB, false)
+	summary := ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	if summary.Failed != 0 || summary.Succeeded != 2 { // docs dir + docs/readme.txt
+		t.Fatalf("summary = %+v, want 2 succeeded, 0 failed", summary)
+	}
+
+	// Re-compare immediately: should report zero differences.
+	res2, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("re-compare: %v", err)
+	}
+	if len(res2.Records) != 0 {
+		t.Fatalf("expected 0 diffs after sync, got %+v", res2.Records)
+	}
+}

@@ -692,6 +692,11 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 						browseStyle = iconButtonActive
 					}
 					icon(hitSFTPBrowseSync, iconSFTPBrowseSync, hint, !w.browse.enabled && !w.canEnableBrowseSync(), browseStyle)
+					dirSyncStyle := iconButtonQuiet
+					if w.dirSync.open {
+						dirSyncStyle = iconButtonActive
+					}
+					icon(hitSFTPDirSync, iconSwitchConnection, m.SFTPWindow.DirSyncButton, !w.dirSync.open && !w.canOpenDirSync(), dirSyncStyle)
 				}
 				icon(sftpWindowMore[side], iconEllipsis, m.Tools.FilesMore, false, iconButtonQuiet)
 			})
