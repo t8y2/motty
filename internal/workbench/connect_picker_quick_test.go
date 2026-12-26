@@ -28,6 +28,44 @@ func workspacePickerWindows(t testing.TB) (*world, *State, *State) {
 	return world, state, other
 }
 
+func TestConnectPickerRemembersSearchAndSelectionAcrossOpenings(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	host := state.hosts[0]
+	state.Click(hitNewTab)
+	if state.modal != modalCommandPalette || !state.commandPalette.connect {
+		t.Fatal("clicking New Tab did not open the connect picker")
+	}
+	query := host.Address
+	setCommandPaletteQuery(state, query)
+	palette := &state.commandPalette
+	target := hitConnectPickList.At(int(host.ID))
+	row := -1
+	for at, index := range palette.visible {
+		if palette.entries[index].target == target {
+			row = at
+			break
+		}
+	}
+	if row < 0 {
+		t.Fatalf("host %s not listed for query %q: %+v", host.Label, query, connectPickerVisibleEntries(state))
+	}
+	palette.selected = row
+	state.closeCommandPalette()
+
+	state.openConnectPicker()
+	if got := state.commandPalette.search.String(); got != query {
+		t.Fatalf("reopened picker query = %q, want %q", got, query)
+	}
+	if state.commandPalette.selected < 0 || state.commandPalette.selected >= len(state.commandPalette.visible) {
+		t.Fatalf("reopened picker has no selection: %d visible", len(state.commandPalette.visible))
+	}
+	selected := state.commandPalette.entries[state.commandPalette.visible[state.commandPalette.selected]]
+	if selected.target != target {
+		t.Fatalf("reopened picker selected %q, want host %q", selected.label, host.Label)
+	}
+}
+
 func TestConnectPickerFindsHostAddedInAnotherWindow(t *testing.T) {
 	for _, view := range []string{"default", "recent", "workspaces"} {
 		t.Run(view, func(t *testing.T) {
