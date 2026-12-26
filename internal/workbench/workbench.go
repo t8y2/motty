@@ -544,8 +544,9 @@ type State struct {
 	// clipboardDirty says the system clipboard changed since the desktop
 	// sessions were last offered it. It is set from any goroutine
 	// (ClipboardChanged) and cleared on the window's thread (Wake).
-	clipboardDirty atomic.Bool
-	clipboardHold  desktopClipboardHold
+	clipboardDirty      atomic.Bool
+	clipboardHold       desktopClipboardHold
+	clipboardImageCache desktopClipboardImageCache
 	// desktopPromise is the clipboard file promise when this window is not in
 	// a group; a grouped window uses the group's copy.
 	desktopPromise desktopPromisedClipboard

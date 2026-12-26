@@ -821,6 +821,7 @@ func (state *State) pumpDesktop(session *Session) {
 // sync that offers the local clipboard to the remote must not send it back.
 func (state *State) receiveDesktopImage(view *desktopView, png []byte) {
 	view.imageReceive.revoke()
+	state.clipboardImageCache = desktopClipboardImageCache{}
 	view.sentImage = imageDigest(sha256.Sum256(png)) // what the remote has: not to be sent back
 	view.sentClip = ""
 	state.dropPendingRemoteFiles(view)

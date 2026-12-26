@@ -99,9 +99,28 @@ type promisedFileRequest struct {
 }
 
 type fileOfferResult struct {
-	request fileOfferRequest
-	offer   desktop.FileOffer
-	err     error
+	request        fileOfferRequest
+	offer          desktop.FileOffer
+	err            error
+	fallbackImage  bool
+	fallbackFailed bool
+}
+
+// desktopClipboardImageCache keeps the decoded PNG and digest read alongside
+// copied files for the current clipboard revision so repeated syncs (such as
+// pointer-down clicks) do not re-encode CF_DIB to PNG on the window thread.
+// Touched only on the event-loop goroutine.
+type desktopClipboardImageCache struct {
+	valid      bool
+	generation uint64
+	sequence   uint32
+	png        []byte
+	digest     imageDigest
+	hasImage   bool
+}
+
+func retryableFileOfferError(err error) bool {
+	return errors.Is(err, desktop.ErrClipboardNotReady) || errors.Is(err, desktop.ErrClipboardOff)
 }
 
 // busy reports whether an offer is being made or its outcome is waiting to be shown.
@@ -137,9 +156,31 @@ func clipboardFilesKey(paths []string, digest imageDigest, hasImage bool) string
 	return fmt.Sprintf("%s\x00img:%x", key, digest)
 }
 
+func (state *State) cachedClipboardImage() (png []byte, digest imageDigest, hasImage bool) {
+	gen := state.clipboardGeneration.Load()
+	var seq uint32
+	if state.options.ClipboardSequence != nil {
+		seq = state.options.ClipboardSequence()
+	}
+	cache := &state.clipboardImageCache
+	if cache.valid && cache.generation == gen && cache.sequence == seq {
+		return cache.png, cache.digest, cache.hasImage
+	}
+	png, digest, hasImage = state.clipboardImage()
+	*cache = desktopClipboardImageCache{
+		valid:      true,
+		generation: gen,
+		sequence:   seq,
+		png:        png,
+		digest:     digest,
+		hasImage:   hasImage,
+	}
+	return png, digest, hasImage
+}
+
 func (state *State) clipboardFilesAndImage(view *desktopView, paths []string) (png []byte, digest imageDigest, hasImage bool, key string) {
 	if _, ok := view.files.remote.(desktop.FileImageClipboard); ok {
-		png, digest, hasImage = state.clipboardImage()
+		png, digest, hasImage = state.cachedClipboardImage()
 	}
 	return png, digest, hasImage, clipboardFilesKey(paths, digest, hasImage)
 }
@@ -167,6 +208,7 @@ func (state *State) syncClipboardFiles(view *desktopView) bool {
 		state.offerDesktopFiles(view, fileOfferRequest{paths: paths, image: png, imageDigest: digest, key: key})
 		return true
 	}
+	state.clipboardImageCache = desktopClipboardImageCache{}
 	// Promised files from another remote desktop still stand for the clipboard
 	// and are offered to a desktop in front at once, so its own paste is
 	// available; their bytes are read from the source when it pastes them.
@@ -328,6 +370,7 @@ func (state *State) offerDesktopFiles(view *desktopView, request fileOfferReques
 		for {
 			var offer desktop.FileOffer
 			var err error
+			var fallbackImage, fallbackFailed bool
 			if request.epoch != files.epoch.Load() {
 				err = desktop.ErrClipboardOff
 			} else if request.promise != nil {
@@ -339,6 +382,23 @@ func (state *State) offerDesktopFiles(view *desktopView, request fileOfferReques
 			} else if len(request.image) > 0 {
 				if both, ok := remote.(desktop.FileImageClipboard); ok {
 					offer, err = both.SetClipboardFilesWithImage(request.paths, request.image)
+					if err != nil && request.epoch == files.epoch.Load() && !retryableFileOfferError(err) && !request.explicit {
+						// Run the image fallback inside the serialized worker
+						// and skip it if a newer offer (such as a file drop)
+						// has already superseded this failed one.
+						files.mu.Lock()
+						superseded := files.queued != nil
+						files.mu.Unlock()
+						if !superseded {
+							if imgClip, ok := remote.(desktop.ImageClipboard); ok {
+								if imgErr := imgClip.SetClipboardImage(request.image); imgErr == nil {
+									fallbackImage = true
+								} else {
+									fallbackFailed = true
+								}
+							}
+						}
+					}
 				} else {
 					offer, err = remote.SetClipboardFiles(request.paths)
 				}
@@ -347,9 +407,16 @@ func (state *State) offerDesktopFiles(view *desktopView, request fileOfferReques
 			}
 			if request.epoch != files.epoch.Load() {
 				err = desktop.ErrClipboardOff
+				fallbackImage, fallbackFailed = false, false
 			}
 			files.mu.Lock()
-			files.results = append(files.results, fileOfferResult{request: request, offer: offer, err: err})
+			files.results = append(files.results, fileOfferResult{
+				request:        request,
+				offer:          offer,
+				err:            err,
+				fallbackImage:  fallbackImage,
+				fallbackFailed: fallbackFailed,
+			})
 			next := files.queued
 			files.queued = nil
 			if next == nil {
@@ -391,7 +458,7 @@ func (state *State) finishFileOffers(view *desktopView) {
 			}
 			continue
 		}
-		retryable := errors.Is(result.err, desktop.ErrClipboardNotReady) || errors.Is(result.err, desktop.ErrClipboardOff)
+		retryable := retryableFileOfferError(result.err)
 		if !view.clipboard {
 			files.sentKey, files.dropped = "", false
 		} else {
@@ -411,23 +478,21 @@ func (state *State) finishFileOffers(view *desktopView) {
 		}
 		if result.err != nil {
 			files.offeredKey = ""
-			if !retryable && !result.request.explicit && len(result.request.image) > 0 && view.clipboard {
-				if imgClip, ok := view.session.(desktop.ImageClipboard); ok {
-					if err := imgClip.SetClipboardImage(result.request.image); err == nil {
-						view.sentImage = result.request.imageDigest
-						view.sentClip = ""
-						// Mark this key offered so a repeated Ctrl+V pastes the
-						// image fallback without re-trying the failed file offer.
-						files.offeredKey = result.request.key
-						pasted = true
-						continue
-					}
-					// Both the dual offer and the image fallback failed; clear
-					// sentKey so a later sync or paste retries instead of being
-					// stuck treating the clipboard as already offered.
-					files.sentKey = ""
-					view.sentImage = imageDigest{}
-				}
+			if result.fallbackImage && view.clipboard {
+				view.sentImage = result.request.imageDigest
+				view.sentClip = ""
+				// Mark this key offered so a repeated Ctrl+V pastes the
+				// image fallback without re-trying the failed file offer.
+				files.offeredKey = result.request.key
+				pasted = true
+				continue
+			}
+			if result.fallbackFailed && view.clipboard {
+				// Both the dual offer and the image fallback failed; clear
+				// sentKey so a later sync or paste retries instead of being
+				// stuck treating the clipboard as already offered.
+				files.sentKey = ""
+				view.sentImage = imageDigest{}
 			}
 			state.status = state.desktopFilesError(result.err, result.offer)
 			if result.request.explicit {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
+	"os"
 	"testing"
 
 	"motty/internal/desktop"
@@ -401,12 +402,152 @@ func TestDesktopDropFilesReadsClipboardImageOnce(t *testing.T) {
 		},
 	})
 
+	state.clipboardImageCache = desktopClipboardImageCache{}
 	reads = 0
 	state.dropDesktopFiles(session.desk, paths)
 	if reads != 1 {
 		t.Fatalf("ClipboardImagePNG called %d times on drop, want 1", reads)
 	}
+	// A second drop at the same clipboard revision reuses the cached image.
+	state.dropDesktopFiles(session.desk, paths)
+	if reads != 1 {
+		t.Fatalf("ClipboardImagePNG called %d times after repeated drop, want 1", reads)
+	}
 	if want := imageDigest(sha256.Sum256(png)); session.desk.sentImage != want {
 		t.Fatalf("sentImage = %x, want %x", session.desk.sentImage, want)
+	}
+}
+
+type blockingFileImageDesktop struct {
+	*fileImageDesktop
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *blockingFileImageDesktop) SetClipboardFilesWithImage(paths []string, png []byte) (desktop.FileOffer, error) {
+	if s.entered != nil {
+		select {
+		case <-s.entered:
+		default:
+			close(s.entered)
+		}
+	}
+	if s.release != nil {
+		<-s.release
+	}
+	return s.fileImageDesktop.SetClipboardFilesWithImage(paths, png)
+}
+
+// If a newer file drop is queued while a failing dual offer is in flight, the
+// obsolete dual offer must not fall back to SetClipboardImage and overwrite the
+// newer drop on the remote clipboard.
+func TestDesktopSupersededDualOfferDoesNotFallbackOverNewerDrop(t *testing.T) {
+	screenshot := copiedFiles(t, "screenshot.png")
+	dropped := copiedFiles(t, "report.txt")
+	png := []byte("\x89PNG\r\n\x1a\nscreenshot")
+	remote := &blockingFileImageDesktop{
+		fileImageDesktop: newFileImageDesktop(),
+		entered:          make(chan struct{}),
+		release:          make(chan struct{}),
+	}
+	remote.bothErr = desktop.ErrFilesUnsupported
+	state, session := fileDesktopState(t, remote, true, Options{
+		ClipboardFiles:    func() ([]string, error) { return screenshot, nil },
+		ClipboardImagePNG: func() ([]byte, error) { return png, nil },
+	})
+
+	state.pasteDesktop(session.desk, pasteEvent(app.TextPasteNoText, ""))
+	<-remote.entered
+	state.dropDesktopFiles(session.desk, dropped)
+	close(remote.release)
+
+	waitUntil(t, state, "superseded drop finished", func() bool {
+		return !session.desk.files.busy() && len(remote.offered()) == 1
+	})
+	if got := remote.offeredImages(); len(got) != 0 {
+		t.Fatalf("superseded dual offer fell back to image: %q", got)
+	}
+	if got := remote.offered(); len(got) != 1 || got[0][0] != dropped[0] {
+		t.Fatalf("remote files = %v, want dropped %v", got, dropped)
+	}
+}
+
+// Repeated clipboard syncs for the same clipboard revision reuse the cached
+// PNG instead of re-reading and re-encoding CF_DIB on every pointer-down, while
+// still re-offering on file metadata changes and invalidating on sequence or
+// generation updates.
+func TestDesktopDualOfferReusesCachedImageForSameRevision(t *testing.T) {
+	paths := copiedFiles(t, "screenshot.png")
+	png := []byte("\x89PNG\r\n\x1a\nfirst")
+	sequence := uint32(1)
+	reads := 0
+	remote := newFileImageDesktop()
+	state, session := fileDesktopState(t, remote, true, Options{
+		ClipboardFiles: func() ([]string, error) { return paths, nil },
+		ClipboardImagePNG: func() ([]byte, error) {
+			reads++
+			return png, nil
+		},
+	})
+	state.options.ClipboardSequence = func() uint32 { return sequence }
+	state.clipboardImageCache = desktopClipboardImageCache{}
+	reads = 0
+
+	// First sync reads and caches the image.
+	state.syncClipboardFiles(session.desk)
+	waitUntil(t, state, "first dual offer", func() bool {
+		return !session.desk.files.busy() && session.desk.files.offeredKey != ""
+	})
+	if reads != 1 {
+		t.Fatalf("reads after first sync = %d, want 1", reads)
+	}
+
+	// Repeated syncs at the same revision reuse the cached image.
+	state.syncClipboardFiles(session.desk)
+	state.syncClipboardFiles(session.desk)
+	if reads != 1 {
+		t.Fatalf("reads after repeated syncs at same revision = %d, want 1", reads)
+	}
+
+	// Updating file metadata at the same revision re-offers using cached PNG.
+	if err := os.WriteFile(paths[0], []byte("screenshot-modified-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	remote.mu.Lock()
+	beforeMeta := len(remote.bothOffers)
+	remote.mu.Unlock()
+	state.syncClipboardFiles(session.desk)
+	waitUntil(t, state, "metadata refresh offer", func() bool {
+		remote.mu.Lock()
+		count := len(remote.bothOffers)
+		remote.mu.Unlock()
+		return count > beforeMeta && !session.desk.files.busy()
+	})
+	if reads != 1 {
+		t.Fatalf("reads after file metadata change = %d, want 1", reads)
+	}
+
+	// Changing the system clipboard sequence invalidates the cache and re-offers
+	// the new image at the same path.
+	png = []byte("\x89PNG\r\n\x1a\nsecond")
+	sequence++
+	remote.mu.Lock()
+	beforeSeq := len(remote.bothOffers)
+	remote.mu.Unlock()
+	state.syncClipboardFiles(session.desk)
+	waitUntil(t, state, "sequence change offer", func() bool {
+		remote.mu.Lock()
+		count := len(remote.bothOffers)
+		remote.mu.Unlock()
+		return count > beforeSeq && !session.desk.files.busy()
+	})
+	if reads != 2 {
+		t.Fatalf("reads after sequence change = %d, want 2", reads)
+	}
+	remote.mu.Lock()
+	last := remote.bothOffers[len(remote.bothOffers)-1]
+	remote.mu.Unlock()
+	if !bytes.Equal(last.png, png) {
+		t.Fatalf("offer after sequence change = %q, want %q", last.png, png)
 	}
 }
