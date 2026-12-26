@@ -87,9 +87,9 @@ type fileDocumentUI struct {
 	// written back by it when the user picks another.
 	encodingChoice  string
 	encodingChoices []string
-	// focusEncoding asks the page to put the keyboard on the encoding select
-	// after its label was clicked, as the old label inside the trigger did.
-	focusEncoding bool
+	// An undecoded file offers its encodings once. Dismissing the prompt
+	// leaves the footer select available for another try.
+	encodingMenuOpen bool
 	// lineEndingChoice and indentChoice mirror the document's format and edit
 	// options into the footer's selects; the selects write them back through
 	// chooseLineEnding and chooseIndent.
@@ -406,9 +406,15 @@ func (d *fileDocument) declareEncoding(bounds gfx.Rect) {
 		if d.owner.language == i18n.Russian {
 			selector.Basis(0).MinWidth(0).Shrink(1)
 		}
-		if d.ui.focusEncoding {
-			selector.AutoFocus()
-			d.ui.focusEncoding = false
+		if d.ui.encodingMenuOpen {
+			ui.Menu(selector, &d.ui.encodingMenuOpen, func(menu *ui.MenuItems) {
+				menu.Above()
+				for _, name := range filecontent.Encodings {
+					if menu.Item(name).Chosen(name == d.format.Encoding).Clicked() {
+						ui.After(func() { d.chooseEncoding(name) })
+					}
+				}
+			})
 		}
 		if selector.Changed() {
 			name := d.ui.encodingChoice
@@ -1024,7 +1030,7 @@ func (d *fileDocument) click(id gfx.ID) {
 	case id == hitDocumentZoomOut:
 		d.ui.picture.ZoomBy(.8)
 	case id == hitDocumentEncodingLabel:
-		d.ui.focusEncoding = true
+		d.ui.encodingMenuOpen = !d.busy && !d.comparison.active
 	}
 }
 
