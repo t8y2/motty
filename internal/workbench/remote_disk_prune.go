@@ -146,7 +146,7 @@ func (state *State) pruneOptionCards() []pruneOptionCard {
 		{remotetools.PruneUnusedNetworks, m.RemotePruneUnusedNetworks, t("Remove custom networks with no connected containers.", "移除无容器接入的自定义网络（保留内置网络）。", "Удалятся пользовательские сети без подключённых контейнеров. Встроенные сети останутся."), false, false},
 		{remotetools.PruneBuildCache, m.RemotePruneBuildCache, t("Clear Docker build cache; future builds will rebuild layers.", "清理 Docker BuildKit / 构建缓存，下次构建会重新拉层。", "Кэш сборки Docker будет очищен. При следующей сборке слои придётся создать заново."), false, false},
 		{remotetools.PruneUnusedImages, m.RemotePruneUnusedImages, t("High risk: removes all unreferenced images including tagged ones.", "高危：移除所有无容器引用的镜像（含带标签备用镜像）。", "Высокий риск: удалятся все образы, на которые не ссылаются контейнеры, включая образы с тегами."), true, true},
-		{remotetools.PruneUnusedVolumes, m.RemotePruneUnusedVolumes, t("High risk: deletes unmounted volumes permanently.", "高危：清理未挂载的数据卷，删除后数据不可恢复。", "Высокий риск: неподключённые тома удалятся безвозвратно вместе с данными."), true, true},
+		{remotetools.PruneUnusedVolumes, m.RemotePruneUnusedVolumes, t("High risk: deletes unmounted volumes permanently.", "高危：清理未挂载的数据卷，删除后数据不可恢复。", "Неиспользуемые тома удалятся безвозвратно вместе с данными. В зависимости от версии Docker или Podman могут удалиться и именованные тома."), true, true},
 	}
 }
 

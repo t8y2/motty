@@ -46,6 +46,20 @@ func TestRussianPruneWarnings(t *testing.T) {
 			t.Errorf("prune confirmation for %v omits %q: %q", target, detail, got)
 		}
 	}
+	for _, opt := range state.pruneOptionCards() {
+		if opt.target != remotetools.PruneUnusedVolumes {
+			continue
+		}
+		title, hint := state.pruneCardText(opt)
+		for _, label := range []string{title, opt.label} {
+			if !strings.Contains(strings.ToLower(label), "неиспользуемые тома") {
+				t.Errorf("volume prune scope unclear: %q", label)
+			}
+		}
+		if !strings.Contains(hint, "именованные тома") || !strings.Contains(opt.desc, "именованные тома") || !strings.Contains(opt.desc, "версии") {
+			t.Errorf("missing warning about named volumes across versions: %q / %q", hint, opt.desc)
+		}
+	}
 	if got := state.remoteStatusLabel("other", "Server STATUS"); got != "Server STATUS" {
 		t.Errorf("unknown server status rewritten as %q", got)
 	}
