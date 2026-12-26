@@ -1536,6 +1536,7 @@ type ToolsMessages struct {
 	ExtEditRefused                    string
 	ExtEditOpenFailedFmt              string
 	ExtEditReloadWriteFailedFmt       string
+	ExtEditReloadChangedFmt           string
 	ExtEditConflictTitle              string
 	ExtEditConflictDescriptionFmt     string
 	ExtEditReplace                    string

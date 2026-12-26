@@ -4095,6 +4095,7 @@ var chineseTools = ToolsMessages{
 	ExtEditRefused:                    "这类文件会被直接运行而不是编辑，请使用内置编辑器。",
 	ExtEditOpenFailedFmt:              "无法用系统编辑器打开 %s：%s",
 	ExtEditReloadWriteFailedFmt:       "无法替换 %s 的本地副本：%s。请先关闭占用它的编辑器再重试。",
+	ExtEditReloadChangedFmt:           "载入服务器版本期间，%s 的本地副本又发生了变化，因此没有替换。请重新选择保留哪个版本。",
 	ExtEditConflictTitle:              "服务器上的文件已改变",
 	ExtEditConflictDescriptionFmt:     "%s 在你打开之后又在服务器上被改动。重新载入服务器版本将放弃你的修改。",
 	ExtEditReplace:                    "替换",
