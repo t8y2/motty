@@ -709,6 +709,95 @@ func TestCancellingARunningTransferEndsItAndRemovesTheUnfinishedFile(t *testing.
 	}
 }
 
+// The prompt often comes in the same read as the last bytes of the protocol.
+func TestOutputThatArrivesWithTheEndOfATransferIsDrawn(t *testing.T) {
+	state, session, shell := transferState(t)
+	dir := t.TempDir()
+	state.options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return dir, nil }
+	payload := []byte("payload")
+	sender := zmodem.NewSender([]zmodem.SendFile{{Name: "small.txt", Size: int64(len(payload)), Source: bytes.NewReader(payload)}}, zmodem.SendOptions{})
+	shell.onWrite = func(p []byte) {
+		sender.Feed(p)
+		answer := string(sender.TakeOutput(nil))
+		if sender.Finished() {
+			answer += "remote$ "
+		}
+		shell.say(answer)
+	}
+	shell.say(zrqinit)
+	waitUntil(t, state, "the offer", func() bool { return state.modal == modalFileTransfer })
+	state.Click(hitTransferChoose)
+	waitUntil(t, state, "the end", func() bool { return session.transfer.phase == transferNone })
+	waitUntil(t, state, "the prompt", func() bool { return strings.Contains(screenText(state, 0), "remote$") })
+}
+
+// rz acknowledges the window it was already sent before it reads the
+// cancellation, and that header must not be drawn next to the prompt.
+func TestCancellingAnUploadDoesNotPrintTheReceiversLastAnswer(t *testing.T) {
+	for _, stop := range []string{"card", "tool"} {
+		t.Run(stop, func(t *testing.T) {
+			state, session, shell := transferState(t)
+			path := filepath.Join(t.TempDir(), "up.bin")
+			if err := os.WriteFile(path, make([]byte, 400000), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			state.options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return []string{path}, nil }
+			target := &collect{}
+			remote := zmodem.NewReceiver(target)
+			remote.Feed([]byte(zrqinit))
+			hello := string(remote.TakeOutput(nil))
+			// The remote takes the first window and its answer stays on the way.
+			var lastAnswer atomic.Pointer[string]
+			shell.onWrite = func(p []byte) {
+				if lastAnswer.Load() != nil {
+					return
+				}
+				remote.Feed(p)
+				answer := string(remote.TakeOutput(nil))
+				if remote.Progress().Done > 0 {
+					lastAnswer.Store(&answer)
+					return
+				}
+				shell.say(answer)
+			}
+			shell.say("rz waiting to receive.\r\n" + hello)
+			waitUntil(t, state, "the first window", func() bool { return lastAnswer.Load() != nil })
+
+			var job *rzszJob
+			if stop == "tool" {
+				job = &rzszJob{sessionID: session.ID, upload: true, engine: session.transfer.engine, done: make(chan rzszResult, 1)}
+				session.rzsz = job
+			}
+			before := len(shell.typed())
+			if job != nil {
+				state.abortRZSZ(job, io.ErrUnexpectedEOF)
+			} else {
+				state.Click(hitTransferCancel)
+			}
+			waitUntil(t, state, "the cancellation", func() bool { return len(shell.typed()) > before })
+			shell.say(*lastAnswer.Load())
+			shell.say(strings.Repeat("\x18", 10) + strings.Repeat("\b", 10) + "\r\nrz: up.bin removed.\r\n$ ")
+			waitUntil(t, state, "the prompt", func() bool {
+				return session.transfer.phase == transferNone && strings.Contains(screenText(state, 0), "removed.")
+			})
+			if screen := screenText(state, 0); strings.Contains(screen, "B0300") || !strings.Contains(screen, "cancelled") {
+				t.Fatalf("screen = %q", screen)
+			}
+			if session.term.transferHoldsInput {
+				t.Fatal("the keyboard was not given back")
+			}
+			if typed := shell.typed()[before:]; strings.ContainsRune(typed, 3) {
+				t.Fatalf("a cancelled transfer also interrupted the shell: %q", typed)
+			}
+			if job != nil {
+				if res := <-job.done; res.err != io.ErrUnexpectedEOF || session.rzsz != nil {
+					t.Fatalf("job ended with %v", res.err)
+				}
+			}
+		})
+	}
+}
+
 func TestAQuietTransferAsksAgainAndEventuallyGivesUp(t *testing.T) {
 	state, session, shell := transferState(t)
 	dir := t.TempDir()
