@@ -1,8 +1,10 @@
 package workbench
 
 import (
+	"strconv"
 	"strings"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/markdown"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/workbench/icons"
@@ -17,8 +19,8 @@ type noteOutline struct {
 }
 
 type noteHeading struct {
-	label  string
-	offset int
+	label, level string
+	offset       int
 }
 
 func (s *State) declareNoteOutlineButton(n *notesUI) {
@@ -49,8 +51,9 @@ func (n *notesUI) openNoteOutline() {
 			label.WriteString(span.Text)
 		}
 		if title := strings.TrimSpace(label.String()); title != "" {
-			indent := strings.Repeat("\u2003", block.Level-1)
-			v.outline.headings = append(v.outline.headings, noteHeading{label: indent + title, offset: block.Start})
+			v.outline.headings = append(v.outline.headings, noteHeading{
+				label: title, level: "H" + strconv.Itoa(block.Level), offset: block.Start,
+			})
 		}
 	}
 }
@@ -72,7 +75,11 @@ func (s *State) declareNoteOutline(n *notesUI) {
 			menu.Item(s.noteText("No headings", "暂无标题")).Disabled(true)
 		}
 		for _, h := range v.outline.headings {
-			if menu.Item(h.label).Clicked() {
+			// Type-ahead matches the start of the label. Keep the level separate.
+			row := menu.Item(h.label).Trailing(24, func(c *gfx.Canvas, b gfx.Rect, theme gfx.Theme) {
+				c.LabelCenter(h.level, b, gfx.TextStyle{Size: theme.Metrics.FontSizeS, Color: theme.MutedForeground})
+			})
+			if row.Clicked() {
 				id, source := v.menuID, v.outline.source
 				s.after(func() {
 					if n.selected == id && n.body.String() == source {

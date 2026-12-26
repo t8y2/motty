@@ -40,7 +40,7 @@ func TestNoteOutlineNavigation(t *testing.T) {
 			var labels []string
 			for _, h := range view.Snapshot().Hits {
 				if h.Role == gfx.RoleMenuItem && h.ID.Scope() == item.ID.Scope() {
-					labels = append(labels, strings.TrimSpace(h.Label))
+					labels = append(labels, h.Label)
 				}
 			}
 			if got := strings.Join(labels, "/"); got != "Project handbook/Setup/Deployment checklist/Rollback" {
@@ -74,7 +74,7 @@ func TestNoteOutlineNavigation(t *testing.T) {
 }
 
 func TestNoteOutlineKeyboard(t *testing.T) {
-	const body = "# Setup\n\nFirst\n\n# Setup\n\nSecond"
+	const body = "# Setup\n\n## Restore\n\n### Rollback\n\n# Setup\n\nSecond"
 	state := newTestState(t, testOptions(t))
 	state.setActiveSection(sectionNotes)
 	n := &state.notes
@@ -91,7 +91,7 @@ func TestNoteOutlineKeyboard(t *testing.T) {
 		}
 		for _, key := range keys {
 			if err := view.Keys(key); err != nil {
-				t.Fatal(err)
+				t.Fatalf("outline key %q: %v", key, err)
 			}
 		}
 		if err := view.Rest(); err != nil {
@@ -109,5 +109,10 @@ func TestNoteOutlineKeyboard(t *testing.T) {
 	choose("End", "Enter")
 	if n.body.Caret() != strings.LastIndex(body, "# Setup") {
 		t.Fatalf("did not navigate to the second Setup heading, caret = %d", n.body.Caret())
+	}
+	// Type through two nested headings that start with the same letter.
+	choose("Down", "r", "o", "Enter")
+	if n.body.Caret() != strings.Index(body, "### Rollback") {
+		t.Fatalf("typing ro missed the nested Rollback heading, caret = %d", n.body.Caret())
 	}
 }
