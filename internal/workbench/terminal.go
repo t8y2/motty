@@ -3227,6 +3227,9 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 		// must leave the underlying terminal and its composition untouched.
 		return t.preedit
 	}
+	// Native input, including IME composition and a paste without text,
+	// can arrive without a key event.
+	state.tabHover = windowTabHover{}
 	// Text the user supplies, typed or pasted, takes the password offer back:
 	// Enter after it must submit what the user supplied, not the highlighted
 	// saved password.

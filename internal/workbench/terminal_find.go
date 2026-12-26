@@ -435,6 +435,7 @@ func (state *State) terminalFindText(sessionID uint32, event app.TextEvent) app.
 	if !ok || session.term == nil || !session.term.find.open {
 		return app.TextState{}
 	}
+	state.tabHover = windowTabHover{}
 	find := &session.term.find
 	event.Apply(&find.editor)
 	if find.editor.String() != find.query {
