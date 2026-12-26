@@ -26,8 +26,7 @@ type Result struct {
 // Tap watches raw pty output for the marker printed by [Wrap]'s command.
 // A Tap is not safe for concurrent use.
 type Tap struct {
-	nlT   []byte // "\n" + marker prefix + nonce
-	crnlT []byte // "\r\n" + the same
+	token []byte // marker prefix + nonce
 	plain bool   // a device console: no marker line to find
 
 	hold    []byte // bytes withheld because they might start the marker
@@ -56,10 +55,11 @@ type Tap struct {
 // bounds the recorded output text (default 64 KiB when <= 0).
 func NewTap(nonce string, maxOutput int) *Tap {
 	tok := markerPrefix + cleanNonce(nonce)
+	rec := newRecorder(maxOutput)
+	rec.markerRows = true
 	return &Tap{
-		nlT:   []byte("\n" + tok),
-		crnlT: []byte("\r\n" + tok),
-		rec:   newRecorder(maxOutput),
+		token: []byte(tok),
+		rec:   rec,
 		code:  -1,
 	}
 }
@@ -201,39 +201,43 @@ func (t *Tap) FeedCommand(p []byte) (display, after []byte, done bool) {
 		buf = t.buf
 		t.hold = t.hold[:0]
 	}
-	pos := 0
-	for {
-		rest := buf[pos:]
-		i := bytes.Index(rest, t.nlT)
-		if i < 0 {
-			k := t.holdLen(rest)
-			t.emit(rest[:len(rest)-k])
-			t.hold = append(t.hold[:0], rest[len(rest)-k:]...)
-			return t.out, nil, false
-		}
+	for len(buf) > 0 {
+		i := t.markerIndex(buf)
 		start := i
-		if i > 0 && rest[i-1] == '\r' {
-			start = i - 1
+		if i > 0 && buf[i-1] == '\n' {
+			start--
+			if start > 0 && buf[start-1] == '\r' {
+				start--
+			}
+		} else if i == len(buf) && buf[i-1] == '\r' {
+			start-- // a CRLF split across reads
 		}
-		j := i + len(t.nlT)
-		code, end, st := parseTail(rest, j)
+		t.emit(buf[:start])
+		// A terminal relay may position the cursor on the marker row
+		// instead of forwarding the newline. Keep the move on screen.
+		j := min(i+len(t.token), len(buf))
+		if start == i && !t.rec.rowMove {
+			t.emit(buf[i:j]) // inline text, not a marker
+			buf = buf[j:]
+			continue
+		}
+		code, end, st := parseTail(buf, j)
 		switch st {
 		case tailMore:
-			t.emit(rest[:start])
-			t.hold = append(t.hold[:0], rest[start:]...)
+			t.hold = append(t.hold[:0], buf[start:]...)
 			return t.out, nil, false
 		case tailNo:
-			t.emit(rest[:j])
-			pos += j
+			t.emit(buf[start:j])
+			buf = buf[j:]
 		default:
-			t.emit(rest[:start])
 			t.out = append(t.out, t.flushDisplay()...)
 			t.rec.finish()
 			t.done = true
 			t.code = code
-			return t.out, rest[end:], true
+			return t.out, buf[end:], true
 		}
 	}
+	return t.out, nil, false
 }
 
 // FinishConsole ends a console capture when the device's prompt is back. The
@@ -547,23 +551,18 @@ func (t *Tap) flushDisplay() []byte {
 	return out
 }
 
-// holdLen returns the length of the longest suffix of rest that is a proper
-// prefix of "\n"+marker or "\r\n"+marker.
-func (t *Tap) holdLen(rest []byte) int {
-	lo := len(rest) - len(t.crnlT) + 1
-	if lo < 0 {
-		lo = 0
+// markerIndex finds the token or a partial token at the end of a read.
+// The empty suffix also counts: the read may end just before the token.
+func (t *Tap) markerIndex(p []byte) int {
+	if i := bytes.Index(p, t.token); i >= 0 {
+		return i
 	}
-	for q := lo; q < len(rest); q++ {
-		if c := rest[q]; c != '\r' && c != '\n' {
-			continue
-		}
-		s := rest[q:]
-		if bytes.HasPrefix(t.crnlT, s) || bytes.HasPrefix(t.nlT, s) {
-			return len(s)
+	for i := max(0, len(p)-len(t.token)+1); i < len(p); i++ {
+		if p[i] == t.token[0] && bytes.HasPrefix(t.token, p[i:]) {
+			return i
 		}
 	}
-	return 0
+	return len(p)
 }
 
 type tailState uint8
