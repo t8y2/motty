@@ -234,6 +234,7 @@ type savedState struct {
 	TerminalScrollbarSize        string       `json:"terminal_scrollbar_size,omitempty"`
 	TerminalNotifications        string       `json:"terminal_notifications,omitempty"`
 	TerminalPasteImage           string       `json:"terminal_paste_image,omitempty"`
+	TerminalPasteFiles           string       `json:"terminal_paste_files,omitempty"`
 	ContainerPreferBash          bool         `json:"container_prefer_bash,omitempty"` // legacy: read only for migration
 	ContainerShellMode           string       `json:"container_shell_mode,omitempty"`
 	ContainerShellCommand        string       `json:"container_shell_command,omitempty"`
@@ -1015,6 +1016,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		TerminalScrollbarSize:        state.terminalScrollbarSize.String(),
 		TerminalNotifications:        string(state.notificationMode),
 		TerminalPasteImage:           notifyString(state.pasteImageOff),
+		TerminalPasteFiles:           state.terminalPasteFiles.String(),
 		ContainerShellMode:           state.containerShellMode.String(),
 		ContainerShellCommand:        state.containerShellCommand,
 		TerminalPasswordHint:         notifyString(state.passwordHintOff),
@@ -2011,6 +2013,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.rebuildTerminalLook()
 	state.setNotificationMode(terminalNotificationModeFromString(saved.TerminalNotifications))
 	state.pasteImageOff = saved.TerminalPasteImage == "off"
+	state.terminalPasteFiles = terminalPasteFilesPolicyFromString(saved.TerminalPasteFiles)
 	state.containerShellMode = parseContainerShellMode(saved.ContainerShellMode, saved.ContainerPreferBash)
 	state.containerShellCommand = strings.TrimSpace(saved.ContainerShellCommand)
 	state.containerShellField.SetText(state.containerShellCommand)

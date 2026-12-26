@@ -619,6 +619,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	row(settingsTerminal, tools.PasteConfirmRow, tools.PasteConfirmDescription)
 	rowSearch(settingsTerminal, m.PasteReview.Interval, "", "逐行粘贴 逐行貼上 毫秒 ms")
 	row(settingsTerminal, tools.PasteImageRow, tools.PasteImageDescription)
+	row(settingsTerminal, m.PasteFiles.SettingRow, m.PasteFiles.SettingDescription)
 
 	tab = settingsTabTerminalBehavior
 	group(settingsTerminal, m.SettingsSecTabs, m.SettingsSecTabs, "")

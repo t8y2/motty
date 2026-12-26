@@ -4194,6 +4194,8 @@ func (state *State) declareDialogs() {
 		state.declareTerminalInputConfirm()
 	case modalPasteReview:
 		state.declarePasteReviewDialog()
+	case modalPasteFiles:
+		state.declarePasteFilesDialog()
 	case modalRemoteClipboard:
 		state.declareRemoteClipboardDialog()
 	case modalFileTransfer:
