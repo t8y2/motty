@@ -25,7 +25,7 @@ var documentSyntaxChoices = []documentSyntax{
 	{"go", "Go"}, {"xml", "HTML / XML"}, {"ini", "INI"},
 	{"java", "Java"}, {"js", "JavaScript"}, {"jsx", "JavaScript (JSX)"},
 	{"json", "JSON"}, {"kt", "Kotlin"}, {"markdown", "Markdown"},
-	{"py", "Python"}, {"rs", "Rust"}, {"sh", "Shell"}, {"sql", "SQL"},
+	{"php", "PHP"}, {"py", "Python"}, {"rs", "Rust"}, {"sh", "Shell"}, {"sql", "SQL"},
 	{"swift", "Swift"}, {"toml", "TOML"}, {"ts", "TypeScript"},
 	{"tsx", "TypeScript (TSX)"}, {"yaml", "YAML"},
 }

@@ -368,19 +368,14 @@ const (
 	contextPanelNone contextPanelMode = iota
 	contextPanelEmpty
 	contextPanelList
-	contextPanelEditor
 )
 
 // contextPanelView picks the view the panel shows for a session.
 func contextPanelView(session *Session) contextPanelMode {
-	switch {
-	case session == nil || session.files == nil:
+	if session == nil || session.files == nil {
 		return contextPanelEmpty
-	case session.files.editPath != "":
-		return contextPanelEditor
-	default:
-		return contextPanelList
 	}
+	return contextPanelList
 }
 
 // declareContextPanel declares the docked files panel in the workbench page.
@@ -464,7 +459,6 @@ func (state *State) declareContextPanelBody(rect gfx.Rect, origin gfx.Point, ses
 	state.contextPanelMode = mode
 	chrome := &state.chrome
 	chrome.sftpPanel = sftpPanelScratch{bounds: rect, buttons: chrome.sftpPanel.buttons[:0]}
-	chrome.sftpEditor = sftpEditorScratch{}
 	chrome.sftpEmpty = sftpEmptyScratch{bounds: rect}
 	switch mode {
 	case contextPanelList:
@@ -474,8 +468,6 @@ func (state *State) declareContextPanelBody(rect gfx.Rect, origin gfx.Point, ses
 			folder.resetPathInput()
 		}
 		chrome.sftpPanel.view, chrome.sftpPanel.sessionID = weak.Make(view), session.ID
-	case contextPanelEditor:
-		chrome.sftpEditor.view = weak.Make(session.files)
 	default:
 		if session != nil {
 			chrome.sftpEmpty.title = session.Title
@@ -493,8 +485,6 @@ func (state *State) declareContextPanelBody(rect gfx.Rect, origin gfx.Point, ses
 		switch mode {
 		case contextPanelList:
 			state.declareSFTPPanel(session)
-		case contextPanelEditor:
-			state.declareSFTPEditor()
 		default:
 			state.declareEmptyContextSFTP(session)
 		}
@@ -554,8 +544,6 @@ func (state *State) paintContextPanelBody(canvas *gfx.Canvas) {
 	switch state.contextPanelMode {
 	case contextPanelList:
 		state.paintSFTPPanelDetails(canvas)
-	case contextPanelEditor:
-		state.paintSFTPEditorDetails(canvas)
 	case contextPanelEmpty:
 		state.paintEmptyContextPanelDetails(canvas)
 	}

@@ -289,6 +289,63 @@ func TestDocumentSyntaxKotlinNamesUnified(t *testing.T) {
 	}
 }
 
+func TestDocumentSyntaxHighlightsPHP(t *testing.T) {
+	d := newSyntaxTestDocument(t, "index.php", "<?php\n$name = 'motty';\n")
+	if d.syntaxLanguage() != "php" || d.editingLanguage() != "php" {
+		t.Fatalf("index.php languages = %q / %q, want php", d.syntaxLanguage(), d.editingLanguage())
+	}
+	if runs := d.highlight("php", "$name = 'motty'; // greet", nil); len(runs) == 0 {
+		t.Fatal("index.php produced no highlight runs")
+	}
+	foundChoice := false
+	for _, choice := range documentSyntaxChoices {
+		if choice.language == "php" && choice.label == "PHP" {
+			foundChoice = true
+			break
+		}
+	}
+	if !foundChoice {
+		t.Fatal("PHP is missing from the editor's syntax choices")
+	}
+	lines := []struct {
+		line   string
+		expect map[string]components.MarkdownCodeClass
+	}{
+		{"<?php", map[string]components.MarkdownCodeClass{"<?php": components.CodeKeyword}},
+		{"$name = 'motty'; // greet", map[string]components.MarkdownCodeClass{
+			"$name": components.CodeVariable, "'motty'": components.CodeString, "// greet": components.CodeComment,
+		}},
+		{"function hello($who) { return $who; }", map[string]components.MarkdownCodeClass{
+			"function": components.CodeKeyword, "hello": components.CodeFunction, "return": components.CodeKeyword, "$who": components.CodeVariable,
+		}},
+		{"ECHO $name; # done", map[string]components.MarkdownCodeClass{
+			"ECHO": components.CodeKeyword, "$name": components.CodeVariable, "# done": components.CodeComment,
+		}},
+		{"/* block */ $a = 1;", map[string]components.MarkdownCodeClass{
+			"/* block */": components.CodeComment, "$a": components.CodeVariable, "1": components.CodeNumber,
+		}},
+		{"echo greet($name); ?>", map[string]components.MarkdownCodeClass{
+			"echo": components.CodeKeyword, "greet": components.CodeFunction, "?>": components.CodeKeyword,
+		}},
+	}
+	for _, tc := range lines {
+		got := map[string]components.MarkdownCodeClass{}
+		for _, run := range highlightCode("php", tc.line, nil) {
+			got[tc.line[run.Start:run.End]] = run.Class
+		}
+		for token, class := range tc.expect {
+			if got[token] != class {
+				t.Errorf("highlight %q: %q class = %v, want %v (runs=%v)", tc.line, token, got[token], class, got)
+			}
+		}
+	}
+	for _, run := range highlightCode("php", "#[Attr]", nil) {
+		if run.Class == components.CodeComment {
+			t.Fatalf("PHP attribute %q was treated as a comment", "#[Attr]")
+		}
+	}
+}
+
 func TestDocumentSyntaxFooterFitsAtMinimumWidth(t *testing.T) {
 	cases := []struct {
 		name  string

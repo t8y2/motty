@@ -85,13 +85,6 @@ type sftpPanelScratch struct {
 	compactColumns bool
 }
 
-// sftpEditorScratch is the room the editor page leaves for its text area and
-// the spinner beside its status line.
-type sftpEditorScratch struct {
-	view     weak.Pointer[sftpView]
-	textarea ui.Box
-}
-
 // sftpEmptyScratch is the room the pre-list panel page leaves for its chrome.
 type sftpEmptyScratch struct {
 	title        string
@@ -1185,89 +1178,6 @@ func (state *State) paintSFTPBreadcrumbs(canvas *gfx.Canvas, bounds gfx.Rect, cr
 func (state *State) paintSFTPFolderBreadcrumbs(canvas *gfx.Canvas, bounds gfx.Rect, crumbList []sftpCrumb, edit gfx.ID, links gfx.Scope) {
 }
 
-// paintSFTPEditorDetails keeps the editor's rectangle for the wheel and the
-// legacy scroll handlers. The text area and its spinner are page controls now,
-// declared by declareSFTPEditor.
-func (state *State) paintSFTPEditorDetails(canvas *gfx.Canvas) {
-	editor := &state.chrome.sftpEditor
-	view := editor.view.Value()
-	if view == nil {
-		return
-	}
-	view.editRect = editor.textarea.Rect()
-}
-
-// declareSFTPEditor declares the editor page. It replaces the file list while a
-// remote file is open for editing.
-func (state *State) declareSFTPEditor() {
-	editor := &state.chrome.sftpEditor
-	view := editor.view.Value()
-	if view == nil {
-		return
-	}
-	pal, messages := state.pal, state.messages
-	dirty := sftpEditorDirty(view)
-	status := view.status
-	statusColor := pal.muted
-	if dirty && !view.busy {
-		status = messages.SFTPEditDirty
-	}
-	if view.errorText != "" {
-		status = view.errorText
-		statusColor = pal.danger
-	}
-
-	ui.Column().Fill().PadSides(14, 18, 10, 18).Background(state.filesPanelGround()).Children(func() {
-		// Back on the left, the file's name and place beside it, the actions from
-		// the right.
-		ui.Row().Height(36).Shrink(0).Children(func() {
-			back := ui.Button(messages.SFTPEditBack).Small().Outline().Disabled(view.busy)
-			if back.Clicked() && !view.busy {
-				state.closeSFTPEditor(view)
-			}
-			ui.Spacer()
-			ui.Row().Gap(8).Shrink(0).Children(func() {
-				reload := ui.Button(messages.SFTPEditReload).Small().Secondary().Disabled(view.busy)
-				if reload.Clicked() && !view.busy {
-					state.reloadSFTPEditor(view)
-				}
-				save := ui.Button(messages.SFTPEditSave).Primary().Small().Disabled(view.busy || !dirty)
-				if save.Clicked() && !view.busy {
-					state.saveSFTPEditor(view)
-				}
-			})
-		})
-		// Under the actions, whole: beside them the name of a file had no room in a
-		// panel this narrow.
-		ui.Column().Shrink(0).MarginSides(8, 0, 0, 0).Children(func() {
-			ui.Text(view.editName).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().LineHeight(26)
-			ui.Text(view.editLocation).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).Ellipsis().LineHeight(20)
-		})
-		ui.Text(messages.SFTPEditSafety).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted).LineHeight(22).MarginSides(10, 0, 6, 0)
-		view.editField.Bind(&view.editEditor)
-		view.editField.Disabled = view.busy
-		editor.textarea = ui.TextArea(&view.editField, messages.SFTPEditLabel, "", ui.WithID(hitSFTPEditor)).Grow(1).MinHeight(64)
-		ui.Row().Height(28).Shrink(0).Gap(8).Items(ui.Center).MarginSides(14, 0, 0, 0).Children(func() {
-			if view.busy {
-				ui.Spinner().Size(16, 16)
-			}
-			if view.errorText != "" {
-				state.declareSFTPError(view, status)
-			} else {
-				ui.Text(status).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(statusColor).Ellipsis().Grow(1)
-			}
-			if view.busy {
-				// With the file list's own place for it: in the header it did not
-				// fit beside the other three in a panel this narrow.
-				cancel := ui.Button(messages.SFTPCancelTransfer).Small().Secondary()
-				if cancel.Clicked() {
-					state.cancelSFTPOperation(view)
-				}
-			}
-		})
-	})
-}
-
 // declareSFTPError declares the error line of the files panel. An error names
 // the path and the system's reason, which a panel this narrow cuts short, so
 // the line's tooltip shows it whole and a click copies it whole.
@@ -1397,23 +1307,6 @@ func (state *State) declareSFTPDialog(viewport gfx.Rect, view *sftpView) {
 		description = fmt.Sprintf(messages.Tools.CompressDescriptionFmt, state.archiveSourceName(view.active(), view.archiveDialogSources()))
 		fieldLabel = messages.Tools.CompressName
 		submitLabel = messages.Tools.CompressConfirm
-	case sftpDialogDiscardEdit:
-		title = messages.SFTPEditDiscardTitle
-		description = messages.SFTPEditDiscardDescription
-		submitLabel = messages.SFTPEditDiscardConfirm
-		initialFocus = hitSFTPDialogCancel
-		submitVariant = components.ButtonDanger
-	case sftpDialogReloadEdit:
-		title = messages.SFTPEditReloadTitle
-		description = messages.SFTPEditReloadDescription
-		submitLabel = messages.SFTPEditReloadConfirm
-		initialFocus = hitSFTPDialogCancel
-		submitVariant = components.ButtonDanger
-	case sftpDialogRemoteChanged:
-		title = messages.SFTPEditConflictTitle
-		description = messages.SFTPEditConflictDescription
-		submitLabel = messages.SFTPEditReloadConfirm
-		initialFocus = hitSFTPDialogCancel
 	case sftpDialogDownloadConflict:
 		title = messages.SFTPDownloadConflictTitle
 		if view.downloadConflictCount > 1 {

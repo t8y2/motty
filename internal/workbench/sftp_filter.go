@@ -128,7 +128,7 @@ func (state *State) SFTPInput(context app.TextInputContext) *app.TextInput {
 		return &view.textInput
 	}
 	local := view.local
-	if !folder.filterOpen || view.dialogOpen() || view.editPath != "" {
+	if !folder.filterOpen || view.dialogOpen() {
 		return nil
 	}
 	input := &folder.filterInput
@@ -258,7 +258,7 @@ func (state *State) sftpHeaderMenuOwns(id gfx.ID) bool {
 	if w := state.activeSFTPWindow(); w != nil {
 		tab := w.activeSideTab()
 		return state.modal == modalNone && !state.transfers.open && tab != nil && tab.view != nil &&
-			tab.view.dialog == sftpDialogNone && tab.view.editPath == ""
+			tab.view.dialog == sftpDialogNone
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	return ok && state.sftpHeaderMenuAvailable(session.files)
@@ -278,7 +278,7 @@ func (state *State) sftpFilterShortcut(target gfx.ID) (gfx.EventResult, bool) {
 			session, local, ok = panelSession, target, true
 		}
 	}
-	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files.editPath != "" || session.files.dialogOpen() {
+	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files.dialogOpen() {
 		return gfx.EventResult{}, false
 	}
 	if local != hitSFTPFilter && !session.files.active().onListSurface(local) {

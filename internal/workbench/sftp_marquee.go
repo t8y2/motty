@@ -208,7 +208,7 @@ func (state *State) sftpMarqueePointer(event gfx.PointerEvent) (gfx.EventResult,
 		if event.Button != gfx.PointerButtonPrimary || event.ClickCount < 1 {
 			return gfx.EventResult{}, false
 		}
-		if view.dialog != sftpDialogNone || view.editPath != "" {
+		if view.dialog != sftpDialogNone {
 			return gfx.EventResult{}, false
 		}
 		folder := view.active()

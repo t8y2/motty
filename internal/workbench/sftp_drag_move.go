@@ -332,7 +332,7 @@ func (view *sftpView) panelRowsReady(folder *sftpFolder) bool {
 	if view == nil || folder == nil || folder.path == "" {
 		return false
 	}
-	if view.dialog != sftpDialogNone || view.editPath != "" || view.bookmarksOpen || folder.headerMenuOpen {
+	if view.dialog != sftpDialogNone || view.bookmarksOpen || folder.headerMenuOpen {
 		return false
 	}
 	if view.local {
