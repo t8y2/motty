@@ -78,6 +78,10 @@ func (client *Client) cnbTest(ctx context.Context) error {
 // cnbGet downloads the backup at the tip of the branch. The tag is the file's
 // blob id: it changes exactly when the content does.
 func (client *Client) cnbGet(ctx context.Context) (data []byte, tag string, err error) {
+	return client.cnbGetPath(ctx, client.config.Path)
+}
+
+func (client *Client) cnbGetPath(ctx context.Context, filePath string) (data []byte, tag string, err error) {
 	branch, err := client.cnbBranch(ctx)
 	if err != nil {
 		return nil, "", err
@@ -94,7 +98,7 @@ func (client *Client) cnbGet(ctx context.Context) (data []byte, tag string, err 
 	if err != nil {
 		return nil, "", client.cnbError(err)
 	}
-	id, data, found, err := objects.Lookup(head, client.config.Path)
+	id, data, found, err := objects.Lookup(head, filePath)
 	switch {
 	case err != nil:
 		return nil, "", client.cnbError(err)

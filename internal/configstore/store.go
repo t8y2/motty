@@ -107,9 +107,13 @@ type Record struct {
 type Change struct {
 	// Writer identifies the program making the edit, for diagnosis only.
 	Writer string
-	Put    []Entry
-	Delete []Key
-	Patch  []PatchEntry
+	// Restamp writes every Put and Delete again even when its content equals
+	// what is stored, so a restored snapshot becomes newer than every version
+	// seen from other computers.
+	Restamp bool
+	Put     []Entry
+	Delete  []Key
+	Patch   []PatchEntry
 	// Expected guards replacements and deletions against concurrent edits.
 	// A nil payload requires that the record is absent or deleted.
 	Expected map[Key][]byte
@@ -871,7 +875,7 @@ func (s *Store) commit(change Change, restore bool) (written int, err error) {
 		if err != nil {
 			return 0, err
 		}
-		if found && !deleted && bytes.Equal(payload, entry.Payload) {
+		if found && !deleted && bytes.Equal(payload, entry.Payload) && !change.Restamp {
 			continue
 		}
 		record := Record{Kind: entry.Kind, ID: entry.ID, Stamp: s.clock.next(now), Payload: entry.Payload}
@@ -885,7 +889,7 @@ func (s *Store) commit(change Change, restore bool) (written int, err error) {
 		if err != nil {
 			return 0, err
 		}
-		if !found || deleted {
+		if !found && !change.Restamp || found && deleted && !change.Restamp {
 			continue
 		}
 		if err := writeRecord(ctx, tx, Record{Kind: key.Kind, ID: key.ID, Stamp: s.clock.next(now), Deleted: true}); err != nil {
