@@ -130,6 +130,17 @@ func (state *State) workspaceLibraryKey(event gfx.KeyEvent) (gfx.EventResult, bo
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
+func (state *State) workspaceTemplatePlan(template WorkspaceTemplate) (WorkspaceLaunchPlan, error) {
+	plan, err := PlanWorkspaceLaunch(state.workspaceLaunchCatalog(template.HostIDs), template.HostIDs, template.Layout, state.workspacePanes())
+	if err != nil {
+		return plan, err
+	}
+	plan.Commands = template.Commands
+	plan.PaneCommands = template.PaneCommands
+	plan.localDirectories = template.localDirectories
+	return orderedWorkspaceLaunch(plan, template.HostIDs), nil
+}
+
 // applySelectedWorkspaceTemplate resolves the saved host references through the
 // same launch planner as every other workspace. A partial launch proceeds and
 // reports the references it skipped; an empty one changes no tab or session.
@@ -139,7 +150,7 @@ func (state *State) applySelectedWorkspaceTemplate() {
 		return
 	}
 	template := state.templates[index]
-	plan, err := PlanWorkspaceLaunch(state.workspaceLaunchCatalog(template.HostIDs), template.HostIDs, template.Layout, state.workspacePanes())
+	plan, err := state.workspaceTemplatePlan(template)
 	if err != nil {
 		detail := state.messages.WorkspaceTemplateApplyFailed
 		if err == ErrWorkspaceLaunchEmpty && len(plan.Missing) > 0 {
@@ -148,9 +159,6 @@ func (state *State) applySelectedWorkspaceTemplate() {
 		state.showActionWarning(template.Name, detail)
 		return
 	}
-	plan.Commands = template.Commands
-	plan.PaneCommands = template.PaneCommands
-	plan = orderedWorkspaceLaunch(plan, template.HostIDs)
 	workspaceID, _, err := state.launchWorkspaceWithIdentity(plan, template.Name, workspaceLaunchIdentity{
 		managedLayout: plan.Layout,
 	})

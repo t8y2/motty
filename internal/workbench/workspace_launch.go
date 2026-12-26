@@ -86,13 +86,7 @@ func (state *State) launchWorkspaceWithIdentity(
 			state.rollbackWorkspaceLaunch(workspaceID, sessionIDs, previousWorkspace, previousSessionID, previousSection, previousNextSessionID, previousBroadcast, previousPauseSave)
 			return 0, nil, layoutcore.ErrPaneFull
 		}
-		if workspaceCommandHost(host) {
-			command := plan.Commands[workspaceHostReference(host)]
-			if len(plan.PaneCommands) != 0 {
-				command = plan.PaneCommands[index]
-			}
-			session.workspaceCommand = command.normalized()
-		}
+		plan.configurePane(session, index)
 		sessionIDs = append(sessionIDs, session.ID)
 	}
 
@@ -130,6 +124,20 @@ func (state *State) launchWorkspaceWithIdentity(
 	return workspaceID, sessions, nil
 }
 
+func (plan WorkspaceLaunchPlan) configurePane(session *Session, index int) {
+	host := plan.Hosts[index]
+	if host.ID == localHostID && len(plan.localDirectories) != 0 {
+		session.setStartDirectory(plan.localDirectories[index])
+	}
+	if workspaceCommandHost(host) {
+		command := plan.Commands[workspaceHostReference(host)]
+		if len(plan.PaneCommands) != 0 {
+			command = plan.PaneCommands[index]
+		}
+		session.workspaceCommand = command.normalized()
+	}
+}
+
 func validateWorkspaceLaunchPlan(plan WorkspaceLaunchPlan, limit int) error {
 	if len(plan.Hosts) == 0 {
 		return ErrWorkspaceLaunchEmpty
@@ -138,6 +146,9 @@ func validateWorkspaceLaunchPlan(plan WorkspaceLaunchPlan, limit int) error {
 		return ErrWorkspaceLaunchFull
 	}
 	if len(plan.PaneCommands) != 0 && len(plan.PaneCommands) != len(plan.Hosts) {
+		return ErrWorkspaceTemplateHosts
+	}
+	if len(plan.localDirectories) != 0 && len(plan.localDirectories) != len(plan.Hosts) {
 		return ErrWorkspaceTemplateHosts
 	}
 	if plan.Layout.Validate(len(plan.Hosts)) != nil {
