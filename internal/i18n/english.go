@@ -4125,7 +4125,7 @@ var englishTools = ToolsMessages{
 	BgGroup:                           "Background image",
 	BgRow:                             "Image file",
 	BgRowNone:                         "No image selected",
-	BgRowSetFmt:                       "%s, %d×%d",
+	BgRowSetFmt:                       "%s, %d×%d px",
 	BgChoose:                          "Choose",
 	BgRemove:                          "Remove",
 	BgPickerTitle:                     "Choose a background image",

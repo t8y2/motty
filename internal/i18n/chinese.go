@@ -4125,7 +4125,7 @@ var chineseTools = ToolsMessages{
 	BgGroup:                           "背景图片",
 	BgRow:                             "图片文件",
 	BgRowNone:                         "尚未选择图片",
-	BgRowSetFmt:                       "%s，%d×%d",
+	BgRowSetFmt:                       "%s，%d×%d 像素",
 	BgChoose:                          "选择",
 	BgRemove:                          "移除",
 	BgPickerTitle:                     "选择背景图片",

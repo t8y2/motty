@@ -4124,7 +4124,7 @@ var traditionalTools = ToolsMessages{
 	BgGroup:                           "背景圖片",
 	BgRow:                             "圖片檔案",
 	BgRowNone:                         "尚未選擇圖片",
-	BgRowSetFmt:                       "%s，%d×%d",
+	BgRowSetFmt:                       "%s，%d×%d 像素",
 	BgChoose:                          "選擇",
 	BgRemove:                          "移除",
 	BgPickerTitle:                     "選擇背景圖片",
