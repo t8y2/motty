@@ -3248,6 +3248,7 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 	redraw := false
 	switch event.Kind {
 	case app.TextInsert:
+		t.pasteFileSeq++
 		t.preedit = app.TextState{}
 		if local, ok := session.conn.(*localConn); ok && local.backgroundShell && t.shell == nil &&
 			(local.prepareOnWake || t.opening != nil) && state.acceptsStartupText(session) {
