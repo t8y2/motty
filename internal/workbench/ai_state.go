@@ -203,6 +203,7 @@ type aiState struct {
 	drained     []func(*State)
 	backend     *aiBackend
 	jobs        map[string]*aiJob // background terminal commands, by id
+	jobExpiry   *time.Timer
 
 	open           bool // shared visibility on section pages
 	openWorkspaces map[layoutcore.WorkspaceID]bool
@@ -324,6 +325,11 @@ func (state *State) initAI() {
 }
 
 func (state *State) closeAI() {
+	if state.ai.jobExpiry != nil {
+		state.ai.jobExpiry.Stop()
+		state.ai.jobExpiry = nil
+	}
+	state.ai.jobs = nil
 	if state.ai.inbox == nil {
 		return
 	}
@@ -1041,7 +1047,7 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		var ok bool
 		provider, ok = state.routeTarget(x.Current)
 		if !ok {
-			ai.notice = state.noteText("Routing target unavailable", "路由目标不可用，请检查服务商和模型设置")
+			ai.notice = state.noteText("Routing target unavailable", "路由目标不可用，请检查服务商和模型设置", "Целевая модель недоступна. Проверьте настройки модели и провайдера.")
 			return false
 		}
 	}
@@ -1074,7 +1080,7 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		noteRefs = state.aiNoteReferences(question)
 		for _, ref := range noteRefs {
 			if ref.Ambiguous {
-				ai.notice = state.noteText("This tag name is ambiguous; select a tag suggestion.", "标签名称存在歧义，请从候选中选择具体标签。")
+				ai.notice = state.noteText("This tag name is ambiguous; select a tag suggestion.", "标签名称存在歧义，请从候选中选择具体标签。", "Есть несколько меток с таким названием. Выберите нужную из списка.")
 				return false
 			}
 		}

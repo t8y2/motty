@@ -456,6 +456,16 @@ func (state *State) remoteLogStatus(session *Session, view *remoteLogView) (stat
 			status += " · " + view.snapshot.err.Error()
 			if !view.snapshot.ready && len(view.snapshot.lines) != 0 {
 				status = view.snapshot.lines[0]
+				// Only the failure before remoteLogCommand's acknowledgement is a
+				// Motty status. Never translate lines from a running tail.
+				switch status {
+				case "Log path is missing or is not a regular file.":
+					status = state.noteText(status, "日志文件不存在或不是普通文件。", "Файл журнала не найден или не является обычным файлом.")
+				case "No log file matches the pattern.":
+					status = state.noteText(status, "没有匹配的日志文件。", "По этому шаблону файлы журналов не найдены.")
+				case "Permission denied.":
+					status = state.noteText(status, "权限不足。", "Доступ запрещён.")
+				}
 			}
 		}
 		return status, p.warning, true, true
@@ -485,6 +495,8 @@ func (view *remoteLogView) editPath(mode remoteLogForm, path remoteLogPath) {
 	view.formMode, view.formOriginal, view.formError = mode, path, ""
 	view.name.SetText(path.Name)
 	view.path = *text.NewEditor(path.Path)
+	// The dialog opens on the name field; the path field selects its whole value
+	// when the keyboard enters it (ui.SelectAllOnFocus).
 }
 
 func (state *State) declareRemoteLogForm(session *Session, view *remoteLogView) {
@@ -512,6 +524,8 @@ func (state *State) declareRemoteLogForm(session *Session, view *remoteLogView) 
 				ui.Text(m.Name)
 				ui.TextField(&view.name, m.Name, "", ui.WithID(hitRemoteLogName)).Height(32)
 				ui.Text(m.Path)
+				// The field holds a path: the keyboard's entry into it selects the
+				// whole path, so a paste replaces it (#3549).
 				ui.Slot().FillWidth().Height(32).Draw(func(d *ui.DrawContext) {
 					value := view.path.String()
 					focused := d.Canvas.Focused() == hitRemoteLogPath
@@ -519,6 +533,7 @@ func (state *State) declareRemoteLogForm(session *Session, view *remoteLogView) 
 					components.PaintInput(d.Canvas, *d.Theme, d.Rect, components.InputSnapshot{
 						ID: hitRemoteLogPath, Label: m.Path, Value: value, Placeholder: "/var/log/app*.log",
 						Focused: focused, PlatformEditing: focused && value != "",
+						SelectAllOnFocus: true,
 					})
 				})
 			}

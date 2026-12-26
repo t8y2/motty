@@ -271,7 +271,7 @@ func (t *Terminal) search(query string, options SearchOptions, first, last int, 
 		used := retainedLineUsedCells(line)
 		mark := 0
 		for column := 0; column < used; column++ {
-			cell := line.cells[column]
+			cell := line.cellAt(column)
 			if matched == 0 && len(line.marks) == 0 && initial != ' ' && cell.R < utf8.RuneSelf && cell.R != initial && cell.R != alternate {
 				continue
 			}
@@ -356,7 +356,7 @@ func (t *Terminal) searchCompiled(query string, options SearchOptions, first, la
 		used := retainedLineUsedCells(line)
 		mark := 0
 		for column := 0; column < used; column++ {
-			cell := line.cells[column]
+			cell := line.cellAt(column)
 			if cell.Attr&WideTail != 0 {
 				continue
 			}
@@ -401,13 +401,13 @@ func searchPrefix(needle []rune) []int {
 }
 
 func retainedLineUsedCells(line *line) int {
-	used := len(line.cells)
+	used := line.cellCount()
 	lastMark := -1
 	if len(line.marks) > 0 {
 		lastMark = int(line.marks[len(line.marks)-1].Col)
 	}
 	for used > lastMark+1 {
-		cell := line.cells[used-1]
+		cell := line.cellAt(used - 1)
 		if cell.R != 0 && cell.R != ' ' || cell.Attr&WideTail != 0 {
 			break
 		}

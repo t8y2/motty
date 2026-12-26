@@ -353,6 +353,9 @@ func (s *State) acceptNoteCommit(n savedNote, payload, local []byte) {
 	} else {
 		s.lastSaved.Notes[i] = n
 	}
+	if s.notes.saveDetail != "" && !s.noteRecordsChanged() {
+		s.notes.saveDetail = ""
+	}
 }
 func (s *State) acceptLinkedLocal(raw []byte, id string) {
 	// Advance only this note's raw baseline, preserving unrelated local baselines.

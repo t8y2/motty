@@ -765,8 +765,67 @@ func writeFileAtomic(path string, data []byte) error {
 	return nil
 }
 
+// Only the persistence path may share this partition with the previous
+// immutable snapshot. Compare the serialized projection, including order,
+// so edits through import, sync and independent windows need no dirty flag.
+func (state *State) snapshotHosts(previous []savedHost) ([]savedHost, map[string]savedLoginSteps) {
+	var steps map[string]savedLoginSteps
+	hosts := previous
+	shared := previous != nil && len(previous) == len(state.hosts)
+	if !shared {
+		hosts = make([]savedHost, len(state.hosts))
+	}
+	for i, host := range state.hosts {
+		if host.loginSteps.key() != "" {
+			if steps == nil {
+				steps = make(map[string]savedLoginSteps)
+			}
+			steps[host.CatalogID] = host.loginSteps
+		}
+		next := savedHost{
+			ID: host.CatalogID, Label: host.Label, Group: host.Group, Notes: host.Notes, Icon: host.Icon.String(), Color: host.Color,
+			Address: host.Address, User: host.User, Port: host.Port, System: host.System.String(),
+			ProbesAnswered: host.ProbesAnswered,
+			ProbesRefused:  host.ProbesRefused,
+			savedTransport: host.transport(),
+		}
+		if shared {
+			next.Tags = previous[i].Tags
+			if sameHostTags(host.Tags, next.Tags) && sameSavedHost(previous[i], next) {
+				continue
+			}
+			hosts = make([]savedHost, len(state.hosts))
+			copy(hosts, previous[:i])
+			shared = false
+		}
+		next.Tags = splitHostTags(host)
+		next.RemoteLogPaths = slices.Clone(next.RemoteLogPaths)
+		if next.Effects != nil {
+			effects := *next.Effects
+			next.Effects = &effects
+		}
+		hosts[i] = next
+	}
+	return hosts, steps
+}
+
+func sameHostTags(tags string, saved []string) bool {
+	if tags == "" {
+		return len(saved) == 0
+	}
+	for tag := range strings.SplitSeq(tags, ", ") {
+		if len(saved) == 0 || tag != saved[0] {
+			return false
+		}
+		saved = saved[1:]
+	}
+	return len(saved) == 0
+}
+
 // snapshot is the state as it should be saved right now.
-func (state *State) snapshot() savedState {
+func (state *State) snapshot() savedState { return state.snapshotWithHosts(nil) }
+
+func (state *State) snapshotWithHosts(previousHosts []savedHost) savedState {
 	state.flushNoteDraft()
 	savedAgent, savedAgentPath := state.sshAgent.saved()
 	saved := savedState{
@@ -986,7 +1045,6 @@ func (state *State) snapshot() savedState {
 		GlobalToggleShortcut:       state.savedGlobalToggleShortcut(),
 		Workspace:                  state.workspaceName(),
 		HostCatalogVersion:         hostCatalogSchemaVersion,
-		Hosts:                      make([]savedHost, 0, len(state.hosts)),
 		HostGroups:                 make([]savedHostGroup, 0, len(state.hostGroups)),
 		IdentityFiles:              make([]string, 0, len(state.identities)),
 		Forwards:                   make([]savedForward, 0, len(state.forwards)),
@@ -1050,21 +1108,7 @@ func (state *State) snapshot() savedState {
 		})
 	}
 	saved.AgentHostMode = state.agentHostMode.saved()
-	for _, host := range state.hosts {
-		if host.loginSteps.key() != "" {
-			if saved.LoginSteps == nil {
-				saved.LoginSteps = make(map[string]savedLoginSteps)
-			}
-			saved.LoginSteps[host.CatalogID] = host.loginSteps
-		}
-		saved.Hosts = append(saved.Hosts, savedHost{
-			ID: host.CatalogID, Label: host.Label, Group: host.Group, Tags: splitHostTags(host), Notes: host.Notes, Icon: host.Icon.String(), Color: host.Color,
-			Address: host.Address, User: host.User, Port: host.Port, System: host.System.String(),
-			ProbesAnswered: host.ProbesAnswered,
-			ProbesRefused:  host.ProbesRefused,
-			savedTransport: host.transport(),
-		})
-	}
+	saved.Hosts, saved.LoginSteps = state.snapshotHosts(previousHosts)
 	// A host that is gone takes its opening with it: a host added later at the
 	// same address must not come back already open to agents.
 	if len(state.agentHosts) > 0 {
@@ -1230,35 +1274,19 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 		return errAppLocked
 	}
 	defer func() {
-		message := state.noteSaveFailure()
-		// Pending note text is not by itself a failure: a draft inside an IME
-		// composition is deliberately left unflushed by flushNoteBuffer, and a
-		// save made through pauseSave never reached the store. Only a write the
-		// store actually refused may claim the notes could not be saved.
-		failed := saveErr != nil && state.config != nil && state.pauseSave == 0 && state.hasUnsavedNotes()
-		for id, d := range state.noteDrafts() {
-			if state.noteIndex(id) < 0 {
-				continue
-			}
-			if !failed && d.problem == message {
-				d.problem = ""
-			}
-			if failed && d.problem == "" {
-				d.problem = message
-			}
+		// A skipped save is neither a refusal nor evidence of recovery.
+		if state.config == nil || state.pauseSave > 0 {
+			return
 		}
-		// The store's own words go beside the notice, so the user and a report
-		// can tell a full disk from a locked or read-only database. They are
-		// cleared with the notice they belong to.
-		switch {
-		case failed && state.notes.error == "":
-			state.notes.error = message
+		// A successful snapshot saves the previously refused records, even if
+		// an editor has since started a new IME composition. A newer build's
+		// write guard, on the other hand, fails before drafts can be flushed.
+		if saveErr != nil && (state.noteRecordsChanged() || state.saveBlocked && state.hasUnsavedNotes()) {
+			if state.notes.saveDetail == "" {
+				state.logNoteSaveFailure(saveErr)
+			}
 			state.notes.saveDetail = saveErr.Error()
-			state.logNoteSaveFailure(saveErr)
-		case failed && state.notes.error == message:
-			state.notes.saveDetail = saveErr.Error()
-		case !failed && state.notes.error == message:
-			state.notes.error = ""
+		} else {
 			state.notes.saveDetail = ""
 		}
 	}()
@@ -1346,7 +1374,7 @@ func (state *State) persistSnapshot(flushSync, notify bool, expected ...configst
 	if state.config == nil || state.pauseSave > 0 {
 		return errors.New("configuration store is unavailable")
 	}
-	snapshot := state.snapshot()
+	snapshot := state.snapshotWithHosts(state.lastSaved.Hosts)
 	// Many actions save after changing only run-local UI state. Comparing the
 	// snapshot to the last saved one is tens of microseconds, where encoding and
 	// diffing it costs about a millisecond and 700 KB of garbage. The same
@@ -1484,13 +1512,18 @@ func (state *State) reloadSettings() error {
 	if saved.AICLIProviders == nil && state.recordedProviders(kindAICLIProvider) > 0 {
 		saved.AICLIProviders = &[]savedAIProvider{}
 	}
+	language := state.language
 	state.restoreSettings(saved)
 	state.configBase = base
 	// The next save compares against the base just read: the change is already
 	// in the store, and writing it back would only hand it round again.
 	state.hasSaved = false
 	state.hostDataChanged()
-	state.rebuildTabOptions()
+	if state.language != language {
+		state.refreshLanguageViews()
+	} else {
+		state.rebuildTabOptions()
+	}
 	// A font chosen in the other window is one this window has not asked the
 	// platform about yet.
 	state.validateTerminalFont()
@@ -2255,20 +2288,23 @@ func (state *State) savedLanguage() string {
 	return state.language.String()
 }
 
+func languageChoice(tag string) (i18n.Language, bool) {
+	for _, language := range settingsLanguageChoices {
+		if tag == language.String() {
+			return language, true
+		}
+	}
+	return i18n.English, false
+}
+
 // restoreWindowAppearance also applies the small set of preferences readable before unlock.
 func (state *State) restoreWindowAppearance(saved savedState) {
 	// A saved language is the user's choice. Without one (a first run, or a state
 	// from before the choice was told apart) the system's language decides, and
 	// stays undecided so a change of system language is followed.
-	switch saved.Language {
-	case i18n.Chinese.String():
-		state.language, state.languageChosen = i18n.Chinese, true
-	case i18n.TraditionalChinese.String():
-		state.language, state.languageChosen = i18n.TraditionalChinese, true
-	case i18n.English.String():
-		state.language, state.languageChosen = i18n.English, true
-	default:
-		state.language, state.languageChosen = state.systemLanguage(), false
+	state.language, state.languageChosen = languageChoice(saved.Language)
+	if !state.languageChosen {
+		state.language = PreferredLanguage(state.options.PreferredLanguages())
 	}
 	state.messages = i18n.For(state.language)
 	state.applyTextLanguage()

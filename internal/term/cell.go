@@ -81,6 +81,7 @@ type Mark struct {
 // line is one row of the grid or of the scrollback.
 type line struct {
 	cells      []Cell
+	packed     *packedLine // only for immutable scrollback
 	marks      []Mark
 	hyperlinks *[]uint32 // nil until this line receives OSC 8 text
 	id         uint64

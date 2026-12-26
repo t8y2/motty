@@ -2218,12 +2218,11 @@ type chromeLayout struct {
 	newTabShells ui.Box
 	// hostList is the hosts list: where the wheel is aimed.
 	hostList gfx.Rect
-	// sftpPanel, sftpEditor and sftpEmpty are the slots the docked files panel's
-	// page view declares. The view is part of the workbench page now; the slots
-	// let the hand-painted parts find their rectangles after layout.
-	sftpPanel  sftpPanelScratch
-	sftpEditor sftpEditorScratch
-	sftpEmpty  sftpEmptyScratch
+	// sftpPanel and sftpEmpty are the slots the docked files panel's page view
+	// declares. The view is part of the workbench page now; the slots let the
+	// hand-painted parts find their rectangles after layout.
+	sftpPanel sftpPanelScratch
+	sftpEmpty sftpEmptyScratch
 }
 
 // hostsHeaderAction is one action of the hosts header's checked-row bar.
@@ -2377,7 +2376,7 @@ func (state *State) navigationItem(id gfx.ID, icon uint8, label string, active b
 	ui.Row().Height(navigationItemHeight).MarginSides(0, 9, below, 9).PadSides(0, 9, 0, 15).Gap(12).Items(ui.Center).Radius(radius.control).Background(fill).
 		HitWith(id, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Selected: active}).Children(func() {
 		ui.Icon(lucideIcons[icon]).Color(pal.text)
-		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+		ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).Grow(1).Ellipsis().EllipsisTooltip(true)
 	})
 }
 

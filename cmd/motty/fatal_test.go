@@ -15,6 +15,21 @@ import (
 	"motty/internal/diag"
 )
 
+func TestRussianStartupFailurePreservesTechnicalDetails(t *testing.T) {
+	t.Setenv(languageVariable, "ru_RU.UTF-8")
+	t.Setenv("LC_ALL", "zh-CN")
+	err := errors.New("synthetic failure: E123")
+	title, body := fatalText(launchLanguage(), err, "test/logs")
+	if !strings.Contains(title, "Не удалось запустить") || !strings.Contains(body, err.Error()) ||
+		!strings.Contains(body, "test/logs") || !strings.Contains(body, "motty.log") {
+		t.Fatalf("Russian startup notice = %q: %q", title, body)
+	}
+	_, body = fatalText(launchLanguage(), err, "")
+	if body != err.Error() {
+		t.Fatalf("unexpected log instructions without a log: %q", body)
+	}
+}
+
 type writeFunc func([]byte) (int, error)
 
 func (fn writeFunc) Write(p []byte) (int, error) { return fn(p) }

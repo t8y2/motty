@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1017,11 +1018,21 @@ func TestAnIdleConnectedTerminalAsksForNoFrames(t *testing.T) {
 	}
 }
 
+// A connected pane without a shell probe or session journal: neither can
+// request an unrelated frame while the test checks for a continuation.
+func floodSession(t *testing.T, invalidate func()) (*State, *Session, *fakeShell) {
+	t.Helper()
+	state := newTestState(t, Options{Invalidate: invalidate})
+	_, session := addConnectedTestSession(t, state, 1, "flood", "test")
+	shell := &fakeShell{}
+	session.term = newTerminal(80, 24)
+	session.term.shell, session.term.live = shell, true
+	return state, session, shell
+}
+
 func TestALargeFloodIsParsedOverSeveralWakes(t *testing.T) {
-	state, _, _, shell := liveSession(t)
-	invalidations := 0
-	state.options.Invalidate = func() { invalidations++ }
-	session := &state.sessions[0]
+	var invalidated atomic.Bool
+	state, session, shell := floodSession(t, func() { invalidated.Store(true) })
 	// No time to spare: a Wake parses one slice and no more, whatever the speed
 	// of the machine running the test.
 	session.term.pumpBudget = 0
@@ -1029,11 +1040,12 @@ func TestALargeFloodIsParsedOverSeveralWakes(t *testing.T) {
 	// has to carry its state into the next pump.
 	payload := strings.Repeat("a", pumpSlice-1) + "\x1b[31mred\x1b[0m\r\n"
 	shell.say(payload)
+	invalidated.Store(false)
 	state.Wake()
 	if session.term.rx == nil || len(session.term.rx) == 0 {
 		t.Fatal("the whole flood was parsed in one Wake")
 	}
-	if invalidations == 0 {
+	if !invalidated.Load() {
 		t.Fatal("no continuation frame was requested")
 	}
 	for attempts := 0; len(session.term.rx) > 0 && attempts < 100; attempts++ {
@@ -1048,12 +1060,11 @@ func TestALargeFloodIsParsedOverSeveralWakes(t *testing.T) {
 }
 
 func TestALargeFloodIsParsedInOneWakeWithoutAnInvalidator(t *testing.T) {
-	state, _, _, shell := liveSession(t)
-	state.options.Invalidate = nil
-	shell.say(strings.Repeat("x", 2*pumpSlice))
+	state, session, shell := floodSession(t, nil)
+	shell.say(strings.Repeat("x", 2*pumpSlice) + "\r\nend of flood")
 	state.Wake()
-	if session := &state.sessions[0]; len(session.term.rx) != 0 {
-		t.Fatalf("%d bytes remained without an Invalidator", len(session.term.rx))
+	if len(session.term.rx) != 0 || !strings.Contains(session.term.screen.Text(), "end of flood") {
+		t.Fatalf("incomplete flood without an Invalidator: %d bytes remaining", len(session.term.rx))
 	}
 }
 
@@ -1482,30 +1493,6 @@ func TestTerminalEscapeWithOpenSFTPDoesNotCloseSFTP(t *testing.T) {
 	}
 }
 
-// An open editor belongs to the panel: Escape typed in the terminal must reach
-// the shell and leave the editor alone.
-func TestTerminalEscapeWithAnOpenEditorLeavesItAlone(t *testing.T) {
-	state, _, _, shell := liveSession(t)
-	session := &state.sessions[0]
-	state.openSFTP(session)
-	if session.files == nil {
-		t.Fatal("SFTP panel failed to open")
-	}
-	session.files.editPath = "/home/test/notes.txt"
-	shell.input = nil
-
-	result := key(state, 0, gfx.KeyEvent{Key: gfx.KeyEscape})
-	if !result.Handled {
-		t.Fatal("Escape in terminal was not handled")
-	}
-	if session.files == nil || session.files.editPath == "" {
-		t.Fatal("Escape in terminal closed the editor")
-	}
-	if got := string(shell.input); got != "\x1b" {
-		t.Fatalf("shell input = %q, want Escape (\\x1b)", got)
-	}
-}
-
 // The terminal is the only focus that keeps its Escape; away from it the panel
 // still closes.
 func TestEscapeOutsideThePanelStillClosesIt(t *testing.T) {
@@ -1777,5 +1764,17 @@ func TestTerminalWheelZoomHasItsOwnSettingsSwitch(t *testing.T) {
 	restored := newTestState(t, options)
 	if !restored.terminalWheelZoomOff {
 		t.Fatal("wheel-zoom setting did not persist")
+	}
+}
+
+func TestTerminalReleasesBurstStorageAfterPrompt(t *testing.T) {
+	state, session, shell := floodSession(t, nil)
+	shell.say(strings.Repeat("x", maxPumpBacklog))
+	state.Wake()
+	shell.say("\r\nfinal prompt")
+	state.Wake()
+	term := session.term
+	if cap(term.rx) >= maxPumpBacklog || !strings.Contains(term.screen.Text(), "final prompt") {
+		t.Fatal("pending burst storage or missing final prompt")
 	}
 }

@@ -78,7 +78,11 @@ func (d *fileDocument) syncNoteWindow() bool {
 	source, title := n.body.String(), n.title.String()
 	changed := v.missing != missing || v.source != source || v.title != title
 	if missing && !v.missing || v.source != source {
-		n.clearNoteImages()
+		if missing {
+			n.clearNotePreview()
+		} else {
+			n.clearNoteImages()
+		}
 		n.view.clearPreviewSelection()
 		n.error = ""
 	}
@@ -91,7 +95,7 @@ func (d *fileDocument) syncNoteWindow() bool {
 	} else {
 		d.name = title
 		if strings.TrimSpace(title) == "" {
-			d.name = s.noteText("Untitled", "无标题")
+			d.name = s.noteText("Untitled", "无标题", "Без названия")
 		}
 	}
 	v.missing, v.source, v.title = missing, source, title
@@ -146,6 +150,11 @@ func (d *fileDocument) declareNoteWindow() {
 			subtitle:     d.source,
 			chipID:       hitDocumentDetachedChip,
 			chipHint:     s.messages.ModuleWindows.DragChipHint,
+			pinID:        hitDocumentTitlebarPin,
+			pinHint:      s.messages.ModuleWindows.Pin,
+			unpinHint:    s.messages.ModuleWindows.Unpin,
+			pinned:       pinnedContentWindow(d.titlebarWindow()),
+			onPin:        func() { toggleContentWindowPinned(d.titlebarWindow()) },
 			dockID:       hitDocumentTitlebarDock,
 			dockHint:     s.messages.ModuleWindows.DockBack,
 			dockDisabled: d.closePending() || s.fileWindows.closingAll,
@@ -193,7 +202,7 @@ func (d *fileDocument) declareNoteTabBody(bounds gfx.Rect) {
 func (d *fileDocument) declareNoteWindowContent(s *State, n *notesUI, width float32) {
 	s.withNoteView(n, func() {
 		if d.note.missing {
-			ui.Text(s.noteText("Note deleted", "笔记已删除")).FontSize(14).Color(s.pal.muted)
+			ui.Text(s.noteText("Note deleted", "笔记已删除", "Заметка удалена")).FontSize(14).Color(s.pal.muted)
 			return
 		}
 		s.ensureNotePage(n, noteSurfaceWindow)
@@ -230,10 +239,7 @@ func (s *State) declareNoteWindowBody(n *notesUI, width float32) {
 	if mode != notePreview {
 		s.declareNoteFormatting(n, width, true)
 	}
-	if message := n.error; message != "" || n.problem != "" {
-		if n.problem != "" {
-			message = n.problem
-		}
+	if message, _ := s.noteNotice(n); message != "" {
 		ui.Text(message).FontSize(12).Color(s.pal.danger)
 	}
 	s.declareNoteLinkNotice(n, width, 0, 0)

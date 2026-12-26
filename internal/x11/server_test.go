@@ -170,7 +170,10 @@ func TestHandshakeAndWindowDrawing(t *testing.T) {
 	}
 	var surface testPresenter
 	deadline = time.Now().Add(time.Second)
-	for !server.PresentWindow(id, &surface) {
+	for {
+		if _, ok := server.PresentWindow(id, &surface, nil); ok {
+			break
+		}
 		if time.Now().After(deadline) {
 			t.Fatal("no picture presented")
 		}

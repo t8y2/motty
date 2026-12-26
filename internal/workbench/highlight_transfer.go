@@ -86,7 +86,7 @@ func (state *State) exportHighlightRules() {
 	data = append(data, '\n')
 	state.saveFileContent(app.SaveFileOptions{
 		Title: title, SuggestedName: "motty-highlight-rules.json", DefaultExtension: "json",
-		Filters: []app.FileFilter{{Name: "Highlight rules (JSON)", Pattern: "*.json"}},
+		Filters: []app.FileFilter{{Name: state.noteText("Highlight rules (JSON)", "高亮规则 (JSON)", "Правила подсветки (JSON)"), Pattern: "*.json"}},
 	}, data, func(name string, err error) {
 		if err != nil {
 			state.showFileSaveFailure(title, err)

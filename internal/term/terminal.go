@@ -26,7 +26,7 @@ const DefaultScrollback = 5000
 // evicting the oldest when a line or byte bound is reached.
 const UnlimitedScrollback = -1
 
-// initialHistoryRingCapacity is the smallest ring an unlimited history starts
+// initialHistoryRingCapacity is the target size a history starts
 // with; it doubles as lines arrive rather than reserving a maximum up front.
 const initialHistoryRingCapacity = 256
 
@@ -39,12 +39,16 @@ func normalizeScrollbackLimit(limit int) int {
 	return max(limit, 0)
 }
 
-// nextHistoryCapacity returns a ring capacity that is at least need and at
-// least capacity doubled, never smaller than initialHistoryRingCapacity.
-func nextHistoryCapacity(capacity, need int) int {
+// nextHistoryCapacity returns a ring capacity that is at least need, growing geometrically
+// up to the configured line limit.
+func (t *Terminal) nextHistoryCapacity(need int) int {
+	capacity := len(t.hist)
 	capacity = max(capacity, initialHistoryRingCapacity)
 	for capacity < need {
 		capacity *= 2
+	}
+	if t.histMax != UnlimitedScrollback {
+		return min(capacity, t.histMax)
 	}
 	return capacity
 }
@@ -202,9 +206,10 @@ type Terminal struct {
 
 	// History is a ring of lines that scrolled off the top of the main
 	// screen, oldest first from histHead. len(hist) is the ring's capacity
-	// (histMax once the first line arrives) and histCount is how many of those
+	// (growing on demand) and histCount is how many of those
 	// slots hold a line. histBytes is what those lines cost, so a wide terminal
 	// can be held to a memory budget and not only to a line count.
+	decoded    []decodedRow
 	hist       []*line
 	histHead   int
 	histCount  int
@@ -272,9 +277,10 @@ type Terminal struct {
 	kitty             *kittyTransfer
 	// imageOps are the inline images whose decode or placement has not been
 	// applied yet, in parse order; see image_decode.go.
-	imageOps   []*imageJob
-	imageBytes int
-	imageWake  func()
+	imageOps    []*imageJob
+	imageCancel chan struct{}
+	imageBytes  int
+	imageWake   func()
 
 	replyFn func([]byte)
 	// isolatedScreenReflow makes a width change reflow the visible screen
@@ -390,7 +396,6 @@ func New(cols, rows, scrollback int) *Terminal {
 	t.cols = clampInt(cols, 1, maxCols)
 	t.rows = clampInt(rows, 1, maxRows)
 	t.main.lines = t.blankLines(t.rows)
-	t.alt.lines = t.blankLines(t.rows)
 	t.scr = &t.main
 	t.resetState()
 	return t
@@ -625,7 +630,7 @@ func (t *Terminal) SetScrollbackLimit(limit int) {
 		return
 	}
 	count := min(t.histCount, limit)
-	kept := make([]*line, limit)
+	kept := make([]*line, min(len(t.hist), limit))
 	start := t.histCount - count
 	for i := 0; i < count; i++ {
 		kept[i] = t.histAt(start + i)
@@ -664,6 +669,9 @@ func (t *Terminal) Scroll(lines int) bool {
 		return false
 	}
 	t.view = view
+	if view == 0 {
+		t.decoded = nil
+	}
 	t.viewVersion++
 	return true
 }
@@ -684,6 +692,9 @@ func (t *Terminal) Row(i int) Row { return t.rowOf(t.lineAt(i)) }
 
 func (t *Terminal) rowOf(l *line) Row {
 	cells := l.cells
+	if l.packed != nil {
+		cells = t.packedCells(l)
+	}
 	if len(cells) > t.cols {
 		cells = cells[:t.cols]
 	}
@@ -722,6 +733,9 @@ func (t *Terminal) histAt(i int) *line { return t.hist[(t.histHead+i)%len(t.hist
 // would undercount the allocator's size class, so cap is what is counted.
 func lineHistoryBytes(l *line) int {
 	bytes := historyLineOverhead + cap(l.cells)*historyCellBytes + cap(l.marks)*historyMarkBytes
+	if l.packed != nil {
+		bytes += l.packed.bytes()
+	}
 	if l.hyperlinks != nil {
 		bytes += historyLinkOverhead + cap(*l.hyperlinks)*historyLinkBytes
 	}
@@ -839,7 +853,7 @@ func (t *Terminal) Reset() {
 	t.keypadRedraw = false
 	t.scrollbackErased = false
 	t.kitty = nil
-	t.discardImageJobs()
+	t.DiscardPendingImages()
 	if t.images != nil {
 		t.images.deleteAll()
 	}
@@ -847,10 +861,9 @@ func (t *Terminal) Reset() {
 	t.onAlt, t.scr = false, &t.main
 	t.altMainX, t.altMainY = 0, 0
 	t.pen = pen{}
-	for _, s := range []*screen{&t.main, &t.alt} {
-		for i, l := range s.lines {
-			s.lines[i] = t.recycle(l)
-		}
+	t.alt.lines = nil
+	for i, l := range t.main.lines {
+		t.main.lines[i] = t.recycle(l)
 	}
 	t.view = 0
 	t.title = ""
@@ -949,7 +962,9 @@ func (t *Terminal) allocLine() *line { return t.recycle(&line{}) }
 
 // recycle turns l into a fresh blank line of the current width, reusing its
 // storage. Giving it a new ID keeps caches built from the old content honest.
-func (t *Terminal) recycle(l *line) *line {
+func (t *Terminal) recycle(l *line) *line { return t.recycleWithBlank(l, t.blankCell()) }
+
+func (t *Terminal) recycleWithBlank(l *line, blank Cell) *line {
 	// A recycled row is written from column zero again, so it only has to lose
 	// what it wrote: the cells past used are blank already. They can hold stale
 	// cells when the row grows back over a width it had before, so the cells a
@@ -967,7 +982,7 @@ func (t *Terminal) recycle(l *line) *line {
 		l.cells = l.cells[:t.cols]
 	}
 	// The runtime zeroes cells faster than the blank-cell loop can store them.
-	if blank := t.blankCell(); blank == (Cell{}) {
+	if blank == (Cell{}) {
 		clear(l.cells[:to])
 		l.used = 0
 	} else {
@@ -1047,11 +1062,8 @@ func (t *Terminal) shiftSavedHistory() {
 // character other than a space, a tab, a combining mark, or an image anchored to it.
 // A background color alone is not content, as in Windows Terminal.
 func (t *Terminal) lineHasContent(l *line) bool {
-	cells := l.cells
-	if len(cells) > t.cols {
-		cells = cells[:t.cols]
-	}
-	for _, c := range cells {
+	for i := range min(l.cellCount(), t.cols) {
+		c := l.cellAt(i)
 		if c.R != 0 && c.R != ' ' || c.tab != 0 {
 			return true
 		}
@@ -1069,13 +1081,13 @@ func (t *Terminal) lineHasContent(l *line) bool {
 // identically to unwritten cells, so dropping them stops space-padded output
 // from spending the history budget on blanks.
 func (l *line) historyUsed(limit int) int {
-	used := min(limit, len(l.cells))
+	used := min(limit, l.cellCount())
 	minUsed := 0
 	if len(l.marks) > 0 {
 		minUsed = int(l.marks[len(l.marks)-1].Col) + 1
 	}
 	for used > minUsed {
-		c := l.cells[used-1]
+		c := l.cellAt(used - 1)
 		if l.hyperlinkAt(used-1) != 0 {
 			break
 		}
@@ -1103,10 +1115,9 @@ func historyCellCapExcess(have, need int) bool {
 	return have > need+need/2+32
 }
 
-// growHistory doubles the ring's capacity, oldest line first. Only an
-// unlimited history grows; a limited one reuses the slot it evicts.
+// growHistory expands a full ring, keeping the oldest line first.
 func (t *Terminal) growHistory() {
-	capacity := nextHistoryCapacity(len(t.hist), len(t.hist)+1)
+	capacity := t.nextHistoryCapacity(len(t.hist) + 1)
 	grown := make([]*line, capacity)
 	for i := 0; i < t.histCount; i++ {
 		grown[i] = t.histAt(i)
@@ -1130,39 +1141,25 @@ func (t *Terminal) pushHistory(l *line) {
 		return
 	}
 	used := l.historyUsed(l.used)
-	if t.hist == nil {
-		capacity := t.histMax
-		if capacity == UnlimitedScrollback {
-			capacity = initialHistoryRingCapacity
-		}
-		t.hist = make([]*line, capacity)
+	if t.histCount == len(t.hist) && (t.histMax == UnlimitedScrollback || t.histCount < t.histMax) {
+		t.growHistory()
 	}
 	var dst *line
 	if t.histCount == len(t.hist) {
-		if t.histMax == UnlimitedScrollback {
-			t.growHistory()
-			dst = &line{}
-		} else {
-			dst = t.hist[t.histHead]
-			t.dropOldest()
-		}
+		dst = t.hist[t.histHead]
+		t.dropOldest()
 	} else if t.histSpare != nil {
 		dst, t.histSpare = t.histSpare, nil
 	} else {
 		dst = &line{}
 	}
-	if used == 0 {
-		if historyCellCapExcess(cap(dst.cells), 0) {
-			dst.cells = nil
-		} else {
-			dst.cells = dst.cells[:0]
-		}
-	} else {
+	if !dst.pack(l.cells[:used]) {
+		dst.packed = nil
 		if cap(dst.cells) < used || historyCellCapExcess(cap(dst.cells), used) {
 			dst.cells = make([]Cell, used)
 		}
 		dst.cells = dst.cells[:used]
-		copy(dst.cells, l.cells[:used])
+		copy(dst.cells, l.cells)
 	}
 	dst.used = used
 	if len(l.marks) == 0 {
@@ -1200,7 +1197,7 @@ func (t *Terminal) popHistory() *line {
 	if t.histCount == 0 {
 		t.histHead = 0
 	}
-	l := &line{cells: append([]Cell(nil), h.cells...), marks: append([]Mark(nil), h.marks...),
+	l := &line{cells: h.appendCells(make([]Cell, 0, max(t.cols, h.cellCount())), h.cellCount()), marks: append([]Mark(nil), h.marks...),
 		wrapped: h.wrapped, reflowed: h.reflowed, id: h.id, logical: h.logical, version: h.version, at: h.at}
 	if h.hyperlinks != nil {
 		links := append([]uint32(nil), (*h.hyperlinks)...)
@@ -1224,6 +1221,9 @@ func (t *Terminal) clearHistory() {
 		t.noteDropped(t.histAt(i))
 	}
 	t.logicalNumbers.valid = false
+	t.histSpare = nil
+	t.reflow = reflow{}
+	t.decoded = nil
 	clear(t.hist)
 	t.hist, t.histHead, t.histCount, t.histBytes, t.view = nil, 0, 0, 0, 0
 	if t.main.saved.valid && t.main.saved.y < 0 {
@@ -1301,6 +1301,7 @@ func (t *Terminal) Resize(cols, rows int) {
 	// not new output. Check before the resize moves the cursor or clears the
 	// input start that tells us the prompt is empty.
 	atPrompt := !t.onAlt && (t.inputEmpty(true) || t.promptRedraw && t.promptActive)
+	t.decoded = nil
 	oldCols, oldRows := t.cols, t.rows
 	t.cols = cols
 	if cols != oldCols {
@@ -1327,9 +1328,24 @@ func (t *Terminal) Resize(cols, rows int) {
 		t.resizeLines(&t.alt, rows, cursor, false, false)
 	} else {
 		t.resizeLines(&t.main, rows, cursor, true, t.isolatedScreenReflow)
-		t.resizeLines(&t.alt, rows, nil, false, false)
+		// Newly exposed rows carry the active erase color even before
+		// mode 47 first reveals the alternate grid.
+		if t.alt.lines == nil && rows > oldRows && t.pen.bg != 0 {
+			t.alt.lines = make([]*line, oldRows)
+			for i := range t.alt.lines {
+				t.alt.lines[i] = t.recycleWithBlank(&line{}, Cell{})
+			}
+		}
+		if t.alt.lines != nil {
+			t.resizeLines(&t.alt, rows, nil, false, false)
+		}
 	}
 	t.rows = rows
+	// A single unbroken stream can span the entire history. Do not
+	// retain scratch for such a run once the resize is complete.
+	if cap(t.reflow.cells) > 2*cols*rows || cap(t.reflow.lines) > 2*(t.histCount+rows) {
+		t.reflow = reflow{}
+	}
 	// DECSTBM sets vertical margins only, so a column-only resize keeps the
 	// active scroll region and any pinned footer rows below t.bot intact (#3848).
 	if rows != oldRows {
@@ -1430,6 +1446,7 @@ func (t *Terminal) resizeLines(s *screen, rows int, cursorY *int, useHistory, is
 
 // fitCols makes l exactly as wide as the terminal.
 func (t *Terminal) fitCols(l *line) {
+	l.unpack()
 	changed := false
 	switch {
 	case len(l.cells) > t.cols:
@@ -1536,13 +1553,11 @@ func (l *line) dropMarks(a, b int) {
 
 // text returns the characters of l, trailing blanks trimmed.
 func (l *line) text(cols int) string {
-	cells := l.cells
-	if len(cells) > cols {
-		cells = cells[:cols]
-	}
-	runes := make([]rune, 0, len(cells))
+	n := min(l.cellCount(), cols)
+	runes := make([]rune, 0, n)
 	m := 0
-	for x, c := range cells {
+	for x := range n {
+		c := l.cellAt(x)
 		if c.Attr&WideTail != 0 {
 			continue
 		}
@@ -1578,8 +1593,8 @@ func (t *Terminal) AppendCellText(dst []byte, y, from, to int) ([]byte, bool) {
 	}
 	l := t.lineAt(y)
 	cell := func(x int) Cell {
-		if x < len(l.cells) {
-			return l.cells[x]
+		if x < l.cellCount() {
+			return l.cellAt(x)
 		}
 		return Cell{}
 	}
@@ -1652,10 +1667,8 @@ func (t *Terminal) appendRetainedText(dst []byte, timestampZone *time.Location, 
 		}
 		lineStart := len(dst)
 		mark := 0
-		for column, cell := range line.cells {
-			if column >= t.cols {
-				break
-			}
+		for column := range min(t.cols, line.cellCount()) {
+			cell := line.cellAt(column)
 			if cell.Attr&WideTail != 0 {
 				continue
 			}

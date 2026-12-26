@@ -478,9 +478,13 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				if editor.auth == authPrivateKey {
 					slots.identity = ui.Slot().Grow(1)
 				} else if editor.auth.usesPassword() {
-					// Widen the password field so the English placeholder fits.
+					// Leave room for the empty-field warning between the two icons.
 					slots.authentication.Grow(0.75)
 					slots.password = ui.Slot().Grow(1.25)
+					if state.language == i18n.Russian {
+						slots.second.Grow(0.85)
+						slots.password.Grow(1.4)
+					}
 					state.declareHostPasswordField(slots.password, m.FieldPassword)
 				}
 			})
@@ -561,6 +565,16 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 func (state *State) declareHostTextField(parent ui.Box, field *dialogField, id gfx.ID, editor *text.Editor, label, placeholder string, secret bool, height float32) {
 	parent.Children(func() {
 		field.declare(state, editor, dialogFieldSpec{ID: id, Label: label, Placeholder: placeholder, Secret: secret, Height: height})
+	})
+	state.editor.form.body.addField(id, field)
+}
+
+// declareHostPathField is declareHostTextField for a field that holds a path: the
+// keyboard's entry into it selects the whole path, so the paste that follows
+// replaces it (#3549, ui.SelectAllOnFocus).
+func (state *State) declareHostPathField(parent ui.Box, field *dialogField, id gfx.ID, editor *text.Editor, label, placeholder string, height float32) {
+	parent.Children(func() {
+		field.declare(state, editor, dialogFieldSpec{ID: id, Label: label, Placeholder: placeholder, Path: true, Height: height})
 	})
 	state.editor.form.body.addField(id, field)
 }

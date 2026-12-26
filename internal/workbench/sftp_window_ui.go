@@ -932,7 +932,7 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, tab *sftpPaneTab, 
 		folder.listRowsScope = row.ID.Scope()
 	}
 	sftpWindowListRows[side] = row.ID.Scope()
-	entry := &folder.rows[row.Index]
+	entry := folder.rows[row.Index]
 
 	pal := w.owner.pal
 	var background gfx.Color

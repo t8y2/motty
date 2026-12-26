@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/text"
 	"motty/internal/filecontent"
@@ -226,58 +228,73 @@ func TestExternalConflictDialogKeepsChangesAsDefaultAction(t *testing.T) {
 // offers the actions the document handles.
 func TestFileConflictDialogPaintsLocalizedActions(t *testing.T) {
 	for _, local := range []bool{false, true} {
-		name := "remote"
-		if local {
-			name = "local"
+		for _, contentWindow := range []bool{false, true} {
+			name := "remote"
+			if local {
+				name = "local"
+			}
+			if contentWindow {
+				name += "_content_window"
+			} else {
+				name += "_web"
+			}
+			t.Run(name, func(t *testing.T) {
+				state := newTestState(t, freshOptions(t))
+				state.options.Invalidate = func() {}
+				if contentWindow {
+					state.options.OpenContentWindow = func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) { return nil, nil }
+				}
+				decoded, err := filecontent.Decode([]byte("one\n"), "", 20<<20)
+				if err != nil {
+					t.Fatal(err)
+				}
+				d := &fileDocument{owner: state, cacheKey: "dialog:" + name, location: "/tmp/notes.txt", name: "notes.txt", local: local, previewMB: 10}
+				if local {
+					d.location = filepath.Join(t.TempDir(), "notes.txt")
+					d.source = state.messages.FileWindow.Local
+				} else {
+					d.source = state.messages.FileWindow.Remote
+				}
+				d.setText(decoded, nil)
+				d.confirm = "conflict"
+				config := d.config()
+				config.Width, config.Height = 900, 650
+				view, err := headless.Open(config, nil, headless.Options{Scale: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer view.Close()
+				if err := view.Resize(900, 650); err != nil {
+					t.Fatal(err)
+				}
+				if err := view.Rest(); err != nil {
+					t.Fatal(err)
+				}
+				painted := map[string]bool{}
+				for _, hit := range view.Snapshot().Hits {
+					if hit.Label != "" {
+						painted[hit.Label] = true
+					}
+				}
+				m := state.messages.FileWindow
+				want := []string{m.ConflictKeepLocal}
+				if local {
+					want = append(want, m.SaveAs, m.ConflictReloadLocal)
+				} else if contentWindow {
+					want = append(want, m.CompareSave, m.ConflictReloadRemote)
+				} else {
+					want = append(want, m.ConflictReloadRemote)
+				}
+				for _, label := range want {
+					if !painted[label] {
+						t.Fatalf("conflict dialog missing %q, painted labels: %v", label, painted)
+					}
+				}
+				if !local && !contentWindow && painted[m.CompareSave] {
+					t.Fatalf("conflict dialog offered compare without content windows: %v", painted)
+				}
+			})
 		}
-		t.Run(name, func(t *testing.T) {
-			state := newTestState(t, freshOptions(t))
-			state.options.Invalidate = func() {}
-			decoded, err := filecontent.Decode([]byte("one\n"), "", 20<<20)
-			if err != nil {
-				t.Fatal(err)
-			}
-			d := &fileDocument{owner: state, cacheKey: "dialog:" + name, location: "/tmp/notes.txt", name: "notes.txt", local: local, previewMB: 10}
-			if local {
-				d.location = filepath.Join(t.TempDir(), "notes.txt")
-				d.source = state.messages.FileWindow.Local
-			} else {
-				d.source = state.messages.FileWindow.Remote
-			}
-			d.setText(decoded, nil)
-			d.confirm = "conflict"
-			config := d.config()
-			config.Width, config.Height = 900, 650
-			view, err := headless.Open(config, nil, headless.Options{Scale: 1})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer view.Close()
-			if err := view.Resize(900, 650); err != nil {
-				t.Fatal(err)
-			}
-			if err := view.Rest(); err != nil {
-				t.Fatal(err)
-			}
-			painted := map[string]bool{}
-			for _, hit := range view.Snapshot().Hits {
-				if hit.Label != "" {
-					painted[hit.Label] = true
-				}
-			}
-			m := state.messages.FileWindow
-			want := []string{m.ConflictKeepLocal}
-			if local {
-				want = append(want, m.SaveAs, m.ConflictReloadLocal)
-			} else {
-				want = append(want, m.CompareSave, m.ConflictReloadRemote)
-			}
-			for _, label := range want {
-				if !painted[label] {
-					t.Fatalf("conflict dialog missing %q, painted labels: %v", label, painted)
-				}
-			}
-		})
 	}
 }
 
@@ -286,6 +303,7 @@ func TestFileConflictDialogPaintsLocalizedActions(t *testing.T) {
 func TestConflictDialogStaysWhenReloadOrCompareCannotStart(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
 	state.options.Invalidate = func() {}
+	state.options.OpenContentWindow = func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) { return nil, nil }
 	decoded, err := filecontent.Decode([]byte("one\n"), "", 20<<20)
 	if err != nil {
 		t.Fatal(err)
@@ -308,6 +326,7 @@ func TestConflictDialogStaysWhenReloadOrCompareCannotStart(t *testing.T) {
 func TestConflictDialogStaysWhenCompareWorkerGone(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
 	state.options.Invalidate = func() {}
+	state.options.OpenContentWindow = func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) { return nil, nil }
 	decoded, err := filecontent.Decode([]byte("one\n"), "", 20<<20)
 	if err != nil {
 		t.Fatal(err)

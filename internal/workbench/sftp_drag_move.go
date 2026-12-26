@@ -332,7 +332,7 @@ func (view *sftpView) panelRowsReady(folder *sftpFolder) bool {
 	if view == nil || folder == nil || folder.path == "" {
 		return false
 	}
-	if view.dialog != sftpDialogNone || view.editPath != "" || view.bookmarksOpen || folder.headerMenuOpen {
+	if view.dialog != sftpDialogNone || view.bookmarksOpen || folder.headerMenuOpen {
 		return false
 	}
 	if view.local {
@@ -410,7 +410,17 @@ func (state *State) insertSFTPPaths(session *Session, local bool, directory stri
 			paths = append(paths, joinSFTPPath(local, directory, entry.Name))
 		}
 	}
-	if len(paths) == 0 {
+	if !session.sendTerminalPaths(local, paths) {
+		return false
+	}
+	state.focusTerminalAfterPathDrop(session)
+	return true
+}
+
+// Shell quoting cannot stop the terminal from treating control characters as
+// keystrokes. Reject the entire selection before sending any of its paths.
+func (session *Session) sendTerminalPaths(local bool, paths []string) bool {
+	if len(paths) == 0 || slices.ContainsFunc(paths, pathHasControl) {
 		return false
 	}
 	var text string
@@ -423,11 +433,7 @@ func (state *State) insertSFTPPaths(session *Session, local bool, directory stri
 		}
 		text = strings.Join(quoted, " ")
 	}
-	if !session.term.send([]byte(text + " ")) {
-		return false
-	}
-	state.focusTerminalAfterPathDrop(session)
-	return true
+	return session.term.send([]byte(text + " "))
 }
 
 // focusTerminalAfterPathDrop makes session the active pane and returns keyboard
@@ -481,7 +487,6 @@ func (state *State) sftpPanelDraggedEntries(view *sftpView, source gfx.ID) []sft
 			for _, idx := range drag.preSelect {
 				if idx >= 0 && idx < len(folder.rows) {
 					folder.rows[idx].selected = true
-					folder.rows[idx].cells[0] = sftpSelectionCell(true)
 				}
 			}
 			folder.listNeedsSeed = true

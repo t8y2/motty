@@ -36,7 +36,6 @@ func TestSFTPFilterOrderAcrossEditsAndSortChanges(t *testing.T) {
 	f.selected, f.anchor, f.first = 2, 1, 1
 	edit := func(query string) {
 		f.setFilter(query)
-		f.rememberSelection()
 		state.applySFTPFilter(view, f, false)
 	}
 	edit("TA")
@@ -83,7 +82,6 @@ func TestSFTPFilterOrderAfterRefreshAndDelete(t *testing.T) {
 	if !f.rows[2].selected {
 		t.Fatal("refresh lost selection")
 	}
-	f.rememberSelection()
 	state.dropSFTPDeletedRows(view, f, []string{"aa"})
 	checkSFTPFilterOrder(t, f, "ac", "ab")
 	if !f.rows[1].selected {
@@ -97,7 +95,7 @@ func TestSFTPFilterOrderLocalPaneAndDecodedLabels(t *testing.T) {
 	view.detached, view.paneTab = &sftpWindow{owner: state}, tab
 	f := tab.folder()
 	rows := prepareSFTPRows(nil, []sftpclient.Entry{{Name: "a", Size: 5}, {Name: "b", Size: 2}, {Name: "c", Size: 1}})
-	rows[0].cells[1], rows[1].cells[1] = "İtem", "其他Item"
+	rows[0].label, rows[1].label = "İtem", "其他Item"
 	f.setListingRows(rows)
 	f.setFilter("tem")
 	tab.selection.valid = true
@@ -130,5 +128,28 @@ func TestSFTPFilterOrderFallbackKeepsListingPosition(t *testing.T) {
 	checkSFTPFilterOrder(t, f, "a2", "a1")
 	if f.first != 1 || f.selected != 1 || f.anchor != 1 {
 		t.Fatalf("fallback moved from a1: %d %d %d", f.first, f.selected, f.anchor)
+	}
+}
+
+func TestSFTPFilterRefreshRetainsPlaceByName(t *testing.T) {
+	s, v := newTestState(t, freshOptions(t)), &sftpView{}
+	entries := sftpTestEntries(40)
+	s.updateSFTPRows(v, entries)
+	v.first, v.anchor, v.selected = 1, 3, 4
+	v.rows[4].selected = true
+	before := v.rows[4].columnText(sftpColumnSize)
+	slices.Reverse(entries)
+	entries[35].Size = 8192
+	s.updateSFTPRows(v, entries)
+	if v.first != 1 || v.anchor != 3 || v.selected != 4 || !v.rows[4].selected || v.rows[4].columnText(sftpColumnSize) == before {
+		t.Fatal("refresh lost position, checkmark, or displayed stale metadata")
+	}
+	s.dropSFTPDeletedRows(v, &v.sftpFolder, []string{entries[39].Name})
+	if v.first != 0 || v.anchor != 2 || v.selected != 3 || !v.rows[3].selected {
+		t.Fatal("deletion shifted the selection to another file")
+	}
+	s.updateSFTPRows(v, entries[:1])
+	if cap(v.rows) >= len(entries) || cap(v.allRows) >= len(entries) {
+		t.Fatal("small folder still retains the previous large listing")
 	}
 }

@@ -29,6 +29,8 @@ type ModuleWindowsMessages struct {
 	ContainersDesc     string
 	PopOut             string
 	DockBack           string
+	Pin                string
+	Unpin              string
 	DragChipHint       string
 	DragOutHint        string
 	DragBackHint       string
