@@ -4080,7 +4080,7 @@ var russianMessages = Messages{
 	WorkspaceLibraryEmpty:                     "Нет шаблонов рабочих областей",
 	WorkspaceLibraryEmptySub:                  "Создайте рабочую область с локальными, SSH- и Telnet-терминалами. При необходимости сохраните её как шаблон.",
 	WorkspaceEnter:                            "Перейти в рабочую область",
-	WorkspaceOpenHint:                         "Один щелчок — развернуть или свернуть, двойной щелчок или Enter — открыть рабочую область.",
+	WorkspaceOpenHint:                         "Щёлкните, чтобы развернуть или свернуть. Перетащите, чтобы изменить порядок. Дважды щёлкните или нажмите Enter, чтобы открыть.",
 	WorkspaceTemplateActions:                  "Действия с шаблоном",
 	WorkspaceTemplateEdit:                     "Изменить шаблон",
 	WorkspaceTemplateDelete:                   "Удалить шаблон",

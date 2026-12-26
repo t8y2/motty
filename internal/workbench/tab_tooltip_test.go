@@ -9,7 +9,6 @@ import (
 
 func TestTabTooltipStopsAtGapBeforeClose(t *testing.T) {
 	state, _, _, _ := liveSession(t)
-	state.options.Invalidate = func() {}
 	state.setHorizontalTabWidthMode(tabWidthUniform)
 	workspace := state.deck.ActiveWorkspace()
 	if workspace == 0 {

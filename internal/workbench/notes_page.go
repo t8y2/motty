@@ -758,7 +758,7 @@ func (s *State) declareNoteEditor(n *notesUI, width float32, window bool) {
 func (s *State) declareNoteEditorHeader(n *notesUI, width float32, window bool) {
 	p := &n.page
 	hasImages := len(n.noteImageRefs()) > 0
-	actionsWidth := float32(198)
+	actionsWidth := float32(4*(28+6) + 96) // Four buttons with gaps and the mode switch.
 	if hasImages {
 		actionsWidth += 34
 	}
@@ -783,6 +783,7 @@ func (s *State) declareNoteEditorHeader(n *notesUI, width float32, window bool) 
 	}
 	actions := func() {
 		ui.Row().Shrink(0).Gap(6).Items(ui.Center).Children(func() {
+			s.declareNoteOutlineButton(n)
 			p.captureAnchor(n, hitNoteTagsOpen, s.declareNoteToolbarButton(hitNoteTagsOpen, s.noteText("Tags", "标签", "Метки"), icons.Tags, false))
 			p.captureAnchor(n, hitNoteHostsOpen, s.declareNoteToolbarButton(hitNoteHostsOpen, s.noteText("Linked hosts", "关联主机", "Связанные хосты"), icons.Server, false))
 			pinIcon, pinLabel := icons.Star, s.noteText("Pin note", "置顶笔记", "Закрепить заметку")
@@ -862,12 +863,9 @@ func (s *State) declareNoteEditorBody(n *notesUI, width float32, window bool) {
 	if mode != notePreview {
 		s.declareNoteFormatting(n, width, window)
 	}
-	if message := n.error; message != "" || n.problem != "" {
-		if n.problem != "" {
-			message = n.problem
-		}
+	if message, detail := s.noteNotice(n); message != "" {
 		ui.Text(message).FontSize(12).Color(s.pal.danger).MarginSides(0, 16, 0, 16)
-		if detail := n.saveDetail; detail != "" && message == s.noteSaveFailure() {
+		if detail != "" {
 			ui.Text(s.noteText("Cause: ", "原因：", "Причина: ")+detail).FontSize(11).Color(s.pal.muted).MarginSides(0, 16, 0, 16)
 		}
 	}
