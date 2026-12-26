@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"motty/internal/ai/agent"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
 	"motty/internal/ai/tools"
@@ -77,6 +78,57 @@ func zshEchoShell(shell *fakeShell) {
 			}
 		}
 		shell.say(echo.String() + "out\r\n\r\nGOPAI_" + nonce + "0\r\nPROMPT% ")
+	}
+}
+
+// zshScrolledEchoShell answers like an interactive zsh on a narrow terminal:
+// its single-line editor scrolls each wrapper line sideways and redraws only
+// the visible tail behind a '<' marker (issue #4180).
+func zshScrolledEchoShell(shell *fakeShell) {
+	shell.onWrite = func(p []byte) {
+		lines := strings.Split(strings.TrimRight(string(p), "\n"), "\n")
+		var echo strings.Builder
+		for _, line := range lines {
+			line = strings.TrimSpace(line)
+			echo.WriteString(line[:20])
+			echo.WriteString("\r\x1b[K<")
+			echo.WriteString(line[len(line)-24:])
+			echo.WriteString("\x1b[?2004l\r\r\n")
+		}
+		nonce := ""
+		fields := strings.Fields(lines[len(lines)-1])
+		for i, field := range fields {
+			if field == "GOPAI_" && i+1 < len(fields) {
+				nonce = fields[i+1]
+			}
+		}
+		shell.say(echo.String() + "out\r\n\r\nGOPAI_" + nonce + "0\r\nPROMPT% ")
+	}
+}
+
+// The visible terminal must show the whole command even when the shell's line
+// editor echoed only a scrolled tail of the long wrapper line.
+func TestAssistantExecReplacesAHorizontallyScrolledWrapperEcho(t *testing.T) {
+	const command = "echo one two three four five six seven eight nine ten eleven twelve"
+	model := &scriptedModel{turn: func(index int, request llm.Request) []llm.Event {
+		if index == 0 {
+			return toolTurn("terminal_exec", `{"command":"`+command+`"}`)
+		}
+		return textTurn("done")
+	}}
+	state, shell := assistantTestSession(t, model)
+	zshScrolledEchoShell(shell)
+	ask(state, "print the numbers", agent.ModeAgent)
+	pumpUntil(t, state, "the command to finish", func() bool { return state.ai.run == nil })
+
+	screen := screenText(state, 0)
+	if !strings.Contains(screen, command) {
+		t.Fatalf("the whole logical command is not visible:\n%s", screen)
+	}
+	for _, leak := range []string{"GOPAI_", "printf", "cursh>", "\x1b["} {
+		if strings.Contains(screen, leak) {
+			t.Fatalf("the capture wrapper leaked %q into the terminal:\n%s", leak, screen)
+		}
 	}
 }
 

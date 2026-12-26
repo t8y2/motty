@@ -270,6 +270,54 @@ func TestDisplayReplacesAHorizontallyScrolledEcho(t *testing.T) {
 	}
 }
 
+// On a narrow terminal zsh's single-line editor keeps each wrapper line on one
+// row and scrolls it sideways, redrawing only the visible window behind a '<'
+// marker. Both wrapper lines can be wider than the terminal. The display filter
+// must still replace the whole echo with the logical command: what the user
+// sees must not be a scrolled tail.
+func TestDisplayReplacesANarrowTerminalsScrolledWrapper(t *testing.T) {
+	const command = "echo one two three four five six seven eight nine ten eleven twelve"
+	sent := Wrap(command, testNonce)
+	// Captured from a real zsh 5.9 pty at 40 columns with SINGLE_LINE_ZLE.
+	scrolled := "{ echo one two three four \r<e two three four f\x1b[Kive six seven eight" +
+		"\x1b[35Dsix\x1b[1Csev\x1b[1Cn\x1b[1Ceight \x1b[Knine ten eleven twe" +
+		"\x1b[37Dne ten \x1b[1Cl\x1b[1Cven twel\x1b[Kve\x1b[?2004l\r\r\n" +
+		"\r\x1b[Jcursh> \x1b[?2004h}; printf '\\n%s%s%d\\n' GOPAI_ a\r<s%s%d\\n'" +
+		"\x1b[1CGOPAI_\x1b[1Cab\x1b[Kc123 $?\x1b[?2004l\r\r\n"
+	output := "one two three four five six seven eight nine ten eleven twelve\r\n"
+	tp := NewTap(testNonce, 1000)
+	tp.SetEcho(sent)
+	tp.SetDisplay(command)
+	display, done := tp.Feed([]byte(scrolled + output + "\r\n" + marker(0) + "\r\nuser@nas:~$ "))
+	want := command + "\r\n" + output + "user@nas:~$ "
+	if !done || string(display) != want {
+		t.Fatalf("display = %q, done %v; want %q", display, done, want)
+	}
+	for _, leak := range []string{"GOPAI_", "printf", "cursh>", "};", "\x1b[", "<e two"} {
+		if strings.Contains(string(display), leak) {
+			t.Fatalf("wrapper leaked %q: %q", leak, display)
+		}
+	}
+	if r := tp.Result(); r.Output != strings.TrimSuffix(output, "\r\n") || r.ExitCode != 0 {
+		t.Fatalf("result = %+v", r)
+	}
+}
+
+// A shell that echoes nothing prints its first output line straight away. Even
+// when that line is the tail of the wrapper line, it must not be taken for a
+// scrolled echo and hidden behind the command.
+func TestDisplayKeepsTheFirstOutputLineOfAnEchoingNothingShell(t *testing.T) {
+	const command = "echo hello world"
+	sent := Wrap(command, testNonce)
+	tp := NewTap(testNonce, 1000)
+	tp.SetEcho(sent)
+	tp.SetDisplay(command)
+	display, done := tp.Feed([]byte("hello world\r\n\r\n" + marker(0) + "\r\nPROMPT$ "))
+	if !done || string(display) != "hello world\r\nPROMPT$ " {
+		t.Fatalf("display = %q, done %v", display, done)
+	}
+}
+
 func TestDisplayFlushesHeldEchoOnAbort(t *testing.T) {
 	sent := Wrap("echo hi", testNonce)
 	echo := strings.ReplaceAll(string(sent), "\n", "\r\n")
