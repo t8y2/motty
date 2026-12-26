@@ -124,6 +124,55 @@ func TestDetachedSFTPExternalEditSaveNoticesFollowWindowActivation(t *testing.T)
 	}
 }
 
+func TestBackgroundFileSaveConflictsNotify(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	var notes []app.Notification
+	state.options.Notify = func(note app.Notification) error {
+		notes = append(notes, note)
+		return nil
+	}
+	doc := &fileDocument{owner: state, name: "built-in.txt"}
+	detached := &sftpWindow{owner: state, detached: true}
+	view := &sftpView{detached: detached}
+	session := &Session{ID: 7}
+	const path = "/srv/external.txt"
+
+	conflict := func(inactive bool) {
+		t.Helper()
+		state.windowInactive = !inactive
+		state.fileWindows.windowInactive = inactive
+		detached.detachedInactive = inactive
+		doc.apply(fileDocumentEvent{document: doc, err: sftpclient.ErrRemoteChanged})
+		if doc.confirm != "conflict" {
+			t.Fatal("built-in editor lost its conflict dialog")
+		}
+		state.edits.list = []externalEdit{{id: 1, session: session.ID, view: view, remote: path, name: "external.txt", saving: true}}
+		if !state.externalEditResult(session, view, sftpclient.Result{
+			Operation: sftpclient.OperationSaveText,
+			Path:      path,
+			Err:       sftpclient.ErrRemoteChanged,
+		}) || !state.edits.list[0].conflicted {
+			t.Fatal("external edit did not retain the conflict")
+		}
+	}
+
+	conflict(false)
+	if len(notes) != 0 {
+		t.Fatalf("active windows sent conflict notifications: %+v", notes)
+	}
+	conflict(true)
+	message := state.messages.FileWindow.RemoteChanged
+	if len(notes) != 2 || notes[0].Title != "built-in.txt" || notes[0].Body != message ||
+		notes[1].Title != "external.txt" || notes[1].Body != message {
+		t.Fatalf("background conflict notifications = %+v", notes)
+	}
+	state.notifyOff = true
+	conflict(true)
+	if len(notes) != 2 {
+		t.Fatalf("disabled notifications sent a save conflict: %+v", notes)
+	}
+}
+
 func TestDetachedWindowsTrackActivationForFileNotices(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 

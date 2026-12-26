@@ -782,6 +782,7 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 			return
 		}
 		if errors.Is(event.err, sftpclient.ErrRemoteChanged) {
+			d.owner.notifyInactiveDocumentNotice(d, d.name, d.fileProblem(event.err))
 			if d.comparison.saving {
 				d.comparison.saving = false
 				d.comparison.conflict = true
@@ -1616,11 +1617,14 @@ func (state *State) notifyInactiveDocumentNotice(d *fileDocument, title, detail 
 	state.notifyInactiveFileNotice(inactive, title, detail)
 }
 
-func (state *State) fileOpenNotice(origin *sftpWindow, title, detail string, kind components.ToastType) {
-	inactive := state.windowInactive
+func (state *State) fileNoticeWindowInactive(origin *sftpWindow) bool {
 	if origin != nil && !origin.closed && origin.detached {
-		inactive = origin.detachedInactive
+		return origin.detachedInactive
 	}
+	return state.windowInactive
+}
+
+func (state *State) fileOpenNotice(origin *sftpWindow, title, detail string, kind components.ToastType) {
 	if origin != nil && !origin.closed {
 		origin.notices.show(title, detail, kind)
 		origin.invalidate()
@@ -1630,7 +1634,7 @@ func (state *State) fileOpenNotice(origin *sftpWindow, title, detail string, kin
 			state.options.Invalidate()
 		}
 	}
-	state.notifyInactiveFileNotice(inactive, title, detail)
+	state.notifyInactiveFileNotice(state.fileNoticeWindowInactive(origin), title, detail)
 }
 
 func (state *State) fileOpenPathReason(origin *sftpWindow, title, format, location, reason string, kind components.ToastType) {
