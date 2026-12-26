@@ -13,6 +13,8 @@ var ErrWorkspaceLaunchSave = errors.New("workbench: could not save workspace lau
 // workspaceLaunchIdentity is the metadata saved atomically with a new
 // workspace. Zero fields mean an ordinary tab with no saved template identity.
 type workspaceLaunchIdentity struct {
+	named           bool
+	paneTitles      map[int]string // explicit terminal names by visual pane index
 	managedLayout   layoutcore.LayoutSpec
 	temporary       bool
 	temporaryLayout layoutcore.LayoutSpec
@@ -54,6 +56,10 @@ func (state *State) launchWorkspaceWithIdentity(
 		state.pauseSave = previousPauseSave
 		return 0, nil, err
 	}
+	// Binding a session updates automatic titles. Restore a named tab first.
+	if identity.named {
+		_ = state.deck.SetNamed(workspaceID, true)
+	}
 	if identity.managedLayout.Kind != 0 {
 		state.managedWorkspaceLayouts[workspaceID] = identity.managedLayout
 	}
@@ -87,6 +93,10 @@ func (state *State) launchWorkspaceWithIdentity(
 			return 0, nil, layoutcore.ErrPaneFull
 		}
 		plan.configurePane(session, index)
+		if name, ok := identity.paneTitles[index]; ok {
+			state.renameSession(session, name)
+			session.customTitle = true
+		}
 		sessionIDs = append(sessionIDs, session.ID)
 	}
 

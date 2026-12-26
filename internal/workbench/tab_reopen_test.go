@@ -101,3 +101,81 @@ func TestReopenLocalTabsInReverseOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestReopenLocalTabWorkspaceIdentity(t *testing.T) {
+	for _, kind := range []string{"template", "temporary"} {
+		t.Run(kind, func(t *testing.T) {
+			state := newTestState(t, testOptions(t))
+			closeShells(t, state)
+			tab, panes := createEmptyWorkspace(t, state, 2)
+			layout := DefaultWorkspaceLayout(2)
+			state.managedWorkspaceLayouts[tab] = layout
+			temporary := kind == "temporary"
+			if temporary {
+				state.temporaryWorkspaceLayouts[tab] = layout
+			}
+			for _, pane := range panes {
+				state.bindWorkspaceSession(tab, pane, localHost("Local"), "")
+			}
+			state.rebuildTabOptions()
+			state.closeWorkspace(tab)
+			state.reopenLocalTab()
+
+			id := state.deck.ActiveWorkspace()
+			identity := state.workspaceIdentity(id)
+			if !identity.managed || !identity.managedLayout.Equal(layout) || identity.temporary != temporary ||
+				temporary && !identity.temporaryLayout.Equal(layout) {
+				t.Errorf("lost %s workspace identity: %+v", kind, identity)
+			}
+			if len(state.workspaceTabs) != 1 || state.workspaceTabs[0].Title != "Workspace" || state.workspaceTabs[0].Named {
+				t.Errorf("workspace title changed: %+v", state.workspaceTabs)
+			}
+			if state.canSaveWorkspace(id) != temporary {
+				t.Error("wrong save-as-template availability")
+			}
+		})
+	}
+}
+
+func TestReopenLocalTabTerminalNames(t *testing.T) {
+	for _, tc := range []struct {
+		title string
+		names []string
+	}{
+		{"Frontend", []string{"Frontend"}},
+		{"Project", []string{"Server", "Worker", ""}},
+	} {
+		t.Run(tc.title, func(t *testing.T) {
+			names := tc.names
+			state := newTestState(t, testOptions(t))
+			closeShells(t, state)
+			tab, panes := createEmptyWorkspace(t, state, len(names))
+			for i, pane := range panes {
+				session := state.bindWorkspaceSession(tab, pane, localHost("Local"), "")
+				if names[i] != "" {
+					state.openTerminalRename(session)
+					state.tabRename.editor.Insert(names[i])
+					state.clickTabRenameDialog(hitTabRenameSubmit)
+				}
+			}
+			if len(panes) > 1 {
+				state.applyTabRename(tab, tc.title)
+			}
+			state.closeWorkspace(tab)
+			state.reopenLocalTab()
+			reopened := state.deck.Panes(state.deck.ActiveWorkspace(), nil)
+			if len(reopened) != len(names) {
+				t.Fatalf("reopened %d panes, want %d", len(reopened), len(names))
+			}
+			for i, pane := range reopened {
+				session, ok := state.sessionByIDPointer(uint32(pane.SessionID))
+				if !ok || session.customTitle != (names[i] != "") || names[i] != "" && session.Title != names[i] {
+					t.Errorf("pane %d did not preserve custom title %q", i, names[i])
+				}
+			}
+			if got := state.workspaceTabs[0].Title; got != tc.title {
+				t.Errorf("tab title = %q, want %q", got, tc.title)
+			}
+		})
+	}
+}
