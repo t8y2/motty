@@ -229,7 +229,7 @@ func (state *State) activatePane(workspaceID layoutcore.WorkspaceID, paneID layo
 		return false
 	}
 	state.syncActiveSession()
-	state.setActiveSection(sectionTerminal)
+	state.activateTerminalSection(previousSession)
 	state.syncMonitorTarget()
 	if previous != paneID {
 		// The candidate list belongs to the terminal that opened it.
@@ -243,7 +243,6 @@ func (state *State) activatePane(workspaceID layoutcore.WorkspaceID, paneID layo
 		state.fitWorkspaceTerminals(workspaceID)
 		state.fitSFTP(state.viewport)
 	}
-	state.refreshActivatedFiles(previousSession)
 	return true
 }
 
@@ -256,7 +255,7 @@ func (state *State) activateWorkspace(id layoutcore.WorkspaceID) bool {
 	state.workspaceCardDrag = workspaceCardDrag{}
 	state.syncActiveSession()
 	state.markWorkspaceProgramStatusSeen(id)
-	state.setActiveSection(sectionTerminal)
+	state.activateTerminalSection(previousSession)
 	state.syncMonitorTarget()
 	state.closeCompletionList()
 	if state.viewport.Width > 0 && state.viewport.Height > 0 {
@@ -264,7 +263,6 @@ func (state *State) activateWorkspace(id layoutcore.WorkspaceID) bool {
 		state.fitWorkspaceTerminals(id)
 		state.fitSFTP(state.viewport)
 	}
-	state.refreshActivatedFiles(previousSession)
 	state.requestActiveWorkspaceFocus()
 	return true
 }
@@ -345,7 +343,11 @@ func (state *State) syncActiveSession() {
 	}
 	previous := state.activeSessionID
 	state.activeSessionID = uint32(pane.SessionID)
-	state.ensureContextSFTP()
+	// File transfer reattaches a suspended panel on return, after refreshing
+	// panels that kept their worker. A detached panel stays visible.
+	if state.activeSection != sectionSFTP || state.sidePanelDetached(sidePanelFiles) {
+		state.ensureContextSFTP()
+	}
 	if previous != state.activeSessionID {
 		state.muxTerminalSwitched()
 	}
@@ -399,19 +401,21 @@ func (state *State) refreshReturnedLocalFiles() {
 	}
 }
 
-// refreshActivatedFiles re-reads the folder of the files panel that starts
-// following another terminal, as a tab or pane switch brings it back on
-// screen. The panel was hidden while the other terminal was in front, so the
-// rows it kept may name files the server, or this computer, no longer has. As
-// on window activation, the shown rows, the selection and the scroll position
-// stay until the newer listing lands. A switch that leaves the same terminal in
-// front refreshes nothing, and so does one that lands on another page or on a
-// panel an interaction owns.
-func (state *State) refreshActivatedFiles(previousSession uint32) {
-	if state.activeSection != sectionTerminal || state.modal != modalNone {
-		return
+// activateTerminalSection returns to a terminal tab or pane. A return from
+// File transfer already refreshes its panel in setActiveSection.
+func (state *State) activateTerminalSection(previousSession uint32) {
+	fromTransfer := state.activeSection == sectionSFTP
+	state.setActiveSection(sectionTerminal)
+	if !fromTransfer && previousSession != state.activeSessionID {
+		state.refreshActivatedFiles()
 	}
-	if previousSession == state.activeSessionID {
+}
+
+// refreshActivatedFiles re-reads a files panel that was hidden behind another
+// terminal or File transfer. As on window activation, the shown rows, selection
+// and scroll position stay until the newer listing lands.
+func (state *State) refreshActivatedFiles() {
+	if state.activeSection != sectionTerminal || state.modal != modalNone {
 		return
 	}
 	context, ok := state.deck.Context(state.deck.ActiveWorkspace())

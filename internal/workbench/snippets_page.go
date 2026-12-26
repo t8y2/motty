@@ -1141,7 +1141,8 @@ func (state *State) setActiveSection(section uint8) {
 	if state.activeSection == sectionSnippets && section != sectionSnippets {
 		state.leaveSnippetsSection()
 	}
-	if state.activeSection == sectionSFTP && section != sectionSFTP {
+	fromTransfer := state.activeSection == sectionSFTP
+	if fromTransfer && section != sectionSFTP {
 		state.leaveSFTPSection()
 	}
 	if section != sectionSettings {
@@ -1160,7 +1161,12 @@ func (state *State) setActiveSection(section uint8) {
 		_ = state.loadVaultIdentities()
 	}
 	if returning {
-		state.refreshReturnedLocalFiles()
+		if fromTransfer {
+			state.refreshActivatedFiles()
+			state.ensureContextSFTP() // Reattaching a suspended worker reads the folder itself.
+		} else {
+			state.refreshReturnedLocalFiles()
+		}
 		state.markActiveProgramStatusSeen()
 	}
 	state.syncTerminalFocus()

@@ -429,6 +429,45 @@ func TestSFTPWorkspaceTerminalEntryReuseAndNoDuplicateTopTabs(t *testing.T) {
 	}
 }
 
+func TestSFTPWorkspaceDeleteRefreshesReturningFilesPanel(t *testing.T) {
+	state, source, w, _, tab, _, _ := openSFTPWorkspaceFixture(t)
+	panel := source.files
+	panel.selectRow(sftpRowIndex(t, panel, "docs"), 0)
+	tab.view.selectRow(sftpRowIndex(t, tab.view, "notes.txt"), 0)
+	w.fileAction(1, hitSFTPDelete)
+	w.click(hitSFTPDialogSubmit)
+	waitSFTPWorkspace(t, state, func() bool { return !tab.view.deletingRemote() && !tab.view.hasEntry("notes.txt") })
+
+	if !state.activateTopTab(0) {
+		t.Fatal("could not return to the terminal")
+	}
+	waitSFTPWorkspace(t, state, func() bool { return len(panel.prefetching) == 0 })
+	if panel.hasEntry("notes.txt") {
+		t.Fatal("the terminal files panel still shows the file deleted in the transfer workspace")
+	}
+	if !panel.rows[sftpRowIndex(t, panel, "docs")].selected {
+		t.Fatal("refreshing the files panel lost the selection")
+	}
+}
+
+func TestSFTPPinnedTabReturnReadsPanelOnce(t *testing.T) {
+	state, source, _, remote := openTestSFTP(t)
+	panel := source.files
+	state.sftpPinnedTab = true
+	state.Click(hitPinnedSFTP)
+	if state.activeSection != sectionSFTP || panel.worker != nil {
+		t.Fatal("the pinned transfer tab did not suspend the idle files panel")
+	}
+	before := remote.readCount(panel.path)
+	if !state.activateTopTab(0) {
+		t.Fatal("could not return to the terminal")
+	}
+	waitSFTPWorkspace(t, state, func() bool { return panel.worker != nil && len(panel.prefetching) == 0 })
+	if reads := remote.readCount(panel.path) - before; reads != 1 {
+		t.Fatalf("returning to the terminal listed %q %d times, want once", panel.path, reads)
+	}
+}
+
 func TestSFTPWorkspaceDismissUnsupportedPreview(t *testing.T) {
 	state, w, _, host, dir := dualSFTPFixture(t, 1)
 	view := host.windows[0].view
