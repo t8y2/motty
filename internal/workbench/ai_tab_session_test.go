@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,8 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/ai/agent"
 	"motty/internal/ai/llm"
+	"motty/internal/ai/store"
+	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 )
 
@@ -852,4 +856,286 @@ func TestAITabSessionRouteCountdownPausesWhenParkedInBackground(t *testing.T) {
 	if state.ai.routes.pending != q || state.routeCurrent() != a {
 		t.Fatalf("expected paused prompt on tab A without auto-switching: pending=%v current=%v", state.ai.routes.pending, state.routeCurrent())
 	}
+}
+
+func newGroupPanelWindow(t *testing.T, group *Group, storePath string, model llm.Provider) *State {
+	t.Helper()
+	world, options := newWorld(t)
+	options.Group = group
+	options.Invalidate = func() {}
+	options.AIStorePath = storePath
+	if model != nil {
+		options.AIProvider = func(store.Provider) llm.Provider { return model }
+	}
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	fake := connect(t, state, world)
+	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	shell := fake.shell(t)
+	shell.say("\x1b[0m")
+	state.Wake()
+	state.Paint(&gfx.Canvas{}, panelWide)
+	return state
+}
+
+func TestAITabSessionMoveToAnotherWindowPreservesDraftAttachmentsAndTarget(t *testing.T) {
+	group := NewGroup()
+	storePath := filepath.Join(t.TempDir(), "ai.db")
+	src := newGroupPanelWindow(t, group, storePath, quietModel{answer: "reply-A"})
+	dst := newGroupPanelWindow(t, group, storePath, quietModel{answer: "reply-dst"})
+	withModel(t, src)
+	withModel(t, dst)
+
+	wsA := src.deck.ActiveWorkspace()
+	wsB, _ := addSecondTabSession(t, src, 301, "src-b", "10.0.0.2")
+	wsC := dst.deck.ActiveWorkspace()
+
+	// Seed peer window's existing tab C with its own draft.
+	dst.activateWorkspace(wsC)
+	dst.ai.input.Insert("peer-draft")
+
+	// Seed source tab B with its own draft.
+	src.activateWorkspace(wsB)
+	src.ai.input.Insert("src-b-draft")
+
+	// On source tab A, open the AI panel, send a message (locking target), leave an unsent draft and attachment.
+	src.activateWorkspace(wsA)
+	src.setAIPanelOpen(true)
+	src.ai.input.Insert("first on A")
+	if !src.aiSend() {
+		t.Fatalf("tab A send failed: %s", src.ai.notice)
+	}
+	pumpWindow(t, src, func() bool { return src.ai.run == nil })
+	convA := src.ai.conv
+	oldSessionA := src.activeSessionID
+
+	src.ai.input.Insert("unsent-draft-A")
+	attachPath := filepath.Join(t.TempDir(), "debug.log")
+	if err := os.WriteFile(attachPath, []byte("error: disk full"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src.aiAttachPaths([]string{attachPath})
+	pumpWindow(t, src, func() bool { return src.ai.attaching == 0 })
+	if len(src.ai.attachments) != 1 {
+		t.Fatalf("tab A attachments before move = %d, want 1", len(src.ai.attachments))
+	}
+
+	// Drag tab A from src to dst.
+	src.moveTabOut(tabDrag{
+		workspace: wsA,
+		outside:   true,
+		peer:      dst,
+		drop:      tabDrop{kind: dropReorder, boundary: len(dst.workspaceTabs)},
+	})
+
+	// Destination window must show the moved tab's draft, attachment, conversation, panel visibility, and remapped target.
+	if got := dst.ai.input.String(); got != "unsent-draft-A" {
+		t.Fatalf("dst draft = %q, want %q", got, "unsent-draft-A")
+	}
+	if len(dst.ai.attachments) != 1 || dst.ai.attachments[0].path != attachPath {
+		t.Fatalf("dst attachments = %+v, want [%s]", dst.ai.attachments, attachPath)
+	}
+	if dst.ai.conv != convA {
+		t.Fatalf("dst conv = %d, want %d", dst.ai.conv, convA)
+	}
+	if !dst.aiPanelVisible() {
+		t.Fatal("dst AI panel visibility was not preserved on moved tab")
+	}
+	wantTarget := sessionHandle(dst.activeSessionID)
+	if got := dst.aiTarget().ID; got != wantTarget {
+		t.Fatalf("dst remapped target = %q, want %q (old was %q)", got, wantTarget, sessionHandle(oldSessionA))
+	}
+
+	// Destination's original tab C must keep its own draft untouched.
+	dst.activateWorkspace(wsC)
+	if got := dst.ai.input.String(); got != "peer-draft" {
+		t.Fatalf("dst tab C draft = %q, want %q", got, "peer-draft")
+	}
+
+	// Source window must switch cleanly to tab B and keep tab B's draft without retaining tab A's state.
+	if got := src.ai.input.String(); got != "src-b-draft" {
+		t.Fatalf("src remaining tab B draft = %q, want %q", got, "src-b-draft")
+	}
+	if _, leaked := src.ai.slots[wsA]; leaked {
+		t.Fatal("src retained detached tab A slot")
+	}
+}
+
+func TestAITabSessionTearOffAndRollbackPreserveDraftAndAttachments(t *testing.T) {
+	t.Run("tear off into new window", func(t *testing.T) {
+		group := NewGroup()
+		storePath := filepath.Join(t.TempDir(), "ai.db")
+		src := newGroupPanelWindow(t, group, storePath, quietModel{answer: "ok"})
+		withModel(t, src)
+
+		wsA := src.deck.ActiveWorkspace()
+		_, _ = addSecondTabSession(t, src, 302, "src-b", "10.0.0.2")
+		src.activateWorkspace(wsA)
+		src.setAIPanelOpen(true)
+		src.ai.input.Insert("tear-off-draft")
+		attachPath := filepath.Join(t.TempDir(), "tearoff.txt")
+		if err := os.WriteFile(attachPath, []byte("tear-off content"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		src.aiAttachPaths([]string{attachPath})
+		pumpWindow(t, src, func() bool { return src.ai.attaching == 0 })
+
+		var torn *State
+		src.options.TearOff = func(_ gfx.Point, attach func(*State)) error {
+			_, opts := newWorld(t)
+			opts.Group = group
+			opts.Invalidate = func() {}
+			opts.AIStorePath = storePath
+			torn = newTestState(t, opts)
+			t.Cleanup(torn.Close)
+			attach(torn)
+			return nil
+		}
+
+		src.tearOffTab(wsA, gfx.Point{X: 100, Y: 100})
+		if torn == nil {
+			t.Fatal("tear-off window was not created")
+		}
+		if got := torn.ai.input.String(); got != "tear-off-draft" {
+			t.Fatalf("torn window draft = %q, want %q", got, "tear-off-draft")
+		}
+		if len(torn.ai.attachments) != 1 || torn.ai.attachments[0].path != attachPath {
+			t.Fatalf("torn window attachments = %+v, want [%s]", torn.ai.attachments, attachPath)
+		}
+		if !torn.aiPanelVisible() {
+			t.Fatal("torn window did not preserve AI panel visibility")
+		}
+	})
+
+	t.Run("rollback when tear off fails", func(t *testing.T) {
+		group := NewGroup()
+		storePath := filepath.Join(t.TempDir(), "ai.db")
+		src := newGroupPanelWindow(t, group, storePath, quietModel{answer: "ok"})
+		withModel(t, src)
+
+		wsA := src.deck.ActiveWorkspace()
+		src.activateWorkspace(wsA)
+		src.setAIPanelOpen(true)
+		src.ai.input.Insert("question before failed tear-off")
+		if !src.aiSend() {
+			t.Fatalf("send failed: %s", src.ai.notice)
+		}
+		pumpWindow(t, src, func() bool { return src.ai.run == nil })
+		convA := src.ai.conv
+
+		src.ai.input.Insert("rollback-draft")
+		attachPath := filepath.Join(t.TempDir(), "rollback.txt")
+		if err := os.WriteFile(attachPath, []byte("keep me"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		src.aiAttachPaths([]string{attachPath})
+		pumpWindow(t, src, func() bool { return src.ai.attaching == 0 })
+
+		src.options.TearOff = func(gfx.Point, func(*State)) error {
+			return errors.New("window creation failed")
+		}
+
+		src.tearOffTab(wsA, gfx.Point{X: 100, Y: 100})
+		if got := src.ai.input.String(); got != "rollback-draft" {
+			t.Fatalf("rolled-back draft = %q, want %q", got, "rollback-draft")
+		}
+		if len(src.ai.attachments) != 1 || src.ai.attachments[0].path != attachPath {
+			t.Fatalf("rolled-back attachments = %+v, want [%s]", src.ai.attachments, attachPath)
+		}
+		if src.ai.conv != convA {
+			t.Fatalf("rolled-back conv = %d, want %d", src.ai.conv, convA)
+		}
+		if !src.aiPanelVisible() {
+			t.Fatal("rolled-back tab lost AI panel visibility")
+		}
+		if got := src.aiTarget().ID; got != sessionHandle(src.activeSessionID) {
+			t.Fatalf("rolled-back target = %q, want %q", got, sessionHandle(src.activeSessionID))
+		}
+	})
+
+	t.Run("rollback when peer attach fails", func(t *testing.T) {
+		group := NewGroup()
+		storePath := filepath.Join(t.TempDir(), "ai.db")
+		src := newGroupPanelWindow(t, group, storePath, quietModel{answer: "ok"})
+		peer := newGroupPanelWindow(t, group, storePath, quietModel{answer: "ok"})
+		withModel(t, src)
+		withModel(t, peer)
+
+		// Force peer dropDock to fail inside deck.Dock with an invalid target pane.
+		wsA := src.deck.ActiveWorkspace()
+		wsB, _ := addSecondTabSession(t, src, 303, "src-b", "10.0.0.2")
+		src.activateWorkspace(wsB)
+		src.ai.input.Insert("tab-b-draft")
+
+		src.activateWorkspace(wsA)
+		src.ai.input.Insert("peer-rollback-draft")
+		attachPath := filepath.Join(t.TempDir(), "peer-rollback.txt")
+		if err := os.WriteFile(attachPath, []byte("peer rollback"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		src.aiAttachPaths([]string{attachPath})
+		pumpWindow(t, src, func() bool { return src.ai.attaching == 0 })
+
+		src.moveTabOut(tabDrag{
+			workspace: wsA,
+			outside:   true,
+			peer:      peer,
+			drop:      tabDrop{kind: dropDock, pane: layoutcore.PaneID(999999), edge: dockRight},
+		})
+		if got := len(peer.deck.Workspaces(nil)); got != 1 {
+			t.Fatalf("peer workspaces after failed dock = %d, want 1", got)
+		}
+
+		if got := src.ai.input.String(); got != "peer-rollback-draft" {
+			t.Fatalf("peer-rollback draft = %q, want %q", got, "peer-rollback-draft")
+		}
+		if len(src.ai.attachments) != 1 || src.ai.attachments[0].path != attachPath {
+			t.Fatalf("peer-rollback attachments = %+v, want [%s]", src.ai.attachments, attachPath)
+		}
+		src.activateWorkspace(wsB)
+		if got := src.ai.input.String(); got != "tab-b-draft" {
+			t.Fatalf("tab B draft after peer rollback = %q, want %q", got, "tab-b-draft")
+		}
+	})
+}
+
+func TestAITabSessionBusyRunBlocksTabMove(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	model := &gatedTestModel{
+		handler: func(ctx context.Context, _ llm.Request) (<-chan llm.Event, error) {
+			out := make(chan llm.Event, 2)
+			started <- struct{}{}
+			go func() {
+				defer close(out)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return
+				}
+				out <- llm.Event{Kind: llm.EventText, Text: "done"}
+				out <- llm.Event{Kind: llm.EventDone}
+			}()
+			return out, nil
+		},
+	}
+	state, _ := panelState(t, model)
+	withModel(t, state)
+	wsA := state.deck.ActiveWorkspace()
+	state.activateWorkspace(wsA)
+	state.ai.input.Insert("busy task")
+	if !state.aiSend() {
+		t.Fatalf("send failed: %s", state.ai.notice)
+	}
+	<-started
+
+	if payload, ok := state.detachWorkspace(wsA); ok || payload != nil {
+		t.Fatal("detachWorkspace should refuse a tab with an active AI run")
+	}
+	if state.status != state.messages.Tools.TabMoveBusy {
+		t.Fatalf("status = %q, want %q", state.status, state.messages.Tools.TabMoveBusy)
+	}
+	close(release)
+	pumpWindow(t, state, func() bool { return state.ai.run == nil })
 }
