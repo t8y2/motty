@@ -218,7 +218,7 @@ func (state *State) declareSFTPPanel(session *Session) {
 		addHeader(hitSFTPLocateTerminal, iconTerminal, messages.Tools.FilesLocateTerminal, !state.canLocateSFTPTerminal(view))
 	}
 	headerTools = state.orderToolbarTools(toolbarSFTP, headerTools, false)
-	if !local && state.canTransferArchive(session, view) {
+	if !local {
 		for i, tool := range headerTools {
 			if tool.id == hitSFTPUpload {
 				headerTools = slices.Insert(headerTools, i+1, barTool{id: hitSFTPUploadMenu, icon: iconChevronDown, hint: messages.SFTPUploadOptions, disabled: view.busy, style: iconButtonQuiet})
@@ -1745,7 +1745,13 @@ func (state *State) panelHeaderMenuRows(folder *sftpFolder, view *sftpView) menu
 	overflowed := false
 	for _, tool := range state.chrome.sftpPanel.overflowTools {
 		if tool.id == hitSFTPUploadMenu {
-			state.addCompressedUploads(&rows, tool.disabled)
+			// Upload itself is either visible or already represented in overflow.
+			// Keep the other actions reachable when the dropdown does not fit.
+			rows.add(components.ContextMenuItem{ID: hitSFTPUploadDirectory, Label: m.SFTPUploadDirectory, Icon: lucideIcons[iconSFTPUploadDirectory], Disabled: tool.disabled})
+			session, _ := state.sftpSession(view)
+			if state.canTransferArchive(session, view) {
+				state.addCompressedUploads(&rows, tool.disabled)
+			}
 			overflowed = true
 			continue
 		}
