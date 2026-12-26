@@ -1076,6 +1076,12 @@ type ToolsMessages struct {
 	SyncRestoreWarning                   string
 	SyncRestoreConfirm                   string
 	SyncRestoreChanged                   string
+	SyncRestoreVersion                   string
+	SyncRestoreLatest                    string
+	SyncRestoreVersionUnknown            string
+	SyncRestoreVersionInvalid            string
+	SyncRestoreVersions                  string
+	SyncErrVersionsUnavailable           string
 	SyncAuto                             string
 	SyncAutoDescription                  string
 	SyncRunFailedFmt                     string
@@ -1567,6 +1573,7 @@ type ToolsMessages struct {
 	BgEnabled                         string
 	BgHideApplication                 string
 	BgHideApplicationDescription      string
+	BgGlobal                          string
 	BgVisibility                      string
 	BgBlur                            string
 	BgLoading                         string

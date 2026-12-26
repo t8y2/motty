@@ -1274,10 +1274,10 @@ func TestSinglePaneConnectionPageDoesNotPaintSplitAccent(t *testing.T) {
 	size := gfx.Size{Width: 1200, Height: 800}
 	state.Resize(size)
 	frame := state.workspacePixelBounds(size)
-	accent := state.activePaneAccent()
+	accent := state.pal.accent
 	hasAccent := func(canvas *gfx.Canvas) bool {
 		for _, rect := range canvas.Rectangles() {
-			if rect.Color == accent && rect.Bounds.Height == 1 && rect.Bounds.Y == frame.Y && rect.Bounds.Width >= frame.Width/3 {
+			if rect.Color == accent && rect.Bounds.Height == activePaneRule && rect.Bounds.Y == frame.Y && rect.Bounds.Width >= frame.Width/3 {
 				return true
 			}
 		}

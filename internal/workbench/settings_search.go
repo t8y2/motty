@@ -586,6 +586,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, tools.BgGroup, tools.BgGroup, "")
 	row(settingsTerminal, tools.BgEnabled, "")
 	row(settingsTerminal, tools.BgRow, tools.BgRowNone)
+	row(settingsTerminal, tools.BgGlobal, "")
 	row(settingsTerminal, tools.BgHideApplication, tools.BgHideApplicationDescription)
 	row(settingsTerminal, tools.BgVisibility, "")
 	row(settingsTerminal, tools.BgBlur, "")

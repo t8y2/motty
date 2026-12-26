@@ -224,7 +224,7 @@ func (state *State) declareWorkspacePanes() {
 				}
 				state.declareSessionPane(session, bounds)
 				if pane.Active && !state.workspaceSinglePaneView(state.deck.ActiveWorkspace()) {
-					ui.Row().Absolute().Left(0).Right(0).Top(0).Height(1).Background(state.activePaneAccent())
+					ui.Row().Absolute().Left(0).Right(0).Top(0).Height(activePaneRule).Background(state.pal.accent)
 				}
 			})
 		}
@@ -237,15 +237,9 @@ func (state *State) declareWorkspacePanes() {
 // is the ground a press switches panes with.
 func (state *State) declareEmptyPane(frame, bounds gfx.Rect, index int, active bool) {
 	if len(state.panes) > 1 {
-		// The bar is pane chrome like a terminal's: an opaque surface with its
-		// own line, so a background picture stays behind the terminals instead
-		// of showing through the empty pane's header.
+		// Use the same focus treatment as a connected terminal pane.
 		pal := state.pal
-		barBackground, barBorder := pal.workspace, pal.line
-		if active {
-			barBackground = barBackground.Mix(pal.accent, .045)
-			barBorder = state.activePaneAccent()
-		}
+		barBackground, barBorder, rule := state.splitPaneHeader(active)
 		titleColor := pal.muted
 		if active {
 			titleColor = pal.text
@@ -258,7 +252,7 @@ func (state *State) declareEmptyPane(frame, bounds gfx.Rect, index int, active b
 				state.declarePaneMaximizeButton(state.panes[index].ID)
 				state.declareEmptyPaneBarClose(state.panes[index].ID)
 			})
-			ui.Row().FillWidth().Height(1).Self(ui.End).Background(barBorder)
+			ui.Row().FillWidth().Height(rule).Self(ui.End).Background(barBorder)
 		})
 		bounds.Y += infoBarHeight
 		bounds.Height = max(0, bounds.Height-infoBarHeight)
@@ -267,7 +261,7 @@ func (state *State) declareEmptyPane(frame, bounds gfx.Rect, index int, active b
 		HitWith(hitPaneActivateList.At(index), state.messages.LabelNewTab, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
 	if !active {
 		label := state.messages.LabelNewTab
-		pane.Background(state.pal.workspace).Children(func() {
+		pane.Background(state.wallpaperSurface(state.pal.workspace)).Children(func() {
 			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.muted).LineHeight(22).
 				Width(ui.Canvas().TextWidthWeight(label, metrics.FontSizeM, gfx.WeightMedium)+8).
 				MaxWidth(max(bounds.Width-24, 0)).Self(ui.Start).MarginSides(42, 12, 0, 12)
@@ -325,16 +319,17 @@ func (state *State) paintWorkspacePanes(canvas *gfx.Canvas, size gfx.Size) {
 	state.paintTerminalDrop(canvas)
 }
 
-// activePaneAccent marks the active pane in its header, clear of the splitter
-// and the window's native outline.
-func (state *State) activePaneAccent() gfx.Color {
-	const amount = 0.34
+const activePaneRule = float32(2)
+
+// The active split's header carries the emphasis, clear of the splitter and
+// the window's native corners. The rule overlays the header without resizing
+// the pane when focus moves.
+func (state *State) splitPaneHeader(active bool) (background, border gfx.Color, rule float32) {
 	pal := state.pal
-	mix := func(from, to float32) float32 { return from + (to-from)*amount }
-	return gfx.Color{
-		Red: mix(pal.terminal.Red, pal.accent.Red), Green: mix(pal.terminal.Green, pal.accent.Green),
-		Blue: mix(pal.terminal.Blue, pal.accent.Blue), Alpha: 1,
+	if active {
+		return state.wallpaperSurface(pal.workspace.Mix(pal.accent, .16)), pal.accent, activePaneRule
 	}
+	return state.wallpaperSurface(pal.workspace), pal.line, 1
 }
 
 // snapRect rounds every edge of r to a whole logical pixel.
@@ -617,7 +612,7 @@ func (state *State) declareEmptyContextSFTP() {
 	middle := bounds.Height * 0.38
 	buttonMinWidth := min(max(bounds.Width-2*sftpPad, 0), 160)
 
-	ui.Stack().Fill().Background(pal.workspace).Children(func() {
+	ui.Stack().Fill().Background(state.filesPanelGround()).Children(func() {
 		if !state.sidePanelDetached(sidePanelFiles) {
 			ui.Column().Fill().PadX(sftpPad).Children(func() {
 				s.header = ui.Row().FillWidth().Height(infoBarHeight).Shrink(0).MarginSides(0, -sftpPad, 0, -sftpPad).PadX(sftpPad).Background(pal.workspace).Gap(8).Items(ui.Center)

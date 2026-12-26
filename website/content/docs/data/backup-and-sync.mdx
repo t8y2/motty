@@ -21,6 +21,13 @@ test the login before saving; the test makes the file's folders on the server if
 are missing. A configured service can sync now, or replace this computer's shared state
 with the remote backup (**Restore remote**): changes made here and not yet synced are
 lost, and a safety copy is kept next to `config.db` as `config.db.before-restore`.
+On WebDAV and S3, each sync that replaces the cloud backup keeps the replaced
+encrypted copy beside it as a dated file, and the ten most recent copies are kept;
+older ones are deleted only after an upload succeeds. A GitHub Gist, Gitea and GitLab
+use their own revision history instead. **Restore remote** lists the newest backup and
+the older copies the service keeps, so a saved password that was deleted or changed
+can be recovered. CNB keeps its earlier backups in git history but this app restores
+only the newest one there; Gitee snippets keep only the current backup.
 
 ### Jianguoyun (坚果云) and other WebDAV services
 

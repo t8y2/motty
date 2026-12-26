@@ -368,6 +368,48 @@ func TestCancellingEitherSideEndsBothWithTheRightReason(t *testing.T) {
 	}
 }
 
+// The receiver answers the window that was on its way before it reads the
+// cancellation. That answer is the protocol's; what rz prints next is not.
+func TestACancelledUploadKeepsTheReceiversLastAnswerOffTheTerminal(t *testing.T) {
+	ack := append(appendHexHeader(nil, zACK, positionBytes(32<<10)), xon)
+	for _, tc := range []struct {
+		name, before, after, want string
+	}{
+		{"answer", "", string(ack) + string(cancelSequence) + "\r\nrz: f removed.\r\n$ ", "\r\nrz: f removed.\r\n$ "},
+		{"answer already started", string(ack[:9]), string(ack[9:]) + string(cancelSequence) + "$ ", "$ "},
+		{"several answers", "", string(ack) + string(ack) + "$ ", "$ "},
+		{"no answer", "", string(cancelSequence) + "$ ", "$ "},
+		{"text that begins like a header", "", string(ack) + "**bold** $ ", "**bold** $ "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The bytes may be cut anywhere.
+			for cut := range len(tc.after) {
+				sender := NewSender(testFiles(rand.New(rand.NewSource(9)), 100000), SendOptions{})
+				sender.Feed(start())
+				sender.Feed(appendHexHeader(nil, zRPOS, positionBytes(0)))
+				sender.Feed([]byte(tc.before))
+				sender.TakeOutput(nil)
+				sender.Cancel()
+				if out := sender.TakeOutput(nil); !bytes.Equal(out, cancelSequence) {
+					t.Fatalf("cancelling sent %q", out)
+				}
+				if !sender.Finished() || sender.Settled() {
+					t.Fatalf("finished %v settled %v before the receiver answered", sender.Finished(), sender.Settled())
+				}
+				// Once it has settled, the owner gives later reads to the terminal itself.
+				sender.Feed([]byte(tc.after[:cut]))
+				sender.Feed([]byte(tc.after[cut:]))
+				if got := string(sender.Leftover()); !sender.Settled() || got != tc.want {
+					t.Fatalf("cut at %d: settled %v leftover %q, want %q", cut, sender.Settled(), got, tc.want)
+				}
+				if out := sender.TakeOutput(nil); len(out) != 0 || !errors.Is(sender.Err(), ErrCancelled) {
+					t.Fatalf("after the cancellation: sent %q, err %v", out, sender.Err())
+				}
+			}
+		})
+	}
+}
+
 func TestAPeerNeverGetsToChooseWhereAFileGoesOrRunACommand(t *testing.T) {
 	var names []string
 	target := targetFunc(func(info FileInfo) (io.WriteCloser, error) {

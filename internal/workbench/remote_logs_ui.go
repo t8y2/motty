@@ -162,7 +162,7 @@ func (state *State) declareRemoteLogs() {
 	}
 	ui.Part("remote-logs")
 	ui.Column().Absolute().Left(frame.X).Top(frame.Y+frame.Height-height).
-		Size(frame.Width, height).Clip().Background(p.workspace).Children(func() {
+		Size(frame.Width, height).Clip().Background(state.wallpaperSurface(p.workspace)).Children(func() {
 		ui.Slot().Height(remoteLogSplitHeight).FillWidth().Background(p.surface).HitWith(hitRemoteLogDivider, m.Title, gfx.HitOptions{SkipFocus: true, Cursor: gfx.PointerCursorResizeVertical}).
 			Draw(func(d *ui.DrawContext) {
 				d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: d.Rect.Width, Height: 1}, p.line)

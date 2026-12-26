@@ -265,6 +265,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		}
 	}
 	add("background_enabled", t.BgEnabled, s.bg.set && !s.bg.disabled, bg != nil && !bg.Disabled)
+	addBool("background_global", t.BgGlobal, &s.bg.global, bg != nil && bg.Global, false)
 	addBool("background_hide_application", t.BgHideApplication, &s.bg.hideApplicationBackground, bg != nil && bg.HideApplicationBackground, false)
 	add("background_visibility", t.BgVisibility, int(s.bg.visibility.Value), visibility)
 	add("background_blur", t.BgBlur, int(s.bg.blur.Value), blur)

@@ -72,7 +72,8 @@ type hostEditor struct {
 	groupPicker  hostGroupPicker
 	tags         text.Editor
 	tagPicker    hostTagPicker
-	// encoding is the remote charset the host's shells use: empty is UTF-8.
+	// encoding is the remote charset the host's shells or FTP file names use:
+	// empty is UTF-8.
 	encoding      string
 	containerTool string
 	icon          hostIcon

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
+	"time"
 
 	"motty/internal/cloudsync"
 )
@@ -18,8 +19,12 @@ type Client struct {
 }
 
 func (c *Client) call(ctx context.Context, op string, data []byte, tag string) (Response, error) {
+	return c.send(ctx, Request{Config: c.Config, Op: op, Data: data, Tag: tag})
+}
+
+func (c *Client) send(ctx context.Context, request Request) (Response, error) {
 	var out Response
-	body, err := json.Marshal(Request{Config: c.Config, Op: op, Data: data, Tag: tag})
+	body, err := json.Marshal(request)
 	if err != nil {
 		return out, err
 	}
@@ -97,4 +102,29 @@ func (c *Client) ID() string {
 		return c.Config.Gist.ID
 	}
 	return ""
+}
+func (c *Client) PutVersion(ctx context.Context, when time.Time, data []byte) error {
+	_, err := c.send(ctx, Request{Config: c.Config, Op: "put_version", Data: data, When: when})
+	return err
+}
+func (c *Client) Versions(ctx context.Context) ([]cloudsync.Version, error) {
+	r, err := c.send(ctx, Request{Config: c.Config, Op: "versions"})
+	if err != nil {
+		return nil, err
+	}
+	return r.Versions, nil
+}
+func (c *Client) GetVersion(ctx context.Context, id string) ([]byte, error) {
+	r, err := c.send(ctx, Request{Config: c.Config, Op: "get_version", ID: id})
+	if err != nil {
+		return nil, err
+	}
+	return r.Data, nil
+}
+func (c *Client) PruneVersions(ctx context.Context, keep int) error {
+	if c.Config.DAV == nil && c.Config.S3 == nil {
+		return nil // Gist and repositories keep their own history.
+	}
+	_, err := c.send(ctx, Request{Config: c.Config, Op: "prune_versions", Keep: keep})
+	return err
 }

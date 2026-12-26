@@ -14,6 +14,7 @@ type ExpectedRecord struct {
 // the page: they belong to the browser profile, not to the relay.
 type ChangeDocument struct {
 	Writer        string             `json:"writer,omitempty"`
+	Restamp       bool               `json:"restamp,omitempty"`
 	Put           []Entry            `json:"put,omitempty"`
 	Delete        []Key              `json:"delete,omitempty"`
 	Patch         []PatchEntry       `json:"patch,omitempty"`
@@ -27,6 +28,7 @@ type ChangeDocument struct {
 func RecordsOnly(change Change) (ChangeDocument, bool) {
 	document := ChangeDocument{
 		Writer:        change.Writer,
+		Restamp:       change.Restamp,
 		Put:           change.Put,
 		Delete:        change.Delete,
 		Patch:         change.Patch,
@@ -44,6 +46,7 @@ func RecordsOnly(change Change) (ChangeDocument, bool) {
 func (document ChangeDocument) Change() Change {
 	change := Change{
 		Writer:        document.Writer,
+		Restamp:       document.Restamp,
 		Put:           document.Put,
 		Delete:        document.Delete,
 		Patch:         document.Patch,

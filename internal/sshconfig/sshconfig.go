@@ -482,15 +482,18 @@ func (p *parser) evaluate(alias string) Host {
 				continue
 			}
 			if d.name == "identitiesonly" {
-				value = strings.ToLower(value)
-				if value != "yes" && value != "no" {
+				var enabled bool
+				switch strings.ToLower(value) {
+				case "yes", "true":
+					enabled = true
+				case "no", "false":
+				default:
 					p.warn(WarningInvalidSyntax, d.path, d.line, d.name, "expected yes or no")
 					continue
 				}
 				if host.Options == nil {
 					host.Options = &ConnectionOptions{}
 				}
-				enabled := value == "yes"
 				host.Options.IdentitiesOnly = &enabled
 				continue
 			}
