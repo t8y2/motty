@@ -63,6 +63,24 @@ func TestWorkspaceLibraryDragReordersSavedTemplates(t *testing.T) {
 	must(view.Keys("Escape"))
 	must(view.Release(x, top))
 	check(state, "Backend", "Staging", "Frontend")
+	// Opening a dialog mid-drag gives Escape to the dialog.
+	must(view.Press(x, bottom))
+	must(view.Move(x, top))
+	if !state.workspaceLibraryDrag.Dragging() {
+		t.Fatal("header drag did not start")
+	}
+	state.openCommandPalette()
+	must(view.Frame())
+	if state.workspaceLibraryDrag.Dragging() {
+		t.Fatal("header drag survived opening the command palette")
+	}
+	must(view.Keys("Escape"))
+	must(view.Release(x, top))
+	if state.modal != modalNone {
+		t.Fatal("Escape did not dismiss the command palette")
+	}
+	check(state, "Backend", "Staging", "Frontend")
+
 	state.pauseSave++
 	must(view.Press(x, bottom))
 	must(view.Move(x, top))

@@ -1310,16 +1310,17 @@ func (base *configBase) acceptLocal(entries []configstore.Entry, local localWrit
 	for _, entry := range entries {
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		payloads[key] = entry.Payload
-		// Read movable records' new positions back. Other kinds can omit
-		// their ordinal (settings always do), so keep a known value.
-		movable := entry.Kind == kindHost || entry.Kind == kindWorkspaceTemplate
-		var payload recordPayload
-		decoded := json.Unmarshal(entry.Payload, &payload) == nil
-		if ord, known := base.ords[key]; known && !(decoded && movable) {
+		// Keep known positions for unchanged records and for settings,
+		// which have no ordinal. A moved item carries its new position in
+		// the payload we just wrote, even when its data is unchanged.
+		if ord, known := base.ords[key]; known {
 			ords[key] = ord
-			continue
+			if entry.Kind == kindSetting || entry.Kind == kindDeviceSetting || bytes.Equal(base.payloads[key], entry.Payload) {
+				continue
+			}
 		}
-		if decoded {
+		var payload recordPayload
+		if json.Unmarshal(entry.Payload, &payload) == nil {
 			ords[key] = payload.Ord
 		}
 	}

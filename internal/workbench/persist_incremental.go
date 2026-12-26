@@ -236,6 +236,7 @@ func appendEntityEntries(entries []configstore.Entry, base *configBase, defaults
 	// re-encode the whole catalog. The generic path below is kept for lists
 	// whose keys are derived from their content and for duplicate or anonymous
 	// host ids, whose record keys depend on the order.
+	var desired map[string]int64
 	if entity.kind == kindHost {
 		if hosts, ok := value.([]savedHost); ok && uniqueHostIDs(hosts) {
 			return appendHostEntries(entries, base, defaults, hosts, nextOrd)
@@ -254,7 +255,6 @@ func appendEntityEntries(entries []configstore.Entry, base *configBase, defaults
 			return appendNoteFolderEntries(entries, nil, base, defaults, folders, nextOrd)
 		}
 	}
-	var desired map[string]int64
 	if templates, ok := value.([]WorkspaceTemplate); ok && entity.kind == kindWorkspaceTemplate {
 		desired, nextOrd = reorderedOrdinals(base, entity.kind, templates, func(t *WorkspaceTemplate) string { return t.ID }, nextOrd)
 	}
@@ -295,7 +295,7 @@ func appendEntityEntries(entries []configstore.Entry, base *configBase, defaults
 		}
 		ord, known := base.ords[key]
 		if want, reassigned := desired[key.ID]; reassigned {
-			ord = want
+			ord, known = want, true
 		}
 		if !known {
 			nextOrd++
