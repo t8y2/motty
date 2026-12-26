@@ -54,30 +54,40 @@ func (task *agentTransfer) workingLocked() bool {
 }
 
 type agentTransferRoot struct {
-	configured string
-	resolved   string
+	configured   string
+	resolved     string
+	verifyTarget bool // supervised saved roots can go offline or be retargeted
+	retargeted   bool // confirmed pointing at a target other than its pinned one
 }
 
 func validateTransferRoots(roots []string) ([]agentTransferRoot, error) {
 	validated := make([]agentTransferRoot, 0, len(roots))
-	for _, root := range roots {
-		if !filepath.IsAbs(root) {
-			return nil, fmt.Errorf("transfer root must be absolute: %s", root)
-		}
-		resolved, err := filepath.EvalSymlinks(root)
-		if err != nil {
-			return nil, fmt.Errorf("resolve transfer root %s: %w", root, err)
-		}
-		info, err := os.Stat(resolved)
+	for _, path := range roots {
+		root, err := validateTransferRoot(path)
 		if err != nil {
 			return nil, err
 		}
-		if !info.IsDir() {
-			return nil, fmt.Errorf("transfer root is not a directory: %s", root)
-		}
-		validated = append(validated, agentTransferRoot{configured: filepath.Clean(root), resolved: filepath.Clean(resolved)})
+		validated = append(validated, root)
 	}
 	return validated, nil
+}
+
+func validateTransferRoot(path string) (agentTransferRoot, error) {
+	if !filepath.IsAbs(path) {
+		return agentTransferRoot{}, fmt.Errorf("transfer root must be absolute: %s", path)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return agentTransferRoot{}, fmt.Errorf("resolve transfer root %s: %w", path, err)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return agentTransferRoot{}, err
+	}
+	if !info.IsDir() {
+		return agentTransferRoot{}, fmt.Errorf("transfer root is not a directory: %s", path)
+	}
+	return agentTransferRoot{configured: filepath.Clean(path), resolved: filepath.Clean(resolved)}, nil
 }
 
 func (b *agentBackend) transferPath(local string, upload, recursive bool) (string, error) {
@@ -87,16 +97,115 @@ func (b *agentBackend) transferPath(local string, upload, recursive bool) (strin
 	return resolveTransferPath(b.currentAccess().roots, local, upload, recursive)
 }
 
+// relativePath only matches names. resolveTransferPath checks the target
+// and each path component before allowing a transfer.
+func (root agentTransferRoot) relativePath(local string) (string, bool) {
+	for _, base := range []string{root.configured, root.resolved} {
+		if base != "" {
+			if rel, err := filepath.Rel(base, local); err == nil && (rel == "." || filepath.IsLocal(rel)) {
+				return rel, true
+			}
+		}
+	}
+	return "", false
+}
+
+// waitPendingTransferRoot waits briefly for an already-scheduled probe that
+// could authorize local, such as a newly added directory or a slow mount still
+// settling after restore. Transfers already authorized by a command-line root
+// or another active directory do not wait.
+func (b *agentBackend) waitPendingTransferRoot(ctx context.Context, local string) (bool, error) {
+	if !filepath.IsAbs(local) {
+		return false, nil
+	}
+	local = filepath.Clean(local)
+	waited := make(map[*savedRootCheck]bool)
+	waitedAny := false
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	for {
+		b.accessMu.Lock()
+		var pending *savedRootCheck
+		pendingDirect := false
+		updates := b.savedRootUpdates
+		if b.currentAccess().writes() {
+			coveredByCommand := false
+			for _, root := range b.commandRoots {
+				if _, matches := root.relativePath(local); matches {
+					coveredByCommand = true
+					break
+				}
+			}
+			for _, root := range b.savedDirs {
+				if coveredByCommand {
+					break
+				}
+				if root.resolved != "" {
+					if _, matches := root.relativePath(local); matches {
+						// An active root already covers local. Only wait if an
+						// earlier unverified root directly names local's prefix
+						// (such as a symlink configured ahead of its parent).
+						if !pendingDirect {
+							pending = nil
+						}
+						break
+					}
+					continue
+				}
+				if pendingDirect {
+					continue
+				}
+				_, direct := (agentTransferRoot{configured: root.configured}).relativePath(local)
+				matches := direct
+				if !matches {
+					if pin := b.savedRootPins[root.configured]; pin != "" {
+						_, matches = (agentTransferRoot{resolved: pin}).relativePath(local)
+					}
+				}
+				if !matches || (pending != nil && !direct) {
+					continue
+				}
+				if check := b.scheduledSavedRootLocked(root.configured); check != nil && !waited[check] {
+					pending = check
+					pendingDirect = direct
+				}
+			}
+		}
+		b.accessMu.Unlock()
+		if pending == nil {
+			return waitedAny, nil
+		}
+		waitedAny = true
+		select {
+		case <-pending.done:
+			waited[pending] = true
+		case <-updates:
+		case <-ctx.Done():
+			return true, ctx.Err()
+		case <-b.transferCtx.Done():
+			return true, errAgentClosed
+		case <-timer.C:
+			return true, errors.New("transfer directory verification timed out before the transfer started")
+		}
+	}
+}
+
 func resolveTransferPath(roots []agentTransferRoot, local string, upload, recursive bool) (string, error) {
 	if !filepath.IsAbs(local) {
 		return "", errors.New("local_path must be absolute")
 	}
 	local = filepath.Clean(local)
 	for _, allowed := range roots {
-		relative, err := filepath.Rel(allowed.configured, local)
-		if err != nil || relative != "." && !filepath.IsLocal(relative) {
-			relative, err = filepath.Rel(allowed.resolved, local)
-			if err != nil || relative != "." && !filepath.IsLocal(relative) {
+		relative, matches := allowed.relativePath(local)
+		if !matches {
+			continue
+		}
+		// The catalog only reflects the last background check. Verify the
+		// original binding here, both when queuing and after dialing, even
+		// if the caller supplied the resolved path directly.
+		if allowed.verifyTarget {
+			current, err := validateTransferRoot(allowed.configured)
+			if err != nil || current.resolved != allowed.resolved {
 				continue
 			}
 		}
@@ -108,6 +217,7 @@ func resolveTransferPath(roots []agentTransferRoot, local string, upload, recurs
 			parts = append(parts, strings.Split(relative, string(filepath.Separator))...)
 		}
 		var info os.FileInfo
+		var err error
 		for _, part := range parts {
 			current = filepath.Join(current, part)
 			info, err = os.Lstat(current)
@@ -151,6 +261,14 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 	if owner == "" {
 		return gate.Transfer{}, errAgentNoTransferOwner
 	}
+	if !b.currentAccess().writes() {
+		return gate.Transfer{}, errors.New("transfers require full access and at least one allowed directory")
+	}
+	if b.options.Reload.Supervised && len(b.currentAccess().roots) == 0 {
+		if _, err := b.waitPendingTransferRoot(ctx, args.LocalPath); err != nil {
+			return gate.Transfer{}, err
+		}
+	}
 	if access := b.currentAccess(); !access.writes() || len(access.roots) == 0 {
 		return gate.Transfer{}, errors.New("transfers require full access and at least one allowed directory")
 	}
@@ -158,10 +276,20 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 	if err != nil {
 		return gate.Transfer{}, err
 	}
-	args.LocalPath, err = b.transferPath(args.LocalPath, upload, args.Recursive)
+	resolved, err := b.transferPath(args.LocalPath, upload, args.Recursive)
+	if err != nil && b.options.Reload.Supervised {
+		waited, waitErr := b.waitPendingTransferRoot(ctx, args.LocalPath)
+		if waitErr != nil {
+			return gate.Transfer{}, waitErr
+		}
+		if waited {
+			resolved, err = b.transferPath(args.LocalPath, upload, args.Recursive)
+		}
+	}
 	if err != nil {
 		return gate.Transfer{}, err
 	}
+	args.LocalPath = resolved
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {

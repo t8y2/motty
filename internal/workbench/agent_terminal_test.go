@@ -348,7 +348,7 @@ func TestAgentReloadPinsTransferRoots(t *testing.T) {
 	if err := b.refreshAccess(); err != nil {
 		t.Fatal(err)
 	}
-	world.options.Reload.Resume = b.reloadState("2025-03-26")
+	world.options.Reload.Resume = reloadState("2025-03-26", b.currentAccess().roots)
 	resume := func() error {
 		return ServeAgentMCP(context.Background(), strings.NewReader(""), io.Discard, world.options)
 	}
@@ -363,6 +363,279 @@ func TestAgentReloadPinsTransferRoots(t *testing.T) {
 	}
 	if err := resume(); err == nil || !strings.Contains(err.Error(), "transfer directories changed") {
 		t.Fatalf("resuming after the symlink changed: %v", err)
+	}
+}
+
+func waitSavedRootChecks(t *testing.T, b *agentBackend) {
+	t.Helper()
+	for deadline := time.Now().Add(waitBudget()); ; time.Sleep(time.Millisecond) {
+		b.accessMu.Lock()
+		pending := len(b.savedRootChecks)
+		b.accessMu.Unlock()
+		if pending == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d directory checks did not finish", pending)
+		}
+	}
+}
+
+func TestAgentReloadPinsSavedTransferRoots(t *testing.T) {
+	world := newAgentWorld(t)
+	world.options.Reload.Supervised = true
+	b, _ := testAgentDispatch(t, world)
+	link := filepath.Join(t.TempDir(), "shared")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	save := func(roots ...string) {
+		t.Helper()
+		data, err := json.Marshal(roots)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.auditLog.SetSetting(agentTransferRootsSetting, string(data)); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.refreshAccess(); err != nil {
+			t.Fatal(err)
+		}
+		waitSavedRootChecks(t, b)
+	}
+	check := func(dir string, allowed bool) {
+		t.Helper()
+		got, err := b.transferPath(filepath.Join(dir, "file"), false, false)
+		if (err == nil) != allowed {
+			t.Fatalf("transfer under %s, allowed=%t: %q (%v)", dir, allowed, got, err)
+		}
+	}
+	save(link)
+	check(link, true)
+	if err := os.Rename(link, link+".old"); err != nil {
+		t.Fatal(err)
+	}
+	b.agentConfig().OnToolsList()
+	waitSavedRootChecks(t, b)
+	check(link, false)
+	if b.currentAccess().allows(tools.NameSFTPDownload) {
+		t.Fatal("offline directory kept downloads enabled")
+	}
+	other, added := t.TempDir(), t.TempDir()
+	other, err := filepath.EvalSymlinks(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	save(link, added)
+	check(link, false)
+	check(other, false)
+	check(added, true)
+	save(link)
+	if b.currentAccess().allows(tools.NameSFTPUpload) {
+		t.Fatal("retargeted directory kept transfers enabled")
+	}
+	// Only a removal followed by a fresh grant may authorize the new target.
+	save()
+	save(link)
+	check(link, true)
+	check(other, true)
+}
+
+func TestAgentReloadRetargetedSavedRoot(t *testing.T) {
+	world := newAgentWorld(t)
+	world.options.Reload.Supervised = true
+	b, _ := testAgentDispatch(t, world)
+	original, other, healthy := t.TempDir(), t.TempDir(), t.TempDir()
+	link := filepath.Join(t.TempDir(), "shared")
+	if err := os.Symlink(original, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	data, _ := json.Marshal([]string{link, healthy})
+	if err := b.auditLog.SetSetting(agentTransferRootsSetting, string(data)); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.refreshAccess(); err != nil {
+		t.Fatal(err)
+	}
+	pin := b.savedRootPins[link]
+	if pin == "" {
+		t.Fatal("missing original binding")
+	}
+	if err := os.Rename(link, link+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	check := func(backend *agentBackend, path string, allowed bool) {
+		t.Helper()
+		_, err := backend.transferPath(filepath.Join(path, "file"), false, false)
+		if (err == nil) != allowed {
+			t.Fatalf("transfer under %q allowed=%t: %v", path, allowed, err)
+		}
+	}
+	// Even before a new listing, a transfer must check the current symlink.
+	check(b, link, false)
+	check(b, b.currentAccess().roots[0].resolved, false)
+	check(b, healthy, true)
+	world.options.Reload.Restoring = true
+	world.options.Reload.SavedRoots = b.savedRootPins
+	replacement := world.backend()
+	replacement.auditLog = b.auditLog
+	if err := replacement.refreshAccess(); err != nil {
+		t.Fatal(err)
+	}
+	list := replacement.agentConfig().OnToolsList
+	list()
+	waitSavedRootChecks(t, replacement)
+	if replacement.savedRootPins[link] != pin || len(replacement.currentAccess().roots) != 1 {
+		t.Fatal("restore lost the original binding or disabled the unrelated folder")
+	}
+	check(replacement, link, false)
+	check(replacement, other, false)
+	check(replacement, healthy, true)
+	if err := os.Rename(link+".old", link); err != nil {
+		t.Fatal(err)
+	}
+	list()
+	waitSavedRootChecks(t, replacement)
+	check(replacement, link, true)
+}
+
+func TestAgentReloadBlockedMount(t *testing.T) {
+	world := newAgentWorld(t)
+	world.options.Reload.Supervised = true
+	b, call := testAgentDispatch(t, world)
+	dir := t.TempDir()
+	data, _ := json.Marshal([]string{dir})
+	if err := b.auditLog.SetSetting(agentTransferRootsSetting, string(data)); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.refreshAccess(); err != nil {
+		t.Fatal(err)
+	}
+	list := b.agentConfig().OnToolsList
+	started, release := make(chan struct{}, 2), make(chan struct{})
+	defer func() {
+		close(release)
+		waitSavedRootChecks(t, b)
+		if len(b.currentAccess().roots) != 0 || len(b.savedRootPins) != 0 || b.currentAccess().writes() {
+			t.Error("a stale probe restored revoked access")
+		}
+	}()
+	b.probeSavedRoot = func(path string) (agentTransferRoot, error) {
+		root, err := validateTransferRoot(path)
+		started <- struct{}{}
+		<-release
+		return root, err
+	}
+	listed := make(chan struct{})
+	go func() {
+		list()
+		close(listed)
+	}()
+	select {
+	case <-started:
+	case <-time.After(waitBudget()):
+		t.Fatal("directory check did not start")
+	}
+	done := make(chan error, 1)
+	go func() {
+		<-listed
+		list()
+		list()
+		if result := call(t.Context(), tools.NameListHosts, []byte("{}")); result.IsError || !strings.Contains(result.Text, "host_web") {
+			done <- fmt.Errorf("unrelated call failed: %s", result.Text)
+			return
+		}
+		if err := b.auditLog.SetSetting(agentTransferRootsSetting, ""); err != nil {
+			done <- err
+			return
+		}
+		if err := b.auditLog.SetSetting(agentModeSetting, AgentModeReadOnly); err != nil {
+			done <- err
+			return
+		}
+		list()
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(waitBudget()):
+		t.Fatal("blocked mount held up tools/list, list_hosts or permission revocation")
+	}
+	if len(started) != 0 || b.currentAccess().writes() || len(b.currentAccess().roots) != 0 {
+		t.Fatal("duplicate probe or delayed permission revocation")
+	}
+}
+
+func TestAgentReloadDoesNotGrantInitiallyMissingRoot(t *testing.T) {
+	world := newAgentWorld(t)
+	world.options.Reload.Supervised = true
+	b, _ := testAgentDispatch(t, world)
+	root := filepath.Join(t.TempDir(), "missing")
+	data, err := json.Marshal([]string{root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.auditLog.SetSetting(agentTransferRootsSetting, string(data)); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.refreshAccess(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	world.options.Reload.Restoring = true
+	world.options.Reload.SavedRoots = b.savedRootPins
+	replacement := world.backend()
+	replacement.auditLog = b.auditLog
+	for _, backend := range []*agentBackend{b, replacement} {
+		if err := backend.refreshAccess(); err != nil {
+			t.Fatal(err)
+		}
+		if len(backend.currentAccess().roots) != 0 || !backend.currentAccess().allows(tools.NameListHosts) {
+			t.Fatal("an unverified directory should stay disabled without blocking other tools")
+		}
+	}
+}
+
+func TestAgentReloadToolLimits(t *testing.T) {
+	world := newAgentWorld(t)
+	world.options.Reload = AgentReload{Supervised: true, Restoring: true}
+	world.options.AllowedTools = []string{tools.NameTerminalExec, tools.NameSFTPUpload}
+	b, _ := testAgentDispatch(t, world)
+	if err := b.auditLog.SetSetting(agentModeSetting, AgentModeReadOnly); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.refreshAccess(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.validateTools(); err != nil {
+		t.Fatal(err)
+	}
+	if catalog := b.currentAccess().catalog; catalog == nil || len(catalog) != 0 {
+		t.Fatalf("expected an explicitly empty tool catalog, got %v", catalog)
+	}
+	// Only mutable settings can make a tool temporarily unavailable.
+	for _, name := range []string{"missing", tools.NameTerminalRead, tools.NameTerminalExec} {
+		world.options.AccessLimit = AgentModeReadOnly
+		world.options.AllowedTools = []string{name}
+		limited := world.backend()
+		limited.auditLog = b.auditLog
+		if err := limited.refreshAccess(); err != nil {
+			t.Fatal(err)
+		}
+		if err := limited.validateTools(); err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("restore accepted an invalid tool or exceeded --access for %q: %v", name, err)
+		}
 	}
 }
 

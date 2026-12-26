@@ -183,7 +183,14 @@ type Store struct {
 	stMsgs   *sql.Stmt
 }
 
-func (s *Store) init() error {
+// Open opens or creates the store at path, migrating it forward.
+func Open(path string) (*Store, error) { return open(path, true) }
+
+// OpenCurrent is for a replacement worker sharing a live database. It must
+// not migrate it out from under the worker that still owns the session.
+func OpenCurrent(path string) (*Store, error) { return open(path, false) }
+
+func (s *Store) init(migrate bool) error {
 	ctx := context.Background()
 	var ver int
 	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&ver); err != nil {
@@ -191,6 +198,9 @@ func (s *Store) init() error {
 	}
 	if uint32(ver) > schemaVersion {
 		return ErrTooNew
+	}
+	if !migrate && ver != schemaVersion {
+		return errors.New("ai store: migration requires a fresh MCP session")
 	}
 	if err := checkDatabase(ctx, s.db); err != nil {
 		return err

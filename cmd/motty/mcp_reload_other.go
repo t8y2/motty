@@ -5,10 +5,11 @@ package main
 import (
 	"context"
 	"flag"
+	"os"
 
 	"motty/internal/workbench"
 )
 
-func mcpReload(context.Context, *flag.FlagSet, workbench.AgentOptions) workbench.AgentReload {
-	return workbench.AgentReload{}
+func serveMCP(ctx context.Context, _ *flag.FlagSet, options workbench.AgentOptions) error {
+	return workbench.ServeAgentMCP(ctx, os.Stdin, os.Stdout, options)
 }

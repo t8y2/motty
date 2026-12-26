@@ -27,15 +27,23 @@ func checkDatabase(ctx context.Context, db *sql.DB) error {
 	return err
 }
 
-// Open opens or creates the store at path, migrating it forward.
-func Open(path string) (*Store, error) {
+func open(path string, migrate bool) (*Store, error) {
 	if path == "" || strings.ContainsAny(path, "?#") {
 		return nil, fmt.Errorf("%w: bad database path", ErrInvalid)
 	}
-	if err := sqlitefile.Prepare(path); err != nil {
+	prepare := sqlitefile.Prepare
+	if !migrate {
+		prepare = sqlitefile.CheckWritable
+	}
+	if err := prepare(path); err != nil {
 		return nil, fmt.Errorf("ai store: prepare database: %w", err)
 	}
-	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)"
+	const pragmas = "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)"
+	dsn := path + "?" + pragmas
+	if !migrate {
+		uri := url.URL{Scheme: "file", OmitHost: true, Path: filepath.ToSlash(path), RawQuery: "mode=rw&" + pragmas}
+		dsn = uri.String()
+	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("ai store: open: %w", err)
@@ -47,7 +55,7 @@ func Open(path string) (*Store, error) {
 	db.SetConnMaxLifetime(0)
 
 	s := &Store{db: db}
-	if err := s.init(); err != nil {
+	if err := s.init(migrate); err != nil {
 		db.Close()
 		if sqlitefile.IsCorrupt(err) {
 			return nil, ErrCorrupt

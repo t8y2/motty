@@ -69,9 +69,10 @@ const (
 type AgentReload struct {
 	Resume string
 	// Changed checks for a replaced executable without waiting for client input.
-	Changed func() bool
-	Pending func() bool
-	Apply   func(resume string, hostIDs []string)
+	Changed    func() bool
+	Supervised bool
+	Restoring  bool              // reuse the live database and pinned IDs, even before initialize
+	SavedRoots map[string]string // configured-to-resolved directory bindings from the supervisor
 }
 
 // AgentOptions locates what the stdio MCP server reads. An empty path means the
@@ -153,12 +154,19 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 	if err != nil {
 		return err
 	}
-	log, err := store.Open(options.AIDatabasePath)
+	restoring := options.Reload.Restoring || options.Reload.Resume != ""
+	open := store.Open
+	if restoring {
+		open = store.OpenCurrent
+	}
+	log, err := open(options.AIDatabasePath)
 	if err != nil {
 		return fmt.Errorf("cannot open the audit log, so no agent is served: %w", err)
 	}
 	defer log.Close()
-	_, _ = log.PruneAudit(time.Now().Add(-agentAuditRetained))
+	if !restoring {
+		_, _ = log.PruneAudit(time.Now().Add(-agentAuditRetained))
+	}
 
 	backend := newAgentBackend(catalog, options)
 	defer backend.Close()
@@ -169,12 +177,20 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 		return backend.transferRootError
 	}
 	backend.auditLog = log
-	if err := backend.refreshAccess(); err != nil {
+	if err := backend.refreshAccessMode(probeSavedNone); err != nil {
 		return fmt.Errorf("cannot read the access level, so no agent is served: %w", err)
 	}
 	version, _, _ := strings.Cut(options.Reload.Resume, ":")
-	if options.Reload.Resume != "" && options.Reload.Resume != backend.reloadState(version) {
-		return errors.New("cannot resume MCP: transfer directories changed")
+	if restoring {
+		// Older launchers passed one digest covering all directories. A
+		// supervisor checks the mutable settings separately at handoff.
+		roots := backend.currentAccess().roots
+		if options.Reload.Restoring {
+			roots = backend.commandRoots
+		}
+		if options.Reload.Resume != reloadState(version, roots) {
+			return errors.New("cannot resume MCP: transfer directories changed")
+		}
 	}
 	if err := backend.validateTools(); err != nil {
 		return err
@@ -187,11 +203,32 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 		return err
 	}
 	server.Reload.Resume = version
-	server.Reload.Pending = options.Reload.Pending
-	if options.Reload.Apply != nil {
-		server.Reload.Apply = func(version string) {
-			if backend.canReload() {
-				options.Reload.Apply(backend.reloadState(version), slices.Sorted(maps.Keys(backend.hostScope)))
+	var stopWatch func()
+	defer func() {
+		if stopWatch != nil {
+			stopWatch()
+		}
+	}()
+	if options.Reload.Supervised {
+		worker := &mcp.Worker{
+			Version:     buildinfo.Version,
+			HostIDs:     slices.Sorted(maps.Keys(backend.hostScope)),
+			SavedRoots:  backend.savedRootPins,
+			ResumeState: func(version string) string { return reloadState(version, backend.commandRoots) },
+			CanReload:   backend.canReload,
+		}
+		if options.Reload.Restoring {
+			// Start watching settings and probing newly added directories only
+			// after Ready so live handoffs never race on SavedRoots.
+			worker.OnReady = func() {
+				stopWatch = backend.watchAccess()
+				backend.checkSavedRoots(savedRootsUnpinned)
+			}
+		}
+		server.Reload.Worker = worker
+		backend.savedRootsChanged = func() {
+			if err := server.SetSavedRoots(backend.savedRootPins); err != nil {
+				fmt.Fprintln(options.Log, "motty mcp-serve: cannot update transfer directories:", err)
 			}
 		}
 	}
@@ -200,15 +237,20 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 			fmt.Fprintln(options.Log, "motty mcp-serve: cannot tell the client the tools changed:", err)
 		}
 	}
-	defer backend.watchAccess()()
+	if options.Reload.Supervised && options.Reload.Restoring {
+		// Verify retained directories briefly before Ready so healthy and
+		// offline local paths settle without blocking on hung mounts.
+		backend.probeRetainedSavedRoots(ctx)
+	} else {
+		stopWatch = backend.watchAccess()
+	}
 	return server.Serve(ctx, in, out)
 }
 
 // A configured path can be a symlink. Bind the negotiated version to the
-// original mappings so neither the probe nor the replacement can silently
-// grant access to another directory. Paths cannot contain NUL.
-func (b *agentBackend) reloadState(version string) string {
-	roots := b.currentAccess().roots
+// original mappings so the replacement cannot silently grant access to
+// another directory. Paths cannot contain NUL.
+func reloadState(version string, roots []agentTransferRoot) string {
 	if len(roots) == 0 {
 		return version
 	}
@@ -224,8 +266,8 @@ func (b *agentBackend) reloadState(version string) string {
 // period so a client polling an asynchronous transfer can see its result.
 func (b *agentBackend) canReload() bool {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.closed || len(b.jobs) != 0 {
+		b.mu.Unlock()
 		return false
 	}
 	for _, task := range b.transfers {
@@ -233,6 +275,15 @@ func (b *agentBackend) canReload() bool {
 		busy := !task.done || time.Since(task.finished) < agentJobTTL
 		task.mu.Unlock()
 		if busy {
+			b.mu.Unlock()
+			return false
+		}
+	}
+	b.mu.Unlock()
+	if b.auditLog != nil {
+		// Sync removed saved directories before reporting idle so a live
+		// handoff compares against the current settings snapshot.
+		if err := b.refreshAccessMode(probeSavedNone); err != nil {
 			return false
 		}
 	}
@@ -240,8 +291,23 @@ func (b *agentBackend) canReload() bool {
 }
 
 func (backend *agentBackend) validateTools() error {
-	for _, name := range backend.options.AllowedTools {
-		if !backend.currentAccess().allows(name) {
+	options := backend.options
+	access := backend.currentAccess()
+	if options.Reload.Restoring && len(options.AllowedTools) > 0 {
+		// The original launch checked the live grants. On restore, validate
+		// names against the fixed CLI limits only. Settings can lower the
+		// mode or remove every saved folder while the session is running.
+		limit := &agentAccess{mode: gate.ModeAllowAll}
+		if options.AccessLimit != "" {
+			limit.mode = mcpModeFromSetting(options.AccessLimit)
+		}
+		offers := limit.offers(options)
+		offers.LocalFiles = true
+		limit.catalog = options.toolCatalog(offers)
+		access = limit // validation only, never publish this catalog
+	}
+	for _, name := range options.AllowedTools {
+		if !access.allows(name) {
 			return fmt.Errorf("--allow-tool %q is unknown or unavailable with the current access and transfer settings", name)
 		}
 	}
@@ -253,7 +319,7 @@ func (backend *agentBackend) agentConfig() mcp.Config {
 	// modes nothing can approve a call, so policy requests remain refusals.
 	agentGate := gate.Gate{Backend: backend, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low}, NotesEnabled: true, NotesWriteFullAccess: true, HostManageEnabled: true, HostWriteFullAccess: true, ForwardManageEnabled: true, ForwardWriteFullAccess: true}
 	agentGate.Settings = savedSettings(backend.hosts)
-	return mcp.Config{
+	cfg := mcp.Config{
 		Tools:        backend.currentAccess().catalog,
 		Dispatch:     backend.dispatch(agentGate, backend.auditLog),
 		ServerName:   "motty",
@@ -261,6 +327,15 @@ func (backend *agentBackend) agentConfig() mcp.Config {
 		CallTimeout:  mcpCallTimeout,
 		Instructions: agentInstructions,
 	}
+	if backend.options.Reload.Supervised {
+		cfg.RefreshTool = backend.refreshTransferTool
+		cfg.OnToolsList = func() {
+			if err := backend.refreshAccessMode(probeSavedAll); err != nil {
+				fmt.Fprintln(backend.options.Log, "motty mcp-serve: cannot refresh access:", err)
+			}
+		}
+	}
+	return cfg
 }
 
 // parseTransferRoots decodes the saved list; anything unreadable is no roots.
@@ -272,27 +347,14 @@ func parseTransferRoots(value string) []string {
 	return roots
 }
 
-// savedTransferRoots are the directories allowed on the settings page that can
-// still be used. One that was deleted or moved since is skipped with a note
-// instead of ending the server, which the command-line roots do.
-func savedTransferRoots(value string, log io.Writer) []agentTransferRoot {
-	var usable []agentTransferRoot
-	for _, root := range parseTransferRoots(value) {
-		validated, err := validateTransferRoots([]string{root})
-		if err != nil {
-			fmt.Fprintln(log, "motty mcp-serve: ignoring the allowed transfer directory:", err)
-			continue
-		}
-		usable = append(usable, validated...)
-	}
-	return usable
-}
-
-// mergeTransferRoots appends the roots of extra that first does not already
-// name.
+// mergeTransferRoots appends verified saved directories in settings order,
+// leaving command-line roots first. Never publish an unchecked slot.
 func mergeTransferRoots(first, extra []agentTransferRoot) []agentTransferRoot {
 	merged := slices.Clone(first)
 	for _, root := range extra {
+		if root.resolved == "" {
+			continue
+		}
 		if !slices.ContainsFunc(merged, func(known agentTransferRoot) bool { return known.configured == root.configured }) {
 			merged = append(merged, root)
 		}
@@ -363,14 +425,24 @@ type agentBackend struct {
 	access   atomic.Pointer[agentAccess]
 	accessMu sync.Mutex
 	// commandRoots are the validated --transfer-root directories, fixed for
-	// the run. savedRoots is the settings value savedRootsUsable was read
-	// from; both are guarded by accessMu.
-	commandRoots     []agentTransferRoot
-	savedRoots       *string
-	savedRootsUsable []agentTransferRoot
+	// the run. Under accessMu, savedDirs follows the order in savedRoots.
+	// A directory with no verified target has an empty resolved path.
+	commandRoots []agentTransferRoot
+	savedRoots   *string
+	savedDirs    []agentTransferRoot
+	// Supervised stdio only. Keep the original targets separate from the
+	// currently available directories. Published pin maps are immutable.
+	savedRootPins    map[string]string
+	savedRootUpdates chan struct{}              // settings changed or a directory became available
+	savedRootChecks  map[string]*savedRootCheck // running probes, including removed mounts
+	savedRootQueue   []*savedRootCheck          // pending probes for the current settings
+	probeSavedRoot   func(string) (agentTransferRoot, error)
+	restoreProbeWait time.Duration // overrides savedRootRestoreWait in tests when > 0
 	// accessChanged, when set, is told about an access that offers a
 	// different catalog. It is set before the server serves.
 	accessChanged func(*agentAccess)
+	// A different path can offer exactly the same tools.
+	savedRootsChanged func()
 
 	// permitted holds the catalog ids of the hosts open to agents right now. It
 	// is refreshed from the saved state once per tool call (RefreshPermissions),
@@ -409,6 +481,8 @@ func newAgentBackend(catalog hostCatalog, options AgentOptions) *agentBackend {
 		transferCancel:    cancel,
 		transferPrefix:    rand.Text(),
 		commandRoots:      roots,
+		savedRootPins:     options.Reload.SavedRoots,
+		probeSavedRoot:    validateTransferRoot,
 		transferRootError: rootError,
 		notes:             newHeadlessNotes(options.StatePath),
 		hosts:             newHeadlessHosts(options.StatePath),
@@ -444,7 +518,7 @@ func (b *agentBackend) limitToHosts(selectors []string) error {
 		if selector == "" {
 			return errors.New("--host cannot be empty; choose an SSH host open to agents in Motty")
 		}
-		if b.options.Reload.Resume != "" {
+		if b.options.Reload.Restoring || b.options.Reload.Resume != "" {
 			// On resume, --host contains only the originally selected IDs.
 			// A deleted ID must never match another host's label.
 			scope[selector] = true
@@ -1299,6 +1373,35 @@ func (b *agentBackend) hostConnected(catalogID string) bool {
 	return connected
 }
 
+// refreshTransferTool runs only when a transfer tool is missing from the
+// current MCP catalog (for example while a slow mount is still finishing its
+// restore probe or a first directory was just added to ai.db). Errors are
+// audited here because server.callTool returns them before dispatch.
+func (b *agentBackend) refreshTransferTool(ctx context.Context, name string, raw []byte) error {
+	if name != tools.NameSFTPUpload && name != tools.NameSFTPDownload {
+		return nil
+	}
+	if len(b.options.AllowedTools) > 0 && !slices.Contains(b.options.AllowedTools, name) {
+		return nil
+	}
+	args, err := tools.DecodeTransfer(raw)
+	if err != nil {
+		return nil
+	}
+	if b.auditLog != nil {
+		if err := b.refreshAccess(); err != nil {
+			return nil
+		}
+	}
+	if _, err := b.waitPendingTransferRoot(ctx, args.LocalPath); err != nil {
+		if b.auditLog != nil {
+			b.audit(ctx, b.auditLog, name, raw, gate.Result{Text: err.Error(), IsError: true})
+		}
+		return err
+	}
+	return nil
+}
+
 // dispatch runs each call through agentGate at the access level read just
 // before it, and audits it. A level that cannot be read refuses the call.
 func (b *agentBackend) dispatch(agentGate gate.Gate, log *store.Store) func(context.Context, string, []byte) gate.Result {
@@ -1309,6 +1412,18 @@ func (b *agentBackend) dispatch(agentGate gate.Gate, log *store.Store) func(cont
 			return result
 		}
 		access := b.currentAccess()
+		if b.options.Reload.Supervised && access.writes() && !access.allows(name) &&
+			(name == tools.NameSFTPUpload || name == tools.NameSFTPDownload) &&
+			(len(b.options.AllowedTools) == 0 || slices.Contains(b.options.AllowedTools, name)) {
+			if args, err := tools.DecodeTransfer(raw); err == nil {
+				if _, waitErr := b.waitPendingTransferRoot(ctx, args.LocalPath); waitErr != nil {
+					result := gate.Result{Text: waitErr.Error(), IsError: true}
+					b.audit(ctx, log, name, raw, result)
+					return result
+				}
+				access = b.currentAccess()
+			}
+		}
 		call := agentGate
 		call.Mode = access.mode
 		result := gate.Result{Text: "tool is not enabled for this client", IsError: true, Denied: true}
