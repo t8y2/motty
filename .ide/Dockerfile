@@ -1,4 +1,4 @@
-FROM golang:1.26.11 AS go
+FROM golang:1.26.12 AS go
 FROM cnbcool/default-dev-env:latest
 
 # Keep the CNB SSH/WebIDE setup. A non-login SSH command also needs go and gofmt.
