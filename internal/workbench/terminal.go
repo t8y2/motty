@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -401,8 +402,11 @@ type terminal struct {
 	// such as container logs owns the output: its query bytes were written by
 	// the log's producer, not by a program asking this terminal. An answer
 	// would be left in the remote tty's input queue for the shell to run next.
-	// Local input, a reported prompt or a reconnect clears it.
+	// A reported command end, prompt or reconnect clears it. Without shell
+	// integration, remember the prompt to recognize its return.
 	queryRepliesMuted bool
+	logPrompt         string
+	logFollowing      bool
 
 	// exec is the command the assistant is waiting on in this terminal.
 	exec *aiExec
@@ -1069,6 +1073,8 @@ func (t *terminal) resetFolderSync() {
 	t.folderIntegrationSeen, t.commandReporting = false, false
 	t.commandActive, t.sftpRefreshPending, t.syncCommandPending = false, false, false
 	t.queryRepliesMuted = false
+	t.logPrompt = ""
+	t.logFollowing = false
 	t.reportedDirectory = term.Cwd{}
 	t.directoryConfirmed = false
 	t.reportedHome = ""
@@ -1373,7 +1379,6 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	t.stopExpect()
 	t.cancelTOTPWait()
 	t.cancelTelnetLogin()
-	t.queryRepliesMuted = false
 	p, logical, typing, unknown := input.bytes, input.logical, input.typing, input.unknown
 	if input.encoded {
 		p = logical
@@ -1464,6 +1469,7 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 			t.promptCommandInput(logical, typing && !unknown)
 		}
 		if typing && !unknown {
+			t.noteLogInput(logical)
 			if (t.inputGuard.active || t.inputGuard.trackChild) &&
 				(string(logical) == "\r" || string(logical) == "\n") {
 				if line, ok := t.manualShellSwitchLine(); ok {
@@ -1796,9 +1802,156 @@ func (t *terminal) answerQuery(p []byte) bool {
 	return t.recordProtocol(p, t.shell.Write(p))
 }
 
-// muteQueryReplies drops answers to program queries while a log stream is
-// shown; see queryRepliesMuted.
-func (t *terminal) muteQueryReplies() { t.queryRepliesMuted = true }
+// Only an accepted submit at a shell prompt can start a log stream. Keep
+// ordinary keys (including Enter during logs -f) from unmuting a live stream.
+func (t *terminal) noteLogInput(p []byte) {
+	submit := len(p) > 0 && (p[len(p)-1] == '\r' || p[len(p)-1] == '\n')
+	if t.queryRepliesMuted {
+		// Ctrl+C requests termination; output can still be in flight.
+		if userInterrupts(p) {
+			t.logFollowing = false
+			return
+		}
+		if t.commandReporting {
+			return
+		}
+	}
+	if t.commandActive || t.screen.Modes().AltScreen {
+		return
+	}
+	// Without markers a changed prompt may be unrecognizable. After a
+	// finite log or ^C, take the row at the first key as the echo prefix
+	// so the fallback submit can itself start another log command.
+	fallback := t.queryRepliesMuted && !t.logFollowing
+	if !t.commandReporting && !t.promptDirty {
+		t.logPrompt = t.logPromptAtCursor(fallback)
+	}
+	if !submit {
+		return
+	}
+	if fallback {
+		t.queryRepliesMuted = false
+	}
+	line := strings.TrimSuffix(strings.TrimSuffix(string(p), "\n"), "\r")
+	if t.inputGuard.active && t.inputGuard.known {
+		line = t.inputGuard.prefix + line
+	} else if t.inputGuard.active {
+		// Completion, cursor edits and history recall invalidate the typed
+		// prefix. On Enter read the whole echoed input from OSC 133 B,
+		// including any pipeline or second command beyond the cursor.
+		start, ok := t.screen.InputStart()
+		if !ok || line != "" {
+			return
+		}
+		current, _ := t.screen.CurrentLogical()
+		if id, found := t.screen.LogicalAt(start.Line); !found || id != current {
+			return
+		}
+		_, end := t.screen.LineRange(start)
+		if (end.Line-start.Line+1)*uint64(end.Column+1) > maxInputGuardBytes {
+			return
+		}
+		line = t.screen.SelectedDisplayRange(start, end)
+	} else if !t.commandReporting && t.logPrompt != "" {
+		text, _, ok := t.screen.LiveLineText(maxInputGuardBytes)
+		echo, match := strings.CutPrefix(text, t.logPrompt)
+		if !ok || !match {
+			return
+		}
+		line = echo + line
+	} else {
+		return
+	}
+	if args := containerLogArgs(line); len(args) != 0 {
+		t.muteQueryReplies(followsContainerLogs(args))
+	} else if strings.TrimSpace(line) != "" {
+		// A follow can end on its own. Require a nonempty command at a
+		// recognizable prompt: the log itself can look just like a prompt.
+		t.queryRepliesMuted = false
+	}
+}
+
+func (t *terminal) logPromptAtCursor(allowCustom bool) string {
+	before, full, ok := t.screen.LiveCursorRow()
+	if emptyShellPrompt(before, full, ok) {
+		return before
+	}
+	// The prompt can be appended directly to an unterminated log line.
+	if ok && (allowCustom || t.queryRepliesMuted && t.logPrompt != "" && strings.HasSuffix(before, t.logPrompt)) &&
+		strings.TrimSpace(full) == strings.TrimSpace(before) && !cmdhistory.PasswordPrompt(full) {
+		return before
+	}
+	return ""
+}
+
+// Match a single log command for the CLIs used by remotetools.LogsCommand.
+// A pipe or a following interactive program may need the terminal's replies.
+func containerLogArgs(line string) []string {
+	if strings.ContainsAny(line, ";&|<>`$()\\\"'\n\r\x1b") {
+		return nil
+	}
+	args := strings.Fields(line)
+	if len(args) > 0 && args[0] == "sudo" {
+		args = args[1:]
+	}
+	if len(args) < 3 {
+		return nil
+	}
+	program, args := args[0], args[1:]
+	switch program {
+	case "docker", "podman", "crictl":
+	case "nerdctl":
+		if args[0] == "--namespace" && !strings.HasPrefix(args[1], "-") {
+			args = args[2:]
+		} else if ns, ok := strings.CutPrefix(args[0], "--namespace="); ok && ns != "" {
+			args = args[1:]
+		}
+	default:
+		return nil
+	}
+	if len(args) < 2 || args[0] != "logs" {
+		return nil
+	}
+	return args[1:]
+}
+
+func followsContainerLogs(args []string) bool {
+	follow := false
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		flag, value, assigned := strings.Cut(arg, "=")
+		if flag == "--follow" {
+			flag = "-f"
+		}
+		short, ok := strings.CutPrefix(flag, "-")
+		if !ok {
+			continue
+		}
+		// -t and -f can be grouped. Stop at a value-taking flag: in
+		// -nf the f is the tail argument. An assignment binds to the
+		// last flag in the group and a later -f overrides an earlier one.
+		for i, opt := range short {
+			if opt == 't' {
+				continue
+			}
+			if opt != 'f' {
+				break
+			}
+			follow = true
+			if assigned && i == len(short)-1 {
+				follow, _ = strconv.ParseBool(value)
+			}
+		}
+	}
+	return follow
+}
+
+func (t *terminal) muteQueryReplies(follow bool) {
+	t.queryRepliesMuted = true
+	t.logFollowing = follow
+}
 
 func (t *terminal) recordProtocol(p []byte, accepted bool) bool {
 	if accepted {
@@ -2444,6 +2597,10 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	// unechoed. Only an observed line-content change (LiveCursorStamp) or a
 	// token-bound OSC 133 prompt acknowledgement may settle pending input.
 	afterID, afterVer := t.screen.LiveCursorStamp()
+	if t.queryRepliesMuted && !t.logFollowing && !t.commandReporting &&
+		(afterID != beforeID || afterVer != beforeVer) && t.logPromptAtCursor(false) != "" {
+		t.queryRepliesMuted = false
+	}
 	t.observePromptOutput(afterID != beforeID || afterVer != beforeVer, t.execPromptReadyChunk)
 	if !hidden && t.injection.childDirectory && !t.inputGuard.trackChild && t.exec == nil &&
 		!t.login.running && t.screen.KeyboardFlags() == 0 && emptyShellPrompt(t.screen.LiveCursorRow()) {
