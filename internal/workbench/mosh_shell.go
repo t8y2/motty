@@ -104,4 +104,9 @@ func (shell *moshShell) LinkAlive() bool {
 	return !received.IsZero() && time.Since(received) < 10*time.Second
 }
 
-func (shell *moshShell) LastReceived() time.Time { return shell.client.LastRecv() }
+func (shell *moshShell) LastReceived() time.Time {
+	if shell.client == nil {
+		return time.Time{}
+	}
+	return shell.client.LastRecv()
+}
