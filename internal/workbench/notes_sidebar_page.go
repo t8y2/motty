@@ -127,6 +127,7 @@ func (s *State) declareNoteSidebarEditor(n *notesUI, width float32) {
 			p.title.Bind(&n.title)
 			ui.TextField(&p.title, s.noteText("Title", "标题"), s.noteText("Untitled", "无标题"), ui.WithID(hitNoteTitle)).
 				Height(28).FontSize(16).Grow(1)
+			s.declareNoteOutlineButton(n)
 			if hasImages {
 				s.declareNoteToolbarButton(hitNoteLoadImages, s.noteText("Load images", "加载图片"), icons.Image, false)
 			}
