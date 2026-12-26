@@ -157,7 +157,7 @@ func (state *State) aiPickUploads() {
 		return
 	}
 	paths = append([]string(nil), paths[:room]...)
-	slotID := state.ai.activeSlot
+	slotUID := state.ensureActiveAISlotUID()
 	state.ai.attaching += len(paths)
 	go func() {
 		loaded := make([]aiLoaded, len(paths))
@@ -174,7 +174,7 @@ func (state *State) aiPickUploads() {
 				loaded[index].info = info
 			}
 		}
-		state.aiPost(func(state *State) { state.aiAttachedInSlot(slotID, loaded) })
+		state.aiPost(func(state *State) { state.aiAttachedInSlot(slotUID, loaded) })
 	}()
 }
 
@@ -183,10 +183,10 @@ func (state *State) aiPickUploads() {
 // FileRef adapter; an upload never reopens them after the page is gone.
 func (state *State) aiPickUploadFiles() {
 	m := state.messages.AIPanel
-	slotID := state.ai.activeSlot
+	slotUID := state.ensureActiveAISlotUID()
 	err := state.options.PickFiles(app.OpenFileOptions{Title: m.UploadPickerTitle, AllowMultiple: true}, func(files []app.FileRef, err error) {
 		state.aiPost(func(state *State) {
-			state.withBackgroundAISlot(slotID, func() {
+			state.withAISlotUID(slotUID, func() {
 				if errors.Is(err, app.ErrCanceled) || err == nil && len(files) == 0 {
 					return
 				}

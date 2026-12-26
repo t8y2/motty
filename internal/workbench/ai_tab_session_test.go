@@ -2,6 +2,8 @@ package workbench
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -465,5 +467,389 @@ func TestAITabSessionCloseTabCleansUpAndNonTerminalSectionIsolates(t *testing.T)
 	}
 	if got := state.ai.input.String(); got != "draft-B" {
 		t.Fatalf("tab B draft after closing tab A = %q, want %q", got, "draft-B")
+	}
+}
+
+func TestAITabSessionSavedConversationSingleLiveOwner(t *testing.T) {
+	model := &gatedTestModel{
+		handler: func(_ context.Context, req llm.Request) (<-chan llm.Event, error) {
+			reply := "reply-1"
+			if len(req.Messages) > 1 {
+				reply = "reply-2"
+			}
+			out := make(chan llm.Event, 2)
+			out <- llm.Event{Kind: llm.EventText, Text: reply}
+			out <- llm.Event{Kind: llm.EventDone}
+			close(out)
+			return out, nil
+		},
+	}
+	state, _ := panelState(t, model)
+	withModel(t, state)
+	wsA := state.deck.ActiveWorkspace()
+	wsB, _ := addSecondTabSession(t, state, 206, "prod-b", "10.0.0.2")
+
+	// Create a saved conversation on tab A.
+	state.activateWorkspace(wsA)
+	state.ai.input.Insert("first question")
+	if !state.aiSend() {
+		t.Fatalf("tab A send failed: %s", state.ai.notice)
+	}
+	pumpWindow(t, state, func() bool { return state.ai.run == nil })
+	convID := state.ai.conv
+	if convID == 0 {
+		t.Fatal("expected saved conversation ID")
+	}
+	// Start editing the first question on tab A without sending, then leave tab A.
+	userRow := slices.IndexFunc(state.ai.items, func(it aiItem) bool { return it.kind == aiUser })
+	if userRow < 0 || !state.aiEditMessage(userRow) {
+		t.Fatalf("expected tab A user message to be editable (userRow=%d)", userRow)
+	}
+
+	// Open the same saved conversation on tab B: tab B takes sole live ownership.
+	state.activateWorkspace(wsB)
+	state.aiOpenConversation(convID)
+	if state.ai.conv != convID {
+		t.Fatalf("tab B conv = %d, want %d", state.ai.conv, convID)
+	}
+	// Tab A must no longer hold a live copy or edit mode for convID.
+	if owner := state.ai.slots[wsA]; owner != nil && (owner.conv == convID || len(owner.items) > 0 || owner.editRow != 0) {
+		t.Fatalf("tab A still holds stale ownership of conv %d: conv=%d items=%d editRow=%d", convID, owner.conv, len(owner.items), owner.editRow)
+	}
+
+	// Append a second turn on tab B.
+	state.ai.input.Insert("second question on B")
+	if !state.aiSend() {
+		t.Fatalf("tab B follow-up send failed: %s", state.ai.notice)
+	}
+	pumpWindow(t, state, func() bool { return state.ai.run == nil })
+
+	// Returning to tab A must show a clean conversation (cannot truncate tab B's newer messages).
+	state.activateWorkspace(wsA)
+	if state.ai.conv != 0 || len(state.ai.items) != 0 || state.ai.panel.editRow != 0 {
+		t.Fatalf("tab A kept stale conversation state: conv=%d items=%d editRow=%d", state.ai.conv, len(state.ai.items), state.ai.panel.editRow)
+	}
+	db, err := state.aiStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := db.Messages(convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 4 {
+		t.Fatalf("persisted messages = %d, want 4", len(msgs))
+	}
+}
+
+func TestAITabSessionCannotOpenConversationRunningInAnotherTab(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var calls int
+	model := &gatedTestModel{
+		handler: func(ctx context.Context, _ llm.Request) (<-chan llm.Event, error) {
+			calls++
+			out := make(chan llm.Event, 2)
+			if calls == 1 {
+				out <- llm.Event{Kind: llm.EventText, Text: "initial"}
+				out <- llm.Event{Kind: llm.EventDone}
+				close(out)
+				return out, nil
+			}
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			go func() {
+				defer close(out)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return
+				}
+				out <- llm.Event{Kind: llm.EventText, Text: "second"}
+				out <- llm.Event{Kind: llm.EventDone}
+			}()
+			return out, nil
+		},
+	}
+	state, _ := panelState(t, model)
+	withModel(t, state)
+	wsA := state.deck.ActiveWorkspace()
+	wsB, _ := addSecondTabSession(t, state, 207, "prod-b", "10.0.0.2")
+
+	state.activateWorkspace(wsA)
+	state.ai.input.Insert("turn 1")
+	if !state.aiSend() {
+		t.Fatalf("turn 1 failed: %s", state.ai.notice)
+	}
+	pumpWindow(t, state, func() bool { return state.ai.run == nil })
+	convID := state.ai.conv
+
+	// Start turn 2 on tab A and leave it running.
+	state.ai.input.Insert("turn 2")
+	if !state.aiSend() {
+		t.Fatalf("turn 2 failed: %s", state.ai.notice)
+	}
+	<-started
+
+	// Tab B tries to open the running conversation: refused with notice, tab A untouched.
+	state.activateWorkspace(wsB)
+	state.aiOpenConversation(convID)
+	if state.ai.conv != 0 {
+		t.Fatalf("tab B unexpectedly opened running conv %d", state.ai.conv)
+	}
+	if state.ai.notice == "" {
+		t.Fatal("expected notice when opening a conversation running in another tab")
+	}
+
+	close(release)
+	pumpWindow(t, state, func() bool { return !state.aiAnyRunActive() })
+	state.activateWorkspace(wsA)
+	if state.ai.conv != convID {
+		t.Fatalf("tab A lost ownership of conv %d (got %d)", convID, state.ai.conv)
+	}
+}
+
+func TestAITabSessionAttachmentRoutesAcrossFollowTabToggle(t *testing.T) {
+	state, _ := panelState(t, quietModel{answer: "ok"})
+	withModel(t, state)
+	wsA := state.deck.ActiveWorkspace()
+	state.activateWorkspace(wsA)
+
+	path := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(path, []byte("hello attachment"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.aiAttachPaths([]string{path})
+	if state.ai.attaching != 1 {
+		t.Fatalf("attaching = %d, want 1", state.ai.attaching)
+	}
+
+	// Toggle Follow terminal tabs OFF while the attachment read is in flight
+	// (adopting the conversation from wsA into slot 0).
+	if !state.aiPut("ai.follow_tab", "off") {
+		t.Fatalf("aiPut follow_tab off failed: %s", state.ai.cfg.notice)
+	}
+	if state.ai.activeSlot != 0 {
+		t.Fatalf("activeSlot = %d after disabling followTab, want 0", state.ai.activeSlot)
+	}
+
+	// Wait for the attachment callback to arrive and decrement attaching.
+	pumpWindow(t, state, func() bool { return state.ai.attaching == 0 })
+	if len(state.ai.attachments) != 1 || state.ai.attachments[0].path != path {
+		t.Fatalf("attachments after followTab toggle = %+v, want [%s]", state.ai.attachments, path)
+	}
+}
+
+func TestAITabSessionFollowTabToggleFromSettingsReconcilesConversation(t *testing.T) {
+	state, _ := panelState(t, quietModel{answer: "ok"})
+	withModel(t, state)
+	wsA := state.deck.ActiveWorkspace()
+	wsB, _ := addSecondTabSession(t, state, 208, "prod-b", "10.0.0.2")
+
+	state.activateWorkspace(wsA)
+	state.ai.input.Insert("hello from tab A")
+	if !state.aiSend() {
+		t.Fatalf("tab A send failed: %s", state.ai.notice)
+	}
+	pumpWindow(t, state, func() bool { return state.ai.run == nil })
+	convA := state.ai.conv
+	state.ai.input.Insert("draft-A")
+
+	// Open Settings and disable Follow terminal tabs.
+	state.setActiveSection(sectionSettings)
+	if !state.aiPut("ai.follow_tab", "off") {
+		t.Fatalf("aiPut follow_tab off failed: %s", state.ai.cfg.notice)
+	}
+
+	// Returning to tab A (or switching to tab B) in shared mode keeps tab A's conversation.
+	state.activateWorkspace(wsA)
+	if state.ai.conv != convA || state.ai.input.String() != "draft-A" {
+		t.Fatalf("after disabling followTab from Settings: conv=%d draft=%q, want conv=%d draft=%q", state.ai.conv, state.ai.input.String(), convA, "draft-A")
+	}
+	state.activateWorkspace(wsB)
+	if state.ai.conv != convA {
+		t.Fatalf("shared mode on tab B conv = %d, want %d", state.ai.conv, convA)
+	}
+
+	// Open Settings and re-enable Follow terminal tabs: active workspace (wsB) inherits the shared chat.
+	state.setActiveSection(sectionSettings)
+	if !state.aiPut("ai.follow_tab", "on") {
+		t.Fatalf("aiPut follow_tab on failed: %s", state.ai.cfg.notice)
+	}
+	state.activateWorkspace(wsB)
+	if state.ai.conv != convA || state.ai.input.String() != "draft-A" {
+		t.Fatalf("after re-enabling followTab from Settings: conv=%d draft=%q, want conv=%d draft=%q", state.ai.conv, state.ai.input.String(), convA, "draft-A")
+	}
+}
+
+func TestAITabSessionAppLockCancelsRunsInAllTabs(t *testing.T) {
+	startedA := make(chan struct{}, 1)
+	startedB := make(chan struct{}, 1)
+	canceledA := make(chan struct{}, 1)
+	canceledB := make(chan struct{}, 1)
+
+	model := &gatedTestModel{
+		handler: func(ctx context.Context, req llm.Request) (<-chan llm.Event, error) {
+			var prompt string
+			for _, msg := range req.Messages {
+				if msg.Role == llm.RoleUser {
+					prompt = msg.Text
+				}
+			}
+			out := make(chan llm.Event)
+			go func() {
+				defer close(out)
+				if strings.Contains(prompt, "run-A") {
+					startedA <- struct{}{}
+					<-ctx.Done()
+					canceledA <- struct{}{}
+					return
+				}
+				startedB <- struct{}{}
+				<-ctx.Done()
+				canceledB <- struct{}{}
+			}()
+			return out, nil
+		},
+	}
+
+	state, _ := panelState(t, model)
+	withModel(t, state)
+	wsA := state.deck.ActiveWorkspace()
+	wsB, _ := addSecondTabSession(t, state, 209, "prod-b", "10.0.0.2")
+
+	// Start run on tab A, then switch to tab B and start run on tab B.
+	state.activateWorkspace(wsA)
+	state.ai.input.Insert("run-A")
+	if !state.aiSend() {
+		t.Fatalf("tab A send failed: %s", state.ai.notice)
+	}
+	<-startedA
+
+	state.activateWorkspace(wsB)
+	state.ai.input.Insert("run-B")
+	if !state.aiSend() {
+		t.Fatalf("tab B send failed: %s", state.ai.notice)
+	}
+	<-startedB
+
+	// Lock the application: both tab B (active) and tab A (background) must be cancelled.
+	state.sealProfile()
+	select {
+	case <-canceledA:
+	case <-time.After(5 * time.Second):
+		t.Fatal("background tab A run was not cancelled on app lock")
+	}
+	select {
+	case <-canceledB:
+	case <-time.After(5 * time.Second):
+		t.Fatal("active tab B run was not cancelled on app lock")
+	}
+	pumpWindow(t, state, func() bool { return !state.aiAnyRunActive() })
+}
+
+func TestAITabSessionBackgroundSettingsApprovalRoutesToOriginTab(t *testing.T) {
+	release := make(chan struct{})
+	var calls int
+	model := &gatedTestModel{
+		handler: func(ctx context.Context, _ llm.Request) (<-chan llm.Event, error) {
+			calls++
+			out := make(chan llm.Event, 2)
+			if calls == 1 {
+				go func() {
+					defer close(out)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return
+					}
+					out <- llm.Event{
+						Kind: llm.EventToolCall,
+						ToolCall: &llm.ToolCall{
+							ID:        "settings-1",
+							Name:      "settings_set",
+							Arguments: `{"id":"ai_redact","value":false,"expected_current":true}`,
+						},
+					}
+					out <- llm.Event{Kind: llm.EventDone}
+				}()
+				return out, nil
+			}
+			out <- llm.Event{Kind: llm.EventText, Text: "done"}
+			out <- llm.Event{Kind: llm.EventDone}
+			close(out)
+			return out, nil
+		},
+	}
+
+	state, _ := panelState(t, model)
+	withModel(t, state)
+	state.setAIMode(agent.ModeAgent)
+	wsA := state.deck.ActiveWorkspace()
+	wsB, _ := addSecondTabSession(t, state, 210, "prod-b", "10.0.0.2")
+
+	state.activateWorkspace(wsA)
+	state.ai.input.Insert("disable redact")
+	if !state.aiSend() {
+		t.Fatalf("tab A send failed: %s", state.ai.notice)
+	}
+	state.activateWorkspace(wsB)
+	close(release)
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		state.Wake()
+		if slot := state.ai.slots[wsA]; slot != nil && len(slot.approvals) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for background settings_set approval on tab A")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if len(state.ai.approvals) != 0 {
+		t.Fatalf("tab B unexpectedly received settings_set approval (%d)", len(state.ai.approvals))
+	}
+	state.activateWorkspace(wsA)
+	if len(state.ai.approvals) != 1 {
+		t.Fatalf("tab A approvals = %d, want 1", len(state.ai.approvals))
+	}
+	state.aiAnswerApproval(false)
+	pumpWindow(t, state, func() bool { return state.ai.run == nil })
+}
+
+func TestAITabSessionRouteCountdownPausesWhenParkedInBackground(t *testing.T) {
+	state, a, b := routeTestWindow(t)
+	wsA := state.deck.ActiveWorkspace()
+	wsB, _ := addSecondTabSession(t, state, 211, "prod-b", "10.0.0.2")
+
+	state.activateWorkspace(wsA)
+	r := &state.ai.routes
+	r.Policy.Delay = 1
+	q := &routePrompt{kind: "time", source: a, target: b}
+	r.pending = q
+	state.routeStartCountdown(q)
+	if q.remaining != 1 {
+		t.Fatalf("countdown remaining = %d, want 1", q.remaining)
+	}
+
+	// Switch to tab B while the countdown is active on tab A.
+	state.activateWorkspace(wsB)
+	deadline := time.Now().Add(5 * time.Second)
+	for q.remaining > 0 && time.Now().Before(deadline) {
+		state.Wake()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if q.remaining != 0 {
+		t.Fatalf("parked tab countdown remained stuck at %d", q.remaining)
+	}
+	if q.manualReason == "" {
+		t.Fatal("expected parked tab countdown to record manualReason when paused")
+	}
+	state.activateWorkspace(wsA)
+	if state.ai.routes.pending != q || state.routeCurrent() != a {
+		t.Fatalf("expected paused prompt on tab A without auto-switching: pending=%v current=%v", state.ai.routes.pending, state.routeCurrent())
 	}
 }

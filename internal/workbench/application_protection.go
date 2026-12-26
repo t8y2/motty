@@ -198,9 +198,7 @@ func (s *State) sealProfile() {
 		w.secrets.unlockShown = false
 		w.stopSyncTimer()
 		w.cancelProfileSync()
-		if w.ai.run != nil {
-			w.ai.run.cancel()
-		}
+		w.aiCancelAllRuns()
 		w.closeTabPreview()
 		w.syncShortcutCapture()
 		for _, child := range w.protectedChildren {

@@ -1141,7 +1141,6 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		}
 	case id.Scope() == hitAIHistoryOpen:
 		if index, _ := id.In(hitAIHistoryOpen); index < len(ai.conversations) && ai.run == nil {
-			state.aiPanelReset()
 			state.aiOpenConversation(ai.conversations[index].ID)
 		}
 	case id.Scope() == hitAIHistoryRename:
