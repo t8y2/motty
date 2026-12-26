@@ -71,6 +71,9 @@ func (state *State) startFileConnection(session *Session, view *sftpView, path s
 		return
 	}
 	host := session.host
+	// The dedicated transport carries files only, so it uses OS TCP keepalive
+	// rather than keepalive@openssh.com requests the gateway may not answer.
+	host.tcpKeepAlive = true
 	dedicated := &sftpDedicated{path: path, startup: startup, fallback: fallback}
 	dedicated.session = Session{
 		ID:       state.nextSessionID,

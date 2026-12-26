@@ -100,6 +100,48 @@ func TestSFTPOwnedTabRecoversAfterTerminalReconnect(t *testing.T) {
 	}
 }
 
+// A file session's own SSH transport uses TCP keepalive without InteractiveOnly,
+// which would withhold the file transport itself. The saved host is unchanged,
+// and an ordinary SSH host keeps sending keepalive@openssh.com.
+func TestSFTPSessionUsesTCPKeepAliveWithoutInteractiveOnly(t *testing.T) {
+	world, options := newWorld(t)
+	options.Invalidate = func() {}
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	before := state.hosts[0]
+	parsed, err := parseConnection("sftp://deploy:ticket@prod.example.com:22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.connectParsed(parsed)
+	if len(world.configs) != 1 {
+		t.Fatalf("sftp session dialed %d connections, want 1", len(world.configs))
+	}
+	config := world.configs[0]
+	if config.InteractiveOnly || config.DeviceConsole {
+		t.Fatalf("sftp session config = %+v, want file transport available", config)
+	}
+	if config.KeepAlive.Interval <= 0 || !config.KeepAlive.UseTCP || config.KeepAlive.CountMax == nil {
+		t.Fatalf("sftp session keepalive = %+v, want TCP keepalive with a retry count", config.KeepAlive)
+	}
+	after := state.hosts[0]
+	if after.tcpKeepAlive || after.InteractiveOnly != before.InteractiveOnly || after.ProbesRefused != before.ProbesRefused {
+		t.Fatalf("sftp session changed the saved host: before %+v, after %+v", before, after)
+	}
+
+	world, options = newWorld(t)
+	options.Invalidate = func() {}
+	ordinary := newTestState(t, options)
+	t.Cleanup(ordinary.Close)
+	openHost(ordinary)
+	if len(world.configs) != 1 {
+		t.Fatalf("ordinary terminal dialed %d connections, want 1", len(world.configs))
+	}
+	if world.configs[0].KeepAlive.UseTCP {
+		t.Fatalf("ordinary SSH host keepalive = %+v, want SSH global requests", world.configs[0].KeepAlive)
+	}
+}
+
 func TestSFTPlinkWithPasswordDoesNotBorrowConnectedSession(t *testing.T) {
 	world, options := newSharingWorld(t)
 	options.Invalidate = func() {}
