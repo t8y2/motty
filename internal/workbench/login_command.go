@@ -1297,10 +1297,13 @@ func (t *terminal) armInitialization(state *State, session *Session) {
 		}
 		return
 	}
-	if !workspaceCommandHost(session.host) || session.containerCommand != "" {
+	if session.host.ID == localHostID || !session.host.isSSH() || session.containerCommand != "" {
 		return
 	}
-	if session.usesLoginSteps() {
+	// LoginCommand applies to all non-local SSH hosts (including mosh and ET);
+	// login steps and workspace commands remain gated by workspaceCommandHost.
+	workspaceAllowed := workspaceCommandHost(session.host)
+	if workspaceAllowed && session.usesLoginSteps() {
 		t.expectGuard = true
 		state.armExpect(session)
 		return
@@ -1312,7 +1315,10 @@ func (t *terminal) armInitialization(state *State, session *Session) {
 		lines = append(lines, line)
 		return true
 	})
-	command := session.workspaceCommand
+	var command WorkspaceCommand
+	if workspaceAllowed {
+		command = session.workspaceCommand
+	}
 	switch {
 	case len(lines) > 0:
 		t.login.armLines(lines, session.host.LoginCommandPolicy)
