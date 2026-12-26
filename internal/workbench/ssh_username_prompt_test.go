@@ -980,10 +980,14 @@ func TestDashboardPromptsMultipleHostsInOrderAndHonorsSavedLoginEdit(t *testing.
 	if state.modal != modalSSHUsername || len(world.configs) != 0 {
 		t.Fatalf("multi dashboard did not prompt: modal=%v dials=%d", state.modal, len(world.configs))
 	}
-	firstSession := state.modalSession
+	firstSession := state.dashboard.sources[first.CatalogID].session.ID
+	secondSession := state.dashboard.sources[second.CatalogID].session.ID
+	if state.modalSession != firstSession {
+		t.Fatalf("first dashboard prompt session = %d, want %d", state.modalSession, firstSession)
+	}
 	answerSSHUsername(t, state, "alice")
-	if state.modal != modalSSHUsername || state.modalSession == firstSession || len(world.configs) != 1 {
-		t.Fatalf("second dashboard host did not prompt next: modal=%v session=%d dials=%d", state.modal, state.modalSession, len(world.configs))
+	if state.modal != modalSSHUsername || state.modalSession != secondSession || len(world.configs) != 1 {
+		t.Fatalf("second dashboard host did not prompt next: modal=%v session=%d want=%d dials=%d", state.modal, state.modalSession, secondSession, len(world.configs))
 	}
 	// Editing the waiting host to save a username closes the prompt and dials with it.
 	index := state.hostDialogCandidateIndex(second)

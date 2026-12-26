@@ -183,7 +183,23 @@ func (s *State) reconcileDashboard() {
 			delete(d.sources, id)
 		}
 	}
-	for id, interval := range wanted {
+	ids := make([]string, 0, len(wanted))
+	for id := range wanted {
+		ids = append(ids, id)
+	}
+	slices.SortFunc(ids, func(a, b string) int {
+		ha, oka := s.dashboardHost(a)
+		hb, okb := s.dashboardHost(b)
+		if oka && okb && ha.ID != hb.ID {
+			if ha.ID < hb.ID {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	for _, id := range ids {
+		interval := wanted[id]
 		metrics := d.engine.Metrics(id)
 		host, ok := s.dashboardHost(id)
 		if !ok {
