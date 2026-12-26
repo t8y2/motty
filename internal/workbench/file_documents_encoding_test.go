@@ -127,7 +127,23 @@ func TestRemoteANSIFileOpensInWebDocumentTab(t *testing.T) {
 		t.Fatalf("ANSI file was rejected as non-UTF-8: problem=%q error=%q", doc.problem, view.errorText)
 	}
 
-	doc.chooseEncoding("GBK")
+	editor := openWorkbenchHeadless(t, state)
+	if !editor.HasText("GBK") {
+		t.Fatal("opening an undecoded file did not show the encoding choices")
+	}
+	if err := editor.Keys("Escape"); err != nil {
+		t.Fatal(err)
+	}
+	if err := editor.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if editor.HasText("GBK") || doc.ready {
+		t.Fatal("dismissing the menu must leave the undecoded file read-only")
+	}
+	clickRectCenter(t, editor, findPaintedText(t, editor, state.messages.FileWindow.Encoding+":"))
+	if err := editor.ClickLabel("GBK"); err != nil {
+		t.Fatal(err)
+	}
 	for time.Now().Before(deadline) {
 		state.pumpFileWindows()
 		if doc.ready && !doc.busy {
