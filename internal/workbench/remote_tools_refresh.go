@@ -170,7 +170,10 @@ func (state *State) remoteAutoAccessibleLabel() string {
 		if auto.enabled {
 			auto.label = fmt.Sprintf(format, seconds)
 		}
-		auto.accessibleLabel = m.RemoteAutoRefresh + ": " + auto.label
+		auto.accessibleLabel = m.RemoteAutoRefresh
+		if auto.enabled {
+			auto.accessibleLabel += ": " + auto.label
+		}
 	}
 	return auto.accessibleLabel
 }

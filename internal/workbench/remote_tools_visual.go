@@ -892,6 +892,12 @@ func paintRemoteCellText(canvas *gfx.Canvas, cell gfx.Rect, value string, style 
 
 func (state *State) remoteStatusLabel(rawState, fallback string) string {
 	m := state.messages.Tools
+	if state.language == i18n.Russian {
+		// Filter names are plural; a badge describes a single container.
+		if label := remoteContainerStateText(rawState, m); label != rawState {
+			return label
+		}
+	}
 	switch rawState {
 	case "running":
 		return m.RemoteFilterRunning

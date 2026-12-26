@@ -24,7 +24,7 @@ func TestRemoteContainerPanelLabelsFit(t *testing.T) {
 		}
 		s.rebuildRemoteRows()
 	}
-	for _, language := range []i18n.Language{i18n.Russian, i18n.English, i18n.Chinese} {
+	for _, language := range []i18n.Language{i18n.Russian, i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
 		t.Run(language.String(), func(t *testing.T) {
 			state.setLanguage(language)
 			setup(state)
@@ -53,8 +53,17 @@ func TestRemoteContainerPanelLabelsFit(t *testing.T) {
 			state.Paint(&modal, size)
 			check(&modal, m.RemoteAutoRefresh, m.RemoteFilterRunning, m.RemoteFilterStopped)
 			actions, count := state.remoteToolActions()
+			if language == i18n.Russian {
+				check(&modal, m.RemoteColStatus, m.RemoteStateRunning, m.RemoteStateExited)
+			}
+			inset := (size.Width-min(remoteToolsModalWidth, size.Width-32))/2 + state.Theme().Metrics.PadSurface
 			for _, action := range actions[:count] {
 				check(&modal, action.Label)
+				hit, ok := hitByLabel(&modal, action.Label)
+				b := hit.Bounds
+				if !ok || b.Width <= 0 || b.X < inset || b.X+b.Width > size.Width-inset || b.Y < 0 || b.Y+b.Height > size.Height {
+					t.Errorf("button %q outside dialog content: %+v", action.Label, b)
+				}
 			}
 			all, ok := modal.HitBounds(state.remoteSelectAllID())
 			name, named := modal.HitBounds(state.remote.tableHeaderCells[0].ID)
