@@ -34,10 +34,11 @@ type fileWindowManager struct {
 	active          string                   // UI thread only
 	// pending is the last document the user asked to open: a slow load that
 	// finishes after another one must not take the visible tab back.
-	pending  string // UI thread only
-	painting bool   // UI thread only
-	tabStrip tabStrip
-	tabs     fileWindowTabUI
+	pending        string // UI thread only
+	windowInactive bool   // UI thread only; set by the standalone window's activation callbacks
+	painting       bool   // UI thread only
+	tabStrip       tabStrip
+	tabs           fileWindowTabUI
 	// page is the window's page, made on the first paint.
 	page          *ui.Page // UI thread only
 	closingAll    bool     // UI thread only
@@ -777,9 +778,11 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 			d.markEndpointStale()
 			d.problem = d.owner.messages.FileWindow.EndpointStale
 			d.notices.show(d.name, d.problem, components.ToastError)
+			d.owner.notifyInactiveDocumentNotice(d, d.name, d.problem)
 			return
 		}
 		if errors.Is(event.err, sftpclient.ErrRemoteChanged) {
+			d.owner.notifyInactiveDocumentNotice(d, d.name, d.fileProblem(event.err))
 			if d.comparison.saving {
 				d.comparison.saving = false
 				d.comparison.conflict = true
@@ -798,6 +801,7 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 		}
 		d.problem = d.fileProblem(event.err)
 		d.notices.show(d.name, d.problem, components.ToastError)
+		d.owner.notifyInactiveDocumentNotice(d, d.name, d.problem)
 		if d.comparison.saving {
 			d.comparison.saving = false
 			d.status = d.owner.messages.FileWindow.CompareReady
@@ -836,6 +840,7 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 	d.status = d.owner.messages.FileWindow.Saved
 	d.problem = ""
 	d.notices.show(d.name, d.status, components.ToastSuccess)
+	d.owner.notifyInactiveDocumentNotice(d, d.name, d.status)
 	d.stopComparison()
 	if !d.local {
 		d.owner.refreshSFTPAfterRemoteSave(d.view, d.location)
@@ -1591,16 +1596,45 @@ func (state *State) ConfirmDocumentClose(allow func()) bool {
 	})
 }
 
+// notifyInactiveFileNotice mirrors a file notice through the system when the
+// window that owns the notice is hidden behind another application, such as a
+// full-screen external editor that saved the file back to the server.
+func (state *State) notifyInactiveFileNotice(inactive bool, title, detail string) {
+	if !inactive || state.notifyOff || state.appAccessBlocked() || detail == "" {
+		return
+	}
+	_ = state.options.Notify(app.Notification{Title: title, Body: detail})
+}
+
+func (state *State) notifyInactiveDocumentNotice(d *fileDocument, title, detail string) {
+	if d == nil || d.owner != state {
+		return
+	}
+	inactive := state.windowInactive
+	if !d.inMainTab {
+		inactive = state.fileWindows.windowInactive
+	}
+	state.notifyInactiveFileNotice(inactive, title, detail)
+}
+
+func (state *State) fileNoticeWindowInactive(origin *sftpWindow) bool {
+	if origin != nil && !origin.closed && origin.detached {
+		return origin.detachedInactive
+	}
+	return state.windowInactive
+}
+
 func (state *State) fileOpenNotice(origin *sftpWindow, title, detail string, kind components.ToastType) {
 	if origin != nil && !origin.closed {
 		origin.notices.show(title, detail, kind)
 		origin.invalidate()
-		return
+	} else {
+		state.fileNotices.show(title, detail, kind)
+		if state.options.Invalidate != nil {
+			state.options.Invalidate()
+		}
 	}
-	state.fileNotices.show(title, detail, kind)
-	if state.options.Invalidate != nil {
-		state.options.Invalidate()
-	}
+	state.notifyInactiveFileNotice(state.fileNoticeWindowInactive(origin), title, detail)
 }
 
 func (state *State) fileOpenPathReason(origin *sftpWindow, title, format, location, reason string, kind components.ToastType) {

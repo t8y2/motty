@@ -73,6 +73,7 @@ func (state *State) detachSFTPWorkspaceAt(drop *gfx.Point) bool {
 		return false
 	}
 	w.detached = true
+	w.detachedInactive = false
 	w.detachedWindow.Store(win)
 	state.pinnedSFTPMenu.open = false
 	state.chrome.geometry.valid = false
@@ -101,6 +102,7 @@ func (state *State) dockSFTPWorkspaceToMain(activate bool) {
 	w.clearTransientUI()
 	w.clearCloseConfirm()
 	w.detached = false
+	w.detachedInactive = false
 	win := w.detachedWindow.Swap(nil)
 	state.chrome.geometry.valid = false
 	if win != nil {
@@ -124,6 +126,7 @@ func (state *State) closeDetachedSFTPWorkspace() {
 	w.clearTransientUI()
 	w.clearCloseConfirm()
 	w.detached = false
+	w.detachedInactive = false
 	win := w.detachedWindow.Swap(nil)
 	state.chrome.geometry.valid = false
 	if win != nil {
@@ -243,6 +246,21 @@ func (w *sftpWindow) detachedConfig(width, height int, origin *gfx.Point) app.Co
 	}
 	cfg := desktop.Configure(w.ensureDetachedPage(), base)
 	cfg.Paint = w.paintDetachedWindow
+	previousActivate := cfg.OnActivate
+	cfg.OnActivate = func() {
+		w.detachedInactive = false
+		if previousActivate != nil {
+			previousActivate()
+		}
+	}
+	previousDeactivate := cfg.OnDeactivate
+	cfg.OnDeactivate = func() gfx.EventResult {
+		w.detachedInactive = true
+		if previousDeactivate != nil {
+			return previousDeactivate()
+		}
+		return gfx.EventResult{}
+	}
 	pagePointer := cfg.OnPointer
 	cfg.OnPointer = func(event gfx.PointerEvent) gfx.EventResult {
 		if res, handled := w.chipDrag.handlePointer(w.owner, event, hitSFTPDetachedChip, moduleSFTPWorkspace,
@@ -393,6 +411,7 @@ func (w *sftpWindow) onDetachedClosed() {
 		return
 	}
 	w.detached = false
+	w.detachedInactive = false
 	w.detachedWindow.Store(nil)
 	w.clearTransientUI()
 	w.clearCloseConfirm()
