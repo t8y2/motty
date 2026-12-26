@@ -1127,7 +1127,7 @@ func (w *remoteToolsWindow) declarePrototypePrimaryToolbar() remoteTab {
 	dangling := w.ui.remoteCachedDanglingCount()
 	// Wrap the two groups by their measured widths, including counts, the
 	// selected Docker context and the localized auto-refresh label.
-	ui.Flow().Gap(10).LineGap(8).Items(ui.Center).Shrink(0).FillWidth().Background(rp.recessed).
+	ui.Flow().Gap(10).LineGap(8).Items(ui.Center).Shrink(0).FillWidth().Background(w.owner.interfaceGroundPassthrough(rp.recessed)).
 		PadSides(8, 16, 8, 16).Children(func() {
 		if w.mode == remoteModeProcesses {
 			w.declareProcessScopeStrip(rp)
@@ -1168,39 +1168,14 @@ func (w *remoteToolsWindow) declarePrototypePrimaryToolbar() remoteTab {
 			w.declareRefreshControls()
 			w.declarePrototypeSudo(rp)
 		})
-	}
-
-	if inline {
-		ui.Row().Shrink(0).FillWidth().Background(w.owner.interfaceGroundPassthrough(rp.recessed)).
-			PadSides(8, 16, 8, 16).Items(ui.Center).Gap(10).Children(func() {
-			if w.mode == remoteModeProcesses {
-				w.declareProcessScopeStrip(rp)
-			} else {
-				w.declareContainerTabStrip(rp, dangling)
-			}
-			declareControls()
-		})
-	} else {
-		ui.Column().Shrink(0).FillWidth().Background(w.owner.interfaceGroundPassthrough(rp.recessed)).
-			PadSides(8, 16, 8, 16).Gap(8).Children(func() {
-			ui.Row().FillWidth().Items(ui.Center).Children(func() {
-				if w.mode == remoteModeProcesses {
-					w.declareProcessScopeStrip(rp)
-				} else {
-					w.declareContainerTabStrip(rp, dangling)
-				}
-				ui.Spacer()
-			})
-			declareControls()
-		})
-	}
+	})
 	ui.Slot().Height(1).FillWidth().Shrink(0).Background(rp.border)
 	return tab
 }
 
 func (w *remoteToolsWindow) declareContainerTabStrip(rp remoteVisualColors, dangling int) {
 	view := &w.ui.remote
-	ui.Row().Height(34).PadSides(2, 3, 2, 3).Radius(9).Items(ui.Center).Gap(2).Shrink(1).
+	ui.Flow().Gap(2).Items(ui.Center).PadSides(2, 3, 2, 3).Radius(9).
 		Draw(func(d *ui.DrawContext) {
 			paintRoundedBorder(d.Canvas, d.Rect, 9, 1, rp.border, rp.shell)
 		}).Children(func() {
@@ -1366,8 +1341,8 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 	}
 	query := search.queryEditor().String()
 
-	ui.Row().Height(46).Shrink(0).FillWidth().Background(w.owner.interfaceGroundPassthrough(rp.shell)).
-		PadSides(0, 16, 0, 16).Items(ui.Center).Gap(10).Children(func() {
+	ui.Flow().Shrink(0).FillWidth().Background(w.owner.interfaceGroundPassthrough(rp.shell)).
+		PadSides(8, 16, 8, 16).Items(ui.Center).Gap(10).Children(func() {
 		// Compact search field (260-340px)
 		field := ui.TextField(&search.field, m.RemoteSearch, w.ui.remoteSearchPlaceholder(tab), ui.WithID(w.ui.remoteSearchID())).
 			Width(310).Height(30).Shrink(1).Icon(lucideIcons[iconSearch]).NavigationKeys()
@@ -1393,7 +1368,7 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 			}
 			stoppedCount := len(view.containers) - runningCount
 			counts := [3]int{len(view.containers), runningCount, stoppedCount}
-			ui.Row().Height(30).PadSides(2, 3, 2, 3).Radius(7).Items(ui.Center).Gap(2).Shrink(0).
+			ui.Flow().PadSides(2, 3, 2, 3).Radius(7).Items(ui.Center).Gap(2).
 				Draw(func(d *ui.DrawContext) {
 					paintRoundedBorder(d.Canvas, d.Rect, 7, 1, rp.border, rp.recessed)
 				}).Children(func() {
@@ -1481,7 +1456,7 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 		case remoteImages:
 			dangling := w.ui.danglingImageCount()
 			counts := [2]int{len(view.resources), dangling}
-			ui.Row().Height(30).PadSides(2, 3, 2, 3).Radius(7).Items(ui.Center).Gap(2).Shrink(0).
+			ui.Flow().PadSides(2, 3, 2, 3).Radius(7).Items(ui.Center).Gap(2).
 				Draw(func(d *ui.DrawContext) {
 					paintRoundedBorder(d.Canvas, d.Rect, 7, 1, rp.border, rp.recessed)
 				}).Children(func() {
