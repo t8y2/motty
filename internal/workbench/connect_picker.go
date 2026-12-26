@@ -60,6 +60,40 @@ func (state *State) openHostDialogFromConnectPicker() {
 	state.openNewHostDialog()
 }
 
+func (state *State) newTab() {
+	if !state.terminalOnly {
+		if host, ok := state.hostByCatalogID(state.newTabHostID); ok {
+			previous := state.activeSessionID
+			state.clickConnectPick(hitConnectPickList.At(int(host.ID)))
+			if state.activeSessionID != previous && state.modal == modalNone && state.terminalPage() && state.pendingFocus.IsZero() {
+				state.returnKeyboardToTerminal()
+			}
+			return
+		}
+		if localShellSettingVisible() {
+			state.refreshLocalShells()
+		}
+		if len(state.hosts) > 0 || localShellSettingVisible() && state.visibleShellCount() > 1 {
+			state.showConnectPicker(0)
+			return
+		}
+	}
+	state.clickConnectPick(hitConnectPickLocal)
+	state.pendingFocus = state.activeTerminalFocusHit()
+}
+
+// A secondary press always offers a choice, even with a default host.
+func (state *State) newTabSecondaryPress(canvas *gfx.Canvas, id gfx.ID) {
+	if state.terminalOnly {
+		state.openLocalShellPickerOn(canvas, id, false)
+		return
+	}
+	if event, ok := canvas.PointerOn(id); ok && event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary {
+		state.openConnectPicker()
+		canvas.Consume()
+	}
+}
+
 func (state *State) openConnectPicker() {
 	state.openConnectPickerFor(0)
 }
@@ -71,6 +105,10 @@ func (state *State) openConnectPickerFor(switchSession uint32) {
 	if localShellSettingVisible() {
 		state.refreshLocalShells()
 	}
+	state.showConnectPicker(switchSession)
+}
+
+func (state *State) showConnectPicker(switchSession uint32) {
 	state.commandPalette.connect, state.commandPalette.snippets = true, false
 	state.commandPalette.workspaces, state.commandPalette.switchSession = false, switchSession
 	// The shells list opens the way the user left it: expanding it is a choice

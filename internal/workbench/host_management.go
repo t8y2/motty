@@ -277,6 +277,7 @@ func (state *State) openEditHostID(id uint32) {
 	if host.isWSL() {
 		state.listWSLDistros()
 	}
+	state.editor.newTabDefault = host.CatalogID != "" && state.newTabHostID == host.CatalogID
 	state.editor.agentAccess = host.isSSH() && state.agentHosts[host.CatalogID]
 	state.prepareOTPState(host)
 	state.loadExpect(host)
@@ -457,7 +458,14 @@ func (state *State) submitHostDialog() {
 		}
 		// Editing may open or close the host's existing entry to agents.
 		state.setAgentAccess(candidate, state.editor.agentAccess)
-		rollbackAgentAccess := func() {
+		previousDefault := state.newTabHostID
+		if state.editor.newTabDefault {
+			state.newTabHostID = candidate.CatalogID
+		} else if previousDefault == candidate.CatalogID {
+			state.newTabHostID = ""
+		}
+		rollbackDialogSettings := func() {
+			state.newTabHostID = previousDefault
 			state.agentHostMode = previousAgentMode
 			if hadAgentAccess {
 				state.agentHosts[candidate.CatalogID] = previousAgentAccess
@@ -471,7 +479,7 @@ func (state *State) submitHostDialog() {
 		} else {
 			vaultFile := state.secrets.vault
 			if vaultFile == nil {
-				rollbackAgentAccess()
+				rollbackDialogSettings()
 				state.dialogError = state.messages.Tools.ProxyErrorNoVault
 				return
 			}
@@ -483,7 +491,7 @@ func (state *State) submitHostDialog() {
 			})
 		}
 		if commitErr != nil {
-			rollbackAgentAccess()
+			rollbackDialogSettings()
 			if errors.Is(commitErr, configstore.ErrConflict) {
 				// Roll back staged values and release any vault lock before reading
 				// the winning configuration. Leave the form and its draft open.
@@ -605,6 +613,10 @@ func (state *State) saveNewHostFromDialog(candidate Host, refreshConflict bool) 
 		state.agentHostMode = agentHostModeFollow
 	}
 	state.setAgentAccess(candidate, agentAccess)
+	previousDefault := state.newTabHostID
+	if state.editor.newTabDefault {
+		state.newTabHostID = candidate.CatalogID
+	}
 	state.nextHostID++
 	state.hosts = append(state.hosts, candidate)
 	state.selectedHostID = candidate.ID
@@ -612,6 +624,7 @@ func (state *State) saveNewHostFromDialog(candidate Host, refreshConflict bool) 
 		state.agentHostMode = previousAgentMode
 		index := state.hostDialogCandidateIndex(candidate)
 		if index >= 0 {
+			state.newTabHostID = previousDefault
 			state.hosts = append(state.hosts[:index], state.hosts[index+1:]...)
 			if state.nextHostID == previousNextHostID+1 {
 				state.nextHostID = previousNextHostID
@@ -1043,6 +1056,9 @@ func (state *State) confirmDeleteHosts() {
 	}
 	for _, host := range selected {
 		state.unlinkNoteHost(host.CatalogID)
+		if state.newTabHostID == host.CatalogID {
+			state.newTabHostID = ""
+		}
 	}
 	// The folders were the hosts' homes, not the hosts: deleting a host must
 	// leave the folder behind so the next host can be put in it. Mark every

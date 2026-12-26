@@ -1049,6 +1049,7 @@ var TraditionalMessages = Messages{
 	FieldPort:                            "連接埠",
 	FieldTags:                            "標籤",
 	FieldTagsPlaceholder:                 "選擇或輸入標籤",
+	NewTabDefault:                        "設為新分頁的預設主機",
 	FieldHostNotes:                       "備註",
 	FieldHostNotesPlaceholder:            "填寫使用說明、部署應用或其他人員使用資訊",
 	HostTagsEmpty:                        "暫無標籤，輸入即可建立",

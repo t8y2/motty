@@ -1379,10 +1379,8 @@ func (state *State) declareWindowBar(bar *windowBar, probe, backdrop bool, geome
 					}
 				})
 				state.barButton(probe, hitNewTab, iconPlus, m.LabelNewTab)
-				if state.terminalOnly && !probe {
-					// The button starts the default shell; a secondary press picks
-					// another, as on the sidebar's Local Terminal row.
-					state.openLocalShellPickerOn(ui.Canvas(), hitNewTab, false)
+				if !probe {
+					state.newTabSecondaryPress(ui.Canvas(), hitNewTab)
 				}
 			})
 			if !probe {
@@ -2180,11 +2178,11 @@ type chromeLayout struct {
 	hostFormViewportDraw  func(*ui.DrawContext)
 	hostFormFieldsDraw    func(*ui.DrawContext)
 	hostTypeChooserDraw   func(*ui.DrawContext)
-	// hostTestButton, hostTestMessage, hostCancelButton and hostSubmitButton are
-	// the host form footer's page controls; the message slot's Draw keeps the
+	// The host form footer's page controls. The message slot's Draw keeps the
 	// controls in the form's tab ring and paints what the last test found.
 	hostTestButton      ui.Box
 	hostTestMessage     ui.Box
+	hostDefaultCheck    ui.Box
 	hostCancelButton    ui.Box
 	hostSubmitButton    ui.Box
 	hostTestMessageDraw func(*ui.DrawContext)
@@ -4229,6 +4227,8 @@ func (state *State) declareHostDialogFooter(cancel, submit string) {
 			chrome.hostTestMessage = ui.Slot().Grow(1).MarginLeft(gap / 2)
 			chrome.hostTestMessage.Draw(chrome.hostTestMessageDraw)
 		}
+		chrome.hostDefaultCheck = ui.Checkbox(state.pageFlag(state.editor.newTabDefault), m.NewTabDefault).
+			Hit(hitDialogNewTabDefault, m.NewTabDefault).Shrink(0)
 		chrome.hostCancelButton = ui.Button(cancel).Secondary().Hit(hitDialogCancel, cancel)
 		chrome.hostSubmitButton = ui.Button(submit).Primary().Hit(hitDialogSubmit, submit)
 	})
@@ -4241,6 +4241,9 @@ func (state *State) drawHostTestMessage(d *ui.DrawContext) {
 	form := &state.editor.form
 	if chrome.hostTestButton.Valid() {
 		form.addStop(hitDialogTest, chrome.hostTestButton.Rect(), false)
+	}
+	if chrome.hostDefaultCheck.Valid() {
+		form.addStop(hitDialogNewTabDefault, chrome.hostDefaultCheck.Rect(), false)
 	}
 	if chrome.hostCancelButton.Valid() {
 		form.addStop(hitDialogCancel, chrome.hostCancelButton.Rect(), false)
