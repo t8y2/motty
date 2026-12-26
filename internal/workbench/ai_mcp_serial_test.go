@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,17 +14,49 @@ import (
 	"motty/internal/sshconn"
 )
 
+type serialMCPClient struct {
+	*AIHub
+	t     *testing.T
+	state *State
+	wake  <-chan struct{}
+}
+
+// Only the test goroutine runs window callbacks, including those posted by
+// background log writers. The MCP request waits for its replies off-window.
+func (client serialMCPClient) dispatch(ctx context.Context, name string, raw []byte) gate.Result {
+	client.t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, serialReopenWait)
+	defer cancel()
+	done := make(chan gate.Result, 1)
+	go func() { done <- client.AIHub.dispatch(ctx, name, raw) }()
+	for {
+		select {
+		case result := <-done:
+			if ctx.Err() == nil {
+				return result
+			}
+		case <-ctx.Done():
+		case <-client.wake:
+			client.state.drainAI()
+			continue
+		}
+		client.t.Fatalf("dispatch %s: %v", name, ctx.Err())
+	}
+}
+
 // serialMCPFixture opens a desktop serial console tab whose device is a
 // scripted shell, and a hub through which MCP clients reach that desktop.
-func serialMCPFixture(t *testing.T) (*AIHub, *State, *Session, *streamWorld) {
+func serialMCPFixture(t *testing.T) (serialMCPClient, *State, *Session, *streamWorld) {
 	t.Helper()
 	_, options := newWorld(t)
+	wake := make(chan struct{}, 1)
+	options.Invalidate = func() {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
 	state := newTestState(t, options)
-	state.options.Invalidate = func() {}
-	// Run posted window work inline, as the other MCP fixtures do; the test
-	// goroutine is the window loop here.
-	state.SetPost(func(fn func()) { fn() })
-	state.ai.backend = &aiBackend{state: state}
 	streams := &streamWorld{}
 	streams.install(state)
 	addStreamHost(state, Host{Label: "Console", Address: "/dev/ttyUSB0", Protocol: protocolSerial, Line: serial.Default})
@@ -34,7 +67,7 @@ func serialMCPFixture(t *testing.T) (*AIHub, *State, *Session, *streamWorld) {
 	}
 	waitUntil(t, state, "the serial shell", func() bool { return session.term.shell != nil && session.phase == sshconn.PhaseConnected })
 	hub := &AIHub{windows: []*hubWindow{{id: 1, state: state}}, mode: gate.ModeAllowAll, calls: t.Context()}
-	return hub, state, session, streams
+	return serialMCPClient{AIHub: hub, t: t, state: state, wake: wake}, state, session, streams
 }
 
 // serialStructured decodes the JSON body of a successful serial tool result.

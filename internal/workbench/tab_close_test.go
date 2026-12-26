@@ -143,7 +143,6 @@ func TestALocalShellThatMayBeRunningStillAsks(t *testing.T) {
 // closing it.
 func TestClosingTheLastTerminalTabHandsOverToTheSettingsTab(t *testing.T) {
 	state, _, _, _ := liveSession(t)
-	state.options.Invalidate = func() {}
 	windowClosed := false
 	state.options.CloseWindow = func() { windowClosed = true }
 	state.closeConfirmOff = true
@@ -173,7 +172,6 @@ func TestClosingTheLastTerminalTabHandsOverToTheSettingsTab(t *testing.T) {
 // settings in front rather than switching to the terminal page or closing.
 func TestClosingABackgroundTerminalTabKeepsSettingsInFront(t *testing.T) {
 	state, _, _, _ := liveSession(t)
-	state.options.Invalidate = func() {}
 	windowClosed := false
 	state.options.CloseWindow = func() { windowClosed = true }
 	state.closeConfirmOff = true
@@ -197,7 +195,6 @@ func TestClosingABackgroundTerminalTabKeepsSettingsInFront(t *testing.T) {
 // close and must hand over to the open settings tab too.
 func TestClosingTheLastPaneSessionHandsOverToTheSettingsTab(t *testing.T) {
 	state, _, _, _ := liveSession(t)
-	state.options.Invalidate = func() {}
 	windowClosed := false
 	state.options.CloseWindow = func() { windowClosed = true }
 	state.closeConfirmOff = true
@@ -247,7 +244,6 @@ func TestClosingADocumentTabHandsOverToTheSettingsTabOnItsRight(t *testing.T) {
 // document tab wherever it stands.
 func TestClosingTheSettingsTabHandsOverToTheTabOnItsRight(t *testing.T) {
 	state, _, _, _ := liveSession(t)
-	state.options.Invalidate = func() {}
 	doc := &fileDocument{owner: state, cacheKey: "doc-1", name: "notes.txt"}
 	state.openDocumentInMainTab(doc)
 	state.openSettings()
