@@ -338,7 +338,7 @@ func (state *State) hostPickerOption(id uint32) ui.ComboboxOption {
 	}
 	detail := host.Address
 	if group := strings.TrimSpace(host.Group); group != "" {
-		detail = group + " · " + detail
+		detail = group + " / " + detail
 	}
 	return ui.ComboboxOption{Label: host.Label, Detail: detail}
 }
@@ -998,7 +998,7 @@ func (state *State) refreshProxy(route *proxyRecord, routeIndex map[uint32]int) 
 	route.label = labels.String()
 	jumpCell := jump.Label
 	if route.ViaShell {
-		jumpCell += " · " + state.messages.ProxyViaShellTag
+		jumpCell += " (" + state.messages.ProxyViaShellTag + ")"
 	}
 	route.cells = [4]string{target.Label, jumpCell, status, targets.String()}
 }

@@ -13,13 +13,13 @@ settle 600
 click "行为"
 settle 600
 expect text "双击标签页"
-expect text "编号快捷键"
+expect text "按编号切换标签"
 shot /tmp/settings-terminal-behavior.png
 click "补全与自动化"
 settle 600
 scroll 900 500 0 900
 settle 600
-expect text "密码提示辅助"
+expect text "在密码提示处选择已保存的密码"
 shot /tmp/settings-terminal-assist.png
 click "通用"
 settle 600

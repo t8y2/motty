@@ -267,7 +267,7 @@ func (state *State) rebuildCommandPalette() {
 			palette.add(messages.Tools.ImportSessions, hitImportSessions)
 		}
 		for _, host := range state.hosts {
-			palette.addDetailed(messages.Connect+" · "+host.Label, state.sessionAddress(host), hitConnectPickList.At(int(host.ID)))
+			palette.addDetailed(messages.Connect+" "+host.Label, state.sessionAddress(host), hitConnectPickList.At(int(host.ID)))
 			entry := &palette.entries[len(palette.entries)-1]
 			entry.primary = host.Label
 			entry.searchOnly = true

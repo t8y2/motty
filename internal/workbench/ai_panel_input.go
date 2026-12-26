@@ -273,7 +273,7 @@ func (state *State) declareAIComposerRow(body *aiBody) {
 		return
 	}
 	running := ai.run != nil
-	_, hasModel := state.aiModelText()
+	hasModel := state.aiHasModel()
 	disabled := !running && (!state.aiCanSend() || !hasModel)
 
 	ui.Row().Height(aiSendSize+8).PadSides(0, 10, 6, 10).Gap(4).Items(ui.Center).Children(func() {
@@ -788,8 +788,9 @@ func (state *State) declareAIAutoScopeChip() ui.Box {
 		icon = iconCircleCheck
 	}
 	display := label
-	if !isAsk && panel.rect.Width >= 430 {
-		display = m.ModeAgent + " · " + label
+	showMode := !isAsk && panel.rect.Width >= 430
+	if showMode {
+		display = m.ModeAgent + " (" + label + ")"
 	}
 
 	var fill gfx.Color
@@ -807,7 +808,10 @@ func (state *State) declareAIAutoScopeChip() ui.Box {
 	box := ui.Row().Height(aiSendSize-2).PadX(8).Gap(4).Shrink(0).Items(ui.Center).Background(fill).Radius((aiSendSize-2)/2).
 		HitWith(hitAIAutoScope, display, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.AutoScopeHint, Expanded: panel.autoMenu}).Children(func() {
 		ui.Icon(lucideIcons[icon]).Size(13, 13).Color(iconColor).Shrink(0)
-		ui.Text(display).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(textColor).Ellipsis()
+		if showMode {
+			ui.Text(m.ModeAgent).FontSize(metrics.FontSizeS).Color(pal.muted).Shrink(0)
+		}
+		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(textColor).Ellipsis()
 	})
 	if panel.autoMenu {
 		state.declareAIAutoScopeMenu(box)

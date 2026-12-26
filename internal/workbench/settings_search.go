@@ -426,7 +426,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.closeActionVisible() {
 		row(settingsGeneral, tools.GeneralClose, "")
 	}
-	row(settingsGeneral, tools.GeneralKeepWindows, tools.GeneralKeepWindowsDescription)
+	row(settingsGeneral, tools.GeneralKeepWindows, "")
 	if state.options.NewWindow != nil {
 		row(settingsGeneral, tools.GeneralRelaunch, "")
 	}
@@ -437,38 +437,38 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsGeneral, m.SettingsOutputAlerts, m.SettingsOutputAlertsDescription)
 	row(settingsGeneral, m.SettingsToastPosition, "")
 	group(settingsGeneral, m.SettingsSecWorkspace, m.SettingsSecWorkspace, "")
-	row(settingsGeneral, m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanesDescription)
-	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
-	row(settingsGeneral, m.SettingsRDPConfirmFiles, m.SettingsRDPConfirmFilesDescription)
+	rowSearch(settingsGeneral, m.SettingsWorkspaceMaxPanes, "", "分屏 分割窗格 split panes")
 	if state.options.D3D11Renderer {
-		rowSearch(settingsGeneral, m.SettingsD3D11Memory, m.SettingsD3D11MemoryDescription, "graphics GPU memory")
+		rowSearch(settingsGeneral, m.SettingsD3D11Memory, m.SettingsD3D11MemoryDescription, "graphics GPU memory 显卡内存优化 顯卡記憶體最佳化")
 	}
 	if !state.terminalOnly {
 		group(settingsGeneral, m.SettingsSecToolbars, m.SettingsSecToolbars, "")
 		// Floating RDP is set on the window toolbar's sheet, found by its row.
-		row(settingsGeneral, m.Toolbars.Window, m.Toolbars.Description)
-		group(settingsGeneral, m.Toolbars.Window, m.HostsPanel.FloatRDP, m.HostsPanel.FloatRDPDescription)
+		rowSearch(settingsGeneral, m.Toolbars.Window, "", "图标 圖示 自定义 自訂 customize")
+		group(settingsGeneral, m.Toolbars.Window, m.HostsPanel.FloatRDP, "")
 		for _, label := range []string{m.Toolbars.Terminal, m.Toolbars.SFTP} {
-			row(settingsGeneral, label, m.Toolbars.Description)
+			row(settingsGeneral, label, "")
 		}
-		row(settingsGeneral, m.SettingsSidebar, m.SettingsSidebarHint)
-		group(settingsGeneral, m.SettingsSidebar, m.HideAppNavigation, m.HideAppNavigationDescription)
+		rowSearch(settingsGeneral, m.SettingsToolbarPosition, "", "文件工具栏 檔案工具列 file toolbar")
+		row(settingsGeneral, m.SettingsSidebar, "")
+		add(settingsEntry{category: settingsGeneral, anchor: m.SettingsSidebar, label: m.HideAppNavigation, search: m.SettingsSidebar})
 		if state.options.OpenContentWindow != nil {
 			mw := m.ModuleWindows
-			moduleAlias := "separate window pop out detach floating process container docker podman 独立窗口 弹出 分离 弹窗 进程 容器 視窗 彈出 行程"
-			rowSearch(settingsGeneral, mw.Group, mw.GroupDescription, moduleAlias)
+			moduleAlias := "模块窗口行为 模組視窗行為 module window behavior separate window pop out detach floating process container docker podman 独立窗口 弹出 分离 弹窗 进程 容器 視窗 彈出 行程"
+			rowSearch(settingsGeneral, mw.Group, "", moduleAlias)
 			for mod := detachableModule(0); mod < detachableModuleCount; mod++ {
-				group(settingsGeneral, mw.Group, state.moduleLabel(mod), state.moduleDescription(mod))
+				group(settingsGeneral, mw.Group, state.moduleLabel(mod), "")
 			}
 		}
 	}
-	row(settingsGeneral, tools.DiagnosticsRow, tools.DiagnosticsDescription)
+	rowSearch(settingsGeneral, tools.DiagnosticsRow, "", "日志 日誌 log bug report")
 
-	// The Theme section shares its name with its first row, which the row's
-	// entry finds.
+	if m.SettingsSecTheme != m.SettingsAppearance {
+		group(settingsAppearance, m.SettingsSecTheme, m.SettingsSecTheme, "")
+	}
 	row(settingsAppearance, m.SettingsAppearance, "")
 	row(settingsAppearance, m.SettingsAppearanceFollowTerminal, "")
-	rowSearch(settingsAppearance, m.SettingsAnimationsOff, "", "motion animation reduce transition")
+	rowSearch(settingsAppearance, m.SettingsAnimations, "", m.SettingsAnimationsOff+" motion animation reduce transition")
 	if state.appearanceMode == appearanceCustom {
 		themes := m.Themes
 		group(settingsAppearance, themes.InterfaceColors, themes.InterfaceColors, "")
@@ -484,8 +484,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	group(settingsAppearance, m.SettingsSecShape, m.SettingsSecShape, "")
 	rowSearch(settingsAppearance, m.SettingsCorners, "", "round square rounded corner radius")
-	rowSearch(settingsAppearance, m.SettingsIconColor, m.SettingsIconColorDescription, "logo icon taskbar dock tray")
-	rowSearch(settingsAppearance, m.SettingsLogoSize, m.SettingsLogoSizeDescription, "logo wordmark size small standard large compact")
+	rowSearch(settingsAppearance, m.SettingsIconColor, "", "logo icon taskbar dock tray")
+	rowSearch(settingsAppearance, m.SettingsLogoSize, "", "logo wordmark size small standard large compact")
 	group(settingsAppearance, m.SettingsSecText, m.SettingsSecText, "")
 	row(settingsAppearance, m.SettingsTextSize, "")
 	if state.interfaceFontRowVisible() {
@@ -501,7 +501,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsAppearance, m.Themes.InterfaceBackgroundOpacity, m.Themes.InterfaceOpacityDescription)
 	}
 	if state.canSetTerminalTransparency() {
-		rowSearch(settingsAppearance, m.SettingsTransparency, m.SettingsTransparencyDescription, "opacity transparency translucent")
+		rowSearch(settingsAppearance, m.SettingsTransparency, "", "opacity transparency translucent")
 		if state.options.WindowBlur {
 			rowSearch(settingsAppearance, m.SettingsTerminalBlur, m.SettingsTerminalBlurDescription, "blur frosted glass")
 		}
@@ -511,19 +511,16 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsAppearance, m.SettingsTabIcons, "")
 	row(settingsAppearance, m.SettingsTabHover, "")
 	if state.tabOrientation == tabsHorizontal {
-		row(settingsAppearance, m.SettingsHorizontalTabWidthMode, m.SettingsHorizontalTabWidthModeDescription)
-		row(settingsAppearance, m.SettingsHorizontalTabWidth, m.SettingsHorizontalTabWidthDescription)
+		row(settingsAppearance, m.SettingsHorizontalTabWidthMode, "")
+		row(settingsAppearance, m.SettingsHorizontalTabWidth, "")
 	} else {
-		row(settingsAppearance, m.SettingsTabsAutoHide, m.SettingsTabsAutoHideDescription)
-		row(settingsAppearance, m.SettingsTabsGrouping, m.SettingsTabsGroupingDescription)
-	}
-	if !state.terminalOnly {
-		row(settingsAppearance, m.SettingsToolbarPosition, m.SettingsToolbarPositionDescription)
+		row(settingsAppearance, m.SettingsTabsAutoHide, "")
+		row(settingsAppearance, m.SettingsTabsGrouping, "")
 	}
 
 	if state.options.SetGlobalToggleShortcut != nil {
 		group(settingsShortcuts, m.ShortcutsGlobalGroup, m.ShortcutsGlobalGroup, "")
-		rowSearch(settingsShortcuts, m.ShortcutGlobalToggle, m.ShortcutGlobalToggleDescription, state.globalToggleLabel()+" global hotkey summon toggle show hide quake 全局 热键 呼出 隐藏 唤出")
+		rowSearch(settingsShortcuts, m.ShortcutGlobalToggle, "", state.globalToggleLabel()+" global hotkey summon toggle show hide quake 全局 热键 呼出 隐藏 唤出")
 	}
 	if primaryModifier == gfx.ModifierMeta {
 		group(settingsShortcuts, m.ShortcutsDesktopGroup, m.ShortcutsDesktopGroup, "")
@@ -534,7 +531,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	row(settingsShortcuts, m.ShortcutsTerminalPriority, m.ShortcutsTerminalPriorityDescription)
 	if state.closeTabCtrlW() {
-		row(settingsShortcuts, m.ShortcutsCtrlWCloseTab, m.ShortcutsCtrlWCloseTabDescription)
+		rowSearch(settingsShortcuts, m.ShortcutsCtrlWCloseTab, "", "Ctrl+W")
 	}
 	// The shortcuts in their groups, as the page lists them: each group's
 	// title, then its actions.
@@ -547,20 +544,20 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	group(settingsShortcuts, m.Completion.KeysGroup, m.Completion.KeysGroup, "")
 	for _, help := range state.completionKeys() {
-		row(settingsShortcuts, help.label, help.keys+" "+help.description)
+		rowSearch(settingsShortcuts, help.label, "", help.keys)
 	}
 	// Terminal, in the order and on the sub-pages its page shows them.
 	tab = settingsTabTerminalDisplay
-	group(settingsTerminal, tools.SchemeGroup, tools.SchemeGroup, tools.SchemeDescription)
+	rowSearch(settingsTerminal, tools.SchemeGroup, "", "主题 主題 颜色 顏色 theme colors")
 	group(settingsTerminal, m.SettingsSecFont, m.SettingsSecFont, "")
 	row(settingsTerminal, m.SettingsTerminalFontSize, "")
-	row(settingsTerminal, tools.LineHeightRow, "")
+	rowSearch(settingsTerminal, tools.LineHeightRow, "", "终端行高 終端機行高")
 	row(settingsTerminal, m.SettingsTerminalFontFamily, "")
 	row(settingsTerminal, tools.FontFallbackRow, tools.FontFallbackEmpty)
 	row(settingsTerminal, m.SettingsTerminalLigatures, m.SettingsTerminalLigaturesDescription)
-	row(settingsTerminal, m.SettingsTerminalWheelZoom, m.SettingsTerminalWheelZoomDescription)
-	row(settingsTerminal, m.SettingsTerminalCommandBlocks, m.SettingsTerminalCommandBlocksDescription)
-	row(settingsTerminal, tools.IntenseRow, tools.IntenseDescription)
+	row(settingsTerminal, state.wheelZoomLabel(), "")
+	rowSearch(settingsTerminal, m.SettingsTerminalCommandBlocks, "", "折叠输出 摺疊輸出 fold output")
+	rowSearch(settingsTerminal, tools.IntenseRow, "", "字重 亮度 bold bright")
 	group(settingsTerminal, m.SettingsSecCursor, m.SettingsSecCursor, "")
 	row(settingsTerminal, tools.CursorShapeRow, "")
 	row(settingsTerminal, tools.CursorThicknessRow, "")
@@ -571,69 +568,70 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		row(settingsTerminal, tools.CursorTrailFastRow, tools.CursorTrailFastDescription)
 		row(settingsTerminal, tools.CursorTrailSlowRow, tools.CursorTrailSlowDescription)
 	}
-	row(settingsTerminal, tools.CursorRow, tools.CursorDescription)
-	row(settingsTerminal, tools.CursorProgramRow, tools.CursorProgramDescription)
+	row(settingsTerminal, tools.CursorRow, "")
+	row(settingsTerminal, tools.CursorProgramRow, "")
 	group(settingsTerminal, m.SettingsSecLayout, m.SettingsSecLayout, "")
 	row(settingsTerminal, tools.PaddingRow, "")
 	row(settingsTerminal, tools.GutterRow, "")
 	rowSearch(settingsTerminal, tools.GutterMillis, "", "毫秒 时间戳 串口 日志 毫秒级 millisecond milliseconds timestamp time serial ms")
-	row(settingsTerminal, m.SettingsTerminalScrollback, m.SettingsTerminalScrollbackDescription)
+	rowSearch(settingsTerminal, m.SettingsTerminalScrollback, "", "回滚行数 回捲行數 scrollback 历史输出 歷史輸出")
 	row(settingsTerminal, m.ScrollbackUnlimited, m.ScrollbackUnlimitedDescription)
-	row(settingsTerminal, m.SettingsTerminalScrollbarSize, "")
-	row(settingsTerminal, tools.MenuWordWrap, tools.WordWrapDescription)
+	rowSearch(settingsTerminal, m.SettingsTerminalScrollbarSize, "", "终端滚动条宽度 終端機捲軸寬度")
+	rowSearch(settingsTerminal, tools.MenuWordWrap, "", "Shift+滚轮 Shift+滾輪 horizontal scroll")
 	row(settingsTerminal, tools.TerminalBottomRows, "")
-	row(settingsTerminal, m.SettingsSixelCompatMode, m.SettingsSixelCompatModeDescription)
+	rowSearch(settingsTerminal, m.SettingsSixelCompatMode, "", "Sixel relay")
 	group(settingsTerminal, tools.BgGroup, tools.BgGroup, "")
 	row(settingsTerminal, tools.BgEnabled, "")
 	row(settingsTerminal, tools.BgRow, tools.BgRowNone)
 	row(settingsTerminal, tools.BgGlobal, "")
-	row(settingsTerminal, tools.BgHideApplication, tools.BgHideApplicationDescription)
+	row(settingsTerminal, tools.BgHideApplication, "")
 	row(settingsTerminal, tools.BgVisibility, "")
 	row(settingsTerminal, tools.BgBlur, "")
 
 	tab = settingsTabTerminalInput
 	group(settingsTerminal, m.SettingsSecKeyboard, m.SettingsSecKeyboard, "")
-	row(settingsTerminal, m.SettingsTerminalOption, m.SettingsTerminalOptionDescription)
+	rowSearch(settingsTerminal, m.SettingsTerminalOption, "", "Option Meta Esc")
 	if platformPastesOnCtrlV() {
-		row(settingsTerminal, tools.CtrlVPasteRow, tools.CtrlVPasteDescription)
+		rowSearch(settingsTerminal, tools.CtrlVPasteRow, "", "Ctrl+Shift+V")
 	}
 	group(settingsTerminal, m.SettingsSecMouse, m.SettingsSecMouse, "")
 	row(settingsTerminal, tools.InputClickRow, tools.InputClickDescription)
 	row(settingsTerminal, tools.RightClickPasteRow, tools.RightClickPasteDescription)
 	row(settingsTerminal, tools.MiddleClickPasteRow, tools.MiddleClickPasteDescription)
-	row(settingsTerminal, tools.LinkDetectRow, tools.LinkDetectDescription)
+	row(settingsTerminal, tools.LinkDetectRow, "")
 	row(settingsTerminal, tools.LinkPlainClickRow, tools.LinkPlainClickDescription)
 	row(settingsTerminal, tools.CopyOnSelectRow, "")
-	row(settingsTerminal, tools.WordSeparatorsRow, tools.WordSeparatorsDescription)
+	row(settingsTerminal, tools.WordSeparatorsRow, "")
 	group(settingsTerminal, m.SettingsSecClipboard, m.SettingsSecClipboard, "")
-	row(settingsTerminal, m.SettingsTerminalClipboard, m.SettingsTerminalClipboardDescription)
+	rowSearch(settingsTerminal, m.SettingsTerminalClipboard, m.SettingsTerminalClipboardDescription, "远端剪贴板 遠端剪貼簿 OSC 52 OSC52")
 	row(settingsTerminal, tools.PasteConfirmRow, tools.PasteConfirmDescription)
-	row(settingsTerminal, m.PasteReview.Interval, m.PasteReview.IntervalDescription)
+	rowSearch(settingsTerminal, m.PasteReview.Interval, "", "逐行粘贴 逐行貼上 毫秒 ms")
 	row(settingsTerminal, tools.PasteImageRow, tools.PasteImageDescription)
 
 	tab = settingsTabTerminalBehavior
 	group(settingsTerminal, m.SettingsSecTabs, m.SettingsSecTabs, "")
-	row(settingsTerminal, tools.TabTitleRow, tools.TabTitleDescription)
+	row(settingsTerminal, tools.TabTitleRow, "")
 	row(settingsTerminal, m.SettingsTabDoubleClick, "")
 	row(settingsTerminal, m.SettingsTabNumbers, "")
 	row(settingsTerminal, m.SettingsTabIPSuffix, "")
-	row(settingsTerminal, m.SettingsNumberDuplicateTabs, m.SettingsNumberDuplicateTabsDescription)
-	row(settingsTerminal, m.SettingsTabNumberKeys, m.SettingsTabNumberKeysDescription)
+	row(settingsTerminal, m.SettingsNumberDuplicateTabs, "")
+	rowSearch(settingsTerminal, m.SettingsTabNumberKeys, "", "编号快捷键 編號快捷鍵 数字键 數字鍵 1–9")
 	group(settingsTerminal, m.SettingsSecAlerts, m.SettingsSecAlerts, "")
-	row(settingsTerminal, tools.BellRow, tools.BellDescription)
-	row(settingsTerminal, tools.NotifyRow, tools.NotifyDescription)
-	row(settingsTerminal, tools.LatencyRow, tools.LatencyDescription)
+	rowSearch(settingsTerminal, tools.BellRow, "", "BEL 响铃 響鈴")
+	rowSearch(settingsTerminal, tools.NotifyRow, "", "OSC 9 OSC 777 OSC 99")
+	rowSearch(settingsTerminal, tools.LatencyRow, "", "显示延迟 顯示延遲 RTT 延迟 延遲")
 	group(settingsTerminal, m.SettingsSecConfirm, m.SettingsSecConfirm, "")
-	row(settingsTerminal, tools.CloseConfirmRow, "")
-	row(settingsTerminal, tools.CloseWindowConfirmRow, "")
-	row(settingsTerminal, tools.CopyCredentialConfirmRow, "")
+	rowSearch(settingsTerminal, tools.CloseConfirmRow, "", "关闭运行中的会话前确认")
+	rowSearch(settingsTerminal, tools.CloseWindowConfirmRow, "", "关闭应用窗口前确认")
+	rowSearch(settingsTerminal, tools.CopyCredentialConfirmRow, "", "复制密码前确认")
 	group(settingsTerminal, m.SettingsSecLocal, m.SettingsSecLocal, "")
 	if localShellSettingVisible() {
-		rowSearch(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription, "WSL 自定义 Shell 自訂 Shell custom shell")
-		row(settingsTerminal, m.SettingsLocalStartupCommands, m.SettingsLocalStartupDescription)
+		rowSearch(settingsTerminal, m.SettingsLocalShell, "", "WSL 自定义 Shell 自訂 Shell custom shell")
+		rowSearch(settingsTerminal, m.SettingsLocalStartupCommands, "", "启动参数 环境变量 啟動參數 環境變數 arguments environment variables")
 	}
-	row(settingsTerminal, m.SettingsLocalStart, m.SettingsLocalStartDescription)
-	row(settingsTerminal, tools.ContainerShellRow, tools.ContainerShellDescription)
+	row(settingsTerminal, m.SettingsLocalStart, "")
+	group(settingsTerminal, tools.RemoteTabContainers, tools.RemoteTabContainers, "")
+	rowSearch(settingsTerminal, tools.ContainerShellRow, "", "容器默认终端 容器預設終端 container shell bash sh ash")
 	if state.containerShellMode == containerShellCustom {
 		row(settingsTerminal, tools.ContainerShellCustomRow, tools.ContainerShellCustomDescription)
 	}
@@ -642,11 +640,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		rowSearch(settingsTerminal, tools.AutoLogRow, tools.AutoLogNotice, "自动保存 终端日志 输出日志 串口 自动日志 轮转 分卷 自动儲存 終端日誌 輸出日誌 串列 自動日誌 輪轉 auto save terminal log serial rotation")
 		row(settingsTerminal, tools.AutoLogFolder, "")
 		row(settingsTerminal, tools.AutoLogRetention, tools.AutoLogLimit)
-		row(settingsTerminal, tools.AutoLogSegment, tools.AutoLogSegmentDescription)
+		rowSearch(settingsTerminal, tools.AutoLogSegment, "", "单个文件大小 單一檔案大小 file size")
 		row(settingsTerminal, tools.AutoLogKeep, tools.AutoLogKeepDescription)
 	}
 	row(settingsTerminal, tools.OutputSaveTimeRow, tools.OutputSaveTimeDescription)
-	row(settingsTerminal, tools.OutputLogTimeRow, tools.OutputLogTimeDescription)
+	rowSearch(settingsTerminal, tools.OutputLogTimeRow, "", "日志 时间戳 日誌 時間戳 timestamp")
 	group(settingsTerminal, m.FindSettings.Title, m.FindSettings.Title, "")
 	row(settingsTerminal, m.FindSettings.Foreground, "")
 	row(settingsTerminal, m.FindSettings.Background, "")
@@ -663,19 +661,20 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, state.messages.History.SettingsRow, state.messages.History.SettingsDescription)
 	row(settingsTerminal, state.messages.History.ClearRow, state.messages.History.ClearDescription)
 	group(settingsTerminal, tools.HighlightGroup, tools.HighlightGroup, "")
-	row(settingsTerminal, tools.HighlightEnabled, tools.HighlightEnabledDescription)
+	row(settingsTerminal, tools.HighlightEnabled, "")
 	row(settingsTerminal, tools.HighlightRules, "")
-	row(settingsTerminal, m2.Row, m2.RowDescription)
-	row(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription)
+	group(settingsTerminal, m2.Group, m2.Group, "")
+	rowSearch(settingsTerminal, m2.Row, m2.RowDescription, "自动填充规则 自動填入規則 autofill rules")
+	rowSearch(settingsTerminal, tools.PasswordHintRow, tools.PasswordHintDescription, "密码提示辅助 密碼提示輔助")
 	rowSearch(settingsTerminal, m.Triggers.Group, m.Triggers.Description, "trigger triggers iTerm2")
 	tab = settingsTabNone
 
 	// The pages with sections are listed section by section, in the order they
 	// are painted, so the results come in page order.
 	group(settingsConnection, m.SettingsSecHostDefaults, m.SettingsSecHostDefaults, "")
-	row(settingsConnection, m.SettingsDefaultSSHUsername, m.SettingsDefaultSSHUsernameDescription)
-	row(settingsConnection, m.SettingsPromptSSHUsername, m.SettingsPromptSSHUsernameDescription)
-	row(settingsConnection, m.SettingsDefaultSSHPort, m.SettingsDefaultSSHPortDescription)
+	rowSearch(settingsConnection, m.SettingsDefaultSSHUsername, "", "默认 SSH 用户名 預設 SSH 使用者名稱")
+	row(settingsConnection, m.SettingsPromptSSHUsername, "")
+	rowSearch(settingsConnection, m.SettingsDefaultSSHPort, "", "默认 SSH 端口 預設 SSH 連接埠")
 	group(settingsConnection, m.SettingsSecReliability, m.SettingsSecReliability, "")
 	row(settingsConnection, m.SettingsConnectionTimeout, m.SettingsConnectionTimeoutDescription)
 	// The setting is called "SSH liveness probe" now, but the wording users know
@@ -690,8 +689,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	rowSearch(settingsConnection, m.SettingsConnectionKeepAlive, "", keepAliveAlias)
 	row(settingsConnection, m.SettingsConnectionReconnect, m.SettingsConnectionReconnectDescription)
-	row(settingsConnection, m.SettingsShare, m.SettingsShareDescription)
-	row(settingsConnection, m.SettingsSSHDebugLog, m.SettingsSSHDebugLogDescription)
+	rowSearch(settingsConnection, m.SettingsShare, m.SettingsShareDescription, "共享连接 共用連線 share connections")
+	rowSearch(settingsConnection, m.SettingsSSHDebugLog, "", "连接日志 連線日誌 诊断报告 診斷報告 diagnostics")
 	group(settingsConnection, m.SettingsSecLifecycle, m.SettingsSecLifecycle, "")
 	// The row is named for when the choice acts; users look for the tab it
 	// closes, so the words for that still find it.
@@ -706,9 +705,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	rowSearch(settingsConnection, m.SettingsCloseOnEnd, "", closeOnEndAlias)
 	row(settingsConnection, m.SettingsRestore, m.SettingsRestoreDescription)
-	row(settingsConnection, m.SettingsStartupEnable, m.SettingsStartupEnableDescription)
-	row(settingsConnection, m.SettingsStartupRow, m.SettingsStartupDescription)
-	row(settingsConnection, m.SettingsStartupReuse, m.SettingsStartupReuseDescription)
+	row(settingsConnection, m.SettingsStartupEnable, "")
+	row(settingsConnection, m.SettingsStartupRow, "")
+	row(settingsConnection, m.SettingsStartupReuse, "")
 	monitorAutoAlias := "resource monitor auto open"
 	switch state.language {
 	case i18n.Chinese:
@@ -720,7 +719,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	rowSearch(settingsConnection, m.SettingsMonitorAutoOpen, "", monitorAutoAlias)
 	group(settingsConnection, m.SettingsSecProxy, m.SettingsSecProxy, "")
-	row(settingsConnection, m.SettingsNetworkProxy, m.SettingsNetworkProxyDescription)
+	rowSearch(settingsConnection, m.SettingsNetworkProxy, "", "HTTP_PROXY WSL")
 	row(settingsConnection, tools.ProxyRow, tools.ProxyDescriptionNone)
 	// The profiles and the tags are each a row of their own that opens their
 	// list; the list's buttons are found by the row.
@@ -740,19 +739,20 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	case i18n.Russian:
 		agentAlias += " ключи менеджер паролей"
 	}
-	rowSearch(settingsConnection, m.SettingsSSHAgent, m.SettingsSSHAgentDescription, agentAlias)
-	row(settingsConnection, m.SettingsSSHBrowser, m.SettingsSSHBrowserDescription)
+	rowSearch(settingsConnection, m.SettingsSSHAgent, "", agentAlias)
+	rowSearch(settingsConnection, m.SettingsSSHBrowser, "", "Chromium")
 	if !browserPlatform() {
-		row(settingsConnection, state.messages.SSHSync.ToggleRow, state.messages.SSHSync.ToggleDescription)
+		rowSearch(settingsConnection, state.messages.SSHSync.ToggleRow, "", "与 SSH 配置同步 與 SSH 設定同步 Sync with SSH config OpenSSH")
 		row(settingsConnection, state.messages.SSHSync.FileRow, "")
 		row(settingsConnection, state.messages.SSHSync.NowRow, "")
 	}
 	row(settingsConnection, m.SettingsShellIntegration, m.SettingsShellIntegrationDescription)
 	// The section and its one row share the name; the row's entry finds both.
+	group(settingsConnection, m.NavHosts, m.NavHosts, "")
 	rowSearch(settingsConnection, m.HostTags.Group, "", state.messages.SettingsManage+" "+m.HostTags.Add)
 	group(settingsConnection, m.SettingsSecX11, m.SettingsSecX11, "")
-	rowSearch(settingsConnection, m.X11Server, m.X11ServerDescription, "X11 内置 外置 服务端 built-in external server")
-	rowSearch(settingsConnection, m.X11RemoteAccess, m.X11RemoteDescription, "X11 display TCP remote access WSL Docker VcXsrv X410 xauth 远程 显示 遠端")
+	rowSearch(settingsConnection, m.X11Server, "", "X11 内置 外置 服务端 built-in external server")
+	rowSearch(settingsConnection, m.X11RemoteAccess, "", "X11 display TCP remote access WSL Docker VcXsrv X410 xauth 远程 显示 遠端")
 	// The display and the devices it lets in are shown while access is on.
 	if state.x11RemoteMode != x11RemoteOff {
 		row(settingsConnection, m.X11RemoteDisplay, "")
@@ -760,7 +760,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 			row(settingsConnection, m.X11RemoteAllowedDevices, strings.Join(state.x11AllowedHosts, ", "))
 		}
 	}
-	group(settingsConnection, m.SettingsSSHNewHostDefaults, m.SettingsSSHNewHostDefaults, m.SettingsSSHNewHostDefaultsDescription)
+	group(settingsConnection, m.SettingsSSHNewHostDefaults, m.SettingsSSHNewHostDefaults, "")
 	row(settingsConnection, tools.X11Forward, "")
 	row(settingsConnection, tools.AgentForward, "")
 	row(settingsConnection, tools.ShareTabs, "")
@@ -772,26 +772,29 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsFiles, tools.FilesPanelAutoOpen, "")
 	row(settingsFiles, tools.FilesFollow, tools.FilesFollowDescription)
 	row(settingsFiles, tools.FilesTerminalFollow, tools.FilesTerminalFollowDescription)
-	row(settingsFiles, tools.FilesFollowSetup, tools.FilesFollowSetupDescription)
+	rowSearch(settingsFiles, tools.FilesFollowSetup, "", "bash zsh 目录上报 目錄回報")
 	group(settingsFiles, m.SettingsSecDualPane, m.SettingsSecDualPane, "")
 	row(settingsFiles, tools.FilesDirectoryTree, "")
-	row(settingsFiles, tools.FilesPinnedTab, tools.FilesPinnedTabDescription)
+	row(settingsFiles, tools.FilesPinnedTab, "")
 	group(settingsFiles, m.SettingsSecFileList, m.SettingsSecFileList, "")
-	row(settingsFiles, tools.FilesPathStyle, tools.FilesPathDescription)
-	row(settingsFiles, tools.FilesColumns, tools.FilesColumnsDescription)
-	row(settingsFiles, tools.FilesDefaultSort, tools.FilesDefaultSortDescription)
+	rowSearch(settingsFiles, tools.FilesPathStyle, "", "SFTP")
+	row(settingsFiles, tools.FilesColumns, "")
+	row(settingsFiles, tools.FilesDefaultSort, "")
+	rowSearch(settingsFiles, m.SettingsFileRenameOnClick, "", "改名 重命名 重新命名 rename")
 	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
 	row(settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimitDescription)
 	group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
-	row(settingsFiles, tools.FilesEditor, tools.FilesEditorDescription)
+	rowSearch(settingsFiles, tools.FilesEditor, "", "VS Code Zed")
 	if state.customEditorSettingVisible() {
 		row(settingsFiles, tools.FilesCustomEditor, tools.FilesEditorCustomDescription)
 	}
+	group(settingsFiles, m.SettingsSecRemoteDesktop, m.SettingsSecRemoteDesktop, "")
+	rowSearch(settingsFiles, m.SettingsRDPConfirmFiles, "", "远程桌面 遠端桌面 remote desktop clipboard")
 	group(settingsFiles, m.SettingsSecTransfer, m.SettingsSecTransfer, "")
 	row(settingsFiles, tools.FilesTransferAutoOpen, "")
-	row(settingsFiles, tools.FilesClearCompleted, tools.FilesClearCompletedDescription)
+	rowSearch(settingsFiles, tools.FilesClearCompleted, "", "上传和下载完成后自动清除记录 上傳和下載完成後自動清除記錄")
 	row(settingsFiles, tools.FilesParallel, "")
-	row(settingsFiles, tools.FilesKeepTimes, tools.FilesKeepTimesDescription)
+	row(settingsFiles, tools.FilesKeepTimes, "")
 	row(settingsFiles, tools.FilesCompressFolders, tools.FilesCompressFoldersDescription)
 	row(settingsFiles, tools.FilesDropRZ, tools.FilesDropRZDescription)
 	group(settingsFiles, m.SettingsSecDownload, m.SettingsSecDownload, "")
@@ -799,12 +802,12 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.sftpDownloadDirectory != "" {
 		row(settingsFiles, tools.FilesReceiveQuiet, tools.FilesReceiveQuietDescription)
 	}
-	row(settingsFiles, tools.FilesSZOverwrite, tools.FilesSZOverwriteDescription)
-	row(settingsFiles, tools.FilesDownloadByHostDate, tools.FilesDownloadByHostDateDescription)
+	row(settingsFiles, tools.FilesSZOverwrite, "")
+	row(settingsFiles, tools.FilesDownloadByHostDate, "")
 
 	tab = settingsTabAIProviders
 	group(settingsAssistant, ai.AIDefaultModelGroup, ai.AIDefaultModelGroup, "")
-	rowSearch(settingsAssistant, ai.AIDefaultModelRow, ai.AIDefaultModelDesc, ai.AIDefaultModelGroup)
+	rowSearch(settingsAssistant, ai.AIDefaultModelRow, "", ai.AIDefaultModelGroup+" 模型 切换 切換 switch model")
 	row(settingsAssistant, ai.ProvidersTitle, ai.Description)
 	if state.ai.storeErr == nil {
 		row(settingsAssistant, ai.ProviderAdd, ai.ProviderImport)
@@ -818,11 +821,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		if cliHasDeviceLogin(provider.Kind) {
 			actions += " " + ai.CLIAuthDevice
 		}
-		add(settingsEntry{category: settingsAssistant, label: ai.CLIAuthTitle + " · " + provider.Name, search: provider.Name + " " + actions,
+		add(settingsEntry{category: settingsAssistant, label: ai.CLIAuthTitle + " (" + provider.Name + ")", search: provider.Name + " " + actions,
 			anchor: settingsCLIAuthAnchor})
 	}
-	row(settingsAssistant, ai.ModelsTitle, "")
 	if provider, ok := state.aiSelectedProvider(); ok && state.ai.storeErr == nil {
+		row(settingsAssistant, ai.ModelsTitle, "")
 		// Named for the provider, the row opens by a name of its own, so a
 		// provider renamed under the words keeps it chosen.
 		add(settingsEntry{category: settingsAssistant, label: fmt.Sprintf(ai.ModelsOfFmt, provider.Name), search: ai.ModelsRefresh + " " + ai.ModelsProbeAll,
@@ -854,20 +857,20 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	tab = settingsTabAIBehavior
 	group(settingsAssistant, m.SettingsSecChat, m.SettingsSecChat, "")
-	row(settingsAssistant, ai.ContextLines, ai.ContextLinesDesc)
-	row(settingsAssistant, ai.AttachmentTextLimit, ai.AttachmentTextLimitDesc)
+	rowSearch(settingsAssistant, ai.ContextLines, "", "询问时发送的终端行数")
+	rowSearch(settingsAssistant, ai.AttachmentTextLimit, "", "Office")
 	row(settingsAssistant, ai.SendKey, "")
 	row(settingsAssistant, ai.Instructions, ai.InstructionsDesc)
 	group(settingsAssistant, m.SettingsSecHistory, m.SettingsSecHistory, "")
-	row(settingsAssistant, ai.History, ai.HistoryDesc)
-	row(settingsAssistant, ai.ClearHistory, ai.ClearHistoryDesc)
+	row(settingsAssistant, ai.History, "")
+	rowSearch(settingsAssistant, ai.ClearHistoryDesc, "", ai.ClearHistory)
 	tab = settingsTabAISafety
 	group(settingsAssistant, m.SettingsSecRun, m.SettingsSecRun, "")
 	row(settingsAssistant, ai.AutoRun, ai.AutoRunDesc)
-	row(settingsAssistant, ai.MaxSteps, ai.MaxStepsDesc)
-	row(settingsAssistant, ai.TargetLimit, ai.TargetLimitDesc)
+	row(settingsAssistant, ai.MaxSteps, "")
+	row(settingsAssistant, ai.TargetLimit, "")
 	group(settingsAssistant, m.SettingsSecPrivacy, m.SettingsSecPrivacy, "")
-	row(settingsAssistant, ai.Redact, ai.RedactDesc)
+	rowSearch(settingsAssistant, ai.Redact, "", "隐藏敏感信息 隱藏敏感資訊")
 	if state.ai.routes.loaded {
 		tab = settingsTabAIRoutes
 		p, t := state.routeSettingsPolicy(), state.noteText
@@ -899,7 +902,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		// Schedule. The second Source models row shares its painted name with
 		// the Failover one; its result names the inner tab to tell them apart.
 		routeRow(routeSettingsSchedule, t("Schedule", "时段路由", "Расписание"), t("Use the preferred model for each time window.", "在指定时段优先使用对应模型。", "Для каждого интервала использовать выбранную модель."))
-		add(settingsEntry{category: settingsAssistant, label: sourceModels + " · " + t("Schedule", "时段路由", "Расписание"), description: sourceDescription, anchor: sourceModels, routeTab: routeSettingsSchedule})
+		add(settingsEntry{category: settingsAssistant, label: sourceModels + " / " + t("Schedule", "时段路由", "Расписание"), description: sourceDescription, anchor: sourceModels, routeTab: routeSettingsSchedule})
 		routeGroup(routeSettingsSchedule, t("Time windows", "时段优先级", "Интервалы времени"))
 
 		// General.
@@ -931,22 +934,22 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.ai.cfg.mcpVia == mcpViaStdio {
 		rowSearch(settingsMCP, ai.AgentCommandPath, ai.AgentCommandPathDesc, "命令路径 command path mcp-serve")
 	}
-	row(settingsMCP, ai.MCPConfig, ai.MCPConfigDesc)
+	rowSearch(settingsMCP, ai.MCPConfig, "", "HTTP stdio")
 	group(settingsMCP, ai.MCPSecPermissions, ai.MCPSecPermissions, "")
 	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
 	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
-	rowSearch(settingsMCP, ai.MCPHostTerminals, ai.MCPHostTerminalsDesc, "terminal_sudo_exec terminal_shell_open terminal_shell_send")
+	rowSearch(settingsMCP, ai.MCPHostTerminals, "", "terminal_sudo_exec terminal_shell_open terminal_shell_send")
 	group(settingsMCP, ai.MCPSecScope, ai.MCPSecScope, "")
 	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
 	row(settingsMCP, ai.AgentTransfer, ai.AgentTransferDesc)
 	group(settingsMCP, ai.MCPSecService, ai.MCPSecService, "")
-	row(settingsMCP, ai.MCPListenHost, ai.MCPListenHostDesc)
-	row(settingsMCP, ai.MCPPort, ai.MCPPortDesc)
+	rowSearch(settingsMCP, ai.MCPListenHost, "", "127.0.0.1 localhost")
+	row(settingsMCP, ai.MCPPort, "")
 	row(settingsMCP, ai.MCPEndpoint, "")
 	row(settingsMCP, ai.MCPToken, ai.MCPTokenDesc)
 	// The folder serves the HTTP server's transfers; its name alone heads the
 	// page's row, and the server's name finds it too.
-	group(settingsMCP, ai.MCPTransferDirectory, ai.MCPTransferDirectory, ai.MCPTransferDirectoryDesc+" HTTP MCP")
+	rowSearch(settingsMCP, ai.MCPTransferDirectory, "", "SFTP HTTP MCP 传输目录 傳輸目錄 transfer folder")
 	group(settingsMCP, ai.MCPSecActivity, ai.MCPSecActivity, "")
 	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
 
@@ -963,49 +966,46 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearAll, m.SessionLogs.ClearAllPrompt)
 	rowSearch(settingsSecurity, m.VaultSSHAgentToggle, m.VaultSSHAgentDescription, "ssh-agent vault SSH_AUTH_SOCK git lazygit sign key agent")
 	if state.secrets.vault != nil {
-		if m.SettingsGroupSecurity != m.SettingsVault {
-			group(settingsSecurity, m.SettingsGroupSecurity, m.SettingsGroupSecurity, "")
-		}
 		row(settingsSecurity, m.SettingsVault, m.SettingsVaultEmpty)
 	}
 
 	tab = settingsTabBackupSync
-	group(settingsBackup, tools.BackupGroupSync, tools.BackupGroupSync, "")
+	rowSearch(settingsBackup, m.SettingsTabBackupSync, "", tools.BackupGroupSync)
 	row(settingsBackup, tools.SyncRow, tools.SyncRowNone)
 	group(settingsBackup, m.SettingsSecSyncStatus, m.SettingsSecSyncStatus, "")
 	row(settingsBackup, tools.SyncAuto, tools.SyncAutoDescription)
 	row(settingsBackup, tools.SyncRunRow, tools.SyncRunNever)
 	tab = settingsTabBackupScope
-	group(settingsBackup, tools.SyncScopeGroup, tools.SyncScopeGroup, tools.SyncScopeDescription)
+	rowSearch(settingsBackup, m.SettingsTabBackupScope, tools.SyncScopeDescription, tools.SyncScopeGroup)
+	row(settingsBackup, tools.SyncScopeHosts, tools.SyncScopeHostsDescription)
+	rowSearch(settingsBackup, tools.SyncScopeSettings, "", "代理 proxy")
 	for _, entry := range [...]struct{ label, description string }{
-		{tools.SyncScopeHosts, tools.SyncScopeHostsDescription},
-		{tools.SyncScopeSettings, tools.SyncScopeSettingsDescription},
 		{tools.SyncScopeNotes, tools.SyncScopeNotesDescription},
 		{tools.SyncScopeSnippets, ""},
 		{tools.SyncScopeRoutes, ""},
 		{tools.SyncScopeForwards, ""},
-		{tools.SyncScopeWorkspaces, tools.SyncScopeWorkspacesDescription},
+		{tools.SyncScopeWorkspaces, ""},
 		{tools.SyncScopeCredentials, tools.SyncScopeCredentialsDescription},
 		{tools.SyncScopeKeys, tools.SyncScopeKeysDescription},
 		{tools.SyncScopeAI, tools.SyncScopeAIDescription},
 		{tools.SyncScopeRules, tools.SyncScopeRulesDescription},
-		{tools.SyncScopeKnownHosts, tools.SyncScopeKnownHostsDescription},
 	} {
 		row(settingsBackup, entry.label, entry.description)
 	}
+	rowSearch(settingsBackup, tools.SyncScopeKnownHosts, "", "known_hosts")
 	tab = settingsTabBackupFile
-	group(settingsBackup, tools.BackupGroupFile, tools.BackupGroupFile, "")
+	rowSearch(settingsBackup, m.SettingsTabBackupFile, "", tools.BackupGroupFile)
 	row(settingsBackup, tools.BackupExportRow, tools.BackupExportDescription)
 	tab = settingsTabNone
 
 	about := m.About
 	if !updatesManagedByServer() {
-		row(settingsUpdates, tools.GeneralUpdateSource, tools.GeneralUpdateSourceDescription)
+		rowSearch(settingsUpdates, tools.GeneralUpdateSource, "", "CNB 镜像 鏡像")
 		row(settingsUpdates, tools.GeneralUpdateStartup, tools.GeneralUpdateStartupDescription)
 		if state.supportsInPlaceUpdate() {
 			row(settingsUpdates, tools.GeneralUpdateAutoDownload, tools.GeneralUpdateAutoDownloadDescription)
 		}
-		row(settingsUpdates, tools.GeneralUpdate, tools.GeneralUpdateDescription)
+		rowSearch(settingsUpdates, tools.GeneralUpdate, "", "GitHub Releases dl.motty.page")
 	}
 	group(settingsUpdates, tools.ChangelogTitle, tools.ChangelogTitle, "")
 
@@ -1014,7 +1014,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsAbout, about.InfoTitle, about.CopyRow, "")
 	row(settingsAbout, about.Version, facts.versionText)
 	row(settingsAbout, about.Platform, facts.platform)
-	row(settingsAbout, about.Build, facts.buildText(about))
+	rowSearch(settingsAbout, about.Build, facts.buildText(about), facts.buildDate)
 	row(settingsAbout, about.Runtime, facts.runtime)
 	group(settingsAbout, about.CommunityTitle, about.CommunityTitle, "")
 	row(settingsAbout, about.QQ, about.QQDescription)

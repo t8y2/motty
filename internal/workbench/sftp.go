@@ -3797,7 +3797,7 @@ func (state *State) sftpUploadStatus(result sftpclient.Result) string {
 	if result.Files > result.Skipped.Files {
 		status += " · " + formatBytes(result.Bytes-result.Skipped.Bytes)
 	}
-	return status + " · " + result.Path
+	return status + "  " + result.Path
 }
 
 func (state *State) pumpSFTP(session *Session) {

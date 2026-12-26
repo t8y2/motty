@@ -61,7 +61,7 @@ func (state *State) settingsEditorDescription() string {
 		return state.messages.Tools.FilesEditorCustomDescription
 	}
 	if _, known := editorByID(state.defaultEditor); known || state.defaultEditor == editorNone {
-		return state.messages.Tools.FilesEditorDescription
+		return ""
 	}
 	return fmt.Sprintf(state.messages.Tools.FilesEditorUnknownFmt, state.defaultEditor)
 }

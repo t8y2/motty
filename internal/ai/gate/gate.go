@@ -826,7 +826,7 @@ func (g Gate) sessionLabel(id string) string {
 	if info.Address == "" {
 		return info.Title
 	}
-	return info.Title + " · " + info.Address
+	return info.Title + " (" + info.Address + ")"
 }
 
 func failure(err error) Result { return Result{Text: err.Error(), IsError: true} }

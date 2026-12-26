@@ -16,6 +16,22 @@ func canvasTextContains(canvas *gfx.Canvas, value string) bool {
 	return false
 }
 
+func TestHostCardConnectionLabel(t *testing.T) {
+	state := newTestState(t, Options{})
+	for _, tc := range []struct {
+		host Host
+		want string
+	}{
+		{Host{Protocol: protocolSSH, User: "deploy", target: "web:22"}, "deploy@web:22"},
+		{Host{Protocol: protocolRDP, target: "desktop:3389"}, "desktop:3389"},
+		{Host{Protocol: protocolVNC, User: "deploy", target: "via deploy@web"}, "via deploy@web"},
+	} {
+		if got := state.hostCardConnection(tc.host); got != tc.want {
+			t.Errorf("host card = %q, want %q", got, tc.want)
+		}
+	}
+}
+
 // The list subtitle is the account a host signs in as, or a protocol name when
 // a host signs in to nothing (RDP/SPICE/VNC without a user, ADB, Web). The
 // privacy mode's user mask covers the whole subtitle line, so no host keeps a

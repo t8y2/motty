@@ -128,7 +128,9 @@ func (state *State) declareEmptyPageContent() {
 		e.iconBox = ui.Slot().Size(emptyStateIconSize, emptyStateIconSize)
 	})
 	ui.Text(e.title).FontSize(emptyStateTitleSize).Weight(gfx.WeightSemibold).Color(pal.text).Width(contentWidth).TextCenter().Ellipsis().MarginSides(20, 0, 0, 0)
-	ui.Paragraph(e.sub, 4).FontSize(metrics.FontSizeM).Color(e.color).LineHeight(23).Width(contentWidth).TextCenter().MarginSides(8, 0, 0, 0)
+	if e.sub != "" {
+		ui.Paragraph(e.sub, 4).FontSize(metrics.FontSizeM).Color(e.color).LineHeight(23).Width(contentWidth).TextCenter().MarginSides(8, 0, 0, 0)
+	}
 	if e.add != "" {
 		e.button = state.declareButtonSized(e.action, e.add, iconPlus, true, false, e.enabled, toolbarFont, false).
 			MinWidth(emptyStateActionWidth).Height(toolbarHeight).MarginSides(20, 0, 0, 0)

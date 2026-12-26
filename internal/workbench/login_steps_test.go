@@ -586,12 +586,12 @@ func TestLoginExpectMenu(t *testing.T) {
 	}
 	check(999, "请选择多因子认证方式：\r\n[2] 手机令牌OTP\r\n> ", "")
 	check(1000, "", "2\r")
-	if got := s.term.expect.progressLabel(state.expectText(), 500*time.Millisecond); got != "2/3 · Checking for code prompt in 1s · Take over" {
+	if got := s.term.expect.progressLabel(state.expectText(), 500*time.Millisecond); got != "2/3  Checking for code prompt in 1s" {
 		t.Fatal(got)
 	}
 	check(1500, "2\r\n正在连接...", "2\r")
 	check(2100, "\r\n[2] 手机令牌OTP\r\n> ", "2\r")
-	if got := s.term.expect.progressLabel(state.expectText(), 0); got != "2/3 · Waiting for code prompt · Take over" {
+	if got := s.term.expect.progressLabel(state.expectText(), 0); got != "2/3  Waiting for code prompt" {
 		t.Fatal(got)
 	}
 	code := "2\r359152\r"
@@ -641,13 +641,13 @@ func TestLoginExpectProgress(t *testing.T) {
 		state.Wake()
 		canvas, texts := paintedTexts(state)
 		hit, ok := hitByID(canvas, cancel)
-		if !contains(texts, label) || ok != canTakeOver || ok && hit.Label != label {
+		if !contains(texts, label) || ok != canTakeOver || ok && hit.Label != state.expectText().takeOver {
 			t.Fatalf("at %v expected %q, take over=%v, got %q, take over=%v", at, label, canTakeOver, hit.Label, ok)
 		}
 	}
 	sh.say("Welcome\r\n> ")
-	check(0, "1/1 · Checking for menu in 1s · Take over", true)
-	check(time.Second, "1/1 · Waiting for menu · Take over", true)
+	check(0, "1/1  Checking for menu in 1s", true)
+	check(time.Second, "1/1  Waiting for menu", true)
 	if sh.typed() != "" {
 		t.Fatal("delay expired without a recognized menu")
 	}

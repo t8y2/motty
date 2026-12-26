@@ -209,7 +209,7 @@ func (state *State) paintAutoLog(page *settingsPage) {
 	}
 	page.actionRow(m.AutoLogFolder, elideMiddleRunes(cfg.Directory, 64), false, actions...)
 	days := cfg.retention()
-	settingsSelectRow(page, m.AutoLogRetention, m.AutoLogLimit, &days, []int{7, 30, 90, -1}, func(n int) string {
+	settingsSelectRow(page, m.AutoLogRetention, "", &days, []int{7, 30, 90, -1}, func(n int) string {
 		if n < 0 {
 			return m.AutoLogForever
 		}
@@ -220,7 +220,7 @@ func (state *State) paintAutoLog(page *settingsPage) {
 		state.applyAutoLog(next)
 		state.save()
 	})
-	state.paintAutoLogStepper(page, m.AutoLogSegment, m.AutoLogSegmentDescription, hitAutoLogSegmentMinus, hitAutoLogSegmentValue, hitAutoLogSegmentPlus,
+	state.paintAutoLogStepper(page, m.AutoLogSegment, "", hitAutoLogSegmentMinus, hitAutoLogSegmentValue, hitAutoLogSegmentPlus,
 		&state.autoLogFileSizeEdit, cfg.fileSizeMB(), outputlog.MinSegmentMiB, outputlog.MaxSegmentMiB)
 	state.paintAutoLogStepper(page, m.AutoLogKeep, m.AutoLogKeepDescription, hitAutoLogKeepMinus, hitAutoLogKeepValue, hitAutoLogKeepPlus,
 		&state.autoLogKeepEdit, cfg.keepFiles(), outputlog.MinMaxFiles, outputlog.MaxMaxFiles)

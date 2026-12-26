@@ -528,21 +528,25 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 		page.group(sec.SettingsSecSFTPPanel, func() {
 			page.toggleRow(m.FilesPanelAutoOpen, "", state.sftpPanelAutoOpen, hitSettingsPanelAutoOpen)
 			page.demoToggleRow(settingsDemoFollow, m.FilesFollow, m.FilesFollowDescription, !state.sftpFollowOff, hitSettingsFollowToggle)
+			if state.sftpTerminalFollow {
+				page.demoHint = m.FilesTerminalFollowHint
+			}
 			page.demoToggleRow(settingsDemoTerminalFollow, m.FilesTerminalFollow, m.FilesTerminalFollowDescription, state.sftpTerminalFollow, hitSettingsTerminalFollowToggle)
-			page.actionRow(m.FilesFollowSetup, m.FilesFollowSetupDescription, false,
+			page.actionRow(m.FilesFollowSetup, "", false,
 				components.ButtonAction{ID: hitSettingsFollowSetup, Label: m.FilesFollowSetupCopy, Variant: components.ButtonDefault})
 		})
 		page.group(sec.SettingsSecDualPane, func() {
 			page.toggleRow(m.FilesDirectoryTree, "", state.sftpDirectoryTree, hitSettingsDirectoryTree)
-			page.toggleRow(m.FilesPinnedTab, m.FilesPinnedTabDescription, state.sftpPinnedTab, hitSettingsPinnedSFTPTab)
+			page.toggleRow(m.FilesPinnedTab, "", state.sftpPinnedTab, hitSettingsPinnedSFTPTab)
 		})
 		page.group(sec.SettingsSecFileList, func() {
-			settingsPictureRow(page, hitSettingsPicturePath, m.FilesPathStyle, m.FilesPathDescription, &state.sftpPathInput, settingsPathChoices[:], state.settingsPathLabel,
+			settingsPictureRow(page, hitSettingsPicturePath, m.FilesPathStyle, "", &state.sftpPathInput, settingsPathChoices[:], state.settingsPathLabel,
 				settingsPictureCard, state.picturePath, func() { state.save() })
-			page.actionRow(m.FilesColumns, state.sftpFilesColumnsSummary(), false,
+			page.valueActionRow(m.FilesColumns, "", state.sftpFilesColumnsSummary(), false,
 				components.ButtonAction{ID: hitSettingsConfigureColumns, Label: m.FilesColumnsCustomize, Variant: components.ButtonDefault})
 			labels := [...]string{m.FilesSortName, m.FilesSortCreatedDesc, m.FilesSortCreatedAsc, m.FilesSortModifiedDesc, m.FilesSortModifiedAsc, m.FilesSortSizeAsc, m.FilesSortSizeDesc}
-			settingsSelectRow(page, m.FilesDefaultSort, m.FilesDefaultSortDescription, &state.sftpDefaultSort, []int{0, 1, 2, 3, 4, 5, 6}, func(i int) string { return labels[i] }, nil, state.save)
+			settingsSelectRow(page, m.FilesDefaultSort, "", &state.sftpDefaultSort, []int{0, 1, 2, 3, 4, 5, 6}, func(i int) string { return labels[i] }, nil, state.save)
+			page.toggleRow(sec.SettingsFileRenameOnClick, "", state.sftpRenameOnClick, hitSettingsSFTPRenameOnClick)
 			settingsChoiceRow(page, m.FilesLocalDoubleClick, "", &state.sftpLocalDoubleClick, settingsLocalDoubleClickChoices[:], state.localDoubleClickLabel, state.save, nil)
 			mb := state.filePreviewMB
 			page.lineWith(m.FilesPreviewLimit, m.FilesPreviewLimitDescription, filePreviewStepperWidth, func() {
@@ -578,12 +582,15 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 				page.actionRow(m.FilesCustomEditor, description, false, actions...)
 			}
 		})
+		page.group(sec.SettingsSecRemoteDesktop, func() {
+			page.toggleRow(sec.SettingsRDPConfirmFiles, "", state.rdpConfirmFiles, hitSettingsRDPConfirmFiles)
+		})
 		page.group(sec.SettingsSecTransfer, func() {
 			page.toggleRow(m.FilesTransferAutoOpen, "", !state.sftpTransferAutoOpenOff, hitSettingsTransferAutoOpen)
-			page.toggleRow(m.FilesClearCompleted, m.FilesClearCompletedDescription, state.sftpClearCompleted, hitSettingsClearCompleted)
+			page.toggleRow(m.FilesClearCompleted, "", state.sftpClearCompleted, hitSettingsClearCompleted)
 			settingsChoiceRow(page, m.FilesParallel, "", &state.sftpParallel, settingsParallelChoices[:], state.settingsParallelLabel,
 				func() { state.applySFTPSettings(); state.save() }, nil)
-			page.toggleRow(m.FilesKeepTimes, m.FilesKeepTimesDescription, !state.sftpKeepTimesOff, hitSettingsKeepTimesToggle)
+			page.toggleRow(m.FilesKeepTimes, "", !state.sftpKeepTimesOff, hitSettingsKeepTimesToggle)
 			page.toggleRow(m.FilesCompressFolders, m.FilesCompressFoldersDescription, state.sftpCompressFolders, hitSettingsCompressFolders)
 			page.toggleRow(m.FilesDropRZ, m.FilesDropRZDescription, !state.sftpDropRZOff, hitSettingsDropRZ)
 		})
@@ -592,8 +599,8 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			if state.sftpDownloadDirectory != "" {
 				page.toggleRow(m.FilesReceiveQuiet, m.FilesReceiveQuietDescription, state.terminalReceiveQuiet, hitSettingsReceiveQuiet)
 			}
-			page.toggleRow(m.FilesSZOverwrite, m.FilesSZOverwriteDescription, state.szOverwrite, hitSettingsSZOverwrite)
-			page.toggleRow(m.FilesDownloadByHostDate, m.FilesDownloadByHostDateDescription, state.sftpDownloadByHostDate, hitSettingsDownloadByHostDate)
+			page.toggleRow(m.FilesSZOverwrite, "", state.szOverwrite, hitSettingsSZOverwrite)
+			page.toggleRow(m.FilesDownloadByHostDate, "", state.sftpDownloadByHostDate, hitSettingsDownloadByHostDate)
 		})
 	})
 }

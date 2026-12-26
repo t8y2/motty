@@ -310,7 +310,7 @@ func (state *State) declareHostTagRows(page *settingsPage) {
 				uses = fmt.Sprintf(m.UsedByFmt, entry.hosts)
 			}
 			if entry.builtin != "" {
-				uses = m.BuiltIn + " · " + uses
+				uses = m.BuiltIn + " (" + uses + ")"
 			}
 			page.actionRow(entry.name, uses, false,
 				components.ButtonAction{ID: hitHostTagRenameList.At(index), Label: m.Rename, Variant: components.ButtonDefault},

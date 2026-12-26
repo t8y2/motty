@@ -229,22 +229,14 @@ func (state *State) declareWorkspaceLibrary() {
 	}
 	body := ui.Column().Fill().PadSides(18, padding, 0, padding)
 	body.Children(func() {
-		if bounds.Width < 520 {
-			ui.Text(m.WorkspaceLibraryTitle).FontSize(20).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(28).Ellipsis()
-			ui.Row().Gap(8).MarginSides(12, 0, 20, 0).Children(func() {
-				view.create = state.declareButtonSized(hitWorkspaceNew, m.WorkspaceNew, newIcon, false, false, true, toolbarFont, bounds.Width < 520).Size(newWidth, toolbarHeight)
-			})
-		} else {
-			ui.Row().MinHeight(74).Gap(10).MarginSides(0, 0, 14, 0).Items(ui.Start).Children(func() {
-				ui.Column().Grow(1).Gap(6).Children(func() {
-					ui.Text(m.WorkspaceLibraryTitle).FontSize(20).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(28).Ellipsis()
-					ui.Paragraph(m.WorkspaceLibraryDescription, 2).FontSize(12).LineHeight(19).Color(pal.muted)
-				})
-				view.create = state.declareButtonSized(hitWorkspaceNew, m.WorkspaceNew, newIcon, false, false, true, toolbarFont, bounds.Width < 520).Size(newWidth, toolbarHeight)
-			})
-		}
+		ui.Row().Gap(10).MarginSides(0, 0, 14, 0).Items(ui.Center).Children(func() {
+			ui.Text(m.WorkspaceLibraryTitle).FontSize(20).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(28).Grow(1).Ellipsis()
+			if len(state.templates) > 0 {
+				view.create = state.declareButtonSized(hitWorkspaceNew, m.WorkspaceNew, newIcon, false, false, true, toolbarFont, view.condensed).Size(newWidth, toolbarHeight)
+			}
+		})
 		if len(state.templates) == 0 {
-			view.empty = state.reserveEmptyPage(bounds, m.WorkspaceLibraryEmpty, m.WorkspaceLibraryEmptySub, m.WorkspaceNew, hitWorkspaceNew, iconColumns2, true)
+			view.empty = state.reserveEmptyPage(bounds, m.WorkspaceLibraryEmpty, "", m.WorkspaceNew, hitWorkspaceNew, iconColumns2, true)
 			if view.emptyDraw == nil {
 				view.emptyDraw = func(d *ui.DrawContext) { state.drawReservedEmptyPage(d.Canvas, view.empty, iconColumns2) }
 			}
@@ -586,7 +578,7 @@ func (state *State) paintWorkspaceLibraryRow(canvas *gfx.Canvas, bounds gfx.Rect
 	canvas.Label(elide(canvas, template.Name, 16, gfx.WeightSemibold, titleWidth), gfx.Rect{X: titleX, Y: bounds.Y + 11, Width: titleWidth, Height: 24}, gfx.TextStyle{Size: 16, Weight: gfx.WeightSemibold, Color: pal.text})
 	meta, metaColor := hostCount, pal.muted
 	if missing > 0 {
-		meta += " · " + m.WorkspaceTemplateMissingFmt
+		meta += " (" + m.WorkspaceTemplateMissingFmt + ")"
 		metaColor = state.workspaceStatusInk(pal.warning)
 	}
 	canvas.Label(elide(canvas, meta, 12, gfx.WeightRegular, titleWidth), gfx.Rect{X: titleX, Y: bounds.Y + 39, Width: titleWidth, Height: 20}, gfx.TextStyle{Size: 12, Color: metaColor})

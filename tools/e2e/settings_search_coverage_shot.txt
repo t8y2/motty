@@ -15,7 +15,7 @@ shot /tmp/settings-search-results.png
 key enter
 settle 600
 expect state id:settings-nav/settings-category/#2 selected
-expect text "显示延迟"
+expect text "显示 SSH / RDP 网络延迟"
 shot /tmp/settings-search-opened.png
 click id:settings-search/settings-search
 type 清除全部

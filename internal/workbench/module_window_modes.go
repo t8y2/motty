@@ -275,29 +275,6 @@ func (state *State) moduleLabel(m detachableModule) string {
 	return ""
 }
 
-func (state *State) moduleDescription(m detachableModule) string {
-	mw := state.messages.ModuleWindows
-	switch m {
-	case moduleSFTPWorkspace:
-		return mw.SFTPWorkspaceDesc
-	case moduleFilesPanel:
-		return mw.FilesPanelDesc
-	case moduleMonitorPanel:
-		return mw.MonitorPanelDesc
-	case moduleNotesPanel:
-		return mw.NotesPanelDesc
-	case moduleAssistantPanel:
-		return mw.AssistantPanelDesc
-	case moduleDocuments:
-		return mw.DocumentsDesc
-	case moduleProcesses:
-		return mw.ProcessesDesc
-	case moduleContainers:
-		return mw.ContainersDesc
-	}
-	return ""
-}
-
 func (state *State) moduleWindowModeLabel(mode moduleWindowMode) string {
 	if mode == moduleModeWindow {
 		return state.messages.ModuleWindows.ModeWindow

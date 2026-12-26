@@ -27,11 +27,9 @@ func (state *State) chooseDesktopMCPTransferRoot() {
 func (state *State) paintDesktopMCPTransferRoot(page *settingsPage) {
 	m := state.messages.AISettings
 	root := state.ai.settings.mcpTransferRoot
-	description := m.MCPTransferDirectoryDesc
+	description := root
 	if root == "" {
-		description += "\n" + m.MCPTransferDirectoryUnset
-	} else {
-		description += "\n" + root
+		description = m.MCPTransferDirectoryUnset
 	}
 	page.mcpFrame(m.MCPTransferDirectory, description, state.pal.muted, func() {
 		ui.Row().Gap(8).Children(func() {

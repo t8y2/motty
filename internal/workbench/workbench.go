@@ -226,6 +226,7 @@ var (
 // Local forwarding: its page and dialog.
 var (
 	hitForwardAdd                   = tree.ID(forwardsHits, "forward-add")
+	hitForwardAddHost               = tree.ID(forwardsHits, "forward-add-host")
 	hitForwardRowEditList           = tree.Sub(forwardsHits, tree.Name("forward-row-edit"))
 	hitForwardListenerLinks         = tree.Sub(forwardsHits, tree.Name("forward-listener-link"))
 	hitForwardRowToggleList         = tree.Sub(forwardsHits, tree.Name("forward-row-start-stop"))

@@ -743,7 +743,7 @@ func (state *State) paintTerminalCommandRail(canvas *gfx.Canvas, t *terminal, ge
 				if last.hiddenRows == 1 {
 					count = state.messages.TerminalFoldedOneRow
 				}
-				label += " · " + count
+				label += " (" + count + ")"
 				// The hint is paint only. Leave the command, including wide
 				// characters and wrapped rows, intact for copying and search.
 				x := geometry.left + float32(last.row.Used+1)*state.cellWidth

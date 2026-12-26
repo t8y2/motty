@@ -825,7 +825,7 @@ func (w *sftpWindow) initDirectoryTreeStateForTab(tab *sftpPaneTab) {
 		case node.err != "":
 			return fmt.Sprintf(w.owner.messages.SFTPWindow.DirectoryTreeLoadFailedFmt, node.name, node.err)
 		case node.truncated:
-			return node.name + " · " + w.owner.messages.SFTPWindow.DirectoryTreeTruncated
+			return node.name + " (" + w.owner.messages.SFTPWindow.DirectoryTreeTruncated + ")"
 		}
 		return node.name
 	}

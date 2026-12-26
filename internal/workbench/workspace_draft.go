@@ -903,7 +903,7 @@ func (state *State) declareWorkspaceDraftRest(width, height float32) {
 				state.declareWorkspaceDraftHostPane(width, max(0, height-184-12-32))
 			})
 		}
-		state.declareWorkspaceDraftHint(width, wide)
+		state.declareWorkspaceDraftHint(wide)
 	})
 }
 
@@ -993,21 +993,21 @@ func (state *State) declareWorkspaceDraftHostPane(width, paneHeight float32) {
 }
 
 // declareWorkspaceDraftHint declares the hint or error on the draft's last line.
-func (state *State) declareWorkspaceDraftHint(width float32, wide bool) {
+func (state *State) declareWorkspaceDraftHint(wide bool) {
 	draft, m := &state.workspaceDraft, state.messages
-	hint, color := state.workspaceLimitMessage(), state.pal.muted
+	hint, color := m.WorkspaceDraftFixedHint, state.pal.muted
 	if draft.mode == workspaceDraftTemporary {
 		hint = m.WorkspaceDraftTemporaryHint
-	} else {
-		hint = m.WorkspaceDraftFixedHint
-	}
-	if !wide {
-		hint = fmt.Sprintf(m.WorkspaceDraftSelectedFmt, state.workspaceDraftSelectionCount()) + " · " + hint
 	}
 	if draft.error != "" {
 		hint, color = draft.error, state.pal.danger
 	}
-	ui.Text(hint).FontSize(12).Color(color).LineHeight(22).Ellipsis().Height(22).Shrink(0)
+	ui.Row().FillWidth().Height(22).Gap(12).Shrink(0).Children(func() {
+		if !wide && draft.error == "" {
+			ui.Text(fmt.Sprintf(m.WorkspaceDraftSelectedFmt, state.workspaceDraftSelectionCount())).FontSize(12).Color(state.pal.text).LineHeight(22).Shrink(0)
+		}
+		ui.Text(hint).FontSize(12).Color(color).LineHeight(22).Grow(1).Ellipsis()
+	})
 }
 
 // declareWorkspaceDraftRow declares one row of the host list: a collapsible
@@ -1113,7 +1113,7 @@ func (state *State) declareWorkspaceDraftCommandFields(host Host) {
 		}
 		ui.Row().Height(32).MarginSides(8, 8, 0, 8).Items(ui.Center).Gap(6).Children(func() {
 			ui.Text(label).FontSize(12).Color(state.pal.muted).Shrink(0)
-			field(key, label+" · "+m.WorkspaceCommandField, hit)
+			field(key, label+" ("+m.WorkspaceCommandField+")", hit)
 		})
 	}
 }

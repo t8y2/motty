@@ -65,7 +65,7 @@ click id:settings/settings-local-shell
 wait 200
 shot /tmp/motty-custom-shell-menu.png
 layout
-click "Shell 启动"
+click "Shell 启动参数与命令"
 wait 300
 expect editor contains "MSYS2 Zsh"
 expect text "macOS"

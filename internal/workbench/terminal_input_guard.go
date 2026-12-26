@@ -301,10 +301,7 @@ func (state *State) clickTerminalInput(id gfx.ID) bool {
 	ask := state.inputConfirmation
 	state.closeModal()
 	if id != hitInputReplace && id != hitInputKeep {
-		state.status = state.messages.TerminalInput.Canceled
-		if ask.locale != "" {
-			state.status = state.messages.TerminalInput.LocaleCanceled
-		}
+		state.status = ""
 		return true
 	}
 	session := state.inputOwnerAfterDrain(ask.sessionID, ask.owner)

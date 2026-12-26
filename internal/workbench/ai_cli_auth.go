@@ -360,7 +360,7 @@ func (s *State) declareAICLILogin() {
 	height := min(float32(420), max(float32(180), viewport.Height-230))
 	description := m.CLIAuthSensitive
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: m.CLIAuthTitle + " · " + login.provider.Name, Description: description, Width: width,
+		Title: m.CLIAuthTitle + " (" + login.provider.Name + ")", Description: description, Width: width,
 		Layer: dialogLayer, Scope: dialogScope,
 		DismissID: hitAISetFormDismiss, CloseID: hitAISetFormClose, InitialFocusID: hitAICLILoginTerminal,
 	})

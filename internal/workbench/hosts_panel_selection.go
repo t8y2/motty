@@ -309,7 +309,7 @@ func (state *State) copyHostsPanelBatch(group string) bool {
 			continue
 		}
 		if !state.duplicateHost(id, group) {
-			failures = append(failures, state.hostPrivacySemanticLabel(host)+" · "+state.dialogError)
+			failures = append(failures, state.hostPrivacySemanticLabel(host)+" — "+state.dialogError)
 			state.closeModal()
 			continue
 		}
@@ -323,7 +323,7 @@ func (state *State) hostsPanelBatchFailures(ids []uint32, reason string) []strin
 	failures := make([]string, 0, len(ids))
 	for _, id := range ids {
 		if host, ok := state.hostByID(id); ok {
-			failures = append(failures, state.hostPrivacySemanticLabel(host)+" · "+reason)
+			failures = append(failures, state.hostPrivacySemanticLabel(host)+" — "+reason)
 		} else {
 			failures = append(failures, state.messages.HostSaveMissing)
 		}

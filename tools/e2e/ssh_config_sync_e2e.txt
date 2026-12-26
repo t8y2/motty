@@ -9,10 +9,13 @@
 # Afterwards <home>/.ssh/config must hold every line it began with, plus a block
 # of "# --- motty: begin synced hosts" with the host made below, and the hosts
 # of the file must be in the list.
-click "Settings"
+resize 1160 1050
+click id:shell/window-settings
 click "Connection"
 settle 300
-click "Sync with SSH config"
+scroll 840 650 0 1040
+settle 300
+click "Two-way SSH config sync"
 settle 500
 texts SSH config
 shot /tmp/sshsync-settings.png
@@ -25,8 +28,12 @@ texts db
 click "New Host"
 settle 400
 type alpha
-key tab
+click "Address"
 type 10.0.0.1
 click "Add Host"
 settle 400
 texts alpha
+click id:shell/window-settings
+settle 300
+texts Backup created
+layout

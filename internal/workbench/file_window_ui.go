@@ -724,7 +724,7 @@ func (d *fileDocument) declareComparisonWindow() {
 		declareWindowTitlebar(d.owner.pal, m.CompareSave, d.name)
 		ui.Column().Grow(1).Shrink(1).Pad(12).Gap(8).Children(func() {
 			ui.Text(d.name).FontSize(18).Bold().Color(theme.Foreground).Ellipsis().LineHeight(32).
-				HitWith(hitDocumentLocation, d.name, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: d.source + " · " + d.location})
+				HitWith(hitDocumentLocation, d.name, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: d.owner.documentTabHint(d)})
 			if d.problem != "" {
 				ui.Paragraph(d.problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
 			}

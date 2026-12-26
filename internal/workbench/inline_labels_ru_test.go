@@ -29,7 +29,7 @@ func TestRussianBastionProgress(t *testing.T) {
 	run := expectRun{plan: expectPlan{Steps: []expectStep{{}, {TOTP: true}}}, step: 1}
 	for _, n := range []int{1, 2, 5, 11, 12, 13, 14, 21, 22, 25} {
 		got := run.progressLabel(state.expectText(), time.Duration(n)*time.Second-time.Millisecond)
-		if !strings.Contains(got, fmt.Sprintf("2/2 · Проверка запроса кода через %d с", n)) {
+		if !strings.Contains(got, fmt.Sprintf("2/2  Проверка запроса кода через %d с", n)) {
 			t.Fatalf("TOTP countdown for %d seconds = %q", n, got)
 		}
 	}

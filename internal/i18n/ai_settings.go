@@ -4,7 +4,6 @@ package i18n
 type AISettingsMessages struct {
 	AIDefaultModelGroup    string
 	AIDefaultModelRow      string
-	AIDefaultModelDesc     string
 	AIDefaultModelNone     string
 	AIDefaultModelSearchPH string
 
@@ -243,36 +242,30 @@ type AISettingsMessages struct {
 	ModelReasoningTagOff      string
 
 	// Behaviour.
-	Instructions            string
-	InstructionsDesc        string
-	InstructionsPH          string
-	BehaviourTitle          string
-	AutoRun                 string
-	AutoRunDesc             string
-	RiskLow                 string
-	RiskMedium              string
-	RiskHigh                string
-	MaxSteps                string
-	MaxStepsDesc            string
-	TargetLimit             string
-	TargetLimitDesc         string
-	ContextLines            string
-	ContextLinesDesc        string
-	ContextOff              string
-	AttachmentTextLimit     string
-	AttachmentTextLimitDesc string
-	SendKey                 string
-	Redact                  string
-	RedactDesc              string
-	History                 string
-	HistoryDesc             string
-	ClearHistory            string
-	ClearHistoryDesc        string
-	ClearHistoryDone        string
-	ClearHistoryBusy        string
-	ClearTitle              string
-	ClearBody               string
-	ClearConfirm            string
+	Instructions        string
+	InstructionsDesc    string
+	InstructionsPH      string
+	BehaviourTitle      string
+	AutoRun             string
+	AutoRunDesc         string
+	RiskLow             string
+	RiskMedium          string
+	RiskHigh            string
+	MaxSteps            string
+	TargetLimit         string
+	ContextLines        string
+	ContextOff          string
+	AttachmentTextLimit string
+	SendKey             string
+	Redact              string
+	History             string
+	ClearHistory        string
+	ClearHistoryDesc    string
+	ClearHistoryDone    string
+	ClearHistoryBusy    string
+	ClearTitle          string
+	ClearBody           string
+	ClearConfirm        string
 
 	// External access.
 	MCPEnable          string
@@ -281,7 +274,6 @@ type AISettingsMessages struct {
 	MCPEnableDesc      string
 
 	MCPHostTerminals     string
-	MCPHostTerminalsDesc string
 	MCPHostToolsOn       string
 	MCPHostToolsNoHosts  string
 	MCPHostToolsNeedFull string
@@ -298,14 +290,12 @@ type AISettingsMessages struct {
 	MCPViaStdioShort            string
 	AgentModeAllowAll           string
 	MCPListenHost               string
-	MCPListenHostDesc           string
 	MCPListenHostInvalidRow     string
 	MCPListenHostWarning        string
 	MCPListenHostRemoteURLFmt   string
 	MCPListenHostSpecificIPNote string
 	MCPPortInvalidRow           string
 	MCPPort                     string
-	MCPPortDesc                 string
 	MCPPortAutomatic            string
 	MCPPortInvalid              string
 	MCPListenFailedFmt          string
@@ -327,7 +317,6 @@ type AISettingsMessages struct {
 	MCPReset                    string
 	MCPResetDone                string
 	MCPConfig                   string
-	MCPConfigDesc               string
 	MCPCopyURL                  string
 	MCPCopyToken                string
 	MCPAntigravityHint          string
@@ -349,7 +338,6 @@ type AISettingsMessages struct {
 	MCPPreviewHint              string
 
 	MCPTransferDirectory       string
-	MCPTransferDirectoryDesc   string
 	MCPTransferDirectoryUnset  string
 	MCPTransferDirectoryChoose string
 

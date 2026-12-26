@@ -106,11 +106,9 @@ func (state *State) declareProxiesWorkspace() {
 		ui.Row().MinHeight(58).Gap(gap).MarginSides(0, 0, 12, 0).Items(ui.Start).Children(func() {
 			ui.Column().Grow(1).Gap(3).MarginSides(4, 0, 0, 0).Children(func() {
 				ui.Text(messages.ProxyTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
-				desc := messages.ProxyDescription
 				if checkedCount > 0 {
-					desc = fmt.Sprintf(messages.ProxyBatchSelectedCountFmt, checkedCount)
+					ui.Text(fmt.Sprintf(messages.ProxyBatchSelectedCountFmt, checkedCount)).FontSize(metrics.FontSizeS).Color(pal.muted)
 				}
-				state.declareCatalogDescription(desc)
 			})
 
 			if checkedCount > 0 {
@@ -125,12 +123,15 @@ func (state *State) declareProxiesWorkspace() {
 					view.hubUnbind = state.declareButtonSized(hitProxyBatchRemove, messages.ProxyHubUnbindAll, hubUnbindIcon, false, true, true, toolbarFont, condensed).Size(hubUnbindWidth, toolbarHeight)
 				}
 				view.batchAdd = state.declareButtonSized(hitProxyBatchAdd, messages.ProxyBatchAssociate, batchAddIcon, false, false, true, toolbarFont, condensed).Size(batchAddWidth, toolbarHeight)
-				view.add = state.declareButtonSized(hitProxyAdd, messages.ProxyAdd, addIcon, true, false, true, toolbarFont, condensed).Size(addWidth, toolbarHeight)
+				if len(state.proxies) > 0 {
+					view.add = state.declareButtonSized(hitProxyAdd, messages.ProxyAdd, addIcon, true, false, true, toolbarFont, condensed).Size(addWidth, toolbarHeight)
+				}
 			}
 		})
 
 		if len(state.proxies) == 0 {
-			view.empty = state.reserveEmptyPage(bounds, messages.ProxyEmpty, messages.ProxyEmptySub, messages.ProxyAdd, hitProxyAdd, iconGlobe, true)
+			view.empty = state.reserveEmptyPage(bounds, messages.ProxyEmpty, "", messages.ProxyAdd, hitProxyAdd, iconGlobe, true)
+			return
 		} else {
 			// 中枢切换：可换行的 chip/badge 行，视觉沿用主机分组筛选的 chip，
 			// 窗口不够宽时自动换行，避免把靠后的中枢挤出右缘。
@@ -493,10 +494,10 @@ func (state *State) declareProxyDialog() {
 	}
 	bodyHeight := withError(state.proxyDialogBodyHeight(ui.PageTheme()), state.proxyDialogError)
 	viewport := dialogViewport()
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 500, "", bodyHeight)
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 500, messages.ProxyDescription, bodyHeight)
 	// No scrim dismiss: a press beside the form must not discard its input.
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: dialogTitle, Width: 500, Height: height, Layer: dialogLayer,
+		Title: dialogTitle, Description: messages.ProxyDescription, Width: 500, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitProxyDialogClose,
 	})
 	dialog.Body(func() { state.declareProxyDialogBody() })

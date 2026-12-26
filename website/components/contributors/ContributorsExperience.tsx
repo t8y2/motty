@@ -137,7 +137,9 @@ function paintCertificate(
   if (logo) context.drawImage(logo, 196, 174, 58, 58);
   context.fillStyle = '#0a8f6b';
   context.font = '800 32px ui-monospace, monospace';
-  context.fillText('MOTTY · NATIVE SSH WORKSPACE', 276, 216);
+  context.fillText('MOTTY', 276, 216);
+  context.font = '600 24px ui-monospace, monospace';
+  context.fillText('NATIVE SSH WORKSPACE', 396, 216);
   context.fillStyle = '#8a6d18';
   context.font = '700 22px ui-monospace, monospace';
   context.fillText(text.verified, 196, 260);
@@ -491,7 +493,7 @@ export function ContributorsExperience({ data, lang }: { data: ContributorActivi
                 <span>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src="/icon-512.png" alt="" aria-hidden width={30} height={30} />
-                  MOTTY · NATIVE SSH WORKSPACE
+                  MOTTY <span className={styles.tagline}>NATIVE SSH WORKSPACE</span>
                 </span>
                 <ShieldCheck size={20} aria-hidden />
               </div>

@@ -88,12 +88,12 @@ func (state *State) documentTabHint(d *fileDocument) string {
 	}
 	if d.note != nil {
 		if d.source != "" {
-			return d.source + " · " + d.name
+			return d.name + "\n" + d.source
 		}
 		return d.name
 	}
 	if d.source != "" && d.location != "" {
-		return d.source + " · " + d.location
+		return d.location + "\n" + d.source
 	}
 	if d.location != "" {
 		return d.location

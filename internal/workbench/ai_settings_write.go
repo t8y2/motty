@@ -109,6 +109,9 @@ func checkedPreference(s *State, a tools.SettingsArgs) (aiPreference, error) {
 func preferenceSummary(s *State, row aiPreference, target any) string {
 	label := func(v any) string {
 		if on, ok := v.(bool); ok {
+			if row.id == "animations_off" {
+				on = !on // The approval shows the visible animation toggle.
+			}
 			if on {
 				return s.messages.AIPanel.SettingsOn
 			}
@@ -175,7 +178,7 @@ func preferenceSummary(s *State, row aiPreference, target any) string {
 		}
 	}
 	if note != "" {
-		change += " · " + note
+		change += "\n" + note
 	}
 	return "[" + strings.Join(preferencePath(s, row), "] → [") + "]\n" + change
 }

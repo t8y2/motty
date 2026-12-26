@@ -361,7 +361,7 @@ func TestSettingsSearchEnterOpensTheRowsItNowFinds(t *testing.T) {
 			}{
 				{m.Tools.LatencyRow, settingsTerminal, m.Tools.LatencyRow},
 				{m.SettingsSSHBrowser, settingsConnection, m.SettingsSSHBrowser},
-				{m.Tools.BackupGroupSync, settingsBackup, m.Tools.BackupGroupSync},
+				{m.Tools.BackupGroupSync, settingsBackup, m.SettingsTabBackupSync},
 				{m.AISettings.AttachmentTextLimit, settingsAssistant, m.AISettings.AttachmentTextLimit},
 				{m.SessionLogs.ClearAll, settingsSecurity, m.SessionLogs.SettingsStorageRow},
 				{m.SessionLogs.ClearUnfavorited, settingsSecurity, m.SessionLogs.SettingsStorageRow},
@@ -1887,7 +1887,7 @@ func TestSettingsSearchFindsAIRoutingRowsOnInnerTabs(t *testing.T) {
 				{state.noteText("Retention (days)", "保留天数", "Срок хранения (дни)"), state.noteText("Retention (days)", "保留天数", "Срок хранения (дни)"), routeSettingsGeneral},
 				{state.noteText("This conversation", "仅当前会话", "Только этот чат"), state.noteText("This conversation", "仅当前会话", "Только этот чат"), routeSettingsHistory},
 				{source, source, routeSettingsFailover},
-				{source + " · " + schedule, source, routeSettingsSchedule},
+				{source + " / " + schedule, source, routeSettingsSchedule},
 			}
 			for _, c := range cases {
 				opened := settingsSearchEnter(t, state, c.query, size)

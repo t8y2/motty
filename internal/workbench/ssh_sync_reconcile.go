@@ -22,6 +22,7 @@ import (
 // sync starts again from the file as it now is.
 
 type sshSyncOutcome struct {
+	backedUp     bool
 	changedHere  int
 	changedThere int
 	addedHere    int
@@ -105,6 +106,9 @@ func (state *State) finishSSHSync(out sshSyncOutcome, manual bool) {
 		line = fmt.Sprintf(m.SummaryFmt, out.changedHere, out.changedThere, out.addedHere, out.addedThere, out.unlinked)
 	default:
 		line = m.UpToDate
+	}
+	if out.backedUp && out.err == nil {
+		line += " " + m.BackupCreated
 	}
 	view.result = line
 	if out.err != nil || changes > 0 || manual {
@@ -194,6 +198,7 @@ func (state *State) reconcileSSHConfig() (out sshSyncOutcome) {
 			}
 			return r.out
 		}
+		r.out.backedUp = cfg.BackedUp()
 	}
 	r.apply()
 	if err := r.keep(); err != nil && r.out.err == nil {

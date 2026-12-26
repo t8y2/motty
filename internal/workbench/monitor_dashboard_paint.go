@@ -179,7 +179,7 @@ func (s *State) declareDashboardEmpty() ui.Box {
 	}
 	m := s.messages.Dashboard
 	width, height := s.hostsWorkspaceSize()
-	return s.declareEmptyPageRegion(gfx.Rect{Width: width, Height: height}, m.Empty, m.EmptyHint, m.Create, s.pal.muted, hitDashboardNew, iconGauge, true)
+	return s.declareEmptyPageRegion(gfx.Rect{Width: width, Height: height}, m.Empty, "", m.Create, s.pal.muted, hitDashboardNew, iconGauge, true)
 }
 
 // dashboardBar paints one bounded metric as a progress bar, in the metric's

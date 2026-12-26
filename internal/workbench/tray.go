@@ -245,7 +245,7 @@ func (tray *Tray) Menu() []app.MenuItem {
 	items := make([]app.MenuItem, 0, 10+count)
 	heading := messages.TrayEmpty
 	if count > 0 {
-		heading = fmt.Sprintf("%s · %d", messages.TrayTitle, count)
+		heading = fmt.Sprintf("%s (%d)", messages.TrayTitle, count)
 	}
 	items = append(items, app.MenuItem{ID: "sessions", Title: heading, Disabled: true})
 	if count > 0 {
@@ -447,7 +447,7 @@ func (tray *Tray) sessionItem(member trayMember, session *Session) app.MenuItem 
 	id := session.ID
 	return app.MenuItem{
 		ID:       trayEntryID(member.state.windowID, "session", session.ID),
-		Title:    label + " · " + status,
+		Title:    label + " (" + status + ")",
 		OnSelect: func() { tray.reveal(member, id) },
 	}
 }

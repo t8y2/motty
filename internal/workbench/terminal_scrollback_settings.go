@@ -14,7 +14,7 @@ const (
 // stop at the bounds the history budget was sized for.
 func (state *State) paintScrollbackSetting(page *settingsPage) {
 	m := state.messages
-	page.lineWith(m.SettingsTerminalScrollback, m.SettingsTerminalScrollbackDescription, scrollbackStepperWidth, func() {
+	page.lineWith(m.SettingsTerminalScrollback, "", scrollbackStepperWidth, func() {
 		ui.Row().Gap(6).Shrink(0).Items(ui.Center).Disabled(state.terminalScrollbackUnlimited).Children(func() {
 			page.button(hitSettingsScrollbackMinus, "−", aiButtonOutline, state.terminalScrollback <= minTerminalScrollback)
 			state.declareScrollbackField()
@@ -27,7 +27,11 @@ func (state *State) paintScrollbackSetting(page *settingsPage) {
 // main-screen history line instead of the line count above it.
 func (state *State) paintScrollbackUnlimitedSetting(page *settingsPage) {
 	m := state.messages
-	page.toggleRow(m.ScrollbackUnlimited, m.ScrollbackUnlimitedDescription, state.terminalScrollbackUnlimited, hitSettingsScrollbackUnlimited)
+	description := ""
+	if state.terminalScrollbackUnlimited {
+		description = m.ScrollbackUnlimitedDescription
+	}
+	page.toggleRow(m.ScrollbackUnlimited, description, state.terminalScrollbackUnlimited, hitSettingsScrollbackUnlimited)
 }
 
 // beginScrollbackEdit opens the count for typing, seeded with the stored one.

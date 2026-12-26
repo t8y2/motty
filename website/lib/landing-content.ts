@@ -6,7 +6,7 @@ export type ShowcaseContent = {
 };
 
 export type LandingContent = {
-  badge: string;
+  protocols: readonly string[];
   title: string;
   subtitle: string;
   start: string;
@@ -41,7 +41,7 @@ export type LandingContent = {
   faq: { q: string; a: string }[];
   // The page's foot: who made it, on what, under what. Kept apart from the
   // license link so the line reads as two facts rather than one claim.
-  footer: { copyright: string; platforms: string; license: string };
+  footer: { copyright: string; platforms: readonly string[]; license: string };
 };
 
 type TestimonialSource = {
@@ -164,9 +164,12 @@ function pickTestimonials(lang: 'en' | 'zh') {
   }));
 }
 
+const protocols = ['SSH', 'SFTP', 'VNC', 'RDP', 'MCP'] as const;
+const platforms = ['macOS', 'Windows', 'Linux'] as const;
+
 export const landing: Record<'en' | 'zh', LandingContent> = {
   en: {
-    badge: '🎉 Native · one window: SSH · SFTP · VNC · RDP · MCP',
+    protocols,
     title: 'SSH, in one native window.',
     subtitle:
       'Connect, move files, forward ports, remote desktop, ask the assistant — one window. Fast start, quiet at idle, MCP for outside agents.',
@@ -318,12 +321,12 @@ export const landing: Record<'en' | 'zh', LandingContent> = {
     ],
     footer: {
       copyright: '© 2026 Motty',
-      platforms: 'macOS · Windows · Linux',
+      platforms,
       license: 'Apache-2.0 license',
     },
   },
   zh: {
-    badge: '🎉 原生 · 一个窗口：SSH · SFTP · VNC · RDP · MCP',
+    protocols,
     title: 'SSH，都在一个原生窗口里。',
     subtitle:
       '连接、传文件、转发端口、远程桌面、叫 AI 帮忙，都在一个界面里。原生渲染，启动即用、空闲不占资源，还能通过 MCP 交给外部 agent。',
@@ -472,7 +475,7 @@ export const landing: Record<'en' | 'zh', LandingContent> = {
     ],
     footer: {
       copyright: '© 2026 Motty',
-      platforms: 'macOS · Windows · Linux',
+      platforms,
       license: 'Apache-2.0 许可',
     },
   },

@@ -233,7 +233,7 @@ func (rows *menuRows) declare(after func(func()), menu *ui.MenuItems, choose fun
 		row := entry.item
 		label := row.Label
 		if row.Shortcut != "" {
-			label += " · " + row.Shortcut
+			label += " (" + row.Shortcut + ")"
 		}
 		item := menu.Item(label).Mnemonic(row.Mnemonic).Icon(row.Icon).Disabled(row.Disabled)
 		if entry.trailing != nil {

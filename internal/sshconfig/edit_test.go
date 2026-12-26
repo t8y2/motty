@@ -215,7 +215,7 @@ func TestSaveCreatesMissingFileAndDirectoryPrivately(t *testing.T) {
 			}
 		}
 	}
-	if _, err := os.Stat(path + backupSuffix); err == nil {
+	if _, err := os.Stat(path + backupSuffix); err == nil || config.BackedUp() {
 		t.Fatal("a backup was made of a file that did not exist")
 	}
 }
@@ -251,6 +251,18 @@ func TestSaveKeepsModeBackupAndRefusesChangedFile(t *testing.T) {
 	}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
+	}
+	if !config.BackedUp() {
+		t.Fatal("first rewrite did not report its backup")
+	}
+	if err := config.Apply(Edit{Alias: "a", User: str("another")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if config.BackedUp() {
+		t.Fatal("a later rewrite reported the existing backup again")
 	}
 	backup, err := os.ReadFile(path + backupSuffix)
 	if err != nil || !strings.Contains(string(backup), "edited-meanwhile") {

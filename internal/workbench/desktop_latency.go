@@ -78,7 +78,7 @@ func (state *State) paintDesktopLatency(canvas *gfx.Canvas, bounds gfx.Rect, bad
 func (state *State) declareDesktopFullscreenControls(view *desktopView, session *Session) {
 	m := state.messages.Desktop
 	canvas := ui.Canvas()
-	label := m.ExitFullscreen + " · " + desktopFullscreenChord
+	label := m.ExitFullscreen + " (" + desktopFullscreenChord + ")"
 	labelWidth := canvas.TextWidthWeight(label, metrics.FontSizeS, gfx.WeightMedium) + 24
 	latency, color, hint := "", gfx.Color{}, ""
 	latencyWidth := float32(0)

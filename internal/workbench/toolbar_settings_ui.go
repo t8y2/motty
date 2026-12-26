@@ -139,7 +139,7 @@ func (state *State) paintToolbarSettingsRows(page *settingsPage) {
 			state.toolbars.summary[group] = fmt.Sprintf(m.EnabledFmt, enabled, available)
 			state.toolbars.summaryCounts[group], state.toolbars.summarySizes[group] = enabled, available
 		}
-		page.actionRow(state.toolbarGroupName(group), state.toolbars.summary[group], false,
+		page.valueActionRow(state.toolbarGroupName(group), "", state.toolbars.summary[group], false,
 			components.ButtonAction{ID: hitToolbarSettingsOpen[group], Label: m.Customize, Variant: components.ButtonDefault})
 	}
 }
@@ -161,10 +161,8 @@ func (state *State) openToolbarSettings(group toolbarGroup) {
 	editor.rows.Handle = hitToolbarHandles
 	// The terminal's size switch and the window's floating hosts sit over the list.
 	switch group {
-	case toolbarTerminal:
+	case toolbarTerminal, toolbarWindow:
 		editor.controlsHeight = 48
-	case toolbarWindow:
-		editor.controlsHeight = 68
 	}
 	editor.bodyWidth = settingsColumnMax
 	if state.terminalOnly || state.elevated {
@@ -333,10 +331,7 @@ func (state *State) declareToolbarSettingsBody() {
 func (state *State) declareFloatingHostsSetting(height float32) {
 	m, theme := state.messages.HostsPanel, ui.PageTheme()
 	ui.Row().FillWidth().Height(height).Shrink(0).PadSides(0, 12, 6, 8).Gap(12).Items(ui.Center).Children(func() {
-		ui.Column().Grow(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Text(m.FloatRDP).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Ellipsis()
-			ui.Paragraph(m.FloatRDPDescription, 2).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(16)
-		})
+		ui.Text(m.FloatRDP).FontSize(theme.Metrics.FontSizeM).Weight(gfx.WeightMedium).Color(theme.Foreground).Grow(1).MinWidth(0).Ellipsis()
 		state.switchBox(hitSettingsRDPFloatingHosts, state.pageFlag(state.rdpFloatingHosts), m.FloatRDP)
 	})
 }

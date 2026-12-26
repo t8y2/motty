@@ -58,7 +58,7 @@ func TestReferencedCommandsFollowTheApprovalScopeAndNameTheirTarget(t *testing.T
 	if result := g.Run(context.Background(), tools.NameTerminalExec, []byte(`{"session":"2","command":"mkdir /tmp/x"}`)); !result.Denied || backend.session != "" || len(asks) != 1 {
 		t.Fatalf("medium command on B under a low scope: %+v, session=%q, asks=%d", result, backend.session, len(asks))
 	}
-	if asks[0].Session != secondary.ID || asks[0].SessionLabel != "B-2 · b:22" {
+	if asks[0].Session != secondary.ID || asks[0].SessionLabel != "B-2 (b:22)" {
 		t.Fatalf("approval used default instead of actual target: %+v", asks[0])
 	}
 	// Critical is never covered by the scope, and still needs the typed word.
@@ -86,7 +86,7 @@ func TestReferencedFileChangesShowActualTarget(t *testing.T) {
 			g := Gate{Backend: backend, Target: &SessionInfo{ID: "1"}, References: []SessionInfo{{ID: "2", Title: "B", Address: "b:22"}},
 				Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low},
 				Approver: func(_ context.Context, request Request) (bool, string, error) {
-					seen = request.Session == "2" && request.SessionLabel == "B · b:22"
+					seen = request.Session == "2" && request.SessionLabel == "B (b:22)"
 					return false, "", nil
 				}}
 			result := g.Run(context.Background(), call.tool, []byte(call.args))
@@ -146,7 +146,7 @@ func TestReferenceBatchNamesAllTargetsAndRechecksApprovalLifetimes(t *testing.T)
 				References: []SessionInfo{{ID: "w1:2", Title: "B", Address: "b:22"}}, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low},
 				Approver: func(_ context.Context, request Request) (bool, string, error) {
 					asks++
-					if !strings.Contains(request.SessionLabel, "A · a:22") || !strings.Contains(request.SessionLabel, "B · b:22") {
+					if !strings.Contains(request.SessionLabel, "A (a:22)") || !strings.Contains(request.SessionLabel, "B (b:22)") {
 						t.Fatalf("batch targets = %+v", request)
 					}
 					backend.disconnected = disconnected

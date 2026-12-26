@@ -17,7 +17,7 @@ func (state *State) paintSSHSyncSettings(page *settingsPage) {
 	owner.sshSyncLoad()
 	view := &owner.sshSync
 	on := view.file.Enabled
-	page.toggleRow(m.ToggleRow, m.ToggleDescription, on, hitSettingsSSHSyncToggle)
+	page.toggleRow(m.ToggleRow, "", on, hitSettingsSSHSyncToggle)
 	page.actionRow(m.FileRow, owner.sshConfigPathText(), !on,
 		components.ButtonAction{ID: hitSettingsSSHSyncFile, Label: m.FileChoose, Variant: components.ButtonDefault},
 		components.ButtonAction{ID: hitSettingsSSHSyncReset, Label: m.FileReset, Variant: components.ButtonGhost})

@@ -356,7 +356,7 @@ func (state *State) eachConnectPickerLocalCandidate(add func(connectPickerCandid
 			if state.shellHidden(choice) {
 				continue
 			}
-			add(connectPickerCandidate{label: state.messages.LocalTerminal + " · " + choice.Name, detail: local.Address, target: hitConnectPickShells.At(index), key: "local-terminal", searchOnly: true})
+			add(connectPickerCandidate{label: state.messages.LocalTerminal + " (" + choice.Name + ")", detail: local.Address, target: hitConnectPickShells.At(index), key: "local-terminal", searchOnly: true})
 		}
 	}
 }
@@ -579,7 +579,7 @@ func (state *State) connectPickerQuickEntries(rawQuery string) []commandPaletteE
 		detail := state.connectPickerQuickProtocolLabel(conn)
 		return []commandPaletteEntry{{
 			label:          label,
-			accessibleName: label + " · " + detail,
+			accessibleName: label + " (" + detail + ")",
 			detail:         detail,
 			quickConnect:   &conn,
 		}}
@@ -597,7 +597,7 @@ func (state *State) connectPickerQuickEntries(rawQuery string) []commandPaletteE
 		detail := state.connectPickerQuickProtocolLabel(conn)
 		entries = append(entries, commandPaletteEntry{
 			label:          label,
-			accessibleName: label + " · " + detail,
+			accessibleName: label + " (" + detail + ")",
 			detail:         detail,
 			quickConnect:   &conn,
 		})

@@ -117,7 +117,7 @@ func TestTransferCenterRowHost(t *testing.T) {
 	state.clickTransferCenter(hitTransfersExpand)
 	var canvas gfx.Canvas
 	state.Paint(&canvas, gfx.Size{Width: 1280, Height: 800})
-	for i, host := range []string{"web · a:22", "web · b:22"} {
+	for i, host := range []string{"web (a:22)", "web (b:22)"} {
 		name := state.transferRowName(i + 1)
 		if !strings.Contains(name, "report.csv") || !strings.Contains(name, host) || !containsCanvasText(&canvas, host) {
 			t.Fatalf("archived download %d (%q) should name %q", i, name, host)

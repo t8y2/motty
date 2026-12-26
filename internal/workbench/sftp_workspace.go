@@ -273,7 +273,7 @@ func (tab *sftpPaneTab) defaultTitle() string {
 		if host == "" {
 			return name
 		}
-		return host + " · " + name
+		return host + " / " + name
 	}
 	if tab.session.Title != "" {
 		return tab.session.Title

@@ -205,7 +205,7 @@ func (state *State) pumpHostTest() {
 	case sshconn.PhaseConnected:
 		who := formatEndpoint(status.Endpoint)
 		if status.ServerVersion != "" {
-			who += " · " + status.ServerVersion
+			who += " (" + status.ServerVersion + ")"
 		}
 		test.finish(hostTestConnected, fmt.Sprintf(m.HostTestConnectedFmt, who))
 	case sshconn.PhaseFailed, sshconn.PhaseClosed:

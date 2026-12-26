@@ -2266,12 +2266,10 @@ func (state *State) declareDesktopStrip(session *Session, view *desktopView, s *
 			// The facts take what room the chord leaves; the clipboard switch
 			// keeps its room and follows them, where a host that does not share
 			// shows the copy this opens.
-			ui.Row().Grow(1).Shrink(1).Items(ui.Center).Children(func() {
+			ui.Row().Grow(1).Shrink(1).Items(ui.Center).Gap(10).Children(func() {
 				if facts := state.desktopStripFacts(view, session); facts != "" {
 					ui.Text(facts).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Ellipsis().Shrink(1)
-					if !view.readOnly {
-						ui.Text(" · ").FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).LineHeight(16).Shrink(0)
-					}
+
 				}
 				if !view.readOnly {
 					state.declareDesktopClipboardSwitch(session, view)
@@ -2640,7 +2638,7 @@ func (state *State) desktopStripFacts(view *desktopView, session *Session) strin
 			scale *= max(view.pixelScale, 1) // a picture drawn pixel for pixel is at 100%
 		}
 		if percent := int(math.Round(float64(scale) * 100)); percent != 100 {
-			size += fmt.Sprintf(" · %d%%", percent)
+			size += fmt.Sprintf(" (%d%%)", percent)
 		}
 		parts = append(parts, size)
 	}

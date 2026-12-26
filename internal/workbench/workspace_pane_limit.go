@@ -73,7 +73,7 @@ const (
 // paintWorkspacePanesSetting declares the General page's pane-ceiling row.
 func (state *State) paintWorkspacePanesSetting(page *settingsPage) {
 	m := state.messages
-	page.lineWith(m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanesDescription, workspacePanesStepperWidth, func() {
+	page.lineWith(m.SettingsWorkspaceMaxPanes, "", workspacePanesStepperWidth, func() {
 		ui.Row().Gap(6).Shrink(0).Items(ui.Center).Children(func() {
 			page.button(hitSettingsWorkspacePanesMinus, "\u2212", aiButtonOutline, state.workspacePanes() <= layoutcore.MinMaxPanes)
 			state.declareWorkspacePanesField()

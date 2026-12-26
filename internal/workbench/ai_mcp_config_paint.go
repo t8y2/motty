@@ -21,7 +21,9 @@ func (page *settingsPage) mcpFrame(label, description string, color gfx.Color, c
 		row.Children(func() {
 			ui.Column().Grow(1).Gap(2).Children(func() {
 				ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(page.state.pal.text)
-				ui.Wrap(description).FontSize(metrics.FontSizeS).LineHeight(18).Color(color)
+				if description != "" {
+					ui.Wrap(description).FontSize(metrics.FontSizeS).LineHeight(18).Color(color)
+				}
 			})
 			ui.Row().Shrink(0).Children(control)
 		})
@@ -32,7 +34,9 @@ func (page *settingsPage) mcpFrame(label, description string, color gfx.Color, c
 	column.Children(func() {
 		ui.Column().Gap(2).Children(func() {
 			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(page.state.pal.text)
-			ui.Wrap(description).FontSize(metrics.FontSizeS).LineHeight(18).Color(color)
+			if description != "" {
+				ui.Wrap(description).FontSize(metrics.FontSizeS).LineHeight(18).Color(color)
+			}
 		})
 		ui.Row().Children(control)
 	})
@@ -83,7 +87,7 @@ func (page *settingsPage) mcpHostTerminals(httpReady bool) {
 			ui.Text(value).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(color)
 		})
 	}
-	page.mcpFrame(m.MCPHostTerminals, m.MCPHostTerminalsDesc, state.pal.muted, func() {
+	page.mcpFrame(m.MCPHostTerminals, "", state.pal.muted, func() {
 		ui.Column().Gap(6).Children(func() {
 			status("HTTP", settings.mcpMode, httpReady)
 			status("stdio", settings.agentMode, true)
@@ -155,21 +159,27 @@ func (state *State) paintAIMCPConfig(page *settingsPage, endpoint string, ready 
 	if ready {
 		preview = aiMCPConfig(cfg.mcpClient, state.aiMCPURL(), "********", false)
 	}
+	footer := ""
+	if ready {
+		footer = m.MCPPreviewHint
+	} else {
+		hint = ""
+	}
 	page.separator()
 	state.paintMCPConfigBlock(page, aiMCPConfigView{
-		title: m.MCPConfig, description: m.MCPConfigDesc, hint: hint, footer: m.MCPPreviewHint,
+		title: m.MCPConfig, hint: hint, footer: footer,
 		client: &cfg.mcpClient, copyID: hitAISetMCPCopy,
 		ready: ready, preview: preview, lines: &cfg.mcpPreviewLines,
 	})
 }
 
 type aiMCPConfigView struct {
-	title, description, hint, footer, preview string
-	client                                    *aiMCPClient
-	agent                                     bool
-	copyID                                    gfx.ID
-	ready                                     bool
-	lines                                     *[]string
+	title, hint, footer, preview string
+	client                       *aiMCPClient
+	agent                        bool
+	copyID                       gfx.ID
+	ready                        bool
+	lines                        *[]string
 }
 
 func (state *State) paintMCPConfigBlock(page *settingsPage, view aiMCPConfigView) {
@@ -178,7 +188,6 @@ func (state *State) paintMCPConfigBlock(page *settingsPage, view aiMCPConfigView
 	page.matchAnchor(view.title, column, 0)
 	column.Children(func() {
 		ui.Text(view.title).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
-		ui.Wrap(view.description).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 		if ui.Select(view.client, aiMCPClients[:], aiMCPClientName).Label(view.title).FillWidth().Height(36).Changed() {
 			agent := view.agent
 			ui.After(func() { state.aiChooseMCPClient(*view.client, agent) })

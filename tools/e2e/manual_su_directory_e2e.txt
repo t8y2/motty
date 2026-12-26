@@ -34,7 +34,7 @@ key enter
 settle 1200
 dragover 400 300 /tmp/probe.txt
 settle 300
-expect text "/srv/child · 请在文件面板选择目录" within 2000
+expect text "请在文件面板选择目录 (/srv/child)" within 2000
 dragleave
 type exit
 key enter
@@ -51,7 +51,7 @@ key enter
 settle 1200
 dragover 400 300 /tmp/probe.txt
 settle 300
-expect text "/srv/child · 请在文件面板选择目录" within 2000
+expect text "请在文件面板选择目录 (/srv/child)" within 2000
 drop 400 300 /tmp/probe.txt
 waitfor "请在文件面板选择目录" 10000
 settle 300

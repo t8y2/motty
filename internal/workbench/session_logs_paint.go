@@ -244,7 +244,7 @@ func (state *State) prepareSessionLogSummary() {
 	if view.loading {
 		view.countText = m.Loading
 	}
-	if view.unavailable || view.err != "" {
+	if view.unavailable || view.err != "" || view.total == 0 && !view.loading {
 		view.countText = ""
 	}
 	switch {
@@ -261,7 +261,7 @@ func (state *State) prepareSessionLogSummary() {
 		view.emptyTitle, view.emptyText, view.emptyIcon = m.NoMatches, m.NoMatchesHint, iconSearch
 		view.emptyAction, view.emptyDanger = m.ClearFilters, false
 	default:
-		view.emptyTitle, view.emptyText, view.emptyIcon = m.Empty, m.EmptyHint, iconFileClock
+		view.emptyTitle, view.emptyText, view.emptyIcon = m.Empty, "", iconFileClock
 		view.emptyAction, view.emptyDanger = "", false
 	}
 }
@@ -409,7 +409,7 @@ func (state *State) sessionLogTimeline(record sessionlog.Record, events []sessio
 			label = sessionLogReasonLabel(m, label, event.Reason)
 		}
 		if event.Attempt > 0 && sessionLogReconnectEvent(event.Kind) {
-			label += " · " + fmt.Sprintf(m.EventAttemptFmt, event.Attempt)
+			label += " (" + fmt.Sprintf(m.EventAttemptFmt, event.Attempt) + ")"
 		}
 		rows = append(rows, sessionLogEventRow{when: event.At.In(state.sessionLogLocation()).Format("15:04:05"), label: label})
 	}
@@ -434,7 +434,7 @@ func sessionLogTargetText(record *sessionlog.Record) string {
 	if record.Account == "" {
 		return record.Host
 	}
-	return record.Host + " · " + record.Account
+	return record.Account + "@" + record.Host
 }
 
 // sessionLogStartedText is the local start time; the year only appears when it
@@ -516,7 +516,7 @@ func sessionLogReasonLabel(m *i18n.SessionLogsMessages, label string, reason ses
 	if text == label {
 		return label
 	}
-	return label + " · " + text
+	return label + " (" + text + ")"
 }
 
 func sessionLogOutcomeChoices(m *i18n.SessionLogsMessages) [4]string {
@@ -835,7 +835,6 @@ func (state *State) declareSessionLogsWorkspace() {
 	view, m, pal := &state.sessionLogs.view, &state.messages.SessionLogs, state.pal
 	bounds := state.catalogSectionBounds()
 	inner := max(bounds.Width-36, 0)
-	narrow := inner < sessionLogFullColumns
 	separateFilters := inner < 1260
 	sideDetail := inner >= sessionLogSideDetail && view.detailOpen && view.selected != ""
 	detailOnly := view.detailOpen && view.selected != "" && !sideDetail
@@ -875,9 +874,6 @@ func (state *State) declareSessionLogsWorkspace() {
 			moreButton := state.declareIconButton(hitSessionLogsMore, iconEllipsis, m.More, false, moreStyle).Size(30, 30)
 			state.declareSessionLogMoreMenu(moreButton)
 		})
-		if !narrow {
-			ui.Text(m.Description).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18).Ellipsis().EllipsisTooltip(true).MarginSides(0, 0, 8, 0)
-		}
 		ui.Row().Height(40).Gap(sessionLogToolbarGap).Items(ui.Center).Children(func() {
 			if !view.searchBound {
 				view.searchField.Bind(&view.search)
@@ -919,9 +915,6 @@ func (state *State) declareSessionLogsWorkspace() {
 		// The detail panel takes what the fixed rows leave: its height decides
 		// how many fields it can show and whether the events still fit.
 		detailHeight := bounds.Height - 12 - 36 - 40 - 1 - 46
-		if !narrow {
-			detailHeight -= 26
-		}
 		if separateFilters {
 			detailHeight -= 38
 			if stackedFilters {

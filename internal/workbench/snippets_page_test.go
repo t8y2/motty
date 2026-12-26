@@ -11,6 +11,22 @@ import (
 	"github.com/vivaui/viva/keymap"
 )
 
+func TestSnippetDoubleClickHint(t *testing.T) {
+	for _, populated := range []bool{false, true} {
+		_, options := newWorld(t)
+		if populated {
+			seedSnippets(t, options, snippet{Name: "Example", Command: "echo hi"})
+		}
+		state := newTestState(t, options)
+		state.activeSection = sectionSnippets
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+		if contains(demoTexts(&canvas), state.messages.Tools.SnippetDoubleClickHint) != populated {
+			t.Errorf("unexpected double-click hint visibility, populated=%v", populated)
+		}
+	}
+}
+
 func TestSnippetShortcutReachesTerminalWithShiftedPunctuation(t *testing.T) {
 	for _, chord := range []keymap.Chord{
 		{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Char: '-'},

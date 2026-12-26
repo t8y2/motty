@@ -939,9 +939,9 @@ func (state *State) describeTransfer(entry *transferEntry) {
 		case sftpclient.DestinationRemoved:
 			reason = m.DestinationRemoved
 		}
-		entry.outcome += " · " + reason
+		entry.outcome += " " + reason
 	case snapshot.State == sftpclient.TransferFailed && snapshot.Error != "":
-		entry.outcome += " · " + snapshot.Error
+		entry.outcome += " " + snapshot.Error
 	}
 }
 

@@ -119,12 +119,13 @@ func TestSettingsConnectionAndFilesAreInSections(t *testing.T) {
 		m.SettingsSecSSH:          {m.SettingsSSHAgent, m.SettingsSSHBrowser, m.SSHSync.ToggleRow, m.SettingsShellIntegration},
 	})
 	check(settingsFiles, map[string][]string{
-		m.SettingsSecSFTPPanel: {tools.FilesPanelAutoOpen, tools.FilesFollow},
-		m.SettingsSecDualPane:  {tools.FilesDirectoryTree, tools.FilesPinnedTab},
-		m.SettingsSecFileList:  {tools.FilesPathStyle, tools.FilesColumns, tools.FilesDefaultSort, tools.FilesPreviewLimit},
-		m.SettingsSecEditor:    {tools.FilesEditor},
-		m.SettingsSecTransfer:  {tools.FilesTransferAutoOpen, tools.FilesParallel, tools.FilesKeepTimes},
-		m.SettingsSecDownload:  {tools.FilesDownloadDirectory, tools.FilesSZOverwrite},
+		m.SettingsSecSFTPPanel:     {tools.FilesPanelAutoOpen, tools.FilesFollow},
+		m.SettingsSecDualPane:      {tools.FilesDirectoryTree, tools.FilesPinnedTab},
+		m.SettingsSecRemoteDesktop: {m.SettingsRDPConfirmFiles},
+		m.SettingsSecFileList:      {m.SettingsFileRenameOnClick, tools.FilesPathStyle, tools.FilesColumns, tools.FilesDefaultSort, tools.FilesPreviewLimit},
+		m.SettingsSecEditor:        {tools.FilesEditor},
+		m.SettingsSecTransfer:      {tools.FilesTransferAutoOpen, tools.FilesParallel, tools.FilesKeepTimes},
+		m.SettingsSecDownload:      {tools.FilesDownloadDirectory, tools.FilesSZOverwrite},
 	})
 }
 

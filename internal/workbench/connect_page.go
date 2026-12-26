@@ -255,7 +255,7 @@ func (state *State) describe(session *Session) {
 	if session.role == sshconn.EndpointProxyJump && session.endpoint.Host != "" {
 		jump = formatEndpoint(session.endpoint)
 		if session.jumpPath != "" {
-			jump += " · " + session.jumpPath
+			jump += " (" + session.jumpPath + ")"
 		}
 	}
 	session.elapsed = "" // rebuilt by the next paint, in this language
@@ -294,7 +294,7 @@ func (state *State) describe(session *Session) {
 	if session.reconnectAttempt > 0 && !session.reconnectPending && session.phase != sshconn.PhaseConnected {
 		retrying := fmt.Sprintf(m.ConnReconnectTryingFmt, session.reconnectAttempt)
 		if session.details[stageConnect] != "" {
-			retrying += " · " + session.details[stageConnect]
+			retrying += " (" + session.details[stageConnect] + ")"
 		}
 		session.details[stageConnect] = retrying
 	}
