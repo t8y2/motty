@@ -134,6 +134,7 @@ func newRelaySFTPServer(dataDir, knownHostsPath string, store *configstore.Store
 func registerRelaySFTPServer(mux *http.ServeMux, srv *relaySFTPServer) {
 	mux.HandleFunc("/sftp-server/status", srv.serveStatus)
 	mux.HandleFunc("/sftp-server/reconcile", srv.serveReconcile)
+	mux.HandleFunc("/mcp/agent-hosts", srv.serveAgentHosts)
 }
 
 func (r *relaySFTPServer) serveStatus(w http.ResponseWriter, req *http.Request) {
@@ -739,6 +740,9 @@ func (r *relaySFTPServer) mergeDocument(remote backup.Document, missing bool) (*
 	if len(res.Applied) > 0 {
 		changed = true
 	}
+	if err := r.reconcileRelayAgentHosts(); err != nil {
+		log.Printf("sftp sync server: update agent_hosts: %v", err)
+	}
 
 	// Merge known_hosts lines
 	localHosts := ""
@@ -940,4 +944,198 @@ func relayFormatDisplayAddrs(configured, actual string) (displayAddr, copyAddr s
 		}
 	}
 	return actual, actual
+}
+
+const relayLocalStateKey = "state"
+
+type relayAgentHostsRequest struct {
+	AgentHostMode string   `json:"agent_host_mode,omitempty"`
+	AgentHosts    []string `json:"agent_hosts,omitempty"`
+}
+
+// serveAgentHosts mirrors the browser's MCP agent_host_mode and agent_hosts
+// choices into the relay's SQLite local table so standalone `motty mcp-serve`
+// running against the relay's data directory honors the same host permissions.
+func (r *relaySFTPServer) serveAgentHosts(w http.ResponseWriter, req *http.Request) {
+	if !authorize(w, req, r.token) {
+		return
+	}
+	if req.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body relayAgentHostsRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, 1<<20)).Decode(&body); err != nil {
+		http.Error(w, "bad agent hosts payload", http.StatusBadRequest)
+		return
+	}
+	switch body.AgentHostMode {
+	case "", "none", "follow", "all":
+	default:
+		http.Error(w, "invalid agent_host_mode", http.StatusBadRequest)
+		return
+	}
+	if err := r.saveRelayAgentHosts(body.AgentHostMode, body.AgentHosts); err != nil {
+		log.Printf("mcp agent hosts: save: %v", err)
+		http.Error(w, "cannot save agent hosts", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (r *relaySFTPServer) saveRelayAgentHosts(mode string, hosts []string) error {
+	entries, localMap, err := r.store.Load()
+	if err != nil {
+		return err
+	}
+	stateObj := map[string]json.RawMessage{}
+	if raw := localMap[relayLocalStateKey]; len(raw) > 0 {
+		_ = json.Unmarshal(raw, &stateObj)
+	}
+	if mode == "all" {
+		hosts = r.eligibleRelaySSHHostIDs(entries)
+	} else {
+		valid := r.eligibleRelaySSHHostSet(entries)
+		filtered := make([]string, 0, len(hosts))
+		seen := make(map[string]bool, len(hosts))
+		for _, id := range hosts {
+			if id != "" && valid[id] && !seen[id] {
+				seen[id] = true
+				filtered = append(filtered, id)
+			}
+		}
+		sort.Strings(filtered)
+		hosts = filtered
+	}
+	if mode == "" {
+		delete(stateObj, "agent_host_mode")
+	} else {
+		rawMode, _ := json.Marshal(mode)
+		stateObj["agent_host_mode"] = rawMode
+	}
+	if len(hosts) == 0 {
+		delete(stateObj, "agent_hosts")
+	} else {
+		rawHosts, _ := json.Marshal(hosts)
+		stateObj["agent_hosts"] = rawHosts
+	}
+	encoded, err := json.Marshal(stateObj)
+	if err != nil {
+		return err
+	}
+	_, err = r.store.Commit(configstore.Change{
+		Local: map[string][]byte{relayLocalStateKey: encoded},
+	})
+	return err
+}
+
+// reconcileRelayAgentHosts keeps the relay's local agent_hosts in sync with
+// merged SSH hosts whenever agent_host_mode is "all", and prunes deleted hosts.
+func (r *relaySFTPServer) reconcileRelayAgentHosts() error {
+	_, localMap, err := r.store.Load()
+	if err != nil {
+		return err
+	}
+	raw := localMap[relayLocalStateKey]
+	if len(raw) == 0 {
+		return nil
+	}
+	var current relayAgentHostsRequest
+	if err := json.Unmarshal(raw, &current); err != nil {
+		return nil
+	}
+	if current.AgentHostMode != "all" && len(current.AgentHosts) == 0 {
+		return nil
+	}
+	return r.saveRelayAgentHosts(current.AgentHostMode, current.AgentHosts)
+}
+
+func (r *relaySFTPServer) isInternalSyncHost(address string, port uint16) bool {
+	r.mu.Lock()
+	running := r.running
+	listenAddr := r.listenAddr
+	r.mu.Unlock()
+	if !running || listenAddr == "" {
+		return false
+	}
+	lhost, lportStr, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return false
+	}
+	lport, err := strconv.Atoi(lportStr)
+	if err != nil || lport <= 0 {
+		return false
+	}
+	if port == 0 {
+		port = 22
+	}
+	if int(port) != lport {
+		return false
+	}
+	addr := strings.Trim(strings.TrimSpace(address), "[]")
+	if strings.EqualFold(addr, "localhost") || strings.EqualFold(addr, strings.Trim(lhost, "[]")) {
+		return true
+	}
+	ip := net.ParseIP(addr)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	if lip := net.ParseIP(strings.Trim(lhost, "[]")); lip != nil && !lip.IsUnspecified() && lip.Equal(ip) {
+		return true
+	}
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			if ipNet, ok := a.(*net.IPNet); ok && ipNet.IP.Equal(ip) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (r *relaySFTPServer) eligibleRelaySSHHostIDs(entries []configstore.Entry) []string {
+	var ids []string
+	for _, entry := range entries {
+		if entry.Kind != "host" {
+			continue
+		}
+		var env struct {
+			Data struct {
+				ID       string `json:"id"`
+				Protocol string `json:"protocol"`
+				Address  string `json:"address"`
+				Port     uint16 `json:"port"`
+			} `json:"d"`
+		}
+		if err := json.Unmarshal(entry.Payload, &env); err != nil {
+			continue
+		}
+		proto := strings.ToLower(strings.TrimSpace(env.Data.Protocol))
+		if proto != "" && proto != "ssh" {
+			continue
+		}
+		id := env.Data.ID
+		if id == "" {
+			id = entry.ID
+		}
+		if id == "" || r.isInternalSyncHost(env.Data.Address, env.Data.Port) {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func (r *relaySFTPServer) eligibleRelaySSHHostSet(entries []configstore.Entry) map[string]bool {
+	ids := r.eligibleRelaySSHHostIDs(entries)
+	set := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return set
 }

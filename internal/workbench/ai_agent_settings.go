@@ -70,7 +70,9 @@ func (state *State) applyAgentHostMode(mode agentHostMode) {
 	if err := state.saveWithResult(); err != nil {
 		state.agentHostMode, state.agentHosts = previousMode, previousHosts
 		state.showActionFailure(state.messages.AISettings.AgentsTitle, err, state.messages.ActionFeedback.SaveFailed)
+		return
 	}
+	state.syncWebAgentHosts()
 }
 
 // toggleAgentHostAccess opens or closes one host to agents and persists it.
@@ -86,7 +88,9 @@ func (state *State) toggleAgentHostAccess(host Host) {
 	if err := state.saveWithResult(); err != nil {
 		state.agentHostMode, state.agentHosts = previousMode, previousHosts
 		state.showActionFailure(state.messages.AISettings.AgentsTitle, err, state.messages.ActionFeedback.SaveFailed)
+		return
 	}
+	state.syncWebAgentHosts()
 }
 
 // aiAgentClick handles the controls of the group that are not its mode choice.

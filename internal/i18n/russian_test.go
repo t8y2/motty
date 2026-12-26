@@ -216,5 +216,6 @@ var ruLiteral = map[string]string{
 	"Tools.SyncConfigureGitea":                     "Gitea",
 	"Tools.SyncConfigureGitee":                     "Gitee",
 	"Tools.SyncConfigureS3":                        "S3",
+	"Tools.SyncConfigureSFTP":                      "SFTP",
 	"TrayTooltipEmpty":                             "Motty %s",
 }

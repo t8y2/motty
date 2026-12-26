@@ -3,11 +3,13 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
+	"sort"
 	"syscall/js"
 	"time"
 )
@@ -108,6 +110,7 @@ func (state *State) applyWebSFTPServerStatus(seq uint64, status webSFTPServerSta
 	mgr.webPolling = false
 	needReload := false
 	needVaultReload := false
+	firstSync := !mgr.webRevisionSeen
 	if err != nil {
 		if state.sftpServer.Enabled {
 			mgr.err = err.Error()
@@ -166,5 +169,48 @@ func (state *State) applyWebSFTPServerStatus(seq uint64, status webSFTPServerSta
 	if needReload {
 		_ = state.reloadSettings()
 	}
+	if needReload || firstSync {
+		state.syncWebAgentHosts()
+	}
 	mgr.notifyAllWindows()
+}
+
+func (state *State) syncWebAgentHosts() {
+	if state.closed {
+		return
+	}
+	mode := state.effectiveAgentHostMode().saved()
+	hosts := make([]string, 0, len(state.agentHosts))
+	for id, allowed := range state.agentHosts {
+		if allowed && id != "" {
+			hosts = append(hosts, id)
+		}
+	}
+	sort.Strings(hosts)
+	body, err := json.Marshal(struct {
+		AgentHostMode string   `json:"agent_host_mode,omitempty"`
+		AgentHosts    []string `json:"agent_hosts,omitempty"`
+	}{
+		AgentHostMode: mode,
+		AgentHosts:    hosts,
+	})
+	if err != nil {
+		return
+	}
+	endpoint := webSFTPServerEndpoint("/mcp/agent-hosts")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("js.fetch:redirect", "error")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return
+		}
+		_ = res.Body.Close()
+	}()
 }

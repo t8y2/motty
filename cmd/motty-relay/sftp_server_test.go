@@ -85,6 +85,15 @@ func TestRelaySFTPServerRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected status after reconcile: %+v", st)
 	}
 
+	// Enable MCP "all" mode via /mcp/agent-hosts before peer sync so we verify
+	// newly synced SSH hosts are auto-authorized in config.db local["state"].
+	ahReq := httptest.NewRequest(http.MethodPost, "/mcp/agent-hosts?token=secret-token", strings.NewReader(`{"agent_host_mode":"all"}`))
+	ahRec := httptest.NewRecorder()
+	mux.ServeHTTP(ahRec, ahReq)
+	if ahRec.Code != http.StatusNoContent {
+		t.Fatalf("agent-hosts status=%d body=%s", ahRec.Code, ahRec.Body.String())
+	}
+
 	// Connect as an external desktop Motty SFTP client and push a sealed backup.
 	dial := func(ctx context.Context) (*ssh.Client, io.Closer, error) {
 		var d net.Dialer
@@ -154,8 +163,8 @@ func TestRelaySFTPServerRoundTrip(t *testing.T) {
 		t.Fatalf("expected revision to advance after remote Put; status=%+v", srv.Status())
 	}
 
-	// Verify host record merged into relay config.db.
-	entries, _, err := store.Load()
+	// Verify host record merged into relay config.db and auto-authorized for MCP.
+	entries, localMap, err := store.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,6 +177,16 @@ func TestRelaySFTPServerRoundTrip(t *testing.T) {
 	}
 	if !foundHost {
 		t.Fatalf("expected host_peer1 in relay config.db, got %+v", entries)
+	}
+	var localState struct {
+		AgentHostMode string   `json:"agent_host_mode"`
+		AgentHosts    []string `json:"agent_hosts"`
+	}
+	if err := json.Unmarshal(localMap[relayLocalStateKey], &localState); err != nil {
+		t.Fatalf("parse local state: %v (raw=%q)", err, string(localMap[relayLocalStateKey]))
+	}
+	if localState.AgentHostMode != "all" || len(localState.AgentHosts) != 1 || localState.AgentHosts[0] != "host_peer1" {
+		t.Fatalf("expected host_peer1 auto-authorized in local state, got %+v", localState)
 	}
 
 	// Verify secret merged into relay vault.
