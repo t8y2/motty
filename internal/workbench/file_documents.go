@@ -127,6 +127,7 @@ type fileDocument struct {
 	endpointID              string
 	clientEpoch             uint64
 	endpointStale           bool
+	endpointWarning         bool    // A successful Save As dismisses the banner, not the stale state.
 	status                  *string // Points into the owner's live catalog, never into a copy of it.
 	problem                 string
 	confirm                 string
