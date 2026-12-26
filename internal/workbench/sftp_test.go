@@ -3004,11 +3004,6 @@ func TestSFTPLocateTerminalBackgroundMenu(t *testing.T) {
 		t.Fatal("locate should not appear on an SSH session's local pane")
 	}
 	view.local = false
-	view.detached = &sftpWindow{}
-	if _, ok := row(); ok {
-		t.Fatal("locate should not appear in a detached file window")
-	}
-	view.detached = nil
 	session.host.System = sshconn.SystemWindows
 	if item, ok := row(); !ok || !item.Disabled {
 		t.Fatalf("Windows host locate = %+v, present %v", item, ok)
@@ -3035,6 +3030,15 @@ func TestSFTPLocateTerminalBackgroundMenu(t *testing.T) {
 	}
 	if state.sftpMenu.open {
 		t.Fatal("choosing locate left the context menu open")
+	}
+
+	// The terminal worker still owns its view. Use a separate workspace view.
+	state.openSFTPWindow(session)
+	tab := state.sftpWorkspace.testRemoteTab()
+	waitSFTPWorkspace(t, state, func() bool { return tab.ready() && !tab.view.busy })
+	tab.view.sftpFolder.clearSelection()
+	if sftpMenuRowIDs(state.sftpMenuRows(&tab.session, tab.view))[hitSFTPMenuLocateTerminal] {
+		t.Fatal("locate should not appear in a detached file window")
 	}
 }
 
