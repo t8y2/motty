@@ -973,10 +973,16 @@ func TestDashboardPromptsMultipleHostsInOrderAndHonorsSavedLoginEdit(t *testing.
 	world, options := newWorld(t)
 	state := newTestState(t, options)
 	state.sshPromptUsername = true
-	first := addUserlessHost(state, "First", "10.11.11.123")
-	second := addUserlessHost(state, "Second", "10.11.11.124")
-
-	startDashboardForHosts(state, "multi", first, second)
+	first := addStreamHost(state, Host{CatalogID: "host-c", Label: "First", Address: "10.11.11.123", Port: 22, Protocol: protocolSSH})
+	second := addStreamHost(state, Host{CatalogID: "host-a", Label: "Second", Address: "10.11.11.124", Port: 22, Protocol: protocolSSH})
+	panel := monitoring.Panel{ID: "panel-multi", Name: "multi", Hosts: []string{first.CatalogID, "host-b-missing", second.CatalogID}, Interval: 5, Retention: 60}
+	state.dashboard.panels = append(state.dashboard.panels, panel)
+	state.dashboard.active = panel.ID
+	if state.dashboard.running == nil {
+		state.dashboard.running = make(map[string]bool)
+	}
+	state.dashboard.running[panel.ID] = true
+	state.reconcileDashboard()
 	if state.modal != modalSSHUsername || len(world.configs) != 0 {
 		t.Fatalf("multi dashboard did not prompt: modal=%v dials=%d", state.modal, len(world.configs))
 	}

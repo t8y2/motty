@@ -190,7 +190,13 @@ func (s *State) reconcileDashboard() {
 	slices.SortFunc(ids, func(a, b string) int {
 		ha, oka := s.dashboardHost(a)
 		hb, okb := s.dashboardHost(b)
-		if oka && okb && ha.ID != hb.ID {
+		if oka != okb {
+			if oka {
+				return -1
+			}
+			return 1
+		}
+		if oka && ha.ID != hb.ID {
 			if ha.ID < hb.ID {
 				return -1
 			}
