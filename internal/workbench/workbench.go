@@ -1042,6 +1042,7 @@ type State struct {
 	// an open RDP session.
 	desktopResolution  desktopResolutionDialog
 	localStart         localStartPolicy
+	closedLocalTabs    []closedLocalTab
 	lastLocalDirectory string // where a local shell last was; a new local terminal starts there when no local tab is in front
 	localShellMenu     localShellSelect
 	// hiddenShells are the shells the pickers leave out, by their choice path.
@@ -1065,10 +1066,9 @@ type State struct {
 	workspaceMaxPanes           int
 	terminalFindPrefs           terminalFindPreferences
 	findSettingsUI              terminalFindSettingsUI
-	// terminalFindHistory is the recent find queries offered by the bar's
-	// drop-down, most recent first; findHistoryOpen is that drop-down's state.
+	// terminalFindHistory is the recent find queries the find field walks with
+	// the Up and Down keys, most recent first.
 	terminalFindHistory []string
-	findHistoryOpen     bool
 	// terminalZoomSaveTimer coalesces a primary+wheel burst into one save once the
 	// gesture settles; see scheduleTerminalZoomSave.
 	terminalZoomSaveTimer *time.Timer
@@ -3020,6 +3020,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.startElevatedTerminal("")
 	case id == hitWindowLocalTerminal || id == hitHostsLocalTerminal:
 		state.openLocalTerminal()
+	case id == hitReopenLocalTab:
+		state.reopenLocalTab()
 	case id == hitGitHub:
 		state.openExternal(aboutRepoURL)
 	case id == hitTheme:
@@ -3423,6 +3425,7 @@ func (state *State) closeWorkspace(id layoutcore.WorkspaceID) {
 // closeWorkspaceNow releases a tab after the caller has handled confirmation.
 func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
 	state.workspaceTabs = state.deck.Workspaces(state.workspaceTabs[:0])
+	state.rememberClosedLocalTab(id)
 	place := state.windowTabIndex(windowTab{kind: windowTabWorkspace, id: uint32(id)})
 	previousSection := state.activeSection
 	wasActive := previousSection == sectionTerminal && state.deck.ActiveWorkspace() == id

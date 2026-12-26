@@ -458,7 +458,8 @@ type pictureGlyph struct {
 	width, height int
 	x, y          int16
 	xOff, yOff    int16
-	bitmap        []byte // width*height coverage
+	bitmap        []byte   // width*height coverage for A1/A4/A8 glyph sets
+	pixels        []uint32 // width*height ARGB32 values for formatARGB32 glyph sets
 }
 
 type glyphSet struct {
@@ -1041,56 +1042,82 @@ func scaleARGB(pixel, alpha uint32) uint32 {
 	return a<<24 | r<<16 | g<<8 | b
 }
 
-func renderOp(op byte, src, dst uint32) uint32 {
-	sr, sg, sb, sa := float64((src>>16)&0xff)/255, float64((src>>8)&0xff)/255, float64(src&0xff)/255, float64((src>>24)&0xff)/255
-	dr, dg, db, da := float64((dst>>16)&0xff)/255, float64((dst>>8)&0xff)/255, float64(dst&0xff)/255, float64((dst>>24)&0xff)/255
-	var rr, rg, rb, ra float64
+func renderBlendChannel(op byte, sc, sa, dc, da float64, isAlpha bool) float64 {
 	switch op {
 	case pictOpClear:
-		rr, rg, rb, ra = 0, 0, 0, 0
+		return 0
 	case pictOpSrc:
-		rr, rg, rb, ra = sr, sg, sb, sa
+		return sc
 	case pictOpDst:
-		return dst
+		return dc
 	case pictOpOver:
-		fa := 1 - sa
-		rr, rg, rb, ra = sr+dr*fa, sg+dg*fa, sb+db*fa, sa+da*fa
+		return sc + dc*(1-sa)
 	case pictOpOverReverse:
-		fa := 1 - da
-		rr, rg, rb, ra = dr+sr*fa, dg+sg*fa, db+sb*fa, da+sa*fa
+		return dc + sc*(1-da)
 	case pictOpIn:
-		rr, rg, rb, ra = dr*sa, dg*sa, db*sa, da*sa
+		return dc * sa
 	case pictOpInReverse:
-		rr, rg, rb, ra = sr*da, sg*da, sb*da, sa*da
+		return sc * da
 	case pictOpOut:
-		rr, rg, rb, ra = dr*(1-sa), dg*(1-sa), db*(1-sa), da*(1-sa)
+		return dc * (1 - sa)
 	case pictOpOutReverse:
-		rr, rg, rb, ra = sr*(1-da), sg*(1-da), sb*(1-da), sa*(1-da)
+		return sc * (1 - da)
 	case pictOpAtop:
-		rr, rg, rb, ra = sr*da+dr*(1-sa), sg*da+dg*(1-sa), sb*da+db*(1-sa), sa*da+da*(1-sa)
+		return sc*da + dc*(1-sa)
 	case pictOpAtopReverse:
-		rr, rg, rb, ra = sr*(1-da)+dr*sa, sg*(1-da)+dg*sa, sb*(1-da)+db*sa, sa*(1-da)+da*sa
+		return sc*(1-da) + dc*sa
 	case pictOpXor:
-		rr, rg, rb, ra = sr*(1-da)+dr*(1-sa), sg*(1-da)+dg*(1-sa), sb*(1-da)+db*(1-sa), sa*(1-da)+da*(1-sa)
+		return sc*(1-da) + dc*(1-sa)
 	case pictOpAdd:
-		rr, rg, rb, ra = sr+dr, sg+dg, sb+db, sa+da
+		return sc + dc
 	case pictOpSaturate:
-		rr, rg, rb, ra = sr+dr*(1-sa), sg+dg*(1-sa), sb+db*(1-sa), min(1, sa+da)
+		if isAlpha {
+			return min(1, sa+da)
+		}
+		return sc + dc*(1-sa)
 	default:
 		// Unsupported blend operators approximate with Over.
-		fa := 1 - sa
-		rr, rg, rb, ra = sr+dr*fa, sg+dg*fa, sb+db*fa, sa+da*fa
+		return sc + dc*(1-sa)
 	}
-	clamp := func(v float64) uint32 {
-		if v <= 0 {
-			return 0
-		}
-		if v >= 1 {
-			return 255
-		}
-		return uint32(v*255 + 0.5)
+}
+
+func clampChannel(v float64) uint32 {
+	if v <= 0 {
+		return 0
 	}
-	return clamp(ra)<<24 | clamp(rr)<<16 | clamp(rg)<<8 | clamp(rb)
+	if v >= 1 {
+		return 255
+	}
+	return uint32(v*255 + 0.5)
+}
+
+func renderOp(op byte, src, dst uint32) uint32 {
+	if op == pictOpDst {
+		return dst
+	}
+	sr, sg, sb, sa := float64((src>>16)&0xff)/255, float64((src>>8)&0xff)/255, float64(src&0xff)/255, float64((src>>24)&0xff)/255
+	dr, dg, db, da := float64((dst>>16)&0xff)/255, float64((dst>>8)&0xff)/255, float64(dst&0xff)/255, float64((dst>>24)&0xff)/255
+	rr := renderBlendChannel(op, sr, sa, dr, da, false)
+	rg := renderBlendChannel(op, sg, sa, dg, da, false)
+	rb := renderBlendChannel(op, sb, sa, db, da, false)
+	ra := renderBlendChannel(op, sa, sa, da, da, true)
+	return clampChannel(ra)<<24 | clampChannel(rr)<<16 | clampChannel(rg)<<8 | clampChannel(rb)
+}
+
+// renderOpCA applies a RENDER blend operator with a component-alpha mask,
+// weighting each RGB channel independently by the corresponding mask channel.
+func renderOpCA(op byte, src, mask, dst uint32) uint32 {
+	if op == pictOpDst {
+		return dst
+	}
+	sr, sg, sb, sa := float64((src>>16)&0xff)/255, float64((src>>8)&0xff)/255, float64(src&0xff)/255, float64((src>>24)&0xff)/255
+	mr, mg, mb, ma := float64((mask>>16)&0xff)/255, float64((mask>>8)&0xff)/255, float64(mask&0xff)/255, float64((mask>>24)&0xff)/255
+	dr, dg, db, da := float64((dst>>16)&0xff)/255, float64((dst>>8)&0xff)/255, float64(dst&0xff)/255, float64((dst>>24)&0xff)/255
+	rr := renderBlendChannel(op, sr*mr, sa*mr, dr, da, false)
+	rg := renderBlendChannel(op, sg*mg, sa*mg, dg, da, false)
+	rb := renderBlendChannel(op, sb*mb, sa*mb, db, da, false)
+	ra := renderBlendChannel(op, sa*ma, sa*ma, da, da, true)
+	return clampChannel(ra)<<24 | clampChannel(rr)<<16 | clampChannel(rg)<<8 | clampChannel(rb)
 }
 
 func (s *Server) renderComposite(c *client, seq uint16, r *requestReader) {
@@ -1144,13 +1171,11 @@ func (s *Server) renderComposite(c *client, seq uint16, r *requestReader) {
 		return
 	}
 	rClip := rect{xDst, yDst, width, height}
+	maskCA := maskPic != nil && maskPic.componentAlpha &&
+		maskPic.format != formatA8 && maskPic.format != formatA4 && maskPic.format != formatA1
 	s.renderFillPixelsLocked(dstPic, dstSurf, dstWin, rClip, func(x, y int, dst uint32) uint32 {
 		dx, dy := x-xDst, y-yDst
 		src := s.picturePixelLocked(srcPic, srcSurf, xSrc+dx, ySrc+dy)
-		if maskPic != nil {
-			m := s.picturePixelLocked(maskPic, maskSurf, xMask+dx, yMask+dy)
-			src = scaleARGB(src, (m>>24)&0xff)
-		}
 		if srcPic.alphaMap != 0 {
 			if am, ok := s.pictures[srcPic.alphaMap]; ok {
 				if as, _, _, ok := s.pictureSurfaceLocked(am); ok && as != nil {
@@ -1158,6 +1183,13 @@ func (s *Server) renderComposite(c *client, seq uint16, r *requestReader) {
 					src = scaleARGB(src, (a>>24)&0xff)
 				}
 			}
+		}
+		if maskPic != nil {
+			m := s.picturePixelLocked(maskPic, maskSurf, xMask+dx, yMask+dy)
+			if maskCA {
+				return renderOpCA(op, src, m, dst)
+			}
+			src = scaleARGB(src, (m>>24)&0xff)
 		}
 		return renderOp(op, src, dst)
 	})
@@ -1381,6 +1413,8 @@ func (s *Server) renderAddGlyphs(c *client, seq uint16, r *requestReader) {
 		}
 		var size int
 		switch gs.format {
+		case formatARGB32:
+			size = info.width * info.height * 4
 		case formatA8:
 			size = pad4(info.width) * info.height
 		case formatA4:
@@ -1393,46 +1427,60 @@ func (s *Server) renderAddGlyphs(c *client, seq uint16, r *requestReader) {
 			size = pad4(info.width) * info.height
 		}
 		data := r.take(size)
-		bitmap := make([]byte, max(info.width, 1)*max(info.height, 1))
-		switch gs.format {
-		case formatA8:
-			for y := 0; y < info.height; y++ {
-				for x := 0; x < info.width; x++ {
-					if y*pad4(info.width)+x < len(data) {
-						bitmap[y*info.width+x] = data[y*pad4(info.width)+x]
+		var bitmap []byte
+		var pixels []uint32
+		if gs.format == formatARGB32 {
+			if info.width > 0 && info.height > 0 {
+				pixels = make([]uint32, info.width*info.height)
+				for idx := range pixels {
+					off := idx * 4
+					if off+4 <= len(data) {
+						pixels[idx] = c.order.Uint32(data[off:])
 					}
 				}
 			}
-		case formatA1:
-			rowBytes := (info.width + 7) / 8
-			for y := 0; y < info.height; y++ {
-				for x := 0; x < info.width; x++ {
-					off := y*pad4(rowBytes) + x/8
-					if off < len(data) && data[off]&(0x80>>uint(x%8)) != 0 {
-						bitmap[y*info.width+x] = 255
-					}
-				}
-			}
-		case formatA4:
-			rowBytes := (info.width + 1) / 2
-			for y := 0; y < info.height; y++ {
-				for x := 0; x < info.width; x++ {
-					off := y*pad4(rowBytes) + x/2
-					if off < len(data) {
-						v := data[off]
-						if x%2 == 0 {
-							v >>= 4
-						} else {
-							v &= 0x0f
+		} else {
+			bitmap = make([]byte, max(info.width, 1)*max(info.height, 1))
+			switch gs.format {
+			case formatA8:
+				for y := 0; y < info.height; y++ {
+					for x := 0; x < info.width; x++ {
+						if y*pad4(info.width)+x < len(data) {
+							bitmap[y*info.width+x] = data[y*pad4(info.width)+x]
 						}
-						bitmap[y*info.width+x] = v * 17
+					}
+				}
+			case formatA1:
+				rowBytes := (info.width + 7) / 8
+				for y := 0; y < info.height; y++ {
+					for x := 0; x < info.width; x++ {
+						off := y*pad4(rowBytes) + x/8
+						if off < len(data) && data[off]&(0x80>>uint(x%8)) != 0 {
+							bitmap[y*info.width+x] = 255
+						}
+					}
+				}
+			case formatA4:
+				rowBytes := (info.width + 1) / 2
+				for y := 0; y < info.height; y++ {
+					for x := 0; x < info.width; x++ {
+						off := y*pad4(rowBytes) + x/2
+						if off < len(data) {
+							v := data[off]
+							if x%2 == 0 {
+								v >>= 4
+							} else {
+								v &= 0x0f
+							}
+							bitmap[y*info.width+x] = v * 17
+						}
 					}
 				}
 			}
 		}
 		gs.glyphs[ids[i]] = &pictureGlyph{
 			width: info.width, height: info.height, x: info.x, y: info.y, xOff: info.xOff, yOff: info.yOff,
-			bitmap: bitmap,
+			bitmap: bitmap, pixels: pixels,
 		}
 	}
 }
@@ -1479,6 +1527,16 @@ func (s *Server) renderCompositeGlyphs(c *client, seq uint16, r *requestReader, 
 			gx, gy := x-ox, y-oy
 			if gx < 0 || gy < 0 || gx >= g.width || gy >= g.height {
 				return dst
+			}
+			if g.pixels != nil {
+				m := g.pixels[gy*g.width+gx]
+				mr, mg, mb := (m>>16)&0xff, (m>>8)&0xff, m&0xff
+				ma := max(mr, max(mg, mb))
+				if ma == 0 {
+					return dst
+				}
+				src := s.picturePixelLocked(srcPic, srcSurf, xSrc+gx, ySrc+gy)
+				return renderOpCA(op, src, ma<<24|(m&0x00ffffff), dst)
 			}
 			coverage := int(g.bitmap[gy*g.width+gx])
 			if coverage == 0 {

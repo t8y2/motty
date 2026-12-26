@@ -136,9 +136,10 @@ type Host struct {
 	// itself. Empty keeps the quiet-output rule.
 	LoginPrompt    string
 	RemoteLogPaths []remoteLogPath
-	// Encoding is the character set of the remote shell's byte stream. Empty
-	// means UTF-8. A legacy server whose LANG names GB18030, Big5 or Shift_JIS
-	// needs its output decoded and its input encoded with that charset.
+	// Encoding is the character set of the remote shell's byte stream or an
+	// FTP server's file names. Empty means UTF-8. A legacy server whose LANG
+	// names GB18030, Big5 or Shift_JIS needs its output decoded and its input
+	// encoded with that charset.
 	Encoding string
 	// IdleKeepAlive types input into an idle shell at this interval, which some
 	// servers require to keep a session from being closed for inactivity. Zero
@@ -168,6 +169,12 @@ type Host struct {
 	// so a link neither borrows another connection nor lends its own after
 	// linkPassword is cleared. Runtime-only, never saved.
 	linkOrigin uint64
+	// tcpKeepAlive marks a copy whose SSH transport carries files only, so it
+	// is kept alive by the operating system's TCP probes instead of
+	// keepalive@openssh.com global requests, which some file gateways do not
+	// answer. It is separate from InteractiveOnly, which would also withhold
+	// the file transport itself. Runtime-only, never saved.
+	tcpKeepAlive bool
 	// Transfer is the file protocol of the host's file panel.
 	Transfer                        transferMode
 	SFTPLocalStart, SFTPRemoteStart string

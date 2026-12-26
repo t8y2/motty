@@ -12,6 +12,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/charset"
 	"motty/internal/sftpclient"
 )
 
@@ -75,7 +76,7 @@ func (state *State) dragFilesOut(window *sftpWindow, view *sftpView, entries []s
 		}
 		return
 	}
-	promises := remotePromises(view.openFiles, directory, entries, state.dragOutFailedFor(window))
+	promises := remotePromises(view.openFiles, directory, entries, view.filenameEncoding, state.dragOutFailedFor(window))
 	if len(promises) == 0 {
 		return
 	}
@@ -112,7 +113,7 @@ func (state *State) dragOutFailed(window *sftpWindow, err error) {
 // a link would be broken on this computer, and a folder of links would arrive
 // empty. A link that points nowhere or back at a folder already being copied is
 // left out; one whose target cannot be read is reported through failed.
-func remotePromises(openFiles func() (sftpclient.Remote, error), directory string, entries []sftpclient.Entry, failed func(error)) []app.FilePromise {
+func remotePromises(openFiles func() (sftpclient.Remote, error), directory string, entries []sftpclient.Entry, encoding string, failed func(error)) []app.FilePromise {
 	if openFiles == nil {
 		return nil
 	}
@@ -121,7 +122,7 @@ func remotePromises(openFiles func() (sftpclient.Remote, error), directory strin
 		if entry.LinkBroken {
 			continue
 		}
-		name := safeLocalName(entry.Name)
+		name := safeLocalName(charset.DecodeFilename(entry.Name, encoding))
 		remotePath := path.Join(directory, entry.Name)
 		if entry.IsLink() {
 			target := entry.LinkTarget
@@ -137,7 +138,7 @@ func remotePromises(openFiles func() (sftpclient.Remote, error), directory strin
 			}
 			target = path.Clean(target)
 			if entry.LinkDir {
-				promises = append(promises, remoteDirectoryPromise(openFiles, name, target, nil, failed))
+				promises = append(promises, remoteDirectoryPromise(openFiles, name, target, nil, encoding, failed))
 				continue
 			}
 			// The size is the length of the link text, not of what it names.
@@ -145,7 +146,7 @@ func remotePromises(openFiles func() (sftpclient.Remote, error), directory strin
 			continue
 		}
 		if entry.IsDir() {
-			promises = append(promises, remoteDirectoryPromise(openFiles, name, remotePath, nil, failed))
+			promises = append(promises, remoteDirectoryPromise(openFiles, name, remotePath, nil, encoding, failed))
 			continue
 		}
 		promises = append(promises, remoteFilePromise(openFiles, name, remotePath, entry.Size, failed))
@@ -224,7 +225,7 @@ func statRemotePath(remote sftpclient.Remote, remotePath string) (os.FileInfo, e
 // remoteDirectoryPromise promises a folder's children, following links inside
 // it. ancestors is the resolved chain of folders above it, so a link back at
 // one of them is not walked again.
-func remoteDirectoryPromise(openFiles func() (sftpclient.Remote, error), name, remotePath string, ancestors []string, failed func(error)) app.FilePromise {
+func remoteDirectoryPromise(openFiles func() (sftpclient.Remote, error), name, remotePath string, ancestors []string, encoding string, failed func(error)) app.FilePromise {
 	return app.FilePromise{Name: name, Directory: true, List: func() ([]app.FilePromise, error) {
 		remote, err := openFiles()
 		if err != nil {
@@ -251,7 +252,7 @@ func remoteDirectoryPromise(openFiles func() (sftpclient.Remote, error), name, r
 			if info == nil {
 				continue
 			}
-			name := safeLocalName(info.Name())
+			name := safeLocalName(charset.DecodeFilename(info.Name(), encoding))
 			childPath := path.Join(resolved, info.Name())
 			if info.Mode()&os.ModeSymlink != 0 {
 				target, err := resolveRemotePath(remote, childPath)
@@ -276,7 +277,7 @@ func remoteDirectoryPromise(openFiles func() (sftpclient.Remote, error), name, r
 					if slices.Contains(chain, target) {
 						continue
 					}
-					children = append(children, remoteDirectoryPromise(openFiles, name, target, chain, failed))
+					children = append(children, remoteDirectoryPromise(openFiles, name, target, chain, encoding, failed))
 					continue
 				}
 				children = append(children, remoteFilePromise(openFiles, name, target, stat.Size(), failed))
@@ -286,7 +287,7 @@ func remoteDirectoryPromise(openFiles func() (sftpclient.Remote, error), name, r
 				if slices.Contains(chain, childPath) {
 					continue
 				}
-				children = append(children, remoteDirectoryPromise(openFiles, name, childPath, chain, failed))
+				children = append(children, remoteDirectoryPromise(openFiles, name, childPath, chain, encoding, failed))
 				continue
 			}
 			children = append(children, remoteFilePromise(openFiles, name, childPath, info.Size(), failed))

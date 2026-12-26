@@ -17,9 +17,9 @@ docker run -d --name motty \
   t8y2/motty-web:latest
 ```
 
-Open `http://localhost:8090` and sign in with `MOTTY_PASSWORD`. A
-container listening on a non-loopback address requires a password or token;
-for local-only use, bind `-p 127.0.0.1:8090:8090` and leave it unset.
+Open `http://localhost:8090` and sign in with `MOTTY_PASSWORD`.
+For local-only use, bind `-p 127.0.0.1:8090:8090` and keep the password or
+token configured.
 
 ## Data
 
@@ -31,9 +31,13 @@ desktop `config.db` placed in the volume seeds the configuration.
 
 ## TLS and access control
 
-Put a TLS-terminating reverse proxy in front of the container and set
-`-e MOTTY_SECURE_COOKIES=1` so the login cookie is only sent over HTTPS. You can
-also authenticate with a fixed token through `-e MOTTY_TOKEN=...`, and use
+Configure the TLS reverse proxy to preserve the browser's `Host` (including
+any non-default port) and `Origin`. Set `-e MOTTY_SECURE_COOKIES=1` for HTTPS
+origin checks and secure cookies, including when using token authentication.
+To accept only a specific Host, set `-e MOTTY_PUBLIC_HOST=relay.example.com`
+(include the port if non-default).
+
+You can also authenticate with a fixed token through `-e MOTTY_TOKEN=...`, and use
 `-allow host:port,...` to restrict the targets the relay dials on behalf of the
 page, such as remote forward destinations.
 

@@ -706,7 +706,8 @@ func (state *State) filesPanelShown() bool {
 func (state *State) showFilesPanel(session *Session) {
 	workspace := state.deck.ActiveWorkspace()
 	context, _ := state.deck.Context(workspace)
-	if !context.Open && session != nil && session.files != nil && session.files.localOnly {
+	if !context.Open && session != nil && session.files != nil && session.files.localOnly &&
+		state.canRefreshShownLocalFiles(session, session.files) {
 		_ = state.refreshLocalDirectory(session.files)
 	}
 	context.Kind = layoutcore.ContextSFTP

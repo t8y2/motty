@@ -63,8 +63,12 @@ func (s *State) declareNoteSidebar() {
 func (s *State) declareNoteSidebarColumn(n *notesUI, b gfx.Rect, maxWidth float32) {
 	p := &n.page
 	v := s.noteSidebarState()
+	background := s.pal.workspace
+	if !s.sidePanelDetached(sidePanelNotes) {
+		background = s.wallpaperSurface(background)
+	}
 	{
-		panel := ui.Column().Width(min(b.Width, maxWidth)).FillHeight().Background(s.pal.workspace).
+		panel := ui.Column().Width(min(b.Width, maxWidth)).FillHeight().Background(background).
 			HitWith(hitNoteSidebarSurface, "", gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, SkipTab: true})
 		panel.Children(func() {
 			inset := gfx.Insets{Left: 1, Right: 1, Top: 1, Bottom: 1}

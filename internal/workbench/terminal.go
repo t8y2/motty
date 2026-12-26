@@ -241,9 +241,7 @@ type terminal struct {
 	// controlDraw is kept here so a paint builds no method value; handlers is
 	// the terminal control's input, kept with the control's state.
 	controlDraw func(*ui.DrawContext)
-	// findDraw paints the find field under the controls declared over it.
-	findDraw func(*ui.DrawContext)
-	handlers ui.Handlers
+	handlers    ui.Handlers
 	// controlID and parts are the workbench page's identities, made once so
 	// painting and event routing do not rebuild the page's name.
 	controlID gfx.ID
@@ -254,12 +252,11 @@ type terminal struct {
 	hintLabel string
 	hintRect  gfx.Rect
 	// paintFinding, paintInSplit and paintInactive are the shapes the last
-	// declaration made, which the bar's slots are painted in after the page.
+	// declaration made, which the pane's details are painted in after the page.
 	paintFinding, paintInSplit, paintInactive bool
 	paintCommandNoticeShown                   bool
 	paintBarBackground                        gfx.Color
 	paintGeometry                             terminalGeometry
-	paintFind                                 findBarSlots
 	paintSpinner, paintLight                  ui.Box
 
 	// zoomWheel is the precise (trackpad) primary+wheel travel of this pane not yet
@@ -2727,8 +2724,6 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	if !ok {
 		return terminalChrome{}, false
 	}
-	inactive := state.paneIsInactive(sessionID)
-	finding := !inactive && session.term != nil && session.term.find.open
 	inSplit := state.paneInSplit(sessionID)
 	var chrome terminalChrome
 	if session.HostID == localHostID || session.host.isLocalShell() || (session.hasServer() && session.host.System.IsLinux()) {
@@ -2745,15 +2740,14 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	// Every pane in a split keeps the same top chrome whether it owns focus or
 	// not. The active pane leaves that strip blank, but reserving it here keeps
 	// switching panes from resizing either PTY or clearing a selection. The
-	// shared rail keeps its width in find mode: the search bar takes this strip
-	// and nothing else.
-	if inSplit || finding {
+	// find bar floats over the grid, so opening it changes no chrome.
+	if inSplit {
 		chrome.top = infoBarHeight
 	}
-	if state.terminalInputNoticeVisibleInWorkspace(session) && (inSplit || !finding) {
+	if state.terminalInputNoticeVisibleInWorkspace(session) {
 		chrome.top += inputNoticeHeight
 	}
-	if state.workspaceCommandNoticeInWorkspace(session) && (inSplit || !finding) {
+	if state.workspaceCommandNoticeInWorkspace(session) {
 		chrome.top += inputNoticeHeight
 	}
 	if session.containerName != "" {
@@ -3233,6 +3227,9 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 		// must leave the underlying terminal and its composition untouched.
 		return t.preedit
 	}
+	// Native input, including IME composition and a paste without text,
+	// can arrive without a key event.
+	state.tabHover = windowTabHover{}
 	// Text the user supplies, typed or pasted, takes the password offer back:
 	// Enter after it must submit what the user supplied, not the highlighted
 	// saved password.

@@ -453,8 +453,12 @@ func (state *State) declareVerticalTabsOverlay() {
 		// scrollbar and tab controls. The line itself is part of the grip.
 		overlay.Width += verticalTabsGrip - 1
 	}
+	background := state.pal.shell
+	if !view.autoHide {
+		background = state.wallpaperSurface(background)
+	}
 	ui.Overlay(ui.OverlaySpec{Band: ui.LayerPaneChrome, Bounds: overlay}).Children(func() {
-		ui.Stack().Width(width).FillHeight().Background(state.pal.shell).Clip().Children(func() {
+		ui.Stack().Width(width).FillHeight().Background(background).Clip().Children(func() {
 			// The group is declared first, so the rows and chrome after it win
 			// their own presses; SkipFocus keeps the rail out of Tab.
 			ui.Slot().Fill().HitWith(hitVerticalTabs, state.messages.TrayTitle,
@@ -487,7 +491,7 @@ func (state *State) declareVerticalTabsNav() {
 	}
 	view.bounds, view.pageTerminal, view.pageSideRail = bounds, false, false
 	view.ensureDraws(state)
-	view.slot = ui.Column().Grow(1).Basis(0).MarginSides(0, 0, 8, 0).Clip().Background(state.pal.shell)
+	view.slot = ui.Column().Grow(1).Basis(0).MarginSides(0, 0, 8, 0).Clip().Background(state.wallpaperSurface(state.pal.shell))
 	view.slot.Children(func() {
 		state.declareVerticalTabsContent(bounds.Width, bounds.Height, gfx.Point{X: bounds.X, Y: bounds.Y}, state.navigationLead(), false)
 	})

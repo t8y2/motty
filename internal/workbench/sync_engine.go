@@ -29,6 +29,13 @@ const (
 	// tombstoneKeep is how long a deletion is remembered, so that a computer
 	// that was away for less than this still hears of it.
 	tombstoneKeep = 90 * 24 * time.Hour
+	// syncVersionTimeout bounds keeping the copy an upload replaces. It is
+	// shorter than the sync timeout so a slow version write cannot consume the
+	// time the real upload needs.
+	syncVersionTimeout = 20 * time.Second
+	// versionKeep is how many replaced backups the file stores keep. Gist and
+	// repository history are not pruned by the app.
+	versionKeep = 10
 )
 
 // syncNow merges this computer's data with the server's. The network work is on
@@ -89,7 +96,7 @@ func (state *State) syncRound(store cloudsync.Store, password string, attempt in
 		}
 		state.aiPost(func(state *State) {
 			if generation == state.syncGeneration {
-				state.syncMerge(store, password, attempt, remote, tag, missing, err)
+				state.syncMerge(store, password, attempt, remote, tag, missing, data, err)
 			}
 		})
 	}()
@@ -97,7 +104,7 @@ func (state *State) syncRound(store cloudsync.Store, password string, attempt in
 
 // syncMerge takes the server's data in and, if the server lacks anything, sends
 // the union back.
-func (state *State) syncMerge(store cloudsync.Store, password string, attempt int, remote backup.Document, tag string, missing bool, err error) {
+func (state *State) syncMerge(store cloudsync.Store, password string, attempt int, remote backup.Document, tag string, missing bool, previousData []byte, err error) {
 	if err != nil {
 		state.syncFailed(err)
 		return
@@ -120,12 +127,23 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 	if state.sync.retryTag != "" && state.sync.retryTag == tag && tag != cloudsync.NoVersion {
 		previous = cloudsync.NoVersion
 	}
+	// A version copy is named after when the backup it holds was made, so two
+	// computers that keep the same copy name it the same.
+	versionWhen := remote.Created
+	if versionWhen.IsZero() {
+		versionWhen = state.options.WallNow().UTC()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	state.cancelSync = cancel
 	generation := state.syncGeneration
 	go func() {
 		defer cancel()
 		sealed, err := backup.Seal(*upload, password)
+		if err == nil {
+			archiveCtx, archiveCancel := context.WithTimeout(ctx, syncVersionTimeout)
+			archivePrevious(archiveCtx, store, versionWhen, previousData)
+			archiveCancel()
+		}
 		newTag := ""
 		if err == nil {
 			newTag, err = store.Put(ctx, sealed, previous)
@@ -134,6 +152,13 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 			// The server did not say which version it stored; reading it back does.
 			if _, read, readErr := store.Get(ctx); readErr == nil {
 				newTag = read
+			}
+		}
+		if err == nil {
+			if pruner, ok := store.(cloudsync.VersionPruner); ok {
+				pruneCtx, pruneCancel := context.WithTimeout(ctx, syncVersionTimeout)
+				_ = pruner.PruneVersions(pruneCtx, versionKeep)
+				pruneCancel()
 			}
 		}
 		created := ""
@@ -486,4 +511,16 @@ func hasNewLines(local, remote string) bool {
 		}
 	}
 	return false
+}
+
+// archivePrevious keeps the copy a sync replaces before it is overwritten. A
+// service that refuses a second file still syncs as before: the history is a
+// convenience, not something to fail a sync over.
+func archivePrevious(ctx context.Context, store cloudsync.Store, when time.Time, data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	if versioned, ok := store.(cloudsync.VersionedStore); ok {
+		_ = versioned.PutVersion(ctx, when, data)
+	}
 }
