@@ -136,6 +136,7 @@ func (m *fileWindowManager) present(d *fileDocument) error {
 			return err
 		}
 		m.window = window
+		m.windowInactive = false
 		for _, key := range m.order {
 			if document := m.documents[key]; document != nil {
 				document.window = window
@@ -351,6 +352,7 @@ func (m *fileWindowManager) onWindowClosed(epoch uint64) {
 	}
 	m.window = nil
 	m.windowEpoch = 0
+	m.windowInactive = false
 	m.page = nil
 	m.active = ""
 	m.pending = ""
@@ -387,6 +389,7 @@ func (m *fileWindowManager) forceClose() {
 	window := m.window
 	m.window = nil
 	m.windowEpoch = 0
+	m.windowInactive = false
 	m.page = nil
 	m.active = ""
 	m.pending = ""
@@ -478,6 +481,21 @@ func (m *fileWindowManager) configWithClosed(onClosed func()) app.Config {
 	}
 	config := desktop.Configure(m.editPage(m.pageTheme(), m.pageEditMenu()), base)
 	config.Paint = base.Paint
+	previousActivate := config.OnActivate
+	config.OnActivate = func() {
+		m.windowInactive = false
+		if previousActivate != nil {
+			previousActivate()
+		}
+	}
+	previousDeactivate := config.OnDeactivate
+	config.OnDeactivate = func() gfx.EventResult {
+		m.windowInactive = true
+		if previousDeactivate != nil {
+			return previousDeactivate()
+		}
+		return gfx.EventResult{}
+	}
 	pagePointer := config.OnPointer
 	config.OnPointer = func(event gfx.PointerEvent) gfx.EventResult {
 		if d := m.activeDocument(); d != nil && d.owner != nil {
