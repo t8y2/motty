@@ -193,11 +193,7 @@ func (state *State) declareSFTPPanel() {
 	} else {
 		mutatingDisabled := view.busy
 		addHeader(hitSFTPUpload, iconSFTPUpload, messages.SFTPUpload, mutatingDisabled)
-		// The upload dropdown includes folders. Keep the standalone action only
-		// when the user has hidden the upload button in the toolbar settings.
-		if !state.toolbarVisible(toolbarSFTP, hitSFTPUpload) {
-			addHeader(hitSFTPUploadDirectory, iconSFTPUploadDirectory, messages.SFTPUploadDirectory, mutatingDisabled)
-		}
+		addHeader(hitSFTPUploadDirectory, iconSFTPUploadDirectory, messages.SFTPUploadDirectory, mutatingDisabled)
 		addHeader(hitSFTPNewFile, iconSFTPNewFile, messages.SFTPNewFile, mutatingDisabled)
 		addHeader(hitSFTPNewDirectory, iconSFTPNewDirectory, messages.SFTPNewDirectory, mutatingDisabled)
 		addHeader(hitSFTPNewLink, iconLink, messages.Tools.TipNewLink, mutatingDisabled)

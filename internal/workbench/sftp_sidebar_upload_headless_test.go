@@ -5,6 +5,7 @@ package workbench
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 )
@@ -73,4 +74,57 @@ func TestSFTPPanelOverflowUploadFolderEntry(t *testing.T) {
 	if !rows[hitSFTPUploadDirectory] || rows[hitSFTPCompressedFolder] || rows[hitSFTPCompressedFile] {
 		t.Fatal("overflowed upload dropdown exposed unsupported compression or hid folder upload")
 	}
+}
+
+func TestSFTPUploadToolbarSettingsTracksDropdown(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.openToolbarSettings(toolbarSFTP)
+	state.moveToolbarEntry(1, 0)
+	if got := state.toolbars.entries(toolbarSFTP)[1].Key; got != "upload-folder" {
+		t.Fatalf("reorder moved the unavailable folder row to a different slot: %q", got)
+	}
+	preview := openSFTPColumnPreview(t, state)
+	files := hitToolbarToggles.At(toolbarEntryIndex(toolbarSFTP, "upload-file"))
+	folder := hitToolbarToggles.At(toolbarEntryIndex(toolbarSFTP, "upload-folder"))
+	click := func(id gfx.ID) {
+		t.Helper()
+		hit, ok := hitByIDSnapshot(preview.Snapshot().Hits, id)
+		if !ok || hit.Offscreen {
+			t.Fatalf("toolbar setting %v is unavailable", id)
+		}
+		if err := preview.Driver().Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defaultCount := len(toolbarDefaults[toolbarSFTP])
+	checkFolder := func(wantShown bool, wantEnabled int) {
+		t.Helper()
+		if err := preview.Settle(10*time.Millisecond, time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if _, shown := hitByIDSnapshot(preview.Snapshot().Hits, folder); shown != wantShown {
+			t.Fatalf("folder upload switch present = %t, want %t", shown, wantShown)
+		}
+		wantAvailable := defaultCount
+		if !wantShown {
+			wantAvailable--
+		}
+		if enabled, available := state.toolbarSettingsCounts(toolbarSFTP); enabled != wantEnabled || available != wantAvailable {
+			t.Fatalf("toolbar count = %d of %d, want %d of %d", enabled, available, wantEnabled, wantAvailable)
+		}
+	}
+	checkFolder(false, defaultCount-1)
+	click(files)
+	checkFolder(true, defaultCount-1)
+	click(folder)
+	checkFolder(true, defaultCount-2)
+	click(files)
+	checkFolder(false, defaultCount-1)
+	state.clickToolbarSettings(folder)
+	click(files)
+	checkFolder(true, defaultCount-2)
+	click(hitToolbarEnableAll)
+	checkFolder(false, defaultCount-1)
+	click(hitToolbarDisableAll)
+	checkFolder(true, 0)
 }
