@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
@@ -70,6 +72,7 @@ type relaySFTPServerStatus struct {
 	Err               string `json:"err,omitempty"`
 	LastSync          string `json:"last_sync,omitempty"`
 	Revision          uint64 `json:"revision"`
+	ServerEpoch       string `json:"server_epoch,omitempty"`
 }
 
 type relaySFTPRuntimeKey struct {
@@ -96,22 +99,30 @@ type relaySFTPServer struct {
 	store          *configstore.Store
 	vaultReader    *relayVault
 	token          string
+	serverEpoch    string
 
-	mu             sync.Mutex
-	server         *sftpsync.Server
-	generation     uint64
-	enabled        bool
-	running        bool
-	listenAddr     string
-	displayAddr    string
-	copyAddr       string
-	user           string
-	fingerprint    string
-	errMsg         string
-	lastSync       time.Time
-	revision       uint64
-	runtimeKey     relaySFTPRuntimeKey
-	backupPassword string
+	// reconcileMu serializes Reconcile() calls so concurrent HTTP requests
+	// never race to bind the same port or generate duplicate host keys.
+	reconcileMu sync.Mutex
+	// ioMu serializes store/vault/known_hosts merge and publish operations so an
+	// old generation goroutine can never race a new generation's vault writes.
+	ioMu    sync.Mutex
+	workers sync.WaitGroup
+
+	mu          sync.Mutex
+	server      *sftpsync.Server
+	generation  uint64
+	enabled     bool
+	running     bool
+	listenAddr  string
+	displayAddr string
+	copyAddr    string
+	user        string
+	fingerprint string
+	errMsg      string
+	lastSync    time.Time
+	revision    uint64
+	runtimeKey  relaySFTPRuntimeKey
 
 	mergeQueue     []queuedRelayWrite
 	merging        bool
@@ -122,12 +133,15 @@ type relaySFTPServer struct {
 }
 
 func newRelaySFTPServer(dataDir, knownHostsPath string, store *configstore.Store, vaultReader *relayVault, token string) *relaySFTPServer {
+	var raw [16]byte
+	_, _ = rand.Read(raw[:])
 	return &relaySFTPServer{
 		dataDir:        dataDir,
 		knownHostsPath: knownHostsPath,
 		store:          store,
 		vaultReader:    vaultReader,
 		token:          token,
+		serverEpoch:    hex.EncodeToString(raw[:]),
 	}
 }
 
@@ -177,6 +191,7 @@ func (r *relaySFTPServer) Status() relaySFTPServerStatus {
 		Fingerprint:       r.fingerprint,
 		Err:               r.errMsg,
 		Revision:          r.revision,
+		ServerEpoch:       r.serverEpoch,
 	}
 	if !r.lastSync.IsZero() {
 		st.LastSync = r.lastSync.UTC().Format(time.RFC3339)
@@ -186,7 +201,10 @@ func (r *relaySFTPServer) Status() relaySFTPServerStatus {
 }
 
 func (r *relaySFTPServer) Close() {
+	r.reconcileMu.Lock()
 	r.stop()
+	r.reconcileMu.Unlock()
+	r.workers.Wait()
 }
 
 func (r *relaySFTPServer) stop() {
@@ -199,7 +217,6 @@ func (r *relaySFTPServer) stop() {
 	r.displayAddr = ""
 	r.copyAddr = ""
 	r.runtimeKey = relaySFTPRuntimeKey{}
-	r.backupPassword = ""
 	r.mergeQueue = nil
 	r.merging = false
 	r.pendingPublish = false
@@ -259,6 +276,9 @@ func (r *relaySFTPServer) openVault() (*vault.Vault, error) {
 // Reconcile starts, updates, or stops the embedded SFTP sync server to match
 // the persisted configuration and vault secrets in dataDir.
 func (r *relaySFTPServer) Reconcile() {
+	r.reconcileMu.Lock()
+	defer r.reconcileMu.Unlock()
+
 	cfg, err := r.loadSavedConfig()
 	if err != nil {
 		r.stop()
@@ -424,11 +444,14 @@ func (r *relaySFTPServer) Reconcile() {
 	r.fingerprint = fp
 	r.errMsg = ""
 	r.runtimeKey = key
-	r.backupPassword = backupPW
 	r.mu.Unlock()
 
 	log.Printf("sftp sync server listening on %s (user=%s, %s)", actualAddr, user, fp)
-	go r.publishNow(gen)
+	r.workers.Add(1)
+	go func() {
+		defer r.workers.Done()
+		r.publishNow(gen)
+	}()
 }
 
 func (r *relaySFTPServer) enqueueRemoteMerge(gen uint64, data []byte, stat sftpsync.RemoteStat) {
@@ -447,14 +470,23 @@ func (r *relaySFTPServer) enqueueRemoteMerge(gen uint64, data []byte, stat sftps
 		return
 	}
 	r.merging = true
+	r.workers.Add(1)
 	r.mu.Unlock()
-	go r.drainMerges(gen)
+	go func() {
+		defer r.workers.Done()
+		r.drainMerges(gen)
+	}()
 }
 
 func (r *relaySFTPServer) drainMerges(gen uint64) {
 	for {
 		r.mu.Lock()
-		if gen != r.generation || !r.running || r.server == nil {
+		if gen != r.generation {
+			// A newer generation owns merging/publishing flags now; never touch them.
+			r.mu.Unlock()
+			return
+		}
+		if !r.running || r.server == nil {
 			r.merging = false
 			r.mu.Unlock()
 			return
@@ -476,10 +508,9 @@ func (r *relaySFTPServer) drainMerges(gen uint64) {
 		item := r.mergeQueue[0]
 		r.mergeQueue = r.mergeQueue[1:]
 		srv := r.server
-		backupPW := r.backupPassword
 		r.mu.Unlock()
 
-		if err := r.mergeAndRepublish(gen, srv, backupPW, item.data, true, item.stat.ModTime); err != nil {
+		if err := r.mergeAndRepublish(gen, srv, item.data, true, item.stat.ModTime); err != nil {
 			log.Printf("sftp sync server: merge failed: %v", err)
 			r.mu.Lock()
 			if gen == r.generation {
@@ -520,7 +551,9 @@ func (r *relaySFTPServer) SchedulePublish() {
 			r.mu.Unlock()
 			return
 		}
+		r.workers.Add(1)
 		r.mu.Unlock()
+		defer r.workers.Done()
 		r.publishNow(gen)
 	})
 	r.mu.Unlock()
@@ -552,17 +585,21 @@ func (r *relaySFTPServer) publishNow(gen uint64) {
 func (r *relaySFTPServer) runPublishLocked(gen uint64) {
 	for {
 		r.mu.Lock()
-		if gen != r.generation || !r.running || r.server == nil {
+		if gen != r.generation {
+			// A newer generation owns merging/publishing flags now; never touch them.
+			r.mu.Unlock()
+			return
+		}
+		if !r.running || r.server == nil {
 			r.publishing = false
 			r.mu.Unlock()
 			return
 		}
 		srv := r.server
-		backupPW := r.backupPassword
 		r.mu.Unlock()
 
 		existingBytes, existingStat, hasExisting := srv.CurrentData()
-		if err := r.publishSnapshot(gen, srv, backupPW, existingBytes, hasExisting, existingStat.ModTime); err != nil {
+		if err := r.publishSnapshot(gen, srv, existingBytes, hasExisting, existingStat.ModTime); err != nil {
 			log.Printf("sftp sync server: publish failed: %v", err)
 			r.mu.Lock()
 			if gen == r.generation {
@@ -573,7 +610,6 @@ func (r *relaySFTPServer) runPublishLocked(gen uint64) {
 
 		r.mu.Lock()
 		if gen != r.generation {
-			r.publishing = false
 			r.mu.Unlock()
 			return
 		}
@@ -596,7 +632,42 @@ func (r *relaySFTPServer) runPublishLocked(gen uint64) {
 	}
 }
 
-func (r *relaySFTPServer) mergeAndRepublish(gen uint64, srv *sftpsync.Server, backupPW string, payload []byte, expectHas bool, expectMtime int64) error {
+func (r *relaySFTPServer) currentBackupPassword() (string, error) {
+	opened, err := r.openVault()
+	if err != nil {
+		return "", err
+	}
+	if opened.NeedsConversion() {
+		return "", vault.ErrNeedsConversion
+	}
+	if err := opened.Prepare(); err != nil {
+		return "", err
+	}
+	pw, found, err := opened.Get(relayBackupPasswordSecret)
+	if err != nil {
+		return "", err
+	}
+	if !found || pw == "" {
+		return "", errors.New("backup password is required")
+	}
+	return pw, nil
+}
+
+func (r *relaySFTPServer) mergeAndRepublish(gen uint64, srv *sftpsync.Server, payload []byte, expectHas bool, expectMtime int64) error {
+	r.ioMu.Lock()
+	defer r.ioMu.Unlock()
+
+	r.mu.Lock()
+	stale := gen != r.generation
+	r.mu.Unlock()
+	if stale {
+		return nil
+	}
+
+	backupPW, err := r.currentBackupPassword()
+	if err != nil {
+		return err
+	}
 	remote, err := backup.Open(payload, backupPW)
 	if err != nil {
 		return err
@@ -634,14 +705,38 @@ func (r *relaySFTPServer) mergeAndRepublish(gen uint64, srv *sftpsync.Server, ba
 	return nil
 }
 
-func (r *relaySFTPServer) publishSnapshot(gen uint64, srv *sftpsync.Server, backupPW string, existingBytes []byte, hasExisting bool, expectMtime int64) error {
+func (r *relaySFTPServer) publishSnapshot(gen uint64, srv *sftpsync.Server, existingBytes []byte, hasExisting bool, expectMtime int64) error {
+	r.ioMu.Lock()
+	defer r.ioMu.Unlock()
+
+	r.mu.Lock()
+	stale := gen != r.generation
+	r.mu.Unlock()
+	if stale {
+		return nil
+	}
+
+	backupPW, err := r.currentBackupPassword()
+	if err != nil {
+		return err
+	}
+	pwHash := sha256.Sum256([]byte(backupPW))
+	r.mu.Lock()
+	passwordRotated := gen == r.generation && r.runtimeKey.backupPasswordHash != pwHash
+	r.mu.Unlock()
+
 	var existing backup.Document
 	missing := !hasExisting || len(existingBytes) == 0
 	if !missing {
-		var err error
 		existing, err = backup.Open(existingBytes, backupPW)
 		if err != nil {
-			return err
+			if passwordRotated && errors.Is(err, backup.ErrWrongPassword) {
+				// Backup password was rotated in the vault; re-seal local state
+				// under the new password instead of failing forever on old ciphertext.
+				existing, err, missing = backup.Document{}, nil, true
+			} else {
+				return err
+			}
 		}
 	}
 	upload, changed, err := r.mergeDocument(existing, missing)
@@ -669,6 +764,7 @@ func (r *relaySFTPServer) publishSnapshot(gen uint64, srv *sftpsync.Server, back
 	if gen == r.generation {
 		r.errMsg = ""
 		r.lastSync = time.Now().UTC()
+		r.runtimeKey.backupPasswordHash = pwHash
 		if changed {
 			r.revision++
 		}

@@ -270,8 +270,10 @@ type sftpSyncServerManager struct {
 	publishOwner         *State
 	publishAgain         bool
 	webDefaultListenAddr string
+	webEpoch             string
 	webRevision          uint64
 	webRevisionSeen      bool
+	webVaultFingerprint  string
 	webPollTimer         *time.Timer
 	webPollSeq           uint64
 	webPolling           bool
@@ -394,6 +396,10 @@ func (mgr *sftpSyncServerManager) stop() {
 	}
 	mgr.webPollSeq++
 	mgr.webPolling = false
+	mgr.webEpoch = ""
+	mgr.webRevision = 0
+	mgr.webRevisionSeen = false
+	mgr.webVaultFingerprint = ""
 	mgr.publishing = false
 	mgr.publishOwner = nil
 	mgr.publishAgain = false

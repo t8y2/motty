@@ -60,6 +60,30 @@ func WebLines() []string {
 	return strings.Split(text, "\n")
 }
 
+// ReloadWeb refreshes the page's copy from the relay's load hook so entries
+// merged server-side become visible to both the management page and SSH.
+func ReloadWeb() ([]string, error) {
+	webFile.mu.Lock()
+	load := webFile.load
+	webFile.mu.Unlock()
+	if load == nil {
+		return nil, nil
+	}
+	data, err := load()
+	if err != nil {
+		return nil, err
+	}
+	webFile.mu.Lock()
+	webFile.data = append([]byte(nil), data...)
+	webFile.loaded = true
+	webFile.mu.Unlock()
+	text := strings.TrimSpace(string(data))
+	if text == "" {
+		return nil, nil
+	}
+	return strings.Split(text, "\n"), nil
+}
+
 func readKnownHostsFile(string) ([]byte, error) {
 	webFile.mu.Lock()
 	defer webFile.mu.Unlock()

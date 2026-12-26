@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -239,5 +240,91 @@ func TestRelaySFTPServerRoundTrip(t *testing.T) {
 	}
 	if !foundRelayHost {
 		t.Fatal("expected host_relay1 in published backup before deadline")
+	}
+
+	// Verify dynamic backup password rotation without Reconcile: update
+	// backup:password in vault and publish; snapshot must re-seal under the new password.
+	if err := opened.Set(relayBackupPasswordSecret, "RotatedBackupPW99!"); err != nil {
+		t.Fatal(err)
+	}
+	vaultReader.invalidate()
+	srv.mu.Lock()
+	gen = srv.generation
+	srv.mu.Unlock()
+	srv.publishNow(gen)
+
+	rotatedOK := false
+	rotDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(rotDeadline) {
+		gotData, _, err := live.Get(ctx)
+		if err != nil {
+			t.Fatalf("LiveStore.Get after rotation: %v", err)
+		}
+		if _, err := backup.Open(gotData, "RotatedBackupPW99!"); err == nil {
+			rotatedOK = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !rotatedOK {
+		t.Fatal("expected published snapshot to re-seal under rotated backup:password")
+	}
+}
+
+func TestRelaySFTPServerConcurrentReconcile(t *testing.T) {
+	dir := t.TempDir()
+	store, err := configstore.Open(filepath.Join(dir, "config.db"), appconfig.ConfigFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Reserve a free loopback port so concurrent Reconcile calls contend on the same fixed port.
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixedAddr := probe.Addr().String()
+	_ = probe.Close()
+
+	vaultReader := &relayVault{
+		path: filepath.Join(dir, "vault.json"),
+		keys: vault.FileKeystore{Path: filepath.Join(dir, "vault.key")},
+	}
+	opened, err := vault.Open(vaultReader.path, vaultReader.keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := opened.Set(relaySFTPServerPasswordSecret, "RelayPass123!"); err != nil {
+		t.Fatal(err)
+	}
+	if err := opened.Set(relayBackupPasswordSecret, "BackupSecret123!"); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"d": relaySavedSFTPServer{Enabled: true, ListenAddr: fixedAddr, User: "motty-sync"},
+	})
+	if _, err := store.Commit(configstore.Change{
+		Put: []configstore.Entry{{Kind: relayKindDeviceSetting, ID: relaySFTPServerRecordID, Payload: payload}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := newRelaySFTPServer(dir, filepath.Join(dir, "known_hosts"), store, vaultReader, "secret-token")
+	defer srv.Close()
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			srv.Reconcile()
+		}()
+	}
+	wg.Wait()
+
+	st := srv.Status()
+	if !st.Running || st.Err != "" || st.ListenAddr != fixedAddr || st.ServerEpoch == "" || !strings.HasPrefix(st.Fingerprint, "SHA256:") {
+		t.Fatalf("unexpected status after concurrent Reconcile: %+v", st)
 	}
 }

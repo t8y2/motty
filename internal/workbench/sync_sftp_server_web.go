@@ -12,6 +12,9 @@ import (
 	"sort"
 	"syscall/js"
 	"time"
+
+	"motty/internal/knownhosts"
+	"motty/internal/sshconn"
 )
 
 type webSFTPServerStatus struct {
@@ -26,6 +29,7 @@ type webSFTPServerStatus struct {
 	Err               string `json:"err,omitempty"`
 	LastSync          string `json:"last_sync,omitempty"`
 	Revision          uint64 `json:"revision"`
+	ServerEpoch       string `json:"server_epoch,omitempty"`
 }
 
 func webSFTPServerEndpoint(path string) string {
@@ -116,14 +120,13 @@ func (state *State) applyWebSFTPServerStatus(seq uint64, status webSFTPServerSta
 			mgr.err = err.Error()
 		}
 	} else {
-		prevFingerprint := mgr.fingerprint
 		mgr.running = status.Running
 		mgr.addr = status.ListenAddr
 		mgr.displayAddr = status.DisplayAddr
 		mgr.copyAddr = status.CopyAddr
 		mgr.fingerprint = status.Fingerprint
 		mgr.err = status.Err
-		if status.Fingerprint != "" && status.Fingerprint != prevFingerprint {
+		if status.Fingerprint != "" && status.Fingerprint != mgr.webVaultFingerprint {
 			needVaultReload = true
 		}
 		if status.DefaultListenAddr != "" {
@@ -135,10 +138,12 @@ func (state *State) applyWebSFTPServerStatus(seq uint64, status webSFTPServerSta
 			}
 		}
 		if !mgr.webRevisionSeen {
+			mgr.webEpoch = status.ServerEpoch
 			mgr.webRevision = status.Revision
 			mgr.webRevisionSeen = true
-		} else if status.Revision > mgr.webRevision {
-			mgr.webRevision = status.Revision
+		} else if status.ServerEpoch != mgr.webEpoch || status.Revision != mgr.webRevision {
+			// Detect both forward revisions and relay restarts (new ServerEpoch
+			// or revision reset). Do not advance markers until reloads succeed.
 			needReload = true
 		}
 	}
@@ -161,15 +166,39 @@ func (state *State) applyWebSFTPServerStatus(seq uint64, status webSFTPServerSta
 	}
 	mgr.mu.Unlock()
 
+	vaultOK := true
 	if needReload || needVaultReload {
 		if state.secrets.vault != nil {
-			_ = state.secrets.vault.Reload()
+			if reloadErr := state.secrets.vault.Reload(); reloadErr != nil {
+				vaultOK = false
+			}
 		}
 	}
+	reloadOK := vaultOK
 	if needReload {
-		_ = state.reloadSettings()
+		if lines, khErr := knownhosts.ReloadWeb(); khErr != nil {
+			reloadOK = false
+		} else if state.options.KnownHostsPath != "" {
+			sshconn.SetWebKnownHostLines(state.options.KnownHostsPath, lines)
+		}
+		if settingsErr := state.reloadSettings(); settingsErr != nil {
+			reloadOK = false
+		}
 	}
-	if needReload || firstSync {
+	if err == nil {
+		mgr.mu.Lock()
+		if seq == mgr.webPollSeq {
+			if needVaultReload && vaultOK {
+				mgr.webVaultFingerprint = status.Fingerprint
+			}
+			if needReload && reloadOK {
+				mgr.webEpoch = status.ServerEpoch
+				mgr.webRevision = status.Revision
+			}
+		}
+		mgr.mu.Unlock()
+	}
+	if (needReload && reloadOK) || firstSync {
 		state.syncWebAgentHosts()
 	}
 	mgr.notifyAllWindows()
