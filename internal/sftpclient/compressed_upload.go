@@ -299,7 +299,8 @@ func (worker *Worker) publishArchive(owners *fileOwners, dest, payload string, i
 		if err != nil {
 			return err
 		}
-		return owners.carry(payload, owner)
+		// Everything was unpacked before the first listing, so one will do for all.
+		return owners.carry(payload, owner, 0)
 	}); err != nil {
 		return err
 	}

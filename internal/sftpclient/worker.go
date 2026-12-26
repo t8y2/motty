@@ -4425,7 +4425,7 @@ func (worker *Worker) uploadStreamWithOptions(client transferRemote, openSource 
 		// The owner comes before the mode, which a server may cut down when a
 		// file changes hands.
 		if err := worker.finalizeUploadTimer(&finalizeTimer, generation, transferID, "chown", func() error {
-			return owners.carry(partial, finalOwner)
+			return owners.carry(partial, finalOwner, owners.asked.Load())
 		}); err != nil {
 			discard = errors.Is(err, errOwnerUnpreserved)
 			return written, resumed, err

@@ -29,11 +29,15 @@ type attrServer struct {
 	nodes map[string]*attrNode
 	// uid and gid are the session account, which owns whatever it creates.
 	uid, gid uint32
+	// made is the mode it gives to a new folder.
+	made os.FileMode
 	// ownerless picks the replies that leave the owner out.
 	ownerless func(name string, listing bool) bool
-	// before sees every request first, and can refuse it or hold it up. With
-	// errIgnored the server answers that it did what it did not do.
-	before   func(method, name string) error
+	// before sees every request that changes something first, and can refuse it or
+	// hold it up. With errIgnored the server answers that it did what it did not do.
+	before func(method, name string) error
+	// cut gives the error that ends a listing in place of the rest of the folder.
+	cut      func() error
 	chowns   []string
 	listings int
 	sockets  []net.Conn
@@ -48,7 +52,7 @@ type attrNode struct {
 }
 
 func newAttrServer(uid, gid uint32) *attrServer {
-	server := &attrServer{uid: uid, gid: gid, nodes: map[string]*attrNode{}}
+	server := &attrServer{uid: uid, gid: gid, made: 0o755, nodes: map[string]*attrNode{}}
 	server.ownerless = func(string, bool) bool { return false }
 	server.before = func(string, string) error { return nil }
 	server.folder("/", 0o755)
@@ -212,13 +216,16 @@ func (s *attrServer) Filecmd(r *sftp.Request) error {
 		if err == nil {
 			return os.ErrExist
 		}
-		return s.link(r.Filepath, &attrNode{mode: os.ModeDir | 0o755, uid: s.uid, gid: s.gid})
+		return s.link(r.Filepath, &attrNode{mode: os.ModeDir | s.made, uid: s.uid, gid: s.gid})
 	}
 	if err != nil {
 		return err
 	}
 	switch method {
-	case "Remove":
+	case "Remove", "Rmdir":
+		if node.mode.IsDir() != (method == "Rmdir") || len(s.children(r.Filepath)) > 0 {
+			return sftp.ErrSSHFxFailure
+		}
 		return s.link(r.Filepath, nil)
 	case "Rename": // and posix-rename, so it replaces
 		return cmp.Or(s.link(r.Target, node), s.link(r.Filepath, nil))
@@ -231,6 +238,9 @@ func (s *attrServer) Filecmd(r *sftp.Request) error {
 }
 
 func (s *attrServer) Filewrite(r *sftp.Request) (io.WriterAt, error) {
+	if err := s.before("Open", r.Filepath); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	node, err := s.find(r.Filepath)
@@ -278,6 +288,9 @@ func (s *attrServer) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 		list = append(list, describe(path.Join(r.Filepath, name), child))
 	}
 	slices.SortFunc(list, func(a, b os.FileInfo) int { return cmp.Compare(a.Name(), b.Name()) })
+	if s.cut != nil {
+		return cutList{list, s.cut}, nil
+	}
 	return list, nil
 }
 
@@ -307,6 +320,19 @@ func (list attrList) ListAt(out []os.FileInfo, offset int64) (int, error) {
 		return n, io.EOF
 	}
 	return n, nil
+}
+
+// cutList has every file of the folder, but nobody can tell that it does.
+type cutList struct {
+	attrList
+	end func() error
+}
+
+func (list cutList) ListAt(out []os.FileInfo, offset int64) (int, error) {
+	if n, _ := list.attrList.ListAt(out, offset); n > 0 {
+		return n, nil
+	}
+	return 0, list.end()
 }
 
 type attrWriter struct {

@@ -354,3 +354,45 @@ func TestCompressedUploadKeepsTheOwnerOfAReplacedFile(t *testing.T) {
 		}
 	}
 }
+
+// One listing of the folder they were unpacked into covers all files of an archive,
+// but each has to be in it with its own owner.
+func TestCompressedMergeLooksAtEveryFile(t *testing.T) {
+	for _, untold := range []bool{false, true} {
+		server := newAttrServer(1000, 1000)
+		server.folder("/etc", 0o755)
+		server.folder("/payload", 0o700)
+		server.ownerless = func(name string, listing bool) bool {
+			return !listing || untold && name == "/payload/b"
+		}
+		var plan []localPlanItem
+		for _, name := range []string{"a", "b"} {
+			server.file("/etc/"+name, "before", 0o640, 1000, 1000)
+			server.file("/payload/"+name, "after", 0o600, 1000, 1000)
+			plan = append(plan, localPlanItem{relative: name, info: attrInfo{name, server.node("/payload/" + name)}})
+		}
+		worker := server.worker(t)
+		client, err := server.open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = client.Close() })
+		err = worker.mergeArchive(client.(transferRemote), request{remote: "/etc", policy: ExistingReplace}, worker.snapshot(),
+			"/payload", attrInfo{"payload", server.node("/payload")}, plan, new(UploadSkips))
+		if errors.Is(err, errOwnerUnpreserved) != untold || err != nil && !untold {
+			t.Errorf("merge error = %v, second file untold = %v", err, untold)
+		}
+		want := attrNode{0o640, 1000, 1000, "after"}
+		if got := server.node("/etc/a"); got != want {
+			t.Errorf("untold = %v: first file = %+v, want %+v", untold, got, want)
+		}
+		if untold {
+			want.data = "before"
+		} else if server.listings != 2 {
+			t.Errorf("the files took %d listings, want one of each folder", server.listings)
+		}
+		if got := server.node("/etc/b"); got != want {
+			t.Errorf("untold = %v: second file = %+v, want %+v", untold, got, want)
+		}
+	}
+}

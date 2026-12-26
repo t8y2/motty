@@ -222,7 +222,7 @@ func (worker *Worker) replaceDocumentAtomically(client Remote, advanced transfer
 		return err
 	}
 	closed = true
-	if err = owners.carry(target, owner); err != nil {
+	if err = owners.carry(target, owner, owners.asked.Load()); err != nil {
 		return err
 	}
 	if err = advanced.Chmod(target, original.Mode().Perm()); err != nil {

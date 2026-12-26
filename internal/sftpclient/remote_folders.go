@@ -2,6 +2,7 @@ package sftpclient
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"sync"
@@ -18,6 +19,9 @@ type remoteFolders struct {
 
 	mu   sync.Mutex
 	list []remoteFolder // a folder comes after the one that holds it
+	// tooOpen are new folders that the server made open to more accounts than their
+	// source, and refused to close to them. Nothing may go into these.
+	tooOpen []string
 }
 
 type remoteFolder struct {
@@ -37,6 +41,12 @@ const unknownMode = os.ModeType
 // the transfer just made, which ends up with the mode of its source.
 func (folders *remoteFolders) add(source directoryMode, info os.FileInfo) error {
 	folder := remoteFolder{path: source.path, now: unknownMode}
+	folders.mu.Lock()
+	if at := slices.Index(folders.tooOpen, folder.path); at >= 0 {
+		// It is there by now, but only because the transfer made it.
+		folders.tooOpen, info = slices.Delete(folders.tooOpen, at, at+1), nil
+	}
+	folders.mu.Unlock()
 	var err error
 	switch {
 	case info != nil:
@@ -63,8 +73,9 @@ func (folders *remoteFolders) add(source directoryMode, info os.FileInfo) error 
 // limit takes from a new folder what the server's default gives to accounts its
 // source shuts out, and leaves what the source allows beyond that for when the
 // folder is complete. It runs before anything is in the folder, because a transfer
-// that loses its connection cannot do it later. FTP has to do without: looking a
-// folder up can cost it a data connection, and still end in a guess at the mode.
+// that loses its connection cannot do it later, and nothing goes into the folder
+// where the server refuses it. FTP has to do without: looking a folder up can cost
+// it a data connection, and still end in a guess at the mode.
 func (folders *remoteFolders) limit(folder *remoteFolder) error {
 	name, made := folder.path, os.FileMode(0)
 	err := folders.request("stat", func() error {
@@ -77,20 +88,44 @@ func (folders *remoteFolders) limit(folder *remoteFolder) error {
 	if errors.Is(err, ErrUploadFinalizeTimeout) {
 		return err
 	}
-	if made&0o700 != 0o700 {
+	if made&0o700 != 0o700 && made&0o077&^folder.final == 0 {
+		// The server did not say, or there is nothing to take.
 		return nil
 	}
 	folder.now = made
-	folder.partial = made &^ (os.ModePerm &^ folder.final)
-	return folders.chmod(folder, folder.partial|0o700)
+	folder.partial = made&^(os.ModePerm&^folder.final) | folder.final&0o700
+	err = folders.setMode(folder, folder.partial|0o700)
+	if err == nil || errors.Is(err, ErrUploadFinalizeTimeout) {
+		return err
+	}
+	folders.mu.Lock()
+	folders.tooOpen = append(folders.tooOpen, name)
+	folders.mu.Unlock()
+	return fmt.Errorf("sftp: the server keeps %s open to more accounts than its source: %w", name, err)
 }
 
 // finish leaves every folder with the mode it should keep, deepest first, so a
 // mode that removes write or search access cannot close the transfer out of the
 // folders below it. cause is what stopped the transfer short, if anything did.
 // A cancel leaves the connection open, so it puts the folders back like any other
-// failure.
+// failure. A folder that stayed too open is taken away again before that: the next
+// transfer would find it there and fill it.
 func (folders *remoteFolders) finish(cause error) error {
+	for _, name := range folders.tooOpen {
+		if folders.worker.canceled(folders.generation) {
+			break
+		}
+		remover, ok := folders.client.(remoteDirectoryRemover)
+		if ok && folders.request("rmdir", func() error { return remover.RemoveDirectory(name) }) == nil {
+			// What has that name from now on is not the transfer's.
+			folders.list = slices.DeleteFunc(folders.list, func(folder remoteFolder) bool { return folder.path == name })
+			continue
+		}
+		if isConcurrentSFTPFailure(cause) {
+			// Such a failure has the whole transfer run again.
+			cause = errors.New(cause.Error())
+		}
+	}
 	for _, folder := range slices.Backward(folders.list) {
 		if folders.worker.canceled(folders.generation) {
 			break
@@ -106,23 +141,29 @@ func (folders *remoteFolders) finish(cause error) error {
 	return cause
 }
 
-// chmod does nothing for a folder that already has mode. A refusal is not a
-// transfer failure, as it is not for a file: only a request that never answers
-// is reported.
+// chmod is setMode for a mode the transfer can do without. A refusal is not a
+// transfer failure then, as it is not for a file: only a request that never
+// answers is reported.
 func (folders *remoteFolders) chmod(folder *remoteFolder, mode os.FileMode) error {
+	if err := folders.setMode(folder, mode); errors.Is(err, ErrUploadFinalizeTimeout) {
+		return err
+	}
+	return nil
+}
+
+// setMode does nothing for a folder that already has mode.
+func (folders *remoteFolders) setMode(folder *remoteFolder, mode os.FileMode) error {
 	if folder.now == mode {
 		return nil
 	}
 	name := folder.path
 	err := folders.request("chmod", func() error { return folders.client.Chmod(name, mode) })
-	if errors.Is(err, ErrUploadFinalizeTimeout) {
-		folder.now = unknownMode
-		return err
-	}
 	if err == nil {
 		folder.now = mode
+	} else if errors.Is(err, ErrUploadFinalizeTimeout) {
+		folder.now = unknownMode
 	}
-	return nil
+	return err
 }
 
 // request waits as long as the commit of an upload does for each of its steps,

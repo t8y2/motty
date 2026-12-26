@@ -2,10 +2,13 @@ package sftpclient
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,7 +19,7 @@ import (
 // Those with a mode of their own were there before, most of them closed to
 // writing and the root even to entering, so that putting a parent back too early
 // shuts out the folders below it. The others are made by the transfer, and the
-// server gives them 0755.
+// server gives them 0755 where a test does not choose something else.
 var folderModes = map[string]struct{ source, existing, unfinished, finished os.FileMode }{
 	"":           {source: 0o755, existing: 0o444, unfinished: 0o444, finished: 0o444},
 	"shared":     {source: 0o755, existing: os.ModeSetgid | 0o555, unfinished: os.ModeSetgid | 0o555, finished: os.ModeSetgid | 0o555},
@@ -43,7 +46,8 @@ type folderTransfer struct {
 	synthetic bool
 }
 
-// eachFolderTransfer runs test on a copy between servers and on an upload.
+// eachFolderTransfer runs test on a copy between servers and on an upload, and once
+// more on a copy to a server whose own account can fill a new folder but not read it.
 func eachFolderTransfer(t *testing.T, test func(*testing.T, *folderTransfer)) {
 	prepare := func(t *testing.T) *folderTransfer {
 		server := newAttrServer(1000, 1000)
@@ -56,22 +60,25 @@ func eachFolderTransfer(t *testing.T, test func(*testing.T, *folderTransfer)) {
 		server.file(foreignFile, "old", 0o600, 4242, 4343)
 		return &folderTransfer{server: server, worker: server.worker(t)}
 	}
-	t.Run("copy", func(t *testing.T) {
-		source := newAttrServer(1000, 1000)
-		for name, mode := range folderModes {
-			folder := path.Join("/tree", name)
-			source.folder(folder, mode.source)
-			source.file(folder+"/file", "new", 0o600, 1000, 1000)
-		}
-		transfer := prepare(t)
-		transfer.start = func() (uint64, bool) {
-			return transfer.worker.QueueRemoteCopy(RemoteCopyRequest{
-				Source: source.open, SourceRoot: "/", Sources: []string{"/tree"},
-				Destination: "/dst", Recursive: true, Policy: ExistingReplace,
-			})
-		}
-		test(t, transfer)
-	})
+	for name, made := range map[string]os.FileMode{"copy": 0o755, "copy into 0355": 0o355} {
+		t.Run(name, func(t *testing.T) {
+			source := newAttrServer(1000, 1000)
+			for name, mode := range folderModes {
+				folder := path.Join("/tree", name)
+				source.folder(folder, mode.source)
+				source.file(folder+"/file", "new", 0o600, 1000, 1000)
+			}
+			transfer := prepare(t)
+			transfer.server.made = made
+			transfer.start = func() (uint64, bool) {
+				return transfer.worker.QueueRemoteCopy(RemoteCopyRequest{
+					Source: source.open, SourceRoot: "/", Sources: []string{"/tree"},
+					Destination: "/dst", Recursive: true, Policy: ExistingReplace,
+				})
+			}
+			test(t, transfer)
+		})
+	}
 	t.Run("upload", func(t *testing.T) {
 		source := filepath.Join(t.TempDir(), "tree")
 		for name := range folderModes {
@@ -98,10 +105,15 @@ func eachFolderTransfer(t *testing.T, test func(*testing.T, *folderTransfer)) {
 
 func (transfer *folderTransfer) run(t *testing.T) error {
 	t.Helper()
-	if _, queued := transfer.start(); !queued {
+	id, queued := transfer.start()
+	if !queued {
 		t.Fatal("the transfer was not queued")
 	}
-	return resultWithin(t, transfer.worker, 10*time.Second).Err
+	for {
+		if result := resultWithin(t, transfer.worker, 10*time.Second); result.TransferID == id {
+			return result.Err
+		}
+	}
 }
 
 // cancel gives the transfer up while the server is busy with the request that at
@@ -257,6 +269,101 @@ func TestLostConnectionLeavesNewFoldersPrivate(t *testing.T) {
 			if got := transfer.server.node(path.Join("/dst/tree", name)).mode.Perm(); mode.existing == 0 && got&^(mode.source|0o700) != 0 {
 				t.Errorf("folder %q is left with %v, wider than %v", name, got, mode.source)
 			}
+		}
+	})
+}
+
+// A server can make a new folder open to more accounts than its source, and refuse
+// to close it to them. Nothing that belongs in the folder may reach it then. The
+// folder is taken away again, as the next try would take it for one that was always
+// there, and what has its name after that is left alone. Where the server keeps it,
+// the same transfer must not take it for one either: a plain failure can mean too
+// many requests at a time, so the folders are gone through once more after it, and
+// beside another transfer all of it is.
+func TestTransferStaysOutOfAFolderItCannotClose(t *testing.T) {
+	for name, test := range map[string]struct {
+		refusal      error
+		kept, beside bool
+	}{
+		"denied":                         {refusal: sftp.ErrSSHFxPermissionDenied},
+		"denied and kept":                {refusal: sftp.ErrSSHFxPermissionDenied, kept: true},
+		"failed":                         {refusal: sftp.ErrSSHFxFailure},
+		"failed and kept":                {refusal: sftp.ErrSSHFxFailure, kept: true},
+		"failed and kept beside another": {refusal: sftp.ErrSSHFxFailure, kept: true, beside: true},
+	} {
+		for _, folder := range []string{"/dst/tree", "/dst/tree/private"} {
+			t.Run(path.Base(folder)+" "+name, func(t *testing.T) {
+				eachFolderTransfer(t, func(t *testing.T, transfer *folderTransfer) {
+					if transfer.synthetic {
+						t.Skip("the source's modes mean nothing here")
+					}
+					server := transfer.server
+					if folder == "/dst/tree" {
+						server.made = 0o777
+						maps.DeleteFunc(server.nodes, func(name string, _ *attrNode) bool { return strings.HasPrefix(name, folder) })
+					}
+					foreign := server.node(foreignFile)
+					refused := make(chan struct{})
+					refuse := sync.OnceFunc(func() { close(refused) })
+					defer refuse()
+					var last atomic.Value // request for the folder itself
+					server.before = func(method, name string) error {
+						if strings.HasPrefix(name, folder+"/") {
+							t.Errorf("%s reached %s", method, name)
+						}
+						if name == folder {
+							last.Store(method)
+						}
+						if name == folder && (method == "Chmod" || method == "Rmdir" && test.kept) {
+							refuse()
+							return test.refusal
+						}
+						return nil
+					}
+					if test.beside {
+						// This one is active until the folder is refused.
+						transfer.worker.QueueRemoteCopy(RemoteCopyRequest{
+							Source: func() (Remote, error) { <-refused; return nil, os.ErrClosed }, SourceRoot: "/",
+							Sources: []string{"/other"}, Destination: "/dst",
+						})
+					}
+					for try := 1; try == 1 || try == 2 && !test.kept; try++ {
+						if err := transfer.run(t); err == nil || !strings.Contains(err.Error(), folder) {
+							t.Errorf("transfer error = %v, want one about %s", err, folder)
+						}
+						if left := server.node(folder); (left != attrNode{}) != test.kept {
+							t.Errorf("the folder is left as %+v, kept = %v", left, test.kept)
+						}
+						if method := last.Load(); !test.kept && method != "Rmdir" {
+							t.Errorf("%v reached the path of the folder after it was taken away", method)
+						}
+					}
+					if got := server.node(foreignFile); got != foreign {
+						t.Errorf("the file that was there is now %+v, want %+v", got, foreign)
+					}
+				})
+			})
+		}
+	}
+}
+
+// A folder that stays less open than its source is no reason to stop.
+func TestTransferGoesOnWithAFolderItCannotOpen(t *testing.T) {
+	eachFolderTransfer(t, func(t *testing.T, transfer *folderTransfer) {
+		transfer.server.before = func(method, name string) error {
+			if method == "Chmod" && name == "/dst/tree/open" {
+				return sftp.ErrSSHFxPermissionDenied
+			}
+			return nil
+		}
+		if err := transfer.run(t); err != nil {
+			t.Fatal(err)
+		}
+		if got := transfer.server.node("/dst/tree/open").mode; got != os.ModeDir|transfer.server.made {
+			t.Errorf("the folder is left with %v", got)
+		}
+		if got := transfer.server.node("/dst/tree/open/file").data; got != "new" {
+			t.Errorf("the file in it holds %q", got)
 		}
 	})
 }
