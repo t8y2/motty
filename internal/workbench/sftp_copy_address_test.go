@@ -50,22 +50,21 @@ func TestSFTPCopyAddressPanelPointerHit(t *testing.T) {
 // The detached window's places row routes its copy button to the visible tab's
 // path and activates the pressed side.
 func TestSFTPCopyAddressWindowRoute(t *testing.T) {
-	state, session, _, _ := openTestSFTP(t)
-	view := session.files
+	state, _, w, _, remote, _, _ := openSFTPWorkspaceFixture(t)
+	w.activeSide = 0
 	var copied string
 	state.options.SetClipboardText = func(value string) error {
 		copied = value
 		return nil
 	}
-	w := newTestSFTPWindowStub(state, *session, view)
 	if tab := w.visibleTabOn(1); tab == nil {
 		t.Fatal("the remote pane has no visible tab")
 	} else if tab.view.active().path == "" {
 		t.Fatal("the remote tab has no folder path")
 	}
 	w.click(sftpPanePlacesCopy[1])
-	if copied == "" {
-		t.Fatal("the window copy button copied nothing")
+	if copied != remote.view.active().path {
+		t.Fatalf("window copied %q, want %q", copied, remote.view.active().path)
 	}
 	if w.activeSide != 1 {
 		t.Fatalf("active side %d, want the pressed side 1", w.activeSide)

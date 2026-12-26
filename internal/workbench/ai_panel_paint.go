@@ -633,7 +633,7 @@ func (state *State) declareAISectionPanel(size gfx.Size) {
 	panel.rect = bounds
 	state.declareDockHandle(sidePanelAssistant, bounds, aiTitleRow)
 	ui.Column().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
-		Background(pal.workspace).Border(1, pal.windowStroke).Radius(radius.surface).Clip().Children(func() {
+		Background(state.wallpaperSurface(pal.workspace)).Border(1, pal.windowStroke).Radius(radius.surface).Clip().Children(func() {
 		state.declareAIPanelBody()
 	})
 	state.declareDockDivider(sidePanelAssistant, state.messages.AIPanel.ResizePanel, section.gap, gfx.Point{}, false)
@@ -642,13 +642,13 @@ func (state *State) declareAISectionPanel(size gfx.Size) {
 // declareAIDockedPanel declares the column beside the panes of a workspace, where
 // the panes left it room.
 func (state *State) declareAIDockedPanel(size gfx.Size) {
-	panel, pal := &state.ai.panel, state.pal
+	panel := &state.ai.panel
 	placement := state.workspaceDockPlan(state.deck.ActiveWorkspace(), size).at[sidePanelAssistant]
 	bounds := placement.Panel
 	panel.rect = bounds
 	state.declareDockHandle(sidePanelAssistant, bounds, aiTitleRow)
 	ui.Column().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
-		Background(pal.workspace).Children(func() {
+		Background(state.wallpaperSurface(state.pal.workspace)).Children(func() {
 		state.declareAIPanelBody()
 	})
 	state.declareDockPlacement(sidePanelAssistant, state.messages.AIPanel.ResizePanel, placement)

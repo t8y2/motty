@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"motty/internal/cloudsync"
 )
@@ -169,5 +170,36 @@ func TestCNBRepositoryNeedsAnOrganization(t *testing.T) {
 	}
 	if _, err := New(Config{Provider: CNB, Token: "x", Repository: "org/group/backups"}, nil); err != nil {
 		t.Fatalf("a nested path: %v", err)
+	}
+}
+
+// CNB gets no side copies: every blob in HEAD would be downloaded by each
+// fetch, so versioning there would make the main sync unaffordable. Its git
+// history still keeps the earlier backups.
+func TestCNBKeepsNoSideCopies(t *testing.T) {
+	f := newCNB(t)
+	client := f.client(t)
+	ctx := context.Background()
+	when := time.Date(2026, 12, 25, 14, 46, 5, 0, time.UTC)
+	if err := client.PutVersion(ctx, when, []byte("one")); err != nil {
+		t.Fatalf("PutVersion: %v", err)
+	}
+	if _, err := client.Put(ctx, []byte("one"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.PutVersion(ctx, when, []byte("one")); err != nil {
+		t.Fatalf("PutVersion: %v", err)
+	}
+	if versions, err := client.Versions(ctx); err != nil || len(versions) != 0 {
+		t.Fatalf("Versions = %+v, %v", versions, err)
+	}
+	if _, err := client.GetVersion(ctx, "any-version"); !errors.Is(err, cloudsync.ErrNotFound) {
+		t.Fatalf("GetVersion = %v", err)
+	}
+	if files := runGit(t, f.bare, "ls-tree", "-r", "--name-only", "main"); files != DefaultPath+"\n" {
+		t.Fatalf("the repository holds %q, want only the backup", files)
+	}
+	if count := strings.TrimSpace(runGit(t, f.bare, "rev-list", "--count", "main")); count != "1" {
+		t.Fatalf("commits = %s, want only the backup", count)
 	}
 }

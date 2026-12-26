@@ -97,6 +97,19 @@ type externalEdit struct {
 	// conflicted says the server's copy changed under a send; asking says the
 	// user is being asked what to do about it.
 	conflicted, asking bool
+	// reloadSum is the digest of the local copy the user agreed to discard by
+	// choosing to load the server's version; reloadBound says that snapshot
+	// was captured, with the size and time recorded alongside. A save that
+	// lands while the server's copy is being read makes the file newer than
+	// that agreement, and the replacement must then leave it alone and ask
+	// again. When the content could not be read at the moment of the choice,
+	// reloadSummed is false and the size and time alone say which copy that
+	// is.
+	reloadSum    [sha256.Size]byte
+	reloadSize   int64
+	reloadTime   time.Time
+	reloadSummed bool
+	reloadBound  bool
 	// kept is the content digest the user kept over a conflict; waiting for new save.
 	kept           [sha256.Size]byte
 	forceSend      bool
@@ -114,9 +127,12 @@ type externalEdit struct {
 	// lookAt is when the file is next read, zero for not until the folder
 	// reports a write; lookStop cancels the wake asked for it. looking says a
 	// read is on its way, and lookAgain that a write came in meanwhile.
+	// lookGeneration invalidates a read whose bytes predate a copy replaced by
+	// the server's version, so its late answer cannot overwrite newer state.
 	lookAt             time.Time
 	lookStop           func()
 	looking, lookAgain bool
+	lookGeneration     uint64
 }
 
 type externalEdits struct {
@@ -124,9 +140,11 @@ type externalEdits struct {
 	next uint32
 	// opening is the read that starts an edit, or, with replace set, the one that
 	// refreshes the revision of an edit the user chose to send over a conflict,
-	// or, with refresh set, the one that brings an idle copy up to date.
-	// worker is what it was asked of, so a read whose connection ended cannot
-	// keep every later edit of the run waiting for an answer.
+	// or, with refresh set, the one that brings an idle copy up to date, or,
+	// with reload set, the one that loads the server's version over a
+	// conflicting copy. worker is what it was asked of, so a read whose
+	// connection ended cannot keep every later edit of the run waiting for an
+	// answer.
 	opening struct {
 		origin    *sftpWindow
 		originTab *sftpPaneTab
@@ -138,6 +156,9 @@ type externalEdits struct {
 		// refresh is the edit already open whose copy the read brings up to date
 		// before the editor is shown it again.
 		refresh uint32
+		// reload is the conflicting edit whose local copy the read replaces with
+		// the server's current version, discarding the local changes.
+		reload uint32
 		// binary says the text read was refused and the file is being read as bytes.
 		binary bool
 		worker *sftpclient.Worker
@@ -190,7 +211,7 @@ func (state *State) editForRemote(session uint32, remote string) *externalEdit {
 func (folder *sftpFolder) selectedFilesOnly() bool {
 	found := false
 	for i := range folder.rows {
-		row := &folder.rows[i]
+		row := folder.rows[i]
 		if !row.selected {
 			continue
 		}
@@ -213,7 +234,7 @@ func (state *State) startExternalEdit(session *Session, view *sftpView) {
 func (state *State) startExternalEditNow(session *Session, view *sftpView) {
 	var paths []string
 	for i := range view.rows {
-		row := &view.rows[i]
+		row := view.rows[i]
 		if row.selected {
 			paths = append(paths, path.Join(view.path, row.entry.Name))
 		}
@@ -267,7 +288,7 @@ func (state *State) openExternalEditFile(session *Session, view *sftpView, remot
 		return false
 	}
 	opening := &state.edits.opening
-	opening.active, opening.session, opening.remote, opening.replace, opening.refresh = true, session.ID, remote, 0, 0
+	opening.active, opening.session, opening.remote, opening.replace, opening.refresh, opening.reload = true, session.ID, remote, 0, 0, 0
 	if existing != nil {
 		// The copy is what the server had when it was made; the server may have
 		// moved on since, so asking again reads it again.
@@ -372,12 +393,29 @@ func (state *State) externalEditReady() bool {
 	}
 	select {
 	case <-opening.worker.Done():
-		opening.active, opening.worker = false, nil
-		opening.remaining = nil
+		state.clearExternalEditOpening()
 		return true
 	default:
 		return false
 	}
+}
+
+// clearExternalEditOpening abandons a read whose worker ended before answering.
+// Conflict actions that were waiting for its revision go back to the conflict
+// state so the dialog can be offered again instead of leaving asking set.
+func (state *State) clearExternalEditOpening() {
+	opening := &state.edits.opening
+	for _, id := range []uint32{opening.replace, opening.reload} {
+		if id == 0 {
+			continue
+		}
+		if edit := state.editByID(id); edit != nil {
+			edit.asking, edit.conflicted = false, true
+		}
+	}
+	opening.active, opening.worker = false, nil
+	opening.remaining = nil
+	opening.replace, opening.refresh, opening.reload = 0, 0, 0
 }
 
 // externalEditResult takes the worker results that belong to an external edit.
@@ -401,15 +439,18 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 			opening.binary = true
 			return true
 		}
-		replace, refresh, binary := opening.replace, opening.refresh, opening.binary
-		opening.active, opening.replace, opening.refresh, opening.binary, opening.worker = false, 0, 0, false, nil
+		replace, refresh, reload, binary := opening.replace, opening.refresh, opening.reload, opening.binary
+		opening.active, opening.replace, opening.refresh, opening.reload, opening.binary, opening.worker = false, 0, 0, 0, false, nil
 		opening.originTab, opening.view = nil, nil
 		if remaining := opening.remaining; len(remaining) != 0 {
 			defer state.openNextExternalEdit(session, view, remaining)
 		}
 		if result.Err != nil {
-			if replace != 0 {
-				if edit := state.editByID(replace); edit != nil {
+			for _, id := range []uint32{replace, reload} {
+				if id == 0 {
+					continue
+				}
+				if edit := state.editByID(id); edit != nil {
 					edit.asking, edit.conflicted = false, true
 				}
 			}
@@ -441,6 +482,10 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 		}
 		if refresh != 0 {
 			state.refreshExternalEdit(view, refresh, content, revision, binary)
+			return true
+		}
+		if reload != 0 {
+			state.reloadedExternalEdit(view, reload, content, revision, binary)
 			return true
 		}
 		state.openInSystemEditor(session, view, result.Path, content, revision, binary)
@@ -565,6 +610,7 @@ func (state *State) lookAtExternalEdit(edit *externalEdit, delay time.Duration) 
 // ended, and starts the reads that are due. Wake calls it.
 func (state *State) pumpExternalEdits() {
 	now := time.Now()
+	state.externalEditReady()
 	for index := range state.edits.list {
 		edit := &state.edits.list[index]
 		state.watchExternalEdit(edit)
@@ -610,7 +656,8 @@ func (state *State) startExternalEditLook(edit *externalEdit) {
 		return
 	}
 	edit.looking = true
-	file := externalEditFile{id: edit.id, path: edit.local, limit: externalEditLimit(edit.binary)}
+	edit.lookGeneration++
+	file := externalEditFile{id: edit.id, path: edit.local, limit: externalEditLimit(edit.binary), generation: edit.lookGeneration}
 	go func() {
 		file.data, file.info, file.err = readExternalEditFile(file.path, file.limit)
 		state.aiPost(func(state *State) { state.finishExternalEditLook(file) })
@@ -619,7 +666,7 @@ func (state *State) startExternalEditLook(edit *externalEdit) {
 
 func (state *State) finishExternalEditLook(file externalEditFile) {
 	edit := state.editByID(file.id)
-	if edit == nil || edit.local != file.path {
+	if edit == nil || edit.local != file.path || edit.lookGeneration != file.generation {
 		return
 	}
 	edit.looking = false
@@ -649,12 +696,13 @@ func closeExternalEdit(edit *externalEdit) {
 }
 
 type externalEditFile struct {
-	id    uint32
-	path  string
-	limit int
-	data  []byte
-	info  os.FileInfo
-	err   error
+	id         uint32
+	path       string
+	limit      int
+	generation uint64
+	data       []byte
+	info       os.FileInfo
+	err        error
 }
 
 func readExternalEditFile(path string, limit int) ([]byte, os.FileInfo, error) {
@@ -898,6 +946,17 @@ func (state *State) askExternalConflict() {
 		state.openForm(formDialog{
 			title: m.ExtEditConflictTitle, description: fmt.Sprintf(m.ExtEditConflictDescriptionFmt, edit.name),
 			submit: m.ExtEditReplace, danger: true,
+			initial:     hitFormCancel,
+			cancelLabel: m.ExtEditKeepLocal,
+			altLabel:    m.ExtEditReloadServer,
+			alt: func(state *State) {
+				if problem := state.reloadOverConflict(id); problem != "" {
+					if edit := state.editByID(id); edit != nil {
+						edit.asking, edit.conflicted = false, true
+					}
+					state.fileOpenNotice(nil, m.ExtEditConflictTitle, problem, components.ToastWarning)
+				}
+			},
 			run: func(state *State, _ *formDialog) string {
 				return state.replaceOverConflict(id)
 			},
@@ -951,7 +1010,7 @@ func (state *State) replaceOverConflict(id uint32) string {
 		return state.messages.SFTPUnavailable
 	}
 	state.edits.opening.active, state.edits.opening.session, state.edits.opening.remote, state.edits.opening.replace = true, edit.session, edit.remote, id
-	state.edits.opening.refresh = 0
+	state.edits.opening.refresh, state.edits.opening.reload = 0, 0
 	state.edits.opening.binary = edit.binary
 	state.edits.opening.origin = edit.origin
 	state.edits.opening.originTab = edit.originTab
@@ -962,6 +1021,138 @@ func (state *State) replaceOverConflict(id uint32) string {
 		edit.seenSize, edit.seenTime = info.Size(), info.ModTime()
 	}
 	return ""
+}
+
+// reloadOverConflict reads the server's current copy and replaces the local
+// copy with it, discarding the edits that conflicted. The editor is opened on
+// the refreshed copy again.
+func (state *State) reloadOverConflict(id uint32) string {
+	edit := state.editByID(id)
+	if edit == nil {
+		return ""
+	}
+	var view *sftpView
+	var ok bool
+	if edit.originTab != nil {
+		ok = !edit.originTab.closed
+		view = edit.originTab.view
+	} else if session, found := state.sessionByIDPointer(edit.session); found {
+		ok = true
+		view = session.files
+	}
+	if !ok || view == nil || view.worker == nil {
+		return state.messages.SFTPUnavailable
+	}
+	if !state.externalEditReady() {
+		return state.messages.Tools.ExtEditReplaceBusy
+	}
+	if !state.openExternalEditRead(view.worker, edit) {
+		return state.messages.SFTPUnavailable
+	}
+	state.edits.opening.active, state.edits.opening.session, state.edits.opening.remote, state.edits.opening.replace = true, edit.session, edit.remote, 0
+	state.edits.opening.refresh, state.edits.opening.reload = 0, id
+	state.edits.opening.binary = edit.binary
+	state.edits.opening.origin = edit.origin
+	state.edits.opening.originTab = edit.originTab
+	state.edits.opening.view = view
+	state.edits.opening.worker = view.worker
+	// Snapshot the copy the user agreed to discard before anything is set to
+	// waiting, so the binding is complete the moment the reload is in flight.
+	// The read of the server's copy takes a while, and a save that lands
+	// meanwhile must survive it. The stat goes first, the content second:
+	// a save in flight can make either observation, and binding to the older
+	// one means the settling pass sees the newer save as a change — the same
+	// stat-first order there keeps that check closest to the replacement.
+	// When the content cannot be read (a save holds the file), the size and
+	// time alone still bind the copy, and a later save changes them.
+	edit.reloadBound = true
+	info, err := os.Stat(edit.local)
+	if err != nil {
+		edit.reloadSum, edit.reloadSize = [sha256.Size]byte{}, 0
+		edit.reloadTime, edit.reloadSummed = time.Time{}, false
+	} else {
+		edit.reloadSize, edit.reloadTime = info.Size(), info.ModTime()
+	}
+	if data, _, err := readExternalEditFile(edit.local, externalEditLimit(edit.binary)); err == nil {
+		edit.reloadSum, edit.reloadSummed = sha256.Sum256(data), true
+	} else {
+		edit.reloadSum, edit.reloadSummed = [sha256.Size]byte{}, false
+	}
+	edit.asking, edit.conflicted = true, false
+	if info != nil {
+		edit.seenSize, edit.seenTime = info.Size(), info.ModTime()
+	}
+	return ""
+}
+
+// reloadedExternalEdit overwrites the local copy with the server's version
+// after a conflict, clearing the state that held the discarded edits, and
+// opens the refreshed copy in the system editor.
+func (state *State) reloadedExternalEdit(view *sftpView, id uint32, content []byte, revision sftpclient.Revision, binary bool) {
+	edit := state.editByID(id)
+	if edit == nil || view == nil {
+		return
+	}
+	// The user agreed to discard the copy as it was when the reload was
+	// asked for, not whatever the editor saved while the server's copy was
+	// being read. The stat says whether the copy still is that copy; when it
+	// was readable at the moment of the choice, the content must match too,
+	// which catches a replacement that kept the size and time. A copy that
+	// changed goes back to the conflict state, which the next pass offers
+	// again, so the newer save is decided about, not lost.
+	if edit.reloadBound {
+		info, err := os.Stat(edit.local)
+		if err != nil || info.Size() != edit.reloadSize || !info.ModTime().Equal(edit.reloadTime) {
+			edit.reloadSum, edit.reloadSummed = [sha256.Size]byte{}, false
+			edit.reloadSize, edit.reloadTime, edit.reloadBound = 0, time.Time{}, false
+			edit.asking, edit.conflicted = false, true
+			state.fileOpenNotice(view.detached, edit.name,
+				fmt.Sprintf(state.messages.Tools.ExtEditReloadChangedFmt, edit.name), components.ToastWarning)
+			return
+		}
+		if edit.reloadSummed {
+			data, _, err := readExternalEditFile(edit.local, externalEditLimit(edit.binary))
+			if err != nil || sha256.Sum256(data) != edit.reloadSum {
+				edit.reloadSum, edit.reloadSummed = [sha256.Size]byte{}, false
+				edit.reloadSize, edit.reloadTime, edit.reloadBound = 0, time.Time{}, false
+				edit.asking, edit.conflicted = false, true
+				state.fileOpenNotice(view.detached, edit.name,
+					fmt.Sprintf(state.messages.Tools.ExtEditReloadChangedFmt, edit.name), components.ToastWarning)
+				return
+			}
+		}
+	}
+	edit.reloadSum, edit.reloadSummed = [sha256.Size]byte{}, false
+	edit.reloadSize, edit.reloadTime, edit.reloadBound = 0, time.Time{}, false
+	sum := sha256.Sum256(content)
+	// Replace the copy atomically: a failed write must leave the conflicting
+	// local edits in place for Keep/Replace rather than truncating them.
+	if err := writePrivateAtomic(edit.local, content); err != nil {
+		edit.asking, edit.conflicted = false, true
+		state.externalOpenError(view, edit.name, fmt.Sprintf(state.messages.Tools.ExtEditReloadWriteFailedFmt, edit.name, err))
+		return
+	}
+	edit.revision, edit.binary, edit.bom = revision, binary, !binary && bytes.HasPrefix(content, externalEditBOM)
+	edit.synced, edit.seenSum = sum, sum
+	if info, err := os.Stat(edit.local); err == nil {
+		edit.seenSize, edit.seenTime = info.Size(), info.ModTime()
+	}
+	edit.dirty, edit.forceSend, edit.conflicted, edit.asking, edit.remoteDiverged = false, false, false, false, false
+	edit.kept = [sha256.Size]byte{}
+	edit.invalid, edit.badFile = false, false
+	edit.retryAt, edit.retryWait = time.Time{}, 0
+	// A look started before this replacement may still return the old edits;
+	// bump the generation so that answer is ignored.
+	edit.lookGeneration++
+	edit.looking, edit.lookAgain = false, false
+	view.status = fmt.Sprintf(state.messages.Tools.ExtEditReloadedFmt, edit.name)
+	view.errorText = ""
+	// Writing the copy wakes the directory watch; read the settled file on
+	// the next pass so it is not mistaken for a new edit.
+	state.lookAtExternalEdit(edit, 0)
+	if err := state.openWithConfiguredEditor(edit.local, view.detached); err != nil {
+		state.externalOpenError(view, edit.name, fmt.Sprintf(state.messages.Tools.ExtEditOpenFailedFmt, edit.name, err))
+	}
 }
 
 // dropExternalEdits ends the edits of a session (all of them for 0) and removes

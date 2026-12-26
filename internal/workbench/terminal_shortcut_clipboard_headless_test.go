@@ -134,3 +134,56 @@ func TestFocusedTerminalKeepsClipboardWhileTakingApplicationShortcuts(t *testing
 		})
 	}
 }
+
+// TestCopyBoundToCtrlCLeavesTheInterruptToTheTerminal covers a restored
+// settings file that rebinds Copy to Control+C without enabling terminal
+// shortcut priority: an empty selection lets the terminal receive 0x03, while
+// a selection still copies.
+func TestCopyBoundToCtrlCLeavesTheInterruptToTheTerminal(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	state.shortcuts.chords.Set(shortcutCopy, keymap.Chord{Modifiers: gfx.ModifierControl, Char: 'c'})
+	if state.terminalShortcutPriority {
+		t.Fatal("terminal shortcut priority should default to off")
+	}
+	window, err := headless.Open(state.WindowConfig(app.Config{
+		Title: "Copy bound to Ctrl+C", Width: 1100, Height: 740,
+		Paint: state.Paint, TextInput: state.TerminalInput,
+		OnPointer: state.Pointer, OnKey: state.Key, OnShortcut: state.Shortcut, OnResize: state.Resize,
+	}), nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer window.Close()
+	if err := window.ClickLabel(fmt.Sprintf(state.messages.LabelTerminalFmt, state.sessions[0].Address)); err != nil {
+		t.Fatal(err)
+	}
+	shell.say("hello world\r\n")
+	state.Wake()
+	if err := window.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	session := &state.sessions[0]
+	line0 := session.term.screen.LineNumber(0)
+	session.term.selection = terminalSelection{
+		selected: true,
+		anchor:   term.Point{Line: line0, Column: 0},
+		focus:    term.Point{Line: line0, Column: 4},
+	}
+	state.options.ClipboardText = func() (string, error) { return window.Driver().Clipboard(), nil }
+	window.Driver().SetClipboard("")
+	shell.input = nil
+	if err := window.Keys("ctrl+c"); err != nil {
+		t.Fatal(err)
+	}
+	if got := window.Driver().Clipboard(); got != "hello" || len(shell.input) != 0 {
+		t.Fatalf("Ctrl+C with a selection copied %q, sent %q to the shell; want the selection copied only", got, string(shell.input))
+	}
+	session.term.selection = terminalSelection{}
+	shell.input = nil
+	if err := window.Keys("ctrl+c"); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(shell.input); got != "\x03" {
+		t.Fatalf("Ctrl+C without a selection sent %q, want the terminal's 0x03", got)
+	}
+}

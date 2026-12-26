@@ -2153,7 +2153,10 @@ func (state *State) showNextPrompt() {
 		state.modalSession = state.sessions[index].ID
 		return
 	}
-	if state.update.offer {
+	if state.update.failureOffer {
+		state.update.failureOffer = false
+		state.modal = modalUpdateProgress
+	} else if state.update.offer {
 		state.update.offer = false
 		state.update.notes.scroll = 0
 		state.update.notes.dragging = false

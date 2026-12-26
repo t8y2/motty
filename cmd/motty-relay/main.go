@@ -29,12 +29,12 @@ import (
 	"motty/internal/websession"
 )
 
-var upgrader = websocket.Upgrader{
-	ReadBufferSize:  32 * 1024,
-	WriteBufferSize: 32 * 1024,
-	// The spike serves the page that opens the socket; a deployment behind a
-	// reverse proxy should list its own origins here.
-	CheckOrigin: func(*http.Request) bool { return true },
+func (a *auth) upgrader() *websocket.Upgrader {
+	return &websocket.Upgrader{
+		ReadBufferSize:  32 * 1024,
+		WriteBufferSize: 32 * 1024,
+		CheckOrigin:     a.sameOrigin,
+	}
 }
 
 // envOr returns the value of name, or of the longer name used before it was
@@ -49,7 +49,7 @@ func envOr(name, legacy string) string {
 func main() {
 	listen := flag.String("listen", "127.0.0.1:8090", "address to serve on")
 	static := flag.String("static", "build/web", "directory holding the WebAssembly build")
-	token := flag.String("token", "", "shared secret required in the token query; empty allows any client on a loopback listener")
+	token := flag.String("token", "", "shared secret required in the token query (required unless MOTTY_PASSWORD is set)")
 	allow := flag.String("allow", "", "comma-separated host:port allowlist; empty allows any target")
 	shell := flag.Bool("shell", true, "serve a shell on this machine at /shell")
 	data := flag.String("data", "build/web-data", "directory holding the browser build's state (configuration, known hosts)")
@@ -61,14 +61,12 @@ func main() {
 		// for a local run.
 		tokenValue = envOr("MOTTY_TOKEN", "MOTTY_RELAY_TOKEN")
 	}
-	// The browser login: a deployment exposed on a network requires it, or the
-	// shared token of the development mode. The state holds the user's hosts and
-	// settings, and the shell is remote execution.
 	password := envOr("MOTTY_PASSWORD", "MOTTY_RELAY_PASSWORD")
-	if password == "" && tokenValue == "" && !loopback(*listen) {
-		log.Fatal("refusing to serve without a login on a non-loopback listener; set MOTTY_PASSWORD (browser login) or -token/MOTTY_TOKEN, or bind to loopback")
+	login, err := newAuth(*listen, password, tokenValue)
+	if err != nil {
+		log.Fatal(err)
 	}
-	login := newAuth(password)
+	upgrader := login.upgrader()
 
 	if err := os.MkdirAll(*data, 0o700); err != nil {
 		log.Fatalf("data: %v", err)
@@ -104,10 +102,10 @@ func main() {
 	}
 	http.HandleFunc("/sync", syncHandler(tokenValue))
 	aiHTTP := newAIHTTPProxy()
-	aiRun := &aiRunServer{Upgrader: &upgrader}
+	aiRun := &aiRunServer{Upgrader: upgrader}
 
 	sessionService := &websession.Service{
-		Upgrader:       &upgrader,
+		Upgrader:       upgrader,
 		KnownHostsPath: knownHosts,
 	}
 	if *allow != "" {
@@ -136,7 +134,7 @@ func main() {
 		_, _ = w.Write([]byte("ok"))
 	})
 
-	desktopService := &desktopService{Upgrader: &upgrader, Tunnels: sessionService}
+	desktopService := &desktopService{Upgrader: upgrader, Tunnels: sessionService}
 	http.HandleFunc("/desktop", func(w http.ResponseWriter, r *http.Request) {
 		if !authorize(w, r, tokenValue) {
 			return
@@ -156,8 +154,7 @@ func main() {
 			http.Error(w, "shell disabled", http.StatusNotFound)
 			return
 		}
-		if tokenValue != "" && r.URL.Query().Get("token") != tokenValue {
-			http.Error(w, "forbidden", http.StatusForbidden)
+		if !authorize(w, r, tokenValue) {
 			return
 		}
 		cols := atoiDefault(r.URL.Query().Get("cols"), 80)
@@ -170,17 +167,7 @@ func main() {
 		serveShell(conn, cols, rows)
 	})
 
-	http.HandleFunc("/forward", func(w http.ResponseWriter, r *http.Request) {
-		if tokenValue != "" && r.URL.Query().Get("token") != tokenValue {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		serveForward(conn, r.RemoteAddr)
-	})
+	http.HandleFunc("/forward", forwardHandler(upgrader, tokenValue))
 
 	registerState(http.DefaultServeMux, state, tokenValue)
 
@@ -321,6 +308,19 @@ func main() {
 	log.Fatal(http.ListenAndServe(*listen, login.wrap(http.DefaultServeMux)))
 }
 
+func forwardHandler(upgrader *websocket.Upgrader, token string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !authorize(w, r, token) {
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		serveForward(conn, r.RemoteAddr)
+	}
+}
+
 // serveStoredFile acknowledges a mutation only after readers have been
 // notified of the new file (or its removal).
 func serveStoredFile(filename string, limit int64, token string, changed func()) http.HandlerFunc {
@@ -388,7 +388,7 @@ type historyRecord struct {
 	Used    time.Time `json:"used"`
 }
 
-// authorize applies the relay's shared token to the state endpoints.
+// authorize checks the shared token when configured. Password login is handled by auth.wrap.
 func authorize(w http.ResponseWriter, r *http.Request, token string) bool {
 	if token != "" && r.URL.Query().Get("token") != token {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -540,20 +540,6 @@ func copyTCPToWebSocket(conn *websocket.Conn, tcp net.Conn) {
 			return
 		}
 	}
-}
-
-// loopback reports whether listen names only this machine. A shell exposed to
-// anything else must be protected by a token.
-func loopback(listen string) bool {
-	host, _, err := net.SplitHostPort(listen)
-	if err != nil {
-		return false
-	}
-	if host == "" || host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 func atoiDefault(text string, fallback int) int {

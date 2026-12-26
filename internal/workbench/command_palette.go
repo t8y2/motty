@@ -114,6 +114,11 @@ type commandPalette struct {
 	// switchSession is the session the connect picker chooses a replacement
 	// for (see switch_connection.go); zero is the picker of a new tab.
 	switchSession uint32
+	// connectLastQuery and connectLastTarget remember the new-tab picker's
+	// search and highlighted choice when it closes, so reopening it keeps the
+	// user's place instead of making them search and choose again.
+	connectLastQuery  string
+	connectLastTarget gfx.ID
 	// localShells expands the Local Terminal row into the shells this computer
 	// can run, inside the same searchable new-tab list. It is opened from the
 	// saved preference and written back through setLocalShellsExpanded.
@@ -171,6 +176,7 @@ func (state *State) openCommandPalette() {
 }
 
 func (state *State) closeCommandPalette() {
+	state.rememberConnectPicker()
 	state.commandPalette.snippetTree = snippetPickerTree{}
 	state.commandPalette.returnToPicker = false
 	if state.snippets.folderMenu.fromPicker {
@@ -247,6 +253,9 @@ func (state *State) rebuildCommandPalette() {
 		palette.add(messages.NewWindow, hitNewWindow)
 	}
 	palette.add(messages.LocalTerminal, hitHostsLocalTerminal)
+	if len(state.closedLocalTabs) > 0 {
+		palette.add(messages.ReopenLocalTab, hitReopenLocalTab)
+	}
 	if state.canStartElevated() {
 		palette.add(messages.LocalTerminalElevated, hitLocalTerminalElevated)
 	}

@@ -41,7 +41,7 @@ func (state *State) canSaveWorkspace(workspace layoutcore.WorkspaceID) bool {
 	if state.workspaceManaged(workspace) {
 		return false
 	}
-	_, _, err := state.workspaceSaveComposition(workspace)
+	_, err := state.workspaceSaveComposition(workspace)
 	return err == nil
 }
 
@@ -70,22 +70,20 @@ func (state *State) clickWorkspaceSave(id gfx.ID) {
 	}
 }
 
-// submitWorkspaceSave records only terminal references, their current visual
-// order, and the tab's live layout.
+// submitWorkspaceSave records the live layout and per-pane startup settings.
 func (state *State) submitWorkspaceSave() {
 	save := &state.workspaceSave
-	hostIDs, commands, err := state.workspaceSaveComposition(save.workspace)
+	composition, err := state.workspaceSaveComposition(save.workspace)
 	if err != nil {
 		save.error = state.workspaceSaveCompositionError(err)
 		return
 	}
 	save.layout = state.workspaceLayoutSpec(save.workspace)
-	template, err := NewWorkspaceTemplate(strings.TrimSpace(save.name.String()), hostIDs, save.layout)
+	template, err := composition.template(strings.TrimSpace(save.name.String()), save.layout)
 	if err != nil {
 		save.error = state.workspaceSaveTemplateError(err)
 		return
 	}
-	template.setPaneCommands(commands)
 	previousTemplates := state.templates
 	previousSelected := state.selectedWorkspaceTemplateID
 	previousExpanded := state.workspaceLibraryExpanded
@@ -152,37 +150,61 @@ func (state *State) workspaceSaveTemplateError(err error) string {
 	}
 }
 
-func (state *State) workspaceSaveComposition(workspace layoutcore.WorkspaceID) ([]string, []WorkspaceCommand, error) {
+type workspaceComposition struct {
+	hostIDs          []string
+	commands         []WorkspaceCommand
+	localDirectories []string
+}
+
+func (c workspaceComposition) template(name string, layout layoutcore.LayoutSpec) (WorkspaceTemplate, error) {
+	template, err := NewWorkspaceTemplate(name, c.hostIDs, layout)
+	if err != nil {
+		return WorkspaceTemplate{}, err
+	}
+	template.setPaneCommands(c.commands)
+	template.localDirectories = c.localDirectories
+	return template, nil
+}
+
+func (state *State) workspaceSaveComposition(workspace layoutcore.WorkspaceID) (workspaceComposition, error) {
 	panes := state.deck.Panes(workspace, nil)
 	if len(panes) == 0 || len(panes) > state.workspacePanes() {
-		return nil, nil, ErrWorkspaceTemplateHosts
+		return workspaceComposition{}, ErrWorkspaceTemplateHosts
 	}
 	_, temporary := state.temporaryWorkspaceLayouts[workspace]
 	hostIDs := make([]string, 0, len(panes))
 	commands := make([]WorkspaceCommand, 0, len(panes))
-	for _, pane := range panes {
+	var directories []string
+	for i, pane := range panes {
 		if pane.SessionID == 0 {
-			return nil, nil, ErrWorkspaceSaveEmptyPane
+			return workspaceComposition{}, ErrWorkspaceSaveEmptyPane
 		}
 		session, ok := state.sessionByIDPointer(uint32(pane.SessionID))
 		if !ok {
-			return nil, nil, ErrWorkspaceSaveMissingSession
+			return workspaceComposition{}, ErrWorkspaceSaveMissingSession
 		}
 		// Moving a typed connection between windows can remap HostID
 		// by catalog ID. The original host still identifies a typed target.
 		if session.host.ID == 0 || session.containerCommand != "" {
-			return nil, nil, ErrWorkspaceSaveMissingHost
+			return workspaceComposition{}, ErrWorkspaceSaveMissingHost
 		}
 		hostID := session.savedCatalogID()
 		if session.host.ID == localHostID {
 			hostID = workspaceHostReference(session.host)
+			// Only the owning shell's trusted directory, never a file panel's path.
+			if validLocalDirectory(session.localDirectory) {
+				if directories == nil {
+					directories = make([]string, len(panes))
+				}
+				directories[i] = session.localDirectory
+			}
 		} else {
 			host, found := state.hostByCatalogID(hostID)
 			if !found || (!temporary && (!workspaceHostEligible(session.host) || !workspaceHostEligible(host))) {
-				return nil, nil, ErrWorkspaceSaveMissingHost
+				return workspaceComposition{}, ErrWorkspaceSaveMissingHost
 			}
 			if !workspaceHostRepeatable(host) && slices.Contains(hostIDs, hostID) {
-				return nil, nil, ErrWorkspaceTemplateDupID
+				return workspaceComposition{}, ErrWorkspaceTemplateDupID
 			}
 		}
 		hostIDs = append(hostIDs, hostID)
@@ -192,7 +214,7 @@ func (state *State) workspaceSaveComposition(workspace layoutcore.WorkspaceID) (
 		}
 		commands = append(commands, command)
 	}
-	return hostIDs, commands, nil
+	return workspaceComposition{hostIDs: hostIDs, commands: commands, localDirectories: directories}, nil
 }
 
 // workspaceSaveBodyHeight is the dialog's body: the name field with its label

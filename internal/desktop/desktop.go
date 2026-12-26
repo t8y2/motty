@@ -102,7 +102,10 @@ const (
 	KeyF12
 	KeyShift
 	KeyControl
+	// KeyAlt is the left Alt key; KeyAltRight is the right one, which Windows
+	// reports as a key of its own (AltGr shares the physical key).
 	KeyAlt
+	KeyAltRight
 	KeyMeta
 	KeyCapsLock
 	KeyMenu

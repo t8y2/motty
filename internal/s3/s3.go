@@ -1,7 +1,8 @@
-// Package s3 keeps one object in an S3-compatible bucket (AWS S3, Cloudflare R2,
-// MinIO, Backblaze B2, Aliyun OSS in S3 mode): test the login, upload, and
-// download. Requests are signed with AWS Signature Version 4 using only the
-// standard library. It never lists or deletes.
+// Package s3 keeps the backup in an S3-compatible bucket (AWS S3, Cloudflare R2,
+// MinIO, Backblaze B2, Aliyun OSS in S3 mode): test the login, upload and
+// download it, list the dated copies kept beside it, and read one of those
+// copies. Requests are signed with AWS Signature Version 4 using only the
+// standard library. It does not delete.
 package s3
 
 import (
@@ -95,6 +96,10 @@ func New(config Config, client *http.Client) (*Client, error) {
 // address is the object's URL. The path is encoded the way it is signed, so the
 // request line and the signature agree.
 func (client *Client) address() *url.URL {
+	return client.addressForKey(client.config.Key)
+}
+
+func (client *Client) addressForKey(key string) *url.URL {
 	target := *client.base
 	var segments []string
 	if prefix := strings.Trim(client.base.Path, "/"); prefix != "" {
@@ -105,7 +110,7 @@ func (client *Client) address() *url.URL {
 	} else {
 		target.Host = client.config.Bucket + "." + client.base.Host
 	}
-	segments = append(segments, strings.Split(client.config.Key, "/")...)
+	segments = append(segments, strings.Split(key, "/")...)
 	escaped := make([]string, len(segments))
 	for i, segment := range segments {
 		escaped[i] = awsEscape(segment)
@@ -116,12 +121,43 @@ func (client *Client) address() *url.URL {
 	return &target
 }
 
+// bucketAddress is the bucket's URL, where listing asks for the objects under a
+// prefix.
+func (client *Client) bucketAddress() *url.URL {
+	target := *client.base
+	var segments []string
+	if prefix := strings.Trim(client.base.Path, "/"); prefix != "" {
+		segments = append(segments, strings.Split(prefix, "/")...)
+	}
+	if client.config.PathStyle {
+		segments = append(segments, client.config.Bucket)
+	} else {
+		target.Host = client.config.Bucket + "." + client.base.Host
+	}
+	escaped := make([]string, len(segments))
+	for i, segment := range segments {
+		escaped[i] = awsEscape(segment)
+	}
+	target.Path = "/" + strings.Join(segments, "/")
+	target.RawPath = "/" + strings.Join(escaped, "/")
+	if len(segments) > 0 {
+		target.Path += "/"
+		target.RawPath += "/"
+	}
+	target.RawQuery, target.Fragment = "", ""
+	return &target
+}
+
 func (client *Client) do(ctx context.Context, method string, body []byte, header map[string]string) (*http.Response, error) {
+	return client.doTarget(ctx, method, client.address(), body, header)
+}
+
+func (client *Client) doTarget(ctx context.Context, method string, target *url.URL, body []byte, header map[string]string) (*http.Response, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
-	request, err := http.NewRequestWithContext(ctx, method, client.address().String(), reader)
+	request, err := http.NewRequestWithContext(ctx, method, target.String(), reader)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +235,11 @@ func (client *Client) Test(ctx context.Context) error {
 
 // Get downloads the object. The returned tag is its ETag.
 func (client *Client) Get(ctx context.Context) (data []byte, tag string, err error) {
-	response, err := client.do(ctx, http.MethodGet, nil, nil)
+	return client.getKey(ctx, client.config.Key)
+}
+
+func (client *Client) getKey(ctx context.Context, key string) (data []byte, tag string, err error) {
+	response, err := client.doTarget(ctx, http.MethodGet, client.addressForKey(key), nil, nil)
 	if err != nil {
 		return nil, "", err
 	}

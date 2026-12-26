@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"motty/internal/cloudsync"
 )
@@ -70,11 +71,24 @@ func (state *fakeServer) handler() http.Handler {
 		}
 		switch r.Method {
 		case "PROPFIND":
-			if !state.collections[strings.TrimSuffix(r.URL.Path, "/")] {
+			collection := strings.TrimSuffix(r.URL.Path, "/")
+			if !state.collections[collection] {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
 			w.WriteHeader(http.StatusMultiStatus)
+			if r.Header.Get("Depth") != "1" {
+				return
+			}
+			folder := collection + "/"
+			io.WriteString(w, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">`)
+			io.WriteString(w, `<d:response><d:href>`+folder+`</d:href></d:response>`)
+			for path := range state.files {
+				if rest, ok := strings.CutPrefix(path, folder); ok && !strings.Contains(rest, "/") {
+					io.WriteString(w, `<d:response><d:href>`+path+`</d:href></d:response>`)
+				}
+			}
+			io.WriteString(w, `</d:multistatus>`)
 		case "MKCOL":
 			if state.collections[r.URL.Path] {
 				w.WriteHeader(http.StatusMethodNotAllowed)
@@ -115,6 +129,14 @@ func (state *fakeServer) handler() http.Handler {
 			}
 			w.Header().Set("ETag", `"v`+strconv.Itoa(state.version)+`"`)
 			w.Write(body)
+		case http.MethodDelete:
+			if _, ok := state.files[r.URL.Path]; !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			delete(state.files, r.URL.Path)
+			state.version++
+			w.WriteHeader(http.StatusNoContent)
 		}
 	})
 }
@@ -569,5 +591,172 @@ func TestAFileTheServerGivesNoVersionForIsReplacedRatherThanRecreated(t *testing
 	}
 	if got, _, _ := c.Get(ctx); string(got) != "two" {
 		t.Fatalf("the server holds %q", got)
+	}
+}
+
+// Every upload keeps the copy it replaces as a dated file beside the backup,
+// and the restore picker finds those copies without showing other files.
+func TestVersionCopiesLiveBesideTheBackup(t *testing.T) {
+	server, state := newFakeServer(t)
+	c := client(t, server, nil)
+	ctx := context.Background()
+	when := time.Date(2026, 12, 25, 14, 46, 5, 0, time.UTC)
+	if versions, err := c.Versions(ctx); err != nil || len(versions) != 0 {
+		t.Fatalf("before the backup exists: %v, %v", versions, err)
+	}
+	if _, err := c.Put(ctx, []byte("one"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PutVersion(ctx, when, []byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PutVersion(ctx, when, []byte("one")); err != nil {
+		t.Fatalf("storing the same copy again: %v", err)
+	}
+	state.files["/dav/motty/other.20261225-144605-deadbeef1234.mottybak"] = []byte("x")
+	state.files["/dav/motty/notes.txt"] = []byte("x")
+	versions, err := c.Versions(ctx)
+	if err != nil || len(versions) != 1 {
+		t.Fatalf("Versions = %+v, %v", versions, err)
+	}
+	if !versions[0].When.Equal(when) || versions[0].ID != cloudsync.VersionPath("motty/backup.mottybak", when, []byte("one")) {
+		t.Fatalf("version = %+v", versions[0])
+	}
+	data, err := c.GetVersion(ctx, versions[0].ID)
+	if err != nil || string(data) != "one" {
+		t.Fatalf("GetVersion = %q, %v", data, err)
+	}
+	if _, err := c.GetVersion(ctx, "motty/backup.mottybak"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the current backup read as a version: %v", err)
+	}
+}
+
+// A nested backup folder is asked with the trailing slash a collection URL
+// needs. Without it the server's redirect would turn PROPFIND into GET and the
+// restore picker would silently lose its list.
+func TestVersionListingUsesTheFolderTrailingSlash(t *testing.T) {
+	when := time.Date(2026, 12, 25, 14, 46, 5, 0, time.UTC)
+	version := cloudsync.VersionPath("motty/backup.mottybak", when, []byte("one"))
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		if r.Method == "PROPFIND" && r.Header.Get("Depth") == "1" {
+			if r.URL.Path != "/dav/motty/" {
+				http.Redirect(w, r, "/dav/motty/", http.StatusMovedPermanently)
+				return
+			}
+			w.WriteHeader(http.StatusMultiStatus)
+			io.WriteString(w, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/`+version+`</d:href></d:response></d:multistatus>`)
+			return
+		}
+		w.WriteHeader(http.StatusMultiStatus)
+	}))
+	t.Cleanup(server.Close)
+	c := client(t, server, nil)
+	versions, err := c.Versions(context.Background())
+	if err != nil || len(versions) != 1 {
+		t.Fatalf("Versions = %+v, %v; requests = %v", versions, err, requests)
+	}
+	if versions[0].ID != version {
+		t.Fatalf("version id = %q, want %q", versions[0].ID, version)
+	}
+}
+
+// A kept copy follows redirects to another origin, without handing the login
+// to that origin, exactly as the current backup does.
+func TestVersionDownloadFollowsACrossOriginRedirect(t *testing.T) {
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("the login was sent to the redirect's destination")
+		}
+		io.WriteString(w, "old backup")
+	}))
+	t.Cleanup(destination.Close)
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("ETag", `"version-1"`)
+		http.Redirect(w, r, destination.URL+"/blob", http.StatusFound)
+	}))
+	t.Cleanup(source.Close)
+	c := client(t, source, nil)
+	when := time.Date(2026, 12, 25, 14, 46, 5, 0, time.UTC)
+	id := cloudsync.VersionPath("motty/backup.mottybak", when, []byte("old backup"))
+	data, err := c.GetVersion(context.Background(), id)
+	if err != nil || string(data) != "old backup" {
+		t.Fatalf("GetVersion = %q, %v", data, err)
+	}
+}
+
+// A cross-origin redirect without an ETag is retried with the version PROPFIND
+// names, the same fallback the newest backup uses.
+func TestVersionDownloadUsesMetadataETagWhenRedirectHasNone(t *testing.T) {
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "old backup")
+	}))
+	t.Cleanup(destination.Close)
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			http.Redirect(w, r, destination.URL+"/blob", http.StatusFound)
+		case "PROPFIND":
+			w.WriteHeader(http.StatusMultiStatus)
+			io.WriteString(w, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>`+r.URL.Path+`</d:href><d:propstat><d:prop><d:getetag>"version-1"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(source.Close)
+	c := client(t, source, nil)
+	when := time.Date(2026, 12, 25, 14, 46, 5, 0, time.UTC)
+	id := cloudsync.VersionPath("motty/backup.mottybak", when, []byte("old backup"))
+	data, err := c.GetVersion(context.Background(), id)
+	if err != nil || string(data) != "old backup" {
+		t.Fatalf("GetVersion = %q, %v", data, err)
+	}
+}
+
+// Keeping a bounded history removes only the older copies, never the backup.
+func TestPruneVersionsKeepsNewestCopies(t *testing.T) {
+	server, state := newFakeServer(t)
+	c := client(t, server, nil)
+	ctx := context.Background()
+	if _, err := c.Put(ctx, []byte("main"), ""); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	for index := range 3 {
+		if err := c.PutVersion(ctx, base.Add(time.Duration(index)*time.Hour), []byte{byte('a' + index)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if versions, err := c.Versions(ctx); err != nil || len(versions) != 3 {
+		t.Fatalf("Versions = %+v, %v", versions, err)
+	}
+	if err := c.PruneVersions(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	versions, err := c.Versions(ctx)
+	if err != nil || len(versions) != 2 {
+		t.Fatalf("after prune = %+v, %v", versions, err)
+	}
+	if data, _, err := c.Get(ctx); err != nil || string(data) != "main" {
+		t.Fatalf("the main backup after prune = %q, %v", data, err)
+	}
+	for _, version := range versions {
+		if _, err := c.GetVersion(ctx, version.ID); err != nil {
+			t.Fatalf("kept version %q: %v", version.ID, err)
+		}
+	}
+	if err := c.PruneVersions(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if versions, err := c.Versions(ctx); err != nil || len(versions) != 1 {
+		t.Fatalf("keep one = %+v, %v", versions, err)
+	}
+	if _, ok := state.files["/dav/motty/backup.mottybak"]; !ok {
+		t.Fatal("prune removed the main backup")
 	}
 }

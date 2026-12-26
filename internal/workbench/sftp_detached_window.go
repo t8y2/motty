@@ -16,6 +16,7 @@ import (
 var (
 	hitSFTPDetachedChip       = tree.ID(sftpWindowHits, "detached-chip")
 	hitSFTPDetachedDock       = tree.ID(sftpWindowHits, "detached-dock")
+	hitSFTPDetachedPin        = tree.ID(sftpWindowHits, "detached-pin")
 	hitPinnedSFTPMenuDismiss  = tree.ID(sftpWindowHits, "pinned-menu-dismiss")
 	hitPinnedSFTPMenuPopOut   = tree.ID(sftpWindowHits, "pinned-menu-pop-out")
 	hitPinnedSFTPMenuDockBack = tree.ID(sftpWindowHits, "pinned-menu-dock-back")
@@ -33,7 +34,7 @@ type pinnedSFTPMenu struct {
 // is currently hosted inside its own system ContentWindow.
 func (state *State) sftpWorkspaceDetached() bool {
 	w := state.sftpWorkspace
-	return w != nil && !w.closed && w.detached && w.detachedWindow != nil && !w.detachedWindow.Closed()
+	return w != nil && !w.closed && w.detached && !w.detachedWindow.Load().Closed()
 }
 
 // detachSFTPWorkspaceAt moves the pinned SFTP workspace into an independent
@@ -49,21 +50,30 @@ func (state *State) detachSFTPWorkspaceAt(drop *gfx.Point) bool {
 		}
 	}
 	if state.sftpWorkspaceDetached() {
-		w.detachedWindow.Show()
-		w.detachedWindow.Invalidate()
+		win := w.detachedWindow.Load()
+		win.Show()
+		win.Invalidate()
 		return true
 	}
 	w.clearTransientUI()
 	w.clearCloseConfirm()
 	width, height, origin := state.detachedWindowBounds(moduleSFTPWorkspace, drop)
 	cfg := w.detachedConfig(width, height, origin)
+	var win *app.ContentWindow
+	onClosed := cfg.OnClosed
+	cfg.OnClosed = func() {
+		// A docked host can finish closing after a new host has opened.
+		if current := w.detachedWindow.Load(); current == nil || current == win {
+			onClosed()
+		}
+	}
 	win, err := state.options.OpenContentWindow(cfg, nil)
 	if err != nil {
 		state.fileOpenNotice(nil, state.messages.SFTPWindow.Title, err.Error(), components.ToastError)
 		return false
 	}
 	w.detached = true
-	w.detachedWindow = win
+	w.detachedWindow.Store(win)
 	state.pinnedSFTPMenu.open = false
 	state.chrome.geometry.valid = false
 	state.leaveHiddenPinnedSFTPTab()
@@ -91,8 +101,7 @@ func (state *State) dockSFTPWorkspaceToMain(activate bool) {
 	w.clearTransientUI()
 	w.clearCloseConfirm()
 	w.detached = false
-	win := w.detachedWindow
-	w.detachedWindow = nil
+	win := w.detachedWindow.Swap(nil)
 	state.chrome.geometry.valid = false
 	if win != nil {
 		win.Close()
@@ -115,8 +124,7 @@ func (state *State) closeDetachedSFTPWorkspace() {
 	w.clearTransientUI()
 	w.clearCloseConfirm()
 	w.detached = false
-	win := w.detachedWindow
-	w.detachedWindow = nil
+	win := w.detachedWindow.Swap(nil)
 	state.chrome.geometry.valid = false
 	if win != nil {
 		win.Close()
@@ -125,7 +133,7 @@ func (state *State) closeDetachedSFTPWorkspace() {
 
 func (state *State) invalidateDetachedSFTPWorkspace() {
 	if state.sftpWorkspaceDetached() {
-		state.sftpWorkspace.detachedWindow.Invalidate()
+		state.sftpWorkspace.detachedWindow.Load().Invalidate()
 	}
 }
 
@@ -148,6 +156,7 @@ func (w *sftpWindow) declareDetachedWindowView() {
 		return
 	}
 	state := w.owner
+	window := w.detachedWindow.Load()
 	bounds := ui.PageBounds()
 	bodyBounds := gfx.Rect{
 		X:      0,
@@ -157,14 +166,19 @@ func (w *sftpWindow) declareDetachedWindowView() {
 	}
 	ui.Column().Fill().Children(func() {
 		declareDetachedTitlebar(state.pal, detachedTitlebarSpec{
-			icon:     lucideIcons[iconFolderOpen],
-			title:    state.messages.SFTPWindow.Title,
-			subtitle: w.detachedSubtitle(),
-			chipID:   hitSFTPDetachedChip,
-			chipHint: state.messages.ModuleWindows.DragChipHint,
-			dockID:   hitSFTPDetachedDock,
-			dockHint: state.messages.ModuleWindows.DockBack,
-			onDock:   func() { state.dockSFTPWorkspaceToMain(true) },
+			icon:      lucideIcons[iconFolderOpen],
+			title:     state.messages.SFTPWindow.Title,
+			subtitle:  w.detachedSubtitle(),
+			chipID:    hitSFTPDetachedChip,
+			chipHint:  state.messages.ModuleWindows.DragChipHint,
+			pinID:     hitSFTPDetachedPin,
+			pinHint:   state.messages.ModuleWindows.Pin,
+			unpinHint: state.messages.ModuleWindows.Unpin,
+			pinned:    pinnedContentWindow(window),
+			onPin:     func() { toggleContentWindowPinned(window) },
+			dockID:    hitSFTPDetachedDock,
+			dockHint:  state.messages.ModuleWindows.DockBack,
+			onDock:    func() { state.dockSFTPWorkspaceToMain(true) },
 		})
 		ui.Slot().Grow(1).FillWidth()
 	})
@@ -284,8 +298,9 @@ func (w *sftpWindow) paintDetachedWindow(canvas *gfx.Canvas, size gfx.Size) {
 }
 
 func (w *sftpWindow) detachedClick(id gfx.ID) {
-	// Dock-back is handled once by declareDetachedTitlebar's btn.Clicked().
-	if id == hitSFTPDetachedDock {
+	// Dock-back and pin are handled once by declareDetachedTitlebar's
+	// btn.Clicked(); the workspace body must not see their hit IDs.
+	if id == hitSFTPDetachedDock || id == hitSFTPDetachedPin {
 		return
 	}
 	w.click(id)
@@ -355,7 +370,7 @@ func (w *sftpWindow) onDetachedClosed() {
 		return
 	}
 	w.detached = false
-	w.detachedWindow = nil
+	w.detachedWindow.Store(nil)
 	w.clearTransientUI()
 	w.clearCloseConfirm()
 	if w.owner != nil {

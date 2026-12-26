@@ -62,15 +62,15 @@ func prepareRemoteSFTPRows(rows []sftpRow, entries []sftpclient.Entry, encoding 
 	rows = prepareSFTPRows(rows, entries)
 	if encoding != "" {
 		for index := range rows {
-			rows[index].cells[1] = charset.DecodeFilename(rows[index].entry.Name, encoding)
+			rows[index].label = charset.DecodeFilename(rows[index].entry.Name, encoding)
 		}
 	}
 	return rows
 }
 
 func (row *sftpRow) filenameLabel() string {
-	if row.cells[1] != "" {
-		return row.cells[1]
+	if row.label != "" {
+		return row.label
 	}
 	return row.entry.Name
 }

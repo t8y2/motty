@@ -992,6 +992,21 @@ func (w *remoteToolsWindow) declarePrototypeTitlebar() {
 			}
 			ui.Spacer()
 		})
+		// The pin is offered regardless of canDock: it does not depend on docking,
+		// and this titlebar only renders in the standalone window. Its state is
+		// read from the window itself, so a host that cannot keep the level, such
+		// as the headless host, leaves the button showing the granted (unpinned)
+		// state instead of the requested one.
+		pinIcon, pinHint := icons.Pin, w.ui.messages.ModuleWindows.Pin
+		if pinnedContentWindow(w.window) {
+			pinIcon, pinHint = icons.PinOff, w.ui.messages.ModuleWindows.Unpin
+		}
+		pin := ui.Button(pinHint).Icon(pinIcon).IconOnly().Ghost().
+			Size(24, 24).Shrink(0).Hit(hitRemoteToolsTitlebarPin, pinHint).
+			Tooltip(pinHint)
+		if pin.Clicked() {
+			ui.After(func() { toggleContentWindowPinned(w.window) })
+		}
 		if canDock {
 			dockHint := w.ui.messages.ModuleWindows.DockBack
 			btn := ui.Button(dockHint).Icon(icons.PanelsTopLeft).IconOnly().Ghost().

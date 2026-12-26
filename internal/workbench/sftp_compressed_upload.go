@@ -89,7 +89,10 @@ func (state *State) uploadMenuRows(view *sftpView) menuRows {
 	var rows menuRows
 	rows.add(components.ContextMenuItem{ID: hitSFTPUpload, Label: state.messages.SFTPUploadFile, Icon: lucideIcons[iconSFTPUpload], Disabled: view.busy})
 	rows.add(components.ContextMenuItem{ID: hitSFTPUploadDirectory, Label: state.messages.SFTPUploadDirectory + "…", Icon: lucideIcons[iconSFTPUploadDirectory], Disabled: view.busy})
-	rows.separate()
-	state.addCompressedUploads(&rows, view.busy)
+	session, _ := state.sftpSession(view)
+	if state.canTransferArchive(session, view) {
+		rows.separate()
+		state.addCompressedUploads(&rows, view.busy)
+	}
 	return rows
 }

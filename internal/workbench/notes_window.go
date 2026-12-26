@@ -78,7 +78,11 @@ func (d *fileDocument) syncNoteWindow() bool {
 	source, title := n.body.String(), n.title.String()
 	changed := v.missing != missing || v.source != source || v.title != title
 	if missing && !v.missing || v.source != source {
-		n.clearNoteImages()
+		if missing {
+			n.clearNotePreview()
+		} else {
+			n.clearNoteImages()
+		}
 		n.view.clearPreviewSelection()
 		n.error = ""
 	}
@@ -146,6 +150,11 @@ func (d *fileDocument) declareNoteWindow() {
 			subtitle:     d.source,
 			chipID:       hitDocumentDetachedChip,
 			chipHint:     s.messages.ModuleWindows.DragChipHint,
+			pinID:        hitDocumentTitlebarPin,
+			pinHint:      s.messages.ModuleWindows.Pin,
+			unpinHint:    s.messages.ModuleWindows.Unpin,
+			pinned:       pinnedContentWindow(d.titlebarWindow()),
+			onPin:        func() { toggleContentWindowPinned(d.titlebarWindow()) },
 			dockID:       hitDocumentTitlebarDock,
 			dockHint:     s.messages.ModuleWindows.DockBack,
 			dockDisabled: d.closePending() || s.fileWindows.closingAll,

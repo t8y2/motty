@@ -112,6 +112,20 @@ func (notices *fileNotices) dismissAction(action gfx.ID) {
 	}
 }
 
+// dismissTitle removes every notice carrying title, such as the progress notice
+// of a download that has finished or been cancelled.
+func (notices *fileNotices) dismissTitle(title string) {
+	kept := notices.items[:0]
+	for _, item := range notices.items {
+		if item.title == title {
+			notices.queue.Remove(item.id)
+			continue
+		}
+		kept = append(kept, item)
+	}
+	notices.items = kept
+}
+
 func (notices *fileNotices) showPathReason(title, format, location, reason string, kind components.ToastType) {
 	locationBudget := maxFileNoticeDetailRunes - utf8.RuneCountInString(fmt.Sprintf(format, "", reason))
 	if locationBudget < 1 {

@@ -94,8 +94,17 @@ func Start(runner Runner, notify func()) *Worker {
 	return start(runner, notify, first, next)
 }
 
+type linuxInputRunner struct {
+	input  inputRunner
+	script []byte
+}
+
+func (runner linuxInputRunner) StreamCommand(ctx context.Context, command string, maxLineBytes int, line func([]byte) bool) error {
+	return runner.input.StreamCommandInput(ctx, command, runner.script, maxLineBytes, line)
+}
+
 func start(runner Runner, notify func(), first, next time.Duration) *Worker {
-	return startCommand(runner, notify, first, next, command, kindPOSIX)
+	return startPOSIX(runner, notify, first, next, command)
 }
 
 // StartWithInterval changes the remote sampling interval without adding a
@@ -110,11 +119,18 @@ func StartWithInterval(runner Runner, notify func(), seconds int, selected ...Me
 		script = selectedLinux(script, selection(selected))
 	}
 	first, next := linuxWatchdog(time.Duration(seconds) * time.Second)
+	return startPOSIX(runner, notify, first, next, script, selected...)
+}
+
+func startPOSIX(runner Runner, notify func(), first, next time.Duration, script string, selected ...Metrics) *Worker {
+	if input, ok := runner.(inputRunner); ok {
+		return startCommand(linuxInputRunner{input: input, script: posixScriptInput(script)}, notify, first, next, linuxInputCommand, kindPOSIX, selected...)
+	}
 	return startCommand(runner, notify, first, next, script, kindPOSIX, selected...)
 }
 
 func startCommand(runner Runner, notify func(), first, next time.Duration, script string, kind commandKind, selected ...Metrics) *Worker {
-	if kind == kindPOSIX {
+	if kind == kindPOSIX && script != linuxInputCommand {
 		script = linuxShellCommand(script)
 	}
 	worker := newWorker(runner, notify, script, kind)

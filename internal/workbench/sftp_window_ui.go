@@ -55,6 +55,7 @@ var (
 	hitSFTPWindowCloseConfirm    = tree.ID(sftpWindowHits, "close-confirm")
 	hitSFTPWindowExternalReplace = tree.ID(sftpWindowHits, "external-replace")
 	hitSFTPWindowExternalKeep    = tree.ID(sftpWindowHits, "external-keep")
+	hitSFTPWindowExternalReload  = tree.ID(sftpWindowHits, "external-reload")
 	hitSFTPWindowMenuDismiss     = tree.ID(sftpWindowHits, "menu-dismiss")
 	hitSFTPWindowMenuCopy        = tree.ID(sftpWindowHits, "menu-copy")
 	hitSFTPWindowMenuCopyName    = tree.ID(sftpWindowHits, "menu-copy-name")
@@ -118,8 +119,11 @@ type sftpWindowScratch struct {
 	treeSet        bool
 	filter         ui.Box
 	sudoMode       ui.Box
-	buttons        [24]sftpIconButton
-	buttonCount    int
+	buttons        []sftpIconButton
+}
+
+func (s *sftpWindowScratch) recordButton(box ui.Box, id gfx.ID) {
+	s.buttons = append(s.buttons, sftpIconButton{box: box, id: id})
 }
 
 func (s *sftpWindowScratch) columnsResizable() bool {
@@ -153,6 +157,14 @@ func (w *sftpWindow) paneSplitWidth(bodyWidth float32) float32 {
 		width = max(min((bodyWidth-sftpWindowSplitExtent)/2, most), least)
 	}
 	return min(max(width, least), most)
+}
+
+func (w *sftpWindow) workspaceGround() gfx.Color {
+	color := w.owner.sftpPaneListBg()
+	if !w.owner.sftpWorkspaceDetached() {
+		return w.owner.wallpaperSurface(color)
+	}
+	return color
 }
 
 func (w *sftpWindow) declarePanes(body gfx.Rect, parts bool) {
@@ -201,9 +213,11 @@ func (w *sftpWindow) declareConfirmations() {
 				InitialFocusID: hitSFTPWindowExternalKeep, NoClose: true,
 			})
 			dialog.Footer(func() {
+				busy := !w.owner.externalEditReady()
 				w.owner.dialogActionFooter(
-					components.ButtonAction{ID: hitSFTPWindowExternalKeep, Label: m.Cancel, Variant: components.ButtonDefault},
-					components.ButtonAction{ID: hitSFTPWindowExternalReplace, Label: tools.ExtEditReplace, Variant: components.ButtonDanger},
+					components.ButtonAction{ID: hitSFTPWindowExternalKeep, Label: tools.ExtEditKeepLocal, Variant: components.ButtonDefault},
+					components.ButtonAction{ID: hitSFTPWindowExternalReload, Label: tools.ExtEditReloadServer, Variant: components.ButtonDefault, Disabled: busy},
+					components.ButtonAction{ID: hitSFTPWindowExternalReplace, Label: tools.ExtEditReplace, Variant: components.ButtonDanger, Disabled: busy},
 				)
 			})
 		}
@@ -216,7 +230,7 @@ func (w *sftpWindow) declarePaneSide(side int, bounds gfx.Rect, part bool) {
 		return
 	}
 	s := &w.ui.panes[side]
-	*s = sftpWindowScratch{side: side, bounds: bounds}
+	*s = sftpWindowScratch{side: side, bounds: bounds, buttons: s.buttons[:0]}
 	if part {
 		name := fileTabLocalPart
 		if side == 1 {
@@ -226,7 +240,7 @@ func (w *sftpWindow) declarePaneSide(side int, bounds gfx.Rect, part bool) {
 	}
 	ui.KeyInt(side)
 	ui.Column().Width(bounds.Width).Height(bounds.Height).Shrink(0).
-		Background(w.owner.sftpPaneListBg()).Clip().
+		Clip().
 		Children(func() {
 			pane := &w.panes[side]
 			switch pane.mode {
@@ -637,13 +651,11 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 	}
 	s.scrollX = snapSFTPScroll(min(max(folder.scrollX, 0), maxScrollX))
 	icon := func(id gfx.ID, glyph uint8, hint string, disabled bool, style iconButtonStyle) {
-		s.buttons[s.buttonCount] = sftpIconButton{box: w.owner.declareIconButton(id, glyph, hint, disabled, style).Size(sftpButton, sftpButton), id: id}
-		s.buttonCount++
+		s.recordButton(w.owner.declareIconButton(id, glyph, hint, disabled, style).Size(sftpButton, sftpButton), id)
 	}
 	controlBg := w.owner.sftpPaneControlBg()
-	listBg := w.owner.sftpPaneListBg()
 	divider := w.owner.sftpPaneDivider()
-	ui.Column().Fill().Background(listBg).Children(func() {
+	ui.Column().Fill().Children(func() {
 		ui.Column().FillWidth().Shrink(0).Background(controlBg).PadSides(8, 10, 6, 10).Gap(6).Children(func() {
 			ui.Row().Height(28).Gap(6).Items(ui.Center).Children(func() {
 				ui.Text(tab.title()).Bold().Color(theme.Foreground).Ellipsis().Shrink(1)
@@ -662,8 +674,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 					containerDisabled := !tab.connected() || tab.pendingConnect
 					anchor := w.owner.declareIconButton(sftpPaneContainer[side], iconDocker, m.SFTPWindow.ContainerFiles, containerDisabled, containerStyle).Size(sftpButton, sftpButton)
 					w.ui.containerAnchor[side] = anchor
-					s.buttons[s.buttonCount] = sftpIconButton{box: anchor, id: sftpPaneContainer[side]}
-					s.buttonCount++
+					s.recordButton(anchor, sftpPaneContainer[side])
 				}
 				if bounds.Width >= sftpPaneTransferWidth {
 					transferGlyph := uint8(iconSFTPUpload)
@@ -806,7 +817,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 			})
 		})
 		ui.Divider().Height(1).FillWidth().Background(divider)
-		ui.Row().Grow(1).FillWidth().Background(listBg).HitWith(sftpWindowList[side], m.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).Children(func() {
+		ui.Row().Grow(1).FillWidth().HitWith(sftpWindowList[side], m.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).Children(func() {
 			if showTree {
 				s.tree = w.declareDirectoryTreePane(side, treeWidth)
 				s.treeSet = s.tree.Valid()
@@ -815,7 +826,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 					Background(divider).Label(m.SFTPWindow.DirectoryTree).
 					Hit(sftpWindowTreeSplit[side], m.SFTPWindow.DirectoryTree)
 			}
-			ui.Column().Grow(1).Background(listBg).Children(func() {
+			ui.Column().Grow(1).Children(func() {
 				s.listTopPad = sftpMarqueeGutter
 				if w.parentDirectory(side) != "" && !folder.searching() {
 					ui.Slot().Height(s.listTopPad).Shrink(0)
@@ -867,7 +878,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 			})
 		}
 	})
-	for _, button := range s.buttons[:s.buttonCount] {
+	for _, button := range s.buttons {
 		switch button.id {
 		case sftpWindowMore[side]:
 			w.ui.headerAnchor[side] = button.box
@@ -916,10 +927,10 @@ func (w *sftpWindow) declareListRow(row ui.ListRow, side int, tab *sftpPaneTab, 
 		folder.listRowsScope = row.ID.Scope()
 	}
 	sftpWindowListRows[side] = row.ID.Scope()
-	entry := &folder.rows[row.Index]
+	entry := folder.rows[row.Index]
 
 	pal := w.owner.pal
-	background := w.owner.sftpPaneListBg()
+	var background gfx.Color
 	if row.Selected() {
 		background = pal.accentSoft
 	} else if ui.Canvas().Hovered() == row.ID {

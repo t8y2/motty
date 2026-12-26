@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -31,6 +34,8 @@ var (
 	hitDocumentInput         = tree.ID(documentHits, "editor")
 	hitDocumentEncoding      = tree.ID(documentHits, "encoding")
 	hitDocumentEncodingLabel = tree.ID(documentHits, "encoding-label")
+	hitDocumentLineEnding    = tree.ID(documentHits, "line-ending")
+	hitDocumentIndent        = tree.ID(documentHits, "indent")
 	hitDocumentScroll        = tree.ID(documentHits, "editor-scroll")
 	hitDocumentFit           = tree.ID(documentHits, "fit")
 	hitDocumentActual        = tree.ID(documentHits, "actual")
@@ -54,6 +59,7 @@ var (
 	hitDocumentDiffViewport  = tree.ID(documentHits, "diff-viewport")
 	hitDocumentMoveToTab     = tree.ID(documentHits, "move-to-tab")
 	hitDocumentTitlebarDock  = tree.ID(documentHits, "titlebar-dock")
+	hitDocumentTitlebarPin   = tree.ID(documentHits, "titlebar-pin")
 	hitDocumentDetachedChip  = tree.ID(documentHits, "detached-chip")
 	hitDocumentPopOut        = tree.ID(documentHits, "pop-out")
 )
@@ -83,9 +89,16 @@ type fileDocumentUI struct {
 	// focusEncoding asks the page to put the keyboard on the encoding select
 	// after its label was clicked, as the old label inside the trigger did.
 	focusEncoding bool
-	editorBounds  gfx.Rect
-	size          gfx.Size
-	picture       uiimage.State
+	// lineEndingChoice and indentChoice mirror the document's format and edit
+	// options into the footer's selects; the selects write them back through
+	// chooseLineEnding and chooseIndent.
+	lineEndingChoice  string
+	lineEndingChoices []string
+	indentChoice      string
+	indentChoices     []string
+	editorBounds      gfx.Rect
+	size              gfx.Size
+	picture           uiimage.State
 	// saveMenuTrigger is the chevron the save menu hangs under, saveMenuDeclared
 	// whether the page declared it in this paint, and saveMenuOpen whether the
 	// menu is open.
@@ -167,6 +180,15 @@ func (d *fileDocument) windowPage() *ui.Page {
 	return d.documentPage()
 }
 
+// titlebarWindow is the window whose titlebar is being painted: the shared
+// tab window while the manager paints it, else this document's own window.
+func (d *fileDocument) titlebarWindow() *app.ContentWindow {
+	if d.owner.fileWindows.painting {
+		return d.owner.fileWindows.window
+	}
+	return d.window
+}
+
 // declareEditWindow declares the document window: the tab strip when it shares a
 // window, the problem line, the room the editor takes, and the footer. What the
 // editor, the image and the footer's menus paint themselves goes into the slots
@@ -181,6 +203,11 @@ func (d *fileDocument) declareEditWindow() {
 			subtitle:     d.source,
 			chipID:       hitDocumentDetachedChip,
 			chipHint:     d.owner.messages.ModuleWindows.DragChipHint,
+			pinID:        hitDocumentTitlebarPin,
+			pinHint:      d.owner.messages.ModuleWindows.Pin,
+			unpinHint:    d.owner.messages.ModuleWindows.Unpin,
+			pinned:       pinnedContentWindow(d.titlebarWindow()),
+			onPin:        func() { toggleContentWindowPinned(d.titlebarWindow()) },
 			dockID:       hitDocumentTitlebarDock,
 			dockHint:     d.owner.messages.ModuleWindows.DockBack,
 			dockDisabled: d.closePending() || d.owner.fileWindows.closingAll,
@@ -225,12 +252,20 @@ func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 		})
 		markdownMode := d.effectiveMarkdownMode(contentWidth)
 		showCodeControls := d.image == nil && d.ready && (!d.hasMarkdownView() || markdownMode != fileMarkdownPreview)
-		if showCodeControls && contentWidth < fileFooterSingleRowMinWidth {
+		// The footer splits into two rows whenever the window is too narrow for
+		// one, whatever state the document is in: an undecoded or Markdown
+		// preview footer still carries the format selects and the actions.
+		twoRow := d.image == nil && contentWidth < fileFooterSingleRowMinWidth
+		if twoRow {
 			ui.Column().FillWidth().Gap(6).Shrink(0).Children(func() {
-				ui.Row().FillWidth().Height(28).Gap(8).Items(ui.Center).Children(func() {
+				ui.Row().FillWidth().Height(32).Gap(8).Items(ui.Center).Children(func() {
 					d.declareFooterProgress()
 					d.declareFooterStatus()
-					d.declareCodeFooterControls()
+					d.declareLineEnding()
+					d.declareIndent()
+					if showCodeControls {
+						d.declareCodeFooterControls()
+					}
 				})
 				ui.Row().FillWidth().Height(32).Gap(8).Items(ui.Center).Children(func() {
 					d.declareEncoding(bounds)
@@ -243,6 +278,8 @@ func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 			ui.Row().Height(32).Gap(8).Items(ui.Center).Children(func() {
 				if d.image == nil {
 					d.declareEncoding(bounds)
+					d.declareLineEnding()
+					d.declareIndent()
 				}
 				d.declareMarkdownModeSwitch()
 				d.declareFooterProgress()
@@ -399,6 +436,97 @@ func (d *fileDocument) encodingLabel(name string) string {
 	return name
 }
 
+// declareLineEnding declares the footer's line ending select: the break the
+// document's lines save with, LF, CRLF or CR. A document whose breaks are
+// mixed shows a Mixed choice, so picking LF or CRLF unifies it in one step.
+func (d *fileDocument) declareLineEnding() {
+	m := d.owner.messages.FileWindow
+	if d.ui.lineEndingChoices == nil {
+		d.ui.lineEndingChoices = []string{"\n", "\r\n", "\r"}
+	}
+	choices := d.ui.lineEndingChoices
+	choice := d.lineEndingState()
+	if !d.ready {
+		// An undecoded document has no lines to report; it shows the default.
+		choice = "\n"
+	}
+	if choice == "" {
+		choice = "mixed"
+		choices = append(slices.Clone(choices), "mixed")
+	}
+	if d.ui.lineEndingChoice != choice {
+		d.ui.lineEndingChoice = choice
+	}
+	selector := ui.Select(&d.ui.lineEndingChoice, choices, d.lineEndingLabel).
+		Label(m.LineEnding).Width(88).Height(32).
+		Disabled(d.busy || !d.ready || d.comparison.active)
+	if selector.Changed() {
+		ending := d.ui.lineEndingChoice
+		ui.After(func() { d.chooseLineEnding(ending) })
+	}
+}
+
+// lineEndingLabel names one choice of the line ending select.
+func (d *fileDocument) lineEndingLabel(ending string) string {
+	switch ending {
+	case "\r\n":
+		return "CRLF"
+	case "\r":
+		return "CR"
+	case "mixed":
+		return d.owner.messages.FileWindow.MixedLineEnding
+	}
+	return "LF"
+}
+
+// declareIndent declares the footer's indentation select: Tabs or a number of
+// spaces per indent. A width the document's own detection produced that is not
+// one of the presets joins the choices, so the select never invents a value.
+func (d *fileDocument) declareIndent() {
+	m := d.owner.messages.FileWindow
+	choice := "tab"
+	if !d.edit.options.HardTabs {
+		// A document that never decoded carries zero options; it shows the
+		// default four spaces instead of a width of one.
+		width := d.edit.options.TabWidth
+		if width < 1 {
+			width = 4
+		}
+		choice = strconv.Itoa(width)
+	}
+	if d.ui.indentChoice != choice {
+		d.ui.indentChoice = choice
+	}
+	if d.ui.indentChoices == nil {
+		d.ui.indentChoices = []string{"tab", "2", "4", "8"}
+	}
+	choices := d.ui.indentChoices
+	if !slices.Contains(choices, choice) {
+		choices = append(slices.Clone(choices), choice)
+		sort.Strings(choices)
+	}
+	selector := ui.Select(&d.ui.indentChoice, choices, d.indentLabel).
+		Label(m.Indentation).Width(112).Height(32).
+		Disabled(d.busy || !d.ready || d.comparison.active)
+	if selector.Changed() {
+		picked := d.ui.indentChoice
+		ui.After(func() { d.chooseIndent(picked) })
+	}
+}
+
+// indentLabel names one choice of the indentation select.
+func (d *fileDocument) indentLabel(choice string) string {
+	code := d.owner.messages.CodeEditor
+	if choice == "tab" {
+		return code.IndentTabs
+	}
+	width, err := strconv.Atoi(choice)
+	if err != nil {
+		return choice
+	}
+	return fmt.Sprintf(code.IndentSpaces, width)
+}
+
 // declareSaveSplit declares the remote save action and the chevron that opens
 // the action beside it as one split button: the halves share a surface, only the
 // group's outer corners are rounded, and a hairline separates them. Both halves
@@ -409,6 +537,14 @@ func (d *fileDocument) declareSaveSplit(disabled bool) {
 	label := m.Save
 	if d.saving() {
 		label = m.Saving
+	}
+	if d.owner.options.OpenContentWindow == nil {
+		// Without content windows there is no compare window to open, so the
+		// remote save is a single button with no actions menu.
+		d.ui.saveMenuOpen = false
+		d.ui.saveMenuDeclared = false
+		ui.Button(label).Primary().Small().Width(112).Height(32).Disabled(disabled).Hit(hitDocumentSave, label)
+		return
 	}
 	// The split button the page replaced kept its halves at the size it was
 	// given: an 80px primary and a 32px trigger, the label in the small type
@@ -598,14 +734,9 @@ func (d *fileDocument) footerStatus() string {
 	if !d.ready {
 		return status
 	}
-	ending := "LF"
-	if d.format.LineEnding == "\r\n" {
-		ending = "CRLF"
-	}
-	if d.format.LineEnding == "\r" {
-		ending = "CR"
-	}
-	position := d.positionStatus() + " · " + ending
+	// The line ending and indentation have their own selects in the footer, so
+	// the status text carries the caret position and the save state only.
+	position := d.positionStatus()
 	if status == "" {
 		return position
 	}
@@ -655,6 +786,36 @@ func (d *fileDocument) declareComparisonConfirmation() {
 // reloaded, closed or saved over the server's copy.
 func (d *fileDocument) declareConfirmation() {
 	m := d.owner.messages.FileWindow
+	if d.confirm == "conflict" {
+		title, description := m.ConflictRemoteTitle, fmt.Sprintf(m.ConflictRemoteDescriptionFmt, d.name)
+		reloadLabel := m.ConflictReloadRemote
+		if d.local {
+			title, description = m.ConflictLocalTitle, fmt.Sprintf(m.ConflictLocalDescriptionFmt, d.name)
+			reloadLabel = m.ConflictReloadLocal
+		}
+		dialog := ui.Dialog(ui.DialogSpec{
+			Title: title, Description: description, Width: 520, Layer: dialogLayer,
+			Scope: dialogScope, CloseID: hitDocumentCancel, InitialFocusID: hitDocumentCancel, NoClose: true,
+		})
+		dialog.Footer(func() {
+			keep := components.ButtonAction{ID: hitDocumentCancel, Label: m.ConflictKeepLocal, Variant: components.ButtonDefault}
+			reload := components.ButtonAction{ID: hitDocumentDiscard, Label: reloadLabel, Variant: components.ButtonDanger}
+			if d.local {
+				d.owner.dialogActionFooterSmall(keep,
+					components.ButtonAction{ID: hitDocumentSaveAs, Label: m.SaveAs, Variant: components.ButtonDefault},
+					reload)
+				return
+			}
+			if d.owner.options.OpenContentWindow == nil {
+				d.owner.dialogActionFooterSmall(keep, reload)
+				return
+			}
+			d.owner.dialogActionFooterSmall(keep,
+				components.ButtonAction{ID: hitDocumentCompare, Label: m.CompareSave, Variant: components.ButtonDefault},
+				reload)
+		})
+		return
+	}
 	if d.confirm == "reload" {
 		dialog := ui.Dialog(ui.DialogSpec{
 			Title: m.ConfirmTitle, Description: m.ConfirmReload, Width: 512, Layer: dialogLayer,
@@ -702,8 +863,9 @@ func (d *fileDocument) click(id gfx.ID) {
 	if d.owner.clickNoteExit(id) {
 		return
 	}
-	// Dock-back from the custom titlebar is handled once by declareDetachedTitlebar's btn.Clicked().
-	if id == hitDocumentTitlebarDock {
+	// Dock-back and pin from the custom titlebar are handled once by
+	// declareDetachedTitlebar's btn.Clicked().
+	if id == hitDocumentTitlebarDock || id == hitDocumentTitlebarPin {
 		return
 	}
 	if id == hitDocumentMoveToTab {
@@ -728,10 +890,14 @@ func (d *fileDocument) click(id gfx.ID) {
 		switch id {
 		case hitDocumentCancel:
 			cancelClose := d.closeCanceled
+			conflict := d.confirm == "conflict"
 			if d.confirm == "close" {
 				d.closeCanceled = nil
 			}
 			d.confirm = ""
+			if conflict {
+				d.problem = ""
+			}
 			d.confirmCloseAfter = false
 			d.allowClose = nil
 			d.afterClosed = nil
@@ -748,7 +914,15 @@ func (d *fileDocument) click(id gfx.ID) {
 			d.confirm = ""
 			d.confirmCloseAfter = false
 			d.saveDirect(closeAfter)
+		case hitDocumentCompare:
+			if d.confirm == "conflict" && d.beginComparison() {
+				d.confirm = ""
+			}
 		case hitDocumentDiscard:
+			if d.confirm == "conflict" {
+				d.reload()
+				return
+			}
 			if d.confirm == "reload" {
 				d.reload()
 			} else {

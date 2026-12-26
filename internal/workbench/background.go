@@ -8,6 +8,7 @@ import (
 	"image"
 	_ "image/jpeg" // the decoders for the formats the picker offers
 	_ "image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,12 +21,10 @@ import (
 	"motty/internal/i18n"
 )
 
-// A picture behind the interface. The file is copied into the data folder (so
-// moving the original does not lose it), decoded off the window thread to
-// premultiplied BGRA no larger than backgroundMaxEdge, and painted with
-// Canvas.DrawBackdrop, cover-fit to the terminal area. It is for the terminals
-// only: their ground is drawn translucent by the chosen visibility, and
-// everything else (window bar, sidebar, pages, panels, dialogs) stays opaque.
+// A picture behind the interface. The file is copied into the data folder so
+// moving the original does not lose it. It is decoded off the window thread to
+// premultiplied BGRA and cropped to fill either the terminal area or the main
+// window. Each surface controls how much of the picture shows through.
 // Nothing is decoded or held when no picture is set.
 
 // backgroundHits is the place of the controls this file paints.
@@ -34,6 +33,7 @@ var backgroundHits = tree.Feature("background")
 var (
 	hitBgEnabled         = tree.ID(backgroundHits, "bg-enabled")
 	hitBgHideApplication = tree.ID(backgroundHits, "bg-hide-application")
+	hitBgGlobal          = tree.ID(backgroundHits, "bg-global")
 	hitBgVisibility      = tree.ID(backgroundHits, "bg-visibility")
 	hitBgBlur            = tree.ID(backgroundHits, "bg-blur")
 	hitBgChoose          = tree.ID(backgroundHits, "bg-choose")
@@ -50,6 +50,7 @@ const (
 )
 
 type savedBackground struct {
+	Global                    bool   `json:"global,omitempty"`
 	Disabled                  bool   `json:"disabled,omitempty"`
 	HideApplicationBackground bool   `json:"hideApplicationBackground,omitempty"`
 	Name                      string `json:"name,omitempty"`
@@ -67,6 +68,7 @@ var backgroundImages atomic.Uint64
 var backgroundBlurs atomic.Uint64
 
 type backgroundState struct {
+	global                    bool
 	disabled                  bool
 	hideApplicationBackground bool
 	// set is whether a picture is chosen; name is the original file's name.
@@ -104,12 +106,12 @@ func (state *State) backgroundPath() string {
 }
 
 func (state *State) savedBackgroundValue() *savedBackground {
-	if !state.bg.set && !state.bg.hideApplicationBackground {
+	if !state.bg.set && !state.bg.hideApplicationBackground && !state.bg.global {
 		return nil
 	}
 	visibility := int(state.bg.visibility.Value)
 	blur := int(state.bg.blur.Value)
-	return &savedBackground{Name: state.bg.name, Visibility: &visibility, Blur: &blur, Disabled: state.bg.disabled, HideApplicationBackground: state.bg.hideApplicationBackground}
+	return &savedBackground{Name: state.bg.name, Visibility: &visibility, Blur: &blur, Global: state.bg.global, Disabled: state.bg.disabled, HideApplicationBackground: state.bg.hideApplicationBackground}
 }
 
 // restoreBackground applies the saved choice and starts decoding the stored
@@ -120,6 +122,7 @@ func (state *State) restoreBackground(saved *savedBackground) {
 	if saved == nil {
 		return
 	}
+	state.bg.global = saved.Global
 	state.bg.disabled = saved.Disabled
 	state.bg.hideApplicationBackground = saved.HideApplicationBackground
 	if _, err := os.Stat(state.backgroundPath()); err != nil {
@@ -149,11 +152,21 @@ func (state *State) decodeBackground(serial uint64) {
 	}
 	state.bg.waiting = false
 	state.bg.loading = serial
+	// Keep one decoder per window. Replacing the picture only records
+	// the newest request until the running decoder returns.
+	if state.backgroundDecoding {
+		return
+	}
+	state.backgroundDecoding = true
 	path := state.backgroundPath()
 	go func() {
 		pix, width, height, err := loadBackgroundImage(path)
 		state.aiPost(func(state *State) {
+			state.backgroundDecoding = false
 			if state.bg.serial != serial {
+				if state.bg.set && state.bg.loading != 0 {
+					state.decodeBackground(state.bg.serial)
+				}
 				return
 			}
 			state.bg.loading = 0
@@ -184,9 +197,10 @@ func (state *State) reblurBackground(serial uint64) {
 		state.bg.blurredBitmap = gfx.Bitmap{}
 		return
 	}
-	if state.bg.pix == nil {
+	if state.bg.pix == nil || state.backgroundBlurring {
 		return
 	}
+	state.backgroundBlurring = true
 	// Capture what we need off the window thread; pix is immutable once decoded.
 	src := gfx.Bitmap{Pix: state.bg.pix, Width: state.bg.width, Height: state.bg.height, Stride: state.bg.width * 4}
 	srcWidth := src.Width
@@ -208,7 +222,11 @@ func (state *State) reblurBackground(serial uint64) {
 		scaledSigma := sigma * float32(src.Width) / float32(max(srcWidth, 1))
 		result := gfx.GaussianBlurBitmap(src, scaledSigma)
 		state.aiPost(func(state *State) {
+			state.backgroundBlurring = false
 			if state.bg.serial != serial || state.bg.blurring != blurSerial {
+				if state.bg.pix != nil && state.bg.blur.Value > 0 {
+					state.reblurBackground(state.bg.serial)
+				}
 				return
 			}
 			result.ID = 1<<60 | backgroundBlurs.Add(1)
@@ -361,7 +379,7 @@ func chooseBackgroundContext(state *State, ctx context.Context) bool {
 	visibility := state.bg.visibility.Value
 	blur := state.bg.blur.Value
 	state.bg.serial++
-	state.bg = backgroundState{serial: state.bg.serial, hideApplicationBackground: state.bg.hideApplicationBackground, set: true, name: filepath.Base(paths[0]), visibility: ui.SliderState{Value: visibility}, blur: ui.SliderState{Value: blur}}
+	state.bg = backgroundState{serial: state.bg.serial, global: state.bg.global, hideApplicationBackground: state.bg.hideApplicationBackground, set: true, name: filepath.Base(paths[0]), visibility: ui.SliderState{Value: visibility}, blur: ui.SliderState{Value: blur}}
 	state.decodeBackground(state.bg.serial)
 	return state.saveResult()
 }
@@ -374,7 +392,7 @@ func (state *State) removeBackground() {
 	visibility := state.bg.visibility.Value
 	blur := state.bg.blur.Value
 	state.bg.serial++
-	state.bg = backgroundState{serial: state.bg.serial, hideApplicationBackground: state.bg.hideApplicationBackground, visibility: ui.SliderState{Value: visibility}, blur: ui.SliderState{Value: blur}}
+	state.bg = backgroundState{serial: state.bg.serial, global: state.bg.global, hideApplicationBackground: state.bg.hideApplicationBackground, visibility: ui.SliderState{Value: visibility}, blur: ui.SliderState{Value: blur}}
 	state.save()
 }
 
@@ -387,6 +405,9 @@ func (state *State) clickBackground(id gfx.ID) bool {
 			state.bg.disabled = !state.bg.disabled
 			state.save()
 		}
+	case hitBgGlobal:
+		state.bg.global = !state.bg.global
+		state.save()
 	case hitBgHideApplication:
 		state.bg.hideApplicationBackground = !state.bg.hideApplicationBackground
 		state.save()
@@ -408,10 +429,35 @@ func (state *State) backgroundOn() bool {
 // ground is the color of a terminal's ground: the color itself, or, while the
 // picture is showing, the color at the picture's visibility.
 func (state *State) ground(color gfx.Color) gfx.Color {
+	if state.bg.global {
+		return state.wallpaperSurface(color)
+	}
 	if state.showsBackground() {
 		color.Alpha *= 1 - state.bg.visibility.Value/100
 	}
 	return color
+}
+
+// wallpaperSurface lets the main window backdrop show through a page or a
+// docked panel. Split the requested visibility between the image and the
+// surface so exposed gaps also receive a toned-down image.
+func (state *State) wallpaperSurface(color gfx.Color) gfx.Color {
+	if state.showsGlobalBackground() {
+		color.Alpha *= state.globalBackgroundFade()
+	}
+	return color
+}
+
+func (state *State) filesPanelGround() gfx.Color {
+	color := state.pal.workspace
+	if state.contextPanelDocked && !state.sidePanelDetached(sidePanelFiles) {
+		return state.wallpaperSurface(color)
+	}
+	return color
+}
+
+func (state *State) globalBackgroundFade() float32 {
+	return 1 - float32(math.Sqrt(float64(state.bg.visibility.Value)/100))
 }
 
 // terminalTransparent reports whether this window can show the desktop through
@@ -443,22 +489,30 @@ func (state *State) terminalGround() gfx.Color {
 	return color
 }
 
-// showsBackground reports whether the picture is on screen: only behind the
-// terminals of a workspace, which is the one place it is meant to be.
+// Desktop transparency takes precedence while the terminal is visible. The
+// other main-window pages can use a picture even on a composited window.
+func (state *State) showsGlobalBackground() bool {
+	return state.bg.global && state.bg.visibility.Value > 0 && state.backgroundOn() &&
+		(!state.terminalPage() || state.desktopTransparency() == 0)
+}
+
 func (state *State) showsBackground() bool {
+	if state.bg.global {
+		return state.showsGlobalBackground()
+	}
 	return state.backgroundOn() && state.terminalPage() && state.desktopTransparency() == 0
 }
 
-// paintBackground puts the picture behind the terminal area, cover-fit below the
-// window bar, and reports whether it did.
+// paintBackground cover-fits the picture once in window coordinates so it
+// stays in place as panes and docked panels change size.
 func (state *State) paintBackground(canvas *gfx.Canvas, size gfx.Size) bool {
 	bg := &state.bg
 	if !state.showsBackground() {
 		return false
 	}
-	// The picture fills what lies under the window bar.
+	global := state.showsGlobalBackground()
 	area := gfx.Rect{Y: windowBarHeight, Width: size.Width, Height: max(size.Height-windowBarHeight, 0)}
-	if state.applicationOpacity() < 100 {
+	if global || state.applicationOpacity() < 100 {
 		area = gfx.Rect{Width: size.Width, Height: size.Height}
 	}
 	if area.Width <= 0 || area.Height <= 0 {
@@ -479,12 +533,16 @@ func (state *State) paintBackground(canvas *gfx.Canvas, size gfx.Size) bool {
 		source.Height = float32(bitmap.Width) / windowAspect
 		source.Y = (float32(bitmap.Height) - source.Height) / 2
 	}
-	if state.terminalTransparent() {
+	switch {
+	case global:
+		canvas.Fill(area, state.WindowColor())
+		canvas.DrawBitmapShaded(bitmap, source, area, 0, state.globalBackgroundFade())
+	case state.terminalTransparent():
 		// A PNG can itself contain clear pixels. At 0% they should reveal the
 		// shell color that used to be the native clear, not the desktop.
 		canvas.Fill(area, state.WindowColor())
 		canvas.DrawBitmapRegion(bitmap, source, area)
-	} else {
+	default:
 		canvas.DrawBackdrop(bitmap, source, area)
 	}
 	return true
@@ -514,6 +572,7 @@ func (state *State) paintBackgroundSettings(page *settingsPage) {
 		page.actionRow(m.BgRow, description, false,
 			components.ButtonAction{ID: hitBgChoose, Label: m.BgChoose, Variant: components.ButtonDefault},
 			components.ButtonAction{ID: hitBgRemove, Label: m.BgRemove, Variant: components.ButtonDefault})
+		page.toggleRow(m.BgGlobal, "", bg.global, hitBgGlobal)
 		page.toggleRow(m.BgHideApplication, m.BgHideApplicationDescription, bg.hideApplicationBackground, hitBgHideApplication)
 		page.lineFor(gfx.ID{}, m.BgVisibility, "", 182, func() {
 			ui.Row().Grow(1).Gap(8).Items(ui.Center).Children(func() {

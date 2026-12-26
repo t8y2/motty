@@ -81,6 +81,9 @@ func (tab *sftpPaneTab) dialOwned(automatic bool) {
 		w.invalidate()
 		return
 	}
+	// This tab's own transport carries files only: OS TCP keepalive keeps it
+	// alive without global requests a file gateway may not answer.
+	s.host.tcpKeepAlive = true
 	s.freezeDialedSSHPolicy(s.host)
 	config, valid := state.sshConfigFor(s, s.host)
 	if !valid {

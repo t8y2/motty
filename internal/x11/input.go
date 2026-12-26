@@ -1338,15 +1338,63 @@ func fixupSentEvent(ev []byte, evType byte, from, to binary.ByteOrder, seq uint1
 	to.PutUint16(ev[2:], seq)
 }
 
+func (s *Server) sendTakeFocusLocked(w *window) {
+	if w == nil || w.client == nil || !w.takeFocusProtocol {
+		return
+	}
+	protocols := s.atomNames["WM_PROTOCOLS"]
+	takeFocus := s.atomNames["WM_TAKE_FOCUS"]
+	if protocols == 0 || takeFocus == 0 {
+		return
+	}
+	ts := s.nowLocked()
+	if ts == 0 {
+		ts = 1
+	}
+	cl := w.client
+	ev := eventPacket(cl.order, evClientMessage, cl.seq)
+	ev[1] = 32
+	cl.order.PutUint32(ev[4:], w.id)
+	cl.order.PutUint32(ev[8:], protocols)
+	cl.order.PutUint32(ev[12:], takeFocus)
+	cl.order.PutUint32(ev[16:], ts)
+	cl.send(ev)
+}
+
+func (s *Server) defocusTopLocked(old *window) {
+	if old == nil {
+		return
+	}
+	s.sendFocusChangeLocked(old, evFocusOut, 3, 0)
+	if s.focus != focusNone && s.focus != focusPointerRoot && s.focus != rootWindowID && s.focus != old.id && s.windowInSubtreeLocked(s.focus, old) {
+		if focused := s.windows[s.focus]; focused != nil {
+			s.sendFocusChangeLocked(focused, evFocusOut, 3, 0)
+		}
+		s.focus = focusPointerRoot
+	} else if s.focus == old.id {
+		s.focus = focusPointerRoot
+	}
+}
+
+func (s *Server) focusTopLocked(top *window) {
+	if !top.noInputHint {
+		s.sendFocusChangeLocked(top, evFocusIn, 3, 0)
+	}
+	if top.takeFocusProtocol {
+		s.sendTakeFocusLocked(top)
+	}
+}
+
 // SendFocus tells the server that topID is the active Motty window. It sends
-// FocusIn/FocusOut to the top-level windows when that changes; the client's own
-// input focus request still decides which subwindow receives keys.
+// FocusIn/FocusOut and ICCCM WM_TAKE_FOCUS when the active top-level changes;
+// for globally active windows (WM_HINTS.input=False with WM_TAKE_FOCUS), the
+// client assigns input focus to its own window or focus proxy.
 func (s *Server) SendFocus(topID uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if topID == 0 {
 		if old, ok := s.windows[s.activeTop]; ok {
-			s.sendFocusChangeLocked(old, evFocusOut, 3, 0)
+			s.defocusTopLocked(old)
 		}
 		s.activeTop = 0
 		s.rehostPopupsLocked()
@@ -1360,10 +1408,10 @@ func (s *Server) SendFocus(topID uint32) {
 		return
 	}
 	if old, ok := s.windows[s.activeTop]; ok {
-		s.sendFocusChangeLocked(old, evFocusOut, 3, 0)
+		s.defocusTopLocked(old)
 	}
 	s.activeTop = topID
-	s.sendFocusChangeLocked(top, evFocusIn, 3, 0)
+	s.focusTopLocked(top)
 	s.rehostPopupsLocked()
 }
 

@@ -17,16 +17,16 @@ import (
 // forwardTestServer serves the forwarding endpoint over a real WebSocket.
 func forwardTestServer(t *testing.T) (*httptest.Server, string) {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		serveForward(conn, r.RemoteAddr)
-	}))
+	t.Setenv("MOTTY_PUBLIC_HOST", "")
+	t.Setenv("MOTTY_SECURE_COOKIES", "0")
+	login, err := newAuth("127.0.0.1:0", "", "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(login.wrap(forwardHandler(login.upgrader(), "test-token")))
 	t.Cleanup(server.Close)
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
-	return server, wsURL
+	return server, wsURL + "/forward?token=test-token"
 }
 
 // listenForward asks the bridge to bind address and returns the bound one.
@@ -87,8 +87,8 @@ func writeFrame(t *testing.T, conn *websocket.Conn, kind byte, id uint32, payloa
 // page asks for a listener, a program connects to it, and both byte directions
 // arrive, with the page's end-of-stream closing the accepted connection.
 func TestForwardBridgeCarriesAStream(t *testing.T) {
-	_, wsURL := forwardTestServer(t)
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	server, wsURL := forwardTestServer(t)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Origin": {server.URL}})
 	if err != nil {
 		t.Fatalf("dial bridge: %v", err)
 	}
@@ -137,8 +137,8 @@ func TestForwardBridgeCarriesAStream(t *testing.T) {
 // TestForwardBridgeClosesTheListenerWithItsSocket checks that a page that goes
 // away takes its listener with it, so a closed tab leaves no port bound.
 func TestForwardBridgeClosesTheListenerWithItsSocket(t *testing.T) {
-	_, wsURL := forwardTestServer(t)
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	server, wsURL := forwardTestServer(t)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Origin": {server.URL}})
 	if err != nil {
 		t.Fatalf("dial bridge: %v", err)
 	}
