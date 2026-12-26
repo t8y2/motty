@@ -103,6 +103,13 @@ func bom(name string) []byte {
 	return nil
 }
 
+// SupportsBOM reports whether Encode can write a byte order mark for name. A
+// document converted to an encoding without one must drop its BOM flag, or
+// Encode refuses to write it.
+func SupportsBOM(name string) bool {
+	return bom(name) != nil
+}
+
 // Decode reads data whose size the caller already bounded with limit, which is
 // also the bound the decoded text may occupy.
 func Decode(data []byte, name string, limit int) (Text, error) {

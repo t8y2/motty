@@ -45,6 +45,9 @@ func (command WorkspaceCommand) normalized() WorkspaceCommand {
 // named local shell, and never contains credentials, sessions, or terminal
 // state.
 type WorkspaceTemplate struct {
+	// Indexed like HostIDs, but kept out of the shared template record.
+	localDirectories []string
+
 	// Repeated hosts can have a different command in each pane. Templates
 	// with unique hosts keep the original host-keyed commands format.
 	PaneCommands []WorkspaceCommand `json:"pane_commands,omitempty"`
@@ -61,6 +64,62 @@ type WorkspaceTemplate struct {
 	// Columns is read from files written before layouts existed, which stored
 	// only a grid width. normalizeWorkspaceTemplate folds it into Layout.
 	Columns uint8 `json:"columns,omitempty"`
+}
+
+// A template can be edited on another device. Only reuse this device's
+// directories while the saved pane references still match the template.
+type savedWorkspaceDirectories struct {
+	HostIDs []string `json:"host_ids"`
+	Paths   []string `json:"paths"`
+}
+
+func (saved *savedState) saveWorkspaceTemplates(templates []WorkspaceTemplate) {
+	saved.WorkspaceTemplates = cloneWorkspaceTemplates(templates)
+	saved.WorkspaceDirectories = nil
+	for i := range saved.WorkspaceTemplates {
+		template := &saved.WorkspaceTemplates[i]
+		if template.localDirectories == nil {
+			continue
+		}
+		if saved.WorkspaceDirectories == nil {
+			saved.WorkspaceDirectories = make(map[string]savedWorkspaceDirectories)
+		}
+		saved.WorkspaceDirectories[template.ID] = savedWorkspaceDirectories{
+			HostIDs: template.HostIDs, Paths: template.localDirectories,
+		}
+		template.localDirectories = nil
+	}
+}
+
+func (state *State) restoreWorkspaceTemplates(saved savedState) {
+	state.templates = state.templates[:0]
+	for _, template := range saved.WorkspaceTemplates {
+		normalized, err := normalizeWorkspaceTemplate(template)
+		if err != nil {
+			continue
+		}
+		dirs := saved.WorkspaceDirectories[normalized.ID]
+		if len(dirs.Paths) == len(normalized.HostIDs) && slices.Equal(dirs.HostIDs, normalized.HostIDs) {
+			for i, dir := range dirs.Paths {
+				normalized.setLocalDirectory(i, dir)
+			}
+		}
+		state.templates = append(state.templates, normalized)
+	}
+}
+
+func (template *WorkspaceTemplate) setLocalDirectory(index int, directory string) {
+	if !validLocalDirectory(directory) {
+		return
+	}
+	id := template.HostIDs[index]
+	if _, named := workspaceLocalShellRef(id); !named && id != workspaceLocalTerminalRef {
+		return
+	}
+	if template.localDirectories == nil {
+		template.localDirectories = make([]string, len(template.HostIDs))
+	}
+	template.localDirectories[index] = directory
 }
 
 func (template WorkspaceTemplate) paneCommand(index int) WorkspaceCommand {

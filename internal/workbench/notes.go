@@ -120,10 +120,12 @@ type notesUI struct {
 	previewSeek bool
 	// page is the views the page declares for this note: its tree, its
 	// splitters and the fields bound to the editors above.
-	page           notePageUI
-	images         []noteImage
-	assets         map[string]gfx.Bitmap
-	assetVersion   uint64
+	page         notePageUI
+	images       []noteImage
+	assets       map[string]gfx.Bitmap
+	assetVersion uint64
+	// mermaid draws the note's mermaid blocks in the preview.
+	mermaid        *mermaidDiagrams
 	imagePath      string
 	imageSource    string
 	imageToken     uint64
@@ -498,11 +500,26 @@ func (s *State) storeNoteSelection(id string) {
 	s.notes.view.codeActions.targets = nil
 	s.notes.view.codeActions.copied = gfx.ID{}
 	n := &s.notes
-	n.clearNoteImages()
+	if n.selected != id {
+		n.clearNotePreview()
+	} else {
+		n.clearNoteImages()
+	}
 	n.selected = id
 	n.noteDraft = s.noteBuffer(id)
 	n.selection = noteEditorSelection{}
 }
+
+// The layout also owns the bitmaps handed to it by the image hooks.
+func (n *notesUI) clearNotePreview() {
+	n.clearNoteImages()
+	n.mermaid.close()
+	n.mermaid = nil
+	n.previewLayout = notePreviewLayout{}
+	n.doc = markdown.Document{}
+	n.rendered = components.MarkdownView{}
+}
+
 func (s *State) autosaveNotes(c *gfx.Canvas) {
 	s.autosaveNoteSidebars(c)
 	if len(s.notes.groupJobs) > 0 && !s.noteComposing() {
@@ -659,7 +676,7 @@ func (s *State) deleteNoteSelection(n *notesUI, all bool) {
 		}
 		n.selected = ""
 		n.noteDraft = &noteDraft{}
-		n.clearNoteImages()
+		n.clearNotePreview()
 		n.view.clearPreviewSelection()
 		s.resetNoteTreeSelection(n, "")
 		if s.notes.selected != "" && s.noteIndex(s.notes.selected) < 0 {

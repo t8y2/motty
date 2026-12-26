@@ -4,12 +4,14 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"html/template"
 	"math/big"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -17,8 +19,8 @@ import (
 
 // The relay's browser login. A deployment with MOTTY_PASSWORD serves the
 // page only after the password is entered; the session cookie then authorizes
-// the page's API calls and its WebSockets. Without a password the relay keeps
-// the development mode: a loopback listener, or a shared token in the query.
+// the page's API calls and its WebSockets. Without a password, the relay requires
+// a shared token on the API and WebSocket endpoints, even on loopback.
 const (
 	sessionCookie    = "motty_session"
 	sessionTTL       = 7 * 24 * time.Hour
@@ -28,8 +30,10 @@ const (
 )
 
 type auth struct {
-	password string
-	secure   bool
+	password   string
+	secure     bool
+	local      bool
+	publicHost string
 
 	mu       sync.Mutex
 	sessions map[string]time.Time
@@ -49,14 +53,44 @@ type captchaEntry struct {
 	expires time.Time
 }
 
-func newAuth(password string) *auth {
-	return &auth{
-		password: password,
-		secure:   envOr("MOTTY_SECURE_COOKIES", "MOTTY_RELAY_SECURE_COOKIES") == "1",
-		sessions: map[string]time.Time{},
-		attempts: map[string]*loginAttempt{},
-		captchas: map[string]captchaEntry{},
+func newAuth(listen, password, token string) (*auth, error) {
+	if password == "" && token == "" {
+		return nil, errors.New("refusing to serve without credentials, even on loopback: set MOTTY_PASSWORD or supply -token/MOTTY_TOKEN")
 	}
+	return &auth{
+		password:   password,
+		local:      loopbackHost(listen),
+		publicHost: os.Getenv("MOTTY_PUBLIC_HOST"),
+		secure:     envOr("MOTTY_SECURE_COOKIES", "MOTTY_RELAY_SECURE_COOKIES") == "1",
+		sessions:   map[string]time.Time{},
+		attempts:   map[string]*loginAttempt{},
+		captchas:   map[string]captchaEntry{},
+	}, nil
+}
+
+func loopbackHost(addr string) bool {
+	host := (&url.URL{Host: addr}).Hostname()
+	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
+}
+
+// A browser can send matching Host and Origin for a DNS name that resolves
+// to loopback. Only accept local names there unless a proxy host is pinned.
+func (a *auth) allowedHost(host string) bool {
+	if a.publicHost != "" {
+		return strings.EqualFold(host, a.publicHost)
+	}
+	return host != "" && (!a.local || loopbackHost(host))
+}
+
+// Compare the complete serialized origin, including the port. A TLS proxy
+// preserves Host and sets secure mode in the relay configuration.
+func (a *auth) sameOrigin(r *http.Request) bool {
+	scheme := "http://"
+	if a.secure || r.TLS != nil {
+		scheme = "https://"
+	}
+	origins := r.Header.Values("Origin")
+	return len(origins) == 1 && r.Host != "" && strings.EqualFold(origins[0], scheme+r.Host)
 }
 
 func (a *auth) enabled() bool { return a.password != "" }
@@ -65,11 +99,14 @@ func (a *auth) enabled() bool { return a.password != "" }
 // the health check. A page request is sent to the login page; an API or
 // WebSocket call that is not authenticated gets 401 and the page reports it.
 func (a *auth) wrap(next http.Handler) http.Handler {
-	if !a.enabled() {
-		return next
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/login") || r.URL.Path == "/healthz" {
+		// Normal HTTP requests can omit Origin. The WebSocket upgrader
+		// requires it even when the caller has a valid session or token.
+		if !a.allowedHost(r.Host) || (len(r.Header.Values("Origin")) != 0 && !a.sameOrigin(r)) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if !a.enabled() || strings.HasPrefix(r.URL.Path, "/login") || r.URL.Path == "/healthz" {
 			next.ServeHTTP(w, r)
 			return
 		}

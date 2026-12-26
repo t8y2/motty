@@ -560,7 +560,19 @@ func (t *Terminal) enterAlt(clearScreen bool) {
 	t.onAlt, t.scr, t.modes.AltScreen = true, &t.alt, true
 	t.inputStartSet = false
 	t.view = 0
-	if clearScreen {
+	t.decoded = nil
+	if t.alt.lines == nil {
+		// Mode 47 exposes the initial grid, independent of the current
+		// erase color. A clearing switch uses the active background.
+		blank := Cell{}
+		if clearScreen {
+			blank = t.blankCell()
+		}
+		t.alt.lines = make([]*line, t.rows)
+		for i := range t.alt.lines {
+			t.alt.lines[i] = t.recycleWithBlank(&line{}, blank)
+		}
+	} else if clearScreen {
 		if t.images != nil {
 			for _, line := range t.alt.lines {
 				t.images.dropLine(line.id)

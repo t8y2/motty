@@ -2,7 +2,12 @@
 
 These are the unmodified Windows binaries from Microsoft's
 [`Microsoft.Windows.Console.ConPTY`](https://www.nuget.org/packages/microsoft.windows.console.conpty)
-package, version **1.25.261218001**, MIT licensed (see `LICENSE.txt`).
+package, version **1.25.261221001**, attached to the
+[Windows Terminal v1.25.3551.0 release](https://github.com/microsoft/terminal/releases/tag/v1.25.3551.0),
+MIT licensed (see `LICENSE.txt`). Version 1.25.261218001 is skipped: its
+`OpenConsole.exe` was miscompiled with unguarded AVX instructions
+([microsoft/terminal#21082](https://github.com/microsoft/terminal/issues/21082))
+that crash the console host on CPUs without AVX, which drops the shell with it.
 
 Motty's local Windows terminal loads `conpty.dll` instead of the inbox ConPTY in
 kernel32. The inbox one re-renders the child's output and consumes its color
@@ -15,14 +20,14 @@ stream unchanged ship the same pair for the same reason.
 
 | File | Package path | SHA-256 |
 | --- | --- | --- |
-| `x64/conpty.dll` | `runtimes/win-x64/native/conpty.dll` | `0942fb3251d93a0da10fdb14a67addd841ed884fa2e3198edebcf11a226d6a12` |
-| `x64/x64/OpenConsole.exe` | `build/native/runtimes/x64/OpenConsole.exe` | `df8593637a0609b291633c5652bdf887b3d7375c2e68194f56a6593525744980` |
-| `x64/arm64/OpenConsole.exe` | `build/native/runtimes/arm64/OpenConsole.exe` | `21188193fb0927959b3d52dcb0cf9d45a2ed02a86dab88c8bd807dd9a3f39cad` |
-| `arm64/conpty.dll` | `runtimes/win-arm64/native/conpty.dll` | `d062c80c15ac6ddf588e87ea0a1c7932b2105d59645c3b7459a24ea8d7236eba` |
-| `arm64/arm64/OpenConsole.exe` | `build/native/runtimes/arm64/OpenConsole.exe` | `21188193fb0927959b3d52dcb0cf9d45a2ed02a86dab88c8bd807dd9a3f39cad` |
+| `x64/conpty.dll` | `runtimes/win-x64/native/conpty.dll` | `e8df1f6736d612ce87e98f297df525886cd2e084c63957fef9788c514e3b4eed` |
+| `x64/x64/OpenConsole.exe` | `build/native/runtimes/x64/OpenConsole.exe` | `2e5cc8d417a065b55815b5ad8e9ade134a7fe6f964025f4ca7a81f32fd67d952` |
+| `x64/arm64/OpenConsole.exe` | `build/native/runtimes/arm64/OpenConsole.exe` | `5d0c79e99b372d01a11086c212397517361f4a74568b33389ddbf93239ff5772` |
+| `arm64/conpty.dll` | `runtimes/win-arm64/native/conpty.dll` | `a50ce8e75bbb951205494e0a6ed7eb1f6ad3c6455a5e3107c0ed17228901896b` |
+| `arm64/arm64/OpenConsole.exe` | `build/native/runtimes/arm64/OpenConsole.exe` | `5d0c79e99b372d01a11086c212397517361f4a74568b33389ddbf93239ff5772` |
 
 The `.nupkg` itself is SHA-256
-`86e2d70f26646b6d717471d31d3c66651de9c2d96fd3e893a798e1682c9054ed`.
+`96fed34fb8bc8b48eca8b092ca5a11ea39235938ad92827490a108877dcff237`.
 
 `conpty.dll` matches the program's architecture. `OpenConsole.exe` matches the
 Windows kernel's architecture, so the x64 tree also carries the arm64 console

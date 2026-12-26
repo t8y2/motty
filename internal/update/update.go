@@ -114,6 +114,26 @@ func (asset Asset) Has() bool { return asset.URL != "" }
 // signature, or the signed feed that named it.
 func (asset Asset) Signed() bool { return asset.Signature != "" || asset.FeedVerified }
 
+// FileName is the name the package is saved under: the last segment of its URL
+// path, which is also the name the downloader keeps the verified file under, or
+// the feed's name when the URL has no plain file name.
+func (asset Asset) FileName() string {
+	if parsed, err := url.Parse(asset.URL); err == nil {
+		name := path.Base(strings.ReplaceAll(parsed.Path, "\\", "/"))
+		if validFileName(name) {
+			return name
+		}
+	}
+	if validFileName(asset.Name) {
+		return asset.Name
+	}
+	return "motty-update"
+}
+
+func validFileName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\:*?\"<>|\x00")
+}
+
 const (
 	maxFeedBytes  = 1 << 20
 	maxNotesBytes = 16 << 10

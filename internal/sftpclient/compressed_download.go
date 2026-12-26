@@ -121,7 +121,7 @@ func (worker *Worker) fetchDownloadArchive(client transferRemote, next request, 
 	worker.setArchiveStage(next.id, ArchiveDownloading)
 	worker.setTotals(next.id, 1, info.Size())
 	item := remotePlanItem{remote: archive, mode: 0o600, size: info.Size()}
-	written, _, err := worker.downloadFile(client, item, local, "", ExistingFail, nil, generation, next.id, 0, 0)
+	written, _, err := worker.downloadFile(client, item, local, "", ExistingFail, nil, generation, next.id, 0, 0, nil)
 	if err == nil && written != info.Size() {
 		return io.ErrUnexpectedEOF
 	}

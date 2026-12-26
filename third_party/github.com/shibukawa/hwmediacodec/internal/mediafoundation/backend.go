@@ -346,25 +346,37 @@ func (Backend) NewDecoder(ctx context.Context, cfg codec.DecoderConfig) (codec.D
 	if err := sys.CoInitializeMTA(); err != nil {
 		return nil, &codec.BackendError{Backend: Name, Op: "CoInitializeEx", Message: err.Error()}
 	}
+	openSoftware := func(hwErr error) (codec.Decoder, error) {
+		if !cfg.AllowSoftware || cfg.Codec != codec.H264 {
+			return nil, hwErr
+		}
+		t, name, err := openSoftwareH264Transform()
+		if err != nil {
+			return nil, unsupported(cfg.Codec, fmt.Sprintf("%v; software fallback failed: %v", hwErr, err))
+		}
+		d := newDecoder(cfg, info, nil, t, name)
+		if err := d.configure(0, 0); err != nil {
+			d.Close()
+			return nil, err
+		}
+		return d, nil
+	}
 	dev, err := newD3DDevice()
 	if err != nil {
-		if cfg.AllowSoftware {
-			return nil, unsupported(cfg.Codec, "no Direct3D 11 hardware device, and software decoding is not implemented by this backend")
-		}
-		return nil, unsupported(cfg.Codec, "no Direct3D 11 hardware device with video support: "+err.Error())
+		return openSoftware(unsupported(cfg.Codec, "no Direct3D 11 hardware device with video support: "+err.Error()))
 	}
 	if !dev.supportsProfile(info.profile) {
 		dev.release()
-		return nil, unsupported(cfg.Codec, "the graphics device reports no DXVA decoder profile for "+cfg.Codec+" with NV12 output")
+		return openSoftware(unsupported(cfg.Codec, "the graphics device reports no DXVA decoder profile for "+cfg.Codec+" with NV12 output"))
 	}
 	if err := dev.createManager(); err != nil {
 		dev.release()
-		return nil, err
+		return openSoftware(err)
 	}
 	t, name, err := openTransform(dev, cfg.Codec, info)
 	if err != nil {
 		dev.release()
-		return nil, err
+		return openSoftware(err)
 	}
 	d := newDecoder(cfg, info, dev, t, name)
 	if cfg.Codec == codec.AV1 {
@@ -374,9 +386,30 @@ func (Backend) NewDecoder(ctx context.Context, cfg codec.DecoderConfig) (codec.D
 	}
 	if err := d.configure(0, 0); err != nil {
 		d.Close()
-		return nil, err
+		return openSoftware(err)
 	}
 	return d, nil
+}
+
+// openSoftwareH264Transform instantiates Windows' built-in CMSH264DecoderMFT
+// directly without attaching a Direct3D 11 device manager, matching mstsc's
+// CPU H.264 decoder fallback.
+func openSoftwareH264Transform() (*sys.IMFTransform, string, error) {
+	var t *sys.IMFTransform
+	hr := sys.CoCreateInstance(&sys.CLSID_CMSH264DecoderMFT, nil, sys.CLSCTX_INPROC_SERVER, &sys.IID_IMFTransform, unsafe.Pointer(&t))
+	if hr.Failed() || t == nil {
+		return nil, "", backendErr("CoCreateInstance(CLSID_CMSH264DecoderMFT)", hr)
+	}
+	var attrs *sys.IMFAttributes
+	if hr := t.GetAttributes(&attrs); hr == sys.S_OK && attrs != nil {
+		async, _ := attrs.UINT32(&sys.MF_TRANSFORM_ASYNC)
+		attrs.Release()
+		if async != 0 {
+			t.Release()
+			return nil, "", unsupported(codec.H264, "CMSH264DecoderMFT is asynchronous")
+		}
+	}
+	return t, "Microsoft H264 Video Decoder MFT (Software)", nil
 }
 
 // openTransform activates the first usable decoder MFT for the codec and

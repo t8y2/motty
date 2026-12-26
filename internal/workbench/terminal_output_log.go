@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"motty/internal/termoutput"
 )
 
 // Manual and automatic logs consume the same decoded terminal stream, from
@@ -246,7 +247,7 @@ func (state *State) flushTerminalOutputLog(t *terminal) {
 	} else {
 		_, err = logger.file.Write(logger.pending)
 	}
-	logger.pending = logger.pending[:0]
+	logger.pending = termoutput.AfterDrain(logger.pending)
 	if err != nil {
 		if logger.auto != nil {
 			state.closeAutoOutputLog(t)

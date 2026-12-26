@@ -232,7 +232,7 @@ func (m *memoryStore) commit(change Change) (int, error) {
 	now := m.now()
 	for _, entry := range change.Put {
 		key := Key{Kind: entry.Kind, ID: entry.ID}
-		if record, found := m.records[key]; found && !record.Deleted && bytes.Equal(record.Payload, entry.Payload) {
+		if record, found := m.records[key]; found && !record.Deleted && bytes.Equal(record.Payload, entry.Payload) && !change.Restamp {
 			continue
 		}
 		m.records[key] = Record{Kind: entry.Kind, ID: entry.ID, Stamp: m.clock.next(now), Payload: entry.Payload}
@@ -240,7 +240,7 @@ func (m *memoryStore) commit(change Change) (int, error) {
 	}
 	for _, key := range change.Delete {
 		record, found := m.records[key]
-		if !found || record.Deleted {
+		if !found && !change.Restamp || found && record.Deleted && !change.Restamp {
 			continue
 		}
 		m.records[key] = Record{Kind: key.Kind, ID: key.ID, Stamp: m.clock.next(now), Deleted: true}

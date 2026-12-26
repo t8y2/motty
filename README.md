@@ -235,6 +235,14 @@ the first window as usual. Add `--command "adb devices"` to type that line into
 the new shell once it is ready; the shell stays open afterwards, and the command
 replaces the shell's saved startup command for that terminal only.
 
+External launchers can add `--interactive-only` to keep a session to its
+interactive shell with no background probes, and `--idle-keepalive 1m` to send
+the protocol's idle probe (NUL for SSH) after a confirmed idle prompt. The
+interval accepts 1 second to 24 hours; both options apply only to the session
+that launch opens and also work alongside a SecureCRT `/SSH2 ...` command line.
+A one-time password carried by a link or SecureCRT `/PASSWORD` is used directly,
+without trying keys or the agent first.
+
 ## Features
 
 ### The terminal

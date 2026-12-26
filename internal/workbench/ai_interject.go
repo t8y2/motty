@@ -81,6 +81,7 @@ func (state *State) aiInterject() bool {
 	ai.appendItem(aiItem{
 		kind: aiUser, text: question, pending: kind, pendingRoute: state.aiPendingRoute(question),
 		targetKey: run.targetKey, targetLabel: state.aiConversationTargetLabel(run.target, run.extras...),
+		sentRun: run,
 	})
 	// The streamed answer continues in a new bubble below this message.
 	run.open = -1
@@ -144,6 +145,7 @@ func (state *State) aiDeliverSteer(run *aiRun) {
 	for index := range state.ai.items {
 		if state.ai.items[index].pending == aiSteerPending {
 			state.ai.items[index].pending = aiSent
+			state.ai.items[index].steerEnd = len(state.ai.items)
 			return
 		}
 	}
@@ -154,13 +156,27 @@ func (state *State) aiDeliverSteer(run *aiRun) {
 // they are sent again.
 func (state *State) aiTakePending() []aiPendingMessage {
 	var messages []aiPendingMessage
+	var removed []int
 	kept := state.ai.items[:0]
-	for _, item := range state.ai.items {
+	for index, item := range state.ai.items {
 		if item.pending == aiSent {
 			kept = append(kept, item)
 			continue
 		}
+		removed = append(removed, index)
 		messages = append(messages, aiPendingMessage{text: item.text, route: item.pendingRoute})
+	}
+	for index := range kept {
+		if end := kept[index].steerEnd; end > 0 {
+			shift := 0
+			for _, position := range removed {
+				if position >= end {
+					break
+				}
+				shift++
+			}
+			kept[index].steerEnd = end - shift
+		}
 	}
 	clear(state.ai.items[len(kept):])
 	if len(kept) != len(state.ai.items) {

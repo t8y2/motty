@@ -112,6 +112,8 @@ type Messages struct {
 	ProxyProfiles ProxyProfileMessages
 	// HostTags holds the host tag manager's texts; see host_tags.go.
 	HostTags HostTagMessages
+	// HostTypes holds the host dialog's connection-type sidebar texts; see host_types.go.
+	HostTypes HostTypeMessages
 	// History holds the command history's texts; see history.go.
 	History HistoryMessages
 	// SessionLogs holds the local session-log page's texts; see session_logs.go.
@@ -702,6 +704,7 @@ type Messages struct {
 	MenuResourceMonitor                      string
 	LocalTerminal                            string
 	LocalTerminalTitle                       string
+	ReopenLocalTab                           string
 
 	TipStatsStart                        string
 	TipStatsStop                         string
@@ -1746,63 +1749,44 @@ type Messages struct {
 	SFTPDeleteFolderContentsFmt string
 	// SFTPDeletePartialHint follows a folder removal that failed or was
 	// canceled: what was deleted before it stopped stays deleted.
-	SFTPDeletePartialHint       string
-	SFTPDeleteConfirm           string
-	SFTPDeleteMethodLabel       string
-	SFTPDeleteMethodHint        string
-	SFTPDeleteMethodNormal      string
-	SFTPDeleteMethodForce       string
-	SFTPDeleteForceTitle        string
-	SFTPDeleteForceDescription  string
-	SFTPDeleteForceConfirm      string
-	SFTPDeleteForcePartialFmt   string
-	SFTPDeletingFmt             string
-	SFTPDeletingCountFmt        string
-	SFTPDeletingProgressFmt     string
-	SFTPDeletedFmt              string
-	SFTPDeletedCountFmt         string
-	SFTPPermissionsTitle        string
-	SFTPPermissionsDescription  string
-	SFTPPermissionsRecursive    string
-	SFTPPermissionsMode         string
-	SFTPPermissionsSubmit       string
-	SFTPPermissionsOwner        string
-	SFTPPermissionsGroup        string
-	SFTPPermissionsOthers       string
-	SFTPPermissionsRead         string
-	SFTPPermissionsWrite        string
-	SFTPPermissionsExecute      string
-	SFTPErrModeInvalid          string
-	SFTPChangingPermissionsFmt  string
-	SFTPPermissionsChangedFmt   string
-	SFTPOwnership               string
-	SFTPOwnershipTitle          string
-	SFTPOwnershipDescription    string
-	SFTPOwnershipNoMatches      string
-	SFTPErrOwnershipRequired    string
-	SFTPErrOwnershipInvalid     string
-	SFTPChangingOwnershipFmt    string
-	SFTPOwnershipChangedFmt     string
-	SFTPEditOpeningFmt          string
-	SFTPEditBack                string
-	SFTPEditSave                string
-	SFTPEditReload              string
-	SFTPEditLabel               string
-	SFTPEditSafety              string
-	SFTPEditReady               string
-	SFTPEditDirty               string
-	SFTPEditSaving              string
-	SFTPEditSaved               string
-	SFTPEditReloading           string
-	SFTPEditConflict            string
-	SFTPEditDiscardTitle        string
-	SFTPEditDiscardDescription  string
-	SFTPEditDiscardConfirm      string
-	SFTPEditReloadTitle         string
-	SFTPEditReloadDescription   string
-	SFTPEditConflictTitle       string
-	SFTPEditConflictDescription string
-	SFTPEditReloadConfirm       string
+	SFTPDeletePartialHint      string
+	SFTPDeleteConfirm          string
+	SFTPDeleteMethodLabel      string
+	SFTPDeleteMethodHint       string
+	SFTPDeleteMethodNormal     string
+	SFTPDeleteMethodForce      string
+	SFTPDeleteForceTitle       string
+	SFTPDeleteForceDescription string
+	SFTPDeleteForceConfirm     string
+	SFTPDeleteForcePartialFmt  string
+	SFTPDeletingFmt            string
+	SFTPDeletingCountFmt       string
+	SFTPDeletingProgressFmt    string
+	SFTPDeletedFmt             string
+	SFTPDeletedCountFmt        string
+	SFTPPermissionsTitle       string
+	SFTPPermissionsDescription string
+	SFTPPermissionsRecursive   string
+	SFTPPermissionsMode        string
+	SFTPPermissionsSubmit      string
+	SFTPPermissionsOwner       string
+	SFTPPermissionsGroup       string
+	SFTPPermissionsOthers      string
+	SFTPPermissionsRead        string
+	SFTPPermissionsWrite       string
+	SFTPPermissionsExecute     string
+	SFTPErrModeInvalid         string
+	SFTPChangingPermissionsFmt string
+	SFTPPermissionsChangedFmt  string
+	SFTPOwnership              string
+	SFTPOwnershipTitle         string
+	SFTPOwnershipDescription   string
+	SFTPOwnershipNoMatches     string
+	SFTPErrOwnershipRequired   string
+	SFTPErrOwnershipInvalid    string
+	SFTPChangingOwnershipFmt   string
+	SFTPOwnershipChangedFmt    string
+	SFTPEditOpeningFmt         string
 
 	SFTPChangingPermissionsCountFmt string
 	SFTPPermissionsChangedCountFmt  string
@@ -1832,8 +1816,7 @@ type Messages struct {
 	TerminalFindMatchCase    string
 	TerminalFindWholeWord    string
 	TerminalFindRegexp       string
-	TerminalFindHistory      string
-	TerminalFindHistoryEmpty string
+	TerminalFindInSelection  string
 	TerminalFindInvalidRegex string
 	TerminalFindFirstHint    string
 	TerminalFindLastHint     string

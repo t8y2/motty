@@ -196,7 +196,7 @@ func TestSFTPEditCopyRequiresOneRegularRemoteFile(t *testing.T) {
 	absent()
 	clickSFTPRow(t, state, view, "notes.txt")
 	absent()
-	view.lfolder.rows = []sftpRow{view.rows[sftpRowIndex(t, view, "notes.txt")]}
+	view.lfolder.rows = []*sftpRow{view.rows[sftpRowIndex(t, view, "notes.txt")]}
 	view.local = true
 	absent()
 }

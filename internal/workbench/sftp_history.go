@@ -227,11 +227,9 @@ func (folder *sftpFolder) restorePlace(place sftpPlace) {
 	}
 	for i := range folder.rows {
 		_, folder.rows[i].selected = selected[folder.rows[i].entry.Name]
-		folder.rows[i].cells[0] = sftpSelectionCell(folder.rows[i].selected)
 	}
 	folder.listNeedsSeed = true
 	folder.listPendingFirst = folder.first
-	folder.rememberSelection()
 }
 
 func (state *State) finishSFTPNavigation(view *sftpView, local bool, place sftpPlace, restore bool, nav sftpNavigation) {
@@ -274,7 +272,7 @@ func (folder *sftpFolder) historyTarget(delta int) (int, bool) {
 }
 
 func (state *State) sftpNavigationReady(view *sftpView, local bool) bool {
-	if view == nil || view.dialog != sftpDialogNone || view.editPath != "" {
+	if view == nil || view.dialog != sftpDialogNone {
 		return false
 	}
 	if w := view.detached; w != nil {
@@ -340,14 +338,18 @@ func (state *State) navigateSFTPFolder(view *sftpView, local bool, directory str
 		return
 	}
 	if local {
-		_ = state.listLocalNavigation(view, directory, kind, index, false)
+		_ = state.navigateLocalDirectoryNavigation(view, directory, kind, index)
 	} else {
 		state.navigateSFTPDirectoryNavigation(view, directory, kind, index)
 	}
 }
 
 func (state *State) navigateLocalDirectory(view *sftpView, directory string) error {
-	return state.listLocalNavigation(view, directory, sftpNavigationManual, 0, false)
+	return state.navigateLocalDirectoryNavigation(view, directory, sftpNavigationManual, 0)
+}
+
+func (state *State) navigateLocalDirectoryNavigation(view *sftpView, directory string, kind sftpNavigationKind, index int) error {
+	return state.listLocalNavigation(view, directory, kind, index, false, true)
 }
 
 func (state *State) cancelSFTPNavigation(view *sftpView) {
@@ -376,6 +378,9 @@ func (state *State) cancelSFTPLocalNavigation(view *sftpView) {
 	view.lfolder.navigation = sftpNavigation{}
 	if view.paneTab != nil {
 		view.paneTab.pendingLocal = ""
+	}
+	if view.localOnly {
+		view.terminalPath, view.terminalSyncSkipped, view.terminalLocate = "", false, false
 	}
 	state.retireLocalListingStatus(view)
 }
@@ -420,14 +425,14 @@ func (state *State) sftpHistoryKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false
 	}
 	target := event.Target
-	if target == hitSFTPPath || target == hitSFTPFilter || target == hitSFTPEditor {
+	if target == hitSFTPPath || target == hitSFTPFilter {
 		return gfx.EventResult{}, false
 	}
 	if !state.contextPanelHit(target) && !state.onSFTPListRow(target) && target.Scope() != hitSFTPEntryList {
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.files == nil || session.files.editPath != "" || session.files.dialogOpen() {
+	if !ok || session.files == nil || session.files.dialogOpen() {
 		return gfx.EventResult{}, false
 	}
 	state.navigateSFTPHistory(session.files, session.files.local, delta)
@@ -454,7 +459,7 @@ func (state *State) sftpHistoryPointer(event gfx.PointerEvent) (gfx.EventResult,
 }
 
 func (state *State) sftpHeaderMenuAvailable(view *sftpView) bool {
-	return !state.modalBlocksPanel() && (state.moduleWindows.detachedInput || !state.transfers.open) && view != nil && view.dialog == sftpDialogNone && view.editPath == ""
+	return !state.modalBlocksPanel() && (state.moduleWindows.detachedInput || !state.transfers.open) && view != nil && view.dialog == sftpDialogNone
 }
 
 func (state *State) paintSFTPHistoryMenu(menu *components.DropdownMenu, view *sftpView, local bool, back, forward gfx.ID, recent gfx.Scope) {

@@ -35,6 +35,8 @@ var (
 	hitAIHistory                  = tree.ID(aiPanelHits, "ai-history")
 	hitAISetup                    = tree.ID(aiPanelHits, "ai-setup")
 	hitAISend                     = tree.ID(aiPanelHits, "ai-send")
+	hitAIEditCancel               = tree.ID(aiPanelHits, "ai-edit-cancel")
+	hitAIEditSend                 = tree.ID(aiPanelHits, "ai-edit-send")
 	hitAISelectionDismiss         = tree.ID(aiPanelHits, "selection-dismiss")
 	hitAISelectionCopy            = tree.ID(aiPanelHits, "selection-copy")
 	hitAISelectionAdd             = tree.ID(aiPanelHits, "selection-add")
@@ -94,6 +96,7 @@ var (
 	hitAIRows           = tree.Sub(aiPanelHits, tree.Name("ai-rows"))             // collapsible rows of the conversation
 	hitAICopies         = tree.Sub(aiPanelHits, tree.Name("ai-copies"))           // copy buttons of code blocks
 	hitAIAnswerText     = tree.Sub(aiPanelHits, tree.Name("ai-answer-text"))      // selectable primary text of a conversation row
+	hitAIEdit           = tree.Sub(aiPanelHits, tree.Name("ai-edit"))             // opens a user message for editing in the message box
 	hitAIModelPickerRow = tree.Sub(aiPanelHits, tree.Name("ai-model-picker-row")) // model rows inside the unified model popover
 	hitAIToolOutputText = tree.Sub(aiPanelHits, tree.Name("ai-tool-output-text")) // selectable output of a tool row
 	hitAICopyAnswer     = tree.ID(aiPanelHits, "ai-copy-answer")                  // copy the last answer
@@ -466,6 +469,15 @@ type aiPanel struct {
 	pointer    gfx.Point
 	answer     gfx.Rect
 	answerOver bool
+	// userHover is the row of the user message whose edit button was shown
+	// at the last pointer event or paint, or -1.
+	userHover int
+	// editRow is the 1-based row of the user message being edited, or 0.
+	// editDraft and editAttachments are the composer contents set aside until
+	// the edit is sent or canceled.
+	editRow         int
+	editDraft       string
+	editAttachments []aiAttachment
 
 	// textSelect is the conversation text selected with the pointer, and the drag
 	// that is extending it. It may run through several messages and is never
@@ -930,6 +942,7 @@ func (state *State) aiPanelReset() {
 	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
 	panel.contextMenu.open = false
 	panel.copied = ""
+	panel.userHover = -1
 	panel.clearAITextSelection()
 }
 
@@ -1144,6 +1157,16 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		}
 	case id == hitAICopyAnswer:
 		state.aiCopyAnswer()
+	case id.Scope() == hitAIEdit:
+		if index, ok := id.In(hitAIEdit); ok {
+			state.aiEditMessage(index)
+		}
+	case id == hitAIEditCancel:
+		state.aiCancelEdit()
+	case id == hitAIEditSend:
+		if panel.editRow > 0 {
+			state.aiPanelSend()
+		}
 	case id.Scope() == hitAICopies:
 		if index, _ := id.In(hitAICopies); index < panel.copyCount {
 			if err := state.options.SetClipboardText(panel.copyTargets[index]); err != nil {
@@ -1194,6 +1217,7 @@ func (state *State) toggleAIHistory() {
 		panel.restoreOffset = panel.messageScroll.Offset
 		panel.restoreMessage = !panel.messageScroll.AtEnd()
 	}
+	state.aiCancelEdit()
 	panel.history = !panel.history
 	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
 	panel.navHovering, panel.navKeyboardSet = false, false
@@ -1258,6 +1282,10 @@ func (state *State) aiCopyAnswer() {
 // assistant sends always continues its conversation.
 func (state *State) aiPanelSend() {
 	ai := &state.ai
+	if ai.panel.editRow > 0 {
+		state.aiSend()
+		return
+	}
 	if !ai.panel.history {
 		state.aiSend()
 		return
@@ -1338,6 +1366,20 @@ func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 	over := pointInRect(panel.pointer.X, panel.pointer.Y, panel.answer)
 	changed := over != panel.answerOver
 	panel.answerOver = over
+	userHover := -1
+	if event.Kind != gfx.PointerExit && state.aiCanEdit() {
+		for index := range panel.paintedRows {
+			painted := &panel.paintedRows[index]
+			if painted.view.kind == aiUser && pointInRect(panel.pointer.X, panel.pointer.Y, painted.view.userHot) {
+				userHover = painted.index
+				break
+			}
+		}
+	}
+	if userHover != panel.userHover {
+		panel.userHover = userHover
+		changed = true
+	}
 	if event.Kind == gfx.PointerExit {
 		if panel.navHovering || panel.navHoverIndex >= 0 {
 			navigationChanged = true
@@ -1855,6 +1897,13 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 		if event.Repeat {
 			return handled, true
 		}
+		if ai.panel.editRow > 0 {
+			if _, composing := ai.input.Composition(); composing && event.Target == hitAIInput {
+				return gfx.EventResult{}, false // the input method owns Escape
+			}
+			state.aiCancelEdit()
+			return handled, true
+		}
 		if len(ai.approvals) > 0 {
 			state.aiAnswerApproval(false)
 			return handled, true
@@ -2162,6 +2211,7 @@ func (state *State) AIPanelInput(context app.TextInputContext) *app.TextInput {
 }
 
 func (state *State) aiPanelText(event app.TextEvent) app.TextState {
+	state.tabHover = windowTabHover{}
 	ai := &state.ai
 	if event.Kind == app.TextPasteNoText || event.Kind == app.TextPaste {
 		// What a file manager copied is attached before anything else is done
@@ -2179,7 +2229,7 @@ func (state *State) aiPanelText(event app.TextEvent) app.TextState {
 		result.Redraw = true // the chips changed, not the editor
 		return result
 	}
-	if (event.Kind == app.TextPaste || event.Kind == app.TextInsert) && isLongAIText(event.Text) {
+	if (event.Kind == app.TextPaste || event.Kind == app.TextInsert) && isLongAIText(event.Text) && state.ai.panel.editRow == 0 {
 		// Long text is attached as a file rather than dumped into the message box,
 		// keeping the composer responsive and preventing renderer overflow.
 		state.aiPasteText(event.Text)
@@ -2220,7 +2270,7 @@ func (state *State) addAISelection(value string) {
 	state.setAIPanelOpen(true)
 	ai.panel.history = false
 	ai.panel.focusInput = true
-	if isLongAIText(value) {
+	if isLongAIText(value) && state.ai.panel.editRow == 0 {
 		state.aiPasteText(value)
 		return
 	}
@@ -2300,7 +2350,7 @@ func sftpAskAIPaths(view *sftpView) []string {
 	}
 	var paths []string
 	for index := range folder.rows {
-		row := &folder.rows[index]
+		row := folder.rows[index]
 		if !row.selected {
 			continue
 		}

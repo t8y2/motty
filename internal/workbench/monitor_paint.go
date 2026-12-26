@@ -93,7 +93,8 @@ func (state *State) declareIndependentMonitor() {
 	ui.Column().Absolute().Left(base.X).Top(base.Y).Size(base.Width, base.Height).
 		Draw(func(d *ui.DrawContext) {
 			state.monitorRect = d.Rect
-			state.paintMonitorSurface(d.Canvas, d.Rect)
+			state.paintMonitorSurfaceWithBackground(d.Canvas, d.Rect, true,
+				state.wallpaperSurface(state.monitorColors().background))
 		}).
 		Children(func() { state.declareMonitorContent(base.Width, base.Height) })
 	state.declareDockPlacement(sidePanelMonitor, state.messages.Monitor.Title, placement)
@@ -114,6 +115,10 @@ func (state *State) paintMonitorSurface(canvas *gfx.Canvas, b gfx.Rect) {
 }
 
 func (state *State) paintMonitorSurfaceWithHeader(canvas *gfx.Canvas, b gfx.Rect, showHeader bool) {
+	state.paintMonitorSurfaceWithBackground(canvas, b, showHeader, state.monitorColors().background)
+}
+
+func (state *State) paintMonitorSurfaceWithBackground(canvas *gfx.Canvas, b gfx.Rect, showHeader bool, background gfx.Color) {
 	if b.Width <= 0 || b.Height <= 0 {
 		return
 	}
@@ -123,6 +128,11 @@ func (state *State) paintMonitorSurfaceWithHeader(canvas *gfx.Canvas, b gfx.Rect
 	// fills again would double the interface transparency alpha there.
 	if showHeader {
 		canvas.Fill(gfx.Rect{X: b.X, Y: b.Y + infoBarHeight - 1, Width: b.Width, Height: 1}, state.pal.line)
+	}
+	if monitorShowsBody(state.contextSession()) {
+		// The footer band is the sections' freshness line. A panel with nothing
+		// to report has no footer, as the hand-painted one returned before it.
+		canvas.Fill(gfx.Rect{X: b.X, Y: b.Y + b.Height - 24, Width: b.Width, Height: 24}, state.monitorColors().background)
 	}
 }
 

@@ -446,10 +446,10 @@ func (state *State) paintProxyHops(canvas *gfx.Canvas, c4 gfx.Rect, route *proxy
 	for i, hop := range hops {
 		nodeX := c4.X + 6 + float32(i)*(cardW+flowW)
 		canvas.Rounded(gfx.Rect{X: nodeX, Y: cardY, Width: cardW, Height: cardH}, cornerPx(6), state.pal.surfaceSoft.WithAlpha(0.55))
-		canvas.Label(hop.Label, gfx.Rect{X: nodeX + 8, Y: cardY + 4, Width: cardW - 16, Height: 15},
-			gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.text})
-		canvas.Label(hop.Address, gfx.Rect{X: nodeX + 8, Y: cardY + 20, Width: cardW - 16, Height: 13},
-			gfx.TextStyle{Size: 11, Color: state.pal.muted})
+		labelStyle := gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.text}
+		canvas.Label(fitProxyHopText(canvas, hop.Label, cardW-16, labelStyle), gfx.Rect{X: nodeX + 8, Y: cardY + 4, Width: cardW - 16, Height: 15}, labelStyle)
+		addressStyle := gfx.TextStyle{Size: 11, Color: state.pal.muted}
+		canvas.Label(fitProxyHopText(canvas, hop.Address, cardW-16, addressStyle), gfx.Rect{X: nodeX + 8, Y: cardY + 20, Width: cardW - 16, Height: 13}, addressStyle)
 		if i < len(hops)-1 {
 			arrowX := nodeX + cardW
 			midY := c4.Y + c4.Height/2
@@ -462,6 +462,23 @@ func (state *State) paintProxyHops(canvas *gfx.Canvas, c4 gfx.Rect, route *proxy
 		}
 	}
 	canvas.Unclip()
+}
+
+// fitProxyHopText shortens a hop's text with an ellipsis until it fits width.
+// A web link's address is a full URL, longer than the fixed card's inner width.
+func fitProxyHopText(canvas *gfx.Canvas, value string, width float32, style gfx.TextStyle) string {
+	if canvas.TextWidthStyle(value, style) <= width {
+		return value
+	}
+	runes := []rune(value)
+	for len(runes) > 1 {
+		runes = runes[:len(runes)-1]
+		cut := string(runes) + "…"
+		if canvas.TextWidthStyle(cut, style) <= width {
+			return cut
+		}
+	}
+	return "…"
 }
 
 // declareProxyDialog declares the route editor as a dialog of the workbench

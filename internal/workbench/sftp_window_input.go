@@ -768,6 +768,13 @@ func (w *sftpWindow) click(id gfx.ID) {
 			}
 			w.externalConflict = 0
 		}
+		if id == hitSFTPWindowExternalReload {
+			if problem := w.owner.reloadOverConflict(w.externalConflict); problem != "" {
+				w.owner.fileOpenNotice(w, w.owner.messages.Tools.ExtEditConflictTitle, problem, components.ToastWarning)
+				return
+			}
+			w.externalConflict = 0
+		}
 		if id == hitSFTPWindowExternalKeep {
 			w.owner.keepAfterConflict(w.externalConflict)
 			w.externalConflict = 0
@@ -936,7 +943,7 @@ func (w *sftpWindow) activate() {
 			continue
 		}
 		folder := tab.folder()
-		if folder == nil || folder.pathEditing || tab.view.editPath != "" {
+		if folder == nil || folder.pathEditing {
 			continue
 		}
 		if tab.isLocal() {

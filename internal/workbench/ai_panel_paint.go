@@ -72,9 +72,9 @@ func aiPanelScope() gfx.Scope {
 // aiPanelPageScratch is what the panel's declaration measures before declaring
 // its body, so the body's view reads the values instead of measuring them again.
 type aiPanelPageScratch struct {
-	boxHeight, composerBarHeight float32
-	showSetup                    bool
-	setupLabel, setupSummary     string
+	boxHeight, composerBarHeight, editFooterHeight float32
+	showSetup                                      bool
+	setupLabel, setupSummary                       string
 }
 
 // aiRowView is the measured form of one message: its wrapped lines and the height
@@ -107,6 +107,9 @@ type aiRowView struct {
 	// touched is open while the model writes it and folds once it moves on.
 	touched bool
 	actions bool // the last assistant message reserves room for copy and usage
+	// userHot is a user message and its action strip, where its edit button
+	// shows while the pointer rests there.
+	userHot gfx.Rect
 
 	top      float32 // below the top of the list, set by every paint
 	height   float32
@@ -395,6 +398,7 @@ const (
 	// chat bubble wraps at in Viva (ui.Bubble): the answer beside it keeps the
 	// full row for its tables and code.
 	aiUserWidth       = 0.8
+	aiUserAction      = float32(26) // the edit action under a question
 	aiNoticePadY      = float32(8)  // inside a notice
 	aiNoticePadX      = float32(12) //
 	aiReasonHeader    = float32(24) // the line that opens and closes a reasoning row
@@ -442,7 +446,7 @@ func (state *State) aiBuild(canvas *gfx.Canvas, view *aiRowView, item *aiItem, w
 		inner := max(width*aiUserWidth-2*aiUserPadX, 40)
 		view.plain[aiTextPrimary].layoutBody(canvas, item.text, aiSizes.body, aiSizes.bodyLine, inner, aiMaxLines)
 		view.lines = view.plain[aiTextPrimary].appendLines(view.lines)
-		view.height = 2*aiUserPadY + float32(len(view.lines))*aiSizes.bodyLine
+		view.height = 2*aiUserPadY + float32(len(view.lines))*aiSizes.bodyLine + aiUserAction
 		if len(item.attachments) > 0 {
 			view.detail = aiAttachmentNames(item.attachments)
 			view.height += aiAttachedLine
@@ -629,7 +633,7 @@ func (state *State) declareAISectionPanel(size gfx.Size) {
 	panel.rect = bounds
 	state.declareDockHandle(sidePanelAssistant, bounds, aiTitleRow)
 	ui.Column().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
-		Background(pal.workspace).Border(1, pal.windowStroke).Radius(radius.surface).Clip().Children(func() {
+		Background(state.wallpaperSurface(pal.workspace)).Border(1, pal.windowStroke).Radius(radius.surface).Clip().Children(func() {
 		state.declareAIPanelBody()
 	})
 	state.declareDockDivider(sidePanelAssistant, state.messages.AIPanel.ResizePanel, section.gap, gfx.Point{}, false)
@@ -638,13 +642,13 @@ func (state *State) declareAISectionPanel(size gfx.Size) {
 // declareAIDockedPanel declares the column beside the panes of a workspace, where
 // the panes left it room.
 func (state *State) declareAIDockedPanel(size gfx.Size) {
-	panel, pal := &state.ai.panel, state.pal
+	panel := &state.ai.panel
 	placement := state.workspaceDockPlan(state.deck.ActiveWorkspace(), size).at[sidePanelAssistant]
 	bounds := placement.Panel
 	panel.rect = bounds
 	state.declareDockHandle(sidePanelAssistant, bounds, aiTitleRow)
 	ui.Column().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
-		Background(pal.workspace).Children(func() {
+		Background(state.wallpaperSurface(state.pal.workspace)).Children(func() {
 		state.declareAIPanelBody()
 	})
 	state.declareDockPlacement(sidePanelAssistant, state.messages.AIPanel.ResizePanel, placement)
@@ -1471,14 +1475,20 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 			}
 		}
 	}
+	hoveredUser := -1
 	for index := range panel.paintedRows {
 		painted := &panel.paintedRows[index]
 		switch {
 		case painted.view.kind == aiAssistant:
 			copies := panel.copySlots[painted.copiesStart : painted.copiesStart+painted.copiesLen]
 			state.paintAIAssistant(canvas, painted.body.Rect(), content, painted.view, painted.index, copies)
+		case painted.view.kind == aiUser:
+			if state.paintAIUserActions(canvas, painted.body.Rect(), content, painted.view, painted.index) {
+				hoveredUser = painted.index
+			}
 		}
 	}
+	panel.userHover = hoveredUser
 	canvas.Unclip()
 	if scroll != nil {
 		m := state.messages.AIPanel
@@ -1563,24 +1573,30 @@ func (state *State) declareAIRow(root ui.Box, f aiRowFrame, index int, view *aiR
 	switch item.kind {
 	case aiUser:
 		// The question sits at the end of its row, as in every chat, and takes
-		// only the room its words need (Justify: the List row is a Row).
+		// only the room its words need (Justify: the List row is a Row). The
+		// strip under the bubble reserves the room its hover action paints in,
+		// so revealing it changes nothing else.
 		root.Justify(ui.End).Children(func() {
-			f.Column().MaxWidth(view.width).PadSides(aiUserPadY, aiUserPadX, aiUserPadY, aiUserPadX).Background(pal.accentSoft).Radius(radius.popup).Children(func() {
-				text := f.Column().Children(func() {
-					aiTextLines(f, view.lines, aiSizes.body, aiSizes.bodyLine, pal.text)
-				})
-				view.textSlots[aiTextPrimary] = text
-				view.textSlotSet[aiTextPrimary] = true
-				if index < aiMaxRowHits {
-					text.HitWith(hitAIAnswerText.At(index), item.text, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true})
-				}
-				if len(item.attachments) > 0 {
-					// What the question was sent with, under its words.
-					f.Row().Height(aiAttachedLine).Gap(5).Items(ui.Center).Children(func() {
-						f.Icon(lucideIcons[iconPaperclip]).Size(12, 12).Color(pal.muted).Shrink(0)
-						f.Text(view.detail).FontSize(aiSizes.small).Color(pal.muted).LineHeight(aiSizes.smallLine).Ellipsis().Shrink(1)
+			f.Column().MaxWidth(view.width).Children(func() {
+				bubble := f.Column().PadSides(aiUserPadY, aiUserPadX, aiUserPadY, aiUserPadX).Background(pal.accentSoft).Radius(radius.popup).Children(func() {
+					text := f.Column().Children(func() {
+						aiTextLines(f, view.lines, aiSizes.body, aiSizes.bodyLine, pal.text)
 					})
-				}
+					view.textSlots[aiTextPrimary] = text
+					view.textSlotSet[aiTextPrimary] = true
+					if index < aiMaxRowHits {
+						text.HitWith(hitAIAnswerText.At(index), item.text, gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true})
+					}
+					if len(item.attachments) > 0 {
+						// What the question was sent with, under its words.
+						f.Row().Height(aiAttachedLine).Gap(5).Items(ui.Center).Children(func() {
+							f.Icon(lucideIcons[iconPaperclip]).Size(12, 12).Color(pal.muted).Shrink(0)
+							f.Text(view.detail).FontSize(aiSizes.small).Color(pal.muted).LineHeight(aiSizes.smallLine).Ellipsis().Shrink(1)
+						})
+					}
+				})
+				body = bubble
+				f.Slot().Height(aiUserAction)
 			})
 		})
 	case aiTargetChange:
@@ -1754,7 +1770,7 @@ func (state *State) declareAIRow(root ui.Box, f aiRowFrame, index int, view *aiR
 			})
 		})
 	}
-	if item.kind == aiAssistant || item.kind == aiReasoning && state.aiThinking(index) || item.kind == aiTool && item.status == aiToolRunning {
+	if item.kind == aiUser || item.kind == aiAssistant || item.kind == aiReasoning && state.aiThinking(index) || item.kind == aiTool && item.status == aiToolRunning {
 		return body
 	}
 	return ui.Box{}
@@ -1842,6 +1858,29 @@ func (state *State) paintAIAnswerActions(canvas *gfx.Canvas, bounds, list gfx.Re
 		}
 	}
 	state.paintIconButton(canvas, hitAICopyAnswer, icon, button, m.CopyAnswer, false, iconButtonQuiet, pal.workspace)
+}
+
+// paintAIUserActions paints the edit button under a user message while the
+// pointer is over the bubble or the strip beneath it. The strip is always
+// reserved, so the button appears without moving the conversation.
+func (state *State) paintAIUserActions(canvas *gfx.Canvas, bounds, list gfx.Rect, view *aiRowView, index int) bool {
+	panel, pal := &state.ai.panel, state.pal
+	m := state.messages.AIPanel
+	view.userHot = gfx.Rect{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: bounds.Height + aiUserAction}
+	if bounds.Width <= 0 || bounds.Height <= 0 || !state.aiCanEdit() || !pointInRect(panel.pointer.X, panel.pointer.Y, view.userHot) {
+		return false
+	}
+	button := gfx.Rect{
+		X:      bounds.X + bounds.Width - aiCopyButton,
+		Y:      bounds.Y + bounds.Height + 3,
+		Width:  aiCopyButton,
+		Height: aiCopyButton,
+	}
+	if visible := intersectRect(button, list); visible.Width < button.Width || visible.Height < button.Height {
+		return false
+	}
+	state.paintIconButton(canvas, hitAIEdit.At(index), iconPencil, button, m.EditMessage, false, iconButtonQuiet, pal.workspace)
+	return true
 }
 
 // aiCopySlot is where the copy button of a code block goes, once its row has

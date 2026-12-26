@@ -59,7 +59,7 @@ func (state *State) toggleSudoSFTP(session *Session, view *sftpView) {
 	if !sudoSFTPAvailable(session, view) {
 		return
 	}
-	if view.localOnly || view.editPath != "" || view.busy || view.extracting {
+	if view.localOnly || view.busy || view.extracting {
 		state.showActionError(state.messages.SFTPSudoEnable, state.messages.SFTPSudoBusy)
 		return
 	}
@@ -146,7 +146,7 @@ func (state *State) submitSudoSFTP() {
 
 func (state *State) toggleSudoSFTPWithPassword(session *Session, password string) {
 	view := session.files
-	if view.sudo || view.busy || view.extracting || view.editPath != "" || state.sftpPrivilegeDocumentBusy(view) {
+	if view.sudo || view.busy || view.extracting || state.sftpPrivilegeDocumentBusy(view) {
 		return
 	}
 	state.refreshSFTPTransfers(view)

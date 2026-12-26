@@ -307,8 +307,13 @@ DesktopSize and ExtendedDesktopSize; pointer, key and cut-text messages.
   clipboard clears it. On Windows a new clipboard sequence also identifies
   a new copy of the same text. When that signal is unavailable, use Paste.
   Servers that support Extended Clipboard (TigerVNC, libvncserver and
-  compatible servers) exchange UTF-8. Other servers use Latin-1 and receive
-  `?` for characters outside that range.
+  compatible servers) exchange UTF-8. macOS Screen Sharing uses its own
+  pasteboard messages (ViewerInfo, AutoPasteboard, MiscStatus, ClipboardFetch
+  and ClipboardSend) and exchanges UTF-8 in both directions; Motty starts
+  monitoring it when sharing is on, stops it when sharing is off, and keeps a
+  copy made while sharing was off from replacing the local clipboard when
+  sharing resumes. Other servers use Latin-1 and receive `?` for characters
+  outside that range.
 * Quality and bandwidth (host editor, **Quality and bandwidth**): the colour
   depth asked from the server (32 bits by default, or 16 as 5-6-5, or 8 as
   3-3-2; every decoder widens the pixels back to 32 bits, so a smaller format

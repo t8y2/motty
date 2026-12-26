@@ -70,6 +70,9 @@ func (state *State) declareTransferCompactRow(row ui.ListRow) {
 				state.declareTransferProgress(transferFraction(entry.snapshot), 4, 0)
 			}
 		})
+		if transferCanReveal(entry.snapshot) {
+			state.declareIconButton(hitTransfersReveal.At(entry.id), iconFolderOpen, state.messages.Transfers.ShowInFolder, state.revealBusy, iconButtonQuiet).Size(24, 26)
+		}
 		if transferActive(entry.snapshot) && entry.owner != nil {
 			// The corner notice is where a drop's transfers first show, so a
 			// running one can be paused or stopped from it, as in the center.

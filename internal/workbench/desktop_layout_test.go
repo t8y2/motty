@@ -30,6 +30,27 @@ func TestDesktopAltGrKeepsTheResolvedCharacterAndDoesNotForwardRightAlt(t *testi
 	}
 }
 
+// The right Alt key reaches the remote as itself, so an application that
+// listens for the right key (VK_RMENU, used as a voice-input trigger) is not
+// given Left Alt instead. AltGr's key is still kept local when it resolves a
+// character, as the test above pins.
+func TestDesktopRightAltIsSentAsRightAlt(t *testing.T) {
+	state, remote, session, size := desktopNotesState(t)
+	driver := desktopNotesDriver(t, state, size)
+	hit := hitOf(t, driver, hitTerminalList.At(int(session.ID)))
+	if err := driver.Click(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	remote.takeKeys()
+	state.desktopKey(session, gfx.KeyEvent{Key: gfx.KeyAltRight})
+	state.desktopKey(session, gfx.KeyEvent{Key: gfx.KeyAltRight, Release: true})
+	keys := remote.takeKeys()
+	if len(keys) != 2 || keys[0] != (desktop.KeyEvent{Key: desktop.KeyAltRight, Down: true}) ||
+		keys[1] != (desktop.KeyEvent{Key: desktop.KeyAltRight}) {
+		t.Fatalf("remote keys = %+v, want right Alt down and up", keys)
+	}
+}
+
 // A key's scancode travels with the character the local layout names it by,
 // which stays as it was: RDP sends the scancode for a character a US keyboard
 // lacks, while VNC sends the character (a German "ü" must stay "ü" there).

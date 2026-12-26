@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"motty/internal/sftpclient"
@@ -57,5 +58,40 @@ func TestCompactTransferNoticeStopsARunningUpload(t *testing.T) {
 	canvas, _ = paintedTexts(state)
 	if hasHit(canvas, hitTransfersCancel.At(id)) {
 		t.Fatal("a canceled upload still offers cancel")
+	}
+}
+
+func TestCompactTransferNoticeRevealsCompletedDownload(t *testing.T) {
+	destination := filepath.Join(t.TempDir(), "report.csv")
+	revealed := make(chan string, 1)
+	state := newTestState(t, Options{RevealPath: func(path string) error {
+		revealed <- path
+		return nil
+	}})
+	center := &state.transfers
+	center.entries = []transferEntry{
+		{id: 1, snapshot: sftpclient.TransferSnapshot{Operation: sftpclient.OperationDownload, State: sftpclient.TransferCompleted, Destination: destination}},
+		{id: 2, snapshot: sftpclient.TransferSnapshot{Operation: sftpclient.OperationUpload, State: sftpclient.TransferCompleted, Destination: "/srv/report.csv"}},
+		{id: 3, snapshot: sftpclient.TransferSnapshot{Operation: sftpclient.OperationDownload, State: sftpclient.TransferFailed, Destination: destination}},
+	}
+	center.open, center.compact = true, true
+	state.rebuildTransferCenter()
+
+	canvas, _ := paintedTexts(state)
+	button, ok := hitByID(canvas, hitTransfersReveal.At(1))
+	if !ok {
+		t.Fatal("the compact notice offers no Show in folder for a completed download")
+	}
+	if hasHit(canvas, hitTransfersReveal.At(2)) || hasHit(canvas, hitTransfersReveal.At(3)) {
+		t.Fatal("the compact notice offers Show in folder for an upload or failed download")
+	}
+	state.Click(button.ID)
+	select {
+	case got := <-revealed:
+		if got != destination {
+			t.Fatalf("revealed %q, want %q", got, destination)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Show in folder did not open the download")
 	}
 }

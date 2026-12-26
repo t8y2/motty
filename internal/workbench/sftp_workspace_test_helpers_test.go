@@ -193,26 +193,3 @@ func (w *sftpWindow) dropTarget(x, y float32, fromLocal bool) (bool, string, int
 	target, row, valid := w.dropTargetSide(sideIndex(!fromLocal), x, y)
 	return !fromLocal, target, row, valid
 }
-func newTestSFTPWindowStub(owner *State, session Session, view *sftpView) *sftpWindow {
-	if view == nil {
-		view = &sftpView{}
-	}
-	w := &sftpWindow{owner: owner}
-	w.ui.split.Ratio = .5
-	localTab := w.newLocalPaneTab(0, "")
-	remoteTab := &sftpPaneTab{
-		id:              w.nextPaneTabID(),
-		owner:           w,
-		kind:            sftpPaneRemote,
-		hostID:          session.HostID,
-		sourceSessionID: session.ID,
-		session:         session,
-		view:            view,
-	}
-	remoteTab.session.files = view
-	view.detached = w
-	view.paneTab = remoteTab
-	w.panes[0] = sftpWorkspacePane{mode: sftpPaneTabs, tabs: []*sftpPaneTab{localTab}, activeTabID: localTab.id}
-	w.panes[1] = sftpWorkspacePane{mode: sftpPaneTabs, tabs: []*sftpPaneTab{remoteTab}, activeTabID: remoteTab.id}
-	return w
-}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -100,10 +101,23 @@ type fileDocument struct {
 	raw                              []byte
 	revision                         sftpclient.Revision
 	format                           filecontent.Format
-	editor                           text.Editor
-	edit                             documentEditing
-	original, pending                string
-	image                            *filecontent.Image
+	// sourceFormat is the format the bytes on disk or the server are known to
+	// be in: the format last decoded from raw. The user's unsaved encoding and
+	// line ending choices live in format; reading the original bytes again
+	// (reload, comparison) decodes with sourceFormat, never with the save
+	// choice.
+	sourceFormat filecontent.Format
+	// pendingFormat is the format the save in flight encoded the text with, so
+	// the saved bytes are decoded with the encoding they were written in.
+	pendingFormat filecontent.Format
+	// formatDirty reports that the user changed the format the text saves in
+	// (encoding or line endings) without changing the text itself, so the
+	// document has something to save even when editor matches original.
+	formatDirty       bool
+	editor            text.Editor
+	edit              documentEditing
+	original, pending string
+	image             *filecontent.Image
 	// previewMB is the preview size this document was opened under. It is
 	// captured when the file opens, so a later settings change does not resize
 	// an open document.
@@ -419,10 +433,12 @@ func (state *State) pumpFileWindows() {
 			continue
 		}
 		d.endOpening()
-		// Reload keeps an explicitly selected BOM-less encoding. A server-side
-		// BOM is authoritative; undecodable replacement bytes require a new choice.
-		if (d.window != nil || d.inMainTab) && d.image == nil && event.image == nil && d.format.Encoding != "" && !event.decoded.Format.BOM && (event.err == nil || errors.Is(event.err, filecontent.ErrChooseEncoding)) {
-			event.decoded, event.err = filecontent.Decode(event.data, d.format.Encoding, d.previewLimitBytes())
+		// Reload keeps an explicitly selected BOM-less encoding: the encoding
+		// the file was last decoded with, not an unsaved save choice. A
+		// server-side BOM is authoritative; undecodable replacement bytes
+		// require a new choice.
+		if (d.window != nil || d.inMainTab) && d.image == nil && event.image == nil && d.sourceFormat.Encoding != "" && !event.decoded.Format.BOM && (event.err == nil || errors.Is(event.err, filecontent.ErrChooseEncoding)) {
+			event.decoded, event.err = filecontent.Decode(event.data, d.sourceFormat.Encoding, d.previewLimitBytes())
 			if errors.Is(event.err, filecontent.ErrEncoding) {
 				event.err = filecontent.ErrChooseEncoding
 			}
@@ -510,8 +526,15 @@ func (d *fileDocument) fileProblem(err error) string {
 		return m.Unsupported
 	case errors.Is(err, sftpclient.ErrEndpointChanged):
 		return m.EndpointStale
+	case errors.Is(err, sftpclient.ErrRemoteChanged):
+		if d.local {
+			return m.LocalChanged
+		}
+		return m.RemoteChanged
 	case errors.Is(err, filecontent.ErrChooseEncoding):
 		return m.ChooseEncoding
+	case errors.Is(err, filecontent.ErrEncoding):
+		return m.EncodingDecode
 	default:
 		return err.Error()
 	}
@@ -524,6 +547,8 @@ func (d *fileDocument) setText(decoded filecontent.Text, err error) {
 	d.ready = err == nil
 	if errors.Is(err, filecontent.ErrChooseEncoding) {
 		d.format = filecontent.Format{}
+		d.sourceFormat = filecontent.Format{}
+		d.formatDirty = false
 		d.original = ""
 		d.editor = text.Editor{}
 		d.ui.code = components.CodeEditor{}
@@ -534,7 +559,8 @@ func (d *fileDocument) setText(decoded filecontent.Text, err error) {
 		d.problem = d.fileProblem(err)
 		return
 	}
-	d.format, d.original = decoded.Format, decoded.Value
+	d.format, d.sourceFormat, d.original = cloneFileFormat(decoded.Format), cloneFileFormat(decoded.Format), decoded.Value
+	d.formatDirty = false
 	d.loadEditor(decoded.Value)
 	d.status = d.owner.messages.FileWindow.Ready
 	if d.image != nil {
@@ -543,7 +569,7 @@ func (d *fileDocument) setText(decoded filecontent.Text, err error) {
 }
 
 func (d *fileDocument) dirty() bool {
-	return d.note == nil && d.image == nil && d.ready && d.editor.String() != d.original
+	return d.note == nil && d.image == nil && d.ready && (d.editor.String() != d.original || d.formatDirty)
 }
 
 func (d *fileDocument) markEndpointStale() {
@@ -552,7 +578,7 @@ func (d *fileDocument) markEndpointStale() {
 	}
 	d.endpointStale = true
 	d.ui.saveMenuOpen = false
-	if d.confirm == "save" || d.confirm == "reload" {
+	if d.confirm == "save" || d.confirm == "reload" || d.confirm == "conflict" {
 		d.confirm = ""
 		d.confirmCloseAfter = false
 	}
@@ -610,6 +636,7 @@ func (d *fileDocument) saveAs(closeAfter bool) {
 	}
 	d.confirm = ""
 	d.confirmCloseAfter = false
+	d.problem = ""
 	d.notices.show(d.name, fmt.Sprintf(m.SavedAsFmt, chosen), components.ToastSuccess)
 	if closeAfter {
 		d.closeAllowed()
@@ -698,6 +725,7 @@ func (d *fileDocument) saveDirect(closeAfter bool) {
 		return
 	}
 	d.pending = d.editor.String()
+	d.pendingFormat = d.format
 	d.busy = true
 	d.saveInFlight = true
 	d.closeAfter = closeAfter
@@ -751,14 +779,26 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 			d.notices.show(d.name, d.problem, components.ToastError)
 			return
 		}
+		if errors.Is(event.err, sftpclient.ErrRemoteChanged) {
+			if d.comparison.saving {
+				d.comparison.saving = false
+				d.comparison.conflict = true
+				d.status = d.owner.messages.FileWindow.CompareConflict
+				d.problem = d.status
+			} else {
+				// Keep the editor's text and let the conflict dialog be the only
+				// explanation; nothing was written to the server or local file.
+				d.problem = ""
+				d.confirm = "conflict"
+				if d.window != nil {
+					d.window.Invalidate()
+				}
+			}
+			return
+		}
 		d.problem = d.fileProblem(event.err)
 		d.notices.show(d.name, d.problem, components.ToastError)
-		if d.comparison.saving && errors.Is(event.err, sftpclient.ErrRemoteChanged) {
-			d.comparison.saving = false
-			d.comparison.conflict = true
-			d.status = d.owner.messages.FileWindow.CompareConflict
-			d.problem = d.status
-		} else if d.comparison.saving {
+		if d.comparison.saving {
 			d.comparison.saving = false
 			d.status = d.owner.messages.FileWindow.CompareReady
 		}
@@ -779,12 +819,20 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 	rev := sftpclient.NewRevision(event.data, d.endpointID)
 	rev.Epoch = d.clientEpoch
 	d.raw, d.revision = event.data, rev
-	decoded, err := filecontent.Decode(d.raw, d.format.Encoding, d.previewLimitBytes())
+	// The saved bytes are decoded in the encoding the save wrote them in,
+	// which for a comparison save may be the server copy's format.
+	format := d.pendingFormat
+	if format.Encoding == "" {
+		format = d.format
+	}
+	decoded, err := filecontent.Decode(d.raw, format.Encoding, d.previewLimitBytes())
 	if err != nil {
 		d.problem = d.fileProblem(err)
 		return
 	}
-	d.format, d.original = decoded.Format, d.pending
+	d.pendingFormat = filecontent.Format{}
+	d.format, d.sourceFormat, d.original = cloneFileFormat(decoded.Format), cloneFileFormat(decoded.Format), d.pending
+	d.formatDirty = false
 	d.status = d.owner.messages.FileWindow.Saved
 	d.problem = ""
 	d.notices.show(d.name, d.status, components.ToastSuccess)
@@ -797,29 +845,37 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 	}
 }
 
-// A comparison is of the text as the server held it when it was read, so neither a reload nor
-// a new encoding, which would replace the editor under it, is offered while one is open.
-func (d *fileDocument) reload() {
+// reload starts a fresh read of the local or server file. It reports whether
+// the read started; a caller showing a confirmation keeps it open otherwise.
+// A comparison is of the text as the server held it when it was read, so
+// neither a reload nor a new encoding, which would replace the editor under
+// it, is offered while one is open.
+func (d *fileDocument) reload() bool {
 	if d.busy || d.comparison.active || d.endpointStale || (!d.local && (d.worker == nil || (d.view != nil && d.view.reverifyPending))) {
-		return
+		return false
 	}
-	d.confirm = ""
 	d.busy = true
 	d.status = d.owner.messages.FileWindow.Loading
 	d.problem = ""
 	if d.local {
+		d.confirm = ""
 		go func() {
 			data, err := readLocalDocument(d.location, d.previewLimitBytes())
 			d.owner.postFileEvent(decodeFileEvent(d, data, err))
 		}()
-	} else if !d.worker.OpenDocument(d.location, d.previewLimitBytes()) {
+		return true
+	}
+	if !d.worker.OpenDocument(d.location, d.previewLimitBytes()) {
 		d.busy = false
 		d.closeAfter = false
 		d.afterClosed = nil
 		d.cancelFailedClose()
 		d.problem = d.owner.messages.SFTPUnavailable
 		d.notices.show(d.name, d.problem, components.ToastError)
+		return false
 	}
+	d.confirm = ""
+	return true
 }
 
 func (d *fileDocument) cancelFailedClose() {
@@ -836,17 +892,101 @@ func (d *fileDocument) chooseEncoding(name string) {
 	if d.busy || d.comparison.active {
 		return
 	}
-	if d.dirty() {
-		d.problem = d.owner.messages.FileWindow.EncodingChanged
-		d.notices.show(d.name, d.problem, components.ToastWarning)
+	if !d.ready {
+		// The bytes never decoded, so the pick is the encoding they are read
+		// with; there is no text to keep yet.
+		d.busy = true
+		raw := d.raw
+		go func() {
+			decoded, err := filecontent.Decode(raw, name, d.previewLimitBytes())
+			d.owner.postFileEvent(fileDocumentEvent{document: d, decoded: decoded, err: err, reinterpret: true})
+		}()
 		return
 	}
-	d.busy = true
-	raw := d.raw
-	go func() {
-		decoded, err := filecontent.Decode(raw, name, d.previewLimitBytes())
-		d.owner.postFileEvent(fileDocumentEvent{document: d, decoded: decoded, err: err, reinterpret: true})
-	}()
+	// A decoded document keeps its text: the pick is the encoding the next
+	// save writes, never a reinterpretation that would garble the text.
+	d.convertEncoding(name)
+}
+
+// convertEncoding changes the encoding the document saves in without touching
+// its text. The BOM flag follows the source format: converting back to it
+// restores the original BOM, and an encoding that has no byte order mark drops
+// the flag, as Encode refuses a BOM it cannot write.
+func (d *fileDocument) convertEncoding(name string) {
+	if name == "" || name == "Auto" {
+		name = "UTF-8"
+	}
+	if d.format.Encoding == name {
+		return
+	}
+	d.format.Encoding = name
+	hasBOM := d.format.BOM
+	if d.sourceFormat.Encoding == name && d.sourceFormat.BOM {
+		hasBOM = true
+	}
+	if hasBOM && !filecontent.SupportsBOM(name) {
+		hasBOM = false
+	}
+	d.format.BOM = hasBOM
+	d.syncFormatDirty()
+	d.invalidateWindows()
+}
+
+// chooseLineEnding changes the line endings the document saves with: every
+// break the text already has takes the picked ending, and new lines follow the
+// format's default.
+func (d *fileDocument) chooseLineEnding(ending string) {
+	if d.busy || !d.ready || d.comparison.active {
+		return
+	}
+	if ending != "\n" && ending != "\r\n" && ending != "\r" {
+		return
+	}
+	if d.lineEndingState() == ending {
+		return
+	}
+	d.format.LineEnding = ending
+	breaks := strings.Count(d.editor.String(), "\n")
+	d.format.Breaks = make([]string, breaks)
+	for i := range d.format.Breaks {
+		d.format.Breaks[i] = ending
+	}
+	d.syncFormatDirty()
+	d.invalidateWindows()
+}
+
+// lineEndingState is the ending every break of the text shares, or "" when
+// the breaks are mixed. A document without breaks reports its format's
+// default ending.
+func (d *fileDocument) lineEndingState() string {
+	breaks := d.format.Breaks
+	if len(breaks) == 0 {
+		return d.format.LineEnding
+	}
+	for _, b := range breaks[1:] {
+		if b != breaks[0] {
+			return ""
+		}
+	}
+	return breaks[0]
+}
+
+// syncFormatDirty recomputes formatDirty from the save format against the
+// source format, so picking the original encoding and line ending again leaves
+// nothing to save. The per-line breaks are compared as they are, so a mixed
+// source the user left alone still counts as unchanged.
+func (d *fileDocument) syncFormatDirty() {
+	source := d.sourceFormat
+	same := d.format.Encoding == source.Encoding && d.format.BOM == source.BOM &&
+		d.format.LineEnding == source.LineEnding && slices.Equal(d.format.Breaks, source.Breaks)
+	d.formatDirty = !same
+}
+
+// cloneFileFormat copies format so the source and save formats never share the
+// per-line break list.
+func cloneFileFormat(format filecontent.Format) filecontent.Format {
+	format.Breaks = append([]string(nil), format.Breaks...)
+	return format
 }
 
 func (d *fileDocument) closePending() bool {
@@ -904,7 +1044,9 @@ func (d *fileDocument) dispose() {
 		if cancel := d.note.content.imageCancel; cancel != nil {
 			cancel()
 		}
+		d.note.content.mermaid.close()
 	}
+	d.markdown.mermaid.close()
 
 	d.closeCanceled = nil
 	d.markdown.selection.EndDrag()
@@ -931,22 +1073,28 @@ func (d *fileDocument) onClosed() {
 	d.dispose()
 }
 
-func (d *fileDocument) beginComparison() {
+// beginComparison opens the compare-and-save window or reports why it cannot.
+// It reports whether the request was accepted, so a conflict dialog can stay
+// visible when the action could not run.
+func (d *fileDocument) beginComparison() bool {
+	if d.owner.options.OpenContentWindow == nil {
+		return false
+	}
 	if d.comparison.active {
 		if d.comparison.window != nil {
 			d.comparison.window.Show()
 		}
-		return
+		return true
 	}
 	if d.busy || !d.ready || d.image != nil || d.local || d.endpointStale || (d.view != nil && d.view.reverifyPending) {
-		return
+		return false
 	}
 	if !fileDiffWithinLimit(d.editor.String()) {
 		d.rejectComparisonLimit()
-		return
+		return true
 	}
 	if d.worker == nil {
-		return
+		return false
 	}
 	d.ui.saveMenuOpen = false
 	d.stopComparison()
@@ -968,7 +1116,9 @@ func (d *fileDocument) beginComparison() {
 		d.notices.show(d.name, d.problem, components.ToastError)
 		d.invalidateWindows()
 		d.resumePendingClose()
+		return false
 	}
+	return true
 }
 
 func (d *fileDocument) applyComparisonRead(event fileDocumentEvent) {
@@ -998,8 +1148,10 @@ func (d *fileDocument) applyComparisonRead(event fileDocumentEvent) {
 		return
 	}
 	decoded, err := filecontent.Decode(event.data, "", d.previewLimitBytes())
-	if d.format.Encoding != "" && !decoded.Format.BOM && (err == nil || errors.Is(err, filecontent.ErrChooseEncoding)) {
-		decoded, err = filecontent.Decode(event.data, d.format.Encoding, d.previewLimitBytes())
+	// The server's bytes are decoded with the encoding the file was last read
+	// with, not with an unsaved save choice.
+	if d.sourceFormat.Encoding != "" && !decoded.Format.BOM && (err == nil || errors.Is(err, filecontent.ErrChooseEncoding)) {
+		decoded, err = filecontent.Decode(event.data, d.sourceFormat.Encoding, d.previewLimitBytes())
 		if errors.Is(err, filecontent.ErrEncoding) {
 			err = filecontent.ErrChooseEncoding
 		}
@@ -1298,13 +1450,26 @@ func (d *fileDocument) canUploadComparison() bool {
 		c.result.Stats.Added+c.result.Stats.Removed > 0
 }
 
+// uploadFormat is the format a comparison upload writes: the picked format
+// when the user changed the encoding or line endings locally, else the server
+// copy's latest format.
+func (d *fileDocument) uploadFormat() filecontent.Format {
+	if d.formatDirty {
+		return d.format
+	}
+	return d.comparison.format
+}
+
 func (d *fileDocument) uploadComparison() {
 	if d.busy || !d.canUploadComparison() {
 		return
 	}
-	data, err := filecontent.Encode(d.editor.String(), d.comparison.format, d.previewLimitBytes())
+	// The server copy's format is kept unless the user picked an encoding or
+	// line ending locally; then the picked format is what the upload writes.
+	format := d.uploadFormat()
+	data, err := filecontent.Encode(d.editor.String(), format, d.previewLimitBytes())
 	if err != nil {
-		d.problem = fmt.Sprintf(d.owner.messages.FileWindow.EncodingLoss, d.comparison.format.Encoding)
+		d.problem = fmt.Sprintf(d.owner.messages.FileWindow.EncodingLoss, format.Encoding)
 		if !errors.Is(err, filecontent.ErrEncoding) {
 			d.problem = d.fileProblem(err)
 		}
@@ -1313,6 +1478,7 @@ func (d *fileDocument) uploadComparison() {
 	}
 	d.comparison.confirm = false
 	d.pending = d.editor.String()
+	d.pendingFormat = format
 	d.busy = true
 	d.comparison.saving = true
 	d.status = d.owner.messages.FileWindow.Uploading

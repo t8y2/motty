@@ -535,7 +535,7 @@ func (state *State) declareOneDockedRemoteToolPanel(w *remoteToolsWindow, slot i
 	}
 	state.declareDockHandle(panel, base, infoBarHeight)
 	ui.Part(partName)
-	ui.Column().Absolute().Left(base.X).Top(base.Y).Size(base.Width, base.Height).Clip().Background(w.ui.pal.workspace).
+	ui.Column().Absolute().Left(base.X).Top(base.Y).Size(base.Width, base.Height).Clip().Background(state.wallpaperSurface(w.ui.pal.workspace)).
 		DrawOver(state.remotePanelOverDraw[slot]).Children(func() {
 		declareInner(false)
 	})

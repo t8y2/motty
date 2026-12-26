@@ -109,7 +109,11 @@ func (state *State) declareAIProviderFormDialog() {
 		Title: title, Description: description, Width: aiProviderFormWidth, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitAISetFormClose, InitialFocusID: hitAISetFormName,
 	})
-	dialog.Body(func() { state.declareAIProviderForm(withError(bodyHeight, cfg.formErr)) })
+	dialog.Body(func() {
+		ui.Scroll().FillWidth().MaxHeight(dialogViewport().Height).Shrink(1).Scrollbars().Children(func() {
+			state.declareAIProviderForm(withError(bodyHeight, cfg.formErr))
+		})
+	})
 	dialog.Footer(func() {
 		if ui.Button(state.messages.Cancel).Secondary().Shrink(0).Clicked() {
 			ui.After(func() { state.aiDialogClick(hitAISetFormCancel) })
@@ -147,7 +151,9 @@ func (state *State) declareAIProviderForm(height float32) {
 			if hint != "" {
 				pathHeight = row + line
 			}
-			state.aiFormField(hitAISetFormCLIPath, &cfg.formCLIPath, m.CLIPath, m.CLIPathDefault, hint, pathHeight, aiFormFocusCLIPath, aiFormHelp{})
+			// The CLI path is a path: the keyboard's entry into it selects the
+			// whole path, so a paste replaces it (#3549).
+			state.aiFormField(hitAISetFormCLIPath, &cfg.formCLIPath, m.CLIPath, m.CLIPathDefault, hint, pathHeight, aiFormFocusCLIPath, aiFormHelp{}, ui.SelectAllOnFocus())
 		} else {
 			cfg.formKind = kind
 			if cfg.formKind != store.KindAnthropic {
@@ -403,13 +409,13 @@ type aiFormHelp struct {
 
 // aiFormField declares one labelled text field of the form: the title row, the
 // control, and the hint under it, in the form's rhythm.
-func (state *State) aiFormField(id gfx.ID, field *ui.Field, title, placeholder, hint string, height float32, focus aiFormFocus, help aiFormHelp) {
+func (state *State) aiFormField(id gfx.ID, field *ui.Field, title, placeholder, hint string, height float32, focus aiFormFocus, help aiFormHelp, opts ...ui.Option) {
 	theme := ui.PageTheme()
 	m := theme.Metrics
 	gap := m.GapItem / 2
 	ui.Column().Height(height).Children(func() {
 		state.aiFormTitle(title, help)
-		box := ui.TextField(field, title, placeholder, ui.WithID(id)).Height(m.ControlHeight).MarginSides(gap, 0, 0, 0)
+		box := ui.TextField(field, title, placeholder, append([]ui.Option{ui.WithID(id)}, opts...)...).Height(m.ControlHeight).MarginSides(gap, 0, 0, 0)
 		ui.FocusBind(box, &state.ai.cfg.formFocus, focus)
 		if hint != "" {
 			ui.Text(hint).FontSize(m.FontSizeM).Color(theme.MutedForeground).LineHeight(m.FontSizeM+7).MarginSides(gap, 0, 0, 0)

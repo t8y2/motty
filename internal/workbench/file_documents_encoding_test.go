@@ -2,7 +2,9 @@ package workbench
 
 import (
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"motty/internal/filecontent"
@@ -80,5 +82,66 @@ func TestDecodeFileEventUsesHostEncoding(t *testing.T) {
 	}
 	if event.decoded.Format.Encoding != "UTF-8" || !event.decoded.Format.BOM {
 		t.Errorf("format %q BOM=%v, want UTF-8 with BOM", event.decoded.Format.Encoding, event.decoded.Format.BOM)
+	}
+}
+
+// The web client has no content windows, so a remote file opens in a main-window
+// document tab. A non-UTF-8 file there asks for its encoding instead of failing
+// with the UTF-8-only inline editor's unsupported-encoding error (#4235).
+func TestRemoteANSIFileOpensInWebDocumentTab(t *testing.T) {
+	state, session, _, remote := openTestSFTP(t)
+	view := session.files
+	want := "中文 ANSI 文件\n第二行\n"
+	data := gbkBytes(t, want)
+	remote.mu.Lock()
+	remote.entries[view.path] = append(remote.entries[view.path], workbenchFileInfo{
+		name: "ansi.txt", size: int64(len(data)), mode: 0o644, when: time.Unix(1_700_000_300, 0),
+	})
+	remote.files[view.path+"/ansi.txt"] = data
+	remote.mu.Unlock()
+
+	state.Click(hitSFTPRefresh)
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && len(view.rows) == 3 })
+	clickSFTPRow(t, state, view, "ansi.txt")
+	state.Click(hitSFTPOpenEntry)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		state.pumpFileWindows()
+		if len(state.documentTabs) == 1 && !state.documentTabs[0].busy {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(state.documentTabs) != 1 {
+		t.Fatalf("document tabs = %d, status=%q error=%q", len(state.documentTabs), view.status, view.errorText)
+	}
+	doc := state.documentTabs[0]
+	if doc.name != "ansi.txt" || !doc.inMainTab {
+		t.Fatalf("opened document = %+v, want ansi.txt hosted in a main-window tab", doc)
+	}
+	if doc.ready || doc.status != state.messages.FileWindow.ChooseEncoding {
+		t.Fatalf("opened ANSI file: ready=%v status=%q problem=%q, want the encoding choice", doc.ready, doc.status, doc.problem)
+	}
+	if strings.Contains(strings.ToLower(doc.problem), "utf-8") || strings.Contains(strings.ToLower(view.errorText), "utf-8") {
+		t.Fatalf("ANSI file was rejected as non-UTF-8: problem=%q error=%q", doc.problem, view.errorText)
+	}
+
+	doc.chooseEncoding("GBK")
+	for time.Now().Before(deadline) {
+		state.pumpFileWindows()
+		if doc.ready && !doc.busy {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !doc.ready || doc.problem != "" {
+		t.Fatalf("choosing GBK: ready=%v problem=%q", doc.ready, doc.problem)
+	}
+	if got := doc.editor.String(); got != want {
+		t.Errorf("decoded text = %q, want %q", got, want)
+	}
+	if doc.format.Encoding != "GBK" {
+		t.Errorf("format encoding = %q, want GBK", doc.format.Encoding)
 	}
 }

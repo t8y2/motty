@@ -433,7 +433,7 @@ func (state *State) toggleSFTPFollow(session *Session) bool {
 		return true
 	}
 	if session == nil {
-		session = state.chrome.sftpPanel.session
+		session, _ = state.sessionByIDPointer(state.chrome.sftpPanel.sessionID)
 	}
 	if session == nil {
 		session, _ = state.sessionByIDPointer(state.activeSessionID)
@@ -845,6 +845,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 		state.defaultEditor = editorNone
 	}
 	state.updateAtStart = saved.UpdateCheck != "off"
+	state.updateAutoDownload = saved.UpdateAutoDownload
 	state.update.source = update.ParseSource(saved.UpdateSource)
 	state.closeAction = closeActionFromString(saved.CloseAction)
 	state.keepWindows = keepWindowsPolicyFromString(saved.KeepWindowsOnExit)

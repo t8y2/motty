@@ -322,7 +322,7 @@ func (t *Terminal) InputMove(position Position) (moves int, ok bool) {
 		}
 		target.Column = min(target.Column, limit)
 	}
-	if target.Column < len(row.cells) && row.cells[target.Column].Attr&WideTail != 0 && target.Column > 0 {
+	if target.Column < row.cellCount() && row.cellAt(target.Column).Attr&WideTail != 0 && target.Column > 0 {
 		target.Column--
 	}
 	if pointLess(target, start) {
@@ -378,9 +378,9 @@ func (t *Terminal) inputRowEnd(row *line, number uint64, cursor Point) int {
 // starts on. Shells can move across unwritten cells to paint a right prompt,
 // so the first unwritten cell after the input start ends the text.
 func inputFirstRowWidth(row *line, first int) int {
-	end := min(row.used, len(row.cells))
+	end := min(row.used, row.cellCount())
 	for column := first; column < end; column++ {
-		cell := row.cells[column]
+		cell := row.cellAt(column)
 		if cell.R == 0 && cell.Attr&WideTail == 0 && cell.tab == 0 {
 			return column
 		}
@@ -408,9 +408,8 @@ func (t *Terminal) charactersBetween(from, to Point, base uint64, cursor Point) 
 				total++
 			}
 		}
-		cells := row.cells
 		for column := first; column < stop; column++ {
-			if column >= len(cells) || cells[column].Attr&WideTail == 0 {
+			if column >= row.cellCount() || row.cellAt(column).Attr&WideTail == 0 {
 				total++
 			}
 		}

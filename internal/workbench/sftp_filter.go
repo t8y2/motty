@@ -128,7 +128,7 @@ func (state *State) SFTPInput(context app.TextInputContext) *app.TextInput {
 		return &view.textInput
 	}
 	local := view.local
-	if !folder.filterOpen || view.dialogOpen() || view.editPath != "" {
+	if !folder.filterOpen || view.dialogOpen() {
 		return nil
 	}
 	input := &folder.filterInput
@@ -159,7 +159,6 @@ func (state *State) applySFTPFilterText(view *sftpView, folder *sftpFolder, even
 	before := editor.String()
 	event.Apply(editor)
 	if editor.String() != before {
-		folder.rememberSelection()
 		state.applySFTPFilter(view, folder, false)
 	}
 	next := app.TextStateOf(folder.filterInputEditor())
@@ -193,27 +192,22 @@ func (state *State) clickSFTPFilter(view *sftpView, id gfx.ID) bool {
 		folder.filterOpen = !folder.filterOpen
 		return true
 	case hitSFTPFilterClear:
-		folder.rememberSelection()
 		folder.clearFilter()
 		state.applySFTPFilter(view, folder, false)
 		return true
 	case hitSFTPFilterMatchCase:
-		folder.rememberSelection()
 		folder.filterMatchCase = !folder.filterMatchCase
 		state.applySFTPFilter(view, folder, false)
 		return true
 	case hitSFTPFilterWildcard:
-		folder.rememberSelection()
 		folder.toggleFilterMode(sftpFilterWildcard)
 		state.applySFTPFilter(view, folder, false)
 		return true
 	case hitSFTPFilterRegexp:
-		folder.rememberSelection()
 		folder.toggleFilterMode(sftpFilterRegexp)
 		state.applySFTPFilter(view, folder, false)
 		return true
 	case hitSFTPHiddenToggle:
-		folder.rememberSelection()
 		folder.showHidden = !folder.showHidden
 		folder.revealedHidden = ""
 		state.rememberSFTPShowHidden(view.local, folder.showHidden)
@@ -264,7 +258,7 @@ func (state *State) sftpHeaderMenuOwns(id gfx.ID) bool {
 	if w := state.activeSFTPWindow(); w != nil {
 		tab := w.activeSideTab()
 		return state.modal == modalNone && !state.transfers.open && tab != nil && tab.view != nil &&
-			tab.view.dialog == sftpDialogNone && tab.view.editPath == ""
+			tab.view.dialog == sftpDialogNone
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	return ok && state.sftpHeaderMenuAvailable(session.files)
@@ -284,7 +278,7 @@ func (state *State) sftpFilterShortcut(target gfx.ID) (gfx.EventResult, bool) {
 			session, local, ok = panelSession, target, true
 		}
 	}
-	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files.editPath != "" || session.files.dialogOpen() {
+	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files.dialogOpen() {
 		return gfx.EventResult{}, false
 	}
 	if local != hitSFTPFilter && !session.files.active().onListSurface(local) {
@@ -348,6 +342,27 @@ func (state *State) declareSFTPFilterError(folder *sftpFolder, id gfx.ID) ui.Box
 }
 
 func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSelection bool) {
+	var place sftpFilterPlace
+	if !clearSelection {
+		place = folder.filterPlace()
+	}
+	state.applySFTPFilterAt(view, folder, clearSelection, place)
+}
+
+// Capture names before a refresh or deletion reuses the listing array.
+type sftpFilterPlace struct{ top, anchor, selected string }
+
+func (folder *sftpFolder) filterPlace() sftpFilterPlace {
+	name := func(i int) string {
+		if i >= 0 && i < len(folder.rows) {
+			return folder.rows[i].entry.Name
+		}
+		return ""
+	}
+	return sftpFilterPlace{name(folder.first), name(folder.anchor), name(folder.selected)}
+}
+
+func (state *State) applySFTPFilterAt(view *sftpView, folder *sftpFolder, clearSelection bool, place sftpFilterPlace) {
 	// While the list shows search results its place is a place among them, not
 	// among the folder's rows below; it comes back after the rows are rebuilt.
 	shownFirst, shownOffset := folder.first, folder.scrollOffset
@@ -360,7 +375,7 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 		order = view.paneTab.sort
 		view.detached.markTabSelectionChanged(view.paneTab)
 	}
-	folder.filterRows(order, clearSelection)
+	folder.filterRows(order, clearSelection, place)
 	folder.filterUI.Invalid = folder.filterError != ""
 	folder.filterUI.Hint = state.sftpFilterErrorText(folder)
 	state.refreshLocalCoverage(folder)
@@ -377,25 +392,13 @@ func (state *State) applySFTPFilter(view *sftpView, folder *sftpFolder, clearSel
 	state.syncSFTPSearch(view, folder)
 }
 
-func (folder *sftpFolder) filterRows(order sftpWindowSort, clearSelection bool) {
+func (folder *sftpFolder) filterRows(order sftpWindowSort, clearSelection bool, place sftpFilterPlace) {
 	filter := newSFTPFilterMatcher(folder.filterInputEditor().String(), folder.filterOptions())
 	folder.filterError = filter.invalid
 	oldFirst, oldAnchor, oldSelected := folder.first, folder.anchor, folder.selected
-	topName, anchorName, selectedName := "", "", ""
-	if !clearSelection {
-		if oldFirst >= 0 && oldFirst < len(folder.rows) {
-			topName = folder.rows[oldFirst].entry.Name
-		}
-		if oldAnchor >= 0 && oldAnchor < len(folder.rows) {
-			anchorName = folder.rows[oldAnchor].entry.Name
-		}
-		if oldSelected >= 0 && oldSelected < len(folder.rows) {
-			selectedName = folder.rows[oldSelected].entry.Name
-		}
-	}
 	rows := folder.rows[:0]
-	if cap(rows) < len(folder.allRows) {
-		rows = make([]sftpRow, 0, len(folder.allRows))
+	if cap(rows) < len(folder.allRows) || cap(rows) > 2*len(folder.allRows) {
+		rows = make([]*sftpRow, 0, len(folder.allRows))
 	}
 	folder.hiddenMatch = false
 	for _, index := range folder.orderedIndexes(order) {
@@ -410,24 +413,27 @@ func (folder *sftpFolder) filterRows(order sftpWindowSort, clearSelection bool) 
 		}
 		// Hidden checks must not be resurrected when the filter is cleared.
 		if clearSelection || hidden || !match {
-			row.selected, row.cells[0] = false, ""
+			row.selected = false
 		}
 		if hidden || !match {
 			folder.visibleAt[index] = -1
 			continue
 		}
 		folder.visibleAt[index] = len(rows)
-		rows = append(rows, *row)
-		rows[len(rows)-1].matchStart, rows[len(rows)-1].matchEnd = start, end
+		row.matchStart, row.matchEnd = start, end
+		rows = append(rows, row)
+	}
+	if len(rows) < len(folder.rows) {
+		clear(folder.rows[len(rows):])
 	}
 	folder.rows = rows
 	if clearSelection || len(rows) == 0 {
 		folder.selected, folder.anchor, folder.first = -1, -1, 0
 		return
 	}
-	folder.first = folder.filteredPosition(topName, min(oldFirst, max(0, len(rows)-max(folder.visibleRows, 1))))
-	folder.anchor = folder.filteredPosition(anchorName, min(oldAnchor, len(rows)-1))
-	folder.selected = folder.filteredPosition(selectedName, min(oldSelected, len(rows)-1))
+	folder.first = folder.filteredPosition(place.top, min(oldFirst, max(0, len(rows)-max(folder.visibleRows, 1))))
+	folder.anchor = folder.filteredPosition(place.anchor, min(oldAnchor, len(rows)-1))
+	folder.selected = folder.filteredPosition(place.selected, min(oldSelected, len(rows)-1))
 }
 
 // If the old row disappeared, the previous filter picked the fallback row
@@ -487,7 +493,7 @@ func (state *State) declareLocalCoverage(folder *sftpFolder, id gfx.ID) {
 	})
 }
 
-func sftpRowNameIndex(rows []sftpRow, name string) int {
+func sftpRowNameIndex(rows []*sftpRow, name string) int {
 	if name == "" {
 		return -1
 	}
@@ -701,22 +707,4 @@ func sftpRuneByteOffset(value string, runes int) int {
 		count++
 	}
 	return len(value)
-}
-
-// The visible copy owns user selection; retain it when rebuilding from the
-// complete listing, and never resurrect a checkmark hidden by an earlier query.
-func (folder *sftpFolder) rememberSelection() {
-	var selected map[string]struct{}
-	for _, row := range folder.rows {
-		if row.selected {
-			if selected == nil {
-				selected = make(map[string]struct{})
-			}
-			selected[row.entry.Name] = struct{}{}
-		}
-	}
-	for index := range folder.allRows {
-		_, folder.allRows[index].selected = selected[folder.allRows[index].entry.Name]
-		folder.allRows[index].cells[0] = sftpSelectionCell(folder.allRows[index].selected)
-	}
 }

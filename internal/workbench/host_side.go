@@ -484,13 +484,14 @@ func (state *State) hostSideCanDrop(from, to int, where ui.TreeDrop) bool {
 // its subgroups in the tree alone, leaving the list beside it as it is.
 func (state *State) hostSideChanges() {
 	side := &state.hostSide
-	if i, ok := side.tree.Toggled(); ok {
+	fold := treeClickOnce(ui.Canvas())
+	if i, ok := side.tree.Toggled(); ok && fold {
 		if row, found := state.hostSideEntry(i); found && row.Kind == hostSideRowGroup {
 			group := row.GroupIndex
 			ui.After(func() { state.toggleHostSideGroup(group) })
 		}
 	}
-	if i, ok := side.tree.Chosen(); ok {
+	if i, ok := side.tree.Chosen(); ok && fold {
 		if row, found := state.hostSideEntry(i); found {
 			switch row.Kind {
 			case hostSideRowAll:

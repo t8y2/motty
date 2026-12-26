@@ -182,7 +182,7 @@ func (s *State) storeNoteTreeSelection(n *notesUI, id string) bool {
 		if n.selected != "" {
 			n.selected = ""
 			n.noteDraft = &noteDraft{}
-			n.clearNoteImages()
+			n.clearNotePreview()
 			n.view.clearPreviewSelection()
 		}
 		return true

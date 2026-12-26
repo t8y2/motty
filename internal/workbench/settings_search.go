@@ -589,6 +589,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, tools.BgGroup, tools.BgGroup, "")
 	row(settingsTerminal, tools.BgEnabled, "")
 	row(settingsTerminal, tools.BgRow, tools.BgRowNone)
+	row(settingsTerminal, tools.BgGlobal, "")
 	row(settingsTerminal, tools.BgHideApplication, tools.BgHideApplicationDescription)
 	row(settingsTerminal, tools.BgVisibility, "")
 	row(settingsTerminal, tools.BgBlur, "")
@@ -631,7 +632,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsTerminal, tools.CopyCredentialConfirmRow, "")
 	group(settingsTerminal, m.SettingsSecLocal, m.SettingsSecLocal, "")
 	if localShellSettingVisible() {
-		row(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription)
+		rowSearch(settingsTerminal, m.SettingsLocalShell, m.SettingsLocalShellDescription, "WSL 自定义 Shell 自訂 Shell custom shell")
 		row(settingsTerminal, m.SettingsLocalStartupCommands, m.SettingsLocalStartupDescription)
 	}
 	row(settingsTerminal, m.SettingsLocalStart, m.SettingsLocalStartDescription)
@@ -723,7 +724,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 		state.messages.SettingsManage+" "+state.messages.ProxyProfiles.Add)
 	group(settingsConnection, m.SettingsSecSSH, m.SettingsSecSSH, "")
 	row(settingsConnection, m.SettingsSSHSavePasswordByDefault, "")
-	row(settingsConnection, m.SettingsSSHAcceptNewHostKeys, m.SettingsSSHAcceptNewHostKeysDescription+" accept-new known_hosts")
+	rowSearch(settingsConnection, m.SettingsSSHAcceptNewHostKeys, m.SettingsSSHAcceptNewHostKeysDescription, "StrictHostKeyChecking accept-new known_hosts")
 	// The agent row is found by the password managers whose keys it offers,
 	// which its label never names.
 	agentAlias := "1Password Bitwarden ssh-agent SSH_AUTH_SOCK"
@@ -992,6 +993,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if !updatesManagedByServer() {
 		row(settingsUpdates, tools.GeneralUpdateSource, tools.GeneralUpdateSourceDescription)
 		row(settingsUpdates, tools.GeneralUpdateStartup, tools.GeneralUpdateStartupDescription)
+		if state.supportsInPlaceUpdate() {
+			row(settingsUpdates, tools.GeneralUpdateAutoDownload, tools.GeneralUpdateAutoDownloadDescription)
+		}
 		row(settingsUpdates, tools.GeneralUpdate, tools.GeneralUpdateDescription)
 	}
 	group(settingsUpdates, tools.ChangelogTitle, tools.ChangelogTitle, "")

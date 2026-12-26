@@ -477,10 +477,8 @@ func (info workbenchFileInfo) ModTime() time.Time { return info.when }
 func (info workbenchFileInfo) IsDir() bool        { return info.mode.IsDir() }
 func (info workbenchFileInfo) Sys() any           { return nil }
 
-func openTestSFTP(t testing.TB) (*State, *Session, *fakeConn, *workbenchSFTPRemote) {
-	t.Helper()
-	state, _, fake, _ := liveSession(t)
-	remote := &workbenchSFTPRemote{
+func testSFTPRemote() *workbenchSFTPRemote {
+	return &workbenchSFTPRemote{
 		cwd: "/home/test",
 		entries: map[string][]os.FileInfo{
 			"/home/test": {
@@ -496,6 +494,12 @@ func openTestSFTP(t testing.TB) (*State, *Session, *fakeConn, *workbenchSFTPRemo
 			"/home/test/docs/guide.md": []byte("guide\n"),
 		},
 	}
+}
+
+func openTestSFTP(t testing.TB) (*State, *Session, *fakeConn, *workbenchSFTPRemote) {
+	t.Helper()
+	state, _, fake, _ := liveSession(t)
+	remote := testSFTPRemote()
 	fake.mu.Lock()
 	fake.sftp = remote
 	fake.mu.Unlock()
@@ -564,71 +568,6 @@ func replaceSFTPDialogText(t testing.TB, state *State, value string) {
 	editor.Insert(value)
 }
 
-func openSFTPTextEditor(t testing.TB, state *State, session *Session, name string) *sftpView {
-	t.Helper()
-	view := session.files
-	clickSFTPRow(t, state, view, name)
-	state.Click(hitSFTPOpenEntry)
-	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.editPath != "" })
-	return session.files
-}
-
-func replaceSFTPText(t testing.TB, state *State, value string) {
-	t.Helper()
-	editor := state.EditorFor(hitSFTPEditor)
-	if editor == nil {
-		t.Fatal("SFTP text editor is unavailable")
-	}
-	editor.SetSelection(text.Range{End: editor.RuneCount()})
-	editor.Insert(value)
-}
-
-// sftpPageButtonHit finds the page control with this accessible label.
-func sftpPageButtonHit(canvas *gfx.Canvas, label string) (gfx.Hit, bool) {
-	for _, hit := range canvas.Hits() {
-		if hit.Label == label && hit.Role == gfx.RoleButton {
-			return hit, true
-		}
-	}
-	return gfx.Hit{}, false
-}
-
-// clickSFTPPageButton paints the window and delivers a click's event pass to
-// the files page control with this label, which acts while it is declared.
-func clickSFTPPageButton(t testing.TB, state *State, label string) {
-	t.Helper()
-	size := gfx.Size{Width: 1400, Height: 900}
-	var canvas gfx.Canvas
-	state.Paint(&canvas, size)
-	hit, ok := sftpPageButtonHit(&canvas, label)
-	if !ok {
-		t.Fatalf("no files control labeled %q", label)
-	}
-	if hit.Disabled || hit.Block {
-		t.Fatalf("files control %q is not actionable (disabled=%v blocked=%v)", label, hit.Disabled, hit.Block)
-	}
-	var pass gfx.Canvas
-	pass.BeginEventPass(hit.ID, gfx.ClickInfo{})
-	state.Paint(&pass, size)
-	pass.EndEventPass()
-}
-
-// clickSFTPWindowButton is clickSFTPPageButton for a file window's own canvas.
-func clickSFTPWindowButton(t testing.TB, w *sftpWindow, label string) {
-	t.Helper()
-	size := gfx.Size{Width: 640, Height: 400}
-	var canvas gfx.Canvas
-	w.paint(&canvas, size)
-	hit, ok := sftpPageButtonHit(&canvas, label)
-	if !ok {
-		t.Fatalf("no window control labeled %q", label)
-	}
-	var pass gfx.Canvas
-	pass.BeginEventPass(hit.ID, gfx.ClickInfo{})
-	w.paint(&pass, size)
-	pass.EndEventPass()
-}
-
 func TestSFTPBrowseAndDownload(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
@@ -669,185 +608,6 @@ func TestSFTPBrowseAndDownload(t *testing.T) {
 	}
 	if requested.SuggestedName != "notes.txt" || requested.DefaultExtension != "txt" {
 		t.Fatalf("save options = %+v", requested)
-	}
-}
-
-// A long line of a remote file wraps in the editor instead of running off its
-// edge, and Up and Down go by the rows it wrapped to.
-func TestSFTPTextEditorWrapsLongLinesAndMovesByRow(t *testing.T) {
-	state, session, _, _ := openTestSFTP(t)
-	view := openSFTPTextEditor(t, state, session, "notes.txt")
-	replaceSFTPText(t, state, strings.Repeat("a long line of configuration that wraps ", 12)+"\nshort")
-	canvas, _ := paintAt(state, gfx.Size{Width: 1400, Height: 900})
-	box := panelHit(t, canvas, contextID(hitSFTPEditor))
-	rows := 0
-	for _, text := range canvas.Texts() {
-		if text.Bounds.Y > box.Bounds.Y && text.Bounds.Y < box.Bounds.Y+box.Bounds.Height && text.Bounds.X >= box.Bounds.X && text.Bounds.X < box.Bounds.X+box.Bounds.Width {
-			rows++
-			if got := canvas.TextWidthWeight(text.Value, 13, gfx.WeightRegular); got > box.Bounds.Width {
-				t.Errorf("row %q is %v wide in an editor %v wide", text.Value, got, box.Bounds.Width)
-			}
-		}
-	}
-	if rows < 3 {
-		t.Fatalf("the file's long line took %d rows", rows)
-	}
-	end := view.editEditor.Caret()
-	if result := state.Key(gfx.KeyEvent{Key: gfx.KeyUp, Target: contextID(hitSFTPEditor)}); !result.Handled || view.editEditor.Caret() >= end {
-		t.Fatalf("Up from the end: caret %d -> %d, %+v", end, view.editEditor.Caret(), result)
-	}
-}
-
-func TestSFTPRemoteTextEditorOpensAndSavesAtomically(t *testing.T) {
-	state, session, _, remote := openTestSFTP(t)
-	view := openSFTPTextEditor(t, state, session, "notes.txt")
-	if view.editPath != "/home/test/notes.txt" || view.editEditor.String() != "hello world" {
-		t.Fatalf("editor = path %q value %q", view.editPath, view.editEditor.String())
-	}
-	if editor := state.EditorFor(hitSFTPEditor); editor != &view.editEditor {
-		t.Fatalf("resolved editor = %p, want %p", editor, &view.editEditor)
-	}
-
-	replaceSFTPText(t, state, "saved remotely\n中文\n")
-	if !sftpEditorDirty(view) {
-		t.Fatal("typing did not make the editor dirty")
-	}
-	clickSFTPPageButton(t, state, state.messages.SFTPEditSave)
-	waitSFTP(t, state, session, func(view *sftpView) bool {
-		return !view.busy && !sftpEditorDirty(view) && view.status == state.messages.SFTPEditSaved
-	})
-	remote.mu.Lock()
-	content := append([]byte(nil), remote.files[view.editPath]...)
-	temporaryCount := 0
-	for remotePath := range remote.files {
-		if strings.Contains(remotePath, ".edit-") {
-			temporaryCount++
-		}
-	}
-	remote.mu.Unlock()
-	if string(content) != "saved remotely\n中文\n" || temporaryCount != 0 {
-		t.Fatalf("remote content = %q, temporaries = %d", content, temporaryCount)
-	}
-
-	clickSFTPPageButton(t, state, state.messages.SFTPEditBack)
-	if view.editPath != "" || state.EditorFor(hitSFTPEditor) != nil {
-		t.Fatalf("editor stayed open: %+v", view)
-	}
-}
-
-func TestSFTPRemoteTextEditorPreservesLocalEditsOnConflict(t *testing.T) {
-	state, session, _, remote := openTestSFTP(t)
-	view := openSFTPTextEditor(t, state, session, "notes.txt")
-	replaceSFTPText(t, state, "my local edits\n")
-	remote.mu.Lock()
-	remote.files[view.editPath] = []byte("server changed\n")
-	remote.putEntryLocked(view.path, workbenchFileInfo{
-		name: path.Base(view.editPath), size: int64(len("server changed\n")), mode: 0o644, when: time.Unix(1_700_002_000, 0),
-	})
-	remote.mu.Unlock()
-
-	clickSFTPPageButton(t, state, state.messages.SFTPEditSave)
-	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.dialog == sftpDialogRemoteChanged })
-	if view.editEditor.String() != "my local edits\n" || view.errorText != state.messages.SFTPEditConflict {
-		t.Fatalf("conflict editor = %q error = %q", view.editEditor.String(), view.errorText)
-	}
-	state.Click(hitSFTPDialogCancel)
-	if view.dialog != sftpDialogNone || view.editEditor.String() != "my local edits\n" {
-		t.Fatalf("keeping edits changed state: %+v", view)
-	}
-
-	clickSFTPPageButton(t, state, state.messages.SFTPEditReload)
-	if view.dialog != sftpDialogReloadEdit {
-		t.Fatalf("reload confirmation = %v", view.dialog)
-	}
-	state.Click(hitSFTPDialogSubmit)
-	waitSFTP(t, state, session, func(view *sftpView) bool {
-		return !view.busy && view.dialog == sftpDialogNone && view.editEditor.String() == "server changed\n"
-	})
-}
-
-func TestSFTPRemoteTextEditorConfirmsDiscard(t *testing.T) {
-	state, session, _, _ := openTestSFTP(t)
-	view := openSFTPTextEditor(t, state, session, "notes.txt")
-	replaceSFTPText(t, state, "unsaved")
-	clickSFTPPageButton(t, state, state.messages.SFTPEditBack)
-	if view.dialog != sftpDialogDiscardEdit || view.editPath == "" {
-		t.Fatalf("discard confirmation = %+v", view)
-	}
-	state.Click(hitSFTPDialogCancel)
-	if view.editEditor.String() != "unsaved" {
-		t.Fatalf("cancel discard lost edits: %q", view.editEditor.String())
-	}
-	clickSFTPPageButton(t, state, state.messages.SFTPEditBack)
-	state.Click(hitSFTPDialogSubmit)
-	if view.editPath != "" || view.dialog != sftpDialogNone {
-		t.Fatalf("discard did not close editor: %+v", view)
-	}
-}
-
-func TestSFTPRemoteTextEditorIsDestroyedOnDisconnect(t *testing.T) {
-	state, session, fake, _ := openTestSFTP(t)
-	view := openSFTPTextEditor(t, state, session, "notes.txt")
-	replaceSFTPText(t, state, "sensitive unsaved draft")
-	worker := view.worker
-	fake.set(func(status *sshconn.Status) {
-		status.Phase = sshconn.PhaseClosed
-		status.Err = errors.New("connection lost")
-	})
-	state.Wake()
-	if session.files != nil || state.EditorFor(hitSFTPEditor) != nil {
-		t.Fatalf("disconnect retained SFTP editor: %+v", session.files)
-	}
-	select {
-	case <-worker.Done():
-	case <-time.After(time.Second):
-		t.Fatal("disconnect did not stop the SFTP worker")
-	}
-}
-
-func TestSFTPRemoteTextEditorIsDestroyedWhenSessionCloses(t *testing.T) {
-	state, session, _, _ := openTestSFTP(t)
-	view := openSFTPTextEditor(t, state, session, "notes.txt")
-	replaceSFTPText(t, state, "unsaved session draft")
-	worker := view.worker
-	state.closeSession(session.ID)
-	if _, ok := state.sessionByID(session.ID); ok || state.EditorFor(hitSFTPEditor) != nil {
-		t.Fatal("closed session retained its SFTP editor")
-	}
-	select {
-	case <-worker.Done():
-	case <-time.After(time.Second):
-		t.Fatal("closing the session did not stop the SFTP worker")
-	}
-}
-
-func TestSFTPRemoteTextEditorPaintsStableControls(t *testing.T) {
-	state, session, _, _ := openTestSFTP(t)
-	openSFTPTextEditor(t, state, session, "notes.txt")
-	var canvas gfx.Canvas
-	size := gfx.Size{Width: 1400, Height: 900}
-	state.Paint(&canvas, size)
-	if _, ok := canvas.NextFrame(); ok {
-		t.Fatal("idle SFTP editor requested another frame")
-	}
-	if _, ok := hitByID(&canvas, contextID(hitSFTPEditor)); !ok {
-		t.Fatal("missing editor hit")
-	}
-	for _, label := range []string{state.messages.SFTPEditSave, state.messages.SFTPEditBack, state.messages.SFTPEditReload} {
-		if _, ok := sftpPageButtonHit(&canvas, label); !ok {
-			t.Fatalf("missing editor control %q", label)
-		}
-	}
-	// AllocsPerRun counts every goroutine's allocations: the session's own
-	// background work (its completion catalog, its log) must be done first.
-	settleSessionBackground(t, state)
-	state.Paint(&canvas, size)
-	allocations := testing.AllocsPerRun(100, func() {
-		canvas.Reset()
-		state.Paint(&canvas, size)
-	})
-	if allocations != 0 {
-		t.Fatalf("SFTP editor steady-state paint allocations = %v", allocations)
 	}
 }
 
@@ -1988,7 +1748,8 @@ func TestSFTPListScrollsDownWithPositiveDeltaOnlyOverThePanel(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
 	entries := sftpTestEntries(100)
-	view.rows = prepareSFTPRows(view.rows, entries)
+	view.setListingRows(prepareSFTPRows(nil, entries))
+	view.filterRows(view.sortOrder, true, sftpFilterPlace{})
 	view.first = 0
 	size := gfx.Size{Width: 1400, Height: 900}
 	var canvas gfx.Canvas
@@ -2198,7 +1959,8 @@ func TestSFTPDragReleaseKeepsASubRowOffsetAndWheelUpReturnsToTheTop(t *testing.T
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
 	entries := sftpTestEntries(100)
-	view.rows = prepareSFTPRows(view.rows, entries)
+	view.setListingRows(prepareSFTPRows(nil, entries))
+	view.filterRows(view.sortOrder, true, sftpFilterPlace{})
 	view.first = 0
 	size := gfx.Size{Width: 1400, Height: 900}
 	var canvas gfx.Canvas
@@ -2458,9 +2220,18 @@ func TestSFTPDoubleClickEntersFoldersAndOpensFiles(t *testing.T) {
 	state.Click(hitSFTPUp)
 	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && view.path == "/home/test" })
 	press(file, 2)
-	waitSFTP(t, state, session, func(view *sftpView) bool { return view.editPath != "" })
-	if view.editName != "notes.txt" {
-		t.Fatalf("opened %q for editing", view.editName)
+	var opened *fileDocument
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		state.pumpFileWindows()
+		if len(state.documentTabs) == 1 && !state.documentTabs[0].busy {
+			opened = state.documentTabs[0]
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if opened == nil || opened.name != "notes.txt" || opened.editor.String() != "hello world" {
+		t.Fatalf("opened document = %+v", opened)
 	}
 }
 
@@ -3000,11 +2771,6 @@ func TestSFTPLocateTerminalBackgroundMenu(t *testing.T) {
 		t.Fatal("locate should not appear on an SSH session's local pane")
 	}
 	view.local = false
-	view.detached = &sftpWindow{}
-	if _, ok := row(); ok {
-		t.Fatal("locate should not appear in a detached file window")
-	}
-	view.detached = nil
 	session.host.System = sshconn.SystemWindows
 	if item, ok := row(); !ok || !item.Disabled {
 		t.Fatalf("Windows host locate = %+v, present %v", item, ok)
@@ -3031,6 +2797,15 @@ func TestSFTPLocateTerminalBackgroundMenu(t *testing.T) {
 	}
 	if state.sftpMenu.open {
 		t.Fatal("choosing locate left the context menu open")
+	}
+
+	// The terminal worker still owns its view. Use a separate workspace view.
+	state.openSFTPWindow(session)
+	tab := state.sftpWorkspace.testRemoteTab()
+	waitSFTPWorkspace(t, state, func() bool { return tab.ready() && !tab.view.busy })
+	tab.view.sftpFolder.clearSelection()
+	if sftpMenuRowIDs(state.sftpMenuRows(&tab.session, tab.view))[hitSFTPMenuLocateTerminal] {
+		t.Fatal("locate should not appear in a detached file window")
 	}
 }
 

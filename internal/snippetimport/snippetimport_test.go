@@ -114,7 +114,7 @@ func TestParseNetcattySnippets(t *testing.T) {
 
 func TestParseBareArrayUsesEitherFieldSet(t *testing.T) {
 	data := []byte(`[
-		{"name": "Motty style", "command": "ls", "group": "Files", "run": false},
+		{"name": "Motty style", "command": "ls", "group": "Files", "run": false, "no_bar_hint": true},
 		{"label": "Client style", "command": "pwd", "package": "Dirs"}
 	]`)
 	result, err := Parse(data)
@@ -124,7 +124,7 @@ func TestParseBareArrayUsesEitherFieldSet(t *testing.T) {
 	if len(result.Entries) != 2 || result.Skipped != 0 {
 		t.Fatalf("got %d entries, %d skipped", len(result.Entries), result.Skipped)
 	}
-	if result.Entries[0].Name != "Motty style" || result.Entries[0].Group != "Files" || result.Entries[0].Run {
+	if result.Entries[0].Name != "Motty style" || result.Entries[0].Group != "Files" || result.Entries[0].Run || !result.Entries[0].NoBarHint {
 		t.Fatalf("first entry = %+v", result.Entries[0])
 	}
 	if result.Entries[1].Name != "Client style" || result.Entries[1].Group != "Dirs" || !result.Entries[1].Run {

@@ -86,6 +86,9 @@ type aiLoaded struct {
 // aiAttachPaths starts reading the files at paths so they can be attached. The
 // reading is off the window's thread: a file may be on a slow disk or share.
 func (state *State) aiAttachPaths(paths []string) {
+	if state.ai.panel.editRow > 0 {
+		return // editing a sent question changes its words, not its files
+	}
 	room := state.aiAttachRoom(len(paths))
 	if paths = paths[:room]; len(paths) == 0 {
 		return
@@ -119,6 +122,9 @@ func (state *State) aiAttachRoom(count int) int {
 // pasting nothing is not a mistake. The clipboard is read now and not before,
 // as asking another program what it holds can take a while.
 func (state *State) aiPasteImage() {
+	if state.ai.panel.editRow > 0 {
+		return
+	}
 	m := state.messages.AIPanel
 	data, err := state.options.ClipboardImagePNG()
 	switch {
@@ -153,6 +159,9 @@ func (state *State) aiPasteImage() {
 // the part that worked. The files' names are on the clipboard as text as
 // well, which is why the caller asks here before it inserts any.
 func (state *State) aiPasteFiles() bool {
+	if state.ai.panel.editRow > 0 {
+		return false
+	}
 	paths, err := state.options.ClipboardFiles()
 	if err != nil || len(paths) == 0 {
 		return false
@@ -182,7 +191,7 @@ func isLongAIText(text string) bool {
 
 // aiPasteText attaches text as a file waiting in the message box.
 func (state *State) aiPasteText(text string) {
-	if strings.TrimSpace(text) == "" {
+	if strings.TrimSpace(text) == "" || state.ai.panel.editRow > 0 {
 		return
 	}
 	m := state.messages.AIPanel
@@ -451,7 +460,7 @@ func aiHasAttachments(history []llm.Message, sent string) bool {
 // aiDropsOnPanel reports whether files dropped at the point would be attached: it
 // is on the assistant panel, and nothing modal is open over it.
 func (state *State) aiDropsOnPanel(x, y float32) bool {
-	return state.aiPanelVisible() && state.modal == modalNone && state.ai.panel.rect.Width > 0 && pointInRect(x, y, state.ai.panel.rect)
+	return state.ai.panel.editRow == 0 && state.aiPanelVisible() && state.modal == modalNone && state.ai.panel.rect.Width > 0 && pointInRect(x, y, state.ai.panel.rect)
 }
 
 // aiDropHover follows files being dragged over the panel and reports whether the

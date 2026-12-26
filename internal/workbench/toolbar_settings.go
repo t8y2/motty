@@ -112,7 +112,16 @@ func (prefs *toolbarPreferences) entries(group toolbarGroup) []toolbarEntry {
 	return prefs.layouts[group]
 }
 
+// The upload dropdown already contains folder upload. The standalone
+// folder action and its saved switch are available when the dropdown is off.
+func (state *State) toolbarEntryAvailable(group toolbarGroup, id gfx.ID) bool {
+	return group != toolbarSFTP || id != hitSFTPUploadDirectory || !state.toolbars.entryEnabled(toolbarSFTP, hitSFTPUpload)
+}
+
 func (state *State) toolbarVisible(group toolbarGroup, id gfx.ID) bool {
+	if !state.toolbarEntryAvailable(group, id) {
+		return false
+	}
 	if state.elevated && elevatedHidesTool(id) {
 		return false
 	}
@@ -126,7 +135,11 @@ func (state *State) toolbarVisible(group toolbarGroup, id gfx.ID) bool {
 	if group == toolbarTerminal && id == hitToolbarLatency {
 		return state.terminalShowLatency
 	}
-	for _, entry := range state.toolbars.entries(group) {
+	return state.toolbars.entryEnabled(group, id)
+}
+
+func (prefs *toolbarPreferences) entryEnabled(group toolbarGroup, id gfx.ID) bool {
+	for _, entry := range prefs.entries(group) {
 		if spec, ok := toolbarSpecFor(group, entry.Key); ok && spec.id == id {
 			return entry.Enabled
 		}

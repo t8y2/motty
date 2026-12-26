@@ -24,14 +24,65 @@ type SearchMatch struct {
 	End   BufferPosition
 }
 
+// SearchRange limits a search to the cells of one selection in the retained
+// buffer. Start and End are inclusive buffer positions. Block selects the
+// rectangle of columns between them on every line; otherwise every cell from
+// Start to End belongs to the range. A match is kept only when all its cells
+// fall inside the range.
+type SearchRange struct {
+	Start, End BufferPosition
+	Block      bool
+}
+
+func (r SearchRange) contains(match SearchMatch) bool {
+	if r.Block {
+		if match.Start.Line != match.End.Line {
+			return false
+		}
+		return match.Start.Line >= r.Start.Line && match.Start.Line <= r.End.Line &&
+			match.Start.Column >= r.Start.Column && match.End.Column-1 <= r.End.Column
+	}
+	if searchPositionLess(match.Start, r.Start) {
+		return false
+	}
+	end := BufferPosition{Line: match.End.Line, Column: match.End.Column - 1}
+	return !searchPositionLess(r.End, end)
+}
+
+func searchPositionLess(left, right BufferPosition) bool {
+	return left.Line < right.Line || left.Line == right.Line && left.Column < right.Column
+}
+
+// lines is the retained-buffer line span a search can match inside the range.
+func (r SearchRange) lines(count int) (first, last int) {
+	first = clampInt(r.Start.Line, 0, count)
+	last = clampInt(r.End.Line+1, first, count)
+	return first, last
+}
+
 // SearchOptions says how a search reads its query: whether case matters, whether
-// a match must stand as a whole word, and whether the query is a regular
-// expression. The zero value is the default a plain find bar uses: a
-// case-insensitive literal search.
+// a match must stand as a whole word, whether the query is a regular
+// expression, and an optional selection the matches must lie in. The zero
+// value is the default a plain find bar uses: a case-insensitive literal
+// search over the whole retained buffer.
 type SearchOptions struct {
 	MatchCase bool
 	WholeWord bool
 	Regexp    bool
+	Range     *SearchRange
+}
+
+// filtered returns add with the range checked when there is one.
+func (o SearchOptions) filtered(add func(SearchMatch)) func(SearchMatch) {
+	if o.Range == nil {
+		return add
+	}
+	r := *o.Range
+	return func(match SearchMatch) {
+		if r.contains(match) {
+			add(match)
+		}
+	}
 }
 
 // Search finds case-insensitive matches in retained terminal text, reusing dst.
@@ -48,13 +99,17 @@ func (t *Terminal) SearchWith(dst []SearchMatch, query string, options SearchOpt
 		return dst, false
 	}
 	truncated := false
-	t.search(query, options, 0, t.bufferLineCount(), func(match SearchMatch) {
+	searchFirst, searchLast := 0, t.bufferLineCount()
+	if options.Range != nil {
+		searchFirst, searchLast = options.Range.lines(searchLast)
+	}
+	t.search(query, options, searchFirst, searchLast, options.filtered(func(match SearchMatch) {
 		if len(dst) < limit {
 			dst = append(dst, match)
 		} else {
 			truncated = true
 		}
-	})
+	}))
 	return dst, truncated
 }
 
@@ -75,7 +130,11 @@ func (t *Terminal) SearchFromWith(dst []SearchMatch, query string, options Searc
 	var before, after searchWindow
 	before.matches = dst
 	total := 0
-	t.search(query, options, 0, t.bufferLineCount(), func(match SearchMatch) {
+	searchFirst, searchLast := 0, t.bufferLineCount()
+	if options.Range != nil {
+		searchFirst, searchLast = options.Range.lines(searchLast)
+	}
+	t.search(query, options, searchFirst, searchLast, options.filtered(func(match SearchMatch) {
 		total++
 		earlier := match.End.Line < line
 		if backward {
@@ -86,7 +145,7 @@ func (t *Terminal) SearchFromWith(dst []SearchMatch, query string, options Searc
 		} else {
 			after.add(match, limit, backward)
 		}
-	})
+	}))
 	lo, hi := before.ordered(), after.ordered()
 	if total == 0 {
 		return lo, -1, false
@@ -212,7 +271,7 @@ func (t *Terminal) search(query string, options SearchOptions, first, last int, 
 		used := retainedLineUsedCells(line)
 		mark := 0
 		for column := 0; column < used; column++ {
-			cell := line.cells[column]
+			cell := line.cellAt(column)
 			if matched == 0 && len(line.marks) == 0 && initial != ' ' && cell.R < utf8.RuneSelf && cell.R != initial && cell.R != alternate {
 				continue
 			}
@@ -297,7 +356,7 @@ func (t *Terminal) searchCompiled(query string, options SearchOptions, first, la
 		used := retainedLineUsedCells(line)
 		mark := 0
 		for column := 0; column < used; column++ {
-			cell := line.cells[column]
+			cell := line.cellAt(column)
 			if cell.Attr&WideTail != 0 {
 				continue
 			}
@@ -342,13 +401,13 @@ func searchPrefix(needle []rune) []int {
 }
 
 func retainedLineUsedCells(line *line) int {
-	used := len(line.cells)
+	used := line.cellCount()
 	lastMark := -1
 	if len(line.marks) > 0 {
 		lastMark = int(line.marks[len(line.marks)-1].Col)
 	}
 	for used > lastMark+1 {
-		cell := line.cells[used-1]
+		cell := line.cellAt(used - 1)
 		if cell.R != 0 && cell.R != ' ' || cell.Attr&WideTail != 0 {
 			break
 		}
