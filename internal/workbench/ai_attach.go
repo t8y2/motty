@@ -564,5 +564,5 @@ func aiAttachmentNames(refs []aiAttachmentRef) string {
 	for index, ref := range refs {
 		names[index] = ref.Name
 	}
-	return strings.Join(names, " · ")
+	return strings.Join(names, ", ")
 }

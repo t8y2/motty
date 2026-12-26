@@ -73,15 +73,15 @@ func TestSettingsGeneralAndAppearanceAreInSections(t *testing.T) {
 		m.SettingsSecLanguage:  {m.SettingsLanguage, m.SettingsInterface},
 		m.SettingsSecStartExit: {m.Tools.GeneralLogin, m.Tools.GeneralTrayIcon, m.Tools.GeneralKeepWindows},
 		m.SettingsSecNotify:    {m.SettingsOutputAlerts, m.SettingsToastPosition},
-		m.SettingsSecWorkspace: {m.SettingsWorkspaceMaxPanes, m.SettingsFileRenameOnClick, m.SettingsRDPConfirmFiles},
-		m.SettingsSecToolbars:  {m.Toolbars.Window, m.SettingsSidebar},
+		m.SettingsSecWorkspace: {m.SettingsWorkspaceMaxPanes},
+		m.SettingsSecToolbars:  {m.Toolbars.Window, m.SettingsToolbarPosition, m.SettingsSidebar},
 	})
 	check(settingsAppearance, map[string][]string{
-		m.SettingsSecTheme:  {m.SettingsAppearanceFollowTerminal, m.SettingsAnimationsOff},
+		m.SettingsSecTheme:  {m.SettingsAppearanceFollowTerminal, m.SettingsAnimations},
 		m.SettingsSecShape:  {m.SettingsCorners, m.SettingsIconColor},
 		m.SettingsSecText:   {m.SettingsTextSize},
 		m.SettingsSecWindow: {m.Themes.InterfaceBackgroundOpacity},
-		m.SettingsSecTabs:   {m.SettingsTabOrientation, m.SettingsTabHover, m.SettingsToolbarPosition},
+		m.SettingsSecTabs:   {m.SettingsTabOrientation, m.SettingsTabHover},
 	})
 }
 
@@ -148,6 +148,49 @@ func TestSettingsSearchFindsTheSectionsOfGeneralAndAppearance(t *testing.T) {
 		}
 		if !state.settings.declared.located {
 			t.Fatalf("%q is not ringed", title)
+		}
+	}
+}
+
+func TestSettingsSearchTechnicalTerms(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	m := state.messages
+	for _, tc := range []struct{ term, anchor string }{
+		{"HTTP_PROXY", m.SettingsNetworkProxy},
+		{"known_hosts", m.Tools.SyncScopeKnownHosts},
+		{"relay", m.SettingsSixelCompatMode},
+	} {
+		state.clearSettingsSearch()
+		var canvas gfx.Canvas
+		size := gfx.Size{Width: 1280, Height: 800}
+		state.Paint(&canvas, size)
+		typeInto(state, hitSettingsSearch, tc.term)
+		canvas.Reset()
+		state.Paint(&canvas, size)
+		found := false
+		for i := range state.settings.count {
+			if state.settings.results[i].anchor == tc.anchor {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("search %q did not find %q", tc.term, tc.anchor)
+		}
+	}
+}
+
+func TestSettingsCompletionNavigationKeycaps(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsShortcuts)
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1050, Height: 12000})
+	texts := demoTexts(&canvas)
+	for _, key := range []string{"↑", "↓", "PgUp", "PgDn", "Home", "End", "Alt+→", "Ctrl+→", "Shift+Tab", "Enter", "Esc"} {
+		if !contains(texts, key) {
+			t.Errorf("missing completion keycap %q", key)
 		}
 	}
 }
@@ -226,5 +269,48 @@ func TestSettingsSearchOpensTheTabsSectionNotTheTabColor(t *testing.T) {
 		if !orientation {
 			t.Fatalf("%v: the ring %v is not around the Tabs section", language, row)
 		}
+	}
+}
+
+func TestSettingsResetFollowsFileAndToolbarRows(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	rename, confirm, position := state.sftpRenameOnClick, state.rdpConfirmFiles, state.terminalToolbarPosition
+	state.sftpRenameOnClick, state.rdpConfirmFiles = !rename, !confirm
+	state.terminalToolbarPosition = terminalToolbarLeft
+	if position == terminalToolbarLeft {
+		state.terminalToolbarPosition = terminalToolbarRight
+	}
+	state.restoreSettingsDefaults(settingsAppearance, settingsTabNone)
+	if state.terminalToolbarPosition == position {
+		t.Fatal("Appearance reset the toolbar position")
+	}
+	state.restoreSettingsDefaults(settingsGeneral, settingsTabNone)
+	if state.terminalToolbarPosition != position || state.sftpRenameOnClick == rename || state.rdpConfirmFiles == confirm {
+		t.Fatal("General should reset the toolbar position and leave file preferences alone")
+	}
+	state.restoreSettingsDefaults(settingsFiles, settingsTabNone)
+	if state.sftpRenameOnClick != rename || state.rdpConfirmFiles != confirm {
+		t.Fatal("Files did not restore rename and RDP confirmation")
+	}
+}
+
+func TestSettingsSSHUsernamePlaceholderFollowsPrompt(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.Chinese)
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsConnection)
+	var canvas gfx.Canvas
+	for range 2 {
+		demoPaint(state, &canvas, gfx.Size{Width: 1280, Height: 900})
+		want, other := defaultSSHHostUser, state.messages.FieldUserAskedOnConnect
+		if state.sshPromptUsername {
+			want, other = other, want
+		}
+		texts := demoTexts(&canvas)
+		if !contains(texts, want) || contains(texts, other) {
+			t.Fatalf("empty username should show only %q", want)
+		}
+		state.Click(hitSettingsSSHPromptUsername)
 	}
 }

@@ -101,8 +101,11 @@ func TestTheForwardsPageListsARunningSSHBrowserUntilItsStopIsClicked(t *testing.
 	if !contains(texts, m.ForwardEmpty) {
 		t.Fatalf("the page without forwards or browsers is not empty: %q", texts)
 	}
-	if count := fmt.Sprintf(m.ForwardCountFmt, 0); !contains(texts, count) {
-		t.Fatalf("the footer does not count the stopped browser out as %q: %q", count, texts)
+	if count := fmt.Sprintf(m.ForwardCountFmt, 0); contains(texts, count) {
+		t.Fatalf("the empty page repeats the zero count: %q", texts)
+	}
+	if !hasHit(canvas, hitForwardAdd) {
+		t.Fatal("the empty page has no action to add a forward")
 	}
 	// A second click on a stale button changes nothing.
 	state.Click(stop)

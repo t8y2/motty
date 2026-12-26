@@ -175,7 +175,7 @@ func preferenceSummary(s *State, row aiPreference, target any) string {
 		}
 	}
 	if note != "" {
-		change += " · " + note
+		change += "\n" + note
 	}
 	return "[" + strings.Join(preferencePath(s, row), "] → [") + "]\n" + change
 }

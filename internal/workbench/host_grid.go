@@ -728,9 +728,13 @@ func (state *State) hostCardConnection(host Host) string {
 		if host.User == "" {
 			return host.target
 		}
-		return host.User + " · " + host.target
+		return host.User + "@" + host.target
 	}
-	return state.hostSubtitle(host) + " · " + host.target
+	user := state.hostSubtitle(host)
+	if user == "" {
+		return host.target
+	}
+	return user + "@" + host.target
 }
 
 // fitHostCardTags picks the host tags whose card pills fit whole in width, in

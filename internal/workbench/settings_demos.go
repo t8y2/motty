@@ -120,7 +120,7 @@ func (page *settingsPage) settingsDemoButton(demo settingsDemo, label string) {
 		options.Description = state.settingsDemoCaption(demo)
 	}
 	button := ui.Slot().Size(18, 18).Shrink(0).MarginSides(0, 0, 0, 6).
-		HitWith(id, label+" · "+state.messages.SettingsDemos.Show, options)
+		HitWith(id, state.messages.SettingsDemos.Show+" ("+label+")", options)
 	button.Draw(func(d *ui.DrawContext) {
 		r := d.Rect
 		border, ink, fill := pal.line, pal.muted, pal.surface

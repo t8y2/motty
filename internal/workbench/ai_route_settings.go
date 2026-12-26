@@ -58,10 +58,10 @@ func (s *State) routeTargets(list *[]routeModel, groups bool) {
 		*list = append(*list, models[0])
 	}
 }
-func (s *State) routeMode(page *settingsPage, mode *routing.Mode, f *routing.Filter, label, desc string) {
+func (s *State) routeMode(page *settingsPage, mode *routing.Mode, f *routing.Filter, label string) {
 	t := s.noteText
 	page.group("", func() {
-		settingsChoiceRow(page, label, desc, mode, []routing.Mode{routing.Auto, routing.Suggest, routing.Off}, func(m routing.Mode) string {
+		settingsChoiceRow(page, label, "", mode, []routing.Mode{routing.Auto, routing.Suggest, routing.Off}, func(m routing.Mode) string {
 			switch m {
 			case routing.Auto:
 				return t("Automatic", "自动")
@@ -70,7 +70,7 @@ func (s *State) routeMode(page *settingsPage, mode *routing.Mode, f *routing.Fil
 			}
 			return t("Off", "关闭")
 		}, func() {}, nil)
-		settingsChoiceRow(page, t("Source models", "生效范围"), t("Choose which current models can trigger routing.", "选择哪些当前模型可以触发路由。"), &f.Kind, []int{0, 1, 2}, func(i int) string {
+		settingsChoiceRow(page, t("Source models", "生效范围"), "", &f.Kind, []int{0, 1, 2}, func(i int) string {
 			return []string{t("All", "全部模型"), t("Exclude", "排除指定"), t("Only", "仅限指定")}[i]
 		}, func() {}, nil)
 		if f.Kind != 0 {
@@ -193,13 +193,13 @@ func (s *State) paintRoutes(page *settingsPage) {
 	} else {
 		ui.Select(&ed.tab, ids, full, ui.WithID(hitRouteTabSelect)).Label(t("AI routing", "AI 路由")).FillWidth().Height(32).MarginSides(2, 0, 2, 0).Changed()
 	}
-	warning := t("Check tool, image and context support. Switching providers shares context and may incur extra charges.", "请确认模型支持所需工具、图片和上下文长度。跨服务商切换会发送会话上下文，可能增加费用。")
+	warning := t("Switching providers shares chat context and may incur extra charges.", "切换服务商会发送对话上下文，可能产生额外费用。")
 	switch ed.tab {
 	case routeSettingsFailover:
-		s.routeMode(page, &p.Fail, &p.Sources, tabs[0], t("Retry failed requests with a backup model.", "请求失败时，使用备用模型继续当前任务。"))
+		s.routeMode(page, &p.Fail, &p.Sources, tabs[0])
 		page.group(t("Backup priority", "备用模型优先级"), func() {
 
-			routeSwitch(page, &p.Advanced, t("Advanced rules", "高级自定义规则"), t("Match HTTP status codes and error messages before using the backup list.", "优先按 HTTP 状态码或错误信息匹配转移目标。"), false)
+			routeSwitch(page, &p.Advanced, t("Advanced rules", "高级自定义规则"), t("Match HTTP status codes and error messages before using the backup list.", "优先匹配 HTTP 状态码或错误信息。"), false)
 			if p.Advanced {
 				routeBlock(func() { s.routeRules(p) })
 				ui.Divider()
@@ -213,35 +213,35 @@ func (s *State) paintRoutes(page *settingsPage) {
 			})
 		})
 		page.group(t("Recovery", "故障恢复"), func() {
-			routeSwitch(page, &p.Cool, t("Cooldown", "启用故障冷却"), t("Temporarily exclude failed targets from automatic routing.", "故障模型暂时不参与自动路由。"), false)
+			routeSwitch(page, &p.Cool, t("Cooldown", "启用故障冷却"), "", false)
 			if p.Cool {
 				ed.number(page, 0, t("Cooldown (min)", "冷却时间（分钟）"), "", &p.Minutes, 1440)
 			}
-			routeSwitch(page, &p.Probe, t("Check original model", "检查转移前模型是否恢复"), t("Independent probes may cost tokens. Up to five attempts with increasing delays.", "独立探测可能产生少量费用，逐次延长间隔，最多检查五次。"), false)
+			routeSwitch(page, &p.Probe, t("Check original model", "检查转移前模型是否恢复"), t("Independent probes may cost tokens. Up to five attempts with increasing delays.", "最多探测 5 次，可能产生费用。"), false)
 			if p.Probe {
-				ed.number(page, 1, t("Interval (min)", "探测间隔（分钟）"), t("First check after cooldown, or after one interval without cooldown. Retry after 1×, 2×, 4× and 8× the interval.", "冷却结束后首次探测，未启用冷却时先等一个间隔。连续失败后依次等待 1、2、4、8 倍间隔，最多探测 5 次。"), &p.Interval, 1440)
+				ed.number(page, 1, t("Interval (min)", "探测间隔（分钟）"), t("First check after cooldown, or after one interval without cooldown. Retry after 1×, 2×, 4× and 8× the interval.", "失败后重试间隔逐次翻倍。"), &p.Interval, 1440)
 			} else {
 				p.Return = false
 			}
-			routeSwitch(page, &p.Return, t("Automatically return when idle", "恢复后空闲时自动切回"), t("When idle, start a cancellable countdown. When off, locked or rate-limited, ask first.", "探测通过且等待输入时开始倒计时，可取消。关闭、已锁定或达到切换上限时，仅提示手动切回。"), !p.Probe)
+			routeSwitch(page, &p.Return, t("Automatically return when idle", "恢复后空闲时自动切回"), "", !p.Probe)
 		})
 	case routeSettingsSchedule:
-		s.routeMode(page, &p.Schedule, &p.Timed, tabs[1], t("Use the preferred model for each time window.", "在指定时段优先使用对应模型。"))
+		s.routeMode(page, &p.Schedule, &p.Timed, tabs[1])
 		page.group(t("Time windows", "时段优先级"), func() { routeBlock(func() { s.routeSlots(p, page.width); s.routeHelp(warning) }) })
 	case routeSettingsGeneral:
 		page.group(t("Conversation", "会话策略"), func() {
-			page.lineWith(t("Session affinity", "保持会话模型（会话亲和性）"), t("Keep using the new model to reduce switches and extra token costs. Other chats are unaffected.", "模型切换后，当前会话将继续使用新模型，减少重复切换和额外的 Token 费用。其他会话不受影响。"), 110, func() { ui.Text(t("Always on", "始终启用")).Color(s.pal.muted) })
+			page.lineWith(t("Session affinity", "保持会话模型（会话亲和性）"), "", 110, func() { ui.Text(t("Always on", "始终启用")).Color(s.pal.muted) })
 			ed.number(page, 2, t("Countdown (s)", "自动切换倒计时（秒）"), t("Click the input box to require confirmation.", "点击输入框将取消倒计时，改为手动确认。"), &p.Delay, 600)
 			ed.number(page, 3, t("Automatic failovers per task", "单次任务最大自动故障转移次数"), "", &p.Max, 100)
-			ed.number(page, 4, t("Switches per chat per hour", "每会话每小时最大自动切换次数"), t("Further switches require confirmation.", "达到上限后，需手动确认切换。"), &p.Hourly, 1000)
+			ed.number(page, 4, t("Switches per chat per hour", "每会话每小时最大自动切换次数"), "", &p.Hourly, 1000)
 		})
 		page.group(tabs[3], func() {
-			routeSwitch(page, &p.Log, t("Record events", "记录路由事件"), t("Record model changes and recovery checks.", "记录模型切换和恢复探测结果。"), false)
+			routeSwitch(page, &p.Log, t("Record events", "记录路由事件"), "", false)
 			ed.number(page, 5, t("Retention (days)", "保留天数"), "", &p.Days, 365)
 		})
 	case routeSettingsHistory:
 		page.group("", func() {
-			routeSwitch(page, &ed.only, t("This conversation", "仅当前会话"), t("Filter the history and export by conversation.", "仅显示和导出当前会话的记录。"), false)
+			routeSwitch(page, &ed.only, t("This conversation", "仅当前会话"), "", false)
 			routeBlock(func() {
 				if ui.Button(t("Export JSON", "导出日志")).Clicked() {
 					logs := slices.Clone(r.Log)
@@ -267,7 +267,10 @@ func (s *State) paintRoutes(page *settingsPage) {
 					if ed.only && l.Conversation != s.ai.conv {
 						continue
 					}
-					ui.Wrap(fmt.Sprintf("%s · %s  %s → %s", l.At.Format("01-02 15:04:05"), l.Event, s.routeLabel(l.From), s.routeLabel(l.To)))
+					ui.Row().FillWidth().Gap(10).Children(func() {
+						ui.Text(l.At.Format("01-02 15:04:05")).Color(s.pal.muted).FontSize(ui.PageTheme().Metrics.FontSizeS).Shrink(0)
+						ui.Wrap(fmt.Sprintf("%s  %s → %s", l.Event, s.routeLabel(l.From), s.routeLabel(l.To))).Grow(1)
+					})
 				}
 				if len(r.Log) == 0 {
 					s.routeHelp(t("No routing events yet", "暂无路由记录"))

@@ -456,7 +456,6 @@ func (state *State) paintSchemePicks(page *settingsPage) {
 	page.group(m.SchemeGroup, func() {
 		page.rows++
 		ui.Column().PadSides(14, 18, 22, 18).Children(func() {
-			ui.Paragraph(m.SchemeDescription, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginSides(0, 0, 6, 0)
 			look := m.SchemeLookDark
 			if state.terminalSchemeAppearance() == appearanceLight {
 				look = m.SchemeLookLight
@@ -575,8 +574,8 @@ func (state *State) declareToolbarSchemeMenu(menu *ui.MenuItems) {
 		state.schemeMenuItem(menu, index, active)
 	}
 	dark, light := state.communitySchemeIndices()
-	state.schemeMenuGroup(menu, fmt.Sprintf("%s · %s", m.SchemeCommunity, m.SchemeDark), dark, active)
-	state.schemeMenuGroup(menu, fmt.Sprintf("%s · %s", m.SchemeCommunity, m.SchemeLight), light, active)
+	state.schemeMenuGroup(menu, fmt.Sprintf("%s (%s)", m.SchemeCommunity, m.SchemeDark), dark, active)
+	state.schemeMenuGroup(menu, fmt.Sprintf("%s (%s)", m.SchemeCommunity, m.SchemeLight), light, active)
 	state.schemeMenuGroup(menu, m.SchemeMine, state.userSchemeIndices(), active)
 }
 
@@ -649,17 +648,17 @@ func (state *State) schemeQuickPicks() []int {
 	return picks
 }
 
-// paintSchemeCards lays cards out four to a row; an incomplete last row keeps
-// its cards the width of the others.
+// Leave room for the name and selection mark, even on a narrow page.
 func (state *State) paintSchemeCards(page *settingsPage, indices []int) {
-
-	for start := 0; start < len(indices); start += schemeColumns {
-		end := min(start+schemeColumns, len(indices))
+	const minCardWidth = 140
+	columns := max(1, min(schemeColumns, int((page.width-36+schemeCardGap)/(minCardWidth+schemeCardGap))))
+	for start := 0; start < len(indices); start += columns {
+		end := min(start+columns, len(indices))
 		ui.Row().Height(schemeCardHeight).Gap(schemeCardGap).MarginSides(0, 0, schemeCardGap, 0).Children(func() {
 			for _, index := range indices[start:end] {
 				state.declareScheme(page, index)
 			}
-			for pad := end - start; pad < schemeColumns; pad++ {
+			for pad := end - start; pad < columns; pad++ {
 				ui.Spacer().Basis(0)
 			}
 		})
@@ -891,7 +890,7 @@ func (state *State) declareScheme(page *settingsPage, index int) {
 		// the choice is also marked with a check in the card's text color: that one
 		// always reads on the card.
 		ui.Row().Items(ui.Center).MarginSides(0, 0, 6, 0).Children(func() {
-			ui.Text(name).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(foreground).LineHeight(18).Grow(1)
+			ui.Text(name).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(foreground).LineHeight(18).Grow(1).Ellipsis()
 			if selected {
 				ui.Icon(lucideIcons[iconCheck]).Size(14, 14).Color(foreground).Shrink(0)
 			}

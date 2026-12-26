@@ -31,7 +31,8 @@ type Config struct {
 	result     Result
 	// stale is set by an edit: the hosts are worked out again when next asked
 	// for, not after each of many edits.
-	stale bool
+	stale    bool
+	backedUp bool
 }
 
 // Load reads the configuration at path and every file it includes. A root file
@@ -115,6 +116,7 @@ func (c *Config) Changed() bool {
 // The first time a file is rewritten, its previous content is kept beside it
 // under the same name with ".motty-backup" added.
 func (c *Config) Save() error {
+	c.backedUp = false
 	var edited []*doc
 	for _, path := range c.order {
 		d := c.docs[path]
@@ -136,7 +138,7 @@ func (c *Config) Save() error {
 		}
 	}
 	for _, d := range edited {
-		if err := writeDoc(d); err != nil {
+		if err := c.writeDoc(d); err != nil {
 			return err
 		}
 		d.raw, d.exists, d.dirty = d.bytes(), true, false
@@ -144,7 +146,10 @@ func (c *Config) Save() error {
 	return nil
 }
 
-func writeDoc(d *doc) error {
+// BackedUp reports whether the last Save created a new backup of any file.
+func (c *Config) BackedUp() bool { return c.backedUp }
+
+func (c *Config) writeDoc(d *doc) error {
 	directory := filepath.Dir(d.path)
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return err
@@ -159,6 +164,7 @@ func writeDoc(d *doc) error {
 			if err := os.WriteFile(backup, d.raw, 0o600); err != nil {
 				return fmt.Errorf("keep a copy of %s: %w", d.path, err)
 			}
+			c.backedUp = true
 		}
 	}
 	temporary, err := os.CreateTemp(directory, ".ssh-config-*.tmp")

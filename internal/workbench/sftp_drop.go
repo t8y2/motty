@@ -348,7 +348,7 @@ func (state *State) paintTerminalDrop(canvas *gfx.Canvas) {
 		} else if !drop.rz && !drop.sftp {
 			label = state.dropFolderGuidance(drop)
 			if drop.directory != "" {
-				label = drop.directory + " · " + label
+				label = label + " (" + drop.directory + ")"
 			}
 		}
 		state.paintSFTPDropOverlay(canvas, drop.bounds, label)

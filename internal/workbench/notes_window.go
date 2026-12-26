@@ -184,7 +184,7 @@ func (d *fileDocument) declareNoteTabBody(bounds gfx.Rect) {
 			ui.Row().FillWidth().Height(barTabHeight).Gap(8).Shrink(0).Items(ui.Center).Children(func() {
 				label := d.name
 				if d.source != "" {
-					label = d.source + " · " + d.name
+					label = d.name + " (" + d.source + ")"
 				}
 				ui.Text(label).FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).
 					Ellipsis().LineHeight(20).Grow(1).Shrink(1).MinWidth(0)

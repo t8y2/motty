@@ -90,7 +90,8 @@ type aboutBuildInfo struct {
 	version     string
 	versionText string // the version as the page shows it
 	platform    string
-	build       string // the commit and its date, or "" without one
+	build       string // short commit hash
+	buildDate   string
 	runtime     string
 	copyText    string // the same facts as one block for a bug report
 }
@@ -125,13 +126,16 @@ func readAboutFacts(info *debug.BuildInfo) aboutBuildInfo {
 		if revision != "" {
 			facts.build = revision
 			if stamp, err := time.Parse(time.RFC3339, when); err == nil {
-				facts.build += " · " + stamp.Format("2006-01-02")
+				facts.buildDate = stamp.Format("2006-01-02")
 			}
 		}
 	}
 	facts.copyText = "Motty " + facts.version + "\nplatform: " + facts.platform + "\nruntime: " + facts.runtime + "\n"
 	if facts.build != "" {
 		facts.copyText += "build: " + facts.build + "\n"
+		if facts.buildDate != "" {
+			facts.copyText += "date: " + facts.buildDate + "\n"
+		}
 	}
 	return facts
 }
@@ -156,7 +160,7 @@ func aboutPlatform(goos, goarch string) string {
 	case "386":
 		goarch = "x86"
 	}
-	return system + " · " + goarch
+	return system + " " + goarch
 }
 
 // buildText names the build, with a word of its own when no commit was recorded.
@@ -202,7 +206,7 @@ func (page *settingsPage) pair(first, second func()) {
 }
 
 // factTile is one fact of the build: its name above its value.
-func (page *settingsPage) factTile(icon uint8, label, value string) {
+func (page *settingsPage) factTile(icon uint8, label, value, detail string) {
 	pal := page.state.pal
 	tile := ui.Column().FillWidth().MinHeight(60).PadSides(10, 12, 10, 12).Justify(ui.Center).Gap(3).Background(pal.surfaceSoft).Radius(radius.item)
 	page.matchAnchor(label, tile, 0)
@@ -211,7 +215,12 @@ func (page *settingsPage) factTile(icon uint8, label, value string) {
 			ui.Icon(lucideIcons[icon]).Size(14, 14).Color(pal.muted).Shrink(0)
 			ui.Text(label).FontSize(metrics.FontSizeS).Color(pal.muted)
 		})
-		ui.Text(value).Mono().FontSize(metrics.FontSizeM).Color(pal.text).Ellipsis()
+		ui.Row().FillWidth().Items(ui.Center).Gap(10).Children(func() {
+			ui.Text(value).Mono().FontSize(metrics.FontSizeM).Color(pal.text).Ellipsis()
+			if detail != "" {
+				ui.Text(detail).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis()
+			}
+		})
 	})
 }
 
@@ -293,14 +302,14 @@ func (state *State) paintAboutSettings(page *settingsPage) {
 			page.tileBox(func() {
 				ui.TextSelectionArea(&state.settings.aboutSelection).FillWidth().Gap(10).Children(func() {
 					page.pair(func() {
-						page.factTile(iconInfo, m.About.Version, facts.versionText)
+						page.factTile(iconInfo, m.About.Version, facts.versionText, "")
 					}, func() {
-						page.factTile(iconDesktop, m.About.Platform, facts.platform)
+						page.factTile(iconDesktop, m.About.Platform, facts.platform, "")
 					})
 					page.pair(func() {
-						page.factTile(iconWrench, m.About.Build, facts.buildText(m.About))
+						page.factTile(iconWrench, m.About.Build, facts.buildText(m.About), facts.buildDate)
 					}, func() {
-						page.factTile(iconTerminal, m.About.Runtime, facts.runtime)
+						page.factTile(iconTerminal, m.About.Runtime, facts.runtime, "")
 					})
 				})
 			})

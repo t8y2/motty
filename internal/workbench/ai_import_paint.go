@@ -380,7 +380,7 @@ func (state *State) aiImportCandidateRow(index int, candidate aiproviderimport.C
 			ui.Text(candidate.Name).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).
 				Color(state.pal.text).LineHeight(20).Ellipsis()
 			ui.Text(state.aiImportCandidateDetail(candidate)).FontSize(metrics.FontSizeS).
-				Color(state.pal.muted).LineHeight(16).Ellipsis()
+				Color(state.pal.muted).LineHeight(16).Ellipsis().EllipsisTooltip(true)
 		})
 	})
 }
@@ -400,7 +400,7 @@ func (state *State) aiImportUnavailableRow(candidate aiproviderimport.Candidate)
 			ui.Text(candidate.Name).FontSize(metrics.FontSizeM).Color(state.pal.muted).
 				LineHeight(19).Ellipsis()
 			ui.Text(state.aiImportCandidateDetail(candidate)).FontSize(metrics.FontSizeS).
-				Color(state.pal.muted).LineHeight(16).Ellipsis()
+				Color(state.pal.muted).LineHeight(16).Ellipsis().EllipsisTooltip(true)
 		})
 	})
 }
@@ -547,7 +547,7 @@ func (state *State) aiImportCandidateDetail(candidate aiproviderimport.Candidate
 		parts = append(parts, host)
 	}
 	if !candidate.Importable() {
-		return strings.Join(parts, "  ·  ") + "  ·  " + state.aiImportReasonText(candidate.SkipReason)
+		return state.aiImportReasonText(candidate.SkipReason) + " (" + strings.Join(parts, ", ") + ")"
 	}
 	key := m.ProviderNoKey
 	if candidate.HasKey() {
@@ -556,7 +556,7 @@ func (state *State) aiImportCandidateDetail(candidate aiproviderimport.Candidate
 	parts = append(parts, key, fmt.Sprintf(m.ImportModelsFmt, len(candidate.Models)))
 	detail := strings.Join(parts, "  ·  ")
 	if candidate.Note == aiproviderimport.NoteMagpieGateway {
-		detail += "  ·  " + m.ImportGatewayNote
+		detail += " (" + m.ImportGatewayNote + ")"
 	}
 	return detail
 }

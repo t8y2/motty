@@ -795,7 +795,7 @@ func (state *State) declareLocalCustomShellDeleteDialog(dialog *localStartupDial
 // for the default shell: one row instead of a list of every installed shell.
 func (state *State) paintLocalStartupSetting(page *settingsPage) {
 	messages := state.messages
-	page.actionRow(messages.SettingsLocalStartupCommands, messages.SettingsLocalStartupDescription, false,
+	page.actionRow(messages.SettingsLocalStartupCommands, "", false,
 		components.ButtonAction{ID: hitSettingsLocalStartupOpen, Label: messages.SettingsLocalStartupEdit, Variant: components.ButtonDefault})
 }
 

@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"strings"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -140,23 +142,23 @@ func (state *State) clickShortcutCapture(id gfx.ID) {
 const shortcutRowHeight = float32(54)
 
 type completionKeyHelp struct {
-	label, description, keys string
+	label, keys string
 }
 
 // The list navigation keys are fixed terminal behavior, shared by the page and
-// its search index so each result leads to the explanation the user can see.
+// its search index so each result leads to the matching shortcut.
 // The whole-line key is the configurable binding, so its row is asked for each
 // time rather than written out here.
 func (state *State) completionKeys() [7]completionKeyHelp {
 	m := state.messages.Completion
 	return [7]completionKeyHelp{
-		{m.KeysAccept, "", state.acceptSuggestionKeyLabel()},
-		{m.KeysAcceptWord, "", "Alt+→ / Ctrl+→"},
-		{m.KeysSelect, "", "↑/↓ · PgUp/PgDn · Home/End"},
-		{m.KeysCycle, m.KeysCycleDescription, "Tab / Shift+Tab"},
-		{m.KeysInsert, m.KeysInsertDescription, "Enter"},
-		{m.KeysClose, "", "Esc"},
-		{m.KeysShell, m.KeysShellDescription, "Tab"},
+		{m.KeysAccept, state.acceptSuggestionKeyLabel()},
+		{m.KeysAcceptWord, "Alt+→ / Ctrl+→"},
+		{m.KeysSelect, "↑ ↓ PgUp PgDn Home End"},
+		{m.KeysCycle, "Tab / Shift+Tab"},
+		{m.KeysInsert, "Enter"},
+		{m.KeysClose, "Esc"},
+		{m.KeysShell, "Tab"},
 	}
 }
 
@@ -174,10 +176,7 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 	page.rowHeight = shortcutRowHeight
 	page.groups(func() {
 		if state.options.SetGlobalToggleShortcut != nil {
-			description := messages.ShortcutGlobalToggleDescription
-			if state.globalToggleError != "" {
-				description = state.globalToggleError
-			}
+			description := state.globalToggleError
 			page.group(messages.ShortcutsGlobalGroup, func() {
 				page.actionRow(messages.ShortcutGlobalToggle, description, false,
 					components.ButtonAction{ID: hitShortcutGlobalToggle, Label: state.globalToggleLabel(), Variant: components.ButtonDefault})
@@ -207,7 +206,7 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 		page.group("", func() {
 			page.toggleRow(messages.ShortcutsTerminalPriority, messages.ShortcutsTerminalPriorityDescription, state.terminalShortcutPriority, hitShortcutPriority)
 			if state.closeTabCtrlW() {
-				page.toggleRow(messages.ShortcutsCtrlWCloseTab, messages.ShortcutsCtrlWCloseTabDescription, state.terminalCtrlWCloseTab, hitShortcutCtrlWCloseTab)
+				page.toggleRow(messages.ShortcutsCtrlWCloseTab, "", state.terminalCtrlWCloseTab, hitShortcutCtrlWCloseTab)
 			}
 		})
 		// The filter narrows the groups under it; a group with no match is not
@@ -255,8 +254,26 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 		}
 		page.group(messages.Completion.KeysGroup, func() {
 			for _, help := range state.completionKeys() {
-				page.line(help.label, help.description, 180).Children(func() {
-					ui.Text(help.keys).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(21)
+				if help.label == messages.Completion.KeysSelect {
+					page.lineSlot(gfx.ID{}, help.label, "", 328, true, func() {
+						ui.Flow().Gap(10).LineGap(4).Justify(ui.End).Children(func() {
+							ui.Kbd("↑", "↓")
+							ui.Kbd("PgUp", "PgDn")
+							ui.Kbd("Home", "End")
+						})
+					})
+					continue
+				}
+				page.lineWith(help.label, "", 180, func() {
+					if help.keys == "—" {
+						ui.Text(help.keys).FontSize(metrics.FontSizeS).Color(state.pal.muted)
+						return
+					}
+					first, alternate, _ := strings.Cut(help.keys, " / ")
+					ui.Kbd(first)
+					if alternate != "" {
+						ui.Kbd(alternate).MarginSides(0, 0, 0, 10)
+					}
 				})
 			}
 		})
@@ -292,10 +309,8 @@ func (state *State) desktopCommandCtrlKeys() []desktopCommandCtrlKey {
 
 func (state *State) declareShortcutCaptureDialog() {
 	messages := state.messages
-	description := messages.ShortcutsCaptureDescription
 	actionLabel := state.shortcutActionLabel(state.shortcutCapture)
 	if state.globalShortcutCapture {
-		description = messages.ShortcutsGlobalCaptureDescription
 		actionLabel = messages.ShortcutGlobalToggle
 	}
 	// The name of the action, and under it the reason a key was refused.
@@ -304,9 +319,9 @@ func (state *State) declareShortcutCaptureDialog() {
 		body = 88
 	}
 	viewport := dialogViewport()
-	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 480, description, body)
+	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, 480, "", body)
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: messages.ShortcutsCaptureTitle, Description: description,
+		Title: messages.ShortcutsCaptureTitle,
 		Width: 480, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitShortcutCaptureDismiss, CloseID: hitShortcutCaptureClose,
 	})

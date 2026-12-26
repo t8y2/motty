@@ -5,7 +5,7 @@ type ToolbarMessages struct {
 	MoveBottomRight, BottomRight                      string
 	MoveLeftTop, MoveLeftBottom, LeftTop, LeftBottom  string
 	Window, Terminal, SFTP                            string
-	Description, Customize, Hint, EnabledFmt          string
+	Customize, EnabledFmt                             string
 	EnableAll, DisableAll, Reset, Close               string
 	DragFmt, LocalRemote, PanelSide                   string
 	MoveTop, MoveSideTop, MoveSideBottom              string

@@ -749,12 +749,11 @@ func (state *State) paintAutofillSettings(page *settingsPage) {
 	m := state.messages.Autofill
 	rules := state.autofillRules.rules
 	page.group(m.Group, func() {
-		page.actionRow(m.Row, fmt.Sprintf(state.messages.RuleManagement.CountFmt, len(rules)), false,
-			components.ButtonAction{ID: hitSettingsAutofillManage, Label: state.messages.RuleManagement.Manage, Variant: components.ButtonDefault})
 		full := len(rules) >= autofill.MaxRules
-		page.actionRow(m.Row, m.RowDescription, full,
-			components.ButtonAction{ID: hitSettingsAutofillSudo, Label: m.PresetSudo, Variant: components.ButtonDefault},
-			components.ButtonAction{ID: hitSettingsAutofillAdd, Label: m.Add, Variant: components.ButtonDefault})
+		page.actionRowFlow(m.Row, state.settingsManageSummary(len(rules)), false,
+			components.ButtonAction{ID: hitSettingsAutofillManage, Label: state.messages.SettingsManage, Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitSettingsAutofillSudo, Label: m.PresetSudo, Variant: components.ButtonDefault, Disabled: full},
+			components.ButtonAction{ID: hitSettingsAutofillAdd, Label: m.Add, Variant: components.ButtonDefault, Disabled: full})
 		// Saved passwords offered at a prompt are filling in too, by choice.
 		page.demoToggleRow(settingsDemoPasswordHint, state.messages.Tools.PasswordHintRow, state.messages.Tools.PasswordHintDescription, !state.passwordHintOff, hitSettingsPasswordHintToggle)
 	})

@@ -783,7 +783,7 @@ func (w *detachedPanelWindow) config(width, height int, origin *gfx.Point) app.C
 	minW, minH := w.module.minSize()
 	title := state.moduleLabel(w.module)
 	if sub := w.subtitle(); sub != "" && panelIsPerSession(w.panel) {
-		title += " · " + sub
+		title = sub + " — " + title
 	}
 	base := app.Config{
 		Title:          title,

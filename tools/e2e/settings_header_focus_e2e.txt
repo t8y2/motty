@@ -28,7 +28,7 @@ settle 200
 key Tab
 settle 600
 expect state "恢复默认" focused
-expect text "连接超时"
+expect text "TCP 连接超时（秒）"
 click "通用"
 settle 600
 access focus "恢复默认"
@@ -52,7 +52,7 @@ scroll 900 500 0 24
 settle 800
 # The wheel goes on from what was shown (64), not from the reveal's target
 # (0): the page ends up 88px down, past the top of its first section.
-expect text "默认 SSH 端口"
+expect text "SSH 端口"
 expect no-text "新建主机默认值"
 resize 1280 520
 settle 600

@@ -71,8 +71,13 @@ func (state *State) declareKeysWorkspace() {
 		ui.Row().Children(func() {
 			ui.Column().Grow(1).PadSides(3, 0, 0, 0).Children(func() {
 				state.declareKeychainTabs()
-				ui.Paragraph(messages.KeyDescription, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(min(bounds.Width*0.62, titleRoom)).MarginSides(6, 0, 0, 0)
+				if len(state.identities) > 0 {
+					ui.Paragraph(messages.KeyDescription, 3).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(22).Width(min(bounds.Width*0.62, titleRoom)).MarginSides(6, 0, 0, 0)
+				}
 			})
+			if len(state.identities) == 0 {
+				return
+			}
 			view.editButton = state.declareButtonSized(hitKeysEdit, messages.KeyEdit, editIcon, false, false, canEdit, toolbarFont, condensed).Size(editWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
 			view.removeButton = state.declareButtonSized(hitKeysRemove, messages.KeyRemove, removeIcon, false, false, state.selectedIdentityID != 0, toolbarFont, condensed).Size(removeWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
 			view.moreButton = state.declareButtonSized(hitKeysMore, messages.KeyMore, moreIcon, false, false, moreEnabled, toolbarFont, true).Size(moreWidth, toolbarHeight).MarginSides(0, gap, 0, 0).Shrink(0)
@@ -83,7 +88,10 @@ func (state *State) declareKeysWorkspace() {
 			state.openKeysRowMenuOn(ui.Canvas())
 		})
 		if len(state.identities) == 0 {
-			view.empty = state.reserveEmptyPage(bounds, messages.KeyEmpty, messages.KeyEmptySub, messages.KeyAdd, hitKeysAdd, iconKey, true)
+			view.empty = state.reserveEmptyPage(bounds, messages.KeyEmpty, "", messages.KeyAdd, hitKeysAdd, iconKey, true)
+			view.addButton = state.empty.button
+			state.declareKeysMenu(view.addButton)
+			return
 		} else {
 			state.keysColumns = [...]components.TableColumn{
 				{Title: messages.KeyColumnName, Width: 190},

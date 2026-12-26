@@ -59,6 +59,7 @@ func (state *State) declareForwardsWorkspace() {
 		detailColor = pal.danger
 	}
 	canAdd := state.sshHostCount() > 0
+	hasRows := state.forwardListRows() > 0
 	view := &state.sectionBodies.forwards
 	draw := view.draw
 	*view = forwardSectionUI{addWidth: addWidth, addIcon: addIcon, condensed: condensed}
@@ -71,16 +72,21 @@ func (state *State) declareForwardsWorkspace() {
 		ui.Row().MinHeight(58).Gap(gap).MarginSides(0, 0, 12, 0).Items(ui.Start).Children(func() {
 			ui.Column().Grow(1).Gap(3).MarginSides(4, 0, 0, 0).Children(func() {
 				ui.Text(messages.ForwardTitle).FontSize(18).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis()
-				state.declareCatalogDescription(messages.ForwardDescription)
 			})
-			view.add = state.declareButtonSized(hitForwardAdd, messages.ForwardAdd, addIcon, true, false, canAdd, toolbarFont, condensed).Size(addWidth, toolbarHeight)
+			if hasRows {
+				view.add = state.declareButtonSized(hitForwardAdd, messages.ForwardAdd, addIcon, true, false, canAdd, toolbarFont, condensed).Size(addWidth, toolbarHeight)
+			}
 		})
 		// A running SSH browser is listed even when no forward is saved.
-		if state.forwardListRows() == 0 {
-			view.empty = state.reserveEmptyPage(bounds, messages.ForwardEmpty, messages.ForwardEmptySub, messages.ForwardAdd, hitForwardAdd, iconForward, canAdd)
-		} else {
-			state.declareForwardList(bounds)
+		if !hasRows {
+			if canAdd {
+				view.empty = state.reserveEmptyPage(bounds, messages.ForwardEmpty, "", messages.ForwardAdd, hitForwardAdd, iconForward, true)
+			} else {
+				view.empty = state.reserveEmptyPage(bounds, messages.ForwardEmpty, messages.ForwardEmptySub, messages.ForwardAddHost, hitForwardAddHost, iconForward, true)
+			}
+			return
 		}
+		state.declareForwardList(bounds)
 		ui.Divider().Background(pal.line)
 		ui.Row().Height(50).PadSides(8, 0, 20, 0).Items(ui.Center).Children(func() {
 			ui.Text(state.forwardCountText).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.faint).Width(124)

@@ -466,7 +466,7 @@ func (state *State) declareProxyProfileRows(page *settingsPage) {
 			if count := state.proxyProfileUses(entry.ID); count > 0 {
 				uses = fmt.Sprintf(m.UsedByFmt, count)
 			}
-			sep := " · "
+			sep := ", "
 			if state.language != i18n.English {
 				sep = "，"
 			}

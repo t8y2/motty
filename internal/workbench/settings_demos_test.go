@@ -24,8 +24,7 @@ func demoTexts(canvas *gfx.Canvas) []string {
 }
 
 // TestRightPasteRowHintsShiftForTheMenu checks that the right-click paste row
-// always shows the Shift hint under its name — the demo row leaves out its own
-// description — and keeps showing it whichever way the switch is set.
+// explains the alternate menu gesture only when right-click pastes.
 func TestRightPasteRowHintsShiftForTheMenu(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.setLanguage(i18n.English)
@@ -39,9 +38,47 @@ func TestRightPasteRowHintsShiftForTheMenu(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		state.terminalRightClickPaste = on
 		demoPaint(state, &canvas, size)
-		if texts := demoTexts(&canvas); !contains(texts, hint) {
-			t.Fatalf("right-click paste on=%v: hint %q is not shown", on, hint)
+		if texts := demoTexts(&canvas); contains(texts, hint) != on {
+			t.Fatalf("right-click paste on=%v: unexpected visibility of hint %q", on, hint)
 		}
+	}
+}
+
+func TestSettingsHintsFollowActiveOptions(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.setLanguage(i18n.Chinese)
+	state.Click(hitSettings)
+	m := state.messages
+	var canvas gfx.Canvas
+	check := func(label, hint string, visible bool) {
+		t.Helper()
+		demoPaint(state, &canvas, gfx.Size{Width: 1600, Height: 4500})
+		texts := demoTexts(&canvas)
+		if !contains(texts, label) || contains(texts, hint) != visible {
+			t.Errorf("%q: expected hint %q visible=%v", label, hint, visible)
+		}
+	}
+	for _, on := range []bool{false, true} {
+		state.selectSettingsCategory(settingsFiles)
+		state.sftpTerminalFollow = on
+		check(m.Tools.FilesTerminalFollow, m.Tools.FilesTerminalFollowHint, on)
+		state.selectSettingsCategory(settingsConnection)
+		state.acceptNewHostKeys = on
+		state.sshSyncLoad()
+		state.sshSync.file.Enabled = false
+		check(m.SettingsSSHAcceptNewHostKeys, m.SettingsSSHAcceptNewHostKeysDescription, on)
+		check(m.SettingsSSHAcceptNewHostKeys, m.SettingsSSHSyncedHostKeysHint, false)
+		state.sshSync.file.Enabled = true
+		hint := m.SettingsSSHSyncedHostKeysHint
+		if on {
+			hint = m.SettingsSSHAcceptNewHostKeysDescription + " " + hint
+		}
+		check(m.SettingsSSHAcceptNewHostKeys, hint, true)
+		state.sshSync.file.Enabled = false
+		state.selectSettingsCategory(settingsTerminal)
+		state.selectSettingsTab(settingsTabTerminalInput)
+		state.pasteImageOff = !on
+		check(m.Tools.PasteImageRow, m.Tools.PasteImageHint, on)
 	}
 }
 
@@ -591,7 +628,7 @@ func TestSettingsDemoButtonHasNoTooltip(t *testing.T) {
 	if view.HasText(state.messages.SettingsDemos.Show) {
 		t.Fatal("the ▶ shows a tooltip")
 	}
-	if _, ok := view.AccessByName(state.messages.Tools.RightClickPasteRow + " · " + state.messages.SettingsDemos.Show); !ok {
+	if _, ok := view.AccessByName(state.messages.SettingsDemos.Show + " (" + state.messages.Tools.RightClickPasteRow + ")"); !ok {
 		t.Fatal("the ▶ lost its accessible name")
 	}
 }

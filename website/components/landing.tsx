@@ -28,8 +28,8 @@ export function Landing({ lang }: { lang: string }) {
   return (
     <main className="flex-1">
       <section className="relative isolate overflow-hidden px-4 pt-16 pb-4 text-center">
-        <span className="mb-6 inline-block rounded-full border bg-fd-secondary px-3.5 py-1.5 text-sm font-medium text-fd-secondary-foreground">
-          {c.badge}
+        <span className="mb-6 inline-flex flex-wrap justify-center gap-x-3 rounded-full border bg-fd-secondary px-3.5 py-1.5 text-sm font-medium text-fd-secondary-foreground">
+          {c.protocols.map((protocol) => <span key={protocol}>{protocol}</span>)}
         </span>
         <h1 className="mx-auto max-w-3xl text-4xl font-semibold tracking-tight text-balance sm:text-6xl">
           {c.title}
@@ -170,8 +170,11 @@ export function Landing({ lang }: { lang: string }) {
 
       <footer className="mx-auto max-w-5xl px-4 pb-14">
         <div className="flex flex-col items-center justify-between gap-3 border-t pt-8 text-sm text-fd-muted-foreground sm:flex-row">
-          <p>
-            {c.footer.copyright} · {c.footer.platforms}
+          <p className="flex flex-wrap items-center justify-center gap-x-5 gap-y-1">
+            <span>{c.footer.copyright}</span>
+            <span className="inline-flex gap-3">
+              {c.footer.platforms.map((platform) => <span key={platform}>{platform}</span>)}
+            </span>
           </p>
           <a
             href="https://github.com/t8y2/motty/blob/main/LICENSE"

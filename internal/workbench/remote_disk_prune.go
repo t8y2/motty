@@ -297,15 +297,15 @@ func (state *State) declareRemoteDiskUsageDialog() {
 					if active.risky {
 						warnTag := "Phrase Required"
 						if state.isRemoteChinese() {
-							warnTag = "高危操作 · 需输入确认短语"
+							warnTag = "高危操作"
 						}
 						ui.Row().Height(20).PadSides(0, 8, 0, 8).Radius(5).Background(rp.redSoft).Items(ui.Center).Shrink(0).Children(func() {
 							ui.Text(warnTag).FontSize(11).Weight(gfx.WeightMedium).Color(rp.red).Shrink(0)
 						})
 					} else if active.confirm {
-						confirmTag := "Deletes Writable Layer · Confirmation Required"
+						confirmTag := "Deletes writable layer data"
 						if state.isRemoteChinese() {
-							confirmTag = "清除可写层数据 · 需二次确认"
+							confirmTag = "清除可写层数据"
 						}
 						ui.Row().Height(20).PadSides(0, 8, 0, 8).Radius(5).Background(rp.amberSoft).Items(ui.Center).Shrink(0).Children(func() {
 							ui.Text(confirmTag).FontSize(11).Weight(gfx.WeightMedium).Color(rp.amber).Shrink(0)
@@ -915,17 +915,19 @@ func (state *State) declareRemoteImageHistoryDialog() {
 				}
 				layer := d.layers[sel]
 				copyLbl := "Copy Command"
-				layerHeader := fmt.Sprintf("Layer #%d · %s · %s", sel+1, layer.Size, layer.CreatedSince)
+				layerHeader := fmt.Sprintf("Layer #%d", sel+1)
 				if state.isRemoteChinese() {
 					copyLbl = "复制指令"
-					layerHeader = fmt.Sprintf("第 %d 层 · %s · %s", sel+1, layer.Size, layer.CreatedSince)
+					layerHeader = fmt.Sprintf("第 %d 层", sel+1)
 				}
 				ui.Column().Height(80).FillWidth().Shrink(0).PadSides(8, 10, 8, 12).Gap(5).Radius(8).
 					Draw(func(dc *ui.DrawContext) {
 						dc.Canvas.RoundedBorder(dc.Rect, 8, 1, rp.border, rp.shell)
 					}).Children(func() {
 					ui.Row().Height(22).FillWidth().Items(ui.Center).Gap(8).Children(func() {
-						ui.Text(layerHeader).FontSize(11).Weight(gfx.WeightMedium).Color(rp.muted).Grow(1)
+						ui.Text(layerHeader).FontSize(11).Weight(gfx.WeightMedium).Color(rp.text).Shrink(0)
+						ui.Text(layer.Size).FontSize(11).Color(rp.muted).Ellipsis()
+						ui.Text(layer.CreatedSince).FontSize(11).Color(rp.muted).Grow(1).Ellipsis()
 						if ui.Button(copyLbl).Icon(lucideIcons[iconCopy]).Outline().Small().Shrink(0).Clicked() {
 							cmd := layer.CreatedBy
 							ui.After(func() { state.copyRemoteProcessValue(cmd) })

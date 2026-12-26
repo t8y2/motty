@@ -576,9 +576,9 @@ func (state *State) notifyHostCatalogExcelProblems(problems []hostCatalogExcelPr
 	if more := len(problems) - len(parts); more > 0 {
 		parts = append(parts, fmt.Sprintf(m.HostCatalogExcelMoreProblemsFmt, more))
 	}
-	detail := strings.Join(parts, " · ")
+	detail := strings.Join(parts, "\n")
 	log.Printf("motty: %s: %d row(s) not imported", m.HostCatalogExcelPickerTitle, len(problems))
-	state.status = strings.TrimSpace(state.status + " · " + detail)
+	state.status = strings.TrimSpace(state.status + " " + strings.Join(parts, " "))
 	state.fileNotices.show(m.HostCatalogExcelPickerTitle, detail, components.ToastWarning)
 	if state.options.Invalidate != nil {
 		state.options.Invalidate()

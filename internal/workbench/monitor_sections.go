@@ -102,6 +102,21 @@ func (s *State) monitorColors() monitorColors {
 	return colors
 }
 
+// Keep the PID readable when a long process name needs to be elided.
+func monitorProcessLabel(c *gfx.Canvas, name, pid string, b gfx.Rect, size float32, text, muted gfx.Color) {
+	const gap = float32(6)
+	pidWidth := c.TextWidthWeight(pid, size-1, gfx.WeightRegular) + 1
+	nameWidth := min(c.TextWidthWeight(name, size, gfx.WeightMedium)+1, max(b.Width-pidWidth-gap, 0))
+	label := b
+	label.Width = nameWidth
+	monitorLabel(c, name, label, size, text, gfx.WeightMedium)
+	if nameWidth > 0 {
+		b.X += nameWidth + gap
+		b.Width -= nameWidth + gap
+	}
+	monitorLabel(c, pid, b, size-1, muted, gfx.WeightRegular)
+}
+
 func monitorRight(c *gfx.Canvas, text string, b gfx.Rect, size float32, color gfx.Color, weight float32) {
 	if b.Width <= 0 || b.Height <= 0 {
 		return
@@ -472,7 +487,7 @@ func (s *State) paintMonitorGPUs(c *gfx.Canvas, p *monitorView, b, viewport gfx.
 			y += 18
 			for _, process := range row.processes {
 				if monitorRowVisible(viewport, y, 20) {
-					monitorLabel(c, process.label, gfx.Rect{X: x + 10, Y: y, Width: w - 82, Height: 20}, 10, colors.text, gfx.WeightRegular)
+					monitorProcessLabel(c, process.label, process.pid, gfx.Rect{X: x + 10, Y: y, Width: w - 82, Height: 20}, 10, colors.text, colors.muted)
 					monitorRight(c, process.memory, gfx.Rect{X: x + w - 70, Y: y, Width: 60, Height: 20}, 10, colors.muted, gfx.WeightMedium)
 				}
 				y += 26
@@ -582,7 +597,7 @@ func (s *State) paintMonitorProcessHeader(c *gfx.Canvas, p *monitorView, b gfx.R
 		c.Rounded(header.Inset(gfx.Insets{Left: 1, Right: 1, Top: 1}), cornerPx(9), s.pal.surfaceSoft)
 	}
 	c.DrawIcon(icons.Process, gfx.Rect{X: header.X + 10, Y: header.Y + (header.Height-14)/2, Width: 14, Height: 14}, colors.cpu)
-	monitorLabel(c, fmt.Sprintf("%s · %d", m.ProcessSection, len(p.procs)), gfx.Rect{X: header.X + 31, Y: header.Y, Width: header.Width - 62, Height: header.Height}, 12, colors.text, gfx.WeightSemibold)
+	monitorLabel(c, fmt.Sprintf("%s (%d)", m.ProcessSection, len(p.procs)), gfx.Rect{X: header.X + 31, Y: header.Y, Width: header.Width - 62, Height: header.Height}, 12, colors.text, gfx.WeightSemibold)
 	glyph := iconChevronRight
 	if p.procsOpen {
 		glyph = iconChevronDown
@@ -632,8 +647,8 @@ func (s *State) paintMonitorProcessRows(c *gfx.Canvas, p *monitorView, b, viewpo
 			if c.Hovered() == hitMonitorProcRows.At(index) || p.procMenu && p.procMenuPID == process.pid {
 				c.Rounded(visible.Inset(gfx.Insets{Left: 4, Right: 4, Top: 2, Bottom: 2}), cornerPx(7), s.pal.surfaceSoft)
 			}
-			monitorLabel(c, fmt.Sprintf("%s · %d", process.name, process.pid),
-				gfx.Rect{X: x, Y: y + 2, Width: w * .58, Height: 20}, 11, colors.text, gfx.WeightMedium)
+			monitorProcessLabel(c, process.name, fmt.Sprintf("PID %d", process.pid),
+				gfx.Rect{X: x, Y: y + 2, Width: w * .58, Height: 20}, 11, colors.text, colors.muted)
 			monitorRight(c, process.cpu, gfx.Rect{X: x + w*.58, Y: y + 2, Width: w * .42, Height: 20}, 10, colors.cpu, gfx.WeightMedium)
 			monitorLabel(c, process.rss, gfx.Rect{X: x, Y: y + 22, Width: w * .58, Height: 18}, 9, colors.muted, gfx.WeightRegular)
 			monitorRight(c, process.memory, gfx.Rect{X: x + w*.58, Y: y + 22, Width: w * .42, Height: 18}, 9, colors.memory, gfx.WeightRegular)
@@ -840,7 +855,7 @@ func (s *State) paintMonitorSections(c *gfx.Canvas, session *Session, v *remoteS
 		y += 8 + monitorGap
 		h = monitorListensHeight(p)
 		c.RoundedBorder(gfx.Rect{X: x, Y: y, Width: w, Height: h}, cornerPx(10), 1, colors.border, colors.surface)
-		listensTitle := fmt.Sprintf("%s · %d", m.ListenSection, len(p.listens))
+		listensTitle := fmt.Sprintf("%s (%d)", m.ListenSection, len(p.listens))
 		if session := s.contextSession(); session != nil && commandSystem(session) == sshconn.SystemWindows {
 			listensTitle = m.ListenSection
 		}

@@ -1646,9 +1646,9 @@ func TestPerSessionDetachedMonitorAndFilesWindows(t *testing.T) {
 				continue
 			}
 			switch nw.config.Title {
-			case state.moduleLabel(moduleMonitorPanel) + " · prod-db-02":
+			case "prod-db-02 — " + state.moduleLabel(moduleMonitorPanel):
 				mon2Native = nw
-			case state.moduleLabel(moduleFilesPanel) + " · prod-db-02":
+			case "prod-db-02 — " + state.moduleLabel(moduleFilesPanel):
 				files2Native = nw
 			}
 		}

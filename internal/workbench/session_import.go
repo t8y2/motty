@@ -321,9 +321,9 @@ func (state *State) prepareSessionImport(client sessionimport.Client, result ses
 func mobaEncodingSample(entry sessionimport.Entry) string {
 	label := entry.Name
 	if entry.Group == "" {
-		return label + " · " + entry.User + "@" + entry.Host
+		return label + " (" + entry.User + "@" + entry.Host + ")"
 	}
-	return entry.Group + " / " + label + " · " + entry.User + "@" + entry.Host
+	return entry.Group + " / " + label + " (" + entry.User + "@" + entry.Host + ")"
 }
 
 func (state *State) stageSessionImport(plan hostImportPlan, notify bool) error {

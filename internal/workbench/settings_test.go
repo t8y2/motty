@@ -1550,10 +1550,9 @@ func TestSettingsLongDescriptionGrowsWithInterfaceText(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	defer state.setInterfaceTextSize(state.interfaceTextSize)
 	state.Click(hitSettings)
-	state.selectSettingsCategory(settingsTerminal)
-	state.selectSettingsTab(settingsTabTerminalDisplay)
+	state.selectSettingsCategory(settingsConnection)
 	const words = "Multiline setting description"
-	state.messages.SettingsTerminalCommandBlocksDescription = words + "\n" + words + "\n" + words
+	state.messages.SettingsConnectionTimeoutDescription = words + "\n" + words + "\n" + words
 	var previous float32
 	for _, size := range []interfaceTextSize{interfaceTextSizeDefault, interfaceTextSizeMax} {
 		state.setInterfaceTextSize(size)
@@ -1565,7 +1564,7 @@ func TestSettingsLongDescriptionGrowsWithInterfaceText(t *testing.T) {
 			if text.Value == words {
 				lines = append(lines, text.Bounds)
 			}
-			if text.Value == state.messages.Tools.IntenseRow {
+			if text.Value == state.messages.SettingsConnectionKeepAlive {
 				next = text.Bounds
 			}
 		}

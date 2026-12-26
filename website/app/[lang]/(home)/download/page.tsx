@@ -106,7 +106,7 @@ export default async function Page({ params }: PageProps<'/[lang]/download'>) {
               >
                 {c.docker.link}
               </Link>
-              <span className="text-fd-muted-foreground"> · {c.docker.docHint}</span>
+              <span className="ms-3 text-fd-muted-foreground">{c.docker.docHint}</span>
             </p>
           </div>
           <pre className="overflow-x-auto rounded-xl border bg-fd-background p-4 font-mono text-xs leading-relaxed text-fd-foreground">
@@ -125,10 +125,9 @@ export default async function Page({ params }: PageProps<'/[lang]/download'>) {
         >
           {c.sourceLabel}
         </a>
-        {' · '}
         <Link
           href={`/${lang}/docs/guides/install`}
-          className="underline-offset-4 hover:text-fd-foreground hover:underline"
+          className="ms-4 underline-offset-4 hover:text-fd-foreground hover:underline"
         >
           {c.install}
         </Link>

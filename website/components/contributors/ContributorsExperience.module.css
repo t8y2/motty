@@ -201,6 +201,11 @@
   gap: 10px;
 }
 
+.previewTop .tagline {
+  font-size: 0.85em;
+  font-weight: 600;
+}
+
 .previewTop img {
   border-radius: 7px;
 }

@@ -5,7 +5,7 @@ package workbench
 func (state *State) paintIconColorSetting(page *settingsPage) {
 	m := state.messages
 	color := state.iconColor
-	settingsPictureRow(page, hitSettingsPictureIcon, m.SettingsIconColor, m.SettingsIconColorDescription, &color, settingsIconColorChoices[:], state.iconColorLabel,
+	settingsPictureRow(page, hitSettingsPictureIcon, m.SettingsIconColor, "", &color, settingsIconColorChoices[:], state.iconColorLabel,
 		settingsPictureCard, state.pictureIcon, func() {
 			if state.setIconColor(color) {
 				state.save()

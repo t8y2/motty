@@ -867,7 +867,7 @@ func (state *State) hostPassphraseChanges() (changes []vault.Change, failure str
 
 func (state *State) appendStatusNote(note string) {
 	if note != "" {
-		state.status += " · " + note
+		state.status += " " + note
 	}
 }
 

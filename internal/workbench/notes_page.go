@@ -662,12 +662,8 @@ func (s *State) declareNoteLibrary(n *notesUI, width float32) {
 	area := ui.Column().Grow(1).FillWidth().MarginSides(6, 6, 6, 6).
 		HitWith(hitNoteListScroll, s.noteText("Scroll notes", "滚动笔记"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 	area.Children(func() {
-		if len(rows) == 0 {
-			message := s.noteText("Your first working note starts here.", "第一条工作记录，从这里开始。")
-			if n.query.String() != "" {
-				message = s.noteText("No matching notes.", "没有匹配的笔记。")
-			}
-			ui.Text(message).FontSize(12).Color(s.pal.muted).FillWidth().Ellipsis().MarginSides(8, 0, 0, 0)
+		if len(rows) == 0 && n.query.String() != "" {
+			ui.Text(s.noteText("No matching notes.", "没有匹配的笔记。")).FontSize(12).Color(s.pal.muted).FillWidth().Ellipsis().MarginSides(8, 0, 0, 0)
 		}
 		ui.Tree(&p.tree, len(rows), p.label, p.content).Grow(1).FillWidth().Scrollbars().
 			Label(s.noteText("Scroll notes", "滚动笔记"))
@@ -728,18 +724,13 @@ func (s *State) declareNoteEditor(n *notesUI, width float32, window bool) {
 		ui.Row().Height(28).MarginSides(8, 16, 0, 18).Children(func() {
 			s.declareNoteToolbarButton(hitNoteTreeToggle, s.noteText("Toggle library", "显示 / 隐藏目录"), icons.PanelLeft, false)
 		})
-		theme := s.Theme()
-		contentWidth := min(max(0, width-40), 384)
 		ui.Column().Grow(1).FillWidth().Center().Pad(20).Clip().Children(func() {
-			ui.Column().Width(contentWidth).Items(ui.Center).Children(func() {
-				ui.Column().Size(40, 40).Center().Radius(theme.Metrics.RadiusSurface).Background(theme.Muted).Children(func() {
-					ui.Icon(icons.Notebook).Size(24, 24).Color(theme.Foreground)
-				})
-				ui.Text(s.noteText("Start with a note", "从一篇笔记开始")).
-					FontSize(18).Weight(gfx.WeightMedium).Color(theme.Foreground).FillWidth().TextCenter().MarginSides(16, 0, 0, 0)
-				ui.Paragraph(s.noteText("Select a note from the library or create a new one to capture commands, investigations, and solutions.", "从目录选择一篇笔记，或创建新笔记来记录命令、排查过程与解决方案。"), 6).
-					FontSize(13).LineHeight(21).Color(theme.MutedForeground).FillWidth().TextCenter().MarginSides(8, 0, 0, 0)
-			})
+			if len(n.list) > 0 {
+				ui.Text(s.noteText("Select a note", "选择一篇笔记")).FontSize(16).Color(s.pal.muted)
+			} else if (n.view.collapsed || n.view.workspace.Width < n.view.width+480) && !n.view.drawer {
+				label := s.noteText("New note", "新建笔记")
+				ui.Button(label).Icon(icons.SquarePen).Hit(hitNoteAdd, label)
+			}
 		})
 		return
 	}

@@ -597,15 +597,14 @@ type aiPanel struct {
 	mentionDismissed bool
 
 	// Strings made from the state once, not every paint.
-	modelName, modelID, modelText string
-	storeNotice                   string
-	storeNoticeFor                error
-	confirmFor                    *aiApproval
-	confirmField                  ui.Field // the confirmation word's page field, bound to ai.confirm
-	confirmBound                  bool
-	confirmFormat, confirmText    string
-	moreCount                     int
-	moreFormat, moreText          string
+	storeNotice                string
+	storeNoticeFor             error
+	confirmFor                 *aiApproval
+	confirmField               ui.Field // the confirmation word's page field, bound to ai.confirm
+	confirmBound               bool
+	confirmFormat, confirmText string
+	moreCount                  int
+	moreFormat, moreText       string
 }
 
 // workspaceHasDesktop reports whether any pane of workspace holds a remote

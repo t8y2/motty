@@ -52,7 +52,7 @@ func (state *State) deliverTerminalNotification(sessionID uint32, note term.Noti
 	session.notified, session.didNotify = now, true
 	title := session.Title
 	if note.Title != "" {
-		title += " · " + note.Title
+		title += " (" + note.Title + ")"
 	}
 	return state.options.Notify(app.Notification{Title: title, Body: note.Body})
 }

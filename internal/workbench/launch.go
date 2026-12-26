@@ -722,7 +722,11 @@ func (state *State) paintLoginSetting(page *settingsPage) {
 // paintTrayIconSetting is the status-area icon row, under start at login.
 func (state *State) paintTrayIconSetting(page *settingsPage) {
 	m := state.messages.Tools
-	page.toggleRow(m.GeneralTrayIcon, m.GeneralTrayIconDescription, !state.trayIconOff, hitSettingsTrayIconToggle)
+	hint := ""
+	if state.trayIconOff {
+		hint = m.GeneralTrayIconDescription
+	}
+	page.toggleRow(m.GeneralTrayIcon, hint, !state.trayIconOff, hitSettingsTrayIconToggle)
 }
 
 // paintUpdatesSettings paints the Updates category: the rows that choose where
@@ -747,12 +751,12 @@ func (state *State) paintUpdateRows(page *settingsPage) {
 		return
 	}
 	m := state.messages.Tools
-	settingsChoiceRow(page, m.GeneralUpdateSource, m.GeneralUpdateSourceDescription, &state.update.source, settingsUpdateSourceChoices[:], state.settingsUpdateSourceLabel, state.changeUpdateSource, nil)
+	settingsChoiceRow(page, m.GeneralUpdateSource, "", &state.update.source, settingsUpdateSourceChoices[:], state.settingsUpdateSourceLabel, state.changeUpdateSource, nil)
 	page.toggleRow(m.GeneralUpdateStartup, m.GeneralUpdateStartupDescription, state.updateAtStart, hitSettingsUpdateStartToggle)
 	if state.supportsInPlaceUpdate() {
 		page.toggleRow(m.GeneralUpdateAutoDownload, m.GeneralUpdateAutoDownloadDescription, state.updateAutoDownload, hitSettingsUpdateAutoDownloadToggle)
 	}
-	description := m.GeneralUpdateDescription
+	description := ""
 	if status := state.updateStatusDescription(); status != "" {
 		description = status
 	} else if state.update.text != "" {
@@ -777,7 +781,7 @@ func (state *State) paintUpdateRows(page *settingsPage) {
 func (state *State) paintDiagnosticsSetting(page *settingsPage) {
 	m := state.messages.Tools
 	page.group("", func() {
-		page.actionRow(m.DiagnosticsRow, m.DiagnosticsDescription, false, components.ButtonAction{ID: hitSettingsDiagnostics, Label: m.DiagnosticsExport, Variant: components.ButtonDefault})
+		page.actionRow(m.DiagnosticsRow, "", false, components.ButtonAction{ID: hitSettingsDiagnostics, Label: m.DiagnosticsExport, Variant: components.ButtonDefault})
 	})
 }
 

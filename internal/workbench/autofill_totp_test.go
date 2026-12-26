@@ -69,7 +69,7 @@ func TestAutofillTOTPWaitAcrossHosts(t *testing.T) {
 	confirmRule(t, s, 1, "Code:", "otp")
 	confirmRule(t, s, 2, "Code:", "otp")
 	a, b, c := s.sessions[0].term, s.sessions[1].term, s.sessions[2].term
-	if c.totpWait == nil || s.totpWaitLabel(c.totpWait, time.Second) != "Next code in 1s · Cancel" {
+	if c.totpWait == nil || s.totpWaitLabel(c.totpWait, time.Second) != "Next code in 1s (Cancel)" {
 		t.Fatal("countdown should report the next period without promising a send")
 	}
 	advance(999 * time.Millisecond)
@@ -81,7 +81,7 @@ func TestAutofillTOTPWaitAcrossHosts(t *testing.T) {
 	if b.shell.(*fakeShell).typed() != "359152\r2\r" || c.shell.(*fakeShell).typed() != "" || delay != 30*time.Second {
 		t.Fatal("B should select its own asset and C should wait for a third step")
 	}
-	if c.totpWait == nil || s.totpWaitLabel(c.totpWait, delay) != "Code used by another session · Next in 30s · Cancel" {
+	if c.totpWait == nil || s.totpWaitLabel(c.totpWait, delay) != "Code already used. Next in 30s (Cancel)" {
 		t.Fatal("missing explanation for another period of waiting")
 	}
 	advance(30 * time.Second)

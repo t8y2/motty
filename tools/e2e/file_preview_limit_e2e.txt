@@ -36,7 +36,9 @@ click "Settings"
 settle 500
 click "Files"
 settle 500
-click "Preview size limit"
+scroll 900 530 0 630
+settle 600
+click "Preview size limit (MB)"
 settle 300
 type 64
 key enter

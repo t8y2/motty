@@ -615,8 +615,7 @@ func (state *State) paintRemoteSingleCell(
 					fill, gfx.Color{}, dot, true, max(cell.Width-pad*2, 0))
 				if record.state == "running" && cell.Width-pad*2-pw > 60 {
 					// Append compact CPU/Mem metrics after the pill when available.
-					if idx := strings.Index(textVal, "· "); idx >= 0 {
-						metric := strings.TrimSpace(textVal[idx+len("· "):])
+					if metric := record.usageText; metric != "" {
 						metricX := cell.X + pad + pw + 8
 						canvas.Label(canvas.FitLine(metric, 11.5, gfx.WeightRegular, max(cell.X+cell.Width-metricX-pad, 0)),
 							gfx.Rect{X: metricX, Y: cell.Y, Width: max(cell.X+cell.Width-metricX-pad, 0), Height: cell.Height},
@@ -983,7 +982,7 @@ func (w *remoteToolsWindow) declarePrototypeTitlebar() {
 		})
 		ui.Row().Grow(1).Shrink(1).MinWidth(0).FillHeight().Items(ui.Center).Gap(8).MovesWindow().Children(func() {
 			if sub := w.subtitle(); sub != "" {
-				ui.Text("· " + sub).FontSize(12).Color(rp.muted).Ellipsis().Shrink(1)
+				ui.Text(sub).FontSize(12).Color(rp.muted).Ellipsis().Shrink(1)
 			}
 			if badgeText != "" {
 				ui.Row().Height(20).PadSides(0, 7, 0, 7).Radius(5).Background(badgeBg).Items(ui.Center).Shrink(0).Children(func() {
@@ -1734,15 +1733,15 @@ func (w *remoteToolsWindow) declarePrototypeFooterBar(tab remoteTab) {
 	if status == "" && !view.failed && !view.loading && len(view.rows) > 0 {
 		if w.ui.isRemoteChinese() {
 			if tab == remoteProcesses {
-				status = "点击行可直接查看进程详情；勾选复选框可批量终止（StartIdentity 防 PID 复用保护）"
+				status = "单击查看详情，勾选后可批量终止进程。"
 			} else {
-				status = "双击行可查看详情；勾选左侧复选框触发批量操作，悬停操作图标可查看提示"
+				status = "双击查看详情，勾选后可批量操作。"
 			}
 		} else {
 			if tab == remoteProcesses {
-				status = "Click a row to inspect details · Check rows to signal in batch (StartIdentity guarded)"
+				status = "Click for details. Select processes to send a signal."
 			} else {
-				status = "Double-click a row for details · Check rows for batch actions"
+				status = "Double-click for details. Select rows for batch actions."
 			}
 		}
 	}

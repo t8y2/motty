@@ -169,11 +169,7 @@ type fontsUI struct {
 	// the read and the next opening starts clean.
 	pickerLoad *ui.EffectState[[]string, int]
 
-	// text is the description the settings row shows; textFor and textLang are what
-	// it was made for.
-	text, textFor string
-	textLang      i18n.Language
-	// fallbackText is the same for the fallback row.
+	// Cached description of the fallback fonts row.
 	fallbackText, fallbackFor string
 	fallbackLang              i18n.Language
 	// actions are the fallback row's buttons, cached for the settings page's
@@ -194,28 +190,16 @@ func (state *State) fontName() string {
 	return state.messages.SettingsTerminalFontSystem
 }
 
-// fontDescription is the settings row's explanation: what the font is now. It is
-// made again only when that changes.
-func (state *State) fontDescription() string {
-	name := state.fontName()
-	if state.fonts.textFor != name || state.fonts.textLang != state.language || state.fonts.text == "" {
-		state.fonts.textFor, state.fonts.textLang = name, state.language
-		state.fonts.text = fmt.Sprintf(state.messages.Tools.FontCurrentFmt, name)
-	}
-	return state.fonts.text
-}
-
-// fallbackDescription is the explanation of the fallback fonts row: the families in
-// order, or what the row is for while there are none.
+// fallbackDescription lists the configured families in order.
 func (state *State) fallbackDescription() string {
 	fonts := &state.fonts
 	if len(fonts.fallbacks) == 0 {
-		return state.messages.Tools.FontFallbackEmpty
+		return ""
 	}
 	key := strings.Join(fonts.fallbacks, "\n")
 	if fonts.fallbackFor != key || fonts.fallbackLang != state.language || fonts.fallbackText == "" {
 		fonts.fallbackFor, fonts.fallbackLang = key, state.language
-		fonts.fallbackText = fmt.Sprintf(state.messages.Tools.FontFallbackFmt, strings.Join(fonts.fallbacks, " · "))
+		fonts.fallbackText = fmt.Sprintf(state.messages.Tools.FontFallbackFmt, strings.Join(fonts.fallbacks, ", "))
 	}
 	return fonts.fallbackText
 }

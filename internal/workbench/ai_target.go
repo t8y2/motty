@@ -158,7 +158,7 @@ func (state *State) aiTargetLabel(target gate.SessionInfo) string {
 	if target.Address == "" {
 		return target.Title
 	}
-	return target.Title + " · " + target.Address
+	return target.Title + " (" + target.Address + ")"
 }
 
 // aiConnectionLabel uses the current tab position for display. The pane
@@ -539,7 +539,7 @@ func (state *State) aiTargetOptions() []components.SelectItem {
 			status = m.TargetDisconnected
 		}
 		options = append(options, components.SelectItem{ID: hitAITargets.At(int(session.ID)),
-			Label: numberedAITarget(number, info.Title), Hint: state.aiTargetLabel(info) + " · " + status, Disabled: !info.Ready,
+			Label: numberedAITarget(number, info.Title), Hint: state.aiTargetLabel(info) + "\n" + status, Disabled: !info.Ready,
 			Selected: slices.Contains(selected, session.ID),
 			Icon:     state.hostIconArt(session.host.Icon, session.host.System, session.host.Protocol)})
 	}
@@ -719,12 +719,12 @@ func (state *State) paintAITargetSelect(canvas *gfx.Canvas, frame aiTargetSelect
 		} else if state.ai.run != nil {
 			status = m.TargetLocked
 		}
-		hint = state.aiTargetLabel(target) + " · " + status
+		hint = state.aiTargetLabel(target) + "\n" + status
 		if more := state.aiExtraCount(); more > 0 {
 			more := " +" + strconv.Itoa(more)
 			moreWidth = canvas.TextWidthWeight(more, metrics.FontSizeS, gfx.WeightRegular)
 			suffix = more
-			hint = state.aiConversationTargetLabel(target, state.aiExtraTargets()...) + " · " + status
+			hint = state.aiConversationTargetLabel(target, state.aiExtraTargets()...) + "\n" + status
 		}
 		hint += "\n" + m.TargetHint
 	}

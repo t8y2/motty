@@ -84,7 +84,7 @@ func (s *State) routeSlots(p *routing.Policy, width float32) {
 	compact := width < 420
 	t := s.noteText
 	models := s.routeModels(false)
-	s.routeHelp(t("Local time · HH:MM. Earlier rows take priority. Overnight windows use the starting day.", "本地时间，按列表顺序匹配。跨午夜时段按起始日计算。"))
+	s.routeHelp(t("Local time (HH:MM). Earlier rows take priority. Overnight windows use the starting day.", "本地时间，按列表顺序匹配。跨午夜时段按起始日计算。"))
 	move, delta := -1, 0
 	for i := range p.Slots {
 		v := &p.Slots[i]

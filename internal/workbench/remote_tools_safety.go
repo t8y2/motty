@@ -56,6 +56,6 @@ func (state *State) updateRemoteSnapshotStatus() {
 				return
 			}
 		}
-		view.snapshotStatus += " · " + m.RemoteProcessUnverifiable
+		view.snapshotStatus += " " + m.RemoteProcessUnverifiable
 	}
 }

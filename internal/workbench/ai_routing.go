@@ -326,7 +326,7 @@ func (s *State) routeRetry(run *aiRun, initial routeModel) func(context.Context,
 				reason = fmt.Sprintf("HTTP %d", f.HTTP)
 			}
 			if rule != "" {
-				reason += " · " + rule
+				reason += " (" + rule + ")"
 			}
 			var cooldown time.Duration
 			if p.Cool && minutes > 0 {

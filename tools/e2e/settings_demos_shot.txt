@@ -11,7 +11,7 @@ click "Terminal"
 settle 400
 click "Input"
 settle 400
-click "Right-click to paste · Show a demo"
+click "Show a demo (Right-click to paste)"
 settle 400
 expect text "A right click opens the menu"
 shot /tmp/demo-shot-rpaste-off.png
@@ -25,7 +25,7 @@ settle 300
 expect no-text "A right click pastes"
 click "Connection"
 settle 400
-click "Automatic reconnect · Show a demo"
+click "Show a demo (Automatic reconnect)"
 settle 400
 expect text "After a drop, press Enter to reconnect"
 shot /tmp/demo-shot-reconnect.png

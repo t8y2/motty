@@ -25,7 +25,7 @@ func TestTargetResolvedBeforeApproval(t *testing.T) {
 	approved := false
 	g := Gate{Backend: backend, Target: &target, Policy: risk.Policy{Enabled: true, AutoUpTo: risk.Low},
 		Approver: func(_ context.Context, request Request) (bool, string, error) {
-			if request.Session != "1" || request.SessionLabel != "Production · prod:22" {
+			if request.Session != "1" || request.SessionLabel != "Production (prod:22)" {
 				t.Fatalf("approval lacks locked identity: %+v", request)
 			}
 			approved = true

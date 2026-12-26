@@ -111,7 +111,11 @@ func (s *State) routeRules(p *routing.Policy) {
 		}
 		ui.Column().Gap(3).Children(func() {
 			ui.Row().Items(ui.Center).Gap(6).Children(func() {
-				ui.Text(source + " · " + strings.Join(conditions, sep)).Color(s.pal.muted).Ellipsis().EllipsisTooltip(true).Basis(0).Grow(1)
+				ui.Text(source).Ellipsis().EllipsisTooltip(true)
+				if len(conditions) > 0 {
+					ui.Text(strings.Join(conditions, sep)).Color(s.pal.muted).Ellipsis().EllipsisTooltip(true)
+				}
+				ui.Slot().Grow(1)
 				if ui.Button(t("Delete", "删除")).Small().DangerOutline().Clicked() {
 					actions = append(actions, func() { p.Rules = slices.Delete(p.Rules, i, i+1) })
 				}

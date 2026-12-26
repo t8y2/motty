@@ -153,7 +153,13 @@ func (state *State) workspaceCardText(item workspaceArrangementItem) (Host, stri
 		}
 	}
 	if host, ok := state.workspaceHostByID(item.host); ok {
-		detail := strings.Trim(strings.Join([]string{host.Group, host.Tags}, " · "), " ·")
+		detail := host.Group
+		if host.Tags != "" {
+			if detail != "" {
+				detail += "  "
+			}
+			detail += host.Tags
+		}
 		if host.ID == localHostID {
 			detail = state.messages.WorkspaceLocalTerminalHint
 			if shell, ok := workspaceLocalShellRef(host.CatalogID); ok {
@@ -211,7 +217,7 @@ func (state *State) paintWorkspaceHostCard(canvas *gfx.Canvas, region workspaceC
 	}
 	monitorLabel(canvas, elide(canvas, detail, 11, gfx.WeightRegular, detailWidth), gfx.Rect{X: box.X + 10, Y: box.Y + 66, Width: detailWidth, Height: 18}, 11, ink, gfx.WeightRegular)
 	canvas.HitWithOptions(region.id, box, name, gfx.HitOptions{Role: gfx.RoleButton, Cursor: gfx.PointerCursorHand, Hint: state.messages.WorkspaceCardReorderHint,
-		Description: address + " · " + detail, PosInSet: int32(region.index + 1), SetSize: int32(count), Selected: active})
+		Description: strings.TrimSpace(address + " " + detail), PosInSet: int32(region.index + 1), SetSize: int32(count), Selected: active})
 	if showCommand {
 		state.paintWorkspaceInline(canvas, region, command, gfx.Rect{X: box.X + 10, Y: box.Y + 88, Width: width, Height: 52})
 	}
