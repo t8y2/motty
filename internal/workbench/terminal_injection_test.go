@@ -130,6 +130,63 @@ func TestTypingBehindStalledProbeWakesTheWindow(t *testing.T) {
 	})
 }
 
+// The shell lookup has already answered when typing tries to cancel it.
+// Uploading the integration on a separate command channel is still pending.
+type slowIntegrationUpload struct{ Connection }
+
+func (slowIntegrationUpload) ProbeShellResult(context.Context) (string, shellkind.Kind, error) {
+	return "/bin/bash", shellkind.POSIX, nil
+}
+
+func (slowIntegrationUpload) UploadIntegration(context.Context, string, string, string) (string, error) {
+	time.Sleep(3 * time.Second)
+	return "install\r", nil
+}
+
+func (slowIntegrationUpload) PtyShellIntegration(string, string) (string, bool) {
+	panic("a successful upload needs no fallback")
+}
+
+func TestLoginMenuTypingDoesNotWaitForIntegrationUpload(t *testing.T) {
+	state, _, conn, shell := liveSession(t)
+	session := &state.sessions[0]
+	session.conn = slowIntegrationUpload{conn}
+	session.term.integrated = true
+	session.term.shell = kindShell{fakeShell: shell}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		state.options.Now = func() time.Duration { return time.Since(start) }
+		state.startInjection(session, session.term.shell)
+		shell.say("Please Select\r\n(1)正式區:topprd\r\n(2)測試區:toptst\r\n(3)標準區:topstd\r\n(4)Patch:toppth\r\n*)Exit [1]:")
+		state.pump(session)
+		synctest.Wait()
+		state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "2"})
+		time.Sleep(injectionQuiet - time.Millisecond)
+		state.advanceInjection(session, state.now())
+		if got := shell.typed(); got != "" {
+			t.Errorf("before the menu settled wrote %q", got)
+		}
+		time.Sleep(time.Millisecond)
+		state.advanceInjection(session, state.now())
+		if got := shell.typed(); got != "2" {
+			t.Errorf("at the settled menu wrote %q, want the user's answer", got)
+		}
+		state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "x"})
+		if got := shell.typed(); got != "2x" {
+			t.Errorf("after answering the menu wrote %q", got)
+		}
+
+		// A later shell prompt must not receive the abandoned activation line.
+		state.applyOutput(session, []byte("\r\nuser@host:~$ "))
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		state.advanceInjection(session, state.now())
+		if got := shell.typed(); got != "2x" {
+			t.Fatalf("after the upload finished wrote %q", got)
+		}
+	})
+}
+
 // Two-line ASCII prompt themes such as Powerlevel10k lean end with a bare "> "
 // on the cursor line beneath a shell header row. cmdhistory.ProgramPrompt still
 // treats "> " as a REPL/PS2 prompt for completion callers, while initial
