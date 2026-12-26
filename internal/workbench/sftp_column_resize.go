@@ -13,6 +13,7 @@ const (
 	sftpColumnMinModified      = float32(76)
 	sftpColumnIconWidth        = float32(16)
 	sftpColumnNameGap          = float32(8)
+	sftpColumnHeaderInset      = float32(4)
 	sftpColumnOwnerWidth       = float32(74)
 	sftpColumnGroupWidth       = float32(74)
 	sftpColumnPermissionsWidth = float32(88)
@@ -36,14 +37,20 @@ var (
 	sftpWindowColumnDividers  = tree.Sub(sftpColumnResizeHits, tree.Name("window-divider"))
 )
 
-// measureSFTPColumnText records what the modification time needs at the
-// window's current interface font and text size. The column used to be sized
-// for one font's metrics; a wider font or a larger interface text size then cut
-// the last digits off. The sample uses the layout the rows are formatted with,
-// so the measurement and the painted text cannot drift apart.
+// measureSFTPColumnText measures the date formats and localized detail headers
+// at the window's current interface font and text size.
 func (state *State) measureSFTPColumnText(canvas *gfx.Canvas) {
 	state.sftpColumnModifiedText = canvas.TextWidth(sftpModifiedLayout, metrics.FontSizeS)
 	state.sftpColumnShortText = canvas.TextWidth(sftpModifiedLayout[5:], metrics.FontSizeS)
+
+	// Reserve both sort directions so toggling the arrow never moves a divider.
+	for key := sftpColumnOwner; key <= sftpColumnPermissions; key++ {
+		header := &state.sftpHeaderTexts[key]
+		label := state.sftpColumnHeaderLabel(key)
+		ascending := canvas.TextWidth(header.sorted(label, false), metrics.FontSizeS)
+		descending := canvas.TextWidth(header.sorted(label, true), metrics.FontSizeS)
+		header.width = max(ascending, descending) + sftpColumnHeaderInset
+	}
 }
 
 // Column widths are indexed by column key. The display order is a separate preference.
@@ -163,6 +170,14 @@ func (state *State) sftpColumnMetricsFor(prefs sftpColumnPreferences, area, gap 
 	minName := sftpColumnMinName
 	if state.sftpColumnWidthsChosen && state.sftpColumnNameMinWidth > minName {
 		minName = state.sftpColumnNameMinWidth
+	}
+	// Only spend space the name can spare without introducing a scrollbar.
+	if !state.sftpColumnWidthsChosen && name > minName {
+		for _, key := range keys[1:count] {
+			extra := min(name-minName, max(state.sftpHeaderTexts[key].width-widths[key], 0))
+			widths[key] += extra
+			name -= extra
+		}
 	}
 	if name < minName {
 		// Only contract unchosen optional columns toward their minimums when

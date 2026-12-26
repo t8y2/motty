@@ -13,6 +13,7 @@ import (
 	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/keymap"
 	"motty/internal/i18n"
+	"motty/internal/workspace"
 )
 
 func openSFTPColumnPreview(t *testing.T, state *State) *headless.Session {
@@ -136,6 +137,40 @@ func TestSFTPBackgroundMenuLocateTerminalFromRightClick(t *testing.T) {
 	}
 	if got := folderSyncInput(shell); got != before {
 		t.Fatalf("unsafe prompt received %q, before %q", got, before)
+	}
+}
+
+func TestSFTPPanelDetailHeadersFitLargeText(t *testing.T) {
+	for _, lang := range []i18n.Language{i18n.English, i18n.Russian} {
+		t.Run(lang.String(), func(t *testing.T) {
+			state, _, _, _ := openTestSFTP(t)
+			state.setLanguage(lang)
+			defer state.setInterfaceTextSize(state.interfaceTextSize)
+			state.setInterfaceTextSize(interfaceTextSizeMax)
+			// Keep ample room for the headers across platform fonts.
+			state.sftpColumns = restoreSFTPColumnPreferences("name,permissions,owner,group")
+			setSFTPTestPanelWidth(t, state, workspace.MaxContextWidth)
+			view := openSFTPColumnPreview(t, state)
+			panel := &state.chrome.sftpPanel
+			widths := panel.columnWidths
+			for _, key := range []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
+				label := state.sftpColumnHeaderLabel(key)
+				for _, suffix := range []string{"", " ↑", " ↓"} {
+					if suffix != "" {
+						state.Click(hitSFTPColumnList.At(int(key)))
+						if err := view.Frame(); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := view.Expect("text", label+suffix); err != nil {
+						t.Error(err)
+					}
+					if panel.columnWidths != widths {
+						t.Fatalf("sorting by %q changed widths from %v to %v", label, widths, panel.columnWidths)
+					}
+				}
+			}
+		})
 	}
 }
 
