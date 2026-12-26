@@ -109,12 +109,14 @@ func TestMCPWorkerRecovery(t *testing.T) {
 		restrictTo  string
 	}{
 		{name: "SIGTERM", signal: syscall.SIGTERM},
+		{name: "healthyUpload", signal: syscall.SIGKILL, upload: true},
 		{name: "offlineSavedRoot", signal: syscall.SIGKILL, offline: true},
 		{name: "offlineSavedRootWithUpload", signal: syscall.SIGKILL, offline: true, upload: true},
 		{name: "lastRootRemoved", signal: syscall.SIGKILL, upload: true, restrictKey: "ai.mcp.stdio.transfer_roots"},
 		{name: "accessLowered", signal: syscall.SIGKILL, upload: true, restrictKey: "ai.mcp.stdio.mode", restrictTo: "observe"},
 		{name: "settingsChangedBeforeCrash", signal: syscall.SIGKILL, changeRoots: true},
 		{name: "retargetedSavedRoot", signal: syscall.SIGKILL, retarget: true},
+		{name: "retargetedOnlyUploadRoot", signal: syscall.SIGKILL, retarget: true, upload: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.upload {
@@ -168,6 +170,24 @@ func TestMCPWorkerRecovery(t *testing.T) {
 				if strings.Contains(line, `"name":"sftp_upload"`) != upload {
 					t.Fatalf("expected sftp_upload=%t, got %.300s", upload, line)
 				}
+			}
+			// A tools/list can return the existing catalog while a background
+			// check verifies a returning volume. The notification and response
+			// can arrive in either order. Fetch the new catalog after both.
+			expectUploadRestored := func() {
+				t.Helper()
+				fmt.Fprintln(requests, `{"jsonrpc":"2.0","id":13,"method":"tools/list"}`)
+				list := expect("")
+				if strings.Contains(list, "notifications/tools/list_changed") {
+					list = expect(`"id":13`)
+				} else {
+					expect("notifications/tools/list_changed")
+				}
+				if !strings.Contains(list, `"id":13`) || !strings.Contains(list, `"name":"list_hosts"`) {
+					t.Fatalf("missing tools/list response: %.300s", list)
+				}
+				fmt.Fprintln(requests, `{"jsonrpc":"2.0","id":14,"method":"tools/list"}`)
+				expectTools(true)
 			}
 			fmt.Fprintln(requests, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`)
 			expect(`"protocolVersion":"2025-03-26"`)
@@ -227,17 +247,14 @@ func TestMCPWorkerRecovery(t *testing.T) {
 					if err := os.Rename(link+".old", link); err != nil {
 						t.Fatal(err)
 					}
-					fmt.Fprintln(requests, `{"jsonrpc":"2.0","id":8,"method":"tools/list"}`)
-					expect("notifications/tools/list_changed")
-					expectTools(true)
+					expectUploadRestored()
 					return
 				}
 				stop(<-accepted)
 				fmt.Fprintln(requests, `{"jsonrpc":"2.0","id":8,"method":"ping"}`)
-				expect("request not sent")
-				if err := os.Rename(link+".old", link); err != nil {
-					t.Fatal(err)
-				}
+				expect("notifications/tools/list_changed")
+				expect(`"id":8,"result":{}`)
+				return
 			}
 			if tc.retarget {
 				// Editing the saved list must not legitimize a different
@@ -248,12 +265,23 @@ func TestMCPWorkerRecovery(t *testing.T) {
 				if err := os.Symlink(t.TempDir(), link); err != nil {
 					t.Fatal(err)
 				}
-				setRoots(link, t.TempDir())
+				if !tc.upload {
+					setRoots(link, t.TempDir())
+				}
 				fmt.Fprintln(requests, `{"jsonrpc":"2.0","id":99,"method":"ping"}`)
-				expect("request not sent")
+				expect("notifications/tools/list_changed")
+				expect(`"id":99,"result":{}`)
+				fmt.Fprintln(requests, `{"jsonrpc":"2.0","id":100,"method":"tools/list"}`)
+				expectTools(false)
+				fmt.Fprintln(requests, `{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"list_hosts","arguments":{}}}`)
+				expect(`"isError":false`)
 				if err := os.Rename(link+".old", link); err != nil {
 					t.Fatal(err)
 				}
+				if tc.upload {
+					expectUploadRestored()
+				}
+				return
 			}
 			fmt.Fprintln(requests, `{"jsonrpc":"2.0","id":3,"method":"ping"}`)
 			expect("notifications/tools/list_changed")
@@ -269,9 +297,7 @@ func TestMCPWorkerRecovery(t *testing.T) {
 				if err := db.SetSetting("ai.mcp.stdio.mode", "allow-all"); err != nil {
 					t.Fatal(err)
 				}
-				fmt.Fprintln(requests, `{"jsonrpc":"2.0","id":13,"method":"tools/list"}`)
-				expect("notifications/tools/list_changed")
-				expectTools(true)
+				expectUploadRestored()
 			}
 		})
 	}

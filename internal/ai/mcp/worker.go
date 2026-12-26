@@ -16,12 +16,13 @@ type Worker struct {
 	SavedRoots  map[string]string
 	ResumeState func(protocol string) string
 	CanReload   func() bool
+	OnReady     func()
 }
 
 // WorkerState is all a replacement needs in addition to the original flags.
 // Resume pins the negotiated protocol and command-line transfer directories.
-// SavedRoots tracks the settings page separately, by hashes of each configured
-// path and its original resolved target, including while offline. An empty
+// SavedRoots tracks the settings page separately, mapping each configured
+// path to its original resolved target, including while offline. An empty
 // target means the directory was unavailable when it was first configured.
 type WorkerState struct {
 	Version    string
@@ -126,6 +127,9 @@ func (s *Stdio) serveWorker(ctx context.Context, in io.Reader, out io.Writer, en
 	s.mu.Unlock()
 	if err != nil {
 		return err
+	}
+	if w.OnReady != nil {
+		w.OnReady()
 	}
 
 	// Only the supervisor writes here and it limits the number in flight.
