@@ -95,7 +95,7 @@ func (state *State) aiAttachPaths(paths []string) {
 	}
 	paths = append([]string(nil), paths...)
 	maxTextBytes := state.ai.settings.maxTextBytes
-	slotID := state.ai.activeSlot
+	slotUID := state.ensureActiveAISlotUID()
 	state.ai.attaching += len(paths)
 	go func() {
 		loaded := make([]aiLoaded, len(paths))
@@ -103,7 +103,7 @@ func (state *State) aiAttachPaths(paths []string) {
 			loaded[index].path = path
 			loaded[index].file, loaded[index].err = attach.LoadWithLimit(path, maxTextBytes)
 		}
-		state.aiPost(func(state *State) { state.aiAttachedInSlot(slotID, loaded) })
+		state.aiPost(func(state *State) { state.aiAttachedInSlot(slotUID, loaded) })
 	}()
 }
 
@@ -143,12 +143,12 @@ func (state *State) aiPasteImage() {
 	}
 	state.ai.pasted++
 	name := fmt.Sprintf("%s-%d.png", m.PastedImageName, state.ai.pasted)
-	slotID := state.ai.activeSlot
+	slotUID := state.ensureActiveAISlotUID()
 	state.ai.attaching++
 	go func() {
 		file, err := attach.Decode(name, data)
 		file.Name = name
-		state.aiPost(func(state *State) { state.aiAttachedInSlot(slotID, []aiLoaded{{file: file, err: err}}) })
+		state.aiPost(func(state *State) { state.aiAttachedInSlot(slotUID, []aiLoaded{{file: file, err: err}}) })
 	}()
 }
 
@@ -313,10 +313,10 @@ func (state *State) aiPickAttachments() {
 // reopen later, but an attachment never needed one.
 func (state *State) aiPickAttachmentFiles() {
 	m := state.messages.AIPanel
-	slotID := state.ai.activeSlot
+	slotUID := state.ensureActiveAISlotUID()
 	err := state.options.PickFiles(app.OpenFileOptions{Title: m.AttachPickerTitle, AllowMultiple: true}, func(files []app.FileRef, err error) {
 		state.aiPost(func(state *State) {
-			state.withBackgroundAISlot(slotID, func() {
+			state.withAISlotUID(slotUID, func() {
 				if errors.Is(err, app.ErrCanceled) || err == nil && len(files) == 0 {
 					return
 				}
@@ -335,7 +335,7 @@ func (state *State) aiPickAttachmentFiles() {
 				var read func(index int)
 				read = func(index int) {
 					if index >= len(files) {
-						state.aiAttachedInSlot(slotID, loaded)
+						state.aiAttachedInSlot(slotUID, loaded)
 						return
 					}
 					file := files[index]

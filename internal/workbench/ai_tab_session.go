@@ -16,6 +16,8 @@ import (
 // aiConversationSlot holds the per-tab assistant conversation state when a
 // workspace tab is not currently displayed in the assistant panel.
 type aiConversationSlot struct {
+	uid uint64
+
 	target                gate.SessionInfo
 	extras                []gate.SessionInfo
 	targetSet             bool
@@ -150,6 +152,8 @@ func (state *State) captureAISlot(captureLiveScroll bool) *aiConversationSlot {
 		restoreMessage = !panel.messageScroll.AtEnd()
 	}
 	return &aiConversationSlot{
+		uid: ai.activeSlotUID,
+
 		target:                ai.target,
 		extras:                ai.extras,
 		targetSet:             ai.targetSet,
@@ -213,6 +217,8 @@ func (state *State) restoreAISlotFields(slot *aiConversationSlot) {
 	ai := &state.ai
 	panel := &ai.panel
 	routes := &ai.routes
+
+	ai.activeSlotUID = slot.uid
 
 	ai.target = slot.target
 	ai.extras = slot.extras
@@ -367,25 +373,64 @@ func (state *State) switchAISessionSlot(next layoutcore.WorkspaceID) {
 }
 
 // aiApplyFollowTabChange reconciles the active conversation slot when the user
-// toggles the "Follow terminal tabs" preference.
+// toggles the "Follow terminal tabs" preference, whether from a terminal tab
+// (e.g. via settings_set) or from the Settings page.
 func (state *State) aiApplyFollowTabChange(wasFollowing, nowFollowing bool) {
 	if wasFollowing == nowFollowing || state.ai.inBackgroundSlot {
 		return
 	}
 	ai := &state.ai
 	desired := state.aiDesiredSlot()
-	if ai.activeSlot == desired {
+	if ai.activeSlot != desired {
+		// If the destination slot is empty, adopt the currently displayed
+		// conversation in place so toggling the setting mid-chat does not hide
+		// the active conversation. activeSlotUID stays unchanged so delayed
+		// callbacks still route to it.
+		if aiSlotEmpty(ai.slots[desired]) {
+			delete(ai.slots, desired)
+			ai.activeSlot = desired
+			return
+		}
+		state.switchAISessionSlot(desired)
 		return
 	}
-	// If the destination slot is empty, adopt the currently displayed
-	// conversation in place so toggling the setting mid-chat (for example via
-	// the settings_set tool) does not make the active conversation disappear.
-	if aiSlotEmpty(ai.slots[desired]) {
-		delete(ai.slots, desired)
-		ai.activeSlot = desired
+
+	// Toggled from a non-terminal section such as Settings (activeSlot == 0):
+	// reconcile the active terminal workspace's parked conversation so returning
+	// to that terminal keeps the user's conversation reachable.
+	activeWS := state.deck.ActiveWorkspace()
+	if activeWS == 0 || ai.activeSlot != 0 {
 		return
 	}
-	state.switchAISessionSlot(desired)
+	if !nowFollowing {
+		// Per-tab -> shared: if shared slot 0 is empty and the active terminal
+		// tab has a parked conversation, promote it into slot 0 (preserving its
+		// uid so any in-flight attachment or run still routes to it).
+		if activeSlot := state.captureAISlot(false); aiSlotEmpty(activeSlot) {
+			if parked, ok := ai.slots[activeWS]; ok && !aiSlotEmpty(parked) {
+				delete(ai.slots, activeWS)
+				state.restoreAISlotFields(parked)
+				state.aiResetPanelForSlotSwitch()
+				state.aiSyncModel()
+			}
+		}
+		return
+	}
+	// Shared -> per-tab: if shared slot 0 holds a conversation and the active
+	// terminal tab has no parked conversation yet, move slot 0 into that tab
+	// (preserving its uid) so returning to the terminal continues that chat.
+	if aiSlotEmpty(ai.slots[activeWS]) {
+		captured := state.captureAISlot(true)
+		if !aiSlotEmpty(captured) {
+			if ai.slots == nil {
+				ai.slots = make(map[layoutcore.WorkspaceID]*aiConversationSlot)
+			}
+			ai.slots[activeWS] = captured
+			state.restoreAISlotFields(nil)
+			state.aiResetPanelForSlotSwitch()
+			state.aiSyncModel()
+		}
+	}
 }
 
 // aiForgetClosedWorkspace drops a closed tab's parked conversation when it has
@@ -475,14 +520,115 @@ func (state *State) withAIRunSlot(run *aiRun, fn func()) bool {
 	return state.withBackgroundAISlot(id, fn)
 }
 
-func (state *State) aiAttachedInSlot(slotID layoutcore.WorkspaceID, loaded []aiLoaded) {
-	if state.ai.activeSlot == slotID {
-		state.aiAttached(loaded)
-		return
+// ensureActiveAISlotUID returns a stable identity for the currently active
+// conversation slot, allocating one on demand. Unlike WorkspaceID, this ID
+// stays attached to the conversation when it moves between per-tab and shared
+// slots, so delayed callbacks (attachments, uploads, vault retries) never
+// strand in a previous slot.
+func (state *State) ensureActiveAISlotUID() uint64 {
+	if state.ai.activeSlotUID == 0 {
+		state.ai.nextSlotUID++
+		state.ai.activeSlotUID = state.ai.nextSlotUID
 	}
-	state.withBackgroundAISlot(slotID, func() {
+	return state.ai.activeSlotUID
+}
+
+func (state *State) aiSlotByUID(uid uint64) (layoutcore.WorkspaceID, bool) {
+	if uid == 0 {
+		return 0, false
+	}
+	if state.ai.activeSlotUID == uid {
+		return state.ai.activeSlot, true
+	}
+	for id, slot := range state.ai.slots {
+		if slot.uid == uid {
+			return id, true
+		}
+	}
+	return 0, false
+}
+
+// withAISlotUID executes fn against the conversation slot identified by its
+// stable uid, whether active or parked.
+func (state *State) withAISlotUID(uid uint64, fn func()) bool {
+	id, ok := state.aiSlotByUID(uid)
+	if !ok {
+		return false
+	}
+	return state.withBackgroundAISlot(id, fn)
+}
+
+func (state *State) aiAttachedInSlot(slotUID uint64, loaded []aiLoaded) {
+	state.withAISlotUID(slotUID, func() {
 		state.aiAttached(loaded)
 	})
+}
+
+// aiConversationOwner locates which live slot currently owns saved
+// conversation convID.
+func (state *State) aiConversationOwner(convID int64) (layoutcore.WorkspaceID, bool) {
+	if convID == 0 {
+		return 0, false
+	}
+	if state.ai.conv == convID {
+		return state.ai.activeSlot, true
+	}
+	for id, slot := range state.ai.slots {
+		if slot.conv == convID {
+			return id, true
+		}
+	}
+	return 0, false
+}
+
+// aiReleaseConversationOwner drops live ownership of convID from an idle
+// parked slot before another tab opens it, ensuring each saved conversation
+// has at most one live owner that can append to or truncate it.
+func (state *State) aiReleaseConversationOwner(ownerID layoutcore.WorkspaceID, convID int64) {
+	if ownerID == state.ai.activeSlot {
+		return
+	}
+	state.withBackgroundAISlot(ownerID, func() {
+		if state.ai.conv != convID || state.ai.run != nil || state.ai.pendingRun != nil || len(state.ai.approvals) > 0 {
+			return
+		}
+		state.aiCancelEdit()
+		state.ai.target, state.ai.extras, state.ai.targetSet = gate.SessionInfo{}, nil, false
+		state.aiResetConversation()
+	})
+}
+
+// aiPauseBackgroundRouteCountdown pauses a route failover countdown whose
+// owning conversation has been parked in an inactive tab.
+func (state *State) aiPauseBackgroundRouteCountdown(q *routePrompt) bool {
+	if q == nil {
+		return false
+	}
+	for _, slot := range state.ai.slots {
+		if slot.routePending == q {
+			if q.remaining > 0 {
+				q.manualReason = state.noteText("Panel not active", "对话面板未显示，请手动确认", "Панель чата неактивна")
+				q.remaining = 0
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// aiCancelAllRuns cancels the active AI run and every parked tab's AI run so
+// locking the application stops background agent work across all tabs.
+func (state *State) aiCancelAllRuns() {
+	if state.ai.run != nil {
+		state.aiCancelRun(state.ai.run)
+	}
+	for _, id := range state.aiParkedSlotIDs() {
+		state.withBackgroundAISlot(id, func() {
+			if state.ai.run != nil {
+				state.aiCancelRun(state.ai.run)
+			}
+		})
+	}
 }
 
 // aiAnyRunActive reports whether any tab's conversation currently has an

@@ -406,7 +406,11 @@ func (s *State) routeCountdown(q *routePrompt) {
 			if q.remaining == 1 {
 				st.loadRoutes()
 			}
-			if st.ai.routes.pending != q || q.remaining <= 0 {
+			if st.ai.routes.pending != q {
+				st.aiPauseBackgroundRouteCountdown(q)
+				return
+			}
+			if q.remaining <= 0 {
 				return
 			}
 			q.remaining--
