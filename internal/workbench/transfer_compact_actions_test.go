@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/sftpclient"
 )
 
@@ -24,16 +26,15 @@ func (remote *blockingUploadRemote) OpenTransferFile(remotePath string, flags in
 	return remote.workbenchSFTPRemote.OpenTransferFile(remotePath, flags)
 }
 
-// A drop's transfers first show in the corner notice. A running one can be
-// paused or stopped there without opening the full center.
-func TestCompactTransferNoticeStopsARunningUpload(t *testing.T) {
+func startCompactUpload(t *testing.T) (*State, *Session) {
+	t.Helper()
 	state, session, _, remote := openTestSFTP(t)
+	localPath := filepath.Join(t.TempDir(), "big.bin")
 	view := session.files
 	blocking := &blockingUploadRemote{workbenchSFTPRemote: remote, release: make(chan struct{})}
-	defer close(blocking.release)
+	t.Cleanup(func() { close(blocking.release) })
 	view.worker.Close()
 	view.worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) { return blocking, nil }, nil)
-	localPath := filepath.Join(t.TempDir(), "big.bin")
 	if err := os.WriteFile(localPath, []byte("payload"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -42,6 +43,13 @@ func TestCompactTransferNoticeStopsARunningUpload(t *testing.T) {
 	waitSFTP(t, state, session, func(v *sftpView) bool {
 		return len(v.transfers) == 1 && v.transfers[0].State == sftpclient.TransferRunning
 	})
+	return state, session
+}
+
+// A drop's transfers first show in the corner notice. A running one can be
+// paused or stopped there without opening the full center.
+func TestCompactTransferNoticeStopsARunningUpload(t *testing.T) {
+	state, session := startCompactUpload(t)
 	center := &state.transfers
 	if !center.open || !center.compact || len(center.entries) != 1 {
 		t.Fatalf("center open=%t compact=%t entries=%d, want the corner notice", center.open, center.compact, len(center.entries))
@@ -59,6 +67,31 @@ func TestCompactTransferNoticeStopsARunningUpload(t *testing.T) {
 	if hasHit(canvas, hitTransfersCancel.At(id)) {
 		t.Fatal("a canceled upload still offers cancel")
 	}
+}
+
+func TestCompactTransferNoticeFitsAboveBottomPanels(t *testing.T) {
+	state, _ := startCompactUpload(t)
+	driver := modalEventDriverSize(t, state, 1280, 600)
+	state.toggleHostsPanel()
+	state.setPanelEdge(sidePanelHosts, components.DockBottom)
+	state.setPanelEdge(sidePanelFiles, components.DockBottom)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	list := paintedHit(t, driver, hitTransfersCompactList).Bounds
+	// The list's border takes one pixel on each side of a task row.
+	if list.Height < compactTransferRowHeight-2 {
+		t.Fatalf("only %.1f pixels left for the running transfer above the docked panels", list.Height)
+	}
+	id := state.transfers.entries[0].id
+	for _, action := range []gfx.ID{hitTransfersPause.At(id), hitTransfersCancel.At(id), hitTransfersClose, hitTransfersExpand} {
+		button := paintedHit(t, driver, action)
+		if !button.Focusable || button.Role != gfx.RoleButton {
+			t.Fatalf("transfer action %v is not keyboard accessible", action)
+		}
+	}
+	clickPaintedHit(t, driver, hitTransfersExpand)
+	paintedHit(t, driver, hitTransfersList)
 }
 
 func TestCompactTransferNoticeRevealsCompletedDownload(t *testing.T) {
