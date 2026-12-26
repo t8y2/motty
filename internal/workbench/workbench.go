@@ -905,6 +905,8 @@ type State struct {
 	selectedWorkspaceTemplateID   string
 	workspaceLibraryExpanded      bool
 	workspaceLibraryPointerID     string
+	workspaceLibraryDrag          ui.DragState
+	workspaceLibraryDrop          func(gfx.ID, gfx.ID)
 	workspaceLibraryScroll        float32
 	workspaceLibraryScrollSynced  float32
 	workspaceLibraryBounds        gfx.Rect

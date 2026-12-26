@@ -332,7 +332,7 @@ var TraditionalMessages = Messages{
 	WorkspaceLibraryEmpty:                 "還沒有工作區範本",
 	WorkspaceLibraryEmptySub:              "新增工作區，組合本機、SSH 和 Telnet 主機，可儲存為範本。",
 	WorkspaceEnter:                        "進入工作區",
-	WorkspaceOpenHint:                     "單擊展開或收起；雙擊開啟工作區；按 Enter 開啟。",
+	WorkspaceOpenHint:                     "按一下展開或收合，拖曳排序，按兩下或按 Enter 開啟。",
 	WorkspaceTemplateActions:              "範本操作",
 	WorkspaceTemplateEdit:                 "編輯範本",
 	WorkspaceTemplateDelete:               "刪除範本",

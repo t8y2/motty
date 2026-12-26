@@ -332,7 +332,7 @@ var ChineseMessages = Messages{
 	WorkspaceLibraryEmpty:                 "还没有工作区模板",
 	WorkspaceLibraryEmptySub:              "新建工作区，组合本机、SSH 和 Telnet 主机，可保存为模板。",
 	WorkspaceEnter:                        "进入工作区",
-	WorkspaceOpenHint:                     "单击展开或收起；双击打开工作区；按 Enter 打开。",
+	WorkspaceOpenHint:                     "单击展开或收起，拖动排序，双击或按 Enter 打开。",
 	WorkspaceTemplateActions:              "模板操作",
 	WorkspaceTemplateEdit:                 "编辑模板",
 	WorkspaceTemplateDelete:               "删除模板",

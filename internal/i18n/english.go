@@ -332,7 +332,7 @@ var EnglishMessages = Messages{
 	WorkspaceLibraryEmpty:                 "No workspace templates",
 	WorkspaceLibraryEmptySub:              "Create a workspace with local, SSH and Telnet terminals, and save it as a template if needed.",
 	WorkspaceEnter:                        "Enter workspace",
-	WorkspaceOpenHint:                     "Click to expand or collapse; double-click to open the workspace; press Enter to open.",
+	WorkspaceOpenHint:                     "Click to expand or collapse. Drag to reorder. Double-click or press Enter to open.",
 	WorkspaceTemplateActions:              "Template actions",
 	WorkspaceTemplateEdit:                 "Edit template",
 	WorkspaceTemplateDelete:               "Delete template",
