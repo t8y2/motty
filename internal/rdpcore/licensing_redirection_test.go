@@ -298,6 +298,8 @@ func TestInitDVCRejectsUnhandledChannels(t *testing.T) {
 		log:  log,
 	}
 
+	c.done = make(chan struct{})
+	defer c.Close()
 	var sent [][]byte
 	c.initDVC(1600, func(data []byte) error {
 		cp := make([]byte, len(data))
@@ -319,6 +321,7 @@ func TestInitDVCRejectsUnhandledChannels(t *testing.T) {
 		{id: 6, name: "ECHO", wantStatus: 0},
 		{id: 7, name: disp.ChannelName, wantStatus: 0},
 		{id: 8, name: egfx.ChannelName, wantStatus: 0},
+		{id: 10, name: egfx.ChannelName, wantStatus: statusUnsuccessful},
 	}
 
 	for _, tc := range cases {
@@ -337,6 +340,13 @@ func TestInitDVCRejectsUnhandledChannels(t *testing.T) {
 		}
 	}
 
+	c.dvc.ProcessPDU([]byte{dvc.CmdClose << 4, 8})
+	sent = nil
+	c.dvc.ProcessPDU(makeDVCCreateReq(11, egfx.ChannelName))
+	if len(sent) == 0 || len(sent[0]) < 6 || binary.LittleEndian.Uint32(sent[0][2:]) != 0 {
+		t.Fatal("graphics channel could not reopen after server close")
+	}
+
 	// If a caller registers OnDynChannel, custom channels are delegated to it.
 	c.OnDynChannel(func(name string, ch *dvc.DynChannel) {
 		if name == "CustomChannel" {
@@ -350,6 +360,13 @@ func TestInitDVCRejectsUnhandledChannels(t *testing.T) {
 	}
 	if got := binary.LittleEndian.Uint32(sent[0][2:6]); got != 0 {
 		t.Errorf("CustomChannel: create status = 0x%08X, want 0", got)
+	}
+	c.dvc.ProcessPDU([]byte{dvc.CmdClose << 4, 11})
+	c.Close()
+	sent = nil
+	c.dvc.ProcessPDU(makeDVCCreateReq(12, egfx.ChannelName))
+	if len(sent) == 0 || len(sent[0]) < 6 || binary.LittleEndian.Uint32(sent[0][2:]) != statusUnsuccessful || c.egfxHandler != nil {
+		t.Fatal("late graphics channel survived client shutdown")
 	}
 }
 
