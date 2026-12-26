@@ -1442,6 +1442,14 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 			panel.followSuppressed = false
 		}
 	}
+	// Code buttons and links are numbered in view order. A new page can
+	// reuse a focused ID for different code or a different run of links.
+	firstLinkRow := panel.linkTable[0].row
+	copyIndex, onCopy := canvas.Focused().In(hitAICopies)
+	var focusedCode string
+	if onCopy {
+		focusedCode = panel.copyTargets[copyIndex]
+	}
 	panel.textFirst, panel.textLast = panel.messageList.Visible()
 	if len(ai.items) == 0 || panel.textFirst > len(ai.items)-1 {
 		panel.textFirst, panel.textLast = -1, -1
@@ -1497,6 +1505,11 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 			Buttons(gfx.ID{}, "", hitAIToEnd, m.ScrollToEnd)
 		panel.scrollbar.geometry = scroller.EndContent()
 		state.dragAIScrollbar(canvas, scroll, hitAIMessageBar, panel.scrollbar.geometry, false)
+		if scroll.Max() > 0 {
+			reused := onCopy && panel.copyTargets[copyIndex] != focusedCode ||
+				canvas.Focused().Scope() == hitAILinks && panel.linkTable[0].row != firstLinkRow
+			state.keepAIMessageFocus(canvas, reused)
+		}
 		state.paintAIMessageNavigation(canvas, d.Rect, panel.scrollbar.geometry)
 		// Only the unreserved width can decide whether a lane is needed. The
 		// visible list may wrap more with the lane and is not a valid probe.
@@ -1507,6 +1520,34 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 		panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
 		panel.navTouchIndex, panel.navTouchSet = -1, false
 	}
+}
+
+// A focused message or its controls can scroll out of the list. Give another
+// visible text block the page and copy keys, or let the scrollbar handle paging.
+func (state *State) keepAIMessageFocus(canvas *gfx.Canvas, reused bool) {
+	focused := canvas.Focused()
+	switch focused.Scope() {
+	case hitAICopies, hitAILinks, hitAIEdit, hitAIRows, hitAIToolCommandCopy, hitAIToolOutputCopy:
+	default:
+		if _, _, onText := aiTextTarget(focused); !onText && focused != hitAICopyAnswer {
+			return
+		}
+	}
+	if state.modalBlocksPanel() || state.aiMenuShown() || !canvas.FocusOnce().IsZero() || canvas.FocusRelease() == focused {
+		return
+	}
+	if _, ok := canvas.HitBounds(focused); ok && !reused {
+		return
+	}
+	hits := canvas.Hits()
+	for i := len(hits) - 1; i >= 0; i-- {
+		hit := &hits[i]
+		if _, _, onText := aiTextTarget(hit.ID); onText && !hit.Offscreen {
+			canvas.RequestFocusOnce(hit.ID)
+			return
+		}
+	}
+	canvas.RequestFocusOnce(hitAIMessageBar)
 }
 
 // aiThinking reports whether row index is a thought the model is still writing:
@@ -1796,7 +1837,7 @@ func (state *State) paintAIAssistant(canvas *gfx.Canvas, bounds, list gfx.Rect, 
 		components.CodeKeyword: ansi(5), components.CodeFunction: ansi(4), components.CodeVariable: ansi(6),
 		components.CodeFlag: ansi(6), components.CodeKey: ansi(4), components.CodeAdded: ansi(2), components.CodeRemoved: ansi(1),
 	}
-	if panel.linkRows < len(panel.linkTable) {
+	if view.md.LinkCount() > 0 && panel.linkRows < len(panel.linkTable) {
 		panel.linkTable[panel.linkRows] = aiLinkRow{base: panel.linkBase, row: index}
 		panel.linkRows++
 	}
