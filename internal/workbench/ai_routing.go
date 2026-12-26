@@ -282,7 +282,9 @@ func (a *aiState) clearRouteStep(step, failure int) {
 	}
 	if len(rows) != len(a.items) {
 		a.replaceItems(rows)
-		a.panel.clearAITextSelection()
+		if !a.inBackgroundSlot {
+			a.panel.clearAITextSelection()
+		}
 	}
 }
 
@@ -300,68 +302,72 @@ func (s *State) routeRetry(run *aiRun, initial routeModel) func(context.Context,
 
 		result := make(chan routeReply, 1)
 		if !s.aiPost(func(st *State) {
-			st.loadRoutes()
-			a := &st.ai
-			r := &a.routes
-			p := r.Policy
-			if ctx.Err() != nil || a.run != run || src != st.routeCurrent() || p.Fail == routing.Off || !p.Sources.Allows(src) {
+			if !st.withAIRunSlot(run, func() {
+				st.loadRoutes()
+				a := &st.ai
+				r := &a.routes
+				p := r.Policy
+				if ctx.Err() != nil || a.run != run || src != st.routeCurrent() || p.Fail == routing.Off || !p.Sources.Allows(src) {
+					result <- routeReply{}
+					return
+				}
+				tried[src] = true
+				list, whole, minutes, rule := p.Plan(src, f)
+				if rule != "" {
+					chain = slices.Clone(list)
+				} else if p.Advanced && !p.Stop && chain != nil {
+					// Only resume a prior chain when this failure allows fallback.
+					list = chain
+					minutes = p.Minutes
+				}
+				if f.Code == "content_filter" || f.Code == "content_policy_violation" || f.Code == "safety" {
+					result <- routeReply{}
+					return
+				}
+				reason := f.Network
+				if f.HTTP != 0 {
+					reason = fmt.Sprintf("HTTP %d", f.HTTP)
+				}
+				if rule != "" {
+					reason += " · " + rule
+				}
+				var cooldown time.Duration
+				if p.Cool && minutes > 0 {
+					cooldown = time.Duration(minutes) * time.Minute
+					key := src.ID
+					if !whole {
+						key += "/" + src.Name
+					}
+					r.Cooling[key] = time.Now().Add(cooldown)
+				}
+				st.routeRecord(src, routeModel{}, reason)
+				q := &routePrompt{kind: "fail", reason: reason, details: f.Message, source: src, run: run, reply: result, partial: partial, cooldown: cooldown}
+				for _, m := range list {
+					if tried[m] || r.cooling(m).After(time.Now()) {
+						continue
+					}
+					if _, ok := st.routeTarget(m); ok {
+						q.target = m
+						break
+					}
+				}
+				if q.target.ID == "" {
+					result <- routeReply{}
+					return
+				}
+				r.pending = q
+				if p.Fail == routing.Auto && !partial {
+					switch {
+					case run.routeCount >= max(1, p.Max):
+						q.manualReason = st.noteText("Task limit reached", "本次任务已达自动转移上限", "Достигнут лимит переключений для задачи")
+					case rule == "" && (f.HTTP == 400 || f.HTTP == 403 || f.HTTP == 422):
+						q.manualReason = st.noteText("Confirm this request error", "此请求错误需手动确认或配置高级规则", "При этой ошибке запроса подтвердите переключение вручную или настройте правило")
+					default:
+						st.routeStartCountdown(q)
+					}
+				}
+			}) {
 				result <- routeReply{}
-				return
-			}
-			tried[src] = true
-			list, whole, minutes, rule := p.Plan(src, f)
-			if rule != "" {
-				chain = slices.Clone(list)
-			} else if p.Advanced && !p.Stop && chain != nil {
-				// Only resume a prior chain when this failure allows fallback.
-				list = chain
-				minutes = p.Minutes
-			}
-			if f.Code == "content_filter" || f.Code == "content_policy_violation" || f.Code == "safety" {
-				result <- routeReply{}
-				return
-			}
-			reason := f.Network
-			if f.HTTP != 0 {
-				reason = fmt.Sprintf("HTTP %d", f.HTTP)
-			}
-			if rule != "" {
-				reason += " · " + rule
-			}
-			var cooldown time.Duration
-			if p.Cool && minutes > 0 {
-				cooldown = time.Duration(minutes) * time.Minute
-				key := src.ID
-				if !whole {
-					key += "/" + src.Name
-				}
-				r.Cooling[key] = time.Now().Add(cooldown)
-			}
-			st.routeRecord(src, routeModel{}, reason)
-			q := &routePrompt{kind: "fail", reason: reason, details: f.Message, source: src, run: run, reply: result, partial: partial, cooldown: cooldown}
-			for _, m := range list {
-				if tried[m] || r.cooling(m).After(time.Now()) {
-					continue
-				}
-				if _, ok := st.routeTarget(m); ok {
-					q.target = m
-					break
-				}
-			}
-			if q.target.ID == "" {
-				result <- routeReply{}
-				return
-			}
-			r.pending = q
-			if p.Fail == routing.Auto && !partial {
-				switch {
-				case run.routeCount >= max(1, p.Max):
-					q.manualReason = st.noteText("Task limit reached", "本次任务已达自动转移上限", "Достигнут лимит переключений для задачи")
-				case rule == "" && (f.HTTP == 400 || f.HTTP == 403 || f.HTTP == 422):
-					q.manualReason = st.noteText("Confirm this request error", "此请求错误需手动确认或配置高级规则", "При этой ошибке запроса подтвердите переключение вручную или настройте правило")
-				default:
-					st.routeStartCountdown(q)
-				}
 			}
 		}) {
 			return routeReply{}
@@ -386,7 +392,7 @@ func (s *State) routeRetry(run *aiRun, initial routeModel) func(context.Context,
 }
 func (s *State) routeStartCountdown(q *routePrompt) {
 	a := &s.ai
-	if !s.aiPanelVisible() || a.panel.history {
+	if a.inBackgroundSlot || !s.aiPanelVisible() || a.panel.history {
 		q.manualReason = s.noteText("Panel not active", "对话面板未显示，请手动确认", "Панель чата неактивна")
 	} else if q.manualReason = s.routeAutoBlock(); q.manualReason == "" {
 		q.remaining = max(1, a.routes.Policy.Delay)
@@ -400,7 +406,11 @@ func (s *State) routeCountdown(q *routePrompt) {
 			if q.remaining == 1 {
 				st.loadRoutes()
 			}
-			if st.ai.routes.pending != q || q.remaining <= 0 {
+			if st.ai.routes.pending != q {
+				st.aiPauseBackgroundRouteCountdown(q)
+				return
+			}
+			if q.remaining <= 0 {
 				return
 			}
 			q.remaining--
@@ -462,6 +472,9 @@ func (s *State) routeProbe(m routeModel) {
 			for k, v := range r.Sessions {
 				update(&v)
 				r.Sessions[k] = v
+			}
+			for _, slot := range st.ai.slots {
+				update(&slot.routeSession)
 			}
 			update(&r.session)
 			st.routeRecord(m, m, fmt.Sprintf("probe %t %dms", success, res.Latency.Milliseconds()))

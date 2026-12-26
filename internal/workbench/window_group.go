@@ -448,6 +448,8 @@ type tabPayload struct {
 	dto             layoutcore.WorkspaceDTO
 	sessions        []Session
 	transfers       []transferEntry
+	aiSlot          *aiConversationSlot
+	aiPanelOpen     bool
 	managed         bool
 	managedLayout   layoutcore.LayoutSpec
 	temporaryLayout layoutcore.LayoutSpec
@@ -477,7 +479,13 @@ func (state *State) detachWorkspace(id layoutcore.WorkspaceID) (*tabPayload, boo
 			return nil, false
 		}
 	}
+	if state.aiWorkspaceBusyForMove(id) {
+		state.status = state.messages.Tools.TabMoveBusy
+		return nil, false
+	}
 	payload := &tabPayload{title: dto.Title, dto: dto}
+	payload.aiSlot = state.aiDetachSlotForWorkspace(id)
+	payload.aiPanelOpen = state.ai.openWorkspaces[id]
 	payload.managedLayout, payload.managed = state.managedWorkspaceLayouts[id]
 	payload.temporaryLayout, payload.temporary = state.temporaryWorkspaceLayouts[id]
 	for _, pane := range dto.Panes {
@@ -521,6 +529,7 @@ func (state *State) detachWorkspace(id layoutcore.WorkspaceID) (*tabPayload, boo
 		}
 	}
 	_, _ = state.deck.RemoveWorkspace(id, nil)
+	delete(state.ai.openWorkspaces, id)
 	delete(state.temporaryWorkspaceLayouts, id)
 	delete(state.managedWorkspaceLayouts, id)
 	kept := state.sessions[:0]
@@ -567,7 +576,8 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	}
 	dockInto := state.deck.ActiveWorkspace()
 	docking := drop.kind == dropDock && dockInto != 0
-	if docking && len(state.deck.Panes(dockInto, nil))+len(payload.dto.Panes) > state.workspacePanes() {
+	if docking && (len(state.deck.Panes(dockInto, nil))+len(payload.dto.Panes) > state.workspacePanes() ||
+		state.aiDockWouldDiscard(dockInto, payload.aiSlot)) {
 		return false
 	}
 	// The sessions get this window's identifiers.
@@ -701,6 +711,13 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 		}
 	}
 	state.adoptTransfers(payload.transfers)
+	if payload.aiPanelOpen && !docking {
+		if state.ai.openWorkspaces == nil {
+			state.ai.openWorkspaces = make(map[layoutcore.WorkspaceID]bool)
+		}
+		state.ai.openWorkspaces[id] = true
+	}
+	state.aiAttachSlotForWorkspace(id, payload.aiSlot, renamed, docking)
 	state.syncActiveSession()
 	state.setActiveSection(sectionTerminal)
 	state.rebuildTabOptions()

@@ -2421,6 +2421,8 @@ var chineseAISettings = AISettingsMessages{
 	TargetLimitDesc:         "每个问题可使用的连接总数，包含默认连接、勾选项和 @提及，范围 1–64。",
 	ContextLines:            "终端上下文",
 	ContextLinesDesc:        "在询问模式下，随问题发送的可见终端行数。",
+	FollowTab:               "AI 会话跟随终端标签",
+	FollowTabDesc:           "每个终端标签独立保留 AI 对话、历史与输入草稿，切换标签时自动同步并默认指向该标签连接；关闭则所有标签共享同一会话。",
 	AttachmentTextLimit:     "文本附件上限",
 	AttachmentTextLimitDesc: "单个文本或 Office 文档提取文字的上限，不影响 SSH 文件上传。",
 	SendKey:                 "发送键",

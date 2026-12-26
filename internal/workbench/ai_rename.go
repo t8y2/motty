@@ -59,6 +59,7 @@ func (state *State) clickAIRenameDialog(id gfx.ID) {
 		if state.ai.conv == state.ai.rename.id {
 			state.ai.convTitle = title
 		}
+		state.aiRenameConversationInSlots(state.ai.rename.id, title)
 		targets := state.conversationSessionTitleTargets(state.ai.rename.id)
 		state.modal = modalNone
 		state.dialogError = ""

@@ -454,6 +454,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		a, defaults := m.AISettings, defaultAISettings()
 		category, tab = settingsAssistant, settingsTabAIBehavior
 		section = m.SettingsSecChat
+		add("ai_follow_tab", a.FollowTab, live.followTab, defaults.followTab)
 		add("ai_context_lines", a.ContextLines, live.contextLines, defaults.contextLines, aiContextChoices[:])
 		add("ai_attachment_text_mib", a.AttachmentTextLimit, live.maxTextBytes>>20, defaults.maxTextBytes>>20, aiTextLimitChoices[:])
 		add("ai_send_key", a.SendKey, s.settingsAISendKeyLabel(live.sendKey), s.settingsAISendKeyLabel(defaults.sendKey), aiChoiceLabels(settingsAISendKeyChoices[:], s.settingsAISendKeyLabel))

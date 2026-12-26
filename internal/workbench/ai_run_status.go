@@ -121,11 +121,17 @@ func (state *State) aiRunActive() bool {
 // carries the flag; the panel tells the user why the run is paused and where to
 // type.
 func (state *State) aiAwaitingPasswordInput() bool {
+	run := state.ai.run
 	for index := range state.sessions {
-		t := state.sessions[index].term
-		if t != nil && t.exec != nil && t.exec.awaitingInput.Load() {
-			return true
+		session := &state.sessions[index]
+		t := session.term
+		if t == nil || t.exec == nil || !t.exec.awaitingInput.Load() {
+			continue
 		}
+		if run != nil && !runHasSession(run, sessionHandle(session.ID)) {
+			continue
+		}
+		return true
 	}
 	return false
 }

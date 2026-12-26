@@ -259,6 +259,8 @@ type AISettingsMessages struct {
 	ContextLines            string
 	ContextLinesDesc        string
 	ContextOff              string
+	FollowTab               string
+	FollowTabDesc           string
 	AttachmentTextLimit     string
 	AttachmentTextLimitDesc string
 	SendKey                 string
