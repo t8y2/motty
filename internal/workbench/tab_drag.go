@@ -838,6 +838,8 @@ func (state *State) reconcileDragHosts() {
 		if state.hostGridDrag.state.Dragging() {
 			state.hostGridDrag.state.Cancel()
 		}
+		state.workspaceLibraryDrag.Cancel()
+		state.workspaceLibraryPointerID = ""
 		if state.toolbarDock.drag.active {
 			state.toolbarDock.drag = toolbarDockDrag{}
 		}

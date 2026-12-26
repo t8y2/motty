@@ -73,6 +73,7 @@ func (state *State) detachSFTPWorkspaceAt(drop *gfx.Point) bool {
 		return false
 	}
 	w.detached = true
+	w.detachedInactive = false
 	w.detachedWindow.Store(win)
 	state.pinnedSFTPMenu.open = false
 	state.chrome.geometry.valid = false
@@ -101,6 +102,7 @@ func (state *State) dockSFTPWorkspaceToMain(activate bool) {
 	w.clearTransientUI()
 	w.clearCloseConfirm()
 	w.detached = false
+	w.detachedInactive = false
 	win := w.detachedWindow.Swap(nil)
 	state.chrome.geometry.valid = false
 	if win != nil {
@@ -124,6 +126,7 @@ func (state *State) closeDetachedSFTPWorkspace() {
 	w.clearTransientUI()
 	w.clearCloseConfirm()
 	w.detached = false
+	w.detachedInactive = false
 	win := w.detachedWindow.Swap(nil)
 	state.chrome.geometry.valid = false
 	if win != nil {
@@ -243,6 +246,21 @@ func (w *sftpWindow) detachedConfig(width, height int, origin *gfx.Point) app.Co
 	}
 	cfg := desktop.Configure(w.ensureDetachedPage(), base)
 	cfg.Paint = w.paintDetachedWindow
+	previousActivate := cfg.OnActivate
+	cfg.OnActivate = func() {
+		w.detachedInactive = false
+		if previousActivate != nil {
+			previousActivate()
+		}
+	}
+	previousDeactivate := cfg.OnDeactivate
+	cfg.OnDeactivate = func() gfx.EventResult {
+		w.detachedInactive = true
+		if previousDeactivate != nil {
+			return previousDeactivate()
+		}
+		return gfx.EventResult{}
+	}
 	pagePointer := cfg.OnPointer
 	cfg.OnPointer = func(event gfx.PointerEvent) gfx.EventResult {
 		if res, handled := w.chipDrag.handlePointer(w.owner, event, hitSFTPDetachedChip, moduleSFTPWorkspace,
@@ -302,6 +320,25 @@ func (w *sftpWindow) detachedClick(id gfx.ID) {
 	w.click(id)
 }
 
+// Only the explicit "Don't keep" choice can discard idle tabs silently.
+// Closing a pane also cancels local copies, which are not worker transfers.
+func (w *sftpWindow) canDiscardDetachedTabs() bool {
+	if !w.owner.DiscardsWindowsOnExit() {
+		return false
+	}
+	for _, tab := range w.allTabs() {
+		if tab.locked || tab.hasWork() || len(tab.localCopies) != 0 {
+			return false
+		}
+		for _, view := range tab.locationViews() {
+			if view.busy || view.localBusy || view.deletingRemote() {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (w *sftpWindow) requestDetachedClose(allow func()) {
 	if w == nil || w.closed || !w.detached {
 		allow()
@@ -324,6 +361,10 @@ func (w *sftpWindow) requestDetachedClose(allow func()) {
 			w.owner.save()
 		}
 		allow()
+	}
+	if w.canDiscardDetachedTabs() {
+		closeAllAndAllow()
+		return
 	}
 	w.clearTransientUI()
 	w.closeConfirm = true
@@ -366,6 +407,7 @@ func (w *sftpWindow) onDetachedClosed() {
 		return
 	}
 	w.detached = false
+	w.detachedInactive = false
 	w.detachedWindow.Store(nil)
 	w.clearTransientUI()
 	w.clearCloseConfirm()

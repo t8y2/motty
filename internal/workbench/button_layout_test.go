@@ -51,7 +51,7 @@ func checkButtonLabels(t *testing.T, driver *app.Driver, bounds gfx.Rect, button
 }
 
 func TestLocalizedButtonLayout(t *testing.T) {
-	for _, lang := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
+	for _, lang := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese, i18n.Russian} {
 		for _, size := range []interfaceTextSize{interfaceTextSizeMin, interfaceTextSizeDefault, interfaceTextSizeMax} {
 			t.Run(fmt.Sprintf("%s/%d", lang, size), func(t *testing.T) {
 				state, _ := panelState(t, nil)
@@ -113,7 +113,7 @@ func TestLocalizedButtonLayout(t *testing.T) {
 // Check the same constraint in dialogs that used fixed widths or equal shares
 // even when one of the translated actions was much longer than its neighbors.
 func TestLocalizedDialogButtons(t *testing.T) {
-	for _, lang := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
+	for _, lang := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese, i18n.Russian} {
 		t.Run(lang.String(), func(t *testing.T) {
 			state := newTestState(t, testOptions(t))
 			state.setLanguage(lang)

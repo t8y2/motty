@@ -140,7 +140,7 @@ const (
 	sessionLogSearchLeast = float32(120)
 	sessionLogSearchMost  = float32(440)
 	// sessionLogFilterWidth is the trigger width of one filter.
-	sessionLogFilterWidth = float32(124)
+	sessionLogFilterWidth = float32(172)
 	// sessionLogFullColumns and sessionLogCompactColumns are the widths at which
 	// the table drops from six columns to four and then to three.
 	sessionLogFullColumns    = float32(700)
@@ -842,7 +842,7 @@ func (state *State) declareSessionLogsWorkspace() {
 	empty := len(view.page) == 0
 	condensed := inner < 520
 	filterWidth := sessionLogFilterWidth
-	stackedFilters := separateFilters && inner < 680
+	stackedFilters := separateFilters && inner < 5*filterWidth+4*sessionLogToolbarGap
 	if separateFilters {
 		columns := float32(5)
 		if stackedFilters {
@@ -876,7 +876,7 @@ func (state *State) declareSessionLogsWorkspace() {
 			state.declareSessionLogMoreMenu(moreButton)
 		})
 		if !narrow {
-			ui.Text(m.Description).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18).Ellipsis().MarginSides(0, 0, 8, 0)
+			ui.Text(m.Description).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18).Ellipsis().EllipsisTooltip(true).MarginSides(0, 0, 8, 0)
 		}
 		ui.Row().Height(40).Gap(sessionLogToolbarGap).Items(ui.Center).Children(func() {
 			if !view.searchBound {
@@ -1139,7 +1139,7 @@ func (state *State) declareSessionLogFilterTrigger(id gfx.ID, filter sessionLogF
 	trigger.Children(func() {
 		ui.Icon(lucideIcons[sessionLogFilterIcon(filter)]).Color(foreground).MarginSides(0, 6, 0, 8).
 			StateFrom(trigger).Hover(ui.Look{}.Color(pal.text))
-		ui.Text(value).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).Ellipsis().
+		ui.Text(value).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(foreground).Ellipsis().EllipsisTooltip(true).
 			StateFrom(trigger).Hover(ui.Look{}.Color(pal.text))
 		if chevron {
 			ui.Spacer()

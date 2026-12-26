@@ -25,17 +25,16 @@ type aiPreset struct {
 	// urlZH is the address for the Chinese interface when the vendor runs a
 	// separate endpoint for mainland China.
 	urlZH string
-	// labelEN and labelTW are the name in the other interface languages, when it
-	// is not the same as label.
-	labelEN, labelTW string
+	// Localized names, when different from label.
+	labelEN, labelTW, labelRU string
 	// badge is what a sponsored entry offers, in each interface language. A
 	// badge makes the entry a sponsor: the picker lists sponsors in a column of
 	// their own, beside the providers Motty supports itself, and the key row of
 	// a form filled from the sponsor ends with the button that opens apiKeyURL,
 	// where its readers get a key. Keep sponsors above the custom entry, which
 	// stays last.
-	badge, badgeEN, badgeTW string
-	apiKeyURL               string
+	badge, badgeEN, badgeTW, badgeRU string
+	apiKeyURL                        string
 }
 
 var aiPresets = [...]aiPreset{
@@ -61,6 +60,7 @@ var aiPresets = [...]aiPreset{
 	{label: "Kiro CLI", icon: icons.Bot, kind: store.KindKiroCLI},
 	{label: "OMP CLI", icon: icons.Bot, kind: store.KindOmpCLI},
 	{label: "无限星河AI（Infistar）", icon: icons.AiInfistar, kind: store.KindOpenAI, url: "https://infistar.cc/v1",
+		labelRU: "Infistar", badgeRU: "Скидка до 99%",
 		badge: "低至 0.1 折", badgeEN: "Up to 99% off", badgeTW: "低至 0.1 折",
 		apiKeyURL: "https://www.infistar.cc/register?aff=K5XPAUYA&ref_source=link"},
 	{icon: icons.Plug, kind: store.KindOpenAI}, // custom
@@ -103,6 +103,8 @@ func (preset aiPreset) badgeText(language i18n.Language) string {
 		return preset.badge
 	case i18n.TraditionalChinese:
 		return preset.badgeTW
+	case i18n.Russian:
+		return preset.badgeRU
 	}
 	return preset.badgeEN
 }
@@ -126,6 +128,10 @@ func (preset aiPreset) labelIn(language i18n.Language) string {
 	case i18n.TraditionalChinese:
 		if preset.labelTW != "" {
 			return preset.labelTW
+		}
+	case i18n.Russian:
+		if preset.labelRU != "" {
+			return preset.labelRU
 		}
 	}
 	return preset.label
@@ -157,9 +163,10 @@ func (state *State) aiChoosePresetFrom(from, index int) {
 		return
 	}
 	preset := aiPresets[index]
-	if name := cfg.name.String(); name == "" || name == state.aiPresetName(from) {
+	if name := cfg.name.String(); name == "" || name == cfg.presetName {
 		cfg.name.SetSelection(text.Range{Start: 0, End: cfg.name.RuneCount()})
-		cfg.name.Insert(state.aiPresetName(index))
+		cfg.presetName = preset.labelIn(state.language)
+		cfg.name.Insert(cfg.presetName)
 	}
 	cfg.baseURL.SetSelection(text.Range{Start: 0, End: cfg.baseURL.RuneCount()})
 	cfg.baseURL.Insert(preset.address(state.language))
@@ -181,14 +188,6 @@ func (state *State) aiChoosePresetFrom(from, index int) {
 	}
 	cfg.kind, cfg.preset = preset.kind, index
 	state.aiDiscoverCLIPath()
-}
-
-// aiPresetName is the name a preset gives a provider: none for the custom one.
-func (state *State) aiPresetName(index int) string {
-	if index == aiPresetCustom {
-		return ""
-	}
-	return aiPresets[index].label
 }
 
 // aiPresetOf is the preset a saved provider points at, or aiPresetCustom. Only the

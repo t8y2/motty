@@ -145,7 +145,7 @@ func (s *State) loadNoteImagesTarget(n *notesUI, resolve func(*State) *notesUI, 
 	n.imageSource = source
 	n.imagePath = path
 	if len(refs) > 8 {
-		n.error = s.noteText("Loading the first eight images.", "加载前八张图片。")
+		n.error = s.noteText("Loading the first eight images.", "加载前八张图片。", "Загружаются первые восемь изображений.")
 		refs = refs[:8]
 	}
 	go func() {

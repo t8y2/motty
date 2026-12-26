@@ -162,18 +162,34 @@ var (
 	hitNoteHostRows     = tree.Sub(notesHits, tree.Name("host"))
 )
 
-func (s *State) noteText(en, zh string) string {
-	if s.language == i18n.Chinese {
+func (s *State) noteText(en, zh, ru string) string {
+	switch s.language {
+	case i18n.Russian:
+		return ru
+	case i18n.Chinese:
 		return zh
 	}
 	return en
 }
 
-// noteSaveFailure is the one wording for a note change that did not reach the
-// store. The paths that set the notice and the path that clears it compare
-// against this, so they cannot drift apart and leave a stale warning behind.
+// noteSaveFailure describes a storage refusal in the current interface language.
 func (s *State) noteSaveFailure() string {
-	return s.noteText("Unable to save notes; changes retained in this window.", "无法保存笔记，更改已保留在此窗口中。")
+	return s.noteText("Unable to save notes; changes retained in this window.", "无法保存笔记，更改已保留在此窗口中。", "Не удалось сохранить заметки. Изменения остались в этом окне.")
+}
+
+// noteNotice resolves a storage refusal at paint time. A draft's own
+// validation problem still takes precedence, and storage failures do not
+// overwrite unrelated view errors.
+func (s *State) noteNotice(n *notesUI) (message, detail string) {
+	if n.noteDraft != nil && n.problem != "" {
+		return n.problem, ""
+	}
+	// The library, sidebar and note windows save the same snapshot, including
+	// folder changes that don't belong to any one editor.
+	if detail := s.notes.saveDetail; detail != "" {
+		return s.noteSaveFailure(), detail
+	}
+	return n.error, ""
 }
 
 // logNoteSaveFailure puts the store's refusal in the diagnostics log. The
@@ -319,7 +335,7 @@ func (s *State) flushNoteBuffer(id string, buffer *noteDraft) bool {
 	var err error
 	next, err = prepareNoteUpdate(n.draft, next, s.options.WallNow())
 	if err != nil {
-		buffer.problem = s.noteText("Note exceeds the 1 MiB record limit; draft retained.", "笔记超过 1 MiB 记录上限，草稿已保留。")
+		buffer.problem = s.noteText("Note exceeds the 1 MiB record limit; draft retained.", "笔记超过 1 MiB 记录上限，草稿已保留。", "Заметка превышает лимит в 1 МиБ. Черновик сохранён.")
 		return false
 	}
 	if next.Link != nil && next.Body != n.draft.Body {

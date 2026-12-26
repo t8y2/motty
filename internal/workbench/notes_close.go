@@ -50,15 +50,15 @@ func (s *State) declareNoteExit() {
 		return
 	}
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title:       s.noteText("Notes not saved", "笔记尚未保存"),
-		Description: s.noteText("Changes are retained. Retry saving, cancel closing, or discard unsaved note changes.", "更改已保留。可重试保存、取消退出，或放弃尚未保存的笔记更改。"),
+		Title:       s.noteText("Notes not saved", "笔记尚未保存", "Заметки не сохранены"),
+		Description: s.noteText("Changes are retained. Retry saving, cancel closing, or discard unsaved note changes.", "更改已保留。可重试保存、取消退出，或放弃尚未保存的笔记更改。", "Изменения остались в окне. Повторите сохранение, отмените выход или откажитесь от несохранённых изменений."),
 		Width:       480, Layer: dialogLayer + 10,
 		Scope: hitNoteExitCancel, DismissID: hitNoteExitCancel, CloseID: hitNoteExitCancel, InitialFocusID: hitNoteExitCancel,
 	})
 	dialog.Footer(func() {
-		s.dialogActionFooter(components.ButtonAction{ID: hitNoteExitDiscard, Label: s.noteText("Discard changes", "放弃修改"), Variant: components.ButtonDanger},
-			components.ButtonAction{ID: hitNoteExitCancel, Label: s.noteText("Cancel exit", "取消退出"), Variant: components.ButtonDefault},
-			components.ButtonAction{ID: hitNoteExitRetry, Label: s.noteText("Retry", "重试")})
+		s.dialogActionFooter(components.ButtonAction{ID: hitNoteExitDiscard, Label: s.noteText("Discard changes", "放弃修改", "Отбросить изменения"), Variant: components.ButtonDanger},
+			components.ButtonAction{ID: hitNoteExitCancel, Label: s.noteText("Cancel exit", "取消退出", "Отменить выход"), Variant: components.ButtonDefault},
+			components.ButtonAction{ID: hitNoteExitRetry, Label: s.noteText("Retry", "重试", "Повторить")})
 	})
 }
 

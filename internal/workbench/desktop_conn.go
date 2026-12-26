@@ -688,11 +688,14 @@ func (conn *desktopConn) Cancel() {
 	session := conn.session
 	conn.mu.Unlock()
 	conn.cancel()
-	if session != nil {
-		session.Close()
-	}
+	// The desktop owns this tunnel. Stop it before waiting for session
+	// shutdown: a final clipboard or TLS write can be stuck on SSH I/O,
+	// and a forwarded channel doesn't support socket deadlines.
 	if conn.inner != nil {
 		conn.inner.Cancel()
+	}
+	if session != nil {
+		session.Close()
 	}
 }
 

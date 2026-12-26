@@ -11,6 +11,7 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/tools"
+	"motty/internal/i18n"
 	"motty/internal/sshconn"
 )
 
@@ -131,7 +132,17 @@ func serialTargetName(host Host, conn Connection) string {
 // port shows the device the connection dialled, which a saved host edit does
 // not change. Reopening and stopping a queued retry show the tab's current
 // settings, because that is what the next dial will use.
-func serialActionSummary(name string, host Host, conn Connection, cancelRetry bool) string {
+func serialActionSummary(lang i18n.Language, name string, host Host, conn Connection, cancelRetry bool) string {
+	if lang == i18n.Russian {
+		switch {
+		case cancelRetry:
+			return "Прекратить попытки подключения к порту " + serialHostName(host) + ". Устройство останется свободным."
+		case name == mcpSerialReopen:
+			return "Снова открыть порт " + serialHostName(host) + " в прежней вкладке с текущими настройками"
+		default:
+			return "Закрыть порт " + serialTargetName(host, conn) + " и освободить устройство. Вкладка останется открытой."
+		}
+	}
 	if cancelRetry {
 		return "Stop reconnecting serial port " + serialHostName(host) + "; leave the device released"
 	}
@@ -226,6 +237,7 @@ func (hub *AIHub) runDesktopSerialTool(ctx context.Context, name string, raw []b
 	type serialPlan struct {
 		id          uint32
 		title       string
+		language    i18n.Language
 		host        Host
 		conn        Connection
 		term        *terminal
@@ -237,7 +249,7 @@ func (hub *AIHub) runDesktopSerialTool(ctx context.Context, name string, raw []b
 		if err != nil {
 			return serialPlan{}, err
 		}
-		p := serialPlan{id: session.ID, title: session.Title, host: session.host, conn: session.conn, term: session.term}
+		p := serialPlan{language: state.language, id: session.ID, title: session.Title, host: session.host, conn: session.conn, term: session.term}
 		if name == mcpSerialClose {
 			cancelRetry, err := serialClosePlan(state, session)
 			if err != nil {
@@ -265,7 +277,7 @@ func (hub *AIHub) runDesktopSerialTool(ctx context.Context, name string, raw []b
 		return plan.reply.result(handle)
 	}
 
-	summary := serialActionSummary(name, plan.host, plan.conn, plan.cancelRetry)
+	summary := serialActionSummary(plan.language, name, plan.host, plan.conn, plan.cancelRetry)
 	if denied := access.AuthorizeAction(ctx, gate.Request{
 		Tool: name, Kind: tools.Exec, Session: handle, SessionLabel: plan.title,
 		Summary: summary, Assessment: risk.Assessment{Level: risk.Medium},

@@ -130,7 +130,7 @@ func (state *State) settingsTabLabel(tab settingsTab) string {
 	case settingsTabTerminalAssist:
 		return m.SettingsTabTerminalAssist
 	case settingsTabAIRoutes:
-		return state.noteText("Routing", "AI 路由")
+		return state.noteText("Routing", "AI 路由", "Маршрутизация")
 	case settingsTabAIProviders:
 		return m.SettingsTabAIProviders
 	case settingsTabAIBehavior:

@@ -378,6 +378,8 @@ const (
 	schemeCardHeight   = float32(54)
 	schemeCardGap      = float32(10)
 	schemeColumns      = 4
+	schemePicksPad     = float32(18)
+	schemeCardMinWidth = float32(136) // four swatches and room for the name beside the check
 	schemeSearchHeight = float32(38)
 
 	// schemeDrawerNarrow is the body width under which the drawer drops from
@@ -450,21 +452,21 @@ func (state *State) paintSchemeSettings(page *settingsPage) {
 	state.paintSchemePicks(page)
 }
 
-// paintSchemePicks is two rows: seven well-known built-ins, Rose Pine Moon from
+// paintSchemePicks shows seven well-known built-ins, Rose Pine Moon from
 // the bundled collection and the active scheme when it is not one of those.
 func (state *State) paintSchemePicks(page *settingsPage) {
 	m, pal := state.messages.Tools, state.pal
 	page.group(m.SchemeGroup, func() {
 		page.rows++
-		ui.Column().PadSides(14, 18, 22, 18).Children(func() {
-			ui.Paragraph(m.SchemeDescription, 2).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginSides(0, 0, 6, 0)
+		ui.Column().PadSides(14, schemePicksPad, 22, schemePicksPad).EllipsisTooltip(true).Children(func() {
+			ui.Paragraph(m.SchemeDescription, 0).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginSides(0, 0, 6, 0)
 			look := m.SchemeLookDark
 			if state.terminalSchemeAppearance() == appearanceLight {
 				look = m.SchemeLookLight
 			}
 			ui.Text(look).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).MarginSides(0, 0, 14, 0)
-			ui.Row().Items(ui.Center).Gap(10).MarginSides(0, 0, 10, 0).Children(func() {
-				ui.Text(m.SchemeQuickPicks).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).Grow(1)
+			ui.Flow().Items(ui.Center).Justify(ui.End).Gap(10).LineGap(6).MarginSides(0, 0, 10, 0).Children(func() {
+				ui.Text(m.SchemeQuickPicks).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(20).Grow(1).Ellipsis()
 				page.button(hitThemeNew, state.messages.Themes.NewTheme, aiButtonOutline, false)
 				page.button(hitSchemeBrowseAll, fmt.Sprintf(m.SchemeMoreFmt, state.schemeTotal()), aiButtonOutline, false)
 			})
@@ -650,17 +652,18 @@ func (state *State) schemeQuickPicks() []int {
 	return picks
 }
 
-// paintSchemeCards lays cards out four to a row; an incomplete last row keeps
+// paintSchemeCards fits up to four cards per row. An incomplete last row keeps
 // its cards the width of the others.
 func (state *State) paintSchemeCards(page *settingsPage, indices []int) {
-
-	for start := 0; start < len(indices); start += schemeColumns {
-		end := min(start+schemeColumns, len(indices))
+	room := page.width - 2*schemePicksPad
+	columns := min(schemeColumns, max(1, int((room+schemeCardGap)/(schemeCardMinWidth+schemeCardGap))))
+	for start := 0; start < len(indices); start += columns {
+		end := min(start+columns, len(indices))
 		ui.Row().Height(schemeCardHeight).Gap(schemeCardGap).MarginSides(0, 0, schemeCardGap, 0).Children(func() {
 			for _, index := range indices[start:end] {
 				state.declareScheme(page, index)
 			}
-			for pad := end - start; pad < schemeColumns; pad++ {
+			for pad := end - start; pad < columns; pad++ {
 				ui.Spacer().Basis(0)
 			}
 		})
@@ -892,7 +895,7 @@ func (state *State) declareScheme(page *settingsPage, index int) {
 		// the choice is also marked with a check in the card's text color: that one
 		// always reads on the card.
 		ui.Row().Items(ui.Center).MarginSides(0, 0, 6, 0).Children(func() {
-			ui.Text(name).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(foreground).LineHeight(18).Grow(1)
+			ui.Text(name).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(foreground).LineHeight(18).Grow(1).Ellipsis()
 			if selected {
 				ui.Icon(lucideIcons[iconCheck]).Size(14, 14).Color(foreground).Shrink(0)
 			}

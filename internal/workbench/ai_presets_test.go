@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"motty/internal/ai/store"
+	"motty/internal/i18n"
 )
 
 func aiPresetIndex(t *testing.T, label string) int {
@@ -15,6 +16,40 @@ func aiPresetIndex(t *testing.T, label string) int {
 	}
 	t.Fatalf("no preset labelled %q", label)
 	return aiPresetCustom
+}
+
+func TestRussianPresetNameFollowsPresetAcrossLanguageChanges(t *testing.T) {
+	state := &State{language: i18n.Russian}
+	index := aiSponsorPresets[0]
+	state.aiChoosePresetFrom(aiPresetCustom, index)
+	cfg := &state.ai.cfg
+	if got := cfg.name.String(); got != "Infistar" {
+		t.Fatalf("Russian provider name = %q", got)
+	}
+	state.language = i18n.Chinese
+	state.aiChoosePreset(aiPresetIndex(t, "OpenAI"))
+	if got := cfg.name.String(); got != "OpenAI" {
+		t.Fatalf("stale provider name after language change: %q", got)
+	}
+	cfg.name.Insert(" 2")
+	state.language = i18n.Russian
+	state.aiChoosePreset(index)
+	if got := cfg.name.String(); got != "OpenAI 2" {
+		t.Fatalf("edited name replaced: %q", got)
+	}
+}
+
+func TestRussianProviderUsesInternationalAddress(t *testing.T) {
+	state := &State{language: i18n.Russian}
+	for index, preset := range aiPresets {
+		if preset.urlZH == "" {
+			continue
+		}
+		state.aiChoosePresetFrom(aiPresetCustom, index)
+		if got := state.ai.cfg.baseURL.String(); got != preset.url || got == preset.urlZH {
+			t.Errorf("%s in Russian: got %q, want %q", preset.label, got, preset.url)
+		}
+	}
 }
 
 // Choosing an OpenCode preset fills both addresses it needs: completions and

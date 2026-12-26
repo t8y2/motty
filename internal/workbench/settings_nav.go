@@ -55,7 +55,7 @@ var (
 	hitSettingsNavBar  = tree.ID(settingsHits, "nav-bar")
 )
 
-const settingsNavWidthMax = float32(224)
+const settingsNavWidthMax = float32(252)
 
 // The category rows are a fixed height, so what it takes to reveal one is known
 // without laying the list out.
@@ -230,9 +230,9 @@ func (page *settingsPage) nav(width float32) {
 	pal, m := state.pal, state.messages
 	page.area = areaNav
 	defer func() { page.area = areaPage }()
-	page.navArea = ui.Column().Width(width).FillHeight()
+	page.navArea = ui.Column().Width(width).FillHeight().EllipsisTooltip(true).EllipsisTooltipOn(ui.TooltipRight)
 	page.navArea.Children(func() {
-		ui.Text(m.SettingsTitle).FontSize(19).Bold().Color(pal.text).LineHeight(28).MarginSides(26, 8, 10, 22).Shrink(0)
+		ui.Text(m.SettingsTitle).FontSize(19).Bold().Color(pal.text).LineHeight(28).MarginSides(26, 8, 10, 22).Shrink(0).Ellipsis()
 		if !view.searchBound {
 			view.searchField.Bind(&view.search)
 			view.searchBound = true

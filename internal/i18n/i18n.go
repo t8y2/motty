@@ -2,8 +2,8 @@
 // plain data: the state carries one Messages value and every paint reads
 // from it, so switching languages is one assignment plus a repaint.
 //
-// The catalogs live one per language: english.go, chinese.go, and the
-// generated traditional.go (see tools/zhtw/gen.py). The message structs stay
+// The catalogs live one per language: english.go, chinese.go, russian.go and
+// the generated traditional.go (see tools/zhtw/gen.py). The message structs stay
 // with the area they describe (terminal_tools.go, ai_panel.go, and so on);
 // adding a string touches its struct and every catalog.
 package i18n
@@ -27,6 +27,7 @@ const (
 	English Language = iota
 	Chinese
 	TraditionalChinese
+	Russian
 )
 
 // String returns the BCP-ish tag for persistence or debugging.
@@ -36,6 +37,8 @@ func (language Language) String() string {
 		return "zh-CN"
 	case TraditionalChinese:
 		return "zh-TW"
+	case Russian:
+		return "ru"
 	default:
 		return "en"
 	}
@@ -291,6 +294,7 @@ type Messages struct {
 	SettingsLanguageEnglish                   string
 	SettingsLanguageChinese                   string
 	SettingsLanguageTraditionalChinese        string
+	SettingsLanguageRussian                   string
 	SettingsAppearance                        string
 	SettingsAppearanceSystem                  string
 	SettingsAppearanceDark                    string
@@ -1873,6 +1877,8 @@ type Messages struct {
 // For returns the catalog for one language.
 func For(language Language) Messages {
 	switch language {
+	case Russian:
+		return russianMessages
 	case Chinese:
 		messages := ChineseMessages
 		messages.AIPanel, messages.AISettings, messages.Tools = chineseAIPanel, chineseAISettings, chineseTools

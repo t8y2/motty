@@ -198,6 +198,8 @@ type aiSettingsUI struct {
 	kind   string
 	// preset is the entry of aiPresets the form was last filled from.
 	preset int
+	// The exact name inserted before another window may change the language.
+	presetName string
 	// presetOpen shows the provider picker under the form's preset field, and
 	// presetFocus asks for the keyboard in its list as it opens. The two lists
 	// keep their rows, pointers and scroll between paints.
@@ -1252,6 +1254,7 @@ func (state *State) aiOpenProviderForm(id string) {
 	}
 	state.aiCloseDialog()
 	cfg.dialog, cfg.kind, cfg.preset = aiDialogProvider, store.KindOpenAI, aiPresetCustom
+	cfg.presetName = ""
 	cfg.formFocus = aiFormFocusNone
 	cfg.name.Restrict(printableLine, 64)
 	// The importer accepts a base URL up to MaxURLRunes; the editor must not

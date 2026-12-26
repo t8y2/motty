@@ -1191,10 +1191,7 @@ func (state *State) declareContainerOverviewTab(rp remoteVisualColors, details *
 
 func (state *State) declareContainerProcessesTab(rp remoteVisualColors, details *remoteContainerDetails, ct remotetools.Container, shortID string) {
 	m := state.messages.Tools
-	hintText := "Container-only processes (isolated from host)"
-	if state.isRemoteChinese() {
-		hintText = "仅显示当前容器内部进程，不混入宿主机系统进程"
-	}
+	hintText := state.remoteText("Container-only processes (isolated from host)", "仅显示当前容器内部进程，不混入宿主机系统进程", "Только процессы контейнера, без процессов хоста")
 	bannerText := fmt.Sprintf("%s top %s — %s", state.remote.runtime.Command(), shortID, hintText)
 	if state.remoteCRI() {
 		bannerText = fmt.Sprintf("%s %s — %s", state.remote.runtime.DisplayName(), shortID, hintText)
@@ -1297,10 +1294,7 @@ func (state *State) declareContainerProcessesTab(rp remoteVisualColors, details 
 			selIdx = 0
 		}
 		cmd := processText(details.processes[selIdx].Command)
-		copyLbl := "Copy Command"
-		if state.isRemoteChinese() {
-			copyLbl = "复制命令"
-		}
+		copyLbl := state.remoteText("Copy Command", "复制命令", "Копировать команду")
 		ui.Row().Height(42).FillWidth().Shrink(0).PadSides(0, 10, 0, 12).Radius(8).Items(ui.Center).Gap(10).
 			Draw(func(d *ui.DrawContext) {
 				paintRoundedBorder(d.Canvas, d.Rect, 8, 1, rp.border, rp.shell)
