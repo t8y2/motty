@@ -357,6 +357,7 @@ func TestNetScanValidationErrorsAndCloseCancels(t *testing.T) {
 	}
 
 	// Active scan is cancelled cleanly on Close.
+	dialStarted := make(chan struct{})
 	canceled := make(chan struct{})
 	state.netScan.portRange = text.Editor{}
 	state.netScan.portRange.Insert("22")
@@ -364,6 +365,7 @@ func TestNetScanValidationErrorsAndCloseCancels(t *testing.T) {
 		Timeout:     5 * time.Second,
 		Concurrency: 1,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			close(dialStarted)
 			<-ctx.Done()
 			close(canceled)
 			return nil, ctx.Err()
@@ -372,6 +374,11 @@ func TestNetScanValidationErrorsAndCloseCancels(t *testing.T) {
 	state.Click(hitNetScanAction)
 	if !state.netScan.running {
 		t.Fatal("expected scan to be running")
+	}
+	select {
+	case <-dialStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for scan dial to start")
 	}
 	state.Close()
 	select {
