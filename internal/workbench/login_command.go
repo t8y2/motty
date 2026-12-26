@@ -932,6 +932,9 @@ func (state *State) runLoginCommand(session *Session) {
 	if t == nil || (t.login.line == "" && !t.login.running) || t.shell == nil || t.ended {
 		return
 	}
+	if mosh, ok := t.shell.(*moshShell); ok && mosh.LastReceived().IsZero() {
+		return
+	}
 	now := state.now()
 	if t.login.armedAt == 0 {
 		t.login.armedAt = now
