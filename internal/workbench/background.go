@@ -152,11 +152,21 @@ func (state *State) decodeBackground(serial uint64) {
 	}
 	state.bg.waiting = false
 	state.bg.loading = serial
+	// Keep one decoder per window. Replacing the picture only records
+	// the newest request until the running decoder returns.
+	if state.backgroundDecoding {
+		return
+	}
+	state.backgroundDecoding = true
 	path := state.backgroundPath()
 	go func() {
 		pix, width, height, err := loadBackgroundImage(path)
 		state.aiPost(func(state *State) {
+			state.backgroundDecoding = false
 			if state.bg.serial != serial {
+				if state.bg.set && state.bg.loading != 0 {
+					state.decodeBackground(state.bg.serial)
+				}
 				return
 			}
 			state.bg.loading = 0
@@ -187,9 +197,10 @@ func (state *State) reblurBackground(serial uint64) {
 		state.bg.blurredBitmap = gfx.Bitmap{}
 		return
 	}
-	if state.bg.pix == nil {
+	if state.bg.pix == nil || state.backgroundBlurring {
 		return
 	}
+	state.backgroundBlurring = true
 	// Capture what we need off the window thread; pix is immutable once decoded.
 	src := gfx.Bitmap{Pix: state.bg.pix, Width: state.bg.width, Height: state.bg.height, Stride: state.bg.width * 4}
 	srcWidth := src.Width
@@ -211,7 +222,11 @@ func (state *State) reblurBackground(serial uint64) {
 		scaledSigma := sigma * float32(src.Width) / float32(max(srcWidth, 1))
 		result := gfx.GaussianBlurBitmap(src, scaledSigma)
 		state.aiPost(func(state *State) {
+			state.backgroundBlurring = false
 			if state.bg.serial != serial || state.bg.blurring != blurSerial {
+				if state.bg.pix != nil && state.bg.blur.Value > 0 {
+					state.reblurBackground(state.bg.serial)
+				}
 				return
 			}
 			result.ID = 1<<60 | backgroundBlurs.Add(1)

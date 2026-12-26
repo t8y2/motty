@@ -1,6 +1,9 @@
 package term
 
-import "maps"
+import (
+	"maps"
+	"slices"
+)
 
 // Clone returns an independent copy of the terminal's state: the grid of both
 // screens, its lines and their cells and marks, the cursor, the modes, the
@@ -24,7 +27,9 @@ func (t *Terminal) Clone() *Terminal {
 	}
 	if t.hist != nil {
 		clone.hist = cloneLines(t.hist)
+		clone.histBytes = clone.historyBytes()
 	}
+	clone.decoded = nil
 	clone.histSpare = nil
 	clone.promptSaved = cloneLines(t.promptSaved)
 	clone.tabs = append([]bool(nil), t.tabs...)
@@ -61,6 +66,7 @@ func (t *Terminal) Clone() *Terminal {
 	clone.itermFile = nil
 	clone.kitty = nil
 	clone.imageOps = nil
+	clone.imageCancel = nil
 	clone.imageBytes = 0
 	clone.imageWake = nil
 	clone.parser.osc = append([]byte(nil), t.parser.osc...)
@@ -84,6 +90,9 @@ func cloneLines(lines []*line) []*line {
 			continue
 		}
 		c := *l
+		if p := l.packed; p != nil {
+			c.packed = &packedLine{chars: slices.Clone(p.chars), runs: slices.Clone(p.runs)}
+		}
 		c.cells = append([]Cell(nil), l.cells...)
 		c.marks = append([]Mark(nil), l.marks...)
 		if l.hyperlinks != nil {

@@ -27,6 +27,7 @@ import (
 	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 	"motty/internal/term"
+	"motty/internal/termoutput"
 	"motty/internal/termsize"
 	"motty/internal/trigger"
 	layoutcore "motty/internal/workspace"
@@ -2455,13 +2456,10 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 		copy(t.rx, t.rx[consumed:])
 		t.rx = t.rx[:len(t.rx)-consumed]
 		state.options.Invalidate()
-	case !finished:
-		t.rx = t.rx[:0]
-		if cap(t.rx) > 1<<22 {
-			t.rx = nil // do not keep a flood's buffer
-		}
+	case finished:
+		t.rx = nil
 	default:
-		t.rx = t.rx[:0]
+		t.rx = termoutput.AfterDrain(t.rx)
 	}
 	if backlogged && !finished && state.options.Invalidate != nil {
 		// Output was left in the shell's buffer: the next wake must come even

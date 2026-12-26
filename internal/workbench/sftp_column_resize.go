@@ -302,7 +302,7 @@ func (state *State) sftpColumnFitWidthFor(prefs sftpColumnPreferences, folder *s
 	longest := float32(0)
 	rows := folder.shownRows()
 	for index := range min(len(rows), 1000) {
-		row := &rows[index]
+		row := rows[index]
 		if key == sftpColumnName {
 			name := row.filenameLabel()
 			if row.entry.IsLink() && row.entry.LinkTarget != "" {
@@ -379,7 +379,7 @@ func (state *State) sftpColumnPointer(event gfx.PointerEvent) (gfx.EventResult, 
 	}
 	view := session.files
 	panel := &state.chrome.sftpPanel
-	if panel.view != view || panel.columnArea.Width <= 0 {
+	if panel.view.Value() != view || panel.columnArea.Width <= 0 {
 		return gfx.EventResult{}, false
 	}
 	if view.columnDragging {

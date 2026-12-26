@@ -3326,7 +3326,7 @@ var englishTools = ToolsMessages{
 	FilesLocateTerminalMissing:      "That remote folder no longer exists, so the terminal was not moved. The file panel is still showing the server.",
 	FilesFollowDescription:          "The file panel follows the folder the terminal reports (OSC 7), over SSH and on this computer. Bash, zsh and PowerShell are set up automatically when they start.",
 	FilesTerminalFollow:             "Terminal follows file navigation",
-	FilesTerminalFollowDescription:  "Off by default. Entering a remote folder also changes the same terminal's folder at a verified empty prompt. Requires the Bash or zsh integration Motty starts automatically.",
+	FilesTerminalFollowDescription:  "Off by default. Entering a folder in the file panel also changes the same terminal's folder at a verified empty prompt. Requires the Bash or zsh integration Motty starts automatically.",
 	FilesTerminalFollowSkipped:      "Terminal folder unchanged. Finish the command; if needed, press Ctrl+C at an empty prompt, then navigate again.",
 	FilesTerminalFollowUnsupported:  "Terminal folder unchanged. This shell is not reporting when a command starts, so an empty prompt cannot be confirmed. It may not be Bash or zsh, or your startup files replaced the DEBUG trap Motty installs.",
 	FilesFollowSetup:                "Folder reporting for bash and zsh",

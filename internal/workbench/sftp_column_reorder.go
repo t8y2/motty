@@ -108,11 +108,12 @@ func (state *State) ensureSFTPPanelColumnDrag() *sftpColumnHeaderDrag {
 	drag.state.OnMove = func(event gfx.PointerEvent) {
 		drag.lastX = event.X
 		s := &state.chrome.sftpPanel
-		if s.view == nil || !s.listHeader.Valid() {
+		view := s.view.Value()
+		if view == nil || !s.listHeader.Valid() {
 			return
 		}
 		header := s.listHeader.Rect()
-		folder := s.view.active()
+		folder := view.active()
 		nudgeSFTPHeaderScrollX(folder, header, event.X)
 	}
 	return drag

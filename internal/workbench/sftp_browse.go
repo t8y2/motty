@@ -209,7 +209,7 @@ func (w *sftpWindow) readBrowseDirectoryForTab(tab *sftpPaneTab, destination str
 	}
 	if tab.isLocal() {
 		tab.pendingLocal = destination
-		if err := w.owner.listLocalNavigation(tab.view, destination, kind, index, false); err != nil {
+		if err := w.owner.listLocalNavigation(tab.view, destination, kind, index, false, false); err != nil {
 			tab.pendingLocal = ""
 			if !w.browseListingFailedForView(tab.view, destination, err) {
 				tab.view.errorText = ""

@@ -205,8 +205,9 @@ func (s *Server) windowOriginForPointerLocked(w *window) (int, int) {
 	return s.topLevelOriginLocked(w)
 }
 
-// invalidateHostLocked marks a host's whole presentation dirty and wakes the
-// UI. Popup changes compose into the host, so repainting the host is enough.
+// invalidateHostLocked marks a host's whole presentation dirty. Popup changes
+// compose into the host, so repainting the host is enough; the damage is
+// committed as one frame once the drawing client pauses.
 func (s *Server) invalidateHostLocked(host *window) {
 	if host == nil || host.out == nil || !host.mapped {
 		return
@@ -214,11 +215,7 @@ func (s *Server) invalidateHostLocked(host *window) {
 	if _, ok := s.windows[host.id]; !ok {
 		return
 	}
-	host.outDirty = append(host.outDirty[:0], rect{0, 0, host.out.w, host.out.h})
-	if !host.updateQueued && s.viewableLocked(host) {
-		host.updateQueued = true
-		s.emitLocked(Event{Kind: EventUpdated, Window: host.id})
-	}
+	s.markPendingDirtyLocked(host, rect{0, 0, host.out.w, host.out.h})
 }
 
 // setPopupHostLocked binds mapped override-redirect popup p to host, or
@@ -240,12 +237,16 @@ func (s *Server) setPopupHostLocked(p, host *window) {
 	}
 	if host != nil {
 		if p.out != nil {
+			delete(s.dirtyTops, p)
 			p.out = nil
 			p.presentDirty = nil
 			p.outDirty = nil
 			p.presentW, p.presentH = 0, 0
 			p.updateQueued = false
-			s.emitLocked(Event{Kind: EventUnmapped, Window: p.id})
+			if p.mappedEventSent {
+				p.mappedEventSent = false
+				s.emitLocked(Event{Kind: EventUnmapped, Window: p.id})
+			}
 		}
 		p.host = host
 		s.invalidateHostLocked(host)
@@ -254,7 +255,6 @@ func (s *Server) setPopupHostLocked(p, host *window) {
 	p.host = nil
 	if p.mapped && s.viewableLocked(p) && p.out == nil {
 		s.ensureTopSurfaceLocked(p)
-		s.emitLocked(Event{Kind: EventMapped, Window: p.id})
 	}
 }
 

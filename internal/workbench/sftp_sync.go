@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"motty/internal/charset"
+	"motty/internal/localshell"
 	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 	"motty/internal/term"
@@ -249,10 +250,45 @@ func (state *State) requestTerminalDirectory(view *sftpView, directory string) {
 	state.prepareTerminalDirectory(view, directory, false, false)
 }
 
+func (state *State) terminalDirectorySession(view *sftpView) (session *Session, local bool, ok bool) {
+	if view == nil || view.container || view.detached != nil {
+		return nil, false, false
+	}
+	session, ok = state.sftpSession(view)
+	if !ok || session.term == nil || session.containerCommand != "" {
+		return nil, false, false
+	}
+	if view.local {
+		if !view.localOnly || !session.isLocal() {
+			return nil, false, false
+		}
+		return session, true, true
+	}
+	if view.localOnly || !session.hasServer() {
+		return nil, false, false
+	}
+	return session, false, true
+}
+
+// localTerminalDirectoryArgument names a file-panel folder for its local shell.
+// WSL drive paths are translated by the shell integration when it changes
+// directory, so they can follow the active distribution's mount layout.
+func localTerminalDirectoryArgument(session *Session, directory string) (string, bool) {
+	if distro := session.wslDistro(); distro != "" {
+		argument := localshell.WSLDirectoryArgument(directory, distro)
+		return argument, argument != ""
+	}
+	if !validLocalDirectory(directory) {
+		return "", false
+	}
+	clean := filepath.Clean(directory)
+	return clean, validSyncDirectory(clean)
+}
+
 func (state *State) prepareTerminalDirectory(view *sftpView, directory string, locate, shellStays bool) {
 	view.terminalPath, view.terminalSyncSkipped, view.terminalLocate = "", false, false
-	session, ok := state.sftpSession(view)
-	if !ok || view.local || view.container || view.detached != nil || session.term == nil || session.containerCommand != "" || !session.hasServer() {
+	session, local, ok := state.terminalDirectorySession(view)
+	if !ok || locate && local {
 		return
 	}
 	t := session.term
@@ -267,11 +303,20 @@ func (state *State) prepareTerminalDirectory(view *sftpView, directory string, l
 	if locate {
 		ready = state.terminalLocateReady(session)
 	}
-	if !validSyncDirectory(directory) || !ready {
+	var target string
+	var pathOK bool
+	if local {
+		_, pathOK = localTerminalDirectoryArgument(session, directory)
+		target = filepath.Clean(directory)
+	} else {
+		pathOK = validSyncDirectory(directory)
+		target = path.Clean(directory)
+	}
+	if !pathOK || !ready {
 		view.terminalSyncSkipped = true
 		return
 	}
-	view.terminalPath, view.terminalPromptVersion = path.Clean(directory), t.promptVersion
+	view.terminalPath, view.terminalPromptVersion = target, t.promptVersion
 	view.terminalLocate = locate
 	view.terminalScreenVersion = t.screen.Version()
 }
@@ -294,13 +339,16 @@ var familiarShellPrompt = regexp.MustCompile(
 	`^(?:\([^\r\n()]+\)[ \t]+)*(?:(?:[^\s@]+@[^\s:]+:[^\r\n#$]*|\[[^\s@\[\]]+@[^\s\[\]:]+(?:(?:[ \t]+|:)[^\r\n\[\]#$]*)?\][ \t]?|[A-Za-z][A-Za-z0-9._-]*:(?:~(?:/[^\s:#$]+)*|/(?:[^/\s:#$][^\s:#$]*)?)[ \t]?|(?:ba|z|da|k)?sh(?:-[0-9.]+)?)?[#$]|(?:[^\s@]+@[^\s:]+[ \t]+[^\s#$%]+[ \t]+|[A-Za-z][A-Za-z0-9._-]*)[%#])[ \t]*$`)
 
 func (state *State) terminalLocateReady(session *Session) bool {
+	if !session.hasServer() {
+		return false
+	}
 	if state.terminalDirectoryReady(session) {
 		return true
 	}
 	t := session.term
 	if !session.hasServer() || session.containerCommand != "" || session.phase != sshconn.PhaseConnected ||
 		t == nil || t.shell == nil || t.ended || t.folderIntegrationSeen || t.commandReporting || t.promptDirty ||
-		t.exec != nil || t.transferHoldsInput || session.transferBusy() || t.injection.holding() || len(t.rx) != 0 ||
+		t.exec != nil || t.pasteQueue.active || t.transferHoldsInput || session.transferBusy() || t.injection.holding() || len(t.rx) != 0 ||
 		t.screen.Modes().AltScreen || t.scrolledBack() || t.screen.KeyboardFlags() != 0 || t.screen.Modes().Win32Input ||
 		session.host.System == sshconn.SystemWindows {
 		return false
@@ -403,7 +451,11 @@ func (state *State) locateSFTPFromTerminal(view *sftpView) {
 		return
 	}
 	if view.localOnly {
-		_ = state.navigateLocalDirectory(view, dir)
+		if sameLocalFolder(view.lfolder.path, dir) {
+			_ = state.refreshLocalDirectory(view)
+			return
+		}
+		_ = state.listLocalNavigation(view, dir, sftpNavigationManual, 0, false, false)
 		return
 	}
 	if path.Clean(view.path) == dir {
@@ -446,10 +498,18 @@ func (state *State) locateSFTPTerminal(view *sftpView) {
 }
 
 func (state *State) terminalDirectoryReady(session *Session) bool {
+	if session == nil || (!session.hasServer() && !session.isLocal()) || session.containerCommand != "" || session.phase != sshconn.PhaseConnected {
+		return false
+	}
 	t := session.term
-	return session.hasServer() && session.containerCommand == "" && session.phase == sshconn.PhaseConnected &&
-		t != nil && t.shell != nil && !t.ended && t.promptReady && !t.promptDirty && t.exec == nil &&
-		!t.screen.Modes().AltScreen && !session.transferBusy()
+	if t == nil || t.shell == nil || t.ended || !t.promptReady || t.promptDirty || t.exec != nil ||
+		t.pasteQueue.active || t.screen.Modes().AltScreen || session.transferBusy() {
+		return false
+	}
+	if kind := t.shellKind(); kind != shellkind.Unknown && kind != shellkind.POSIX {
+		return false
+	}
+	return true
 }
 
 // The successful listing is the commit point. A failed/obsolete listing must
@@ -461,23 +521,44 @@ func (state *State) syncTerminalDirectory(view *sftpView) {
 			view.status = state.terminalFollowSkippedText(view)
 		}
 	}
-	if view.terminalPath == "" || path.Clean(view.path) != view.terminalPath {
+	if view.terminalPath == "" {
+		return
+	}
+	if view.local {
+		if !view.localOnly || !sameLocalFolder(view.lfolder.path, view.terminalPath) {
+			return
+		}
+	} else if path.Clean(view.path) != view.terminalPath {
 		return
 	}
 	directory, version, locate := view.terminalPath, view.terminalPromptVersion, view.terminalLocate
 	view.terminalPath, view.terminalLocate = "", false
-	if !state.sftpTerminalFollow && !locate || view.local || view.detached != nil {
+	if !state.sftpTerminalFollow && !locate {
 		return
 	}
-	session, ok := state.sftpSession(view)
-	if ok && session.term != nil && session.term.takeOutput != nil {
+	session, local, ok := state.terminalDirectorySession(view)
+	if !ok || locate && local {
+		return
+	}
+	if session.term.takeOutput != nil {
 		session.term.takeOutput()
 	}
-	argument := view.displayFilename(directory)
-	raw, encodeErr := charset.EncodeFilename(argument, view.filenameEncoding)
-	ready, command := false, "builtin cd -- "+shellQuote(argument)+"\r"
-	if ok && session.term != nil {
-		ready = state.terminalDirectoryReady(session)
+	var command string
+	var pathOK bool
+	ready := state.terminalDirectoryReady(session)
+	if local {
+		var target string
+		target, pathOK = localTerminalDirectoryArgument(session, directory)
+		command = "builtin cd -- " + shellQuote(target) + "\r"
+		if pathOK && !path.IsAbs(target) {
+			ready = ready && session.term.folderIntegrationSeen
+			command = "__motty_wsl_cd " + shellQuote(target) + "\r"
+		}
+	} else {
+		argument := view.displayFilename(directory)
+		raw, encodeErr := charset.EncodeFilename(argument, view.filenameEncoding)
+		pathOK = encodeErr == nil && raw == directory
+		command = "builtin cd -- " + shellQuote(argument) + "\r"
 		if locate {
 			ready = state.terminalLocateReady(session)
 			if !session.term.folderIntegrationSeen {
@@ -489,7 +570,7 @@ func (state *State) syncTerminalDirectory(view *sftpView) {
 	}
 	// Output was drained above; a second drain after validating the snapshot
 	// could change the prompt between checking and sending the command.
-	if !ready || encodeErr != nil || raw != directory || session.term.promptVersion != version || session.term.transferHoldsInput ||
+	if !ready || !pathOK || session.term.promptVersion != version || session.term.transferHoldsInput ||
 		!session.term.sendInput([]byte(command), false, true) {
 		view.status = state.terminalFollowSkippedText(view)
 		if locate {

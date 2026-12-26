@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"motty/internal/desktop"
 	"reflect"
 	"slices"
 	"sort"
@@ -314,12 +313,12 @@ func sameSavedHost(left, right savedHost) bool {
 		left.Group == right.Group && slices.Equal(left.Tags, right.Tags) && left.Notes == right.Notes && left.Icon == right.Icon &&
 		left.Address == right.Address && left.User == right.User && left.Port == right.Port &&
 		left.System == right.System && left.ProbesAnswered == right.ProbesAnswered && left.ProbesRefused == right.ProbesRefused &&
-		left.Protocol == right.Protocol && left.Encoding == right.Encoding && left.AutoMirror == right.AutoMirror &&
+		left.Protocol == right.Protocol && left.FTPMode == right.FTPMode && left.Encoding == right.Encoding && left.AutoMirror == right.AutoMirror &&
 		left.WSLDirectory == right.WSLDirectory && left.WSLNoGUI == right.WSLNoGUI &&
 		left.LocalDirectory == right.LocalDirectory &&
 		left.Terminal == right.Terminal && left.ETPort == right.ETPort &&
 		left.Line == right.Line && left.Flow == right.Flow && left.Backspace == right.Backspace && left.EnterCRLF == right.EnterCRLF &&
-		sameSavedProxy(left.Proxy, right.Proxy) &&
+		sameSavedValue(left.Proxy, right.Proxy) &&
 		left.ProxyProfile == right.ProxyProfile && left.ProxyBypass == right.ProxyBypass &&
 		left.Algorithms == right.Algorithms && left.AlgorithmList == right.AlgorithmList &&
 		left.Authentication == right.Authentication && left.Identity == right.Identity && left.Credential == right.Credential &&
@@ -345,17 +344,11 @@ func sameSavedHost(left, right savedHost) bool {
 		left.ColorDepth == right.ColorDepth && left.DesktopEncoding == right.DesktopEncoding &&
 		left.DesktopWidth == right.DesktopWidth && left.DesktopHeight == right.DesktopHeight &&
 		left.DesktopScale == right.DesktopScale &&
-		sameSavedEffects(left.Effects, right.Effects)
+		left.DesktopScreen == right.DesktopScreen && sameSavedValue(left.DesktopRegion, right.DesktopRegion) &&
+		sameSavedValue(left.Effects, right.Effects)
 }
 
-func sameSavedEffects(left, right *desktop.Effects) bool {
-	if left == nil || right == nil {
-		return left == right
-	}
-	return *left == *right
-}
-
-func sameSavedProxy(left, right *savedOutboundProxy) bool {
+func sameSavedValue[T comparable](left, right *T) bool {
 	if left == nil || right == nil {
 		return left == right
 	}

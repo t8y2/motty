@@ -328,7 +328,7 @@ func (state *State) fileDropOnPage(event gfx.FileDropEvent) gfx.EventResult {
 	}
 	if state.terminalTakesPaths(event.X, event.Y) {
 		session, _ := state.sessionByIDPointer(state.activeSessionID)
-		session.term.send([]byte(quotedPaths(event.Paths, session.wslDistro()) + " "))
+		session.sendTerminalPaths(true, event.Paths)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if state.recordingDropArea(event.X, event.Y) && len(event.Paths) == 1 {

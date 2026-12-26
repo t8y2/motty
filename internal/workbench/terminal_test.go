@@ -1779,3 +1779,16 @@ func TestTerminalWheelZoomHasItsOwnSettingsSwitch(t *testing.T) {
 		t.Fatal("wheel-zoom setting did not persist")
 	}
 }
+
+func TestTerminalReleasesBurstStorageAfterPrompt(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	state.options.Invalidate = nil
+	shell.say(strings.Repeat("x", maxPumpBacklog))
+	state.Wake()
+	shell.say("\r\nfinal prompt")
+	state.Wake()
+	term := state.sessions[0].term
+	if cap(term.rx) >= maxPumpBacklog || !strings.Contains(term.screen.Text(), "final prompt") {
+		t.Fatal("pending burst storage or missing final prompt")
+	}
+}

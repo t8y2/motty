@@ -203,6 +203,7 @@ type aiState struct {
 	drained     []func(*State)
 	backend     *aiBackend
 	jobs        map[string]*aiJob // background terminal commands, by id
+	jobExpiry   *time.Timer
 
 	open           bool // shared visibility on section pages
 	openWorkspaces map[layoutcore.WorkspaceID]bool
@@ -324,6 +325,11 @@ func (state *State) initAI() {
 }
 
 func (state *State) closeAI() {
+	if state.ai.jobExpiry != nil {
+		state.ai.jobExpiry.Stop()
+		state.ai.jobExpiry = nil
+	}
+	state.ai.jobs = nil
 	if state.ai.inbox == nil {
 		return
 	}

@@ -1,6 +1,6 @@
 module motty
 
-go 1.26.11
+go 1.26.12
 
 require (
 	aead.dev/minisign v0.3.0

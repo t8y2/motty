@@ -27,14 +27,14 @@ func newNotifyRelay(first func()) *notifyRelay {
 // set points the relay at a window's Invalidate.
 func (relay *notifyRelay) set(target func()) { relay.target.Store(&target) }
 
-// notifyForView wakes whatever shows the view: the session's relay, which
-// follows it into a detached window, and that window's own paint.
+// A workspace wakes both its main window and its current host. Calling the
+// session relay as well would wake the same windows twice. A terminal's file
+// panel instead follows the terminal's relay when the session moves.
 func (state *State) notifyForView(session *Session, view *sftpView) func() {
-	notify := state.notifyFor(session)
-	return func() {
-		notify()
-		view.invalidateDetached()
+	if view != nil && view.detached != nil {
+		return view.invalidateDetached
 	}
+	return state.notifyFor(session)
 }
 
 // notifyFor is the wake-up to give a session's goroutines.

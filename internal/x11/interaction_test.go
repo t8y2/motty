@@ -250,8 +250,29 @@ func TestSplitInputDeliveringRequest(t *testing.T) {
 
 type memoryConn struct{ bytes.Reader }
 
-func (memoryConn) Write(p []byte) (int, error) { return len(p), nil }
-func (memoryConn) Close() error                { return nil }
+// Only the read loop owns the reader. Value receivers would copy its cursor.
+func (*memoryConn) Write(p []byte) (int, error) { return len(p), nil }
+func (*memoryConn) Close() error                { return nil }
+
+func TestMemoryConnConcurrentReadWriteClose(t *testing.T) {
+	conn := &memoryConn{*bytes.NewReader([]byte("request"))}
+	done := make(chan struct{})
+	// Use interface dispatch as in the server so inlining can't hide a receiver copy.
+	go func(w io.WriteCloser) {
+		defer close(done)
+		if n, err := w.Write([]byte("reply")); err != nil || n != len("reply") {
+			t.Errorf("Write = %d, %v", n, err)
+		}
+		if err := w.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}(conn)
+	got, err := io.ReadAll(conn)
+	<-done
+	if err != nil || string(got) != "request" {
+		t.Fatalf("ReadAll = %q, %v", got, err)
+	}
+}
 
 func FuzzConnectionInput(f *testing.F) {
 	setup := []byte{'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0}
@@ -264,10 +285,7 @@ func FuzzConnectionInput(f *testing.F) {
 		}
 		server := NewServer(Options{Width: 32, Height: 32})
 		defer server.Close()
-		conn := struct {
-			*memoryConn
-		}{&memoryConn{*bytes.NewReader(data)}}
-		_ = server.ServeConn(conn)
+		_ = server.ServeConn(&memoryConn{*bytes.NewReader(data)})
 	})
 }
 

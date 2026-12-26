@@ -211,7 +211,7 @@ func (state *State) editForRemote(session uint32, remote string) *externalEdit {
 func (folder *sftpFolder) selectedFilesOnly() bool {
 	found := false
 	for i := range folder.rows {
-		row := &folder.rows[i]
+		row := folder.rows[i]
 		if !row.selected {
 			continue
 		}
@@ -234,7 +234,7 @@ func (state *State) startExternalEdit(session *Session, view *sftpView) {
 func (state *State) startExternalEditNow(session *Session, view *sftpView) {
 	var paths []string
 	for i := range view.rows {
-		row := &view.rows[i]
+		row := view.rows[i]
 		if row.selected {
 			paths = append(paths, path.Join(view.path, row.entry.Name))
 		}
