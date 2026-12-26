@@ -6,8 +6,11 @@ import (
 )
 
 type state struct {
-	budget int
-	funcs  map[string]bool // shell functions defined by the scripts being analyzed
+	budget  int
+	funcs   map[string]bool // shell functions defined by the scripts being analyzed
+	visit   func(string, []string)
+	walk    bool
+	limited bool
 }
 
 type stdinKind uint8
@@ -41,11 +44,13 @@ func (c *call) inner(ws []word, a *acc) {
 
 func (s *state) analyze(src string, depth int) acc {
 	var a acc
-	if depth > maxDepth {
+	if depth >= maxDepth {
+		s.markIncomplete()
 		a.add(High, "nesting too deep to review", "Split the command into separate steps")
 		return a
 	}
 	if s.budget--; s.budget < 0 {
+		s.markIncomplete()
 		a.add(High, "command too complex to review", "Split the command into separate steps")
 		return a
 	}
@@ -53,6 +58,7 @@ func (s *state) analyze(src string, depth int) acc {
 	p.run()
 	a.merge(p.acc)
 	if p.err != "" {
+		s.markIncomplete()
 		a.add(High, "could not parse the command: "+p.err, "Rewrite it as simpler, well-formed commands")
 	}
 	saved := s.funcs
@@ -206,10 +212,12 @@ func isInterpreter(name string) bool {
 
 func (s *state) words(ws []word, in stdin, depth int, a *acc) {
 	if s.budget--; s.budget < 0 {
+		s.markIncomplete()
 		a.add(High, "command too complex to review", "Split the command into separate steps")
 		return
 	}
-	if depth > maxDepth {
+	if depth >= maxDepth {
+		s.markIncomplete()
 		a.add(High, "nesting too deep to review", "Split the command into separate steps")
 		return
 	}
@@ -223,6 +231,7 @@ func (s *state) words(ws []word, in stdin, depth int, a *acc) {
 	n := ws[0]
 	args := ws[1:]
 	if n.dyn() || n.glob || n.indirect {
+		s.markIncomplete()
 		a.add(High, "command name is built from a variable, glob or substitution (possible obfuscation)", "Write the command name literally")
 		for _, w := range args {
 			if w.text == "/" || w.text == "/*" || w.text == "~" {
@@ -233,6 +242,22 @@ func (s *state) words(ws []word, in stdin, depth int, a *acc) {
 		return
 	}
 	name := baseName(n.text)
+	if s.visit != nil {
+		values := make([]string, len(args))
+		for i, arg := range args {
+			values[i] = arg.text
+		}
+		if n.text == "/" || n.text == "~" {
+			s.markIncomplete()
+		}
+		s.visit(name, values)
+	}
+	if s.visit != nil && lookupRule(name) == nil && wrappers[name] == nil && !shells[name] && !isInterpreter(name) && strings.Contains(n.text, "/") {
+		// An explicit path reaches the kernel without consulting shell aliases
+		// or functions. Its command name still needs the terminal safety check.
+		a.add(High, "runs a local program or script that cannot be reviewed: "+short(n.text), "Read the script first (cat), then run it")
+		return
+	}
 	if s.funcs[n.text] && lookupRule(name) == nil && wrappers[name] == nil && !shells[name] && !isInterpreter(name) {
 		return // a function defined in the script; its body is classified where it is defined
 	}
@@ -533,15 +558,18 @@ done:
 }
 
 func (s *state) envSplitString(w *wrapSpec, c *call, split word, rest []word, a *acc) {
-	if c.depth+1 > maxDepth {
+	if c.depth+1 >= maxDepth {
+		s.markIncomplete()
 		a.add(High, "nesting too deep to review", "Split the command into separate steps")
 		return
 	}
 	if s.budget--; s.budget < 0 {
+		s.markIncomplete()
 		a.add(High, "command too complex to review", "Split the command into separate steps")
 		return
 	}
 	if split.dyn() {
+		s.visitIncomplete()
 		a.add(High, "env -S runs a command line built from variables or substitutions", "Write the command literally")
 		for _, rw := range rest {
 			if rw.text == "/" || rw.text == "/*" || rw.text == "~" {
@@ -553,6 +581,7 @@ func (s *state) envSplitString(w *wrapSpec, c *call, split word, rest []word, a 
 	}
 	words, err := splitEnvArgs(split.text)
 	if err != nil {
+		s.visitIncomplete()
 		a.add(High, "could not parse env -S command: "+err.Error(), "Rewrite it as simpler, well-formed commands")
 		if len(rest) > 0 {
 			s.words(rest, c.in, c.depth+1, a)
@@ -572,6 +601,13 @@ func (s *state) envSplitString(w *wrapSpec, c *call, split word, rest []word, a 
 func (s *state) wrapper(w *wrapSpec, c *call, a *acc) {
 	if c.name == "command" && hasFlag(c.args, "vV") {
 		return
+	}
+	var wargs []string
+	if s.visit != nil {
+		for _, arg := range c.args {
+			wargs = append(wargs, arg.text)
+		}
+		s.visitCall(c.name, wargs)
 	}
 	a.add(w.level, c.name+": "+w.why, w.safer)
 	args := c.args
@@ -619,6 +655,7 @@ func (s *state) wrapper(w *wrapSpec, c *call, a *acc) {
 		var parts []string
 		for _, x := range inner {
 			if x.dyn() {
+				s.visitIncomplete()
 				a.add(High, c.name+" runs a command line built from variables", "")
 				return
 			}
@@ -677,6 +714,7 @@ func (s *state) shell(c *call, a *acc) {
 		}
 		sc := rest[0]
 		if sc.dyn() {
+			s.visitIncomplete()
 			a.add(High, c.name+" -c runs a script built from variables or substitutions", "Write the script out literally")
 			return
 		}

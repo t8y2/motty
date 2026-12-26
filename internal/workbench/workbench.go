@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"motty/internal/buildinfo"
+	"motty/internal/commandsafety"
 	"motty/internal/configstore"
 	"motty/internal/ftpclient"
 	"motty/internal/highlight"
@@ -559,7 +560,14 @@ type State struct {
 	revealBusy        bool // only the window thread changes it; a worker returns over revealResults
 	inputConfirmation terminalInputConfirmation
 	// pasteReview holds the multi-line paste confirmation; see paste_review.go.
-	pasteReview pasteReviewUI
+	pasteReview                    pasteReviewUI
+	commandSafety                  commandSafetyUI
+	testTerminalSafetyOnly         bool
+	modalGeneration                uint64
+	commandSafetyOneShot           *terminal
+	commandSafetyOneShotInput      injectionInput
+	commandSafetyOneShotGeneration uint64
+	commandSafetyToken             uint64
 	// reveal is which password fields show their text rather than bullets.
 	reveal secretReveal
 	// sftpWorkspace is the singleton dual-pane multi-tab SFTP workspace hosted
@@ -1324,6 +1332,11 @@ type State struct {
 	// It is off in existing and new profiles so shells without Motty's marker
 	// integration retain the ordinary terminal appearance.
 	terminalCommandBlocks bool
+	commandSafetyRules    []commandsafety.Rule
+	commandSafetyMatcher  commandsafety.Rules
+	commandSafetyEdit     commandSafetyRuleEdit
+	commandSafetyExpanded bool
+	commandSafetyEnabled  bool
 	// terminalSixelCompatMode hides Sixel from hosts that do not override it
 	// with their own SixelMode. It is off by default.
 	terminalSixelCompatMode bool
@@ -2159,6 +2172,13 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 	if state.noteExit != nil {
 		return nil
 	}
+	if state.modal == modalNone && state.activeSection == sectionSettings && state.commandSafetyExpanded && state.commandSafetyEdit.open {
+		for i := range state.commandSafetyEdit.fields {
+			if hit == safetyRuleField.At(i+1) {
+				return state.commandSafetyEdit.fields[i].GetEditor()
+			}
+		}
+	}
 	if hit == hitWorkspaceInlineField && state.workspaceCommandEdit.template != "" && state.modal == modalNone && state.activeSection == sectionWorkspaces {
 		return &state.workspaceCommandEdit.editor
 	}
@@ -2367,6 +2387,10 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 	case modalPasteReview:
 		if hit == hitPasteReviewEditor && !state.pasteReview.readOnly {
 			return &state.pasteReview.editor
+		}
+	case modalCommandSafety:
+		if hit == hitSafetyPhrase && state.commandSafety.pending.required != "" {
+			return state.commandSafety.phrase.GetEditor()
 		}
 	case modalForm:
 		return state.formEditor(hit)
@@ -2629,6 +2653,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	switch modal {
 	case modalPasteReview:
 		state.clickPasteReview(id)
+		return
+	case modalCommandSafety:
+		state.confirmCommandSafety(id)
 		return
 	case modalNewHost:
 		state.clickHostDialog(id)
@@ -3935,6 +3962,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 	}
 	if state.modal == modalPasteReview {
 		return state.pasteReview.code.Pointer(event)
+	}
+	if state.modal == modalCommandSafety && state.commandSafety.pending.broadcastPaste != nil && event.Target == hitSafetyBatchScroll {
+		return state.commandSafety.batchPreview.Pointer(event)
 	}
 	if state.trackHostListBar(event) {
 		defer func() { outcome.Repaint = true }()

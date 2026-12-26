@@ -206,6 +206,9 @@ type DragPreview interface {
 type Options struct {
 	// TerminalTransparency enables per-pixel desktop compositing for the main window.
 	TerminalTransparency bool
+	// CommandSafety is the deployment policy for SSH interactive-shell checks.
+	// Nil installs its default policy; tests or deployments may override it.
+	CommandSafety func(host string) bool
 	// DynamicWindowTransparency allows the main window to activate composition
 	// only while a terminal has a transparent background.
 	DynamicWindowTransparency bool
@@ -764,6 +767,11 @@ func (options Options) withDefaults() Options {
 		opened := time.Now() // carries a monotonic reading
 		options.Now = func() time.Duration { return time.Since(opened) }
 	}
+	if options.CommandSafety == nil {
+		options.CommandSafety = func(host string) bool {
+			return defaultCommandSafetyEnabled(host)
+		}
+	}
 	return options
 }
 
@@ -848,6 +856,7 @@ const (
 	modalCopyCredentialConfirm
 	modalSSHUsername
 	modalX11Access
+	modalCommandSafety
 )
 
 // tone colors a session's headline.
@@ -1349,7 +1358,7 @@ func (state *State) finishStartingConnection(session *Session, automatic bool) {
 	}
 	if session.term == nil {
 		geometry := state.layoutForSession(session.ID)
-		session.term = newTerminalWithScrollback(geometry.cols, geometry.rows, state.effectiveTerminalScrollback())
+		session.term = state.withTerminalSafety(newTerminalWithScrollback(geometry.cols, geometry.rows, state.effectiveTerminalScrollback()))
 		session.term.setCommandBlocks(state.terminalCommandBlocks)
 		state.configureTerminal(session)
 	} else {
@@ -2172,6 +2181,7 @@ func (state *State) showNextPrompt() {
 }
 
 func (state *State) closeModal() {
+	state.modalGeneration++
 	if state.modal == modalThemeEditor {
 		state.themeEditor = themeEditorState{}
 	}
@@ -2207,6 +2217,9 @@ func (state *State) closeModal() {
 	}
 	if state.modal == modalPasteReview {
 		state.pasteReview = pasteReviewUI{}
+	}
+	if state.modal == modalCommandSafety {
+		state.clearCommandSafety()
 	}
 	if state.modal == modalAgentHosts {
 		state.ai.cfg.agentHostsView = agentHostsViewUI{}

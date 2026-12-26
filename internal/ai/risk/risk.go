@@ -18,7 +18,10 @@
 // is nested too deeply or is longer than 8 KiB is at least High.
 package risk
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // Level is the risk of a command. Levels are ordered: a higher value is riskier.
 type Level uint8
@@ -69,7 +72,46 @@ const (
 // Classify assesses a shell command line without running it. It never panics
 // and its work is bounded by the input size.
 func Classify(command string) Assessment {
-	st := &state{budget: workBudget}
+	return classify(command, nil)
+}
+
+// WalkCommands visits literal command names and their unevaluated arguments.
+// It reports whether analysis was complete. Callers can classify the command
+// as uncertain without treating unrelated resource limits as destructive.
+func WalkCommands(command string, visit func(name string, args []string)) (complete bool) {
+	st := &state{budget: workBudget, visit: visit, walk: true}
+	complete = len(command) <= maxInput && !strings.ContainsRune(command, 0)
+	src := command
+	if len(src) > maxInput {
+		src = src[:maxInput]
+		for len(src) > 0 && !utf8.ValidString(src) {
+			src = src[:len(src)-1]
+		}
+	}
+	st.analyze(src, 0)
+	if st.limited {
+		complete = false
+	}
+	return complete
+}
+
+func (s *state) markIncomplete() {
+	s.limited = true
+
+}
+
+func (s *state) visitCall(name string, args []string) {
+	s.visit(name, args)
+}
+
+func (s *state) visitIncomplete() {
+	if s.walk {
+		s.markIncomplete()
+	}
+}
+
+func classify(command string, visit func(string, []string)) Assessment {
+	st := &state{budget: workBudget, visit: visit}
 	var a acc
 	src := command
 	if len(src) > maxInput {

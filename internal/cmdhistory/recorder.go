@@ -151,7 +151,7 @@ func (r *Recorder) begin(screen Screen, now time.Duration) {
 		r.skip = true
 		return
 	}
-	if !r.promptOwned && r.heard && now-r.lastOutput < QuietBefore {
+	if !r.promptOwned && r.heard && now >= r.lastOutput && now-r.lastOutput < QuietBefore {
 		r.skip = true
 		return
 	}
@@ -172,6 +172,14 @@ func (r *Recorder) begin(screen Screen, now time.Duration) {
 
 // finish decides on the line the Enter key ends.
 func (r *Recorder) finish(screen Screen) (string, bool) {
+	line, ok := r.submissionLine(screen)
+	if !ok {
+		return "", false
+	}
+	return clean(line)
+}
+
+func (r *Recorder) submissionLine(screen Screen) (string, bool) {
 	if !r.armed || r.skip || r.multi || screen.Alt() || screen.Scrolled() {
 		return "", false
 	}
@@ -241,7 +249,7 @@ func (r *Recorder) finish(screen Screen) (string, bool) {
 		}
 		line = string(r.typed)
 	}
-	return clean(line)
+	return line, strings.TrimSpace(line) != ""
 }
 
 // inOrder reports whether the characters of needle appear in order in text.
@@ -292,6 +300,62 @@ func escapeLength(p []byte) int {
 func (r *Recorder) Line(screen Screen) (string, bool) {
 	line, _, _, ok := r.lineAt(screen, false)
 	return line, ok
+}
+
+// SubmissionDraft reads the command Enter would submit, including the text
+// after an editing cursor, without consuming the recorder's pending input.
+func (r *Recorder) SubmissionDraft(screen Screen) (string, bool) {
+	if r.skip && !r.promptOwned {
+		line, ok := r.screenDraft(screen)
+		return line, ok && strings.TrimSpace(line) != ""
+	}
+	if r.skip {
+		return "", false
+	}
+	if line, _, _, ok := r.lineAt(screen, true); ok {
+		return line, true
+	}
+	return r.submissionLine(screen)
+}
+
+// screenDraft reads visible text to the right of the last shell prompt. It is
+// used when the first key arrived before the shell finished redrawing, so its
+// history boundary cannot be trusted. Prompts that were never seen cannot use
+// this fallback.
+func (r *Recorder) screenDraft(screen Screen) (string, bool) {
+	if screen.Alt() || screen.Scrolled() {
+		return "", false
+	}
+	_, y := screen.Cursor()
+	full := strings.TrimRight(screen.Span(y, 0, -1, false), " \t")
+	if i := strings.Index(full, "$ "); i >= 0 {
+		line := strings.TrimSpace(full[i+2:])
+		return line, line != ""
+	}
+	return "", false
+}
+
+// HasVisibleDraft reports whether the current screen still contains input
+// after the prompt boundary captured for this edit. Unlike history collection,
+// this also checks lines that have wrapped beyond the reconstruction limit.
+func (r *Recorder) HasVisibleDraft(screen Screen) bool {
+	if !r.armed || r.promptX == 0 || screen.Alt() || screen.Scrolled() {
+		return false
+	}
+	_, y := screen.Cursor()
+	first := y
+	for first > 0 && screen.Wrapped(first-1) {
+		first--
+	}
+	row := first + r.promptRows
+	if row > y {
+		return false
+	}
+	if row == y {
+		line := strings.TrimSpace(screen.Span(y, r.promptX, -1, false))
+		return line != "" && line != r.rightShown
+	}
+	return true
 }
 
 // LineAllowingSuggestion is Line, except that a shell's own inline suggestion

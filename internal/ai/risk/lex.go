@@ -95,6 +95,7 @@ type parser struct {
 }
 
 func (p *parser) fail(msg string) {
+	p.s.markIncomplete()
 	if p.err == "" {
 		p.err = msg
 	}

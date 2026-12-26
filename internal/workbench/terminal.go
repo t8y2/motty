@@ -101,6 +101,10 @@ type terminal struct {
 	expectResultUntil time.Duration
 	expectGuard       bool // after handoff, ignore stale automation until the next manual submission
 	screen            *term.Terminal
+	safety            func(*terminal, injectionInput) bool
+	approvalToken     uint64
+	approvalBytes     []byte
+	shellInputCapture []injectionInput
 	// commandView owns only the optional presentation of shell command blocks.
 	// screen remains the source of every cell and every live-screen coordinate.
 	commandView terminalCommandView
@@ -354,9 +358,10 @@ type terminal struct {
 	passwordOffered terminalPasswordPrompt
 	// recorder decides which typed lines the command history may keep; it is
 	// only fed while historyOn says the history is wanted for this terminal.
-	recorder  cmdhistory.Recorder
-	historyOn func() bool
-	onCommand func(string)
+	recorder   cmdhistory.Recorder
+	historyOn  func() bool
+	safetyFeed func() bool
+	onCommand  func(string)
 	// takeOutput brings in what the shell has already echoed, so the screen is
 	// read after the echo of the keys that came before an Enter. It parses one
 	// slice at most: a key is never made to wait for a backlog, whose echo of it
@@ -488,8 +493,17 @@ func newTerminal(cols, rows int) *terminal {
 
 func newTerminalWithScrollback(cols, rows, scrollback int) *terminal {
 	t := &terminal{screen: term.New(cols, rows, scrollback), find: newTerminalFind(), pumpBudget: pumpBudget}
-	t.screen.SetScreenCleared(t.clearAIMarking)
 	t.screen.SetLineDropped(func(id uint64) { delete(t.aiRows, id) })
+	t.screen.SetScreenCleared(t.clearAIMarking)
+	return t
+}
+
+// withTerminalSafety connects a terminal built without New to its owning
+// window. A new or restored session registers this before it receives input.
+func (state *State) withTerminalSafety(t *terminal) *terminal {
+	if t != nil && t.screen != nil {
+		t.safety = state.shellSafetyGateFor
+	}
 	return t
 }
 
@@ -791,6 +805,7 @@ func (state *State) hostAdvertisesSixel(host Host) bool {
 }
 
 func (state *State) configureTerminal(session *Session) {
+	state.connectSafetyTerminal(session.term)
 	session.term.screen.SetAdvertiseSixel(state.hostAdvertisesSixel(session.host))
 	session.outputAlert.commandRunning = false
 	session.outputAlert.completionKnown = false
@@ -1410,17 +1425,17 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	if t.exec != nil && (userInterrupts(p) || userInterrupts(logical)) {
 		t.finishExec(endUser) // the user took the terminal back; the keys go on to the shell
 	}
+	if t.injection.holding() {
+		t.injection.queueLogical(input)
+		return true
+	}
+	if !routeShellInput(t, input) {
+		return false
+	}
 	if typing {
 		t.selection.clear()
 		t.historyHighlightLogical, t.historyHighlightGen = 0, 0
 		t.scrollToBottom()
-	}
-	if t.injection.holding() {
-		// The shell has not received this key yet; queue the whole event so its
-		// recording, prompt state and completion bookkeeping run when the shell
-		// actually gets it, at the prompt it is at then.
-		t.injection.queueLogical(input)
-		return true
 	}
 	if unknown {
 		t.autofill.UnknownInput()
@@ -1434,6 +1449,10 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	if !feed && t.completionFeed != nil {
 		feed = t.completionFeed()
 	}
+	if !feed && t.safetyFeed != nil {
+		feed = t.safetyFeed()
+	}
+	remember := feed && t.historyOn != nil && t.historyOn()
 	if feed {
 		promptOwned := t.inputGuard.active || (t.promptStarted && t.inputLine && !t.commandActive && !t.screen.Modes().AltScreen)
 		t.recorder.SetPromptOwned(promptOwned)
@@ -1444,7 +1463,7 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 		if drain && t.takeOutput != nil && bytes.ContainsAny(logical, "\r\n") {
 			t.takeOutput()
 		}
-		if command, ok := t.recorder.Typed(logical, cmdhistory.TermScreen{Term: t.screen}, t.recordingNow()); ok && t.onCommand != nil {
+		if command, ok := t.recorder.Typed(logical, cmdhistory.TermScreen{Term: t.screen}, t.recordingNow()); ok && remember && t.onCommand != nil {
 			t.onCommand(command)
 		}
 	}
@@ -2717,6 +2736,7 @@ func (state *State) shellEnded(session *Session) {
 	t.cancelTelnetLogin()
 	t.telnetLoginHandled = false
 	state.abortLoginOnDisconnect(session)
+	state.cancelSafetyFor(t)
 	t.login = loginCommand{}
 	t.injection = terminalInjection{}
 	t.endExecWithShell(shellExit)
@@ -3644,7 +3664,7 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		t.noteAcceptedKey(event)
 		return handled
 	}
-	if event.Key == gfx.KeyEnter && event.Modifiers == 0 {
+	if event.Key == gfx.KeyEnter {
 		return state.terminalEnter(session, event)
 	}
 	var bytes []byte
@@ -3741,7 +3761,7 @@ func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.Event
 	if source.term.transferHoldsInput {
 		return result
 	}
-	send := func(target *Session) bool {
+	send := func(target *Session, approved bool) bool {
 		t := target.term
 		wire, win32 := t.encodeTerminalKey(event)
 		if len(wire) == 0 {
@@ -3750,24 +3770,63 @@ func (state *State) terminalEnter(source *Session, event gfx.KeyEvent) gfx.Event
 		if event.Release {
 			return t.sendKeyState(wire)
 		}
-		logical := wire
-		if win32 {
-			logical = term.Win32LogicalKey(event)
-		}
+		logical := []byte("\r")
 		if target == source {
 			result.Repaint = t.prepareTypedKey(logical)
 			if len(logical) > 0 {
 				state.completionFlushPendingCycle(source)
 			}
 		}
-		accepted := t.sendLogicalInput(wire, logical, true, true, len(logical) == 0, false)
+		// Review the semantic Return, but preserve the protocol packet (and
+		// the original line ending for modified Return) when writing it.
+		input := injectionInput{
+			bytes: wire, logical: logical, typing: true,
+			encoded:  win32 || event.Modifiers != 0 || !bytes.Equal(wire, logical),
+			verbatim: event.Modifiers != 0,
+		}
+		if approved && state.safetyOn(target) {
+			if !state.commandSafetyOneShotEligible(t) {
+				return false
+			}
+			state.commandSafetyToken++
+			t.approvalToken, t.approvalBytes = state.commandSafetyToken, wire
+			input.approved, input.approvalToken = true, t.approvalToken
+			defer func() { t.approvalToken, t.approvalBytes = 0, nil }()
+		}
+		accepted := t.deliverLogicalInput(input, !input.approved)
 		if accepted {
 			state.wakeTypingBehindProbe(target)
 		}
 		return accepted
 	}
-	if send(source) && state.broadcasting(source.ID) {
-		state.forEachBroadcastPeer(source.ID, func(peer *Session) { send(peer) })
+	if !state.broadcasting(source.ID) {
+		send(source, false)
+		return result
+	}
+	targets := []reviewedTerminalTarget{snapshotReviewedTarget(source)}
+	state.forEachBroadcastPeer(source.ID, func(peer *Session) {
+		targets = append(targets, snapshotReviewedTarget(peer))
+	})
+	var resume func([]reviewedTerminalTarget, bool)
+	resume = func(remaining []reviewedTerminalTarget, approved bool) {
+		for i, target := range remaining {
+			peer, ok := state.sessionByIDPointer(target.id)
+			if !ok || peer.term != target.owner || peer.term.folderToken != target.token {
+				continue
+			}
+			if !send(peer, approved) && state.modal == modalCommandSafety {
+				if state.commandSafety.pending.owner == peer.term {
+					state.commandSafety.pending.afterSend = func() { resume(remaining[i+1:], false) }
+				}
+				return
+			}
+		}
+	}
+	if send(source, false) {
+		resume(targets[1:], false)
+	} else if state.modal == modalCommandSafety && state.commandSafety.pending.owner == source.term {
+		state.commandSafety.pending.afterSend = func() { resume(targets[1:], true) }
+		result.Repaint = true
 	}
 	return result
 }
@@ -3860,6 +3919,9 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	}
 	if state.modal == modalPasteReview {
 		return state.scrollPasteReview(event)
+	}
+	if state.modal == modalCommandSafety && state.commandSafety.pending.broadcastPaste != nil {
+		return state.commandSafety.batchPreview.Scroll(event)
 	}
 	if state.activeDocumentTabWindow() == nil {
 		if result := state.notesScroll(event); result.Handled {

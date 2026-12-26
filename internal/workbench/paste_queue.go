@@ -1,9 +1,12 @@
 package workbench
 
 import (
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"motty/internal/commandsafety"
 )
 
 const (
@@ -27,9 +30,16 @@ type terminalPasteQueue struct {
 	lines   []string
 
 	pasteOptions
-	next     int
-	due      time.Duration
-	inputSeq uint64 // other input, including assistant input, invalidates a prompt wait
+	next            int
+	due             time.Duration
+	inputSeq        uint64 // other input, including assistant input, invalidates a prompt wait
+	broadcast       []broadcastPasteTarget
+	broadcastWrites int
+}
+
+type broadcastPasteTarget struct {
+	reviewedTerminalTarget
+	seq uint64
 }
 
 // Only the owning shell can report that it is ready. Its prompt says nothing
@@ -54,8 +64,79 @@ func (state *State) startPasteQueue(session *Session, lines []string, options pa
 		return false
 	}
 	t := session.term
+	if state.broadcasting(session.ID) {
+		return state.reviewBroadcastPaste(session, lines, options)
+	}
 	t.pasteQueue = terminalPasteQueue{pasteOptions: options, active: true, token: t.folderToken, lines: lines}
 	return state.sendPasteLine(session, 0)
+}
+
+func (state *State) reviewBroadcastPaste(s *Session, lines []string, options pasteOptions) bool {
+	if state.modal == modalCommandSafety {
+		return false
+	}
+	targets := []reviewedTerminalTarget{snapshotReviewedTarget(s)}
+	state.forEachBroadcastPeer(s.ID, func(peer *Session) { targets = append(targets, snapshotReviewedTarget(peer)) })
+	q := terminalPasteQueue{pasteOptions: options, active: true, token: s.term.folderToken, lines: slices.Clone(lines)}
+	command := strings.Join(lines, "\n")
+	finding := commandsafety.Finding{}
+	var names []string
+	for _, target := range targets {
+		peer, ok := state.sessionByIDPointer(target.id)
+		if !ok || peer.term != target.owner || !state.commandSafetyOneShotEligible(target.owner) || target.owner.pasteQueue.active {
+			return false
+		}
+		names = append(names, sessionSafetyName(state, target.id))
+		if state.safetyOn(peer) {
+			for _, f := range state.commandSafetyMatcher.Classify(state.shellDraft(peer.term, injectionInput{}) + command).Findings {
+				if finding.Rule == "" || f.Required != "" {
+					finding = f
+				}
+			}
+		}
+		q.broadcast = append(q.broadcast, broadcastPasteTarget{target, target.owner.execInputSeq})
+	}
+	if finding.Rule == "" {
+		s.term.pasteQueue = q
+		return state.sendPasteLine(s, state.now())
+	}
+	pending := commandSafetyPending{owner: s.term, input: injectionInput{bytes: q.input(0)}, command: command, required: finding.Required, broadcastPaste: &q, targetNames: strings.Join(names, ", ")}
+	return state.openCommandSafety(s, s.term, pending, finding)
+}
+
+func (state *State) broadcastPasteReady(q *terminalPasteQueue) bool {
+	for _, target := range q.broadcast {
+		s, ok := state.sessionByIDPointer(target.id)
+		if !ok || s.term != target.owner || !state.commandSafetyOneShotEligible(s.term) || s.term.folderToken != target.token || s.term.execInputSeq != target.seq {
+			return false
+		}
+	}
+	return true
+}
+
+func (state *State) sendApprovedBroadcastLine(t *terminal, now time.Duration) bool {
+	q := &t.pasteQueue
+	if !state.broadcastPasteReady(q) {
+		state.failPasteQueue(t)
+		return false
+	}
+	for i := range q.broadcast {
+		peer := q.broadcast[i].owner
+		input := q.input(q.next)
+		state.commandSafetyToken++
+		peer.approvalToken = state.commandSafetyToken
+		peer.approvalBytes = input
+		accepted := peer.deliverLogicalInput(injectionInput{bytes: input, logical: input, typing: true, approved: true, approvalToken: peer.approvalToken}, false)
+		peer.approvalToken, peer.approvalBytes = 0, nil
+		if !accepted {
+			state.failPasteQueue(t)
+			return false
+		}
+		q.broadcastWrites++
+		q.broadcast[i].seq = peer.execInputSeq
+	}
+	state.finishPasteLine(t, now)
+	return true
 }
 
 // input is what line index sends: the line, and its Enter unless it is the last
@@ -80,6 +161,9 @@ func (state *State) advancePasteQueue(session *Session, now time.Duration) {
 		return
 	}
 	q := &t.pasteQueue
+	if state.modal == modalCommandSafety {
+		return
+	}
 	if q.waitForPrompt {
 		if !state.canWaitForPastePrompt(session) || t.execInputSeq != q.inputSeq {
 			state.failPasteQueue(t)
@@ -99,17 +183,37 @@ func (state *State) sendPasteLine(session *Session, now time.Duration) bool {
 	q := &t.pasteQueue
 	input := q.input(q.next)
 	q.writing = true
+	if len(q.broadcast) != 0 {
+		ok := state.sendApprovedBroadcastLine(t, now)
+		q.writing = false
+		return ok
+	}
 	var accepted bool
 	if q.waitForPrompt {
 		accepted = t.sendAtPastePrompt(input)
 	} else {
-		accepted = state.typed(session, input)
+		accepted = state.sendReviewedTerminalInput(session, input, true)
 	}
 	q.writing = false
 	if !accepted {
+		if state.modal == modalCommandSafety && state.commandSafety.pending.owner == t {
+			state.commandSafety.pending.pasteLine = true
+			return false
+		}
+		if state.modal == modalCommandSafety {
+			// The source already wrote this line; a broadcast peer is held.
+			state.finishPasteLine(t, now)
+			return false
+		}
 		state.failPasteQueue(t)
 		return false
 	}
+	state.finishPasteLine(t, now)
+	return true
+}
+
+func (state *State) finishPasteLine(t *terminal, now time.Duration) {
+	q := &t.pasteQueue
 	q.next++
 	if q.next >= len(q.lines) {
 		state.cancelPasteQueue(t)
@@ -123,16 +227,19 @@ func (state *State) sendPasteLine(session *Session, now time.Duration) bool {
 		}
 		q.due = now + q.gap
 	}
-	return true
 }
 
 // The verified prompt has acknowledged all prior input, including answers
 // consumed by a program. Count this submission from a clean line. Reading
 // more output between the check and the write could change the input owner.
 func (t *terminal) sendAtPastePrompt(input []byte) bool {
+	return t.deliverAtPastePrompt(injectionInput{bytes: input, logical: input, typing: true})
+}
+
+func (t *terminal) deliverAtPastePrompt(input injectionInput) bool {
 	dirty, lines := t.promptDirty, t.submittedLines
 	t.promptDirty, t.submittedLines = false, 0
-	if t.sendInput(input, false, true) {
+	if t.deliverLogicalInput(input, false) {
 		return true
 	}
 	t.promptDirty, t.submittedLines = dirty, lines
@@ -141,7 +248,9 @@ func (t *terminal) sendAtPastePrompt(input []byte) bool {
 
 func (state *State) failPasteQueue(t *terminal) {
 	m := state.messages.PasteReview
-	if t.pasteQueue.waitForPrompt {
+	if t.pasteQueue.broadcastWrites > 0 {
+		state.status = state.safetySetting("Some input was sent. The remaining broadcast paste was stopped.", "部分内容已发送，剩余广播粘贴已停止。", "部分內容已送出，其餘廣播貼上已停止。")
+	} else if t.pasteQueue.waitForPrompt {
 		state.showActionWarning(m.Title, m.Stopped)
 	} else {
 		state.status = m.Stopped

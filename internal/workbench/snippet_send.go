@@ -159,35 +159,30 @@ func (state *State) submitSend() {
 		}
 		return
 	}
-	sent := 0
+	run := sender.runs()
+	batch := make([]reviewedTerminalTarget, 0, len(targets))
 	for _, session := range targets {
+		batch = append(batch, snapshotReviewedTarget(session))
+		if sender.target == sendCurrent && state.broadcasting(session.ID) {
+			state.forEachBroadcastPeer(session.ID, func(peer *Session) { batch = append(batch, snapshotReviewedTarget(peer)) })
+		}
+	}
+	state.sendReviewedTargets(batch, func(session *Session) []byte {
 		input := term.EncodePaste(command, session.term.screen.Modes().BracketedPaste && strings.Contains(command, "\n"))
-		if sender.runs() {
+		if run {
 			input = append(input, '\r')
 		}
-		// The current terminal types like the user does, so a broadcasting tab
-		// repeats the command in its panes; the others are named one by one.
-		var accepted bool
-		if sender.target == sendCurrent {
-			accepted = state.typed(session, input)
-		} else {
-			accepted = session.term.send(input)
+		return input
+	}, 0, func(sent int) {
+		if sent == 0 {
+			state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
+			return
 		}
-		if accepted {
-			sent++
-		}
-	}
-	if sent == 0 {
-		state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
-		return
-	}
-	sender.input = text.Editor{}
-	state.closeCommandPalette()
-	// The form took the keyboard while it was up. Whichever targets it used,
-	// the terminal page is what stays on screen, so the terminal takes the
-	// keyboard back; off that page or under a dialog the request is dropped.
-	state.returnKeyboardToTerminal()
-	state.status = fmt.Sprintf(m.StatusSendSentFmt, sent)
+		sender.input = text.Editor{}
+		state.closeCommandPalette()
+		state.returnKeyboardToTerminal()
+		state.status = fmt.Sprintf(m.StatusSendSentFmt, sent)
+	})
 }
 
 // clickSnippetSend handles the controls of the send form.
