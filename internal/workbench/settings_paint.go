@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/i18n"
 )
 
 // Settings are laid out as titled groups: one card per group, its rows
@@ -217,6 +218,11 @@ func (state *State) declareSettingsWorkspace() {
 
 	pal := state.pal
 	navWidth := min(settingsNavWidthMax, max(bounds.Width*0.26, 150))
+	// Use spare room for the longer Russian category names without pushing
+	// the settings page into its narrow layout.
+	if state.language == i18n.Russian {
+		navWidth = max(navWidth, min(settingsNavWidthMax, bounds.Width-settingsNarrowArea-1))
+	}
 	areaWidth := max(bounds.Width-navWidth-1, 0)
 	title := state.settingsCategoryName(state.settingsCategory)
 
