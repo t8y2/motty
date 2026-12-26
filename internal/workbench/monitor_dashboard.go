@@ -235,16 +235,17 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 		source.session.conn = nil
 	}
 	if host, ok := s.dashboardHost(source.session.host.CatalogID); ok {
-		source.session.host = host
+		source.session.host = s.withAskedUser(source.session.host, host)
 		source.session.HostID = host.ID
 		source.session.Title = host.Label
-		source.session.Address = s.sessionAddress(host)
+		source.session.Address = s.sessionAddress(source.session.host)
 	}
 	if source.timer != nil {
 		source.timer.Stop()
 		source.timer = nil
 	}
 	v := &source.session
+	v.usernameAsked, v.usernameQueued = false, false
 	v.phase = sshconn.PhaseConnecting
 	v.version = 0
 	v.answered = 0
@@ -258,6 +259,16 @@ func (s *State) connectDashboardSource(source *dashboardSource) {
 	v.err = nil
 	v.pendingSecretName = ""
 	v.pendingSecretValue = ""
+	if s.asksSSHUsername(v.host) {
+		if s.pendingUsername == "" {
+			v.usernameSuggested = s.askedUserSuggestion(v.host)
+		}
+		source.blocked = true
+		source.retryAt = 0
+		s.dashboard.engine.SetStatus(v.host.CatalogID, monitoring.Waiting)
+		s.waitForSSHUsername(v, v.host)
+		return
+	}
 	v.endpoint = sshconn.Endpoint{Host: v.host.Address, Port: v.host.Port, User: s.login(v.host)}
 	v.role = sshconn.EndpointTarget
 	v.freezeDialedSSHPolicy(v.host)
@@ -294,6 +305,8 @@ func (s *State) closeDashboardSource(source *dashboardSource) {
 		source.timer.Stop()
 		source.timer = nil
 	}
+	source.session.usernameQueued, source.session.usernameAsked = false, false
+	source.session.usernameSuggested = ""
 	if s.modalSession == source.session.ID {
 		s.closeModal()
 	}
@@ -325,7 +338,7 @@ func (s *State) pumpDashboard() {
 			s.dashboard.engine.SetStatus(id, status)
 			continue
 		}
-		if s.sessionAddress(host) != source.session.Address {
+		if s.sessionAddress(s.withAskedUser(source.session.host, host)) != source.session.Address {
 			s.closeDashboardSource(source)
 			source.connected = false
 			source.retry = 0

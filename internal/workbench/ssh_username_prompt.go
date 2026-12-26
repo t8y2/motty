@@ -8,6 +8,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
+	"motty/internal/monitoring"
 	"motty/internal/sshconn"
 )
 
@@ -139,23 +140,72 @@ func (state *State) waitForSSHUsername(session *Session, host Host) bool {
 	return true
 }
 
-// showSSHUsernamePrompt opens the dialog for the first tab waiting for a
-// login, and reports whether there was one.
+// dashboardSourceBySessionID returns the dashboard source owning session id.
+func (state *State) dashboardSourceBySessionID(id uint32) *dashboardSource {
+	for _, source := range state.dashboard.sources {
+		if source.session.ID == id {
+			return source
+		}
+	}
+	return nil
+}
+
+// askedUserSuggestion returns the login an open tab was given for host,
+// preferring the active connected tab and otherwise the newest connected tab.
+func (state *State) askedUserSuggestion(host Host) string {
+	if host.CatalogID == "" {
+		return ""
+	}
+	suggested := ""
+	connected := false
+	for index := range state.sessions {
+		session := &state.sessions[index]
+		if !session.host.askedUser || session.host.CatalogID != host.CatalogID || session.host.User == "" {
+			continue
+		}
+		if session.ID == state.activeSessionID && session.phase == sshconn.PhaseConnected {
+			return session.host.User
+		}
+		if session.phase == sshconn.PhaseConnected {
+			suggested, connected = session.host.User, true
+		} else if !connected {
+			suggested = session.host.User
+		}
+	}
+	return suggested
+}
+
+// showSSHUsernamePrompt opens the dialog for the first tab or dashboard source
+// waiting for a login, and reports whether there was one.
 func (state *State) showSSHUsernamePrompt() bool {
 	for index := range state.sessions {
 		session := &state.sessions[index]
 		if !session.usernameQueued {
 			continue
 		}
-		state.sshUsernamePrompt.editor = text.Editor{}
-		state.sshUsernamePrompt.editor.Insert(session.usernameSuggested)
-		session.usernameSuggested = ""
-		state.sshUsernamePrompt.err = ""
-		state.modalSession = session.ID
-		state.modal = modalSSHUsername
+		state.openSSHUsernamePrompt(session)
+		return true
+	}
+	var next *Session
+	for _, source := range state.dashboard.sources {
+		if source.session.usernameQueued && (next == nil || source.session.ID < next.ID) {
+			next = &source.session
+		}
+	}
+	if next != nil {
+		state.openSSHUsernamePrompt(next)
 		return true
 	}
 	return false
+}
+
+func (state *State) openSSHUsernamePrompt(session *Session) {
+	state.sshUsernamePrompt.editor = text.Editor{}
+	state.sshUsernamePrompt.editor.Insert(session.usernameSuggested)
+	session.usernameSuggested = ""
+	state.sshUsernamePrompt.err = ""
+	state.modalSession = session.ID
+	state.modal = modalSSHUsername
 }
 
 func (state *State) clickSSHUsername(id gfx.ID) {
@@ -163,8 +213,14 @@ func (state *State) clickSSHUsername(id gfx.ID) {
 	case hitSSHUsernameSubmit:
 		state.submitSSHUsername()
 	case hitSSHUsernameCancel, hitSSHUsernameClose, hitSSHUsernameDismiss:
-		// The tab stays on its page; Connect there asks again.
-		if session, ok := state.sessionByIDPointer(state.modalSession); ok {
+		// A tab stays on its page; a dashboard row shows Retry so both ask again.
+		if source := state.dashboardSourceBySessionID(state.modalSession); source != nil {
+			source.session.usernameQueued, source.session.usernameAsked = false, false
+			source.session.usernameSuggested = ""
+			source.blocked = true
+			source.session.phase = sshconn.PhaseFailed
+			state.dashboard.engine.SetStatus(source.session.host.CatalogID, monitoring.Failed)
+		} else if session, ok := state.sessionByIDPointer(state.modalSession); ok {
 			session.usernameQueued = false
 		}
 		state.closeModal()
@@ -172,11 +228,23 @@ func (state *State) clickSSHUsername(id gfx.ID) {
 	}
 }
 
-// submitSSHUsername connects the waiting tab as the login typed.
+// submitSSHUsername connects the waiting tab or dashboard source as the login typed.
 func (state *State) submitSSHUsername() {
 	user := strings.TrimSpace(state.sshUsernamePrompt.editor.String())
 	if user == "" {
 		state.sshUsernamePrompt.err = state.messages.ErrSSHUsernameRequired
+		return
+	}
+	if source := state.dashboardSourceBySessionID(state.modalSession); source != nil {
+		state.closeModal()
+		source.session.usernameQueued, source.session.usernameAsked = false, false
+		source.session.usernameSuggested = ""
+		host := hostWithAskedUser(source.session.host, user)
+		state.claimHostPassword(host)
+		source.session.host = host
+		state.connectDashboardSource(source)
+		state.pumpDashboard()
+		state.showNextPrompt()
 		return
 	}
 	session, ok := state.sessionByIDPointer(state.modalSession)
@@ -205,7 +273,7 @@ func (state *State) declareSSHUsernameDialog() {
 	m := state.messages
 	prompt := &state.sshUsernamePrompt
 	target := ""
-	if session, ok := state.sessionByIDPointer(state.modalSession); ok {
+	if session := state.promptSession(); session != nil {
 		target = session.host.Address
 		if session.host.ID != 0 && session.host.Label != "" {
 			target = session.host.Label
