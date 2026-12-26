@@ -560,9 +560,10 @@ func (d *fileDocument) declareSaveSplit(disabled bool) {
 		ui.Button(label).Primary().Small().Width(112).Height(32).Disabled(disabled).Hit(hitDocumentSave, label)
 		return
 	}
-	// The split button the page replaced kept its halves at the size it was
-	// given: an 80px primary and a 32px trigger, the label in the small type
-	// the size names.
+	width := float32(112)
+	if d.owner.language == i18n.Russian {
+		width = 152 // Leave room for the saving label beside the 32px trigger.
+	}
 	save := ui.SplitButton(ui.SplitButtonSpec{
 		PrimaryID: hitDocumentSave, MenuID: hitDocumentSaveMenu,
 		Label: label, MenuLabel: m.SaveOptions,
