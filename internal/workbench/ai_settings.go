@@ -724,6 +724,8 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		state.aiBeginAgentCommandEdit()
 	case id == hitAISetMCPTransferChoose:
 		state.chooseDesktopMCPTransferRoot()
+	case id == hitAISetMCPTransferEdit:
+		state.editDesktopMCPTransferRoot()
 	case id == hitAISetMCPTransferClear:
 		state.aiPut(desktopTransferRootSetting, "")
 	case state.aiAgentClick(id):

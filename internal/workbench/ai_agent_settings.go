@@ -33,7 +33,14 @@ var (
 	hitAISetAgentHostsView = tree.ID(aiSettingsHits, "ai-set-agent-hosts-view")
 	hitAISetAgentCommand   = tree.ID(aiSettingsHits, "ai-set-agent-command")
 
-	hitAISetAgentTransferAdd    = tree.ID(aiSettingsHits, "ai-set-agent-transfer-add")
+	hitAISetAgentTransferAdd   = tree.ID(aiSettingsHits, "ai-set-agent-transfer-add")
+	hitAISetAgentTransferEnter = tree.ID(aiSettingsHits, "ai-set-agent-transfer-enter")
+	hitAISetAgentTransferEdit  = func() (ids [maxAgentTransferRoots]gfx.ID) {
+		for i := range ids {
+			ids[i] = tree.ID(aiSettingsHits, "ai-set-agent-transfer-edit-"+strconv.Itoa(i))
+		}
+		return
+	}()
 	hitAISetAgentTransferRemove = func() (ids [maxAgentTransferRoots]gfx.ID) {
 		for i := range ids {
 			ids[i] = tree.ID(aiSettingsHits, "ai-set-agent-transfer-remove-"+strconv.Itoa(i))
@@ -106,7 +113,15 @@ func (state *State) aiAgentClick(id gfx.ID) bool {
 		state.openAgentHostsView()
 	case hitAISetAgentTransferAdd:
 		state.addAgentTransferRoot()
+	case hitAISetAgentTransferEnter:
+		state.editAgentTransferRoot(-1)
 	default:
+		for index, edit := range hitAISetAgentTransferEdit {
+			if id == edit {
+				state.editAgentTransferRoot(index)
+				return true
+			}
+		}
 		for index, remove := range hitAISetAgentTransferRemove {
 			if id == remove {
 				state.removeAgentTransferRoot(index)
@@ -121,19 +136,26 @@ func (state *State) aiAgentClick(id gfx.ID) bool {
 // addAgentTransferRoot lets the user pick a local folder agents may transfer
 // files within. A canceled picker changes nothing.
 func (state *State) addAgentTransferRoot() {
-	roots := state.ai.agentTransferRoots
-	if len(roots) >= maxAgentTransferRoots {
+	if len(state.ai.agentTransferRoots) >= maxAgentTransferRoots {
 		return
 	}
 	directory, err := state.options.OpenDirectory(app.OpenDirectoryOptions{Title: state.messages.AISettings.AgentTransferChoose})
 	if err != nil || directory == "" {
 		return
 	}
-	directory = filepath.Clean(directory)
-	if slices.Contains(roots, directory) {
-		return
+	if !state.saveAgentTransferRoot(-1, "", directory) {
+		state.showActionWarning(state.messages.AISettings.AgentTransfer, state.ai.cfg.notice)
+		state.ai.cfg.notice = ""
 	}
-	state.putAgentTransferRoots(append(slices.Clone(roots), directory))
+}
+
+func sameAgentTransferRoot(left, right string) bool {
+	if left == right {
+		return true
+	}
+	leftPath, leftErr := expandTransferRoot(left)
+	rightPath, rightErr := expandTransferRoot(right)
+	return leftErr == nil && rightErr == nil && sameDirectoryTreeLocation(true, leftPath, rightPath)
 }
 
 func (state *State) removeAgentTransferRoot(index int) {
@@ -141,16 +163,60 @@ func (state *State) removeAgentTransferRoot(index int) {
 	if index < 0 || index >= len(roots) {
 		return
 	}
-	state.putAgentTransferRoots(slices.Delete(slices.Clone(roots), index, index+1))
+	// Older lists may grant the same directory through multiple spellings.
+	directory := roots[index]
+	state.putAgentTransferRoots(slices.DeleteFunc(slices.Clone(roots), func(root string) bool {
+		return sameAgentTransferRoot(root, directory)
+	}))
 }
 
-func (state *State) putAgentTransferRoots(roots []string) {
+func (state *State) putAgentTransferRoots(roots []string) bool {
 	value := ""
 	if len(roots) > 0 {
 		encoded, _ := json.Marshal(roots)
 		value = string(encoded)
 	}
-	state.aiPut(agentTransferRootsSetting, value)
+	return state.aiPut(agentTransferRootsSetting, value)
+}
+
+// A negative index adds a folder; an existing row edits just that entry.
+func (state *State) editAgentTransferRoot(index int) {
+	roots := state.ai.agentTransferRoots
+	if index >= len(roots) || index < 0 && len(roots) >= maxAgentTransferRoots {
+		return
+	}
+	original := ""
+	if index >= 0 {
+		original = roots[index]
+	}
+	state.openMCPTransferRootForm(state.messages.AISettings.AgentTransfer, original, func(state *State, directory string) bool {
+		return state.saveAgentTransferRoot(index, original, directory)
+	})
+}
+
+func (state *State) saveAgentTransferRoot(index int, original, directory string) bool {
+	roots := state.ai.agentTransferRoots
+	full := index < 0 && len(roots) >= maxAgentTransferRoots
+	changed := index >= 0 && (index >= len(roots) || roots[index] != original)
+	if full || changed {
+		state.ai.cfg.notice = state.messages.AISettings.TransferPathChanged
+		return false
+	}
+	for i, root := range roots {
+		if i != index && sameAgentTransferRoot(root, directory) {
+			state.ai.cfg.notice = state.messages.AISettings.TransferPathDuplicate
+			return false
+		}
+	}
+	if index < 0 {
+		return state.putAgentTransferRoots(append(slices.Clone(roots), directory))
+	}
+	if directory == original {
+		return true
+	}
+	updated := slices.Clone(roots)
+	updated[index] = directory
+	return state.putAgentTransferRoots(updated)
 }
 
 // applyAIAgentMode stores the stdio server's access level the choice already
@@ -442,12 +508,16 @@ func (state *State) paintAgentTransferRoots(page *settingsPage) {
 		description = m.AgentTransferNoneDesc
 	}
 	page.mcpFrame(m.AgentTransfer, description, pal.muted, func() {
-		page.button(hitAISetAgentTransferAdd, m.AgentTransferAdd, aiButtonOutline, len(roots) >= maxAgentTransferRoots)
+		ui.Row().Gap(8).Children(func() {
+			page.button(hitAISetAgentTransferAdd, m.AgentTransferAdd, aiButtonOutline, len(roots) >= maxAgentTransferRoots)
+			page.button(hitAISetAgentTransferEnter, m.TransferPathEnter, aiButtonOutline, len(roots) >= maxAgentTransferRoots)
+		})
 	})
 	for index, root := range roots[:min(len(roots), maxAgentTransferRoots)] {
 		page.separator()
 		ui.Row().FillWidth().PadSides(8, 18, 8, 18).Gap(12).Items(ui.Center).Children(func() {
 			ui.Wrap(root).FontSize(metrics.FontSizeS).LineHeight(16).Color(pal.text).Grow(1)
+			page.button(hitAISetAgentTransferEdit[index], m.ProviderEdit, aiButtonOutline, false).Shrink(0)
 			page.button(hitAISetAgentTransferRemove[index], m.AgentTransferRemove, aiButtonOutline, false).Shrink(0)
 		})
 	}

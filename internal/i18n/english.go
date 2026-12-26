@@ -2570,6 +2570,10 @@ var englishAISettings = AISettingsMessages{
 	MCPTransferDirectoryDesc:   "SFTP uploads can only read from this folder and its subfolders. Downloads can only be saved there.",
 	MCPTransferDirectoryUnset:  "Choose a folder to let agents upload and download files over SFTP.",
 	MCPTransferDirectoryChoose: "Choose folder",
+	TransferPathEnter:          "Enter path",
+	TransferPathDesc:           "Enter an absolute path or use ~ for home, as in ~/Downloads.",
+	TransferPathChanged:        "The transfer directory changed while it was being edited. Try again.",
+	TransferPathDuplicate:      "This folder is already in the list. Choose a different folder.",
 }
 var englishTools = ToolsMessages{
 	SchemeGroup:             "Terminal colors",
