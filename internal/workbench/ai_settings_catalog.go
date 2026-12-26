@@ -227,6 +227,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	add("terminal_font_fallbacks", t.FontFallbackRow, append([]string{}, s.fonts.fallbacks...), append([]string{}, p.TerminalFontFallbacks...))
 	addBool("terminal_ligatures", m.SettingsTerminalLigatures, &s.terminalLigaturesOff, !p.TerminalLigaturesOff, true)
 	add("terminal_command_blocks", m.SettingsTerminalCommandBlocks, s.terminalCommandBlocks, p.TerminalCommandBlocks)
+	add("terminal_rich_output", m.SettingsTerminalRichOutput, !s.terminalRichOutputOff, !p.TerminalRichOutputOff)
 	add("terminal_intense", t.IntenseRow, s.settingsIntenseLabel(s.terminalIntense), s.settingsIntenseLabel(terminalIntenseFromString(p.TerminalIntense)), aiChoiceLabels(settingsIntenseChoices[:], s.settingsIntenseLabel))
 	percent := p.TerminalLineHeightPercent
 	if percent == 0 {

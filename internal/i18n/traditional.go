@@ -669,6 +669,8 @@ var TraditionalMessages = Messages{
 	SettingsTerminalWheelZoomDescription:      "開啟後，按住 Ctrl（macOS 為 Command）滾動滑鼠滾輪或觸控板可縮放終端機字號，與縮放快速鍵互不影響；關閉後僅使用縮放快速鍵。",
 	SettingsTerminalCommandBlocks:             "命令區塊",
 	SettingsTerminalCommandBlocksDescription:  "以交替底色區分命令及輸出，點擊左側豎線摺疊輸出。",
+	SettingsTerminalRichOutput:                "富文字輸出",
+	SettingsTerminalRichOutputDescription:     "渲染指令輸出中的 Markdown、LaTeX 公式與 Mermaid 圖表。",
 	SettingsSixelCompatMode:                   "相容模式（不宣告 Sixel）",
 	SettingsSixelCompatModeDescription:        "預設宣告支援 Sixel 圖形。開啟相容模式後不再宣告，供部分會因此登入失敗的互動式登入程式（如 relay）使用；單台主機可單獨覆寫全域設定。",
 	HostSixel:                                 "Sixel 宣告",

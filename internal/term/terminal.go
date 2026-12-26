@@ -192,6 +192,7 @@ type screen struct {
 // Terminal is the emulator. Create it with New.
 type Terminal struct {
 	outputLine     func(string, uint64)
+	lineComplete   func(LineComplete)
 	cols, rows     int
 	wordSeparators string
 
@@ -470,10 +471,67 @@ func (t *Terminal) SetAdvertiseSixel(on bool) { t.hideSixel = !on }
 // exclude local messages and input prediction.
 func (t *Terminal) SetOutputLine(receive func(string, uint64)) { t.outputLine = receive }
 
+// LineComplete describes one completed main-screen logical output line: its
+// text, the identity of its first row, its absolute logical line number, and
+// the absolute retained line numbers of its first and last rows.
+type LineComplete struct {
+	Text      string
+	ID        uint64
+	Logical   uint64
+	FirstLine uint64
+	LastLine  uint64
+	// Prompt marks a line that holds the owning shell's prompt/typed command
+	// (OSC 133 prompt region), which decoration must leave alone and which
+	// resets any in-progress block state for the next command.
+	Prompt bool
+}
+
+// SetLineComplete installs a persistent receiver for every main-screen output
+// line that a hard newline or cursor-moving escape sequence finishes. Unlike
+// SetOutputLine it stays installed across writes, so decoration features
+// (Markdown, formulas) can observe output without knowing who else listens.
+// Soft wraps are joined and ANSI controls have already been interpreted; lines
+// longer than 16 KiB are skipped. The receiver runs inside Write and must not
+// write to the terminal.
+func (t *Terminal) SetLineComplete(receive func(LineComplete)) { t.lineComplete = receive }
+
 func (t *Terminal) emitOutputLine() {
-	if t.outputLine != nil && !t.onAlt {
+	if (t.outputLine != nil || t.lineComplete != nil) && !t.onAlt {
 		if line, id, ok := t.LiveLineText(16 * 1024); ok {
-			t.outputLine(line, id)
+			if t.outputLine != nil {
+				t.outputLine(line, id)
+			}
+			if t.lineComplete != nil {
+				info := LineComplete{Text: line, ID: id}
+				index := t.cy + t.histCount
+				if index >= t.bufferLineCount() {
+					index = t.bufferLineCount() - 1
+				}
+				if index >= 0 && index < t.bufferLineCount() {
+					info.Logical = t.logicalLineNumber(index)
+					if t.promptActive {
+						if promptLogical, ok := t.LogicalAt(t.promptLine); ok {
+							// Compare the row's own logical identity: info.Logical
+							// is the logical sequence number, while LogicalAt
+							// returns the identity stored on the row.
+							if row := t.bufferLine(index); row != nil && row.logical != 0 && row.logical == promptLogical {
+								info.Prompt = true
+							}
+						}
+					}
+					first := index
+					for first > 0 && t.bufferLine(first-1).wrapped {
+						first--
+					}
+					last := index
+					for last+1 < t.bufferLineCount() && t.bufferLine(last).wrapped {
+						last++
+					}
+					info.FirstLine = t.RetainedLine(first)
+					info.LastLine = t.RetainedLine(last)
+				}
+				t.lineComplete(info)
+			}
 		}
 	}
 }

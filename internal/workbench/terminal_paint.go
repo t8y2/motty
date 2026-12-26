@@ -557,9 +557,18 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	// 仅背景图实际显示时隐藏应用底色，反显、光标及选区仍独立绘制。
 	look.hideApplicationBackground = !sensitive && state.showsBackground() && state.bg.visibility.Value > 0 && state.bg.hideApplicationBackground
 	pal := &look
+	if t != nil {
+		scale := canvas.PixelScale()
+		if scale <= 0 {
+			scale = 1
+		}
+		ink := rgb8(pal.termFG)
+		t.prepareRichGraphics(richMetrics{cellW: state.cellWidth, cellH: state.cellHeight, pxScale: scale}, [4]uint8{ink[0], ink[1], ink[2], 255}, pal.dark)
+	}
 	inactive := state.paneIsInactive(session.ID)
 	t.expireSync()
 	cols, rows := t.presentedSize()
+	t.rich.paintFrame++
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
 	cursor := t.presentedCursor()
 	composing := t.preedit.Composing
@@ -604,7 +613,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	}
 	style := gfx.TextStyle{Size: state.terminalFontSize, Color: pal.termFG, MonoFace: state.terminalFontFace}
 	// The strip is empty on the alternate screen, whose program owns the grid.
-	gutterShown := !sensitive && state.terminalGutter != gutterOff && !t.presentedAltScreen()
+	gutterShown := !sensitive && state.terminalGutter != gutterOff && !t.presentedAltScreen() && !t.richLayoutActive()
 	gutterNumberStyle, gutterTimeStyle := gutterStyles(state.terminalFontSize, state.terminalFontFace, pal)
 	labelWidth := float32(math.Ceil(float64(float32(cols)*cellWidth))) + 1
 
@@ -623,7 +632,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	var ghostRest string
 	ghostChecked := false
 	hasGhost := false
-	throttleEligible := !gutterShown && !t.unwrapActive() && !t.commandBlocksActive() &&
+	throttleEligible := !gutterShown && !t.unwrapActive() && !t.projectionActive() &&
 		!t.presentedAltScreen() && len(t.screen.Images()) == 0 && len(t.aiRows) == 0 &&
 		t.sync == nil && !composing && !predicting && !t.find.open &&
 		!t.selection.selected && !t.selection.dragging && t.screen.ViewOffset() == 0 &&
@@ -659,10 +668,10 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	canvas.Clip(geometry.area)
 	t.cache.ligaturesOff = state.terminalLigaturesOff
 	t.cache.begin()
-	if !t.commandBlocksActive() {
+	if !t.projectionActive() {
 		t.prepareLogicalLines()
 	}
-	if gutterShown && t.sync == nil && !t.commandBlocksActive() {
+	if gutterShown && t.sync == nil && !t.projectionActive() {
 		// The strip numbers logical lines, so it survives a resize's rewrap;
 		// see paintGutter. Synchronized updates reuse the snapshot taken in holdSync.
 		t.gutterNumbers, t.gutterHeads = t.screen.LogicalLineNumbers(
@@ -705,6 +714,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		canvas.Clip(clip)
 		clear(t.rowIDs)
 	}
+	lastGraphic := uint64(0)
 	for i := 0; i < count; i++ {
 		f := t.fragment(i)
 		row := f.source
@@ -722,10 +732,12 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		}
 		t.rowIDs[f.y] = line.ID
 		var entry *rowEntry
+		logical := t.presentedLogicalLine(row)
+		deco := t.storePaintDeco(row, t.richRowDeco(row, line, cols), cols)
 		if predictedRow != nil && row == cursor.Y {
 			entry = predictedRow
 		} else {
-			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
+			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, logical, deco)
 		}
 		y := geometry.top + float32(row)*cellHeight
 		commandRow := t.presentedCommandRow(row)
@@ -735,6 +747,43 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 				alpha = 0.055
 			}
 			canvas.Fill(gfx.Rect{X: geometry.left, Y: y, Width: float32(cols) * cellWidth, Height: cellHeight}, withAlpha(pal.termFG, alpha))
+		}
+		if deco != nil && deco.background != richBGNone {
+			alpha := float32(0.05)
+			if deco.background == richBGFence {
+				alpha = 0.09
+			}
+			canvas.Fill(gfx.Rect{X: geometry.left, Y: y, Width: float32(cols) * cellWidth, Height: cellHeight}, withAlpha(pal.termFG, alpha))
+		}
+		if deco != nil && deco.tableRule {
+			// The table's |---| row becomes a horizontal rule across the grid.
+			ruleHeight := max(float32(1), cellHeight*0.06)
+			canvas.Fill(gfx.Rect{
+				X: geometry.left, Y: y + (cellHeight-ruleHeight)/2,
+				Width: float32(cols) * cellWidth, Height: ruleHeight,
+			}, withAlpha(pal.termFG, 0.32))
+		}
+		if commandRow.graphic != lastGraphic {
+			lastGraphic = commandRow.graphic
+			if graphic := t.rich.graphics[commandRow.graphic]; commandRow.graphic != 0 && graphic != nil && graphic.state == richGraphicReady {
+				width, height, rows := richGraphicFit(graphic, cols, t.rich.metrics)
+				if width > 0 && height > 0 && rows > 0 {
+					area := float32(rows) * cellHeight
+					// Draw the bitmap once per visible run, offset so row 0 of the
+					// block sits above the first synthetic row when the view is
+					// scrolled into the middle of a picture.
+					left := geometry.left + (float32(cols)*cellWidth-width)/2
+					top := y - float32(commandRow.graphicRow)*cellHeight + (area-height)/2
+					scale := t.rich.metrics.pxScale
+					canvas.DrawBitmapRegion(gfx.Bitmap{
+						Pix: graphic.bitmap.Pix, Width: graphic.bitmap.Width, Height: graphic.bitmap.Height,
+						Stride: graphic.bitmap.Width * 4, ID: graphic.id,
+					}, gfx.Rect{X: 0, Y: 0, Width: float32(graphic.bitmap.Width), Height: float32(graphic.bitmap.Height)}, gfx.Rect{
+						X: snapRichCoordinate(left, scale), Y: snapRichCoordinate(top, scale),
+						Width: width, Height: height,
+					})
+				}
+			}
 		}
 		for _, span := range entry.spans {
 			// Viva snaps each rectangle to the device pixel grid (Fill), the
@@ -782,15 +831,18 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			continue
 		}
 		line := t.presentedRow(row)
+		commandRow := t.presentedCommandRow(row)
 		column := -1
 		if block && row == cursor.Y {
 			column = caretX
 		}
 		var entry *rowEntry
+		logical := t.presentedLogicalLine(row)
+		deco := t.cachedPaintDeco(row, line, cols)
 		if predictedRow != nil && row == cursor.Y {
 			entry = predictedRow
 		} else {
-			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, t.presentedLogicalLine(row))
+			entry = t.cache.rowWithLogical(line, cols, column, coveredOn(covered, row == cursor.Y), pal, inactive, logical, deco)
 		}
 		y := geometry.top + float32(row)*cellHeight
 		if throttleEligible {
@@ -819,7 +871,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 				state.paintAIMarking(canvas, geometry, y, cellHeight)
 			}
 		}
-		if len(entry.runs) > 0 {
+		if commandRow.textBlock != 0 {
+			state.paintRichTextRow(canvas, t, commandRow, y, geometry, cols, cellWidth, cellHeight, pal, style)
+		} else if entry != nil && len(entry.runs) > 0 {
 			last := entry.runs[len(entry.runs)-1]
 			rowCols := min(int(last.Column+last.Cells)+1, cols)
 			rowWidth := min(float32(math.Ceil(float64(float32(rowCols)*cellWidth)))+1, labelWidth)
@@ -847,6 +901,34 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		}
 		if t.sync == nil {
 			state.paintTerminalLink(canvas, t, geometry, row)
+		}
+		if deco != nil {
+			for _, draw := range deco.inline {
+				graphic := draw.graphic
+				if graphic == nil || graphic.state != richGraphicReady || graphic.bitmap.Width <= 0 {
+					continue
+				}
+				width, height := graphic.displayW, graphic.displayH
+				maxWidth := float32(cols-draw.col) * cellWidth
+				if width > maxWidth && width > 0 {
+					ratio := maxWidth / width
+					width *= ratio
+					height *= ratio
+				}
+				if width <= 0 || height <= 0 {
+					continue
+				}
+				baseline := y + cellHeight*0.78
+				top := baseline - (height - graphic.depth*height/graphic.displayH)
+				scale := t.rich.metrics.pxScale
+				canvas.DrawBitmapRegion(gfx.Bitmap{
+					Pix: graphic.bitmap.Pix, Width: graphic.bitmap.Width, Height: graphic.bitmap.Height,
+					Stride: graphic.bitmap.Width * 4, ID: graphic.id,
+				}, gfx.Rect{X: 0, Y: 0, Width: float32(graphic.bitmap.Width), Height: float32(graphic.bitmap.Height)}, gfx.Rect{
+					X: snapRichCoordinate(geometry.left+float32(draw.col)*cellWidth, scale),
+					Y: snapRichCoordinate(top, scale), Width: width, Height: height,
+				})
+			}
 		}
 		if t.unwrapActive() {
 			canvas.Unclip()

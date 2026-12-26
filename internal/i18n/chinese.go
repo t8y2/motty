@@ -669,6 +669,8 @@ var ChineseMessages = Messages{
 	SettingsTerminalWheelZoomDescription:      "开启后，按住 Ctrl（macOS 为 Command）滚动鼠标滚轮或触控板可缩放终端字号，与缩放快捷键互不影响；关闭后仅使用缩放快捷键。",
 	SettingsTerminalCommandBlocks:             "命令块",
 	SettingsTerminalCommandBlocksDescription:  "用交替底色区分命令及输出，点击左侧竖线折叠输出。",
+	SettingsTerminalRichOutput:                "富文本输出",
+	SettingsTerminalRichOutputDescription:     "渲染命令输出中的 Markdown、LaTeX 公式与 Mermaid 图表。",
 	SettingsSixelCompatMode:                   "兼容模式（不宣告 Sixel）",
 	SettingsSixelCompatModeDescription:        "默认宣告支持 Sixel 图形。开启兼容模式后不再宣告，供部分会因此登录失败的交互式登录程序（如 relay）使用；单台主机可单独覆盖全局设置。",
 	HostSixel:                                 "Sixel 宣告",

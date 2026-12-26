@@ -95,6 +95,9 @@ const (
 // touched only on the window thread: output arrives through Drain, input leaves
 // through Write, and neither blocks.
 type terminal struct {
+	// remoteSession marks a terminal attached to a remote host, whose programs
+	// must not make this client read local files (Markdown image references).
+	remoteSession     bool
 	expect            *expectRun
 	expectResult      string
 	expectResultUntil time.Duration
@@ -429,6 +432,11 @@ type terminal struct {
 	aiWriting    bool // the current screen write belongs to the command, even if its marker arrived
 	aiAfterClear bool // wait for content after an erase and any cursor positioning
 
+	// rich holds the Markdown presentation of completed output lines. The
+	// cells stay in the emulator; this only styles the view and is cleared
+	// whenever the setting goes off or the screen is cleared.
+	rich terminalRich
+
 	mouseReport        [64]byte
 	mouseButton        term.MouseEventButton
 	mousePosition      term.Position
@@ -484,8 +492,15 @@ func newTerminal(cols, rows int) *terminal {
 
 func newTerminalWithScrollback(cols, rows, scrollback int) *terminal {
 	t := &terminal{screen: term.New(cols, rows, scrollback), find: newTerminalFind(), pumpBudget: pumpBudget}
-	t.screen.SetScreenCleared(t.clearAIMarking)
-	t.screen.SetLineDropped(func(id uint64) { delete(t.aiRows, id) })
+	t.commandView.follow = true
+	t.screen.SetScreenCleared(func() {
+		t.clearAIMarking()
+		t.resetRich()
+	})
+	t.screen.SetLineDropped(func(id uint64) {
+		delete(t.aiRows, id)
+		t.dropRichLine(id)
+	})
 	return t
 }
 
@@ -599,7 +614,7 @@ func (t *terminal) presentedCursor() term.Cursor {
 	if t.sync != nil {
 		return t.sync.cursor
 	}
-	if t.commandBlocksActive() {
+	if t.projectionActive() {
 		_, rows := t.presentedSize()
 		cursor := t.screen.Cursor()
 		return t.commandLayout(rows).cursor(rows, cursor, t.screen.ViewLine(cursor.Y))
@@ -617,10 +632,10 @@ func (t *terminal) presentedAltScreen() bool {
 // presentedScrollback reports the scrollback of the frame on screen,
 // which is the synchronized-update snapshot while one is held.
 func (t *terminal) presentedScrollback() int {
-	if t.commandBlocksActive() {
+	if t.projectionActive() {
 		_, rows := t.presentedSize()
 		layout := t.commandLayout(rows)
-		return max(0, layout.total-rows)
+		return layout.maxTop
 	}
 	if t.sync != nil {
 		return t.sync.scrollback
@@ -631,10 +646,10 @@ func (t *terminal) presentedScrollback() int {
 // presentedViewOffset reports how far the frame on screen is scrolled
 // back from the bottom, using the snapshot while one is held.
 func (t *terminal) presentedViewOffset() int {
-	if t.commandBlocksActive() {
+	if t.projectionActive() {
 		_, rows := t.presentedSize()
 		layout := t.commandLayout(rows)
-		return max(0, layout.total-rows-layout.top)
+		return max(0, layout.maxTop-layout.top)
 	}
 	if t.sync != nil {
 		return t.sync.viewOffset
@@ -651,7 +666,7 @@ func (t *terminal) scrolledBack() bool {
 }
 
 func (t *terminal) presentedRow(row int) term.Row {
-	if t.commandBlocksActive() {
+	if t.projectionActive() {
 		_, rows := t.presentedSize()
 		return t.commandLayout(rows).rowAt(row).row
 	}
@@ -665,7 +680,21 @@ func (t *terminal) presentedRow(row int) term.Row {
 }
 
 func (t *terminal) presentedLogicalLine(row int) []term.Row {
-	if t.commandBlocksActive() {
+	if t.projectionActive() {
+		item := t.presentedCommandRow(row)
+		if item.textBlock != 0 || item.graphic != 0 {
+			// Synthetic projected rows have no emulator counterpart; the rich
+			// painter gives them their own identities and layout.
+			return []term.Row{t.presentedRow(row)}
+		}
+		// Real rows shown through a projection must still resolve their whole
+		// soft-wrapped logical line, or richRowDeco's logical text comparison
+		// fails and every wrapped Markdown line loses its styling.
+		if top := t.screen.ViewLine(0); top >= 0 && item.retained >= top {
+			if rows := t.screen.LogicalLineRows(item.retained - top); len(rows) > 0 {
+				return rows
+			}
+		}
 		return []term.Row{t.presentedRow(row)}
 	}
 	if !t.logicalReady {
@@ -787,6 +816,9 @@ func (state *State) hostAdvertisesSixel(host Host) bool {
 }
 
 func (state *State) configureTerminal(session *Session) {
+	session.term.remoteSession = !session.isLocal()
+	session.term.setRichOutput(!state.terminalRichOutputOff)
+	session.term.setRichWake(state.options.Invalidate)
 	session.term.screen.SetAdvertiseSixel(state.hostAdvertisesSixel(session.host))
 	session.outputAlert.commandRunning = false
 	session.outputAlert.completionKnown = false

@@ -514,6 +514,8 @@ type Messages struct {
 	SettingsTerminalWheelZoomDescription     string
 	SettingsTerminalCommandBlocks            string
 	SettingsTerminalCommandBlocksDescription string
+	SettingsTerminalRichOutput               string
+	SettingsTerminalRichOutputDescription    string
 	SettingsSixelCompatMode                  string
 	SettingsSixelCompatModeDescription       string
 	HostSixel                                string
