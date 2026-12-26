@@ -583,7 +583,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		}
 		host.AppendTOTP = transport.AppendTOTP && host.Auth.usesPassword()
 		host.Identity = strings.TrimSpace(transport.Identity)
-		if host.Auth != authPrivateKey {
+		if host.Auth != authPrivateKey && host.Auth != authAutomatic {
 			host.Identity = ""
 		}
 		host.IdentitiesOnly = transport.IdentitiesOnly
