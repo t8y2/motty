@@ -317,12 +317,24 @@ Let jobs and file transfers finish, close persistent shells when safe, and
 collect the results. Then restart the affected stdio server once in your MCP
 client. If the client has no per-server restart, restart the client itself.
 
-On macOS, a standalone server with live update support (v0.5.6 or later)
-checks for a newer Motty app on the next request. It verifies the signature and tests
-startup before switching, keeping the client connected and refreshing the
-tool list. It waits for requests, background commands, persistent shells and
-file transfers to finish, then allows ten minutes to read background job and
-asynchronous transfer results. SSH connections reopen on demand.
+Standalone servers on macOS have supported live updates since v0.5.6.
+If an older server stops responding after an update, restart that server
+once as described above to use the new process model.
+
+Each client's `mcp-serve` keeps the connection open and runs tools in a
+dedicated worker process. After you install a new version of Motty, the
+server checks for updates on the next request. It waits for requests,
+background commands, persistent shells and file transfers to finish, then
+allows ten minutes to read background job and asynchronous transfer results.
+Once the new worker passes signature verification and restores the session,
+the server switches workers and asks the client to refresh its tool list.
+SSH connections reopen on demand. If startup fails, the old worker keeps
+serving. If the database needs a migration, collect your results and restart
+the stdio server.
+
+If the worker exits unexpectedly, the server tries to recover on the next
+request. A command that lost its reply may already have run. The server
+doesn't resend it. Check the remote state before running it again.
 
 It works on the saved hosts you opened to agents, over connections of its own. A
 host is closed to agents until you turn on **Allow MCP agents to connect to this host**

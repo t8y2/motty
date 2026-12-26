@@ -72,6 +72,19 @@ func (access *agentAccess) allows(name string) bool {
 	return slices.ContainsFunc(access.catalog, func(spec tools.Spec) bool { return spec.Name == name })
 }
 
+func (options AgentOptions) toolCatalog(offers tools.HeadlessOptions) []tools.Spec {
+	catalog := tools.Headless(offers)
+	if len(options.HostSelectors) == 0 {
+		catalog = append(catalog, tools.SettingsSpecs(false)...)
+	}
+	if allowed := options.AllowedTools; len(allowed) > 0 {
+		catalog = slices.DeleteFunc(catalog, func(spec tools.Spec) bool {
+			return !slices.Contains(allowed, spec.Name)
+		})
+	}
+	return catalog
+}
+
 // agentModeRank orders the levels from least to most allowed.
 func agentModeRank(mode gate.Mode) int {
 	switch mode {
@@ -154,15 +167,18 @@ func (b *agentBackend) refreshAccess() error {
 	if err != nil {
 		return err
 	}
-	// A saved list is checked when it changes, not on every call: a folder
-	// that is gone is reported once, and a path is checked again when used.
-	if b.savedRoots == nil || saved != *b.savedRoots {
-		b.savedRoots = &saved
+	// A supervised worker must also notice a disconnected volume coming
+	// back, or a symlink changing target without a change to ai.db.
+	savedChanged := b.savedRoots == nil || saved != *b.savedRoots
+	if savedChanged || len(b.savedRootPins) > 0 {
 		if b.options.httpClient == "" {
-			b.savedRootsUsable = savedTransferRoots(saved, b.options.Log)
+			if err := b.refreshSavedRoots(saved, savedChanged); err != nil {
+				return err
+			}
 		} else {
 			b.savedRootsUsable, _ = validateTransferRoots([]string{saved})
 		}
+		b.savedRoots = &saved
 	}
 	level := mcpModeFromSetting(mode)
 	if limit := b.options.AccessLimit; limit != "" && agentModeRank(mcpModeFromSetting(limit)) < agentModeRank(level) {
@@ -172,6 +188,9 @@ func (b *agentBackend) refreshAccess() error {
 		mode:  level,
 		roots: mergeTransferRoots(b.commandRoots, b.savedRootsUsable),
 	})
+	if savedChanged && b.savedRootsChanged != nil {
+		b.savedRootsChanged()
+	}
 	return nil
 }
 
@@ -184,15 +203,7 @@ func (b *agentBackend) applyAccessLocked(next *agentAccess) {
 	changed := previous.catalog == nil || previous.offers(b.options) != next.offers(b.options)
 	next.catalog = previous.catalog
 	if changed {
-		next.catalog = tools.Headless(next.offers(b.options))
-		if len(b.options.HostSelectors) == 0 {
-			next.catalog = append(next.catalog, tools.SettingsSpecs(false)...)
-		}
-		if allowed := b.options.AllowedTools; len(allowed) > 0 {
-			next.catalog = slices.DeleteFunc(next.catalog, func(spec tools.Spec) bool {
-				return !slices.Contains(allowed, spec.Name)
-			})
-		}
+		next.catalog = b.options.toolCatalog(next.offers(b.options))
 	}
 	b.access.Store(next)
 	lowered := agentModeRank(next.mode) < agentModeRank(previous.mode)

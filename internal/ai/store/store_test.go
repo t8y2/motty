@@ -573,6 +573,45 @@ func TestMigrateFromVersionZero(t *testing.T) {
 	s3.Close()
 }
 
+func TestOpenCurrentRequiresExistingSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ai.db")
+	if _, err := OpenCurrent(path); err == nil {
+		t.Fatal("opened missing database")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("created missing database: %v", err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE old(x); PRAGMA user_version = 1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenCurrent(path); err == nil || !strings.Contains(err.Error(), "migration") {
+		t.Fatalf("expected migration refusal, got %v", err)
+	}
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 1 {
+		t.Fatalf("changed old schema: %d, %v", version, err)
+	}
+	_, current := openTemp(t)
+	other, err := OpenCurrent(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Close()
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(current, 0400); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenCurrent(current); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("expected read-only database refusal, got %v", err)
+		}
+	}
+}
+
 func TestTooNewUntouched(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "new.db")
 	db, _ := sql.Open("sqlite", path)

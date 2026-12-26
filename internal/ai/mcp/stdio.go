@@ -29,14 +29,11 @@ func ServeStdio(ctx context.Context, in io.Reader, out io.Writer, cfg Config) er
 	return server.Serve(ctx, in, out)
 }
 
-// StdioReload transfers an initialized stdio connection to an updated
-// executable. Pending waits for input without reading it. Apply runs only
-// with no requests or writes in flight and returns only if the old server
-// should continue. Resume is the negotiated version in the new process.
+// StdioReload restores a negotiated session without asking the client to
+// initialize again. Only a supervised worker uses the private pipe protocol.
 type StdioReload struct {
-	Pending func() bool
-	Apply   func(version string)
-	Resume  string
+	Resume string
+	Worker *Worker
 }
 
 // Stdio is a server on the stdio transport whose tools can change while it
@@ -75,15 +72,6 @@ func newStdio(cfg Config, listChanged bool) (*Stdio, error) {
 // Stdio serves once.
 func (s *Stdio) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	defer s.server.Shutdown(context.Background())
-	lines := &lineWriter{w: out}
-	s.mu.Lock()
-	s.out = lines
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.out = nil
-		s.mu.Unlock()
-	}()
 	client := &http.Client{Transport: inProcess{s.server.Handler()}}
 	endpoint := "http://127.0.0.1" + Path
 	session := newBridgeSession()
@@ -99,22 +87,25 @@ func (s *Stdio) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		if err := session.renew(ctx, client, endpoint, s.token, ""); err != nil {
 			return err
 		}
+	}
+	defer func() {
+		s.mu.Lock()
+		s.out = nil
+		s.mu.Unlock()
+	}()
+	if reload.Worker != nil {
+		return s.serveWorker(ctx, in, out, endpoint, client, session)
+	}
+	lines := &lineWriter{w: out}
+	s.mu.Lock()
+	s.out = lines
+	s.mu.Unlock()
+	if reload.Resume != "" {
 		if _, err := lines.Write(listChangedLine); err != nil {
 			return err
 		}
 	}
-	if reload.Apply != nil {
-		reload.Apply = func(version string) {
-			s.mu.Lock() // finish any concurrent tool-list notification
-			defer s.mu.Unlock()
-			if s.server.initialized.Load() && s.server.activeTools.Load() == 0 && ctx.Err() == nil {
-				s.Reload.Apply(version)
-			}
-		}
-	} else {
-		reload.Pending = nil
-	}
-	return session.serve(ctx, in, lines, endpoint, s.token, client, &reload)
+	return session.serve(ctx, in, lines, endpoint, s.token, client)
 }
 
 // SetTools replaces the tools offered. When the list changed and the client
