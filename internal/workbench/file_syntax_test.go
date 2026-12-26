@@ -20,6 +20,11 @@ func newSyntaxTestDocument(t *testing.T, name, source string) *fileDocument {
 	options.Invalidate = func() {}
 	state := New(options)
 	t.Cleanup(state.Close)
+	return syntaxDocumentForState(t, state, name, source)
+}
+
+func syntaxDocumentForState(t *testing.T, state *State, name, source string) *fileDocument {
+	t.Helper()
 	d := &fileDocument{
 		owner:     state,
 		cacheKey:  "syntax:" + name,
@@ -91,7 +96,9 @@ func TestOpenDocumentFollowsLanguage(t *testing.T) {
 	d.local = true
 	d.owner.setLanguage(i18n.English)
 	d.owner.fileWindows.documents = map[string]*fileDocument{d.cacheKey: d}
+	view := openSyntaxTestWindow(t, d, 1000, 760, 1)
 	d.owner.setLanguage(i18n.Russian)
+	view.refresh(t)
 	if d.source != d.owner.messages.FileWindow.Local || strings.Contains(d.footerStatus(), "Ready") {
 		t.Fatalf("stale document labels: %q, %q", d.source, d.footerStatus())
 	}
@@ -99,6 +106,30 @@ func TestOpenDocumentFollowsLanguage(t *testing.T) {
 	d.owner.setLanguage(i18n.English)
 	if got := d.footerStatus(); got != d.owner.messages.FileWindow.ChooseEncoding {
 		t.Fatalf("encoding prompt after switch: %q", got)
+	}
+}
+
+func TestEndpointWarningFollowsLanguage(t *testing.T) {
+	d := newSyntaxTestDocument(t, "remote.yaml", "key: value\n")
+	d.source = "server"
+	d.owner.setLanguage(i18n.English)
+	d.owner.fileWindows.documents = map[string]*fileDocument{d.cacheKey: d}
+	view := openSyntaxTestWindow(t, d, 1000, 760, 1)
+	d.markEndpointStale()
+	view.refresh(t)
+	for _, lang := range []i18n.Language{i18n.Russian, i18n.English} {
+		old := d.owner.messages.FileWindow.EndpointStale
+		d.owner.setLanguage(lang)
+		view.refresh(t)
+		want := d.owner.messages.FileWindow.EndpointStale
+		var lines []string
+		for _, line := range view.Snapshot().Texts {
+			lines = append(lines, line.Value)
+		}
+		painted := strings.Join(lines, " ")
+		if !strings.Contains(painted, want) || strings.Contains(painted, old) || !strings.Contains(d.footerStatus(), want) {
+			t.Fatalf("%v: warning and footer must follow the catalog: %q, %q", lang, painted, d.footerStatus())
+		}
 	}
 }
 
@@ -271,10 +302,12 @@ func TestDocumentSyntaxFooterFitsAtMinimumWidth(t *testing.T) {
 	}
 	for _, tc := range cases {
 		for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese, i18n.Russian} {
-			d := newSyntaxTestDocument(t, tc.name, tc.src)
-			d.owner.setLanguage(language)
+			owner := newTestState(t, freshOptions(t))
+			owner.options.Invalidate = func() {}
+			owner.setLanguage(language)
 			for _, scale := range []float64{1, 1.5, 2} {
 				for _, size := range []gfx.Size{{Width: fileWindowMinWidth, Height: fileWindowMinHeight}, {Width: 1000, Height: 760}} {
+					d := syntaxDocumentForState(t, owner, tc.name, tc.src)
 					d.local = tc.local
 					d.location = "/etc/motty/" + tc.name
 					if tc.mdSrc {
@@ -350,10 +383,12 @@ func TestDocumentFooterFitsAcrossWidthsAndStates(t *testing.T) {
 	const height = fileWindowMinHeight
 	for _, state := range states {
 		for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese, i18n.Russian} {
-			d := newSyntaxTestDocument(t, state.file, state.src)
-			d.owner.setLanguage(language)
+			owner := newTestState(t, freshOptions(t))
+			owner.options.Invalidate = func() {}
+			owner.setLanguage(language)
 			for _, scale := range []float64{1, 1.5, 2} {
 				for _, width := range widths {
+					d := syntaxDocumentForState(t, owner, state.file, state.src)
 					d.local = state.local
 					d.location = "/etc/motty/" + state.file
 					if state.mode != 0 {

@@ -221,8 +221,12 @@ func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 			ui.Divider().Background(theme.Border)
 		}
 		d.declareLocationRow()
-		if d.problem != "" {
-			ui.Paragraph(d.problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
+		problem := d.problem
+		if problem == "" && d.endpointWarning {
+			problem = m.EndpointStale
+		}
+		if problem != "" {
+			ui.Paragraph(problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
 		}
 		ui.Column().FillWidth().Grow(1).MinHeight(64).Pad(1).Radius(radius.control).
 			Border(1, d.owner.pal.line).Background(d.owner.pal.surface).Children(func() {
