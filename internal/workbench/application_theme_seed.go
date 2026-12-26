@@ -13,5 +13,5 @@ func (state *State) seedApplicationThemeFromTerminal() {
 	for _, token := range applicationColors {
 		theme.BaseColors[token.key] = applicationColorHex(*token.color(&pal))
 	}
-	state.applicationThemeUI.opacity.Value = float32(state.applicationOpacity())
+	state.applicationThemeUI.transparency.Value = float32(state.applicationTransparency())
 }

@@ -86,10 +86,11 @@ func (entry *commandPaletteEntry) folds() bool { return entry.header && entry.fo
 func (entry *commandPaletteEntry) isLabel() bool { return entry.header && !entry.folds() }
 
 type commandPalette struct {
-	search   text.Editor
-	rawQuery string
-	query    string
-	filtered bool
+	search      text.Editor
+	focusSearch bool
+	rawQuery    string
+	query       string
+	filtered    bool
 	// entries is everything the palette offers and visible the indexes of those
 	// the search keeps. They are kept only while the palette is open: a list as
 	// long as the saved snippets or hosts costs nothing once it is closed.
@@ -168,6 +169,7 @@ func (state *State) openCommandPalette() {
 	state.commandPalette.connect, state.commandPalette.snippets, state.commandPalette.workspaces, state.commandPalette.localShells = false, false, false, false
 	state.commandPalette.switchSession = 0
 	state.modal = modalCommandPalette
+	state.commandPalette.focusSearch = true
 	state.commandPalette.search = text.Editor{}
 	state.commandPalette.query = ""
 	state.commandPalette.rawQuery = ""

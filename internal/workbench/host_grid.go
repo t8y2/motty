@@ -201,7 +201,7 @@ func (state *State) paintHostGridDrop(canvas *gfx.Canvas, cell gfx.Rect, where u
 		// The row's wash is painted opaque under a translucent edge: a filled
 		// translucent border would fill the whole cell with its border colour.
 		wash := mixColor(state.pal.surfaceSoft, state.pal.accent, hostGridDropWash)
-		canvas.RoundedBorder(cell, radius.control, 2, withAlpha(state.pal.accent, hostGridDropEdge), wash)
+		paintRoundedBorder(canvas, cell, radius.control, 2, withAlpha(state.pal.accent, hostGridDropEdge), wash)
 		return
 	}
 	y := cell.Y - 1
@@ -596,7 +596,7 @@ func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host, 
 	if state.hostSortDragging(host.ID) {
 		canvas.Elevate(card, radius.surface, gfx.ShadowMD)
 	}
-	canvas.RoundedBorder(card, radius.surface, edgeWidth, edge, background)
+	paintRoundedBorder(canvas, card, radius.surface, edgeWidth, edge, background)
 	paintHostColorMark(canvas, card, host.Color)
 	if !state.hostSort.enabled {
 		canvas.HitWithOptions(id, card, state.hostPrivacySemanticLabel(host), gfx.HitOptions{
@@ -605,7 +605,7 @@ func (state *State) paintHostCard(canvas *gfx.Canvas, card gfx.Rect, host Host, 
 		state.hostRowEvents(canvas, id, host)
 	}
 	if canvas.FocusVisible() == id {
-		canvas.RoundedBorder(card, radius.surface, 1.5, pal.focus, gfx.Color{})
+		paintRoundedBorder(canvas, card, radius.surface, 1.5, pal.focus, gfx.Color{})
 	}
 
 	// The avatar and the two lines of text share the card's vertical center with

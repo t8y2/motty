@@ -32,7 +32,7 @@ func (state *State) paintADBStartupNotice(canvas *gfx.Canvas, session *Session, 
 		Width:  width,
 		Height: height,
 	}
-	canvas.RoundedBorder(panel, radius.control, 1, state.pal.line, state.pal.surface)
+	paintRoundedBorder(canvas, panel, radius.control, 1, state.pal.line, state.pal.surface)
 	canvas.LabelCenter(state.messages.Tools.ADBPreparing, gfx.Rect{
 		X: panel.X + 8, Y: panel.Y, Width: width - 16, Height: height,
 	}, gfx.TextStyle{Size: 12, Color: state.pal.text})

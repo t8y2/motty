@@ -293,7 +293,7 @@ func paintAIReasoningSlider(canvas *gfx.Canvas, pal *palette, focusID gfx.ID, bo
 		)
 	}
 	canvas.Shadow(thumb, thumbR, gfx.ShadowStyle{OffsetY: 2, Blur: 8}, gfx.Color{Alpha: shadowAlpha})
-	canvas.RoundedBorder(thumb, thumbR, 1, thumbBorder, thumbColor)
+	paintRoundedBorder(canvas, thumb, thumbR, 1, thumbBorder, thumbColor)
 
 	// 5. Request the next frame only while dragging or while the transition
 	// and particle burst are still settling.

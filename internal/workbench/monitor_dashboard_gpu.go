@@ -475,7 +475,7 @@ func (s *State) paintDashboardGPUSummary(c *gfx.Canvas, r *dashboardRow, b gfx.R
 			continue
 		}
 		memory, temp, _, _ := dashboardGPUReading(g.Device, g.Present)
-		c.RoundedBorder(box, cornerPx(6), 1, s.pal.line, s.pal.workspace)
+		paintRoundedBorder(c, box, cornerPx(6), 1, s.pal.line, s.pal.workspace)
 		monitorLabel(c, fmt.Sprintf("%s   %s · %s · %s", dashboardGPUName(g.Device), dashboardGPUPercent(g.Device, g.Present), memory, temp), box.Inset(gfx.All(7)), 12, s.pal.text, gfx.WeightRegular)
 	}
 }
@@ -488,7 +488,7 @@ func (s *State) paintDashboardGPUChartBox(c *gfx.Canvas, r *dashboardRow, b gfx.
 	if index == 1 {
 		label = m.GPUMemory
 	}
-	c.RoundedBorder(b, cornerPx(7), 1, s.pal.line, s.pal.workspace)
+	paintRoundedBorder(c, b, cornerPx(7), 1, s.pal.line, s.pal.workspace)
 	monitorLabel(c, label, gfx.Rect{X: b.X + 12, Y: b.Y + 6, Width: b.Width / 2, Height: 28}, 13, s.pal.text, gfx.WeightMedium)
 	value := dashboardGPUPercent(g, present)
 	if index == 1 {
@@ -501,7 +501,7 @@ func (s *State) paintDashboardGPUChartBox(c *gfx.Canvas, r *dashboardRow, b gfx.
 // paintDashboardGPUStats paints the temperature, power and fan strip of a card.
 func (s *State) paintDashboardGPUStats(c *gfx.Canvas, b gfx.Rect, g remotestats.GPU, present bool) {
 	_, temp, power, fan := dashboardGPUReading(g, present)
-	c.RoundedBorder(b, cornerPx(6), 1, s.pal.line, s.pal.workspace)
+	paintRoundedBorder(c, b, cornerPx(6), 1, s.pal.line, s.pal.workspace)
 	for i, text := range [3]string{s.messages.Monitor.Temperature + " " + temp, s.messages.Monitor.Power + " " + power, s.messages.Dashboard.Fan + " " + fan} {
 		box := gfx.Rect{X: b.X + float32(i)*b.Width/3, Y: b.Y, Width: b.Width / 3, Height: b.Height}
 		monitorCenter(c, text, box, 13, s.pal.text, gfx.WeightMedium)
@@ -516,7 +516,7 @@ func (s *State) paintDashboardGPUStats(c *gfx.Canvas, b gfx.Rect, g remotestats.
 func (s *State) paintDashboardGPUProcesses(c *gfx.Canvas, r *dashboardRow, g remotestats.GPU, b gfx.Rect) {
 	processes, known := dashboardGPUProcesses(r, g)
 	m, pal := s.messages.Monitor, s.pal
-	c.RoundedBorder(b, cornerPx(7), 1, pal.line, pal.workspace)
+	paintRoundedBorder(c, b, cornerPx(7), 1, pal.line, pal.workspace)
 	monitorLabel(c, m.Processes, gfx.Rect{X: b.X + 12, Y: b.Y + 6, Width: b.Width - 24, Height: 28}, 13, pal.text, gfx.WeightMedium)
 	y := b.Y + 40
 	if !known {
@@ -596,7 +596,7 @@ func (s *State) paintDashboardGPUAll(c *gfx.Canvas, r *dashboardRow, b gfx.Rect)
 		}
 		head := gfx.Rect{X: b.X, Y: y, Width: headerW, Height: 32}
 		if s.dashboardShown(head) {
-			c.RoundedBorder(head, cornerPx(6), 1, pal.line, pal.workspace)
+			paintRoundedBorder(c, head, cornerPx(6), 1, pal.line, pal.workspace)
 			label := fmt.Sprintf("%s   %s · %s · %s", dashboardGPUName(g), dashboardGPUPercent(g, present), memory, temp)
 			monitorLabel(c, label, gfx.Rect{X: head.X + 12, Y: head.Y + 7, Width: max(headerW-24, 40), Height: 18}, fontSize, pal.text, gfx.WeightMedium)
 		}

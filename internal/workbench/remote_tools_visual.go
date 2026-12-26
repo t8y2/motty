@@ -62,12 +62,16 @@ func remoteBlend(base, tint gfx.Color, ratio float32) gfx.Color {
 		Red:   base.Red*inv + tint.Red*ratio,
 		Green: base.Green*inv + tint.Green*ratio,
 		Blue:  base.Blue*inv + tint.Blue*ratio,
-		Alpha: 1,
+		Alpha: base.Alpha,
 	}
 }
 
 func (state *State) remoteColors() remoteVisualColors {
 	pal := state.pal
+	surfaceAlpha := func(color gfx.Color) gfx.Color {
+		color.Alpha = pal.workspace.Alpha
+		return color
+	}
 	if pal.dark {
 		blue := gfx.RGB(88, 166, 255)
 		purple := gfx.RGB(192, 132, 252)
@@ -89,7 +93,7 @@ func (state *State) remoteColors() remoteVisualColors {
 			shell:       pal.shell,
 			recessed:    pal.workspace,
 			rowHover:    pal.surfaceSoft,
-			groupBg:     gfx.RGB(26, 31, 40),
+			groupBg:     surfaceAlpha(gfx.RGB(26, 31, 40)),
 			border:      pal.line,
 			text:        pal.text,
 			muted:       pal.muted,
@@ -117,7 +121,7 @@ func (state *State) remoteColors() remoteVisualColors {
 		shell:       pal.shell,
 		recessed:    pal.workspace,
 		rowHover:    pal.surfaceSoft,
-		groupBg:     gfx.RGB(236, 238, 243),
+		groupBg:     surfaceAlpha(gfx.RGB(236, 238, 243)),
 		border:      pal.line,
 		text:        pal.text,
 		muted:       pal.muted,
@@ -192,7 +196,7 @@ func paintRemotePill(
 	rect := gfx.Rect{X: x, Y: y, Width: pillW, Height: height}
 	rad := height / 2
 	if border.Alpha > 0 {
-		canvas.RoundedBorder(rect, rad, 1, border, fill)
+		paintRoundedBorder(canvas, rect, rad, 1, border, fill)
 	} else {
 		canvas.Rounded(rect, rad, fill)
 	}
@@ -381,7 +385,7 @@ func paintRemoteMetricCard(
 	if bounds.Width <= 0 || bounds.Height <= 0 {
 		return
 	}
-	canvas.RoundedBorder(bounds, 8, 1, rp.border, rp.recessed)
+	paintRoundedBorder(canvas, bounds, 8, 1, rp.border, rp.recessed)
 	padX := float32(12)
 	innerW := max(bounds.Width-padX*2, 0)
 	canvas.Label(canvas.FitLine(label, 11.5, gfx.WeightRegular, innerW),
@@ -1123,7 +1127,7 @@ func (w *remoteToolsWindow) declarePrototypePrimaryToolbar() remoteTab {
 	dangling := w.ui.remoteCachedDanglingCount()
 	// Wrap the two groups by their measured widths, including counts, the
 	// selected Docker context and the localized auto-refresh label.
-	ui.Flow().Gap(10).LineGap(8).Items(ui.Center).Shrink(0).FillWidth().Background(rp.recessed).
+	ui.Flow().Gap(10).LineGap(8).Items(ui.Center).Shrink(0).FillWidth().Background(w.owner.interfaceGroundPassthrough(rp.recessed)).
 		PadSides(8, 16, 8, 16).Children(func() {
 		if w.mode == remoteModeProcesses {
 			w.declareProcessScopeStrip(rp)
@@ -1171,9 +1175,9 @@ func (w *remoteToolsWindow) declarePrototypePrimaryToolbar() remoteTab {
 
 func (w *remoteToolsWindow) declareContainerTabStrip(rp remoteVisualColors, dangling int) {
 	view := &w.ui.remote
-	ui.Flow().Gap(2).Items(ui.Center).PadSides(2, 3, 2, 3).Radius(9).Background(rp.shell).
+	ui.Flow().Gap(2).Items(ui.Center).PadSides(2, 3, 2, 3).Radius(9).
 		Draw(func(d *ui.DrawContext) {
-			d.Canvas.RoundedBorder(d.Rect, 9, 1, rp.border, rp.shell)
+			paintRoundedBorder(d.Canvas, d.Rect, 9, 1, rp.border, rp.shell)
 		}).Children(func() {
 		for _, candidate := range w.ui.containerTabs() {
 			active := view.tab == candidate
@@ -1184,7 +1188,7 @@ func (w *remoteToolsWindow) declareContainerTabStrip(rp remoteVisualColors, dang
 				HitWith(tabID, label, gfx.HitOptions{Role: gfx.RoleRadio, Checked: active})
 			if active {
 				btn = btn.Draw(func(d *ui.DrawContext) {
-					d.Canvas.RoundedBorder(d.Rect, 6, 1, rp.border, rp.card)
+					paintRoundedBorder(d.Canvas, d.Rect, 6, 1, rp.border, rp.card)
 				})
 			}
 			btn.Children(func() {
@@ -1237,9 +1241,9 @@ func (w *remoteToolsWindow) declareProcessScopeStrip(rp remoteVisualColors) {
 		}
 	}
 	counts := [3]int{total, hostCount, containerCount}
-	ui.Row().Height(34).PadSides(3, 4, 3, 4).Radius(8).Background(rp.shell).Items(ui.Center).Gap(2).Shrink(1).
+	ui.Row().Height(34).PadSides(3, 4, 3, 4).Radius(8).Items(ui.Center).Gap(2).Shrink(1).
 		Draw(func(d *ui.DrawContext) {
-			d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, rp.shell)
+			paintRoundedBorder(d.Canvas, d.Rect, 8, 1, rp.border, rp.shell)
 		}).Children(func() {
 		for idx, scope := range remoteProcessScopeChoices {
 			active := view.processScope == scope
@@ -1286,7 +1290,7 @@ func (w *remoteToolsWindow) declarePrototypeSudo(rp remoteVisualColors) {
 		Tooltip(label).Hit(w.ui.remoteSudoID(), label)
 	if active {
 		btn = btn.Draw(func(d *ui.DrawContext) {
-			d.Canvas.RoundedBorder(d.Rect, 7, 1, rp.amberBorder, rp.amberSoft)
+			paintRoundedBorder(d.Canvas, d.Rect, 7, 1, rp.amberBorder, rp.amberSoft)
 		})
 	} else {
 		btn = btn.Outline()
@@ -1337,7 +1341,7 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 	}
 	query := search.queryEditor().String()
 
-	ui.Flow().Shrink(0).FillWidth().Background(rp.shell).
+	ui.Flow().Shrink(0).FillWidth().Background(w.owner.interfaceGroundPassthrough(rp.shell)).
 		PadSides(8, 16, 8, 16).Items(ui.Center).Gap(10).Children(func() {
 		// Compact search field (260-340px)
 		field := ui.TextField(&search.field, m.RemoteSearch, w.ui.remoteSearchPlaceholder(tab), ui.WithID(w.ui.remoteSearchID())).
@@ -1364,9 +1368,9 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 			}
 			stoppedCount := len(view.containers) - runningCount
 			counts := [3]int{len(view.containers), runningCount, stoppedCount}
-			ui.Flow().PadSides(2, 3, 2, 3).Radius(7).Background(rp.recessed).Items(ui.Center).Gap(2).
+			ui.Flow().PadSides(2, 3, 2, 3).Radius(7).Items(ui.Center).Gap(2).
 				Draw(func(d *ui.DrawContext) {
-					d.Canvas.RoundedBorder(d.Rect, 7, 1, rp.border, rp.recessed)
+					paintRoundedBorder(d.Canvas, d.Rect, 7, 1, rp.border, rp.recessed)
 				}).Children(func() {
 				for idx, f := range remoteContainerFilterChoices {
 					active := view.containerFilter == f
@@ -1406,7 +1410,7 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 			if view.containerGroupMode {
 				grpColor = rp.blue
 				grpBtn = grpBtn.Draw(func(d *ui.DrawContext) {
-					d.Canvas.RoundedBorder(d.Rect, 7, 1, rp.blueBorder, rp.blueSoft)
+					paintRoundedBorder(d.Canvas, d.Rect, 7, 1, rp.blueBorder, rp.blueSoft)
 				})
 			} else {
 				grpBtn = grpBtn.Outline()
@@ -1452,9 +1456,9 @@ func (w *remoteToolsWindow) declarePrototypeSecondaryBar(tab remoteTab) {
 		case remoteImages:
 			dangling := w.ui.danglingImageCount()
 			counts := [2]int{len(view.resources), dangling}
-			ui.Flow().PadSides(2, 3, 2, 3).Radius(7).Background(rp.recessed).Items(ui.Center).Gap(2).
+			ui.Flow().PadSides(2, 3, 2, 3).Radius(7).Items(ui.Center).Gap(2).
 				Draw(func(d *ui.DrawContext) {
-					d.Canvas.RoundedBorder(d.Rect, 7, 1, rp.border, rp.recessed)
+					paintRoundedBorder(d.Canvas, d.Rect, 7, 1, rp.border, rp.recessed)
 				}).Children(func() {
 				for idx, f := range remoteImageFilterChoices {
 					active := view.imageFilter == f
@@ -1760,7 +1764,7 @@ func (w *remoteToolsWindow) declarePrototypeFooterBar(tab remoteTab) {
 	}
 
 	ui.Slot().Height(1).FillWidth().Shrink(0).Background(rp.border)
-	ui.Row().Height(36).Shrink(0).FillWidth().Background(rp.shell).
+	ui.Row().Height(36).Shrink(0).FillWidth().Background(w.owner.interfaceGroundPassthrough(rp.shell)).
 		PadSides(0, 16, 0, 16).Items(ui.Center).Gap(12).Children(func() {
 		ui.Text(status).FontSize(11.5).Color(statusColor).Ellipsis().Grow(1).Shrink(1)
 		if rightText != "" {

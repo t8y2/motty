@@ -845,7 +845,7 @@ func paintDashboardCardCheck(canvas *gfx.Canvas, b gfx.Rect, checked bool) {
 		canvas.DrawIcon(lucideIcons[iconCheck], gfx.Rect{X: box.X + 3, Y: box.Y + 3, Width: side - 6, Height: side - 6}, gfx.RGB(255, 255, 255))
 		return
 	}
-	canvas.RoundedBorder(box, cornerPx(4), 1.5, gfx.RGB(150, 158, 170), gfx.Color{})
+	paintRoundedBorder(canvas, box, cornerPx(4), 1.5, gfx.RGB(150, 158, 170), gfx.Color{})
 }
 
 // declareDashboardOrderMode declares the sort-mode select of the order tab.

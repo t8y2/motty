@@ -327,7 +327,7 @@ func (state *State) declareStyledSudoDialogActions(dialogState *sudoSFTPDialog, 
 			})
 			ui.Row().Height(32).FillWidth().PadSides(0, 10, 0, 10).Radius(7).Items(ui.Center).Gap(7).Shrink(0).
 				Draw(func(d *ui.DrawContext) {
-					d.Canvas.RoundedBorder(d.Rect, 7, 1, rp.border, rp.recessed)
+					paintRoundedBorder(d.Canvas, d.Rect, 7, 1, rp.border, rp.recessed)
 				}).Children(func() {
 				ui.Icon(lucideIcons[iconShield]).Size(13, 13).Color(rp.amber).Shrink(0)
 				ui.Text(m.SudoSessionOnlyNote).FontSize(11.5).Color(rp.muted).Ellipsis().Grow(1).Shrink(1)

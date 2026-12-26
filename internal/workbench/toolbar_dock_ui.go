@@ -694,7 +694,11 @@ func (state *State) paintToolbarDockBottom(canvas *gfx.Canvas) {
 	}
 	bounds := dock.bottomBounds
 	dock.zones[3], dock.zones[6] = toolbarDockBottomZones(bounds)
-	canvas.Fill(bounds, state.windowFrameColor())
+	if state.chrome.shellBackdrop {
+		// When the shell root is skipped (backdrop picture, terminal or interface
+		// transparency), the dock paints its own single ground layer.
+		canvas.Fill(bounds, state.windowFrameColor())
+	}
 	canvas.Fill(gfx.Rect{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: 1}, state.pal.line)
 	state.paintToolbarDockBottomGroup(canvas, left, toolbarDockBottom, dock.bottomLeft.Rect())
 	state.paintToolbarDockBottomGroup(canvas, right, toolbarDockBottomRight, dock.bottomRight.Rect())
@@ -841,7 +845,9 @@ func (state *State) paintToolbarDockSide(canvas *gfx.Canvas, size gfx.Size) {
 				continue
 			}
 		}
-		canvas.Fill(bounds, background)
+		if state.chrome.shellBackdrop {
+			canvas.Fill(bounds, background)
+		}
 		if terminalVisible && primary {
 			session.term.railBounds = bounds
 		}
@@ -1194,7 +1200,7 @@ func (state *State) drawToolbarDockDrag(d *ui.DrawContext) {
 	box := gfx.Rect{X: drag.at.X + 12, Y: drag.at.Y + 12, Width: 36, Height: 36}
 	box.X = min(box.X, state.viewport.Width-box.Width-4)
 	box.Y = min(box.Y, state.viewport.Height-box.Height-4)
-	canvas.RoundedBorder(box, cornerPx(7), 1, state.pal.accent, state.pal.workspace)
+	paintRoundedBorder(canvas, box, cornerPx(7), 1, state.pal.accent, state.pal.workspace)
 	if drag.tool.id == hitToolbarLatency {
 		if session, ok := state.terminalSideRailSession(); ok {
 			if text, color, ok := state.latencyInfo(session); ok {

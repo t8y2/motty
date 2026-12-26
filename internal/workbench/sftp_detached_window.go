@@ -293,6 +293,7 @@ func (w *sftpWindow) paintDetachedWindow(canvas *gfx.Canvas, size gfx.Size) {
 	if w == nil || w.closed || w.owner == nil {
 		return
 	}
+	defer pushDialogPaintState(w.owner)()
 	state := w.owner
 	w.language, w.pal = state.language, state.pal
 	canvas.SetTree(&tree)
@@ -300,13 +301,8 @@ func (w *sftpWindow) paintDetachedWindow(canvas *gfx.Canvas, size gfx.Size) {
 		canvas.AfterPaint(func() { w.detachedClick(id) })
 	}
 	full := gfx.Rect{Width: size.Width, Height: size.Height}
-	canvas.Fill(full, state.sftpPaneListBg())
-	bodyBounds := gfx.Rect{
-		X:      0,
-		Y:      standaloneTitlebarHeight,
-		Width:  size.Width,
-		Height: max(size.Height-standaloneTitlebarHeight, 0),
-	}
+	bodyBounds := standaloneBodyBounds(size)
+	canvas.Fill(bodyBounds, state.sftpPaneListBg())
 	w.ensureDetachedPage().Draw(canvas, full, w.declareDetachedWindowView)
 	if bodyBounds.Width > 0 && bodyBounds.Height > 0 {
 		canvas.Clip(bodyBounds)

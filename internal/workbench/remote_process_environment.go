@@ -125,7 +125,7 @@ func (state *State) declareRemoteProcessDetailsBody(width float32, process remot
 			}
 			stPill := ui.Row().Height(22).PadSides(0, 8, 0, 8).Radius(11).Items(ui.Center).Gap(5).Shrink(0)
 			if stBorder.Alpha > 0 {
-				stPill = stPill.Draw(func(d *ui.DrawContext) { d.Canvas.RoundedBorder(d.Rect, 11, 1, stBorder, stFill) })
+				stPill = stPill.Draw(func(d *ui.DrawContext) { paintRoundedBorder(d.Canvas, d.Rect, 11, 1, stBorder, stFill) })
 			} else {
 				stPill = stPill.Background(stFill)
 			}
@@ -142,19 +142,19 @@ func (state *State) declareRemoteProcessDetailsBody(width float32, process remot
 			} else if state.remote.hasContainerEngine {
 				hostLbl := state.remoteText("Host", "宿主机", "Хост")
 				ui.Row().Height(22).PadSides(0, 8, 0, 8).Radius(6).Items(ui.Center).Shrink(0).
-					Draw(func(d *ui.DrawContext) { d.Canvas.RoundedBorder(d.Rect, 6, 1, rp.border, rp.recessed) }).Children(func() {
+					Draw(func(d *ui.DrawContext) { paintRoundedBorder(d.Canvas, d.Rect, 6, 1, rp.border, rp.recessed) }).Children(func() {
 					ui.Text(hostLbl).FontSize(11).Color(rp.muted).Shrink(0)
 				})
 			}
 			// User & PPID compact badges
 			userLbl := m.RemoteProcessUser + ": " + processText(process.User)
 			ui.Row().Height(22).PadSides(0, 8, 0, 8).Radius(6).Items(ui.Center).Shrink(0).
-				Draw(func(d *ui.DrawContext) { d.Canvas.RoundedBorder(d.Rect, 6, 1, rp.border, rp.recessed) }).Children(func() {
+				Draw(func(d *ui.DrawContext) { paintRoundedBorder(d.Canvas, d.Rect, 6, 1, rp.border, rp.recessed) }).Children(func() {
 				ui.Text(userLbl).FontSize(11).Color(rp.muted).Shrink(0)
 			})
 			ppidLbl := "PPID " + processInteger(process.ParentPID)
 			ui.Row().Height(22).PadSides(0, 8, 0, 8).Radius(6).Items(ui.Center).Shrink(0).
-				Draw(func(d *ui.DrawContext) { d.Canvas.RoundedBorder(d.Rect, 6, 1, rp.border, rp.recessed) }).Children(func() {
+				Draw(func(d *ui.DrawContext) { paintRoundedBorder(d.Canvas, d.Rect, 6, 1, rp.border, rp.recessed) }).Children(func() {
 				ui.Text(ppidLbl).FontSize(11).Color(rp.muted).Shrink(0)
 			})
 			ui.Spacer()
@@ -197,7 +197,7 @@ func (state *State) declareRemoteProcessDetailsBody(width float32, process remot
 		ui.Row().Height(32).FillWidth().Shrink(0).Items(ui.Center).Gap(8).Children(func() {
 			ui.Row().Height(32).PadSides(2, 3, 2, 3).Radius(8).Items(ui.Center).Gap(2).Shrink(0).
 				Draw(func(d *ui.DrawContext) {
-					d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, rp.shell)
+					paintRoundedBorder(d.Canvas, d.Rect, 8, 1, rp.border, rp.shell)
 				}).Children(func() {
 				for _, tabID := range remoteProcessDetailTabIDs {
 					active := activeTab == tabID
@@ -210,7 +210,7 @@ func (state *State) declareRemoteProcessDetailsBody(width float32, process remot
 						HitWith(tabID, lbl, gfx.HitOptions{Role: gfx.RoleTab, Selected: active})
 					if active {
 						btn = btn.Draw(func(d *ui.DrawContext) {
-							d.Canvas.RoundedBorder(d.Rect, 6, 1, rp.border, rp.card)
+							paintRoundedBorder(d.Canvas, d.Rect, 6, 1, rp.border, rp.card)
 						})
 					}
 					btn.Children(func() {
@@ -271,7 +271,7 @@ func (state *State) declareRemoteProcessDetailsBody(width float32, process remot
 				state.declareRemoteDetail(&details.text, spec)
 			}
 			ui.Slot().Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(d *ui.DrawContext) {
-				d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, gfx.Color{})
+				paintRoundedBorder(d.Canvas, d.Rect, 8, 1, rp.border, gfx.Color{})
 			})
 		})
 	})

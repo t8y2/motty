@@ -850,13 +850,14 @@ func (w *detachedPanelWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 	if w == nil || w.closed || w.owner == nil || w.owner.closed {
 		return
 	}
+	defer pushDialogPaintState(w.owner)()
 	state := w.owner
 	canvas.SetTree(&tree)
 	if id, ok := canvas.ClickTarget(); ok {
 		canvas.AfterPaint(func() { w.click(id) })
 	}
 	full := gfx.Rect{Width: size.Width, Height: size.Height}
-	canvas.Fill(full, state.pal.workspace)
+	canvas.Fill(standaloneBodyBounds(size), state.pal.workspace)
 	w.withDetachedContext(w.panel != sidePanelAssistant, func() {
 		if w.panel == sidePanelAssistant {
 			state.ai.panel.targetBounds = gfx.Rect{}

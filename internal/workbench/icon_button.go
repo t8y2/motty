@@ -160,7 +160,7 @@ func (state *State) paintIconButtonWithOptions(canvas *gfx.Canvas, id gfx.ID, ic
 	// surface behind it, then what the style and the pointer add, and the glyph.
 	if focused {
 		ring := gfx.Rect{X: bounds.X - 1.5, Y: bounds.Y - 1.5, Width: bounds.Width + 3, Height: bounds.Height + 3}
-		canvas.RoundedBorder(ring, gfx.RadiusOutset(shape, 1.5), 1.5, withAlpha(pal.focus, 0.5), gfx.Color{})
+		paintRoundedBorder(canvas, ring, gfx.RadiusOutset(shape, 1.5), 1.5, withAlpha(pal.focus, 0.5), gfx.Color{})
 	}
 	if soft.Alpha > 0 {
 		canvas.Rounded(bounds, shape, soft)

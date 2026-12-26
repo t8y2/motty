@@ -678,7 +678,7 @@ func paintSFTPDragBadge(canvas *gfx.Canvas, at gfx.Point, entries []sftpclient.E
 	}
 	canvas.PushLayer(tooltipLayer)
 	defer canvas.PopLayer()
-	canvas.RoundedBorder(pill, cornerPx(6), 1, pal.accent, withAlpha(pal.surface, 0.96))
+	paintRoundedBorder(canvas, pill, cornerPx(6), 1, pal.accent, withAlpha(pal.surface, 0.96))
 	glyph := uint8(iconFile)
 	if entries[0].IsDir() {
 		glyph = iconFolderOpen

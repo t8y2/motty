@@ -254,6 +254,7 @@ var (
 var (
 	hitTerminalTransparency             = tree.ID(settingsHits, "terminal-transparency")
 	hitTerminalBlur                     = tree.ID(settingsHits, "terminal-blur")
+	hitInterfaceBlur                    = tree.ID(settingsHits, "interface-blur")
 	hitD3D11LowMemoryUploads            = tree.ID(settingsHits, "d3d11-low-memory-uploads")
 	hitTerminalLineHeight               = tree.ID(settingsHits, "terminal-line-height")
 	hitCursorTrailDwell                 = tree.ID(settingsHits, "cursor-trail-dwell")
@@ -989,6 +990,9 @@ type State struct {
 	// terminalBlur is the radius in points where the platform honors one, and
 	// an on/off value elsewhere: zero leaves the window unblurred.
 	terminalBlur ui.SliderState
+	// interfaceBlur applies to every app-owned window with a translucent interface ground.
+	interfaceBlur                ui.SliderState
+	appliedInterfaceTransparency int
 	// Viva reads the upload preference when it creates each window's renderer.
 	d3d11LowMemoryUploads bool
 	// playback is the recording being played, while its dialog is open.
@@ -2064,7 +2068,7 @@ func (state *State) chooseAppearanceMode(mode appearanceMode) bool {
 		state.seedApplicationThemeFromTerminal()
 	}
 	state.appearanceMode = mode
-	state.applicationThemeUI.opacity.Value = float32(state.applicationOpacity())
+	state.applicationThemeUI.transparency.Value = float32(state.applicationTransparency())
 	state.syncNativeAppearance() // before the system is read: a pin hides it
 	look := state.resolveAppearance()
 	lookChanged := look != state.appearance
@@ -2143,7 +2147,9 @@ func systemLogin() string {
 // WindowColor is the color behind everything the workbench paints; the window
 // is cleared with it so edges that are exposed before a repaint match.
 func (state *State) WindowColor() gfx.Color {
-	return state.pal.shell
+	color := state.pal.shell
+	color.Alpha = 1
+	return color
 }
 
 // Messages exposes the active string catalog for the runtime text-input

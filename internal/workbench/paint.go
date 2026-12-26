@@ -211,6 +211,7 @@ func tooltipSide(id gfx.ID) components.TooltipSide {
 
 // Paint renders the application from state using stable hit identities.
 func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
+	defer pushDialogPaintState(state)()
 	defer state.syncShortcutCapture()
 	defer state.requestTabHoverFrame(canvas)
 	defer canvas.SetReduceMotion(state.beginInterfacePaint(canvas))
@@ -220,6 +221,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.discardBlurredStartupText(canvas.Focused())
 	defer state.devEndPaint(canvas, size)
 	canvas.SetTree(&tree)
+	state.syncInterfaceTransparency()
 	if state.appLocked() {
 		state.paintAppLockPage(canvas, size)
 		return
@@ -370,7 +372,8 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	cardRight, cardAssistant, cardBottom := section.right, section.left, section.bottom
 	cardRight += state.toolbarDockSideReserveFor(false, false)
 	chrome.workspaceSlot, chrome.lockup = ui.Box{}, ui.Box{}
-	chrome.shellBackdrop = picture || (terminal && state.desktopTransparency() > 0)
+	interfaceTranslucent := state.effectiveInterfaceTransparency() > 0
+	chrome.shellBackdrop = picture || (terminal && state.desktopTransparency() > 0) || (interfaceTranslucent && (terminal || !fullPage))
 	chrome.shellHeight = size.Height
 	chrome.shellGeometry = geometry
 	chrome.shellScroll = scroll
@@ -385,7 +388,13 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.beginMenus()
 	state.beginHostsPaint()
 	state.hostDetail.beginPaint()
-	state.windowPage().Draw(canvas, gfx.Rect{Width: size.Width, Height: size.Height}, state.declareShell)
+	bounds := gfx.Rect{Width: size.Width, Height: size.Height}
+	if chrome.shellBackdrop && !picture {
+		// Shell ground fills only uncovered frame margins and gaps, computed from
+		// current layout geometry so nothing self-painted stacks on another fill.
+		state.paintShellGroundGaps(canvas, size)
+	}
+	state.windowPage().Draw(canvas, bounds, state.declareShell)
 	if state.verticalTabs.slot != (ui.Box{}) {
 		state.verticalTabs.slotRect = state.verticalTabs.slot.Rect()
 	}
@@ -770,32 +779,37 @@ func (state *State) windowRendererConfig(config app.Config) app.Config {
 func (state *State) WindowConfig(base app.Config) app.Config {
 	config := desktop.Configure(state.windowPage(), state.windowRendererConfig(base))
 	config.Paint = base.Paint
-	if state.options.TerminalTransparency {
-		if state.options.DynamicWindowTransparency {
-			config.WindowTransparency = func() bool {
-				return state.terminalTransparency.Value > 0 && state.terminalPage()
-			}
-		} else {
-			// These platforms need the alpha surface at window creation.
-			config.Transparent = true
-			config.ClearColor = app.Color{}
+	if state.options.DynamicWindowTransparency {
+		config.WindowTransparency = func() bool {
+			terminalWantsDesktop := state.options.TerminalTransparency && state.terminalTransparency.Value > 0 && state.terminalPage() && !state.appLocked()
+			// Over a background picture the picture is drawn in-canvas, so interface
+			// transparency does not ask the OS window to composite over the desktop.
+			interfaceWantsDesktop := state.interfaceCompositionWanted() && !state.showsBackground()
+			return terminalWantsDesktop || interfaceWantsDesktop
 		}
+	} else if state.options.TerminalTransparency {
+		// These platforms need the alpha surface at window creation.
+		config.Transparent = true
+		config.ClearColor = app.Color{}
+	}
+	if config.WindowTransparency != nil || config.Transparent {
+		baseTransparentChange := config.OnTransparentChange
 		config.OnTransparentChange = func(active bool) {
-			if state.windowComposited.Swap(active) != active && state.options.Invalidate != nil {
-				state.options.Invalidate()
+			if state.windowComposited.Swap(active) != active {
+				// Interface surface alpha follows the platform's composition report;
+				// rebuild the scaled palette and repaint when it flips either way.
+				state.refreshInterfaceTransparency()
+				state.invalidateInterfaceWindows()
+			}
+			if baseTransparentChange != nil {
+				baseTransparentChange(active)
 			}
 		}
-		if state.options.WindowBlur {
-			// Read on the window thread after each paint. The blur exists only
-			// where the desktop is already visible through the window.
-			config.WindowBlur = func() app.BlurStyle {
-				radius := 0
-				if state.desktopTransparency() > 0 && state.terminalBlur.Value > 0 {
-					radius = int(state.terminalBlur.Value)
-				}
-				return app.BlurStyle{Radius: radius, Dark: state.pal.dark}
-			}
-		}
+	}
+	if state.options.WindowBlur {
+		// Read on the window thread after each paint. The blur exists only
+		// where the desktop is already visible through the window.
+		config.WindowBlur = func() app.BlurStyle { return state.windowBlurStyle(true) }
 	}
 	state.configureTerminalMenuKeys(&config)
 	// The assistant owns the wheel over its own panel: its lists keep their
@@ -992,9 +1006,12 @@ func (state *State) aiBackgroundScrollBlocked() bool {
 // the shell around a workspace card stays a step away from the card.
 func (state *State) windowFrameColor() gfx.Color {
 	if state.chrome.shellFullPage {
-		return state.applicationGround(state.pal.workspace)
+		if state.activeSection == sectionSFTP {
+			return state.sftpPaneListBg()
+		}
+		return state.pal.workspace
 	}
-	return state.applicationGround(state.pal.shell)
+	return state.pal.shell
 }
 
 // windowBarLeftPad keeps the bar's first control centred over the left side
@@ -1061,7 +1078,7 @@ func (state *State) declareShell() {
 				cardLeft = sectionCardMargin
 			}
 			workspace := ui.Slot().Grow(1).MarginSides(0, chrome.shellCardRight, chrome.shellCardBottom, cardLeft+chrome.shellCardAssistant).
-				Radius(radius.surface).Border(workspaceBorder, pal.windowStroke).Background(state.applicationGround(pal.workspace))
+				Radius(radius.surface).Border(workspaceBorder, pal.windowStroke).Background(pal.workspace)
 			// The hosts page is part of this page like the panes: its header is a
 			// slot the window paints, and its Tree names, scrolls and routes its
 			// rows here rather than in a page of its own.
@@ -2009,7 +2026,7 @@ func (state *State) paintPinnedSFTPTab(canvas *gfx.Canvas) {
 			if !pal.dark {
 				badgeBg = pal.workspace
 			}
-			canvas.RoundedBorder(badgeRect, cornerPx(8), 1, state.sftpPaneDivider(), badgeBg)
+			paintRoundedBorder(canvas, badgeRect, cornerPx(8), 1, state.sftpPaneDivider(), badgeBg)
 			canvas.LabelCenter(label, badgeRect, gfx.TextStyle{
 				Size:   10,
 				Weight: gfx.WeightMedium,
@@ -2136,6 +2153,7 @@ type chromeLayout struct {
 	// the tabs come out; probeInput is what its cached view reads.
 	windowPage     *ui.Page
 	workspaceSlot  ui.Box
+	navigationBox  ui.Box
 	shellBackdrop  bool
 	shellHeight    float32
 	shellGeometry  barGeometry
@@ -2280,7 +2298,13 @@ type hostToggleBoxes struct {
 // both shows less of the list and never none of the sessions.
 func (state *State) declareNavigation() {
 	m := state.messages
-	ui.Column().Width(navigationWidth).Shrink(0).Children(func() {
+	navBg := gfx.Color{}
+	if state.chrome.shellBackdrop {
+		navBg = state.pal.shell
+	}
+	navCol := ui.Column().Width(navigationWidth).Shrink(0).Background(navBg)
+	state.chrome.navigationBox = navCol
+	navCol.Children(func() {
 		// The logo with the name beside it, painted into this slot after layout.
 		if !state.appNavigationPagesHidden() {
 			width, height := state.lockupDimensions()
@@ -3216,7 +3240,7 @@ func (state *State) paintButtonSized(canvas *gfx.Canvas, id gfx.ID, bounds gfx.R
 	// Icon and label are centered together as one group, so the button reads as
 	// balanced at any label width; the label has a little air after it.
 	if background.Alpha > 0 {
-		canvas.RoundedBorder(bounds, radius.control, 1, border.Over(pal.workspace), background.Over(pal.workspace))
+		paintRoundedBorder(canvas, bounds, radius.control, 1, border.Over(pal.workspace), background.Over(pal.workspace))
 	}
 	style := gfx.TextStyle{Size: font, Weight: gfx.WeightSemibold, Color: foreground}
 	const glyphSide = float32(16)
@@ -3648,7 +3672,7 @@ func (state *State) paintHostTreeRow(canvas *gfx.Canvas, row, content gfx.Rect, 
 	}
 	switch {
 	case state.hostSortTarget(host.ID):
-		canvas.RoundedBorder(row, radius.control, 2, pal.accent, rowBackground)
+		paintRoundedBorder(canvas, row, radius.control, 2, pal.accent, rowBackground)
 	case rowBackground != pal.workspace || hasColor:
 		canvas.Rounded(row, radius.control, rowBackground)
 	}

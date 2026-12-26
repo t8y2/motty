@@ -55,6 +55,7 @@ type savedState struct {
 	LogoSize                   string                  `json:"logo_size,omitempty"`
 	TerminalTransparency       int                     `json:"terminal_transparency,omitempty"`
 	TerminalBlur               int                     `json:"terminal_blur,omitempty"`
+	InterfaceBackgroundBlur    int                     `json:"interface_background_blur,omitempty"`
 	D3D11LowMemoryUploads      bool                    `json:"d3d11_low_memory_uploads,omitempty"`
 	Corners                    string                  `json:"corners,omitempty"`
 	WindowButtons              string                  `json:"window_buttons,omitempty"`
@@ -842,6 +843,7 @@ func (state *State) snapshotWithHosts(previousHosts []savedHost) savedState {
 		WindowButtons:                state.windowButtons.saved(),
 		TerminalTransparency:         int(state.terminalTransparency.Value),
 		TerminalBlur:                 int(state.terminalBlur.Value),
+		InterfaceBackgroundBlur:      int(state.interfaceBlur.Value),
 		D3D11LowMemoryUploads:        state.d3d11LowMemoryUploads,
 		BackgroundOutputAlerts:       state.backgroundOutputAlerts,
 		TabOrientation:               state.tabOrientation.String(),
@@ -1594,6 +1596,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.restoreWindowAppearance(saved)
 	state.terminalTransparency.Value = float32(min(max(saved.TerminalTransparency, 0), 100))
 	state.terminalBlur.Value = float32(min(max(saved.TerminalBlur, 0), 100))
+	state.interfaceBlur.Value = float32(min(max(saved.InterfaceBackgroundBlur, 0), 100))
 	state.setTerminalFontSize(float32(saved.TerminalFontSize))
 	if saved.TerminalFontSizeBase > 0 {
 		state.terminalFontSizeBase = normalizeTerminalFontSize(float32(saved.TerminalFontSizeBase))
@@ -2316,7 +2319,7 @@ func (state *State) restoreWindowAppearance(saved savedState) {
 			state.applicationTheme = *theme
 		}
 	}
-	state.applicationThemeUI.opacity.Value = float32(state.applicationOpacity())
+	state.applicationThemeUI.transparency.Value = float32(state.applicationTransparency())
 	state.d3d11LowMemoryUploads = saved.D3D11LowMemoryUploads
 	state.setIconColor(iconColorFromString(saved.IconColor))
 	state.logoSize = logoSizeFromString(saved.LogoSize)

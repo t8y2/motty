@@ -113,6 +113,7 @@ type fileDocumentUI struct {
 }
 
 func (d *fileDocument) paint(canvas *gfx.Canvas, size gfx.Size) {
+	defer pushDialogPaintState(d.owner)()
 	defer canvas.SetReduceMotion(d.owner.beginInterfacePaint(canvas))
 	if d.note != nil {
 		d.paintNoteWindow(canvas, size)
@@ -128,7 +129,7 @@ func (d *fileDocument) paint(canvas *gfx.Canvas, size gfx.Size) {
 		d.ui.highlighter = d.highlight
 	}
 	theme := d.owner.Theme()
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, theme.Background)
+	canvas.Fill(standaloneBodyBounds(size), theme.Background)
 	d.windowPage().Draw(canvas, gfx.Rect{Width: size.Width, Height: size.Height}, d.declareEditWindow)
 	if d.owner.fileWindows.painting {
 		d.owner.fileWindows.paintTabsScrollbar(canvas)
@@ -656,7 +657,7 @@ func (d *fileDocument) paintComparison(canvas *gfx.Canvas, size gfx.Size) {
 		uiState.highlighter = d.highlight
 	}
 	theme, m := d.owner.Theme(), d.owner.messages.FileWindow
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, theme.Background)
+	canvas.Fill(standaloneBodyBounds(size), theme.Background)
 	d.comparisonPage().Draw(canvas, gfx.Rect{Width: size.Width, Height: size.Height}, uiState.compareView)
 
 	uiState.editorBounds = uiState.contentBox.Rect()

@@ -1001,7 +1001,7 @@ func (state *State) declareRemoteContainerDetailsDialog() {
 			activeTab := state.remoteContainerDetailTab()
 			ui.Row().Height(32).PadSides(2, 3, 2, 3).Radius(8).Items(ui.Center).Gap(2).Shrink(0).
 				Draw(func(d *ui.DrawContext) {
-					d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, rp.shell)
+					paintRoundedBorder(d.Canvas, d.Rect, 8, 1, rp.border, rp.shell)
 				}).Children(func() {
 				for _, tabID := range state.containerDetailTabs() {
 					active := activeTab == tabID
@@ -1018,7 +1018,7 @@ func (state *State) declareRemoteContainerDetailsDialog() {
 						HitWith(tabID, lbl, gfx.HitOptions{Role: gfx.RoleTab, Selected: active})
 					if active {
 						btn = btn.Draw(func(d *ui.DrawContext) {
-							d.Canvas.RoundedBorder(d.Rect, 6, 1, rp.border, rp.card)
+							paintRoundedBorder(d.Canvas, d.Rect, 6, 1, rp.border, rp.card)
 						})
 					}
 					btn.Children(func() {
@@ -1184,7 +1184,7 @@ func (state *State) declareContainerOverviewTab(rp remoteVisualColors, details *
 			})
 		}).Grow(1).Shrink(1).FillWidth().AlwaysScrollbars().ScrollbarSize(8).Label(m.RemoteContainerOverview)
 		ui.Slot().Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(d *ui.DrawContext) {
-			d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, gfx.Color{})
+			paintRoundedBorder(d.Canvas, d.Rect, 8, 1, rp.border, gfx.Color{})
 		})
 	})
 }
@@ -1198,7 +1198,7 @@ func (state *State) declareContainerProcessesTab(rp remoteVisualColors, details 
 	}
 	ui.Row().Height(34).FillWidth().Shrink(0).PadSides(0, 8, 0, 12).Radius(8).Items(ui.Center).Gap(8).
 		Draw(func(d *ui.DrawContext) {
-			d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.blueBorder, rp.blueSoft)
+			paintRoundedBorder(d.Canvas, d.Rect, 8, 1, rp.blueBorder, rp.blueSoft)
 		}).Children(func() {
 		ui.Text(bannerText).FontSize(11.5).Color(rp.text).Ellipsis().Grow(1)
 		if ui.Button(m.RemoteRefresh).Outline().Small().Shrink(0).Disabled(details.processesLoading).Clicked() {
@@ -1283,7 +1283,7 @@ func (state *State) declareContainerProcessesTab(rp remoteVisualColors, details 
 			}).Grow(1).Shrink(1).FillWidth().AlwaysScrollbars().ScrollbarSize(8).Label(m.RemoteContainerProcesses)
 		}
 		ui.Slot().Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(d *ui.DrawContext) {
-			d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, gfx.Color{})
+			paintRoundedBorder(d.Canvas, d.Rect, 8, 1, rp.border, gfx.Color{})
 		})
 	})
 
@@ -1297,7 +1297,7 @@ func (state *State) declareContainerProcessesTab(rp remoteVisualColors, details 
 		copyLbl := state.remoteText("Copy Command", "复制命令", "Копировать команду")
 		ui.Row().Height(42).FillWidth().Shrink(0).PadSides(0, 10, 0, 12).Radius(8).Items(ui.Center).Gap(10).
 			Draw(func(d *ui.DrawContext) {
-				d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, rp.shell)
+				paintRoundedBorder(d.Canvas, d.Rect, 8, 1, rp.border, rp.shell)
 			}).Children(func() {
 			ui.Text(cmd).FontSize(11.5).Color(rp.muted).Ellipsis().Grow(1)
 			if ui.Button(copyLbl).Icon(lucideIcons[iconCopy]).Outline().Small().Shrink(0).Clicked() {
@@ -1452,7 +1452,7 @@ func (state *State) declareContainerNetworksTab(rp remoteVisualColors, details *
 			})
 		}).Grow(1).Shrink(1).FillWidth().Label(m.RemoteContainerNetworks)
 		ui.Slot().Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(d *ui.DrawContext) {
-			d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, gfx.Color{})
+			paintRoundedBorder(d.Canvas, d.Rect, 8, 1, rp.border, gfx.Color{})
 		})
 	})
 }
@@ -1696,7 +1696,7 @@ func (state *State) declareContainerEnvironmentTab(rp remoteVisualColors, detail
 		}
 		state.declareRemoteDetail(&details.text, spec)
 		ui.Slot().Absolute().Left(0).Right(0).Top(0).Bottom(0).Draw(func(d *ui.DrawContext) {
-			d.Canvas.RoundedBorder(d.Rect, 8, 1, rp.border, gfx.Color{})
+			paintRoundedBorder(d.Canvas, d.Rect, 8, 1, rp.border, gfx.Color{})
 		})
 	})
 }

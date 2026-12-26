@@ -459,7 +459,7 @@ func (state *State) declareSFTPWorkspaceIn(w *sftpWindow, bounds gfx.Rect) {
 	w.ui.panes[1] = sftpWindowScratch{buttons: w.ui.panes[1].buttons[:0]}
 	ui.Part(fileTabPart)
 	ui.Column().Absolute().Left(bounds.X).Top(bounds.Y).Width(bounds.Width).Height(bounds.Height).
-		Clip().Background(w.workspaceGround()).Children(func() {
+		Clip().Children(func() {
 		state.declareSFTPTabContent(w, bounds)
 	})
 	if btab := w.openBookmarkTab(); btab != nil {

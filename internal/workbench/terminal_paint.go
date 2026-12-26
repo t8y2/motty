@@ -281,7 +281,9 @@ func (state *State) paintTerminalSideRail(canvas *gfx.Canvas, bounds gfx.Rect, s
 		return
 	}
 	session.term.railBounds = bounds
-	canvas.Fill(bounds, background)
+	if state.chrome.shellBackdrop {
+		canvas.Fill(bounds, background)
+	}
 	viewport := gfx.Rect{X: bounds.X + 4, Y: bounds.Y + 4, Width: max(bounds.Width-8, 0), Height: max(bounds.Height-8, 0)}
 	state.paintTerminalRailTools(canvas, session, viewport, tools, background)
 }

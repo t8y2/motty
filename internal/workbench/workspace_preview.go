@@ -14,7 +14,7 @@ func (state *State) paintWorkspaceGridPreview(canvas *gfx.Canvas, bounds gfx.Rec
 		return
 	}
 	if len(hosts) == 0 {
-		canvas.RoundedBorder(bounds, radius.control, 1, state.pal.line, state.pal.terminal)
+		paintRoundedBorder(canvas, bounds, radius.control, 1, state.pal.line, state.pal.terminal)
 		if bounds.Width > 180 {
 			monitorLabel(canvas, elide(canvas, state.messages.WorkspaceDraftPreviewEmpty, 12, gfx.WeightRegular, bounds.Width-24), bounds.Inset(gfx.All(12)), 12, state.pal.muted, gfx.WeightRegular)
 		}
@@ -43,7 +43,7 @@ func (state *State) paintWorkspacePreviewNode(canvas *gfx.Canvas, bounds gfx.Rec
 		return
 	}
 	box := bounds.Inset(gfx.All(2))
-	canvas.RoundedBorder(box, cornerPx(4), 1, state.pal.line, state.pal.terminal)
+	paintRoundedBorder(canvas, box, cornerPx(4), 1, state.pal.line, state.pal.terminal)
 	index := int(node.Session) - 1
 	color := state.pal.muted
 	label := fmt.Sprintf("%d", index+1)

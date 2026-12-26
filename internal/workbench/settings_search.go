@@ -491,14 +491,17 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	if state.interfaceFontRowVisible() {
 		row(settingsAppearance, m.SettingsInterfaceFont, "")
 	}
-	if state.appearanceMode == appearanceCustom || state.canSetTerminalTransparency() || state.options.WindowControls {
+	if state.appearanceMode == appearanceCustom || state.canSetTerminalTransparency() || state.options.WindowControls || state.options.WindowBlur {
 		group(settingsAppearance, m.SettingsSecWindow, m.SettingsSecWindow, "")
 	}
 	if state.options.WindowControls {
 		rowSearch(settingsAppearance, m.SettingsWindowButtons, "", "window buttons traffic lights close minimize maximize titlebar")
 	}
 	if state.appearanceMode == appearanceCustom {
-		row(settingsAppearance, m.Themes.InterfaceBackgroundOpacity, m.Themes.InterfaceOpacityDescription)
+		row(settingsAppearance, m.Themes.InterfaceBackgroundTransparency, m.Themes.InterfaceTransparencyDescription)
+	}
+	if state.options.WindowBlur {
+		rowSearch(settingsAppearance, m.SettingsInterfaceBlur, m.SettingsInterfaceBlurDescription, "blur frosted glass interface")
 	}
 	if state.canSetTerminalTransparency() {
 		rowSearch(settingsAppearance, m.SettingsTransparency, m.SettingsTransparencyDescription, "opacity transparency translucent")
@@ -1296,6 +1299,6 @@ func (state *State) paintSettingsLocate(canvas *gfx.Canvas, page *settingsPage) 
 			return
 		}
 	}
-	canvas.RoundedBorder(gfx.Rect{X: x1, Y: y1, Width: x2 - x1, Height: y2 - y1},
+	paintRoundedBorder(canvas, gfx.Rect{X: x1, Y: y1, Width: x2 - x1, Height: y2 - y1},
 		radius.control, 2, withAlpha(state.pal.focus, 0.95), gfx.Color{})
 }

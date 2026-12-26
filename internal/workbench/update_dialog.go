@@ -297,7 +297,7 @@ func (state *State) drawUpdateNotes(d *ui.DrawContext) {
 	m := state.messages.Tools
 	notes := &state.update.notes
 	box := notes.box.Rect()
-	canvas.RoundedBorder(box, radius.control, 1, state.pal.line, state.pal.surface)
+	paintRoundedBorder(canvas, box, radius.control, 1, state.pal.line, state.pal.surface)
 	view := gfx.Rect{X: box.X + updateNotesPadX, Y: box.Y + updateNotesPadY, Width: box.Width - updateNotesPadX - updateNotesPadRight, Height: notes.viewHeight}
 	if notes.scrolls {
 		canvas.HitWithOptions(hitUpdateNotes, view, m.UpdateNotesLabel, gfx.HitOptions{Role: gfx.RoleGroup})

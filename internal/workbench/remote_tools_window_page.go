@@ -70,23 +70,40 @@ func (w *remoteToolsWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 	if w.closed {
 		return
 	}
+	defer pushDialogPaintState(w.owner)()
 	defer canvas.SetReduceMotion(w.owner.beginInterfacePaint(canvas))
 	w.syncWindow()
 	w.ui.viewport = gfx.Size{Width: size.Width, Height: size.Height}
-	w.windowPage().Paint(canvas, size)
+	w.windowPage().Draw(canvas, gfx.Rect{Width: size.Width, Height: size.Height}, w.declareWindow)
 }
 
 // declareWindow is the window's page: its 1:1 prototype titlebar, primary tab
 // bar, secondary search/filter strip, rich table, context-aware footer/batch
 // bar, and modal overlays.
 func (w *remoteToolsWindow) declareWindow() {
-	pal := w.ui.pal
+	m, pal := w.ui.messages.Tools, w.ui.pal
 	bounds := ui.PageBounds()
-	w.ui.viewport = gfx.Size{Width: bounds.Width, Height: bounds.Height}
-	ui.Column().Fill().Background(pal.workspace).Children(func() {
+	size := gfx.Size{Width: bounds.Width, Height: bounds.Height}
+	w.ui.viewport = gfx.Size{Width: size.Width, Height: size.Height}
+	ui.Column().Fill().Children(func() {
+		// The titlebar paints rp.shell itself; body ground starts below it.
 		w.declarePrototypeTitlebar()
-		w.declareBodyContent()
-		w.declareBodyOverlays()
+		// One body ground below the titlebar; full-width bars and table surfaces
+		// pass it through rather than painting another layer over it.
+		ui.Column().Grow(1).FillWidth().Background(pal.workspace).Children(func() {
+			tab := w.declarePrototypePrimaryToolbar()
+			w.declarePrototypeSecondaryBar(tab)
+			w.declareTable(tab)
+			w.declarePrototypeFooterBar(tab)
+			// Dialogs are overlays of this page: they take no room in the column.
+			w.declareProcessDetails(m)
+			w.declareContainerDetails(m)
+			w.ui.declareRemoteDiskUsageDialog()
+			w.ui.declareRemoteComposeConfigDialog()
+			w.ui.declareRemoteImageHistoryDialog()
+			w.declareFormDialog()
+			w.declareSudoDialog()
+		})
 	})
 }
 
