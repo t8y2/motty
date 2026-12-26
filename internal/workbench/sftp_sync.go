@@ -603,7 +603,7 @@ func (state *State) canRefreshLocalSFTPView(session *Session, view *sftpView) bo
 // can be read again without moving the place the user left or stepping on a
 // navigation.
 func (state *State) canRefreshShownLocalFiles(session *Session, view *sftpView) bool {
-	if view == nil || view.detached != nil || view.lfolder.path == "" || view.busy || view.localBusy || view.dropping {
+	if view == nil || view.detached != nil || view.lfolder.path == "" || view.busy || view.localBusy || view.dropping || view.lfolder.navigation.id != 0 {
 		return false
 	}
 	if state.followSFTPUserBusy(session, view) {
