@@ -12,7 +12,8 @@ import (
 
 type fileCopyDesktop struct {
 	*promisingDesktop
-	first, version uint64
+	first, version           uint64
+	listPending, invalidated bool
 }
 
 func (remote *fileCopyDesktop) ClipboardFileVersions() (uint64, uint64) {
@@ -23,9 +24,9 @@ func (remote *fileCopyDesktop) ClipboardFileVersions() (uint64, uint64) {
 }
 
 func (remote *fileCopyDesktop) ClipboardOfferStatus() desktop.ClipboardOfferStatus {
-	return desktop.ClipboardOfferStatus{Version: remote.version, Ready: true}
+	return desktop.ClipboardOfferStatus{Version: remote.version, Ready: true, FileListPending: remote.listPending}
 }
-func (remote *fileCopyDesktop) InvalidateClipboardReads() {}
+func (remote *fileCopyDesktop) InvalidateClipboardReads() { remote.invalidated = true }
 func (remote *fileCopyDesktop) deliverList(size int64) {
 	remote.list = desktop.ClipboardFileList{Version: 41, Files: []desktop.FileListing{{Name: "file", Size: size}}}
 	remote.hasList = true
@@ -206,6 +207,143 @@ func TestRDPFileConfirmationBeforeDownloadOrClipboardPromise(t *testing.T) {
 		state.clickDesktopReceiveAccept(hitDesktopReceiveAcceptFor.At(int(session.ID)))
 		if !slices.Equal(remote.downloadedVersions(), []uint64{41}) || session.desk.pendingRemoteFiles() {
 			t.Fatalf("promises=%t: expected one download after confirmation", promises)
+		}
+	}
+}
+
+// A notification for the previous write may arrive at any point during
+// the next copy. A real or unverified change must still stop it.
+func TestRDPDelayedFileWriteNotification(t *testing.T) {
+	for _, tc := range []struct{ at, blocker string }{
+		{"request", ""}, {"list", ""}, {"confirmation", ""}, {"download", ""},
+		{"request", "local copy"}, {"request", "unrelated request"},
+		{"download", "recopied paths"}, {"download", "two notifications"}, {"download", "lost focus"},
+		{"download", "no sequence"}, {"download", "unverified paths"},
+	} {
+		t.Run(tc.at+"/"+tc.blocker, func(t *testing.T) {
+			remote := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
+			clipboard := &clipboardFilesFixture{}
+			options := clipboard.options(false)
+			if tc.blocker == "no sequence" {
+				options.ClipboardSequence = func() uint32 { return 0 }
+			}
+			state, session := singleHostWindow(t, "Win", remote, options)
+			state.rdpConfirmFiles = true
+			window := state.WindowConfig(app.Config{})
+			window.OnActivate()
+			state.Wake()
+			first, second := copiedFiles(t, "report.bin"), copiedFiles(t, "other.bin")
+			remote.version++
+			remote.deliverList(1024)
+			state.Wake()
+			accept := hitDesktopReceiveAcceptFor.At(int(session.ID))
+			state.clickDesktopReceiveAccept(accept)
+			if tc.blocker == "unverified paths" {
+				state.options.ClipboardFiles = func() ([]string, error) { return nil, app.ErrNoFiles }
+			}
+			remote.received = []desktop.ReceivedFiles{{Paths: first, Files: 1}}
+			state.Wake()
+			state.options.ClipboardFiles = options.ClipboardFiles
+			if !slices.Equal(clipboard.files(), first) {
+				t.Fatal("missing first download")
+			}
+
+			state.desktopKey(session, gfx.KeyEvent{Text: "c", Modifiers: gfx.ModifierControl})
+			remote.version++
+			if tc.at == "request" {
+				remote.listPending = tc.blocker != "unrelated request"
+				if tc.blocker == "local copy" {
+					if err := options.SetClipboardText("local"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				state.ClipboardChanged()
+				state.Wake()
+				if remote.invalidated != (tc.blocker != "") {
+					t.Fatalf("clipboard reads invalidated = %t", remote.invalidated)
+				}
+				if remote.invalidated {
+					return
+				}
+			}
+			if tc.at == "list" {
+				state.ClipboardChanged()
+			}
+			remote.listPending = false
+			remote.deliverList(1024)
+			remote.list.Version = 42
+			state.Wake()
+			if !session.desk.pendingRemoteFiles() || !slices.Equal(remote.downloadedVersions(), []uint64{41}) {
+				t.Fatal("the second copy did not wait for confirmation")
+			}
+			if tc.at == "confirmation" {
+				state.ClipboardChanged()
+				state.Wake()
+			}
+			state.clickDesktopReceiveAccept(accept)
+			if got := remote.downloadedVersions(); !slices.Equal(got, []uint64{41, 42}) {
+				t.Fatalf("expected both confirmed downloads, got %v", got)
+			}
+
+			switch tc.blocker {
+			case "recopied paths":
+				if err := options.SetClipboardFiles(first); err != nil {
+					t.Fatal(err)
+				}
+			case "two notifications":
+				state.ClipboardChanged()
+			case "lost focus":
+				window.OnDeactivate()
+			}
+			if tc.at == "download" {
+				state.ClipboardChanged()
+			}
+			remote.received = []desktop.ReceivedFiles{{Paths: second, Files: 1}}
+			state.Wake()
+			want := second
+			if tc.blocker != "" {
+				want = first
+			}
+			if got := clipboard.files(); !slices.Equal(got, want) {
+				t.Fatalf("clipboard = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestRDPDelayedFilePromiseNotification(t *testing.T) {
+	for _, released := range []bool{false, true} {
+		remote := &fileCopyDesktop{promisingDesktop: newPromisingDesktop(), version: 5}
+		clipboard := &clipboardFilesFixture{}
+		options := clipboard.options(true)
+		var release func()
+		var names []string
+		options.SetClipboardFilePromises = func(files []app.FilePromise, onRelease func()) error {
+			clipboard.seq++
+			names = append(names, files[0].Name)
+			release = onRelease
+			return nil
+		}
+		state, session := singleHostWindow(t, "Win", remote, options)
+		state.WindowConfig(app.Config{}).OnActivate()
+		state.Wake()
+		deliverFiles(remote, []desktop.FileListing{{Name: "first", Size: 3}}, nil)
+		state.Wake()
+		if release == nil {
+			t.Fatal("missing first promise")
+		}
+		state.desktopKey(session, gfx.KeyEvent{Text: "c", Modifiers: gfx.ModifierControl})
+		want := []string{"first", "second"}
+		if released {
+			release()
+			want = want[:1]
+		}
+		state.ClipboardChanged()
+		deliverFiles(remote, []desktop.FileListing{{Name: "second", Size: 3}}, nil)
+		remote.list.Version = 42
+		state.Wake()
+		if !slices.Equal(names, want) || len(remote.promisedReads()) != 0 || len(remote.downloadedVersions()) != 0 {
+			t.Fatalf("released=%t: promises=%v want %v, reads=%v downloads=%v", released, names, want, remote.promisedReads(), remote.downloadedVersions())
 		}
 	}
 }
