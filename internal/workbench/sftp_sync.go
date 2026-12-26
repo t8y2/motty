@@ -401,7 +401,7 @@ func (state *State) terminalDirectoryForLocate(session *Session, view *sftpView)
 // canLocateSFTPFromTerminal reports whether the docked file panel can jump to
 // the paired terminal's current working directory right now.
 func (state *State) canLocateSFTPFromTerminal(view *sftpView) bool {
-	if view == nil || view.detached != nil || view.dialog != sftpDialogNone || view.editPath != "" || view.dropping {
+	if view == nil || view.detached != nil || view.dialog != sftpDialogNone || view.dropping {
 		return false
 	}
 	session, ok := state.sftpSession(view)
@@ -703,7 +703,7 @@ func (tab *sftpPaneTab) canRefreshRemoteTab() bool {
 	w := tab.owner
 	return w != nil && !w.closed && !tab.view.busy && !tab.view.dropping && !w.localListBlocked() && w.browse.pending == nil &&
 		!w.drag.armed && !w.drag.active && !w.foreign.active &&
-		tab.view.editPath == "" && !tab.view.pathEditing
+		!tab.view.pathEditing
 }
 
 func (state *State) followSFTPViews(session *Session, directory string) bool {
@@ -815,7 +815,7 @@ func (state *State) followSFTPView(session *Session, view *sftpView, directory s
 // followSFTPUserBusy reports whether the user is working inside the panel, as
 // opposed to it merely being busy with a listing or a connection.
 func (state *State) followSFTPUserBusy(session *Session, view *sftpView) bool {
-	if view.dialog != sftpDialogNone || view.editPath != "" || view.pathEditing || view.lfolder.pathEditing || view.bookmarksOpen ||
+	if view.dialog != sftpDialogNone || view.pathEditing || view.lfolder.pathEditing || view.bookmarksOpen ||
 		view.sftpFolder.headerMenuOpen || view.lfolder.headerMenuOpen {
 		return true
 	}
@@ -834,7 +834,7 @@ func (state *State) followSFTPUserBusy(session *Session, view *sftpView) bool {
 func (state *State) followLocalTerminalDirectory(session *Session, view *sftpView) {
 	t := session.term
 	if view == nil || !view.localOnly || view.detached != nil || view.busy ||
-		view.dialog != sftpDialogNone || view.editPath != "" || view.pathEditing || view.dropping {
+		view.dialog != sftpDialogNone || view.pathEditing || view.dropping {
 		return
 	}
 	if state.sftpPathInput && view.pathField.path == view.lfolder.path && view.pathField.editor.String() != view.lfolder.path {

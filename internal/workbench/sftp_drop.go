@@ -106,7 +106,7 @@ func (state *State) dropPanel(x, y float32) *sftpView {
 		return nil
 	}
 	view := session.files
-	if view.dialog != sftpDialogNone || view.editPath != "" || view.active().path == "" {
+	if view.dialog != sftpDialogNone || view.active().path == "" {
 		return nil
 	}
 	if view.local {

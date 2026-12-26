@@ -2218,12 +2218,11 @@ type chromeLayout struct {
 	newTabShells ui.Box
 	// hostList is the hosts list: where the wheel is aimed.
 	hostList gfx.Rect
-	// sftpPanel, sftpEditor and sftpEmpty are the slots the docked files panel's
-	// page view declares. The view is part of the workbench page now; the slots
-	// let the hand-painted parts find their rectangles after layout.
-	sftpPanel  sftpPanelScratch
-	sftpEditor sftpEditorScratch
-	sftpEmpty  sftpEmptyScratch
+	// sftpPanel and sftpEmpty are the slots the docked files panel's page view
+	// declares. The view is part of the workbench page now; the slots let the
+	// hand-painted parts find their rectangles after layout.
+	sftpPanel sftpPanelScratch
+	sftpEmpty sftpEmptyScratch
 }
 
 // hostsHeaderAction is one action of the hosts header's checked-row bar.

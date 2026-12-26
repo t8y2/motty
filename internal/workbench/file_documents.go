@@ -1077,6 +1077,9 @@ func (d *fileDocument) onClosed() {
 // It reports whether the request was accepted, so a conflict dialog can stay
 // visible when the action could not run.
 func (d *fileDocument) beginComparison() bool {
+	if d.owner.options.OpenContentWindow == nil {
+		return false
+	}
 	if d.comparison.active {
 		if d.comparison.window != nil {
 			d.comparison.window.Show()

@@ -523,6 +523,14 @@ func (d *fileDocument) declareSaveSplit(disabled bool) {
 	if d.saving() {
 		label = m.Saving
 	}
+	if d.owner.options.OpenContentWindow == nil {
+		// Without content windows there is no compare window to open, so the
+		// remote save is a single button with no actions menu.
+		d.ui.saveMenuOpen = false
+		d.ui.saveMenuDeclared = false
+		ui.Button(label).Primary().Small().Width(112).Height(32).Disabled(disabled).Hit(hitDocumentSave, label)
+		return
+	}
 	// The split button the page replaced kept its halves at the size it was
 	// given: an 80px primary and a 32px trigger, the label in the small type
 	// the size names.
@@ -781,6 +789,10 @@ func (d *fileDocument) declareConfirmation() {
 				d.owner.dialogActionFooterSmall(keep,
 					components.ButtonAction{ID: hitDocumentSaveAs, Label: m.SaveAs, Variant: components.ButtonDefault},
 					reload)
+				return
+			}
+			if d.owner.options.OpenContentWindow == nil {
+				d.owner.dialogActionFooterSmall(keep, reload)
 				return
 			}
 			d.owner.dialogActionFooterSmall(keep,

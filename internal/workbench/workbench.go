@@ -403,7 +403,6 @@ var (
 	hitSFTPFolderBrowse    = tree.ID(sftpHits, "sftp-folder-browse")
 	hitSFTPPickerUp        = tree.ID(sftpHits, "sftp-picker-up")
 	hitSFTPPickerCrumbs    = tree.Sub(sftpHits, tree.Name("sftp-picker-crumb")) // + the ancestor index
-	hitSFTPEditor          = tree.ID(sftpHits, "sftp-editor")
 	hitSFTPBreadcrumbList  = tree.Sub(sftpHits, tree.Name("sftp-breadcrumb"))
 	hitSFTPEntryList       = tree.Sub(sftpHits, tree.Name("sftp-entry"))
 	hitSFTPColumnList      = tree.Sub(sftpHits, tree.Name("sftp-column"))

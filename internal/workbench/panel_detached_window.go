@@ -52,7 +52,6 @@ type detachedPanelWindow struct {
 	bodyScope      gfx.Scope
 	contextMode    contextPanelMode
 	sftpPanel      sftpPanelScratch
-	sftpEditor     sftpEditorScratch
 	sftpEmpty      sftpEmptyScratch
 	sftpColumnDrag sftpColumnHeaderDrag
 	closed         bool
@@ -584,7 +583,6 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 	prevContextDrawer := state.contextDrawerOpen
 	prevContextMode := state.contextPanelMode
 	var prevSFTPPanel sftpPanelScratch
-	var prevSFTPEditor sftpEditorScratch
 	var prevSFTPEmpty sftpEmptyScratch
 	var prevColumnDrag sftpColumnHeaderDrag
 	if w.sessionID != 0 {
@@ -593,7 +591,6 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 			state.monitorRect = w.bodyRect
 		} else if w.panel == sidePanelFiles {
 			prevSFTPPanel = state.chrome.sftpPanel
-			prevSFTPEditor = state.chrome.sftpEditor
 			prevSFTPEmpty = state.chrome.sftpEmpty
 			prevColumnDrag = state.sftpColumnDrag
 			state.contextRect = w.bodyRect
@@ -602,7 +599,6 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 			state.contextDrawerOpen = false
 			state.contextPanelMode = w.contextMode
 			state.chrome.sftpPanel = w.sftpPanel
-			state.chrome.sftpEditor = w.sftpEditor
 			state.chrome.sftpEmpty = w.sftpEmpty
 			state.sftpColumnDrag = w.sftpColumnDrag
 		}
@@ -616,11 +612,9 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 				w.bodyScope = state.contextPanelScope
 				w.contextMode = state.contextPanelMode
 				w.sftpPanel = state.chrome.sftpPanel
-				w.sftpEditor = state.chrome.sftpEditor
 				w.sftpEmpty = state.chrome.sftpEmpty
 				w.sftpColumnDrag = state.sftpColumnDrag
 				state.chrome.sftpPanel = prevSFTPPanel
-				state.chrome.sftpEditor = prevSFTPEditor
 				state.chrome.sftpEmpty = prevSFTPEmpty
 				state.sftpColumnDrag = prevColumnDrag
 				state.contextPanelDocked = prevContextDocked
@@ -1088,7 +1082,7 @@ func (w *detachedPanelWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 				if res, handled = state.sftpClipboardShortcut(event, action); handled {
 					return
 				}
-				if res, handled = state.sftpEditorClipboardShortcut(event, action); handled {
+				if res, handled = state.sftpDialogClipboardShortcut(event, action); handled {
 					return
 				}
 				if action == shortcutFind {

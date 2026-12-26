@@ -272,7 +272,7 @@ func (folder *sftpFolder) historyTarget(delta int) (int, bool) {
 }
 
 func (state *State) sftpNavigationReady(view *sftpView, local bool) bool {
-	if view == nil || view.dialog != sftpDialogNone || view.editPath != "" {
+	if view == nil || view.dialog != sftpDialogNone {
 		return false
 	}
 	if w := view.detached; w != nil {
@@ -425,14 +425,14 @@ func (state *State) sftpHistoryKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false
 	}
 	target := event.Target
-	if target == hitSFTPPath || target == hitSFTPFilter || target == hitSFTPEditor {
+	if target == hitSFTPPath || target == hitSFTPFilter {
 		return gfx.EventResult{}, false
 	}
 	if !state.contextPanelHit(target) && !state.onSFTPListRow(target) && target.Scope() != hitSFTPEntryList {
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.files == nil || session.files.editPath != "" || session.files.dialogOpen() {
+	if !ok || session.files == nil || session.files.dialogOpen() {
 		return gfx.EventResult{}, false
 	}
 	state.navigateSFTPHistory(session.files, session.files.local, delta)
@@ -459,7 +459,7 @@ func (state *State) sftpHistoryPointer(event gfx.PointerEvent) (gfx.EventResult,
 }
 
 func (state *State) sftpHeaderMenuAvailable(view *sftpView) bool {
-	return !state.modalBlocksPanel() && (state.moduleWindows.detachedInput || !state.transfers.open) && view != nil && view.dialog == sftpDialogNone && view.editPath == ""
+	return !state.modalBlocksPanel() && (state.moduleWindows.detachedInput || !state.transfers.open) && view != nil && view.dialog == sftpDialogNone
 }
 
 func (state *State) paintSFTPHistoryMenu(menu *components.DropdownMenu, view *sftpView, local bool, back, forward gfx.ID, recent gfx.Scope) {

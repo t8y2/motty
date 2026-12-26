@@ -62,9 +62,6 @@ const (
 	sftpDialogDeleteForce
 	sftpDialogChmod
 	sftpDialogChown
-	sftpDialogDiscardEdit
-	sftpDialogReloadEdit
-	sftpDialogRemoteChanged
 	sftpDialogSymlink
 	sftpDialogExtract
 	sftpDialogCompress
@@ -246,9 +243,8 @@ type sftpView struct {
 	dialogRows  [2]ui.FormFieldState
 	dialogTexts [2]ui.Field
 	dialogBound bool
-	// editField is the page text area over editEditor, and chownRows/chownTexts
-	// are the ownership dialog's two fields over the editors its suggestions fill.
-	editField  ui.Field
+	// chownRows and chownTexts are the ownership dialog's two fields over the
+	// editors its suggestions fill.
 	chownRows  [2]ui.FormFieldState
 	chownTexts [2]ui.Field
 	chownBound [2]bool
@@ -333,15 +329,6 @@ type sftpView struct {
 	// the view that owns each task. They keep this connection open and are what
 	// closing this view cancels.
 	outgoingCopies []remoteCopyLink
-	editPath       string
-	editName       string
-	editLocation   string
-	editOriginal   string
-	editRevision   sftpclient.Revision
-	editUTF8BOM    bool
-	editEditor     text.Editor
-	editLayout     components.TextareaLayout // the editor's rows and scroll
-	editRect       gfx.Rect                  // where the editor was painted, for the wheel
 
 	// listings remembers the folders already read, oldest first, so going back
 	// up or into a folder seen before shows at once; prefetching holds folders
@@ -1069,19 +1056,16 @@ func (view *sftpView) editorForHit(hit gfx.ID, pathVisible bool) *text.Editor {
 		return &view.bookmark.fields[index]
 	}
 	folder := view.active()
-	if hit == hitSFTPFilter && !view.dialogOpen() && view.editPath == "" && folder.filterOpen {
+	if hit == hitSFTPFilter && !view.dialogOpen() && folder.filterOpen {
 		return folder.filterInputEditor()
 	}
-	if hit == hitSFTPPath && pathVisible && !view.dialogOpen() && view.editPath == "" && (view.local || !view.busy) {
+	if hit == hitSFTPPath && pathVisible && !view.dialogOpen() && (view.local || !view.busy) {
 		return folder.pathInput()
-	}
-	if hit == hitSFTPEditor && view.editPath != "" && !view.dialogOpen() {
-		return &view.editEditor
 	}
 	if hit == hitSFTPDialogField2 && (view.dialog == sftpDialogSymlink || view.dialog == sftpDialogChown) {
 		return &view.dialogEditor2
 	}
-	if hit != hitSFTPDialogField || view.dialog == sftpDialogNone || view.dialog == sftpDialogDelete || view.dialog == sftpDialogDeleteForce || view.dialog == sftpDialogDiscardEdit || view.dialog == sftpDialogReloadEdit || view.dialog == sftpDialogRemoteChanged || view.dialog == sftpDialogBrowseCreateDirectory || (view.dialog == sftpDialogExtract && view.extractIntoCurrent) {
+	if hit != hitSFTPDialogField || view.dialog == sftpDialogNone || view.dialog == sftpDialogDelete || view.dialog == sftpDialogDeleteForce || view.dialog == sftpDialogBrowseCreateDirectory || (view.dialog == sftpDialogExtract && view.extractIntoCurrent) {
 		return nil
 	}
 	return &view.dialogEditor
@@ -1333,85 +1317,7 @@ func (state *State) openSelectedSFTP(view *sftpView) {
 		state.navigateSFTPDirectory(view, remotePath)
 		return
 	}
-	if state.options.OpenContentWindow != nil {
-		state.openFileWindow(view, remotePath, false)
-		return
-	}
-	if view.worker.OpenText(remotePath) {
-		view.busy = true
-		view.operation = sftpclient.OperationOpenText
-		view.status = fmt.Sprintf(state.messages.SFTPEditOpeningFmt, view.displayFilename(entry.Name))
-		view.errorText = ""
-	} else {
-		view.errorText = state.messages.SFTPUnavailable
-	}
-}
-
-func (state *State) closeSFTPEditor(view *sftpView) {
-	if view.editPath == "" {
-		return
-	}
-	if sftpEditorDirty(view) {
-		view.dialog = sftpDialogDiscardEdit
-		return
-	}
-	resetSFTPEditor(view)
-}
-
-func (state *State) saveSFTPEditor(view *sftpView) {
-	if view.editPath == "" || !sftpEditorDirty(view) {
-		return
-	}
-	state.saveSFTPEditorNow(view)
-}
-
-func (state *State) saveSFTPEditorNow(view *sftpView) {
-	if !view.worker.SaveText(view.editPath, view.editEditor.String(), view.editRevision, view.editUTF8BOM) {
-		view.errorText = state.messages.SFTPUnavailable
-		return
-	}
-	view.busy = true
-	view.operation = sftpclient.OperationSaveText
-	view.status = state.messages.SFTPEditSaving
-	view.errorText = ""
-}
-
-func (state *State) reloadSFTPEditor(view *sftpView) {
-	if view.editPath == "" {
-		return
-	}
-	if sftpEditorDirty(view) {
-		view.dialog = sftpDialogReloadEdit
-		return
-	}
-	state.queueSFTPEditReload(view)
-}
-
-func (state *State) queueSFTPEditReload(view *sftpView) {
-	if !view.worker.OpenText(view.editPath) {
-		view.errorText = state.messages.SFTPUnavailable
-		return
-	}
-	state.closeSFTPDialog(view)
-	view.busy = true
-	view.operation = sftpclient.OperationOpenText
-	view.status = state.messages.SFTPEditReloading
-	view.errorText = ""
-}
-
-func sftpEditorDirty(view *sftpView) bool {
-	return view.editPath != "" && view.editEditor.String() != view.editOriginal
-}
-
-func resetSFTPEditor(view *sftpView) {
-	view.editPath = ""
-	view.editName = ""
-	view.editLocation = ""
-	view.editOriginal = ""
-	view.editRevision = sftpclient.Revision{}
-	view.editUTF8BOM = false
-	view.editEditor = text.Editor{}
-	view.errorText = ""
+	state.openFileWindow(view, remotePath, false)
 }
 
 func (view *sftpView) listing(remotePath string) ([]sftpclient.Entry, bool) {
@@ -3698,16 +3604,6 @@ func (state *State) submitSFTPDialogNow(view *sftpView) {
 			view.detached.createBrowseDirectory()
 		}
 		return
-	case sftpDialogDiscardEdit:
-		state.closeSFTPDialog(view)
-		resetSFTPEditor(view)
-		return
-	case sftpDialogRemoteChanged:
-		state.queueSFTPEditReload(view)
-		return
-	case sftpDialogReloadEdit:
-		state.queueSFTPEditReload(view)
-		return
 	case sftpDialogDownloadConflict:
 		state.resolveSFTPDownloadConflict(view, false)
 		return
@@ -4172,9 +4068,6 @@ func (state *State) pumpSFTP(session *Session) {
 				view.refreshStatus = ""
 				if errors.Is(result.Err, sftpclient.ErrCanceled) {
 					view.status = state.messages.SFTPCanceled
-				} else if errors.Is(result.Err, sftpclient.ErrRemoteChanged) {
-					view.dialog = sftpDialogRemoteChanged
-					view.errorText = state.messages.SFTPEditConflict
 				} else if locateMissing {
 					// The folder the explicit locate was about to validate has gone.
 					// Say so, leave the panel on the server side, and send no cd.
@@ -4289,25 +4182,6 @@ func (state *State) pumpSFTP(session *Session) {
 				state.listSFTP(view, view.path)
 			case sftpclient.OperationOpenDocument:
 				state.saveSFTPEditCopy(view, result.Path, result.Data)
-			case sftpclient.OperationOpenText:
-				view.editPath = result.Path
-				view.editName = path.Base(result.Path)
-				view.editLocation = session.Address + " · " + result.Path
-				view.editOriginal = result.Document.Text
-				view.editRevision = result.Document.Revision
-				view.editUTF8BOM = result.Document.UTF8BOM
-				view.editEditor = text.Editor{}
-				view.editEditor.Insert(result.Document.Text)
-				view.status = state.messages.SFTPEditReady
-				view.errorText = ""
-			case sftpclient.OperationSaveText:
-				view.editOriginal = result.Document.Text
-				view.editRevision = result.Document.Revision
-				view.editUTF8BOM = result.Document.UTF8BOM
-				view.status = state.messages.SFTPEditSaved
-				view.errorText = ""
-				state.fileOpenNotice(view.detached, view.editName, state.messages.SFTPEditSaved, components.ToastSuccess)
-				state.refreshSFTPAfterRemoteSave(view, result.Path)
 			}
 		default:
 			for _, dir := range batchTargetDirs {
@@ -4446,14 +4320,6 @@ func (state *State) scrollSFTP(view *sftpView, event gfx.ScrollEvent) gfx.EventR
 		// The places menu is a page menu; the page owns its wheel.
 		return gfx.EventResult{Handled: true}
 	}
-	if view.editPath != "" && pointInRect(event.X, event.Y, view.editRect) {
-		step := event.DeltaY
-		if event.Pages != 0 {
-			step = event.StepYIn(1, view.editLayout.Content.Height)
-		}
-		view.editLayout.ScrollBy(step)
-		return gfx.EventResult{Handled: true, Repaint: true}
-	}
 	folder := view.active()
 	// The List owns the offset and is part of the workbench page: WindowConfig's
 	// wheel routing finds it under the pointer with the event's own coordinates.
@@ -4493,7 +4359,7 @@ func (state *State) sftpListActivateKey(event gfx.KeyEvent) (gfx.EventResult, bo
 		return gfx.EventResult{}, false
 	}
 	view := session.files
-	if view.editPath != "" || view.dialog != sftpDialogNone {
+	if view.dialog != sftpDialogNone {
 		return gfx.EventResult{}, false
 	}
 	folder := view.active()
@@ -4614,14 +4480,6 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return result, true
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if ok && session.files != nil && !state.modalBlocksPanel() && event.Target == hitSFTPEditor && session.files.editPath != "" && session.files.dialog == sftpDialogNone {
-		// Up, Down, Home, End and the page keys move by the rows the editor wrapped
-		// to; the page field owns that arithmetic now.
-		view := session.files
-		if result := view.editField.Key(event); result.Handled {
-			return result, true
-		}
-	}
 	if !ok || session.files == nil || state.modalBlocksPanel() || event.Repeat {
 		return gfx.EventResult{}, false
 	}
@@ -4654,16 +4512,9 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		}
 		return gfx.EventResult{}, false
 	}
-	// A terminal keeps its own keys: an open editor or panel is no reason to take
+	// A terminal keeps its own keys: an open file panel is no reason to take
 	// Escape away from the shell the user is typing into.
 	if state.terminalSession(event.Target) != nil || state.terminalPageSession(event.Target) != nil {
-		return gfx.EventResult{}, false
-	}
-	if view.editPath != "" {
-		if event.Key == gfx.KeyEscape {
-			state.closeSFTPEditor(view)
-			return gfx.EventResult{Handled: true, Repaint: true}, true
-		}
 		return gfx.EventResult{}, false
 	}
 	switch event.Key {
@@ -4746,7 +4597,7 @@ func (state *State) sftpPathPointer(event gfx.PointerEvent) (gfx.EventResult, bo
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files.editPath != "" || session.files.dialogOpen() || !session.files.local && session.files.busy {
+	if !ok || session.files == nil || state.activeSection != sectionTerminal || state.modalBlocksPanel() || session.files.dialogOpen() || !session.files.local && session.files.busy {
 		return gfx.EventResult{}, false
 	}
 	result := state.startSFTPPathEditing(session.files)
