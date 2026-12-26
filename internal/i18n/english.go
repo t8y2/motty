@@ -4096,6 +4096,7 @@ var englishTools = ToolsMessages{
 	ExtEditRefused:                    "This kind of file would be run, not edited. Use the built-in editor.",
 	ExtEditOpenFailedFmt:              "Could not open %s in the system editor: %s",
 	ExtEditReloadWriteFailedFmt:       "Could not replace the local copy of %s: %s. Close the editor holding it and try again.",
+	ExtEditReloadChangedFmt:           "The local copy of %s changed while the server's version was loading, so it was not replaced. Choose again what to keep.",
 	ExtEditConflictTitle:              "The server's file changed",
 	ExtEditConflictDescriptionFmt:     "%s changed on the server after you opened it. Reloading the server's version discards your changes.",
 	ExtEditReplace:                    "Replace",

@@ -4095,6 +4095,7 @@ var traditionalTools = ToolsMessages{
 	ExtEditRefused:                    "這類檔案會被直接執行而不是編輯，請使用內建編輯器。",
 	ExtEditOpenFailedFmt:              "無法用系統編輯器開啟 %s：%s",
 	ExtEditReloadWriteFailedFmt:       "無法替換 %s 的本機副本：%s。請先關閉佔用它的編輯器再重試。",
+	ExtEditReloadChangedFmt:           "載入伺服器版本期間，%s 的本機副本又發生了變化，因此沒有替換。請重新選擇保留哪個版本。",
 	ExtEditConflictTitle:              "伺服器上的檔案已改變",
 	ExtEditConflictDescriptionFmt:     "%s 在你開啟之後又在伺服器上被改動。重新載入伺服器版本將放棄你的修改。",
 	ExtEditReplace:                    "取代",
