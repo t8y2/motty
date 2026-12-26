@@ -1435,12 +1435,13 @@ func (state *State) toggleSFTPServer() {
 	} else {
 		state.sftpServer.Enabled = false
 	}
-	if wasAll {
-		state.setAgentHostMode(agentHostModeAll)
-		state.syncWebAgentHosts()
-	}
 	state.save()
 	state.reconcileSFTPServer()
+	if wasAll {
+		state.setAgentHostMode(agentHostModeAll)
+		state.save()
+		state.syncWebAgentHosts()
+	}
 }
 
 func (state *State) openSFTPServerConfigure(enableOnSave bool) {
@@ -1538,12 +1539,13 @@ func (state *State) runSFTPServerConfigure(form *formDialog, enableOnSave bool) 
 		User:           user,
 		AuthorizedKeys: authKeysText,
 	}
-	if wasAll {
-		state.setAgentHostMode(agentHostModeAll)
-		state.syncWebAgentHosts()
-	}
 	state.save()
 	state.reconcileSFTPServer()
+	if wasAll {
+		state.setAgentHostMode(agentHostModeAll)
+		state.save()
+		state.syncWebAgentHosts()
+	}
 	return ""
 }
 

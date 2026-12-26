@@ -392,13 +392,31 @@ func (s *Server) commitRemoteUpload(data []byte) error {
 func (s *Server) tryAcquireLock(h *virtualFSHandler) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.lockHolder != nil {
+	if s.closed {
+		return false
+	}
+	if s.lockHolder != nil && time.Since(s.lockModTime) < lockStaleAge {
 		return false
 	}
 	s.lockHolder = h
 	s.lockData = nil
 	s.lockModTime = time.Now()
 	return true
+}
+
+func (s *Server) reclaimStaleLock() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lockHolder == nil {
+		return sftp.ErrSSHFxNoSuchFile
+	}
+	if time.Since(s.lockModTime) < lockStaleAge {
+		return sftp.ErrSSHFxPermissionDenied
+	}
+	s.lockHolder = nil
+	s.lockData = nil
+	s.lockModTime = time.Time{}
+	return nil
 }
 
 func (s *Server) setLockData(h *virtualFSHandler, data []byte) {
@@ -842,6 +860,9 @@ func (h *virtualFSHandler) PosixRename(r *sftp.Request) error {
 func (h *virtualFSHandler) rename(r *sftp.Request, overwrite bool) error {
 	srcPath, srcKind := classifyVirtualPath(r.Filepath)
 	_, dstKind := classifyVirtualPath(r.Target)
+	if srcKind == vpathLock && dstKind == vpathTemp {
+		return h.server.reclaimStaleLock()
+	}
 	if srcKind != vpathTemp || dstKind != vpathCanonical {
 		return sftp.ErrSSHFxPermissionDenied
 	}

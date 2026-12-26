@@ -633,7 +633,7 @@ func acquireRemoteLock(ctx context.Context, cli *sftp.Client, lockPath, tmpName 
 				staleTmp := tempSiblingPath(lockPath) + ".stale"
 				if renErr := cli.Rename(lockPath, staleTmp); renErr == nil {
 					_ = cli.Remove(staleTmp)
-				} else if isSFTPOpUnsupported(renErr) {
+				} else if isSFTPOpUnsupported(renErr) || isSFTPPermissionDenied(renErr) {
 					_ = cli.Remove(lockPath)
 				}
 				continue
