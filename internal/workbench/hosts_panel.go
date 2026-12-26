@@ -232,8 +232,27 @@ func (state *State) hostsPanelFns() *hostsPanel {
 	panel.tree.Node = panel.node
 	panel.tree.Key = panel.key
 	panel.tree.CanDrop = panel.canDrop
+	panel.tree.Header = state.hostsPanelRowPinned
+	panel.tree.RowBackground = state.hostsPanelRowBackground
 	panel.tree.Indent = hostsPanelIndent
 	return panel
+}
+
+// hostsPanelRowPinned reports the rows that head a section of the panel: a group
+// row stays at the top of the list while its hosts scroll under it, so the group
+// can be closed without scrolling back up to it.
+func (state *State) hostsPanelRowPinned(i int) bool {
+	entry, ok := state.hostsPanelEntry(i)
+	return ok && entry.Kind == hostTreeGroup
+}
+
+// hostsPanelRowBackground paints the group rows of the panel, the pinned ones
+// among them, opaque: the hosts scrolling under a pinned group row are hidden.
+func (state *State) hostsPanelRowBackground(i int) gfx.Color {
+	if state.hostsPanelRowPinned(i) {
+		return state.pal.workspace
+	}
+	return gfx.Color{}
 }
 
 // rebuildHostsPanelRows lists the rows the panel shows: the hosts the panel's
