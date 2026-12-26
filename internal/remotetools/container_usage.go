@@ -89,6 +89,11 @@ func ParseContainerUsages(output []byte) ([]ContainerUsage, error) {
 			continue
 		}
 		parts := strings.SplitN(line, "|", 7)
+		if len(parts) == 7 && strings.TrimSpace(parts[1]) == "--" {
+			// Docker could not sample this container, for example because it was
+			// removed meanwhile. The row may lack its ID; the others are good.
+			continue
+		}
 		if len(parts) != 7 || !containerIDPattern.MatchString(parts[0]) {
 			return nil, &Failure{Message: line, Err: ErrMalformed}
 		}
