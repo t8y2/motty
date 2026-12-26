@@ -273,8 +273,10 @@ func TestSFTPMenuAskAIRemoteVsLocalMentionIsolation(t *testing.T) {
 	}
 
 	// 3. Local-only terminal session C (with target still locked to A) -> carries @local-gamma.
-	state.ai.input = text.Editor{}
 	state.openLocalTerminal()
+	state.ai.input = text.Editor{}
+	state.ai.targetSet = true
+	state.ai.target = state.aiSessionInfo(sessionA)
 	sessionC, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok {
 		t.Fatal("failed to open local-only session C")

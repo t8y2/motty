@@ -337,12 +337,14 @@ func (state *State) syncActiveSession() {
 	pane, ok := state.deck.Pane(workspaceID, paneID)
 	if !ok {
 		state.activeSessionID = 0
+		state.syncAISessionSlot()
 		state.syncDetachedModules()
 		state.syncTerminalFocus()
 		return
 	}
 	previous := state.activeSessionID
 	state.activeSessionID = uint32(pane.SessionID)
+	state.syncAISessionSlot()
 	// File transfer reattaches a suspended panel on return, after refreshing
 	// panels that kept their worker. A detached panel stays visible.
 	if state.activeSection != sectionSFTP || state.sidePanelDetached(sidePanelFiles) {

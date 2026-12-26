@@ -2146,6 +2146,7 @@ func (state *State) restoreWorkspace(workspace string) {
 	default:
 		state.activeSection = sectionHosts
 	}
+	state.syncAISessionSlot()
 }
 
 func (state *State) restoreProxies(saved []savedProxy) {

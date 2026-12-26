@@ -3280,6 +3280,7 @@ func (state *State) endSession(id uint32, keepPane bool) {
 			delete(state.managedWorkspaceLayouts, workspaceID)
 			delete(state.ai.openWorkspaces, workspaceID)
 			state.clearWorkspaceBroadcast(workspaceID)
+			state.aiForgetClosedWorkspace(workspaceID)
 		} else if remaining < 2 {
 			state.setTabBroadcast(workspaceID, false)
 			state.nameCollapsedWorkspace(workspaceID)
@@ -3447,6 +3448,7 @@ func (state *State) closeWorkspaceNow(id layoutcore.WorkspaceID) {
 	delete(state.temporaryWorkspaceLayouts, id)
 	delete(state.managedWorkspaceLayouts, id)
 	state.clearWorkspaceBroadcast(id)
+	state.aiForgetClosedWorkspace(id)
 	for _, sessionID := range sessions {
 		state.closeSession(uint32(sessionID))
 	}

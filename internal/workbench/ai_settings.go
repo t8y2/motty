@@ -83,6 +83,7 @@ var (
 	hitAISetRedact         = tree.ID(aiSettingsHits, "ai-set-redact")
 	hitAIInstructions      = tree.ID(aiSettingsHits, "ai-instructions")
 	hitAISaveInstructions  = tree.ID(aiSettingsHits, "ai-save-instructions")
+	hitAISetFollowTab      = tree.ID(aiSettingsHits, "ai-set-follow-tab")
 	hitAISetHistory        = tree.ID(aiSettingsHits, "ai-set-history")
 	hitAISetClearHistory   = tree.ID(aiSettingsHits, "ai-set-clear-history")
 	hitAISetMCPEnabled     = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
@@ -718,10 +719,12 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		if utf8.RuneCountInString(cfg.instructions) <= agent.MaxInstructionRunes {
 			state.aiPut("ai.instructions", cfg.instructions)
 		}
+	case id == hitAISetFollowTab:
+		state.aiPut("ai.follow_tab", onOff(!state.ai.settings.followTab))
 	case id == hitAISetHistory:
 		state.aiPut("ai.history", onOff(!state.ai.settings.keepHistory))
 	case id == hitAISetClearHistory:
-		if state.ai.run == nil {
+		if !state.aiAnyRunActive() {
 			cfg.dialog = aiDialogClear
 		}
 	case id == hitAISetMCPEnabled:
@@ -2062,6 +2065,7 @@ func (state *State) aiClearHistory() {
 	}
 	state.ai.conversations = nil
 	state.aiNewConversation()
+	state.aiClearHistoryInSlots()
 	cfg.clearedDone = true
 	state.aiSettingsChanged()
 }
