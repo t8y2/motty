@@ -225,6 +225,15 @@ func (d *fileDocument) declareEditWindow() {
 	d.owner.declareNoteExit()
 }
 
+// Resolve the active comparison warning at paint time, without replacing an
+// unrelated document error or storing a translation across language changes.
+func (d *fileDocument) visibleProblem() string {
+	if d.problem == "" && d.comparison.active && d.comparison.oversized {
+		return d.owner.messages.FileWindow.CompareLimit
+	}
+	return d.problem
+}
+
 func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 	theme, m := d.owner.Theme(), d.owner.messages.FileWindow
 	d.ui.saveMenuTrigger, d.ui.saveMenuDeclared = ui.Box{}, false
@@ -236,7 +245,7 @@ func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 			ui.Divider().Background(theme.Border)
 		}
 		d.declareLocationRow()
-		problem := d.problem
+		problem := d.visibleProblem()
 		if problem == "" && d.endpointWarning {
 			problem = m.EndpointStale
 		}
@@ -725,8 +734,8 @@ func (d *fileDocument) declareComparisonWindow() {
 		ui.Column().Grow(1).Shrink(1).Pad(12).Gap(8).Children(func() {
 			ui.Text(d.name).FontSize(18).Bold().Color(theme.Foreground).Ellipsis().LineHeight(32).
 				HitWith(hitDocumentLocation, d.name, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: d.source + " · " + d.location})
-			if d.problem != "" {
-				ui.Paragraph(d.problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
+			if problem := d.visibleProblem(); problem != "" {
+				ui.Paragraph(problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
 			}
 			ui.Row().Height(28).Gap(10).Items(ui.Center).Children(func() {
 				ui.Text(m.ServerVersion).Grow(1).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(theme.MutedForeground).Ellipsis()
@@ -1055,8 +1064,7 @@ func (d *fileDocument) refreshComparison() {
 	}
 	if !fileDiffWithinLimit(d.editor.String()) {
 		d.comparison.oversized = true
-		d.problem = d.owner.messages.FileWindow.CompareLimit
-		d.notices.show(d.name, d.problem, components.ToastWarning)
+		d.notices.show(d.name, d.owner.messages.FileWindow.CompareLimit, components.ToastWarning)
 		d.invalidateWindows()
 		return
 	}

@@ -1312,19 +1312,13 @@ func (d *fileDocument) scheduleDiff() {
 		c.generation++
 		c.pending = false
 		if !c.oversized {
-			d.problem = d.owner.messages.FileWindow.CompareLimit
-			d.notices.show(d.name, d.problem, components.ToastWarning)
+			d.notices.show(d.name, d.owner.messages.FileWindow.CompareLimit, components.ToastWarning)
 		}
 		c.oversized = true
 		d.invalidateWindows()
 		return
 	}
-	if c.oversized {
-		c.oversized = false
-		if d.problem == d.owner.messages.FileWindow.CompareLimit {
-			d.problem = ""
-		}
-	}
+	c.oversized = false
 	if c.computedSet && value == c.computedValue {
 		if c.timer != nil {
 			c.timer.Stop()
