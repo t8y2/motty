@@ -2809,6 +2809,76 @@ func TestSFTPLocateTerminalBackgroundMenu(t *testing.T) {
 	}
 }
 
+func TestSFTPLocateTerminalAfterErasingInput(t *testing.T) {
+	for _, tc := range []struct {
+		name, initialEcho string
+		keys, output      []string
+		wantLocate        bool
+	}{
+		{"backspace", "x", []string{"\x7f"}, []string{"\b \b"}, true},
+		{"ctrl-u", "x", []string{"\x15"}, []string{"\b\x1b[K"}, true},
+		{"delayed separate echoes", "", []string{"\x7f"}, []string{"x", "\b \b"}, true},
+		{"delayed one write", "", []string{"\x15"}, []string{"x\b\x1b[K"}, true},
+		{"redraw only", "", []string{"\x7f"}, []string{"\r\x1b[Kuser@host:~$ "}, false},
+		{"other text", "", []string{"\x15"}, []string{"y\b \b"}, false},
+		{"right prompt", "", []string{"\x7f"}, []string{"\x1b[20Cx\x1b[21D\x1b[K"}, false},
+		{"new typing before erase echo", "x", []string{"\x7f", "z"}, []string{"\b \b"}, false},
+		{"ctrl-u with a suffix", "x", []string{"\x1b[D", "\x15"}, []string{"\b"}, false},
+		{"history recall", "x", []string{"\x1b[A", "\x15"}, []string{"\b\x1b[K"}, false},
+		{"changed prompt", "x", []string{"\x7f"}, []string{"\r\x1b[2KNOT-A-PROMPT!"}, false},
+		// Restore the cursor to the empty first row while a second edit row remains.
+		{"lower edit row", "x", []string{"\x15"}, []string{"\x1b[?2004h\b\x1b[K\x1b7\r\nsuffix\x1b8"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, session, fake, _ := openTestSFTP(t)
+			shell := fake.shell(t)
+			now := time.Second
+			state.options.Now = func() time.Duration { return now }
+			seedIdlePrompt(t, state, session, shell)
+			state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "x"})
+			if tc.initialEcho != "" {
+				shell.say(tc.initialEcho)
+				state.Wake()
+			}
+			state.Click(hitSFTPLocateTerminal)
+			if session.files.busy || folderSyncInput(shell) != "x" {
+				t.Fatal("locate accepted an unfinished command")
+			}
+			for _, key := range tc.keys {
+				if !state.typed(session, []byte(key)) {
+					t.Fatalf("shell rejected %q", key)
+				}
+			}
+			before := folderSyncInput(shell)
+			for _, output := range tc.output {
+				now += time.Second
+				state.Click(hitSFTPLocateTerminal)
+				if session.files.busy || folderSyncInput(shell) != before {
+					t.Fatal("locate accepted an unacknowledged erase")
+				}
+				shell.say(output)
+				state.Wake()
+			}
+			if state.terminalLocateReady(session) {
+				t.Fatal("locate accepted before the prompt settled")
+			}
+			now += time.Second
+			if state.terminalDirectoryReady(session) || state.terminalExecuteReady(session) {
+				t.Fatal("erasing text must not arm automatic following or file execution")
+			}
+			state.Click(hitSFTPLocateTerminal)
+			waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy })
+			want := ""
+			if tc.wantLocate {
+				want = "builtin cd -- '/home/test'\r"
+			}
+			if got := strings.TrimPrefix(folderSyncInput(shell), before); got != want {
+				t.Fatalf("locate after edit sent %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestSFTPLocateFromLocalTerminal(t *testing.T) {
 	firstDir := t.TempDir()
 	secondDir := t.TempDir()

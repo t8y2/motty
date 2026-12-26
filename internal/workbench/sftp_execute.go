@@ -157,7 +157,8 @@ func (state *State) terminalExecuteReady(session *Session) bool {
 	if t.screen != nil && cmdhistory.PasswordPrompt(strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))) {
 		return false
 	}
-	return state.terminalLocateReady(session)
+	// Only an explicit folder locate may retry after an erased edit.
+	return !t.promptDirty && state.terminalLocateReady(session)
 }
 
 func isHostExecuteShell(s *Session) bool {
