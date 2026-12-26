@@ -24,7 +24,7 @@ const (
 	mcpSavedRoots  = "MOTTY_MCP_SAVED_ROOTS"
 )
 
-// A replacement needs the original target hashes even when the directories
+// A replacement needs the original target bindings even when the directories
 // are offline. Keep them out of the command line and the client's protocol.
 func mcpWorkerEnv(resume string, previous *mcp.WorkerState) []string {
 	mode := "start"

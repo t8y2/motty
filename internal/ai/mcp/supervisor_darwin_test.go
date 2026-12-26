@@ -128,12 +128,10 @@ func (c supervisorClient) expect(want string) {
 	}
 }
 
-func startTestSupervisor(t *testing.T) supervisorClient {
-	t.Helper()
-	dir := t.TempDir()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+func testSupervisor(dir string) Supervisor {
 	path := filepath.Join(dir, "update")
-	s := Supervisor{
+	return Supervisor{
+		Log:            io.Discard,
 		StartupTimeout: 2 * time.Second,
 		Pending: func() bool {
 			_, err := os.Stat(path)
@@ -163,6 +161,13 @@ func startTestSupervisor(t *testing.T) supervisorClient {
 			return cmd, commit, nil
 		},
 	}
+}
+
+func startTestSupervisor(t *testing.T) supervisorClient {
+	t.Helper()
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	s := testSupervisor(dir)
 	in, requests := io.Pipe()
 	output, replies := io.Pipe()
 	done := make(chan error, 1)
@@ -293,6 +298,86 @@ func TestSupervisorLosesWorkerDuringStatus(t *testing.T) {
 	c.expect("version=2 protocol=2025-03-26 owner=true")
 }
 
+// Enter the input branch directly so the test doesn't depend on which ready
+// channel select picks. An open pipe after EOF catches writes to the old worker.
+func TestSupervisorExitAtForward(t *testing.T) {
+	for _, failure := range []string{"EOF", "zero", "zero-no-replacement", "partial"} {
+		t.Run(failure, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			dir := t.TempDir()
+			var out strings.Builder
+			s := workerSlot{Supervisor: testSupervisor(dir), out: &out, pending: make(map[uint64]pendingLine)}
+			if err := s.replace(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer s.stop()
+			s.state.Resume = "2025-03-26:roots"
+			old := s.current
+			frames := make(chan workerFrame)
+			old.frames = frames
+			data := workerCall
+			if failure == "EOF" {
+				close(frames)
+			} else {
+				r, w, err := os.Pipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				old.in.Close()
+				old.in = w
+				switch failure {
+				case "partial":
+					// Force a short write by closing the reader after the first
+					// bytes of a frame larger than the pipe buffer.
+					data += strings.Repeat(" ", 1<<20)
+					go func() {
+						var b [1]byte
+						r.Read(b[:])
+						r.Close()
+					}()
+				case "zero":
+					r.Close()
+					s.pending[1] = pendingLine{id: json.RawMessage("1")}
+				case "zero-no-replacement":
+					r.Close()
+					s.Pending = nil // fail the replacement, not a pre-send update check
+					if err := os.WriteFile(filepath.Join(dir, "update"), []byte("exit"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := s.forward(ctx, workerFrame{Seq: 2, Data: []byte(data)}); err != nil {
+				t.Fatal(err)
+			}
+			if failure == "partial" || failure == "zero-no-replacement" {
+				want := "outcome unknown"
+				if failure == "zero-no-replacement" {
+					want = "request not sent"
+				}
+				if !strings.Contains(out.String(), want) || !strings.Contains(out.String(), `"id":"rpc"`) || s.current != nil || len(s.pending) != 0 {
+					t.Fatalf("unexpected failure or replay: %s", out.String())
+				}
+				return
+			}
+			if s.current == nil || s.current == old || len(s.pending) != 1 || string(s.pending[2].id) != `"rpc"` {
+				t.Fatalf("first request did not go to a replacement: %s", out.String())
+			}
+			if failure == "zero" && (!strings.Contains(out.String(), `"id":1`) || !strings.Contains(out.String(), "outcome unknown")) {
+				t.Fatalf("lost the older in-flight request: %s", out.String())
+			}
+			select {
+			case f := <-s.current.frames:
+				if f.Seq != 2 || !strings.Contains(string(f.Data), "protocol=2025-03-26 owner=true") {
+					t.Fatalf("replacement did not answer: %s", f.Data)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		})
+	}
+}
+
 func TestSupervisorDoesNotReplay(t *testing.T) {
 	c := startTestSupervisor(t)
 	c.mark("crash", "")
@@ -327,9 +412,11 @@ func TestSupervisorBatchRecovery(t *testing.T) {
 	}
 	const notice = `{"jsonrpc":"2.0","method":"notifications/initialized"}`
 	const ping = `{"jsonrpc":"2.0","id":9007199254740993,"method":"ping"}`
+	const missingMethod = `{"jsonrpc":"2.0","id":"missing"}`
+	const response = `{"jsonrpc":"2.0","id":4,"error":{"code":-1,"message":"ignored"}}`
 	c.mark("crash", "")
-	c.send("[" + workerCall + "," + notice + "," + ping + "]")
-	expectErrors("outcome unknown", `"rpc"`, "9007199254740993")
+	c.send("[" + workerCall + "," + notice + "," + missingMethod + "," + response + "," + ping + "]")
+	expectErrors("outcome unknown", `"rpc"`, `"missing"`, "9007199254740993")
 	if err := os.Remove(filepath.Join(c.dir, "crash")); err != nil {
 		t.Fatal(err)
 	}
@@ -338,6 +425,8 @@ func TestSupervisorBatchRecovery(t *testing.T) {
 	// request. Notifications and client responses need no reply.
 	c.mark("update", "exit")
 	c.send("[" + notice + "]")
+	c.send("[" + response + "," + missingMethod + "]")
+	expectErrors("request not sent", `"missing"`)
 	c.send(`[{"jsonrpc":"2.0","id":4,"result":{}},` + ping + "]")
 	expectErrors("request not sent", "9007199254740993")
 	c.mark("update", "2")

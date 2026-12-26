@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"motty/internal/ai/gate"
@@ -135,10 +137,25 @@ func (b *agentBackend) currentAccess() *agentAccess {
 	return readOnlyAccess
 }
 
+type savedRootProbeMode uint8
+
+const (
+	probeSavedNone savedRootProbeMode = iota
+	probeSavedChanged
+	probeSavedInactive
+	probeSavedAll
+)
+
+const savedRootRestoreWait = 250 * time.Millisecond
+
 // refreshAccess reads the level and the allowed directories from ai.db and
 // publishes them. An error leaves the last access in place for the caller to
 // refuse on: a level that could not be read allows nothing new.
 func (b *agentBackend) refreshAccess() error {
+	return b.refreshAccessMode(probeSavedInactive)
+}
+
+func (b *agentBackend) refreshAccessMode(probe savedRootProbeMode) error {
 	if b.auditLog == nil {
 		return errors.New("the settings cannot be read")
 	}
@@ -167,18 +184,30 @@ func (b *agentBackend) refreshAccess() error {
 	if err != nil {
 		return err
 	}
-	// A supervised worker must also notice a disconnected volume coming
-	// back, or a symlink changing target without a change to ai.db.
-	savedChanged := b.savedRoots == nil || saved != *b.savedRoots
-	if savedChanged || len(b.savedRootPins) > 0 {
-		if b.options.httpClient == "" {
-			if err := b.refreshSavedRoots(saved, savedChanged); err != nil {
-				return err
-			}
-		} else {
-			b.savedRootsUsable, _ = validateTransferRoots([]string{saved})
-		}
+	first := b.savedRoots == nil
+	savedChanged := first || saved != *b.savedRoots
+	if savedChanged {
 		b.savedRoots = &saved
+		if b.options.httpClient != "" {
+			b.savedDirs, _ = validateTransferRoots([]string{saved})
+		} else {
+			b.configureSavedRootsLocked(saved, first)
+		}
+	}
+	// A volume can return without a settings edit or an explicit tools/list.
+	// Ordinary calls only recheck inactive directories so healthy mounts are
+	// not hammered or disrupted by audit writes; tools/list rechecks all.
+	if !first && b.options.Reload.Supervised {
+		switch {
+		case probe == probeSavedAll || (savedChanged && probe != probeSavedNone):
+			b.checkSavedRootsLocked(savedRootsAll)
+		case probe == probeSavedInactive:
+			b.checkSavedRootsLocked(savedRootsInactive)
+		case probe == probeSavedChanged:
+			// A prior canReload sync may have recorded a newly added path
+			// without probing it; pick it up here without re-probing on audit writes.
+			b.checkSavedRootsLocked(savedRootsUnpinned)
+		}
 	}
 	level := mcpModeFromSetting(mode)
 	if limit := b.options.AccessLimit; limit != "" && agentModeRank(mcpModeFromSetting(limit)) < agentModeRank(level) {
@@ -186,18 +215,326 @@ func (b *agentBackend) refreshAccess() error {
 	}
 	b.applyAccessLocked(&agentAccess{
 		mode:  level,
-		roots: mergeTransferRoots(b.commandRoots, b.savedRootsUsable),
+		roots: mergeTransferRoots(b.commandRoots, b.savedDirs),
 	})
-	if savedChanged && b.savedRootsChanged != nil {
-		b.savedRootsChanged()
+	return nil
+}
+
+// A transfer waiting on a newly added or slow mount can stop needing it
+// after a settings edit or when another grant becomes usable.
+func (b *agentBackend) notifySavedRootWaitersLocked() {
+	if b.savedRootUpdates != nil {
+		close(b.savedRootUpdates)
+	}
+	b.savedRootUpdates = make(chan struct{})
+}
+
+// Supervised workers need a synchronous check only on the original launch
+// for --allow-tool. Restores start with the original bindings and verify
+// retained paths asynchronously (briefly bounded before Ready). A live
+// settings edit revokes removed paths at once.
+func (b *agentBackend) configureSavedRootsLocked(saved string, first bool) {
+	paths := parseTransferRoots(saved)
+	if b.options.Reload.Supervised {
+		b.notifySavedRootWaitersLocked()
+	}
+	if b.options.Reload.Supervised && (!first || b.options.Reload.Restoring) {
+		// Any caller needing checks for the new settings queues them next.
+		for _, check := range b.savedRootQueue {
+			close(check.done)
+		}
+		b.savedRootQueue = nil
+		previous := make(map[string]agentTransferRoot, len(b.savedDirs))
+		for _, root := range b.savedDirs {
+			previous[root.configured] = root
+		}
+		b.savedDirs = nil
+		pins := make(map[string]string)
+		seen := make(map[string]bool, len(paths))
+		for _, path := range paths {
+			if !filepath.IsAbs(path) {
+				continue
+			}
+			path = filepath.Clean(path)
+			if seen[path] {
+				continue
+			}
+			seen[path] = true
+			if target, retained := b.savedRootPins[path]; retained {
+				pins[path] = target
+			}
+			root := previous[path]
+			root.configured = path
+			b.savedDirs = append(b.savedDirs, root)
+		}
+		for path, check := range b.savedRootChecks {
+			check.again = false
+			if !seen[path] {
+				check.discard = true
+			}
+		}
+		changed := !maps.Equal(b.savedRootPins, pins)
+		b.savedRootPins = pins
+		if changed && b.savedRootsChanged != nil {
+			b.savedRootsChanged()
+		}
+		return
+	}
+
+	b.savedDirs = nil
+	if b.options.Reload.Supervised {
+		b.savedRootPins = make(map[string]string)
+	}
+	seen := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		if filepath.IsAbs(path) {
+			clean := filepath.Clean(path)
+			if seen[clean] {
+				continue
+			}
+			seen[clean] = true
+		}
+		root, err := validateTransferRoot(path)
+		if err != nil {
+			fmt.Fprintln(b.options.Log, "motty mcp-serve: ignoring the allowed transfer directory:", err)
+			if b.options.Reload.Supervised && filepath.IsAbs(path) {
+				b.savedRootPins[filepath.Clean(path)] = "" // unavailable at first grant
+			}
+			continue
+		}
+		if b.options.Reload.Supervised {
+			root.verifyTarget = true
+			b.savedRootPins[root.configured] = root.resolved
+		}
+		b.savedDirs = append(b.savedDirs, root)
+	}
+}
+
+type savedRootCheck struct {
+	path    string
+	done    chan struct{} // closed after publishing or discarding the result
+	again   bool          // coalesce concurrent refreshes into one follow-up
+	discard bool          // path was removed while this probe was in flight
+}
+
+type savedRootCheckFilter uint8
+
+const (
+	savedRootsAll savedRootCheckFilter = iota
+	savedRootsInactive
+	savedRootsPinned
+	savedRootsUnpinned
+)
+
+func (b *agentBackend) checkSavedRoots(filter savedRootCheckFilter) {
+	b.accessMu.Lock()
+	defer b.accessMu.Unlock()
+	b.checkSavedRootsLocked(filter)
+}
+
+// probeRetainedSavedRoots verifies previously pinned directories on restore
+// with a short bounded wait so healthy and offline local paths settle before
+// Ready without letting a hung mount delay startup. It probes only paths
+// already in savedRootPins so Ready.SavedRoots cannot change before handshake.
+func (b *agentBackend) probeRetainedSavedRoots(ctx context.Context) {
+	b.accessMu.Lock()
+	checks := b.checkSavedRootsLocked(savedRootsPinned)
+	b.accessMu.Unlock()
+	if len(checks) == 0 {
+		return
+	}
+	wait := b.restoreProbeWait
+	if wait <= 0 {
+		wait = savedRootRestoreWait
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for _, check := range checks {
+		select {
+		case <-check.done:
+		case <-ctx.Done():
+			return
+		case <-b.transferCtx.Done():
+			return
+		case <-timer.C:
+			return
+		}
+	}
+}
+
+func (b *agentBackend) checkSavedRootsLocked(filter savedRootCheckFilter) []*savedRootCheck {
+	if b.savedRoots == nil || b.transferCtx.Err() != nil {
+		return nil
+	}
+	var checks []*savedRootCheck
+	for _, root := range b.savedDirs {
+		switch filter {
+		case savedRootsInactive:
+			if root.resolved != "" {
+				continue
+			}
+		case savedRootsPinned:
+			if b.savedRootPins[root.configured] == "" {
+				continue
+			}
+		case savedRootsUnpinned:
+			if _, pinned := b.savedRootPins[root.configured]; pinned {
+				continue
+			}
+		}
+		if check := b.savedRootChecks[root.configured]; check != nil {
+			check.again = true
+			checks = append(checks, check)
+			continue
+		}
+		if check := b.queueSavedRootLocked(root.configured); check != nil {
+			checks = append(checks, check)
+		}
+	}
+	b.startSavedRootChecksLocked()
+	return checks
+}
+
+func (b *agentBackend) scheduledSavedRootLocked(path string) *savedRootCheck {
+	if check := b.savedRootChecks[path]; check != nil {
+		return check
+	}
+	for _, check := range b.savedRootQueue {
+		if check.path == path {
+			return check
+		}
 	}
 	return nil
+}
+
+func (b *agentBackend) queueSavedRootLocked(path string) *savedRootCheck {
+	if target, bound := b.savedRootPins[path]; bound && target == "" {
+		return nil // first grant could not establish a target
+	}
+	if check := b.scheduledSavedRootLocked(path); check != nil {
+		return check
+	}
+	check := &savedRootCheck{path: path, done: make(chan struct{})}
+	b.savedRootQueue = append(b.savedRootQueue, check)
+	return check
+}
+
+// Bound concurrent probes for the current settings without letting already-
+// removed hung mounts starve replacements. At most one probe runs per path.
+func (b *agentBackend) startSavedRootChecksLocked() {
+	if b.savedRootChecks == nil {
+		b.savedRootChecks = make(map[string]*savedRootCheck)
+	}
+	active := 0
+	for _, check := range b.savedRootChecks {
+		if !check.discard {
+			active++
+		}
+	}
+	for len(b.savedRootQueue) > 0 && active < maxAgentTransferRoots {
+		i := slices.IndexFunc(b.savedRootQueue, func(check *savedRootCheck) bool {
+			_, pinned := b.savedRootPins[check.path]
+			return !pinned
+		})
+		i = max(i, 0) // FIFO when every remaining path already has a pin
+		check := b.savedRootQueue[i]
+		b.savedRootQueue = slices.Delete(b.savedRootQueue, i, i+1)
+		b.savedRootChecks[check.path] = check
+		active++
+		go b.runSavedRootCheck(check)
+	}
+}
+
+func (b *agentBackend) runSavedRootCheck(check *savedRootCheck) {
+	root, err := b.probeSavedRoot(check.path)
+	b.accessMu.Lock()
+	defer b.accessMu.Unlock()
+	defer close(check.done)
+	delete(b.savedRootChecks, check.path)
+	if b.transferCtx.Err() != nil {
+		return
+	}
+	// Removing and re-granting a path creates a new authorization, even
+	// if the setting returned to its previous value.
+	if !check.discard {
+		if err != nil {
+			root = agentTransferRoot{configured: check.path}
+		}
+		b.applySavedRootLocked(root, err == nil)
+	}
+	if check.again {
+		b.queueSavedRootLocked(check.path)
+	}
+	b.startSavedRootChecksLocked()
+}
+
+func (b *agentBackend) applySavedRootLocked(root agentTransferRoot, probed bool) {
+	retargeted := false
+	if prior, bound := b.savedRootPins[root.configured]; !bound {
+		pins := maps.Clone(b.savedRootPins)
+		if pins == nil {
+			pins = make(map[string]string)
+		}
+		pins[root.configured] = root.resolved
+		b.savedRootPins = pins
+		if b.savedRootsChanged != nil {
+			b.savedRootsChanged()
+		}
+	} else if root.resolved != prior {
+		// Confirmed retargeting cancels active transfers for this directory;
+		// a transient probe error only disables new transfers while retaining
+		// the original pin.
+		retargeted = probed && prior != ""
+		root.resolved = ""
+	}
+	// The first matching directory decides how to resolve a path. A faster
+	// parent directory must not move ahead of an explicitly granted symlink.
+	i := slices.IndexFunc(b.savedDirs, func(r agentTransferRoot) bool { return r.configured == root.configured })
+	if i < 0 {
+		return
+	}
+	if !probed {
+		retargeted = b.savedDirs[i].retargeted
+	}
+	root.retargeted = retargeted
+	if b.savedDirs[i].resolved == root.resolved && b.savedDirs[i].retargeted == root.retargeted {
+		return
+	}
+	root.verifyTarget = true
+	b.savedDirs[i] = root
+	b.applyAccessLocked(&agentAccess{
+		mode:  b.currentAccess().mode,
+		roots: mergeTransferRoots(b.commandRoots, b.savedDirs),
+	})
+	if root.resolved != "" {
+		b.notifySavedRootWaitersLocked()
+	}
+}
+
+// retainedTransferRootsLocked returns the roots that remain authorized for
+// transfers already in flight: every currently active root, plus any
+// supervised saved directory that is still configured and has not been
+// confirmed retargeted (only transiently offline).
+func (b *agentBackend) retainedTransferRootsLocked(active []agentTransferRoot) []agentTransferRoot {
+	if !b.options.Reload.Supervised {
+		return active
+	}
+	retained := slices.Clone(active)
+	for _, root := range b.savedDirs {
+		if root.resolved != "" || root.retargeted {
+			continue
+		}
+		if pin := b.savedRootPins[root.configured]; pin != "" {
+			retained = append(retained, agentTransferRoot{configured: root.configured, resolved: pin})
+		}
+	}
+	return retained
 }
 
 // applyAccessLocked publishes next. Lowering the level cancels the background
 // work the earlier one started: a job or transfer that ran without approval
 // must not keep running once the user took that away. A transfer whose folder
-// was removed is canceled too. The caller holds accessMu.
+// was removed or confirmed retargeted is canceled too. The caller holds accessMu.
 func (b *agentBackend) applyAccessLocked(next *agentAccess) {
 	previous := b.currentAccess()
 	changed := previous.catalog == nil || previous.offers(b.options) != next.offers(b.options)
@@ -207,6 +544,7 @@ func (b *agentBackend) applyAccessLocked(next *agentAccess) {
 	}
 	b.access.Store(next)
 	lowered := agentModeRank(next.mode) < agentModeRank(previous.mode)
+	retained := b.retainedTransferRootsLocked(next.roots)
 	b.mu.Lock()
 	if lowered {
 		for _, job := range b.jobs {
@@ -215,7 +553,7 @@ func (b *agentBackend) applyAccessLocked(next *agentAccess) {
 	}
 	for _, task := range b.transfers {
 		task.mu.Lock()
-		if task.cancel != nil && task.workingLocked() && (lowered || !withinTransferRoots(task.value.LocalPath, next.roots)) {
+		if task.cancel != nil && task.workingLocked() && (lowered || !withinTransferRoots(task.value.LocalPath, retained)) {
 			task.value.CancelRequested = true
 			task.cancel()
 		}
@@ -284,7 +622,7 @@ func (b *agentBackend) watchAccess() (stop func()) {
 			if !relevant {
 				continue
 			}
-			if err := b.refreshAccess(); err != nil {
+			if err := b.refreshAccessMode(probeSavedChanged); err != nil {
 				fmt.Fprintln(b.options.Log, "motty mcp-serve: keeping the access level read earlier:", err)
 			}
 		}

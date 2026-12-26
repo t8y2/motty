@@ -105,6 +105,10 @@ type Config struct {
 	// OnToolsList, if set, is called for each tools/list the server answers:
 	// it tells a caller that a client reached the server and saw its tools.
 	OnToolsList func()
+	// RefreshTool, if set, is called when tools/call names a tool missing from
+	// the current catalog so the server can publish a pending update before
+	// rejecting the call.
+	RefreshTool func(context.Context, string, []byte) error
 }
 
 // Server is the MCP HTTP server.
@@ -120,6 +124,7 @@ type Server struct {
 	allowRemote        bool
 	masterLoopbackOnly bool
 	onToolsList        func()
+	refreshTool        func(context.Context, string, []byte) error
 
 	// catalog is the tools offered now. SetTools replaces it as a whole, so a
 	// tools/list and the tools/call that follows it see one consistent list.
@@ -168,6 +173,7 @@ func New(cfg Config) (*Server, error) {
 		allowRemote:        cfg.AllowRemote,
 		masterLoopbackOnly: cfg.MasterLoopbackOnly,
 		onToolsList:        cfg.OnToolsList,
+		refreshTool:        cfg.RefreshTool,
 		sessions:           make(map[string]uint64),
 	}
 	s.guidance = cfg.Instructions
@@ -544,6 +550,10 @@ type rpcRequest struct {
 	Error   json.RawMessage `json:"error"`
 }
 
+func (req rpcRequest) isResponse() bool {
+	return req.Method == "" && (len(req.Result) > 0 || len(req.Error) > 0)
+}
+
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
@@ -623,7 +633,7 @@ func (s *Server) handleMessage(ctx context.Context, raw []byte) []byte {
 		return errorResponse(nil, codeInvalidRequest, "id must be a string or a number")
 	}
 	// A response from the client (to a request we never send) is ignored.
-	if req.Method == "" && (len(req.Result) > 0 || len(req.Error) > 0) {
+	if req.isResponse() {
 		return nil
 	}
 	if req.JSONRPC != "2.0" || req.Method == "" {
@@ -779,18 +789,24 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (json.Raw
 	if p.Name == "" {
 		return nil, &rpcError{codeInvalidParams, "name is required"}
 	}
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	// Shutdown cancels every call, including ones served through Handler alone.
+	defer context.AfterFunc(s.base, cancel)()
 	if !s.catalog.Load().allowed[p.Name] {
-		return nil, &rpcError{codeInvalidParams, "unknown tool: " + p.Name}
+		if s.refreshTool != nil {
+			if err := s.refreshTool(ctx, p.Name, p.Arguments); err != nil {
+				return toolResult(err.Error(), true), nil
+			}
+		}
+		if !s.catalog.Load().allowed[p.Name] {
+			return nil, &rpcError{codeInvalidParams, "unknown tool: " + p.Name}
+		}
 	}
 	args := strings.TrimSpace(string(p.Arguments))
 	if args != "" && args != "null" && args[0] != '{' {
 		return nil, &rpcError{codeInvalidParams, "arguments must be an object"}
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
-	defer cancel()
-	// Shutdown cancels every call, including ones served through Handler alone.
-	defer context.AfterFunc(s.base, cancel)()
 
 	done := make(chan gate.Result, 1)
 	s.activeTools.Add(1)

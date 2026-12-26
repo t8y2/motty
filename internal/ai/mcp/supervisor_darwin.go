@@ -43,11 +43,16 @@ func (p *workerProcess) stop() {
 	p.cmd.Wait()
 }
 
-func (p *workerProcess) send(f workerFrame) error {
-	if err := p.in.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		return err
+// Only a zero-byte failure proves the worker could not have seen the request.
+func (p *workerProcess) send(f workerFrame) (int, error) {
+	data, err := json.Marshal(f)
+	if err != nil {
+		return 0, err
 	}
-	return json.NewEncoder(p.in).Encode(f)
+	if err := p.in.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return 0, err
+	}
+	return p.in.Write(append(data, '\n'))
 }
 
 // An update can add or remove paths. It cannot change the grant for a
@@ -160,6 +165,7 @@ type workerSlot struct {
 	Supervisor
 	current *workerProcess
 	state   *WorkerState
+	pending map[uint64]pendingLine
 	retry   time.Time
 	out     io.Writer
 }
@@ -182,9 +188,17 @@ type pendingLine struct {
 	batch []json.RawMessage
 }
 
+func pendingID(item []byte) json.RawMessage {
+	var req rpcRequest
+	if json.Unmarshal(item, &req) != nil || len(req.ID) == 0 || !validID(req.ID) || req.isResponse() {
+		return nil
+	}
+	return req.ID
+}
+
 func pendingRequests(line []byte) pendingLine {
 	if line[0] != '[' {
-		return pendingLine{id: lineID(line)}
+		return pendingLine{id: pendingID(line)}
 	}
 	var items []json.RawMessage
 	if json.Unmarshal(line, &items) != nil || len(items) > maxBatch {
@@ -192,9 +206,8 @@ func pendingRequests(line []byte) pendingLine {
 	}
 	var pending pendingLine
 	for _, item := range items {
-		var req rpcRequest
-		if json.Unmarshal(item, &req) == nil && req.Method != "" && len(req.ID) > 0 && validID(req.ID) {
-			pending.batch = append(pending.batch, req.ID)
+		if id := pendingID(item); id != nil {
+			pending.batch = append(pending.batch, id)
 		}
 	}
 	return pending
@@ -266,12 +279,87 @@ func (s *workerSlot) prepare(ctx context.Context) error {
 	return s.replace(ctx)
 }
 
+func (s *workerSlot) lost() error {
+	s.stop()
+	for seq, line := range s.pending {
+		delete(s.pending, seq)
+		if err := s.fail(line, "Motty worker stopped; outcome unknown, request not retried"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *workerSlot) receive(f workerFrame, ok bool) error {
+	if !ok {
+		return s.lost()
+	}
+	if f.SavedRoots != nil {
+		s.updateSavedRoots(f.SavedRoots)
+		return nil
+	}
+	if f.Seq != 0 {
+		delete(s.pending, f.Seq)
+		s.state.Resume = f.Resume
+	} else if len(f.Data) == 0 {
+		s.current.checking = false // late status, recheck on next input
+	}
+	return s.write(f.Data)
+}
+
+func (s *workerSlot) forward(ctx context.Context, frame workerFrame) error {
+	// Client input can win the select even with EOF already waiting. Consume
+	// ready replies and settings in order before deciding which worker to use.
+drain:
+	for s.current != nil {
+		select {
+		case f, ok := <-s.current.frames:
+			if err := s.receive(f, ok); err != nil {
+				return err
+			}
+		default:
+			break drain
+		}
+	}
+	requests := pendingRequests(frame.Data)
+	for attempt := 0; attempt < 2; attempt++ {
+		if len(s.pending) == 0 {
+			if err := s.prepare(ctx); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if s.current != nil && !errors.Is(err, errStatusTimeout) {
+					return err
+				}
+				fmt.Fprintln(s.Log, "motty mcp-serve: cannot reach worker:", err)
+				break
+			}
+		}
+		n, err := s.current.send(frame)
+		if n > 0 {
+			s.pending[frame.Seq] = requests
+		}
+		if err == nil {
+			return nil
+		}
+		// Older calls and any partial write have an unknown outcome. Only
+		// this line, if completely unsent, may go to a replacement once.
+		if err := s.lost(); err != nil {
+			return err
+		}
+		if n > 0 {
+			return nil
+		}
+	}
+	return s.fail(requests, "Motty worker unavailable; request not sent")
+}
+
 // Serve serializes handoffs and client writes, while the worker dispatches
 // requests concurrently. At most one worker ever receives a given line.
 func (supervisor Supervisor) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	s := workerSlot{Supervisor: supervisor, out: out}
+	s := workerSlot{Supervisor: supervisor, out: out, pending: make(map[uint64]pendingLine)}
 	if s.StartupTimeout == 0 {
 		s.StartupTimeout = 10 * time.Second
 	}
@@ -282,23 +370,12 @@ func (supervisor Supervisor) Serve(ctx context.Context, in io.Reader, out io.Wri
 	if err := s.replace(ctx); err != nil {
 		return err
 	}
-	pending := make(map[uint64]pendingLine)
-	lost := func() error {
-		s.stop()
-		for seq, line := range pending {
-			delete(pending, seq)
-			if err := s.fail(line, "Motty worker stopped; outcome unknown, request not retried"); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
 	var seq uint64
 	var readErr error
 	lines := clientLines(ctx, in)
-	for lines != nil || len(pending) != 0 {
+	for lines != nil || len(s.pending) != 0 {
 		next := lines
-		if len(pending) >= maxBridgeInFlight {
+		if len(s.pending) >= maxBridgeInFlight {
 			next = nil
 		}
 		var frames <-chan workerFrame
@@ -309,23 +386,7 @@ func (supervisor Supervisor) Serve(ctx context.Context, in io.Reader, out io.Wri
 		case <-ctx.Done():
 			return ctx.Err()
 		case f, ok := <-frames:
-			if !ok {
-				if err := lost(); err != nil {
-					return err
-				}
-				continue
-			}
-			if f.SavedRoots != nil {
-				s.updateSavedRoots(f.SavedRoots)
-				continue
-			}
-			if f.Seq != 0 {
-				delete(pending, f.Seq)
-				s.state.Resume = f.Resume
-			} else if len(f.Data) == 0 {
-				s.current.checking = false // late status, recheck on next input
-			}
-			if err := s.write(f.Data); err != nil {
+			if err := s.receive(f, ok); err != nil {
 				return err
 			}
 		case line, ok := <-next:
@@ -343,28 +404,9 @@ func (supervisor Supervisor) Serve(ctx context.Context, in io.Reader, out io.Wri
 			if len(line.data) == 0 {
 				continue
 			}
-			requests := pendingRequests(line.data)
-			if len(pending) == 0 {
-				if err := s.prepare(ctx); err != nil {
-					if ctx.Err() != nil {
-						return ctx.Err()
-					}
-					if s.current != nil && !errors.Is(err, errStatusTimeout) {
-						return err
-					}
-					fmt.Fprintln(s.Log, "motty mcp-serve: cannot reach worker:", err)
-					if err := s.fail(requests, "Motty worker unavailable; request not sent"); err != nil {
-						return err
-					}
-					continue
-				}
-			}
 			seq++
-			pending[seq] = requests
-			if err := s.current.send(workerFrame{Seq: seq, Data: line.data}); err != nil {
-				if err := lost(); err != nil {
-					return err
-				}
+			if err := s.forward(ctx, workerFrame{Seq: seq, Data: line.data}); err != nil {
+				return err
 			}
 		}
 	}
@@ -377,7 +419,7 @@ var errStatusTimeout = errors.New("worker status timed out")
 func (s *workerSlot) status(ctx context.Context) (workerFrame, error) {
 	p := s.current
 	if !p.checking {
-		if err := p.send(workerFrame{}); err != nil {
+		if _, err := p.send(workerFrame{}); err != nil {
 			return workerFrame{}, errWorkerStopped
 		}
 		p.checking = true
