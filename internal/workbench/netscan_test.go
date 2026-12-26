@@ -325,6 +325,13 @@ func TestNetScanPortScanPresetsAndConnect(t *testing.T) {
 	}
 	state.Click(hitDialogCancel)
 
+	// Add Host on IPv6 HTTP formats bracketed host:port URL.
+	state.addNetScanHost(netscan.ProtocolHTTP, "::1", 8080, "")
+	if state.modal != modalNewHost || state.editor.protocol != protocolWeb || state.editor.address.String() != "http://[::1]:8080" {
+		t.Fatalf("ipv6 web add host: modal=%v proto=%v addr=%q", state.modal, state.editor.protocol, state.editor.address.String())
+	}
+	state.Click(hitDialogCancel)
+
 	// Clear resets port scan results.
 	state.Click(hitNetScanClear)
 	if len(state.netScan.ports) != 0 || state.netScan.portsScanned {

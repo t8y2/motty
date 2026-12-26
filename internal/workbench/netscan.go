@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -893,7 +894,7 @@ func (state *State) addNetScanHost(protocol netscan.Protocol, ip string, port ui
 		if protocol == netscan.ProtocolHTTPS || port == 443 || port == 8443 {
 			scheme = "https"
 		}
-		parsed.host = fmt.Sprintf("%s://%s:%d", scheme, ip, port)
+		parsed.host = fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(ip, strconv.Itoa(int(port))))
 	}
 	state.openHostDialog()
 	state.prefillHostDialogFromConnection(parsed)

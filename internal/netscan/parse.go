@@ -73,16 +73,17 @@ func ParseTargets(input string) ([]netip.Addr, error) {
 				return nil, fmt.Errorf("%w: %q", ErrInvalidTarget, tok)
 			}
 			prefix = prefix.Masked()
-			addr := prefix.Addr().Unmap()
-			if !addr.Is4() {
+			rawAddr := prefix.Addr()
+			if !rawAddr.Is4() {
 				if prefix.Bits() == 128 {
-					if err := add(addr); err != nil {
+					if err := add(rawAddr); err != nil {
 						return nil, err
 					}
 					continue
 				}
 				return nil, fmt.Errorf("%w: IPv6 CIDR scan not supported: %q", ErrInvalidTarget, tok)
 			}
+			addr := rawAddr
 			bits := prefix.Bits()
 			hostBits := 32 - bits
 			if hostBits > 16 {

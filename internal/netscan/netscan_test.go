@@ -98,6 +98,13 @@ func TestParseTargets(t *testing.T) {
 		if _, err := ParseTargets("not-an-ip"); !errors.Is(err, ErrInvalidTarget) {
 			t.Fatalf("invalid: got %v", err)
 		}
+		if _, err := ParseTargets("::ffff:192.168.1.0/120"); !errors.Is(err, ErrInvalidTarget) {
+			t.Fatalf("IPv4-mapped IPv6 CIDR: got %v", err)
+		}
+		gotMapped, err := ParseTargets("::ffff:192.168.1.1/128")
+		if err != nil || len(gotMapped) != 1 || gotMapped[0].String() != "192.168.1.1" {
+			t.Fatalf("IPv4-mapped /128: got %v err=%v", gotMapped, err)
+		}
 	})
 }
 
@@ -380,5 +387,43 @@ func TestScanCancellation(t *testing.T) {
 	}, nil, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	// Canceling while probeHost is blocked on a full sockSem must exit cleanly
+	// without launching a goroutine that deadlocks on semaphore release.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	dialEntered := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, scanErr := ScanNetwork(ctx2, []netip.Addr{netip.MustParseAddr("192.168.1.1")}, NetworkScanOptions{
+			ProbePorts:  []uint16{22, 80, 443},
+			MaxSockets:  1,
+			Concurrency: 1,
+			Timeout:     5 * time.Second,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				select {
+				case dialEntered <- struct{}{}:
+				default:
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+			LocalInfo: func() (map[netip.Addr]string, []netip.Prefix) { return nil, nil },
+		}, nil, nil)
+		done <- scanErr
+	}()
+	select {
+	case <-dialEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for dial to enter")
+	}
+	cancel2()
+	select {
+	case scanErr := <-done:
+		if !errors.Is(scanErr, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", scanErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ScanNetwork deadlocked after cancel with saturated sockSem")
 	}
 }

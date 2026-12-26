@@ -208,3 +208,72 @@ var chineseNetScan = NetScanMessages{
 	ScanPortsOfFmt:     "扫描 %s 的端口",
 	AddHostOfFmt:       "将 %s 加入主机列表",
 }
+
+var russianNetScan = NetScanMessages{
+	Title:       "Сканер сети",
+	Description: "Локальный поиск активных хостов и открытых портов без отправки данных наружу.",
+
+	TabNetwork: "Сканер сети",
+	TabPorts:   "Сканер портов",
+
+	TargetLabel:       "Диапазон IP или подсеть",
+	TargetPlaceholder: "192.168.1.1-254 или 192.168.1.0/24",
+	HostLabel:         "Хост или IP-адрес",
+	HostPlaceholder:   "192.168.1.10",
+	PortsLabel:        "Диапазон портов",
+	PortsPlaceholder:  "22, 80, 443, 3389, 5900-5905",
+
+	PresetCommon: "Частые",
+	PresetRemote: "Удалённый доступ",
+	PresetTop:    "1–1024",
+
+	Scan:      "Сканировать",
+	Stop:      "Остановить",
+	Clear:     "Очистить",
+	ScanPorts: "Порты",
+	Connect:   "Подключиться",
+	AddHost:   "Добавить хост",
+
+	ColumnIP:      "IP-адрес",
+	ColumnHost:    "Имя хоста",
+	ColumnMAC:     "MAC-адрес",
+	ColumnPorts:   "Открытые порты",
+	ColumnLatency: "Задержка",
+	ColumnActions: "Действия",
+	ColumnPort:    "Порт",
+	ColumnService: "Служба",
+	ColumnBanner:  "Баннер",
+
+	NetworkListLabel: "Найденные хосты",
+	PortsListLabel:   "Открытые порты",
+
+	EmptyNetworkTitle: "Готово к сканированию локальной сети",
+	EmptyNetworkSub:   "Введите диапазон IP или подсеть CIDR выше и нажмите «Сканировать», чтобы найти активные хосты, имена, MAC-адреса и открытые службы.",
+	EmptyPortsTitle:   "Готово к сканированию портов",
+	EmptyPortsSub:     "Введите хост или IP и диапазон портов выше, затем нажмите «Сканировать», чтобы увидеть открытые TCP-порты и службы.",
+	NoHostsTitle:      "Активные хосты не найдены",
+	NoHostsSub:        "В указанном диапазоне никто не ответил. Проверьте подсеть или правила брандмауэра и повторите попытку.",
+	NoOpenPortsTitle:  "Открытые порты не найдены",
+	NoOpenPortsSub:    "Ни один из проверенных TCP-портов на этом хосте не принял подключение.",
+	UnavailableTitle:  "Локальное сканирование недоступно",
+	UnavailableSub:    "Прямое TCP- и ARP-сканирование доступно только в настольном приложении.",
+
+	ScanningProgressFmt: "Сканирование %d / %d…",
+	HostCountFmt:        "Хостов: %d",
+	PortCountFmt:        "Открытых портов: %d",
+	ScanCompleted:       "Сканирование завершено",
+	ScanStopped:         "Сканирование остановлено",
+	ResolvedIPFmt:       "Целевой IP: %s",
+
+	ErrEmptyTarget:    "Введите IP-адрес, диапазон (192.168.1.1-254) или подсеть CIDR.",
+	ErrInvalidTarget:  "Некорректный IP-адрес, диапазон или подсеть CIDR.",
+	ErrTooManyHosts:   "Слишком большой диапазон (максимум 4 096 хостов за одно сканирование).",
+	ErrEmptyPorts:     "Введите хотя бы один порт или диапазон портов (1–65535).",
+	ErrInvalidPorts:   "Некорректный формат портов. Например: 22, 80, 3389, 5900-5905.",
+	ErrResolveHostFmt: "Не удалось разрешить имя хоста: %s",
+	ErrScanFailedFmt:  "Ошибка сканирования: %s",
+
+	ConnectProtocolFmt: "Подключиться по %s (%s)",
+	ScanPortsOfFmt:     "Сканировать порты %s",
+	AddHostOfFmt:       "Добавить %s в список хостов",
+}

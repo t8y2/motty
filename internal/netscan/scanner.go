@@ -398,6 +398,7 @@ func probeHost(
 	}
 
 	ipStr := ip.String()
+portsLoop:
 	for _, port := range ports {
 		if ctx.Err() != nil {
 			break
@@ -405,7 +406,7 @@ func probeHost(
 		select {
 		case sockSem <- struct{}{}:
 		case <-ctx.Done():
-			break
+			break portsLoop
 		}
 		wg.Add(1)
 		go func(p uint16) {
