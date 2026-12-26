@@ -1794,10 +1794,7 @@ func (state *State) Close() {
 		}
 		session.term.abandonShell()
 		session.term.stopIdleKeepAlive()
-		session.closeDesktop()
-		if session.conn != nil {
-			session.conn.Cancel()
-		}
+		session.endConnection()
 	}
 	for _, writer := range state.finishingLogs {
 		<-writer.done
@@ -3189,6 +3186,14 @@ func (state *State) openNewWindow() {
 	}
 }
 
+// Cancel first: closing the picture can wait for I/O on the connection's tunnel.
+func (session *Session) endConnection() {
+	if session.conn != nil {
+		session.conn.Cancel()
+	}
+	session.closeDesktop()
+}
+
 // closeSession ends a tab: its connection and shell are released and the
 // neighbouring tab, or the host list when it was the last, takes over.
 func (state *State) closeSession(id uint32) {
@@ -3260,10 +3265,7 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	state.closeSFTP(session)
 	state.stopRemoteStats(session)
 	state.forgetMuxLogin(session.ID)
-	session.closeDesktop()
-	if session.conn != nil {
-		session.conn.Cancel()
-	}
+	session.endConnection()
 	if state.modalSession == id {
 		state.closeModal()
 	}
