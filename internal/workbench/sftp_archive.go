@@ -89,7 +89,7 @@ func (view *sftpView) compressionProtectsSelection(local bool) bool {
 		folder = &view.lfolder
 	}
 	for index := range folder.rows {
-		row := &folder.rows[index]
+		row := folder.rows[index]
 		if row.selected && view.compression.protects(local, folder.path, row.entry.Name) {
 			return true
 		}
@@ -243,7 +243,7 @@ func (state *State) canCompressSFTP(session *Session, view *sftpView) bool {
 func sftpSelectionCompressible(folder *sftpFolder) bool {
 	count := 0
 	for index := range folder.rows {
-		row := &folder.rows[index]
+		row := folder.rows[index]
 		if !row.selected {
 			continue
 		}

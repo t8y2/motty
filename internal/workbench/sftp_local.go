@@ -402,7 +402,6 @@ func (state *State) applyLocalListing(view *sftpView, listing localListing, seq 
 	for index := range folder.allRows {
 		if _, ok := selected[folder.allRows[index].entry.Name]; ok {
 			folder.allRows[index].selected = true
-			folder.allRows[index].cells[0] = sftpSelectionCell(true)
 		}
 	}
 	state.loadAppIcons(view, previousRows, listing.rows)
@@ -533,7 +532,6 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 		if index < len(folder.rows) {
 			folder.selected = index
 			folder.rows[index].selected = !folder.rows[index].selected
-			folder.rows[index].cells[0] = sftpSelectionCell(folder.rows[index].selected)
 			view.setItemCountStatus(state.messages.SFTPItemsFmt, selectedSFTPCount(view))
 			folder.listNeedsSeed = true
 		}

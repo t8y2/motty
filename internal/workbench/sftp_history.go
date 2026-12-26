@@ -227,11 +227,9 @@ func (folder *sftpFolder) restorePlace(place sftpPlace) {
 	}
 	for i := range folder.rows {
 		_, folder.rows[i].selected = selected[folder.rows[i].entry.Name]
-		folder.rows[i].cells[0] = sftpSelectionCell(folder.rows[i].selected)
 	}
 	folder.listNeedsSeed = true
 	folder.listPendingFirst = folder.first
-	folder.rememberSelection()
 }
 
 func (state *State) finishSFTPNavigation(view *sftpView, local bool, place sftpPlace, restore bool, nav sftpNavigation) {

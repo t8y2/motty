@@ -487,7 +487,6 @@ func (state *State) sftpPanelDraggedEntries(view *sftpView, source gfx.ID) []sft
 			for _, idx := range drag.preSelect {
 				if idx >= 0 && idx < len(folder.rows) {
 					folder.rows[idx].selected = true
-					folder.rows[idx].cells[0] = sftpSelectionCell(true)
 				}
 			}
 			folder.listNeedsSeed = true

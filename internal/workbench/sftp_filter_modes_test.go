@@ -30,7 +30,7 @@ func sftpFilterModeFixture() []sftpclient.Entry {
 	}
 }
 
-func sortedFilterNames(rows []sftpRow) []string {
+func sortedFilterNames(rows []*sftpRow) []string {
 	names := make([]string, len(rows))
 	for index := range rows {
 		names[index] = rows[index].entry.Name

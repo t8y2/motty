@@ -114,7 +114,6 @@ func (m *sftpMarquee) apply() {
 		}
 		if rows[i].selected != selected {
 			rows[i].selected = selected
-			rows[i].cells[0] = sftpSelectionCell(selected)
 		}
 	}
 	m.folder.selected = min(max(m.row, -1), len(rows)-1)

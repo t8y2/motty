@@ -386,7 +386,6 @@ func (state *State) declareSFTPPanel(session *Session) {
 				})
 				filter.Grow(1).Height(32)
 				if filter.Changed() {
-					folder.rememberSelection()
 					state.applySFTPFilter(view, folder, false)
 				}
 				state.declareFilterToggle(hitSFTPFilterMatchCase, "Aa", messages.Tools.FilesFilterMatchCase, folder.filterMatchCase)
@@ -913,7 +912,7 @@ func (state *State) declareSFTPListRow(row ui.ListRow, folder *sftpFolder, view 
 	if folder.listRowsScope != row.ID.Scope() {
 		folder.listRowsScope = row.ID.Scope()
 	}
-	entry := &rows[row.Index]
+	entry := rows[row.Index]
 	canvas := ui.Canvas()
 	pal := state.pal
 	filename := entry.filenameLabel()

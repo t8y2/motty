@@ -1992,7 +1992,8 @@ func TestSFTPListScrollsDownWithPositiveDeltaOnlyOverThePanel(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
 	entries := sftpTestEntries(100)
-	view.rows = prepareSFTPRows(view.rows, entries)
+	view.setListingRows(prepareSFTPRows(nil, entries))
+	view.filterRows(view.sortOrder, true, sftpFilterPlace{})
 	view.first = 0
 	size := gfx.Size{Width: 1400, Height: 900}
 	var canvas gfx.Canvas
@@ -2202,7 +2203,8 @@ func TestSFTPDragReleaseKeepsASubRowOffsetAndWheelUpReturnsToTheTop(t *testing.T
 	state, session, _, _ := openTestSFTP(t)
 	view := session.files
 	entries := sftpTestEntries(100)
-	view.rows = prepareSFTPRows(view.rows, entries)
+	view.setListingRows(prepareSFTPRows(nil, entries))
+	view.filterRows(view.sortOrder, true, sftpFilterPlace{})
 	view.first = 0
 	size := gfx.Size{Width: 1400, Height: 900}
 	var canvas gfx.Canvas
