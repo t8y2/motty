@@ -3297,6 +3297,11 @@ func (c *Client) resetForReconnect() {
 	c.serverErrorInfo.Store(0)
 
 	c.closeTransport(true)
+	// Motty: an old graphics sender still calls this client's transport.
+	// Drain it after interrupting I/O and before replacing the channel map.
+	if c.dvc != nil {
+		c.dvc.Retire()
+	}
 	c.closeMu.Lock()
 	c.conn = nil
 	c.closeMu.Unlock()

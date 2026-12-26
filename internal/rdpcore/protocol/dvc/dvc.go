@@ -119,6 +119,14 @@ func (h *Handler) ProcessPDU(data []byte) {
 	}
 }
 
+// Retire stops instance-bound sends without sending close PDUs. Motty: call
+// after the receive loop stops and before reusing the client for a new peer.
+func (h *Handler) Retire() {
+	for _, ch := range h.channels {
+		ch.retire()
+	}
+}
+
 // SendData sends on this channel instance. Motty: finish an in-flight write
 // before replying to Close, and discard late messages from the old sender.
 func (ch *DynChannel) SendData(data []byte) error {

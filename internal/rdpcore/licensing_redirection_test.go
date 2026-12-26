@@ -433,6 +433,41 @@ func TestEGFXPendingAckOnReusedChannel(t *testing.T) {
 	})
 }
 
+// Motty: reconnect replaces the transport without a DVC close exchange.
+func TestEGFXSenderCannotFollowReconnect(t *testing.T) {
+	c := lifecycleClient(t, nil)
+	defer c.Close()
+	c.opts.GFX = true
+	open := func() *captureConn {
+		t.Helper()
+		conn := &captureConn{}
+		c.conn = conn
+		c.tpktConn = tpkt.NewConn(conn, c.logTpkt)
+		c.channelMap = map[uint16]string{1004: "drdynvc"}
+		c.initDVC(1600, func(pdu []byte) error { return c.sendChannelData("drdynvc", pdu) })
+		c.dvc.ProcessPDU(makeDVCCreateReq(8, egfx.ChannelName))
+		if c.egfxHandler == nil || len(conn.takeOutput()) == 0 {
+			t.Fatal("graphics channel did not open")
+		}
+		return conn
+	}
+	open()
+	old := c.egfxHandler
+	c.resetForReconnect()
+	peer := open()
+	// Exercise the same send callback as a late ACK, without relying on
+	// the scheduler to keep a worker asleep across the reset.
+	if err := old.SendCapsAdvertise(); err != nil {
+		t.Fatal(err)
+	}
+	if got := peer.takeOutput(); len(got) != 0 {
+		t.Fatalf("old graphics sender wrote %d bytes to the new peer", len(got))
+	}
+	if err := c.egfxHandler.SendCapsAdvertise(); err != nil || len(peer.takeOutput()) == 0 {
+		t.Fatalf("replacement graphics sender did not write: %v", err)
+	}
+}
+
 func TestBitmapSessionRejectsUnadvertisedGFXButKeepsDisplayControl(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
 	c := &Client{opts: &Options{Logger: log, GFX: false}, log: log}

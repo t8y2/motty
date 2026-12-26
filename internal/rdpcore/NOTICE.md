@@ -32,6 +32,7 @@ Changed:
   running. EGFX writes belong to the dynamic channel instance. Closing the
   channel finishes an ongoing write and retires its sender before the close
   response, so pending frame acknowledgements cannot reach a reused ID.
+  Reconnecting also retires the old senders before installing a new transport.
 * After CredSSP, leave `INFO_AUTOLOGON` clear in the Client Info PDU.
   Requesting automatic logon again can leave an existing Windows session
   locked at "Please wait" on reconnect. Keep `INFO_LOGONNOTIFY` and the
