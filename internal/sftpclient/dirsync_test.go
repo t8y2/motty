@@ -42,8 +42,13 @@ type syncMemFS struct {
 	nodes        map[string]*syncMemNode
 	readDirCalls []string
 	failReadDir  map[string]error
+	failMkdir    map[string]error
+	failOpen     map[string]error
 	failWrite    map[string]error
 	failRemove   map[string]error
+	failStageMk  error
+	failStagePub error
+	onStageClose func(stagePath string)
 	noPosix      bool
 }
 
@@ -53,6 +58,8 @@ func newSyncMemFS() *syncMemFS {
 			"/": {name: "/", isDir: true, mode: os.ModeDir | 0o755, modTime: time.Unix(1700000000, 0)},
 		},
 		failReadDir: map[string]error{},
+		failMkdir:   map[string]error{},
+		failOpen:    map[string]error{},
 		failWrite:   map[string]error{},
 		failRemove:  map[string]error{},
 	}
@@ -168,6 +175,12 @@ func (r *syncMemRemote) Mkdir(p string) error {
 	r.fs.mu.Lock()
 	defer r.fs.mu.Unlock()
 	p = path.Clean(p)
+	if err := r.fs.failMkdir[p]; err != nil {
+		return err
+	}
+	if r.fs.failStageMk != nil && strings.Contains(path.Base(p), ".part") {
+		return r.fs.failStageMk
+	}
 	if _, ok := r.fs.nodes[p]; ok {
 		return os.ErrExist
 	}
@@ -204,6 +217,9 @@ func (r *syncMemRemote) Rename(oldPath, newPath string) error {
 	r.fs.mu.Lock()
 	defer r.fs.mu.Unlock()
 	oldPath, newPath = path.Clean(oldPath), path.Clean(newPath)
+	if r.fs.failStagePub != nil && strings.Contains(path.Base(oldPath), ".part") {
+		return r.fs.failStagePub
+	}
 	if err := r.fs.failWrite[newPath]; err != nil {
 		return err
 	}
@@ -224,6 +240,9 @@ func (r *syncMemRemote) PosixRename(oldPath, newPath string) error {
 	r.fs.mu.Lock()
 	defer r.fs.mu.Unlock()
 	oldPath, newPath = path.Clean(oldPath), path.Clean(newPath)
+	if r.fs.failStagePub != nil && strings.Contains(path.Base(oldPath), ".part") {
+		return r.fs.failStagePub
+	}
 	if err := r.fs.failWrite[newPath]; err != nil {
 		return err
 	}
@@ -325,10 +344,14 @@ func (f *syncMemFile) Close() error {
 		return nil
 	}
 	f.fs.mu.Lock()
-	defer f.fs.mu.Unlock()
 	node, ok := f.fs.nodes[f.path]
 	if ok {
 		node.data = slices.Clone(f.buf.Bytes())
+	}
+	hook := f.fs.onStageClose
+	f.fs.mu.Unlock()
+	if hook != nil && strings.Contains(path.Base(f.path), ".part") {
+		hook(f.path)
 	}
 	return nil
 }
@@ -338,6 +361,12 @@ func (r *syncMemRemote) OpenTransferFile(p string, flags int) (TransferFile, err
 	defer r.fs.mu.Unlock()
 	p = path.Clean(p)
 	if flags&(os.O_WRONLY|os.O_RDWR|os.O_CREATE) != 0 {
+		if err := r.fs.failOpen[p]; err != nil {
+			return nil, err
+		}
+		if err := r.fs.failOpen["*stage*"]; err != nil && strings.Contains(path.Base(p), ".part") {
+			return nil, err
+		}
 		if _, ok := r.fs.nodes[path.Dir(p)]; !ok {
 			return nil, os.ErrNotExist
 		}
@@ -755,5 +784,174 @@ func TestDirSyncDeleteValidatesDestinationIdentityOnRetry(t *testing.T) {
 	got := serverB.nodes["/b/extra.txt"]
 	if got == nil || string(got.data) != "newly-written-important-content" {
 		t.Fatalf("modified destination file was deleted or altered: %+v", got)
+	}
+}
+
+func TestDirSyncTypeReplacementPreservesAndRestoresOnFailure(t *testing.T) {
+	t0 := time.Unix(1700005000, 0)
+
+	// Direction 1: replacing a destination FILE with a source DIRECTORY.
+	// 1a) Staging Mkdir fails -> existing destination file must remain intact.
+	srcA := newSyncMemFS()
+	srcA.addDir("/a/swap")
+	dstB := newSyncMemFS()
+	dstB.addFile("/b/swap", "original-dest-file", t0)
+	dstB.failStageMk = errors.New("no space for mkdir")
+
+	sideA := SyncSide{Root: "/a", OpenRemote: srcA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: dstB.open}
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories file->dir: %v", err)
+	}
+	plan := BuildSyncPlan(res, SyncAToB, false)
+	summary := ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	if summary.Failed != 1 || summary.Succeeded != 0 {
+		t.Fatalf("file->dir staging failure summary = %+v, want 1 failed", summary)
+	}
+	if got := dstB.nodes["/b/swap"]; got == nil || got.isDir || string(got.data) != "original-dest-file" {
+		t.Fatalf("existing file lost when staging mkdir failed: %+v", got)
+	}
+
+	// 1b) Staging Mkdir succeeds and existing file is moved aside, then
+	// publishing stageDir -> /b/swap fails -> existing file MUST be restored!
+	dstB.failStageMk = nil
+	dstB.failStagePub = errors.New("publish rename failed")
+	summary = ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	if summary.Failed != 1 || summary.Succeeded != 0 {
+		t.Fatalf("file->dir publish failure summary = %+v, want 1 failed", summary)
+	}
+	if got := dstB.nodes["/b/swap"]; got == nil || got.isDir || string(got.data) != "original-dest-file" {
+		t.Fatalf("existing file was not restored after publish failure: %+v", got)
+	}
+
+	// 1c) Clearing the publish error allows clean replacement.
+	dstB.failStagePub = nil
+	summary = ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	if summary.Failed != 0 || summary.Succeeded != 1 {
+		t.Fatalf("file->dir success summary = %+v, want 1 succeeded", summary)
+	}
+	if got := dstB.nodes["/b/swap"]; got == nil || !got.isDir {
+		t.Fatalf("expected /b/swap to become directory, got %+v", got)
+	}
+
+	// Direction 2: replacing an empty destination DIRECTORY with a source FILE.
+	// 2a) Opening/staging the replacement file fails -> existing directory must remain intact.
+	srcA2 := newSyncMemFS()
+	srcA2.addFile("/a/swap", "replacement-file-body", t0)
+	dstB2 := newSyncMemFS()
+	dstB2.addDir("/b/swap")
+	dstB2.failOpen["*stage*"] = errors.New("disk full opening stage")
+
+	sideA2 := SyncSide{Root: "/a", OpenRemote: srcA2.open}
+	sideB2 := SyncSide{Root: "/b", OpenRemote: dstB2.open}
+	res2, err := CompareDirectories(context.Background(), sideA2, sideB2, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories dir->file: %v", err)
+	}
+	plan2 := BuildSyncPlan(res2, SyncAToB, false)
+	summary = ExecuteSync(context.Background(), sideA2, sideB2, plan2, nil)
+	if summary.Failed != 1 || summary.Succeeded != 0 {
+		t.Fatalf("dir->file stage open failure summary = %+v, want 1 failed", summary)
+	}
+	if got := dstB2.nodes["/b/swap"]; got == nil || !got.isDir {
+		t.Fatalf("existing directory was removed before staging file: %+v", got)
+	}
+
+	// 2b) Staged file copies completely and directory is moved aside, then
+	// publishing stageFile -> /b/swap fails -> directory MUST be restored!
+	delete(dstB2.failOpen, "*stage*")
+	dstB2.failStagePub = errors.New("publish rename failed")
+	summary = ExecuteSync(context.Background(), sideA2, sideB2, plan2, nil)
+	if summary.Failed != 1 || summary.Succeeded != 0 {
+		t.Fatalf("dir->file publish failure summary = %+v, want 1 failed", summary)
+	}
+	if got := dstB2.nodes["/b/swap"]; got == nil || !got.isDir {
+		t.Fatalf("existing directory was not restored after publish failure: %+v", got)
+	}
+
+	// 2c) Clearing the publish error allows clean replacement.
+	dstB2.failStagePub = nil
+	summary = ExecuteSync(context.Background(), sideA2, sideB2, plan2, nil)
+	if summary.Failed != 0 || summary.Succeeded != 1 {
+		t.Fatalf("dir->file success summary = %+v, want 1 succeeded", summary)
+	}
+	if got := dstB2.nodes["/b/swap"]; got == nil || got.isDir || string(got.data) != "replacement-file-body" {
+		t.Fatalf("expected /b/swap to become file, got %+v", got)
+	}
+}
+
+func TestDirSyncPublishBoundaryDetectsEditsDuringStaging(t *testing.T) {
+	t0 := time.Unix(1700006000, 0)
+	tSrc := t0.Add(60 * time.Second)
+	tConcurrent := t0.Add(120 * time.Second)
+
+	// Case A: SyncActionUpdate — destination is modified while replacement is staged.
+	srcA := newSyncMemFS()
+	srcA.addFile("/a/doc.txt", "from-source", tSrc)
+	dstB := newSyncMemFS()
+	dstB.addFile("/b/doc.txt", "before", t0)
+
+	sideA := SyncSide{Root: "/a", OpenRemote: srcA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: dstB.open}
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	plan := BuildSyncPlan(res, SyncAToB, false)
+
+	// Simulate another client editing /b/doc.txt right after stage bytes finish writing.
+	dstB.onStageClose = func(string) {
+		dstB.addFile("/b/doc.txt", "concurrent-edit-during-staging", tConcurrent)
+	}
+	var lastEv SyncItemEvent
+	summary := ExecuteSync(context.Background(), sideA, sideB, plan, func(ev SyncItemEvent) {
+		lastEv = ev
+	})
+	if summary.Failed != 1 || summary.Succeeded != 0 {
+		t.Fatalf("mid-staging edit summary = %+v, want 1 failed, 0 succeeded", summary)
+	}
+	if !strings.Contains(lastEv.Err, ErrSyncDestChanged.Error()) {
+		t.Fatalf("mid-staging edit err = %q, want %q", lastEv.Err, ErrSyncDestChanged.Error())
+	}
+	if got := dstB.nodes["/b/doc.txt"]; got == nil || string(got.data) != "concurrent-edit-during-staging" {
+		t.Fatalf("concurrent edit was clobbered: %+v", got)
+	}
+	for p := range dstB.nodes {
+		if strings.Contains(path.Base(p), ".part") {
+			t.Fatalf("leftover stage file %q after conflict", p)
+		}
+	}
+
+	// Case B: SyncActionCopy (new entry expected absent) — destination file is
+	// created by another client while the copy is staged.
+	srcA2 := newSyncMemFS()
+	srcA2.addFile("/a/fresh.txt", "from-source", tSrc)
+	dstB2 := newSyncMemFS()
+	dstB2.addDir("/b")
+
+	sideA2 := SyncSide{Root: "/a", OpenRemote: srcA2.open}
+	sideB2 := SyncSide{Root: "/b", OpenRemote: dstB2.open}
+	res2, err := CompareDirectories(context.Background(), sideA2, sideB2, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories new: %v", err)
+	}
+	plan2 := BuildSyncPlan(res2, SyncAToB, false)
+
+	dstB2.onStageClose = func(string) {
+		dstB2.addFile("/b/fresh.txt", "created-by-other-client", tConcurrent)
+	}
+	lastEv = SyncItemEvent{}
+	summary2 := ExecuteSync(context.Background(), sideA2, sideB2, plan2, func(ev SyncItemEvent) {
+		lastEv = ev
+	})
+	if summary2.Failed != 1 || summary2.Succeeded != 0 {
+		t.Fatalf("mid-staging create summary = %+v, want 1 failed, 0 succeeded", summary2)
+	}
+	if !strings.Contains(lastEv.Err, ErrSyncDestChanged.Error()) {
+		t.Fatalf("mid-staging create err = %q, want %q", lastEv.Err, ErrSyncDestChanged.Error())
+	}
+	if got := dstB2.nodes["/b/fresh.txt"]; got == nil || string(got.data) != "created-by-other-client" {
+		t.Fatalf("concurrently created file was clobbered: %+v", got)
 	}
 }

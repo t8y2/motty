@@ -574,20 +574,28 @@ func TestSFTPDirSyncReverseDirectionAfterWritesRecompares(t *testing.T) {
 }
 
 func TestSFTPDirSyncSameServerStagedPublishProtectsExistingFiles(t *testing.T) {
+	origTime := time.Unix(1700009000, 0)
 	items := []sftpclient.SyncPlanItem{
 		{RelPath: "nested", IsDir: true, Action: sftpclient.SyncActionCopy, Selected: true},
 		{RelPath: "nested/new.txt", Action: sftpclient.SyncActionCopy, Selected: true},
-		{RelPath: "existing.txt", Action: sftpclient.SyncActionUpdate, Selected: true},
+		{
+			RelPath:  "existing.txt",
+			Action:   sftpclient.SyncActionUpdate,
+			Selected: true,
+			Dest:     &sftpclient.SyncEntry{RelPath: "existing.txt", Size: int64(len("original-v1")), ModTime: origTime},
+		},
 	}
 	script := buildSameServerDirectSyncScript("/srv/src", "/srv/dst", items)
 	for _, want := range []string{
-		"publish_rename()",
+		"publish_checked()",
 		"motty-direct-no-rename",
+		"motty-direct-dest-changed",
 		"trap cleanup_stage EXIT",
 		"motty-direct-sync-started",
 		`mktemp './.motty-sync.XXXXXX'`,
 		`mktemp './nested/.motty-sync.XXXXXX'`,
-		`publish_rename "$st_1" './existing.txt'`,
+		`publish_checked "$st_0" './nested/new.txt' absent 0 -1`,
+		`publish_checked "$st_1" './existing.txt' file 11 1700009000`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("buildSameServerDirectSyncScript missing %q:\n%s", want, script)
@@ -609,13 +617,17 @@ func TestSFTPDirSyncSameServerStagedPublishProtectsExistingFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(srcDir, "existing.txt"), []byte("new-version-v2"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dstDir, "existing.txt"), []byte("original-v1"), 0o644); err != nil {
+	dstExisting := filepath.Join(dstDir, "existing.txt")
+	if err := os.WriteFile(dstExisting, []byte("original-v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(dstExisting, origTime, origTime); err != nil {
 		t.Fatal(err)
 	}
 
 	// Missing second file ("missing.txt") fails in Phase 1 before publish.
 	failItems := []sftpclient.SyncPlanItem{
-		{RelPath: "existing.txt", Action: sftpclient.SyncActionUpdate, Selected: true},
+		items[2],
 		{RelPath: "missing.txt", Action: sftpclient.SyncActionCopy, Selected: true},
 	}
 	failScript := buildSameServerDirectSyncScript(srcDir, dstDir, failItems)
@@ -627,7 +639,7 @@ func TestSFTPDirSyncSameServerStagedPublishProtectsExistingFiles(t *testing.T) {
 	if strings.Contains(string(out), "motty-direct-sync-started") {
 		t.Fatalf("publish started despite Phase-1 failure: %s", out)
 	}
-	got, readErr := os.ReadFile(filepath.Join(dstDir, "existing.txt"))
+	got, readErr := os.ReadFile(dstExisting)
 	if readErr != nil || string(got) != "original-v1" {
 		t.Fatalf("existing.txt after aborted staging = %q (%v), want original-v1", got, readErr)
 	}
@@ -649,7 +661,7 @@ func TestSFTPDirSyncSameServerStagedPublishProtectsExistingFiles(t *testing.T) {
 	if out, err := osexec.Command("sh", "-c", okScript).CombinedOutput(); err != nil {
 		t.Fatalf("staged direct sync failed: %v\n%s", err, out)
 	}
-	if got, err := os.ReadFile(filepath.Join(dstDir, "existing.txt")); err != nil || string(got) != "new-version-v2" {
+	if got, err := os.ReadFile(dstExisting); err != nil || string(got) != "new-version-v2" {
 		t.Fatalf("existing.txt = %q (%v), want new-version-v2", got, err)
 	}
 	if got, err := os.ReadFile(filepath.Join(dstDir, "nested", "new.txt")); err != nil || string(got) != "nested-body" {
@@ -673,6 +685,7 @@ func TestSFTPDirSyncNestedMountStagesOnTargetFilesystemAndRequiresRenameOnly(t *
 	// Simulate a nested destination mount: dstRoot is read-only (0555), while
 	// dstRoot/mnt is a writable nested mount (0755). Staging under dstRoot would
 	// fail or cross filesystems; staging inside ./mnt succeeds on the target fs.
+	origTime := time.Unix(1700009100, 0)
 	srcDir := t.TempDir()
 	dstDir := t.TempDir()
 	srcMnt := filepath.Join(srcDir, "mnt")
@@ -686,7 +699,11 @@ func TestSFTPDirSyncNestedMountStagesOnTargetFilesystemAndRequiresRenameOnly(t *
 	if err := os.WriteFile(filepath.Join(srcMnt, "data.bin"), []byte("updated-on-mount"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dstMnt, "data.bin"), []byte("original-on-mount"), 0o644); err != nil {
+	dstData := filepath.Join(dstMnt, "data.bin")
+	if err := os.WriteFile(dstData, []byte("original-on-mount"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(dstData, origTime, origTime); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(dstDir, 0o555); err != nil {
@@ -695,7 +712,12 @@ func TestSFTPDirSyncNestedMountStagesOnTargetFilesystemAndRequiresRenameOnly(t *
 	t.Cleanup(func() { _ = os.Chmod(dstDir, 0o755) })
 
 	items := []sftpclient.SyncPlanItem{
-		{RelPath: "mnt/data.bin", Action: sftpclient.SyncActionUpdate, Selected: true},
+		{
+			RelPath:  "mnt/data.bin",
+			Action:   sftpclient.SyncActionUpdate,
+			Selected: true,
+			Dest:     &sftpclient.SyncEntry{RelPath: "mnt/data.bin", Size: int64(len("original-on-mount")), ModTime: origTime},
+		},
 	}
 
 	// 1) Verify rename-only failure (simulated EXDEV from rename(2)) refuses to
@@ -711,7 +733,7 @@ func TestSFTPDirSyncNestedMountStagesOnTargetFilesystemAndRequiresRenameOnly(t *
 	if out, err := exdevCmd.CombinedOutput(); err == nil {
 		t.Fatalf("expected EXDEV rename failure, got success: %s", out)
 	}
-	if got, err := os.ReadFile(filepath.Join(dstMnt, "data.bin")); err != nil || string(got) != "original-on-mount" {
+	if got, err := os.ReadFile(dstData); err != nil || string(got) != "original-on-mount" {
 		t.Fatalf("EXDEV failure modified destination file: %q (%v)", got, err)
 	}
 	mntEntries, _ := os.ReadDir(dstMnt)
@@ -735,7 +757,7 @@ func TestSFTPDirSyncNestedMountStagesOnTargetFilesystemAndRequiresRenameOnly(t *
 	if out, err := osexec.Command("sh", "-c", script).CombinedOutput(); err != nil {
 		t.Fatalf("nested mount staged publish failed: %v\n%s", err, out)
 	}
-	if got, err := os.ReadFile(filepath.Join(dstMnt, "data.bin")); err != nil || string(got) != "updated-on-mount" {
+	if got, err := os.ReadFile(dstData); err != nil || string(got) != "updated-on-mount" {
 		t.Fatalf("nested mount data.bin = %q (%v), want updated-on-mount", got, err)
 	}
 	mntEntries, _ = os.ReadDir(dstMnt)
@@ -743,6 +765,114 @@ func TestSFTPDirSyncNestedMountStagesOnTargetFilesystemAndRequiresRenameOnly(t *
 		if strings.HasPrefix(e.Name(), ".motty-sync.") {
 			t.Fatalf("leftover staging file %q on nested mount after publish", e.Name())
 		}
+	}
+}
+
+func TestSFTPDirSyncDirectPublishRevalidatesDestinationWhileStaged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	realCP, err := osexec.LookPath("cp")
+	if err != nil {
+		t.Skip("cp not available")
+	}
+
+	// Case A: SyncActionUpdate — destination is edited while the staged file is
+	// being copied, right before publish_checked runs.
+	origTime := time.Unix(1700009500, 0)
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcDir, "app.conf"), []byte("from-source"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dstConf := filepath.Join(dstDir, "app.conf")
+	if err := os.WriteFile(dstConf, []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(dstConf, origTime, origTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrap cp so it finishes staging into $st_0 and immediately edits app.conf
+	// before publish_checked runs.
+	fakeBin := t.TempDir()
+	cpWrapper := filepath.Join(fakeBin, "cp")
+	cpScript := "#!/bin/sh\n" + shellQuote(realCP) + " \"$@\" || exit $?\nprintf 'edited-while-staged' > " + shellQuote(dstConf) + "\n"
+	if err := os.WriteFile(cpWrapper, []byte(cpScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	updateItems := []sftpclient.SyncPlanItem{
+		{
+			RelPath:  "app.conf",
+			Action:   sftpclient.SyncActionUpdate,
+			Selected: true,
+			Dest:     &sftpclient.SyncEntry{RelPath: "app.conf", Size: int64(len("v1")), ModTime: origTime},
+		},
+	}
+	runWithEnv := func(envPath string) func(context.Context, string, int) (sshconn.ExecResult, error) {
+		return func(_ context.Context, command string, _ int) (sshconn.ExecResult, error) {
+			cmd := osexec.Command("sh", "-c", command)
+			cmd.Env = append(os.Environ(), "PATH="+envPath)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			runErr := cmd.Run()
+			code := 0
+			if exitErr, ok := errors.AsType[*osexec.ExitError](runErr); ok {
+				code = exitErr.ExitCode()
+			} else if runErr != nil {
+				return sshconn.ExecResult{}, runErr
+			}
+			return sshconn.ExecResult{Stdout: stdout.Bytes(), Stderr: stderr.Bytes(), ExitCode: code}, nil
+		}
+	}
+
+	updateErr := runSameServerDirectSync(context.Background(), runWithEnv(fakeBin+":"+os.Getenv("PATH")), srcDir, dstDir, updateItems)
+	if !errors.Is(updateErr, sftpclient.ErrSyncDestChanged) {
+		t.Fatalf("expected ErrSyncDestChanged when destination edited during staging, got %v", updateErr)
+	}
+	if got, err := os.ReadFile(dstConf); err != nil || string(got) != "edited-while-staged" {
+		t.Fatalf("app.conf was clobbered despite mid-staging edit: %q (%v)", got, err)
+	}
+	entries, _ := os.ReadDir(dstDir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".motty-sync.") {
+			t.Fatalf("leftover staging file %q after update conflict", e.Name())
+		}
+	}
+
+	// Case B: SyncActionCopy (expected absent) — destination file is created
+	// while the staged copy is being written.
+	if err := os.WriteFile(filepath.Join(srcDir, "new.conf"), []byte("new-from-source"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dstNew := filepath.Join(dstDir, "new.conf")
+	cpScriptNew := "#!/bin/sh\n" + shellQuote(realCP) + " \"$@\" || exit $?\nprintf 'created-while-staged' > " + shellQuote(dstNew) + "\n"
+	if err := os.WriteFile(cpWrapper, []byte(cpScriptNew), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	copyItems := []sftpclient.SyncPlanItem{
+		{RelPath: "new.conf", Action: sftpclient.SyncActionCopy, Selected: true},
+	}
+	copyErr := runSameServerDirectSync(context.Background(), runWithEnv(fakeBin+":"+os.Getenv("PATH")), srcDir, dstDir, copyItems)
+	if !errors.Is(copyErr, sftpclient.ErrSyncDestChanged) {
+		t.Fatalf("expected ErrSyncDestChanged when new destination created during staging, got %v", copyErr)
+	}
+	if got, err := os.ReadFile(dstNew); err != nil || string(got) != "created-while-staged" {
+		t.Fatalf("new.conf was clobbered despite mid-staging creation: %q (%v)", got, err)
+	}
+	entries, _ = os.ReadDir(dstDir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".motty-sync.") {
+			t.Fatalf("leftover staging file %q after copy conflict", e.Name())
+		}
+	}
+
+	// Case C: cross-server rsync route cannot validate compared destination
+	// identity at the publish boundary, so it must return ErrDirectUnsupported
+	// to fall back to the checked relay path.
+	if err := runRemoteDirectSync(context.Background(), nil, "/a", "/b", "u@h", 22, "host ssh-ed25519 AAAA", copyItems, nil); !errors.Is(err, sftpclient.ErrDirectUnsupported) {
+		t.Fatalf("expected cross-server direct sync to route via relay (ErrDirectUnsupported), got %v", err)
 	}
 }
 
