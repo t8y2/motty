@@ -1139,3 +1139,225 @@ func TestAITabSessionBusyRunBlocksTabMove(t *testing.T) {
 	close(release)
 	pumpWindow(t, state, func() bool { return state.ai.run == nil })
 }
+
+func TestAITabSessionDockStopsBeforeDiscardingDraftsAndAttachments(t *testing.T) {
+	t.Run("same-window dock stops with two non-empty drafts and attachments", func(t *testing.T) {
+		state, _ := panelState(t, quietModel{answer: "reply-A"})
+		withModel(t, state)
+		wsA := state.deck.ActiveWorkspace()
+		wsB, _ := addSecondTabSession(t, state, 310, "prod-b", "10.0.0.2")
+
+		// Seed tab B with an unsent draft and attachment.
+		state.activateWorkspace(wsB)
+		state.ai.input.Insert("draft-src")
+		srcAttach := filepath.Join(t.TempDir(), "src.log")
+		if err := os.WriteFile(srcAttach, []byte("source attachment"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		state.aiAttachPaths([]string{srcAttach})
+		pumpWindow(t, state, func() bool { return state.ai.attaching == 0 })
+
+		// Seed tab A with a conversation, unsent draft, and attachment.
+		state.activateWorkspace(wsA)
+		state.ai.input.Insert("conversation on A")
+		if !state.aiSend() {
+			t.Fatalf("tab A send failed: %s", state.ai.notice)
+		}
+		pumpWindow(t, state, func() bool { return state.ai.run == nil })
+		convA := state.ai.conv
+		state.ai.input.Insert("draft-dst")
+		dstAttach := filepath.Join(t.TempDir(), "dst.log")
+		if err := os.WriteFile(dstAttach, []byte("dest attachment"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		state.aiAttachPaths([]string{dstAttach})
+		pumpWindow(t, state, func() bool { return state.ai.attaching == 0 })
+
+		paneA := state.deck.Panes(wsA, nil)[0].ID
+		if state.dockWorkspace(wsB, paneA, dockRight) {
+			t.Fatal("same-window dock should stop when both tabs have non-empty AI drafts/conversations")
+		}
+		if state.status == "" {
+			t.Fatal("expected status message explaining why dock was stopped")
+		}
+		if got := len(state.deck.Workspaces(nil)); got != 2 {
+			t.Fatalf("workspaces = %d, want 2", got)
+		}
+		if got := len(state.deck.Panes(wsA, nil)); got != 1 {
+			t.Fatalf("wsA panes = %d, want 1", got)
+		}
+		if state.ai.conv != convA || state.ai.input.String() != "draft-dst" {
+			t.Fatalf("wsA state after blocked dock: conv=%d draft=%q, want conv=%d draft=%q", state.ai.conv, state.ai.input.String(), convA, "draft-dst")
+		}
+		if len(state.ai.attachments) != 1 || state.ai.attachments[0].path != dstAttach {
+			t.Fatalf("wsA attachments = %+v, want [%s]", state.ai.attachments, dstAttach)
+		}
+
+		state.activateWorkspace(wsB)
+		if got := state.ai.input.String(); got != "draft-src" {
+			t.Fatalf("wsB draft after blocked dock = %q, want %q", got, "draft-src")
+		}
+		if len(state.ai.attachments) != 1 || state.ai.attachments[0].path != srcAttach {
+			t.Fatalf("wsB attachments = %+v, want [%s]", state.ai.attachments, srcAttach)
+		}
+	})
+
+	t.Run("cross-window dock stops and rolls back with two non-empty drafts and attachments", func(t *testing.T) {
+		group := NewGroup()
+		storePath := filepath.Join(t.TempDir(), "ai.db")
+		src := newGroupPanelWindow(t, group, storePath, quietModel{answer: "reply-src"})
+		dst := newGroupPanelWindow(t, group, storePath, quietModel{answer: "reply-dst"})
+		withModel(t, src)
+		withModel(t, dst)
+
+		wsA := src.deck.ActiveWorkspace()
+		_, _ = addSecondTabSession(t, src, 311, "src-b", "10.0.0.2")
+		wsC := dst.deck.ActiveWorkspace()
+
+		// Seed destination tab C with a conversation, draft, and attachment.
+		dst.activateWorkspace(wsC)
+		dst.ai.input.Insert("existing chat on C")
+		if !dst.aiSend() {
+			t.Fatalf("dst send failed: %s", dst.ai.notice)
+		}
+		pumpWindow(t, dst, func() bool { return dst.ai.run == nil })
+		convC := dst.ai.conv
+		dst.ai.input.Insert("draft-dst")
+		dstAttach := filepath.Join(t.TempDir(), "dst-cross.log")
+		if err := os.WriteFile(dstAttach, []byte("dst cross"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dst.aiAttachPaths([]string{dstAttach})
+		pumpWindow(t, dst, func() bool { return dst.ai.attaching == 0 })
+
+		// Seed source tab A with a draft and attachment.
+		src.activateWorkspace(wsA)
+		src.ai.input.Insert("draft-src")
+		srcAttach := filepath.Join(t.TempDir(), "src-cross.log")
+		if err := os.WriteFile(srcAttach, []byte("src cross"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		src.aiAttachPaths([]string{srcAttach})
+		pumpWindow(t, src, func() bool { return src.ai.attaching == 0 })
+
+		paneC := dst.deck.Panes(wsC, nil)[0].ID
+		src.moveTabOut(tabDrag{
+			workspace: wsA,
+			outside:   true,
+			peer:      dst,
+			drop:      tabDrop{kind: dropDock, pane: paneC, edge: dockRight},
+		})
+
+		// Destination must remain undocked with its conversation, draft, and attachment intact.
+		if got := len(dst.deck.Workspaces(nil)); got != 1 {
+			t.Fatalf("dst workspaces = %d, want 1", got)
+		}
+		if got := len(dst.deck.Panes(wsC, nil)); got != 1 {
+			t.Fatalf("dst panes = %d, want 1", got)
+		}
+		if dst.ai.conv != convC || dst.ai.input.String() != "draft-dst" {
+			t.Fatalf("dst state = (conv=%d, draft=%q), want (conv=%d, draft=%q)", dst.ai.conv, dst.ai.input.String(), convC, "draft-dst")
+		}
+		if len(dst.ai.attachments) != 1 || dst.ai.attachments[0].path != dstAttach {
+			t.Fatalf("dst attachments = %+v, want [%s]", dst.ai.attachments, dstAttach)
+		}
+
+		// Source must roll back tab A with its draft and attachment intact.
+		if got := len(src.deck.Workspaces(nil)); got != 2 {
+			t.Fatalf("src workspaces after rollback = %d, want 2", got)
+		}
+		if got := src.ai.input.String(); got != "draft-src" {
+			t.Fatalf("src rolled-back draft = %q, want %q", got, "draft-src")
+		}
+		if len(src.ai.attachments) != 1 || src.ai.attachments[0].path != srcAttach {
+			t.Fatalf("src rolled-back attachments = %+v, want [%s]", src.ai.attachments, srcAttach)
+		}
+		if src.status == "" {
+			t.Fatal("expected source status explaining why cross-window dock rolled back")
+		}
+	})
+
+	t.Run("cross-window dock stops when destination has conversation and source has draft", func(t *testing.T) {
+		group := NewGroup()
+		storePath := filepath.Join(t.TempDir(), "ai.db")
+		src := newGroupPanelWindow(t, group, storePath, quietModel{answer: "reply-src"})
+		dst := newGroupPanelWindow(t, group, storePath, quietModel{answer: "reply-dst"})
+		withModel(t, src)
+		withModel(t, dst)
+
+		wsA := src.deck.ActiveWorkspace()
+		wsC := dst.deck.ActiveWorkspace()
+
+		// Destination has a conversation only (no unsent draft).
+		dst.activateWorkspace(wsC)
+		dst.ai.input.Insert("dst conversation")
+		if !dst.aiSend() {
+			t.Fatalf("dst send failed: %s", dst.ai.notice)
+		}
+		pumpWindow(t, dst, func() bool { return dst.ai.run == nil })
+		convC := dst.ai.conv
+
+		// Source has an unsent draft and attachment only (no conversation).
+		src.activateWorkspace(wsA)
+		src.ai.input.Insert("only-src-draft")
+		srcAttach := filepath.Join(t.TempDir(), "only-src.log")
+		if err := os.WriteFile(srcAttach, []byte("keep source"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		src.aiAttachPaths([]string{srcAttach})
+		pumpWindow(t, src, func() bool { return src.ai.attaching == 0 })
+
+		paneC := dst.deck.Panes(wsC, nil)[0].ID
+		src.moveTabOut(tabDrag{
+			workspace: wsA,
+			outside:   true,
+			peer:      dst,
+			drop:      tabDrop{kind: dropDock, pane: paneC, edge: dockRight},
+		})
+
+		if got := len(dst.deck.Panes(wsC, nil)); got != 1 {
+			t.Fatalf("dst panes = %d, want 1", got)
+		}
+		if dst.ai.conv != convC {
+			t.Fatalf("dst conv = %d, want %d", dst.ai.conv, convC)
+		}
+		if got := src.ai.input.String(); got != "only-src-draft" {
+			t.Fatalf("src draft after rollback = %q, want %q", got, "only-src-draft")
+		}
+		if len(src.ai.attachments) != 1 || src.ai.attachments[0].path != srcAttach {
+			t.Fatalf("src attachments after rollback = %+v, want [%s]", src.ai.attachments, srcAttach)
+		}
+	})
+
+	t.Run("same-window dock into empty destination adopts source draft and attachments", func(t *testing.T) {
+		state, _ := panelState(t, quietModel{answer: "ok"})
+		withModel(t, state)
+		wsA := state.deck.ActiveWorkspace()
+		wsB, _ := addSecondTabSession(t, state, 312, "prod-b", "10.0.0.2")
+
+		state.activateWorkspace(wsB)
+		state.ai.input.Insert("adopt-me")
+		attachPath := filepath.Join(t.TempDir(), "adopt.log")
+		if err := os.WriteFile(attachPath, []byte("adopt content"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		state.aiAttachPaths([]string{attachPath})
+		pumpWindow(t, state, func() bool { return state.ai.attaching == 0 })
+
+		state.activateWorkspace(wsA)
+		state.ai.panel.history = true // non-substantive UI state only; no draft or conversation
+		paneA := state.deck.Panes(wsA, nil)[0].ID
+		if !state.dockWorkspace(wsB, paneA, dockRight) {
+			t.Fatalf("dock into destination without draft/conversation failed: %s", state.status)
+		}
+		if got := len(state.deck.Panes(wsA, nil)); got != 2 {
+			t.Fatalf("wsA panes = %d, want 2", got)
+		}
+		if got := state.ai.input.String(); got != "adopt-me" {
+			t.Fatalf("adopted draft = %q, want %q", got, "adopt-me")
+		}
+		if len(state.ai.attachments) != 1 || state.ai.attachments[0].path != attachPath {
+			t.Fatalf("adopted attachments = %+v, want [%s]", state.ai.attachments, attachPath)
+		}
+	})
+}

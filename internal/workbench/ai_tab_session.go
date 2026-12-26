@@ -736,18 +736,106 @@ func (state *State) aiClearHistoryInSlots() {
 
 // aiWorkspaceBusyForMove reports whether workspace id owns an in-flight AI run
 // or pending attachment read that is bound to this window and cannot be moved
-// to another window mid-flight.
+// to another window or merged mid-flight.
 func (state *State) aiWorkspaceBusyForMove(id layoutcore.WorkspaceID) bool {
 	if id == 0 {
 		return false
 	}
 	if state.ai.activeSlot == id {
-		return state.ai.run != nil || state.ai.attaching > 0
+		return state.ai.run != nil || state.ai.attaching > 0 || state.ai.pendingRun != nil || len(state.ai.approvals) > 0
 	}
 	if slot := state.ai.slots[id]; slot != nil {
-		return slot.run != nil || slot.attaching > 0
+		return slot.run != nil || slot.attaching > 0 || slot.pendingRun != nil || len(slot.approvals) > 0
 	}
 	return false
+}
+
+// aiSlotHasDraftOrWork reports whether slot holds unsent draft text,
+// attachments, edits, note mentions, active agent/routing work, or conversation
+// messages that docking into another non-empty tab would discard.
+func aiSlotHasDraftOrWork(slot *aiConversationSlot) bool {
+	if slot == nil {
+		return false
+	}
+	return slot.input.String() != "" ||
+		len(slot.attachments) > 0 ||
+		slot.attaching > 0 ||
+		len(slot.noteMentions) > 0 ||
+		slot.confirm.String() != "" ||
+		slot.editRow != 0 ||
+		slot.editDraft != "" ||
+		len(slot.editAttachments) > 0 ||
+		slot.run != nil ||
+		len(slot.approvals) > 0 ||
+		slot.pendingRun != nil ||
+		slot.routePending != nil ||
+		slot.routeRetry != nil ||
+		len(slot.items) > 0 ||
+		len(slot.history) > 0 ||
+		slot.conv != 0
+}
+
+func aiShouldAdoptDockedSlot(dst, src *aiConversationSlot) bool {
+	if aiSlotEmpty(src) {
+		return false
+	}
+	if aiSlotEmpty(dst) {
+		return true
+	}
+	return !aiSlotHasDraftOrWork(dst) && aiSlotHasDraftOrWork(src)
+}
+
+func (state *State) aiWorkspaceSlotSnapshot(id layoutcore.WorkspaceID) *aiConversationSlot {
+	if id == 0 {
+		return nil
+	}
+	if state.ai.activeSlot == id {
+		return state.captureAISlot(false)
+	}
+	return state.ai.slots[id]
+}
+
+func (state *State) aiDockTargetHasWork(dst layoutcore.WorkspaceID) bool {
+	if dst == 0 {
+		return false
+	}
+	if !state.ai.settings.followTab {
+		if state.ai.activeSlot == 0 && aiSlotHasDraftOrWork(state.captureAISlot(false)) {
+			return true
+		}
+		if aiSlotHasDraftOrWork(state.ai.slots[0]) {
+			return true
+		}
+	}
+	return aiSlotHasDraftOrWork(state.aiWorkspaceSlotSnapshot(dst))
+}
+
+// aiDockWouldDiscard reports whether docking src into workspace dst would
+// discard either side's AI draft, attachments, edits, active work, or
+// conversation.
+func (state *State) aiDockWouldDiscard(dst layoutcore.WorkspaceID, src *aiConversationSlot) bool {
+	if dst == 0 || !aiSlotHasDraftOrWork(src) {
+		return false
+	}
+	return state.aiDockTargetHasWork(dst)
+}
+
+// aiDockWouldDiscardWorkspace reports whether same-window docking of workspace
+// src into dst would discard either tab's AI draft, attachments, edits, active
+// work, or conversation.
+func (state *State) aiDockWouldDiscardWorkspace(dst, src layoutcore.WorkspaceID) bool {
+	if dst == 0 || src == 0 || dst == src {
+		return false
+	}
+	return state.aiDockWouldDiscard(dst, state.aiWorkspaceSlotSnapshot(src))
+}
+
+func (state *State) aiDockBlockedStatus() string {
+	return state.noteText(
+		"Cannot dock tabs while both have AI drafts or conversations.",
+		"两个标签页都有 AI 草稿或对话，无法合并为分屏。",
+		"Нельзя объединить вкладки, пока в обеих есть черновики или диалоги ИИ.",
+	)
 }
 
 // aiDetachSlotForWorkspace extracts and clears workspace id's conversation slot
@@ -908,15 +996,23 @@ func (state *State) aiAttachSlotForWorkspace(id layoutcore.WorkspaceID, src *aiC
 		}
 	}
 	if docking {
-		if state.ai.activeSlot == id {
-			if aiSlotEmpty(state.captureAISlot(false)) {
+		if !state.ai.settings.followTab && state.ai.activeSlot == 0 {
+			if aiShouldAdoptDockedSlot(state.captureAISlot(false), moved) && !aiSlotHasDraftOrWork(state.ai.slots[id]) {
 				state.restoreAISlotFields(moved)
 				state.aiResetPanelForSlotSwitch()
 				state.aiSyncModel()
 			}
 			return
 		}
-		if aiSlotEmpty(state.ai.slots[id]) {
+		if state.ai.activeSlot == id {
+			if aiShouldAdoptDockedSlot(state.captureAISlot(false), moved) {
+				state.restoreAISlotFields(moved)
+				state.aiResetPanelForSlotSwitch()
+				state.aiSyncModel()
+			}
+			return
+		}
+		if aiShouldAdoptDockedSlot(state.ai.slots[id], moved) {
 			if state.ai.slots == nil {
 				state.ai.slots = make(map[layoutcore.WorkspaceID]*aiConversationSlot)
 			}
@@ -937,8 +1033,8 @@ func (state *State) aiAttachSlotForWorkspace(id layoutcore.WorkspaceID, src *aiC
 }
 
 // aiMergeDockedWorkspace moves src's idle conversation slot onto dst when dst
-// has no conversation of its own during a same-window tab dock, and drops src's
-// idle slot otherwise.
+// has no draft or conversation of its own during a same-window tab dock, and
+// drops src's idle slot otherwise.
 func (state *State) aiMergeDockedWorkspace(dst, src layoutcore.WorkspaceID) {
 	if dst == 0 || src == 0 || dst == src {
 		return
@@ -947,18 +1043,26 @@ func (state *State) aiMergeDockedWorkspace(dst, src layoutcore.WorkspaceID) {
 	if !ok {
 		return
 	}
-	if srcSlot.run != nil || srcSlot.attaching > 0 {
+	if srcSlot.run != nil || srcSlot.attaching > 0 || srcSlot.pendingRun != nil || len(srcSlot.approvals) > 0 {
 		return
 	}
-	if state.ai.activeSlot == dst {
-		if aiSlotEmpty(state.captureAISlot(false)) && !aiSlotEmpty(srcSlot) {
+	if !state.ai.settings.followTab && state.ai.activeSlot == 0 {
+		if aiShouldAdoptDockedSlot(state.captureAISlot(false), srcSlot) && !aiSlotHasDraftOrWork(state.ai.slots[dst]) {
 			delete(state.ai.slots, src)
 			state.restoreAISlotFields(srcSlot)
 			state.aiResetPanelForSlotSwitch()
 			state.aiSyncModel()
 			return
 		}
-	} else if aiSlotEmpty(state.ai.slots[dst]) && !aiSlotEmpty(srcSlot) {
+	} else if state.ai.activeSlot == dst {
+		if aiShouldAdoptDockedSlot(state.captureAISlot(false), srcSlot) {
+			delete(state.ai.slots, src)
+			state.restoreAISlotFields(srcSlot)
+			state.aiResetPanelForSlotSwitch()
+			state.aiSyncModel()
+			return
+		}
+	} else if aiShouldAdoptDockedSlot(state.ai.slots[dst], srcSlot) {
 		delete(state.ai.slots, src)
 		state.ai.slots[dst] = srcSlot
 		return

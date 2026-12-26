@@ -576,7 +576,8 @@ func (state *State) attachPayload(payload *tabPayload, drop tabDrop) bool {
 	}
 	dockInto := state.deck.ActiveWorkspace()
 	docking := drop.kind == dropDock && dockInto != 0
-	if docking && len(state.deck.Panes(dockInto, nil))+len(payload.dto.Panes) > state.workspacePanes() {
+	if docking && (len(state.deck.Panes(dockInto, nil))+len(payload.dto.Panes) > state.workspacePanes() ||
+		state.aiDockWouldDiscard(dockInto, payload.aiSlot)) {
 		return false
 	}
 	// The sessions get this window's identifiers.
