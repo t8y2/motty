@@ -14,17 +14,20 @@ import (
 // colored only where the line shows it. Languages it does not know are left plain.
 
 type codeLanguage struct {
-	keywords  map[string]bool
-	comment   string // starts a comment that runs to the end of the line
-	block     bool   // /* ... */ within a line
-	quotes    string // characters that open and close a string
-	shell     bool   // $variables, -flags, and the command at the start of a command
-	keys      bool   // name: and "name": are keys
-	calls     bool   // name( is a call or a definition
-	foldCase  bool   // keywords in any case
-	diff      bool   // lines are added or removed by their first character
-	sections  bool   // [section] lines
-	wordExtra string // characters, besides letters, digits and _, in a word
+	keywords    map[string]bool
+	comment     string // starts a comment that runs to the end of the line
+	hashComment bool   // # starts a line comment (except PHP 8 #[...] attributes)
+	block       bool   // /* ... */ within a line
+	quotes      string // characters that open and close a string
+	shell       bool   // $variables, -flags, and the command at the start of a command
+	vars        bool   // $variables without shell command or flag rules
+	phpTags     bool   // <?php, <?=, <?, ?> tags
+	keys        bool   // name: and "name": are keys
+	calls       bool   // name( is a call or a definition
+	foldCase    bool   // keywords in any case
+	diff        bool   // lines are added or removed by their first character
+	sections    bool   // [section] lines
+	wordExtra   string // characters, besides letters, digits and _, in a word
 }
 
 func words(list string) map[string]bool {
@@ -71,6 +74,10 @@ func init() {
 		keywords: words("select from where insert into values update set delete create table drop alter join left right inner outer on group by order having limit as and or not null is in like distinct union all primary key foreign references index"),
 		comment:  "--", block: true, quotes: "'\"", calls: true, foldCase: true,
 	}, "sql", "mysql", "postgres", "postgresql")
+	register(&codeLanguage{
+		keywords: words("abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile enum eval exit extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while xor yield from true false null self parent bool int float string object mixed void never iterable"),
+		comment:  "//", hashComment: true, block: true, quotes: "\"'`", vars: true, phpTags: true, calls: true, foldCase: true,
+	}, "php")
 	register(&codeLanguage{diff: true}, "diff", "patch")
 }
 
@@ -113,6 +120,18 @@ func highlightCode(language, line string, dst []components.MarkdownCodeRun) []co
 		case lang.comment != "" && strings.HasPrefix(line[i:], lang.comment) && (!lang.shell || i == 0 || line[i-1] == ' ' || line[i-1] == '\t'):
 			mark(i, len(line), components.CodeComment)
 			return dst
+		case lang.hashComment && c == '#' && (i+1 >= len(line) || line[i+1] != '['):
+			mark(i, len(line), components.CodeComment)
+			return dst
+		case lang.phpTags && (c == '<' || c == '?'):
+			if end := xmlDeclEnd(line, i); end > i {
+				i = end
+			} else if end := phpTagEnd(line, i); end > i {
+				mark(i, end, components.CodeKeyword)
+				i = end
+			} else {
+				i++
+			}
 		case lang.block && strings.HasPrefix(line[i:], "/*"):
 			end := len(line)
 			if at := strings.Index(line[i+2:], "*/"); at >= 0 {
@@ -128,9 +147,9 @@ func highlightCode(language, line string, dst []components.MarkdownCodeRun) []co
 			}
 			mark(i, end, class)
 			i, command = end, false
-		case lang.shell && c == '$':
+		case (lang.shell || lang.vars) && c == '$':
 			end := variableEnd(line, i)
-			if end == i+1 && i+1 < len(line) && line[i+1] == '(' {
+			if lang.shell && end == i+1 && i+1 < len(line) && line[i+1] == '(' {
 				command = true
 			} else {
 				mark(i, end, components.CodeVariable)
@@ -221,6 +240,39 @@ func variableEnd(line string, start int) int {
 		i++
 	}
 	return i
+}
+
+// xmlDeclEnd skips an XML declaration or processing instruction (<?xml ... ?>)
+// so its attributes and closing ?> are not highlighted as PHP code or tags.
+func xmlDeclEnd(line string, start int) int {
+	rest := line[start:]
+	if len(rest) < 5 || !strings.EqualFold(rest[:5], "<?xml") {
+		return start
+	}
+	if len(rest) > 5 && isCodeWord(rest[5], "") {
+		return start
+	}
+	if at := strings.Index(rest[5:], "?>"); at >= 0 {
+		return start + 5 + at + 2
+	}
+	return len(line)
+}
+
+// phpTagEnd is where a PHP open or close tag at line[start] ends, or start if
+// line[start:] does not begin with one.
+func phpTagEnd(line string, start int) int {
+	rest := line[start:]
+	switch {
+	case strings.HasPrefix(rest, "?>"):
+		return start + 2
+	case strings.HasPrefix(rest, "<?="):
+		return start + 3
+	case len(rest) >= 5 && strings.EqualFold(rest[:5], "<?php") && (len(rest) == 5 || !isCodeWord(rest[5], "")):
+		return start + 5
+	case strings.HasPrefix(rest, "<?") && (len(rest) == 2 || rest[2] == ' ' || rest[2] == '\t'):
+		return start + 2
+	}
+	return start
 }
 
 func isCodeLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
