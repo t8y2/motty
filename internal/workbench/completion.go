@@ -133,6 +133,7 @@ const (
 	completionWidthFraction = float32(0.5)
 	completionMinWidth      = float32(144)
 	completionMaxWidth      = float32(560)
+	completionPopoverMargin = float32(8)
 	completionIconSize      = float32(14)
 	completionIconInset     = float32(6)
 	completionIconGap       = float32(7)
@@ -1860,7 +1861,11 @@ func (state *State) declareCompletionList(session *Session, bounds gfx.Rect, geo
 	anchorRect := gfx.Rect{X: x, Y: y, Width: max(cellWidth, 2), Height: max(cellHeight, 2)}
 
 	visible := min(len(list.candidates), completionRows)
-	width := completionWidth(area.Width)
+	maxWidth := area.Width
+	if pageWidth := max(ui.PageBounds().Width-2*completionPopoverMargin, 0); pageWidth > 0 {
+		maxWidth = min(maxWidth, pageWidth)
+	}
+	width := state.completionWidth(ui.Canvas(), area.Width, maxWidth)
 	// The page Popover reserves its border in the layout; the old card painted
 	// it inside. Shortening the slot by the two border pixels makes the surface
 	// and the body land where the old popover put them.
@@ -1884,6 +1889,7 @@ func (state *State) declareCompletionList(session *Session, bounds gfx.Rect, geo
 		Offset:           2,
 		Width:            width,
 		Padding:          components.DropdownMenuPadding, // the rows line up with the app's menus
+		Margin:           completionPopoverMargin,
 		KeepOpenOnAnchor: true,
 		// The hand-painted list appeared at once; the page popover would otherwise
 		// play its entrance.
@@ -2020,11 +2026,36 @@ func (state *State) completionRowIcon(candidate *completion.Candidate) gfx.Icon 
 	return state.snippetIconArt(snippetIconFrom(candidate.SnippetIcon))
 }
 
-// completionWidth is the list's fixed width for a terminal area: a fraction of
-// the terminal's width within the list's bounds. It does not measure the rows,
-// so filtering candidates or stepping through them never resizes the panel.
-func completionWidth(areaWidth float32) float32 {
-	return min(max(areaWidth*completionWidthFraction, completionMinWidth), completionMaxWidth)
+// completionWidth returns the list's fixed baseline width for the terminal area
+// so filtering or stepping through non-history candidates never resizes the
+// panel. Long history commands expand past completionMaxWidth up to maxWidth so
+// flags and arguments in the middle stay visible when the pane has room.
+func (state *State) completionWidth(canvas *gfx.Canvas, areaWidth, maxWidth float32) float32 {
+	paneLimit := maxWidth
+	if paneLimit <= 0 {
+		paneLimit = completionMaxWidth
+	}
+	width := min(max(areaWidth*completionWidthFraction, completionMinWidth), completionMaxWidth)
+	textStart := completionTextInset
+	if state.completionShowsIcons() {
+		textStart = completionTextStart
+	}
+	if len(state.completion.list.candidates) == 0 {
+		measured := canvas.TextWidth(state.messages.Completion.Loading, metrics.FontSizeS) + textStart + completionTextEnd
+		return min(max(width, measured+2*components.DropdownMenuPadding), min(completionMaxWidth, paneLimit))
+	}
+	for _, candidate := range state.completion.list.candidates {
+		if candidate.Kind != completion.KindCommand || candidate.FromCatalog || candidate.Snippet {
+			continue
+		}
+		measured := canvas.TextWidth(candidate.Text, metrics.FontSizeS) + textStart + completionTextEnd
+		if candidate.Desc != "" {
+			measured += 10 + canvas.TextWidth(candidate.Desc, metrics.FontSizeS)
+		}
+		// The popover takes its padding out of the requested width.
+		width = max(width, min(measured+2*components.DropdownMenuPadding, paneLimit))
+	}
+	return min(width, paneLimit)
 }
 
 // completionShowsIcons reserves the glyph column when any row has one: a path,
