@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"syscall/js"
@@ -182,6 +183,10 @@ func (state *State) applyWebSFTPServerStatus(seq uint64, status webSFTPServerSta
 	mgr.mu.Unlock()
 
 	if needReload {
+		// Snapshot the page's current known_hosts lines before fetching so
+		// finishWebSFTPReload never overwrites a trust/edit made while the
+		// asynchronous GET /known-hosts was in flight.
+		beforeKnownHosts := knownhosts.WebLines()
 		// Fetch /known-hosts asynchronously in a goroutine so the browser window
 		// event loop never blocks waiting on an async XHR, then apply all reload
 		// steps and advance revision markers on the window thread.
@@ -190,7 +195,7 @@ func (state *State) applyWebSFTPServerStatus(seq uint64, status webSFTPServerSta
 			defer cancel()
 			lines, khErr := fetchWebKnownHosts(ctx)
 			state.aiPost(func(s *State) {
-				s.finishWebSFTPReload(seq, status, needVaultReload, lines, khErr)
+				s.finishWebSFTPReload(seq, status, needVaultReload, beforeKnownHosts, lines, khErr)
 			})
 		}()
 		mgr.notifyAllWindows()
@@ -216,7 +221,7 @@ func (state *State) applyWebSFTPServerStatus(seq uint64, status webSFTPServerSta
 	mgr.notifyAllWindows()
 }
 
-func (state *State) finishWebSFTPReload(seq uint64, status webSFTPServerStatus, needVaultReload bool, khLines []string, khErr error) {
+func (state *State) finishWebSFTPReload(seq uint64, status webSFTPServerStatus, needVaultReload bool, beforeKnownHosts, khLines []string, khErr error) {
 	if state.closed {
 		return
 	}
@@ -229,9 +234,16 @@ func (state *State) finishWebSFTPReload(seq uint64, status webSFTPServerStatus, 
 	}
 	reloadOK := khErr == nil
 	if khErr == nil {
-		knownhosts.SetWebLines(khLines)
-		if state.options.KnownHostsPath != "" {
-			sshconn.SetWebKnownHostLines(state.options.KnownHostsPath, khLines)
+		if !slices.Equal(knownhosts.WebLines(), beforeKnownHosts) {
+			// Local known_hosts changed while GET /known-hosts was in flight;
+			// keep the newer local copy and retry on the next poll instead of
+			// overwriting it with a stale snapshot.
+			reloadOK = false
+		} else {
+			knownhosts.SetWebLines(khLines)
+			if state.options.KnownHostsPath != "" {
+				sshconn.SetWebKnownHostLines(state.options.KnownHostsPath, khLines)
+			}
 		}
 	}
 	vaultOK := true
