@@ -58,7 +58,10 @@ type formField struct {
 	choices     []string
 	choiceNotes map[string]string
 	choicesOpen bool
-	editor      text.Editor
+	// path marks a field that holds a path: the keyboard's entry into it selects
+	// the whole path, ready to be replaced (#3549, ui.SelectAllOnFocus).
+	path   bool
+	editor text.Editor
 	// pageField and pageBound are the page field declared over the editor; row is its
 	// labelled row and shown reveals a secret one. A multiline field is a page text
 	// area, area, bound to the same editor; reveal is, for a secret one, the words
@@ -534,7 +537,11 @@ func (state *State) declareFormField(i int) {
 	field.pageField.Secure = field.secure && !field.shown
 	var anchor ui.Box
 	ui.FormField(&field.row, field.label).FillWidth().Height(dialogRowHeight(ui.PageTheme())).Children(func() {
-		box := ui.TextField(&field.pageField, field.label, field.placeholder, ui.WithID(hitFormFieldList.At(i)))
+		opts := []ui.Option{ui.WithID(hitFormFieldList.At(i))}
+		if field.path {
+			opts = append(opts, ui.SelectAllOnFocus())
+		}
+		box := ui.TextField(&field.pageField, field.label, field.placeholder, opts...)
 		// The list hangs off the field itself, not its labelled row, so the
 		// panel lines up with the control's edges and leaves no seam over it.
 		anchor = box

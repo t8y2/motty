@@ -559,8 +559,17 @@ func (w sftpPlaceBrowser) declareBookmarkField(i int) ui.Box {
 		b.fieldBound[i] = true
 	}
 	b.fieldRows[i].For = id
+	path := i != 0
 	field := ui.FormField(&b.fieldRows[i], label).FillWidth().Height(56)
-	field.Children(func() { ui.TextField(&b.fieldTexts[i], label, "", ui.WithID(id)) })
+	field.Children(func() {
+		opts := []ui.Option{ui.WithID(id)}
+		if path {
+			// The two folder fields hold paths: the keyboard's entry into one
+			// selects the whole folder, so a paste replaces it (#3549).
+			opts = append(opts, ui.SelectAllOnFocus())
+		}
+		ui.TextField(&b.fieldTexts[i], label, "", opts...)
+	})
 	return field
 }
 
