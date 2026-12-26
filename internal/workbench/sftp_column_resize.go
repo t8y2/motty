@@ -379,7 +379,7 @@ func (state *State) sftpColumnPointer(event gfx.PointerEvent) (gfx.EventResult, 
 	}
 	view := session.files
 	panel := &state.chrome.sftpPanel
-	if panel.view != view || panel.columnArea.Width <= 0 {
+	if panel.view.Value() != view || panel.columnArea.Width <= 0 {
 		return gfx.EventResult{}, false
 	}
 	if view.columnDragging {

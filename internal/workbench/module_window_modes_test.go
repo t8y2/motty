@@ -1771,7 +1771,7 @@ func TestPerSessionDetachedMonitorAndFilesWindows(t *testing.T) {
 		if state.chrome.sftpPanel.view != savedMainSFTPView {
 			t.Fatal("detached Files paint clobbered main chrome.sftpPanel.view")
 		}
-		if files1.sftpPanel.view != s1.files {
+		if files1.sftpPanel.view.Value() != s1.files {
 			t.Fatal("detached Files paint did not record s1's view into files1.sftpPanel scratch")
 		}
 

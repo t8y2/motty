@@ -3232,11 +3232,15 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	state.finishSessionLog(session, sessionlog.StatusEnded, sessionlog.ReasonUserClosed)
 	state.cancelReconnect(session)
 	state.stopSessionForwards(session.ID, false)
-	if session.term != nil && session.term.shell != nil {
-		session.term.recording.stop()
-		releaseShell(session.term.shell)
-	}
 	if session.term != nil {
+		// Closing removes the session before the next pump can report shell
+		// termination. Complete any waiter and start background result expiry.
+		session.term.finishExec(endShell)
+		if session.term.shell != nil {
+			session.term.recording.stop()
+			releaseShell(session.term.shell)
+			session.term.shell = nil
+		}
 		state.stopTerminalOutputLog(session.term)
 	}
 	session.term.abandonShell()

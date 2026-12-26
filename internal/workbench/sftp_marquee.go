@@ -217,7 +217,7 @@ func (state *State) sftpMarqueePointer(event gfx.PointerEvent) (gfx.EventResult,
 			return gfx.EventResult{}, false
 		}
 		s := &state.chrome.sftpPanel
-		if s.view != view || !s.listSlot.Valid() || s.listRows.Width <= 0 {
+		if s.view.Value() != view || !s.listSlot.Valid() || s.listRows.Width <= 0 {
 			return gfx.EventResult{}, false
 		}
 		marquee.begin(folder, view.local, s.listRows, gfx.Point{X: event.X, Y: event.Y}, event.Modifiers)

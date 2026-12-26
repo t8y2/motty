@@ -7,6 +7,7 @@ import (
 	"motty/internal/sshconn"
 	layoutcore "motty/internal/workspace"
 	"time"
+	"weak"
 )
 
 const (
@@ -472,11 +473,13 @@ func (state *State) declareContextPanelBody(rect gfx.Rect, origin gfx.Point, ses
 			folder.pathEditing = false
 			folder.resetPathInput()
 		}
-		chrome.sftpPanel.view, chrome.sftpPanel.session = view, session
+		chrome.sftpPanel.view, chrome.sftpPanel.sessionID = weak.Make(view), session.ID
 	case contextPanelEditor:
-		chrome.sftpEditor.view = session.files
+		chrome.sftpEditor.view = weak.Make(session.files)
 	default:
-		chrome.sftpEmpty.session = session
+		if session != nil {
+			chrome.sftpEmpty.title = session.Title
+		}
 	}
 	ui.Part(contextPanelPart)
 	panel := ui.Column().Absolute().
@@ -489,11 +492,11 @@ func (state *State) declareContextPanelBody(rect gfx.Rect, origin gfx.Point, ses
 	panel.Children(func() {
 		switch mode {
 		case contextPanelList:
-			state.declareSFTPPanel()
+			state.declareSFTPPanel(session)
 		case contextPanelEditor:
 			state.declareSFTPEditor()
 		default:
-			state.declareEmptyContextSFTP()
+			state.declareEmptyContextSFTP(session)
 		}
 	})
 }
@@ -594,17 +597,16 @@ func (state *State) paintEmptyContextPanelDetails(canvas *gfx.Canvas) {
 		headerBounds := s.header.Rect()
 		canvas.Fill(gfx.Rect{X: headerBounds.X, Y: headerBounds.Y + headerBounds.Height - 1, Width: headerBounds.Width, Height: 1}, pal.line)
 	}
-	if s.session != nil && s.sessionTitle.Valid() {
+	if s.sessionTitle.Valid() {
 		titleBounds := s.sessionTitle.Rect()
-		canvas.Label(elide(canvas, s.session.Title, metrics.FontSizeS, gfx.WeightRegular, titleBounds.Width), titleBounds, gfx.TextStyle{Size: metrics.FontSizeS, Color: pal.muted})
+		canvas.Label(elide(canvas, s.title, metrics.FontSizeS, gfx.WeightRegular, titleBounds.Width), titleBounds, gfx.TextStyle{Size: metrics.FontSizeS, Color: pal.muted})
 	}
 }
 
 // declareEmptyContextSFTP declares the panel's chrome and the one action it
 // offers while there is no list yet.
-func (state *State) declareEmptyContextSFTP() {
+func (state *State) declareEmptyContextSFTP(session *Session) {
 	s := &state.chrome.sftpEmpty
-	session := s.session
 	pal, messages := state.pal, state.messages
 	bounds := s.bounds
 	s.canConnect = session != nil && (session.isLocal() || session.canBrowseFiles() && session.conn != nil && session.phase == sshconn.PhaseConnected)

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+	"weak"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -42,8 +43,11 @@ const (
 // hand after it has been laid out: the icon buttons, the filter, the path and
 // the list. It is reused every paint.
 type sftpPanelScratch struct {
-	view    *sftpView
-	session *Session
+	// Input must still target the exact view that produced these bounds.
+	// Scratch survives hiding, closing and swapping detached windows, so it
+	// must own neither that view nor a pointer into the sessions array.
+	view      weak.Pointer[sftpView]
+	sessionID uint32
 	// bounds is the panel's rectangle in the window. The view is declared in a
 	// container of the workbench page, whose bounds are the window's, so the
 	// sizes the layout needs are kept here.
@@ -84,13 +88,13 @@ type sftpPanelScratch struct {
 // sftpEditorScratch is the room the editor page leaves for its text area and
 // the spinner beside its status line.
 type sftpEditorScratch struct {
-	view     *sftpView
+	view     weak.Pointer[sftpView]
 	textarea ui.Box
 }
 
 // sftpEmptyScratch is the room the pre-list panel page leaves for its chrome.
 type sftpEmptyScratch struct {
-	session      *Session
+	title        string
 	bounds       gfx.Rect
 	canConnect   bool
 	header       ui.Box
@@ -115,7 +119,7 @@ type sftpIconButton struct {
 // runs after the view's children, inside the panel container.
 func (state *State) paintSFTPPanelDetails(canvas *gfx.Canvas) {
 	s := &state.chrome.sftpPanel
-	view, session := s.view, s.session
+	view := s.view.Value()
 	if view == nil {
 		return
 	}
@@ -126,7 +130,7 @@ func (state *State) paintSFTPPanelDetails(canvas *gfx.Canvas) {
 		headerBounds := s.header.Rect()
 		canvas.Fill(gfx.Rect{X: headerBounds.X, Y: headerBounds.Y + headerBounds.Height - 1, Width: headerBounds.Width, Height: 1}, pal.line)
 	}
-	state.paintSFTPList(canvas, s, session, view)
+	state.paintSFTPList(canvas, s, view)
 	state.paintSFTPPanelColumnDividers(canvas)
 	state.paintSFTPPanelColumnReorder(canvas)
 	if s.placesAnchor.Valid() {
@@ -139,15 +143,14 @@ func (state *State) paintSFTPPanelDetails(canvas *gfx.Canvas) {
 // icon buttons, the path, the filter, the list and the status line. What is
 // painted rather than laid out (the icon buttons, the path, the list) keeps its
 // slot in the scratch.
-func (state *State) declareSFTPPanel() {
+func (state *State) declareSFTPPanel(session *Session) {
 	s := &state.chrome.sftpPanel
-	view := s.view
+	view := s.view.Value()
 	if view == nil {
 		return
 	}
 	pal, messages := state.pal, state.messages
 	folder, local := view.active(), view.local
-	session := s.session
 	view.reconcileSFTPRename(ui.Canvas(), state.modalBlocksPanel())
 	state.measureSFTPColumnText(ui.Canvas())
 
@@ -683,7 +686,7 @@ func (state *State) paintSFTPPanelColumnDividers(canvas *gfx.Canvas) {
 		return
 	}
 	s := &state.chrome.sftpPanel
-	if s.view == nil || !s.listHeader.Valid() {
+	if s.view.Value() == nil || !s.listHeader.Valid() {
 		return
 	}
 	header := s.listHeader.Rect()
@@ -694,7 +697,7 @@ func (state *State) paintSFTPPanelColumnDividers(canvas *gfx.Canvas) {
 	state.paintSFTPColumnResize(prefs, canvas, s.columnArea, header, s.columnWidths, 0, hitSFTPPanelColumnDivider, 0)
 }
 
-func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, session *Session, view *sftpView) {
+func (state *State) paintSFTPList(canvas *gfx.Canvas, s *sftpPanelScratch, view *sftpView) {
 	pal := state.pal
 	folder, local := view.active(), view.local
 	searching, rows := folder.searching(), folder.shownRows()
@@ -1188,7 +1191,7 @@ func (state *State) paintSFTPFolderBreadcrumbs(canvas *gfx.Canvas, bounds gfx.Re
 // declared by declareSFTPEditor.
 func (state *State) paintSFTPEditorDetails(canvas *gfx.Canvas) {
 	editor := &state.chrome.sftpEditor
-	view := editor.view
+	view := editor.view.Value()
 	if view == nil {
 		return
 	}
@@ -1199,7 +1202,7 @@ func (state *State) paintSFTPEditorDetails(canvas *gfx.Canvas) {
 // remote file is open for editing.
 func (state *State) declareSFTPEditor() {
 	editor := &state.chrome.sftpEditor
-	view := editor.view
+	view := editor.view.Value()
 	if view == nil {
 		return
 	}
