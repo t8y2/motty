@@ -105,8 +105,11 @@ func (state *State) prepareRemoteTable(tab remoteTab, width float32) {
 		// Fitting translated headings can consume the flexible status column.
 		// Recover its space from data columns before shrinking the whole table.
 		cols := view.tableColumns[:view.tableCount]
-		m := state.messages.Tools
-		for _, label := range [...]string{m.RemoteStateRunning, m.RemoteStateExited} {
+		m := &state.messages.Tools
+		for _, label := range [...]string{
+			m.RemoteStateRunning, m.RemoteStatePaused, m.RemoteStateExited, m.RemoteStateCreated,
+			m.RemoteStateRestarting, m.RemoteStateRemoving, m.RemoteStateDead,
+		} {
 			// A status pill has 14px of cell margins, 14px padding and an 11px dot slot.
 			cols[4].Width = max(cols[4].Width, ui.Canvas().TextWidthWeight(label, 11.5, gfx.WeightMedium)+40)
 		}
@@ -119,7 +122,7 @@ func (state *State) prepareRemoteTable(tab remoteTab, width float32) {
 				break
 			}
 			floor := ui.Canvas().TextWidthWeight(headings[i], 12, gfx.WeightMedium) + 2*theme.Metrics.GapItem + remoteTableSortIconSize + remoteTableSortIconGap
-			gain := min(need, max(0, cols[i].Width-max(floor, columns[i].Width*0.75)))
+			gain := min(need, max(0, cols[i].Width-max(floor, columns[i].Width*0.6)))
 			cols[i].Width -= gain
 			need -= gain
 		}

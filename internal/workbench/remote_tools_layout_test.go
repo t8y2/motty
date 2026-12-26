@@ -20,6 +20,9 @@ func TestRemoteContainerPanelLabelsFit(t *testing.T) {
 			containers: []remotetools.Container{
 				{ID: "abc123456789", Name: "web", State: "running"},
 				{ID: "def123456789", Name: "db", State: "exited"},
+				{ID: "123456789abc", Name: "api", State: "restarting"},
+				{ID: "23456789abcd", Name: "worker", State: "paused"},
+				{ID: "3456789abcde", Name: "cache", State: "dead"},
 			},
 		}
 		s.rebuildRemoteRows()
@@ -54,7 +57,8 @@ func TestRemoteContainerPanelLabelsFit(t *testing.T) {
 			check(&modal, m.RemoteAutoRefresh, m.RemoteFilterRunning, m.RemoteFilterStopped)
 			actions, count := state.remoteToolActions()
 			if language == i18n.Russian {
-				check(&modal, m.RemoteColStatus, m.RemoteStateRunning, m.RemoteStateExited)
+				check(&modal, m.RemoteColStatus, m.RemoteStateRunning, m.RemoteStateExited,
+					m.RemoteStateRestarting, m.RemoteStatePaused, m.RemoteStateDead)
 			}
 			inset := (size.Width-min(remoteToolsModalWidth, size.Width-32))/2 + state.Theme().Metrics.PadSurface
 			for _, action := range actions[:count] {
