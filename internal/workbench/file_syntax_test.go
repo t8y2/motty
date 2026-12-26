@@ -97,8 +97,23 @@ func TestOpenDocumentFollowsLanguage(t *testing.T) {
 	d.owner.setLanguage(i18n.English)
 	d.owner.fileWindows.documents = map[string]*fileDocument{d.cacheKey: d}
 	view := openSyntaxTestWindow(t, d, 1000, 760, 1)
+	d.pending = d.original
+	d.apply(fileDocumentEvent{data: []byte(d.pending)})
+	old := d.owner.messages.FileWindow.Saved
 	d.owner.setLanguage(i18n.Russian)
 	view.refresh(t)
+	saved := false
+	for _, line := range view.Snapshot().Texts {
+		if line.Value == old {
+			t.Fatalf("stale save notification: %q", old)
+		}
+		if line.Value == d.owner.messages.FileWindow.Saved {
+			saved = true
+		}
+	}
+	if !saved {
+		t.Fatal("missing translated save notification")
+	}
 	if d.source != d.owner.messages.FileWindow.Local || strings.Contains(d.footerStatus(), "Ready") {
 		t.Fatalf("stale document labels: %q, %q", d.source, d.footerStatus())
 	}

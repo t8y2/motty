@@ -268,6 +268,26 @@ func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 			// the wrap control nor the save menu can run off the right edge.
 			stack := d.owner.language == i18n.Russian && (contentWidth < 920 || d.endpointStale)
 			ui.Column().FillWidth().Gap(6).Shrink(0).Children(func() {
+				// A web tab can be narrower than the minimum detached window.
+				if stack && contentWidth < 524 {
+					ui.Flow().FillWidth().Gap(8).LineGap(6).Items(ui.Center).Children(func() {
+						d.declareEncoding(bounds)
+						d.declareLineEnding()
+						d.declareIndent()
+					})
+					ui.Row().FillWidth().Height(22).Gap(8).Items(ui.Center).Children(func() {
+						d.declareFooterProgress()
+						d.declareFooterStatus()
+					})
+					ui.Flow().FillWidth().Gap(8).LineGap(6).Items(ui.Center).Justify(ui.End).Children(func() {
+						if showCodeControls {
+							d.declareCodeFooterControls()
+						}
+						d.declareMarkdownModeSwitch()
+						d.declareFooterActions()
+					})
+					return
+				}
 				if stack {
 					ui.Row().FillWidth().Height(32).Gap(8).Items(ui.Center).Children(func() {
 						d.declareEncoding(bounds)
@@ -373,7 +393,11 @@ func (d *fileDocument) declareEncoding(bounds gfx.Rect) {
 	if d.ui.encodingChoices == nil {
 		d.ui.encodingChoices = append([]string{""}, filecontent.Encodings...)
 	}
-	ui.Row().Width(min(220, bounds.Width*.4)).Height(32).Gap(4).Items(ui.Center).Shrink(0).Children(func() {
+	width := min(220, bounds.Width*.4)
+	if d.owner.language == i18n.Russian {
+		width = 220
+	}
+	ui.Row().Width(width).Height(32).Gap(4).Items(ui.Center).Shrink(0).Children(func() {
 		ui.Text(m.Encoding+":").FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(22).Shrink(0).
 			Hit(hitDocumentEncodingLabel, m.Encoding)
 		selector := ui.Select(&d.ui.encodingChoice, d.ui.encodingChoices, d.encodingLabel).
@@ -567,17 +591,17 @@ func (d *fileDocument) declareSaveSplit(disabled bool) {
 	if d.saving() {
 		label = m.Saving
 	}
+	width := float32(112)
+	if d.owner.language == i18n.Russian {
+		width = 152 // Leave room for the localized saving label in either mode.
+	}
 	if d.owner.options.OpenContentWindow == nil {
 		// Without content windows there is no compare window to open, so the
 		// remote save is a single button with no actions menu.
 		d.ui.saveMenuOpen = false
 		d.ui.saveMenuDeclared = false
-		ui.Button(label).Primary().Small().Width(112).Height(32).Disabled(disabled).Hit(hitDocumentSave, label)
+		ui.Button(label).Primary().Small().Width(width).Height(32).Disabled(disabled).Hit(hitDocumentSave, label)
 		return
-	}
-	width := float32(112)
-	if d.owner.language == i18n.Russian {
-		width = 152 // Leave room for the saving label beside the 32px trigger.
 	}
 	save := ui.SplitButton(ui.SplitButtonSpec{
 		PrimaryID: hitDocumentSave, MenuID: hitDocumentSaveMenu,
