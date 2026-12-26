@@ -20,6 +20,7 @@ import (
 	"github.com/vivaui/viva/ui/buttongroup"
 	uiimage "github.com/vivaui/viva/ui/image"
 	"motty/internal/filecontent"
+	"motty/internal/i18n"
 	"motty/internal/workbench/icons"
 )
 
@@ -237,23 +238,39 @@ func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 		})
 		markdownMode := d.effectiveMarkdownMode(contentWidth)
 		showCodeControls := d.image == nil && d.ready && (!d.hasMarkdownView() || markdownMode != fileMarkdownPreview)
-		// The footer splits into two rows whenever the window is too narrow for
-		// one, whatever state the document is in: an undecoded or Markdown
-		// preview footer still carries the format selects and the actions.
-		twoRow := d.image == nil && contentWidth < fileFooterSingleRowMinWidth
-		if twoRow {
+		// Even an undecoded or Markdown preview footer carries the format
+		// selects and actions. Reserve space for them in every editor mode.
+		singleRow := fileFooterSingleRowMinWidth
+		if d.owner.language == i18n.Russian {
+			singleRow = 1440
+		}
+		if d.image == nil && (contentWidth < singleRow || d.owner.language == i18n.Russian && d.endpointStale) {
+			// At minimum width, keep the format choices separate so neither
+			// the wrap control nor the save menu can run off the right edge.
+			stack := d.owner.language == i18n.Russian && (contentWidth < 920 || d.endpointStale)
 			ui.Column().FillWidth().Gap(6).Shrink(0).Children(func() {
+				if stack {
+					ui.Row().FillWidth().Height(32).Gap(8).Items(ui.Center).Children(func() {
+						d.declareEncoding(bounds)
+						d.declareLineEnding()
+						d.declareIndent()
+					})
+				}
 				ui.Row().FillWidth().Height(32).Gap(8).Items(ui.Center).Children(func() {
 					d.declareFooterProgress()
 					d.declareFooterStatus()
-					d.declareLineEnding()
-					d.declareIndent()
+					if !stack {
+						d.declareLineEnding()
+						d.declareIndent()
+					}
 					if showCodeControls {
 						d.declareCodeFooterControls()
 					}
 				})
 				ui.Row().FillWidth().Height(32).Gap(8).Items(ui.Center).Children(func() {
-					d.declareEncoding(bounds)
+					if !stack {
+						d.declareEncoding(bounds)
+					}
 					d.declareMarkdownModeSwitch()
 					ui.Slot().Grow(1)
 					d.declareFooterActions()
@@ -442,8 +459,12 @@ func (d *fileDocument) declareLineEnding() {
 	if d.ui.lineEndingChoice != choice {
 		d.ui.lineEndingChoice = choice
 	}
+	width := float32(88)
+	if d.owner.language == i18n.Russian {
+		width = 144
+	}
 	selector := ui.Select(&d.ui.lineEndingChoice, choices, d.lineEndingLabel).
-		Label(m.LineEnding).Width(88).Height(32).
+		Label(m.LineEnding).Width(width).Height(32).
 		Disabled(d.busy || !d.ready || d.comparison.active)
 	if selector.Changed() {
 		ending := d.ui.lineEndingChoice
@@ -490,8 +511,12 @@ func (d *fileDocument) declareIndent() {
 		choices = append(slices.Clone(choices), choice)
 		sort.Strings(choices)
 	}
+	width := float32(112)
+	if d.owner.language == i18n.Russian {
+		width = 144
+	}
 	selector := ui.Select(&d.ui.indentChoice, choices, d.indentLabel).
-		Label(m.Indentation).Width(112).Height(32).
+		Label(m.Indentation).Width(width).Height(32).
 		Disabled(d.busy || !d.ready || d.comparison.active)
 	if selector.Changed() {
 		picked := d.ui.indentChoice
@@ -523,15 +548,16 @@ func (d *fileDocument) declareSaveSplit(disabled bool) {
 	if d.saving() {
 		label = m.Saving
 	}
-	// The split button the page replaced kept its halves at the size it was
-	// given: an 80px primary and a 32px trigger, the label in the small type
-	// the size names.
+	width := float32(112)
+	if d.owner.language == i18n.Russian {
+		width = 152 // Leave room for the saving label beside the 32px trigger.
+	}
 	save := ui.SplitButton(ui.SplitButtonSpec{
 		PrimaryID: hitDocumentSave, MenuID: hitDocumentSaveMenu,
 		Label: label, MenuLabel: m.SaveOptions,
 		Hint: label, MenuHint: m.SaveOptions,
 		Icon: lucideIcons[iconChevronDown], Open: d.ui.saveMenuOpen,
-	}).Small().Width(112).Height(32)
+	}).Small().Width(width).Height(32)
 	save = save.Disabled(disabled)
 	d.ui.saveMenuTrigger = save
 	d.ui.saveMenuDeclared = true
@@ -692,9 +718,9 @@ func (d *fileDocument) footerStatus() string {
 	if d.image != nil {
 		return fmt.Sprintf("%s · %d × %d · %s", strings.ToUpper(d.image.Format), d.image.Width, d.image.Height, m.ReadOnly)
 	}
-	status := d.status
-	if status == m.Ready {
-		status = ""
+	var status string
+	if d.status != nil && d.status != &d.owner.messages.FileWindow.Ready {
+		status = *d.status
 	}
 	if d.hasMarkdownView() && d.effectiveMarkdownMode(d.ui.size.Width-24) == fileMarkdownPreview {
 		if d.dirty() && !d.busy {
@@ -985,13 +1011,13 @@ func (d *fileDocument) refreshComparison() {
 	c.generation++
 	d.busy = true
 	d.problem = ""
-	d.status = d.owner.messages.FileWindow.Comparing
+	d.status = &d.owner.messages.FileWindow.Comparing
 	if !d.worker.ReadDocument(d.location) {
 		d.busy = false
 		c.loading = false
 		c.conflict = true
-		d.status = d.owner.messages.SFTPUnavailable
-		d.problem = d.status
+		d.status = &d.owner.messages.SFTPUnavailable
+		d.problem = *d.status
 		d.notices.show(d.name, d.problem, components.ToastError)
 	}
 	d.invalidateWindows()
