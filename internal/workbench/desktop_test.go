@@ -451,6 +451,29 @@ func abs(value int) int {
 	return value
 }
 
+// VirtualBox uses Right Ctrl to release the keyboard and mouse. Each Ctrl
+// key needs its own press and release, even when the desktop loses capture.
+func TestVNCControlKeysReleaseIndependently(t *testing.T) {
+	fixture := startVNCFixture(t, "secret")
+	state, session := vncState(t, fixture)
+	connectDesktop(t, state, session, "secret")
+	target := hitTerminalList.At(int(session.ID))
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyControlRight})
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyControlRight, Release: true})
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyControlLeft})
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyControlRight})
+	state.Key(gfx.KeyEvent{Target: target, Key: gfx.KeyControlLeft, Release: true})
+	state.toggleCapture(session.desk)
+
+	want := []string{"down ffe4", "up ffe4", "down ffe3", "down ffe4", "up ffe3", "up ffe4"}
+	waitUntil(t, state, "both Ctrl keys released", func() bool {
+		return len(keySyms(fixture.got())) >= len(want)
+	})
+	if got := keySyms(fixture.got()); !slices.Equal(got, want) {
+		t.Fatalf("VNC keys = %v, want %v", got, want)
+	}
+}
+
 // VNC types pasted text as key events. A modifier already sent to the
 // server must be up for the text, then down again until the user lets go.
 func TestVNCPasteModifiers(t *testing.T) {
@@ -461,7 +484,7 @@ func TestVNCPasteModifiers(t *testing.T) {
 		sym      string
 	}{
 		{"CtrlV", gfx.KeyControlLeft, gfx.KeyEvent{Text: "v", Modifiers: gfx.ModifierControl}, "ffe3"},
-		{"RightCtrlV", gfx.KeyControlRight, gfx.KeyEvent{Text: "v", Modifiers: gfx.ModifierControl}, "ffe3"},
+		{"RightCtrlV", gfx.KeyControlRight, gfx.KeyEvent{Text: "v", Modifiers: gfx.ModifierControl}, "ffe4"},
 		{"ShiftInsert", gfx.KeyShiftLeft, gfx.KeyEvent{Key: gfx.KeyInsert, Modifiers: gfx.ModifierShift}, "ffe1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
