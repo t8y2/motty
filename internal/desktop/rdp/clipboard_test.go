@@ -13,9 +13,13 @@ import (
 // that shares no clipboard never sends one.
 func TestSessionIsAnImageClipboard(t *testing.T) {
 	var _ desktop.ImageClipboard = (*Session)(nil)
+	var _ desktop.FileImageClipboard = (*Session)(nil)
 	session := &Session{}
 	if err := session.SetClipboardImage([]byte{1, 2, 3}); err != nil {
 		t.Fatalf("an image was refused for a host that shares nothing: %v", err)
+	}
+	if _, err := session.SetClipboardFilesWithImage([]string{"a.png"}, []byte{1, 2, 3}); !errors.Is(err, desktop.ErrClipboardOff) {
+		t.Fatalf("SetClipboardFilesWithImage error = %v, want ErrClipboardOff", err)
 	}
 }
 

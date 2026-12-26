@@ -821,6 +821,7 @@ func (state *State) pumpDesktop(session *Session) {
 // sync that offers the local clipboard to the remote must not send it back.
 func (state *State) receiveDesktopImage(view *desktopView, png []byte) {
 	view.imageReceive.revoke()
+	state.clipboardImageCache = desktopClipboardImageCache{}
 	view.sentImage = imageDigest(sha256.Sum256(png)) // what the remote has: not to be sent back
 	view.sentClip = ""
 	state.dropPendingRemoteFiles(view)
@@ -867,6 +868,11 @@ func (state *State) offerClipboard() {
 					samePromise = true
 				}
 				if !samePromise {
+					if session.desk.files.busy() {
+						// The offer in flight is abandoned by the epoch bump;
+						// clear sentKey so syncClipboard offers it again.
+						session.desk.files.sentKey = ""
+					}
 					session.desk.files.epoch.Add(1)
 				}
 			}

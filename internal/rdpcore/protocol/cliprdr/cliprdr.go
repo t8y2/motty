@@ -639,17 +639,17 @@ func (h *Handler) handleMonitorReady() {
 }
 
 // advertisedFormatsLocked returns what the format list announces: the file
-// formats while the clipboard holds copied files, otherwise the text and the
-// picture it holds. A format in that list is what the server may ask for when its
-// user pastes.
+// formats when the clipboard holds copied files, alongside any text or picture
+// it holds. A format in that list is what the server may ask for when its user
+// pastes.
 func (h *Handler) advertisedFormatsLocked() []FormatListEntry {
+	formats := make([]FormatListEntry, 0, 4)
 	if h.files != nil {
-		return []FormatListEntry{
-			{FormatID: formatIDFileGroupDescriptorW, FormatName: FormatFileGroupDescriptorW},
-			{FormatID: formatIDFileContents, FormatName: FormatFileContents},
-		}
+		formats = append(formats,
+			FormatListEntry{FormatID: formatIDFileGroupDescriptorW, FormatName: FormatFileGroupDescriptorW},
+			FormatListEntry{FormatID: formatIDFileContents, FormatName: FormatFileContents},
+		)
 	}
-	formats := make([]FormatListEntry, 0, 2)
 	if h.localText != "" {
 		formats = append(formats, FormatListEntry{FormatID: CFUnicodeText})
 	}

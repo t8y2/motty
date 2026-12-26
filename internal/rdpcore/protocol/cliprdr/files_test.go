@@ -1103,3 +1103,68 @@ func TestSourceOfferNeedsAReadyServerThatNegotiatedIt(t *testing.T) {
 		t.Fatalf("sharing off: %v, want ErrClipboardDisabled", err)
 	}
 }
+
+func TestSetLocalFilesWithImageAdvertisesAndServesBoth(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "screenshot.png")
+	png := createTestPNG(t, 2, 2)
+	if err := os.WriteFile(path, png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := newFileServer(t, allFileCaps)
+	server.h.localText = "stale text"
+
+	offer, err := server.h.SetLocalFilesWithImage([]string{path}, png)
+	if err != nil {
+		t.Fatalf("SetLocalFilesWithImage: %v", err)
+	}
+	if offer.Files != 1 || offer.Folders != 0 {
+		t.Fatalf("offer = %+v, want 1 file", offer)
+	}
+	msgType, _, payload := server.last(t)
+	if msgType != CBFormatList {
+		t.Fatalf("type 0x%04X, want CBFormatList", msgType)
+	}
+	formats := decodeFormatListLong(payload)
+	if len(formats) != 3 ||
+		formats[0].FormatName != FormatFileGroupDescriptorW ||
+		formats[1].FormatName != FormatFileContents ||
+		formats[2].FormatID != CFDIB {
+		t.Fatalf("formats = %+v, want FileGroupDescriptorW, FileContents, and CF_DIB", formats)
+	}
+
+	// Stale text is cleared and refused.
+	server.h.ProcessPDU(encodeFormatDataRequest(CFUnicodeText))
+	if _, flags, _ := server.last(t); flags != CBResponseFail {
+		t.Fatalf("stale text request got flags 0x%04X, want fail", flags)
+	}
+
+	// Both FileGroupDescriptorW and CF_DIB are served from the same selection.
+	server.h.ProcessPDU(encodeFormatDataRequest(formatIDFileGroupDescriptorW))
+	if msgType, flags, listPayload := server.last(t); msgType != CBFormatDataResponse || flags != CBResponseOK || len(listPayload) == 0 {
+		t.Fatalf("file list response = (0x%04X, 0x%04X, %d bytes)", msgType, flags, len(listPayload))
+	}
+	server.h.ProcessPDU(encodeFormatDataRequest(CFDIB))
+	msgType, flags, dibPayload := server.last(t)
+	if msgType != CBFormatDataResponse || flags != CBResponseOK {
+		t.Fatalf("CF_DIB response = (0x%04X, 0x%04X)", msgType, flags)
+	}
+	if binary.LittleEndian.Uint32(dibPayload[0:4]) != bihSize ||
+		binary.LittleEndian.Uint32(dibPayload[4:8]) != 2 ||
+		binary.LittleEndian.Uint32(dibPayload[8:12]) != 2 {
+		t.Fatalf("unexpected DIB header: %x", dibPayload[:min(len(dibPayload), bihSize)])
+	}
+
+	// A subsequent file-only offer clears the picture and drops CF_DIB.
+	if _, err := server.h.SetLocalFiles([]string{path}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, payload = server.last(t)
+	if formats := decodeFormatListLong(payload); len(formats) != 2 || formats[0].FormatName != FormatFileGroupDescriptorW || formats[1].FormatName != FormatFileContents {
+		t.Fatalf("after file-only offer formats = %+v, want files alone", formats)
+	}
+	server.h.ProcessPDU(encodeFormatDataRequest(CFDIB))
+	if _, flags, _ := server.last(t); flags != CBResponseFail {
+		t.Fatalf("stale CF_DIB request got flags 0x%04X, want fail", flags)
+	}
+}
