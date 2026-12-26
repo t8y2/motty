@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -128,6 +129,14 @@ type Vault struct {
 	file    fileData
 	key     []byte
 	stamper func() (string, error)
+	version atomic.Uint64
+}
+
+// ChangeVersion returns a monotonic counter incremented after every persisted
+// mutation or Reload. It is lock-free so callers running inside ApplyWithCommit
+// callbacks can inspect it without re-entering the vault mutex.
+func (vault *Vault) ChangeVersion() uint64 {
+	return vault.version.Load()
 }
 
 // Secret is one saved secret as it travels between devices: its name, its value
@@ -217,6 +226,21 @@ func Open(path string, keys Keystore) (*Vault, error) {
 	}
 	vault.file = file
 	return vault, nil
+}
+
+// Reload re-reads the vault file from storage, clearing any cached browser copy
+// first so mutations written on the relay become visible to the open page.
+func (vault *Vault) Reload() error {
+	invalidateWebCache()
+	fresh, err := Open(vault.path, vault.keys)
+	if err != nil {
+		return err
+	}
+	vault.mu.Lock()
+	vault.file = fresh.file
+	vault.version.Add(1)
+	vault.mu.Unlock()
+	return nil
 }
 
 // NeedsConversion reports whether the file is still kept by a master password
@@ -821,6 +845,7 @@ func (vault *Vault) write(records []record) error {
 		return err
 	}
 	vault.file = file
+	vault.version.Add(1)
 	return nil
 }
 

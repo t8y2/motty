@@ -15,7 +15,7 @@ var sameInEveryLanguage = map[string]bool{
 	"AlgoCustomPlaceholder": true, "RemoteColPID": true, "RemoteColCPU": true, "RemoteColID": true, "RemoteTabCompose": true,
 	"RemoteDurationFmt": true, "RemoteStatusNone": true,
 	"RemoteContainerNetworkColIPv4": true, "RemoteContainerNetworkColMAC": true, "RemoteContainerNetworkFieldPlaceholder": true,
-	"CatMCP": true, "SyncConfigure": true, "SyncConfigureS3": true, "SyncConfigureGist": true, "SyncConfigureGitee": true, "SyncConfigureGitea": true, "SyncConfigureGitLab": true, "SyncConfigureCNB": true,
+	"CatMCP": true, "SyncConfigure": true, "SyncConfigureS3": true, "SyncConfigureGist": true, "SyncConfigureGitee": true, "SyncConfigureGitea": true, "SyncConfigureGitLab": true, "SyncConfigureCNB": true, "SyncConfigureSFTP": true,
 	"GiteeDialogTitle": true, "GeneralUpdateSourceCNB": true,
 	"FilesEditorVSCode": true, "FilesEditorZed": true,
 	"HighlightPresetUUID": true,

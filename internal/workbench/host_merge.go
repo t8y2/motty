@@ -107,6 +107,20 @@ func (state *State) foldMergedHosts(saved savedState, merges []hostMerge) (saved
 		}
 	}
 
+	if saved.Sync != nil && saved.Sync.SFTP != nil && saved.Sync.SFTP.HostID != "" {
+		resolved := state.resolveMerged(saved.Sync.SFTP.HostID)
+		if resolved != saved.Sync.SFTP.HostID {
+			syncCopy := *saved.Sync
+			sftpCopy := *saved.Sync.SFTP
+			sftpCopy.HostID = resolved
+			syncCopy.SFTP = &sftpCopy
+			saved.Sync = &syncCopy
+		}
+	}
+	if state.sync.kind == syncSFTP && state.sync.sftp.hostID != "" {
+		state.sync.sftp.hostID = state.resolveMerged(state.sync.sftp.hostID)
+	}
+
 	for _, merge := range merges {
 		kept, ok := state.hostByCatalogID(state.resolveMerged(merge.dropped.CatalogID))
 		if !ok {

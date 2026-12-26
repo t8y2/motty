@@ -6,6 +6,7 @@ import (
 
 	"motty/internal/backup"
 	"motty/internal/cloudsync"
+	"motty/internal/sftpsync"
 	"motty/internal/vault"
 )
 
@@ -41,15 +42,20 @@ func (state *State) scheduleSync() {
 		// change here must not open a request or keep a timer.
 		return
 	}
+	state.scheduleSFTPServerPublish()
+	delay := state.syncDelay
+	if state.sync.kind == syncSFTP && delay == syncDelayDefault {
+		delay = sftpSyncDelayDefault
+	}
 	switch {
 	case state.closed || !state.sync.configured() || state.sync.manual:
 	case state.sync.working:
 		state.sync.again = true
 	case state.sync.timer == nil:
-		state.armSyncTimer(state.syncDelay)
+		state.armSyncTimer(delay)
 	case state.sync.retries > 0:
 		// A change while a failed sync waits to be retried is worth trying now.
-		state.armSyncTimer(state.syncDelay)
+		state.armSyncTimer(delay)
 	}
 }
 
@@ -118,10 +124,16 @@ func (state *State) reloadOtherWindows() {
 // syncRetryable says whether trying again later could help: a network that was
 // down can come back, a wrong password cannot.
 func syncRetryable(err error) bool {
+	var hostKeyErr *sftpsync.HostKeyError
+	if errors.As(err, &hostKeyErr) {
+		return false
+	}
 	switch {
 	case errors.Is(err, cloudsync.ErrUnauthorized), errors.Is(err, cloudsync.ErrInsecure), errors.Is(err, cloudsync.ErrTooLarge),
 		errors.Is(err, backup.ErrWrongPassword), errors.Is(err, backup.ErrNotBackup), errors.Is(err, backup.ErrTooNew),
-		errors.Is(err, backup.ErrWeakPassword), errors.Is(err, vault.ErrNeedsConversion), errors.Is(err, vault.ErrTooLarge):
+		errors.Is(err, backup.ErrWeakPassword), errors.Is(err, vault.ErrNeedsConversion), errors.Is(err, vault.ErrTooLarge),
+		errors.Is(err, sftpsync.ErrHostMissing), errors.Is(err, sftpsync.ErrInteractiveOnly),
+		errors.Is(err, sftpsync.ErrNoCredentials), errors.Is(err, sftpsync.ErrUnsupportedAuth):
 		return false
 	}
 	return true

@@ -971,10 +971,13 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 
 	tab = settingsTabBackupSync
 	group(settingsBackup, tools.BackupGroupSync, tools.BackupGroupSync, "")
-	row(settingsBackup, tools.SyncRow, tools.SyncRowNone)
+	rowSearch(settingsBackup, tools.SyncRow, tools.SyncRowNone, "sftp ssh direct lan sync")
 	group(settingsBackup, m.SettingsSecSyncStatus, m.SettingsSecSyncStatus, "")
 	row(settingsBackup, tools.SyncAuto, tools.SyncAutoDescription)
 	row(settingsBackup, tools.SyncRunRow, tools.SyncRunNever)
+	group(settingsBackup, tools.SFTPServerGroup, tools.SFTPServerGroup, tools.SFTPServerHint)
+	row(settingsBackup, tools.SFTPServerToggle, tools.SFTPServerHint)
+	row(settingsBackup, tools.SFTPServerRow, tools.SFTPServerRowOff)
 	tab = settingsTabBackupScope
 	group(settingsBackup, tools.SyncScopeGroup, tools.SyncScopeGroup, tools.SyncScopeDescription)
 	for _, entry := range [...]struct{ label, description string }{

@@ -12,22 +12,30 @@ import (
 
 // The browser publishes whole files. Both files determine what a stored
 // identity means, so replacing or removing either invalidates the same reader.
-func registerVault(mux *http.ServeMux, service *websession.Service, dir, token string) {
+func registerVault(mux *http.ServeMux, service *websession.Service, dir, token string) *relayVault {
 	reader := &relayVault{
 		path: filepath.Join(dir, "vault.json"),
 		keys: vault.FileKeystore{Path: filepath.Join(dir, "vault.key")},
 	}
-	mux.HandleFunc("/vault", serveStoredFile(reader.path, 8<<20, token, reader.invalidate))
-	mux.HandleFunc("/vault-key", serveStoredFile(reader.keys.Path, 4096, token, reader.invalidate))
+	changed := func() {
+		reader.invalidate()
+		if reader.onChange != nil {
+			reader.onChange()
+		}
+	}
+	mux.HandleFunc("/vault", serveStoredFile(reader.path, 8<<20, token, changed))
+	mux.HandleFunc("/vault-key", serveStoredFile(reader.keys.Path, 4096, token, changed))
 	service.StoredKey = storedkeys.KeyReader(reader)
 	service.StoredCertificate = storedkeys.CertificateReader(reader)
+	return reader
 }
 
 type relayVault struct {
-	path    string
-	keys    vault.FileKeystore
-	mu      sync.Mutex
-	current *vault.Vault
+	path     string
+	keys     vault.FileKeystore
+	onChange func()
+	mu       sync.Mutex
+	current  *vault.Vault
 }
 
 func (reader *relayVault) invalidate() {

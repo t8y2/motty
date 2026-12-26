@@ -603,6 +603,8 @@ func (state *State) saveNewHostFromDialog(candidate Host, refreshConflict bool) 
 	agentAccess := state.editor.agentAccess
 	if state.editor.agentAccessChanged {
 		state.agentHostMode = agentHostModeFollow
+	} else if state.agentHostMode == agentHostModeAll && state.isSyncInternalAgentHost(candidate) {
+		agentAccess = false
 	}
 	state.setAgentAccess(candidate, agentAccess)
 	state.nextHostID++
@@ -1354,6 +1356,7 @@ func (state *State) applyHostGroupFromMenu(group string) {
 
 func (state *State) hostDataChanged() {
 	state.indexHosts()
+	state.onSFTPSyncHostCatalogChanged()
 	state.reconcileDashboard()
 	state.sshSyncMark()
 	state.visible = nil

@@ -23,6 +23,8 @@ func readFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
+func invalidateWebCache() {}
+
 func removeFile(path string) error {
 	return os.Remove(path)
 }

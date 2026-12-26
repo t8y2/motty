@@ -1161,6 +1161,7 @@ type ToolsMessages struct {
 	SyncConfigureGitea                   string
 	SyncConfigureGitLab                  string
 	SyncConfigureCNB                     string
+	SyncConfigureSFTP                    string
 	GiteaDialogTitle                     string
 	GiteaDialogDescription               string
 	GitLabDialogTitle                    string
@@ -1172,6 +1173,50 @@ type ToolsMessages struct {
 	RepofileFile                         string
 	RepofileErrFields                    string
 	RepofileErrRepository                string
+	SFTPSyncDialogTitle                  string
+	SFTPSyncDialogDescription            string
+	SFTPSyncHost                         string
+	SFTPSyncHostPlaceholder              string
+	SFTPSyncPort                         string
+	SFTPSyncPortPlaceholder              string
+	SFTPSyncPollInterval                 string
+	SFTPSyncErrHostMissing               string
+	SFTPSyncErrPort                      string
+	SFTPSyncErrPollInterval              string
+	SFTPSyncErrInteractiveOnly           string
+	SFTPSyncErrNoCredentials             string
+	SFTPSyncErrUnsupportedAuth           string
+	SFTPSyncErrHostKeyUnknownFmt         string
+	SFTPSyncErrHostKeyChangedFmt         string
+	SFTPSyncTrustTitle                   string
+	SFTPSyncTrustDescriptionFmt          string
+	SFTPSyncTrustConfirm                 string
+	SFTPServerGroup                      string
+	SFTPServerToggle                     string
+	SFTPServerRow                        string
+	SFTPServerRowOff                     string
+	SFTPServerRowStarting                string
+	SFTPServerRowRunningFmt              string
+	SFTPServerRowFailedFmt               string
+	SFTPServerHint                       string
+	SFTPServerFirewallHint               string
+	SFTPServerFingerprintFmt             string
+	SFTPServerConfigure                  string
+	SFTPServerCopyInfo                   string
+	SFTPServerCopied                     string
+	SFTPServerDialogTitle                string
+	SFTPServerDialogDescription          string
+	SFTPServerListenAddr                 string
+	SFTPServerUser                       string
+	SFTPServerPassword                   string
+	SFTPServerPasswordPlaceholder        string
+	SFTPServerClearPassword              string
+	SFTPServerClearPasswordDescription   string
+	SFTPServerAuthorizedKeys             string
+	SFTPServerErrListenAddr              string
+	SFTPServerErrNoAuth                  string
+	SFTPServerErrAuthorizedKeys          string
+	SFTPServerErrBackupPassword          string
 	MenuSaveOutput                       string
 	MenuGutterNumbers                    string
 	MenuGutterTime                       string

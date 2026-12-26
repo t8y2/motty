@@ -362,6 +362,7 @@ type savedState struct {
 	// from an older snapshot that never recorded workspace identity.
 	WorkspaceLayouts []savedWorkspaceLayout `json:"workspace_layouts,omitzero"`
 	Sync             *savedSync             `json:"sync,omitempty"`
+	SFTPServer       *savedSFTPServer       `json:"sftp_sync_server,omitempty"`
 	// SyncExcluded is this installation's selection of what cloud sync exchanges,
 	// stored as the closed categories. It is device-local: it never becomes a
 	// shared record, and a computer without it syncs everything.
@@ -1199,6 +1200,9 @@ func (state *State) snapshotWithHosts(previousHosts []savedHost) savedState {
 	saved.AIProviders = state.savedAIProviders()
 	saved.AICLIProviders = state.savedAICLIProviders()
 	saved.Sync = state.savedSyncValue()
+	if cfg := state.sftpServer.normalized(); cfg != (savedSFTPServer{}) {
+		saved.SFTPServer = &cfg
+	}
 	saved.SyncExcluded = state.syncScope.excludedCopy()
 	saved.HostView = state.hostView.saved()
 	saved.HostOrder = state.hostOrder.saved()
@@ -1635,6 +1639,11 @@ func (state *State) restoreLocal(saved savedState) {
 	state.agentHosts = agentHostSet(saved.AgentHosts)
 	state.agentHostMode = agentHostModeFromSaved(saved.AgentHostMode)
 	state.restoreSync(saved.Sync)
+	if saved.SFTPServer != nil {
+		state.sftpServer = saved.SFTPServer.normalized()
+	} else {
+		state.sftpServer = savedSFTPServer{}
+	}
 	state.syncScope = newSyncScope(saved.SyncExcluded)
 	state.hostView = hostViewFromString(saved.HostView)
 	if saved.HostSideWidth >= hostSideMinWidth && saved.HostSideWidth <= hostSideMaxWidth {

@@ -1,0 +1,176 @@
+//go:build !js
+
+package sftpsync
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// ErrMergeQueueFull is returned by StageRemoteWrite when the pending merge
+// queue is at capacity and new remote uploads must back off.
+var ErrMergeQueueFull = errors.New("sftpsync: pending merge queue is full")
+
+// PendingUpload identifies one acknowledged remote upload durably persisted in
+// a PendingSpool directory until its merge succeeds.
+type PendingUpload struct {
+	Path string
+	Stat RemoteStat
+}
+
+// PendingSpool durably persists acknowledged remote uploads in FIFO order under
+// a dedicated directory so neither process restarts nor subsequent uploads can
+// discard unmerged peer snapshots.
+type PendingSpool struct {
+	dir string
+
+	mu      sync.Mutex
+	nextSeq uint64
+}
+
+// NewPendingSpool creates a spool backed by dir.
+func NewPendingSpool(dir string) *PendingSpool {
+	return &PendingSpool{dir: dir}
+}
+
+// Load reads any pending .mottybak files already persisted in dir in strict
+// FIFO order and advances the sequence counter past the highest existing entry.
+func (s *PendingSpool) Load() ([]PendingUpload, error) {
+	if s == nil || s.dir == "" {
+		return nil, nil
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".mottybak") {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	var items []PendingUpload
+	var maxSeq uint64
+	for _, name := range names {
+		full := filepath.Join(s.dir, name)
+		info, statErr := os.Stat(full)
+		if statErr != nil || info.IsDir() || info.Size() <= 0 || info.Size() > MaxBytes {
+			continue
+		}
+		seq, mtime := parseSpoolFilename(name)
+		if seq > maxSeq {
+			maxSeq = seq
+		}
+		if mtime == 0 {
+			mtime = info.ModTime().Unix()
+		}
+		items = append(items, PendingUpload{
+			Path: full,
+			Stat: RemoteStat{Size: info.Size(), ModTime: mtime},
+		})
+	}
+	s.mu.Lock()
+	if maxSeq > s.nextSeq {
+		s.nextSeq = maxSeq
+	}
+	s.mu.Unlock()
+	return items, nil
+}
+
+// Stage writes data atomically (Write + fsync + Rename) to a new FIFO file in
+// the spool directory. The returned rollback deletes the staged file if the
+// caller later aborts the commit.
+func (s *PendingSpool) Stage(data []byte, stat RemoteStat) (PendingUpload, func(), error) {
+	if s == nil || s.dir == "" {
+		return PendingUpload{Stat: stat}, nil, nil
+	}
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return PendingUpload{}, nil, err
+	}
+	s.mu.Lock()
+	s.nextSeq++
+	seq := s.nextSeq
+	s.mu.Unlock()
+
+	tmp, err := os.CreateTemp(s.dir, ".pending-*.tmp")
+	if err != nil {
+		return PendingUpload{}, nil, err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	_ = tmp.Chmod(0o600)
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return PendingUpload{}, nil, err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return PendingUpload{}, nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		return PendingUpload{}, nil, err
+	}
+	finalName := fmt.Sprintf("%020d-%d.mottybak", seq, stat.ModTime)
+	finalPath := filepath.Join(s.dir, finalName)
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		return PendingUpload{}, nil, err
+	}
+	cleanup = false
+	item := PendingUpload{
+		Path: finalPath,
+		Stat: RemoteStat{Size: int64(len(data)), ModTime: stat.ModTime},
+	}
+	rollback := func() {
+		_ = os.Remove(finalPath)
+	}
+	return item, rollback, nil
+}
+
+// Read loads the spooled upload bytes from disk.
+func (s *PendingSpool) Read(item PendingUpload) ([]byte, error) {
+	return os.ReadFile(item.Path)
+}
+
+// Remove deletes a successfully merged upload from the spool directory.
+func (s *PendingSpool) Remove(item PendingUpload) error {
+	if item.Path == "" {
+		return nil
+	}
+	err := os.Remove(item.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func parseSpoolFilename(name string) (seq uint64, mtime int64) {
+	stem := strings.TrimSuffix(name, ".mottybak")
+	seqStr, mtimeStr, ok := strings.Cut(stem, "-")
+	if !ok {
+		return 0, 0
+	}
+	seq, _ = strconv.ParseUint(seqStr, 10, 64)
+	mtime, _ = strconv.ParseInt(mtimeStr, 10, 64)
+	return seq, mtime
+}

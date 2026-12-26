@@ -18,6 +18,7 @@ import (
 	"motty/internal/gist"
 	"motty/internal/i18n"
 	"motty/internal/knownhosts"
+	"motty/internal/sftpsync"
 	"motty/internal/sshconn"
 	"motty/internal/syncrelay"
 	"motty/internal/vault"
@@ -45,6 +46,10 @@ var (
 	hitSyncConfigureGitea  = tree.ID(backupUiHits, "sync-configure-gitea")
 	hitSyncConfigureGitLab = tree.ID(backupUiHits, "sync-configure-gitlab")
 	hitSyncConfigureCNB    = tree.ID(backupUiHits, "sync-configure-cnb")
+	hitSyncConfigureSFTP   = tree.ID(backupUiHits, "sync-configure-sftp")
+	hitSFTPServerToggle    = tree.ID(backupUiHits, "sftp-server-toggle")
+	hitSFTPServerConfigure = tree.ID(backupUiHits, "sftp-server-configure")
+	hitSFTPServerCopyInfo  = tree.ID(backupUiHits, "sftp-server-copy-info")
 	hitSyncNow             = tree.ID(backupUiHits, "sync-now")
 	hitSyncRestore         = tree.ID(backupUiHits, "sync-restore")
 	hitSyncAuto            = tree.ID(backupUiHits, "sync-auto")
@@ -72,6 +77,7 @@ type savedSync struct {
 	S3       *savedS3       `json:"s3,omitempty"`
 	Gist     *savedGist     `json:"gist,omitempty"`
 	Repofile *savedRepofile `json:"repofile,omitempty"`
+	SFTP     *savedSFTPSync `json:"sftp,omitempty"`
 	ETag     string         `json:"etag,omitempty"`
 	LastSync string         `json:"last_sync,omitempty"`
 	// Manual is set when the user turned automatic syncing off.
@@ -88,6 +94,18 @@ type syncState struct {
 	s3                s3Settings
 	gist              gistSettings
 	repofile          repofileSettings
+	sftp              sftpSyncSettings
+	// sftpLive holds a reused SFTP client session for intranet SFTP sync.
+	sftpLive       *sftpsync.LiveStore
+	sftpLiveKey    string
+	sftpLastStat   sftpsync.RemoteStat
+	sftpHasStat    bool
+	sftpPollTimer  *time.Timer
+	sftpPollCancel context.CancelFunc
+	sftpPollSeq    uint64
+	sftpPollFails  int
+	sftpDeepPolls  int
+	sftpPolling    bool
 	// etag identifies the version of the file this computer last uploaded or
 	// downloaded, so an upload never replaces one it has not seen.
 	etag string
@@ -130,11 +148,46 @@ type syncState struct {
 // another window changes the account.
 func (state *State) restoreSync(saved *savedSync) {
 	work := state.sync
+	sameAccount := func(next syncState) bool {
+		if work.kind != next.kind {
+			return false
+		}
+		switch next.kind {
+		case syncS3:
+			return work.s3 == next.s3
+		case syncGist:
+			return work.gist == next.gist
+		case syncRepofile:
+			return work.repofile == next.repofile
+		case syncSFTP:
+			return work.sftp == next.sftp
+		default:
+			return work.url == next.url && work.user == next.user && work.path == next.path
+		}
+	}
 	defer func() {
 		state.sync.working, state.sync.again, state.sync.err = work.working, work.again, work.err
 		state.sync.retries, state.sync.waitingForVault, state.sync.holdBack = work.retries, work.waitingForVault, work.holdBack
 		state.sync.timer = work.timer
-		state.sync.rowText, state.sync.runText, state.sync.runFor = work.rowText, work.runText, work.runFor
+		if sameAccount(state.sync) {
+			state.sync.sftpLive, state.sync.sftpLiveKey = work.sftpLive, work.sftpLiveKey
+			state.sync.sftpLastStat, state.sync.sftpHasStat = work.sftpLastStat, work.sftpHasStat
+			state.sync.sftpPollTimer, state.sync.sftpPollCancel, state.sync.sftpPollSeq = work.sftpPollTimer, work.sftpPollCancel, work.sftpPollSeq
+			state.sync.sftpPollFails, state.sync.sftpDeepPolls, state.sync.sftpPolling = work.sftpPollFails, work.sftpDeepPolls, work.sftpPolling
+			state.sync.rowText = work.rowText
+		} else {
+			if work.sftpPollTimer != nil {
+				work.sftpPollTimer.Stop()
+			}
+			if work.sftpPollCancel != nil {
+				work.sftpPollCancel()
+			}
+			if work.sftpLive != nil {
+				_ = work.sftpLive.Close()
+			}
+			state.sync.rowText = ""
+		}
+		state.sync.runText, state.sync.runFor = work.runText, work.runFor
 		state.sync.textLanguage = work.textLanguage
 	}()
 	state.sync = syncState{}
@@ -158,6 +211,11 @@ func (state *State) restoreSync(saved *savedSync) {
 			return
 		}
 		next.kind, next.repofile = syncRepofile, saved.Repofile.settings()
+	case savedKindSFTP:
+		if saved.SFTP == nil {
+			return
+		}
+		next.kind, next.sftp = syncSFTP, saved.SFTP.settings()
 	default:
 		next.url, next.user, next.path = saved.URL, saved.User, saved.Path
 	}
@@ -183,6 +241,8 @@ func (state *State) savedSyncValue() *savedSync {
 		saved.Kind, saved.Gist = savedKindGist, view.gist.saved()
 	case syncRepofile:
 		saved.Kind, saved.Repofile = savedKindRepofile, view.repofile.saved()
+	case syncSFTP:
+		saved.Kind, saved.SFTP = savedKindSFTP, view.sftp.saved()
 	default:
 		saved.URL, saved.User, saved.Path = view.url, view.user, view.path
 	}
@@ -196,7 +256,8 @@ func (state *State) savedSyncValue() *savedSync {
 // logins that reach the backup itself.
 func excludedFromBackup(name string) bool {
 	switch name {
-	case webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, cnbTokenSecret, backupPasswordSecret:
+	case webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, cnbTokenSecret, backupPasswordSecret,
+		sftpServerHostKeySecret, sftpServerPasswordSecret:
 		return true
 	}
 	return false
@@ -282,6 +343,9 @@ func (state *State) backupDocument() (backup.Document, error) {
 // backupErrorText says why a backup could not be made or opened.
 func (state *State) backupErrorText(err error) string {
 	m := state.messages.Tools
+	if text, ok := sftpErrorText(m, err); ok {
+		return text
+	}
 	switch {
 	case errors.Is(err, backup.ErrWeakPassword):
 		return m.BackupErrPasswordShort
@@ -374,6 +438,8 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 	if _, refused := holdableRecords(document.Records); refused > 0 {
 		return 0, backup.ErrNotBackup
 	}
+	protectedKeys := state.sftpSyncProtectedKeys()
+	protectedSecret := state.sftpSyncProtectedSecretMatcher()
 	var entries, applied []configstore.Entry
 	seen := map[configstore.Key]bool{}
 	var tombstones []configstore.Key
@@ -385,6 +451,12 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 			return 0, backup.ErrNotBackup
 		}
 		seen[key] = true
+		if protectedKeys[key] {
+			// Keep the active SFTP sync target, its jump chain and dependencies
+			// exactly as they are: an old backup must neither delete nor
+			// overwrite the route this machine syncs through.
+			continue
+		}
 		if record.Deleted {
 			if restamp && scope.allowsRecord(record.Kind) {
 				tombstones = append(tombstones, key)
@@ -409,12 +481,16 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 	for _, entry := range applied {
 		live[configstore.Key{Kind: entry.Kind, ID: entry.ID}] = true
 	}
+	wasAllAgentHosts := state.effectiveAgentHostMode() == agentHostModeAll
 	change := configstore.Change{Writer: configWriter(), Restamp: restamp, Put: applied}
 	deleted := map[configstore.Key]bool{}
 	for _, entry := range current {
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		if !scope.allowsRecord(key.Kind) {
 			continue // a closed category is not this restore's to replace
+		}
+		if protectedKeys[key] {
+			continue // keep the SFTP sync target host, jump chain, routes and credentials across one-way restore
 		}
 		if key.Kind == kindAICLIProvider && !hasCLICollection {
 			continue // legacy backups predate the independent CLI collection
@@ -441,8 +517,21 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 	if _, err := state.config.Restore(change); err != nil {
 		return 0, err
 	}
-	if err := state.reloadShared(); err != nil {
+	if err := state.refreshShared(); err != nil {
 		return 0, &partialRestoreError{fmt.Sprintf(m.BackupFailedFmt, err)}
+	}
+	if wasAllAgentHosts {
+		for _, host := range state.hosts {
+			if host.isSSH() && host.CatalogID != "" && !state.agentHosts[host.CatalogID] && !state.isSyncInternalAgentHost(host) {
+				if state.agentHosts == nil {
+					state.agentHosts = make(map[string]bool)
+				}
+				state.agentHosts[host.CatalogID] = true
+			}
+		}
+	}
+	if err := state.saveWithResultMode(false); err != nil {
+		return len(state.hosts), &partialRestoreError{fmt.Sprintf(m.BackupFailedFmt, err)}
 	}
 	if preferences := document.ShortcutPreferences; preferences != nil {
 		saved := make([]savedShortcut, 0, len(preferences.Shortcuts))
@@ -473,6 +562,9 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 			if excludedFromBackup(secret.Name) || !scope.allowsSecret(secret.Name) {
 				continue
 			}
+			if protectedSecret != nil && protectedSecret(secret.Name) {
+				continue // the sync route's credentials keep their current values
+			}
 			if secret.Deleted {
 				if restamp {
 					changes = append(changes, vault.Change{Name: secret.Name, Delete: true, Restamp: true})
@@ -491,6 +583,9 @@ func (state *State) applyBackupScopeRestamp(document backup.Document, scope sync
 			} else {
 				for _, secret := range exported {
 					if secret.Deleted || excludedFromBackup(secret.Name) || !scope.allowsSecret(secret.Name) || present[secret.Name] {
+						continue
+					}
+					if protectedSecret != nil && protectedSecret(secret.Name) {
 						continue
 					}
 					changes = append(changes, vault.Change{Name: secret.Name, Delete: true, Restamp: true})
@@ -756,11 +851,25 @@ func webdavAddressError(m i18n.ToolsMessages, err error) string {
 }
 
 func (state *State) clearSync() {
+	leader := state.syncLeader()
+	leader.cancelProfileSync()
+	leader.stopSyncTimer()
+	leader.stopSFTPPoll()
+	leader.closeSFTPLiveStore()
+	if leader != state {
+		state.cancelProfileSync()
+		state.stopSyncTimer()
+		state.stopSFTPPoll()
+		state.closeSFTPLiveStore()
+	}
 	state.syncEpoch++
 	state.sync = syncState{}
 	if opened := state.secrets.vault; opened != nil {
-		for _, name := range [...]string{webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, cnbTokenSecret, backupPasswordSecret} {
+		for _, name := range [...]string{webdavPasswordSecret, s3SecretName, gistTokenSecret, giteeTokenSecret, giteaTokenSecret, gitlabTokenSecret, cnbTokenSecret} {
 			_ = opened.Delete(name)
+		}
+		if !state.sftpServer.Enabled {
+			_ = opened.Delete(backupPasswordSecret)
 		}
 	}
 	state.save()
@@ -830,7 +939,11 @@ func (state *State) syncLogin(retry func(), quiet bool) (store cloudsync.Store, 
 		}
 		return fail(state.sync.fieldsError(m))
 	}
-	store, err = state.sync.newStore(secret)
+	if state.sync.kind == syncSFTP {
+		store, err = state.sftpLiveStore()
+	} else {
+		store, err = state.sync.newStore(secret)
+	}
 	if err != nil {
 		return fail(fmt.Sprintf(m.SyncFailedFmt, state.backupErrorText(err)))
 	}
@@ -851,21 +964,38 @@ func (state *State) syncFailed(err error) {
 		return
 	}
 	state.sync.retries++
-	state.armSyncTimer(min(state.syncRetryBase<<(state.sync.retries-1), syncRetryMax))
+	if state.sync.kind == syncSFTP {
+		state.sync.sftpPollFails++
+		state.scheduleSFTPPoll()
+		return
+	}
+	shift := min(state.sync.retries-1, 10)
+	state.armSyncTimer(min(state.syncRetryBase<<shift, syncRetryMax))
 }
 
 // testSync checks the server in the background and says so on the status line.
 func (state *State) testSync() {
+	if leader := state.syncLeader(); leader != state {
+		leader.testSync()
+		if leader.status != "" {
+			state.status = leader.status
+		}
+		return
+	}
 	store, _, ok := state.syncLogin(state.testSync, false)
 	if !ok {
 		return
 	}
+	epoch := state.syncEpoch
 	state.status = state.messages.Tools.SyncWorking
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 		defer cancel()
 		err := store.Test(ctx)
 		state.aiPost(func(state *State) {
+			if state.syncEpoch != epoch {
+				return
+			}
 			if err != nil {
 				state.syncFailed(err)
 				return
@@ -1082,7 +1212,17 @@ func (state *State) runSyncRestore(store cloudsync.Store, password string, epoch
 		if err == nil {
 			remote, err = backup.Open(data, password)
 		}
-		state.aiPost(func(state *State) { state.finishSyncRestore(epoch, remote, tag, err, versionID != "", latest) })
+		var remoteStat sftpsync.RemoteStat
+		var hasRemoteStat bool
+		if holder, ok := store.(sftpsync.RemoteStatHolder); ok {
+			remoteStat, hasRemoteStat = holder.LastRemoteStat()
+		}
+		state.aiPost(func(state *State) {
+			if hasRemoteStat && err == nil && state.syncEpoch == epoch {
+				state.sync.sftpLastStat, state.sync.sftpHasStat = remoteStat, true
+			}
+			state.finishSyncRestore(epoch, remote, tag, err, versionID != "", latest)
+		})
 	}()
 	return ""
 }
@@ -1147,8 +1287,10 @@ func (state *State) finishSyncRestore(epoch uint32, remote backup.Document, tag 
 	}
 	state.sync.etag, state.sync.last = tag, state.options.WallNow()
 	state.sync.err, state.sync.retries = "", 0
+	state.sync.sftpPollFails = 0
 	state.save()
 	state.status = fmt.Sprintf(state.messages.Tools.BackupRestoredFmt, len(state.hosts))
+	state.scheduleSFTPPoll()
 }
 
 // --- settings page -------------------------------------------------------
@@ -1173,6 +1315,14 @@ func (state *State) clickBackupSettings(id gfx.ID) bool {
 		state.openGitLabConfigure()
 	case hitSyncConfigureCNB:
 		state.openCNBConfigure()
+	case hitSyncConfigureSFTP:
+		state.openSFTPConfigure()
+	case hitSFTPServerToggle:
+		state.toggleSFTPServer()
+	case hitSFTPServerConfigure:
+		state.openSFTPServerConfigure(false)
+	case hitSFTPServerCopyInfo:
+		state.copySFTPServerConnectionInfo()
 	case hitSyncNow:
 		if state.sync.configured() {
 			state.syncNow()
@@ -1183,12 +1333,15 @@ func (state *State) clickBackupSettings(id gfx.ID) bool {
 		if state.sync.configured() {
 			state.sync.manual = !state.sync.manual
 			state.sync.err, state.sync.retries, state.sync.runText = "", 0, ""
+			leader := state.syncLeader()
 			if state.sync.manual {
-				state.stopSyncTimer()
+				leader.stopSyncTimer()
+				leader.stopSFTPPoll()
 			}
 			state.save()
 			if !state.sync.manual {
 				state.scheduleSync()
+				state.scheduleSFTPPoll()
 			}
 		}
 	default:
@@ -1229,7 +1382,11 @@ func (state *State) syncTexts() (row, run string) {
 	if view.rowText == "" {
 		view.rowText = m.SyncRowNone
 		if view.configured() {
-			view.rowText = fmt.Sprintf(m.SyncRowFmt, view.location())
+			location := view.location()
+			if view.kind == syncSFTP {
+				location = state.sftpSyncLocation()
+			}
+			view.rowText = fmt.Sprintf(m.SyncRowFmt, location)
 		}
 	}
 	if view.runText == "" || !view.runFor.Equal(view.last) {
@@ -1269,17 +1426,17 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 			return
 		}
 		page.group(m.BackupGroupSync, func() {
-			// The services are seven buttons: in a narrow card they fold under one
-			// another instead of leaving the card.
-			page.actionRowFlow(m.SyncRow, row, false,
-				components.ButtonAction{ID: hitSyncConfigure, Label: m.SyncConfigure, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitSyncConfigureS3, Label: m.SyncConfigureS3, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitSyncConfigureGist, Label: m.SyncConfigureGist, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitSyncConfigureGitee, Label: m.SyncConfigureGitee, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitSyncConfigureGitea, Label: m.SyncConfigureGitea, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonDefault},
-				components.ButtonAction{ID: hitSyncConfigureCNB, Label: m.SyncConfigureCNB, Variant: components.ButtonDefault},
-			)
+			actions := []components.ButtonAction{
+				{ID: hitSyncConfigure, Label: m.SyncConfigure, Variant: components.ButtonDefault},
+				{ID: hitSyncConfigureS3, Label: m.SyncConfigureS3, Variant: components.ButtonDefault},
+				{ID: hitSyncConfigureGist, Label: m.SyncConfigureGist, Variant: components.ButtonDefault},
+				{ID: hitSyncConfigureGitee, Label: m.SyncConfigureGitee, Variant: components.ButtonDefault},
+				{ID: hitSyncConfigureGitea, Label: m.SyncConfigureGitea, Variant: components.ButtonDefault},
+				{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonDefault},
+				{ID: hitSyncConfigureCNB, Label: m.SyncConfigureCNB, Variant: components.ButtonDefault},
+				{ID: hitSyncConfigureSFTP, Label: m.SyncConfigureSFTP, Variant: components.ButtonDefault},
+			}
+			page.actionRowFlow(m.SyncRow, row, false, actions...)
 		})
 		page.group(state.messages.SettingsSecSyncStatus, func() {
 			// Automatic syncing is only configurable once a service is set up,
@@ -1291,6 +1448,23 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 				components.ButtonAction{ID: hitSyncNow, Label: m.SyncNow, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonDefault},
 			)
+		})
+		serverRow, serverDetail := state.sftpServerStatusText()
+		mgr := state.sftpServerManager()
+		mgr.mu.Lock()
+		serverRunning := mgr.running
+		mgr.mu.Unlock()
+		page.group(m.SFTPServerGroup, func() {
+			page.lineWith(m.SFTPServerToggle, serverDetail, aiSwitchWidth, func() {
+				page.switchSlot(hitSFTPServerToggle, state.sftpServer.Enabled, false, m.SFTPServerToggle)
+			})
+			serverActions := []components.ButtonAction{
+				{ID: hitSFTPServerConfigure, Label: m.SFTPServerConfigure, Variant: components.ButtonDefault},
+			}
+			if serverRunning {
+				serverActions = append(serverActions, components.ButtonAction{ID: hitSFTPServerCopyInfo, Label: m.SFTPServerCopyInfo, Variant: components.ButtonDefault})
+			}
+			page.actionRow(m.SFTPServerRow, serverRow, false, serverActions...)
 		})
 	})
 }
