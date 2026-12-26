@@ -35,6 +35,8 @@ const shortcutSchemaVersion = 1
 // workspace metadata to restore tabs without reconnecting. Run-local numeric
 // IDs are not saved; stable host catalog IDs are.
 type savedState struct {
+	WorkspaceDirectories map[string]savedWorkspaceDirectories `json:"workspace_directories,omitempty"`
+
 	RecentConnectSort   bool                        `json:"recent_connect_sort,omitempty"`
 	RecentConnections   map[string]time.Time        `json:"recent_connections,omitempty"`
 	SFTPLastDirectories map[string]savedSFTPLastDir `json:"sftp_last_directories,omitempty"`
@@ -986,12 +988,12 @@ func (state *State) snapshot() savedState {
 		HostCatalogVersion:         hostCatalogSchemaVersion,
 		Hosts:                      make([]savedHost, 0, len(state.hosts)),
 		HostGroups:                 make([]savedHostGroup, 0, len(state.hostGroups)),
-		WorkspaceTemplates:         cloneWorkspaceTemplates(state.templates),
 		IdentityFiles:              make([]string, 0, len(state.identities)),
 		Forwards:                   make([]savedForward, 0, len(state.forwards)),
 		Proxies:                    make([]savedProxy, 0, len(state.proxies)),
 		Sessions:                   make([]savedSession, 0, len(state.sessions)),
 	}
+	saved.saveWorkspaceTemplates(state.templates)
 	if state.localProxyPortSet {
 		saved.LocalProxyPort = int(state.localProxyPort)
 	}
@@ -1913,12 +1915,7 @@ func (state *State) restoreShared(saved savedState) {
 		saved = folded
 	}
 	state.applyTerminalSixelCompatMode(saved.TerminalSixelCompatMode)
-	state.templates = state.templates[:0]
-	for _, template := range saved.WorkspaceTemplates {
-		if normalized, err := normalizeWorkspaceTemplate(template); err == nil {
-			state.templates = append(state.templates, normalized)
-		}
-	}
+	state.restoreWorkspaceTemplates(saved)
 	state.hostGroups = state.hostGroups[:0]
 	for _, entry := range saved.HostGroups {
 		name := normalizeHostGroupPath(entry.Name)
