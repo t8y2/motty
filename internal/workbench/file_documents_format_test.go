@@ -1,7 +1,10 @@
 package workbench
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/text"
 	"motty/internal/filecontent"
@@ -9,7 +12,7 @@ import (
 )
 
 func newFormatDocument(value string, format filecontent.Format) *fileDocument {
-	d := &fileDocument{ready: true, previewMB: 10, format: format, original: value}
+	d := &fileDocument{ready: true, previewMB: 10, format: cloneFileFormat(format), sourceFormat: cloneFileFormat(format), original: value}
 	d.editor = *text.NewEditor(value)
 	d.edit.options = text.CodeOptions{TabWidth: 4, AutoIndent: true}
 	return d
@@ -166,5 +169,152 @@ func TestChooseIndent(t *testing.T) {
 	d.chooseIndent("8")
 	if d.edit.options.TabWidth != 2 {
 		t.Error("busy document must ignore the indent switch")
+	}
+}
+
+func TestChooseEncodingLeavesSourceFormat(t *testing.T) {
+	d := newFormatDocument("echo 部署\n", filecontent.Format{Encoding: "UTF-8", LineEnding: "\n"})
+	d.chooseEncoding("GBK")
+	if d.sourceFormat.Encoding != "UTF-8" {
+		t.Errorf("source encoding %q, want UTF-8: the choice is for saving only", d.sourceFormat.Encoding)
+	}
+	if d.format.Encoding != "GBK" {
+		t.Errorf("save encoding %q, want GBK", d.format.Encoding)
+	}
+}
+
+func TestFormatChoicesRevertCleanly(t *testing.T) {
+	format := filecontent.Format{
+		Encoding: "UTF-8", BOM: true, LineEnding: "\n", Breaks: []string{"\n", "\n"},
+	}
+	d := newFormatDocument("first\nsecond\n", format)
+
+	d.chooseEncoding("GBK")
+	if d.format.BOM {
+		t.Error("GBK has no BOM; the flag must be dropped")
+	}
+	if !d.dirty() {
+		t.Fatal("converting the encoding must mark the document dirty")
+	}
+
+	// Picking the original encoding again restores its BOM and clears the
+	// format change: nothing is left to save.
+	d.chooseEncoding("UTF-8")
+	if !d.format.BOM {
+		t.Error("converting back to the source encoding must restore its BOM")
+	}
+	if d.dirty() {
+		t.Error("returning to the source format must leave the document clean")
+	}
+
+	d.chooseLineEnding("\r\n")
+	if !d.dirty() {
+		t.Fatal("changing the line ending must mark the document dirty")
+	}
+	d.chooseLineEnding("\n")
+	if d.dirty() {
+		t.Error("returning to the source line ending must leave the document clean")
+	}
+
+	// A text edit keeps the document dirty whatever the format is.
+	d.editor.Insert("x")
+	d.chooseEncoding("GBK")
+	d.chooseEncoding("UTF-8")
+	if !d.dirty() {
+		t.Error("text edit must keep the document dirty after format reverts")
+	}
+}
+
+func TestReloadDecodesWithSourceEncoding(t *testing.T) {
+	dir := testProfileDir(t)
+	state := newTestState(t, Options{
+		StatePath:      filepath.Join(dir, "state.json"),
+		KnownHostsPath: filepath.Join(dir, "known_hosts"),
+	})
+	_, session := addConnectedTestSession(t, state, 302, "local", "127.0.0.1")
+	view := &sftpView{local: true, localOnly: true}
+	session.files = view
+
+	file := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(file, []byte("部署\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state.openFileWindow(view, file, true)
+	deadline := time.Now().Add(5 * time.Second)
+	for len(state.documentTabs) == 0 && time.Now().Before(deadline) {
+		state.pumpFileWindows()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(state.documentTabs) != 1 {
+		t.Fatal("document did not open")
+	}
+	d := state.documentTabs[0]
+
+	// The encoding pick is a save target; the bytes on disk are still UTF-8.
+	d.chooseEncoding("GBK")
+	if !d.formatDirty {
+		t.Fatal("encoding choice did not mark the format dirty")
+	}
+	if !d.reload() {
+		t.Fatal("reload did not start")
+	}
+	for d.busy && time.Now().Before(deadline) {
+		state.pumpFileWindows()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if d.busy {
+		t.Fatal("reload did not finish")
+	}
+	if !d.ready {
+		t.Fatalf("reload left the document unreadable: %q", d.problem)
+	}
+	if d.editor.String() != "部署\n" {
+		t.Errorf("reloaded text = %q, want the UTF-8 text intact", d.editor.String())
+	}
+	if d.format.Encoding != "UTF-8" || d.sourceFormat.Encoding != "UTF-8" {
+		t.Errorf("after reload format %q source %q, want both UTF-8", d.format.Encoding, d.sourceFormat.Encoding)
+	}
+	if d.formatDirty || d.dirty() {
+		t.Error("reload must clear the format change")
+	}
+}
+
+func TestApplyDecodesSavedBytesWithPendingFormat(t *testing.T) {
+	messages := i18n.For(i18n.English)
+	d := newFormatDocument("echo 部署\n", filecontent.Format{Encoding: "UTF-8", LineEnding: "\n"})
+	d.owner = &State{messages: messages}
+	d.local = true
+	d.chooseEncoding("GBK")
+	d.pending = d.editor.String()
+	d.pendingFormat = d.format
+
+	data, err := filecontent.Encode(d.pending, d.pendingFormat, d.previewLimitBytes())
+	if err != nil {
+		t.Fatalf("encode saved bytes: %v", err)
+	}
+	d.busy = true
+	d.apply(fileDocumentEvent{document: d, data: data, saved: true})
+
+	if d.problem != "" {
+		t.Fatalf("apply reported %q", d.problem)
+	}
+	if d.format.Encoding != "GBK" || d.sourceFormat.Encoding != "GBK" {
+		t.Errorf("after save format %q source %q, want both GBK", d.format.Encoding, d.sourceFormat.Encoding)
+	}
+	if d.formatDirty || d.dirty() {
+		t.Error("a successful save must leave the document clean")
+	}
+}
+
+func TestUploadFormatFollowsPickedFormat(t *testing.T) {
+	d := newFormatDocument("echo 部署\n", filecontent.Format{Encoding: "UTF-8", LineEnding: "\n"})
+	d.comparison.format = filecontent.Format{Encoding: "GBK", LineEnding: "\r\n"}
+	if got := d.uploadFormat(); got.Encoding != "GBK" || got.LineEnding != "\r\n" {
+		t.Errorf("unchanged upload format = %+v, want the server copy's GBK/CRLF", got)
+	}
+	d.chooseEncoding("Big5")
+	d.chooseLineEnding("\r\n")
+	if got := d.uploadFormat(); got.Encoding != "Big5" || got.LineEnding != "\r\n" {
+		t.Errorf("picked upload format = %+v, want Big5/CRLF", got)
 	}
 }
