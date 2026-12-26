@@ -214,11 +214,10 @@ func (state *State) backupDocument() (backup.Document, error) {
 	}
 	state.save()
 	if state.hasUnsavedNotes() {
-		message := state.notes.error
-		if message == "" && state.notes.saveDetail != "" {
-			message = state.noteSaveFailure()
+		if state.notes.saveDetail != "" {
+			return backup.Document{}, errors.New(state.noteSaveFailure())
 		}
-		return backup.Document{}, errors.New(message)
+		return backup.Document{}, errors.New(state.notes.error)
 	}
 	if state.config == nil {
 		return backup.Document{}, errors.New(state.messages.Tools.SyncErrNoStore)

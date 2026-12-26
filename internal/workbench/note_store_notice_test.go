@@ -281,6 +281,11 @@ func TestNoteSaveNoticePreservesUnrelatedErrors(t *testing.T) {
 		t.Error("view status hid the save refusal or its cause")
 	}
 	state.notes.problem = draftError
+	// Backup has already validated the draft. Neither earlier message
+	// explains why the snapshot could not be written.
+	if _, err := state.backupDocument(); err == nil || err.Error() != state.noteSaveFailure() {
+		t.Errorf("backup should report the save refusal, got %v", err)
+	}
 	if err := state.saveWithResult(); err == nil {
 		t.Fatal("controlled refusal not reached on retry")
 	}
