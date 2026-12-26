@@ -3302,6 +3302,11 @@ func (state *State) terminalTextInputFor(session *Session) *app.TextInput {
 	t.input.Color = state.termPal.termFG
 	t.input.State = t.preedit
 	t.input.AltSendsEscape = state.terminalOption == terminalOptionMeta
+	// A waiting account password prompt takes keys the way a masked field does:
+	// the host input method stays off its native input so the password is typed
+	// as the keyboard layout's keys instead of being composed. Output that moves
+	// past the prompt hands the method back.
+	t.input.DisableIME = t.passwordHint != ""
 	// A program that asked for kitty keyboard enhancements, xterm
 	// modifyOtherKeys or win32 input records needs presses, releases and raw
 	// printable keys, which Viva only delivers when the terminal asks for key
