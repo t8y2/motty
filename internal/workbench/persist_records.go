@@ -712,6 +712,13 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 			}
 			continue
 		}
+		if entity.kind == kindWorkspaceTemplate {
+			entries, base.maxOrd, err = appendEntityEntries(entries, base, defaults, entity, saved.WorkspaceTemplates, base.maxOrd)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			continue
+		}
 		if entity.kind == kindSnippet {
 			entries, base.maxOrd, err = appendSnippetEntries(entries, base, defaults, saved.Snippets, base.maxOrd)
 			if err != nil {
@@ -1303,14 +1310,12 @@ func (base *configBase) acceptLocal(entries []configstore.Entry, local localWrit
 	for _, entry := range entries {
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		payloads[key] = entry.Payload
-		// A host's ordinal is the catalog position the user can change, so it has
-		// to be read back from the record that was just written. Every other kind
-		// keeps the ordinal this base already knows: their payloads do not carry a
-		// meaningful one (recordPayload.Ord is omitted when it is zero, and synced
-		// settings never set it), so decoding would replace a known ordinal with 0.
+		// Read movable records' new positions back. Other kinds can omit
+		// their ordinal (settings always do), so keep a known value.
+		movable := entry.Kind == kindHost || entry.Kind == kindWorkspaceTemplate
 		var payload recordPayload
 		decoded := json.Unmarshal(entry.Payload, &payload) == nil
-		if ord, known := base.ords[key]; known && !(decoded && entry.Kind == kindHost) {
+		if ord, known := base.ords[key]; known && !(decoded && movable) {
 			ords[key] = ord
 			continue
 		}
