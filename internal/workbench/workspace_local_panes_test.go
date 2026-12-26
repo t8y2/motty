@@ -94,6 +94,45 @@ func TestWorkspaceTemplateDirectoryOrder(t *testing.T) {
 	}
 }
 
+func TestWorkspaceTemplateLocalDirectoryAfterHostMerge(t *testing.T) {
+	state := &State{}
+	local := workspaceLocalTerminalRef
+	template, err := NewWorkspaceTemplate("Project", []string{local, "ssh-old"}, DefaultWorkspaceLayout(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := realTempDir(t)
+	template.setLocalDirectory(0, dir)
+	var saved savedState
+	saved.saveWorkspaceTemplates([]WorkspaceTemplate{template})
+	merges := []hostMerge{{dropped: Host{CatalogID: "ssh-old"}, kept: Host{CatalogID: "ssh-kept"}}}
+	folded, err := state.foldMergedHosts(saved, merges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.restoreWorkspaceTemplates(folded)
+	if len(state.templates) != 1 || !slices.Equal(state.templates[0].HostIDs, []string{local, "ssh-kept"}) {
+		t.Fatalf("unexpected merged templates: %+v", state.templates)
+	}
+	if got := state.templates[0].localDirectories; !slices.Equal(got, []string{dir, ""}) {
+		t.Fatalf("local directories after host merge: %q", got)
+	}
+	if !slices.Equal(saved.WorkspaceDirectories[template.ID].HostIDs, template.HostIDs) {
+		t.Fatal("host merge mutated the original directory snapshot")
+	}
+
+	// A template edited on another device may now refer to an unrelated host.
+	saved.WorkspaceTemplates[0].HostIDs = []string{local, "ssh-other"}
+	folded, err = state.foldMergedHosts(saved, merges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.restoreWorkspaceTemplates(folded)
+	if state.templates[0].localDirectories != nil {
+		t.Fatal("host merge revived stale directories after a synced edit")
+	}
+}
+
 func TestWorkspaceTemplateStaleLocalDirectories(t *testing.T) {
 	state := &State{}
 	local := workspaceLocalTerminalRef
