@@ -1294,7 +1294,7 @@ func (state *State) settingsTabTitleLabel(mode tabTitleMode) string {
 }
 
 func (state *State) settingsTimeoutLabel(value time.Duration) string {
-	if state.language == i18n.Russian {
+	if state.language != i18n.English {
 		return fmt.Sprintf(state.messages.Monitor.IntervalFmt, int(value/time.Second))
 	}
 	return fmt.Sprintf("%d s", int(value/time.Second))
