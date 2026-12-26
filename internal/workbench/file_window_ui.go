@@ -395,7 +395,7 @@ func (d *fileDocument) declareEncoding(bounds gfx.Rect) {
 	}
 	width := min(220, bounds.Width*.4)
 	if d.owner.language == i18n.Russian {
-		width = 220
+		width = min(220, max(0, bounds.Width-24))
 	}
 	ui.Row().Width(width).Height(32).Gap(4).Items(ui.Center).Shrink(0).Children(func() {
 		ui.Text(m.Encoding+":").FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(22).Shrink(0).
