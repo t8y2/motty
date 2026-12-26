@@ -130,6 +130,7 @@ func (state *State) sftpPanelColumnMetrics(prefs sftpColumnPreferences, area, ga
 	space := max(0, area-float32(count-1)*gap)
 	name := space
 	for _, key := range keys[1:count] {
+		widths[key] = max(widths[key], state.sftpHeaderTexts[key].width)
 		name -= widths[key]
 	}
 	if name < sftpCompactMinName {
@@ -161,23 +162,20 @@ func (state *State) sftpColumnMetricsFor(prefs sftpColumnPreferences, area, gap 
 	keys, count := prefs.visibleKeys()
 	space := max(0, area-float32(count-1)*gap)
 	name := space
+	minimums := sftpColumnMinimums
 	for _, key := range keys[1:count] {
 		if state.sftpColumnWidthsChosen && state.sftpColumnDraggedWidths[key] > 0 {
 			widths[key] = state.sftpColumnDraggedWidths[key]
+		} else {
+			// Keep the full header when contracting columns to fit the pane.
+			minimums[key] = max(minimums[key], state.sftpHeaderTexts[key].width)
+			widths[key] = max(widths[key], minimums[key])
 		}
 		name -= widths[key]
 	}
 	minName := sftpColumnMinName
 	if state.sftpColumnWidthsChosen && state.sftpColumnNameMinWidth > minName {
 		minName = state.sftpColumnNameMinWidth
-	}
-	// Only spend space the name can spare without introducing a scrollbar.
-	if !state.sftpColumnWidthsChosen && name > minName {
-		for _, key := range keys[1:count] {
-			extra := min(name-minName, max(state.sftpHeaderTexts[key].width-widths[key], 0))
-			widths[key] += extra
-			name -= extra
-		}
 	}
 	if name < minName {
 		// Only contract unchosen optional columns toward their minimums when
@@ -186,11 +184,11 @@ func (state *State) sftpColumnMetricsFor(prefs sftpColumnPreferences, area, gap 
 		if !state.sftpColumnWidthsChosen {
 			slack := float32(0)
 			for _, key := range keys[1:count] {
-				slack += max(widths[key]-sftpColumnMinimums[key], 0)
+				slack += max(widths[key]-minimums[key], 0)
 			}
 			if name+slack >= minName {
 				for _, key := range keys[1:count] {
-					take := min(max(minName-name, 0), max(widths[key]-sftpColumnMinimums[key], 0))
+					take := min(max(minName-name, 0), max(widths[key]-minimums[key], 0))
 					widths[key] -= take
 					name += take
 				}

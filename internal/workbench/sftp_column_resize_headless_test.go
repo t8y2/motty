@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -142,35 +143,37 @@ func TestSFTPBackgroundMenuLocateTerminalFromRightClick(t *testing.T) {
 
 func TestSFTPPanelDetailHeadersFitLargeText(t *testing.T) {
 	for _, lang := range []i18n.Language{i18n.English, i18n.Russian} {
-		t.Run(lang.String(), func(t *testing.T) {
-			state, _, _, _ := openTestSFTP(t)
-			state.setLanguage(lang)
-			defer state.setInterfaceTextSize(state.interfaceTextSize)
-			state.setInterfaceTextSize(interfaceTextSizeMax)
-			// Keep ample room for the headers across platform fonts.
-			state.sftpColumns = restoreSFTPColumnPreferences("name,permissions,owner,group")
-			setSFTPTestPanelWidth(t, state, workspace.MaxContextWidth)
-			view := openSFTPColumnPreview(t, state)
-			panel := &state.chrome.sftpPanel
-			widths := panel.columnWidths
-			for _, key := range []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
-				label := state.sftpColumnHeaderLabel(key)
-				for _, suffix := range []string{"", " ↑", " ↓"} {
-					if suffix != "" {
-						state.Click(hitSFTPColumnList.At(int(key)))
+		for _, width := range []float32{workspace.DefaultContextWidth, 540, workspace.MaxContextWidth} {
+			t.Run(fmt.Sprintf("%s/%g", lang, width), func(t *testing.T) {
+				state, session, _, _ := openTestSFTP(t)
+				state.setLanguage(lang)
+				defer state.setInterfaceTextSize(state.interfaceTextSize)
+				state.setInterfaceTextSize(interfaceTextSizeMax)
+				setSFTPTestPanelWidth(t, state, width)
+				view := openSFTPColumnPreview(t, state)
+				panel := &state.chrome.sftpPanel
+				widths := panel.columnWidths
+				for _, key := range []sftpColumnKey{sftpColumnOwner, sftpColumnGroup, sftpColumnPermissions} {
+					label := state.sftpColumnHeaderLabel(key)
+					for _, suffix := range []string{"", " ↑", " ↓"} {
+						if suffix != "" {
+							state.Click(hitSFTPColumnList.At(int(key)))
+						}
+						// Scroll past Name to expose the automatic detail columns.
+						session.files.active().scrollX = widths[sftpColumnName]
 						if err := view.Frame(); err != nil {
 							t.Fatal(err)
 						}
-					}
-					if err := view.Expect("text", label+suffix); err != nil {
-						t.Error(err)
-					}
-					if panel.columnWidths != widths {
-						t.Fatalf("sorting by %q changed widths from %v to %v", label, widths, panel.columnWidths)
+						if err := view.Expect("text", label+suffix); err != nil {
+							t.Error(err)
+						}
+						if panel.columnWidths != widths {
+							t.Fatalf("sorting by %q changed widths from %v to %v", label, widths, panel.columnWidths)
+						}
 					}
 				}
-			}
-		})
+			})
+		}
 	}
 }
 
