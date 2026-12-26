@@ -60,8 +60,19 @@ func ValidDescription(s string) bool {
 // Save edits persistent settings only. Renaming is a separate libvirt
 // operation. Never undefine a guest, remove its storage or restart it here.
 func Save(ctx context.Context, r Runner, c Config, s Settings) (Config, error) {
-	if !c.ValidName(s.Name) || !c.ValidCPU(s) || !c.ValidMemory(s) || !ValidDescription(s.Description) || !c.ValidModel(s) {
-		return Config{}, ErrInvalid
+	switch {
+	case !c.ValidName(s.Name):
+		return Config{}, ErrInvalidName
+	case !c.ValidCPU(s):
+		return Config{}, ErrInvalidCPU
+	case !c.ValidMemory(s):
+		return Config{}, ErrInvalidMemory
+	case !ValidDescription(s.Description):
+		return Config{}, ErrInvalidNotes
+	case s.Description != c.Settings.Description && !ValidNote(s.Description):
+		return Config{}, ErrNoteTooLong
+	case !c.ValidModel(s):
+		return Config{}, ErrInvalidModel
 	}
 	input, ok := r.(InputRunner)
 	if !ok {

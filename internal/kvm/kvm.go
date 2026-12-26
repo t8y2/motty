@@ -4,8 +4,10 @@ package kvm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 type Runner interface {
@@ -44,16 +46,29 @@ done
 )`
 
 var (
-	ErrUnsupported = errors.New("kvm: no supported manager")
-	ErrPermission  = errors.New("kvm: permission denied")
-	ErrMalformed   = errors.New("kvm: invalid response")
-	ErrChanged     = errors.New("kvm: guest changed")
-	ErrInvalid     = errors.New("kvm: invalid configuration")
-	ErrVerify      = errors.New("kvm: could not verify changes")
-	ErrPartial     = errors.New("kvm: renamed but definition not verified")
-	ErrUnavailable = errors.New("kvm: operation unavailable")
-	uuid           = regexp.MustCompile("(?i)^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
-	vmid           = regexp.MustCompile("^[1-9][0-9]{2,8}$")
+	ErrUnsupported    = errors.New("kvm: no supported manager")
+	ErrPermission     = errors.New("kvm: permission denied")
+	ErrMalformed      = errors.New("kvm: invalid response")
+	ErrChanged        = errors.New("kvm: guest changed")
+	ErrInvalid        = errors.New("kvm: invalid configuration")
+	ErrInvalidName    = errors.New("kvm: invalid name")
+	ErrInvalidCPU     = errors.New("kvm: invalid CPU configuration")
+	ErrCPURequired    = fmt.Errorf("%w: missing CPU", ErrInvalidCPU)
+	ErrCPUInteger     = fmt.Errorf("%w: non-integer CPU", ErrInvalidCPU)
+	ErrCPURange       = fmt.Errorf("%w: CPU out of range", ErrInvalidCPU)
+	ErrCPUTopology    = fmt.Errorf("%w: unsupported CPU topology", ErrInvalidCPU)
+	ErrInvalidMemory  = errors.New("kvm: invalid memory configuration")
+	ErrMemoryRequired = fmt.Errorf("%w: missing memory", ErrInvalidMemory)
+	ErrMemoryNumber   = fmt.Errorf("%w: non-numeric memory", ErrInvalidMemory)
+	ErrMemoryRange    = fmt.Errorf("%w: memory out of range", ErrInvalidMemory)
+	ErrInvalidNotes   = errors.New("kvm: invalid description")
+	ErrNoteTooLong    = fmt.Errorf("%w: note exceeds %d characters", ErrInvalidNotes, MaxNoteRunes)
+	ErrInvalidModel   = errors.New("kvm: invalid CPU model")
+	ErrVerify         = errors.New("kvm: could not verify changes")
+	ErrPartial        = errors.New("kvm: renamed but definition not verified")
+	ErrUnavailable    = errors.New("kvm: operation unavailable")
+	uuid              = regexp.MustCompile("(?i)^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+	vmid              = regexp.MustCompile("^[1-9][0-9]{2,8}$")
 )
 
 func run(ctx context.Context, r Runner, op, cmd string) (string, error) {
@@ -204,12 +219,17 @@ func (a Action) Available(state string) bool {
 	return false
 }
 
+const powerPollInterval = 500 * time.Millisecond
+
 func Power(ctx context.Context, r Runner, c Config, a Action) error {
 	if !a.Available(c.State) {
 		return ErrUnavailable
 	}
 	if _, err := unchanged(ctx, r, c); err != nil {
 		return err
+	}
+	if a == Reboot {
+		return restart(ctx, r, c)
 	}
 	cmd := virsh + string(a) + " " + c.ID
 	if c.Source == Proxmox {
@@ -221,4 +241,57 @@ func Power(ctx context.Context, r Runner, c Config, a Action) error {
 	}
 	_, err := run(ctx, r, c.Source+" "+string(a), cmd)
 	return err
+}
+
+// restart performs a complete graceful stop followed by a start so persistent
+// CPU/memory changes are reloaded. A guest-level reboot or qm reboot would not
+// recreate the guest process or re-read its persistent definition.
+func restart(ctx context.Context, r Runner, c Config) error {
+	if c.Source == Proxmox {
+		if _, err := run(ctx, r, "Proxmox reboot shutdown", "qm shutdown "+c.ID); err != nil {
+			return err
+		}
+		if err := waitStopped(ctx, r, "Proxmox reboot status", "LC_ALL=C qm status "+c.ID, func(raw string) bool {
+			for _, line := range strings.Split(raw, "\n") {
+				key, value, ok := strings.Cut(strings.TrimSpace(line), ":")
+				if ok && strings.TrimSpace(key) == "status" && strings.TrimSpace(value) == "stopped" {
+					return true
+				}
+			}
+			return false
+		}); err != nil {
+			return err
+		}
+		_, err := run(ctx, r, "Proxmox reboot start", "qm start "+c.ID)
+		return err
+	}
+	if _, err := run(ctx, r, "libvirt reboot shutdown", virsh+"shutdown "+c.ID); err != nil {
+		return err
+	}
+	if err := waitStopped(ctx, r, "libvirt reboot status", virsh+"domstate "+c.ID, func(raw string) bool {
+		return strings.TrimSpace(raw) == "shut off"
+	}); err != nil {
+		return err
+	}
+	_, err := run(ctx, r, "libvirt reboot start", virsh+"start "+c.ID)
+	return err
+}
+
+func waitStopped(ctx context.Context, r Runner, op, cmd string, stopped func(string) bool) error {
+	for {
+		raw, err := run(ctx, r, op, cmd)
+		if err != nil {
+			return err
+		}
+		if stopped(raw) {
+			return nil
+		}
+		timer := time.NewTimer(powerPollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("%s: %w", op, ctx.Err())
+		case <-timer.C:
+		}
+	}
 }

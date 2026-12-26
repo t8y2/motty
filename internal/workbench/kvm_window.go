@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"log"
 	"slices"
-	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -25,6 +23,7 @@ var kvmWindowSeq atomic.Uint32
 // original connection, never the current tab or an address into sessions.
 type kvmWindow struct {
 	owner         *State
+	group         *Group
 	conn          Connection
 	subtitle      string
 	window        *app.ContentWindow
@@ -53,6 +52,7 @@ type kvmWindow struct {
 type kvmRowInfo struct {
 	Networks []kvm.Network
 	Disks    []kvm.Disk
+	baseline kvm.Config
 }
 
 func kvmRowKey(vm kvm.VM) string { return vm.Source + ":" + vm.ID }
@@ -61,18 +61,33 @@ func (s *State) kvmHost(session *Session) bool {
 	return s.options.OpenContentWindow != nil && session != nil && session.hasServer() && !session.interactiveOnlySession() && !session.unprobedGateway() && commandSystem(session) != sshconn.SystemWindows
 }
 
+func kvmWindowOwners(state *State) []*State {
+	owners := []*State{state}
+	if group := state.options.Group; group != nil {
+		group.mu.Lock()
+		owners = append(owners, group.members...)
+		group.mu.Unlock()
+	}
+	return owners
+}
+
 func (s *State) openKVMWindow(session *Session) {
 	if !s.kvmHost(session) || !s.remoteToolsOffered(session) || s.options.Post == nil {
 		return
 	}
-	for _, w := range s.kvmWindows {
-		if w.conn == session.conn {
-			w.window.Show()
-			return
+	for _, owner := range kvmWindowOwners(s) {
+		for _, w := range owner.kvmWindows {
+			if w.conn == session.conn {
+				w.bind(s, session)
+				if w.window != nil {
+					w.window.Show()
+				}
+				return
+			}
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	w := &kvmWindow{owner: s, conn: session.conn, subtitle: session.Title + " · " + session.Address, ctx: ctx, cancel: cancel}
+	w := &kvmWindow{owner: s, group: s.options.Group, conn: session.conn, subtitle: session.Title + " · " + session.Address, ctx: ctx, cancel: cancel}
 	page := ui.NewPage(ui.PageConfig{Tree: &tree, Root: fmt.Sprintf("kvm-%d", kvmWindowSeq.Add(1)), Theme: &s.theme, EditMenu: &s.editMenu, View: w.declare})
 	title := s.messages.KVM.Title
 	cfg := desktop.Configure(page, app.Config{
@@ -105,18 +120,69 @@ func (w *kvmWindow) requestClose(allow func()) {
 }
 
 func (w *kvmWindow) dispose() {
-	w.cancel()
-	w.owner.kvmWindows = slices.DeleteFunc(w.owner.kvmWindows, func(x *kvmWindow) bool { return x == w })
+	if w.cancel != nil {
+		w.cancel()
+	}
+	if w.owner != nil {
+		w.owner.kvmWindows = slices.DeleteFunc(w.owner.kvmWindows, func(x *kvmWindow) bool { return x == w })
+	}
+}
+
+func (w *kvmWindow) bind(owner *State, session *Session) {
+	if owner == nil {
+		return
+	}
+	if w.owner != owner {
+		if w.owner != nil {
+			w.owner.kvmWindows = slices.DeleteFunc(w.owner.kvmWindows, func(x *kvmWindow) bool { return x == w })
+		}
+		if !slices.Contains(owner.kvmWindows, w) {
+			owner.kvmWindows = append(owner.kvmWindows, w)
+		}
+		w.owner = owner
+	}
+	if session != nil {
+		w.subtitle = session.Title + " · " + session.Address
+	}
+}
+
+func (w *kvmWindow) source() (*State, *Session, bool) {
+	find := func(owner *State) (*Session, bool) {
+		if owner == nil || owner.closed {
+			return nil, false
+		}
+		for i := range owner.sessions {
+			if owner.sessions[i].conn == w.conn {
+				return &owner.sessions[i], true
+			}
+		}
+		return nil, false
+	}
+	if session, ok := find(w.owner); ok {
+		w.bind(w.owner, session)
+		return w.owner, session, true
+	}
+	group := w.group
+	if group == nil && w.owner != nil {
+		group = w.owner.options.Group
+	}
+	if group != nil {
+		group.mu.Lock()
+		members := append([]*State(nil), group.members...)
+		group.mu.Unlock()
+		for _, owner := range members {
+			if session, ok := find(owner); ok {
+				w.bind(owner, session)
+				return owner, session, true
+			}
+		}
+	}
+	return nil, nil, false
 }
 
 func (w *kvmWindow) connected() bool {
-	for i := range w.owner.sessions {
-		s := &w.owner.sessions[i]
-		if s.conn == w.conn {
-			return w.owner.remoteToolsOffered(s)
-		}
-	}
-	return false
+	owner, session, ok := w.source()
+	return ok && owner.remoteToolsOffered(session)
 }
 
 func (s *State) syncKVMWindows() {
@@ -124,7 +190,9 @@ func (s *State) syncKVMWindows() {
 		w := s.kvmWindows[i]
 		if !w.connected() {
 			w.dispose()
-			w.window.Close()
+			if w.window != nil {
+				w.window.Close()
+			}
 		}
 	}
 }
@@ -132,14 +200,35 @@ func (s *State) syncKVMWindows() {
 func (s *State) closeKVMWindows() {
 	for len(s.kvmWindows) > 0 {
 		w := s.kvmWindows[0]
+		if owner, _, ok := w.source(); ok && owner != s {
+			continue
+		}
 		w.dispose()
-		w.window.Close()
+		if w.window != nil {
+			w.window.Close()
+		}
 	}
+}
+
+const (
+	kvmRequestTimeout = 20 * time.Second
+	kvmRebootTimeout  = 2 * time.Minute
+)
+
+func kvmPowerTimeout(action kvm.Action) time.Duration {
+	if action == kvm.Reboot {
+		return kvmRebootTimeout
+	}
+	return kvmRequestTimeout
 }
 
 // One outstanding request per window. The completion is delivered on the
 // application thread even if the user switches terminals during the read.
 func (w *kvmWindow) run(write bool, work func(context.Context) (func(), error)) {
+	w.runTimeout(write, kvmRequestTimeout, work)
+}
+
+func (w *kvmWindow) runTimeout(write bool, timeout time.Duration, work func(context.Context) (func(), error)) {
 	if w.busy || w.ctx.Err() != nil || !w.connected() {
 		return
 	}
@@ -147,14 +236,18 @@ func (w *kvmWindow) run(write bool, work func(context.Context) (func(), error)) 
 	post := w.owner.options.Post
 	w.window.Invalidate()
 	go func() {
-		ctx, cancel := context.WithTimeout(w.ctx, 20*time.Second)
+		ctx, cancel := context.WithTimeout(w.ctx, timeout)
 		defer cancel()
 		apply, err := work(ctx)
 		post(func() {
-			if w.ctx.Err() != nil || !w.connected() {
+			if w.ctx.Err() != nil {
 				return
 			}
 			w.busy, w.writing, w.err = false, false, err
+			if !w.connected() {
+				w.window.Invalidate()
+				return
+			}
 			if err == nil {
 				apply()
 			} else {
@@ -208,11 +301,12 @@ func collectKVMRows(ctx context.Context, r kvm.Runner, rows []kvm.VM) ([]kvm.VM,
 			continue
 		}
 		rows[i] = c.VM
+		base := c
 		c = runtime.Read(ctx, c)
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		info[kvmRowKey(rows[i])] = kvmRowInfo{Networks: c.Networks, Disks: c.Disks}
+		info[kvmRowKey(rows[i])] = kvmRowInfo{Networks: c.Networks, Disks: c.Disks, baseline: base}
 	}
 	if failure != nil && (len(info) == 0 || errors.Is(failure, kvm.ErrPermission)) {
 		return nil, nil, failure
@@ -222,7 +316,7 @@ func collectKVMRows(ctx context.Context, r kvm.Runner, rows []kvm.VM) ([]kvm.VM,
 
 func (w *kvmWindow) powerVM(vm kvm.VM, a kvm.Action) {
 	conn := w.conn
-	w.run(true, func(ctx context.Context) (func(), error) {
+	w.runTimeout(true, kvmPowerTimeout(a), func(ctx context.Context) (func(), error) {
 		c, err := kvm.Inspect(ctx, conn, vm)
 		if err != nil {
 			return nil, err
@@ -234,27 +328,53 @@ func (w *kvmWindow) powerVM(vm kvm.VM, a kvm.Action) {
 	})
 }
 
-func (w *kvmWindow) saveListResources(vm kvm.VM, cpuText, memoryText string) {
-	cpu, cpuErr := strconv.Atoi(strings.TrimSpace(cpuText))
-	memoryMiB, memoryErr := strconv.ParseFloat(strings.TrimSpace(memoryText), 64)
-	if cpuErr != nil || cpu < 1 || memoryErr != nil || memoryMiB <= 0 || memoryMiB >= 1<<34 || float64(uint64(memoryMiB*1024)) != memoryMiB*1024 {
-		w.err = kvm.ErrInvalid
+func (w *kvmWindow) baseline(vm kvm.VM) (kvm.Config, bool) {
+	info, ok := w.info[kvmRowKey(vm)]
+	return info.baseline, ok && info.baseline.VM.ID != ""
+}
+
+func (w *kvmWindow) saveListResources(vm kvm.VM, cpuText, memoryText, noteText string) {
+	r := w.listResources(vm)
+	if !r.dirty() {
+		w.window.Invalidate()
 		return
 	}
+	if err := r.validate(); err != nil {
+		w.err = err
+		w.notice = ""
+		w.window.Invalidate()
+		return
+	}
+	r.syncInvalid()
+	originalCPU, originalMemory, originalNote := r.originalCPU, r.originalMemory, r.originalNote
+	baseline, hasBaseline := w.baseline(vm)
 	conn := w.conn
 	w.notice = ""
 	w.run(true, func(ctx context.Context) (func(), error) {
-		config, err := kvm.Inspect(ctx, conn, vm)
+		if !hasBaseline {
+			var err error
+			baseline, err = kvm.Inspect(ctx, conn, vm)
+			if err != nil {
+				return nil, err
+			}
+		}
+		settings, changed, err := kvmListSettings(baseline, originalCPU, originalMemory, originalNote, cpuText, memoryText, noteText)
 		if err != nil {
 			return nil, err
 		}
-		settings := config.Settings
-		settings.VCPU = cpu
-		settings.MemoryKiB = uint64(memoryMiB * 1024)
-		settings.MaxMemoryKiB = settings.MemoryKiB
-		saved, err := kvm.Save(ctx, conn, config, settings)
+		if !changed {
+			return func() {}, nil
+		}
+		saved, err := kvm.Save(ctx, conn, baseline, settings)
+		if err != nil {
+			return nil, err
+		}
 		return func() {
-			w.notice = w.owner.messages.KVM.Saved
+			notice := w.owner.messages.KVM.Saved
+			if saved.State == "running" {
+				notice = w.owner.messages.KVM.SavedRestart
+			}
+			w.notice = notice
 			w.resources = nil
 			for i := range w.rows {
 				if w.rows[i].ID == saved.ID && w.rows[i].Source == saved.Source {
@@ -262,7 +382,12 @@ func (w *kvmWindow) saveListResources(vm kvm.VM, cpuText, memoryText string) {
 					break
 				}
 			}
-		}, err
+			key := kvmRowKey(saved.VM)
+			if old, ok := w.info[key]; ok {
+				old.baseline = saved
+				w.info[key] = old
+			}
+		}, nil
 	})
 }
 
@@ -278,6 +403,36 @@ func (w *kvmWindow) failure() string {
 func (w *kvmWindow) failureMessage() string {
 	m := w.owner.messages.KVM
 	switch {
+	case errors.Is(w.err, kvm.ErrCPURequired):
+		return m.CPURequired
+	case errors.Is(w.err, kvm.ErrCPUInteger):
+		return m.CPUInteger
+	case errors.Is(w.err, kvm.ErrCPURange):
+		return m.CPURange
+	case errors.Is(w.err, kvm.ErrCPUTopology):
+		return m.CPUTopology
+	case errors.Is(w.err, kvm.ErrMemoryRequired):
+		return m.MemoryRequired
+	case errors.Is(w.err, kvm.ErrMemoryNumber):
+		return m.MemoryNumber
+	case errors.Is(w.err, kvm.ErrMemoryRange):
+		return m.MemoryRange
+	case errors.Is(w.err, kvm.ErrInvalidCPU):
+		return m.BadCPU
+	case errors.Is(w.err, kvm.ErrInvalidMemory):
+		return m.BadMemory
+	case errors.Is(w.err, kvm.ErrInvalidName):
+		return m.BadName
+	case errors.Is(w.err, kvm.ErrNoteTooLong):
+		return m.NoteTooLong
+	case errors.Is(w.err, kvm.ErrInvalidNotes):
+		return m.BadNotes
+	case errors.Is(w.err, kvm.ErrInvalidModel):
+		return m.BadCPU
+	case errors.Is(w.err, kvm.ErrInvalid):
+		return m.InvalidConfiguration
+	case errors.Is(w.err, kvm.ErrUnavailable):
+		return m.ReadOnly
 	case errors.Is(w.err, kvm.ErrUnsupported):
 		return m.Missing
 	case errors.Is(w.err, kvm.ErrPermission):

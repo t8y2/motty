@@ -18,14 +18,15 @@ const (
 	kvmColumnDisk
 	kvmColumnStatus
 	kvmColumnSource
+	kvmColumnNote
 	kvmColumnCount
 )
 
 const kvmColumnGap = float32(12)
 
 var (
-	kvmColumnDefaults = [kvmColumnCount]float32{0, 64, 100, 140, 100, 96, 84}
-	kvmColumnMinimums = [kvmColumnCount]float32{120, 48, 70, 80, 64, 68, 56}
+	kvmColumnDefaults = [kvmColumnCount]float32{0, 64, 100, 120, 92, 88, 72, 80}
+	kvmColumnMinimums = [kvmColumnCount]float32{120, 48, 70, 80, 64, 68, 56, 64}
 )
 
 type kvmTableColumnWidths struct {
@@ -235,7 +236,7 @@ func (w *kvmWindow) kvmColumnPointer(event gfx.PointerEvent) gfx.EventResult {
 
 func (w *kvmWindow) kvmColumnFitWidth(canvas *gfx.Canvas, column int) float32 {
 	m, theme := w.owner.messages.KVM, w.owner.Theme()
-	headers := [kvmColumnCount]string{m.Name, "CPU", m.MemoryLabel, m.Networks, m.Disks, m.Status, m.Source}
+	headers := [kvmColumnCount]string{m.Name, "CPU", m.MemoryLabel, m.Networks, m.Disks, m.Status, m.Source, m.Notes}
 	size := theme.Metrics.FontSizeM
 	longest := canvas.TextWidthWeight(headers[column], size, gfx.WeightMedium)
 	end := min(len(w.filtered), 1000)
@@ -245,6 +246,8 @@ func (w *kvmWindow) kvmColumnFitWidth(canvas *gfx.Canvas, column int) float32 {
 		switch column {
 		case kvmColumnName:
 			text = vm.Name
+		case kvmColumnNote:
+			text = w.vmNote(vm)
 		case kvmColumnCPU:
 			text = w.vmCPU(vm)
 		case kvmColumnMemory:

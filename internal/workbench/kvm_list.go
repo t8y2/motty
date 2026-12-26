@@ -11,8 +11,9 @@ import (
 )
 
 type kvmListResources struct {
-	cpu, memory                 ui.Field
+	cpu, memory, note           ui.Field
 	originalCPU, originalMemory string
+	originalNote                string
 }
 
 func kvmResourceKey(vm kvm.VM) string { return vm.Source + ":" + vm.ID }
@@ -25,9 +26,20 @@ func (w *kvmWindow) listResources(vm kvm.VM) *kvmListResources {
 	if r := w.resources[key]; r != nil {
 		return r
 	}
-	r := &kvmListResources{originalCPU: w.vmCPU(vm), originalMemory: w.vmMemory(vm)}
+	r := &kvmListResources{
+		originalCPU:    w.vmCPU(vm),
+		originalMemory: strings.TrimSuffix(w.vmMemory(vm), " MiB"),
+	}
+	if base := w.info[key].baseline; base.VM.ID != "" {
+		r.originalCPU = strconv.Itoa(base.Settings.VCPU)
+		if base.Settings.MaxMemoryKiB > 0 {
+			r.originalMemory = mib(base.Settings.MaxMemoryKiB)
+		}
+		r.originalNote = base.Settings.Description
+	}
 	r.cpu.SetText(r.originalCPU)
-	r.memory.SetText(strings.TrimSuffix(r.originalMemory, " MiB"))
+	r.memory.SetText(r.originalMemory)
+	r.note.SetText(r.originalNote)
 	w.resources[key] = r
 	return r
 }
@@ -91,6 +103,16 @@ func (w *kvmWindow) filterRows() {
 	}
 }
 
+func (w *kvmWindow) dirtyVM() *kvm.VM {
+	for i := range w.rows {
+		vm := w.rows[i]
+		if r := w.resources[kvmRowKey(vm)]; r != nil && r.dirty() {
+			return &vm
+		}
+	}
+	return nil
+}
+
 func (w *kvmWindow) badge(state string) {
 	p := w.owner.pal
 	color := p.muted
@@ -132,7 +154,18 @@ func (w *kvmWindow) inventory() {
 			w.list.Select(-1)
 		}
 		if ui.Button(w.owner.messages.Tools.RemoteRefresh).Icon(lucideIcons[iconRefresh]).Outline().Disabled(w.busy).Clicked() {
-			ui.After(func() { w.notice = ""; w.refresh() })
+			ui.After(func() {
+				if vm := w.dirtyVM(); vm != nil {
+					w.askVM(*vm, m.Dirty+"\n"+m.Discard, func() {
+						w.resources = nil
+						w.err, w.notice = nil, ""
+						w.refresh()
+					})
+					return
+				}
+				w.notice = ""
+				w.refresh()
+			})
 		}
 	})
 	w.filterRows()
@@ -147,6 +180,7 @@ func (w *kvmWindow) inventory() {
 				ui.Text(m.Disks).Width(widths[kvmColumnDisk]).Color(p.muted).Ellipsis().Shrink(0)
 				ui.Text(m.Status).Width(widths[kvmColumnStatus]).Color(p.muted).Ellipsis().Shrink(0)
 				ui.Text(m.Source).Width(widths[kvmColumnSource]).Color(p.muted).Ellipsis().Shrink(0)
+				ui.Text(m.Notes).Width(widths[kvmColumnNote]).Color(p.muted).Ellipsis().Shrink(0)
 			})
 			control := ui.Control(m.Inventory, &w.columnResize.handlers).Fill().Draw(w.columnResize.draw)
 			control.HitWith(control.N().ID, m.Inventory, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
@@ -174,12 +208,14 @@ func (w *kvmWindow) inventory() {
 			el.Children(func() {
 				ui.Text(vm.Name).Width(widths[kvmColumnName]).Weight(gfx.WeightMedium).Ellipsis().Color(p.text)
 				r := w.listResources(vm)
+				r.syncInvalid()
 				ui.TextField(&r.cpu, "CPU", "—").Width(widths[kvmColumnCPU]).Height(32).Disabled(w.busy)
 				ui.TextField(&r.memory, m.MemoryLabel, "—").Width(widths[kvmColumnMemory]).Height(32).Disabled(w.busy)
 				ui.Text(w.vmNetwork(vm)).Width(widths[kvmColumnNetwork]).Color(p.muted).Ellipsis()
 				ui.Text(w.vmDisks(vm)).Width(widths[kvmColumnDisk]).Color(p.muted).Ellipsis()
 				ui.Row().Width(widths[kvmColumnStatus]).Children(func() { w.badge(vm.State) })
 				ui.Text(vm.Source).Width(widths[kvmColumnSource]).Color(p.muted).Ellipsis()
+				ui.TextField(&r.note, m.Notes, "—", ui.MaxLength(kvm.MaxNoteRunes)).Width(widths[kvmColumnNote]).Height(32).Disabled(w.busy)
 			})
 		}).Grow(1).MinHeight(0).FillWidth().Scrollbars().Label(m.Inventory)
 	})
@@ -197,8 +233,19 @@ func (w *kvmWindow) inventory() {
 		if valid {
 			vm := rows[i]
 			r := w.listResources(vm)
-			if ui.Button(m.Save).Small().Primary().Disabled(w.busy || (r.cpu.Text() == r.originalCPU && strings.TrimSuffix(r.memory.Text(), " MiB") == strings.TrimSuffix(r.originalMemory, " MiB"))).Clicked() {
-				ui.After(func() { w.saveListResources(vm, r.cpu.Text(), r.memory.Text()) })
+			r.syncInvalid()
+			runnable := r.validate() == nil
+			if ui.Button(m.Save).Small().Primary().Disabled(w.busy || !r.dirty() || !runnable).Clicked() {
+				ui.After(func() { w.saveListResources(vm, r.cpu.Text(), r.memory.Text(), r.note.Text()) })
+			}
+			if r.dirty() && ui.Button(m.DiscardEdits).Small().Outline().Disabled(w.busy).Clicked() {
+				ui.After(func() {
+					r.discard()
+					if w.err != nil {
+						w.err = nil
+					}
+					w.window.Invalidate()
+				})
 			}
 			for _, item := range []struct {
 				action kvm.Action
@@ -211,6 +258,13 @@ func (w *kvmWindow) inventory() {
 			}
 		}
 	})
+}
+
+func (w *kvmWindow) vmNote(vm kvm.VM) string {
+	if base := w.info[kvmRowKey(vm)].baseline; base.VM.ID != "" && base.Settings.Description != "" {
+		return base.Settings.Description
+	}
+	return "—"
 }
 
 func (w *kvmWindow) vmCPU(vm kvm.VM) string {

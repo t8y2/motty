@@ -6,12 +6,22 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/kvm"
 )
+
+func TestKVMRequestTimeouts(t *testing.T) {
+	if got := kvmPowerTimeout(kvm.Shutdown); got != 20*time.Second {
+		t.Fatalf("shutdown timeout = %v", got)
+	}
+	if got := kvmPowerTimeout(kvm.Reboot); got < time.Minute {
+		t.Fatalf("reboot timeout = %v", got)
+	}
+}
 
 func TestKVMRowFieldsAndActions(t *testing.T) {
 	state, _, _, _ := liveSession(t)
@@ -266,11 +276,59 @@ func TestKVMListNetworkDisk(t *testing.T) {
 	}
 }
 
+func TestKVMListColumnsAlignWithHeaders(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	vm := kvm.VM{ID: "11111111-2222-3333-4444-555555555555", Name: "guest", State: "running", Source: kvm.Libvirt, VCPU: 2, MaxMemoryKiB: 2048 * 1024}
+	w := &kvmWindow{owner: state, rows: []kvm.VM{vm}, info: map[string]kvmRowInfo{kvmRowKey(vm): {
+		Networks: []kvm.Network{{Source: "br0", IPs: []string{"192.168.1.20"}}},
+		Disks:    []kvm.Disk{{Target: "vda", Size: 40 << 30}},
+		baseline: kvm.Config{VM: vm, Settings: kvm.Settings{
+			Name: vm.Name, Description: "note-text", VCPU: 2, MaxVCPU: 2, MemoryKiB: 2048 * 1024, MaxMemoryKiB: 2048 * 1024,
+		}},
+	}}}
+	page := ui.NewPage(ui.PageConfig{Tree: &tree, Root: "kvm-column-align-test", Theme: &state.theme, View: w.declare})
+	defer page.Close()
+	var canvas gfx.Canvas
+	page.Paint(&canvas, gfx.Size{Width: 920, Height: 660})
+	texts := canvas.Texts()
+	findX := func(value string) (float32, bool) {
+		for _, text := range texts {
+			if text.Value == value {
+				return text.Bounds.X, true
+			}
+		}
+		return 0, false
+	}
+	m := state.messages.KVM
+	for _, column := range []struct{ header, value string }{
+		{m.Name, "guest"},
+		{"CPU", "2"},
+		{m.MemoryLabel, "2048"},
+		{m.Networks, "br0 192.168.1.20"},
+		{m.Disks, "vda 40 GiB"},
+		{m.Notes, "note-text"},
+	} {
+		headerX, ok := findX(column.header)
+		if !ok {
+			t.Fatalf("missing header %q in %v", column.header, texts)
+		}
+		valueX, ok := findX(column.value)
+		if !ok {
+			t.Fatalf("missing value %q in %v", column.value, texts)
+		}
+		// Text fields paint their value after the input's inner padding, so
+		// allow a small positive offset while still catching a shifted column.
+		if diff := headerX - valueX; diff < -16 || diff > 0.5 {
+			t.Fatalf("column %q header X=%v does not align with value %q X=%v", column.header, headerX, column.value, valueX)
+		}
+	}
+}
+
 func TestKVMColumnLayout(t *testing.T) {
 	widths := kvmColumnLayout(784, kvmTableColumnWidths{})
-	if widths[kvmColumnName] != 200 || widths[kvmColumnCPU] != 64 || widths[kvmColumnMemory] != 100 ||
-		widths[kvmColumnNetwork] != 140 || widths[kvmColumnDisk] != 100 || widths[kvmColumnStatus] != 96 ||
-		widths[kvmColumnSource] != 84 {
+	if widths[kvmColumnName] != 168 || widths[kvmColumnCPU] != 64 || widths[kvmColumnMemory] != 100 ||
+		widths[kvmColumnNetwork] != 120 || widths[kvmColumnDisk] != 92 || widths[kvmColumnStatus] != 88 ||
+		widths[kvmColumnSource] != 72 || widths[kvmColumnNote] != 80 {
 		t.Fatalf("default widths %v", widths)
 	}
 	var huge [kvmColumnCount]float32
@@ -293,8 +351,8 @@ func TestKVMColumnLayout(t *testing.T) {
 	if total > 200.01 || tiny[kvmColumnName] != 0 {
 		t.Fatalf("tiny widths %v total %v", tiny, total)
 	}
-	chosen := kvmColumnLayout(784, kvmTableColumnWidths{chosen: true, widths: [kvmColumnCount]float32{0, 90, 110, 130, 120, 90, 80}})
-	if chosen[kvmColumnName] != 784-90-110-130-120-90-80 || chosen[kvmColumnCPU] != 90 {
+	chosen := kvmColumnLayout(784, kvmTableColumnWidths{chosen: true, widths: [kvmColumnCount]float32{0, 70, 90, 100, 90, 80, 60, 70}})
+	if chosen[kvmColumnName] != 784-70-90-100-90-80-60-70 || chosen[kvmColumnCPU] != 70 {
 		t.Fatalf("chosen widths %v", chosen)
 	}
 }
@@ -355,7 +413,7 @@ func TestKVMColumnDrag(t *testing.T) {
 	}
 	paint()
 	widths := kvmColumnLayout(784, state.kvmColumnWidths)
-	if widths[kvmColumnName] != 784-94-80-140-100-96-84 {
+	if widths[kvmColumnName] != 784-94-80-120-92-88-72-80 {
 		t.Fatalf("layout after drags %v", widths)
 	}
 	// Double clicking the CPU|memory divider fits the CPU column to its content.
@@ -375,7 +433,7 @@ func TestKVMColumnDrag(t *testing.T) {
 
 func TestKVMColumnScaledDrag(t *testing.T) {
 	state, _, _, _ := liveSession(t)
-	chosen := kvmTableColumnWidths{chosen: true, widths: [kvmColumnCount]float32{0, 144, 100, 90, 70, 68, 56}}
+	chosen := kvmTableColumnWidths{chosen: true, widths: [kvmColumnCount]float32{0, 144, 100, 90, 70, 68, 56, 80}}
 	state.kvmColumnWidths = chosen
 	w := &kvmWindow{owner: state, rows: []kvm.VM{
 		{ID: "11111111-2222-3333-4444-555555555555", Name: "guest-on", State: "running", Source: kvm.Libvirt, VCPU: 4, MaxMemoryKiB: 8 * 1024 * 1024},
@@ -385,7 +443,7 @@ func TestKVMColumnScaledDrag(t *testing.T) {
 	var canvas gfx.Canvas
 	paint := func() {
 		canvas = gfx.Canvas{}
-		page.Paint(&canvas, gfx.Size{Width: 740, Height: 510})
+		page.Paint(&canvas, gfx.Size{Width: 780, Height: 510})
 	}
 	separators := func() []gfx.Hit {
 		var hits []gfx.Hit
@@ -397,7 +455,7 @@ func TestKVMColumnScaledDrag(t *testing.T) {
 		sort.Slice(hits, func(i, j int) bool { return hits[i].Bounds.X < hits[j].Bounds.X })
 		return hits
 	}
-	const available = float32(740 - 64 - (kvmColumnCount-1)*12)
+	const available = float32(780 - 64 - (kvmColumnCount-1)*12)
 	before := kvmColumnLayout(available, chosen)
 	if before[kvmColumnCPU] >= chosen.widths[kvmColumnCPU] {
 		t.Fatalf("expected compressed layout, got %v", before)

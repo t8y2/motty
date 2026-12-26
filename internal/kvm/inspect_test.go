@@ -1,6 +1,7 @@
 package kvm
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -91,12 +92,82 @@ func TestRenameAndPower(t *testing.T) {
 		action Action
 		verb   string
 	}{
-		{"running", Shutdown, "shutdown"}, {"running", ForceStop, "destroy"}, {"running", Reboot, "reboot"}, {"running", Pause, "suspend"}, {"paused", Resume, "resume"},
+		{"running", Shutdown, "shutdown"}, {"running", ForceStop, "destroy"}, {"running", Pause, "suspend"}, {"paused", Resume, "resume"},
 	} {
 		c.State = tc.state
 		f := &fakeRunner{output: []string{"virsh", strings.Replace(table, "shut off", tc.state, 1), domain, ""}}
 		if err := Power(t.Context(), f, c, tc.action); err != nil || !strings.Contains(f.commands[3], tc.verb+" "+id) {
 			t.Fatal(f.commands, err)
+		}
+	}
+}
+
+func TestRebootStopsThenStarts(t *testing.T) {
+	tableRunning := strings.Replace(table, "shut off", "running", 1)
+	c, err := parseXML(VM{ID: id, Name: "test VM", State: "running", Source: Libvirt}, domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeRunner{output: []string{"virsh", tableRunning, domain, "", "running", "shut off", ""}}
+	if err := Power(t.Context(), f, c, Reboot); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.commands) != 7 ||
+		!strings.Contains(f.commands[3], "shutdown "+id) ||
+		!strings.Contains(f.commands[4], "domstate "+id) ||
+		!strings.Contains(f.commands[5], "domstate "+id) ||
+		!strings.Contains(f.commands[6], "start "+id) {
+		t.Fatalf("reboot commands: %v", f.commands)
+	}
+	for _, command := range f.commands {
+		if strings.Contains(command, "reboot ") {
+			t.Fatalf("reboot still uses virsh reboot: %v", f.commands)
+		}
+	}
+}
+
+func TestRebootDoesNotStartWhenShutdownFails(t *testing.T) {
+	tableRunning := strings.Replace(table, "shut off", "running", 1)
+	c, err := parseXML(VM{ID: id, Name: "test VM", State: "running", Source: Libvirt}, domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeRunner{output: []string{"virsh", tableRunning, domain, "", "running"}, err: errors.New("exit 1")}
+	if err := Power(t.Context(), f, c, Reboot); err == nil {
+		t.Fatal("expected shutdown wait failure")
+	}
+	if len(f.commands) != 5 || !strings.Contains(f.commands[3], "shutdown "+id) || !strings.Contains(f.commands[4], "domstate "+id) {
+		t.Fatalf("unexpected commands: %v", f.commands)
+	}
+	for _, command := range f.commands {
+		if strings.Contains(command, "start "+id) {
+			t.Fatalf("started after shutdown wait failed: %v", f.commands)
+		}
+	}
+}
+
+func TestProxmoxRebootStopsThenStarts(t *testing.T) {
+	const raw = `{"digest":"1111111111222222222233333333334444444444","name":"guest","memory":"4096","cores":4}`
+	vm := VM{ID: "101", Name: "guest", State: "running", Source: Proxmox}
+	c, err := parsePVE(vm, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := "VMID NAME STATUS MEM(MB) BOOTDISK(GB) PID\n101 guest running 4096 20 123"
+	f := &fakeRunner{output: []string{"qm", table, raw, "", "status: running", "status: stopped", ""}}
+	if err := Power(t.Context(), f, c, Reboot); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.commands) != 7 ||
+		!strings.Contains(f.commands[3], "qm shutdown 101") ||
+		!strings.Contains(f.commands[4], "qm status 101") ||
+		!strings.Contains(f.commands[5], "qm status 101") ||
+		!strings.Contains(f.commands[6], "qm start 101") {
+		t.Fatalf("proxmox reboot commands: %v", f.commands)
+	}
+	for _, command := range f.commands {
+		if strings.Contains(command, "qm reboot") {
+			t.Fatalf("reboot still uses qm reboot: %v", f.commands)
 		}
 	}
 }
