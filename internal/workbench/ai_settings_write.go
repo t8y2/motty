@@ -536,7 +536,7 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 	case "appearance_follow_terminal":
 		change = func() { s.appearanceFollowTerminal = on; s.rebuildTerminalLook(); s.invalidateRemoteToolsWindows() }
 	case "animations_off":
-		change = func() { s.setAnimationsOff(on) }
+		change = func() { s.setAnimationsOff(!on) }
 	case "corners":
 		change = func() { s.cornerStyle = settingsCornerChoices[idx]; s.applyMetrics() }
 	case "icon_color":

@@ -162,7 +162,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	section = m.SettingsSecTheme
 	add("theme", m.SettingsAppearance, s.settingsAppearanceLabel(s.appearanceMode), s.settingsAppearanceLabel(appearanceModeFromString(p.Theme)), aiChoiceLabels(settingsAppearanceChoices[:], s.settingsAppearanceLabel))
 	add("appearance_follow_terminal", m.SettingsAppearanceFollowTerminal, s.appearanceFollowTerminal, p.AppearanceFollowTerminal)
-	add("animations_off", m.SettingsAnimationsOff, s.animationsOff, p.AnimationsOff)
+	add("animations_off", m.SettingsAnimations, !s.animationsOff, !p.AnimationsOff)
 	section = m.SettingsSecShape
 	add("corners", m.SettingsCorners, s.settingsCornerLabel(s.cornerStyle), s.settingsCornerLabel(cornerStyleFromString(p.Corners)), aiChoiceLabels(settingsCornerChoices[:], s.settingsCornerLabel))
 	add("icon_color", m.SettingsIconColor, s.iconColor.saved(), iconColorFromString(p.IconColor).saved(), iconColorNames[:])

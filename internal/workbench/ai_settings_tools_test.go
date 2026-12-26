@@ -291,6 +291,40 @@ func TestAISettingsCatalog(t *testing.T) {
 	}
 }
 
+func TestAISettingsAnimations(t *testing.T) {
+	s, _ := assistantTestSession(t, &scriptedModel{})
+	s.language = i18n.Chinese
+	s.messages = i18n.For(s.language)
+	s.animationsOff = false
+	s.pristine.AnimationsOff = true
+	for _, query := range []string{"reduce motion", s.messages.SettingsAnimationsOff} {
+		result := readAISettings(s, nil, tools.SettingsArgs{Query: query}, true, nil, &s.ai.settings, false)
+		var page struct {
+			Results []struct {
+				ID, Title        string
+				Current, Default bool
+			}
+		}
+		if err := json.Unmarshal(result.Structured, &page); err != nil || len(page.Results) != 1 {
+			t.Fatalf("query %q: %s", query, result.Text)
+		}
+		got := page.Results[0]
+		if got.ID != "animations_off" || got.Title != s.messages.SettingsAnimations || !got.Current || got.Default {
+			t.Fatalf("query %q: %+v", query, got)
+		}
+	}
+	for _, enabled := range []bool{false, true} {
+		row, ok := roundTripRow(s, "animations_off")
+		if !ok || row.current != !enabled {
+			t.Fatalf("unexpected animation setting: %+v", row)
+		}
+		apply, err := preferenceMutation(s, row, enabled, 0)
+		if err != nil || !apply() || s.animationsOff != !enabled {
+			t.Fatalf("enabled=%v: animationsOff=%v, err=%v", enabled, s.animationsOff, err)
+		}
+	}
+}
+
 // TestAISettingsWrites exercises typed changes and permission edits with a private test store.
 func TestAISettingsWrites(t *testing.T) {
 	s, _ := assistantTestSession(t, &scriptedModel{})
