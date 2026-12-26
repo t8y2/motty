@@ -674,8 +674,98 @@ func (d *fileDocument) codeShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) 
 	return gfx.EventResult{}, false
 }
 
+// chooseIndent changes the document to the picked indentation and converts
+// the leading indentation of its text to match: Tabs makes one indent a tab
+// character, a number makes it that many spaces. The conversion is one undo
+// step and marks the document dirty, so the new indentation saves like any
+// other edit. A document without indented lines only takes the new options.
+func (d *fileDocument) chooseIndent(choice string) {
+	if d.busy || !d.ready || d.comparison.active {
+		return
+	}
+	old := d.edit.options
+	options := old
+	switch choice {
+	case "tab":
+		options.HardTabs = true
+	default:
+		width, err := strconv.Atoi(choice)
+		if err != nil || width < 1 || width > 16 {
+			return
+		}
+		options.HardTabs = false
+		options.TabWidth = width
+	}
+	if options == old {
+		return
+	}
+	d.edit.options = options
+	d.editor.SetCode(options)
+	value := d.editor.String()
+	converted := convertIndentation(value, old, options)
+	if converted != value {
+		caretPos := text.PositionAt(value, d.editor.ByteOffset(d.editor.Caret()))
+		d.editor.SetSelection(text.Range{Start: 0, End: d.editor.RuneCount()})
+		d.editor.Insert(converted)
+		offset := text.OffsetAt(converted, caretPos)
+		d.editor.MoveTo(utf8.RuneCountInString(converted[:offset]), false)
+		d.ui.code.Reveal(offset)
+		d.scheduleDiffIfComparing()
+	}
+	d.invalidateWindows()
+}
+
+// convertIndentation rewrites the leading whitespace of every line from the
+// old indentation unit to the new one. A line's indentation is measured in
+// columns, a tab reaching the next old-width tab stop, and split into levels
+// of the old unit; each level becomes one new indent and any columns left over
+// stay as spaces so alignment inside a level is kept. Whitespace after the
+// first visible character is untouched.
+func convertIndentation(value string, oldOptions, newOptions text.CodeOptions) string {
+	oldWidth := oldOptions.TabWidth
+	if oldWidth < 1 {
+		oldWidth = 4
+	}
+	newWidth := newOptions.TabWidth
+	if newWidth < 1 {
+		newWidth = 4
+	}
+	lines := strings.Split(value, "\n")
+	changed := false
+	for i, line := range lines {
+		columns, end := 0, 0
+		for end < len(line) {
+			if line[end] == ' ' {
+				columns++
+			} else if line[end] == '\t' {
+				columns += oldWidth - columns%oldWidth
+			} else {
+				break
+			}
+			end++
+		}
+		level, rest := columns/oldWidth, columns%oldWidth
+		var prefix string
+		if newOptions.HardTabs {
+			prefix = strings.Repeat("\t", level) + strings.Repeat(" ", rest)
+		} else {
+			prefix = strings.Repeat(" ", level*newWidth+rest)
+		}
+		if prefix == line[:end] {
+			continue
+		}
+		lines[i] = prefix + line[end:]
+		changed = true
+	}
+	if !changed {
+		return value
+	}
+	return strings.Join(lines, "\n")
+}
+
 // positionStatus is the caret's line and column, and the size of the selection,
-// for the status line.
+// for the status line. Indentation has its own select in the footer, so it is
+// not repeated here.
 func (d *fileDocument) positionStatus() string {
 	code := d.owner.messages.CodeEditor
 	value := d.editor.String()
@@ -685,8 +775,5 @@ func (d *fileDocument) positionStatus() string {
 	if selection.End > selection.Start {
 		status += " (" + fmt.Sprintf(code.SelectedFmt, selection.End-selection.Start) + ")"
 	}
-	if d.edit.options.HardTabs {
-		return status + " · " + code.IndentTabs
-	}
-	return status + " · " + fmt.Sprintf(code.IndentSpaces, d.edit.options.TabWidth)
+	return status
 }
