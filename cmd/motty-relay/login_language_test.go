@@ -8,6 +8,10 @@ import (
 )
 
 func TestLoginLanguageFollowsBrowserPreferences(t *testing.T) {
+	login, err := newAuth("127.0.0.1:0", "test-password", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		header, lang, submit, message string
 	}{
@@ -20,7 +24,7 @@ func TestLoginLanguageFollowsBrowserPreferences(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/login", nil)
 		req.Header.Set("Accept-Language", tc.header)
 		response := httptest.NewRecorder()
-		newAuth("").renderLogin(response, req, http.StatusUnauthorized, "wrong", "/full.html")
+		login.renderLogin(response, req, http.StatusUnauthorized, "wrong", "/full.html")
 		body := response.Body.String()
 		for _, want := range []string{`<html lang="` + tc.lang + `">`, tc.submit, tc.message} {
 			if !strings.Contains(body, want) {
