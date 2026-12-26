@@ -25,21 +25,22 @@ import (
 )
 
 const (
-	serverHandshakeTimeout = 15 * time.Second
-	serverKeepAliveEvery   = 30 * time.Second
-	serverKeepAliveTimeout = 15 * time.Second
-	serverMaxConns         = 16
-	serverMaxConnsPerIP    = 4
-	serverMaxChansPerConn  = 4
-	serverMaxAuthTries     = 6
-	maxSessionOpenWriters  = 4
-	maxSessionTempFiles    = 4
-	maxSessionTempBytes    = MaxBytes
-	authRateWindow         = time.Minute
-	authSlowThreshold      = 4
-	authLockoutThreshold   = 15
-	authLockoutDuration    = 30 * time.Second
-	authFailsPruneLimit    = 64
+	serverHandshakeTimeout  = 15 * time.Second
+	serverKeepAliveIdle     = 30 * time.Second
+	serverKeepAliveInterval = 10 * time.Second
+	serverKeepAliveCount    = 3
+	serverMaxConns          = 16
+	serverMaxConnsPerIP     = 4
+	serverMaxChansPerConn   = 4
+	serverMaxAuthTries      = 6
+	maxSessionOpenWriters   = 4
+	maxSessionTempFiles     = 4
+	maxSessionTempBytes     = MaxBytes
+	authRateWindow          = time.Minute
+	authSlowThreshold       = 4
+	authLockoutThreshold    = 15
+	authLockoutDuration     = 30 * time.Second
+	authFailsPruneLimit     = 64
 )
 
 // ServerConfig configures an embedded virtual single-file SFTP sync server.
@@ -474,6 +475,17 @@ func (s *Server) acceptLoop() {
 
 func (s *Server) handleConn(rawConn net.Conn) {
 	defer s.wg.Done()
+	// Let the kernel probe idle peers so a dead client (slept laptop, dropped
+	// NAT mapping) cannot hold one of the limited connection slots forever.
+	// TCP keepalive needs no process timer, keeping the idle process asleep.
+	if tc, ok := rawConn.(*net.TCPConn); ok {
+		_ = tc.SetKeepAliveConfig(net.KeepAliveConfig{
+			Enable:   true,
+			Idle:     serverKeepAliveIdle,
+			Interval: serverKeepAliveInterval,
+			Count:    serverKeepAliveCount,
+		})
+	}
 	defer func() {
 		s.mu.Lock()
 		if ip, ok := s.conns[rawConn]; ok {
@@ -495,13 +507,6 @@ func (s *Server) handleConn(rawConn net.Conn) {
 	}
 	_ = rawConn.SetDeadline(time.Time{})
 	defer serverConn.Close()
-
-	// Probe idle peers so a dead client (slept laptop, dropped NAT mapping)
-	// cannot hold one of the limited connection slots forever.
-	keepAliveDone := make(chan struct{})
-	defer close(keepAliveDone)
-	s.wg.Add(1)
-	go s.keepAlive(serverConn, keepAliveDone)
 
 	// Reject all global requests (including tcpip-forward).
 	go ssh.DiscardRequests(reqs)
@@ -528,40 +533,6 @@ func (s *Server) handleConn(rawConn net.Conn) {
 			defer func() { <-chanSem }()
 			s.handleSession(channel, requests)
 		}()
-	}
-}
-
-// keepAlive periodically probes an authenticated peer and closes the connection
-// when it stops answering, freeing the slot for a live client. Any answer counts
-// as alive: x/crypto/ssh clients reply "failure" to keepalive@openssh.com, and
-// only a transport error or silence means the peer is gone.
-func (s *Server) keepAlive(conn *ssh.ServerConn, done <-chan struct{}) {
-	defer s.wg.Done()
-	ticker := time.NewTicker(serverKeepAliveEvery)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-done:
-			return
-		case <-ticker.C:
-		}
-		reply := make(chan error, 1)
-		go func() {
-			_, _, err := conn.SendRequest("keepalive@openssh.com", true, nil)
-			reply <- err
-		}()
-		select {
-		case err := <-reply:
-			if err != nil {
-				_ = conn.Close()
-				return
-			}
-		case <-time.After(serverKeepAliveTimeout):
-			_ = conn.Close()
-			return
-		case <-done:
-			return
-		}
 	}
 }
 

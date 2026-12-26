@@ -676,3 +676,36 @@ func TestSFTPProtectedKeysCoverRawPortZeroRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestSFTPSyncVersionRestoreKeepsTargetRecordAndCredentials(t *testing.T) {
+	state := newIsolatedSyncState(t, nil)
+	target := addTestSSHHost(t, state, "sftp-target", "Sync Target", "10.0.0.2", 22222, "motty-sync", "target-pass")
+	state.switchSync(syncState{kind: syncSFTP, sftp: sftpSyncSettings{hostID: target.CatalogID, pollIntervalSec: -1}})
+	state.save()
+
+	targetSecret := hostSecretName(target.CatalogID, passwordPart(target, sshconn.Endpoint{Host: target.Address, Port: target.Port, User: state.login(target)}))
+	// An old snapshot predating the sync target: one unrelated host, no secrets.
+	payload, err := json.Marshal(recordPayload{
+		Ord:  1,
+		Data: json.RawMessage(`{"id":"old-box","label":"Old","address":"10.0.0.7","port":22,"user":"ops"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := backup.Document{
+		Format: configFormat,
+		Records: []configstore.Record{
+			{Kind: "host", ID: "old-box", Stamp: "000000000001.0000.aaaaaaaa", Payload: payload},
+		},
+	}
+	if _, err := state.applyBackupScopeRestamp(doc, syncScope{}, true); err != nil {
+		t.Fatalf("applyBackupScopeRestamp: %v", err)
+	}
+	if !hasHostID(state, target.CatalogID) {
+		t.Fatal("restamp restore deleted the SFTP sync target host record")
+	}
+	got, found, err := state.secrets.vault.Get(targetSecret)
+	if err != nil || !found || got != "target-pass" {
+		t.Fatalf("restamp restore cleared the sync target password: (%q, %v, %v)", got, found, err)
+	}
+}
