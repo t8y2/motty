@@ -318,6 +318,7 @@ type Terminal struct {
 	inputStartSet            bool
 	inputFirstWrite          int    // column of the first text run after OSC 133 B, or -1
 	inputSawText             bool   // printable non-space text was written at/after inputStart
+	inputEchoStart           rune   // character at inputStart in the first such write
 	multilineInputBottom     uint64 // furthest row reached while editing a multiline input, or zero
 	editRowDepth             uint64 // deepest row below the input the line editor wrote in this edit, or zero
 	editReset                bool   // the shell left bracketed paste mode for this prompt edit

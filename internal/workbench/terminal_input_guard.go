@@ -31,7 +31,8 @@ type terminalInputGuard struct {
 	active      bool
 	known       bool
 	prefix      string
-	erased      bool // the last key requested erasing a known, visible line
+	erased      bool // the last key requested erasing a known, echoed line
+	eraseEcho   rune // first character still awaiting an echo, or zero
 	smartQuote  rune
 	dismissed   bool
 	repairing   bool
@@ -58,13 +59,20 @@ type terminalInputConfirmation struct {
 
 func (g *terminalInputGuard) start() {
 	g.epoch++
-	g.erased = false
+	g.erased, g.eraseEcho = false, 0
 	g.active, g.known, g.prefix, g.smartQuote, g.trackChild = false, true, "", 0, false
 	g.childPrompt = ""
 }
 
+func (g *terminalInputGuard) noteErase(visible bool) {
+	g.erased = visible
+	if !visible {
+		g.eraseEcho, _ = utf8.DecodeRuneInString(g.prefix)
+	}
+}
+
 func (g *terminalInputGuard) observe(input []byte, visible bool) {
-	g.erased = false
+	g.erased, g.eraseEcho = false, 0
 	// The epoch names the input line, so the key that ends one starts a new
 	// epoch even where no shell marker will announce the next prompt: a nested
 	// shell does not run the startup hooks. A dismissal, a pending suggestion
@@ -76,7 +84,7 @@ func (g *terminalInputGuard) observe(input []byte, visible bool) {
 	if !g.active && !g.trackChild {
 		return
 	}
-	singleKey := visible && len(input) == 1
+	singleKey := len(input) == 1
 	if len(input) >= 12 && bytes.HasPrefix(input, []byte("\x1b[200~")) && bytes.HasSuffix(input, []byte("\x1b[201~")) {
 		input = input[6 : len(input)-6]
 	}
@@ -95,13 +103,17 @@ func (g *terminalInputGuard) observe(input []byte, visible bool) {
 				g.known, g.prefix = false, ""
 				return
 			}
+			if singleKey && size == len(g.prefix) {
+				g.noteErase(visible)
+			}
 			g.prefix = g.prefix[:len(g.prefix)-size]
-			g.erased = singleKey && g.prefix == ""
 			g.retainSmartQuote()
 		case r < 0x20:
 			// Ctrl-U kills only to the cursor. A line edited away from
 			// its end has already lost the known prefix above.
-			g.erased = singleKey && r == 0x15 && g.prefix != ""
+			if singleKey && r == 0x15 && g.prefix != "" {
+				g.noteErase(visible)
+			}
 			g.known, g.prefix = false, ""
 			return
 		default:

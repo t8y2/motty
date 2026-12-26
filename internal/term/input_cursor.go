@@ -1,6 +1,9 @@
 package term
 
-import "unicode/utf8"
+import (
+	"unicode"
+	"unicode/utf8"
+)
 
 // Moving the shell's cursor to a clicked cell. A terminal has no way to place
 // another program's cursor, so the owner sends cursor keys, and the shell's own
@@ -20,7 +23,7 @@ const maxInputMove = 4096
 // position yet.
 func (t *Terminal) markPromptStart(own bool) {
 	t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
-	t.inputSawText = false
+	t.ResetInputSawText()
 	t.editReset = false
 	t.EndMultilineInput()
 	t.dropPromptRows()
@@ -67,7 +70,8 @@ func (t *Terminal) markInputStart(own bool) {
 	if !t.inputStartSet || start != t.inputStart {
 		t.EndMultilineInput()
 	}
-	t.inputStartSet, t.inputSawText = false, false
+	t.inputStartSet = false
+	t.ResetInputSawText()
 	t.editReset = false
 	t.editRowDepth = 0
 	if own {
@@ -213,19 +217,28 @@ func (t *Terminal) noteInputText(endCol int, nonSpace bool) {
 				t.inputFirstWrite = start
 			}
 		}
+		if start := t.inputStart.Column; line == t.inputStart.Line && t.cx <= start && start < len(t.scr.lines[t.cy].cells) {
+			t.inputEchoStart = t.scr.lines[t.cy].cells[start].R
+		}
 		t.inputSawText = true
 	}
 }
 
+// InputEchoed reports whether the first text since the last reset matched r
+// at the prompt's input position, even if it was erased in the same write.
+func (t *Terminal) InputEchoed(r rune) bool {
+	return t.inputSawText && r != 0 && !unicode.IsSpace(r) && t.inputEchoStart == r
+}
+
 // ResetInputSawText clears the latched record of non-space input written after
 // OSC 133 B.
-func (t *Terminal) ResetInputSawText() { t.inputSawText = false }
+func (t *Terminal) ResetInputSawText() { t.inputSawText, t.inputEchoStart = false, 0 }
 
 // TakeInputSawText reports and clears whether non-space printable text was
 // written into the OSC 133 B input region since the last reset or prompt marker.
 func (t *Terminal) TakeInputSawText() bool {
 	saw := t.inputSawText
-	t.inputSawText = false
+	t.ResetInputSawText()
 	return saw
 }
 
