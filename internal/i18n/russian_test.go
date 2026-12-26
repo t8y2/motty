@@ -66,6 +66,22 @@ func TestRussianCatalog(t *testing.T) {
 	}
 }
 
+// Quoted navigation labels must match the titles shown in the UI.
+func TestRussianNavigationLabels(t *testing.T) {
+	m := For(Russian)
+	for _, tc := range []struct {
+		field, message, label string
+	}{
+		{"SSHConfigProxyCommandFmt", m.SSHConfigProxyCommandFmt, m.EditHostTitle + " › " + m.Tools.HostProxyRow},
+		{"ProxyProfiles.RowDescription", m.ProxyProfiles.RowDescription, m.Tools.HostProxyRow},
+		{"SSHConfigWarningHostKeyCheckingFmt", m.SSHConfigWarningHostKeyCheckingFmt, m.SettingsSSHAcceptNewHostKeys},
+	} {
+		if !strings.Contains(tc.message, "«"+tc.label+"»") {
+			t.Errorf("%s: %q does not reference %q", tc.field, tc.message, tc.label)
+		}
+	}
+}
+
 // Render real catalog formats, including verbs outside fields named *Fmt.
 // Proxy command substitutions (%h, %p, %r) belong to SSH, not fmt.
 func checkRussianFormat(t *testing.T, path, text string) {
