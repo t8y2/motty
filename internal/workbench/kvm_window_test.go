@@ -23,6 +23,46 @@ func TestKVMRequestTimeouts(t *testing.T) {
 	}
 }
 
+func TestKVMHasDedicatedServerIcon(t *testing.T) {
+	if iconKVM == iconDesktop {
+		t.Fatal("KVM must not reuse the desktop monitor icon")
+	}
+	icon := lucideIcons[iconKVM]
+	if icon.ViewBox != 24 || icon.Stroke != 2 || len(icon.Commands) == 0 {
+		t.Fatalf("unexpected KVM icon: %+v", icon)
+	}
+}
+
+func TestKVMRebootTooltip(t *testing.T) {
+	state, _, _, _ := liveSession(t)
+	vm := kvm.VM{ID: "11111111-2222-3333-4444-555555555555", Name: "guest-on", State: "running", Source: kvm.Libvirt, VCPU: 4, MaxMemoryKiB: 8 * 1024 * 1024}
+	w := &kvmWindow{owner: state, rows: []kvm.VM{vm}}
+	w.list.Select(0)
+	page := ui.NewPage(ui.PageConfig{Tree: &tree, Root: "kvm-footer-hint-test", Theme: &state.theme, View: w.declare})
+	defer page.Close()
+	var canvas gfx.Canvas
+	page.Paint(&canvas, gfx.Size{Width: 920, Height: 660})
+	m := state.messages.KVM
+	hit, ok := hitByLabelRole(&canvas, m.Reboot, gfx.RoleButton)
+	if !ok {
+		t.Fatalf("missing reboot button")
+	}
+	var hover gfx.Canvas
+	hover.SetClock(func() time.Duration { return time.Second })
+	hover.SetInteraction(hit.ID, gfx.ID{}, gfx.ID{}, false)
+	page.Paint(&hover, gfx.Size{Width: 920, Height: 660})
+	var tooltip strings.Builder
+	for _, text := range hover.Texts() {
+		if text.Layer != 0 {
+			tooltip.WriteString(text.Value)
+			tooltip.WriteByte(' ')
+		}
+	}
+	if !strings.Contains(strings.Join(strings.Fields(tooltip.String()), " "), strings.Join(strings.Fields(m.RebootDetail), " ")) {
+		t.Fatalf("hovering reboot shows tooltip %q, want %q", tooltip.String(), m.RebootDetail)
+	}
+}
+
 func TestKVMRowFieldsAndActions(t *testing.T) {
 	state, _, _, _ := liveSession(t)
 	w := &kvmWindow{owner: state, rows: []kvm.VM{

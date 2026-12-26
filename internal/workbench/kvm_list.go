@@ -194,7 +194,7 @@ func (w *kvmWindow) inventory() {
 				label = m.Inventory
 			}
 			ui.Column().Grow(1).FillWidth().Items(ui.Center).Justify(ui.Center).Gap(12).Children(func() {
-				ui.Icon(lucideIcons[iconDesktop]).Size(36, 36).Color(p.muted)
+				ui.Icon(lucideIcons[iconKVM]).Size(36, 36).Color(p.muted)
 				ui.Text(label).Color(p.muted)
 			})
 			return
@@ -252,8 +252,14 @@ func (w *kvmWindow) inventory() {
 				label  string
 			}{{kvm.Start, m.Start}, {kvm.Shutdown, m.Shutdown}, {kvm.Reboot, m.Reboot}} {
 				available := item.action.Available(vm.State)
-				if ui.Button(item.label).Small().Outline().Disabled(w.busy || !available).Clicked() && available {
-					ui.After(func() { w.askVM(vm, item.label+" · "+vm.Name+"?", func() { w.powerVM(vm, item.action) }) })
+				button := ui.Button(item.label).Small().Outline().Disabled(w.busy || !available)
+				question := item.label + " · " + vm.Name + "?"
+				if item.action == kvm.Reboot {
+					button = button.Tooltip(m.RebootDetail)
+					question += "\n" + m.RebootDetail
+				}
+				if button.Clicked() && available {
+					ui.After(func() { w.askVM(vm, question, func() { w.powerVM(vm, item.action) }) })
 				}
 			}
 		}

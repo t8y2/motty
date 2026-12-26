@@ -25,6 +25,7 @@ type KVMMessages struct {
 	Shutdown             string
 	Force                string
 	Reboot               string
+	RebootDetail         string
 	Pause                string
 	Resume               string
 	Risk                 string
@@ -98,6 +99,7 @@ var englishKVM = KVMMessages{
 	Shutdown:             "Shut down",
 	Force:                "Force stop",
 	Reboot:               "Reboot",
+	RebootDetail:         "Reboot shuts down the guest fully, then starts it again. It does not run reboot inside the guest.",
 	Pause:                "Pause",
 	Resume:               "Resume",
 	Risk:                 "Immediate power loss can destroy unsaved data.",
@@ -171,6 +173,7 @@ var chineseKVM = KVMMessages{
 	Shutdown:             "正常关机",
 	Force:                "强制关机",
 	Reboot:               "重启",
+	RebootDetail:         "重启会先正常关机，等待虚拟机完全关闭后再启动，不是执行虚拟机内的 reboot。",
 	Pause:                "暂停",
 	Resume:               "恢复",
 	Risk:                 "将立即断电，可能丢失未保存的数据。",

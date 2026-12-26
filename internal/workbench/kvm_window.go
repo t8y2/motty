@@ -11,6 +11,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
 	"motty/internal/kvm"
@@ -18,6 +19,13 @@ import (
 )
 
 var kvmWindowSeq atomic.Uint32
+
+const (
+	kvmWindowDefaultWidth  = 920
+	kvmWindowDefaultHeight = 660
+	kvmWindowMinWidth      = 740
+	kvmWindowMinHeight     = 510
+)
 
 // All presentation state belongs to the UI thread. Workers borrow only the
 // original connection, never the current tab or an address into sessions.
@@ -90,10 +98,17 @@ func (s *State) openKVMWindow(session *Session) {
 	w := &kvmWindow{owner: s, group: s.options.Group, conn: session.conn, subtitle: session.Title + " · " + session.Address, ctx: ctx, cancel: cancel}
 	page := ui.NewPage(ui.PageConfig{Tree: &tree, Root: fmt.Sprintf("kvm-%d", kvmWindowSeq.Add(1)), Theme: &s.theme, EditMenu: &s.editMenu, View: w.declare})
 	title := s.messages.KVM.Title
+	width, height, origin := s.kvmWindowBounds()
 	cfg := desktop.Configure(page, app.Config{
-		Title: title + " · " + w.subtitle, Icon: s.WindowIcon(), Width: 920, Height: 660, MinWidth: 740, MinHeight: 510,
+		Title: title + " · " + w.subtitle, Icon: s.WindowIcon(), Width: width, Height: height, Origin: origin,
+		MinWidth: kvmWindowMinWidth, MinHeight: kvmWindowMinHeight,
 		WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: s.WindowControlsStyle,
 		ClearColor: windowClearColor(s.pal.workspace), OnClosed: w.dispose, OnCloseRequest: w.requestClose,
+		OnFrameChange: func(frame gfx.Rect) {
+			if w.owner != nil {
+				w.owner.rememberKVMWindowFrame(frame)
+			}
+		},
 	})
 	window, err := s.options.OpenContentWindow(cfg, nil)
 	if err != nil {
@@ -110,6 +125,62 @@ func (s *State) openKVMWindow(session *Session) {
 	s.kvmWindows = append(s.kvmWindows, w)
 	window.Show()
 	w.refresh()
+}
+
+func validateKVMWindowFrame(frame gfx.Rect) (gfx.Rect, bool) {
+	if !finiteFloat32(frame.X) || !finiteFloat32(frame.Y) || !finiteFloat32(frame.Width) || !finiteFloat32(frame.Height) {
+		return gfx.Rect{}, false
+	}
+	if frame.Width < kvmWindowMinWidth || frame.Height < kvmWindowMinHeight ||
+		frame.Width > moduleFrameMaxSize || frame.Height > moduleFrameMaxSize {
+		return gfx.Rect{}, false
+	}
+	if frame.X < -moduleFrameMaxCoord || frame.X > moduleFrameMaxCoord ||
+		frame.Y < -moduleFrameMaxCoord || frame.Y > moduleFrameMaxCoord {
+		return gfx.Rect{}, false
+	}
+	return frame, true
+}
+
+func (state *State) rememberKVMWindowFrame(frame gfx.Rect) {
+	if state == nil || state.closed {
+		return
+	}
+	frame, ok := validateKVMWindowFrame(frame)
+	if !ok {
+		return
+	}
+	if state.moduleWindows.hasKVMFrame && state.moduleWindows.kvmFrame == frame {
+		return
+	}
+	state.moduleWindows.kvmFrame = frame
+	state.moduleWindows.hasKVMFrame = true
+	state.scheduleWindowFrameSave()
+}
+
+// kvmWindowBounds returns the saved KVM window size and position, falling back
+// to the default size when no usable frame was stored.
+func (state *State) kvmWindowBounds() (width, height int, origin *gfx.Point) {
+	width, height = kvmWindowDefaultWidth, kvmWindowDefaultHeight
+	if state == nil || !state.moduleWindows.hasKVMFrame {
+		return width, height, nil
+	}
+	saved, ok := validateKVMWindowFrame(state.moduleWindows.kvmFrame)
+	if !ok {
+		return width, height, nil
+	}
+	width, height = int(saved.Width+0.5), int(saved.Height+0.5)
+	point := gfx.Point{X: saved.X, Y: saved.Y}
+	if state.frame != nil {
+		if mainFrame, ok := state.frame(); ok && mainFrame.Width > 0 && mainFrame.Height > 0 {
+			const maxSpan = float32(4096)
+			if point.X < mainFrame.X-maxSpan || point.X > mainFrame.Right()+maxSpan ||
+				point.Y < mainFrame.Y-maxSpan || point.Y > mainFrame.Bottom()+maxSpan {
+				point = gfx.Point{X: mainFrame.X + 40, Y: mainFrame.Y + 40}
+			}
+		}
+	}
+	return width, height, &point
 }
 
 func (w *kvmWindow) requestClose(allow func()) {
@@ -269,14 +340,54 @@ func (w *kvmWindow) refresh() {
 		if err != nil {
 			return nil, err
 		}
-		return func() {
-			w.rows = rows
-			w.info = info
-			w.list.Select(-1)
-			w.selected = nil
-			w.resources = make(map[string]*kvmListResources)
-		}, nil
+		return func() { w.applyRefresh(rows, info) }, nil
 	})
+}
+
+// applyRefresh updates the inventory while preserving dirty drafts. A draft
+// keeps the baseline captured when editing began so external changes still
+// trigger conflict detection when it is saved. Clean rows are rebuilt from the
+// refreshed baseline. The selected guest stays selected when it still exists.
+func (w *kvmWindow) applyRefresh(rows []kvm.VM, info map[string]kvmRowInfo) {
+	nextResources := make(map[string]*kvmListResources)
+	nextInfo := info
+	if nextInfo == nil {
+		nextInfo = make(map[string]kvmRowInfo)
+	}
+	for _, vm := range rows {
+		key := kvmRowKey(vm)
+		r := w.resources[key]
+		if r == nil || !r.dirty() {
+			continue
+		}
+		nextResources[key] = r
+		if old, ok := w.info[key]; ok && old.baseline.VM.ID != "" {
+			if fresh, ok := nextInfo[key]; ok {
+				fresh.baseline = old.baseline
+				nextInfo[key] = fresh
+			} else {
+				nextInfo[key] = old
+			}
+		}
+	}
+	selectedKey := ""
+	if w.selected != nil {
+		selectedKey = kvmRowKey(*w.selected)
+	}
+	w.rows = rows
+	w.info = nextInfo
+	w.resources = nextResources
+	w.selected = nil
+	w.list.Select(-1)
+	if selectedKey != "" {
+		w.filterRows()
+		for i := range w.filtered {
+			if kvmRowKey(w.filtered[i]) == selectedKey {
+				w.list.Select(i)
+				break
+			}
+		}
+	}
 }
 
 // collectKVMRows reads each guest's persistent definition and runtime details.
@@ -375,20 +486,37 @@ func (w *kvmWindow) saveListResources(vm kvm.VM, cpuText, memoryText, noteText s
 				notice = w.owner.messages.KVM.SavedRestart
 			}
 			w.notice = notice
-			w.resources = nil
-			for i := range w.rows {
-				if w.rows[i].ID == saved.ID && w.rows[i].Source == saved.Source {
-					w.rows[i] = saved.VM
-					break
-				}
-			}
-			key := kvmRowKey(saved.VM)
-			if old, ok := w.info[key]; ok {
-				old.baseline = saved
-				w.info[key] = old
-			}
+			w.applySaved(saved)
 		}, nil
 	})
+}
+
+// applySaved refreshes the saved row and its baseline while leaving drafts for
+// other guests untouched. A row whose earlier Inspect failed has no info entry
+// yet, so the entry is created from the verified saved configuration.
+func (w *kvmWindow) applySaved(saved kvm.Config) {
+	key := kvmRowKey(saved.VM)
+	if w.resources != nil {
+		delete(w.resources, key)
+	}
+	for i := range w.rows {
+		if w.rows[i].ID == saved.ID && w.rows[i].Source == saved.Source {
+			w.rows[i] = saved.VM
+			break
+		}
+	}
+	if w.info == nil {
+		w.info = make(map[string]kvmRowInfo)
+	}
+	info := w.info[key]
+	info.baseline = saved
+	if len(info.Networks) == 0 {
+		info.Networks = append([]kvm.Network(nil), saved.Networks...)
+	}
+	if len(info.Disks) == 0 {
+		info.Disks = append([]kvm.Disk(nil), saved.Disks...)
+	}
+	w.info[key] = info
 }
 
 func (w *kvmWindow) failure() string {

@@ -51,7 +51,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"file-transfer", hitSFTPDetach, iconSFTPTransfer},
 		{"containers", hitContainerToolsOpen, iconDocker},
 		{"processes", hitProcessToolsOpen, iconProcess},
-		{"kvm", hitKVMToolsOpen, iconDesktop},
+		{"kvm", hitKVMToolsOpen, iconKVM},
 		{"remote-logs", hitServerLogs, iconFileClock},
 		{"mux", hitMuxToggle, iconPanelsTopLeft}, {"history", hitHistoryOpen, iconHistory},
 	},

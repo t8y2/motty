@@ -4642,6 +4642,7 @@ var traditionalKVM = KVMMessages{
 	Shutdown:   "正常關機",
 	Force:      "強制關機",
 	Reboot:     "重啟",
+	RebootDetail: "重啟會先正常關機，等待虛擬機器完全關閉後再啟動，不是執行虛擬機器內的 reboot。",
 	Pause:      "暫停",
 	Resume:     "恢復",
 	Risk:       "將立即斷電，可能丟失未儲存的資料。",

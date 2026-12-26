@@ -368,6 +368,7 @@ type savedState struct {
 	HiddenHostFields   []string         `json:"hidden_host_fields,omitempty"`
 	HostColumnWidths   hostColumnWidths `json:"host_column_widths,omitzero"`
 	HostColumnFits     hostColumnWidths `json:"host_column_fits,omitzero"`
+	KVMColumnWidths    kvmColumnWidths  `json:"kvm_column_widths,omitzero"`
 	HostSideWidth      float32          `json:"host_side_width,omitempty"`
 	HostTreeOpen       bool             `json:"host_tree_open,omitempty"`
 	HostsPanelOpen     bool             `json:"hosts_panel_open,omitempty"`
@@ -1156,6 +1157,7 @@ func (state *State) snapshot() savedState {
 	saved.HiddenHostFields = state.hostFields.hidden()
 	saved.HostColumnWidths = state.hostList.columns.chosen
 	saved.HostColumnFits = state.hostList.columns.fitted
+	saved.KVMColumnWidths = state.kvmColumnWidths.saved()
 	saved.HostSideWidth = state.hostSide.width
 	saved.HostTreeOpen = state.hostSide.open
 	saved.HostsPanelOpen = state.hostsPanel.open
@@ -1684,6 +1686,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.hostFields = hostListFieldsFromHidden(saved.HiddenHostFields)
 	state.hostList.columns.chosen = saved.HostColumnWidths
 	state.hostList.columns.fitted = saved.HostColumnFits
+	state.kvmColumnWidths = restoreKVMColumnWidths(saved.KVMColumnWidths)
 	state.hiddenHostTags = normalizeHiddenHostTags(saved.HiddenHostTags)
 	state.reloadSettingsTabs(saved.SettingsTabs)
 	state.customHostTags = normalizeCustomHostTags(saved.CustomHostTags)

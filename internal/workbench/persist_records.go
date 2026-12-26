@@ -376,6 +376,7 @@ var syncedSettings = map[string]bool{
 	"hidden_host_fields":          true,
 	"host_column_widths":          true,
 	"host_column_fits":            true,
+	"kvm_column_widths":           true,
 	"terminal_password_hint":      true,
 	"terminal_close_confirm":      true,
 	"close_window_confirm":        true,

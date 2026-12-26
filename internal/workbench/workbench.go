@@ -1504,7 +1504,7 @@ type State struct {
 	// a surface keeps the sizes for the session.
 	remoteColumnWidths [6]remoteTableColumnWidths
 	// kvmColumnWidths are the KVM list widths the user dragged, shared by
-	// every KVM window for the session like the tools tables.
+	// every KVM window and saved in the workbench state.
 	kvmColumnWidths kvmTableColumnWidths
 	edits           externalEdits
 	editCopyNames   sftpclient.LocalCopyNames

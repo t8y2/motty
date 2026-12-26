@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"math"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -9,7 +11,8 @@ import (
 // KVM list columns: the name column always takes the remaining width, while the
 // other columns are fixed and can be dragged by the user. This mirrors the
 // Docker tools table: fitted columns shrink toward their minimums on narrow
-// windows and the chosen widths are shared by every KVM window for the session.
+// windows. Chosen widths are shared by every KVM window and saved with the
+// workbench state so they survive reopening and restarting Motty.
 const (
 	kvmColumnName = iota
 	kvmColumnCPU
@@ -32,6 +35,30 @@ var (
 type kvmTableColumnWidths struct {
 	widths [kvmColumnCount]float32
 	chosen bool
+}
+
+// kvmColumnWidths is the persisted preference: only the fixed columns the
+// user changed are non-zero, and the name column always fills the remainder.
+type kvmColumnWidths [kvmColumnCount]float32
+
+func (c kvmTableColumnWidths) saved() kvmColumnWidths {
+	if !c.chosen {
+		return kvmColumnWidths{}
+	}
+	return kvmColumnWidths(c.widths)
+}
+
+func restoreKVMColumnWidths(saved kvmColumnWidths) kvmTableColumnWidths {
+	var restored kvmTableColumnWidths
+	for index := kvmColumnCPU; index < kvmColumnCount; index++ {
+		width := saved[index]
+		if math.IsNaN(float64(width)) || math.IsInf(float64(width), 0) || width <= 0 || width > 4096 {
+			continue
+		}
+		restored.widths[index] = width
+		restored.chosen = true
+	}
+	return restored
 }
 
 // kvmColumnGeometry is the displayed layout plus what a drag needs to map an
@@ -114,6 +141,7 @@ type kvmColumnResize struct {
 	grab       float32
 	startX     float32
 	moved      bool
+	changed    bool
 }
 
 func (w *kvmWindow) ensureKVMColumns() {
@@ -151,6 +179,8 @@ func (w *kvmWindow) paintKVMColumnResize(d *ui.DrawContext) {
 			if edit, ok := w.kvmColumnComponent(d.Canvas, *d.Theme).Fit(r.fitDivider); ok &&
 				(edit.Left != r.widths[r.fitDivider] || edit.Right != r.widths[r.fitDivider+1]) {
 				w.storeKVMColumnWidths(r.fitDivider, edit)
+				r.changed = false
+				w.saveKVMColumnWidthsAfterPaint()
 			}
 		}
 	}
@@ -181,7 +211,26 @@ func (w *kvmWindow) storeKVMColumnWidths(divider int, edit components.ColumnResi
 		chosen.widths[divider+1] = w.preferredColumnWidth(divider+1, edit.Right)
 		r.widths[divider], r.widths[divider+1] = edit.Left, edit.Right
 	}
+	r.changed = true
 	w.owner.invalidateKVMWindows()
+}
+
+func (w *kvmWindow) saveKVMColumnWidths() {
+	if w.owner != nil {
+		w.owner.save()
+	}
+}
+
+func (w *kvmWindow) saveKVMColumnWidthsAfterPaint() {
+	owner := w.owner
+	if owner == nil {
+		return
+	}
+	if owner.post != nil {
+		owner.post(owner.save)
+		return
+	}
+	owner.save()
 }
 
 func (state *State) invalidateKVMWindows() {
@@ -204,10 +253,10 @@ func (w *kvmWindow) kvmColumnPointer(event gfx.PointerEvent) gfx.EventResult {
 			return gfx.EventResult{}
 		}
 		if event.ClickCount >= 2 {
-			r.dragging, r.fitPending, r.fitDivider = false, true, divider
+			r.dragging, r.fitPending, r.fitDivider, r.changed = false, true, divider, false
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
-		r.dragging, r.divider = true, divider
+		r.dragging, r.divider, r.changed = true, divider, false
 		r.grab = event.X - r.dividers[divider].X
 		r.startX, r.moved = event.X, false
 	case gfx.PointerMove, gfx.PointerUp:
@@ -224,10 +273,16 @@ func (w *kvmWindow) kvmColumnPointer(event gfx.PointerEvent) gfx.EventResult {
 			}
 		}
 		if event.Kind == gfx.PointerUp {
-			r.dragging, r.moved = false, false
+			if r.changed {
+				w.saveKVMColumnWidths()
+			}
+			r.dragging, r.moved, r.changed = false, false, false
 		}
 	case gfx.PointerExit:
-		r.dragging, r.moved = false, false
+		if r.dragging && r.changed {
+			w.saveKVMColumnWidths()
+		}
+		r.dragging, r.moved, r.changed = false, false, false
 	default:
 		return gfx.EventResult{}
 	}

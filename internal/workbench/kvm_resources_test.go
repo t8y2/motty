@@ -94,6 +94,89 @@ func TestKVMListDirtyDiscard(t *testing.T) {
 	}
 }
 
+func TestKVMRefreshPreservesDirtyEdits(t *testing.T) {
+	base := resourceBaseline(t)
+	other := kvm.VM{ID: "22222222-3333-4444-5555-666666666666", Name: "other", State: "running", Source: kvm.Libvirt, VCPU: 2, MaxMemoryKiB: 2 * 1024 * 1024}
+	otherBase := kvm.Config{VM: other, Settings: kvm.Settings{
+		Name: "other", VCPU: 2, MaxVCPU: 2, MemoryKiB: 2 * 1024 * 1024, MaxMemoryKiB: 2 * 1024 * 1024,
+	}}
+	w := &kvmWindow{
+		rows: []kvm.VM{base.VM, other},
+		info: map[string]kvmRowInfo{
+			kvmRowKey(base.VM): {baseline: base},
+			kvmRowKey(other):   {baseline: otherBase},
+		},
+	}
+	draft := w.listResources(base.VM)
+	draft.cpu.SetText("8")
+	clean := w.listResources(other)
+	selected := other
+	w.selected = &selected
+	w.list.Select(1)
+
+	refreshedBase := base
+	refreshedBase.Settings.VCPU, refreshedBase.Settings.MaxVCPU, refreshedBase.Settings.Cores = 2, 2, 2
+	refreshedBase.VM.VCPU = 2
+	refreshedOther := otherBase
+	refreshedOther.Settings.VCPU, refreshedOther.Settings.MaxVCPU, refreshedOther.Settings.Cores = 4, 4, 4
+	refreshedOther.VM.VCPU = 4
+	w.applyRefresh([]kvm.VM{refreshedBase.VM, refreshedOther.VM}, map[string]kvmRowInfo{
+		kvmRowKey(base.VM): {baseline: refreshedBase},
+		kvmRowKey(other):   {baseline: refreshedOther},
+	})
+	if got := w.listResources(base.VM); got != draft || got.cpu.Text() != "8" || !got.dirty() {
+		t.Fatalf("draft was not preserved: got=%p want=%p cpu=%q dirty=%t", got, draft, got.cpu.Text(), got.dirty())
+	}
+	if got := w.info[kvmRowKey(base.VM)].baseline.Settings.VCPU; got != 4 {
+		t.Fatalf("dirty draft baseline changed to %d, want original 4", got)
+	}
+	if got := w.listResources(other); got == clean || got.originalCPU != "4" || got.dirty() {
+		t.Fatalf("clean row was not refreshed: %+v originalCPU=%q dirty=%t", got, got.originalCPU, got.dirty())
+	}
+	if w.list.Selected() != 1 {
+		t.Fatalf("selected row changed to %d", w.list.Selected())
+	}
+	w.applyRefresh([]kvm.VM{other}, map[string]kvmRowInfo{kvmRowKey(other): {baseline: refreshedOther}})
+	if _, ok := w.resources[kvmRowKey(base.VM)]; ok {
+		t.Fatal("draft for removed guest was kept")
+	}
+}
+
+func TestKVMApplySavedPreservesOtherDraftsAndWritesMissingBaseline(t *testing.T) {
+	base := resourceBaseline(t)
+	other := kvm.VM{ID: "22222222-3333-4444-5555-666666666666", Name: "other", State: "shut off", Source: kvm.Libvirt, VCPU: 2, MaxMemoryKiB: 2 * 1024 * 1024}
+	otherBase := kvm.Config{VM: other, Settings: kvm.Settings{
+		Name: "other", VCPU: 2, MaxVCPU: 2, MemoryKiB: 2 * 1024 * 1024, MaxMemoryKiB: 2 * 1024 * 1024,
+	}}
+	w := &kvmWindow{
+		rows: []kvm.VM{base.VM, other},
+		info: map[string]kvmRowInfo{kvmRowKey(other): {baseline: otherBase}},
+	}
+	saved := base
+	var err error
+	saved.Settings, err = kvm.AdjustCPU(base, base.Settings, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.Settings.Description = "saved note"
+	saved.VM.VCPU = 8
+	otherDraft := w.listResources(other)
+	otherDraft.memory.SetText("4096")
+
+	w.applySaved(saved)
+	info, ok := w.info[kvmRowKey(saved.VM)]
+	if !ok || info.baseline.Settings.VCPU != 8 || info.baseline.Settings.Description != "saved note" {
+		t.Fatalf("saved baseline missing: ok=%t info=%+v", ok, info)
+	}
+	r := w.listResources(saved.VM)
+	if r.cpu.Text() != "8" || r.note.Text() != "saved note" || r.dirty() || w.vmNote(saved.VM) != "saved note" {
+		t.Fatalf("saved row not refreshed: cpu=%q note=%q dirty=%t display=%q", r.cpu.Text(), r.note.Text(), r.dirty(), w.vmNote(saved.VM))
+	}
+	if got := w.listResources(other); got != otherDraft || !got.dirty() || got.memory.Text() != "4096" {
+		t.Fatalf("other draft was lost: got=%p want=%p memory=%q dirty=%t", got, otherDraft, got.memory.Text(), got.dirty())
+	}
+}
+
 func TestKVMListSettingsNote(t *testing.T) {
 	base := resourceBaseline(t)
 	note := "012345678901234567890123456789"
