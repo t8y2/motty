@@ -43,7 +43,11 @@ func (state *State) declareForwardsWorkspace() {
 	canvas := ui.Canvas()
 	pal, messages := state.pal, state.messages
 	state.syncForwardBrowsers()
-	state.syncForwardList()
+	// A key can move the list selection between paints. Let the list
+	// deliver that change before syncing from the previous selection.
+	if !state.forwardList.Changed() {
+		state.syncForwardList()
+	}
 	selected, hasSelection := state.forwardByID(state.selectedForwardID)
 	// The title keeps a readable column beside the button; a card too narrow for
 	// both shows the button as its icon, whose tooltip names it.
@@ -128,6 +132,12 @@ func (state *State) declareForwardList(bounds gfx.Rect) {
 		state.sectionBodies.forwards.listScroll = list.ScrollState()
 		if state.forwardList.Changed() {
 			state.takeForwardListSelection()
+		}
+		if row, ok := state.forwardList.Submitted(); ok && row >= 0 && row < len(state.forwards) {
+			if click, ok := canvas.ClickInfo(); ok && click.DoubleClick() {
+				id := state.forwards[row].ID
+				ui.After(func() { state.toggleForwardByID(id) })
+			}
 		}
 	})
 	state.sectionBodies.forwards.listBox = listColumn
@@ -215,7 +225,6 @@ func (state *State) declareForwardRow(row ui.ListRow) {
 		})
 		ui.Slot().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(theme.Border)
 	})
-	element.Hit(hitForwardRowList.At(row.Index), forward.Label)
 }
 
 // declareForwardBadge declares a row's status column: its badge in color.
