@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"cmp"
+	"os"
 	"slices"
 	"strings"
 )
@@ -128,7 +129,10 @@ func (order sftpWindowSort) compare(a, b *sftpRow) int {
 	case sftpColumnGroup:
 		result = compareSFTPOwnership(a.entry.Group, b.entry.Group, a.entry.GID, b.entry.GID, a.entry.HasOwner, b.entry.HasOwner)
 	case sftpColumnPermissions:
-		result = strings.Compare(a.columnText(sftpColumnPermissions), b.columnText(sftpColumnPermissions))
+		// FileMode orders setuid, setgid and sticky above the rwx bits,
+		// just as octal permissions do. Ignore the displayed file type.
+		const permissions = os.ModeSetuid | os.ModeSetgid | os.ModeSticky | os.ModePerm
+		result = cmp.Compare(a.entry.Mode&permissions, b.entry.Mode&permissions)
 	default:
 		result = strings.Compare(a.sortName, b.sortName)
 	}

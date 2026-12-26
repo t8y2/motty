@@ -214,7 +214,7 @@ func TestSFTPPanelNameDividerResizesAndFitsWhileOverflowing(t *testing.T) {
 func TestSFTPWindowResolvesColumnsPerPane(t *testing.T) {
 	state, w, _, host, _ := dualSFTPFixture(t, 1)
 	view := host.windows[0].view
-	if err := view.Driver().Resize(1440, 720); err != nil {
+	if err := view.Driver().Resize(1700, 900); err != nil {
 		t.Fatal(err)
 	}
 	if err := view.Rest(); err != nil {
@@ -226,6 +226,14 @@ func TestSFTPWindowResolvesColumnsPerPane(t *testing.T) {
 		}
 		if _, ok := hitByIDSnapshot(view.Snapshot().Hits, sftpWindowSortHits[1].At(int(key))); !ok {
 			t.Fatalf("remote pane is missing auto-filled column %v", key)
+		}
+	}
+	if err := view.Expect("text", "drwxr-xr-x"); err != nil {
+		t.Fatalf("remote directory permissions: %v", err)
+	}
+	for side, widths := range w.ui.columnWidths {
+		if widths[sftpColumnModified] < 170 {
+			t.Errorf("pane %d modified column width = %v", side, widths[sftpColumnModified])
 		}
 	}
 	w.click(sftpWindowSortHits[1].At(int(sftpColumnOwner)))

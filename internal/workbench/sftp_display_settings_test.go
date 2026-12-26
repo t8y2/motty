@@ -60,8 +60,8 @@ func TestLocalOwnershipPopulatedOnScan(t *testing.T) {
 	if row.entry.UID != uint32(os.Getuid()) || row.entry.GID != uint32(os.Getgid()) {
 		t.Fatalf("uid/gid = %d/%d, want %d/%d", row.entry.UID, row.entry.GID, os.Getuid(), os.Getgid())
 	}
-	if got := row.columnText(sftpColumnPermissions); got != "0640" {
-		t.Fatalf("permissions = %q, want 0640", got)
+	if got := row.columnText(sftpColumnPermissions); got != "-rw-r-----" {
+		t.Fatalf("permissions = %q, want -rw-r-----", got)
 	}
 	if row.columnText(sftpColumnOwner) == "" {
 		t.Fatal("owner column text is empty")
