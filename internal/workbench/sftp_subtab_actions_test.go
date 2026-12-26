@@ -309,7 +309,7 @@ func TestSFTPSubtabContextMenuActions(t *testing.T) {
 
 	pump := func() {
 		t.Helper()
-		w.invalidate()
+		invalidator.Invalidate()
 		if err := view.Driver().Pump(); err != nil {
 			t.Fatal(err)
 		}
