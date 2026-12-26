@@ -138,12 +138,12 @@ type window struct {
 	takeFocusProtocol bool
 	noInputHint       bool
 	maximizedHorz     bool
-	maximizedVert  bool
-	restoreX       int
-	restoreY       int
-	restoreW       int
-	restoreH       int
-	hasRestore     bool
+	maximizedVert     bool
+	restoreX          int
+	restoreY          int
+	restoreW          int
+	restoreH          int
+	hasRestore        bool
 
 	// Window-manager frame state. A managed top-level client window is
 	// reparented into a server-owned frame under the root; the frame carries no
