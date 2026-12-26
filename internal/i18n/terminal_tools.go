@@ -1551,6 +1551,19 @@ type ToolsMessages struct {
 	RemoteDiskUsageTitle              string
 	RemoteDiskUsageHint               string
 	RemoteDiskUsageLoading            string
+	RemoteLocalVolumes                string
+	RemoteBuildCache                  string
+	RemoteCardDangling                string
+	RemoteCardDanglingHint            string
+	RemoteCardStopped                 string
+	RemoteCardStoppedHint             string
+	RemoteCardNetworks                string
+	RemoteCardNetworksHint            string
+	RemoteCardCacheHint               string
+	RemoteCardImages                  string
+	RemoteCardImagesHint              string
+	RemoteCardVolumes                 string
+	RemoteCardVolumesHint             string
 	RemotePruneStoppedContainers      string
 	RemotePruneUnusedImages           string
 	RemotePruneUnusedVolumes          string

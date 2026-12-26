@@ -522,6 +522,7 @@ func (state *State) externalEditResult(session *Session, view *sftpView, result 
 		case errors.Is(result.Err, sftpclient.ErrRemoteChanged):
 			edit.conflicted, edit.dirty = true, false
 			edit.remoteDiverged = true
+			state.notifyInactiveFileNotice(state.fileNoticeWindowInactive(view.detached), edit.name, state.messages.FileWindow.RemoteChanged)
 		default:
 			firstFailure := edit.retryWait == 0
 			edit.forceSend = true

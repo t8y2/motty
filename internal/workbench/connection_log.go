@@ -191,7 +191,7 @@ func (state *State) exportConnectionLog(session *Session) {
 		Title:            state.messages.ConnExportLog,
 		SuggestedName:    connectionLogName(session.Title, time.Now()),
 		DefaultExtension: "txt",
-		Filters:          []app.FileFilter{{Name: "Text", Pattern: "*.txt"}},
+		Filters:          []app.FileFilter{{Name: state.noteText("Text", "文本", "Текст"), Pattern: "*.txt"}},
 	}, data, func(name string, err error) {
 		if err != nil {
 			state.reportConnectionExport(session, fmt.Sprintf(state.messages.ConnExportFailedFmt, err), true)

@@ -456,6 +456,16 @@ func (state *State) remoteLogStatus(session *Session, view *remoteLogView) (stat
 			status += " · " + view.snapshot.err.Error()
 			if !view.snapshot.ready && len(view.snapshot.lines) != 0 {
 				status = view.snapshot.lines[0]
+				// Only the failure before remoteLogCommand's acknowledgement is a
+				// Motty status. Never translate lines from a running tail.
+				switch status {
+				case "Log path is missing or is not a regular file.":
+					status = state.noteText(status, "日志文件不存在或不是普通文件。", "Файл журнала не найден или не является обычным файлом.")
+				case "No log file matches the pattern.":
+					status = state.noteText(status, "没有匹配的日志文件。", "По этому шаблону файлы журналов не найдены.")
+				case "Permission denied.":
+					status = state.noteText(status, "权限不足。", "Доступ запрещён.")
+				}
 			}
 		}
 		return status, p.warning, true, true

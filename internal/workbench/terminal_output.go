@@ -31,7 +31,7 @@ func (state *State) saveTerminalOutput(session *Session) {
 		Title:            m.OutputSaveTitle,
 		SuggestedName:    terminalOutputName(session.Title, time.Now()),
 		DefaultExtension: "txt",
-		Filters:          []app.FileFilter{{Name: "Text", Pattern: "*.txt"}},
+		Filters:          []app.FileFilter{{Name: state.noteText("Text", "文本", "Текст"), Pattern: "*.txt"}},
 	}, data, func(name string, err error) {
 		if err != nil {
 			state.showFileSaveFailure(m.OutputSaveTitle, err)

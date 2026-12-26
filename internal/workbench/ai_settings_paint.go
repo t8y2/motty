@@ -230,7 +230,7 @@ func (page *settingsPage) aiFrameAt(anchor string, height float32, label, descri
 	page.matchAnchor(anchor, row, 0)
 	row.Children(func() {
 		ui.Column().Grow(1).Children(func() {
-			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+			ui.Paragraph(label, 0).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
 			ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(descriptionColor).MarginSides(1, 0, 0, 0)
 		})
 		control()
@@ -518,12 +518,12 @@ func (state *State) paintAIProviders(page *settingsPage) {
 				})
 			})
 		}
+		if len(providers) == 0 {
+			page.hintRow(m.ProvidersEmpty)
+		}
 		footer := page.rowOf(aiFooterRowHeight).PadX(18).Gap(12)
 		page.matchAnchor(m.ProviderAdd, footer, 0)
 		footer.Children(func() {
-			if len(providers) == 0 {
-				ui.Text(m.ProvidersEmpty).FontSize(metrics.FontSizeS).Color(pal.muted)
-			}
 			ui.Spacer()
 			page.button(hitAISetProviderImport, m.ProviderImport, aiButtonOutline, false)
 			page.button(hitAISetProviderAdd, m.ProviderAdd, aiButtonPrimary, false)
@@ -606,7 +606,7 @@ func (state *State) paintAIModels(page *settingsPage) {
 	provider, ok := state.aiSelectedProvider()
 	if state.ai.storeErr != nil || !ok {
 		page.group(m.ModelsTitle, func() {
-			page.aiText(settingsRowHeight, m.ModelsNoProvider, metrics.FontSizeS, gfx.WeightRegular, pal.muted)
+			page.hintRow(m.ModelsNoProvider)
 		})
 		return
 	}

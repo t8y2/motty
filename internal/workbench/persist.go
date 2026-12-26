@@ -1278,35 +1278,19 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 		return errAppLocked
 	}
 	defer func() {
-		message := state.noteSaveFailure()
-		// Pending note text is not by itself a failure: a draft inside an IME
-		// composition is deliberately left unflushed by flushNoteBuffer, and a
-		// save made through pauseSave never reached the store. Only a write the
-		// store actually refused may claim the notes could not be saved.
-		failed := saveErr != nil && state.config != nil && state.pauseSave == 0 && state.hasUnsavedNotes()
-		for id, d := range state.noteDrafts() {
-			if state.noteIndex(id) < 0 {
-				continue
-			}
-			if !failed && d.problem == message {
-				d.problem = ""
-			}
-			if failed && d.problem == "" {
-				d.problem = message
-			}
+		// A skipped save is neither a refusal nor evidence of recovery.
+		if state.config == nil || state.pauseSave > 0 {
+			return
 		}
-		// The store's own words go beside the notice, so the user and a report
-		// can tell a full disk from a locked or read-only database. They are
-		// cleared with the notice they belong to.
-		switch {
-		case failed && state.notes.error == "":
-			state.notes.error = message
+		// A successful snapshot saves the previously refused records, even if
+		// an editor has since started a new IME composition. A newer build's
+		// write guard, on the other hand, fails before drafts can be flushed.
+		if saveErr != nil && (state.noteRecordsChanged() || state.saveBlocked && state.hasUnsavedNotes()) {
+			if state.notes.saveDetail == "" {
+				state.logNoteSaveFailure(saveErr)
+			}
 			state.notes.saveDetail = saveErr.Error()
-			state.logNoteSaveFailure(saveErr)
-		case failed && state.notes.error == message:
-			state.notes.saveDetail = saveErr.Error()
-		case !failed && state.notes.error == message:
-			state.notes.error = ""
+		} else {
 			state.notes.saveDetail = ""
 		}
 	}()
@@ -1532,13 +1516,18 @@ func (state *State) reloadSettings() error {
 	if saved.AICLIProviders == nil && state.recordedProviders(kindAICLIProvider) > 0 {
 		saved.AICLIProviders = &[]savedAIProvider{}
 	}
+	language := state.language
 	state.restoreSettings(saved)
 	state.configBase = base
 	// The next save compares against the base just read: the change is already
 	// in the store, and writing it back would only hand it round again.
 	state.hasSaved = false
 	state.hostDataChanged()
-	state.rebuildTabOptions()
+	if state.language != language {
+		state.refreshLanguageViews()
+	} else {
+		state.rebuildTabOptions()
+	}
 	// A font chosen in the other window is one this window has not asked the
 	// platform about yet.
 	state.validateTerminalFont()
@@ -2308,20 +2297,23 @@ func (state *State) savedLanguage() string {
 	return state.language.String()
 }
 
+func languageChoice(tag string) (i18n.Language, bool) {
+	for _, language := range settingsLanguageChoices {
+		if tag == language.String() {
+			return language, true
+		}
+	}
+	return i18n.English, false
+}
+
 // restoreWindowAppearance also applies the small set of preferences readable before unlock.
 func (state *State) restoreWindowAppearance(saved savedState) {
 	// A saved language is the user's choice. Without one (a first run, or a state
 	// from before the choice was told apart) the system's language decides, and
 	// stays undecided so a change of system language is followed.
-	switch saved.Language {
-	case i18n.Chinese.String():
-		state.language, state.languageChosen = i18n.Chinese, true
-	case i18n.TraditionalChinese.String():
-		state.language, state.languageChosen = i18n.TraditionalChinese, true
-	case i18n.English.String():
-		state.language, state.languageChosen = i18n.English, true
-	default:
-		state.language, state.languageChosen = state.systemLanguage(), false
+	state.language, state.languageChosen = languageChoice(saved.Language)
+	if !state.languageChosen {
+		state.language = PreferredLanguage(state.options.PreferredLanguages())
 	}
 	state.messages = i18n.For(state.language)
 	state.applyTextLanguage()

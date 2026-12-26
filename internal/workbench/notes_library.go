@@ -37,7 +37,7 @@ type noteLibrary struct {
 	// browse applies the caller's unsaved text to a note before it is read.
 	browser  func(savedNote) savedNote
 	baseline func(savedNote) []byte
-	text     func(en, zh string) string
+	text     func(en, zh, ru string) string
 	// syncLinks reads a linked file before an edit instead of relying on a
 	// window's watch having made the same comparison. The headless server has no
 	// watch; a window keeps its in-memory link state.
@@ -72,9 +72,9 @@ func (lib *noteLibrary) newNoteID() string {
 	return noteID()
 }
 
-func (lib *noteLibrary) localText(en, zh string) string {
+func (lib *noteLibrary) localText(en, zh, ru string) string {
 	if lib.text != nil {
-		return lib.text(en, zh)
+		return lib.text(en, zh, ru)
 	}
 	return en
 }
@@ -522,7 +522,7 @@ func (lib *noteLibrary) edit(db noteStoreSnapshot, a noteMutation) (noteMutation
 		if n.Body != previous.Body {
 			lib.linkWrite(n)
 		} else if lib.linkCheck(n) && noteHash(n.Body) != lib.linkInfo(n.ID).bodyHash {
-			lib.linkInfo(n.ID).problem = lib.localText("File save is pending; committed note text is retained.", "文件尚未保存，已提交的笔记正文已保留。")
+			lib.linkInfo(n.ID).problem = lib.localText("File save is pending; committed note text is retained.", "文件尚未保存，已提交的笔记正文已保留。", "Файл ещё не сохранён. Текст заметки остался в библиотеке.")
 		}
 		st := lib.linkInfo(n.ID)
 		switch {
@@ -871,25 +871,25 @@ func noteLinkCheckFile(st *noteLinkState, path string, message func(error) strin
 // noteLinkWriteFile saves a linked note's text to its file. A file that cannot
 // be written, or that changed meanwhile, leaves the text in the note and says
 // so in its notice.
-func noteLinkWriteFile(st *noteLinkState, path, body string, text func(en, zh string) string, message func(error) string) {
+func noteLinkWriteFile(st *noteLinkState, path, body string, text func(en, zh, ru string) string, message func(error) string) {
 	if !noteLinkCheckFile(st, path, message) {
 		return
 	}
 	if err := writeLinkedFile(path, body, st.bom); err != nil {
-		st.problem = text("Could not write the file: ", "无法写入文件：") + err.Error()
+		st.problem = text("Could not write the file: ", "无法写入文件：", "Не удалось записать файл: ") + err.Error()
 		return
 	}
 	st.bodyHash, st.problem = noteHash(body), ""
 }
 
-func noteLinkMessage(err error, text func(en, zh string) string) string {
+func noteLinkMessage(err error, text func(en, zh, ru string) string) string {
 	switch {
 	case errors.Is(err, errLinkNotUTF8):
-		return text("Markdown must be UTF-8.", "Markdown 文件必须使用 UTF-8 编码。")
+		return text("Markdown must be UTF-8.", "Markdown 文件必须使用 UTF-8 编码。", "Файл Markdown должен быть в кодировке UTF-8.")
 	case errors.Is(err, errLinkTooLarge):
-		return text("The file exceeds 1 MiB.", "文件超过 1 MiB。")
+		return text("The file exceeds 1 MiB.", "文件超过 1 MiB。", "Размер файла превышает 1 МиБ.")
 	case errors.Is(err, errLinkNotRegular):
-		return text("The linked path is not a regular file.", "链接的路径不是普通文件。")
+		return text("The linked path is not a regular file.", "链接的路径不是普通文件。", "По указанному пути нет обычного файла.")
 	}
 	return err.Error()
 }

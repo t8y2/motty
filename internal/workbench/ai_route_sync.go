@@ -100,7 +100,7 @@ func (s *State) adoptRoutes(d routeData) {
 		r.probeGeneration++
 		if a.cfg.dialog == aiDialogRouteRule {
 			s.aiCloseDialog()
-			a.cfg.notice = s.noteText("Routing settings changed in another window", "其他窗口已修改路由设置，请重新打开规则")
+			a.cfg.notice = s.noteText("Routing settings changed in another window", "其他窗口已修改路由设置，请重新打开规则", "Настройки маршрутизации изменились в другом окне")
 		}
 		r.editor = routeEditor{tab: r.editor.tab, only: r.editor.only}
 		if q := r.pending; q != nil {
@@ -261,6 +261,6 @@ func (s *State) writeRoutes(d routeData, session routeSession, schedule bool) bo
 		}
 		d = mergeRoutes(base, local, latest)
 	}
-	a.notice = s.noteText("Routing changed in another window. Please retry.", "其他窗口正在修改路由，请重试。")
+	a.notice = s.noteText("Routing changed in another window. Please retry.", "其他窗口正在修改路由，请重试。", "Маршрутизация изменилась в другом окне. Повторите попытку.")
 	return false
 }

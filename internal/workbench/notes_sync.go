@@ -23,7 +23,7 @@ func decodeNoteRecord(r configstore.Record) (savedNote, bool) {
 // state, and an unsaved draft must not turn into a conflict copy on the way.
 func (s *State) flushNotesForSync() error {
 	if !s.flushNoteDraft() {
-		return fmt.Errorf("%s", s.noteText("Finish composing or resolve the note save error before syncing.", "请完成输入法输入或处理笔记保存错误后再同步。"))
+		return fmt.Errorf("%s", s.noteText("Finish composing or resolve the note save error before syncing.", "请完成输入法输入或处理笔记保存错误后再同步。", "Перед синхронизацией завершите ввод текста или устраните ошибку сохранения заметки."))
 	}
 	s.save()
 	if s.hasUnsavedNotes() {
@@ -107,6 +107,12 @@ func (s *State) hasUnsavedNotes() bool {
 			return true
 		}
 	}
+	return s.noteRecordsChanged()
+}
+
+// Only these changes can reach the store. A composing or invalid draft can
+// still be pending after every record in the snapshot was saved.
+func (s *State) noteRecordsChanged() bool {
 	if len(s.notes.list) == 0 && len(s.notes.folders) == 0 && len(s.lastSaved.Notes) == 0 && len(s.lastSaved.NoteFolders) == 0 {
 		return false
 	}
@@ -153,6 +159,6 @@ func (s *State) noteConflict(n savedNote) savedNote {
 	n.ID = noteHash(origin + "\x00" + noteRevision(n))[:32]
 	// A fork has its own lineage; old revisions belonged to the original note.
 	n.Ancestors = nil
-	n.Title += s.noteText(" (conflict ", "（冲突 ") + n.Updated + s.noteText(")", "）")
+	n.Title += s.noteText(" (conflict ", "（冲突 ", " (конфликт ") + n.Updated + s.noteText(")", "）", ")")
 	return n
 }
