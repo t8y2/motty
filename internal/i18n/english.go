@@ -289,6 +289,8 @@ var EnglishMessages = Messages{
 		NotText:            "This file is not valid UTF-8 text. Paste its path or Base64 instead.",
 		ReadFailedFmt:      "Could not read the clipboard file: %v",
 		Empty:              "The file is empty; nothing was pasted.",
+		PathLocalOnly:      "Local file paths cannot be pasted into remote or container terminals.",
+		UnsafePath:         "Cannot paste this file path safely into the current shell.",
 	},
 
 	Transfers: TransferCenterMessages{

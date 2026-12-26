@@ -289,6 +289,8 @@ var TraditionalMessages = Messages{
 		NotText:            "此檔案不是有效的 UTF-8 文字，請改用貼上路徑或 Base64。",
 		ReadFailedFmt:      "無法讀取剪貼簿中的檔案：%v",
 		Empty:              "檔案內容為空，未貼上任何內容。",
+		PathLocalOnly:      "遠端或容器終端機無法直接貼上本機檔案路徑。",
+		UnsafePath:         "此檔案路徑包含可能被目前終端機解譯執行的字元，已阻止貼上路徑。",
 	},
 
 	Transfers: TransferCenterMessages{

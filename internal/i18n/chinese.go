@@ -289,6 +289,8 @@ var ChineseMessages = Messages{
 		NotText:            "该文件不是有效的 UTF-8 文本，请改用粘贴路径或 Base64。",
 		ReadFailedFmt:      "无法读取剪贴板中的文件：%v",
 		Empty:              "文件内容为空，未粘贴任何内容。",
+		PathLocalOnly:      "远程或容器终端无法直接粘贴本地文件路径。",
+		UnsafePath:         "该文件路径包含可能被当前终端解释执行的字符，已阻止粘贴路径。",
 	},
 
 	Transfers: TransferCenterMessages{
