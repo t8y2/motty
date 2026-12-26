@@ -2749,6 +2749,7 @@ var traditionalTools = ToolsMessages{
 	SnippetBGRunFmt:           "背景執行「%s」· %s",
 	SnippetBGDoneFmt:          "「%s」已在%s執行完成。",
 	SnippetBGFailedFmt:        "「%s」背景執行失敗：%v",
+	SnippetShowBarHint:        "游標停在按鈕上時顯示指令內容",
 	SnippetLines:              "多行指令逐行傳送",
 	SnippetShortcut:           "快速鍵",
 	SnippetShortcutNone:       "設定快速鍵",

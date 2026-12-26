@@ -35,6 +35,7 @@ type snippetExportEntry struct {
 	Run        bool   `json:"run"`
 	Background bool   `json:"background,omitempty"`
 	Lines      bool   `json:"lines"`
+	NoBarHint  bool   `json:"no_bar_hint,omitempty"`
 	Icon       string `json:"icon,omitempty"`
 	Shortcut   string `json:"shortcut,omitempty"`
 }
@@ -216,6 +217,7 @@ func (state *State) applySnippetImport(parsed snippetimport.Result) (imported, s
 			Run:        item.Run,
 			Background: item.Background,
 			Lines:      item.Lines,
+			NoBarHint:  item.NoBarHint,
 			Icon:       snippetIconFrom(item.Icon),
 		}
 		if item.Shortcut != "" {
@@ -286,6 +288,7 @@ func (state *State) exportSnippets() {
 			Run:        entry.Run,
 			Background: entry.Background,
 			Lines:      entry.Lines,
+			NoBarHint:  entry.NoBarHint,
 			Icon:       entry.Icon.saved(),
 			Shortcut:   snippetimport.ChordText(entry.Shortcut),
 		})
