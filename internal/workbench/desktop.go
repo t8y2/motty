@@ -867,6 +867,11 @@ func (state *State) offerClipboard() {
 					samePromise = true
 				}
 				if !samePromise {
+					if session.desk.files.busy() {
+						// The offer in flight is abandoned by the epoch bump;
+						// clear sentKey so syncClipboard offers it again.
+						session.desk.files.sentKey = ""
+					}
 					session.desk.files.epoch.Add(1)
 				}
 			}

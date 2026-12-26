@@ -3,6 +3,7 @@ package workbench
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"testing"
 
 	"motty/internal/desktop"
@@ -218,14 +219,23 @@ type fileImageDesktop struct {
 	*fileDesktop
 	bothOffers []fileImageOffer
 	bothErr    error
-	bothDone   chan fileImageOffer
+	imageErr   error
 }
 
 func newFileImageDesktop() *fileImageDesktop {
 	return &fileImageDesktop{
 		fileDesktop: newFileDesktop(),
-		bothDone:    make(chan fileImageOffer, 4),
 	}
+}
+
+func (s *fileImageDesktop) SetClipboardImage(png []byte) error {
+	s.mu.Lock()
+	err := s.imageErr
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.fileDesktop.SetClipboardImage(png)
 }
 
 func (s *fileImageDesktop) SetClipboardFilesWithImage(paths []string, png []byte) (desktop.FileOffer, error) {
@@ -234,7 +244,6 @@ func (s *fileImageDesktop) SetClipboardFilesWithImage(paths []string, png []byte
 	s.bothOffers = append(s.bothOffers, offer)
 	err := s.bothErr
 	s.mu.Unlock()
-	s.bothDone <- offer
 	if err != nil {
 		return desktop.FileOffer{}, err
 	}
@@ -254,22 +263,21 @@ func TestDesktopClipboardOffersFilesAndImageTogether(t *testing.T) {
 	})
 
 	state.ClipboardChanged()
-	state.syncClipboard(session.desk)
-	select {
-	case got := <-remote.bothDone:
-		if len(got.paths) != 1 || got.paths[0] != paths[0] || !bytes.Equal(got.png, png) {
-			t.Fatalf("offered = %+v, want paths=%v and screenshot png", got, paths)
-		}
-	default:
-		// Wait briefly for the async offer goroutine.
-		state.Wake()
-		waitUntil(t, state, "dual offer", func() bool {
-			remote.mu.Lock()
-			defer remote.mu.Unlock()
-			return len(remote.bothOffers) == 1
-		})
+	state.Wake()
+	waitUntil(t, state, "dual offer finished", func() bool {
+		return !session.desk.files.busy() && session.desk.files.offeredKey != ""
+	})
+	remote.mu.Lock()
+	if len(remote.bothOffers) == 0 {
+		remote.mu.Unlock()
+		t.Fatal("expected at least one dual offer")
 	}
-	state.finishFileOffers(session.desk)
+	got := remote.bothOffers[len(remote.bothOffers)-1]
+	beforeRepeat := len(remote.bothOffers)
+	remote.mu.Unlock()
+	if len(got.paths) != 1 || got.paths[0] != paths[0] || !bytes.Equal(got.png, png) {
+		t.Fatalf("offered = %+v, want paths=%v and screenshot png", got, paths)
+	}
 	if got := remote.offered(); len(got) != 0 {
 		t.Fatalf("unexpected file-only offer: %v", got)
 	}
@@ -282,21 +290,22 @@ func TestDesktopClipboardOffersFilesAndImageTogether(t *testing.T) {
 	remote.mu.Lock()
 	offers := len(remote.bothOffers)
 	remote.mu.Unlock()
-	if offers != 1 {
-		t.Fatalf("dual offers after repeat paste = %d, want 1", offers)
+	if offers != beforeRepeat {
+		t.Fatalf("dual offers after repeat paste = %d, want %d", offers, beforeRepeat)
 	}
 
 	// Replacing the image at the same file path triggers a fresh dual offer.
 	png = []byte("\x89PNG\r\n\x1a\nupdated screenshot")
 	state.ClipboardChanged()
-	state.pasteDesktop(session.desk, pasteEvent(app.TextPasteNoText, ""))
+	state.Wake()
 	waitUntil(t, state, "second dual offer", func() bool {
 		remote.mu.Lock()
-		defer remote.mu.Unlock()
-		return len(remote.bothOffers) == 2
+		count := len(remote.bothOffers)
+		remote.mu.Unlock()
+		return count > beforeRepeat && !session.desk.files.busy() && session.desk.files.offeredKey != ""
 	})
 	remote.mu.Lock()
-	second := remote.bothOffers[1]
+	second := remote.bothOffers[len(remote.bothOffers)-1]
 	remote.mu.Unlock()
 	if !bytes.Equal(second.png, png) {
 		t.Fatalf("second dual offer image = %q, want %q", second.png, png)
@@ -305,6 +314,7 @@ func TestDesktopClipboardOffersFilesAndImageTogether(t *testing.T) {
 
 // If a server refuses a dual file+image offer (e.g. file clipboard transfer is
 // unavailable), the picture is still offered alone so image pasting succeeds.
+// If the fallback also fails, sentKey is cleared so later attempts retry.
 func TestDesktopDualOfferFallsBackToImageOnFileError(t *testing.T) {
 	paths := copiedFiles(t, "screenshot.png")
 	png := []byte("\x89PNG\r\n\x1a\nscreenshot")
@@ -326,6 +336,33 @@ func TestDesktopDualOfferFallsBackToImageOnFileError(t *testing.T) {
 		t.Fatalf("offeredKey=%q sentKey=%q, want matching keys so repeated Ctrl+V pastes the fallback image",
 			session.desk.files.offeredKey, session.desk.files.sentKey)
 	}
+
+	t.Run("failed fallback clears sentKey for retry", func(t *testing.T) {
+		retryRemote := newFileImageDesktop()
+		retryRemote.bothErr = desktop.ErrFilesUnsupported
+		retryRemote.imageErr = errors.New("channel busy")
+		retryState, retrySession := fileDesktopState(t, retryRemote, true, Options{
+			ClipboardFiles:    func() ([]string, error) { return paths, nil },
+			ClipboardImagePNG: func() ([]byte, error) { return png, nil },
+		})
+
+		retryState.pasteDesktop(retrySession.desk, pasteEvent(app.TextPasteNoText, ""))
+		waitUntil(t, retryState, "failed fallback processed", func() bool {
+			return !retrySession.desk.files.busy() && retryState.status != ""
+		})
+		if retrySession.desk.files.sentKey != "" {
+			t.Fatalf("sentKey = %q after both dual offer and image fallback failed, want empty", retrySession.desk.files.sentKey)
+		}
+
+		// Once image offers succeed again, the next paste retries cleanly.
+		retryRemote.mu.Lock()
+		retryRemote.imageErr = nil
+		retryRemote.mu.Unlock()
+		retryState.pasteDesktop(retrySession.desk, pasteEvent(app.TextPasteNoText, ""))
+		waitUntil(t, retryState, "retried fallback image offer", func() bool {
+			return len(retryRemote.offeredImages()) == 1
+		})
+	})
 }
 
 // Plain file copies without an image keep using SetClipboardFiles.
@@ -338,12 +375,38 @@ func TestDesktopFileOnlyClipboardDoesNotUseDualOffer(t *testing.T) {
 	})
 
 	state.ClipboardChanged()
-	state.syncClipboard(session.desk)
+	state.Wake()
 	waitForOffer(t, remote.fileDesktop)
+	_ = session
 	remote.mu.Lock()
 	both := len(remote.bothOffers)
 	remote.mu.Unlock()
 	if both != 0 {
 		t.Fatalf("plain file copy sent %d dual offers, want 0", both)
+	}
+}
+
+// Dropping files onto a dual-format clipboard reads the local image at most once.
+func TestDesktopDropFilesReadsClipboardImageOnce(t *testing.T) {
+	paths := copiedFiles(t, "screenshot.png")
+	png := []byte("\x89PNG\r\n\x1a\nscreenshot")
+	reads := 0
+	remote := newFileImageDesktop()
+	state, session := fileDesktopState(t, remote, true, Options{
+		ClipboardText:  func() (string, error) { return "", nil },
+		ClipboardFiles: func() ([]string, error) { return paths, nil },
+		ClipboardImagePNG: func() ([]byte, error) {
+			reads++
+			return png, nil
+		},
+	})
+
+	reads = 0
+	state.dropDesktopFiles(session.desk, paths)
+	if reads != 1 {
+		t.Fatalf("ClipboardImagePNG called %d times on drop, want 1", reads)
+	}
+	if want := imageDigest(sha256.Sum256(png)); session.desk.sentImage != want {
+		t.Fatalf("sentImage = %x, want %x", session.desk.sentImage, want)
 	}
 }
