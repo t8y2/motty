@@ -17,10 +17,11 @@ type moshShell struct {
 	notify   func()
 	messages i18n.ToolsMessages
 
-	mu        sync.Mutex
-	local     []byte
-	lastInput mosh.InputID
-	noticed   bool
+	mu           sync.Mutex
+	local        []byte
+	lastInput    mosh.InputID
+	noticed      bool
+	remoteOutput bool
 }
 
 func newMoshShell(client *mosh.Client, notify func(), messages i18n.ToolsMessages) *moshShell {
@@ -60,7 +61,22 @@ func (shell *moshShell) Drain(dst []byte) []byte {
 		shell.local = shell.local[:0]
 	}
 	shell.mu.Unlock()
-	return shell.client.Drain(dst)
+	before := len(dst)
+	dst = shell.client.Drain(dst)
+	if len(dst) > before {
+		shell.mu.Lock()
+		shell.remoteOutput = true
+		shell.mu.Unlock()
+	}
+	return dst
+}
+
+// hasRemoteOutput reports whether the mosh client has delivered any remote
+// screen bytes (as opposed to locally queued notices such as MoshWaiting).
+func (shell *moshShell) hasRemoteOutput() bool {
+	shell.mu.Lock()
+	defer shell.mu.Unlock()
+	return shell.remoteOutput
 }
 
 func (shell *moshShell) Write(p []byte) bool {

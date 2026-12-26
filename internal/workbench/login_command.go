@@ -1059,7 +1059,7 @@ func (state *State) runLoginCommand(session *Session) {
 	if t == nil || (!t.login.hasNext() && !t.login.running) || t.shell == nil || t.ended {
 		return
 	}
-	if mosh, ok := t.shell.(*moshShell); ok && mosh.LastReceived().IsZero() {
+	if mosh, ok := t.shell.(*moshShell); ok && !mosh.hasRemoteOutput() {
 		return
 	}
 	now := state.now()
