@@ -1832,8 +1832,7 @@ type Messages struct {
 	TerminalFindMatchCase    string
 	TerminalFindWholeWord    string
 	TerminalFindRegexp       string
-	TerminalFindHistory      string
-	TerminalFindHistoryEmpty string
+	TerminalFindInSelection  string
 	TerminalFindInvalidRegex string
 	TerminalFindFirstHint    string
 	TerminalFindLastHint     string
