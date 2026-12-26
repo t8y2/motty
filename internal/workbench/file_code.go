@@ -674,6 +674,33 @@ func (d *fileDocument) codeShortcut(event gfx.KeyEvent) (gfx.EventResult, bool) 
 	return gfx.EventResult{}, false
 }
 
+// chooseIndent changes how the document is indented while editing: Tabs makes
+// one indent a tab character, a number makes it that many spaces. The text
+// itself is untouched.
+func (d *fileDocument) chooseIndent(choice string) {
+	if d.busy || !d.ready || d.comparison.active {
+		return
+	}
+	options := d.edit.options
+	switch choice {
+	case "tab":
+		options.HardTabs = true
+	default:
+		width, err := strconv.Atoi(choice)
+		if err != nil || width < 1 || width > 16 {
+			return
+		}
+		options.HardTabs = false
+		options.TabWidth = width
+	}
+	if options == d.edit.options {
+		return
+	}
+	d.edit.options = options
+	d.editor.SetCode(options)
+	d.invalidateWindows()
+}
+
 // positionStatus is the caret's line and column, and the size of the selection,
 // for the status line.
 func (d *fileDocument) positionStatus() string {

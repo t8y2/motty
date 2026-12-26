@@ -100,10 +100,14 @@ type fileDocument struct {
 	raw                              []byte
 	revision                         sftpclient.Revision
 	format                           filecontent.Format
-	editor                           text.Editor
-	edit                             documentEditing
-	original, pending                string
-	image                            *filecontent.Image
+	// formatDirty reports that the user changed the format the text saves in
+	// (encoding or line endings) without changing the text itself, so the
+	// document has something to save even when editor matches original.
+	formatDirty       bool
+	editor            text.Editor
+	edit              documentEditing
+	original, pending string
+	image             *filecontent.Image
 	// previewMB is the preview size this document was opened under. It is
 	// captured when the file opens, so a later settings change does not resize
 	// an open document.
@@ -517,6 +521,8 @@ func (d *fileDocument) fileProblem(err error) string {
 		return m.RemoteChanged
 	case errors.Is(err, filecontent.ErrChooseEncoding):
 		return m.ChooseEncoding
+	case errors.Is(err, filecontent.ErrEncoding):
+		return m.EncodingDecode
 	default:
 		return err.Error()
 	}
@@ -529,6 +535,7 @@ func (d *fileDocument) setText(decoded filecontent.Text, err error) {
 	d.ready = err == nil
 	if errors.Is(err, filecontent.ErrChooseEncoding) {
 		d.format = filecontent.Format{}
+		d.formatDirty = false
 		d.original = ""
 		d.editor = text.Editor{}
 		d.ui.code = components.CodeEditor{}
@@ -540,6 +547,7 @@ func (d *fileDocument) setText(decoded filecontent.Text, err error) {
 		return
 	}
 	d.format, d.original = decoded.Format, decoded.Value
+	d.formatDirty = false
 	d.loadEditor(decoded.Value)
 	d.status = d.owner.messages.FileWindow.Ready
 	if d.image != nil {
@@ -548,7 +556,7 @@ func (d *fileDocument) setText(decoded filecontent.Text, err error) {
 }
 
 func (d *fileDocument) dirty() bool {
-	return d.note == nil && d.image == nil && d.ready && d.editor.String() != d.original
+	return d.note == nil && d.image == nil && d.ready && (d.editor.String() != d.original || d.formatDirty)
 }
 
 func (d *fileDocument) markEndpointStale() {
@@ -803,6 +811,7 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 		return
 	}
 	d.format, d.original = decoded.Format, d.pending
+	d.formatDirty = false
 	d.status = d.owner.messages.FileWindow.Saved
 	d.problem = ""
 	d.notices.show(d.name, d.status, components.ToastSuccess)
@@ -862,17 +871,70 @@ func (d *fileDocument) chooseEncoding(name string) {
 	if d.busy || d.comparison.active {
 		return
 	}
-	if d.dirty() {
-		d.problem = d.owner.messages.FileWindow.EncodingChanged
-		d.notices.show(d.name, d.problem, components.ToastWarning)
+	if !d.ready {
+		// The bytes never decoded, so the pick is the encoding they are read
+		// with; there is no text to keep yet.
+		d.busy = true
+		raw := d.raw
+		go func() {
+			decoded, err := filecontent.Decode(raw, name, d.previewLimitBytes())
+			d.owner.postFileEvent(fileDocumentEvent{document: d, decoded: decoded, err: err, reinterpret: true})
+		}()
 		return
 	}
-	d.busy = true
-	raw := d.raw
-	go func() {
-		decoded, err := filecontent.Decode(raw, name, d.previewLimitBytes())
-		d.owner.postFileEvent(fileDocumentEvent{document: d, decoded: decoded, err: err, reinterpret: true})
-	}()
+	// A decoded document keeps its text: the pick is the encoding the next
+	// save writes, never a reinterpretation that would garble the text.
+	d.convertEncoding(name)
+}
+
+// convertEncoding changes the encoding the document saves in without touching
+// its text. An encoding that has no byte order mark drops the BOM flag, as
+// Encode refuses a BOM it cannot write.
+func (d *fileDocument) convertEncoding(name string) {
+	if name == "" || name == "Auto" {
+		name = "UTF-8"
+	}
+	if d.format.Encoding == name {
+		return
+	}
+	d.format.Encoding = name
+	if d.format.BOM && !filecontent.SupportsBOM(name) {
+		d.format.BOM = false
+	}
+	d.formatDirty = true
+	d.invalidateWindows()
+}
+
+// chooseLineEnding changes the line endings the document saves with: every
+// break the text already has takes the picked ending, and new lines follow the
+// format's default.
+func (d *fileDocument) chooseLineEnding(ending string) {
+	if d.busy || !d.ready || d.comparison.active {
+		return
+	}
+	if ending != "\n" && ending != "\r\n" && ending != "\r" {
+		return
+	}
+	same := d.format.LineEnding == ending
+	if same {
+		for _, b := range d.format.Breaks {
+			if b != ending {
+				same = false
+				break
+			}
+		}
+	}
+	if same {
+		return
+	}
+	d.format.LineEnding = ending
+	breaks := strings.Count(d.editor.String(), "\n")
+	d.format.Breaks = make([]string, breaks)
+	for i := range d.format.Breaks {
+		d.format.Breaks[i] = ending
+	}
+	d.formatDirty = true
+	d.invalidateWindows()
 }
 
 func (d *fileDocument) closePending() bool {

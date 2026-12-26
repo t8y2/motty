@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -31,6 +34,8 @@ var (
 	hitDocumentInput         = tree.ID(documentHits, "editor")
 	hitDocumentEncoding      = tree.ID(documentHits, "encoding")
 	hitDocumentEncodingLabel = tree.ID(documentHits, "encoding-label")
+	hitDocumentLineEnding    = tree.ID(documentHits, "line-ending")
+	hitDocumentIndent        = tree.ID(documentHits, "indent")
 	hitDocumentScroll        = tree.ID(documentHits, "editor-scroll")
 	hitDocumentFit           = tree.ID(documentHits, "fit")
 	hitDocumentActual        = tree.ID(documentHits, "actual")
@@ -83,9 +88,16 @@ type fileDocumentUI struct {
 	// focusEncoding asks the page to put the keyboard on the encoding select
 	// after its label was clicked, as the old label inside the trigger did.
 	focusEncoding bool
-	editorBounds  gfx.Rect
-	size          gfx.Size
-	picture       uiimage.State
+	// lineEndingChoice and indentChoice mirror the document's format and edit
+	// options into the footer's selects; the selects write them back through
+	// chooseLineEnding and chooseIndent.
+	lineEndingChoice  string
+	lineEndingChoices []string
+	indentChoice      string
+	indentChoices     []string
+	editorBounds      gfx.Rect
+	size              gfx.Size
+	picture           uiimage.State
 	// saveMenuTrigger is the chevron the save menu hangs under, saveMenuDeclared
 	// whether the page declared it in this paint, and saveMenuOpen whether the
 	// menu is open.
@@ -230,6 +242,8 @@ func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 				ui.Row().FillWidth().Height(28).Gap(8).Items(ui.Center).Children(func() {
 					d.declareFooterProgress()
 					d.declareFooterStatus()
+					d.declareLineEnding()
+					d.declareIndent()
 					d.declareCodeFooterControls()
 				})
 				ui.Row().FillWidth().Height(32).Gap(8).Items(ui.Center).Children(func() {
@@ -243,6 +257,8 @@ func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 			ui.Row().Height(32).Gap(8).Items(ui.Center).Children(func() {
 				if d.image == nil {
 					d.declareEncoding(bounds)
+					d.declareLineEnding()
+					d.declareIndent()
 				}
 				d.declareMarkdownModeSwitch()
 				d.declareFooterProgress()
@@ -397,6 +413,78 @@ func (d *fileDocument) encodingLabel(name string) string {
 		return d.owner.messages.FileWindow.Auto
 	}
 	return name
+}
+
+// declareLineEnding declares the footer's line ending select: the break the
+// document's lines save with, LF, CRLF or CR.
+func (d *fileDocument) declareLineEnding() {
+	m := d.owner.messages.FileWindow
+	if d.ui.lineEndingChoice != d.format.LineEnding {
+		d.ui.lineEndingChoice = d.format.LineEnding
+	}
+	if d.ui.lineEndingChoices == nil {
+		d.ui.lineEndingChoices = []string{"\n", "\r\n", "\r"}
+	}
+	selector := ui.Select(&d.ui.lineEndingChoice, d.ui.lineEndingChoices, lineEndingLabel).
+		Label(m.LineEnding).Width(88).Height(32).
+		Disabled(d.busy || !d.ready || d.comparison.active)
+	if selector.Changed() {
+		ending := d.ui.lineEndingChoice
+		ui.After(func() { d.chooseLineEnding(ending) })
+	}
+}
+
+// lineEndingLabel names one choice of the line ending select.
+func lineEndingLabel(ending string) string {
+	switch ending {
+	case "\r\n":
+		return "CRLF"
+	case "\r":
+		return "CR"
+	}
+	return "LF"
+}
+
+// declareIndent declares the footer's indentation select: Tabs or a number of
+// spaces per indent. A width the document's own detection produced that is not
+// one of the presets joins the choices, so the select never invents a value.
+func (d *fileDocument) declareIndent() {
+	m := d.owner.messages.FileWindow
+	choice := "tab"
+	if !d.edit.options.HardTabs {
+		choice = strconv.Itoa(max(d.edit.options.TabWidth, 1))
+	}
+	if d.ui.indentChoice != choice {
+		d.ui.indentChoice = choice
+	}
+	if d.ui.indentChoices == nil {
+		d.ui.indentChoices = []string{"tab", "2", "4", "8"}
+	}
+	choices := d.ui.indentChoices
+	if !slices.Contains(choices, choice) {
+		choices = append(slices.Clone(choices), choice)
+		sort.Strings(choices)
+	}
+	selector := ui.Select(&d.ui.indentChoice, choices, d.indentLabel).
+		Label(m.Indentation).Width(112).Height(32).
+		Disabled(d.busy || !d.ready || d.comparison.active)
+	if selector.Changed() {
+		picked := d.ui.indentChoice
+		ui.After(func() { d.chooseIndent(picked) })
+	}
+}
+
+// indentLabel names one choice of the indentation select.
+func (d *fileDocument) indentLabel(choice string) string {
+	code := d.owner.messages.CodeEditor
+	if choice == "tab" {
+		return code.IndentTabs
+	}
+	width, err := strconv.Atoi(choice)
+	if err != nil {
+		return choice
+	}
+	return fmt.Sprintf(code.IndentSpaces, width)
 }
 
 // declareSaveSplit declares the remote save action and the chevron that opens

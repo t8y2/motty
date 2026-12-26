@@ -2,10 +2,12 @@ package i18n
 
 type FileWindowMessages struct {
 	Title, Save, Reload, Encoding, Auto, Fit, Actual, ZoomIn, ZoomOut          string
+	LineEnding, Indentation                                                    string
 	Ready, Saved, Dirty, Saving, Loading, ChooseEncoding, EncodingLoss         string
+	EncodingDecode                                                             string
 	CannotOpen, Unsupported, TooLargeFmt, TooMany, ImageTooLarge               string
 	ConfirmTitle, ConfirmClose, ConfirmReload, SaveClose, Discard, Cancel      string
-	Local, Remote, ReadOnly, EncodingChanged                                   string
+	Local, Remote, ReadOnly                                                    string
 	ReturnToEdit, CompareRetry                                                 string
 	SaveOptions, CompareSave, CompareWindowTitle                               string
 	ServerVersion, LocalVersion, DiffLabel, CompareAddedRemoved, CompareCoarse string
