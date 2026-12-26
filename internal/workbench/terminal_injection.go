@@ -722,10 +722,18 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 			// A split can have a responsive pty while its separate exec
 			// request stalls. Once startup output has settled, let typing
 			// take the usual probe failure path, including the pty hook
-			// where safe. The activation still owns the input queue.
+			// where safe.
 			if injection.typingBehindProbe() && now-injection.lastOutput >= injectionQuiet {
 				injection.cancelProbe()
 				injection.cancelProbe = nil
+				// The lookup may already have finished and started an upload.
+				// A startup question rules out activation even if that upload
+				// succeeds. A bare ">" still needs the POSIX probe result.
+				row := t.screen.RowText(t.screen.Cursor().Y)
+				if strings.TrimSpace(row) != ">" && shellAwaitsAnswer(row) {
+					injection.result = nil
+					state.failInjection(session)
+				}
 			}
 			return
 		}
