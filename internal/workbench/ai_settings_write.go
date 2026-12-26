@@ -248,6 +248,8 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 		return put("ai.redact", onOff(on))
 	case "ai_history":
 		return put("ai.history", onOff(on))
+	case "ai_follow_tab":
+		return put("ai.follow_tab", onOff(on))
 	case "ai_context_lines":
 		return put("ai.context_lines", strconv.Itoa(num))
 	case "ai_attachment_text_mib":

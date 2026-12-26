@@ -854,6 +854,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	tab = settingsTabAIBehavior
 	group(settingsAssistant, m.SettingsSecChat, m.SettingsSecChat, "")
+	row(settingsAssistant, ai.FollowTab, ai.FollowTabDesc)
 	row(settingsAssistant, ai.ContextLines, ai.ContextLinesDesc)
 	row(settingsAssistant, ai.AttachmentTextLimit, ai.AttachmentTextLimitDesc)
 	row(settingsAssistant, ai.SendKey, "")

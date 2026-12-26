@@ -2421,6 +2421,8 @@ var traditionalAISettings = AISettingsMessages{
 	TargetLimitDesc:         "每個問題可使用的連線總數，包含預設連線、勾選項目和 @提及，範圍 1–64。",
 	ContextLines:            "終端機上下文",
 	ContextLinesDesc:        "在詢問模式下，隨問題傳送的可見終端機行數。",
+	FollowTab:               "AI 工作階段跟隨終端機分頁",
+	FollowTabDesc:           "每個終端機分頁獨立保留 AI 對話、歷史與輸入草稿，切換分頁時自動同步並預設指向該分頁連線；關閉則所有分頁共用同一個工作階段。",
 	AttachmentTextLimit:     "文字附件上限",
 	AttachmentTextLimitDesc: "單一文字或 Office 文件提取文字的上限，不影響 SSH 檔案上傳。",
 	SendKey:                 "傳送鍵",

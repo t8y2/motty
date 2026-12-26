@@ -1076,6 +1076,9 @@ func (state *State) paintAIBehaviour(page *settingsPage) {
 	m := state.messages.AISettings
 	settings := &state.ai.settings
 	page.group(state.messages.SettingsSecChat, func() {
+		page.aiFrame(settingsRowHeight, m.FollowTab, m.FollowTabDesc, state.pal.muted, func() {
+			page.switchSlot(hitAISetFollowTab, settings.followTab, false, m.FollowTab)
+		})
 		lines := settings.contextLines
 		settingsChoiceRow(page, m.ContextLines, m.ContextLinesDesc, &lines, aiContextChoices[:], state.aiContextLabel,
 			func() { state.aiPut("ai.context_lines", strconv.Itoa(lines)) }, nil)
@@ -1095,8 +1098,9 @@ func (state *State) paintAIHistory(page *settingsPage) {
 	pal, m := state.pal, state.messages.AISettings
 	settings := &state.ai.settings
 	description, color := m.ClearHistoryDesc, pal.muted
+	busy := state.aiAnyRunActive()
 	switch {
-	case state.ai.run != nil:
+	case busy:
 		description = m.ClearHistoryBusy
 	case state.ai.cfg.clearedDone:
 		description, color = m.ClearHistoryDone, pal.success
@@ -1104,7 +1108,7 @@ func (state *State) paintAIHistory(page *settingsPage) {
 	page.group(state.messages.SettingsSecHistory, func() {
 		page.aiFrame(settingsRowHeight, m.History, m.HistoryDesc, pal.muted, func() { page.switchSlot(hitAISetHistory, settings.keepHistory, false, m.History) })
 		page.aiFrame(settingsRowHeight, m.ClearHistory, description, color, func() {
-			page.button(hitAISetClearHistory, m.ClearHistory, aiButtonDanger, state.ai.run != nil)
+			page.button(hitAISetClearHistory, m.ClearHistory, aiButtonDanger, busy)
 		})
 	})
 }

@@ -339,12 +339,14 @@ func (state *State) syncActiveSession() {
 	pane, ok := state.deck.Pane(workspaceID, paneID)
 	if !ok {
 		state.activeSessionID = 0
+		state.syncAISessionSlot()
 		state.syncDetachedModules()
 		state.syncTerminalFocus()
 		return
 	}
 	previous := state.activeSessionID
 	state.activeSessionID = uint32(pane.SessionID)
+	state.syncAISessionSlot()
 	state.ensureContextSFTP()
 	if previous != state.activeSessionID {
 		state.muxTerminalSwitched()

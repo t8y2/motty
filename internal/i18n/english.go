@@ -2421,6 +2421,8 @@ var englishAISettings = AISettingsMessages{
 	TargetLimitDesc:         "Maximum connections per question, including the default connection, selected connections and @mentions (1–64).",
 	ContextLines:            "Terminal context",
 	ContextLinesDesc:        "Lines of the visible terminal sent with a question in Ask mode.",
+	FollowTab:               "Follow terminal tabs",
+	FollowTabDesc:           "Keep a separate AI conversation, history, and draft for each terminal tab, defaulting to that tab's connection. Turn off to share one conversation across tabs.",
 	AttachmentTextLimit:     "Text attachment limit",
 	AttachmentTextLimitDesc: "Maximum text per file or extracted Office document; sent to the model. SSH uploads are unaffected. A model may still reject long inputs.",
 	SendKey:                 "Send with",
