@@ -617,6 +617,7 @@ func (state *State) ensureSFTPWorkspace() *sftpWindow {
 	}
 	w := &sftpWindow{
 		owner:      state,
+		wakeMain:   state.options.Invalidate,
 		notices:    fileNotices{mount: sftpWindowHits},
 		activeSide: 0,
 		language:   state.language,
@@ -683,8 +684,9 @@ func (state *State) openPinnedSFTPTab() {
 	}
 	if state.sftpWorkspaceDetached() {
 		state.ensureSFTPWorkspaceOnEntry(true)
-		state.sftpWorkspace.detachedWindow.Show()
-		state.sftpWorkspace.detachedWindow.Invalidate()
+		win := state.sftpWorkspace.detachedWindow.Load()
+		win.Show()
+		win.Invalidate()
 		return
 	}
 	if state.moduleDefaultDetached(moduleSFTPWorkspace) &&

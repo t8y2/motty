@@ -1256,9 +1256,11 @@ func (state *State) paintCommandTag(canvas *gfx.Canvas, rect gfx.Rect, entry sni
 	canvas.RoundedBorder(rect, cornerPx(commandsChipRadius), 1, border, fill)
 	label := gfx.Rect{X: rect.X + commandsTagPaddingX, Y: rect.Y, Width: rect.Width - commandsTagPaddingX*2, Height: rect.Height}
 	canvas.Label(entry.Name, label, gfx.TextStyle{Size: theme.Metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.text})
-	canvas.HitWithOptions(id, rect, entry.Name, gfx.HitOptions{
-		Role: gfx.RoleButton, Hint: commandChipPreview(entry.Command),
-	})
+	options := gfx.HitOptions{Role: gfx.RoleButton}
+	if !entry.NoBarHint {
+		options.Hint = commandChipPreview(entry.Command)
+	}
+	canvas.HitWithOptions(id, rect, entry.Name, options)
 }
 
 // commandChipPreview keeps short scripts readable while bounding the text

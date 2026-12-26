@@ -109,7 +109,6 @@ func (w *sftpWindow) applyFolderFilter(side int) {
 	}
 	w.cancelDrag()
 	folder := tab.folder()
-	folder.rememberSelection()
 	w.owner.applySFTPFilter(tab.view, folder, false)
 	tab.offset = float32(folder.first) * sftpRowHeight
 	w.ui.offset[side] = tab.offset
@@ -164,6 +163,7 @@ func (w *sftpWindow) clickFilterControl(id gfx.ID) bool {
 		case sftpWindowHidden[side]:
 			w.setActiveSide(side)
 			folder.showHidden = !folder.showHidden
+			folder.revealedHidden = ""
 			w.owner.rememberSFTPShowHidden(local, folder.showHidden)
 			w.applyFolderFilter(side)
 			return true
@@ -333,6 +333,6 @@ func (w *sftpWindow) declareDisplaySettingsPopovers() {
 			w.ui.displaySettingsOpen[side] = false
 			continue
 		}
-		w.owner.declareSFTPDisplaySettingsPopover(w.ui.displaySettingsAnchor[side], &w.ui.displaySettingsOpen[side])
+		w.owner.declareSFTPDisplaySettingsPopover(w.ui.displaySettingsAnchor[side], &w.ui.displaySettingsOpen[side], tab.isLocal())
 	}
 }

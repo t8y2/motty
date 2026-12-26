@@ -393,7 +393,8 @@ func (state *State) refreshReturnedLocalFiles() {
 	if !ok || !context.Open || context.Kind != layoutcore.ContextSFTP {
 		return
 	}
-	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && session.files.local {
+	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.files != nil && session.files.local &&
+		state.canRefreshShownLocalFiles(session, session.files) {
 		_ = state.refreshLocalDirectory(session.files)
 	}
 }

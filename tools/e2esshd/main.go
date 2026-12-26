@@ -584,12 +584,26 @@ func serve(sshConn ssh.Conn, sftpRoot string, login *loginMessage, bastion *bast
 				runScpOnly(sftpRoot, payload.Command, channel)
 				return
 			}
-			ok := isStatsCommand(payload.Command)
+			script := payload.Command
+			stdinExec := isStdinShellCommand(payload.Command)
+			if stdinExec {
+				// Reply before reading stdin so the client starts sending the script.
+				request.Reply(true, nil)
+				rawScript, err := readExecStdin(channel)
+				if err != nil {
+					log.Printf("exec-stdin read error: %v", err)
+					return
+				}
+				script = string(rawScript)
+			}
+			ok := isStatsCommand(script)
 			if !ok && os.Getenv("E2E_HANG_EXEC") == "1" {
 				// A server whose commands are accepted and never answered, for
 				// watching a client give up on a probe of its own: the session
 				// must be left open rather than closed while the command runs.
-				request.Reply(true, nil)
+				if !stdinExec {
+					request.Reply(true, nil)
+				}
 				log.Printf("hang-exec %q", payload.Command)
 				select {}
 			}
@@ -597,12 +611,19 @@ func serve(sshConn ssh.Conn, sftpRoot string, login *loginMessage, bastion *bast
 				// Opt-in, for checks of features that run a command on the server (such as
 				// extracting an archive). The fixture already hands out a full shell on
 				// loopback, so this adds no reach.
-				request.Reply(true, nil)
-				command := exec.Command("/bin/sh", "-c", payload.Command)
+				if !stdinExec {
+					request.Reply(true, nil)
+				}
+				var command *exec.Cmd
+				if stdinExec {
+					command = exec.Command("/bin/sh", "-s")
+				} else {
+					command = exec.Command("/bin/sh", "-c", payload.Command)
+				}
 				if login := os.Getenv("E2E_LOGIN_SHELL"); login != "" {
 					command.Env = append(os.Environ(), "SHELL="+login)
 				}
-				if ptyAsked {
+				if ptyAsked && !stdinExec {
 					// Like sshd, a command asked for with a terminal runs on one: the
 					// client's shell startup shim is such a command.
 					command.Env = append(append(command.Env, "TERM="+term), env...)
@@ -639,7 +660,12 @@ func serve(sshConn ssh.Conn, sftpRoot string, login *loginMessage, bastion *bast
 				// The client's integration upload sends the script on stdin; a
 				// real sshd hands it to the command. Without the channel here the
 				// upload only creates an empty file and integration silently fails.
-				command.Stdin, command.Stdout, command.Stderr = channel, channel, channel
+				if stdinExec {
+					command.Stdin = bytes.NewReader([]byte(script))
+				} else {
+					command.Stdin = channel
+				}
+				command.Stdout, command.Stderr = channel, channel
 				status := uint32(0)
 				if err := command.Run(); err != nil {
 					status = 1
@@ -651,14 +677,21 @@ func serve(sshConn ssh.Conn, sftpRoot string, login *loginMessage, bastion *bast
 				channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
 				return
 			}
-			request.Reply(ok, nil)
+			if !stdinExec {
+				request.Reply(ok, nil)
+			}
 			if !ok {
+				if stdinExec {
+					channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{1}))
+					channel.Close()
+					return
+				}
 				continue
 			}
 			log.Printf("resource-stats")
 			// Like the real monitor, it prints a reading and keeps printing until
 			// the client closes the session.
-			probe := gpuProbe(payload.Command)
+			probe := gpuProbe(script)
 			for second := 1; ; second++ {
 				// With E2E_ALLOW_EXEC=1 the GPU section of the real monitor command
 				// runs here, so a fake nvidia-smi on the fixture's PATH shows up.
@@ -716,6 +749,16 @@ func serve(sshConn ssh.Conn, sftpRoot string, login *loginMessage, bastion *bast
 			request.Reply(strings.HasPrefix(request.Type, "x-"), nil)
 		}
 	}
+}
+
+const maxExecStdinBytes = 64 << 10
+
+func isStdinShellCommand(command string) bool {
+	return command == "exec /bin/sh -s" || command == "/bin/sh -s"
+}
+
+func readExecStdin(r io.Reader) ([]byte, error) {
+	return io.ReadAll(io.LimitReader(r, maxExecStdinBytes))
 }
 
 func isStatsCommand(command string) bool {

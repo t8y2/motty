@@ -152,7 +152,7 @@ func (state *State) toggleSFTPPane(view *sftpView) {
 // listing has overtaken.
 func (state *State) listLocal(view *sftpView, dir string) error {
 	state.invalidateLocalDirectoryTree(view, dir)
-	return state.listLocalNavigation(view, dir, sftpNavigationPassive, 0, false)
+	return state.listLocalNavigation(view, dir, sftpNavigationPassive, 0, false, false)
 }
 
 // refreshLocalDirectory rereads the folder on show without losing the user's
@@ -161,7 +161,7 @@ func (state *State) listLocal(view *sftpView, dir string) error {
 func (state *State) refreshLocalDirectory(view *sftpView) error {
 	dir := view.lfolder.path
 	state.invalidateLocalDirectoryTree(view, dir)
-	return state.listLocalNavigation(view, dir, sftpNavigationPassive, 0, true)
+	return state.listLocalNavigation(view, dir, sftpNavigationPassive, 0, true, false)
 }
 
 func (state *State) invalidateLocalDirectoryTree(view *sftpView, dir string) {
@@ -170,18 +170,31 @@ func (state *State) invalidateLocalDirectoryTree(view *sftpView, dir string) {
 	}
 }
 
-func (state *State) listLocalNavigation(view *sftpView, dir string, kind sftpNavigationKind, index int, preservePlace bool) error {
+func (state *State) listLocalNavigation(view *sftpView, dir string, kind sftpNavigationKind, index int, preservePlace, syncTerminal bool) error {
 	dir = filepath.Clean(dir)
 	nav := state.beginSFTPNavigation(view, true, dir, kind, index)
+	if view.localOnly {
+		if syncTerminal {
+			// A reveal that began at the terminal's own text must not type into it.
+			state.prepareTerminalDirectory(view, dir, false, nav.reveal.shellStays)
+		} else {
+			view.terminalPath, view.terminalSyncSkipped, view.terminalLocate = "", false, false
+		}
+	}
 	if view.paneTab != nil {
 		view.paneTab.pendingLocal = dir
 	}
 	succeeded := false
 	defer func() {
-		if !succeeded && view.lfolder.navigation.id == nav.id {
-			view.lfolder.navigation = sftpNavigation{}
-			if view.paneTab != nil {
-				view.paneTab.pendingLocal = ""
+		if !succeeded {
+			if view.localOnly {
+				view.terminalPath, view.terminalSyncSkipped, view.terminalLocate = "", false, false
+			}
+			if view.lfolder.navigation.id == nav.id {
+				view.lfolder.navigation = sftpNavigation{}
+				if view.paneTab != nil {
+					view.paneTab.pendingLocal = ""
+				}
 			}
 		}
 	}()
@@ -389,7 +402,6 @@ func (state *State) applyLocalListing(view *sftpView, listing localListing, seq 
 	for index := range folder.allRows {
 		if _, ok := selected[folder.allRows[index].entry.Name]; ok {
 			folder.allRows[index].selected = true
-			folder.allRows[index].cells[0] = sftpSelectionCell(true)
 		}
 	}
 	state.loadAppIcons(view, previousRows, listing.rows)
@@ -416,8 +428,13 @@ func (state *State) applyLocalListing(view *sftpView, listing localListing, seq 
 			}
 		}
 		view.detached.browseListingCommittedForView(view, listing.dir)
-	} else if session, ok := state.sftpSession(view); ok && session.hasServer() {
-		state.rememberSFTPLastLocal(session.host, session.Address, listing.dir)
+	} else {
+		if view.localOnly {
+			state.syncTerminalDirectory(view)
+		}
+		if session, ok := state.sftpSession(view); ok && session.hasServer() {
+			state.rememberSFTPLastLocal(session.host, session.Address, listing.dir)
+		}
 	}
 }
 
@@ -515,7 +532,6 @@ func (state *State) clickSFTPLocal(session *Session, view *sftpView, id gfx.ID) 
 		if index < len(folder.rows) {
 			folder.selected = index
 			folder.rows[index].selected = !folder.rows[index].selected
-			folder.rows[index].cells[0] = sftpSelectionCell(folder.rows[index].selected)
 			view.setItemCountStatus(state.messages.SFTPItemsFmt, selectedSFTPCount(view))
 			folder.listNeedsSeed = true
 		}
@@ -674,7 +690,7 @@ func (state *State) sendLocalSelectionWith(view *sftpView, run sftpclient.Archiv
 // submitLocalFile makes a file in the local folder on show.
 func (state *State) submitLocalFile(view *sftpView, name string) bool {
 	return state.submitLocalEntry(view, name, state.messages.SFTPErrFileRequired, state.messages.SFTPErrRenameInvalid,
-		state.messages.SFTPFileCreatedFmt, func(target string) error {
+		state.messages.SFTPFileCreatedFmt, false, func(target string) error {
 			file, err := os.OpenFile(target, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
 			if err != nil {
 				return err
@@ -686,12 +702,12 @@ func (state *State) submitLocalFile(view *sftpView, name string) bool {
 // submitLocalDirectory makes a folder in the local folder on show.
 func (state *State) submitLocalDirectory(view *sftpView, name string) bool {
 	return state.submitLocalEntry(view, name, state.messages.SFTPErrDirectoryRequired, state.messages.Tools.ExtractErrorFolder,
-		state.messages.SFTPDirectoryCreatedFmt, func(target string) error { return os.Mkdir(target, 0o755) })
+		state.messages.SFTPDirectoryCreatedFmt, true, func(target string) error { return os.Mkdir(target, 0o755) })
 }
 
 // submitLocalEntry checks the name typed in a create dialog, makes the entry
 // with create, and shows the folder again; a failure stays in the dialog.
-func (state *State) submitLocalEntry(view *sftpView, name, required, invalid, createdFmt string, create func(target string) error) bool {
+func (state *State) submitLocalEntry(view *sftpView, name, required, invalid, createdFmt string, reveal bool, create func(target string) error) bool {
 	if name == "" {
 		view.dialogError = required
 		return false
@@ -717,8 +733,12 @@ func (state *State) submitLocalEntry(view *sftpView, name, required, invalid, cr
 		return false
 	}
 	state.closeSFTPDialog(view)
+	status := fmt.Sprintf(createdFmt, target)
+	if reveal {
+		state.prepareSFTPReveal(view, &view.lfolder, sftpReveal{dir: view.lfolder.path, name: name, status: status})
+	}
 	state.listLocal(view, view.lfolder.path)
-	view.status = fmt.Sprintf(createdFmt, target)
+	view.status = status
 	return true
 }
 

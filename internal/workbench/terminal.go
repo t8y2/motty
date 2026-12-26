@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -26,6 +27,7 @@ import (
 	"motty/internal/shellkind"
 	"motty/internal/sshconn"
 	"motty/internal/term"
+	"motty/internal/termoutput"
 	"motty/internal/termsize"
 	"motty/internal/trigger"
 	layoutcore "motty/internal/workspace"
@@ -241,9 +243,7 @@ type terminal struct {
 	// controlDraw is kept here so a paint builds no method value; handlers is
 	// the terminal control's input, kept with the control's state.
 	controlDraw func(*ui.DrawContext)
-	// findDraw paints the find field under the controls declared over it.
-	findDraw func(*ui.DrawContext)
-	handlers ui.Handlers
+	handlers    ui.Handlers
 	// controlID and parts are the workbench page's identities, made once so
 	// painting and event routing do not rebuild the page's name.
 	controlID gfx.ID
@@ -254,12 +254,11 @@ type terminal struct {
 	hintLabel string
 	hintRect  gfx.Rect
 	// paintFinding, paintInSplit and paintInactive are the shapes the last
-	// declaration made, which the bar's slots are painted in after the page.
+	// declaration made, which the pane's details are painted in after the page.
 	paintFinding, paintInSplit, paintInactive bool
 	paintCommandNoticeShown                   bool
 	paintBarBackground                        gfx.Color
 	paintGeometry                             terminalGeometry
-	paintFind                                 findBarSlots
 	paintSpinner, paintLight                  ui.Box
 
 	// zoomWheel is the precise (trackpad) primary+wheel travel of this pane not yet
@@ -404,8 +403,11 @@ type terminal struct {
 	// such as container logs owns the output: its query bytes were written by
 	// the log's producer, not by a program asking this terminal. An answer
 	// would be left in the remote tty's input queue for the shell to run next.
-	// Local input, a reported prompt or a reconnect clears it.
+	// A reported command end, prompt or reconnect clears it. Without shell
+	// integration, remember the prompt to recognize its return.
 	queryRepliesMuted bool
+	logPrompt         string
+	logFollowing      bool
 
 	// exec is the command the assistant is waiting on in this terminal.
 	exec *aiExec
@@ -1072,6 +1074,8 @@ func (t *terminal) resetFolderSync() {
 	t.folderIntegrationSeen, t.commandReporting = false, false
 	t.commandActive, t.sftpRefreshPending, t.syncCommandPending = false, false, false
 	t.queryRepliesMuted = false
+	t.logPrompt = ""
+	t.logFollowing = false
 	t.reportedDirectory = term.Cwd{}
 	t.directoryConfirmed = false
 	t.reportedHome = ""
@@ -1376,7 +1380,6 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	t.stopExpect()
 	t.cancelTOTPWait()
 	t.cancelTelnetLogin()
-	t.queryRepliesMuted = false
 	p, logical, typing, unknown := input.bytes, input.logical, input.typing, input.unknown
 	if input.encoded {
 		p = logical
@@ -1467,6 +1470,7 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 			t.promptCommandInput(logical, typing && !unknown)
 		}
 		if typing && !unknown {
+			t.noteLogInput(logical)
 			if (t.inputGuard.active || t.inputGuard.trackChild) &&
 				(string(logical) == "\r" || string(logical) == "\n") {
 				if line, ok := t.manualShellSwitchLine(); ok {
@@ -1799,9 +1803,156 @@ func (t *terminal) answerQuery(p []byte) bool {
 	return t.recordProtocol(p, t.shell.Write(p))
 }
 
-// muteQueryReplies drops answers to program queries while a log stream is
-// shown; see queryRepliesMuted.
-func (t *terminal) muteQueryReplies() { t.queryRepliesMuted = true }
+// Only an accepted submit at a shell prompt can start a log stream. Keep
+// ordinary keys (including Enter during logs -f) from unmuting a live stream.
+func (t *terminal) noteLogInput(p []byte) {
+	submit := len(p) > 0 && (p[len(p)-1] == '\r' || p[len(p)-1] == '\n')
+	if t.queryRepliesMuted {
+		// Ctrl+C requests termination; output can still be in flight.
+		if userInterrupts(p) {
+			t.logFollowing = false
+			return
+		}
+		if t.commandReporting {
+			return
+		}
+	}
+	if t.commandActive || t.screen.Modes().AltScreen {
+		return
+	}
+	// Without markers a changed prompt may be unrecognizable. After a
+	// finite log or ^C, take the row at the first key as the echo prefix
+	// so the fallback submit can itself start another log command.
+	fallback := t.queryRepliesMuted && !t.logFollowing
+	if !t.commandReporting && !t.promptDirty {
+		t.logPrompt = t.logPromptAtCursor(fallback)
+	}
+	if !submit {
+		return
+	}
+	if fallback {
+		t.queryRepliesMuted = false
+	}
+	line := strings.TrimSuffix(strings.TrimSuffix(string(p), "\n"), "\r")
+	if t.inputGuard.active && t.inputGuard.known {
+		line = t.inputGuard.prefix + line
+	} else if t.inputGuard.active {
+		// Completion, cursor edits and history recall invalidate the typed
+		// prefix. On Enter read the whole echoed input from OSC 133 B,
+		// including any pipeline or second command beyond the cursor.
+		start, ok := t.screen.InputStart()
+		if !ok || line != "" {
+			return
+		}
+		current, _ := t.screen.CurrentLogical()
+		if id, found := t.screen.LogicalAt(start.Line); !found || id != current {
+			return
+		}
+		_, end := t.screen.LineRange(start)
+		if (end.Line-start.Line+1)*uint64(end.Column+1) > maxInputGuardBytes {
+			return
+		}
+		line = t.screen.SelectedDisplayRange(start, end)
+	} else if !t.commandReporting && t.logPrompt != "" {
+		text, _, ok := t.screen.LiveLineText(maxInputGuardBytes)
+		echo, match := strings.CutPrefix(text, t.logPrompt)
+		if !ok || !match {
+			return
+		}
+		line = echo + line
+	} else {
+		return
+	}
+	if args := containerLogArgs(line); len(args) != 0 {
+		t.muteQueryReplies(followsContainerLogs(args))
+	} else if strings.TrimSpace(line) != "" {
+		// A follow can end on its own. Require a nonempty command at a
+		// recognizable prompt: the log itself can look just like a prompt.
+		t.queryRepliesMuted = false
+	}
+}
+
+func (t *terminal) logPromptAtCursor(allowCustom bool) string {
+	before, full, ok := t.screen.LiveCursorRow()
+	if emptyShellPrompt(before, full, ok) {
+		return before
+	}
+	// The prompt can be appended directly to an unterminated log line.
+	if ok && (allowCustom || t.queryRepliesMuted && t.logPrompt != "" && strings.HasSuffix(before, t.logPrompt)) &&
+		strings.TrimSpace(full) == strings.TrimSpace(before) && !cmdhistory.PasswordPrompt(full) {
+		return before
+	}
+	return ""
+}
+
+// Match a single log command for the CLIs used by remotetools.LogsCommand.
+// A pipe or a following interactive program may need the terminal's replies.
+func containerLogArgs(line string) []string {
+	if strings.ContainsAny(line, ";&|<>`$()\\\"'\n\r\x1b") {
+		return nil
+	}
+	args := strings.Fields(line)
+	if len(args) > 0 && args[0] == "sudo" {
+		args = args[1:]
+	}
+	if len(args) < 3 {
+		return nil
+	}
+	program, args := args[0], args[1:]
+	switch program {
+	case "docker", "podman", "crictl":
+	case "nerdctl":
+		if args[0] == "--namespace" && !strings.HasPrefix(args[1], "-") {
+			args = args[2:]
+		} else if ns, ok := strings.CutPrefix(args[0], "--namespace="); ok && ns != "" {
+			args = args[1:]
+		}
+	default:
+		return nil
+	}
+	if len(args) < 2 || args[0] != "logs" {
+		return nil
+	}
+	return args[1:]
+}
+
+func followsContainerLogs(args []string) bool {
+	follow := false
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		flag, value, assigned := strings.Cut(arg, "=")
+		if flag == "--follow" {
+			flag = "-f"
+		}
+		short, ok := strings.CutPrefix(flag, "-")
+		if !ok {
+			continue
+		}
+		// -t and -f can be grouped. Stop at a value-taking flag: in
+		// -nf the f is the tail argument. An assignment binds to the
+		// last flag in the group and a later -f overrides an earlier one.
+		for i, opt := range short {
+			if opt == 't' {
+				continue
+			}
+			if opt != 'f' {
+				break
+			}
+			follow = true
+			if assigned && i == len(short)-1 {
+				follow, _ = strconv.ParseBool(value)
+			}
+		}
+	}
+	return follow
+}
+
+func (t *terminal) muteQueryReplies(follow bool) {
+	t.queryRepliesMuted = true
+	t.logFollowing = follow
+}
 
 func (t *terminal) recordProtocol(p []byte, accepted bool) bool {
 	if accepted {
@@ -2028,7 +2179,7 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	}
 	if err != nil {
 		t.ended = true
-		t.say(sgrFail, fmt.Sprintf(state.messages.ConnShellFailedFmt, err))
+		t.say(sgrFail, state.shellFailureLine(err))
 		session.tone = toneFail
 		session.err, session.shellFailed = err, true
 		session.finished = state.now()
@@ -2305,13 +2456,10 @@ func (state *State) pumpFor(session *Session, budget time.Duration) {
 		copy(t.rx, t.rx[consumed:])
 		t.rx = t.rx[:len(t.rx)-consumed]
 		state.options.Invalidate()
-	case !finished:
-		t.rx = t.rx[:0]
-		if cap(t.rx) > 1<<22 {
-			t.rx = nil // do not keep a flood's buffer
-		}
+	case finished:
+		t.rx = nil
 	default:
-		t.rx = t.rx[:0]
+		t.rx = termoutput.AfterDrain(t.rx)
 	}
 	if backlogged && !finished && state.options.Invalidate != nil {
 		// Output was left in the shell's buffer: the next wake must come even
@@ -2447,6 +2595,10 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	// unechoed. Only an observed line-content change (LiveCursorStamp) or a
 	// token-bound OSC 133 prompt acknowledgement may settle pending input.
 	afterID, afterVer := t.screen.LiveCursorStamp()
+	if t.queryRepliesMuted && !t.logFollowing && !t.commandReporting &&
+		(afterID != beforeID || afterVer != beforeVer) && t.logPromptAtCursor(false) != "" {
+		t.queryRepliesMuted = false
+	}
 	t.observePromptOutput(afterID != beforeID || afterVer != beforeVer, t.execPromptReadyChunk)
 	if !hidden && t.injection.childDirectory && !t.inputGuard.trackChild && t.exec == nil &&
 		!t.login.running && t.screen.KeyboardFlags() == 0 && emptyShellPrompt(t.screen.LiveCursorRow()) {
@@ -2590,12 +2742,24 @@ func (state *State) shellEnded(session *Session) {
 	session.tone = toneBusy
 	session.busy = false
 	state.stopRemoteStats(session)
+	// A shell the server ended carries an exit status; a connection that
+	// dropped under the shell does not, and its files panel has no connection
+	// to browse, so only the former opens the files on its own. A command tab
+	// (a container, a multiplexer attach) is not the host's login shell either.
+	serverEnded := err == nil || exit != nil
 	switch {
-	case session.hasServer() && !t.inputSent && session.phase == sshconn.PhaseConnected:
+	case serverEnded && session.hasServer() && session.containerCommand == "" && !t.inputSent && session.phase == sshconn.PhaseConnected:
 		// The server ended a shell nobody had written to: an account that only
 		// allows SFTP, a refusal printed and exit 1. The connection is sound and
 		// stays, as when the server refuses the shell outright; the tab closes
-		// it, or Enter dials again.
+		// it, or Enter dials again. Show the files directly instead of leaving
+		// the refusal as the page the user sees (#4019), but never while the
+		// window is in the background, the app is locked, a modal is open, the
+		// window is terminal-only, or the tab is about to close on its own.
+		if !state.windowInactive && !state.appAccessBlocked() && !state.modalBlocksPanel() && !state.terminalOnly &&
+			!state.shouldCloseEndedSession(session) && session.ID == state.activeSessionID && state.activeSection == sectionTerminal {
+			state.showFilesPanel(session)
+		}
 	case state.connectionInUse(session):
 		session.keptAfterShell = true
 	case session.conn != nil:
@@ -2715,8 +2879,6 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	if !ok {
 		return terminalChrome{}, false
 	}
-	inactive := state.paneIsInactive(sessionID)
-	finding := !inactive && session.term != nil && session.term.find.open
 	inSplit := state.paneInSplit(sessionID)
 	var chrome terminalChrome
 	if session.HostID == localHostID || session.host.isLocalShell() || (session.hasServer() && session.host.System.IsLinux()) {
@@ -2733,15 +2895,14 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	// Every pane in a split keeps the same top chrome whether it owns focus or
 	// not. The active pane leaves that strip blank, but reserving it here keeps
 	// switching panes from resizing either PTY or clearing a selection. The
-	// shared rail keeps its width in find mode: the search bar takes this strip
-	// and nothing else.
-	if inSplit || finding {
+	// find bar floats over the grid, so opening it changes no chrome.
+	if inSplit {
 		chrome.top = infoBarHeight
 	}
-	if state.terminalInputNoticeVisibleInWorkspace(session) && (inSplit || !finding) {
+	if state.terminalInputNoticeVisibleInWorkspace(session) {
 		chrome.top += inputNoticeHeight
 	}
-	if state.workspaceCommandNoticeInWorkspace(session) && (inSplit || !finding) {
+	if state.workspaceCommandNoticeInWorkspace(session) {
 		chrome.top += inputNoticeHeight
 	}
 	if session.containerName != "" {
@@ -3221,6 +3382,9 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 		// must leave the underlying terminal and its composition untouched.
 		return t.preedit
 	}
+	// Native input, including IME composition and a paste without text,
+	// can arrive without a key event.
+	state.tabHover = windowTabHover{}
 	// Text the user supplies, typed or pasted, takes the password offer back:
 	// Enter after it must submit what the user supplied, not the highlighted
 	// saved password.

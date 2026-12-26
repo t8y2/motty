@@ -18,15 +18,36 @@ docker run -d --name motty \
   t8y2/motty-web:latest
 ```
 
-打开 `http://localhost:8090`，用 `MOTTY_PASSWORD` 登录。容器监听非回环地址时必须设置密码或 token；只在本机访问时可改用 `-p 127.0.0.1:8090:8090` 并省略密码。
+也可以用 Docker Compose：
+
+```yaml
+services:
+  motty:
+    image: t8y2/motty-web:latest
+    ports:
+      - "8090:8090"
+    environment:
+      MOTTY_PASSWORD: change-me
+    volumes:
+      - motty-data:/data
+
+volumes:
+  motty-data:
+```
+
+打开 `http://localhost:8090`，用 `MOTTY_PASSWORD` 登录。只在本机访问时可改用 `-p 127.0.0.1:8090:8090`，仍需设置密码或 token。
+
+环境变量的值按原样读取。`docker run` 示例里的引号由 shell 去掉；Compose 的列表写法（`- MOTTY_PASSWORD='change-me'`）不会去掉引号，password会变成 `'change-me'`，直接输入 `change-me` 会提示密码错误。请用上面的映射写法，或在列表写法里不加引号。
 
 ## 数据
 
-容器保存的数据都在 `/data` 卷里：配置、已知主机、已保存的密码和密钥、RDP/VNC 证书指纹、命令历史、会话日志和 AI 助手数据。升级镜像时保留同一个卷即可。也可以把宿主机目录挂到 `/data`，目录属主需为 uid 1000。把桌面版的 `config.db` 放进卷里可以作为起始配置。
+容器保存的数据都在 `/data` 卷里：配置、已知主机、已保存的密码和密钥、RDP/VNC 证书指纹、命令历史、会话日志和 AI 助手数据。升级镜像时保留同一个卷即可。
+
+镜像以 uid 1000 运行。也可以把宿主机目录挂到 `/data`，但目录必须对该 uid 可写：先用 `mkdir -p data && sudo chown -R 1000:1000 data` 建好并改属主，再挂载 `./data:/data`，不需要用 `user: 0:0` 以 root 运行，那只是绕过属主检查，还会在宿主机上留下 root 属主的文件。把桌面版的 `config.db` 放进卷里可以作为起始配置。
 
 ## TLS 与访问控制
 
-对外暴露前，在容器前放一个提供 TLS 的反向代理，并设置 `-e MOTTY_SECURE_COOKIES=1`，让登录 Cookie 只经 HTTPS 发送。会话、保存的密码和本地 Shell 的安全性取决于这层传输。
+对外提供服务前，请配置 TLS 反向代理，保留浏览器原始的 `Host`（含非默认端口）和 `Origin`。设置 `-e MOTTY_SECURE_COOKIES=1`，让 relay 按 HTTPS 校验来源，并让登录 Cookie 只经 HTTPS 发送。使用 token 时也需要开启此选项。若只允许一个访问域名，可设置 `-e MOTTY_PUBLIC_HOST=relay.example.com`，使用非默认端口时需带上端口号。
 
 也可以用 `-e MOTTY_TOKEN=...` 使用固定 token 访问，或用 `-allow host:port,...` 限制 relay 代为拨号的目标（例如远程转发的目的端）。
 

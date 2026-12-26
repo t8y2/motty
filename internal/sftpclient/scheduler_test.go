@@ -365,9 +365,9 @@ func TestACancelIsNotForgottenUntilItsCopySettles(t *testing.T) {
 	waitFor(t, "the canceled copy settles", func() bool { return worker.ForgetTransfer(first) })
 }
 
-// Transfers that start together find no subsystem and open one each. The first
-// serves them all and the spare one is closed, but not when the opener holds one
-// remote and hands out the same one every time.
+// Transfers that start together wait for one subsystem, and a listing asks for its
+// own. The first to arrive serves them all and the spare one is closed, but not
+// when the opener holds one remote and hands out the same one every time.
 func TestTransfersStartingTogetherUseOneSubsystem(t *testing.T) {
 	for name, opens := range map[string]int{"opened": 2, "held": 1} {
 		t.Run(name, func(t *testing.T) {
@@ -386,9 +386,6 @@ func TestTransfersStartingTogetherUseOneSubsystem(t *testing.T) {
 			together := make(chan struct{})
 			worker := NewWorker(func() (Remote, error) {
 				index := int(asked.Add(1)) - 1
-				if index == 1 {
-					close(together)
-				}
 				<-together
 				return remotes[index%opens], nil
 			}, nil)
@@ -402,15 +399,22 @@ func TestTransfersStartingTogetherUseOneSubsystem(t *testing.T) {
 			dir := t.TempDir()
 			worker.QueueDownload("/a", filepath.Join(dir, "a"), false, ExistingFail)
 			worker.QueueDownload("/b", filepath.Join(dir, "b"), false, ExistingFail)
+			waitFor(t, "the transfers to ask for a subsystem", func() bool { return asked.Load() == 1 })
+			worker.ListNames("/")
+			waitFor(t, "the listing to ask for its own", func() bool { return asked.Load() == 2 })
+			close(together)
 			waitFor(t, "the spare subsystem to be closed", func() bool { return closed() == opens-1 })
 			for _, remote := range remotes {
 				remote.release("a", 1)
 				remote.release("b", 1)
 			}
-			for range 2 {
+			for range 3 {
 				if result := resultWithin(t, worker, 10*time.Second); result.Err != nil {
 					t.Fatalf("result = %+v", result)
 				}
+			}
+			if got := asked.Load(); got != 2 {
+				t.Fatalf("%d subsystems asked for, want one for both transfers and one for the listing", got)
 			}
 			if got := closed(); got != opens-1 {
 				t.Fatalf("%d of %d subsystems closed after both transfers", got, opens)

@@ -311,7 +311,7 @@ func (state *State) sftpClipboardShortcut(event gfx.KeyEvent, action shortcutAct
 	if !folder.onListSurface(event.Target) {
 		return gfx.EventResult{}, false
 	}
-	if view.dialogOpen() || view.bookmarksOpen || view.editPath != "" || folder.headerMenuOpen {
+	if view.dialogOpen() || view.bookmarksOpen || folder.headerMenuOpen {
 		return gfx.EventResult{}, false
 	}
 	if event.Repeat {

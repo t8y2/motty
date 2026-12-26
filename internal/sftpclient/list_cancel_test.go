@@ -497,7 +497,7 @@ func TestASlowListingIsNotGivenUp(t *testing.T) {
 						switch {
 						case kind == "read":
 							return after(slow.read)
-						case kind == "opendir", kind == "readdir", request == "openfile etc/passwd":
+						case kind == "opendir", kind == "readdir", request == "openfile /etc/passwd":
 							return after(slow.answer)
 						}
 						return nil

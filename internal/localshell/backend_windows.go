@@ -143,7 +143,10 @@ func startWindowsBackend(config Config, program string, environment []string) (b
 		for _, handle := range []windows.Handle{inRead, inWrite, outRead, outWrite} {
 			windows.CloseHandle(handle)
 		}
-		return backend{}, fmt.Errorf("localshell: pseudo console (needs Windows 10 1809 or newer): %w", err)
+		if errors.Is(err, ErrPseudoConsoleUnsupported) {
+			return backend{}, err
+		}
+		return backend{}, fmt.Errorf("localshell: pseudo console: %w", err)
 	}
 	// The console holds its own references to its ends of the pipes.
 	windows.CloseHandle(inRead)

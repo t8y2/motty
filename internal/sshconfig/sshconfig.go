@@ -400,8 +400,10 @@ func (p *parser) evaluate(alias string) Host {
 			}
 			hostNameSet = true
 			value, ok := p.singleValue(d)
-			if ok && !p.rejectDynamic(d, value) {
-				host.HostName = value
+			// HostName takes %h, the alias, and %% (ssh_config(5), TOKENS):
+			// neither needs a connection to work out.
+			if ok && !p.rejectDynamic(d, strings.NewReplacer("%%", "", "%h", "").Replace(value)) {
+				host.HostName = strings.NewReplacer("%%", "%", "%h", alias).Replace(value)
 			}
 		case "user":
 			if userSet {
@@ -480,15 +482,18 @@ func (p *parser) evaluate(alias string) Host {
 				continue
 			}
 			if d.name == "identitiesonly" {
-				value = strings.ToLower(value)
-				if value != "yes" && value != "no" {
+				var enabled bool
+				switch strings.ToLower(value) {
+				case "yes", "true":
+					enabled = true
+				case "no", "false":
+				default:
 					p.warn(WarningInvalidSyntax, d.path, d.line, d.name, "expected yes or no")
 					continue
 				}
 				if host.Options == nil {
 					host.Options = &ConnectionOptions{}
 				}
-				enabled := value == "yes"
 				host.Options.IdentitiesOnly = &enabled
 				continue
 			}

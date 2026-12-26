@@ -90,6 +90,16 @@ func (conn *localConn) OpenShell(config sshconn.ShellConfig) (Shell, error) {
 	return shell, nil
 }
 
+// shellFailureLine says why a shell could not start. A Windows too old for a
+// pseudo console is a platform limit, not a failure of the chosen shell, so it
+// reads as the requirement instead of the shell's internal error chain.
+func (state *State) shellFailureLine(err error) string {
+	if errors.Is(err, localshell.ErrPseudoConsoleUnsupported) {
+		return state.messages.ConnLocalShellUnsupported
+	}
+	return fmt.Sprintf(state.messages.ConnShellFailedFmt, err)
+}
+
 // opensShellSlowly reports that starting a local shell may wait on the desktop
 // or the shell process itself. Startup restores set backgroundShell so the
 // first frame can publish its text input surface without waiting for the

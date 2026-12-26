@@ -17,6 +17,7 @@ import (
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"motty/internal/configstore"
+	"motty/internal/i18n"
 	"motty/internal/sshconn"
 	"motty/internal/vault"
 )
@@ -450,7 +451,7 @@ func (state *State) deleteProxyProfile(id string) {
 // data, which Restore defaults leaves alone.
 func (state *State) paintProxyProfileSettings(page *settingsPage) {
 	m := state.messages.ProxyProfiles
-	page.manageRow(m.Group, state.settingsManageSummary(len(state.proxyProfiles))+" · "+m.RowDescription, hitSettingsProxyProfilesManage)
+	page.manageRow(m.Group, state.settingsManageSummary(len(state.proxyProfiles)), hitSettingsProxyProfilesManage)
 }
 
 // declareProxyProfileRows is the list the Manage dialog shows: each profile
@@ -465,7 +466,11 @@ func (state *State) declareProxyProfileRows(page *settingsPage) {
 			if count := state.proxyProfileUses(entry.ID); count > 0 {
 				uses = fmt.Sprintf(m.UsedByFmt, count)
 			}
-			summary := fmt.Sprintf(m.RowFmt, state.proxyKindName(entry.Kind), entry.Address) + " · " + uses
+			sep := " · "
+			if state.language != i18n.English {
+				sep = "，"
+			}
+			summary := fmt.Sprintf(m.RowFmt, state.proxyKindName(entry.Kind), entry.Address) + sep + uses
 			page.actionRow(entry.Name, summary, false,
 				components.ButtonAction{ID: hitProxyProfileEditList.At(index), Label: m.Edit, Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitProxyProfileDeleteList.At(index), Label: m.Delete, Variant: components.ButtonDefault})

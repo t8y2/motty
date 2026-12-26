@@ -288,8 +288,9 @@ type KeepAliveConfig struct {
 	// Timeout bounds each probe response. It must be positive when Interval is.
 	Timeout  time.Duration
 	CountMax *int
-	// UseTCP avoids SSH global requests on gateways that accept interactive
-	// traffic only. Non-TCP streams retain the request-based probe as a fallback.
+	// UseTCP avoids SSH global requests on gateways that do not answer them,
+	// such as bastions that accept only an interactive shell or file
+	// transfers. Non-TCP streams retain the request-based probe as a fallback.
 	UseTCP bool
 }
 
@@ -1040,7 +1041,12 @@ func (conn *Conn) run() {
 	conn.mu.Unlock()
 	if client != nil {
 		// Connected: hold the connection until it ends or Close is called.
-		stop := context.AfterFunc(conn.ctx, func() { client.Close() })
+		stop := context.AfterFunc(conn.ctx, func() {
+			// As during the handshake, a channel's Close can itself wait
+			// on a stalled jump. Interrupt the outer socket first.
+			conn.closeRoute()
+			client.Close()
+		})
 		keepAlive := conn.startKeepAlive(client)
 		waitErr := client.Wait()
 		stop()

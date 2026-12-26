@@ -78,6 +78,11 @@ type Sender struct {
 	// belong to the protocol. The terminal gets what follows them.
 	endTrailer int
 	timeouts   int
+	// draining is set by Cancel. The receiver's answer to what was sent before
+	// it can still be on its way, and it is not the terminal's to show.
+	draining bool
+	// held is what may be the start of that answer's next header.
+	held []byte
 }
 
 var errShortFile = errors.New("zmodem: the file is shorter than it was when the transfer began")
@@ -154,6 +159,8 @@ func (s *Sender) Timeout() {
 	}
 }
 
+// Cancel leaves the transfer unsettled: the receiver answers the data that is
+// still on its way before it reads the cancellation.
 func (s *Sender) Cancel() {
 	if s.finished {
 		return
@@ -161,6 +168,52 @@ func (s *Sender) Cancel() {
 	s.out = append(s.out, cancelSequence...)
 	s.trace.note("tx cancel", 0)
 	s.fail(ErrCancelled)
+	s.settled, s.draining = false, true
+	if s.p.hexTrailer {
+		s.endTrailer = 2
+	}
+}
+
+// drain takes one byte that arrived after Cancel and reports whether it still
+// belongs to the protocol: a header, the CR LF and XON after one, or the
+// receiver's own CANs and backspaces.
+func (s *Sender) drain(b byte) bool {
+	if s.p.state != stSeek {
+		padding := s.p.state == stPad
+		switch s.p.step(b) {
+		case evHeader:
+			s.trace.rx(s.p.hdr.kind, s.p.hdr.position)
+			s.endTrailer = 2
+		case evBadHeader:
+			s.endTrailer = 2
+		}
+		switch {
+		case s.p.state == stPad:
+			s.held = append(s.held, b)
+		case s.p.state == stSeek && padding:
+			return false // not a header after all: the terminal's own "*"
+		default:
+			s.held = s.held[:0]
+		}
+		return true
+	}
+	switch b {
+	case zpad:
+		s.endTrailer = 0
+		s.held = append(s.held, b)
+		s.p.step(b)
+		return true
+	case zdle, '\b':
+		s.endTrailer = 0
+		return true
+	case xon, xoff:
+		return true
+	}
+	if s.endTrailer > 0 && isHeaderEnd(b) {
+		s.endTrailer--
+		return true
+	}
+	return false
 }
 
 func (s *Sender) Feed(data []byte) {
@@ -169,13 +222,15 @@ func (s *Sender) Feed(data []byte) {
 	for index, b := range data {
 		if s.finished {
 			switch {
+			case s.draining && s.drain(b):
 			case s.skipBS && (b == 8 || b == zdle):
 			case s.endTrailer > 0 && isHeaderEnd(b):
 				s.endTrailer--
 				s.settled = s.endTrailer == 0
 			default:
-				s.settled, s.skipBS, s.endTrailer = true, false, 0
-				s.leftover = append(s.leftover, data[index:]...)
+				s.settled, s.skipBS, s.draining, s.endTrailer = true, false, false, 0
+				s.leftover = append(append(s.leftover, s.held...), data[index:]...)
+				s.held = nil
 				return
 			}
 			continue

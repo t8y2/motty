@@ -31,7 +31,7 @@ func assertSFTPHiddenToggle(t *testing.T, state *State) {
 	}
 }
 
-func rowNames(rows []sftpRow) []string {
+func rowNames(rows []*sftpRow) []string {
 	names := make([]string, len(rows))
 	for index := range rows {
 		names[index] = rows[index].entry.Name

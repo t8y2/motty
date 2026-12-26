@@ -565,6 +565,16 @@ func (state *State) declareHostTextField(parent ui.Box, field *dialogField, id g
 	state.editor.form.body.addField(id, field)
 }
 
+// declareHostPathField is declareHostTextField for a field that holds a path: the
+// keyboard's entry into it selects the whole path, so the paste that follows
+// replaces it (#3549, ui.SelectAllOnFocus).
+func (state *State) declareHostPathField(parent ui.Box, field *dialogField, id gfx.ID, editor *text.Editor, label, placeholder string, height float32) {
+	parent.Children(func() {
+		field.declare(state, editor, dialogFieldSpec{ID: id, Label: label, Placeholder: placeholder, Path: true, Height: height})
+	})
+	state.editor.form.body.addField(id, field)
+}
+
 func (state *State) declareHostTextAreaField(parent ui.Box, field *dialogField, id gfx.ID, editor *text.Editor, label, placeholder string, height float32) {
 	parent.Children(func() {
 		field.declare(state, editor, dialogFieldSpec{ID: id, Label: label, Placeholder: placeholder, Multiline: true, Height: height})
@@ -1032,9 +1042,9 @@ func (state *State) hostFormHeight() float32 {
 			height += 36
 		}
 	}
-	if state.editor.protocol == protocolSSH || state.editor.protocol == protocolVNC || state.editor.protocol == protocolRDP || state.editor.protocol == protocolSPICE {
-		// The jump route row sits under the proxy row: SSH hosts and remote
-		// desktops are both reached through one.
+	if state.editor.protocol == protocolSSH || state.editor.protocol == protocolVNC || state.editor.protocol == protocolRDP || state.editor.protocol == protocolSPICE || state.editor.protocol == protocolWeb {
+		// The jump route row sits under the proxy row: SSH hosts, remote
+		// desktops and web links are all reached through one.
 		height += hostFormRowHeight
 	}
 	if state.hostErrorInBody() {

@@ -445,6 +445,8 @@ type transferRecord struct {
 	// the transfer up. Cancel and Close end a transfer too, but they are about
 	// the connection, and what the transfer left behind is kept for a retry.
 	canceledByUser bool
+	// stop ends the wait of a running transfer for a subsystem.
+	stop context.CancelFunc
 	// interrupted is set by Interrupt, which a lost connection calls before it
 	// closes the worker. The goroutine that was running the transfer finishes
 	// without overwriting the state, so a new worker can continue it.
@@ -545,8 +547,9 @@ type Worker struct {
 	close    sync.Once
 
 	mu           sync.Mutex
-	client       *subsystem   // where new requests go, nil until one needs it
-	subsystems   []*subsystem // client and the older ones transfers are still on
+	client       *subsystem    // where new requests go, nil until one needs it
+	subsystems   []*subsystem  // client and the older ones transfers are still on
+	openings     []*remoteOpen // those under way while there is no client
 	clientEpoch  uint64
 	lastEndpoint EndpointVerifier
 	generation   uint64
@@ -1690,6 +1693,9 @@ func (worker *Worker) CancelTransfer(id uint64) bool {
 	record.snapshot.BytesPerSecond, record.rate = 0, 0
 	record.paused = false
 	record.canceledByUser = true
+	if record.stop != nil {
+		record.stop()
+	}
 	active, operation := record.active, record.request.operation
 	if !active {
 		// A queued task has no copy goroutine to finish its cancellation.
@@ -2178,17 +2184,21 @@ func (worker *Worker) execute(next request) Result {
 		result.Skipped.Files = 1
 		return result
 	}
-	generation, work := worker.underWay()
-	sub, err := worker.acquire(work, func(sub *subsystem) { sub.users++ })
+	generation, ctx, stop := worker.underWay(next.id)
+	defer stop()
+	held, err := worker.hold(ctx)
 	if err != nil {
+		if next.sinkDone != nil && errors.Is(err, ErrCanceled) {
+			next.sinkDone(err) // canceled before download could tell the page
+		}
 		result.Err = err
 		return result
 	}
-	defer worker.release(sub)
-	client := sub.remote
+	defer held.release()
+	client := held.sub.remote
 	switch next.operation {
 	case OperationDownload:
-		result.Files, result.Bytes, result.Resumed, result.Err = worker.download(client, next, generation)
+		result.Files, result.Bytes, result.Resumed, result.Err = worker.download(held, next, generation)
 	case OperationUpload:
 		if next.policy == ExistingKeepBoth {
 			worker.uploadKeepBoth(client, next, generation, &result)
@@ -2306,8 +2316,9 @@ func (worker *Worker) execute(next request) Result {
 	default:
 		result.Err = fmt.Errorf("sftp: unknown operation %d", next.operation)
 	}
-	if result.Err != nil && !worker.canceled(generation) && isDeadRemote(client, result.Err) {
-		worker.drop(sub)
+	// A download may have gone on from client to another subsystem.
+	if result.Err != nil && !worker.canceled(generation) && isDeadRemote(held.sub.remote, result.Err) {
+		worker.drop(held.sub, result.Err)
 	}
 	if worker.canceled(generation) {
 		// A finalization timeout invalidates the subsystem itself; that must not
@@ -2321,7 +2332,15 @@ func (worker *Worker) execute(next request) Result {
 }
 
 func isDeadRemote(client Remote, err error) bool {
-	return !IsAlive(client) || errors.Is(err, sftp.ErrSSHFxConnectionLost)
+	return !IsAlive(client) || isSubsystemLost(err)
+}
+
+// isSubsystemLost reports a request that failed because its subsystem has ended:
+// it got no answer, or could not be sent. pkg/sftp has no type for the latter. An
+// ended SSH channel fails it with io.EOF, which is not the end of the file.
+func isSubsystemLost(err error) bool {
+	return errors.Is(err, sftp.ErrSSHFxConnectionLost) ||
+		err != nil && strings.HasPrefix(err.Error(), "failed to send packet")
 }
 
 func (worker *Worker) listStartupFolder(ctx context.Context, client Remote, directory, fallback string) (string, []Entry, error) {
@@ -4859,7 +4878,8 @@ func (worker *Worker) confirmRemoteCommit(client transferRemote, partial, final 
 	return true
 }
 
-func (worker *Worker) download(client Remote, next request, generation uint64) (files int, bytes, resumed int64, err error) {
+func (worker *Worker) download(held *hold, next request, generation uint64) (files int, bytes, resumed int64, err error) {
+	client := held.sub.remote
 	if next.sink != nil {
 		defer func() {
 			if next.sinkDone != nil {
@@ -5007,11 +5027,27 @@ func (worker *Worker) download(client Remote, next request, generation uint64) (
 		if staged != nil {
 			extracted = staged[index]
 		}
-		written, continued, err := worker.downloadFile(advanced, item, localPath, extracted, next.policy, next.downloadTarget, generation, next.id, files, bytes)
+		var recovery *downloadRecovery
+		if !rootIsDirectory {
+			recovery = &downloadRecovery{held: held}
+		}
+		written, continued, err := worker.downloadFile(advanced, item, localPath, extracted, next.policy, next.downloadTarget, generation, next.id, files, bytes, recovery)
 		err = worker.retryOverlapped(generation, next.id, err, func() {
 			worker.setProgress(next.id, files, bytesBefore, resumedBefore)
 		}, func() error {
-			written, continued, err = worker.downloadFile(advanced, item, localPath, extracted, next.policy, next.downloadTarget, generation, next.id, files, bytesBefore)
+			// This attempt, or a download it waited for, may have lost the
+			// subsystem the first one started on, or a listing that was given up
+			// has put it out of use.
+			current, openErr := held.renew(err)
+			if openErr != nil {
+				return errors.Join(err, openErr)
+			}
+			usable, ok := current.(transferRemote)
+			if !ok {
+				return err
+			}
+			advanced = usable
+			written, continued, err = worker.downloadFile(advanced, item, localPath, extracted, next.policy, next.downloadTarget, generation, next.id, files, bytesBefore, recovery)
 			return err
 		})
 		bytes += written
@@ -5244,7 +5280,17 @@ func (worker *Worker) legacyDownload(client Remote, remotePath, localPath string
 	return written, nil
 }
 
-func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, localPath, extracted string, policy ExistingPolicy, target *DownloadTarget, generation, transferID uint64, filesDone int, bytesBefore int64) (written, resumed int64, err error) {
+// downloadRecovery follows one file through downloadFile and its serial retry.
+// Between them they may replace a lost subsystem once. From then on they keep a
+// single read outstanding, because a burst of pipelined reads is what made the
+// gateway end the file channel (#3223).
+type downloadRecovery struct {
+	held *hold
+	used bool
+}
+
+// downloadFile recovers a lost subsystem only when recovery is given.
+func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, localPath, extracted string, policy ExistingPolicy, target *DownloadTarget, generation, transferID uint64, filesDone int, bytesBefore int64, recovery *downloadRecovery) (written, resumed int64, err error) {
 	remotePath, mode, modTime, size := item.remote, item.mode, item.modTime, item.size
 	finalInfo, finalExists, err := localLstat(localPath)
 	if err != nil {
@@ -5326,11 +5372,16 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 			err = errors.Join(err, destination.Close())
 		}
 	}()
+	sequential := recovery != nil && recovery.used
 	if policy == ExistingResume && partialExists {
 		if partialInfo.Size() > size {
 			return 0, 0, fmt.Errorf("%w: %s", ErrResumeMismatch, partial)
 		}
-		if verifyErr := worker.verifyPrefix(source, destination, partialInfo.Size(), generation, transferID); verifyErr != nil {
+		verify := worker.verifyPrefix
+		if sequential {
+			verify = worker.verifyPrefixSequential
+		}
+		if verifyErr := verify(source, destination, partialInfo.Size(), generation, transferID); verifyErr != nil {
 			return 0, 0, resumeVerifyFailure(partial, verifyErr)
 		}
 		resumed = partialInfo.Size()
@@ -5348,30 +5399,86 @@ func (worker *Worker) downloadFile(client transferRemote, item remotePlanItem, l
 	offset := resumed
 	for {
 		var newBytes int64
-		newBytes, err = worker.downloadCopyToPausable(destination, source, generation, transferID, sink, transferID != 0)
+		if sequential {
+			newBytes, err = worker.copyToPausable(destination, source, generation, transferID, sink, transferID != 0)
+		} else {
+			newBytes, err = worker.downloadCopyToPausable(destination, source, generation, transferID, sink, transferID != 0)
+		}
 		offset += newBytes
 		written = offset
 		if err == nil {
+			if sequential && offset != size {
+				return written, resumed, io.ErrUnexpectedEOF
+			}
 			break
 		}
-		if !errors.Is(err, errTransferPaused) {
+		// A gateway can close the SFTP subsystem without ending SSH. Recover
+		// the file on a live transport.
+		plain, ok := client.(remote)
+		lost := recovery != nil && !recovery.used && offset <= size &&
+			isSubsystemLost(err) && ok && plain.transportAlive()
+		if !lost && !errors.Is(err, errTransferPaused) {
 			return written, resumed, err
 		}
-		// Pause: close the remote handle to release real handleBudget capacity,
-		// then reopen and seek to the confirmed local offset on resume.
 		closeErr := source.Close()
 		source = nil
 		releaseHandle(closeErr == nil)
 		releaseHandle = nil
-		if closeErr != nil {
+		if !lost && closeErr != nil {
 			return written, resumed, closeErr
 		}
 		if !worker.holdWhilePaused(generation, transferID) {
 			return written, resumed, ErrCanceled
 		}
+		if lost {
+			recovery.used = true
+			fresh, openErr := recovery.held.renew(err)
+			if openErr != nil {
+				return written, resumed, errors.Join(err, openErr)
+			}
+			reopened, ok := fresh.(remote)
+			if !ok {
+				return written, resumed, err
+			}
+			client = reopened
+			stat := reopened.Lstat
+			if item.followedLink {
+				stat = reopened.Stat // the plan describes the link's target
+			}
+			info, statErr := stat(remotePath)
+			if statErr != nil {
+				return written, resumed, statErr
+			}
+			if !info.Mode().IsRegular() || info.Size() != size || !info.ModTime().Equal(modTime) {
+				return written, resumed, ErrResumeMismatch
+			}
+			if offset == size {
+				// Only the end-of-file reply was lost. Nothing read from the
+				// new handle joins these bytes, and the file still being the
+				// one planned confirms that there were no more.
+				if !worker.holdWhilePaused(generation, transferID) {
+					return written, resumed, ErrCanceled
+				}
+				break
+			}
+		}
 		source, releaseHandle, err = worker.openRemoteTransferFile(client, remotePath, os.O_RDONLY, nil, generation, transferID, nil)
 		if err != nil {
 			return written, resumed, err
+		}
+		if lost {
+			// Verify the bytes on disk against the newly opened source. Both
+			// handles end at the verified offset, ready to continue.
+			if _, err := destination.Seek(0, io.SeekStart); err != nil {
+				return written, resumed, err
+			}
+			if err := worker.verifyPrefixSequential(source, destination, offset, generation, transferID); err != nil {
+				return written, resumed, resumeVerifyFailure(partial, err)
+			}
+			sequential = true
+			resumed = offset
+			sink.resumed = offset
+			continue
 		}
 		if pos, seekErr := source.Seek(offset, io.SeekStart); seekErr != nil || pos != offset {
 			if seekErr == nil {
@@ -6128,7 +6235,7 @@ func (worker *Worker) copyToPausable(destination io.Writer, source io.Reader, ge
 			}
 		}
 		if readErr != nil {
-			if errors.Is(readErr, io.EOF) {
+			if errors.Is(readErr, io.EOF) && !isSubsystemLost(readErr) {
 				return written, nil
 			}
 			return written, readErr
@@ -6179,11 +6286,15 @@ func (worker *Worker) verifyPrefixSequential(source, partial io.Reader, size int
 	defer bufferPool.Put(pair)
 	remaining := size
 	for remaining > 0 {
-		if worker.stopped(generation, transferID) {
+		if !worker.holdWhilePaused(generation, transferID) {
 			return ErrCanceled
 		}
 		count := min(int64(len(pair[0])), remaining)
 		sourceRead, sourceErr := io.ReadFull(source, pair[0][:count])
+		// A lost read cannot establish that the local prefix differs.
+		if sourceErr != nil && (isSubsystemLost(sourceErr) || !errors.Is(sourceErr, io.EOF) && !errors.Is(sourceErr, io.ErrUnexpectedEOF)) {
+			return sourceErr
+		}
 		partialRead, partialErr := io.ReadFull(partial, pair[1][:count])
 		if sourceRead != partialRead || !slices.Equal(pair[0][:sourceRead], pair[1][:partialRead]) {
 			return ErrResumeMismatch

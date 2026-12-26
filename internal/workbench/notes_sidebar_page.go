@@ -63,8 +63,12 @@ func (s *State) declareNoteSidebar() {
 func (s *State) declareNoteSidebarColumn(n *notesUI, b gfx.Rect, maxWidth float32) {
 	p := &n.page
 	v := s.noteSidebarState()
+	background := s.pal.workspace
+	if !s.sidePanelDetached(sidePanelNotes) {
+		background = s.wallpaperSurface(background)
+	}
 	{
-		panel := ui.Column().Width(min(b.Width, maxWidth)).FillHeight().Background(s.pal.workspace).
+		panel := ui.Column().Width(min(b.Width, maxWidth)).FillHeight().Background(background).
 			HitWith(hitNoteSidebarSurface, "", gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, SkipTab: true})
 		panel.Children(func() {
 			inset := gfx.Insets{Left: 1, Right: 1, Top: 1, Bottom: 1}
@@ -123,6 +127,7 @@ func (s *State) declareNoteSidebarEditor(n *notesUI, width float32) {
 			p.title.Bind(&n.title)
 			ui.TextField(&p.title, s.noteText("Title", "标题"), s.noteText("Untitled", "无标题"), ui.WithID(hitNoteTitle)).
 				Height(28).FontSize(16).Grow(1)
+			s.declareNoteOutlineButton(n)
 			if hasImages {
 				s.declareNoteToolbarButton(hitNoteLoadImages, s.noteText("Load images", "加载图片"), icons.Image, false)
 			}
@@ -136,11 +141,7 @@ func (s *State) declareNoteSidebarEditor(n *notesUI, width float32) {
 		if mode != notePreview {
 			s.declareNoteFormattingFlow(n)
 		}
-		if n.error != "" || n.problem != "" {
-			message := n.error
-			if n.problem != "" {
-				message = n.problem
-			}
+		if message, _ := s.noteNotice(n); message != "" {
 			ui.TextSelectionArea(&n.errorSelection).Children(func() {
 				ui.Text(message).FontSize(11).Color(s.pal.danger).MarginSides(4, 0, 0, 0)
 			})

@@ -758,7 +758,7 @@ func (s *State) declareNoteEditor(n *notesUI, width float32, window bool) {
 func (s *State) declareNoteEditorHeader(n *notesUI, width float32, window bool) {
 	p := &n.page
 	hasImages := len(n.noteImageRefs()) > 0
-	actionsWidth := float32(198)
+	actionsWidth := float32(4*(28+6) + 96) // Four buttons with gaps and the mode switch.
 	if hasImages {
 		actionsWidth += 34
 	}
@@ -783,6 +783,7 @@ func (s *State) declareNoteEditorHeader(n *notesUI, width float32, window bool) 
 	}
 	actions := func() {
 		ui.Row().Shrink(0).Gap(6).Items(ui.Center).Children(func() {
+			s.declareNoteOutlineButton(n)
 			p.captureAnchor(n, hitNoteTagsOpen, s.declareNoteToolbarButton(hitNoteTagsOpen, s.noteText("Tags", "标签"), icons.Tags, false))
 			p.captureAnchor(n, hitNoteHostsOpen, s.declareNoteToolbarButton(hitNoteHostsOpen, s.noteText("Linked hosts", "关联主机"), icons.Server, false))
 			pinIcon, pinLabel := icons.Star, s.noteText("Pin note", "置顶笔记")
@@ -862,12 +863,9 @@ func (s *State) declareNoteEditorBody(n *notesUI, width float32, window bool) {
 	if mode != notePreview {
 		s.declareNoteFormatting(n, width, window)
 	}
-	if message := n.error; message != "" || n.problem != "" {
-		if n.problem != "" {
-			message = n.problem
-		}
+	if message, detail := s.noteNotice(n); message != "" {
 		ui.Text(message).FontSize(12).Color(s.pal.danger).MarginSides(0, 16, 0, 16)
-		if detail := n.saveDetail; detail != "" && message == s.noteSaveFailure() {
+		if detail != "" {
 			ui.Text(s.noteText("Cause: ", "原因：")+detail).FontSize(11).Color(s.pal.muted).MarginSides(0, 16, 0, 16)
 		}
 	}
@@ -1006,11 +1004,16 @@ func (s *State) notePreviewLayout(canvas *gfx.Canvas, n *notesUI, width float32)
 	if n.imagePath != "" && n.imagePath != s.noteLinkPath(n.selected) {
 		n.clearNoteImages()
 	}
-	if !cache.ready || cache.source != source || cache.assetVersion != n.assetVersion || cache.width != width || cache.face != s.terminalFontFace || cache.main != s.fonts.main || cache.bold != s.fonts.bold {
+	if n.mermaid == nil {
+		n.mermaid = &mermaidDiagrams{done: s.invalidateNotePreviews}
+	}
+	codeImage := n.mermaid.prepare(s, n.selected, canvas.PixelScale(), nil)
+	if !cache.ready || cache.source != source || cache.assetVersion != n.assetVersion || cache.mermaid != n.mermaid.version || cache.width != width || cache.face != s.terminalFontFace || cache.main != s.fonts.main || cache.bold != s.fonts.bold {
 		if n.doc.Source() != source {
 			n.doc.Parse(source)
 		}
 		style := noteMarkdownStyle(s)
+		style.CodeImage = codeImage
 		if n.imageSource == source && len(n.assets) > 0 {
 			style.Image = func(dest string) (gfx.Bitmap, bool) {
 				bitmap, ok := n.assets[dest]
@@ -1018,7 +1021,7 @@ func (s *State) notePreviewLayout(canvas *gfx.Canvas, n *notesUI, width float32)
 			}
 		}
 		height := n.rendered.Layout(canvas, style, &n.doc, width)
-		*cache = notePreviewLayout{ready: true, assetVersion: n.assetVersion, source: source, width: width, declared: declared, face: s.terminalFontFace, main: s.fonts.main, bold: s.fonts.bold, height: height}
+		*cache = notePreviewLayout{ready: true, assetVersion: n.assetVersion, mermaid: n.mermaid.version, source: source, width: width, declared: declared, face: s.terminalFontFace, main: s.fonts.main, bold: s.fonts.bold, height: height}
 	}
 	images := float32(0)
 	if n.imageSource == source {
@@ -1052,10 +1055,23 @@ func (s *State) drawNotePreview(d *ui.DrawContext, n *notesUI) {
 // the text it shows, not the previous note's layout with the new note's text.
 func (s *State) notePreviewFresh(canvas *gfx.Canvas, n *notesUI) {
 	cache := &n.previewLayout
-	if !cache.ready || cache.source == n.body.String() && cache.assetVersion == n.assetVersion {
+	if !cache.ready || cache.source == n.body.String() && cache.assetVersion == n.assetVersion && (n.mermaid == nil || cache.mermaid == n.mermaid.version) {
 		return
 	}
 	s.notePreviewLayout(canvas, n, cache.declared)
+}
+
+// invalidateNotePreviews repaints the windows that show a note's preview: the
+// main window and the notes opened in windows of their own.
+func (s *State) invalidateNotePreviews() {
+	if s.options.Invalidate != nil {
+		s.options.Invalidate()
+	}
+	for _, d := range s.fileWindows.documents {
+		if d.note != nil {
+			d.invalidateWindows()
+		}
+	}
 }
 
 // noteMarkdownStyle is the style the preview lays out with.

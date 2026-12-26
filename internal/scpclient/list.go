@@ -10,9 +10,8 @@ import (
 )
 
 // SCP has no directory listing, so a listing is whatever `ls` prints. It is
-// approximate: names that contain a newline cannot be told apart, times are in
-// the server's zone without seconds where `ls` drops them, and sizes of special
-// files are zero.
+// approximate: names that contain a newline cannot be told apart, times lose
+// their seconds where `ls` drops them, and sizes of special files are zero.
 
 // Item is one line of a listing.
 type Item struct {
@@ -27,9 +26,16 @@ type Item struct {
 // maxListingBytes bounds the output of one listing.
 const maxListingBytes = 16 << 20
 
+// PlainListEnv is set for an `ls` without --time-style, which is mostly
+// BusyBox. BusyBox prints every character it takes for unprintable as "?", and
+// in the C locale that is anything outside ASCII, so the name could not be
+// opened again. C.UTF-8 keeps the English month names, and an `ls` that does
+// not know it falls back to C. The dates carry no zone and are read as UTC.
+const PlainListEnv = "LC_ALL=C.UTF-8 TZ=UTC0"
+
 // listCommand tries GNU ls with epoch times, then any ls.
 func listCommand(flags, quoted string) string {
-	return "LC_ALL=C ls " + flags + " --time-style=+%s -- " + quoted + " 2>/dev/null || LC_ALL=C ls " + flags + " -- " + quoted
+	return "LC_ALL=C ls " + flags + " --time-style=+%s -- " + quoted + " 2>/dev/null || " + PlainListEnv + " ls " + flags + " -- " + quoted
 }
 
 // List reads a directory. A trailing slash asks `ls` for the contents of the
@@ -158,7 +164,7 @@ func parseListingLine(line string, now time.Time, named bool) (Item, bool) {
 			if hErr != nil || mErr != nil {
 				return Item{}, false
 			}
-			modTime = time.Date(now.Year(), month, dayNumber, h, m, 0, 0, time.UTC)
+			modTime = time.Date(now.UTC().Year(), month, dayNumber, h, m, 0, 0, time.UTC)
 			if modTime.After(now.Add(48 * time.Hour)) {
 				modTime = modTime.AddDate(-1, 0, 0)
 			}

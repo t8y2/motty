@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"motty/internal/outputlog"
+	"motty/internal/termoutput"
 )
 
 // The terminal owns the stream, even if its tab moves to another window.
@@ -67,7 +68,7 @@ func (w *autoOutputWriter) run(directory, folder string, at time.Time) {
 		var batch []byte
 		for range w.ready {
 			w.mu.Lock()
-			batch, w.pending = w.pending, batch[:0]
+			batch, w.pending = w.pending, termoutput.AfterDrain(batch)
 			w.mu.Unlock()
 			file.SetPolicy(w.config())
 			if _, err = file.Write(batch); err != nil {

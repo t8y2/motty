@@ -30,7 +30,11 @@ type scriptedPeer struct {
 	hold func(request string) <-chan struct{}
 	// atOnce lets the SFTP requests behind a held one pass it instead.
 	atOnce bool
-	// maxChannels is how many channels are not refused, 0 for all.
+	// refuse, when set, names the reads that fail at once with SSH_FX_FAILURE, as
+	// on a server that takes only so many at a time.
+	refuse func(channel *peerChannel, request string) bool
+	// maxChannels is how many channels the client may have at a time, 0 for any
+	// number. The peer refuses the others.
 	maxChannels int
 	// ignoreClose leaves the client's channel closes unanswered.
 	ignoreClose bool
@@ -41,9 +45,9 @@ type scriptedPeer struct {
 	out     *byteQueue // whole packets for the client
 	gone    chan struct{}
 
-	mu             sync.Mutex
-	channels       []*peerChannel // the nth has the peer's id n
-	opened, closed int
+	mu                      sync.Mutex
+	channels                []*peerChannel // the nth has the peer's id n
+	opened, refused, closed int
 }
 
 // heldRequest is a request the peer keeps to itself until answer is closed.
@@ -288,8 +292,12 @@ func (peer *scriptedPeer) open(message peerOpen) {
 	peer.opened++
 	peer.channels = append(peer.channels, channel)
 	n := peer.opened
+	refuse := peer.maxChannels > 0 && n-peer.refused-peer.closed > peer.maxChannels
+	if refuse {
+		peer.refused++
+	}
 	peer.mu.Unlock()
-	if peer.maxChannels > 0 && n > peer.maxChannels {
+	if refuse {
 		peer.send(peerRefuse{Recipient: message.Sender, Reason: uint32(ssh.ConnectionFailed), Message: "open failed"})
 		return
 	}
@@ -340,8 +348,8 @@ func (channel *peerChannel) listFolder(command string) {
 	channel.close()
 }
 
-// serveSFTP puts a real SFTP server behind the requests the script holds back. It
-// has the files of /etc in a folder of the peer's root, not in the machine's own.
+// serveSFTP puts a real SFTP server behind the requests the script holds back. The
+// peer's root is the root of it, so /etc is a folder in there.
 func (channel *peerChannel) serveSFTP() {
 	passed := newByteQueue()
 	go func() {
@@ -351,17 +359,16 @@ func (channel *peerChannel) serveSFTP() {
 			if err != nil {
 				return
 			}
-			var open openFile
-			if ssh.Unmarshal(packet, &open) == nil && strings.HasPrefix(open.Path, "/etc/") {
-				open.Path = open.Path[1:]
-				packet = ssh.Marshal(open)
-			}
 			pass := func() bool {
-				proceed := channel.peer.proceed(describeSFTP(packet))
-				if proceed {
-					_, _ = passed.Write(framed(packet))
+				request := describeSFTP(packet)
+				if refuse := channel.peer.refuse; refuse != nil && refuse(channel, request) {
+					const handle = 1 + 4 + 4 // behind the type, the id and its length
+					packet[handle] = '?'     // which the server never gave out
+				} else if !channel.peer.proceed(request) {
+					return false
 				}
-				return proceed
+				_, _ = passed.Write(framed(packet))
+				return true
 			}
 			if channel.peer.atOnce {
 				go pass()
@@ -370,25 +377,63 @@ func (channel *peerChannel) serveSFTP() {
 			}
 		}
 	}()
-	server, err := sftp.NewServer(struct {
+	files := ownedFiles(channel.peer.root)
+	server := sftp.NewRequestServer(struct {
 		io.Reader
 		io.Writer
 		io.Closer
-	}{passed, channel, passed}, sftp.WithServerWorkingDirectory(channel.peer.root))
-	if err == nil {
-		_ = server.Serve()
-		_ = server.Close()
-	}
+	}{passed, channel, passed}, sftp.Handlers{FileGet: files, FileList: files})
+	_ = server.Serve()
+	_ = server.Close()
 }
 
-type openFile struct {
-	ID   uint32 `sshtype:"3"`
-	Path string
-	Rest []byte `ssh:"rest"`
+// ownedFiles serves the files of a folder and says that user 0 and group 0 own
+// them. The server that pkg/sftp has for the disk states no owner on Windows.
+type ownedFiles string
+
+func (root ownedFiles) Fileread(request *sftp.Request) (io.ReaderAt, error) {
+	return os.Open(filepath.Join(string(root), request.Filepath))
 }
+
+func (root ownedFiles) Filelist(request *sftp.Request) (sftp.ListerAt, error) {
+	name := filepath.Join(string(root), request.Filepath)
+	if request.Method != "List" {
+		info, err := os.Stat(name)
+		return ownedInfos{info}, err
+	}
+	folder, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer folder.Close()
+	infos, err := folder.Readdir(-1)
+	return ownedInfos(infos), err
+}
+
+type ownedInfos []os.FileInfo
+
+func (infos ownedInfos) ListAt(into []os.FileInfo, offset int64) (n int, err error) {
+	for _, info := range infos[min(offset, int64(len(infos))):] {
+		if n == len(into) {
+			return n, nil
+		}
+		into[n] = ownedInfo{info}
+		n++
+	}
+	return n, io.EOF
+}
+
+type ownedInfo struct{ os.FileInfo }
+
+func (ownedInfo) Uid() uint32 { return 0 }
+func (ownedInfo) Gid() uint32 { return 0 }
 
 func describeSFTP(packet []byte) string {
-	var open openFile
+	var open struct {
+		ID   uint32 `sshtype:"3"`
+		Path string
+		Rest []byte `ssh:"rest"`
+	}
 	var read struct {
 		ID     uint32 `sshtype:"5"`
 		Handle string

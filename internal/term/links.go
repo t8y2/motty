@@ -298,12 +298,12 @@ func (t *Terminal) linkPaneEdges(line *line, left, right int) bool {
 // linkCellRune is the character shown at column, the wide character for the
 // second cell of one; hidden and empty cells read as a space.
 func linkCellRune(line *line, column int) rune {
-	if column < 0 || column >= len(line.cells) {
+	if column < 0 || column >= line.cellCount() {
 		return ' '
 	}
-	cell := line.cells[column]
+	cell := line.cellAt(column)
 	if cell.Attr&WideTail != 0 && column > 0 {
-		cell = line.cells[column-1]
+		cell = line.cellAt(column - 1)
 	}
 	if cell.R == 0 || cell.Attr&Hidden != 0 {
 		return ' '
@@ -368,7 +368,7 @@ func (t *Terminal) scanLinks(scanner *linkScanner, first, last int, pane linkPan
 		}
 		mark := 0
 		for column := from; column < used; column++ {
-			cell := line.cells[column]
+			cell := line.cellAt(column)
 			if cell.Attr&WideTail != 0 {
 				continue
 			}

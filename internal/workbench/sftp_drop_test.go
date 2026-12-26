@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -11,6 +12,49 @@ import (
 	"motty/internal/i18n"
 	"motty/internal/sftpclient"
 )
+
+func TestLocalTerminalDropRejectsWholeBatchWithControlCharacters(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	session.HostID = localHostID
+	for _, path := range []string{"/docs/a\nb", "/a\rb/docs", "/docs/a\x1bb", "/docs/a\x7fb"} {
+		if !dropFilesOnTerminal(t, state, session, "/docs/ok", path).Handled {
+			t.Fatal("terminal did not consume the drop")
+		}
+		if got := shell.typed(); got != "" {
+			t.Fatalf("drop with %q wrote %q", path, got)
+		}
+	}
+	dropFilesOnTerminal(t, state, session, "/docs/ok", "/docs/项目 A")
+	want := "'/docs/ok' '/docs/项目 A' "
+	if runtime.GOOS == "windows" {
+		want = "\"/docs/ok\" \"/docs/项目 A\" "
+	}
+	if got := shell.typed(); got != want {
+		t.Fatalf("valid drop wrote %q, want %q", got, want)
+	}
+}
+
+func TestInsertSFTPPathsRejectsControlsBeforeWriting(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	session, _ := state.sessionByIDPointer(state.activeSessionID)
+	for _, local := range []bool{false, true} {
+		if local {
+			session.HostID = localHostID
+		}
+		for _, tc := range []struct{ dir, name string }{
+			{"/docs", "a\rb"},
+			{"/docs", "a\tb"},
+			{"/a\nb", "notes"},
+		} {
+			entries := []sftpclient.Entry{{Name: "ok"}, {Name: tc.name}}
+			sent := state.insertSFTPPaths(session, local, tc.dir, entries)
+			if sent || shell.typed() != "" {
+				t.Fatalf("local=%v, dir=%q, name=%q: sent=%v, wrote %q", local, tc.dir, tc.name, sent, shell.typed())
+			}
+		}
+	}
+}
 
 func TestDropOnLocalSideCopiesIntoFolderRowWithoutUploading(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
@@ -243,10 +287,8 @@ func TestDroppingAFileOnAnInteractiveOnlyTerminalExplainsWhyItCannotUpload(t *te
 func TestDroppingARecordingOutsideTerminalsStillPlaysIt(t *testing.T) {
 	state, _, _, _ := liveSession(t)
 	state.activeSection = sectionHosts
-	recording := terminalRecording{
-		cols: 80, rows: 24,
-		events: []terminalRecordingEvent{{direction: terminalRecordingOutput, data: []byte("hello\r\n")}},
-	}
+	recording := terminalRecording{cols: 80, rows: 24, active: true}
+	recording.append(0, terminalRecordingOutput, []byte("hello\r\n"))
 	path := filepath.Join(t.TempDir(), "demo.cast")
 	if err := os.WriteFile(path, encodeAsciicast(&recording, "demo"), 0o600); err != nil {
 		t.Fatal(err)

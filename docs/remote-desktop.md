@@ -283,6 +283,13 @@ DesktopSize and ExtendedDesktopSize; pointer, key and cut-text messages.
   the rectangle, RRE sub-rectangles at most the pixels), every rectangle and copy
   must lie inside the desktop, and decoders read no further than the structure
   they decode. Fuzz tests cover the message loop, ZRLE tiles and the handshake.
+* **Scrolling**: macOS Screen Sharing scrolls one point per RFB wheel notch,
+  while other servers scroll lines. A session that recognizes it (Apple's RFB
+  003.889 banner, Apple Remote Desktop authentication, or its DisplayInfo2
+  displays) sends a scroll gesture as one notch per logical pixel, paced at
+  2000 notches a second, the rate the server keeps up with without scrolling
+  on after the fingers stop; a classic wheel notch still moves the 40 logical
+  pixels of a notch. Other servers keep one notch per 40 logical pixels.
 * The remote cursor is drawn by the server into the framebuffer (the cursor
   pseudo-encoding is not requested). The local pointer over the picture is a
   crosshair.
@@ -300,8 +307,13 @@ DesktopSize and ExtendedDesktopSize; pointer, key and cut-text messages.
   clipboard clears it. On Windows a new clipboard sequence also identifies
   a new copy of the same text. When that signal is unavailable, use Paste.
   Servers that support Extended Clipboard (TigerVNC, libvncserver and
-  compatible servers) exchange UTF-8. Other servers use Latin-1 and receive
-  `?` for characters outside that range.
+  compatible servers) exchange UTF-8. macOS Screen Sharing uses its own
+  pasteboard messages (ViewerInfo, AutoPasteboard, MiscStatus, ClipboardFetch
+  and ClipboardSend) and exchanges UTF-8 in both directions; Motty starts
+  monitoring it when sharing is on, stops it when sharing is off, and keeps a
+  copy made while sharing was off from replacing the local clipboard when
+  sharing resumes. Other servers use Latin-1 and receive `?` for characters
+  outside that range.
 * Quality and bandwidth (host editor, **Quality and bandwidth**): the colour
   depth asked from the server (32 bits by default, or 16 as 5-6-5, or 8 as
   3-3-2; every decoder widens the pixels back to 32 bits, so a smaller format
@@ -848,6 +860,15 @@ byte budget: stride and rows are rounded to macroblocks, with two bytes of
 chroma per pixel block. The GPU texture decoder only handles AVC420; a surface
 that receives AVC444 moves to the CPU surface path, tells the display to drop
 its texture layer, and repaints from the surface.
+
+AVC420 is requested only through the v10.x capability sets; the v8.1 set
+carries SMALL_CACHE alone. A server limited to RDPGFX 8.1 (Windows 8.1,
+Server 2012 R2) therefore paints with ClearCodec, RemoteFX or
+progressive RemoteFX instead, as with current mstsc, which also does not
+request AVC420 in v8.1. Telling such a server to use H.264 ends the session with
+0x112F when its server-side encoder fails: Server 2012 R2 limits H.264 to
+2048 pixels per side and some virtual machines have no usable encoder.
+Servers that support v10.x still negotiate H.264 and AVC444 there.
 
 ### Shared folder
 

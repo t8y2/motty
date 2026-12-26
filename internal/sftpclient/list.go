@@ -127,7 +127,7 @@ func (worker *Worker) finishListing(listing *pendingList) {
 func (worker *Worker) readListing(next request, result Result) Result {
 	listing := next.listing
 	for reopened := false; ; reopened = true {
-		sub, err := worker.acquire(listing.ctx, func(sub *subsystem) {
+		sub, err := worker.acquire(listing.ctx, false, func(sub *subsystem) {
 			listing.on, listing.asked = sub, time.Now()
 		})
 		if err != nil {
@@ -141,7 +141,7 @@ func (worker *Worker) readListing(next request, result Result) Result {
 		if result.Err == nil || listing.ctx.Err() != nil || (!worker.ended(sub) && !isDeadRemote(sub.remote, result.Err)) {
 			return result
 		}
-		worker.drop(sub)
+		worker.drop(sub, result.Err)
 		if reopened {
 			return result
 		}

@@ -133,6 +133,37 @@ func (s *State) routeHelp(v string) {
 
 var hitRouteTabSelect = tree.ID(settingsHits, "ai-route-tab-select")
 
+// The inner tabs of the AI routing settings page.
+const (
+	routeSettingsFailover = iota
+	routeSettingsSchedule
+	routeSettingsGeneral
+	routeSettingsHistory
+)
+
+func (s *State) routeSettingsPolicy() routing.Policy {
+	if draft := s.ai.routes.editor.draft; draft != nil {
+		return *draft
+	}
+	return s.ai.routes.Policy
+}
+
+// showRouteSettingsTab shows one inner tab of the AI routing page, at its top,
+// without changing the saved settings sub-page. Search results use it to place
+// a result on an inner tab before the page lays out the anchor.
+func (s *State) showRouteSettingsTab(tab int) bool {
+	ed := &s.ai.routes.editor
+	if ed.tab == tab {
+		return false
+	}
+	ed.tab = tab
+	s.settingsScroll = 0
+	s.closeSettingsDemo()
+	s.settings.pageMotion = gfx.Motion{}
+	s.schemeBrowserOpen = false
+	return true
+}
+
 func (s *State) paintRoutes(page *settingsPage) {
 	s.refreshRoutes()
 	r := &s.ai.routes
@@ -150,7 +181,7 @@ func (s *State) paintRoutes(page *settingsPage) {
 	p := ed.draft
 	defer s.applyRouteChanges()
 	tabs := []string{t("Failover", "故障转移"), t("Schedule", "时段路由"), t("General", "通用设置"), t("History", "路由日志")}
-	ids := []int{0, 1, 2, 3}
+	ids := []int{routeSettingsFailover, routeSettingsSchedule, routeSettingsGeneral, routeSettingsHistory}
 	full := func(i int) string { return tabs[i] }
 	label := full
 	if !settingsTabStripFits(page, ids, label) {
@@ -164,7 +195,7 @@ func (s *State) paintRoutes(page *settingsPage) {
 	}
 	warning := t("Check tool, image and context support. Switching providers shares context and may incur extra charges.", "请确认模型支持所需工具、图片和上下文长度。跨服务商切换会发送会话上下文，可能增加费用。")
 	switch ed.tab {
-	case 0:
+	case routeSettingsFailover:
 		s.routeMode(page, &p.Fail, &p.Sources, tabs[0], t("Retry failed requests with a backup model.", "请求失败时，使用备用模型继续当前任务。"))
 		page.group(t("Backup priority", "备用模型优先级"), func() {
 
@@ -194,10 +225,10 @@ func (s *State) paintRoutes(page *settingsPage) {
 			}
 			routeSwitch(page, &p.Return, t("Automatically return when idle", "恢复后空闲时自动切回"), t("When idle, start a cancellable countdown. When off, locked or rate-limited, ask first.", "探测通过且等待输入时开始倒计时，可取消。关闭、已锁定或达到切换上限时，仅提示手动切回。"), !p.Probe)
 		})
-	case 1:
+	case routeSettingsSchedule:
 		s.routeMode(page, &p.Schedule, &p.Timed, tabs[1], t("Use the preferred model for each time window.", "在指定时段优先使用对应模型。"))
 		page.group(t("Time windows", "时段优先级"), func() { routeBlock(func() { s.routeSlots(p, page.width); s.routeHelp(warning) }) })
-	case 2:
+	case routeSettingsGeneral:
 		page.group(t("Conversation", "会话策略"), func() {
 			page.lineWith(t("Session affinity", "保持会话模型（会话亲和性）"), t("Keep using the new model to reduce switches and extra token costs. Other chats are unaffected.", "模型切换后，当前会话将继续使用新模型，减少重复切换和额外的 Token 费用。其他会话不受影响。"), 110, func() { ui.Text(t("Always on", "始终启用")).Color(s.pal.muted) })
 			ed.number(page, 2, t("Countdown (s)", "自动切换倒计时（秒）"), t("Click the input box to require confirmation.", "点击输入框将取消倒计时，改为手动确认。"), &p.Delay, 600)
@@ -208,7 +239,7 @@ func (s *State) paintRoutes(page *settingsPage) {
 			routeSwitch(page, &p.Log, t("Record events", "记录路由事件"), t("Record model changes and recovery checks.", "记录模型切换和恢复探测结果。"), false)
 			ed.number(page, 5, t("Retention (days)", "保留天数"), "", &p.Days, 365)
 		})
-	case 3:
+	case routeSettingsHistory:
 		page.group("", func() {
 			routeSwitch(page, &ed.only, t("This conversation", "仅当前会话"), t("Filter the history and export by conversation.", "仅显示和导出当前会话的记录。"), false)
 			routeBlock(func() {

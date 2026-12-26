@@ -31,12 +31,23 @@ type terminalRecordingEvent struct {
 	data      []byte
 }
 
+// A live recording keeps the timing of every read and key, including
+// one-byte fragments. Index bytes within 64 KiB blocks instead of keeping
+// one slice header and allocation per event. The limits bound both indices
+// to 0..65535 and a non-empty event always starts before its block ends.
+type recordingSpan struct {
+	at           time.Duration
+	block, start uint16
+	direction    terminalRecordingDirection
+}
+
 type terminalRecording struct {
 	started   time.Duration
 	wall      time.Time // when it started, for the exported file
 	cols      int       // the screen size when it started
 	rows      int
-	events    []terminalRecordingEvent
+	events    []recordingSpan
+	blocks    [][]byte
 	bytes     int
 	active    bool
 	stopped   bool // the user stopped it; a reconnect must not restart it
@@ -83,11 +94,34 @@ func (recording *terminalRecording) append(now time.Duration, direction terminal
 			recording.truncated = true
 			return
 		}
-		chunk := append([]byte(nil), data[:length]...)
-		recording.events = append(recording.events, terminalRecordingEvent{at: at, direction: direction, data: chunk})
+		block := len(recording.blocks) - 1
+		if block < 0 || len(recording.blocks[block])+length > terminalRecordingMaxChunk {
+			block++
+			recording.blocks = append(recording.blocks, nil)
+		}
+		start := len(recording.blocks[block])
+		recording.blocks[block] = append(recording.blocks[block], data[:length]...)
+		// Double up to the event limit so a long stream of keystrokes
+		// copies fewer spans and never allocates past the cap.
+		if len(recording.events) == cap(recording.events) {
+			spans := make([]recordingSpan, len(recording.events), min(terminalRecordingMaxEvents, max(64, 2*len(recording.events))))
+			copy(spans, recording.events)
+			recording.events = spans
+		}
+		recording.events = append(recording.events, recordingSpan{at: at, block: uint16(block), start: uint16(start), direction: direction})
 		recording.bytes += length
 		data = data[length:]
 	}
+}
+
+func (recording *terminalRecording) eventData(index int) []byte {
+	span := recording.events[index]
+	block := recording.blocks[span.block]
+	end := len(block)
+	if index+1 < len(recording.events) && recording.events[index+1].block == span.block {
+		end = int(recording.events[index+1].start)
+	}
+	return block[span.start:end:end]
 }
 
 func replayTerminalRecording(data []byte, apply func(time.Duration, terminalRecordingDirection, []byte) error) error {
