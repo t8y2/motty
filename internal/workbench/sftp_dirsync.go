@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/text"
@@ -824,17 +823,22 @@ func (w *sftpWindow) prepareDirectSyncRunner(srcEp, dstEp dirSyncEndpoint, enabl
 
 // buildSameServerDirectSyncScript stages each regular file directly inside its
 // target parent directory (so staging always lives on the actual target
-// filesystem, even across nested mount points) and requires rename-only
-// publication via POSIX rename(2) (python3 os.replace, perl rename, or python
-// os.rename) so cross-device moves never silently fall back to cp -a.
+// filesystem, even across nested mount points) and publishes via a strict
+// rename-only/link-only helper (python3, perl, or python) that revalidates the
+// compared destination at the publish boundary (expected absence for new files
+// via atomic link+unlink, or matching regular-file size and mtime for updates
+// via os.replace/rename) without ever falling back to mv's EXDEV copy.
 // If no rename-only tool is available, the script reports motty-direct-no-rename
 // before creating or modifying anything so the caller falls back to SFTP.
 func buildSameServerDirectSyncScript(srcRoot, dstRoot string, items []sftpclient.SyncPlanItem) string {
 	type stagedFile struct {
-		varName string
-		srcPath string
-		relPath string
-		relDir  string
+		varName      string
+		srcPath      string
+		relPath      string
+		relDir       string
+		expectAbsent bool
+		expectSize   int64
+		expectMtime  int64
 	}
 	var dirs []string
 	var files []stagedFile
@@ -847,24 +851,89 @@ func buildSameServerDirectSyncScript(srcRoot, dstRoot string, items []sftpclient
 		if relDir == "." {
 			relDir = ""
 		}
+		expectAbsent := item.Action == sftpclient.SyncActionCopy && item.Dest == nil
+		var expSize, expMtime int64
+		expMtime = -1
+		if !expectAbsent && item.Dest != nil {
+			expSize = item.Dest.Size
+			if !item.Dest.ModTime.IsZero() {
+				expMtime = item.Dest.ModTime.Unix()
+			}
+		}
 		files = append(files, stagedFile{
-			varName: fmt.Sprintf("st_%d", len(files)),
-			srcPath: path.Join(srcRoot, item.RelPath),
-			relPath: item.RelPath,
-			relDir:  relDir,
+			varName:      fmt.Sprintf("st_%d", len(files)),
+			srcPath:      path.Join(srcRoot, item.RelPath),
+			relPath:      item.RelPath,
+			relDir:       relDir,
+			expectAbsent: expectAbsent,
+			expectSize:   expSize,
+			expectMtime:  expMtime,
 		})
 	}
 
+	const pyPublish = `import errno,os,stat,sys
+stage,dst,mode,es,em=sys.argv[1],sys.argv[2],sys.argv[3],int(sys.argv[4]),int(sys.argv[5])
+if mode=="absent":
+ try:
+  os.lstat(dst)
+  sys.stderr.write("motty-direct-dest-changed: destination exists\n")
+  sys.exit(2)
+ except OSError as e:
+  if e.errno!=errno.ENOENT:
+   raise
+ try:
+  os.link(stage,dst)
+ except OSError as e:
+  if e.errno==errno.EEXIST:
+   sys.stderr.write("motty-direct-dest-changed: destination created during transfer\n")
+   sys.exit(2)
+  if e.errno in (errno.EPERM,getattr(errno,"ENOTSUP",-1),getattr(errno,"EOPNOTSUPP",-1),errno.ENOSYS):
+   sys.stderr.write("motty-direct-no-rename\n")
+   sys.exit(3)
+  raise
+ os.unlink(stage)
+else:
+ try:
+  st=os.lstat(dst)
+ except OSError as e:
+  if e.errno==errno.ENOENT:
+   sys.stderr.write("motty-direct-dest-changed: destination removed\n")
+   sys.exit(2)
+  raise
+ if not stat.S_ISREG(st.st_mode) or st.st_size!=es or (em>=0 and int(st.st_mtime)!=em):
+  sys.stderr.write("motty-direct-dest-changed: destination changed\n")
+  sys.exit(2)
+ os.replace(stage,dst) if hasattr(os,"replace") else os.rename(stage,dst)`
+
+	const perlPublish = `use Errno qw(ENOENT EEXIST EPERM ENOSYS);
+my ($stage,$dst,$mode,$es,$em)=@ARGV;
+if ($mode eq "absent") {
+ if (lstat($dst)) { print STDERR "motty-direct-dest-changed: destination exists\n"; exit 2; }
+ if (!link($stage,$dst)) {
+  if ($! == EEXIST) { print STDERR "motty-direct-dest-changed: destination created during transfer\n"; exit 2; }
+  if ($! == EPERM || $! == ENOSYS) { print STDERR "motty-direct-no-rename\n"; exit 3; }
+  die "link: $!\n";
+ }
+ unlink($stage) or die "unlink: $!\n";
+} else {
+ my @st=lstat($dst);
+ if (!@st) { print STDERR "motty-direct-dest-changed: destination removed\n"; exit 2; }
+ if (!(-f _ && !-l _) || $st[7]!=$es || ($em>=0 && int($st[9])!=$em)) {
+  print STDERR "motty-direct-dest-changed: destination changed\n"; exit 2;
+ }
+ rename($stage,$dst) or die "rename: $!\n";
+}`
+
 	var b strings.Builder
 	b.WriteString("set -u\nexport LC_ALL=C\n")
-	// Require a rename-only publisher (literal rename(2), never mv's EXDEV copy
-	// fallback) before touching the destination.
+	// Require a rename-only publisher with publish-boundary destination checks
+	// (literal link+unlink / rename(2), never mv's EXDEV copy fallback).
 	b.WriteString("if command -v python3 >/dev/null 2>&1; then\n")
-	b.WriteString("  publish_rename() { python3 -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' \"$1\" \"$2\"; }\n")
+	b.WriteString("  publish_checked() { python3 -c " + shellQuote(pyPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\"; }\n")
 	b.WriteString("elif command -v perl >/dev/null 2>&1; then\n")
-	b.WriteString("  publish_rename() { perl -e 'rename($ARGV[0], $ARGV[1]) or die \"rename: $!\\n\"' \"$1\" \"$2\"; }\n")
+	b.WriteString("  publish_checked() { perl -e " + shellQuote(perlPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\"; }\n")
 	b.WriteString("elif command -v python >/dev/null 2>&1; then\n")
-	b.WriteString("  publish_rename() { python -c 'import os,sys; os.rename(sys.argv[1], sys.argv[2])' \"$1\" \"$2\"; }\n")
+	b.WriteString("  publish_checked() { python -c " + shellQuote(pyPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\"; }\n")
 	b.WriteString("else\n")
 	b.WriteString("  echo motty-direct-no-rename\n")
 	b.WriteString("  exit 1\n")
@@ -909,7 +978,7 @@ func buildSameServerDirectSyncScript(srcRoot, dstRoot string, items []sftpclient
 	}
 
 	// Phase 2: create directories and publish every staged sibling via strict
-	// rename(2) without ever falling back to copying across filesystems.
+	// rename(2)/link(2) after revalidating destination identity at publish time.
 	b.WriteString("echo motty-direct-sync-started\n")
 	for _, relDir := range dirs {
 		dstRel := "./" + relDir
@@ -917,7 +986,12 @@ func buildSameServerDirectSyncScript(srcRoot, dstRoot string, items []sftpclient
 	}
 	for _, f := range files {
 		dstRel := "./" + f.relPath
-		b.WriteString("publish_rename \"$" + f.varName + "\" " + shellQuote(dstRel) + " || exit 1\n")
+		mode := "file"
+		if f.expectAbsent {
+			mode = "absent"
+		}
+		b.WriteString(fmt.Sprintf("publish_checked \"$%s\" %s %s %d %d || exit $?\n",
+			f.varName, shellQuote(dstRel), mode, f.expectSize, f.expectMtime))
 		b.WriteString(f.varName + "=\n")
 	}
 	return b.String()
@@ -931,10 +1005,17 @@ func runSameServerDirectSync(ctx context.Context, exec func(context.Context, str
 		if item.TypeMismatch {
 			return sftpclient.ErrDirectUnsupported
 		}
+		// Updates must carry compared destination metadata so the publisher can
+		// revalidate destination identity before replacing.
+		if !item.IsDir && item.Action == sftpclient.SyncActionUpdate && item.Dest == nil {
+			return sftpclient.ErrDirectUnsupported
+		}
 	}
 	script := buildSameServerDirectSyncScript(srcRoot, dstRoot, items)
 	result, err := exec(ctx, "sh -c "+shellQuote(script), 4096)
 	stdout := string(result.Stdout)
+	stderr := string(result.Stderr)
+	combined := stdout + "\n" + stderr
 	started := strings.Contains(stdout, "motty-direct-sync-started")
 	if err != nil {
 		if !started && (errors.Is(err, sshconn.ErrCommandRefused) || errors.Is(err, sshconn.ErrInteractiveOnly)) {
@@ -943,10 +1024,20 @@ func runSameServerDirectSync(ctx context.Context, exec func(context.Context, str
 		return err
 	}
 	if result.ExitCode != 0 {
-		if !started && (strings.Contains(stdout, "motty-direct-type-conflict") || strings.Contains(stdout, "motty-direct-no-rename")) {
+		if strings.Contains(combined, "motty-direct-dest-changed") {
+			detail := strings.TrimSpace(stderr)
+			if detail == "" {
+				detail = strings.TrimSpace(stdout)
+			}
+			return fmt.Errorf("%w: %s", sftpclient.ErrSyncDestChanged, detail)
+		}
+		if strings.Contains(combined, "motty-direct-no-rename") && (!started || result.ExitCode == 3) {
 			return sftpclient.ErrDirectUnsupported
 		}
-		detail := strings.TrimSpace(string(result.Stderr))
+		if !started && strings.Contains(stdout, "motty-direct-type-conflict") {
+			return sftpclient.ErrDirectUnsupported
+		}
+		detail := strings.TrimSpace(stderr)
 		if detail == "" {
 			detail = strings.TrimSpace(stdout)
 		}
@@ -991,74 +1082,11 @@ func buildDirectSyncScript(srcRoot, dstRoot, target string, port int, knownHosts
 }
 
 func runRemoteDirectSync(ctx context.Context, runner directCopyRunner, srcRoot, dstRoot, target string, port int, records string, items []sftpclient.SyncPlanItem, report func(int64, int64)) error {
-	if !path.IsAbs(srcRoot) || !path.IsAbs(dstRoot) {
-		return sftpclient.ErrDirectUnsupported
-	}
-	var manifest strings.Builder
-	for _, item := range items {
-		if item.TypeMismatch {
-			return sftpclient.ErrDirectUnsupported
-		}
-		manifest.WriteString(item.RelPath)
-		manifest.WriteByte(0)
-	}
-	written, err := runner.RunCommandInput(ctx,
-		`sh -c 'umask 077; file=$(mktemp "${TMPDIR:-/tmp}/.motty-known_hosts.XXXXXX") && cat >"$file" && printf "%s\n" "$file"'`,
-		[]byte(records), 512)
-	if err != nil {
-		return fmt.Errorf("%w: %v", sftpclient.ErrDirectUnsupported, err)
-	}
-	knownHosts := strings.TrimSpace(string(written))
-	if knownHosts == "" || strings.ContainsRune(knownHosts, '\n') {
-		return sftpclient.ErrDirectUnsupported
-	}
-	filesList := knownHosts + ".files"
-	cleanup := func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		cmd := "sh -c " + shellQuote("rm -f -- "+shellQuote(knownHosts)+" "+shellQuote(filesList)+" "+shellQuote(knownHosts+".rc"))
-		_, _ = runner.RunCommandInput(cleanupCtx, cmd, nil, 64)
-	}
-	scriptDone := false
-	defer func() {
-		if !scriptDone {
-			cleanup()
-		}
-	}()
-	if _, err := runner.RunCommandInput(ctx,
-		"sh -c "+shellQuote("umask 077; cat >"+shellQuote(filesList)),
-		[]byte(manifest.String()), 256); err != nil {
-		return fmt.Errorf("%w: %v", sftpclient.ErrDirectUnsupported, err)
-	}
-	script := buildDirectSyncScript(srcRoot, dstRoot, target, port, knownHosts, filesList)
-	unsupported := false
-	started := false
-	err = runner.StreamCommandAgentForwarded(ctx, "sh -c "+shellQuote(script), 4096, func(line []byte) bool {
-		text := string(line)
-		if strings.Contains(text, "motty-direct-unsupported") {
-			unsupported = true
-		}
-		if strings.Contains(text, "motty-direct-started") {
-			started = true
-		}
-		if report != nil {
-			if p, ok := parseRsyncProgress(text); ok {
-				report(p.BytesDone, p.BytesTotal)
-			}
-		}
-		return ctx.Err() == nil
-	})
-	if err != nil {
-		if ctx.Err() != nil {
-			return sftpclient.ErrCanceled
-		}
-		if unsupported || !started {
-			return fmt.Errorf("%w: %v", sftpclient.ErrDirectUnsupported, err)
-		}
-		return err
-	}
-	scriptDone = true
-	return nil
+	// Cross-server rsync cannot revalidate each compared destination's exact
+	// (size, mtime) or fail on newly appearing files at the publish boundary.
+	// Return ErrDirectUnsupported so runDirectThenRelaySync routes through the
+	// relayed SFTP path, which enforces publish-boundary identity checks.
+	return sftpclient.ErrDirectUnsupported
 }
 
 func formatSyncDiffMeta(item *sftpclient.SyncPlanItem) string {

@@ -919,23 +919,21 @@ func syncEnsureDir(srcLocal bool, srcRemote Remote, srcRoot string, destLocal bo
 		if err != nil {
 			return err
 		}
-		if typeMismatch {
-			if info, err := os.Lstat(target); err == nil && !info.IsDir() {
+		if !typeMismatch {
+			if info, statErr := os.Lstat(target); statErr == nil {
 				if info.Mode()&os.ModeSymlink != 0 {
 					return fmt.Errorf("%w: %s", ErrSymbolicLink, target)
 				}
-				if err := verifySourceDirReadable(srcLocal, srcRemote, srcRoot, rel); err != nil {
-					return fmt.Errorf("sftp: source directory %s is unreadable: %w", rel, err)
+				if !info.IsDir() {
+					return fmt.Errorf("%w: %s (expected absent or directory)", ErrSyncDestChanged, target)
 				}
-				if err := verifyDestIdentity(target, info, item.Dest); err != nil {
-					return err
-				}
-				if err := os.Remove(target); err != nil {
-					return err
-				}
+				return nil
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				return statErr
 			}
+			return os.MkdirAll(target, mode|0o700)
 		}
-		return os.MkdirAll(target, mode|0o700)
+		return syncReplaceLocalFileWithDir(srcLocal, srcRemote, srcRoot, target, rel, mode, item.Dest)
 	}
 	target, err := joinRemoteWithin(dstRoot, rel)
 	if err != nil {
@@ -944,30 +942,168 @@ func syncEnsureDir(srcLocal bool, srcRemote Remote, srcRoot string, destLocal bo
 	if err := ensureRemoteParentDirs(dstRemote, dstRoot, path.Dir(rel)); err != nil {
 		return err
 	}
-	if typeMismatch {
-		if info, exists, err := remoteLstat(dstRemote, target); err == nil && exists && !info.IsDir() {
+	if !typeMismatch {
+		if info, exists, err := remoteLstat(dstRemote, target); err != nil {
+			return err
+		} else if exists {
 			if info.Mode()&os.ModeSymlink != 0 {
 				return fmt.Errorf("%w: %s", ErrSymbolicLink, target)
 			}
-			if err := verifySourceDirReadable(srcLocal, srcRemote, srcRoot, rel); err != nil {
-				return fmt.Errorf("sftp: source directory %s is unreadable: %w", rel, err)
+			if !info.IsDir() {
+				return fmt.Errorf("%w: %s (expected absent or directory)", ErrSyncDestChanged, target)
 			}
-			if err := verifyDestIdentity(target, info, item.Dest); err != nil {
-				return err
-			}
-			if err := dstRemote.Remove(target); err != nil {
-				return err
-			}
+			return nil
 		}
+		_, _, err = ensureRemoteDirectory(dstRemote, target)
+		if err != nil {
+			return err
+		}
+		if source != nil && source.Mode.Perm() != 0 {
+			_ = dstRemote.Chmod(target, source.Mode.Perm())
+		}
+		return nil
 	}
-	_, _, err = ensureRemoteDirectory(dstRemote, target)
+	return syncReplaceRemoteFileWithDir(srcLocal, srcRemote, srcRoot, dstRemote, target, rel, mode, source, item.Dest)
+}
+
+// syncReplaceLocalFileWithDir stages a fresh directory beside target before
+// touching the colliding destination file, moves the file aside only once the
+// replacement is ready, and restores it if publishing the directory fails.
+func syncReplaceLocalFileWithDir(srcLocal bool, srcRemote Remote, srcRoot, target, rel string, mode os.FileMode, expectedDest *SyncEntry) error {
+	if err := verifySourceDirReadable(srcLocal, srcRemote, srcRoot, rel); err != nil {
+		return fmt.Errorf("sftp: source directory %s is unreadable: %w", rel, err)
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: %s (removed since comparison)", ErrSyncDestChanged, target)
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s", ErrSymbolicLink, target)
+	}
+	if err := verifyDestIdentity(target, info, expectedDest); err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return nil
+	}
+
+	parent := filepath.Dir(target)
+	stageDir, err := os.MkdirTemp(parent, ".motty-sync-dir-*")
 	if err != nil {
 		return err
 	}
+	stagePublished := false
+	defer func() {
+		if !stagePublished {
+			_ = os.Remove(stageDir)
+		}
+	}()
+	_ = os.Chmod(stageDir, mode|0o700)
+
+	// Revalidate the colliding file at the publish boundary before moving it aside.
+	live, err := os.Lstat(target)
+	if err != nil {
+		return fmt.Errorf("%w: %s (changed before publish)", ErrSyncDestChanged, target)
+	}
+	if live.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s", ErrSymbolicLink, target)
+	}
+	if err := verifyDestIdentity(target, live, expectedDest); err != nil {
+		return err
+	}
+
+	aside := localSyncAsideName(target)
+	if err := os.Rename(target, aside); err != nil {
+		return fmt.Errorf("sftp: move existing file aside: %w", err)
+	}
+	if err := os.Rename(stageDir, target); err != nil {
+		if restoreErr := os.Rename(aside, target); restoreErr != nil {
+			return fmt.Errorf("sftp: publish directory %s: %w; previous file kept as %s: %v", target, err, aside, restoreErr)
+		}
+		return fmt.Errorf("sftp: publish directory %s: %w", target, err)
+	}
+	stagePublished = true
+	_ = os.Remove(aside)
+	return nil
+}
+
+// syncReplaceRemoteFileWithDir stages a fresh directory on the remote server
+// before moving the colliding file aside, and restores the file if publishing
+// the staged directory fails.
+func syncReplaceRemoteFileWithDir(srcLocal bool, srcRemote Remote, srcRoot string, dstRemote transferRemote, target, rel string, mode os.FileMode, source, expectedDest *SyncEntry) error {
+	if err := verifySourceDirReadable(srcLocal, srcRemote, srcRoot, rel); err != nil {
+		return fmt.Errorf("sftp: source directory %s is unreadable: %w", rel, err)
+	}
+	info, exists, err := remoteLstat(dstRemote, target)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("%w: %s (removed since comparison)", ErrSyncDestChanged, target)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s", ErrSymbolicLink, target)
+	}
+	if err := verifyDestIdentity(target, info, expectedDest); err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return nil
+	}
+
+	stageDir := remoteSyncStageName(target)
+	if err := dstRemote.Mkdir(stageDir); err != nil {
+		return err
+	}
+	stagePublished := false
+	defer func() {
+		if !stagePublished {
+			if remover, ok := dstRemote.(remoteDirectoryRemover); ok {
+				_ = remover.RemoveDirectory(stageDir)
+			}
+		}
+	}()
+
+	// Revalidate the colliding file right at the publish boundary.
+	live, liveExists, err := remoteLstat(dstRemote, target)
+	if err != nil {
+		return err
+	}
+	if !liveExists {
+		return fmt.Errorf("%w: %s (removed before publish)", ErrSyncDestChanged, target)
+	}
+	if live.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s", ErrSymbolicLink, target)
+	}
+	if err := verifyDestIdentity(target, live, expectedDest); err != nil {
+		return err
+	}
+
+	aside := remoteAsideName(target)
+	if err := dstRemote.Rename(target, aside); err != nil {
+		return fmt.Errorf("sftp: move existing file aside: %w", err)
+	}
+	if err := dstRemote.Rename(stageDir, target); err != nil {
+		if restoreErr := dstRemote.Rename(aside, target); restoreErr != nil {
+			return fmt.Errorf("sftp: publish directory %s: %w; previous file kept as %s: %v", target, err, aside, restoreErr)
+		}
+		return fmt.Errorf("sftp: publish directory %s: %w", target, err)
+	}
+	stagePublished = true
+	_ = dstRemote.Remove(aside)
 	if source != nil && source.Mode.Perm() != 0 {
 		_ = dstRemote.Chmod(target, source.Mode.Perm())
 	}
 	return nil
+}
+
+func localSyncAsideName(target string) string {
+	var nonce [6]byte
+	_, _ = rand.Read(nonce[:])
+	return filepath.Join(filepath.Dir(target), fmt.Sprintf(".motty-sync-aside.%s.%s", filepath.Base(target), hex.EncodeToString(nonce[:])))
 }
 
 func syncCopyFile(ctx context.Context, srcLocal bool, srcRemote Remote, srcRoot string, destLocal bool, dstRemote transferRemote, dstRoot string, item SyncPlanItem, report func(int64)) (int64, error) {
@@ -1006,13 +1142,14 @@ func syncCopyFile(ctx context.Context, srcLocal bool, srcRemote Remote, srcRoot 
 		modTime = item.Source.ModTime
 	}
 
+	expectAbsent := item.Action == SyncActionCopy && item.Dest == nil
 	if destLocal {
-		return syncWriteLocalFile(ctx, reader, dstRoot, item.RelPath, mode, modTime, item.TypeMismatch, item.Dest, report)
+		return syncWriteLocalFile(ctx, reader, dstRoot, item.RelPath, mode, modTime, item.TypeMismatch, expectAbsent, item.Dest, report)
 	}
-	return syncWriteRemoteFile(ctx, reader, dstRemote, dstRoot, item.RelPath, mode, modTime, item.TypeMismatch, item.Dest, report)
+	return syncWriteRemoteFile(ctx, reader, dstRemote, dstRoot, item.RelPath, mode, modTime, item.TypeMismatch, expectAbsent, item.Dest, report)
 }
 
-func syncWriteLocalFile(ctx context.Context, src io.Reader, dstRoot, rel string, mode os.FileMode, modTime time.Time, typeMismatch bool, expectedDest *SyncEntry, report func(int64)) (int64, error) {
+func syncWriteLocalFile(ctx context.Context, src io.Reader, dstRoot, rel string, mode os.FileMode, modTime time.Time, typeMismatch, expectAbsent bool, expectedDest *SyncEntry, report func(int64)) (int64, error) {
 	target, err := joinLocalSyncPath(dstRoot, rel)
 	if err != nil {
 		return 0, err
@@ -1020,26 +1157,12 @@ func syncWriteLocalFile(ctx context.Context, src io.Reader, dstRoot, rel string,
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return 0, err
 	}
-	if info, statErr := os.Lstat(target); statErr == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return 0, fmt.Errorf("%w: %s", ErrSymbolicLink, target)
-		}
-		if expectedDest != nil {
-			if err := verifyDestIdentity(target, info, expectedDest); err != nil {
-				return 0, err
-			}
-		}
-		if info.IsDir() {
-			if !typeMismatch {
-				return 0, fmt.Errorf("sftp: destination %s is a directory", target)
-			}
-			if err := os.Remove(target); err != nil {
-				return 0, fmt.Errorf("destination is a non-empty directory: %w", err)
-			}
-		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return 0, statErr
+	// Fast pre-check before transferring bytes; destination is never removed
+	// until the staged replacement is complete and revalidated at publish time.
+	if err := checkLocalFileDest(target, typeMismatch, expectAbsent, expectedDest); err != nil {
+		return 0, err
 	}
+
 	stage, err := os.CreateTemp(filepath.Dir(target), ".motty-sync-*.part")
 	if err != nil {
 		return 0, err
@@ -1066,6 +1189,66 @@ func syncWriteLocalFile(ctx context.Context, src io.Reader, dstRoot, rel string,
 	if !modTime.IsZero() {
 		_ = os.Chtimes(stagePath, modTime, modTime)
 	}
+
+	// Revalidate the live destination right at the publish boundary so edits or
+	// creations made while the data was being staged are never clobbered.
+	info, statErr := os.Lstat(target)
+	exists := statErr == nil
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return written, statErr
+	}
+	if expectAbsent {
+		if exists {
+			return written, fmt.Errorf("%w: %s (created during transfer)", ErrSyncDestChanged, target)
+		}
+		if err := createLocalFile(stagePath, target); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return written, fmt.Errorf("%w: %s (created during transfer)", ErrSyncDestChanged, target)
+			}
+			return written, err
+		}
+		committed = true
+		return written, nil
+	}
+	if !exists {
+		return written, fmt.Errorf("%w: %s (removed during transfer)", ErrSyncDestChanged, target)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return written, fmt.Errorf("%w: %s", ErrSymbolicLink, target)
+	}
+	if err := verifyDestIdentity(target, info, expectedDest); err != nil {
+		return written, err
+	}
+	if info.IsDir() {
+		if !typeMismatch {
+			return written, fmt.Errorf("sftp: destination %s is a directory", target)
+		}
+		if entries, readErr := os.ReadDir(target); readErr != nil {
+			return written, readErr
+		} else if len(entries) > 0 {
+			return written, fmt.Errorf("sftp: destination %s is a non-empty directory", target)
+		}
+		aside := localSyncAsideName(target)
+		if err := os.Rename(target, aside); err != nil {
+			return written, fmt.Errorf("sftp: move existing directory aside: %w", err)
+		}
+		if entries, readErr := os.ReadDir(aside); readErr != nil || len(entries) > 0 {
+			_ = os.Rename(aside, target)
+			if readErr != nil {
+				return written, readErr
+			}
+			return written, fmt.Errorf("sftp: destination %s is a non-empty directory", target)
+		}
+		if err := createLocalFile(stagePath, target); err != nil {
+			if restoreErr := os.Rename(aside, target); restoreErr != nil {
+				return written, fmt.Errorf("sftp: publish file %s: %w; previous directory kept as %s: %v", target, err, aside, restoreErr)
+			}
+			return written, fmt.Errorf("sftp: publish file %s: %w", target, err)
+		}
+		committed = true
+		_ = os.Remove(aside)
+		return written, nil
+	}
 	if err := replaceLocalFile(stagePath, target); err != nil {
 		return written, err
 	}
@@ -1073,7 +1256,42 @@ func syncWriteLocalFile(ctx context.Context, src io.Reader, dstRoot, rel string,
 	return written, nil
 }
 
-func syncWriteRemoteFile(ctx context.Context, src io.Reader, dstRemote transferRemote, dstRoot, rel string, mode os.FileMode, modTime time.Time, typeMismatch bool, expectedDest *SyncEntry, report func(int64)) (int64, error) {
+func checkLocalFileDest(target string, typeMismatch, expectAbsent bool, expectedDest *SyncEntry) error {
+	info, statErr := os.Lstat(target)
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			if !expectAbsent && expectedDest != nil {
+				return fmt.Errorf("%w: %s (removed since comparison)", ErrSyncDestChanged, target)
+			}
+			return nil
+		}
+		return statErr
+	}
+	if expectAbsent {
+		return fmt.Errorf("%w: %s (already exists)", ErrSyncDestChanged, target)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s", ErrSymbolicLink, target)
+	}
+	if err := verifyDestIdentity(target, info, expectedDest); err != nil {
+		return err
+	}
+	if info.IsDir() {
+		if !typeMismatch {
+			return fmt.Errorf("sftp: destination %s is a directory", target)
+		}
+		entries, err := os.ReadDir(target)
+		if err != nil {
+			return err
+		}
+		if len(entries) > 0 {
+			return fmt.Errorf("sftp: destination %s is a non-empty directory", target)
+		}
+	}
+	return nil
+}
+
+func syncWriteRemoteFile(ctx context.Context, src io.Reader, dstRemote transferRemote, dstRoot, rel string, mode os.FileMode, modTime time.Time, typeMismatch, expectAbsent bool, expectedDest *SyncEntry, report func(int64)) (int64, error) {
 	target, err := joinRemoteWithin(dstRoot, rel)
 	if err != nil {
 		return 0, err
@@ -1083,32 +1301,10 @@ func syncWriteRemoteFile(ctx context.Context, src io.Reader, dstRemote transferR
 			return 0, err
 		}
 	}
-	info, exists, err := remoteLstat(dstRemote, target)
-	if err != nil {
+	// Fast pre-check before transferring bytes; never remove a colliding
+	// destination directory until the staged replacement is complete.
+	if err := checkRemoteFileDest(dstRemote, target, typeMismatch, expectAbsent, expectedDest); err != nil {
 		return 0, err
-	}
-	if exists {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return 0, fmt.Errorf("%w: %s", ErrSymbolicLink, target)
-		}
-		if expectedDest != nil {
-			if err := verifyDestIdentity(target, info, expectedDest); err != nil {
-				return 0, err
-			}
-		}
-		if info.IsDir() {
-			if !typeMismatch {
-				return 0, fmt.Errorf("sftp: destination %s is a directory", target)
-			}
-			remover, ok := dstRemote.(remoteDirectoryRemover)
-			if !ok {
-				return 0, fmt.Errorf("sftp: cannot remove directory at %s", target)
-			}
-			if err := remover.RemoveDirectory(target); err != nil {
-				return 0, fmt.Errorf("destination is a non-empty directory: %w", err)
-			}
-			exists = false
-		}
 	}
 
 	stagePath := remoteSyncStageName(target)
@@ -1139,11 +1335,114 @@ func syncWriteRemoteFile(ctx context.Context, src io.Reader, dstRemote transferR
 			_ = timer.Chtimes(stagePath, modTime, modTime)
 		}
 	}
-	if err := commitRemote(dstRemote, stagePath, target, exists); err != nil {
+
+	// Revalidate the live destination right at the publish boundary so edits or
+	// creations made while the data was staged are never clobbered.
+	info, exists, err := remoteLstat(dstRemote, target)
+	if err != nil {
+		return written, err
+	}
+	if expectAbsent {
+		if exists {
+			return written, fmt.Errorf("%w: %s (created during transfer)", ErrSyncDestChanged, target)
+		}
+		// Plain SFTP v3 Rename (not PosixRename) refuses to replace an entry
+		// created concurrently in the race window after Lstat.
+		if err := dstRemote.Rename(stagePath, target); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return written, fmt.Errorf("%w: %s (created during transfer)", ErrSyncDestChanged, target)
+			}
+			return written, err
+		}
+		committed = true
+		return written, nil
+	}
+	if !exists {
+		return written, fmt.Errorf("%w: %s (removed during transfer)", ErrSyncDestChanged, target)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return written, fmt.Errorf("%w: %s", ErrSymbolicLink, target)
+	}
+	if err := verifyDestIdentity(target, info, expectedDest); err != nil {
+		return written, err
+	}
+	if info.IsDir() {
+		if !typeMismatch {
+			return written, fmt.Errorf("sftp: destination %s is a directory", target)
+		}
+		remover, ok := dstRemote.(remoteDirectoryRemover)
+		if !ok {
+			return written, fmt.Errorf("sftp: cannot remove directory at %s", target)
+		}
+		if entries, readErr := dstRemote.ReadDir(target); readErr != nil {
+			return written, readErr
+		} else if len(entries) > 0 {
+			return written, fmt.Errorf("sftp: destination %s is a non-empty directory", target)
+		}
+		aside := remoteAsideName(target)
+		if err := dstRemote.Rename(target, aside); err != nil {
+			return written, fmt.Errorf("sftp: move existing directory aside: %w", err)
+		}
+		if entries, readErr := dstRemote.ReadDir(aside); readErr != nil || len(entries) > 0 {
+			_ = dstRemote.Rename(aside, target)
+			if readErr != nil {
+				return written, readErr
+			}
+			return written, fmt.Errorf("sftp: destination %s is a non-empty directory", target)
+		}
+		if err := dstRemote.Rename(stagePath, target); err != nil {
+			if restoreErr := dstRemote.Rename(aside, target); restoreErr != nil {
+				return written, fmt.Errorf("sftp: publish file %s: %w; previous directory kept as %s: %v", target, err, aside, restoreErr)
+			}
+			return written, fmt.Errorf("sftp: publish file %s: %w", target, err)
+		}
+		committed = true
+		_ = remover.RemoveDirectory(aside)
+		return written, nil
+	}
+	if err := commitRemote(dstRemote, stagePath, target, true); err != nil {
 		return written, err
 	}
 	committed = true
 	return written, nil
+}
+
+func checkRemoteFileDest(dstRemote transferRemote, target string, typeMismatch, expectAbsent bool, expectedDest *SyncEntry) error {
+	info, exists, err := remoteLstat(dstRemote, target)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if !expectAbsent && expectedDest != nil {
+			return fmt.Errorf("%w: %s (removed since comparison)", ErrSyncDestChanged, target)
+		}
+		return nil
+	}
+	if expectAbsent {
+		return fmt.Errorf("%w: %s (already exists)", ErrSyncDestChanged, target)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s", ErrSymbolicLink, target)
+	}
+	if err := verifyDestIdentity(target, info, expectedDest); err != nil {
+		return err
+	}
+	if info.IsDir() {
+		if !typeMismatch {
+			return fmt.Errorf("sftp: destination %s is a directory", target)
+		}
+		if _, ok := dstRemote.(remoteDirectoryRemover); !ok {
+			return fmt.Errorf("sftp: cannot remove directory at %s", target)
+		}
+		entries, err := dstRemote.ReadDir(target)
+		if err != nil {
+			return err
+		}
+		if len(entries) > 0 {
+			return fmt.Errorf("sftp: destination %s is a non-empty directory", target)
+		}
+	}
+	return nil
 }
 
 func syncDeleteEntry(destLocal bool, dstRemote transferRemote, dstRoot, rel string, isDir bool, expected *SyncEntry) error {
