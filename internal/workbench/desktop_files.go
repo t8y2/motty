@@ -163,6 +163,12 @@ func (state *State) cachedClipboardImage() (png []byte, digest imageDigest, hasI
 		seq = state.options.ClipboardSequence()
 	}
 	cache := &state.clipboardImageCache
+	if gen == 0 && seq == 0 {
+		// Without a clipboard watcher event or OS sequence number, we cannot
+		// tell whether the clipboard changed since the last read.
+		*cache = desktopClipboardImageCache{}
+		return state.clipboardImage()
+	}
 	if cache.valid && cache.generation == gen && cache.sequence == seq {
 		return cache.png, cache.digest, cache.hasImage
 	}
@@ -602,6 +608,7 @@ func (state *State) receiveDesktopFiles(view *desktopView, files desktop.Receive
 		return
 	}
 	view.files.dropped = false
+	state.clipboardImageCache = desktopClipboardImageCache{}
 	// Remember what the system clipboard now reports, not only the paths that
 	// were put there: a platform may normalize them (a resolved symlink, for
 	// one), and the next sync compares against that same report.
@@ -803,6 +810,7 @@ func (state *State) promiseDesktopFiles(view *desktopView, lister desktop.FileLi
 			key := promiseFilesKey(seq)
 			files.sentKey, files.offeredKey, files.dropped = key, key, false
 			view.sentClip, view.sentImage = "", imageDigest{}
+			state.clipboardImageCache = desktopClipboardImageCache{}
 			return
 		} else {
 			err = setErr

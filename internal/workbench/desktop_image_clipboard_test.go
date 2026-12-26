@@ -402,6 +402,7 @@ func TestDesktopDropFilesReadsClipboardImageOnce(t *testing.T) {
 		},
 	})
 
+	state.options.ClipboardSequence = func() uint32 { return 1 }
 	state.clipboardImageCache = desktopClipboardImageCache{}
 	reads = 0
 	state.dropDesktopFiles(session.desk, paths)
@@ -549,5 +550,21 @@ func TestDesktopDualOfferReusesCachedImageForSameRevision(t *testing.T) {
 	remote.mu.Unlock()
 	if !bytes.Equal(last.png, png) {
 		t.Fatalf("offer after sequence change = %q, want %q", last.png, png)
+	}
+
+	// Without either a watcher generation or an OS sequence number, never
+	// serve a cached image that could be stale.
+	state.clipboardGeneration.Store(0)
+	state.options.ClipboardSequence = nil
+	state.clipboardImageCache = desktopClipboardImageCache{}
+	reads = 0
+	gotPNG, _, ok := state.cachedClipboardImage()
+	if !ok || !bytes.Equal(gotPNG, png) || reads != 1 {
+		t.Fatalf("first unrevisioned read: ok=%v reads=%d png=%q", ok, reads, gotPNG)
+	}
+	png = []byte("\x89PNG\r\n\x1a\nthird")
+	gotPNG, _, ok = state.cachedClipboardImage()
+	if !ok || !bytes.Equal(gotPNG, png) || reads != 2 {
+		t.Fatalf("second unrevisioned read: ok=%v reads=%d png=%q, want fresh %q", ok, reads, gotPNG, png)
 	}
 }
