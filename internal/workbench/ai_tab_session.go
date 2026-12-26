@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
@@ -731,4 +732,236 @@ func (state *State) aiClearHistoryInSlots() {
 			state.aiNewConversation()
 		})
 	}
+}
+
+// aiWorkspaceBusyForMove reports whether workspace id owns an in-flight AI run
+// or pending attachment read that is bound to this window and cannot be moved
+// to another window mid-flight.
+func (state *State) aiWorkspaceBusyForMove(id layoutcore.WorkspaceID) bool {
+	if id == 0 {
+		return false
+	}
+	if state.ai.activeSlot == id {
+		return state.ai.run != nil || state.ai.attaching > 0
+	}
+	if slot := state.ai.slots[id]; slot != nil {
+		return slot.run != nil || slot.attaching > 0
+	}
+	return false
+}
+
+// aiDetachSlotForWorkspace extracts and clears workspace id's conversation slot
+// so a torn-off or cross-window-dragged tab carries its draft, attachments, and
+// conversation state into the destination window (or back on rollback).
+func (state *State) aiDetachSlotForWorkspace(id layoutcore.WorkspaceID) *aiConversationSlot {
+	if id == 0 {
+		return nil
+	}
+	var slot *aiConversationSlot
+	if state.ai.activeSlot == id {
+		slot = state.captureAISlot(true)
+		state.restoreAISlotFields(nil)
+		state.aiResetPanelForSlotSwitch()
+	} else if parked, ok := state.ai.slots[id]; ok {
+		delete(state.ai.slots, id)
+		slot = parked
+	}
+	if slot == nil {
+		return nil
+	}
+	// Window-local runtime handles cannot cross windows; drop them cleanly.
+	if slot.routePending != nil && slot.routePending.reply != nil {
+		slot.routePending.reply <- routeReply{}
+	}
+	slot.routePending = nil
+	slot.routeRetry = nil
+	slot.routeUnbound = nil
+	slot.pendingRun = nil
+	for _, approval := range slot.approvals {
+		if approval.reply != nil {
+			approval.reply <- aiAnswer{}
+		}
+	}
+	slot.approvals = nil
+	slot.uid = 0
+	slot.run = nil
+	slot.attaching = 0
+	slot.newAfterRun = false
+	slot.confirm = text.Editor{}
+	slot.input.OnDeleteAtEdge = nil
+	if aiSlotEmpty(slot) {
+		return nil
+	}
+	return slot
+}
+
+// aiRemapSlotForAttach returns a transfer-safe copy of src with its session
+// targets remapped to this window's newly assigned session IDs.
+func (state *State) aiRemapSlotForAttach(src *aiConversationSlot, renamed map[layoutcore.SessionID]layoutcore.SessionID) *aiConversationSlot {
+	if src == nil {
+		return nil
+	}
+	dst := *src
+	dst.uid = 0
+	dst.run = nil
+	dst.pendingRun = nil
+	dst.approvals = nil
+	dst.newAfterRun = false
+	dst.attaching = 0
+	dst.routePending = nil
+	dst.routeRetry = nil
+	dst.routeUnbound = nil
+	dst.confirm = text.Editor{}
+	dst.input.OnDeleteAtEdge = nil
+	dst.items = slices.Clone(src.items)
+	dst.history = slices.Clone(src.history)
+	dst.historyStored = slices.Clone(src.historyStored)
+	dst.attachments = slices.Clone(src.attachments)
+	dst.editAttachments = slices.Clone(src.editAttachments)
+	dst.noteMentions = slices.Clone(src.noteMentions)
+	dst.requestNoteReferences = slices.Clone(src.requestNoteReferences)
+	if src.autoUpTo != nil {
+		level := *src.autoUpTo
+		dst.autoUpTo = &level
+	}
+	dst.routeSession.Switches = slices.Clone(src.routeSession.Switches)
+
+	remapInfo := func(info gate.SessionInfo) (gate.SessionInfo, bool) {
+		if info.ID == "" {
+			return gate.SessionInfo{}, false
+		}
+		oldID, err := strconv.ParseUint(info.ID, 10, 32)
+		if err != nil {
+			return gate.SessionInfo{}, false
+		}
+		newID, ok := renamed[layoutcore.SessionID(oldID)]
+		if !ok {
+			return gate.SessionInfo{}, false
+		}
+		session, exists := state.sessionByIDPointer(uint32(newID))
+		if !exists {
+			return gate.SessionInfo{}, false
+		}
+		return state.aiSessionInfo(session), true
+	}
+
+	if dst.targetSet {
+		remappedTarget, hasTarget := remapInfo(src.target)
+		var remappedExtras []gate.SessionInfo
+		for _, extra := range src.extras {
+			if mapped, ok := remapInfo(extra); ok {
+				remappedExtras = append(remappedExtras, mapped)
+			}
+		}
+		if hasTarget {
+			dst.target = remappedTarget
+			dst.extras = remappedExtras
+		} else if len(remappedExtras) > 0 {
+			dst.target = remappedExtras[0]
+			dst.extras = remappedExtras[1:]
+		} else {
+			dst.target = gate.SessionInfo{}
+			dst.extras = nil
+		}
+	} else {
+		dst.target = gate.SessionInfo{}
+		dst.extras = nil
+	}
+	return &dst
+}
+
+// aiAttachSlotForWorkspace installs a moved tab's conversation slot into
+// workspace id (or adopts it into shared slot 0 when this window is in shared
+// mode and slot 0 is empty). When docking into an existing workspace, an
+// existing non-empty conversation on the destination is preserved.
+func (state *State) aiAttachSlotForWorkspace(id layoutcore.WorkspaceID, src *aiConversationSlot, renamed map[layoutcore.SessionID]layoutcore.SessionID, docking bool) {
+	if src == nil || id == 0 {
+		return
+	}
+	moved := state.aiRemapSlotForAttach(src, renamed)
+	if aiSlotEmpty(moved) {
+		return
+	}
+	// Preserve single-live-owner within the destination window if another tab
+	// already has the same saved conversation open.
+	if moved.conv != 0 {
+		if ownerID, owned := state.aiConversationOwner(moved.conv); owned {
+			busy := false
+			if ownerID == state.ai.activeSlot {
+				busy = state.ai.run != nil || state.ai.pendingRun != nil || len(state.ai.approvals) > 0
+			} else if owner := state.ai.slots[ownerID]; owner != nil {
+				busy = owner.run != nil || owner.pendingRun != nil || len(owner.approvals) > 0
+			}
+			if busy {
+				// Keep the moved unsent draft and attachments, but drop the
+				// duplicate saved-conversation snapshot while the other tab runs.
+				moved.items, moved.history, moved.historyStored = nil, nil, nil
+				moved.conv, moved.convTitle, moved.session = 0, "", ""
+				moved.editRow, moved.editDraft, moved.editAttachments = 0, "", nil
+			} else if ownerID == state.ai.activeSlot {
+				state.aiCancelEdit()
+				state.ai.target, state.ai.extras, state.ai.targetSet = gate.SessionInfo{}, nil, false
+				state.aiResetConversation()
+			} else {
+				state.aiReleaseConversationOwner(ownerID, moved.conv)
+			}
+		}
+	}
+	if docking {
+		if state.ai.activeSlot == id {
+			if aiSlotEmpty(state.captureAISlot(false)) {
+				state.restoreAISlotFields(moved)
+				state.aiResetPanelForSlotSwitch()
+				state.aiSyncModel()
+			}
+			return
+		}
+		if aiSlotEmpty(state.ai.slots[id]) {
+			if state.ai.slots == nil {
+				state.ai.slots = make(map[layoutcore.WorkspaceID]*aiConversationSlot)
+			}
+			state.ai.slots[id] = moved
+		}
+		return
+	}
+	if !state.ai.settings.followTab && state.ai.activeSlot == 0 && aiSlotEmpty(state.captureAISlot(false)) {
+		state.restoreAISlotFields(moved)
+		state.aiResetPanelForSlotSwitch()
+		state.aiSyncModel()
+		return
+	}
+	if state.ai.slots == nil {
+		state.ai.slots = make(map[layoutcore.WorkspaceID]*aiConversationSlot)
+	}
+	state.ai.slots[id] = moved
+}
+
+// aiMergeDockedWorkspace moves src's idle conversation slot onto dst when dst
+// has no conversation of its own during a same-window tab dock, and drops src's
+// idle slot otherwise.
+func (state *State) aiMergeDockedWorkspace(dst, src layoutcore.WorkspaceID) {
+	if dst == 0 || src == 0 || dst == src {
+		return
+	}
+	srcSlot, ok := state.ai.slots[src]
+	if !ok {
+		return
+	}
+	if srcSlot.run != nil || srcSlot.attaching > 0 {
+		return
+	}
+	if state.ai.activeSlot == dst {
+		if aiSlotEmpty(state.captureAISlot(false)) && !aiSlotEmpty(srcSlot) {
+			delete(state.ai.slots, src)
+			state.restoreAISlotFields(srcSlot)
+			state.aiResetPanelForSlotSwitch()
+			state.aiSyncModel()
+			return
+		}
+	} else if aiSlotEmpty(state.ai.slots[dst]) && !aiSlotEmpty(srcSlot) {
+		delete(state.ai.slots, src)
+		state.ai.slots[dst] = srcSlot
+		return
+	}
+	state.aiForgetClosedWorkspace(src)
 }

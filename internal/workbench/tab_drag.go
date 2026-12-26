@@ -767,6 +767,8 @@ func (state *State) dockWorkspace(src layoutcore.WorkspaceID, target layoutcore.
 	}
 	state.restoreWorkspaceIdentity(src, workspaceIdentity{})
 	state.restoreWorkspaceIdentity(dst, mergeWorkspaceIdentities(state.workspaceIdentity(dst), sourceIdentity))
+	delete(state.ai.openWorkspaces, src)
+	state.aiMergeDockedWorkspace(dst, src)
 	if wasSingle && !state.workspacePreservesTitle(dst) {
 		_ = state.deck.SetNamed(dst, false)
 	}
