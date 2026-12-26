@@ -381,6 +381,156 @@ func TestExternalEditReloadIgnoresInFlightLookOfDiscardedEdits(t *testing.T) {
 	}
 }
 
+// A save that lands while the server's copy is being read is newer than the
+// agreement the user made by choosing to reload, so the replacement leaves it
+// alone and the conflict is asked about again.
+func TestExternalEditReloadKeepsSaveFromPendingRead(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.options.Invalidate = func() {}
+	state.options.OpenPath = func(string) error { return nil }
+	dir := t.TempDir()
+	location := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(location, []byte("my edits\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.edits.list = []externalEdit{{
+		id: 1, dir: dir, local: location, name: "notes.txt", remote: "/notes.txt",
+		conflicted: true, asking: true,
+		reloadSum:    sha256.Sum256([]byte("my edits\n")),
+		reloadSize:   info.Size(),
+		reloadTime:   info.ModTime(),
+		reloadSummed: true,
+		reloadBound:  true,
+	}}
+	// The editor saves while the read of the server's copy is on its way.
+	if err := os.WriteFile(location, []byte("newer edits\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadedExternalEdit(&sftpView{}, 1, []byte("server\n"), sftpclient.NewRevision([]byte("server\n"), ""), false)
+	if data, err := os.ReadFile(location); err != nil || string(data) != "newer edits\n" {
+		t.Fatalf("local copy = %q, %v; want the newer save", data, err)
+	}
+	edit := &state.edits.list[0]
+	if !edit.conflicted || edit.asking || edit.reloadBound {
+		t.Fatalf("edit was not offered again: asking=%v conflicted=%v reloadBound=%v", edit.asking, edit.conflicted, edit.reloadBound)
+	}
+	if len(state.fileNotices.items) != 1 {
+		t.Fatalf("notices = %+v, want one reload-kept toast", state.fileNotices.items)
+	}
+	if state.fileNotices.items[0].title != edit.name ||
+		!strings.Contains(state.fileNotices.items[0].detail, "notes.txt") {
+		t.Fatalf("toast = %q / %q, want the file title and the keep notice",
+			state.fileNotices.items[0].title, state.fileNotices.items[0].detail)
+	}
+	state.askExternalConflict()
+	if state.modal != modalForm {
+		t.Fatalf("conflict dialog was not offered again: modal=%v", state.modal)
+	}
+}
+
+// Without the captured digest (the copy could not be read when the reload was
+// asked for) the replacement overwrites the copy as before.
+func TestExternalEditReloadWithoutSnapshotReplacesCopy(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.options.Invalidate = func() {}
+	state.options.OpenPath = func(string) error { return nil }
+	dir := t.TempDir()
+	location := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(location, []byte("my edits\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.edits.list = []externalEdit{{
+		id: 1, dir: dir, local: location, name: "notes.txt", remote: "/notes.txt",
+		conflicted: true, asking: true,
+	}}
+	state.reloadedExternalEdit(&sftpView{}, 1, []byte("server\n"), sftpclient.NewRevision([]byte("server\n"), ""), false)
+	if data, err := os.ReadFile(location); err != nil || string(data) != "server\n" {
+		t.Fatalf("local copy = %q, %v; want the server version", data, err)
+	}
+	edit := &state.edits.list[0]
+	if edit.conflicted || edit.asking || edit.reloadBound {
+		t.Fatalf("reloaded edit state = asking=%v conflicted=%v reloadBound=%v", edit.asking, edit.conflicted, edit.reloadBound)
+	}
+}
+
+// When the content could not be read at the moment of the choice (a save
+// in flight holds the file), the size and time alone bind the copy. A save
+// that lands while the server's copy is read changes them, and is kept.
+func TestExternalEditReloadUnreadableCopyKeepsLaterSave(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.options.Invalidate = func() {}
+	state.options.OpenPath = func(string) error { return nil }
+	dir := t.TempDir()
+	location := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(location, []byte("my edits\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.edits.list = []externalEdit{{
+		id: 1, dir: dir, local: location, name: "notes.txt", remote: "/notes.txt",
+		conflicted: true, asking: true,
+		reloadSize:   info.Size(),
+		reloadTime:   info.ModTime(),
+		reloadSummed: false,
+		reloadBound:  true,
+	}}
+	// The editor saves while the read of the server's copy is on its way.
+	if err := os.WriteFile(location, []byte("much newer and longer edits\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.reloadedExternalEdit(&sftpView{}, 1, []byte("server\n"), sftpclient.NewRevision([]byte("server\n"), ""), false)
+	if data, err := os.ReadFile(location); err != nil || string(data) != "much newer and longer edits\n" {
+		t.Fatalf("local copy = %q, %v; want the newer save", data, err)
+	}
+	edit := &state.edits.list[0]
+	if !edit.conflicted || edit.asking || edit.reloadBound {
+		t.Fatalf("edit was not offered again: asking=%v conflicted=%v reloadBound=%v", edit.asking, edit.conflicted, edit.reloadBound)
+	}
+	if len(state.fileNotices.items) != 1 {
+		t.Fatalf("notices = %+v, want one reload-kept toast", state.fileNotices.items)
+	}
+}
+
+// A copy that was unreadable at the choice and unchanged since is still the
+// copy the user agreed to discard, so the server's version replaces it.
+func TestExternalEditReloadStatOnlyBindingReplacesUnchangedCopy(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.options.Invalidate = func() {}
+	state.options.OpenPath = func(string) error { return nil }
+	dir := t.TempDir()
+	location := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(location, []byte("my edits\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.edits.list = []externalEdit{{
+		id: 1, dir: dir, local: location, name: "notes.txt", remote: "/notes.txt",
+		conflicted: true, asking: true,
+		reloadSize:   info.Size(),
+		reloadTime:   info.ModTime(),
+		reloadSummed: false,
+		reloadBound:  true,
+	}}
+	state.reloadedExternalEdit(&sftpView{}, 1, []byte("server\n"), sftpclient.NewRevision([]byte("server\n"), ""), false)
+	if data, err := os.ReadFile(location); err != nil || string(data) != "server\n" {
+		t.Fatalf("local copy = %q, %v; want the server version", data, err)
+	}
+	edit := &state.edits.list[0]
+	if edit.conflicted || edit.asking {
+		t.Fatalf("reloaded edit state = asking=%v conflicted=%v", edit.asking, edit.conflicted)
+	}
+}
+
 // If the worker reading the server copy dies before answering, the edit goes
 // back to the conflict state so the dialog can be offered again.
 func TestDeadReloadWorkerReturnsEditToConflict(t *testing.T) {
