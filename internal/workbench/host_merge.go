@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -83,6 +84,17 @@ func (state *State) foldMergedHosts(saved savedState, merges []hostMerge) (saved
 		if normalized, err := normalizeWorkspaceTemplate(template); err == nil {
 			saved.WorkspaceTemplates[index] = normalized
 		}
+	}
+
+	// Resolve the snapshot independently so a synced pane edit still
+	// invalidates directories when the template is restored.
+	saved.WorkspaceDirectories = maps.Clone(saved.WorkspaceDirectories)
+	for id, dirs := range saved.WorkspaceDirectories {
+		dirs.HostIDs = slices.Clone(dirs.HostIDs)
+		for position, hostID := range dirs.HostIDs {
+			dirs.HostIDs[position] = state.resolveMerged(hostID)
+		}
+		saved.WorkspaceDirectories[id] = dirs
 	}
 
 	for dropped, kept := range state.merged {

@@ -120,10 +120,12 @@ type notesUI struct {
 	previewSeek bool
 	// page is the views the page declares for this note: its tree, its
 	// splitters and the fields bound to the editors above.
-	page           notePageUI
-	images         []noteImage
-	assets         map[string]gfx.Bitmap
-	assetVersion   uint64
+	page         notePageUI
+	images       []noteImage
+	assets       map[string]gfx.Bitmap
+	assetVersion uint64
+	// mermaid draws the note's mermaid blocks in the preview.
+	mermaid        *mermaidDiagrams
 	imagePath      string
 	imageSource    string
 	imageToken     uint64
