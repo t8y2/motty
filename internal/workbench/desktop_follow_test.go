@@ -10,6 +10,7 @@ import (
 	"motty/internal/desktop"
 	layoutcore "motty/internal/workspace"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 )
 
@@ -155,6 +156,50 @@ func followStateOf(t *testing.T, scale float32, can bool, size gfx.Size, host Ho
 	session, _ := state.sessionByIDPointer(state.activeSessionID)
 	waitUntil(t, state, "the picture", func() bool { return session.desk != nil && session.desk.width > 0 })
 	return state, session, server, &asked, screen
+}
+
+func TestRDPFitsWhenTheSessionManagerLeavesLessThanTheMinimumHeight(t *testing.T) {
+	size := gfx.Size{Width: 1024, Height: 500}
+	state, session, server, _, screen := followState(t, 1, true, size)
+	defer server.Close()
+	state.setPanelEdge(sidePanelHosts, components.DockBottom)
+	screen.paint(size, 0)
+	view := session.desk
+	before := view.area
+
+	state.Click(hitHostsPanel)
+	screen.paint(size, time.Second)
+	screen.paint(size, time.Second+desktopResizeDelay)
+	// RDP clamps the requested height to its display channel's minimum.
+	if got := server.asked(); len(got) != 1 || got[0].height >= 200 {
+		t.Fatalf("expected a short pane to request a resize, got %v", got)
+	}
+	if err := server.Resize(1024, 200, 1); err != nil {
+		t.Fatal(err)
+	}
+	screen.canvas.Reset()
+	screen.paint(size, 2*time.Second)
+	tiles := pictureTiles(&screen.canvas)
+	if len(tiles) == 0 {
+		t.Fatal("missing desktop picture")
+	}
+	for _, tile := range tiles {
+		if tile.Bounds.Bottom() > view.area.Bottom() {
+			t.Errorf("desktop tile %v extends below %v", tile.Bounds, view.area)
+			break
+		}
+	}
+	if _, y := view.remote(view.area, view.area.Width/2, view.area.Bottom()-0.5); y != view.height-1 {
+		t.Errorf("bottom of the picture maps to row %d, want %d", y, view.height-1)
+	}
+
+	state.Click(hitHostsPanel)
+	screen.paint(size, 3*time.Second)
+	screen.paint(size, 3*time.Second+desktopResizeDelay)
+	screen.paint(size, 4*time.Second)
+	if view.area != before || view.height != int(before.Height) || !view.oneToOne() {
+		t.Fatalf("closing the session manager did not restore the native desktop: %v, height %d", view.area, view.height)
+	}
 }
 
 // Reconnecting the same pane must not make a second login once the desktop
