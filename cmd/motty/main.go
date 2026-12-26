@@ -169,6 +169,7 @@ func main() {
 			application.SetProgress(fraction)
 		})
 		firstWindow := true
+		ephemeralFirst := isEphemeralLocalStartup(elevatedRun, firstLocal)
 		// openWindowAt opens the window filed under id. A new window takes the
 		// next number, which is what the New Window command and a torn-off tab
 		// do; a window restored at start keeps the number its record is under.
@@ -183,9 +184,8 @@ func main() {
 			background = false
 			first := firstWindow
 			firstWindow = false
-			place := placement{windowID: id, rememberFrame: first && !elevatedRun, initGlobalShortcut: first && !elevatedRun}
+			place := initialWindowPlacement(id, first, elevatedRun, first && ephemeralFirst, firstLocal)
 			if first {
-				place.localTerminal = firstLocal
 				size, sized := workbench.LaunchWindowSize(args)
 				if !sized {
 					size, sized = windows.pendingLaunchSize()
@@ -230,14 +230,22 @@ func main() {
 				restored = reserveStartupWindows(count, !background && len(args) == 0)
 			}
 		}
-		err := openWindowAt(1)
+		firstID := 1
+		if ephemeralFirst {
+			// Reserve all saved window slots first so an external local-terminal
+			// cold start gets a fresh window ID and never overwrites window 1.
+			firstID = nextWindowID()
+		}
+		err := openWindowAt(firstID)
 		reportStarted(err)
 		if err != nil {
 			return err
 		}
-		for id := 2; id <= restored; id++ {
-			if openErr := openWindowAt(id); openErr != nil {
-				log.Printf("motty: restore window %d: %v", id, openErr)
+		if !ephemeralFirst {
+			for id := 2; id <= restored; id++ {
+				if openErr := openWindowAt(id); openErr != nil {
+					log.Printf("motty: restore window %d: %v", id, openErr)
+				}
 			}
 		}
 		// A development copy is told apart on its Dock icon, where every window
@@ -440,7 +448,8 @@ type placement struct {
 	origin        *gfx.Point
 	adopt         func(*workbench.State)
 	blank         bool
-	localTerminal *workbench.LocalTerminalLaunch
+	localTerminal         *workbench.LocalTerminalLaunch
+	ephemeralTerminalOnly bool
 	// size, when positive, is the content size the window opens at; the
 	// default size and the restored frame are skipped.
 	size gfx.Size
@@ -461,6 +470,37 @@ type placement struct {
 
 func (place placement) raiseForLocalLaunch(background bool) bool {
 	return !background && place.localTerminal != nil && place.localTerminal.ReuseWindow
+}
+
+// isEphemeralLocalStartup reports whether a cold start should open as an
+// independent temporary local-terminal-only window rather than claiming window 1.
+func isEphemeralLocalStartup(elevated bool, firstLocal *workbench.LocalTerminalLaunch) bool {
+	return !elevated && firstLocal != nil && !firstLocal.ReuseWindow
+}
+
+// initialWindowPlacement builds the placement for a startup window. An external
+// local-terminal cold start opens blank and ephemeral so it does not overwrite
+// the primary window's frame or saved session record.
+func initialWindowPlacement(id int, first, elevated, ephemeral bool, firstLocal *workbench.LocalTerminalLaunch) placement {
+	if ephemeral {
+		return placement{
+			windowID:              id,
+			blank:                 true,
+			localTerminal:         firstLocal,
+			ephemeralTerminalOnly: true,
+			rememberFrame:         false,
+			initGlobalShortcut:    first && !elevated,
+		}
+	}
+	place := placement{
+		windowID:           id,
+		rememberFrame:      first && !elevated,
+		initGlobalShortcut: first && !elevated,
+	}
+	if first {
+		place.localTerminal = firstLocal
+	}
+	return place
 }
 
 // windowIDs numbers the windows of this run. The first is 1, and each window
@@ -567,7 +607,12 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 	var newLocalWindow func(workbench.LocalTerminalLaunch) error
 	if !elevatedRun {
 		newLocalWindow = func(request workbench.LocalTerminalLaunch) error {
-			return openWorkbenchWindow(application, status, hub, hotkeys, newWindow, false, placement{blank: true, localTerminal: &request})
+			return openWorkbenchWindow(application, status, hub, hotkeys, newWindow, false, placement{
+				blank:                 true,
+				localTerminal:         &request,
+				ephemeralTerminalOnly: true,
+				rememberFrame:         false,
+			})
 		}
 	}
 	openContentWindow := wrapContentWindowIcon(application.OpenContentWindow, desktopWindowClass, desktopWindowIcon)
@@ -578,6 +623,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 	}
 	state = workbench.New(workbench.Options{
 		InitialLocalTerminal: place.localTerminal, NewLocalTerminalWindow: newLocalWindow,
+		EphemeralTerminalOnly:     place.ephemeralTerminalOnly,
 		DevelopmentSource:         importSource,
 		TerminalTransparency:      app.Supports(app.CapabilityTransparentWindow),
 		DynamicWindowTransparency: app.Supports(app.CapabilityDynamicWindowTransparency),
@@ -772,7 +818,7 @@ func openWorkbenchWindow(application *app.Application, status *tray, hub *workbe
 			remaining := windows.count()
 			keepRecord := keepWindowRecordOnClose(quitting, windows.keepsWindowsOnQuit(), remaining, state.DiscardsWindowsOnExit())
 			state.Close()
-			if !keepRecord {
+			if !keepRecord || state.IsEphemeralTerminalOnly() {
 				state.DropWindowRecord()
 			}
 			if status != nil {

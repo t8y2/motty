@@ -686,7 +686,10 @@ type State struct {
 	// terminals and leaves out every page, panel and tool of host management
 	// (see terminal_only.go). It covers the other preferences without changing
 	// them, so turning it off brings the window back as it was.
-	terminalOnly     bool
+	terminalOnly          bool
+	savedTerminalOnly     bool // persisted global TerminalOnly preference from config.db
+	temporaryTerminalOnly bool // window-local override active until promoted to full UI
+	ephemeralWindow       bool // external launch window: does not claim/overwrite main window records
 	appNavigation    appNavigationState
 	rdpFloatingHosts bool
 	rdpConfirmFiles  bool
@@ -1838,6 +1841,8 @@ func New(options Options) *State {
 		sizedForLink:                 options.SizedForLink,
 		elevated:                     options.Elevated,
 		elevatedShell:                options.StartShell,
+		ephemeralWindow:              options.EphemeralTerminalOnly && !options.Elevated,
+		temporaryTerminalOnly:        options.EphemeralTerminalOnly && !options.Elevated,
 		revealResults:                make(chan revealResult, 1),
 		nextSessionID:                1,
 		nextHostID:                   1,
@@ -1937,6 +1942,9 @@ func New(options Options) *State {
 		}
 	} else {
 		state.loadApplicationProfile()
+	}
+	if state.temporaryTerminalOnly {
+		state.setTerminalOnly(true)
 	}
 	if state.options.Group != nil {
 		state.options.Group.join(state)

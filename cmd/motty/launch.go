@@ -545,9 +545,30 @@ func (set *windowSet) quitAfterDocuments(keep bool, allow func()) {
 	set.finishQuit(keep, allow)
 }
 
-// visibleQuitWindow is the window the question appears on: the first visible
-// one, or the first when none is.
+// visibleQuitWindow is the window the quit decision belongs to: prefer a
+// regular window that asks about or keeps windows over an ephemeral local
+// terminal window, preferring visible windows within each tier.
 func visibleQuitWindow(states []quitWindow) quitWindow {
+	for _, state := range states {
+		if state.WindowVisible() && state.AsksAboutWindowsOnExit() {
+			return state
+		}
+	}
+	for _, state := range states {
+		if state.AsksAboutWindowsOnExit() {
+			return state
+		}
+	}
+	for _, state := range states {
+		if state.WindowVisible() && state.KeepsWindowsOnExit() {
+			return state
+		}
+	}
+	for _, state := range states {
+		if state.KeepsWindowsOnExit() {
+			return state
+		}
+	}
 	for _, state := range states {
 		if state.WindowVisible() {
 			return state

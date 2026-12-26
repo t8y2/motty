@@ -490,6 +490,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.chooseLanguage(settingsLanguageChoices[idx]) }
 	case "terminal_only":
 		change = func() {
+			s.temporaryTerminalOnly = false
+			s.savedTerminalOnly = settingsInterfaceChoices[idx]
 			s.setTerminalOnly(settingsInterfaceChoices[idx])
 			if settingsInterfaceChoices[idx] {
 				s.openTerminalOnlyHome()
