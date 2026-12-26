@@ -114,6 +114,7 @@ var ChineseMessages = Messages{
 	},
 	RemoteLogs:     chineseRemoteLogs,
 	Mux:            chineseMux,
+	KVM:            chineseKVM,
 	HostsPanel:     chineseHostsPanel,
 	ActionFeedback: chineseActionFeedback,
 	Monitor:        chineseMonitor,

@@ -586,6 +586,7 @@ type State struct {
 	windowTabOptions      []components.TabOption
 	fileTabStrip          tabStrip
 	fileManagerRect       gfx.Rect
+	kvmWindows            []*kvmWindow
 	remoteWindows         []*remoteToolsWindow
 	remotePanelWidth      [2]float32
 	remotePanelRects      [2]gfx.Rect
@@ -1502,8 +1503,11 @@ type State struct {
 	// columns to. The dialog and every content window share them, so reopening
 	// a surface keeps the sizes for the session.
 	remoteColumnWidths [6]remoteTableColumnWidths
-	edits              externalEdits
-	editCopyNames      sftpclient.LocalCopyNames
+	// kvmColumnWidths are the KVM list widths the user dragged, shared by
+	// every KVM window for the session like the tools tables.
+	kvmColumnWidths kvmTableColumnWidths
+	edits           externalEdits
+	editCopyNames   sftpclient.LocalCopyNames
 	// fontSizeText is the font size as the settings page shows it, for fontSizeShown.
 	fontSizeText         string
 	fontSizeShown        float32
@@ -1722,6 +1726,7 @@ func (state *State) Close() {
 	state.closeDashboard()
 	state.closeFontPickerPage()
 	state.flushTerminalDirectories()
+	state.closeKVMWindows()
 	state.closeRemoteToolsWindows()
 	state.closeDetachedModules()
 	state.closeFileWindows()
@@ -2110,6 +2115,7 @@ func (state *State) setAppearance(appearance appearance) {
 // otherwise stay unseen in them until something else repainted them.
 func (state *State) invalidateContentWindows() {
 	state.invalidateRemoteToolsWindows()
+	state.invalidateKVMWindows()
 	state.invalidateDetachedModules()
 	state.fileWindows.invalidate()
 	if x11 := state.currentX11(); x11 != nil {
@@ -3187,6 +3193,7 @@ func (state *State) endSession(id uint32, keepPane bool) {
 		state.askCloseLockedTab(workspace)
 		return
 	}
+	defer state.syncKVMWindows()
 	defer state.syncRemoteToolsWindows()
 	state.closeDetachedPanelsForSession(id)
 	delete(state.broadcastPaused, id)

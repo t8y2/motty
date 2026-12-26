@@ -562,6 +562,8 @@ func (state *State) terminalToolbarOffers(session *Session, id gfx.ID) bool {
 		return offered
 	case hitServerLogs:
 		return session.remoteLogHost()
+	case hitKVMToolsOpen:
+		return state.kvmHost(session)
 	case hitMuxToggle:
 		return muxHost(session)
 	case hitToolbarLatency:
