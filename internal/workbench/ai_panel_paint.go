@@ -1497,6 +1497,9 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 			Buttons(gfx.ID{}, "", hitAIToEnd, m.ScrollToEnd)
 		panel.scrollbar.geometry = scroller.EndContent()
 		state.dragAIScrollbar(canvas, scroll, hitAIMessageBar, panel.scrollbar.geometry, false)
+		if scroll.Max() > 0 {
+			state.keepAITextFocus(canvas)
+		}
 		state.paintAIMessageNavigation(canvas, d.Rect, panel.scrollbar.geometry)
 		// Only the unreserved width can decide whether a lane is needed. The
 		// visible list may wrap more with the lane and is not a valid probe.
@@ -1507,6 +1510,28 @@ func (state *State) paintAIMessageChrome(d *ui.DrawContext) {
 		panel.navHoverIndex, panel.navKeyboardIndex = -1, -1
 		panel.navTouchIndex, panel.navTouchSet = -1, false
 	}
+}
+
+// A focused answer loses its hit when it scrolls out of the list. Give another
+// visible text block the page and copy keys, or let the scrollbar handle paging.
+func (state *State) keepAITextFocus(canvas *gfx.Canvas) {
+	focused := canvas.Focused()
+	if _, _, onText := aiTextTarget(focused); !onText || state.modalBlocksPanel() || state.aiMenuShown() ||
+		!canvas.FocusOnce().IsZero() || canvas.FocusRelease() == focused {
+		return
+	}
+	if _, ok := canvas.HitBounds(focused); ok {
+		return
+	}
+	hits := canvas.Hits()
+	for i := len(hits) - 1; i >= 0; i-- {
+		hit := &hits[i]
+		if _, _, onText := aiTextTarget(hit.ID); onText && !hit.Offscreen {
+			canvas.RequestFocusOnce(hit.ID)
+			return
+		}
+	}
+	canvas.RequestFocusOnce(hitAIMessageBar)
 }
 
 // aiThinking reports whether row index is a thought the model is still writing:

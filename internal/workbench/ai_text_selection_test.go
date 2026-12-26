@@ -954,6 +954,37 @@ func TestNoticeAndExpandedReasoningSelectAndCopy(t *testing.T) {
 	}
 }
 
+func TestAIPagingContinuesWhenFocusedAnswerScrollsOutOfView(t *testing.T) {
+	state, _ := panelState(t, nil)
+	state.setAIPanelVisibility(true)
+	for range 3 {
+		state.ai.items = append(state.ai.items,
+			aiItem{kind: aiUser, text: "question"},
+			aiItem{kind: aiAssistant, text: strings.Repeat("answer line\n", 50)},
+		)
+	}
+	state.ai.panel.scrollToEnd = true
+	view := openWorkbenchHeadless(t, state)
+	last := hitAIAnswerText.At(len(state.ai.items) - 1)
+	clickSnapshotHit(t, view, last)
+	if got := view.Snapshot().Focused; got != last {
+		t.Fatalf("click focused %v, want last answer %v", got, last)
+	}
+	for i, key := range []gfx.Key{gfx.KeyPageUp, gfx.KeyPageUp, gfx.KeyPageUp, gfx.KeyPageDown} {
+		before := aiListScroll(t, state).Offset
+		if err := view.Driver().Key(key, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		after := aiListScroll(t, state).Offset
+		if key == gfx.KeyPageUp && after >= before || key == gfx.KeyPageDown && after <= before {
+			t.Fatalf("page %d moved from %v to %v with focus %v", i+1, before, after, view.Snapshot().Focused)
+		}
+	}
+}
+
 func TestSelectAllShortcutSelectsEntireConversationAndRespectsRebinding(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
 	state.setAIPanelVisibility(true)
