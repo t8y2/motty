@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -105,6 +106,14 @@ var (
 	errPasteFileUnsafePath = errors.New("file path cannot be quoted safely for this shell")
 )
 
+type pasteFileKind uint8
+
+const (
+	pasteFileRegular pasteFileKind = iota
+	pasteFileNonRegular
+	pasteFileStatError
+)
+
 // pasteFilesUI holds the open file-paste choice dialog. It snapshots the
 // session so a disconnect, reconnect, or closed tab never pastes into another
 // shell.
@@ -135,56 +144,68 @@ func (state *State) pasteClipboardFiles(session *Session) bool {
 	if err != nil || len(paths) == 0 {
 		return false
 	}
-	canPastePath := sessionSeesLocalPaths(session)
-	// Multiple entries cannot be pasted as a single file's content, so paste
-	// their shell-safe paths on local terminals or reject on remote/container ones.
-	if len(paths) > 1 {
-		if !canPastePath {
-			state.status = state.messages.PasteFiles.PathLocalOnly
-			return true
-		}
+	// Multiple entries cannot be pasted as a single file's content, and explicit
+	// path mode never needs to stat the file on disk.
+	if len(paths) > 1 || state.terminalPasteFiles == terminalPasteFilesPath {
 		state.pasteFilePaths(session, paths)
 		return true
 	}
+	// Classify the single entry off the window thread so an unresponsive mount
+	// or volume cannot freeze the UI.
 	path := paths[0]
-	info, statErr := os.Stat(path)
-	if statErr == nil && !info.Mode().IsRegular() {
-		// Folders and special files have no regular content to read.
-		if !canPastePath {
-			state.status = state.messages.PasteFiles.PathLocalOnly
-			return true
-		}
-		state.pasteFilePaths(session, paths)
-		return true
+	session.term.pasteFileSeq++
+	id, owner, token, seq := session.ID, session.term, session.term.folderToken, session.term.pasteFileSeq
+	go func() {
+		kind := classifyPastedFile(path)
+		state.aiPost(func(state *State) {
+			state.finishClassifyPasteFile(id, owner, token, seq, path, kind)
+		})
+	}()
+	return true
+}
+
+func classifyPastedFile(path string) pasteFileKind {
+	info, err := os.Stat(path)
+	if err != nil {
+		return pasteFileStatError
 	}
-	if statErr != nil {
+	if !info.Mode().IsRegular() {
+		return pasteFileNonRegular
+	}
+	return pasteFileRegular
+}
+
+func (state *State) finishClassifyPasteFile(sessionID uint32, owner *terminal, token string, seq uint64, path string, kind pasteFileKind) {
+	session, ok := state.sessionByIDPointer(sessionID)
+	if !ok || session.term == nil || session.term != owner ||
+		session.term.folderToken != token || session.term.pasteFileSeq != seq ||
+		session.term.shell == nil || session.term.ended || state.modal != modalNone {
+		return
+	}
+	canPastePath := sessionSeesLocalPaths(session)
+	switch kind {
+	case pasteFileNonRegular:
+		// Folders and special files have no regular content to read.
+		state.pasteFilePaths(session, []string{path})
+	case pasteFileStatError:
 		switch state.terminalPasteFiles {
 		case terminalPasteFilesBase64, terminalPasteFilesText:
 			state.pasteFileContent(session, path, state.terminalPasteFiles)
 		default:
-			if !canPastePath {
-				state.status = state.messages.PasteFiles.PathLocalOnly
-				return true
-			}
-			state.pasteFilePaths(session, paths)
+			state.pasteFilePaths(session, []string{path})
 		}
-		return true
-	}
-	switch state.terminalPasteFiles {
-	case terminalPasteFilesPath:
-		if !canPastePath {
-			state.status = state.messages.PasteFiles.PathLocalOnly
-			return true
+	case pasteFileRegular:
+		switch state.terminalPasteFiles {
+		case terminalPasteFilesPath:
+			state.pasteFilePaths(session, []string{path})
+		case terminalPasteFilesBase64:
+			state.pasteFileContent(session, path, terminalPasteFilesBase64)
+		case terminalPasteFilesText:
+			state.pasteFileContent(session, path, terminalPasteFilesText)
+		default:
+			state.openPasteFilesDialog(session, path, canPastePath)
 		}
-		state.pasteFilePaths(session, paths)
-	case terminalPasteFilesBase64:
-		state.pasteFileContent(session, path, terminalPasteFilesBase64)
-	case terminalPasteFilesText:
-		state.pasteFileContent(session, path, terminalPasteFilesText)
-	default:
-		state.openPasteFilesDialog(session, path, canPastePath)
 	}
-	return true
 }
 
 func (state *State) openPasteFilesDialog(session *Session, path string, canPastePath bool) {
@@ -237,6 +258,11 @@ func formatPastedFilePaths(paths []string, session *Session) (string, error) {
 }
 
 func formatPastedFilePathsFor(paths []string, windows bool, distro string, kind shellkind.Kind) (string, error) {
+	// Shell quoting cannot stop the terminal from treating control characters as
+	// keystrokes. Reject the entire selection before writing anything.
+	if len(paths) == 0 || slices.ContainsFunc(paths, pathHasControl) {
+		return "", errPasteFileUnsafePath
+	}
 	formatted := make([]string, len(paths))
 	for i, p := range paths {
 		switch {
@@ -267,11 +293,7 @@ func formatPastedFilePathsFor(paths []string, windows bool, distro string, kind 
 			}
 			formatted[i] = q
 		default:
-			if strings.ContainsAny(p, "\r\n") {
-				formatted[i] = shellQuote(p)
-			} else {
-				formatted[i] = shellEscapePath(p)
-			}
+			formatted[i] = shellEscapePath(p)
 		}
 	}
 	return strings.Join(formatted, " "), nil
@@ -281,7 +303,7 @@ func formatPastedFilePathsFor(paths []string, windows bool, distro string, kind 
 // $(), $var, backticks, %, and double quotes are never evaluated. All ASCII
 // and Unicode single-quote delimiters recognized by PowerShell are doubled.
 func quotePowerShellPath(p string) (string, error) {
-	if strings.ContainsAny(p, "\r\n") {
+	if pathHasControl(p) {
 		return "", errPasteFileUnsafePath
 	}
 	var out strings.Builder
@@ -300,14 +322,37 @@ func quotePowerShellPath(p string) (string, error) {
 	return out.String(), nil
 }
 
-// quoteCmdPath wraps a path in double quotes for cmd.exe and rejects characters
-// that cmd.exe can still expand or interpret inside double quotes (%, !, ", and
-// line breaks).
+// quoteCmdPath wraps a path in double quotes for cmd.exe and rejects control
+// characters and characters that cmd.exe can still expand or interpret inside
+// double quotes (%, !, and ").
 func quoteCmdPath(p string) (string, error) {
-	if strings.ContainsAny(p, `"%`+"!\r\n") {
+	if pathHasControl(p) || strings.ContainsAny(p, `"%!`) {
 		return "", errPasteFileUnsafePath
 	}
 	return `"` + p + `"`, nil
+}
+
+// pasteTerminalSingle sends pasted text to one session's shell without
+// broadcasting it to other panes, so file-path pastes can validate and quote
+// each recipient for its own shell.
+func (state *State) pasteTerminalSingle(session *Session, value string) bool {
+	if value == "" || session == nil || session.term == nil || session.term.shell == nil || session.term.ended {
+		return false
+	}
+	t := session.term
+	t.pasteFileSeq++
+	state.cancelPasteQueue(t)
+	input := encodeTerminalPaste(value, t)
+	if len(input) > 0 && !userInterrupts(input) {
+		state.completionFlushPendingCycle(session)
+	}
+	if !t.send(input) {
+		t.prediction.reset()
+		return false
+	}
+	state.wakeTypingBehindProbe(session)
+	t.prediction.paste(t, value, state.now(), t.inputLine && !session.isLocal(), t.lastInputID)
+	return true
 }
 
 func (state *State) pasteFilePaths(session *Session, paths []string) {
@@ -323,7 +368,29 @@ func (state *State) pasteFilePaths(session *Session, paths []string) {
 	if text == "" {
 		return
 	}
-	state.pasteTerminalText(session, text)
+	type peerPaste struct {
+		session *Session
+		text    string
+	}
+	var peers []peerPaste
+	if state.broadcasting(session.ID) {
+		state.forEachBroadcastPeer(session.ID, func(peer *Session) {
+			if !sessionSeesLocalPaths(peer) {
+				return
+			}
+			peerText, err := formatPastedFilePaths(paths, peer)
+			if err != nil || peerText == "" {
+				return
+			}
+			peers = append(peers, peerPaste{session: peer, text: peerText})
+		})
+	}
+	if !state.pasteTerminalSingle(session, text) {
+		return
+	}
+	for _, peer := range peers {
+		state.pasteTerminalSingle(peer.session, peer.text)
+	}
 }
 
 func (state *State) pasteFileContent(session *Session, path string, mode terminalPasteFilesPolicy) {

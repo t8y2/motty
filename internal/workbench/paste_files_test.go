@@ -13,6 +13,8 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/i18n"
 	"motty/internal/shellkind"
+	"motty/internal/sshconn"
+	layoutcore "motty/internal/workspace"
 )
 
 func waitForAsyncPaste(t *testing.T, state *State, done func() bool) {
@@ -62,9 +64,8 @@ func TestPasteFilesDialogOpensInsteadOfFilenameText(t *testing.T) {
 	state.options.ClipboardText = func() (string, error) { return "my notes.md", nil }
 
 	state.pasteIntoTerminal(session)
-	if state.modal != modalPasteFiles {
-		t.Fatalf("modal = %v, want modalPasteFiles", state.modal)
-	}
+	// Classification runs off the window thread; modal opens after Wake drains it.
+	waitForAsyncPaste(t, state, func() bool { return state.modal == modalPasteFiles })
 	if state.pasteFilesDialog.path != filePath {
 		t.Fatalf("pasteFiles.path = %q, want %q", state.pasteFilesDialog.path, filePath)
 	}
@@ -115,9 +116,7 @@ func TestPasteFilesViaTextPasteEventChecksClipboardFiles(t *testing.T) {
 
 	// Native paste events on macOS deliver the filename as event.Text.
 	state.terminalText(session.ID, app.TextEvent{Kind: app.TextPaste, Text: "AGENTS.md"})
-	if state.modal != modalPasteFiles {
-		t.Fatalf("modal = %v, want modalPasteFiles", state.modal)
-	}
+	waitForAsyncPaste(t, state, func() bool { return state.modal == modalPasteFiles })
 	if got := shell.typed(); got != "" {
 		t.Fatalf("unexpected typed text before choice: %q", got)
 	}
@@ -155,9 +154,7 @@ func TestPasteFilesRemoteAndContainerSessionsRejectLocalPaths(t *testing.T) {
 
 		// Default Ask dialog omits Paste path and keeps Base64/text.
 		state.pasteIntoTerminal(session)
-		if state.modal != modalPasteFiles {
-			t.Fatalf("modal = %v, want modalPasteFiles", state.modal)
-		}
+		waitForAsyncPaste(t, state, func() bool { return state.modal == modalPasteFiles })
 		if state.pasteFilesDialog.canPastePath {
 			t.Fatal("remote session dialog must not offer Paste path")
 		}
@@ -200,11 +197,9 @@ func TestPasteFilesRemoteAndContainerSessionsRejectLocalPaths(t *testing.T) {
 			state.options.ClipboardFiles = func() ([]string, error) { return paths, nil }
 			state.status = ""
 			state.pasteIntoTerminal(session)
+			waitForAsyncPaste(t, state, func() bool { return state.status == state.messages.PasteFiles.PathLocalOnly })
 			if state.modal != modalNone {
 				t.Fatalf("modal = %v, want modalNone", state.modal)
-			}
-			if state.status != state.messages.PasteFiles.PathLocalOnly {
-				t.Fatalf("paths=%v status = %q, want %q", paths, state.status, state.messages.PasteFiles.PathLocalOnly)
 			}
 			if got := shell.typed(); got != wantB64+string(raw) {
 				t.Fatalf("paths=%v leaked local path into remote shell: %q", paths, got)
@@ -228,7 +223,118 @@ func TestPasteFilesRemoteAndContainerSessionsRejectLocalPaths(t *testing.T) {
 	})
 }
 
-func TestFormatPastedFilePathsForShellQuoting(t *testing.T) {
+func TestPasteFilesBroadcastFiltersRecipientsAndQuotesPerShell(t *testing.T) {
+	state, _, _ := pasteFilesLocalSession()
+	state.sessions = nil
+	state.deck = layoutcore.Deck{}
+
+	ws, firstPane, err := state.deck.Create("broadcast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPane := func(id uint32, local bool, shellProgram, container string) *fakeShell {
+		sh := &fakeShell{done: make(chan struct{})}
+		term := newTerminal(40, 10)
+		term.live = true
+		term.shell = sh
+		sess := Session{
+			ID:               id,
+			Address:          "pane",
+			phase:            sshconn.PhaseConnected,
+			term:             term,
+			containerCommand: container,
+		}
+		if local {
+			sess.HostID = localHostID
+			sess.conn = newLocalConn(shellProgram, networkProxyDirect)
+		}
+		state.sessions = append(state.sessions, sess)
+		paneID := firstPane
+		if id > 1 {
+			var splitErr error
+			paneID, splitErr = state.deck.Split(ws, firstPane, layoutcore.Horizontal)
+			if splitErr != nil {
+				t.Fatal(splitErr)
+			}
+		}
+		if bindErr := state.deck.Bind(ws, paneID, layoutcore.SessionID(id)); bindErr != nil {
+			t.Fatal(bindErr)
+		}
+		return sh
+	}
+
+	posixShell := newPane(1, true, "/bin/zsh", "")
+	pwshShell := newPane(2, true, "/usr/local/bin/pwsh", "")
+	remoteShell := newPane(3, false, "", "")
+	containerShell := newPane(4, true, "/bin/zsh", "docker exec -it app sh")
+
+	state.setTabBroadcast(ws, true)
+	state.activeSessionID = 1
+	state.terminalPasteFiles = terminalPasteFilesPath
+
+	filePath := `/tmp/it's $(calc).txt`
+	state.options.ClipboardFiles = func() ([]string, error) { return []string{filePath}, nil }
+
+	state.pasteIntoTerminal(&state.sessions[0])
+
+	wantPOSIX, err := formatPastedFilePaths([]string{filePath}, &state.sessions[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPwsh, err := formatPastedFilePaths([]string{filePath}, &state.sessions[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantPOSIX == wantPwsh {
+		t.Fatalf("expected distinct POSIX vs PowerShell quoting, both were %q", wantPOSIX)
+	}
+	if got := posixShell.typed(); got != wantPOSIX {
+		t.Fatalf("POSIX pane typed %q, want %q", got, wantPOSIX)
+	}
+	if got := pwshShell.typed(); got != wantPwsh {
+		t.Fatalf("PowerShell peer typed %q, want %q", got, wantPwsh)
+	}
+	if got := remoteShell.typed(); got != "" {
+		t.Fatalf("remote SSH peer must not receive local path, got %q", got)
+	}
+	if got := containerShell.typed(); got != "" {
+		t.Fatalf("container peer must not receive host path, got %q", got)
+	}
+}
+
+func TestFormatPastedFilePathsForShellQuotingAndControlRejection(t *testing.T) {
+	t.Run("rejects whole selection when any path contains control characters", func(t *testing.T) {
+		badPaths := []string{
+			"/tmp/a\nb",
+			"/tmp/a\rb",
+			"/tmp/a\tb",
+			"/tmp/a\x1bb",
+			"/tmp/a\x7fb",
+			"/tmp/a\x00b",
+		}
+		for _, windows := range []bool{false, true} {
+			for _, kind := range []shellkind.Kind{shellkind.POSIX, shellkind.PowerShell, shellkind.Cmd, shellkind.Unknown} {
+				for _, bad := range badPaths {
+					if got, err := formatPastedFilePathsFor([]string{"/tmp/ok.txt", bad}, windows, "", kind); !errors.Is(err, errPasteFileUnsafePath) {
+						t.Fatalf("windows=%v kind=%v bad=%q: got (%q, %v), want errPasteFileUnsafePath", windows, kind, bad, got, err)
+					}
+				}
+			}
+		}
+
+		// End-to-end: whole selection with one control-char path writes nothing.
+		state, session, shell := pasteFilesLocalSession()
+		state.terminalPasteFiles = terminalPasteFilesPath
+		state.options.ClipboardFiles = func() ([]string, error) { return []string{"/tmp/ok.txt", "/tmp/bad\x1b.txt"}, nil }
+		state.pasteIntoTerminal(session)
+		if state.status != state.messages.PasteFiles.UnsafePath {
+			t.Fatalf("status = %q, want %q", state.status, state.messages.PasteFiles.UnsafePath)
+		}
+		if got := shell.typed(); got != "" {
+			t.Fatalf("unsafe selection wrote %q, want empty", got)
+		}
+	})
+
 	t.Run("Windows PowerShell single-quotes special characters", func(t *testing.T) {
 		paths := []string{
 			`C:\tmp\$(calc).txt`,
@@ -337,6 +443,7 @@ func TestPasteFilesBase64AndTextModes(t *testing.T) {
 
 	// Base64 mode via dialog.
 	state.pasteIntoTerminal(session)
+	waitForAsyncPaste(t, state, func() bool { return state.modal == modalPasteFiles })
 	state.Click(hitPasteFilesBase64)
 	wantB64 := base64.StdEncoding.EncodeToString(raw)
 	waitForAsyncPaste(t, state, func() bool { return shell.typed() == wantB64 })
@@ -344,6 +451,7 @@ func TestPasteFilesBase64AndTextModes(t *testing.T) {
 	// Text mode via dialog with multi-line confirmation enabled opens PasteReview.
 	state.pasteConfirmOff = false
 	state.pasteIntoTerminal(session)
+	waitForAsyncPaste(t, state, func() bool { return state.modal == modalPasteFiles })
 	state.Click(hitPasteFilesText)
 	waitForAsyncPaste(t, state, func() bool { return state.modal == modalPasteReview })
 	if got := state.pasteReviewText(); got != string(raw) {
@@ -370,6 +478,7 @@ func TestPasteFilesRememberChoiceAndCancel(t *testing.T) {
 
 	// Checking Remember and clicking Cancel must not change the policy.
 	state.pasteIntoTerminal(session)
+	waitForAsyncPaste(t, state, func() bool { return state.modal == modalPasteFiles })
 	state.Key(gfx.KeyEvent{Target: hitPasteFilesRemember, Key: gfx.KeySpace})
 	if !state.pasteFilesDialog.remember {
 		t.Fatal("Space did not toggle Remember checkbox")
@@ -385,6 +494,7 @@ func TestPasteFilesRememberChoiceAndCancel(t *testing.T) {
 	// Checking Remember and clicking Paste path saves the preference and skips
 	// the dialog on subsequent pastes.
 	state.pasteIntoTerminal(session)
+	waitForAsyncPaste(t, state, func() bool { return state.modal == modalPasteFiles })
 	state.Click(hitPasteFilesRemember)
 	state.Click(hitPasteFilesPath)
 	if state.terminalPasteFiles != terminalPasteFilesPath {
@@ -424,19 +534,17 @@ func TestPasteFilesFolderAndMultipleFilesPastePathsDirectly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Folder pastes its path directly without asking.
+	// Folder pastes its path directly after async classification without asking.
 	state.options.ClipboardFiles = func() ([]string, error) { return []string{subDir}, nil }
 	state.options.ClipboardText = func() (string, error) { return "my folder", nil }
 	state.pasteIntoTerminal(session)
-	if state.modal != modalNone {
-		t.Fatalf("modal = %v for folder paste, want modalNone", state.modal)
-	}
 	wantFolder, err := formatPastedFilePaths([]string{subDir}, session)
 	if err != nil {
 		t.Fatalf("formatPastedFilePaths failed: %v", err)
 	}
-	if got := shell.typed(); got != wantFolder {
-		t.Fatalf("folder typed = %q, want %q", got, wantFolder)
+	waitForAsyncPaste(t, state, func() bool { return shell.typed() == wantFolder })
+	if state.modal != modalNone {
+		t.Fatalf("modal = %v for folder paste, want modalNone", state.modal)
 	}
 
 	// Multiple files paste space-separated escaped paths directly.
@@ -526,9 +634,20 @@ func TestPasteFilesPolicyPersistsAndRestoresDefault(t *testing.T) {
 	}
 }
 
-func TestPasteFilesDropsSupersededAsyncRead(t *testing.T) {
+func TestPasteFilesDropsSupersededAsyncClassificationAndRead(t *testing.T) {
 	state, session, shell := pasteFilesLocalSession()
 	session.term.pasteFileSeq = 5
+
+	// Stale classification result must not open the dialog or write anything.
+	state.finishClassifyPasteFile(session.ID, session.term, session.term.folderToken, 4, "/tmp/stale.txt", pasteFileRegular)
+	if state.modal != modalNone {
+		t.Fatalf("stale classification opened modal %v", state.modal)
+	}
+	if got := shell.typed(); got != "" {
+		t.Fatalf("stale classification typed %q, want empty", got)
+	}
+
+	// Stale async content read must be dropped; matching sequence lands.
 	state.finishPasteFileContent(session.ID, session.term, session.term.folderToken, 4, "stale", nil)
 	if got := shell.typed(); got != "" {
 		t.Fatalf("stale async read typed %q, want empty", got)
