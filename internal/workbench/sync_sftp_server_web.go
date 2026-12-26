@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 	"syscall/js"
 	"time"
 
@@ -60,6 +62,33 @@ func fetchWebSFTPServerStatus(ctx context.Context, method, path string) (webSFTP
 		return out, err
 	}
 	return out, nil
+}
+
+func fetchWebKnownHosts(ctx context.Context) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, webSFTPServerEndpoint("/known-hosts"), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("js.fetch:redirect", "error")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, errors.New("known hosts relay: " + res.Status)
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			lines = append(lines, trimmed)
+		}
+	}
+	return lines, nil
 }
 
 func (state *State) reconcileWebSFTPServer() {
@@ -147,61 +176,110 @@ func (state *State) applyWebSFTPServerStatus(seq uint64, status webSFTPServerSta
 			needReload = true
 		}
 	}
-	shouldPoll := state.sftpServer.Enabled || mgr.running
-	if shouldPoll && mgr.webPollTimer == nil {
-		nextSeq := mgr.webPollSeq
-		mgr.webPollTimer = time.AfterFunc(3*time.Second, func() {
-			mgr.mu.Lock()
-			mgr.webPollTimer = nil
-			if nextSeq != mgr.webPollSeq {
-				mgr.mu.Unlock()
-				return
-			}
-			mgr.webPolling = true
-			mgr.mu.Unlock()
-			state.aiPost(func(s *State) {
-				s.pollWebSFTPServer(nextSeq)
-			})
-		})
+	if !needReload {
+		state.scheduleWebSFTPPollLocked(mgr, state.sftpServer.Enabled || mgr.running)
 	}
 	mgr.mu.Unlock()
 
-	vaultOK := true
-	if needReload || needVaultReload {
-		if state.secrets.vault != nil {
-			if reloadErr := state.secrets.vault.Reload(); reloadErr != nil {
-				vaultOK = false
-			}
-		}
-	}
-	reloadOK := vaultOK
 	if needReload {
-		if lines, khErr := knownhosts.ReloadWeb(); khErr != nil {
-			reloadOK = false
-		} else if state.options.KnownHostsPath != "" {
-			sshconn.SetWebKnownHostLines(state.options.KnownHostsPath, lines)
-		}
-		if settingsErr := state.reloadSettings(); settingsErr != nil {
-			reloadOK = false
+		// Fetch /known-hosts asynchronously in a goroutine so the browser window
+		// event loop never blocks waiting on an async XHR, then apply all reload
+		// steps and advance revision markers on the window thread.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			lines, khErr := fetchWebKnownHosts(ctx)
+			state.aiPost(func(s *State) {
+				s.finishWebSFTPReload(seq, status, needVaultReload, lines, khErr)
+			})
+		}()
+		mgr.notifyAllWindows()
+		return
+	}
+
+	vaultOK := true
+	if needVaultReload && state.secrets.vault != nil {
+		if reloadErr := state.secrets.vault.Reload(); reloadErr != nil {
+			vaultOK = false
 		}
 	}
-	if err == nil {
+	if err == nil && needVaultReload && vaultOK {
 		mgr.mu.Lock()
 		if seq == mgr.webPollSeq {
-			if needVaultReload && vaultOK {
-				mgr.webVaultFingerprint = status.Fingerprint
-			}
-			if needReload && reloadOK {
-				mgr.webEpoch = status.ServerEpoch
-				mgr.webRevision = status.Revision
-			}
+			mgr.webVaultFingerprint = status.Fingerprint
 		}
 		mgr.mu.Unlock()
 	}
-	if (needReload && reloadOK) || firstSync {
+	if firstSync {
 		state.syncWebAgentHosts()
 	}
 	mgr.notifyAllWindows()
+}
+
+func (state *State) finishWebSFTPReload(seq uint64, status webSFTPServerStatus, needVaultReload bool, khLines []string, khErr error) {
+	if state.closed {
+		return
+	}
+	mgr := state.sftpServerManager()
+	mgr.mu.Lock()
+	stale := seq != mgr.webPollSeq
+	mgr.mu.Unlock()
+	if stale {
+		return
+	}
+	reloadOK := khErr == nil
+	if khErr == nil {
+		knownhosts.SetWebLines(khLines)
+		if state.options.KnownHostsPath != "" {
+			sshconn.SetWebKnownHostLines(state.options.KnownHostsPath, khLines)
+		}
+	}
+	vaultOK := true
+	if state.secrets.vault != nil {
+		if reloadErr := state.secrets.vault.Reload(); reloadErr != nil {
+			vaultOK = false
+			reloadOK = false
+		}
+	}
+	if settingsErr := state.reloadSettings(); settingsErr != nil {
+		reloadOK = false
+	}
+	mgr.mu.Lock()
+	if seq == mgr.webPollSeq {
+		if needVaultReload && vaultOK {
+			mgr.webVaultFingerprint = status.Fingerprint
+		}
+		if reloadOK {
+			mgr.webEpoch = status.ServerEpoch
+			mgr.webRevision = status.Revision
+		}
+		state.scheduleWebSFTPPollLocked(mgr, state.sftpServer.Enabled || mgr.running)
+	}
+	mgr.mu.Unlock()
+	if reloadOK {
+		state.syncWebAgentHosts()
+	}
+	mgr.notifyAllWindows()
+}
+
+func (state *State) scheduleWebSFTPPollLocked(mgr *sftpSyncServerManager, shouldPoll bool) {
+	if !shouldPoll || mgr.webPollTimer != nil || state.closed {
+		return
+	}
+	nextSeq := mgr.webPollSeq
+	mgr.webPollTimer = time.AfterFunc(3*time.Second, func() {
+		mgr.mu.Lock()
+		mgr.webPollTimer = nil
+		if nextSeq != mgr.webPollSeq {
+			mgr.mu.Unlock()
+			return
+		}
+		mgr.webPolling = true
+		mgr.mu.Unlock()
+		state.aiPost(func(s *State) {
+			s.pollWebSFTPServer(nextSeq)
+		})
+	})
 }
 
 func (state *State) syncWebAgentHosts() {
