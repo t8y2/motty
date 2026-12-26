@@ -24,7 +24,7 @@ type noteHeading struct {
 }
 
 func (s *State) declareNoteOutlineButton(n *notesUI) {
-	button := s.declareNoteToolbarButton(hitNoteOutline, s.noteText("Outline", "章节大纲"), icons.ListTree, false)
+	button := s.declareNoteToolbarButton(hitNoteOutline, s.noteText("Outline", "章节大纲", "Оглавление"), icons.ListTree, false)
 	n.page.captureAnchor(n, hitNoteOutline, button)
 }
 
@@ -72,7 +72,7 @@ func (s *State) declareNoteOutline(n *notesUI) {
 			menu.Above()
 		}
 		if len(v.outline.headings) == 0 {
-			menu.Item(s.noteText("No headings", "暂无标题")).Disabled(true)
+			menu.Item(s.noteText("No headings", "暂无标题", "Нет заголовков")).Disabled(true)
 		}
 		for _, h := range v.outline.headings {
 			// Type-ahead matches the start of the label. Keep the level separate.

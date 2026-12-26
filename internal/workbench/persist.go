@@ -1512,13 +1512,18 @@ func (state *State) reloadSettings() error {
 	if saved.AICLIProviders == nil && state.recordedProviders(kindAICLIProvider) > 0 {
 		saved.AICLIProviders = &[]savedAIProvider{}
 	}
+	language := state.language
 	state.restoreSettings(saved)
 	state.configBase = base
 	// The next save compares against the base just read: the change is already
 	// in the store, and writing it back would only hand it round again.
 	state.hasSaved = false
 	state.hostDataChanged()
-	state.rebuildTabOptions()
+	if state.language != language {
+		state.refreshLanguageViews()
+	} else {
+		state.rebuildTabOptions()
+	}
 	// A font chosen in the other window is one this window has not asked the
 	// platform about yet.
 	state.validateTerminalFont()
@@ -2283,20 +2288,23 @@ func (state *State) savedLanguage() string {
 	return state.language.String()
 }
 
+func languageChoice(tag string) (i18n.Language, bool) {
+	for _, language := range settingsLanguageChoices {
+		if tag == language.String() {
+			return language, true
+		}
+	}
+	return i18n.English, false
+}
+
 // restoreWindowAppearance also applies the small set of preferences readable before unlock.
 func (state *State) restoreWindowAppearance(saved savedState) {
 	// A saved language is the user's choice. Without one (a first run, or a state
 	// from before the choice was told apart) the system's language decides, and
 	// stays undecided so a change of system language is followed.
-	switch saved.Language {
-	case i18n.Chinese.String():
-		state.language, state.languageChosen = i18n.Chinese, true
-	case i18n.TraditionalChinese.String():
-		state.language, state.languageChosen = i18n.TraditionalChinese, true
-	case i18n.English.String():
-		state.language, state.languageChosen = i18n.English, true
-	default:
-		state.language, state.languageChosen = state.systemLanguage(), false
+	state.language, state.languageChosen = languageChoice(saved.Language)
+	if !state.languageChosen {
+		state.language = PreferredLanguage(state.options.PreferredLanguages())
 	}
 	state.messages = i18n.For(state.language)
 	state.applyTextLanguage()

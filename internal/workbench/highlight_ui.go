@@ -438,8 +438,8 @@ func (state *State) importHighlightRules() {
 	state.pickFileContentLimited(app.OpenFileOptions{
 		Title: title,
 		Filters: []app.FileFilter{
-			{Name: "Highlight rules (JSON)", Pattern: "*.json"},
-			{Name: "Highlight rules (text)", Pattern: "*.txt"},
+			{Name: state.noteText("Highlight rules (JSON)", "高亮规则 (JSON)", "Правила подсветки (JSON)"), Pattern: "*.json"},
+			{Name: state.noteText("Highlight rules (text)", "高亮规则 (文本)", "Правила подсветки (текст)"), Pattern: "*.txt"},
 		},
 	}, maxHighlightImportBytes, func(name string, data []byte, tooLarge bool, err error) {
 		switch {

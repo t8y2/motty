@@ -693,6 +693,10 @@ func TestSettingsChoicesHaveRovingKeyboardFocus(t *testing.T) {
 	// The language changes the row's own words, so it goes last.
 	rove(settingsGeneral, m.SettingsLanguage, state.settingsLanguageLabel(i18n.English), state.settingsLanguageLabel(i18n.Chinese),
 		func() bool { return state.language == i18n.Chinese })
+	rove(settingsGeneral, state.messages.SettingsLanguage, state.settingsLanguageLabel(i18n.Chinese), state.settingsLanguageLabel(i18n.TraditionalChinese),
+		func() bool { return state.language == i18n.TraditionalChinese })
+	rove(settingsGeneral, state.messages.SettingsLanguage, state.settingsLanguageLabel(i18n.TraditionalChinese), state.settingsLanguageLabel(i18n.Russian),
+		func() bool { return state.language == i18n.Russian && state.languageChosen })
 }
 
 func TestSettingsWorkspacePaintSchedulesNoIdleFrame(t *testing.T) {

@@ -109,7 +109,7 @@ func (state *State) chooseRecording() {
 	title := state.messages.RecordingOpen
 	state.pickFileContentLimited(app.OpenFileOptions{
 		Title:   title,
-		Filters: []app.FileFilter{{Name: "Terminal recording", Pattern: "*.cast;*.mottyrec"}},
+		Filters: []app.FileFilter{{Name: state.noteText("Terminal recording", "终端录制", "Запись терминала"), Pattern: "*.cast;*.mottyrec"}},
 	}, recordingFileMaxBytes, func(name string, data []byte, tooLarge bool, err error) {
 		switch {
 		case errors.Is(err, app.ErrCanceled):

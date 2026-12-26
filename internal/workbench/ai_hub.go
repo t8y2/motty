@@ -984,7 +984,7 @@ func (b hubBackend) EditNote(ctx context.Context, a tools.NoteEditArgs) (string,
 	}
 	var label string
 	value, callErr := aiCall(window.state, ctx, func() (string, error) {
-		label = window.state.noteText("Notes", "笔记")
+		label = window.state.noteText("Notes", "笔记", "Заметки")
 		return window.state.aiEditNote(a)
 	})
 	b.hub.auditNoteEdit(a, label, callErr)

@@ -226,7 +226,7 @@ func (s *State) declareNoteTreeRow(n *notesUI, i int) {
 	if e.id == "" || e.id == n.view.inlineID {
 		// New items and existing items being renamed share the same field.
 		p.inline.Bind(&n.view.inline)
-		field := ui.TextField(&p.inline, s.noteText("Name", "名称"), s.noteText("Name", "名称"), ui.WithID(hitNoteInline)).
+		field := ui.TextField(&p.inline, s.noteText("Name", "名称", "Название"), s.noteText("Name", "名称", "Название"), ui.WithID(hitNoteInline)).
 			FillWidth().Height(noteTreeRowHeight-4).MarginSides(0, 4, 2, 0)
 		if n.view.focus == hitNoteInline {
 			ui.Canvas().RequestFocusOnce(hitNoteInline)
@@ -262,7 +262,7 @@ func (s *State) declareNoteTreeRow(n *notesUI, i int) {
 			if !e.folder {
 				openID := hitNoteSideRowOpen.At(n.view.noteTokens[e.id])
 				if hovered || focused || ui.Canvas().Hovered() == openID || ui.Canvas().FocusVisible() == openID {
-					s.noteIconButton(openID, icons.ExternalLink, s.noteText("Open in window", "在窗口中打开"), 28, false).
+					s.noteIconButton(openID, icons.ExternalLink, s.noteText("Open in window", "在窗口中打开", "Открыть в окне"), 28, false).
 						MarginSides(1, 0, 1, 0)
 				}
 			}
@@ -276,7 +276,7 @@ func (s *State) declareNoteTreeRow(n *notesUI, i int) {
 			if !hovered && !focused && !selectedNoteNode(n, e) && !menuOpen && ui.Canvas().Hovered() != moreID {
 				return
 			}
-			p.captureAnchor(n, moreID, s.noteIconButton(moreID, icons.Ellipsis, s.noteText("More actions", "更多操作"), 28, false).
+			p.captureAnchor(n, moreID, s.noteIconButton(moreID, icons.Ellipsis, s.noteText("More actions", "更多操作", "Другие действия"), 28, false).
 				MarginSides(1, -6, 1, 0))
 		default:
 			var moreID gfx.ID
@@ -289,7 +289,7 @@ func (s *State) declareNoteTreeRow(n *notesUI, i int) {
 			if !hovered && !focused && !selectedNoteNode(n, e) && !menuOpen && ui.Canvas().Hovered() != moreID {
 				return
 			}
-			p.captureAnchor(n, moreID, s.noteIconButton(moreID, icons.Ellipsis, s.noteText("More actions", "更多操作"), 28, false).
+			p.captureAnchor(n, moreID, s.noteIconButton(moreID, icons.Ellipsis, s.noteText("More actions", "更多操作", "Другие действия"), 28, false).
 				MarginSides(1, -6, 1, 0))
 		}
 	})
@@ -383,7 +383,7 @@ func (s *State) noteTreeRows(n *notesUI, side bool) {
 			note := notes[idx]
 			label := note.Title
 			if strings.TrimSpace(label) == "" {
-				label = s.noteText("Untitled", "无标题")
+				label = s.noteText("Untitled", "无标题", "Без названия")
 			}
 			rows = append(rows, noteTreeEntry{id: note.ID, label: label, pinned: note.Pinned, depth: depth})
 		}
@@ -594,7 +594,7 @@ func (s *State) declareNotesWorkspace() {
 		})
 		// The old handle's FractionForKey moved it 5% of the room per arrow.
 		state.library.StepFraction = .05
-		ui.Splitter(&state.library).SplitterThickness(1).Mins(160, 480).Label(s.noteText("Resize note library", "调整目录宽度"))
+		ui.Splitter(&state.library).SplitterThickness(1).Mins(160, 480).Label(s.noteText("Resize note library", "调整目录宽度", "Изменить ширину библиотеки заметок"))
 		ui.Column().Grow(1).FillHeight().Children(func() {
 			s.declareNoteEditor(n, bounds.Width-v.width-1, false)
 		})
@@ -608,7 +608,7 @@ func (s *State) declareNoteDrawer(n *notesUI) {
 	v := &n.view
 	extent := min(v.width, s.catalogSectionBounds().Width-32)
 	open := v.drawer
-	ui.Drawer(&open, s.noteText("Note library", "笔记目录"), ui.DrawerSpec{
+	ui.Drawer(&open, s.noteText("Note library", "笔记目录", "Библиотека заметок"), ui.DrawerSpec{
 		Side: ui.DrawerLeft, Size: extent,
 	}, func() {
 		s.declareNoteLibrary(n, extent)
@@ -629,30 +629,30 @@ func (s *State) declareNoteLibrary(n *notesUI, width float32) {
 		label string
 		icon  gfx.Icon
 	}{
-		{hitNoteSearchToggle, s.noteText("Search notes", "搜索笔记"), icons.Search},
-		{hitNoteFolderAdd, s.noteText("New folder", "新建文件夹"), icons.FolderPlus},
-		{hitNoteImport, s.noteText("Import Markdown", "导入 Markdown"), icons.Upload},
-		{hitNoteLinkFile, s.noteText("Link Markdown file", "链接 Markdown 文件"), icons.Link},
-		{hitNoteLinkFolder, s.noteText("Link Markdown folder", "链接 Markdown 文件夹"), icons.FolderOpen},
-		{hitNoteExportAll, s.noteText("Export ZIP", "导出 ZIP"), icons.Download},
+		{hitNoteSearchToggle, s.noteText("Search notes", "搜索笔记", "Поиск заметок"), icons.Search},
+		{hitNoteFolderAdd, s.noteText("New folder", "新建文件夹", "Новая папка"), icons.FolderPlus},
+		{hitNoteImport, s.noteText("Import Markdown", "导入 Markdown", "Импорт Markdown"), icons.Upload},
+		{hitNoteLinkFile, s.noteText("Link Markdown file", "链接 Markdown 文件", "Связать с файлом Markdown"), icons.Link},
+		{hitNoteLinkFolder, s.noteText("Link Markdown folder", "链接 Markdown 文件夹", "Связать с папкой Markdown"), icons.FolderOpen},
+		{hitNoteExportAll, s.noteText("Export ZIP", "导出 ZIP", "Экспорт в ZIP"), icons.Download},
 		{hitNoteExpandAll, s.noteExpandLabel(), noteExpandIcon(s.noteCanExpandAll())},
 	}
 	ui.Row().Height(28).MarginSides(8, 8, 0, 8).Gap(2).Items(ui.Center).Children(func() {
 		more := max(0, int((width-16)/30)-1)
 		for i, a := range actions {
 			if i == more && i < len(actions)-1 {
-				p.captureAnchor(n, hitNoteTreeMore, s.declareNoteToolbarButton(hitNoteTreeMore, s.noteText("Library actions", "目录操作"), icons.Ellipsis, false))
+				p.captureAnchor(n, hitNoteTreeMore, s.declareNoteToolbarButton(hitNoteTreeMore, s.noteText("Library actions", "目录操作", "Действия с библиотекой"), icons.Ellipsis, false))
 				break
 			}
 			disabled := a.id == hitNoteExpandAll && (len(s.notes.folders) == 0 || n.query.String() != "")
 			s.declareNoteToolbarButton(a.id, a.label, a.icon, disabled)
 		}
 	})
-	ui.Button(s.noteText("New note", "新建笔记")).Icon(icons.SquarePen).
-		FillWidth().Height(36).MarginSides(8, 8, 0, 8).Hit(hitNoteAdd, s.noteText("New note", "新建笔记"))
+	ui.Button(s.noteText("New note", "新建笔记", "Новая заметка")).Icon(icons.SquarePen).
+		FillWidth().Height(36).MarginSides(8, 8, 0, 8).Hit(hitNoteAdd, s.noteText("New note", "新建笔记", "Новая заметка"))
 	if v.searchOpen {
 		p.query.Bind(&n.query)
-		field := ui.TextField(&p.query, s.noteText("Search title, body and tags", "搜索标题、正文和标签"), s.noteText("Search title, body and tags", "搜索标题、正文和标签"), ui.WithID(hitNoteSearch)).
+		field := ui.TextField(&p.query, s.noteText("Search title, body and tags", "搜索标题、正文和标签", "Поиск по названию, тексту и меткам"), s.noteText("Search title, body and tags", "搜索标题、正文和标签", "Поиск по названию, тексту и меткам"), ui.WithID(hitNoteSearch)).
 			Height(30).FillWidth().MarginSides(8, 8, 0, 8)
 		if field.Changed() {
 			s.noteSearchChanged(n)
@@ -660,17 +660,17 @@ func (s *State) declareNoteLibrary(n *notesUI, width float32) {
 	}
 	ui.Divider().Height(1).MarginSides(7, 8, 0, 8).Background(s.pal.line)
 	area := ui.Column().Grow(1).FillWidth().MarginSides(6, 6, 6, 6).
-		HitWith(hitNoteListScroll, s.noteText("Scroll notes", "滚动笔记"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
+		HitWith(hitNoteListScroll, s.noteText("Scroll notes", "滚动笔记", "Прокрутить заметки"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 	area.Children(func() {
 		if len(rows) == 0 {
-			message := s.noteText("Your first working note starts here.", "第一条工作记录，从这里开始。")
+			message := s.noteText("Your first working note starts here.", "第一条工作记录，从这里开始。", "Создайте первую заметку.")
 			if n.query.String() != "" {
-				message = s.noteText("No matching notes.", "没有匹配的笔记。")
+				message = s.noteText("No matching notes.", "没有匹配的笔记。", "Заметки не найдены.")
 			}
 			ui.Text(message).FontSize(12).Color(s.pal.muted).FillWidth().Ellipsis().MarginSides(8, 0, 0, 0)
 		}
 		ui.Tree(&p.tree, len(rows), p.label, p.content).Grow(1).FillWidth().Scrollbars().
-			Label(s.noteText("Scroll notes", "滚动笔记"))
+			Label(s.noteText("Scroll notes", "滚动笔记", "Прокрутить заметки"))
 		s.noteTreeChanges(n, false)
 	})
 }
@@ -726,7 +726,7 @@ func (s *State) declareNoteEditor(n *notesUI, width float32, window bool) {
 	}
 	if s.noteIndex(n.selected) < 0 {
 		ui.Row().Height(28).MarginSides(8, 16, 0, 18).Children(func() {
-			s.declareNoteToolbarButton(hitNoteTreeToggle, s.noteText("Toggle library", "显示 / 隐藏目录"), icons.PanelLeft, false)
+			s.declareNoteToolbarButton(hitNoteTreeToggle, s.noteText("Toggle library", "显示 / 隐藏目录", "Показать или скрыть библиотеку"), icons.PanelLeft, false)
 		})
 		theme := s.Theme()
 		contentWidth := min(max(0, width-40), 384)
@@ -735,9 +735,9 @@ func (s *State) declareNoteEditor(n *notesUI, width float32, window bool) {
 				ui.Column().Size(40, 40).Center().Radius(theme.Metrics.RadiusSurface).Background(theme.Muted).Children(func() {
 					ui.Icon(icons.Notebook).Size(24, 24).Color(theme.Foreground)
 				})
-				ui.Text(s.noteText("Start with a note", "从一篇笔记开始")).
+				ui.Text(s.noteText("Start with a note", "从一篇笔记开始", "Выберите заметку")).
 					FontSize(18).Weight(gfx.WeightMedium).Color(theme.Foreground).FillWidth().TextCenter().MarginSides(16, 0, 0, 0)
-				ui.Paragraph(s.noteText("Select a note from the library or create a new one to capture commands, investigations, and solutions.", "从目录选择一篇笔记，或创建新笔记来记录命令、排查过程与解决方案。"), 6).
+				ui.Paragraph(s.noteText("Select a note from the library or create a new one to capture commands, investigations, and solutions.", "从目录选择一篇笔记，或创建新笔记来记录命令、排查过程与解决方案。", "Откройте заметку из библиотеки или создайте новую, чтобы записать команды, ход диагностики и решение проблемы."), 6).
 					FontSize(13).LineHeight(21).Color(theme.MutedForeground).FillWidth().TextCenter().MarginSides(8, 0, 0, 0)
 			})
 		})
@@ -773,7 +773,7 @@ func (s *State) declareNoteEditorHeader(n *notesUI, width float32, window bool) 
 	}
 	title := func() {
 		p.title.Bind(&n.title)
-		field := ui.TextField(&p.title, s.noteText("Title", "标题"), s.noteText("Untitled", "无标题"), ui.WithID(hitNoteTitle)).
+		field := ui.TextField(&p.title, s.noteText("Title", "标题", "Заголовок"), s.noteText("Untitled", "无标题", "Без названия"), ui.WithID(hitNoteTitle)).
 			Height(28).FontSize(16).Grow(1)
 		if stacked {
 			field.MarginSides(0, 0, 0, 6)
@@ -784,15 +784,15 @@ func (s *State) declareNoteEditorHeader(n *notesUI, width float32, window bool) 
 	actions := func() {
 		ui.Row().Shrink(0).Gap(6).Items(ui.Center).Children(func() {
 			s.declareNoteOutlineButton(n)
-			p.captureAnchor(n, hitNoteTagsOpen, s.declareNoteToolbarButton(hitNoteTagsOpen, s.noteText("Tags", "标签"), icons.Tags, false))
-			p.captureAnchor(n, hitNoteHostsOpen, s.declareNoteToolbarButton(hitNoteHostsOpen, s.noteText("Linked hosts", "关联主机"), icons.Server, false))
-			pinIcon, pinLabel := icons.Star, s.noteText("Pin note", "置顶笔记")
+			p.captureAnchor(n, hitNoteTagsOpen, s.declareNoteToolbarButton(hitNoteTagsOpen, s.noteText("Tags", "标签", "Метки"), icons.Tags, false))
+			p.captureAnchor(n, hitNoteHostsOpen, s.declareNoteToolbarButton(hitNoteHostsOpen, s.noteText("Linked hosts", "关联主机", "Связанные хосты"), icons.Server, false))
+			pinIcon, pinLabel := icons.Star, s.noteText("Pin note", "置顶笔记", "Закрепить заметку")
 			if n.draft.Pinned {
-				pinIcon, pinLabel = icons.StarSolid, s.noteText("Unpin note", "取消置顶")
+				pinIcon, pinLabel = icons.StarSolid, s.noteText("Unpin note", "取消置顶", "Открепить заметку")
 			}
 			s.declareNoteToolbarButton(hitNotePin, pinLabel, pinIcon, false)
 			if hasImages {
-				s.declareNoteToolbarButton(hitNoteLoadImages, s.noteText("Load images", "加载图片"), icons.Image, false)
+				s.declareNoteToolbarButton(hitNoteLoadImages, s.noteText("Load images", "加载图片", "Загрузить изображения"), icons.Image, false)
 			}
 			s.declareNoteModeSwitch(n)
 		})
@@ -800,7 +800,7 @@ func (s *State) declareNoteEditorHeader(n *notesUI, width float32, window bool) 
 	ui.Column().FillWidth().Children(func() {
 		ui.Row().Height(28).MarginSides(top, right, 0, left).Items(ui.Center).Children(func() {
 			if !window {
-				s.declareNoteToolbarButton(hitNoteTreeToggle, s.noteText("Toggle library", "显示 / 隐藏目录"), icons.PanelLeft, false).
+				s.declareNoteToolbarButton(hitNoteTreeToggle, s.noteText("Toggle library", "显示 / 隐藏目录", "Показать или скрыть библиотеку"), icons.PanelLeft, false).
 					MarginSides(0, 6, 0, 0)
 			}
 			if stacked {
@@ -836,7 +836,7 @@ func (s *State) declareNoteModeSwitch(n *notesUI) {
 			modes.Selected(i)
 		}
 	}
-	modes.View(s.noteText("View mode", "查看模式")).Size(96, 28).Shrink(0)
+	modes.View(s.noteText("View mode", "查看模式", "Режим просмотра")).Size(96, 28).Shrink(0)
 }
 
 // declareNoteEditorBody declares the tags line, the formatting bar, the notes
@@ -866,7 +866,7 @@ func (s *State) declareNoteEditorBody(n *notesUI, width float32, window bool) {
 	if message, detail := s.noteNotice(n); message != "" {
 		ui.Text(message).FontSize(12).Color(s.pal.danger).MarginSides(0, 16, 0, 16)
 		if detail != "" {
-			ui.Text(s.noteText("Cause: ", "原因：")+detail).FontSize(11).Color(s.pal.muted).MarginSides(0, 16, 0, 16)
+			ui.Text(s.noteText("Cause: ", "原因：", "Причина: ")+detail).FontSize(11).Color(s.pal.muted).MarginSides(0, 16, 0, 16)
 		}
 	}
 	left, right := float32(20), float32(20)
@@ -981,7 +981,7 @@ func (s *State) declareNotePreview(n *notesUI, width float32, fill bool) {
 	if fill {
 		area.Grow(1).FillWidth()
 	}
-	area.Scrollbars().Label(s.noteText("Scroll preview", "滚动预览"))
+	area.Scrollbars().Label(s.noteText("Scroll preview", "滚动预览", "Прокрутить предпросмотр"))
 	n.page.previewArea = area
 	area.Children(func() {
 		ui.Slot().Height(max(n.previewHeight, 0)).FillWidth().Draw(n.page.drawPreview)

@@ -210,7 +210,7 @@ func (state *State) backupDocument() (backup.Document, error) {
 		return backup.Document{}, errAppLocked
 	}
 	if !state.flushNoteDraft() {
-		return backup.Document{}, errors.New(state.noteText("Finish composing or resolve the note save error before backing up.", "请完成输入法输入或处理笔记保存错误后再备份。"))
+		return backup.Document{}, errors.New(state.noteText("Finish composing or resolve the note save error before backing up.", "请完成输入法输入或处理笔记保存错误后再备份。", "Перед резервным копированием завершите ввод текста или устраните ошибку сохранения заметки."))
 	}
 	state.save()
 	if state.hasUnsavedNotes() {
@@ -574,7 +574,7 @@ func (state *State) runExportBackup(form *formDialog) string {
 		Title:            m.BackupSaveTitle,
 		SuggestedName:    "motty-" + state.options.WallNow().Format("20060102") + ".mottybak",
 		DefaultExtension: "mottybak",
-		Filters:          []app.FileFilter{{Name: "Motty backup", Pattern: "*.mottybak"}},
+		Filters:          []app.FileFilter{{Name: state.noteText("Motty backup", "Motty 备份", "Резервная копия Motty"), Pattern: "*.mottybak"}},
 	}
 	if state.options.SaveTo != nil {
 		// A page's save dialog answers through a Promise, so the form closes
@@ -648,7 +648,7 @@ func (state *State) openRestoreBackup() {
 	}
 	state.pickFileContentLimited(app.OpenFileOptions{
 		Title:   m.BackupPickerTitle,
-		Filters: []app.FileFilter{{Name: "Motty backup", Pattern: "*.mottybak"}},
+		Filters: []app.FileFilter{{Name: state.noteText("Motty backup", "Motty 备份", "Резервная копия Motty"), Pattern: "*.mottybak"}},
 	}, backup.MaxSize, func(_ string, data []byte, tooLarge bool, err error) {
 		switch {
 		case errors.Is(err, app.ErrCanceled):

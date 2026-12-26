@@ -126,6 +126,14 @@ func fatal(err error) {
 }
 
 func fatalText(language i18n.Language, err error, logDir string) (title, body string) {
+	if language == i18n.Russian {
+		title = "Не удалось запустить " + buildinfo.ProductName
+		body = fmt.Sprintf("%v", err)
+		if logDir != "" {
+			body += "\n\nПапка с журналом:\n" + filepath.ToSlash(logDir) + "\nПриложите файл motty.log к сообщению об ошибке."
+		}
+		return title, body
+	}
 	if language == i18n.Chinese {
 		title = buildinfo.ProductName + " 无法启动"
 		body = fmt.Sprintf("%v", err)
