@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -82,6 +83,7 @@ type desktopFiles struct {
 type fileOfferRequest struct {
 	epoch    uint64
 	paths    []string
+	image    []byte
 	key      string
 	explicit bool
 	dropped  bool
@@ -127,17 +129,36 @@ func filesKey(paths []string) string {
 	return key.String()
 }
 
+func clipboardFilesKey(paths []string, png []byte) string {
+	key := filesKey(paths)
+	if len(png) == 0 {
+		return key
+	}
+	return fmt.Sprintf("%s\x00img:%x", key, sha256.Sum256(png))
+}
+
+func (state *State) clipboardFilesAndImage(view *desktopView, paths []string) (png []byte, key string) {
+	if _, ok := view.files.remote.(desktop.FileImageClipboard); ok {
+		if data, _, ok := state.clipboardImage(); ok {
+			png = data
+		}
+	}
+	return png, clipboardFilesKey(paths, png)
+}
+
 // syncClipboardFiles offers the files the system clipboard holds to the remote
 // and reports whether it holds any. Those files stand for the clipboard: a file
 // manager also leaves the files' names there as text, which must not be sent
-// instead of them.
+// instead of them. When the clipboard also holds a picture (as many screenshot
+// tools leave both a temp file and bitmap data), both are offered together when
+// the backend supports it.
 func (state *State) syncClipboardFiles(view *desktopView) bool {
 	if view.readOnly {
 		return false
 	}
 	paths, err := state.options.ClipboardFiles()
 	if err == nil && len(paths) > 0 {
-		key := filesKey(paths)
+		png, key := state.clipboardFilesAndImage(view, paths)
 		if key == view.files.sentKey {
 			return true
 		}
@@ -145,7 +166,7 @@ func (state *State) syncClipboardFiles(view *desktopView) bool {
 		// The files replace what the remote clipboard held, so the next text or
 		// picture is offered again even when it is the same as before the files.
 		view.sentClip, view.sentImage = "", imageDigest{}
-		state.offerDesktopFiles(view, fileOfferRequest{paths: paths, key: key})
+		state.offerDesktopFiles(view, fileOfferRequest{paths: paths, image: png, key: key})
 		return true
 	}
 	// Promised files from another remote desktop still stand for the clipboard
@@ -187,7 +208,11 @@ func (state *State) dropDesktopFiles(view *desktopView, paths []string) {
 		view.sentClip = text
 	}
 	if copied, err := state.options.ClipboardFiles(); err == nil {
-		view.files.sentKey = filesKey(copied)
+		if len(copied) > 0 {
+			_, view.files.sentKey = state.clipboardFilesAndImage(view, copied)
+		} else {
+			view.files.sentKey = ""
+		}
 	} else {
 		view.files.sentKey = ""
 	}
@@ -214,9 +239,11 @@ func (state *State) pasteFiles(view *desktopView) bool {
 		return false
 	}
 	if paths, err := state.options.ClipboardFiles(); err == nil && len(paths) > 0 {
-		if key := filesKey(paths); key != files.sentKey {
+		png, key := state.clipboardFilesAndImage(view, paths)
+		if key != files.sentKey {
 			files.sentKey, files.dropped = key, false
-			state.offerDesktopFiles(view, fileOfferRequest{paths: paths, key: key})
+			view.sentClip, view.sentImage = "", imageDigest{}
+			state.offerDesktopFiles(view, fileOfferRequest{paths: paths, image: png, key: key})
 		}
 		return state.pressPasteWhenOffered(view, false)
 	}
@@ -304,6 +331,12 @@ func (state *State) offerDesktopFiles(view *desktopView, request fileOfferReques
 				} else {
 					err = errPromiseGone
 				}
+			} else if len(request.image) > 0 {
+				if both, ok := remote.(desktop.FileImageClipboard); ok {
+					offer, err = both.SetClipboardFilesWithImage(request.paths, request.image)
+				} else {
+					offer, err = remote.SetClipboardFiles(request.paths)
+				}
 			} else {
 				offer, err = remote.SetClipboardFiles(request.paths)
 			}
@@ -373,6 +406,19 @@ func (state *State) finishFileOffers(view *desktopView) {
 		}
 		if result.err != nil {
 			files.offeredKey = ""
+			if !retryable && !result.request.explicit && len(result.request.image) > 0 && view.clipboard {
+				if imgClip, ok := view.session.(desktop.ImageClipboard); ok {
+					if err := imgClip.SetClipboardImage(result.request.image); err == nil {
+						view.sentImage = imageDigest(sha256.Sum256(result.request.image))
+						view.sentClip = ""
+						// Mark this key offered so a repeated Ctrl+V pastes the
+						// image fallback without re-trying the failed file offer.
+						files.offeredKey = result.request.key
+						pasted = true
+						continue
+					}
+				}
+			}
 			state.status = state.desktopFilesError(result.err, result.offer)
 			if result.request.explicit {
 				state.fileOpenNotice(nil, state.messages.Tools.DesktopFilesTitle, state.desktopFilesError(result.err, result.offer), components.ToastError)

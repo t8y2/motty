@@ -576,6 +576,14 @@ func (s *fileSnapshot) closeStreamLocked(index int) {
 // server did not negotiate it, sharing is off. What was left out of the list
 // is counted in the Offer.
 func (h *Handler) SetLocalFiles(paths []string) (Offer, error) {
+	return h.SetLocalFilesWithImage(paths, nil)
+}
+
+// SetLocalFilesWithImage makes the files and folders at paths what this side's
+// clipboard holds and, when pngData is non-empty, also announces CF_DIB so
+// remote applications that paste pictures (such as chat windows) can read the
+// image while file managers can still paste the file.
+func (h *Handler) SetLocalFilesWithImage(paths []string, pngData []byte) (Offer, error) {
 	huge, epoch, err := h.fileOfferReady()
 	if err != nil {
 		return Offer{}, err
@@ -584,7 +592,7 @@ func (h *Handler) SetLocalFiles(paths []string) (Offer, error) {
 	if err != nil {
 		return offer, err
 	}
-	return offer, h.installFiles(snapshot, epoch)
+	return offer, h.installFiles(snapshot, pngData, epoch)
 }
 
 // SetLocalFileSources makes files whose contents come from elsewhere (see
@@ -600,7 +608,7 @@ func (h *Handler) SetLocalFileSources(files []LocalFile) (Offer, error) {
 	if err != nil {
 		return offer, err
 	}
-	return offer, h.installFiles(snapshot, epoch)
+	return offer, h.installFiles(snapshot, nil, epoch)
 }
 
 // fileOfferReady reports whether an offer can be sent now, whether the server
@@ -619,9 +627,10 @@ func (h *Handler) fileOfferReady() (huge bool, epoch uint64, err error) {
 	return h.serverCaps&CBHugeFileSupportEnabled != 0, h.shareEpoch, nil
 }
 
-// installFiles makes snapshot what this side's clipboard holds and tells the
-// server, unless sharing changed since the list was made.
-func (h *Handler) installFiles(snapshot *fileSnapshot, epoch uint64) error {
+// installFiles makes snapshot what this side's clipboard holds (optionally
+// alongside a PNG image) and tells the server, unless sharing changed since
+// the list was made. Any previous text or image not passed here is cleared.
+func (h *Handler) installFiles(snapshot *fileSnapshot, pngData []byte, epoch uint64) error {
 	h.offerMu.Lock()
 	defer h.offerMu.Unlock()
 	h.mu.Lock()
@@ -632,6 +641,12 @@ func (h *Handler) installFiles(snapshot *fileSnapshot, epoch uint64) error {
 	h.dropFilesLocked()
 	h.shareEpoch++
 	h.files = snapshot
+	h.localText = ""
+	if len(pngData) > 0 {
+		h.localImage = pngData
+	} else {
+		h.localImage = nil
+	}
 	pdu := h.encodeFormatListLocked(h.advertisedFormatsLocked())
 	h.mu.Unlock()
 	return h.sendOffer(pdu)

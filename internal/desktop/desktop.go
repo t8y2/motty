@@ -309,6 +309,15 @@ type FileClipboard interface {
 	SetClipboardFileSources(files []FileSource) (FileOffer, error)
 }
 
+// FileImageClipboard is a FileClipboard that can also announce a picture
+// alongside copied files (for screenshot tools that put both file paths and
+// image data on the local clipboard), so a remote file manager can paste the
+// file while a remote chat or image editor can paste the picture.
+type FileImageClipboard interface {
+	FileClipboard
+	SetClipboardFilesWithImage(paths []string, png []byte) (FileOffer, error)
+}
+
 // FileSource is one file or folder to offer to a remote clipboard whose bytes
 // are not at a path on this computer: Name is its path inside the selection,
 // `\` separated, and Open returns the file's contents when the remote pastes

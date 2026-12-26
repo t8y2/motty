@@ -208,3 +208,142 @@ func TestDesktopRemoteTextWinsOverPicture(t *testing.T) {
 // A session that takes pictures from the remote clipboard satisfies the
 // receiver interface the workbench asks for.
 var _ desktop.ImageReceiver = (*fileDesktop)(nil)
+
+type fileImageOffer struct {
+	paths []string
+	png   []byte
+}
+
+type fileImageDesktop struct {
+	*fileDesktop
+	bothOffers []fileImageOffer
+	bothErr    error
+	bothDone   chan fileImageOffer
+}
+
+func newFileImageDesktop() *fileImageDesktop {
+	return &fileImageDesktop{
+		fileDesktop: newFileDesktop(),
+		bothDone:    make(chan fileImageOffer, 4),
+	}
+}
+
+func (s *fileImageDesktop) SetClipboardFilesWithImage(paths []string, png []byte) (desktop.FileOffer, error) {
+	offer := fileImageOffer{paths: append([]string(nil), paths...), png: append([]byte(nil), png...)}
+	s.mu.Lock()
+	s.bothOffers = append(s.bothOffers, offer)
+	err := s.bothErr
+	s.mu.Unlock()
+	s.bothDone <- offer
+	if err != nil {
+		return desktop.FileOffer{}, err
+	}
+	return desktop.FileOffer{Files: len(paths)}, nil
+}
+
+// When the local clipboard carries both a file path and an image (as screenshot
+// tools do), both are offered together so remote file managers paste the file
+// and remote chat/image apps paste the picture.
+func TestDesktopClipboardOffersFilesAndImageTogether(t *testing.T) {
+	paths := copiedFiles(t, "screenshot.png")
+	png := []byte("\x89PNG\r\n\x1a\nscreenshot")
+	remote := newFileImageDesktop()
+	state, session := fileDesktopState(t, remote, true, Options{
+		ClipboardFiles:    func() ([]string, error) { return paths, nil },
+		ClipboardImagePNG: func() ([]byte, error) { return png, nil },
+	})
+
+	state.ClipboardChanged()
+	state.syncClipboard(session.desk)
+	select {
+	case got := <-remote.bothDone:
+		if len(got.paths) != 1 || got.paths[0] != paths[0] || !bytes.Equal(got.png, png) {
+			t.Fatalf("offered = %+v, want paths=%v and screenshot png", got, paths)
+		}
+	default:
+		// Wait briefly for the async offer goroutine.
+		state.Wake()
+		waitUntil(t, state, "dual offer", func() bool {
+			remote.mu.Lock()
+			defer remote.mu.Unlock()
+			return len(remote.bothOffers) == 1
+		})
+	}
+	state.finishFileOffers(session.desk)
+	if got := remote.offered(); len(got) != 0 {
+		t.Fatalf("unexpected file-only offer: %v", got)
+	}
+	if got := remote.offeredImages(); len(got) != 0 {
+		t.Fatalf("unexpected image-only offer: %q", got)
+	}
+
+	// Re-pasting the same dual clipboard presses Ctrl+V without re-offering.
+	state.pasteDesktop(session.desk, pasteEvent(app.TextPasteNoText, ""))
+	remote.mu.Lock()
+	offers := len(remote.bothOffers)
+	remote.mu.Unlock()
+	if offers != 1 {
+		t.Fatalf("dual offers after repeat paste = %d, want 1", offers)
+	}
+
+	// Replacing the image at the same file path triggers a fresh dual offer.
+	png = []byte("\x89PNG\r\n\x1a\nupdated screenshot")
+	state.ClipboardChanged()
+	state.pasteDesktop(session.desk, pasteEvent(app.TextPasteNoText, ""))
+	waitUntil(t, state, "second dual offer", func() bool {
+		remote.mu.Lock()
+		defer remote.mu.Unlock()
+		return len(remote.bothOffers) == 2
+	})
+	remote.mu.Lock()
+	second := remote.bothOffers[1]
+	remote.mu.Unlock()
+	if !bytes.Equal(second.png, png) {
+		t.Fatalf("second dual offer image = %q, want %q", second.png, png)
+	}
+}
+
+// If a server refuses a dual file+image offer (e.g. file clipboard transfer is
+// unavailable), the picture is still offered alone so image pasting succeeds.
+func TestDesktopDualOfferFallsBackToImageOnFileError(t *testing.T) {
+	paths := copiedFiles(t, "screenshot.png")
+	png := []byte("\x89PNG\r\n\x1a\nscreenshot")
+	remote := newFileImageDesktop()
+	remote.bothErr = desktop.ErrFilesUnsupported
+	state, session := fileDesktopState(t, remote, true, Options{
+		ClipboardFiles:    func() ([]string, error) { return paths, nil },
+		ClipboardImagePNG: func() ([]byte, error) { return png, nil },
+	})
+
+	state.pasteDesktop(session.desk, pasteEvent(app.TextPasteNoText, ""))
+	waitUntil(t, state, "fallback image offer", func() bool {
+		return len(remote.offeredImages()) == 1
+	})
+	if got := remote.offeredImages(); !bytes.Equal(got[0], png) {
+		t.Fatalf("fallback image = %q, want %q", got[0], png)
+	}
+	if session.desk.files.offeredKey != session.desk.files.sentKey || session.desk.files.sentKey == "" {
+		t.Fatalf("offeredKey=%q sentKey=%q, want matching keys so repeated Ctrl+V pastes the fallback image",
+			session.desk.files.offeredKey, session.desk.files.sentKey)
+	}
+}
+
+// Plain file copies without an image keep using SetClipboardFiles.
+func TestDesktopFileOnlyClipboardDoesNotUseDualOffer(t *testing.T) {
+	paths := copiedFiles(t, "notes.txt")
+	remote := newFileImageDesktop()
+	state, session := fileDesktopState(t, remote, true, Options{
+		ClipboardFiles:    func() ([]string, error) { return paths, nil },
+		ClipboardImagePNG: func() ([]byte, error) { return nil, app.ErrNoImage },
+	})
+
+	state.ClipboardChanged()
+	state.syncClipboard(session.desk)
+	waitForOffer(t, remote.fileDesktop)
+	remote.mu.Lock()
+	both := len(remote.bothOffers)
+	remote.mu.Unlock()
+	if both != 0 {
+		t.Fatalf("plain file copy sent %d dual offers, want 0", both)
+	}
+}
