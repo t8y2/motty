@@ -472,7 +472,7 @@ func (s *State) noteLinkNotice(id string) (noteLinkNotice, bool) {
 			text: s.noteText("The file changed on disk while this note has unsaved edits.", "文件在磁盘上已更改，而此笔记含有未保存的编辑。", "Файл на диске изменился, а в заметке есть несохранённые правки."),
 			actions: []noteLinkAction{
 				{hitNoteLinkLoad, s.noteText("Load disk version", "载入磁盘版本", "Загрузить с диска")},
-				{hitNoteLinkOverwrite, s.noteText("Keep mine and overwrite", "保留我的并覆盖", "Перезаписать файл")},
+				{hitNoteLinkOverwrite, s.noteText("Keep mine and overwrite", "保留我的并覆盖", "Записать мои правки поверх файла")},
 				{hitNoteLinkFork, s.noteText("Save mine as a note", "另存我的为笔记", "Сохранить правки в новой заметке")},
 			},
 		}, true
