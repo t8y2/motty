@@ -154,7 +154,11 @@ func (r *syncMemRemote) ReadDir(dir string) ([]os.FileInfo, error) {
 func (r *syncMemRemote) Open(p string) (io.ReadCloser, error) {
 	r.fs.mu.Lock()
 	defer r.fs.mu.Unlock()
-	node, ok := r.fs.nodes[path.Clean(p)]
+	p = path.Clean(p)
+	if err := r.fs.failOpen[p]; err != nil {
+		return nil, err
+	}
+	node, ok := r.fs.nodes[p]
 	if !ok {
 		return nil, os.ErrNotExist
 	}
@@ -213,6 +217,29 @@ func (r *syncMemRemote) Chtimes(p string, _, mtime time.Time) error {
 	return nil
 }
 
+func (r *syncMemRemote) moveSubtreeLocked(oldPath, newPath string) {
+	node := r.fs.nodes[oldPath]
+	delete(r.fs.nodes, oldPath)
+	node.name = path.Base(newPath)
+	r.fs.nodes[newPath] = node
+	if !node.isDir {
+		return
+	}
+	prefix := oldPath + "/"
+	var childKeys []string
+	for p := range r.fs.nodes {
+		if strings.HasPrefix(p, prefix) {
+			childKeys = append(childKeys, p)
+		}
+	}
+	for _, oldChild := range childKeys {
+		child := r.fs.nodes[oldChild]
+		delete(r.fs.nodes, oldChild)
+		newChild := newPath + "/" + strings.TrimPrefix(oldChild, prefix)
+		r.fs.nodes[newChild] = child
+	}
+}
+
 func (r *syncMemRemote) Rename(oldPath, newPath string) error {
 	r.fs.mu.Lock()
 	defer r.fs.mu.Unlock()
@@ -226,13 +253,10 @@ func (r *syncMemRemote) Rename(oldPath, newPath string) error {
 	if _, exists := r.fs.nodes[newPath]; exists {
 		return os.ErrExist
 	}
-	node, ok := r.fs.nodes[oldPath]
-	if !ok {
+	if _, ok := r.fs.nodes[oldPath]; !ok {
 		return os.ErrNotExist
 	}
-	delete(r.fs.nodes, oldPath)
-	node.name = path.Base(newPath)
-	r.fs.nodes[newPath] = node
+	r.moveSubtreeLocked(oldPath, newPath)
 	return nil
 }
 
@@ -246,13 +270,10 @@ func (r *syncMemRemote) PosixRename(oldPath, newPath string) error {
 	if err := r.fs.failWrite[newPath]; err != nil {
 		return err
 	}
-	node, ok := r.fs.nodes[oldPath]
-	if !ok {
+	if _, ok := r.fs.nodes[oldPath]; !ok {
 		return os.ErrNotExist
 	}
-	delete(r.fs.nodes, oldPath)
-	node.name = path.Base(newPath)
-	r.fs.nodes[newPath] = node
+	r.moveSubtreeLocked(oldPath, newPath)
 	return nil
 }
 
@@ -350,7 +371,7 @@ func (f *syncMemFile) Close() error {
 	}
 	hook := f.fs.onStageClose
 	f.fs.mu.Unlock()
-	if hook != nil && strings.Contains(path.Base(f.path), ".part") {
+	if hook != nil && strings.Contains(f.path, ".part") {
 		hook(f.path)
 	}
 	return nil
@@ -377,6 +398,9 @@ func (r *syncMemRemote) OpenTransferFile(p string, flags int) (TransferFile, err
 		}
 		r.fs.nodes[p] = &syncMemNode{name: path.Base(p), mode: 0o644, modTime: time.Now()}
 		return &syncMemFile{fs: r.fs, path: p, wr: true}, nil
+	}
+	if err := r.fs.failOpen[p]; err != nil {
+		return nil, err
 	}
 	node, ok := r.fs.nodes[p]
 	if !ok {
@@ -953,5 +977,121 @@ func TestDirSyncPublishBoundaryDetectsEditsDuringStaging(t *testing.T) {
 	}
 	if got := dstB2.nodes["/b/fresh.txt"]; got == nil || string(got.data) != "created-by-other-client" {
 		t.Fatalf("concurrently created file was clobbered: %+v", got)
+	}
+}
+
+func TestDirSyncFileToDirSubtreePreservesOriginalOnChildFailureAndCancel(t *testing.T) {
+	t0 := time.Unix(1700007000, 0)
+
+	// Source A has directory "swap" with nested children; Dest B has regular file "swap".
+	srcA := newSyncMemFS()
+	srcA.addFile("/a/swap/sub/ok.txt", "ok-payload", t0)
+	srcA.addFile("/a/swap/bad.txt", "bad-payload", t0)
+
+	dstB := newSyncMemFS()
+	dstB.addFile("/b/swap", "original-file", t0)
+
+	sideA := SyncSide{Root: "/a", OpenRemote: srcA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: dstB.open}
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	plan := BuildSyncPlan(res, SyncAToB, false)
+	if len(plan) != 4 {
+		t.Fatalf("expected 4 plan items (swap, swap/sub, swap/bad.txt, swap/sub/ok.txt), got %d: %+v", len(plan), plan)
+	}
+
+	assertNoLeftovers := func(fs *syncMemFS) {
+		t.Helper()
+		for p := range fs.nodes {
+			if strings.Contains(p, ".part") || strings.Contains(p, ".old") {
+				t.Fatalf("leftover temporary entry %q", p)
+			}
+		}
+	}
+
+	// Case 1: a selected child becomes unreadable after comparison.
+	// The original destination file /b/swap must remain untouched and staging cleaned up.
+	srcA.failOpen["/a/swap/bad.txt"] = errors.New("permission denied")
+	summary := ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	if summary.Failed != 4 || summary.Succeeded != 0 {
+		t.Fatalf("unreadable child summary = %+v, want 4 failed, 0 succeeded", summary)
+	}
+	if got := dstB.nodes["/b/swap"]; got == nil || got.isDir || string(got.data) != "original-file" {
+		t.Fatalf("original file was lost when child failed to read: %+v", got)
+	}
+	assertNoLeftovers(dstB)
+
+	// Case 2: context is canceled mid-subtree after one child has been staged.
+	delete(srcA.failOpen, "/a/swap/bad.txt")
+	ctx, cancel := context.WithCancel(context.Background())
+	dstB.onStageClose = func(string) {
+		cancel()
+	}
+	summary = ExecuteSync(ctx, sideA, sideB, plan, nil)
+	dstB.onStageClose = nil
+	if !summary.Canceled || summary.Succeeded != 0 {
+		t.Fatalf("canceled subtree summary = %+v, want Canceled=true, Succeeded=0", summary)
+	}
+	if got := dstB.nodes["/b/swap"]; got == nil || got.isDir || string(got.data) != "original-file" {
+		t.Fatalf("original file was lost when subtree staging was canceled: %+v", got)
+	}
+	assertNoLeftovers(dstB)
+
+	// Case 3: once all children succeed, the complete staged directory replaces /b/swap.
+	summary = ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	if summary.Failed != 0 || summary.Succeeded != 4 {
+		t.Fatalf("happy-path subtree summary = %+v, want 4 succeeded, 0 failed", summary)
+	}
+	if got := dstB.nodes["/b/swap"]; got == nil || !got.isDir {
+		t.Fatalf("expected /b/swap to be a directory after publish, got %+v", got)
+	}
+	if got := dstB.nodes["/b/swap/sub/ok.txt"]; got == nil || string(got.data) != "ok-payload" {
+		t.Fatalf("expected /b/swap/sub/ok.txt = ok-payload, got %+v", got)
+	}
+	if got := dstB.nodes["/b/swap/bad.txt"]; got == nil || string(got.data) != "bad-payload" {
+		t.Fatalf("expected /b/swap/bad.txt = bad-payload, got %+v", got)
+	}
+	assertNoLeftovers(dstB)
+
+	// Case 4: local destination follows the same subtree staging guarantee.
+	localDst := t.TempDir()
+	localSwap := filepath.Join(localDst, "swap")
+	if err := os.WriteFile(localSwap, []byte("local-original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	localSide := SyncSide{Root: localDst, Local: true}
+	localRes, err := CompareDirectories(context.Background(), sideA, localSide, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories local: %v", err)
+	}
+	localPlan := BuildSyncPlan(localRes, SyncAToB, false)
+
+	srcA.failOpen["/a/swap/bad.txt"] = errors.New("permission denied")
+	localFail := ExecuteSync(context.Background(), sideA, localSide, localPlan, nil)
+	if localFail.Failed != 4 || localFail.Succeeded != 0 {
+		t.Fatalf("local unreadable child summary = %+v, want 4 failed, 0 succeeded", localFail)
+	}
+	if got, err := os.ReadFile(localSwap); err != nil || string(got) != "local-original" {
+		t.Fatalf("local original file damaged: %q (%v)", got, err)
+	}
+	entries, _ := os.ReadDir(localDst)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".motty-sync-") {
+			t.Fatalf("leftover local staging entry %q after failure", e.Name())
+		}
+	}
+
+	delete(srcA.failOpen, "/a/swap/bad.txt")
+	localOK := ExecuteSync(context.Background(), sideA, localSide, localPlan, nil)
+	if localOK.Failed != 0 || localOK.Succeeded != 4 {
+		t.Fatalf("local happy-path subtree summary = %+v, want 4 succeeded, 0 failed", localOK)
+	}
+	if got, err := os.ReadFile(filepath.Join(localSwap, "sub", "ok.txt")); err != nil || string(got) != "ok-payload" {
+		t.Fatalf("local ok.txt = %q (%v)", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(localSwap, "bad.txt")); err != nil || string(got) != "bad-payload" {
+		t.Fatalf("local bad.txt = %q (%v)", got, err)
 	}
 }

@@ -729,10 +729,23 @@ func (w *sftpWindow) refreshDirSyncDestination(tabID uint64) {
 // when the direct route cannot run so the caller falls back to memory relay.
 type directSyncExecutor func(ctx context.Context, copyItems []sftpclient.SyncPlanItem, report func(bytesDone, bytesTotal int64)) error
 
+// directSyncPartialError reports a direct sync failure after one or more items
+// were already published. Callers must NOT replay the whole batch via SFTP;
+// published indices are marked done and only unpublished items fail.
+type directSyncPartialError struct {
+	published map[int]bool
+	err       error
+}
+
+func (e *directSyncPartialError) Error() string { return e.err.Error() }
+func (e *directSyncPartialError) Unwrap() error { return e.err }
+
 // runDirectThenRelaySync runs copy/update items via directRunner when requested
-// and falls back to relayed ExecuteSync if direct transfer fails before writing
-// any data. Deletions always execute item-by-item via SFTP so unchecked files
-// are never touched.
+// and falls back to relayed ExecuteSync ONLY when direct transfer failed before
+// publication started. If publication started and a later item failed, already-
+// published items are reported done and unpublished items fail without replay.
+// Deletions always execute item-by-item via SFTP so unchecked files are never
+// touched.
 func runDirectThenRelaySync(ctx context.Context, directRunner directSyncExecutor, srcSide, dstSide sftpclient.SyncSide, batch []sftpclient.SyncPlanItem, onEvent func(sftpclient.SyncItemEvent)) (summary sftpclient.SyncRunSummary, fellBack bool) {
 	var copyItems, deleteItems []sftpclient.SyncPlanItem
 	var copyBytes int64
@@ -751,22 +764,40 @@ func runDirectThenRelaySync(ctx context.Context, directRunner directSyncExecutor
 		}
 		err := directRunner(ctx, copyItems, nil)
 		if err != nil {
-			if ctx.Err() != nil {
+			var partial *directSyncPartialError
+			if errors.As(err, &partial) && len(partial.published) > 0 {
+				failMsg := partial.err.Error()
+				if ctx.Err() != nil {
+					summary.Canceled = true
+					failMsg = sftpclient.ErrCanceled.Error()
+				}
+				for idx, item := range copyItems {
+					if partial.published[idx] {
+						onEvent(sftpclient.SyncItemEvent{RelPath: item.RelPath, State: sftpclient.SyncItemDone, BytesDone: item.BytesTotal, BytesTotal: item.BytesTotal})
+						summary.Succeeded++
+						summary.BytesDone += item.BytesTotal
+					} else {
+						onEvent(sftpclient.SyncItemEvent{RelPath: item.RelPath, State: sftpclient.SyncItemFailed, BytesTotal: item.BytesTotal, Err: failMsg})
+						summary.Failed++
+					}
+					summary.Total++
+				}
+			} else if ctx.Err() != nil {
 				for _, item := range copyItems {
 					onEvent(sftpclient.SyncItemEvent{RelPath: item.RelPath, State: sftpclient.SyncItemFailed, BytesTotal: item.BytesTotal, Err: sftpclient.ErrCanceled.Error()})
 				}
 				return sftpclient.SyncRunSummary{Total: len(batch), Failed: len(copyItems), Canceled: true}, false
-			}
-			if errors.Is(err, sftpclient.ErrDirectUnsupported) {
-				// Direct route was unavailable before touching the destination:
-				// seamlessly fall back to relayed SFTP transfer for the whole batch.
+			} else if errors.Is(err, sftpclient.ErrDirectUnsupported) {
+				// Direct route failed before publication started: safely fall
+				// back to relayed SFTP transfer for the whole batch.
 				return sftpclient.ExecuteSync(ctx, srcSide, dstSide, batch, onEvent), true
+			} else {
+				for _, item := range copyItems {
+					onEvent(sftpclient.SyncItemEvent{RelPath: item.RelPath, State: sftpclient.SyncItemFailed, BytesTotal: item.BytesTotal, Err: err.Error()})
+				}
+				summary.Failed += len(copyItems)
+				summary.Total += len(copyItems)
 			}
-			for _, item := range copyItems {
-				onEvent(sftpclient.SyncItemEvent{RelPath: item.RelPath, State: sftpclient.SyncItemFailed, BytesTotal: item.BytesTotal, Err: err.Error()})
-			}
-			summary.Failed += len(copyItems)
-			summary.Total += len(copyItems)
 		} else {
 			for _, item := range copyItems {
 				onEvent(sftpclient.SyncItemEvent{RelPath: item.RelPath, State: sftpclient.SyncItemDone, BytesDone: item.BytesTotal, BytesTotal: item.BytesTotal})
@@ -831,7 +862,12 @@ func (w *sftpWindow) prepareDirectSyncRunner(srcEp, dstEp dirSyncEndpoint, enabl
 // If no rename-only tool is available, the script reports motty-direct-no-rename
 // before creating or modifying anything so the caller falls back to SFTP.
 func buildSameServerDirectSyncScript(srcRoot, dstRoot string, items []sftpclient.SyncPlanItem) string {
+	type stagedDir struct {
+		itemIdx int
+		relPath string
+	}
 	type stagedFile struct {
+		itemIdx      int
 		varName      string
 		srcPath      string
 		relPath      string
@@ -840,11 +876,11 @@ func buildSameServerDirectSyncScript(srcRoot, dstRoot string, items []sftpclient
 		expectSize   int64
 		expectMtime  int64
 	}
-	var dirs []string
+	var dirs []stagedDir
 	var files []stagedFile
-	for _, item := range items {
+	for idx, item := range items {
 		if item.IsDir {
-			dirs = append(dirs, item.RelPath)
+			dirs = append(dirs, stagedDir{itemIdx: idx, relPath: item.RelPath})
 			continue
 		}
 		relDir := path.Dir(item.RelPath)
@@ -861,6 +897,7 @@ func buildSameServerDirectSyncScript(srcRoot, dstRoot string, items []sftpclient
 			}
 		}
 		files = append(files, stagedFile{
+			itemIdx:      idx,
 			varName:      fmt.Sprintf("st_%d", len(files)),
 			srcPath:      path.Join(srcRoot, item.RelPath),
 			relPath:      item.RelPath,
@@ -959,8 +996,8 @@ if ($mode eq "absent") {
 
 	// Phase 1: validate sources/targets and stage each regular file inside its
 	// own target parent directory (on the actual target filesystem).
-	for _, relDir := range dirs {
-		dstRel := "./" + relDir
+	for _, d := range dirs {
+		dstRel := "./" + d.relPath
 		b.WriteString("if [ -L " + shellQuote(dstRel) + " ] || { [ -e " + shellQuote(dstRel) + " ] && [ ! -d " + shellQuote(dstRel) + " ]; }; then echo motty-direct-type-conflict; exit 1; fi\n")
 	}
 	for _, f := range files {
@@ -979,10 +1016,13 @@ if ($mode eq "absent") {
 
 	// Phase 2: create directories and publish every staged sibling via strict
 	// rename(2)/link(2) after revalidating destination identity at publish time.
+	// Emit motty-direct-published:<idx> after each published item so a mid-batch
+	// failure never replays already-published items.
 	b.WriteString("echo motty-direct-sync-started\n")
-	for _, relDir := range dirs {
-		dstRel := "./" + relDir
+	for _, d := range dirs {
+		dstRel := "./" + d.relPath
 		b.WriteString("if [ ! -d " + shellQuote(dstRel) + " ]; then mkdir -p -- " + shellQuote(dstRel) + " || exit 1; fi\n")
+		b.WriteString(fmt.Sprintf("printf 'motty-direct-published:%d\\n'\n", d.itemIdx))
 	}
 	for _, f := range files {
 		dstRel := "./" + f.relPath
@@ -993,8 +1033,29 @@ if ($mode eq "absent") {
 		b.WriteString(fmt.Sprintf("publish_checked \"$%s\" %s %s %d %d || exit $?\n",
 			f.varName, shellQuote(dstRel), mode, f.expectSize, f.expectMtime))
 		b.WriteString(f.varName + "=\n")
+		b.WriteString(fmt.Sprintf("printf 'motty-direct-published:%d\\n'\n", f.itemIdx))
 	}
 	return b.String()
+}
+
+func parseDirectPublishedIndices(stdout string, total int) map[int]bool {
+	var published map[int]bool
+	for _, line := range strings.Split(stdout, "\n") {
+		line = strings.TrimSpace(line)
+		const prefix = "motty-direct-published:"
+		if !strings.HasPrefix(line, prefix) {
+			continue
+		}
+		idx, err := strconv.Atoi(strings.TrimPrefix(line, prefix))
+		if err != nil || idx < 0 || idx >= total {
+			continue
+		}
+		if published == nil {
+			published = make(map[int]bool)
+		}
+		published[idx] = true
+	}
+	return published
 }
 
 func runSameServerDirectSync(ctx context.Context, exec func(context.Context, string, int) (sshconn.ExecResult, error), srcRoot, dstRoot string, items []sftpclient.SyncPlanItem) error {
@@ -1012,16 +1073,24 @@ func runSameServerDirectSync(ctx context.Context, exec func(context.Context, str
 		}
 	}
 	script := buildSameServerDirectSyncScript(srcRoot, dstRoot, items)
-	result, err := exec(ctx, "sh -c "+shellQuote(script), 4096)
+	maxOutput := max(4096, len(items)*32+4096)
+	result, err := exec(ctx, "sh -c "+shellQuote(script), maxOutput)
 	stdout := string(result.Stdout)
 	stderr := string(result.Stderr)
 	combined := stdout + "\n" + stderr
 	started := strings.Contains(stdout, "motty-direct-sync-started")
+	published := parseDirectPublishedIndices(stdout, len(items))
+	wrapPartial := func(baseErr error) error {
+		if len(published) > 0 {
+			return &directSyncPartialError{published: published, err: baseErr}
+		}
+		return baseErr
+	}
 	if err != nil {
-		if !started && (errors.Is(err, sshconn.ErrCommandRefused) || errors.Is(err, sshconn.ErrInteractiveOnly)) {
+		if !started && len(published) == 0 && (errors.Is(err, sshconn.ErrCommandRefused) || errors.Is(err, sshconn.ErrInteractiveOnly)) {
 			return fmt.Errorf("%w: %v", sftpclient.ErrDirectUnsupported, err)
 		}
-		return err
+		return wrapPartial(err)
 	}
 	if result.ExitCode != 0 {
 		if strings.Contains(combined, "motty-direct-dest-changed") {
@@ -1029,12 +1098,12 @@ func runSameServerDirectSync(ctx context.Context, exec func(context.Context, str
 			if detail == "" {
 				detail = strings.TrimSpace(stdout)
 			}
-			return fmt.Errorf("%w: %s", sftpclient.ErrSyncDestChanged, detail)
+			return wrapPartial(fmt.Errorf("%w: %s", sftpclient.ErrSyncDestChanged, detail))
 		}
-		if strings.Contains(combined, "motty-direct-no-rename") && (!started || result.ExitCode == 3) {
-			return sftpclient.ErrDirectUnsupported
-		}
-		if !started && strings.Contains(stdout, "motty-direct-type-conflict") {
+		// Only fall back to SFTP relay if publication has NOT started yet.
+		// Once motty-direct-sync-started is emitted or any item was published,
+		// returning ErrDirectUnsupported would replay already-published items.
+		if !started && len(published) == 0 && (strings.Contains(combined, "motty-direct-no-rename") || strings.Contains(stdout, "motty-direct-type-conflict")) {
 			return sftpclient.ErrDirectUnsupported
 		}
 		detail := strings.TrimSpace(stderr)
@@ -1044,7 +1113,7 @@ func runSameServerDirectSync(ctx context.Context, exec func(context.Context, str
 		if detail == "" {
 			detail = fmt.Sprintf("exit %d", result.ExitCode)
 		}
-		return fmt.Errorf("direct sync: %s", detail)
+		return wrapPartial(fmt.Errorf("direct sync: %s", detail))
 	}
 	return nil
 }
