@@ -306,6 +306,25 @@ func (w *sftpWindow) detachedClick(id gfx.ID) {
 	w.click(id)
 }
 
+// Only the explicit "Don't keep" choice can discard idle tabs silently.
+// Closing a pane also cancels local copies, which are not worker transfers.
+func (w *sftpWindow) canDiscardDetachedTabs() bool {
+	if !w.owner.DiscardsWindowsOnExit() {
+		return false
+	}
+	for _, tab := range w.allTabs() {
+		if tab.locked || tab.hasWork() || len(tab.localCopies) != 0 {
+			return false
+		}
+		for _, view := range tab.locationViews() {
+			if view.busy || view.localBusy || view.deletingRemote() {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (w *sftpWindow) requestDetachedClose(allow func()) {
 	if w == nil || w.closed || !w.detached {
 		allow()
@@ -328,6 +347,10 @@ func (w *sftpWindow) requestDetachedClose(allow func()) {
 			w.owner.save()
 		}
 		allow()
+	}
+	if w.canDiscardDetachedTabs() {
+		closeAllAndAllow()
+		return
 	}
 	w.clearTransientUI()
 	w.closeConfirm = true
