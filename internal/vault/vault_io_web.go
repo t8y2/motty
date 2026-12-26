@@ -26,6 +26,13 @@ var webVaultFiles struct {
 	save   func(path string, data []byte) error
 }
 
+func invalidateWebCache() {
+	webVaultFiles.mu.Lock()
+	webVaultFiles.files = nil
+	webVaultFiles.loaded = nil
+	webVaultFiles.mu.Unlock()
+}
+
 // webData returns a file's bytes, reading it through the load hook once. The
 // hook is called without the lock held: it may wait on the network.
 func webData(path string) []byte {

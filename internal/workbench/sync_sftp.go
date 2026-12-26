@@ -262,7 +262,11 @@ func (state *State) snapshotCatalogForSFTPSync() hostCatalog {
 	// The synced-host-keys policy is re-read from disk on demand, exactly like
 	// agentBackend does: copying the State-bound method value would let a
 	// background dial race the UI thread's ssh-config-sync writes.
-	syncPath := filepath.Join(filepath.Dir(state.options.StatePath), "ssh-config-sync.json")
+	syncedKeysFn := func() syncedHostKeys { return syncedHostKeys{} }
+	if !browserPlatform() && state.options.StatePath != "" {
+		syncPath := filepath.Join(filepath.Dir(state.options.StatePath), "ssh-config-sync.json")
+		syncedKeysFn = func() syncedHostKeys { return readSyncedHostKeys(syncPath) }
+	}
 	catalog := hostCatalog{
 		hosts:               slices.Clone(src.hosts),
 		proxies:             slices.Clone(src.proxies),
@@ -272,7 +276,7 @@ func (state *State) snapshotCatalogForSFTPSync() hostCatalog {
 		proxy:               src.proxy,
 		connectionTimeout:   src.connectionTimeout,
 		acceptNewHostKeys:   src.acceptNewHostKeys,
-		syncedHostKeys:      func() syncedHostKeys { return readSyncedHostKeys(syncPath) },
+		syncedHostKeys:      syncedKeysFn,
 		sshAgent:            src.sshAgent,
 		connectionKeepAlive: src.connectionKeepAlive,
 		systemUser:          src.systemUser,
@@ -319,9 +323,9 @@ func (state *State) sftpSyncLiveKey(host Host, settings sftpSyncSettings) string
 			optsKey = string(raw)
 		}
 	}
-	var vaultKey int
+	var vaultKey uint64
 	if state.secrets.vault != nil {
-		vaultKey = state.secrets.vault.Len()
+		vaultKey = state.secrets.vault.ChangeVersion()
 	}
 	return fmt.Sprintf("%s|%s|%d|%s|%d|%s|%s|%v|%s|%s|%s|%d|%v|%v|%d|%d|%s",
 		host.CatalogID, host.Address, port, host.User, host.Auth, host.Identity, host.Credential,
@@ -334,8 +338,9 @@ func (state *State) sftpSyncLiveKey(host Host, settings sftpSyncSettings) string
 // When acceptFingerprint is non-empty, a first-time (non-changed) host key
 // matching that exact SHA256 fingerprint is trusted and persisted to known_hosts.
 func (state *State) buildSFTPDialFunc(settings sftpSyncSettings, acceptFingerprint string) (sftpsync.DialFunc, Host, error) {
-	if browserPlatform() {
-		return nil, Host{}, errors.New("sftpsync: unavailable in browser builds")
+	directDial := state.options.DialDirect
+	if browserPlatform() && directDial == nil {
+		return nil, Host{}, errors.New("sftpsync: relay direct dial unavailable")
 	}
 	target, ok := state.resolveSFTPSyncHost(settings.hostID)
 	if !ok || !target.isSSH() {
@@ -382,6 +387,18 @@ func (state *State) buildSFTPDialFunc(settings sftpSyncSettings, acceptFingerpri
 		config, _, valid := catalog.sshConfigFor(target, target, env)
 		if !valid {
 			return nil, nil, fmt.Errorf("sftpsync: broken jump route for %s", target.Label)
+		}
+		if browserPlatform() {
+			if len(config.ProxyJumps) > 0 || config.Proxy.Uses(net.JoinHostPort(target.Address, strconv.Itoa(int(target.Port)))) {
+				return nil, nil, sftpsync.ErrUnsupportedAuth
+			}
+			config.TargetDialContext = func(dialCtx context.Context, ep sshconn.Endpoint) (net.Conn, error) {
+				port := ep.Port
+				if port == 0 {
+					port = 22
+				}
+				return directDial(dialCtx, "tcp", net.JoinHostPort(ep.Host, strconv.Itoa(int(port))))
+			}
 		}
 		config.PrimaryShell = false
 		config.NoProbes = true
@@ -774,9 +791,6 @@ func resolveSFTPHostChoice(raw string, items []sftpHostChoice) (string, bool) {
 }
 
 func (state *State) openSFTPConfigure() {
-	if browserPlatform() {
-		return
-	}
 	m := state.messages.Tools
 	items, choices, notes := state.sftpHostChoices()
 	form := state.openForm(formDialog{

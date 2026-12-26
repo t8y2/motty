@@ -111,7 +111,10 @@ func main() {
 	if *allow != "" {
 		sessionService.AllowDial = func(_, address string) bool { return allowed(address, *allow) }
 	}
-	registerVault(http.DefaultServeMux, sessionService, *data, tokenValue)
+	vaultReader := registerVault(http.DefaultServeMux, sessionService, *data, tokenValue)
+	relaySFTP := newRelaySFTPServer(*data, knownHosts, state, vaultReader, tokenValue)
+	vaultReader.onChange = relaySFTP.SchedulePublish
+	registerRelaySFTPServer(http.DefaultServeMux, relaySFTP)
 
 	http.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
 		if !login.enabled() {
@@ -169,7 +172,9 @@ func main() {
 
 	http.HandleFunc("/forward", forwardHandler(upgrader, tokenValue))
 
-	registerState(http.DefaultServeMux, state, tokenValue)
+	stateSvc := registerState(http.DefaultServeMux, state, tokenValue)
+	stateSvc.onChange = relaySFTP.SchedulePublish
+	relaySFTP.Reconcile()
 
 	http.HandleFunc("/known-hosts", func(w http.ResponseWriter, r *http.Request) {
 		if !authorize(w, r, tokenValue) {
@@ -197,6 +202,7 @@ func main() {
 				http.Error(w, "cannot save known hosts", http.StatusInternalServerError)
 				return
 			}
+			relaySFTP.SchedulePublish()
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.Header().Set("Allow", "GET, PUT")

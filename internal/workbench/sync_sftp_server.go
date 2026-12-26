@@ -242,33 +242,39 @@ type queuedServerWrite struct {
 // It is attached to Group (or falls back to State when Group is nil) so
 // multi-window leader handoff never drops active connections or pending merges.
 type sftpSyncServerManager struct {
-	mu              sync.Mutex
-	group           *Group
-	solo            *State
-	server          *sftpsync.Server
-	generation      uint64
-	runtimeKey      sftpServerRuntimeKey
-	running         bool
-	addr            string
-	displayAddr     string
-	copyAddr        string
-	fingerprint     string
-	err             string
-	lastSync        time.Time
-	pendingMerge    bool
-	pendingPublish  bool
-	forceRepublish  bool
-	merging         bool
-	mergeOpID       uint64
-	mergeOwner      *State
-	inFlightMerge   *queuedServerWrite
-	mergeQueue      []queuedServerWrite
-	mergeRetryTimer *time.Timer
-	publishTimer    *time.Timer
-	publishing      bool
-	publishOpID     uint64
-	publishOwner    *State
-	publishAgain    bool
+	mu                   sync.Mutex
+	group                *Group
+	solo                 *State
+	server               *sftpsync.Server
+	generation           uint64
+	runtimeKey           sftpServerRuntimeKey
+	running              bool
+	addr                 string
+	displayAddr          string
+	copyAddr             string
+	fingerprint          string
+	err                  string
+	lastSync             time.Time
+	pendingMerge         bool
+	pendingPublish       bool
+	forceRepublish       bool
+	merging              bool
+	mergeOpID            uint64
+	mergeOwner           *State
+	inFlightMerge        *queuedServerWrite
+	mergeQueue           []queuedServerWrite
+	mergeRetryTimer      *time.Timer
+	publishTimer         *time.Timer
+	publishing           bool
+	publishOpID          uint64
+	publishOwner         *State
+	publishAgain         bool
+	webDefaultListenAddr string
+	webRevision          uint64
+	webRevisionSeen      bool
+	webPollTimer         *time.Timer
+	webPollSeq           uint64
+	webPolling           bool
 }
 
 func newSFTPSyncServerManager(group *Group, solo *State) *sftpSyncServerManager {
@@ -382,6 +388,12 @@ func (mgr *sftpSyncServerManager) stop() {
 		mgr.publishTimer.Stop()
 		mgr.publishTimer = nil
 	}
+	if mgr.webPollTimer != nil {
+		mgr.webPollTimer.Stop()
+		mgr.webPollTimer = nil
+	}
+	mgr.webPollSeq++
+	mgr.webPolling = false
 	mgr.publishing = false
 	mgr.publishOwner = nil
 	mgr.publishAgain = false
@@ -410,7 +422,11 @@ func (state *State) sftpPublishDelay() time.Duration {
 // it never starts a new listener; an already-running listener stays up in
 // encrypted-disk-only mode and merges pending writes once unlocked.
 func (state *State) reconcileSFTPServer() {
-	if browserPlatform() || state.elevated || state.closed {
+	if state.elevated || state.closed {
+		return
+	}
+	if browserPlatform() {
+		state.reconcileWebSFTPServer()
 		return
 	}
 	mgr := state.sftpServerManager()
@@ -1239,10 +1255,18 @@ func (state *State) copySFTPServerConnectionInfo() {
 	state.status = state.messages.Tools.SFTPServerCopied
 }
 
-func (state *State) toggleSFTPServer() {
-	if browserPlatform() {
-		return
+func (state *State) defaultSFTPServerListenAddrForUI() string {
+	mgr := state.sftpServerManager()
+	mgr.mu.Lock()
+	webDefault := mgr.webDefaultListenAddr
+	mgr.mu.Unlock()
+	if webDefault != "" {
+		return webDefault
 	}
+	return defaultSFTPServerListenAddr()
+}
+
+func (state *State) toggleSFTPServer() {
 	if !state.sftpServer.Enabled {
 		// If credentials or backup password are not set yet, open config dialog.
 		hasPW := state.hasSyncSecret(sftpServerPasswordSecret)
@@ -1261,12 +1285,9 @@ func (state *State) toggleSFTPServer() {
 }
 
 func (state *State) openSFTPServerConfigure(enableOnSave bool) {
-	if browserPlatform() {
-		return
-	}
 	m := state.messages.Tools
 	cfg := state.sftpServer.normalized()
-	defaultAddr := defaultSFTPServerListenAddr()
+	defaultAddr := state.defaultSFTPServerListenAddrForUI()
 	dlg := formDialog{
 		title:       m.SFTPServerDialogTitle,
 		description: m.SFTPServerDialogDescription,
@@ -1303,7 +1324,7 @@ func (state *State) runSFTPServerConfigure(form *formDialog, enableOnSave bool) 
 	m := state.messages.Tools
 	listenAddr := strings.TrimSpace(form.value(0))
 	if listenAddr == "" {
-		listenAddr = defaultSFTPServerListenAddr()
+		listenAddr = state.defaultSFTPServerListenAddrForUI()
 	}
 	_, portStr, err := net.SplitHostPort(listenAddr)
 	if err != nil {

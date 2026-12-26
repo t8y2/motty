@@ -5,11 +5,15 @@ package workbench
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"motty/internal/backup"
 	"motty/internal/configstore"
@@ -707,5 +711,45 @@ func TestSFTPSyncVersionRestoreKeepsTargetRecordAndCredentials(t *testing.T) {
 	got, found, err := state.secrets.vault.Get(targetSecret)
 	if err != nil || !found || got != "target-pass" {
 		t.Fatalf("restamp restore cleared the sync target password: (%q, %v, %v)", got, found, err)
+	}
+}
+
+func TestSFTPSyncHostEditWithPasswordDoesNotDeadlock(t *testing.T) {
+	state := newIsolatedSyncState(t, nil)
+	target := addTestSSHHost(t, state, "sftp-target", "Sync Target", "10.0.0.2", 22222, "motty-sync", "target-pass")
+	state.switchSync(syncState{kind: syncSFTP, sftp: sftpSyncSettings{hostID: target.CatalogID, pollIntervalSec: -1}})
+	live, err := sftpsync.NewLiveStore(sftpsync.DefaultPath, func(context.Context) (*ssh.Client, io.Closer, error) {
+		return nil, nil, errors.New("unused")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	state.sync.sftpLive = live
+	state.sync.sftpLiveKey = state.sftpSyncLiveKey(target, state.sync.sftp)
+
+	// Simulate submitHostDialog: vault.ApplyWithCommit holds vault.mu while its
+	// commit callback calls hostDataChanged -> onSFTPSyncHostCatalogChanged ->
+	// sftpSyncLiveKey. Before switching to atomic vault.ChangeVersion, this
+	// deadlocked immediately on vault.Len().
+	done := make(chan error, 1)
+	go func() {
+		done <- state.secrets.vault.ApplyWithCommit([]vault.Change{
+			{Name: "host:other-box:password", Value: "new-pass"},
+		}, func() error {
+			state.hostDataChanged()
+			return nil
+		})
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ApplyWithCommit failed: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("deadlock: hostDataChanged re-entered vault mutex during ApplyWithCommit")
+	}
+	if state.sync.sftpLive != nil {
+		t.Fatal("expected cached sftpLive store to reset after vault version changed")
 	}
 }

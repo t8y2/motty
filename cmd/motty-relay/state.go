@@ -15,11 +15,12 @@ import (
 // from it and send every change, merge and clock update here before their
 // stores report success.
 type stateServer struct {
-	store *configstore.Store
-	token string
+	store    *configstore.Store
+	token    string
+	onChange func()
 }
 
-func registerState(mux *http.ServeMux, store *configstore.Store, token string) {
+func registerState(mux *http.ServeMux, store *configstore.Store, token string) *stateServer {
 	service := &stateServer{store: store, token: token}
 	mux.HandleFunc("/state", service.serveState)
 	mux.HandleFunc("/state/commit", service.serveCommit)
@@ -28,6 +29,7 @@ func registerState(mux *http.ServeMux, store *configstore.Store, token string) {
 	mux.HandleFunc("/state/observe", service.serveObserve)
 	mux.HandleFunc("/state/prune", service.servePrune)
 	mux.HandleFunc("/state/stamp", service.serveStamp)
+	return service
 }
 
 // stateDocument is the body of GET /state.
@@ -138,6 +140,9 @@ func (service *stateServer) serveChange(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "cannot read state", http.StatusInternalServerError)
 		return
 	}
+	if written > 0 && service.onChange != nil {
+		service.onChange()
+	}
 	writeStateJSON(w, stateCommitDocument{Written: written, Records: records})
 }
 
@@ -171,6 +176,9 @@ func (service *stateServer) serveMerge(w http.ResponseWriter, r *http.Request) {
 		log.Printf("state: read after merge: %v", err)
 		http.Error(w, "cannot read state", http.StatusInternalServerError)
 		return
+	}
+	if len(result.Applied) > 0 && service.onChange != nil {
+		service.onChange()
 	}
 	writeStateJSON(w, stateMergeDocumentReply{Applied: result.Applied, Refused: result.Refused, Records: records})
 }

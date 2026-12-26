@@ -37,15 +37,3 @@ func (*Server) PublishIfMatch(bool, int64, []byte) (bool, error) {
 	return false, nil
 }
 func (*Server) Close() error { return nil }
-
-func GenerateHostKey() (string, ssh.Signer, error) {
-	return "", nil, errors.New("sftpsync: unavailable in js builds")
-}
-
-func ParseHostKey(string) (ssh.Signer, error) {
-	return nil, errors.New("sftpsync: unavailable in js builds")
-}
-
-func ParseAuthorizedKeys(string) ([]ssh.PublicKey, error) {
-	return nil, errors.New("sftpsync: unavailable in js builds")
-}

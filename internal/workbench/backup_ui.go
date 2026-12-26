@@ -1431,9 +1431,7 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 				{ID: hitSyncConfigureGitea, Label: m.SyncConfigureGitea, Variant: components.ButtonDefault},
 				{ID: hitSyncConfigureGitLab, Label: m.SyncConfigureGitLab, Variant: components.ButtonDefault},
 				{ID: hitSyncConfigureCNB, Label: m.SyncConfigureCNB, Variant: components.ButtonDefault},
-			}
-			if !browserPlatform() {
-				actions = append(actions, components.ButtonAction{ID: hitSyncConfigureSFTP, Label: m.SyncConfigureSFTP, Variant: components.ButtonDefault})
+				{ID: hitSyncConfigureSFTP, Label: m.SyncConfigureSFTP, Variant: components.ButtonDefault},
 			}
 			page.actionRowFlow(m.SyncRow, row, false, actions...)
 		})
@@ -1448,25 +1446,23 @@ func (state *State) paintBackupSettings(page *settingsPage) {
 				components.ButtonAction{ID: hitSyncRestore, Label: m.SyncRestore, Variant: components.ButtonDefault},
 			)
 		})
-		if !browserPlatform() {
-			serverRow, serverDetail := state.sftpServerStatusText()
-			mgr := state.sftpServerManager()
-			mgr.mu.Lock()
-			serverRunning := mgr.running
-			mgr.mu.Unlock()
-			page.group(m.SFTPServerGroup, func() {
-				page.lineWith(m.SFTPServerToggle, serverDetail, aiSwitchWidth, func() {
-					page.switchSlot(hitSFTPServerToggle, state.sftpServer.Enabled, false, m.SFTPServerToggle)
-				})
-				serverActions := []components.ButtonAction{
-					{ID: hitSFTPServerConfigure, Label: m.SFTPServerConfigure, Variant: components.ButtonDefault},
-				}
-				if serverRunning {
-					serverActions = append(serverActions, components.ButtonAction{ID: hitSFTPServerCopyInfo, Label: m.SFTPServerCopyInfo, Variant: components.ButtonDefault})
-				}
-				page.actionRow(m.SFTPServerRow, serverRow, false, serverActions...)
+		serverRow, serverDetail := state.sftpServerStatusText()
+		mgr := state.sftpServerManager()
+		mgr.mu.Lock()
+		serverRunning := mgr.running
+		mgr.mu.Unlock()
+		page.group(m.SFTPServerGroup, func() {
+			page.lineWith(m.SFTPServerToggle, serverDetail, aiSwitchWidth, func() {
+				page.switchSlot(hitSFTPServerToggle, state.sftpServer.Enabled, false, m.SFTPServerToggle)
 			})
-		}
+			serverActions := []components.ButtonAction{
+				{ID: hitSFTPServerConfigure, Label: m.SFTPServerConfigure, Variant: components.ButtonDefault},
+			}
+			if serverRunning {
+				serverActions = append(serverActions, components.ButtonAction{ID: hitSFTPServerCopyInfo, Label: m.SFTPServerCopyInfo, Variant: components.ButtonDefault})
+			}
+			page.actionRow(m.SFTPServerRow, serverRow, false, serverActions...)
+		})
 	})
 }
 
