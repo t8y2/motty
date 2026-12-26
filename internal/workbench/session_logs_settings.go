@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/vivaui/viva/components"
-	"motty/internal/i18n"
 	"motty/internal/sessionlog"
 )
 
@@ -28,7 +27,6 @@ type sessionLogsSettings struct {
 	requested   bool
 	unavailable bool
 	text        string
-	language    i18n.Language
 	// pageVisible tracks whether the security page was on screen at the last
 	// Wake, so re-entering it refreshes the footprint.
 	pageVisible bool
@@ -48,8 +46,8 @@ func (state *State) paintSessionLogSettingsGroup(page *settingsPage) {
 	})
 }
 
-// prepareSessionLogsSettings prepares the footprint line from cached counts,
-// and re-prepares it when the language changed while the page was open.
+// prepareSessionLogsSettings formats the cached counts when they arrive or
+// the language changes, without waiting for the next Wake on the security page.
 func (state *State) prepareSessionLogsSettings() {
 	settings := &state.sessionLogs.settings
 	m := state.messages.SessionLogs
@@ -63,7 +61,6 @@ func (state *State) prepareSessionLogsSettings() {
 	default:
 		settings.text = m.Loading
 	}
-	settings.language = state.language
 }
 
 // pumpSessionLogsSettings asks for the journal footprint the first time the
@@ -79,9 +76,6 @@ func (state *State) pumpSessionLogsSettings() {
 	if !settings.pageVisible {
 		settings.pageVisible = true
 		settings.requested = false
-	}
-	if settings.language != state.language {
-		state.prepareSessionLogsSettings()
 	}
 	if settings.requested {
 		return

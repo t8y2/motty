@@ -750,6 +750,7 @@ func (state *State) applyLanguage() {
 // the labels cached by open views just as a local language change would.
 func (state *State) refreshLanguageViews() {
 	state.invalidateRemoteToolsWindows()
+	state.prepareSessionLogsSettings()
 	state.rebuildTransferCenter()
 	state.status = state.messages.StatusReadyIdle
 	state.refreshHostSelection()

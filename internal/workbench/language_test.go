@@ -101,6 +101,16 @@ func TestLanguageSwitchPropagatesToOpenAndNewWindows(t *testing.T) {
 	second := newTestState(t, options)
 	first.Click(hitSettings)
 	clickSettingsChoice(t, first, "Русский")
+	// The security page can paint before the next Wake, including in the web client.
+	for _, window := range []*State{first, second} {
+		want := window.messages.SessionLogs.Loading
+		if window.sessionLogs.store == nil {
+			want = window.messages.SessionLogs.SettingsStorageUnavailable
+		}
+		if got := window.sessionLogs.settings.text; got != want {
+			t.Fatalf("window %d session log status before Wake = %q, want %q", window.windowID, got, want)
+		}
+	}
 	if second.messages.SettingsTitle != "Настройки" || second.status != i18n.For(i18n.Russian).StatusReadyIdle {
 		t.Fatalf("other window retained stale labels: %q, %q", second.messages.SettingsTitle, second.status)
 	}
