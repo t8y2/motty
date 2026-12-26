@@ -858,6 +858,7 @@ var TraditionalMessages = Messages{
 	MenuResourceMonitor:                       "資源監控",
 	LocalTerminal:                             "本機終端機",
 	LocalTerminalTitle:                        "本機",
+	ReopenLocalTab:                            "重新開啟已關閉的本機分頁",
 	TipStatsStart:                             "顯示主機的 CPU、記憶體、網路和 GPU",
 	TipStatsStop:                              "停止資源監控",
 	TipStatsRetry:                             "重試資源監控",

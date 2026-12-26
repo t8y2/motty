@@ -247,6 +247,9 @@ func (state *State) rebuildCommandPalette() {
 		palette.add(messages.NewWindow, hitNewWindow)
 	}
 	palette.add(messages.LocalTerminal, hitHostsLocalTerminal)
+	if len(state.closedLocalTabs) > 0 {
+		palette.add(messages.ReopenLocalTab, hitReopenLocalTab)
+	}
 	if state.canStartElevated() {
 		palette.add(messages.LocalTerminalElevated, hitLocalTerminalElevated)
 	}

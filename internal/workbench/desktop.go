@@ -1596,6 +1596,7 @@ func (state *State) desktopText(sessionID uint32, event app.TextEvent) app.TextS
 	}
 	typing := !view.released && !view.ended
 	if typing && (event.Kind == app.TextInsert || event.Kind == app.TextPaste || event.Kind == app.TextPasteNoText) {
+		state.tabHover = windowTabHover{}
 		view.desktopUserInput()
 	}
 	switch event.Kind {

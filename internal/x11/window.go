@@ -132,16 +132,18 @@ type window struct {
 	shape *region // clip shape in window coordinates; nil means the whole window
 	props map[uint32]property
 
-	title          string
-	className      string
-	deleteProtocol bool
-	maximizedHorz  bool
-	maximizedVert  bool
-	restoreX       int
-	restoreY       int
-	restoreW       int
-	restoreH       int
-	hasRestore     bool
+	title             string
+	className         string
+	deleteProtocol    bool
+	takeFocusProtocol bool
+	noInputHint       bool
+	maximizedHorz     bool
+	maximizedVert     bool
+	restoreX          int
+	restoreY          int
+	restoreW          int
+	restoreH          int
+	hasRestore        bool
 
 	// Window-manager frame state. A managed top-level client window is
 	// reparented into a server-owned frame under the root; the frame carries no
@@ -232,8 +234,8 @@ func (s *Server) createWindow(c *client, seq uint16, r *requestReader) {
 		borderWidth: borderWidth, depth: depth, class: class, visual: visual,
 		props: make(map[uint32]property), eventMasks: make(map[*client]uint32),
 	}
+	s.applyWindowAttributesLocked(c, seq, w, valueMask, r)
 	if class == 1 {
-		s.applyWindowAttributesLocked(c, seq, w, valueMask, r)
 		w.surf = newSurface(width, height, 0)
 		s.fillWindowBackgroundLocked(w, rect{0, 0, width, height})
 	}
@@ -1679,17 +1681,31 @@ func (s *Server) updateWindowTitleLocked(w *window) {
 	}
 	protocols := s.atomNames["WM_PROTOCOLS"]
 	deleteAtom := s.atomNames["WM_DELETE_WINDOW"]
+	takeFocusAtom := s.atomNames["WM_TAKE_FOCUS"]
 	canDelete := false
-	if prop, ok := w.props[protocols]; ok && prop.format == 32 && deleteAtom != 0 {
+	takeFocus := false
+	if prop, ok := w.props[protocols]; ok && prop.format == 32 {
 		for i := 0; i+4 <= len(prop.data); i += 4 {
-			if binary.LittleEndian.Uint32(prop.data[i:]) == deleteAtom {
+			atom := binary.LittleEndian.Uint32(prop.data[i:])
+			if deleteAtom != 0 && atom == deleteAtom {
 				canDelete = true
-				break
 			}
+			if takeFocusAtom != 0 && atom == takeFocusAtom {
+				takeFocus = true
+			}
+		}
+	}
+	noInput := false
+	if prop, ok := w.props[atomWMHints]; ok && prop.format == 32 && len(prop.data) >= 8 {
+		flags := binary.LittleEndian.Uint32(prop.data[0:])
+		input := binary.LittleEndian.Uint32(prop.data[4:])
+		if flags&1 != 0 && input == 0 {
+			noInput = true
 		}
 	}
 	changed := title != w.title || canDelete != w.deleteProtocol
 	w.title, w.deleteProtocol = title, canDelete
+	w.takeFocusProtocol, w.noInputHint = takeFocus, noInput
 	if changed && s.topLevelLocked(w) == w && w.out != nil {
 		s.emitLocked(Event{Kind: EventUpdated, Window: w.id})
 	}

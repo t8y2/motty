@@ -858,6 +858,7 @@ var EnglishMessages = Messages{
 	MenuResourceMonitor:                       "Resource Monitor",
 	LocalTerminal:                             "Local Terminal",
 	LocalTerminalTitle:                        "This Computer",
+	ReopenLocalTab:                            "Reopen Closed Local Tab",
 	TipStatsStart:                             "Show the host's CPU, memory, network and GPU",
 	TipStatsStop:                              "Stop the resource monitor",
 	TipStatsRetry:                             "Try the resource monitor again",
