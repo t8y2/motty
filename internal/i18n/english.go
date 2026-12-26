@@ -190,7 +190,7 @@ var EnglishMessages = Messages{
 	},
 	FileWindow: FileWindowMessages{
 		Title: "File preview and editor", Save: "Save", Reload: "Reload", Encoding: "Encoding", Auto: "Auto", Fit: "Fit", Actual: "Actual size", ZoomIn: "Zoom in", ZoomOut: "Zoom out",
-		LineEnding: "Line ending", Indentation: "Indentation",
+		LineEnding: "Line ending", Indentation: "Indentation", MixedLineEnding: "Mixed",
 		Ready: "Ready", Saved: "Saved", Dirty: "Unsaved changes", Saving: "Saving", Loading: "Opening file",
 		ChooseEncoding: "The encoding cannot be determined safely. Choose the original encoding to preview and edit.", EncodingLoss: "The current text cannot be saved losslessly in %s. The original file is unchanged; remove characters this encoding cannot represent.",
 		EncodingDecode: "The file's bytes cannot be decoded with this encoding. Choose the encoding the file was saved in.",

@@ -172,6 +172,80 @@ func TestChooseIndent(t *testing.T) {
 	}
 }
 
+func TestChooseIndentConvertsText(t *testing.T) {
+	source := "root:\n  a: 1\n    b: 2\n   aligned\n"
+	d := newFormatDocument(source, filecontent.Format{Encoding: "UTF-8", LineEnding: "\n"})
+	d.edit.options.TabWidth, d.edit.options.HardTabs = 2, false
+	d.editor.SetCode(d.edit.options)
+
+	// Two spaces per level becomes four; the odd alignment column stays.
+	d.chooseIndent("4")
+	want := "root:\n    a: 1\n        b: 2\n     aligned\n"
+	if got := d.editor.String(); got != want {
+		t.Fatalf("4-space conversion = %q, want %q", got, want)
+	}
+	if !d.dirty() {
+		t.Error("converting indentation must mark the document dirty")
+	}
+	if d.formatDirty {
+		t.Error("indentation conversion is a text edit, not a format change")
+	}
+	if !d.editor.Undo() || d.editor.String() != source {
+		t.Fatal("one undo did not restore the original indentation")
+	}
+
+	// Tabs: each 4-space level becomes one tab.
+	fresh := newFormatDocument(source, filecontent.Format{Encoding: "UTF-8", LineEnding: "\n"})
+	fresh.edit.options.TabWidth, fresh.edit.options.HardTabs = 4, false
+	fresh.editor.SetCode(fresh.edit.options)
+	fresh.chooseIndent("tab")
+	wantTabs := "root:\n  a: 1\n\tb: 2\n   aligned\n"
+	// Two spaces at width 4 are below one level, so they stay; the four-space
+	// level becomes one tab, and the odd alignment offset stays as spaces.
+	if got := fresh.editor.String(); got != wantTabs {
+		t.Fatalf("tab conversion = %q, want %q", got, wantTabs)
+	}
+
+	// Tabs back to four spaces restores the original columns.
+	fresh.chooseIndent("4")
+	if got := fresh.editor.String(); got != source {
+		t.Fatalf("4-space conversion from tabs = %q, want %q", got, source)
+	}
+}
+
+func TestMixedLineEndingState(t *testing.T) {
+	d := newFormatDocument("a\nb\r\n", filecontent.Format{
+		Encoding: "UTF-8", LineEnding: "\n", Breaks: []string{"\n", "\r\n"},
+	})
+	if got := d.lineEndingState(); got != "" {
+		t.Fatalf("mixed state = %q, want empty", got)
+	}
+
+	// Leaving a mixed document's breaks alone keeps it clean, even after an
+	// encoding round trip.
+	d.chooseEncoding("GBK")
+	d.chooseEncoding("UTF-8")
+	if d.dirty() {
+		t.Error("an encoding round trip must not dirty a mixed document left unchanged")
+	}
+
+	// Picking an ending unifies every break and marks the document dirty.
+	d.chooseLineEnding("\n")
+	if got := d.lineEndingState(); got != "\n" {
+		t.Fatalf("state after unify = %q, want LF", got)
+	}
+	if !d.dirty() {
+		t.Error("unifying mixed breaks must mark the document dirty")
+	}
+	data, err := filecontent.Encode(d.editor.String(), d.format, d.previewLimitBytes())
+	if err != nil {
+		t.Fatalf("encode unified text: %v", err)
+	}
+	if string(data) != "a\nb\n" {
+		t.Errorf("encoded %q, want %q", data, "a\nb\n")
+	}
+}
+
 func TestChooseEncodingLeavesSourceFormat(t *testing.T) {
 	d := newFormatDocument("echo 部署\n", filecontent.Format{Encoding: "UTF-8", LineEnding: "\n"})
 	d.chooseEncoding("GBK")

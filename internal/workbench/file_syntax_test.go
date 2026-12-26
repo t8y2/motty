@@ -5,6 +5,7 @@ package workbench
 import (
 	"testing"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/text"
@@ -304,6 +305,87 @@ func TestDocumentSyntaxFooterFitsAtMinimumWidth(t *testing.T) {
 					if syntaxBounds.Width <= 0 || !foundEncoding || !foundWrap || !foundReload || !foundSave {
 						t.Fatalf("%s local=%v lang=%v size=%+v: missing footer controls syntax=%v encoding=%v wrap=%v reload=%v save=%v",
 							tc.name, tc.local, language, size, syntaxBounds.Width > 0, foundEncoding, foundWrap, foundReload, foundSave)
+					}
+					view.Close()
+				}
+			}
+		}
+	}
+}
+
+func TestDocumentFooterFitsAcrossWidthsAndStates(t *testing.T) {
+	type footerState struct {
+		name      string
+		file      string
+		src       string
+		mode      fileMarkdownMode
+		local     bool
+		undecoded bool
+	}
+	states := []footerState{
+		{name: "config", file: "config.yaml", src: "server:\n  host: localhost\n"},
+		{name: "config-local", file: "config.yaml", src: "server:\n  host: localhost\n", local: true},
+		{name: "markdown-source", file: "README.md", src: "# Title\n\nBody\n", mode: fileMarkdownSource},
+		{name: "markdown-preview", file: "README.md", src: "# Title\n\nBody\n", mode: fileMarkdownPreview},
+		{name: "undecoded", file: "config.yaml", src: "server:\n  host: localhost\n", undecoded: true},
+	}
+	widths := []float32{640, 700, 760, 800, 850, 900, 950, 1000, 1040, 1060, 1080, 1100, 1300}
+	const height = fileWindowMinHeight
+	for _, state := range states {
+		for _, language := range []i18n.Language{i18n.English, i18n.Chinese} {
+			for _, scale := range []float64{1, 1.5, 2} {
+				for _, width := range widths {
+					d := newSyntaxTestDocument(t, state.file, state.src)
+					d.owner.setLanguage(language)
+					d.local = state.local
+					d.location = "/etc/motty/" + state.file
+					if state.mode != 0 {
+						d.markdown.mode = state.mode
+					}
+					if state.undecoded {
+						d.ready = false
+						d.format = filecontent.Format{}
+						d.sourceFormat = filecontent.Format{}
+						d.editor = text.Editor{}
+						d.ui.code = components.CodeEditor{}
+						d.status = d.owner.messages.FileWindow.ChooseEncoding
+					}
+					config := d.config()
+					config.Width, config.Height = int(width), height
+					view, err := headless.Open(config, nil, headless.Options{Scale: scale})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := view.Resize(int(width), height); err != nil {
+						view.Close()
+						t.Fatal(err)
+					}
+					if err := view.Rest(); err != nil {
+						view.Close()
+						t.Fatal(err)
+					}
+					found := map[string]bool{}
+					seen := map[string]bool{}
+					for _, hit := range view.Snapshot().Hits {
+						if hit.Role == gfx.RoleCombobox {
+							seen[hit.Label] = true
+						}
+						// Anything placed in the footer band must stay inside the
+						// window: a clipped hit is a control the user cannot reach.
+						if hit.Bounds.Y+hit.Bounds.Height < float32(height)-160 {
+							continue
+						}
+						found[hit.Label] = true
+						b := hit.Bounds
+						if b.X < 0 || b.Y < 0 || b.Width <= 0 || b.Height <= 0 || b.X+b.Width > width+.01 || b.Y+b.Height > float32(height)+.01 {
+							t.Errorf("%s lang=%v scale=%.1f width=%.0f: %s escaped viewport: %+v", state.name, language, scale, width, hit.Label, b)
+						}
+					}
+					messages := d.owner.messages.FileWindow
+					for _, label := range []string{messages.Encoding, messages.LineEnding, messages.Indentation} {
+						if !seen[label] {
+							t.Errorf("%s lang=%v scale=%.1f width=%.0f: footer missing %s select", state.name, language, scale, width, label)
+						}
 					}
 					view.Close()
 				}

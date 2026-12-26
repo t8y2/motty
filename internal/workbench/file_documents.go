@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -941,16 +942,7 @@ func (d *fileDocument) chooseLineEnding(ending string) {
 	if ending != "\n" && ending != "\r\n" && ending != "\r" {
 		return
 	}
-	same := d.format.LineEnding == ending
-	if same {
-		for _, b := range d.format.Breaks {
-			if b != ending {
-				same = false
-				break
-			}
-		}
-	}
-	if same {
+	if d.lineEndingState() == ending {
 		return
 	}
 	d.format.LineEnding = ending
@@ -963,20 +955,30 @@ func (d *fileDocument) chooseLineEnding(ending string) {
 	d.invalidateWindows()
 }
 
-// syncFormatDirty recomputes formatDirty from the save format against the
-// source format, so picking the original encoding and line ending again leaves
-// nothing to save.
-func (d *fileDocument) syncFormatDirty() {
-	source := d.sourceFormat
-	same := d.format.Encoding == source.Encoding && d.format.BOM == source.BOM && d.format.LineEnding == source.LineEnding
-	// Mixed original breaks cannot be restored by a uniform pick, so a source
-	// that mixed its breaks never counts as unchanged.
-	for _, b := range source.Breaks {
-		if b != source.LineEnding {
-			same = false
-			break
+// lineEndingState is the ending every break of the text shares, or "" when
+// the breaks are mixed. A document without breaks reports its format's
+// default ending.
+func (d *fileDocument) lineEndingState() string {
+	breaks := d.format.Breaks
+	if len(breaks) == 0 {
+		return d.format.LineEnding
+	}
+	for _, b := range breaks[1:] {
+		if b != breaks[0] {
+			return ""
 		}
 	}
+	return breaks[0]
+}
+
+// syncFormatDirty recomputes formatDirty from the save format against the
+// source format, so picking the original encoding and line ending again leaves
+// nothing to save. The per-line breaks are compared as they are, so a mixed
+// source the user left alone still counts as unchanged.
+func (d *fileDocument) syncFormatDirty() {
+	source := d.sourceFormat
+	same := d.format.Encoding == source.Encoding && d.format.BOM == source.BOM &&
+		d.format.LineEnding == source.LineEnding && slices.Equal(d.format.Breaks, source.Breaks)
 	d.formatDirty = !same
 }
 

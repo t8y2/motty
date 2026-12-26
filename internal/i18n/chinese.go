@@ -190,7 +190,7 @@ var ChineseMessages = Messages{
 	},
 	FileWindow: FileWindowMessages{
 		Title: "文件预览与编辑", Save: "保存", Reload: "重新载入", Encoding: "编码", Auto: "自动", Fit: "适应窗口", Actual: "实际大小", ZoomIn: "放大", ZoomOut: "缩小",
-		LineEnding: "换行符", Indentation: "缩进",
+		LineEnding: "换行符", Indentation: "缩进", MixedLineEnding: "混合",
 		Ready: "就绪", Saved: "已保存", Dirty: "有未保存的更改", Saving: "正在保存", Loading: "正在打开文件",
 		ChooseEncoding: "无法可靠确定编码，请选择原文件的编码后预览和编辑。", EncodingLoss: "当前内容不能无损保存为 %s。原文件未修改，请删除该编码无法表示的字符后重试。",
 		EncodingDecode: "无法用该编码解码文件内容，请选择文件实际使用的编码。",

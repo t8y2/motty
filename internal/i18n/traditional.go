@@ -190,7 +190,7 @@ var TraditionalMessages = Messages{
 	},
 	FileWindow: FileWindowMessages{
 		Title: "檔案預覽與編輯", Save: "儲存", Reload: "重新載入", Encoding: "編碼", Auto: "自動", Fit: "適應視窗", Actual: "實際大小", ZoomIn: "放大", ZoomOut: "縮小",
-		LineEnding: "換行符", Indentation: "縮排",
+		LineEnding: "換行符", Indentation: "縮排", MixedLineEnding: "混合",
 		Ready: "就緒", Saved: "已儲存", Dirty: "有未儲存的更改", Saving: "正在儲存", Loading: "正在開啟檔案",
 		ChooseEncoding: "無法可靠確定編碼，請選擇原檔案的編碼後預覽和編輯。", EncodingLoss: "目前內容不能無損儲存為 %s。原檔案未修改，請刪除該編碼無法表示的字元後重試。",
 		EncodingDecode: "無法用該編碼解碼檔案內容，請選擇檔案實際使用的編碼。",
