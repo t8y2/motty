@@ -1354,6 +1354,7 @@ func (state *State) applyHostGroupFromMenu(group string) {
 
 func (state *State) hostDataChanged() {
 	state.indexHosts()
+	state.onSFTPSyncHostCatalogChanged()
 	state.reconcileDashboard()
 	state.sshSyncMark()
 	state.visible = nil

@@ -1,0 +1,1381 @@
+package workbench
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"motty/internal/backup"
+	"motty/internal/i18n"
+	"motty/internal/sftpsync"
+	"motty/internal/vault"
+)
+
+const (
+	sftpServerHostKeySecret  = "sftpsync:hostkey"
+	sftpServerPasswordSecret = "sftpsync:server_password"
+	sftpServerStorageFile    = "sftp-sync-server.mottybak"
+	maxQueuedServerMerges    = 32
+)
+
+// savedSFTPServer is the device-local configuration of Motty's embedded
+// single-file SFTP sync server. It is kept in kindDeviceSetting and never synced.
+type savedSFTPServer struct {
+	Enabled        bool   `json:"enabled,omitempty"`
+	ListenAddr     string `json:"listen_addr,omitempty"`
+	User           string `json:"user,omitempty"`
+	AuthorizedKeys string `json:"authorized_keys,omitempty"`
+}
+
+func (cfg savedSFTPServer) normalized() savedSFTPServer {
+	cfg.ListenAddr = strings.TrimSpace(cfg.ListenAddr)
+	cfg.User = strings.TrimSpace(cfg.User)
+	cfg.AuthorizedKeys = strings.TrimSpace(cfg.AuthorizedKeys)
+	return cfg
+}
+
+func (cfg savedSFTPServer) effectiveUser() string {
+	if cfg.User != "" {
+		return cfg.User
+	}
+	return sftpsync.DefaultUser
+}
+
+func preferredPrivateLANIPv4(ips []net.IP) string {
+	for _, ip := range ips {
+		ip4 := ip.To4()
+		if ip4 == nil || ip4.IsLoopback() || ip4.IsUnspecified() || ip4.IsLinkLocalUnicast() {
+			continue
+		}
+		if ip4.IsPrivate() {
+			return ip4.String()
+		}
+	}
+	return ""
+}
+
+func defaultSFTPServerListenAddr() string {
+	if ip := preferredPrivateLANIPv4(localInterfaceIPs()); ip != "" {
+		return net.JoinHostPort(ip, strconv.Itoa(sftpsync.DefaultListenPort))
+	}
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(sftpsync.DefaultListenPort))
+}
+
+func (cfg savedSFTPServer) effectiveListenAddr() string {
+	if cfg.ListenAddr != "" {
+		return cfg.ListenAddr
+	}
+	return defaultSFTPServerListenAddr()
+}
+
+// validateBackupEnvelopeHeader performs a fast structural check on an uploaded
+// encrypted backup envelope before committing it to the embedded SFTP server.
+func validateBackupEnvelopeHeader(data []byte) error {
+	var header struct {
+		Format  string `json:"format"`
+		Version int    `json:"version"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil || header.Format != "motty-backup" || header.Version < 1 {
+		return backup.ErrNotBackup
+	}
+	return nil
+}
+
+// isLocalMachineAddress reports whether rawAddr resolves to this machine
+// (loopback, localhost, explicit listen host, or any local interface address).
+func isLocalMachineAddress(rawAddr, listenHost string) bool {
+	addr := strings.Trim(strings.TrimSpace(rawAddr), "[]")
+	if addr == "" {
+		return false
+	}
+	if strings.EqualFold(addr, "localhost") {
+		return true
+	}
+	lh := strings.Trim(strings.TrimSpace(listenHost), "[]")
+	if lh != "" && lh != "0.0.0.0" && lh != "::" && strings.EqualFold(addr, lh) {
+		return true
+	}
+	ip := net.ParseIP(addr)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	if lh != "" {
+		if lip := net.ParseIP(lh); lip != nil && !lip.IsUnspecified() && lip.Equal(ip) {
+			return true
+		}
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		var lip net.IP
+		switch v := a.(type) {
+		case *net.IPNet:
+			lip = v.IP
+		case *net.IPAddr:
+			lip = v.IP
+		}
+		if lip != nil && lip.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// isLocalSFTPServerHost reports whether host points at this machine's own
+// embedded SFTP sync server (matching local address, port, and user), so
+// agentHostModeAll never auto-exposes a loopback/peer sync target entry to MCP.
+func (state *State) isLocalSFTPServerHost(host Host) bool {
+	if !state.sftpServer.Enabled {
+		return false
+	}
+	mgr := state.sftpServerManager()
+	mgr.mu.Lock()
+	running, boundAddr := mgr.running, mgr.addr
+	mgr.mu.Unlock()
+	addr := boundAddr
+	if !running || addr == "" {
+		addr = state.sftpServer.normalized().effectiveListenAddr()
+	}
+	listenHost, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	serverPort, err := strconv.Atoi(portStr)
+	if err != nil || serverPort <= 0 {
+		return false
+	}
+	hostPort := int(host.Port)
+	if hostPort == 0 {
+		hostPort = 22
+	}
+	return hostPort == serverPort &&
+		state.login(host) == state.sftpServer.normalized().effectiveUser() &&
+		isLocalMachineAddress(host.Address, listenHost)
+}
+
+// isSyncInternalAgentHost reports whether host is an internal SFTP sync target
+// (either this machine's outbound SFTP sync target or its own embedded SFTP
+// sync server). Such hosts are excluded from agentHostModeAll auto-grant and
+// effectiveAgentHostMode checks so syncing a peer entry never exposes the sync
+// endpoint to MCP or downgrades agentHostModeAll to Follow.
+func (state *State) isSyncInternalAgentHost(host Host) bool {
+	if host.CatalogID != "" && state.sync.kind == syncSFTP && host.CatalogID == state.sync.sftp.hostID {
+		return true
+	}
+	return state.isLocalSFTPServerHost(host)
+}
+
+func (state *State) effectiveAgentHostMode() agentHostMode {
+	switch state.agentHostMode {
+	case agentHostModeAll:
+		for _, host := range state.hosts {
+			if host.isSSH() && !state.isSyncInternalAgentHost(host) && !state.agentHosts[host.CatalogID] {
+				return agentHostModeFollow
+			}
+		}
+		return agentHostModeAll
+	case agentHostModeNone:
+		for _, host := range state.hosts {
+			if host.isSSH() && !state.isSyncInternalAgentHost(host) && state.agentHosts[host.CatalogID] {
+				return agentHostModeFollow
+			}
+		}
+		return agentHostModeNone
+	}
+	return agentHostModeFollow
+}
+
+func (state *State) setAgentHostMode(mode agentHostMode) {
+	switch mode {
+	case agentHostModeNone:
+		state.agentHosts = nil
+	case agentHostModeAll:
+		if state.agentHosts == nil {
+			state.agentHosts = make(map[string]bool)
+		}
+		for _, host := range state.hosts {
+			if host.isSSH() && !state.isSyncInternalAgentHost(host) {
+				state.agentHosts[host.CatalogID] = true
+			}
+		}
+	case agentHostModeFollow:
+	default:
+		return
+	}
+	state.agentHostMode = mode
+}
+
+type sftpServerRuntimeKey struct {
+	listenAddr         string
+	user               string
+	password           string
+	authorizedKeys     string
+	hostKeyPEM         string
+	storagePath        string
+	backupPasswordHash [32]byte
+}
+
+type queuedServerWrite struct {
+	data []byte
+	stat sftpsync.RemoteStat
+}
+
+// sftpSyncServerManager owns the process-wide embedded SFTP sync server.
+// It is attached to Group (or falls back to State when Group is nil) so
+// multi-window leader handoff never drops active connections or pending merges.
+type sftpSyncServerManager struct {
+	mu              sync.Mutex
+	group           *Group
+	solo            *State
+	server          *sftpsync.Server
+	generation      uint64
+	runtimeKey      sftpServerRuntimeKey
+	running         bool
+	addr            string
+	displayAddr     string
+	copyAddr        string
+	fingerprint     string
+	err             string
+	lastSync        time.Time
+	pendingMerge    bool
+	pendingPublish  bool
+	forceRepublish  bool
+	merging         bool
+	mergeOpID       uint64
+	mergeOwner      *State
+	inFlightMerge   *queuedServerWrite
+	mergeQueue      []queuedServerWrite
+	mergeRetryTimer *time.Timer
+	publishTimer    *time.Timer
+	publishing      bool
+	publishOpID     uint64
+	publishOwner    *State
+	publishAgain    bool
+}
+
+func newSFTPSyncServerManager(group *Group, solo *State) *sftpSyncServerManager {
+	return &sftpSyncServerManager{group: group, solo: solo}
+}
+
+func (state *State) sftpServerManager() *sftpSyncServerManager {
+	if group := state.options.Group; group != nil {
+		group.mu.Lock()
+		if group.sftpSyncServer == nil {
+			group.sftpSyncServer = newSFTPSyncServerManager(group, nil)
+		}
+		mgr := group.sftpSyncServer
+		group.mu.Unlock()
+		return mgr
+	}
+	if state.localSFTPServer == nil {
+		state.localSFTPServer = newSFTPSyncServerManager(nil, state)
+	}
+	return state.localSFTPServer
+}
+
+func (mgr *sftpSyncServerManager) ownerWindow() *State {
+	if mgr.group != nil {
+		return mgr.group.first()
+	}
+	if mgr.solo != nil && !mgr.solo.callbacksClosed.Load() {
+		return mgr.solo
+	}
+	return nil
+}
+
+func (mgr *sftpSyncServerManager) notifyAllWindows() {
+	if mgr.group != nil {
+		for _, w := range mgr.group.windows() {
+			if !w.callbacksClosed.Load() && w.options.Invalidate != nil {
+				w.options.Invalidate()
+			}
+		}
+		return
+	}
+	if mgr.solo != nil && !mgr.solo.callbacksClosed.Load() && mgr.solo.options.Invalidate != nil {
+		mgr.solo.options.Invalidate()
+	}
+}
+
+func (mgr *sftpSyncServerManager) postToOwner(fn func(*State)) bool {
+	owner := mgr.ownerWindow()
+	if owner == nil {
+		return false
+	}
+	return owner.aiPost(fn)
+}
+
+// onWindowLeaving cleans up any in-flight work bound to a closing window so
+// the remaining leader window can seamlessly resume merges and publishes
+// without racing against callbacks from the closing window's goroutines.
+func (mgr *sftpSyncServerManager) onWindowLeaving(leaving *State) (needResumeMerge, needResumePublish bool) {
+	mgr.mu.Lock()
+	if mgr.mergeOwner == leaving {
+		mgr.mergeOpID++
+		mgr.merging = false
+		mgr.mergeOwner = nil
+		if mgr.inFlightMerge != nil {
+			item := *mgr.inFlightMerge
+			mgr.inFlightMerge = nil
+			mgr.mergeQueue = append([]queuedServerWrite{item}, mgr.mergeQueue...)
+		}
+		mgr.pendingMerge = true
+		needResumeMerge = true
+	} else if mgr.pendingMerge || len(mgr.mergeQueue) > 0 {
+		needResumeMerge = true
+	}
+	if mgr.publishOwner == leaving {
+		mgr.publishOpID++
+		mgr.publishing = false
+		mgr.publishOwner = nil
+		mgr.pendingPublish = true
+		needResumePublish = true
+	} else if mgr.pendingPublish || mgr.publishAgain {
+		needResumePublish = true
+	}
+	mgr.mu.Unlock()
+	return needResumeMerge, needResumePublish
+}
+
+func (mgr *sftpSyncServerManager) stop() {
+	mgr.mu.Lock()
+	srv := mgr.server
+	mgr.server = nil
+	mgr.generation++
+	mgr.mergeOpID++
+	mgr.publishOpID++
+	mgr.running = false
+	mgr.addr = ""
+	mgr.displayAddr = ""
+	mgr.copyAddr = ""
+	mgr.runtimeKey = sftpServerRuntimeKey{}
+	mgr.pendingMerge = false
+	mgr.pendingPublish = false
+	mgr.forceRepublish = false
+	mgr.merging = false
+	mgr.mergeOwner = nil
+	mgr.inFlightMerge = nil
+	mgr.mergeQueue = nil
+	if mgr.mergeRetryTimer != nil {
+		mgr.mergeRetryTimer.Stop()
+		mgr.mergeRetryTimer = nil
+	}
+	if mgr.publishTimer != nil {
+		mgr.publishTimer.Stop()
+		mgr.publishTimer = nil
+	}
+	mgr.publishing = false
+	mgr.publishOwner = nil
+	mgr.publishAgain = false
+	mgr.mu.Unlock()
+	if srv != nil {
+		_ = srv.Close()
+	}
+}
+
+func (state *State) sftpServerStoragePath() string {
+	if state.options.StatePath == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(state.options.StatePath), sftpServerStorageFile)
+}
+
+func (state *State) sftpPublishDelay() time.Duration {
+	if state.syncDelay > 0 && state.syncDelay < sftpSyncDelayDefault {
+		return state.syncDelay
+	}
+	return sftpSyncDelayDefault
+}
+
+// reconcileSFTPServer starts, updates, or stops the Group-level embedded SFTP
+// sync server to match state.sftpServer. When locked (cold start or AppLock),
+// it never starts a new listener; an already-running listener stays up in
+// encrypted-disk-only mode and merges pending writes once unlocked.
+func (state *State) reconcileSFTPServer() {
+	if browserPlatform() || state.elevated || state.closed {
+		return
+	}
+	mgr := state.sftpServerManager()
+	cfg := state.sftpServer.normalized()
+	if !cfg.Enabled {
+		mgr.mu.Lock()
+		mgr.err = ""
+		mgr.mu.Unlock()
+		mgr.stop()
+		return
+	}
+	if state.appAccessBlocked() {
+		return
+	}
+	m := state.messages.Tools
+	fail := func(msg string) {
+		mgr.stop()
+		mgr.setError(msg)
+	}
+	opened := state.secrets.vault
+	if opened == nil {
+		fail(m.SyncErrNeedsVault)
+		return
+	}
+	if opened.NeedsConversion() {
+		fail(m.BackupErrVault)
+		return
+	}
+	if err := state.tryLoadVaultIdentities(); err != nil && !errors.Is(err, vault.ErrUnavailable) {
+		if errors.Is(err, vault.ErrKeystoreLocked) {
+			mgr.setError("")
+			return
+		}
+		fail(state.vaultErrorText(err))
+		return
+	}
+	if !opened.KeyLoaded() {
+		fail(m.SyncErrNeedsVault)
+		return
+	}
+	backupPassword, hasBackupPW, err := opened.Get(backupPasswordSecret)
+	if err != nil {
+		fail(state.vaultErrorText(err))
+		return
+	}
+	if !hasBackupPW {
+		fail(m.SFTPServerErrBackupPassword)
+		return
+	}
+
+	hostKeyPEM, hasHostKey, err := opened.Get(sftpServerHostKeySecret)
+	if err != nil {
+		fail(state.vaultErrorText(err))
+		return
+	}
+	var hostKey ssh.Signer
+	if hasHostKey && hostKeyPEM != "" {
+		hostKey, err = sftpsync.ParseHostKey(hostKeyPEM)
+		if err != nil {
+			// Never silently rotate a corrupt stored host key (which would
+			// break every peer's known_hosts trust).
+			fail(err.Error())
+			return
+		}
+	} else {
+		hostKeyPEM, hostKey, err = sftpsync.GenerateHostKey()
+		if err != nil {
+			fail(err.Error())
+			return
+		}
+		if err := opened.Set(sftpServerHostKeySecret, hostKeyPEM); err != nil {
+			fail(state.vaultErrorText(err))
+			return
+		}
+	}
+
+	serverPassword, _, err := opened.Get(sftpServerPasswordSecret)
+	if err != nil {
+		fail(state.vaultErrorText(err))
+		return
+	}
+	var authKeys []ssh.PublicKey
+	if cfg.AuthorizedKeys != "" {
+		authKeys, err = sftpsync.ParseAuthorizedKeys(cfg.AuthorizedKeys)
+		if err != nil {
+			fail(m.SFTPServerErrAuthorizedKeys)
+			return
+		}
+	}
+	if serverPassword == "" && len(authKeys) == 0 {
+		fail(m.SFTPServerErrNoAuth)
+		return
+	}
+
+	listenAddr := cfg.effectiveListenAddr()
+	user := cfg.effectiveUser()
+	storagePath := state.sftpServerStoragePath()
+	key := sftpServerRuntimeKey{
+		listenAddr:         listenAddr,
+		user:               user,
+		password:           serverPassword,
+		authorizedKeys:     cfg.AuthorizedKeys,
+		hostKeyPEM:         hostKeyPEM,
+		storagePath:        storagePath,
+		backupPasswordHash: sha256.Sum256([]byte(backupPassword)),
+	}
+
+	mgr.mu.Lock()
+	alreadyRunning := mgr.running && mgr.server != nil && mgr.runtimeKey == key
+	sameTransport := mgr.running && mgr.server != nil &&
+		mgr.runtimeKey.listenAddr == key.listenAddr &&
+		mgr.runtimeKey.user == key.user &&
+		mgr.runtimeKey.password == key.password &&
+		mgr.runtimeKey.authorizedKeys == key.authorizedKeys &&
+		mgr.runtimeKey.hostKeyPEM == key.hostKeyPEM &&
+		mgr.runtimeKey.storagePath == key.storagePath
+	needMerge := mgr.pendingMerge || len(mgr.mergeQueue) > 0
+	needPublish := mgr.pendingPublish
+	mgr.mu.Unlock()
+	if alreadyRunning {
+		if needMerge {
+			state.resumeSFTPServerPendingMerges()
+		} else if needPublish {
+			state.scheduleSFTPServerPublishNow()
+		}
+		return
+	}
+	if sameTransport {
+		// Only the backup encryption password changed: try merging any existing
+		// snapshot on disk under the new password first so correcting a wrong
+		// password merges pending peer uploads instead of wiping them; only if
+		// opening fails with ErrWrongPassword will forceRepublish re-seal local
+		// state under the rotated password.
+		mgr.mu.Lock()
+		mgr.runtimeKey = key
+		mgr.forceRepublish = true
+		srv := mgr.server
+		gen := mgr.generation
+		mgr.mu.Unlock()
+		if srv != nil {
+			if existing, st, ok := srv.CurrentData(); ok && len(existing) > 0 {
+				mgr.onRemoteWrite(gen, existing, st)
+				return
+			}
+		}
+		state.scheduleSFTPServerPublishNow()
+		return
+	}
+
+	// Stop any previous listener before binding the new configuration.
+	mgr.stop()
+
+	mgr.mu.Lock()
+	gen := mgr.generation + 1
+	mgr.generation = gen
+	mgr.mu.Unlock()
+
+	srv, err := sftpsync.StartServer(sftpsync.ServerConfig{
+		ListenAddr:     listenAddr,
+		HostKey:        hostKey,
+		User:           user,
+		Password:       serverPassword,
+		AuthorizedKeys: authKeys,
+		StoragePath:    storagePath,
+		ValidateUpload: validateBackupEnvelopeHeader,
+		OnRemoteWrite: func(data []byte, stat sftpsync.RemoteStat) {
+			mgr.onRemoteWrite(gen, data, stat)
+		},
+	})
+	if err != nil {
+		mgr.setError(err.Error())
+		return
+	}
+
+	boundAddr := srv.Addr()
+	displayAddr, copyAddr := boundAddr, boundAddr
+	if host, port, splitErr := net.SplitHostPort(boundAddr); splitErr == nil && (host == "" || host == "0.0.0.0" || host == "::") {
+		if ip := preferredLANIPv4(localInterfaceIPs()); ip != "" {
+			copyAddr = net.JoinHostPort(ip, port)
+			displayAddr = copyAddr + " (" + boundAddr + ")"
+		}
+	}
+
+	mgr.mu.Lock()
+	mgr.server = srv
+	mgr.runtimeKey = key
+	mgr.running = true
+	mgr.addr = boundAddr
+	mgr.displayAddr = displayAddr
+	mgr.copyAddr = copyAddr
+	mgr.fingerprint = srv.Fingerprint()
+	mgr.err = ""
+	mgr.mu.Unlock()
+
+	if existing, st, ok := srv.CurrentData(); ok && len(existing) > 0 {
+		mgr.onRemoteWrite(gen, existing, st)
+	} else {
+		state.scheduleSFTPServerPublishNow()
+	}
+	mgr.notifyAllWindows()
+}
+
+func (mgr *sftpSyncServerManager) setError(msg string) {
+	mgr.mu.Lock()
+	mgr.err = msg
+	mgr.mu.Unlock()
+	mgr.notifyAllWindows()
+}
+
+func (mgr *sftpSyncServerManager) onRemoteWrite(gen uint64, data []byte, stat sftpsync.RemoteStat) {
+	item := queuedServerWrite{
+		data: append([]byte(nil), data...),
+		stat: stat,
+	}
+	mgr.mu.Lock()
+	if gen != mgr.generation {
+		mgr.mu.Unlock()
+		return
+	}
+	if len(mgr.mergeQueue) >= maxQueuedServerMerges {
+		// Drop the oldest queued snapshot only if flooded while locked.
+		mgr.mergeQueue = mgr.mergeQueue[1:]
+	}
+	mgr.mergeQueue = append(mgr.mergeQueue, item)
+	owner := mgr.ownerWindow()
+	if owner == nil || owner.appAccessBlocked() {
+		mgr.pendingMerge = true
+		mgr.mu.Unlock()
+		return
+	}
+	mgr.mu.Unlock()
+
+	if !owner.aiPost(func(s *State) {
+		s.drainSFTPServerMerges()
+	}) {
+		// The owner closed between picking it and posting: keep the queued
+		// snapshot for the next leader / reconcile instead of stranding it.
+		mgr.mu.Lock()
+		mgr.pendingMerge = true
+		mgr.mu.Unlock()
+	}
+}
+
+// scheduleMergeRetry re-attempts a queued merge after a transient local failure
+// (such as an IME composition blocking the note flush). Called under mgr.mu.
+func (mgr *sftpSyncServerManager) scheduleMergeRetry(gen uint64) {
+	if mgr.mergeRetryTimer != nil {
+		return
+	}
+	mgr.mergeRetryTimer = time.AfterFunc(2*time.Second, func() {
+		mgr.mu.Lock()
+		mgr.mergeRetryTimer = nil
+		stale := gen != mgr.generation
+		mgr.mu.Unlock()
+		if stale {
+			return
+		}
+		mgr.postToOwner(func(s *State) {
+			s.resumeSFTPServerPendingMerges()
+		})
+	})
+}
+
+func (state *State) resumeSFTPServerPendingMerges() {
+	if state.closed || state.appAccessBlocked() {
+		return
+	}
+	mgr := state.sftpServerManager()
+	mgr.mu.Lock()
+	if !mgr.pendingMerge && len(mgr.mergeQueue) == 0 {
+		mgr.mu.Unlock()
+		return
+	}
+	if len(mgr.mergeQueue) == 0 && mgr.server != nil {
+		if current, st, ok := mgr.server.CurrentData(); ok && len(current) > 0 {
+			mgr.mergeQueue = append(mgr.mergeQueue, queuedServerWrite{data: current, stat: st})
+		}
+	}
+	mgr.pendingMerge = false
+	mgr.mu.Unlock()
+	state.drainSFTPServerMerges()
+}
+
+func (state *State) drainSFTPServerMerges() {
+	if state.closed || state.appAccessBlocked() {
+		return
+	}
+	leader := state.syncLeader()
+	if leader != state {
+		leader.drainSFTPServerMerges()
+		return
+	}
+	mgr := state.sftpServerManager()
+	mgr.mu.Lock()
+	if mgr.merging || len(mgr.mergeQueue) == 0 {
+		mgr.mu.Unlock()
+		return
+	}
+	item := mgr.mergeQueue[0]
+	mgr.mergeQueue = mgr.mergeQueue[1:]
+	srv := mgr.server
+	gen := mgr.generation
+	mgr.mergeOpID++
+	opID := mgr.mergeOpID
+	mgr.merging = true
+	mgr.mergeOwner = state
+	itemCopy := item
+	mgr.inFlightMerge = &itemCopy
+	mgr.mu.Unlock()
+
+	opened := state.secrets.vault
+	if opened == nil || !opened.KeyLoaded() {
+		mgr.mu.Lock()
+		if gen == mgr.generation && opID == mgr.mergeOpID {
+			mgr.merging = false
+			mgr.mergeOwner = nil
+			mgr.inFlightMerge = nil
+			mgr.pendingMerge = true
+			mgr.mergeQueue = append([]queuedServerWrite{item}, mgr.mergeQueue...)
+		}
+		mgr.mu.Unlock()
+		return
+	}
+	backupPassword, found, err := opened.Get(backupPasswordSecret)
+	if err != nil || !found {
+		mgr.mu.Lock()
+		if gen == mgr.generation && opID == mgr.mergeOpID {
+			mgr.merging = false
+			mgr.mergeOwner = nil
+			mgr.inFlightMerge = nil
+			mgr.pendingMerge = true
+			mgr.mergeQueue = append([]queuedServerWrite{item}, mgr.mergeQueue...)
+			mgr.err = state.messages.Tools.SFTPServerErrBackupPassword
+			mgr.scheduleMergeRetry(gen)
+		}
+		mgr.mu.Unlock()
+		mgr.notifyAllWindows()
+		return
+	}
+
+	// Decrypt off the window thread so Argon2id never stalls UI painting.
+	go func() {
+		remote, openErr := backup.Open(item.data, backupPassword)
+		if !mgr.postToOwner(func(s *State) {
+			s.applySFTPServerMerge(mgr, gen, opID, srv, backupPassword, item, remote, openErr)
+		}) {
+			mgr.mu.Lock()
+			if gen == mgr.generation && opID == mgr.mergeOpID {
+				mgr.merging = false
+				mgr.mergeOwner = nil
+				mgr.inFlightMerge = nil
+				mgr.pendingMerge = true
+				mgr.mergeQueue = append([]queuedServerWrite{item}, mgr.mergeQueue...)
+			}
+			mgr.mu.Unlock()
+		}
+	}()
+}
+
+func (state *State) applySFTPServerMerge(mgr *sftpSyncServerManager, gen, opID uint64, srv *sftpsync.Server, backupPassword string, item queuedServerWrite, remote backup.Document, openErr error) {
+	// finish always runs on the window that is alive right now (s), never on a
+	// captured one that may have closed while the decrypt/seal was in flight.
+	finish := func(s *State, errMsg string) {
+		mgr.mu.Lock()
+		if gen != mgr.generation || opID != mgr.mergeOpID {
+			mgr.mu.Unlock()
+			return
+		}
+		mgr.merging = false
+		mgr.mergeOwner = nil
+		mgr.inFlightMerge = nil
+		if errMsg != "" {
+			mgr.err = errMsg
+		} else {
+			mgr.err = ""
+			mgr.lastSync = s.options.WallNow()
+		}
+		more := len(mgr.mergeQueue) > 0
+		needPublish := mgr.pendingPublish
+		if more && (s.closed || s.appAccessBlocked()) {
+			mgr.pendingMerge = true
+		}
+		mgr.mu.Unlock()
+		mgr.notifyAllWindows()
+		if s.closed || s.appAccessBlocked() {
+			return
+		}
+		if more {
+			s.drainSFTPServerMerges()
+			return
+		}
+		if needPublish {
+			s.scheduleSFTPServerPublishNow()
+		}
+	}
+	mgr.mu.Lock()
+	stale := gen != mgr.generation || opID != mgr.mergeOpID
+	mgr.mu.Unlock()
+	if stale {
+		return
+	}
+	if state.closed || state.appAccessBlocked() {
+		mgr.mu.Lock()
+		if gen == mgr.generation && opID == mgr.mergeOpID {
+			mgr.merging = false
+			mgr.mergeOwner = nil
+			mgr.inFlightMerge = nil
+			mgr.pendingMerge = true
+			mgr.mergeQueue = append([]queuedServerWrite{item}, mgr.mergeQueue...)
+		}
+		mgr.mu.Unlock()
+		return
+	}
+	if openErr != nil {
+		var rotateFallback bool
+		if errors.Is(openErr, backup.ErrWrongPassword) {
+			mgr.mu.Lock()
+			if gen == mgr.generation && opID == mgr.mergeOpID && mgr.forceRepublish {
+				mgr.pendingPublish = true
+				rotateFallback = true
+			}
+			mgr.mu.Unlock()
+		}
+		if rotateFallback {
+			// Explicit backup password rotation onto existing ciphertext: fall
+			// through to publishSFTPServerSnapshot which re-seals local state.
+			finish(state, "")
+			return
+		}
+		finish(state, state.backupErrorText(openErr))
+		return
+	}
+	mgr.mu.Lock()
+	if gen == mgr.generation && opID == mgr.mergeOpID {
+		mgr.forceRepublish = false
+	}
+	mgr.mu.Unlock()
+	if state.syncScope.empty() {
+		finish(state, "")
+		return
+	}
+
+	state.sync.holdBack = true
+	upload, err := state.mergeRemote(remote, false)
+	if !state.aiPost(func(s *State) { s.sync.holdBack = false }) {
+		state.sync.holdBack = false
+	}
+	if err != nil {
+		// A transient local failure (an IME composition blocking the note flush,
+		// a busy store) must not drop the peer's upload: put it back and retry
+		// shortly instead of draining the rest of the queue into the same error.
+		mgr.mu.Lock()
+		if gen == mgr.generation && opID == mgr.mergeOpID {
+			mgr.merging = false
+			mgr.mergeOwner = nil
+			mgr.inFlightMerge = nil
+			mgr.pendingMerge = true
+			mgr.err = state.backupErrorText(err)
+			mgr.mergeQueue = append([]queuedServerWrite{item}, mgr.mergeQueue...)
+			mgr.scheduleMergeRetry(gen)
+		}
+		mgr.mu.Unlock()
+		mgr.notifyAllWindows()
+		return
+	}
+	if upload == nil || srv == nil {
+		finish(state, "")
+		return
+	}
+
+	// Host A had newer records not present in the peer's upload: seal the union
+	// off the window thread and publish via CAS against the upload's original
+	// commit mtime so a concurrent peer upload that arrived during decrypt/merge
+	// is never overwritten.
+	expectMtime := item.stat.ModTime
+	doc := *upload
+	go func() {
+		sealed, sealErr := backup.Seal(doc, backupPassword)
+		var pubErr error
+		var applied bool
+		if sealErr == nil {
+			applied, pubErr = srv.PublishIfMatch(true, expectMtime, sealed)
+		}
+		if !mgr.postToOwner(func(s *State) {
+			if sealErr != nil {
+				finish(s, s.backupErrorText(sealErr))
+				return
+			}
+			if pubErr != nil && !errors.Is(pubErr, sftpsync.ErrServerClosed) {
+				finish(s, pubErr.Error())
+				return
+			}
+			if !applied && pubErr == nil {
+				// Another upload arrived while merging/sealing; let it merge and republish.
+				mgr.mu.Lock()
+				if gen == mgr.generation && opID == mgr.mergeOpID {
+					mgr.pendingPublish = true
+				}
+				mgr.mu.Unlock()
+			}
+			finish(s, "")
+		}) {
+			mgr.mu.Lock()
+			if gen == mgr.generation && opID == mgr.mergeOpID {
+				mgr.merging = false
+				mgr.mergeOwner = nil
+				mgr.inFlightMerge = nil
+				if !applied || pubErr != nil || sealErr != nil {
+					mgr.pendingPublish = true
+				}
+			}
+			mgr.mu.Unlock()
+		}
+	}()
+}
+
+// scheduleSFTPServerPublish schedules a debounced local snapshot publication
+// to the embedded SFTP server when local shared data or vault secrets change.
+func (state *State) scheduleSFTPServerPublish() {
+	if browserPlatform() || state.closed || state.appAccessBlocked() || state.sync.holdBack || !state.sftpServer.Enabled {
+		return
+	}
+	if state.syncScope.empty() {
+		return
+	}
+	mgr := state.sftpServerManager()
+	mgr.mu.Lock()
+	if !mgr.running || mgr.server == nil {
+		mgr.mu.Unlock()
+		return
+	}
+	if mgr.merging || len(mgr.mergeQueue) > 0 {
+		mgr.pendingPublish = true
+		mgr.mu.Unlock()
+		return
+	}
+	if mgr.publishing {
+		mgr.publishAgain = true
+		mgr.mu.Unlock()
+		return
+	}
+	if mgr.publishTimer != nil {
+		mgr.mu.Unlock()
+		return
+	}
+	delay := state.sftpPublishDelay()
+	gen := mgr.generation
+	mgr.publishTimer = time.AfterFunc(delay, func() {
+		mgr.mu.Lock()
+		mgr.publishTimer = nil
+		if gen != mgr.generation {
+			mgr.mu.Unlock()
+			return
+		}
+		mgr.mu.Unlock()
+		if !mgr.postToOwner(func(s *State) {
+			s.publishSFTPServerSnapshot()
+		}) {
+			mgr.mu.Lock()
+			if gen == mgr.generation {
+				mgr.pendingPublish = true
+			}
+			mgr.mu.Unlock()
+		}
+	})
+	mgr.mu.Unlock()
+}
+
+func (state *State) scheduleSFTPServerPublishNow() {
+	if browserPlatform() || state.closed || state.appAccessBlocked() || !state.sftpServer.Enabled {
+		return
+	}
+	state.publishSFTPServerSnapshot()
+}
+
+func (state *State) publishSFTPServerSnapshot() {
+	if state.closed || state.appAccessBlocked() || !state.sftpServer.Enabled || state.syncScope.empty() {
+		return
+	}
+	leader := state.syncLeader()
+	if leader != state {
+		leader.publishSFTPServerSnapshot()
+		return
+	}
+	mgr := state.sftpServerManager()
+	mgr.mu.Lock()
+	if !mgr.running || mgr.server == nil {
+		mgr.mu.Unlock()
+		return
+	}
+	// Serialize publish behind any active/queued remote merge so unmerged peer
+	// records can never be overwritten by a local publish.
+	if mgr.merging || len(mgr.mergeQueue) > 0 {
+		mgr.pendingPublish = true
+		mgr.mu.Unlock()
+		return
+	}
+	if mgr.publishing {
+		mgr.publishAgain = true
+		mgr.mu.Unlock()
+		return
+	}
+	srv := mgr.server
+	gen := mgr.generation
+	mgr.publishOpID++
+	opID := mgr.publishOpID
+	forceRepublish := mgr.forceRepublish
+	mgr.forceRepublish = false
+	mgr.publishing = true
+	mgr.publishOwner = state
+	mgr.publishAgain = false
+	mgr.pendingPublish = false
+	mgr.mu.Unlock()
+
+	opened := state.secrets.vault
+	if opened == nil || !opened.KeyLoaded() {
+		mgr.mu.Lock()
+		if gen == mgr.generation && opID == mgr.publishOpID {
+			mgr.publishing = false
+			mgr.publishOwner = nil
+			mgr.pendingPublish = true
+		}
+		mgr.mu.Unlock()
+		return
+	}
+	backupPassword, found, err := opened.Get(backupPasswordSecret)
+	if err != nil || !found {
+		mgr.mu.Lock()
+		if gen == mgr.generation && opID == mgr.publishOpID {
+			mgr.publishing = false
+			mgr.publishOwner = nil
+		}
+		mgr.mu.Unlock()
+		return
+	}
+
+	existingBytes, existingStat, hasExisting := srv.CurrentData()
+	go func() {
+		var existingDoc backup.Document
+		var openErr error
+		missing := !hasExisting || len(existingBytes) == 0
+		if !missing {
+			existingDoc, openErr = backup.Open(existingBytes, backupPassword)
+			if openErr != nil {
+				if forceRepublish && errors.Is(openErr, backup.ErrWrongPassword) {
+					// Explicit backup password rotation: re-seal local state under
+					// the new password instead of failing forever on old ciphertext.
+					existingDoc, openErr, missing = backup.Document{}, nil, true
+				}
+			}
+		}
+		if !mgr.postToOwner(func(s *State) {
+			s.finishSFTPServerPublish(mgr, gen, opID, srv, backupPassword, existingDoc, openErr, hasExisting, existingStat.ModTime, missing)
+		}) {
+			mgr.mu.Lock()
+			if gen == mgr.generation && opID == mgr.publishOpID {
+				mgr.publishing = false
+				mgr.publishOwner = nil
+				mgr.pendingPublish = true
+			}
+			mgr.mu.Unlock()
+		}
+	}()
+}
+
+func (state *State) finishSFTPServerPublish(mgr *sftpSyncServerManager, gen, opID uint64, srv *sftpsync.Server, backupPassword string, existing backup.Document, openErr error, expectHas bool, expectMtime int64, missing bool) {
+	// done always runs on the window that is alive right now (s), never on a
+	// captured one that may have closed while the decrypt/seal was in flight.
+	done := func(s *State, errMsg string) {
+		mgr.mu.Lock()
+		if gen != mgr.generation || opID != mgr.publishOpID {
+			mgr.mu.Unlock()
+			return
+		}
+		mgr.publishing = false
+		mgr.publishOwner = nil
+		if errMsg != "" {
+			mgr.err = errMsg
+		} else {
+			mgr.err = ""
+			mgr.lastSync = s.options.WallNow()
+		}
+		again := mgr.publishAgain || mgr.pendingPublish
+		mgr.publishAgain = false
+		if again && (s.closed || s.appAccessBlocked()) {
+			mgr.pendingPublish = true
+		}
+		mgr.mu.Unlock()
+		mgr.notifyAllWindows()
+		if again && !s.closed && !s.appAccessBlocked() {
+			s.scheduleSFTPServerPublish()
+		}
+	}
+	mgr.mu.Lock()
+	stale := gen != mgr.generation || opID != mgr.publishOpID
+	mgr.mu.Unlock()
+	if stale {
+		return
+	}
+	if state.closed || state.appAccessBlocked() {
+		mgr.mu.Lock()
+		if gen == mgr.generation && opID == mgr.publishOpID {
+			mgr.publishing = false
+			mgr.publishOwner = nil
+			mgr.pendingPublish = true
+		}
+		mgr.mu.Unlock()
+		return
+	}
+	if openErr != nil {
+		done(state, state.backupErrorText(openErr))
+		return
+	}
+	// Always merge any unmerged records/secrets from existing before composing
+	// the outbound snapshot so publishing can never discard unread peer updates.
+	state.sync.holdBack = true
+	upload, err := state.mergeRemote(existing, missing)
+	if !state.aiPost(func(s *State) { s.sync.holdBack = false }) {
+		state.sync.holdBack = false
+	}
+	if err != nil {
+		done(state, state.backupErrorText(err))
+		return
+	}
+	if upload == nil {
+		mgr.mu.Lock()
+		if gen == mgr.generation && opID == mgr.publishOpID {
+			mgr.publishing = false
+			mgr.publishOwner = nil
+			again := mgr.publishAgain
+			mgr.publishAgain = false
+			mgr.mu.Unlock()
+			if again {
+				state.scheduleSFTPServerPublish()
+			}
+			return
+		}
+		mgr.mu.Unlock()
+		return
+	}
+	doc := *upload
+	go func() {
+		sealed, sealErr := backup.Seal(doc, backupPassword)
+		var pubErr error
+		var applied bool
+		if sealErr == nil {
+			applied, pubErr = srv.PublishIfMatch(expectHas, expectMtime, sealed)
+		}
+		if !mgr.postToOwner(func(s *State) {
+			if sealErr != nil {
+				done(s, s.backupErrorText(sealErr))
+				return
+			}
+			if pubErr != nil && !errors.Is(pubErr, sftpsync.ErrServerClosed) {
+				done(s, pubErr.Error())
+				return
+			}
+			if !applied && pubErr == nil {
+				// A peer uploaded while we were sealing; re-publish after its merge.
+				mgr.mu.Lock()
+				if gen == mgr.generation && opID == mgr.publishOpID {
+					mgr.pendingPublish = true
+				}
+				mgr.mu.Unlock()
+			}
+			done(s, "")
+		}) {
+			mgr.mu.Lock()
+			if gen == mgr.generation && opID == mgr.publishOpID {
+				mgr.publishing = false
+				mgr.publishOwner = nil
+				mgr.pendingPublish = true
+			}
+			mgr.mu.Unlock()
+		}
+	}()
+}
+
+// --- Settings UI & Actions for Embedded SFTP Server ----------------------
+
+func (state *State) sftpServerStatusText() (rowText, detailText string) {
+	m := state.messages.Tools
+	cfg := state.sftpServer.normalized()
+	mgr := state.sftpServerManager()
+	mgr.mu.Lock()
+	running, displayAddr, fp, errMsg, lastSync := mgr.running, mgr.displayAddr, mgr.fingerprint, mgr.err, mgr.lastSync
+	mgr.mu.Unlock()
+
+	if !cfg.Enabled {
+		return m.SFTPServerRowOff, m.SFTPServerHint
+	}
+	if errMsg != "" {
+		return fmt.Sprintf(m.SFTPServerRowFailedFmt, errMsg), m.SFTPServerHint
+	}
+	if !running {
+		return m.SFTPServerRowStarting, m.SFTPServerHint
+	}
+	rowText = fmt.Sprintf(m.SFTPServerRowRunningFmt, cfg.effectiveUser(), displayAddr)
+	parts := make([]string, 0, 3)
+	if fp != "" {
+		parts = append(parts, fmt.Sprintf(m.SFTPServerFingerprintFmt, fp))
+	}
+	if !lastSync.IsZero() {
+		parts = append(parts, fmt.Sprintf(m.SyncRunLastFmt, lastSync.Local().Format("2006-01-02 15:04")))
+	}
+	parts = append(parts, m.SFTPServerFirewallHint)
+	return rowText, strings.Join(parts, " · ")
+}
+
+func (state *State) copySFTPServerConnectionInfo() {
+	mgr := state.sftpServerManager()
+	mgr.mu.Lock()
+	running, copyAddr, fp := mgr.running, mgr.copyAddr, mgr.fingerprint
+	mgr.mu.Unlock()
+	if !running || copyAddr == "" {
+		return
+	}
+	cfg := state.sftpServer.normalized()
+	info := fmt.Sprintf("%s@%s", cfg.effectiveUser(), copyAddr)
+	if fp != "" {
+		info += "\n" + fp
+	}
+	if state.options.SetClipboardText != nil {
+		_ = state.options.SetClipboardText(info)
+	}
+	state.status = state.messages.Tools.SFTPServerCopied
+}
+
+func (state *State) toggleSFTPServer() {
+	if browserPlatform() {
+		return
+	}
+	if !state.sftpServer.Enabled {
+		// If credentials or backup password are not set yet, open config dialog.
+		hasPW := state.hasSyncSecret(sftpServerPasswordSecret)
+		hasKeys := strings.TrimSpace(state.sftpServer.AuthorizedKeys) != ""
+		hasBackup := state.hasSyncSecret(backupPasswordSecret)
+		if (!hasPW && !hasKeys) || !hasBackup {
+			state.openSFTPServerConfigure(true)
+			return
+		}
+		state.sftpServer.Enabled = true
+	} else {
+		state.sftpServer.Enabled = false
+	}
+	state.save()
+	state.reconcileSFTPServer()
+}
+
+func (state *State) openSFTPServerConfigure(enableOnSave bool) {
+	if browserPlatform() {
+		return
+	}
+	m := state.messages.Tools
+	cfg := state.sftpServer.normalized()
+	defaultAddr := defaultSFTPServerListenAddr()
+	dlg := formDialog{
+		title:       m.SFTPServerDialogTitle,
+		description: m.SFTPServerDialogDescription,
+		submit:      m.SyncSave,
+		run: func(state *State, form *formDialog) string {
+			return state.runSFTPServerConfigure(form, enableOnSave)
+		},
+	}
+	if state.hasSyncSecret(sftpServerPasswordSecret) {
+		dlg.checkLabel = m.SFTPServerClearPassword
+		dlg.checkDescription = m.SFTPServerClearPasswordDescription
+	}
+	form := state.openForm(dlg,
+		formField{label: m.SFTPServerListenAddr, placeholder: defaultAddr},
+		formField{label: m.SFTPServerUser, placeholder: sftpsync.DefaultUser},
+		formField{label: m.SFTPServerPassword, placeholder: m.SFTPServerPasswordPlaceholder, secure: true},
+		formField{label: m.SFTPServerAuthorizedKeys, placeholder: "ssh-ed25519 AAAA...", multiline: true},
+		formField{label: m.BackupPassword, placeholder: m.BackupPasswordPlaceholder, secure: true},
+	)
+	if cfg.ListenAddr != "" {
+		form.set(0, cfg.ListenAddr)
+	} else {
+		form.set(0, defaultAddr)
+	}
+	if cfg.User != "" {
+		form.set(1, cfg.User)
+	}
+	if cfg.AuthorizedKeys != "" {
+		form.set(3, cfg.AuthorizedKeys)
+	}
+}
+
+func (state *State) runSFTPServerConfigure(form *formDialog, enableOnSave bool) string {
+	m := state.messages.Tools
+	listenAddr := strings.TrimSpace(form.value(0))
+	if listenAddr == "" {
+		listenAddr = defaultSFTPServerListenAddr()
+	}
+	_, portStr, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return m.SFTPServerErrListenAddr
+	}
+	portNum, err := strconv.Atoi(portStr)
+	if err != nil || portNum < 1 || portNum > 65535 {
+		return m.SFTPServerErrListenAddr
+	}
+	user := strings.TrimSpace(form.value(1))
+	if user == "" {
+		user = sftpsync.DefaultUser
+	}
+	password := form.value(2)
+	clearPassword := form.checked && password == ""
+	if password != "" && len(password) < backup.MinPasswordLength {
+		return m.BackupErrPasswordShort
+	}
+	authKeysText := strings.TrimSpace(form.value(3))
+	if authKeysText != "" {
+		if _, err := sftpsync.ParseAuthorizedKeys(authKeysText); err != nil {
+			return m.SFTPServerErrAuthorizedKeys
+		}
+	}
+	backupPassword := form.value(4)
+	havePassword := state.hasSyncSecret(sftpServerPasswordSecret) && !clearPassword
+	haveBackup := state.hasSyncSecret(backupPasswordSecret)
+	if password == "" && !havePassword && authKeysText == "" {
+		return m.SFTPServerErrNoAuth
+	}
+	if backupPassword == "" && !haveBackup {
+		return m.SFTPServerErrBackupPassword
+	}
+	if backupPassword != "" && len(backupPassword) < backup.MinPasswordLength {
+		return m.BackupErrPasswordShort
+	}
+	if message := state.keepSyncSecrets(sftpServerPasswordSecret, password, backupPassword); message != "" {
+		return message
+	}
+	if clearPassword {
+		if opened := state.secrets.vault; opened != nil {
+			if err := opened.Delete(sftpServerPasswordSecret); err != nil {
+				return fmt.Sprintf(state.messages.VaultSaveFailedFmt, state.vaultErrorText(err))
+			}
+		}
+	}
+	enabled := state.sftpServer.Enabled || enableOnSave
+	state.sftpServer = savedSFTPServer{
+		Enabled:        enabled,
+		ListenAddr:     listenAddr,
+		User:           user,
+		AuthorizedKeys: authKeysText,
+	}
+	state.save()
+	state.reconcileSFTPServer()
+	return ""
+}
+
+// sftpServerErrorText helper used by backupErrorText when needed.
+func sftpErrorText(m i18n.ToolsMessages, err error) (string, bool) {
+	var hostKeyErr *sftpsync.HostKeyError
+	if errors.As(err, &hostKeyErr) {
+		if hostKeyErr.Info.Changed {
+			return fmt.Sprintf(m.SFTPSyncErrHostKeyChangedFmt, hostKeyErr.Info.Address, hostKeyErr.Info.Fingerprint), true
+		}
+		return fmt.Sprintf(m.SFTPSyncErrHostKeyUnknownFmt, hostKeyErr.Info.Address, hostKeyErr.Info.Fingerprint), true
+	}
+	switch {
+	case errors.Is(err, sftpsync.ErrHostMissing):
+		return m.SFTPSyncErrHostMissing, true
+	case errors.Is(err, sftpsync.ErrInteractiveOnly):
+		return m.SFTPSyncErrInteractiveOnly, true
+	case errors.Is(err, sftpsync.ErrNoCredentials):
+		return m.SFTPSyncErrNoCredentials, true
+	case errors.Is(err, sftpsync.ErrUnsupportedAuth):
+		return m.SFTPSyncErrUnsupportedAuth, true
+	}
+	return "", false
+}

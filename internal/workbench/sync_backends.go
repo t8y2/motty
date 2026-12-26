@@ -28,6 +28,7 @@ const (
 	syncS3
 	syncGist
 	syncRepofile
+	syncSFTP
 )
 
 // The names of the kinds in the state file; WebDAV has none, as it came first.
@@ -35,6 +36,7 @@ const (
 	savedKindS3       = "s3"
 	savedKindGist     = "gist"
 	savedKindRepofile = "repofile"
+	savedKindSFTP     = "sftp"
 )
 
 const (
@@ -200,12 +202,15 @@ func (view *syncState) configured() bool {
 		return true
 	case syncRepofile:
 		return view.repofile.repository != ""
+	case syncSFTP:
+		return view.sftp.hostID != ""
 	}
 	return view.url != ""
 }
 
 // secretName is the vault entry that holds the service's password, key or
-// token; empty when the service needs none (the GitHub CLI login).
+// token; empty when the service needs none (the GitHub CLI login or SFTP, which
+// uses the selected SSH host's own credentials).
 func (view *syncState) secretName() string {
 	switch view.kind {
 	case syncS3:
@@ -214,6 +219,8 @@ func (view *syncState) secretName() string {
 		return view.gist.tokenSecretName()
 	case syncRepofile:
 		return view.repofile.tokenSecretName()
+	case syncSFTP:
+		return ""
 	}
 	return webdavPasswordSecret
 }
@@ -265,6 +272,8 @@ func (view *syncState) fieldsError(m i18n.ToolsMessages) string {
 		return m.GistErrFields
 	case syncRepofile:
 		return m.RepofileErrFields
+	case syncSFTP:
+		return m.GistErrBackupPassword
 	}
 	return m.SyncErrFields
 }
@@ -297,7 +306,10 @@ func (state *State) switchSync(next syncState) {
 	if opened := state.secrets.vault; opened != nil && state.sync.secretName() != "" && (next.kind != state.sync.kind || next.secretName() != state.sync.secretName()) {
 		_ = opened.Delete(state.sync.secretName())
 	}
+	state.cancelProfileSync()
 	state.stopSyncTimer()
+	state.stopSFTPPoll()
+	state.closeSFTPLiveStore()
 	state.syncEpoch++
 	next.working = false
 	state.sync = next

@@ -11,6 +11,7 @@ import (
 	"motty/internal/backup"
 	"motty/internal/cloudsync"
 	"motty/internal/configstore"
+	"motty/internal/sftpsync"
 	"motty/internal/sshconn"
 	"motty/internal/vault"
 )
@@ -39,6 +40,13 @@ func (state *State) syncNow() { state.runSync(false) }
 // or at start, never opens a dialog and keeps the status line as it is.
 func (state *State) runSync(quiet bool) {
 	if state.appAccessBlocked() {
+		return
+	}
+	if leader := state.syncLeader(); leader != state {
+		leader.runSync(quiet)
+		if !quiet && leader.status != "" {
+			state.status = leader.status
+		}
 		return
 	}
 	if state.sync.working {
@@ -76,6 +84,7 @@ func (state *State) syncRound(store cloudsync.Store, password string, attempt in
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	state.cancelSync = cancel
 	generation := state.syncGeneration
+	epoch := state.syncEpoch
 	go func() {
 		defer cancel()
 		var remote backup.Document
@@ -88,7 +97,7 @@ func (state *State) syncRound(store cloudsync.Store, password string, attempt in
 			remote, err = backup.Open(data, password)
 		}
 		state.aiPost(func(state *State) {
-			if generation == state.syncGeneration {
+			if generation == state.syncGeneration && epoch == state.syncEpoch {
 				state.syncMerge(store, password, attempt, remote, tag, missing, err)
 			}
 		})
@@ -108,6 +117,11 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 		return
 	}
 	if upload == nil {
+		if holder, ok := store.(sftpsync.RemoteStatHolder); ok {
+			if st, has := holder.LastRemoteStat(); has {
+				state.sync.sftpLastStat, state.sync.sftpHasStat = st, true
+			}
+		}
 		state.syncDone(tag, "")
 		return
 	}
@@ -123,6 +137,7 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	state.cancelSync = cancel
 	generation := state.syncGeneration
+	epoch := state.syncEpoch
 	go func() {
 		defer cancel()
 		sealed, err := backup.Seal(*upload, password)
@@ -140,8 +155,13 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 		if holder, ok := store.(gistHolder); ok {
 			created = holder.ID() // a first upload makes the gist; remember where
 		}
+		var remoteStat sftpsync.RemoteStat
+		var hasRemoteStat bool
+		if holder, ok := store.(sftpsync.RemoteStatHolder); ok {
+			remoteStat, hasRemoteStat = holder.LastRemoteStat()
+		}
 		state.aiPost(func(state *State) {
-			if generation != state.syncGeneration {
+			if generation != state.syncGeneration || epoch != state.syncEpoch {
 				return
 			}
 			switch {
@@ -153,6 +173,9 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 			case err != nil:
 				state.syncFailed(err)
 			default:
+				if hasRemoteStat {
+					state.sync.sftpLastStat, state.sync.sftpHasStat = remoteStat, true
+				}
 				state.syncDone(newTag, created)
 			}
 		})
@@ -161,6 +184,7 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 
 func (state *State) syncDone(tag, created string) {
 	state.sync.working, state.sync.err, state.sync.retries = false, "", 0
+	state.sync.sftpPollFails = 0
 	state.sync.etag, state.sync.last = tag, state.options.WallNow()
 	state.sync.retryTag = ""
 	state.sync.runText = ""
@@ -173,6 +197,7 @@ func (state *State) syncDone(tag, created string) {
 		state.sync.again = false
 		state.scheduleSync()
 	}
+	state.scheduleSFTPPoll()
 }
 
 // mergeRemote takes the server's data into this computer. It returns the
@@ -242,6 +267,18 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 
 	holdable, _ := holdableRecords(remote.Records)
 	holdable = scope.filterRecords(holdable)
+	if protectedKeys := state.sftpSyncProtectedKeys(); len(protectedKeys) > 0 {
+		// Never let a peer's deletion tombstone destroy this machine's active
+		// SFTP sync target host or its jump/credential/proxy dependencies.
+		filtered := holdable[:0]
+		for _, rec := range holdable {
+			if rec.Deleted && protectedKeys[configstore.Key{Kind: rec.Kind, ID: rec.ID}] {
+				continue
+			}
+			filtered = append(filtered, rec)
+		}
+		holdable = filtered
+	}
 	if err := state.flushNotesForSync(); err != nil {
 		return nil, err
 	}
@@ -255,12 +292,29 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 			return nil, err
 		}
 	}
+	wasAllAgentHosts := state.effectiveAgentHostMode() == agentHostModeAll
 	result, err := state.config.Merge(holdable)
 	if err != nil {
 		return nil, err
 	}
 	if len(result.Applied) > 0 || notesChanged {
-		if err := state.reloadShared(); err != nil {
+		// Refresh shared state and update MCP agentHostModeAll authorization
+		// together before performing a single atomic save so there is never an
+		// intermediate unauthorized window on disk.
+		if err := state.refreshShared(); err != nil {
+			return nil, err
+		}
+		if wasAllAgentHosts {
+			for _, host := range state.hosts {
+				if host.isSSH() && host.CatalogID != "" && !state.agentHosts[host.CatalogID] && !state.isSyncInternalAgentHost(host) {
+					if state.agentHosts == nil {
+						state.agentHosts = make(map[string]bool)
+					}
+					state.agentHosts[host.CatalogID] = true
+				}
+			}
+		}
+		if err := state.saveWithResultMode(false); err != nil {
 			return nil, err
 		}
 		state.reloadOtherWindows()
@@ -287,6 +341,13 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 	// to a computer that could not read it (a locked vault, a newer build). The
 	// server's records of a closed category are part of that: this computer does
 	// not send its own, but it must not delete the other computers' copies either.
+	return state.composeSyncDocument(remote, scope, received, holdable, missing)
+}
+
+// composeSyncDocument builds the union backup document from this installation's
+// shared state and remote's closed-category / newer-format records. It returns
+// nil when remote already holds everything local has.
+func (state *State) composeSyncDocument(remote backup.Document, scope syncScope, received []vault.Secret, holdable []configstore.Record, missing bool) (*backup.Document, error) {
 	records, err := state.config.Records()
 	if err != nil {
 		return nil, err
@@ -304,7 +365,7 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 		// Not ours to change: what the server holds goes back exactly as it came.
 		local.KnownHosts = remote.KnownHosts
 	}
-	if opened != nil {
+	if opened := state.secrets.vault; opened != nil && opened.KeyLoaded() {
 		exported, err := opened.Export()
 		if err != nil {
 			return nil, err

@@ -1496,6 +1496,10 @@ type State struct {
 	jmsHandlerPendingPrevious string
 	jmsHandlerPendingHandler  string
 	sync                      syncState
+	// sftpServer is this installation's embedded SFTP sync server settings.
+	sftpServer savedSFTPServer
+	// localSFTPServer is used only when options.Group is nil (single-window tests).
+	localSFTPServer *sftpSyncServerManager
 	// syncScope is what this installation lets cloud sync exchange. It is an
 	// installation setting, so two computers may sync different sets of content.
 	syncScope syncScope
@@ -1758,6 +1762,11 @@ func (state *State) Close() {
 	state.closeAI()
 	state.closeHistory()
 	state.stopSyncTimer()
+	state.stopSFTPPoll()
+	state.closeSFTPLiveStore()
+	if state.localSFTPServer != nil {
+		state.localSFTPServer.stop()
+	}
 	if state.config != nil {
 		state.config.Close()
 	}
@@ -2005,6 +2014,8 @@ func (state *State) loadApplicationProfile() {
 		state.status = state.messages.StatusReadyIdle
 	}
 	state.syncPending = state.sync.configured() && !state.sync.manual
+	state.reconcileSFTPServer()
+	state.scheduleSFTPPoll()
 	state.stateFileOutcome = report.describe()
 	state.explainStateFile(report)
 	state.explainFailedUpdate()

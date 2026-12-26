@@ -58,6 +58,8 @@ func (state *State) afterVaultKeyLoaded() {
 		state.sync.waitingForVault = false
 		state.scheduleSync()
 	}
+	state.reconcileSFTPServer()
+	state.scheduleSFTPPoll()
 }
 
 // hostNeedsVaultIdentities reports whether connecting to host may read saved

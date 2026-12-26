@@ -51,6 +51,9 @@ type Group struct {
 	// saved forward's ID. They belong to the group because a listener or remote
 	// bind can only exist once, whichever window holds the tab.
 	forwardShares map[uint32]*forwardShare
+	// sftpSyncServer is the process-wide embedded SFTP sync server, shared by
+	// every window in the group so leader handoff never restarts the listener.
+	sftpSyncServer *sftpSyncServerManager
 }
 
 // NewGroup returns an empty group.
@@ -261,7 +264,38 @@ func (group *Group) leave(state *State) {
 	if removedShare {
 		members = append(members, group.members...)
 	}
+	var stopSFTPServer *sftpSyncServerManager
+	var handoffSFTPServer *sftpSyncServerManager
+	var nextLeader *State
+	if len(group.members) == 0 && group.sftpSyncServer != nil {
+		stopSFTPServer = group.sftpSyncServer
+	} else if len(group.members) > 0 {
+		handoffSFTPServer = group.sftpSyncServer
+		for _, member := range group.members {
+			if !member.callbacksClosed.Load() {
+				nextLeader = member
+				break
+			}
+		}
+	}
 	group.mu.Unlock()
+	if stopSFTPServer != nil {
+		stopSFTPServer.stop()
+	} else if nextLeader != nil {
+		var resumeMerge, resumePublish bool
+		if handoffSFTPServer != nil {
+			resumeMerge, resumePublish = handoffSFTPServer.onWindowLeaving(state)
+		}
+		nextLeader.aiPost(func(s *State) {
+			s.scheduleSFTPPoll()
+			if resumeMerge {
+				s.resumeSFTPServerPendingMerges()
+			}
+			if resumePublish {
+				s.scheduleSFTPServerPublish()
+			}
+		})
+	}
 	if removedShare {
 		for _, member := range members {
 			if member == nil || member == state || member.closed || member.callbacksClosed.Load() {

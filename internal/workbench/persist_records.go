@@ -413,8 +413,9 @@ var syncedSettings = map[string]bool{
 // account names the service this installation syncs with; its passwords stay
 // in the vault and are already excluded from backups.
 var deviceSettings = map[string]bool{
-	"sync":          true,
-	"sync_excluded": true,
+	"sync":             true,
+	"sync_excluded":    true,
+	"sftp_sync_server": true,
 }
 
 // stateVersionFields are written back as this build's own on every load.

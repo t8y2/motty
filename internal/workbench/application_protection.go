@@ -196,8 +196,10 @@ func (s *State) sealProfile() {
 		w.pendingFocus = gfx.ID{}
 		w.reveal.reset()
 		w.secrets.unlockShown = false
-		w.stopSyncTimer()
 		w.cancelProfileSync()
+		w.stopSyncTimer()
+		w.stopSFTPPoll()
+		w.closeSFTPLiveStore()
 		if w.ai.run != nil {
 			w.ai.run.cancel()
 		}
@@ -229,6 +231,8 @@ func (s *State) resumeApplication(windows []*State) {
 			shortcutApplied = true
 		}
 		w.syncPending = w.sync.configured() && !w.sync.manual
+		w.reconcileSFTPServer()
+		w.scheduleSFTPPoll()
 		for _, child := range w.protectedChildren {
 			child.SetConcealed(false)
 		}

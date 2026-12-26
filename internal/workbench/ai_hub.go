@@ -679,6 +679,7 @@ func (hub *AIHub) reloadWindows() {
 					fmt.Fprintf(s.options.Log, "settings reload: %v\n", err)
 				}
 			}
+			s.scheduleSync()
 			s.invalidateWindow()
 		})
 	}
