@@ -559,6 +559,8 @@ type State struct {
 	inputConfirmation terminalInputConfirmation
 	// pasteReview holds the multi-line paste confirmation; see paste_review.go.
 	pasteReview pasteReviewUI
+	// pasteFilesDialog holds the copied-file paste choice dialog; see paste_files.go.
+	pasteFilesDialog pasteFilesUI
 	// reveal is which password fields show their text rather than bullets.
 	reveal secretReveal
 	// sftpWorkspace is the singleton dual-pane multi-tab SFTP workspace hosted
@@ -1253,6 +1255,7 @@ type State struct {
 	preparingInitialLocal   bool                   // local startup sessions use the background shell path
 	startupTextSession      uint32                 // the one terminal holding early input for the focused control
 	terminalClipboard       terminalClipboardPolicy
+	terminalPasteFiles      terminalPasteFilesPolicy
 	terminalIntense         terminalIntense
 
 	terminalDirectoryDirty bool
@@ -1873,6 +1876,7 @@ func New(options Options) *State {
 		sftpColumns:           defaultSFTPColumnPreferences(),
 		sftpDownloadDirectory: defaultDownloadDirectory(),
 		terminalClipboard:     defaultTerminalClipboard,
+		terminalPasteFiles:    defaultTerminalPasteFiles,
 		terminalIntense:       defaultTerminalIntense,
 		shortcuts:             defaultShortcuts(),
 		closeOnEnd:            closeOnEndClean,
@@ -2633,6 +2637,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	switch modal {
 	case modalPasteReview:
 		state.clickPasteReview(id)
+		return
+	case modalPasteFiles:
+		state.clickPasteFiles(id)
 		return
 	case modalNewHost:
 		state.clickHostDialog(id)
@@ -4535,6 +4542,9 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if result, handled := state.pasteReviewKey(event); handled {
+		return result
+	}
+	if result, handled := state.pasteFilesKey(event); handled {
 		return result
 	}
 	if result, handled := state.terminalInputKey(event); handled {

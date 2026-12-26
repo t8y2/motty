@@ -291,6 +291,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	}
 	add("terminal_paste_line_delay_ms", m.PasteReview.Interval, s.pasteLineDelayMS, delay)
 	add("terminal_paste_image", t.PasteImageRow, !s.pasteImageOff, p.TerminalPasteImage != "off")
+	add("terminal_paste_files", m.PasteFiles.SettingRow, s.settingsPasteFilesLabel(s.terminalPasteFiles), s.settingsPasteFilesLabel(terminalPasteFilesPolicyFromString(p.TerminalPasteFiles)), aiChoiceLabels(settingsPasteFilesChoices[:], s.settingsPasteFilesLabel))
 	tab = settingsTabTerminalBehavior
 	section = m.SettingsSecTabs
 	add("tab_title_mode", t.TabTitleRow, s.settingsTabTitleLabel(s.tabTitleMode), s.settingsTabTitleLabel(p.TabTitleMode), aiChoiceLabels(settingsTabTitleChoices[:], s.settingsTabTitleLabel))

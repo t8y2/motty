@@ -71,7 +71,7 @@ var (
 	terminalInputDefaults = settingsDefaults{fields: []string{
 		"terminalOption", "terminal_ctrl_v_paste_off",
 		"terminal_input_click_off", "terminal_right_click_paste", "terminal_middle_click_paste_off", "terminal_link_detection_off", "terminal_link_plain_click", "terminal_copy_on_select", "terminal_word_separators",
-		"terminal_clipboard", "terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_paste_image",
+		"terminal_clipboard", "terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_paste_image", "terminal_paste_files",
 	}}
 	terminalBehaviorDefaults = settingsDefaults{fields: []string{
 		"tab_title_mode", "terminal_tab_title", "tab_double_click", "tab_numbers", "tab_ip_suffix", "number_duplicate_tabs",
