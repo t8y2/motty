@@ -19,4 +19,6 @@ type PasteFilesMessages struct {
 	NotText            string
 	ReadFailedFmt      string // error
 	Empty              string
+	PathLocalOnly      string
+	UnsafePath         string
 }

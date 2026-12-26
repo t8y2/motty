@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/i18n"
+	"motty/internal/shellkind"
 )
 
 func waitForAsyncPaste(t *testing.T, state *State, done func() bool) {
@@ -29,7 +31,17 @@ func waitForAsyncPaste(t *testing.T, state *State, done func() bool) {
 	}
 }
 
-func pasteFilesSession() (*State, *Session, *fakeShell) {
+func pasteFilesLocalSession() (*State, *Session, *fakeShell) {
+	state, session, shell, _ := pasteSession()
+	session.HostID = localHostID
+	session.conn = newLocalConn("", networkProxyDirect)
+	if state.ai.inbox == nil {
+		state.ai.inbox = &aiInbox{}
+	}
+	return state, session, shell
+}
+
+func pasteFilesRemoteSession() (*State, *Session, *fakeShell) {
 	state, session, shell, _ := pasteSession()
 	if state.ai.inbox == nil {
 		state.ai.inbox = &aiInbox{}
@@ -38,7 +50,7 @@ func pasteFilesSession() (*State, *Session, *fakeShell) {
 }
 
 func TestPasteFilesDialogOpensInsteadOfFilenameText(t *testing.T) {
-	state, session, shell := pasteFilesSession()
+	state, session, shell := pasteFilesLocalSession()
 	dir := t.TempDir()
 	filePath := filepath.Join(dir, "my notes.md")
 	if err := os.WriteFile(filePath, []byte("hello world"), 0o600); err != nil {
@@ -55,6 +67,9 @@ func TestPasteFilesDialogOpensInsteadOfFilenameText(t *testing.T) {
 	}
 	if state.pasteFilesDialog.path != filePath {
 		t.Fatalf("pasteFiles.path = %q, want %q", state.pasteFilesDialog.path, filePath)
+	}
+	if !state.pasteFilesDialog.canPastePath {
+		t.Fatal("local session dialog should allow Paste path")
 	}
 	if got := shell.typed(); got != "" {
 		t.Fatalf("nothing should be typed before choosing, got %q", got)
@@ -77,7 +92,10 @@ func TestPasteFilesDialogOpensInsteadOfFilenameText(t *testing.T) {
 	if state.modal != modalNone {
 		t.Fatalf("modal = %v after clicking Paste path, want modalNone", state.modal)
 	}
-	want := formatPastedFilePaths([]string{filePath}, session)
+	want, err := formatPastedFilePaths([]string{filePath}, session)
+	if err != nil {
+		t.Fatalf("formatPastedFilePaths failed: %v", err)
+	}
 	if got := shell.typed(); got != want {
 		t.Fatalf("typed = %q, want %q", got, want)
 	}
@@ -87,7 +105,7 @@ func TestPasteFilesDialogOpensInsteadOfFilenameText(t *testing.T) {
 }
 
 func TestPasteFilesViaTextPasteEventChecksClipboardFiles(t *testing.T) {
-	state, session, shell := pasteFilesSession()
+	state, session, shell := pasteFilesLocalSession()
 	dir := t.TempDir()
 	filePath := filepath.Join(dir, "AGENTS.md")
 	if err := os.WriteFile(filePath, []byte("agent rules"), 0o600); err != nil {
@@ -108,13 +126,206 @@ func TestPasteFilesViaTextPasteEventChecksClipboardFiles(t *testing.T) {
 	if state.modal != modalNone {
 		t.Fatalf("modal = %v after Enter, want modalNone", state.modal)
 	}
-	if got, want := shell.typed(), formatPastedFilePaths([]string{filePath}, session); got != want {
+	want, err := formatPastedFilePaths([]string{filePath}, session)
+	if err != nil {
+		t.Fatalf("formatPastedFilePaths failed: %v", err)
+	}
+	if got := shell.typed(); got != want {
 		t.Fatalf("typed = %q, want %q", got, want)
 	}
 }
 
+func TestPasteFilesRemoteAndContainerSessionsRejectLocalPaths(t *testing.T) {
+	dir := t.TempDir()
+	raw := []byte("remote payload")
+	filePath := filepath.Join(dir, "secret.txt")
+	if err := os.WriteFile(filePath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	subDir := filepath.Join(dir, "folder")
+	if err := os.Mkdir(subDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("remote SSH session", func(t *testing.T) {
+		state, session, shell := pasteFilesRemoteSession()
+		state.pasteConfirmOff = true
+		state.options.ClipboardFiles = func() ([]string, error) { return []string{filePath}, nil }
+		state.options.ClipboardText = func() (string, error) { return "secret.txt", nil }
+
+		// Default Ask dialog omits Paste path and keeps Base64/text.
+		state.pasteIntoTerminal(session)
+		if state.modal != modalPasteFiles {
+			t.Fatalf("modal = %v, want modalPasteFiles", state.modal)
+		}
+		if state.pasteFilesDialog.canPastePath {
+			t.Fatal("remote session dialog must not offer Paste path")
+		}
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1200, Height: 800})
+		if _, ok := canvas.HitBounds(hitPasteFilesPath); ok {
+			t.Fatal("remote session dialog rendered Paste path button")
+		}
+		for _, id := range []gfx.ID{hitPasteFilesBase64, hitPasteFilesText, hitPasteFilesCancel} {
+			if _, ok := canvas.HitBounds(id); !ok {
+				t.Fatalf("remote session dialog missing hit %v", id)
+			}
+		}
+
+		// Base64 still works remotely since the file is read locally.
+		state.Click(hitPasteFilesBase64)
+		wantB64 := base64.StdEncoding.EncodeToString(raw)
+		waitForAsyncPaste(t, state, func() bool { return shell.typed() == wantB64 })
+
+		// Text mode still works remotely too.
+		state.terminalPasteFiles = terminalPasteFilesText
+		state.pasteIntoTerminal(session)
+		waitForAsyncPaste(t, state, func() bool { return shell.typed() == wantB64+string(raw) })
+
+		// Remembered Paste path policy rejects local path paste instead of typing
+		// the host path into the remote shell.
+		state.terminalPasteFiles = terminalPasteFilesPath
+		state.status = ""
+		state.pasteIntoTerminal(session)
+		if state.status != state.messages.PasteFiles.PathLocalOnly {
+			t.Fatalf("status = %q, want %q", state.status, state.messages.PasteFiles.PathLocalOnly)
+		}
+		if got := shell.typed(); got != wantB64+string(raw) {
+			t.Fatalf("remote shell received local path: %q", got)
+		}
+
+		// Folders and multiple files also refuse local path paste on remote shells.
+		state.terminalPasteFiles = terminalPasteFilesAsk
+		for _, paths := range [][]string{{subDir}, {filePath, subDir}} {
+			state.options.ClipboardFiles = func() ([]string, error) { return paths, nil }
+			state.status = ""
+			state.pasteIntoTerminal(session)
+			if state.modal != modalNone {
+				t.Fatalf("modal = %v, want modalNone", state.modal)
+			}
+			if state.status != state.messages.PasteFiles.PathLocalOnly {
+				t.Fatalf("paths=%v status = %q, want %q", paths, state.status, state.messages.PasteFiles.PathLocalOnly)
+			}
+			if got := shell.typed(); got != wantB64+string(raw) {
+				t.Fatalf("paths=%v leaked local path into remote shell: %q", paths, got)
+			}
+		}
+	})
+
+	t.Run("container shell", func(t *testing.T) {
+		state, session, shell := pasteFilesLocalSession()
+		session.containerCommand = "docker exec -it web sh"
+		state.options.ClipboardFiles = func() ([]string, error) { return []string{filePath}, nil }
+		state.terminalPasteFiles = terminalPasteFilesPath
+
+		state.pasteIntoTerminal(session)
+		if state.status != state.messages.PasteFiles.PathLocalOnly {
+			t.Fatalf("status = %q, want %q", state.status, state.messages.PasteFiles.PathLocalOnly)
+		}
+		if got := shell.typed(); got != "" {
+			t.Fatalf("container shell received host path: %q", got)
+		}
+	})
+}
+
+func TestFormatPastedFilePathsForShellQuoting(t *testing.T) {
+	t.Run("Windows PowerShell single-quotes special characters", func(t *testing.T) {
+		paths := []string{
+			`C:\tmp\$(calc).txt`,
+			"C:\\tmp\\a`nb.txt",
+			`C:\tmp\%TEMP%\file.txt`,
+			`C:\tmp\it's "here".txt`,
+			"C:\\tmp\\curly\u2019$(calc).txt",
+		}
+		for _, kind := range []shellkind.Kind{shellkind.PowerShell, shellkind.Unknown} {
+			got, err := formatPastedFilePathsFor(paths, true, "", kind)
+			if err != nil {
+				t.Fatalf("kind=%v unexpected error: %v", kind, err)
+			}
+			want := strings.Join([]string{
+				`'C:\tmp\$(calc).txt'`,
+				"'C:\\tmp\\a`nb.txt'",
+				`'C:\tmp\%TEMP%\file.txt'`,
+				`'C:\tmp\it''s "here".txt'`,
+				"'C:\\tmp\\curly\u2019\u2019$(calc).txt'",
+			}, " ")
+			if got != want {
+				t.Fatalf("kind=%v got %q, want %q", kind, got, want)
+			}
+		}
+	})
+
+	t.Run("Windows cmd.exe quotes safe names and rejects expansion or quote characters", func(t *testing.T) {
+		safe := []string{
+			`C:\tmp\$(calc).txt`,
+			"C:\\tmp\\a`nb.txt",
+			`C:\tmp\it's fine.txt`,
+		}
+		got, err := formatPastedFilePathsFor(safe, true, "", shellkind.Cmd)
+		if err != nil {
+			t.Fatalf("cmd safe paths error: %v", err)
+		}
+		want := `"C:\tmp\$(calc).txt" "C:\tmp\a` + "`" + `nb.txt" "C:\tmp\it's fine.txt"`
+		if got != want {
+			t.Fatalf("cmd safe paths = %q, want %q", got, want)
+		}
+
+		for _, unsafe := range []string{
+			`C:\tmp\%TEMP%\file.txt`,
+			`C:\tmp\bang!var!.txt`,
+			`C:\tmp\has"quote.txt`,
+			"C:\\tmp\\line\nbreak.txt",
+		} {
+			if got, err := formatPastedFilePathsFor([]string{unsafe}, true, "", shellkind.Cmd); !errors.Is(err, errPasteFileUnsafePath) {
+				t.Fatalf("cmd unsafe path %q: got (%q, %v), want errPasteFileUnsafePath", unsafe, got, err)
+			}
+		}
+	})
+
+	t.Run("Windows Git Bash uses POSIX single quotes", func(t *testing.T) {
+		got, err := formatPastedFilePathsFor([]string{`C:\tmp\$(calc)'s.txt`}, true, "", shellkind.POSIX)
+		if err != nil {
+			t.Fatalf("Git Bash error: %v", err)
+		}
+		want := `'C:\tmp\$(calc)'\''s.txt'`
+		if got != want {
+			t.Fatalf("Git Bash = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("POSIX escapes subexpressions, backticks, percent and quotes", func(t *testing.T) {
+		got, err := formatPastedFilePathsFor([]string{
+			`/tmp/$(calc).txt`,
+			"/tmp/a`b.txt",
+			`/tmp/%TEMP%.txt`,
+			`/tmp/it's "here".txt`,
+		}, false, "", shellkind.POSIX)
+		if err != nil {
+			t.Fatalf("POSIX error: %v", err)
+		}
+		want := `/tmp/\$\(calc\).txt /tmp/a\` + "`" + `b.txt /tmp/%TEMP%.txt /tmp/it\'s\ \"here\".txt`
+		if got != want {
+			t.Fatalf("POSIX = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("sessionLocalShellKind detects local shell executable", func(t *testing.T) {
+		for shell, want := range map[string]shellkind.Kind{
+			`C:\Program Files\PowerShell\7\pwsh.exe`: shellkind.PowerShell,
+			`C:\Windows\System32\cmd.exe`:            shellkind.Cmd,
+			`C:\Program Files\Git\bin\bash.exe`:      shellkind.POSIX,
+		} {
+			_, session, _ := pasteFilesLocalSession()
+			session.conn = newLocalConn(shell, networkProxyDirect)
+			if got := sessionLocalShellKind(session); got != want {
+				t.Fatalf("shell=%q kind = %v, want %v", shell, got, want)
+			}
+		}
+	})
+}
+
 func TestPasteFilesBase64AndTextModes(t *testing.T) {
-	state, session, shell := pasteFilesSession()
+	state, session, shell := pasteFilesLocalSession()
 	state.pasteConfirmOff = true
 	dir := t.TempDir()
 	raw := []byte("line1\nline2\n")
@@ -149,7 +360,7 @@ func TestPasteFilesBase64AndTextModes(t *testing.T) {
 }
 
 func TestPasteFilesRememberChoiceAndCancel(t *testing.T) {
-	state, session, shell := pasteFilesSession()
+	state, session, shell := pasteFilesLocalSession()
 	dir := t.TempDir()
 	filePath := filepath.Join(dir, "doc.txt")
 	if err := os.WriteFile(filePath, []byte("hello"), 0o600); err != nil {
@@ -179,7 +390,10 @@ func TestPasteFilesRememberChoiceAndCancel(t *testing.T) {
 	if state.terminalPasteFiles != terminalPasteFilesPath {
 		t.Fatalf("policy = %v, want terminalPasteFilesPath", state.terminalPasteFiles)
 	}
-	wantPath := formatPastedFilePaths([]string{filePath}, session)
+	wantPath, err := formatPastedFilePaths([]string{filePath}, session)
+	if err != nil {
+		t.Fatalf("formatPastedFilePaths failed: %v", err)
+	}
 	if got := shell.typed(); got != wantPath {
 		t.Fatalf("typed = %q, want %q", got, wantPath)
 	}
@@ -195,7 +409,7 @@ func TestPasteFilesRememberChoiceAndCancel(t *testing.T) {
 }
 
 func TestPasteFilesFolderAndMultipleFilesPastePathsDirectly(t *testing.T) {
-	state, session, shell := pasteFilesSession()
+	state, session, shell := pasteFilesLocalSession()
 	dir := t.TempDir()
 	subDir := filepath.Join(dir, "my folder")
 	if err := os.Mkdir(subDir, 0o700); err != nil {
@@ -217,7 +431,10 @@ func TestPasteFilesFolderAndMultipleFilesPastePathsDirectly(t *testing.T) {
 	if state.modal != modalNone {
 		t.Fatalf("modal = %v for folder paste, want modalNone", state.modal)
 	}
-	wantFolder := formatPastedFilePaths([]string{subDir}, session)
+	wantFolder, err := formatPastedFilePaths([]string{subDir}, session)
+	if err != nil {
+		t.Fatalf("formatPastedFilePaths failed: %v", err)
+	}
 	if got := shell.typed(); got != wantFolder {
 		t.Fatalf("folder typed = %q, want %q", got, wantFolder)
 	}
@@ -228,14 +445,17 @@ func TestPasteFilesFolderAndMultipleFilesPastePathsDirectly(t *testing.T) {
 	if state.modal != modalNone {
 		t.Fatalf("modal = %v for multi-file paste, want modalNone", state.modal)
 	}
-	wantMulti := formatPastedFilePaths([]string{fileA, fileB}, session)
+	wantMulti, err := formatPastedFilePaths([]string{fileA, fileB}, session)
+	if err != nil {
+		t.Fatalf("formatPastedFilePaths failed: %v", err)
+	}
 	if got := shell.typed(); got != wantFolder+wantMulti {
 		t.Fatalf("multi typed = %q, want %q", got, wantFolder+wantMulti)
 	}
 }
 
 func TestPasteFilesErrorsBinaryEmptyAndTooLarge(t *testing.T) {
-	state, session, shell := pasteFilesSession()
+	state, session, shell := pasteFilesLocalSession()
 	dir := t.TempDir()
 
 	// Binary file rejected by Paste as text, accepted by Base64.
@@ -307,7 +527,7 @@ func TestPasteFilesPolicyPersistsAndRestoresDefault(t *testing.T) {
 }
 
 func TestPasteFilesDropsSupersededAsyncRead(t *testing.T) {
-	state, session, shell := pasteFilesSession()
+	state, session, shell := pasteFilesLocalSession()
 	session.term.pasteFileSeq = 5
 	state.finishPasteFileContent(session.ID, session.term, session.term.folderToken, 4, "stale", nil)
 	if got := shell.typed(); got != "" {
