@@ -107,6 +107,12 @@ func checkedPreference(s *State, a tools.SettingsArgs) (aiPreference, error) {
 
 // preferenceSummary displays the exact change with native labels and relevant consequences.
 func preferenceSummary(s *State, row aiPreference, target any) string {
+	// Mirror the visible toggle only in the approval prompt.
+	if row.id == "animations_off" {
+		row.title = s.messages.SettingsAnimations
+		row.current = !row.current.(bool)
+		target = !target.(bool)
+	}
 	label := func(v any) string {
 		if on, ok := v.(bool); ok {
 			if on {
@@ -536,7 +542,7 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 	case "appearance_follow_terminal":
 		change = func() { s.appearanceFollowTerminal = on; s.rebuildTerminalLook(); s.invalidateRemoteToolsWindows() }
 	case "animations_off":
-		change = func() { s.setAnimationsOff(!on) }
+		change = func() { s.setAnimationsOff(on) }
 	case "corners":
 		change = func() { s.cornerStyle = settingsCornerChoices[idx]; s.applyMetrics() }
 	case "icon_color":

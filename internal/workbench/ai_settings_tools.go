@@ -87,7 +87,12 @@ func readAISettings(s *State, source *aiBackend, a tools.SettingsArgs, writable 
 		if live == nil && (row.category == settingsAssistant || row.category == settingsMCP) {
 			continue
 		}
-		e := index[key{row.category, row.tab, row.title}]
+		label := row.title
+		if row.id == "animations_off" {
+			// The page indexes the positive toggle, but the public key means disabled.
+			label = s.messages.SettingsAnimations
+		}
+		e := index[key{row.category, row.tab, label}]
 		path := preferencePath(s, row)
 		if row.id == tools.TabDoubleClick {
 			e.description = "duplicate_terminal attempts to reuse the current SSH connection. duplicate opens a separate session and may require authentication. Clarify ambiguous copy requests. Reuse is not guaranteed."

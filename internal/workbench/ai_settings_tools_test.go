@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -291,13 +292,13 @@ func TestAISettingsCatalog(t *testing.T) {
 	}
 }
 
-func TestAISettingsAnimations(t *testing.T) {
+func TestAISettingsAnimationsOffCompatibility(t *testing.T) {
 	s, _ := assistantTestSession(t, &scriptedModel{})
 	s.language = i18n.Chinese
 	s.messages = i18n.For(s.language)
 	s.animationsOff = false
 	s.pristine.AnimationsOff = true
-	for _, query := range []string{"reduce motion", s.messages.SettingsAnimationsOff} {
+	for _, query := range []string{"animations_off", s.messages.SettingsAnimations, s.messages.SettingsAnimationsOff, "reduce motion"} {
 		result := readAISettings(s, nil, tools.SettingsArgs{Query: query}, true, nil, &s.ai.settings, false)
 		var page struct {
 			Results []struct {
@@ -309,18 +310,30 @@ func TestAISettingsAnimations(t *testing.T) {
 			t.Fatalf("query %q: %s", query, result.Text)
 		}
 		got := page.Results[0]
-		if got.ID != "animations_off" || got.Title != s.messages.SettingsAnimations || !got.Current || got.Default {
+		if got.ID != "animations_off" || got.Title != s.messages.SettingsAnimationsOff || got.Current || !got.Default {
 			t.Fatalf("query %q: %+v", query, got)
 		}
 	}
-	for _, enabled := range []bool{false, true} {
-		row, ok := roundTripRow(s, "animations_off")
-		if !ok || row.current != !enabled {
-			t.Fatalf("unexpected animation setting: %+v", row)
+
+	// Existing callers send true to disable animations and false to enable them.
+	for _, off := range []bool{true, false} {
+		row, err := checkedPreference(s, tools.SettingsArgs{ID: "animations_off", Expected: !off})
+		if err != nil {
+			t.Fatal(err)
 		}
-		apply, err := preferenceMutation(s, row, enabled, 0)
-		if err != nil || !apply() || s.animationsOff != !enabled {
-			t.Fatalf("enabled=%v: animationsOff=%v, err=%v", enabled, s.animationsOff, err)
+		if off {
+			m := s.messages.AIPanel
+			want := "[" + s.messages.SettingsAnimations + "]\n" + fmt.Sprintf(m.SettingsChangeFmt, m.SettingsOn, m.SettingsOff)
+			if summary := preferenceSummary(s, row, off); !strings.HasSuffix(summary, want) {
+				t.Fatalf("approval does not match the visible toggle: %s", summary)
+			}
+		}
+		result, approved := applyRoundTripSetting(t, s, row, off, true)
+		if !approved || result.IsError || s.animationsOff != off {
+			t.Fatalf("write animations_off=%v: state=%v, result=%s", off, s.animationsOff, result.Text)
+		}
+		if _, err := checkedPreference(s, tools.SettingsArgs{ID: "animations_off", Expected: off}); err != nil {
+			t.Fatalf("read back animations_off=%v: %v", off, err)
 		}
 	}
 }
