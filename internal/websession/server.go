@@ -1286,8 +1286,14 @@ func (session *serverSession) streamCommand(raw json.RawMessage) (any, func(), e
 			var err error
 			useSudo := args.Sudo || args.Password != ""
 			switch {
+			case useSudo && len(args.Input) > 0 && args.SkipLongLines:
+				err = errors.New("websession: sudo stdin streaming cannot skip long lines")
 			case useSudo && len(args.Input) > 0:
 				err = session.conn.StreamSudoCommandInput(ctx, args.Command, args.Input, args.Password, args.Limit, line)
+			case useSudo && args.SkipLongLines:
+				err = session.conn.StreamSudoCommandSkippingLongLines(ctx, args.Command, args.Password, args.Limit, line)
+			case useSudo:
+				err = session.conn.StreamSudoCommand(ctx, args.Command, args.Password, args.Limit, line)
 			case len(args.Input) > 0:
 				err = session.conn.StreamCommandInput(ctx, args.Command, args.Input, args.Limit, line)
 			case args.SkipLongLines:
