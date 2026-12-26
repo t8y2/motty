@@ -1,0 +1,899 @@
+package workbench
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/ui"
+	"motty/internal/sftpclient"
+	"motty/internal/sshconn"
+)
+
+const defaultDirSyncExcludes = ".git, .svn"
+
+type dirSyncFilter uint8
+
+const (
+	dirSyncFilterAll dirSyncFilter = iota
+	dirSyncFilterNew
+	dirSyncFilterChanged
+	dirSyncFilterMissing
+	dirSyncFilterFailed
+)
+
+type dirSyncEndpoint struct {
+	tabID    uint64
+	title    string
+	address  string
+	root     string
+	local    bool
+	encoding string
+	view     *sftpView
+	open     sftpclient.RemoteSource
+}
+
+// sftpDirSync owns the state of the dual-pane directory compare & sync modal
+// dialog for an sftpWindow.
+type sftpDirSync struct {
+	open bool
+
+	sideA dirSyncEndpoint
+	sideB dirSyncEndpoint
+
+	direction   sftpclient.SyncDirection
+	deleteExtra bool
+	useDirect   bool
+	directAvail bool
+
+	excludeEditor text.Editor
+	excludeField  ui.Field
+	excludeBound  bool
+	excludeInput  app.TextInput
+
+	comparing       bool
+	compareGen      uint64
+	compareCancel   context.CancelFunc
+	compareProgress sftpclient.CompareProgress
+	compareErr      string
+	hasCompare      bool
+	compareResult   sftpclient.CompareResult
+
+	plan       []sftpclient.SyncPlanItem
+	indexByRel map[string]int
+	filter     dirSyncFilter
+	visible    []int
+	list       ui.ListState
+
+	syncing        bool
+	syncGen        uint64
+	syncCancel     context.CancelFunc
+	syncTotal      int
+	syncDone       int
+	syncFailed     int
+	syncBytesDone  int64
+	syncBytesTotal int64
+	syncCurrent    string
+	syncFinished   bool
+	syncCanceled   bool
+	directFallback bool
+	directUsed     bool
+
+	// pendingMu batches high-frequency background events so each frame does at
+	// most one uiPost wakeup while scanning or syncing.
+	pendingMu        sync.Mutex
+	pendingEvents    []sftpclient.SyncItemEvent
+	pendingEventPost bool
+	pendingScan      *sftpclient.CompareProgress
+	pendingScanPost  bool
+}
+
+// canOpenDirSync reports whether the two currently visible panes hold two ready
+// directories that can be compared and synced against each other.
+func (w *sftpWindow) canOpenDirSync() bool {
+	if w == nil || w.closed || w.anyModalOpen() || w.browse.pending != nil {
+		return false
+	}
+	l, r := w.visibleTabOn(0), w.visibleTabOn(1)
+	if !dirSyncTabEligible(l) || !dirSyncTabEligible(r) {
+		return false
+	}
+	lp, rp := cleanPanePath(l.isLocal(), l.folder().path), cleanPanePath(r.isLocal(), r.folder().path)
+	if lp == "" || rp == "" {
+		return false
+	}
+	if l.isLocal() && r.isLocal() && sameLocalFolder(lp, rp) {
+		return false
+	}
+	if !l.isLocal() && !r.isLocal() && lp == rp && sameRemoteServerTab(l, r) {
+		return false
+	}
+	return true
+}
+
+func dirSyncTabEligible(tab *sftpPaneTab) bool {
+	if tab == nil || tab.closed || !tab.ready() || tab.view == nil || tab.container != nil {
+		return false
+	}
+	folder := tab.folder()
+	if folder == nil || folder.path == "" {
+		return false
+	}
+	if tab.isLocal() {
+		return tab.pendingLocal == "" && !tab.view.localBusy
+	}
+	if !tab.connected() || tab.view.openFiles == nil || tab.view.worker == nil {
+		return false
+	}
+	// Directory sync uses SFTP read/write/stat/rename/remove operations.
+	if tab.session.host.Protocol != protocolSSH || tab.view.approximate {
+		return false
+	}
+	return true
+}
+
+func (w *sftpWindow) openDirSync() {
+	if !w.canOpenDirSync() {
+		return
+	}
+	l, r := w.visibleTabOn(0), w.visibleTabOn(1)
+	w.clearTransientUI()
+	w.dirSync.stopAll()
+	w.dirSync = sftpDirSync{
+		open:        true,
+		sideA:       captureDirSyncEndpoint(l),
+		sideB:       captureDirSyncEndpoint(r),
+		direction:   sftpclient.SyncAToB,
+		deleteExtra: false,
+		useDirect:   false,
+	}
+	w.dirSync.excludeEditor.Insert(defaultDirSyncExcludes)
+	w.dirSync.excludeField.Bind(&w.dirSync.excludeEditor)
+	w.dirSync.excludeBound = true
+	w.dirSync.directAvail = w.dirSyncDirectAvailable()
+	w.startDirSyncCompare()
+	w.invalidate()
+}
+
+func captureDirSyncEndpoint(tab *sftpPaneTab) dirSyncEndpoint {
+	folder := tab.folder()
+	return dirSyncEndpoint{
+		tabID:    tab.id,
+		title:    tab.title(),
+		address:  tab.address(),
+		root:     cleanPanePath(tab.isLocal(), folder.path),
+		local:    tab.isLocal(),
+		encoding: folder.filenameEncoding,
+		view:     tab.view,
+		open:     tab.view.openFiles,
+	}
+}
+
+func (d *sftpDirSync) stopAll() {
+	if d == nil {
+		return
+	}
+	if d.compareCancel != nil {
+		d.compareCancel()
+		d.compareCancel = nil
+	}
+	if d.syncCancel != nil {
+		d.syncCancel()
+		d.syncCancel = nil
+	}
+	d.comparing = false
+	d.syncing = false
+}
+
+func (w *sftpWindow) closeDirSync() {
+	if !w.dirSync.open {
+		return
+	}
+	w.dirSync.stopAll()
+	w.dirSync.open = false
+	w.invalidate()
+}
+
+func (d *sftpDirSync) endpointsForDirection() (src, dst dirSyncEndpoint) {
+	if d.direction == sftpclient.SyncBToA {
+		return d.sideB, d.sideA
+	}
+	return d.sideA, d.sideB
+}
+
+func (w *sftpWindow) dirSyncDirectAvailable() bool {
+	if w == nil || w.owner == nil || !w.dirSync.open {
+		return false
+	}
+	src, dst := w.dirSync.endpointsForDirection()
+	if src.local || dst.local || src.view == nil || dst.view == nil {
+		return false
+	}
+	if sameRemoteCopyServer(w.owner, copySourceFromView(src.view), dst.view) {
+		if src.view.sudo || dst.view.sudo {
+			return false
+		}
+		srcSession, srcOK := w.owner.sftpSession(src.view)
+		dstSession, dstOK := w.owner.sftpSession(dst.view)
+		return srcOK && dstOK && srcSession != nil && dstSession != nil &&
+			!srcSession.host.probesDisabled() && !dstSession.host.probesDisabled() &&
+			dst.view.fileConnection(dstSession) != nil
+	}
+	_, _, ok := w.owner.directCopier(src.view)
+	if !ok {
+		return false
+	}
+	_, host, port, ok := w.owner.directTarget(dst.view)
+	return ok && w.owner.directKnownHosts(host, port) != ""
+}
+
+func (w *sftpWindow) startDirSyncCompare() {
+	d := &w.dirSync
+	if !d.open || d.syncing {
+		return
+	}
+	if d.compareCancel != nil {
+		d.compareCancel()
+		d.compareCancel = nil
+	}
+	d.compareGen++
+	gen := d.compareGen
+	ctx, cancel := context.WithCancel(context.Background())
+	d.compareCancel = cancel
+	d.comparing = true
+	d.compareErr = ""
+	d.compareProgress = sftpclient.CompareProgress{}
+	d.hasCompare = false
+	d.plan = nil
+	d.indexByRel = nil
+	d.visible = nil
+	d.syncFinished = false
+	d.syncCanceled = false
+	d.directFallback = false
+	d.directUsed = false
+
+	sideA := sftpclient.SyncSide{Root: d.sideA.root, Local: d.sideA.local, OpenRemote: d.sideA.open}
+	sideB := sftpclient.SyncSide{Root: d.sideB.root, Local: d.sideB.local, OpenRemote: d.sideB.open}
+	excludes := sftpclient.ParseExcludePatterns(d.excludeEditor.String())
+	state := w.owner
+
+	go func() {
+		defer cancel()
+		result, err := sftpclient.CompareDirectories(ctx, sideA, sideB, sftpclient.CompareOptions{
+			Excludes: excludes,
+			Progress: func(p sftpclient.CompareProgress) {
+				d.pendingMu.Lock()
+				pCopy := p
+				d.pendingScan = &pCopy
+				shouldPost := !d.pendingScanPost
+				d.pendingScanPost = true
+				d.pendingMu.Unlock()
+				if !shouldPost {
+					return
+				}
+				state.aiPostWithInvalidator(func(*State) {
+					d.pendingMu.Lock()
+					latest := d.pendingScan
+					d.pendingScan = nil
+					d.pendingScanPost = false
+					d.pendingMu.Unlock()
+					if !d.open || d.compareGen != gen || latest == nil {
+						return
+					}
+					d.compareProgress = *latest
+				}, w.invalidate)
+			},
+		})
+		state.aiPostWithInvalidator(func(*State) {
+			if !d.open || d.compareGen != gen {
+				return
+			}
+			d.comparing = false
+			d.compareCancel = nil
+			if err != nil {
+				if errors.Is(err, sftpclient.ErrCanceled) {
+					return
+				}
+				d.compareErr = err.Error()
+				return
+			}
+			d.hasCompare = true
+			d.compareResult = result
+			w.rebuildDirSyncPlan()
+		}, w.invalidate)
+	}()
+}
+
+func (w *sftpWindow) rebuildDirSyncPlan() {
+	d := &w.dirSync
+	d.directAvail = w.dirSyncDirectAvailable()
+	if !d.directAvail {
+		d.useDirect = false
+	}
+	if !d.hasCompare {
+		d.plan = nil
+		d.indexByRel = nil
+		d.visible = nil
+		return
+	}
+	d.plan = sftpclient.BuildSyncPlan(d.compareResult, d.direction, d.deleteExtra)
+	d.indexByRel = make(map[string]int, len(d.plan))
+	for i := range d.plan {
+		d.indexByRel[d.plan[i].RelPath] = i
+	}
+	d.syncFinished = false
+	d.syncCanceled = false
+	d.syncDone = 0
+	d.syncTotal = 0
+	d.syncFailed = 0
+	d.syncBytesDone = 0
+	d.syncBytesTotal = 0
+	d.syncCurrent = ""
+	d.directFallback = false
+	d.directUsed = false
+	if d.filter == dirSyncFilterFailed {
+		d.filter = dirSyncFilterAll
+	}
+	d.rebuildVisible()
+}
+
+func (d *sftpDirSync) setDeleteExtra(enabled bool) {
+	if d.syncing || d.deleteExtra == enabled {
+		return
+	}
+	d.deleteExtra = enabled
+	for i := range d.plan {
+		if d.plan[i].Status != sftpclient.DiffMissing {
+			continue
+		}
+		if enabled {
+			d.plan[i].Action = sftpclient.SyncActionDelete
+			d.plan[i].Selected = true
+		} else {
+			d.plan[i].Action = sftpclient.SyncActionNone
+			d.plan[i].Selected = false
+		}
+		d.plan[i].State = sftpclient.SyncItemPending
+		d.plan[i].Err = ""
+	}
+	d.rebuildVisible()
+}
+
+func (d *sftpDirSync) rebuildVisible() {
+	d.visible = d.visible[:0]
+	for i := range d.plan {
+		item := &d.plan[i]
+		switch d.filter {
+		case dirSyncFilterNew:
+			if item.Status != sftpclient.DiffNew {
+				continue
+			}
+		case dirSyncFilterChanged:
+			if item.Status != sftpclient.DiffChanged {
+				continue
+			}
+		case dirSyncFilterMissing:
+			if item.Status != sftpclient.DiffMissing {
+				continue
+			}
+		case dirSyncFilterFailed:
+			if item.State != sftpclient.SyncItemFailed {
+				continue
+			}
+		}
+		d.visible = append(d.visible, i)
+	}
+}
+
+func (d *sftpDirSync) selectAllVisible(selected bool) {
+	if d.syncing || d.comparing {
+		return
+	}
+	for _, idx := range d.visible {
+		if d.plan[idx].Action == sftpclient.SyncActionNone {
+			continue
+		}
+		d.plan[idx].Selected = selected
+	}
+}
+
+func (d *sftpDirSync) toggleItemSelected(planIdx int) {
+	if d.syncing || d.comparing || planIdx < 0 || planIdx >= len(d.plan) {
+		return
+	}
+	if d.plan[planIdx].Action == sftpclient.SyncActionNone {
+		return
+	}
+	d.plan[planIdx].Selected = !d.plan[planIdx].Selected
+}
+
+type dirSyncCounts struct {
+	total         int
+	newCount      int
+	changedCount  int
+	missingCount  int
+	failedCount   int
+	selectedCopy  int
+	selectedUpd   int
+	selectedDel   int
+	selectedTotal int
+	selectedBytes int64
+}
+
+func (d *sftpDirSync) counts() dirSyncCounts {
+	var c dirSyncCounts
+	c.total = len(d.plan)
+	for i := range d.plan {
+		item := &d.plan[i]
+		switch item.Status {
+		case sftpclient.DiffNew:
+			c.newCount++
+		case sftpclient.DiffChanged:
+			c.changedCount++
+		case sftpclient.DiffMissing:
+			c.missingCount++
+		}
+		if item.State == sftpclient.SyncItemFailed {
+			c.failedCount++
+		}
+		if item.Selected && item.Action != sftpclient.SyncActionNone {
+			c.selectedTotal++
+			switch item.Action {
+			case sftpclient.SyncActionCopy:
+				c.selectedCopy++
+				c.selectedBytes += item.BytesTotal
+			case sftpclient.SyncActionUpdate:
+				c.selectedUpd++
+				c.selectedBytes += item.BytesTotal
+			case sftpclient.SyncActionDelete:
+				c.selectedDel++
+			}
+		}
+	}
+	return c
+}
+
+func (w *sftpWindow) startDirSync(retryOnly bool) {
+	d := &w.dirSync
+	if !d.open || d.comparing || d.syncing || len(d.plan) == 0 {
+		return
+	}
+
+	var batch []sftpclient.SyncPlanItem
+	var totalBytes int64
+	for i := range d.plan {
+		item := &d.plan[i]
+		if retryOnly {
+			if item.State != sftpclient.SyncItemFailed || item.Action == sftpclient.SyncActionNone {
+				continue
+			}
+			item.Selected = true
+		} else if !item.Selected || item.Action == sftpclient.SyncActionNone {
+			continue
+		}
+		item.State = sftpclient.SyncItemPending
+		item.BytesDone = 0
+		item.Err = ""
+		totalBytes += item.BytesTotal
+		batch = append(batch, *item)
+	}
+	if len(batch) == 0 {
+		return
+	}
+
+	srcEp, dstEp := d.endpointsForDirection()
+	srcSide := sftpclient.SyncSide{Root: srcEp.root, Local: srcEp.local, OpenRemote: srcEp.open}
+	dstSide := sftpclient.SyncSide{Root: dstEp.root, Local: dstEp.local, OpenRemote: dstEp.open}
+
+	d.syncGen++
+	gen := d.syncGen
+	ctx, cancel := context.WithCancel(context.Background())
+	d.syncCancel = cancel
+	d.syncing = true
+	d.syncFinished = false
+	d.syncCanceled = false
+	d.syncTotal = len(batch)
+	d.syncDone = 0
+	d.syncFailed = 0
+	d.syncBytesDone = 0
+	d.syncBytesTotal = totalBytes
+	d.syncCurrent = ""
+	d.directFallback = false
+	d.directUsed = false
+
+	directRunner := w.prepareDirectSyncRunner(srcEp, dstEp, d.useDirect)
+	state := w.owner
+	dstTabID := dstEp.tabID
+
+	postEvent := func(ev sftpclient.SyncItemEvent) {
+		d.pendingMu.Lock()
+		d.pendingEvents = append(d.pendingEvents, ev)
+		shouldPost := !d.pendingEventPost
+		d.pendingEventPost = true
+		d.pendingMu.Unlock()
+		if !shouldPost {
+			return
+		}
+		state.aiPostWithInvalidator(func(*State) {
+			w.drainDirSyncEvents(gen)
+		}, w.invalidate)
+	}
+
+	go func() {
+		defer cancel()
+		var (
+			summary       sftpclient.SyncRunSummary
+			usedDirect    bool
+			directFellBak bool
+		)
+		if directRunner != nil {
+			directSummary, fellBack := runDirectThenRelaySync(ctx, directRunner, srcSide, dstSide, batch, postEvent)
+			summary = directSummary
+			usedDirect = !fellBack
+			directFellBak = fellBack
+		} else {
+			summary = sftpclient.ExecuteSync(ctx, srcSide, dstSide, batch, postEvent)
+		}
+
+		state.aiPostWithInvalidator(func(*State) {
+			w.drainDirSyncEvents(gen)
+			if !d.open || d.syncGen != gen {
+				return
+			}
+			d.syncing = false
+			d.syncCancel = nil
+			d.syncFinished = true
+			d.syncCanceled = summary.Canceled
+			d.syncCurrent = ""
+			d.directUsed = usedDirect
+			d.directFallback = directFellBak
+			d.rebuildVisible()
+			if summary.Succeeded > 0 {
+				w.refreshDirSyncDestination(dstTabID)
+			}
+		}, w.invalidate)
+	}()
+}
+
+func (w *sftpWindow) drainDirSyncEvents(gen uint64) {
+	d := &w.dirSync
+	d.pendingMu.Lock()
+	events := d.pendingEvents
+	d.pendingEvents = nil
+	d.pendingEventPost = false
+	d.pendingMu.Unlock()
+	if !d.open || d.syncGen != gen || len(events) == 0 {
+		return
+	}
+	for _, ev := range events {
+		idx, ok := d.indexByRel[ev.RelPath]
+		if !ok || idx < 0 || idx >= len(d.plan) {
+			continue
+		}
+		item := &d.plan[idx]
+		prevState := item.State
+		prevBytes := item.BytesDone
+		item.State = ev.State
+		item.BytesDone = ev.BytesDone
+		item.Err = ev.Err
+		if ev.BytesDone > prevBytes {
+			d.syncBytesDone += ev.BytesDone - prevBytes
+		}
+		switch ev.State {
+		case sftpclient.SyncItemRunning:
+			d.syncCurrent = ev.RelPath
+		case sftpclient.SyncItemDone:
+			if prevState != sftpclient.SyncItemDone {
+				d.syncDone++
+			}
+			if item.BytesTotal > item.BytesDone {
+				d.syncBytesDone += item.BytesTotal - item.BytesDone
+				item.BytesDone = item.BytesTotal
+			}
+		case sftpclient.SyncItemFailed:
+			if prevState != sftpclient.SyncItemFailed {
+				d.syncFailed++
+			}
+		}
+	}
+}
+
+func (w *sftpWindow) refreshDirSyncDestination(tabID uint64) {
+	tab, side := w.findTabByID(tabID)
+	if tab == nil || side < 0 || tab.closed || !tab.ready() {
+		return
+	}
+	if tab.isLocal() {
+		_ = w.owner.refreshLocalDirectory(tab.view)
+		return
+	}
+	if tab.connected() && !tab.view.busy && tab.view.path != "" {
+		tab.view.forgetListings()
+		w.owner.refreshSFTPDirectory(tab.view, tab.view.path)
+	}
+}
+
+// directSyncExecutor runs the copy/update portion of a server-to-server sync
+// directly between the two SSH servers without relaying bytes through this
+// computer. It returns ErrDirectUnsupported (before modifying the destination)
+// when the direct route cannot run so the caller falls back to memory relay.
+type directSyncExecutor func(ctx context.Context, copyItems []sftpclient.SyncPlanItem, report func(bytesDone, bytesTotal int64)) error
+
+// runDirectThenRelaySync runs copy/update items via directRunner when requested
+// and falls back to relayed ExecuteSync if direct transfer fails before writing
+// any data. Deletions always execute item-by-item via SFTP so unchecked files
+// are never touched.
+func runDirectThenRelaySync(ctx context.Context, directRunner directSyncExecutor, srcSide, dstSide sftpclient.SyncSide, batch []sftpclient.SyncPlanItem, onEvent func(sftpclient.SyncItemEvent)) (summary sftpclient.SyncRunSummary, fellBack bool) {
+	var copyItems, deleteItems []sftpclient.SyncPlanItem
+	var copyBytes int64
+	for _, item := range batch {
+		if item.Action == sftpclient.SyncActionDelete {
+			deleteItems = append(deleteItems, item)
+		} else {
+			copyItems = append(copyItems, item)
+			copyBytes += item.BytesTotal
+		}
+	}
+
+	if len(copyItems) > 0 {
+		for _, item := range copyItems {
+			onEvent(sftpclient.SyncItemEvent{RelPath: item.RelPath, State: sftpclient.SyncItemRunning, BytesTotal: item.BytesTotal})
+		}
+		err := directRunner(ctx, copyItems, nil)
+		if err != nil {
+			if ctx.Err() != nil {
+				for _, item := range copyItems {
+					onEvent(sftpclient.SyncItemEvent{RelPath: item.RelPath, State: sftpclient.SyncItemFailed, BytesTotal: item.BytesTotal, Err: sftpclient.ErrCanceled.Error()})
+				}
+				return sftpclient.SyncRunSummary{Total: len(batch), Failed: len(copyItems), Canceled: true}, false
+			}
+			if errors.Is(err, sftpclient.ErrDirectUnsupported) {
+				// Direct route was unavailable before touching the destination:
+				// seamlessly fall back to relayed SFTP transfer for the whole batch.
+				return sftpclient.ExecuteSync(ctx, srcSide, dstSide, batch, onEvent), true
+			}
+			for _, item := range copyItems {
+				onEvent(sftpclient.SyncItemEvent{RelPath: item.RelPath, State: sftpclient.SyncItemFailed, BytesTotal: item.BytesTotal, Err: err.Error()})
+			}
+			summary.Failed += len(copyItems)
+			summary.Total += len(copyItems)
+		} else {
+			for _, item := range copyItems {
+				onEvent(sftpclient.SyncItemEvent{RelPath: item.RelPath, State: sftpclient.SyncItemDone, BytesDone: item.BytesTotal, BytesTotal: item.BytesTotal})
+			}
+			summary.Succeeded += len(copyItems)
+			summary.Total += len(copyItems)
+			summary.BytesDone += copyBytes
+		}
+	}
+
+	if len(deleteItems) > 0 && ctx.Err() == nil {
+		delSummary := sftpclient.ExecuteSync(ctx, srcSide, dstSide, deleteItems, onEvent)
+		summary.Total += delSummary.Total
+		summary.Succeeded += delSummary.Succeeded
+		summary.Failed += delSummary.Failed
+		summary.Canceled = summary.Canceled || delSummary.Canceled
+	}
+	return summary, false
+}
+
+func (w *sftpWindow) prepareDirectSyncRunner(srcEp, dstEp dirSyncEndpoint, enabled bool) directSyncExecutor {
+	if !enabled || srcEp.local || dstEp.local || srcEp.view == nil || dstEp.view == nil || !w.dirSyncDirectAvailable() {
+		return nil
+	}
+	if sameRemoteCopyServer(w.owner, copySourceFromView(srcEp.view), dstEp.view) {
+		dstSession, ok := w.owner.sftpSession(dstEp.view)
+		if !ok || dstSession == nil {
+			return nil
+		}
+		conn := dstEp.view.fileConnection(dstSession)
+		if conn == nil {
+			return nil
+		}
+		return func(ctx context.Context, copyItems []sftpclient.SyncPlanItem, _ func(int64, int64)) error {
+			return runSameServerDirectSync(ctx, conn.Exec, srcEp.root, dstEp.root, copyItems)
+		}
+	}
+	runner, _, ok := w.owner.directCopier(srcEp.view)
+	if !ok {
+		return nil
+	}
+	target, host, port, ok := w.owner.directTarget(dstEp.view)
+	if !ok {
+		return nil
+	}
+	records := w.owner.directKnownHosts(host, port)
+	if records == "" {
+		return nil
+	}
+	return func(ctx context.Context, copyItems []sftpclient.SyncPlanItem, report func(int64, int64)) error {
+		return runRemoteDirectSync(ctx, runner, srcEp.root, dstEp.root, target, port, records, copyItems, report)
+	}
+}
+
+func runSameServerDirectSync(ctx context.Context, exec func(context.Context, string, int) (sshconn.ExecResult, error), srcRoot, dstRoot string, items []sftpclient.SyncPlanItem) error {
+	if !path.IsAbs(srcRoot) || !path.IsAbs(dstRoot) {
+		return sftpclient.ErrDirectUnsupported
+	}
+	var b strings.Builder
+	b.WriteString("set -eu\nexport LC_ALL=C\n")
+	b.WriteString("mkdir -p -- " + shellQuote(dstRoot) + "\n")
+	for _, item := range items {
+		if item.TypeMismatch {
+			return sftpclient.ErrDirectUnsupported
+		}
+		srcPath := path.Join(srcRoot, item.RelPath)
+		dstPath := path.Join(dstRoot, item.RelPath)
+		if item.IsDir {
+			b.WriteString("mkdir -p -- " + shellQuote(dstPath) + "\n")
+			continue
+		}
+		if dir := path.Dir(dstPath); dir != "" && dir != "." {
+			b.WriteString("mkdir -p -- " + shellQuote(dir) + "\n")
+		}
+		b.WriteString("cp -p -- " + shellQuote(srcPath) + " " + shellQuote(dstPath) + "\n")
+	}
+	result, err := exec(ctx, "sh -c "+shellQuote(b.String()), 4096)
+	if err != nil {
+		if errors.Is(err, sshconn.ErrCommandRefused) || errors.Is(err, sshconn.ErrInteractiveOnly) {
+			return fmt.Errorf("%w: %v", sftpclient.ErrDirectUnsupported, err)
+		}
+		return err
+	}
+	if result.ExitCode != 0 {
+		detail := strings.TrimSpace(string(result.Stderr))
+		if detail == "" {
+			detail = strings.TrimSpace(string(result.Stdout))
+		}
+		if detail == "" {
+			detail = fmt.Sprintf("exit %d", result.ExitCode)
+		}
+		return fmt.Errorf("direct sync: %s", detail)
+	}
+	return nil
+}
+
+// buildDirectSyncScript builds a POSIX sh script run on the source server that
+// first probes reachability and rsync availability on the destination; if the
+// destination is unreachable or lacks rsync it prints motty-direct-unsupported
+// before modifying anything so the caller can fall back to memory relay.
+func buildDirectSyncScript(srcRoot, dstRoot, target string, port int, knownHosts, filesList string) string {
+	sshArgs := "ssh -p " + strconv.Itoa(port) +
+		` -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$motty_known_hosts"`
+	probeRemote := "sh -c " + shellQuote("command -v rsync >/dev/null 2>&1 && mkdir -p -- "+shellQuote(dstRoot)+" && echo motty-dest-rsync")
+
+	var s strings.Builder
+	s.WriteString("set -u\nexport LC_ALL=C\n")
+	s.WriteString("motty_known_hosts=" + shellQuote(knownHosts) + "\n")
+	s.WriteString("motty_files=" + shellQuote(filesList) + "\n")
+	s.WriteString("motty_status=\"${motty_known_hosts}.rc\"\n")
+	s.WriteString("trap 'rm -f \"$motty_known_hosts\" \"$motty_files\" \"$motty_status\"' EXIT\n")
+	s.WriteString("trap 'rm -f \"$motty_known_hosts\" \"$motty_files\" \"$motty_status\"; exit 143' INT TERM HUP\n")
+	s.WriteString("command -v rsync >/dev/null 2>&1 && command -v tr >/dev/null 2>&1 || { echo motty-direct-unsupported; exit 1; }\n")
+	s.WriteString("motty_probe=$(" + sshArgs + " -- " + shellQuote(target) + " " + shellQuote(probeRemote) + " 2>/dev/null) || { echo motty-direct-unsupported; exit 1; }\n")
+	s.WriteString("case \"$motty_probe\" in *motty-dest-rsync*) ;; *) echo motty-direct-unsupported; exit 1 ;; esac\n")
+	s.WriteString("echo motty-direct-started\n")
+	rsyncCmd := fmt.Sprintf(
+		`rsync -s -a --no-implied-dirs --files-from="$motty_files" --from0 --info=progress2 --timeout=300 -e "ssh -p %d -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$motty_known_hosts" -- %s %s`,
+		port,
+		shellQuote(strings.TrimRight(srcRoot, "/")+"/"),
+		shellQuote(target+":"+strings.TrimRight(dstRoot, "/")+"/"),
+	)
+	s.WriteString("{ " + rsyncCmd + ` 2>&1; printf '%s\n' "$?" >"$motty_status"; } | tr '\r' '\n'` + "\n")
+	s.WriteString("rc=$(cat \"$motty_status\" 2>/dev/null)\n")
+	s.WriteString("exit \"${rc:-1}\"\n")
+	return s.String()
+}
+
+func runRemoteDirectSync(ctx context.Context, runner directCopyRunner, srcRoot, dstRoot, target string, port int, records string, items []sftpclient.SyncPlanItem, report func(int64, int64)) error {
+	if !path.IsAbs(srcRoot) || !path.IsAbs(dstRoot) {
+		return sftpclient.ErrDirectUnsupported
+	}
+	var manifest strings.Builder
+	for _, item := range items {
+		if item.TypeMismatch {
+			return sftpclient.ErrDirectUnsupported
+		}
+		manifest.WriteString(item.RelPath)
+		manifest.WriteByte(0)
+	}
+	written, err := runner.RunCommandInput(ctx,
+		`sh -c 'umask 077; file=$(mktemp "${TMPDIR:-/tmp}/.motty-known_hosts.XXXXXX") && cat >"$file" && printf "%s\n" "$file"'`,
+		[]byte(records), 512)
+	if err != nil {
+		return fmt.Errorf("%w: %v", sftpclient.ErrDirectUnsupported, err)
+	}
+	knownHosts := strings.TrimSpace(string(written))
+	if knownHosts == "" || strings.ContainsRune(knownHosts, '\n') {
+		return sftpclient.ErrDirectUnsupported
+	}
+	filesList := knownHosts + ".files"
+	cleanup := func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cmd := "sh -c " + shellQuote("rm -f -- "+shellQuote(knownHosts)+" "+shellQuote(filesList)+" "+shellQuote(knownHosts+".rc"))
+		_, _ = runner.RunCommandInput(cleanupCtx, cmd, nil, 64)
+	}
+	scriptDone := false
+	defer func() {
+		if !scriptDone {
+			cleanup()
+		}
+	}()
+	if _, err := runner.RunCommandInput(ctx,
+		"sh -c "+shellQuote("umask 077; cat >"+shellQuote(filesList)),
+		[]byte(manifest.String()), 256); err != nil {
+		return fmt.Errorf("%w: %v", sftpclient.ErrDirectUnsupported, err)
+	}
+	script := buildDirectSyncScript(srcRoot, dstRoot, target, port, knownHosts, filesList)
+	unsupported := false
+	started := false
+	err = runner.StreamCommandAgentForwarded(ctx, "sh -c "+shellQuote(script), 4096, func(line []byte) bool {
+		text := string(line)
+		if strings.Contains(text, "motty-direct-unsupported") {
+			unsupported = true
+		}
+		if strings.Contains(text, "motty-direct-started") {
+			started = true
+		}
+		if report != nil {
+			if p, ok := parseRsyncProgress(text); ok {
+				report(p.BytesDone, p.BytesTotal)
+			}
+		}
+		return ctx.Err() == nil
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return sftpclient.ErrCanceled
+		}
+		if unsupported || !started {
+			return fmt.Errorf("%w: %v", sftpclient.ErrDirectUnsupported, err)
+		}
+		return err
+	}
+	scriptDone = true
+	return nil
+}
+
+func formatSyncDiffMeta(item *sftpclient.SyncPlanItem) string {
+	if item == nil {
+		return ""
+	}
+	if item.IsDir {
+		return "/"
+	}
+	switch item.Status {
+	case sftpclient.DiffNew:
+		if item.Source != nil {
+			return formatBytes(item.Source.Size)
+		}
+	case sftpclient.DiffChanged:
+		if item.Source != nil && item.Dest != nil {
+			if item.TypeMismatch {
+				return "≠"
+			}
+			return formatBytes(item.Dest.Size) + " → " + formatBytes(item.Source.Size)
+		}
+	case sftpclient.DiffMissing:
+		if item.Dest != nil {
+			return formatBytes(item.Dest.Size)
+		}
+	}
+	return ""
+}
+
+func joinSyncDisplayPath(local bool, root, rel string) string {
+	if local {
+		return filepath.Join(root, filepath.FromSlash(rel))
+	}
+	return path.Join(root, rel)
+}

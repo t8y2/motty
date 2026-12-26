@@ -745,6 +745,9 @@ func (w *sftpWindow) click(id gfx.ID) {
 	if w.clickFileProperties(id) {
 		return
 	}
+	if w.clickDirSync(id) {
+		return
+	}
 	if w.notices.click(id) {
 		return
 	}
@@ -872,6 +875,10 @@ func (w *sftpWindow) click(id gfx.ID) {
 		w.toggleBrowseSync()
 		return
 	}
+	if id == hitSFTPDirSync {
+		w.openDirSync()
+		return
+	}
 	if id == hitSFTPNewLink {
 		w.fileAction(w.activeSide, id)
 		return
@@ -959,6 +966,9 @@ func (w *sftpWindow) activate() {
 func (w *sftpWindow) textInput(context app.TextInputContext) *app.TextInput {
 	if w.fileProperties.open || w.closeConfirm || w.externalConflict != 0 {
 		return nil
+	}
+	if w.dirSync.open {
+		return w.dirSyncTextInput(context)
 	}
 	if w.sudoSFTPOpen {
 		if context.ID == hitSudoSFTPPassword {
@@ -1138,6 +1148,9 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	if result, ok := w.filePropertiesKey(event); ok {
+		return result
+	}
+	if result, ok := w.dirSyncKey(event); ok {
 		return result
 	}
 	if w.closeConfirm {
@@ -1540,6 +1553,9 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 		}
 	}
 	if w.containerMenu.open && w.containerMenu.menuRect.Width > 0 && pointInRect(event.X, event.Y, w.containerMenu.menuRect) {
+		return gfx.EventResult{}
+	}
+	if w.dirSync.open {
 		return gfx.EventResult{}
 	}
 	if dtab := w.openDialogTab(); dtab != nil && dtab.view.dialog == sftpDialogPickFolder {

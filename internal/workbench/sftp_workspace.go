@@ -552,7 +552,7 @@ func (w *sftpWindow) anyModalOpen() bool {
 	if w == nil {
 		return false
 	}
-	if w.fileProperties.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() {
+	if w.dirSync.open || w.fileProperties.open || w.closeConfirm || w.sudoSFTPOpen || w.externalConflict != 0 || w.transferConflictOpen() {
 		return true
 	}
 	for _, tab := range w.allTabs() {
@@ -1304,6 +1304,9 @@ func (w *sftpWindow) removePaneTab(tab *sftpPaneTab, persist bool) {
 	if w.browse.enabled && (w.browse.tabIDs[0] == tab.id || w.browse.tabIDs[1] == tab.id) {
 		w.browse.enabled, w.browse.pending = false, nil
 	}
+	if w.dirSync.open && (w.dirSync.sideA.tabID == tab.id || w.dirSync.sideB.tabID == tab.id) {
+		w.closeDirSync()
+	}
 	tab.onClosed()
 	if !tab.isLocal() && (tab.ownsConnection || tab.sourceSessionID != 0 || (tab.view != nil && len(tab.view.outgoingCopies) > 0)) {
 		w.retired = append(w.retired, tab)
@@ -1467,6 +1470,9 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 	tab.view.busy = false
 	if w.browse.enabled && (w.browse.tabIDs[0] == tab.id || w.browse.tabIDs[1] == tab.id) {
 		w.browse.enabled, w.browse.pending = false, nil
+	}
+	if w.dirSync.open && (w.dirSync.sideA.tabID == tab.id || w.dirSync.sideB.tabID == tab.id) {
+		w.closeDirSync()
 	}
 
 	if !tab.ownsConnection {

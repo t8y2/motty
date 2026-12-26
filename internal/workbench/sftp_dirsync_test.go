@@ -1,0 +1,516 @@
+package workbench
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/vivaui/viva/gfx"
+	"motty/internal/sftpclient"
+	"motty/internal/sshconn"
+)
+
+// dirSyncFakeFS is a thread-safe in-memory SFTP server used by workbench
+// dual-pane Compare & Sync tests.
+type dirSyncFakeFS struct {
+	mu         sync.Mutex
+	nodes      map[string]*dirSyncFakeNode
+	failWrite  map[string]error
+	failRemove map[string]error
+}
+
+type dirSyncFakeNode struct {
+	name    string
+	isDir   bool
+	mode    os.FileMode
+	modTime time.Time
+	data    []byte
+}
+
+type dirSyncFakeInfo struct{ node dirSyncFakeNode }
+
+func (i dirSyncFakeInfo) Name() string       { return i.node.name }
+func (i dirSyncFakeInfo) Size() int64        { return int64(len(i.node.data)) }
+func (i dirSyncFakeInfo) Mode() os.FileMode  { return i.node.mode }
+func (i dirSyncFakeInfo) ModTime() time.Time { return i.node.modTime }
+func (i dirSyncFakeInfo) IsDir() bool        { return i.node.isDir }
+func (i dirSyncFakeInfo) Sys() any           { return nil }
+
+func newDirSyncFakeFS() *dirSyncFakeFS {
+	return &dirSyncFakeFS{
+		nodes: map[string]*dirSyncFakeNode{
+			"/": {name: "/", isDir: true, mode: os.ModeDir | 0o755, modTime: time.Unix(1700000000, 0)},
+		},
+		failWrite:  map[string]error{},
+		failRemove: map[string]error{},
+	}
+}
+
+func (fs *dirSyncFakeFS) mkdirAll(p string) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	p = path.Clean(p)
+	cur := ""
+	for _, seg := range strings.Split(strings.TrimPrefix(p, "/"), "/") {
+		if seg == "" {
+			continue
+		}
+		cur += "/" + seg
+		if _, ok := fs.nodes[cur]; !ok {
+			fs.nodes[cur] = &dirSyncFakeNode{name: seg, isDir: true, mode: os.ModeDir | 0o755, modTime: time.Unix(1700000000, 0)}
+		}
+	}
+}
+
+func (fs *dirSyncFakeFS) putFile(p, body string, mtime time.Time) {
+	fs.mkdirAll(path.Dir(p))
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	p = path.Clean(p)
+	fs.nodes[p] = &dirSyncFakeNode{name: path.Base(p), mode: 0o644, modTime: mtime, data: []byte(body)}
+}
+
+func (fs *dirSyncFakeFS) open() (sftpclient.Remote, error) {
+	return &dirSyncFakeRemote{fs: fs}, nil
+}
+
+type dirSyncFakeRemote struct{ fs *dirSyncFakeFS }
+
+func (r *dirSyncFakeRemote) Getwd() (string, error) { return "/", nil }
+func (r *dirSyncFakeRemote) Close() error           { return nil }
+
+func (r *dirSyncFakeRemote) ReadDir(dir string) ([]os.FileInfo, error) {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	dir = path.Clean(dir)
+	node, ok := r.fs.nodes[dir]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	if !node.isDir {
+		return nil, errors.New("not a directory")
+	}
+	var out []os.FileInfo
+	for p, child := range r.fs.nodes {
+		if p != "/" && path.Dir(p) == dir {
+			out = append(out, dirSyncFakeInfo{node: *child})
+		}
+	}
+	return out, nil
+}
+
+func (r *dirSyncFakeRemote) Open(p string) (io.ReadCloser, error) {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	node, ok := r.fs.nodes[path.Clean(p)]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return io.NopCloser(bytes.NewReader(slices.Clone(node.data))), nil
+}
+
+func (r *dirSyncFakeRemote) Lstat(p string) (os.FileInfo, error) {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	node, ok := r.fs.nodes[path.Clean(p)]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return dirSyncFakeInfo{node: *node}, nil
+}
+
+func (r *dirSyncFakeRemote) Mkdir(p string) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	p = path.Clean(p)
+	if _, exists := r.fs.nodes[p]; exists {
+		return os.ErrExist
+	}
+	if _, ok := r.fs.nodes[path.Dir(p)]; !ok {
+		return os.ErrNotExist
+	}
+	r.fs.nodes[p] = &dirSyncFakeNode{name: path.Base(p), isDir: true, mode: os.ModeDir | 0o755, modTime: time.Now()}
+	return nil
+}
+
+func (r *dirSyncFakeRemote) Chmod(p string, mode os.FileMode) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	if node, ok := r.fs.nodes[path.Clean(p)]; ok {
+		node.mode = (node.mode &^ os.ModePerm) | mode.Perm()
+		return nil
+	}
+	return os.ErrNotExist
+}
+
+func (r *dirSyncFakeRemote) Chtimes(p string, _, mtime time.Time) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	if node, ok := r.fs.nodes[path.Clean(p)]; ok {
+		node.modTime = mtime
+		return nil
+	}
+	return os.ErrNotExist
+}
+
+func (r *dirSyncFakeRemote) Rename(oldPath, newPath string) error {
+	return r.PosixRename(oldPath, newPath)
+}
+
+func (r *dirSyncFakeRemote) PosixRename(oldPath, newPath string) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	oldPath, newPath = path.Clean(oldPath), path.Clean(newPath)
+	if err := r.fs.failWrite[newPath]; err != nil {
+		return err
+	}
+	node, ok := r.fs.nodes[oldPath]
+	if !ok {
+		return os.ErrNotExist
+	}
+	delete(r.fs.nodes, oldPath)
+	node.name = path.Base(newPath)
+	r.fs.nodes[newPath] = node
+	return nil
+}
+
+func (r *dirSyncFakeRemote) Remove(p string) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	p = path.Clean(p)
+	if err := r.fs.failRemove[p]; err != nil {
+		return err
+	}
+	delete(r.fs.nodes, p)
+	return nil
+}
+
+func (r *dirSyncFakeRemote) RemoveDirectory(p string) error {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	p = path.Clean(p)
+	if err := r.fs.failRemove[p]; err != nil {
+		return err
+	}
+	for other := range r.fs.nodes {
+		if other != p && path.Dir(other) == p {
+			return errors.New("directory not empty")
+		}
+	}
+	delete(r.fs.nodes, p)
+	return nil
+}
+
+type dirSyncFakeFile struct {
+	fs   *dirSyncFakeFS
+	path string
+	buf  bytes.Buffer
+	rd   *bytes.Reader
+	wr   bool
+}
+
+func (f *dirSyncFakeFile) Read(p []byte) (int, error) {
+	if f.rd == nil {
+		return 0, io.EOF
+	}
+	return f.rd.Read(p)
+}
+func (f *dirSyncFakeFile) Write(p []byte) (int, error) { return f.buf.Write(p) }
+func (f *dirSyncFakeFile) Seek(off int64, whence int) (int64, error) {
+	if f.rd != nil {
+		return f.rd.Seek(off, whence)
+	}
+	return int64(f.buf.Len()), nil
+}
+func (f *dirSyncFakeFile) Stat() (os.FileInfo, error) {
+	f.fs.mu.Lock()
+	defer f.fs.mu.Unlock()
+	if node, ok := f.fs.nodes[f.path]; ok {
+		return dirSyncFakeInfo{node: *node}, nil
+	}
+	return nil, os.ErrNotExist
+}
+func (f *dirSyncFakeFile) Sync() error          { return nil }
+func (f *dirSyncFakeFile) Truncate(int64) error { return nil }
+func (f *dirSyncFakeFile) Close() error {
+	if !f.wr {
+		return nil
+	}
+	f.fs.mu.Lock()
+	defer f.fs.mu.Unlock()
+	if node, ok := f.fs.nodes[f.path]; ok {
+		node.data = slices.Clone(f.buf.Bytes())
+	}
+	return nil
+}
+
+func (r *dirSyncFakeRemote) OpenTransferFile(p string, flags int) (sftpclient.TransferFile, error) {
+	r.fs.mu.Lock()
+	defer r.fs.mu.Unlock()
+	p = path.Clean(p)
+	if flags&(os.O_WRONLY|os.O_RDWR|os.O_CREATE) != 0 {
+		if _, ok := r.fs.nodes[path.Dir(p)]; !ok {
+			return nil, os.ErrNotExist
+		}
+		r.fs.nodes[p] = &dirSyncFakeNode{name: path.Base(p), mode: 0o644, modTime: time.Now()}
+		return &dirSyncFakeFile{fs: r.fs, path: p, wr: true}, nil
+	}
+	node, ok := r.fs.nodes[p]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return &dirSyncFakeFile{fs: r.fs, path: p, rd: bytes.NewReader(slices.Clone(node.data))}, nil
+}
+
+func newTwoRemoteSFTPWorkspace(t *testing.T, fsA, fsB *dirSyncFakeFS, dirA, dirB string) (*State, *sftpWindow, *sftpPaneTab, *sftpPaneTab) {
+	t.Helper()
+	state := newTestState(t, testOptions(t))
+	w := state.ensureSFTPWorkspace()
+	state.sftpWorkspaceInitialized = true
+
+	makeRemoteTab := func(side int, id uint32, title, addr, dir string, fs *dirSyncFakeFS) *sftpPaneTab {
+		conn := &fakeConn{
+			status: sshconn.Status{Phase: sshconn.PhaseConnected},
+		}
+		session := Session{
+			ID:      id,
+			HostID:  id,
+			Title:   title,
+			Address: addr,
+			host:    Host{ID: id, Label: title, Address: addr, Port: 22, User: "ops", Protocol: protocolSSH},
+			conn:    conn,
+			phase:   sshconn.PhaseConnected,
+		}
+		tab := w.newRemotePaneTab(side, session, false, id, dir)
+		tab.boundConn = conn
+		tab.view.openFiles = fs.open
+		tab.view.worker = sftpclient.NewWorker(fs.open, func() {})
+		t.Cleanup(tab.view.worker.Close)
+		tab.view.busy = false
+		tab.view.path = dir
+		tab.view.sftpFolder.path = dir
+		pane := &w.panes[side]
+		pane.tabs = append(pane.tabs, tab)
+		pane.activeTabID = tab.id
+		pane.mode = sftpPaneTabs
+		return tab
+	}
+
+	tabA := makeRemoteTab(0, 101, "Server A", "10.0.0.1:22", dirA, fsA)
+	tabB := makeRemoteTab(1, 102, "Server B", "10.0.0.2:22", dirB, fsB)
+	state.activeSection = sectionSFTP
+	return state, w, tabA, tabB
+}
+
+func TestSFTPDirSyncTwoRemoteServersWorkflow(t *testing.T) {
+	t0 := time.Unix(1700005000, 0)
+	tNew := t0.Add(90 * time.Second)
+
+	fsA := newDirSyncFakeFS()
+	fsA.putFile("/srv/a/same.txt", "same", t0)
+	fsA.putFile("/srv/a/new.txt", "fresh-from-a", tNew)
+	fsA.putFile("/srv/a/changed.txt", "updated-body", tNew)
+	fsA.putFile("/srv/a/flaky.txt", "retry-me", tNew)
+	fsA.putFile("/srv/a/.git/config", "ignored-git", t0)
+
+	fsB := newDirSyncFakeFS()
+	fsB.putFile("/srv/b/same.txt", "same", t0)
+	fsB.putFile("/srv/b/changed.txt", "old", t0)
+	fsB.putFile("/srv/b/extra.txt", "extra-on-b", t0)
+	fsB.putFile("/srv/b/.svn/entries", "ignored-svn", t0)
+	fsB.failWrite["/srv/b/flaky.txt"] = errors.New("permission denied")
+
+	state, w, _, _ := newTwoRemoteSFTPWorkspace(t, fsA, fsB, "/srv/a", "/srv/b")
+	if !w.canOpenDirSync() {
+		t.Fatal("expected canOpenDirSync() = true for two ready SFTP servers")
+	}
+
+	// Open the Compare & Sync modal via the toolbar hit ID.
+	w.click(hitSFTPDirSync)
+	if !w.dirSync.open {
+		t.Fatal("expected dirSync dialog to open")
+	}
+	if w.dirSync.deleteExtra {
+		t.Fatal("deleteExtra must be disabled by default")
+	}
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.comparing && w.dirSync.hasCompare
+	})
+
+	counts := w.dirSync.counts()
+	if counts.newCount != 2 || counts.changedCount != 1 || counts.missingCount != 1 {
+		t.Fatalf("unexpected diff counts: %+v (plan=%+v)", counts, w.dirSync.plan)
+	}
+	// Missing item must NOT be marked for deletion while deleteExtra is off.
+	extraIdx := w.dirSync.indexByRel["extra.txt"]
+	if got := w.dirSync.plan[extraIdx]; got.Action != sftpclient.SyncActionNone || got.Selected {
+		t.Fatalf("extra.txt with deleteExtra=false: %+v", got)
+	}
+
+	// Flip direction to B -> A and back to A -> B without re-scanning.
+	w.click(hitSFTPDirSyncDirBA)
+	if w.dirSync.direction != sftpclient.SyncBToA {
+		t.Fatal("expected SyncBToA after clicking B -> A")
+	}
+	if got := w.dirSync.plan[w.dirSync.indexByRel["extra.txt"]]; got.Status != sftpclient.DiffNew || got.Action != sftpclient.SyncActionCopy {
+		t.Fatalf("B->A extra.txt = %+v, want DiffNew/Copy", got)
+	}
+	w.click(hitSFTPDirSyncDirAB)
+
+	// Filter pills and individual selection toggling.
+	w.click(hitSFTPDirSyncFilterNew)
+	if len(w.dirSync.visible) != 2 {
+		t.Fatalf("New filter visible = %d, want 2", len(w.dirSync.visible))
+	}
+	w.click(hitSFTPDirSyncFilterAll)
+	if len(w.dirSync.visible) != 4 {
+		t.Fatalf("All filter visible = %d, want 4", len(w.dirSync.visible))
+	}
+
+	// Uncheck new.txt so only changed.txt and flaky.txt are synced.
+	newIdx := w.dirSync.indexByRel["new.txt"]
+	w.click(hitSFTPDirSyncRowChecks.At(newIdx))
+	if w.dirSync.plan[newIdx].Selected {
+		t.Fatal("expected new.txt to be deselected after clicking its checkbox")
+	}
+
+	// Paint the dialog to verify layout & drawing do not panic.
+	canvas := &gfx.Canvas{}
+	w.paint(canvas, gfx.Size{Width: 1200, Height: 800})
+
+	// Run relayed sync: changed.txt should succeed, flaky.txt should fail,
+	// new.txt (unchecked) and extra.txt (delete disabled) must remain untouched.
+	w.click(hitSFTPDirSyncStart)
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.syncing && w.dirSync.syncFinished
+	})
+	if w.dirSync.syncDone != 1 || w.dirSync.syncFailed != 1 {
+		t.Fatalf("after first sync: done=%d failed=%d, want done=1 failed=1", w.dirSync.syncDone, w.dirSync.syncFailed)
+	}
+	if _, exists := fsB.nodes["/srv/b/new.txt"]; exists {
+		t.Fatal("unselected new.txt should not have been copied")
+	}
+	if _, exists := fsB.nodes["/srv/b/extra.txt"]; !exists {
+		t.Fatal("extra.txt should not have been deleted when deleteExtra is off")
+	}
+	if got := fsB.nodes["/srv/b/changed.txt"]; got == nil || string(got.data) != "updated-body" {
+		t.Fatalf("changed.txt on B = %+v, want updated-body", got)
+	}
+
+	// Retry failed transfer after clearing the error on Server B.
+	fsB.mu.Lock()
+	delete(fsB.failWrite, "/srv/b/flaky.txt")
+	fsB.mu.Unlock()
+	w.click(hitSFTPDirSyncRetry)
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.syncing && w.dirSync.syncFinished
+	})
+	if w.dirSync.syncFailed != 0 || w.dirSync.syncDone != 1 {
+		t.Fatalf("after retry: done=%d failed=%d, want done=1 failed=0", w.dirSync.syncDone, w.dirSync.syncFailed)
+	}
+	if got := fsB.nodes["/srv/b/flaky.txt"]; got == nil || string(got.data) != "retry-me" {
+		t.Fatalf("flaky.txt on B = %+v, want retry-me", got)
+	}
+
+	// Enable deleteExtra, select extra.txt only, and delete it.
+	w.click(hitSFTPDirSyncSelectNone)
+	w.click(hitSFTPDirSyncDeleteExtra)
+	if !w.dirSync.deleteExtra {
+		t.Fatal("expected deleteExtra=true after toggling checkbox")
+	}
+	if got := w.dirSync.plan[extraIdx]; got.Action != sftpclient.SyncActionDelete || !got.Selected {
+		t.Fatalf("extra.txt with deleteExtra=true: %+v", got)
+	}
+	w.click(hitSFTPDirSyncStart)
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.syncing && w.dirSync.syncFinished
+	})
+	if _, exists := fsB.nodes["/srv/b/extra.txt"]; exists {
+		t.Fatal("expected extra.txt to be deleted after enabling deleteExtra")
+	}
+
+	// Paint again in completed state and close via Escape.
+	w.paint(&gfx.Canvas{}, gfx.Size{Width: 1200, Height: 800})
+	w.key(gfx.KeyEvent{Key: gfx.KeyEscape})
+	if w.dirSync.open {
+		t.Fatal("expected Escape to close dirSync dialog")
+	}
+}
+
+func TestSFTPDirSyncDirectScriptAndFallbackToRelay(t *testing.T) {
+	script := buildDirectSyncScript("/srv/src", "/srv/dst", "ops@10.0.0.2", 2222, "/tmp/.kh", "/tmp/.files")
+	for _, want := range []string{
+		"ConnectTimeout=10",
+		"StrictHostKeyChecking=yes",
+		`--files-from="$motty_files" --from0`,
+		"motty-direct-unsupported",
+		"motty-direct-started",
+		`'/srv/src/'`,
+		`'ops@10.0.0.2:/srv/dst/'`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("buildDirectSyncScript missing %q:\n%s", want, script)
+		}
+	}
+
+	t0 := time.Unix(1700006000, 0)
+	fsA := newDirSyncFakeFS()
+	fsA.putFile("/a/app.bin", "binary-payload", t0)
+	fsB := newDirSyncFakeFS()
+	fsB.putFile("/b/stale.txt", "remove-me", t0)
+
+	sideA := sftpclient.SyncSide{Root: "/a", OpenRemote: fsA.open}
+	sideB := sftpclient.SyncSide{Root: "/b", OpenRemote: fsB.open}
+	res, err := sftpclient.CompareDirectories(context.Background(), sideA, sideB, sftpclient.CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	plan := sftpclient.BuildSyncPlan(res, sftpclient.SyncAToB, true)
+
+	// Simulate servers that cannot reach each other: direct runner returns
+	// ErrDirectUnsupported and must fall back cleanly to memory relay.
+	failingDirect := func(context.Context, []sftpclient.SyncPlanItem, func(int64, int64)) error {
+		return sftpclient.ErrDirectUnsupported
+	}
+	summary, fellBack := runDirectThenRelaySync(context.Background(), failingDirect, sideA, sideB, plan, func(sftpclient.SyncItemEvent) {})
+	if !fellBack {
+		t.Fatal("expected fallback to relay when direct server-to-server transfer is unavailable")
+	}
+	if summary.Failed != 0 || summary.Succeeded != 2 {
+		t.Fatalf("fallback summary = %+v, want 2 succeeded, 0 failed", summary)
+	}
+	if got := fsB.nodes["/b/app.bin"]; got == nil || string(got.data) != "binary-payload" {
+		t.Fatalf("app.bin on B after fallback = %+v", got)
+	}
+	if _, exists := fsB.nodes["/b/stale.txt"]; exists {
+		t.Fatal("stale.txt should have been deleted during fallback sync")
+	}
+}
+
+func TestSFTPDirSyncClosingTabClosesDialog(t *testing.T) {
+	fsA := newDirSyncFakeFS()
+	fsA.mkdirAll("/srv/a")
+	fsB := newDirSyncFakeFS()
+	fsB.mkdirAll("/srv/b")
+	state, w, tabA, _ := newTwoRemoteSFTPWorkspace(t, fsA, fsB, "/srv/a", "/srv/b")
+
+	w.click(hitSFTPDirSync)
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.comparing && w.dirSync.hasCompare
+	})
+	if !w.dirSync.open {
+		t.Fatal("expected dirSync dialog open")
+	}
+	w.removePaneTab(tabA, false)
+	if w.dirSync.open {
+		t.Fatal("expected closing participating tab to close dirSync dialog")
+	}
+}
