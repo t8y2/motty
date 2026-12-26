@@ -45,6 +45,16 @@ func TestForwardListDragKeepsTheRunningForward(t *testing.T) {
 	if state.forwards[2].ID != id || state.forwards[2].runner != runner || state.selectedForwardID != id || state.forwards[0].Label != "Reports" {
 		t.Fatalf("after drag: %q %q %q, selected %d", state.forwards[0].Label, state.forwards[1].Label, state.forwards[2].Label, state.selectedForwardID)
 	}
+	// The next double-click must still target Orders at its new position.
+	moved := findPaintedText(t, view, "Orders")
+	must(view.DoubleClick(moved.X+15, moved.Y+8))
+	must(view.Rest())
+	for i := range state.forwards {
+		if state.forwardActive(&state.forwards[i]) {
+			t.Fatalf("%s active after double-clicking the moved Orders row", state.forwards[i].Label)
+		}
+	}
+
 	// The record key changes with the port. The edited row keeps its place.
 	state.Click(hitForwardRowEditList.At(int(state.forwards[0].ID)))
 	replaceForwardField(state, hitForwardDialogLocalPort, "18082")
@@ -77,6 +87,16 @@ func TestForwardListDoubleClickTogglesOnlyThatRow(t *testing.T) {
 	toggle()
 	if state.forwards[0].runner == nil || state.forwardActive(&state.forwards[1]) {
 		t.Fatal("double-click did not start just the first row")
+	}
+	// A list submission from the keyboard is not a pointer double-click.
+	if err := view.Keys("Enter"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if state.forwards[0].runner == nil {
+		t.Fatal("Enter stopped a running forward")
 	}
 	toggle()
 	if state.forwardActive(&state.forwards[0]) || state.forwardActive(&state.forwards[1]) {
