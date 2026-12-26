@@ -29,8 +29,8 @@ import (
 // session: the browser's Connection adapter and this service own one
 // sshconn.Conn, its shells, file backends and forwarded streams.
 type Service struct {
-	// Upgrader upgrades the HTTP request. A nil Upgrader allows any origin, as
-	// the spike's relay does; a deployment can set its own.
+	// Upgrader upgrades the HTTP request. A nil Upgrader uses
+	// gorilla/websocket's default origin check.
 	Upgrader *websocket.Upgrader
 	// StoredKey and StoredCertificate answer the identity references the
 	// browser sends. Nil skips stored identities, as sshconn does.
@@ -131,7 +131,7 @@ func (service *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	upgrader := service.Upgrader
 	if upgrader == nil {
-		upgrader = &websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		upgrader = &websocket.Upgrader{}
 	}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
