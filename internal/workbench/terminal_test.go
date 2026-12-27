@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"motty/internal/sshconn"
@@ -1672,51 +1673,26 @@ func TestAWheelGestureKeepsItsMeaningAcrossTabs(t *testing.T) {
 // spare is the frame's, not each pane's. Without it three panes printing at
 // once take three budgets, and every key waits behind all of them.
 func TestAWakeOverSeveralPanesParsesUnderOneBudget(t *testing.T) {
-	state, world, _, _ := liveSession(t)
-	openHostInSplit(t, state, 2, layoutcore.Horizontal)
-	second := world.conns[len(world.conns)-1]
-	second.set(func(s *sshconn.Status) {
-		s.Phase = sshconn.PhaseConnected
-		s.ServerVersion = "SSH-2.0-Test"
-		s.Method = "password"
-	})
-	state.Wake()
-	// The first pane's shell, which the split's own output must not disturb.
-	first := state.sessions[0].term.shell.(*fakeShell)
-	secondShell := second.shell(t)
-	// The detector slows parsing by about an order of magnitude, so one slice
-	// alone can outlast the budget. A budget grown by the same factor lets the
-	// first pane parse several slices again; the flood needs no growing, as
-	// the slower parse gets through no more of it in the longer window.
-	budget := pumpBudget
-	if raceDetector {
-		budget *= 10
-	}
-	for i := range state.sessions {
-		if term := state.sessions[i].term; term != nil {
-			term.pumpBudget = budget
-		}
-	}
-	// More than the first pane can parse in its whole budget, so the window it
-	// opens is spent by the time the second pane is pumped.
-	flood := floodOutput(4 << 20)
+	state, first, second := twoLivePanes(t)
+	// The cursor position query in the second slice gets a synchronous
+	// reply. Spend the frame's budget there, before the next pane starts.
+	flood := strings.Repeat("x", pumpSlice) + "\x1b[6n" + strings.Repeat("x", 2*pumpSlice)
 	first.say(flood)
-	secondShell.say(flood)
-	state.Wake()
-	parsed := func(index int) int {
-		return len(flood) - len(state.sessions[index].term.rx)
-	}
-	if parsed(0) <= 0 || parsed(1) <= 0 {
-		t.Fatalf("a pane made no progress: %d and %d bytes parsed", parsed(0), parsed(1))
-	}
-	if parsed(0) <= pumpSlice {
-		t.Fatalf("the first pane parsed %d bytes, less than one slice; the test cannot tell the budgets apart", parsed(0))
-	}
-	// The second pane shares what the first left of the window: with a budget
-	// of its own it would parse several slices.
-	if parsed(1) > pumpSlice {
-		t.Fatalf("the second pane parsed %d bytes of its own budget, more than the one slice the first pane left it", parsed(1))
-	}
+	second.say(flood)
+	left, right := state.sessions[0].term, state.sessions[1].term
+	synctest.Test(t, func(t *testing.T) {
+		first.onWrite = func([]byte) { <-time.After(left.pumpBudget) }
+		state.Wake()
+		first.onWrite = nil
+		if len(left.rx) != len(flood)-2*pumpSlice || len(right.rx) != len(flood)-pumpSlice {
+			t.Fatalf("parsed %d and %d bytes, want %d and %d", len(flood)-len(left.rx), len(flood)-len(right.rx), 2*pumpSlice, pumpSlice)
+		}
+		// With a fresh budget and no delay both backlogs should drain.
+		state.Wake()
+		if len(left.rx) != 0 || len(right.rx) != 0 {
+			t.Fatalf("next wake left %d and %d bytes queued", len(left.rx), len(right.rx))
+		}
+	})
 }
 
 // Wheel zoom has its own switch, independent of whether the zoom shortcuts are
