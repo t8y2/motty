@@ -69,35 +69,74 @@ func TestCachedFileEndpointLifecycle(t *testing.T) {
 	primary := &ssh.Client{}
 	other := &ssh.Client{}
 	base := conn.ShellInputGen()
+	baseWrite := conn.ShellWriteGen()
 
-	// Primary-backed endpoint hits while (primary, client, inputGen) match.
-	conn.CacheFileEndpoint(primary, primary, base, true, "host-a")
-	id, usedPrimary, ok := conn.CachedFileEndpoint(primary, primary, base)
+	// Primary-backed endpoint hits while (primary, client, inputGen, writeGen) match.
+	conn.CacheFileEndpoint(primary, primary, base, baseWrite, true, "host-a")
+	id, usedPrimary, ok := conn.CachedFileEndpoint(primary, primary, base, baseWrite)
 	if !ok || !usedPrimary || id != "host-a" {
 		t.Fatalf("expected cache hit for primary, got id=%q usedPrimary=%v ok=%v", id, usedPrimary, ok)
 	}
 
 	// Mismatched client or primary misses.
-	if _, _, ok := conn.CachedFileEndpoint(primary, other, base); ok {
+	if _, _, ok := conn.CachedFileEndpoint(primary, other, base, baseWrite); ok {
 		t.Fatal("expected cache miss for different client")
 	}
-	if _, _, ok := conn.CachedFileEndpoint(other, primary, base); ok {
+	if _, _, ok := conn.CachedFileEndpoint(other, primary, base, baseWrite); ok {
 		t.Fatal("expected cache miss for different primary")
 	}
 
-	// Submit input bumps inputGen and misses.
+	// Single-key input without CR/LF does not bump ShellInputGen, but must bump
+	// ShellWriteGen and invalidate the endpoint cache (bastion shortcut safety).
+	if !shell.Write([]byte("2")) {
+		t.Fatal("Write failed")
+	}
+	if conn.ShellInputGen() != base {
+		t.Fatalf("single-key write unexpectedly bumped ShellInputGen: got %d, want %d", conn.ShellInputGen(), base)
+	}
+	if conn.ShellWriteGen() == baseWrite {
+		t.Fatal("single-key write did not bump ShellWriteGen")
+	}
+	if _, _, ok := conn.CachedFileEndpoint(primary, primary, conn.ShellInputGen(), conn.ShellWriteGen()); ok {
+		t.Fatal("expected cache miss after single-key shell write without Enter")
+	}
+
+	// Submit input bumps both inputGen and writeGen and misses.
+	genBeforeSubmit := conn.ShellInputGen()
+	writeBeforeSubmit := conn.ShellWriteGen()
+	conn.CacheFileEndpoint(primary, primary, genBeforeSubmit, writeBeforeSubmit, true, "host-a")
 	if !shell.Write([]byte("cd /tmp\r")) {
 		t.Fatal("Write failed")
 	}
-	if _, _, ok := conn.CachedFileEndpoint(primary, primary, conn.ShellInputGen()); ok {
-		t.Fatal("expected cache miss after shell submit bumped inputGen")
+	if _, _, ok := conn.CachedFileEndpoint(primary, primary, conn.ShellInputGen(), conn.ShellWriteGen()); ok {
+		t.Fatal("expected cache miss after shell submit bumped inputGen/writeGen")
 	}
 
 	// RejectDedicatedFileClient clears the cache.
 	gen := conn.ShellInputGen()
-	conn.CacheFileEndpoint(primary, primary, gen, true, "host-b")
+	writeGen := conn.ShellWriteGen()
+	conn.CacheFileEndpoint(primary, primary, gen, writeGen, true, "host-b")
 	conn.RejectDedicatedFileClient(other)
-	if _, _, ok := conn.CachedFileEndpoint(primary, primary, gen); ok {
+	if _, _, ok := conn.CachedFileEndpoint(primary, primary, gen, writeGen); ok {
 		t.Fatal("expected cache cleared after RejectDedicatedFileClient")
+	}
+
+	// Connections with uncertain endpoint continuity (proxy jumps, relays,
+	// gateway banners) must never cache.
+	proxied := &Conn{config: Config{ProxyJumps: []Endpoint{{Host: "bastion"}}}}
+	proxied.CacheFileEndpoint(primary, primary, 0, 0, true, "host-p")
+	if _, _, ok := proxied.CachedFileEndpoint(primary, primary, 0, 0); ok {
+		t.Fatal("expected proxied connection to skip endpoint caching")
+	}
+	relayed := &Conn{config: Config{Relays: map[Endpoint]Relay{{Host: "relay"}: {}}}}
+	relayed.CacheFileEndpoint(primary, primary, 0, 0, true, "host-r")
+	if _, _, ok := relayed.CachedFileEndpoint(primary, primary, 0, 0); ok {
+		t.Fatal("expected relayed connection to skip endpoint caching")
+	}
+	gateway := &Conn{}
+	gateway.status.ServerVersion = "SSH-2.0-JumpServer_KoKo"
+	gateway.CacheFileEndpoint(primary, primary, 0, 0, true, "host-g")
+	if _, _, ok := gateway.CachedFileEndpoint(primary, primary, 0, 0); ok {
+		t.Fatal("expected gateway banner connection to skip endpoint caching")
 	}
 }

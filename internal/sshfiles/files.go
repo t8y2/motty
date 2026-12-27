@@ -107,6 +107,7 @@ const fileEndpointProbeTimeout = 3 * time.Second
 func openFileRemote(conn *sshconn.Conn, ctx context.Context, useCache bool, open fileOpener) (sftpclient.Remote, error) {
 	ctx = freshCtx(ctx)
 	inputGen := conn.ShellInputGen()
+	writeGen := conn.ShellWriteGen()
 	client, err := conn.FileClient(ctx)
 	if err != nil {
 		return nil, err
@@ -116,7 +117,7 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, useCache bool, open
 	var remote sftpclient.Remote
 	var cachedHit bool
 	if useCache && perr == nil {
-		if identity, usedPrimary, ok := conn.CachedFileEndpoint(primary, client, inputGen); ok {
+		if identity, usedPrimary, ok := conn.CachedFileEndpoint(primary, client, inputGen, writeGen); ok {
 			cachedHit = true
 			remote, err = open(ctx, client)
 			if err == nil {
@@ -148,7 +149,7 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, useCache bool, open
 		conn.RejectDedicatedFileClient(client)
 		res := readRemoteIdentityWithin(ctx, primaryRemote, fileEndpointProbeTimeout)
 		if useCache && res.finished {
-			conn.CacheFileEndpoint(primary, primary, inputGen, true, res.id)
+			conn.CacheFileEndpoint(primary, primary, inputGen, writeGen, true, res.id)
 		}
 		endpoint := conn.NewFileSubsystem(primary, inputGen, false, true, res.id)
 		live := sftpclient.WithLiveness(primaryRemote, func() bool { return conn.FileClientAlive(primary) })
@@ -176,12 +177,12 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, useCache bool, open
 		if resolvedClient == primary {
 			conn.RejectDedicatedFileClient(client)
 			if useCache && endpointFinished {
-				conn.CacheFileEndpoint(primary, resolvedClient, inputGen, true, endpointID)
+				conn.CacheFileEndpoint(primary, resolvedClient, inputGen, writeGen, true, endpointID)
 			}
 			endpoint = conn.NewFileSubsystem(resolvedClient, inputGen, false, true, endpointID)
 		} else {
 			if useCache && endpointFinished && !primaryUnavailable {
-				conn.CacheFileEndpoint(primary, resolvedClient, inputGen, false, endpointID)
+				conn.CacheFileEndpoint(primary, resolvedClient, inputGen, writeGen, false, endpointID)
 			}
 			endpoint = conn.NewFileSubsystem(resolvedClient, inputGen, primaryUnavailable, false, endpointID)
 		}
@@ -189,7 +190,7 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, useCache bool, open
 	} else {
 		res := readRemoteIdentityWithin(ctx, remote, fileEndpointProbeTimeout)
 		if useCache && perr == nil && res.finished {
-			conn.CacheFileEndpoint(primary, client, inputGen, true, res.id)
+			conn.CacheFileEndpoint(primary, client, inputGen, writeGen, true, res.id)
 		}
 		endpoint = conn.NewFileSubsystem(client, inputGen, false, true, res.id)
 	}

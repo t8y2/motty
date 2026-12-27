@@ -488,6 +488,15 @@ func (conn *Conn) ShellInputGen() uint64 {
 	return conn.transport().shellInputGen.Load()
 }
 
+// ShellWriteGen returns the count of non-empty shell writes on this
+// connection's underlying transport, including single-key inputs without CR/LF.
+func (conn *Conn) ShellWriteGen() uint64 {
+	if conn == nil {
+		return 0
+	}
+	return conn.transport().shellWriteGen.Load()
+}
+
 // FileSubsystem tracks the transport binding and interactive shell input
 // generation captured when a single file subsystem was opened on a Conn.
 // Keeping verification state per subsystem rather than sharing one generation on
@@ -554,28 +563,41 @@ func (s *FileSubsystem) NeedsReverify(atInitialHome bool) bool {
 }
 
 // cachedFileEndpoint records the last verified file-endpoint probe outcome for
-// a specific (primary, file client, interactive shell input generation) tuple.
-// It lets cold SFTP opens reuse the verified identity without repeating the
-// full serial host-identity probe while still forcing re-verification whenever
-// the connection, dedicated transport, or shell input generation changes.
+// a specific (primary, file client, shell input generation, shell write
+// generation) tuple. It lets cold SFTP opens reuse the verified identity
+// without repeating the full serial host-identity probe while still forcing
+// re-verification whenever the connection, dedicated transport, or any shell
+// write (including single-key bastion selections without Enter) occurs.
 type cachedFileEndpoint struct {
 	primary     *ssh.Client
 	client      *ssh.Client
 	inputGen    uint64
+	writeGen    uint64
 	usedPrimary bool
 	identity    string
 }
 
+func (conn *Conn) endpointContinuityUncertain() bool {
+	if conn == nil {
+		return true
+	}
+	if len(conn.config.ProxyJumps) > 0 || len(conn.config.Relays) > 0 {
+		return true
+	}
+	return GatewayBanner(conn.Status().ServerVersion)
+}
+
 // CachedFileEndpoint returns a previously verified endpoint identity for
-// (primary, client, inputGen) when it is still valid for this connection.
-func (conn *Conn) CachedFileEndpoint(primary, client *ssh.Client, inputGen uint64) (identity string, usedPrimary, ok bool) {
-	if conn == nil || primary == nil || client == nil {
+// (primary, client, inputGen, writeGen) when it is still valid for this
+// connection.
+func (conn *Conn) CachedFileEndpoint(primary, client *ssh.Client, inputGen, writeGen uint64) (identity string, usedPrimary, ok bool) {
+	if conn == nil || primary == nil || client == nil || conn.endpointContinuityUncertain() {
 		return "", false, false
 	}
 	owner := conn.transport()
 	owner.fileMu.Lock()
 	cached := owner.fileEndpoint
-	if cached == nil || owner.fileClosed || cached.primary != primary || cached.client != client || cached.inputGen != inputGen {
+	if cached == nil || owner.fileClosed || cached.primary != primary || cached.client != client || cached.inputGen != inputGen || cached.writeGen != writeGen {
 		owner.fileMu.Unlock()
 		return "", false, false
 	}
@@ -589,10 +611,10 @@ func (conn *Conn) CachedFileEndpoint(primary, client *ssh.Client, inputGen uint6
 }
 
 // CacheFileEndpoint stores a completed endpoint verification result for
-// (primary, client, inputGen). Only call this when the probe finished cleanly
-// (not on timeout, cancellation, or primaryUnavailable fallback).
-func (conn *Conn) CacheFileEndpoint(primary, client *ssh.Client, inputGen uint64, usedPrimary bool, identity string) {
-	if conn == nil || primary == nil || client == nil {
+// (primary, client, inputGen, writeGen). Only call this when the probe finished
+// cleanly (not on timeout, cancellation, or primaryUnavailable fallback).
+func (conn *Conn) CacheFileEndpoint(primary, client *ssh.Client, inputGen, writeGen uint64, usedPrimary bool, identity string) {
+	if conn == nil || primary == nil || client == nil || conn.endpointContinuityUncertain() {
 		return
 	}
 	owner := conn.transport()
@@ -608,6 +630,7 @@ func (conn *Conn) CacheFileEndpoint(primary, client *ssh.Client, inputGen uint64
 		primary:     primary,
 		client:      client,
 		inputGen:    inputGen,
+		writeGen:    writeGen,
 		usedPrimary: usedPrimary,
 		identity:    identity,
 	}

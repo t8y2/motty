@@ -90,7 +90,10 @@ func TestOpenSFTPCachesVerifiedEndpointUntilShellInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &ssh.ServerConfig{NoClientAuth: true}
+	cfg := &ssh.ServerConfig{
+		ServerVersion: "SSH-2.0-OpenSSH_9.6p1",
+		NoClientAuth:  true,
+	}
 	cfg.AddHostKey(signer)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -468,7 +471,7 @@ func TestOpenSFTPCachesDedicatedTransportEndpoint(t *testing.T) {
 	if got := identityOpens.Load(); got != 0 {
 		p, _ := conn.SessionClient(context.Background())
 		d, _ := conn.FileClient(context.Background())
-		cid, up, cok := conn.CachedFileEndpoint(p, d, conn.ShellInputGen())
+		cid, up, cok := conn.CachedFileEndpoint(p, d, conn.ShellInputGen(), conn.ShellWriteGen())
 		t.Fatalf("second dedicated cold OpenSFTP should not re-probe identity files, got %d opens (sftpOpens=%d same=%v cached=%q usedPrimary=%v ok=%v)", got, sftpOpens.Load(), p == d, cid, up, cok)
 	}
 	if got := sftpOpens.Load(); got != 1 {
@@ -507,4 +510,270 @@ func TestOpenSFTPCachesDedicatedTransportEndpoint(t *testing.T) {
 	if got := primaryCalls.Load(); got != 1 {
 		t.Fatalf("expected deadline fallback to try primary once, got %d", got)
 	}
+}
+
+// TestOpenSFTPRevalidatesAfterSingleKeyBastionSelection verifies that a
+// newly opened SFTP subsystem never reuses a stale EndpointIdentity after a
+// shell selection, both for a single-key shortcut without Enter and for an
+// Enter-terminated control — even when the server banner looks like OpenSSH.
+func TestOpenSFTPRevalidatesAfterSingleKeyBastionSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+	}{
+		{name: "no_enter_shortcut", input: "2"},
+		{name: "enter_control", input: "2\r"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			signer, err := ssh.NewSignerFromKey(hostPriv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := &ssh.ServerConfig{
+				ServerVersion: "SSH-2.0-OpenSSH_9.6p1",
+				NoClientAuth:  true,
+			}
+			cfg.AddHostKey(signer)
+
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+
+			var selectedAsset atomic.Int32
+			selectedAsset.Store(1)
+			assetSwitched := make(chan struct{}, 1)
+			assetFiles := func() map[string][]byte {
+				if selectedAsset.Load() == 2 {
+					return map[string][]byte{
+						"/proc/sys/kernel/random/boot_id": []byte("boot-asset-2\n"),
+						"/etc/machine-id":                 []byte("machine-asset-2\n"),
+						"/notes.txt":                      []byte("from-asset-2"),
+					}
+				}
+				return map[string][]byte{
+					"/proc/sys/kernel/random/boot_id": []byte("boot-asset-1\n"),
+					"/etc/machine-id":                 []byte("machine-asset-1\n"),
+					"/notes.txt":                      []byte("from-asset-1"),
+				}
+			}
+
+			var identityOpens atomic.Int64
+			handlers := sftp.Handlers{
+				FileGet:  dynamicCacheReader{files: assetFiles, identityOpens: &identityOpens},
+				FileList: dynamicCacheLister{files: assetFiles},
+				FilePut:  cacheNoopPut{},
+				FileCmd:  cacheNoopCmd{},
+			}
+
+			go func() {
+				for {
+					raw, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					go func(c net.Conn) {
+						defer c.Close()
+						sc, chans, reqs, err := ssh.NewServerConn(c, cfg)
+						if err != nil {
+							return
+						}
+						defer sc.Close()
+						go ssh.DiscardRequests(reqs)
+						for nc := range chans {
+							if nc.ChannelType() != "session" {
+								_ = nc.Reject(ssh.UnknownChannelType, "only session")
+								continue
+							}
+							ch, sreqs, err := nc.Accept()
+							if err != nil {
+								continue
+							}
+							go func() {
+								defer ch.Close()
+								for req := range sreqs {
+									switch req.Type {
+									case "pty-req":
+										if req.WantReply {
+											_ = req.Reply(true, nil)
+										}
+									case "shell":
+										if req.WantReply {
+											_ = req.Reply(true, nil)
+										}
+										go func() {
+											buf := make([]byte, 32)
+											for {
+												n, err := ch.Read(buf)
+												if n > 0 && bytes.ContainsRune(buf[:n], '2') {
+													selectedAsset.Store(2)
+													select {
+													case assetSwitched <- struct{}{}:
+													default:
+													}
+												}
+												if err != nil {
+													return
+												}
+											}
+										}()
+									case "exec":
+										if req.WantReply {
+											_ = req.Reply(true, nil)
+										}
+										_, _ = ch.SendRequest("exit-status", false, []byte{0, 0, 0, 0})
+										return
+									case "subsystem":
+										if len(req.Payload) >= 4 && string(req.Payload[4:]) == "sftp" {
+											if req.WantReply {
+												_ = req.Reply(true, nil)
+											}
+											srv := sftp.NewRequestServer(ch, handlers)
+											_ = srv.Serve()
+											_ = srv.Close()
+											return
+										}
+										if req.WantReply {
+											_ = req.Reply(false, nil)
+										}
+									default:
+										if req.WantReply {
+											_ = req.Reply(false, nil)
+										}
+									}
+								}
+							}()
+						}
+					}(raw)
+				}
+			}()
+
+			host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+			var port uint16
+			for _, c := range portStr {
+				port = port*10 + uint16(c-'0')
+			}
+			conn := sshconn.Dial(sshconn.Config{
+				Host:           host,
+				Port:           port,
+				User:           "tester",
+				KnownHostsPath: filepath.Join(t.TempDir(), "known_hosts"),
+				IdentityFiles:  []string{},
+				PrimaryShell:   true,
+			})
+			defer conn.Close()
+
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				st := conn.Status()
+				if st.Phase == sshconn.PhaseConnected {
+					break
+				}
+				if st.Phase == sshconn.PhaseHostKeyPrompt {
+					conn.TrustHostKey(false)
+				}
+				if st.Phase == sshconn.PhaseFailed {
+					t.Fatalf("SSH connect failed: %v", st.Err)
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("timed out waiting for SSH connect, phase=%v", st.Phase)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+
+			shell, err := conn.OpenShell(sshconn.ShellConfig{Cols: 80, Rows: 24})
+			if err != nil {
+				t.Fatalf("OpenShell failed: %v", err)
+			}
+			defer shell.Close()
+
+			// Open on asset 1 and cache its identity.
+			first, err := OpenSFTP(conn)
+			if err != nil {
+				t.Fatalf("first OpenSFTP failed: %v", err)
+			}
+			id1 := first.(sftpclient.EndpointVerifier).EndpointIdentity()
+			f1, err := first.Open("/notes.txt")
+			if err != nil {
+				t.Fatalf("open asset 1 notes: %v", err)
+			}
+			b1, _ := io.ReadAll(f1)
+			_ = f1.Close()
+			_ = first.Close()
+			if id1 == "" || string(b1) != "from-asset-1" {
+				t.Fatalf("unexpected asset 1 result: id=%q content=%q", id1, string(b1))
+			}
+
+			// Switch asset via shell selection (without or with Enter).
+			if !shell.Write([]byte(tc.input)) {
+				t.Fatalf("shell.Write(%q) failed", tc.input)
+			}
+			select {
+			case <-assetSwitched:
+			case <-time.After(3 * time.Second):
+				t.Fatal("timed out waiting for bastion to switch asset")
+			}
+
+			// Opening a new subsystem must revalidate and report asset 2's identity.
+			identityOpens.Store(0)
+			second, err := OpenSFTP(conn)
+			if err != nil {
+				t.Fatalf("second OpenSFTP failed: %v", err)
+			}
+			id2 := second.(sftpclient.EndpointVerifier).EndpointIdentity()
+			f2, err := second.Open("/notes.txt")
+			if err != nil {
+				t.Fatalf("open asset 2 notes: %v", err)
+			}
+			b2, _ := io.ReadAll(f2)
+			_ = f2.Close()
+			_ = second.Close()
+
+			if string(b2) != "from-asset-2" {
+				t.Fatalf("expected asset 2 content, got %q", string(b2))
+			}
+			if identityOpens.Load() == 0 {
+				t.Fatalf("expected revalidation after %q selection", tc.input)
+			}
+			if id2 == "" || id2 == id1 {
+				t.Fatalf("stale EndpointIdentity after %q selection: id1=%q id2=%q", tc.input, id1, id2)
+			}
+		})
+	}
+}
+
+type dynamicCacheReader struct {
+	files         func() map[string][]byte
+	identityOpens *atomic.Int64
+}
+
+func (r dynamicCacheReader) Fileread(req *sftp.Request) (io.ReaderAt, error) {
+	if isIdentityPath(req.Filepath) {
+		r.identityOpens.Add(1)
+	}
+	data, ok := r.files()[req.Filepath]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return bytes.NewReader(data), nil
+}
+
+type dynamicCacheLister struct {
+	files func() map[string][]byte
+}
+
+func (l dynamicCacheLister) Filelist(req *sftp.Request) (sftp.ListerAt, error) {
+	if req.Method == "Stat" {
+		data, ok := l.files()[req.Filepath]
+		if !ok {
+			return nil, os.ErrNotExist
+		}
+		return listerAt{cacheFakeInfo{name: req.Filepath, size: int64(len(data))}}, nil
+	}
+	return listerAt{}, nil
 }

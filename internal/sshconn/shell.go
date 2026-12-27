@@ -412,8 +412,11 @@ func (shell *Shell) Write(p []byte) bool {
 		return true
 	}
 	ok := shell.input.put(inputItem{data: append([]byte(nil), p...)})
-	if ok && shell.transport != nil && bytes.ContainsAny(p, "\r\n") {
-		shell.transport.shellInputGen.Add(1)
+	if ok && shell.transport != nil {
+		shell.transport.shellWriteGen.Add(1)
+		if bytes.ContainsAny(p, "\r\n") {
+			shell.transport.shellInputGen.Add(1)
+		}
 	}
 	return ok
 }

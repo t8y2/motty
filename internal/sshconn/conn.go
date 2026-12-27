@@ -572,6 +572,7 @@ type Conn struct {
 	fileAuth      fileAuthSnapshot
 	hasShell      atomic.Bool
 	shellInputGen atomic.Uint64
+	shellWriteGen atomic.Uint64
 }
 
 // finish closes the done channel once, whichever of the goroutine ending and
