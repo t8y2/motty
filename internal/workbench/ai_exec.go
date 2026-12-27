@@ -825,6 +825,36 @@ const (
 	altExitTainted              // extra input arrived after altExitArmed before AltScreen exited
 )
 
+// fullScreenMode reports whether the terminal is in the alternate screen or in
+// a full-screen program on the main buffer that hides the cursor while enabling
+// application cursor/keypad mode (such as procps top).
+func (t *terminal) fullScreenMode() bool {
+	m := t.screen.Modes()
+	return m.AltScreen || (!m.CursorVisible && (m.AppCursorKeys || m.AppKeypad) && (t.commandActive || t.submittedLines > 0))
+}
+
+// clearCleanAltExit settles input debt produced solely by a recognized
+// full-screen exit key/chord (such as q in top/less or Ctrl-B d in tmux) once
+// full-screen mode has actually exited with no trailing typeahead and no dirty
+// state carried in from before full-screen mode began.
+func (t *terminal) clearCleanAltExit(leftAlt bool) {
+	if t.fullScreenMode() || t.execAltExit != altExitArmed {
+		return
+	}
+	if leftAlt {
+		t.execLeftAltAfterInput = true
+	}
+	t.execAltExit = altExitNone
+	clear := !t.execDirtyBeforeAlt
+	t.execDirtyBeforeAlt = false
+	if clear {
+		t.promptDirty = false
+		t.execPendingText = false
+		t.execPendingLiteral = false
+		t.execPendingCols = 0
+	}
+}
+
 // noteAltExitInput tracks whether input sent while AltScreen is active consists
 // strictly of a recognized exit keystroke (Ctrl-D, q/Q, or tmux/screen Ctrl-B d
 // / Ctrl-A d) with no trailing typeahead. Any extra input sent after the exit
@@ -832,7 +862,7 @@ const (
 // typeahead cannot be mistaken for an empty prompt after ?1049l arrives.
 func (t *terminal) noteAltExitInput(p []byte) {
 	t.execLeftAltAfterInput = false
-	if !t.screen.Modes().AltScreen || len(p) == 0 || bytes.ContainsAny(p, "\r\n\x03") {
+	if !t.fullScreenMode() || len(p) == 0 || bytes.ContainsAny(p, "\r\n\x03") {
 		t.execAltExit = altExitNone
 		return
 	}
