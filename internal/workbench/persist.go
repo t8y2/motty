@@ -114,6 +114,7 @@ type savedState struct {
 	TerminalCursorProgram      bool                    `json:"terminal_cursor_program,omitempty"`
 	ConnectionTimeoutSeconds   int                     `json:"connection_timeout_seconds,omitempty"`
 	DefaultSSHPort             int                     `json:"default_ssh_port,omitempty"`
+	GlobalLoginCommand         string                  `json:"global_login_command,omitempty"`
 	DefaultSSHUsername         string                  `json:"default_ssh_username,omitempty"`
 	DefaultSSHPromptUsername   bool                    `json:"default_ssh_prompt_username,omitempty"`
 	SSHSavePasswordByDefault   bool                    `json:"ssh_save_password_by_default,omitempty"`
@@ -447,6 +448,7 @@ type savedSnippet struct {
 	Run        bool   `json:"run,omitempty"`
 	Background bool   `json:"background,omitempty"`
 	Lines      bool   `json:"lines,omitempty"`
+	BoundHost  string `json:"bound_host,omitempty"`
 	NoBarHint  bool   `json:"no_bar_hint,omitempty"`
 	Group      string `json:"group,omitempty"`
 	Icon       string `json:"icon,omitempty"`
@@ -907,6 +909,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		TerminalCursorProgram:        state.terminalCursorProgram,
 		ConnectionTimeoutSeconds:     int(state.connectionTimeout / time.Second),
 		DefaultSSHPort:               state.defaultSSHPort,
+		GlobalLoginCommand:           state.globalLoginCommand,
 		DefaultSSHUsername:           state.defaultSSHUsername,
 		DefaultSSHPromptUsername:     state.sshPromptUsername,
 		SSHSavePasswordByDefault:     state.sshSavePasswordByDefault,
@@ -1799,6 +1802,7 @@ func (state *State) restoreShared(saved savedState) {
 	if !validSSHPort(state.defaultSSHPort) {
 		state.defaultSSHPort = defaultPort
 	}
+	state.globalLoginCommand = restoredLoginCommand(saved.GlobalLoginCommand)
 	if username := strings.TrimSpace(saved.DefaultSSHUsername); username != state.defaultSSHUsername {
 		state.defaultSSHUsername = username
 		state.sshUsernameField.SetText(username)

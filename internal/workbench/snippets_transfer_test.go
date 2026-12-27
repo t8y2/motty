@@ -210,7 +210,7 @@ func TestExportSnippetsRoundTrips(t *testing.T) {
 	chord := keymap.Chord{Modifiers: keymap.Primary | gfx.ModifierShift, Char: 'k'}
 	seedSnippets(t, options,
 		snippet{
-			Name: "Tail logs", Command: "tail -f /var/log/syslog\nls", Group: "Ops/Web",
+			Name: "Tail logs", Command: "tail -f /var/log/syslog\nls", Group: "Ops/Web", BoundHost: "saved-host",
 			Run: false, Lines: true, NoBarHint: true, Shortcut: chord, Icon: snippetIconServer,
 		},
 		snippet{Name: "Uptime", Command: "uptime", Run: true},

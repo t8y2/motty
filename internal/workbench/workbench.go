@@ -1101,6 +1101,7 @@ type State struct {
 	defaultSSHUsername    string
 	sshUsernameField      ui.Field
 	sshPromptUsername     bool
+	globalLoginCommand    string
 	sshHostDefaults       newSSHHostDefaults
 	closeOnEnd            closeOnEndPolicy
 	restoreConnect        restoreConnectPolicy
@@ -2260,7 +2261,7 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitDialogLoginPassword && state.editor.loginPasswordShown() {
 			return &state.editor.loginPassword
 		}
-		if hit == hitDialogLoginPrompt && state.editor.loginPromptShown() {
+		if hit == hitDialogLoginPrompt && state.hostLoginPromptShown() {
 			return &state.editor.loginPrompt
 		}
 		if hit == hitDialogOTP && state.editor.protocol.supportsPasswordTOTP() {
@@ -4996,10 +4997,10 @@ func (state *State) newHostSession(host Host) *Session {
 }
 
 func (state *State) createHostSession(host Host, address string) *Session {
-	return state.createHostSessionWithConnection(host, address, nil, "", nil)
+	return state.createHostSessionWithConnection(host, address, nil, "", nil, nil)
 }
 
-func (state *State) createHostSessionWithConnection(host Host, address string, conn Connection, command string, relay *notifyRelay) *Session {
+func (state *State) createHostSessionWithConnection(host Host, address string, conn Connection, command string, relay *notifyRelay, pending *boundSnippet) *Session {
 	if host.Protocol == protocolFTP {
 		state.openHostSFTPWindow(host)
 		return nil
@@ -5045,6 +5046,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	session.duplicateReturnWorkspace = duplicate.workspace
 	session.mcpDuplicate = duplicate.request
 	session.localLaunchCommand = localCommand
+	session.pendingSnippet = pending
 	if command != "" && sudo {
 		session.containerSudo, session.containerSudoPassword = true, sudoPassword
 	}

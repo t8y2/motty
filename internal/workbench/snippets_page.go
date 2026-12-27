@@ -1059,7 +1059,10 @@ func (state *State) declareSnippetInlineEditor(width float32, showAdd bool) {
 			})
 
 			inline.groupSlot = ui.Slot().FillWidth().Height(62).Shrink(0)
-			state.declareSnippetIconPicker(entry)
+			ui.Row().FillWidth().Height(dialogRowHeight(ui.PageTheme())).Gap(12).Children(func() {
+				ui.Column().Width(min(float32(176), width*0.32)).Children(func() { state.declareSnippetIconPicker(entry) })
+				state.declareSnippetHost(entry)
+			})
 
 			cmdHeight := max(float32(180), min(float32(340), state.catalogSectionBounds().Height-420))
 			if !inline.commandArea.bound {
@@ -1310,7 +1313,7 @@ func (state *State) snippetTreeKeyEvent(event gfx.KeyEvent) (gfx.EventResult, bo
 func snippetsSameContent(a, b snippet) bool {
 	return a.Name == b.Name && a.Command == b.Command && a.Group == b.Group &&
 		a.Run == b.Run && a.Background == b.Background && a.Lines == b.Lines &&
-		a.NoBarHint == b.NoBarHint && a.Shortcut == b.Shortcut && a.Icon == b.Icon
+		a.BoundHost == b.BoundHost && a.NoBarHint == b.NoBarHint && a.Shortcut == b.Shortcut && a.Icon == b.Icon
 }
 
 // syncInlineSnippet loads the selected snippet into the inline editor when the
