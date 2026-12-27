@@ -1681,6 +1681,12 @@ type ToolsMessages struct {
 	SetEnvField                       string
 	SetEnvPlaceholder                 string
 	ErrSetEnv                         string
+	LoginSnippetField                 string
+	LoginSnippetUnavailable           string
+	LoginSnippetPlaceholder           string
+	LoginSnippetMissing               string
+	LoginSnippetTooLargeFmt           string
+	LoginSnippetNotLoaded             string
 	LoginCommandField                 string
 	LoginCommandPlaceholder           string
 	ErrLoginCommand                   string

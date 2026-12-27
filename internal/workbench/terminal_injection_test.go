@@ -29,7 +29,7 @@ func (p stalledShellProbe) ProbeShellResult(ctx context.Context) (string, shellk
 	return "", shellkind.Unknown, ctx.Err()
 }
 
-func (stalledShellProbe) UploadIntegration(context.Context, string, string, string) (string, error) {
+func (stalledShellProbe) UploadIntegration(context.Context, string, string, string, string) (string, error) {
 	panic("cannot upload without a shell path")
 }
 
@@ -138,7 +138,7 @@ func (slowIntegrationUpload) ProbeShellResult(context.Context) (string, shellkin
 	return "/bin/bash", shellkind.POSIX, nil
 }
 
-func (slowIntegrationUpload) UploadIntegration(context.Context, string, string, string) (string, error) {
+func (slowIntegrationUpload) UploadIntegration(context.Context, string, string, string, string) (string, error) {
 	time.Sleep(3 * time.Second)
 	return "install\r", nil
 }

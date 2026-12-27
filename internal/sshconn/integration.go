@@ -182,6 +182,17 @@ func IntegrationCommandStartMarker(token string) []byte {
 	return []byte("\x1b]133;C" + integrationSuffix + token + "\x07")
 }
 
+// loginScript sources script from a here-document, so a return or a syntax error
+// in it does not stop the integration that follows. It reads descriptor 3
+// because the script may need the terminal on stdin, as stty does.
+func loginScript(script, token string) string {
+	if script == "" {
+		return ""
+	}
+	end := "MOTTY_LOGIN_" + token
+	return ". /dev/fd/3 3<<'" + end + "'\n" + script + "\n" + end + "\n"
+}
+
 // UploadIntegration writes the shell integration to a private temporary file
 // on the server and returns the short line that activates it in the running
 // shell. The file goes over a command session, not the pty: a terminal's
@@ -194,8 +205,9 @@ func IntegrationCommandStartMarker(token string) []byte {
 //   - Zsh pushes an anonymous history list and pops it after the file.
 //
 // The file starts the shell in directory when it names an existing absolute
-// path, and removes itself in the activation line.
-func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, directory string) (string, error) {
+// path, and removes itself in the activation line. A script that is not empty
+// runs in the shell before the integration.
+func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, directory, script string) (string, error) {
 	name := path.Base(shellPath)
 	if !validIntegrationToken(token) || (name != "bash" && name != "zsh") {
 		return "", ErrIntegrationUnsupported
@@ -212,7 +224,7 @@ func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, direc
 		body = start + zshIntegration(directoryReportFunction(true)) + "\n" + firstPromptEraseZsh + "\n"
 	}
 	body = strings.ReplaceAll(body, "__MOTTY_INPUT_TOKEN__", token)
-	body = strings.ReplaceAll(body, "__MOTTY_SUFFIX__", integrationSuffix+token)
+	body = loginScript(script, token) + strings.ReplaceAll(body, "__MOTTY_SUFFIX__", integrationSuffix+token)
 	// One command: create a private directory, print its path, and write the
 	// script from stdin. The path is the only output.
 	upload := `d=$(mktemp -d "${TMPDIR:-/tmp}/motty-shell.XXXXXXXX") || exit 1; chmod 700 "$d"; printf '%s\n' "$d"; umask 077; cat > "$d/init"`

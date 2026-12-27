@@ -339,6 +339,8 @@ type savedTransport struct {
 	SetEnv             string `json:"set_env,omitempty"`
 	SkipGlobalLogin    bool   `json:"skip_global_login,omitempty"`
 	LoginCommandPolicy string `json:"login_command_policy,omitempty"`
+	// LoginSnippet is the record ID of the snippet loaded at login.
+	LoginSnippet string `json:"login_snippet,omitempty"`
 	// LoginPrompt is the prompt pattern the login command waits for.
 	LoginPrompt string `json:"login_prompt,omitempty"`
 	// IdleKeepAliveSeconds is how often an idle terminal is sent input; zero is
@@ -537,6 +539,7 @@ func (host Host) transport() savedTransport {
 	transport.LoginCommand = host.LoginCommand
 	transport.SetEnv = host.SetEnv
 	transport.LoginCommandPolicy = host.savedLoginCommandPolicy()
+	transport.LoginSnippet = host.LoginSnippet
 	transport.LoginPrompt = host.LoginPrompt
 	transport.RemoteLogPaths = host.RemoteLogPaths
 	return transport
@@ -599,6 +602,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.LoginCommand = restoredLoginCommand(transport.LoginCommand)
 		host.SkipGlobalLogin = transport.SkipGlobalLogin
 		host.applyLoginCommandPolicy(transport.LoginCommandPolicy)
+		host.LoginSnippet = transport.LoginSnippet
 		host.LoginPrompt = restoredLoginPrompt(transport.LoginPrompt)
 		host.RemoteLogPaths = restoreRemoteLogPaths(transport.RemoteLogPaths)
 		switch transport.Terminal {

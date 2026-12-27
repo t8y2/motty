@@ -717,7 +717,7 @@ func TestHostSixelChoiceShowsExplicitOverrideAcrossGlobalChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	size := gfx.Size{Width: 1400, Height: 1500}
+	size := gfx.Size{Width: 1400, Height: 1600}
 	for _, compatible := range []bool{false, true} {
 		state.setTerminalSixelCompatMode(compatible)
 		state.openEditHostID(original.ID)

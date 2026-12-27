@@ -52,7 +52,7 @@ const (
 
 type subshellIntegrationProber interface {
 	ProbeUserShell(context.Context, string) string
-	UploadIntegration(context.Context, string, string, string) (string, error)
+	UploadIntegration(context.Context, string, string, string, string) (string, error)
 }
 
 // subshellInjection tracks a command that switches to a new
@@ -99,6 +99,9 @@ type shellProbe struct {
 	// with OSC 7 but not the OSC 133 command and prompt markers the uploaded
 	// integration adds, so the shell must not be taken as prompt-reporting.
 	directoryOnly bool
+	// uploaded says that the server took the integration file, and with it the
+	// host's login snippet.
+	uploaded bool
 }
 
 // terminalInjection is one shell's integration installation.
@@ -109,6 +112,9 @@ type terminalInjection struct {
 	result chan shellProbe
 	probe  shellProbe
 	probed bool
+	// snippet marks a login shell whose host names a snippet to load, so that
+	// a shell that cannot load it is reported.
+	snippet bool
 	// Only the initial shell lookup can yield to typing. An upload may
 	// already have created the file its activation line will remove.
 	cancelProbe context.CancelFunc
@@ -502,6 +508,7 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 		manual:         sub.manual,
 		sourcePrompt:   sub.sourcePrompt,
 	}
+	script, _ := state.loginSnippet(session.host)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
@@ -519,7 +526,7 @@ func (state *State) startSubshellInjection(session *Session, sub subshellInjecti
 				probe.directoryOnly = true
 			}
 		} else if shellPath != "" {
-			probe.line, probe.err = prober.UploadIntegration(ctx, shellPath, token, "")
+			probe.line, probe.err = prober.UploadIntegration(ctx, shellPath, token, "", script)
 		}
 		result <- probe
 		if state.options.Invalidate != nil {
@@ -625,7 +632,7 @@ func (state *State) startInjection(session *Session, shell Shell) {
 	}
 	prober, ok := session.conn.(interface {
 		ProbeShellResult(context.Context) (string, shellkind.Kind, error)
-		UploadIntegration(context.Context, string, string, string) (string, error)
+		UploadIntegration(context.Context, string, string, string, string) (string, error)
 		PtyShellIntegration(string, string) (string, bool)
 	})
 	if !ok {
@@ -641,12 +648,16 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		return
 	}
 	token, directory := t.folderToken, session.startDirectory
+	script, problem := state.loginSnippet(session.host)
+	if problem != "" {
+		state.showActionWarning(state.messages.Tools.LoginSnippetField, problem)
+	}
 	result := make(chan shellProbe, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	probeCtx, cancelProbe := context.WithCancel(ctx)
 	t.injection = terminalInjection{
 		phase: injectionWaiting, result: result, cancelProbe: cancelProbe,
-		token: token, directory: directory, since: state.now(),
+		token: token, directory: directory, since: state.now(), snippet: script != "",
 	}
 	go func() {
 		defer cancel()
@@ -654,7 +665,9 @@ func (state *State) startInjection(session *Session, shell Shell) {
 		cancelProbe()
 		probe := shellProbe{path: path, kind: kind}
 		probe.line, probe.err = activationLine(kind, path, token, directory, -1, func() (string, error) {
-			return prober.UploadIntegration(ctx, path, token, directory)
+			line, err := prober.UploadIntegration(ctx, path, token, directory, script)
+			probe.uploaded = err == nil
+			return line, err
 		})
 		// The uploaded integration needs a command session. A bastion that permits
 		// only the interactive shell refuses it (or the host is kept to that
@@ -706,6 +719,9 @@ func (state *State) advanceInjection(session *Session, now time.Duration) {
 			injection.result = nil
 			injection.cancelProbe = nil
 			injection.probe, injection.probed = probe, true
+			if injection.snippet && !probe.uploaded {
+				state.showActionWarning(state.messages.Tools.LoginSnippetField, state.messages.Tools.LoginSnippetNotLoaded)
+			}
 		default:
 		}
 	}

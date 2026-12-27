@@ -231,9 +231,9 @@ func (conn *webConn) ProbeUserShell(ctx context.Context, user string) string {
 	return result.Path
 }
 
-func (conn *webConn) UploadIntegration(ctx context.Context, shellPath, token, directory string) (string, error) {
+func (conn *webConn) UploadIntegration(ctx context.Context, shellPath, token, directory, script string) (string, error) {
 	raw, err := conn.call(ctx, "upload_integration", websession.UploadIntegrationArgs{
-		ShellPath: shellPath, Token: token, Directory: directory,
+		ShellPath: shellPath, Token: token, Directory: directory, Script: script,
 	})
 	if err != nil {
 		return "", err
