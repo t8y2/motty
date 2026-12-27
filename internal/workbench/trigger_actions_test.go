@@ -160,6 +160,26 @@ func TestTriggerImportedCommandRequiresEnable(t *testing.T) {
 	}
 }
 
+func TestTriggerImportDoesNotWriteToShellOrScreen(t *testing.T) {
+	state, session, shell, _ := triggerTestSession(t, "unrelated", "go", false)
+	state.importTriggerContent([]byte(`[
+		{"action":"SendTextTrigger","regex":"ready","parameter":"go\\r","disabled":false},
+		{"action":"iTermInjectTrigger","regex":"ready","parameter":"INJECTED"},
+		{"action":"iTermSetTitleTrigger","regex":"ready","parameter":"Ready"}
+	]`))
+	if !strings.Contains(state.status, state.messages.Triggers.ImportReview) {
+		t.Fatal("missing review notice for imported terminal input")
+	}
+	state.applyOutput(session, []byte("ready\r\n"))
+	state.runTriggers(session)
+	if shell.typed() != "" || strings.Contains(session.term.screen.Text(), "INJECTED") {
+		t.Fatal("matching output wrote to the terminal without approval")
+	}
+	if session.term.screen.Title() != "Ready" {
+		t.Fatal("unrelated imported title action did not run")
+	}
+}
+
 func TestTriggerCommandRunsInBackgroundAndStopsWithWindow(t *testing.T) {
 	state, session, shell, _ := triggerTestSession(t, "ready", "printf first\nprintf next", false)
 	state.triggers.rules[0].Action = trigger.RunCommand
