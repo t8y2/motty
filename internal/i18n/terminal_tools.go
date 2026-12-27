@@ -578,6 +578,20 @@ type ToolsMessages struct {
 	WindTermVaultReadFailed   string
 	WindTermVaultUnlockFailed string
 
+	XshellVaultTitle               string
+	XshellVaultDescription         string
+	XshellVaultSkip                string
+	XshellVaultMasterPassword      string
+	XshellVaultMasterPlaceholder   string
+	XshellVaultUserName            string
+	XshellVaultUserNamePlaceholder string
+	XshellVaultSID                 string
+	XshellVaultSIDPlaceholder      string
+	XshellVaultUnlock              string
+	XshellVaultNeedCredentials     string
+	XshellVaultReadFailed          string
+	XshellVaultUnlockFailed        string
+
 	// Broadcast input.
 	BroadcastStart            string
 	BroadcastStop             string

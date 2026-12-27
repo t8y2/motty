@@ -129,9 +129,9 @@ func (state *State) clickImportSessions(id gfx.ID) {
 	case hitImportPuTTY:
 		state.importSessions(sessionimport.PuTTY)
 	case hitImportXshell:
-		state.importSessions(sessionimport.Xshell)
+		state.importXshell(false)
 	case hitImportXshellFolder:
-		state.importXshellSessionsFolder()
+		state.importXshell(true)
 	case hitImportMobaXterm:
 		state.importSessions(sessionimport.MobaXterm)
 	case hitImportWindTerm:
@@ -170,14 +170,6 @@ func (state *State) clickImportSessions(id gfx.ID) {
 // importSessions asks for the client's files and adds the hosts they hold.
 func (state *State) importSessions(client sessionimport.Client) {
 	state.importSessionsWithOptions(client, sessionimport.ParseOptions{})
-}
-
-// importXshellSessionsFolder asks for the folder that holds an Xshell session
-// tree. Its subfolders become groups, which picking the .xsh files inside would
-// lose; the plain file picker stays available for a single .xsh or .xts export.
-func (state *State) importXshellSessionsFolder() {
-	state.modal = modalNone
-	state.importSessionFolder(sessionimport.Xshell, sessionimport.ParseOptions{})
 }
 
 func (state *State) importSessionsWithOptions(client sessionimport.Client, options sessionimport.ParseOptions) {
