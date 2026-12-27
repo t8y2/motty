@@ -419,18 +419,22 @@ func (state *State) declareHostTypeSidebarItem(spec hostTypeSpec, active bool) u
 	hovered := canvas != nil && canvas.Hovered() == id
 	focused := canvas != nil && canvas.FocusVisible() == id
 
-	bg := gfx.Color{}
-	textColor := pal.muted
+	// The viewport can cap both protocols at the same height. Keep the
+	// selection change visible even when the dialog itself cannot move.
+	selected := float32(0)
 	weight := gfx.WeightMedium
-	switch {
-	case active:
-		bg = pal.surface
-		textColor = pal.text
+	if active {
+		selected = 1
 		weight = gfx.WeightSemibold
-	case hovered:
-		bg = pal.surfaceSoft
-		textColor = pal.text
 	}
+	selected = canvas.Animate(id, 0, selected, hostFormMotion)
+	bg := withAlpha(pal.surface, 0)
+	textColor := pal.muted
+	if hovered {
+		bg, textColor = pal.surfaceSoft, pal.text
+	}
+	bg = mixColor(bg, pal.surface, selected)
+	textColor = mixColor(textColor, pal.text, selected)
 
 	row := ui.Row().FillWidth().Height(hostTypeRowHeight).Shrink(0).
 		PadSides(0, 8, 0, 6).Gap(8).Items(ui.Center).Radius(radius.control).Background(bg).
@@ -439,26 +443,20 @@ func (state *State) declareHostTypeSidebarItem(spec hostTypeSpec, active bool) u
 			Selected: active,
 			Hint:     spec.desc(state.messages.HostTypes),
 		})
-	if active {
-		row = row.Border(1, withAlpha(pal.line, 0.95))
+	if selected > 0 {
+		row = row.Border(1, withAlpha(pal.line, 0.95*selected))
 	}
 	if focused {
 		row = row.Stroke(1.5, withAlpha(pal.focus, 0.65))
 	}
 	row.Children(func() {
-		barColor := gfx.Color{}
-		if active {
-			barColor = pal.accent
-		}
+		barColor := withAlpha(pal.accent, pal.accent.Alpha*selected)
 		ui.Column().Size(3, 16).Radius(2).Background(barColor).Shrink(0)
 		state.declareHostTypeIconTile(spec, 22, 13, 6)
 		ui.Text(label).FontSize(metrics.FontSizeM).Weight(weight).Color(textColor).
 			LineHeight(18).Grow(1).Shrink(1).Ellipsis()
 		if spec.port != "" {
-			portBg := withAlpha(pal.surfaceSoft, 0.9)
-			if active {
-				portBg = pal.surfaceSoft
-			}
+			portBg := mixColor(withAlpha(pal.surfaceSoft, 0.9), pal.surfaceSoft, selected)
 			ui.Row().Height(18).PadX(5).Items(ui.Center).Radius(4).Background(portBg).Shrink(0).Children(func() {
 				ui.Text(spec.port).Mono().FontSize(max(metrics.FontSizeS-1.5, 10)).Color(pal.muted).LineHeight(14)
 			})
@@ -502,6 +500,7 @@ func (state *State) declareHostTypeDialog() {
 	viewport := dialogViewport()
 	bodyHeight := min(float32(500), max(viewport.Height-220, 260))
 	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, hostTypeDialogWidth, "", bodyHeight)
+	height = editor.form.dialogHeight(viewport, height)
 	dialog := ui.Dialog(ui.DialogSpec{
 		Title: state.hostDialogTitle(), Width: hostTypeDialogWidth, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, CloseID: hitDialogClose, InitialFocusID: initial,
