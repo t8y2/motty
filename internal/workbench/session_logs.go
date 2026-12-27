@@ -136,10 +136,11 @@ type sessionLogsView struct {
 	rowDecl    func(ui.ListRow)
 	rowScope   gfx.Scope
 	tableWidth float32
-	// rowClicked records that the paint delivered a click on a record row, which
-	// opens it. The arrows and typing move the list's current row without
-	// opening the record.
-	rowClicked bool
+	// rowClicked and rowClickedIndex record that the paint delivered a click on
+	// a record row, which opens it even when that row is already selected. The
+	// arrows and typing move the list's current row without opening the record.
+	rowClicked      bool
+	rowClickedIndex int
 	// scrollRows mirrors the list's offset, recorded by the paint. It is not
 	// the authority: the List is, and a new query asks it to scroll to the top.
 	scrollRows float32

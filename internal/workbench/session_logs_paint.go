@@ -145,10 +145,7 @@ const (
 	// the table drops from six columns to four and then to three.
 	sessionLogFullColumns    = float32(700)
 	sessionLogCompactColumns = float32(460)
-	// sessionLogSideDetail is the narrowest card that puts the detail panel
-	// beside the table instead of in its place.
-	sessionLogSideDetail = float32(940)
-	// sessionLogDetailWidth is the side panel's width.
+	// sessionLogDetailWidth is the overlay drawer's width.
 	sessionLogDetailWidth = float32(340)
 	// sessionLogEventHeight is one event row.
 	sessionLogEventHeight = float32(22)
@@ -837,8 +834,7 @@ func (state *State) declareSessionLogsWorkspace() {
 	inner := max(bounds.Width-36, 0)
 	narrow := inner < sessionLogFullColumns
 	separateFilters := inner < 1260
-	sideDetail := inner >= sessionLogSideDetail && view.detailOpen && view.selected != ""
-	detailOnly := view.detailOpen && view.selected != "" && !sideDetail
+	detailOpen := view.detailOpen && view.selected != ""
 	empty := len(view.page) == 0
 	condensed := inner < 520
 	filterWidth := sessionLogFilterWidth
@@ -878,7 +874,7 @@ func (state *State) declareSessionLogsWorkspace() {
 		if !narrow {
 			ui.Text(m.Description).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18).Ellipsis().EllipsisTooltip(true).MarginSides(0, 0, 8, 0)
 		}
-		ui.Row().Height(40).Gap(sessionLogToolbarGap).Items(ui.Center).Children(func() {
+		ui.Row().Height(toolbarHeight).Shrink(0).Gap(sessionLogToolbarGap).Items(ui.Center).Children(func() {
 			if !view.searchBound {
 				view.searchField.Bind(&view.search)
 				view.searchBound = true
@@ -899,7 +895,7 @@ func (state *State) declareSessionLogsWorkspace() {
 			}
 		})
 		if separateFilters {
-			ui.Row().Height(38).Gap(sessionLogToolbarGap).Items(ui.Center).Children(func() {
+			ui.Row().Height(toolbarHeight).Shrink(0).MarginTop(sessionLogToolbarGap).Gap(sessionLogToolbarGap).Items(ui.Center).Children(func() {
 				timeTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsTime, sessionLogFilterTimeMenu, filterWidth).Size(filterWidth, toolbarHeight)
 				statusTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsStatus, sessionLogFilterStatusMenu, filterWidth).Size(filterWidth, toolbarHeight)
 				protocolTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsProtocol, sessionLogFilterProtocolMenu, filterWidth).Size(filterWidth, toolbarHeight)
@@ -909,48 +905,23 @@ func (state *State) declareSessionLogsWorkspace() {
 				}
 			})
 			if stackedFilters {
-				ui.Row().Height(38).Gap(sessionLogToolbarGap).Items(ui.Center).Children(func() {
+				ui.Row().Height(toolbarHeight).Shrink(0).MarginTop(sessionLogToolbarGap).Gap(sessionLogToolbarGap).Items(ui.Center).Children(func() {
 					outcomeTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsOutcome, sessionLogFilterOutcomeMenu, filterWidth).Size(filterWidth, toolbarHeight)
 					sortTrigger = state.declareSessionLogFilterTrigger(hitSessionLogsSort, sessionLogFilterSortMenu, filterWidth).Size(filterWidth, toolbarHeight)
 				})
 			}
 		}
 		state.declareSessionLogFilterMenu(timeTrigger, statusTrigger, protocolTrigger, outcomeTrigger, sortTrigger)
-		// The detail panel takes what the fixed rows leave: its height decides
-		// how many fields it can show and whether the events still fit.
-		detailHeight := bounds.Height - 12 - 36 - 40 - 1 - 46
-		if !narrow {
-			detailHeight -= 26
-		}
-		if separateFilters {
-			detailHeight -= 38
-			if stackedFilters {
-				detailHeight -= 38
-			}
-		}
-		detailHeight = max(detailHeight, 0)
-		switch {
-		case empty:
+		if empty {
 			descriptionColor := pal.muted
 			if view.emptyDanger {
 				descriptionColor = pal.danger
 			}
 			layout.empty = state.reserveEmptyPageWithColor(bounds, view.emptyTitle, view.emptyText, view.emptyAction, descriptionColor, hitSessionLogsClearFilters, view.emptyIcon, true)
 			layout.emptyShown = true
-		case sideDetail:
-			ui.Row().Grow(1).Basis(0).Gap(14).Children(func() {
-				detailWidth := min(sessionLogDetailWidth, inner*0.46)
-				ui.Column().Grow(1).Basis(0).Children(func() {
-					view.tableWidth = max(inner-14-detailWidth, 0)
-					state.declareSessionLogTable()
-				})
-				state.declareSessionLogDetails(false, detailWidth, detailHeight)
-			})
-		case detailOnly:
-			state.declareSessionLogDetails(true, inner, detailHeight)
-		default:
+		} else {
 			view.tableWidth = inner
-			ui.Column().Grow(1).Basis(0).MarginTop(4).Children(func() {
+			ui.Column().Grow(1).Basis(0).MarginTop(sessionLogToolbarGap).Children(func() {
 				state.declareSessionLogTable()
 			})
 		}
@@ -968,6 +939,40 @@ func (state *State) declareSessionLogsWorkspace() {
 		})
 	})
 	body.Clip().DrawOver(layout.draw)
+	if detailOpen && !empty {
+		state.declareSessionLogDetailDrawer()
+	}
+}
+
+// declareSessionLogDetailDrawer overlays the selected record's details from the
+// right edge of the workspace so opening or closing it never shifts the table.
+func (state *State) declareSessionLogDetailDrawer() {
+	viewport := state.visibleWorkspacePixelBounds(state.viewport)
+	if viewport.Width <= 0 || viewport.Height <= 0 {
+		return
+	}
+	detailWidth := min(sessionLogDetailWidth, max(viewport.Width-32, 0))
+	if detailWidth <= 0 {
+		return
+	}
+	inset := gfx.Insets{
+		Top:    viewport.Y,
+		Left:   viewport.X,
+		Right:  max(state.viewport.Width-viewport.Right(), 0),
+		Bottom: max(state.viewport.Height-viewport.Bottom(), 0),
+	}
+	open := true
+	spec := ui.DrawerSpec{
+		Side:         ui.DrawerRight,
+		Size:         detailWidth,
+		Inset:        inset,
+		InitialFocus: hitSessionLogsDetailClose,
+	}
+	if ui.Drawer(&open, "", spec, func() {
+		state.declareSessionLogDetails(detailWidth, viewport.Height)
+	}, nil) {
+		state.after(state.closeSessionLogDetail)
+	}
 }
 
 // declareSessionLogMoreMenu declares the journal actions under the More
@@ -1189,6 +1194,7 @@ func (state *State) declareSessionLogTable() {
 	}
 	headerHeight := theme.Metrics.ControlHeight + 8
 	view.rowClicked = false
+	view.rowClickedIndex = -1
 	ui.Row().Height(headerHeight).Shrink(0).FillWidth().Children(func() {
 		widths, headings, count := state.sessionLogColumns(view.tableWidth)
 		for column := 0; column < count; column++ {
@@ -1218,13 +1224,10 @@ func (state *State) takeSessionLogListChoice() {
 	if index, ok := view.rowsList.Submitted(); ok {
 		open = index
 	}
-	if view.rowsList.Changed() {
-		if view.rowClicked {
-			if index := view.rowsList.Selected(); index >= 0 {
-				open = index
-			}
-		}
-	} else if open < 0 {
+	if view.rowClicked && view.rowClickedIndex >= 0 {
+		open = view.rowClickedIndex
+	}
+	if !view.rowsList.Changed() && open < 0 {
 		view.rowsList.Select(state.sessionLogSelectedItemIndex())
 	}
 	if open < 0 || open >= len(view.items) || view.items[open].row < 0 {
@@ -1292,6 +1295,7 @@ func (state *State) declareSessionLogItem(row ui.ListRow) {
 	view.rowScope = row.ID.Scope()
 	if ui.Canvas().Clicked(row.ID) {
 		view.rowClicked = true
+		view.rowClickedIndex = row.Index
 	}
 	record := &view.page[item.row]
 	widths, _, count := state.sessionLogColumns(view.tableWidth)
@@ -1324,17 +1328,28 @@ func (state *State) declareSessionLogItem(row ui.ListRow) {
 	})
 }
 
-// sessionLogColumns lays out the table for a card width. The target column
-// takes what the others leave. The widths are what the longest localized value
-// needs: a time (100), a status (140), a protocol (84) and a duration (80). A
-// card too narrow for six columns drops protocol and duration, and the
-// narrowest drops the status too; the detail panel still shows everything the
-// row leaves out.
+// sessionLogColumns lays out the table for a card width. Base minimums keep
+// every column legible (including timestamps), and surplus width is shared
+// proportionally instead of piling entirely into the target column. A card too
+// narrow for six columns drops protocol and duration, and the narrowest drops
+// the status too; the detail drawer still shows everything the row leaves out.
 func (state *State) sessionLogColumns(width float32) (widths [6]float32, headings [6]string, count int) {
 	m := &state.messages.SessionLogs
 	favorite := float32(30)
 	if width >= sessionLogFullColumns {
-		when, protocol, status, duration := float32(104), float32(84), float32(200), float32(80)
+		const (
+			targetMin   = float32(180)
+			whenMin     = float32(128)
+			protocolMin = float32(84)
+			statusMin   = float32(180)
+			durationMin = float32(80)
+		)
+		base := targetMin + whenMin + protocolMin + statusMin + durationMin + favorite
+		extra := max(width-base, 0)
+		when := whenMin + extra*0.12
+		protocol := protocolMin + extra*0.10
+		status := statusMin + extra*0.28
+		duration := durationMin + extra*0.10
 		widths[0] = max(width-when-protocol-status-duration-favorite, 140)
 		widths[1], widths[2], widths[3], widths[4], widths[5] = when, protocol, status, duration, favorite
 		headings[0], headings[1], headings[2] = m.ColumnTarget, m.ColumnWhen, m.ColumnProtocol
@@ -1342,7 +1357,15 @@ func (state *State) sessionLogColumns(width float32) (widths [6]float32, heading
 		return widths, headings, 6
 	}
 	if width >= sessionLogCompactColumns {
-		when, status := float32(100), float32(190)
+		const (
+			targetMin = float32(140)
+			whenMin   = float32(120)
+			statusMin = float32(170)
+		)
+		base := targetMin + whenMin + statusMin + favorite
+		extra := max(width-base, 0)
+		when := whenMin + extra*0.18
+		status := statusMin + extra*0.37
 		widths[0] = max(width-when-status-favorite, 100)
 		widths[1], widths[2], widths[3] = when, status, favorite
 		headings[0], headings[1], headings[2] = m.ColumnTarget, m.ColumnWhen, m.ColumnStatus
@@ -1351,7 +1374,7 @@ func (state *State) sessionLogColumns(width float32) (widths [6]float32, heading
 		}
 		return widths, headings, 4
 	}
-	when := float32(100)
+	when := float32(116)
 	widths[0] = max(width-when-favorite, 80)
 	widths[1], widths[2] = when, favorite
 	headings[0], headings[1] = m.ColumnTarget, m.ColumnStatus
@@ -1365,12 +1388,12 @@ func (state *State) sessionLogColumns(width float32) (widths [6]float32, heading
 // lifecycle events that were recorded on a page scroll area, and the way to the
 // still-open session when there is one. Nothing here writes, and no replay is
 // offered because no recording exists.
-func (state *State) declareSessionLogDetails(stacked bool, width, height float32) {
+func (state *State) declareSessionLogDetails(width, height float32) {
 	detail, m, pal := &state.sessionLogs.view.detail, &state.messages.SessionLogs, state.pal
 	if width <= 0 {
 		return
 	}
-	inner := max(width-28, 0)
+	inner := max(width-32, 0)
 	if inner <= 0 {
 		return
 	}
@@ -1393,19 +1416,14 @@ func (state *State) declareSessionLogDetails(stacked bool, width, height float32
 	showEvents := innerHeight > 0 && eventsBottom-y > 34
 	showTruncated := showEvents && detail.truncatedText != "" && y+24+16 <= eventsBottom
 
-	panel := ui.Column().Fill().Width(width).Clip().Radius(radius.surface).Border(1, pal.line).Background(pal.surface).
-		PadSides(12, 14, 12, 14).Gap(0)
+	panel := ui.Column().Fill().Width(width).Clip().PadSides(12, 16, 12, 16).Gap(0)
 	panel.Children(func() {
-		closeHint := m.CloseDetail
-		if stacked {
-			closeHint = m.BackToList
-		}
 		// The old header row was 26 high and its close button, 28 high, sat two
 		// pixels above it, so the button's top stayed flush with the panel.
 		ui.Row().Height(26).Shrink(0).Items(ui.Start).Children(func() {
 			ui.Text(detail.title).Height(22).LineHeight(22).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).
 				Color(pal.text).Grow(1).Ellipsis()
-			state.declareIconButton(hitSessionLogsDetailClose, iconClose, closeHint, false, iconButtonQuiet).
+			state.declareIconButton(hitSessionLogsDetailClose, iconClose, m.CloseDetail, false, iconButtonQuiet).
 				Size(28, 28).MarginTop(-2)
 		})
 		ui.Column().Grow(1).Basis(0).MinHeight(0).Clip().Children(func() {
