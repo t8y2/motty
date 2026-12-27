@@ -18,6 +18,7 @@ import (
 	"motty/internal/ai/cli"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
+	"motty/internal/ai/mcp"
 	"motty/internal/ai/probe"
 	"motty/internal/ai/reasoning"
 	"motty/internal/ai/risk"
@@ -165,6 +166,7 @@ type aiSettings struct {
 	sendKey aiSendKey
 	// External access (MCP): whether it is enabled and the shared access level.
 	mcpEnabled      bool
+	webToken        string
 	mcpMode         gate.Mode
 	mcpPort         int
 	mcpListenHost   string
@@ -280,6 +282,7 @@ type aiState struct {
 	// and what they must present; mcpRemoteAddr is the reachable non-loopback
 	// address for remote named clients; empty while the server is not running.
 	mcpAddr, mcpRemoteAddr, mcpToken string
+	stopWebApprovals                 context.CancelFunc
 	mcpError                         string
 	// agentAudit is the latest calls agents made without the window.
 	agentAudit []store.AuditEntry
@@ -347,6 +350,9 @@ func (state *State) closeAI() {
 	}
 	state.ai.approvals = nil
 	state.cancelAIFetch()
+	if state.ai.stopWebApprovals != nil {
+		state.ai.stopWebApprovals()
+	}
 	state.ai.inbox.close()
 	state.ai.backend.closeAll()
 	if state.ai.store != nil {
@@ -406,10 +412,23 @@ func (state *State) reloadAI() {
 	state.save()
 }
 
+func mcpModeKey() string {
+	if browserPlatform() {
+		return webModeSetting
+	}
+	return "ai.mcp.mode"
+}
+func mcpSwitchKey() string {
+	if browserPlatform() {
+		return webTokenSetting
+	}
+	return "ai.mcp.enabled"
+}
+
 var aiSettingKeys = [...]string{
 	"ai.auto_up_to", "ai.max_steps", "ai.max_targets", "ai.context_lines",
 	"ai.redact", "ai.attachment_text_mib", "ai.instructions", "ai.history",
-	"ai.send_key", "ai.mcp.enabled", "ai.mcp.mode", "ai.mcp.fixed_port", "ai.mcp.listen_host",
+	"ai.send_key", mcpSwitchKey(), mcpModeKey(), "ai.mcp.fixed_port", "ai.mcp.listen_host",
 	desktopTransferRootSetting, agentModeSetting, agentCommandSetting,
 }
 
@@ -466,8 +485,14 @@ func decodeAISettings(values map[string]string) aiSettings {
 	read("ai.instructions", func(v string) { settings.instructions = v })
 	read("ai.history", func(v string) { settings.keepHistory = v != "off" })
 	read("ai.send_key", func(v string) { settings.sendKey = aiSendKeyFromString(v) })
-	read("ai.mcp.enabled", func(v string) { settings.mcpEnabled = v == "on" })
-	read("ai.mcp.mode", func(v string) { settings.mcpMode = mcpModeFromSetting(v) })
+	read(mcpSwitchKey(), func(v string) {
+		settings.mcpEnabled = v == "on"
+		if browserPlatform() {
+			settings.mcpEnabled = len(v) >= mcp.MinTokenLen
+			settings.webToken = v
+		}
+	})
+	read(mcpModeKey(), func(v string) { settings.mcpMode = mcpModeFromSetting(v) })
 	read(desktopTransferRootSetting, func(v string) { settings.mcpTransferRoot = v })
 	read("ai.mcp.fixed_port", func(v string) {
 		if port, err := strconv.Atoi(v); err == nil && port > 0 && port <= 65535 {
@@ -520,6 +545,13 @@ func (state *State) reloadAISettings() {
 			ai.cfg.instructions = settings.instructions
 		}
 		ai.settings = settings
+		if browserPlatform() {
+			ai.mcpToken = ""
+			if settings.mcpEnabled {
+				ai.mcpToken = settings.webToken
+			}
+			state.updateWebApprovals(settings.mcpEnabled)
+		}
 		ai.providerModels = selections
 		// The next question follows a reduced limit. A running request keeps
 		// the references and backend bindings captured when it started.
@@ -819,6 +851,9 @@ func (state *State) dropApproval(approval *aiApproval) {
 	ai := &state.ai
 	for index, candidate := range ai.approvals {
 		if candidate == approval {
+			if index == 0 {
+				ai.confirm = text.Editor{}
+			}
 			ai.approvals = slices.Delete(ai.approvals, index, index+1)
 			return
 		}

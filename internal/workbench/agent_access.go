@@ -131,6 +131,9 @@ func (b *agentBackend) refreshAccess() error {
 	}
 	b.accessMu.Lock()
 	defer b.accessMu.Unlock()
+	if b.options.webToken != "" {
+		return b.refreshWebAccessLocked()
+	}
 	modeKey, rootsKey := agentModeSetting, agentTransferRootsSetting
 	if name := b.options.httpClient; name != "" {
 		modeKey, rootsKey = "ai.mcp.mode", desktopTransferRootSetting
@@ -185,7 +188,7 @@ func (b *agentBackend) applyAccessLocked(next *agentAccess) {
 	next.catalog = previous.catalog
 	if changed {
 		next.catalog = tools.Headless(next.offers(b.options))
-		if len(b.options.HostSelectors) == 0 {
+		if len(b.options.HostSelectors) == 0 && b.options.webToken == "" {
 			next.catalog = append(next.catalog, tools.SettingsSpecs(false)...)
 		}
 		if allowed := b.options.AllowedTools; len(allowed) > 0 {
