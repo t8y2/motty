@@ -118,7 +118,7 @@ func aiMCPPreviewFormat(client aiMCPClient, m i18n.AISettingsMessages) string {
 	return "JSON"
 }
 
-func (state *State) paintAIMCPConfig(page *settingsPage, endpoint string, ready bool) {
+func (state *State) paintAIMCPConfig(page *settingsPage, endpoint string, previewReady, copyReady bool) {
 	m, cfg := state.messages.AISettings, &state.ai.cfg
 	hint := m.MCPClaudeHint
 	switch cfg.mcpClient {
@@ -151,15 +151,26 @@ func (state *State) paintAIMCPConfig(page *settingsPage, endpoint string, ready 
 	case aiMCPAntigravity:
 		hint = m.MCPAntigravityHint
 	}
+	if previewReady && !state.aiMCPConfigPreviewCopyReady() {
+		hint += "\n" + m.MCPRemoteNamedTokenNote
+	}
 	preview := endpoint // The off / not-running state, not a runnable example.
-	if ready {
-		preview = aiMCPConfig(cfg.mcpClient, state.aiMCPURL(), "********", false)
+	if previewReady {
+		token := "********"
+		if !state.aiMCPConfigPreviewCopyReady() {
+			token = "NAMED_CLIENT_TOKEN"
+		}
+		preview = aiMCPConfig(cfg.mcpClient, state.aiMCPConfigPreviewURL(), token, false)
+	}
+	footer := m.MCPPreviewHint
+	if previewReady && !state.aiMCPConfigPreviewCopyReady() {
+		footer += "\n" + m.MCPNamedClientPreviewHint
 	}
 	page.separator()
 	state.paintMCPConfigBlock(page, aiMCPConfigView{
-		title: m.MCPConfig, description: m.MCPConfigDesc, hint: hint, footer: m.MCPPreviewHint,
+		title: m.MCPConfig, description: m.MCPConfigDesc, hint: hint, footer: footer,
 		client: &cfg.mcpClient, copyID: hitAISetMCPCopy,
-		ready: ready, preview: preview, lines: &cfg.mcpPreviewLines,
+		previewReady: previewReady, copyReady: previewReady && copyReady, preview: preview, lines: &cfg.mcpPreviewLines,
 	})
 }
 
@@ -168,12 +179,17 @@ type aiMCPConfigView struct {
 	client                                    *aiMCPClient
 	agent                                     bool
 	copyID                                    gfx.ID
-	ready                                     bool
+	previewReady, copyReady                   bool
 	lines                                     *[]string
 }
 
 func (state *State) paintMCPConfigBlock(page *settingsPage, view aiMCPConfigView) {
 	pal, m := state.pal, state.messages.AISettings
+	copyLabel, entryCopyLabel := m.MCPCopy, m.MCPCopyEntry
+	if view.previewReady && !view.copyReady {
+		copyLabel, entryCopyLabel = m.MCPTemplateCopy, m.MCPTemplateCopyEntry
+	}
+	copyEnabled := view.previewReady
 	column := ui.Column().Pad(18).Gap(14)
 	page.matchAnchor(view.title, column, 0)
 	column.Children(func() {
@@ -191,21 +207,21 @@ func (state *State) paintMCPConfigBlock(page *settingsPage, view aiMCPConfigView
 			ui.Row().PadSides(10, 14, 10, 14).Items(ui.Center).Children(func() {
 				ui.Text(aiMCPPreviewFormat(*view.client, m)).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.muted)
 				ui.Flow().Grow(1).MinWidth(0).Gap(8).LineGap(8).Justify(ui.End).Children(func() {
-					page.mcpCopyButton(view.copyID, m.MCPCopy, !view.ready)
+					page.mcpCopyButton(view.copyID, copyLabel, !copyEnabled)
 					if path != "" {
 						entryID := hitAISetMCPCopyEntry
 						if view.agent {
 							entryID = hitAISetAgentCopyEntry
 						}
-						page.mcpCopyButton(entryID, m.MCPCopyEntry, !view.ready)
+						page.mcpCopyButton(entryID, entryCopyLabel, !copyEnabled)
 					}
 				})
 			})
-			if path != "" && view.ready {
+			if path != "" && view.copyReady {
 				ui.Wrap(fmt.Sprintf(m.MCPEntryHintFmt, path)).MarginSides(0, 14, 10, 14).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(18)
 			}
 			ui.Column().MarginSides(0, 14, 14, 14).Children(func() {
-				if !view.ready {
+				if !view.previewReady {
 					ui.Wrap(view.preview).FontSize(aiSizes.mono).LineHeight(aiSizes.monoLine).Color(pal.muted)
 					return
 				}

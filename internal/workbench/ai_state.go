@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -165,12 +166,14 @@ type aiSettings struct {
 	// sendKey is the key the message box sends with.
 	sendKey aiSendKey
 	// External access (MCP): whether it is enabled and the shared access level.
-	mcpEnabled      bool
-	webToken        string
-	mcpMode         gate.Mode
-	mcpPort         int
-	mcpListenHost   string
-	mcpTransferRoot string
+	mcpEnabled        bool
+	webToken          string
+	mcpMode           gate.Mode
+	mcpPort           int
+	mcpListenHost     string
+	mcpRemoteHost     string
+	allowRemoteMaster bool
+	mcpTransferRoot   string
 	// agentMode is the independent access level of the stdio server.
 	agentMode gate.Mode
 	// agentCommand is the executable path written into the stdio client
@@ -181,19 +184,22 @@ type aiSettings struct {
 }
 
 func defaultAISettings() aiSettings {
-	return aiSettings{autoUpTo: risk.Low, maxSteps: 30, maxTargets: defaultAITargetLimit, contextLines: 60, maxTextBytes: attach.MaxTextBytes, redact: true, keepHistory: true, sendKey: aiSendOnEnter, mcpMode: gate.ModeObserve, agentMode: gate.ModeObserve}
+	return aiSettings{autoUpTo: risk.Low, maxSteps: 30, maxTargets: defaultAITargetLimit, contextLines: 60, maxTextBytes: attach.MaxTextBytes, redact: true, keepHistory: true, sendKey: aiSendOnEnter, mcpMode: gate.ModeObserve, allowRemoteMaster: false, agentMode: gate.ModeObserve}
 }
 
 // aiState is everything the assistant keeps in a window. It costs nothing until
 // the panel is first opened: no database, no goroutine, no request.
 type aiState struct {
-	routes                aiRouting
-	desktopMCPHub         *AIHub
-	desktopMCPWindowID    int
-	noteMentions          []aiNoteReference
-	requestNoteReferences []aiNoteReference
-	targetNamespace       string // distinguishes stored context across window lifetimes
-	target                gate.SessionInfo
+	routes                   aiRouting
+	desktopMCPHub            *AIHub
+	desktopMCPWindowID       int
+	mcpRemoteHostChoicesBind string
+	mcpRemoteHostChoicesAt   time.Time
+	mcpRemoteHosts           []string
+	noteMentions             []aiNoteReference
+	requestNoteReferences    []aiNoteReference
+	targetNamespace          string // distinguishes stored context across window lifetimes
+	target                   gate.SessionInfo
 	// extras are the other connections ticked in the selector. They go with every
 	// question the way @references do, and are only meaningful beside a target.
 	extras    []gate.SessionInfo
@@ -306,6 +312,15 @@ type aiState struct {
 	reasoningCachedDisabled bool
 	reasoningCachedLevels   []string
 	reasoningCachedOK       bool
+}
+
+func (ai *aiState) mcpRemoteHostChoices(bindHost string, bindIP net.IP) []string {
+	if ai.mcpRemoteHostChoicesBind != bindHost || time.Since(ai.mcpRemoteHostChoicesAt) > time.Minute {
+		ai.mcpRemoteHostChoicesBind = bindHost
+		ai.mcpRemoteHostChoicesAt = time.Now()
+		ai.mcpRemoteHosts = mcpRemoteHostChoices(bindIP, localInterfaceIPs)
+	}
+	return ai.mcpRemoteHosts
 }
 
 // appendItem adds a conversation row and invalidates derived row indexes.
@@ -430,7 +445,7 @@ func mcpSwitchKey() string {
 var aiSettingKeys = [...]string{
 	"ai.auto_up_to", "ai.max_steps", "ai.max_targets", "ai.context_lines",
 	"ai.redact", "ai.attachment_text_mib", "ai.instructions", "ai.history",
-	"ai.send_key", mcpSwitchKey(), mcpModeKey(), "ai.mcp.fixed_port", "ai.mcp.listen_host",
+	"ai.send_key", mcpSwitchKey(), mcpModeKey(), "ai.mcp.fixed_port", "ai.mcp.listen_host", "ai.mcp.remote_host", "ai.mcp.allow_remote_master",
 	desktopTransferRootSetting, agentModeSetting, agentCommandSetting,
 }
 
@@ -506,6 +521,10 @@ func decodeAISettings(values map[string]string) aiSettings {
 			settings.mcpListenHost = host
 		}
 	})
+	read("ai.mcp.remote_host", func(v string) {
+		settings.mcpRemoteHost = parseMCPRemoteHost(v)
+	})
+	read("ai.mcp.allow_remote_master", func(v string) { settings.allowRemoteMaster = v == "on" })
 	read(agentModeSetting, func(v string) { settings.agentMode = mcpModeFromSetting(v) })
 	read(agentCommandSetting, func(v string) { settings.agentCommand = strings.TrimSpace(v) })
 	return settings

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,128 @@ import (
 	"motty/internal/ai/tools"
 	"motty/internal/sshconn"
 )
+
+func TestAllowRemoteMasterSettingDefaultsOffAndReadsOn(t *testing.T) {
+	if settings := decodeAISettings(nil); settings.allowRemoteMaster {
+		t.Fatal("remote desktop master-token access must default to off")
+	}
+	if settings := decodeAISettings(map[string]string{"ai.mcp.allow_remote_master": "on"}); !settings.allowRemoteMaster {
+		t.Fatal("remote desktop master-token setting was not read")
+	}
+	if settings := decodeAISettings(map[string]string{"ai.mcp.remote_host": "192.168.1.10"}); settings.mcpRemoteHost != "192.168.1.10" {
+		t.Fatalf("remote host setting = %q", settings.mcpRemoteHost)
+	}
+	if settings := decodeAISettings(map[string]string{"ai.mcp.remote_host": "127.0.0.1"}); settings.mcpRemoteHost != "" {
+		t.Fatalf("loopback should not be accepted as a remote host choice: %q", settings.mcpRemoteHost)
+	}
+}
+
+func TestAIMCPConfigUsesRemoteMasterOnlyWhenEnabled(t *testing.T) {
+	state := &State{}
+	state.ai.settings.mcpEnabled = true
+	state.ai.mcpAddr = "127.0.0.1:17890"
+	state.ai.mcpRemoteAddr = "192.168.1.10:17890"
+	state.ai.mcpToken = mcp.GenerateToken()
+	if got := state.aiMCPConfigURL(); got != state.aiMCPURL() || !state.aiMCPConfigReady() {
+		t.Fatalf("default config URL = %q, local %q, ready %v; want local and ready", got, state.aiMCPURL(), state.aiMCPConfigReady())
+	}
+	if got := state.aiMCPConfigPreviewURL(); got != state.aiMCPRemoteURL() || state.aiMCPConfigPreviewCopyReady() {
+		t.Fatalf("default remote preview = %q, copy-ready %v; want selected remote URL and a named-token template", got, state.aiMCPConfigPreviewCopyReady())
+	}
+	state.ai.settings.allowRemoteMaster = true
+	if got := state.aiMCPConfigURL(); got != state.aiMCPRemoteURL() || !state.aiMCPConfigReady() {
+		t.Fatalf("enabled config URL = %q, remote %q, ready %v; want remote and ready", got, state.aiMCPRemoteURL(), state.aiMCPConfigReady())
+	}
+	if !state.aiMCPConfigPreviewCopyReady() {
+		t.Fatal("enabled remote master access should use the selected address with the master-token configuration")
+	}
+
+	state.ai.mcpAddr = ""
+	state.ai.settings.allowRemoteMaster = false
+	if state.aiMCPConfigReady() {
+		t.Fatal("remote endpoint without an available local master endpoint must not be exported while the setting is off")
+	}
+	if !state.aiMCPConfigPreviewReady() || state.aiMCPConfigPreviewURL() != state.aiMCPRemoteURL() {
+		t.Fatalf("remote endpoint preview = %q, ready %v; want a remote named-client preview", state.aiMCPConfigPreviewURL(), state.aiMCPConfigPreviewReady())
+	}
+	state.ai.settings.allowRemoteMaster = true
+	if !state.aiMCPConfigReady() || state.aiMCPConfigURL() != state.aiMCPRemoteURL() {
+		t.Fatal("enabled remote master access should allow the remote endpoint configuration")
+	}
+	state.ai.settings.allowRemoteMaster = false
+	state.ai.mcpAddr = "127.0.0.1:17890"
+	state.ai.mcpRemoteAddr = "127.0.0.1:17890"
+	if !state.aiMCPConfigPreviewCopyReady() {
+		t.Fatal("loopback fallback should keep the local master-token configuration available")
+	}
+}
+
+func TestAIMCPRemoteMasterSettingConfirmsAndPersists(t *testing.T) {
+	dir := t.TempDir()
+	state := newTestState(t, Options{
+		StatePath: filepath.Join(dir, "config.db"), KnownHostsPath: filepath.Join(dir, "known_hosts"),
+		AIStorePath: filepath.Join(dir, "ai.db"),
+	})
+	state.activeSection = sectionSettings
+	state.selectSettingsCategory(settingsMCP)
+	if _, err := state.aiStore(); err != nil {
+		t.Fatal(err)
+	}
+	db := state.ai.store
+	setting := func() (string, bool) {
+		t.Helper()
+		value, ok, err := db.Setting("ai.mcp.allow_remote_master")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value, ok
+	}
+	if state.ai.settings.allowRemoteMaster {
+		t.Fatal("remote master-token access should be disabled by default")
+	}
+	if _, exists := setting(); exists {
+		t.Fatal("default-off setting should not need a database record")
+	}
+
+	state.aiSettingsClick(hitAISetMCPRemoteMaster)
+	if state.ai.cfg.dialog != aiDialogMCPRemoteMaster {
+		t.Fatalf("opening the remote master switch set dialog %v, want confirmation", state.ai.cfg.dialog)
+	}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 900})
+	var texts []string
+	for _, painted := range canvas.Texts() {
+		texts = append(texts, painted.Value)
+	}
+	messages := state.messages.AISettings
+	if !contains(texts, messages.MCPRemoteMasterTitle) || !contains(texts, messages.MCPRemoteMasterConfirm) {
+		t.Fatalf("remote master confirmation did not paint its title and action: %q", texts)
+	}
+	state.aiSettingsClick(hitAISetConfirmCancel)
+	if state.ai.settings.allowRemoteMaster || state.ai.cfg.dialog != aiDialogNone {
+		t.Fatal("canceling remote master confirmation changed the setting")
+	}
+	if _, exists := setting(); exists {
+		t.Fatal("canceling remote master confirmation wrote the setting")
+	}
+
+	state.aiSettingsClick(hitAISetMCPRemoteMaster)
+	state.aiSettingsClick(hitAISetConfirmAction)
+	if !state.ai.settings.allowRemoteMaster {
+		t.Fatal("confirming remote master access did not update live settings")
+	}
+	if value, exists := setting(); !exists || value != "on" {
+		t.Fatalf("persisted setting = %q, exists %v; want on", value, exists)
+	}
+
+	state.aiSettingsClick(hitAISetMCPRemoteMaster)
+	if state.ai.settings.allowRemoteMaster {
+		t.Fatal("turning remote master access off did not update live settings")
+	}
+	if value, exists := setting(); !exists || value != "off" {
+		t.Fatalf("persisted setting = %q, exists %v; want off", value, exists)
+	}
+}
 
 func TestMCPRemoteHostAndLocalEndpointURL(t *testing.T) {
 	// Local endpoint keeps wildcard binds on loopback so master-token clients work,
@@ -46,12 +169,12 @@ func TestMCPRemoteHostAndLocalEndpointURL(t *testing.T) {
 	if got := mcpLocalEndpointURL(&net.TCPAddr{IP: net.ParseIP("fd00::12"), Port: 17890}); got != "" {
 		t.Fatalf("specific non-loopback IPv6 local URL = %q, want empty", got)
 	}
-	if got := mcpRemoteEndpointURL(&net.TCPAddr{IP: net.ParseIP("192.168.50.12"), Port: 17890}); got != "http://192.168.50.12:17890/mcp" {
+	if got := mcpRemoteEndpointURL(&net.TCPAddr{IP: net.ParseIP("192.168.50.12"), Port: 17890}, ""); got != "http://192.168.50.12:17890/mcp" {
 		t.Fatalf("specific non-loopback remote URL = %q, want http://192.168.50.12:17890/mcp", got)
 	}
 
 	// Remote host resolves 0.0.0.0 to LAN IPv4 (fallback 127.0.0.1).
-	got := mcpRemoteHost(net.ParseIP("0.0.0.0"), func() []net.IP {
+	got := mcpRemoteHost(net.ParseIP("0.0.0.0"), "", func() []net.IP {
 		return []net.IP{
 			net.ParseIP("127.0.0.1"),
 			net.ParseIP("169.254.1.2"),
@@ -62,42 +185,52 @@ func TestMCPRemoteHostAndLocalEndpointURL(t *testing.T) {
 	if got != "192.168.50.12" {
 		t.Fatalf("got %q, want 192.168.50.12", got)
 	}
-	if fb4 := mcpRemoteHost(net.ParseIP("0.0.0.0"), func() []net.IP {
+	choices := mcpRemoteHostChoices(net.ParseIP("0.0.0.0"), func() []net.IP {
+		return []net.IP{
+			net.ParseIP("10.0.0.12"), net.ParseIP("192.168.50.12"),
+			net.ParseIP("169.254.1.2"), net.ParseIP("fe80::1"),
+			net.ParseIP("192.168.50.12"), net.ParseIP("2001:db8::12"),
+		}
+	})
+	if !slices.Equal(choices, []string{"10.0.0.12", "192.168.50.12"}) {
+		t.Fatalf("IPv4 wildcard choices = %v, want all distinct non-link-local IPv4 addresses", choices)
+	}
+	if selected := mcpRemoteHost(net.ParseIP("0.0.0.0"), "192.168.50.12", func() []net.IP {
+		t.Fatal("a valid saved address should not enumerate interfaces again")
+		return nil
+	}); selected != "192.168.50.12" {
+		t.Fatalf("selected remote IPv4 = %q", selected)
+	}
+	if fb4 := mcpRemoteHost(net.ParseIP("0.0.0.0"), "", func() []net.IP {
 		return []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("169.254.10.20")}
 	}); fb4 != "127.0.0.1" {
 		t.Fatalf("0.0.0.0 fallback got %q, want 127.0.0.1", fb4)
 	}
 
 	// IPv6 wildcard :: prefers LAN IPv4, then non-loopback IPv6, then ::1 (never 127.0.0.1).
-	if v6 := mcpRemoteHost(net.ParseIP("::"), func() []net.IP {
+	if v6 := mcpRemoteHost(net.ParseIP("::"), "", func() []net.IP {
 		return []net.IP{net.ParseIP("fe80::1"), net.ParseIP("2001:db8::9"), net.ParseIP("fd00::42")}
 	}); v6 != "fd00::42" {
 		t.Fatalf(":: IPv6-only got %q, want fd00::42", v6)
 	}
-	if fb6 := mcpRemoteHost(net.ParseIP("::"), func() []net.IP {
+	if choices := mcpRemoteHostChoices(net.ParseIP("::"), func() []net.IP {
+		return []net.IP{net.ParseIP("10.0.0.12"), net.ParseIP("fd00::42"), net.ParseIP("fe80::1")}
+	}); !slices.Equal(choices, []string{"10.0.0.12", "fd00::42"}) {
+		t.Fatalf("IPv6 wildcard choices = %v, want all routable interface families", choices)
+	}
+	if fb6 := mcpRemoteHost(net.ParseIP("::"), "", func() []net.IP {
 		return []net.IP{net.ParseIP("::1"), net.ParseIP("fe80::1")}
 	}); fb6 != "::1" {
 		t.Fatalf(":: fallback got %q, want ::1", fb6)
 	}
 
 	// Explicit IP returns itself.
-	if explicit := mcpRemoteHost(net.ParseIP("127.0.0.1"), func() []net.IP {
+	if explicit := mcpRemoteHost(net.ParseIP("127.0.0.1"), "", func() []net.IP {
 		return []net.IP{net.ParseIP("192.168.50.12")}
 	}); explicit != "127.0.0.1" {
 		t.Fatalf("explicit got %q, want 127.0.0.1", explicit)
 	}
 
-	// Virtual bridge interface filter.
-	for _, virt := range []string{"docker0", "br-1234", "veth0a1b", "virbr0", "vmnet8", "bridge0", "awdl0", "llw0"} {
-		if !isVirtualInterfaceName(virt) {
-			t.Errorf("expected %q to be treated as virtual", virt)
-		}
-	}
-	for _, phys := range []string{"en0", "eth0", "wlan0", "ens33"} {
-		if isVirtualInterfaceName(phys) {
-			t.Errorf("expected %q not to be treated as virtual", phys)
-		}
-	}
 }
 
 func TestAIHubListenZeroReplacesDisplayURLAndReconfigures(t *testing.T) {
@@ -135,6 +268,24 @@ func TestAIHubListenZeroReplacesDisplayURLAndReconfigures(t *testing.T) {
 	if remoteAddr == "" || strings.Contains(remoteAddr, "0.0.0.0") || strings.Contains(remoteAddr, "[::]") {
 		t.Fatalf("remote URL must not expose unspecified IP: %q", remoteAddr)
 	}
+	remoteChoices := mcpRemoteHostChoices(net.ParseIP("0.0.0.0"), localInterfaceIPs)
+	if len(remoteChoices) > 0 {
+		selected := remoteChoices[len(remoteChoices)-1]
+		firstServer := hub.server
+		if err := db.SetSetting("ai.mcp.remote_host", selected); err != nil {
+			t.Fatal(err)
+		}
+		if err := hub.Reconfigure(); err != nil {
+			t.Fatal(err)
+		}
+		if hub.server != firstServer {
+			t.Fatal("changing the advertised remote IP restarted the MCP listener")
+		}
+		want := mcpRemoteEndpointURL(&net.TCPAddr{IP: net.ParseIP("0.0.0.0"), Port: hub.port}, selected)
+		if got := hub.RemoteAddress(); got != want {
+			t.Fatalf("selected remote address = %q, want %q", got, want)
+		}
+	}
 
 	// End-to-end: connecting directly to hub.Address() with the master token returns 200.
 	pingBody := `{"jsonrpc":"2.0","id":1,"method":"ping"}`
@@ -161,7 +312,6 @@ func TestAIHubListenZeroReplacesDisplayURLAndReconfigures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := hub.server.Handler()
 	sendRemote := func(token string) int {
 		r := httptest.NewRequest(http.MethodPost, "http://192.168.1.10:17890"+mcp.Path, strings.NewReader(pingBody))
 		r.Host = "192.168.1.10:17890"
@@ -169,23 +319,77 @@ func TestAIHubListenZeroReplacesDisplayURLAndReconfigures(t *testing.T) {
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, r)
+		hub.server.Handler().ServeHTTP(rec, r)
 		return rec.Code
 	}
 	if code := sendRemote(hub.token); code != http.StatusForbidden {
 		t.Fatalf("remote master-token call returned %d, want 403", code)
+	}
+	if err := db.SetSetting("ai.mcp.allow_remote_master", "on"); err != nil {
+		t.Fatal(err)
+	}
+	firstServer := hub.server
+	if err := hub.Reconfigure(); err != nil {
+		t.Fatal(err)
+	}
+	if hub.server != firstServer {
+		t.Fatal("changing remote master-token policy replaced the HTTP server")
+	}
+	if code := func() int {
+		r := httptest.NewRequest(http.MethodPost, "http://192.168.1.10:17890"+mcp.Path, strings.NewReader(pingBody))
+		r.Host = "192.168.1.10:17890"
+		r.RemoteAddr = "192.168.1.50:54321"
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+hub.token)
+		rec := httptest.NewRecorder()
+		hub.server.Handler().ServeHTTP(rec, r)
+		return rec.Code
+	}(); code != http.StatusOK {
+		t.Fatalf("remote master-token call after enabling returned %d, want 200", code)
+	}
+	localRequest := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890"+mcp.Path, strings.NewReader(pingBody))
+	localRequest.Host = "127.0.0.1:17890"
+	localRequest.RemoteAddr = "127.0.0.1:54321"
+	localRequest.Header.Set("Content-Type", "application/json")
+	localRequest.Header.Set("Authorization", "Bearer "+hub.token)
+	localResponse := httptest.NewRecorder()
+	hub.server.Handler().ServeHTTP(localResponse, localRequest)
+	if localResponse.Code != http.StatusOK {
+		t.Fatalf("loopback master-token call after enabling returned %d, want 200", localResponse.Code)
 	}
 	if code := sendRemote(namedToken); code != http.StatusOK {
 		t.Fatalf("remote named-token call returned %d, want 200", code)
 	}
 
 	// Calling Reconfigure with unchanged settings keeps the running server.
-	firstServer := hub.server
+	firstServer = hub.server
 	if err := hub.Reconfigure(); err != nil {
 		t.Fatal(err)
 	}
 	if hub.server != firstServer {
 		t.Fatal("Reconfigure restarted server even though listen_host did not change")
+	}
+	if err := db.SetSetting("ai.mcp.allow_remote_master", "off"); err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Reconfigure(); err != nil {
+		t.Fatal(err)
+	}
+	if hub.server != firstServer {
+		t.Fatal("disabling remote master access replaced the HTTP server")
+	}
+	if code := sendRemote(hub.token); code != http.StatusForbidden {
+		t.Fatalf("remote master-token call after disabling returned %d, want 403", code)
+	}
+	localAfterDisable := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17890"+mcp.Path, strings.NewReader(pingBody))
+	localAfterDisable.Host = "127.0.0.1:17890"
+	localAfterDisable.RemoteAddr = "127.0.0.1:54321"
+	localAfterDisable.Header.Set("Content-Type", "application/json")
+	localAfterDisable.Header.Set("Authorization", "Bearer "+hub.token)
+	localAfterDisableResponse := httptest.NewRecorder()
+	hub.server.Handler().ServeHTTP(localAfterDisableResponse, localAfterDisable)
+	if localAfterDisableResponse.Code != http.StatusOK {
+		t.Fatalf("loopback master-token call after disabling returned %d, want 200", localAfterDisableResponse.Code)
 	}
 	// Changing listen_host back to loopback restarts the server and clears RemoteAddress.
 	if err := db.SetSetting("ai.mcp.listen_host", ""); err != nil {
@@ -855,9 +1059,15 @@ func TestAIMCPListenHostSettingsEditAndWarning(t *testing.T) {
 	if !strings.Contains(warning, "http://192.168.1.10:17890/mcp") {
 		t.Fatalf("0.0.0.0 warning missing separate remote URL: %q", warning)
 	}
-	if strings.Contains(warning, state.messages.AISettings.MCPListenHostSpecificIPNote) {
-		t.Fatalf("0.0.0.0 warning should not show specific-NIC note: %q", warning)
+	if !strings.Contains(warning, state.messages.AISettings.MCPRemoteNamedTokenNote) {
+		t.Fatalf("0.0.0.0 warning should require named tokens while master access is off: %q", warning)
 	}
+	state.ai.settings.allowRemoteMaster = true
+	warning = state.aiMCPListenHostWarning()
+	if !strings.Contains(warning, state.messages.AISettings.MCPRemoteMasterWarning) {
+		t.Fatalf("remote master access warning is not shown persistently: %q", warning)
+	}
+	state.ai.settings.allowRemoteMaster = false
 
 	// Binding a specific non-loopback single-NIC IP adds the specific-IP warning note.
 	state.aiBeginMCPListenHostEdit()
@@ -890,7 +1100,7 @@ func TestAIMCPListenHostSettingsEditAndWarning(t *testing.T) {
 	}
 }
 
-func TestAIMCPCopyDisabledOnSpecificNonLoopbackBindAndWorksOnWildcard(t *testing.T) {
+func TestAIMCPTemplateCopyOnSpecificBindAndMasterCopyOnWildcard(t *testing.T) {
 	dir := t.TempDir()
 	aiPath := filepath.Join(dir, "ai.db")
 	var clipboard string
@@ -924,45 +1134,105 @@ func TestAIMCPCopyDisabledOnSpecificNonLoopbackBindAndWorksOnWildcard(t *testing
 	if got := state.aiMCPRemoteURL(); got != "http://192.168.1.10:17890/mcp" {
 		t.Fatalf("remote URL = %q", got)
 	}
+	state.ai.settings.mcpEnabled = true
+	state.ai.mcpToken = token
+	if !state.aiMCPConfigPreviewReady() || state.aiMCPConfigReady() {
+		t.Fatalf("specific-IP bind should show a preview but not enable desktop-token copying (preview=%v copy=%v)", state.aiMCPConfigPreviewReady(), state.aiMCPConfigReady())
+	}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3600})
+	var masterToken, createClient gfx.Hit
+	for _, hit := range canvas.Hits() {
+		switch hit.ID {
+		case hitAISetMCPCopyToken:
+			masterToken = hit
+		case hitAISetMCPCreateClientToken:
+			createClient = hit
+		}
+	}
+	if masterToken.ID.IsZero() || !masterToken.Disabled || createClient.ID.IsZero() || createClient.Disabled {
+		t.Fatalf("remote bind token actions: master=%+v create client=%+v", masterToken, createClient)
+	}
+	preview := aiMCPConfig(aiMCPOpenCode, state.aiMCPConfigPreviewURL(), "NAMED_CLIENT_TOKEN", false)
+	if !strings.Contains(preview, "http://192.168.1.10:17890/mcp") || !strings.Contains(preview, "NAMED_CLIENT_TOKEN") || strings.Contains(preview, token) {
+		t.Fatalf("specific-IP preview should show the remote endpoint and named-token placeholder: %s", preview)
+	}
 	if warning := state.aiMCPListenHostWarning(); !strings.Contains(warning, state.messages.AISettings.MCPListenHostSpecificIPNote) ||
 		!strings.Contains(warning, "http://192.168.1.10:17890/mcp") {
 		t.Fatalf("specific-NIC warning missing note or remote URL: %q", warning)
 	}
-	for _, id := range []gfx.ID{hitAISetMCPCopy, hitAISetMCPCopyEntry, hitAISetMCPCopyURL} {
+	for _, test := range []struct {
+		id   gfx.ID
+		want string
+	}{
+		{id: hitAISetMCPCopy, want: "NAMED_CLIENT_TOKEN"},
+		{id: hitAISetMCPCopyEntry, want: "NAMED_CLIENT_TOKEN"},
+		{id: hitAISetMCPCopyURL, want: "http://192.168.1.10:17890/mcp"},
+	} {
 		clipboard = ""
-		state.aiSettingsClick(id)
-		if clipboard != "" {
-			t.Fatalf("click %v unexpectedly copied %q on specific non-loopback bind", id, clipboard)
+		state.aiSettingsClick(test.id)
+		if !strings.Contains(clipboard, test.want) || strings.Contains(clipboard, token) {
+			t.Fatalf("click %v copied %q, want a safe template or the remote URL", test.id, clipboard)
 		}
 	}
+	clipboard = ""
+	state.aiSettingsClick(hitAISetMCPCopyToken)
+	if clipboard != "" {
+		t.Fatalf("remote-only bind copied desktop master token %q", clipboard)
+	}
+	state.aiSettingsClick(hitAISetMCPCreateClientToken)
+	if state.ai.cfg.dialog != aiDialogHTTPClient {
+		t.Fatal("remote client-token action did not open the named-client grant form")
+	}
+	var clientDialog gfx.Canvas
+	state.Paint(&clientDialog, gfx.Size{Width: 1400, Height: 1800})
+	state.aiCloseDialog()
 	// Reset Token remains functional when bound to a specific non-loopback IP.
 	state.aiSettingsClick(hitAISetMCPReset)
 	if !state.ai.cfg.tokenReset || state.ai.mcpToken != "" {
 		t.Fatalf("reset token failed on specific non-loopback bind: tokenReset=%v token=%q", state.ai.cfg.tokenReset, state.ai.mcpToken)
 	}
 
-	// Regression: wildcard 0.0.0.0 keeps loopback local endpoint and copies 127.0.0.1 master-token config.
+	// A wildcard listener advertises the selected interface to remote clients.
 	state.ai.settings.mcpListenHost = "0.0.0.0"
 	state.ai.mcpAddr = "127.0.0.1:17890"
 	state.ai.mcpRemoteAddr = "192.168.1.10:17890"
+	selectedRemote := "192.168.1.10"
+	if choices := state.aiMCPRemoteHostChoices(); len(choices) > 1 {
+		selectedRemote = choices[0]
+		state.ai.settings.mcpRemoteHost = selectedRemote
+		state.ai.mcpRemoteAddr = selectedRemote + ":17890"
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: 1400, Height: 3600})
+		if _, ok := hitByID(&canvas, hitAISetMCPRemoteHost); !ok {
+			t.Fatal("0.0.0.0 settings did not show the remote IP selector")
+		}
+	}
 	state.ai.mcpToken = token
 	if !state.aiMCPLocalReady() {
 		t.Fatal("0.0.0.0 bind should keep local master-token endpoint ready")
 	}
+	remoteURL := "http://" + selectedRemote + ":17890/mcp"
 	clipboard = ""
 	state.aiSettingsClick(hitAISetMCPCopy)
-	if !strings.Contains(clipboard, "http://127.0.0.1:17890/mcp") || !strings.Contains(clipboard, "Bearer "+token) || strings.Contains(clipboard, "192.168.1.10") {
+	if !strings.Contains(clipboard, remoteURL) || !strings.Contains(clipboard, "NAMED_CLIENT_TOKEN") || strings.Contains(clipboard, token) {
 		t.Fatalf("0.0.0.0 copy produced unexpected config: %q", clipboard)
 	}
 	clipboard = ""
 	state.aiSettingsClick(hitAISetMCPCopyEntry)
-	if !strings.Contains(clipboard, "http://127.0.0.1:17890/mcp") || !strings.Contains(clipboard, "Bearer "+token) {
+	if !strings.Contains(clipboard, remoteURL) || !strings.Contains(clipboard, "NAMED_CLIENT_TOKEN") || strings.Contains(clipboard, token) {
 		t.Fatalf("0.0.0.0 copy entry produced unexpected config: %q", clipboard)
 	}
 	clipboard = ""
 	state.aiSettingsClick(hitAISetMCPCopyURL)
-	if clipboard != "http://127.0.0.1:17890/mcp" {
-		t.Fatalf("0.0.0.0 copy URL = %q, want http://127.0.0.1:17890/mcp", clipboard)
+	if clipboard != remoteURL {
+		t.Fatalf("0.0.0.0 copy URL = %q, want %s", clipboard, remoteURL)
+	}
+	state.ai.settings.allowRemoteMaster = true
+	clipboard = ""
+	state.aiSettingsClick(hitAISetMCPCopy)
+	if !strings.Contains(clipboard, remoteURL) || !strings.Contains(clipboard, "Bearer "+token) {
+		t.Fatalf("enabled remote master config = %q, want selected URL and master token", clipboard)
 	}
 }
 

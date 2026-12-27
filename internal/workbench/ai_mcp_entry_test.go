@@ -118,15 +118,24 @@ func TestMCPEntryControls(t *testing.T) {
 	for _, width := range []float32{320, 680} {
 		for _, client := range []aiMCPClient{aiMCPZCode, aiMCPCodex} {
 			cfg.mcpClient = client
-			for _, ready := range []bool{true, false} {
+			for _, scenario := range []struct {
+				preview bool
+				copy    bool
+			}{{preview: true, copy: true}, {preview: true}, {}} {
 				var canvas gfx.Canvas
 				canvas.SetTree(&tree)
 				page := settingsPage{state: state, width: width}
 				state.windowPage().Draw(&canvas, gfx.Rect{Width: width, Height: 1200}, func() {
-					state.paintAIMCPConfig(&page, "off", ready)
+					state.paintAIMCPConfig(&page, "off", scenario.preview, scenario.copy)
 				})
-				if ready && strings.Contains(strings.Join(cfg.mcpPreviewLines, ""), state.ai.mcpToken) {
+				if scenario.preview && len(cfg.mcpPreviewLines) == 0 {
+					t.Fatal("ready HTTP endpoint did not paint a configuration preview")
+				}
+				if scenario.preview && strings.Contains(strings.Join(cfg.mcpPreviewLines, ""), state.ai.mcpToken) {
 					t.Fatal("HTTP preview exposed the token")
+				}
+				if scenario.preview && !scenario.copy && !strings.Contains(strings.Join(cfg.mcpPreviewLines, ""), "NAMED_CLIENT_TOKEN") {
+					t.Fatal("HTTP template preview did not show the named-client token placeholder")
 				}
 				full, entry := gfx.Hit{}, gfx.Hit{}
 				for _, h := range canvas.Hits() {
@@ -137,18 +146,37 @@ func TestMCPEntryControls(t *testing.T) {
 						entry = h
 					}
 				}
-				if full.ID.IsZero() || full.Disabled == ready || entry.ID.IsZero() != (client == aiMCPCodex) {
-					t.Fatalf("wrong copy actions for client %v at %v (ready=%v)", client, width, ready)
+				if full.ID.IsZero() || full.Disabled == scenario.preview || entry.ID.IsZero() != (client == aiMCPCodex) {
+					t.Fatalf("wrong copy actions for client %v at %v (copyReady=%v)", client, width, scenario.copy)
 				}
 				if client == aiMCPCodex {
 					continue
 				}
 				a, b := full.Bounds, entry.Bounds
-				if entry.Disabled == ready || a.X < 0 || b.X < 0 || max(a.X+a.Width, b.X+b.Width) > width || (a.X+a.Width > b.X && a.Y+a.Height > b.Y) {
+				if entry.Disabled == scenario.preview || a.X < 0 || b.X < 0 || max(a.X+a.Width, b.X+b.Width) > width || (a.X+a.Width > b.X && a.Y+a.Height > b.Y) {
 					t.Fatalf("copy controls at width %v: full=%v entry=%v", width, a, b)
 				}
 			}
 		}
+	}
+}
+
+func TestMCPRemoteHostSelectorPaintsAsCombobox(t *testing.T) {
+	state := &State{pal: &darkPalette, theme: darkPalette.theme(), messages: i18n.For(i18n.English)}
+	state.ai.settings.mcpEnabled = true
+	state.ai.settings.mcpListenHost = "0.0.0.0"
+	state.ai.mcpAddr = "127.0.0.1:17890"
+	state.ai.mcpRemoteAddr = "192.168.1.10:17890"
+	state.ai.mcpToken = "test-token"
+	state.ai.mcpRemoteHostChoicesBind = "0.0.0.0"
+	state.ai.mcpRemoteHosts = []string{"10.0.0.12", "192.168.1.10"}
+	var canvas gfx.Canvas
+	canvas.SetTree(&tree)
+	state.windowPage().Draw(&canvas, gfx.Rect{Width: 1400, Height: 120}, func() {
+		state.declareAIMCPRemoteHostSelect()
+	})
+	if _, ok := hitByID(&canvas, hitAISetMCPRemoteHost); !ok {
+		t.Fatal("remote host combobox hit is missing")
 	}
 }
 

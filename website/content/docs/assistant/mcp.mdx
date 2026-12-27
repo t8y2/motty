@@ -32,6 +32,28 @@ fixed port, the server reports an error instead of silently switching ports.
 Automatic mode tries `17890` first and falls back to an available port; for
 example, `http://127.0.0.1:17890/mcp`.
 
+### Remote HTTP access
+
+Set **MCP listen address** to `0.0.0.0` to listen on every IPv4 interface, then
+choose the advertised client-facing address under **Remote access IP**. This
+choice does not restrict which interfaces listen. When bound to a single
+non-loopback IP, that address is used as the remote endpoint. Motty keeps
+the desktop master token loopback-only by default. To use that token remotely,
+explicitly enable **Allow remote
+use of the desktop master token** and confirm the risk warning. The switch is
+off by default and does not make a loopback listener remote-reachable.
+
+When the switch is off, use **Remote HTTP clients** in the same settings page
+to create a named client token with a selected host scope. A named token is
+shown only once after it is created or replaced; save it in the remote client's
+private configuration. Replacing a client name invalidates its previous token,
+and revoking it removes access immediately.
+
+The master token grants the complete HTTP MCP catalog at the current HTTP
+access level. Prefer a named client for remote use when a smaller host or tool
+scope is sufficient. Plain HTTP exposes credentials on the network; use a
+trusted LAN, VPN or tunnel, or a TLS reverse proxy.
+
 HTTP and the independent service each have their own client selection, preview
 and copy button. Their client choices are saved separately. HTTP configuration
 contains an endpoint and token; the independent configuration contains a program

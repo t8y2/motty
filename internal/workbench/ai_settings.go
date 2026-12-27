@@ -45,54 +45,74 @@ import (
 var aiSettingsHits = tree.Feature("ai-settings")
 
 var (
-	hitAISetProviderAdd    = tree.ID(aiSettingsHits, "ai-set-provider-add")
-	hitAISetProviderImport = tree.ID(aiSettingsHits, "ai-set-provider-import")
-	hitAISetImportSource   = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-source")) // preview, per source
-	hitAISetImportChoose   = tree.ID(aiSettingsHits, "ai-set-import-choose")
-	hitAISetImportBack     = tree.ID(aiSettingsHits, "ai-set-import-back")
-	hitAISetImportApply    = tree.ID(aiSettingsHits, "ai-set-import-apply")
-	hitAISetImportClose    = tree.ID(aiSettingsHits, "ai-set-import-close")
-	hitAISetImportList     = tree.ID(aiSettingsHits, "ai-set-import-list")            // scroll state and group hit
-	hitAISetImportRow      = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-row")) // select, per candidate
-	hitAISetFormDismiss    = tree.ID(aiSettingsHits, "ai-set-form-dismiss")
-	hitAISetFormClose      = tree.ID(aiSettingsHits, "ai-set-form-close")
-	hitAISetFormCancel     = tree.ID(aiSettingsHits, "ai-set-form-cancel")
-	hitAISetFormSubmit     = tree.ID(aiSettingsHits, "ai-set-form-submit")
-	hitAISetFormName       = tree.ID(aiSettingsHits, "ai-set-form-name")
-	hitAISetFormPreset     = tree.ID(aiSettingsHits, "ai-set-form-preset")            // the field that opens the picker
-	hitAISetPresetRow      = tree.Sub(aiSettingsHits, tree.Name("ai-set-preset-row")) // choose, per preset
-	hitAISetPresetDismiss  = tree.ID(aiSettingsHits, "ai-set-preset-dismiss")
-	hitAISetFormURL        = tree.ID(aiSettingsHits, "ai-set-form-url")
-	hitAISetFormModelsURL  = tree.ID(aiSettingsHits, "ai-set-form-models-url")
-	hitAISetFormProxy      = tree.ID(aiSettingsHits, "ai-set-form-proxy")
-	hitAISetFormKey        = tree.ID(aiSettingsHits, "ai-set-form-key")
-	hitAISetFormGetKey     = tree.ID(aiSettingsHits, "ai-set-form-get-key")
-	hitAISetFormProxyHelp  = tree.ID(aiSettingsHits, "ai-set-form-proxy-help")
-	hitAISetFormFormatHelp = tree.ID(aiSettingsHits, "ai-set-form-format-help")
-	hitAISetFormCLIPath    = tree.ID(aiSettingsHits, "ai-set-form-cli-path")
-	hitAISetConfirmCancel  = tree.ID(aiSettingsHits, "ai-set-confirm-cancel")
-	hitAISetConfirmAction  = tree.ID(aiSettingsHits, "ai-set-confirm-action")
-	hitAISetFetchModels    = tree.ID(aiSettingsHits, "ai-set-fetch-models")
-	hitAISetModelSearch    = tree.ID(aiSettingsHits, "ai-set-model-search")
-	hitAISetModelInput     = tree.ID(aiSettingsHits, "ai-set-model-input")
-	hitAISetModelAdd       = tree.ID(aiSettingsHits, "ai-set-model-add")
-	hitAISetModelsExpand   = tree.ID(aiSettingsHits, "ai-set-models-expand")
-	hitAISetStepsMinus     = tree.ID(aiSettingsHits, "ai-set-steps-minus")
-	hitAISetStepsValue     = tree.ID(aiSettingsHits, "ai-set-steps-value")
-	hitAISetStepsPlus      = tree.ID(aiSettingsHits, "ai-set-steps-plus")
-	hitAISetRedact         = tree.ID(aiSettingsHits, "ai-set-redact")
-	hitAIInstructions      = tree.ID(aiSettingsHits, "ai-instructions")
-	hitAISaveInstructions  = tree.ID(aiSettingsHits, "ai-save-instructions")
-	hitAISetHistory        = tree.ID(aiSettingsHits, "ai-set-history")
-	hitAISetClearHistory   = tree.ID(aiSettingsHits, "ai-set-clear-history")
-	hitAISetMCPEnabled     = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
-	hitAISetMCPPort        = tree.ID(aiSettingsHits, "ai-set-mcp-port")
-	hitAISetMCPListenHost  = tree.ID(aiSettingsHits, "ai-set-mcp-listen-host")
-	hitAISetMCPCopyEntry   = tree.ID(aiSettingsHits, "ai-set-mcp-copy-entry")
-	hitAISetMCPCopy        = tree.ID(aiSettingsHits, "ai-set-mcp-copy")
-	hitAISetMCPCopyURL     = tree.ID(aiSettingsHits, "ai-set-mcp-copy-url")
-	hitAISetMCPCopyToken   = tree.ID(aiSettingsHits, "ai-set-mcp-copy-token")
-	hitAISetMCPReset       = tree.ID(aiSettingsHits, "ai-set-mcp-reset")
+	hitAISetProviderAdd              = tree.ID(aiSettingsHits, "ai-set-provider-add")
+	hitAISetProviderImport           = tree.ID(aiSettingsHits, "ai-set-provider-import")
+	hitAISetImportSource             = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-source")) // preview, per source
+	hitAISetImportChoose             = tree.ID(aiSettingsHits, "ai-set-import-choose")
+	hitAISetImportBack               = tree.ID(aiSettingsHits, "ai-set-import-back")
+	hitAISetImportApply              = tree.ID(aiSettingsHits, "ai-set-import-apply")
+	hitAISetImportClose              = tree.ID(aiSettingsHits, "ai-set-import-close")
+	hitAISetImportList               = tree.ID(aiSettingsHits, "ai-set-import-list")            // scroll state and group hit
+	hitAISetImportRow                = tree.Sub(aiSettingsHits, tree.Name("ai-set-import-row")) // select, per candidate
+	hitAISetFormDismiss              = tree.ID(aiSettingsHits, "ai-set-form-dismiss")
+	hitAISetFormClose                = tree.ID(aiSettingsHits, "ai-set-form-close")
+	hitAISetFormCancel               = tree.ID(aiSettingsHits, "ai-set-form-cancel")
+	hitAISetFormSubmit               = tree.ID(aiSettingsHits, "ai-set-form-submit")
+	hitAISetFormName                 = tree.ID(aiSettingsHits, "ai-set-form-name")
+	hitAISetFormPreset               = tree.ID(aiSettingsHits, "ai-set-form-preset")            // the field that opens the picker
+	hitAISetPresetRow                = tree.Sub(aiSettingsHits, tree.Name("ai-set-preset-row")) // choose, per preset
+	hitAISetPresetDismiss            = tree.ID(aiSettingsHits, "ai-set-preset-dismiss")
+	hitAISetFormURL                  = tree.ID(aiSettingsHits, "ai-set-form-url")
+	hitAISetFormModelsURL            = tree.ID(aiSettingsHits, "ai-set-form-models-url")
+	hitAISetFormProxy                = tree.ID(aiSettingsHits, "ai-set-form-proxy")
+	hitAISetFormKey                  = tree.ID(aiSettingsHits, "ai-set-form-key")
+	hitAISetFormGetKey               = tree.ID(aiSettingsHits, "ai-set-form-get-key")
+	hitAISetFormProxyHelp            = tree.ID(aiSettingsHits, "ai-set-form-proxy-help")
+	hitAISetFormFormatHelp           = tree.ID(aiSettingsHits, "ai-set-form-format-help")
+	hitAISetFormCLIPath              = tree.ID(aiSettingsHits, "ai-set-form-cli-path")
+	hitAISetConfirmCancel            = tree.ID(aiSettingsHits, "ai-set-confirm-cancel")
+	hitAISetConfirmAction            = tree.ID(aiSettingsHits, "ai-set-confirm-action")
+	hitAISetFetchModels              = tree.ID(aiSettingsHits, "ai-set-fetch-models")
+	hitAISetModelSearch              = tree.ID(aiSettingsHits, "ai-set-model-search")
+	hitAISetModelInput               = tree.ID(aiSettingsHits, "ai-set-model-input")
+	hitAISetModelAdd                 = tree.ID(aiSettingsHits, "ai-set-model-add")
+	hitAISetModelsExpand             = tree.ID(aiSettingsHits, "ai-set-models-expand")
+	hitAISetStepsMinus               = tree.ID(aiSettingsHits, "ai-set-steps-minus")
+	hitAISetStepsValue               = tree.ID(aiSettingsHits, "ai-set-steps-value")
+	hitAISetStepsPlus                = tree.ID(aiSettingsHits, "ai-set-steps-plus")
+	hitAISetRedact                   = tree.ID(aiSettingsHits, "ai-set-redact")
+	hitAIInstructions                = tree.ID(aiSettingsHits, "ai-instructions")
+	hitAISaveInstructions            = tree.ID(aiSettingsHits, "ai-save-instructions")
+	hitAISetHistory                  = tree.ID(aiSettingsHits, "ai-set-history")
+	hitAISetClearHistory             = tree.ID(aiSettingsHits, "ai-set-clear-history")
+	hitAISetMCPEnabled               = tree.ID(aiSettingsHits, "ai-set-mcp-enabled")
+	hitAISetMCPRemoteMaster          = tree.ID(aiSettingsHits, "ai-set-mcp-remote-master")
+	hitAISetMCPPort                  = tree.ID(aiSettingsHits, "ai-set-mcp-port")
+	hitAISetMCPListenHost            = tree.ID(aiSettingsHits, "ai-set-mcp-listen-host")
+	hitAISetMCPRemoteHost            = tree.ID(aiSettingsHits, "ai-set-mcp-remote-host")
+	hitAISetMCPCreateClientToken     = tree.ID(aiSettingsHits, "ai-set-mcp-create-client-token")
+	hitAISetMCPCopyEntry             = tree.ID(aiSettingsHits, "ai-set-mcp-copy-entry")
+	hitAISetMCPCopy                  = tree.ID(aiSettingsHits, "ai-set-mcp-copy")
+	hitAISetMCPCopyURL               = tree.ID(aiSettingsHits, "ai-set-mcp-copy-url")
+	hitAISetMCPCopyToken             = tree.ID(aiSettingsHits, "ai-set-mcp-copy-token")
+	hitAISetMCPReset                 = tree.ID(aiSettingsHits, "ai-set-mcp-reset")
+	hitAISetHTTPClientAdd            = tree.ID(aiSettingsHits, "ai-set-http-client-add")
+	hitAISetHTTPClientEdit           = tree.Sub(aiSettingsHits, tree.Name("ai-set-http-client-edit"))
+	hitAISetHTTPClientRevoke         = tree.Sub(aiSettingsHits, tree.Name("ai-set-http-client-revoke"))
+	hitAISetHTTPClientCopyToken      = tree.ID(aiSettingsHits, "ai-set-http-client-copy-token")
+	hitAISetHTTPClientCopyConfig     = tree.ID(aiSettingsHits, "ai-set-http-client-copy-config")
+	hitAISetHTTPClientFormName       = tree.ID(aiSettingsHits, "ai-set-http-client-form-name")
+	hitAISetHTTPClientFormTools      = tree.ID(aiSettingsHits, "ai-set-http-client-form-tools")
+	hitAISetHTTPClientHost           = tree.Sub(aiSettingsHits, tree.Name("ai-set-http-client-host"))
+	hitAISetHTTPClientFormShell      = tree.ID(aiSettingsHits, "ai-set-http-client-form-shell")
+	hitAISetHTTPClientFormSudo       = tree.ID(aiSettingsHits, "ai-set-http-client-form-sudo")
+	hitAISetHTTPClientFormNoPassword = tree.ID(aiSettingsHits, "ai-set-http-client-form-nopasswd")
+	hitAISetHTTPClientFormSubmit     = tree.ID(aiSettingsHits, "ai-set-http-client-form-submit")
+	hitAISetHTTPClientFormCancel     = tree.ID(aiSettingsHits, "ai-set-http-client-form-cancel")
+	hitAISetHTTPClientTokenClose     = tree.ID(aiSettingsHits, "ai-set-http-client-token-close")
+	hitAISetHTTPClientTokenCopy      = tree.ID(aiSettingsHits, "ai-set-http-client-token-copy")
+	hitAISetHTTPClientTokenConfig    = tree.ID(aiSettingsHits, "ai-set-http-client-token-config")
+	hitAISetHTTPClientTokenTest      = tree.ID(aiSettingsHits, "ai-set-http-client-token-test")
 )
 
 // Rows of the provider and model lists have a block of identities each.
@@ -132,10 +152,14 @@ const (
 	aiDialogCLIConfirm
 	aiDialogImport
 	aiDialogMCPAllowAll
+	aiDialogMCPRemoteMaster
 	aiDialogAgentAllowAll
 	aiDialogProbe
 	aiDialogModelReasoning
 	aiDialogRouteRule
+	aiDialogHTTPClient
+	aiDialogHTTPClientToken
+	aiDialogHTTPClientRevoke
 )
 
 // aiModelFilter specifies the filtering condition for models of a provider.
@@ -236,17 +260,20 @@ type aiSettingsUI struct {
 	modelsExpanded bool   // show all filtered models
 	// modelsStacked says the last paint put the models' filter and sort on
 	// rows of their own, the page being too narrow for both on one.
-	modelsStacked      bool
-	modelFilter        aiModelFilter
-	modelSort          aiModelSort
-	modelSearch        text.Editor
-	modelSearchLast    string
-	instructions       string
-	modelInput         text.Editor
-	stepsInput         text.Editor
-	mcpPortInput       text.Editor
-	mcpListenHostInput text.Editor
-	agentCmdInput      text.Editor
+	modelsStacked              bool
+	modelFilter                aiModelFilter
+	modelSort                  aiModelSort
+	modelSearch                text.Editor
+	modelSearchLast            string
+	instructions               string
+	modelInput                 text.Editor
+	stepsInput                 text.Editor
+	mcpPortInput               text.Editor
+	mcpListenHostInput         text.Editor
+	mcpRemoteHostChoice        string
+	mcpRemoteHostChoiceSetting string
+	mcpRemoteHostChoiceReady   bool
+	agentCmdInput              text.Editor
 	// Field handles are bound once before the page declares them.
 	modelSearchField, modelField, stepsField, mcpPortField, mcpListenHostField, agentCmdField ui.Field
 	// stepsEditing says the step field is being typed into; the stored setting
@@ -271,32 +298,55 @@ type aiSettingsUI struct {
 	probeConcurrency int
 	probeTimeout     time.Duration
 
-	fetch              *aiFetch
-	fetched            bool // a fetch ended: with fetchCount models, or fetchErr
-	fetchCount         int
-	fetchErr           string
-	fetchUnsupported   bool
-	modelErr           string
-	probeErrModel      string
-	notice             string // why the last change could not be stored
-	clearedDone        bool
-	copied             aiCopyState
-	copyTarget         gfx.ID
-	mcpClient          aiMCPClient
-	mcpVia             mcpVia // which client configuration the MCP page shows
-	mcpPortError       bool   // the port last typed was refused
-	mcpListenHostError bool   // the listen address last typed was refused
-	mcpPreviewLines    []string
-	agentClient        aiMCPClient
-	agentPreviewLines  []string
-	agentProgram       string
-	agentDataDir       string
-	agentPreviewClient aiMCPClient
-	agentPreviewCmd    string
-	agentPreviewConfig string
-	agentHostsView     agentHostsViewUI
-	tokenReset         bool
-	loadPosted         bool // the first load was queued from a paint
+	fetch                    *aiFetch
+	fetched                  bool // a fetch ended: with fetchCount models, or fetchErr
+	fetchCount               int
+	fetchErr                 string
+	fetchUnsupported         bool
+	modelErr                 string
+	probeErrModel            string
+	notice                   string // why the last change could not be stored
+	clearedDone              bool
+	copied                   aiCopyState
+	copyTarget               gfx.ID
+	mcpClient                aiMCPClient
+	mcpVia                   mcpVia // which client configuration the MCP page shows
+	mcpPortError             bool   // the port last typed was refused
+	mcpListenHostError       bool   // the listen address last typed was refused
+	mcpPreviewLines          []string
+	agentClient              aiMCPClient
+	agentPreviewLines        []string
+	agentProgram             string
+	agentDataDir             string
+	agentPreviewClient       aiMCPClient
+	agentPreviewCmd          string
+	agentPreviewConfig       string
+	agentHostsView           agentHostsViewUI
+	httpClients              []HTTPClientInfo
+	httpClientsLoaded        bool
+	httpClientName           text.Editor
+	httpClientNameField      ui.Field
+	httpClientTools          text.Editor
+	httpClientToolsField     ui.Field
+	httpClientNameBound      bool
+	httpClientToolsBound     bool
+	httpClientScope          int
+	httpClientAccess         string
+	httpClientAllowShell     bool
+	httpClientAllowSudo      bool
+	httpClientSudoNoPassword bool
+	httpClientEditName       string
+	httpClientRevokeName     string
+	httpClientToken          string
+	httpClientTokenName      string
+	httpClientTokenClient    HTTPClientInfo
+	httpClientError          string
+	httpClientProbeStatus    string
+	httpClientProbeRunning   bool
+	httpClientProbeSeq       uint64
+	httpClientHostIDs        []string
+	tokenReset               bool
+	loadPosted               bool // the first load was queued from a paint
 
 	// The provider import dialog. The candidates carry credentials until the
 	// dialog closes or the import ends; only key presence is ever painted.
@@ -364,6 +414,8 @@ func (state *State) aiSettingsOpened() {
 	}
 	if state.settingsCategory == settingsAssistant {
 		state.aiAutoFetchModels()
+	} else if state.settingsCategory == settingsMCP {
+		state.refreshHTTPClients()
 	}
 }
 
@@ -726,6 +778,12 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		}
 	case id == hitAISetMCPEnabled:
 		state.setMCPEnabled(!state.ai.settings.mcpEnabled)
+	case id == hitAISetMCPRemoteMaster && !browserPlatform():
+		if state.ai.settings.allowRemoteMaster {
+			state.aiPut("ai.mcp.allow_remote_master", "off")
+		} else {
+			cfg.dialog = aiDialogMCPRemoteMaster
+		}
 	case id == hitAISetMCPPort:
 		state.aiBeginMCPPortEdit()
 	case id == hitAISetMCPListenHost:
@@ -739,15 +797,23 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case state.aiAgentClick(id):
 	case id == hitAISetMCPCopy || id == hitAISetMCPCopyEntry:
 		entry := id == hitAISetMCPCopyEntry
-		if state.aiMCPLocalReady() && (!entry || cfg.mcpClient.serverPath() != "") {
-			state.aiCopyMCP(id, aiMCPConfig(cfg.mcpClient, state.aiMCPURL(), state.ai.mcpToken, entry))
+		if state.aiMCPConfigPreviewReady() && (!entry || cfg.mcpClient.serverPath() != "") {
+			endpoint, token := state.aiMCPConfigPreviewURL(), "NAMED_CLIENT_TOKEN"
+			if state.aiMCPConfigPreviewCopyReady() {
+				token = state.ai.mcpToken
+			}
+			state.aiCopyMCP(id, aiMCPConfig(cfg.mcpClient, endpoint, token, entry))
 		}
 	case id == hitAISetMCPCopyURL:
-		if state.aiMCPLocalReady() {
-			state.aiCopyMCP(id, state.aiMCPURL())
+		if state.aiMCPConfigPreviewReady() {
+			state.aiCopyMCP(id, state.aiMCPConfigPreviewURL())
 		}
 	case id == hitAISetMCPCopyToken:
-		state.aiCopyMCP(id, state.ai.mcpToken)
+		if state.aiMCPConfigReady() {
+			state.aiCopyMCP(id, state.ai.mcpToken)
+		}
+	case id == hitAISetMCPCreateClientToken:
+		state.openHTTPClientDialog("")
 	case id == hitAISetMCPReset:
 		if browserPlatform() {
 			if state.ai.settings.mcpEnabled && state.replaceWebToken(mcp.GenerateToken()) {
@@ -760,6 +826,17 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		if state.aiPut("ai.mcp.token", "") {
 			cfg.tokenReset = true
 			state.ai.mcpToken = "" // Wait for the hub to publish the replacement.
+		}
+	case id == hitAISetHTTPClientAdd:
+		state.openHTTPClientDialog("")
+	case id.Scope() == hitAISetHTTPClientEdit:
+		if index, ok := id.In(hitAISetHTTPClientEdit); ok && index < len(cfg.httpClients) {
+			state.openHTTPClientDialog(cfg.httpClients[index].Name)
+		}
+	case id.Scope() == hitAISetHTTPClientRevoke:
+		if index, ok := id.In(hitAISetHTTPClientRevoke); ok && index < len(cfg.httpClients) {
+			cfg.httpClientRevokeName = cfg.httpClients[index].Name
+			cfg.dialog = aiDialogHTTPClientRevoke
 		}
 	default:
 		return false
@@ -860,6 +937,15 @@ func (state *State) aiDialogClick(id gfx.ID) {
 				state.aiCloseDialog()
 			}
 		}
+	case aiDialogMCPRemoteMaster:
+		switch id {
+		case hitAISetConfirmCancel:
+			state.aiCloseDialog()
+		case hitAISetConfirmAction:
+			if state.aiPut("ai.mcp.allow_remote_master", "on") {
+				state.aiCloseDialog()
+			}
+		}
 	case aiDialogAgentAllowAll:
 		switch id {
 		case hitAISetConfirmCancel:
@@ -868,6 +954,59 @@ func (state *State) aiDialogClick(id gfx.ID) {
 			if state.aiPut(agentModeSetting, AgentModeAllowAll) {
 				state.aiCloseDialog()
 			}
+		}
+	case aiDialogHTTPClient:
+		switch id {
+		case hitAISetHTTPClientFormCancel, hitAISetFormDismiss, hitAISetFormClose:
+			state.aiCloseDialog()
+		case hitAISetHTTPClientFormShell:
+			cfg.httpClientAllowShell = !cfg.httpClientAllowShell
+		case hitAISetHTTPClientFormSudo:
+			cfg.httpClientAllowSudo, cfg.httpClientSudoNoPassword = !cfg.httpClientAllowSudo, false
+		case hitAISetHTTPClientFormNoPassword:
+			cfg.httpClientSudoNoPassword, cfg.httpClientAllowSudo = !cfg.httpClientSudoNoPassword, false
+		case hitAISetHTTPClientFormSubmit:
+			state.issueHTTPClientFromDialog()
+		default:
+			if index, ok := id.In(hitAISetHTTPClientHost); ok {
+				if host, found := state.hostByID(uint32(index)); found && host.isSSH() && state.agentHosts[host.CatalogID] {
+					state.toggleHTTPClientHost(host.CatalogID)
+					cfg.httpClientError = ""
+				}
+			}
+		}
+	case aiDialogHTTPClientToken:
+		switch id {
+		case hitAISetHTTPClientTokenClose, hitAISetFormDismiss, hitAISetFormClose:
+			cfg.httpClientProbeSeq++
+			cfg.httpClientProbeRunning = false
+			state.aiCloseDialog()
+		case hitAISetHTTPClientTokenCopy:
+			state.aiCopyText(id, cfg.httpClientToken)
+		case hitAISetHTTPClientTokenConfig:
+			if cfg.httpClientToken != "" {
+				endpoint := state.aiMCPRemoteURL()
+				if endpoint == "" {
+					endpoint = state.aiMCPURL()
+				}
+				server := map[string]any{
+					"type": "remote", "url": endpoint,
+					"headers": map[string]string{"Authorization": "Bearer " + cfg.httpClientToken},
+					"enabled": true, "oauth": false,
+				}
+				state.aiCopyText(id, aiMCPOpenCode.serverJSON(cfg.httpClientTokenName, server, false))
+			}
+		case hitAISetHTTPClientTokenTest:
+			state.testHTTPClientConnection()
+		}
+	case aiDialogHTTPClientRevoke:
+		switch id {
+		case hitAISetConfirmCancel:
+			state.aiCloseDialog()
+		case hitAISetConfirmAction:
+			name := cfg.httpClientRevokeName
+			state.aiCloseDialog()
+			state.revokeHTTPClient(name)
 		}
 	case aiDialogRouteRule:
 		if id == hitAISetFormClose || id == hitAISetFormCancel {
@@ -935,6 +1074,11 @@ func (state *State) aiImportDialogClick(id gfx.ID) {
 // API key first of all.
 func (state *State) aiCloseDialog() {
 	cfg := &state.ai.cfg
+	cfg.httpClientToken = ""
+	cfg.httpClientTokenName = ""
+	cfg.httpClientTokenClient = HTTPClientInfo{}
+	cfg.httpClientRevokeName = ""
+	cfg.httpClientError = ""
 	cfg.dialog, cfg.editID, cfg.deleteID, cfg.formErr, cfg.hadKey = aiDialogNone, "", "", "", false
 	cfg.loginID, cfg.loginDevice = "", false
 	cfg.keySaved, cfg.savedKey = false, ""
@@ -1016,7 +1160,7 @@ func (state *State) aiSettingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false
 	}
 	cfg := &state.ai.cfg
-	if cfg.dialog == aiDialogMCPAllowAll || cfg.dialog == aiDialogAgentAllowAll || cfg.dialog == aiDialogCLIConfirm {
+	if cfg.dialog == aiDialogMCPAllowAll || cfg.dialog == aiDialogMCPRemoteMaster || cfg.dialog == aiDialogAgentAllowAll || cfg.dialog == aiDialogCLIConfirm {
 		return gfx.EventResult{}, false // the alert's focus trap owns its keys
 	}
 	if cfg.dialog == aiDialogNone {
@@ -1145,6 +1289,10 @@ func (state *State) aiSettingsEditor(hit gfx.ID) *text.Editor {
 		return &cfg.proxyURL
 	case cfg.dialog == aiDialogProvider && hit == hitAISetFormKey && !store.IsCLIKind(cfg.kind):
 		return &cfg.apiKey
+	case cfg.dialog == aiDialogHTTPClient && hit == hitAISetHTTPClientFormName:
+		return &cfg.httpClientName
+	case cfg.dialog == aiDialogHTTPClient && hit == hitAISetHTTPClientFormTools:
+		return &cfg.httpClientTools
 	case hit == hitAISetMCPPort:
 		return &cfg.mcpPortInput
 	case hit == hitAISetMCPListenHost:
@@ -2082,6 +2230,26 @@ func (state *State) aiMCPURL() string {
 	return "http://" + state.ai.mcpAddr + mcp.Path
 }
 
+// aiMCPConfigURL picks the endpoint that matches the credential the settings
+// page is allowed to export: local master access by default, or the remote
+// endpoint only after the user enabled remote master-token access.
+func (state *State) aiMCPConfigURL() string {
+	if state.ai.settings.allowRemoteMaster && state.aiMCPRemoteURL() != "" {
+		return state.aiMCPRemoteURL()
+	}
+	return state.aiMCPURL()
+}
+
+// aiMCPConfigPreviewURL keeps a useful, redacted example visible for an
+// explicitly bound remote listener even when the master token cannot be copied
+// for remote use. A named client token can use this endpoint.
+func (state *State) aiMCPConfigPreviewURL() string {
+	if remoteURL := state.aiMCPRemoteURL(); remoteURL != "" {
+		return remoteURL
+	}
+	return state.aiMCPURL()
+}
+
 // aiMCPRemoteURL is the non-loopback address shown separately for remote named
 // clients when listening beyond loopback.
 func (state *State) aiMCPRemoteURL() string {
@@ -2100,6 +2268,25 @@ func (state *State) aiMCPReady() bool {
 // without a loopback endpoint and cannot accept the master token.
 func (state *State) aiMCPLocalReady() bool {
 	return state.aiMCPReady() && (browserPlatform() || state.ai.mcpAddr != "")
+}
+
+func (state *State) aiMCPConfigReady() bool {
+	if state.ai.settings.allowRemoteMaster && state.ai.mcpRemoteAddr != "" {
+		return state.aiMCPReady()
+	}
+	return state.aiMCPLocalReady()
+}
+
+func (state *State) aiMCPConfigPreviewReady() bool {
+	return state.aiMCPReady() && state.aiMCPConfigPreviewURL() != ""
+}
+
+func (state *State) aiMCPConfigPreviewCopyReady() bool {
+	remoteURL := state.aiMCPRemoteURL()
+	if remoteURL != "" && remoteURL != state.aiMCPURL() {
+		return state.ai.settings.allowRemoteMaster && state.aiMCPReady()
+	}
+	return state.aiMCPLocalReady()
 }
 
 func (state *State) aiCopyMCP(target gfx.ID, value string) {

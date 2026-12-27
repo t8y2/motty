@@ -77,8 +77,13 @@ const instructions = "Tools to inspect and operate the terminal sessions the use
 type Config struct {
 	// Token is the bearer token clients must present (at least 24 characters).
 	Token string
+	// ClientResolver resolves an additional bearer token. It can distinguish an
+	// invalid token from a valid client that is temporarily unavailable.
+	ClientResolver func(token string) ClientResolution
 	// ClientServer resolves an additional bearer token to its own tool catalog
 	// and session table. The selected server must accept that same token.
+	// Deprecated: use ClientResolver when a caller needs to report temporary
+	// unavailability separately from an invalid token.
 	ClientServer func(token string) *Server
 	// Gate supplies the gate for each tool call.
 	Gate func() gate.Gate
@@ -107,9 +112,20 @@ type Config struct {
 	OnToolsList func()
 }
 
+// ClientResolution is the result of resolving a named HTTP client token.
+// Valid tokens may still be unavailable while the owning application is locked
+// or has no window. Keeping that distinction prevents a valid credential from
+// being reported as an authentication failure.
+type ClientResolution struct {
+	Server      *Server
+	Valid       bool
+	Unavailable bool
+}
+
 // Server is the MCP HTTP server.
 type Server struct {
 	tokenHash          [sha256.Size]byte
+	clientResolver     func(string) ClientResolution
 	clientServer       func(string) *Server
 	gate               func() gate.Gate
 	name, ver          string
@@ -118,7 +134,7 @@ type Server struct {
 	timeout            time.Duration
 	dispatch           func(context.Context, string, []byte) gate.Result
 	allowRemote        bool
-	masterLoopbackOnly bool
+	masterLoopbackOnly atomic.Bool
 	onToolsList        func()
 
 	// catalog is the tools offered now. SetTools replaces it as a whole, so a
@@ -157,19 +173,20 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("mcp: Gate provider is required")
 	}
 	s := &Server{
-		tokenHash:          sha256.Sum256([]byte(cfg.Token)),
-		clientServer:       cfg.ClientServer,
-		gate:               cfg.Gate,
-		name:               cfg.ServerName,
-		ver:                cfg.Version,
-		maxBody:            cfg.MaxBody,
-		timeout:            cfg.CallTimeout,
-		dispatch:           cfg.Dispatch,
-		allowRemote:        cfg.AllowRemote,
-		masterLoopbackOnly: cfg.MasterLoopbackOnly,
-		onToolsList:        cfg.OnToolsList,
-		sessions:           make(map[string]uint64),
+		tokenHash:      sha256.Sum256([]byte(cfg.Token)),
+		clientResolver: cfg.ClientResolver,
+		clientServer:   cfg.ClientServer,
+		gate:           cfg.Gate,
+		name:           cfg.ServerName,
+		ver:            cfg.Version,
+		maxBody:        cfg.MaxBody,
+		timeout:        cfg.CallTimeout,
+		dispatch:       cfg.Dispatch,
+		allowRemote:    cfg.AllowRemote,
+		onToolsList:    cfg.OnToolsList,
+		sessions:       make(map[string]uint64),
 	}
+	s.masterLoopbackOnly.Store(cfg.MasterLoopbackOnly)
 	s.guidance = cfg.Instructions
 	if s.guidance == "" {
 		s.guidance = instructions
@@ -197,6 +214,13 @@ func New(cfg Config) (*Server, error) {
 	s.catalog.Store(catalog)
 	s.base, s.cancel = context.WithCancel(context.Background())
 	return s, nil
+}
+
+// SetMasterLoopbackOnly changes whether the primary token may be used by a
+// non-loopback client. It is safe to call while the server is serving and does
+// not disturb existing HTTP sessions or the listening socket.
+func (s *Server) SetMasterLoopbackOnly(on bool) {
+	s.masterLoopbackOnly.Store(on)
 }
 
 // toolCatalog is the tools a server offers: the tools/list reply and the names
@@ -337,17 +361,31 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	token := bearerToken(r.Header.Get("Authorization"))
 	if !s.authorized(token) {
-		if s.clientServer != nil && len(token) >= MinTokenLen {
-			if client := s.clientServer(token); client != nil && client.authorized(token) {
-				client.handleAuthorized(w, r)
-				return
+		if len(token) >= MinTokenLen {
+			if s.clientResolver != nil {
+				resolution := s.clientResolver(token)
+				if resolution.Valid {
+					if resolution.Unavailable {
+						http.Error(w, "MCP client temporarily unavailable", http.StatusServiceUnavailable)
+						return
+					}
+					if resolution.Server != nil && resolution.Server.authorized(token) {
+						resolution.Server.handleAuthorized(w, r)
+						return
+					}
+				}
+			} else if s.clientServer != nil {
+				if client := s.clientServer(token); client != nil && client.authorized(token) {
+					client.handleAuthorized(w, r)
+					return
+				}
 			}
 		}
 		w.Header().Set("WWW-Authenticate", `Bearer realm="motty-mcp"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if s.masterLoopbackOnly && !loopbackRemoteAddr(r.RemoteAddr) {
+	if s.masterLoopbackOnly.Load() && !loopbackRemoteAddr(r.RemoteAddr) {
 		http.Error(w, "master token is restricted to loopback clients; create a named client token with `motty mcp-serve --http-client <name> --all-hosts` for remote access", http.StatusForbidden)
 		return
 	}

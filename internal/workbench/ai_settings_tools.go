@@ -15,7 +15,7 @@ import (
 	"motty/internal/i18n"
 )
 
-var mcpSettingIDs = [...]string{"mcp_enabled", "mcp_mode", "mcp_port"}
+var mcpSettingIDs = [...]string{"mcp_enabled", "mcp_mode", "mcp_port", "mcp_allow_remote_master"}
 
 const externalMCPSettingsReason = "External MCP clients cannot change MCP settings because doing so may interrupt the current MCP connection. Change this setting in Motty or with the built-in AI assistant."
 

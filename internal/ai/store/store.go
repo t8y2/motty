@@ -882,6 +882,25 @@ func (s *Store) Setting(key string) (string, bool, error) {
 	return v, true, nil
 }
 
+// SettingsWithPrefix returns settings whose keys begin with prefix. It is used
+// for namespaced metadata such as named MCP client grants.
+func (s *Store) SettingsWithPrefix(prefix string) (map[string]string, error) {
+	rows, err := s.db.Query(`SELECT key, value FROM settings WHERE substr(key, 1, ?) = ?`, len(prefix), prefix)
+	if err != nil {
+		return nil, wrapDB(err)
+	}
+	defer rows.Close()
+	values := make(map[string]string)
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, wrapDB(err)
+		}
+		values[key] = value
+	}
+	return values, wrapDB(rows.Err())
+}
+
 // ReadSettingsFrom reads the requested keys in one query.
 func ReadSettingsFrom(s *Store, keys ...string) (map[string]string, error) {
 	values := make(map[string]string, len(keys))
