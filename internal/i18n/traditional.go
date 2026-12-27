@@ -5055,6 +5055,7 @@ var traditionalTriggers = TriggerMessages{
 	Import:        "匯入 .it2triggers", Export: "匯出所選觸發器",
 	ImportInvalid:   "請選擇 JSON .it2triggers 檔案。事件觸發器、Job 篩選、不支援的動作及無效引數或正則會被跳過。",
 	ImportResultFmt: "已匯入 %d 個觸發器，跳過 %d 個不支援、無效或超出數量限制的條目。",
+	ImportReview:    "匯入的執行本機指令、傳送文字和注入終端機資料規則已停用。請先檢查內容，再手動啟用。",
 	ExportResultFmt: "已匯出 %d 個觸發器，檔案包含傳送文字引數。",
 	Group:           "輸出觸發器",
 	Description:     "終端機輸出符合正規表示式時自動執行指定動作。",
