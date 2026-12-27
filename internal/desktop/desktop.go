@@ -101,7 +101,10 @@ const (
 	KeyF11
 	KeyF12
 	KeyShift
+	// KeyControl is the left Control key. Some applications, including
+	// VirtualBox, use the right one as a separate shortcut.
 	KeyControl
+	KeyControlRight
 	// KeyAlt is the left Alt key; KeyAltRight is the right one, which Windows
 	// reports as a key of its own (AltGr shares the physical key).
 	KeyAlt

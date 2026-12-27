@@ -965,8 +965,10 @@ func remoteModifier(key gfx.Key) (desktop.Key, bool) {
 	switch key {
 	case gfx.KeyShiftLeft, gfx.KeyShiftRight:
 		return desktop.KeyShift, true
-	case gfx.KeyControlLeft, gfx.KeyControlRight:
+	case gfx.KeyControlLeft:
 		return desktop.KeyControl, true
+	case gfx.KeyControlRight:
+		return desktop.KeyControlRight, true
 	case gfx.KeyAltLeft:
 		return desktop.KeyAlt, true
 	case gfx.KeyAltRight:
@@ -1194,7 +1196,8 @@ func (view *desktopView) releaseMetaBeforeTyping() {
 	if view.readOnly || !view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyMeta}, -1) {
 		return
 	}
-	controlHeld := view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyControl}, -1)
+	controlHeld := view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyControl}, -1) ||
+		view.remoteHolds(desktop.KeyEvent{Key: desktop.KeyControlRight}, -1)
 	if !controlHeld {
 		_ = view.session.SendKey(desktop.KeyEvent{Key: desktop.KeyControl, Down: true})
 	}
@@ -1647,7 +1650,7 @@ func (state *State) pasteDesktop(view *desktopView, event app.TextEvent) {
 		// Typing the paste as key events: Ctrl+V and Shift+Insert may already
 		// have sent their modifier to the server. Keep it in view.held for the
 		// next chord and the physical key-up.
-		for _, key := range []desktop.Key{desktop.KeyControl, desktop.KeyShift} {
+		for _, key := range []desktop.Key{desktop.KeyControl, desktop.KeyControlRight, desktop.KeyShift} {
 			if !view.remoteHolds(desktop.KeyEvent{Key: key}, -1) {
 				continue
 			}
