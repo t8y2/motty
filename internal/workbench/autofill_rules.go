@@ -105,6 +105,7 @@ type autofillAsk struct {
 	endpoint     sshconn.Endpoint
 	row, version uint64
 	inputSeq     uint64
+	exec         *aiExec
 	rule         *autofill.Rule
 	line         string
 }
@@ -178,7 +179,7 @@ func (state *State) scanAutofill(session *Session) {
 	row, version := screen.LiveCursorStamp()
 	state.autofillRules.ask = autofillAsk{
 		sessionID: session.ID, shell: t.shell, endpoint: session.endpoint,
-		row: row, version: version, inputSeq: t.execInputSeq, rule: rule, line: line,
+		row: row, version: version, inputSeq: t.execInputSeq, exec: t.exec, rule: rule, line: line,
 	}
 	state.modal = modalAutofillConfirm
 	state.modalSession = session.ID
@@ -273,7 +274,9 @@ func (ask autofillAsk) stillAtPrompt(session *Session) bool {
 	if t.transferHoldsInput || session.transfer.ownsRead || session.transferBusy() {
 		return false
 	}
-	if len(t.rx) != 0 || t.screen.Modes().AltScreen || t.scrolledBack() || t.execUnsettled && !t.execPromptReady() {
+	// An interrupt ends the watched command without advancing execInputSeq.
+	// A past interruption must not block a later, unrelated prompt.
+	if t.exec != ask.exec || len(t.rx) != 0 || t.screen.Modes().AltScreen || t.scrolledBack() {
 		return false
 	}
 	select {

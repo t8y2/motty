@@ -73,13 +73,19 @@ func TestAutofillConfirmationRechecksRuleAndPrompt(t *testing.T) {
 	for _, change := range []string{
 		"unchanged", "renamed", "disabled", "deleted", "scope", "host", "action",
 		"shell", "endpoint", "disconnected", "ended", "input", "new prompt", "pending output",
-		"transfer offered", "interrupted command",
+		"transfer offered", "interrupted command", "prompt after interruption",
 	} {
 		t.Run(change, func(t *testing.T) {
 			state, _ := totpTerminals(t)
 			session := &state.sessions[0]
 			term := session.term
 			shell := term.shell.(*fakeShell)
+			switch change {
+			case "interrupted command":
+				term.exec = &aiExec{sent: true}
+			case "prompt after interruption":
+				term.execUnsettled = true
+			}
 			term.screen.Write([]byte("Select:"))
 			term.autofill.Retry(state.now())
 			state.scanAutofill(session)
@@ -111,6 +117,7 @@ func TestAutofillConfirmationRechecksRuleAndPrompt(t *testing.T) {
 			case "transfer offered":
 				session.transfer.phase = transferOffered
 			case "interrupted command":
+				term.exec = nil
 				term.execUnsettled = true
 			case "disconnected":
 				session.disconnected = true
@@ -125,7 +132,7 @@ func TestAutofillConfirmationRechecksRuleAndPrompt(t *testing.T) {
 				state.restoreAutofill(saved)
 			}
 			state.clickAutofillConfirm(hitAutofillAllow)
-			wantApproval := change == "unchanged" || change == "renamed"
+			wantApproval := change == "unchanged" || change == "renamed" || change == "prompt after interruption"
 			want := ""
 			if wantApproval {
 				want = "1\r"
