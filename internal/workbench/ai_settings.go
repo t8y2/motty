@@ -2050,6 +2050,7 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 
 // aiClearHistory deletes every saved conversation and starts the panel afresh.
 func (state *State) aiClearHistory() {
+	state.settleGroupAIHistory()
 	cfg := &state.ai.cfg
 	db, err := state.aiStore()
 	if err == nil {
