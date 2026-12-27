@@ -327,3 +327,23 @@ func TestProxmoxListWheelScrollsGuests(t *testing.T) {
 		t.Fatalf("wheel did not move the list: %v", texts)
 	}
 }
+
+func TestProxmoxEscapeClosesTheEditor(t *testing.T) {
+	s, server := proxmoxUIFixture(t)
+	s.proxmoxServers = []proxmoxServer{server}
+	s.openProxmox()
+	s.proxmox.edit(server)
+	driver := modalEventDriver(t, s)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if s.modal != modalNone || s.proxmox.editing {
+		t.Fatalf("escape left modal %d editing %v", s.modal, s.proxmox.editing)
+	}
+}

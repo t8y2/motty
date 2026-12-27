@@ -89,7 +89,9 @@ func (state *State) declareProxmoxDialog() {
 		}
 	})
 	if dialog.Dismissed() {
-		state.closeModal()
+		// Escape dismisses during this paint. Resetting the form fields now
+		// nils the state the frame is about to measure.
+		ui.After(state.closeModal)
 	}
 }
 
