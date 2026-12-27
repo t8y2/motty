@@ -113,17 +113,22 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, useCache bool, open
 	}
 	primary, perr := conn.SessionClient(ctx)
 	dedicated := perr == nil && primary != client
+	var remote sftpclient.Remote
+	var cachedHit bool
 	if useCache && perr == nil {
 		if identity, usedPrimary, ok := conn.CachedFileEndpoint(primary, client, inputGen); ok {
-			remote, openErr := open(ctx, client)
-			if openErr == nil {
+			cachedHit = true
+			remote, err = open(ctx, client)
+			if err == nil {
 				endpoint := conn.NewFileSubsystem(client, inputGen, false, usedPrimary, identity)
 				live := sftpclient.WithLiveness(remote, func() bool { return conn.FileClientAlive(client) })
 				return sftpclient.WithEndpoint(live, endpoint), nil
 			}
 		}
 	}
-	remote, err := open(ctx, client)
+	if !cachedHit {
+		remote, err = open(ctx, client)
+	}
 	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
 		// The caller left. That says nothing about the transport.
 		return nil, err
