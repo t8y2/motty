@@ -993,6 +993,28 @@ func TestConnectPickerTreeRemembersFoldsAfterRestart(t *testing.T) {
 	}
 }
 
+func TestConnectPickerTreeKeepsUngroupedFoldThroughStartupSave(t *testing.T) {
+	_, options := newWorld(t)
+	saved := savedState{
+		Theme: "terminal", // Triggers a migration save before the host tree is rebuilt.
+		Hosts: []savedHost{
+			{Label: "grouped", Group: "team", Address: "grouped.example.com", User: "root", Port: 22},
+			{Label: "loose", Address: "loose.example.com", User: "root", Port: 22},
+		},
+		ConnectExpandedGroups: []string{""},
+	}
+	if err := saveState(options.StatePath, saved); err != nil {
+		t.Fatal(err)
+	}
+
+	newTestState(t, options)
+	reopened := newTestState(t, options)
+	reopened.openConnectPicker()
+	if !connectPickerVisibleLabelShown(reopened, "loose") {
+		t.Fatal("saving during startup lost the expanded unnamed bucket")
+	}
+}
+
 func TestConnectPickerTreeUngroupedBucketAndRecentFlat(t *testing.T) {
 	_, options := newWorld(t)
 	state := newTestState(t, options)

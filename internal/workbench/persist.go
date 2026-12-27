@@ -1134,8 +1134,13 @@ func (state *State) snapshotWithHosts(previousHosts []savedHost) savedState {
 		saved.SFTPBookmarks = append(saved.SFTPBookmarks, savedBookmark{Host: bookmark.host, Path: bookmark.path, Name: bookmark.name, Local: bookmark.local, Shared: bookmark.shared, Sync: bookmark.sync})
 	}
 	saved.SFTPLocalBookmarks = slices.Clone(state.sftpLocalBookmarks)
+	// The unnamed bucket has no group record. A startup migration can save
+	// before refreshHostGroups rebuilds it from the hosts.
+	if state.commandPalette.connectGroupExpanded(connectPickerUngroupedGroupKey) {
+		saved.ConnectExpandedGroups = append(saved.ConnectExpandedGroups, "")
+	}
 	for _, group := range state.hostGroups {
-		if state.commandPalette.connectGroupExpanded(connectPickerTreeGroupKey(group.Name)) {
+		if group.Name != "" && state.commandPalette.connectGroupExpanded(group.Name) {
 			saved.ConnectExpandedGroups = append(saved.ConnectExpandedGroups, group.Name)
 		}
 		saved.HostGroups = append(saved.HostGroups, savedHostGroup{Name: group.Name, Collapsed: !group.Expanded, Explicit: group.Explicit, Pinned: group.Pinned, Order: group.Order, HostGap: group.HostGap})
