@@ -137,13 +137,27 @@ func nfsACLCommand(target string, directory bool, revision, data string) string 
 	return cmd
 }
 
+// Keep local operation failures separate from verbatim server diagnostics.
+type nfsACLFailure uint8
+
+const (
+	_ nfsACLFailure = iota
+	nfsACLUnavailable
+	nfsACLInvalid
+	nfsACLTools
+	nfsACLRead
+	nfsACLStale
+	nfsACLVerify
+)
+
 type nfsACLDialog struct {
 	target            string
 	directory         bool
 	revision          string
 	entries, original []nfsACE
 	edit              *nfsACEEditor
-	problem           string
+	failure           nfsACLFailure
+	problem           string // Opaque diagnostic, never looked up in the catalog.
 	selectionText     string // Text the selection's byte offsets refer to.
 	saved             bool
 	applied           bool
@@ -181,7 +195,7 @@ func (state *State) runACL(view *sftpView, save bool) {
 	}
 	session, ok := state.sftpSession(view)
 	if !ok || !state.canOpenACL(view) || path.Join(view.path, view.dialogEntry.Name) != a.target {
-		a.problem = state.messages.SFTPUnavailable
+		a.failure, a.problem = nfsACLUnavailable, ""
 		return
 	}
 	var data, revision string
@@ -191,7 +205,7 @@ func (state *State) runACL(view *sftpView, save bool) {
 		}
 		data, revision = encodeNFSACL(a.entries), a.revision
 		if data == "" || len(data) > nfsACLMaxBytes {
-			a.problem = state.messages.ACL.Invalid
+			a.failure, a.problem = nfsACLInvalid, ""
 			return
 		}
 	}
@@ -199,7 +213,8 @@ func (state *State) runACL(view *sftpView, save bool) {
 	commands := state.sftpCommands(session, view)
 	results, notify := make(chan nfsACLResult, 1), state.notifyForView(session, view)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	a.pending, a.cancel, a.problem, a.saved = results, cancel, "", false
+	a.pending, a.cancel = results, cancel
+	a.failure, a.problem, a.saved = 0, "", false
 	go func() {
 		defer cancel()
 		var out []byte
@@ -235,7 +250,6 @@ func (state *State) pumpACL(view *sftpView) {
 	select {
 	case r := <-a.pending:
 		a.pending, a.cancel = nil, nil
-		m := state.messages.ACL
 		switch r.problem {
 		case "":
 			a.saved = a.revision != ""
@@ -248,23 +262,20 @@ func (state *State) pumpACL(view *sftpView) {
 				state.refreshSFTPDirectory(view, view.path)
 			}
 		case "error:tools":
-			a.problem = m.Tools
+			a.failure = nfsACLTools
 		case "error:read":
-			a.problem = m.Read
+			a.failure = nfsACLRead
 		case "error:stale":
-			a.problem = m.Stale
+			a.failure = nfsACLStale
 		case "invalid":
-			a.problem = m.Invalid
+			a.failure = nfsACLInvalid
 			if a.revision != "" {
-				a.problem = m.Verify
+				a.failure = nfsACLVerify
 			}
-		case "error:verify", "error:input":
-			a.problem = m.Verify
+		case "error:verify", "error:input", "error:write:":
+			a.failure = nfsACLVerify
 		default:
 			a.problem = strings.TrimPrefix(r.problem, "error:write:")
-			if a.problem == "" {
-				a.problem = m.Verify
-			}
 		}
 	default:
 	}
@@ -337,7 +348,7 @@ func (view *sftpView) editACE(index int) {
 		edit.rights[i] = strings.ContainsRune(e.rights, c)
 	}
 	a.edit = edit
-	a.problem, a.saved = "", false
+	a.failure, a.problem, a.saved = 0, "", false
 }
 
 func (edit *nfsACEEditor) entry(name string) nfsACE {

@@ -109,15 +109,29 @@ func (state *State) clickACL(view *sftpView, id gfx.ID) {
 	}
 	a.list.Select(i)
 	a.list.ScrollIntoView(i)
-	a.saved, a.problem = false, ""
+	a.failure, a.problem, a.saved = 0, "", false
 }
 
 func (state *State) declareACL(view *sftpView) {
 	a, m := view.acl, state.messages.ACL
 	problem := a.problem
+	switch a.failure {
+	case nfsACLUnavailable:
+		problem = state.messages.SFTPUnavailable
+	case nfsACLInvalid:
+		problem = m.Invalid
+	case nfsACLTools:
+		problem = m.Tools
+	case nfsACLRead:
+		problem = m.Read
+	case nfsACLStale:
+		problem = m.Stale
+	case nfsACLVerify:
+		problem = m.Verify
+	}
 	title := "NFSv4 ACL"
 	body := float32(80 + min(len(a.entries), 9)*36)
-	if a.problem != "" || a.saved {
+	if problem != "" || a.saved {
 		body += 42
 	}
 	focus := hitSFTPDialogCancel

@@ -89,6 +89,40 @@ func TestACLValidationWarningFollowsLanguage(t *testing.T) {
 	}
 }
 
+func TestACLOperationErrorsFollowLanguage(t *testing.T) {
+	state, session, fake, _ := openTestSFTP(t)
+	state.setLanguage(i18n.English)
+	fake.mu.Lock()
+	fake.runCommand = func(context.Context, string, int) ([]byte, error) {
+		return []byte("error:read\n"), errors.New("exit 1")
+	}
+	fake.mu.Unlock()
+	view := session.files
+	clickSFTPRow(t, state, view, "notes.txt")
+	state.Click(hitSFTPChmod)
+	state.Click(hitSFTPACL)
+	waitSFTP(t, state, session, func(v *sftpView) bool { return v.acl != nil && v.acl.pending == nil })
+	driver := modalEventDriverSize(t, state, 1400, 900)
+	check := func(want string) {
+		t.Helper()
+		if err := driver.Paint(); err != nil {
+			t.Fatal(err)
+		}
+		view.dialogErrorSelection.SelectAll()
+		if got := view.dialogErrorSelection.Text(); got != want {
+			t.Errorf("displayed ACL problem = %q, want %q", got, want)
+		}
+	}
+	check(state.messages.ACL.Read)
+	state.setLanguage(i18n.Russian)
+	check(state.messages.ACL.Read)
+	// A changed target must not start another read.
+	view.acl.target += ".moved"
+	state.runACL(view, false)
+	state.setLanguage(i18n.Chinese)
+	check(state.messages.SFTPUnavailable)
+}
+
 func TestACLReadErrorSurvivesLanguageChange(t *testing.T) {
 	state, session, fake, _ := openTestSFTP(t)
 	state.setLanguage(i18n.English)
