@@ -2976,7 +2976,7 @@ func TestSFTPLocateAfterZLELineInit(t *testing.T) {
 
 func TestSFTPLocateWaitsForErasedPrompt(t *testing.T) {
 	for _, change := range []string{
-		"none", "moved window", "new input", "queued output", "new prompt", "new listing",
+		"none", "moved window", "resize redraw", "new input", "queued output", "new prompt", "new listing",
 		"switch tab", "path edit", "menu", "bookmarks", "drop",
 	} {
 		t.Run(change, func(t *testing.T) {
@@ -2991,9 +2991,16 @@ func TestSFTPLocateWaitsForErasedPrompt(t *testing.T) {
 			state.typed(session, []byte("\x15"))
 			shell.say("\b\x1b[K")
 			state.Wake()
-			if change == "moved window" {
+			switch change {
+			case "moved window":
 				now = 0 // The destination window's clock just started.
 				state.configureTerminal(session)
+			case "resize redraw":
+				size := state.viewport
+				size.Width -= 100
+				state.Resize(size)
+				shell.say("\r\x1b[2Kuser@host:~$ " + folderSyncMarker(session, "B"))
+				state.Wake()
 			}
 			// The web event loop schedules timers in whole milliseconds.
 			now += 100*time.Millisecond + 500*time.Microsecond
@@ -3037,7 +3044,7 @@ func TestSFTPLocateWaitsForErasedPrompt(t *testing.T) {
 			now += aiPromptQuiet - 100*time.Millisecond
 			retry()
 			waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy })
-			if change == "none" || change == "moved window" {
+			if change == "none" || change == "moved window" || change == "resize redraw" {
 				before += "builtin cd -- '/home/test'\r"
 				reads++
 			}
