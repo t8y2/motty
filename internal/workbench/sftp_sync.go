@@ -360,7 +360,7 @@ func (state *State) terminalLocateReady(session *Session) bool {
 	// echoed an erase. Automatic following still needs a fresh prompt.
 	if t.folderIntegrationSeen || t.commandReporting {
 		return t.commandReporting && !t.injection.sharedToken && !t.preedit.Composing &&
-			t.inputGuard.active && t.inputGuard.erased &&
+			t.inputGuard.active && t.inputGuard.eraseRequested && t.inputGuard.pendingEcho == 0 &&
 			t.execEditedAtPrompt && t.execRowEchoed && t.submittedLines == 0 &&
 			t.settledIntegratedPrompt() && t.atCleanKnownPrompt() && !t.screen.InputContinuesBelow()
 	}

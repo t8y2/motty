@@ -444,8 +444,8 @@ func (t *terminal) cleanCtrlLRedrawnPrompt() (string, bool) {
 // so it never clears execInputPending or execPendingText.
 func (t *terminal) observePromptOutput(rowChanged, sawPromptReady bool) {
 	t.captureKnownPrompt()
-	if g := &t.inputGuard; g.eraseEcho != 0 && t.screen.InputEchoed(g.eraseEcho) {
-		g.erased, g.eraseEcho = true, 0
+	if g := &t.inputGuard; g.pendingEcho != 0 && t.screen.InputEchoed(g.pendingEcho) {
+		g.pendingEcho = 0
 	}
 	sawTokenText := t.screen.TakeInputSawText()
 	if rowChanged {
