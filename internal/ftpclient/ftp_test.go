@@ -1513,15 +1513,7 @@ func TestClientDisablesEPSVOnBad229AndMLSD502Not550(t *testing.T) {
 			codeMu.Unlock()
 			say(c + " rejected")
 		case "LIST":
-			dc := openData()
-			if dc == nil {
-				say("425 no data")
-				return
-			}
-			say("150 Opening")
-			_, _ = dc.Write([]byte("-rw-r--r-- 1 u g 5 Jan 01 00:00 a.txt\r\n"))
-			_ = dc.Close()
-			say("226 Complete")
+			sendScriptedListing(say, openData, "-rw-r--r-- 1 u g 5 Jan 01 00:00 a.txt\r\n")
 		default:
 			say("502 unsupported")
 		}
@@ -1570,6 +1562,71 @@ func TestClientDisablesEPSVOnBad229AndMLSD502Not550(t *testing.T) {
 	}
 }
 
+func sendScriptedListing(say func(string), openData func() net.Conn, listing string) {
+	dc := openData()
+	if dc == nil {
+		say("425 no data")
+		return
+	}
+	say("150 Opening")
+	_, _ = dc.Write([]byte(listing))
+	_ = dc.Close()
+	say("226 Complete")
+}
+
+func TestClientRetriesEPSVAfterPASVDialFails(t *testing.T) {
+	first := true
+	addr, cmds, mu := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n EPSV\n211 End")
+		case "EPSV":
+			if first {
+				first = false
+				say("229 bad reply without port")
+				return
+			}
+			say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+		case "LIST":
+			sendScriptedListing(say, openData, "-rw-r--r-- 1 u g 5 Jan 01 00:00 a.txt\r\n")
+		default:
+			say("502 unsupported")
+		}
+	})
+	failData := true
+	declined := errors.New("PASV port unreachable")
+	var dialer net.Dialer
+	client, err := Dial(context.Background(), Config{
+		Address: addr, User: "u", Password: "p", TLS: TLSOff,
+		Dialer: func(ctx context.Context, target string) (net.Conn, error) {
+			if target != addr && failData {
+				failData = false
+				return nil, declined
+			}
+			return dialer.DialContext(ctx, "tcp4", target)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	mu.Lock()
+	*cmds = nil
+	mu.Unlock()
+	if _, err := client.ReadDir("/one"); !errors.Is(err, declined) {
+		t.Fatalf("first listing = %v, want PASV dial failure", err)
+	}
+	if entries, err := client.ReadDir("/two"); err != nil || len(entries) != 1 || entries[0].Name != "a.txt" {
+		t.Fatalf("second listing = %+v, %v", entries, err)
+	}
+	mu.Lock()
+	got := strings.Join(*cmds, ",")
+	mu.Unlock()
+	if got != "EPSV,PASV,EPSV,LIST" {
+		t.Fatalf("commands = %s, want EPSV retry after failed PASV", got)
+	}
+}
+
 func TestClientStatDisablesMLSDOn502(t *testing.T) {
 	addr, cmds, mu := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
 		switch cmd {
@@ -1582,15 +1639,7 @@ func TestClientStatDisablesMLSDOn502(t *testing.T) {
 		case "SIZE":
 			say("550 not a file")
 		case "LIST":
-			dc := openData()
-			if dc == nil {
-				say("425 no data")
-				return
-			}
-			say("150 Opening")
-			_, _ = dc.Write([]byte("-rw-r--r-- 1 u g 5 Jan 01 00:00 a.txt\r\n"))
-			_ = dc.Close()
-			say("226 Complete")
+			sendScriptedListing(say, openData, "-rw-r--r-- 1 u g 5 Jan 01 00:00 a.txt\r\n")
 		default:
 			say("502 unsupported")
 		}
@@ -1631,18 +1680,14 @@ func TestClientMLSDPdirOnlyEmptyDirDoesNotFallbackToList(t *testing.T) {
 		case "EPSV":
 			say("229 Entering Extended Passive Mode (|||" + arg + "|)")
 		case "MLSD":
-			dc := openData()
-			if dc == nil {
-				say("425 no data")
-				return
+			listing := "type=pdir;modify=20250101000000; ..\r\n"
+			if arg == "/mixed" {
+				// A tab instead of the separator space makes the child unparseable.
+				listing += "type=file;size=5;\ta.txt\r\n"
 			}
-			say("150 Opening")
-			_, _ = dc.Write([]byte("type=pdir;modify=20250101000000; ..\r\n"))
-			_ = dc.Close()
-			say("226 Complete")
+			sendScriptedListing(say, openData, listing)
 		case "LIST":
-			t.Error("unexpected LIST fallback for pdir-only empty MLSD listing")
-			say("502 unexpected")
+			sendScriptedListing(say, openData, "-rw-r--r-- 1 u g 5 Jan 01 00:00 a.txt\r\n")
 		default:
 			say("502 unsupported")
 		}
@@ -1664,10 +1709,13 @@ func TestClientMLSDPdirOnlyEmptyDirDoesNotFallbackToList(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("entries = %+v, want empty", entries)
 	}
+	if entries, err := client.ReadDir("/mixed"); err != nil || len(entries) != 1 || entries[0].Name != "a.txt" {
+		t.Fatalf("mixed listing = %+v, %v, want LIST child", entries, err)
+	}
 	mu.Lock()
 	got := append([]string(nil), (*cmds)...)
 	mu.Unlock()
-	want := []string{"EPSV", "MLSD"}
+	want := []string{"EPSV", "MLSD", "EPSV", "MLSD", "EPSV", "LIST"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("commands = %v, want %v", got, want)
 	}

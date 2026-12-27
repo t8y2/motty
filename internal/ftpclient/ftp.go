@@ -103,7 +103,7 @@ type Client struct {
 
 	secure     bool // the control connection is inside TLS
 	feat       map[string]bool
-	noEPSV     bool // the server refused EPSV or returned an unusable 229 reply
+	noEPSV     bool // PASV connected after a refused EPSV or unusable 229
 	tlsSession tls.ClientSessionCache
 }
 
@@ -887,20 +887,24 @@ func isBenignTLSClose(err error) bool {
 func (client *Client) openDataLocked() (net.Conn, error) {
 	dialHost := client.dataHost()
 	address := ""
-	if !client.noEPSV && (client.feat["epsv"] || strings.Contains(client.serverName(), ":") || strings.Contains(dialHost, ":")) {
+	rememberPASV := client.noEPSV
+	if !rememberPASV && (client.feat["epsv"] || strings.Contains(client.serverName(), ":") || strings.Contains(dialHost, ":")) {
 		if code, text, err := client.commandLocked("EPSV"); err == nil {
 			if code == 229 {
 				if value, ok := extendedPort(text); ok {
 					address = net.JoinHostPort(dialHost, strconv.Itoa(value))
 				} else {
-					client.noEPSV = true
+					rememberPASV = true
 				}
 			} else if code/100 == 5 {
-				client.noEPSV = true
+				rememberPASV = true
 			}
 		}
 	}
 	if address == "" {
+		// A refusal, malformed reply or unreachable PASV port must leave
+		// EPSV available on the next transfer, even after a cached fallback.
+		client.noEPSV = false
 		code, text, err := client.commandLocked("PASV")
 		if err != nil {
 			return nil, err
@@ -929,6 +933,7 @@ func (client *Client) openDataLocked() (net.Conn, error) {
 		client.clearData(conn)
 		return nil, net.ErrClosed
 	}
+	client.noEPSV = rememberPASV
 	return conn, nil
 }
 
@@ -999,36 +1004,23 @@ func (client *Client) listFactsLockedRaw(line string) ([]Entry, []string, error)
 	}
 	var entries []Entry
 	var kinds []string
-	sawPdir := false
+	sawPdir, malformed := false, false
 	for _, text := range lines {
 		if entry, kind, ok := parseFactLineRaw(text); ok {
 			entries = append(entries, entry)
 			kinds = append(kinds, kind)
-		} else if isMLSDPdirLine(text) {
+		} else if kind == "pdir" {
 			sawPdir = true
+		} else if strings.TrimRight(text, "\r") != "" {
+			malformed = true
 		}
 	}
-	if len(entries) == 0 && len(lines) > 0 && !sawPdir {
+	// A parent marker alone describes an empty directory. If there were
+	// unrecognized rows too, let LIST recover any children we missed.
+	if len(entries) == 0 && len(lines) > 0 && (!sawPdir || malformed) {
 		return nil, nil, ErrNoTime
 	}
 	return entries, kinds, nil
-}
-
-// isMLSDPdirLine reports whether a skipped MLSD line is a valid parent-directory
-// marker so an empty folder that emits only pdir does not fall back to LIST.
-func isMLSDPdirLine(line string) bool {
-	line = strings.TrimRight(line, "\r")
-	sep := strings.IndexByte(line, ' ')
-	if sep < 0 || line[sep+1:] == "" {
-		return false
-	}
-	for _, fact := range strings.Split(line[:sep], ";") {
-		key, value, found := strings.Cut(fact, "=")
-		if found && strings.EqualFold(key, "type") && strings.EqualFold(value, "pdir") {
-			return true
-		}
-	}
-	return false
 }
 
 // Stream is one FTP transfer. Reading or writing moves the file's bytes; closing
@@ -1219,7 +1211,11 @@ func parseFactLineRaw(line string) (Entry, string, bool) {
 	if entry.Name == "" {
 		return Entry{}, "", false
 	}
-	if kind == "pdir" || (kind != "cdir" && (entry.Name == "." || entry.Name == "..")) {
+	if kind == "pdir" {
+		// Preserve the marker for listing validation without exposing a child.
+		return Entry{}, kind, false
+	}
+	if kind != "cdir" && (entry.Name == "." || entry.Name == "..") {
 		return Entry{}, "", false
 	}
 	return entry, kind, true
