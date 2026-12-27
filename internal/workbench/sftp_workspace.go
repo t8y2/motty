@@ -1797,24 +1797,74 @@ func (w *sftpWindow) transferBetweenTabsWith(src, dst *sftpPaneTab, entries []sf
 		}
 		queued := 0
 		var batch []uint64
-		for _, entry := range entries {
-			if entry.LinkBroken {
-				continue
+		if run != nil && len(entries) > 1 {
+			type uploadEntry struct {
+				local, remote string
+				recursive     bool
 			}
-			name, err := dst.view.remoteFilename(entry.Name)
-			if err != nil {
-				w.notices.show(state.messages.SFTPWindow.Title, state.sftpNameEncodingError(dst.view, entry.Name), components.ToastError)
-				continue
+			var bundled, individual []uploadEntry
+			for _, entry := range entries {
+				if entry.LinkBroken {
+					continue
+				}
+				name, err := dst.view.remoteFilename(entry.Name)
+				if err != nil {
+					w.notices.show(state.messages.SFTPWindow.Title, state.sftpNameEncodingError(dst.view, entry.Name), components.ToastError)
+					continue
+				}
+				item := uploadEntry{
+					local:     filepath.Join(sourceDir, entry.Name),
+					remote:    path.Join(targetDir, name),
+					recursive: entry.IsDir() && !entry.IsLink(),
+				}
+				if entry.IsLink() {
+					individual = append(individual, item)
+					continue
+				}
+				bundled = append(bundled, item)
 			}
-			local, remote := filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name)
-			recursive := entry.IsDir() && !entry.IsLink()
-			entryRun, fallback := run, false
-			if entryRun == nil {
-				entryRun, fallback = state.automaticArchiveUpload(&dst.session, dst.view, recursive)
+			if len(bundled) > 1 {
+				locals := make([]string, len(bundled))
+				anyDir := false
+				for index := range bundled {
+					locals[index] = bundled[index].local
+					if bundled[index].recursive {
+						anyDir = true
+					}
+				}
+				if id, accepted := dst.view.worker.QueueCompressedUploads(locals, targetDir, anyDir, run); accepted {
+					queued += len(bundled)
+					batch = append(batch, id)
+				}
+			} else {
+				individual = append(individual, bundled...)
 			}
-			if id, accepted := dst.view.enqueueUploadWithFallback(local, remote, recursive, entryRun, fallback); accepted {
-				queued++
-				batch = append(batch, id)
+			for _, item := range individual {
+				if id, accepted := dst.view.enqueueUploadWithFallback(item.local, item.remote, item.recursive, run, false); accepted {
+					queued++
+					batch = append(batch, id)
+				}
+			}
+		} else {
+			for _, entry := range entries {
+				if entry.LinkBroken {
+					continue
+				}
+				name, err := dst.view.remoteFilename(entry.Name)
+				if err != nil {
+					w.notices.show(state.messages.SFTPWindow.Title, state.sftpNameEncodingError(dst.view, entry.Name), components.ToastError)
+					continue
+				}
+				local, remote := filepath.Join(sourceDir, entry.Name), path.Join(targetDir, name)
+				recursive := entry.IsDir() && !entry.IsLink()
+				entryRun, fallback := run, false
+				if entryRun == nil {
+					entryRun, fallback = state.automaticArchiveUpload(&dst.session, dst.view, recursive)
+				}
+				if id, accepted := dst.view.enqueueUploadWithFallback(local, remote, recursive, entryRun, fallback); accepted {
+					queued++
+					batch = append(batch, id)
+				}
 			}
 		}
 		dst.view.recordUploadBatch(batch)

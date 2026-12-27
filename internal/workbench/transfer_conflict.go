@@ -254,6 +254,8 @@ func (state *State) declareTransferConflict(view *sftpView) {
 		name = filepath.Base(entry.snapshot.Destination)
 	} else if details != nil && entry.snapshot.Recursive {
 		name = view.displayFilename(details.RemotePath)
+	} else if entry.snapshot.Archive != nil && entry.snapshot.ConflictPath != "" {
+		name = view.displayFilename(entry.snapshot.ConflictPath)
 	}
 	// Bulk answers only exist when the prompt speaks for more than one file of
 	// the same upload batch; a lone conflict offers the same three choices as

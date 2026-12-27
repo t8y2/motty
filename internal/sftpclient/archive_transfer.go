@@ -28,6 +28,7 @@ func (worker *Worker) setArchiveStage(id uint64, stage ArchiveStage) {
 			record.snapshot.BytesDone = 0
 			record.snapshot.Resumed = 0
 			record.snapshot.UploadConflict = nil
+			record.snapshot.ConflictPath = ""
 		}
 	}
 	worker.mu.Unlock()

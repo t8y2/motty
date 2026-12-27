@@ -1,6 +1,9 @@
 package workbench
 
 import (
+	"fmt"
+	"path/filepath"
+
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 
@@ -78,6 +81,32 @@ func (view *sftpView) enqueueUploadWithFallback(local, remote string, recursive 
 		}
 	}
 	return view.worker.QueueUpload(local, remote, recursive, sftpclient.ExistingFail)
+}
+
+// queueCompressedUploadBundle queues several local roots as one archive that
+// is extracted into remoteDir.
+func (state *State) queueCompressedUploadBundle(view *sftpView, locals []string, recursive bool, remoteDir string, run sftpclient.ArchiveCommand) uint64 {
+	if view == nil || view.worker == nil || len(locals) < 2 {
+		return 0
+	}
+	for _, local := range locals {
+		base := filepath.Base(filepath.Clean(local))
+		if _, err := view.remoteFilename(base); err != nil {
+			view.errorText = state.sftpNameEncodingError(view, base)
+			return 0
+		}
+	}
+	id, queued := view.worker.QueueCompressedUploads(locals, remoteDir, recursive, run)
+	if !queued {
+		view.errorText = state.messages.SFTPUnavailable
+		return 0
+	}
+	view.status = fmt.Sprintf(state.messages.SFTPQueuedFmt, fmt.Sprintf(state.messages.SFTPItemsFmt, len(locals)))
+	view.errorText = ""
+	state.transfers.host = nil
+	state.openTransferCenterForQueued()
+	state.refreshSFTPTransfers(view)
+	return id
 }
 
 func (state *State) addCompressedUploads(rows *menuRows, disabled bool) {

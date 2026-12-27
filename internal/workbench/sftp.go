@@ -2441,11 +2441,43 @@ func (state *State) pickNativeUpload(view *sftpView, recursive bool, run sftpcli
 	}
 	var firstError string
 	var batch []uint64
-	for _, localPath := range localPaths {
-		if id := state.queueUploadPath(view, localPath, recursive, view.path, run); id == 0 && firstError == "" {
-			firstError = view.errorText
-		} else if id != 0 {
-			batch = append(batch, id)
+	if run != nil && len(localPaths) > 1 {
+		var bundle, singles []string
+		anyDir := recursive
+		for _, localPath := range localPaths {
+			info, statErr := os.Lstat(localPath)
+			if statErr != nil || info.Mode()&os.ModeSymlink != 0 || (!info.IsDir() && !info.Mode().IsRegular()) {
+				singles = append(singles, localPath)
+				continue
+			}
+			bundle = append(bundle, localPath)
+			if info.IsDir() {
+				anyDir = true
+			}
+		}
+		if len(bundle) > 1 {
+			if id := state.queueCompressedUploadBundle(view, bundle, anyDir, view.path, run); id != 0 {
+				batch = append(batch, id)
+			} else if firstError == "" {
+				firstError = view.errorText
+			}
+		} else {
+			singles = append(singles, bundle...)
+		}
+		for _, localPath := range singles {
+			if id := state.queueUploadPath(view, localPath, recursive, view.path, run); id == 0 && firstError == "" {
+				firstError = view.errorText
+			} else if id != 0 {
+				batch = append(batch, id)
+			}
+		}
+	} else {
+		for _, localPath := range localPaths {
+			if id := state.queueUploadPath(view, localPath, recursive, view.path, run); id == 0 && firstError == "" {
+				firstError = view.errorText
+			} else if id != 0 {
+				batch = append(batch, id)
+			}
 		}
 	}
 	view.recordUploadBatch(batch)
