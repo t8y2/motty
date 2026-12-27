@@ -107,8 +107,9 @@ func (t *Terminal) InputContinuesBelow() bool {
 	return ok && t.inputStartSet && t.inputBottom(t.lineBase(), uint64(t.bufferLineCount()), cursor) > cursor.Line
 }
 
-// InputEmptyIgnoringRightPrompt checks the editable part of a fresh prompt.
-// Callers must already know no input has been sent since the prompt appeared.
+// InputEmptyIgnoringRightPrompt checks only the editable part of a prompt.
+// After an edit, callers must verify its echo and the restoration of the
+// original prompt row before trusting the result.
 func (t *Terminal) InputEmptyIgnoringRightPrompt() bool {
 	return t.inputEmpty(true)
 }

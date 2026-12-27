@@ -1717,6 +1717,11 @@ func (t *terminal) noteShellInput(p []byte) {
 	if bytes.ContainsFunc(p, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 		t.inputLine = false // Enter, Tab, an arrow or Ctrl-R: the line is no longer what was typed
 	}
+	// Only the untouched prompt can identify a right-hand segment. Remember
+	// its whole row so a later erase cannot hide a changed prompt or suffix.
+	if t.promptReady && t.execInputSawText && t.screen.InputEmptyIgnoringRightPrompt() {
+		_, t.inputGuard.promptRow, _ = t.screen.LiveCursorRow()
+	}
 	t.inputGuard.observe(p)
 	atPrompt := t.promptReady
 	t.promptReady, t.promptStarted = false, false
