@@ -448,7 +448,7 @@ func (state *State) submitHostDialog() {
 	// The vault transaction below saves the host while it holds the vault lock.
 	// Other windows must not reload their settings until that lock is gone, so
 	// the save is quiet and this save's snapshot is announced after it returns.
-	before := state.lastSaved
+	before := *state.lastSaved()
 	if state.hostDialogMode == hostDialogEdit {
 		previousAgentMode := state.agentHostMode
 		previousAgentAccess, hadAgentAccess := state.agentHosts[candidate.CatalogID]
@@ -498,7 +498,7 @@ func (state *State) submitHostDialog() {
 		if len(changes) > 0 {
 			// The transaction has released the vault lock: the other windows can
 			// now read the configuration and the identities the save wrote.
-			state.configurationSaved(changedSavedFields(before, state.lastSaved), false, false)
+			state.configurationSaved(changedSavedFields(before, *state.lastSaved()), false, false)
 		}
 		// The secret is already in the vault transaction. Say so only after
 		// that call has released the lock, and in the same order as a new host.
@@ -545,7 +545,7 @@ func (state *State) submitHostDialog() {
 	if len(changes) > 0 {
 		// The transaction has released the vault lock: the other windows can
 		// now read the configuration and the identities the save wrote.
-		state.configurationSaved(changedSavedFields(before, state.lastSaved), false, false)
+		state.configurationSaved(changedSavedFields(before, *state.lastSaved()), false, false)
 	}
 	state.editor.password, state.editor.passphrase, state.editor.loginPassword = text.Editor{}, text.Editor{}, text.Editor{}
 	state.editor.proxyPassword = ""
@@ -1353,6 +1353,7 @@ func (state *State) applyHostGroupFromMenu(group string) {
 }
 
 func (state *State) hostDataChanged() {
+	state.persist.catalog = savedCatalog{}
 	state.indexHosts()
 	state.reconcileDashboard()
 	state.sshSyncMark()

@@ -379,7 +379,7 @@ func (state *State) storeProxyProfile(profile proxyProfile, changes []vault.Chan
 	if len(changes) > 0 && state.secrets.vault == nil {
 		return errors.New(state.messages.VaultUnavailable)
 	}
-	before, saved := state.proxyProfiles, state.lastSaved
+	before, saved := state.proxyProfiles, *state.lastSaved()
 	state.proxyProfiles = slices.Clone(before)
 	if index := slices.IndexFunc(before, func(p proxyProfile) bool { return p.ID == profile.ID }); index >= 0 {
 		state.proxyProfiles[index] = profile
@@ -399,7 +399,7 @@ func (state *State) storeProxyProfile(profile proxyProfile, changes []vault.Chan
 		}
 		return err
 	}
-	fields := changedSavedFields(saved, state.lastSaved)
+	fields := changedSavedFields(saved, *state.lastSaved())
 	state.configurationSaved(fields, len(fields) > 0 || len(changes) > 0, true)
 	state.sshSyncFlush()
 	return nil

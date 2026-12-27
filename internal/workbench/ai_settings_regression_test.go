@@ -174,7 +174,7 @@ func TestAISettingsRefusedLiveEffects(t *testing.T) {
 			if !s.saveResult() {
 				t.Fatal("save initial settings")
 			}
-			before := s.lastSaved
+			before := *s.lastSaved()
 			s.options.ListenLocal = func(string, string) (net.Listener, error) {
 				t.Error("attempted to start the X11 listener")
 				return nil, errors.New("unexpected listen")

@@ -63,11 +63,11 @@ func developmentImportPhase(local map[string][]byte) (string, error) {
 
 func (state *State) offerDevelopmentImport() {
 	source := state.options.DevelopmentSource
-	if !buildinfo.Development || source == nil || state.config == nil || state.saveBlocked ||
+	if !buildinfo.Development || source == nil || !state.hasStore() || state.saveBlocked ||
 		state.modal != modalNone || state.developmentImport.offered {
 		return
 	}
-	entries, local, err := state.config.Load()
+	entries, local, err := state.store().Load()
 	if err != nil {
 		state.showDevelopmentImport(0, false, err)
 		return
@@ -173,10 +173,10 @@ func (importReadOnlyKeys) Delete(string, string) error {
 
 func (state *State) importDevelopmentData() error {
 	source := state.options.DevelopmentSource
-	if source == nil || !buildinfo.Development || state.config == nil {
+	if source == nil || !buildinfo.Development || !state.hasStore() {
 		return errors.New("development import: no source or destination")
 	}
-	current, local, err := state.config.Load()
+	current, local, err := state.store().Load()
 	if err != nil {
 		return err
 	}
@@ -206,7 +206,7 @@ func (state *State) importDevelopmentData() error {
 			change.Put = append(change.Put, configstore.Entry{Kind: record.Kind, ID: record.ID, Payload: record.Payload})
 			change.Expected[configstore.Key{Kind: record.Kind, ID: record.ID}] = nil
 		}
-		if _, err := state.config.Commit(change); err != nil {
+		if _, err := state.store().Commit(change); err != nil {
 			return err
 		}
 		state.developmentImport.recordsImported = true
@@ -241,7 +241,7 @@ func (state *State) importDevelopmentData() error {
 			return err
 		}
 	}
-	_, err = state.config.Commit(configstore.Change{
+	_, err = state.store().Commit(configstore.Change{
 		Writer: configWriter(),
 		Local:  map[string][]byte{developmentImportKey: []byte(`"done"`)},
 	})
@@ -253,7 +253,7 @@ func (state *State) clickDevelopmentImport(id gfx.ID) {
 	case hitDevelopmentClose:
 		state.closeModal()
 	case hitDevelopmentEmpty:
-		if _, err := state.config.Commit(configstore.Change{
+		if _, err := state.store().Commit(configstore.Change{
 			Local: map[string][]byte{developmentImportKey: []byte(`"empty"`)},
 		}); err != nil {
 			state.developmentImport.err = err.Error()
