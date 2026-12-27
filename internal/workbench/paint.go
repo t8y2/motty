@@ -1417,15 +1417,12 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 	active := state.activeSection == sectionTerminal && state.deck.ActiveWorkspace() == workspace.ID
 	hovered := ui.Canvas().Hovered() == id || ui.Canvas().Hovered() == closeID
 	foreground := pal.muted
-	fill := pal.tab
-	switch {
-	case active:
-		fill, foreground = pal.tabActive, pal.text
-	case hovered:
-		fill, foreground = pal.tabHover, pal.text
+	if active || hovered {
+		foreground = pal.text
 	}
 	color := state.tabColor(workspace)
 	entry.tint = color
+	fill := tabBase(pal, id, active, hovered)
 	entry.base = fill
 	fill = tabFill(pal, fill, color, active)
 	edge := tabBorderColor(pal, color, active)

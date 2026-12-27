@@ -486,7 +486,7 @@ func (state *State) declareHostsWorkspace() {
 
 	area := ui.Tree(&list.tree, len(state.hostTreeRows), list.label, list.content).
 		Absolute().Left(room.X).Right(right).Top(room.Y).Bottom(hostsBodyBottom).
-		Scrollbars().ScrollbarSize(hostListBarWidth)
+		SmoothWheel().Scrollbars().ScrollbarSize(hostListBarWidth)
 	// The sort overlay is not a page element: it starts before the rows paint
 	// their handles and ends after them, as the list has always painted it.
 	area.Draw(list.sortUnder).DrawOver(list.sortOver)

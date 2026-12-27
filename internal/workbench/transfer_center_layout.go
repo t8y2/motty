@@ -334,7 +334,7 @@ func (state *State) declareTransferOverview(width float32) {
 			}
 		})
 		if overview.amount != "" {
-			state.declareTransferProgress(overview.fraction, 8, 22)
+			state.declareTransferProgress(center.progressMotion.value(ui.Canvas(), hitTransfersScope, overview.fraction, center.active > 0), 8, 22)
 			ui.Text(overview.percent).FontSize(metrics.FontSizeM).Color(pal.text).Weight(gfx.WeightBold).Width(36).TextEnd().Shrink(0)
 		}
 		if width >= 725 && overview.rate != "" {

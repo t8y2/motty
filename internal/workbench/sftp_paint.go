@@ -489,7 +489,7 @@ func (state *State) declareSFTPPanel(session *Session) {
 		// them. The rows keep the same width and origin they had inside it.
 		s.listSlot = ui.List(&folder.list, len(rows), func(row ui.ListRow) {
 			state.declareSFTPListRow(row, folder, view, searching, contentRowWidth, s.columnWidths)
-		}).Grow(1).Sideways().MinContentWidth(contentRowWidth).
+		}).Grow(1).SmoothWheel().Sideways().MinContentWidth(contentRowWidth).
 			MarginSides(0, -sftpPad, 0, -sftpPad).
 			PadSides(s.listTopPad, sftpPad+rightPad, bottomPad+sftpMarqueeGutter, sftpPad).
 			HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().

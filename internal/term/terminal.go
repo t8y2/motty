@@ -1,6 +1,7 @@
 package term
 
 import (
+	"math"
 	"slices"
 	"time"
 	"unicode/utf8"
@@ -215,10 +216,11 @@ type Terminal struct {
 	histCount  int
 	histBytes  int
 	histMax    int
-	histBudget int    // an explicit byte budget; 0 follows the line limit, see historyBudget
-	histSpare  *line  // an evicted line to reuse, so a budget-bound history does not allocate per line
-	view       int    // how many lines the view is scrolled back
-	scrolled   uint64 // lines ever pushed into history, kept or dropped
+	histBudget int     // an explicit byte budget; 0 follows the line limit, see historyBudget
+	histSpare  *line   // an evicted line to reuse, so a budget-bound history does not allocate per line
+	viewClip   float32 // fraction of the first history row above the viewport
+	view       int     // how many lines the view is scrolled back
+	scrolled   uint64  // lines ever pushed into history, kept or dropped
 	// droppedContinuations counts the soft-wrap continuations among the lines
 	// the buffer has dropped, and droppedWrapped remembers whether that last
 	// dropped line continues into the oldest line the buffer now holds. Drops
@@ -671,10 +673,49 @@ func (t *Terminal) Scroll(lines int) bool {
 		return false
 	}
 	view := clampInt(t.view+lines, 0, t.histCount)
-	if view == t.view {
+	return t.setView(view, 0)
+}
+
+// ViewClip is the hidden fraction of the first row. A fractional view has
+// one additional partially visible row. Size still describes the PTY.
+func (t *Terminal) ViewClip() float32 {
+	if t.view == 0 {
+		return 0
+	}
+	return t.viewClip
+}
+
+func (t *Terminal) ViewRows() int {
+	if t.ViewClip() > 0 {
+		return t.rows + 1
+	}
+	return t.rows
+}
+
+// ScrollPrecise moves through history in fractional lines, positive toward
+// older output. Keep the fraction separate even in very deep scrollback.
+func (t *Terminal) ScrollPrecise(lines float32) bool {
+	if t.onAlt || t.modes.Mouse != MouseOff || lines == 0 || math.IsNaN(float64(lines)) {
 		return false
 	}
-	t.view = view
+	delta := min(float64(t.histCount), max(-float64(t.histCount), float64(lines))) - float64(t.ViewClip())
+	// Pixel-to-line conversion can miss an integral boundary by a float32 ulp.
+	if whole := math.Round(delta); math.Abs(whole-delta) < 1e-6 {
+		delta = whole
+	}
+	step := math.Ceil(delta)
+	view := t.view + int(step)
+	if view <= 0 || view > t.histCount {
+		return t.setView(clampInt(view, 0, t.histCount), 0)
+	}
+	return t.setView(view, float32(step-delta))
+}
+
+func (t *Terminal) setView(view int, clip float32) bool {
+	if view == t.view && clip == t.viewClip {
+		return false
+	}
+	t.view, t.viewClip = view, clip
 	if view == 0 {
 		t.decoded = nil
 	}
@@ -690,7 +731,7 @@ func (t *Terminal) ScrollToBottom() bool { return t.Scroll(-t.view) }
 // cursor line is off screen.
 func (t *Terminal) Cursor() Cursor {
 	row := t.cy + t.view
-	return Cursor{X: t.cx, Y: row, Visible: t.modes.CursorVisible && row < t.rows, Style: t.cursor, Steady: t.cursorSteady}
+	return Cursor{X: t.cx, Y: row, Visible: t.modes.CursorVisible && row < t.ViewRows(), Style: t.cursor, Steady: t.cursorSteady}
 }
 
 // Row returns view row i (0 is the top).
@@ -872,7 +913,7 @@ func (t *Terminal) Reset() {
 	for i, l := range t.main.lines {
 		t.main.lines[i] = t.recycle(l)
 	}
-	t.view = 0
+	t.view, t.viewClip = 0, 0
 	t.title = ""
 	if t.programStatus.reset() {
 		t.programStatusChanged()
@@ -1239,6 +1280,7 @@ func (t *Terminal) discardHistory() {
 	t.reflow = reflow{}
 	t.decoded = nil
 	clear(t.hist)
+	t.viewClip = 0
 	t.hist, t.histHead, t.histCount, t.histBytes, t.view = nil, 0, 0, 0, 0
 	if t.main.saved.valid && t.main.saved.y < 0 {
 		t.main.saved.y = 0
@@ -1311,6 +1353,7 @@ func (t *Terminal) Resize(cols, rows int) {
 	if cols == t.cols && rows == t.rows {
 		return
 	}
+	t.viewClip = 0
 	// A shell idle at an empty prompt repaints it on SIGWINCH; the repaint is
 	// not new output. Check before the resize moves the cursor or clears the
 	// input start that tells us the prompt is empty.
@@ -1602,7 +1645,7 @@ func (t *Terminal) RowText(i int) string { return t.lineAt(i).text(t.cols) }
 // combining marks follow the cell they belong to. ok is false when the range
 // lies outside the row or starts or ends inside a wide character.
 func (t *Terminal) AppendCellText(dst []byte, y, from, to int) ([]byte, bool) {
-	if y < 0 || y >= t.rows || from < 0 || from > to || to > t.cols {
+	if y < 0 || y >= t.ViewRows() || from < 0 || from > to || to > t.cols {
 		return dst, false
 	}
 	l := t.lineAt(y)

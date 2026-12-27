@@ -208,6 +208,7 @@ func (state *State) hostSideFns() *hostCatalogSide {
 	side.tree.Key = side.key
 	side.tree.CanDrop = side.canDrop
 	side.tree.Indent = hostSideIndent
+	side.tree.Glide = rowGlideMotion
 	side.disclosure = base.TreeDisclosure{Slot: hostSideDisclosureSlot}
 	side.tree.Disclosure = &side.disclosure
 	return side
@@ -535,7 +536,7 @@ func (state *State) declareHostsSide(layout hostsLayout) {
 	area := ui.Tree(&side.tree, len(state.hostSideRows), side.label, side.content).
 		Absolute().Left(layout.sideTree.X).Top(layout.sideTree.Y).
 		Width(layout.sideTree.Width).Height(layout.sideTree.Height).
-		Scrollbars().ScrollbarSize(hostListBarWidth)
+		SmoothWheel().Scrollbars().ScrollbarSize(hostListBarWidth)
 	side.area = area
 	side.scroll = area.ScrollState()
 	state.hostSideChanges()

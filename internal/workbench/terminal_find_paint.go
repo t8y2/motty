@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"time"
+
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -51,17 +53,23 @@ func (state *State) paintTerminalFindBar(canvas *gfx.Canvas, session *Session) {
 		FindInSelection:         find.inSelection,
 		FindInSelectionDisabled: !terminalFindSelectionAvailable(t),
 		Status:                  find.count,
-		NoResults:               find.invalid || find.query != "" && len(find.matches) == 0,
-		Disabled:                len(find.matches) == 0,
+		NoResults:               find.invalid || !find.scanning && find.query != "" && len(find.matches) == 0,
+		Disabled:                !find.scanning && len(find.matches) == 0,
 		Labels: components.FindBarLabels{
 			Previous: m.TerminalFindPrevious, Next: m.TerminalFindNext, Close: m.TerminalFindClose,
 			MatchCase: m.TerminalFindMatchCase, WholeWord: m.TerminalFindWholeWord, Regexp: m.TerminalFindRegexp,
 			FindInSelection: m.TerminalFindInSelection,
 		},
 	}
+	// Apply the entrance to both text and hit rectangles, including the
+	// IME anchor. No snapshot of a query is retained or replayed on close.
+	progress, _ := canvas.PlayOnce(t.controlID, findEnterSlot, true, interfaceMotion(canvas, 100*time.Millisecond).Duration)
+	left := 1 - gfx.EaseOut.At(progress)
+	canvas.BeginPose(t.controlID, findEnterSlot, gfx.Pose{Offset: gfx.Point{Y: -4 * left}, Fade: 0.75 * left}, gfx.Motion{}, gfx.Point{})
 	canvas.PushLayer(terminalFindBarLayer)
 	components.PaintFindBar(canvas, state.Theme(), bounds, snapshot)
 	canvas.PopLayer()
+	canvas.EndPose()
 }
 
 // terminalFindFieldSnapshot presents the find field's editor to Viva's find
@@ -201,8 +209,8 @@ func (state *State) paintTerminalMatches(canvas *gfx.Canvas, matches []term.Sear
 // terminalFindRuns splits only one-byte-per-cell ASCII runs, where each byte is
 // one cell. Non-ASCII, wide, and combining-mark runs stay intact even when a
 // stale or clamped match boundary lands inside their columns.
-func terminalFindRuns(dst []gfx.TextRun, entry *rowEntry, find *terminalFind, line, cols, first int, ink gfx.Color) ([]gfx.TextRun, int) {
-	start, end := terminalFindRow(find.matches, line, first)
+func terminalFindRuns(dst []gfx.TextRun, entry *rowEntry, matches []term.SearchMatch, line, cols, first int, ink gfx.Color) ([]gfx.TextRun, int) {
+	start, end := terminalFindRow(matches, line, first)
 	if start == end {
 		return dst[:0], start
 	}
@@ -217,13 +225,13 @@ func terminalFindRuns(dst []gfx.TextRun, entry *rowEntry, find *terminalFind, li
 		}
 		offset += runBytes
 		from, to := int(run.Column), int(run.Column+run.Cells)
-		for matchIndex < end && terminalFindSpan(find.matches[matchIndex], line, cols).to <= from {
+		for matchIndex < end && terminalFindSpan(matches[matchIndex], line, cols).to <= from {
 			matchIndex++
 		}
 		if run.Cells <= 0 || run.Bytes != run.Cells || !asciiOnly(piece) {
 			part := run
 			if matchIndex < end {
-				span := terminalFindSpan(find.matches[matchIndex], line, cols)
+				span := terminalFindSpan(matches[matchIndex], line, cols)
 				if span.from < to && span.to > from {
 					part.Color = ink
 				}
@@ -232,12 +240,12 @@ func terminalFindRuns(dst []gfx.TextRun, entry *rowEntry, find *terminalFind, li
 			continue
 		}
 		for from < to {
-			for matchIndex < end && terminalFindSpan(find.matches[matchIndex], line, cols).to <= from {
+			for matchIndex < end && terminalFindSpan(matches[matchIndex], line, cols).to <= from {
 				matchIndex++
 			}
 			cut, color := to, run.Color
 			if matchIndex < end {
-				span := terminalFindSpan(find.matches[matchIndex], line, cols)
+				span := terminalFindSpan(matches[matchIndex], line, cols)
 				if span.from > from {
 					cut = min(cut, span.from)
 				} else {
