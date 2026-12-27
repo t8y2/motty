@@ -3939,6 +3939,10 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 			return gfx.EventResult{Handled: true, Repaint: menu.Wheel(event)}
 		}
 	}
+	if state.snippetGroupPickerOpen() {
+		inline := &state.snippets.inline
+		return gfx.EventResult{Handled: true, Repaint: pointInRect(event.X, event.Y, inline.groupPopup) && inline.groupPicker.Wheel(event)}
+	}
 	if result, handled := state.scrollHostFormPicker(event); handled {
 		return result
 	}

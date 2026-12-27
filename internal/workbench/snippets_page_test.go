@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -71,6 +72,110 @@ func TestSnippetInlineNameAppliesCompositionCommitOfMatchingText(t *testing.T) {
 	}
 	if got := state.snippets.list[0].Name; got != "唤醒HOME电脑" {
 		t.Fatalf("snippet name after the composition committed = %q, editor %q", got, state.snippets.inline.name.String())
+	}
+}
+
+func TestSnippetCommandScrollbar(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.snippets.list = []snippet{
+		{Name: "Script", Command: "echo start\n" + strings.Repeat("echo line\n", 100) + "echo end"},
+		{Name: "Clock", Command: "date"},
+	}
+	state.activeSection = sectionSnippets
+	state.refreshSnippets()
+	view := openWorkbenchHeadless(t, state)
+	barID := view.Snapshot().Tree.Sub(hitSnippetInlineCommand.Scope(), hitSnippetInlineCommand.Name()).At(0)
+	bar := paintedRect(t, view, barID)
+	x, y := bar.X+bar.Width/2, bar.Y+bar.Height-6
+	if err := view.Press(x, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Move(x, bar.Y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Release(x, bar.Y); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if !view.HasText("echo start") || view.HasText("echo end") {
+		t.Fatal("dragging the command thumb up did not reveal the first line")
+	}
+	if err := view.Scroll(gfx.ScrollEvent{X: x, Y: y, DeltaY: 3000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if !view.HasText("echo end") {
+		t.Fatal("scrolling down did not reveal the last line")
+	}
+	clickRectCenter(t, view, paintedRect(t, view, state.snippetTreeRowIDForSnippet(1)))
+	if _, ok := hitByIDSnapshot(view.Snapshot().Hits, barID); ok {
+		t.Fatal("a single-line command kept the scrollbar")
+	}
+}
+
+func TestSnippetCommandSwitchThroughDrawer(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.snippets.list = []snippet{
+		{Name: "Script", Command: strings.Repeat("echo line\n", 100) + "echo end"},
+		{Name: "Clock", Command: "date"},
+	}
+	state.activeSection = sectionSnippets
+	state.refreshSnippets()
+	view := openWorkbenchHeadless(t, state)
+	if err := view.Resize(540, 900); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if !view.HasText("echo end") {
+		t.Fatal("long command not visible")
+	}
+	clickRectCenter(t, view, paintedRect(t, view, hitSnippetTreeToggle))
+	clickRectCenter(t, view, paintedRect(t, view, state.snippetTreeRowIDForSnippet(1)))
+	if state.snippets.treeDrawer || !view.HasText("date") || view.HasText("echo end") {
+		t.Fatal("choosing Clock in the drawer did not replace the long command")
+	}
+}
+
+func TestSnippetInlineGroupWheelStaysInPicker(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.snippets.list = []snippet{{Name: "Script", Command: strings.Repeat("echo line\n", 100) + "echo end"}}
+	for i := range 24 {
+		state.snippets.list = append(state.snippets.list, snippet{Name: fmt.Sprintf("cmd-%02d", i), Command: "date", Group: fmt.Sprintf("grp-%02d", i)})
+	}
+	state.activeSection = sectionSnippets
+	state.refreshSnippets()
+	view := openWorkbenchHeadless(t, state)
+	clickRectCenter(t, view, paintedRect(t, view, hitSnippetInlineGroupTrigger))
+
+	// The bottom of the list covers the command. A trackpad gesture at
+	// the top of the list must not scroll that command behind it.
+	row := paintedRect(t, view, hitSnippetInlineGroupChoices.At(5))
+	wheel := gfx.ScrollEvent{X: row.X + row.Width/2, Y: row.Y + row.Height/2, DeltaY: -120, Precise: true}
+	if err := view.Scroll(wheel); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if !view.HasText("echo end") {
+		t.Error("the command scrolled behind the group picker")
+	}
+	wheel.DeltaY, wheel.Precise = 1000, false
+	if err := view.Scroll(wheel); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	clickRectCenter(t, view, paintedRect(t, view, hitSnippetInlineGroupChoices.At(23)))
+	if got := state.snippets.list[0].Group; got != "grp-23" {
+		t.Fatalf("selected group = %q, want grp-23", got)
 	}
 }
 

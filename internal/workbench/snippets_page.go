@@ -1080,7 +1080,7 @@ func (state *State) declareSnippetInlineEditor(width float32, showAdd bool) {
 						HitWith(hitSnippetInlineCommandHelp, m.SnippetVarNote, gfx.HitOptions{SkipFocus: true}).Tooltip(m.SnippetVarNote)
 					ui.Spacer().Grow(1)
 				})
-				area := ui.TextArea(&inline.commandArea.input, m.SnippetCommand, m.SnippetCommandPlaceholder, ui.WithID(hitSnippetInlineCommand)).FillWidth().Grow(1)
+				area := ui.TextArea(&inline.commandArea.input, m.SnippetCommand, m.SnippetCommandPlaceholder, ui.WithID(hitSnippetInlineCommand), ui.ShowScrollbar()).FillWidth().Grow(1)
 				if area.Changed() {
 					state.applyInlineSnippetEdits()
 				}
