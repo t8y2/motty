@@ -29,6 +29,8 @@ import (
 // secretsUI is the state of saving and using secrets.
 type secretsUI struct {
 	vault *vault.Vault
+	// forgetOnRetry applies only to autofilled host passwords.
+	forgetOnRetry bool
 	// identitiesLoaded is set once the stored keys and the key files named by
 	// saved passphrases have been read since the data key came into memory.
 	identitiesLoaded bool
@@ -408,21 +410,33 @@ func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 	return err == nil && found
 }
 
-// forgetRefusedSecret drops a saved secret the server has just refused, so the
-// next question is the user's and the stale one is not tried again.
-func (state *State) forgetRefusedSecret(session *Session, name string) bool {
+// handleSecretRetry consumes the autofill marker once. A second password
+// prompt can also mean SSH fell back to another method after a disconnect.
+// promptSecret already leaves the retry to the user even if we keep the entry.
+func (state *State) handleSecretRetry(session *Session, kind secretKind) string {
+	var name, retry string
+	if kind == secretPassphrase {
+		name, retry = passphraseSecretName(session.identity), state.messages.KeyPassphraseRetry
+	} else {
+		name, retry = state.passwordName(session), state.messages.PasswordRetry
+	}
 	if session.filledSecret == "" || session.filledSecret != name || state.secrets.vault == nil {
-		return false
+		return retry
 	}
 	session.filledSecret = ""
 	if strings.HasPrefix(name, credentialSecretName("")) {
 		// Other hosts use it too, and one host that refuses it says nothing about
 		// the rest. The user changes it in Settings.
 		state.status = state.messages.Credentials.StatusRefused
-		return false
+		return retry
 	}
-	_ = state.secrets.vault.Delete(name)
-	return true
+	if kind == secretPassword && !state.secrets.forgetOnRetry {
+		return state.messages.PasswordSavedKept
+	}
+	if err := state.secrets.vault.Delete(name); err != nil {
+		return state.vaultErrorText(err)
+	}
+	return state.messages.PasswordSavedRefused
 }
 
 // offerToSave works out whether the dialog that is opening can save what is
@@ -736,6 +750,9 @@ func (state *State) declareVaultForgetBody() {
 func (state *State) clickVaultSettings(id gfx.ID) bool {
 	vaultFile := state.secrets.vault
 	switch id {
+	case hitSettingsVaultForgetOnRetry:
+		state.secrets.forgetOnRetry = !state.secrets.forgetOnRetry
+		state.save()
 	case hitSettingsVaultForget:
 		if vaultFile != nil {
 			state.openVaultForget()
@@ -780,6 +797,7 @@ func (state *State) paintSecuritySettings(page *settingsPage) {
 		actions = append(actions, components.ButtonAction{ID: hitSettingsVaultForget, Label: m.SettingsVaultForgetAll, Variant: components.ButtonDefault})
 		page.group(m.SettingsGroupSecurity, func() {
 			page.actionRow(m.SettingsVault, description, count == 0, actions...)
+			page.toggleRow(m.SettingsVaultForgetOnRetry, m.SettingsVaultForgetOnRetryDescription, state.secrets.forgetOnRetry, hitSettingsVaultForgetOnRetry)
 		})
 	})
 }

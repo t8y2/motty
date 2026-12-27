@@ -790,7 +790,8 @@ func TestRefusedFormPasswordIsNeverClaimedAgain(t *testing.T) {
 			session, _ = state.sessionByIDPointer(session.ID)
 			name := state.passwordName(session)
 			session.filledSecret = name
-			if !state.forgetRefusedSecret(session, name) {
+			state.secrets.forgetOnRetry = true
+			if state.handleSecretRetry(session, secretPassword) != state.messages.PasswordSavedRefused {
 				t.Fatal("refused per-login password was not removed")
 			}
 			// A subsequent username answer must not resurrect the password,

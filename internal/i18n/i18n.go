@@ -607,6 +607,7 @@ type Messages struct {
 	PasswordSave                             string
 	KeyPassphraseSave                        string
 	PasswordSavedRefused                     string
+	PasswordSavedKept                        string
 	ShowSecret                               string
 	HideSecret                               string
 	SettingsGroupSecurity                    string
@@ -615,6 +616,8 @@ type Messages struct {
 	SettingsVaultDescriptionLockedFmt        string
 	SettingsVaultEmpty                       string
 	SettingsVaultForgetAll                   string
+	SettingsVaultForgetOnRetry               string
+	SettingsVaultForgetOnRetryDescription    string
 	SettingsVaultConvert                     string
 	VaultConvertDescription                  string
 	VaultNeedsConversion                     string

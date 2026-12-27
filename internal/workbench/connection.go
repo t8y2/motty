@@ -2127,10 +2127,7 @@ func (state *State) showNextPrompt() {
 			state.keyPassphraseError = ""
 			state.offerToSave()
 			if session.attempt > 1 {
-				state.keyPassphraseError = state.messages.KeyPassphraseRetry
-				if state.forgetRefusedSecret(session, passphraseSecretName(session.identity)) {
-					state.keyPassphraseError = state.messages.PasswordSavedRefused
-				}
+				state.keyPassphraseError = state.handleSecretRetry(session, secretPassphrase)
 			}
 			state.keyPassphraseDescription = fmt.Sprintf(state.messages.KeyPassphraseDescriptionFmt, state.identityLabel(session.identity))
 		}

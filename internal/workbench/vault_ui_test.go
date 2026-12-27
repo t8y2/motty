@@ -99,6 +99,129 @@ func askForPassword(state *State, fake *fakeConn, attempt int) {
 	state.Wake()
 }
 
+// A disconnect after the keyboard-interactive answer can lead to a plain
+// password prompt without the server ever rejecting the saved password.
+func TestPasswordRetryAfterAutofill(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		forget, shared bool
+	}{
+		{name: "keep by default"},
+		{name: "forget when enabled", forget: true},
+		{name: "always keep shared passwords", forget: true, shared: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			state.secrets.forgetOnRetry = test.forget
+			name, message := prodPasswordName, state.messages.PasswordSavedKept
+			if test.shared {
+				state.credentials = append(state.credentials, credential{ID: "shared", Name: "Shared"})
+				state.hosts[0].Credential = "shared"
+				name, message = credentialSecretName("shared"), state.messages.PasswordRetry
+			} else if test.forget {
+				message = state.messages.PasswordSavedRefused
+			}
+			if err := state.secrets.vault.Set(name, "original"); err != nil {
+				t.Fatal(err)
+			}
+			fake := connect(t, state, world)
+			fake.set(func(s *sshconn.Status) {
+				s.Phase, s.Attempt, s.Round, s.Exchange = sshconn.PhasePasswordPrompt, 1, 1, 1
+				s.Questions = []sshconn.Question{{Text: "Password: ", Secret: true}}
+				s.Endpoint = sshconn.Endpoint{Host: "prod.example.com", Port: 22, User: "deploy"}
+			})
+			state.Wake()
+			if len(fake.passwords) != 1 || fake.passwords[0] != "original" {
+				t.Fatal("the first prompt did not use the saved password")
+			}
+			fake.set(func(s *sshconn.Status) {
+				s.Attempt, s.Exchange = 2, 2
+				s.Questions = []sshconn.Question{{Secret: true}}
+			})
+			state.Wake()
+			if state.modal != modalPassword || state.passwordError != message {
+				t.Fatalf("retry: modal=%d error=%q, want %q", state.modal, state.passwordError, message)
+			}
+			if len(fake.passwords) != 1 || state.passwordFields[0].String() != "" {
+				t.Fatal("the retry must wait for the user to supply a password")
+			}
+			state.Click(hitPasswordCancel)
+			keep := !test.forget || test.shared
+			if got, found, err := state.secrets.vault.Get(name); err != nil || found != keep || (found && got != "original") {
+				t.Fatalf("password after cancellation: found=%v, want %v, err=%v", found, keep, err)
+			}
+		})
+	}
+}
+
+func TestPasswordRetryOnlyReplacesSavedPasswordOnSuccess(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	if err := state.secrets.vault.Set(prodPasswordName, "original"); err != nil {
+		t.Fatal(err)
+	}
+	fake := connect(t, state, world)
+	askForPassword(state, fake, 1)
+	askForPassword(state, fake, 2)
+	state.Click(hitPasswordSave)
+	typeInto(state, hitPasswordField, "wrong")
+	state.Click(hitPasswordSubmit)
+	askForPassword(state, fake, 3)
+	if state.passwordError != state.messages.PasswordRetry {
+		t.Fatalf("a manual retry was attributed to autofill: %q", state.passwordError)
+	}
+	typeInto(state, hitPasswordField, "replacement")
+	state.Click(hitPasswordSubmit)
+	if got, _, err := state.secrets.vault.Get(prodPasswordName); err != nil || got != "original" {
+		t.Fatalf("password changed before authentication succeeded: %v", err)
+	}
+	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseConnected })
+	state.Wake()
+	if got, _, err := state.secrets.vault.Get(prodPasswordName); err != nil || got != "replacement" {
+		t.Fatalf("accepted replacement was not saved: %v", err)
+	}
+}
+
+func TestKeepingLoginPasswordsDoesNotKeepARefusedKeyPassphrase(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	name := passphraseSecretName("/keys/work")
+	if err := state.secrets.vault.Set(name, "old"); err != nil {
+		t.Fatal(err)
+	}
+	fake := connect(t, state, world)
+	for attempt := 1; attempt <= 2; attempt++ {
+		fake.set(func(s *sshconn.Status) {
+			s.Phase, s.Attempt, s.IdentityPath = sshconn.PhaseKeyPassphrasePrompt, attempt, "/keys/work"
+		})
+		state.Wake()
+	}
+	if len(fake.keyPassphrases) != 1 || state.modal != modalKeyPassphrase {
+		t.Fatal("expected one autofill followed by a passphrase prompt")
+	}
+	if _, found, err := state.secrets.vault.Get(name); err != nil || found {
+		t.Fatalf("refused key passphrase: found=%v err=%v", found, err)
+	}
+}
+
+func TestForgetPasswordOnRetryIsOptInAndPersists(t *testing.T) {
+	options := testOptions(t)
+	state := newTestState(t, options)
+	if state.secrets.forgetOnRetry {
+		t.Fatal("existing profiles must opt in to forgetting passwords")
+	}
+	for _, want := range []bool{true, false} {
+		state.Click(hitSettings)
+		state.selectSettingsCategory(settingsSecurity)
+		state.Click(hitSettingsVaultForgetOnRetry)
+		state = newTestState(t, options)
+		if state.secrets.forgetOnRetry != want {
+			t.Fatalf("forget on retry after reopening = %v, want %v", state.secrets.forgetOnRetry, want)
+		}
+	}
+}
+
 // signInSavingThePassword connects Production and answers its password prompt with
 // the box ticked, until the server accepts it.
 func signInSavingThePassword(t *testing.T, state *State, world *world, password string) *fakeConn {

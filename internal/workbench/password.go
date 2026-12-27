@@ -104,12 +104,9 @@ func (state *State) preparePassword(session *Session) {
 	}
 	switch {
 	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0 && otpQuestionIndex(questions) < 0 && totpName == "" && !session.factorAccepted:
-		// Only a round that asks for the password alone can blame it. A round
-		// that still carries a one-time code may have refused either factor.
-		state.passwordError = state.messages.PasswordRetry
-		if state.forgetRefusedSecret(session, state.passwordName(session)) {
-			state.passwordError = state.messages.PasswordSavedRefused
-		}
+		// A round that still carries a one-time code may have refused either
+		// factor, so only a password-only retry applies the user's preference.
+		state.passwordError = state.handleSecretRetry(session, secretPassword)
 	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0:
 		// A round that only asks for a later factor keeps the dialog quiet: the
 		// server moved on, and the password was not what it refused.
