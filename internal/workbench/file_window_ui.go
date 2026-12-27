@@ -33,8 +33,6 @@ var (
 	hitDocumentSaveAs        = tree.ID(documentHits, "save-as")
 	hitDocumentReload        = tree.ID(documentHits, "reload")
 	hitDocumentInput         = tree.ID(documentHits, "editor")
-	hitDocumentEncoding      = tree.ID(documentHits, "encoding")
-	hitDocumentEncodingLabel = tree.ID(documentHits, "encoding-label")
 	hitDocumentLineEnding    = tree.ID(documentHits, "line-ending")
 	hitDocumentIndent        = tree.ID(documentHits, "indent")
 	hitDocumentScroll        = tree.ID(documentHits, "editor-scroll")
@@ -82,14 +80,11 @@ type fileDocumentUI struct {
 	code          components.CodeEditor
 	diff          components.CodeDiff
 	input         app.TextInput
-	// encodingChoice is the encoding select's value, empty for Automatic. It is
-	// copied from the document's format as the page declares the control and
-	// written back by it when the user picks another.
-	encodingChoice  string
+	// The combobox owns its open state and search. A fresh undecoded file
+	// starts a new binding so even a reload can prompt once.
+	encodingChoice  *string
 	encodingChoices []string
-	// An undecoded file offers its encodings once. Dismissing the prompt
-	// leaves the footer select available for another try.
-	encodingMenuOpen bool
+	promptEncoding  bool
 	// lineEndingChoice and indentChoice mirror the document's format and edit
 	// options into the footer's selects; the selects write them back through
 	// chooseLineEnding and chooseIndent.
@@ -387,38 +382,39 @@ func (d *fileDocument) declareLocationRow() {
 // drop-down, whose value is the document's encoding, empty for Automatic.
 func (d *fileDocument) declareEncoding(bounds gfx.Rect) {
 	theme, m := d.owner.Theme(), d.owner.messages.FileWindow
-	if d.ui.encodingChoice != d.format.Encoding {
-		d.ui.encodingChoice = d.format.Encoding
+	if d.ui.encodingChoice == nil || d.ui.promptEncoding {
+		d.ui.encodingChoice = new(string)
 	}
+	*d.ui.encodingChoice = d.format.Encoding
 	if d.ui.encodingChoices == nil {
 		d.ui.encodingChoices = append([]string{""}, filecontent.Encodings...)
+	}
+	// Automatic detection has already failed for an undecoded file.
+	choices := d.ui.encodingChoices
+	if !d.ready {
+		choices = filecontent.Encodings
 	}
 	width := min(220, bounds.Width*.4)
 	if d.owner.language == i18n.Russian {
 		width = min(220, max(0, bounds.Width-24))
 	}
 	ui.Row().Width(width).Height(32).Gap(4).Items(ui.Center).Shrink(0).Children(func() {
-		ui.Text(m.Encoding+":").FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(22).Shrink(0).
-			Hit(hitDocumentEncodingLabel, m.Encoding)
-		selector := ui.Select(&d.ui.encodingChoice, d.ui.encodingChoices, d.encodingLabel).
-			Label(m.Encoding).Height(32).Grow(1).
+		label := ui.Text(m.Encoding + ":").FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(22).Shrink(0)
+		selector := ui.Combobox(d.ui.encodingChoice, choices, d.encodingLabel, m.Encoding).Placeholder(m.Auto).
+			Empty(d.owner.messages.HostEncodingsEmpty).Height(32).Grow(1).
 			Disabled(d.busy || d.comparison.active)
+		label.Label(m.Encoding).LabelFor(selector.N().ID)
 		if d.owner.language == i18n.Russian {
 			selector.Basis(0).MinWidth(0).Shrink(1)
 		}
-		if d.ui.encodingMenuOpen {
-			ui.Menu(selector, &d.ui.encodingMenuOpen, func(menu *ui.MenuItems) {
-				menu.Above()
-				for _, name := range filecontent.Encodings {
-					if menu.Item(name).Chosen(name == d.format.Encoding).Clicked() {
-						ui.After(func() { d.chooseEncoding(name) })
-					}
-				}
-			})
+		if d.ui.promptEncoding {
+			selector.InitiallyOpen(true)
+			d.ui.promptEncoding = false
 		}
+		// Enter commits on a keyboard repaint. ui.After only delivers
+		// callbacks from pointer and click paints.
 		if selector.Changed() {
-			name := d.ui.encodingChoice
-			ui.After(func() { d.chooseEncoding(name) })
+			d.chooseEncoding(*d.ui.encodingChoice)
 		}
 	})
 }
@@ -1029,8 +1025,6 @@ func (d *fileDocument) click(id gfx.ID) {
 		d.ui.picture.ZoomBy(1.25)
 	case id == hitDocumentZoomOut:
 		d.ui.picture.ZoomBy(.8)
-	case id == hitDocumentEncodingLabel:
-		d.ui.encodingMenuOpen = !d.busy && !d.comparison.active
 	}
 }
 

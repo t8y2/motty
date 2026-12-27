@@ -479,9 +479,7 @@ func (state *State) documentTabKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if d == nil {
 		return gfx.EventResult{}, false
 	}
-	// The menu may have no focused item yet. Keep Escape with the document
-	// so the terminal's file panel cannot consume it before Viva dismisses it.
-	if d.confirm != "" || d.ui.encodingMenuOpen {
+	if d.confirm != "" {
 		return d.key(event), true
 	}
 	if !state.documentTabHit(event.Target) {

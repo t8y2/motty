@@ -547,8 +547,8 @@ func (d *fileDocument) setText(decoded filecontent.Text, err error) {
 	d.busy = false
 	d.problem = ""
 	d.ready = err == nil
-	if errors.Is(err, filecontent.ErrChooseEncoding) {
-		d.ui.encodingMenuOpen = true
+	d.ui.promptEncoding = errors.Is(err, filecontent.ErrChooseEncoding)
+	if d.ui.promptEncoding {
 		d.format = filecontent.Format{}
 		d.sourceFormat = filecontent.Format{}
 		d.formatDirty = false
@@ -558,7 +558,6 @@ func (d *fileDocument) setText(decoded filecontent.Text, err error) {
 		d.status = &d.owner.messages.FileWindow.ChooseEncoding
 		return
 	}
-	d.ui.encodingMenuOpen = false
 	if err != nil {
 		d.problem = d.fileProblem(err)
 		return
