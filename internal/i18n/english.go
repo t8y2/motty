@@ -229,7 +229,7 @@ var EnglishMessages = Messages{
 		Ready: "Ready", Saved: "Saved", Dirty: "Unsaved changes", Saving: "Saving", Loading: "Opening file",
 		ChooseEncoding: "The encoding cannot be determined safely. Choose the original encoding to preview and edit.", EncodingLoss: "The current text cannot be saved losslessly in %s. The original file is unchanged; remove characters this encoding cannot represent.",
 		EncodingDecode: "The file's bytes cannot be decoded with this encoding. Choose the encoding the file was saved in.",
-		CannotOpen:     "Cannot preview file", Unsupported: "This file format cannot be previewed", TooLargeFmt: "This file exceeds the %s preview limit", TooMany: "Close a file tab before opening more files (limit: 8)", ImageTooLarge: "The image exceeds the 16 megapixel preview limit",
+		CannotOpen:     "Cannot preview file", Unsupported: "This file format cannot be previewed", ControlCharacters: "This file contains control characters and cannot be opened as text", TooLargeFmt: "This file exceeds the %s preview limit", TooMany: "Close a file tab before opening more files (limit: 8)", ImageTooLarge: "The image exceeds the 16 megapixel preview limit",
 		ConfirmTitle: "Unsaved changes", ConfirmClose: "Save before closing, or discard the changes?", ConfirmReload: "Reloading will discard the unsaved changes.", SaveClose: "Save and close", Discard: "Discard", Cancel: "Cancel",
 		Local: "Local", Remote: "Server", ReadOnly: "Image preview · read only",
 		ReturnToEdit: "Return to editor", CompareRetry: "Compare again",

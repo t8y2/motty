@@ -526,6 +526,8 @@ func (d *fileDocument) fileProblem(err error) string {
 		return m.ImageTooLarge
 	case errors.Is(err, filecontent.ErrBinary), errors.Is(err, filecontent.ErrUnsupportedImage), errors.Is(err, sftpclient.ErrNotRegularFile):
 		return m.Unsupported
+	case errors.Is(err, filecontent.ErrControlCharacter):
+		return m.ControlCharacters
 	case errors.Is(err, sftpclient.ErrEndpointChanged):
 		return m.EndpointStale
 	case errors.Is(err, sftpclient.ErrRemoteChanged):

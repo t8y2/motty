@@ -229,7 +229,7 @@ var TraditionalMessages = Messages{
 		Ready: "就緒", Saved: "已儲存", Dirty: "有未儲存的更改", Saving: "正在儲存", Loading: "正在開啟檔案",
 		ChooseEncoding: "無法可靠確定編碼，請選擇原檔案的編碼後預覽和編輯。", EncodingLoss: "目前內容不能無損儲存為 %s。原檔案未修改，請刪除該編碼無法表示的字元後重試。",
 		EncodingDecode: "無法用該編碼解碼檔案內容，請選擇檔案實際使用的編碼。",
-		CannotOpen:     "無法預覽檔案", Unsupported: "此檔案格式暫不支援預覽", TooLargeFmt: "檔案超過 %s 的預覽上限", TooMany: "請先關閉部分檔案分頁（最多 8 個）", ImageTooLarge: "圖片超過 1600 萬畫素，暫不支援預覽",
+		CannotOpen:     "無法預覽檔案", Unsupported: "此檔案格式暫不支援預覽", ControlCharacters: "此檔案包含控制字元，無法作為文字開啟", TooLargeFmt: "檔案超過 %s 的預覽上限", TooMany: "請先關閉部分檔案分頁（最多 8 個）", ImageTooLarge: "圖片超過 1600 萬畫素，暫不支援預覽",
 		ConfirmTitle: "有未儲存的更改", ConfirmClose: "儲存後關閉，還是放棄這些更改？", ConfirmReload: "重新載入將丟失未儲存的更改。", SaveClose: "儲存並關閉", Discard: "放棄更改", Cancel: "取消",
 		Local: "本機", Remote: "伺服器", ReadOnly: "圖片預覽（只讀）",
 		ReturnToEdit: "返回編輯", CompareRetry: "重新對比",

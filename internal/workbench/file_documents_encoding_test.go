@@ -40,6 +40,22 @@ func TestFileEncodingForHost(t *testing.T) {
 	}
 }
 
+func TestDecodeFileEventAcceptsANSILog(t *testing.T) {
+	data := []byte("\x1b[0;33mchanged: [172.30.129.223]\x1b[0m\n")
+	d := &fileDocument{name: "陪伴券系统-monitor-ct.log", previewMB: 10}
+	event := decodeFileEvent(d, data, nil)
+	if event.err != nil {
+		t.Fatalf("decodeFileEvent ANSI log failed: %v", event.err)
+	}
+	if event.decoded.Value != string(data) {
+		t.Errorf("decoded %q, want %q", event.decoded.Value, data)
+	}
+	saved, err := filecontent.Encode(event.decoded.Value, event.decoded.Format, d.previewLimitBytes())
+	if err != nil || string(saved) != string(data) {
+		t.Fatalf("save ANSI log = %q, %v", saved, err)
+	}
+}
+
 func TestDecodeFileEventUsesHostEncoding(t *testing.T) {
 	data := gbkBytes(t, "echo 部署\r\n")
 
