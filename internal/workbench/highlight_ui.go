@@ -796,7 +796,7 @@ func (state *State) restoreTerminalTools(saved savedState) {
 		clean := snippet{
 			recordID: entry.RecordID, Name: cleanSnippetText(entry.Name, maxSnippetName),
 			Command: cleanSnippetCommand(entry.Command, maxSnippetCommand),
-			Run:     entry.Run, Background: entry.Background, Lines: entry.Lines, NoBarHint: entry.NoBarHint,
+			Run:     entry.Run, Background: entry.Background, Lines: entry.Lines, NoBarHint: entry.NoBarHint, BoundHost: entry.BoundHost,
 			Group: restoreSnippetGroup(entry.Group), Icon: snippetIconFrom(entry.Icon),
 		}
 		if clean.Name == "" || clean.Command == "" {

@@ -150,7 +150,7 @@ func pointLess(left, right Point) bool {
 // runs. The range follows soft wraps within the view.
 func (t *Terminal) WordBounds(position Position) (Position, Position) {
 	top := t.LineNumber(0)
-	start, end := t.wordRange(t.PointAt(t.clampPosition(position)), top, t.LineNumber(t.rows-1))
+	start, end := t.wordRange(t.PointAt(t.clampPosition(position)), top, t.LineNumber(t.ViewRows()-1))
 	return Position{Row: int(start.Line - top), Column: start.Column}, Position{Row: int(end.Line - top), Column: end.Column}
 }
 
@@ -263,7 +263,7 @@ func (t *Terminal) wordColumns(row Row, column int) (int, int, cellKind) {
 }
 
 func (t *Terminal) clampPosition(position Position) Position {
-	position.Row = clampInt(position.Row, 0, t.rows-1)
+	position.Row = clampInt(position.Row, 0, t.ViewRows()-1)
 	position.Column = clampInt(position.Column, 0, t.cols-1)
 	return position
 }
@@ -620,7 +620,7 @@ func (t *Terminal) UnderlinedTextAt(position Position) string {
 	for steps := 0; steps < maxUnderlinedRun; steps++ {
 		next := Position{Row: last.Row, Column: last.Column + 1}
 		if next.Column >= t.cols || next.Column > lastCell(last.Row) && wraps(last.Row) {
-			if next.Row+1 >= t.rows || !wraps(last.Row) {
+			if next.Row+1 >= t.ViewRows() || !wraps(last.Row) {
 				break
 			}
 			next = Position{Row: next.Row + 1, Column: 0}

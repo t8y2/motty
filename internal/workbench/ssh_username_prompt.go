@@ -222,6 +222,7 @@ func (state *State) clickSSHUsername(id gfx.ID) {
 			state.dashboard.engine.SetStatus(source.session.host.CatalogID, monitoring.Failed)
 		} else if session, ok := state.sessionByIDPointer(state.modalSession); ok {
 			session.usernameQueued = false
+			session.pendingSnippet = nil
 		}
 		state.closeModal()
 		state.showNextPrompt()

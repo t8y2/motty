@@ -281,14 +281,14 @@ func (s *State) restoreNotes(list []savedNote, folders []savedNoteFolder) {
 			continue
 		}
 		var baseline *savedNote
-		for _, saved := range s.lastSaved.Notes {
+		for _, saved := range s.lastSaved().Notes {
 			if saved.ID == id {
 				value := s.normalizeNoteHosts(saved)
 				baseline = &value
 				break
 			}
 		}
-		dirty := d.changed() || s.hasSaved && (baseline == nil || string(mustNoteJSON(*baseline)) != string(mustNoteJSON(d.draft)))
+		dirty := d.changed() || s.hasSaved() && (baseline == nil || string(mustNoteJSON(*baseline)) != string(mustNoteJSON(d.draft)))
 		i := s.noteIndex(id)
 		if dirty && (i < 0 || s.notes.list[i].Body != d.draft.Body || noteRevision(s.notes.list[i]) != noteRevision(d.draft)) {
 			if baseline == nil && i < 0 {

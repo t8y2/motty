@@ -60,42 +60,27 @@ func DecompressPlanar(dst []byte, width, height int, src []byte) ([]byte, error)
 			}
 			off += consumed
 		}
-		// Find each plane's bounds first, so the three independent RLE decodes
-		// can run together. The scan is cheap compared to writing the pixels.
-		starts := [4]int{}
-		starts[0] = off
-		for plane := 0; plane < 3; plane++ {
-			consumed, err := skipPlaneRLE(src[starts[plane]:], width, height)
-			if err != nil {
-				return nil, err
+		// For tiles, decode in one pass without a preliminary plane scan
+		// or goroutine handoff. Large independent planes can run concurrently.
+		if planeSize < planarParallelPixels || runtime.GOMAXPROCS(0) < 2 {
+			for channel := range 3 {
+				if planeSize == 0 {
+					break
+				}
+				n, err := decodePlaneRLEStrided(dst[channel:], src[off:], width, height, 4)
+				if err != nil {
+					return nil, err
+				}
+				off += n
 			}
-			starts[plane+1] = starts[plane] + consumed
-		}
-		var wg sync.WaitGroup
-		var planeErrs [3]error
-		for plane, planeOff := range [3]int{0, 1, 2} {
-			wg.Add(1)
-			go func(plane, planeOff int) {
-				defer wg.Done()
-				_, planeErrs[plane] = decodePlaneRLEStrided(dst[planeOff:], src[starts[plane]:starts[plane+1]], width, height, 4)
-			}(plane, planeOff)
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			// Desktop bitmaps are always opaque; servers commonly send alpha=0
-			// which would make pixels transparent.
 			for i := 3; i < dstLen; i += 4 {
-				dst[i] = 0xFF
+				dst[i] = 255
 			}
-		}()
-		wg.Wait()
-		for _, err := range planeErrs {
-			if err != nil {
+		} else {
+			if err := decodePlanarParallel(dst, src[off:], width, height); err != nil {
 				return nil, err
 			}
 		}
-		off = starts[3]
 	} else {
 		// Uncompressed planes.
 		if !noAlpha {
@@ -128,6 +113,45 @@ func DecompressPlanar(dst []byte, width, height int, src []byte) ([]byte, error)
 	}
 
 	return dst, nil
+}
+
+func decodePlanarParallel(dst, src []byte, width, height int) error {
+	// Find each plane's bounds first, so the three independent RLE decodes
+	// can run together. The scan is cheap compared to writing the pixels.
+	starts := [4]int{}
+
+	for plane := 0; plane < 3; plane++ {
+		consumed, err := skipPlaneRLE(src[starts[plane]:], width, height)
+		if err != nil {
+			return err
+		}
+		starts[plane+1] = starts[plane] + consumed
+	}
+	var wg sync.WaitGroup
+	var planeErrs [3]error
+	for plane, planeOff := range [3]int{0, 1, 2} {
+		wg.Add(1)
+		go func(plane, planeOff int) {
+			defer wg.Done()
+			_, planeErrs[plane] = decodePlaneRLEStrided(dst[planeOff:], src[starts[plane]:starts[plane+1]], width, height, 4)
+		}(plane, planeOff)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		// Desktop bitmaps are always opaque; servers commonly send alpha=0
+		// which would make pixels transparent.
+		for i := 3; i < len(dst); i += 4 {
+			dst[i] = 0xFF
+		}
+	}()
+	wg.Wait()
+	for _, err := range planeErrs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // decodePlaneRLEStrided decodes a single RLE-compressed plane directly into

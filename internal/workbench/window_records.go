@@ -86,10 +86,10 @@ func RestoreWindowCount(path string) (int, error) {
 // its placement in a separate device-local value for the next fresh launch.
 // Both changes are committed together after the window closes its store.
 func (state *State) DropWindowRecord() {
-	if state.configBase == nil {
+	if state.base() == nil {
 		return
 	}
-	name := state.configBase.windowName
+	name := state.base().windowName
 	if name == "" || state.options.StatePath == "" {
 		return
 	}

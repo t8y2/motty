@@ -613,18 +613,11 @@ type State struct {
 	// saveRetrying is set while a conflicted save refreshes and retries, so the
 	// refresh's own save does not start a second round.
 	saveRetrying bool
-	// config is the store the configuration lives in, and configBase what this
-	// window last read from or wrote to it.
-	config         *configstore.Store
-	configBase     *configBase
-	configDefaults configDefaults
+	persisted    persisted
+	persist      persistQueue
 	// pristine is what a state with nothing saved holds, read before any profile
 	// is: the values Restore defaults puts back.
 	pristine savedState
-	// lastSaved is the last state written, to skip a save that would write the
-	// same bytes. hasSaved tells a zero value from no save yet.
-	lastSaved savedState
-	hasSaved  bool
 	// syncDelay and syncRetryBase are how long a change and a failed sync wait
 	// before the next sync; syncPending says the start-up sync is still due.
 	syncDelay, syncRetryBase time.Duration
@@ -1108,6 +1101,7 @@ type State struct {
 	defaultSSHUsername    string
 	sshUsernameField      ui.Field
 	sshPromptUsername     bool
+	globalLoginCommand    string
 	sshHostDefaults       newSSHHostDefaults
 	closeOnEnd            closeOnEndPolicy
 	restoreConnect        restoreConnectPolicy
@@ -1710,7 +1704,7 @@ func (state *State) Close() {
 	state.keepAwakeForDesktop(false)
 	state.flushNoteDraft()
 	state.noteActiveLocalDirectory()
-	state.save()
+	_ = state.saveWithResult()
 	state.closeNoteWatches()
 	state.notes.clearNotePreview()
 	for id := range state.noteSidebars {
@@ -1766,8 +1760,8 @@ func (state *State) Close() {
 	state.closeAI()
 	state.closeHistory()
 	state.stopSyncTimer()
-	if state.config != nil {
-		state.config.Close()
+	if state.hasStore() {
+		state.store().Close()
 	}
 	state.dropExternalEdits(0)
 	for index := range state.sessions {
@@ -1965,9 +1959,9 @@ func (state *State) loadApplicationProfile() {
 	// opened while it is on must still restore its own page to the default off
 	// state, not capture the shared value as that window's default.
 	state.pristine.ConnectionDebugLog = false
-	state.configDefaults = defaultsOf(state.pristine)
+	state.persisted.defaults = defaultsOf(state.pristine)
 	config, saved, configBase, report, err := state.openProfile()
-	state.config, state.configBase = config, configBase
+	state.persisted.store, state.persisted.base = config, configBase
 	if config != nil && state.secrets.vault != nil {
 		state.secrets.vault.SetStamper(func() (string, error) {
 			stamp, err := config.NextStamp()
@@ -2267,7 +2261,7 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitDialogLoginPassword && state.editor.loginPasswordShown() {
 			return &state.editor.loginPassword
 		}
-		if hit == hitDialogLoginPrompt && state.editor.loginPromptShown() {
+		if hit == hitDialogLoginPrompt && state.hostLoginPromptShown() {
 			return &state.editor.loginPrompt
 		}
 		if hit == hitDialogOTP && state.editor.protocol.supportsPasswordTOTP() {
@@ -5003,10 +4997,10 @@ func (state *State) newHostSession(host Host) *Session {
 }
 
 func (state *State) createHostSession(host Host, address string) *Session {
-	return state.createHostSessionWithConnection(host, address, nil, "", nil)
+	return state.createHostSessionWithConnection(host, address, nil, "", nil, nil)
 }
 
-func (state *State) createHostSessionWithConnection(host Host, address string, conn Connection, command string, relay *notifyRelay) *Session {
+func (state *State) createHostSessionWithConnection(host Host, address string, conn Connection, command string, relay *notifyRelay, pending *boundSnippet) *Session {
 	if host.Protocol == protocolFTP {
 		state.openHostSFTPWindow(host)
 		return nil
@@ -5052,6 +5046,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	session.duplicateReturnWorkspace = duplicate.workspace
 	session.mcpDuplicate = duplicate.request
 	session.localLaunchCommand = localCommand
+	session.pendingSnippet = pending
 	if command != "" && sudo {
 		session.containerSudo, session.containerSudoPassword = true, sudoPassword
 	}

@@ -70,9 +70,19 @@ func changesConfiguration(changes []savedFieldChange) bool {
 // and the collapsed names go into this device's own JSON. handled is false only
 // for a state version field.
 func writeChangedFields(store *configstore.Store, base *configBase, defaults configDefaults, changes []savedFieldChange) (shared, handled bool, err error) {
-	entries := make([]configstore.Entry, 0, len(base.payloads)+len(changes))
-	for key, payload := range base.payloads {
-		entries = append(entries, configstore.Entry{Kind: key.Kind, ID: key.ID, Payload: payload})
+	var entries []configstore.Entry
+	records := false
+	for _, c := range changes {
+		if _, entity := entityByField(c.name); entity || syncedSettings[c.name] || deviceSettings[c.name] {
+			records = true
+			break
+		}
+	}
+	if records {
+		entries = make([]configstore.Entry, 0, len(base.payloads)+len(changes))
+		for key, payload := range base.payloads {
+			entries = append(entries, configstore.Entry{Kind: key.Kind, ID: key.ID, Payload: payload})
+		}
 	}
 	releaseLocal := map[string]json.RawMessage{}
 	if len(base.local) > 0 {
@@ -211,6 +221,10 @@ func writeChangedFields(store *configstore.Store, base *configBase, defaults con
 			}
 		}
 	}
+	if !records {
+		shared, err = writeDelta(store, base, nil, nil, nil, local)
+		return shared, true, err
+	}
 	sortEntries(entries)
 	shared, err = writeEntries(store, base, entries, local)
 	if err == nil {
@@ -335,7 +349,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.InteractiveOnly == right.InteractiveOnly && left.DeviceConsole == right.DeviceConsole &&
 		left.NoHistory == right.NoHistory && left.NoShellIntegration == right.NoShellIntegration && left.Sixel == right.Sixel &&
 		left.AutoRecord == right.AutoRecord && left.LoginCommand == right.LoginCommand && left.SetEnv == right.SetEnv &&
-		left.LoginCommandPolicy == right.LoginCommandPolicy && left.LoginPrompt == right.LoginPrompt && left.Transfer == right.Transfer &&
+		left.SkipGlobalLogin == right.SkipGlobalLogin && left.LoginCommandPolicy == right.LoginCommandPolicy && left.LoginPrompt == right.LoginPrompt && left.Transfer == right.Transfer &&
 		left.SFTPLocalStart == right.SFTPLocalStart && left.SFTPRemoteStart == right.SFTPRemoteStart &&
 		left.ContainerTool == right.ContainerTool &&
 		left.IdleKeepAliveSeconds == right.IdleKeepAliveSeconds && left.IdleInput == right.IdleInput &&

@@ -114,6 +114,7 @@ type savedState struct {
 	TerminalCursorProgram      bool                    `json:"terminal_cursor_program,omitempty"`
 	ConnectionTimeoutSeconds   int                     `json:"connection_timeout_seconds,omitempty"`
 	DefaultSSHPort             int                     `json:"default_ssh_port,omitempty"`
+	GlobalLoginCommand         string                  `json:"global_login_command,omitempty"`
 	DefaultSSHUsername         string                  `json:"default_ssh_username,omitempty"`
 	DefaultSSHPromptUsername   bool                    `json:"default_ssh_prompt_username,omitempty"`
 	SSHSavePasswordByDefault   bool                    `json:"ssh_save_password_by_default,omitempty"`
@@ -447,6 +448,7 @@ type savedSnippet struct {
 	Run        bool   `json:"run,omitempty"`
 	Background bool   `json:"background,omitempty"`
 	Lines      bool   `json:"lines,omitempty"`
+	BoundHost  string `json:"bound_host,omitempty"`
 	NoBarHint  bool   `json:"no_bar_hint,omitempty"`
 	Group      string `json:"group,omitempty"`
 	Icon       string `json:"icon,omitempty"`
@@ -826,6 +828,10 @@ func sameHostTags(tags string, saved []string) bool {
 func (state *State) snapshot() savedState { return state.snapshotWithHosts(nil) }
 
 func (state *State) snapshotWithHosts(previousHosts []savedHost) savedState {
+	return state.snapshotForSave(savedCatalog{hosts: previousHosts}, false)
+}
+
+func (state *State) snapshotForSave(previous savedCatalog, navigation bool) savedState {
 	state.flushNoteDraft()
 	savedAgent, savedAgentPath := state.sshAgent.saved()
 	saved := savedState{
@@ -903,6 +909,7 @@ func (state *State) snapshotWithHosts(previousHosts []savedHost) savedState {
 		TerminalCursorProgram:        state.terminalCursorProgram,
 		ConnectionTimeoutSeconds:     int(state.connectionTimeout / time.Second),
 		DefaultSSHPort:               state.defaultSSHPort,
+		GlobalLoginCommand:           state.globalLoginCommand,
 		DefaultSSHUsername:           state.defaultSSHUsername,
 		DefaultSSHPromptUsername:     state.sshPromptUsername,
 		SSHSavePasswordByDefault:     state.sshSavePasswordByDefault,
@@ -1066,7 +1073,23 @@ func (state *State) snapshotWithHosts(previousHosts []savedHost) savedState {
 	saved.NoteSidebars = state.savedNoteSidebars()
 	saved.AssistantPanel = state.savedAssistantPanel()
 	saved.Notes = append([]savedNote(nil), state.notes.list...)
-	saved.NoteFolders = append([]savedNoteFolder(nil), state.notes.folders...)
+	saved.NoteFolders = slices.Clone(state.notes.folders)
+	for i := range saved.Notes {
+		n := &saved.Notes[i]
+		n.Tags = slices.Clone(n.Tags)
+		n.Ancestors = slices.Clone(n.Ancestors)
+		if n.Link != nil {
+			link := *n.Link
+			n.Link = &link
+		}
+	}
+	for i := range saved.NoteFolders {
+		if l := saved.NoteFolders[i].Link; l != nil {
+			link := *l
+			link.Hidden = slices.Clone(l.Hidden)
+			saved.NoteFolders[i].Link = &link
+		}
+	}
 	for index, entry := range state.snippets.list {
 		saved.Snippets = append(saved.Snippets, entry.saved(index))
 	}
@@ -1108,7 +1131,11 @@ func (state *State) snapshotWithHosts(previousHosts []savedHost) savedState {
 		})
 	}
 	saved.AgentHostMode = state.agentHostMode.saved()
-	saved.Hosts, saved.LoginSteps = state.snapshotHosts(previousHosts)
+	if navigation && previous.hosts != nil && len(state.hosts) == len(previous.hosts) {
+		saved.Hosts, saved.LoginSteps = previous.hosts, previous.steps
+	} else {
+		saved.Hosts, saved.LoginSteps = state.snapshotHosts(previous.hosts)
+	}
 	// A host that is gone takes its opening with it: a host added later at the
 	// same address must not come back already open to agents.
 	if len(state.agentHosts) > 0 {
@@ -1123,10 +1150,10 @@ func (state *State) snapshotWithHosts(previousHosts []savedHost) savedState {
 				delete(state.agentHosts, id)
 			}
 		}
-	}
-	for _, host := range state.hosts {
-		if state.agentHosts[host.CatalogID] {
-			saved.AgentHosts = append(saved.AgentHosts, host.CatalogID)
+		for _, host := range state.hosts {
+			if state.agentHosts[host.CatalogID] {
+				saved.AgentHosts = append(saved.AgentHosts, host.CatalogID)
+			}
 		}
 	}
 	for _, bookmark := range state.sftpBookmarks {
@@ -1187,6 +1214,11 @@ func (state *State) snapshotWithHosts(previousHosts []savedHost) savedState {
 				savedTransport:   session.host.transport(),
 			}
 		}
+		entry.RemoteLogPaths = slices.Clone(entry.RemoteLogPaths)
+		if entry.Effects != nil {
+			effects := *entry.Effects
+			entry.Effects = &effects
+		}
 		if session.muxName != "" {
 			entry.MuxName, entry.MuxProgram, entry.MuxSource = session.muxName, session.muxKind.Program(), savedPosition[session.muxSource]
 			entry.WorkspaceCommand = WorkspaceCommand{}
@@ -1214,9 +1246,9 @@ func (state *State) snapshotWithHosts(previousHosts []savedHost) savedState {
 	saved.ModuleWindows = state.savedModuleWindows()
 	saved.MuxPanelOpen, saved.MuxPanelWidth, saved.MuxKind = state.mux.open, state.mux.width, uint8(state.mux.kind)
 	saved.HistoryPanelOpen, saved.HistoryPanelWidth, saved.HistoryPanelAll = state.history.panel.open, state.history.panel.width, state.history.panel.all
-	saved.HiddenHostTags = state.hiddenHostTags
+	saved.HiddenHostTags = slices.Clone(state.hiddenHostTags)
 	saved.SettingsTabs = state.savedSettingsTabs()
-	saved.CustomHostTags = state.customHostTags
+	saved.CustomHostTags = slices.Clone(state.customHostTags)
 	saved.HostPrivacy = state.hostPrivacy.enabled
 	saved.HostPrivacyShowName = !state.hostPrivacy.maskName
 	saved.HostPrivacyShowAddress = !state.hostPrivacy.maskAddress
@@ -1236,8 +1268,18 @@ func (state *State) snapshotWithHosts(previousHosts []savedHost) savedState {
 
 // save persists the state. Callers that need to distinguish a write from a
 // skipped save use saveResult.
-func (state *State) save() {
-	_ = state.saveWithResult()
+func (state *State) save() { state.saveChanges(false) }
+
+// Navigation cannot edit a host. Reuse the last immutable catalog, including
+// edits still in the writer's inbox. A catalog refresh discards this cache.
+func (state *State) saveNavigation() { state.saveChanges(true) }
+
+func (state *State) saveChanges(navigation bool) {
+	if !state.asyncSaves() || state.saveRefused() || state.persist.applying {
+		_ = state.saveWithResult()
+		return
+	}
+	state.queueSave(state.snapshotForSave(state.persist.catalog, navigation))
 }
 
 // saveResult reports whether the snapshot reached the store.
@@ -1273,34 +1315,56 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 	if state.appAccessBlocked() {
 		return errAppLocked
 	}
-	defer func() {
-		// A skipped save is neither a refusal nor evidence of recovery.
-		if state.config == nil || state.pauseSave > 0 {
-			return
+	state.settleSaves()
+	previous := state.status
+	switch {
+	case state.saveBlocked:
+		if state.modal == modalNone {
+			state.modal = modalStateNotice
 		}
-		// A successful snapshot saves the previously refused records, even if
-		// an editor has since started a new IME composition. A newer build's
-		// write guard, on the other hand, fails before drafts can be flushed.
-		if saveErr != nil && (state.noteRecordsChanged() || state.saveBlocked && state.hasUnsavedNotes()) {
-			if state.notes.saveDetail == "" {
-				state.logNoteSaveFailure(saveErr)
-			}
-			state.notes.saveDetail = saveErr.Error()
-		} else {
-			state.notes.saveDetail = ""
+		saveErr = errors.New("configuration was written by a newer build")
+	case !state.hasStore() || state.pauseSave > 0:
+		saveErr = errors.New("configuration store is unavailable")
+	default:
+		snapshot := state.snapshotWithHosts(state.lastSaved().Hosts)
+		result := state.persisted.commit(snapshot, expected...)
+		state.persist.catalog = savedCatalog{snapshot.Hosts, snapshot.LoginSteps}
+		saveErr = state.finishCommit(result, flushSync, notify)
+		if refreshConflict && len(expected) == 0 {
+			saveErr = state.recoverConflict(saveErr, previous, flushSync, notify)
 		}
-	}()
-	defer func() {
-		if saveErr == nil && state.config != nil && state.pauseSave == 0 {
+	}
+	state.afterSave(saveErr, flushSync, state.snippets.inline.saveSeq)
+	return saveErr
+}
+
+func (state *State) afterSave(saveErr error, flushSync bool, snippet uint64) {
+	if !state.hasStore() || state.pauseSave > 0 {
+		return
+	}
+	if saveErr == nil {
+		if snippet == state.snippets.inline.saveSeq {
 			state.stopInlineSnippetSave()
 		}
-		if flushSync && saveErr == nil {
+		if flushSync {
 			state.sshSyncFlush()
 		}
-	}()
-	previous := state.status
-	err := state.persistSnapshot(flushSync, notify, expected...)
-	if err == nil || !errors.Is(err, configstore.ErrConflict) || state.saveRetrying || !refreshConflict || len(expected) > 0 {
+	}
+	// A successful snapshot saves the previously refused records, even if
+	// an editor has since started a new IME composition. A newer build's
+	// write guard, on the other hand, fails before drafts can be flushed.
+	if saveErr != nil && (state.noteRecordsChanged() || state.saveBlocked && state.hasUnsavedNotes()) {
+		if state.notes.saveDetail == "" {
+			state.logNoteSaveFailure(saveErr)
+		}
+		state.notes.saveDetail = saveErr.Error()
+	} else {
+		state.notes.saveDetail = ""
+	}
+}
+
+func (state *State) recoverConflict(err error, previous string, flushSync, notify bool) error {
+	if !errors.Is(err, configstore.ErrConflict) || state.saveRetrying {
 		return err
 	}
 	// Another window changed what this save was built on. Read the shared records
@@ -1309,9 +1373,9 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 	// changes — open sessions, settings, the time just recorded — still go in,
 	// so a window that read the store a moment ago is not refused until it
 	// restarts.
-	previousBase := state.configBase
+	previousBase := state.base()
 	desired := state.snapshot()
-	desiredEntries, _, _, splitErr := splitState(desired, previousBase, state.configDefaults)
+	desiredEntries, _, _, splitErr := splitState(desired, previousBase, state.persisted.defaults)
 	if splitErr != nil {
 		return splitErr
 	}
@@ -1321,11 +1385,11 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 	if reloadErr != nil {
 		return err
 	}
-	if _, local, err := state.config.Load(); err == nil {
-		state.configBase.local = local[localKey]
+	if _, local, err := state.store().Load(); err == nil {
+		state.base().local = local[localKey]
 	}
 	snapshot := state.snapshot()
-	entries, local, window, err := splitState(snapshot, state.configBase, state.configDefaults)
+	entries, local, window, err := splitState(snapshot, state.base(), state.persisted.defaults)
 	if err != nil {
 		return err
 	}
@@ -1334,12 +1398,12 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
 		return err
 	}
-	localValues, err := routeLocalState(state.configBase, local)
+	localValues, err := routeLocalState(state.base(), local)
 	if err != nil {
 		return err
 	}
-	localValues.windowName, localValues.window = state.configBase.windowName, window
-	shared, err := writeEntries(state.config, state.configBase, entries, localValues)
+	localValues.windowName, localValues.window = state.base().windowName, window
+	shared, err := writeEntries(state.store(), state.base(), entries, localValues)
 	if err != nil {
 		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
 		return err
@@ -1355,56 +1419,41 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 	// showing configuration it changed have to read it back, exactly as a save
 	// that did not have to retry does.
 	if notify {
-		state.configurationSaved(changedSavedFields(state.lastSaved, snapshot), shared, flushSync)
+		state.configurationSaved(changedSavedFields(*state.lastSaved(), snapshot), shared, flushSync)
 	}
-	state.lastSaved, state.hasSaved = snapshot, true
+	state.recordSaved(snapshot)
 	state.status = previous
 	return nil
 }
 
-// persistSnapshot writes what changed since the last save and reports why it
-// could not be written.
-func (state *State) persistSnapshot(flushSync, notify bool, expected ...configstore.Key) error {
-	if state.saveBlocked {
-		if state.modal == modalNone {
-			state.modal = modalStateNotice
-		}
-		return errors.New("configuration was written by a newer build")
+// commit has exclusive ownership of p. It never reads the live window.
+func (p *persisted) commit(snapshot savedState, expected ...configstore.Key) saveOutcome {
+	changes := changedSavedFields(p.last, snapshot)
+	if p.has && len(changes) == 0 && len(expected) == 0 {
+		return saveOutcome{}
 	}
-	if state.config == nil || state.pauseSave > 0 {
-		return errors.New("configuration store is unavailable")
+	var shared, handled bool
+	var err error
+	if p.has && len(expected) == 0 {
+		shared, handled, err = writeChangedFields(p.store, p.base, p.defaults, changes)
 	}
-	snapshot := state.snapshotWithHosts(state.lastSaved.Hosts)
-	// Many actions save after changing only run-local UI state. Comparing the
-	// snapshot to the last saved one is tens of microseconds, where encoding and
-	// diffing it costs about a millisecond and 700 KB of garbage. The same
-	// comparison names what the other windows will want to read back.
-	changes := changedSavedFields(state.lastSaved, snapshot)
-	if state.hasSaved && len(expected) == 0 {
-		if len(changes) == 0 {
-			return nil
-		}
-		shared, handled, err := writeChangedFields(state.config, state.configBase, state.configDefaults, changes)
-		if handled {
-			if err != nil {
-				state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
-				return err
-			}
-			state.lastSaved, state.hasSaved = snapshot, true
-			if notify {
-				state.configurationSaved(changes, shared, flushSync)
-			}
-			return nil
-		}
+	if !handled {
+		shared, err = writeConfig(p.store, p.base, p.defaults, snapshot, expected...)
 	}
-	shared, err := writeConfig(state.config, state.configBase, state.configDefaults, snapshot, expected...)
 	if err != nil {
-		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
-		return err
+		return saveOutcome{err: err}
 	}
-	state.lastSaved, state.hasSaved = snapshot, true
-	if notify {
-		state.configurationSaved(changes, shared, flushSync)
+	p.last, p.has = snapshot, true
+	return saveOutcome{wrote: true, shared: shared, stored: p.base.stored, changes: changes}
+}
+
+func (state *State) finishCommit(result saveOutcome, flushSync, notify bool) error {
+	if result.err != nil {
+		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, result.err)
+		return result.err
+	}
+	if notify && result.wrote {
+		state.notifySaved(result.changes, result.shared, result.stored, flushSync)
 	}
 	return nil
 }
@@ -1414,10 +1463,14 @@ func (state *State) persistSnapshot(flushSync, notify bool, expected ...configst
 // too, tells them to read it. A save that only moved this window's own tabs
 // leaves them alone, and so does one that found the store already holding it.
 func (state *State) configurationSaved(changes []savedFieldChange, shared, flushSync bool) {
+	state.notifySaved(changes, shared, state.base().stored, flushSync)
+}
+
+func (state *State) notifySaved(changes []savedFieldChange, shared, stored, flushSync bool) {
 	if shared && flushSync {
 		state.scheduleSync()
 	}
-	if state.options.Group != nil && state.configBase.stored && changesConfiguration(changes) {
+	if state.options.Group != nil && stored && changesConfiguration(changes) {
 		state.options.Group.settingsChanged(state)
 	}
 }
@@ -1493,11 +1546,11 @@ func (state *State) restoreSettings(saved savedState) {
 // open, the deck they fill, the workspace they are in — is left as it is, and
 // nothing is written back.
 func (state *State) reloadSettings() error {
-	entries, local, err := state.config.Load()
+	entries, local, err := state.store().Load()
 	if err != nil {
 		return err
 	}
-	development := append([]byte(nil), state.configBase.development...)
+	development := append([]byte(nil), state.base().development...)
 	saved, base, err := joinState(entries, local[localKey])
 	if err != nil {
 		return err
@@ -1505,7 +1558,7 @@ func (state *State) reloadSettings() error {
 	base.development = development
 	// What this window has open is its own: reading the settings back must not
 	// lose the record its next save patches.
-	base.windowName, base.window = state.configBase.windowName, state.configBase.window
+	base.windowName, base.window = state.base().windowName, state.base().window
 	if saved.AIProviders == nil && state.recordedProviders(kindAIProvider) > 0 {
 		saved.AIProviders = &[]savedAIProvider{} // all it had recorded are gone
 	}
@@ -1514,10 +1567,10 @@ func (state *State) reloadSettings() error {
 	}
 	language := state.language
 	state.restoreSettings(saved)
-	state.configBase = base
+	state.setBase(base)
 	// The next save compares against the base just read: the change is already
 	// in the store, and writing it back would only hand it round again.
-	state.hasSaved = false
+	state.forgetSaved()
 	state.hostDataChanged()
 	if state.language != language {
 		state.refreshLanguageViews()
@@ -1697,6 +1750,7 @@ func (state *State) restoreWindowPlacement(saved savedState) {
 // its place for the sessions that use it, and a forward that is still wanted
 // keeps running.
 func (state *State) restoreShared(saved savedState) {
+	state.persist.catalog = savedCatalog{}
 	previousToolbars := state.toolbars
 	previousPosition, previousSize := state.terminalToolbarPosition, state.terminalToolbarSize
 	previousLatency := state.terminalShowLatency
@@ -1748,6 +1802,7 @@ func (state *State) restoreShared(saved savedState) {
 	if !validSSHPort(state.defaultSSHPort) {
 		state.defaultSSHPort = defaultPort
 	}
+	state.globalLoginCommand = restoredLoginCommand(saved.GlobalLoginCommand)
 	if username := strings.TrimSpace(saved.DefaultSSHUsername); username != state.defaultSSHUsername {
 		state.defaultSSHUsername = username
 		state.sshUsernameField.SetText(username)

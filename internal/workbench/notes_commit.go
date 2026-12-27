@@ -28,10 +28,10 @@ type noteStoreSnapshot struct {
 
 func (s *State) loadNoteStore() (noteStoreSnapshot, error) {
 	var out noteStoreSnapshot
-	if s.config == nil || s.saveBlocked || s.pauseSave > 0 {
+	if !s.hasStore() || s.saveBlocked || s.pauseSave > 0 {
 		return out, errors.New("note storage is unavailable")
 	}
-	entries, local, err := s.config.Load()
+	entries, local, err := s.store().Load()
 	if err != nil {
 		return out, err
 	}
@@ -138,9 +138,9 @@ func noteContentVersion(n savedNote, raw []byte) string {
 }
 func (s *State) noteBaseline(n savedNote) []byte {
 	if n.Link == nil {
-		return s.configBase.payloads[configstore.Key{Kind: "note", ID: n.ID}]
+		return s.base().payloads[configstore.Key{Kind: "note", ID: n.ID}]
 	}
-	return noteLocalPayload(s.configBase.local, n.ID)
+	return noteLocalPayload(s.base().local, n.ID)
 }
 
 // Keep raw linked-note objects: their unknown fields participate in versions
@@ -339,19 +339,19 @@ func (s *State) acceptNoteCommit(n savedNote, payload, local []byte) {
 	}
 	if n.Link == nil {
 		key := configstore.Key{Kind: "note", ID: n.ID}
-		s.configBase.payloads[key] = payload
+		s.base().payloads[key] = payload
 		var p recordPayload
 		_ = json.Unmarshal(payload, &p)
-		s.configBase.ords[key] = p.Ord
-		s.configBase.maxOrd = max(s.configBase.maxOrd, p.Ord)
+		s.base().ords[key] = p.Ord
+		s.base().maxOrd = max(s.base().maxOrd, p.Ord)
 	} else {
 		s.acceptLinkedLocal(local, n.ID)
 	}
-	i = slices.IndexFunc(s.lastSaved.Notes, func(x savedNote) bool { return x.ID == n.ID })
+	i = slices.IndexFunc(s.lastSaved().Notes, func(x savedNote) bool { return x.ID == n.ID })
 	if i < 0 {
-		s.lastSaved.Notes = append(s.lastSaved.Notes, n)
+		s.lastSaved().Notes = append(s.lastSaved().Notes, n)
 	} else {
-		s.lastSaved.Notes[i] = n
+		s.lastSaved().Notes[i] = n
 	}
 	if s.notes.saveDetail != "" && !s.noteRecordsChanged() {
 		s.notes.saveDetail = ""
@@ -359,7 +359,7 @@ func (s *State) acceptNoteCommit(n savedNote, payload, local []byte) {
 }
 func (s *State) acceptLinkedLocal(raw []byte, id string) {
 	// Advance only this note's raw baseline, preserving unrelated local baselines.
-	s.configBase.local = setNoteLocalPayload(s.configBase.local, id, noteLocalPayload(raw, id))
+	s.base().local = setNoteLocalPayload(s.base().local, id, noteLocalPayload(raw, id))
 }
 
 // noteLibrary is this window's view of the library. The window owns the drafts,
@@ -369,8 +369,8 @@ func (s *State) noteLibrary() noteLibrary {
 		s.noteLinks = map[string]*noteLinkState{}
 	}
 	return noteLibrary{
-		store:        s.config,
-		base:         s.configBase,
+		store:        s.store(),
+		base:         s.base(),
 		notes:        s.notes.list,
 		folders:      s.notes.folders,
 		drafts:       s.notes.drafts,
@@ -412,25 +412,25 @@ func (s *State) acceptFolderCommit(f savedNoteFolder, payload []byte, deleting b
 		return list
 	}
 	s.notes.folders = update(s.notes.folders)
-	s.lastSaved.NoteFolders = update(s.lastSaved.NoteFolders)
+	s.lastSaved().NoteFolders = update(s.lastSaved().NoteFolders)
 	key := configstore.Key{Kind: "note-folder", ID: f.ID}
 	if deleting {
-		delete(s.configBase.payloads, key)
-		delete(s.configBase.ords, key)
+		delete(s.base().payloads, key)
+		delete(s.base().ords, key)
 		if s.notes.folder == f.ID {
 			s.notes.folder = ""
 		}
 		return
 	}
-	s.configBase.payloads[key] = payload
+	s.base().payloads[key] = payload
 	var p recordPayload
 	_ = json.Unmarshal(payload, &p)
-	s.configBase.ords[key] = p.Ord
-	s.configBase.maxOrd = max(s.configBase.maxOrd, p.Ord)
+	s.base().ords[key] = p.Ord
+	s.base().maxOrd = max(s.base().maxOrd, p.Ord)
 }
 
 func (s *State) noteCommitNotification(shared bool) {
-	s.configBase.stored = true
+	s.base().stored = true
 	if shared {
 		s.scheduleSync()
 	}
@@ -468,14 +468,14 @@ func (s *State) refreshNoteQuery(id string) error {
 			return fmt.Errorf("%w: note was deleted while a local draft exists", configstore.ErrConflict)
 		}
 		s.notes.list = slices.DeleteFunc(s.notes.list, func(x savedNote) bool { return x.ID == n.ID })
-		s.lastSaved.Notes = slices.DeleteFunc(s.lastSaved.Notes, func(x savedNote) bool { return x.ID == n.ID })
+		s.lastSaved().Notes = slices.DeleteFunc(s.lastSaved().Notes, func(x savedNote) bool { return x.ID == n.ID })
 		delete(s.notes.drafts, n.ID)
 		if n.Link != nil {
 			s.acceptLinkedLocal(db.local, n.ID)
 		} else {
 			key := configstore.Key{Kind: "note", ID: n.ID}
-			delete(s.configBase.payloads, key)
-			delete(s.configBase.ords, key)
+			delete(s.base().payloads, key)
+			delete(s.base().ords, key)
 		}
 		if s.notes.selected == n.ID {
 			s.selectNoteWithoutSave("")
@@ -519,17 +519,17 @@ func (s *State) refreshNoteQuery(id string) error {
 			s.acceptLinkedLocal(db.local, n.ID)
 		} else {
 			key := configstore.Key{Kind: "note", ID: n.ID}
-			s.configBase.payloads[key] = raw
+			s.base().payloads[key] = raw
 			var p recordPayload
 			_ = json.Unmarshal(raw, &p)
-			s.configBase.ords[key] = p.Ord
-			s.configBase.maxOrd = max(s.configBase.maxOrd, p.Ord)
+			s.base().ords[key] = p.Ord
+			s.base().maxOrd = max(s.base().maxOrd, p.Ord)
 		}
-		j := slices.IndexFunc(s.lastSaved.Notes, func(x savedNote) bool { return x.ID == n.ID })
+		j := slices.IndexFunc(s.lastSaved().Notes, func(x savedNote) bool { return x.ID == n.ID })
 		if j < 0 {
-			s.lastSaved.Notes = append(s.lastSaved.Notes, n)
+			s.lastSaved().Notes = append(s.lastSaved().Notes, n)
 		} else {
-			s.lastSaved.Notes[j] = n
+			s.lastSaved().Notes[j] = n
 		}
 	}
 	return nil
@@ -655,7 +655,7 @@ func (s *State) refreshNoteFolders() error {
 	}
 	// A folder query must not discard pending navigation-tree edits.
 	known := []savedNoteFolder{}
-	for key, raw := range s.configBase.payloads {
+	for key, raw := range s.base().payloads {
 		if key.Kind == "note-folder" {
 			var p recordPayload
 			var f savedNoteFolder
@@ -669,7 +669,7 @@ func (s *State) refreshNoteFolders() error {
 		}
 	}
 	var fields map[string]json.RawMessage
-	_ = json.Unmarshal(s.configBase.local, &fields)
+	_ = json.Unmarshal(s.base().local, &fields)
 	var linked []savedNoteFolder
 	_ = json.Unmarshal(fields[linkedNoteFoldersKey], &linked)
 	known = append(known, linked...)
@@ -681,21 +681,21 @@ func (s *State) refreshNoteFolders() error {
 		return fmt.Errorf("%w: save pending folder edits before querying folders", configstore.ErrConflict)
 	}
 	s.notes.folders = slices.Clone(db.folders)
-	s.lastSaved.NoteFolders = slices.Clone(db.folders)
-	for key := range s.configBase.payloads {
+	s.lastSaved().NoteFolders = slices.Clone(db.folders)
+	for key := range s.base().payloads {
 		if key.Kind == "note-folder" {
-			delete(s.configBase.payloads, key)
-			delete(s.configBase.ords, key)
+			delete(s.base().payloads, key)
+			delete(s.base().ords, key)
 		}
 	}
 	for _, e := range db.entries {
 		if e.Kind == "note-folder" {
 			key := configstore.Key{Kind: e.Kind, ID: e.ID}
-			s.configBase.payloads[key] = e.Payload
+			s.base().payloads[key] = e.Payload
 			var p recordPayload
 			_ = json.Unmarshal(e.Payload, &p)
-			s.configBase.ords[key] = p.Ord
-			s.configBase.maxOrd = max(s.configBase.maxOrd, p.Ord)
+			s.base().ords[key] = p.Ord
+			s.base().maxOrd = max(s.base().maxOrd, p.Ord)
 		}
 	}
 	var actual map[string]json.RawMessage
@@ -708,7 +708,7 @@ func (s *State) refreshNoteFolders() error {
 	} else {
 		delete(fields, linkedNoteFoldersKey)
 	}
-	s.configBase.local = mustNoteJSON(fields)
+	s.base().local = mustNoteJSON(fields)
 	if s.notes.folder != "" && !slices.ContainsFunc(db.folders, func(f savedNoteFolder) bool { return f.ID == s.notes.folder }) {
 		s.notes.folder = ""
 	}

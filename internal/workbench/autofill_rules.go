@@ -157,7 +157,7 @@ func (state *State) scanAutofill(session *Session) {
 	}
 	// A gateway may start directly at the asset menu. Protect the pending
 	// login command even while the user is deciding whether to answer.
-	if t.login.line != "" {
+	if t.login.hasNext() {
 		t.login.autofillPrompt = rule
 	}
 	if rule.SkipConfirm || t.autofill.Allowed(rule.ApprovalKey()) {

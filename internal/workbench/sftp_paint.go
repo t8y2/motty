@@ -489,7 +489,7 @@ func (state *State) declareSFTPPanel(session *Session) {
 		// them. The rows keep the same width and origin they had inside it.
 		s.listSlot = ui.List(&folder.list, len(rows), func(row ui.ListRow) {
 			state.declareSFTPListRow(row, folder, view, searching, contentRowWidth, s.columnWidths)
-		}).Grow(1).Sideways().MinContentWidth(contentRowWidth).
+		}).Grow(1).SmoothWheel().Sideways().MinContentWidth(contentRowWidth).
 			MarginSides(0, -sftpPad, 0, -sftpPad).
 			PadSides(s.listTopPad, sftpPad+rightPad, bottomPad+sftpMarqueeGutter, sftpPad).
 			HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
@@ -815,7 +815,10 @@ func (state *State) sftpColumnWidths(width float32) (size, modified float32) {
 
 // sftpHeaderText keeps a column's label with its sort arrow appended, so a
 // header painted every frame does not build the string again.
-type sftpHeaderText struct{ label, ascending, descending string }
+type sftpHeaderText struct {
+	label, ascending, descending string
+	width                        float32
+}
 
 func (text *sftpHeaderText) sorted(label string, descending bool) string {
 	if text.label != label {
@@ -852,7 +855,7 @@ func (state *State) declareSFTPColumnHeader(folder *sftpFolder, column int, labe
 			color = state.pal.accent
 		}
 		textBox := ui.Text(text).FontSize(metrics.FontSizeS).Color(color).LineHeight(sftpListHeaderHeight).Ellipsis()
-		textBox = textBox.Width(max(0, width-4))
+		textBox = textBox.Width(max(0, width-sftpColumnHeaderInset))
 		if column > 0 {
 			textBox.TextEnd()
 		}
@@ -1213,6 +1216,10 @@ func (state *State) copySFTPError(view *sftpView, message string) {
 // body and footer are page elements; the fields are painted into the slots it
 // leaves.
 func (state *State) declareSFTPDialog(viewport gfx.Rect, view *sftpView) {
+	if view.acl != nil {
+		state.declareACL(view)
+		return
+	}
 	messages := state.messages
 	title := ""
 	description := ""
@@ -1375,6 +1382,10 @@ func (state *State) declareSFTPDialog(viewport gfx.Rect, view *sftpView) {
 // the application's identities, and the view keeps the draw so the footer is
 // the same when an application modal stands beside the dialog.
 func (state *State) declareSFTPDialogFooter(view *sftpView) {
+	if state.canOpenACL(view) {
+		ui.Button("NFSv4 ACL…").Outline().Hit(hitSFTPACL, "NFSv4 ACL")
+		ui.Spacer().Grow(1)
+	}
 	if view.dialog == sftpDialogDownloadConflict {
 		state.dialogActionFooter(components.ButtonAction{ID: hitSFTPDialogCancel, Label: view.dialogCancelLabel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitSFTPDialogReplace, Label: state.messages.SFTPDownloadReplace, Variant: components.ButtonDanger},
@@ -1421,15 +1432,19 @@ func (state *State) declareSFTPChmodBit(id gfx.ID, label string, checked, enable
 	return cell
 }
 
-// declareSFTPDialogField declares field i (0 the first, 1 a link's target) of a dialog as a
-// page field: a labelled row around a text bound to the dialog's editor. The error of the
-// dialog is the first field's.
-func (state *State) declareSFTPDialogField(view *sftpView, i int, label string) {
+func (view *sftpView) bindDialogFields() {
 	if !view.dialogBound {
 		view.dialogTexts[0].Bind(&view.dialogEditor)
 		view.dialogTexts[1].Bind(&view.dialogEditor2)
 		view.dialogBound = true
 	}
+}
+
+// declareSFTPDialogField declares field i (0 the first, 1 a link's target) of a dialog as a
+// page field: a labelled row around a text bound to the dialog's editor. The error of the
+// dialog is the first field's.
+func (state *State) declareSFTPDialogField(view *sftpView, i int, label string) {
+	view.bindDialogFields()
 	id := hitSFTPDialogField
 	if i == 1 {
 		id = hitSFTPDialogField2

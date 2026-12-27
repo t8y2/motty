@@ -727,6 +727,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	rowSearch(settingsConnection, state.messages.ProxyProfiles.Group, state.messages.ProxyProfiles.RowDescription,
 		state.messages.SettingsManage+" "+state.messages.ProxyProfiles.Add)
 	group(settingsConnection, m.SettingsSecSSH, m.SettingsSecSSH, "")
+	row(settingsConnection, tools.GlobalLoginCommand, tools.GlobalLoginDescription)
 	row(settingsConnection, m.SettingsSSHSavePasswordByDefault, "")
 	rowSearch(settingsConnection, m.SettingsSSHAcceptNewHostKeys, m.SettingsSSHAcceptNewHostKeysDescription, "StrictHostKeyChecking accept-new known_hosts")
 	// The agent row is found by the password managers whose keys it offers,
@@ -920,33 +921,43 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsMCP, ai.MCPHTTPTitle, ai.MCPHTTPTitle, "")
 	row(settingsMCP, ai.MCPEnable, ai.MCPEnableDesc)
 	group(settingsMCP, ai.MCPSecConnect, ai.MCPSecConnect, "")
-	// The two ways a client connects are the choice's options, and what they
-	// were called as sections still finds it.
-	stdioDescription := ai.AgentsDescription
-	if state.ai.cfg.mcpVia == mcpViaStdio {
-		stdioDescription = state.mcpViaDescription(mcpViaStdio)
-	}
-	rowSearch(settingsMCP, ai.MCPSecConnectVia, ai.MCPHTTPDescription+" "+stdioDescription, ai.MCPHTTPTitle+" "+ai.AgentsTitle+" stdio http mcp-serve")
-	// The command a client runs is asked for only when it starts the server.
-	if state.ai.cfg.mcpVia == mcpViaStdio {
-		rowSearch(settingsMCP, ai.AgentCommandPath, ai.AgentCommandPathDesc, "命令路径 command path mcp-serve")
+	if !browserPlatform() {
+		// The two ways a client connects are the choice's options, and what they
+		// were called as sections still finds it.
+		stdioDescription := ai.AgentsDescription
+		if state.ai.cfg.mcpVia == mcpViaStdio {
+			stdioDescription = state.mcpViaDescription(mcpViaStdio)
+		}
+		rowSearch(settingsMCP, ai.MCPSecConnectVia, ai.MCPHTTPDescription+" "+stdioDescription, ai.MCPHTTPTitle+" "+ai.AgentsTitle+" stdio http mcp-serve")
+		// The command a client runs is asked for only when it starts the server.
+		if state.ai.cfg.mcpVia == mcpViaStdio {
+			rowSearch(settingsMCP, ai.AgentCommandPath, ai.AgentCommandPathDesc, "命令路径 command path mcp-serve")
+		}
 	}
 	row(settingsMCP, ai.MCPConfig, ai.MCPConfigDesc)
 	group(settingsMCP, ai.MCPSecPermissions, ai.MCPSecPermissions, "")
 	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
-	row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
-	rowSearch(settingsMCP, ai.MCPHostTerminals, ai.MCPHostTerminalsDesc, "terminal_sudo_exec terminal_shell_open terminal_shell_send")
+	if !browserPlatform() {
+		row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
+		rowSearch(settingsMCP, ai.MCPHostTerminals, ai.MCPHostTerminalsDesc, "terminal_sudo_exec terminal_shell_open terminal_shell_send")
+	}
 	group(settingsMCP, ai.MCPSecScope, ai.MCPSecScope, "")
 	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
-	row(settingsMCP, ai.AgentTransfer, ai.AgentTransferDesc)
+	if !browserPlatform() {
+		row(settingsMCP, ai.AgentTransfer, ai.AgentTransferDesc)
+	}
 	group(settingsMCP, ai.MCPSecService, ai.MCPSecService, "")
-	row(settingsMCP, ai.MCPListenHost, ai.MCPListenHostDesc)
-	row(settingsMCP, ai.MCPPort, ai.MCPPortDesc)
+	if !browserPlatform() {
+		row(settingsMCP, ai.MCPListenHost, ai.MCPListenHostDesc)
+		row(settingsMCP, ai.MCPPort, ai.MCPPortDesc)
+	}
 	row(settingsMCP, ai.MCPEndpoint, "")
 	row(settingsMCP, ai.MCPToken, ai.MCPTokenDesc)
-	// The folder serves the HTTP server's transfers; its name alone heads the
-	// page's row, and the server's name finds it too.
-	group(settingsMCP, ai.MCPTransferDirectory, ai.MCPTransferDirectory, ai.MCPTransferDirectoryDesc+" HTTP MCP")
+	if !browserPlatform() {
+		// The folder serves the HTTP server's transfers; its name alone heads the
+		// page's row, and the server's name finds it too.
+		group(settingsMCP, ai.MCPTransferDirectory, ai.MCPTransferDirectory, ai.MCPTransferDirectoryDesc+" HTTP MCP")
+	}
 	group(settingsMCP, ai.MCPSecActivity, ai.MCPSecActivity, "")
 	row(settingsMCP, ai.AgentActivity, ai.AgentActivityNone)
 

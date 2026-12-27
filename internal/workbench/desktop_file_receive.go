@@ -20,6 +20,9 @@ type desktopClipboardCopy struct {
 }
 
 type desktopFileReceive struct {
+	// A notification for files we put on the clipboard may arrive during
+	// the next copy. Only this desktop can recognize its own write.
+	written desktopFileWrite
 	// A copy shortcut can precede the server announcement by a round trip.
 	request  desktopClipboardCopy
 	deadline time.Time
@@ -31,6 +34,12 @@ type desktopFileReceive struct {
 	ignored     uint64
 	accepted    desktopClipboardCopy
 	downloading bool
+}
+
+type desktopFileWrite struct {
+	generation uint64 // immediately before writing
+	sequence   uint32 // native sequence immediately after writing
+	promise    uint64 // zero for downloaded paths
 }
 
 func (state *State) desktopClipboardCopy(view *desktopView) desktopClipboardCopy {
@@ -47,8 +56,46 @@ func (state *State) desktopClipboardCopy(view *desktopView) desktopClipboardCopy
 	return copy
 }
 
+// Allow just the first notification of a verified file write while its
+// originating desktop still owns the clipboard. Even copying the same files
+// again locally changes the native sequence.
+func (state *State) fileGenerationCurrent(view *desktopView, copy desktopClipboardCopy, generation uint64) bool {
+	if copy.generation == generation {
+		return true
+	}
+	w := view.files.receive.written
+	if generation != w.generation || copy.generation != generation+1 || w.sequence == 0 ||
+		copy.sequence != w.sequence || !view.isRDP() || view.ended || !state.ownsDesktopClipboard(view) {
+		return false
+	}
+	if w.promise != 0 {
+		seq, _, live := state.promisedFileClipboard().live()
+		return live && seq == w.promise
+	}
+	return true
+}
+
+// A delayed notification may arrive while the server is still answering
+// the next file list request. Preserve only that request.
+func (state *State) keepPendingFileList(view *desktopView, confirmer desktop.ClipboardConfirmer) bool {
+	if view.files.receive.written.sequence == 0 {
+		return false
+	}
+	status := confirmer.ClipboardOfferStatus()
+	if !status.FileListPending {
+		return false
+	}
+	copy := state.desktopClipboardCopy(view)
+	return copy.version == status.Version && state.fileGenerationCurrent(view, copy, view.sharedGeneration)
+}
+
 func (state *State) fileCopyCurrent(view *desktopView, copy desktopClipboardCopy) bool {
-	return view.clipboard && !view.ended && !view.readOnly && state.desktopClipboardCopy(view) == copy
+	if !view.clipboard || view.ended || view.readOnly {
+		return false
+	}
+	current := state.desktopClipboardCopy(view)
+	return current.version == copy.version && current.first == copy.first && current.sequence == copy.sequence &&
+		state.fileGenerationCurrent(view, current, copy.generation)
 }
 
 func (state *State) expectDesktopCopy(view *desktopView) {
@@ -62,11 +109,12 @@ func (state *State) expectDesktopCopy(view *desktopView) {
 
 // Only the first selection after the shortcut may cross a focus change.
 // A single selection can span several announcements before its list arrives.
-func (r *desktopFileReceive) permits(copy desktopClipboardCopy, focused bool) bool {
+func (state *State) permitsFileCopy(view *desktopView, copy desktopClipboardCopy, focused bool) bool {
+	r := &view.files.receive
 	if !r.deadline.IsZero() && copy.first != 0 && copy.first <= r.request.version+1 && r.request.version < copy.version {
 		// If the announcement arrived before focus was lost it is already
 		// identified. Otherwise bound the wait for the response to the key.
-		return copy.sequence == r.request.sequence && copy.generation == r.request.generation &&
+		return copy.sequence == r.request.sequence && state.fileGenerationCurrent(view, copy, r.request.generation) &&
 			(focused || copy == r.departure || time.Now().Before(r.deadline))
 	}
 	return focused || copy == r.departure || (copy.first != 0 && copy.first == r.departure.first &&
@@ -78,6 +126,7 @@ func (state *State) syncFileReceiveFocus(view *desktopView, active bool) {
 		return
 	}
 	r := &view.files.receive
+	r.written = desktopFileWrite{}
 	copy := state.desktopClipboardCopy(view)
 	if !active {
 		// Losing the foreground — another application, another tab or another
@@ -94,7 +143,7 @@ func (state *State) syncFileReceiveFocus(view *desktopView, active bool) {
 		return
 	}
 	// Returning must not legitimize a list announced by a background session.
-	if !r.away || !r.permits(copy, false) {
+	if !r.away || !state.permitsFileCopy(view, copy, false) {
 		r.ignored = copy.version
 	}
 	r.away = false
@@ -140,12 +189,12 @@ func (state *State) fileReceiveTarget(view *desktopView) bool {
 func (state *State) acceptFileList(view *desktopView) bool {
 	r := &view.files.receive
 	copy := state.desktopClipboardCopy(view)
-	if !state.fileReceiveTarget(view) || view.sharedGeneration != copy.generation ||
+	if !state.fileReceiveTarget(view) || !state.fileGenerationCurrent(view, copy, view.sharedGeneration) ||
 		(r.ignored != 0 && copy.first != 0 && copy.first <= r.ignored && r.ignored <= copy.version) {
 		return false
 	}
 	focused := state.selectedDesktop(view) && !state.windowInactive
-	if !r.permits(copy, focused) {
+	if !state.permitsFileCopy(view, copy, focused) {
 		return false
 	}
 	if r.away {

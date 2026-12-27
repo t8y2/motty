@@ -316,8 +316,9 @@ type terminal struct {
 	// login is the command this shell still has to be given after login; see
 	// login_command.go. integrated says the shell was started with Motty's
 	// prompt reporting, which will announce when it is ready.
-	login      loginCommand
-	integrated bool
+	login          loginCommand
+	inheritedLogin bool // this shell started with global commands, even if settings change later
+	integrated     bool
 	// injection installs the shell integration into a login shell after it
 	// starts; see terminal_injection.go.
 	injection terminalInjection
@@ -457,6 +458,7 @@ type terminalSync struct {
 	gutterNumbers       []uint64
 	gutterHeads         []bool
 	cursor              term.Cursor
+	clip                float32
 	cols, visible, rows int
 	scrollback          int
 	viewOffset          int
@@ -532,6 +534,7 @@ func (t *terminal) holdSync(on bool) {
 	held.cols, held.cursor, held.alt = cols, t.screen.Cursor(), t.screen.Modes().AltScreen
 	held.scrollback, held.viewOffset = t.screen.Scrollback(), t.screen.ViewOffset()
 	held.rows = rows
+	held.clip = t.screen.ViewClip()
 	held.commands.valid = false
 	if t.commandBlocksActive() {
 		// A folded viewport can include history outside the raw screen. Freeze
@@ -540,7 +543,7 @@ func (t *terminal) holdSync(on bool) {
 		held.cursor = t.presentedCursor()
 		held.commands.snapshot(layout)
 	} else {
-		t.holdRawRows(held, cols, rows)
+		t.holdRawRows(held, cols, t.screen.ViewRows())
 	}
 	_ = t.gutterNumberChars()
 	t.sync = held
@@ -598,6 +601,25 @@ func (t *terminal) presentedSize() (cols, rows int) {
 		return t.sync.cols, t.sync.rows
 	}
 	return t.screen.Size()
+}
+
+func (t *terminal) presentedClip() float32 {
+	if t.sync != nil {
+		return t.sync.clip
+	}
+	return t.screen.ViewClip()
+}
+
+// Clip the extra cell to the grid, keeping the pane padding fixed. Painting,
+// pointer mapping and accessibility must use the same origin.
+func (t *terminal) viewGeometry(g terminalGeometry, cellHeight float32) terminalGeometry {
+	if part := t.presentedClip(); part > 0 {
+		_, rows := t.presentedSize()
+		g.area = intersectRect(g.area, gfx.Rect{X: g.area.X, Y: g.top, Width: g.area.Width, Height: float32(min(g.rows, rows)) * cellHeight})
+		g.top -= part * cellHeight
+		g.rows++
+	}
+	return g
 }
 
 func (t *terminal) presentedCursor() term.Cursor {
@@ -692,6 +714,9 @@ func (t *terminal) presentedGutter() ([]uint64, []bool) {
 
 func (t *terminal) prepareLogicalLines() {
 	cols, rows := t.presentedSize()
+	if t.presentedClip() > 0 {
+		rows++
+	}
 	if cap(t.logicalView) < rows {
 		t.logicalView = make([]logicalViewRow, rows)
 	} else {
@@ -2003,7 +2028,7 @@ func (state *State) openShell(session *Session) {
 	// A container shell is not the host's shell: it has no folder or prompt to
 	// report, whether it runs over SSH or in a distribution.
 	config.IntegrateShell = session.mcpDuplicate == nil && !session.usesLoginSteps() && session.containerCommand == "" && (session.isLocal() || (!state.shellIntegrationOff && !session.host.NoShellIntegration && session.host.isSSH() && !session.host.bootTerminal() && !session.host.interactiveOnly() &&
-		(state.terminalCommandBlocks || session.host.LoginCommand != "" || !state.sftpFollowOff || state.sftpTerminalFollow || state.tabTitleMode == tabTitleDirectory ||
+		(state.terminalCommandBlocks || session.host.LoginCommand != "" || state.globalLoginFor(session) != "" || session.pendingSnippet != nil || !state.sftpFollowOff || state.sftpTerminalFollow || state.tabTitleMode == tabTitleDirectory ||
 			!state.history.suggestOff && !session.host.NoHistory)))
 	config.IntegrationToken = t.folderToken
 	if !session.isLocal() {
@@ -3114,7 +3139,9 @@ func (state *State) fitTerminal(session *Session) {
 		t.aiFront = t.cursorLine()
 	}
 	t.selection.clear()
-	t.find.refreshIfChanged(t, state.messages, 0)
+	if t.find.open {
+		t.find.refresh(t, state.messages, t.find.scanning && t.find.revealAfterScan)
+	}
 	if t.shell != nil {
 		state.resizeShell(session, geometry.cols, geometry.rows, syncHidden)
 	}
@@ -4188,7 +4215,12 @@ func (state *State) terminalScroll(session *Session, event gfx.ScrollEvent) gfx.
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 	}
-	t.wheelY += event.StepYIn(state.cellHeight, float32(rows)*state.cellHeight) / state.cellHeight
+	travel := event.StepYIn(state.cellHeight, float32(rows)*state.cellHeight) / state.cellHeight
+	if event.Precise && !t.programOwnsGrid() && !modes.AltScreen && !t.unwrapActive() && !t.commandBlocksActive() && t.sync == nil {
+		t.wheelY = 0
+		return gfx.EventResult{Handled: true, Repaint: t.screen.ScrollPrecise(-travel)}
+	}
+	t.wheelY += travel
 	lines := int(t.wheelY)
 	if lines == 0 {
 		return gfx.EventResult{Handled: true}

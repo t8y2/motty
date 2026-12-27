@@ -800,6 +800,10 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	if state.modal != modalNone || state.activeSection != sectionSettings {
 		return false
 	}
+	if id == hitSettingsGlobalLogin {
+		state.openGlobalLoginForm()
+		return true
+	}
 	if state.clickLocalShell(id) || state.clickStartupHosts(id) || state.clickSSHHostDefaults(id) {
 		return true
 	}

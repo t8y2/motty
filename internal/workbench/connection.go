@@ -927,6 +927,9 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	if session.term != nil && session.term.shell != nil {
 		releaseShell(session.term.shell)
 	}
+	if session.conn != nil || automatic {
+		session.pendingSnippet = nil
+	}
 	session.term.abandonShell()
 	if session.conn != nil {
 		session.conn.Cancel()
@@ -1601,6 +1604,10 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 	state.recordConnectionStatus(session, previousPhase, status)
 	state.updateReconnect(session, status)
 	if status.Phase == sshconn.PhaseFailed || status.Phase == sshconn.PhaseClosed || session.reconnectPending {
+		session.pendingSnippet = nil
+		if session.term != nil {
+			session.term.login.bound = nil
+		}
 		if workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID)); ok {
 			state.clearWorkspaceBroadcast(workspaceID)
 		}
