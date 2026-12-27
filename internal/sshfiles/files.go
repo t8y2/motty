@@ -106,13 +106,13 @@ const fileEndpointProbeTimeout = 3 * time.Second
 // kept intact.
 func openFileRemote(conn *sshconn.Conn, ctx context.Context, useCache bool, open fileOpener) (sftpclient.Remote, error) {
 	ctx = freshCtx(ctx)
-	inputGen := conn.ShellInputGen()
-	writeGen := conn.ShellWriteGen()
 	client, err := conn.FileClient(ctx)
 	if err != nil {
 		return nil, err
 	}
 	primary, perr := conn.SessionClient(ctx)
+	inputGen := conn.ShellInputGen()
+	writeGen := conn.ShellWriteGen()
 	dedicated := perr == nil && primary != client
 	var remote sftpclient.Remote
 	var cachedHit bool

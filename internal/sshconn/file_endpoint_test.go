@@ -100,6 +100,11 @@ func TestCachedFileEndpointLifecycle(t *testing.T) {
 	if _, _, ok := conn.CachedFileEndpoint(primary, primary, conn.ShellInputGen(), conn.ShellWriteGen()); ok {
 		t.Fatal("expected cache miss after single-key shell write without Enter")
 	}
+	// Even passing the pre-write snapshot must miss because CachedFileEndpoint
+	// validates against the live generations.
+	if _, _, ok := conn.CachedFileEndpoint(primary, primary, base, baseWrite); ok {
+		t.Fatal("expected cache miss when caller passes stale generation snapshot after shell write")
+	}
 
 	// Submit input bumps both inputGen and writeGen and misses.
 	genBeforeSubmit := conn.ShellInputGen()

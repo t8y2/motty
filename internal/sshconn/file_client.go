@@ -595,9 +595,13 @@ func (conn *Conn) CachedFileEndpoint(primary, client *ssh.Client, inputGen, writ
 		return "", false, false
 	}
 	owner := conn.transport()
+	liveInputGen := owner.shellInputGen.Load()
+	liveWriteGen := owner.shellWriteGen.Load()
 	owner.fileMu.Lock()
 	cached := owner.fileEndpoint
-	if cached == nil || owner.fileClosed || cached.primary != primary || cached.client != client || cached.inputGen != inputGen || cached.writeGen != writeGen {
+	if cached == nil || owner.fileClosed || cached.primary != primary || cached.client != client ||
+		cached.inputGen != inputGen || cached.writeGen != writeGen ||
+		cached.inputGen != liveInputGen || cached.writeGen != liveWriteGen {
 		owner.fileMu.Unlock()
 		return "", false, false
 	}
