@@ -196,10 +196,12 @@ func (state *State) declareProxmoxRow(row ui.ListRow) {
 	}
 	r := &p.rows[row.Index]
 	if r.header != "" {
-		row.Element.Height(30).PadX(6).Items(ui.Center).Background(ui.PageTheme().Popover).Children(func() { ui.Text(r.header).Weight(gfx.WeightMedium).Ellipsis() })
+		row.Element.Height(30).PadSides(0, 22, 0, 8).Items(ui.Center).Background(ui.PageTheme().Popover).Children(func() { ui.Text(r.header).Weight(gfx.WeightMedium).Ellipsis() })
 		return
 	}
-	row.Element.Height(44).PadX(6).Gap(10).Items(ui.Center).Children(func() {
+	// The scrollbar is drawn over the row, so the right inset keeps the
+	// connect button clear of it.
+	row.Element.Height(44).PadSides(0, 22, 0, 8).Gap(10).Items(ui.Center).Children(func() {
 		ui.Text(fmt.Sprintf("%d  %s", r.vm.ID, r.vm.Name)).Grow(1).MinWidth(0).Ellipsis()
 		ui.Text(state.proxmoxStatus(r.vm)).Color(state.pal.muted).Width(86).Ellipsis()
 		ui.Select(&r.protocol, proxmoxProtocols, state.proxmoxProtocolLabel).Label(m.Protocol).Width(106).Disabled(!r.canConnect())

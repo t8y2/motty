@@ -297,3 +297,33 @@ func TestProxmoxRefreshCancellationAndErrors(t *testing.T) {
 		t.Fatal("unsafe error feedback")
 	}
 }
+
+func TestProxmoxListWheelScrollsGuests(t *testing.T) {
+	s, server := proxmoxUIFixture(t)
+	s.modal = modalProxmox
+	p := &s.proxmox
+	p.draft = server
+	vms := make([]proxmox.VM, 40)
+	for i := range vms {
+		vms[i] = proxmox.VM{ID: 100 + i, Node: "alpha", Status: "running", Name: fmt.Sprintf("guest-%02d", i)}
+	}
+	p.populate(vms)
+	canvas, texts := paintedTexts(s)
+	if !contains(texts, "guest-00") || contains(texts, "guest-39") {
+		t.Fatalf("initial view = %v", texts)
+	}
+	var at gfx.Rect
+	for _, painted := range canvas.Texts() {
+		if strings.Contains(painted.Value, "guest-00") {
+			at = painted.Bounds
+		}
+	}
+	result := s.Scroll(gfx.ScrollEvent{X: at.X + 8, Y: at.Y + 8, DeltaY: 900, Precise: true})
+	if !result.Handled {
+		t.Fatal("wheel was not handled")
+	}
+	_, texts = paintedTexts(s)
+	if contains(texts, "guest-00") || !contains(texts, "guest-30") {
+		t.Fatalf("wheel did not move the list: %v", texts)
+	}
+}
