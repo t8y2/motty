@@ -973,8 +973,11 @@ func TestSFTPPickedDownloadRemovedDuringTransfer(t *testing.T) {
 					t.Fatal("missing skip action")
 				}
 				state.Click(skip)
+				// The snapshot can finish before pumpSFTP receives the result
+				// that updates the panel status.
 				waitSFTP(t, state, session, func(v *sftpView) bool {
-					return v.transfers[0].State == sftpclient.TransferCompleted || state.transferConflictView() != nil
+					return state.transferConflictView() != nil ||
+						(v.transfers[0].State == sftpclient.TransferCompleted && v.status == m.Skipped)
 				})
 				entry := state.transfers.entries[0]
 				if view.status != m.Skipped || entry.status != m.Skipped || transferCanReveal(entry.snapshot) || state.transferConflictView() != nil {
