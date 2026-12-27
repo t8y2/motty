@@ -1685,6 +1685,7 @@ type ToolsMessages struct {
 	LoginSnippetUnavailable           string
 	LoginSnippetPlaceholder           string
 	LoginSnippetMissing               string
+	LoginSnippetBound                 string
 	LoginSnippetTooLargeFmt           string
 	LoginSnippetNotLoaded             string
 	LoginCommandField                 string

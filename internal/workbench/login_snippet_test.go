@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -56,6 +57,17 @@ func TestLoginSnippetReachesLoginAndRootShells(t *testing.T) {
 		if got := <-prober.scripts; got != "alias x=y" {
 			t.Errorf("the root shell loaded %q", got)
 		}
+		// Once bound to a host it is no longer sent to one that chose it before.
+		state.snippets.list[0].BoundHost = "other"
+		if got := login("env", nil); got != "" || !strings.Contains(state.status, m.LoginSnippetBound) {
+			t.Errorf("a snippet bound elsewhere loaded %q, status %q", got, state.status)
+		}
+		state.startSubshellInjection(session, subshellInjection{targetUser: "root"})
+		synctest.Wait()
+		if got := <-prober.scripts; got != "" {
+			t.Errorf("the root shell loaded %q, bound elsewhere", got)
+		}
+		state.snippets.list[0].BoundHost = ""
 		// Whatever keeps the snippet out is reported and never stops the login.
 		if got := login("gone", nil); got != "" || !strings.Contains(state.status, m.LoginSnippetMissing) {
 			t.Errorf("a deleted snippet loaded %q, status %q", got, state.status)
@@ -70,6 +82,84 @@ func TestLoginSnippetReachesLoginAndRootShells(t *testing.T) {
 			t.Errorf("a host without a snippet reported %q", state.status)
 		}
 	})
+}
+
+// timedUpload takes a while to upload the integration.
+type timedUpload struct {
+	slowIntegrationUpload
+	delay time.Duration
+}
+
+const (
+	uploadedLine  = " : motty-t; . '/tmp/motty-shell.a1/init'; command rm -rf -- '/tmp/motty-shell.a1'; ready\n"
+	removesUpload = "command rm -rf -- '/tmp/motty-shell.a1'"
+)
+
+func (u timedUpload) UploadIntegration(ctx context.Context, _, _, _, _ string) (string, error) {
+	select {
+	case <-time.After(u.delay):
+		return uploadedLine, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+func (timedUpload) PtyShellIntegration(string, string) (string, bool) { return "", false }
+
+// The upload holds the login snippet, so it must not outlive a shell that never
+// runs its activation line.
+func TestUnusedIntegrationUploadIsRemoved(t *testing.T) {
+	const menu, prompt = "(1) production\r\n(2) staging\r\nSelect [1]:", "user@host:~$ "
+	for _, tc := range []struct {
+		name, screen string
+		delay        time.Duration
+		answer, end  bool
+		typed        string
+		removed      bool
+	}{
+		{name: "menu", screen: menu, removed: true},
+		{name: "menu answered during the upload", screen: menu, delay: 3 * time.Second, answer: true, typed: "2", removed: true},
+		{name: "menu, upload past its deadline", screen: menu, delay: 10 * time.Second, removed: true},
+		{name: "shell ended during the upload", screen: prompt, delay: 3 * time.Second, end: true, removed: true},
+		{name: "prompt", screen: prompt, typed: uploadedLine},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, _, conn, shell := liveSession(t)
+			session := &state.sessions[0]
+			session.conn = timedUpload{slowIntegrationUpload{conn}, tc.delay}
+			session.term.integrated = true
+			session.term.shell = kindShell{fakeShell: shell}
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				state.options.Now = func() time.Duration { return time.Since(start) }
+				state.startInjection(session, session.term.shell)
+				state.applyOutput(session, []byte(tc.screen))
+				synctest.Wait()
+				if tc.answer {
+					state.typed(session, []byte("2"))
+				}
+				if tc.end {
+					session.term.resetFolderSync()
+				}
+				for range 24 {
+					time.Sleep(500 * time.Millisecond)
+					synctest.Wait()
+					state.advanceInjection(session, state.now())
+					if session.term.injection.phase == injectionSuppressing {
+						state.applyInjection(session, session.term.injection.marker)
+					}
+				}
+				synctest.Wait()
+			})
+			if got := shell.typed(); got != tc.typed {
+				t.Errorf("typed %q, want %q", got, tc.typed)
+			}
+			conn.mu.Lock()
+			defer conn.mu.Unlock()
+			if got := slices.Contains(conn.commandCalls, removesUpload); got != tc.removed {
+				t.Errorf("removed = %v, want %v: %q", got, tc.removed, conn.commandCalls)
+			}
+		})
+	}
 }
 
 func TestLoginSnippetIsChosenSavedAndNotImported(t *testing.T) {

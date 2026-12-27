@@ -4265,6 +4265,7 @@ var traditionalTools = ToolsMessages{
 	LoginSnippetUnavailable:           "登入時載入（需要 Shell 整合）",
 	LoginSnippetPlaceholder:           "選擇快速指令，不顯示在終端機裡",
 	LoginSnippetMissing:               "所選快速指令已不存在",
+	LoginSnippetBound:                 "所選快速指令已綁定主機，未載入",
 	LoginSnippetTooLargeFmt:           "快速指令超過 %d KB，未載入",
 	LoginSnippetNotLoaded:             "未載入快速指令：需要 Bash 或 Zsh，且伺服器允許上傳 Shell 整合指令碼",
 	LoginCommandField:                 "登入後指令",

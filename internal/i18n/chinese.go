@@ -4266,6 +4266,7 @@ var chineseTools = ToolsMessages{
 	LoginSnippetUnavailable:           "登录时加载（需要 Shell 集成）",
 	LoginSnippetPlaceholder:           "选择快捷命令，不显示在终端里",
 	LoginSnippetMissing:               "所选快捷命令已不存在",
+	LoginSnippetBound:                 "所选快捷命令已绑定主机，未加载",
 	LoginSnippetTooLargeFmt:           "快捷命令超过 %d KB，未加载",
 	LoginSnippetNotLoaded:             "未加载快捷命令：需要 Bash 或 Zsh，并且服务器允许上传 Shell 集成脚本",
 	LoginCommandField:                 "登录后命令",

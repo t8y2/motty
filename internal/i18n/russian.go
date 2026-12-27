@@ -3111,6 +3111,7 @@ var russianMessages = Messages{
 		LoginSnippetUnavailable:                       "Загружать при входе (нужна интеграция с оболочкой)",
 		LoginSnippetPlaceholder:                       "Выберите сниппет: он загрузится без вывода в терминал",
 		LoginSnippetMissing:                           "Выбранный сниппет больше не существует",
+		LoginSnippetBound:                             "Выбранный сниппет привязан к хосту и не загружен",
 		LoginSnippetTooLargeFmt:                       "Сниппет больше %d КБ и не загружен",
 		LoginSnippetNotLoaded:                         "Сниппет не загружен: нужна оболочка Bash или Zsh и сервер, принимающий скрипт интеграции",
 		LoginCommandField:                             "Команда после входа",

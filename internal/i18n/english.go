@@ -4266,6 +4266,7 @@ var englishTools = ToolsMessages{
 	LoginSnippetUnavailable:           "Load at login (needs shell integration)",
 	LoginSnippetPlaceholder:           "Choose a snippet to load without showing it",
 	LoginSnippetMissing:               "The chosen snippet no longer exists",
+	LoginSnippetBound:                 "The chosen snippet is bound to a host and was not loaded",
 	LoginSnippetTooLargeFmt:           "The snippet is larger than %d KB and was not loaded",
 	LoginSnippetNotLoaded:             "The snippet was not loaded: it needs Bash or Zsh on a server that accepts the shell integration script",
 	LoginCommandField:                 "Command after login",

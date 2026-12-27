@@ -21,6 +21,11 @@ func (state *State) loginSnippet(host Host) (script, problem string) {
 	if index < 0 {
 		return "", m.LoginSnippetMissing
 	}
+	// Binding a snippet to a host makes it that host's alone, whichever hosts
+	// chose it before.
+	if state.snippets.list[index].BoundHost != "" {
+		return "", m.LoginSnippetBound
+	}
 	script = state.snippets.list[index].Command
 	if len(script) > maxLoginSnippet {
 		return "", fmt.Sprintf(m.LoginSnippetTooLargeFmt, maxLoginSnippet>>10)

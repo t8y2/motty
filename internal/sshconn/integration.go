@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"path"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"motty/internal/shellkind"
@@ -184,18 +186,23 @@ func IntegrationCommandStartMarker(token string) []byte {
 
 // loginScript sources script from a file of its own, so a return or a syntax
 // error in it does not stop the integration that follows. The file is written
-// next to the integration, whose activation line removes the directory; reading
-// a here-document through /dev/fd would need a server that has it.
+// next to the integration, because reading a here-document through /dev/fd would
+// need a server that has it. The directory is removed before the script runs, by
+// a shell that has both files open: one that dies in a slow script, with its
+// connection, never gets to the activation line's own removal. The script's
+// own output is dropped here: the terminal hides only a bounded amount of it, for
+// a bounded time.
 func loginScript(name, script, token string) string {
 	if script == "" {
 		return ""
 	}
-	file := `"${BASH_SOURCE[0]%/*}/login"`
+	dir := `"${BASH_SOURCE[0]%/*}"`
 	if name == "zsh" {
-		file = `"${${(%):-%x}%/*}/login"`
+		dir = `"${${(%):-%x}%/*}"`
 	}
+	file := dir + "/login"
 	end := "MOTTY_LOGIN_" + token
-	return "command cat > " + file + " <<'" + end + "' && . " + file + "\n" + script + "\n" + end + "\n"
+	return "{ command cat > " + file + " <<'" + end + "' && . " + file + "; } >/dev/null 2>&1\ncommand rm -rf -- " + dir + "\n" + script + "\n" + end + "\n"
 }
 
 // UploadIntegration writes the shell integration to a private temporary file
@@ -210,8 +217,9 @@ func loginScript(name, script, token string) string {
 //   - Zsh pushes an anonymous history list and pops it after the file.
 //
 // The file starts the shell in directory when it names an existing absolute
-// path, and removes itself in the activation line. A script that is not empty
-// runs in the shell before the integration.
+// path, and removes itself in the activation line; a line that is never typed
+// leaves that to IntegrationCleanup. A script that is not empty runs in the shell
+// before the integration.
 func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, directory, script string) (string, error) {
 	name := path.Base(shellPath)
 	if !validIntegrationToken(token) || (name != "bash" && name != "zsh") {
@@ -231,8 +239,10 @@ func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, direc
 	body = strings.ReplaceAll(body, "__MOTTY_INPUT_TOKEN__", token)
 	body = loginScript(name, script, token) + strings.ReplaceAll(body, "__MOTTY_SUFFIX__", integrationSuffix+token)
 	// One command: create a private directory, print its path, and write the
-	// script from stdin. The path is the only output.
-	upload := `d=$(mktemp -d "${TMPDIR:-/tmp}/motty-shell.XXXXXXXX") || exit 1; chmod 700 "$d"; printf '%s\n' "$d"; umask 077; cat > "$d/init"`
+	// script from stdin. The path is the only output. A script that arrived cut
+	// short, because the disk is full or the upload was canceled, is removed.
+	upload := `d=$(mktemp -d "${TMPDIR:-/tmp}/motty-shell.XXXXXXXX") || exit 1; chmod 700 "$d"; printf '%s\n' "$d"; umask 077; ` +
+		`cat > "$d/init" && [ $(wc -c < "$d/init") -eq ` + strconv.Itoa(len(body)) + ` ] || { rm -rf -- "$d"; exit 1; }`
 	probes := conn.probeState()
 	probes.begin()
 	output, err := conn.RunCommandInput(ctx, upload, []byte(body), 4096)
@@ -245,6 +255,18 @@ func (conn *Conn) UploadIntegration(ctx context.Context, shellPath, token, direc
 		return "", errors.New("sshconn: integration upload returned no directory")
 	}
 	return integrationActivation(name, token, dir+"/init", dir), nil
+}
+
+var integrationRemoval = regexp.MustCompile(`; (command rm -rf -- '(?:[^']|'\\'')*/motty-shell\.[A-Za-z0-9]+');`)
+
+// IntegrationCleanup is the command that removes the upload an activation line
+// from UploadIntegration belongs to, for a line the shell will not run.
+func IntegrationCleanup(line string) string {
+	match := integrationRemoval.FindStringSubmatch(line)
+	if match == nil {
+		return ""
+	}
+	return match[1]
 }
 
 // integrationEchoTag starts the activation line, after its leading space. The

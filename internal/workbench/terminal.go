@@ -1075,6 +1075,7 @@ func (t *terminal) resetFolderSync() {
 	t.adbRecordingTail = nil
 	t.adbPromptID = ""
 	t.login = loginCommand{}
+	t.injection.abandonUpload()
 	t.injection = terminalInjection{}
 	t.recorder.Reset()
 	t.inputGuard = terminalInputGuard{}
@@ -2741,6 +2742,7 @@ func (state *State) shellEnded(session *Session) {
 	t.telnetLoginHandled = false
 	state.abortLoginOnDisconnect(session)
 	t.login = loginCommand{}
+	t.injection.abandonUpload()
 	t.injection = terminalInjection{}
 	t.endExecWithShell(shellExit)
 	t.releasePromptWait()
