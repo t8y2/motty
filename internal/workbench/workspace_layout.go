@@ -320,7 +320,7 @@ func (state *State) activateTab(index int) bool {
 	if index < 0 || index >= len(tabs) || !state.activateWorkspace(tabs[index].ID) {
 		return false
 	}
-	state.save()
+	state.saveNavigation()
 	return true
 }
 

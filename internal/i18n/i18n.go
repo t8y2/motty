@@ -8,7 +8,10 @@
 // adding a string touches its struct and every catalog.
 package i18n
 
-import "strings"
+import (
+	"runtime"
+	"strings"
+)
 
 type HostGroupMessages struct {
 	ExpandAll, CollapseAll                        string
@@ -70,6 +73,7 @@ func ChineseVariant(tag string) Language {
 // Messages is the complete set of user-visible workbench strings. Adding a
 // language means adding one field initialization, not touching call sites.
 type Messages struct {
+	ACL               ACLMessages
 	ConnectionTimings ConnectionTimingsMessages
 	Themes            ThemeMessages
 	AppLock           AppLockMessages
@@ -1833,6 +1837,14 @@ type Messages struct {
 // Chinese catalog.
 // For returns the catalog for one language.
 func For(language Language) Messages {
+	m := catalogFor(language)
+	if runtime.GOOS == "js" {
+		m.AISettings.webMCP(language)
+	}
+	return m
+}
+
+func catalogFor(language Language) Messages {
 	switch language {
 	case Russian:
 		return russianMessages

@@ -1300,6 +1300,7 @@ func (state *State) aiPanelSend() {
 
 // aiPanelLoadHistory reads the saved conversations for the history list.
 func (state *State) aiPanelLoadHistory() {
+	state.settleGroupAIHistory()
 	ai := &state.ai
 	panel := &ai.panel
 	panel.historyTop = 0
@@ -1322,6 +1323,7 @@ func (state *State) aiPanelLoadHistory() {
 }
 
 func (state *State) aiPanelDeleteConversation(index int) {
+	state.settleGroupAIHistory()
 	ai := &state.ai
 	st, err := state.aiStore()
 	if err != nil || st == nil {

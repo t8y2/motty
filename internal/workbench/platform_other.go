@@ -6,3 +6,6 @@ package workbench
 // build has its own files, programs and sessions, so it offers the actions
 // that need them.
 func browserPlatform() bool { return false }
+
+func webMCPOrigin() string             { return "" }
+func (*State) updateWebApprovals(bool) {}

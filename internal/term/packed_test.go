@@ -128,3 +128,41 @@ func TestPackedHistoryGlyphBounds(t *testing.T) {
 		t.Fatal("an attribute outside the glyph must keep the full cells")
 	}
 }
+
+func TestReflowPackedAndExpandedHistoryAgree(t *testing.T) {
+	for _, text := range []string{
+		strings.Repeat("a 0123456789", 19), strings.Repeat("界ab", 62), strings.Repeat("c\u0301", 180),
+		strings.Repeat("\x1b[31mred\x1b[m world", 20), strings.Repeat("a", 120) + "\x1b]8;;https://example.org\x1b\\here\x1b]8;;\x1b\\",
+	} {
+		grid := New(84, 4, UnlimitedScrollback)
+		grid.Write([]byte(strings.Repeat(text+"\r\n", 14)))
+		ref := grid.Clone()
+		for _, width := range []int{75, 110, 37, 119, 80} {
+			for i := 0; i < ref.histCount; i++ {
+				ref.histAt(i).unpack()
+			}
+			grid.Resize(width, 4)
+			ref.Resize(width, 4)
+			checkInvariants(t, grid)
+			if grid.histBytes != grid.historyBytes() || grid.RetainedLines() != ref.RetainedLines() || grid.Cursor() != ref.Cursor() {
+				t.Fatalf("reflow at %d lost cursor, rows or history accounting", width)
+			}
+			for i := range grid.RetainedLines() {
+				a, _ := grid.RetainedRow(i)
+				b, _ := ref.RetainedRow(i)
+				if a.ID != b.ID || !slices.Equal(a.Cells, b.Cells) || !slices.Equal(a.Marks, b.Marks) {
+					t.Fatalf("reflow at %d changed row %d", width, i)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkReflowWrappedHistory(b *testing.B) {
+	s := New(142, 48, 5000)
+	s.Write([]byte(strings.Repeat(strings.Repeat("x", 220)+"\r\n", 2500)))
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		s.Resize(140+2*(i%2), 48)
+	}
+}

@@ -334,10 +334,6 @@ func (state *State) closeSFTPTabForSource(sessionID uint32) {
 	}
 }
 
-func (state *State) syncSFTPTabs() {
-	state.rebuildFileTabOptions()
-}
-
 func (state *State) rebuildFileTabOptions() {
 	total := state.documentTabCount()
 	if cap(state.fileTabOptions) < total {

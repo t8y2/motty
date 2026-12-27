@@ -294,6 +294,7 @@ type sftpView struct {
 	linkSourcePath        string
 	dialogEntries         []sftpclient.Entry
 	chmodRecursive        bool
+	acl                   *nfsACLDialog
 	extractIntoCurrent    bool
 	compressFormat        string // the choice control mirrors the archive name
 	deleteMethod          sftpDeleteMethod
@@ -628,6 +629,7 @@ func (state *State) closeSFTP(session *Session) {
 		view.sftpFolder.stopSizeCalculation()
 		view.lfolder.stopSizeCalculation()
 		state.cancelRemoteCopiesFrom(view)
+		view.resetACL()
 		if view.cancelExtract != nil {
 			view.cancelExtract()
 		}
@@ -1061,6 +1063,12 @@ func (view *sftpView) editorForHit(hit gfx.ID, pathVisible bool) *text.Editor {
 	}
 	if hit == hitSFTPPath && pathVisible && !view.dialogOpen() && (view.local || !view.busy) {
 		return folder.pathInput()
+	}
+	if view.acl != nil {
+		if hit == hitSFTPDialogField2 && view.acl.edit != nil {
+			return &view.dialogEditor2
+		}
+		return nil
 	}
 	if hit == hitSFTPDialogField2 && (view.dialog == sftpDialogSymlink || view.dialog == sftpDialogChown) {
 		return &view.dialogEditor2
@@ -2719,6 +2727,7 @@ func (state *State) openSFTPDialogNow(view *sftpView, dialog sftpDialogKind) {
 	view.dialogEditor = text.Editor{}
 	view.dialogEntry = sftpclient.Entry{}
 	view.dialogEntries = nil
+	view.resetACL()
 	view.chmodRecursive = false
 	view.extractIntoCurrent = false
 	view.dialogError = ""
@@ -2791,6 +2800,7 @@ func (state *State) closeSFTPDialog(view *sftpView) {
 	view.dialogEditor, view.dialogEditor2 = text.Editor{}, text.Editor{}
 	view.dialogEntry = sftpclient.Entry{}
 	view.dialogEntries = nil
+	view.resetACL()
 	view.chmodRecursive = false
 	view.extractIntoCurrent = false
 	view.deleteMethod = sftpDeleteNormal
@@ -3220,6 +3230,15 @@ func (state *State) dropSFTPDeletedRows(view *sftpView, folder *sftpFolder, name
 }
 
 func (state *State) clickSFTPDialog(view *sftpView, id gfx.ID) {
+	if view.acl != nil {
+		state.clickACL(view, id)
+		return
+	}
+	if id == hitSFTPACL && state.canOpenACL(view) {
+		view.acl = &nfsACLDialog{target: path.Join(view.path, view.dialogEntry.Name), directory: view.dialogEntry.IsDir()}
+		state.runACL(view, false)
+		return
+	}
 	if view.dialog == sftpDialogPickFolder {
 		switch {
 		case id == hitSFTPDialogClose || id == hitSFTPDialogCancel:
@@ -3587,6 +3606,10 @@ func (state *State) setSFTPChmodDialog(view *sftpView, mode uint32) {
 }
 
 func (state *State) submitSFTPDialog(view *sftpView) {
+	if view.acl != nil {
+		state.clickACL(view, hitSFTPDialogSubmit)
+		return
+	}
 	state.submitSFTPDialogNow(view)
 }
 
@@ -3816,6 +3839,7 @@ func (state *State) pumpSFTP(session *Session) {
 			state.pumpFileConnection(session, other)
 		}
 	}
+	state.pumpACL(view)
 	state.pumpSFTPArchive(session, view)
 	state.pumpSFTPEditor(session, view)
 	defer func() {
@@ -4495,7 +4519,7 @@ func (state *State) sftpKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		}
 		switch event.Key {
 		case gfx.KeyEscape:
-			state.closeSFTPDialog(view)
+			state.clickSFTPDialog(view, hitSFTPDialogCancel)
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		case gfx.KeyEnter:
 			if event.Target == hitSFTPDialogField || event.Target == hitSFTPDialogField2 || event.Target == hitSFTPDialogSubmit || (view.dialog == sftpDialogExtract && event.Target == hitSFTPExtractDirect && event.Modifiers == 0) {

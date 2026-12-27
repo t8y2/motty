@@ -268,7 +268,7 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 		}
 		return put("ai.max_targets", strconv.Itoa(num))
 	case "mcp_enabled":
-		return put("ai.mcp.enabled", onOff(on))
+		return func() bool { return s.setMCPEnabled(on) }, nil
 	case "mcp_port":
 		if num == 0 {
 			return put("ai.mcp.fixed_port", "")
@@ -278,7 +278,7 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 		}
 		return put("ai.mcp.fixed_port", strconv.Itoa(num))
 	case "mcp_mode", "agent_mode":
-		key, modes := "ai.mcp.mode", aiMCPModeChoices[:]
+		key, modes := mcpModeKey(), aiMCPModeChoices[:]
 		if row.id == "agent_mode" {
 			key, modes = agentModeSetting, aiAgentModeChoices[:]
 		}

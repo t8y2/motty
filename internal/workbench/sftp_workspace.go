@@ -1676,6 +1676,7 @@ func (tab *sftpPaneTab) onClosed() {
 			state.clearSFTPRemoteClipboardFrom(view)
 		}
 		state.cancelRemoteCopiesFrom(view)
+		view.resetACL()
 		if view.cancelExtract != nil {
 			view.cancelExtract()
 		}

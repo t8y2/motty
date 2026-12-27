@@ -1157,6 +1157,7 @@ type ToolsMessages struct {
 	OutputSaveTitle                      string
 	OutputSavedFmt                       string
 	OutputSaveFailedFmt                  string
+	OutputTruncatedFmt                   string
 	OutputEmpty                          string
 	CloseAppTitle                        string
 	CloseAppDescriptionFmt               string

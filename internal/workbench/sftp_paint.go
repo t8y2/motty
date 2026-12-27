@@ -1213,6 +1213,10 @@ func (state *State) copySFTPError(view *sftpView, message string) {
 // body and footer are page elements; the fields are painted into the slots it
 // leaves.
 func (state *State) declareSFTPDialog(viewport gfx.Rect, view *sftpView) {
+	if view.acl != nil {
+		state.declareACL(view)
+		return
+	}
 	messages := state.messages
 	title := ""
 	description := ""
@@ -1375,6 +1379,10 @@ func (state *State) declareSFTPDialog(viewport gfx.Rect, view *sftpView) {
 // the application's identities, and the view keeps the draw so the footer is
 // the same when an application modal stands beside the dialog.
 func (state *State) declareSFTPDialogFooter(view *sftpView) {
+	if state.canOpenACL(view) {
+		ui.Button("NFSv4 ACL…").Outline().Hit(hitSFTPACL, "NFSv4 ACL")
+		ui.Spacer().Grow(1)
+	}
 	if view.dialog == sftpDialogDownloadConflict {
 		state.dialogActionFooter(components.ButtonAction{ID: hitSFTPDialogCancel, Label: view.dialogCancelLabel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitSFTPDialogReplace, Label: state.messages.SFTPDownloadReplace, Variant: components.ButtonDanger},
@@ -1421,15 +1429,19 @@ func (state *State) declareSFTPChmodBit(id gfx.ID, label string, checked, enable
 	return cell
 }
 
-// declareSFTPDialogField declares field i (0 the first, 1 a link's target) of a dialog as a
-// page field: a labelled row around a text bound to the dialog's editor. The error of the
-// dialog is the first field's.
-func (state *State) declareSFTPDialogField(view *sftpView, i int, label string) {
+func (view *sftpView) bindDialogFields() {
 	if !view.dialogBound {
 		view.dialogTexts[0].Bind(&view.dialogEditor)
 		view.dialogTexts[1].Bind(&view.dialogEditor2)
 		view.dialogBound = true
 	}
+}
+
+// declareSFTPDialogField declares field i (0 the first, 1 a link's target) of a dialog as a
+// page field: a labelled row around a text bound to the dialog's editor. The error of the
+// dialog is the first field's.
+func (state *State) declareSFTPDialogField(view *sftpView, i int, label string) {
+	view.bindDialogFields()
 	id := hitSFTPDialogField
 	if i == 1 {
 		id = hitSFTPDialogField2

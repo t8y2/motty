@@ -224,7 +224,7 @@ func (state *State) selectSettingsTab(tab settingsTab) bool {
 			state.settingsSubTabsSaved = map[settingsCategory]settingsTab{}
 		}
 		state.settingsSubTabsSaved[category] = tab
-		state.save()
+		state.saveNavigation()
 	}
 	return changed
 }
