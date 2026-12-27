@@ -39,12 +39,14 @@ func (p *packedLine) bytes() int {
 	return packedHeader + cap(p.chars)*4 + cap(p.runs)*styleBytes
 }
 
+// Very short rows cost almost as much in headers as they save in
+// payload. Keep their cell buffer through ordinary length jitter.
+func worthPacking(n int) bool { return n*(historyCellBytes/2-4) >= packedHeader }
+
 // pack stores src independently or leaves the caller to store regular cells.
 // Do not spend more on a compact representation than the cells it replaces.
 func (l *line) pack(src []Cell) bool {
-	// Very short rows cost almost as much in headers as they save in
-	// payload. Keep their cell buffer through ordinary length jitter.
-	if len(src)*(historyCellBytes/2-4) < packedHeader {
+	if !worthPacking(len(src)) {
 		return false
 	}
 	// The common steady state is eviction of a plain row for another

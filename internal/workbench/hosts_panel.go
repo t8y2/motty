@@ -250,7 +250,7 @@ func (state *State) rebuildHostsPanelRows() {
 		}
 	}
 	state.sortHostIndexes(panel.hosts)
-	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, &panel.groups, state.namedHostGroups() == 0, false, "", panel.groups.expanded, true, false)
+	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, &panel.groups, state.namedHostGroups() == 0, false, "", panel.groups.expanded, false)
 	state.pruneHostsPanelBatch()
 }
 

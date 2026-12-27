@@ -240,7 +240,6 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	defer state.claimDesktopFocus(canvas)
 	state.refreshOutputAlerts(canvas)
 	state.syncVisible()
-	state.syncSFTPTabs()
 	state.syncDocumentTabs()
 	state.rebuildFileTabOptions()
 	state.reveal.beginPaint()

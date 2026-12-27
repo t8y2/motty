@@ -653,8 +653,7 @@ func (matcher sftpFilterMatcher) match(name, foldedName string) (int, int, bool)
 		}
 		return sftpFilterMatch(name, foldedName, matcher.foldedQuery)
 	case sftpFilterWildcard:
-		loc := matcher.re.FindStringIndex(name)
-		if loc == nil {
+		if !matcher.re.MatchString(name) {
 			return 0, 0, false
 		}
 		if matcher.highlight == "" {

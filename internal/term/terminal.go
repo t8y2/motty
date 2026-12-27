@@ -1356,7 +1356,7 @@ func (t *Terminal) Resize(cols, rows int) {
 	t.rows = rows
 	// A single unbroken stream can span the entire history. Do not
 	// retain scratch for such a run once the resize is complete.
-	if cap(t.reflow.cells) > 2*cols*rows || cap(t.reflow.lines) > 2*(t.histCount+rows) {
+	if max(cap(t.reflow.cells), cap(t.reflow.glyphs)) > 2*cols*rows || cap(t.reflow.lines) > 2*(t.histCount+rows) {
 		t.reflow = reflow{}
 	}
 	// DECSTBM sets vertical margins only, so a column-only resize keeps the
