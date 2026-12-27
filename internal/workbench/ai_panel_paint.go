@@ -632,8 +632,8 @@ func (state *State) declareAISectionPanel(size gfx.Size) {
 	bounds := section.card
 	panel.rect = bounds
 	state.declareDockHandle(sidePanelAssistant, bounds, aiTitleRow)
-	state.dockPanelBody(sidePanelAssistant, bounds).
-		Background(state.wallpaperSurface(pal.workspace)).Border(1, pal.windowStroke).Radius(radius.surface).Clip().Children(func() {
+	dockPanelBody(sidePanelAssistant, bounds).
+		Background(state.wallpaperSurface(pal.workspace)).Border(1, pal.windowStroke).Radius(radius.surface).Children(func() {
 		state.declareAIPanelBody()
 	})
 	state.declareDockDivider(sidePanelAssistant, state.messages.AIPanel.ResizePanel, section.gap, gfx.Point{}, false)
@@ -647,7 +647,7 @@ func (state *State) declareAIDockedPanel(size gfx.Size) {
 	bounds := placement.Panel
 	panel.rect = bounds
 	state.declareDockHandle(sidePanelAssistant, bounds, aiTitleRow)
-	state.dockPanelBody(sidePanelAssistant, bounds).
+	dockPanelBody(sidePanelAssistant, bounds).
 		Background(state.wallpaperSurface(state.pal.workspace)).Children(func() {
 		state.declareAIPanelBody()
 	})

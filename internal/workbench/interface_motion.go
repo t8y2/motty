@@ -56,31 +56,17 @@ func paneTitleColor(session *Session, pal *palette, active bool) gfx.Color {
 	return pal.muted.Mix(pal.text, c.Animate(hitPaneBarCloseList.At(int(session.ID)), paneTitleSlot, target, motion))
 }
 
-// The dock plan (and thus the PTY) already has its final size. Move the
-// panel inside that fixed clip. Never replay an old conversation on exit.
-func (state *State) dockPanelBody(panel sidePanel, b gfx.Rect) ui.Box {
+// Fade docked content in place. The PTY, composer, resize handles and
+// pointer targets must agree on the final bounds from the first frame.
+func dockPanelBody(panel sidePanel, b gfx.Rect) ui.Box {
 	c := ui.Canvas()
 	d := interfaceMotion(c, 155*time.Millisecond).Duration
 	if !c.Pressed().IsZero() {
 		d = 0
 	}
 	progress, _ := c.PlayOnce(panelDockHandles[panel], dockEnterSlot, true, d)
-	p := gfx.EaseOut.At(progress)
-	delta := 10 * (1 - p)
-	var x, y float32
-	switch state.panelDrawerSide(panel) {
-	case ui.DrawerLeft:
-		x = -delta
-	case ui.DrawerRight:
-		x = delta
-	default:
-		y = delta
-	}
-	var body ui.Box
-	ui.Stack().Absolute().Left(b.X).Top(b.Y).Size(b.Width, b.Height).Clip().Children(func() {
-		body = ui.Column().Absolute().Left(x).Top(y).Size(b.Width, b.Height).Opacity(0.8 + 0.2*p)
-	})
-	return body
+	return ui.Column().Absolute().Left(b.X).Top(b.Y).Size(b.Width, b.Height).
+		Clip().Opacity(0.8 + 0.2*gfx.EaseOut.At(progress))
 }
 
 type transferMotion struct {

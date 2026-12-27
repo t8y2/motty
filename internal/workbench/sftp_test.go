@@ -973,8 +973,11 @@ func TestSFTPPickedDownloadRemovedDuringTransfer(t *testing.T) {
 					t.Fatal("missing skip action")
 				}
 				state.Click(skip)
+				// The worker wakes the view once for the final snapshot and
+				// again when it publishes the result that sets the status.
 				waitSFTP(t, state, session, func(v *sftpView) bool {
-					return v.transfers[0].State == sftpclient.TransferCompleted || state.transferConflictView() != nil
+					return (v.transfers[0].State == sftpclient.TransferCompleted && v.status == m.Skipped) ||
+						state.transferConflictView() != nil
 				})
 				entry := state.transfers.entries[0]
 				if view.status != m.Skipped || entry.status != m.Skipped || transferCanReveal(entry.snapshot) || state.transferConflictView() != nil {
