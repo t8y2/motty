@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,6 +64,22 @@ func TestRussianCatalog(t *testing.T) {
 		if !seen[name] {
 			t.Errorf("obsolete literal: %s", name)
 		}
+	}
+}
+
+func TestRussianWebMCPWarnings(t *testing.T) {
+	m := For(Russian).AISettings
+	if runtime.GOOS != "js" {
+		// Exercise the browser catalog on native CI too.
+		m.webMCP(Russian)
+	}
+	for _, risk := range []string{"после закрытия страницы", "потере данных", "повреждению системы"} {
+		if !strings.Contains(m.MCPAllowAllBody, risk) {
+			t.Errorf("full access confirmation omits %q: %s", risk, m.MCPAllowAllBody)
+		}
+	}
+	if !strings.Contains(m.MCPAllowAllWarning, "повторном включении службы") || !strings.Contains(m.MCPAllowAllWarning, "сохранится") {
+		t.Errorf("full access warning must explain what persists when re-enabled: %s", m.MCPAllowAllWarning)
 	}
 }
 
