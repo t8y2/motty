@@ -468,6 +468,63 @@ func TestSFTPPinnedTabReturnReadsPanelOnce(t *testing.T) {
 	}
 }
 
+func TestSFTPConfirmCloseRefreshesFilesPanel(t *testing.T) {
+	confirmClose := func(t *testing.T, state *State) {
+		t.Helper()
+		state.Click(hitPinnedSFTPClose)
+		if state.modal != modalForm {
+			t.Fatal("closing File transfer did not ask for confirmation")
+		}
+		state.Click(hitFormSubmit)
+		if state.activeSection != sectionTerminal || state.modal != modalNone {
+			t.Fatal("confirming close did not return to the terminal")
+		}
+	}
+
+	t.Run("local", func(t *testing.T) {
+		state, source, _, _ := openTestSFTP(t)
+		dir := localFixture(t)
+		panel := openLocalPane(t, state, source, dir)
+		state.sftpPinnedTab = true
+		state.Click(hitPinnedSFTP)
+		if err := os.Remove(filepath.Join(dir, "report.txt")); err != nil {
+			t.Fatal(err)
+		}
+		before := panel.localSeq
+		confirmClose(t, state)
+		if panel.localSeq != before+1 || panel.lfolder.hasEntry("report.txt") {
+			t.Fatal("the local panel should refresh once after confirmation")
+		}
+	})
+
+	for _, name := range []string{"live", "suspended"} {
+		t.Run(name, func(t *testing.T) {
+			state, source, _, remote := openTestSFTP(t)
+			panel := source.files
+			if name == "suspended" {
+				state.sftpPinnedTab = true
+				state.Click(hitPinnedSFTP)
+			} else {
+				state.openSFTPWindow(source)
+				tab := state.sftpWorkspace.visibleTabOn(1)
+				waitSFTPWorkspace(t, state, func() bool { return !tab.view.busy && tab.view.hasEntry("notes.txt") })
+			}
+			if (panel.worker == nil) != (name == "suspended") {
+				t.Fatal("unexpected panel worker state before close")
+			}
+			if err := remote.Remove(path.Join(panel.path, "notes.txt")); err != nil {
+				t.Fatal(err)
+			}
+			before := remote.readCount(panel.path)
+			confirmClose(t, state)
+			waitSFTPWorkspace(t, state, func() bool { return panel.worker != nil && len(panel.prefetching) == 0 })
+			if reads := remote.readCount(panel.path) - before; reads != 1 || panel.hasEntry("notes.txt") {
+				t.Fatalf("after confirmation: reads=%d, deleted file visible=%v", reads, panel.hasEntry("notes.txt"))
+			}
+		})
+	}
+}
+
 func TestSFTPWorkspaceDismissUnsupportedPreview(t *testing.T) {
 	state, w, _, host, dir := dualSFTPFixture(t, 1)
 	view := host.windows[0].view
