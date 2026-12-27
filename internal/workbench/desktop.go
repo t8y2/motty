@@ -871,7 +871,9 @@ func (state *State) offerClipboard() {
 				}
 			}
 			if confirmer, ok := session.desk.session.(desktop.ClipboardConfirmer); ok && session.desk.sharedGeneration != state.clipboardGeneration.Load() {
-				confirmer.InvalidateClipboardReads()
+				if !state.keepPendingFileList(session.desk, confirmer) {
+					confirmer.InvalidateClipboardReads()
+				}
 			}
 			state.syncClipboard(session.desk)
 			session.desk.sharedGeneration = state.clipboardGeneration.Load()
