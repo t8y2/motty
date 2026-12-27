@@ -55,7 +55,7 @@ func (job Job) Arguments() []string {
 		Command, "--kind=" + job.Kind.String(), "--pid=" + strconv.Itoa(job.PID), "--staged=" + job.Staged,
 		"--root=" + job.Root, "--exe=" + job.Exe, "--dir=" + job.Dir,
 	}
-	if job.Kind == KindLinuxDeb {
+	if job.Kind == KindLinuxDeb || job.Kind == KindLinuxRPM {
 		args = append(args, "--version="+job.Version, "--signature="+job.Signature)
 	}
 	return args
@@ -81,8 +81,8 @@ func ParseJob(args []string) (Job, error) {
 	if job.Kind == KindNone || job.PID <= 0 || job.Staged == "" || job.Root == "" || job.Exe == "" || job.Dir == "" {
 		return Job{}, errors.New("selfupdate: the update job is incomplete")
 	}
-	if job.Kind == KindLinuxDeb && (job.Version == "" || job.Signature == "") {
-		return Job{}, errors.New("selfupdate: the DEB update is unsigned")
+	if (job.Kind == KindLinuxDeb || job.Kind == KindLinuxRPM) && (job.Version == "" || job.Signature == "") {
+		return Job{}, errors.New("selfupdate: the package update is unsigned")
 	}
 	return job, nil
 }
@@ -111,6 +111,8 @@ func (job Job) Run() error {
 		err = job.applyLinux()
 	case KindLinuxDeb:
 		err = job.applyDeb()
+	case KindLinuxRPM:
+		err = job.applyRPM()
 	default:
 		err = errors.New("unknown installation kind")
 	}
@@ -129,7 +131,7 @@ func (job Job) Run() error {
 // clears it.
 func (job Job) removeLeftovers() {
 	switch job.Kind {
-	case KindLinuxDeb:
+	case KindLinuxDeb, KindLinuxRPM:
 		os.Remove(job.Staged)
 	case KindWindowsPortable:
 		os.RemoveAll(filepath.Dir(job.Staged))
@@ -173,7 +175,7 @@ func (job Job) start() error {
 		cmd = exec.Command("/usr/bin/open", job.Root)
 	case KindWindowsSetup, KindWindowsPortable:
 		cmd = exec.Command(filepath.Join(job.Root, filepath.Base(job.Exe)))
-	case KindLinuxDeb:
+	case KindLinuxDeb, KindLinuxRPM:
 		cmd = exec.Command(job.Exe)
 	default:
 		cmd = exec.Command(filepath.Join(job.Root, "bin", filepath.Base(job.Exe)))
