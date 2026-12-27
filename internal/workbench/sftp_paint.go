@@ -815,7 +815,10 @@ func (state *State) sftpColumnWidths(width float32) (size, modified float32) {
 
 // sftpHeaderText keeps a column's label with its sort arrow appended, so a
 // header painted every frame does not build the string again.
-type sftpHeaderText struct{ label, ascending, descending string }
+type sftpHeaderText struct {
+	label, ascending, descending string
+	width                        float32
+}
 
 func (text *sftpHeaderText) sorted(label string, descending bool) string {
 	if text.label != label {
@@ -852,7 +855,7 @@ func (state *State) declareSFTPColumnHeader(folder *sftpFolder, column int, labe
 			color = state.pal.accent
 		}
 		textBox := ui.Text(text).FontSize(metrics.FontSizeS).Color(color).LineHeight(sftpListHeaderHeight).Ellipsis()
-		textBox = textBox.Width(max(0, width-4))
+		textBox = textBox.Width(max(0, width-sftpColumnHeaderInset))
 		if column > 0 {
 			textBox.TextEnd()
 		}

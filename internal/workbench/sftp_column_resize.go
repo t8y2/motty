@@ -13,6 +13,7 @@ const (
 	sftpColumnMinModified      = float32(76)
 	sftpColumnIconWidth        = float32(16)
 	sftpColumnNameGap          = float32(8)
+	sftpColumnHeaderInset      = float32(4)
 	sftpColumnOwnerWidth       = float32(74)
 	sftpColumnGroupWidth       = float32(74)
 	sftpColumnPermissionsWidth = float32(88)
@@ -36,14 +37,20 @@ var (
 	sftpWindowColumnDividers  = tree.Sub(sftpColumnResizeHits, tree.Name("window-divider"))
 )
 
-// measureSFTPColumnText records what the modification time needs at the
-// window's current interface font and text size. The column used to be sized
-// for one font's metrics; a wider font or a larger interface text size then cut
-// the last digits off. The sample uses the layout the rows are formatted with,
-// so the measurement and the painted text cannot drift apart.
+// measureSFTPColumnText measures the date formats and localized detail headers
+// at the window's current interface font and text size.
 func (state *State) measureSFTPColumnText(canvas *gfx.Canvas) {
 	state.sftpColumnModifiedText = canvas.TextWidth(sftpModifiedLayout, metrics.FontSizeS)
 	state.sftpColumnShortText = canvas.TextWidth(sftpModifiedLayout[5:], metrics.FontSizeS)
+
+	// Reserve both sort directions so toggling the arrow never moves a divider.
+	for key := sftpColumnOwner; key <= sftpColumnPermissions; key++ {
+		header := &state.sftpHeaderTexts[key]
+		label := state.sftpColumnHeaderLabel(key)
+		ascending := canvas.TextWidth(header.sorted(label, false), metrics.FontSizeS)
+		descending := canvas.TextWidth(header.sorted(label, true), metrics.FontSizeS)
+		header.width = max(ascending, descending) + sftpColumnHeaderInset
+	}
 }
 
 // Column widths are indexed by column key. The display order is a separate preference.
@@ -123,6 +130,7 @@ func (state *State) sftpPanelColumnMetrics(prefs sftpColumnPreferences, area, ga
 	space := max(0, area-float32(count-1)*gap)
 	name := space
 	for _, key := range keys[1:count] {
+		widths[key] = max(widths[key], state.sftpHeaderTexts[key].width)
 		name -= widths[key]
 	}
 	if name < sftpCompactMinName {
@@ -154,9 +162,14 @@ func (state *State) sftpColumnMetricsFor(prefs sftpColumnPreferences, area, gap 
 	keys, count := prefs.visibleKeys()
 	space := max(0, area-float32(count-1)*gap)
 	name := space
+	minimums := sftpColumnMinimums
 	for _, key := range keys[1:count] {
 		if state.sftpColumnWidthsChosen && state.sftpColumnDraggedWidths[key] > 0 {
 			widths[key] = state.sftpColumnDraggedWidths[key]
+		} else {
+			// Keep the full header when contracting columns to fit the pane.
+			minimums[key] = max(minimums[key], state.sftpHeaderTexts[key].width)
+			widths[key] = max(widths[key], minimums[key])
 		}
 		name -= widths[key]
 	}
@@ -171,11 +184,11 @@ func (state *State) sftpColumnMetricsFor(prefs sftpColumnPreferences, area, gap 
 		if !state.sftpColumnWidthsChosen {
 			slack := float32(0)
 			for _, key := range keys[1:count] {
-				slack += max(widths[key]-sftpColumnMinimums[key], 0)
+				slack += max(widths[key]-minimums[key], 0)
 			}
 			if name+slack >= minName {
 				for _, key := range keys[1:count] {
-					take := min(max(minName-name, 0), max(widths[key]-sftpColumnMinimums[key], 0))
+					take := min(max(minName-name, 0), max(widths[key]-minimums[key], 0))
 					widths[key] -= take
 					name += take
 				}
