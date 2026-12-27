@@ -267,10 +267,13 @@ func (ask autofillAsk) stillAtPrompt(session *Session) bool {
 		return false
 	}
 	if t.execInputSeq != ask.inputSeq || t.autofill.HasInput() || t.preedit.Composing || t.injection.holding() ||
-		t.transferHoldsInput || session.transfer.ownsRead || t.expectGuard || t.telnetLogin != nil || t.telnetLoginHandled {
+		t.expectGuard || t.telnetLogin != nil || t.telnetLoginHandled {
 		return false
 	}
-	if len(t.rx) != 0 || t.screen.Modes().AltScreen || t.scrolledBack() {
+	if t.transferHoldsInput || session.transfer.ownsRead || session.transferBusy() {
+		return false
+	}
+	if len(t.rx) != 0 || t.screen.Modes().AltScreen || t.scrolledBack() || t.execUnsettled && !t.execPromptReady() {
 		return false
 	}
 	select {

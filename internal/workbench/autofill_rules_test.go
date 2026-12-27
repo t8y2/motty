@@ -73,6 +73,7 @@ func TestAutofillConfirmationRechecksRuleAndPrompt(t *testing.T) {
 	for _, change := range []string{
 		"unchanged", "renamed", "disabled", "deleted", "scope", "host", "action",
 		"shell", "endpoint", "disconnected", "ended", "input", "new prompt", "pending output",
+		"transfer offered", "interrupted command",
 	} {
 		t.Run(change, func(t *testing.T) {
 			state, _ := totpTerminals(t)
@@ -107,6 +108,10 @@ func TestAutofillConfirmationRechecksRuleAndPrompt(t *testing.T) {
 				session.endpoint.User = "other"
 			case "pending output":
 				term.rx = []byte("expired")
+			case "transfer offered":
+				session.transfer.phase = transferOffered
+			case "interrupted command":
+				term.execUnsettled = true
 			case "disconnected":
 				session.disconnected = true
 			case "ended":
