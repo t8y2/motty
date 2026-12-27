@@ -995,6 +995,36 @@ func TestAIPagingContinuesWhenFocusedAnswerScrollsOutOfView(t *testing.T) {
 	}
 }
 
+func TestAIPagingContinuesWhenRunStatusScrollsOutOfView(t *testing.T) {
+	state, _ := panelState(t, nil)
+	state.setAIPanelVisibility(true)
+	for range 4 {
+		state.ai.items = append(state.ai.items,
+			aiItem{kind: aiUser, text: "question"},
+			aiItem{kind: aiAssistant, text: strings.Repeat("answer line\n", 50)},
+		)
+	}
+	state.ai.lastRun = &aiRunStats{phase: aiRunCompleted}
+	state.ai.panel.scrollToEnd = true
+	view := openWorkbenchHeadless(t, state)
+	clickSnapshotHit(t, view, hitAIRunStatus)
+	if view.Snapshot().Focused != hitAIRunStatus {
+		t.Fatal("click did not focus the run status")
+	}
+	for range 5 {
+		before := aiListScroll(t, state).Offset
+		if err := view.Driver().Key(gfx.KeyPageUp, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		if after := aiListScroll(t, state).Offset; after >= before {
+			t.Fatalf("paging from the run status stalled at %v with focus %v", after, view.Snapshot().Focused)
+		}
+	}
+}
+
 func TestAIPagingDoesNotFocusAnotherAnswersLink(t *testing.T) {
 	state, _ := panelState(t, nil)
 	state.setAIPanelVisibility(true)

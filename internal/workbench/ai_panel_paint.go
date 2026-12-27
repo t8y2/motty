@@ -1529,7 +1529,7 @@ func (state *State) keepAIMessageFocus(canvas *gfx.Canvas, reused bool) {
 	switch focused.Scope() {
 	case hitAICopies, hitAILinks, hitAIEdit, hitAIRows, hitAIToolCommandCopy, hitAIToolOutputCopy:
 	default:
-		if _, _, onText := aiTextTarget(focused); !onText && focused != hitAICopyAnswer {
+		if _, _, onText := aiTextTarget(focused); !onText && focused != hitAICopyAnswer && focused != hitAIRunStatus {
 			return
 		}
 	}
