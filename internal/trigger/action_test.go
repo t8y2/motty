@@ -94,6 +94,9 @@ func TestAllActionsRoundTripITermClasses(t *testing.T) {
 			if err != nil || skipped != 0 || len(entries) != 1 || entries[0].Rule.Kind() != action || entries[0].Text != value {
 				t.Fatalf("round trip = %v, %d, %v", entries, skipped, err)
 			}
+			if entries[0].Rule.Enabled != (action != RunCommand) {
+				t.Fatalf("unexpected enabled state for imported %s", action)
+			}
 			if ActionFromITerm(action.ITermClass()) != action {
 				t.Fatal("iTerm class mapping is not reversible")
 			}

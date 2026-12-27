@@ -66,7 +66,9 @@ func ParseFile(data []byte) (rules []Imported, skipped int, err error) {
 		if strings.TrimSpace(name) == "" {
 			name = entry.Regex
 		}
-		rule := &Rule{Name: name, Pattern: entry.Regex, Action: action, Enabled: !entry.Disabled, Instant: entry.Partial, Once: entry.Once, DelayMS: entry.DelayMS, Scope: entry.Scope, Enter: enter && action == SendText}
+		// An exchange file cannot authorize running commands on this computer.
+		enabled := !entry.Disabled && action != RunCommand
+		rule := &Rule{Name: name, Pattern: entry.Regex, Action: action, Enabled: enabled, Instant: entry.Partial, Once: entry.Once, DelayMS: entry.DelayMS, Scope: entry.Scope, Enter: enter && action == SendText}
 		if err := rule.Compile(); err != nil {
 			skipped++
 			continue
