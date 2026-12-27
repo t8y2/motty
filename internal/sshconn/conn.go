@@ -564,6 +564,7 @@ type Conn struct {
 	// operations reuse the primary connection without repeatedly timing out.
 	fileMu        sync.Mutex
 	fileEntry     *fileTransport
+	fileEndpoint  *cachedFileEndpoint
 	fileFallback  bool
 	fileClosed    bool
 	fileStop      chan struct{}

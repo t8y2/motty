@@ -62,3 +62,42 @@ func TestMultipleFileSubsystemsTrackReverifyIndependently(t *testing.T) {
 		t.Fatal("newer subsystem opened after input should not need reverify")
 	}
 }
+
+func TestCachedFileEndpointLifecycle(t *testing.T) {
+	conn := &Conn{}
+	shell := newTestShell(conn)
+	primary := &ssh.Client{}
+	other := &ssh.Client{}
+	base := conn.ShellInputGen()
+
+	// Primary-backed endpoint hits while (primary, client, inputGen) match.
+	conn.CacheFileEndpoint(primary, primary, base, true, "host-a")
+	id, usedPrimary, ok := conn.CachedFileEndpoint(primary, primary, base)
+	if !ok || !usedPrimary || id != "host-a" {
+		t.Fatalf("expected cache hit for primary, got id=%q usedPrimary=%v ok=%v", id, usedPrimary, ok)
+	}
+
+	// Mismatched client or primary misses.
+	if _, _, ok := conn.CachedFileEndpoint(primary, other, base); ok {
+		t.Fatal("expected cache miss for different client")
+	}
+	if _, _, ok := conn.CachedFileEndpoint(other, primary, base); ok {
+		t.Fatal("expected cache miss for different primary")
+	}
+
+	// Submit input bumps inputGen and misses.
+	if !shell.Write([]byte("cd /tmp\r")) {
+		t.Fatal("Write failed")
+	}
+	if _, _, ok := conn.CachedFileEndpoint(primary, primary, conn.ShellInputGen()); ok {
+		t.Fatal("expected cache miss after shell submit bumped inputGen")
+	}
+
+	// RejectDedicatedFileClient clears the cache.
+	gen := conn.ShellInputGen()
+	conn.CacheFileEndpoint(primary, primary, gen, true, "host-b")
+	conn.RejectDedicatedFileClient(other)
+	if _, _, ok := conn.CachedFileEndpoint(primary, primary, gen); ok {
+		t.Fatal("expected cache cleared after RejectDedicatedFileClient")
+	}
+}

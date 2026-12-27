@@ -49,7 +49,7 @@ func OpenSFTPContext(ctx context.Context, conn *sshconn.Conn) (sftpclient.Remote
 		endpoint := conn.NewFileSubsystem(client, gen, false, true, "")
 		return sftpclient.WithEndpoint(sftpclient.WithNumericOwners(live), endpoint), nil
 	}
-	return openFileRemote(conn, ctx, sftpclient.OpenWithin)
+	return openFileRemote(conn, ctx, true, sftpclient.OpenWithin)
 }
 
 // OpenSudoSFTP opens SFTP through a command run under sudo.
@@ -61,7 +61,7 @@ func OpenSudoSFTP(conn *sshconn.Conn, password string) (sftpclient.Remote, error
 func OpenSudoSFTPContext(ctx context.Context, conn *sshconn.Conn, password string) (sftpclient.Remote, error) {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	return openFileRemote(conn, ctx, func(ctx context.Context, client *ssh.Client) (sftpclient.Remote, error) {
+	return openFileRemote(conn, ctx, false, func(ctx context.Context, client *ssh.Client) (sftpclient.Remote, error) {
 		return sftpclient.OpenSudo(ctx, client, password)
 	})
 }
@@ -70,7 +70,7 @@ func OpenSudoSFTPContext(ctx context.Context, conn *sshconn.Conn, password strin
 func OpenSCP(conn *sshconn.Conn) (sftpclient.Remote, error) {
 	// SCP runs commands rather than a subsystem, and its opener has no context to
 	// honor; the endpoint comparison below still ends on its own deadline.
-	return openFileRemote(conn, context.Background(), func(_ context.Context, client *ssh.Client) (sftpclient.Remote, error) {
+	return openFileRemote(conn, context.Background(), false, func(_ context.Context, client *ssh.Client) (sftpclient.Remote, error) {
 		return sftpclient.OpenSCP(client)
 	})
 }
@@ -104,7 +104,7 @@ const fileEndpointProbeTimeout = 3 * time.Second
 // fallback is latched on the connection. When the primary connection refuses
 // another session channel or carries banner noise, the dedicated transport is
 // kept intact.
-func openFileRemote(conn *sshconn.Conn, ctx context.Context, open fileOpener) (sftpclient.Remote, error) {
+func openFileRemote(conn *sshconn.Conn, ctx context.Context, useCache bool, open fileOpener) (sftpclient.Remote, error) {
 	ctx = freshCtx(ctx)
 	inputGen := conn.ShellInputGen()
 	client, err := conn.FileClient(ctx)
@@ -113,6 +113,16 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, open fileOpener) (s
 	}
 	primary, perr := conn.SessionClient(ctx)
 	dedicated := perr == nil && primary != client
+	if useCache && perr == nil {
+		if identity, usedPrimary, ok := conn.CachedFileEndpoint(primary, client, inputGen); ok {
+			remote, openErr := open(ctx, client)
+			if openErr == nil {
+				endpoint := conn.NewFileSubsystem(client, inputGen, false, usedPrimary, identity)
+				live := sftpclient.WithLiveness(remote, func() bool { return conn.FileClientAlive(client) })
+				return sftpclient.WithEndpoint(live, endpoint), nil
+			}
+		}
+	}
 	remote, err := open(ctx, client)
 	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
 		// The caller left. That says nothing about the transport.
@@ -131,8 +141,11 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, open fileOpener) (s
 			return nil, ferr
 		}
 		conn.RejectDedicatedFileClient(client)
-		endpointID, _ := readRemoteHostIdentityWithin(ctx, primaryRemote, fileEndpointProbeTimeout)
-		endpoint := conn.NewFileSubsystem(primary, inputGen, false, true, endpointID)
+		res := readRemoteIdentityWithin(ctx, primaryRemote, fileEndpointProbeTimeout)
+		if useCache && res.finished {
+			conn.CacheFileEndpoint(primary, primary, inputGen, true, res.id)
+		}
+		endpoint := conn.NewFileSubsystem(primary, inputGen, false, true, res.id)
 		live := sftpclient.WithLiveness(primaryRemote, func() bool { return conn.FileClientAlive(primary) })
 		return sftpclient.WithEndpoint(live, endpoint), nil
 	}
@@ -148,7 +161,7 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, open fileOpener) (s
 	}
 	var endpoint *sshconn.FileSubsystem
 	if dedicated {
-		resolvedClient, resolvedRemote, primaryUnavailable, endpointID, rerr := resolveFileEndpointWithIdentity(ctx, open, primary, client, remote)
+		resolvedClient, resolvedRemote, primaryUnavailable, endpointID, endpointFinished, rerr := resolveFileEndpointWithIdentity(ctx, open, primary, client, remote)
 		if rerr != nil {
 			if sftpclient.IsSubsystemRefused(rerr) {
 				conn.RejectDedicatedFileClient(client)
@@ -157,14 +170,23 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, open fileOpener) (s
 		}
 		if resolvedClient == primary {
 			conn.RejectDedicatedFileClient(client)
+			if useCache && endpointFinished {
+				conn.CacheFileEndpoint(primary, resolvedClient, inputGen, true, endpointID)
+			}
 			endpoint = conn.NewFileSubsystem(resolvedClient, inputGen, false, true, endpointID)
 		} else {
+			if useCache && endpointFinished && !primaryUnavailable {
+				conn.CacheFileEndpoint(primary, resolvedClient, inputGen, false, endpointID)
+			}
 			endpoint = conn.NewFileSubsystem(resolvedClient, inputGen, primaryUnavailable, false, endpointID)
 		}
 		client, remote = resolvedClient, resolvedRemote
 	} else {
-		endpointID, _ := readRemoteHostIdentityWithin(ctx, remote, fileEndpointProbeTimeout)
-		endpoint = conn.NewFileSubsystem(client, inputGen, false, true, endpointID)
+		res := readRemoteIdentityWithin(ctx, remote, fileEndpointProbeTimeout)
+		if useCache && perr == nil && res.finished {
+			conn.CacheFileEndpoint(primary, client, inputGen, true, res.id)
+		}
+		endpoint = conn.NewFileSubsystem(client, inputGen, false, true, res.id)
 	}
 	live := sftpclient.WithLiveness(remote, func() bool { return conn.FileClientAlive(client) })
 	return sftpclient.WithEndpoint(live, endpoint), nil
@@ -184,7 +206,7 @@ func freshCtx(ctx context.Context) context.Context {
 // refused channel or channel noise, dedicated is closed and primary is tried
 // alone to handle servers that allow only one concurrent file session across
 // connections. A transient primary error does not latch primaryUnavailable=true.
-func resolveFileEndpointWithIdentity(ctx context.Context, open fileOpener, primary, dedicatedClient *ssh.Client, dedicated sftpclient.Remote) (*ssh.Client, sftpclient.Remote, bool, string, error) {
+func resolveFileEndpointWithIdentity(ctx context.Context, open fileOpener, primary, dedicatedClient *ssh.Client, dedicated sftpclient.Remote) (*ssh.Client, sftpclient.Remote, bool, string, bool, error) {
 	ctx = freshCtx(ctx)
 	type probeResult struct {
 		remote sftpclient.Remote
@@ -212,50 +234,50 @@ func resolveFileEndpointWithIdentity(ctx context.Context, open fileOpener, prima
 	if err != nil {
 		if sshconn.IsChannelRefused(err) || sftpclient.IsChannelNoise(err) {
 			id, _ := readRemoteHostIdentityWithin(ctx, dedicated, fileEndpointProbeTimeout)
-			return dedicatedClient, dedicated, true, id, nil
+			return dedicatedClient, dedicated, true, id, false, nil
 		}
 		if errors.Is(err, context.Canceled) {
 			_ = dedicated.Close()
-			return nil, nil, false, "", err
+			return nil, nil, false, "", false, err
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			if ctx.Err() != nil {
 				_ = dedicated.Close()
-				return nil, nil, false, "", ctx.Err()
+				return nil, nil, false, "", false, ctx.Err()
 			}
 			id, _ := readRemoteHostIdentityWithin(ctx, dedicated, fileEndpointProbeTimeout)
-			return dedicatedClient, dedicated, false, id, nil
+			return dedicatedClient, dedicated, false, id, false, nil
 		}
 		_ = dedicated.Close()
 		probe, err = open(ctx, primary)
 		if err == nil {
-			id, _ := readRemoteHostIdentityWithin(ctx, probe, fileEndpointProbeTimeout)
-			return primary, probe, false, id, nil
+			res := readRemoteIdentityWithin(ctx, probe, fileEndpointProbeTimeout)
+			return primary, probe, false, res.id, res.finished, nil
 		}
 		if sftpclient.IsSubsystemRefused(err) {
-			return nil, nil, false, "", err
+			return nil, nil, false, "", false, err
 		}
 		reopened, rerr := open(ctx, dedicatedClient)
 		if rerr != nil {
-			return nil, nil, false, "", err
+			return nil, nil, false, "", false, err
 		}
-		id, _ := readRemoteHostIdentityWithin(ctx, reopened, fileEndpointProbeTimeout)
+		res := readRemoteIdentityWithin(ctx, reopened, fileEndpointProbeTimeout)
 		// A transient primary error (timeout, temporary glitch) must not latch
 		// primaryUnavailable=true; keep checking primary on subsequent refreshes.
-		return dedicatedClient, reopened, false, id, nil
+		return dedicatedClient, reopened, false, res.id, false, nil
 	}
 	same, probeID, dedicatedID := remotesShareEndpointIdentityWithin(ctx, probe, dedicated, fileEndpointProbeTimeout)
 	if cerr := ctx.Err(); cerr != nil {
 		_ = probe.Close()
 		_ = dedicated.Close()
-		return nil, nil, false, "", cerr
+		return nil, nil, false, "", false, cerr
 	}
 	if same {
 		_ = probe.Close()
-		return dedicatedClient, dedicated, false, dedicatedID, nil
+		return dedicatedClient, dedicated, false, dedicatedID, true, nil
 	}
 	_ = dedicated.Close()
-	return primary, probe, false, probeID, nil
+	return primary, probe, false, probeID, probeID != "", nil
 }
 
 // remotesShareEndpoint reports whether two opened file backends appear to reach

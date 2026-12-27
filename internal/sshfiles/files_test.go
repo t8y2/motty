@@ -142,7 +142,7 @@ func TestResolveFileEndpointTransientPrimaryError(t *testing.T) {
 		calls++
 		return reopened, nil
 	}
-	gotClient, gotRemote, primaryUnavailable, _, err := resolveFileEndpointWithIdentity(context.Background(), open, primary, dedicatedClient, dedicated)
+	gotClient, gotRemote, primaryUnavailable, _, _, err := resolveFileEndpointWithIdentity(context.Background(), open, primary, dedicatedClient, dedicated)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestResolveFileEndpointWrappedDeadlineDoesNotRetryPrimary(t *testing.T) {
 		dedicatedCalls++
 		return dedicated, nil
 	}
-	gotClient, gotRemote, primaryUnavailable, _, err := resolveFileEndpointWithIdentity(context.Background(), open, primary, dedicatedClient, dedicated)
+	gotClient, gotRemote, primaryUnavailable, _, _, err := resolveFileEndpointWithIdentity(context.Background(), open, primary, dedicatedClient, dedicated)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestResolveFileEndpointCanceledPrimaryDoesNotRetry(t *testing.T) {
 		}
 		return dedicated, nil
 	}
-	_, _, _, _, err := resolveFileEndpointWithIdentity(context.Background(), open, primary, dedicatedClient, dedicated)
+	_, _, _, _, _, err := resolveFileEndpointWithIdentity(context.Background(), open, primary, dedicatedClient, dedicated)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
@@ -322,7 +322,7 @@ func TestResolveFileEndpointCallerCanceledDuringComparison(t *testing.T) {
 		}
 		return dedicated, nil
 	}
-	_, _, _, _, err := resolveFileEndpointWithIdentity(ctx, open, primary, dedicatedClient, dedicated)
+	_, _, _, _, _, err := resolveFileEndpointWithIdentity(ctx, open, primary, dedicatedClient, dedicated)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}

@@ -424,6 +424,7 @@ func (conn *Conn) FileClient(ctx context.Context) (*ssh.Client, error) {
 		owner.fileMu.Lock()
 		if owner.fileEntry == entry {
 			owner.fileEntry = nil
+			owner.fileEndpoint = nil
 		}
 		owner.fileMu.Unlock()
 	}()
@@ -469,6 +470,7 @@ func (conn *Conn) InvalidateFileClient(stale *ssh.Client) bool {
 	if matched {
 		entry = owner.fileEntry
 		owner.fileEntry = nil
+		owner.fileEndpoint = nil
 	}
 	owner.fileMu.Unlock()
 	if matched {
@@ -551,6 +553,66 @@ func (s *FileSubsystem) NeedsReverify(atInitialHome bool) bool {
 	return atInitialHome && shellChanged
 }
 
+// cachedFileEndpoint records the last verified file-endpoint probe outcome for
+// a specific (primary, file client, interactive shell input generation) tuple.
+// It lets cold SFTP opens reuse the verified identity without repeating the
+// full serial host-identity probe while still forcing re-verification whenever
+// the connection, dedicated transport, or shell input generation changes.
+type cachedFileEndpoint struct {
+	primary     *ssh.Client
+	client      *ssh.Client
+	inputGen    uint64
+	usedPrimary bool
+	identity    string
+}
+
+// CachedFileEndpoint returns a previously verified endpoint identity for
+// (primary, client, inputGen) when it is still valid for this connection.
+func (conn *Conn) CachedFileEndpoint(primary, client *ssh.Client, inputGen uint64) (identity string, usedPrimary, ok bool) {
+	if conn == nil || primary == nil || client == nil {
+		return "", false, false
+	}
+	owner := conn.transport()
+	owner.fileMu.Lock()
+	cached := owner.fileEndpoint
+	if cached == nil || owner.fileClosed || cached.primary != primary || cached.client != client || cached.inputGen != inputGen {
+		owner.fileMu.Unlock()
+		return "", false, false
+	}
+	if !cached.usedPrimary && (owner.fileFallback || owner.fileEntry == nil || owner.fileEntry.client != client || !owner.fileEntry.alive()) {
+		owner.fileMu.Unlock()
+		return "", false, false
+	}
+	identity, usedPrimary = cached.identity, cached.usedPrimary
+	owner.fileMu.Unlock()
+	return identity, usedPrimary, true
+}
+
+// CacheFileEndpoint stores a completed endpoint verification result for
+// (primary, client, inputGen). Only call this when the probe finished cleanly
+// (not on timeout, cancellation, or primaryUnavailable fallback).
+func (conn *Conn) CacheFileEndpoint(primary, client *ssh.Client, inputGen uint64, usedPrimary bool, identity string) {
+	if conn == nil || primary == nil || client == nil {
+		return
+	}
+	owner := conn.transport()
+	owner.fileMu.Lock()
+	defer owner.fileMu.Unlock()
+	if owner.fileClosed {
+		return
+	}
+	if !usedPrimary && (owner.fileFallback || owner.fileEntry == nil || owner.fileEntry.client != client || !owner.fileEntry.alive()) {
+		return
+	}
+	owner.fileEndpoint = &cachedFileEndpoint{
+		primary:     primary,
+		client:      client,
+		inputGen:    inputGen,
+		usedPrimary: usedPrimary,
+		identity:    identity,
+	}
+}
+
 // RejectDedicatedFileClient drops stale if it is cached as this connection's
 // dedicated auxiliary file client, as InvalidateFileClient does, and latches
 // fileFallback so future file operations stay on the primary connection.
@@ -561,6 +623,7 @@ func (conn *Conn) RejectDedicatedFileClient(stale *ssh.Client) {
 	owner := conn.transport()
 	owner.fileMu.Lock()
 	owner.fileFallback = true
+	owner.fileEndpoint = nil
 	var entry *fileTransport
 	if owner.fileEntry != nil && owner.fileEntry.client == stale {
 		entry = owner.fileEntry
@@ -830,6 +893,7 @@ func (conn *Conn) closeFileClient() {
 	conn.fileClosed = true
 	entry := conn.fileEntry
 	conn.fileEntry = nil
+	conn.fileEndpoint = nil
 	conn.fileMu.Unlock()
 	if entry != nil {
 		entry.close()
