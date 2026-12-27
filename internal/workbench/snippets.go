@@ -113,7 +113,6 @@ var (
 	// Inline editor controls on the Snippets page.
 	hitSnippetInlineName         = tree.ID(snippetsHits, "snippet-inline-name")
 	hitSnippetInlineCommand      = tree.ID(snippetsHits, "snippet-inline-command")
-	hitSnippetInlineCommandBar   = tree.ID(snippetsHits, "snippet-inline-command-bar")
 	hitSnippetInlineCommandHelp  = tree.ID(snippetsHits, "snippet-inline-command-help")
 	hitSnippetInlineGroup        = tree.ID(snippetsHits, "snippet-inline-group")
 	hitSnippetInlineGroupTrigger = tree.ID(snippetsHits, "snippet-inline-group-trigger")
@@ -185,7 +184,6 @@ type snippetsUI struct {
 	treeAfterLayout     func(*ui.DrawContext)
 	recordTreeRect      func(*ui.DrawContext)
 	drawInlineFields    func(*ui.DrawContext)
-	drawCommandBar      func(*ui.DrawContext)
 	folderMenu          snippetFolderMenu
 	blankMenu           snippetBlankMenu
 	transferMenu        bool
@@ -252,7 +250,6 @@ type snippetInlineEditor struct {
 	nameField      ui.Field
 	nameBound      bool
 	commandArea    dialogArea
-	commandDrag    ui.ScrollState
 	groupPicker    components.SingleSelectState
 	groupPopup     gfx.Rect
 	groupSlot      ui.Box

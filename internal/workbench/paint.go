@@ -912,7 +912,7 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 	if state.appAccessBlocked() {
 		return gfx.EventResult{Handled: true}
 	}
-	if state.hostGroupMenu || state.snippetGroupPickerOpen() || event.Target == hitSnippetInlineCommandBar {
+	if state.hostGroupMenu || state.snippetGroupPickerOpen() {
 		// Route hand-painted controls before the page can scroll behind them.
 		return state.Scroll(event)
 	}

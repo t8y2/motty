@@ -84,7 +84,8 @@ func TestSnippetCommandScrollbar(t *testing.T) {
 	state.activeSection = sectionSnippets
 	state.refreshSnippets()
 	view := openWorkbenchHeadless(t, state)
-	bar := paintedRect(t, view, hitSnippetInlineCommandBar)
+	barID := view.Snapshot().Tree.Sub(hitSnippetInlineCommand.Scope(), hitSnippetInlineCommand.Name()).At(0)
+	bar := paintedRect(t, view, barID)
 	x, y := bar.X+bar.Width/2, bar.Y+bar.Height-6
 	if err := view.Press(x, y); err != nil {
 		t.Fatal(err)
@@ -111,8 +112,33 @@ func TestSnippetCommandScrollbar(t *testing.T) {
 		t.Fatal("scrolling down did not reveal the last line")
 	}
 	clickRectCenter(t, view, paintedRect(t, view, state.snippetTreeRowIDForSnippet(1)))
-	if _, ok := hitByIDSnapshot(view.Snapshot().Hits, hitSnippetInlineCommandBar); ok {
+	if _, ok := hitByIDSnapshot(view.Snapshot().Hits, barID); ok {
 		t.Fatal("a single-line command kept the scrollbar")
+	}
+}
+
+func TestSnippetCommandSwitchThroughDrawer(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	state.snippets.list = []snippet{
+		{Name: "Script", Command: strings.Repeat("echo line\n", 100) + "echo end"},
+		{Name: "Clock", Command: "date"},
+	}
+	state.activeSection = sectionSnippets
+	state.refreshSnippets()
+	view := openWorkbenchHeadless(t, state)
+	if err := view.Resize(540, 900); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if !view.HasText("echo end") {
+		t.Fatal("long command not visible")
+	}
+	clickRectCenter(t, view, paintedRect(t, view, hitSnippetTreeToggle))
+	clickRectCenter(t, view, paintedRect(t, view, state.snippetTreeRowIDForSnippet(1)))
+	if state.snippets.treeDrawer || !view.HasText("date") || view.HasText("echo end") {
+		t.Fatal("choosing Clock in the drawer did not replace the long command")
 	}
 }
 
