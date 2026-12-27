@@ -152,6 +152,7 @@ type hostEditor struct {
 	sixelMode hostSixelMode
 	// autoRecord is the host's "Auto-start recording" switch.
 	autoRecord         bool
+	skipGlobalLogin    bool
 	loginFailurePolicy loginFailurePolicy
 	// proxy is nil to inherit the global proxy, ProxyNone to force a direct
 	// connection, or a dedicated proxy. proxyProfile names a saved proxy profile
@@ -593,6 +594,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.loginPrompt.Insert(host.LoginPrompt)
 	editor.setEnv = text.Editor{}
 	editor.setEnv.Insert(host.SetEnv)
+	editor.skipGlobalLogin = host.SkipGlobalLogin
 	editor.loginFailurePolicy = host.LoginCommandPolicy
 	editor.loadIdleKeepAlive(host)
 	editor.remoteLogPaths = host.RemoteLogPaths
@@ -630,7 +632,7 @@ func (editor *hostEditor) load(host Host) {
 		editor.alternateShell.Insert(host.AlternateShell)
 	}
 	editor.remoteStart.Insert(host.SFTPRemoteStart)
-	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.NoShellIntegration || host.SixelMode != hostSixelDefault || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
+	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.NoShellIntegration || host.SixelMode != hostSixelDefault || host.AutoRecord || host.IdentitiesOnly || host.SkipGlobalLogin || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if host.isSSH() && host.ContainerTool != "" {
 		editor.advancedOpen = true
 	}
@@ -839,6 +841,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.NoShellIntegration = editor.noShellIntegration
 		host.AutoRecord = editor.autoRecord
 		host.LoginCommand = editor.value(fieldLoginCommand)
+		host.SkipGlobalLogin = editor.skipGlobalLogin
 		host.LoginCommandPolicy = editor.loginFailurePolicy
 		host.LoginPrompt = ""
 		if editor.loginPromptShown() {
@@ -929,6 +932,7 @@ func (editor *hostEditor) reset() {
 	editor.loginCommand = text.Editor{}
 	editor.loginPrompt = text.Editor{}
 	editor.setEnv = text.Editor{}
+	editor.skipGlobalLogin = false
 	editor.loginFailurePolicy = loginFailureStop
 	editor.resetIdleKeepAlive()
 	editor.remoteLogPaths = nil

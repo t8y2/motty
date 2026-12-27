@@ -325,7 +325,7 @@ func (state *State) rebuildCommandPalette() {
 			if !full {
 				break
 			}
-			palette.addDetailed(fmt.Sprintf(messages.Tools.SnippetPaletteFmt, entry.Name), snippetDetail(&entry), hitSnippetSendList.At(index))
+			palette.addDetailed(fmt.Sprintf(messages.Tools.SnippetPaletteFmt, entry.Name), state.snippetTargetDetail(&entry), hitSnippetSendList.At(index))
 			last := &palette.entries[len(palette.entries)-1]
 			last.primary = entry.Name
 			last.pinyin = entry.Name

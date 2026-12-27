@@ -147,7 +147,7 @@ func (state *State) snippetGhost(line string) (string, bool) {
 	match := ""
 	for _, entry := range state.snippets.list {
 		command := entry.Command
-		if !snippetHintCandidate(line, command) {
+		if entry.BoundHost != "" || !snippetHintCandidate(line, command) {
 			continue
 		}
 		if match != "" && match != command {

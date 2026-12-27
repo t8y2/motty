@@ -1260,6 +1260,9 @@ func (state *State) paintCommandTag(canvas *gfx.Canvas, rect gfx.Rect, entry sni
 	if !entry.NoBarHint {
 		options.Hint = commandChipPreview(entry.Command)
 	}
+	if entry.BoundHost != "" {
+		options.Hint = strings.TrimSpace(state.snippetHostName(entry.BoundHost) + "\n" + options.Hint)
+	}
 	canvas.HitWithOptions(id, rect, entry.Name, options)
 }
 

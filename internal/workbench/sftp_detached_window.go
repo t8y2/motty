@@ -294,6 +294,7 @@ func (w *sftpWindow) paintDetachedWindow(canvas *gfx.Canvas, size gfx.Size) {
 		return
 	}
 	state := w.owner
+	defer canvas.SetReduceMotion(state.beginInterfacePaint(canvas))
 	w.language, w.pal = state.language, state.pal
 	canvas.SetTree(&tree)
 	if id, ok := canvas.ClickTarget(); ok {

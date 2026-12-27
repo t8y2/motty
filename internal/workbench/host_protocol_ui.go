@@ -62,6 +62,7 @@ var (
 	hitDialogBaud                 = tree.ID(hostProtocolUiHits, "dialog-baud")
 	hitDialogAlgorithms           = tree.ID(hostProtocolUiHits, "dialog-algorithms")
 	hitDialogSetEnv               = tree.ID(hostProtocolUiHits, "dialog-set-env")
+	hitDialogGlobalLogin          = tree.ID(hostProtocolUiHits, "dialog-global-login")
 	hitDialogLoginCommand         = tree.ID(hostProtocolUiHits, "dialog-login-command")
 	hitDialogLoginCommandPolicy   = tree.ID(hostProtocolUiHits, "dialog-login-command-policy")
 	hitDialogNotes                = tree.ID(hostProtocolUiHits, "dialog-notes")
@@ -942,6 +943,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.noShellIntegration = !editor.noShellIntegration
 	case id == hitDialogAutoRecord:
 		editor.autoRecord, editor.sshOverrides.autoRecord = !editor.autoRecord, true
+	case id == hitDialogGlobalLogin:
+		editor.skipGlobalLogin = !editor.skipGlobalLogin
 	case id == hitDialogLoginCommandPolicy:
 		if editor.loginFailurePolicy == loginFailureStop {
 			editor.loginFailurePolicy = loginFailureContinue
@@ -1119,11 +1122,14 @@ func (state *State) sshAdvancedRowsHeight() float32 {
 	}
 	if !state.editor.bootTerminal() {
 		height += loginCommandAreaHeight // SetEnv above the keyboard choices
+		if state.showGlobalLoginChoice() {
+			height += dialogCheckHeight + 12
+		}
 	}
 	if state.editor.loginPasswordShown() {
 		height += hostFormRowHeight
 	}
-	if state.editor.loginPromptShown() {
+	if state.hostLoginPromptShown() {
 		height += hostFormRowHeight
 	}
 	return height
@@ -1325,6 +1331,9 @@ func (state *State) declareHostAlgoRows() {
 			b.custom = ui.Slot().Height(rowHeight)
 			state.declareHostTextField(b.custom, &form.fieldAlgoCustom, hitDialogAlgorithms, &editor.algorithms, m.AlgoCustomField, m.AlgoCustomPlaceholder, false, rowHeight)
 			state.declareHostAlgorithmPicker()
+		}
+		if state.showGlobalLoginChoice() {
+			state.declareDialogCheck(hitDialogGlobalLogin, m.UseGlobalLogin, !editor.skipGlobalLogin, 4, 8)
 		}
 		b.login = ui.Slot().Height(loginCommandAreaHeight)
 		state.declareHostTextAreaField(b.login, &form.fieldLoginCommand, hitDialogLoginCommand, &editor.loginCommand, m.LoginCommandField, m.LoginCommandPlaceholder, loginCommandAreaHeight)

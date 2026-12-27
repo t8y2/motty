@@ -342,13 +342,14 @@ func (state *State) declareDocumentBarTab(doc *fileDocument, probe bool, geometr
 	active := state.activeSection == sectionDocument && state.activeDocumentTab == doc.tabID
 	hovered := ui.Canvas().Hovered() == id || ui.Canvas().Hovered() == closeID
 	foreground := pal.muted
-	fill, edge := pal.tab, pal.line
-	switch {
-	case active:
-		fill, edge, foreground = pal.tabActive, pal.windowStroke, pal.text
-	case hovered:
-		fill, foreground = pal.tabHover, pal.text
+	if active || hovered {
+		foreground = pal.text
 	}
+	edge := pal.line
+	if active {
+		edge = pal.windowStroke
+	}
+	fill := tabBase(pal, id, active, hovered)
 	entry.base, entry.background, entry.foreground = fill, fill, foreground
 	label := state.documentTabTitle(doc)
 	hint := state.documentTabHint(doc)

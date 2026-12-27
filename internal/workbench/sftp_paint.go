@@ -489,7 +489,7 @@ func (state *State) declareSFTPPanel(session *Session) {
 		// them. The rows keep the same width and origin they had inside it.
 		s.listSlot = ui.List(&folder.list, len(rows), func(row ui.ListRow) {
 			state.declareSFTPListRow(row, folder, view, searching, contentRowWidth, s.columnWidths)
-		}).Grow(1).Sideways().MinContentWidth(contentRowWidth).
+		}).Grow(1).SmoothWheel().Sideways().MinContentWidth(contentRowWidth).
 			MarginSides(0, -sftpPad, 0, -sftpPad).
 			PadSides(s.listTopPad, sftpPad+rightPad, bottomPad+sftpMarqueeGutter, sftpPad).
 			HitWith(hitSFTPListBackground, messages.SFTPFiles, gfx.HitOptions{Role: gfx.RoleGroup}).AlwaysScrollbars().
@@ -815,7 +815,10 @@ func (state *State) sftpColumnWidths(width float32) (size, modified float32) {
 
 // sftpHeaderText keeps a column's label with its sort arrow appended, so a
 // header painted every frame does not build the string again.
-type sftpHeaderText struct{ label, ascending, descending string }
+type sftpHeaderText struct {
+	label, ascending, descending string
+	width                        float32
+}
 
 func (text *sftpHeaderText) sorted(label string, descending bool) string {
 	if text.label != label {
@@ -852,7 +855,7 @@ func (state *State) declareSFTPColumnHeader(folder *sftpFolder, column int, labe
 			color = state.pal.accent
 		}
 		textBox := ui.Text(text).FontSize(metrics.FontSizeS).Color(color).LineHeight(sftpListHeaderHeight).Ellipsis()
-		textBox = textBox.Width(max(0, width-4))
+		textBox = textBox.Width(max(0, width-sftpColumnHeaderInset))
 		if column > 0 {
 			textBox.TextEnd()
 		}

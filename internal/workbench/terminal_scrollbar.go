@@ -141,7 +141,7 @@ func (state *State) dragTerminalScrollbar(canvas *gfx.Canvas, session *Session, 
 		}
 		return
 	}
-	if want := screen.Scrollback() - rows; want != screen.ViewOffset() {
+	if want := screen.Scrollback() - rows; want != screen.ViewOffset() || screen.ViewClip() != 0 {
 		screen.Scroll(want - screen.ViewOffset())
 	}
 }
@@ -184,7 +184,7 @@ func (state *State) terminalScrollGeometry(session *Session, area gfx.Rect) base
 	history := float32(scrollback) * state.cellHeight
 	return base.LayoutScrollArea(area, gfx.Size{Width: area.Width, Height: area.Height + history},
 		base.ScrollAreaLayout{
-			OffsetY: float32(scrollback-t.presentedViewOffset()) * state.cellHeight,
+			OffsetY: (float32(scrollback-t.presentedViewOffset()) + t.presentedClip()) * state.cellHeight,
 			BarSize: state.terminalScrollbarSize.pixels(),
 		})
 }

@@ -206,7 +206,7 @@ func snippetRecordFits(entry snippet, order int) bool {
 func (entry snippet) saved(order int) savedSnippet {
 	saved := savedSnippet{
 		RecordID: entry.recordID, Name: entry.Name, Command: entry.Command,
-		Run: entry.Run, Background: entry.Background, Lines: entry.Lines, NoBarHint: entry.NoBarHint,
+		Run: entry.Run, Background: entry.Background, Lines: entry.Lines, NoBarHint: entry.NoBarHint, BoundHost: entry.BoundHost,
 		Group: entry.Group, Icon: entry.Icon.saved(), Order: order,
 	}
 	if entry.Shortcut.Valid() {

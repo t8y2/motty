@@ -67,7 +67,7 @@ func (state *State) declareTransferCompactRow(row ui.ListRow) {
 				})
 			})
 			if entry.snapshot.BytesTotal > 0 || entry.snapshot.State == sftpclient.TransferCompleted {
-				state.declareTransferProgress(transferFraction(entry.snapshot), 4, 0)
+				state.declareTransferProgress(entry.progressMotion.value(ui.Canvas(), removeID, transferFraction(entry.snapshot), entry.snapshot.State == sftpclient.TransferRunning), 4, 0)
 			}
 		})
 		if transferCanReveal(entry.snapshot) {
@@ -254,7 +254,7 @@ func (state *State) declareTransferResult(entry *transferEntry, width float32, s
 		HitWith(statusID, outcome, gfx.HitOptions{Role: gfx.RoleStatus, SkipFocus: true, Hint: statusHint, Description: entry.finishedText}).
 		Children(func() {
 			if snapshot.State == sftpclient.TransferRunning {
-				state.declareTransferProgress(transferFraction(snapshot), 7, 12)
+				state.declareTransferProgress(entry.progressMotion.value(ui.Canvas(), statusID, transferFraction(snapshot), true), 7, 12)
 				ui.Text(entry.percent).FontSize(metrics.FontSizeS).Weight(gfx.WeightSemibold).Color(pal.text).Width(32).TextEnd().Shrink(0)
 				if width >= 650 {
 					ui.Text(entry.speed).FontSize(metrics.FontSizeS).Color(pal.text).Width(88).TextEnd().Shrink(0).Ellipsis()

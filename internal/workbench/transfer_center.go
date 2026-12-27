@@ -95,6 +95,7 @@ var transferDirections = [...]transferDirection{transferAnyDirection, transferUp
 // transferEntry keeps the identity independent of worker-local IDs and tabs.
 // A closed connection releases its view; its finished snapshot remains readable.
 type transferEntry struct {
+	progressMotion                                                 transferMotion
 	download                                                       downloadItem
 	id                                                             int
 	owner                                                          *sftpView
@@ -124,6 +125,7 @@ type transferKey struct {
 }
 
 type transferCenter struct {
+	progressMotion transferMotion
 	downloads      downloadHistory
 	historyTrimmed bool
 

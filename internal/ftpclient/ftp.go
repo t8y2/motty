@@ -103,6 +103,7 @@ type Client struct {
 
 	secure     bool // the control connection is inside TLS
 	feat       map[string]bool
+	noEPSV     bool // PASV connected after a refused EPSV or unusable 229
 	tlsSession tls.ClientSessionCache
 }
 
@@ -509,6 +510,9 @@ func (client *Client) ReadDir(directory string) ([]Entry, error) {
 			return out, nil
 		} else {
 			var reply *ftpError
+			if errors.As(err, &reply) && isUnsupportedFTPCode(reply.code) {
+				client.feat["mlsd"] = false
+			}
 			if !errors.Is(err, ErrNoTime) && (!errors.As(err, &reply) || reply.code/100 != 5) {
 				return nil, err
 			}
@@ -578,6 +582,11 @@ func (client *Client) Stat(name string) (Entry, error) {
 				}
 				// Single self-named entry, no cdir: ambiguous (file stat or one-child
 				// dir listing). Fall through.
+			}
+		} else {
+			var reply *ftpError
+			if errors.As(err, &reply) && isUnsupportedFTPCode(reply.code) {
+				client.feat["mlsd"] = false
 			}
 		}
 	}
@@ -876,16 +885,26 @@ func isBenignTLSClose(err error) bool {
 // openDataLocked asks for a passive port and dials it, through the same route
 // the control connection took.
 func (client *Client) openDataLocked() (net.Conn, error) {
-	host := client.serverName()
+	dialHost := client.dataHost()
 	address := ""
-	if client.feat["epsv"] || strings.Contains(host, ":") {
-		if code, text, err := client.commandLocked("EPSV"); err == nil && code == 229 {
-			if value, ok := extendedPort(text); ok {
-				address = net.JoinHostPort(host, strconv.Itoa(value))
+	rememberPASV := client.noEPSV
+	if !rememberPASV && (client.feat["epsv"] || strings.Contains(client.serverName(), ":") || strings.Contains(dialHost, ":")) {
+		if code, text, err := client.commandLocked("EPSV"); err == nil {
+			if code == 229 {
+				if value, ok := extendedPort(text); ok {
+					address = net.JoinHostPort(dialHost, strconv.Itoa(value))
+				} else {
+					rememberPASV = true
+				}
+			} else if code/100 == 5 {
+				rememberPASV = true
 			}
 		}
 	}
 	if address == "" {
+		// A refusal, malformed reply or unreachable PASV port must leave
+		// EPSV available on the next transfer, even after a cached fallback.
+		client.noEPSV = false
 		code, text, err := client.commandLocked("PASV")
 		if err != nil {
 			return nil, err
@@ -899,7 +918,7 @@ func (client *Client) openDataLocked() (net.Conn, error) {
 		}
 		// Use the control connection's host and take only the port from PASV: a
 		// server-supplied IP can steer the client to an internal address.
-		address = net.JoinHostPort(host, strconv.Itoa(port))
+		address = net.JoinHostPort(dialHost, strconv.Itoa(port))
 	}
 	conn, err := client.dialLocked(address)
 	if err != nil {
@@ -914,7 +933,28 @@ func (client *Client) openDataLocked() (net.Conn, error) {
 		client.clearData(conn)
 		return nil, net.ErrClosed
 	}
+	client.noEPSV = rememberPASV
 	return conn, nil
+}
+
+// dataHost returns the host used to dial passive data ports. Direct connections
+// reuse the control socket's resolved peer IP to avoid per-listing DNS lookups
+// and dual-stack fallback delays; custom/proxied dialers keep the configured
+// hostname.
+func (client *Client) dataHost() string {
+	if client.config.Dialer == nil && client.conn != nil {
+		if addr, ok := client.conn.RemoteAddr().(*net.TCPAddr); ok && addr.IP != nil {
+			if addr.Zone != "" {
+				return addr.IP.String() + "%" + addr.Zone
+			}
+			return addr.IP.String()
+		}
+	}
+	return client.serverName()
+}
+
+func isUnsupportedFTPCode(code int) bool {
+	return code == 500 || code == 501 || code == 502 || code == 504
 }
 
 // serverName is the configured host name, used for TLS certificate validation
@@ -964,13 +1004,20 @@ func (client *Client) listFactsLockedRaw(line string) ([]Entry, []string, error)
 	}
 	var entries []Entry
 	var kinds []string
+	sawPdir, malformed := false, false
 	for _, text := range lines {
 		if entry, kind, ok := parseFactLineRaw(text); ok {
 			entries = append(entries, entry)
 			kinds = append(kinds, kind)
+		} else if kind == "pdir" {
+			sawPdir = true
+		} else if strings.TrimRight(text, "\r") != "" {
+			malformed = true
 		}
 	}
-	if len(entries) == 0 && len(lines) > 0 {
+	// A parent marker alone describes an empty directory. If there were
+	// unrecognized rows too, let LIST recover any children we missed.
+	if len(entries) == 0 && len(lines) > 0 && (!sawPdir || malformed) {
 		return nil, nil, ErrNoTime
 	}
 	return entries, kinds, nil
@@ -1164,7 +1211,11 @@ func parseFactLineRaw(line string) (Entry, string, bool) {
 	if entry.Name == "" {
 		return Entry{}, "", false
 	}
-	if kind == "pdir" || (kind != "cdir" && (entry.Name == "." || entry.Name == "..")) {
+	if kind == "pdir" {
+		// Preserve the marker for listing validation without exposing a child.
+		return Entry{}, kind, false
+	}
+	if kind != "cdir" && (entry.Name == "." || entry.Name == "..") {
 		return Entry{}, "", false
 	}
 	return entry, kind, true

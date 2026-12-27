@@ -69,6 +69,7 @@ func (t *terminal) setCommandBlocks(enabled bool) {
 	if t.commandView.enabled == enabled {
 		return
 	}
+	t.screen.Scroll(0)
 	t.commandView.enabled = enabled
 	t.commandView.reset()
 	t.screen.SetCommandBlocks(enabled)
@@ -266,7 +267,7 @@ func (t *terminal) presentedRetainedRange() (first, last int, ok bool) {
 		}
 		return lines[0].retained, lines[len(lines)-1].retained, true
 	}
-	_, rows := t.screen.Size()
+	rows := t.screen.ViewRows()
 	if rows <= 0 {
 		return 0, 0, false
 	}

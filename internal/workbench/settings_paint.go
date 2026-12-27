@@ -1129,6 +1129,8 @@ func (state *State) paintConnectionSettings(page *settingsPage) {
 			state.paintProxyProfileSettings(page)
 		})
 		page.group(messages.SettingsSecSSH, func() {
+			page.actionRow(messages.Tools.GlobalLoginCommand, messages.Tools.GlobalLoginDescription, false,
+				components.ButtonAction{ID: hitSettingsGlobalLogin, Label: messages.SettingsLocalStartupEdit, Variant: components.ButtonDefault})
 			page.toggleRow(messages.SettingsSSHSavePasswordByDefault, "", state.sshSavePasswordByDefault, hitSettingsSSHSavePasswordByDefault)
 			trustHint := ""
 			if state.acceptNewHostKeys {

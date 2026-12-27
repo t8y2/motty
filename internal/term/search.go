@@ -263,6 +263,56 @@ func (s *SearchScan) Advance(t *Terminal, rows int) bool {
 	return last == s.last
 }
 
+// Preview searches the visible rows without changing the scan's position,
+// count or navigation order. Extend to complete logical lines so word and
+// regexp boundaries are real. Leave exceptionally long edge lines to Advance.
+func (s *SearchScan) Preview(dst []SearchMatch) []SearchMatch {
+	dst = dst[:0]
+	t := s.owner
+	if t == nil || s.last == 0 || s.generation != t.generation || s.epoch != t.reflowEpoch {
+		return dst
+	}
+	top, bottom := t.ViewLine(0), t.ViewLine(t.ViewRows()-1)+1
+	start, end := top, bottom
+	const context = 128
+	for start > 0 && t.bufferLine(start-1).wrapped && top-start < context {
+		start--
+	}
+	if start > 0 && t.bufferLine(start-1).wrapped {
+		start = top
+		for start < bottom && t.bufferLine(start).wrapped {
+			start++
+		}
+		start++
+	}
+	for end < t.bufferLineCount() && t.bufferLine(end-1).wrapped && end-bottom < context {
+		end++
+	}
+	if end < t.bufferLineCount() && t.bufferLine(end-1).wrapped {
+		end = bottom
+		for end > start && t.bufferLine(end-1).wrapped {
+			end--
+		}
+	}
+	if start >= end {
+		return dst
+	}
+	if r := s.options.Range; r != nil {
+		// Match the range boundaries used by the full search.
+		lo, hi := r.lines(t.bufferLineCount())
+		start, end = max(lo, start), min(hi, end)
+		if start >= end {
+			return dst
+		}
+	}
+	t.searchPrepared(s.query, s.options, start, end, s.options.filtered(func(m SearchMatch) {
+		if m.Start.Line < bottom && m.End.Line >= top && len(dst) < s.limit {
+			dst = append(dst, m)
+		}
+	}), s.compiled, &s.scratch)
+	return dst
+}
+
 // Results returns the completed scan once, in buffer order.
 func (s *SearchScan) Results() ([]SearchMatch, int, bool) {
 	before, after, limit, total, backward := s.before, s.after, s.limit, s.total, s.backward
@@ -289,7 +339,7 @@ func (s *SearchScan) Results() ([]SearchMatch, int, bool) {
 // SearchView finds case-sensitive matches in the visible rows, reusing dst.
 func (t *Terminal) SearchView(dst []SearchMatch, query string) []SearchMatch {
 	dst = dst[:0]
-	t.search(query, SearchOptions{MatchCase: true}, t.ViewLine(0), t.ViewLine(t.rows-1)+1, func(match SearchMatch) {
+	t.search(query, SearchOptions{MatchCase: true}, t.ViewLine(0), t.ViewLine(t.ViewRows()-1)+1, func(match SearchMatch) {
 		dst = append(dst, match)
 	})
 	return dst
@@ -598,7 +648,7 @@ func (t *Terminal) bufferLine(index int) *line {
 // ViewLine returns the retained-buffer line displayed at view row, or -1 when
 // row lies outside the screen.
 func (t *Terminal) ViewLine(row int) int {
-	if row < 0 || row >= t.rows {
+	if row < 0 || row >= t.ViewRows() {
 		return -1
 	}
 	if t.onAlt {

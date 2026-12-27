@@ -782,7 +782,7 @@ func (w *sftpWindow) declareDirectoryTreePane(side int, width float32) ui.Box {
 			})
 			return
 		}
-		tree.treeBox = ui.Tree(&tree.tree, len(rows), tree.label, tree.content).Grow(1).AlwaysScrollbars().ScrollbarSize(10).
+		tree.treeBox = ui.Tree(&tree.tree, len(rows), tree.label, tree.content).SmoothWheel().Grow(1).AlwaysScrollbars().ScrollbarSize(10).
 			ScrollbarIDs(sftpWindowTreeBar[side], gfx.ID{}).ScrollbarLabels(w.owner.messages.SFTPWindow.DirectoryTree, "")
 		w.directoryTreeChangesForTab(tab, rows)
 	})
