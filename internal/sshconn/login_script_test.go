@@ -18,7 +18,7 @@ func TestLoginScriptRunsBeforeTheIntegration(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX shell")
 	}
-	if got := loginScript("", "token1"); got != "" {
+	if got := loginScript("bash", "", "token1"); got != "" {
 		t.Fatalf("a host without a script must get the integration unchanged, got %q", got)
 	}
 	scripts := map[string]string{
@@ -27,6 +27,10 @@ func TestLoginScriptRunsBeforeTheIntegration(t *testing.T) {
 	}
 	for name, flags := range map[string][]string{"bash": {"--noprofile", "--norc", "-i"}, "zsh": {"-f", "-i"}} {
 		t.Run(name, func(t *testing.T) {
+			// A chroot or a minimal server may have no /dev/fd.
+			if got := loginScript(name, "true", "token1"); strings.Contains(got, "/dev/") {
+				t.Errorf("the script needs a device file: %q", got)
+			}
 			shell, err := exec.LookPath(name)
 			if err != nil {
 				t.Skipf("%s unavailable: %v", name, err)
