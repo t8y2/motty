@@ -123,9 +123,7 @@ func (state *State) declareProxiesWorkspace() {
 					view.hubUnbind = state.declareButtonSized(hitProxyBatchRemove, messages.ProxyHubUnbindAll, hubUnbindIcon, false, true, true, toolbarFont, condensed).Size(hubUnbindWidth, toolbarHeight)
 				}
 				view.batchAdd = state.declareButtonSized(hitProxyBatchAdd, messages.ProxyBatchAssociate, batchAddIcon, false, false, true, toolbarFont, condensed).Size(batchAddWidth, toolbarHeight)
-				if len(state.proxies) > 0 {
-					view.add = state.declareButtonSized(hitProxyAdd, messages.ProxyAdd, addIcon, true, false, true, toolbarFont, condensed).Size(addWidth, toolbarHeight)
-				}
+				view.add = state.declareButtonSized(hitProxyAdd, messages.ProxyAdd, addIcon, true, false, true, toolbarFont, condensed).Size(addWidth, toolbarHeight)
 			}
 		})
 

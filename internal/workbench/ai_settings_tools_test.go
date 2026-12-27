@@ -292,6 +292,46 @@ func TestAISettingsCatalog(t *testing.T) {
 	}
 }
 
+func TestAISettingsHintsFollowLiveValues(t *testing.T) {
+	s, _ := assistantTestSession(t, &scriptedModel{})
+	m := s.messages.AISettings
+	live := defaultAISettings()
+	check := func(id string, want any, hint string) {
+		t.Helper()
+		result := readAISettings(s, nil, tools.SettingsArgs{Query: id}, true, nil, &live, false)
+		var page struct {
+			Results []struct {
+				Current     any
+				Description string
+			}
+		}
+		if err := json.Unmarshal(result.Structured, &page); err != nil || len(page.Results) != 1 ||
+			page.Results[0].Current != want || page.Results[0].Description != hint {
+			t.Fatalf("%s: expected %v and hint %q, got %s", id, want, hint, result.Text)
+		}
+	}
+	for _, tc := range []struct {
+		mode        gate.Mode
+		value, hint string
+	}{
+		{gate.ModeObserve, "observe", ""},
+		{gate.ModeAsk, "ask", m.MCPModeDesc},
+		{gate.ModeAllowAll, "allow-all", ""},
+	} {
+		live.mcpMode = tc.mode
+		check("mcp_mode", tc.value, tc.hint)
+		check("agent_mode", "observe", "")
+	}
+	live.agentMode = gate.ModeAsk
+	check("agent_mode", "ask", m.AgentModeDesc)
+	live.agentMode = gate.ModeAllowAll
+	check("agent_mode", "allow-all", "")
+	live.contextLines = 0
+	check("ai_context_lines", float64(0), m.ContextOffHint)
+	live.contextLines = 60
+	check("ai_context_lines", float64(60), "")
+}
+
 func TestAISettingsAnimationsOffCompatibility(t *testing.T) {
 	s, _ := assistantTestSession(t, &scriptedModel{})
 	s.animationsOff = false

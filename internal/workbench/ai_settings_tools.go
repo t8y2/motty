@@ -53,7 +53,11 @@ func readAISettings(s *State, source *aiBackend, a tools.SettingsArgs, writable 
 		label    string
 	}
 	index := make(map[key]settingsEntry)
-	s.eachSettingsEntry(func(e settingsEntry) {
+	values := s.ai.settings
+	if live != nil {
+		values = *live
+	}
+	s.eachSettingsEntryWithAI(&values, func(e settingsEntry) {
 		if e.category == settingsConnection && e.label == s.messages.X11RemoteAllowedDevices {
 			return
 		}
@@ -69,10 +73,6 @@ func readAISettings(s *State, source *aiBackend, a tools.SettingsArgs, writable 
 	total := 0
 	writableIDs := []string{}
 	results := make([]any, 0, pageSize)
-	values := s.ai.settings
-	if live != nil {
-		values = *live
-	}
 	rows := publicPreferences(s, &s.pristine, saved != nil, values)
 	if saved != nil {
 		defaults := make(map[string]any, len(rows))

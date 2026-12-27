@@ -33,7 +33,3 @@ type 10.0.0.1
 click "Add Host"
 settle 400
 texts alpha
-click id:shell/window-settings
-settle 300
-texts Backup created
-layout

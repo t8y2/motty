@@ -1417,7 +1417,6 @@ type Messages struct {
 	ForwardColumnStatus           string
 	ForwardEmpty                  string
 	ForwardEmptySub               string
-	ForwardAddHost                string
 	ForwardCountFmt               string
 	ForwardListScroll             string
 	ForwardStopped                string

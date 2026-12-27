@@ -231,9 +231,7 @@ func (state *State) declareWorkspaceLibrary() {
 	body.Children(func() {
 		ui.Row().Gap(10).MarginSides(0, 0, 14, 0).Items(ui.Center).Children(func() {
 			ui.Text(m.WorkspaceLibraryTitle).FontSize(20).Weight(gfx.WeightSemibold).Color(pal.text).LineHeight(28).Grow(1).Ellipsis()
-			if len(state.templates) > 0 {
-				view.create = state.declareButtonSized(hitWorkspaceNew, m.WorkspaceNew, newIcon, false, false, true, toolbarFont, view.condensed).Size(newWidth, toolbarHeight)
-			}
+			view.create = state.declareButtonSized(hitWorkspaceNew, m.WorkspaceNew, newIcon, false, false, true, toolbarFont, view.condensed).Size(newWidth, toolbarHeight)
 		})
 		if len(state.templates) == 0 {
 			view.empty = state.reserveEmptyPage(bounds, m.WorkspaceLibraryEmpty, "", m.WorkspaceNew, hitWorkspaceNew, iconColumns2, true)

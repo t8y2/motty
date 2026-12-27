@@ -36,8 +36,9 @@
   color: color-mix(in srgb, var(--color-fd-primary) 70%, var(--color-fd-foreground));
 }
 
-.link + .link {
-  margin-inline-start: 12px;
+.separator {
+  margin: 0 6px;
+  color: var(--color-fd-muted-foreground);
 }
 
 .wall {

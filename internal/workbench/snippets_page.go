@@ -636,6 +636,8 @@ func (state *State) declareSnippetsWorkspace() {
 				transferLabel := state.messages.ImportMenu
 				transferWidth := toolbarButtonWidth(ui.Canvas(), transferLabel, false)
 				transferButton = state.declareButtonSized(hitSnippetTransfer, transferLabel, iconDownload, false, false, true, toolbarFont, false).Size(transferWidth, toolbarHeight)
+				addWidth := toolbarButtonWidth(ui.Canvas(), m.SnippetAdd, true)
+				state.declareButtonSized(hitSnippetAdd, m.SnippetAdd, iconPlus, true, false, true, toolbarFont, false).Size(addWidth, toolbarHeight)
 			})
 			state.declareSnippetTransferMenu(transferButton)
 			view.empty = state.reserveEmptyPage(bounds, m.SnippetEmpty, "", m.SnippetAdd, hitSnippetAdd, iconSnippets, true)

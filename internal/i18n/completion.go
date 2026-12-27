@@ -13,6 +13,7 @@ type CompletionMessages struct {
 	KeysAcceptWord string
 	KeysSelect     string
 	KeysCycle      string
+	KeysCycleHint  string
 	KeysInsert     string
 	KeysClose      string
 	KeysShell      string

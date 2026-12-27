@@ -254,6 +254,7 @@ type AISettingsMessages struct {
 	MaxSteps            string
 	TargetLimit         string
 	ContextLines        string
+	ContextOffHint      string
 	ContextOff          string
 	AttachmentTextLimit string
 	SendKey             string

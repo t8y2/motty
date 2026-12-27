@@ -1984,3 +1984,44 @@ func TestSettingsSearchFindsAIRoutingRowsAfterTheStoreLoads(t *testing.T) {
 		t.Fatal("searching on a restored page did not find the routing rows once the store loaded")
 	}
 }
+
+func TestSettingsSearchOldLabelsAndTabMode(t *testing.T) {
+	s := newTestState(t, freshOptions(t))
+	s.Click(hitSettings)
+	s.setLanguage(i18n.Chinese)
+	m := s.messages
+	for query, want := range map[string]string{
+		"终端上下文":  m.AISettings.ContextLines,
+		"主机数量上限": m.AISettings.TargetLimit,
+		"文件预览上限": m.Tools.FilesPreviewLimit,
+	} {
+		s.clearSettingsSearch()
+		s.settings.search.Insert(query)
+		if !s.settingsSearching() || s.settings.count != 1 || s.settings.results[0].label != want {
+			t.Errorf("search for %q did not uniquely identify %q", query, want)
+		}
+	}
+	s.clearSettingsSearch()
+	s.settings.search.Insert("Tab")
+	for _, cycle := range []bool{false, true, false} {
+		s.history.tabCycle = cycle
+		if !s.settingsSearching() {
+			t.Fatal("Tab search inactive")
+		}
+		var foundCycle, foundShell bool
+		for _, row := range s.settings.results[:s.settings.count] {
+			switch row.label {
+			case m.Completion.KeysCycle:
+				foundCycle = true
+				if row.description != m.Completion.KeysCycleHint {
+					t.Errorf("missing Tab completion hint: %+v", row)
+				}
+			case m.Completion.KeysShell:
+				foundShell = true
+			}
+		}
+		if foundCycle != cycle || foundShell == cycle {
+			t.Errorf("tabCycle=%v: cycle=%v shell=%v", cycle, foundCycle, foundShell)
+		}
+	}
+}

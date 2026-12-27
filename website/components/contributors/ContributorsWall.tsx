@@ -72,6 +72,9 @@ export function ContributorsWall({
           <Link href={`/${lang}/contributors`} prefetch={false} className={styles.link}>
             {WALL_TEXT[lang].explore(contributors.length)}
           </Link>
+          <span className={styles.separator} aria-hidden="true">
+            ·
+          </span>
           <Link href={`/${lang}/contributors`} prefetch={false} className={styles.link}>
             {WALL_TEXT[lang].certificate}
           </Link>

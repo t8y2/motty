@@ -142,23 +142,23 @@ func (state *State) clickShortcutCapture(id gfx.ID) {
 const shortcutRowHeight = float32(54)
 
 type completionKeyHelp struct {
-	label, keys string
+	label, keys, hint string
 }
 
-// The list navigation keys are fixed terminal behavior, shared by the page and
-// its search index so each result leads to the matching shortcut.
-// The whole-line key is the configurable binding, so its row is asked for each
-// time rather than written out here.
-func (state *State) completionKeys() [7]completionKeyHelp {
+// The keyboard page and search index describe the same active Tab binding.
+func (state *State) completionKeys() [6]completionKeyHelp {
 	m := state.messages.Completion
-	return [7]completionKeyHelp{
-		{m.KeysAccept, state.acceptSuggestionKeyLabel()},
-		{m.KeysAcceptWord, "Alt+→ / Ctrl+→"},
-		{m.KeysSelect, "↑ ↓ PgUp PgDn Home End"},
-		{m.KeysCycle, "Tab / Shift+Tab"},
-		{m.KeysInsert, "Enter"},
-		{m.KeysClose, "Esc"},
-		{m.KeysShell, "Tab"},
+	tab := completionKeyHelp{m.KeysShell, "Tab", ""}
+	if state.history.tabCycle {
+		tab = completionKeyHelp{m.KeysCycle, "Tab / Shift+Tab", m.KeysCycleHint}
+	}
+	return [6]completionKeyHelp{
+		{m.KeysAccept, state.acceptSuggestionKeyLabel(), ""},
+		{m.KeysAcceptWord, "Alt+→ / Ctrl+→", ""},
+		{m.KeysSelect, "↑ ↓ PgUp PgDn Home End", ""},
+		tab,
+		{m.KeysInsert, "Enter", ""},
+		{m.KeysClose, "Esc", ""},
 	}
 }
 
@@ -264,7 +264,7 @@ func (state *State) paintShortcutSettings(page *settingsPage) {
 					})
 					continue
 				}
-				page.lineWith(help.label, "", 180, func() {
+				page.lineWith(help.label, help.hint, 180, func() {
 					if help.keys == "—" {
 						ui.Text(help.keys).FontSize(metrics.FontSizeS).Color(state.pal.muted)
 						return

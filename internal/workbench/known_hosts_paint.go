@@ -83,9 +83,6 @@ func (state *State) declareKnownHostsWorkspace() {
 				Icon(lucideIcons[iconSearch]).Grow(1).MaxWidth(470).MinWidth(searchLeast).Height(40)
 			ui.Spacer()
 			layout.refresh = state.declareButtonSized(hitKnownHostsRefresh, messages.KnownHostsRefresh, refreshIcon, false, false, true, toolbarFont, condensed).Size(refreshWidth, toolbarHeight)
-			if len(view.rows) == 0 {
-				return
-			}
 			layout.retrust = state.declareButtonSized(hitKnownHostsRetrust, messages.KnownHostsRetrust, retrustIcon, false, false, view.selected > 0, toolbarFont, condensed).Size(retrustWidth, toolbarHeight)
 			layout.remove = state.declareButtonSized(hitKnownHostsDelete, messages.KnownHostsDelete, deleteIcon, false, false, view.selected > 0, toolbarFont, condensed).Size(deleteWidth, toolbarHeight)
 		})

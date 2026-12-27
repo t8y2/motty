@@ -416,21 +416,16 @@ func (e *expectRun) progressLabel(m expectLabels, remaining time.Duration) strin
 		}
 		phase = fmt.Sprintf(delay, (remaining+time.Second-1)/time.Second)
 	}
-	return fmt.Sprintf("%d/%d  %s", e.step+1, len(e.plan.Steps), phase)
+	return fmt.Sprintf("%d/%d · %s · %s", e.step+1, len(e.plan.Steps), phase, m.takeOver)
 }
 
 func (state *State) declareExpectProgress(s *Session, width, top float32) {
 	t := s.term
 	if e := t.expect; e != nil {
 		remaining := e.sendAt - state.now()
-		m := state.expectText()
-		progress := e.progressLabel(m, remaining)
-		ui.Row().Absolute().Top(top+6).Right(12).MaxWidth(max(0, width-18)).
-			Items(ui.Center).Gap(8).PadSides(2, 2, 2, 8).Background(state.pal.surface).Radius(radius.control).
-			Children(func() {
-				ui.Text(progress).FontSize(ui.PageTheme().Metrics.FontSizeS).Color(state.pal.text).Ellipsis().EllipsisTooltip(true)
-				ui.Button(m.takeOver).XSmall().Secondary().Shrink(0).Hit(hitExpectCancel.At(int(s.ID)), m.takeOver)
-			})
+		label := e.progressLabel(state.expectText(), remaining)
+		ui.Button(label).XSmall().Secondary().Hit(hitExpectCancel.At(int(s.ID)), label).
+			Absolute().Top(top + 6).Right(12).MaxWidth(max(0, width-18))
 		if remaining > 0 {
 			ui.Canvas().RequestFrameIn(min(time.Second, remaining))
 		}

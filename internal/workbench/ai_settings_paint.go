@@ -96,6 +96,20 @@ func aiRiskSetting(level risk.Level) string {
 	return "low"
 }
 
+func (state *State) aiContextHint(lines int) string {
+	if lines == 0 {
+		return state.messages.AISettings.ContextOffHint
+	}
+	return ""
+}
+
+func aiModeHint(mode gate.Mode, askHint string) string {
+	if mode == gate.ModeAsk {
+		return askHint
+	}
+	return ""
+}
+
 func (state *State) aiContextLabel(lines int) string {
 	if lines == 0 {
 		return state.messages.AISettings.ContextOff
@@ -1076,7 +1090,7 @@ func (state *State) paintAIBehaviour(page *settingsPage) {
 	settings := &state.ai.settings
 	page.group(state.messages.SettingsSecChat, func() {
 		lines := settings.contextLines
-		settingsChoiceRow(page, m.ContextLines, "", &lines, aiContextChoices[:], state.aiContextLabel,
+		settingsChoiceRow(page, m.ContextLines, state.aiContextHint(lines), &lines, aiContextChoices[:], state.aiContextLabel,
 			func() { state.aiPut("ai.context_lines", strconv.Itoa(lines)) }, nil)
 		text := settings.maxTextBytes >> 20
 		settingsChoiceRow(page, m.AttachmentTextLimit, "", &text, aiTextLimitChoices[:], aiTextLimitLabel,
@@ -1212,10 +1226,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 	// taken for the other.
 	page.group(m.MCPSecPermissions, func() {
 		mode := settings.mcpMode
-		modeHint := ""
-		if mode == gate.ModeAsk {
-			modeHint = m.MCPModeDesc
-		}
+		modeHint := aiModeHint(mode, m.MCPModeDesc)
 		settingsChoiceRow(page, m.MCPMode, modeHint, &mode, aiMCPModeChoices[:], state.aiMCPModeLabel,
 			func() { state.applyAIMCPMode(mode) }, nil)
 		if settings.mcpMode == gate.ModeAllowAll {
@@ -1225,10 +1236,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			return
 		}
 		agentMode := settings.agentMode
-		agentHint := ""
-		if agentMode == gate.ModeAsk {
-			agentHint = m.AgentModeDesc
-		}
+		agentHint := aiModeHint(agentMode, m.AgentModeDesc)
 		settingsChoiceRow(page, m.AgentMode, agentHint, &agentMode, aiAgentModeChoices[:], state.aiAgentModeLabel,
 			func() { state.applyAIAgentMode(agentMode) }, nil)
 		if settings.agentMode == gate.ModeAllowAll {

@@ -743,8 +743,6 @@ func (state *State) clickForwards(id gfx.ID) {
 		return
 	}
 	switch {
-	case id == hitForwardAddHost:
-		state.openNewHostDialog()
 	case id == hitForwardAdd:
 		state.openForwardDialog()
 	case id.Scope() == hitForwardRowList:

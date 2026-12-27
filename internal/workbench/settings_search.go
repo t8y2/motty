@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"motty/internal/ai/gate"
 	"motty/internal/ai/store"
 	"motty/internal/i18n"
 
@@ -196,15 +197,16 @@ type settingsUI struct {
 // rows the search index holds: the conditions eachSettingsEntry tests. Each is a
 // plain read, so comparing it on every call costs next to nothing.
 type settingsIndexShape struct {
-	appearanceMode                     appearanceMode
-	advancedColors, terminalOnly       bool
-	transparent, interfaceFont         bool
-	horizontalTabs, containerCustom    bool
-	customEditor, downloadDirectory    bool
-	vault, aiLoaded, aiFailed          bool
-	routeLoaded, routeCool, routeProbe bool
-	closeAction, jmsHandler            bool
-	providerID, providerName, provider string
+	appearanceMode                         appearanceMode
+	advancedColors, terminalOnly           bool
+	transparent, interfaceFont             bool
+	horizontalTabs, containerCustom        bool
+	customEditor, downloadDirectory        bool
+	vault, aiLoaded, aiFailed              bool
+	mcpAsk, agentAsk, contextOff, tabCycle bool
+	routeLoaded, routeCool, routeProbe     bool
+	closeAction, jmsHandler                bool
+	providerID, providerName, provider     string
 	// models says the chosen provider has models, whose list has a sort, and
 	// folded that the list shows more than it folds to, with its expand row.
 	models, folded bool
@@ -239,6 +241,10 @@ func (state *State) settingsIndexShape() settingsIndexShape {
 		downloadDirectory: state.sftpDownloadDirectory != "",
 		vault:             state.secrets.vault != nil,
 		aiLoaded:          state.ai.storeTried,
+		mcpAsk:            state.ai.settings.mcpMode == gate.ModeAsk,
+		agentAsk:          state.ai.settings.agentMode == gate.ModeAsk,
+		contextOff:        state.ai.settings.contextLines == 0,
+		tabCycle:          state.history.tabCycle,
 		aiFailed:          state.ai.storeErr != nil,
 		routeLoaded:       state.ai.routes.loaded,
 		closeAction:       state.closeActionVisible(),
@@ -390,6 +396,10 @@ func (state *State) settingsSearching() bool {
 // eachSettingsEntry lists every setting of the page in the order the categories
 // are shown.
 func (state *State) eachSettingsEntry(add func(settingsEntry)) {
+	state.eachSettingsEntryWithAI(&state.ai.settings, add)
+}
+
+func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(settingsEntry)) {
 	m, tools, ai := state.messages, state.messages.Tools, state.messages.AISettings
 	m2 := state.messages.Autofill
 	// tab is the sub-page the entries added next live on; it is set before
@@ -544,7 +554,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	group(settingsShortcuts, m.Completion.KeysGroup, m.Completion.KeysGroup, "")
 	for _, help := range state.completionKeys() {
-		rowSearch(settingsShortcuts, help.label, "", help.keys)
+		rowSearch(settingsShortcuts, help.label, help.hint, help.keys)
 	}
 	// Terminal, in the order and on the sub-pages its page shows them.
 	tab = settingsTabTerminalDisplay
@@ -783,7 +793,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsFiles, tools.FilesDefaultSort, "")
 	rowSearch(settingsFiles, m.SettingsFileRenameOnClick, "", "改名 重命名 重新命名 rename")
 	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
-	row(settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimitDescription)
+	rowSearch(settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimitDescription, "文件预览上限 檔案預覽上限 file preview limit")
 	group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
 	rowSearch(settingsFiles, tools.FilesEditor, "", "VS Code Zed")
 	if state.customEditorSettingVisible() {
@@ -858,7 +868,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	tab = settingsTabAIBehavior
 	group(settingsAssistant, m.SettingsSecChat, m.SettingsSecChat, "")
-	rowSearch(settingsAssistant, ai.ContextLines, "", "询问时发送的终端行数")
+	rowSearch(settingsAssistant, ai.ContextLines, state.aiContextHint(settings.contextLines), "终端上下文 終端機上下文 提问时发送的可见终端行数 詢問時傳送的終端機行數 询问时发送的终端行数 terminal context visible terminal lines sent per prompt Контекст терминала")
 	rowSearch(settingsAssistant, ai.AttachmentTextLimit, "", "Office")
 	row(settingsAssistant, ai.SendKey, "")
 	row(settingsAssistant, ai.Instructions, ai.InstructionsDesc)
@@ -869,7 +879,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsAssistant, m.SettingsSecRun, m.SettingsSecRun, "")
 	row(settingsAssistant, ai.AutoRun, ai.AutoRunDesc)
 	row(settingsAssistant, ai.MaxSteps, "")
-	row(settingsAssistant, ai.TargetLimit, "")
+	rowSearch(settingsAssistant, ai.TargetLimit, "", "主机数量上限 主機數量上限 host limit")
 	group(settingsAssistant, m.SettingsSecPrivacy, m.SettingsSecPrivacy, "")
 	rowSearch(settingsAssistant, ai.Redact, "", "隐藏敏感信息 隱藏敏感資訊")
 	if state.ai.routes.loaded {
@@ -939,9 +949,9 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	}
 	rowSearch(settingsMCP, ai.MCPConfig, "", "HTTP stdio")
 	group(settingsMCP, ai.MCPSecPermissions, ai.MCPSecPermissions, "")
-	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
+	row(settingsMCP, ai.MCPMode, aiModeHint(settings.mcpMode, ai.MCPModeDesc))
 	if !browserPlatform() {
-		row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
+		row(settingsMCP, ai.AgentMode, aiModeHint(settings.agentMode, ai.AgentModeDesc))
 		rowSearch(settingsMCP, ai.MCPHostTerminals, "", "terminal_sudo_exec terminal_shell_open terminal_shell_send")
 	}
 	group(settingsMCP, ai.MCPSecScope, ai.MCPSecScope, "")
