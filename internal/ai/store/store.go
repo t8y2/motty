@@ -966,6 +966,14 @@ func checkTitle(t string) error {
 
 // CreateConversation creates an empty conversation.
 func (s *Store) CreateConversation(title, sessionLabel string) (Conversation, error) {
+	return createConversation(s.db, title, sessionLabel)
+}
+
+type executor interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func createConversation(db executor, title, sessionLabel string) (Conversation, error) {
 	if err := checkTitle(title); err != nil {
 		return Conversation{}, err
 	}
@@ -973,7 +981,7 @@ func (s *Store) CreateConversation(title, sessionLabel string) (Conversation, er
 		return Conversation{}, err
 	}
 	now := time.Now()
-	res, err := s.db.Exec(`INSERT INTO conversations(title,session_label,created,updated) VALUES(?,?,?,?)`,
+	res, err := db.Exec(`INSERT INTO conversations(title,session_label,created,updated) VALUES(?,?,?,?)`,
 		title, sessionLabel, now.UnixNano(), now.UnixNano())
 	if err != nil {
 		return Conversation{}, wrapDB(err)
@@ -1016,10 +1024,13 @@ func (s *Store) RenameConversation(id int64, title string) error {
 // AddConversationSession records a provider-side session for a conversation.
 // Repeating the same conversation and session is harmless.
 func (s *Store) AddConversationSession(conversationID int64, providerID, providerKind, sessionID string) error {
+	return addConversationSession(s.db, conversationID, providerID, providerKind, sessionID)
+}
+func addConversationSession(db executor, conversationID int64, providerID, providerKind, sessionID string) error {
 	if strings.TrimSpace(providerKind) == "" || strings.TrimSpace(sessionID) == "" {
 		return ErrInvalid
 	}
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO conversation_sessions(conversation_id,provider_id,provider_kind,session_id,created) VALUES(?,?,?,?,?)`,
+	_, err := db.Exec(`INSERT OR IGNORE INTO conversation_sessions(conversation_id,provider_id,provider_kind,session_id,created) VALUES(?,?,?,?,?)`,
 		conversationID, providerID, providerKind, sessionID, time.Now().UnixNano())
 	return wrapDB(err)
 }
@@ -1127,39 +1138,79 @@ func (s *Store) Messages(conversationID int64) ([]StoredMessage, error) {
 // AppendMessage adds a message and bumps the conversation's Updated time. The
 // stored message (with ID and Created filled in) is returned.
 func (s *Store) AppendMessage(conversationID int64, m StoredMessage) (StoredMessage, error) {
-	for _, f := range []struct {
-		name string
-		n    int
-	}{{"text", len(m.Text)}, {"reasoning", len(m.Reasoning)}, {"tool json", len(m.ToolJSON)}} {
-		if f.n > MaxTextBytes {
-			return StoredMessage{}, &LimitError{Field: f.name, Size: f.n, Max: MaxTextBytes}
+	if conversationID <= 0 {
+		return StoredMessage{}, ErrNotFound
+	}
+	_, saved, err := s.AppendTurn(Conversation{ID: conversationID}, []StoredMessage{m}, nil)
+	if err != nil {
+		return StoredMessage{}, err
+	}
+	return saved[0], nil
+}
+
+// AppendTurn records a completed turn atomically, including the initial
+// conversation and any new provider sessions. ID zero starts a conversation.
+// Returned messages are in input order and include their assigned IDs.
+func (s *Store) AppendTurn(c Conversation, messages []StoredMessage, sessions []ConversationSession) (Conversation, []StoredMessage, error) {
+	for _, m := range messages {
+		for _, f := range []struct {
+			name string
+			n    int
+		}{{"text", len(m.Text)}, {"reasoning", len(m.Reasoning)}, {"tool json", len(m.ToolJSON)}} {
+			if f.n > MaxTextBytes {
+				return Conversation{}, nil, &LimitError{Field: f.name, Size: f.n, Max: MaxTextBytes}
+			}
 		}
 	}
-	now := time.Now().UnixNano()
+	saved := slices.Clone(messages)
 	err := s.tx(func(tx *sql.Tx) error {
-		res, err := tx.Stmt(s.stBump).Exec(now, conversationID)
+		var err error
+		if c.ID == 0 {
+			c, err = createConversation(tx, c.Title, c.SessionLabel)
+			if err != nil {
+				return err
+			}
+		}
+		for _, session := range sessions {
+			if err := addConversationSession(tx, c.ID, session.ProviderID, session.ProviderKind, session.SessionID); err != nil {
+				return err
+			}
+		}
+		if len(saved) == 0 {
+			return nil
+		}
+		now := time.Now().UnixNano()
+		res, err := tx.Stmt(s.stBump).Exec(now, c.ID)
 		if err != nil {
 			return wrapDB(err)
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return ErrNotFound
 		}
-		var tj any
-		if m.ToolJSON != nil {
-			tj = m.ToolJSON
+		c.Updated = toTime(now)
+		stmt := tx.Stmt(s.stAppend)
+		for i := range saved {
+			m := &saved[i]
+			var tj any
+			if m.ToolJSON != nil {
+				tj = m.ToolJSON
+			}
+			res, err = stmt.Exec(c.ID, m.Role, m.Text, m.Reasoning, tj, now)
+			if err != nil {
+				return wrapDB(err)
+			}
+			m.ID, err = res.LastInsertId()
+			if err != nil {
+				return wrapDB(err)
+			}
+			m.Created = c.Updated
 		}
-		res, err = tx.Stmt(s.stAppend).Exec(conversationID, m.Role, m.Text, m.Reasoning, tj, now)
-		if err != nil {
-			return wrapDB(err)
-		}
-		m.ID, err = res.LastInsertId()
-		return wrapDB(err)
+		return nil
 	})
 	if err != nil {
-		return StoredMessage{}, err
+		return Conversation{}, nil, err
 	}
-	m.Created = toTime(now)
-	return m, nil
+	return c, saved, nil
 }
 
 // DeleteMessagesFrom removes messageID and every later message of the

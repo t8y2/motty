@@ -69,6 +69,7 @@ func main() {
 		SaveTo:             app.SaveFileAsync,
 		PickDirectoryFiles: app.OpenDirectoryFilesAsync,
 	})
+	state.StartWebApprovals()
 	var nativeInput app.TextInput
 	resolveInput := func(context app.TextInputContext) *app.TextInput {
 		if context.Terminal {

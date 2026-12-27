@@ -643,10 +643,10 @@ func (hub *AIHub) externalChange() {
 		return
 	}
 	version, err := aiCall(state, hub.lifetime, func() (int64, error) {
-		if state.config == nil {
+		if !state.hasStore() {
 			return 0, errAIClosed
 		}
-		return state.config.DataVersion()
+		return state.store().DataVersion()
 	})
 	if err != nil {
 		return
@@ -671,7 +671,7 @@ func (hub *AIHub) reloadWindows() {
 	hub.mu.Unlock()
 	for _, window := range windows {
 		window.state.aiPost(func(s *State) {
-			if s.config == nil || s.callbacksClosed.Load() {
+			if !s.hasStore() || s.callbacksClosed.Load() {
 				return
 			}
 			if err := s.reloadSettings(); err != nil {

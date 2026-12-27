@@ -148,7 +148,7 @@ func TestSFTPArchiveClearsSudoPasswordAndStaysUnprivilegedWhenOff(t *testing.T) 
 	fake.mu.Lock()
 	fake.runCommand = func(context.Context, string, int) ([]byte, error) { return []byte("done"), nil }
 	fake.mu.Unlock()
-	output, err := state.sftpArchiveCommands(session, view).RunCommand(context.Background(), "unzip archive.zip", maxExtractOutput)
+	output, err := state.sftpCommands(session, view).RunCommand(context.Background(), "unzip archive.zip", maxExtractOutput)
 	if err != nil || string(output) != "done" {
 		t.Fatalf("unprivileged command = %q, %v", output, err)
 	}

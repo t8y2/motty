@@ -157,7 +157,7 @@ func (state *State) importAIProviderCollections(http, cli *[]savedAIProvider) {
 // look deleted to every other computer, and a database that still holds another
 // provider (for example HTTP) must not hide a recorded CLI provider.
 func (state *State) adoptRecordedProviders(db *store.Store) {
-	if state.configBase == nil {
+	if state.base() == nil {
 		return
 	}
 	current, err := db.Providers()
@@ -169,7 +169,7 @@ func (state *State) adoptRecordedProviders(db *store.Store) {
 		present[provider.ID] = true
 	}
 	var recorded []savedAIProvider
-	for key, payload := range state.configBase.payloads {
+	for key, payload := range state.base().payloads {
 		if key.Kind != kindAIProvider && key.Kind != kindAICLIProvider {
 			continue
 		}
@@ -203,8 +203,8 @@ const (
 // recordedProviderIDs are the providers the records of this window's base hold.
 func (state *State) recordedProviderIDs(kind string) map[string]bool {
 	ids := map[string]bool{}
-	if state.configBase != nil {
-		for key := range state.configBase.payloads {
+	if state.base() != nil {
+		for key := range state.base().payloads {
 			if key.Kind == kind {
 				ids[key.ID] = true
 			}

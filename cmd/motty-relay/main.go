@@ -27,6 +27,7 @@ import (
 	"motty/internal/configstore"
 	"motty/internal/sessionlog"
 	"motty/internal/websession"
+	"motty/internal/workbench"
 )
 
 func (a *auth) upgrader() *websocket.Upgrader {
@@ -95,10 +96,14 @@ func main() {
 	// statements (see internal/ai/store/driver_web.go). A broken file costs the
 	// assistant, not SSH.
 	var aiSQL *aiSQLService
+	var agents http.Handler
 	if aiStore, aiErr := store.Open(filepath.Join(*data, "ai.db")); aiErr != nil {
 		log.Printf("ai store: %v (the assistant will report it unavailable)", aiErr)
 	} else {
 		aiSQL = newAISQLService(aiStore.Executor())
+		approvals := &webApprovals{auth: login, token: tokenValue}
+		http.Handle("/mcp/approvals", approvals)
+		agents = workbench.NewWebMCP(*data, aiStore, approvals.ask)
 	}
 	http.HandleFunc("/sync", syncHandler(tokenValue))
 	aiHTTP := newAIHTTPProxy()
@@ -311,7 +316,7 @@ func main() {
 	if login.enabled() {
 		log.Printf("browser login is on")
 	}
-	log.Fatal(http.ListenAndServe(*listen, login.wrap(http.DefaultServeMux)))
+	log.Fatal(http.ListenAndServe(*listen, login.routes(http.DefaultServeMux, agents)))
 }
 
 func forwardHandler(upgrader *websocket.Upgrader, token string) http.HandlerFunc {

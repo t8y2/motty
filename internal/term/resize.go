@@ -20,12 +20,13 @@ type reflowMark struct {
 
 // reflow is the scratch a main-screen reflow reuses from one resize to the next.
 type reflow struct {
-	lines []*line
-	cells []Cell
-	links []uint32
-	marks []reflowMark
-	run   []*line
-	ends  []int // where each new row of the run ends in the logical line
+	lines  []*line
+	cells  []Cell
+	glyphs []historyGlyph
+	links  []uint32
+	marks  []reflowMark
+	run    []*line
+	ends   []int // where each new row of the run ends in the logical line
 }
 
 const (
@@ -538,15 +539,76 @@ func (t *Terminal) mainLine(i int) *line {
 	return t.main.lines[i-t.histCount]
 }
 
+// packedRun gathers a complete, unstyled history line without expanding its
+// glyphs into Cells. Rows carrying geometry (marks, links, wide characters)
+// or cursor anchors use the general reflow so the same positions follow them.
+func (t *Terminal) packedRun(first, last int, anchors *reflowAnchors) bool {
+	if last >= t.histCount {
+		return false
+	}
+	for _, a := range anchors {
+		if !a.moved && a.index >= first && a.index <= last {
+			return false
+		}
+	}
+	r := &t.reflow
+	r.glyphs = r.glyphs[:0]
+	for i := first; i <= last; i++ {
+		l := t.histAt(i)
+		if l.packed == nil || len(l.packed.runs) != 0 || len(l.marks) != 0 || l.hyperlinks != nil {
+			return false
+		}
+		n := l.contentWidth()
+		if i == last {
+			n = l.endWidth()
+		}
+		r.glyphs = append(r.glyphs, l.packed.chars[:n]...)
+	}
+	var flags historyGlyph
+	for _, g := range r.glyphs {
+		flags |= g
+	}
+	return flags.cell().Attr&(WideHead|WideTail) == 0
+}
+
+// setHistoryGlyphs keeps short fragments in ordinary cells, just as pack
+// does. The row owns its storage: no row retains a slice of reflow scratch.
+func (l *line) setHistoryGlyphs(chars []historyGlyph) {
+	n := len(chars)
+	l.used = n
+	if !worthPacking(n) {
+		l.packed = nil
+		l.cells = l.cells[:0]
+		for _, g := range chars {
+			l.cells = append(l.cells, g.cell())
+		}
+		return
+	}
+	p := l.packed
+	if p == nil {
+		p = &packedLine{}
+	}
+	if cap(p.chars) < n || historyCellCapExcess(cap(p.chars), n) || p.bytes() >= historyCellBytes*n {
+		p.chars = make([]historyGlyph, n)
+	}
+	p.chars = p.chars[:n]
+	copy(p.chars, chars)
+	l.packed, l.cells = p, nil
+}
+
 // rewrap joins main lines first..last, one logical line, and appends it split
 // at the terminal's width to the reflow's lines, moving the anchors inside it.
 func (t *Terminal) rewrap(first, last int, anchors *reflowAnchors) {
 	r := &t.reflow
 	r.cells, r.links, r.marks, r.run = r.cells[:0], r.links[:0], r.marks[:0], r.run[:0]
+	packed := t.packedRun(first, last, anchors)
 	linked := false
 	for index := first; index <= last; index++ {
 		l := t.mainLine(index)
 		r.run = append(r.run, l)
+		if packed {
+			continue
+		}
 		// A row the line continues from is full to its edge; only the line's
 		// last row ends in padding.
 		width := l.contentWidth()
@@ -584,6 +646,12 @@ func (t *Terminal) rewrap(first, last int, anchors *reflowAnchors) {
 	// Split it again, a wide character that would straddle the edge moving to
 	// the next row whole.
 	r.ends = r.ends[:0]
+	if packed {
+		for end := t.cols; end < len(r.glyphs); end += t.cols {
+			r.ends = append(r.ends, end)
+		}
+		r.ends = append(r.ends, len(r.glyphs))
+	}
 	for at := 0; at < len(r.cells) || len(r.ends) == 0; {
 		col := 0
 		for at < len(r.cells) && col < t.cols {
@@ -612,31 +680,35 @@ func (t *Terminal) rewrap(first, last int, anchors *reflowAnchors) {
 			l = &line{id: t.nextID, at: r.run[0].at}
 		}
 		l.logical = logical
-		cells := r.cells[from:to]
-		for x, c := range cells {
-			// A one-column terminal cannot show a wide character.
-			if c.Attr&WideHead != 0 && (x+1 >= len(cells) || cells[x+1].Attr&WideTail == 0) ||
-				c.Attr&WideTail != 0 && (x == 0 || cells[x-1].Attr&WideHead == 0) {
-				cells[x] = Cell{BG: c.BG}
+		if packed {
+			l.setHistoryGlyphs(r.glyphs[from:to])
+		} else {
+			cells := r.cells[from:to]
+			for x, c := range cells {
+				// A one-column terminal cannot show a wide character.
+				if c.Attr&WideHead != 0 && (x+1 >= len(cells) || cells[x+1].Attr&WideTail == 0) ||
+					c.Attr&WideTail != 0 && (x == 0 || cells[x-1].Attr&WideHead == 0) {
+					cells[x] = Cell{BG: c.BG}
+				}
 			}
-		}
-		// Rewrap directly into compact rows. Expanding the entire history
-		// at once would defeat its budget during a resize. fitCols restores
-		// writable storage for the rows that end up on screen.
-		if first >= t.histCount || !l.pack(cells) {
-			l.packed = nil
-			l.cells = append(l.cells[:0], cells...)
-		}
-		l.used = len(cells)
-		l.hyperlinks = nil
-		if linked {
-			links := append([]uint32(nil), r.links[from:to]...)
-			l.hyperlinks = &links
-		}
-		l.marks = l.marks[:0]
-		for _, m := range r.marks {
-			if m.offset >= from && m.offset < to && len(l.marks) < maxMarks && cells[m.offset-from].R != 0 {
-				l.marks = append(l.marks, Mark{Col: uint16(m.offset - from), R: m.r})
+			// Rewrap directly into compact rows. Expanding the entire history
+			// at once would defeat its budget during a resize. fitCols restores
+			// writable storage for the rows that end up on screen.
+			if first >= t.histCount || !l.pack(cells) {
+				l.packed = nil
+				l.cells = append(l.cells[:0], cells...)
+			}
+			l.used = len(cells)
+			l.hyperlinks = nil
+			if linked {
+				links := append([]uint32(nil), r.links[from:to]...)
+				l.hyperlinks = &links
+			}
+			l.marks = l.marks[:0]
+			for _, m := range r.marks {
+				if m.offset >= from && m.offset < to && len(l.marks) < maxMarks && cells[m.offset-from].R != 0 {
+					l.marks = append(l.marks, Mark{Col: uint16(m.offset - from), R: m.r})
+				}
 			}
 		}
 		l.wrapped = k < len(r.ends)-1

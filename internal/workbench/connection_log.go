@@ -186,6 +186,7 @@ func connectionEventText(event connectionEvent) string {
 }
 
 func (state *State) exportConnectionLog(session *Session) {
+	truncated := session.term != nil && session.term.screen.RetainedTextTruncated()
 	data := appendConnectionLog(nil, session)
 	state.saveFileContent(app.SaveFileOptions{
 		Title:            state.messages.ConnExportLog,
@@ -199,6 +200,9 @@ func (state *State) exportConnectionLog(session *Session) {
 		}
 		if name == "" {
 			return
+		}
+		if truncated {
+			state.warnTruncatedOutput(state.messages.ConnExportLog)
 		}
 		state.reportConnectionExport(session, fmt.Sprintf(state.messages.ConnExportedFmt, name), false)
 	})

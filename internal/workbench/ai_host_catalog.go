@@ -41,7 +41,7 @@ func queryHostCatalog(saved savedState, a tools.HostQueryArgs) string {
 }
 
 func (state *State) editHostCatalog(a tools.HostEditArgs) (string, error) {
-	if state.config == nil {
+	if !state.hasStore() {
 		return hostFailureJSON("storage_error", "the configuration store is unavailable"), nil
 	}
 	if state.modal == modalNewHost {

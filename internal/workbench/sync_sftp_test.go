@@ -198,7 +198,7 @@ func TestSFTPDirectSyncRealtimeBidirectionalAndMCPAuthorization(t *testing.T) {
 		t.Fatalf("desktopMCPHost(%q) failed after sync: %v", prodDB.CatalogID, err)
 	}
 	// Verify headless motty mcp-serve permission reader also sees prodDB immediately.
-	permitted, err := readAgentPermissions(context.Background(), hostA.options.StatePath)
+	permitted, err := readAgentPermissions(context.Background(), hostA.options.StatePath, localKey)
 	if err != nil {
 		t.Fatalf("readAgentPermissions: %v", err)
 	}
@@ -398,7 +398,7 @@ func TestSFTPServerSettingsStoredAsDeviceSettingAndSecretsExcluded(t *testing.T)
 	}
 	state.save()
 
-	records, err := state.config.Records()
+	records, err := state.store().Records()
 	if err != nil {
 		t.Fatal(err)
 	}

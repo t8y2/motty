@@ -230,7 +230,7 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 	if state.appAccessBlocked() {
 		return nil, errAppLocked
 	}
-	if state.config == nil {
+	if !state.hasStore() {
 		return nil, errors.New(state.messages.Tools.SyncErrNoStore)
 	}
 	if remote.Format > configFormat {
@@ -260,7 +260,7 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 		// The clock must outrank every version seen, including one this computer
 		// chooses not to take: an edit made here later must still be the later one.
 		stamps = append(stamps, configstore.Stamp(secret.Stamp))
-		if !scope.allowsSecret(secret.Name) || !state.config.Acceptable(configstore.Stamp(secret.Stamp)) {
+		if !scope.allowsSecret(secret.Name) || !state.store().Acceptable(configstore.Stamp(secret.Stamp)) {
 			continue
 		}
 		// A peer's deletion tombstone must not clear the credentials this
@@ -291,7 +291,7 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 			storedKeysChanged = storedKeysChanged || sshconn.IsStoredKey(secret.Name)
 		}
 	}
-	if err := state.config.Observe(stamps...); err != nil {
+	if err := state.store().Observe(stamps...); err != nil {
 		return nil, err
 	}
 
@@ -323,7 +323,7 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 		}
 	}
 	wasAllAgentHosts := state.effectiveAgentHostMode() == agentHostModeAll
-	result, err := state.config.Merge(holdable)
+	result, err := state.store().Merge(holdable)
 	if err != nil {
 		return nil, err
 	}
@@ -378,13 +378,13 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 // shared state and remote's closed-category / newer-format records. It returns
 // nil when remote already holds everything local has.
 func (state *State) composeSyncDocument(remote backup.Document, scope syncScope, received []vault.Secret, holdable []configstore.Record, missing bool) (*backup.Document, error) {
-	records, err := state.config.Records()
+	records, err := state.store().Records()
 	if err != nil {
 		return nil, err
 	}
 	records = scope.filterRecords(records)
 	records = append(records, passedOn(records, remote.Records, holdable)...)
-	local := backup.Document{Created: state.options.WallNow().UTC(), Device: state.config.Device(), Format: configFormat, Writer: configWriter(), Records: records}
+	local := backup.Document{Created: state.options.WallNow().UTC(), Device: state.store().Device(), Format: configFormat, Writer: configWriter(), Records: records}
 	if scope.allowsKnownHosts() {
 		localHosts := ""
 		if data, err := os.ReadFile(state.options.KnownHostsPath); err == nil {
@@ -415,7 +415,7 @@ func (state *State) composeSyncDocument(remote backup.Document, scope syncScope,
 	}
 	sortSecrets(local.Secrets)
 
-	newer, err := state.config.Newer(remote.Records)
+	newer, err := state.store().Newer(remote.Records)
 	if err != nil {
 		return nil, err
 	}
@@ -434,7 +434,7 @@ func (state *State) composeSyncDocument(remote backup.Document, scope syncScope,
 // prunes on every merge, and starting prunes too, so a computer that never syncs
 // does not carry deletions forever: in the vault they would fill the file.
 func (state *State) pruneTombstones() error {
-	if _, err := state.config.Prune(tombstoneKeep); err != nil {
+	if _, err := state.store().Prune(tombstoneKeep); err != nil {
 		return err
 	}
 	if state.secrets.vault == nil || !state.secrets.vault.KeyLoaded() {
@@ -500,19 +500,19 @@ func (state *State) reloadShared() error {
 
 // refreshShared replaces the shared data with the store's without writing back.
 func (state *State) refreshShared() error {
-	entries, _, err := state.config.Load()
+	entries, _, err := state.store().Load()
 	if err != nil {
 		return err
 	}
-	development := append([]byte(nil), state.configBase.development...)
-	saved, base, err := joinState(entries, state.configBase.local)
+	development := append([]byte(nil), state.base().development...)
+	saved, base, err := joinState(entries, state.base().local)
 	if err != nil {
 		return err
 	}
 	base.development = development
 	// This window's own value is nobody else's to rewrite: it is carried over so
 	// the next save patches its own record rather than emptying it.
-	base.windowName, base.window = state.configBase.windowName, state.configBase.window
+	base.windowName, base.window = state.base().windowName, state.base().window
 	if saved.AIProviders == nil && state.recordedProviders(kindAIProvider) > 0 {
 		saved.AIProviders = &[]savedAIProvider{} // all it had recorded are gone
 	}
@@ -520,7 +520,7 @@ func (state *State) refreshShared() error {
 		saved.AICLIProviders = &[]savedAIProvider{}
 	}
 	state.restoreShared(saved)
-	state.configBase = base
+	state.setBase(base)
 	state.hostDataChanged()
 	state.rebuildTabOptions()
 	return nil

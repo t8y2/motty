@@ -35,7 +35,7 @@ func (s *State) flushNotesForSync() error {
 // Preserve the losing concurrent body before the ordinary stamped merge. The
 // deterministic identity makes repeated and reversed exchanges idempotent.
 func (s *State) preserveNoteConflicts(remote []configstore.Record) (bool, error) {
-	local, err := s.config.Records()
+	local, err := s.store().Records()
 	if err != nil {
 		return false, err
 	}
@@ -54,7 +54,7 @@ func (s *State) preserveNoteConflicts(remote []configstore.Record) (bool, error)
 	}
 	var put []configstore.Entry
 	for _, r := range remote {
-		if !s.config.Acceptable(r.Stamp) {
+		if !s.store().Acceptable(r.Stamp) {
 			continue
 		}
 		other, ok := decodeNoteRecord(r)
@@ -95,7 +95,7 @@ func (s *State) preserveNoteConflicts(remote []configstore.Record) (bool, error)
 	for _, entry := range put {
 		expected[configstore.Key{Kind: entry.Kind, ID: entry.ID}] = nil
 	}
-	_, err = s.config.Commit(configstore.Change{Writer: configWriter(), Put: put, Expected: expected})
+	_, err = s.store().Commit(configstore.Change{Writer: configWriter(), Put: put, Expected: expected})
 	return err == nil, err
 }
 func (s *State) hasUnsavedNotes() bool {
@@ -113,14 +113,14 @@ func (s *State) hasUnsavedNotes() bool {
 // Only these changes can reach the store. A composing or invalid draft can
 // still be pending after every record in the snapshot was saved.
 func (s *State) noteRecordsChanged() bool {
-	if len(s.notes.list) == 0 && len(s.notes.folders) == 0 && len(s.lastSaved.Notes) == 0 && len(s.lastSaved.NoteFolders) == 0 {
+	if len(s.notes.list) == 0 && len(s.notes.folders) == 0 && len(s.lastSaved().Notes) == 0 && len(s.lastSaved().NoteFolders) == 0 {
 		return false
 	}
-	if !s.hasSaved {
+	if !s.hasSaved() {
 		return len(s.notes.list) > 0
 	}
-	return !slices.EqualFunc(s.notes.list, s.lastSaved.Notes, savedNoteEqual) ||
-		!slices.EqualFunc(s.notes.folders, s.lastSaved.NoteFolders, savedNoteFolderEqual)
+	return !slices.EqualFunc(s.notes.list, s.lastSaved().Notes, savedNoteEqual) ||
+		!slices.EqualFunc(s.notes.folders, s.lastSaved().NoteFolders, savedNoteFolderEqual)
 }
 
 func savedNoteEqual(a, b savedNote) bool {

@@ -36,7 +36,7 @@ type memoryStore struct {
 // stamps. The browser build installs it with SetWebSync.
 type WebSync interface {
 	// Load returns every record, tombstones included.
-	Load() ([]Record, error)
+	Load() ([]Record, WebGrants, error)
 	// Commit applies the shared-record part of a change and returns the records
 	// after it.
 	Commit(change ChangeDocument) (written int, records []Record, err error)
@@ -351,7 +351,12 @@ func (m *memoryStore) observe(stamps ...Stamp) {
 func (s *Store) commitMemory(change Change, restore bool) (int, error) {
 	document, touched := RecordsOnly(change)
 	written := 0
-	if touched || restore {
+	grants, err := s.mem.grantsChange(change)
+	if err != nil {
+		return 0, err
+	}
+	document.Grants = grants
+	if touched || restore || grants != nil {
 		if memoryRelay == nil {
 			return 0, errors.New("config store: no relay is connected")
 		}

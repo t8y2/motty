@@ -48,7 +48,7 @@ func (state *State) declareDashboardWorkspace() {
 		}
 		return
 	}
-	state.fillDashboardRefreshClock(p, int(inner))
+	state.fillDashboardRefreshClock(p)
 	layout.draw = func(d *ui.DrawContext) { state.paintDashboardBody(d.Canvas, d.Rect) }
 	body := ui.Column().Fill().PadSides(14, 18, 0, 18)
 	body.Children(func() {
@@ -70,7 +70,7 @@ func (state *State) declareDashboardWorkspace() {
 // fillDashboardRefreshClock records what the sampling clock's hands sweep
 // against, as the hand-painted header did: the interval, whether collection is
 // paused and whether any host is live.
-func (state *State) fillDashboardRefreshClock(p *monitoring.Panel, width int) {
+func (state *State) fillDashboardRefreshClock(p *monitoring.Panel) {
 	d, m := &state.dashboard, state.messages.Dashboard
 	running := d.running[p.ID]
 	d.refresh.interval = p.Interval
@@ -78,7 +78,7 @@ func (state *State) fillDashboardRefreshClock(p *monitoring.Panel, width int) {
 	d.refresh.paused = !running
 	d.refresh.count = 0
 	for _, id := range p.Hosts {
-		r := state.dashboardRow(p, id, width)
+		r := state.dashboardSummary(p, id)
 		if r.snapshot.Status == monitoring.Live {
 			d.refresh.count = 1
 			d.refresh.version = uint32(r.snapshot.Updated.UnixMilli())
@@ -170,7 +170,7 @@ func (state *State) declareDashboardHeader(p *monitoring.Panel) {
 		// The collection state sits left of the actions on a wide panel; a narrow
 		// one keeps it in the footer.
 		if inner >= 1000 {
-			_, stateText := state.dashboardLiveState(p, running, int(inner))
+			_, stateText := state.dashboardLiveState(p, running)
 			ui.Slot().Absolute().Left(newBoxX-174).Top(0).Size(160, 36).Draw(func(draw *ui.DrawContext) {
 				monitorRight(draw.Canvas, stateText, draw.Rect, 12, state.dashboardLiveColor(running), gfx.WeightMedium)
 			})
@@ -291,7 +291,7 @@ func (state *State) declareDashboardRetentionSelect(p *monitoring.Panel) ui.Box 
 // over the visible cards' own actions.
 func (state *State) declareDashboardBody(p *monitoring.Panel, inner float32) {
 	d, m := &state.dashboard, state.messages.Dashboard
-	width := int(max(inner, 0))
+
 	rowW := max(inner, 0)
 	if p.Simple {
 		rowW = max(rowW, 960)
@@ -306,7 +306,7 @@ func (state *State) declareDashboardBody(p *monitoring.Panel, inner float32) {
 	}
 	metrics := 0
 	for _, id := range p.Hosts {
-		r := state.dashboardRow(p, id, width)
+		r := state.dashboardSummary(p, id)
 		h, exists := state.dashboardHost(id)
 		if !exists {
 			r.snapshot.Status = monitoring.Missing
@@ -355,14 +355,14 @@ func (state *State) declareDashboardBody(p *monitoring.Panel, inner float32) {
 	scroll.Children(func() {
 		ui.Column().Width(rowW).Height(d.content).Children(func() {
 			ui.Slot().FillWidth().Height(d.content).Draw(state.sectionBodies.dashboard.draw)
-			state.declareDashboardRowControls(p, ids, rowW, inner)
+			state.declareDashboardRowControls(p, ids, rowW)
 		})
 	})
 }
 
 // declareDashboardRowControls declares the page controls of every host row the
 // viewport can show: its view tabs and its terminal, sudo and retry actions.
-func (state *State) declareDashboardRowControls(p *monitoring.Panel, ids []string, rowW, inner float32) {
+func (state *State) declareDashboardRowControls(p *monitoring.Panel, ids []string, rowW float32) {
 	d := &state.dashboard
 	height := d.body.Height
 	if height <= 0 {
@@ -373,7 +373,7 @@ func (state *State) declareDashboardRowControls(p *monitoring.Panel, ids []strin
 		y = 38
 	}
 	for _, id := range ids {
-		r := state.dashboardRow(p, id, int(inner))
+		r := state.dashboardSummary(p, id)
 		h, exists := state.dashboardHost(id)
 		rowHeight := dashboardHostHeight(r, rowW-12)
 		if p.Simple {
@@ -467,7 +467,7 @@ func dashboardRetryShown(state *State, p *monitoring.Panel, h Host, r *dashboard
 func (state *State) declareDashboardFooter(p *monitoring.Panel, inner float32) {
 	d, m := &state.dashboard, state.messages.Dashboard
 	running := d.running[p.ID]
-	_, stateText := state.dashboardLiveState(p, running, int(inner))
+	_, stateText := state.dashboardLiveState(p, running)
 	footer := ui.Row().Height(34).FillWidth().Items(ui.Center)
 	footer.Draw(func(draw *ui.DrawContext) {
 		draw.Canvas.Fill(gfx.Rect{X: draw.Rect.X, Y: draw.Rect.Y, Width: draw.Rect.Width, Height: 1}, state.pal.line)
@@ -482,11 +482,11 @@ func (state *State) declareDashboardFooter(p *monitoring.Panel, inner float32) {
 
 // dashboardLiveState counts live hosts across the whole panel, before the host
 // search filters the cards, and names the collection state as the footer did.
-func (state *State) dashboardLiveState(p *monitoring.Panel, running bool, width int) (int, string) {
+func (state *State) dashboardLiveState(p *monitoring.Panel, running bool) (int, string) {
 	m := state.messages.Dashboard
 	live := 0
 	for _, id := range p.Hosts {
-		r := state.dashboardRow(p, id, width)
+		r := state.dashboardSummary(p, id)
 		if r.snapshot.Status == monitoring.Live && running && p.Metrics(id) != 0 {
 			live++
 		}
@@ -496,7 +496,7 @@ func (state *State) dashboardLiveState(p *monitoring.Panel, running bool, width 
 		stateText = fmt.Sprintf(m.Collecting, live, len(p.Hosts))
 	} else {
 		for _, id := range p.Hosts {
-			if state.dashboardRow(p, id, width).snapshot.HasSample {
+			if state.dashboardSummary(p, id).snapshot.HasSample {
 				stateText = m.Stopped
 				break
 			}
@@ -535,7 +535,7 @@ func (state *State) paintDashboardBody(canvas *gfx.Canvas, content gfx.Rect) {
 		y += 38
 	}
 	for _, id := range d.visibleIDs {
-		r := state.dashboardRow(p, id, width)
+		r := state.dashboardSummary(p, id)
 		host, exists := state.dashboardHost(id)
 		if !exists {
 			host.Label = m.Missing
@@ -550,7 +550,7 @@ func (state *State) paintDashboardBody(canvas *gfx.Canvas, content gfx.Rect) {
 			if p.Simple {
 				state.paintDashboardSimpleRow(canvas, p, host, r, box)
 			} else {
-				state.paintDashboardHost(canvas, p, host, r, box)
+				state.paintDashboardHost(canvas, p, host, state.dashboardRow(p, id, width), box)
 			}
 		}
 		y += h

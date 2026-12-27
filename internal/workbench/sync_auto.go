@@ -115,7 +115,7 @@ func (state *State) reloadOtherWindows() {
 		return
 	}
 	for _, window := range state.options.Group.windows() {
-		if window != state && !window.closed && window.config != nil {
+		if window != state && !window.closed && window.hasStore() {
 			_ = window.reloadShared()
 		}
 	}

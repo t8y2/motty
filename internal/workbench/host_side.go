@@ -339,72 +339,38 @@ func (state *State) hostSideDeclareRow(i int) {
 // them one press away. The search and protocol filters narrow it as they narrow
 // the list.
 func (state *State) rebuildHostSideRows() {
-	rows := state.hostSideRows[:0]
-	rows = append(rows, hostSideRow{Kind: hostSideRowAll})
-	// The ungrouped hosts have no folder row, so their filter row is the way to
-	// them while the tree stands in for the chips. Like the group rows, it is
-	// listed only while the search, protocol and tag filters leave a host to show; its
-	// count is the ungrouped hosts the list beside it draws, so choosing the row
-	// never leads to an empty list.
-	if bucket := state.hostGroupIndex(""); bucket >= 0 {
-		if count := state.visibleUngroupedHosts(); count > 0 {
-			rows = append(rows, hostSideRow{Kind: hostSideRowUngrouped, GroupIndex: bucket, Count: count})
+	state.buildHostSideRows(state.indexHostTree(state.visible, &state.hostSearchGroups))
+}
+
+func (state *State) buildHostSideRows(idx hostTreeIndex) {
+	rows := append(state.hostSideRows[:0], hostSideRow{Kind: hostSideRowAll})
+	root := idx.byName[""]
+	if count := len(idx.levels[root].hosts); count > 0 && root < len(state.hostGroups) {
+		rows = append(rows, hostSideRow{Kind: hostSideRowUngrouped, GroupIndex: root, Count: count})
+	}
+	var visit func(int)
+	visit = func(parent int) {
+		for _, i := range idx.levels[parent].children {
+			level := &idx.levels[i]
+			if !level.shown {
+				continue
+			}
+			g := state.hostGroups[i]
+			branch := false
+			for _, child := range level.children {
+				if idx.levels[child].shown {
+					branch = true
+					break
+				}
+			}
+			rows = append(rows, hostSideRow{Kind: hostSideRowGroup, GroupIndex: i, Depth: g.Depth, Branch: branch})
+			if branch && state.hostSideExpanded(g) {
+				visit(i)
+			}
 		}
 	}
-	branches := state.hostSideBranches()
-	treeRows := state.appendHostTreeRows(nil, state.visible, &state.hostSearchGroups, false, false, "", state.hostSideExpanded, false, false)
-	for _, entry := range treeRows {
-		if entry.Kind != hostTreeGroup {
-			continue
-		}
-		rows = append(rows, hostSideRow{Kind: hostSideRowGroup, GroupIndex: entry.GroupIndex, Depth: entry.Depth, Branch: branches[entry.GroupIndex]})
-	}
+	visit(root)
 	state.hostSideRows = rows
-}
-
-// visibleUngroupedHosts counts ungrouped hosts in the search, protocol and tag
-// scope. The selected group filters the list, never its navigation destinations.
-func (state *State) visibleUngroupedHosts() int {
-	count := 0
-	for _, index := range state.visible {
-		if index < 0 || index >= len(state.hosts) {
-			continue
-		}
-		host := state.hosts[index]
-		if hostGroupIsBucket(host.Group) {
-			count++
-		}
-	}
-	return count
-}
-
-// hostSideBranches says which groups hold subgroups under the filters in force:
-// only those show a chevron. The hierarchy is read once with every folder open,
-// so a folded folder keeps the chevron that opens it again, and a group of hosts
-// alone gets none.
-func (state *State) hostSideBranches() []bool {
-	branches := make([]bool, len(state.hostGroups))
-	open := func(hostGroup) bool { return true }
-	rows := state.appendHostTreeRows(nil, state.visible, &state.hostSearchGroups, false, false, "", open, false, false)
-	// The rows are depth first: a group row's subgroups are the rows that follow
-	// it before the next row at its depth or above.
-	var path []hostSideBranchDepth
-	for _, row := range rows {
-		for len(path) > 0 && path[len(path)-1].depth >= row.Depth {
-			path = path[:len(path)-1]
-		}
-		if len(path) > 0 {
-			branches[path[len(path)-1].group] = true
-		}
-		path = append(path, hostSideBranchDepth{depth: row.Depth, group: row.GroupIndex})
-	}
-	return branches
-}
-
-// hostSideBranchDepth is one open folder while hostSideBranches walks the rows.
-type hostSideBranchDepth struct {
-	depth uint8
-	group int
 }
 
 // hostSideExpanded says whether the tree shows a group's subgroups. The tree

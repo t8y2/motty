@@ -1335,6 +1335,10 @@ func (base *configBase) acceptLocal(entries []configstore.Entry, local localWrit
 		base.opaque = next
 	}
 	base.payloads, base.ords = payloads, ords
+	base.acceptDeviceValues(local)
+}
+
+func (base *configBase) acceptDeviceValues(local localWrite) {
 	base.local = local.state
 	if local.windowName != "" {
 		base.window = local.window
@@ -1588,8 +1592,14 @@ func mergeSFTPLastDirectories(current, next []byte) ([]byte, error) {
 // base describe them. It is the second half of a save, shared by the full
 // encoder and the hosts-only shortcut.
 func writeEntries(store *configstore.Store, base *configBase, entries []configstore.Entry, local localWrite, expected ...configstore.Key) (shared bool, err error) {
-	base.stored = false
 	puts, deletes := base.diff(entries)
+	return writeDelta(store, base, entries, puts, deletes, local, expected...)
+}
+
+// Local-only changes have no puts or deletes. Preserve record maps and opaque
+// fields verbatim instead of enumerating the catalog for every tab switch.
+func writeDelta(store *configstore.Store, base *configBase, entries, puts []configstore.Entry, deletes []configstore.Key, local localWrite, expected ...configstore.Key) (shared bool, err error) {
+	base.stored = false
 	change := configstore.Change{Writer: configWriter(), Delete: deletes, Expected: map[configstore.Key][]byte{}}
 	for _, key := range expected {
 		change.Expected[key] = base.payloads[key]
@@ -1718,7 +1728,11 @@ func writeEntries(store *configstore.Store, base *configBase, entries []configst
 			}
 		}
 	}
-	base.acceptLocal(entries, local)
+	if len(puts) == 0 && len(deletes) == 0 {
+		base.acceptDeviceValues(local)
+	} else {
+		base.acceptLocal(entries, local)
+	}
 	base.developmentDamaged = false
 	return changesSyncedRecords(puts, deletes), nil
 }

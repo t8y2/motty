@@ -16,6 +16,8 @@ import (
 // to a file the user chooses.
 func (state *State) saveTerminalOutput(session *Session) {
 	m := state.messages.Tools
+	// The dialog may outlive the history it is saving.
+	truncated := session.term.screen.RetainedTextTruncated()
 	var data []byte
 	if state.outputSaveTime && state.terminalGutter.times() {
 		data = session.term.screen.AppendRetainedTextWithTimestamps(nil, state.terminalGutterMillis && state.terminalGutter.times())
@@ -40,8 +42,16 @@ func (state *State) saveTerminalOutput(session *Session) {
 		if name == "" {
 			return
 		}
+		if truncated {
+			state.warnTruncatedOutput(state.messages.Tools.OutputSaveTitle)
+		}
 		state.status = fmt.Sprintf(m.OutputSavedFmt, name)
 	})
+}
+
+func (state *State) warnTruncatedOutput(title string) {
+	m := &state.messages
+	state.showActionWarning(title, fmt.Sprintf(m.Tools.OutputTruncatedFmt, m.ScrollbackUnlimited))
 }
 
 func terminalOutputName(title string, at time.Time) string {
