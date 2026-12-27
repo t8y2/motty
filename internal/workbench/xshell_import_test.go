@@ -229,7 +229,9 @@ func TestImportingXshellFolderUnlocksAndCanSkip(t *testing.T) {
 	}
 
 	// Second test: skipping unlock imports the host without a password.
-	stateSkip := newTestState(t, options)
+	optionsSkip := freshOptions(t)
+	optionsSkip.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return root, nil }
+	stateSkip := newTestState(t, optionsSkip)
 	t.Cleanup(stateSkip.Close)
 	stateSkip.Click(hitImportSessions)
 	stateSkip.Click(hitImportXshellFolder)
