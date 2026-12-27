@@ -885,6 +885,13 @@ func (state *State) clickSFTP(id gfx.ID) {
 		state.clickSFTPDialog(view, id)
 		return
 	}
+	// The favorite editor the panel's star opened shares the window's hit
+	// identities, so the panel routes its buttons to the editor (issue #4302:
+	// without this branch the detached panel window's buttons did nothing).
+	if view.bookmark.open {
+		sftpPlaceBrowser{owner: state, session: session, view: view}.clickBookmarkEditor(id)
+		return
+	}
 	if view.bookmarksOpen {
 		sftpPlaceBrowser{owner: state, session: session, view: view}.clickDirectoryPlace(id)
 		return
