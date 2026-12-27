@@ -42,7 +42,8 @@ type savedState struct {
 	SFTPLastDirectories map[string]savedSFTPLastDir `json:"sftp_last_directories,omitempty"`
 	// LocalShellsExpanded keeps the new-tab picker listing the shells under the
 	// Local Terminal row once the user has opened it there.
-	LocalShellsExpanded bool `json:"local_shells_expanded,omitempty"`
+	LocalShellsExpanded   bool     `json:"local_shells_expanded,omitempty"`
+	ConnectExpandedGroups []string `json:"connect_expanded_groups,omitempty"`
 
 	MonitorPanels              []monitoring.Panel      `json:"monitor_panels,omitempty"`
 	MonitorActive              string                  `json:"monitor_active,omitempty"`
@@ -1134,6 +1135,9 @@ func (state *State) snapshotWithHosts(previousHosts []savedHost) savedState {
 	}
 	saved.SFTPLocalBookmarks = slices.Clone(state.sftpLocalBookmarks)
 	for _, group := range state.hostGroups {
+		if state.commandPalette.connectGroupExpanded(connectPickerTreeGroupKey(group.Name)) {
+			saved.ConnectExpandedGroups = append(saved.ConnectExpandedGroups, group.Name)
+		}
 		saved.HostGroups = append(saved.HostGroups, savedHostGroup{Name: group.Name, Collapsed: !group.Expanded, Explicit: group.Explicit, Pinned: group.Pinned, Order: group.Order, HostGap: group.HostGap})
 	}
 	for _, identity := range state.identities {
@@ -1574,6 +1578,10 @@ func (state *State) restoreLocal(saved savedState) {
 	state.hiddenShells = cleanShellPaths(saved.HiddenShells)
 	state.recentConnectSort = saved.RecentConnectSort
 	state.localShellsExpanded = saved.LocalShellsExpanded
+	state.commandPalette.connectExpanded = make(map[string]bool, len(saved.ConnectExpandedGroups))
+	for _, name := range saved.ConnectExpandedGroups {
+		state.commandPalette.connectExpanded[connectPickerTreeGroupKey(name)] = true
+	}
 	state.recentConnections = maps.Clone(saved.RecentConnections)
 	state.sftpLastDirs = cleanSFTPLastDirectories(saved.SFTPLastDirectories)
 	state.applyAutoLog(saved.AutoLog)
