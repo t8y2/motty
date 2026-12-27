@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1237,7 +1238,8 @@ func TestAlgorithmNegotiationFailureShowsSettingsAndOriginalError(t *testing.T) 
 func TestEndedNoticeStampsOnlyTheSummaryLine(t *testing.T) {
 	world, options := newWorld(t)
 	now := time.Date(2026, 12, 16, 15, 4, 5, 0, time.Local)
-	options.WallNow = func() time.Time { return now }
+	var elapsed atomic.Int64
+	options.WallNow = func() time.Time { return now.Add(time.Duration(elapsed.Load())) }
 	state := newTestState(t, options)
 
 	connection := connect(t, state, world)
@@ -1261,7 +1263,7 @@ func TestEndedNoticeStampsOnlyTheSummaryLine(t *testing.T) {
 		}
 	}
 
-	now = now.Add(7 * time.Second)
+	elapsed.Add(int64(7 * time.Second))
 	state.reconnect(session)
 	if len(world.conns) != 2 {
 		t.Fatalf("reconnecting dialed %d connections, want 2", len(world.conns))
@@ -1282,7 +1284,7 @@ func TestEndedNoticeStampsOnlyTheSummaryLine(t *testing.T) {
 		}
 	}
 
-	now = now.Add(8 * time.Second)
+	elapsed.Add(int64(8 * time.Second))
 	state.reconnect(session)
 	world.conns[2].set(func(status *sshconn.Status) { status.Phase = sshconn.PhaseClosed })
 	state.Wake()

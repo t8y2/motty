@@ -9,6 +9,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/portforward"
 	"motty/internal/sshbrowser"
+	"motty/internal/sshconn"
 )
 
 // fakeSSHBrowser stands for a browser the tab menu opened: it runs until it is
@@ -110,6 +111,9 @@ func TestTheForwardsPageListsARunningSSHBrowserUntilItsStopIsClicked(t *testing.
 
 func TestAnSSHBrowserWhoseWindowClosedLeavesTheForwardsPage(t *testing.T) {
 	state, _, _, _ := reconnectingSession(t, reconnectOff)
+	waitUntil(t, state, "the rz probe", func() bool {
+		return state.sessions[0].shellRZ != sshconn.RZNotProbed
+	})
 	invalidated := make(chan struct{}, 1)
 	invalidate := func() {
 		select {
