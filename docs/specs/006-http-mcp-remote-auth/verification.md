@@ -1,31 +1,47 @@
-# HTTP MCP 远程认证与诊断验证
+# HTTP MCP Remote Authentication and Diagnostics Verification
 
-在 Windows 工作树中使用与仓库 CI 一致的 Viva 提交 `3fcc9476fb545444c6b5dd4683cfc8b576fd13f8` 作为本地 `../viva` 依赖。
+Tests were run in the Windows worktree using the Viva dependency revision used
+by repository CI, `3fcc9476fb545444c6b5dd4683cfc8b576fd13f8`.
 
-## 通过
+## Passed
 
 ```text
-go test -count=1 ./internal/workbench -run 'Test(ProbeMCPClient|MCP|AIHubListenZero|HTTPAgent|HTTPClient|AllowRemoteMaster|AIMCPConfig|AIMCPCopy|MCPEntry|VaultSSHAgent|AISettingsCatalogCoverage|AISettingsCoverage)'
-ok   motty/internal/workbench 62.300s
+go test -count=1 ./internal/workbench -run 'Test(MCP|AISettingsMCP|AIMCP|HTTPClient|ProbeMCPClient|AISettingsCatalogCoverage|AISettingsCoverage)'
+ok   motty/internal/workbench 13.431s
 
 go test -count=1 ./cmd/motty -run 'TestRunMCPServe|TestMCPReloadArgs'
-ok   motty/cmd/motty 0.322s
+ok   motty/cmd/motty 10.021s
 
 go test -count=1 ./internal/ai/mcp ./internal/ai/store ./internal/i18n
-ok   motty/internal/ai/mcp 31.340s
-ok   motty/internal/ai/store 7.285s
-ok   motty/internal/i18n 0.049s
+ok   motty/internal/ai/mcp 7.980s
+ok   motty/internal/ai/store 8.787s
+ok   motty/internal/i18n 0.086s
 
 git diff --check
 passed
+
+go build -tags dev -o motty-dev-mcp-ready.exe ./cmd/motty
+passed
 ```
 
-## 覆盖内容
+The MCP-focused workbench tests include an actual paint of the remote-IP
+combobox and an actual paint of the named-client grant dialog. This catches
+unsupported widget attributes such as applying a `Label` to a segmented Choice.
 
-- master token 远程开关默认关闭；关闭时远程 403、开启时远程 200；两种状态下回环访问都可用，切换不替换监听服务。
-- 命名令牌签发/列出/替换/撤销、明文令牌不落库、无 Agent 主机时不签发。
-- 有效命名令牌遇到 Motty 锁定或没有窗口时返回 503；未知、过期、重签前的旧令牌和撤销令牌返回 401。
-- MCP 诊断只读执行 `initialize`、`tools/list` 和允许时的 `list_hosts`，覆盖成功、空工具范围和 401。
-- 远程 OpenCode 配置使用远程 endpoint 与 `Authorization: Bearer <token>`。
+## Coverage
 
-未运行 `go test ./...`；本次仅运行 MCP、Workbench 和 CLI 的聚焦测试。
+- Remote master-token access defaults off; remote master calls return 403 while
+  disabled and 200 when enabled, and loopback access remains available.
+- Named-client token issue, listing, replacement, revocation, verifier-only
+  persistence, host scoping, and temporary-unavailability status behavior.
+- Configuration templates use the selected remote endpoint and a named-token
+  placeholder while remote master access is disabled; enabling the switch
+  permits a master-token configuration.
+- IPv4 and IPv6 interface candidates are de-duplicated and filtered. Changing
+  the advertised address does not restart the HTTP MCP server.
+- The remote-IP combobox and named-client dialog render without a panic.
+- Read-only MCP connection diagnostics cover initialization, tool listing,
+  authorized host listing, empty scope, and authentication failure.
+
+The full `go test ./...` suite was not run. A full `./internal/workbench` package
+run was also not run; verification used focused MCP and settings tests.

@@ -2492,9 +2492,9 @@ var chineseAISettings = AISettingsMessages{
 	MCPListenHost:               "监听地址",
 	MCPListenHostDesc:           "HTTP MCP 服务绑定的 IP 地址；留空则仅监听本机 127.0.0.1。",
 	MCPListenHostInvalidRow:     "不是可以监听的 IP 地址，已恢复为上一个值。",
-	MCPListenHostWarning:        "将以明文 HTTP 暴露到本机之外，请仅在可信内网、隧道或 TLS 反向代理后使用。同机反向代理会使远程请求呈回环来源，远程接入请始终使用命名客户端令牌（motty mcp-serve --http-client <name> --all-hosts）。",
-	MCPListenHostRemoteURLFmt:   "远程命名客户端接入地址：%s",
-	MCPListenHostSpecificIPNote: "当前绑定的单网卡地址不接受桌面主令牌，请使用命名客户端令牌（motty mcp-serve --http-client <name> --all-hosts）。",
+	MCPListenHostWarning:        "将以明文 HTTP 暴露到本机之外，请仅在可信内网、隧道或 TLS 反向代理后使用。同机反向代理会使远程请求呈回环来源；远程客户端需要命名客户端令牌，除非已允许远程使用桌面主令牌。",
+	MCPListenHostRemoteURLFmt:   "远程 HTTP 接入地址：%s",
+	MCPListenHostSpecificIPNote: "远程客户端需要命名客户端令牌，除非已打开“允许远程使用桌面主令牌”。",
 	MCPPortInvalidRow:           "不是可以监听的端口，已恢复为上一个值。",
 	MCPPort:                     "HTTP 端口",
 	MCPPortDesc:                 "设置固定的本机端口；留空则自动选择。",
@@ -2585,7 +2585,7 @@ var chineseAISettings = AISettingsMessages{
 	MCPCopied:                   "已复制",
 	MCPCopyFailed:               "复制失败",
 	MCPToken:                    "访问令牌",
-	MCPTokenDesc:                "客户端必须携带它。重置后所有客户端都会断开。",
+	MCPTokenDesc:                "桌面主令牌可供本机客户端使用；远程使用需打开远程主令牌开关，通常建议创建范围更小的客户端令牌。重置主令牌后，所有客户端都会断开。",
 	MCPReset:                    "重置令牌",
 	MCPResetDone:                "令牌已重置",
 
@@ -2645,6 +2645,12 @@ var chineseAISettings = AISettingsMessages{
 	MCPNamedClientAccessAsk:         "命令需审批",
 	MCPNamedClientAccessAll:         "全部允许",
 	MCPNamedClientInvalid:           "请输入有效名称，并至少选择一台已授权主机。",
+
+	MCPRemoteHost:             "远程访问 IP",
+	MCPRemoteHostDesc:         "选择客户端连接时使用的本机网卡地址；0.0.0.0 仍会在所有 IPv4 网卡监听。",
+	MCPTemplateCopy:           "复制模板",
+	MCPTemplateCopyEntry:      "复制模板片段",
+	MCPNamedClientPreviewHint: "此预览使用命名客户端令牌占位符。创建客户端后，请将弹窗中显示的一次性令牌替换此占位符；OpenCode 用户也可点“复制 OpenCode 配置”直接复制配置。",
 }
 var chineseTools = ToolsMessages{
 	SchemeGroup:             "终端配色",

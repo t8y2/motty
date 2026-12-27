@@ -2492,9 +2492,9 @@ var traditionalAISettings = AISettingsMessages{
 	MCPListenHost:               "監聽位址",
 	MCPListenHostDesc:           "HTTP MCP 服務綁定的 IP 位址；留空則僅監聽本機 127.0.0.1。",
 	MCPListenHostInvalidRow:     "不是可以監聽的 IP 位址，已恢復為上一個值。",
-	MCPListenHostWarning:        "將以明文 HTTP 暴露到本機之外，請僅在可信內網、隧道或 TLS 反向代理後使用。同機反向代理會使遠端請求呈迴環來源，遠端接入請始終使用命名用戶端權杖（motty mcp-serve --http-client <name> --all-hosts）。",
-	MCPListenHostRemoteURLFmt:   "遠端命名用戶端接入位址：%s",
-	MCPListenHostSpecificIPNote: "目前綁定的單網卡位址不接受桌面主權杖，請使用命名用戶端權杖（motty mcp-serve --http-client <name> --all-hosts）。",
+	MCPListenHostWarning:        "將以明文 HTTP 暴露到本機之外，請僅在可信內網、隧道或 TLS 反向代理後使用。同機反向代理會使遠端請求呈迴環來源；遠端用戶端需要命名用戶端權杖，除非已允許遠端使用桌面主權杖。",
+	MCPListenHostRemoteURLFmt:   "遠端 HTTP 接入位址：%s",
+	MCPListenHostSpecificIPNote: "遠端用戶端需要命名用戶端權杖，除非已開啟「允許遠端使用桌面主權杖」。",
 	MCPPortInvalidRow:           "不是可以監聽的連接埠，已恢復為上一個值。",
 	MCPPort:                     "HTTP 連接埠",
 	MCPPortDesc:                 "設定固定的本機連接埠；留空則自動選擇。",
@@ -2585,7 +2585,7 @@ var traditionalAISettings = AISettingsMessages{
 	MCPCopied:                   "已複製",
 	MCPCopyFailed:               "複製失敗",
 	MCPToken:                    "存取權杖",
-	MCPTokenDesc:                "用戶端必須攜帶它。重置後所有用戶端都會中斷。",
+	MCPTokenDesc:                "桌面主權杖可供本機用戶端使用；遠端使用需開啟遠端主權杖開關，通常建議建立範圍較小的用戶端權杖。重置主權杖後，所有用戶端都會中斷。",
 	MCPReset:                    "重置權杖",
 	MCPResetDone:                "權杖已重置",
 
@@ -2645,6 +2645,12 @@ var traditionalAISettings = AISettingsMessages{
 	MCPNamedClientAccessAsk:         "指令需核准",
 	MCPNamedClientAccessAll:         "全部允許",
 	MCPNamedClientInvalid:           "請輸入有效名稱，並至少選擇一台已授權主機。",
+
+	MCPRemoteHost:             "遠端存取 IP",
+	MCPRemoteHostDesc:         "選擇用戶端連線時使用的本機網卡位址；0.0.0.0 仍會在所有 IPv4 網卡監聽。",
+	MCPTemplateCopy:           "複製範本",
+	MCPTemplateCopyEntry:      "複製範本片段",
+	MCPNamedClientPreviewHint: "此預覽使用命名用戶端權杖佔位符。建立用戶端後，請以對話框顯示的一次性權杖替換此佔位符；OpenCode 使用者也可點選「複製 OpenCode 設定」直接複製設定。",
 }
 var traditionalTools = ToolsMessages{
 	SchemeGroup:             "終端機配色",

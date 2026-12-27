@@ -34,9 +34,12 @@ example, `http://127.0.0.1:17890/mcp`.
 
 ### Remote HTTP access
 
-Set **MCP listen address** to a non-loopback address to make the HTTP endpoint
-reachable from another computer. Motty keeps the desktop master token loopback-
-only by default. To use that token remotely, explicitly enable **Allow remote
+Set **MCP listen address** to `0.0.0.0` to listen on every IPv4 interface, then
+choose the advertised client-facing address under **Remote access IP**. This
+choice does not restrict which interfaces listen. When bound to a single
+non-loopback IP, that address is used as the remote endpoint. Motty keeps
+the desktop master token loopback-only by default. To use that token remotely,
+explicitly enable **Allow remote
 use of the desktop master token** and confirm the risk warning. The switch is
 off by default and does not make a loopback listener remote-reachable.
 

@@ -299,6 +299,8 @@ type AISettingsMessages struct {
 	AgentModeAllowAll               string
 	MCPListenHost                   string
 	MCPListenHostDesc               string
+	MCPRemoteHost                   string
+	MCPRemoteHostDesc               string
 	MCPListenHostInvalidRow         string
 	MCPListenHostWarning            string
 	MCPListenHostRemoteURLFmt       string
@@ -324,19 +326,21 @@ type AISettingsMessages struct {
 	MCPCommand                      string
 	MCPCopy                         string
 	MCPCopyEntry                    string
+	MCPTemplateCopy                 string
+	MCPTemplateCopyEntry            string
 	MCPEntryHintFmt                 string
 	MCPCopied                       string
 	MCPCopyFailed                   string
 	MCPToken                        string
 	MCPTokenDesc                    string
+	MCPCopyMasterToken              string
+	MCPCreateClientToken            string
 	MCPReset                        string
 	MCPResetDone                    string
 	MCPConfig                       string
 	MCPConfigDesc                   string
 	MCPCopyURL                      string
 	MCPCopyToken                    string
-	MCPCopyMasterToken              string
-	MCPCreateClientToken            string
 	MCPAntigravityHint              string
 	MCPClaudeHint                   string
 	MCPCursorHint                   string
@@ -354,6 +358,7 @@ type AISettingsMessages struct {
 	MCPZCodeHint                    string
 	MCPClientLabel                  string
 	MCPPreviewHint                  string
+	MCPNamedClientPreviewHint       string
 	MCPNamedClients                 string
 	MCPNamedClientsDesc             string
 	MCPNamedClientsNone             string

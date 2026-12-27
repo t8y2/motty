@@ -89,6 +89,8 @@ var (
 	hitAISetMCPRemoteMaster          = tree.ID(aiSettingsHits, "ai-set-mcp-remote-master")
 	hitAISetMCPPort                  = tree.ID(aiSettingsHits, "ai-set-mcp-port")
 	hitAISetMCPListenHost            = tree.ID(aiSettingsHits, "ai-set-mcp-listen-host")
+	hitAISetMCPRemoteHost            = tree.ID(aiSettingsHits, "ai-set-mcp-remote-host")
+	hitAISetMCPCreateClientToken     = tree.ID(aiSettingsHits, "ai-set-mcp-create-client-token")
 	hitAISetMCPCopyEntry             = tree.ID(aiSettingsHits, "ai-set-mcp-copy-entry")
 	hitAISetMCPCopy                  = tree.ID(aiSettingsHits, "ai-set-mcp-copy")
 	hitAISetMCPCopyURL               = tree.ID(aiSettingsHits, "ai-set-mcp-copy-url")
@@ -258,17 +260,20 @@ type aiSettingsUI struct {
 	modelsExpanded bool   // show all filtered models
 	// modelsStacked says the last paint put the models' filter and sort on
 	// rows of their own, the page being too narrow for both on one.
-	modelsStacked      bool
-	modelFilter        aiModelFilter
-	modelSort          aiModelSort
-	modelSearch        text.Editor
-	modelSearchLast    string
-	instructions       string
-	modelInput         text.Editor
-	stepsInput         text.Editor
-	mcpPortInput       text.Editor
-	mcpListenHostInput text.Editor
-	agentCmdInput      text.Editor
+	modelsStacked              bool
+	modelFilter                aiModelFilter
+	modelSort                  aiModelSort
+	modelSearch                text.Editor
+	modelSearchLast            string
+	instructions               string
+	modelInput                 text.Editor
+	stepsInput                 text.Editor
+	mcpPortInput               text.Editor
+	mcpListenHostInput         text.Editor
+	mcpRemoteHostChoice        string
+	mcpRemoteHostChoiceSetting string
+	mcpRemoteHostChoiceReady   bool
+	agentCmdInput              text.Editor
 	// Field handles are bound once before the page declares them.
 	modelSearchField, modelField, stepsField, mcpPortField, mcpListenHostField, agentCmdField ui.Field
 	// stepsEditing says the step field is being typed into; the stored setting
@@ -792,15 +797,23 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case state.aiAgentClick(id):
 	case id == hitAISetMCPCopy || id == hitAISetMCPCopyEntry:
 		entry := id == hitAISetMCPCopyEntry
-		if state.aiMCPConfigReady() && (!entry || cfg.mcpClient.serverPath() != "") {
-			state.aiCopyMCP(id, aiMCPConfig(cfg.mcpClient, state.aiMCPConfigURL(), state.ai.mcpToken, entry))
+		if state.aiMCPConfigPreviewReady() && (!entry || cfg.mcpClient.serverPath() != "") {
+			endpoint, token := state.aiMCPConfigPreviewURL(), "NAMED_CLIENT_TOKEN"
+			if state.aiMCPConfigPreviewCopyReady() {
+				token = state.ai.mcpToken
+			}
+			state.aiCopyMCP(id, aiMCPConfig(cfg.mcpClient, endpoint, token, entry))
 		}
 	case id == hitAISetMCPCopyURL:
-		if state.aiMCPConfigReady() {
-			state.aiCopyMCP(id, state.aiMCPConfigURL())
+		if state.aiMCPConfigPreviewReady() {
+			state.aiCopyMCP(id, state.aiMCPConfigPreviewURL())
 		}
 	case id == hitAISetMCPCopyToken:
-		state.aiCopyMCP(id, state.ai.mcpToken)
+		if state.aiMCPConfigReady() {
+			state.aiCopyMCP(id, state.ai.mcpToken)
+		}
+	case id == hitAISetMCPCreateClientToken:
+		state.openHTTPClientDialog("")
 	case id == hitAISetMCPReset:
 		if browserPlatform() {
 			if state.ai.settings.mcpEnabled && state.replaceWebToken(mcp.GenerateToken()) {
@@ -2227,6 +2240,16 @@ func (state *State) aiMCPConfigURL() string {
 	return state.aiMCPURL()
 }
 
+// aiMCPConfigPreviewURL keeps a useful, redacted example visible for an
+// explicitly bound remote listener even when the master token cannot be copied
+// for remote use. A named client token can use this endpoint.
+func (state *State) aiMCPConfigPreviewURL() string {
+	if remoteURL := state.aiMCPRemoteURL(); remoteURL != "" {
+		return remoteURL
+	}
+	return state.aiMCPURL()
+}
+
 // aiMCPRemoteURL is the non-loopback address shown separately for remote named
 // clients when listening beyond loopback.
 func (state *State) aiMCPRemoteURL() string {
@@ -2250,6 +2273,18 @@ func (state *State) aiMCPLocalReady() bool {
 func (state *State) aiMCPConfigReady() bool {
 	if state.ai.settings.allowRemoteMaster && state.ai.mcpRemoteAddr != "" {
 		return state.aiMCPReady()
+	}
+	return state.aiMCPLocalReady()
+}
+
+func (state *State) aiMCPConfigPreviewReady() bool {
+	return state.aiMCPReady() && state.aiMCPConfigPreviewURL() != ""
+}
+
+func (state *State) aiMCPConfigPreviewCopyReady() bool {
+	remoteURL := state.aiMCPRemoteURL()
+	if remoteURL != "" && remoteURL != state.aiMCPURL() {
+		return state.ai.settings.allowRemoteMaster && state.aiMCPReady()
 	}
 	return state.aiMCPLocalReady()
 }

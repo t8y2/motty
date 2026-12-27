@@ -1051,6 +1051,47 @@ func (state *State) aiMCPListenHostExposed() bool {
 	return mcpListenHostExposed(host)
 }
 
+func (state *State) aiMCPRemoteHostChoices() []string {
+	host := mcpEffectiveListenHost(state.ai.settings.mcpListenHost)
+	if state.ai.cfg.mcpListenHostEditing {
+		if parsed, err := parseMCPListenHost(state.ai.cfg.mcpListenHostInput.String()); err == nil {
+			host = mcpEffectiveListenHost(parsed)
+		}
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsUnspecified() {
+		return nil
+	}
+	return state.ai.mcpRemoteHostChoices(host, ip)
+}
+
+func (state *State) aiMCPRemoteHostLabel(host string) string { return host }
+
+func (state *State) declareAIMCPRemoteHostSelect() {
+	choices := state.aiMCPRemoteHostChoices()
+	if len(choices) == 0 {
+		return
+	}
+	cfg := &state.ai.cfg
+	if !cfg.mcpRemoteHostChoiceReady || cfg.mcpRemoteHostChoiceSetting != state.ai.settings.mcpRemoteHost {
+		cfg.mcpRemoteHostChoice = state.ai.settings.mcpRemoteHost
+		cfg.mcpRemoteHostChoiceSetting = state.ai.settings.mcpRemoteHost
+		cfg.mcpRemoteHostChoiceReady = true
+	}
+	selected := &cfg.mcpRemoteHostChoice
+	if !slices.Contains(choices, *selected) {
+		*selected = choices[0]
+		fallback := *selected
+		ui.After(func() { state.aiPut("ai.mcp.remote_host", fallback) })
+	}
+	combo := ui.Combobox(selected, choices, state.aiMCPRemoteHostLabel, state.messages.AISettings.MCPRemoteHost).
+		Width(220).
+		Hit(hitAISetMCPRemoteHost, state.messages.AISettings.MCPRemoteHost)
+	if combo.Changed() && *selected != state.ai.settings.mcpRemoteHost {
+		state.aiPut("ai.mcp.remote_host", *selected)
+	}
+}
+
 func (state *State) aiMCPListenHostWarning() string {
 	host := state.ai.settings.mcpListenHost
 	if state.ai.cfg.mcpListenHostEditing {
@@ -1151,10 +1192,10 @@ func (state *State) paintAIMCP(page *settingsPage) {
 	endpoint := m.MCPOff
 	if settings.mcpEnabled {
 		endpoint = m.MCPNotRunning
-		if url := state.aiMCPURL(); url != "" {
-			endpoint = url
-		} else if remoteURL := state.aiMCPRemoteURL(); remoteURL != "" {
+		if remoteURL := state.aiMCPRemoteURL(); remoteURL != "" {
 			endpoint = remoteURL
+		} else if url := state.aiMCPURL(); url != "" {
+			endpoint = url
 		}
 	}
 	endpointColor := pal.muted
@@ -1185,7 +1226,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 	// service, or a server the client starts itself.
 	page.group(m.MCPSecConnect, func() {
 		if browserPlatform() {
-			state.paintAIMCPConfig(page, endpoint, ready)
+			state.paintAIMCPConfig(page, endpoint, state.aiMCPConfigPreviewReady(), state.aiMCPConfigPreviewCopyReady())
 			return
 		}
 		via := &state.ai.cfg.mcpVia
@@ -1206,7 +1247,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			state.paintMCPConfigBlock(page, aiMCPConfigView{
 				title: m.MCPConfig, description: m.AgentConfigDesc,
 				client: &state.ai.cfg.agentClient, agent: true,
-				copyID: hitAISetAgentCopy, ready: true,
+				copyID: hitAISetAgentCopy, previewReady: true, copyReady: true,
 				preview: state.aiAgentPreview(),
 				lines:   &state.ai.cfg.agentPreviewLines,
 			})
@@ -1216,7 +1257,7 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		if ready && !configReady {
 			configStatus = m.MCPListenHostSpecificIPNote
 		}
-		state.paintAIMCPConfig(page, configStatus, configReady)
+		state.paintAIMCPConfig(page, configStatus, state.aiMCPConfigPreviewReady(), state.aiMCPConfigPreviewCopyReady())
 	})
 
 	// The two ways in have their own permissions, side by side so neither is
@@ -1259,6 +1300,11 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			page.mcpFrame(m.MCPListenHost, listenHostDescription, listenHostColor, func() {
 				state.declareAIMCPListenHostField()
 			})
+			if choices := state.aiMCPRemoteHostChoices(); len(choices) > 1 {
+				page.mcpFrame(m.MCPRemoteHost, m.MCPRemoteHostDesc, pal.muted, func() {
+					state.declareAIMCPRemoteHostSelect()
+				})
+			}
 			page.mcpFrame(m.MCPRemoteMaster, m.MCPRemoteMasterDesc, pal.muted, func() {
 				page.switchSlot(hitAISetMCPRemoteMaster, settings.allowRemoteMaster, false, m.MCPRemoteMaster)
 			})
@@ -1274,26 +1320,26 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			})
 		}
 		page.mcpFrame(m.MCPEndpoint, endpoint, endpointColor, func() {
-			page.mcpCopyButton(hitAISetMCPCopyURL, m.MCPCopyURL, !configReady)
+			page.mcpCopyButton(hitAISetMCPCopyURL, m.MCPCopyURL, !state.aiMCPConfigPreviewReady())
 		})
 		description, color := m.MCPTokenDesc, pal.muted
 		if state.ai.cfg.tokenReset {
 			description, color = m.MCPResetDone, pal.success
 		}
 		page.mcpFrame(m.MCPToken, description, color, func() {
-			// The desktop page has two distinct credentials; Web MCP keeps its
-			// existing token controls.
+			// Web MCP has one credential; the desktop service also offers scoped
+			// named-client tokens.
 			if page.width < 500 {
 				ui.Column().Gap(8).Children(func() {
 					if browserPlatform() {
 						page.mcpCopyButton(hitAISetMCPCopyToken, m.MCPCopyToken, !ready)
 					} else {
 						page.mcpCopyButton(hitAISetMCPCopyToken, m.MCPCopyMasterToken, !configReady)
-						if ready && state.aiMCPListenHostExposed() {
+						if state.aiMCPReady() && state.aiMCPListenHostExposed() {
 							page.button(hitAISetMCPCreateClientToken, m.MCPCreateClientToken, aiButtonOutline, false)
 						}
 					}
-					page.button(hitAISetMCPReset, m.MCPReset, aiButtonOutline, false)
+					page.button(hitAISetMCPReset, m.MCPReset, aiButtonOutline, browserPlatform() && !ready)
 				})
 				return
 			}
@@ -1302,11 +1348,11 @@ func (state *State) paintAIMCP(page *settingsPage) {
 					page.mcpCopyButton(hitAISetMCPCopyToken, m.MCPCopyToken, !ready)
 				} else {
 					page.mcpCopyButton(hitAISetMCPCopyToken, m.MCPCopyMasterToken, !configReady)
-					if ready && state.aiMCPListenHostExposed() {
+					if state.aiMCPReady() && state.aiMCPListenHostExposed() {
 						page.button(hitAISetMCPCreateClientToken, m.MCPCreateClientToken, aiButtonOutline, false)
 					}
 				}
-				page.button(hitAISetMCPReset, m.MCPReset, aiButtonOutline, false)
+				page.button(hitAISetMCPReset, m.MCPReset, aiButtonOutline, browserPlatform() && !ready)
 			})
 		})
 		if !browserPlatform() {

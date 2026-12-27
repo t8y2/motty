@@ -115,7 +115,7 @@ func (state *State) declareHTTPClientDialog() {
 					ui.Text(fmt.Sprintf("%s: %s", m.MCPNamedClientName, cfg.httpClientEditName)).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(state.pal.text)
 					ui.Wrap(m.MCPNamedClientReplaceWarning).FontSize(metrics.FontSizeS).Color(state.pal.danger).LineHeight(18)
 				}
-				scope := ui.Choice(&cfg.httpClientScope, httpClientScopeChoices, state.httpClientScopeLabel).Label(m.MCPNamedClientScope).FillWidth().Height(34)
+				scope := ui.Select(&cfg.httpClientScope, httpClientScopeChoices, state.httpClientScopeLabel).Label(m.MCPNamedClientScope).FillWidth().Height(34)
 				if scope.Changed() && cfg.httpClientScope == 1 && cfg.httpClientEditName == "" {
 					for _, host := range state.httpClientHostChoices() {
 						cfg.httpClientHostIDs = append(cfg.httpClientHostIDs, host.CatalogID)
@@ -138,7 +138,7 @@ func (state *State) declareHTTPClientDialog() {
 				}
 				access := cfg.httpClientAccess
 				accessChoices := []string{AgentModeReadOnly, AgentModeCommands, AgentModeAllowAll}
-				choice := ui.Choice(&access, accessChoices, state.httpClientAccessLabel).Label(m.MCPNamedClientAccess).FillWidth().Height(34)
+				choice := ui.Select(&access, accessChoices, state.httpClientAccessLabel).Label(m.MCPNamedClientAccess).FillWidth().Height(34)
 				if choice.Changed() {
 					ui.After(func() { cfg.httpClientAccess = access })
 				}
