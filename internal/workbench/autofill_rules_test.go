@@ -69,6 +69,69 @@ func TestAutofillConfirmationPerRule(t *testing.T) {
 	checkSession("", "otp")
 }
 
+func TestAutofillConfirmationRechecksRuleAndPrompt(t *testing.T) {
+	for _, change := range []string{
+		"unchanged", "renamed", "disabled", "deleted", "scope", "host", "action",
+		"shell", "endpoint", "disconnected", "ended", "input", "new prompt", "pending output",
+	} {
+		t.Run(change, func(t *testing.T) {
+			state, _ := totpTerminals(t)
+			session := &state.sessions[0]
+			term := session.term
+			shell := term.shell.(*fakeShell)
+			term.screen.Write([]byte("Select:"))
+			term.autofill.Retry(state.now())
+			state.scanAutofill(session)
+			if state.modal != modalAutofillConfirm || state.autofillRules.ask.rule.ID != "a" {
+				t.Fatal("expected confirmation for host A")
+			}
+			key := state.autofillRules.ask.rule.ApprovalKey()
+			var saved savedState
+			state.saveAutofillRules(&saved)
+			switch change {
+			case "renamed":
+				saved.Autofill[1].Name = "Renamed"
+			case "disabled":
+				saved.Autofill[1].Enabled = false
+			case "deleted":
+				saved.Autofill = nil
+			case "scope":
+				saved.Autofill[1].Scope = []string{"B"}
+			case "host":
+				session.host.Label = "B"
+			case "action":
+				saved.Autofill[1].Enter = false
+			case "shell":
+				term.shell = &fakeShell{}
+			case "endpoint":
+				session.endpoint.User = "other"
+			case "pending output":
+				term.rx = []byte("expired")
+			case "disconnected":
+				session.disconnected = true
+			case "ended":
+				term.ended = true
+			case "input":
+				term.autofill.Typed([]byte("x"))
+			case "new prompt":
+				term.screen.Write([]byte("\r\nSelect:"))
+			}
+			if change != "unchanged" {
+				state.restoreAutofill(saved)
+			}
+			state.clickAutofillConfirm(hitAutofillAllow)
+			wantApproval := change == "unchanged" || change == "renamed"
+			want := ""
+			if wantApproval {
+				want = "1\r"
+			}
+			if shell.typed() != want || term.shell.(*fakeShell).typed() != want || term.autofill.Allowed(key) != wantApproval {
+				t.Fatalf("original input %q, current input %q, approved %v", shell.typed(), term.shell.(*fakeShell).typed(), term.autofill.Allowed(key))
+			}
+		})
+	}
+}
+
 func TestAutofillApprovalStaysLocal(t *testing.T) {
 	state := &State{}
 	state.restoreAutofill(savedState{Autofill: []savedAutofill{
