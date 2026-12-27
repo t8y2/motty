@@ -322,6 +322,7 @@ var TraditionalMessages = Messages{
 	CommandPaletteTitle:       "指令面板",
 	CommandPalettePlaceholder: "輸入指令",
 	CommandPaletteEmpty:       "沒有符合的指令",
+	CommandChooseConnection:   "新分頁：選擇連線",
 	CommandSwitchSessionFmt:   "切換到 %s",
 	NewWindow:                 "新增視窗",
 

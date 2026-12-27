@@ -322,6 +322,7 @@ var EnglishMessages = Messages{
 	CommandPaletteTitle:       "Command Palette",
 	CommandPalettePlaceholder: "Type a command",
 	CommandPaletteEmpty:       "No matching commands",
+	CommandChooseConnection:   "New tab: Choose a connection",
 	CommandSwitchSessionFmt:   "Switch to %s",
 	NewWindow:                 "New Window",
 

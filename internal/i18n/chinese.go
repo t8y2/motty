@@ -322,6 +322,7 @@ var ChineseMessages = Messages{
 	CommandPaletteTitle:       "命令面板",
 	CommandPalettePlaceholder: "输入命令",
 	CommandPaletteEmpty:       "没有匹配的命令",
+	CommandChooseConnection:   "新标签页：选择连接",
 	CommandSwitchSessionFmt:   "切换到 %s",
 	NewWindow:                 "新建窗口",
 

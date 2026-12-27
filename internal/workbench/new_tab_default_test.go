@@ -26,6 +26,32 @@ func TestNewTabOnlyLocalTerminal(t *testing.T) {
 	}
 }
 
+func TestNewTabKeyboardPickerBypassesDefaultHost(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.newTabHostID = state.hosts[0].CatalogID
+	press := func(action shortcutAction) gfx.EventResult {
+		chord := state.shortcuts.chords.Chord(action)
+		return state.Shortcut(gfx.KeyEvent{Modifiers: chord.Modifiers, Text: string(chord.Char)})
+	}
+	if result := press(shortcutNewTab); !result.Handled || len(state.sessions) != 1 || state.sessions[0].host.CatalogID != state.newTabHostID {
+		t.Fatal("New Tab should still open the default host")
+	}
+	if result := press(shortcutCommandPalette); !result.Handled || result.Focus != hitCommandPaletteSearch {
+		t.Fatal("the palette shortcut did not focus search")
+	}
+	setCommandPaletteQuery(state, "choose a connection")
+	enter := gfx.KeyEvent{Target: hitCommandPaletteSearch, Key: gfx.KeyEnter}
+	if result := state.Key(enter); !result.Handled || state.modal != modalCommandPalette || !state.commandPalette.connect || len(state.sessions) != 1 {
+		t.Fatal("the command should open the picker without connecting")
+	}
+	other := state.hosts[1]
+	setCommandPaletteQuery(state, other.Label)
+	state.Key(enter)
+	if state.modal != modalNone || len(state.sessions) != 2 || state.sessions[1].host.CatalogID != other.CatalogID || state.newTabHostID != state.hosts[0].CatalogID {
+		t.Fatal("choosing another connection should not change the default")
+	}
+}
+
 func TestNewTabDefaultHost(t *testing.T) {
 	options := testOptions(t)
 	state := newTestState(t, options)

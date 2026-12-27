@@ -2925,6 +2925,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		state.openPinnedSFTPTab()
 	case id == hitPinnedSFTPClose:
 		state.closePinnedSFTPTab()
+	case id == hitCommandChooseConnection && !state.terminalOnly:
+		state.openConnectPicker()
+		state.pendingFocus = hitCommandPaletteSearch
 	case id == hitCommandPaletteSFTP:
 		state.openSFTPFromCommandPalette()
 	case id == hitWorkspaces:

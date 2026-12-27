@@ -147,6 +147,7 @@ type Messages struct {
 	CommandPaletteTitle       string
 	CommandPalettePlaceholder string
 	CommandPaletteEmpty       string
+	CommandChooseConnection   string
 	CommandSwitchSessionFmt   string
 	NewWindow                 string
 
