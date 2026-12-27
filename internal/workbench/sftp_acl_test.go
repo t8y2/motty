@@ -103,7 +103,7 @@ func TestSFTPNFSACLDialog(t *testing.T) {
 	}
 	clickPaintedHit(t, driver, hitACLAdd)
 	state.submitSFTPDialog(view)
-	if view.acl.problem == "" || view.acl.edit == nil {
+	if view.acl.edit == nil || view.acl.edit.warning != nfsACEBadName {
 		t.Fatal("empty principal was accepted")
 	}
 	view.dialogEditor2.Insert("1000")

@@ -144,6 +144,7 @@ type nfsACLDialog struct {
 	entries, original []nfsACE
 	edit              *nfsACEEditor
 	problem           string
+	selectionText     string // Text the selection's byte offsets refer to.
 	saved             bool
 	applied           bool
 	list              ui.ListState
@@ -269,12 +270,23 @@ func (state *State) pumpACL(view *sftpView) {
 	}
 }
 
+// Keep the last validation result with the draft, not its translation.
+type nfsACEWarning uint8
+
+const (
+	_ nfsACEWarning = iota
+	nfsACEBadName
+	nfsACEBadRights
+	nfsACEBadFlags
+)
+
 type nfsACEEditor struct {
 	index     int
 	who, kind string
 	inherited bool
 	flags     [len(nfsInheritance)]bool
 	rights    [len(nfsRights)]bool
+	warning   nfsACEWarning
 }
 
 // Reopening a rule and pressing Done must not rewrite the server's flag
