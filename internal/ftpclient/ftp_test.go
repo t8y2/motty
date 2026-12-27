@@ -39,7 +39,7 @@ type fakeServer struct {
 	deleted   []string
 	made      []string
 	renamed   [][2]string
-	quit      bool
+	quit      chan struct{}
 	noMLSD    bool
 	noTLS     bool // leave AUTH TLS out of FEAT
 	refuseTLS bool // advertise it in FEAT, then answer AUTH TLS with 500
@@ -170,11 +170,9 @@ func (server *fakeServer) handle(conn net.Conn) {
 			server.mu.Unlock()
 			say("200 ok")
 		case "QUIT":
-			// The flag goes up before the reply, so a client that reads the 221
-			// and closes sees the session it ended.
-			server.mu.Lock()
-			server.quit = true
-			server.mu.Unlock()
+			if server.quit != nil {
+				close(server.quit)
+			}
 			say("221 bye")
 			return
 		case "PWD":
@@ -534,6 +532,7 @@ func TestClientFallsBackToPASVWhenEPSVIsRefused(t *testing.T) {
 
 func TestClientListsReadsWritesAndEdits(t *testing.T) {
 	server := newFakeServer(t)
+	server.quit = make(chan struct{})
 	client := server.dial(t, Config{TLS: TLSOff})
 
 	if cwd, err := client.Getwd(); err != nil || cwd != "/" {
@@ -645,11 +644,15 @@ func TestClientListsReadsWritesAndEdits(t *testing.T) {
 	if err := client.Close(); err != nil {
 		t.Fatal(err)
 	}
-	server.mu.Lock()
-	quit := server.quit
-	server.mu.Unlock()
-	if !quit {
+	if !client.Done() {
 		t.Fatal("Close left the session open")
+	}
+	// Close writes QUIT without waiting for 221. The pipe can return from
+	// Write before the server goroutine has handled the command.
+	select {
+	case <-server.quit:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not receive QUIT on idle close")
 	}
 }
 
