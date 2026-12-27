@@ -31,8 +31,9 @@ type terminalInputGuard struct {
 	active         bool
 	known          bool
 	prefix         string
-	eraseRequested bool   // the last key requested erasing the entire known line
-	pendingEcho    rune   // first character of this edit until echoed at the input start
+	eraseRequested bool // the last key requested erasing the entire known line
+	pendingEcho    rune // first character of this edit until echoed at the input start
+	promptLeft     string
 	promptRow      string // original row including a right prompt, if present
 	smartQuote     rune
 	dismissed      bool
@@ -61,7 +62,7 @@ type terminalInputConfirmation struct {
 func (g *terminalInputGuard) start() {
 	g.epoch++
 	g.eraseRequested, g.pendingEcho = false, 0
-	g.promptRow = ""
+	g.promptLeft, g.promptRow = "", ""
 	g.active, g.known, g.prefix, g.smartQuote, g.trackChild = false, true, "", 0, false
 	g.childPrompt = ""
 }

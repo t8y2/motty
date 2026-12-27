@@ -392,9 +392,9 @@ func (t *terminal) erasedPromptRestored() bool {
 	// A right prompt keeps the general input check pending. Only an
 	// explicit Locate with a matching echo may use the saved row instead.
 	before, full, ok := t.screen.LiveCursorRow()
-	return ok && t.folderIntegrationSeen && t.promptReturned && t.knownPrompt != "" &&
-		full == t.inputGuard.promptRow && strings.TrimSpace(before) == t.knownPrompt &&
-		!cmdhistory.PasswordPrompt(full) && t.screen.InputEmptyIgnoringRightPrompt()
+	return ok && t.folderIntegrationSeen && t.promptReturned && strings.TrimSpace(before) != "" &&
+		full == t.inputGuard.promptRow && before == t.inputGuard.promptLeft &&
+		!cmdhistory.PasswordPrompt(full) && t.screen.AtInputStart()
 }
 
 // terminalDirectoryForLocate returns the live directory reported by the
@@ -554,7 +554,8 @@ func (state *State) waitForErasedLocate(view *sftpView) bool {
 		}
 		current, ok := state.sftpSession(view)
 		if !ok || current.ID != state.activeSessionID || current.term != t ||
-			view.path != dir || view.navigationID != nav || view.worker != worker || view.dialogOpen() {
+			view.path != dir || view.navigationID != nav || view.worker != worker ||
+			view.dialogOpen() || !state.canRefreshDockedSFTPView(current, view) {
 			return
 		}
 		if t.takeOutput != nil {

@@ -953,6 +953,9 @@ func (state *State) configureTerminal(session *Session) {
 	session.term.screen.SetPromptReady(func() {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			t := current.term
+			// Even a redraw can move the input start. An erase acknowledged
+			// at the previous marker no longer authorizes Locate.
+			t.inputGuard.eraseRequested = false
 			t.execPromptReadyChunk = true
 			t.promptReady = t.promptStarted && !t.promptDirty && t.commandReporting && t.submittedLines == 0
 			promptOnlyIdle := !t.promptDirty && t.folderIntegrationSeen && !t.commandReporting && t.promptStarted
@@ -1647,11 +1650,14 @@ func (t *terminal) configureIdleKeepAlive(session *Session) {
 	t.idleConsole = idleKeepAliveConsole(session)
 }
 
-// adoptIdleClock restarts this shell's idle measurement in a new window's clock
-// after a tab moves between windows, whose monotonic origins differ.
+// Restart both quiet intervals when a live shell moves between windows.
+// An output timestamp from the old window can be in the new clock's future.
 func (t *terminal) adoptIdleClock() {
 	if t.clock != nil {
 		t.idleLastInput = t.clock()
+		if t.shell != nil {
+			t.lastShellOutput = t.idleLastInput
+		}
 	}
 }
 
@@ -1719,8 +1725,8 @@ func (t *terminal) noteShellInput(p []byte) {
 	}
 	// Only the untouched prompt can identify a right-hand segment. Remember
 	// its whole row so a later erase cannot hide a changed prompt or suffix.
-	if t.promptReady && t.execInputSawText && t.screen.InputEmptyIgnoringRightPrompt() {
-		_, t.inputGuard.promptRow, _ = t.screen.LiveCursorRow()
+	if t.promptReady && t.execInputSawText && t.screen.FreshRightPrompt() {
+		t.inputGuard.promptLeft, t.inputGuard.promptRow, _ = t.screen.LiveCursorRow()
 	}
 	t.inputGuard.observe(p)
 	atPrompt := t.promptReady

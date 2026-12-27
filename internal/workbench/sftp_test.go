@@ -2927,8 +2927,58 @@ func TestSFTPLocateWithRightPrompt(t *testing.T) {
 	}
 }
 
+func TestSFTPLocateAfterZLELineInit(t *testing.T) {
+	// When the theme replaces PS1, Zsh's zle-line-init sends the input
+	// marker after both sides of the prompt have already been painted.
+	const right = "\x1b7\x1b[999C\x1b[5DRIGHT\x1b8"
+	for _, tc := range []struct {
+		name, suffix string
+		want         bool
+	}{
+		{"first prompt", right, true},
+		{"changed theme", right, true},
+		{"prefilled input", "\x1b7pending\x1b8" + right, false},
+		{"short suffix", "\x1b7\x1b[5Ctext\x1b8", false},
+		{"new input marker", right, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, session, fake, _ := openTestSFTP(t)
+			shell := fake.shell(t)
+			now := time.Second
+			state.options.Now = func() time.Duration { return now }
+			if tc.name == "changed theme" {
+				seedIdlePrompt(t, state, session, shell)
+			}
+			ready := folderSyncMarker(session, "B")
+			shell.say(folderSyncMarker(session, "C") + folderSyncMarker(session, "A") +
+				"\r\x1b[2Ktheme% " + tc.suffix + ready)
+			state.Wake()
+			if session.term.pasteInputEmpty() {
+				t.Fatal("an existing suffix must still block queued paste")
+			}
+			state.typed(session, []byte("x"))
+			shell.say("x")
+			state.Wake()
+			state.typed(session, []byte("\x7f"))
+			shell.say("\b \b")
+			state.Wake()
+			if tc.name == "new input marker" {
+				shell.say(ready)
+				state.Wake()
+			}
+			now += time.Second
+			if got := state.terminalLocateReady(session); got != tc.want {
+				t.Fatalf("ready = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSFTPLocateWaitsForErasedPrompt(t *testing.T) {
-	for _, change := range []string{"none", "new input", "queued output", "new prompt", "new listing", "switch tab"} {
+	for _, change := range []string{
+		"none", "moved window", "new input", "queued output", "new prompt", "new listing",
+		"switch tab", "path edit", "menu", "bookmarks", "drop",
+	} {
 		t.Run(change, func(t *testing.T) {
 			state, session, fake, remote := openTestSFTP(t)
 			shell := fake.shell(t)
@@ -2941,6 +2991,10 @@ func TestSFTPLocateWaitsForErasedPrompt(t *testing.T) {
 			state.typed(session, []byte("\x15"))
 			shell.say("\b\x1b[K")
 			state.Wake()
+			if change == "moved window" {
+				now = 0 // The destination window's clock just started.
+				state.configureTerminal(session)
+			}
 			// The web event loop schedules timers in whole milliseconds.
 			now += 100*time.Millisecond + 500*time.Microsecond
 			var retry func()
@@ -2969,13 +3023,21 @@ func TestSFTPLocateWaitsForErasedPrompt(t *testing.T) {
 				waitSFTP(t, state, session, func(v *sftpView) bool { return len(v.prefetching) == 0 })
 			case "switch tab":
 				state.activeSessionID = 0
+			case "path edit":
+				session.files.pathEditing = true
+			case "menu":
+				state.sftpMenu = sftpMenu{open: true, session: session.ID}
+			case "bookmarks":
+				session.files.bookmarksOpen = true
+			case "drop":
+				session.files.dropping = true
 			}
 			before = folderSyncInput(shell)
 			reads := remote.readCount(session.files.path)
 			now += aiPromptQuiet - 100*time.Millisecond
 			retry()
 			waitSFTP(t, state, session, func(v *sftpView) bool { return !v.busy })
-			if change == "none" {
+			if change == "none" || change == "moved window" {
 				before += "builtin cd -- '/home/test'\r"
 				reads++
 			}
