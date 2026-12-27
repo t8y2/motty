@@ -74,7 +74,7 @@ func TestAltScreenExitKeyClearsPromptDirtyForCompletionAndExec(t *testing.T) {
 		now += 100 * time.Millisecond
 
 		state.typed(session, []byte("q"))
-		shell.say("\x1b[?1049l[root@host ~]# ")
+		shell.say("\x1b[?1049l\r\n[root@host ~]# ")
 		state.Wake()
 		now += aiPromptQuiet + 100*time.Millisecond
 
@@ -188,7 +188,7 @@ func TestAltScreenExitKeyClearsPromptDirtyForCompletionAndExec(t *testing.T) {
 		state.Wake()
 
 		state.typed(session, []byte("q"))
-		shell.say("\x1b[?1049l[root@host ~]# ")
+		shell.say("\x1b[?1049l\r\n[root@host ~]# ")
 		state.Wake()
 
 		if !tr.promptDirty || !tr.execPendingText {
@@ -282,6 +282,72 @@ func TestAltScreenExitKeyClearsPromptDirtyForCompletionAndExec(t *testing.T) {
 		if !w.term.inputGuard.active || !w.state.completionEligible(session) {
 			t.Fatalf("after busybox top q + quiet: guard=%v eligible=%v; want true, true",
 				w.term.inputGuard.active, w.state.completionEligible(session))
+		}
+	})
+
+	t.Run("cursor show hide redraw split across reads keeps input pending until exit prompt", func(t *testing.T) {
+		state, shell := assistantTestSession(t, &scriptedModel{turn: func(int, llm.Request) []llm.Event { return textTurn("ok") }})
+		session := &state.sessions[0]
+		tr := session.term
+		now := time.Second
+		state.options.Now = func() time.Duration { return now }
+		tr.integrated = false
+		tr.commandReporting = false
+		tr.folderIntegrationSeen = false
+		tr.promptStarted, tr.promptReady, tr.promptDirty, tr.submittedLines = false, false, false, 0
+
+		shell.say("[root@host ~]# ")
+		state.Wake()
+		state.typed(session, []byte("top\r"))
+		shell.say("\x1b[?1h\x1b=\x1b[?25l\x1b[Htop - 07:04:00")
+		state.Wake()
+
+		state.typed(session, []byte("q"))
+
+		// Read 1: lone cursor-show redraw while AppCursorKeys/AppKeypad stay on.
+		shell.say("\x1b[?25h")
+		state.Wake()
+		if !tr.promptDirty || !tr.execPendingText {
+			t.Fatalf("after lone cursor-show redraw: dirty=%v pendingText=%v; want true, true",
+				tr.promptDirty, tr.execPendingText)
+		}
+		if _, err := state.beginExec(tools.TerminalExecArgs{Command: "echo ok"}); err == nil || !strings.Contains(err.Error(), "unfinished input") {
+			t.Fatalf("beginExec after lone cursor-show redraw = %v; want unfinished input error", err)
+		}
+
+		// Read 2: cursor hidden again as top keeps redrawing.
+		shell.say("\x1b[?25l\x1b[Htop - 07:04:01")
+		state.Wake()
+		if !tr.promptDirty || !tr.execPendingText {
+			t.Fatalf("after cursor-hide redraw: dirty=%v pendingText=%v; want true, true",
+				tr.promptDirty, tr.execPendingText)
+		}
+		if _, err := state.beginExec(tools.TerminalExecArgs{Command: "echo ok"}); err == nil || !strings.Contains(err.Error(), "unfinished input") {
+			t.Fatalf("beginExec after cursor-hide redraw = %v; want unfinished input error", err)
+		}
+
+		// Read 3: app keys disabled and cursor shown, but prompt has not returned yet.
+		shell.say("\x1b[?1l\x1b>\x1b[24;1H\r\n\x1b[?12l\x1b[?25h\x1b[K")
+		state.Wake()
+		if !tr.promptDirty || !tr.execPendingText {
+			t.Fatalf("after exit before prompt returned: dirty=%v pendingText=%v; want true, true",
+				tr.promptDirty, tr.execPendingText)
+		}
+		if _, err := state.beginExec(tools.TerminalExecArgs{Command: "echo ok"}); err == nil || !strings.Contains(err.Error(), "unfinished input") {
+			t.Fatalf("beginExec before prompt returned = %v; want unfinished input error", err)
+		}
+
+		// Read 4: clean shell prompt returns.
+		shell.say("[root@host ~]# ")
+		state.Wake()
+		now += aiPromptQuiet + 100*time.Millisecond
+		if tr.promptDirty || tr.execPendingText {
+			t.Fatalf("after clean prompt returned: dirty=%v pendingText=%v; want false, false",
+				tr.promptDirty, tr.execPendingText)
+		}
+		exec, err := state.beginExec(tools.TerminalExecArgs{Command: "echo ok"})
+		if err != nil || exec == nil || !exec.sent {
+			t.Fatalf("beginExec after clean prompt returned = %v, %v; want sent", exec, err)
 		}
 	})
 

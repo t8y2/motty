@@ -931,7 +931,10 @@ func (state *State) configureTerminal(session *Session) {
 		if current, ok := state.sessionByIDPointer(sessionID); ok && current.term != nil {
 			t := current.term
 			t.execPromptReadyChunk = true
-			t.clearCleanAltExit(false)
+			if t.execNewPrompt && !t.screen.Modes().AltScreen {
+				t.execInFullScreen = false
+			}
+			t.clearCleanAltExit(false, !t.screen.Modes().AltScreen && (t.execNewPrompt || !t.fullScreenMode()))
 			t.promptReady = t.promptStarted && !t.promptDirty && t.commandReporting && t.submittedLines == 0
 			promptOnlyIdle := !t.promptDirty && t.folderIntegrationSeen && !t.commandReporting && t.promptStarted
 			if t.promptReady || promptOnlyIdle || t.execNewPrompt {
@@ -2592,13 +2595,16 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	fullScreen := t.fullScreenMode()
 	if fullScreen != t.execInFullScreen {
 		if t.execInFullScreen && !fullScreen {
-			t.clearCleanAltExit(leftAlt)
+			t.execInFullScreen = false
+			t.clearCleanAltExit(leftAlt, !t.commandReporting && t.atCleanNestedPrompt())
 		} else if !t.execInFullScreen && fullScreen {
 			t.execAltExit = altExitNone
 			t.execLeftAltAfterInput = false
 			t.execDirtyBeforeAlt = t.promptDirty || t.execPendingText
+			t.execInFullScreen = true
 		}
-		t.execInFullScreen = fullScreen
+	} else if !fullScreen && t.execAltExit == altExitArmed && !t.commandReporting && t.atCleanNestedPrompt() {
+		t.clearCleanAltExit(leftAlt, true)
 	}
 	// Unrelated output (such as a window-title OSC or BEL) must never clear
 	// execInputPending or execPendingText while user input may still be

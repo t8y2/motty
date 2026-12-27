@@ -826,23 +826,42 @@ const (
 )
 
 // fullScreenMode reports whether the terminal is in the alternate screen or in
-// a full-screen program on the main buffer that hides the cursor while enabling
-// application cursor/keypad mode (such as procps top).
+// a main-buffer full-screen program (such as procps top) that hides the cursor
+// while enabling application cursor/keypad mode. Once entered, a main-buffer
+// full-screen session stays active until both application cursor and keypad
+// modes are disabled (or the owning shell reports a new prompt), so a lone
+// cursor-show redraw cannot release unfinished-input guards early.
 func (t *terminal) fullScreenMode() bool {
 	m := t.screen.Modes()
-	return m.AltScreen || (!m.CursorVisible && (m.AppCursorKeys || m.AppKeypad) && (t.commandActive || t.submittedLines > 0))
+	if m.AltScreen {
+		return true
+	}
+	if !m.AppCursorKeys && !m.AppKeypad {
+		return false
+	}
+	if !t.commandActive && t.submittedLines <= 0 {
+		return false
+	}
+	if t.execInFullScreen {
+		return true
+	}
+	return !m.CursorVisible
 }
 
 // clearCleanAltExit settles input debt produced solely by a recognized
 // full-screen exit key/chord (such as q in top/less or Ctrl-B d in tmux) once
-// full-screen mode has actually exited with no trailing typeahead and no dirty
-// state carried in from before full-screen mode began.
-func (t *terminal) clearCleanAltExit(leftAlt bool) {
+// full-screen mode has exited and the shell prompt is confirmed idle, with no
+// trailing typeahead and no dirty state carried in from before full-screen mode
+// began.
+func (t *terminal) clearCleanAltExit(leftAlt, promptConfirmed bool) {
 	if t.fullScreenMode() || t.execAltExit != altExitArmed {
 		return
 	}
 	if leftAlt {
 		t.execLeftAltAfterInput = true
+	}
+	if !promptConfirmed {
+		return
 	}
 	t.execAltExit = altExitNone
 	clear := !t.execDirtyBeforeAlt
