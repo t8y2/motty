@@ -1058,3 +1058,38 @@ func TestMasterLoopbackOnlyAllowsLocalMasterAndRemoteNamedClient(t *testing.T) {
 		t.Fatalf("remote unknown token: got %d want 401", rec.Code)
 	}
 }
+
+func TestClientResolverDistinguishesTemporaryUnavailability(t *testing.T) {
+	namedToken := "remote." + GenerateToken()
+	s, err := New(Config{
+		Token:       testToken,
+		Gate:        func() gate.Gate { return okGate(&fakeBackend{}) },
+		AllowRemote: true,
+		ClientResolver: func(token string) ClientResolution {
+			if token == namedToken {
+				return ClientResolution{Valid: true, Unavailable: true}
+			}
+			return ClientResolution{}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "http://192.168.1.10:17890"+Path, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req.Host = "192.168.1.10:17890"
+	req.RemoteAddr = "192.168.1.50:51234"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+namedToken)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("temporarily unavailable named client: got %d, want 503 (%s)", rec.Code, rec.Body.String())
+	}
+
+	req.Header.Set("Authorization", "Bearer "+"unknown."+GenerateToken())
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unknown named client: got %d, want 401 (%s)", rec.Code, rec.Body.String())
+	}
+}

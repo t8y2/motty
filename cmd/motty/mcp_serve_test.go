@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/json"
 	"flag"
 	"path/filepath"
 	"slices"
@@ -42,6 +41,9 @@ func TestRunMCPServeAllHostsFlagValidation(t *testing.T) {
 	if err := db.SetSetting("ai.mcp.token", mcp.GenerateToken()); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.SetSetting("ai.mcp.enabled", "on"); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.SetSetting("ai.mcp.mode", "allow-all"); err != nil {
 		t.Fatal(err)
 	}
@@ -57,9 +59,9 @@ func TestRunMCPServeAllHostsFlagValidation(t *testing.T) {
 		t.Fatalf("neither --all-hosts nor --host: exit %d, want 1", code)
 	}
 
-	// --http-client with --all-hosts succeeds and persists all_hosts: true.
-	if code := runMCPServe([]string{"--data-dir", dir, "--http-client", "ops", "--all-hosts", "--access", "allow-all", "--allow-shell"}); code != 0 {
-		t.Fatalf("--http-client --all-hosts: exit %d, want 0", code)
+	// An all-hosts grant must not be issued until at least one host is open to agents.
+	if code := runMCPServe([]string{"--data-dir", dir, "--http-client", "ops", "--all-hosts", "--access", "allow-all", "--allow-shell"}); code != 1 {
+		t.Fatalf("--http-client --all-hosts without agent hosts: exit %d, want 1", code)
 	}
 
 	db, err = store.Open(aiDatabasePath(dir))
@@ -67,20 +69,8 @@ func TestRunMCPServeAllHostsFlagValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	record, ok, err := db.Setting("ai.mcp.http.client.ops")
-	if err != nil || !ok {
-		t.Fatalf("missing client grant: ok=%v err=%v", ok, err)
-	}
-	var parsed struct {
-		AllHosts   bool     `json:"all_hosts"`
-		Hosts      []string `json:"hosts"`
-		AllowShell bool     `json:"shell"`
-	}
-	if err := json.Unmarshal([]byte(record), &parsed); err != nil {
-		t.Fatal(err)
-	}
-	if !parsed.AllHosts || len(parsed.Hosts) != 0 || !parsed.AllowShell {
-		t.Fatalf("unexpected grant record: %s", record)
+	if record, ok, err := db.Setting("ai.mcp.http.client.ops"); err != nil || ok || record != "" {
+		t.Fatalf("issued grant without an authorized host: record=%q ok=%v err=%v", record, ok, err)
 	}
 }
 

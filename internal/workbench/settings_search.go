@@ -949,11 +949,13 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsMCP, ai.MCPSecService, ai.MCPSecService, "")
 	if !browserPlatform() {
 		row(settingsMCP, ai.MCPListenHost, ai.MCPListenHostDesc)
+		row(settingsMCP, ai.MCPRemoteMaster, ai.MCPRemoteMasterDesc)
 		row(settingsMCP, ai.MCPPort, ai.MCPPortDesc)
 	}
 	row(settingsMCP, ai.MCPEndpoint, "")
 	row(settingsMCP, ai.MCPToken, ai.MCPTokenDesc)
 	if !browserPlatform() {
+		row(settingsMCP, ai.MCPNamedClients, ai.MCPNamedClientsDesc)
 		// The folder serves the HTTP server's transfers; its name alone heads the
 		// page's row, and the server's name finds it too.
 		group(settingsMCP, ai.MCPTransferDirectory, ai.MCPTransferDirectory, ai.MCPTransferDirectoryDesc+" HTTP MCP")

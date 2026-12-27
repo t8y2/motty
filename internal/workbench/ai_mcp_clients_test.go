@@ -267,7 +267,7 @@ func TestHTTPAgentClients(t *testing.T) {
 	id = open()
 	active = hub.clients.active["ops"].backend.findJob(id)
 	hub.Remove(state)
-	request(opsToken, sid, "tools/list", "{}", 401)
+	request(opsToken, sid, "tools/list", "{}", 503)
 	select {
 	case <-active.done:
 	case <-time.After(time.Second):
@@ -283,4 +283,68 @@ func TestHTTPAgentClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	request(replacement, "", "tools/list", "{}", 401)
+}
+
+func TestHTTPAgentClientResolverReportsTemporaryUnavailable(t *testing.T) {
+	w := newAgentWorld(t)
+	saveAgentState(t, w, true)
+	db, err := store.Open(w.options.AIDatabasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	set := func(key, value string) {
+		t.Helper()
+		if err := db.SetSetting(key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("ai.mcp.enabled", "on")
+	set("ai.mcp.mode", AgentModeAllowAll)
+	hub := NewAIHub(w.options.AIDatabasePath)
+	defer hub.Close()
+	state := newTestState(t, Options{
+		StatePath: w.options.StatePath, KnownHostsPath: w.options.KnownHostsPath,
+		AIStorePath: w.options.AIDatabasePath, Keystore: w.keys,
+	})
+	hub.Add(state, nil)
+	if err := hub.Reconfigure(); err != nil {
+		t.Fatal(err)
+	}
+
+	options := w.options
+	options.AllHosts = true
+	options.AccessLimit = AgentModeReadOnly
+	token, err := ConfigureHTTPClient(options, "resolver", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolution := hub.clients.resolveClient(token)
+	if !resolution.Valid || resolution.Unavailable || resolution.Server == nil {
+		t.Fatalf("available client resolution = %#v", resolution)
+	}
+	if resolution := hub.clients.resolveClient(token + "x"); resolution.Valid {
+		t.Fatalf("invalid client token resolved as %#v", resolution)
+	}
+
+	state.appProtection = &applicationProtection{}
+	state.appProtection.locked.Store(true)
+	resolution = hub.clients.resolveClient(token)
+	if !resolution.Valid || !resolution.Unavailable || resolution.Server != nil {
+		t.Fatalf("locked application resolution = %#v", resolution)
+	}
+	state.appProtection.locked.Store(false)
+
+	hub.Remove(state)
+	resolution = hub.clients.resolveClient(token)
+	if !resolution.Valid || !resolution.Unavailable || resolution.Server != nil {
+		t.Fatalf("client without a window resolution = %#v", resolution)
+	}
+
+	if _, err := ConfigureHTTPClient(options, "resolver", true); err != nil {
+		t.Fatal(err)
+	}
+	if resolution := hub.clients.resolveClient(token); resolution.Valid {
+		t.Fatalf("revoked client resolved as %#v", resolution)
+	}
 }

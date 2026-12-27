@@ -197,6 +197,19 @@ func TestProvidersModelsSettings(t *testing.T) {
 	if v, ok, _ := s.Setting("k"); !ok || v != "v2" {
 		t.Fatal(v)
 	}
+	if err := s.SetSetting("ai.mcp.http.client.alpha", "one"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSetting("ai.mcp.http.client.beta", "two"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSetting("ai.mcp.httpXclient.unrelated", "three"); err != nil {
+		t.Fatal(err)
+	}
+	clients, err := s.SettingsWithPrefix("ai.mcp.http.client.")
+	if err != nil || len(clients) != 2 || clients["ai.mcp.http.client.alpha"] != "one" || clients["ai.mcp.http.client.beta"] != "two" {
+		t.Fatalf("SettingsWithPrefix() = %#v, %v", clients, err)
+	}
 	// cascade
 	if err := s.DeleteProvider("p1"); err != nil {
 		t.Fatal(err)

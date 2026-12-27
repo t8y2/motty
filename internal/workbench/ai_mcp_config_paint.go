@@ -153,7 +153,7 @@ func (state *State) paintAIMCPConfig(page *settingsPage, endpoint string, ready 
 	}
 	preview := endpoint // The off / not-running state, not a runnable example.
 	if ready {
-		preview = aiMCPConfig(cfg.mcpClient, state.aiMCPURL(), "********", false)
+		preview = aiMCPConfig(cfg.mcpClient, state.aiMCPConfigURL(), "********", false)
 	}
 	page.separator()
 	state.paintMCPConfigBlock(page, aiMCPConfigView{

@@ -471,6 +471,11 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		add("mcp_enabled", a.MCPEnable, live.mcpEnabled, defaults.mcpEnabled)
 		section = a.MCPSecPermissions
 		add("mcp_mode", a.MCPMode, s.aiMCPModeLabel(live.mcpMode), s.aiMCPModeLabel(defaults.mcpMode), aiChoiceLabels(aiMCPModeChoices[:], s.aiMCPModeLabel))
+		section = a.MCPSecService
+		if !browserPlatform() {
+			add("mcp_allow_remote_master", a.MCPRemoteMaster, live.allowRemoteMaster, defaults.allowRemoteMaster)
+		}
+		section = a.MCPSecPermissions
 		if !browserPlatform() {
 			add("agent_mode", a.AgentMode, s.aiAgentModeLabel(live.agentMode), s.aiAgentModeLabel(defaults.agentMode), aiChoiceLabels(aiAgentModeChoices[:], s.aiAgentModeLabel))
 		}

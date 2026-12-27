@@ -266,6 +266,11 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 		return put("ai.max_targets", strconv.Itoa(num))
 	case "mcp_enabled":
 		return func() bool { return s.setMCPEnabled(on) }, nil
+	case "mcp_allow_remote_master":
+		if browserPlatform() || on {
+			return nil, invalid
+		}
+		return put("ai.mcp.allow_remote_master", "off")
 	case "mcp_port":
 		if num == 0 {
 			return put("ai.mcp.fixed_port", "")
