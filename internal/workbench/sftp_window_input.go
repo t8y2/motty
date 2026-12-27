@@ -1160,7 +1160,7 @@ func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
 			return result
 		}
 		if event.Key == gfx.KeyEscape {
-			w.owner.closeSFTPDialog(dtab.view)
+			w.owner.clickSFTPDialog(dtab.view, hitSFTPDialogCancel)
 			return handled
 		}
 		if event.Key == gfx.KeyEnter && (event.Target == hitSFTPDialogField || event.Target == hitSFTPDialogField2 || event.Target == hitSFTPDialogSubmit || (dtab.view.dialog == sftpDialogExtract && event.Target == hitSFTPExtractDirect && event.Modifiers == 0)) {
@@ -1542,7 +1542,7 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if w.containerMenu.open && w.containerMenu.menuRect.Width > 0 && pointInRect(event.X, event.Y, w.containerMenu.menuRect) {
 		return gfx.EventResult{}
 	}
-	if dtab := w.openDialogTab(); dtab != nil && dtab.view.dialog == sftpDialogPickFolder {
+	if dtab := w.openDialogTab(); dtab != nil && (dtab.view.dialog == sftpDialogPickFolder || dtab.view.acl != nil) {
 		return gfx.EventResult{}
 	}
 	if w.anyModalOpen() {
