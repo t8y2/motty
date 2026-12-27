@@ -244,6 +244,9 @@ func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 		if problem == "" && d.endpointWarning {
 			problem = m.EndpointStale
 		}
+		if problem == "" && d.comparison.limitRejected {
+			problem = m.CompareLimit
+		}
 		if problem != "" {
 			ui.Paragraph(problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
 		}
@@ -964,7 +967,7 @@ func (d *fileDocument) click(id gfx.ID) {
 			}
 			d.confirm = ""
 			if conflict {
-				d.problem = ""
+				d.clearEditProblem()
 			}
 			d.confirmCloseAfter = false
 			d.allowClose = nil
