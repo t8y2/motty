@@ -1361,3 +1361,59 @@ func TestAITabSessionDockStopsBeforeDiscardingDraftsAndAttachments(t *testing.T)
 		}
 	})
 }
+
+func TestAITabSessionBackgroundHistoryWriteRoutesToOriginTab(t *testing.T) {
+	_, opts := newWorld(t)
+	posted := make(chan func(), 32)
+	opts.Post = func(fn func()) { posted <- fn }
+	state := newTestState(t, opts)
+	t.Cleanup(state.Close)
+	if _, err := state.aiStore(); err != nil {
+		t.Fatal(err)
+	}
+	wsA, _, err := state.deck.Create("tab-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsB, _, err := state.deck.Create("tab-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.setActiveSection(sectionTerminal)
+	state.activateWorkspace(wsA)
+	state.ai.settings.keepHistory = true
+	state.ai.historyStored = make([]int64, 2)
+	state.aiPersist(&aiRun{}, []llm.Message{{Role: llm.RoleUser, Text: "from-a"}, {Role: llm.RoleAssistant, Text: "reply-a"}}, 0)
+	if state.ai.historyWrite == nil {
+		t.Fatal("expected async historyWrite on tab A")
+	}
+
+	// Switch to tab B before the background SQLite transaction settles.
+	state.activateWorkspace(wsB)
+	if state.ai.historyWrite != nil || state.ai.conv != 0 {
+		t.Fatalf("tab B leaked tab A historyWrite=%v conv=%d", state.ai.historyWrite != nil, state.ai.conv)
+	}
+
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for historyWrite completion callback")
+	}
+
+	// Tab B must remain completely clean.
+	if state.ai.conv != 0 || len(state.ai.historyStored) != 0 {
+		t.Fatalf("tab B corrupted by tab A historyWrite: conv=%d stored=%v", state.ai.conv, state.ai.historyStored)
+	}
+	// Switching back to tab A must show the persisted conversation ID and message IDs.
+	state.activateWorkspace(wsA)
+	if state.ai.historyWrite != nil {
+		t.Fatal("tab A historyWrite did not settle")
+	}
+	if state.ai.conv == 0 {
+		t.Fatal("tab A did not record persisted conversation ID")
+	}
+	if len(state.ai.historyStored) != 2 || state.ai.historyStored[0] == 0 || state.ai.historyStored[1] == 0 {
+		t.Fatalf("tab A historyStored = %v, want two non-zero IDs", state.ai.historyStored)
+	}
+}

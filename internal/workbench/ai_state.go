@@ -340,7 +340,7 @@ func (state *State) initAI() {
 }
 
 func (state *State) closeAI() {
-	state.settleAIHistory()
+	state.settleAllAIHistory()
 	if state.ai.jobExpiry != nil {
 		state.ai.jobExpiry.Stop()
 		state.ai.jobExpiry = nil
@@ -1820,14 +1820,22 @@ func (state *State) aiPersist(run *aiRun, messages []llm.Message, historyBase in
 		state.settleAIHistory()
 		return
 	}
+	slotUID := state.ensureActiveAISlotUID()
 	go func() {
 		write()
 		post(func() {
-			if state.callbacksClosed.Load() || state.ai.historyWrite != w {
+			if state.callbacksClosed.Load() {
 				return
 			}
-			state.settleAIHistory()
-			if invalidate != nil {
+			settled := false
+			state.withAISlotUID(slotUID, func() {
+				if state.ai.historyWrite != w {
+					return
+				}
+				state.settleAIHistory()
+				settled = true
+			})
+			if settled && invalidate != nil {
 				invalidate()
 			}
 		})
@@ -1869,10 +1877,10 @@ func (state *State) settleAIHistory() {
 }
 
 func (state *State) settleGroupAIHistory() {
-	state.settleAIHistory()
+	state.settleAllAIHistory()
 	if group := state.options.Group; group != nil {
 		for _, member := range group.updateWindows() {
-			member.settleAIHistory()
+			member.settleAllAIHistory()
 		}
 	}
 }
@@ -2156,7 +2164,7 @@ func (state *State) aiResetConversation() {
 
 // aiOpenConversation shows a saved conversation and continues from it.
 func (state *State) aiOpenConversation(id int64) {
-	state.settleAIHistory()
+	state.settleAllAIHistory()
 	ai := &state.ai
 	if ai.run != nil || ai.store == nil {
 		return

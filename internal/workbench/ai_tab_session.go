@@ -29,6 +29,7 @@ type aiConversationSlot struct {
 	items         []aiItem
 	itemsRevision uint64
 	history       []llm.Message
+	historyWrite  *aiHistoryWrite
 	historyStored []int64
 	conv          int64
 	convTitle     string
@@ -109,6 +110,7 @@ func aiSlotEmpty(slot *aiConversationSlot) bool {
 		len(slot.requestNoteReferences) == 0 &&
 		len(slot.items) == 0 &&
 		len(slot.history) == 0 &&
+		slot.historyWrite == nil &&
 		slot.conv == 0 &&
 		slot.convTitle == "" &&
 		slot.session == "" &&
@@ -165,6 +167,7 @@ func (state *State) captureAISlot(captureLiveScroll bool) *aiConversationSlot {
 		items:         ai.items,
 		itemsRevision: ai.itemsRevision,
 		history:       ai.history,
+		historyWrite:  ai.historyWrite,
 		historyStored: ai.historyStored,
 		conv:          ai.conv,
 		convTitle:     ai.convTitle,
@@ -231,6 +234,7 @@ func (state *State) restoreAISlotFields(slot *aiConversationSlot) {
 	ai.items = slot.items
 	ai.itemsRevision = slot.itemsRevision
 	ai.history = slot.history
+	ai.historyWrite = slot.historyWrite
 	ai.historyStored = slot.historyStored
 	ai.conv = slot.conv
 	ai.convTitle = slot.convTitle
@@ -348,7 +352,7 @@ func (state *State) switchAISessionSlot(next layoutcore.WorkspaceID) {
 		return
 	}
 	captured := state.captureAISlot(true)
-	if prev != 0 && !state.aiWorkspaceExists(prev) && captured.run == nil && captured.attaching == 0 {
+	if prev != 0 && !state.aiWorkspaceExists(prev) && captured.run == nil && captured.attaching == 0 && captured.historyWrite == nil {
 		discardAISlot(captured)
 		delete(ai.slots, prev)
 	} else if !aiSlotEmpty(captured) {
@@ -444,7 +448,7 @@ func (state *State) aiForgetClosedWorkspace(id layoutcore.WorkspaceID) {
 	if !ok {
 		return
 	}
-	if slot.run != nil || slot.attaching > 0 {
+	if slot.run != nil || slot.attaching > 0 || slot.historyWrite != nil {
 		return
 	}
 	discardAISlot(slot)
@@ -494,7 +498,7 @@ func (state *State) withBackgroundAISlot(id layoutcore.WorkspaceID, fn func()) b
 
 	defer func() {
 		updated := state.captureAISlot(false)
-		if id != 0 && !state.aiWorkspaceExists(id) && updated.run == nil && updated.attaching == 0 {
+		if id != 0 && !state.aiWorkspaceExists(id) && updated.run == nil && updated.attaching == 0 && updated.historyWrite == nil {
 			discardAISlot(updated)
 		} else if !aiSlotEmpty(updated) {
 			if ai.slots == nil {
@@ -615,6 +619,17 @@ func (state *State) aiPauseBackgroundRouteCountdown(q *routePrompt) bool {
 		}
 	}
 	return false
+}
+
+// settleAllAIHistory waits for and applies any pending background history write
+// in the active conversation and every parked tab slot.
+func (state *State) settleAllAIHistory() {
+	state.settleAIHistory()
+	for _, id := range state.aiParkedSlotIDs() {
+		state.withBackgroundAISlot(id, func() {
+			state.settleAIHistory()
+		})
+	}
 }
 
 // aiCancelAllRuns cancels the active AI run and every parked tab's AI run so
@@ -772,6 +787,7 @@ func aiSlotHasDraftOrWork(slot *aiConversationSlot) bool {
 		slot.routeRetry != nil ||
 		len(slot.items) > 0 ||
 		len(slot.history) > 0 ||
+		slot.historyWrite != nil ||
 		slot.conv != 0
 }
 
@@ -845,6 +861,13 @@ func (state *State) aiDetachSlotForWorkspace(id layoutcore.WorkspaceID) *aiConve
 	if id == 0 {
 		return nil
 	}
+	if state.ai.activeSlot == id {
+		state.settleAIHistory()
+	} else if _, ok := state.ai.slots[id]; ok {
+		state.withBackgroundAISlot(id, func() {
+			state.settleAIHistory()
+		})
+	}
 	var slot *aiConversationSlot
 	if state.ai.activeSlot == id {
 		slot = state.captureAISlot(true)
@@ -873,6 +896,7 @@ func (state *State) aiDetachSlotForWorkspace(id layoutcore.WorkspaceID) *aiConve
 	slot.approvals = nil
 	slot.uid = 0
 	slot.run = nil
+	slot.historyWrite = nil
 	slot.attaching = 0
 	slot.newAfterRun = false
 	slot.confirm = text.Editor{}
@@ -892,6 +916,7 @@ func (state *State) aiRemapSlotForAttach(src *aiConversationSlot, renamed map[la
 	dst := *src
 	dst.uid = 0
 	dst.run = nil
+	dst.historyWrite = nil
 	dst.pendingRun = nil
 	dst.approvals = nil
 	dst.newAfterRun = false
