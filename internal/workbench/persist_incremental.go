@@ -314,7 +314,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.Group == right.Group && slices.Equal(left.Tags, right.Tags) && left.Notes == right.Notes && left.Icon == right.Icon &&
 		left.Address == right.Address && left.User == right.User && left.Port == right.Port &&
 		left.System == right.System && left.ProbesAnswered == right.ProbesAnswered && left.ProbesRefused == right.ProbesRefused &&
-		left.Protocol == right.Protocol && left.Encoding == right.Encoding && left.AutoMirror == right.AutoMirror &&
+		left.Protocol == right.Protocol && left.FTPMode == right.FTPMode && left.Encoding == right.Encoding && left.AutoMirror == right.AutoMirror &&
 		left.WSLDirectory == right.WSLDirectory && left.WSLNoGUI == right.WSLNoGUI &&
 		left.LocalDirectory == right.LocalDirectory &&
 		left.Terminal == right.Terminal && left.ETPort == right.ETPort &&
@@ -344,8 +344,16 @@ func sameSavedHost(left, right savedHost) bool {
 		left.Chromeless == right.Chromeless && left.TLS == right.TLS &&
 		left.ColorDepth == right.ColorDepth && left.DesktopEncoding == right.DesktopEncoding &&
 		left.DesktopWidth == right.DesktopWidth && left.DesktopHeight == right.DesktopHeight &&
-		left.DesktopScale == right.DesktopScale &&
+		left.DesktopScale == right.DesktopScale && left.DesktopScreen == right.DesktopScreen &&
+		sameSavedDesktopRegion(left.DesktopRegion, right.DesktopRegion) &&
 		sameSavedEffects(left.Effects, right.Effects)
+}
+
+func sameSavedDesktopRegion(left, right *savedDesktopRegion) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
 }
 
 func sameSavedEffects(left, right *desktop.Effects) bool {

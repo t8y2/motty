@@ -113,6 +113,42 @@ func TestFTPEditPersistsEncryptionChoice(t *testing.T) {
 	}
 }
 
+// Editing a saved FTP host's encryption alone must rewrite its host record;
+// incremental saves reuse cached payloads when sameSavedHost says nothing
+// changed, so FTPMode has to be part of that comparison.
+func TestFTPModeChangePersistsThroughIncrementalSave(t *testing.T) {
+	_, opts := newWorld(t)
+	state := newTestState(t, opts)
+	original := Host{
+		ID: 1, CatalogID: "files-1", Label: "Files", Address: "files.example.com",
+		User: "ops", Port: 21, Protocol: protocolFTP, FTPMode: ftpclient.TLSRequired,
+	}
+	original = addStreamHost(state, original)
+	state.save()
+	updated := original
+	updated.FTPMode = ftpclient.TLSOff
+	if err := state.saveEditedHost(updated, original, true); err != nil {
+		t.Fatal(err)
+	}
+
+	found := false
+	reloaded := newTestState(t, opts)
+	for _, h := range reloaded.hosts {
+		if h.CatalogID == "files-1" {
+			found = true
+			if h.FTPMode != ftpclient.TLSOff {
+				t.Fatalf("persisted FTP mode = %q, want plain", h.FTPMode)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("saved FTP host is missing after restart")
+	}
+	if sameSavedHost(savedHost{}, savedHost{savedTransport: savedTransport{FTPMode: ftpclient.TLSOff}}) {
+		t.Fatal("sameSavedHost ignored FTPMode")
+	}
+}
+
 // Choosing implicit FTPS on an explicit FTPS host switches its default port.
 func TestFTPEncryptionChoiceUpdatesDefaultPort(t *testing.T) {
 	state := newTestState(t, testOptions(t))
