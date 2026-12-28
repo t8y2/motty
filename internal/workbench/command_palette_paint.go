@@ -428,6 +428,27 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 			})
 		}
 	})
+	if hostID, ok := entry.target.In(hitConnectPickList); ok && palette.connect && !palette.switching() {
+		state.declareConnectPickerHostMenu(row, uint32(hostID))
+	}
+}
+
+func (state *State) declareConnectPickerHostMenu(row ui.Box, hostID uint32) {
+	host, ok := state.hostByID(hostID)
+	if !ok || !host.isSSH() {
+		return
+	}
+	disabled := host.Address == "" || host.Port == 0
+	ui.ContextMenu(row, func(menu *ui.MenuItems) {
+		menu.RowHeight(contextMenuRow)
+		if menu.Item(state.messages.CopySSHConnectionInfo).Icon(lucideIcons[iconCopy]).Disabled(disabled).Clicked() {
+			ui.After(func() {
+				if host, ok := state.hostByID(hostID); ok {
+					state.copySSHConnectionInfo(host)
+				}
+			})
+		}
+	})
 }
 
 // paintCommandPaletteListOver records the list's rectangle, which the wheel

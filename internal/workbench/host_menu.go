@@ -164,6 +164,21 @@ func (state *State) declareHostMenu() {
 	state.declareRowsMenu(&state.hostMenu.open, state.hostMenu.at, hitHostMenuDismiss, &rows, state.chooseHostMenu)
 }
 
+// copySSHConnectionInfo copies only the destination and port. A login
+// requested at connection time is unknown until the user supplies it.
+func (state *State) copySSHConnectionInfo(host Host) {
+	if !host.isSSH() || host.Address == "" || host.Port == 0 {
+		return
+	}
+	destination := host.Address
+	if !state.asksSSHUsername(host) {
+		if login := state.login(host); login != "" {
+			destination = login + "@" + destination
+		}
+	}
+	state.copyConnectionText(shellWord(destination) + " -p " + strconv.Itoa(int(host.Port)))
+}
+
 // chooseHostMenu runs a choice of the menu, which closed with it.
 func (state *State) chooseHostMenu(id gfx.ID) {
 	host, ok := state.hostByID(state.hostMenu.host)
@@ -199,12 +214,8 @@ func (state *State) chooseHostMenu(id gfx.ID) {
 	case hitHostMenuName:
 		state.copyConnectionText(host.Label)
 	case hitHostMenuCopySSH:
-		if state.hostMenu.newTab && host.isSSH() && host.Address != "" && host.Port != 0 {
-			destination := host.Address
-			if login := state.login(host); login != "" {
-				destination = login + "@" + destination
-			}
-			state.copyConnectionText(shellWord(destination) + " -p " + strconv.Itoa(int(host.Port)))
+		if state.hostMenu.newTab {
+			state.copySSHConnectionInfo(host)
 		}
 	case hitHostMenuCopyInfo:
 		if state.hostSupportsPasswordCopy(host) {
