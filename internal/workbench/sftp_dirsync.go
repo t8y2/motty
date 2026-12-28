@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,7 +44,8 @@ type dirSyncEndpoint struct {
 // sftpDirSync owns the state of the dual-pane directory compare & sync modal
 // dialog for an sftpWindow.
 type sftpDirSync struct {
-	open bool
+	open       bool
+	instanceID uint64
 
 	sideA dirSyncEndpoint
 	sideB dirSyncEndpoint
@@ -53,10 +55,12 @@ type sftpDirSync struct {
 	useDirect   bool
 	directAvail bool
 
-	excludeEditor text.Editor
-	excludeField  ui.Field
-	excludeBound  bool
-	excludeInput  app.TextInput
+	excludeEditor      text.Editor
+	excludeField       ui.Field
+	excludeBound       bool
+	excludeInput       app.TextInput
+	comparedExcludeRaw string
+	comparedExcludes   []string
 
 	comparing       bool
 	compareGen      uint64
@@ -86,14 +90,22 @@ type sftpDirSync struct {
 	syncCanceled   bool
 	directFallback bool
 	directUsed     bool
+}
 
-	// pendingMu batches high-frequency background events so each frame does at
-	// most one uiPost wakeup while scanning or syncing.
-	pendingMu        sync.Mutex
-	pendingEvents    []sftpclient.SyncItemEvent
-	pendingEventPost bool
-	pendingScan      *sftpclient.CompareProgress
-	pendingScanPost  bool
+// dirSyncScanBatch coalesces high-frequency scan progress updates for one
+// compare run without sharing mutable fields with subsequent dialog instances.
+type dirSyncScanBatch struct {
+	mu     sync.Mutex
+	latest *sftpclient.CompareProgress
+	posted bool
+}
+
+// dirSyncEventBatch coalesces per-item sync progress events for one sync run
+// without sharing mutable fields with subsequent dialog instances.
+type dirSyncEventBatch struct {
+	mu     sync.Mutex
+	events []sftpclient.SyncItemEvent
+	posted bool
 }
 
 // canOpenDirSync reports whether the two currently visible panes hold two ready
@@ -164,9 +176,15 @@ func (w *sftpWindow) openDirSync() {
 	}
 	l, r := w.visibleTabOn(0), w.visibleTabOn(1)
 	w.clearTransientUI()
+	nextInst := w.dirSync.instanceID + 1
+	nextCompareGen := w.dirSync.compareGen + 1
+	nextSyncGen := w.dirSync.syncGen + 1
 	w.dirSync.stopAll()
 	w.dirSync = sftpDirSync{
 		open:        true,
+		instanceID:  nextInst,
+		compareGen:  nextCompareGen,
+		syncGen:     nextSyncGen,
 		sideA:       captureDirSyncEndpoint(l),
 		sideB:       captureDirSyncEndpoint(r),
 		direction:   sftpclient.SyncAToB,
@@ -217,6 +235,9 @@ func (w *sftpWindow) closeDirSync() {
 	}
 	w.dirSync.stopAll()
 	w.dirSync.open = false
+	w.dirSync.instanceID++
+	w.dirSync.compareGen++
+	w.dirSync.syncGen++
 	w.invalidate()
 }
 
@@ -263,6 +284,7 @@ func (w *sftpWindow) startDirSyncCompare() {
 		d.compareCancel = nil
 	}
 	d.compareGen++
+	inst := d.instanceID
 	gen := d.compareGen
 	ctx, cancel := context.WithCancel(context.Background())
 	d.compareCancel = cancel
@@ -281,30 +303,34 @@ func (w *sftpWindow) startDirSyncCompare() {
 
 	sideA := sftpclient.SyncSide{Root: d.sideA.root, Local: d.sideA.local, OpenRemote: d.sideA.open}
 	sideB := sftpclient.SyncSide{Root: d.sideB.root, Local: d.sideB.local, OpenRemote: d.sideB.open}
-	excludes := sftpclient.ParseExcludePatterns(d.excludeEditor.String())
+	rawExcludes := strings.TrimSpace(d.excludeEditor.String())
+	excludes := sftpclient.ParseExcludePatterns(rawExcludes)
+	d.comparedExcludeRaw = rawExcludes
+	d.comparedExcludes = excludes
 	state := w.owner
+	scanBatch := &dirSyncScanBatch{}
 
 	go func() {
 		defer cancel()
 		result, err := sftpclient.CompareDirectories(ctx, sideA, sideB, sftpclient.CompareOptions{
 			Excludes: excludes,
 			Progress: func(p sftpclient.CompareProgress) {
-				d.pendingMu.Lock()
+				scanBatch.mu.Lock()
 				pCopy := p
-				d.pendingScan = &pCopy
-				shouldPost := !d.pendingScanPost
-				d.pendingScanPost = true
-				d.pendingMu.Unlock()
+				scanBatch.latest = &pCopy
+				shouldPost := !scanBatch.posted
+				scanBatch.posted = true
+				scanBatch.mu.Unlock()
 				if !shouldPost {
 					return
 				}
 				state.aiPost(func(*State) {
-					d.pendingMu.Lock()
-					latest := d.pendingScan
-					d.pendingScan = nil
-					d.pendingScanPost = false
-					d.pendingMu.Unlock()
-					if !d.open || d.compareGen != gen || latest == nil {
+					scanBatch.mu.Lock()
+					latest := scanBatch.latest
+					scanBatch.latest = nil
+					scanBatch.posted = false
+					scanBatch.mu.Unlock()
+					if !d.open || d.instanceID != inst || d.compareGen != gen || latest == nil {
 						return
 					}
 					d.compareProgress = *latest
@@ -313,7 +339,7 @@ func (w *sftpWindow) startDirSyncCompare() {
 			},
 		})
 		state.aiPost(func(*State) {
-			if !d.open || d.compareGen != gen {
+			if !d.open || d.instanceID != inst || d.compareGen != gen {
 				return
 			}
 			d.comparing = false
@@ -327,6 +353,12 @@ func (w *sftpWindow) startDirSyncCompare() {
 				w.invalidate()
 				return
 			}
+			// Reject the scan result if exclusions were edited while scanning.
+			if strings.TrimSpace(d.excludeEditor.String()) != rawExcludes {
+				d.invalidatePlan()
+				w.invalidate()
+				return
+			}
 			d.hasCompare = true
 			d.inventoryStale = false
 			d.compareResult = result
@@ -336,12 +368,57 @@ func (w *sftpWindow) startDirSyncCompare() {
 	}()
 }
 
+func (d *sftpDirSync) excludesChanged() bool {
+	if !d.hasCompare && !d.comparing {
+		return false
+	}
+	curRaw := strings.TrimSpace(d.excludeEditor.String())
+	if curRaw != d.comparedExcludeRaw {
+		return true
+	}
+	return !slices.Equal(sftpclient.ParseExcludePatterns(curRaw), d.comparedExcludes)
+}
+
+func (d *sftpDirSync) invalidatePlan() {
+	d.hasCompare = false
+	d.inventoryStale = true
+	d.deleteExtra = false
+	d.plan = nil
+	d.indexByRel = nil
+	d.visible = nil
+	d.syncFinished = false
+	d.syncCanceled = false
+	d.syncDone = 0
+	d.syncTotal = 0
+	d.syncFailed = 0
+	d.syncBytesDone = 0
+	d.syncBytesTotal = 0
+	d.syncCurrent = ""
+	d.directFallback = false
+	d.directUsed = false
+	d.filter = dirSyncFilterAll
+}
+
+// syncInputInvalidation invalidates any existing comparison plan and pending
+// retries whenever the user has edited the exclusion patterns since the last
+// comparison.
+func (d *sftpDirSync) syncInputInvalidation() bool {
+	if d.syncing {
+		return false
+	}
+	if !d.hasCompare || !d.excludesChanged() {
+		return false
+	}
+	d.invalidatePlan()
+	return true
+}
+
 func (d *sftpDirSync) sourceIncomplete() bool {
 	return d.hasCompare && d.compareResult.SourceIncomplete(d.direction)
 }
 
 func (d *sftpDirSync) deleteExtraBlocked() bool {
-	return d.inventoryStale || d.sourceIncomplete()
+	return !d.hasCompare || d.inventoryStale || d.excludesChanged() || d.sourceIncomplete()
 }
 
 func (w *sftpWindow) setDirSyncDirection(direction sftpclient.SyncDirection) {
@@ -349,15 +426,13 @@ func (w *sftpWindow) setDirSyncDirection(direction sftpclient.SyncDirection) {
 	if !d.open || d.syncing || d.direction == direction {
 		return
 	}
+	d.syncInputInvalidation()
 	d.direction = direction
-	if d.inventoryStale {
-		// Previous writes invalidated the comparison inventory; clear it and
-		// run a fresh comparison before planning or deleting in the new direction.
-		d.deleteExtra = false
-		d.hasCompare = false
-		d.plan = nil
-		d.indexByRel = nil
-		d.visible = nil
+	if d.inventoryStale || !d.hasCompare {
+		// Previous writes or changed exclusions invalidated the comparison
+		// inventory; clear it and run a fresh comparison before planning or
+		// deleting in the new direction.
+		d.invalidatePlan()
 		d.directAvail = w.dirSyncDirectAvailable()
 		if !d.directAvail {
 			d.useDirect = false
@@ -370,6 +445,7 @@ func (w *sftpWindow) setDirSyncDirection(direction sftpclient.SyncDirection) {
 
 func (w *sftpWindow) rebuildDirSyncPlan() {
 	d := &w.dirSync
+	d.syncInputInvalidation()
 	d.directAvail = w.dirSyncDirectAvailable()
 	if !d.directAvail {
 		d.useDirect = false
@@ -494,6 +570,9 @@ func (d *sftpDirSync) itemDestructive(item *sftpclient.SyncPlanItem) bool {
 }
 
 func (d *sftpDirSync) itemRetryable(item *sftpclient.SyncPlanItem) bool {
+	if !d.hasCompare || d.excludesChanged() {
+		return false
+	}
 	if item.State != sftpclient.SyncItemFailed || item.Action == sftpclient.SyncActionNone {
 		return false
 	}
@@ -507,6 +586,9 @@ func (d *sftpDirSync) itemRetryable(item *sftpclient.SyncPlanItem) bool {
 
 func (d *sftpDirSync) counts() dirSyncCounts {
 	var c dirSyncCounts
+	if !d.hasCompare || d.excludesChanged() {
+		return c
+	}
 	c.total = len(d.plan)
 	for i := range d.plan {
 		item := &d.plan[i]
@@ -543,7 +625,14 @@ func (d *sftpDirSync) counts() dirSyncCounts {
 
 func (w *sftpWindow) startDirSync(retryOnly bool) {
 	d := &w.dirSync
-	if !d.open || d.comparing || d.syncing || len(d.plan) == 0 {
+	if !d.open || d.comparing || d.syncing {
+		return
+	}
+	if d.syncInputInvalidation() {
+		w.invalidate()
+		return
+	}
+	if !d.hasCompare || len(d.plan) == 0 {
 		return
 	}
 	if !retryOnly && d.inventoryStale {
@@ -581,6 +670,7 @@ func (w *sftpWindow) startDirSync(retryOnly bool) {
 	dstSide := sftpclient.SyncSide{Root: dstEp.root, Local: dstEp.local, OpenRemote: dstEp.open}
 
 	d.syncGen++
+	inst := d.instanceID
 	gen := d.syncGen
 	ctx, cancel := context.WithCancel(context.Background())
 	d.syncCancel = cancel
@@ -599,18 +689,19 @@ func (w *sftpWindow) startDirSync(retryOnly bool) {
 	directRunner := w.prepareDirectSyncRunner(srcEp, dstEp, d.useDirect)
 	state := w.owner
 	dstTabID := dstEp.tabID
+	eventBatch := &dirSyncEventBatch{}
 
 	postEvent := func(ev sftpclient.SyncItemEvent) {
-		d.pendingMu.Lock()
-		d.pendingEvents = append(d.pendingEvents, ev)
-		shouldPost := !d.pendingEventPost
-		d.pendingEventPost = true
-		d.pendingMu.Unlock()
+		eventBatch.mu.Lock()
+		eventBatch.events = append(eventBatch.events, ev)
+		shouldPost := !eventBatch.posted
+		eventBatch.posted = true
+		eventBatch.mu.Unlock()
 		if !shouldPost {
 			return
 		}
 		state.aiPost(func(*State) {
-			w.drainDirSyncEvents(gen)
+			w.drainDirSyncEvents(inst, gen, eventBatch)
 			w.invalidate()
 		})
 	}
@@ -632,8 +723,8 @@ func (w *sftpWindow) startDirSync(retryOnly bool) {
 		}
 
 		state.aiPost(func(*State) {
-			w.drainDirSyncEvents(gen)
-			if !d.open || d.syncGen != gen {
+			w.drainDirSyncEvents(inst, gen, eventBatch)
+			if !d.open || d.instanceID != inst || d.syncGen != gen {
 				return
 			}
 			d.syncing = false
@@ -665,14 +756,14 @@ func (w *sftpWindow) startDirSync(retryOnly bool) {
 	}()
 }
 
-func (w *sftpWindow) drainDirSyncEvents(gen uint64) {
+func (w *sftpWindow) drainDirSyncEvents(inst, gen uint64, batch *dirSyncEventBatch) {
 	d := &w.dirSync
-	d.pendingMu.Lock()
-	events := d.pendingEvents
-	d.pendingEvents = nil
-	d.pendingEventPost = false
-	d.pendingMu.Unlock()
-	if !d.open || d.syncGen != gen || len(events) == 0 {
+	batch.mu.Lock()
+	events := batch.events
+	batch.events = nil
+	batch.posted = false
+	batch.mu.Unlock()
+	if !d.open || d.instanceID != inst || d.syncGen != gen || len(events) == 0 {
 		return
 	}
 	for _, ev := range events {
@@ -747,6 +838,13 @@ func (e *directSyncPartialError) Unwrap() error { return e.err }
 // Deletions always execute item-by-item via SFTP so unchecked files are never
 // touched.
 func runDirectThenRelaySync(ctx context.Context, directRunner directSyncExecutor, srcSide, dstSide sftpclient.SyncSide, batch []sftpclient.SyncPlanItem, onEvent func(sftpclient.SyncItemEvent)) (summary sftpclient.SyncRunSummary, fellBack bool) {
+	for _, item := range batch {
+		if item.TypeMismatch {
+			// Type replacements and their descendants must run together as a
+			// rollback-safe unit via SFTP rather than splitting copies/deletes.
+			return sftpclient.ExecuteSync(ctx, srcSide, dstSide, batch, onEvent), true
+		}
+	}
 	var copyItems, deleteItems []sftpclient.SyncPlanItem
 	var copyBytes int64
 	for _, item := range batch {

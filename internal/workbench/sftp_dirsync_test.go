@@ -1103,3 +1103,152 @@ func TestSFTPDirSyncRejectsNestedRoots(t *testing.T) {
 		t.Fatal("expected nested local paths to be rejected")
 	}
 }
+
+func TestSFTPDirSyncExcludeEditInvalidatesPlanAndRetries(t *testing.T) {
+	t0 := time.Unix(1700009900, 0)
+
+	// Part 1: editing exclusions after comparison invalidates an active delete plan.
+	fsA := newDirSyncFakeFS()
+	fsA.mkdirAll("/srv/a")
+	fsB := newDirSyncFakeFS()
+	fsB.putFile("/srv/b/extra.txt", "do-not-delete", t0)
+
+	state, w, _, _ := newTwoRemoteSFTPWorkspace(t, fsA, fsB, "/srv/a", "/srv/b")
+	w.click(hitSFTPDirSync)
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.comparing && w.dirSync.hasCompare
+	})
+	w.click(hitSFTPDirSyncDeleteExtra)
+	if !w.dirSync.deleteExtra || w.dirSync.counts().selectedDel != 1 {
+		t.Fatalf("expected 1 delete scheduled before exclude edit, got deleteExtra=%v counts=%+v", w.dirSync.deleteExtra, w.dirSync.counts())
+	}
+
+	// User changes exclusions after comparison without clicking Compare.
+	w.dirSync.excludeEditor.Insert(", extra.txt")
+	if c := w.dirSync.counts(); c.selectedTotal != 0 || c.selectedDel != 0 {
+		t.Fatalf("expected 0 selectable items after exclude edit, got %+v", c)
+	}
+	w.click(hitSFTPDirSyncStart)
+	if w.dirSync.syncing {
+		t.Fatal("stale delete plan must not start after exclusions changed")
+	}
+	if w.dirSync.hasCompare || w.dirSync.deleteExtra || len(w.dirSync.plan) != 0 {
+		t.Fatalf("plan was not invalidated after exclude edit: hasCompare=%v deleteExtra=%v len=%d", w.dirSync.hasCompare, w.dirSync.deleteExtra, len(w.dirSync.plan))
+	}
+	if got := fsB.nodes["/srv/b/extra.txt"]; got == nil || string(got.data) != "do-not-delete" {
+		t.Fatalf("extra.txt was deleted despite exclusion edit: %+v", got)
+	}
+
+	// Part 2: editing exclusions also invalidates pending retries.
+	fsA2 := newDirSyncFakeFS()
+	fsA2.putFile("/srv/a/retryme.txt", "payload", t0)
+	fsB2 := newDirSyncFakeFS()
+	fsB2.mkdirAll("/srv/b")
+	fsB2.failWrite["/srv/b/retryme.txt"] = errors.New("temporary rename error")
+
+	state2, w2, _, _ := newTwoRemoteSFTPWorkspace(t, fsA2, fsB2, "/srv/a", "/srv/b")
+	w2.click(hitSFTPDirSync)
+	waitSFTPWorkspace(t, state2, func() bool {
+		return !w2.dirSync.comparing && w2.dirSync.hasCompare
+	})
+	w2.click(hitSFTPDirSyncStart)
+	waitSFTPWorkspace(t, state2, func() bool {
+		return !w2.dirSync.syncing && w2.dirSync.syncFinished
+	})
+	if c := w2.dirSync.counts(); c.retryableFailCnt != 1 {
+		t.Fatalf("expected 1 retryable failure before exclude edit, got %+v", c)
+	}
+
+	// Clear write error, then change exclusions -> retry must be blocked & cleared.
+	fsB2.mu.Lock()
+	delete(fsB2.failWrite, "/srv/b/retryme.txt")
+	fsB2.mu.Unlock()
+	w2.dirSync.excludeEditor.Insert(", retryme.txt")
+	if c := w2.dirSync.counts(); c.retryableFailCnt != 0 {
+		t.Fatalf("expected 0 retryable failures after exclude edit, got %+v", c)
+	}
+	w2.click(hitSFTPDirSyncRetry)
+	if w2.dirSync.syncing {
+		t.Fatal("stale retry must not run after exclusions changed")
+	}
+	if _, exists := fsB2.nodes["/srv/b/retryme.txt"]; exists {
+		t.Fatal("retryme.txt should not have been synced after exclusion edit")
+	}
+}
+
+type hookedReadDirRemote struct {
+	sftpclient.Remote
+	afterReadDir func(dir string)
+}
+
+func (r hookedReadDirRemote) ReadDir(dir string) ([]os.FileInfo, error) {
+	entries, err := r.Remote.ReadDir(dir)
+	if r.afterReadDir != nil {
+		r.afterReadDir(dir)
+	}
+	return entries, err
+}
+
+func TestSFTPDirSyncRejectsLateResultsFromPreviousDialogInstance(t *testing.T) {
+	t0 := time.Unix(1700010000, 0)
+
+	fsA := newDirSyncFakeFS()
+	fsA.putFile("/srv/a/same.txt", "same", t0)
+	fsB := newDirSyncFakeFS()
+	fsB.putFile("/srv/b/same.txt", "same", t0)
+	fsB.putFile("/srv/b/from_first.txt", "stale-from-dialog-1", t0)
+	fsB.putFile("/srv/b2/same.txt", "same", t0)
+
+	state, w, _, tabB := newTwoRemoteSFTPWorkspace(t, fsA, fsB, "/srv/a", "/srv/b")
+
+	// Signal as soon as dialog #1 finishes reading /srv/b. Without calling
+	// state.Wake() yet, dialog #1's CompareDirectories completes with err==nil
+	// and queues its stale from_first.txt result on the UI queue.
+	firstReadDone := make(chan struct{})
+	var firstOnce sync.Once
+	tabB.view.openFiles = func() (sftpclient.Remote, error) {
+		base, err := fsB.open()
+		if err != nil {
+			return nil, err
+		}
+		return hookedReadDirRemote{
+			Remote: base,
+			afterReadDir: func(dir string) {
+				if dir == "/srv/b" {
+					firstOnce.Do(func() { close(firstReadDone) })
+				}
+			},
+		}, nil
+	}
+
+	// Open dialog instance #1 and let its compare complete and enqueue its UI post
+	// without draining the UI queue yet.
+	w.click(hitSFTPDirSync)
+	select {
+	case <-firstReadDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for dialog #1 compare to read /srv/b")
+	}
+	time.Sleep(30 * time.Millisecond)
+
+	// Close dialog #1, switch pane B to /srv/b2 (identical to /srv/a), and open
+	// dialog #2 BEFORE draining dialog #1's queued result.
+	w.closeDirSync()
+	tabB.view.path = "/srv/b2"
+	tabB.view.sftpFolder.path = "/srv/b2"
+	tabB.view.openFiles = fsB.open
+	w.click(hitSFTPDirSync)
+
+	// Now drain all queued UI posts (both dialog #1's late result and dialog #2's).
+	waitSFTPWorkspace(t, state, func() bool {
+		return !w.dirSync.comparing && w.dirSync.hasCompare
+	})
+
+	// Dialog #2 must reject the late result from dialog #1 and reflect /srv/b2 (0 diffs).
+	if !w.dirSync.open || !w.dirSync.hasCompare || w.dirSync.sideB.root != "/srv/b2" {
+		t.Fatalf("dialog #2 corrupted by late result: open=%v hasCompare=%v root=%q", w.dirSync.open, w.dirSync.hasCompare, w.dirSync.sideB.root)
+	}
+	if len(w.dirSync.plan) != 0 {
+		t.Fatalf("late result from dialog #1 overwrote dialog #2 plan: %+v", w.dirSync.plan)
+	}
+}

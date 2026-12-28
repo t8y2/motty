@@ -1095,3 +1095,217 @@ func TestDirSyncFileToDirSubtreePreservesOriginalOnChildFailureAndCancel(t *test
 		t.Fatalf("local bad.txt = %q (%v)", got, err)
 	}
 }
+
+type failingInfoDirEntry struct {
+	name  string
+	isDir bool
+	err   error
+}
+
+func (e failingInfoDirEntry) Name() string               { return e.name }
+func (e failingInfoDirEntry) IsDir() bool                { return e.isDir }
+func (e failingInfoDirEntry) Type() os.FileMode          { return 0 }
+func (e failingInfoDirEntry) Info() (os.FileInfo, error) { return nil, e.err }
+
+func TestDirSyncLocalEntryInfoFailureMarksIncompleteAndSuppressesDelete(t *testing.T) {
+	t0 := time.Unix(1700007500, 0)
+
+	localA := t.TempDir()
+	if err := os.WriteFile(filepath.Join(localA, "keep.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(localA, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localA, "sub", "ok.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	remoteB := newSyncMemFS()
+	remoteB.addFile("/b/keep.txt", "keep", t0)
+	remoteB.addFile("/b/vanishing.txt", "must-not-delete", t0)
+	remoteB.addFile("/b/sub/ok.txt", "ok", t0)
+	remoteB.addFile("/b/sub/vanishing-sub.txt", "must-not-delete-sub", t0)
+
+	origReadDir := localSyncReadDir
+	t.Cleanup(func() { localSyncReadDir = origReadDir })
+
+	// Case 1: DirEntry.Info() fails on an entry in the local root directory.
+	localSyncReadDir = func(dir string) ([]os.DirEntry, error) {
+		entries, err := origReadDir(dir)
+		if filepath.Clean(dir) == filepath.Clean(localA) {
+			entries = append(entries, failingInfoDirEntry{name: "vanishing.txt", err: os.ErrPermission})
+		}
+		return entries, err
+	}
+
+	res, err := CompareDirectories(context.Background(),
+		SyncSide{Root: localA, Local: true},
+		SyncSide{Root: "/b", OpenRemote: remoteB.open},
+		CompareOptions{},
+	)
+	if err != nil {
+		t.Fatalf("CompareDirectories root info failure: %v", err)
+	}
+	if !res.SourceIncomplete(SyncAToB) || res.SummaryA.Failed == 0 {
+		t.Fatalf("expected SourceIncomplete(SyncAToB)=true when DirEntry.Info fails (summaryA=%+v)", res.SummaryA)
+	}
+	plan := BuildSyncPlan(res, SyncAToB, true)
+	for _, item := range plan {
+		if item.Action == SyncActionDelete {
+			t.Fatalf("incomplete local root scan scheduled deletion for %+v", item)
+		}
+	}
+
+	// Case 2: DirEntry.Info() fails on an entry in a nested local subdirectory.
+	localSyncReadDir = func(dir string) ([]os.DirEntry, error) {
+		entries, err := origReadDir(dir)
+		if filepath.Clean(dir) == filepath.Clean(filepath.Join(localA, "sub")) {
+			entries = append(entries, failingInfoDirEntry{name: "vanishing-sub.txt", err: os.ErrNotExist})
+		}
+		return entries, err
+	}
+	resSub, err := CompareDirectories(context.Background(),
+		SyncSide{Root: localA, Local: true},
+		SyncSide{Root: "/b", OpenRemote: remoteB.open},
+		CompareOptions{},
+	)
+	if err != nil {
+		t.Fatalf("CompareDirectories sub info failure: %v", err)
+	}
+	if !resSub.SourceIncomplete(SyncAToB) || !resSub.SourceDirUnreadable(SyncAToB, "sub") {
+		t.Fatalf("expected incomplete sub scan (summaryA=%+v, unreadableA=%v)", resSub.SummaryA, resSub.UnreadableDirsA)
+	}
+	planSub := BuildSyncPlan(resSub, SyncAToB, true)
+	for _, item := range planSub {
+		if item.Action == SyncActionDelete {
+			t.Fatalf("incomplete local sub scan scheduled deletion for %+v", item)
+		}
+	}
+}
+
+func TestDirSyncDirToFileReplacementTreatsDescendantsAsUnit(t *testing.T) {
+	t0 := time.Unix(1700007800, 0)
+
+	// Source A has regular file "x"; Dest B has directory "x" containing "x/old" and "x/sub/deep.txt".
+	srcA := newSyncMemFS()
+	srcA.addFile("/a/x", "replacement-file-x", t0)
+
+	dstB := newSyncMemFS()
+	dstB.addFile("/b/x/old", "precious-old", t0)
+	dstB.addFile("/b/x/sub/deep.txt", "precious-deep", t0)
+
+	sideA := SyncSide{Root: "/a", OpenRemote: srcA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: dstB.open}
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	plan := BuildSyncPlan(res, SyncAToB, true)
+	if len(plan) != 4 {
+		t.Fatalf("expected 4 plan items (x, x/old, x/sub, x/sub/deep.txt), got %d: %+v", len(plan), plan)
+	}
+
+	assertOldTreeIntact := func() {
+		t.Helper()
+		if got := dstB.nodes["/b/x"]; got == nil || !got.isDir {
+			t.Fatalf("/b/x should remain a directory, got %+v", got)
+		}
+		if got := dstB.nodes["/b/x/old"]; got == nil || string(got.data) != "precious-old" {
+			t.Fatalf("/b/x/old was deleted or modified: %+v", got)
+		}
+		if got := dstB.nodes["/b/x/sub/deep.txt"]; got == nil || string(got.data) != "precious-deep" {
+			t.Fatalf("/b/x/sub/deep.txt was deleted or modified: %+v", got)
+		}
+		for p := range dstB.nodes {
+			if strings.Contains(p, ".part") || strings.Contains(p, ".old") {
+				t.Fatalf("leftover temp entry %q", p)
+			}
+		}
+	}
+
+	// Case 1: one descendant (x/sub/deep.txt) is unselected -> replacement must
+	// fail on non-empty directory AND must NOT delete selected sibling x/old.
+	partialPlan := slices.Clone(plan)
+	for i := range partialPlan {
+		if partialPlan[i].RelPath == "x/sub/deep.txt" {
+			partialPlan[i].Selected = false
+		}
+	}
+	s1 := ExecuteSync(context.Background(), sideA, sideB, partialPlan, nil)
+	if s1.Succeeded != 0 || s1.Failed != 3 {
+		t.Fatalf("partial selection summary = %+v, want 0 succeeded, 3 failed", s1)
+	}
+	assertOldTreeIntact()
+
+	// Case 2: all descendants selected, but source file x is unreadable ->
+	// whole unit fails and x/old is NOT deleted.
+	srcA.failOpen["/a/x"] = errors.New("permission denied")
+	s2 := ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	delete(srcA.failOpen, "/a/x")
+	if s2.Succeeded != 0 || s2.Failed != 4 {
+		t.Fatalf("unreadable source summary = %+v, want 0 succeeded, 4 failed", s2)
+	}
+	assertOldTreeIntact()
+
+	// Case 3: staging succeeds and directory is moved aside, then publishing
+	// stageFile -> /b/x fails -> old tree (including x/old) MUST be restored!
+	dstB.failStagePub = errors.New("rename failed")
+	s3 := ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	dstB.failStagePub = nil
+	if s3.Succeeded != 0 || s3.Failed != 4 {
+		t.Fatalf("publish failure summary = %+v, want 0 succeeded, 4 failed", s3)
+	}
+	assertOldTreeIntact()
+
+	// Case 4: all descendants selected and publish succeeds -> file x replaces
+	// directory x atomically and old descendants are cleaned up after publish.
+	s4 := ExecuteSync(context.Background(), sideA, sideB, plan, nil)
+	if s4.Succeeded != 4 || s4.Failed != 0 {
+		t.Fatalf("happy-path dir->file summary = %+v, want 4 succeeded, 0 failed", s4)
+	}
+	if got := dstB.nodes["/b/x"]; got == nil || got.isDir || string(got.data) != "replacement-file-x" {
+		t.Fatalf("expected /b/x to be regular file replacement-file-x, got %+v", got)
+	}
+	if _, exists := dstB.nodes["/b/x/old"]; exists {
+		t.Fatal("expected /b/x/old to be removed after successful publish")
+	}
+	for p := range dstB.nodes {
+		if strings.Contains(p, ".part") || strings.Contains(p, ".old") {
+			t.Fatalf("leftover temp entry %q after publish", p)
+		}
+	}
+
+	// Case 5: local destination preserves x/old when replacement fails.
+	localDst := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(localDst, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localDst, "x", "old"), []byte("local-old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localDst, "x", "keep"), []byte("local-keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	localSide := SyncSide{Root: localDst, Local: true}
+	localRes, err := CompareDirectories(context.Background(), sideA, localSide, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories local: %v", err)
+	}
+	localPlan := BuildSyncPlan(localRes, SyncAToB, true)
+	for i := range localPlan {
+		if localPlan[i].RelPath == "x/keep" {
+			localPlan[i].Selected = false
+		}
+	}
+	sLocal := ExecuteSync(context.Background(), sideA, localSide, localPlan, nil)
+	if sLocal.Succeeded != 0 || sLocal.Failed != 2 {
+		t.Fatalf("local partial dir->file summary = %+v, want 0 succeeded, 2 failed", sLocal)
+	}
+	if got, err := os.ReadFile(filepath.Join(localDst, "x", "old")); err != nil || string(got) != "local-old" {
+		t.Fatalf("local x/old was damaged: %q (%v)", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(localDst, "x", "keep")); err != nil || string(got) != "local-keep" {
+		t.Fatalf("local x/keep was damaged: %q (%v)", got, err)
+	}
+}

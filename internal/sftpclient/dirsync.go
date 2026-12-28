@@ -369,9 +369,16 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 	}
 
 	walkOne := func(side SyncSide, isA bool) walkSideResult {
+		root := cleanSideRoot(side)
+		tracked := &trackingDirReader{local: side.Local, root: root}
 		var reader DirReader
 		if side.Local {
-			reader = LocalReader{}
+			reader = syncLocalDirReader{
+				readDir: localSyncReadDir,
+				onIncomplete: func(dir string) {
+					tracked.recordPartialFailure(dir)
+				},
+			}
 		} else {
 			if side.OpenRemote == nil {
 				return walkSideResult{err: errors.New("sftp: remote connection is unavailable")}
@@ -387,7 +394,6 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 			reader = remote
 		}
 
-		root := cleanSideRoot(side)
 		join := func(dir, name string) string { return path.Join(dir, name) }
 		parallel := remoteScanParallel
 		if side.Local {
@@ -397,7 +403,7 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 			parallel = 1
 		}
 
-		tracked := &trackingDirReader{inner: reader, local: side.Local, root: root}
+		tracked.inner = reader
 		entries := make(map[string]SyncEntry)
 		symlinks := 0
 		walkOpts := WalkOptions{
@@ -464,6 +470,7 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 				emitProgress(false)
 			}
 		})
+		summary.Failed += tracked.partialFailedCount()
 		unreadable := tracked.failedDirs()
 		if summary.RootErr != nil {
 			return walkSideResult{entries: entries, unreadable: unreadable, symlinks: symlinks, summary: summary, err: summary.RootErr}
@@ -730,10 +737,20 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 		childDirs  []SyncPlanItem
 		childFiles []SyncPlanItem
 	}
+	// Group directory-to-file type replacements with all selected descendant
+	// deletions under them so the colliding directory and its descendants are
+	// validated and replaced as a single rollback-safe unit; if replacement
+	// fails for any reason, the old directory tree remains intact.
+	type dirToFileGroup struct {
+		root     SyncPlanItem
+		delFiles []SyncPlanItem
+		delDirs  []SyncPlanItem
+	}
 	var (
-		regularDirs   []SyncPlanItem
-		regularFiles  []SyncPlanItem
-		replaceGroups []fileToDirGroup
+		regularDirs     []SyncPlanItem
+		regularFiles    []SyncPlanItem
+		replaceGroups   []fileToDirGroup
+		dirToFileGroups []dirToFileGroup
 	)
 	for _, dirItem := range copyDirs {
 		if dirItem.TypeMismatch {
@@ -763,17 +780,56 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 		for _, fileItem := range copyFiles {
 			if gi := attachToGroup(fileItem.RelPath); gi >= 0 {
 				replaceGroups[gi].childFiles = append(replaceGroups[gi].childFiles, fileItem)
+			} else if fileItem.TypeMismatch {
+				dirToFileGroups = append(dirToFileGroups, dirToFileGroup{root: fileItem})
 			} else {
 				regularFiles = append(regularFiles, fileItem)
 			}
 		}
 	} else {
-		regularFiles = copyFiles
+		for _, fileItem := range copyFiles {
+			if fileItem.TypeMismatch {
+				dirToFileGroups = append(dirToFileGroups, dirToFileGroup{root: fileItem})
+			} else {
+				regularFiles = append(regularFiles, fileItem)
+			}
+		}
+	}
+	if len(dirToFileGroups) > 0 {
+		attachDeleteToGroup := func(rel string) int {
+			for gi := range dirToFileGroups {
+				if strings.HasPrefix(rel, dirToFileGroups[gi].root.RelPath+"/") {
+					return gi
+				}
+			}
+			return -1
+		}
+		filteredDelFiles := delFiles[:0]
+		for _, df := range delFiles {
+			if gi := attachDeleteToGroup(df.RelPath); gi >= 0 {
+				dirToFileGroups[gi].delFiles = append(dirToFileGroups[gi].delFiles, df)
+			} else {
+				filteredDelFiles = append(filteredDelFiles, df)
+			}
+		}
+		delFiles = filteredDelFiles
+		filteredDelDirs := delDirs[:0]
+		for _, dd := range delDirs {
+			if gi := attachDeleteToGroup(dd.RelPath); gi >= 0 {
+				dirToFileGroups[gi].delDirs = append(dirToFileGroups[gi].delDirs, dd)
+			} else {
+				filteredDelDirs = append(filteredDelDirs, dd)
+			}
+		}
+		delDirs = filteredDelDirs
 	}
 
 	totalItems := len(regularDirs) + len(regularFiles) + len(delFiles) + len(delDirs)
 	for _, g := range replaceGroups {
 		totalItems += 1 + len(g.childDirs) + len(g.childFiles)
+	}
+	for _, g := range dirToFileGroups {
+		totalItems += 1 + len(g.delFiles) + len(g.delDirs)
 	}
 	summary.Total = totalItems
 	if summary.Total == 0 {
@@ -806,6 +862,15 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 				failItem(c)
 			}
 		}
+		for _, g := range dirToFileGroups {
+			failItem(g.root)
+			for _, c := range g.delFiles {
+				failItem(c)
+			}
+			for _, c := range g.delDirs {
+				failItem(c)
+			}
+		}
 		for _, item := range delFiles {
 			failItem(item)
 		}
@@ -815,7 +880,7 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 		return summary
 	}
 
-	needSource := len(regularFiles) > 0 || len(replaceGroups) > 0
+	needSource := len(regularFiles) > 0 || len(replaceGroups) > 0 || len(dirToFileGroups) > 0
 	var srcRemote Remote
 	if needSource && !sourceSide.Local {
 		if sourceSide.OpenRemote == nil {
@@ -920,6 +985,15 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 			return summary
 		}
 	}
+	for _, group := range dirToFileGroups {
+		if ctx.Err() != nil {
+			summary.Canceled = true
+			return summary
+		}
+		if syncReplaceDirWithFileUnit(ctx, sourceSide.Local, srcRemote, srcRoot, destSide.Local, dstRemote, dstRoot, group.root, group.delFiles, group.delDirs, emit, &summary) {
+			return summary
+		}
+	}
 	for _, item := range delFiles {
 		if runSingle(item) {
 			return summary
@@ -933,12 +1007,65 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 	return summary
 }
 
+// localSyncReadDir wraps os.ReadDir so unit tests can deterministically
+// simulate DirEntry.Info failures on local scans.
+var localSyncReadDir = os.ReadDir
+
+// syncLocalDirReader reads local folders for directory comparison without
+// silently dropping entries whose Info() stat fails. Any entry stat error is
+// reported via onIncomplete so the scan is marked incomplete and destination
+// deletion is suppressed.
+type syncLocalDirReader struct {
+	readDir      func(string) ([]os.DirEntry, error)
+	onIncomplete func(dir string)
+}
+
+func (r syncLocalDirReader) ReadDir(dir string) ([]os.FileInfo, error) {
+	fn := r.readDir
+	if fn == nil {
+		fn = os.ReadDir
+	}
+	items, err := fn(dir)
+	infos := make([]os.FileInfo, 0, len(items))
+	infoFailed := false
+	for _, item := range items {
+		info, statErr := item.Info()
+		if statErr != nil {
+			infoFailed = true
+			continue
+		}
+		infos = append(infos, info)
+	}
+	if infoFailed && r.onIncomplete != nil {
+		r.onIncomplete(dir)
+	}
+	if err != nil && len(infos) == 0 {
+		return nil, err
+	}
+	return infos, err
+}
+
 type trackingDirReader struct {
-	inner  DirReader
-	local  bool
-	root   string
-	mu     sync.Mutex
-	failed []string
+	inner         DirReader
+	local         bool
+	root          string
+	mu            sync.Mutex
+	failed        []string
+	partialFailed int
+}
+
+func (r *trackingDirReader) recordPartialFailure(dir string) {
+	rel := relativeFromRoot(r.local, r.root, dir)
+	r.mu.Lock()
+	r.failed = append(r.failed, rel)
+	r.partialFailed++
+	r.mu.Unlock()
+}
+
+func (r *trackingDirReader) partialFailedCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.partialFailed
 }
 
 func (r *trackingDirReader) ReadDir(dir string) ([]os.FileInfo, error) {
@@ -1600,6 +1727,377 @@ func stageChildFileInSubtree(
 		}
 	}
 	return written, nil
+}
+
+// syncReplaceDirWithFileUnit replaces an existing destination directory AND its
+// selected descendant deletions with a source regular file as one atomic,
+// rollback-safe unit. Every live entry inside the destination directory must be
+// accounted for in the selected delete set and match its compared identity; if
+// any entry is unselected, excluded, modified, or unreadable, or if staging or
+// publishing the replacement file fails, the entire unit fails and the original
+// directory tree is left completely intact.
+func syncReplaceDirWithFileUnit(
+	ctx context.Context,
+	srcLocal bool, srcRemote Remote, srcRoot string,
+	destLocal bool, dstRemote transferRemote, dstRoot string,
+	rootItem SyncPlanItem, delFiles, delDirs []SyncPlanItem,
+	emit func(SyncItemEvent), summary *SyncRunSummary,
+) (canceled bool) {
+	failUnit := func(err error, written int64) bool {
+		isCanceled := ctx.Err() != nil || errors.Is(err, ErrCanceled) || errors.Is(err, context.Canceled)
+		if isCanceled {
+			summary.Canceled = true
+			err = ErrCanceled
+		}
+		msg := err.Error()
+		emit(SyncItemEvent{RelPath: rootItem.RelPath, State: SyncItemFailed, BytesDone: written, BytesTotal: rootItem.BytesTotal, Err: msg})
+		summary.Failed++
+		childReason := msg
+		if !isCanceled {
+			childReason = fmt.Sprintf("aborted because %s failed: %s", rootItem.RelPath, msg)
+		}
+		for _, c := range delFiles {
+			emit(SyncItemEvent{RelPath: c.RelPath, State: SyncItemFailed, BytesTotal: c.BytesTotal, Err: childReason})
+			summary.Failed++
+		}
+		for _, c := range delDirs {
+			emit(SyncItemEvent{RelPath: c.RelPath, State: SyncItemFailed, BytesTotal: c.BytesTotal, Err: childReason})
+			summary.Failed++
+		}
+		return isCanceled
+	}
+
+	if !validSyncRelPath(rootItem.RelPath) {
+		return failUnit(ErrPathTraversal, 0)
+	}
+	emit(SyncItemEvent{RelPath: rootItem.RelPath, State: SyncItemRunning, BytesTotal: rootItem.BytesTotal})
+
+	prefix := rootItem.RelPath + "/"
+	expected := make(map[string]*SyncEntry, len(delFiles)+len(delDirs))
+	expectedIsDir := make(map[string]bool, len(delFiles)+len(delDirs))
+	for _, f := range delFiles {
+		subRel := strings.TrimPrefix(f.RelPath, prefix)
+		expected[subRel] = f.Dest
+		expectedIsDir[subRel] = false
+	}
+	for _, d := range delDirs {
+		subRel := strings.TrimPrefix(d.RelPath, prefix)
+		expected[subRel] = d.Dest
+		expectedIsDir[subRel] = true
+	}
+
+	mode := os.FileMode(0o644)
+	var modTime time.Time
+	if rootItem.Source != nil {
+		if perm := rootItem.Source.Mode.Perm(); perm != 0 {
+			mode = perm
+		}
+		modTime = rootItem.Source.ModTime
+	}
+
+	openSource := func() (io.ReadCloser, error) {
+		if srcLocal {
+			srcPath, err := joinLocalSyncPath(srcRoot, rootItem.RelPath)
+			if err != nil {
+				return nil, err
+			}
+			return os.Open(srcPath)
+		}
+		srcPath, err := joinRemoteWithin(srcRoot, rootItem.RelPath)
+		if err != nil {
+			return nil, err
+		}
+		if tr, ok := srcRemote.(transferRemote); ok {
+			return tr.OpenTransferFile(srcPath, os.O_RDONLY)
+		}
+		return srcRemote.Open(srcPath)
+	}
+
+	var written int64
+	if destLocal {
+		target, err := joinLocalSyncPath(dstRoot, rootItem.RelPath)
+		if err != nil {
+			return failUnit(err, 0)
+		}
+		if err := checkLocalDirForFileReplace(target, rootItem.Dest, expected, expectedIsDir); err != nil {
+			return failUnit(err, 0)
+		}
+		reader, err := openSource()
+		if err != nil {
+			return failUnit(err, 0)
+		}
+		defer reader.Close()
+
+		stage, err := os.CreateTemp(filepath.Dir(target), ".motty-sync-*")
+		if err != nil {
+			return failUnit(err, 0)
+		}
+		stagePath := stage.Name()
+		committed := false
+		defer func() {
+			if !committed {
+				_ = os.Remove(stagePath)
+			}
+		}()
+
+		var copyErr error
+		written, copyErr = copyWithProgress(ctx, stage, reader, func(done int64) {
+			emit(SyncItemEvent{RelPath: rootItem.RelPath, State: SyncItemRunning, BytesDone: done, BytesTotal: rootItem.BytesTotal})
+		})
+		if copyErr == nil {
+			_ = stage.Chmod(mode)
+		}
+		closeErr := stage.Close()
+		if copyErr != nil {
+			return failUnit(copyErr, written)
+		}
+		if closeErr != nil {
+			return failUnit(closeErr, written)
+		}
+		if !modTime.IsZero() {
+			_ = os.Chtimes(stagePath, modTime, modTime)
+		}
+		if ctx.Err() != nil {
+			return failUnit(ErrCanceled, written)
+		}
+		if err := checkLocalDirForFileReplace(target, rootItem.Dest, expected, expectedIsDir); err != nil {
+			return failUnit(err, written)
+		}
+		aside := localSyncAsideName(target)
+		if err := os.Rename(target, aside); err != nil {
+			return failUnit(fmt.Errorf("sftp: move existing directory aside: %w", err), written)
+		}
+		if err := verifyLocalDirTreeForReplace(aside, "", expected, expectedIsDir); err != nil {
+			_ = os.Rename(aside, target)
+			return failUnit(err, written)
+		}
+		if err := os.Rename(stagePath, target); err != nil {
+			if restoreErr := os.Rename(aside, target); restoreErr != nil {
+				return failUnit(fmt.Errorf("sftp: publish file %s: %w; previous directory kept as %s: %v", target, err, aside, restoreErr), written)
+			}
+			return failUnit(fmt.Errorf("sftp: publish file %s: %w", target, err), written)
+		}
+		committed = true
+		_ = os.RemoveAll(aside)
+	} else {
+		target, err := joinRemoteWithin(dstRoot, rootItem.RelPath)
+		if err != nil {
+			return failUnit(err, 0)
+		}
+		if parent := path.Dir(rootItem.RelPath); parent != "." && parent != "" {
+			if err := ensureRemoteParentDirs(dstRemote, dstRoot, parent); err != nil {
+				return failUnit(err, 0)
+			}
+		}
+		if _, _, err := checkRemoteDirForFileReplace(dstRemote, target, rootItem.Dest, expected, expectedIsDir); err != nil {
+			return failUnit(err, 0)
+		}
+		reader, err := openSource()
+		if err != nil {
+			return failUnit(err, 0)
+		}
+		defer reader.Close()
+
+		stagePath := remoteSyncStageName(target)
+		stage, err := dstRemote.OpenTransferFile(stagePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+		if err != nil {
+			return failUnit(err, 0)
+		}
+		committed := false
+		defer func() {
+			if !committed {
+				_ = dstRemote.Remove(stagePath)
+			}
+		}()
+
+		var copyErr error
+		written, copyErr = copyWithProgress(ctx, stage, reader, func(done int64) {
+			emit(SyncItemEvent{RelPath: rootItem.RelPath, State: SyncItemRunning, BytesDone: done, BytesTotal: rootItem.BytesTotal})
+		})
+		closeErr := stage.Close()
+		if copyErr != nil {
+			return failUnit(copyErr, written)
+		}
+		if closeErr != nil {
+			return failUnit(closeErr, written)
+		}
+		if mode != 0 {
+			_ = dstRemote.Chmod(stagePath, mode)
+		}
+		if !modTime.IsZero() {
+			if timer, ok := dstRemote.(remoteChtimes); ok {
+				_ = timer.Chtimes(stagePath, modTime, modTime)
+			}
+		}
+		if ctx.Err() != nil {
+			return failUnit(ErrCanceled, written)
+		}
+		if _, _, err := checkRemoteDirForFileReplace(dstRemote, target, rootItem.Dest, expected, expectedIsDir); err != nil {
+			return failUnit(err, written)
+		}
+		aside := remoteAsideName(target)
+		if err := dstRemote.Rename(target, aside); err != nil {
+			return failUnit(fmt.Errorf("sftp: move existing directory aside: %w", err), written)
+		}
+		asideFiles, asideDirs, verifyErr := verifyRemoteDirTreeForReplace(dstRemote, aside, "", expected, expectedIsDir)
+		if verifyErr != nil {
+			_ = dstRemote.Rename(aside, target)
+			return failUnit(verifyErr, written)
+		}
+		if err := dstRemote.Rename(stagePath, target); err != nil {
+			if restoreErr := dstRemote.Rename(aside, target); restoreErr != nil {
+				return failUnit(fmt.Errorf("sftp: publish file %s: %w; previous directory kept as %s: %v", target, err, aside, restoreErr), written)
+			}
+			return failUnit(fmt.Errorf("sftp: publish file %s: %w", target, err), written)
+		}
+		committed = true
+		for _, f := range asideFiles {
+			_ = dstRemote.Remove(f)
+		}
+		if remover, ok := dstRemote.(remoteDirectoryRemover); ok {
+			for i := len(asideDirs) - 1; i >= 0; i-- {
+				_ = remover.RemoveDirectory(asideDirs[i])
+			}
+			_ = remover.RemoveDirectory(aside)
+		}
+	}
+
+	summary.BytesDone += written
+	summary.Succeeded++
+	emit(SyncItemEvent{RelPath: rootItem.RelPath, State: SyncItemDone, BytesDone: rootItem.BytesTotal, BytesTotal: rootItem.BytesTotal})
+	for _, c := range delFiles {
+		summary.Succeeded++
+		emit(SyncItemEvent{RelPath: c.RelPath, State: SyncItemDone})
+	}
+	for _, c := range delDirs {
+		summary.Succeeded++
+		emit(SyncItemEvent{RelPath: c.RelPath, State: SyncItemDone})
+	}
+	return false
+}
+
+func checkLocalDirForFileReplace(target string, expectedRoot *SyncEntry, expected map[string]*SyncEntry, expectedIsDir map[string]bool) error {
+	info, err := os.Lstat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: %s (removed since comparison)", ErrSyncDestChanged, target)
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %s", ErrSymbolicLink, target)
+	}
+	if err := verifyDestIdentity(target, info, expectedRoot); err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%w: %s (entry type changed)", ErrSyncDestChanged, target)
+	}
+	return verifyLocalDirTreeForReplace(target, "", expected, expectedIsDir)
+}
+
+func verifyLocalDirTreeForReplace(dirPath, relPrefix string, expected map[string]*SyncEntry, expectedIsDir map[string]bool) error {
+	entries, err := os.ReadDir(dirPath)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		full := filepath.Join(dirPath, name)
+		subRel := name
+		if relPrefix != "" {
+			subRel = relPrefix + "/" + name
+		}
+		info, statErr := os.Lstat(full)
+		if statErr != nil {
+			return statErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %s", ErrSymbolicLink, full)
+		}
+		wantDir, allowed := expectedIsDir[subRel]
+		if !allowed {
+			return fmt.Errorf("sftp: destination %s is a non-empty directory", dirPath)
+		}
+		if info.IsDir() != wantDir {
+			return fmt.Errorf("%w: %s (entry type changed)", ErrSyncDestChanged, full)
+		}
+		if err := verifyDestIdentity(full, info, expected[subRel]); err != nil {
+			return err
+		}
+		if info.IsDir() {
+			if err := verifyLocalDirTreeForReplace(full, subRel, expected, expectedIsDir); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func checkRemoteDirForFileReplace(dstRemote transferRemote, target string, expectedRoot *SyncEntry, expected map[string]*SyncEntry, expectedIsDir map[string]bool) ([]string, []string, error) {
+	if _, ok := dstRemote.(remoteDirectoryRemover); !ok {
+		return nil, nil, fmt.Errorf("sftp: cannot remove directory at %s", target)
+	}
+	info, exists, err := remoteLstat(dstRemote, target)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !exists {
+		return nil, nil, fmt.Errorf("%w: %s (removed since comparison)", ErrSyncDestChanged, target)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, nil, fmt.Errorf("%w: %s", ErrSymbolicLink, target)
+	}
+	if err := verifyDestIdentity(target, info, expectedRoot); err != nil {
+		return nil, nil, err
+	}
+	if !info.IsDir() {
+		return nil, nil, fmt.Errorf("%w: %s (entry type changed)", ErrSyncDestChanged, target)
+	}
+	return verifyRemoteDirTreeForReplace(dstRemote, target, "", expected, expectedIsDir)
+}
+
+func verifyRemoteDirTreeForReplace(dstRemote transferRemote, dirPath, relPrefix string, expected map[string]*SyncEntry, expectedIsDir map[string]bool) (files []string, dirs []string, err error) {
+	entries, err := dstRemote.ReadDir(dirPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, info := range entries {
+		name := info.Name()
+		if name == "." || name == ".." {
+			continue
+		}
+		full := path.Join(dirPath, name)
+		subRel := name
+		if relPrefix != "" {
+			subRel = relPrefix + "/" + name
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, nil, fmt.Errorf("%w: %s", ErrSymbolicLink, full)
+		}
+		wantDir, allowed := expectedIsDir[subRel]
+		if !allowed {
+			return nil, nil, fmt.Errorf("sftp: destination %s is a non-empty directory", dirPath)
+		}
+		if info.IsDir() != wantDir {
+			return nil, nil, fmt.Errorf("%w: %s (entry type changed)", ErrSyncDestChanged, full)
+		}
+		if err := verifyDestIdentity(full, info, expected[subRel]); err != nil {
+			return nil, nil, err
+		}
+		if info.IsDir() {
+			dirs = append(dirs, full)
+			subFiles, subDirs, subErr := verifyRemoteDirTreeForReplace(dstRemote, full, subRel, expected, expectedIsDir)
+			if subErr != nil {
+				return nil, nil, subErr
+			}
+			files = append(files, subFiles...)
+			dirs = append(dirs, subDirs...)
+		} else {
+			files = append(files, full)
+		}
+	}
+	return files, dirs, nil
 }
 
 func syncCopyFile(ctx context.Context, srcLocal bool, srcRemote Remote, srcRoot string, destLocal bool, dstRemote transferRemote, dstRoot string, item SyncPlanItem, report func(int64)) (int64, error) {

@@ -41,6 +41,7 @@ func (w *sftpWindow) declareDirSyncDialog(viewport gfx.Rect) {
 	if !d.open || w.owner == nil {
 		return
 	}
+	d.syncInputInvalidation()
 	m := w.owner.messages.SFTPWindow
 	theme := w.owner.Theme()
 	pal := w.owner.pal
@@ -424,6 +425,7 @@ func (w *sftpWindow) clickDirSync(id gfx.ID) bool {
 	if !d.open {
 		return false
 	}
+	d.syncInputInvalidation()
 	if planIdx, ok := id.In(hitSFTPDirSyncRowChecks); ok {
 		d.toggleItemSelected(planIdx)
 		return true
