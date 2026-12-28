@@ -298,6 +298,7 @@ var ChineseMessages = Messages{
 
 	SettingsDemos: chineseSettingsDemos,
 	PasteReview: PasteReviewMessages{
+		CommandTitle: "发送多行命令", CommandHintFmt: "整段发送后按一次回车。逐行发送会在每行后按回车，间隔 %d 毫秒。",
 		Title: "多行粘贴", SummaryFmt: "%d 行，%d 个字符", EditorLabel: "粘贴内容预览",
 		HintFmt:             "“粘贴”按原样整段发送；“逐行发送”每行补回车，间隔 %d 毫秒。",
 		WaitForPrompt:       "逐行发送时等待 shell 返回提示符",
@@ -2832,6 +2833,12 @@ var chineseTools = ToolsMessages{
 	CommandsMoveLeft:    "将快捷命令栏移到左侧",
 	CommandsMoveRight:   "将快捷命令栏移到右侧",
 	CommandsBarHidden:   "快捷命令栏已隐藏",
+	CommandInput:        "命令输入框",
+	ShowCommandInput:    "显示命令输入框",
+	ResizeCommandInput:  "调整命令输入框高度",
+	EditAndRun:          "编辑后执行",
+	LoadDraft:           "填入输入框",
+	CommandInputHint:    "输入命令，Enter 发送，Shift + Enter 换行",
 	CommandsBarShow:     "显示快捷命令栏",
 	CommandsPlacement:   "快捷命令栏位置",
 	CommandsPlaceBottom: "底部",

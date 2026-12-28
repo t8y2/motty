@@ -19,6 +19,7 @@ var (
 )
 
 type snippetPromptState struct {
+	compose              bool
 	snippetIndex         int
 	original             snippet
 	targetSessionID      uint32
@@ -101,6 +102,11 @@ func (state *State) declareSnippetVariablesDialog() {
 
 	title := m.SnippetVarTitle
 	description := fmt.Sprintf(m.SnippetVarDescFmt, entry.Name)
+	submit := m.SnippetVarRun
+	if prompt.compose {
+		description = entry.Name
+		submit = m.LoadDraft
+	}
 
 	values := make(map[string]string, len(prompt.defs))
 	for i, def := range prompt.defs {
@@ -139,7 +145,7 @@ func (state *State) declareSnippetVariablesDialog() {
 		if dialogButton(state.messages.Cancel, components.ButtonSecondary, false).Clicked() {
 			ui.After(func() { state.clickSnippetVariablesDialog(hitSnippetVarCancel) })
 		}
-		if dialogButton(m.SnippetVarRun, components.ButtonPrimary, false).Clicked() {
+		if dialogButton(submit, components.ButtonPrimary, false).Clicked() {
 			ui.After(func() { state.clickSnippetVariablesDialog(hitSnippetVarSubmit) })
 		}
 	})
@@ -270,7 +276,7 @@ func (state *State) submitSnippetVariables() {
 	}
 
 	entry := state.snippets.list[prompt.snippetIndex]
-	if (entry.BoundHost != "" || prompt.original.BoundHost != "") &&
+	if (prompt.compose || entry.BoundHost != "" || prompt.original.BoundHost != "") &&
 		(entry.recordID != prompt.original.recordID || !snippetsSameContent(entry, prompt.original)) {
 		prompt.dialogError = m.SnippetCancelled
 		return
@@ -287,8 +293,16 @@ func (state *State) submitSnippetVariables() {
 	state.snippetVarValues[entry.Name] = values
 
 	sessionID := prompt.targetSessionID
-	fromPage := prompt.fromPage
+	fromPage, compose := prompt.fromPage, prompt.compose
 	state.closeModal()
+	if compose {
+		if s := state.composerSession(); s != nil && s.ID == sessionID {
+			state.loadCommandDraft(s, resolved)
+		} else {
+			state.showActionWarning(m.CommandInput, m.SnippetCancelled)
+		}
+		return
+	}
 
 	if entry.BoundHost != "" {
 		state.openBoundSnippet(entry, resolved)

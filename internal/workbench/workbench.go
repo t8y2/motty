@@ -2158,6 +2158,11 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 	if state.noteExit != nil {
 		return nil
 	}
+	if hit.Scope() == hitComposeInput && state.commands.composer.open && state.modal == modalNone {
+		if s := state.composerSession(); s != nil && hit == hitComposeInput.At(int(s.ID)) && s.term.commandDraft != nil {
+			return s.term.commandDraft.GetEditor()
+		}
+	}
 	if hit == hitWorkspaceInlineField && state.workspaceCommandEdit.template != "" && state.modal == modalNone && state.activeSection == sectionWorkspaces {
 		return &state.workspaceCommandEdit.editor
 	}
@@ -2849,6 +2854,12 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		return
 	}
 	if state.clickFindPreferences(id) || state.clickTerminalFind(id) {
+		return
+	}
+	if id == hitComposeToggle {
+		if state.modal == modalNone && state.composerSession() != nil {
+			state.toggleComposer()
+		}
 		return
 	}
 	if id == hitTerminalSnippets {
@@ -4417,6 +4428,9 @@ func (state *State) Key(event gfx.KeyEvent) (outcome gfx.EventResult) {
 		}
 	}
 	if state.modal == modalNone && state.terminalPage() {
+		if event.Target.Scope() == hitComposeInput {
+			return state.composerKey(event)
+		}
 		if view := state.workspaceRemoteLogs(state.deck.ActiveWorkspace()); view != nil && view.formMode == remoteLogFormNone {
 			if event.Target == hitRemoteLogOutput {
 				if event.Key == gfx.KeyEscape && !event.Repeat && !view.selection.Empty() {

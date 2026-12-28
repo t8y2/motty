@@ -68,6 +68,7 @@ func (state *State) commitPasteLineDelayEdit() {
 // pasteReviewUI is the open review. It snapshots the session so a reconnect or
 // a closed tab invalidates the actions instead of sending to a replaced shell.
 type pasteReviewUI struct {
+	compose    bool
 	sessionID  uint32
 	owner      *terminal
 	token      string // folderToken when the dialog opened
@@ -147,7 +148,8 @@ func (state *State) pasteReviewComposing() bool {
 }
 
 func (state *State) pasteReviewCanSend() bool {
-	return state.pasteReviewText() != "" && !state.pasteReviewComposing()
+	value := state.pasteReviewText()
+	return value != "" && (!state.pasteReview.compose || strings.TrimSpace(value) != "") && !state.pasteReviewComposing()
 }
 
 // Only the first line may recover from input read by a program (an answer
@@ -229,7 +231,11 @@ func (state *State) declarePasteReviewDialog() {
 	viewport := dialogViewport()
 	width := min(float32(560), max(float32(320), viewport.Width-24))
 	previewHeight := min(float32(240), max(float32(120), viewport.Height*0.3))
-	hint := fmt.Sprintf(m.HintFmt, state.pasteLineDelayMS)
+	title, whole, format := m.Title, m.Whole, m.HintFmt
+	if review.compose {
+		title, whole, format = m.CommandTitle, state.messages.Tools.SendCommandButton, m.CommandHintFmt
+	}
+	hint := fmt.Sprintf(format, state.pasteLineDelayMS)
 	canWait, retryAfter := state.pasteReviewPrompt(state.pasteReviewSession())
 	if retryAfter > 0 {
 		ui.Canvas().RequestFrameIn(retryAfter)
@@ -257,7 +263,7 @@ func (state *State) declarePasteReviewDialog() {
 		initial = hitPasteReviewCancel
 	}
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: m.Title, Description: summary, Width: width, Height: height, Layer: dialogLayer,
+		Title: title, Description: summary, Width: width, Height: height, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitPasteReviewDismiss, CloseID: hitPasteReviewClose, InitialFocusID: initial,
 	})
 	dialog.Body(func() {
@@ -282,7 +288,7 @@ func (state *State) declarePasteReviewDialog() {
 		disabled := !state.pasteReviewCanSend()
 		state.dialogActionFooter(components.ButtonAction{ID: hitPasteReviewCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
 			components.ButtonAction{ID: hitPasteReviewLines, Label: m.Lines, Variant: components.ButtonDefault, Disabled: disabled || review.waitForPrompt && !canWait},
-			components.ButtonAction{ID: hitPasteReviewWhole, Label: m.Whole, Variant: components.ButtonPrimary, Disabled: disabled},
+			components.ButtonAction{ID: hitPasteReviewWhole, Label: whole, Variant: components.ButtonPrimary, Disabled: disabled},
 		)
 	})
 }
@@ -344,11 +350,19 @@ func (state *State) confirmPasteWhole() {
 		state.finishStalePasteReview()
 		return
 	}
-	payload := state.pasteReviewText()
-	if payload == "" || state.pasteReviewComposing() {
+	payload, compose := state.pasteReviewText(), state.pasteReview.compose
+	if !state.pasteReviewCanSend() {
 		return
 	}
 	state.closeModal()
+	if compose {
+		if session == state.composerSession() {
+			state.sendDraft(session, payload)
+		} else {
+			state.status = state.messages.PasteReview.Stale
+		}
+		return
+	}
 	// The preview may have been edited down to one line with a smart character;
 	// the guard sees the text that is actually about to be sent.
 	if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: payload}) {
@@ -371,16 +385,24 @@ func (state *State) confirmPasteLines() {
 		return
 	}
 	value := state.pasteReviewText()
-	if value == "" || state.pasteReviewComposing() {
+	if !state.pasteReviewCanSend() {
 		return
 	}
-	options := pasteOptions{submitLast: true, waitForPrompt: state.pasteReview.waitForPrompt}
+	if state.pasteReview.compose && (session != state.composerSession() || !session.canSendDraft()) {
+		state.finishStalePasteReview()
+		return
+	}
+	options := pasteOptions{isolated: state.pasteReview.compose, submitLast: true, waitForPrompt: state.pasteReview.waitForPrompt}
 	if options.waitForPrompt {
 		if ready, _ := state.pasteReviewPrompt(session); !ready {
 			return
 		}
 	} else {
 		options.gap = time.Duration(state.pasteLineDelayMS) * time.Millisecond
+	}
+	if state.pasteReview.compose {
+		options.draft = session.term.draftField().Text()
+		state.pendingFocus = hitComposeInput.At(int(session.ID))
 	}
 	state.closeModal()
 	state.startPasteQueue(session, splitPasteLines(value), options)

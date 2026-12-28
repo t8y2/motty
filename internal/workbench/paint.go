@@ -317,6 +317,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.viewport = size
 	state.measureTerminalCell(canvas)
 	state.measureCommandRows(canvas)
+	state.syncComposerHeight(canvas, size)
 	state.requestPasteFrames(canvas)
 	if session := state.fullscreenDesktop(); session != nil {
 		state.beginMenus()
@@ -1079,6 +1080,7 @@ func (state *State) declareShell() {
 		if state.terminalPage() {
 			state.declareWorkspacePanes()
 			state.declareRemoteLogs()
+			state.declareCommandComposer()
 			state.declareContextPanel()
 			state.declareHostsPanel()
 			state.declareMuxPanel()

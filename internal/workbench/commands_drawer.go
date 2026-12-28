@@ -108,6 +108,7 @@ const (
 // ungrouped) not shown in the bar, and sort is the order its groups and chips
 // appear in.
 type commandsUI struct {
+	composer commandComposer
 	// shown is whether the user opted the bar in. The zero value hides it,
 	// so a fresh install sees no bar until the picker's checkbox turns it on.
 	shown bool
@@ -201,14 +202,23 @@ func (state *State) commandsBottomMaxRows() int {
 	return most
 }
 
-// commandsStripContent is the part of the bottom bar the chips use: between the
-// filter and order buttons on the left and the add and close buttons on the
-// right.
+// The chips and the editor share a left margin. Keep the controls together
+// on the trailing edge so the first command stays in place on resize.
+func commandsStripButtons(bar gfx.Rect) (filter, order, add, close gfx.Rect) {
+	close = gfx.Rect{X: bar.Right() - composerInset - (composerSend+commandsIconSize)/2, Y: bar.Y + (commandsBarHeight-commandsIconSize)/2, Width: commandsIconSize, Height: commandsIconSize}
+	add = close
+	add.X -= commandsIconSize + commandsLeadGap
+	order = add
+	order.X -= commandsIconSize + commandsLeadGap
+	filter = order
+	filter.X -= commandsIconSize + commandsLeadGap
+	return
+}
+
 func commandsStripContent(bar gfx.Rect) (x, width float32) {
-	x = bar.X + commandsDrawerPadding + commandsIconSize + commandsLeadGap + commandsIconSize + commandsButtonInset + commandsFilterGap
-	closeX := bar.X + bar.Width - commandsDrawerPadding - commandsIconSize
-	addX := closeX - commandsButtonGap - commandsIconSize
-	return x, addX - commandsFilterGap - x
+	filter, _, _, _ := commandsStripButtons(bar)
+	x = bar.X + composerInset
+	return x, filter.X - commandsFilterGap - commandsButtonInset - x
 }
 
 // measureCommandRows learns how many rows the chips fill, on the window's own
@@ -304,8 +314,8 @@ func (state *State) commandsSidebarBounds(size gfx.Size) gfx.Rect {
 		x = content.X
 	}
 	return gfx.Rect{
-		X: x, Y: windowBarHeight,
-		Width: width, Height: max(size.Height-windowBarHeight, 0),
+		X: x, Y: frame.Y,
+		Width: width, Height: frame.Height,
 	}
 }
 
@@ -590,7 +600,7 @@ func (state *State) paintCommandsBar(canvas *gfx.Canvas) {
 		return
 	}
 	// A faint fill and a top hairline set the strip apart from the terminal.
-	canvas.Fill(bar, state.workspaceStripGround())
+	canvas.Fill(bar, state.composerGround())
 	line := state.pal.line
 	if state.commands.resizing || canvas.Hovered() == hitCommandsResize {
 		line = state.pal.accent
@@ -600,42 +610,18 @@ func (state *State) paintCommandsBar(canvas *gfx.Canvas) {
 		state.messages.Tools.CommandsResize, gfx.HitOptions{Cursor: gfx.PointerCursorResizeVertical})
 
 	m := state.messages.Tools
-	iconColor := state.pal.muted
-	cy := bar.Y + (commandsBarHeight-commandsIconSize)/2
-
-	// Group-filter button on the left. It tints to the accent, on a soft pill,
-	// while the dropdown is open or any group is hidden, so an active filter reads
-	// at a glance.
-	filterBtn := gfx.Rect{X: bar.X + commandsDrawerPadding, Y: cy, Width: commandsIconSize, Height: commandsIconSize}
-	filterActive := state.commands.filterOpen || len(state.commands.hiddenGroups) > 0
-	state.paintCommandsLeadButton(canvas, filterBtn, hitCommandsFilter, iconSliders, m.CommandsFilter, filterActive)
-
-	// Order button right beside it, lit the same way while its menu is open or a
-	// non-default order is in effect.
-	sortBtn := gfx.Rect{X: filterBtn.X + filterBtn.Width + commandsLeadGap, Y: cy, Width: commandsIconSize, Height: commandsIconSize}
-	sortActive := state.commands.sortOpen || state.commands.sort != commandsSortCreated
-	state.paintCommandsLeadButton(canvas, sortBtn, hitCommandsSort, iconArrowUpDown, m.CommandsSortRow, sortActive)
-
-	// Add (+) and close (×) grouped together on the right; each lifts or reddens
-	// on hover so the pair reads as controls.
-	closeX := bar.X + bar.Width - commandsDrawerPadding - commandsIconSize
-	addX := closeX - commandsButtonGap - commandsIconSize
-	add := gfx.Rect{X: addX, Y: cy, Width: commandsIconSize, Height: commandsIconSize}
-	addColor := iconColor
-	if canvas.Hovered() == hitCommandsAdd {
-		addColor = state.pal.text
-	}
-	canvas.DrawIcon(lucideIcons[iconPlus], add, addColor)
-	canvas.HitWithOptions(hitCommandsAdd, add, m.CommandsAdd, gfx.HitOptions{Role: gfx.RoleButton})
-	closeBtn := gfx.Rect{X: closeX, Y: cy, Width: commandsIconSize, Height: commandsIconSize}
-	closeColor := iconColor
+	filter, order, add, close := commandsStripButtons(bar)
+	state.paintCommandsLeadButton(canvas, filter, hitCommandsFilter, iconSliders, m.CommandsFilter, state.commands.filterOpen || len(state.commands.hiddenGroups) > 0)
+	state.paintCommandsLeadButton(canvas, order, hitCommandsSort, iconArrowUpDown, m.CommandsSortRow, state.commands.sortOpen || state.commands.sort != commandsSortCreated)
+	state.paintCommandsLeadButton(canvas, add, hitCommandsAdd, iconPlus, m.CommandsAdd, false)
+	color := state.pal.muted
 	if canvas.Hovered() == hitCommandsClose {
-		closeColor = state.pal.danger
+		color = state.pal.danger
 	}
-	canvas.DrawIcon(lucideIcons[iconClose], closeBtn, closeColor)
-	canvas.HitWithOptions(hitCommandsClose, closeBtn, m.CommandsClose, gfx.HitOptions{Role: gfx.RoleButton})
+	canvas.DrawIcon(lucideIcons[iconClose], close, color)
+	canvas.HitWithOptions(hitCommandsClose, close, m.CommandsClose, gfx.HitOptions{Role: gfx.RoleButton})
 
-	// Command chips occupy the middle, between the leading buttons and add/close.
+	// Reserve the same strip for measurement, clipping and scrolling.
 	contentX, contentW := commandsStripContent(bar)
 	if contentW > 0 {
 		state.paintCommandChipsBar(canvas, bar, contentX, contentW)
@@ -723,9 +709,7 @@ func commandsSidebarHeaderButtons(bar gfx.Rect) (filter, order, add, move, close
 	return
 }
 
-// paintCommandsLeadButton draws one of the bar's two leading icon buttons: a
-// sliders glyph, and a sort glyph, each on a soft pill while its menu is open or
-// its setting differs from the default.
+// paintCommandsLeadButton highlights a toolbar icon while its action is active.
 func (state *State) paintCommandsLeadButton(canvas *gfx.Canvas, rect gfx.Rect, id gfx.ID, icon uint8, hint string, active bool) {
 	if active || canvas.Hovered() == id {
 		fill := withAlpha(state.pal.surfaceHot, 0.9)
@@ -1038,9 +1022,7 @@ func (state *State) declareCommandsMenus() {
 			return
 		}
 		state.commands.bar = bar
-		cy := bar.Y + (commandsBarHeight-commandsIconSize)/2
-		filterButton := gfx.Rect{X: bar.X + commandsDrawerPadding, Y: cy, Width: commandsIconSize, Height: commandsIconSize}
-		sortButton := gfx.Rect{X: filterButton.X + filterButton.Width + commandsLeadGap, Y: cy, Width: commandsIconSize, Height: commandsIconSize}
+		filterButton, sortButton, _, _ := commandsStripButtons(bar)
 		if state.commands.filterOpen {
 			state.declareCommandsFilterMenu(bar, filterButton)
 		}
@@ -1238,6 +1220,12 @@ func (state *State) paintCommandTag(canvas *gfx.Canvas, rect gfx.Rect, entry sni
 	theme := state.Theme()
 	fill := state.pal.surfaceHot
 	border := withAlpha(state.pal.line, 0.9)
+	radius := cornerPx(commandsChipRadius)
+	if state.commands.placement == commandsPlacementBottom {
+		fill = blendApplicationColor(state.pal.shell, state.pal.text, 0.075)
+		border = withAlpha(state.pal.line, 0.5)
+		radius = cornerPx(6)
+	}
 	// A grouped command shows a faint wash of its group's colour, the same
 	// colour the Snippets page gives the group's folder, so the chips under a
 	// coloured heading share it. Ungrouped and hover/pressed keep the plain fill.
@@ -1253,7 +1241,7 @@ func (state *State) paintCommandTag(canvas *gfx.Canvas, rect gfx.Rect, entry sni
 		fill = withAlpha(state.pal.accent, 0.3)
 		border = withAlpha(state.pal.accent, 0.8)
 	}
-	canvas.RoundedBorder(rect, cornerPx(commandsChipRadius), 1, border, fill)
+	canvas.RoundedBorder(rect, radius, 1, border, fill)
 	label := gfx.Rect{X: rect.X + commandsTagPaddingX, Y: rect.Y, Width: rect.Width - commandsTagPaddingX*2, Height: rect.Height}
 	canvas.Label(entry.Name, label, gfx.TextStyle{Size: theme.Metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.text})
 	options := gfx.HitOptions{Role: gfx.RoleButton, Hint: entry.preview(!entry.NoBarHint)}

@@ -298,6 +298,7 @@ var EnglishMessages = Messages{
 
 	SettingsDemos: englishSettingsDemos,
 	PasteReview: PasteReviewMessages{
+		CommandTitle: "Send multiline command", CommandHintFmt: "Send presses Enter after the entire command. Line by line presses Enter after each line, %d ms apart.",
 		Title: "Multi-line paste", SummaryFmt: "%d lines · %d characters", EditorLabel: "Paste preview",
 		HintFmt:             "Paste sends the text as the program expects it. Send line by line submits every line with Enter, %d ms apart.",
 		WaitForPrompt:       "Wait for the shell prompt between lines",
@@ -2832,6 +2833,12 @@ var englishTools = ToolsMessages{
 	CommandsMoveLeft:    "Move snippets sidebar left",
 	CommandsMoveRight:   "Move snippets sidebar right",
 	CommandsBarHidden:   "Snippets hidden",
+	CommandInput:        "Command input",
+	ShowCommandInput:    "Show command input",
+	ResizeCommandInput:  "Resize command input",
+	EditAndRun:          "Edit and run",
+	LoadDraft:           "Insert into draft",
+	CommandInputHint:    "Enter a command, Enter to send, Shift + Enter for a new line",
 	CommandsBarShow:     "Show snippets bar",
 	CommandsPlacement:   "Snippets position",
 	CommandsPlaceBottom: "Bottom",

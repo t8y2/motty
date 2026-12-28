@@ -97,6 +97,7 @@ const (
 // touched only on the window thread: output arrives through Drain, input leaves
 // through Write, and neither blocks.
 type terminal struct {
+	commandDraft      *ui.Field
 	expect            *expectRun
 	expectResult      string
 	expectResultUntil time.Duration

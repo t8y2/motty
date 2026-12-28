@@ -298,6 +298,7 @@ var TraditionalMessages = Messages{
 
 	SettingsDemos: traditionalSettingsDemos,
 	PasteReview: PasteReviewMessages{
+		CommandTitle: "傳送多行指令", CommandHintFmt: "整段傳送後按一次 Enter。逐行傳送會在每行後按 Enter，間隔 %d 毫秒。",
 		Title: "多行貼上", SummaryFmt: "%d 行，%d 個字元", EditorLabel: "貼上內容預覽",
 		HintFmt:             "「貼上」按原樣整段傳送；「逐行傳送」每行補Enter，間隔 %d 毫秒。",
 		WaitForPrompt:       "逐行傳送時等待 shell 返回提示符",
@@ -2832,6 +2833,12 @@ var traditionalTools = ToolsMessages{
 	CommandsMoveLeft:    "將快速指令欄移到左側",
 	CommandsMoveRight:   "將快速指令欄移到右側",
 	CommandsBarHidden:   "快速指令欄已隱藏",
+	CommandInput:        "指令輸入框",
+	ShowCommandInput:    "顯示指令輸入框",
+	ResizeCommandInput:  "調整指令輸入框高度",
+	EditAndRun:          "編輯後執行",
+	LoadDraft:           "填入輸入框",
+	CommandInputHint:    "輸入指令，Enter 傳送，Shift + Enter 換行",
 	CommandsBarShow:     "顯示快速指令欄",
 	CommandsPlacement:   "快速指令欄位置",
 	CommandsPlaceBottom: "底部",
