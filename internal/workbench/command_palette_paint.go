@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -51,9 +50,13 @@ func (state *State) declareCommandPalette() {
 	if palette.body == nil {
 		palette.body = func() { state.declareCommandPaletteBody() }
 		palette.listOver = state.paintCommandPaletteListOver
-		palette.chromeOver = state.paintCommandPaletteChrome
 	}
-	height := state.commandPaletteHeight()
+	var height, bodyHeight float32
+	if palette.snippets {
+		bodyHeight = state.snippetPickerBodyHeight()
+	} else {
+		height = 474
+	}
 	// The dialog's own rhythm says where its title row sits and how wide its
 	// body is: the same padding, gaps and title height components.Dialog uses,
 	// so the sort switch keeps the place it had when the palette opened the
@@ -73,11 +76,14 @@ func (state *State) declareCommandPalette() {
 	// controls, and the explicit layer keeps its paint above the assistant
 	// drawer's.
 	dialog := ui.Dialog(ui.DialogSpec{
-		Title: title, Width: commandPaletteWidth, Height: height, Layer: dialogLayer,
+		Title: title, Width: commandPaletteWidth, Height: height, BodyHeight: bodyHeight, Layer: dialogLayer,
 		Scope: dialogScope, DismissID: hitCommandPaletteDismiss, CloseID: hitCommandPaletteClose,
 		InitialFocusID: hitCommandPaletteSearch,
 	})
 	dialog.Body(palette.body)
+	if palette.snippets {
+		dialog.Footer(state.declareSnippetSendFooter)
+	}
 	if dialog.Dismissed() {
 		state.dismissCommandPalette()
 	}
@@ -116,39 +122,40 @@ func (state *State) commandPaletteTexts() (title, placeholder, empty string) {
 func (state *State) declareCommandPaletteBody() {
 	palette := &state.commandPalette
 	sending := palette.snippets
-	palette.sendInputBox = ui.Box{}
-	column := ui.Column().Fill()
-	if sending {
-		column = column.DrawOver(palette.chromeOver)
-	}
-	column.Children(func() {
+	ui.Column().Fill().Children(func() {
 		if palette.connect && !palette.switching() {
 			state.declareConnectSort()
 		}
-		// The sort switch's change rebuilds the list as it is declared, so the
-		// count is read after it, not before.
-		count := len(palette.visible)
-		if state.commandBarSwitchShown() {
-			// Keep a way to hide an open input after the user removes its toolbar button.
-			ui.Row().Height(26).FillWidth().Items(ui.Center).Gap(12).Shrink(0).Children(func() {
-				state.declareDialogCheck(hitCommandsBarToggle, state.messages.Tools.CommandsBarShow, state.commands.shown, 0, 0)
+		if sending {
+			sender := &state.snippetSend
+			previous := sender.target
+			if ui.Choice(&sender.target, sendTargetChoices[:], state.sendTargetLabel).
+				FillWidth().Height(34).MarginBottom(12).Shrink(0).Changed() {
+				state.applySendTarget(previous)
+				palette.searchLabel, palette.searchPlace, palette.emptyText = state.commandPaletteTexts()
+			}
+			if state.commandBarSwitchShown() {
 				if !state.toolbarVisible(toolbarTerminal, hitComposeToggle) {
-					state.declareDialogCheck(hitComposeCheck, state.messages.Tools.ShowCommandInput, state.commands.composer.open, 0, 0)
+					state.declareDialogCheck(hitComposeCheck, state.messages.Tools.ShowCommandInput, state.commands.composer.open, 0, 6)
 				}
-			})
-			ui.Spacer().Height(6).Shrink(0)
-			if state.commands.shown {
-				state.declareCommandPalettePlacement()
-				ui.Spacer().Height(6).Shrink(0)
+				if state.commands.shown {
+					state.declareCommandPalettePlacement()
+					ui.Spacer().Height(6).Grow(0).Shrink(0)
+				}
 			}
 		}
-		if palette.snippets && state.snippetSend.target != sendChosen {
+		count := len(palette.visible)
+		if sending {
 			ui.Row().Height(36).FillWidth().Shrink(0).Gap(8).Children(func() {
 				ui.TextField(&palette.searchField, palette.searchLabel, palette.searchPlace, ui.WithID(hitCommandPaletteSearch)).
-					Height(36).Grow(1).NavigationKeys()
-				ui.Button(state.messages.Tools.SnippetAdd).Icon(lucideIcons[iconPlus]).
-					HitWith(hitSnippetPickerAdd, state.messages.Tools.SnippetAdd, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true}).
-					Height(36).Shrink(0)
+					Height(36).Grow(1).MinWidth(0).NavigationKeys()
+				if state.snippetSend.target == sendChosen {
+					state.declareSendSnippetChoice()
+				} else {
+					ui.Button(state.messages.Tools.SnippetAdd).Icon(lucideIcons[iconPlus]).
+						HitWith(hitSnippetPickerAdd, state.messages.Tools.SnippetAdd, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true}).
+						Height(36).Shrink(0)
+				}
 			})
 		} else if state.connectPickerAddHostVisible() {
 			ui.Row().Height(36).FillWidth().Shrink(0).Gap(8).Children(func() {
@@ -176,6 +183,9 @@ func (state *State) declareCommandPaletteBody() {
 				Height(commandPaletteListHeight).Shrink(0).MarginSides(12, 0, 0, 0).
 				PadSides(0, commandPaletteBarGap+commandPaletteBarWidth, 0, 0).
 				AlwaysScrollbars().ScrollbarSize(commandPaletteBarWidth)
+			if sending {
+				list.Shrink(1).MinHeight(0)
+			}
 			palette.scrollState = list.ScrollState()
 			// The bar the page owns wrote the offset since the last paint; the
 			// keyboard wrote palette.scroll through the same state.
@@ -203,25 +213,10 @@ func (state *State) declareCommandPaletteBody() {
 		if !sending {
 			return
 		}
-		// The send form sits under the list, whatever its length.
-		ui.Spacer().Grow(1)
-		ui.Row().Height(36).FillWidth().Shrink(0).Gap(8).MarginSides(12, 0, 0, 0).Children(func() {
-			palette.sendInputBox = ui.Slot().Height(36).Grow(1)
-			ui.Button(state.messages.Tools.SendCommandButton).Hit(hitSnippetSendButton, state.messages.Tools.SendCommandButton).
-				MinWidth(84).Height(36).Shrink(0).Disabled(strings.TrimSpace(state.snippetSend.input.String()) == "")
-		})
-		ui.Row().Height(32).FillWidth().Shrink(0).Gap(12).Items(ui.Center).MarginSides(8, 0, 0, 0).Children(func() {
-			ui.Row().Size(270, 32).Shrink(0).Children(func() {
-				if ui.Choice(&state.snippetSend.target, sendTargetChoices[:], state.sendTargetLabel).Fill().Changed() {
-					state.applySendTarget()
-				}
-			})
-			if state.snippetSend.target == sendChosen {
-				ui.Text(fmt.Sprintf(state.messages.Tools.SendChosenFmt, len(state.snippetSend.chosen))).FontSize(metrics.FontSizeS).Color(state.pal.muted).LineHeight(20).Shrink(0)
-			}
+		if count == 0 {
 			ui.Spacer().Grow(1)
-			state.declareDialogCheck(hitSendRun, state.messages.Tools.SendRun, state.snippetSend.runs(), 0, 0)
-		})
+		}
+		state.declareSnippetSend()
 	})
 }
 
@@ -265,6 +260,10 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 	}
 	id := hitCommandPaletteItems.At(visible)
 	state.openSnippetPickerMenuOn(ui.Canvas(), id, entry)
+	if entry.checkable {
+		state.declareSendTargetRow(entry, visible)
+		return
+	}
 	selected := palette.selected == visible
 	color, detailColor := state.pal.muted, state.pal.faint
 	if selected {
@@ -290,7 +289,7 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 	if entry.accessibleName != "" {
 		accessibleName = entry.accessibleName
 	}
-	row.HitOutset(2, 0, 2, 0).HitWith(id, accessibleName, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Hint: hint, Selected: entry.checked}).Children(func() {
+	row.HitOutset(2, 0, 2, 0).HitWith(id, accessibleName, gfx.HitOptions{Role: gfx.RoleButton, SkipTab: true, Hint: hint}).Children(func() {
 		if accent := hostAccent(entry.hostColor); accent.Alpha > 0 {
 			// Keep names aligned with uncolored siblings. Outline a mark that
 			// would disappear against the dialog or the selection background.
@@ -302,13 +301,6 @@ func (state *State) declareCommandPaletteRow(entry commandPaletteEntry, visible 
 				ui.Row().Absolute().Left(padLeft - 8).Top(6).Bottom(6).Width(5).Radius(2.5).Background(color)
 			}
 			ui.Row().Absolute().Left(padLeft - 7).Top(7).Bottom(7).Width(3).Radius(1.5).Background(accent)
-		}
-		if entry.checkable {
-			// The tick keeps its place when unticked, so the names line up.
-			tick := ui.Stack().Size(14, 14).Shrink(0)
-			if entry.checked {
-				tick.Children(func() { ui.Icon(lucideIcons[iconCheck]).Size(14, 14).Color(color) })
-			}
 		}
 		if entry.quickConnect != nil {
 			ui.Icon(lucideIcons[iconArrowRight]).Size(14, 14).Color(color).Shrink(0)
@@ -404,32 +396,22 @@ func (state *State) paintCommandPaletteListOver(d *ui.DrawContext) {
 	}
 }
 
-// paintCommandPaletteChrome paints the parts the dialog body left for the page's
-// last pass: the snippet picker's send form.
-func (state *State) paintCommandPaletteChrome(d *ui.DrawContext) {
-	palette := &state.commandPalette
-	if !palette.snippets {
-		return
-	}
-	state.paintSnippetSend(d.Canvas, palette.sendInputBox)
-}
-
-// commandPaletteHeight is the dialog's height: the snippet picker adds the form
-// that sends a typed command under its list, and the command bar's checkbox
-// above its search field when that page has a bar to switch. A shown bar also
-// adds its dock control under the checkbox.
-func (state *State) commandPaletteHeight() float32 {
-	if state.commandPalette.snippets {
-		height := float32(474 + 12 + 36 + 8 + 32)
-		if state.commandBarSwitchShown() {
-			height += 26 + 6
-			if state.commands.shown {
-				height += 26 + 6
-			}
+// Keep room for the draft and the scope controls even when the window
+// is short. Filtering the list must not move the dialog under the pointer.
+func (state *State) snippetPickerBodyHeight() float32 {
+	// Scope, search, list margins, divider and a single line of text. More
+	// lines take room from the scrolling list, up to the editor's limit.
+	height := float32(34 + 12 + 36 + 12 + 12 + 1 + 12 + 36)
+	if state.commandsBarAvailable() {
+		if !state.toolbarVisible(toolbarTerminal, hitComposeToggle) {
+			height += dialogCheckHeight + 6
 		}
-		return height
+		if state.commands.shown {
+			height += 32
+		}
 	}
-	return 474
+	rows := min(commandPaletteVisibleRows, max(5, len(state.snippets.list)+len(state.snippets.groups), len(state.sessions)))
+	return height + float32(rows)*commandPaletteRowStep
 }
 
 // declareFoldRow is the heading of a group the list can open and close: a choice

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/vivaui/viva/app"
@@ -13,6 +14,20 @@ var (
 	hitAISetMCPTransferEdit   = tree.ID(aiSettingsHits, "ai-set-mcp-transfer-edit")
 )
 
+// Localize only validation failures owned by Motty, not filesystem diagnostics.
+func (state *State) transferRootErrorText(err error) string {
+	if validation, ok := err.(*transferRootValidationError); ok {
+		m := &state.messages.AISettings
+		switch validation.reason {
+		case transferRootNotAbsolute:
+			return state.aiScrub(fmt.Sprintf(m.TransferPathAbsoluteFmt, validation.path), "")
+		case transferRootNotDirectory:
+			return state.aiScrub(fmt.Sprintf(m.TransferPathNotDirFmt, validation.path), "")
+		}
+	}
+	return state.aiScrub(err.Error(), "")
+}
+
 // openMCPTransferRootForm keeps the spelling the user enters in settings. Only
 // validation and the running services expand ~ on this computer.
 func (state *State) openMCPTransferRootForm(title, value string, save func(*State, string) bool) {
@@ -22,7 +37,7 @@ func (state *State) openMCPTransferRootForm(title, value string, save func(*Stat
 		run: func(state *State, form *formDialog) string {
 			directory := strings.TrimSpace(form.value(0))
 			if _, err := validateTransferRoots([]string{directory}); err != nil {
-				return state.aiScrub(err.Error(), "")
+				return state.transferRootErrorText(err)
 			}
 			if !save(state, directory) {
 				// The form owns this error. A corrected entry or cancellation
@@ -55,7 +70,7 @@ func (state *State) chooseDesktopMCPTransferRoot() {
 		return
 	}
 	if _, err := validateTransferRoots([]string{directory}); err != nil {
-		state.ai.cfg.notice = state.aiScrub(err.Error(), "")
+		state.ai.cfg.notice = state.transferRootErrorText(err)
 		return
 	}
 	// Keep the picker result's spelling in settings; validation above only

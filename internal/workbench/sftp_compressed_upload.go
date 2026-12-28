@@ -22,7 +22,7 @@ var (
 // same user. A browser picker also has no native path to pack.
 func (state *State) canTransferArchive(session *Session, view *sftpView) bool {
 	return session != nil && view != nil && session.hasServer() && !view.localOnly && !view.container && !view.sudo &&
-		session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP &&
+		!session.interactiveOnly && !session.host.interactiveOnly() && session.host.System != sshconn.SystemWindows && session.host.Transfer != transferSCP &&
 		state.options.SaveTo == nil && state.options.PickFiles == nil && state.options.PickDirectoryFiles == nil
 }
 

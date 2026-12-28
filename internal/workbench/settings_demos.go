@@ -12,11 +12,10 @@ import (
 // description. Pressing it, or resting the mouse on it for half a second,
 // opens a panel over the rows under it with a moment of Motty playing what
 // the setting does with the value it has now, on a loop, and one line saying
-// it. One panel is open at a time. A press elsewhere or Escape closes it; a
-// press on the row itself, its control included, keeps it, so flipping the
-// switch plays the new value beside the old one's memory. A panel the mouse
-// opened stays while the pointer is on its row or the panel, and closes a
-// moment after it leaves both; a press on its ▶ keeps it as a pressed one.
+// it. One panel is open at a time. Escape or a press on empty space closes
+// it. The row's controls keep it open so flipping a switch plays the new
+// value. A hover preview closes shortly after leaving the controls and
+// panel, unless a press on its ▶ has pinned it.
 // The pointer over the scene holds it still, and with animations off the
 // scene shows its last frame only.
 
@@ -64,8 +63,7 @@ const (
 	// demo opens, so a pointer passing over it opens nothing.
 	settingsDemoHoverOpen = 500 * time.Millisecond
 	// settingsDemoHoverClose is how long a demo the mouse opened stays after
-	// the pointer leaves its row and panel, so a pointer crossing the gap
-	// between them, or overshooting the switch, does not close it.
+	// the pointer leaves the controls and panel, to allow crossing the gap.
 	settingsDemoHoverClose = 200 * time.Millisecond
 )
 
@@ -79,7 +77,7 @@ var settingsDemoMark = gfx.NewPath(8, 9, gfx.MoveTo(0, 0), gfx.LineTo(8, 4.5), g
 type settingsDemoUI struct {
 	open settingsDemo
 	// hover says the mouse opened it by resting on its ▶, so the pointer
-	// leaving its row and panel closes it.
+	// leaving its controls and panel closes it.
 	hover   bool
 	started bool
 	paused  bool
@@ -148,7 +146,7 @@ func (page *settingsPage) settingsDemoButton(demo settingsDemo, label string) {
 }
 
 // settingsDemoPanel declares the open demo's panel under its row. It is a
-// panel without a dismiss target of its own: a press outside it and its row
+// panel without a dismiss target of its own: a press outside it and its controls
 // closes it (settingsDemoPointer), so a press on the row's control reaches
 // that control and the panel plays the new value; Escape closes it
 // (settingsDemoKey).
@@ -205,10 +203,17 @@ func (state *State) settingsDemoPlaced(canvas *gfx.Canvas, page *settingsPage) {
 	}
 }
 
-// settingsDemoPointer notes where the pointer is for the hover timers, and
-// closes the open demo on a press outside its panel and its row. The press
-// goes on to what it was aimed at, as a press outside a web popover does. It
-// reports whether the event needs a paint to start or end a hover timer.
+// containsPointer keeps the whole panel, including its caption and padding,
+// interactive. In the anchor row only actual controls count. The viewport
+// receives presses on empty space, including the gap before the switch.
+func (view *settingsDemoUI) containsPointer(at gfx.Point, target gfx.ID) bool {
+	point := gfx.Rect{X: at.X, Y: at.Y}
+	return demoInside(point, view.panel) ||
+		(!target.IsZero() && target != hitSettingsViewport && demoInside(point, view.row))
+}
+
+// settingsDemoPointer tracks the pointer for hover timers and dismisses the
+// demo on an outside press. Request a paint without consuming the press.
 func (state *State) settingsDemoPointer(event gfx.PointerEvent) bool {
 	hover := &state.settings.demoHover
 	switch event.Kind {
@@ -223,20 +228,16 @@ func (state *State) settingsDemoPointer(event gfx.PointerEvent) bool {
 	if event.Kind != gfx.PointerDown {
 		return view.hover || hover.pending != settingsDemoNone || event.Target.Scope() == hitSettingsDemos
 	}
-	if view.open == settingsDemoNone {
-		return false
-	}
-	at := gfx.Rect{X: event.X, Y: event.Y}
-	if demoInside(at, view.row) || demoInside(at, view.panel) {
+	if view.open == settingsDemoNone || view.containsPointer(hover.at, event.Target) {
 		return false
 	}
 	state.closeSettingsDemo()
-	return false
+	return true
 }
 
 // settingsDemoHovered opens the demo of the ▶ the mouse has rested on for
 // settingsDemoHoverOpen, and closes a demo the mouse opened once the pointer
-// has been off its row and panel for settingsDemoHoverClose. A demo opened
+// has been off its controls and panel for settingsDemoHoverClose. A demo opened
 // by a press, the keyboard or search is not replaced by hovering another ▶.
 // It runs after the page is laid out, on the clock the scenes play on.
 func (state *State) settingsDemoHovered(canvas *gfx.Canvas) {
@@ -283,8 +284,7 @@ func (state *State) settingsDemoHovered(canvas *gfx.Canvas) {
 		hover.leave = 0
 		return
 	}
-	at := gfx.Rect{X: hover.at.X, Y: hover.at.Y}
-	if demo == view.open || (hover.present && (demoInside(at, view.row) || demoInside(at, view.panel))) {
+	if demo == view.open || (hover.present && view.containsPointer(hover.at, hovered)) {
 		hover.leave = 0
 		return
 	}

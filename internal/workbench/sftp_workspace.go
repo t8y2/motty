@@ -807,19 +807,17 @@ func (w *sftpWindow) newRemotePaneTab(side int, source Session, ownsConnection b
 	tab.view = view
 	tab.hostView = view
 	tab.session = Session{
-		ID:           source.ID,
-		HostID:       source.HostID,
-		Title:        source.Title,
-		Address:      source.Address,
-		host:         source.host,
-		jumpPath:     source.jumpPath,
-		jumpPolicies: slices.Clone(source.jumpPolicies),
-		proxyRoute:   source.proxyRoute,
-		conn:         source.conn,
-		endpoint:     source.endpoint,
-		phase:        source.phase,
-		files:        view,
+		ID:       source.ID,
+		HostID:   source.HostID,
+		Title:    source.Title,
+		Address:  source.Address,
+		host:     source.host,
+		conn:     source.conn,
+		endpoint: source.endpoint,
+		phase:    source.phase,
+		files:    view,
 	}
+	tab.session.inheritDialedSSHPolicy(&source)
 	tab.directoryTree.enabled = state.sftpDirectoryTree
 	return tab
 }
@@ -1021,7 +1019,7 @@ func (w *sftpWindow) openRemoteTabFromHost(side int, host Host, initialPath stri
 	// A link carrying its own one-time password authenticates on its own
 	// connection instead of borrowing a session from another credential origin.
 	if host.ID != 0 {
-		if live := state.connectedSessionForHostID(host.ID, host.linkOrigin); live != nil {
+		if live := state.connectedFileSessionForHost(host); live != nil {
 			if initialPath != "" {
 				return w.openRemoteTabFromSessionAt(side, live, initialPath, true, persist)
 			}
@@ -1057,13 +1055,25 @@ func (w *sftpWindow) openRemoteTabFromHost(side int, host Host, initialPath stri
 	return tab
 }
 
-func (state *State) connectedSessionForHostID(hostID uint32, origin uint64) *Session {
-	if hostID == 0 {
+// A temporary launch can have a different file policy from the saved
+// host it matched. Never borrow a less restricted transport for that host.
+func (session *Session) matchesFileHost(host Host) bool {
+	if session.HostID != host.ID || session.host.linkOrigin != host.linkOrigin {
+		return false
+	}
+	if session.conn == nil {
+		return session.host.interactiveOnly() == host.interactiveOnly() && session.host.InteractiveSFTP == host.InteractiveSFTP
+	}
+	return (session.interactiveOnly || session.deviceConsole) == host.interactiveOnly() && session.interactiveSFTP == host.InteractiveSFTP
+}
+
+func (state *State) connectedFileSessionForHost(host Host) *Session {
+	if host.ID == 0 {
 		return nil
 	}
 	for i := range state.sessions {
 		s := &state.sessions[i]
-		if s.HostID == hostID && s.host.linkOrigin == origin && s.hasServer() && s.conn != nil && s.conn.Status().Phase == sshconn.PhaseConnected {
+		if s.matchesFileHost(host) && s.hasServer() && s.conn != nil && s.conn.Status().Phase == sshconn.PhaseConnected {
 			return s
 		}
 	}
@@ -1077,7 +1087,7 @@ func (w *sftpWindow) connectPendingTab(tab *sftpPaneTab, persist bool) {
 	tab.pendingConnect = false
 	state := w.owner
 	if tab.hostID != 0 {
-		if live := state.connectedSessionForHostID(tab.hostID, tab.session.host.linkOrigin); live != nil {
+		if live := state.connectedFileSessionForHost(tab.session.host); live != nil {
 			tab.ownsConnection = false
 			tab.sourceSessionID = live.ID
 			tab.sourceConn = live.conn
@@ -1086,9 +1096,7 @@ func (w *sftpWindow) connectPendingTab(tab *sftpPaneTab, persist bool) {
 			tab.session.phase = live.phase
 			tab.session.endpoint = live.endpoint
 			tab.session.host = live.host
-			tab.session.jumpPath = live.jumpPath
-			tab.session.jumpPolicies = slices.Clone(live.jumpPolicies)
-			tab.session.proxyRoute = live.proxyRoute
+			tab.session.inheritDialedSSHPolicy(live)
 			tab.session.Title = live.Title
 			tab.session.Address = live.Address
 			tab.view.transferServer, tab.view.transferAddress = live.Title, live.Address
@@ -1411,9 +1419,7 @@ func (tab *sftpPaneTab) syncBorrowedConnection() {
 		tab.session.conn = source.conn
 		tab.session.phase = source.phase
 		tab.session.endpoint = source.endpoint
-		tab.session.jumpPath = source.jumpPath
-		tab.session.jumpPolicies = slices.Clone(source.jumpPolicies)
-		tab.session.proxyRoute = source.proxyRoute
+		tab.session.inheritDialedSSHPolicy(source)
 		tab.session.sudoCommands, tab.session.sudoPassword = false, ""
 		tab.owner.clearPendingSudoSFTP()
 		tab.owner.invalidate()
@@ -1476,12 +1482,10 @@ func (tab *sftpPaneTab) reconnectBrowser(source *Session) {
 		tab.session.Title = source.Title
 		tab.session.Address = source.Address
 		tab.session.host = source.host
-		tab.session.jumpPath = source.jumpPath
-		tab.session.jumpPolicies = slices.Clone(source.jumpPolicies)
-		tab.session.proxyRoute = source.proxyRoute
 		tab.session.conn = source.conn
 		tab.session.phase = source.phase
 		tab.session.endpoint = source.endpoint
+		tab.session.inheritDialedSSHPolicy(source)
 		tab.session.sudoCommands, tab.session.sudoPassword = false, ""
 		tab.view.transferServer, tab.view.transferAddress = source.Title, source.Address
 		tab.view.transferHost = transferHostFor(source)
@@ -2262,7 +2266,8 @@ func (w *sftpWindow) findOpenTabForSession(source *Session) (*sftpPaneTab, int) 
 			if source.host.linkOrigin != 0 || tab.session.host.linkOrigin != 0 {
 				continue
 			}
-			if source.HostID != 0 && tab.hostID == source.HostID {
+			// Two interactive sessions may have selected distinct assets.
+			if source.HostID != 0 && !source.interactiveSFTP && !tab.session.interactiveSFTP && tab.session.matchesFileHost(source.host) {
 				return tab, side
 			}
 		}
@@ -2270,8 +2275,8 @@ func (w *sftpWindow) findOpenTabForSession(source *Session) (*sftpPaneTab, int) 
 	return nil, -1
 }
 
-func (w *sftpWindow) findOpenTabForHost(hostID uint32, origin uint64) (*sftpPaneTab, int) {
-	if w == nil || hostID == 0 {
+func (w *sftpWindow) findOpenTabForHost(host Host) (*sftpPaneTab, int) {
+	if w == nil || host.ID == 0 {
 		return nil, -1
 	}
 	for side := range 2 {
@@ -2279,7 +2284,7 @@ func (w *sftpWindow) findOpenTabForHost(hostID uint32, origin uint64) (*sftpPane
 			if tab == nil || tab.closed || tab.isLocal() {
 				continue
 			}
-			if tab.hostID == hostID && tab.session.host.linkOrigin == origin {
+			if tab.session.matchesFileHost(host) {
 				return tab, side
 			}
 		}
@@ -2294,7 +2299,7 @@ func (state *State) sftpHostFilterMatch(host Host, query, groupFilter string) bo
 	switch groupFilter {
 	case sftpPickerGroupAll:
 	case sftpPickerGroupConn:
-		if state.connectedSessionForHostID(host.ID, host.linkOrigin) == nil {
+		if state.connectedFileSessionForHost(host) == nil {
 			return false
 		}
 	default:

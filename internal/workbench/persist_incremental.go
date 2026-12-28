@@ -389,7 +389,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.AppendTOTP == right.AppendTOTP &&
 		left.SSHOptions.Equal(right.SSHOptions) && left.IdentitiesOnly == right.IdentitiesOnly &&
 		left.ForwardX11 == right.ForwardX11 && left.AgentForward == right.AgentForward && left.ShareTabs == right.ShareTabs &&
-		left.InteractiveOnly == right.InteractiveOnly && left.DeviceConsole == right.DeviceConsole &&
+		left.InteractiveOnly == right.InteractiveOnly && left.InteractiveSFTP == right.InteractiveSFTP && left.DeviceConsole == right.DeviceConsole &&
 		left.NoHistory == right.NoHistory && left.NoShellIntegration == right.NoShellIntegration && left.Sixel == right.Sixel &&
 		left.AutoRecord == right.AutoRecord && left.LoginCommand == right.LoginCommand && left.SetEnv == right.SetEnv &&
 		left.PromptUsername == right.PromptUsername && left.SkipGlobalLogin == right.SkipGlobalLogin && left.LoginCommandPolicy == right.LoginCommandPolicy && left.LoginSnippet == right.LoginSnippet && left.LoginPrompt == right.LoginPrompt && left.Transfer == right.Transfer &&
@@ -399,7 +399,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.IdleInputCustom == right.IdleInputCustom &&
 		slices.Equal(left.RemoteLogPaths, right.RemoteLogPaths) &&
 		left.ViaSSH == right.ViaSSH && left.Clipboard == right.Clipboard && left.ReadOnly == right.ReadOnly && left.ShowLocalPointer == right.ShowLocalPointer && left.Console == right.Console &&
-		left.NoAudio == right.NoAudio && left.Microphone == right.Microphone && left.AllMonitors == right.AllMonitors && left.SharedFolder == right.SharedFolder && left.AlternateShell == right.AlternateShell &&
+		left.NoAudio == right.NoAudio && left.Microphone == right.Microphone && left.AllMonitors == right.AllMonitors && left.SharedFolder == right.SharedFolder && left.SharedDrives == right.SharedDrives && left.AlternateShell == right.AlternateShell &&
 		left.StandardSecurity == right.StandardSecurity && left.StandardFallback == right.StandardFallback && left.TLSOnly == right.TLSOnly && left.LegacyTLS == right.LegacyTLS &&
 		left.RawNTLM == right.RawNTLM && left.NoH264 == right.NoH264 &&
 		left.AutoFullscreen == right.AutoFullscreen &&

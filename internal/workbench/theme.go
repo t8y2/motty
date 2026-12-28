@@ -3,6 +3,7 @@ package workbench
 import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/ui"
 	"motty/internal/highlight"
 )
 
@@ -370,4 +371,14 @@ func (pal *palette) theme() gfx.Theme {
 		theme.Input = pal.line
 	}
 	return theme
+}
+
+func (pal *palette) settingsSegments() ui.SegmentStyle {
+	if pal.customApplicationColors {
+		return ui.SegmentStyle{Track: pal.surfaceSoft, Selected: pal.surfaceHot, Borderless: true}
+	}
+	if pal.dark {
+		return ui.SegmentStyle{Track: gfx.RGB(36, 39, 46), Selected: gfx.RGB(49, 54, 65), Borderless: true}
+	}
+	return ui.SegmentStyle{Track: pal.surfaceHot, Selected: pal.surface, Borderless: true}
 }

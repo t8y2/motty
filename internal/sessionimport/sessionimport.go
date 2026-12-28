@@ -134,12 +134,30 @@ type Result struct {
 	// protect the export even if password saving was declined.
 	PlainSecrets int
 	Warnings     []string
+	// Only Xftp's typed parser reasons have detail, indexed by the admitted
+	// warning so generic warnings, merging, and the 64-warning cap stay aligned.
+	xftpWarnings map[int]XftpWarning
 }
 
 func (result *Result) warn(format string, args ...any) {
+	result.warnWithXftp(XftpWarning{}, format, args...)
+}
+
+func (result *Result) warnWithXftp(detail XftpWarning, format string, args ...any) {
 	if len(result.Warnings) < 64 {
+		if detail.Reason != 0 {
+			if result.xftpWarnings == nil {
+				result.xftpWarnings = make(map[int]XftpWarning)
+			}
+			result.xftpWarnings[len(result.Warnings)] = detail
+		}
 		result.Warnings = append(result.Warnings, fmt.Sprintf(format, args...))
 	}
+}
+
+func (result *Result) warnError(source string, err error) {
+	reason, _ := err.(XftpWarningReason)
+	result.warnWithXftp(XftpWarning{Source: source, Reason: reason}, "%s: %v", source, err)
 }
 
 func (result *Result) add(entry Entry) {
@@ -181,8 +199,8 @@ func (result *Result) merge(other Result) {
 	result.Skipped += other.Skipped
 	result.Keys += other.Keys
 	result.PlainSecrets += other.PlainSecrets
-	for _, warning := range other.Warnings {
-		result.warn("%s", warning)
+	for index, warning := range other.Warnings {
+		result.warnWithXftp(other.xftpWarnings[index], "%s", warning)
 	}
 }
 
@@ -436,7 +454,11 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 	if len(paths) == 0 {
 		return result, errors.New("no file was chosen")
 	}
-	var failed []string
+	type fileFailure struct {
+		source string
+		err    error
+	}
+	var failed []fileFailure
 	for _, path := range paths {
 		var (
 			part Result
@@ -484,16 +506,20 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 			if errors.Is(err, ErrAmbiguousMobaEncoding) {
 				return Result{}, fmt.Errorf("%s: %w", filepath.Base(path), err)
 			}
-			failed = append(failed, fmt.Sprintf("%s: %v", filepath.Base(path), err))
+			failed = append(failed, fileFailure{source: filepath.Base(path), err: err})
 			continue
 		}
 		result.merge(part)
 	}
 	if len(result.Entries) == 0 && len(failed) > 0 {
-		return result, errors.New(strings.Join(failed, "; "))
+		messages := make([]string, len(failed))
+		for index, failure := range failed {
+			messages[index] = fmt.Sprintf("%s: %v", failure.source, failure.err)
+		}
+		return result, errors.New(strings.Join(messages, "; "))
 	}
 	for _, failure := range failed {
-		result.warn("%s", failure)
+		result.warnError(failure.source, failure.err)
 	}
 	return result, nil
 }
@@ -1008,7 +1034,7 @@ func (profile netSarangProfile) archive(path string) (Result, error) {
 			group, base = strings.Trim(slashed[:at], "/"), slashed[at+1:]
 		}
 		if err := profile.parse(&result, decode(data), strings.TrimSuffix(base, filepath.Ext(base)), group, name); err != nil {
-			result.warn("%s: %v", name, err)
+			result.warnError(name, err)
 		}
 	}
 	return result, nil
@@ -1063,7 +1089,7 @@ func (profile netSarangProfile) folder(root string) (Result, error) {
 		files++
 		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
 		if err := profile.parse(&result, text, name, group, relative); err != nil {
-			result.warn("%s: %v", relative, err)
+			result.warnError(relative, err)
 		}
 		return nil
 	})
@@ -1103,8 +1129,9 @@ func netSarangGroup(relativeDir string) (string, bool) {
 
 // ParseMobaXterm reads an exported MobaXterm sessions file (.mxtsessions), or the
 // [Bookmarks] sections of MobaXterm.ini. A session is a line
-// Name=#icon#type%host%port%user%...; type 0 is SSH. Folders are the SubRep of
-// each [Bookmarks] section.
+// Name=#icon#type%host%port%user%...; type 0 is SSH, 1 Telnet, 4 RDP and 5 VNC,
+// and the other types are counted as skipped. Folders are the SubRep of each
+// [Bookmarks] section.
 func ParseMobaXterm(path string) (Result, error) {
 	return ParseMobaXtermWithEncoding(path, MobaAuto)
 }
@@ -1122,12 +1149,12 @@ func ParseMobaXtermWithEncoding(path string, encoding MobaEncoding) (Result, err
 			continue
 		}
 		found = true
-		group := strings.Trim(strings.ReplaceAll(section.values["subrep"], `\`, "/"), "/")
+		group := mobaEscapes.Replace(strings.Trim(strings.ReplaceAll(section.values["subrep"], `\`, "/"), "/"))
 		for _, key := range section.order {
 			if strings.EqualFold(key, "SubRep") || strings.EqualFold(key, "ImgNum") {
 				continue
 			}
-			parseMobaSession(&result, key, strings.TrimSpace(section.raw[key]), group, filepath.Base(path))
+			parseMobaSession(&result, mobaEscapes.Replace(key), strings.TrimSpace(section.raw[key]), group, filepath.Base(path))
 		}
 	}
 	if !found {
@@ -1135,6 +1162,13 @@ func ParseMobaXtermWithEncoding(path string, encoding MobaEncoding) (Result, err
 	}
 	return result, nil
 }
+
+// mobaEscapes undoes the words MobaXterm writes for the characters that would
+// break up a session line.
+var mobaEscapes = strings.NewReplacer(
+	"__PTVIRG__", ";", "__DBLQUO__", `"`, "__PIPE__", "|",
+	"__PERCENT__", "%", "__DIEZE__", "#", "__EQUAL__", "=",
+)
 
 func parseMobaSession(result *Result, name, value, group, source string) {
 	if !strings.HasPrefix(value, "#") {
@@ -1150,14 +1184,23 @@ func parseMobaSession(result *Result, name, value, group, source string) {
 		return
 	}
 	port, _ := strconv.Atoi(fields[2])
+	entry := Entry{Name: name, Group: group, Host: mobaEscapes.Replace(fields[1]), Port: port, Source: source}
+	user := mobaUsername(mobaEscapes.Replace(fields[3]))
 	switch fields[0] {
 	case "0":
-		result.add(Entry{Name: name, Group: group, Host: fields[1], Port: port, User: mobaUsername(fields[3]), Source: source})
+		entry.User = user
 	case "1":
-		result.add(Entry{Name: name, Group: group, Protocol: Telnet, Host: fields[1], Port: port, Source: source})
+		entry.Protocol = Telnet
+	case "4":
+		entry.Protocol, entry.User = RDP, user
+	case "5":
+		// A VNC line has no login name: its fourth field is another setting.
+		entry.Protocol = VNC
 	default:
 		result.Skipped++
+		return
 	}
+	result.add(entry)
 }
 
 // mobaUsername returns the login of a MobaXterm session. MobaXterm shows a

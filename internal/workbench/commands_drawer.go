@@ -83,6 +83,8 @@ const (
 	commandsDrawerPadding   float32 = 8
 	commandsTagGap          float32 = 6
 	commandsTagPaddingX     float32 = 12
+	commandsTagIconSize     float32 = 14
+	commandsTagIconGap      float32 = 6
 	commandsChipRadius      float32 = 8
 	commandsMinTagWidth     float32 = 44
 	commandsMaxTagWidth     float32 = 200
@@ -111,6 +113,7 @@ const (
 type commandsUI struct {
 	drag     commandDrag
 	composer commandComposer
+	pins     commandPins
 	// Reveal a new command once, by record ID so a concurrent reorder
 	// cannot highlight a different chip or steal the user's scroll.
 	revealID       string
@@ -223,9 +226,9 @@ func commandsStripButtons(bar gfx.Rect) (filter, order, add, close gfx.Rect) {
 	return
 }
 
-func commandsStripContent(bar gfx.Rect) (x, width float32) {
+func (state *State) commandsStripContent(bar gfx.Rect) (x, width float32) {
 	filter, _, _, _ := commandsStripButtons(bar)
-	x = bar.X + composerInset
+	x = bar.X + composerInset + state.commands.pins.leading
 	return x, filter.X - commandsFilterGap - commandsButtonInset - x
 }
 
@@ -237,7 +240,7 @@ func (state *State) measureCommandRows(canvas *gfx.Canvas) {
 	need := 0
 	if state.commandsBarAvailable() && state.commands.shown && state.commands.placement == commandsPlacementBottom && state.commands.rows > 1 {
 		bar := state.commandsBarRect()
-		if _, width := commandsStripContent(bar); width > 0 {
+		if _, width := state.commandsStripContent(bar); width > 0 {
 			sections := state.commandSections()
 			_, need = state.layoutCommandFlow(canvas, sections, width, nil)
 		}
@@ -573,7 +576,7 @@ func (state *State) commandSections() []commandSection {
 		if state.commands.sort == commandsSortCreated && len(state.snippets.byCreation) == len(list) {
 			i = state.snippets.byCreation[pos]
 		}
-		if !visibility.visible(list[i].Group) {
+		if !visibility.visible(list[i].Group) || state.commands.pins.leading > 0 && state.commands.pins.pinned(i) && list[i].canCompose() {
 			continue
 		}
 		path := normalizeSnippetGroupPath(list[i].Group)
@@ -687,7 +690,7 @@ func (state *State) paintCommandsBar(d *ui.DrawContext) {
 	canvas.HitWithOptions(hitCommandsClose, close, m.CommandsClose, gfx.HitOptions{Role: gfx.RoleButton})
 
 	// Reserve the same strip for measurement, clipping and scrolling.
-	contentX, contentW := commandsStripContent(bar)
+	contentX, contentW := state.commandsStripContent(bar)
 	if contentW > 0 {
 		state.paintCommandChipsBar(d, bar, contentX, contentW)
 	}
@@ -1052,7 +1055,7 @@ func (state *State) layoutCommandFlow(canvas *gfx.Canvas, sections []commandSect
 			w := state.commandHeadingWidth(canvas, section)
 			need := w
 			if !folded {
-				need += commandsTagGap + state.commandTagWidth(canvas, state.snippets.list[section.items[0]].Name)
+				need += commandsTagGap + state.commandTagWidth(canvas, &state.snippets.list[section.items[0]])
 			}
 			fit(need)
 			if visit != nil {
@@ -1068,7 +1071,7 @@ func (state *State) layoutCommandFlow(canvas *gfx.Canvas, sections []commandSect
 			if i > 0 {
 				x += commandsTagGap
 			}
-			w := state.commandTagWidth(canvas, state.snippets.list[index].Name)
+			w := state.commandTagWidth(canvas, &state.snippets.list[index])
 			fit(w)
 			// A wrapped root section has no heading to distinguish it from
 			// a continuation of the last folder. Keep its divider if it fits.
@@ -1272,6 +1275,11 @@ func (state *State) declareCommandsSortMenu(bar, trigger gfx.Rect) {
 // scrollCommandsBar moves the chips under a wheel that turns over the bar: to
 // the side on the bottom strip, down the sidebar.
 func (state *State) scrollCommandsBar(event gfx.ScrollEvent) (gfx.EventResult, bool) {
+	if state.modal == modalNone && !state.commands.filterOpen && !state.commands.sortOpen && !state.snippetMenu.open {
+		if result, handled := state.scrollCommandPins(event); handled {
+			return result, true
+		}
+	}
 	if !state.commandsBarAvailable() || !state.commands.shown || state.commands.maxOffset <= 0 ||
 		state.commands.filterOpen || state.commands.sortOpen ||
 		!pointInRect(event.X, event.Y, state.commands.bar) {
@@ -1308,11 +1316,14 @@ func (state *State) scrollCommandsBar(event gfx.ScrollEvent) (gfx.EventResult, b
 	return gfx.EventResult{Handled: true, Repaint: state.commands.offset != before}, true
 }
 
-// commandTagWidth measures a bottom bar tag's width from its label, clamped to
-// sensible bounds.
-func (state *State) commandTagWidth(canvas *gfx.Canvas, name string) float32 {
+// The strip, its wrapping pass and the pins share the same footprint. Only
+// explicitly chosen icons take space, so existing text-only commands still fit.
+func (state *State) commandTagWidth(canvas *gfx.Canvas, entry *snippet) float32 {
 	theme := state.Theme()
-	w := canvas.TextWidthWeight(name, theme.Metrics.FontSizeS, gfx.WeightMedium) + commandsTagPaddingX*2
+	w := canvas.TextWidthWeight(entry.Name, theme.Metrics.FontSizeS, gfx.WeightMedium) + commandsTagPaddingX*2
+	if entry.Icon != snippetIconAuto {
+		w += commandsTagIconSize + commandsTagIconGap
+	}
 	return max(commandsMinTagWidth, min(commandsMaxTagWidth, w))
 }
 
@@ -1353,6 +1364,12 @@ func (state *State) paintCommandTag(canvas *gfx.Canvas, rect gfx.Rect, entry sni
 	}
 	canvas.RoundedBorder(rect, radius, 1, border, fill)
 	label := gfx.Rect{X: rect.X + commandsTagPaddingX, Y: rect.Y, Width: rect.Width - commandsTagPaddingX*2, Height: rect.Height}
+	if entry.Icon != snippetIconAuto {
+		icon := gfx.Rect{X: label.X, Y: rect.Y + (rect.Height-commandsTagIconSize)/2, Width: commandsTagIconSize, Height: commandsTagIconSize}
+		canvas.DrawIcon(state.snippetIconArt(entry.Icon), icon, state.commandGroupInk(entry.Group, fill))
+		label.X += commandsTagIconSize + commandsTagIconGap
+		label.Width = max(0, label.Width-commandsTagIconSize-commandsTagIconGap)
+	}
 	canvas.Label(entry.Name, label, gfx.TextStyle{Size: theme.Metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.text})
 	options := gfx.HitOptions{Role: gfx.RoleButton, Hint: entry.preview(!entry.NoBarHint)}
 	if entry.BoundHost != "" {

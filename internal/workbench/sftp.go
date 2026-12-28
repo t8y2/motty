@@ -662,7 +662,7 @@ func (state *State) closeSFTP(session *Session) {
 // follows the transport the panel is using then.
 func (view *sftpView) acquireFiles() func() (sftpclient.Remote, error) {
 	if view.shared == nil {
-		view.shared = sftpclient.NewShared(view.openFiles)
+		view.shared = sftpclient.NewShared(view.worker, view.openFiles)
 	}
 	return view.shared.Acquire
 }
@@ -832,6 +832,12 @@ func (state *State) clickSFTP(id gfx.ID) {
 		return
 	}
 	if id == hitSFTPOpen {
+		// A panel left open by another split or a previous connection must
+		// wait for the user to request this gateway's subsystem.
+		if session != nil && session.interactiveSFTP && session.files == nil && state.filesPanelShown() {
+			state.openSFTP(session)
+			return
+		}
 		if session != nil {
 			if w := state.detachedSessionPanel(sidePanelFiles, session.ID); w != nil && w.window != nil && !w.window.Closed() {
 				w.window.Show()

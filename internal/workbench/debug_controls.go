@@ -72,7 +72,7 @@ func (state *State) devDeclareControls() {
 		})
 		ui.Row().Gap(20).Items(ui.Center).Children(func() {
 			label("Radio")
-			ui.Row().Gap(20).FocusGroup(ui.FocusBoth).Children(func() {
+			ui.RadioGroup().Row().Gap(20).Children(func() {
 				for index, name := range [...]string{"Free", "Team", "Business"} {
 					ui.KeyInt(index)
 					ui.Radio(&controls.plan, index, name)

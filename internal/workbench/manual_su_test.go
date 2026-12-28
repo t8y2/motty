@@ -123,6 +123,7 @@ func TestManualSuRecognizesChildPromptWithShellContext(t *testing.T) {
 func TestManualSuNeverTypesIntoAnUnconfirmedShell(t *testing.T) {
 	for _, tc := range []struct{ line, output string }{
 		{"su -c whoami", "root@host:~# "}, {"su -; cat", "root@host:~# "}, {"su -", "Continue? [y/N] "}, {"su -", "Password: "}, {"su -", "\x1b[?1049hroot@host:~# "},
+		{"su - alice", "(base) [bob@host ~]$ "}, {"su - alice", "[bob@host ~]$ "},
 		{"su - alice", "(work) bob@host:~$ "}, {"su - alice", "(work) [usmshell]$ "}, {"su - alice", "(work) alice@host: Continue? [y/N] "},
 	} {
 		state, s, shell := manualSuSession(t)

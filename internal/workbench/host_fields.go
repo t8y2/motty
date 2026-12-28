@@ -14,6 +14,7 @@ var (
 // stored as the hidden ones, so a state written before the fields existed shows
 // every column.
 const (
+	hostFieldUser     = "user"
 	hostFieldAddress  = "address"
 	hostFieldProtocol = "protocol"
 	hostFieldTags     = "tags"
@@ -24,6 +25,7 @@ const (
 // hostListFields is which optional columns the host list shows. The zero value
 // shows all of them.
 type hostListFields struct {
+	hideUser     bool
 	hideAddress  bool
 	hideProtocol bool
 	hideTags     bool
@@ -31,6 +33,7 @@ type hostListFields struct {
 	hideStatus   bool
 }
 
+func (fields hostListFields) userVisible() bool     { return !fields.hideUser }
 func (fields hostListFields) addressVisible() bool  { return !fields.hideAddress }
 func (fields hostListFields) protocolVisible() bool { return !fields.hideProtocol }
 func (fields hostListFields) tagsVisible() bool     { return !fields.hideTags }
@@ -44,6 +47,9 @@ func (fields hostListFields) hidden() []string {
 	var hidden []string
 	if fields.hideAddress {
 		hidden = append(hidden, hostFieldAddress)
+	}
+	if fields.hideUser {
+		hidden = append(hidden, hostFieldUser)
 	}
 	if fields.hideProtocol {
 		hidden = append(hidden, hostFieldProtocol)
@@ -67,6 +73,8 @@ func hostListFieldsFromHidden(hidden []string) hostListFields {
 		switch key {
 		case hostFieldAddress:
 			fields.hideAddress = true
+		case hostFieldUser:
+			fields.hideUser = true
 		case hostFieldProtocol:
 			fields.hideProtocol = true
 		case hostFieldTags:
@@ -99,6 +107,7 @@ func (state *State) declareHostFieldsMenu(anchor ui.Box) {
 			}
 		}
 		item(m.HostFieldAddress, &fields.hideAddress)
+		item(state.messages.FieldUser, &fields.hideUser)
 		item(m.HostFieldProtocol, &fields.hideProtocol)
 		item(m.HostFieldTags, &fields.hideTags)
 		item(m.HostFieldNotes, &fields.hideNotes)

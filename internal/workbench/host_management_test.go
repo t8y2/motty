@@ -87,11 +87,11 @@ func TestHostListKeepsNotesInNarrowWindow(t *testing.T) {
 }
 
 func TestHostColumnDragWhileCompressed(t *testing.T) {
-	preferred := hostColumnWidths{0, 300, 68, 190, 198, 124}
+	preferred := hostColumnWidths{0, 300, 68, 190, 198, 124, 110}
 	c := hostListColumns{chosen: preferred}
 	c.layout(880, 110, hostListFields{}, true)
 	before := c.widths
-	c.resize(3, 10, false)
+	c.resize(4, 10, false)
 	c.layout(880, 110, hostListFields{}, true)
 	if delta := c.widths[hostColTags] - before[hostColTags]; delta < 9.99 || delta > 10.01 {
 		t.Fatalf("drag moved tags by %v instead of 10", delta)
@@ -108,16 +108,16 @@ func TestHostColumnFitMovesOnlySelectedDivider(t *testing.T) {
 	for _, tc := range []struct {
 		divider int
 		delta   float32
-	}{{0, -500}, {3, 40}, {3, -40}} {
-		c := hostListColumns{chosen: hostColumnWidths{0, 300, 68, 190, 198, 124}}
+	}{{0, -500}, {4, 40}, {4, -40}} {
+		c := hostListColumns{chosen: hostColumnWidths{0, 300, 68, 190, 198, 124, 110}}
 		c.layout(2000, 110, hostListFields{}, true)
 		before, saved := c.widths, c.chosen
 		c.resize(tc.divider, tc.delta, true)
 		c.layout(2000, 110, hostListFields{}, true)
 		var shift float32
-		for k := range before {
+		for i, k := range c.visible[:c.count] {
 			shift += c.widths[k] - before[k]
-			if k == tc.divider {
+			if i == tc.divider {
 				if shift != tc.delta {
 					t.Fatalf("divider %d moved %v, want %v", k, shift, tc.delta)
 				}
@@ -139,7 +139,7 @@ func TestHostColumnDragFitAndRestore(t *testing.T) {
 	paint()
 	c := &state.hostList.columns
 	initial := c.widths
-	id := c.handlers.Parts().At(3)
+	id := c.handlers.Parts().At(4)
 	hit, ok := hitByID(&canvas, id)
 	if !ok || hit.Role != gfx.RoleSeparator {
 		t.Fatalf("missing tag divider: %+v", hit)
@@ -179,7 +179,7 @@ func TestHostColumnDragFitAndRestore(t *testing.T) {
 	if saved.HostColumnFits[hostColTags] != fitted[hostColTags] || saved.HostColumnWidths[hostColNotes] != initial[hostColNotes]-30 || saved.HostColumnFits[hostColNotes] != 0 {
 		t.Fatalf("unexpected saved widths after fit: manual %v, fitted %v", saved.HostColumnWidths, saved.HostColumnFits)
 	}
-	if got, want := c.dividers[3].X, x+fitted[hostColTags]-initial[hostColTags]; got < want-0.01 || got > want+0.01 {
+	if got, want := c.dividers[4].X, x+fitted[hostColTags]-initial[hostColTags]; got < want-0.01 || got > want+0.01 {
 		t.Fatalf("tag divider at %v after fit, want %v", got, want)
 	}
 	state.resetHostColumnWidths()
@@ -1506,4 +1506,42 @@ func TestEmptyGroupChoiceIsNotOfferedWhenTheGroupKeepsAHost(t *testing.T) {
 	if state.hostGroupIndex("Team/Prod") < 0 || len(state.hosts) != 2 || state.hosts[1].Group != "Team/Prod" {
 		t.Fatalf("folder or remaining host changed: hosts=%+v groups=%+v", state.hosts, state.hostGroups)
 	}
+}
+
+func TestHostListAccountColumnAndNarrowFallback(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	const account = "user-test"
+	state.hosts[0].User = account
+	state.syncVisible()
+	var canvas gfx.Canvas
+	check := func(width float32, column, visible bool) {
+		t.Helper()
+		canvas.Reset()
+		state.Paint(&canvas, gfx.Size{Width: width, Height: 820})
+		canvas.RunAfterPaint()
+		var count int
+		var header, cell float32
+		for _, text := range canvas.Texts() {
+			if text.Value == state.messages.FieldUser {
+				header = text.Bounds.X
+			}
+			if text.Value == account {
+				count++
+				cell = text.Bounds.X
+			}
+		}
+		if (header != 0) != column || visible && (count != 1 || column && cell != header) || !visible && count != 0 {
+			t.Fatalf("width %v account column x=%v, cell x=%v, occurrences %d", width, header, cell, count)
+		}
+	}
+	check(1600, true, true)
+	check(700, false, true)
+	state.hostPrivacy = hostPrivacyState{enabled: true, maskUser: true}
+	check(1600, true, false)
+	check(700, false, false)
+	state.hostPrivacy.enabled = false
+	state.hostFields.hideUser = true
+	state.hostFields = hostListFieldsFromHidden(state.hostFields.hidden())
+	check(1600, false, false)
+	check(700, false, false)
 }

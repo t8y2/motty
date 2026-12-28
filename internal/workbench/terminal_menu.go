@@ -442,6 +442,7 @@ func (state *State) declareTerminalMenu() {
 	}
 	if disconnect {
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuDisconnect, Label: messages.MenuDisconnect, Icon: icon(iconPlug)})
+		rows.chord(chord(shortcutDisconnect))
 	}
 	if state.appLockEnabled() {
 		rows.separate()

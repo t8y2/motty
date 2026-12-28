@@ -325,6 +325,7 @@ type Messages struct {
 	SettingsAppearanceDark                    string
 	SettingsAppearanceLight                   string
 	SettingsAppearanceFollowTerminal          string
+	SettingsAnimations                        string
 	SettingsAnimationsOff                     string
 	SettingsTerminalScrollbarSize             string
 	SettingsTerminalScrollbarThin             string
@@ -930,7 +931,7 @@ type Messages struct {
 	FieldPort                            string
 	FieldTags                            string
 	FieldTagsPlaceholder                 string
-	NewTabDefault                        string
+	HostAppearanceDetails                string
 	FieldHostNotes                       string
 	FieldHostNotesPlaceholder            string
 	HostTagsEmpty                        string
@@ -1079,6 +1080,7 @@ type Messages struct {
 	LabelThemeToDark      string
 	LabelNewTab           string
 	LabelCombinedTab      string
+	NewTabDefault         string
 	NewTabConnectTo       string
 	NewTabQuickConnectFmt string
 	MenuCloseOtherTabs    string

@@ -25,6 +25,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"motty/internal/charset"
 )
@@ -1347,7 +1348,7 @@ func parseUnixLine(line string) (Entry, bool) {
 	if err != nil {
 		return Entry{}, false
 	}
-	entry := Entry{Name: strings.Join(fields[8:], " "), Size: size, Mode: 0o644}
+	entry := Entry{Name: textAfterFields(line, 8), Size: size, Mode: 0o644}
 	if entry.Name == "" || entry.Name == "." || entry.Name == ".." {
 		return Entry{}, false
 	}
@@ -1362,10 +1363,10 @@ func parseUnixLine(line string) (Entry, bool) {
 	} else if entry.IsDir {
 		entry.Mode = 0o755
 	}
-	if at := strings.Index(entry.Name, " -> "); at >= 0 {
+	// Only a link's line names a target; a file's own name may hold an arrow.
+	if at := strings.Index(entry.Name, " -> "); at >= 0 && entry.Link {
 		entry.Target = entry.Name[at+4:]
 		entry.Name = entry.Name[:at]
-		entry.Link = true
 	}
 	month, known := listMonths[strings.ToLower(fields[5])]
 	day, dayErr := strconv.Atoi(fields[6])
@@ -1390,6 +1391,21 @@ func parseUnixLine(line string) (Entry, bool) {
 	return entry, true
 }
 
+// textAfterFields is what follows the first count columns of a LIST line: the
+// name, with the spaces in it as the server sent them. A server knows a file by
+// its exact name, so a run of spaces, or a wide one (U+3000), must stay.
+func textAfterFields(line string, count int) string {
+	for range count {
+		line = strings.TrimLeftFunc(line, unicode.IsSpace)
+		end := strings.IndexFunc(line, unicode.IsSpace)
+		if end < 0 {
+			return ""
+		}
+		line = line[end:]
+	}
+	return strings.TrimLeft(line, " \t")
+}
+
 // parseDOSLine reads "11-02-24  04:13PM  140000 name" or its "<DIR>" form.
 func parseDOSLine(line string) (Entry, bool) {
 	fields := strings.Fields(line)
@@ -1404,7 +1420,7 @@ func parseDOSLine(line string) (Entry, bool) {
 	if err != nil {
 		return Entry{}, false
 	}
-	entry := Entry{Name: strings.Join(fields[3:], " "), ModTime: date.Add(clock.Sub(epochZero)), Mode: 0o644}
+	entry := Entry{Name: textAfterFields(line, 3), ModTime: date.Add(clock.Sub(epochZero)), Mode: 0o644}
 	if entry.Name == "" || entry.Name == "." || entry.Name == ".." {
 		return Entry{}, false
 	}

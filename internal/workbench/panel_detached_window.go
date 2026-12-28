@@ -488,7 +488,7 @@ func (state *State) syncDetachedPanels() {
 			case sidePanelMonitor:
 				state.ensureMonitor(session)
 			case sidePanelFiles:
-				if session.files == nil || (!session.files.local && session.files.worker == nil) {
+				if session.needsFilePanelWorker() {
 					state.openSFTP(session)
 				}
 			}
@@ -932,6 +932,7 @@ func (w *detachedPanelWindow) declareAssistantTitlebarActions() {
 	state := w.owner
 	m := state.messages.AIPanel
 	panel := &state.ai.panel
+	state.declareAIFindButton(24)
 	panel.body.newChat = state.declareIconButton(hitAINew, iconPlus, m.NewConversation, false, iconButtonQuiet).Size(24, 24)
 	panel.body.history = state.declareIconButton(hitAIHistory, iconHistory, m.HistoryTitle, false, historyStyle(panel.history)).Size(24, 24)
 }
@@ -1125,7 +1126,7 @@ func (w *detachedPanelWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 		var handled bool
 		w.withDetachedContext(true, func() {
 			if chord, ok := keymap.FromEvent(event); ok {
-				action := state.workspaceShortcut(chord)
+				action := state.workspaceShortcut(chord, event.Target)
 				if res, handled = state.sftpClipboardShortcut(event, action); handled {
 					return
 				}
@@ -1167,7 +1168,11 @@ func (w *detachedPanelWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 	case sidePanelAssistant:
 		var res gfx.EventResult
 		var handled bool
-		w.withDetachedContext(false, func() { res, handled = state.aiPanelKey(event) })
+		w.withDetachedContext(false, func() {
+			if res, handled = state.aiPanelShortcut(event); !handled {
+				res, handled = state.aiPanelKey(event)
+			}
+		})
 		if handled {
 			return res
 		}

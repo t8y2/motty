@@ -225,6 +225,7 @@ type ToolsMessages struct {
 	SendCommandLabel       string
 	SendCommandPlaceholder string
 	SendCommandButton      string
+	SendChooseSnippet      string
 	SendTargetCurrent      string
 	SendTargetAll          string
 	SendTargetChosen       string
@@ -257,6 +258,8 @@ type ToolsMessages struct {
 	ResizeCommandInput string
 	EditAndRun         string
 	LoadDraft          string
+	PinToInput         string
+	UnpinFromInput     string
 	CommandInputHint   string
 	// CommandsPlacement labels the picker's dock control, and
 	// CommandsPlaceBottom / CommandsPlaceSide name its two docks: the strip
@@ -553,6 +556,8 @@ type ToolsMessages struct {
 	ImportWarningPasswords       string
 	ImportWarningCleartextFmt    string // sessions whose file held readable passwords or keys
 	ImportWarningXshellLoopback  string
+	ImportXftpMissingHostFmt     string
+	ImportXftpInvalidPortFmt     string
 	ImportWarningLoopback        string // a session aimed at 127.0.0.1 / localhost
 	ImportPasswordPreviewTitle   string
 	ImportPasswordPreviewBodyFmt string
@@ -1658,6 +1663,8 @@ type ToolsMessages struct {
 	ShareTabsNote                     string
 	AgentForward                      string
 	InteractiveOnly                   string
+	InteractiveSFTP                   string
+	InteractiveSFTPNote               string
 	DeviceConsole                     string
 	AgentAccess                       string
 	AgentAccessNote                   string

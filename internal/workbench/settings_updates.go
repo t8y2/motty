@@ -271,7 +271,7 @@ func (page *settingsPage) changelogRow(index int, version string, open bool) {
 		chip := ui.Row().Height(24).PadSides(0, 8, 0, 8).Gap(4).Shrink(0).Items(ui.Center).Radius(radius.item).Background(pal.surfaceSoft)
 		chip.Children(func() {
 			ui.Icon(lucideIcons[iconTags]).Size(12, 12).Color(pal.muted).Shrink(0)
-			ui.Text(version).Mono().FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text)
+			ui.Text(version).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(pal.text)
 		})
 		if index == 0 {
 			badge := ui.Row().Height(18).PadSides(0, 6, 0, 6).Shrink(0).Items(ui.Center).Radius(9).Background(withAlpha(pal.accent, 0.14))

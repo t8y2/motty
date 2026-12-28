@@ -20,6 +20,12 @@ type commandDrag struct {
 }
 
 func (s *State) declareCommandDragOverlay() {
+	if pins := &s.commands.pins; pins.drag.Dragging() {
+		if i, ok := pins.drag.Source().In(hitCommandPin); ok && s.visibleCommandPin(i) {
+			s.declareCommandDragLabel(pins.drag.At(), s.snippets.list[i].Name, false)
+		}
+		return
+	}
 	drag := &s.commands.drag
 	if !drag.state.Dragging() || !s.commandDragEnabled() {
 		return
@@ -34,13 +40,16 @@ func (s *State) declareCommandDragOverlay() {
 	if label == "" {
 		return
 	}
-	at := drag.state.At()
+	s.declareCommandDragLabel(drag.state.At(), label, s.commands.placement == commandsPlacementSide)
+}
+
+func (s *State) declareCommandDragLabel(at gfx.Point, label string, side bool) {
 	frame := s.windowRect()
 	size := s.Theme().Metrics.FontSizeS
 	width := min(float32(240), ui.Canvas().TextWidthWeight(label, size, gfx.WeightMedium)+22)
 	x := max(float32(4), min(at.X-width/2, frame.Width-width-4))
 	y := max(float32(4), at.Y-44)
-	if s.commands.placement == commandsPlacementSide {
+	if side {
 		// Keep the destination's label visible beside the floating command.
 		x = min(at.X+12, frame.Width-width-4)
 	}

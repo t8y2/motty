@@ -81,7 +81,7 @@ func (state *State) toggleComposer() {
 }
 
 func (state *State) composerSpan(size gfx.Size) float32 {
-	return max(0, (size.Height-windowBarHeight-state.commandsDrawerHeight())*commandsMaxBarShare)
+	return max(0, (size.Height-windowBarHeight-state.commandsDrawerHeight()-state.commands.pins.reserve)*commandsMaxBarShare)
 }
 
 func (state *State) composerHeight(size gfx.Size) float32 {
@@ -224,20 +224,50 @@ func (state *State) composerKey(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (state *State) composeSnippet(index int) {
+	state.editCommandDraft(index, false)
+}
+
+func (state *State) editCommandDraft(index int, insert bool) {
 	s := state.composerSession()
-	if s == nil || state.modal != modalNone {
+	if s == nil || state.modal != modalNone || index < 0 || index >= len(state.snippets.list) {
 		return
 	}
 	entry := state.snippets.list[index]
-	if entry.BoundHost != "" || entry.Background {
+	if !entry.canCompose() {
 		return
+	}
+	if insert {
+		if field := s.term.commandDraft; field != nil && field.GetEditor() != nil && field.GetEditor().CompositionActive() {
+			return
+		}
 	}
 	if snippetHasVariables(entry.Command) {
 		state.openSnippetVariablesDialog(index, s.ID, false)
 		state.snippetPrompt.compose = true
+		state.snippetPrompt.insert = insert
 		return
 	}
-	state.loadCommandDraft(s, entry.Command)
+	state.applyCommandDraft(s, entry.Command, insert)
+}
+
+func (entry *snippet) canCompose() bool { return entry.BoundHost == "" && !entry.Background }
+
+func (state *State) applyCommandDraft(s *Session, value string, insert bool) {
+	if !insert {
+		state.loadCommandDraft(s, value)
+		return
+	}
+	if !state.commands.composer.open || s != state.composerSession() {
+		return
+	}
+	field := s.term.draftField()
+	editor := field.GetEditor()
+	if editor == nil {
+		field.SetText(value)
+	} else if !editor.CompositionActive() {
+		editor.Paste(value)
+	}
+	state.pendingFocus = hitComposeInput.At(int(s.ID))
 }
 
 func (state *State) loadCommandDraft(s *Session, value string) {

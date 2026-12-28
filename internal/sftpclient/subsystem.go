@@ -16,8 +16,9 @@ type subsystem struct {
 	// users counts the transfers, removals and edits at work on it. A listing is
 	// not one of them, and neither is the link lookup that follows it: closing
 	// the subsystem is how those are given up.
-	users  int
-	closed bool
+	users     int
+	documents bool // the document pool holds the channel alongside listings
+	closed    bool
 }
 
 // remoteOpen is one subsystem being opened. It goes on as long as one of the
@@ -38,11 +39,12 @@ func (opening *remoteOpen) wanted() bool {
 // It runs keep under the lock, to note who is on the subsystem before anyone can
 // close it. When ctx ends first it returns ErrCanceled at once.
 //
-// With share it waits for a subsystem that is being opened already, so that
-// transfers which lost theirs together ask the server for one session and not for
-// one each. A listing asks for its own, because it must not wait for the open a
-// stalled transfer is stuck in. Only when that fails does it share as well.
-func (worker *Worker) acquire(ctx context.Context, share bool, keep func(*subsystem)) (*subsystem, error) {
+// Transfers that lost their subsystem together wait for the same open, so
+// they ask the server for one session between them. A listing asks for its own,
+// because it must not wait for a stalled transfer to open. Only when that
+// fails does it share as well.
+func (worker *Worker) acquire(ctx context.Context, transfer bool, keep func(*subsystem)) (*subsystem, error) {
+	share := transfer
 	var sound *subsystem
 	for {
 		worker.mu.Lock()
@@ -50,6 +52,13 @@ func (worker *Worker) acquire(ctx context.Context, share bool, keep func(*subsys
 		if ctx.Err() != nil || worker.closedLocked() {
 			worker.mu.Unlock()
 			return nil, ErrCanceled
+		}
+		// Listings can share the channel by request ID. Transfers and edits
+		// need to be able to abort their channel without cutting through a
+		// document save. Leave this one to the documents when such work starts.
+		if sub != nil && sub.documents && transfer {
+			worker.retireLocked(sub)
+			sub = nil
 		}
 		if sub != nil && sub == sound {
 			keep(sub)
@@ -177,7 +186,7 @@ func (worker *Worker) retireLocked(sub *subsystem) bool {
 	if worker.client == sub {
 		worker.client = nil
 	}
-	return sub.users == 0 && worker.endLocked(sub)
+	return !sub.documents && sub.users == 0 && worker.endLocked(sub)
 }
 
 // release ends one operation's use of sub, which closes a subsystem that new
@@ -276,7 +285,18 @@ func (worker *Worker) interruptLocked(all bool) []*subsystem {
 	worker.wakeSerialLocked()
 	var ended []*subsystem
 	for _, sub := range slices.Clone(worker.subsystems) {
+		if sub.documents {
+			if all {
+				worker.retireLocked(sub)
+			}
+			continue
+		}
 		if (all || sub.users > 0) && worker.endLocked(sub) {
+			// The last document can leave a read waiting forever on a
+			// non-responsive channel. Do not return that channel to the panel.
+			if client, ok := sub.remote.(interface{ interruptLease() }); ok && sub.users > 0 {
+				client.interruptLease()
+			}
 			ended = append(ended, sub)
 		}
 	}

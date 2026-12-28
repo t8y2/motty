@@ -9,9 +9,9 @@ import (
 )
 
 const (
-	hostColumnHeaderHeight = float32(26)
+	hostColumnHeaderHeight = float32(32)
 	hostColumnGap          = float32(8)
-	hostRowBadgeGap        = float32(5)
+	hostRowTagGap          = float32(5)
 )
 
 // Persist by field, not by visible position. Name fills the remaining space.
@@ -22,6 +22,7 @@ const (
 	hostColTags
 	hostColNotes
 	hostColStatus
+	hostColUser // Append only. Saved widths and fits use these indices.
 	hostColCount
 )
 
@@ -47,13 +48,13 @@ type hostListColumns struct {
 // Widths include the trailing gutter. Fit a temporary copy so resizing the
 // window or hiding a field never overwrites the user's preferred sizes.
 func (c *hostListColumns) layout(width, lead float32, fields hostListFields, notes bool) {
-	c.minimum = hostColumnWidths{lead + 170 + hostColumnGap, 90, 68, 68, 80, 86}
+	c.minimum = hostColumnWidths{lead + 170 + hostColumnGap, 90, 68, 68, 80, 86, 70}
 	w := hostColumnWidths{0, min(max(width*.22, 150), 320) + hostColumnGap, 68,
-		min(max(width*.15, 90), 190) + hostColumnGap, min(max(width*.12, 100), 190) + hostColumnGap, 124}
-	enabled := [hostColCount]bool{true, fields.addressVisible(), fields.protocolVisible(), fields.tagsVisible(), fields.notesVisible() && notes, fields.statusVisible()}
+		min(max(width*.15, 90), 190) + hostColumnGap, min(max(width*.12, 100), 190) + hostColumnGap, 112, min(max(width*.125, 90), 156)}
+	enabled := [hostColCount]bool{true, fields.addressVisible(), fields.protocolVisible(), fields.tagsVisible(), fields.notesVisible() && notes, fields.statusVisible(), fields.userVisible()}
 	remaining := width - c.minimum[hostColName]
-	// Keep status, address, protocol, tags and notes in that priority order.
-	for _, k := range [...]int{hostColStatus, hostColAddress, hostColProtocol, hostColTags, hostColNotes} {
+	// Fall back to the account under the name before dropping other fields.
+	for _, k := range [...]int{hostColStatus, hostColAddress, hostColProtocol, hostColTags, hostColNotes, hostColUser} {
 		if !enabled[k] || remaining < c.minimum[k] {
 			w[k] = 0
 			if k == hostColStatus && enabled[k] {
@@ -81,7 +82,7 @@ func (c *hostListColumns) layout(width, lead float32, fields hostListFields, not
 	}
 	w[hostColName] = width
 	n := 1
-	for k := hostColAddress; k < hostColCount; k++ {
+	for _, k := range [...]int{hostColAddress, hostColUser, hostColProtocol, hostColTags, hostColNotes, hostColStatus} {
 		if w[k] == 0 {
 			continue
 		}
@@ -120,7 +121,7 @@ func (state *State) declareHostColumns(room gfx.Rect) {
 	notes := state.hostNotesColumnVisible()
 	c.layout(list.rowWidth, lead+indent, state.hostFields, notes)
 	m := state.messages.Tools
-	labels := [hostColCount]string{m.HostFieldName, m.HostFieldAddress, m.HostFieldProtocol, m.HostFieldTags, m.HostFieldNotes, m.HostFieldStatus}
+	labels := [hostColCount]string{m.HostFieldName, m.HostFieldAddress, m.HostFieldProtocol, m.HostFieldTags, m.HostFieldNotes, m.HostFieldStatus, state.messages.FieldUser}
 	if c.fitPending {
 		c.fitPending = false
 		k := c.visible[c.divider]
@@ -130,11 +131,12 @@ func (state *State) declareHostColumns(room gfx.Rect) {
 		ui.After(state.save)
 	}
 	ui.Stack().Absolute().Left(room.X).Top(room.Y - hostColumnHeaderHeight).Width(list.rowWidth).Height(hostColumnHeaderHeight).Children(func() {
+		ui.Divider().Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(state.pal.line)
 		ui.Row().Fill().Items(ui.Center).Children(func() {
 			for _, k := range c.visible[:c.count] {
 				pad := float32(0)
 				if k == hostColName {
-					pad = min(lead, max(c.widths[k]-60, 0))
+					pad = min(lead+indent, max(c.widths[k]-60, 0))
 				}
 				if c.widths[k] <= hostConnectionLight {
 					continue
@@ -290,19 +292,26 @@ func (state *State) hostColumnFit(canvas *gfx.Canvas, k int, label string, lead 
 		switch k {
 		case hostColName:
 			name := canvas.TextWidthWeight(h.Label, metrics.FontSizeM, gfx.WeightSemibold)
-			sub := canvas.TextWidth(state.hostSubtitle(h), metrics.FontSizeS)
+			var sub float32
+			if value, underName := state.hostListAccount(h); underName {
+				sub = canvas.TextWidth(value, metrics.FontSizeS)
+			}
 			width = max(width, lead+float32(entry.Depth)*hostTreeIndent+max(name, sub))
+		case hostColUser:
+			if value, underName := state.hostListAccount(h); !underName {
+				width = max(width, canvas.TextWidth(value, metrics.FontSizeS))
+			}
 		case hostColAddress:
 			width = max(width, medium(h.target))
 		case hostColProtocol:
-			width = max(width, medium(state.hostProtocolTagLabel(h))+14)
+			width = max(width, medium(state.hostProtocolTagLabel(h)))
 		case hostColTags:
 			total := float32(0)
 			for tag := range strings.SplitSeq(h.Tags, ", ") {
 				if total > 0 {
-					total += hostRowBadgeGap
+					total += hostRowTagGap
 				}
-				total += medium(tag) + 14
+				total += medium(tag)
 			}
 			width = max(width, total)
 		case hostColNotes:
@@ -310,4 +319,24 @@ func (state *State) hostColumnFit(canvas *gfx.Canvas, k int, label string, lead 
 		}
 	}
 	return width + hostColumnGap + 1
+}
+
+// Keep the legacy protocol subtitle for a host without a login only
+// when the protocol column is absent. It shares the account's privacy mask.
+func (state *State) hostListAccount(h Host) (value string, underName bool) {
+	if !state.hostFields.userVisible() {
+		return "", false
+	}
+	w := state.hostList.columns.widths
+	switch {
+	case h.Protocol == protocolADB || h.Protocol == protocolWeb || h.Protocol == protocolLocal,
+		h.Protocol == protocolRDP && h.User == "",
+		h.Protocol == protocolSPICE && !h.ViaSSH,
+		h.isDesktop() && !h.ViaSSH && h.User == "":
+		if w[hostColProtocol] > 0 {
+			return "", false
+		}
+		return state.hostSubtitle(h), true
+	}
+	return state.hostSubtitle(h), w[hostColUser] == 0
 }

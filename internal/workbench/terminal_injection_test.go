@@ -37,6 +37,49 @@ func (stalledShellProbe) PtyShellIntegration(string, string) (string, bool) {
 	return "install\r", true
 }
 
+func TestLoginDirectoryHookWithShellContext(t *testing.T) {
+	for _, tc := range []struct {
+		login, prompt string
+		install       bool
+	}{
+		{"root", "\x1b[32m(base)\x1b[0m [root@kylin ~]# ", true},
+		{"alice", "(work env) alice@host:~/src$ ", true},
+		{"alice", "(base) [bob@host ~]$ ", false},
+		{"alice", "(base) alice2@host:~$ ", false},
+		{"", "(base) [root@kylin ~]# ", false},
+		{"root", "(base) [usmshell]$ ", false},
+		{"root", "(base) [root@ ~]# ", false},
+		{"root", "(base) root@host: Continue? [y/N] ", false},
+	} {
+		t.Run(tc.prompt, func(t *testing.T) {
+			state, _, conn, shell := liveSession(t)
+			s := &state.sessions[0]
+			s.endpoint.User = tc.login
+			s.term.integrated = true
+			s.term.shell = kindShell{fakeShell: shell}
+			synctest.Test(t, func(t *testing.T) {
+				s.conn = stalledShellProbe{Connection: conn}
+				now := time.Second
+				state.options.Now = func() time.Duration { return now }
+				state.startInjection(s, s.term.shell)
+				state.applyOutput(s, []byte("\r\n"+tc.prompt))
+				state.typed(s, []byte("x"))
+				now += injectionQuiet
+				state.advanceInjection(s, now)
+				synctest.Wait()
+				state.advanceInjection(s, now)
+				want := "x"
+				if tc.install {
+					want = "install\r"
+				}
+				if got := shell.typed(); got != want {
+					t.Fatalf("wrote %q, want %q", got, want)
+				}
+			})
+		})
+	}
+}
+
 func TestSplitPaneTypingDoesNotWaitForStalledShellProbe(t *testing.T) {
 	state, left, right := twoLivePanes(t)
 	session := &state.sessions[1]
