@@ -101,13 +101,15 @@ type Client struct {
 	dataMu sync.Mutex
 	data   net.Conn
 
-	secure           bool // the control connection is inside TLS
-	feat             map[string]bool
-	noEPSV           bool // PASV connected after a refused EPSV or unusable 229
-	listOffsetProbed bool
-	listOffsetValid  bool
-	listOffset       time.Duration
-	tlsSession       tls.ClientSessionCache
+	secure             bool // the control connection is inside TLS
+	feat               map[string]bool
+	noEPSV             bool // PASV connected after a refused EPSV or unusable 229
+	listOffsetProbed   bool
+	listOffsetValid    bool
+	listDirMDTMRefused bool
+	listOffset         time.Duration
+	now                func() time.Time // nil uses time.Now; overridden in tests
+	tlsSession         tls.ClientSessionCache
 }
 
 // ErrNoTime is a server's refusal to say when a name last changed.
@@ -529,8 +531,9 @@ func (client *Client) ReadDir(directory string) ([]Entry, error) {
 	}
 	entries := make([]Entry, 0, len(lines))
 	metas := make([]listMeta, 0, len(lines))
+	now := client.nowUTC()
 	for _, line := range lines {
-		if entry, meta, ok := parseListLineRaw(line); ok {
+		if entry, meta, ok := parseListLineRaw(line, now); ok {
 			entries = append(entries, entry)
 			metas = append(metas, meta)
 		}
@@ -620,10 +623,13 @@ func (client *Client) Stat(name string) (Entry, error) {
 		if len(lines) > 1 {
 			return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
 		}
-		if listed, meta, ok := parseListLineRaw(lines[0]); ok {
+		if listed, meta, ok := parseListLineRaw(lines[0], client.nowUTC()); ok {
 			if listed.Name == base {
 				if listed.IsDir {
 					listed.Name = base
+					if !listed.Link && meta.hasClock {
+						client.resolveListOffsetForPathLocked(name, listed.ModTime, !meta.isDOS, true)
+					}
 					client.applyListOffset(&listed, meta)
 					return listed, nil
 				}
@@ -634,7 +640,7 @@ func (client *Client) Stat(name string) (Entry, error) {
 				if errors.As(sizeErr, &fe) && (fe.code == 502 || fe.code == 500 || fe.code == 504) {
 					listed.Name = base
 					if !listed.Link && meta.hasClock {
-						client.resolveListOffsetForFileLocked(name, listed.ModTime)
+						client.resolveListOffsetForPathLocked(name, listed.ModTime, !meta.isDOS, false)
 					}
 					client.applyListOffset(&listed, meta)
 					return listed, nil
@@ -699,47 +705,81 @@ func (client *Client) modTimeLocked(name string) (time.Time, error) {
 	return parsed, nil
 }
 
+func (client *Client) nowUTC() time.Time {
+	if client.now != nil {
+		return client.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
 func (client *Client) resolveListOffsetLocked(directory string, entries []Entry, metas []listMeta) {
 	if client.listOffsetProbed || !client.feat["mdtm"] {
 		return
 	}
+	// Prefer regular files first since many servers refuse MDTM on directories.
+	if client.probeListOffsetPassLocked(directory, entries, metas, false) {
+		return
+	}
+	if !client.listOffsetProbed && !client.listDirMDTMRefused {
+		client.probeListOffsetPassLocked(directory, entries, metas, true)
+	}
+}
+
+func (client *Client) probeListOffsetPassLocked(directory string, entries []Entry, metas []listMeta, dirsOnly bool) bool {
 	attempts := 0
 	for i, entry := range entries {
-		if entry.IsDir || entry.Link || entry.ModTime.IsZero() || !metas[i].hasClock || strings.ContainsAny(entry.Name, "/\\\r\n") {
+		if entry.IsDir != dirsOnly || entry.Link || entry.ModTime.IsZero() || !metas[i].hasClock || strings.ContainsAny(entry.Name, "/\\\r\n") {
 			continue
 		}
 		attempts++
 		mdtm, code, err := client.modTimeRawLocked(joinFTPPath(directory, entry.Name))
 		if err != nil {
 			if code == 0 {
-				return
+				return true
 			}
 			if isUnsupportedFTPCode(code) {
 				client.feat["mdtm"] = false
 				client.listOffsetProbed = true
-				return
+				return true
 			}
 			if attempts >= 3 {
-				client.listOffsetProbed = true
-				return
+				if dirsOnly {
+					client.listDirMDTMRefused = true
+				} else {
+					client.listOffsetProbed = true
+				}
+				return true
 			}
 			continue
 		}
-		if offset, ok := computeListOffset(entry.ModTime, mdtm); ok {
+		if offset, ok := computeListOffsetForEntry(entry.ModTime, mdtm, !metas[i].isDOS); ok {
 			client.listOffset = offset
 			client.listOffsetValid = true
 			client.listOffsetProbed = true
-			return
+			return true
 		}
 		if attempts >= 3 {
-			client.listOffsetProbed = true
-			return
+			if dirsOnly {
+				client.listDirMDTMRefused = true
+			} else {
+				client.listOffsetProbed = true
+			}
+			return true
 		}
 	}
+	if dirsOnly && attempts > 0 {
+		// Keep listOffsetProbed false when only directory probes were refused so a
+		// later listing with regular files can still resolve the offset.
+		client.listDirMDTMRefused = true
+	}
+	return false
 }
 
-func (client *Client) resolveListOffsetForFileLocked(fullPath string, listTime time.Time) {
+func (client *Client) resolveListOffsetForPathLocked(fullPath string, listTime time.Time, allowYearRollover, isDir bool) {
 	if client.listOffsetProbed || !client.feat["mdtm"] || listTime.IsZero() {
+		return
+	}
+	if isDir && client.listDirMDTMRefused {
 		return
 	}
 	mdtm, code, err := client.modTimeRawLocked(fullPath)
@@ -747,13 +787,17 @@ func (client *Client) resolveListOffsetForFileLocked(fullPath string, listTime t
 		if isUnsupportedFTPCode(code) {
 			client.feat["mdtm"] = false
 			client.listOffsetProbed = true
+		} else if isDir && code != 0 {
+			client.listDirMDTMRefused = true
 		}
 		return
 	}
-	if offset, ok := computeListOffset(listTime, mdtm); ok {
+	if offset, ok := computeListOffsetForEntry(listTime, mdtm, allowYearRollover); ok {
 		client.listOffset = offset
 		client.listOffsetValid = true
 		client.listOffsetProbed = true
+	} else if isDir {
+		client.listDirMDTMRefused = true
 	}
 }
 
@@ -762,13 +806,34 @@ func (client *Client) applyListOffset(entry *Entry, meta listMeta) {
 		return
 	}
 	if client.listOffsetValid {
-		entry.ModTime = entry.ModTime.Add(-client.listOffset)
+		t := entry.ModTime
+		if meta.hasClock && !meta.isDOS {
+			serverNow := client.nowUTC().Add(client.listOffset)
+			t = time.Date(serverNow.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), 0, 0, time.UTC)
+			if t.After(serverNow.Add(48 * time.Hour)) {
+				t = t.AddDate(-1, 0, 0)
+			}
+		}
+		entry.ModTime = t.Add(-client.listOffset)
 		return
 	}
 	if meta.isDOS {
 		t := entry.ModTime
 		entry.ModTime = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.Local)
 	}
+}
+
+// computeListOffsetForEntry checks the parsed LIST time and, for yearless Unix
+// entries across New Year on servers ahead of UTC, also checks +1 year.
+func computeListOffsetForEntry(listTime, mdtm time.Time, allowYearRollover bool) (time.Duration, bool) {
+	if offset, ok := computeListOffset(listTime, mdtm); ok {
+		return offset, true
+	}
+	if allowYearRollover && listTime.Month() == time.January && listTime.Day() <= 3 &&
+		mdtm.Month() == time.December && mdtm.Day() >= 30 && listTime.Year() == mdtm.Year() {
+		return computeListOffset(listTime.AddDate(1, 0, 0), mdtm)
+	}
+	return 0, false
 }
 
 // computeListOffset derives how far ahead of UTC a LIST wall-clock timestamp is
@@ -1360,13 +1425,13 @@ type listMeta struct {
 // parseListLine reads one line of a LIST listing: the Unix ls form most servers
 // give, and the DOS form a Windows server gives.
 func parseListLine(line string) (Entry, bool) {
-	entry, _, ok := parseListLineRaw(line)
+	entry, _, ok := parseListLineRaw(line, time.Now().UTC())
 	return entry, ok
 }
 
-func parseListLineRaw(line string) (Entry, listMeta, bool) {
+func parseListLineRaw(line string, now time.Time) (Entry, listMeta, bool) {
 	line = strings.TrimRight(line, "\r")
-	if entry, meta, ok := parseUnixLine(line); ok {
+	if entry, meta, ok := parseUnixLine(line, now); ok {
 		return entry, meta, true
 	}
 	return parseDOSLine(line)
@@ -1379,7 +1444,7 @@ var listMonths = map[string]time.Month{
 }
 
 // parseUnixLine reads "drwxr-xr-x 3 user group 4096 Jan 02 15:04 name".
-func parseUnixLine(line string) (Entry, listMeta, bool) {
+func parseUnixLine(line string, now time.Time) (Entry, listMeta, bool) {
 	fields := strings.Fields(line)
 	if len(fields) < 9 || len(fields[0]) != 10 {
 		return Entry{}, listMeta{}, false
@@ -1418,7 +1483,7 @@ func parseUnixLine(line string) (Entry, listMeta, bool) {
 	if !known || dayErr != nil || day < 1 || day > 31 {
 		return entry, listMeta{}, true // a name whose time the server would not say is still a name
 	}
-	now := time.Now().UTC()
+	now = now.UTC()
 	year := now.Year()
 	if clock := strings.IndexByte(fields[7], ':'); clock > 0 {
 		hour, minute := 0, 0

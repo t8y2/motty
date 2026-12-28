@@ -1793,8 +1793,7 @@ func TestClientDataHostReusesResolvedControlIP(t *testing.T) {
 }
 
 func TestReadDirListTimezoneViaMDTM(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Minute)
-	// Pick a timestamp 2 hours ago in UTC so it never crosses the 48h future-year rollover.
+	now := time.Date(2026, time.December, 28, 0, 15, 0, 0, time.UTC)
 	wantUTC := now.Add(-2 * time.Hour)
 	serverZone := time.FixedZone("UTC+8", 8*3600)
 	listLocal := wantUTC.In(serverZone)
@@ -1834,6 +1833,7 @@ func TestReadDirListTimezoneViaMDTM(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
+	client.now = func() time.Time { return now }
 
 	entries, err := client.ReadDir("/")
 	if err != nil {
@@ -1978,5 +1978,187 @@ func TestComputeListOffset(t *testing.T) {
 		if ok != tc.wantOK || got != tc.want {
 			t.Errorf("%s: got (%v, %v), want (%v, %v)", tc.name, got, ok, tc.want, tc.wantOK)
 		}
+	}
+}
+
+func TestReadDirFolderOnlyProbesDirMDTM(t *testing.T) {
+	now := time.Date(2026, time.December, 28, 0, 15, 0, 0, time.UTC)
+	wantUTC := now.Add(-2 * time.Hour)
+	listLocal := wantUTC.In(time.FixedZone("UTC+8", 8*3600))
+
+	// Case 1: server supports MDTM on directories.
+	var dirCalls int
+	var mu sync.Mutex
+	addrOK, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n MDTM\n211 End")
+		case "MDTM":
+			mu.Lock()
+			dirCalls++
+			mu.Unlock()
+			say("213 " + wantUTC.Format("20060102150405"))
+		case "LIST":
+			sendScriptedListing(say, openData,
+				"drwxr-xr-x 2 ftp ftp 4096 "+listLocal.Format("Jan 02 15:04")+" alpha\r\n"+
+					"drwxr-xr-x 2 ftp ftp 4096 "+listLocal.Format("Jan 02 15:04")+" beta\r\n")
+		default:
+			say("502 unsupported")
+		}
+	})
+	clientOK, err := Dial(context.Background(), Config{Address: addrOK, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientOK.Close()
+	clientOK.now = func() time.Time { return now }
+
+	entries, err := clientOK.ReadDir("/")
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("entries = %+v, %v", entries, err)
+	}
+	if !entries[0].ModTime.Equal(wantUTC) || !entries[1].ModTime.Equal(wantUTC) {
+		t.Fatalf("dir ModTimes = %v, %v; want %v", entries[0].ModTime, entries[1].ModTime, wantUTC)
+	}
+	if _, err := clientOK.ReadDir("/"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	gotDirCalls := dirCalls
+	mu.Unlock()
+	if gotDirCalls != 1 {
+		t.Fatalf("MDTM calls = %d, want 1", gotDirCalls)
+	}
+
+	// Case 2: server refuses MDTM on directories (550); skip repeat dir probes
+	// but still probe a regular file once a later directory contains one.
+	var mdtmArgs []string
+	var argsMu sync.Mutex
+	addrRefuse, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n MDTM\n211 End")
+		case "MDTM":
+			argsMu.Lock()
+			mdtmArgs = append(mdtmArgs, arg)
+			argsMu.Unlock()
+			if arg == "/files/photo.jpg" {
+				say("213 " + wantUTC.Format("20060102150405"))
+			} else {
+				say("550 not a plain file")
+			}
+		case "LIST":
+			if arg == "/files" {
+				sendScriptedListing(say, openData,
+					"-rw-r--r-- 1 ftp ftp 100 "+listLocal.Format("Jan 02 15:04")+" photo.jpg\r\n")
+			} else {
+				sendScriptedListing(say, openData,
+					"drwxr-xr-x 2 ftp ftp 4096 "+listLocal.Format("Jan 02 15:04")+" sub\r\n")
+			}
+		default:
+			say("502 unsupported")
+		}
+	})
+	clientRefuse, err := Dial(context.Background(), Config{Address: addrRefuse, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientRefuse.Close()
+	clientRefuse.now = func() time.Time { return now }
+
+	if _, err := clientRefuse.ReadDir("/"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clientRefuse.ReadDir("/other"); err != nil {
+		t.Fatal(err)
+	}
+	fileEntries, err := clientRefuse.ReadDir("/files")
+	if err != nil || len(fileEntries) != 1 || !fileEntries[0].ModTime.Equal(wantUTC) {
+		t.Fatalf("fileEntries = %+v, %v, want %v", fileEntries, err, wantUTC)
+	}
+	argsMu.Lock()
+	gotArgs := strings.Join(mdtmArgs, ",")
+	argsMu.Unlock()
+	if gotArgs != "/sub,/files/photo.jpg" {
+		t.Fatalf("MDTM args = %q, want %q", gotArgs, "/sub,/files/photo.jpg")
+	}
+}
+
+func TestStatDirectoryProbesMDTM(t *testing.T) {
+	now := time.Date(2026, time.December, 28, 0, 15, 0, 0, time.UTC)
+	wantUTC := now.Add(-2 * time.Hour)
+	listLocal := wantUTC.In(time.FixedZone("UTC+8", 8*3600))
+
+	addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n MDTM\n SIZE\n211 End")
+		case "SIZE":
+			say("550 not a plain file")
+		case "MDTM":
+			if arg == "/sub" {
+				say("213 " + wantUTC.Format("20060102150405"))
+			} else {
+				say("550 not found")
+			}
+		case "LIST":
+			sendScriptedListing(say, openData,
+				"drwxr-xr-x 2 ftp ftp 4096 "+listLocal.Format("Jan 02 15:04")+" sub\r\n")
+		default:
+			say("502 unsupported")
+		}
+	})
+	client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	client.now = func() time.Time { return now }
+
+	info, err := client.Stat("/sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir || !info.ModTime.Equal(wantUTC) {
+		t.Fatalf("Stat(/sub) = %+v, want IsDir=true ModTime=%v", info, wantUTC)
+	}
+}
+
+func TestReadDirListTimezoneNewYearRollover(t *testing.T) {
+	now := time.Date(2026, time.December, 31, 18, 0, 0, 0, time.UTC)
+	// Server in UTC+8 is already at 2027-01-01 02:00.
+	newYearUTC := time.Date(2026, time.December, 31, 16, 0, 0, 0, time.UTC)
+	prevEveUTC := time.Date(2026, time.December, 31, 15, 0, 0, 0, time.UTC)
+
+	addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n MDTM\n211 End")
+		case "MDTM":
+			say("213 " + newYearUTC.Format("20060102150405"))
+		case "LIST":
+			sendScriptedListing(say, openData,
+				"-rw-r--r-- 1 ftp ftp 100 Jan 01 00:00 newyear.jpg\r\n"+
+					"-rw-r--r-- 1 ftp ftp 100 Dec 31 23:00 preveve.jpg\r\n")
+		default:
+			say("502 unsupported")
+		}
+	})
+	client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	client.now = func() time.Time { return now }
+
+	entries, err := client.ReadDir("/")
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("entries = %+v, %v", entries, err)
+	}
+	if !entries[0].ModTime.Equal(newYearUTC) {
+		t.Fatalf("newyear.jpg ModTime = %v, want %v", entries[0].ModTime, newYearUTC)
+	}
+	if !entries[1].ModTime.Equal(prevEveUTC) {
+		t.Fatalf("preveve.jpg ModTime = %v, want %v", entries[1].ModTime, prevEveUTC)
 	}
 }
