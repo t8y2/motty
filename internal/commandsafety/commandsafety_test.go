@@ -1,6 +1,7 @@
 package commandsafety
 
 import (
+	"motty/internal/ai/risk"
 	"strings"
 	"testing"
 )
@@ -19,7 +20,7 @@ func TestMkfsVariantsRequirePhrase(t *testing.T) {
 func TestIncompleteAnalysisRequiresReview(t *testing.T) {
 	nested := "rm -rf /"
 	for range 11 {
-		nested = `bash -c "` + nested + `"`
+		nested = `bash -c ` + nested
 	}
 	var batch strings.Builder
 	for i := 0; i < 1300; i++ {
@@ -45,7 +46,7 @@ func TestIncompleteAnalysisRequiresReview(t *testing.T) {
 			t.Fatalf("incomplete command had no fallback: %.90q, findings=%+v", command, review.Findings)
 		}
 	}
-	if !CompileRules(nil).Classify("echo " + strings.Repeat("a", 8190)).Submits() {
+	if got := CompileRules(nil).Classify("echo " + strings.Repeat("a", 8190)).Findings; len(got) == 0 || got[0].Rule != "unreviewable" {
 		t.Fatal("oversized command was accepted")
 	}
 }
@@ -74,13 +75,15 @@ func TestCustomRulesIgnoreLineIndent(t *testing.T) {
 func TestCompleteCommandsDoNotRequireUnreviewableConfirmation(t *testing.T) {
 	for _, command := range []string{"sudo -n ls", "env FOO=1 ls", "command -v git", "echo $(date)", `bash -c "ls"`, "watch ls", "sudo ls"} {
 		t.Run(command, func(t *testing.T) {
-			for _, rule := range []Rules{CompileRules(nil), CompileRules([]Rule{{Name: "watch", Pattern: `^watch\b`}})} {
-				review := rule.Classify(command)
-				if command == "sudo ls" {
-					if len(review.Findings) != 1 || review.Findings[0].Rule != "unreviewable" {
-						t.Fatalf("sudo retains its elevated-privilege review, not an incomplete-analysis finding: %+v", review.Findings)
+			for index, rule := range []Rules{CompileRules(nil), CompileRules([]Rule{{Name: "watch", Pattern: `^watch\b`}})} {
+				if index == 0 {
+					var visited []string
+					if !risk.WalkCommands(command, func(name string, _ []string) { visited = append(visited, name) }) || len(visited) == 0 {
+						t.Fatalf("normal command analysis cannot be incomplete: %v %v", visited, rule.Classify(command).Findings)
 					}
-				} else if command == "watch ls" && len(rule.overrides)+len(rule.custom) > 0 {
+				}
+				review := rule.Classify(command)
+				if command == "watch ls" && len(rule.overrides)+len(rule.custom) > 0 {
 					if len(review.Findings) != 1 || review.Findings[0].Rule != "custom" {
 						t.Fatal("custom rule did not match")
 					}
@@ -89,6 +92,13 @@ func TestCompleteCommandsDoNotRequireUnreviewableConfirmation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWalkCommandsVisitsSudo(t *testing.T) {
+	visited := false
+	if !risk.WalkCommands("sudo ls", func(name string, _ []string) { visited = visited || name == "sudo" }) || !visited {
+		t.Fatalf("sudo analysis: visited=%v findings=%+v", visited, CompileRules(nil).Classify("sudo ls").Findings)
 	}
 }
 

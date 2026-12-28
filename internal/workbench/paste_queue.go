@@ -67,7 +67,30 @@ func (state *State) startPasteQueue(session *Session, lines []string, options pa
 	}
 	t := session.term
 	if state.broadcasting(session.ID) {
-		return state.reviewBroadcastPaste(session, lines, options)
+		review := state.safetyOn(session)
+		state.forEachBroadcastPeer(session.ID, func(peer *Session) {
+			review = review || state.safetyOn(peer)
+		})
+		if review {
+			return state.reviewBroadcastPaste(session, lines, options)
+		}
+		// Normal broadcast keeps its ordinary input path, including an
+		// initializing recipient.
+		accepted := true
+		for i, line := range lines {
+			input := []byte(line)
+			if i != len(lines)-1 || options.submitLast {
+				input = append(input, '\r')
+			}
+			if s, ok := state.sessionByIDPointer(session.ID); ok && s.term == t {
+				// The first legacy send can make an older waitForPrompt queue
+				// submit early. A remainder stays independent of the ordinary
+				// broadcast only while its own writing flag still covers it.
+				t.broadcastPasteBypass = t.pasteQueue.active && t.pasteQueue.writing
+			}
+			accepted = state.broadcastPasteLine(session, input) && accepted
+		}
+		return accepted
 	}
 	t.pasteQueue = terminalPasteQueue{pasteOptions: options, active: true, token: t.folderToken, lines: lines}
 	return state.sendPasteLine(session, 0)
@@ -77,18 +100,25 @@ func (state *State) reviewBroadcastPaste(s *Session, lines []string, options pas
 	if state.modal == modalCommandSafety {
 		return false
 	}
-	targets := []reviewedTerminalTarget{snapshotReviewedTarget(s)}
-	state.forEachBroadcastPeer(s.ID, func(peer *Session) { targets = append(targets, snapshotReviewedTarget(peer)) })
+	targets := state.broadcastReviewTargets(s)
 	q := terminalPasteQueue{pasteOptions: options, active: true, token: s.term.folderToken, lines: slices.Clone(lines)}
 	command := strings.Join(lines, "\n")
 	finding := commandsafety.Finding{}
 	var names []string
 	for _, target := range targets {
 		peer, ok := state.sessionByIDPointer(target.id)
-		if !ok || peer.term != target.owner || !state.commandSafetyOneShotEligible(target.owner) || target.owner.pasteQueue.active {
+		if !ok || peer.term != target.owner {
 			return false
 		}
+		// Safety-protected recipients must be reviewed as a batch. Disabled
+		// recipients do not turn the safety guard on for this broadcast.
+		if state.safetyOn(peer) {
+			if !state.commandSafetyOneShotEligible(target.owner) || target.owner.pasteQueue.active {
+				return false
+			}
+		}
 		names = append(names, sessionSafetyName(state, target.id))
+		q.broadcast = append(q.broadcast, broadcastPasteTarget{target, target.owner.execInputSeq})
 		if state.safetyOn(peer) {
 			for _, f := range state.commandSafetyMatcher.Classify(state.shellDraft(peer.term, injectionInput{}) + command).Findings {
 				if finding.Rule == "" || f.Required != "" {
@@ -96,7 +126,6 @@ func (state *State) reviewBroadcastPaste(s *Session, lines []string, options pas
 				}
 			}
 		}
-		q.broadcast = append(q.broadcast, broadcastPasteTarget{target, target.owner.execInputSeq})
 	}
 	if finding.Rule == "" {
 		s.term.pasteQueue = q
@@ -104,6 +133,12 @@ func (state *State) reviewBroadcastPaste(s *Session, lines []string, options pas
 	}
 	pending := commandSafetyPending{owner: s.term, input: injectionInput{bytes: q.input(0)}, command: command, required: finding.Required, broadcastPaste: &q, targetNames: strings.Join(names, ", ")}
 	return state.openCommandSafety(s, s.term, pending, finding)
+}
+
+func (state *State) broadcastReviewTargets(s *Session) []reviewedTerminalTarget {
+	targets := []reviewedTerminalTarget{snapshotReviewedTarget(s)}
+	state.forEachBroadcastPeer(s.ID, func(peer *Session) { targets = append(targets, snapshotReviewedTarget(peer)) })
+	return targets
 }
 
 func (state *State) broadcastPasteReady(q *terminalPasteQueue) bool {
@@ -225,12 +260,7 @@ func (state *State) finishPasteLine(t *terminal, now time.Duration) {
 	} else if q.waitForPrompt {
 		q.inputSeq = t.execInputSeq
 	} else {
-		// The first interval starts after the initial write. Subsequent
-		// intervals use Wake's timestamp, as before.
-		if q.next == 1 {
-			now = state.now()
-		}
-		q.due = now + q.gap
+		q.due = state.now() + q.gap
 	}
 }
 
@@ -251,9 +281,13 @@ func (t *terminal) sendAtPastePrompt(input []byte) bool {
 func (t *terminal) deliverAtPastePrompt(input injectionInput) bool {
 	dirty, lines := t.promptDirty, t.submittedLines
 	t.promptDirty, t.submittedLines = false, 0
-	if t.deliverLogicalInput(input, false) {
+	accepted := t.deliverLogicalInput(input, false)
+	if accepted {
 		return true
 	}
+	// Admission can temporarily invalidate the line's boundary. A refused
+	// approved line has consumed no bytes and must not take its queued peers
+	// or the waiting-prompt counts with it.
 	t.promptDirty, t.submittedLines = dirty, lines
 	return false
 }

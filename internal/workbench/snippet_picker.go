@@ -23,6 +23,7 @@ func (state *State) openSnippetPicker() {
 	palette.filtered = false
 	palette.expandedGroups = palette.expandedGroups[:0]
 	state.snippetSend.resetDraft()
+	state.snippetSend.noRun = false
 	state.rebuildCommandPalette()
 }
 

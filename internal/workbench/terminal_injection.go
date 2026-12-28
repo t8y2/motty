@@ -638,19 +638,38 @@ const (
 // its recording and completion bookkeeping runs when the bytes actually reach
 // the shell, against the prompt the shell is at then.
 type injectionInput struct {
-	kind            injectionInputKind
-	bytes           []byte
-	logical         []byte
-	typing, unknown bool
-	encoded         bool // bytes already have the encoding required by the shell
-	verbatim        bool // exact wire bytes: the host Enter line ending does not apply
-	oneShot         bool // this is an immediate explicit snippet submission
-	approved        bool
-	approvalToken   uint64
+	kind               injectionInputKind
+	bytes              []byte
+	logical            []byte
+	typing, unknown    bool
+	encoded            bool // bytes already have the encoding required by the shell
+	verbatim           bool // exact wire bytes: the host Enter line ending does not apply
+	oneShot            bool // this is an immediate explicit snippet submission
+	broadcastPaste     bool // inherited queue's own disabled-safety write
+	safetyDraftOwner   func(draft string, known, start bool)
+	safetyAuditedDraft string
+	safetyAuditedKnown bool
+	safetyDraft        string
+	safetyDraftKnown   bool
+	safetyUnknown      bool
+	approved           bool
+	approvalToken      uint64
+}
+
+func (input injectionInput) withBroadcastPaste() injectionInput {
+	if !input.approved {
+		input.broadcastPaste = true
+	}
+	return input
+}
+
+func (t *terminal) withSafetyCapture(p []byte, unknown bool) {
+	t.safetyCapture = append(t.safetyCapture[:0], p...)
+	t.safetyUnknown = unknown
 }
 
 func (input injectionInput) equal(other injectionInput) bool {
-	return input.kind == other.kind && input.typing == other.typing && input.unknown == other.unknown && input.encoded == other.encoded && input.verbatim == other.verbatim && input.oneShot == other.oneShot && bytes.Equal(input.bytes, other.bytes) && bytes.Equal(input.logical, other.logical)
+	return input.kind == other.kind && input.typing == other.typing && input.unknown == other.unknown && input.encoded == other.encoded && input.verbatim == other.verbatim && input.oneShot == other.oneShot && input.broadcastPaste == other.broadcastPaste && bytes.Equal(input.bytes, other.bytes) && bytes.Equal(input.logical, other.logical)
 }
 
 func (t *terminal) shellWriteEligible(input injectionInput) bool {
@@ -661,6 +680,10 @@ func (t *terminal) shellWriteEligible(input injectionInput) bool {
 // CR/LF still submits the current shell editor buffer.
 func (input injectionInput) literalReturn() bool {
 	return (input.encoded || bytes.Equal(input.bytes, input.logical)) && (bytes.Equal(input.logical, []byte("\r")) || bytes.Equal(input.logical, []byte("\n")) || bytes.Equal(input.logical, []byte("\r\n")))
+}
+
+func (input injectionInput) returnPayload() bool {
+	return bytes.Equal(input.logical, []byte("\r")) || bytes.Equal(input.logical, []byte("\n")) || bytes.Equal(input.logical, []byte("\r\n"))
 }
 
 // routeShellInput is the ordinary keyboard entry to the shell. It calls

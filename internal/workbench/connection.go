@@ -2285,6 +2285,10 @@ func (state *State) showNextPrompt() {
 }
 
 func (state *State) closeModal() {
+	returnToSend := state.modal == modalCommandSafety && state.commandSafety.pending.commandPalette && state.commandPalette.returnFromSafety
+	if state.modal == modalCommandSafety {
+		state.clearCommandSafety()
+	}
 	state.modalGeneration++
 	if state.modal == modalThemeEditor {
 		state.themeEditor = themeEditorState{}
@@ -2330,9 +2334,6 @@ func (state *State) closeModal() {
 	}
 	if state.modal == modalPasteReview {
 		state.pasteReview = pasteReviewUI{}
-	}
-	if state.modal == modalCommandSafety {
-		state.clearCommandSafety()
 	}
 	if state.modal == modalAgentHosts {
 		state.ai.cfg.agentHostsView = agentHostsViewUI{}
@@ -2418,6 +2419,13 @@ func (state *State) closeModal() {
 	if returnToHostFromVault {
 		state.modal = state.secrets.forgetReturn
 		state.secrets.forgetReturn = modalNone
+	}
+	if returnToSend && state.modal == modalNone {
+		state.commandPalette.connect, state.commandPalette.workspaces, state.commandPalette.localShells = false, false, false
+		state.commandPalette.switchSession = 0
+		state.commandPalette.snippets = true
+		state.modal = modalCommandPalette
+		state.rebuildCommandPalette()
 	}
 	state.modalSession = 0
 	state.reveal.reset()

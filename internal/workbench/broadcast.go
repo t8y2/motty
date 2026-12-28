@@ -72,11 +72,20 @@ func (state *State) typed(session *Session, input []byte) bool {
 	if len(input) > 0 && !userInterrupts(input) {
 		state.completionFlushPendingCycle(session)
 	}
+	session.term.broadcastPasteLine = true
 	accepted := session.term.send(input)
+	session.term.broadcastPasteLine = false
+	if session.term.pendingBroadcastPaste.bytes != nil {
+		peerInput := session.term.pendingBroadcastPaste
+		session.term.pendingBroadcastPaste = injectionInput{}
+		if accepted {
+			state.broadcastPasteInput(session.ID, peerInput)
+		}
+	}
 	if accepted {
 		state.wakeTypingBehindProbe(session)
 	}
-	if accepted && state.broadcasting(session.ID) {
+	if accepted && state.broadcasting(session.ID) && !session.term.broadcastPasteLine && !session.term.broadcastPasteBypass {
 		state.broadcastInput(session.ID, input, input, true, false, false)
 	}
 	return accepted
@@ -114,6 +123,7 @@ func (state *State) sendReviewedTargetInputs(targets []reviewedTerminalTarget, s
 	if state.modal == modalCommandSafety {
 		return false
 	}
+	resume := false
 	for i, target := range targets {
 		session, ok := state.sessionByIDPointer(target.id)
 		if !ok || session.term == nil || session.term != target.owner || session.term.folderToken != target.token {
@@ -128,8 +138,11 @@ func (state *State) sendReviewedTargetInputs(targets []reviewedTerminalTarget, s
 			if state.commandSafety.pending.owner == target.owner {
 				state.commandSafety.pending.afterSend = func() { state.sendReviewedTargetInputs(targets[i+1:], send, sent+1, done) }
 			}
-			return false
+			resume = true
 		}
+	}
+	if resume {
+		return false
 	}
 	if done != nil {
 		done(sent)
@@ -220,10 +233,28 @@ func (state *State) broadcastOn() bool {
 	return state.broadcastAll || state.tabBroadcasting(state.deck.ActiveWorkspace())
 }
 
+func (state *State) broadcastPasteLine(session *Session, input []byte) bool {
+	if _, submit := safetySubmission(string(input)); submit && !userInterrupts(input) {
+		return state.sendReviewedTerminalInput(session, input, true)
+	}
+	if state.broadcasting(session.ID) {
+		return session.term.deliverLogicalInput(injectionInput{bytes: input, logical: input, typing: true, broadcastPaste: true}, true)
+	}
+	return state.typed(session, input)
+}
+
 func (state *State) broadcastInput(source uint32, input, logical []byte, typing, unknown, verbatim bool) {
+	state.broadcastPasteInput(source, injectionInput{bytes: input, logical: logical, typing: typing, unknown: unknown, verbatim: verbatim})
+}
+
+func (state *State) broadcastPasteInput(source uint32, input injectionInput) {
 	state.forEachBroadcastPeer(source, func(peer *Session) {
-		peer.term.sendLogicalInput(input, logical, true, typing, unknown, verbatim)
-		if typing {
+		if input.broadcastPaste && state.safetyOn(peer) {
+			peer.term.deliverLogicalInput(input, true)
+			return
+		}
+		peer.term.deliverLogicalInput(input.withBroadcastPaste(), true)
+		if input.typing {
 			state.wakeTypingBehindProbe(peer)
 		}
 	})

@@ -86,6 +86,8 @@ func (entry *commandPaletteEntry) folds() bool { return entry.header && entry.fo
 func (entry *commandPaletteEntry) isLabel() bool { return entry.header && !entry.folds() }
 
 type commandPalette struct {
+	returnFromSafety bool
+
 	search   text.Editor
 	rawQuery string
 	query    string
@@ -172,6 +174,8 @@ func (state *State) closeCommandPalette() {
 	state.rememberConnectPicker()
 	state.commandPalette.snippetTree = snippetPickerTree{}
 	state.commandPalette.returnToPicker = false
+	state.commandPalette.returnFromSafety = false
+
 	if state.snippets.folderMenu.fromPicker {
 		state.snippets.folderMenu.open = false
 	}

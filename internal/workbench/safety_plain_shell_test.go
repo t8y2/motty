@@ -35,7 +35,7 @@ func TestSafetyPlainShellDraft(t *testing.T) {
 			}
 			key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
 			if state.modal != modalCommandSafety || shell.typed() != draft {
-				t.Fatal("Enter reached ordinary SSH shell without approval")
+				t.Fatalf("Enter reached ordinary SSH shell without approval: modal=%v written=%d preview=%d known=%v", state.modal, len(shell.typed()), len(state.commandSafety.pending.preview), state.commandSafety.pending.previewKnown)
 			}
 		})
 	}
@@ -155,9 +155,15 @@ func TestSafetyPlainShellFirstKeyBeforeQuietPeriodEnds(t *testing.T) {
 			state.Wake()
 		}
 		key(state, 0, gfx.KeyEvent{Key: gfx.KeyEnter})
-		if command == "echo ok" || command == "" {
+		if command == "echo ok" {
 			if state.modal != modalNone || shell.typed() != command+"\r" {
 				t.Fatalf("normal input was blocked %q: %v", command, state.modal)
+			}
+			continue
+		}
+		if command == "" {
+			if shell.typed() != "\r" || state.modal != modalNone {
+				t.Fatalf("empty prompt submitted a command: modal=%v wire=%q rule=%q", state.modal, shell.typed(), state.commandSafety.pending.rule)
 			}
 			continue
 		}

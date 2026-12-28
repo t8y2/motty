@@ -416,7 +416,9 @@ func (state *State) confirmPasteLines() {
 		state.pendingFocus = hitComposeInput.At(int(session.ID))
 	}
 	state.closeModal()
-	state.startPasteQueue(session, splitPasteLines(value), options)
+	if !state.startPasteQueue(session, splitPasteLines(value), options) {
+		state.status = state.messages.PasteReview.Stopped
+	}
 }
 
 func (state *State) finishStalePasteReview() {

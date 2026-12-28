@@ -35,6 +35,16 @@ type Recorder struct {
 	rightX     int    // column of the first nonblank cell of the right-hand prompt
 	right      string // text right of the cursor then: a right-hand prompt
 	rightShown string // the same, grey text included, to tell a shell's suggestion from it
+	// The input start before any echo, not the history offset used by begin
+	// after a quiet period. Both forms of resume read the live screen.
+	inputX, inputRows int
+	inputValid        bool
+	// anchoredX/Y record the cursor position the prompt anchor was bound at.
+	// A draft read at a different logical line is not the anchored one: a
+	// prompt that arrived after a blank-screen first key would otherwise read
+	// as part of the command and hide a destructive word from the classifier.
+	anchoredX, anchoredY int
+	anchoredValid        bool
 
 	typed   []byte // keys that echo, since the last editing key
 	tainted bool   // an editing key was used: only the screen knows the line
@@ -54,6 +64,7 @@ func (r *Recorder) SetPromptOwned(owned bool) { r.promptOwned = owned }
 // the terminal changes hands, so a half-seen line is not finished later.
 func (r *Recorder) Reset() {
 	r.armed, r.skip, r.multi, r.tainted, r.inPaste, r.promptOwned = false, false, false, false, false, false
+	r.inputValid = false
 	r.typed = r.typed[:0]
 }
 
@@ -64,9 +75,15 @@ func (r *Recorder) Typed(p []byte, screen Screen, now time.Duration) (command st
 		r.Reset()
 		return "", false
 	}
+	if !r.armed && !r.inputValid {
+		r.captureInput(screen)
+	}
 	for index := 0; index < len(p); index++ {
 		if !r.armed && !r.skip {
 			r.begin(screen, now)
+			if !r.armed {
+				r.captureInput(screen)
+			}
 		}
 		b := p[index]
 		switch {
@@ -107,6 +124,7 @@ func (r *Recorder) Typed(p []byte, screen Screen, now time.Duration) (command st
 			return command, ok
 		case b == 0x03 || b == 0x04:
 			r.Reset() // abandoned; the next prompt starts a new line
+			continue
 		case b == 0x7f || b == 0x08:
 			if n := len(r.typed); n > 0 {
 				_, size := utf8.DecodeLastRune(r.typed)
@@ -132,10 +150,54 @@ func (r *Recorder) UnknownInput(screen Screen, now time.Duration) {
 		r.Reset()
 		return
 	}
+	if !r.armed && !r.skip && !r.inputValid {
+		r.captureInput(screen)
+	}
 	if !r.armed && !r.skip {
 		r.begin(screen, now)
+		if !r.armed {
+			r.captureInput(screen)
+		}
 	}
 	r.edit()
+}
+
+func (r *Recorder) captureInput(screen Screen) {
+	if screen.Alt() || screen.Scrolled() {
+		return
+	}
+	x, y := screen.Cursor()
+	r.inputX, r.inputRows, r.inputValid = x, 0, true
+	for row := y; row > 0 && screen.Wrapped(row-1) && r.inputRows < maxRows; row-- {
+		r.inputRows++
+	}
+}
+
+func (r *Recorder) reanchorPrompt(screen Screen) {
+	if !r.skip || screen.Alt() || screen.Scrolled() {
+		return
+	}
+	_, y := screen.Cursor()
+	if r.inputRows > y {
+		return
+	}
+	first := y
+	for first > 0 && screen.Wrapped(first-1) && y-first < r.inputRows+2 {
+		first--
+	}
+	row := first + r.inputRows
+	if row > y {
+		return
+	}
+	if row != first {
+		return
+	}
+	prompt := screen.Span(row, 0, r.inputX, true)
+	if strings.TrimSpace(prompt) == "" || PasswordPrompt(prompt) || ProgramPrompt(prompt) {
+		return
+	}
+	r.promptX, r.promptRows = r.inputX, r.inputRows
+	r.armed, r.skip, r.multi = true, false, false
 }
 
 // edit notes a key that changes the line in a way the recorder does not follow
@@ -151,10 +213,14 @@ func (r *Recorder) begin(screen Screen, now time.Duration) {
 		r.skip = true
 		return
 	}
-	if !r.promptOwned && r.heard && now >= r.lastOutput && now-r.lastOutput < QuietBefore {
-		r.skip = true
-		return
+	quiet := !r.promptOwned && r.heard && now >= r.lastOutput && now-r.lastOutput < QuietBefore
+	r.bindPrompt(screen)
+	if quiet {
+		r.skip = true // history waits for a settled prompt; draft reading stays independent
 	}
+}
+
+func (r *Recorder) bindPrompt(screen Screen) {
 	x, y := screen.Cursor()
 	r.promptX = x
 	r.promptRows = 0
@@ -167,7 +233,8 @@ func (r *Recorder) begin(screen Screen, now time.Duration) {
 	// Only count the padding: each ASCII space occupies one cell, even
 	// when the right prompt contains wide characters or combining marks.
 	r.rightX = x + (len(tail) - len(strings.TrimLeft(tail, " ")))
-	r.armed = true
+	r.anchoredX, r.anchoredY, r.anchoredValid = x, y, true
+	r.armed, r.skip, r.multi, r.tainted, r.inPaste = true, false, false, false, false
 }
 
 // finish decides on the line the Enter key ends.
@@ -304,14 +371,28 @@ func (r *Recorder) Line(screen Screen) (string, bool) {
 	return line, ok
 }
 
+// CaptureSubmissionDraft reads an independent per-edit snapshot without
+// changing the history recorder's pending line.
+func (r *Recorder) CaptureSubmissionDraft(p []byte, screen Screen, unknown bool) (string, bool) {
+	// Keep the complete pre-write prompt anchor, including its wrapped rows.
+	snapshot := *r
+	snapshot.inputValid = false
+	snapshot.captureInput(screen)
+	if !snapshot.inputValid {
+		return "", false
+	}
+	line, _, _ := snapshot.screenDraft(screen)
+	return line, true
+}
+
 // SubmissionDraft reads the command Enter would submit, including the text
 // after an editing cursor, without consuming the recorder's pending input.
 func (r *Recorder) SubmissionDraft(screen Screen) (string, bool) {
-	if r.skip && !r.promptOwned {
-		line, ok := r.screenDraft(screen)
-		return line, ok && strings.TrimSpace(line) != ""
-	}
 	if r.skip {
+		line, ok, known := r.screenDraft(screen)
+		return line, ok && known
+	}
+	if !r.armed {
 		return "", false
 	}
 	if line, _, _, ok := r.lineAt(screen, true); ok {
@@ -320,42 +401,113 @@ func (r *Recorder) SubmissionDraft(screen Screen) (string, bool) {
 	return r.submissionLine(screen)
 }
 
-// screenDraft reads visible text to the right of the last shell prompt. It is
-// used when the first key arrived before the shell finished redrawing, so its
-// history boundary cannot be trusted. Prompts that were never seen cannot use
-// this fallback.
-func (r *Recorder) screenDraft(screen Screen) (string, bool) {
-	if screen.Alt() || screen.Scrolled() {
-		return "", false
+func (r *Recorder) captureInputKnown() bool { return r.inputValid }
+
+// InputBoundaryKnown reports a live, empty editable line whose start was
+// observed. It does not authorize sending: the shell gate still classifies any
+// nonempty text that history admission skipped.
+func (r *Recorder) InputBoundaryKnown(screen Screen) bool {
+	if screen.Alt() || screen.Scrolled() || !r.inputValid || r.armed || !r.skip {
+		return false
 	}
 	_, y := screen.Cursor()
-	full := strings.TrimRight(screen.Span(y, 0, -1, false), " \t")
-	if i := strings.Index(full, "$ "); i >= 0 {
-		line := strings.TrimSpace(full[i+2:])
-		return line, line != ""
+	first := y
+	for first > 0 && screen.Wrapped(first-1) && y-first < r.inputRows+2 {
+		first--
 	}
-	return "", false
+	row := first + r.inputRows
+	if row > y || row < first {
+		return false
+	}
+	if row != y {
+		return false
+	}
+	return strings.TrimSpace(screen.Span(row, r.inputX, -1, false)) == ""
+}
+
+// OversizedDraft reports a line with input beyond the screen reconstruction
+// window. The old anchor-name-only helpers must not map an unreadable line to
+// an empty draft merely because the visible pane scrolled.
+func (r *Recorder) OversizedDraft(screen Screen) bool {
+	if screen.Alt() || screen.Scrolled() || !r.inputValid {
+		return false
+	}
+	_, y := screen.Cursor()
+	first := y
+	for first > 0 && screen.Wrapped(first-1) && y-first < maxRows {
+		first--
+	}
+	return first+r.inputRows > y && first < y && strings.TrimSpace(screen.Span(y, 0, -1, false)) != ""
+}
+
+// screenDraft reads from the boundary captured at the first key, including
+// wrapping and shells whose prompt does not end in $. known=false means only
+// that no boundary exists; a known boundary with empty text is an empty draft.
+func (r *Recorder) screenDraft(screen Screen) (string, bool, bool) {
+	if screen.Alt() || screen.Scrolled() {
+		return "", false, false
+	}
+	if !r.inputValid {
+		return "", false, false
+	}
+	_, y := screen.Cursor()
+	if r.inputRows > y {
+		return "", false, false
+	}
+	first := y
+	wrapped := screen.Wrapped
+	span := screen.Span
+	if full, ok := screen.(UnboundedScreen); ok {
+		wrapped, span = full.WrappedUnbounded, full.SpanUnbounded
+	}
+	limit := 0
+	if _, ok := screen.(UnboundedScreen); ok {
+		limit = -65536
+	}
+	for first > limit && wrapped(first-1) {
+		first--
+	}
+	startRow := first + r.inputRows
+	if startRow > y || startRow < first {
+		return "", false, false
+	}
+	var line strings.Builder
+	for row := startRow; row <= y; row++ {
+		start := 0
+		if row == startRow {
+			start = r.inputX
+		}
+		part := span(row, start, -1, false)
+		if r.tainted {
+			part = strings.TrimRight(part, "\r\n")
+		}
+		line.WriteString(part)
+		if line.Len() > 65536 {
+			return "", false, false
+		}
+	}
+	text := strings.TrimRight(line.String(), " \t")
+	return text, text != "", r.inputValid
 }
 
 // HasVisibleDraft reports whether the current screen still contains input
 // after the prompt boundary captured for this edit. Unlike history collection,
 // this also checks lines that have wrapped beyond the reconstruction limit.
 func (r *Recorder) HasVisibleDraft(screen Screen) bool {
-	if !r.armed || r.promptX == 0 || screen.Alt() || screen.Scrolled() {
+	if screen.Alt() || screen.Scrolled() || !r.inputValid {
 		return false
 	}
 	_, y := screen.Cursor()
 	first := y
-	for first > 0 && screen.Wrapped(first-1) {
+	for first > 0 && screen.Wrapped(first-1) && y-first < maxRows {
 		first--
 	}
-	row := first + r.promptRows
+	row := first + r.inputRows
 	if row > y {
 		return false
 	}
 	if row == y {
-		line := strings.TrimSpace(screen.Span(y, r.promptX, -1, false))
-		return line != "" && line != r.rightShown
+		return strings.TrimSpace(screen.Span(y, r.inputX, -1, true)) != ""
 	}
 	return true
 }

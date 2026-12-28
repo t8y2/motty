@@ -105,6 +105,7 @@ type terminal struct {
 	expectGuard       bool // after handoff, ignore stale automation until the next manual submission
 	screen            *term.Terminal
 	safety            func(*terminal, injectionInput) bool
+	safetyOwner       func() bool
 	approvalToken     uint64
 	approvalBytes     []byte
 	shellInputCapture []injectionInput
@@ -158,7 +159,13 @@ type terminal struct {
 	transferHoldsInput bool
 	// pasteQueue is the remaining lines of a line-by-line paste; see
 	// paste_queue.go.
-	pasteQueue terminalPasteQueue
+	pasteQueue            terminalPasteQueue
+	broadcastPasteBypass  bool
+	pendingBroadcastPaste injectionInput
+	broadcastPasteLine    bool
+	safetyDraftOwner      func(draft string, known, start bool)
+	safetyCapture         []byte
+	safetyUnknown         bool
 
 	told announcement
 	// probeRefusalTold records that the user was told this host was confined
@@ -1433,11 +1440,17 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	if input.encoded {
 		p = logical
 	}
+	if input.broadcastPaste {
+		t.broadcastPasteBypass = true
+	}
 	// Any other input takes the terminal back from a line-by-line paste: the
 	// remaining lines would otherwise be interleaved with what the user is
 	// typing. The queue's own writes pass through writing.
-	if t.pasteQueue.active && !t.pasteQueue.writing {
+	if t.pasteQueue.active && !t.pasteQueue.writing && !t.broadcastPasteBypass {
 		t.pasteQueue = terminalPasteQueue{}
+	}
+	if !t.broadcastPasteBypass {
+		t.broadcastPasteBypass = false
 	}
 	if t.shell == nil || len(p) == 0 {
 		return false
@@ -1465,6 +1478,7 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 		return true
 	}
 	if !routeShellInput(t, input) {
+		t.broadcastPasteBypass = false
 		return false
 	}
 	if typing {
@@ -1492,15 +1506,20 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 		promptOwned := t.inputGuard.active || (t.promptStarted && t.inputLine && !t.commandActive && !t.screen.Modes().AltScreen)
 		t.recorder.SetPromptOwned(promptOwned)
 	}
+	recScreen := cmdhistory.TermScreen{Term: t.screen}
+	input.safetyDraft, input.safetyDraftKnown = t.recorder.CaptureSubmissionDraft(t.safetyCapture, recScreen, t.safetyUnknown)
 	if feed && unknown {
-		t.recorder.UnknownInput(cmdhistory.TermScreen{Term: t.screen}, t.recordingNow())
+		t.recorder.UnknownInput(recScreen, t.recordingNow())
 	} else if feed && len(logical) > 0 {
 		if drain && t.takeOutput != nil && bytes.ContainsAny(logical, "\r\n") {
 			t.takeOutput()
 		}
-		if command, ok := t.recorder.Typed(logical, cmdhistory.TermScreen{Term: t.screen}, t.recordingNow()); ok && remember && t.onCommand != nil {
+		if command, ok := t.recorder.Typed(logical, recScreen, t.recordingNow()); ok && remember && t.onCommand != nil {
 			t.onCommand(command)
 		}
+	}
+	if input.safetyDraftOwner != nil {
+		input.safetyDraftOwner(input.safetyDraft, input.safetyDraftKnown, input.literalReturn())
 	}
 	var accepted bool
 	switch {
@@ -1513,7 +1532,11 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 	case input.verbatim:
 		accepted = t.writeShellVerbatim(input.bytes)
 	default:
+		t.broadcastPasteBypass = input.broadcastPaste
 		accepted = t.writeShellInput(p)
+		if !accepted {
+			t.pendingBroadcastPaste = injectionInput{}
+		}
 	}
 	if accepted {
 		if len(logical) == 1 && (logical[0] == '\r' || logical[0] == '\n' || logical[0] == 3) {
@@ -1548,6 +1571,9 @@ func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
 			t.suggestionPending = nil
 		} else if len(logical) > 0 {
 			t.noteShellInput(logical)
+		}
+		if input.broadcastPaste {
+			t.pendingBroadcastPaste = input
 		}
 		if bytes.ContainsAny(logical, "\r\n\x03\x04") {
 			t.suggestionPending = nil
@@ -3498,6 +3524,7 @@ func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.Text
 		if state.modal == modalTerminalInput || state.guardTerminalText(session, event) {
 			return app.TextState{Redraw: true}
 		}
+
 		// Typed text is short; a stack buffer keeps this off the heap per key.
 		var scratch [16]byte
 		input := append(scratch[:0], event.Text...)

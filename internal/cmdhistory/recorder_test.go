@@ -325,6 +325,67 @@ func TestALongCommandIsJoinedAcrossWrappedRows(t *testing.T) {
 	s.wantRecorded(command)
 }
 
+func TestDraftBoundaryIsIndependentOfHistoryAdmission(t *testing.T) {
+	for _, prompt := range []string{"$ ", "# ", "% ", "user@host:~/repo on main> "} {
+		s := newShell(t, 20)
+		s.out("\r\n" + prompt)
+		s.now += 5 * time.Millisecond
+		s.out("-xu")
+		s.now += 10 * time.Millisecond
+		// Keep the first key inside the history quiet period. It must still
+		// capture text from the live screen when recovery is needed later.
+		want := "rm file.txt"
+		for _, r := range want {
+			s.rec.Typed([]byte(string(r)), TermScreen{s.screen}, s.now)
+			s.screen.Write([]byte(string(r)))
+		}
+		if !s.rec.inputValid || !s.rec.armed || !s.rec.skip {
+			t.Fatalf("%q quiet period changed the input tracker", prompt)
+		}
+		if got, ok := s.rec.Typed(nil, TermScreen{s.screen}, s.now); ok || got != "" {
+			t.Fatalf("quiet period admitted history: %q", got)
+		}
+		draft, _, known := s.rec.screenDraft(TermScreen{s.screen})
+		if !known || draft != want {
+			t.Fatalf("%q draft %q known=%v", prompt, draft, known)
+		}
+		s.rec.Reset()
+		draft, _, known = s.rec.screenDraft(TermScreen{s.screen})
+		if known || draft != "" {
+			t.Fatalf("%q reset draft still claimed known: %q", prompt, draft)
+		}
+	}
+}
+
+func TestEmptyInputBoundaryRequiresScreenProof(t *testing.T) {
+	s := newShell(t, 20)
+	s.prompt("# ")
+	s.typeEchoed("rm sample.txt")
+	if s.rec.InputBoundaryKnown(TermScreen{s.screen}) {
+		t.Fatal("a nonempty draft is not an empty boundary")
+	}
+	s.rec.Reset()
+	if s.rec.InputBoundaryKnown(TermScreen{s.screen}) {
+		t.Fatal("a reset tracker must not guess the boundary")
+	}
+}
+
+func TestDraftBoundaryFollowsTheFirstScreenWhenEchoWraps(t *testing.T) {
+	s := newShell(t, 20)
+	s.out("\r\n% >")
+	s.now += time.Second
+	want := "rm one.txt and two.txt and three.txt"
+	for _, r := range want {
+		// Before the server echoes, the live cursor can move by wrapping the
+		// typed characters. The recorded start row must not move with it.
+		s.typeEchoed(string(r))
+	}
+	got, _, known := s.rec.screenDraft(TermScreen{s.screen})
+	if !known || got != want {
+		t.Fatalf("wrapped draft = %q, known=%v, want %q", got, known, want)
+	}
+}
+
 func TestConsecutiveDuplicatesAreRecordedOnce(t *testing.T) {
 	s := newShell(t, 80)
 	for i := 0; i < 3; i++ {

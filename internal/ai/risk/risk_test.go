@@ -299,6 +299,35 @@ func TestNestedShellDepth(t *testing.T) {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
+func TestShellCombinedOptionsKeepScriptBoundary(t *testing.T) {
+	for _, prefix := range []string{"bash -lc", "bash -ec", "sh -l -c", "bash -o errexit -c"} {
+		cmd := prefix + " " + shellQuote("rm -rf /")
+		if got := Classify(cmd); got.Level != Critical {
+			t.Errorf("%q: got %+v, want a critical destructive command", cmd, got)
+		}
+	}
+	for _, prefix := range []string{"bash -lc", "bash -ec", "sh -l -c", "bash -o errexit -c"} {
+		cmd := prefix + " " + shellQuote("ls")
+		if got := Classify(cmd); got.Level != Low {
+			t.Errorf("%q: got %+v, want low risk", cmd, got)
+		}
+	}
+}
+
+func TestWalkCommandsReportsNestingBeyondDepthLimit(t *testing.T) {
+	nested := "rm -rf /"
+	for range 11 {
+		nested = "bash -c " + nested
+	}
+	var visited []string
+	if WalkCommands(nested, func(name string, _ []string) { visited = append(visited, name) }) {
+		t.Fatalf("deep shell chain was reported complete: %q", visited)
+	}
+	if got := Classify(nested); got.Level < High {
+		t.Fatalf("deep shell chain = %v, want at least High", got)
+	}
+}
+
 func TestDecideMatrix(t *testing.T) {
 	type row struct {
 		p    Policy

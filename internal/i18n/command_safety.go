@@ -28,7 +28,7 @@ var traditionalCommandSafety = CommandSafetyMessages{
 	GitResetDetail:    "這條命令可能捨棄工作區和暫存區中尚未提交的變更。",
 	NestedShellDetail: "這可能啟動另一個命令解譯器。",
 	PhraseHintFmt:     "在下方輸入 %q 後即可送出。", PhraseField: "確認短語",
-	TargetLabel: "遠端工作階段", OriginalLabel: "暫存的原始輸入（預覽）",
+	TargetLabel: "遠端工作階段", OriginalLabel: "暫存的原始輸入（預覽）", ReviewUnavailable: "無法讀取完整草稿；取消後請在終端機核對輸入再決定是否送出。",
 	Hint:   "其他輸入管道不一定會經過檢查；這項提示不能取代沙箱。",
 	Cancel: "取消並繼續編輯", Confirm: "仍要送出", Send: "送出危險命令",
 	Canceled: "未送出危險命令。", Disabled: "無法送出暫存的命令，請重新檢查終端機。",
@@ -36,9 +36,9 @@ var traditionalCommandSafety = CommandSafetyMessages{
 }
 
 type CommandSafetyMessages struct {
-	Title, Description, DeviceDetail, PhraseHintFmt, PhraseField, UnknownTarget     string
-	DeleteDetail, TruncateDetail, GitCleanDetail, GitResetDetail, NestedShellDetail string
-	TargetLabel, OriginalLabel, Hint, Cancel, Confirm, Send, Canceled, Disabled     string
+	Title, Description, DeviceDetail, PhraseHintFmt, PhraseField, UnknownTarget                    string
+	DeleteDetail, TruncateDetail, GitCleanDetail, GitResetDetail, NestedShellDetail                string
+	TargetLabel, OriginalLabel, Hint, Cancel, Confirm, Send, Canceled, Disabled, ReviewUnavailable string
 }
 
 var englishCommandSafety = CommandSafetyMessages{
@@ -58,6 +58,7 @@ var englishCommandSafety = CommandSafetyMessages{
 	Cancel:            "Cancel and keep editing",
 	Confirm:           "Send anyway",
 	Send:              "Send risky command",
+	ReviewUnavailable: "The complete draft could not be read. Cancel and check the terminal input before sending.",
 	Canceled:          "Dangerous command was not sent.",
 	Disabled:          "The held command could not be sent. Recheck the terminal after cancelling.",
 	UnknownTarget:     "No active SSH session",
@@ -80,6 +81,7 @@ var chineseCommandSafety = CommandSafetyMessages{
 	Cancel:            "取消，继续编辑",
 	Confirm:           "仍然发送",
 	Send:              "发送危险命令",
+	ReviewUnavailable: "无法读取完整草稿；取消后请在终端核对输入，再决定是否发送。",
 	Canceled:          "危险命令未发送。",
 	Disabled:          "暂存的命令无法发送，取消后请重新检查终端。",
 	UnknownTarget:     "没有活动的 SSH 会话",

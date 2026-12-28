@@ -14,6 +14,9 @@ import (
 	"motty/internal/commandsafety"
 )
 
+const maxCommandSafetyPreview = 65536
+const maxCommandSafetyDraft = maxInputGuardBytes
+
 var safetyHits = tree.Feature("terminal-command-safety")
 var (
 	hitSafetyClose       = tree.ID(safetyHits, "close")
@@ -24,21 +27,31 @@ var (
 )
 
 type commandSafetyPending struct {
-	broadcastPaste *terminalPasteQueue
-	targetNames    string
-	pasteLine      bool
-	afterSend      func()
-	sessionID      uint32
-	owner          *terminal
+	commandPalette   bool
+	draftUnknown     bool
+	previewKnown     bool
+	safeDraft        string
+	safeDraftKnown   bool
+	safeDraftAudited bool
+	startScreen      bool
+	noSend           bool
+	broadcastPaste   *terminalPasteQueue
+	targetNames      string
+	pasteLine        bool
+	afterSend        func()
+	sessionID        uint32
+	owner            *terminal
 	// The original event retains the shell encoding, key protocol and payload.
 	input    injectionInput
 	command  string
+	preview  string
 	required string
 	detail   string
 	rule     string
 }
 
 type commandSafetyUI struct {
+	guard           int
 	batchPreview    components.CodeEditor
 	pending         commandSafetyPending
 	armed           bool
@@ -48,9 +61,18 @@ type commandSafetyUI struct {
 	background      bool // a snippet may execute on a non-selected SSH terminal
 }
 
+// completeCommandSafety closes a review before resuming its remaining targets.
+// The captured state is no longer the active review at this point.
+func (state *State) completeCommandSafety(pending commandSafetyPending) {
+	state.commandSafety.pending = pending
+	state.clearCommandSafety()
+	state.modalGeneration++
+}
+
 func (state *State) clearCommandSafety() {
+	state.commandPalette.returnFromSafety = false
 	state.commandSafety.batchPreview = components.CodeEditor{}
-	if p := state.commandSafety.pending; p.pasteLine {
+	if p := state.commandSafety.pending; p.pasteLine && state.modal == modalCommandSafety {
 		state.cancelPasteQueue(p.owner)
 	}
 	state.commandSafety.pending = commandSafetyPending{}
@@ -61,16 +83,51 @@ func (state *State) clearCommandSafety() {
 }
 
 func (state *State) cancelCommandSafety() {
-	state.clearCommandSafety()
 	state.closeModal()
 	state.status = state.messages.CommandSafety.Canceled
 }
 
+// restoreCommandSafetyForm returns cancellation to the send form with its
+// target and input still intact. A saved send does not reopen the dialog.
 func (state *State) openCommandSafety(session *Session, t *terminal, pending commandSafetyPending, finding commandsafety.Finding) bool {
 	if session == nil || pending.owner != t || state.commandSafety.armed || len(pending.input.bytes) == 0 {
 		return false
 	}
+	// For an independent screen snapshot, absence is not a known empty draft.
+	if finding.Rule == "unreviewable" && pending.input.returnPayload() {
+		if !pending.previewKnown || pending.input.safetyUnknown {
+			pending.preview = ""
+			pending.draftUnknown = true
+			pending.noSend = true
+		}
+		if pending.preview != "" {
+			pending.command = pending.preview
+		}
+	}
+	resume := state.modal == modalCommandPalette && state.commandPalette.snippets
 	state.clearCommandSafety()
+	if resume {
+		pending.commandPalette = true
+		state.commandPalette.returnFromSafety = true
+	}
+	if pending.rule == "unreviewable" {
+		if pending.input.returnPayload() && (pending.preview == "" || len(pending.preview) > maxCommandSafetyPreview) {
+			pending.previewKnown = false
+		}
+		if !pending.previewKnown {
+			pending.preview = ""
+			pending.draftUnknown = true
+			pending.noSend = true
+		}
+		if pending.preview == "" && !pending.input.returnPayload() {
+			pending.preview = pending.command
+			pending.draftUnknown = pending.preview == ""
+			pending.noSend = pending.draftUnknown
+		}
+		if pending.preview != "" {
+			pending.command = pending.preview
+		}
+	}
 	pending.sessionID = session.ID
 	pending.detail = finding.Detail
 	pending.rule = finding.Rule
@@ -116,7 +173,28 @@ func (state *State) shellSafetyGateFor(t *terminal, input injectionInput) bool {
 
 func (state *State) connectSafetyTerminal(t *terminal) {
 	if t != nil && t.screen != nil {
+		state.commandSafety.guard++
+		guard := state.commandSafety.guard
+		state.commandSafetyToken++
+		owner := state.commandSafetyToken
 		t.safety = state.shellSafetyGateFor
+		t.safetyDraftOwner = func(draft string, known, start bool) {
+			if state.modal != modalCommandSafety || !state.commandSafety.armed || state.commandSafety.pending.owner != t {
+				return
+			}
+			pending := &state.commandSafety.pending
+			if !start {
+				pending.safeDraft, pending.safeDraftKnown = draft, known
+			}
+			if pending.rule == "unreviewable" && pending.startScreen && start {
+				pending.preview, pending.previewKnown = draft, known
+				pending.draftUnknown, pending.noSend = !known, !known
+			}
+			if known {
+				pending.safeDraft = draft
+			}
+		}
+		t.safetyOwner = func() bool { return state.commandSafety.guard == guard && state.commandSafetyToken == owner }
 	}
 }
 
@@ -129,17 +207,20 @@ func (state *State) connectSafetyToSessions() {
 // shellDraft is the verifiable literal keyboard buffer at the left of the
 // cursor. No right-hand completion or shell suggestion is treated as input.
 func (state *State) shellDraft(t *terminal, input injectionInput) string {
-	if input.unknown || t.exec != nil || len(t.rx) > 0 || t.screen.Modes().AltScreen {
+	if input.unknown || t.exec != nil || len(t.rx) > 0 || t.screen.Modes().AltScreen || t.recorder.OversizedDraft(cmdhistory.TermScreen{Term: t.screen}) {
 		return ""
 	}
-	line, ok := t.recorder.SubmissionDraft(cmdhistory.TermScreen{Term: t.screen})
-	if !ok {
-		// At a verified shell prompt, the append-only input tracker also
-		// knows the draft before the server's last echo arrives.
-		if !t.inputGuard.active || !t.inputGuard.known || t.commandActive {
-			return ""
-		}
+	line, known := t.recorder.SubmissionDraft(cmdhistory.TermScreen{Term: t.screen})
+	if !known && t.inputGuard.active && t.inputGuard.known && !t.commandActive {
 		line = t.inputGuard.prefix
+	}
+	// Transports and editor commands can clear or replace a line. Never
+	// mistake a missing anchor or reset history for a known empty prompt.
+	if line == "" && t.recorder.InputBoundaryKnown(cmdhistory.TermScreen{Term: t.screen}) {
+		return ""
+	}
+	if !known && line == "" {
+		return ""
 	}
 	return line
 }
@@ -195,49 +276,49 @@ func (state *State) prepareShellWrite(session *Session, t *terminal, input injec
 		return true
 	}
 	command, submitted := safetySubmission(string(input.logical))
-	prior := state.shellDraft(t, input)
-	prevOK := prior != ""
-	// A standalone Enter has no command bytes of its own. Its bytes live in
-	// the validated editable line parsed from the screen.
-	if submitted && strings.Trim(command, "\r\n") == "" {
-		if !prevOK {
-			prior = ""
-		}
-		if prior == "" && t.inputLine && t.screen.KeyboardFlags() == 0 {
-			prior = state.shellPrefix(t)
-			prevOK = prior != ""
-		}
-		if prior == "" {
-			// The history reader is bounded and sometimes cannot reconstruct
-			// an edited, wrapped, or only partially echoed command. Pending
-			// editor input isn't evidence of an empty prompt.
-			if !t.commandActive && t.exec == nil && (t.recorder.HasVisibleDraft(cmdhistory.TermScreen{Term: t.screen}) || state.shellPrefix(t) != "") {
-				return state.commandSafetyBlock(t, input, "", commandsafety.Review{Findings: []commandsafety.Finding{{Level: commandsafety.High, Rule: "unreviewable"}}})
+	if input.kind != 0 {
+		return true
+	}
+	if input.approved {
+		return true
+	}
+	if !input.typing || len(input.logical) == 0 {
+		return true
+	}
+	// Capture before this keystroke changes the shell editor. A later review
+	// must not fall back to a different proof after input has been accepted.
+	t.withSafetyCapture(input.logical, false)
+	input.safetyDraftOwner = t.safetyDraftOwner
+	input.safetyUnknown = t.safetyUnknown
+	input.safetyAuditedDraft = state.shellDraft(t, input)
+	input.safetyAuditedKnown = len(input.safetyAuditedDraft) > 0 || t.exec == nil && len(t.rx) == 0 && t.recorder.InputBoundaryKnown(cmdhistory.TermScreen{Term: t.screen})
+
+	if !input.returnPayload() {
+		if submitted {
+			text := input.safetyAuditedDraft + command
+			if review := state.commandSafetyMatcher.Classify(text); review.Submits() {
+				return state.commandSafetyBlock(t, input, text, review)
 			}
+		}
+		return true
+	}
+	if len(input.safetyAuditedDraft) > maxCommandSafetyPreview {
+		return state.commandSafetyBlock(t, input, "", commandsafety.Review{Findings: []commandsafety.Finding{{Level: commandsafety.High, Rule: "unreviewable", Command: ""}}})
+	}
+	// Enter has no editable text itself: the complete, provable shell buffer is
+	// the submission. Missing proof on a later keystroke is never an empty Enter.
+	if !input.safetyAuditedKnown || input.safetyUnknown {
+		if t.exec == nil && len(t.rx) == 0 && emptyShellPrompt(t.screen.LiveCursorRow()) && !t.execPendingText {
 			return true
 		}
-		review := state.shellSafetyReview(session, prior, prior, true)
-		if review.Submits() {
-			return state.commandSafetyBlock(t, input, prior, review)
-		}
+		return state.commandSafetyBlock(t, input, "", commandsafety.Review{Findings: []commandsafety.Finding{{Level: commandsafety.High, Rule: "unreviewable", Command: ""}}})
+	}
+	if strings.TrimSpace(input.safetyAuditedDraft) == "" {
 		return true
 	}
-	if !submitted {
-		return true
-	}
-	// For an Enter, complete the candidate from
-	// the screen; never use replaced context. Normal literal command events
-	// already include every byte they will submit.
-	command = prior + command
-	review := state.shellSafetyReview(session, command, prior, true)
-	submission := commandsafety.Review{}
-	for _, f := range review.Findings {
-		if f.Rule != "nested-shell" {
-			submission.Findings = append(submission.Findings, f)
-		}
-	}
-	if len(submission.Findings) > 0 {
-		return state.commandSafetyBlock(t, input, command, submission)
+	review := state.commandSafetyMatcher.Classify(input.safetyAuditedDraft)
+	if review.Submits() {
+		return state.commandSafetyBlock(t, input, input.safetyAuditedDraft, review)
 	}
 	return true
 }
@@ -257,7 +338,31 @@ func (state *State) commandSafetyBlock(t *terminal, input injectionInput, comman
 	if !ok {
 		return true
 	}
-	return !state.openCommandSafety(session, t, commandSafetyPending{owner: t, input: input, command: command, required: finding.Required}, finding)
+	var draft string
+	previewKnown := true
+	preview := command
+	safeDraft, safeDraftKnown, safeDraftAudited := input.safetyAuditedDraft, input.safetyAuditedKnown, input.safetyAuditedKnown
+	if finding.Rule == "unreviewable" {
+		if input.returnPayload() {
+			draft = input.safetyAuditedDraft
+			previewKnown = input.safetyAuditedKnown && !input.safetyUnknown
+			if !previewKnown || len(draft) > maxCommandSafetyPreview || len(draft) == 0 {
+				draft, previewKnown = "", false
+			}
+			safeDraft, safeDraftKnown, safeDraftAudited = draft, previewKnown, true
+		} else if command != "" {
+			draft = command
+		} else {
+			previewKnown = false
+		}
+		preview = draft
+		command = draft
+	}
+	unknown := !previewKnown
+	blocked := !state.openCommandSafety(session, t, commandSafetyPending{owner: t, input: input,
+		command: command, required: finding.Required, draftUnknown: unknown, preview: preview, previewKnown: previewKnown,
+		safeDraft: safeDraft, safeDraftKnown: safeDraftKnown, safeDraftAudited: safeDraftAudited, startScreen: input.returnPayload() && previewKnown, noSend: unknown}, finding)
+	return blocked
 }
 
 func (state *State) canCheckShellInput(session *Session, t *terminal) bool {
@@ -311,7 +416,14 @@ func (state *State) confirmCommandSafety(id gfx.ID) {
 		}
 		return
 	}
-	if state.commandSafety.pending.required != "" && strings.TrimSpace(state.commandSafety.phrase.Text()) != state.messages.CommandSafety.Confirm {
+	if state.commandSafety.pending.draftUnknown || state.commandSafety.pending.noSend {
+		return
+	}
+	if state.commandSafety.pending.rule == "unreviewable" && state.commandSafety.pending.preview == "" {
+		return
+	}
+	required := state.commandSafety.pending.required
+	if required != "" && strings.TrimSpace(state.commandSafety.phrase.Text()) != state.messages.CommandSafety.Confirm {
 		return
 	}
 	pending := state.commandSafety.pending
@@ -324,19 +436,26 @@ func (state *State) confirmCommandSafety(id gfx.ID) {
 		}
 		return
 	}
-	state.commandSafety.pending.pasteLine = false
-	state.clearCommandSafety()
-	state.closeModal()
-	state.modalGeneration++
+	if pending.afterSend != nil && required != "" && strings.TrimSpace(state.commandSafety.phrase.Text()) != state.messages.CommandSafety.Confirm {
+		return
+	}
 	if q := pending.broadcastPaste; q != nil {
 		if !state.broadcastPasteReady(q) || pending.owner.pasteQueue.active {
-			state.status = state.messages.CommandSafety.Canceled
+			state.cancelCommandSafety()
 			return
 		}
+		state.clearCommandSafety()
+		state.modal = modalNone
+		state.modalSession = 0
+		state.modalGeneration++
 		pending.owner.pasteQueue = *q
 		state.sendPasteLine(session, state.now())
 		return
 	}
+	state.commandSafety.pending.pasteLine = false
+	state.clearCommandSafety()
+	state.closeModal()
+	state.modalGeneration++
 	state.commandSafetyToken++
 	pending.owner.approvalToken = state.commandSafetyToken
 	pending.owner.approvalBytes = append([]byte(nil), pending.input.bytes...)
@@ -361,10 +480,11 @@ func (state *State) confirmCommandSafety(id gfx.ID) {
 	}
 	pending.owner.approvalToken = 0
 	pending.owner.approvalBytes = nil
-	if !accepted {
-		state.status = state.messages.CommandSafety.Canceled
-	} else if pending.afterSend != nil {
+	state.completeCommandSafety(pending)
+	if accepted && pending.afterSend != nil {
 		pending.afterSend()
+	} else if !accepted {
+		state.status = state.messages.CommandSafety.Canceled
 	}
 }
 
@@ -403,6 +523,9 @@ func (state *State) declareCommandSafetyDialog() {
 		body = p.detail
 	}
 	command := p.command
+	if p.draftUnknown {
+		command = state.messages.CommandSafety.ReviewUnavailable
+	}
 	if len(command) > 2400 && p.broadcastPaste == nil {
 		command = command[:2400]
 		for len(command) > 0 && !utf8.ValidString(command) {
@@ -456,10 +579,12 @@ func (state *State) declareCommandSafetyDialog() {
 	dialog.Footer(func() {
 		actions := []components.ButtonAction{{ID: hitSafetyEdit, Label: m.Cancel, Variant: components.ButtonDefault}}
 		if p.required == "" {
-			actions = append(actions, components.ButtonAction{ID: hitSafetySend, Label: m.Send, Variant: components.ButtonDanger})
+			if !p.draftUnknown && !p.noSend {
+				actions = append(actions, components.ButtonAction{ID: hitSafetySend, Label: m.Send, Variant: components.ButtonDanger})
+			}
 		}
 		state.dialogActionFooter(actions...)
-		if p.required == "" && ui.Canvas().Clicked(hitSafetySend) {
+		if p.required == "" && !p.draftUnknown && !p.noSend && ui.Canvas().Clicked(hitSafetySend) {
 			state.confirmCommandSafety(hitSafetySend)
 		}
 	})

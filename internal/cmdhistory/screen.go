@@ -27,6 +27,16 @@ type Screen interface {
 	ShellSuggestion(y, x int, rightPrompt string) bool
 }
 
+// UnboundedScreen is implemented by a live emulator whose retained line can be
+// read beyond the finite reproduction window used by the default screen view.
+// It is intentionally distinct from Screen: no existing inline-only caller
+// starts treating the entire scrollback as an input buffer.
+type UnboundedScreen interface {
+	Screen
+	SpanUnbounded(y, from, to int, trim bool) string
+	WrappedUnbounded(y int) bool
+}
+
 // TermScreen reads the emulator the application draws.
 type TermScreen struct{ Term *term.Terminal }
 
@@ -45,11 +55,20 @@ func (s TermScreen) Wrapped(y int) bool {
 	return s.Term.Row(y).Wrapped
 }
 
+func (s TermScreen) WrappedUnbounded(y int) bool { return s.Term.Row(y).Wrapped }
+
+func (s TermScreen) SpanUnbounded(y, from, to int, trim bool) string {
+	return spanCells(s.Term.Row(y), from, to, trim)
+}
+
 func (s TermScreen) Span(y, from, to int, trim bool) string {
 	if _, rows := s.Term.Size(); y < 0 || y >= rows {
 		return ""
 	}
-	row := s.Term.Row(y)
+	return spanCells(s.Term.Row(y), from, to, trim)
+}
+
+func spanCells(row term.Row, from, to int, trim bool) string {
 	cells := row.Cells
 	if to < 0 || to > len(cells) {
 		to = len(cells)

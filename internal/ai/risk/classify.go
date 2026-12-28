@@ -671,9 +671,7 @@ func (s *state) wrapper(w *wrapSpec, c *call, a *acc) {
 	s.words(inner, in, c.depth+1, a)
 }
 
-func (s *state) shell(c *call, a *acc) {
-	args := c.args
-	hasC := false
+func shellInvocation(args []word) (sc *word, hasC, known bool) {
 	i := 0
 	for i < len(args) {
 		t := args[i].text
@@ -681,38 +679,53 @@ func (s *state) shell(c *call, a *acc) {
 			i++
 			break
 		}
-		if len(t) > 1 && (t[0] == '-' || t[0] == '+') {
-			if t[1] == '-' {
-				if t == "--rcfile" || t == "--init-file" {
-					i++
-				}
-			} else {
-				for k := 1; k < len(t); k++ {
-					switch t[k] {
-					case 'c':
-						if t[0] == '-' {
-							hasC = true
-						}
-					case 'o', 'O':
-						i++
-					}
-				}
+		if len(t) < 2 || (t[0] != '-' && t[0] != '+') {
+			break
+		}
+		if strings.HasPrefix(t, "--") {
+			if t == "--rcfile" || t == "--init-file" {
+				i++
 			}
 			i++
 			continue
 		}
-		break
+		for k := 1; k < len(t); k++ {
+			switch t[k] {
+			case 'c':
+				if t[0] == '-' {
+					hasC = true
+				}
+			case 'o', 'O':
+				if i+1 < len(args) {
+					i++
+				}
+			}
+		}
+		i++
 	}
-	if i > len(args) {
-		i = len(args)
+	if hasC && i < len(args) {
+		sc = &args[i]
+		return sc, true, true
 	}
-	rest := args[i:]
+	return nil, hasC, false
+}
+func (s *state) shell(c *call, a *acc) {
+	args := c.args
+	sc, hasC, known := shellInvocation(args)
+	i := 0
+	if known {
+		for ; i < len(args); i++ {
+			if &args[i] == sc {
+				i++
+				break
+			}
+		}
+	}
 	if hasC {
-		if len(rest) == 0 {
+		if !known || sc == nil {
 			a.add(High, c.name+" -c without a script", "")
 			return
 		}
-		sc := rest[0]
 		if sc.dyn() {
 			s.visitIncomplete()
 			a.add(High, c.name+" -c runs a script built from variables or substitutions", "Write the script out literally")
@@ -721,6 +734,8 @@ func (s *state) shell(c *call, a *acc) {
 		a.merge(s.analyze(sc.text, c.depth+1))
 		return
 	}
+	rest := args[i:]
+	defer s.visitIncomplete()
 	if len(rest) == 0 && len(args) > 0 {
 		all := true
 		for _, x := range args {
