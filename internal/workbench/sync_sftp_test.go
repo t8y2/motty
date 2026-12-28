@@ -1094,3 +1094,142 @@ func TestSFTPServerPasswordRotationDuringAsyncSealResealsSnapshot(t *testing.T) 
 		return sawA && sawB
 	})
 }
+
+func TestSFTPServerPasswordRotationColdStartResealsOwnSnapshot(t *testing.T) {
+	const (
+		serverUser = "motty-sync"
+		serverPass = "cold-rot-server-123"
+		pass1      = "cold-backup-pass-111"
+		pass2      = "cold-backup-pass-222"
+		pass3      = "cold-backup-pass-333"
+		pass4      = "cold-backup-pass-444"
+	)
+
+	dirA := t.TempDir()
+	baseOpts := testOptions(t)
+	baseOpts.StatePath = filepath.Join(dirA, "config.db")
+	baseOpts.KnownHostsPath = filepath.Join(dirA, "known_hosts")
+	openHostA := func() *State {
+		t.Helper()
+		opts := baseOpts
+		opts.Group = NewGroup()
+		s := newTestState(t, opts)
+		s.syncDelay = 20 * time.Millisecond
+		return s
+	}
+
+	waitSealedWith := func(s *State, password, wantHostID string) {
+		t.Helper()
+		mgr := s.sftpServerManager()
+		pumpSyncUntil(t, 5*time.Second, []*State{s}, func() bool {
+			mgr.mu.Lock()
+			srv := mgr.server
+			errMsg := mgr.err
+			merging := mgr.merging
+			publishing := mgr.publishing
+			mgr.mu.Unlock()
+			if srv == nil || errMsg != "" || merging || publishing {
+				return false
+			}
+			raw, _, ok := srv.CurrentData()
+			if !ok || len(raw) == 0 {
+				return false
+			}
+			doc, err := backup.Open(raw, password)
+			if err != nil {
+				return false
+			}
+			for _, rec := range doc.Records {
+				if rec.Kind == "host" && !rec.Deleted && rec.ID == wantHostID {
+					return true
+				}
+			}
+			return false
+		})
+	}
+
+	hostA := openHostA()
+	addTestSSHHost(t, hostA, "host-a-cold", "Host A Cold", "10.0.5.10", 22, "ops", "pw-a")
+	if err := hostA.secrets.vault.Set(sftpServerPasswordSecret, serverPass); err != nil {
+		t.Fatal(err)
+	}
+	if err := hostA.secrets.vault.Set(backupPasswordSecret, pass1); err != nil {
+		t.Fatal(err)
+	}
+	hostA.sftpServer = savedSFTPServer{Enabled: true, ListenAddr: "127.0.0.1:0", User: serverUser}
+	hostA.save()
+	hostA.reconcileSFTPServer()
+	waitSealedWith(hostA, pass1, "host-a-cold")
+
+	// 1. Disable -> rotate backup password -> re-enable (cold start with empty spool).
+	hostA.sftpServer.Enabled = false
+	hostA.save()
+	hostA.reconcileSFTPServer()
+	if err := hostA.secrets.vault.Set(backupPasswordSecret, pass2); err != nil {
+		t.Fatal(err)
+	}
+	hostA.sftpServer.Enabled = true
+	hostA.save()
+	hostA.reconcileSFTPServer()
+	waitSealedWith(hostA, pass2, "host-a-cold")
+
+	// 2. Simultaneous listen_addr + backup password change (forces listener restart).
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextAddr := ln.Addr().String()
+	_ = ln.Close()
+	if err := hostA.secrets.vault.Set(backupPasswordSecret, pass3); err != nil {
+		t.Fatal(err)
+	}
+	hostA.sftpServer.ListenAddr = nextAddr
+	hostA.save()
+	hostA.reconcileSFTPServer()
+	waitSealedWith(hostA, pass3, "host-a-cold")
+
+	// 3. Password changed in vault without reconciling SFTP server, followed by
+	// a full restart against the same config.db + vault + storage snapshot.
+	if err := hostA.secrets.vault.Set(backupPasswordSecret, pass4); err != nil {
+		t.Fatal(err)
+	}
+	hostA.Close()
+
+	hostA2 := openHostA()
+	defer hostA2.Close()
+	hostA2.reconcileSFTPServer()
+	waitSealedWith(hostA2, pass4, "host-a-cold")
+
+	// Verify a peer using the rotated password pass4 can immediately push a new
+	// host and Host A2 merges it cleanly without being wedged.
+	mgrA2 := hostA2.sftpServerManager()
+	_, portStr, err := net.SplitHostPort(mgrA2.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverPort, _ := strconv.Atoi(portStr)
+	hostB := newIsolatedSyncState(t, NewGroup())
+	hostB.acceptNewHostKeys = true
+	peerA := addTestSSHHost(t, hostB, "peer-a-cold", "Peer A", "127.0.0.1", uint16(serverPort), serverUser, serverPass)
+	fromB := addTestSSHHost(t, hostB, "from-b-after-cold-rot", "From B", "10.0.5.99", 22, "ops", "")
+	hostB.save()
+	docB, err := hostB.backupDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedB, err := backup.Seal(docB, pass4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostB.switchSync(syncState{kind: syncSFTP, sftp: sftpSyncSettings{hostID: peerA.CatalogID, pollIntervalSec: -1}})
+	storeB, err := hostB.sftpLiveStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeB.Put(context.Background(), sealedB, "*"); err != nil {
+		t.Fatalf("Put sealedB after cold rotation: %v", err)
+	}
+	pumpSyncUntil(t, 5*time.Second, []*State{hostA2}, func() bool {
+		return hasHostID(hostA2, fromB.CatalogID)
+	})
+}

@@ -1032,3 +1032,448 @@ func TestRelayWebMCPAllModeSyncsNewHostIntoWebGrantsAndState(t *testing.T) {
 		t.Fatalf("Web MCP list_hosts exposed internal sync host: %s", mcpResp)
 	}
 }
+
+func TestRelaySFTPServerReconcilePasswordRotationResealsOwnSnapshotAndPreservesPendingPeer(t *testing.T) {
+	const (
+		loginPW    = "RelayPass123!"
+		oldPass    = "relay-old-pass-111"
+		newPass1   = "relay-new-pass-222"
+		newPass2   = "relay-new-pass-333"
+		wrongPass1 = "relay-wrong-pass-444"
+		wrongPass2 = "relay-wrong-pass-555"
+		peerPass   = "relay-peer-pass-666"
+	)
+	dir := t.TempDir()
+	store, err := configstore.Open(filepath.Join(dir, "config.db"), appconfig.ConfigFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	vaultReader := &relayVault{
+		path: filepath.Join(dir, "vault.json"),
+		keys: vault.FileKeystore{Path: filepath.Join(dir, "vault.key")},
+	}
+	setBackupPW := func(pw string) {
+		t.Helper()
+		opened, err := vault.Open(vaultReader.path, vaultReader.keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := opened.Set(relayBackupPasswordSecret, pw); err != nil {
+			t.Fatal(err)
+		}
+		vaultReader.invalidate()
+	}
+	opened, err := vault.Open(vaultReader.path, vaultReader.keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := opened.Set(relaySFTPServerPasswordSecret, loginPW); err != nil {
+		t.Fatal(err)
+	}
+	setBackupPW(oldPass)
+
+	localHostRaw, _ := json.Marshal(map[string]any{
+		"d": map[string]any{"id": "host_relay_local", "label": "Relay Local", "address": "10.30.0.1", "port": 22, "user": "ops"},
+	})
+	srvCfgRaw, _ := json.Marshal(map[string]any{
+		"d": relaySavedSFTPServer{Enabled: true, ListenAddr: "127.0.0.1:0", User: "motty-sync"},
+	})
+	if _, err := store.Commit(configstore.Change{
+		Put: []configstore.Entry{
+			{Kind: "host", ID: "host_relay_local", Payload: localHostRaw},
+			{Kind: relayKindDeviceSetting, ID: relaySFTPServerRecordID, Payload: srvCfgRaw},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	waitSnapshotOpensWith := func(r *relaySFTPServer, pw, wantHostID string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			st := r.Status()
+			r.mu.Lock()
+			s := r.server
+			publishing := r.publishing
+			merging := r.merging
+			r.mu.Unlock()
+			if s != nil && st.Running && st.Err == "" && !publishing && !merging {
+				if raw, _, ok := s.CurrentData(); ok && len(raw) > 0 {
+					if doc, err := backup.Open(raw, pw); err == nil {
+						for _, rec := range doc.Records {
+							if rec.Kind == "host" && !rec.Deleted && rec.ID == wantHostID {
+								return
+							}
+						}
+					}
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for relay snapshot sealed with requested password; status=%+v", r.Status())
+	}
+
+	// 1. Initial publish under oldPass, then rotate via Reconcile() to newPass1.
+	srv1 := newRelaySFTPServer(dir, filepath.Join(dir, "known_hosts"), store, vaultReader, "secret-token")
+	srv1.Reconcile()
+	waitSnapshotOpensWith(srv1, oldPass, "host_relay_local")
+
+	setBackupPW(newPass1)
+	srv1.Reconcile()
+	waitSnapshotOpensWith(srv1, newPass1, "host_relay_local")
+
+	// 2. Cold restart after rotating password to newPass2 while stopped.
+	srv1.Close()
+	setBackupPW(newPass2)
+	srv2 := newRelaySFTPServer(dir, filepath.Join(dir, "known_hosts"), store, vaultReader, "secret-token")
+	defer srv2.Close()
+	srv2.mergeRetryBase = 30 * time.Millisecond
+	srv2.Reconcile()
+	waitSnapshotOpensWith(srv2, newPass2, "host_relay_local")
+
+	// 3. With a pending peer upload in sftp-sync-pending/, rotating via
+	// Reconcile() to another wrong password MUST preserve the spooled upload,
+	// and rotating to the peer's real password MUST recover and merge it.
+	setBackupPW(wrongPass1)
+	srv2.Reconcile()
+	waitSnapshotOpensWith(srv2, wrongPass1, "host_relay_local")
+
+	live, err := sftpsync.NewLiveStore(sftpsync.DefaultPath, dialRelayTestSFTP(srv2.Status().ListenAddr, "motty-sync", loginPW))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	snap := sealedHostBackup(t, store, "host_peer_pending", "10.30.0.99", peerPass)
+	if _, err := live.Put(ctx, snap, cloudsync.NoVersion); err != nil {
+		t.Fatalf("Put peer upload: %v", err)
+	}
+
+	pendingDir := filepath.Join(dir, relaySFTPServerPendingDir)
+	countPending := func() int {
+		entries, err := os.ReadDir(pendingDir)
+		if err != nil {
+			return 0
+		}
+		return len(entries)
+	}
+	hasHost := func(id string) bool {
+		entries, _, _ := store.Load()
+		for _, e := range entries {
+			if e.Kind == "host" && e.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && srv2.Status().Err == "" {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if srv2.Status().Err == "" || countPending() != 1 || hasHost("host_peer_pending") {
+		t.Fatalf("expected wrongPass1 error with 1 pending upload; status=%+v pending=%d merged=%v", srv2.Status(), countPending(), hasHost("host_peer_pending"))
+	}
+
+	// Second wrong password via Reconcile must NOT discard the spooled upload.
+	setBackupPW(wrongPass2)
+	srv2.Reconcile()
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && srv2.Status().Err == "" {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if srv2.Status().Err == "" || countPending() != 1 || hasHost("host_peer_pending") {
+		t.Fatalf("Reconcile with wrongPass2 discarded pending peer upload; status=%+v pending=%d merged=%v", srv2.Status(), countPending(), hasHost("host_peer_pending"))
+	}
+
+	// Correct password via Reconcile recovers and merges the spooled upload.
+	setBackupPW(peerPass)
+	srv2.Reconcile()
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if hasHost("host_peer_pending") && countPending() == 0 && srv2.Status().Err == "" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !hasHost("host_peer_pending") || countPending() != 0 || srv2.Status().Err != "" {
+		t.Fatalf("expected peer upload to recover under peerPass; merged=%v pending=%d status=%+v", hasHost("host_peer_pending"), countPending(), srv2.Status())
+	}
+}
+
+func TestRelaySFTPServerHonorsSyncScopeBothDirections(t *testing.T) {
+	const (
+		loginPW        = "RelayPass123!"
+		backupPW       = "ScopeSecret123!"
+		relayKnownHost = "relay.local ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRelayScopeTestKey"
+		peerKnownHost  = "peer.local ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPeerScopeTestKey"
+	)
+	dir := t.TempDir()
+	knownHostsPath := filepath.Join(dir, "known_hosts")
+	if err := os.WriteFile(knownHostsPath, []byte(relayKnownHost+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := configstore.Open(filepath.Join(dir, "config.db"), appconfig.ConfigFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	vaultReader := &relayVault{
+		path: filepath.Join(dir, "vault.json"),
+		keys: vault.FileKeystore{Path: filepath.Join(dir, "vault.key")},
+	}
+	opened, err := vault.Open(vaultReader.path, vaultReader.keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{
+		relaySFTPServerPasswordSecret: loginPW,
+		relayBackupPasswordSecret:     backupPW,
+		"host:host_relay:password":    "relay-host-pw",
+		"sshkey:relay_key":            "RELAY-PRIVATE-KEY",
+		"passphrase:relay_key":        "relay-key-pp",
+	} {
+		if err := opened.Set(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	hostRelayRaw, _ := json.Marshal(map[string]any{
+		"d": map[string]any{"id": "host_relay", "label": "Relay Host", "address": "10.40.0.1", "port": 22, "user": "ops"},
+	})
+	noteRelayRaw, _ := json.Marshal(map[string]any{
+		"d": map[string]any{"id": "note_relay", "title": "Private Relay Note", "body": "do not sync"},
+	})
+	excludedRaw, _ := json.Marshal(map[string]any{
+		"d": []string{"notes", "keys", "known-hosts"},
+	})
+	srvCfgRaw, _ := json.Marshal(map[string]any{
+		"d": relaySavedSFTPServer{Enabled: true, ListenAddr: "127.0.0.1:0", User: "motty-sync"},
+	})
+	if _, err := store.Commit(configstore.Change{
+		Put: []configstore.Entry{
+			{Kind: "host", ID: "host_relay", Payload: hostRelayRaw},
+			{Kind: "note", ID: "note_relay", Payload: noteRelayRaw},
+			{Kind: relayKindDeviceSetting, ID: relaySyncExcludedRecordID, Payload: excludedRaw},
+			{Kind: relayKindDeviceSetting, ID: relaySFTPServerRecordID, Payload: srvCfgRaw},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := newRelaySFTPServer(dir, knownHostsPath, store, vaultReader, "secret-token")
+	defer srv.Close()
+	srv.Reconcile()
+
+	// 1. Wait for initial outbound snapshot and verify closed categories are NOT leaked.
+	readPublished := func() backup.Document {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			srv.mu.Lock()
+			s := srv.server
+			publishing := srv.publishing
+			merging := srv.merging
+			srv.mu.Unlock()
+			if s != nil && !publishing && !merging {
+				if raw, _, ok := s.CurrentData(); ok && len(raw) > 0 {
+					if doc, err := backup.Open(raw, backupPW); err == nil {
+						return doc
+					}
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for published snapshot; status=%+v", srv.Status())
+		return backup.Document{}
+	}
+	hasRec := func(recs []configstore.Record, kind, id string) bool {
+		for _, r := range recs {
+			if r.Kind == kind && r.ID == id && !r.Deleted {
+				return true
+			}
+		}
+		return false
+	}
+	secretValue := func(secs []vault.Secret, name string) (string, bool) {
+		for _, s := range secs {
+			if s.Name == name && !s.Deleted {
+				return s.Value, true
+			}
+		}
+		return "", false
+	}
+
+	initial := readPublished()
+	if !hasRec(initial.Records, "host", "host_relay") {
+		t.Fatalf("initial snapshot missing allowed host_relay: %+v", initial.Records)
+	}
+	if v, ok := secretValue(initial.Secrets, "host:host_relay:password"); !ok || v != "relay-host-pw" {
+		t.Fatalf("initial snapshot missing allowed host secret: %v %q", ok, v)
+	}
+	if hasRec(initial.Records, "note", "note_relay") {
+		t.Fatalf("initial snapshot leaked excluded note_relay")
+	}
+	if _, ok := secretValue(initial.Secrets, "sshkey:relay_key"); ok {
+		t.Fatalf("initial snapshot leaked excluded sshkey:relay_key")
+	}
+	if _, ok := secretValue(initial.Secrets, "passphrase:relay_key"); ok {
+		t.Fatalf("initial snapshot leaked excluded passphrase:relay_key")
+	}
+	if strings.Contains(initial.KnownHosts, relayKnownHost) {
+		t.Fatalf("initial snapshot leaked excluded known_hosts: %q", initial.KnownHosts)
+	}
+
+	// 2. Peer pushes allowed host + excluded additions + excluded deletion tombstones.
+	st := srv.Status()
+	live, err := sftpsync.NewLiveStore(sftpsync.DefaultPath, dialRelayTestSFTP(st.ListenAddr, "motty-sync", loginPW))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+
+	nextPeerStamp := func() configstore.Stamp {
+		t.Helper()
+		stamp, err := store.NextStamp()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stamp
+	}
+	hostPeerRaw, _ := json.Marshal(map[string]any{
+		"d": map[string]any{"id": "host_peer", "label": "Peer Host", "address": "10.40.0.2", "port": 22, "user": "ops"},
+	})
+	notePeerRaw, _ := json.Marshal(map[string]any{
+		"d": map[string]any{"id": "note_peer", "title": "Peer Note", "body": "peer body"},
+	})
+	peerDoc := backup.Document{
+		Created:    time.Now().UTC(),
+		Device:     "peer-device",
+		Format:     appconfig.ConfigFormat,
+		Writer:     "motty-test",
+		KnownHosts: peerKnownHost + "\n",
+		Records: []configstore.Record{
+			{Kind: "host", ID: "host_peer", Stamp: nextPeerStamp(), Payload: hostPeerRaw},
+			{Kind: "note", ID: "note_peer", Stamp: nextPeerStamp(), Payload: notePeerRaw},
+			{Kind: "note", ID: "note_relay", Stamp: nextPeerStamp(), Deleted: true},
+		},
+		Secrets: []vault.Secret{
+			{Name: "host:host_peer:password", Value: "peer-host-pw", Stamp: string(nextPeerStamp())},
+			{Name: "sshkey:peer_key", Value: "PEER-PRIVATE-KEY", Stamp: string(nextPeerStamp())},
+			{Name: "passphrase:peer_key", Value: "peer-key-pp", Stamp: string(nextPeerStamp())},
+			{Name: "sshkey:relay_key", Deleted: true, Stamp: string(nextPeerStamp())},
+		},
+	}
+	sealedPeer, err := backup.Seal(peerDoc, backupPW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := live.Put(ctx, sealedPeer, cloudsync.NoVersion); err != nil {
+		t.Fatalf("Put peerDoc: %v", err)
+	}
+
+	// Wait for relay to merge host_peer and finish republishing the union.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		entries, _, _ := store.Load()
+		var hasPeerHost bool
+		for _, e := range entries {
+			if e.Kind == "host" && e.ID == "host_peer" {
+				hasPeerHost = true
+				break
+			}
+		}
+		if hasPeerHost && srv.Status().Revision > st.Revision {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// 3. Verify inbound filtering on relay's store, vault, and known_hosts.
+	entries, _, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotHostPeer, gotNoteRelay, gotNotePeer bool
+	for _, e := range entries {
+		switch {
+		case e.Kind == "host" && e.ID == "host_peer":
+			gotHostPeer = true
+		case e.Kind == "note" && e.ID == "note_relay":
+			gotNoteRelay = true
+		case e.Kind == "note" && e.ID == "note_peer":
+			gotNotePeer = true
+		}
+	}
+	if !gotHostPeer {
+		t.Fatal("relay did not merge allowed host_peer")
+	}
+	if !gotNoteRelay {
+		t.Fatal("excluded deletion tombstone deleted local note_relay on relay")
+	}
+	if gotNotePeer {
+		t.Fatal("relay merged excluded note_peer")
+	}
+
+	vaultAfter, err := vault.Open(vaultReader.path, vaultReader.keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok, _ := vaultAfter.Get("host:host_peer:password"); !ok || v != "peer-host-pw" {
+		t.Fatalf("relay vault missing allowed host_peer password: ok=%v v=%q", ok, v)
+	}
+	if v, ok, _ := vaultAfter.Get("sshkey:relay_key"); !ok || v != "RELAY-PRIVATE-KEY" {
+		t.Fatalf("excluded deletion tombstone clobbered local sshkey:relay_key: ok=%v v=%q", ok, v)
+	}
+	if _, ok, _ := vaultAfter.Get("sshkey:peer_key"); ok {
+		t.Fatal("relay vault merged excluded sshkey:peer_key")
+	}
+	if _, ok, _ := vaultAfter.Get("passphrase:peer_key"); ok {
+		t.Fatal("relay vault merged excluded passphrase:peer_key")
+	}
+	khBytes, err := os.ReadFile(knownHostsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(khBytes), relayKnownHost) || strings.Contains(string(khBytes), peerKnownHost) {
+		t.Fatalf("relay known_hosts modified despite exclusion: %q", string(khBytes))
+	}
+
+	// 4. Verify outbound re-published snapshot merges allowed items, passes
+	// through peer's closed-category items untouched, and still hides relay's.
+	var republished backup.Document
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		doc := readPublished()
+		if hasRec(doc.Records, "host", "host_relay") && hasRec(doc.Records, "host", "host_peer") {
+			republished = doc
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !hasRec(republished.Records, "host", "host_relay") || !hasRec(republished.Records, "host", "host_peer") {
+		t.Fatalf("republished snapshot missing union of allowed hosts: %+v", republished.Records)
+	}
+	if !hasRec(republished.Records, "note", "note_peer") {
+		t.Fatalf("republished snapshot wiped peer's closed-category note_peer")
+	}
+	if hasRec(republished.Records, "note", "note_relay") {
+		t.Fatalf("republished snapshot leaked relay's excluded note_relay")
+	}
+	if v, ok := secretValue(republished.Secrets, "sshkey:peer_key"); !ok || v != "PEER-PRIVATE-KEY" {
+		t.Fatalf("republished snapshot wiped peer's closed-category sshkey:peer_key")
+	}
+	if _, ok := secretValue(republished.Secrets, "sshkey:relay_key"); ok {
+		t.Fatalf("republished snapshot leaked relay's excluded sshkey:relay_key")
+	}
+	if !strings.Contains(republished.KnownHosts, peerKnownHost) || strings.Contains(republished.KnownHosts, relayKnownHost) {
+		t.Fatalf("republished known_hosts = %q, want peer passthrough only", republished.KnownHosts)
+	}
+}

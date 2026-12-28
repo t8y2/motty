@@ -26,6 +26,7 @@ import (
 	"motty/internal/configstore"
 	"motty/internal/sftpsync"
 	"motty/internal/vault"
+	"motty/internal/workbench"
 )
 
 const (
@@ -36,6 +37,7 @@ const (
 	relaySFTPServerPendingDir     = "sftp-sync-pending"
 	relayKindDeviceSetting        = "device-setting"
 	relaySyncRecordID             = "sync"
+	relaySyncExcludedRecordID     = "sync_excluded"
 	relaySFTPServerRecordID       = "sftp_sync_server"
 	relaySFTPPublishDelay         = 2 * time.Second
 	relayMergeRetryBaseDefault    = 2 * time.Second
@@ -982,18 +984,18 @@ func (r *relaySFTPServer) publishSnapshot(gen uint64, srv *sftpsync.Server, exis
 		return false, err
 	}
 	pwHash := sha256.Sum256([]byte(backupPW))
-	r.mu.Lock()
-	passwordRotated := gen == r.generation && r.runtimeKey.backupPasswordHash != pwHash
-	r.mu.Unlock()
 
 	var existing backup.Document
 	missing := !hasExisting || len(existingBytes) == 0
 	if !missing {
 		existing, err = backup.Open(existingBytes, backupPW)
 		if err != nil {
-			if passwordRotated && errors.Is(err, backup.ErrWrongPassword) {
-				// Backup password was rotated in the vault; re-seal local state
-				// under the new password instead of failing forever on old ciphertext.
+			if errors.Is(err, backup.ErrWrongPassword) {
+				// publishSnapshot only runs when the durable pending spool is
+				// empty, so every acknowledged peer upload has already been
+				// merged. If existingBytes cannot be opened under the current
+				// backup password (rotated via Reconcile, restart, or vault
+				// update), re-seal local state under the current password.
 				existing, err, missing = backup.Document{}, nil, true
 			} else {
 				return false, err
@@ -1030,9 +1032,36 @@ func (r *relaySFTPServer) publishSnapshot(gen uint64, srv *sftpsync.Server, exis
 	return deferred, nil
 }
 
+func (r *relaySFTPServer) loadSyncScope() (workbench.SyncScope, error) {
+	entries, _, err := r.store.Load()
+	if err != nil {
+		return workbench.SyncScope{}, err
+	}
+	for _, entry := range entries {
+		if entry.Kind != relayKindDeviceSetting || entry.ID != relaySyncExcludedRecordID {
+			continue
+		}
+		var envelope struct {
+			Data []string `json:"d"`
+		}
+		if err := json.Unmarshal(entry.Payload, &envelope); err != nil {
+			return workbench.SyncScope{}, err
+		}
+		return workbench.NewSyncScope(envelope.Data), nil
+	}
+	return workbench.SyncScope{}, nil
+}
+
 func (r *relaySFTPServer) mergeDocument(remote backup.Document, missing bool) (*backup.Document, bool, error) {
 	if remote.Format > appconfig.ConfigFormat {
 		return nil, false, backup.ErrTooNew
+	}
+	scope, err := r.loadSyncScope()
+	if err != nil {
+		return nil, false, err
+	}
+	if scope.Empty() {
+		return nil, false, nil
 	}
 	opened, err := r.openVault()
 	if err != nil {
@@ -1051,14 +1080,24 @@ func (r *relaySFTPServer) mergeDocument(remote backup.Document, missing bool) (*
 	var receivedSecrets []vault.Secret
 	var stamps []configstore.Stamp
 	for _, secret := range remote.Secrets {
-		if relayExcludedFromBackup(secret.Name) {
+		if workbench.ExcludedFromBackup(secret.Name) {
 			continue
 		}
+		// Always observe stamps (including closed categories) so future local
+		// edits outrank anything seen from peers.
 		stamps = append(stamps, configstore.Stamp(secret.Stamp))
-		if !r.store.Acceptable(configstore.Stamp(secret.Stamp)) {
+		if !scope.AllowsSecret(secret.Name) || !r.store.Acceptable(configstore.Stamp(secret.Stamp)) {
 			continue
 		}
 		receivedSecrets = append(receivedSecrets, secret)
+	}
+	for _, rec := range remote.Records {
+		if rec.Kind == relayKindDeviceSetting {
+			continue
+		}
+		if !scope.AllowsRecord(rec.Kind) {
+			stamps = append(stamps, rec.Stamp)
+		}
 	}
 	changed := false
 	if len(receivedSecrets) > 0 {
@@ -1079,13 +1118,7 @@ func (r *relaySFTPServer) mergeDocument(remote backup.Document, missing bool) (*
 		}
 	}
 
-	var holdable []configstore.Record
-	for _, rec := range remote.Records {
-		if rec.Kind == relayKindDeviceSetting {
-			continue
-		}
-		holdable = append(holdable, rec)
-	}
+	holdable := scope.FilterRecords(remote.Records)
 	res, err := r.store.Merge(holdable)
 	if err != nil {
 		return nil, false, err
@@ -1097,17 +1130,21 @@ func (r *relaySFTPServer) mergeDocument(remote backup.Document, missing bool) (*
 		log.Printf("sftp sync server: update agent_hosts: %v", err)
 	}
 
-	// Merge known_hosts lines
-	localHosts := ""
-	if data, err := os.ReadFile(r.knownHostsPath); err == nil {
-		localHosts = string(data)
-	}
-	mergedHosts := relayUnionLines(remote.KnownHosts, localHosts)
-	if mergedHosts != localHosts && mergedHosts != "" {
-		if err := writeFileAtomic(r.knownHostsPath, []byte(mergedHosts)); err != nil {
-			return nil, false, err
+	// Merge known_hosts lines only when known-hosts is in sync scope.
+	outKnownHosts := remote.KnownHosts
+	if scope.AllowsKnownHosts() {
+		localHosts := ""
+		if data, err := os.ReadFile(r.knownHostsPath); err == nil {
+			localHosts = string(data)
 		}
-		changed = true
+		mergedHosts := relayUnionLines(remote.KnownHosts, localHosts)
+		if mergedHosts != localHosts && mergedHosts != "" {
+			if err := writeFileAtomic(r.knownHostsPath, []byte(mergedHosts)); err != nil {
+				return nil, false, err
+			}
+			changed = true
+		}
+		outKnownHosts = mergedHosts
 	}
 
 	// Prune old tombstones
@@ -1117,43 +1154,42 @@ func (r *relaySFTPServer) mergeDocument(remote backup.Document, missing bool) (*
 		r.vaultReader.invalidate()
 	}
 
-	// Compose outbound union document
+	// Compose outbound union document: include only allowed local records and
+	// pass through remote's closed-category records untouched so turning a
+	// category off here neither leaks local data nor wipes peers' copies.
 	allRecords, err := r.store.Records()
 	if err != nil {
 		return nil, changed, err
 	}
-	shared := make([]configstore.Record, 0, len(allRecords))
-	for _, rec := range allRecords {
-		if rec.Kind == relayKindDeviceSetting {
-			continue
-		}
-		shared = append(shared, rec)
-	}
+	shared := scope.FilterRecords(allRecords)
+	shared = append(shared, relayPassedOnRecords(shared, remote.Records, holdable)...)
 
 	exported, err := opened.Export()
 	if err != nil {
 		return nil, changed, err
 	}
-	var outSecrets []vault.Secret
+	var localAllowedSecrets []vault.Secret
 	for _, sec := range exported {
-		if !relayExcludedFromBackup(sec.Name) {
-			outSecrets = append(outSecrets, sec)
+		if !workbench.ExcludedFromBackup(sec.Name) && scope.AllowsSecret(sec.Name) {
+			localAllowedSecrets = append(localAllowedSecrets, sec)
 		}
+	}
+	outSecrets := relayUnionSecrets(localAllowedSecrets, receivedSecrets)
+	for _, sec := range remote.Secrets {
+		if workbench.ExcludedFromBackup(sec.Name) || scope.AllowsSecret(sec.Name) {
+			continue
+		}
+		outSecrets = append(outSecrets, sec)
 	}
 	sort.Slice(outSecrets, func(i, j int) bool { return outSecrets[i].Name < outSecrets[j].Name })
 
-	newer, err := r.store.Newer(holdable)
+	newer, err := r.store.Newer(remote.Records)
 	if err != nil {
 		return nil, changed, err
 	}
-	var newerShared []configstore.Record
-	for _, rec := range newer {
-		if rec.Kind != relayKindDeviceSetting {
-			newerShared = append(newerShared, rec)
-		}
-	}
-	secretsChanged := relaySecretsNewer(outSecrets, receivedSecrets)
-	hostsChanged := relayHasNewLines(mergedHosts, remote.KnownHosts)
+	newerShared := scope.FilterRecords(newer)
+	secretsChanged := relaySecretsNewer(scope.FilterSecrets(outSecrets), scope.FilterSecrets(remote.Secrets))
+	hostsChanged := scope.AllowsKnownHosts() && relayHasNewLines(outKnownHosts, remote.KnownHosts)
 	if !missing && len(newerShared) == 0 && !secretsChanged && !hostsChanged {
 		return nil, changed, nil
 	}
@@ -1164,20 +1200,50 @@ func (r *relaySFTPServer) mergeDocument(remote backup.Document, missing bool) (*
 		Format:     appconfig.ConfigFormat,
 		Writer:     "motty-relay " + buildinfo.Version,
 		Records:    shared,
-		KnownHosts: mergedHosts,
+		KnownHosts: outKnownHosts,
 		Secrets:    outSecrets,
 	}
 	return doc, changed, nil
 }
 
-func relayExcludedFromBackup(name string) bool {
-	switch name {
-	case "webdav:password", "s3:secret", "gist:token", "gitee:token", "gitea:token",
-		"gitlab:token", "cnb:token", relayBackupPasswordSecret,
-		relaySFTPServerHostKeySecret, relaySFTPServerPasswordSecret:
-		return true
+func relayPassedOnRecords(local, remote, holdable []configstore.Record) []configstore.Record {
+	held := make(map[configstore.Key]bool, len(holdable))
+	for _, rec := range holdable {
+		held[configstore.Key{Kind: rec.Kind, ID: rec.ID}] = true
 	}
-	return false
+	have := make(map[configstore.Key]bool, len(local))
+	for _, rec := range local {
+		have[configstore.Key{Kind: rec.Kind, ID: rec.ID}] = true
+	}
+	var passed []configstore.Record
+	for _, rec := range remote {
+		if rec.Kind == relayKindDeviceSetting {
+			continue
+		}
+		key := configstore.Key{Kind: rec.Kind, ID: rec.ID}
+		if !held[key] && !have[key] {
+			passed = append(passed, rec)
+		}
+	}
+	return passed
+}
+
+func relayUnionSecrets(local, received []vault.Secret) []vault.Secret {
+	byName := make(map[string]vault.Secret, len(local)+len(received))
+	for _, s := range local {
+		byName[s.Name] = s
+	}
+	for _, s := range received {
+		cur, ok := byName[s.Name]
+		if !ok || s.Stamp > cur.Stamp {
+			byName[s.Name] = s
+		}
+	}
+	out := make([]vault.Secret, 0, len(byName))
+	for _, s := range byName {
+		out = append(out, s)
+	}
+	return out
 }
 
 func relayValidateBackupHeader(data []byte) error {

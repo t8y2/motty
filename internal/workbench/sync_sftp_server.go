@@ -676,7 +676,13 @@ func (state *State) reconcileSFTPServer() {
 	if hasRecovered {
 		mgr.wakeMergeDrain(gen)
 	} else if existing, st, ok := srv.CurrentData(); ok && len(existing) > 0 {
-		mgr.enqueueUnspooledWrite(gen, existing, st, false)
+		// Pending spool is empty, so every previously acknowledged peer upload
+		// has already been merged. Probe the published snapshot with
+		// localRotate=true: if it opens with the current password we merge it,
+		// and if opening fails with ErrWrongPassword (e.g. password changed
+		// while stopped, with listen_addr, or before restart) we re-seal local
+		// state under the current password instead of wedging the queue.
+		mgr.enqueueUnspooledWrite(gen, existing, st, true)
 	} else {
 		state.scheduleSFTPServerPublishNow()
 	}
@@ -1234,6 +1240,7 @@ func (state *State) publishSFTPServerSnapshot() {
 	mgr.publishOpID++
 	opID := mgr.publishOpID
 	forceRepublish := mgr.forceRepublish
+	runtimePWHash := mgr.runtimeKey.backupPasswordHash
 	mgr.forceRepublish = false
 	mgr.publishing = true
 	mgr.publishOwner = state
@@ -1248,6 +1255,9 @@ func (state *State) publishSFTPServerSnapshot() {
 			mgr.publishing = false
 			mgr.publishOwner = nil
 			mgr.pendingPublish = true
+			if forceRepublish {
+				mgr.forceRepublish = true
+			}
 		}
 		mgr.mu.Unlock()
 		return
@@ -1258,10 +1268,14 @@ func (state *State) publishSFTPServerSnapshot() {
 		if gen == mgr.generation && opID == mgr.publishOpID {
 			mgr.publishing = false
 			mgr.publishOwner = nil
+			if forceRepublish {
+				mgr.forceRepublish = true
+			}
 		}
 		mgr.mu.Unlock()
 		return
 	}
+	passwordRotated := forceRepublish || runtimePWHash != sha256.Sum256([]byte(backupPassword))
 
 	existingBytes, existingStat, hasExisting := srv.CurrentData()
 	go func() {
@@ -1271,28 +1285,32 @@ func (state *State) publishSFTPServerSnapshot() {
 		if !missing {
 			existingDoc, openErr = backup.Open(existingBytes, backupPassword)
 			if openErr != nil {
-				if forceRepublish && errors.Is(openErr, backup.ErrWrongPassword) {
-					// Explicit backup password rotation: re-seal local state under
-					// the new password instead of failing forever on old ciphertext.
+				if passwordRotated && errors.Is(openErr, backup.ErrWrongPassword) {
+					// Explicit backup password rotation with empty pending spool:
+					// re-seal local state under the new password instead of
+					// failing forever on old ciphertext.
 					existingDoc, openErr, missing = backup.Document{}, nil, true
 				}
 			}
 		}
 		if !mgr.postToOwner(func(s *State) {
-			s.finishSFTPServerPublish(mgr, gen, opID, srv, backupPassword, existingDoc, openErr, hasExisting, existingStat.ModTime, missing)
+			s.finishSFTPServerPublish(mgr, gen, opID, srv, backupPassword, existingDoc, openErr, hasExisting, existingStat.ModTime, missing, forceRepublish)
 		}) {
 			mgr.mu.Lock()
 			if gen == mgr.generation && opID == mgr.publishOpID {
 				mgr.publishing = false
 				mgr.publishOwner = nil
 				mgr.pendingPublish = true
+				if forceRepublish {
+					mgr.forceRepublish = true
+				}
 			}
 			mgr.mu.Unlock()
 		}
 	}()
 }
 
-func (state *State) finishSFTPServerPublish(mgr *sftpSyncServerManager, gen, opID uint64, srv *sftpsync.Server, backupPassword string, existing backup.Document, openErr error, expectHas bool, expectMtime int64, missing bool) {
+func (state *State) finishSFTPServerPublish(mgr *sftpSyncServerManager, gen, opID uint64, srv *sftpsync.Server, backupPassword string, existing backup.Document, openErr error, expectHas bool, expectMtime int64, missing bool, forceRepublish bool) {
 	// done always runs on the window that is alive right now (s), never on a
 	// captured one that may have closed while the decrypt/seal was in flight.
 	done := func(s *State, errMsg string) {
@@ -1332,6 +1350,9 @@ func (state *State) finishSFTPServerPublish(mgr *sftpSyncServerManager, gen, opI
 			mgr.publishing = false
 			mgr.publishOwner = nil
 			mgr.pendingPublish = true
+			if forceRepublish {
+				mgr.forceRepublish = true
+			}
 		}
 		mgr.mu.Unlock()
 		return
@@ -1394,6 +1415,8 @@ func (state *State) finishSFTPServerPublish(mgr *sftpSyncServerManager, gen, opI
 				if !applied && pubErr == nil {
 					// A peer uploaded while we were sealing; re-publish after its merge.
 					mgr.pendingPublish = true
+				} else if applied && pubErr == nil {
+					mgr.runtimeKey.backupPasswordHash = usedPWHash
 				}
 				if mgr.runtimeKey.backupPasswordHash != usedPWHash {
 					// Backup password rotated during asynchronous sealing: re-seal

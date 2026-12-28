@@ -192,6 +192,48 @@ func (scope syncScope) excludedCopy() []syncCategory {
 	return append([]syncCategory(nil), scope.excluded...)
 }
 
+// SyncScope is the exported installation sync-category filter shared with
+// motty-relay so Web's embedded SFTP server enforces the exact same inbound
+// and outbound category rules as desktop.
+type SyncScope = syncScope
+
+// NewSyncScope builds a SyncScope from saved excluded category names.
+func NewSyncScope(excluded []string) SyncScope {
+	cats := make([]syncCategory, 0, len(excluded))
+	for _, name := range excluded {
+		if name != "" {
+			cats = append(cats, syncCategory(name))
+		}
+	}
+	return newSyncScope(cats)
+}
+
+// Empty reports whether every known sync category is turned off.
+func (scope syncScope) Empty() bool { return scope.empty() }
+
+// AllowsRecord reports whether records of kind are exchanged under scope.
+func (scope syncScope) AllowsRecord(kind string) bool { return scope.allowsRecord(kind) }
+
+// AllowsSecret reports whether vault secret name is exchanged under scope.
+func (scope syncScope) AllowsSecret(name string) bool { return scope.allowsSecret(name) }
+
+// AllowsKnownHosts reports whether trusted SSH host keys are exchanged under scope.
+func (scope syncScope) AllowsKnownHosts() bool { return scope.allowsKnownHosts() }
+
+// FilterRecords keeps only records allowed by scope (excluding device settings).
+func (scope syncScope) FilterRecords(records []configstore.Record) []configstore.Record {
+	return scope.filterRecords(records)
+}
+
+// FilterSecrets keeps only vault secrets allowed by scope.
+func (scope syncScope) FilterSecrets(secrets []vault.Secret) []vault.Secret {
+	return scope.filterSecrets(secrets)
+}
+
+// ExcludedFromBackup reports whether secret name is a device-local sync/backup
+// credential that must never be exchanged in backups or SFTP sync snapshots.
+func ExcludedFromBackup(name string) bool { return excludedFromBackup(name) }
+
 // filterRecords keeps the records a scope exchanges. Installation records and
 // records of a closed category are dropped.
 func (scope syncScope) filterRecords(records []configstore.Record) []configstore.Record {
