@@ -1378,6 +1378,10 @@ func (state *State) shareBorrowedConnection(session *Session, sourceID uint32) (
 // finishStartingConnection resets what the connection page shows for a
 // connection that has just been created, and gives the session its screen.
 func (state *State) finishStartingConnection(session *Session, automatic bool) {
+	state.stopBitwardenLookup(session.ID)
+	if state.bitwarden.unlockSession == session.ID {
+		state.stopBitwardenUnlock()
+	}
 	session.version = 0
 	session.phase = sshconn.PhaseConnecting
 	session.answered, session.prompt, session.otpSent, session.round = 0, 0, nil, 0

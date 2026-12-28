@@ -49,8 +49,11 @@ type hostTest struct {
 	// The form's own secrets, held only while the test runs.
 	password, passphrase string
 	draft                Host
-	otpSeed              string
-	otpRemoved           bool
+	// jumpPolicies is the dial-time jump route the test dials, as the form
+	// described it; a jump's Bitwarden auth is read from here.
+	jumpPolicies []jumpPolicy
+	otpSeed      string
+	otpRemoved   bool
 	// otpSent records the endpoints that already received a one-time code.
 	// A repeated code prompt is a refusal, not a reason to spend another code.
 	otpSent map[otpEndpoint]bool
@@ -184,11 +187,12 @@ func (state *State) startHostTestWithUsername(user string) {
 	if route, ok := state.hostCopyRoute(draft); ok {
 		catalog.proxies = append(slices.Clip(catalog.proxies), route)
 	}
-	config, _, valid := catalog.sshConfigFor(draft, draft, env)
+	config, route, valid := catalog.sshConfigFor(draft, draft, env)
 	if !valid {
 		test.finish(hostTestFailed, m.HostTestBrokenRoute)
 		return
 	}
+	test.jumpPolicies = route.jumpPolicies
 	test.password, test.passphrase = state.editor.password.String(), state.editor.passphrase.String()
 	if state.editor.auth == authBitwarden {
 		// The password field is hidden for a Bitwarden host; a value left in it
@@ -293,7 +297,7 @@ func (state *State) answerHostTestPassword(status sshconn.Status) {
 		test.finish(hostTestFailed, m.ConnAuthFailed)
 		return
 	}
-	if status.EndpointRole == sshconn.EndpointTarget && test.draft.Auth == authBitwarden {
+	if state.hostTestBitwardenAuth(status) {
 		state.startHostTestBitwardenLookup(status)
 		return
 	}
@@ -344,6 +348,21 @@ func (state *State) submitHostTestPassword(status sshconn.Status, password, name
 		}
 	}
 	test.conn.SubmitPassword(password)
+}
+
+// hostTestBitwardenAuth reports whether the endpoint the test is asked about
+// takes its password from Bitwarden: the draft host itself, or a jump in the
+// route the test dialed.
+func (state *State) hostTestBitwardenAuth(status sshconn.Status) bool {
+	if status.EndpointRole == sshconn.EndpointTarget {
+		return state.hostTest.draft.Auth == authBitwarden
+	}
+	for _, policy := range state.hostTest.jumpPolicies {
+		if policy.endpoint == status.Endpoint {
+			return policy.auth == authBitwarden
+		}
+	}
+	return false
 }
 
 // answerHostTestOTP submits the current code once. The password prompt that
@@ -400,6 +419,9 @@ func (state *State) hostTestFactorAnswers(status sshconn.Status) ([]string, bool
 // hostTestAccountPassword is the password typed for the host being tested.
 // A jump host has no field, so only its saved secret is used.
 func (state *State) hostTestAccountPassword(status sshconn.Status) string {
+	if state.hostTestBitwardenAuth(status) {
+		return "" // the Bitwarden path is async (see startHostTestBitwardenLookup)
+	}
 	if status.EndpointRole == sshconn.EndpointTarget {
 		if state.hostCatalog.usesPasswordCredential(state.hostTest.draft) {
 			if state.secrets.vault == nil {

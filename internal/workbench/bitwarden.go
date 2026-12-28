@@ -291,6 +291,7 @@ func (state *State) finishBitwardenLookup(id uint32, lookup *bitwardenLookup, ra
 	if session == nil || session.conn != lookup.conn || lookup.prompt != session.prompt || promptKey(session.phase, session.prompt) == 0 ||
 		session.answered == promptKey(session.phase, session.prompt) {
 		delete(state.bitwarden.lookups, id)
+		state.showNextPrompt()
 		return
 	}
 	lookup.done = true
@@ -455,7 +456,8 @@ func (state *State) startBitwardenUnlock(session *Session, masterPassword string
 			state.bitwarden.unlockPrompt = 0
 			state.bitwarden.unlockConn = nil
 			if !applies {
-				return // the original connection or prompt is no longer waiting
+				state.showNextPrompt() // the original connection or prompt is no longer waiting
+				return
 			}
 			if err != nil {
 				state.bitwarden.unlockError = state.bitwardenUnlockError(err)

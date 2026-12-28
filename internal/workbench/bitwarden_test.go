@@ -500,6 +500,51 @@ func TestBitwardenAuthUsesDialedJumpPolicy(t *testing.T) {
 	}
 }
 
+func TestBitwardenLookupAfterRedialStartsANewLookup(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	setBitwardenTestHost(t, state)
+	state.bitwarden.session = "test-session"
+
+	started := make(chan struct{}, 1)
+	original := bitwardenListItems
+	t.Cleanup(func() { bitwardenListItems = original })
+	bitwardenListItems = func(ctx context.Context, session string) ([]byte, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	fake := connect(t, state, world)
+	askForPassword(state, fake, 1)
+	<-started
+	oldLookup := state.bitwarden.lookups[state.sessions[0].ID]
+	newConn := &fakeConn{}
+	state.sessions[0].conn = newConn
+	state.sessions[0].prompt = 1 // a new connection reuses prompt number 1
+	state.showNextPrompt()
+	lookup := state.bitwarden.lookups[state.sessions[0].ID]
+	if lookup == nil || lookup == oldLookup || lookup.conn != newConn {
+		t.Fatalf("the redial did not start a new lookup: %+v", lookup)
+	}
+}
+
+func TestHostTestBitwardenAuthUsesDialedJumpPolicy(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	endpoint := sshconn.Endpoint{Host: "jump.example", Port: 22, User: "SYSTEM"}
+	state.hostTest.draft = Host{Protocol: protocolSSH, Address: "target.example.com", Auth: authPassword}
+	state.hostTest.jumpPolicies = []jumpPolicy{{id: 1, auth: authBitwarden, endpoint: endpoint}}
+	if !state.hostTestBitwardenAuth(sshconn.Status{Endpoint: endpoint, EndpointRole: sshconn.EndpointProxyJump}) {
+		t.Fatal("a Bitwarden jump policy was not recognized by the host test")
+	}
+	if state.hostTestBitwardenAuth(sshconn.Status{Endpoint: endpoint, EndpointRole: sshconn.EndpointTarget}) {
+		t.Fatal("the non-Bitwarden target was taken as Bitwarden")
+	}
+}
+
 func TestHostTestWithBitwardenUsesTheVaultNotTheHiddenPassword(t *testing.T) {
 	world, options := newWorld(t)
 	state := newTestState(t, options)

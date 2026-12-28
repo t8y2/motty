@@ -349,7 +349,7 @@ func (state *State) autofill(session *Session) autofillResult {
 		// next autofill of this prompt. A failure opens the password dialog with
 		// the reason instead of a blank field.
 		lookup := state.bitwarden.lookups[session.ID]
-		if lookup == nil || lookup.prompt != session.prompt {
+		if lookup == nil || lookup.prompt != session.prompt || lookup.conn != session.conn {
 			if state.bitwardenSessionKey() == "" {
 				if state.bitwarden.unlockBusy {
 					return autofillPending
