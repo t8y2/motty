@@ -1153,7 +1153,29 @@ func (state *State) clickTransferCenter(id gfx.ID) bool {
 		return true
 	}
 	switch id {
+	case hitSFTPDetachedTransfers:
+		if !state.sftpWorkspaceDetached() {
+			return false
+		}
+		wasHover := center.hoverOpen
+		center.closeHover()
+		center.open = !center.open || wasHover
+		if center.open {
+			center.compact = false
+			state.rebuildTransferCenter()
+		} else {
+			center.close()
+		}
+		return true
 	case hitTransferCenter:
+		if state.sftpWorkspaceDetached() {
+			center.closeHover()
+			center.open, center.compact = true, false
+			state.rebuildTransferCenter()
+			state.sftpWorkspace.detachedWindow.Load().Show()
+			state.invalidateDetachedSFTPWorkspace()
+			return true
+		}
 		wasHover := center.hoverOpen
 		center.closeHover()
 		center.open = !center.open || wasHover

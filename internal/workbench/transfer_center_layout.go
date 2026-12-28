@@ -20,12 +20,61 @@ const (
 	compactFrameHeight = compactHeaderHeight + compactFooterHeight + 4*compactSpacing
 )
 
+// transferCenterMount describes the window that currently owns the transfer
+// center's one presentation. Tasks and history are application data; this is
+// only the place the existing center is declared and anchored.
+type transferCenterMount struct {
+	area        gfx.Rect
+	anchor      gfx.Rect
+	fullArea    gfx.Rect
+	updateHover bool
+}
+
 func (state *State) declareTransferCenter() {
+	if state.sftpWorkspaceDetached() {
+		state.transfers.closeHover()
+		return
+	}
+	viewport := ui.PageBounds()
+	state.declareTransferCenterIn(transferCenterMount{
+		area:        state.transferCenterArea(),
+		anchor:      state.transfers.anchor,
+		fullArea:    viewport,
+		updateHover: true,
+	})
+}
+
+// declareDetachedTransferCenter mounts the same transfer center in the
+// dual-pane files window while that workspace is detached. The main window
+// deliberately stops declaring it in the same frame so no state, focus ring or
+// hit identity is painted twice.
+func (state *State) declareDetachedTransferCenter(w *sftpWindow, area gfx.Rect) {
+	if state == nil || w == nil || !state.sftpWorkspaceDetached() || state.sftpWorkspace != w || area.Width <= 0 || area.Height <= 0 {
+		return
+	}
+	anchor := gfx.Rect{
+		X:      max(area.Width-transferCenterInset, 0),
+		Y:      standaloneTitlebarHeight,
+		Width:  1,
+		Height: 1,
+	}
+	state.declareTransferCenterIn(transferCenterMount{
+		area:     area,
+		anchor:   anchor,
+		fullArea: area,
+	})
+}
+
+func (state *State) declareTransferCenterIn(mount transferCenterMount) {
 	center := &state.transfers
 	center.details.beginPaint()
-	state.updateTransferHover(ui.Canvas())
-	if center.hoverOpen {
-		state.declareTransferHover()
+	if mount.updateHover {
+		state.updateTransferHover(ui.Canvas())
+		if center.hoverOpen {
+			state.declareTransferHover()
+		}
+	} else {
+		center.closeHover()
 	}
 	if view := state.transferConflictView(); view != nil && view.detached == nil {
 		defer state.declareTransferConflict(view)
@@ -37,13 +86,20 @@ func (state *State) declareTransferCenter() {
 	center.countFolderFiles()
 	viewport := ui.PageBounds()
 	anchor := center.anchor
+	if !mount.updateHover {
+		anchor = mount.anchor
+	}
 	if anchor.Width <= 0 {
-		anchor = gfx.Rect{X: max(viewport.Width-16, 0), Y: windowBarHeight, Width: 1, Height: 1}
+		top := windowBarHeight
+		if !mount.updateHover {
+			top = standaloneTitlebarHeight
+		}
+		anchor = gfx.Rect{X: max(viewport.Width-16, 0), Y: top, Width: 1, Height: 1}
 	}
 	width, preferredHeight := max(0, min(760, viewport.Width-24)), center.preferredHeight()
-	roomArea, margin := viewport, transferCenterGap
+	roomArea, margin := mount.fullArea, transferCenterGap
 	if center.compact {
-		area := state.transferCenterArea()
+		area := mount.area
 		anchor.X, anchor.Width = area.X+area.Width-transferCenterInset-1, 1
 		width, preferredHeight = max(0, min(360, area.Width-2*transferCenterInset)), center.compactPreferredHeight()
 		roomArea, margin = area, transferCenterInset

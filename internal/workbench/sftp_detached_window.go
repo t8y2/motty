@@ -17,6 +17,7 @@ var (
 	hitSFTPDetachedChip       = tree.ID(sftpWindowHits, "detached-chip")
 	hitSFTPDetachedDock       = tree.ID(sftpWindowHits, "detached-dock")
 	hitSFTPDetachedPin        = tree.ID(sftpWindowHits, "detached-pin")
+	hitSFTPDetachedTransfers  = tree.ID(sftpWindowHits, "transfer-center")
 	hitPinnedSFTPMenuDismiss  = tree.ID(sftpWindowHits, "pinned-menu-dismiss")
 	hitPinnedSFTPMenuPopOut   = tree.ID(sftpWindowHits, "pinned-menu-pop-out")
 	hitPinnedSFTPMenuDockBack = tree.ID(sftpWindowHits, "pinned-menu-dock-back")
@@ -125,6 +126,7 @@ func (state *State) closeDetachedSFTPWorkspace() {
 	w.chipDrag.cancel()
 	w.clearTransientUI()
 	w.clearCloseConfirm()
+	state.transfers.close()
 	w.detached = false
 	w.detachedInactive = false
 	win := w.detachedWindow.Swap(nil)
@@ -169,11 +171,14 @@ func (w *sftpWindow) declareDetachedWindowView() {
 	}
 	ui.Column().Fill().Children(func() {
 		declareDetachedTitlebar(state.pal, detachedTitlebarSpec{
-			icon:      lucideIcons[iconFolderOpen],
-			title:     state.messages.SFTPWindow.Title,
-			subtitle:  w.detachedSubtitle(),
-			chipID:    hitSFTPDetachedChip,
-			chipHint:  state.messages.ModuleWindows.DragChipHint,
+			icon:     lucideIcons[iconFolderOpen],
+			title:    state.messages.SFTPWindow.Title,
+			subtitle: w.detachedSubtitle(),
+			chipID:   hitSFTPDetachedChip,
+			chipHint: state.messages.ModuleWindows.DragChipHint,
+			extraActions: func() {
+				w.declareDetachedTransferButton()
+			},
 			pinID:     hitSFTPDetachedPin,
 			pinHint:   state.messages.ModuleWindows.Pin,
 			unpinHint: state.messages.ModuleWindows.Unpin,
@@ -186,6 +191,24 @@ func (w *sftpWindow) declareDetachedWindowView() {
 		ui.Slot().Grow(1).FillWidth()
 	})
 	state.declareSFTPWorkspaceIn(w, bodyBounds)
+	state.declareDetachedTransferCenter(w, bodyBounds)
+}
+
+func (w *sftpWindow) declareDetachedTransferButton() {
+	state := w.owner
+	if state == nil {
+		return
+	}
+	center, m := &state.transfers, state.messages.Transfers
+	label := m.Title
+	if center.active > 0 && center.badge != "" {
+		label += " · " + center.badge
+	}
+	button := ui.Button(label).Icon(lucideIcons[iconTransfer]).Ghost().Height(24).Gap(6).Shrink(0)
+	if center.open {
+		button = button.Secondary()
+	}
+	button.Hit(hitSFTPDetachedTransfers, label).Tooltip(center.buttonLabel)
 }
 
 func (w *sftpWindow) detachedSubtitle() string {
@@ -320,6 +343,9 @@ func (w *sftpWindow) detachedClick(id gfx.ID) {
 	if id == hitSFTPDetachedDock || id == hitSFTPDetachedPin {
 		return
 	}
+	if w.owner != nil && w.owner.clickTransferCenter(id) {
+		return
+	}
 	w.click(id)
 }
 
@@ -351,6 +377,7 @@ func (w *sftpWindow) requestDetachedClose(allow func()) {
 		w.invalidate()
 		return
 	}
+	w.owner.transfers.close()
 	count := w.totalTabCount()
 	if count == 0 {
 		allow()
@@ -415,6 +442,7 @@ func (w *sftpWindow) onDetachedClosed() {
 	w.clearTransientUI()
 	w.clearCloseConfirm()
 	if w.owner != nil {
+		w.owner.transfers.close()
 		w.owner.chrome.geometry.valid = false
 		w.owner.invalidateWindow()
 	}

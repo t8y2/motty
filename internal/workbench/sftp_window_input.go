@@ -1097,6 +1097,9 @@ func (w *sftpWindow) moveSplitter(event gfx.KeyEvent) (gfx.EventResult, bool) {
 }
 
 func (w *sftpWindow) key(event gfx.KeyEvent) gfx.EventResult {
+	if result, handled := w.owner.transferCenterKey(event); handled {
+		return result
+	}
 	for _, tab := range w.allTabs() {
 		if tab.view != nil {
 			if result, handled := w.owner.transferConflictKey(tab.view, event); handled {
