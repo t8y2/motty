@@ -365,8 +365,6 @@ func (state *State) sftpMenuRows(session *Session, view *sftpView) menuRows {
 			Icon:     icon(iconLocateFromTerminal),
 			Disabled: !state.canLocateSFTPFromTerminal(view),
 		})
-	}
-	if count == 0 && view.detached == nil && !local && !view.localOnly {
 		rows.add(components.ContextMenuItem{
 			ID:       hitSFTPMenuLocateTerminal,
 			Label:    messages.Tools.FilesLocateTerminal,

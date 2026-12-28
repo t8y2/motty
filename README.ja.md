@@ -292,7 +292,7 @@ Kitty/iTerm2/SIXEL の画像の表示、スニペットの送信、分割タブ�
 デフォルトではオフです）。
 
 ホストは、グループ化、タグ付け、検索ができ、OpenSSH の設定、PuTTY、
-Xshell、MobaXterm、WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe、Tabby、WinSCP、Remote Desktop Manager、UniTerm、mRemoteNG からインポートできます。TOTP/HOTP のシードは
+Xshell、Xftp、MobaXterm、WindTerm、Electerm、Netcatty、SecureCRT、FinalShell、Xterminal、XPipe、Tabby、WinSCP、Remote Desktop Manager、UniTerm、mRemoteNG からインポートできます。TOTP/HOTP のシードは
 保管庫に保存して、自動で入力できます。保存したパスワードと鍵のパスフレーズは、
 AES-256-GCM の保管庫に、対応するホストの下に保存されます。保管庫の鍵は
 システムのシークレットストアに保存され、それがない場合は保管庫の隣の鍵ファイルに保存されます

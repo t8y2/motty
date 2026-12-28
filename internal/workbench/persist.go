@@ -218,6 +218,7 @@ type savedState struct {
 	AnimationsOff                bool         `json:"animations_off,omitempty"`
 	TerminalPadding              string       `json:"terminal_padding,omitempty"`
 	TerminalBottomRows           int          `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
+	TerminalKeepMargins          bool         `json:"terminal_keep_margins,omitempty"`
 	TerminalGutter               string       `json:"terminal_gutter,omitempty"`
 	TerminalGutterMillis         bool         `json:"terminal_gutter_millis,omitempty"`
 	TerminalWordWrapOff          bool         `json:"terminal_word_wrap_off,omitempty"`
@@ -346,10 +347,11 @@ type savedState struct {
 	HostGroups                 []savedHostGroup     `json:"host_groups,omitempty"`
 	WorkspaceTemplates         []WorkspaceTemplate  `json:"workspace_templates,omitempty"`
 	IdentityFiles              []string             `json:"identity_files,omitempty"`
-	// AgentHosts are the catalog ids of the hosts an agent may use without a
-	// window. AgentHostMode records the last bulk choice and the default for new
-	// hosts. Both belong to this computer, not to the hosts that sync.
+	// Grants are device-local. Keep FTP grants separate so that a synced
+	// protocol edit cannot turn a file-only grant into an SSH grant.
+	// AgentHostMode supplies a default only for new SSH hosts.
 	AgentHosts    []string       `json:"agent_hosts,omitempty"`
+	AgentFTPHosts []string       `json:"agent_ftp_hosts,omitempty"`
 	AgentHostMode string         `json:"agent_host_mode,omitempty"`
 	Forwards      []savedForward `json:"forwards,omitempty"`
 	// ForwardBindAddresses holds the listener address of forwards whose bind
@@ -446,6 +448,7 @@ type savedSnippet struct {
 	RecordID   string `json:"-"` // stored as the configuration record key
 	Name       string `json:"name"`
 	Command    string `json:"command"`
+	Note       string `json:"note,omitempty"`
 	Run        bool   `json:"run,omitempty"`
 	Background bool   `json:"background,omitempty"`
 	Lines      bool   `json:"lines,omitempty"`
@@ -979,6 +982,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		AnimationsOff:                state.animationsOff,
 		TerminalPadding:              state.terminalPad.String(),
 		TerminalBottomRows:           state.terminalBottomRows,
+		TerminalKeepMargins:          state.terminalKeepMargins,
 		TerminalGutter:               state.terminalGutter.String(),
 		TerminalGutterMillis:         state.terminalGutterMillis,
 		TerminalWordWrapOff:          state.terminalWordWrapOff,
@@ -1140,19 +1144,24 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 	// A host that is gone takes its opening with it: a host added later at the
 	// same address must not come back already open to agents.
 	if len(state.agentHosts) > 0 {
-		sshHostIDs := make(map[string]struct{}, len(state.hosts))
+		agentHostIDs := make(map[string]struct{}, len(state.hosts))
 		for _, host := range state.hosts {
-			if host.isSSH() {
-				sshHostIDs[host.CatalogID] = struct{}{}
+			if host.supportsAgent() {
+				agentHostIDs[host.CatalogID] = struct{}{}
 			}
 		}
 		for id := range state.agentHosts {
-			if _, ok := sshHostIDs[id]; !ok {
+			if _, ok := agentHostIDs[id]; !ok {
 				delete(state.agentHosts, id)
 			}
 		}
 		for _, host := range state.hosts {
-			if state.agentHosts[host.CatalogID] {
+			if !state.agentHosts[host.CatalogID] {
+				continue
+			}
+			if host.Protocol == protocolFTP {
+				saved.AgentFTPHosts = append(saved.AgentFTPHosts, host.CatalogID)
+			} else {
 				saved.AgentHosts = append(saved.AgentHosts, host.CatalogID)
 			}
 		}
@@ -1533,6 +1542,7 @@ func (state *State) restore(saved savedState) {
 // can be called again to replace them.
 func (state *State) restoreSettings(saved savedState) {
 	previousBottomRows := state.terminalBottomRows
+	previousKeepMargins := state.terminalKeepMargins
 	state.restoreLocal(saved)
 	state.restoreShared(saved)
 	// Restore the global toggle shortcut after both local and shared tables are
@@ -1545,7 +1555,7 @@ func (state *State) restoreSettings(saved savedState) {
 	state.applyTerminalCursorStyle()
 	// restoreShared replaced the hosts: lookups by ID need the new places.
 	state.indexHosts()
-	if previousBottomRows != state.terminalBottomRows {
+	if previousBottomRows != state.terminalBottomRows || previousKeepMargins != state.terminalKeepMargins {
 		state.fitTerminals()
 	}
 	state.applyX11RemoteAccess()
@@ -1701,7 +1711,7 @@ func (state *State) restoreLocal(saved savedState) {
 		state.sftpPanelWidth = saved.SFTPPanelWidth
 	}
 	state.restoreIdentities(saved.IdentityFiles)
-	state.agentHosts = agentHostSet(saved.AgentHosts)
+	state.agentHosts = saved.agentPermissions()
 	state.agentHostMode = agentHostModeFromSaved(saved.AgentHostMode)
 	state.restoreSync(saved.Sync)
 	state.syncScope = newSyncScope(saved.SyncExcluded)
@@ -1910,6 +1920,7 @@ func (state *State) restoreShared(saved savedState) {
 	if slices.Contains(settingsTerminalBottomRows[:], saved.TerminalBottomRows) {
 		state.terminalBottomRows = saved.TerminalBottomRows
 	}
+	state.terminalKeepMargins = saved.TerminalKeepMargins
 	state.terminalGutter = terminalGutterFromString(saved.TerminalGutter)
 	state.terminalGutterMillis = saved.TerminalGutterMillis && state.terminalGutter.times()
 	state.setTerminalWordWrap(saved.TerminalWordWrapOff)

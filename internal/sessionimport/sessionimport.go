@@ -1,5 +1,5 @@
 // Package sessionimport reads the saved sessions of other clients, PuTTY,
-// Xshell, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell,
+// Xshell, Xftp, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell,
 // Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager, UniTerm and mRemoteNG,
 // into the host fields Motty keeps. It reads files or folders the user chose and
 // never executes, resolves or contacts anything in them.
@@ -447,6 +447,8 @@ func ParseWithOptions(client Client, paths []string, options ParseOptions) (Resu
 			part, err = ParsePuTTY(path)
 		case Xshell:
 			part, err = ParseXshell(path)
+		case Xftp:
+			part, err = ParseXftp(path)
 		case MobaXterm:
 			part, err = ParseMobaXtermWithEncoding(path, options.MobaEncoding)
 		case WindTerm:
@@ -516,6 +518,7 @@ const (
 	RDM
 	UniTerm
 	MRemoteNG
+	Xftp
 )
 
 // ---- PuTTY ----
@@ -709,26 +712,47 @@ func ParseXshellLaunch(path string) (Result, error) {
 	return parseXshell(path, true)
 }
 
+// Xshell and Xftp share the .xts container and Sessions tree layout. A mixed
+// export must only contribute sessions from the client the user selected.
+type netSarangProfile struct {
+	client, extension string
+	parse             func(result *Result, text, name, group, source string) error
+}
+
 func parseXshell(path string, readLoginPassword bool) (Result, error) {
+	profile := netSarangProfile{"Xshell", ".xsh", func(result *Result, text, name, group, source string) error {
+		return parseXshellSession(result, text, name, group, source, false)
+	}}
+	return profile.read(path, readLoginPassword)
+}
+
+func (profile netSarangProfile) read(path string, xshellLaunch bool) (Result, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return Result{}, err
 	}
 	if info.IsDir() {
-		return parseXshellFolder(path)
+		return profile.folder(path)
+	}
+	if !info.Mode().IsRegular() {
+		return Result{}, errors.New("not a regular session file")
 	}
 	if strings.EqualFold(filepath.Ext(path), ".xts") {
-		return parseXshellArchive(path)
+		return profile.archive(path)
 	}
 	text, err := readFile(path)
 	if err != nil {
 		return Result{}, err
 	}
 	var result Result
-	if err := parseXshellSession(&result, text, strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), "", filepath.Base(path), readLoginPassword); err != nil {
-		return result, err
+	base := filepath.Base(path)
+	name := strings.TrimSuffix(base, filepath.Ext(base))
+	if xshellLaunch {
+		err = parseXshellSession(&result, text, name, "", base, true)
+	} else {
+		err = profile.parse(&result, text, name, "", base)
 	}
-	return result, nil
+	return result, err
 }
 
 // xshellDefaultRDPPort is the port an RDP session uses when the .xsh names
@@ -937,17 +961,21 @@ func IsPlaceholderKey(name string) bool {
 	return lower == "fake_rsa" || strings.HasPrefix(lower, "fake_")
 }
 
-func parseXshellArchive(path string) (Result, error) {
+func (profile netSarangProfile) archive(path string) (Result, error) {
 	var result Result
 	archive, err := zip.OpenReader(path)
 	if err != nil {
-		return result, fmt.Errorf("not an Xshell export: %v", err)
+		return result, fmt.Errorf("not an %s export: %v", profile.client, err)
 	}
 	defer archive.Close()
 	var total uint64
 	for _, member := range archive.File {
-		if member.FileInfo().IsDir() || !strings.EqualFold(filepath.Ext(member.Name), ".xsh") {
+		if !member.Mode().IsRegular() || !strings.EqualFold(filepath.Ext(member.Name), profile.extension) {
 			continue
+		}
+		if len(result.Entries) >= MaxEntries {
+			result.warn("%s: more than %d sessions; the rest were not read", filepath.Base(path), MaxEntries)
+			break
 		}
 		name := member.Name
 		if !utf8.ValidString(name) {
@@ -979,19 +1007,16 @@ func parseXshellArchive(path string) (Result, error) {
 		if at := strings.LastIndexByte(slashed, '/'); at >= 0 {
 			group, base = strings.Trim(slashed[:at], "/"), slashed[at+1:]
 		}
-		if err := parseXshellSession(&result, decode(data), strings.TrimSuffix(base, filepath.Ext(base)), group, name, false); err != nil {
+		if err := profile.parse(&result, decode(data), strings.TrimSuffix(base, filepath.Ext(base)), group, name); err != nil {
 			result.warn("%s: %v", name, err)
 		}
 	}
 	return result, nil
 }
 
-// parseXshellFolder reads the .xsh files under an Xshell Sessions folder,
-// descending into its subfolders. Each folder becomes a group, the same way the
-// folders inside an .xts export do, so the imported hosts keep the tree the user
-// saved them in. Only .xsh files are read; other files, such as the .xts archive
-// Xshell also exports, are chosen through the file picker instead.
-func parseXshellFolder(root string) (Result, error) {
+// A folder import reads individual profiles only, never a second copy in
+// an archive the user might have saved next to them.
+func (profile netSarangProfile) folder(root string) (Result, error) {
 	var (
 		result    Result
 		files     int
@@ -1006,10 +1031,10 @@ func parseXshellFolder(root string) (Result, error) {
 			result.warn("%s: %v", filepath.Base(path), err)
 			return nil
 		}
-		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
+		if !entry.Type().IsRegular() {
 			return nil
 		}
-		if !strings.EqualFold(filepath.Ext(entry.Name()), ".xsh") {
+		if !strings.EqualFold(filepath.Ext(entry.Name()), profile.extension) {
 			return nil
 		}
 		if len(result.Entries) >= MaxEntries {
@@ -1028,7 +1053,7 @@ func parseXshellFolder(root string) (Result, error) {
 			relative = entry.Name()
 		}
 		relative = filepath.ToSlash(relative)
-		group, cut := xshellGroup(filepath.ToSlash(filepath.Dir(relative)))
+		group, cut := netSarangGroup(filepath.ToSlash(filepath.Dir(relative)))
 		shortened = shortened || cut
 		text, readErr := readFile(path)
 		if readErr != nil {
@@ -1037,7 +1062,7 @@ func parseXshellFolder(root string) (Result, error) {
 		}
 		files++
 		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
-		if err := parseXshellSession(&result, text, name, group, relative, false); err != nil {
+		if err := profile.parse(&result, text, name, group, relative); err != nil {
 			result.warn("%s: %v", relative, err)
 		}
 		return nil
@@ -1046,7 +1071,7 @@ func parseXshellFolder(root string) (Result, error) {
 		return result, walkErr
 	}
 	if files == 0 {
-		return result, errors.New("not an Xshell Sessions folder: it holds no .xsh session files")
+		return result, fmt.Errorf("not an %s Sessions folder: it holds no %s session files", profile.client, profile.extension)
 	}
 	if shortened {
 		result.warn("%s: folders nested more than %d levels deep were shortened", filepath.Base(root), maxGroupDepth)
@@ -1054,9 +1079,9 @@ func parseXshellFolder(root string) (Result, error) {
 	return result, nil
 }
 
-// xshellGroup turns the folders between the chosen root and a session file into
+// netSarangGroup turns the folders between the chosen root and a session file into
 // the "/" path the other imports use. The root itself is not a group.
-func xshellGroup(relativeDir string) (string, bool) {
+func netSarangGroup(relativeDir string) (string, bool) {
 	if relativeDir == "" || relativeDir == "." {
 		return "", false
 	}

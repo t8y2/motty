@@ -1098,6 +1098,9 @@ func (editor *hostEditor) switchPort(previous hostProtocol) {
 // from before the choice replaced it.
 func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 	protocol := editor.protocol
+	if protocol == protocolFTP || previous == protocolFTP {
+		editor.agentAccess, editor.agentAccessChanged = false, false
+	}
 	// A password typed for one protocol's account is not another's.
 	editor.password, editor.passphrase = text.Editor{}, text.Editor{}
 	editor.passwordBlink.Rest()

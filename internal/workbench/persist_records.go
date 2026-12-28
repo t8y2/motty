@@ -205,7 +205,7 @@ func snippetRecordFits(entry snippet, order int) bool {
 // platform, so another platform reads it as its own.
 func (entry snippet) saved(order int) savedSnippet {
 	saved := savedSnippet{
-		RecordID: entry.recordID, Name: entry.Name, Command: entry.Command,
+		RecordID: entry.recordID, Name: entry.Name, Command: entry.Command, Note: entry.Note,
 		Run: entry.Run, Background: entry.Background, Lines: entry.Lines, NoBarHint: entry.NoBarHint, BoundHost: entry.BoundHost,
 		Group: entry.Group, Icon: entry.Icon.saved(), Order: order,
 	}
@@ -359,6 +359,7 @@ var syncedSettings = map[string]bool{
 	"custom_schemes":                  true,
 	"terminal_padding":                true,
 	"linux_ssh_bottom_rows":           true,
+	"terminal_keep_margins":           true,
 	"terminal_gutter":                 true,
 	"terminal_gutter_millis":          true,
 	"terminal_word_wrap_off":          true,

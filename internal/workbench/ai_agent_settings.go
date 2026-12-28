@@ -84,7 +84,7 @@ func (state *State) applyAgentHostMode(mode agentHostMode) {
 // The per-host change replaces a bulk mode, since it breaks what the bulk mode
 // promised; a refused save puts the mode and the per-host permissions back.
 func (state *State) toggleAgentHostAccess(host Host) {
-	if !host.isSSH() {
+	if !host.supportsAgent() {
 		return
 	}
 	previousMode, previousHosts := state.agentHostMode, maps.Clone(state.agentHosts)
@@ -256,7 +256,7 @@ func (state *State) agentHostLabels() []string {
 	hash, count := uint64(offset), 0
 	for index := range state.hosts {
 		host := &state.hosts[index]
-		if !host.isSSH() || !state.agentHosts[host.CatalogID] {
+		if !host.supportsAgent() || !state.agentHosts[host.CatalogID] {
 			continue
 		}
 		count++
@@ -271,7 +271,7 @@ func (state *State) agentHostLabels() []string {
 		cache.hosts = make([]string, 0, count)
 		for index := range state.hosts {
 			host := &state.hosts[index]
-			if host.isSSH() && state.agentHosts[host.CatalogID] {
+			if host.supportsAgent() && state.agentHosts[host.CatalogID] {
 				cache.hosts = append(cache.hosts, host.Label)
 			}
 		}

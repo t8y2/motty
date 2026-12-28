@@ -1007,6 +1007,9 @@ func (s *State) notePreviewLayout(canvas *gfx.Canvas, n *notesUI, width float32)
 	if n.mermaid == nil {
 		n.mermaid = &mermaidDiagrams{done: s.invalidateNotePreviews}
 	}
+	if cache.source != source {
+		n.mermaid.sourceChanged(source)
+	}
 	codeImage := n.mermaid.prepare(s, n.selected, canvas.PixelScale(), nil)
 	if !cache.ready || cache.source != source || cache.assetVersion != n.assetVersion || cache.mermaid != n.mermaid.version || cache.width != width || cache.face != s.terminalFontFace || cache.main != s.fonts.main || cache.bold != s.fonts.bold {
 		if n.doc.Source() != source {
