@@ -362,7 +362,7 @@ func (p *provider) RunSession(parent context.Context, req llm.Request, call func
 			}
 		}
 	}
-	return streamProcess(ctx, c, newParser(p.kind), emitEvent)
+	return streamProcess(ctx, c, newSessionParser(p.kind, serverName), emitEvent)
 }
 
 // runCursorACP sends a picture turn through Cursor's ACP subcommand.
