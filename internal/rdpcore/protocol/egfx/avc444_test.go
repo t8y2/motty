@@ -442,6 +442,31 @@ func TestAVC444ChromaOnlyWithoutPicturePaintsNothing(t *testing.T) {
 	}
 }
 
+func TestAVC444ChromaAfterBufferedMainKeepsStreamInOrder(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
+	defer h.Close()
+	decoder := &fakeH264Decoder{yuv: nv12ForTest(16, 16)}
+	h.SetH264DecoderFactory(func() (H264Decoder, error) { return decoder, nil })
+	var bitmaps int
+	h.OnStridedBitmap(func(uint16, int, int, int, int, []byte, int) { bitmaps++ })
+	createTestSurface(h, 1, 4, 2)
+	dest := avcRect{0, 0, 4, 2}
+	send := func(lc uint32, nal byte) {
+		stream := avc444StreamForTest(lc, avc420MetaForTest([]avcRect{dest}, []byte{nal}), nil)
+		h.handleWireToSurface1(avc444WireForTest(1, CodecAVC444, dest, stream))
+	}
+	send(1, 1)
+	decoder.yuvOK = true
+	send(2, 2)
+	if bitmaps != 0 {
+		t.Fatal("painted chroma without a decoded main view")
+	}
+	send(1, 3)
+	if bitmaps != 1 || len(decoder.yuvInputs) != 3 || !bytes.Equal(decoder.yuvInputs[1], []byte{2}) {
+		t.Fatalf("inputs = %v, bitmaps = %d", decoder.yuvInputs, bitmaps)
+	}
+}
+
 func TestAVC444LocalPictureIsPlacedAtDestinationOrigin(t *testing.T) {
 	h := NewHandler(func([]byte) error { return nil }, slog.New(slog.DiscardHandler))
 	defer h.Close()

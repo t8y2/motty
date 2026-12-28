@@ -224,7 +224,9 @@ func (h *Handler) decodeAVC444(surfID uint16, v2 bool, dest avcRect, views avc44
 	}
 
 	frame := h.avc444Frames[surfID]
-	if !views.hasMain && (frame == nil || !frame.hasPicture) {
+	// A frame is allocated with the first main access unit. Even if the
+	// decoder buffered it, it still needs subsequent chroma units in order.
+	if !views.hasMain && frame == nil {
 		h.log.LogAttrs(context.Background(), slog.LevelDebug, "AVC444 chroma update without a luma picture",
 			slog.Int("surfaceId", int(surfID)))
 		finish()
@@ -276,12 +278,12 @@ func (h *Handler) decodeAVC444(surfID uint16, v2 bool, dest avcRect, views avc44
 				slog.Int("surfaceId", int(surfID)), slog.Int("width", pic.Width), slog.Int("height", pic.Height))
 			ok = false
 		}
+		frame.hasPicture = ok
 		if ok {
 			mainOK = true
 			mainW, mainH = pic.Width, pic.Height
 			originX, originY = avc444Origin(pic, dest)
 			frame.applyMainView(avc444Picture{pic: pic, originX: originX, originY: originY}, views.main.regions, dest)
-			frame.hasPicture = true
 		} else {
 			h.log.LogAttrs(context.Background(), slog.LevelDebug, "AVC444 main view produced no picture yet",
 				slog.Int("surfaceId", int(surfID)))
@@ -304,7 +306,7 @@ func (h *Handler) decodeAVC444(surfID uint16, v2 bool, dest avcRect, views avc44
 		} else if mainOK && (pic.Width != mainW || pic.Height != mainH) {
 			fail("AVC444 views differ in size", fmt.Errorf("main %dx%d, auxiliary %dx%d", mainW, mainH, pic.Width, pic.Height))
 			return
-		} else if !views.hasMain || mainOK {
+		} else if frame.hasPicture {
 			auxOK = true
 			auxOriginX, auxOriginY := avc444Origin(pic, dest)
 			if !views.hasMain {
