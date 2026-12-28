@@ -183,26 +183,47 @@ func (m *mermaidDiagrams) cancel() {
 
 // sourceChanged is told the preview's new source. A layout only asks for the
 // mermaid blocks it has, so with none left nothing would drop the pictures of
-// the ones deleted until a later layout had one again: a source that cannot
-// hold a mermaid block drops them, and the renderings still to come, now. A
-// source that names mermaid anywhere keeps them for the layout to sort out.
+// the ones deleted until a later layout had one again: a source with no
+// mermaid fence drops them, and the renderings still to come, now. A source
+// that still has one keeps them for that block's layout to sort out.
 func (m *mermaidDiagrams) sourceChanged(source string) {
-	if len(m.diagrams) == 0 && len(m.shown) == 0 && len(m.wanted) == 0 || containsFold(source, "mermaid") {
+	if len(m.diagrams) == 0 && len(m.shown) == 0 && len(m.wanted) == 0 || hasMermaidFence(source) {
 		return
 	}
 	m.cancel()
 	m.version++
 }
 
-// containsFold reports whether s holds word in any letter case; word is
-// lower-case ASCII.
-func containsFold(s, word string) bool {
-	for i := 0; i+len(word) <= len(s); i++ {
-		j := 0
-		for j < len(word) && s[i+j]|0x20 == word[j] {
+// hasMermaidFence reports whether source may hold a mermaid block: a run of
+// three or more backticks or tildes whose info string's first word, as
+// fenceLanguage reads it, is mermaid in any letter case. It looks anywhere on
+// a line, so a fence inside a list or a quote counts too. Prose that only
+// names Mermaid does not.
+func hasMermaidFence(source string) bool {
+	for i := 0; i+3 <= len(source); i++ {
+		c := source[i]
+		if c != '`' && c != '~' || (i > 0 && source[i-1] == c) {
+			continue
+		}
+		j := i
+		for j < len(source) && source[j] == c {
 			j++
 		}
-		if j == len(word) {
+		if j-i < 3 {
+			continue
+		}
+		for j < len(source) && (source[j] == ' ' || source[j] == '\t') {
+			j++
+		}
+		const word = "mermaid"
+		if len(source)-j < len(word) {
+			continue
+		}
+		k := 0
+		for k < len(word) && source[j+k]|0x20 == word[k] {
+			k++
+		}
+		if k == len(word) && (j+k == len(source) || strings.IndexByte(" \t{\r\n", source[j+k]) >= 0) {
 			return true
 		}
 	}

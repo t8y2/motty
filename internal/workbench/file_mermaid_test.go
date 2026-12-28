@@ -185,14 +185,16 @@ func TestMermaidDiagramsDropThePicturesOfASourceWithNoMermaidLeft(t *testing.T) 
 	if !ask("graph LR\nA-->B") || diagrams.bytes == 0 {
 		t.Fatal("the block was not drawn")
 	}
-	// A source that still names mermaid, as a block being retyped does,
+	// A source that still has a mermaid block, as one being retyped does,
 	// keeps the pictures for the layout to sort out.
 	diagrams.sourceChanged("```Mermaid\ngraph LR\n```\n")
 	if len(diagrams.diagrams) != 1 {
 		t.Fatalf("a source with a mermaid block dropped its pictures: %d cached", len(diagrams.diagrams))
 	}
+	// Prose that names Mermaid, and a code block of another language, are no
+	// mermaid block: no layout will ask for one, so the pictures go now.
 	version := diagrams.version
-	diagrams.sourceChanged("# notes\n\nno diagrams left\n")
+	diagrams.sourceChanged("# Mermaid notes\n\nDraw it with mermaid later.\n\n```go\nx := 1\n```\n")
 	if len(diagrams.diagrams) != 0 || len(diagrams.shown) != 0 || diagrams.bytes != 0 {
 		t.Fatalf("after the last block was deleted %d diagrams, %d slots, %d bytes are held", len(diagrams.diagrams), len(diagrams.shown), diagrams.bytes)
 	}
@@ -251,13 +253,28 @@ func TestMermaidDiagramsWaitOnForAnEditLaidOutAgain(t *testing.T) {
 	}
 }
 
-func TestContainsFold(t *testing.T) {
+func TestHasMermaidFence(t *testing.T) {
 	for _, c := range []struct {
 		s    string
 		want bool
-	}{{"```mermaid\n", true}, {"```MerMaid", true}, {"mermai", false}, {"", false}, {"x mermaid", true}, {"mErmaiD!", true}, {"mermald", false}} {
-		if got := containsFold(c.s, "mermaid"); got != c.want {
-			t.Errorf("containsFold(%q) = %v, want %v", c.s, got, c.want)
+	}{
+		{"```mermaid\ngraph LR\n```\n", true},
+		{"text\n\n``` Mermaid {.x}\n", true},
+		{"~~~~mermaid\n", true},
+		{"- item\n\n  > ```mermaid\n", true},
+		{"```mermaid", true},
+		{"Mermaid draws diagrams; see mermaid.js\n", false},
+		{"```go\nmermaid := 1\n```\n", false},
+		{"``mermaid``\n", false},
+		{"```mermaidjs\n", false},
+		{"```mermaid-cli\n", false},
+		{"```mermaid{.x}\n", true},
+		{"```mermaid\r\n", true},
+		{"````\n", false},
+		{"", false},
+	} {
+		if got := hasMermaidFence(c.s); got != c.want {
+			t.Errorf("hasMermaidFence(%q) = %v, want %v", c.s, got, c.want)
 		}
 	}
 }
