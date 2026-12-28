@@ -2881,6 +2881,7 @@ var traditionalTools = ToolsMessages{
 	PinToInput:          "固定到輸入框",
 	UnpinFromInput:      "取消固定",
 	LoadDraft:           "填入輸入框",
+	ReplaceDraft:        "取代草稿",
 	CommandInputHint:    "輸入指令，Enter 傳送，Shift + Enter 換行",
 	CommandsBarShow:     "顯示快速指令欄",
 	CommandsPlacement:   "快速指令欄位置",

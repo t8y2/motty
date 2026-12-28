@@ -1768,6 +1768,7 @@ var russianMessages = Messages{
 		PinToInput:                                "Закрепить над полем ввода",
 		UnpinFromInput:                            "Открепить",
 		LoadDraft:                                 "Вставить в черновик",
+		ReplaceDraft:                              "Заменить черновик",
 		CommandInputHint:                          "Введите команду, Enter — отправить, Shift + Enter — новая строка",
 		CommandsBarShow:                           "Показать панель сниппетов",
 		CommandsPlacement:                         "Положение панели сниппетов",
