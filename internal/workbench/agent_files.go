@@ -17,6 +17,7 @@ import (
 
 	"motty/internal/ai/gate"
 	"motty/internal/ai/tools"
+	"motty/internal/charset"
 	"motty/internal/sftpclient"
 	"motty/internal/sshconn"
 )
@@ -24,7 +25,7 @@ import (
 var _ gate.FileReader = (*agentBackend)(nil)
 var _ gate.HostCommands = (*agentBackend)(nil)
 
-func (b *agentBackend) withFiles(ctx context.Context, hostID string, operation func(sftpclient.Remote) error) error {
+func (b *agentBackend) withFiles(ctx context.Context, hostID, path string, operation func(sftpclient.Remote, string, string) error) error {
 	b.mu.Lock()
 	closed := b.closed
 	b.mu.Unlock()
@@ -38,6 +39,14 @@ func (b *agentBackend) withFiles(ctx context.Context, hostID string, operation f
 	host, err := b.resolve(hostID)
 	if err != nil {
 		return err
+	}
+	if host.Protocol == protocolFTP {
+		remote, encoded, err := (agentFTPFiles{backend: b, host: host}).open(ctx, host.CatalogID, path)
+		if err != nil {
+			return err
+		}
+		defer remote.Close()
+		return operation(remote, encoded, host.Encoding)
 	}
 	conn, err := b.dial(ctx, host)
 	if err != nil {
@@ -53,7 +62,7 @@ func (b *agentBackend) withFiles(ctx context.Context, hostID string, operation f
 		}
 		return err
 	}
-	err = operation(remote)
+	err = operation(remote, path, "")
 	closeErr := remote.Close()
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -87,8 +96,8 @@ func remoteInfo(remote sftpclient.Remote, path string, regular bool) (os.FileInf
 
 func (b *agentBackend) ListFiles(ctx context.Context, args tools.FileListArgs) (gate.FilePage, error) {
 	page := gate.FilePage{Entries: []gate.FileInfo{}}
-	err := b.withFiles(ctx, args.Session, func(remote sftpclient.Remote) error {
-		entries, err := remote.ReadDir(args.Path)
+	err := b.withFiles(ctx, args.Session, args.Path, func(remote sftpclient.Remote, path, encoding string) error {
+		entries, err := remote.ReadDir(path)
 		if err != nil {
 			return err
 		}
@@ -100,7 +109,9 @@ func (b *agentBackend) ListFiles(ctx context.Context, args tools.FileListArgs) (
 		start := min(args.Offset, len(entries))
 		end := min(start+args.Limit, len(entries))
 		for _, info := range entries[start:end] {
-			page.Entries = append(page.Entries, agentFileInfo(info))
+			entry := agentFileInfo(info)
+			entry.Name = charset.DecodeFilename(entry.Name, encoding)
+			page.Entries = append(page.Entries, entry)
 		}
 		page.NextOffset, page.HasMore, page.Approximate = end, end < len(entries), sftpclient.IsApproximate(remote)
 		return nil
@@ -110,12 +121,13 @@ func (b *agentBackend) ListFiles(ctx context.Context, args tools.FileListArgs) (
 
 func (b *agentBackend) StatFile(ctx context.Context, args tools.SFTPListArgs) (gate.FileInfo, error) {
 	var result gate.FileInfo
-	err := b.withFiles(ctx, args.Session, func(remote sftpclient.Remote) error {
-		info, err := remoteInfo(remote, args.Path, false)
+	err := b.withFiles(ctx, args.Session, args.Path, func(remote sftpclient.Remote, path, encoding string) error {
+		info, err := remoteInfo(remote, path, false)
 		if err != nil {
 			return err
 		}
 		result = agentFileInfo(info)
+		result.Name = charset.DecodeFilename(result.Name, encoding)
 		result.Approximate = sftpclient.IsApproximate(remote)
 		return nil
 	})
@@ -135,8 +147,8 @@ func utf8PageEnd(data []byte, limit int) int {
 
 func (b *agentBackend) ReadRange(ctx context.Context, args tools.FileReadArgs) (gate.FileRange, error) {
 	result := gate.FileRange{Encoding: args.Encoding}
-	err := b.withFiles(ctx, args.Session, func(remote sftpclient.Remote) (operationErr error) {
-		info, err := remoteInfo(remote, args.Path, true)
+	err := b.withFiles(ctx, args.Session, args.Path, func(remote sftpclient.Remote, path, encoding string) (operationErr error) {
+		info, err := remoteInfo(remote, path, true)
 		if err != nil {
 			return err
 		}
@@ -145,7 +157,7 @@ func (b *agentBackend) ReadRange(ctx context.Context, args tools.FileReadArgs) (
 		if args.Tail {
 			result.Offset = max(0, info.Size()-int64(args.MaxBytes))
 		}
-		file, err := remote.Open(args.Path)
+		file, err := remote.Open(path)
 		if err != nil {
 			return err
 		}
@@ -199,12 +211,12 @@ func (b *agentBackend) ReadRange(ctx context.Context, args tools.FileReadArgs) (
 
 func (b *agentBackend) ChecksumFile(ctx context.Context, args tools.FileChecksumArgs) (gate.FileChecksum, error) {
 	result := gate.FileChecksum{Algorithm: args.Algorithm}
-	err := b.withFiles(ctx, args.Session, func(remote sftpclient.Remote) (operationErr error) {
-		before, err := remoteInfo(remote, args.Path, true)
+	err := b.withFiles(ctx, args.Session, args.Path, func(remote sftpclient.Remote, path, encoding string) (operationErr error) {
+		before, err := remoteInfo(remote, path, true)
 		if err != nil {
 			return err
 		}
-		file, err := remote.Open(args.Path)
+		file, err := remote.Open(path)
 		if err != nil {
 			return err
 		}
@@ -221,7 +233,7 @@ func (b *agentBackend) ChecksumFile(ctx context.Context, args tools.FileChecksum
 		if err != nil {
 			return err
 		}
-		after, err := remoteInfo(remote, args.Path, true)
+		after, err := remoteInfo(remote, path, true)
 		if err != nil {
 			return err
 		}
@@ -289,7 +301,7 @@ func (b *agentBackend) execSudo(ctx context.Context, host Host, conn *sshconn.Co
 	if !ok || current.Address != host.Address || current.Port != host.Port || current.User != host.User || current.Credential != host.Credential || current.Auth != host.Auth {
 		return sshconn.ExecResult{}, errors.New("host changed; reconnect before using sudo")
 	}
-	if !b.currentAccess().writes() || !(*b.permitted.Load())[host.CatalogID] {
+	if !b.currentAccess().writes() || !b.view.Load().permitsProtocol(host.CatalogID, protocolSSH) {
 		return sshconn.ExecResult{}, errAgentLowered
 	}
 	var password string
@@ -306,7 +318,7 @@ func (b *agentBackend) execSudo(ctx context.Context, host Host, conn *sshconn.Co
 			}
 		}
 		// The user may revoke access while the keystore is being read.
-		if !b.currentAccess().writes() || !(*b.permitted.Load())[host.CatalogID] {
+		if !b.currentAccess().writes() || !b.view.Load().permitsProtocol(host.CatalogID, protocolSSH) {
 			return sshconn.ExecResult{}, errAgentLowered
 		}
 	}

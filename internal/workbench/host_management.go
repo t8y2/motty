@@ -277,7 +277,7 @@ func (state *State) openEditHostID(id uint32) {
 	if host.isWSL() {
 		state.listWSLDistros()
 	}
-	state.editor.agentAccess = host.isSSH() && state.agentHosts[host.CatalogID]
+	state.editor.agentAccess = host.supportsAgent() && state.agentHosts[host.CatalogID]
 	state.prepareOTPState(host)
 	state.loadExpect(host)
 	state.editor.otpOpen = state.editor.otpSaved || state.editor.appendTOTP
@@ -309,7 +309,7 @@ func (state *State) openCopyHostID(id uint32) {
 	if host.isWSL() {
 		state.listWSLDistros()
 	}
-	state.editor.agentAccess = state.effectiveAgentHostMode() == agentHostModeAll
+	state.editor.agentAccess = host.isSSH() && state.effectiveAgentHostMode() == agentHostModeAll
 	// Duplicating a host does not copy its one-time-code secret.
 	state.editor.appendTOTP = false
 	state.editor.label = text.Editor{}

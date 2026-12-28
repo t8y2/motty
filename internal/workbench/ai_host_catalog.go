@@ -94,7 +94,7 @@ func hostCatalogChanged(previous, edited savedState) bool {
 	return !reflect.DeepEqual(previous.Hosts, edited.Hosts) ||
 		!reflect.DeepEqual(previous.HostGroups, edited.HostGroups) ||
 		!reflect.DeepEqual(previous.Proxies, edited.Proxies) ||
-		!reflect.DeepEqual(previous.AgentHosts, edited.AgentHosts)
+		!reflect.DeepEqual(previous.AgentHosts, edited.AgentHosts) || !reflect.DeepEqual(previous.AgentFTPHosts, edited.AgentFTPHosts)
 }
 
 func (state *State) hostCatalogConnected(catalogID string) bool {
@@ -166,7 +166,7 @@ func (state *State) applyEditedHostCatalog(edited savedState, oldHosts []Host) {
 			Pinned: entry.Pinned, Order: max(0, entry.Order), HostGap: max(0, entry.HostGap),
 		})
 	}
-	state.agentHosts = agentHostSet(edited.AgentHosts)
+	state.agentHosts = edited.agentPermissions()
 	state.restoreProxies(edited.Proxies)
 	state.hostDataChanged()
 }

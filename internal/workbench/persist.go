@@ -346,10 +346,11 @@ type savedState struct {
 	HostGroups                 []savedHostGroup     `json:"host_groups,omitempty"`
 	WorkspaceTemplates         []WorkspaceTemplate  `json:"workspace_templates,omitempty"`
 	IdentityFiles              []string             `json:"identity_files,omitempty"`
-	// AgentHosts are the catalog ids of the hosts an agent may use without a
-	// window. AgentHostMode records the last bulk choice and the default for new
-	// hosts. Both belong to this computer, not to the hosts that sync.
+	// Grants are device-local. Keep FTP grants separate so that a synced
+	// protocol edit cannot turn a file-only grant into an SSH grant.
+	// AgentHostMode supplies a default only for new SSH hosts.
 	AgentHosts    []string       `json:"agent_hosts,omitempty"`
+	AgentFTPHosts []string       `json:"agent_ftp_hosts,omitempty"`
 	AgentHostMode string         `json:"agent_host_mode,omitempty"`
 	Forwards      []savedForward `json:"forwards,omitempty"`
 	// ForwardBindAddresses holds the listener address of forwards whose bind
@@ -1140,19 +1141,24 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 	// A host that is gone takes its opening with it: a host added later at the
 	// same address must not come back already open to agents.
 	if len(state.agentHosts) > 0 {
-		sshHostIDs := make(map[string]struct{}, len(state.hosts))
+		agentHostIDs := make(map[string]struct{}, len(state.hosts))
 		for _, host := range state.hosts {
-			if host.isSSH() {
-				sshHostIDs[host.CatalogID] = struct{}{}
+			if host.supportsAgent() {
+				agentHostIDs[host.CatalogID] = struct{}{}
 			}
 		}
 		for id := range state.agentHosts {
-			if _, ok := sshHostIDs[id]; !ok {
+			if _, ok := agentHostIDs[id]; !ok {
 				delete(state.agentHosts, id)
 			}
 		}
 		for _, host := range state.hosts {
-			if state.agentHosts[host.CatalogID] {
+			if !state.agentHosts[host.CatalogID] {
+				continue
+			}
+			if host.Protocol == protocolFTP {
+				saved.AgentFTPHosts = append(saved.AgentFTPHosts, host.CatalogID)
+			} else {
 				saved.AgentHosts = append(saved.AgentHosts, host.CatalogID)
 			}
 		}
@@ -1701,7 +1707,7 @@ func (state *State) restoreLocal(saved savedState) {
 		state.sftpPanelWidth = saved.SFTPPanelWidth
 	}
 	state.restoreIdentities(saved.IdentityFiles)
-	state.agentHosts = agentHostSet(saved.AgentHosts)
+	state.agentHosts = saved.agentPermissions()
 	state.agentHostMode = agentHostModeFromSaved(saved.AgentHostMode)
 	state.restoreSync(saved.Sync)
 	state.syncScope = newSyncScope(saved.SyncExcluded)

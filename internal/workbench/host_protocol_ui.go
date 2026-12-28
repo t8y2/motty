@@ -427,6 +427,9 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				if editor.ftpMode == ftpclient.TLSOff {
 					ui.Text(tools.FTPPlaintext).Color(ui.PageTheme().Warning).Height(24)
 				}
+				if !browserPlatform() {
+					state.declareDialogCheck(hitDialogAgentAccess, tools.AgentAccess, editor.agentAccess, 0, dialogRowGap)
+				}
 			}
 		case protocolWeb:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
@@ -1202,6 +1205,9 @@ const (
 
 func (state *State) hostEndpointHeight(otp float32) float32 {
 	height := float32(state.hostEndpointRows() * hostFormRowHeight)
+	if state.editor.protocol == protocolFTP && !browserPlatform() {
+		height += dialogCheckHeight + dialogRowGap
+	}
 	if state.editor.protocol == protocolFTP && state.editor.ftpMode == ftpclient.TLSOff {
 		height += 24
 	}
