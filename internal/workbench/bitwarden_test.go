@@ -377,3 +377,34 @@ func TestBitwardenDisconnectCancelsLookupAndIgnoresIt(t *testing.T) {
 		t.Fatalf("a stale lookup sent passwords after the disconnect: %v", fake.passwords)
 	}
 }
+
+func TestBitwardenStoppedUnlockIgnoresItsLateResult(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	started := make(chan struct{})
+	release := make(chan struct{})
+	original := bitwardenUnlockCLI
+	t.Cleanup(func() { bitwardenUnlockCLI = original })
+	bitwardenUnlockCLI = func(ctx context.Context, masterPassword string) (string, error) {
+		close(started)
+		<-release
+		return "", errors.New("context canceled")
+	}
+	state.startBitwardenUnlock(&Session{ID: 1}, "master")
+	<-started
+	state.stopBitwardenUnlock()
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		state.drainAI()
+		if state.bitwarden.unlockError != "" {
+			t.Fatalf("a cancelled unlock wrote its error: %q", state.bitwarden.unlockError)
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if state.bitwarden.unlockBusy || state.bitwarden.unlockSession != 0 {
+		t.Fatalf("unlock state after late result: busy=%v session=%d", state.bitwarden.unlockBusy, state.bitwarden.unlockSession)
+	}
+}

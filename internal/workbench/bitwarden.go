@@ -38,6 +38,7 @@ type bitwardenState struct {
 	unlockError    string
 	unlockCancel   context.CancelFunc
 	unlockSession  uint32
+	unlockSerial   uint64
 	unlockFormOpen bool
 	lookups        map[uint32]*bitwardenLookup
 }
@@ -379,10 +380,15 @@ func (state *State) startBitwardenUnlock(session *Session, masterPassword string
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), bitwardenTimeout)
 	state.bitwarden.unlockCancel = cancel
+	state.bitwarden.unlockSerial++
+	serial := state.bitwarden.unlockSerial
 	go func() {
 		defer cancel()
 		session, err := bitwardenUnlockCLI(ctx, masterPassword)
 		state.aiPost(func(state *State) {
+			if state.bitwarden.unlockSerial != serial {
+				return // a cancelled or superseded unlock's late result
+			}
 			state.bitwarden.unlockCancel = nil
 			state.bitwarden.unlockBusy = false
 			state.bitwarden.unlockSession = 0
@@ -404,6 +410,7 @@ func (state *State) stopBitwardenUnlock() {
 		state.bitwarden.unlockCancel()
 		state.bitwarden.unlockCancel = nil
 	}
+	state.bitwarden.unlockSerial++
 	state.bitwarden.unlockBusy = false
 	state.bitwarden.unlockSession = 0
 }
