@@ -636,6 +636,7 @@ type Session struct {
 	pendingCredentialHostID uint32
 	pendingCredentialID     string
 	passwordSaveChoice      passwordSaveChoice
+	redialPassword          sshRedialPassword
 	term                    *terminal
 	// transfer is this terminal's ZMODEM or X/YMODEM transfer. Each session has
 	// its own: the protocol uses that shell's bytes, so another tab can transfer

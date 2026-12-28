@@ -2099,6 +2099,10 @@ func bannerLines(banner string) []string {
 // as the target's. Prompt is the published question; exchange is the
 // authentication exchange that question belongs to.
 func (state *State) adoptAuthPrompt(session *Session, status sshconn.Status) {
+	switch status.Phase {
+	case sshconn.PhaseConnected, sshconn.PhaseClosed, sshconn.PhaseFailed:
+		session.redialPassword = sshRedialPassword{}
+	}
 	if status.Endpoint.Host != "" && (status.Endpoint != session.endpoint || status.EndpointRole != session.role) {
 		session.factorAccepted = false
 		session.seenExchange = 0
