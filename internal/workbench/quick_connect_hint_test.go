@@ -249,7 +249,42 @@ func TestQuickConnectHintPreviewMatchesFilterAndEnterRules(t *testing.T) {
 		}
 	})
 
-	t.Run("plain search word with visible matches does not preview or dial bare host on Enter", func(t *testing.T) {
+	t.Run("group-only filter with connectionAll hides out-of-group hosts from preview and connect", func(t *testing.T) {
+		_, options := newWorld(t)
+		state := newTestState(t, options)
+		state.hosts = []Host{
+			{ID: 1, Label: "Alpha", Address: "192.0.2.10", Port: 22, User: "ops", Protocol: protocolSSH, Group: "TeamA"},
+			{ID: 2, Label: "Beta", Address: "192.0.2.20", Port: 22, User: "ops", Protocol: protocolSSH, Group: "TeamB"},
+		}
+		state.indexHosts()
+		state.refreshHostGroups()
+		state.visible = nil
+		state.hostFilterOn = true
+		state.hostFilter = "TeamA"
+		state.hostSearchType = connectionAll
+		state.hostSearchTag = ""
+		state.syncVisible()
+
+		for _, q := range []string{"Beta", "192.0.2.20", "ops@192.0.2.20", "ssh://ops@192.0.2.20"} {
+			state.status = ""
+			state.clearSearch()
+			state.search.Insert(q)
+			state.syncVisible()
+			if preview := state.hostsPageQuickConnectPreview(); preview.canConnect || preview.isTemporary {
+				t.Fatalf("query %q hidden by group-only filter should not preview as connectable: %+v", q, preview)
+			}
+			canvas, _ := paintedTexts(state)
+			if _, ok := hitByID(canvas, hitConnectEmpty); ok {
+				t.Fatalf("query %q hidden by group-only filter should not render hitConnectEmpty", q)
+			}
+			state.Click(hitConnect)
+			if len(state.sessions) != 0 || state.status != state.messages.NoMatches {
+				t.Fatalf("Connect click on group-hidden query %q opened sessions=%d status=%q, want 0 and NoMatches", q, len(state.sessions), state.status)
+			}
+		}
+	})
+
+	t.Run("plain search word with visible matches keeps toolbar Connect and Enter consistent", func(t *testing.T) {
 		_, options := newWorld(t)
 		state := newTestState(t, options)
 		typeSearch(state, "Prod")
@@ -260,14 +295,21 @@ func TestQuickConnectHintPreviewMatchesFilterAndEnterRules(t *testing.T) {
 			t.Fatalf("plain search word with matches should not preview as connectable: %+v", preview)
 		}
 
-		// Enter on hitSearch should connect the selected visible host, not an ad-hoc host "Prod".
-		state.selectedHostID = state.hosts[state.visible[0]].ID
-		state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitSearch})
-		if len(state.sessions) != 1 {
-			t.Fatalf("sessions after Enter = %d, want 1", len(state.sessions))
+		wantHost := state.hosts[state.visible[0]]
+		// Toolbar Connect button must match Enter: open the selected saved host, not a temporary host named "Prod".
+		state.selectedHostID = wantHost.ID
+		state.Click(hitConnect)
+		if len(state.sessions) != 1 || state.sessions[0].host.ID != wantHost.ID || state.sessions[0].host.Address == "Prod" {
+			t.Fatalf("toolbar Connect on 'Prod' opened %+v, want saved host %+v", state.sessions, wantHost)
 		}
-		if state.sessions[0].host.Address == "Prod" {
-			t.Fatalf("Enter dialed plain search word as bare host: %+v", state.sessions[0].host)
+
+		// Enter on hitSearch follows the same path.
+		state.sessions = nil
+		state.activeSection = sectionHosts
+		state.selectedHostID = wantHost.ID
+		state.Key(gfx.KeyEvent{Key: gfx.KeyEnter, Target: hitSearch})
+		if len(state.sessions) != 1 || state.sessions[0].host.ID != wantHost.ID || state.sessions[0].host.Address == "Prod" {
+			t.Fatalf("Enter on 'Prod' opened %+v, want saved host %+v", state.sessions, wantHost)
 		}
 	})
 }

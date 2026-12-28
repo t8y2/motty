@@ -93,7 +93,7 @@ func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType
 	hiddenMatch := false
 	for _, host := range state.hosts {
 		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
-			if (kind != connectionAll && scope != nil && !scope(host)) || (tag != "" && !matchesHostTag(host.Tags, tag)) {
+			if (scope != nil && !scope(host)) || (tag != "" && !matchesHostTag(host.Tags, tag)) {
 				hiddenMatch = true
 				continue
 			}
@@ -112,7 +112,7 @@ func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType
 	if err != nil || (!allowBareHost && !looksLikeConnectionTarget(query, parsed)) {
 		return quickConnectPreview{}
 	}
-	var allowed func(Host) bool
+	allowed := state.parsedConnectionScope(kind, scope, tag, parsed.explicitProtocol)
 	if kind != connectionAll && !parsed.explicitProtocol {
 		if protocol, terminal, ok := kind.quickConnectTarget(); ok {
 			parsed.protocol = protocol
@@ -122,9 +122,6 @@ func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType
 				parsed.port = Host{Protocol: protocol}.defaultPort()
 			}
 		}
-		allowed = scope
-	} else if tag != "" {
-		allowed = func(host Host) bool { return matchesHostTag(host.Tags, tag) }
 	}
 	endpointHidden := false
 	for _, host := range state.hosts {
@@ -168,6 +165,50 @@ func (state *State) inspectQuickConnectQuery(raw string, kind hostConnectionType
 	}
 }
 
+// parsedConnectionScope returns the host filter applied when matching a parsed
+// target against saved hosts. When the user named an explicit protocol under a
+// specific connection-type filter, the explicit protocol overrides the type
+// filter while keeping tag/group scope intact; otherwise the full scope applies.
+func (state *State) parsedConnectionScope(kind hostConnectionType, scope func(Host) bool, tag string, explicitProtocol bool) func(Host) bool {
+	if !explicitProtocol || kind == connectionAll {
+		return scope
+	}
+	if tag != "" {
+		return func(host Host) bool { return matchesHostTag(host.Tags, tag) }
+	}
+	return nil
+}
+
+// hostsPageVisibleHostCount returns how many saved hosts pass both the search
+// box filters (state.visible) and the active group filter (state.inHostFilter).
+func (state *State) hostsPageVisibleHostCount() int {
+	if !state.hostFilterOn {
+		return len(state.visible)
+	}
+	count := 0
+	for _, index := range state.visible {
+		if state.inHostFilter(state.hosts[index]) {
+			count++
+		}
+	}
+	return count
+}
+
+// submitHostsPageSearch executes the hosts page's search/connect action using
+// the same scoped target decision shared by the preview, toolbar Connect
+// button, empty-state quick-connect button, and Enter in hitSearch.
+func (state *State) submitHostsPageSearch() {
+	if state.typedQuery() == "" {
+		state.connectSelectedHost()
+		return
+	}
+	if state.hostsPageQuickConnectPreview().canConnect || state.hostsPageVisibleHostCount() == 0 {
+		state.connectTyped()
+		return
+	}
+	state.connectSelectedHost()
+}
+
 // hostsPageQuickConnectPreview evaluates the hosts page's search query under
 // its active connection-type, group, and tag filters.
 func (state *State) hostsPageQuickConnectPreview() quickConnectPreview {
@@ -176,7 +217,7 @@ func (state *State) hostsPageQuickConnectPreview() quickConnectPreview {
 		state.hostSearchType,
 		state.matchesSearchScope,
 		state.hostSearchTag,
-		len(state.visible) == 0,
+		state.hostsPageVisibleHostCount() == 0,
 	)
 }
 
@@ -408,7 +449,7 @@ func (state *State) clickQuickConnectHint(id gfx.ID) bool {
 	}
 	switch id {
 	case hitConnectEmpty:
-		state.connectTyped()
+		state.submitHostsPageSearch()
 		return true
 	case hitHostsPanelQuickConnect, hitHostsPanelConnectEmpty:
 		panel := &state.hostsPanel

@@ -2976,7 +2976,7 @@ func (state *State) click(id gfx.ID, feedback bool) {
 				state.chrome.quickConnectHintIndex = 0
 			}
 		} else {
-			state.connectTyped()
+			state.submitHostsPageSearch()
 		}
 	case id == hitAddHost || id == hitAddHostEmpty:
 		state.openHostDialog()
@@ -3588,7 +3588,7 @@ func (state *State) connectQuery(query string, kind hostConnectionType, scope fu
 	hiddenMatch := false
 	for _, host := range state.hosts {
 		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
-			if (kind != connectionAll && !scope(host)) || !matchesHostTag(host.Tags, tag) {
+			if (scope != nil && !scope(host)) || !matchesHostTag(host.Tags, tag) {
 				hiddenMatch = true
 				continue
 			}
@@ -3615,6 +3615,7 @@ func (state *State) connectQuery(query string, kind hostConnectionType, scope fu
 		state.showActionWarning(state.messages.Connect, state.messages.ActionFeedback.InvalidConnection)
 		return
 	}
+	allowed := state.parsedConnectionScope(kind, scope, tag, parsed.explicitProtocol)
 	if kind != connectionAll && !parsed.explicitProtocol {
 		parsed.quickConnect = false
 		if protocol, terminal, ok := kind.quickConnectTarget(); ok {
@@ -3626,12 +3627,12 @@ func (state *State) connectQuery(query string, kind hostConnectionType, scope fu
 			}
 			parsed.quickConnect = true
 		}
-		state.connectParsedInScope(parsed, scope, false)
+		state.connectParsedInScope(parsed, allowed, false)
 		return
 	}
 	parsed.quickConnect = true
-	if tag != "" {
-		state.connectParsedInScope(parsed, func(host Host) bool { return matchesHostTag(host.Tags, tag) }, false)
+	if allowed != nil {
+		state.connectParsedInScope(parsed, allowed, false)
 		return
 	}
 	state.connectParsed(parsed)
@@ -5110,18 +5111,7 @@ func (state *State) hostsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	case gfx.KeyEnter:
 		switch {
 		case event.Target == hitSearch:
-			if state.typedQuery() != "" {
-				if state.hostsPageQuickConnectPreview().canConnect || len(state.visible) == 0 {
-					state.connectTyped()
-					return handled, true
-				}
-				state.connectSelectedHost()
-				return handled, true
-			}
-			// The window opens with the keyboard in this box, so an empty box
-			// keeps the old no-focus meaning: connect the selected host,
-			// provided the search box has not hidden it.
-			state.connectSelectedHost()
+			state.submitHostsPageSearch()
 			return handled, true
 		case state.isHostRow(event.Target):
 			host, _ := state.hostForRow(event.Target)
