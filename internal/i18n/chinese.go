@@ -369,7 +369,7 @@ var ChineseMessages = Messages{
 		EmptyTitle:     "未找到已保存主机",
 		EmptySubFmt:    "按 Enter 或点击下方按钮直接发起 %s 临时连接",
 		EmptyActionFmt: "临时连接 %s",
-		DescSSH:        "默认 22 端口，可省略 ssh 直接输入 user@ip",
+		DescSSH:        "SSH 默认端口：22",
 		DescSSHPort:    "指定自定义端口",
 		DescSFTP:       "直接打开 SFTP 文件会话",
 		DescTelnet:     "Telnet 终端连接",

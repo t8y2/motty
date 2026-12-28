@@ -369,7 +369,7 @@ var TraditionalMessages = Messages{
 		EmptyTitle:     "找不到已儲存的主機",
 		EmptySubFmt:    "按 Enter 或點擊下方按鈕直接發起 %s 臨時連線",
 		EmptyActionFmt: "臨時連線 %s",
-		DescSSH:        "預設 22 連接埠，可省略 ssh 直接輸入 user@ip",
+		DescSSH:        "SSH 預設連接埠：22",
 		DescSSHPort:    "指定自訂連接埠",
 		DescSFTP:       "直接開啟 SFTP 檔案工作階段",
 		DescTelnet:     "Telnet 終端機連線",

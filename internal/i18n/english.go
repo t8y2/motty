@@ -369,7 +369,7 @@ var EnglishMessages = Messages{
 		EmptyTitle:     "No saved host matches",
 		EmptySubFmt:    "Press Enter or click below to open a temporary %s connection",
 		EmptyActionFmt: "Quick connect %s",
-		DescSSH:        "Default port 22; ssh prefix is optional",
+		DescSSH:        "Default SSH port: 22",
 		DescSSHPort:    "Connect with a custom port",
 		DescSFTP:       "Open an SFTP file session directly",
 		DescTelnet:     "Open a Telnet terminal session",
