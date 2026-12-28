@@ -4634,6 +4634,7 @@ var russianMessages = Messages{
 	CopyConnectionName:                        "Копировать имя подключения",
 	CopyCommandBlock:                          "Копировать команду и её вывод",
 	CopySessionID:                             "Копировать ID сеанса",
+	CopySSHConnectionInfo:                     "Копировать данные подключения SSH",
 	CopyConnectionInfoWithPassword:            "Копировать данные подключения (с паролем)",
 	CopyPassword:                              "Копировать пароль",
 	CopyInfoFieldName:                         "Имя",
