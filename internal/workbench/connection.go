@@ -2249,8 +2249,9 @@ func (state *State) closeModal() {
 		state.lockUI.formCount = 0
 		state.lockUI.error = ""
 	}
-	returnToPicker := state.commandPalette.returnToPicker &&
-		(state.modal == modalSnippetDelete || state.modal == modalSnippetMoveGroup || state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
+	returnToPicker := state.modal == modalSnippetVariables && state.snippetPrompt.fillSend ||
+		state.commandPalette.returnToPicker &&
+			(state.modal == modalSnippetDelete || state.modal == modalSnippetMoveGroup || state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
 	returnToRules := state.ruleManager.returning && (state.modal == modalHighlightRule || state.modal == modalAutofillRule || state.modal == modalTriggerRule || state.modal == modalDeleteRule)
 	returnToSnippetGroups := state.snippetGroups.returning && (state.modal == modalSnippetGroupRename || state.modal == modalSnippetGroupDelete)
 	// A dialog the manage list opened (a profile's, a tag's form or delete)

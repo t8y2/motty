@@ -29,7 +29,9 @@ func (state *State) snippetPickerTreeChanges() {
 	}
 	if row, ok := picker.state.Chosen(); ok {
 		palette.selected = row
-		state.executeCommandPalette(row)
+		// Finish dispatching the tree click before the selected command
+		// moves focus to the draft or replaces this dialog.
+		ui.After(func() { state.executeCommandPalette(row) })
 		return
 	}
 	if move, ok := picker.state.Dropped(); ok && state.snippetPickerTreeCanDrop(move.From, move.To, move.Where) {

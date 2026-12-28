@@ -225,6 +225,7 @@ type ToolsMessages struct {
 	SendCommandLabel       string
 	SendCommandPlaceholder string
 	SendCommandButton      string
+	SendChooseSnippet      string
 	SendTargetCurrent      string
 	SendTargetAll          string
 	SendTargetChosen       string
