@@ -199,6 +199,13 @@ func (state *State) activeTerminalTools(session *Session, toolList *[maxBarTools
 	verticalDisabled := managed && !state.canSplitActivePane(layoutcore.Vertical)
 	horizontalDisabled := managed && !state.canSplitActivePane(layoutcore.Horizontal)
 	tools = append(tools, barTool{id: hitTerminalSnippets, icon: iconSnippets, hint: state.messages.Tools.SnippetTip, disabled: session.term.shell == nil, style: iconButtonQuiet})
+	if state.terminalToolbarOffers(session, hitComposeToggle) {
+		style := iconButtonQuiet
+		if state.commands.composer.open {
+			style = iconButtonActive
+		}
+		tools = append(tools, barTool{id: hitComposeToggle, icon: iconFilePen, hint: state.messages.Tools.CommandInput, style: style})
+	}
 	tools = append(tools, barTool{id: hitPaneSplitVertical, icon: iconRows2, hint: state.messages.PaneSplitVertical, disabled: verticalDisabled, style: iconButtonQuiet, groupEnd: !inSplit})
 	tools = append(tools, barTool{id: hitPaneSplitHorizontal, icon: iconColumns2, hint: state.messages.PaneSplitHorizontal, disabled: horizontalDisabled, style: iconButtonQuiet})
 	// The broadcast entry follows the toolbar settings in every tab, as the
@@ -472,10 +479,7 @@ func (state *State) declarePaneBar(width float32, title, status string, session 
 				ui.Icon(mark).Size(14, 14).Color(tint)
 			})
 		}
-		titleColor := pal.muted
-		if active {
-			titleColor = pal.text
-		}
+		titleColor := paneTitleColor(session, pal, active)
 		ui.Text(title).FontSize(barTitleSize).Weight(gfx.WeightSemibold).Color(titleColor).LineHeight(22).
 			Ellipsis().Grow(1).Shrink(1).MinWidth(0).MarginSides(0, gap, 0, 0)
 		state.declareLatencyTag(session)
@@ -561,6 +565,11 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	t.expireSync()
 	cols, rows := t.presentedSize()
 	cellWidth, cellHeight := state.cellWidth, state.cellHeight
+	pane := geometry
+	if t.presentedClip() > 0 {
+		geometry = t.viewGeometry(geometry, cellHeight)
+		rows++
+	}
 	cursor := t.presentedCursor()
 	composing := t.preedit.Composing
 	predCaretX, predicting := t.prediction.caretX(state.now())
@@ -646,7 +655,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	}
 
 	// A find scan deferred by the refresh interval gets the frame that runs it.
-	if t.find.pending {
+	if t.find.scanning {
+		canvas.RequestFrameIn(0)
+	} else if t.find.pending {
 		delay := terminalFindRefreshInterval
 		if t.find.lastScan > 0 {
 			delay = max(terminalFindRefreshInterval-(state.now()-t.find.lastScan), 0)
@@ -676,7 +687,11 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 		t.rowIDs = t.rowIDs[:rows]
 	}
 	firstMatch := 0
-	finding := t.sync == nil && t.find.open && len(t.find.matches) > 0
+	var matches []term.SearchMatch
+	if t.sync == nil && t.find.open {
+		matches = t.find.paintMatches(t)
+	}
+	finding := len(matches) > 0
 	var findInk, findBackground gfx.Color
 	if finding {
 		findInk, findBackground = state.findHighlightColors(false)
@@ -749,7 +764,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 			if t.commandBlocksActive() {
 				lineIndex = commandRow.retained
 			}
-			firstMatch = state.paintTerminalMatches(canvas, t.find.matches, t.find.active, geometry, row, lineIndex, firstMatch, findInk, findBackground, cellSpan{})
+			firstMatch = state.paintTerminalMatches(canvas, matches, t.find.active, geometry, row, lineIndex, firstMatch, findInk, findBackground, cellSpan{})
 		} else if len(selectionMatches) > 0 {
 			from, to, _ := t.selection.span(t.presentedLineNumber(row), line, cols)
 			lineIndex := baseLine + row
@@ -833,7 +848,7 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 				if t.commandBlocksActive() {
 					lineIndex = t.presentedRetainedIndex(row)
 				}
-				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, &t.find, lineIndex, cols, firstMatch, findInk)
+				t.find.paintRuns, firstMatch = terminalFindRuns(t.find.paintRuns, entry, matches, lineIndex, cols, firstMatch, findInk)
 				if len(t.find.paintRuns) != 0 {
 					runs = t.find.paintRuns
 				}
@@ -917,9 +932,9 @@ func (state *State) paintGridBody(canvas *gfx.Canvas, session *Session, geometry
 	canvas.Unclip()
 
 	if declareHit {
-		canvas.HitWithOptions(id, geometry.area, t.accessibleName(state.messages.LabelTerminalFmt, session.Address), gfx.HitOptions{
+		canvas.HitWithOptions(id, pane.area, t.accessibleName(state.messages.LabelTerminalFmt, session.Address), gfx.HitOptions{
 			Role: gfx.RoleTerminal, Cursor: t.pointerCursor(), Autofocus: session.ID == state.activeSessionID,
-			TextSelection: t.accessibleSelection(geometry, cellWidth, cellHeight, sensitive),
+			TextSelection: t.accessibleSelection(pane, cellWidth, cellHeight, sensitive),
 		})
 	}
 	if hintShown {

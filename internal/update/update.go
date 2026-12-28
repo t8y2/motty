@@ -219,6 +219,7 @@ const (
 	PackageArchive Package = iota
 	PackageDeb
 	PackagePortable
+	PackageRPM
 )
 
 // Source is where an installation reads releases and packages from.
@@ -261,12 +262,12 @@ const cnbReleases = "https://cnb.cool/dbxio.com/motty/-/releases/download/"
 
 // CheckPackage selects the package matching the installation on this machine.
 // It prefers the signed Viva feed, which is where patches and the one trust
-// root live; the mirror feed stays for a .deb (the Viva feed has no Debian
-// asset) and for the migration window, when the Viva feed is not published yet
-// or cannot be reached. Each feed gets its own attempt timeout: a stalled Viva
-// feed must not spend the time the mirror or GitHub fallback needs.
+// root live; the mirror feed stays for a .deb or .rpm (the Viva feed has no
+// Debian or RPM asset) and for the migration window, when the Viva feed is not
+// published yet or cannot be reached. Each feed gets its own attempt timeout: a
+// stalled Viva feed must not spend the time the mirror or GitHub fallback needs.
 func CheckPackage(ctx context.Context, client *http.Client, goos, goarch string, pkg Package) (Release, error) {
-	if pkg != PackageDeb {
+	if pkg != PackageDeb && pkg != PackageRPM {
 		attempt, cancel := context.WithTimeout(ctx, feedAttemptTimeout)
 		release, err := checkVivaPackageAt(attempt, client, VivaFeed, []string{VivaPublicKey}, goos, goarch, pkg)
 		cancel()
@@ -281,10 +282,11 @@ func CheckPackage(ctx context.Context, client *http.Client, goos, goarch string,
 // same signed feed from the CNB copy and points the package at the CNB release.
 // When that copy cannot answer, the official feeds still decide, so a mirror
 // that is not published yet never makes updates impossible; the returned error
-// is then the CNB one, because that is the source the user chose. A .deb has no
-// asset in the signed feed, so it keeps the official path whatever the source.
+// is then the CNB one, because that is the source the user chose. A .deb or
+// .rpm has no asset in the signed feed, so it keeps the official path whatever
+// the source.
 func CheckPackageFrom(ctx context.Context, client *http.Client, goos, goarch string, pkg Package, source Source) (Release, error) {
-	if source != SourceCNB || pkg == PackageDeb {
+	if source != SourceCNB || pkg == PackageDeb || pkg == PackageRPM {
 		return CheckPackage(ctx, client, goos, goarch, pkg)
 	}
 	attempt, cancel := context.WithTimeout(ctx, feedAttemptTimeout)
@@ -343,16 +345,9 @@ func patchFileName(rawURL string) string {
 
 // cnbAssetName is the name the release's asset has on CNB, which is the name
 // the release published: the stable name with the version in it, and the .deb
-// naming the architecture instead.
+// and .rpm naming the architecture and release instead.
 func cnbAssetName(version, goos, goarch string, pkg Package) string {
-	stable := StableNamePackage(goos, goarch, pkg)
-	if stable == "" || version == "" {
-		return ""
-	}
-	if pkg == PackageDeb {
-		return "motty_" + version + "_" + goarch + ".deb"
-	}
-	return strings.Replace(stable, "motty-", "motty-"+version+"-", 1)
+	return VersionedNamePackage(version, goos, goarch, pkg)
 }
 
 // checkVivaPackageAt reads a Viva feed. The feed URL and keys are parameters so
@@ -627,21 +622,65 @@ func StableName(goos, goarch string) string {
 	return ""
 }
 
-// StableNamePackage names a DEB only for the architectures we publish.
+// StableNamePackage names the stable mirror name of a package format, only for
+// the platforms and architectures we publish.
 func StableNamePackage(goos, goarch string, pkg Package) string {
-	if pkg == PackagePortable {
+	switch pkg {
+	case PackagePortable:
 		if goos == "windows" && (goarch == "arm64" || goarch == "amd64") {
 			return "motty-windows-" + goarch + ".zip"
 		}
 		return ""
-	}
-	if pkg == PackageDeb {
+	case PackageDeb:
 		if goos == "linux" && (goarch == "arm64" || goarch == "amd64") {
 			return "motty_" + goarch + ".deb"
 		}
 		return ""
+	case PackageRPM:
+		if arch := rpmArch(goarch); goos == "linux" && arch != "" {
+			return "motty-" + arch + ".rpm"
+		}
+		return ""
 	}
 	return StableName(goos, goarch)
+}
+
+// VersionedNamePackage names the release asset of a package format for a
+// version, or "" when the platform, architecture or version is not published.
+func VersionedNamePackage(version, goos, goarch string, pkg Package) string {
+	if version == "" {
+		return ""
+	}
+	switch pkg {
+	case PackageDeb:
+		if StableNamePackage(goos, goarch, pkg) == "" {
+			return ""
+		}
+		return "motty_" + version + "_" + goarch + ".deb"
+	case PackageRPM:
+		arch := rpmArch(goarch)
+		if goos != "linux" || arch == "" {
+			return ""
+		}
+		return "motty-" + version + "-1." + arch + ".rpm"
+	default:
+		stable := StableNamePackage(goos, goarch, pkg)
+		if stable == "" {
+			return ""
+		}
+		return strings.Replace(stable, "motty-", "motty-"+version+"-", 1)
+	}
+}
+
+// rpmArch is the architecture name RPM packages use for a Go architecture.
+func rpmArch(goarch string) string {
+	switch goarch {
+	case "amd64":
+		return "x86_64"
+	case "arm64":
+		return "aarch64"
+	}
+	return ""
 }
 
 const maxAssetBytes = 1 << 29
@@ -717,10 +756,7 @@ func latestMirrorPackage(ctx context.Context, client *http.Client, feed, goos, g
 			release.PlatformPackageChecked = false
 			break
 		}
-		name := strings.Replace(stable, "motty-", "motty-"+body.Version+"-", 1)
-		if pkg == PackageDeb {
-			name = "motty_" + body.Version + "_" + goarch + ".deb"
-		}
+		name := VersionedNamePackage(body.Version, goos, goarch, pkg)
 		pinned := url.URL{Scheme: "https", Host: base.Host, Path: "/releases/" + body.Tag + "/" + name}
 		release.Asset = Asset{
 			Name: name, URL: pinned.String(), SHA256: file.SHA256, Size: file.Size,
@@ -737,6 +773,8 @@ func packageFormat(goos string, pkg Package) string {
 	switch {
 	case pkg == PackageDeb:
 		return vivaupdate.FormatDeb
+	case pkg == PackageRPM:
+		return vivaupdate.FormatRPM
 	case pkg == PackagePortable:
 		return vivaupdate.FormatZIP
 	case goos == "darwin":

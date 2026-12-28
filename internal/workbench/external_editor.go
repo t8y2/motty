@@ -16,11 +16,17 @@ import (
 type ExternalEditor string
 
 const (
+	editorMotty  ExternalEditor = "motty"
 	editorNone   ExternalEditor = ""
 	editorVSCode ExternalEditor = "vscode"
 	editorZed    ExternalEditor = "zed"
 	editorCustom ExternalEditor = "custom"
 )
+
+// savedSystemEditor is written when Default editor is the system application.
+// An empty saved value is the pre-Motty default and migrates to Motty so an
+// upgrade does not start opening remote files outside Motty.
+const savedSystemEditor = "system"
 
 // editorInfo is how a folder is handed to one editor: the URL scheme the editor
 // registers, what follows it for a folder on a server (up to the authority the
@@ -49,9 +55,12 @@ func editorByID(id ExternalEditor) (editorInfo, bool) {
 	return editorInfo{}, false
 }
 
-// name is how the settings and the menu call this editor: "" for none, and for a
-// value this build does not know.
+// name is how the settings and the menu call this editor: "" for the system
+// application, and for a value this build does not know.
 func (editor ExternalEditor) name(m i18n.ToolsMessages) string {
+	if editor == editorMotty {
+		return m.FilesEditorMotty
+	}
 	if editor == editorCustom {
 		return m.FilesEditorCustom
 	}
@@ -59,6 +68,63 @@ func (editor ExternalEditor) name(m i18n.ToolsMessages) string {
 		return info.label(m)
 	}
 	return ""
+}
+
+// opensRemoteFolder reports whether the more-menu can hand a folder to this
+// editor. Motty and the system application keep that action hidden.
+func (editor ExternalEditor) opensRemoteFolder() bool {
+	return editor == editorVSCode || editor == editorZed || editor == editorCustom
+}
+
+func persistDefaultEditor(editor ExternalEditor) string {
+	if editor == editorNone {
+		return savedSystemEditor
+	}
+	return string(editor)
+}
+
+// migrateDefaultEditor reads a saved Default editor. An omitted value becomes
+// Motty, the new default. Files that already named VS Code, Zed or a custom
+// executable keep that preference, and keep Motty for remote double-clicks
+// until the user chooses Default editor again.
+func migrateDefaultEditor(saved savedState) (ExternalEditor, bool) {
+	raw := ExternalEditor(strings.TrimSpace(saved.DefaultEditor))
+	switch raw {
+	case editorMotty:
+		return editorMotty, true
+	case savedSystemEditor:
+		return editorNone, true
+	case editorNone:
+		if saved.DefaultEditorOpensFiles {
+			return editorNone, true
+		}
+		// The old default was the system application, and remote double-clicks
+		// still opened in Motty. Motty is now the default, so an omitted value
+		// becomes Motty and keeps that double-click behavior.
+		return editorMotty, true
+	default:
+		return raw, saved.DefaultEditorOpensFiles
+	}
+}
+
+func (state *State) restoreDefaultEditor(saved savedState) {
+	state.defaultEditor, state.defaultEditorOpensFiles = migrateDefaultEditor(saved)
+}
+
+func (state *State) chooseDefaultEditor(editor ExternalEditor) {
+	state.defaultEditor = editor
+	state.defaultEditorOpensFiles = true
+}
+
+// remoteDoubleClickOpensExternally is true when a remote file double-click
+// should download the file and hand it to Default editor. Web builds, Motty,
+// and a migrated profile that has not chosen Default editor again stay inside
+// Motty.
+func (state *State) remoteDoubleClickOpensExternally() bool {
+	if browserPlatform() || !state.defaultEditorOpensFiles {
+		return false
+	}
+	return state.defaultEditor != editorMotty
 }
 
 // editorURI is the editor's own URL for a folder: its scheme, then the authority

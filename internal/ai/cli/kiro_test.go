@@ -200,7 +200,7 @@ func kiroUsesMCP(mode string) bool {
 	return false
 }
 
-func newKiroMCP(t *testing.T) (endpoint, token string, listed <-chan struct{}) {
+func newACPMCP(t *testing.T) (endpoint, token string, listed <-chan struct{}) {
 	t.Helper()
 	token = mcp.GenerateToken()
 	signal := make(chan struct{}, 1)
@@ -241,7 +241,7 @@ func runKiroHelperContext(ctx context.Context, t *testing.T, mode, input string,
 	endpoint, token := "http://127.0.0.1:1/mcp", mcp.GenerateToken()
 	var listed <-chan struct{} = make(chan struct{})
 	if kiroUsesMCP(mode) {
-		endpoint, token, listed = newKiroMCP(t)
+		endpoint, token, listed = newACPMCP(t)
 	}
 	var events []llm.Event
 	err := runKiroACP(ctx, base, t.TempDir(), "chat-one", input, sessionName(), endpoint, token, listed, images, func(e llm.Event) { events = append(events, e) })
@@ -382,7 +382,7 @@ func waitKiroFile(t *testing.T, path string) []byte {
 
 func TestKiroACPCancellationStopsTheSessionAndDeletesIt(t *testing.T) {
 	base, record := kiroHelper(t, "cancel")
-	endpoint, token, listed := newKiroMCP(t)
+	endpoint, token, listed := newACPMCP(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
@@ -520,7 +520,7 @@ func TestKiroACPHelper(t *testing.T) {
 				os.Exit(1)
 			}
 			if kiroUsesMCP(mode) {
-				if err := kiroListTools(serverURL, token); err != nil {
+				if err := acpListTools(serverURL, token); err != nil {
 					fmt.Fprintln(os.Stderr, "kiro helper tools/list failed:", err)
 					os.Exit(10)
 				}
@@ -559,7 +559,7 @@ func TestKiroACPHelper(t *testing.T) {
 	}
 }
 
-func kiroListTools(endpoint, token string) error {
+func acpListTools(endpoint, token string) error {
 	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	if err != nil {
 		return err

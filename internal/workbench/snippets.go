@@ -22,9 +22,11 @@ import (
 // are managed on their own page of the sidebar.
 
 type snippet struct {
-	recordID string
-	Name     string
-	Command  string
+	recordID  string
+	BoundHost string // saved host catalog ID, never a session number or a display label
+	Name      string
+	Command   string
+	Note      string // optional description, never sent to the terminal
 	// Group names the group the snippet is listed under; "" is none.
 	Group string
 	// Run presses Enter after sending, so the command runs at once.
@@ -112,6 +114,7 @@ var (
 	// Inline editor controls on the Snippets page.
 	hitSnippetInlineName         = tree.ID(snippetsHits, "snippet-inline-name")
 	hitSnippetInlineCommand      = tree.ID(snippetsHits, "snippet-inline-command")
+	hitSnippetInlineNote         = tree.ID(snippetsHits, "snippet-inline-note")
 	hitSnippetInlineCommandHelp  = tree.ID(snippetsHits, "snippet-inline-command-help")
 	hitSnippetInlineGroup        = tree.ID(snippetsHits, "snippet-inline-group")
 	hitSnippetInlineGroupTrigger = tree.ID(snippetsHits, "snippet-inline-group-trigger")
@@ -135,7 +138,11 @@ var (
 )
 
 type snippetsUI struct {
-	list []snippet
+	// Records load in creation order. Keep this view separate from list, the
+	// manual order shared by the command drawer, picker and management tree.
+	created    map[string]int
+	byCreation []int
+	list       []snippet
 
 	// The page's group state: the groups there are, how many snippets each
 	// names, the list indices visible under the active filter/search, and the
@@ -156,8 +163,9 @@ type snippetsUI struct {
 	sendAt gfx.Point
 	// deleting is the snippet index plus one the delete confirmation asks about;
 	// zero means no confirmation is open.
-	deleting  int
-	moveModal snippetMoveGroupModal
+	deleting        int
+	moveModal       snippetMoveGroupModal
+	quickSaveDialog quickSaveDialog
 
 	// Directory-tree browser state on the Snippets page.
 	tree                ui.TreeState
@@ -224,6 +232,7 @@ type snippetBlankMenu struct {
 type snippetInlineDraft struct {
 	name    string
 	command string
+	note    string
 	error   string
 }
 
@@ -232,6 +241,7 @@ type snippetInlineDraft struct {
 type snippetNewDraft struct {
 	name    string
 	command string
+	note    string
 	snap    snippet
 	error   string
 }
@@ -245,12 +255,18 @@ type snippetInlineEditor struct {
 	loadedSnap     snippet
 	name           text.Editor
 	command        text.Editor
+	note           text.Editor
 	nameForm       ui.FormFieldState
 	nameField      ui.Field
 	nameBound      bool
 	commandArea    dialogArea
+	noteArea       dialogArea
 	groupPicker    components.SingleSelectState
+	groupPopup     gfx.Rect
 	groupSlot      ui.Box
+	hostChoice     string
+	hostChoices    []string
+	hostForm       ui.FormFieldState
 	iconChoice     snippetIcon
 	iconForm       ui.FormFieldState
 	iconIcons      []gfx.Icon
@@ -297,10 +313,17 @@ func cleanSnippetText(value string, limit int) string {
 // become the newline the editor shows, and a control character is dropped
 // because sending it would be a key the user never meant. It keeps the
 // surrounding space: "cd " or "ssh " is sent to be finished by hand, and a
-// leading space keeps a command out of the shell's history.
+// leading space keeps a command out of the shell's history. A tab would be a
+// completion key: one that indents a line is dropped, and one between words
+// becomes the space that keeps them apart.
 func sanitizeSnippetCommand(value string) string {
 	value = strings.ReplaceAll(strings.ReplaceAll(value, "\r\n", "\n"), "\r", "\n")
+	lineStart := true
 	return strings.Map(func(character rune) rune {
+		if character == '\t' && !lineStart {
+			return ' '
+		}
+		lineStart = character == '\n' || lineStart && character == '\t'
 		if character < 0x20 && character != '\n' || character == 0x7f {
 			return -1
 		}
@@ -308,10 +331,10 @@ func sanitizeSnippetCommand(value string) string {
 	}, value)
 }
 
-// cleanSnippetCommand is sanitizeSnippetCommand with a damaged or old state
-// file's oversized command bounded to limit, so one bad record cannot make the
-// editor or the next save carry an arbitrarily large string.
-func cleanSnippetCommand(value string, limit int) string {
+// cleanSnippetMultiline normalizes command or note text. Only an old or
+// damaged state file needs a limit here. New edits are checked as a whole
+// record before saving so they are never silently truncated.
+func cleanSnippetMultiline(value string, limit int) string {
 	value = sanitizeSnippetCommand(value)
 	if limit > 0 && len(value) > limit {
 		value = strings.ToValidUTF8(value[:limit], "")
@@ -461,6 +484,9 @@ func (state *State) swapSnippetOrder(index, target int) {
 // sendSnippet types a snippet into the active terminal, and into the other panes
 // of its tab while the tab is broadcasting.
 func (state *State) sendSnippet(index int) bool {
+	if index >= 0 && index < len(state.snippets.list) && state.snippets.list[index].BoundHost != "" {
+		return state.startBoundSnippet(index, false)
+	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok {
 		state.showActionWarning(state.messages.Tools.SnippetsTitle, state.messages.Tools.StatusSnippetNoTerminal)
@@ -477,6 +503,13 @@ func (state *State) sendSnippet(index int) bool {
 // sendResolvedSnippet types command into session, and into the other panes of its tab
 // while the tab is broadcasting.
 func (state *State) sendResolvedSnippet(entry snippet, command string, session *Session) bool {
+	if entry.BoundHost != "" {
+		return state.openBoundSnippet(entry, command)
+	}
+	return state.deliverSnippet(entry, command, session)
+}
+
+func (state *State) deliverSnippet(entry snippet, command string, session *Session) bool {
 	m := state.messages.Tools
 	if entry.Background {
 		if session == nil || session.conn == nil {
@@ -487,7 +520,7 @@ func (state *State) sendResolvedSnippet(entry snippet, command string, session *
 		return true
 	}
 	if entry.Lines && strings.Contains(command, "\n") {
-		if !state.startPasteQueue(session, splitPasteLines(command), pasteOptions{submitLast: entry.Run, gap: pasteLineGap}) {
+		if !state.startPasteQueue(session, splitPasteLines(command), pasteOptions{submitLast: entry.Run, gap: pasteLineGap, isolated: entry.BoundHost != ""}) {
 			state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
 			return false
 		}
@@ -498,7 +531,7 @@ func (state *State) sendResolvedSnippet(entry snippet, command string, session *
 	if entry.Run {
 		input = append(input, '\r')
 	}
-	if !state.typed(session, input) {
+	if !state.sendPasteInput(session, input, entry.BoundHost != "") {
 		state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
 		return false
 	}
@@ -597,6 +630,10 @@ func (state *State) sendSnippetTo(index int, session *Session) bool {
 func (state *State) sendSnippetFromPage(index int, at gfx.Point) {
 	state.flushInlineSnippetSave()
 	if index < 0 || index >= len(state.snippets.list) {
+		return
+	}
+	if state.snippets.list[index].BoundHost != "" {
+		state.startBoundSnippet(index, true)
 		return
 	}
 	background := state.snippets.list[index].Background

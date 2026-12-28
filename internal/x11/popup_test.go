@@ -342,3 +342,89 @@ func eventsOf(events [][]byte, typ byte, window uint32) int {
 	}
 	return n
 }
+
+// Swing completion lists are managed, undecorated transients. Opening a
+// native window for one deactivates the editor and dismisses the list.
+func TestManagedCompletionPopupKeepsOwnerFocus(t *testing.T) {
+	s, c, log := startNotifyTestServer(t)
+	owner, field, other, popup := c.base|1, c.base|2, c.base|3, c.base|4
+	motif := c.intern("_MOTIF_WM_HINTS")
+	transient := c.intern("WM_TRANSIENT_FOR")
+	c.createTestWindow(owner, 20, 10, 200, 120, 0, 0xff0000)
+	c.createChildWindow(field, owner, 0, 0, 1, 1, maskKeyPress|maskFocusChange)
+	c.createTestWindow(other, 20, 10, 200, 120, 0, 0x0000ff)
+	c.mapTestWindow(field)
+	c.mapTestWindow(owner)
+	c.mapTestWindow(other)
+	c.syncSkippingEvents()
+	log.waitFor(t, Event{Kind: EventMapped, Window: owner})
+	s.SendFocus(owner)
+	c.send(opSetInputFocus, 1, littleEndianWords(field, 0))
+	c.syncSkippingEvents()
+
+	c.createTestWindow(popup, 50, 30, 60, 30, maskButtonPress|maskKeyPress|maskExposure, 0x00ff00)
+	c.changeProperty(0, popup, transient, atomWindow, 32, littleEndianWords(owner))
+	c.changeProperty(0, popup, motif, motif, 32, littleEndianWords(2, 0, 0, 0, 0))
+	c.changeProperty(0, popup, atomWMHints, atomWMHints, 32, littleEndianWords(1, 0))
+	c.mapTestWindow(popup)
+	c.syncSkippingEvents()
+	requirePixel(t, s, owner, 35, 25, 0, 255, 0, "completion list inside owner")
+	log.waitFor(t, Event{Kind: EventUpdated, Window: owner})
+
+	s.SendPointer(owner, 35, 25, 1)
+	s.SendPointer(owner, 35, 25, 0)
+	s.SendKey(owner, 'a', true, false)
+	s.SendKey(owner, 'a', false, false)
+	evs := c.syncSkippingEvents()
+	if findEvent(evs, evButtonPress, popup) == nil || findEvent(evs, evKeyPress, field) == nil ||
+		len(filterEvents(evs, evFocusOut)) != 0 {
+		t.Fatalf("expected popup click and uninterrupted field input, got %v", evs)
+	}
+
+	c.configureTestWindow(popup, configX|configHeight, 110, 50)
+	if len(filterEvents(c.syncSkippingEvents(), evExpose)) == 0 {
+		t.Fatal("resized list did not receive Expose")
+	}
+	requirePixel(t, s, owner, 35, 25, 255, 0, 0, "old list position cleared")
+	requirePixel(t, s, owner, 95, 65, 0, 255, 0, "resized list")
+	s.SendFocus(other)
+	requirePixel(t, s, other, 95, 65, 0, 0, 255, "list must not follow focus")
+	requirePixel(t, s, owner, 95, 65, 0, 255, 0, "list stays with owner")
+	c.unmapTestWindow(popup)
+	c.syncSkippingEvents()
+	requirePixel(t, s, owner, 95, 65, 255, 0, 0, "dismissed list")
+	for _, event := range log.snapshot() {
+		if event.Window == popup && event.Kind == EventMapped {
+			t.Fatal("completion list opened an independent native window")
+		}
+	}
+}
+
+func TestManagedTransientAcceptingFocusStaysIndependent(t *testing.T) {
+	s, c, log := startNotifyTestServer(t)
+	owner, dialog := c.base|1, c.base|2
+	motif := c.intern("_MOTIF_WM_HINTS")
+	transient := c.intern("WM_TRANSIENT_FOR")
+	protocols, takeFocus := c.intern("WM_PROTOCOLS"), c.intern("WM_TAKE_FOCUS")
+	c.createTestWindow(owner, 0, 0, 100, 80, 0, 0xff0000)
+	c.mapTestWindow(owner)
+	c.createTestWindow(dialog, 0, 0, 40, 30, 0, 0x00ff00)
+	c.changeProperty(0, dialog, transient, atomWindow, 32, littleEndianWords(owner))
+	c.changeProperty(0, dialog, motif, motif, 32, littleEndianWords(2, 0, 0, 0, 0))
+	c.changeProperty(0, dialog, atomWMHints, atomWMHints, 32, littleEndianWords(1, 0))
+	c.changeProperty(0, dialog, protocols, atomAtom, 32, littleEndianWords(takeFocus))
+	c.mapTestWindow(dialog)
+	c.sync()
+	log.waitFor(t, Event{Kind: EventMapped, Window: dialog})
+	requirePixel(t, s, owner, 5, 5, 255, 0, 0, "focusable dialog stays separate")
+
+	// A toolkit can change focus policy without unmapping the window.
+	c.changeProperty(0, dialog, protocols, atomAtom, 32, nil)
+	c.sync()
+	log.waitFor(t, Event{Kind: EventUnmapped, Window: dialog})
+	requirePixel(t, s, owner, 5, 5, 0, 255, 0, "non-activating list")
+	c.changeProperty(0, dialog, atomWMHints, atomWMHints, 32, littleEndianWords(1, 1))
+	c.sync()
+	requirePixel(t, s, dialog, 5, 5, 0, 255, 0, "dialog accepts direct input")
+	requirePixel(t, s, owner, 5, 5, 255, 0, 0, "owner uncovered")
+}

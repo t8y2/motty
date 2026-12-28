@@ -180,12 +180,21 @@ type ToolsMessages struct {
 	SnippetNamePlaceholder    string
 	SnippetCommand            string
 	SnippetCommandPlaceholder string
+	SnippetNote               string
+	SnippetNotePlaceholder    string
 	SnippetRun                string
 	SnippetBackground         string
 	SnippetBGRunFmt           string
 	SnippetBGDoneFmt          string
 	SnippetBGFailedFmt        string
 	SnippetShowBarHint        string
+	GlobalLoginCommand        string
+	GlobalLoginDescription    string
+	UseGlobalLogin            string
+	SnippetHost               string
+	SnippetUnbound            string
+	SnippetMissingHost        string
+	SnippetCancelled          string
 	SnippetLines              string
 	SnippetShortcut           string
 	SnippetShortcutNone       string
@@ -216,6 +225,7 @@ type ToolsMessages struct {
 	SendCommandLabel       string
 	SendCommandPlaceholder string
 	SendCommandButton      string
+	SendChooseSnippet      string
 	SendTargetCurrent      string
 	SendTargetAll          string
 	SendTargetChosen       string
@@ -241,8 +251,16 @@ type ToolsMessages struct {
 	// CommandsBarShow is the label of the picker's quiet checkbox for that strip;
 	// CommandsBarHidden is that checkbox's tooltip while unticked. Neither names
 	// the strip: the UI uses the language's own word for saved commands.
-	CommandsBarHidden string
-	CommandsBarShow   string
+	CommandsBarHidden  string
+	CommandsBarShow    string
+	CommandInput       string
+	ShowCommandInput   string
+	ResizeCommandInput string
+	EditAndRun         string
+	LoadDraft          string
+	PinToInput         string
+	UnpinFromInput     string
+	CommandInputHint   string
 	// CommandsPlacement labels the picker's dock control, and
 	// CommandsPlaceBottom / CommandsPlaceSide name its two docks: the strip
 	// under the terminal or the sidebar beside it.
@@ -263,9 +281,14 @@ type ToolsMessages struct {
 	CommandsHideAll string
 	// CommandsNoGroups is the disabled placeholder when no snippet has a group yet.
 	CommandsNoGroups string
-	// The bar's order: the tooltip of its order button, and the three orders that
+	// The bar's order: the tooltip of its order button, and the orders that
 	// button offers.
 	CommandsSortRow     string
+	SaveAsSnippet       string
+	SnippetSaved        string
+	CommandsHostGroup   string
+	CommandsGlobal      string
+	CommandsSortCustom  string
 	CommandsSortCreated string
 	CommandsSortName    string
 	CommandsSortGroup   string
@@ -284,6 +307,8 @@ type ToolsMessages struct {
 	StatusFontSizeFmt               string
 	PaddingRow                      string
 	TerminalBottomRows              string
+	TerminalKeepMargins             string
+	TerminalKeepMarginsDescription  string
 	PaddingCompact                  string
 	PaddingNormal                   string
 	PaddingRoomy                    string
@@ -530,6 +555,7 @@ type ToolsMessages struct {
 	ImportWarningSkippedHostFmt  string // a skipped repeat: its label and address
 	ImportWarningPasswords       string
 	ImportWarningCleartextFmt    string // sessions whose file held readable passwords or keys
+	ImportWarningXshellLoopback  string
 	ImportWarningLoopback        string // a session aimed at 127.0.0.1 / localhost
 	ImportPasswordPreviewTitle   string
 	ImportPasswordPreviewBodyFmt string
@@ -773,6 +799,8 @@ type ToolsMessages struct {
 	FilesFollowSetupCopied          string
 	FilesEditor                     string
 	FilesEditorDescription          string
+	FilesEditorReselect             string
+	FilesEditorMotty                string
 	FilesEditorNone                 string
 	FilesEditorVSCode               string
 	FilesEditorZed                  string
@@ -965,6 +993,7 @@ type ToolsMessages struct {
 	UpdateInstall                        string
 	UpdateInstallDescriptionFmt          string
 	UpdateDebDescriptionFmt              string
+	UpdateRPMDescriptionFmt              string
 	UpdateWhyNotUserInstall              string
 	UpdateWhyNotWritable                 string
 	UpdateWhyTranslocated                string
@@ -1719,6 +1748,13 @@ type ToolsMessages struct {
 	SetEnvField                       string
 	SetEnvPlaceholder                 string
 	ErrSetEnv                         string
+	LoginSnippetField                 string
+	LoginSnippetUnavailable           string
+	LoginSnippetPlaceholder           string
+	LoginSnippetMissing               string
+	LoginSnippetBound                 string
+	LoginSnippetTooLargeFmt           string
+	LoginSnippetNotLoaded             string
 	LoginCommandField                 string
 	LoginCommandPlaceholder           string
 	ErrLoginCommand                   string

@@ -45,6 +45,7 @@ func (state *State) importTriggerContent(data []byte) {
 		return
 	}
 	rules := slices.Clone(state.triggers.rules)
+	needsReview := false
 	var changes []vault.Change
 	for _, entry := range entries {
 		if len(rules) >= trigger.MaxRules {
@@ -60,6 +61,9 @@ func (state *State) importTriggerContent(data []byte) {
 		}
 		rule.ID = "t" + hex.EncodeToString(raw[:])
 		rules = append(rules, rule)
+		if rule.Kind().RequiresImportReview() {
+			needsReview = true
+		}
 		if rule.Kind().NeedsParameter() {
 			changes = append(changes, vault.Change{Name: triggerSecretName(rule), Value: entry.Text})
 		}
@@ -72,6 +76,9 @@ func (state *State) importTriggerContent(data []byte) {
 		}
 	}
 	message := fmt.Sprintf(m.ImportResultFmt, imported, skipped)
+	if needsReview {
+		message = m.ImportReview + " " + message
+	}
 	if skipped > 0 {
 		state.showActionWarning(m.Import, message+" "+m.ImportInvalid)
 	} else {

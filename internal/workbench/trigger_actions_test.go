@@ -121,6 +121,65 @@ func TestTriggerInjectDataDoesNotSendOrRecursivelyTrigger(t *testing.T) {
 	}
 }
 
+func TestTriggerImportedCommandRequiresEnable(t *testing.T) {
+	state, session, _, _ := triggerTestSession(t, "unrelated", "go", false)
+	state.importTriggerContent([]byte(`{"action":"ScriptTrigger","regex":"ready","parameter":"echo ready"}`))
+	if len(state.triggers.rules) != 2 || !state.triggers.rules[0].Enabled || state.triggers.rules[1].Enabled {
+		t.Fatal("only the imported command should be disabled")
+	}
+	if !strings.Contains(state.status, state.messages.Triggers.ImportReview) {
+		t.Fatal("import did not explain how to review disabled commands")
+	}
+	started := make(chan string, 1)
+	state.triggers.commands.run = func(_ context.Context, command string) error {
+		started <- command
+		return nil
+	}
+	match := func() {
+		state.applyOutput(session, []byte("ready\r\n"))
+		state.runTriggers(session)
+	}
+	match()
+	if len(state.triggers.commands.running) != 0 {
+		t.Fatal("matching output launched the disabled command")
+	}
+	state.openTriggerDialog(state.triggers.rules[1])
+	if state.triggers.send.String() != "echo ready" {
+		t.Fatal("imported command unavailable for review")
+	}
+	state.clickTriggerDialog(hitTriggerEnabled)
+	state.clickTriggerDialog(hitTriggerSave)
+	match()
+	select {
+	case command := <-started:
+		if command != "echo ready" {
+			t.Fatalf("command = %q", command)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("enabled command did not run")
+	}
+}
+
+func TestTriggerImportDoesNotWriteToShellOrScreen(t *testing.T) {
+	state, session, shell, _ := triggerTestSession(t, "unrelated", "go", false)
+	state.importTriggerContent([]byte(`[
+		{"action":"SendTextTrigger","regex":"ready","parameter":"go\\r","disabled":false},
+		{"action":"iTermInjectTrigger","regex":"ready","parameter":"INJECTED"},
+		{"action":"iTermSetTitleTrigger","regex":"ready","parameter":"Ready"}
+	]`))
+	if !strings.Contains(state.status, state.messages.Triggers.ImportReview) {
+		t.Fatal("missing review notice for imported terminal input")
+	}
+	state.applyOutput(session, []byte("ready\r\n"))
+	state.runTriggers(session)
+	if shell.typed() != "" || strings.Contains(session.term.screen.Text(), "INJECTED") {
+		t.Fatal("matching output wrote to the terminal without approval")
+	}
+	if session.term.screen.Title() != "Ready" {
+		t.Fatal("unrelated imported title action did not run")
+	}
+}
+
 func TestTriggerCommandRunsInBackgroundAndStopsWithWindow(t *testing.T) {
 	state, session, shell, _ := triggerTestSession(t, "ready", "printf first\nprintf next", false)
 	state.triggers.rules[0].Action = trigger.RunCommand

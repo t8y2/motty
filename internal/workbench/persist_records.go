@@ -205,8 +205,8 @@ func snippetRecordFits(entry snippet, order int) bool {
 // platform, so another platform reads it as its own.
 func (entry snippet) saved(order int) savedSnippet {
 	saved := savedSnippet{
-		RecordID: entry.recordID, Name: entry.Name, Command: entry.Command,
-		Run: entry.Run, Background: entry.Background, Lines: entry.Lines, NoBarHint: entry.NoBarHint,
+		RecordID: entry.recordID, Name: entry.Name, Command: entry.Command, Note: entry.Note,
+		Run: entry.Run, Background: entry.Background, Lines: entry.Lines, NoBarHint: entry.NoBarHint, BoundHost: entry.BoundHost,
 		Group: entry.Group, Icon: entry.Icon.saved(), Order: order,
 	}
 	if entry.Shortcut.Valid() {
@@ -256,7 +256,7 @@ var entityFields = []entityField{
 	}},
 	{field: "proxies", kind: "proxy", key: proxyRecordKey},
 	{field: "snippets", kind: kindSnippet, key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
-	{field: "snippet_groups", kind: "snippet-group", key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
+	{field: "snippet_groups", kind: kindSnippetGroup, key: func(fields map[string]json.RawMessage) string { return fieldText(fields, "name") }},
 	{field: "highlights", kind: "highlight", key: func(fields map[string]json.RawMessage) string {
 		if preset := fieldText(fields, "preset"); preset != "" {
 			return joinKey("preset", preset)
@@ -359,6 +359,7 @@ var syncedSettings = map[string]bool{
 	"custom_schemes":                  true,
 	"terminal_padding":                true,
 	"linux_ssh_bottom_rows":           true,
+	"terminal_keep_margins":           true,
 	"terminal_gutter":                 true,
 	"terminal_gutter_millis":          true,
 	"terminal_word_wrap_off":          true,
@@ -706,8 +707,22 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 	}
 
 	for _, entity := range entityFields {
+		if entity.kind == "forward" {
+			entries, base.maxOrd, err = appendEntityEntries(entries, base, defaults, entity, saved.Forwards, base.maxOrd)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			continue
+		}
 		if entity.kind == kindHost && uniqueHostIDs(saved.Hosts) {
 			entries, base.maxOrd, err = appendHostEntries(entries, base, defaults, saved.Hosts, base.maxOrd)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			continue
+		}
+		if entity.kind == kindSnippetGroup {
+			entries, base.maxOrd, err = appendEntityEntries(entries, base, defaults, entity, saved.SnippetGroups, base.maxOrd)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -814,6 +829,7 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 }
 
 const kindSnippet = "snippet"
+const kindSnippetGroup = "snippet-group"
 
 // Existing snippets keep their record keys even after a rename or reorder.
 // A legacy state file has only names, so use its original key assignment on import.

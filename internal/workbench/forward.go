@@ -92,6 +92,7 @@ type forwardStartResult struct {
 // row keeps its keyboard place as forwards are added above it or removed.
 func (state *State) initForwardList() {
 	state.forwardRowDecl = state.declareForwardRow
+	state.forwardList.Reorder = state.reorderForward
 	state.forwardList.Key = func(row int) int {
 		if row >= 0 && row < len(state.forwards) {
 			return int(state.forwards[row].ID)
@@ -110,6 +111,38 @@ func (state *State) initForwardList() {
 		}
 		return ""
 	}
+}
+
+// The list gives the insertion boundary before removing the source. SSH
+// browsers follow the saved rules and never move into their order.
+func (state *State) reorderForward(rows []int, to int) {
+	if state.activeSection != sectionForwards || state.modal != modalNone || len(rows) != 1 {
+		return
+	}
+	from := rows[0]
+	if from < 0 || from >= len(state.forwards) || to < 0 {
+		return
+	}
+	// The list remembers a row index, but a press captures the forward's
+	// stable ID. An MCP edit or a sync can put another rule at that index.
+	if source := state.sectionBodies.forwards.dropSource; !source.IsZero() && state.forwardList.RowID(from) != source {
+		return
+	}
+	to = min(to, len(state.forwards))
+	if to > from {
+		to--
+	}
+	if to == from {
+		return
+	}
+	// Move the whole record so the runner and its session stay attached.
+	previous := state.forwards
+	ordered := slices.Delete(slices.Clone(previous), from, from+1)
+	state.forwards = slices.Insert(ordered, to, previous[from])
+	if !state.saveResult() {
+		state.forwards = previous
+	}
+	state.syncForwardList()
 }
 
 // syncForwardList makes the list show the forward the application selected.
@@ -174,7 +207,7 @@ func (state *State) forwardListKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	state.takeForwardListSelection()
 	return gfx.EventResult{
 		Handled: true, Repaint: true,
-		Focus: hitForwardRowList.At(row), FocusVisible: true,
+		Focus: state.forwardList.RowID(row), FocusVisible: true,
 	}, true
 }
 

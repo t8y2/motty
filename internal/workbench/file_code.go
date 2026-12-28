@@ -46,6 +46,12 @@ var (
 // menus and dialogs of the window.
 const codeBarLayer = uint16(100)
 
+// documentRepresentations labels a terminal escape byte in the source. The
+// editor keeps the ESC byte so a log saved from it is byte-for-byte the file
+// that was opened; drawing it as a tag keeps the sequence visible instead of
+// vanishing into the grid.
+var documentRepresentations = []components.CodeRepresentation{{Character: '\x1b', Label: "ESC", Blob: true}}
+
 // documentEditing is what the window keeps of editing code beyond the editor
 // itself.
 type documentEditing struct {
@@ -216,10 +222,15 @@ func (d *fileDocument) paintCodeEditor(canvas *gfx.Canvas, theme gfx.Theme, boun
 	selection := d.editor.Selection()
 	start, end, caret := d.editor.ByteOffset(selection.Start), d.editor.ByteOffset(selection.End), d.editor.ByteOffset(d.editor.Caret())
 	focused := canvas.Focused() == hitDocumentInput
+	representations := documentRepresentations
+	if !strings.ContainsRune(value, '\x1b') {
+		representations = nil
+	}
 	d.ui.caret.Rest()
 	snapshot := components.CodeEditorSnapshot{
 		ID: hitDocumentInput, Label: m.Title, Value: value, Placeholder: m.ChooseEncoding,
-		ReadOnly: d.busy || !d.ready, Focused: focused, ShowCaret: focused && selection.Start == selection.End && !d.busy,
+		Representations: representations,
+		ReadOnly:        d.busy || !d.ready, Focused: focused, ShowCaret: focused && selection.Start == selection.End && !d.busy,
 		SelectionStart: start, SelectionEnd: end, Caret: caret,
 		CaretColor: d.owner.pal.cursor,
 		FontSize:   d.owner.terminalFontSize, MonoFace: d.owner.terminalFontFace, TabWidth: d.edit.options.TabWidth,

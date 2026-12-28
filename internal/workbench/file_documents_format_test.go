@@ -24,6 +24,9 @@ func TestFileProblemMapsEncodingError(t *testing.T) {
 	if got := d.fileProblem(filecontent.ErrEncoding); got != messages.FileWindow.EncodingDecode {
 		t.Errorf("fileProblem(ErrEncoding) = %q, want the localized decode message", got)
 	}
+	if got := d.fileProblem(filecontent.ErrControlCharacter); got != messages.FileWindow.ControlCharacters {
+		t.Errorf("fileProblem(ErrControlCharacter) = %q, want the control character message", got)
+	}
 }
 
 func TestChooseLineEndingConvertsBreaks(t *testing.T) {

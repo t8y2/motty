@@ -66,8 +66,7 @@ func newTestBastion(t *testing.T) *testBastion {
 	s.connectionTimeout = 3 * time.Second
 	s.hosts = []Host{h}
 	s.agentHosts = map[string]bool{h.CatalogID: true}
-	s.ai.backend = &aiBackend{state: s}
-	s.ai.inbox = &aiInbox{}
+	s.initAI()
 	source := s.newHostSession(h)
 	t.Cleanup(func() {
 		for !s.closed && len(s.sessions) > 0 {

@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -48,7 +49,7 @@ func (page *settingsPage) mcpAgentHostsFrame(controlWidth float32) {
 	}
 	control := func() {
 		ui.Row().Gap(8).Items(ui.Center).Children(func() {
-			page.button(hitAISetAgentHostsView, m.AgentHostsSelect, aiButtonOutline, state.sshHostCount() == 0)
+			page.button(hitAISetAgentHostsView, m.AgentHostsSelect, aiButtonOutline, !slices.ContainsFunc(state.hosts, Host.supportsAgent))
 			choice := ui.Choice(&hostMode, agentHostModeChoices[:], state.agentHostModeLabel).Width(controlWidth)
 			if choice.Changed() {
 				state.applyAgentHostMode(hostMode)
@@ -67,7 +68,7 @@ func (page *settingsPage) mcpAgentHostsFrame(controlWidth float32) {
 func (page *settingsPage) mcpHostTerminals(httpReady bool) {
 	state := page.state
 	m, settings := state.messages.AISettings, state.ai.settings
-	hosts := len(state.agentHostLabels())
+	hasSSH := slices.ContainsFunc(state.hosts, func(h Host) bool { return h.isSSH() && state.agentHosts[h.CatalogID] })
 	status := func(label string, mode gate.Mode, ready bool) {
 		value, color := m.MCPHostToolsOn, state.pal.success
 		switch {
@@ -75,7 +76,7 @@ func (page *settingsPage) mcpHostTerminals(httpReady bool) {
 			value, color = m.MCPNotRunning, state.pal.muted
 		case mode != gate.ModeAllowAll:
 			value, color = m.MCPHostToolsNeedFull, state.pal.muted
-		case hosts == 0:
+		case !hasSSH:
 			value, color = m.MCPHostToolsNoHosts, state.pal.muted
 		}
 		ui.Row().Gap(8).Items(ui.Center).Children(func() {

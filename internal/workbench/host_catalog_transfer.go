@@ -673,6 +673,8 @@ func (state *State) hostFromCatalogEntry(entry savedHost) (Host, bool) {
 	// An imported host shares no folder: a file from elsewhere must not hand
 	// a directory of this computer to its server. The user sets it here.
 	host.SharedFolder = ""
+	// Nor may it name one of this computer's snippets to be sent to its server.
+	host.LoginSnippet = ""
 	// A proxy command from an imported catalog would run locally on this
 	// computer; keep it unconfirmed until the user reviews and saves it here.
 	if host.Proxy != nil && host.Proxy.kind == sshconn.ProxyCommand {

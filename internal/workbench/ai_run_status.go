@@ -30,18 +30,52 @@ type aiRunStats struct {
 	usageIncomplete bool
 }
 
-func (state *State) aiRunStatusText() (status, usage string) {
-	ai, messages := &state.ai, state.messages.AIPanel
-	stats := ai.lastRun
-	active := state.aiRunActive()
+func (ai *aiConversation) runStats() *aiRunStats {
 	if ai.run != nil {
-		stats = &ai.run.stats
-	} else if ai.pendingRun != nil {
-		stats = &ai.pendingRun.stats
+		return &ai.run.stats
 	}
+	if ai.pendingRun != nil {
+		return &ai.pendingRun.stats
+	}
+	return ai.lastRun
+}
+
+func (state *State) aiRunStatusText() (status, usage string) {
+	ai, messages := state.ai.aiConversation, state.messages.AIPanel
+	stats := ai.runStats()
+	active := ai.busy()
 	if stats == nil {
 		return "", ""
 	}
+	label, duration := state.aiRunLabel(ai, stats)
+	durationFormat := messages.RunTotalTimeFmt
+	if active {
+		durationFormat = messages.RunElapsedFmt
+	}
+	status = label + " · " + fmt.Sprintf(durationFormat, aiRunDurationText(duration))
+	if active {
+		return status, ""
+	}
+	usage = messages.RunUsageUnknown
+	if stats.usage != (llm.Usage{}) {
+		usage = fmt.Sprintf(messages.RunUsageFmt, groupDigits(stats.usage.InputTokens+stats.usage.OutputTokens), groupDigits(stats.usage.InputTokens), groupDigits(stats.usage.OutputTokens))
+		if stats.usage.CacheReadTokens > 0 {
+			usage += fmt.Sprintf(messages.UsageCachedFmt, groupDigits(stats.usage.CacheReadTokens))
+		}
+		if stats.usageIncomplete {
+			usage += messages.RunUsageIncomplete
+		}
+	}
+	total := ai.totalUsage
+	if total.InputTokens > stats.usage.InputTokens || total.OutputTokens > stats.usage.OutputTokens {
+		usage += "\n" + fmt.Sprintf(messages.RunUsageConversationFmt, groupDigits(total.InputTokens+total.OutputTokens))
+	}
+	return status, usage
+}
+
+func (state *State) aiRunLabel(ai *aiConversation, stats *aiRunStats) (string, time.Duration) {
+	messages := state.messages.AIPanel
+	active := ai.busy()
 	duration := stats.duration
 	phase := stats.phase
 	if active {
@@ -81,49 +115,27 @@ func (state *State) aiRunStatusText() (status, usage string) {
 	case aiRunNeedsApproval:
 		label = messages.RunApproval
 	}
-	if active && phase != aiRunStopping && state.aiAwaitingPasswordInput() {
+	if ai.run != nil && phase != aiRunStopping && state.aiAwaitingPasswordInput(ai.run) {
 		label = messages.RunAwaitingPassword
 	}
-	if q := ai.routes.pending; q != nil && q.kind == "fail" && q.run == ai.run && phase != aiRunStopping {
+	if q := ai.routing.pending; q != nil && q.kind == "fail" && q.run == ai.run && phase != aiRunStopping {
 		label = messages.StatusFailed
 	}
-	durationFormat := messages.RunTotalTimeFmt
-	if active {
-		durationFormat = messages.RunElapsedFmt
-	}
-	status = label + " · " + fmt.Sprintf(durationFormat, aiRunDurationText(duration))
-	if active {
-		return status, ""
-	}
-	usage = messages.RunUsageUnknown
-	if stats.usage != (llm.Usage{}) {
-		usage = fmt.Sprintf(messages.RunUsageFmt, groupDigits(stats.usage.InputTokens+stats.usage.OutputTokens), groupDigits(stats.usage.InputTokens), groupDigits(stats.usage.OutputTokens))
-		if stats.usage.CacheReadTokens > 0 {
-			usage += fmt.Sprintf(messages.UsageCachedFmt, groupDigits(stats.usage.CacheReadTokens))
-		}
-		if stats.usageIncomplete {
-			usage += messages.RunUsageIncomplete
-		}
-	}
-	total := ai.totalUsage
-	if total.InputTokens > stats.usage.InputTokens || total.OutputTokens > stats.usage.OutputTokens {
-		usage += "\n" + fmt.Sprintf(messages.RunUsageConversationFmt, groupDigits(total.InputTokens+total.OutputTokens))
-	}
-	return status, usage
+	return label, duration
 }
 
 func (state *State) aiRunActive() bool {
-	return state.ai.run != nil || state.ai.pendingRun != nil
+	return state.ai.busy()
 }
 
 // aiAwaitingPasswordInput reports whether a command is sitting at an account
 // password prompt the user has to answer. The terminal that runs the command
 // carries the flag; the panel tells the user why the run is paused and where to
 // type.
-func (state *State) aiAwaitingPasswordInput() bool {
+func (state *State) aiAwaitingPasswordInput(run *aiRun) bool {
 	for index := range state.sessions {
 		t := state.sessions[index].term
-		if t != nil && t.exec != nil && t.exec.awaitingInput.Load() {
+		if t != nil && t.exec != nil && t.exec.run == run && t.exec.awaitingInput.Load() {
 			return true
 		}
 	}

@@ -70,6 +70,7 @@ type fileComparison struct {
 	active, loading, pending  bool
 	conflict, saving, confirm bool
 	oversized                 bool
+	limitRejected             bool // Either copy prevented opening the comparison.
 	baseline                  string
 	// format is how the server's latest copy was encoded, which an upload keeps: the file may
 	// have changed its line endings or BOM since it was opened.
@@ -526,6 +527,8 @@ func (d *fileDocument) fileProblem(err error) string {
 		return m.ImageTooLarge
 	case errors.Is(err, filecontent.ErrBinary), errors.Is(err, filecontent.ErrUnsupportedImage), errors.Is(err, sftpclient.ErrNotRegularFile):
 		return m.Unsupported
+	case errors.Is(err, filecontent.ErrControlCharacter):
+		return m.ControlCharacters
 	case errors.Is(err, sftpclient.ErrEndpointChanged):
 		return m.EndpointStale
 	case errors.Is(err, sftpclient.ErrRemoteChanged):
@@ -542,12 +545,18 @@ func (d *fileDocument) fileProblem(err error) string {
 	}
 }
 
+func (d *fileDocument) clearEditProblem() {
+	d.problem = ""
+	d.comparison.limitRejected = false
+}
+
 func (d *fileDocument) setText(decoded filecontent.Text, err error) {
 	d.resetMarkdown()
 	d.busy = false
-	d.problem = ""
+	d.clearEditProblem()
 	d.ready = err == nil
-	if errors.Is(err, filecontent.ErrChooseEncoding) {
+	d.ui.promptEncoding = errors.Is(err, filecontent.ErrChooseEncoding)
+	if d.ui.promptEncoding {
 		d.format = filecontent.Format{}
 		d.sourceFormat = filecontent.Format{}
 		d.formatDirty = false
@@ -592,7 +601,7 @@ func (d *fileDocument) markEndpointStale() {
 		d.resetComparison()
 	}
 	d.status = &d.owner.messages.FileWindow.EndpointStale
-	d.problem = ""
+	d.clearEditProblem()
 	d.endpointWarning = true
 	d.notices.showLabel(d.name, d.status, components.ToastWarning)
 	d.invalidateWindows()
@@ -638,7 +647,7 @@ func (d *fileDocument) saveAs(closeAfter bool) {
 	}
 	d.confirm = ""
 	d.confirmCloseAfter = false
-	d.problem = ""
+	d.clearEditProblem()
 	d.endpointWarning = false
 	d.notices.show(d.name, fmt.Sprintf(m.SavedAsFmt, chosen), components.ToastSuccess)
 	if closeAfter {
@@ -733,7 +742,7 @@ func (d *fileDocument) saveDirect(closeAfter bool) {
 	d.saveInFlight = true
 	d.closeAfter = closeAfter
 	d.status = &d.owner.messages.FileWindow.Saving
-	d.problem = ""
+	d.clearEditProblem()
 	d.confirm = ""
 	d.confirmCloseAfter = false
 	if d.local {
@@ -792,7 +801,7 @@ func (d *fileDocument) apply(event fileDocumentEvent) {
 			} else {
 				// Keep the editor's text and let the conflict dialog be the only
 				// explanation; nothing was written to the server or local file.
-				d.problem = ""
+				d.clearEditProblem()
 				d.confirm = "conflict"
 				if d.window != nil {
 					d.window.Invalidate()
@@ -862,7 +871,7 @@ func (d *fileDocument) reload() bool {
 	}
 	d.busy = true
 	d.status = &d.owner.messages.FileWindow.Loading
-	d.problem = ""
+	d.clearEditProblem()
 	if d.local {
 		d.confirm = ""
 		go func() {
@@ -1216,8 +1225,13 @@ func fileDiffWithinLimit(value string) bool {
 
 func (d *fileDocument) rejectComparisonLimit() {
 	d.status = &d.owner.messages.FileWindow.Ready
-	d.problem = d.owner.messages.FileWindow.CompareLimit
-	d.notices.show(d.name, d.problem, components.ToastWarning)
+	if d.comparison.active {
+		d.problem = d.owner.messages.FileWindow.CompareLimit
+		d.notices.show(d.name, d.problem, components.ToastWarning)
+	} else {
+		d.comparison.limitRejected = true
+		d.notices.showLabel(d.name, &d.owner.messages.FileWindow.CompareLimit, components.ToastWarning)
+	}
 	d.invalidateWindows()
 }
 
@@ -1237,7 +1251,7 @@ func (d *fileDocument) openComparisonWindow() error {
 func (d *fileDocument) comparisonConfig() app.Config {
 	base := app.Config{
 		Title: fmt.Sprintf(d.owner.messages.FileWindow.CompareWindowTitle, d.name),
-		Icon:  d.owner.WindowIcon(), Width: 1120, Height: 720, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: func() app.Color { return windowClearColor(d.owner.pal.windowStroke) }, Tree: Tree(),
+		Icon:  d.owner.WindowIcon(), Width: 1120, Height: 720, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: d.owner.WindowBorderColor, Tree: Tree(),
 		Paint: d.paintComparison, TextInput: d.comparisonTextInput, OnPointer: d.comparisonPointer,
 		OnKey: d.comparisonKey, OnShortcut: d.comparisonShortcut, OnScroll: d.comparisonScroll,
 		OnCloseRequest: d.requestComparisonClose, OnClosed: d.onComparisonClosed,
@@ -1312,19 +1326,13 @@ func (d *fileDocument) scheduleDiff() {
 		c.generation++
 		c.pending = false
 		if !c.oversized {
-			d.problem = d.owner.messages.FileWindow.CompareLimit
-			d.notices.show(d.name, d.problem, components.ToastWarning)
+			d.notices.show(d.name, d.owner.messages.FileWindow.CompareLimit, components.ToastWarning)
 		}
 		c.oversized = true
 		d.invalidateWindows()
 		return
 	}
-	if c.oversized {
-		c.oversized = false
-		if d.problem == d.owner.messages.FileWindow.CompareLimit {
-			d.problem = ""
-		}
-	}
+	c.oversized = false
 	if c.computedSet && value == c.computedValue {
 		if c.timer != nil {
 			c.timer.Stop()
@@ -1404,6 +1412,7 @@ func (d *fileDocument) resetComparison() {
 	c.saving = false
 	c.confirm = false
 	c.oversized = false
+	c.limitRejected = false
 	c.baseline, c.format = "", filecontent.Format{}
 	c.revision = sftpclient.Revision{}
 	c.result = components.CodeDiffResult{}
@@ -1719,7 +1728,7 @@ func saveLocalDocument(location string, data []byte, revision sftpclient.Revisio
 // Paint stays the document's, which paints the editor and its overlays after
 // the page lays them out.
 func (d *fileDocument) config() app.Config {
-	base := app.Config{Title: d.name + " — " + d.source, Icon: d.owner.WindowIcon(), Width: 1000, Height: 760, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: func() app.Color { return windowClearColor(d.owner.pal.windowStroke) }, Tree: Tree(), Paint: d.paint, TextInput: d.textInput, OnPointer: d.pointer, OnKey: d.key, OnShortcut: d.shortcut, OnScroll: d.scroll, OnCloseRequest: d.requestClose, OnClosed: d.onClosed}
+	base := app.Config{Title: d.name + " — " + d.source, Icon: d.owner.WindowIcon(), Width: 1000, Height: 760, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: d.owner.WindowBorderColor, Tree: Tree(), Paint: d.paint, TextInput: d.textInput, OnPointer: d.pointer, OnKey: d.key, OnShortcut: d.shortcut, OnScroll: d.scroll, OnCloseRequest: d.requestClose, OnClosed: d.onClosed}
 	config := desktop.Configure(d.windowPage(), base)
 	config.Paint = base.Paint
 	return config

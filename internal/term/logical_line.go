@@ -221,13 +221,14 @@ func (t *Terminal) logicalLineNumber(i int) uint64 {
 // where the numbers are not meaningful, every row is numbered as LineNumber
 // numbers it.
 func (t *Terminal) LogicalLineNumbers(numbers []uint64, heads []bool) ([]uint64, []bool) {
-	if len(numbers) < t.rows {
-		numbers = make([]uint64, t.rows)
+	rows := t.ViewRows()
+	if len(numbers) < rows {
+		numbers = make([]uint64, rows)
 	}
-	if len(heads) < t.rows {
-		heads = make([]bool, t.rows)
+	if len(heads) < rows {
+		heads = make([]bool, rows)
 	}
-	numbers, heads = numbers[:t.rows], heads[:t.rows]
+	numbers, heads = numbers[:rows], heads[:rows]
 	if t.onAlt {
 		for row := range numbers {
 			numbers[row], heads[row] = t.LineNumber(row), true
@@ -236,7 +237,7 @@ func (t *Terminal) LogicalLineNumbers(numbers []uint64, heads []bool) ([]uint64,
 	}
 	top := t.histCount - t.view
 	count := t.logicalLineNumber(top)
-	for i := top; i < top+t.rows; i++ {
+	for i := top; i < top+rows; i++ {
 		head := t.lineHead(i)
 		if i > top && head {
 			count++

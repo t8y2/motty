@@ -41,7 +41,7 @@ var toolbarCatalog = [3][]toolbarSpec{
 		{"notes", hitNotesPanel, iconNotebook},
 		{"switch-connection", hitSwitchConnection, iconSwitchConnection},
 		{"close-pane", hitPaneClose, iconClose}, {"broadcast", hitBroadcast, iconRadio},
-		{"snippets", hitTerminalSnippets, iconSnippets},
+		{"snippets", hitTerminalSnippets, iconSnippets}, {"command-input", hitComposeToggle, iconFilePen},
 		{"split-horizontal", hitPaneSplitHorizontal, iconColumns2}, {"split-vertical", hitPaneSplitVertical, iconRows2},
 		{"record", hitTerminalRecord, iconRecord}, {"export-recording", hitTerminalRecordingExport, iconFilm},
 		{"save-output", hitTerminalSaveOutput, iconSave},
@@ -300,6 +300,8 @@ func (state *State) toolbarLabel(id gfx.ID) string {
 		return m.Tools.BroadcastTip
 	case hitTerminalSnippets:
 		return m.Tools.SnippetTip
+	case hitComposeToggle:
+		return m.Tools.CommandInput
 	case hitPaneSplitHorizontal:
 		return m.PaneSplitHorizontal
 	case hitPaneSplitVertical:

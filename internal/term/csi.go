@@ -559,7 +559,7 @@ func (t *Terminal) enterAlt(clearScreen bool) {
 	t.scrollbackErased = false
 	t.onAlt, t.scr, t.modes.AltScreen = true, &t.alt, true
 	t.inputStartSet = false
-	t.view = 0
+	t.view, t.viewClip = 0, 0
 	t.decoded = nil
 	if t.alt.lines == nil {
 		// Mode 47 exposes the initial grid, independent of the current
@@ -720,6 +720,7 @@ func (t *Terminal) setPrivateMode(mode int, set bool) {
 			level = MouseAny
 		}
 		if set {
+			t.viewClip = 0
 			m.Mouse = level
 		} else if m.Mouse == level {
 			m.Mouse = MouseOff

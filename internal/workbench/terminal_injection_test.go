@@ -29,12 +29,55 @@ func (p stalledShellProbe) ProbeShellResult(ctx context.Context) (string, shellk
 	return "", shellkind.Unknown, ctx.Err()
 }
 
-func (stalledShellProbe) UploadIntegration(context.Context, string, string, string) (string, error) {
+func (stalledShellProbe) UploadIntegration(context.Context, string, string, string, string) (string, error) {
 	panic("cannot upload without a shell path")
 }
 
 func (stalledShellProbe) PtyShellIntegration(string, string) (string, bool) {
 	return "install\r", true
+}
+
+func TestLoginDirectoryHookWithShellContext(t *testing.T) {
+	for _, tc := range []struct {
+		login, prompt string
+		install       bool
+	}{
+		{"root", "\x1b[32m(base)\x1b[0m [root@kylin ~]# ", true},
+		{"alice", "(work env) alice@host:~/src$ ", true},
+		{"alice", "(base) [bob@host ~]$ ", false},
+		{"alice", "(base) alice2@host:~$ ", false},
+		{"", "(base) [root@kylin ~]# ", false},
+		{"root", "(base) [usmshell]$ ", false},
+		{"root", "(base) [root@ ~]# ", false},
+		{"root", "(base) root@host: Continue? [y/N] ", false},
+	} {
+		t.Run(tc.prompt, func(t *testing.T) {
+			state, _, conn, shell := liveSession(t)
+			s := &state.sessions[0]
+			s.endpoint.User = tc.login
+			s.term.integrated = true
+			s.term.shell = kindShell{fakeShell: shell}
+			synctest.Test(t, func(t *testing.T) {
+				s.conn = stalledShellProbe{Connection: conn}
+				now := time.Second
+				state.options.Now = func() time.Duration { return now }
+				state.startInjection(s, s.term.shell)
+				state.applyOutput(s, []byte("\r\n"+tc.prompt))
+				state.typed(s, []byte("x"))
+				now += injectionQuiet
+				state.advanceInjection(s, now)
+				synctest.Wait()
+				state.advanceInjection(s, now)
+				want := "x"
+				if tc.install {
+					want = "install\r"
+				}
+				if got := shell.typed(); got != want {
+					t.Fatalf("wrote %q, want %q", got, want)
+				}
+			})
+		})
+	}
 }
 
 func TestSplitPaneTypingDoesNotWaitForStalledShellProbe(t *testing.T) {
@@ -90,6 +133,9 @@ func TestSplitPaneTypingDoesNotWaitForStalledShellProbe(t *testing.T) {
 // probe's multi-second timeout.
 func TestTypingBehindStalledProbeWakesTheWindow(t *testing.T) {
 	state, left, right := twoLivePanes(t)
+	waitUntil(t, state, "both rz probes", func() bool {
+		return state.sessions[0].shellRZ != sshconn.RZNotProbed && state.sessions[1].shellRZ != sshconn.RZNotProbed
+	})
 	session := &state.sessions[1]
 	tr := session.term
 	tr.integrated = true
@@ -126,6 +172,63 @@ func TestTypingBehindStalledProbeWakesTheWindow(t *testing.T) {
 		}
 		if left.typed() != "b" || right.typed() != "" {
 			t.Fatalf("while the probe is stalled: left %q, right %q", left.typed(), right.typed())
+		}
+	})
+}
+
+// The shell lookup has already answered when typing tries to cancel it.
+// Uploading the integration on a separate command channel is still pending.
+type slowIntegrationUpload struct{ Connection }
+
+func (slowIntegrationUpload) ProbeShellResult(context.Context) (string, shellkind.Kind, error) {
+	return "/bin/bash", shellkind.POSIX, nil
+}
+
+func (slowIntegrationUpload) UploadIntegration(context.Context, string, string, string, string) (string, error) {
+	time.Sleep(3 * time.Second)
+	return "install\r", nil
+}
+
+func (slowIntegrationUpload) PtyShellIntegration(string, string) (string, bool) {
+	panic("a successful upload needs no fallback")
+}
+
+func TestLoginMenuTypingDoesNotWaitForIntegrationUpload(t *testing.T) {
+	state, _, conn, shell := liveSession(t)
+	session := &state.sessions[0]
+	session.conn = slowIntegrationUpload{conn}
+	session.term.integrated = true
+	session.term.shell = kindShell{fakeShell: shell}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		state.options.Now = func() time.Duration { return time.Since(start) }
+		state.startInjection(session, session.term.shell)
+		shell.say("Please Select\r\n(1)正式區:topprd\r\n(2)測試區:toptst\r\n(3)標準區:topstd\r\n(4)Patch:toppth\r\n*)Exit [1]:")
+		state.pump(session)
+		synctest.Wait()
+		state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "2"})
+		time.Sleep(injectionQuiet - time.Millisecond)
+		state.advanceInjection(session, state.now())
+		if got := shell.typed(); got != "" {
+			t.Errorf("before the menu settled wrote %q", got)
+		}
+		time.Sleep(time.Millisecond)
+		state.advanceInjection(session, state.now())
+		if got := shell.typed(); got != "2" {
+			t.Errorf("at the settled menu wrote %q, want the user's answer", got)
+		}
+		state.terminalText(session.ID, app.TextEvent{Kind: app.TextInsert, Text: "x"})
+		if got := shell.typed(); got != "2x" {
+			t.Errorf("after answering the menu wrote %q", got)
+		}
+
+		// A later shell prompt must not receive the abandoned activation line.
+		state.applyOutput(session, []byte("\r\nuser@host:~$ "))
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		state.advanceInjection(session, state.now())
+		if got := shell.typed(); got != "2x" {
+			t.Fatalf("after the upload finished wrote %q", got)
 		}
 	})
 }
