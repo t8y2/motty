@@ -68,6 +68,38 @@ func fontOptionsFrom(options Options, family string) Options {
 	return options
 }
 
+// Startup validation only checks the saved families exist, without measuring
+// every installed family as a fixed-pitch candidate.
+func TestTerminalFontValidationReadsAllFamiliesWithoutMonoScan(t *testing.T) {
+	monoScanned := make(chan struct{}, 1)
+	options := fontOptions(t, testFonts)
+	options.FontFamilies = func() []string { return testFonts }
+	options.MonoFamilies = func() []string {
+		monoScanned <- struct{}{}
+		return testFonts
+	}
+	seed := New(options)
+	seed.useTerminalFont(fontEntry{family: "Menlo"})
+	seed.addFallbackFont("Iosevka")
+	seed.addFallbackFont("Missing")
+	seed.save()
+	seed.Close()
+
+	state := newTestState(t, options)
+	waitFor(t, state, func() bool { return state.fonts.available != nil })
+	if state.fonts.family != "Menlo" {
+		t.Fatalf("the saved terminal font became %q", state.fonts.family)
+	}
+	if len(state.fonts.usable) != 1 || state.fonts.usable[0] != "Iosevka" {
+		t.Fatalf("usable fallbacks = %v, want the installed family only", state.fonts.usable)
+	}
+	select {
+	case <-monoScanned:
+		t.Fatal("startup measured the fixed-pitch families")
+	default:
+	}
+}
+
 // The terminal's picker chooses its font's two weights as well: the weight its
 // regular text is drawn at and the weight its bold runs are, both applied with the
 // font and kept in the state file.

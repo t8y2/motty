@@ -1,6 +1,9 @@
 package term
 
-import "unicode/utf8"
+import (
+	"unicode"
+	"unicode/utf8"
+)
 
 // Moving the shell's cursor to a clicked cell. A terminal has no way to place
 // another program's cursor, so the owner sends cursor keys, and the shell's own
@@ -20,7 +23,7 @@ const maxInputMove = 4096
 // position yet.
 func (t *Terminal) markPromptStart(own bool) {
 	t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
-	t.inputSawText = false
+	t.ResetInputSawText()
 	t.editReset = false
 	t.EndMultilineInput()
 	t.dropPromptRows()
@@ -67,7 +70,8 @@ func (t *Terminal) markInputStart(own bool) {
 	if !t.inputStartSet || start != t.inputStart {
 		t.EndMultilineInput()
 	}
-	t.inputStartSet, t.inputSawText = false, false
+	t.inputStartSet = false
+	t.ResetInputSawText()
 	t.editReset = false
 	t.editRowDepth = 0
 	if own {
@@ -94,6 +98,13 @@ func (t *Terminal) markInputStart(own bool) {
 // independent of the scrollback view offset.
 func (t *Terminal) InputEmpty() bool {
 	return t.inputEmpty(false)
+}
+
+// InputContinuesBelow reports whether the shell's edit buffer still has
+// text on a lower row, even if the user erased the prompt's first line.
+func (t *Terminal) InputContinuesBelow() bool {
+	cursor, ok := t.CursorPoint()
+	return ok && t.inputStartSet && t.inputBottom(t.lineBase(), uint64(t.bufferLineCount()), cursor) > cursor.Line
 }
 
 // InputEmptyIgnoringRightPrompt checks the editable part of a fresh prompt.
@@ -206,19 +217,28 @@ func (t *Terminal) noteInputText(endCol int, nonSpace bool) {
 				t.inputFirstWrite = start
 			}
 		}
+		if start := t.inputStart.Column; line == t.inputStart.Line && t.cx <= start && start < len(t.scr.lines[t.cy].cells) {
+			t.inputEchoStart = t.scr.lines[t.cy].cells[start].R
+		}
 		t.inputSawText = true
 	}
 }
 
+// InputEchoed reports whether the first text since the last reset matched r
+// at the prompt's input position, even if it was erased in the same write.
+func (t *Terminal) InputEchoed(r rune) bool {
+	return t.inputSawText && r != 0 && !unicode.IsSpace(r) && t.inputEchoStart == r
+}
+
 // ResetInputSawText clears the latched record of non-space input written after
 // OSC 133 B.
-func (t *Terminal) ResetInputSawText() { t.inputSawText = false }
+func (t *Terminal) ResetInputSawText() { t.inputSawText, t.inputEchoStart = false, 0 }
 
 // TakeInputSawText reports and clears whether non-space printable text was
 // written into the OSC 133 B input region since the last reset or prompt marker.
 func (t *Terminal) TakeInputSawText() bool {
 	saw := t.inputSawText
-	t.inputSawText = false
+	t.ResetInputSawText()
 	return saw
 }
 
@@ -322,7 +342,7 @@ func (t *Terminal) InputMove(position Position) (moves int, ok bool) {
 		}
 		target.Column = min(target.Column, limit)
 	}
-	if target.Column < len(row.cells) && row.cells[target.Column].Attr&WideTail != 0 && target.Column > 0 {
+	if target.Column < row.cellCount() && row.cellAt(target.Column).Attr&WideTail != 0 && target.Column > 0 {
 		target.Column--
 	}
 	if pointLess(target, start) {
@@ -378,9 +398,9 @@ func (t *Terminal) inputRowEnd(row *line, number uint64, cursor Point) int {
 // starts on. Shells can move across unwritten cells to paint a right prompt,
 // so the first unwritten cell after the input start ends the text.
 func inputFirstRowWidth(row *line, first int) int {
-	end := min(row.used, len(row.cells))
+	end := min(row.used, row.cellCount())
 	for column := first; column < end; column++ {
-		cell := row.cells[column]
+		cell := row.cellAt(column)
 		if cell.R == 0 && cell.Attr&WideTail == 0 && cell.tab == 0 {
 			return column
 		}
@@ -408,9 +428,8 @@ func (t *Terminal) charactersBetween(from, to Point, base uint64, cursor Point) 
 				total++
 			}
 		}
-		cells := row.cells
 		for column := first; column < stop; column++ {
-			if column >= len(cells) || cells[column].Attr&WideTail == 0 {
+			if column >= row.cellCount() || row.cellAt(column).Attr&WideTail == 0 {
 				total++
 			}
 		}

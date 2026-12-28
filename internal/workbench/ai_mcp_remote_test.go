@@ -729,52 +729,78 @@ func TestHTTPClientResolveRevocationDoesNotBlockOtherClients(t *testing.T) {
 		t.Fatal("failed to resolve initial clients")
 	}
 
-	// Hold ops backend's jobGroup so ops.backend.Close() blocks until released.
-	hub.clients.mu.Lock()
-	opsBackend := hub.clients.active["ops"].backend
-	hub.clients.mu.Unlock()
-	opsBackend.jobGroup.Add(1)
-	defer opsBackend.jobGroup.Done()
+	// Keep ops closing until the lookups and disconnect have returned.
+	// The settings watcher can cancel transferCtx on its own, so signal
+	// from close itself. The deferred hub.Close joins it after release.
+	closing, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	clients := hub.clients
+	clients.mu.Lock()
+	ops := clients.active["ops"]
+	stopWatch := ops.stopWatch
+	ops.stopWatch = func() {
+		stopWatch()
+		close(closing)
+		<-release
+	}
+	monBackend := clients.active["monitor"].backend
+	clients.mu.Unlock()
 
 	// Revoke ops: resolve(opsToken) itself must return immediately without blocking on stale.close().
 	if _, err := ConfigureHTTPClient(w.options, "ops", true); err != nil {
 		t.Fatal(err)
 	}
-	revokeDone := make(chan *mcp.Server, 1)
-	go func() {
-		revokeDone <- hub.clients.resolve(opsToken)
-	}()
-	select {
-	case srv := <-revokeDone:
-		if srv != nil {
-			t.Fatal("revoked ops client unexpectedly resolved to non-nil server")
+	resolve := func(token, blocked string) *mcp.Server {
+		t.Helper()
+		done := make(chan *mcp.Server, 1)
+		go func() { done <- clients.resolve(token) }()
+		select {
+		case srv := <-done:
+			return srv
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal(blocked)
+			return nil
 		}
+	}
+	if resolve(opsToken, "resolve(ops) blocked synchronously on stale.close()") != nil {
+		t.Fatal("revoked ops client unexpectedly resolved to non-nil server")
+	}
+
+	select {
+	case <-closing:
 	case <-time.After(500 * time.Millisecond):
-		t.Fatal("resolve(ops) blocked synchronously on stale.close()")
+		t.Fatal("revoked ops client did not start closing")
 	}
 
 	// While ops is still closing asynchronously, resolving monitor must also succeed immediately.
-	monDone := make(chan *mcp.Server, 1)
-	go func() {
-		monDone <- hub.clients.resolve(monToken)
-	}()
-	select {
-	case srv := <-monDone:
-		if srv == nil {
-			t.Fatal("monitor client resolved to nil during ops revocation")
-		}
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("resolve(monitor) was blocked by ops stale.close()")
+	if resolve(monToken, "resolve(monitor) was blocked by ops stale.close()") == nil {
+		t.Fatal("monitor client resolved to nil during ops revocation")
 	}
 
-	// Test disconnectHTTPClients runs outside c.mu too: release ops jobGroup when done.
+	// Disconnect closes the active monitor synchronously, but must release
+	// the registry lock first and must not wait for the detached ops client.
+	monBackend.jobGroup.Add(1)
+	releaseMonitor := sync.OnceFunc(monBackend.jobGroup.Done)
+	defer releaseMonitor()
+	disconnected := make(chan struct{})
 	go func() {
-		time.Sleep(20 * time.Millisecond)
-		opsBackend.jobGroup.Done()
+		hub.disconnectHTTPClients()
+		close(disconnected)
 	}()
-	hub.disconnectHTTPClients()
-	// Add 1 back so deferred opsBackend.jobGroup.Done() matches cleanly.
-	opsBackend.jobGroup.Add(1)
+	select {
+	case <-monBackend.transferCtx.Done():
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("disconnect did not start closing monitor")
+	}
+	if resolve(opsToken, "disconnect blocked lookups while closing monitor") != nil {
+		t.Fatal("revoked ops client resolved during disconnect")
+	}
+	releaseMonitor()
+	select {
+	case <-disconnected:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("disconnect waited for the revoked ops client")
+	}
 }
 
 func TestAIMCPListenHostSettingsEditAndWarning(t *testing.T) {

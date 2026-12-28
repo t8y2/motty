@@ -17,6 +17,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/app/singleinstance"
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/buildinfo"
 	"motty/internal/i18n"
 	"motty/internal/workbench"
@@ -356,20 +357,13 @@ func explainSecondaryLaunch(w io.Writer) {
 // The system locale is the fallback because a secondary launch exits before it
 // may read the saved language.
 func launchLanguage() i18n.Language {
-	for _, name := range []string{languageVariable, "LC_ALL", "LC_MESSAGES", "LANG"} {
-		tag := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
-		switch {
-		case strings.HasPrefix(tag, "zh"):
-			return i18n.ChineseVariant(tag)
-		case strings.HasPrefix(tag, "en"):
-			return i18n.English
-		}
-	}
-	return i18n.English
+	return workbench.PreferredLanguage(preferredLanguages())
 }
 
 func secondaryLaunchText(language i18n.Language, product string) string {
 	switch language {
+	case i18n.Russian:
+		return fmt.Sprintf("%s: запрос передан уже запущенному приложению. Эта сборка для разработки не запустилась. Закройте приложение и повторите попытку.", product)
 	case i18n.Chinese:
 		return fmt.Sprintf("%s：启动请求已转交给正在运行的副本；本次开发构建未启动。请退出正在运行的副本后重试。", product)
 	case i18n.TraditionalChinese:
@@ -646,6 +640,21 @@ func (set *windowSet) count() int {
 	set.mu.Lock()
 	defer set.mu.Unlock()
 	return len(set.states)
+}
+
+// pendingLaunchSize is the content size a launch waiting for the first window
+// asks it to open at, when one of them is an RDP link carrying ?size=. A link
+// the system delivers while the application starts (macOS) waits here until
+// the first window exists, as a command-line launch does.
+func (set *windowSet) pendingLaunchSize() (gfx.Size, bool) {
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	for _, args := range set.pending {
+		if size, ok := workbench.LaunchWindowSize(args); ok {
+			return size, true
+		}
+	}
+	return gfx.Size{}, false
 }
 
 // launch hands a request to the window opened last, or keeps it for the first.

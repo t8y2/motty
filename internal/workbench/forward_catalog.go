@@ -39,6 +39,8 @@ func forwardViewMode(mode portforward.Mode) string {
 		return "socks5"
 	case portforward.ModeHTTPConnect:
 		return "http-connect"
+	case portforward.ModeRemoteSOCKS5:
+		return "remote-socks5"
 	default:
 		return "local"
 	}
@@ -96,7 +98,7 @@ func forwardRecordFromSaved(entry savedForward, id uint32) (forwardRecord, bool)
 	if !modeOK || entry.Label == "" || entry.HostAddress == "" || entry.HostPort == 0 || entry.LocalPort == 0 {
 		return forwardRecord{}, false
 	}
-	if (mode == portforward.ModeLocal || mode == portforward.ModeRemote) && (entry.DestinationHost == "" || entry.DestinationPort == 0) {
+	if !portforward.UsesClientDestination(mode) && (entry.DestinationHost == "" || entry.DestinationPort == 0) {
 		return forwardRecord{}, false
 	}
 	forward := forwardRecord{
@@ -107,7 +109,7 @@ func forwardRecordFromSaved(entry savedForward, id uint32) (forwardRecord, bool)
 	if !modeUsesServerDestination(mode) {
 		forward.ViaShell, forward.Relay = false, ""
 	}
-	if mode == portforward.ModeLocal || mode == portforward.ModeRemote {
+	if !portforward.UsesClientDestination(mode) {
 		forward.DestinationHost, forward.DestinationPort = entry.DestinationHost, entry.DestinationPort
 	}
 	return forward, true
@@ -158,8 +160,8 @@ func savedForwardBindKey(entry savedForward) string {
 // changed=false when the requested destination is the one the forward already
 // has, and refuses forwards whose clients choose the destination.
 func applyForwardDestination(forward *forwardRecord, a tools.ForwardUpdateArgs) (changed bool, err error) {
-	if forward.Mode != portforward.ModeLocal && forward.Mode != portforward.ModeRemote {
-		return false, errors.New("only local and remote forwards have a destination host and port")
+	if portforward.UsesClientDestination(forward.Mode) {
+		return false, errors.New("only fixed-destination forwards (local and remote) have a destination host and port")
 	}
 	host, port := forward.DestinationHost, forward.DestinationPort
 	if a.DestinationHost != nil {
@@ -190,7 +192,7 @@ func forwardRecordFromCreate(a tools.ForwardCreateArgs, host Host, id uint32) fo
 		BindAddress: bindAddressForSave(a.BindAddress), LocalPort: a.LocalPort,
 		AutoStart: a.AutoStart, Resume: a.Resume,
 	}
-	if a.Mode == portforward.ModeLocal || a.Mode == portforward.ModeRemote {
+	if !portforward.UsesClientDestination(a.Mode) {
 		forward.DestinationHost, forward.DestinationPort = a.DestinationHost, a.DestinationPort
 	}
 	return forward

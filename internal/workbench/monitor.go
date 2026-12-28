@@ -235,14 +235,11 @@ func (state *State) monitorAndAICanCoexist(workspace layoutcore.WorkspaceID, siz
 	return plan.docked(sidePanelAssistant) && plan.docked(sidePanelMonitor)
 }
 
-// monitorDrawer reports whether the monitor is open but has no room beside the
-// panes, so it shows as a drawer over them.
+// monitorDrawer reports whether the monitor is currently the active workspace
+// modal drawer over the panes at narrow widths.
 func (state *State) monitorDrawer(size gfx.Size) bool {
-	workspace := state.deck.ActiveWorkspace()
-	if state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) {
-		return false
-	}
-	return state.monitorShown(workspace) && !state.workspaceDockPlan(workspace, size).docked(sidePanelMonitor)
+	panel, ok := state.activeWorkspaceDrawerPanel(size)
+	return ok && panel == sidePanelMonitor
 }
 
 func (state *State) ensureMonitor(session *Session) {
@@ -315,7 +312,7 @@ func (state *State) openMonitor(workspaceID layoutcore.WorkspaceID) {
 	active := workspaceID == state.deck.ActiveWorkspace()
 	wsSessionID := state.workspaceActiveSessionID(workspaceID)
 	willDetach := active && (state.sidePanelDetachedForSession(sidePanelMonitor, wsSessionID) || state.moduleDefaultDetached(moduleMonitorPanel))
-	if active && !willDetach && state.aiPanelVisible() && !state.sidePanelDetached(sidePanelAssistant) && !state.monitorAndAICanCoexist(workspaceID, state.viewport) {
+	if active && state.terminalPage() && !willDetach && state.ai.openWorkspaces[workspaceID] && !state.sidePanelDetached(sidePanelAssistant) && !state.monitorAndAICanCoexist(workspaceID, state.viewport) {
 		state.setAIPanelOpen(false)
 	}
 	c.MonitorOpen = true
@@ -329,6 +326,8 @@ func (state *State) openMonitor(workspaceID layoutcore.WorkspaceID) {
 		state.contextRect = gfx.Rect{}
 		if willDetach {
 			state.detachSidePanelForSessionAt(sidePanelMonitor, wsSessionID, nil)
+		} else if state.viewport.Width > 0 && state.viewport.Height > 0 {
+			state.reconcileWorkspacePanels(state.viewport, sidePanelMonitor)
 		}
 		state.fitWorkspaceTerminals(workspaceID)
 		state.fitSFTP(state.viewport)
@@ -640,7 +639,7 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 		if n, err := strconv.Atoi(id); err == nil {
 			name = strconv.Itoa(n + 1)
 		}
-		p.cores = append(p.cores, monitorCoreText{label: "Core " + name, percent: fmt.Sprintf("%.1f%%", core.Percent), value: core.Percent})
+		p.cores = append(p.cores, monitorCoreText{label: state.noteText("Core ", "核心 ", "Ядро ") + name, percent: fmt.Sprintf("%.1f%%", core.Percent), value: core.Percent})
 	}
 	p.coresTitle = fmt.Sprintf(m.CoresTitleFmt, max(p.data.CPUCount, len(p.cores)))
 	if p.data.CPUCount == 0 && len(p.cores) == 0 {
@@ -714,7 +713,7 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 	p.procs = p.procs[:0]
 	for _, process := range p.data.Processes {
 		p.procs = append(p.procs, monitorProcessText{
-			name: monitorProcessName(process.Name), pid: process.PID,
+			name: process.Name, pid: process.PID,
 			cpu:      fmt.Sprintf("%.1f%%", process.CPUPercent),
 			memory:   fmt.Sprintf("%.1f%%", process.MemoryPercent),
 			rss:      monitorBytes(process.MemoryBytes),
@@ -838,8 +837,6 @@ func monitorCapacity(used, total uint64) string {
 	return fmt.Sprintf("%.1f / %.1f %s", float64(used)/scale, float64(total)/scale, units[i])
 }
 
-// monitorProcessName is what a row calls the process: macOS reports the path of
-// the executable, whose last part is the name the other systems report.
 // refilterProcesses rebuilds the rows the list shows: everything the host
 // reported, narrowed by the search box. The snapshot itself is kept, so
 // clearing the query needs no new reading.
@@ -851,13 +848,6 @@ func (p *monitorView) refilterProcesses() {
 			p.procShown = append(p.procShown, process)
 		}
 	}
-}
-
-func monitorProcessName(name string) string {
-	if index := strings.LastIndexByte(name, '/'); index >= 0 && index < len(name)-1 {
-		return name[index+1:]
-	}
-	return name
 }
 
 // sortMonitorProcesses orders the rows the panel already has, never the host's

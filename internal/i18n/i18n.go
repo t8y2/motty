@@ -2,13 +2,16 @@
 // plain data: the state carries one Messages value and every paint reads
 // from it, so switching languages is one assignment plus a repaint.
 //
-// The catalogs live one per language: english.go, chinese.go, and the
-// generated traditional.go (see tools/zhtw/gen.py). The message structs stay
+// The catalogs live one per language: english.go, chinese.go, russian.go and
+// the generated traditional.go (see tools/zhtw/gen.py). The message structs stay
 // with the area they describe (terminal_tools.go, ai_panel.go, and so on);
 // adding a string touches its struct and every catalog.
 package i18n
 
-import "strings"
+import (
+	"runtime"
+	"strings"
+)
 
 type HostGroupMessages struct {
 	ExpandAll, CollapseAll                        string
@@ -27,6 +30,7 @@ const (
 	English Language = iota
 	Chinese
 	TraditionalChinese
+	Russian
 )
 
 // String returns the BCP-ish tag for persistence or debugging.
@@ -36,6 +40,8 @@ func (language Language) String() string {
 		return "zh-CN"
 	case TraditionalChinese:
 		return "zh-TW"
+	case Russian:
+		return "ru"
 	default:
 		return "en"
 	}
@@ -67,6 +73,7 @@ func ChineseVariant(tag string) Language {
 // Messages is the complete set of user-visible workbench strings. Adding a
 // language means adding one field initialization, not touching call sites.
 type Messages struct {
+	ACL               ACLMessages
 	ConnectionTimings ConnectionTimingsMessages
 	Themes            ThemeMessages
 	AppLock           AppLockMessages
@@ -94,6 +101,8 @@ type Messages struct {
 	Toolbars ToolbarMessages
 	// TerminalInput holds the terminal command and character-handling notices.
 	TerminalInput TerminalInputMessages
+	// ProgramStatus holds the OSC 7501 program status labels.
+	ProgramStatus ProgramStatusMessages
 	// PasteReview holds the multi-line paste confirmation's texts; see
 	// paste_review.go.
 	PasteReview PasteReviewMessages
@@ -110,6 +119,8 @@ type Messages struct {
 	ProxyProfiles ProxyProfileMessages
 	// HostTags holds the host tag manager's texts; see host_tags.go.
 	HostTags HostTagMessages
+	// HostTypes holds the host dialog's connection-type sidebar texts; see host_types.go.
+	HostTypes HostTypeMessages
 	// History holds the command history's texts; see history.go.
 	History HistoryMessages
 	// SessionLogs holds the local session-log page's texts; see session_logs.go.
@@ -119,8 +130,9 @@ type Messages struct {
 	// SSHSync holds the texts of the sync with the OpenSSH config; see ssh_sync.go.
 	SSHSync SSHSyncMessages
 	// Desktop holds the remote-desktop tabs' texts; see desktop.go.
-	Desktop DesktopMessages
-	WSL     WSLMessages
+	Desktop    DesktopMessages
+	WSL        WSLMessages
+	LocalShell LocalShellMessages
 	// About holds the About page's texts; see about.go.
 	About AboutMessages
 
@@ -286,6 +298,7 @@ type Messages struct {
 	SettingsLanguageEnglish                   string
 	SettingsLanguageChinese                   string
 	SettingsLanguageTraditionalChinese        string
+	SettingsLanguageRussian                   string
 	SettingsAppearance                        string
 	SettingsAppearanceSystem                  string
 	SettingsAppearanceDark                    string
@@ -328,6 +341,8 @@ type Messages struct {
 	SettingsOutputAlerts                      string
 	SettingsFileRenameOnClick                 string
 	SettingsFileRenameOnClickDescription      string
+	SettingsRDPConfirmFiles                   string
+	SettingsRDPConfirmFilesDescription        string
 	SettingsOutputAlertsDescription           string
 	SettingsTabOrientation                    string
 	SettingsHorizontalTabWidth                string
@@ -344,6 +359,7 @@ type Messages struct {
 	SettingsTabsVertical                      string
 	SettingsTabNumbers                        string
 	SettingsTabIcons                          string
+	SettingsTabIPSuffix                       string
 	SettingsNumberDuplicateTabs               string
 	SettingsNumberDuplicateTabsDescription    string
 	SettingsTabNumberKeys                     string
@@ -502,8 +518,16 @@ type Messages struct {
 	SettingsTerminalFontFamily               string
 	SettingsTerminalLigatures                string
 	SettingsTerminalLigaturesDescription     string
+	SettingsTerminalWheelZoom                string
+	SettingsTerminalWheelZoomDescription     string
 	SettingsTerminalCommandBlocks            string
 	SettingsTerminalCommandBlocksDescription string
+	SettingsSixelCompatMode                  string
+	SettingsSixelCompatModeDescription       string
+	HostSixel                                string
+	HostSixelDefault                         string
+	HostSixelOn                              string
+	HostSixelOff                             string
 	TerminalFoldedOneRow                     string
 	TerminalFoldedRowsFmt                    string
 	SettingsTerminalCollapseAll              string
@@ -665,6 +689,8 @@ type Messages struct {
 	CopyAddressAndPort                       string
 	CopyWebAddress                           string
 	CopyConnectionName                       string
+	CopyCommandBlock                         string
+	CopySessionID                            string
 	CopyConnectionInfoWithPassword           string
 	CopyPassword                             string
 	CopyInfoFieldName                        string
@@ -684,6 +710,7 @@ type Messages struct {
 	MenuResourceMonitor                      string
 	LocalTerminal                            string
 	LocalTerminalTitle                       string
+	ReopenLocalTab                           string
 
 	TipStatsStart                        string
 	TipStatsStop                         string
@@ -870,6 +897,8 @@ type Messages struct {
 
 	// Encoding is the remote charset of a connection's shell; see the searchable
 	// picker in the New/Edit Host dialog.
+	FieldConnectionType                  string
+	FieldContainerTool                   string
 	FieldEncoding                        string
 	FieldEncodingPlaceholder             string
 	HostEncodingsEmpty                   string
@@ -1141,13 +1170,14 @@ type Messages struct {
 	StatusClipboardReadFailedFmt string
 
 	// Connection and session failures. Fmt fields take one %s.
-	ConnShellFailedFmt    string
-	SessionEnded          string
-	SessionEndedStatusFmt string
-	SessionRestoredTitle  string
-	SessionRestoredBody   string
-	SessionReconnect      string
-	SessionReconnectHint  string
+	ConnShellFailedFmt        string
+	ConnLocalShellUnsupported string
+	SessionEnded              string
+	SessionEndedStatusFmt     string
+	SessionRestoredTitle      string
+	SessionRestoredBody       string
+	SessionReconnect          string
+	SessionReconnectHint      string
 	// SessionReconnectHintFmt takes the key that closes the tab, so the ended
 	// screen names the platform's own shortcut instead of asking the reader to
 	// remember it.
@@ -1459,8 +1489,10 @@ type Messages struct {
 	ForwardModeRemote             string
 	ForwardModeSOCKS5             string
 	ForwardModeHTTPConnect        string
+	ForwardModeRemoteSOCKS5       string
 	ForwardSOCKS5Hint             string
 	ForwardHTTPConnectHint        string
+	ForwardRemoteSOCKS5Hint       string
 	ForwardFieldLocalPort         string
 	ForwardFieldRemotePort        string
 	ForwardFieldDestination       string
@@ -1723,63 +1755,44 @@ type Messages struct {
 	SFTPDeleteFolderContentsFmt string
 	// SFTPDeletePartialHint follows a folder removal that failed or was
 	// canceled: what was deleted before it stopped stays deleted.
-	SFTPDeletePartialHint       string
-	SFTPDeleteConfirm           string
-	SFTPDeleteMethodLabel       string
-	SFTPDeleteMethodHint        string
-	SFTPDeleteMethodNormal      string
-	SFTPDeleteMethodForce       string
-	SFTPDeleteForceTitle        string
-	SFTPDeleteForceDescription  string
-	SFTPDeleteForceConfirm      string
-	SFTPDeleteForcePartialFmt   string
-	SFTPDeletingFmt             string
-	SFTPDeletingCountFmt        string
-	SFTPDeletingProgressFmt     string
-	SFTPDeletedFmt              string
-	SFTPDeletedCountFmt         string
-	SFTPPermissionsTitle        string
-	SFTPPermissionsDescription  string
-	SFTPPermissionsRecursive    string
-	SFTPPermissionsMode         string
-	SFTPPermissionsSubmit       string
-	SFTPPermissionsOwner        string
-	SFTPPermissionsGroup        string
-	SFTPPermissionsOthers       string
-	SFTPPermissionsRead         string
-	SFTPPermissionsWrite        string
-	SFTPPermissionsExecute      string
-	SFTPErrModeInvalid          string
-	SFTPChangingPermissionsFmt  string
-	SFTPPermissionsChangedFmt   string
-	SFTPOwnership               string
-	SFTPOwnershipTitle          string
-	SFTPOwnershipDescription    string
-	SFTPOwnershipNoMatches      string
-	SFTPErrOwnershipRequired    string
-	SFTPErrOwnershipInvalid     string
-	SFTPChangingOwnershipFmt    string
-	SFTPOwnershipChangedFmt     string
-	SFTPEditOpeningFmt          string
-	SFTPEditBack                string
-	SFTPEditSave                string
-	SFTPEditReload              string
-	SFTPEditLabel               string
-	SFTPEditSafety              string
-	SFTPEditReady               string
-	SFTPEditDirty               string
-	SFTPEditSaving              string
-	SFTPEditSaved               string
-	SFTPEditReloading           string
-	SFTPEditConflict            string
-	SFTPEditDiscardTitle        string
-	SFTPEditDiscardDescription  string
-	SFTPEditDiscardConfirm      string
-	SFTPEditReloadTitle         string
-	SFTPEditReloadDescription   string
-	SFTPEditConflictTitle       string
-	SFTPEditConflictDescription string
-	SFTPEditReloadConfirm       string
+	SFTPDeletePartialHint      string
+	SFTPDeleteConfirm          string
+	SFTPDeleteMethodLabel      string
+	SFTPDeleteMethodHint       string
+	SFTPDeleteMethodNormal     string
+	SFTPDeleteMethodForce      string
+	SFTPDeleteForceTitle       string
+	SFTPDeleteForceDescription string
+	SFTPDeleteForceConfirm     string
+	SFTPDeleteForcePartialFmt  string
+	SFTPDeletingFmt            string
+	SFTPDeletingCountFmt       string
+	SFTPDeletingProgressFmt    string
+	SFTPDeletedFmt             string
+	SFTPDeletedCountFmt        string
+	SFTPPermissionsTitle       string
+	SFTPPermissionsDescription string
+	SFTPPermissionsRecursive   string
+	SFTPPermissionsMode        string
+	SFTPPermissionsSubmit      string
+	SFTPPermissionsOwner       string
+	SFTPPermissionsGroup       string
+	SFTPPermissionsOthers      string
+	SFTPPermissionsRead        string
+	SFTPPermissionsWrite       string
+	SFTPPermissionsExecute     string
+	SFTPErrModeInvalid         string
+	SFTPChangingPermissionsFmt string
+	SFTPPermissionsChangedFmt  string
+	SFTPOwnership              string
+	SFTPOwnershipTitle         string
+	SFTPOwnershipDescription   string
+	SFTPOwnershipNoMatches     string
+	SFTPErrOwnershipRequired   string
+	SFTPErrOwnershipInvalid    string
+	SFTPChangingOwnershipFmt   string
+	SFTPOwnershipChangedFmt    string
+	SFTPEditOpeningFmt         string
 
 	SFTPChangingPermissionsCountFmt string
 	SFTPPermissionsChangedCountFmt  string
@@ -1809,9 +1822,11 @@ type Messages struct {
 	TerminalFindMatchCase    string
 	TerminalFindWholeWord    string
 	TerminalFindRegexp       string
-	TerminalFindHistory      string
-	TerminalFindHistoryEmpty string
+	TerminalFindInSelection  string
 	TerminalFindInvalidRegex string
+	TerminalFindFirstHint    string
+	TerminalFindLastHint     string
+	TerminalFindLimitHint    string
 	FindSettings             TerminalFindSettingsMessages
 	TerminalFindTruncatedFmt string
 
@@ -1863,10 +1878,21 @@ type Messages struct {
 // Chinese catalog.
 // For returns the catalog for one language.
 func For(language Language) Messages {
+	m := catalogFor(language)
+	if runtime.GOOS == "js" {
+		m.AISettings.webMCP(language)
+	}
+	return m
+}
+
+func catalogFor(language Language) Messages {
 	switch language {
+	case Russian:
+		return russianMessages
 	case Chinese:
 		messages := ChineseMessages
 		messages.AIPanel, messages.AISettings, messages.Tools = chineseAIPanel, chineseAISettings, chineseTools
+		messages.ProgramStatus = chineseProgramStatus
 		messages.Toolbars = chineseToolbars
 		messages.Autofill = chineseAutofill
 		messages.Triggers = chineseTriggers
@@ -1877,12 +1903,13 @@ func For(language Language) Messages {
 		messages.History = chineseHistory
 		messages.Completion = chineseCompletion
 		messages.SSHSync = chineseSSHSync
-		messages.Desktop, messages.WSL = chineseDesktop, chineseWSL
+		messages.Desktop, messages.WSL, messages.LocalShell = chineseDesktop, chineseWSL, chineseLocalShell
 		messages.About = chineseAbout
 		return messages
 	case TraditionalChinese:
 		messages := TraditionalMessages
 		messages.AIPanel, messages.AISettings, messages.Tools = traditionalAIPanel, traditionalAISettings, traditionalTools
+		messages.ProgramStatus = traditionalProgramStatus
 		messages.Toolbars = traditionalToolbars
 		messages.Autofill = traditionalAutofill
 		messages.Triggers = traditionalTriggers
@@ -1893,12 +1920,13 @@ func For(language Language) Messages {
 		messages.History = traditionalHistory
 		messages.Completion = traditionalCompletion
 		messages.SSHSync = traditionalSSHSync
-		messages.Desktop, messages.WSL = traditionalDesktop, traditionalWSL
+		messages.Desktop, messages.WSL, messages.LocalShell = traditionalDesktop, traditionalWSL, traditionalLocalShell
 		messages.About = traditionalAbout
 		return messages
 	default:
 		messages := EnglishMessages
 		messages.AIPanel, messages.AISettings, messages.Tools = englishAIPanel, englishAISettings, englishTools
+		messages.ProgramStatus = englishProgramStatus
 		messages.Toolbars = englishToolbars
 		messages.Autofill = englishAutofill
 		messages.Triggers = englishTriggers
@@ -1909,7 +1937,7 @@ func For(language Language) Messages {
 		messages.History = englishHistory
 		messages.Completion = englishCompletion
 		messages.SSHSync = englishSSHSync
-		messages.Desktop, messages.WSL = englishDesktop, englishWSL
+		messages.Desktop, messages.WSL, messages.LocalShell = englishDesktop, englishWSL, englishLocalShell
 		messages.About = englishAbout
 		return messages
 	}

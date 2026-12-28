@@ -16,14 +16,31 @@ type remoteWindowHost struct {
 	windows []*remoteNativeWindow
 	mu      sync.Mutex
 	posted  []func()
+	// acceptTopmost makes windows opened by this host accept an always-on-top
+	// request, like a platform that can keep the level. It is off by default:
+	// the headless host cannot keep a window above others, so a pin click comes
+	// back unpinned.
+	acceptTopmost bool
 }
 type remoteNativeWindow struct {
-	config app.Config
-	closed func()
-	done   bool
-	shows  int
-	moves  int
-	edges  []app.WindowEdge
+	config        app.Config
+	closed        func()
+	done          bool
+	shows         int
+	moves         int
+	edges         []app.WindowEdge
+	acceptTopmost bool
+	topmost       bool
+}
+
+// SetAlwaysOnTop accepts or rejects the level according to the host's
+// acceptTopmost flag, and records the request as the native host would.
+func (w *remoteNativeWindow) SetAlwaysOnTop(enabled bool) error {
+	if !w.acceptTopmost {
+		return app.ErrUnsupported
+	}
+	w.topmost = enabled
+	return nil
 }
 
 func (w *remoteNativeWindow) BeginMove() error {
@@ -51,7 +68,7 @@ func (w *remoteNativeWindow) Frame() (gfx.Rect, bool) {
 	return gfx.Rect{Width: float32(w.config.Width), Height: float32(w.config.Height)}, true
 }
 func (h *remoteWindowHost) OpenWindow(config app.Config, _ *gfx.Canvas, closed func()) (app.WindowControl, error) {
-	w := &remoteNativeWindow{config: config, closed: closed}
+	w := &remoteNativeWindow{config: config, closed: closed, acceptTopmost: h.acceptTopmost}
 	h.windows = append(h.windows, w)
 	return w, nil
 }
@@ -353,7 +370,9 @@ func TestAContainerShellNamesItsContainerAndGoesBackToTheToolsOnExit(t *testing.
 		host.until(t, func() bool { return !w.ui.remote.loading })
 		state.containerShellMode = containerShellBash
 		selectRemoteToolsWindowRow(w, 0)
-		name := w.ui.remote.containers[0].Name
+		world.lentSFTP = &workbenchSFTPRemote{cwd: "/home/test"}
+		container := w.ui.remote.containers[0]
+		name := container.Name
 		w.act(hitRemoteShell)
 		host.until(t, func() bool { return !w.ui.remote.loading && len(state.sessions) == 2 })
 		if w.ui.remote.status != "" {
@@ -387,6 +406,17 @@ func TestAContainerShellNamesItsContainerAndGoesBackToTheToolsOnExit(t *testing.
 		}
 		if state.activeSessionID != shell.ID {
 			t.Fatal("the container shell did not open in front")
+		}
+		configureContainerFake(t, world.shared[0])
+		state.Click(hitSFTPOpen)
+		if location := shell.filesContainer; location == nil || location.id != container.ID || location.name != name {
+			t.Fatalf("the shell's file panel opened %v, want container %s", location, container.ID)
+		}
+		waitSFTP(t, state, shell, func(view *sftpView) bool {
+			return view.container && !view.busy && view.path == "/" && len(view.rows) == 2
+		})
+		if !state.switchSessionContainer(shell, nil) || shell.files == nil || shell.files.container {
+			t.Fatal("switching back to host files reopened the container")
 		}
 		shows := host.windows[0].shows
 		state.closeEndedSession(shell.ID)

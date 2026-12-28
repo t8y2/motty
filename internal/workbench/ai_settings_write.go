@@ -61,7 +61,7 @@ func preferenceUnavailable(s *State, row aiPreference) string {
 		if !s.canSetTerminalTransparency() || row.id == "terminal_blur" && !s.options.WindowBlur {
 			return "window transparency or blur is unavailable on this platform"
 		}
-	case "background_enabled", "background_hide_application", "background_visibility", "background_blur",
+	case "background_enabled", "background_global", "background_hide_application", "background_visibility", "background_blur",
 		"auto_output_log", "auto_log_retention_days":
 		if browserPlatform() {
 			return "unavailable in the browser"
@@ -228,6 +228,10 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 				row.setBool(before)
 				return false
 			}
+			if row.id == "update_auto_download" && on {
+				s.currentUpdateRun().autoTried = ""
+				s.maybeAutoDownloadUpdate()
+			}
 			return true
 		}, nil
 	}
@@ -261,7 +265,7 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 		}
 		return put("ai.max_targets", strconv.Itoa(num))
 	case "mcp_enabled":
-		return put("ai.mcp.enabled", onOff(on))
+		return func() bool { return s.setMCPEnabled(on) }, nil
 	case "mcp_port":
 		if num == 0 {
 			return put("ai.mcp.fixed_port", "")
@@ -271,7 +275,7 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 		}
 		return put("ai.mcp.fixed_port", strconv.Itoa(num))
 	case "mcp_mode", "agent_mode":
-		key, modes := "ai.mcp.mode", aiMCPModeChoices[:]
+		key, modes := mcpModeKey(), aiMCPModeChoices[:]
 		if row.id == "agent_mode" {
 			key, modes = agentModeSetting, aiAgentModeChoices[:]
 		}
@@ -598,7 +602,7 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		if int(normalizeTerminalFontSize(float32(num))) != num {
 			return nil, fmt.Errorf("font size must be %g-%g", terminalFontSizeMin, terminalFontSizeMax)
 		}
-		change = func() { s.setTerminalFontSize(float32(num)) }
+		change = func() { s.setTerminalFontSizeSetting(float32(num)) }
 	case "terminal_command_blocks":
 		change = func() { s.applyTerminalCommandBlocks(on) }
 	case "terminal_intense":
@@ -612,12 +616,44 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.terminalCursorStyle = settingsCursorStyleChoices[idx]; s.applyTerminalCursorStyle() }
 	case "terminal_cursor_thickness":
 		change = func() { s.terminalCursorThickness = settingsCursorThicknessChoices[idx] }
+	case "terminal_cursor_trail":
+		change = func() { s.setTerminalCursorTrail(settingsCursorTrailChoices[idx]) }
+	case "terminal_cursor_trail_dwell_ms":
+		if num < cursorTrailDwellMinMS || num > cursorTrailDwellMaxMS {
+			return nil, invalid
+		}
+		change = func() { s.terminalCursorTrailDwell.Value = float32(num) }
+	case "terminal_cursor_trail_threshold":
+		if num < cursorTrailThresholdMin || num > cursorTrailThresholdMax {
+			return nil, invalid
+		}
+		change = func() { s.terminalCursorTrailThreshold.Value = float32(num) }
+	case "terminal_cursor_trail_fast_ms":
+		if num < cursorTrailFastMinMS || num > cursorTrailFastMaxMS || num%cursorTrailDecayStepMS != 0 {
+			return nil, invalid
+		}
+		change = func() {
+			s.terminalCursorTrailFast.Value = float32(num)
+			if int(s.terminalCursorTrailSlow.Value) < num {
+				s.terminalCursorTrailSlow.Value = float32(num)
+			}
+		}
+	case "terminal_cursor_trail_slow_ms":
+		if num < cursorTrailSlowMinMS || num > cursorTrailSlowMaxMS || num%cursorTrailDecayStepMS != 0 {
+			return nil, invalid
+		}
+		change = func() {
+			fast := normalizeCursorTrailFastMS(int(s.terminalCursorTrailFast.Value))
+			s.terminalCursorTrailSlow.Value = float32(max(num, fast))
+		}
 	case "terminal_cursor_override":
 		change = func() { s.terminalCursorProgram = !on; s.applyTerminalCursorStyle() }
 	case "terminal_padding":
 		change = func() { s.terminalPad = settingsPaddingChoices[idx]; s.applyTerminalPadding() }
 	case "terminal_gutter":
-		change = func() { s.terminalGutter = settingsGutterChoices[idx]; s.applyTerminalGutter() }
+		change = func() { s.setTerminalGutter(settingsGutterChoices[idx]) }
+	case "terminal_gutter_millis":
+		change = func() { s.setTerminalGutterMillis(on) }
 	case "terminal_scrollbar_size":
 		change = func() { s.terminalScrollbarSize = settingsScrollbarSizeChoices[idx] }
 	case "terminal_word_wrap":
@@ -646,6 +682,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		}
 	case "terminal_option":
 		change = func() { s.terminalOption = settingsOptionChoices[idx] }
+	case "terminal_link_detect":
+		change = func() { s.setTerminalLinkDetection(on) }
 	case "terminal_word_separators":
 		change = func() { s.terminalWordSeparators = str; s.terminalWordEditor = *text.NewEditor(str) }
 	case "terminal_clipboard":
@@ -737,7 +775,10 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		}
 	case "sftp_columns":
 		columns := restoreSFTPColumnPreferences(str)
-		if columns.String() != str {
+		// A customized layout is persisted with the "custom," marker; callers
+		// may pass the canonical layout with or without it.
+		if strings.TrimPrefix(columns.String(), sftpColumnCustomizedPrefix) !=
+			strings.TrimPrefix(str, sftpColumnCustomizedPrefix) {
 			return nil, invalid
 		}
 		change = func() { s.sftpColumns = columns; s.sftpColumnNameMinWidth = 0 }

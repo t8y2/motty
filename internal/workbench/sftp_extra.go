@@ -32,6 +32,7 @@ var (
 	hitSFTPSaveLinkAs         = tree.ID(sftpHits, "sftp-save-link-as")
 	hitSFTPBookmarkToggle     = tree.ID(sftpHits, "sftp-bookmark-toggle")
 	hitSFTPBookmarkList       = tree.ID(sftpHits, "sftp-bookmark-list")
+	hitSFTPCopyAddress        = tree.ID(sftpHits, "sftp-copy-address")
 	hitSFTPBookmarkDismiss    = tree.ID(sftpHits, "sftp-bookmark-dismiss")
 	hitSFTPExtract            = tree.ID(sftpHits, "sftp-extract")
 	hitSFTPCompressionCancel  = tree.ID(sftpHits, "compression-cancel")
@@ -47,6 +48,7 @@ var (
 	hitSettingsParallel2            = tree.ID(sftpHits, "settings-parallel2")
 	hitSettingsParallel4            = tree.ID(sftpHits, "settings-parallel4")
 	hitSettingsKeepTimesToggle      = tree.ID(sftpHits, "settings-keep-times")
+	hitSettingsCompressFolders      = tree.ID(sftpHits, "settings-compress-folders")
 	hitSettingsFollowToggle         = tree.ID(sftpHits, "settings-follow")
 	hitSettingsTerminalFollowToggle = tree.ID(sftpHits, "settings-terminal-follow")
 	hitSettingsPathBreadcrumbs      = tree.ID(sftpHits, "settings-path-breadcrumbs")
@@ -117,8 +119,6 @@ func (state *State) clickSFTPExtra(session *Session, view *sftpView, id gfx.ID) 
 		state.locateSFTPTerminal(view)
 	case id == hitSFTPPaneToggle:
 		state.toggleSFTPPane(view)
-	case id == hitSFTPDownloadHere && !view.busy:
-		state.downloadHere(view)
 	case id == hitSFTPNewLink && !view.busy:
 		state.openSFTPLinkDialog(view)
 	case id == hitSFTPSaveLinkAs && !view.busy:
@@ -127,6 +127,8 @@ func (state *State) clickSFTPExtra(session *Session, view *sftpView, id gfx.ID) 
 		// The star keeps the folder a side shows: the editor opens on the
 		// favorite that keeps it already, or on a new one for it.
 		sftpPlaceBrowser{owner: state, session: session, view: view}.editFolderFavorite(id == hitSFTPLocalStar)
+	case id == hitSFTPCopyAddress:
+		state.copySFTPCurrentPath(view)
 	case id == hitSFTPBookmarkList:
 		sftpPlaceBrowser{owner: state, session: session, view: view}.openDirectoryPlaces(false)
 	case id == hitSFTPLocalPlaces:
@@ -431,7 +433,7 @@ func (state *State) toggleSFTPFollow(session *Session) bool {
 		return true
 	}
 	if session == nil {
-		session = state.chrome.sftpPanel.session
+		session, _ = state.sessionByIDPointer(state.chrome.sftpPanel.sessionID)
 	}
 	if session == nil {
 		session, _ = state.sessionByIDPointer(state.activeSessionID)
@@ -582,6 +584,7 @@ func (state *State) paintFilesSettings(page *settingsPage) {
 			settingsChoiceRow(page, m.FilesParallel, "", &state.sftpParallel, settingsParallelChoices[:], state.settingsParallelLabel,
 				func() { state.applySFTPSettings(); state.save() }, nil)
 			page.toggleRow(m.FilesKeepTimes, m.FilesKeepTimesDescription, !state.sftpKeepTimesOff, hitSettingsKeepTimesToggle)
+			page.toggleRow(m.FilesCompressFolders, m.FilesCompressFoldersDescription, state.sftpCompressFolders, hitSettingsCompressFolders)
 			page.toggleRow(m.FilesDropRZ, m.FilesDropRZDescription, !state.sftpDropRZOff, hitSettingsDropRZ)
 		})
 		page.group(sec.SettingsSecDownload, func() {
@@ -677,6 +680,9 @@ func (state *State) clickFilesSettings(id gfx.ID) bool {
 	case hitSettingsKeepTimesToggle:
 		state.sftpKeepTimesOff = !state.sftpKeepTimesOff
 		state.applySFTPSettings()
+		state.save()
+	case hitSettingsCompressFolders:
+		state.sftpCompressFolders = !state.sftpCompressFolders
 		state.save()
 	case hitSettingsFollowToggle:
 		session, _ := state.sessionByIDPointer(state.activeSessionID)
@@ -790,6 +796,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 		state.sftpParallel = saved.SFTPParallel
 	}
 	state.sftpKeepTimesOff = saved.SFTPKeepTimes == "off"
+	state.sftpCompressFolders = saved.SFTPCompressFolders
 	state.sftpFollowOff = saved.SFTPFollow == "off"
 	state.sftpTerminalFollow = saved.SFTPTerminalFollow
 	state.sftpPathInput = saved.SFTPPathInput
@@ -838,6 +845,7 @@ func (state *State) restoreSFTPSettings(saved savedState) {
 		state.defaultEditor = editorNone
 	}
 	state.updateAtStart = saved.UpdateCheck != "off"
+	state.updateAutoDownload = saved.UpdateAutoDownload
 	state.update.source = update.ParseSource(saved.UpdateSource)
 	state.closeAction = closeActionFromString(saved.CloseAction)
 	state.keepWindows = keepWindowsPolicyFromString(saved.KeepWindowsOnExit)

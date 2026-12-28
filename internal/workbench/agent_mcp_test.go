@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,16 +45,17 @@ type agentServer struct {
 	commandHandler func(ssh.Channel, string, <-chan struct{})
 	refuseSFTP     bool
 	shellHandler   func(ssh.Channel)
+	refuseSession  atomic.Bool
 	// challenge, when set, is the keyboard-interactive login in place of the
 	// password callback.
 	challenge func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error)
 }
 
 func startAgentServer(t *testing.T) *agentServer {
-	return startAgentServerWith(t, nil)
+	return startAgentServerWith(t, nil, nil)
 }
 
-func startAgentServerWith(t *testing.T, challenge func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error)) *agentServer {
+func startAgentServerWith(t *testing.T, challenge func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error), shellHandler func(ssh.Channel)) *agentServer {
 	t.Helper()
 	_, private, err := newTestEd25519()
 	if err != nil {
@@ -69,7 +71,7 @@ func startAgentServerWith(t *testing.T, challenge func(ssh.ConnMetadata, ssh.Key
 	}
 	server := &agentServer{
 		listener: listener, hostKey: signer, password: "pw", root: t.TempDir(),
-		port: uint16(listener.Addr().(*net.TCPAddr).Port), challenge: challenge,
+		port: uint16(listener.Addr().(*net.TCPAddr).Port), challenge: challenge, shellHandler: shellHandler,
 	}
 	server.group.Add(1)
 	go func() {
@@ -134,6 +136,10 @@ func (server *agentServer) handle(raw net.Conn) {
 	for newChannel := range channels {
 		if newChannel.ChannelType() != "session" {
 			newChannel.Reject(ssh.UnknownChannelType, "no")
+			continue
+		}
+		if server.refuseSession.Load() {
+			newChannel.Reject(ssh.ResourceShortage, "session limit")
 			continue
 		}
 		channel, sessionRequests, err := newChannel.Accept()

@@ -18,7 +18,7 @@ func openWorkbenchHeadless(t *testing.T, state *State) *headless.Session {
 	view, err := headless.Open(state.WindowConfig(app.Config{
 		Title: "Motty", Width: 1400, Height: 900, Tree: Tree(),
 		Paint: state.Paint, OnKey: state.Key, OnPointer: state.Pointer, OnScroll: state.Scroll, OnResize: state.Resize,
-		Invalidator: &invalidator,
+		TextInput: windowTextInput(state), Invalidator: &invalidator,
 	}), nil, headless.Options{Scale: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -28,6 +28,32 @@ func openWorkbenchHeadless(t *testing.T, state *State) *headless.Session {
 		t.Fatal(err)
 	}
 	return view
+}
+
+// windowTextInput resolves the editor of a focused hit as the real window does
+// (cmd/motty's resolveInput): the page owns a ui.TextField's editor, and the
+// workbench's custom-painted fields name theirs here. Without it a headless
+// window gives those fields no native editing, so a runtime press on one has no
+// editor to place the caret or the selection in.
+func windowTextInput(state *State) func(app.TextInputContext) *app.TextInput {
+	return func(context app.TextInputContext) *app.TextInput {
+		if context.Terminal {
+			return state.TerminalInput(context)
+		}
+		for _, resolve := range []func(app.TextInputContext) *app.TextInput{
+			state.SFTPInput, state.SFTPTabInput, state.DocumentTabInput, state.RemoteToolsInput,
+			state.TerminalFindInput, state.TerminalWordInput, state.AIPanelInput, state.NotesInput,
+		} {
+			if input := resolve(context); input != nil {
+				return input
+			}
+		}
+		editor := state.EditorFor(context.ID)
+		if editor == nil {
+			return nil
+		}
+		return &app.TextInput{Editor: editor, NavigationKeys: context.NavigationKeys}
+	}
 }
 
 func findPaintedText(t *testing.T, view *headless.Session, want string) gfx.Rect {

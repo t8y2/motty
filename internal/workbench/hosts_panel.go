@@ -250,7 +250,7 @@ func (state *State) rebuildHostsPanelRows() {
 		}
 	}
 	state.sortHostIndexes(panel.hosts)
-	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, &panel.groups, state.namedHostGroups() == 0, false, "", panel.groups.expanded, true, false)
+	panel.rows = state.appendHostTreeRows(panel.rows[:0], panel.hosts, &panel.groups, state.namedHostGroups() == 0, false, "", panel.groups.expanded, false)
 	state.pruneHostsPanelBatch()
 }
 
@@ -405,12 +405,18 @@ func (state *State) hostsPanelPrivacyAddress(host Host) string {
 			host.Address = hidden
 		}
 		return host.wslTarget(state.messages.WSL.DefaultDistribution)
-	case host.ID == localHostID, host.Protocol == protocolSerial, host.Protocol == protocolADB, host.Protocol == protocolWeb:
+	case host.ID == localHostID, host.Protocol == protocolSerial, host.Protocol == protocolADB, host.Protocol == protocolWeb, host.Protocol == protocolLocal:
 		if addressHidden {
 			return hidden
 		}
+		if host.Protocol == protocolLocal {
+			if host.Address == "" {
+				return state.messages.LocalShell.DefaultShell
+			}
+			return host.Address
+		}
 		return host.Address
-	case host.Protocol == protocolTelnet || host.isDesktop():
+	case host.Protocol == protocolFTP || host.Protocol == protocolTelnet || host.isDesktop():
 		address := host.Address
 		if addressHidden {
 			address = hidden
@@ -566,12 +572,16 @@ func (state *State) declareHostsPanelBodyAtDock(floating bool) {
 			gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 	}
 	state.declareDockHandle(sidePanelHosts, placement.Panel, hostsPanelHeader)
+	background := pal.workspace
+	if !floating {
+		background = state.wallpaperSurface(background)
+	}
 	ui.Part("hosts-panel")
-	ui.Column().Absolute().Left(x).Top(y).Size(width, height).Clip().Background(pal.workspace).Children(func() {
+	ui.Column().Absolute().Left(x).Top(y).Size(width, height).Clip().Background(background).Children(func() {
 		ui.Row().Height(hostsPanelHeader).Shrink(0).FillWidth().PadSides(0, 6, 0, 12).Gap(2).Items(ui.Center).Children(func() {
 			ui.Text(m.NavHosts).FontSize(metrics.FontSizeM).Weight(gfx.WeightSemibold).Color(pal.text).Ellipsis().Grow(1).MinWidth(0)
 			if ui.Button(m.NewHost).Icon(lucideIcons[iconPlus]).IconOnly().Ghost().Size(28, 28).Shrink(0).Tooltip(m.NewHost).Clicked() {
-				ui.After(state.openHostDialog)
+				ui.After(state.openNewHostDialog)
 			}
 			// The press is taken by the click path through the button's own
 			// identity, the way the page's toolbar buttons are: a second
@@ -693,7 +703,8 @@ func (state *State) declareHostsPanelBody(panel *hostsPanel) {
 // selects it and visits its open terminal. Only a double click or Enter starts
 // a connection. Changes to the active pane or the rows wait until after paint.
 func (state *State) hostsPanelChanges(panel *hostsPanel) {
-	if i, ok := panel.tree.Toggled(); ok {
+	fold := treeClickOnce(ui.Canvas())
+	if i, ok := panel.tree.Toggled(); ok && fold {
 		if entry, found := state.hostsPanelEntry(i); found && entry.Kind == hostTreeGroup {
 			group := entry.GroupIndex
 			ui.After(func() { state.toggleHostsPanelGroup(group) })
@@ -702,8 +713,10 @@ func (state *State) hostsPanelChanges(panel *hostsPanel) {
 	if i, ok := panel.tree.Chosen(); ok {
 		if entry, found := state.hostsPanelEntry(i); found {
 			if entry.Kind == hostTreeGroup {
-				group := entry.GroupIndex
-				ui.After(func() { state.toggleHostsPanelGroup(group) })
+				if fold {
+					group := entry.GroupIndex
+					ui.After(func() { state.toggleHostsPanelGroup(group) })
+				}
 			} else {
 				hostID := state.hosts[entry.HostIndex].ID
 				panel.chooseOne(hostID)

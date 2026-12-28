@@ -22,9 +22,10 @@ type commandStarter interface {
 
 // Local runs the monitor's fixed commands on this computer, for a terminal that
 // is not a server. It is the same protocol and the same commands as a remote
-// host of this system gets; only the way a command is started differs, so a
-// local terminal needs no sampler of its own. Each call starts one process
-// tree, and canceling the context ends all of it.
+// host of this system gets; only the way a command is started differs. The
+// Windows resource monitor skips this runner and samples in process instead
+// (see StartWindows). Each call starts one process tree, and canceling the
+// context ends all of it.
 type Local struct{}
 
 func (Local) startCommand(ctx context.Context, command string) (*exec.Cmd, error) {

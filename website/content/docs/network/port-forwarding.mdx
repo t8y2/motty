@@ -19,6 +19,11 @@ A tunnel stops with the SSH tab that owns it.
 A jump route verifies and authenticates every hop independently, each against its
 own host key and credentials.
 
+An SSH host, a remote desktop or a web link can be the target. A web link reached
+through a jump route opens in the isolated SSH browser window with its traffic
+forwarded by the jump host; when the route is stopped, it opens directly in the
+system browser again.
+
 ## Outbound proxy
 
 A global outbound SOCKS5 or HTTP CONNECT proxy can carry the initial connection.

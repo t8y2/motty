@@ -102,6 +102,16 @@ var deniedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"),
 }
 
+// tunFakeIP lists the reserved ranges TUN proxies commonly use for fake-IP
+// mode: RFC 2544 benchmarking for IPv4 and the unassigned part of unique local
+// addresses for IPv6. The proxy answers DNS with an address here and maps it
+// back to the real destination when the app connects. Only resolved hostnames
+// may use these ranges; a literal address in one stays blocked as non-public.
+var tunFakeIP = []netip.Prefix{
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("fc00::/18"),
+}
+
 func public(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() {
@@ -113,6 +123,19 @@ func public(ip netip.Addr) bool {
 		}
 	}
 	return true
+}
+
+func resolvedPublic(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if public(ip) {
+		return true
+	}
+	for _, prefix := range tunFakeIP {
+		if prefix.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) addresses(ctx context.Context, u *url.URL) ([]netip.Addr, error) {
@@ -139,7 +162,7 @@ func (c *Client) addresses(ctx context.Context, u *url.URL) ([]netip.Addr, error
 	var out []netip.Addr
 	for _, ip := range ips {
 		ip = ip.Unmap()
-		if !public(ip) {
+		if !resolvedPublic(ip) {
 			return nil, errors.New("host resolves to a non-public address")
 		}
 		out = append(out, ip)
@@ -147,7 +170,14 @@ func (c *Client) addresses(ctx context.Context, u *url.URL) ([]netip.Addr, error
 	return out, nil
 }
 
-func (c *Client) get(ctx context.Context, target string) (data []byte, contentType, finalURL string, err error) {
+// searchHosts are the hosts the search service may redirect to: Bing sends
+// visitors in mainland China from www.bing.com to cn.bing.com, which serves
+// the same feed.
+var searchHosts = []string{"www.bing.com", "cn.bing.com"}
+
+// get fetches target, following redirects that stay on its host or go to one of
+// also.
+func (c *Client) get(ctx context.Context, target string, also ...string) (data []byte, contentType, finalURL string, err error) {
 	if !native {
 		return nil, "", "", errors.New("local web access is available only in the native Motty app; the browser cannot perform a protected local request")
 	}
@@ -179,7 +209,7 @@ func (c *Client) get(ctx context.Context, target string) (data []byte, contentTy
 			location := resp.Header.Get("Location")
 			next, e := u.Parse(location)
 			_ = resp.Body.Close()
-			if e != nil || location == "" || next.Scheme != "https" || next.Host != origin.Host || next.User != nil || next.Fragment != "" {
+			if e != nil || location == "" || next.Scheme != "https" || !sameOrAllowed(next, origin, also) || next.User != nil || next.Fragment != "" {
 				return nil, "", "", errors.New("redirects must stay on the same HTTPS origin; use web_fetch on the new URL explicitly")
 			}
 			u = next
@@ -241,7 +271,7 @@ func (c *Client) Search(ctx context.Context, a tools.WebSearchArgs) (string, err
 	q.Set("q", a.Query)
 	q.Set("format", "rss")
 	u.RawQuery = q.Encode()
-	data, ct, _, err := c.get(ctx, u.String())
+	data, ct, _, err := c.get(ctx, u.String(), searchHosts...)
 	if err != nil {
 		return "", err
 	}
@@ -279,6 +309,32 @@ func (c *Client) Search(ctx context.Context, a tools.WebSearchArgs) (string, err
 	return string(out), err
 }
 
+// sameOrAllowed reports whether a redirect target stays on the origin's host
+// or goes to one of the allowed hosts on the default HTTPS port.
+func sameOrAllowed(next, origin *url.URL, allowed []string) bool {
+	if next.Host == origin.Host {
+		return true
+	}
+	if port := next.Port(); port != "" && port != "443" {
+		return false
+	}
+	for _, host := range allowed {
+		if strings.EqualFold(next.Hostname(), host) {
+			return true
+		}
+	}
+	return false
+}
+
+func bingHost(u *url.URL) bool {
+	for _, host := range searchHosts {
+		if strings.EqualFold(u.Hostname(), host) {
+			return true
+		}
+	}
+	return false
+}
+
 func searchURL(raw string) string {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Scheme != "https" && u.Scheme != "http" {
@@ -291,7 +347,7 @@ func searchURL(raw string) string {
 	if u.Fragment != "" {
 		u.Fragment = ""
 	}
-	if strings.EqualFold(u.Hostname(), "www.bing.com") && u.Path == "/ck/a" {
+	if bingHost(u) && u.Path == "/ck/a" {
 		target := u.Query().Get("u")
 		if strings.HasPrefix(target, "a1") {
 			b, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(target, "a1"))
@@ -303,7 +359,7 @@ func searchURL(raw string) string {
 			}
 		}
 	}
-	if strings.EqualFold(u.Hostname(), "www.bing.com") && u.Path == "/aclick" {
+	if bingHost(u) && u.Path == "/aclick" {
 		if target := u.Query().Get("u"); strings.HasPrefix(target, "a1") {
 			b, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(target, "a1"))
 			if err != nil {

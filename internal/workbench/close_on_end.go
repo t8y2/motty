@@ -1,15 +1,27 @@
 package workbench
 
 import (
+	"time"
+
 	"motty/internal/sessionlog"
 	layoutcore "motty/internal/workspace"
 )
 
+// cleanExitInputWindow is how soon after the user's own input a clean shell
+// exit still counts as that exit (an "exit" typed at the prompt). A shell that
+// ends cleanly after a longer silence is the server ending an idle session — a
+// login timeout such as bash's TMOUT exits with status zero — and its tab stays
+// so the screen and Enter to reconnect are still there. Typed input reaches the
+// shell in a round trip; idle logouts are measured in minutes.
+const cleanExitInputWindow = 30 * time.Second
+
 // closeOnEndPolicy is what happens to a tab when the session in it ends. The
-// default is closeOnEndClean: a session that exits on its own (an "exit" from a
-// shell, a clean remote close) takes its pane with it, and the last pane takes
-// the tab. An unclean end — a crash, a dropped link — keeps the screen to be
-// read and to reconnect from with Enter; so does a tab the user chose to keep.
+// default is closeOnEndClean: a session that exits cleanly right after the
+// user's own input (an "exit" from a shell) takes its pane with it, and the
+// last pane takes the tab. An unclean end — a crash, a dropped link — and a
+// clean end after an idle silence, which is the server logging out an idle
+// session, keep the screen to be read and to reconnect from with Enter; so
+// does a tab the user chose to keep.
 type closeOnEndPolicy uint8
 
 const (
@@ -83,7 +95,7 @@ func (state *State) shouldCloseEndedSession(session *Session) bool {
 	if t == nil || !t.live || !t.ended || session.reconnectPending || session.disconnected {
 		return false
 	}
-	if state.closeOnEnd == closeOnEndClean && !t.endedClean {
+	if state.closeOnEnd == closeOnEndClean && (!t.endedClean || !t.endedByInput) {
 		return false
 	}
 	if state.fileWindowInUse(session) {
@@ -115,7 +127,15 @@ func (state *State) closeEndedSession(id uint32) {
 	state.leaveClosedTerminalOnly()
 	// A container shell opened from a tools window came from that window: an
 	// exit from the shell goes back to it, not to the terminal behind.
-	if shown && tools != nil && !tools.closed && tools.window != nil {
-		tools.window.Show()
+	if shown && tools != nil && !tools.closed {
+		if tools.inMainPanel && tools.owner != nil && !tools.owner.closed {
+			tools.owner.activateWorkspaceForConnection(tools.connection)
+			tools.owner.setActiveSection(sectionTerminal)
+			if tools.owner != state && tools.owner.options.Raise != nil {
+				tools.owner.options.Raise()
+			}
+		} else if tools.window != nil {
+			tools.window.Show()
+		}
 	}
 }

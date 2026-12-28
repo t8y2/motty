@@ -1,0 +1,65 @@
+# End to end: a Remote SOCKS5 forward listens on the SSH server and reaches
+# each destination chosen through it from this computer.
+#
+# The SOCKS5 listener lives on e2esshd while each destination is dialled by
+# Motty on this machine. A local terminal on that machine sends a request
+# through the remote listener to the local HTTP service, so the reply proves
+# both the server-side listener and the client-side destination dial.
+#
+# The SSH host is the loopback fixture account on 127.0.0.1:2222, so e2esshd
+# must be running. Its remote forward listeners bind only literal loopback
+# addresses, including the port named here:
+#
+#   mkdir -p /tmp/motty-remote-socks5
+#   printf 'REMOTE_SOCKS5_OK\n' > /tmp/motty-remote-socks5/index.html
+#   python3 -m http.server 28080 --bind 127.0.0.1 --directory /tmp/motty-remote-socks5 &
+#   (cd tools/e2esshd && go build -o /tmp/e2esshd .)
+#   /tmp/e2esshd 2222 &
+#   go build -tags vivahead -o /tmp/motty-head ./cmd/motty
+#   MOTTY_LANG=en python3 tools/headless_drive.py "$(mktemp -d)" tools/e2e/forward_remote_socks5_e2e.txt
+#
+# What to look for: the forward reads "Running", and the local terminal prints
+# REMOTE_SOCKS5_OK from the service the proxy dialled on this computer.
+resize 1400 900
+settle 400
+click "New Host"
+settle 500
+click "SSH"
+settle 400
+click id:shell/dialog-label
+type remote-socks
+click id:shell/dialog-address
+type 127.0.0.1
+click id:shell/dialog-port
+key cmd+a
+type 2222
+click id:shell/dialog-user
+type tester
+click id:shell/dialog-password
+type secret
+click "Add Host"
+settle 700
+click "Port Forwarding"
+settle 600
+click "New Forward"
+settle 600
+click id:forwards/forward-dialog-label
+type server-proxy
+click id:forwards/forward-dialog-local-port
+key cmd+a
+type 18081
+click "Remote SOCKS5"
+settle 300
+expect layout clean
+click "Add Forward"
+settle 800
+click "Start"
+waitfor "Trust" 15000
+click "Trust and Save"
+waitfor "Running" 20000
+settle 500
+click "Local Terminal"
+settle 1500
+type curl -s --socks5-hostname 127.0.0.1:18081 http://127.0.0.1:28080/
+key enter
+waitfor "REMOTE_SOCKS5_OK" 15000

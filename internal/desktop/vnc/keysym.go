@@ -1,6 +1,10 @@
 package vnc
 
-import "motty/internal/desktop"
+import (
+	"strings"
+
+	"motty/internal/desktop"
+)
 
 // keysymFor is the X11 keysym RFB names a key with: the Latin-1 characters are
 // their own code points, other characters are 0x01000000 plus the code point,
@@ -55,8 +59,12 @@ func keysymFor(event desktop.KeyEvent) uint32 {
 		return 0xffe1
 	case desktop.KeyControl:
 		return 0xffe3
+	case desktop.KeyControlRight:
+		return 0xffe4
 	case desktop.KeyAlt:
 		return 0xffe9
+	case desktop.KeyAltRight:
+		return 0xffea
 	case desktop.KeyMeta:
 		return 0xffeb // Super_L
 	case desktop.KeyCapsLock:
@@ -65,4 +73,16 @@ func keysymFor(event desktop.KeyEvent) uint32 {
 		return 0xff67
 	}
 	return 0
+}
+
+// shiftedRune reports whether a US keyboard types r with Shift held. RFC 6143
+// says the Shift state is only a hint and a server should derive the shift a
+// character needs from its keysym, but some servers (QEMU's, for one) type the
+// unshifted key for a shifted punctuation keysym unless Shift is down. A
+// client typing the character sends Shift with it; SendText does the same.
+func shiftedRune(r rune) bool {
+	if r >= 'A' && r <= 'Z' {
+		return true
+	}
+	return strings.ContainsRune("~!@#$%^&*()_+{}|:\"<>?", r)
 }

@@ -155,11 +155,14 @@ func (policy jumpPolicy) equal(other jumpPolicy) bool {
 
 // login is the account a connection to host signs in as.
 func (catalog *hostCatalog) login(host Host) string {
-	if host.isWSL() {
+	if host.isWSL() || host.isLocalShell() {
 		return host.User
 	}
 	if name := catalog.storedLogin(host); name != "" {
 		return name
+	}
+	if host.Protocol == protocolFTP {
+		return "anonymous"
 	}
 	return catalog.systemUser
 }
@@ -575,7 +578,7 @@ var errProxyCommandUnconfirmed = errors.New("the proxy command imported from an 
 // proxyForHost resolves a host's policy at connection time so inherited hosts
 // observe later changes to the global proxy.
 func (catalog *hostCatalog) proxyForHost(host Host, env connectEnv) *sshconn.Proxy {
-	if host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb {
+	if host.Protocol == protocolSerial || host.Protocol == protocolADB || host.Protocol == protocolWeb || host.isLocalShell() {
 		return nil
 	}
 	if host.ProxyProfile != "" {
@@ -703,9 +706,10 @@ func (catalog *hostCatalog) connectionTimeoutFor(host Host) time.Duration {
 }
 
 func (catalog *hostCatalog) keepAliveFor(host Host) sshconn.KeepAliveConfig {
+	useTCP := host.probesDisabled() || host.tcpKeepAlive
 	options := host.SSHOptions
 	if options != nil && (options.ServerAliveInterval != nil || options.ServerAliveCountMax != nil) {
-		config := sshconn.KeepAliveConfig{UseTCP: host.probesDisabled()}
+		config := sshconn.KeepAliveConfig{UseTCP: useTCP}
 		if options.ServerAliveInterval != nil {
 			config.Interval = time.Duration(*options.ServerAliveInterval) * time.Second
 		} else {
@@ -726,7 +730,7 @@ func (catalog *hostCatalog) keepAliveFor(host Host) sshconn.KeepAliveConfig {
 		// dead. An interactive-only host uses the same count for its TCP
 		// keepalive.
 		count := 3
-		return sshconn.KeepAliveConfig{Interval: catalog.connectionKeepAlive, CountMax: &count, UseTCP: host.probesDisabled()}
+		return sshconn.KeepAliveConfig{Interval: catalog.connectionKeepAlive, CountMax: &count, UseTCP: useTCP}
 	}
 	return sshconn.KeepAliveConfig{}
 }
@@ -778,7 +782,7 @@ func decodeHosts(saved []savedHost, known map[string]uint32, next uint32) (hosts
 	hosts = make([]Host, 0, len(saved))
 	usedIDs := make(map[string]struct{}, len(saved))
 	for _, entry := range saved {
-		if entry.Label == "" || entry.Address == "" && entry.Protocol != "wsl" {
+		if entry.Label == "" || entry.Address == "" && entry.Protocol != "wsl" && entry.Protocol != "local" {
 			continue
 		}
 		id, kept := known[entry.ID]
@@ -792,7 +796,7 @@ func decodeHosts(saved []savedHost, known map[string]uint32, next uint32) (hosts
 			ProbesAnswered: entry.ProbesAnswered,
 			ProbesRefused:  entry.ProbesRefused,
 		}
-		if !host.applyTransport(entry.savedTransport) || !validWSLEndpoint(host) {
+		if !host.applyTransport(entry.savedTransport) || !validLocalHostEndpoint(host) {
 			if !kept {
 				next--
 			}

@@ -79,9 +79,11 @@ var (
 	hitTerminalMenuProcesses = tree.ID(remoteToolsHits, "terminal-menu-processes")
 	// hitRemoteToolsOpen is the command palette's legacy entry; the dedicated
 	// container and process entries each open their own independent window.
-	hitRemoteToolsOpen    = tree.ID(remoteToolsHits, "remote-tools-open")
-	hitContainerToolsOpen = tree.ID(remoteToolsHits, "container-tools-open")
-	hitProcessToolsOpen   = tree.ID(remoteToolsHits, "process-tools-open")
+	hitRemoteToolsOpen        = tree.ID(remoteToolsHits, "remote-tools-open")
+	hitContainerToolsOpen     = tree.ID(remoteToolsHits, "container-tools-open")
+	hitProcessToolsOpen       = tree.ID(remoteToolsHits, "process-tools-open")
+	hitContainerToolsOpenOnly = tree.ID(remoteToolsHits, "container-tools-open-only")
+	hitProcessToolsOpenOnly   = tree.ID(remoteToolsHits, "process-tools-open-only")
 )
 
 const (
@@ -110,16 +112,22 @@ const (
 	remoteContainerImageStretch = float32(300)
 )
 
-// clickRemoteToolsOpen opens the dedicated tools window for the active session.
+// clickRemoteToolsOpen opens (or toggles closed when docked, for toolbar
+// buttons) the dedicated tools surface for the active session.
 func (state *State) clickRemoteToolsOpen(id gfx.ID) bool {
-	if id != hitRemoteToolsOpen && id != hitContainerToolsOpen && id != hitProcessToolsOpen {
+	if id != hitRemoteToolsOpen && id != hitContainerToolsOpen && id != hitProcessToolsOpen &&
+		id != hitContainerToolsOpenOnly && id != hitProcessToolsOpenOnly {
 		return false
 	}
 	if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && state.modal == modalNone {
 		switch id {
 		case hitContainerToolsOpen:
-			state.openContainerToolsWindow(session)
+			state.toggleContainerToolsWindow(session)
 		case hitProcessToolsOpen:
+			state.toggleProcessToolsWindow(session)
+		case hitContainerToolsOpenOnly:
+			state.openContainerToolsWindow(session)
+		case hitProcessToolsOpenOnly:
 			state.openProcessToolsWindow(session)
 		default:
 			state.openRemoteTools(session)
@@ -679,7 +687,7 @@ func (state *State) clickRemoteRowAction(id gfx.ID) {
 func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 	view := &state.remote
 	m := state.messages.Tools
-	if id == hitRemoteSudo {
+	if id == hitRemoteSudo || id == hitRemoteContainersSudo {
 		if session, ok := state.remoteSession(); ok {
 			state.toggleSudoCommands(session, true)
 		}
@@ -689,7 +697,7 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 		state.openRemotePeerWindow()
 		return
 	}
-	if id == hitRemoteSelectAll {
+	if id == hitRemoteSelectAll || id == hitRemoteContainersSelectAll {
 		state.toggleRemoteSelectAll()
 		return
 	}
@@ -713,7 +721,7 @@ func (state *State) clickRemoteToolsMode(id gfx.ID, allowBatch bool) {
 		state.setAllResourceGroupsExpanded(false)
 		return
 	}
-	if id.Scope() == hitRemoteRowCheck {
+	if id.Scope() == hitRemoteRowCheck || id.Scope() == hitRemoteContainersRowCheck {
 		if idx := item(id); idx >= 0 && idx < len(view.rows) {
 			row := view.rows[idx]
 			state.toggleRemoteRowCheck(row.key, row.kind)
@@ -1016,7 +1024,7 @@ func (state *State) askPullImage() {
 					return command, nil
 				},
 				func(state *State, session *Session, command string) error {
-					if !state.typeRemoteCommand(session, command) {
+					if !state.typeRemoteCommand(session, command, false) {
 						return errors.New(state.messages.History.StatusNotConnected)
 					}
 					state.status = command
@@ -1070,7 +1078,7 @@ func (state *State) askExportImage() {
 					return command, nil
 				},
 				func(state *State, session *Session, command string) error {
-					if !state.typeRemoteCommand(session, command) {
+					if !state.typeRemoteCommand(session, command, false) {
 						return errors.New(state.messages.History.StatusNotConnected)
 					}
 					state.status = command
@@ -1080,7 +1088,7 @@ func (state *State) askExportImage() {
 			return ""
 		},
 		cancel: back,
-	}, formField{label: m.RemoteExportPathField})
+	}, formField{label: m.RemoteExportPathField, path: true})
 	form.set(0, remotetools.SaveFileName(image.Key))
 }
 
@@ -1204,7 +1212,7 @@ func (state *State) selectedContainer() (remotetools.Container, bool) {
 }
 
 func (state *State) remoteCommandRunner(session *Session) remotetools.Runner {
-	runner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	runner := remotetools.ForContainerTool(commandRunnerFor(session), commandSystem(session).String(), session.host.ContainerTool)
 	if state.remote.mode == remoteModeContainers {
 		runner = remotetools.ForContext(runner, state.remote.dockerContext)
 	}
@@ -1307,7 +1315,8 @@ func (state *State) startRemoteToolsRead(tab remoteTab) {
 	unprobedGateway := session.unprobedGateway()
 	hadSnapshot := !view.collectedAt.IsZero() || view.runtimeKnown
 	loadContexts := view.mode == remoteModeContainers && !view.dockerContextsLoaded && visible
-	baseRunner := remotetools.ForSystem(commandRunnerFor(session), commandSystem(session).String())
+	baseTool := session.host.ContainerTool
+	baseRunner := remotetools.ForContainerTool(commandRunnerFor(session), commandSystem(session).String(), baseTool)
 	runner := remotetools.ForContext(baseRunner, view.dockerContext)
 	if view.mode != remoteModeContainers {
 		runner = baseRunner
@@ -1478,7 +1487,7 @@ func (state *State) startRemoteToolsRead(tab remoteTab) {
 			contextsWG.Wait()
 		}
 		if err != nil && !errors.Is(err, sshconn.ErrCommandRefused) && unprobedGateway && !hadSnapshot {
-			if probeFailed && !errors.Is(err, remotetools.ErrNoContainerRuntime) && !errors.Is(err, remotetools.ErrContainerPermission) {
+			if probeFailed && baseTool == "" && !errors.Is(err, remotetools.ErrNoContainerRuntime) && !errors.Is(err, remotetools.ErrContainerPermission) {
 				err = sshconn.ErrCommandRefused
 			} else if !probeFailed && (errors.Is(err, remotetools.ErrMalformed) || errors.Is(err, context.DeadlineExceeded)) {
 				err = sshconn.ErrCommandRefused
@@ -2119,35 +2128,39 @@ func (state *State) openContainerShell(container remotetools.Container) {
 		return
 	}
 	preferred := mode.String()
-	state.runContainerTerminalAction(state.remote.tab, state.containerRowKey(container.ID), remoteContainerPendingKey(container.ID),
-		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
-			if preferred == "" {
-				return remotetools.ShellCommand(ctx, runner, runtime, container.ID)
-			}
-			return remotetools.ShellCommandPrefer(ctx, runner, runtime, container.ID, preferred)
-		},
-		func(state *State, session *Session, command string) error {
-			return state.openRemoteContainerTab(session.ID, container.Name, command)
-		})
+	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
+		if preferred == "" {
+			return remotetools.ShellCommand(ctx, runner, runtime, container.ID)
+		}
+		return remotetools.ShellCommandPrefer(ctx, runner, runtime, container.ID, preferred)
+	})
 }
 
 func (state *State) openContainerShellWith(container remotetools.Container, shell string) {
-	state.runContainerTerminalAction(state.remote.tab, state.containerRowKey(container.ID), remoteContainerPendingKey(container.ID),
-		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
-			return remotetools.ShellCommandWith(ctx, runner, runtime, container.ID, shell)
-		},
-		func(state *State, session *Session, command string) error {
-			return state.openRemoteContainerTab(session.ID, container.Name, command)
-		})
+	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
+		return remotetools.ShellCommandWith(ctx, runner, runtime, container.ID, shell)
+	})
 }
 
 func (state *State) openContainerShellCustom(container remotetools.Container, command string) {
+	state.runContainerShell(container, func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
+		return remotetools.CustomShellCommand(ctx, runner, runtime, container.ID, command)
+	})
+}
+
+// Keep the engine resolved for this shell. The tools window can change
+// Docker contexts or close before the user opens the file panel.
+func (state *State) runContainerShell(container remotetools.Container, build func(context.Context, remotetools.Runner, remotetools.Runtime) (string, error)) {
+	target := sftpContainerTarget{id: container.ID, name: container.Name}
 	state.runContainerTerminalAction(state.remote.tab, state.containerRowKey(container.ID), remoteContainerPendingKey(container.ID),
 		func(ctx context.Context, runner remotetools.Runner, runtime remotetools.Runtime) (string, error) {
-			return remotetools.CustomShellCommand(ctx, runner, runtime, container.ID, command)
+			if program, _, dockerContext, ok := remotetools.ResolvedEngine(runner); ok {
+				target.engine = sftpContainerEngine{program: program, dockerContext: dockerContext, runtime: runtime}
+			}
+			return build(ctx, runner, runtime)
 		},
-		func(state *State, session *Session, execCommand string) error {
-			return state.openRemoteContainerTab(session.ID, container.Name, execCommand)
+		func(state *State, session *Session, command string) error {
+			return state.openRemoteContainerTab(session.ID, target, command)
 		})
 }
 
@@ -2189,7 +2202,7 @@ func (state *State) followContainerLog(container remotetools.Container) {
 			return command, nil
 		},
 		func(state *State, session *Session, command string) error {
-			if !state.typeRemoteCommand(session, command) {
+			if !state.typeRemoteCommand(session, command, true) {
 				return errors.New(state.messages.History.StatusNotConnected)
 			}
 			state.status = fmt.Sprintf(state.messages.Tools.RemoteLogsFmt, container.Name)

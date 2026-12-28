@@ -134,6 +134,13 @@ func TestRelayDesktopOptionsCarryAlternateShell(t *testing.T) {
 	}
 }
 
+func TestRelayDesktopOptionsCarryShowLocalPointer(t *testing.T) {
+	options := relayDesktopOptions(desktopremote.Request{Protocol: "vnc", ShowLocalPointer: true}, desktopremote.AskFuncs{}, nil)
+	if !options.ShowLocalPointer {
+		t.Fatal("relay desktop options dropped the local pointer switch")
+	}
+}
+
 func TestDesktopServiceRunsProtocolOnRelay(t *testing.T) {
 	var opened *fakeDesktop
 	service := &desktopService{

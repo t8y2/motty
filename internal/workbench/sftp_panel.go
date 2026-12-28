@@ -13,7 +13,9 @@ var hitSFTPDetachPanel = tree.ID(sftpHits, "detach-panel")
 
 // Defaults initialize a workspace once. Selecting a tab, reconnecting or adding
 // a split must not overwrite the presentation already chosen for it.
-// A cold application restore deliberately starts from the configured defaults.
+// A cold restore keeps the open state the workspace was left in, so a panel the
+// user opened stays open and one they closed stays closed; a workspace saved
+// before the panel had a state starts from the configured default.
 func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring bool) {
 	context, ok := state.deck.Context(id)
 	if !ok || context.Kind != layoutcore.ContextNone && (!restoring || context.Kind != layoutcore.ContextSFTP) {
@@ -28,7 +30,11 @@ func (state *State) initializeSFTPPanel(id layoutcore.WorkspaceID, restoring boo
 	if !capable && context.Kind == layoutcore.ContextNone {
 		return // an empty tab can initialize when a file-capable host is bound
 	}
-	context.Kind, context.Open = layoutcore.ContextSFTP, capable && state.sftpPanelAutoOpen
+	if restoring && context.Kind == layoutcore.ContextSFTP {
+		context.Open = context.Open && capable
+	} else {
+		context.Kind, context.Open = layoutcore.ContextSFTP, capable && state.sftpPanelAutoOpen
+	}
 	if !restoring {
 		if state.sftpPanelWidth > 0 {
 			context.Width = state.sftpPanelWidth

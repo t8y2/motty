@@ -164,6 +164,12 @@ func (state *State) beginExec(args tools.TerminalExecArgs) (*aiExec, error) {
 		return nil, errExecBusy
 	}
 	kind := t.shellKind()
+	// Without shell integration we normally send immediately. Never append
+	// an exec wrapper to an unfinished SSH line. Leave the terminal free for
+	// the user or terminal_send to finish or cancel that input.
+	if session.hasServer() && !t.integrated && t.execPendingText {
+		return nil, errors.New("the SSH terminal has unfinished input. Finish or cancel it before running a command")
+	}
 	nonce := ""
 	consolePrompt := ""
 	if kind == shellkind.Console {
@@ -438,6 +444,9 @@ func (t *terminal) cleanCtrlLRedrawnPrompt() (string, bool) {
 // so it never clears execInputPending or execPendingText.
 func (t *terminal) observePromptOutput(rowChanged, sawPromptReady bool) {
 	t.captureKnownPrompt()
+	if g := &t.inputGuard; g.pendingEcho != 0 && t.screen.InputEchoed(g.pendingEcho) {
+		g.pendingEcho = 0
+	}
 	sawTokenText := t.screen.TakeInputSawText()
 	if rowChanged {
 		t.execRowEchoed = true

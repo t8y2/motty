@@ -74,6 +74,7 @@ func TestEncodeKeyEventFollowsKittyProtocol(t *testing.T) {
 		{"legacy escape", gfx.KeyEvent{Key: gfx.KeyEscape}, 0, "\x1b"},
 		{"legacy raw shifted text", gfx.KeyEvent{Modifiers: gfx.ModifierShift, Text: "x", Typed: "X"}, 0, "X"},
 		{"legacy raw release", gfx.KeyEvent{Text: "x", Typed: "x", Release: true}, 0, ""},
+		{"event types ctrl shift shifted bracket stays legacy", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "[", Typed: "{"}, 2, "\x1b"},
 		{"kitty escape", gfx.KeyEvent{Key: gfx.KeyEscape}, 1, "\x1b[27u"},
 		{"kitty escape release", gfx.KeyEvent{Key: gfx.KeyEscape, Release: true}, 1 | 2, "\x1b[27;1:3u"},
 		{"alt x", gfx.KeyEvent{Modifiers: gfx.ModifierAlt, Text: "x"}, 1, "\x1b[120;3u"},
@@ -273,6 +274,12 @@ func TestEncodeKeyEventModifyOtherKeys(t *testing.T) {
 		{"legacy alt enter", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierAlt}, 0, 0, "\x1b\r"},
 		{"legacy shift space named key", gfx.KeyEvent{Key: gfx.KeySpace, Modifiers: gfx.ModifierShift}, 0, 0, " "},
 		{"legacy shift space text key", gfx.KeyEvent{Modifiers: gfx.ModifierShift, Text: " ", Typed: " "}, 0, 0, " "},
+		{"legacy ctrl shift minus uses layout typed character", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "-", Typed: "6"}, 0, 0, "\x1e"},
+		{"legacy ctrl shift minus maps US underscore when untyped", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "-"}, 0, 0, "\x1f"},
+		{"legacy ctrl shift german 7 uses typed slash once", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "7", Typed: "/"}, 0, 0, "\x1f"},
+		{"legacy ctrl shift untabled typed falls back to base character", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "7", Typed: "`"}, 0, 0, "\x1f"},
+		{"legacy ctrl shift shifted bracket falls back to ctrl bracket", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "[", Typed: "{"}, 0, 0, "\x1b"},
+		{"legacy ctrl shift cyrillic typed falls back to base letter", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "c", Typed: "С"}, 0, 0, "\x03"},
 
 		// Level 1: chords without a distinct legacy encoding.
 		{"mok1 shift enter", gfx.KeyEvent{Key: gfx.KeyEnter, Modifiers: gfx.ModifierShift}, 0, 1, "\x1b[27;2;13~"},
@@ -292,6 +299,13 @@ func TestEncodeKeyEventModifyOtherKeys(t *testing.T) {
 		{"mok1 ctrl 1", gfx.KeyEvent{Modifiers: gfx.ModifierControl, Text: "1"}, 0, 1, "\x1b[27;5;49~"},
 		{"mok1 ctrl c stays legacy", gfx.KeyEvent{Modifiers: gfx.ModifierControl, Text: "c"}, 0, 1, "\x03"},
 		{"mok1 ctrl underscore stays legacy", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "_", Typed: "_"}, 0, 1, "\x1f"},
+		{"mok1 ctrl shift minus stays legacy ctrl underscore", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "-"}, 0, 1, "\x1f"},
+		{"mok1 ctrl shift minus uses layout typed character", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "-", Typed: "6"}, 0, 1, "\x1e"},
+		{"mok1 ctrl shift german 7 uses typed slash once", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "7", Typed: "/"}, 0, 1, "\x1f"},
+		{"mok1 ctrl shift shifted bracket stays legacy ctrl bracket", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "[", Typed: "{"}, 0, 1, "\x1b"},
+		{"mok1 ctrl shift cyrillic typed stays legacy ctrl letter", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "c", Typed: "С"}, 0, 1, "\x03"},
+		{"mok1 ctrl shift backtick stays legacy ctrl tilde", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "`"}, 0, 1, "\x1e"},
+		{"mok1 ctrl shift slash stays legacy ctrl question", gfx.KeyEvent{Modifiers: gfx.ModifierControl | gfx.ModifierShift, Text: "/"}, 0, 1, "\x7f"},
 		{"mok1 shift a stays text", gfx.KeyEvent{Modifiers: gfx.ModifierShift, Text: "a", Typed: "A"}, 0, 1, "A"},
 
 		// Level 2: all modified special and printable keys except bare Shift text and Shift+Tab.

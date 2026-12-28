@@ -76,6 +76,7 @@ func (w *sftpWindow) clearTransientUI() {
 	w.closeSubtabContextMenu()
 	w.closeSubtabMenus()
 	w.closeHeaderMenu()
+	w.closeDisplaySettings()
 	w.closeContainerMenu()
 	w.ui.menuOpen = false
 }

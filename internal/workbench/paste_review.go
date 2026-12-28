@@ -354,7 +354,7 @@ func (state *State) confirmPasteWhole() {
 	if state.guardTerminalText(session, app.TextEvent{Kind: app.TextPaste, Text: payload}) {
 		return
 	}
-	if !state.typed(session, encodeTerminalPaste(payload, session.term)) {
+	if accepted, _ := state.pasteTerminal(session, payload); !accepted {
 		state.status = state.messages.PasteReview.Stopped
 	}
 }

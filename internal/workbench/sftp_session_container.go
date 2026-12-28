@@ -81,7 +81,7 @@ func containerConnection(session *Session) Connection {
 		return nil
 	}
 	waited := false
-	for _, view := range []*sftpView{session.filesHost, session.files} {
+	for _, view := range sessionSFTPViews(session) {
 		if view == nil || view.dedicated == nil {
 			continue
 		}
@@ -122,6 +122,10 @@ func (state *State) startSessionContainerWorker(session *Session, location *sftp
 		return
 	}
 	view := location.view
+	adoptSessionDedicated(session, view)
+	if !state.prepareContainerFileConnection(session, view) {
+		return
+	}
 	connection := containerConnection(session)
 	if connection == nil {
 		view.worker = nil
@@ -130,6 +134,18 @@ func (state *State) startSessionContainerWorker(session *Session, location *sftp
 		view.busy = false
 		view.errorText = state.messages.SFTPWindow.ContainerUnavailable
 		return
+	}
+	if view.transport == nil {
+		view.transport = &filesTransport{conn: connection}
+	} else {
+		view.transport.use(connection)
+	}
+	if view.worker != nil {
+		// The previous worker still holds the transport that refused a
+		// channel, or a runner bound to an earlier connection.
+		view.worker.Interrupt()
+		view.worker.Close()
+		view.worker = nil
 	}
 	// One runner carries every channel this view opens, taken from the budget
 	// the host connection shares, so the session limit is respected by the
@@ -144,6 +160,53 @@ func (state *State) startSessionContainerWorker(session *Session, location *sftp
 	view.container = true
 	view.local = false
 	state.adoptContainerFiles(view)
+}
+
+// prepareContainerFileConnection brings up the connection container files use.
+// It reports whether that connection is ready; while the panel is still dialing
+// its own connection the container view waits instead of listing on the
+// transport that already refused a channel.
+func (state *State) prepareContainerFileConnection(session *Session, view *sftpView) bool {
+	if session == nil || view == nil {
+		return false
+	}
+	adoptSessionDedicated(session, view)
+	if view.transport == nil {
+		connection := session.conn
+		if view.ownConnection() {
+			connection = view.dedicated.conn
+		}
+		view.transport = &filesTransport{conn: connection}
+	}
+	if view.dedicated != nil {
+		if view.dedicated.ready && view.dedicated.conn != nil && view.dedicated.conn.Status().Phase == sshconn.PhaseConnected {
+			view.transport.use(view.dedicated.conn)
+			return true
+		}
+		if !view.dedicated.ready {
+			if view.worker != nil {
+				view.worker.Interrupt()
+				view.worker.Close()
+				view.worker = nil
+			}
+			view.busy, view.operation = true, sftpclient.OperationList
+			view.status = state.messages.SFTPDedicatedConnecting
+			view.errorText = ""
+			return false
+		}
+	}
+	if session.fileConnectionSeparate {
+		path := view.sftpFolder.path
+		if path == "" {
+			path = view.restorePath
+		}
+		if path == "" {
+			path = "/"
+		}
+		state.startFileConnection(session, view, path, false, "")
+		return false
+	}
+	return true
 }
 
 func (state *State) resumeSessionContainer(session *Session, location *sftpContainerLocation) {
@@ -286,28 +349,33 @@ func (state *State) switchSessionContainer(session *Session, target *sftpContain
 		}
 		session.files = host
 		host.local = false
+		adoptSessionDedicated(session, host)
 		state.openSFTP(session)
 	} else {
-		if session.filesContainers == nil {
-			session.filesContainers = map[string]*sftpContainerLocation{}
-		}
-		location := session.filesContainers[target.id]
-		if location == nil {
-			location = &sftpContainerLocation{id: target.id, name: target.name, engine: target.engine}
-			session.filesContainers[target.id] = location
-		} else {
-			location.name, location.engine = target.name, target.engine
-		}
-		if location.view == nil {
-			location.view = state.newSessionContainerView(session, location)
-		}
-		session.filesContainer = location
-		session.files = location.view
-		state.resumeSessionContainer(session, location)
+		state.openSessionContainer(session, target)
 	}
 	state.invalidateWindow()
 	state.save()
 	return true
+}
+
+func (state *State) openSessionContainer(session *Session, target *sftpContainerTarget) {
+	if session.filesContainers == nil {
+		session.filesContainers = map[string]*sftpContainerLocation{}
+	}
+	location := session.filesContainers[target.id]
+	if location == nil {
+		location = &sftpContainerLocation{id: target.id, name: target.name, engine: target.engine}
+		session.filesContainers[target.id] = location
+	} else {
+		location.name, location.engine = target.name, target.engine
+	}
+	if location.view == nil {
+		location.view = state.newSessionContainerView(session, location)
+	}
+	session.filesContainer = location
+	session.files = location.view
+	state.resumeSessionContainer(session, location)
 }
 
 func (state *State) togglePanelContainerMenu(session *Session) {
@@ -384,7 +452,7 @@ func (state *State) loadPanelContainerMenu(session *Session) {
 	go func() {
 		ctx, cancel := context.WithTimeout(ctxBase, remoteTimeout)
 		defer cancel()
-		runner := remotetools.ForSystem(commandRunnerFor(&source), system)
+		runner := remotetools.ForContainerTool(commandRunnerFor(&source), system, source.host.ContainerTool)
 		runner = remotetools.ForContext(runner, dockerContext)
 		resolved, runtime, err := remotetools.ResolveEngine(ctx, runner)
 		var (

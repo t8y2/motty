@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"motty/internal/sftpclient"
@@ -240,7 +241,11 @@ func (state *State) prepareTransferDetailBody(canvas *gfx.Canvas, entry *transfe
 	add(m.Hosts, host, icons.Monitor)
 	switch direction {
 	case transferUpload:
-		add(m.LocalPath, snapshot.Source, folder)
+		localPath := snapshot.Source
+		if snapshot.Archive != nil {
+			localPath = strings.Join(snapshot.Archive.Sources, ", ")
+		}
+		add(m.LocalPath, localPath, folder)
 		add(m.RemotePath, snapshot.Destination, folder)
 	case transferDownload:
 		add(m.LocalPath, snapshot.Destination, folder)

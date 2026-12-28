@@ -128,6 +128,10 @@ func needsEscape(b, previous byte, control bool) bool {
 	switch b {
 	case zdle, 0x10, 0x90, xon, 0x91, xoff, 0x93:
 		return true
+	case 0x03, 0x1c, 0x1a:
+		// An intermediate PTY may still handle interrupt, quit and suspend
+		// even when rz runs in raw mode and does not request ESCCTL.
+		return true
 	case 0x0d, 0x8d:
 		// A carriage return after '@' would start Telnet's command escape.
 		return previous&0x7f == '@'
@@ -201,7 +205,9 @@ func appendBinaryHeader(dst []byte, kind byte, args [4]byte, wide, control bool)
 }
 
 // appendSubpacket appends one data subpacket: the escaped data, the ending and
-// the check over both.
+// the check over both. A ZCRCW subpacket is followed by an XON, as the protocol
+// says and lrzsz sends: the receiver's answer must not stay caught by a
+// flow-control stop.
 func appendSubpacket(dst, data []byte, end byte, wide, control bool) []byte {
 	var previous byte
 	dst, previous = appendEscaped(dst, data, 0, control)
@@ -210,11 +216,17 @@ func appendSubpacket(dst, data []byte, end byte, wide, control bool) []byte {
 		crc := crc32Update(crc32Update(0, data), []byte{end})
 		sum := [4]byte{byte(crc), byte(crc >> 8), byte(crc >> 16), byte(crc >> 24)}
 		dst, _ = appendEscaped(dst, sum[:], 0, control)
+		if end == zcrcw {
+			dst = append(dst, xon)
+		}
 		return dst
 	}
 	crc := crc16Fast(crc16Fast(0, data), []byte{end})
 	sum := [2]byte{byte(crc >> 8), byte(crc)}
 	dst, _ = appendEscaped(dst, sum[:], previous, control)
+	if end == zcrcw {
+		dst = append(dst, xon)
+	}
 	return dst
 }
 

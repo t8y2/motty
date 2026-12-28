@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
@@ -50,6 +51,9 @@ func (state *State) startSFTPPathEditing(view *sftpView) gfx.EventResult {
 		folder.resetPathInput()
 	}
 	folder.pathEditing = true
+	// Clicking the path asks for the whole path (#3549): the editor opens
+	// with everything selected so a copy or an overwrite is one step.
+	app.TextEvent{Kind: app.TextCommandEvent, Command: app.TextSelectAll}.Apply(folder.pathInput())
 	return gfx.EventResult{Handled: true, Repaint: true, Focus: hitSFTPPath, FocusVisible: true}
 }
 
@@ -75,7 +79,7 @@ func (state *State) sftpPathShortcut(target gfx.ID) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false
 	}
 	context, ok := state.deck.Context(state.activePanelWorkspace())
-	if !ok || !context.Open || context.Kind != layoutcore.ContextSFTP || session.files.editPath != "" || session.files.dialogOpen() || !session.files.local && session.files.busy {
+	if !ok || !context.Open || context.Kind != layoutcore.ContextSFTP || session.files.dialogOpen() || !session.files.local && session.files.busy {
 		return gfx.EventResult{}, false
 	}
 	result := state.startSFTPPathEditing(session.files)
@@ -90,7 +94,7 @@ func (state *State) sftpPathKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false
 	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
-	if !ok || session.files == nil || session.files.dialogOpen() || session.files.editPath != "" {
+	if !ok || session.files == nil || session.files.dialogOpen() {
 		return gfx.EventResult{}, false
 	}
 	view := session.files

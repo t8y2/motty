@@ -474,7 +474,7 @@ func terminalSelectionMatches(t *terminal) []term.SearchMatch {
 		text: terminalSelectionTextKey{
 			anchor: selection.anchor, focus: selection.focus, block: selection.block, bufferVersion: t.screen.BufferVersion(),
 		},
-		viewOffset: t.screen.ViewOffset(), commandGeneration: t.commandView.generation,
+		viewOffset: t.screen.ViewOffset(), rows: t.screen.ViewRows(), commandGeneration: t.commandView.generation,
 	}
 	if key != t.selectionMatchKey {
 		var query string
@@ -508,6 +508,7 @@ type terminalSelectionTextKey struct {
 }
 
 type terminalSelectionMatchKey struct {
+	rows              int
 	text              terminalSelectionTextKey
 	viewOffset        int
 	commandGeneration uint64
@@ -532,6 +533,7 @@ func (t *terminal) accessibleSelection(geometry terminalGeometry, cellWidth, cel
 		t.selectionSnapshot = nil
 		return nil
 	}
+	geometry = t.viewGeometry(geometry, cellHeight)
 	key := terminalSelectionKey{
 		unwrapped: t.unwrapActive(), offset: t.unwrapped.offset,
 		commandGeneration: t.commandView.generation,
@@ -550,6 +552,7 @@ func (t *terminal) accessibleSelection(geometry terminalGeometry, cellWidth, cel
 		selection.Text = t.selection.visibleText(t)
 	}
 	cols, rows := t.screen.Size()
+	rows = t.screen.ViewRows()
 	if t.unwrapActive() {
 		t.layoutUnwrapped(cols, rows, t.screen.Cursor())
 		rows = len(t.unwrapped.fragments)
@@ -642,6 +645,7 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 		}
 	}
 	terminal.screen.SetWordSeparators(state.terminalWordSeparators)
+	terminal.screen.SetLinkDetection(!state.terminalLinkDetectionOff)
 	selection := &terminal.selection
 	position := state.terminalPositionAt(session, event.X, event.Y)
 	adjusted := position
@@ -705,7 +709,11 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 	switch event.Kind {
 	case gfx.PointerDown:
 		if event.Button == gfx.PointerButtonMiddle {
+			wasOpen := state.terminalMenu.open
 			state.terminalMenu.open = false
+			if state.terminalMiddleClickPasteOff {
+				return gfx.EventResult{Handled: true, Repaint: wasOpen}
+			}
 			if runtime.GOOS == "linux" {
 				if state.options.PrimarySelection != nil {
 					if value, err := state.options.PrimarySelection(); err == nil {
@@ -722,6 +730,9 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 			// program that leaves the mouse to the terminal: the menu is the
 			// terminal's own.
 			state.openTerminalMenu(session)
+			if terminal.commandBlocksActive() {
+				state.terminalMenu.block = state.finishedCommandAt(terminal, state.terminalWindowLayout(session.ID), event.Y)
+			}
 			state.offerActionsAt(session, position)
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
@@ -1075,6 +1086,8 @@ func (state *State) terminalPositionAt(session *Session, x, y float32) term.Posi
 	// The visible grid can lead the buffer's resize while a window changes.
 	// Clamp against both so a click in the painted pane stays in the screen.
 	cols, rows := terminal.screen.Size()
+	geometry = terminal.viewGeometry(geometry, state.cellHeight)
+	rows = terminal.screen.ViewRows()
 	if cols <= 0 || rows <= 0 || geometry.cols <= 0 || geometry.rows <= 0 {
 		return term.Position{}
 	}

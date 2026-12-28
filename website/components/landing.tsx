@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { Bot, FolderTree, KeyRound, MonitorPlay, Terminal, Waypoints, type LucideIcon } from 'lucide-react';
+import { Bot, Container, FolderTree, KeyRound, MonitorPlay, Terminal, Waypoints, type LucideIcon } from 'lucide-react';
 import { landing } from '@/lib/landing-content';
 import { resolveLang } from '@/lib/i18n';
 import { LandingShowcase } from '@/components/landing-showcase';
@@ -75,6 +75,30 @@ export function Landing({ lang }: { lang: string }) {
               </div>
             );
           })}
+        </div>
+      </section>
+
+      <section className="mx-auto max-w-6xl px-4 py-16">
+        <div className="grid items-center gap-8 rounded-2xl border bg-fd-card p-6 sm:p-8 lg:grid-cols-[1fr_1.15fr]">
+          <div>
+            <h2 className="mb-3 flex items-center gap-3 text-2xl font-semibold tracking-tight">
+              <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-fd-primary/10 ring-1 ring-fd-primary/20">
+                <Container className="size-5 text-fd-primary" />
+              </span>
+              {c.dockerTitle}
+            </h2>
+            <p className="leading-relaxed text-fd-muted-foreground">{c.dockerBody}</p>
+            <p className="mt-3 text-sm leading-relaxed text-fd-muted-foreground">{c.dockerNote}</p>
+            <Link
+              href={`/${l}/docs/guides/docker`}
+              className="mt-4 inline-block text-sm font-medium underline-offset-4 hover:underline"
+            >
+              {c.dockerLink} →
+            </Link>
+          </div>
+          <pre className="overflow-x-auto rounded-xl border bg-fd-background p-4 font-mono text-xs leading-relaxed text-fd-foreground sm:text-sm">
+            <code>{c.dockerCommand}</code>
+          </pre>
         </div>
       </section>
 

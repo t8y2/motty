@@ -21,6 +21,13 @@ func (remote *scpRemote) editFileInfo(name string, limit int) (scpclient.Item, e
 // SCP cannot open a file exclusively or rename it through the wire protocol.
 // Stage the edit in a private sibling directory and publish it with one move.
 func (worker *Worker) replaceSCPDocument(remote *scpRemote, name string, content []byte, revision Revision, limit int, generation uint64) error {
+	// A save through a symbolic link writes the file it names and keeps the
+	// link, as a system editor does.
+	target, err := resolveRemotePath(remote, name)
+	if err != nil {
+		return err
+	}
+	name = target
 	original, err := remote.editFileInfo(name, limit)
 	if err != nil {
 		return err

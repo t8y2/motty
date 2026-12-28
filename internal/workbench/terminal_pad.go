@@ -74,12 +74,13 @@ func (state *State) paddingFor(t *terminal) terminalPadding {
 	return pad
 }
 
-// fontSizeLabel is the terminal's font size as the settings page shows it. It is
-// made again only when the size changes.
+// fontSizeLabel is the terminal's configured font size as the settings page
+// shows it: the value Ctrl+0 returns to, not a temporary zoom. It is made
+// again only when that size changes.
 func (state *State) fontSizeLabel() string {
-	if state.fontSizeShown != state.terminalFontSize || state.fontSizeText == "" {
-		state.fontSizeShown = state.terminalFontSize
-		state.fontSizeText = strconv.Itoa(int(state.terminalFontSize)) + " pt"
+	if state.fontSizeShown != state.terminalFontSizeBase || state.fontSizeText == "" {
+		state.fontSizeShown = state.terminalFontSizeBase
+		state.fontSizeText = strconv.Itoa(int(state.terminalFontSizeBase)) + " pt"
 	}
 	return state.fontSizeText
 }

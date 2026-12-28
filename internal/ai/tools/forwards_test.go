@@ -96,6 +96,9 @@ func TestDecodeForwardCreateAndRemove(t *testing.T) {
 	if args, err := DecodeForwardCreate([]byte(`{"host_id":"host_a","label":"Remote","mode":"remote","local_port":8080,"destination_host":"127.0.0.1","destination_port":80}`)); err != nil || args.Mode != portforward.ModeRemote {
 		t.Fatalf("remote create = %+v, %v", args, err)
 	}
+	if args, err := DecodeForwardCreate([]byte(`{"host_id":"host_a","label":"Remote proxy","mode":"remote-socks5","local_port":1080}`)); err != nil || args.Mode != portforward.ModeRemoteSOCKS5 || args.DestinationHost != "" || args.DestinationPort != 0 {
+		t.Fatalf("remote-socks5 create = %+v, %v", args, err)
+	}
 	for _, raw := range []string{
 		`{}`,
 		`{"label":"Database","local_port":15432,"destination_host":"10.0.0.5","destination_port":5432}`,
@@ -108,6 +111,7 @@ func TestDecodeForwardCreateAndRemove(t *testing.T) {
 		`{"host_id":"host_a","label":"Database","local_port":15432,"destination_host":"10.0.0.5"}`,
 		`{"host_id":"host_a","label":"Database","local_port":15432,"destination_host":"bad host","destination_port":5432}`,
 		`{"host_id":"host_a","label":"Proxy","mode":"socks5","local_port":1080,"destination_host":"10.0.0.5"}`,
+		`{"host_id":"host_a","label":"Remote proxy","mode":"remote-socks5","local_port":1080,"destination_host":"10.0.0.5"}`,
 		`{"host_id":"host_a","label":"Database","local_port":15432,"destination_host":"10.0.0.5","destination_port":5432,"bind_address":"not-an-ip"}`,
 		`{"host_id":"host_a","label":"Database","local_port":15432,"destination_host":"10.0.0.5","destination_port":5432,"other":1}`,
 	} {

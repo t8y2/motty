@@ -724,7 +724,7 @@ func TestSelectAllShortcutMenuRebindAndNonInterference(t *testing.T) {
 	}
 
 	session.term.selection.clear()
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.Paint(&gfx.Canvas{}, gfx.Size{Width: 1400, Height: 900})
 	aiPress := press
 	aiPress.Target = hitAIInput
@@ -736,7 +736,7 @@ func TestSelectAllShortcutMenuRebindAndNonInterference(t *testing.T) {
 	if got := state.Shortcut(aiRel); got.Handled {
 		t.Fatalf("Select All swallowed text input release: %+v", got)
 	}
-	state.ai.open = false
+	state.setAIPanelVisibility(false)
 
 	sftpPress := press
 	sftpPress.Target = hitSFTPEntryList.At(0)

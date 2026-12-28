@@ -108,6 +108,8 @@ type AISettingsMessages struct {
 	CLIErrVersion           string
 	CLIErrLogin             string
 	CLIErrRunFmt            string
+	CLIErrStartTimeout      string
+	CLIErrMCPStart          string
 	CLIErrImagesUnsupported string
 
 	CLIErrCompatibilityFmt string
@@ -228,6 +230,7 @@ type AISettingsMessages struct {
 	ModelReasoningDisable     string
 	ModelReasoningDisableDesc string
 	ModelReasoningPreset      string
+	ModelReasoningDefault     string
 	ModelReasoningPresetDesc0 string
 	ModelReasoningPresetDesc1 string
 	ModelReasoningPresetDesc2 string
@@ -363,6 +366,7 @@ type AISettingsMessages struct {
 	// Agents that work without the window (motty mcp-serve).
 	AgentsTitle              string
 	AgentsDescription        string
+	AgentMacUpgrade          string
 	AgentAllowAllBody        string
 	AgentAllowAllWarning     string
 	AgentMode                string
@@ -380,12 +384,13 @@ type AISettingsMessages struct {
 	AgentHostsFollow         string
 	AgentHostsAll            string
 	AgentHostsNoneDesc       string
-	AgentHostsView           string
+	AgentHostsSelect         string
 	AgentHostsClose          string
 	AgentHostsCountFmt       string
 	AgentHostsSearch         string
 	AgentHostsSearchCountFmt string
 	AgentHostsSearchEmpty    string
+	AgentHostsEmpty          string
 	AgentHostsSearchHint     string
 	AgentConfig              string
 	AgentConfigDesc          string

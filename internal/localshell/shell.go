@@ -11,6 +11,7 @@ import (
 	"github.com/vivaui/viva/leaks"
 	"io"
 	"motty/internal/shellkind"
+	"motty/internal/termoutput"
 	"motty/internal/termsize"
 	"strings"
 	"sync"
@@ -99,6 +100,11 @@ type backend struct {
 	program string
 	// integrated reports whether prompt/directory integration was installed.
 	integrated bool
+	// isolatedScreenReflow reports whether the backend's console host
+	// currently owns a viewport-sized screen whose reflow the terminal must
+	// match, as ConPTY's console does while it edits a cooked input line. The
+	// terminal then reflows its scrollback separately.
+	isolatedScreenReflow func() bool
 	// foreground reads the argv of the program the user is looking at. Nil
 	// where the platform cannot tell.
 	foreground func() ([]string, bool)
@@ -117,6 +123,11 @@ type ExitError struct{ Code int }
 
 func (err *ExitError) Error() string   { return fmt.Sprintf("shell exited with status %d", err.Code) }
 func (err *ExitError) ExitStatus() int { return err.Code }
+
+// ErrPseudoConsoleUnsupported reports that this Windows installation has no
+// pseudo console to run a local shell on: Windows 10 1809 added the inbox one,
+// and the bundled modern ConPTY supports the same version and later.
+var ErrPseudoConsoleUnsupported = errors.New("localshell: pseudo console requires Windows 10 1809 or newer")
 
 // Shell is a running local shell.
 type Shell struct {
@@ -154,6 +165,15 @@ func (shell *Shell) Kind() shellkind.Kind { return shell.kind }
 // Integrated reports whether the local shell was started with prompt and
 // directory integration hooks.
 func (shell *Shell) Integrated() bool { return shell.integrated }
+
+// IsolatedScreenReflow reports that the backend's console host currently
+// reflows only a viewport-sized screen of its own, as Windows' ConPTY does
+// while it edits a cooked input line, instead of sharing the terminal's
+// scrollback. Call it before resizing the terminal, since the console can
+// switch between cooked and raw input as programs start and finish.
+func (shell *Shell) IsolatedScreenReflow() bool {
+	return shell.b.isolatedScreenReflow != nil && shell.b.isolatedScreenReflow()
+}
 
 // liveShells counts shells that were started and not yet closed: each holds a
 // pty and four goroutines until Close.
@@ -341,11 +361,7 @@ func (shell *Shell) wait() {
 func (shell *Shell) Drain(dst []byte) []byte {
 	shell.mu.Lock()
 	dst = append(dst, shell.data...)
-	if cap(shell.data) > 4*maxPendingOutput {
-		shell.data = nil
-	} else {
-		shell.data = shell.data[:0]
-	}
+	shell.data = termoutput.AfterDrain(shell.data)
 	shell.mu.Unlock()
 	shell.space.Broadcast()
 	return dst

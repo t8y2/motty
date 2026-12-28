@@ -8,6 +8,24 @@ import (
 	"motty/internal/i18n"
 )
 
+func TestSettingsSchemeSwatchesFitNarrowAndWideCards(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalDisplay)
+	for _, width := range []float32{720, 1400} {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: width, Height: 1400})
+		for _, index := range state.schemeQuickPicks() {
+			card, ok := canvas.HitBounds(schemeHit(index))
+			const strip = 3*swatchPitch + swatchSize
+			if !ok || card.Width < strip+2*10 {
+				t.Fatalf("window %v: scheme %d has no room for four swatches and padding: %v", width, index, card)
+			}
+		}
+	}
+}
+
 // What a tab does and how it is numbered sit with the tab's name on Terminal ›
 // Behavior, and the saved passwords offered at a prompt with the autofill
 // rules on Completion & automation.
@@ -29,7 +47,7 @@ func TestSettingsTerminalHoldsTheTabAndPromptRows(t *testing.T) {
 		}
 		return out
 	}
-	moved := []string{m.SettingsTabDoubleClick, m.SettingsTabNumbers, m.SettingsNumberDuplicateTabs, m.SettingsTabNumberKeys}
+	moved := []string{m.SettingsTabDoubleClick, m.SettingsTabNumbers, m.SettingsTabIPSuffix, m.SettingsNumberDuplicateTabs, m.SettingsTabNumberKeys}
 	general := texts(settingsGeneral, settingsTabNone)
 	behavior := texts(settingsTerminal, settingsTabTerminalBehavior)
 	for _, label := range moved {
@@ -90,7 +108,7 @@ func TestSettingsTerminalHoldsTheTabAndPromptRows(t *testing.T) {
 	// Restore defaults follows the rows: Behavior resets them, General does not.
 	general2, _ := settingsDefaultsFor(settingsGeneral, settingsTabNone)
 	behavior2, _ := settingsDefaultsFor(settingsTerminal, settingsTabTerminalBehavior)
-	for _, field := range []string{"tab_double_click", "tab_numbers", "number_duplicate_tabs"} {
+	for _, field := range []string{"tab_double_click", "tab_numbers", "tab_ip_suffix", "number_duplicate_tabs"} {
 		inGeneral, inBehavior := false, false
 		for _, f := range general2.fields {
 			inGeneral = inGeneral || f == field

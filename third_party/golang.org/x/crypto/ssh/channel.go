@@ -518,6 +518,7 @@ func (ch *channel) handlePacket(packet []byte) error {
 		ch.maxRemotePayload = msg.MaxPacketSize
 		ch.remoteWin.add(msg.MyWindow)
 		if ch.openReply.CompareAndSwap(openWaiting, openDelivered) {
+			ch.mux.chanList.confirm(ch.localId)
 			ch.msg <- msg
 		} else {
 			ch.Abort()
@@ -676,6 +677,7 @@ func (ch *channel) Aborted() <-chan struct{} { return ch.aborted }
 // Abort stops local I/O without waiting for the peer to answer this channel.
 func (ch *channel) Abort() {
 	ch.abortOnce.Do(func() {
+		ch.mux.chanList.abandon(ch.localId)
 		close(ch.aborted)
 		ch.pending.discard()
 		ch.extPending.discard()

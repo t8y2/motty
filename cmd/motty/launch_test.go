@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vivaui/viva/gfx"
 	"motty/internal/buildinfo"
 	"motty/internal/vault"
 	"motty/internal/workbench"
@@ -454,5 +455,18 @@ func TestAnElevatedCopyRefusesLocalShellsFromLowerRights(t *testing.T) {
 				t.Fatalf("acceptForwardedLaunch(%q, %v, %v) = %v, want %v", test.args, test.processElevated, test.peerElevated, got, test.want)
 			}
 		})
+	}
+}
+
+func TestPendingSizedLinkSizesTheFirstWindow(t *testing.T) {
+	var set windowSet
+	set.launch([]string{"rdp://alice@bastion.example:3389?shell=user+OTP%3A123456&size=1600x900"})
+	if size, ok := set.pendingLaunchSize(); !ok || size != (gfx.Size{Width: 1600, Height: 900}) {
+		t.Fatalf("pending launch size = %v, %v; want 1600x900", size, ok)
+	}
+	var fixed windowSet
+	fixed.launch([]string{"rdp://alice@win.example.com?resolution=1920x1080"})
+	if size, ok := fixed.pendingLaunchSize(); ok {
+		t.Fatalf("a fixed-resolution link asked for window size %v", size)
 	}
 }

@@ -48,7 +48,6 @@ type cursorState struct {
 	x, y    int
 	visible bool
 	cache   map[uint64]PointerShape
-	cacheN  int
 }
 
 func newCursorState(client *Client, cc *channelConn) *cursorState {
@@ -62,6 +61,9 @@ func (cs *cursorState) handle(typ uint16, data []byte) error {
 		if !r.need(9) {
 			return protocolError("short cursor INIT")
 		}
+		cs.mu.Lock()
+		clear(cs.cache)
+		cs.mu.Unlock()
 		cs.setPosition(r.i16(), r.i16())
 		r.skip(4) // trail length and frequency
 		visible := r.u8() != 0
@@ -103,21 +105,16 @@ func (cs *cursorState) handle(typ uint16, data []byte) error {
 	case msgCursorInvalOne:
 		if id := r.u64(); r.err == nil {
 			cs.mu.Lock()
-			if _, ok := cs.cache[id]; ok {
-				delete(cs.cache, id)
-				cs.cacheN--
-			}
+			delete(cs.cache, id)
 			cs.mu.Unlock()
 		}
 	case msgCursorInvalAll:
 		cs.mu.Lock()
 		clear(cs.cache)
-		cs.cacheN = 0
 		cs.mu.Unlock()
 	case msgCursorReset:
 		cs.mu.Lock()
 		clear(cs.cache)
-		cs.cacheN = 0
 		cs.mu.Unlock()
 		cs.setKind(PointerNone)
 	}
@@ -165,10 +162,14 @@ func (cs *cursorState) setKind(kind PointerKind) {
 }
 
 func (cs *cursorState) setShape(shape PointerShape, visible bool) {
+	if !visible {
+		cs.hide()
+		return
+	}
 	cs.mu.Lock()
 	cs.kind = PointerBitmap
 	cs.shape = shape
-	cs.visible = visible
+	cs.visible = true
 	cs.version++
 	cs.mu.Unlock()
 	cs.client.notify()
@@ -194,6 +195,15 @@ func (cs *cursorState) readCursor(r *msgReader) (PointerShape, bool, error) {
 	if r.err != nil {
 		return PointerShape{}, false, protocolError("short cursor header")
 	}
+	if flags&cursorFlagFromCache != 0 {
+		cs.mu.Lock()
+		cached, ok := cs.cache[unique]
+		cs.mu.Unlock()
+		if !ok {
+			return PointerShape{}, false, nil
+		}
+		return cached, true, nil
+	}
 	if width <= 0 || height <= 0 || width > maxCursorSide || height > maxCursorSide || width*height > maxCursorPixels {
 		return PointerShape{}, false, nil
 	}
@@ -203,16 +213,6 @@ func (cs *cursorState) readCursor(r *msgReader) (PointerShape, bool, error) {
 	if hotY > height {
 		hotY = height
 	}
-	if flags&cursorFlagFromCache != 0 {
-		cs.mu.Lock()
-		cached, ok := cs.cache[unique]
-		cs.mu.Unlock()
-		if !ok {
-			return PointerShape{}, false, nil
-		}
-		cached.HotX, cached.HotY = hotX, hotY
-		return cached, true, nil
-	}
 	data := r.rest()
 	shape, ok := convertCursor(typ, width, height, data)
 	if !ok {
@@ -221,12 +221,10 @@ func (cs *cursorState) readCursor(r *msgReader) (PointerShape, bool, error) {
 	shape.HotX, shape.HotY = hotX, hotY
 	if flags&cursorFlagCacheMe != 0 {
 		cs.mu.Lock()
-		if cs.cacheN >= maxCursorCacheN || len(cs.cache) >= maxCursorCacheN {
+		if _, exists := cs.cache[unique]; !exists && len(cs.cache) >= maxCursorCacheN {
 			clear(cs.cache)
-			cs.cacheN = 0
 		}
 		cs.cache[unique] = shape
-		cs.cacheN++
 		cs.mu.Unlock()
 	}
 	return shape, true, nil

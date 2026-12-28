@@ -9,10 +9,11 @@ import (
 type iconButtonStyle uint8
 
 const (
-	iconButtonQuiet  iconButtonStyle = iota // muted until the pointer is on it
-	iconButtonDanger                        // a destructive or recording action
-	iconButtonActive                        // a switch that is on
-	iconButtonUpdate                        // a green ring around a solid arrow: an update is waiting
+	iconButtonQuiet   iconButtonStyle = iota // muted until the pointer is on it
+	iconButtonDanger                         // a destructive or recording action
+	iconButtonActive                         // a switch that is on
+	iconButtonUpdate                         // a green ring around a solid arrow: an update is waiting
+	iconButtonWarning                        // a mode that sends input somewhere unexpected
 )
 
 // iconButtonLook is how one iconButtonStyle draws at rest: the glyph, the fill a
@@ -32,6 +33,15 @@ func (state *State) iconButtonAppearance(style iconButtonStyle) iconButtonLook {
 		look.foreground = pal.danger
 	case iconButtonActive:
 		look.foreground, look.soft = pal.accent, pal.accentSoft
+	case iconButtonWarning:
+		// The same surface a ui.Button warning variant keeps at rest, so the
+		// compact and named forms of a warning mode read alike.
+		look.foreground = pal.warning
+		alpha := float32(0.10)
+		if pal.dark {
+			alpha = 0.20
+		}
+		look.soft = withAlpha(pal.warning, alpha)
 	case iconButtonUpdate:
 		look.foreground, look.shape = updateGreen, 999
 	}

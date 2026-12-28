@@ -126,3 +126,43 @@ func TestH264TextureDecoderProducesSharedTexture(t *testing.T) {
 		t.Fatalf("masked picture: regions %v, ok %v, err %v", updated, ok, err)
 	}
 }
+
+// AVC444 needs NV12 planes with the picture's coded padding, and a surface
+// that switches between AVC420 and AVC444 reopens the decoder in the other
+// output format. The first IDR of the stream must decode on every format.
+func TestH264DecoderDecodesNV12ForAVC444(t *testing.T) {
+	if !h264Supported() {
+		t.Skip("no hardware H.264 decoder on this machine")
+	}
+	stream, err := os.ReadFile("testdata/idr.h264")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoder, err := newH264Decoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decoder.Close()
+
+	pix, _, width, height, err := decoder.Decode(stream)
+	if err != nil || pix == nil || width != 64 || height != 64 {
+		t.Fatalf("RGBA decode = %d bytes, %dx%d, err %v", len(pix), width, height, err)
+	}
+	picture, ok, err := decoder.DecodeYUV420(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok || picture.Width <= 0 || picture.Height <= 0 {
+		t.Fatalf("NV12 decode ok=%v size=%dx%d", ok, picture.Width, picture.Height)
+	}
+	uvRows := picture.Height/2 + picture.Height%2
+	if picture.YStride < picture.Width || picture.UVStride < (picture.Width/2+picture.Width%2)*2 ||
+		len(picture.Y) < picture.YStride*picture.Height || len(picture.UV) < picture.UVStride*uvRows {
+		t.Fatalf("NV12 planes: %dx%d stride %d uv %d, Y %d UV %d",
+			picture.Width, picture.Height, picture.YStride, picture.UVStride, len(picture.Y), len(picture.UV))
+	}
+	pix, _, _, _, err = decoder.Decode(stream)
+	if err != nil || pix == nil {
+		t.Fatalf("RGBA decode after NV12 = %d bytes, err %v", len(pix), err)
+	}
+}

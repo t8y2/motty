@@ -82,6 +82,54 @@ func TestPuTTYUnixSessionFile(t *testing.T) {
 	}
 }
 
+// PuTTY escapes the bytes of a session name, and on a Chinese Windows those are
+// GBK: %D6%D0%CE%C4 is 中文. A Unix PuTTY writes the same name in UTF-8.
+func TestPuTTYSessionNameInTheSystemCodePage(t *testing.T) {
+	dir := t.TempDir()
+	key := func(name string) string {
+		return "[HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions\\" + name + "]\r\n\"HostName\"=\"10.0.0.5\"\r\n\"Protocol\"=\"ssh\"\r\n\r\n"
+	}
+	export := "Windows Registry Editor Version 5.00\r\n\r\n" + key("%D6%D0%CE%C4%20web") + key("%E4%B8%AD%E6%96%87%20web")
+	result, err := ParsePuTTY(write(t, dir, "putty.reg", utf16le(export)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Entries) != 2 {
+		t.Fatalf("entries = %#v", result.Entries)
+	}
+	for _, entry := range result.Entries {
+		if entry.Name != "中文 web" {
+			t.Errorf("registry name = %q, want %q", entry.Name, "中文 web")
+		}
+	}
+
+	result, err = ParsePuTTY(write(t, dir, "%D6%D0%CE%C4", []byte("HostName=10.0.0.5\nProtocol=ssh\n")))
+	if err != nil || len(result.Entries) != 1 || result.Entries[0].Name != "中文" {
+		t.Fatalf("file: %#v, %v", result.Entries, err)
+	}
+}
+
+// PuTTY takes the part before the last '@' of the address as the login even when
+// the session also saves an auto-login name, and does so for Telnet too.
+func TestPuTTYAddressUserWinsOverUserName(t *testing.T) {
+	dir := t.TempDir()
+	for _, test := range []struct {
+		name, session, host, user string
+	}{
+		{"both", "HostName=root@db.example.com\nProtocol=ssh\nUserName=deploy\n", "db.example.com", "root"},
+		{"nested", "HostName=me@corp@gate.example.com\nProtocol=ssh\nUserName=deploy\n", "gate.example.com", "me@corp"},
+		{"telnet", "HostName=admin@switch.example.com\nProtocol=telnet\n", "switch.example.com", ""},
+	} {
+		result, err := ParsePuTTY(write(t, dir, test.name, []byte(test.session)))
+		if err != nil || len(result.Entries) != 1 {
+			t.Fatalf("%s: %+v %v", test.name, result, err)
+		}
+		if got := result.Entries[0]; got.Host != test.host || got.User != test.user {
+			t.Errorf("%s: host %q user %q, want %q and %q", test.name, got.Host, got.User, test.host, test.user)
+		}
+	}
+}
+
 // PuTTY on Unix names a session file after the session with no extension, and
 // keeps a '.' as it is (make_session_filename in unix/storage.c).
 func TestPuTTYUnixSessionFileKeepsTheDotsOfItsName(t *testing.T) {

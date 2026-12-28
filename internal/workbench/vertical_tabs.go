@@ -453,8 +453,12 @@ func (state *State) declareVerticalTabsOverlay() {
 		// scrollbar and tab controls. The line itself is part of the grip.
 		overlay.Width += verticalTabsGrip - 1
 	}
+	background := state.pal.shell
+	if !view.autoHide {
+		background = state.wallpaperSurface(background)
+	}
 	ui.Overlay(ui.OverlaySpec{Band: ui.LayerPaneChrome, Bounds: overlay}).Children(func() {
-		ui.Stack().Width(width).FillHeight().Background(state.pal.shell).Clip().Children(func() {
+		ui.Stack().Width(width).FillHeight().Background(background).Clip().Children(func() {
 			// The group is declared first, so the rows and chrome after it win
 			// their own presses; SkipFocus keeps the rail out of Tab.
 			ui.Slot().Fill().HitWith(hitVerticalTabs, state.messages.TrayTitle,
@@ -487,7 +491,7 @@ func (state *State) declareVerticalTabsNav() {
 	}
 	view.bounds, view.pageTerminal, view.pageSideRail = bounds, false, false
 	view.ensureDraws(state)
-	view.slot = ui.Column().Grow(1).Basis(0).MarginSides(0, 0, 8, 0).Clip().Background(state.pal.shell)
+	view.slot = ui.Column().Grow(1).Basis(0).MarginSides(0, 0, 8, 0).Clip().Background(state.wallpaperSurface(state.pal.shell))
 	view.slot.Children(func() {
 		state.declareVerticalTabsContent(bounds.Width, bounds.Height, gfx.Point{X: bounds.X, Y: bounds.Y}, state.navigationLead(), false)
 	})
@@ -714,9 +718,10 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 			canvas.BeginGlide(tab.id, 0, gfx.Point{X: rect.X + tab.glideScroll.X, Y: rect.Y + tab.glideScroll.Y}, tabGlideMotion)
 		}
 		editing := !tab.compact && state.tabInlineEditing(tab.workspace.ID)
-		if tab.pathLabel != "" && tab.output == outputAlertNone && !editing {
+		alert := tab.program != programAlertNone || tab.output != outputAlertNone
+		if tab.keepLabelEnd && !alert && !editing {
 			bounds := tab.title.Rect()
-			label := elideTabDirectory(tab.pathLabel, func(value string) bool {
+			label := elideTabLabel(tab.label, func(value string) bool {
 				return canvas.TextWidthWeight(value, metrics.FontSizeS, gfx.WeightMedium) <= bounds.Width
 			})
 			canvas.Label(label, bounds, gfx.TextStyle{Size: metrics.FontSizeS, Weight: gfx.WeightMedium, Color: tab.foreground})
@@ -725,8 +730,8 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 		if pane, ok := state.deck.Pane(tab.workspace.ID, tab.workspace.ActivePane); ok && pane.SessionID != 0 {
 			session, _ = state.sessionByIDPointer(uint32(pane.SessionID))
 		}
-		if tab.output != outputAlertNone && !tab.compact && !editing {
-			state.paintOutputAlertTitle(canvas, tab, strip)
+		if alert && !tab.compact && !editing {
+			state.paintTabAlertTitle(canvas, tab, strip)
 		}
 		if tab.compact || !state.tabIconsHidden {
 			badge := tab.badge.Rect()
@@ -759,6 +764,9 @@ func (state *State) paintWorkspaceTabParts(canvas *gfx.Canvas, strip gfx.Rect, t
 				light = tab.light.Rect()
 			}
 			paintLight(canvas, light.X+light.Width/2, light.Y+light.Height/2, kind, dot, tab.background)
+		}
+		if tab.compact && tab.program != programAlertNone {
+			state.paintCompactProgramAlert(canvas, tab.badge.Rect(), tab.program)
 		}
 		if tab.workspace.ID != 0 {
 			state.openTabMenuOn(canvas, tab.workspace.ID, tab.id, tab.closeID)

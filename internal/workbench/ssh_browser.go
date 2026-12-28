@@ -25,10 +25,11 @@ type sshBrowser interface {
 	Done() <-chan struct{}
 }
 
-// startSSHBrowser launches the isolated browser the tab menu opens. Tests
+// startSSHBrowser launches the isolated browser the tab menu or a routed web
+// link opens, at startURL or an empty new tab when startURL is empty. Tests
 // replace it to observe the chosen family without a real browser.
-var startSSHBrowser = func(dial portforward.DialFunc, pipe sshbrowser.PipeFunc, family sshbrowser.Family) (sshBrowser, error) {
-	browser, err := sshbrowser.Start(dial, pipe, family)
+var startSSHBrowser = func(dial portforward.DialFunc, pipe sshbrowser.PipeFunc, family sshbrowser.Family, startURL string) (sshBrowser, error) {
+	browser, err := sshbrowser.Start(dial, pipe, family, startURL)
 	if err != nil {
 		return nil, err
 	}
@@ -63,28 +64,35 @@ func (state *State) openSSHBrowser(session *Session) {
 	if !session.canOpenSSHBrowser() || session.browser != nil && session.browser.Running() {
 		return
 	}
+	browser, err := startSSHBrowser(session.conn.DialContext, sshBrowserPipe(session.conn), state.sshBrowser, "")
+	if err != nil {
+		state.showSSHBrowserFailure(state.messages.MenuOpenSSHBrowser, err)
+		return
+	}
+	session.browser = browser
+	// The forwards page lists the browser's proxy while it runs: a window
+	// the user closes must repaint the page without it.
+	// The session's relay follows it to whichever window it moves to.
+	notify := state.notifyFor(session)
+	go func() {
+		<-browser.Done()
+		notify()
+	}()
+}
+
+// showSSHBrowserFailure tells the user why the isolated browser could not be
+// started, naming the chosen family when that one is missing.
+func (state *State) showSSHBrowserFailure(title string, err error) {
 	m := state.messages
-	browser, err := startSSHBrowser(session.conn.DialContext, sshBrowserPipe(session.conn), state.sshBrowser)
-	switch {
-	case errors.Is(err, sshbrowser.ErrBrowserNotFound):
+	if errors.Is(err, sshbrowser.ErrBrowserNotFound) {
 		detail := m.SSHBrowserNotFound
 		if state.sshBrowser != sshbrowser.FamilyAuto {
 			detail = fmt.Sprintf(m.SSHBrowserChosenNotFoundFmt, state.settingsSSHBrowserLabel(state.sshBrowser))
 		}
-		state.showActionError(m.MenuOpenSSHBrowser, detail)
-	case err != nil:
-		state.showActionFailure(m.MenuOpenSSHBrowser, err, m.SSHBrowserStartFailed)
-	default:
-		session.browser = browser
-		// The forwards page lists the browser's proxy while it runs: a window
-		// the user closes must repaint the page without it.
-		// The session's relay follows it to whichever window it moves to.
-		notify := state.notifyFor(session)
-		go func() {
-			<-browser.Done()
-			notify()
-		}()
+		state.showActionError(title, detail)
+		return
 	}
+	state.showActionFailure(title, err, m.SSHBrowserStartFailed)
 }
 
 // sshBrowserPipe runs the browser's name lookup helper on conn, or is nil

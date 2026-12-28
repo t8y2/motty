@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -732,6 +733,32 @@ func parseProbedUTF8Locale(output []byte) string {
 	return ""
 }
 
+// resolvedEngineProgram returns the resolved non-Windows engine executable
+// carried by runner (such as /usr/local/bin/docker), ignoring unresolved runners.
+func resolvedEngineProgram(runner Runner) (string, bool) {
+	switch r := runner.(type) {
+	case *engineRunner:
+		if r.system == "windows" || r.program == "" {
+			return "", false
+		}
+		return r.program, true
+	case *contextRunner:
+		return resolvedEngineProgram(r.Runner)
+	default:
+		return "", false
+	}
+}
+
+func engineCommandForRunner(runner Runner, runtime Runtime) string {
+	if program, ok := resolvedEngineProgram(runner); ok && validContainerProgram(program) {
+		if runtime == RuntimeContainerdK8s && path.Base(program) == "nerdctl" {
+			return program + " --namespace k8s.io"
+		}
+		return program
+	}
+	return runtime.Command()
+}
+
 // containerShellExecCommand builds the interactive container exec command:
 //  1. When the container lacks a UTF-8 locale, passes -e LANG=<loc> -e LC_CTYPE=<loc>
 //     -e LC_ALL= so a container's LC_ALL=C or LC_CTYPE=C cannot override LANG.
@@ -739,8 +766,12 @@ func parseProbedUTF8Locale(output []byte) string {
 //     errors if stty is absent) before exec'ing the target shell, because docker
 //     exec allocates an inner PTY that does not inherit IUTF8 from the outer sshd PTY.
 func containerShellExecCommand(runtime Runtime, id, shell, utf8Locale string) string {
+	return containerShellExecCommandWith(runtime.Command(), runtime, id, shell, utf8Locale)
+}
+
+func containerShellExecCommandWith(engineCommand string, runtime Runtime, id, shell, utf8Locale string) string {
 	var b strings.Builder
-	b.WriteString(runtime.Command())
+	b.WriteString(engineCommand)
 	b.WriteString(" exec -it ")
 	if runtime.IsCRI() {
 		b.WriteString(id)
@@ -777,10 +808,11 @@ func probeContainerShell(ctx context.Context, runner Runner, runtime Runtime, id
 	if err != nil {
 		return "", err
 	}
+	engineCommand := engineCommandForRunner(runner, runtime)
 	for _, shell := range shells {
 		output, err := runner.RunCommand(ctx, "docker exec "+id+" "+shell+" -c '"+containerLocaleProbeScript+"' 2>&1", maxOutput)
 		if err == nil {
-			return containerShellExecCommand(runtime, id, shell, parseProbedUTF8Locale(output)), nil
+			return containerShellExecCommandWith(engineCommand, runtime, id, shell, parseProbedUTF8Locale(output)), nil
 		}
 		if missingShellMessage(shell, output) {
 			continue
@@ -953,5 +985,5 @@ func CustomShellCommand(ctx context.Context, runner Runner, runtime Runtime, id,
 	for i, arg := range args {
 		quoted[i] = formatShellArg(arg)
 	}
-	return runtime.Command() + " exec -it " + id + " " + strings.Join(quoted, " "), nil
+	return engineCommandForRunner(runner, runtime) + " exec -it " + id + " " + strings.Join(quoted, " "), nil
 }

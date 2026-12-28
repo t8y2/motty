@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"motty/internal/ftpclient"
 	"motty/internal/muxsession"
 	"time"
 
@@ -16,21 +17,23 @@ import (
 // Host is one saved destination: an SSH server unless Protocol says otherwise. CatalogID is stable across restarts and
 // exports; ID is the run-local hit identity and target is derived.
 type Host struct {
-	ID        uint32
-	CatalogID string
-	Label     string
-	Group     string
-	Tags      string
-	Notes     string
-	Icon      hostIcon
-	Color     string // optional #RRGGBB connection accent
-	Address   string
-	User      string
-	Port      uint16
-	System    sshconn.RemoteSystem
+	ContainerTool string // Empty selects automatic discovery on SSH hosts.
+	ID            uint32
+	CatalogID     string
+	Label         string
+	Group         string
+	Tags          string
+	Notes         string
+	Icon          hostIcon
+	Color         string // optional #RRGGBB connection accent
+	Address       string
+	User          string
+	Port          uint16
+	System        sshconn.RemoteSystem
 	// Protocol says how the host is reached. A serial host keeps its device in
 	// Address and its line settings in Line; it has no user or port.
 	Protocol hostProtocol
+	FTPMode  ftpclient.TLSMode
 	// AutoMirror opens the device's screen in scrcpy when an ADB host connects.
 	// It is meaningful only for protocolADB, and off unless the user chose it.
 	AutoMirror bool
@@ -53,6 +56,10 @@ type Host struct {
 	// account. Both may be empty to use WSL's defaults.
 	WSLDirectory string
 	WSLNoGUI     bool
+	// A local shell host uses Address for the shell program (empty starts the
+	// shell chosen in Settings) and LocalDirectory for its startup folder.
+	// LoginCommand runs in each new shell once it is ready for input.
+	LocalDirectory string
 	// Algo, when set, replaces the default SSH algorithms for this host. Nil is
 	// the default, so a host that never asked costs one pointer.
 	Algo *hostAlgo
@@ -110,6 +117,9 @@ type Host struct {
 	// NoShellIntegration keeps Motty from injecting its integration script into
 	// this host's shell, whatever the global switch says.
 	NoShellIntegration bool
+	// SixelMode overrides the global Sixel compatibility mode for this host:
+	// default follows it, off hides Sixel, and on advertises it.
+	SixelMode hostSixelMode
 	// AutoRecord starts a terminal recording automatically when a new tab opens
 	// for this host.
 	AutoRecord bool
@@ -120,15 +130,17 @@ type Host struct {
 	// LoginCommand is typed into each new shell of an SSH host once it is ready
 	// for input, as the user would type it. One or more lines, empty for none.
 	LoginCommand       string
+	SkipGlobalLogin    bool
 	LoginCommandPolicy loginFailurePolicy
 	// LoginPrompt is the pattern of the shell prompt the login command waits
 	// for before typing each line, where the shell does not report its prompt
 	// itself. Empty keeps the quiet-output rule.
 	LoginPrompt    string
 	RemoteLogPaths []remoteLogPath
-	// Encoding is the character set of the remote shell's byte stream. Empty
-	// means UTF-8. A legacy server whose LANG names GB18030, Big5 or Shift_JIS
-	// needs its output decoded and its input encoded with that charset.
+	// Encoding is the character set of the remote shell's byte stream or an
+	// FTP server's file names. Empty means UTF-8. A legacy server whose LANG
+	// names GB18030, Big5 or Shift_JIS needs its output decoded and its input
+	// encoded with that charset.
 	Encoding string
 	// IdleKeepAlive types input into an idle shell at this interval, which some
 	// servers require to keep a session from being closed for inactivity. Zero
@@ -158,6 +170,12 @@ type Host struct {
 	// so a link neither borrows another connection nor lends its own after
 	// linkPassword is cleared. Runtime-only, never saved.
 	linkOrigin uint64
+	// tcpKeepAlive marks a copy whose SSH transport carries files only, so it
+	// is kept alive by the operating system's TCP probes instead of
+	// keepalive@openssh.com global requests, which some file gateways do not
+	// answer. It is separate from InteractiveOnly, which would also withhold
+	// the file transport itself. Runtime-only, never saved.
+	tcpKeepAlive bool
 	// Transfer is the file protocol of the host's file panel.
 	Transfer                        transferMode
 	SFTPLocalStart, SFTPRemoteStart string
@@ -191,7 +209,8 @@ type Host struct {
 	// RawNTLM is an RDP host's too: CredSSP starts with unwrapped NTLM tokens
 	// for a server whose SPNEGO support is broken. NoH264 is an RDP host's
 	// too: the connection does not offer H.264, and the server paints with
-	// RemoteFX or ClearCodec.
+	// RemoteFX or ClearCodec. AutoFullscreen is an RDP host's too: a desktop
+	// opened by the user starts in fullscreen.
 	// SharedFolder is an RDP host's too: a directory on this computer the
 	// remote system sees as a drive while the session lasts; empty shares
 	// nothing.
@@ -201,8 +220,14 @@ type Host struct {
 	// for the normal desktop.
 	// Chromeless is a desktop host's: its page shows the picture alone,
 	// without the bar above it and the status line under it.
+	// ReadOnly is a VNC host's: the session shows the remote picture but sends
+	// no keyboard, pointer or clipboard input to the server.
+	// ShowLocalPointer is a VNC host's too: when the server sends no visible
+	// pointer shape, show the local system pointer instead of hiding it.
 	ViaSSH            bool
 	Clipboard         bool
+	ReadOnly          bool
+	ShowLocalPointer  bool
 	Console           bool
 	NoAudio           bool
 	Microphone        bool
@@ -214,6 +239,7 @@ type Host struct {
 	LegacyTLS         bool
 	RawNTLM           bool
 	NoH264            bool
+	AutoFullscreen    bool
 	SharedFolder      string
 	AlternateShell    string
 	ReconnectOnResize bool
@@ -266,6 +292,9 @@ type reuseHostPolicy struct {
 	wslDirectory      string
 	wslNoGUI          bool
 	wslCommand        string
+	localAddress      string
+	localDirectory    string
+	localCommand      string
 	viaSSH            bool
 	clipboard         bool
 	reconnectOnResize bool
@@ -294,7 +323,7 @@ type reuseHostPolicy struct {
 
 func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
-		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
+		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard && !host.desktopReadOnly(),
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
 		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, alternateShell: host.AlternateShell, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
 		reconnectOnResize: host.ReconnectOnResize,
@@ -302,6 +331,9 @@ func reusePolicyFor(host Host) reuseHostPolicy {
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
 	if host.isWSL() {
 		policy.wslDirectory, policy.wslNoGUI, policy.wslCommand = host.WSLDirectory, host.WSLNoGUI, host.LoginCommand
+	}
+	if host.isLocalShell() {
+		policy.localAddress, policy.localDirectory, policy.localCommand = localStartupKey(host.Address), localStartupKey(host.LocalDirectory), host.LoginCommand
 	}
 	return policy
 }
@@ -368,10 +400,13 @@ type Session struct {
 	// mcpOwner is runtime-only; a restored or manually created tab has no owner.
 	mcpOwner         string
 	remoteLogs       *remoteLogView
+	pendingSnippet   *boundSnippet
 	workspaceCommand WorkspaceCommand     // immutable workspace configuration for this session
 	loginResults     []LoginCommandResult // results of post-login commands executed in this session
 	loginAborted     string               // reason remaining post-login commands were aborted
 	outputAlert      terminalOutputAlert  // runtime only; connection status stays independent
+	programStatus    term.ProgramStatus   // most urgent OSC 7501 record, runtime only
+	programStatusOK  bool
 
 	ID          uint32
 	HostID      uint32
@@ -380,13 +415,17 @@ type Session struct {
 	// Mention is this session's unique @ name. A title that normalizes like
 	// another's still gets a distinct mention, so a message names exactly one
 	// terminal.
-	Mention string
+	Mention     string
+	mcpID       string
+	mcpLocalID  uint32
+	mcpWindowID int
 	// Cache the hover identity so a warm paint does not allocate. Reordering
 	// changes the visible number, moving to another window can change the ID.
 	tabHint       string
 	tabHintLabel  string
 	tabHintNumber string
 	tabHintIDFmt  string
+	tabHintMCPID  string
 	tabHintID     uint32
 	// tabDetail caches the connection, tags and notes block a tab's hover
 	// adds below its identity. A warm tab strip must not allocate, so the
@@ -397,7 +436,13 @@ type Session struct {
 	tabDetailTags     string
 	tabDetailNotes    string
 	tabDetailLabel    string
+	tabDetailProgram  string
 	tabDetailValid    bool
+	// tabProgram caches the OSC 7501 status line in the same detail block.
+	tabProgram      term.ProgramStatus
+	tabProgramOK    bool
+	tabProgramLine  string
+	tabProgramValid bool
 	// tabLead caches the identity line followed by tabDetail, for the same
 	// reason: joining them every frame would allocate on a steady strip.
 	tabLead           string
@@ -421,8 +466,12 @@ type Session struct {
 	// value is copied when a tab moves between windows.
 	pathCompletion *pathCompletion
 
-	host            Host // current host settings, used on the next dial
-	mirrorOpened    bool // this session already started its automatic mirror
+	host         Host // current host settings, used on the next dial
+	mirrorOpened bool // this session already started its automatic mirror
+	// autoFullscreen arms entering fullscreen when this connection's desktop
+	// becomes visible. A user-started dial arms it from the host's
+	// AutoFullscreen; automatic retries and restored connections do not.
+	autoFullscreen  bool
 	dialedProtocol  hostProtocol
 	dialedTerminal  hostTerminal
 	jumpPath        string
@@ -491,8 +540,9 @@ type Session struct {
 	// containerName is the container a container shell tab runs in, shown
 	// under its terminal. containerTools is the tools window it was opened
 	// from, brought back when the shell ends and the tab closes with it.
-	containerName  string
-	containerTools *remoteToolsWindow
+	containerName    string
+	containerTools   *remoteToolsWindow
+	initialContainer *sftpContainerTarget // consumed on first open of the file panel
 	// commandSeesHostFiles marks a containerCommand whose shell runs on the
 	// host itself, as a tmux or screen attach does, so a file uploaded to the
 	// host is one the shell can open. A container's shell sees another file
@@ -550,6 +600,7 @@ type Session struct {
 	splitFrom                uint32
 	duplicatePending         bool // the copied terminal has not opened its shell yet
 	duplicateReturnWorkspace layoutcore.WorkspaceID
+	mcpDuplicate             *mcpDuplicateRequest
 	// typedPassword is the account password this tab's connection was answered
 	// with, kept in memory for as long as the connection stands: typedPending*
 	// is the answer still waiting for the server's acceptance. inheritedPassword

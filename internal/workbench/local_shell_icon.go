@@ -22,6 +22,9 @@ func (state *State) localShellForIcon(host Host) string {
 	if host.localShell != "" {
 		return host.localShell
 	}
+	if host.isLocalShell() && host.Address != "" {
+		return host.Address
+	}
 	if host.isWSL() {
 		distro := host.Address
 		if distro == "" {

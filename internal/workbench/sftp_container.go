@@ -508,7 +508,7 @@ func (tab *sftpPaneTab) reconnectContainerBrowser(source *Session) {
 		targetDir = "/"
 		view.sftpFolder.history = sftpHistory{}
 		view.sftpFolder.path = ""
-		view.sftpFolder.allRows = nil
+		view.sftpFolder.setListingRows(nil)
 		view.sftpFolder.rows = nil
 		view.sftpFolder.crumbs = nil
 		view.restorePath = "/"
@@ -518,7 +518,7 @@ func (tab *sftpPaneTab) reconnectContainerBrowser(source *Session) {
 		if host := tab.hostView; host != nil {
 			host.sftpFolder.history = sftpHistory{}
 			host.sftpFolder.path = ""
-			host.sftpFolder.allRows = nil
+			host.sftpFolder.setListingRows(nil)
 			host.sftpFolder.rows = nil
 			host.sftpFolder.crumbs = nil
 			host.restorePath = "/"

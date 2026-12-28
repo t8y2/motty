@@ -18,6 +18,7 @@ import (
 // backend: one shell command, and one file stream in each direction. The
 // process handling stays with the transport package.
 type DeviceRunner interface {
+	// Run returns what the command printed as well when it exits non-zero.
 	Run(command string) ([]byte, error)
 	OpenRead(path string) (io.ReadCloser, error)
 	OpenWrite(path string, append bool) (io.WriteCloser, error)
@@ -68,6 +69,29 @@ func (remote *deviceRemote) Getwd() (string, error) {
 	return directory, nil
 }
 
+// listFolder is the end of a folder listing. `ls` exits non-zero when it could
+// not read a single entry, although it printed all the others. The last line
+// says that `ls` ran to its end, which a dropped connection does not print.
+const listFolder = "ls -lA -- {} || { status=$?; echo \"exit $status\"; exit $status; }"
+
+// parseFolderListing reads the output of listFolder. The entries `ls` could not
+// read are left out, like in the listing of an OpenSSH server. A folder it
+// could read nothing of is still an error.
+func parseFolderListing(out []byte, err error) ([]os.FileInfo, error) {
+	if err == nil {
+		return parseDeviceListing(out), nil
+	}
+	text := strings.TrimRight(string(out), "\r\n")
+	if last := text[strings.LastIndexByte(text, '\n')+1:]; !strings.HasPrefix(last, "exit ") {
+		return nil, err
+	}
+	infos := parseDeviceListing(out)
+	if len(infos) == 0 {
+		return nil, err
+	}
+	return infos, nil
+}
+
 // ReadDir lists a folder with `ls`. Android's toolbox prints a date the same
 // way a desktop coreutils does, and both forms are read here. A trailing slash
 // asks `ls` to list the directory a symbolic link points at (such as /sdcard)
@@ -77,15 +101,15 @@ func (remote *deviceRemote) ReadDir(directory string) ([]os.FileInfo, error) {
 	if target != "" && !strings.HasSuffix(target, "/") {
 		target += "/"
 	}
-	command, err := scpclient.Command("ls -lA -- {}", target)
+	command, err := scpclient.Command(listFolder, target)
 	if err != nil {
 		return nil, err
 	}
-	out, err := remote.runner.Run(command)
+	infos, err := parseFolderListing(remote.runner.Run(command))
 	if err != nil {
 		return nil, mapDeviceError(err, directory)
 	}
-	return parseDeviceListing(out), nil
+	return infos, nil
 }
 
 // Open streams one file from the device.

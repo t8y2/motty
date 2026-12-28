@@ -42,7 +42,7 @@ func TestSFTPParentKeysInFilePanel(t *testing.T) {
 	if err := state.listLocal(view, child); err != nil {
 		t.Fatal(err)
 	}
-	for _, target := range []gfx.ID{hitSFTPPath, hitSFTPFilter, hitSFTPInlineRename, hitSFTPEditor, terminalControlHit(state.activeSessionID)} {
+	for _, target := range []gfx.ID{hitSFTPPath, hitSFTPFilter, hitSFTPInlineRename, terminalControlHit(state.activeSessionID)} {
 		if _, handled := state.sftpKey(gfx.KeyEvent{Target: target, Key: gfx.KeyBackspace}); handled {
 			t.Fatalf("file panel took Backspace from %v", target)
 		}

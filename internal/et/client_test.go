@@ -1,11 +1,15 @@
 package et
 
 import (
+	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -277,5 +281,142 @@ func TestCipherRejectedPacketKeepsTheCounter(t *testing.T) {
 		if _, err := receiver.open(packet); err != nil {
 			t.Fatalf("packet %d after a rejected one: %v", i, err)
 		}
+	}
+}
+
+type deadlineSpyConn struct {
+	net.Conn
+	mu           sync.Mutex
+	readDeadline time.Time
+}
+
+func (c *deadlineSpyConn) SetReadDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.readDeadline = t
+	c.mu.Unlock()
+	return c.Conn.SetReadDeadline(t)
+}
+
+func (c *deadlineSpyConn) getReadDeadline() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.readDeadline
+}
+
+func TestLiveSocketHasNoResidualReadDeadline(t *testing.T) {
+	s := newFakeServer(t)
+	cfg := s.config()
+	var mu sync.Mutex
+	var spies []*deadlineSpyConn
+	cfg.Dial = func(ctx context.Context) (net.Conn, error) {
+		raw, err := s.dial(ctx)
+		if err != nil {
+			return nil, err
+		}
+		spy := &deadlineSpyConn{Conn: raw}
+		mu.Lock()
+		spies = append(spies, spy)
+		mu.Unlock()
+		return spy, nil
+	}
+
+	c, err := Dial(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	t.Cleanup(func() { c.finish(nil) })
+
+	mu.Lock()
+	first := spies[0]
+	mu.Unlock()
+	if dl := first.getReadDeadline(); !dl.IsZero() {
+		t.Fatalf("initial live socket still has handshake read deadline %v (want zero)", dl)
+	}
+
+	s.sever()
+	s.output("ok")
+	if got := drainUntil(t, c, 2); got != "ok" {
+		t.Fatalf("output after reconnect = %q, want ok", got)
+	}
+	mu.Lock()
+	second := spies[len(spies)-1]
+	mu.Unlock()
+	if dl := second.getReadDeadline(); !dl.IsZero() {
+		t.Fatalf("reattached live socket still has handshake read deadline %v (want zero)", dl)
+	}
+}
+
+func TestInitializePreservesCoalescedPostHandshakeFrames(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+
+	const (
+		id  = "XXXabcdefghijklm"
+		key = "0123456789abcdefghijklmnopqrstuv"
+	)
+	var dials atomic.Int32
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = readProto(conn, maxHandshakeProto)
+		ch := make([]byte, challengeBytes)
+		_ = writeProto(conn, appendBytes(nil, 3, ch), maxHandshakeProto)
+		_, _ = readProto(conn, maxHandshakeProto)
+		proof := resetDecisionProof(key, id, ch, statusNewClient, false, nil)
+		resp := appendBytes(appendUint(nil, 1, statusNewClient), 5, proof)
+		_ = writeProto(conn, resp, maxHandshakeProto)
+
+		srvReader, _ := newCipher(key, clientToServer)
+		srvWriter, _ := newCipher(key, serverToClient)
+		br := bufio.NewReader(conn)
+		f, err := readFrame(br)
+		if err != nil {
+			return
+		}
+		if _, err := srvReader.open(f[2:]); err != nil {
+			return
+		}
+		pack := func(hdr byte, payload []byte) []byte {
+			pkt := append([]byte{1, hdr}, srvWriter.seal(payload)...)
+			out := make([]byte, 4+len(pkt))
+			binary.BigEndian.PutUint32(out, uint32(len(pkt)))
+			copy(out[4:], pkt)
+			return out
+		}
+		coalesced := append(
+			pack(packetInitialResponse, nil),
+			pack(packetTerminalBuffer, marshalTerminalBuffer([]byte("welcome\n")))...,
+		)
+		_, _ = conn.Write(coalesced)
+		_, _ = conn.Write(pack(packetTerminalBuffer, marshalTerminalBuffer([]byte("prompt$"))))
+		_, _ = io.Copy(io.Discard, br)
+	}()
+
+	cfg := Config{
+		ID:      id,
+		Passkey: key,
+		Size:    Size{Cols: 80, Rows: 24},
+		Dial: func(ctx context.Context) (net.Conn, error) {
+			if dials.Add(1) > 1 {
+				return nil, errors.New("unexpected reconnect after frame loss/auth failure")
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", ln.Addr().String())
+		},
+	}
+	c, err := Dial(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	t.Cleanup(func() { c.finish(nil) })
+
+	if got := drainUntil(t, c, len("welcome\nprompt$")); got != "welcome\nprompt$" {
+		t.Fatalf("output = %q, want %q", got, "welcome\nprompt$")
 	}
 }

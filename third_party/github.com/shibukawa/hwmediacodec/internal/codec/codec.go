@@ -417,6 +417,10 @@ type DecoderConfig struct {
 	AllowSoftware bool
 	// OutputFormat is the pixel format of returned frames.
 	OutputFormat PixelFormat
+	// CodedFrame asks for decoded frames at the stream's coded size, before
+	// cropping to the visible display area. AVC444 views keep chroma data
+	// beyond the visible rectangle in that padding.
+	CodedFrame bool
 	// TimeScale is the number of PTS units per second.
 	TimeScale int32
 	// DisplayOrder asks for frames in display order. Backends that emit

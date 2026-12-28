@@ -653,7 +653,7 @@ func protocolDisplayName(protocol string) string {
 
 func protocolUsesCredential(protocol string) bool {
 	switch protocol {
-	case "ssh", "vnc", "rdp", "spice":
+	case "ssh", "telnet", "vnc", "rdp", "spice":
 		return true
 	}
 	return false
@@ -673,6 +673,8 @@ func protocolHostProtocol(protocol string) hostProtocol {
 		return protocolSPICE
 	case "wsl":
 		return protocolWSL
+	case "local":
+		return protocolLocal
 	case "adb":
 		return protocolADB
 	case "web":

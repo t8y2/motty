@@ -32,9 +32,10 @@ func normalizeTerminalFontSize(value float32) float32 {
 	return min(max(float32(math.Round(float64(value))), terminalFontSizeMin), terminalFontSizeMax)
 }
 
-// zoomTerminal changes the font size by delta points, or back to the default
-// when reset is set, and tells the user which size it is now. A keyboard step
-// saves at once; a wheel gesture defers its save and calls applyZoom instead.
+// zoomTerminal changes the font size by delta points, or back to the size set
+// in settings when reset is set, and tells the user which size it is now. A
+// keyboard step saves at once; a wheel gesture defers its save and calls
+// applyZoom instead.
 func (state *State) zoomTerminal(delta float32, reset bool) {
 	if state.applyZoom(delta, reset) {
 		state.save()
@@ -47,7 +48,10 @@ func (state *State) zoomTerminal(delta float32, reset bool) {
 func (state *State) applyZoom(delta float32, reset bool) bool {
 	size := state.terminalFontSize + delta
 	if reset {
-		size = terminalFontSizeDefault
+		size = state.terminalFontSizeBase
+		if size <= 0 {
+			size = terminalFontSizeDefault
+		}
 	}
 	size = min(max(size, terminalFontSizeMin), terminalFontSizeMax)
 	changed := state.setTerminalFontSize(size)
@@ -349,6 +353,16 @@ func (state *State) setTerminalFontSize(value float32) bool {
 	}
 	state.terminalFontSize = value
 	return true
+}
+
+// setTerminalFontSizeSetting changes the configured size from the settings
+// controls: it becomes both the current size and the value Ctrl+0 returns to.
+func (state *State) setTerminalFontSizeSetting(value float32) bool {
+	value = normalizeTerminalFontSize(value)
+	baseChanged := state.terminalFontSizeBase != value
+	state.terminalFontSizeBase = value
+	sizeChanged := state.setTerminalFontSize(value)
+	return baseChanged || sizeChanged
 }
 
 func (state *State) setTerminalFontFace(face gfx.MonoFace) bool {
@@ -677,16 +691,22 @@ func (state *State) chooseLanguage(language i18n.Language) bool {
 	return state.setLanguage(language) || !wasChosen
 }
 
-// systemLanguage is the catalog for the first of the system's preferred languages
-// that has one, and English when none does.
-func (state *State) systemLanguage() i18n.Language {
-	for _, tag := range state.options.PreferredLanguages() {
-		primary, _, _ := strings.Cut(strings.ToLower(tag), "-")
-		switch primary {
+// PreferredLanguage selects the first supported language for both the workbench
+// and early launch messages. MOTTY_LANG can supply a raw POSIX locale.
+func PreferredLanguage(tags []string) i18n.Language {
+	for _, tag := range tags {
+		tag = strings.TrimSpace(tag)
+		primary := tag
+		if i := strings.IndexAny(tag, "-_.@"); i >= 0 {
+			primary = tag[:i]
+		}
+		switch strings.ToLower(primary) {
 		case "zh":
 			return i18n.ChineseVariant(tag)
 		case "en":
 			return i18n.English
+		case "ru":
+			return i18n.Russian
 		}
 	}
 	return i18n.English
@@ -723,7 +743,20 @@ func (state *State) applyLanguage() {
 	state.messages = i18n.For(state.language)
 	state.applyTextLanguage()
 	state.refreshEditMenu()
+	state.refreshLanguageViews()
+}
+
+// A settings reload from another window already replaced the catalog. Refresh
+// the labels cached by open views just as a local language change would.
+func (state *State) refreshLanguageViews() {
 	state.invalidateRemoteToolsWindows()
+	for _, d := range state.fileWindows.documents {
+		if d.local && d.note == nil {
+			d.source = state.messages.FileWindow.Local
+		}
+	}
+	state.fileWindows.invalidate()
+	state.prepareSessionLogsSettings()
 	state.rebuildTransferCenter()
 	state.status = state.messages.StatusReadyIdle
 	state.refreshHostSelection()
@@ -740,6 +773,8 @@ func (state *State) applyLanguage() {
 	state.refreshGlobalShortcutError()
 	for index := range state.sessions {
 		state.sessions[index].reconnectText = ""
+		state.sessions[index].tabProgramValid = false
+		state.sessions[index].tabDetailValid = false
 		state.describe(&state.sessions[index])
 		if view := state.sessions[index].files; view != nil {
 			state.refreshLocalCoverage(&view.lfolder)
@@ -765,6 +800,10 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	if state.modal != modalNone || state.activeSection != sectionSettings {
 		return false
 	}
+	if id == hitSettingsGlobalLogin {
+		state.openGlobalLoginForm()
+		return true
+	}
 	if state.clickLocalShell(id) || state.clickStartupHosts(id) || state.clickSSHHostDefaults(id) {
 		return true
 	}
@@ -788,8 +827,14 @@ func (state *State) clickSettings(id gfx.ID) bool {
 		state.chrome.geometry.valid = false
 		state.fileWindows.invalidate()
 		changed = true
+	case hitSettingsTabIPSuffix:
+		state.tabIPSuffix = !state.tabIPSuffix
+		changed = true
 	case hitSettingsNumberDuplicateTabs:
 		state.numberDuplicateTabs = !state.numberDuplicateTabs
+		changed = true
+	case hitSettingsRDPConfirmFiles:
+		state.rdpConfirmFiles = !state.rdpConfirmFiles
 		changed = true
 	case hitSettingsSFTPRenameOnClick:
 		state.sftpRenameOnClick = !state.sftpRenameOnClick
@@ -844,11 +889,11 @@ func (state *State) clickSettings(id gfx.ID) bool {
 	case hitSettingsTextSizeReset:
 		changed = state.setInterfaceTextSize(interfaceTextSizeDefault)
 	case hitSettingsFontSizeDown:
-		changed = state.setTerminalFontSize(state.terminalFontSize - 1)
+		changed = state.setTerminalFontSizeSetting(state.terminalFontSizeBase - 1)
 	case hitSettingsFontSizeUp:
-		changed = state.setTerminalFontSize(state.terminalFontSize + 1)
+		changed = state.setTerminalFontSizeSetting(state.terminalFontSizeBase + 1)
 	case hitSettingsFontSizeReset:
-		changed = state.setTerminalFontSize(terminalFontSizeDefault)
+		changed = state.setTerminalFontSizeSetting(terminalFontSizeDefault)
 	case hitSettingsPasteLineDelayValue:
 		state.beginPasteLineDelayEdit()
 	case hitSettingsScrollbackMinus:
@@ -967,7 +1012,7 @@ func (state *State) applyTerminalScrollback() {
 // The choices behind the General page's choice rows: a page Choice binds the
 // value itself, so these are the values it offers.
 var (
-	settingsLanguageChoices               = [...]i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese}
+	settingsLanguageChoices               = [...]i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese, i18n.Russian}
 	settingsAppearanceChoices             = [...]appearanceMode{appearanceFollowSystem, appearancePinnedDark, appearancePinnedLight, appearanceCustom}
 	settingsCornerChoices                 = [...]cornerStyle{cornersRounded, cornersSquare}
 	settingsWindowButtonChoices           = [...]windowButtonStyle{windowButtonsDesktop, windowButtonsTrafficLights}
@@ -996,6 +1041,8 @@ func (state *State) settingsLanguageLabel(language i18n.Language) string {
 		return state.messages.SettingsLanguageChinese
 	case i18n.TraditionalChinese:
 		return state.messages.SettingsLanguageTraditionalChinese
+	case i18n.Russian:
+		return state.messages.SettingsLanguageRussian
 	}
 	return state.messages.SettingsLanguageEnglish
 }
@@ -1119,6 +1166,7 @@ var (
 	settingsOutputLogTimeChoices   = [...]outputLogTimeFormat{outputLogTimeOff, outputLogTimeSeconds, outputLogTimeMilliseconds}
 	settingsIntenseChoices         = [...]terminalIntense{intenseBoth, intenseBright, intenseBold, intensePlain}
 	settingsCursorThicknessChoices = [...]cursorThickness{cursorThin, cursorNormal, cursorThick}
+	settingsCursorTrailChoices     = [...]cursorTrailMode{cursorTrailOff, cursorTrailFast, cursorTrailSmooth, cursorTrailCustom}
 	settingsClipboardChoices       = [...]terminalClipboardPolicy{terminalClipboardBlock, terminalClipboardAsk, terminalClipboardAllow}
 	settingsCursorStyleChoices     = [...]terminalCursorStyle{cursorBlock, cursorBar, cursorUnderline}
 	settingsTabTitleChoices        = [...]tabTitleMode{tabTitleConnection, tabTitleTerminal, tabTitleDirectory}
@@ -1225,6 +1273,19 @@ func (state *State) settingsCursorStyleLabel(style terminalCursorStyle) string {
 	return m.CursorShapeBlock
 }
 
+func (state *State) settingsCursorTrailLabel(mode cursorTrailMode) string {
+	m := state.messages.Tools
+	switch mode {
+	case cursorTrailFast:
+		return m.CursorTrailFast
+	case cursorTrailSmooth:
+		return m.CursorTrailSmooth
+	case cursorTrailCustom:
+		return m.CursorTrailCustom
+	}
+	return m.CursorTrailOff
+}
+
 func (state *State) settingsTabTitleLabel(mode tabTitleMode) string {
 	m := state.messages.Tools
 	switch mode {
@@ -1237,6 +1298,9 @@ func (state *State) settingsTabTitleLabel(mode tabTitleMode) string {
 }
 
 func (state *State) settingsTimeoutLabel(value time.Duration) string {
+	if state.language != i18n.English {
+		return fmt.Sprintf(state.messages.Monitor.IntervalFmt, int(value/time.Second))
+	}
 	return fmt.Sprintf("%d s", int(value/time.Second))
 }
 
@@ -1294,6 +1358,12 @@ func (state *State) settingsKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 			return result, true
 		}
 		if result, handled := state.stepperKey(event, &state.scrollbackEdit, hitSettingsScrollbackValue, state.commitScrollbackEdit); handled {
+			return result, true
+		}
+		if result, handled := state.stepperKey(event, &state.autoLogFileSizeEdit, hitAutoLogSegmentValue, state.commitAutoLogFileSizeEdit); handled {
+			return result, true
+		}
+		if result, handled := state.stepperKey(event, &state.autoLogKeepEdit, hitAutoLogKeepValue, state.commitAutoLogKeepEdit); handled {
 			return result, true
 		}
 	}

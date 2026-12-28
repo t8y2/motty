@@ -87,6 +87,8 @@ func TestInferReasoning(t *testing.T) {
 		{"gemini-3.5-flash-lite", true},
 		{"glm-5.3", true},
 		{"glm-5.3-flash", true},
+		{"glm-4.7-flash", true},
+		{"glm-4.5", true},
 		// 中转平台前缀与量化后缀包装
 		{"accounts/fireworks/models/deepseek-v4-flash:free", true},
 		{"openrouter/openai/o3-mini", true},
@@ -111,6 +113,16 @@ func TestInferReasoning(t *testing.T) {
 		{"microsoft/microsoft-decision-1", false},
 		{"gpt-4o", false},
 		{"claude-3-5-sonnet", false},
+		{"glm-4", false},
+		{"qwen2.5:7b", false},
+		{"qwen3guard:4b", false},
+		// Qwen3 系列（本地 Ollama 等）
+		{"qwen3:9b", true},
+		{"qwen3:14b", true},
+		{"qwen3.5:9b", true},
+		{"qwen3-code:30b", true},
+		{"qwen3-coder:30b", true},
+		{"ollama/qwen3:30b-a3b-q4_k_m", true},
 	}
 
 	for _, c := range cases {
@@ -153,10 +165,42 @@ func TestGLMReasoningLevels(t *testing.T) {
 		t.Errorf("glm-5.2: levels = %v, want %v", cfg.Levels, want)
 	}
 
-	// 这些模型没有 reasoning_effort，界面不该给出一组会被忽略的档位。
-	for _, model := range []string{"glm-5", "glm-5.1", "glm-5-turbo"} {
+	// 4.5 到 5.1 没有 reasoning_effort，只有 thinking.type 开关：界面给出
+	// 关闭和模型默认两档，由 llm 层翻译成 thinking.type。
+	for _, model := range []string{"glm-4.5", "glm-4.6", "glm-4.7", "glm-4.7-flash", "glm-4.7-flashx", "glm-5", "glm-5.1", "glm-5-turbo", "zai.glm-4.7"} {
+		cfg := InferReasoning(model)
+		if cfg == nil {
+			t.Fatalf("%s: no reasoning config", model)
+		}
+		if want := []string{LevelNone, LevelDefault}; !slices.Equal(cfg.Levels, want) {
+			t.Errorf("%s: levels = %v, want %v", model, cfg.Levels, want)
+		}
+		if cfg.Default != LevelDefault {
+			t.Errorf("%s: default = %q, want %q", model, cfg.Default, LevelDefault)
+		}
+	}
+
+	// 4.5 之前不支持思考模式，界面不该给出一组会被忽略的档位。
+	for _, model := range []string{"glm-4", "glm-4-plus", "glm-4-flash"} {
 		if cfg := InferReasoning(model); cfg != nil {
 			t.Errorf("%s: got levels %v, want none", model, cfg.Levels)
+		}
+	}
+}
+
+// Qwen3 系列是开关式思考模型（Ollama 默认开启）：界面只给出「关闭」与
+// 「默认」两档，避免发送接口不接受的中间档位。
+func TestQwen3ReasoningLevels(t *testing.T) {
+	for _, model := range []string{"qwen3", "qwen3:9b", "qwen3:14b", "qwen3.5:9b", "qwen3-code:30b", "qwen3-coder:30b", "qwen3-max", "ollama/qwen3:30b-a3b-q4_k_m"} {
+		cfg := InferReasoning(model)
+		if cfg == nil {
+			t.Fatalf("%s: no reasoning config", model)
+		}
+		if want := []string{LevelNone, LevelDefault}; !slices.Equal(cfg.Levels, want) {
+			t.Errorf("%s: levels = %v, want %v", model, cfg.Levels, want)
+		}
+		if cfg.Default != LevelDefault {
+			t.Errorf("%s: default = %q, want %q", model, cfg.Default, LevelDefault)
 		}
 	}
 }

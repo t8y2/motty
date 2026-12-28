@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"motty/internal/termoutput"
 )
 
 // Config describes one Eternal Terminal session. The caller owns the network:
@@ -181,8 +183,7 @@ func (c *Client) initialize(raw net.Conn) (*bufio.Reader, error) {
 	if err := writeFrame(conn, first); err != nil {
 		return nil, err
 	}
-	reader := bufio.NewReaderSize(conn, 64<<10)
-	frame, err := readFrame(reader)
+	frame, err := readFrame(conn)
 	if err != nil {
 		return nil, err
 	}
@@ -198,6 +199,10 @@ func (c *Client) initialize(raw net.Conn) (*bufio.Reader, error) {
 	} else if text != "" {
 		return nil, fmt.Errorf("et: the server could not start the session: %s", text)
 	}
+	// The session continues on the plain socket; the idle wrapper was for the
+	// handshake, and a quiet terminal is not a stalled one.
+	_ = raw.SetReadDeadline(time.Time{})
+	_ = raw.SetWriteDeadline(time.Time{})
 	// Both counts include the payload and its answer; they are packets like any
 	// other as far as a recovery is concerned.
 	c.mu.Lock()
@@ -209,8 +214,6 @@ func (c *Client) initialize(raw net.Conn) (*bufio.Reader, error) {
 	c.sealLocked(packetTerminalInfo, marshalTerminalInfo(c.cfg.Size))
 	c.armKeepAliveLocked()
 	c.mu.Unlock()
-	// The session continues on the plain socket; the idle wrapper was for the
-	// handshake, and a quiet terminal is not a stalled one.
 	return bufio.NewReaderSize(raw, 64<<10), nil
 }
 
@@ -221,7 +224,7 @@ func writeFrame(w io.Writer, packet []byte) error {
 	return err
 }
 
-func readFrame(r *bufio.Reader) ([]byte, error) {
+func readFrame(r io.Reader) ([]byte, error) {
 	var header [4]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
 		return nil, err
@@ -314,11 +317,12 @@ func (c *Client) Resize(size Size) {
 func (c *Client) Drain(dst []byte) []byte {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.output) == 0 {
+	empty := len(c.output) == 0
+	dst = append(dst, c.output...)
+	c.output = termoutput.AfterDrain(c.output)
+	if empty {
 		return dst
 	}
-	dst = append(dst, c.output...)
-	c.output = c.output[:0]
 	c.cond.Broadcast()
 	return dst
 }
@@ -811,6 +815,8 @@ func (c *Client) recoverCatchup(conn idleConn) error {
 
 // goLiveLocked makes conn the session's connection.
 func (c *Client) goLiveLocked(conn net.Conn) {
+	_ = conn.SetReadDeadline(time.Time{})
+	_ = conn.SetWriteDeadline(time.Time{})
 	c.conn = conn
 	c.gen++
 	c.waitingAlive = false

@@ -238,6 +238,48 @@ func TestHandshakeAndEveryToolKind(t *testing.T) {
 	}
 }
 
+func TestOnToolsListRunsOnlyForAnsweredToolsList(t *testing.T) {
+	var calls atomic.Int32
+	_, ts := newServer(t, okGate(&fakeBackend{}), func(c *Config) {
+		c.OnToolsList = func() { calls.Add(1) }
+	})
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"ping"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"nope"}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_sessions","arguments":{}}}`,
+	} {
+		post(t, ts.URL, body, nil)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("reported a tool listing for %d non-list requests", got)
+	}
+	if resp, _ := post(t, ts.URL, `{"jsonrpc":"2.0","id":5,"method":"tools/list"}`,
+		func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+strings.Repeat("x", 32)) }); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthorized tools/list returned %d", resp.StatusCode)
+	}
+	if resp, _ := post(t, ts.URL, `{"jsonrpc":"2.0","id":6,"method":"tools/list"}`,
+		func(r *http.Request) { r.Header.Set("Mcp-Session-Id", "not-a-session") }); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown-session tools/list returned %d", resp.StatusCode)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("reported a tool listing for %d refused requests", got)
+	}
+	for i := 0; i < 2; i++ {
+		rpc(t, ts.URL, `{"jsonrpc":"2.0","id":7,"method":"tools/list"}`)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("reported %d tool listings, want 2", got)
+	}
+	if resp, body := post(t, ts.URL, `[{"jsonrpc":"2.0","id":8,"method":"tools/list"},{"jsonrpc":"2.0","id":9,"method":"tools/list"}]`, nil); resp.StatusCode != http.StatusOK || !strings.Contains(body, `"tools"`) {
+		t.Fatalf("batch tools/list = %d %q", resp.StatusCode, body)
+	}
+	if got := calls.Load(); got != 4 {
+		t.Fatalf("reported %d tool listings, want 4", got)
+	}
+}
+
 func TestAuthFailures(t *testing.T) {
 	_, ts := newServer(t, okGate(&fakeBackend{}), nil)
 	body := `{"jsonrpc":"2.0","id":1,"method":"ping"}`

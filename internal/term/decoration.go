@@ -44,6 +44,7 @@ func (t *Terminal) DecorateLogical(logical uint64, expected string, from, to int
 		beforeBytes := 0
 		if inHistory {
 			beforeBytes = lineHistoryBytes(line)
+			line.unpack()
 		}
 		end := min(line.used, len(line.cells), t.cols)
 		marked := 0
@@ -117,6 +118,7 @@ func (t *Terminal) DecorateLogical(logical uint64, expected string, from, to int
 			changed = true
 		}
 		if inHistory {
+			line.pack(line.cells)
 			if delta := lineHistoryBytes(line) - beforeBytes; delta != 0 {
 				t.histBytes += delta
 				if delta > 0 {

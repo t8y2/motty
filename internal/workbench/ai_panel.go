@@ -35,6 +35,8 @@ var (
 	hitAIHistory                  = tree.ID(aiPanelHits, "ai-history")
 	hitAISetup                    = tree.ID(aiPanelHits, "ai-setup")
 	hitAISend                     = tree.ID(aiPanelHits, "ai-send")
+	hitAIEditCancel               = tree.ID(aiPanelHits, "ai-edit-cancel")
+	hitAIEditSend                 = tree.ID(aiPanelHits, "ai-edit-send")
 	hitAISelectionDismiss         = tree.ID(aiPanelHits, "selection-dismiss")
 	hitAISelectionCopy            = tree.ID(aiPanelHits, "selection-copy")
 	hitAISelectionAdd             = tree.ID(aiPanelHits, "selection-add")
@@ -94,6 +96,7 @@ var (
 	hitAIRows           = tree.Sub(aiPanelHits, tree.Name("ai-rows"))             // collapsible rows of the conversation
 	hitAICopies         = tree.Sub(aiPanelHits, tree.Name("ai-copies"))           // copy buttons of code blocks
 	hitAIAnswerText     = tree.Sub(aiPanelHits, tree.Name("ai-answer-text"))      // selectable primary text of a conversation row
+	hitAIEdit           = tree.Sub(aiPanelHits, tree.Name("ai-edit"))             // opens a user message for editing in the message box
 	hitAIModelPickerRow = tree.Sub(aiPanelHits, tree.Name("ai-model-picker-row")) // model rows inside the unified model popover
 	hitAIToolOutputText = tree.Sub(aiPanelHits, tree.Name("ai-tool-output-text")) // selectable output of a tool row
 	hitAICopyAnswer     = tree.ID(aiPanelHits, "ai-copy-answer")                  // copy the last answer
@@ -422,8 +425,10 @@ type aiPanel struct {
 	maxScroll float32  // largest scroll offset of the message list
 	maxTop    float32  // and of the history list
 
-	// fitted is the room the panel took when the terminals were last sized.
-	fitted gfx.Rect
+	// fitted records the workspace and room the panel took when the terminals
+	// were last sized.
+	fittedWorkspace layoutcore.WorkspaceID
+	fitted          gfx.Rect
 
 	input app.TextInput // the native editor of the message box, reused
 
@@ -464,6 +469,15 @@ type aiPanel struct {
 	pointer    gfx.Point
 	answer     gfx.Rect
 	answerOver bool
+	// userHover is the row of the user message whose edit button was shown
+	// at the last pointer event or paint, or -1.
+	userHover int
+	// editRow is the 1-based row of the user message being edited, or 0.
+	// editDraft and editAttachments are the composer contents set aside until
+	// the edit is sent or canceled.
+	editRow         int
+	editDraft       string
+	editAttachments []aiAttachment
 
 	// textSelect is the conversation text selected with the pointer, and the drag
 	// that is extending it. It may run through several messages and is never
@@ -524,6 +538,7 @@ type aiPanel struct {
 	// menusShown records whether the last paint declared one of them.
 	modelMenu            bool
 	modelPickerView      bool
+	routeOriginalView    bool
 	modelPickerFocus     bool
 	modelPickerIndex     int
 	modelPickerQuery     string
@@ -593,18 +608,62 @@ type aiPanel struct {
 	moreFormat, moreText          string
 }
 
-// The panel stays available on every page, independently of terminal tabs.
+// workspaceHasDesktop reports whether any pane of workspace holds a remote
+// desktop session (RDP, VNC, or SPICE). On a remote desktop workspace the
+// assistant floats as an overlay drawer instead of docking beside the pane so
+// toggling it never resizes the pane or triggers remote resolution changes.
+func (state *State) workspaceHasDesktop(workspace layoutcore.WorkspaceID) bool {
+	if workspace == 0 {
+		return false
+	}
+	var panes [layoutcore.MaxPanes]layoutcore.Pane
+	for _, pane := range state.deck.Panes(workspace, panes[:0]) {
+		if pane.SessionID == 0 {
+			continue
+		}
+		if session, ok := state.sessionByIDPointer(uint32(pane.SessionID)); ok && session != nil && (session.desk != nil || session.host.isDesktop()) {
+			return true
+		}
+	}
+	return false
+}
+
+// aiPanelWorkspace identifies the workspace shown in the main window, or
+// returns zero for a section page.
+func (state *State) aiPanelWorkspace() layoutcore.WorkspaceID {
+	if state.terminalPage() {
+		return state.deck.ActiveWorkspace()
+	}
+	return 0
+}
+
 func (state *State) aiPanelVisible() bool {
+	if workspace := state.aiPanelWorkspace(); workspace != 0 {
+		return state.ai.openWorkspaces[workspace]
+	}
 	return state.ai.open
+}
+
+func (state *State) setAIPanelVisibility(open bool) {
+	workspace := state.aiPanelWorkspace()
+	if workspace == 0 {
+		state.ai.open = open
+		return
+	}
+	if !open {
+		delete(state.ai.openWorkspaces, workspace)
+		return
+	}
+	if state.ai.openWorkspaces == nil {
+		state.ai.openWorkspaces = make(map[layoutcore.WorkspaceID]bool)
+	}
+	state.ai.openWorkspaces[workspace] = true
 }
 
 // aiDocked reports whether the open panel has its place beside the panes of the
 // workspace; when it has not, it is a drawer over them.
 func (state *State) aiDocked(workspace layoutcore.WorkspaceID, size gfx.Size) bool {
-	if state.sidePanelDetached(sidePanelAssistant) {
-		return false
-	}
-	return state.aiPanelVisible() && state.workspaceDockPlan(workspace, size).docked(sidePanelAssistant)
+	return state.workspaceDockPlan(workspace, size).docked(sidePanelAssistant)
 }
 
 // aiSectionGeometry is how the panel stands beside a section, where it is a card
@@ -692,14 +751,16 @@ func (state *State) aiSection(size gfx.Size) aiSectionGeometry {
 // changed. Opening, closing and the posted events that open it all go through
 // here, so the rows and columns always follow what the panes are given.
 func (state *State) aiPanelSync() {
+	workspace := state.aiPanelWorkspace()
 	var claim gfx.Rect
-	if state.aiPanelVisible() {
-		claim = state.workspaceDockPlan(state.deck.ActiveWorkspace(), state.viewport).rect(sidePanelAssistant)
+	if state.ai.openWorkspaces[workspace] {
+		claim = state.workspaceDockPlan(workspace, state.viewport).rect(sidePanelAssistant)
 	}
-	if claim == state.ai.panel.fitted {
+	panel := &state.ai.panel
+	if claim == panel.fitted && (claim == (gfx.Rect{}) || workspace == panel.fittedWorkspace) {
 		return
 	}
-	state.ai.panel.fitted = claim
+	panel.fittedWorkspace, panel.fitted = workspace, claim
 	state.fitTerminals()
 	state.fitSFTP(state.viewport)
 }
@@ -711,7 +772,7 @@ func (state *State) setAIPanelOpen(open bool) {
 	if !open {
 		state.closeDetachedSidePanel(sidePanelAssistant)
 	}
-	if ai.open == open {
+	if state.aiPanelVisible() == open {
 		if open && state.sidePanelDetached(sidePanelAssistant) {
 			state.detachSidePanelAt(sidePanelAssistant, nil)
 		}
@@ -719,8 +780,8 @@ func (state *State) setAIPanelOpen(open bool) {
 	}
 	willDetach := open && (state.sidePanelDetached(sidePanelAssistant) || state.moduleDefaultDetached(moduleAssistantPanel))
 	if open {
-		id := state.deck.ActiveWorkspace()
-		if !willDetach && state.monitorShown(id) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, id) && !state.monitorAndAICanCoexist(id, state.viewport) {
+		id := state.aiPanelWorkspace()
+		if id != 0 && !willDetach && state.monitorShown(id) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, id) && !state.monitorAndAICanCoexist(id, state.viewport) {
 			state.closeMonitor()
 		}
 		// A stale hand-back from an earlier close must not fire after a reopen.
@@ -729,7 +790,7 @@ func (state *State) setAIPanelOpen(open bool) {
 		// than during a paint.
 		_, _ = state.aiStore()
 	}
-	ai.open = open
+	state.setAIPanelVisibility(open)
 	if willDetach {
 		state.detachSidePanelAt(sidePanelAssistant, nil)
 	}
@@ -751,6 +812,7 @@ func (state *State) setAIPanelOpen(open bool) {
 		ai.panel.clearAITextSelection()
 	}
 	state.aiPanelSync()
+	state.save()
 }
 
 // reconcileWorkspacePanels keeps the open workspace panels within what the
@@ -774,7 +836,7 @@ func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
 	if workspace == 0 {
 		return
 	}
-	if state.ai.open && !state.sidePanelDetached(sidePanelAssistant) &&
+	if state.terminalPage() && state.ai.openWorkspaces[workspace] && !state.sidePanelDetached(sidePanelAssistant) &&
 		state.monitorShown(workspace) && !state.sidePanelDetachedForWorkspace(sidePanelMonitor, workspace) &&
 		!state.monitorAndAICanCoexist(workspace, size) {
 		if keep == sidePanelAssistant {
@@ -788,6 +850,25 @@ func (state *State) reconcileWorkspacePanels(size gfx.Size, keep sidePanel) {
 		plan := state.workspaceDockPlan(workspace, size)
 		if !plan.docked(sidePanelFiles) || !plan.docked(sidePanelMonitor) {
 			state.closeMonitor()
+		}
+	}
+	// Track which panel won the single narrow-viewport drawer slot without
+	// disposing live remote tool instances or cancelling in-flight actions.
+	// Only claim preference when the panel actually overflows into a drawer;
+	// passive resizes (keep == 0) clear stale preferences once the viewport can
+	// dock panels normally so shrinking later uses the deterministic fallback
+	// order (Monitor > Files > Processes > Containers).
+	plan := state.workspaceDockPlan(workspace, size)
+	switch keep {
+	case sidePanelMonitor, sidePanelFiles, sidePanelProcesses, sidePanelContainers:
+		if state.workspaceDrawerCandidate(keep, workspace, plan) {
+			state.preferredDrawerPanel = keep
+		} else if state.preferredDrawerPanel == keep {
+			state.preferredDrawerPanel = 0
+		}
+	case 0:
+		if pref := state.preferredDrawerPanel; pref != 0 && !state.workspaceDrawerCandidate(pref, workspace, plan) {
+			state.preferredDrawerPanel = 0
 		}
 	}
 }
@@ -861,6 +942,7 @@ func (state *State) aiPanelReset() {
 	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
 	panel.contextMenu.open = false
 	panel.copied = ""
+	panel.userHover = -1
 	panel.clearAITextSelection()
 }
 
@@ -940,6 +1022,8 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		panel.autoMenu = false
 		panel.addMenu = !panel.addMenu
 	case id == hitAIModelChip:
+		panel.routeOriginalView = false
+		state.routePause()
 		panel.targetOpen = false
 		panel.addMenu = false
 		panel.autoMenu = false
@@ -971,6 +1055,17 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		panel.reasoningEffort = ""
 		state.aiSyncReasoningSliderValue()
 		panel.reasoningSlider.Burst()
+	case id == hitRouteOriginal:
+		panel.routeOriginalView = true
+	case id == hitRouteBack:
+		panel.routeOriginalView = false
+		panel.modelPickerFocus = true
+	case id == hitRouteRestore || id == hitRouteHistory || id == hitRouteLock:
+		panel.modelMenu = false
+		panel.modelPickerView = false
+		panel.routeOriginalView = false
+		panel.reasoningSlider.Reset()
+		state.routePickerAction(id)
 	case id == hitAIModelPickerSettings:
 		panel.modelMenu = false
 		panel.modelPickerView = false
@@ -1054,6 +1149,7 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 	case id.Scope() == hitAIRows:
 		if index, _ := id.In(hitAIRows); index < len(panel.rows) {
 			panel.rows[index].expanded = !panel.rows[index].expanded
+			panel.rows[index].touched = true
 		}
 	case id.Scope() == hitAILinks:
 		if index, ok := id.In(hitAILinks); ok {
@@ -1061,6 +1157,16 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		}
 	case id == hitAICopyAnswer:
 		state.aiCopyAnswer()
+	case id.Scope() == hitAIEdit:
+		if index, ok := id.In(hitAIEdit); ok {
+			state.aiEditMessage(index)
+		}
+	case id == hitAIEditCancel:
+		state.aiCancelEdit()
+	case id == hitAIEditSend:
+		if panel.editRow > 0 {
+			state.aiPanelSend()
+		}
 	case id.Scope() == hitAICopies:
 		if index, _ := id.In(hitAICopies); index < panel.copyCount {
 			if err := state.options.SetClipboardText(panel.copyTargets[index]); err != nil {
@@ -1111,6 +1217,7 @@ func (state *State) toggleAIHistory() {
 		panel.restoreOffset = panel.messageScroll.Offset
 		panel.restoreMessage = !panel.messageScroll.AtEnd()
 	}
+	state.aiCancelEdit()
 	panel.history = !panel.history
 	panel.navBounds, panel.navTooltipBounds = gfx.Rect{}, gfx.Rect{}
 	panel.navHovering, panel.navKeyboardSet = false, false
@@ -1175,6 +1282,10 @@ func (state *State) aiCopyAnswer() {
 // assistant sends always continues its conversation.
 func (state *State) aiPanelSend() {
 	ai := &state.ai
+	if ai.panel.editRow > 0 {
+		state.aiSend()
+		return
+	}
 	if !ai.panel.history {
 		state.aiSend()
 		return
@@ -1190,6 +1301,7 @@ func (state *State) aiPanelSend() {
 
 // aiPanelLoadHistory reads the saved conversations for the history list.
 func (state *State) aiPanelLoadHistory() {
+	state.settleGroupAIHistory()
 	ai := &state.ai
 	panel := &ai.panel
 	panel.historyTop = 0
@@ -1212,6 +1324,7 @@ func (state *State) aiPanelLoadHistory() {
 }
 
 func (state *State) aiPanelDeleteConversation(index int) {
+	state.settleGroupAIHistory()
 	ai := &state.ai
 	st, err := state.aiStore()
 	if err != nil || st == nil {
@@ -1239,6 +1352,9 @@ func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 		return false
 	}
 	panel := &state.ai.panel
+	if event.Kind == gfx.PointerDown && event.Target != hitAISend && (event.Target == hitAIInput || event.Target == hitAIModelChip || event.Target == hitRouteTarget || pointInRect(event.X, event.Y, panel.composer)) {
+		state.routePause()
+	}
 	navigationChanged := false
 	previousPointer := panel.pointer
 	switch event.Kind {
@@ -1252,6 +1368,20 @@ func (state *State) aiTrackPointer(event gfx.PointerEvent) (repaint bool) {
 	over := pointInRect(panel.pointer.X, panel.pointer.Y, panel.answer)
 	changed := over != panel.answerOver
 	panel.answerOver = over
+	userHover := -1
+	if event.Kind != gfx.PointerExit && state.aiCanEdit() {
+		for index := range panel.paintedRows {
+			painted := &panel.paintedRows[index]
+			if painted.view.kind == aiUser && pointInRect(panel.pointer.X, panel.pointer.Y, painted.view.userHot) {
+				userHover = painted.index
+				break
+			}
+		}
+	}
+	if userHover != panel.userHover {
+		panel.userHover = userHover
+		changed = true
+	}
 	if event.Kind == gfx.PointerExit {
 		if panel.navHovering || panel.navHoverIndex >= 0 {
 			navigationChanged = true
@@ -1769,6 +1899,13 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 		if event.Repeat {
 			return handled, true
 		}
+		if ai.panel.editRow > 0 {
+			if _, composing := ai.input.Composition(); composing && event.Target == hitAIInput {
+				return gfx.EventResult{}, false // the input method owns Escape
+			}
+			state.aiCancelEdit()
+			return handled, true
+		}
 		if len(ai.approvals) > 0 {
 			state.aiAnswerApproval(false)
 			return handled, true
@@ -2076,6 +2213,7 @@ func (state *State) AIPanelInput(context app.TextInputContext) *app.TextInput {
 }
 
 func (state *State) aiPanelText(event app.TextEvent) app.TextState {
+	state.tabHover = windowTabHover{}
 	ai := &state.ai
 	if event.Kind == app.TextPasteNoText || event.Kind == app.TextPaste {
 		// What a file manager copied is attached before anything else is done
@@ -2093,7 +2231,7 @@ func (state *State) aiPanelText(event app.TextEvent) app.TextState {
 		result.Redraw = true // the chips changed, not the editor
 		return result
 	}
-	if (event.Kind == app.TextPaste || event.Kind == app.TextInsert) && isLongAIText(event.Text) {
+	if (event.Kind == app.TextPaste || event.Kind == app.TextInsert) && isLongAIText(event.Text) && state.ai.panel.editRow == 0 {
 		// Long text is attached as a file rather than dumped into the message box,
 		// keeping the composer responsive and preventing renderer overflow.
 		state.aiPasteText(event.Text)
@@ -2134,7 +2272,7 @@ func (state *State) addAISelection(value string) {
 	state.setAIPanelOpen(true)
 	ai.panel.history = false
 	ai.panel.focusInput = true
-	if isLongAIText(value) {
+	if isLongAIText(value) && state.ai.panel.editRow == 0 {
 		state.aiPasteText(value)
 		return
 	}
@@ -2214,7 +2352,7 @@ func sftpAskAIPaths(view *sftpView) []string {
 	}
 	var paths []string
 	for index := range folder.rows {
-		row := &folder.rows[index]
+		row := folder.rows[index]
 		if !row.selected {
 			continue
 		}

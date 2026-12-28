@@ -606,6 +606,68 @@ func settleGatewayDropPrompt(t *testing.T, state *State, session *Session, fake 
 	return shell
 }
 
+func TestGatewayDropAfterMenuShortcutUsesRZ(t *testing.T) {
+	state, session, fake, remote := openTestSFTP(t)
+	fake.mu.Lock()
+	fake.rzAvailability = sshconn.RZUnknown
+	fake.mu.Unlock()
+	session.serverVersion = "SSH-2.0-JumpServer"
+	state.probeShellRZ(session)
+	waitUntil(t, state, "the rz probe", func() bool { return session.shellRZ == sshconn.RZUnknown })
+	tr := session.term
+	tr.integrated = false
+	tr.commandReporting = false
+	tr.folderIntegrationSeen = false
+	tr.promptStarted, tr.promptReady, tr.promptDirty, tr.submittedLines = false, false, false, 0
+	now := time.Second
+	state.options.Now = func() time.Duration { return now }
+	shell := fake.shell(t)
+	shell.say("\r\n[Host]> ")
+	state.Wake()
+	now += aiPromptQuiet + time.Second
+	// The menu opens the asset shell from a shortcut key, without an Enter
+	// to submit a line, so promptDirty remains set over the new prompt.
+	if !state.typed(session, []byte("2")) || !tr.promptDirty {
+		t.Fatalf("menu shortcut did not leave a dirty line: dirty=%v", tr.promptDirty)
+	}
+	shell.say("\r\n[rocky@r2-test data]$ ")
+	state.Wake()
+	now += aiPromptQuiet + time.Second
+	if !tr.promptDirty {
+		t.Fatal("the asset prompt cleared the menu shortcut's dirty line")
+	}
+	local := filepath.Join(t.TempDir(), "shortcut.txt")
+	if err := os.WriteFile(local, []byte("after-menu"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := &rzDropTarget{}
+	serveRZDrop(shell, zmodem.NewReceiver(target))
+	before := shell.typed()
+	if !dropFilesOnTerminal(t, state, session, local).Handled {
+		t.Fatal("gateway drop after a menu shortcut was ignored")
+	}
+	notice := waitRZDropNotice(t, state, session, components.ToastSuccess)
+	if line, _, _ := strings.Cut(typedAfter(before, shell.typed()), "\n"); line != "rz -b -p" || notice.detail != fmt.Sprintf(state.messages.Tools.DropTerminalDoneFmt, 1, state.messages.Tools.DropShellFolder) {
+		t.Fatalf("gateway input %q, notice %q", line, notice.detail)
+	}
+	if target.files["shortcut.txt"] == nil || target.files["shortcut.txt"].String() != "after-menu" {
+		t.Fatal("the asset shell did not receive the dropped file")
+	}
+	if got := remoteFileContent(remote, "/home/test/shortcut.txt"); len(got) != 0 {
+		t.Fatalf("the gateway drop wrote the login SFTP home: %q", got)
+	}
+}
+
+func TestGatewayDropWaitsForPromptAfterPendingInput(t *testing.T) {
+	state, session, _, _ := terminalGatewayRZFixture(t, "[rocky@r2-test data]$ ")
+	if !state.typed(session, []byte("x")) {
+		t.Fatal("the test key was not sent")
+	}
+	if state.terminalDropShellReady(session, false) {
+		t.Fatal("a key not yet reflected on screen was taken as an idle prompt")
+	}
+}
+
 func TestGatewayDropUsesRZAtAssetShellPrompt(t *testing.T) {
 	state, session, shell, remote := terminalGatewayRZFixture(t, "[rocky@r2-test data]$ ")
 	local := filepath.Join(t.TempDir(), "asset.txt")
@@ -755,5 +817,60 @@ func TestGatewayDropWithoutRZDoesNotFallBackToSFTP(t *testing.T) {
 	}
 	if got := remoteFileContent(remote, "/home/test/missing-rz.txt"); len(got) != 0 {
 		t.Fatalf("the failed gateway rz fell back to SFTP and wrote %q", got)
+	}
+}
+
+// On an interactive-only SSH host the background rz probe is withheld and SFTP
+// is unavailable, so a dropped file at the shell prompt should still use rz
+// over the interactive session (#3958).
+func TestDroppedFilesOnInteractiveOnlyHostUseRZWithoutProbe(t *testing.T) {
+	state, session, shell, _ := terminalRZFixture(t, "/root/drop", false)
+	session.host.InteractiveOnly = true
+	session.interactiveOnly = true
+	session.shellRZ = sshconn.RZUnknown
+
+	payload := []byte("delivered on interactive-only host through rz")
+	local := filepath.Join(t.TempDir(), "bastion-note.txt")
+	if err := os.WriteFile(local, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := shell.typed()
+
+	target := &rzDropTarget{}
+	receiver := zmodem.NewReceiver(target)
+	serveRZDrop(shell, receiver)
+
+	if result := dropFilesOnTerminal(t, state, session, local); !result.Handled {
+		t.Fatal("the drop was not handled")
+	}
+	notice := waitRZDropNotice(t, state, session, components.ToastSuccess)
+	wantNotice := fmt.Sprintf(state.messages.Tools.DropTerminalDoneFmt, 1, state.messages.Tools.DropShellFolder)
+	if notice.detail != wantNotice {
+		t.Fatalf("notice = %q, want %q", notice.detail, wantNotice)
+	}
+	if extra := typedAfter(before, shell.typed()); !strings.Contains(extra, "rz -b -p") {
+		t.Fatalf("expected rz command in shell, got %q", extra)
+	}
+	if got := target.files["bastion-note.txt"]; got == nil || got.String() != string(payload) {
+		t.Fatalf("received file = %v, want %q", got, payload)
+	}
+}
+
+func TestDroppedFilesOnDeviceConsoleDoNotUseUnprobedRZ(t *testing.T) {
+	state, session, shell, _ := terminalRZFixture(t, "/root/drop", false)
+	session.host.InteractiveOnly = true
+	session.interactiveOnly = true
+	session.host.DeviceConsole = true
+	session.deviceConsole = true
+	session.shellRZ = sshconn.RZUnknown
+
+	local := filepath.Join(t.TempDir(), "switch.cfg")
+	if err := os.WriteFile(local, []byte("cfg"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := shell.typed()
+	dropFilesOnTerminal(t, state, session, local)
+	if extra := typedAfter(before, shell.typed()); strings.Contains(extra, "rz -b -p") {
+		t.Fatalf("typed rz on a device console: %q", extra)
 	}
 }

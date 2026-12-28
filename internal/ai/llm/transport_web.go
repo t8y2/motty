@@ -19,21 +19,27 @@ import (
 // cross-origin request would need the provider to allow CORS, so the server
 // that already holds the page's trust performs the request and streams the
 // answer back.
-func platformClient(Config) *http.Client {
-	return &http.Client{Transport: relayTransport{}}
+func platformClient(cfg Config) *http.Client {
+	var transport relayTransport
+	if cfg.ProxyURL != "" {
+		transport = relayTransport{proxyURL: cfg.ProxyURL, proxyPassword: cfg.ProxyPassword}
+	}
+	return &http.Client{Transport: transport}
 }
 
 // relayRequest is the body of POST /ai/http.
 type relayRequest struct {
-	Method  string              `json:"method"`
-	URL     string              `json:"url"`
-	Headers map[string][]string `json:"headers"`
-	Body    string              `json:"body"`
+	ProxyURL      string              `json:"proxyUrl,omitempty"`
+	ProxyPassword string              `json:"proxyPassword,omitempty"`
+	Method        string              `json:"method"`
+	URL           string              `json:"url"`
+	Headers       map[string][]string `json:"headers"`
+	Body          string              `json:"body"`
 }
 
-type relayTransport struct{}
+type relayTransport struct{ proxyURL, proxyPassword string }
 
-func (relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (t relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	body := []byte(nil)
 	if req.Body != nil {
 		var err error
@@ -44,6 +50,7 @@ func (relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 	payload, err := json.Marshal(relayRequest{
+		ProxyURL: t.proxyURL, ProxyPassword: t.proxyPassword,
 		Method:  req.Method,
 		URL:     req.URL.String(),
 		Headers: req.Header,

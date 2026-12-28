@@ -316,10 +316,19 @@ func (client *Client) decodeHextile(sink Sink, x, y, width, height int) error {
 // into the next message.
 type zrleSource struct {
 	r         io.Reader
+	pending   []byte
 	remaining int
 }
 
 func (source *zrleSource) Read(p []byte) (int, error) {
+	if len(source.pending) > 0 {
+		n := copy(p, source.pending)
+		source.pending = source.pending[n:]
+		if len(source.pending) == 0 {
+			source.pending = source.pending[:0]
+		}
+		return n, nil
+	}
 	if source.remaining <= 0 {
 		return 0, io.EOF
 	}
@@ -332,6 +341,14 @@ func (source *zrleSource) Read(p []byte) (int, error) {
 }
 
 func (source *zrleSource) ReadByte() (byte, error) {
+	if len(source.pending) > 0 {
+		b := source.pending[0]
+		source.pending = source.pending[1:]
+		if len(source.pending) == 0 {
+			source.pending = source.pending[:0]
+		}
+		return b, nil
+	}
 	if source.remaining <= 0 {
 		return 0, io.EOF
 	}
@@ -402,6 +419,26 @@ func (client *Client) decodeZRLE(sink Sink, x, y, width, height int) error {
 				return err
 			}
 			sink.Update(x+left, y+top, tileWidth, tileHeight, state.tile[:tileWidth*tileHeight*4], tileWidth*4)
+		}
+	}
+	// Save any unread trailing compressed bytes (such as a Z_SYNC_FLUSH marker
+	// that flate had not yet pulled after filling its 32 KiB window) so the next
+	// ZRLE rectangle feeds them to the inflater in order. Skipping them off the
+	// wire desynchronizes subsequent rectangles, while draining through flate
+	// here would poison it with ErrUnexpectedEOF before the next block header.
+	if state.source.remaining > 0 {
+		start := len(state.source.pending)
+		if cap(state.source.pending)-start < state.source.remaining {
+			buf := make([]byte, start, start+state.source.remaining)
+			copy(buf, state.source.pending)
+			state.source.pending = buf
+		}
+		tail := state.source.pending[start : start+state.source.remaining]
+		n, err := io.ReadFull(client.r, tail)
+		state.source.remaining -= n
+		state.source.pending = state.source.pending[:start+n]
+		if err != nil {
+			return err
 		}
 	}
 	return nil

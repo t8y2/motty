@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"motty/internal/ai/agent"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/probe"
+	"motty/internal/ai/reasoning"
 	"motty/internal/ai/risk"
 	"motty/internal/ai/store"
 )
@@ -199,9 +201,9 @@ func (state *State) applyAIMCPMode(mode gate.Mode) {
 			state.ai.cfg.dialog = aiDialogMCPAllowAll
 		}
 	case gate.ModeAsk:
-		state.aiPut("ai.mcp.mode", "ask")
+		state.aiPut(mcpModeKey(), "ask")
 	default:
-		state.aiPut("ai.mcp.mode", "observe")
+		state.aiPut(mcpModeKey(), "observe")
 	}
 }
 
@@ -228,7 +230,7 @@ func (page *settingsPage) aiFrameAt(anchor string, height float32, label, descri
 	page.matchAnchor(anchor, row, 0)
 	row.Children(func() {
 		ui.Column().Grow(1).Children(func() {
-			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+			ui.Paragraph(label, 0).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
 			ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(descriptionColor).MarginSides(1, 0, 0, 0)
 		})
 		control()
@@ -368,6 +370,8 @@ func (state *State) paintAISettings(page *settingsPage) {
 	state.paintAISettingsHead(page)
 	page.groups(func() {
 		switch state.settingsSubTab() {
+		case settingsTabAIRoutes:
+			state.paintRoutes(page)
 		case settingsTabAIBehavior:
 			state.paintAIBehaviour(page)
 			state.paintAIInstructions(page)
@@ -514,12 +518,12 @@ func (state *State) paintAIProviders(page *settingsPage) {
 				})
 			})
 		}
+		if len(providers) == 0 {
+			page.hintRow(m.ProvidersEmpty)
+		}
 		footer := page.rowOf(aiFooterRowHeight).PadX(18).Gap(12)
 		page.matchAnchor(m.ProviderAdd, footer, 0)
 		footer.Children(func() {
-			if len(providers) == 0 {
-				ui.Text(m.ProvidersEmpty).FontSize(metrics.FontSizeS).Color(pal.muted)
-			}
 			ui.Spacer()
 			page.button(hitAISetProviderImport, m.ProviderImport, aiButtonOutline, false)
 			page.button(hitAISetProviderAdd, m.ProviderAdd, aiButtonPrimary, false)
@@ -602,7 +606,7 @@ func (state *State) paintAIModels(page *settingsPage) {
 	provider, ok := state.aiSelectedProvider()
 	if state.ai.storeErr != nil || !ok {
 		page.group(m.ModelsTitle, func() {
-			page.aiText(settingsRowHeight, m.ModelsNoProvider, metrics.FontSizeS, gfx.WeightRegular, pal.muted)
+			page.hintRow(m.ModelsNoProvider)
 		})
 		return
 	}
@@ -1172,6 +1176,10 @@ func (state *State) paintAIMCP(page *settingsPage) {
 	// One client configuration at a time: through the running Motty's HTTP
 	// service, or a server the client starts itself.
 	page.group(m.MCPSecConnect, func() {
+		if browserPlatform() {
+			state.paintAIMCPConfig(page, endpoint, ready)
+			return
+		}
 		via := &state.ai.cfg.mcpVia
 		// The long names fit a wide page; a narrow one says only HTTP and stdio.
 		state.mcpViaShort = page.width < 640
@@ -1212,6 +1220,9 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		if settings.mcpMode == gate.ModeAllowAll {
 			page.mcpAccessWarning(m.MCPAllowAllWarning)
 		}
+		if browserPlatform() {
+			return
+		}
 		agentMode := settings.agentMode
 		settingsChoiceRow(page, m.AgentMode, m.AgentModeDesc, &agentMode, aiAgentModeChoices[:], state.aiAgentModeLabel,
 			func() { state.applyAIAgentMode(agentMode) }, nil)
@@ -1226,27 +1237,31 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), settingsChoiceWidth(page, choices, state.agentHostModeLabel))
 		controlWidth = min(controlWidth, max(page.width-60, 0))
 		page.mcpAgentHostsFrame(controlWidth)
-		state.paintAgentTransferRoots(page)
+		if !browserPlatform() {
+			state.paintAgentTransferRoots(page)
+		}
 	})
 
 	page.group(m.MCPSecService, func() {
-		listenHostDescription, listenHostColor := m.MCPListenHostDesc, pal.muted
-		if state.ai.cfg.mcpListenHostError {
-			listenHostDescription, listenHostColor = m.MCPListenHostInvalidRow, pal.danger
+		if !browserPlatform() {
+			listenHostDescription, listenHostColor := m.MCPListenHostDesc, pal.muted
+			if state.ai.cfg.mcpListenHostError {
+				listenHostDescription, listenHostColor = m.MCPListenHostInvalidRow, pal.danger
+			}
+			page.mcpFrame(m.MCPListenHost, listenHostDescription, listenHostColor, func() {
+				state.declareAIMCPListenHostField()
+			})
+			if warning := state.aiMCPListenHostWarning(); warning != "" {
+				page.mcpAccessWarning(warning)
+			}
+			portDescription, portColor := m.MCPPortDesc, pal.muted
+			if state.ai.cfg.mcpPortError {
+				portDescription, portColor = m.MCPPortInvalidRow, pal.danger
+			}
+			page.mcpFrame(m.MCPPort, portDescription, portColor, func() {
+				state.declareAIMCPPortField()
+			})
 		}
-		page.mcpFrame(m.MCPListenHost, listenHostDescription, listenHostColor, func() {
-			state.declareAIMCPListenHostField()
-		})
-		if warning := state.aiMCPListenHostWarning(); warning != "" {
-			page.mcpAccessWarning(warning)
-		}
-		portDescription, portColor := m.MCPPortDesc, pal.muted
-		if state.ai.cfg.mcpPortError {
-			portDescription, portColor = m.MCPPortInvalidRow, pal.danger
-		}
-		page.mcpFrame(m.MCPPort, portDescription, portColor, func() {
-			state.declareAIMCPPortField()
-		})
 		page.mcpFrame(m.MCPEndpoint, endpoint, endpointColor, func() {
 			page.mcpCopyButton(hitAISetMCPCopyURL, m.MCPCopyURL, !localReady)
 		})
@@ -1259,16 +1274,18 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			if page.width < 500 {
 				ui.Column().Gap(8).Children(func() {
 					page.mcpCopyButton(hitAISetMCPCopyToken, m.MCPCopyToken, !ready)
-					page.button(hitAISetMCPReset, m.MCPReset, aiButtonOutline, false)
+					page.button(hitAISetMCPReset, m.MCPReset, aiButtonOutline, browserPlatform() && !ready)
 				})
 				return
 			}
 			ui.Row().Gap(8).Children(func() {
 				page.mcpCopyButton(hitAISetMCPCopyToken, m.MCPCopyToken, !ready)
-				page.button(hitAISetMCPReset, m.MCPReset, aiButtonOutline, false)
+				page.button(hitAISetMCPReset, m.MCPReset, aiButtonOutline, browserPlatform() && !ready)
 			})
 		})
-		state.paintDesktopMCPTransferRoot(page)
+		if !browserPlatform() {
+			state.paintDesktopMCPTransferRoot(page)
+		}
 	})
 
 	state.paintAIAgentActivity(page)
@@ -1298,6 +1315,8 @@ func (state *State) declareAIDialogs() {
 		state.declareAIConfirm(title, body, action)
 	case aiDialogImport:
 		state.declareAIImport()
+	case aiDialogRouteRule:
+		state.routeRuleDialog()
 	case aiDialogProbe:
 		state.declareAIProbe()
 	case aiDialogModelReasoning:
@@ -1384,8 +1403,23 @@ func (state *State) declareAIProbe() {
 	}
 }
 
+// aiReasoningDialogHasDefault reports whether the dialog offers a default-level
+// choice for the model being edited: always in manual mode, and in auto mode
+// when the model name identifies a reasoning model.
+func (state *State) aiReasoningDialogHasDefault() bool {
+	cfg := &state.ai.cfg
+	switch cfg.reasoningMode {
+	case 1:
+		return true
+	case 0:
+		inferred := reasoning.InferReasoning(cfg.reasoningModelName)
+		return inferred != nil && len(inferred.Levels) > 0
+	}
+	return false
+}
+
 // declareAIReasoning declares the model-reasoning dialog in the window page;
-// its mode and preset choices are page controls.
+// its mode, preset, and default-level choices are page controls.
 func (state *State) declareAIReasoning() {
 	m, cfg := state.messages.AISettings, &state.ai.cfg
 	modeHeight := float32(84)
@@ -1393,9 +1427,16 @@ func (state *State) declareAIReasoning() {
 	if cfg.reasoningMode == 1 {
 		presetHeight = 84
 	}
+	defaultHeight := float32(0)
+	if state.aiReasoningDialogHasDefault() {
+		defaultHeight = 84
+	}
 	bodyHeight := modeHeight + 4
 	if presetHeight > 0 {
 		bodyHeight += presetHeight + 10
+	}
+	if defaultHeight > 0 {
+		bodyHeight += defaultHeight + 10
 	}
 	const width float32 = 520
 	description := fmt.Sprintf("%s (%s)", m.ModelReasoningDesc, cfg.reasoningModelName)
@@ -1440,8 +1481,9 @@ func (state *State) declareAIProbeBody() {
 	})
 }
 
-// declareAIReasoningBody declares the reasoning dialog: the mode, and the effort
-// preset only while the mode gives the model a manual choice.
+// declareAIReasoningBody declares the reasoning dialog: the mode, the effort
+// preset while the mode gives the model a manual choice, and the default level
+// the model uses when a conversation has no override.
 func (state *State) declareAIReasoningBody(height float32) {
 	pal, m, cfg := state.pal, state.messages.AISettings, &state.ai.cfg
 	ui.Column().Height(height).PadSides(2, 4, 0, 4).Gap(10).Children(func() {
@@ -1450,20 +1492,56 @@ func (state *State) declareAIReasoningBody(height float32) {
 		ui.Row().FillWidth().Children(func() {
 			if ui.Choice(&mode, aiReasoningModeChoices[:], state.aiReasoningModeLabel).Fill().Changed() {
 				cfg.reasoningMode = mode
+				switch mode {
+				case 0:
+					cfg.reasoningDefault = ""
+					if inferred := reasoning.InferReasoning(cfg.reasoningModelName); inferred != nil && len(inferred.Levels) > 0 {
+						cfg.reasoningDefault = aiAutoReasoningDefault(inferred, cfg.reasoningAutoDefault)
+					}
+				case 1:
+					preset := &aiReasoningPresetConfigs[cfg.reasoningPreset]
+					if !slices.Contains(preset.Levels, cfg.reasoningDefault) {
+						cfg.reasoningDefault = preset.Default
+					}
+				}
 			}
 		})
 		ui.Text(state.aiReasoningModeDescription(cfg.reasoningMode)).FontSize(metrics.FontSizeS).Color(pal.muted)
-		if cfg.reasoningMode != 1 {
+		if cfg.reasoningMode == 1 {
+			ui.Text(m.ModelReasoningPreset).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).MarginSides(0, 0, 10, 0)
+			preset := cfg.reasoningPreset
+			ui.Row().FillWidth().Children(func() {
+				if ui.Choice(&preset, aiReasoningPresetChoices[:], state.aiReasoningPresetLabel).Fill().Changed() {
+					cfg.reasoningPreset = preset
+					next := &aiReasoningPresetConfigs[preset]
+					if !slices.Contains(next.Levels, cfg.reasoningDefault) {
+						cfg.reasoningDefault = next.Default
+					}
+				}
+			})
+			ui.Text(state.aiReasoningPresetDescription(cfg.reasoningPreset)).FontSize(metrics.FontSizeS).Color(pal.muted)
+		}
+		if !state.aiReasoningDialogHasDefault() {
 			return
 		}
-		ui.Text(m.ModelReasoningPreset).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).MarginSides(0, 0, 10, 0)
-		preset := cfg.reasoningPreset
+		var levels []string
+		if cfg.reasoningMode == 1 {
+			levels = aiReasoningPresetConfigs[cfg.reasoningPreset].Levels
+		} else if inferred := reasoning.InferReasoning(cfg.reasoningModelName); inferred != nil {
+			levels = inferred.Levels
+		}
+		def := cfg.reasoningDefault
+		if !slices.Contains(levels, def) {
+			if inferred := reasoning.InferReasoning(cfg.reasoningModelName); inferred != nil {
+				def = inferred.Default
+			}
+		}
+		ui.Text(m.ModelReasoningDefault).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).MarginSides(0, 0, 10, 0)
 		ui.Row().FillWidth().Children(func() {
-			if ui.Choice(&preset, aiReasoningPresetChoices[:], state.aiReasoningPresetLabel).Fill().Changed() {
-				cfg.reasoningPreset = preset
+			if ui.Choice(&def, levels, state.aiReasoningEffortLabel).Fill().Changed() {
+				cfg.reasoningDefault = def
 			}
 		})
-		ui.Text(state.aiReasoningPresetDescription(cfg.reasoningPreset)).FontSize(metrics.FontSizeS).Color(pal.muted)
 	})
 }
 

@@ -310,7 +310,7 @@ func TestLinuxWatchdogOutlastsSlowGPUProbes(t *testing.T) {
 // cold-start allowance, and the script's timeout must come from the same
 // constant the budget uses.
 func TestWindowsWatchdogOutlastsWMIQueries(t *testing.T) {
-	script := decodeWindowsCommand(t, WindowsCommand(2))
+	script := windowsMonitorScript(2)
 	timeouts := regexp.MustCompile(`-OperationTimeoutSec ([0-9]+)`).FindAllStringSubmatch(script, -1)
 	if len(timeouts) != 1 || strings.Count(script, "Get-CimInstance") != 1 {
 		t.Fatal("the sampler must route every Get-CimInstance through Query's timeout")
@@ -624,5 +624,18 @@ func TestCommandPrintsReadingsOnThisHost(t *testing.T) {
 		if !ok || got.MemoryTotalBytes == 0 || got.MemoryUsedBytes > got.MemoryTotalBytes {
 			t.Fatalf("sample %d = %+v ok=%v", index, got, ok)
 		}
+	}
+}
+
+// ps counts each core as 100%, so a busy threaded process exceeds it.
+func TestDetailsKeepProcessCPUAboveOneCore(t *testing.T) {
+	details, err := parseDetails([]byte("info\t8\t0\t0\t0\t1\ttest\n" +
+		"proc\t700\t780.5\t12.0\t4096\tffmpeg\n" +
+		"proc\t100\t101.0\t1.0\t1024\tnode\n"))
+	if err != nil || len(details.Processes) != 2 {
+		t.Fatalf("processes = %+v, %v", details.Processes, err)
+	}
+	if first := details.Processes[0]; first.Name != "ffmpeg" || first.CPUPercent != 780.5 {
+		t.Errorf("first process = %+v, want ffmpeg at 780.5%%", first)
 	}
 }

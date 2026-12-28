@@ -233,7 +233,8 @@ func (state *State) requestDesktopFullscreen(session *Session, enter bool) error
 		return chrome.setFullscreen(false)
 	}
 	chrome.spanMonitors = nil
-	if monitors := state.desktopSpan(session); len(monitors) > 1 {
+	monitors, serverLimited := state.desktopSpan(session)
+	if len(monitors) > 1 {
 		// The window reports its fullscreen state while the request runs, so
 		// the displays are in place before it is made.
 		chrome.spanMonitors = monitors
@@ -245,28 +246,35 @@ func (state *State) requestDesktopFullscreen(session *Session, enter bool) error
 		if !errors.Is(err, app.ErrUnsupported) {
 			return err
 		}
+		state.showActionWarning(state.messages.Desktop.AllMonitors, state.messages.Desktop.AllMonitorsUnavailable)
+	} else if serverLimited {
+		state.showActionWarning(state.messages.Desktop.AllMonitors, state.messages.Desktop.AllMonitorsUnavailable)
 	}
 	return chrome.setFullscreen(true)
 }
 
 // desktopSpan is the displays a session's fullscreen window covers: all of this
 // computer's, for a host that asks for that and a server that takes as many
-// monitors as there are. Nil is one monitor.
-func (state *State) desktopSpan(session *Session) []app.Monitor {
+// monitors as there are. Nil is one monitor. serverLimited reports that the
+// computer has several displays but the server accepts fewer than all of them.
+func (state *State) desktopSpan(session *Session) (monitors []app.Monitor, serverLimited bool) {
 	chrome := &state.winChrome
 	if !session.host.AllMonitors || chrome.monitors == nil || chrome.setFullscreenAll == nil || session.desk == nil {
-		return nil
+		return nil, false
 	}
 	// Only a picture that follows the window can be the monitors' desktop.
 	resizer, ok := session.desk.resizer.(desktop.MonitorResizer)
 	if !ok || !session.desk.following() {
-		return nil
+		return nil, false
 	}
 	monitors, err := chrome.monitors()
-	if err != nil || len(monitors) < 2 || resizer.MaxMonitors() < len(monitors) {
-		return nil
+	if err != nil || len(monitors) < 2 {
+		return nil, false
 	}
-	return monitors
+	if resizer.MaxMonitors() < len(monitors) {
+		return nil, true
+	}
+	return monitors, false
 }
 
 // desktopMonitorLayout is the monitors of the remote desktop for a window that
@@ -303,6 +311,7 @@ func (state *State) desktopFullscreenKey(event gfx.KeyEvent) (gfx.EventResult, b
 }
 
 func (state *State) syncDesktopFullscreen() {
+	state.enterAutoFullscreen()
 	if state.winChrome.fullscreen && state.winChrome.fullscreenSession != 0 && state.fullscreenDesktop() == nil {
 		if session, ok := state.sessionByIDPointer(state.winChrome.fullscreenSession); ok && session.ID == state.activeSessionID && session.desk == nil && state.modal == modalNone && state.activeSection == sectionTerminal {
 			if conn, ok := session.conn.(*desktopConn); ok && conn.resizeRedial && session.phase != sshconn.PhaseFailed && session.phase != sshconn.PhaseClosed {
@@ -311,6 +320,24 @@ func (state *State) syncDesktopFullscreen() {
 		}
 		state.toggleDesktopFullscreen(nil)
 	}
+}
+
+// enterAutoFullscreen puts a desktop whose host asks to open in fullscreen on
+// its fullscreen page as soon as its picture is on screen: the connection has
+// brought the desktop up, no dialog hides it, and the session is the one the
+// window shows. The armed choice is used up here so leaving fullscreen later
+// stays the user's decision.
+func (state *State) enterAutoFullscreen() {
+	chrome := &state.winChrome
+	if chrome.fullscreen || chrome.fullscreenSession != 0 || state.modal != modalNone || state.activeSection != sectionTerminal {
+		return
+	}
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok || !session.autoFullscreen || session.phase != sshconn.PhaseConnected || session.desk == nil || session.desk.ended || !state.desktopVisible(session) {
+		return
+	}
+	session.autoFullscreen = false
+	state.toggleDesktopFullscreen(session)
 }
 
 // setDesktopFullscreenBarAutoHide turns the fullscreen bar's pin off or on: off

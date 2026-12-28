@@ -532,21 +532,36 @@ func TestAppendRetainedTextDoesNotExportConcealedCells(t *testing.T) {
 func TestAppendRetainedTextWithTimestampsUsesOnlyLogicalLineHeads(t *testing.T) {
 	screen := New(5, 2, 20)
 	feed(screen, "old\r\n")
-	stamp := time.Date(2026, 1, 2, 23, 59, 59, 0, time.Local).Unix()
-	screen.SetClock(func() int64 { return stamp })
+	stamp := time.Date(2026, 1, 2, 23, 59, 59, 0, time.Local).UnixMilli()
+	screen.SetClockMillis(func() int64 { return stamp })
 	feed(screen, "first")
-	stamp++ // The wrapped continuation arrives after midnight.
+	stamp += 1000 // The wrapped continuation arrives after midnight.
 	feed(screen, "界\r\n     ")
-	stamp++
+	stamp += 1000
 	feed(screen, "下行\r\n\x1b[8mhide\x1b[0m\r\nlast\r\n    ")
-	got := screen.AppendRetainedTextWithTimestamps([]byte("prefix:"))
+	got := screen.AppendRetainedTextWithTimestamps([]byte("prefix:"), false)
 	want := "prefix:old\n2026-01-02 23:59:59 first界\n2026-01-03 00:00:00 下行\n\n2026-01-03 00:00:01 last"
 	if string(got) != want {
 		t.Fatalf("timestamped text = %q, want %q", got, want)
 	}
 	feed(screen, "\x1b[?1049h\x1b[Halt")
-	if got := screen.AppendRetainedTextWithTimestamps(nil); string(got) != "alt" {
+	if got := screen.AppendRetainedTextWithTimestamps(nil, false); string(got) != "alt" {
 		t.Fatalf("alternate screen = %q", got)
+	}
+}
+
+func TestAppendRetainedTextWithTimestampsIncludesMillisecondsWhenAsked(t *testing.T) {
+	screen := New(20, 2, 0)
+	stamp := time.Date(2026, 1, 2, 23, 59, 59, 123000000, time.Local).UnixMilli()
+	screen.SetClockMillis(func() int64 { return stamp })
+	feed(screen, "first\r\n")
+	stamp += 33
+	feed(screen, "second")
+	if got, want := string(screen.AppendRetainedTextWithTimestamps(nil, true)), "2026-01-02 23:59:59.123 first\n2026-01-02 23:59:59.156 second"; got != want {
+		t.Fatalf("millisecond timestamped text = %q, want %q", got, want)
+	}
+	if got, want := string(screen.AppendRetainedTextWithTimestamps(nil, false)), "2026-01-02 23:59:59 first\n2026-01-02 23:59:59 second"; got != want {
+		t.Fatalf("second timestamped text = %q, want %q", got, want)
 	}
 }
 
@@ -563,12 +578,12 @@ func TestAppendRetainedTextAcrossDaylightSavingTransitions(t *testing.T) {
 		{time.Date(2025, 11, 2, 5, 59, 59, 0, time.UTC), "2025-11-02 01:59:59 before\n2025-11-02 01:00:00 after"},
 	} {
 		screen := New(10, 2, 0)
-		stamp := test.start.Unix()
-		screen.SetClock(func() int64 { return stamp })
+		stamp := test.start.UnixMilli()
+		screen.SetClockMillis(func() int64 { return stamp })
 		feed(screen, "before\r\n")
-		stamp++
+		stamp += 1000
 		feed(screen, "after")
-		if got := string(screen.appendRetainedText(nil, zone)); got != test.want {
+		if got := string(screen.appendRetainedText(nil, zone, false)); got != test.want {
 			t.Errorf("output at %v = %q, want %q", test.start, got, test.want)
 		}
 	}
@@ -1521,5 +1536,60 @@ func TestALongPlainASCIITextRunKeepsItsCellsAndColor(t *testing.T) {
 	}
 	if cursor := term.Cursor(); cursor.X != len(text) || cursor.Y != 0 {
 		t.Fatalf("cursor = %+v", cursor)
+	}
+}
+
+func TestRetainedTextTruncated(t *testing.T) {
+	screen := New(10, 2, 2)
+	feed(screen, "1\r\n2\r\n3\r\n4")
+	if screen.RetainedTextTruncated() {
+		t.Fatal("filling history exactly did not evict a row")
+	}
+	feed(screen, "\r\n5")
+	screen.SetScrollbackLimit(UnlimitedScrollback)
+	if !screen.RetainedTextTruncated() {
+		t.Fatal("raising the limit cannot recover the oldest row")
+	}
+	feed(screen, "\x1b[?1049h")
+	if screen.RetainedTextTruncated() {
+		t.Fatal("main history loss reported on the alternate screen")
+	}
+	feed(screen, "\x1b[?1049l")
+	if !screen.RetainedTextTruncated() {
+		t.Fatal("lost main history state after alternate screen")
+	}
+	screen.ClearScrollback()
+	if screen.RetainedTextTruncated() {
+		t.Fatal("a user clear must start a new history")
+	}
+	feed(screen, "\r\n6\r\n7\r\n8")
+	if screen.RetainedTextTruncated() {
+		t.Fatal("unlimited history dropped rows")
+	}
+	screen.SetScrollbackLimit(1)
+	if !screen.RetainedTextTruncated() {
+		t.Fatal("lowering the limit dropped rows without reporting it")
+	}
+	feed(screen, "\x1b[3J")
+	if screen.RetainedTextTruncated() {
+		t.Fatal("explicit history erase left a stale warning")
+	}
+	feed(screen, "\r\n9")
+	screen.SetScrollbackLimit(0)
+	if !screen.RetainedTextTruncated() {
+		t.Fatal("disabling history dropped a retained row")
+	}
+	screen.ClearScrollback()
+	if screen.RetainedTextTruncated() {
+		t.Fatal("clearing empty history left a stale warning")
+	}
+}
+
+func TestRetainedTextTruncatedByByteBudget(t *testing.T) {
+	screen := New(10, 2, 50)
+	screen.histBudget = 1
+	feed(screen, "old\r\nnew\r\nend")
+	if !screen.RetainedTextTruncated() || screen.Scrollback() != 0 {
+		t.Fatal("the byte budget can evict a row before the line limit")
 	}
 }

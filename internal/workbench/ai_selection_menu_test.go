@@ -119,8 +119,8 @@ func TestTerminalSelectionToAI(t *testing.T) {
 	if err := view.Rest(); err != nil {
 		t.Fatal(err)
 	}
-	if state.ai.input.String() != "  output" || state.ai.mode != agent.ModeAgent || !state.ai.open || state.ai.run != nil || view.Snapshot().Focused != hitAIInput {
-		t.Fatalf("draft %q, mode %v, open %t, focus %v", state.ai.input.String(), state.ai.mode, state.ai.open, view.Snapshot().Focused)
+	if state.ai.input.String() != "  output" || state.ai.mode != agent.ModeAgent || !state.aiPanelVisible() || state.ai.run != nil || view.Snapshot().Focused != hitAIInput {
+		t.Fatalf("draft %q, mode %v, open %t, focus %v", state.ai.input.String(), state.ai.mode, state.aiPanelVisible(), view.Snapshot().Focused)
 	}
 }
 

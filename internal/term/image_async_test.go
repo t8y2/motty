@@ -328,13 +328,30 @@ func TestImagesDoNotBlockTheWriter(t *testing.T) {
 const kittyQueryProbe = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c"
 
 const (
-	kittyQueryOK = "\x1b_Gi=31;OK\x1b\\"
-	da1WithSixel = "\x1b[?62;4;22c"
+	kittyQueryOK   = "\x1b_Gi=31;OK\x1b\\"
+	da1WithSixel   = "\x1b[?62;4;22c"
+	da1CompatReply = "\x1b[?62;22c"
 )
 
 // TestKittyQueryAnswersBeforeDA1DuringWrite checks a=q is answered synchronously
 // inside Write, ahead of the DA1 sentinel that follows it, and leaves no job
 // for ApplyImages: a program that stops reading at DA1 must have seen the answer.
+func TestDA1SixelAdvertisementCanBeDisabled(t *testing.T) {
+	terminal := New(10, 4, 0)
+	var replies bytes.Buffer
+	terminal.SetReply(func(value []byte) { replies.Write(value) })
+	feed(terminal, "\x1b[c")
+	if got := replies.String(); got != da1WithSixel {
+		t.Fatalf("default DA1 = %q, want %q", got, da1WithSixel)
+	}
+	replies.Reset()
+	terminal.SetAdvertiseSixel(false)
+	feed(terminal, "\x1b[c")
+	if got := replies.String(); got != da1CompatReply {
+		t.Fatalf("compatibility DA1 = %q, want %q", got, da1CompatReply)
+	}
+}
+
 func TestKittyQueryAnswersBeforeDA1DuringWrite(t *testing.T) {
 	terminal := New(10, 4, 0)
 	var replies bytes.Buffer
@@ -453,5 +470,27 @@ func TestKittyQueryAnswersAcrossSplitWrites(t *testing.T) {
 				t.Fatalf("cut at %d left %d jobs pending", cut, len(terminal.imageOps))
 			}
 		})
+	}
+}
+
+func TestDiscardReleasesQueuedImageBeforeADecodeSlotOpens(t *testing.T) {
+	// Hold all the decoder slots. A closed tab should leave the queue
+	// without decoding its payload or waiting for other tabs.
+	for range cap(imageDecodeSlots) {
+		imageDecodeSlots <- struct{}{}
+		defer func() { <-imageDecodeSlots }()
+	}
+	s := New(40, 10, 0)
+	var ran atomic.Bool
+	job := &imageJob{decode: func() imageResult { ran.Store(true); return imageResult{} }}
+	s.queueImageJob(job)
+	s.DiscardPendingImages()
+	select {
+	case <-job.done:
+		if ran.Load() || job.decode != nil {
+			t.Fatal("closed screen retained or decoded queued bytes")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancellation waited for an unrelated decoder")
 	}
 }

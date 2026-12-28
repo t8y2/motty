@@ -111,6 +111,9 @@ func TestTheSessionKeepsTheSystemAccountItAuthenticated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
+	if !session.CommandPastes() {
+		t.Fatal("an Apple Remote Desktop server was not recognized for Command+V")
+	}
 	username, password, ok := session.Account()
 	if !ok || username != "yfb" || password != "correct horse battery staple" {
 		t.Fatalf("the session kept %q/%q as its account (%v)", username, password, ok)

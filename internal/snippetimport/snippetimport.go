@@ -38,13 +38,16 @@ var (
 
 // Entry is one imported quick command before Motty cleans and deduplicates it.
 type Entry struct {
-	Name     string
-	Command  string
-	Group    string
-	Run      bool
-	Lines    bool
-	Shortcut string // portable chord text, "" when none
-	Icon     string
+	Name       string
+	Command    string
+	Group      string
+	Run        bool
+	Background bool
+	Lines      bool
+	NoBarHint  bool
+	BoundHost  string
+	Shortcut   string // portable chord text, "" when none
+	Icon       string
 }
 
 // Result is what a file held: the entries to import and how many items in the
@@ -62,13 +65,16 @@ type envelope struct {
 }
 
 type rawItem struct {
-	Name     *string `json:"name"`
-	Command  *string `json:"command"`
-	Group    *string `json:"group"`
-	Run      *bool   `json:"run"`
-	Lines    *bool   `json:"lines"`
-	Shortcut *string `json:"shortcut"`
-	Icon     *string `json:"icon"`
+	Name       *string `json:"name"`
+	Command    *string `json:"command"`
+	Group      *string `json:"group"`
+	Run        *bool   `json:"run"`
+	Background *bool   `json:"background"`
+	Lines      *bool   `json:"lines"`
+	BoundHost  string  `json:"bound_host,omitempty"`
+	NoBarHint  bool    `json:"no_bar_hint"`
+	Shortcut   *string `json:"shortcut"`
+	Icon       *string `json:"icon"`
 
 	Label            *string `json:"label"`
 	Package          *string `json:"package"`
@@ -152,8 +158,9 @@ func (result *Result) add(raw json.RawMessage, motty bool) {
 		result.Skipped++
 		return
 	}
-	entry := Entry{Command: command, Run: true}
+	entry := Entry{Command: command, Run: true, NoBarHint: item.NoBarHint}
 	if motty {
+		entry.BoundHost = item.BoundHost
 		if item.Name != nil {
 			entry.Name = *item.Name
 		}
@@ -162,6 +169,9 @@ func (result *Result) add(raw json.RawMessage, motty bool) {
 		}
 		if item.Run != nil {
 			entry.Run = *item.Run
+		}
+		if item.Background != nil {
+			entry.Background = *item.Background
 		}
 		if item.Lines != nil {
 			entry.Lines = *item.Lines

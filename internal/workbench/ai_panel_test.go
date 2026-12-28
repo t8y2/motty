@@ -280,7 +280,7 @@ func approvalFixture(state *State, level risk.Level, needsText bool) *aiApproval
 		Assessment: risk.Assessment{Level: level, Reasons: []string{"deletes everything", "cannot be undone"}, Safer: "ls /"},
 	}}
 	state.ai.approvals = append(state.ai.approvals, approval)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	return approval
 }
 

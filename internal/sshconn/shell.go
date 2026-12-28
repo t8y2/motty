@@ -15,6 +15,7 @@ import (
 
 	"motty/internal/buildinfo"
 	"motty/internal/shellkind"
+	"motty/internal/termoutput"
 	"motty/internal/termsize"
 	"motty/internal/x11fwd"
 )
@@ -178,9 +179,14 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 	// A gateway with its own menu may end the connection on an env request it
 	// does not implement, before the shell ever starts, so only a standard
 	// implementation is asked, and only when the host has not been confined to
-	// the interactive session. Servers usually accept LANG; without a UTF-8
-	// locale the shell would mangle multibyte input, which the charset handling
-	// then reports, but staying connected comes first. A refusal is harmless.
+	// the interactive session. When the local environment names a UTF-8 locale
+	// it is forwarded via LANG. Otherwise LANG is omitted so the server keeps
+	// its own configured locale (avoiding an uninstalled en_US.UTF-8 that makes
+	// programs such as Java drop to ASCII), and LC_CTYPE=C.UTF-8 is sent only
+	// when the cached remote system probe confirmed cutf8=1 or the banner names
+	// Ubuntu/Debian (never issuing an exec before the primary shell, per
+	// ADR 0025), unless the host explicitly configures a locale variable. A
+	// refusal is harmless.
 	// COLORTERM is how a program learns this terminal draws 24-bit color:
 	// xterm-256color's terminfo still advertises 256 entries. A host that keeps
 	// its own remote charset keeps its locale too, but the charset says nothing
@@ -188,14 +194,18 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 	// says which terminal this is: a program that reaches the desktop only
 	// through the terminal, such as a multiplexer forwarding a notification,
 	// has to tell one terminal from another.
-	if !conn.commandSessionsDisabled() && standardImplementation(conn.Status().ServerVersion) {
+	if !conn.commandSessionsDisabled() && StandardImplementation(conn.Status().ServerVersion) {
 		setDefault := func(name, value string) {
 			if _, configured := config.SetEnv[name]; !configured {
 				_ = session.Setenv(name, value)
 			}
 		}
 		if !config.SkipUTF8Locale {
-			setDefault("LANG", utf8Locale())
+			if locale := utf8Locale(); locale != "" {
+				setDefault("LANG", locale)
+			} else if !hasLocaleOverride(config.SetEnv) && allowsFallbackCUTF8(conn.probeState(), conn.Status().ServerVersion) {
+				setDefault("LC_CTYPE", "C.UTF-8")
+			}
 		}
 		setDefault("COLORTERM", "truecolor")
 		setDefault("TERM_PROGRAM", buildinfo.TerminalProgram)
@@ -291,13 +301,46 @@ func (conn *Conn) OpenShellContext(ctx context.Context, config ShellConfig) (*Sh
 	return shell, nil
 }
 
+// allowsFallbackCUTF8 reports whether LC_CTYPE=C.UTF-8 may be sent when no
+// local UTF-8 locale is set. It prefers the verdict cached by
+// detectRemoteSystem on the transport without issuing an extra exec before the
+// primary shell starts (ADR 0025). When no cached verdict is available yet,
+// only banners known to ship C.UTF-8 (Ubuntu and Debian) allow the fallback,
+// so generic banners for hosts without C.UTF-8 (RHEL/CentOS 7, Amazon Linux 2,
+// macOS) keep their own LANG undisturbed.
+func allowsFallbackCUTF8(probes *auxiliaryProbes, banner string) bool {
+	if probes != nil {
+		probes.mu.Lock()
+		known, supported := probes.cUTF8Known, probes.cUTF8Supported
+		probes.mu.Unlock()
+		if known {
+			return supported
+		}
+	}
+	switch classifyBanner(banner) {
+	case SystemUbuntu, SystemDebian:
+		return true
+	default:
+		return false
+	}
+}
+
+func hasLocaleOverride(env map[string]string) bool {
+	for _, name := range []string{"LC_ALL", "LC_CTYPE", "LANG"} {
+		if _, ok := env[name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func utf8Locale() string {
 	for _, name := range []string{"LC_ALL", "LC_CTYPE", "LANG"} {
 		if value := os.Getenv(name); strings.Contains(strings.ToLower(value), "utf-8") || strings.Contains(strings.ToLower(value), "utf8") {
 			return value
 		}
 	}
-	return "en_US.UTF-8"
+	return ""
 }
 
 func (shell *Shell) wake() {
@@ -457,11 +500,7 @@ func (buffer *outputBuffer) put(p []byte) {
 func (buffer *outputBuffer) drain(dst []byte) []byte {
 	buffer.mu.Lock()
 	dst = append(dst, buffer.data...)
-	if cap(buffer.data) > 4*maxPendingOutput {
-		buffer.data = nil // do not hold on to a spike
-	} else {
-		buffer.data = buffer.data[:0]
-	}
+	buffer.data = termoutput.AfterDrain(buffer.data)
 	buffer.mu.Unlock()
 	buffer.space.Broadcast()
 	return dst

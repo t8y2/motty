@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -224,9 +225,23 @@ func abbreviateTabDirectory(directory, home string) string {
 	return directory
 }
 
-// elideTabDirectory keeps whole trailing folders when possible, then the end
-// of an oversized leaf name. It never changes the tab's identity or hover path.
-func elideTabDirectory(directory string, fits func(string) bool) string {
+// isTabIPLabel recognizes address labels with an optional user and port.
+// A friendly name stays readable from the start, even on a host dialed by IP.
+func isTabIPLabel(label string) bool {
+	if !strings.ContainsAny(label, ".:") || strings.ContainsAny(label, " /\\") {
+		return false
+	}
+	target, _, err := parseTargetFields([]string{label}, false, defaultPort)
+	if err != nil {
+		return false
+	}
+	_, err = netip.ParseAddr(target.host)
+	return err == nil
+}
+
+// elideTabLabel keeps whole trailing folders when possible, then the end
+// of an oversized leaf or address. The tab's full name stays unchanged.
+func elideTabLabel(directory string, fits func(string) bool) string {
 	if fits(directory) {
 		return directory
 	}

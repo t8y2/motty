@@ -20,6 +20,7 @@ var (
 
 type snippetPromptState struct {
 	snippetIndex         int
+	original             snippet
 	targetSessionID      uint32
 	fromPage             bool
 	defs                 []snippetVariableDef
@@ -78,6 +79,7 @@ func (state *State) openSnippetVariablesDialog(index int, targetSessionID uint32
 	}
 	state.snippetPrompt = snippetPromptState{
 		snippetIndex:    index,
+		original:        entry,
 		targetSessionID: targetSessionID,
 		fromPage:        fromPage,
 		defs:            defs,
@@ -268,6 +270,11 @@ func (state *State) submitSnippetVariables() {
 	}
 
 	entry := state.snippets.list[prompt.snippetIndex]
+	if (entry.BoundHost != "" || prompt.original.BoundHost != "") &&
+		(entry.recordID != prompt.original.recordID || !snippetsSameContent(entry, prompt.original)) {
+		prompt.dialogError = m.SnippetCancelled
+		return
+	}
 	resolved, ok := applySnippetVariables(entry.Command, values)
 	if !ok {
 		prompt.dialogError = m.SnippetVarRequired
@@ -283,8 +290,12 @@ func (state *State) submitSnippetVariables() {
 	fromPage := prompt.fromPage
 	state.closeModal()
 
+	if entry.BoundHost != "" {
+		state.openBoundSnippet(entry, resolved)
+		return
+	}
 	session, ok := state.sessionByIDPointer(sessionID)
-	if !ok || session.term == nil {
+	if !ok || entry.Background && session.conn == nil || !entry.Background && session.term == nil {
 		if !fromPage {
 			state.returnKeyboardToTerminal()
 		}
@@ -293,14 +304,16 @@ func (state *State) submitSnippetVariables() {
 	}
 
 	if state.sendResolvedSnippet(entry, resolved, session) {
-		if fromPage {
+		if fromPage && !entry.Background {
 			state.ActivatePane(session.ID)
 			state.setActiveSection(sectionTerminal)
 		}
 		// Ask for the target terminal's focus after any pane switch, so the
 		// keyboard lands on the session the command went to, not the one that
 		// happened to be active when the dialog opened.
-		state.returnKeyboardToTerminal()
+		if !fromPage || !entry.Background {
+			state.returnKeyboardToTerminal()
+		}
 	} else if !fromPage {
 		state.returnKeyboardToTerminal()
 	}

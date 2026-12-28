@@ -214,6 +214,126 @@ func TestCloseInterruptsSOCKS5Handshake(t *testing.T) {
 	}
 }
 
+func TestRemoteSOCKS5UsesProvidedListenerAndDialsLocally(t *testing.T) {
+	target, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = target.Close() })
+	go func() {
+		connection, acceptErr := target.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer connection.Close()
+		buffer := make([]byte, len("download"))
+		if _, readErr := io.ReadFull(connection, buffer); readErr == nil {
+			_, _ = io.WriteString(connection, "UP")
+		}
+	}()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requested := make(chan string, 1)
+	dialed := make(chan string, 1)
+	forward, err := Start(Config{
+		ListenAddress: "127.0.0.1:43211",
+		Mode:          ModeRemoteSOCKS5,
+		Listen: func(network, address string) (net.Listener, error) {
+			if network != "tcp" {
+				t.Errorf("listen network = %q", network)
+			}
+			requested <- address
+			return listener, nil
+		},
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if network != "tcp" {
+				t.Errorf("dial network = %q", network)
+			}
+			dialed <- address
+			return (&net.Dialer{}).DialContext(ctx, network, target.Addr().String())
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := <-requested; got != "127.0.0.1:43211" {
+		t.Fatalf("listen address = %q", got)
+	}
+
+	client := connectSOCKS5(t, forward.Status().ListenAddress, socks5ConnectRequest(socks5AddressDomain, []byte("ssh.internal"), 2222))
+	readSOCKS5Response(t, client, socks5Reply(socks5ReplySucceeded))
+	if got := <-dialed; got != "ssh.internal:2222" {
+		t.Fatalf("destination = %q, want ssh.internal:2222", got)
+	}
+	if _, err := io.WriteString(client, "download"); err != nil {
+		t.Fatal(err)
+	}
+	buffer := make([]byte, len("UP"))
+	if _, err := io.ReadFull(client, buffer); err != nil {
+		t.Fatal(err)
+	}
+	if string(buffer) != "UP" {
+		t.Fatalf("reply = %q", buffer)
+	}
+	_ = client.Close()
+	waitFor(t, func(status Status) bool {
+		return status.Active == 0 && status.Accepted == 1 && status.Uploaded == 2 && status.Downloaded == 8
+	}, forward)
+	forward.Close()
+	if connection, err := net.DialTimeout("tcp", listener.Addr().String(), 100*time.Millisecond); err == nil {
+		connection.Close()
+		t.Fatal("closed remote SOCKS5 forward still accepted a connection")
+	}
+}
+
+func TestRemoteSOCKS5ReportsDialFailureAndKeepsListening(t *testing.T) {
+	target := echoServer(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attempts atomic.Int64
+	forward, err := Start(Config{
+		ListenAddress: "127.0.0.1:43212",
+		Mode:          ModeRemoteSOCKS5,
+		Listen: func(string, string) (net.Listener, error) {
+			return listener, nil
+		},
+		Dial: func(ctx context.Context, _ string, _ string) (net.Conn, error) {
+			if attempts.Add(1) == 1 {
+				return nil, fmt.Errorf("remote refused: %w", syscall.ECONNREFUSED)
+			}
+			return (&net.Dialer{}).DialContext(ctx, "tcp", target.Addr().String())
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer forward.Close()
+
+	failed := connectSOCKS5(t, forward.Status().ListenAddress, socks5ConnectRequest(socks5AddressDomain, []byte("failed.internal"), 22))
+	readSOCKS5Response(t, failed, socks5Reply(socks5ReplyConnectionRefused))
+	_ = failed.Close()
+	waitFor(t, func(status Status) bool {
+		return status.Active == 0 && status.Accepted == 1 && status.LastError != nil
+	}, forward)
+	if !forward.Status().Listening {
+		t.Fatal("a refused connection stopped the remote SOCKS5 listener")
+	}
+	if !strings.Contains(forward.Status().LastError.Error(), "remote refused") {
+		t.Fatalf("last error = %v", forward.Status().LastError)
+	}
+
+	recovered := connectSOCKS5(t, forward.Status().ListenAddress, socks5ConnectRequest(socks5AddressDomain, []byte("working.internal"), 22))
+	readSOCKS5Response(t, recovered, socks5Reply(socks5ReplySucceeded))
+	waitFor(t, func(status Status) bool {
+		return status.Accepted == 2 && status.LastError == nil
+	}, forward)
+	_ = recovered.Close()
+}
+
 func TestWriteSOCKS5MessageHandlesShortWrites(t *testing.T) {
 	writer := &shortWriter{limit: 1}
 	if err := writeSOCKS5Reply(writer, socks5ReplySucceeded); err != nil {

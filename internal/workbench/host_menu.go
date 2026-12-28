@@ -116,6 +116,9 @@ func (state *State) declareHostMenu() {
 	connectLabel := messages.Connect
 	if host.isWeb() {
 		connectLabel = messages.OpenLink
+	} else if host.Protocol == protocolFTP {
+		connectLabel = messages.SFTPWindow.Open
+		busy = !state.sftpManagersAvailable()
 	}
 	rows.add(components.ContextMenuItem{ID: hitHostMenuConnect, Label: connectLabel, Icon: icon(iconPlug), Disabled: several || busy})
 	if host.Protocol == protocolRDP {
@@ -147,7 +150,7 @@ func (state *State) declareHostMenu() {
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitHostMenuEdit, Label: messages.EditHost, Icon: icon(iconPencil), Disabled: several})
 	rows.add(components.ContextMenuItem{ID: hitHostMenuCopyEdit, Label: messages.CopyHostAndEdit, Icon: icon(iconPencil), Disabled: several})
-	if host.Protocol != protocolADB && !host.isWeb() {
+	if host.Protocol != protocolADB {
 		rows.add(components.ContextMenuItem{ID: hitHostMenuSetJump, Label: messages.HostMenuSetJump, Icon: icon(iconGlobe)})
 	}
 	rows.add(components.ContextMenuItem{ID: hitHostMenuMove, Label: messages.MoveHostGroup, Icon: icon(iconFolderOpen)})

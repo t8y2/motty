@@ -12,7 +12,7 @@ func (s *State) paintNoteSource(c *gfx.Canvas, n *notesUI, b gfx.Rect) {
 	n.sourceBounds = b
 	value := n.body.String()
 	sel, _ := n.noteSelections()
-	snap := components.CodeEditorSnapshot{ID: hitNoteBody, Label: s.noteText("Markdown source", "Markdown 源码"), Value: value, Focused: c.Focused() == hitNoteBody, Wrap: true, LineNumbers: true, SelectionStart: aiByteOffset(value, sel.Start), SelectionEnd: aiByteOffset(value, sel.End), Caret: aiByteOffset(value, sel.End), ShowCaret: sel.Start == sel.End, Language: "markdown", Highlight: s.highlightNoteMarkdown, ScrollbarID: hitNoteSourceScroll}
+	snap := components.CodeEditorSnapshot{ID: hitNoteBody, Label: s.noteText("Markdown source", "Markdown 源码", "Исходный текст Markdown"), Value: value, Focused: c.Focused() == hitNoteBody, Wrap: true, LineNumbers: true, SelectionStart: aiByteOffset(value, sel.Start), SelectionEnd: aiByteOffset(value, sel.End), Caret: aiByteOffset(value, sel.End), ShowCaret: sel.Start == sel.End, Language: "markdown", Highlight: s.highlightNoteMarkdown, ScrollbarID: hitNoteSourceScroll}
 	snap.CurrentLine, snap.MatchBrackets = true, true
 	snap.FontSize, snap.MonoFace, snap.TabWidth = noteFontSize, s.terminalFontFace, 4
 	if n.editing.findOpen {
@@ -42,7 +42,7 @@ func (s *State) paintNotePreviewAt(c *gfx.Canvas, content, viewport gfx.Rect, n 
 		n.view.clearPreviewSelection()
 	}
 	height := n.previewLayout.height
-	c.HitWithOptions(hitNotePreviewText, gfx.Rect{X: viewport.X, Y: viewport.Y, Width: viewport.Width, Height: min(viewport.Height, max(0, content.Y+height+12-viewport.Y))}, s.noteText("Preview text", "预览文本"), gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true, ReadOnly: true, Cursor: gfx.PointerCursorText})
+	c.HitWithOptions(hitNotePreviewText, gfx.Rect{X: viewport.X, Y: viewport.Y, Width: viewport.Width, Height: min(viewport.Height, max(0, content.Y+height+12-viewport.Y))}, s.noteText("Preview text", "预览文本", "Текст предпросмотра"), gfx.HitOptions{Role: gfx.RoleGroup, SkipTab: true, ReadOnly: true, Cursor: gfx.PointerCursorText})
 	look := components.MarkdownLookFor(s.Theme())
 	look.Code = s.codeColors()
 	n.rendered.Paint(c, components.MarkdownPaint{Selection: n.view.previewSelect.In(0), Look: look, X: content.X + 6, Y: content.Y + 6, Clip: viewport, Links: hitNoteLinks})
@@ -53,11 +53,11 @@ func (s *State) paintNotePreviewAt(c *gfx.Canvas, content, viewport gfx.Rect, n 
 func (s *State) noteModeLabel(mode noteMode) string {
 	switch mode {
 	case notePreview:
-		return s.noteText("Preview", "预览")
+		return s.noteText("Preview", "预览", "Просмотр")
 	case noteSplit:
-		return s.noteText("Split", "分屏")
+		return s.noteText("Split", "分屏", "Рядом")
 	default:
-		return s.noteText("Source", "源码")
+		return s.noteText("Source", "源码", "Исходник")
 	}
 }
 
@@ -66,5 +66,5 @@ func (s *State) noteUpdatedLabel() string {
 	if date, err := time.Parse(time.RFC3339Nano, status); err == nil {
 		status = date.Local().Format("2006-01-02 15:04")
 	}
-	return s.noteText("Updated ", "更新于 ") + status
+	return s.noteText("Updated ", "更新于 ", "Обновлено: ") + status
 }

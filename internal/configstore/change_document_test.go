@@ -93,3 +93,14 @@ func TestChangeDocumentRoundTripsRecordsAndApplies(t *testing.T) {
 		t.Fatal("a local-only change was marked for the relay")
 	}
 }
+
+func TestChangeDocumentKeepsRestamp(t *testing.T) {
+	change := Change{Restamp: true, Put: []Entry{put("host", "a", `{}`)}}
+	document, touched := RecordsOnly(change)
+	if !touched || !document.Restamp {
+		t.Fatalf("document = %+v, touched=%v", document, touched)
+	}
+	if got := document.Change(); !got.Restamp {
+		t.Fatalf("round trip lost Restamp: %+v", got)
+	}
+}

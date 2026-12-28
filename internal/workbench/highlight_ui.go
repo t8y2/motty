@@ -438,8 +438,8 @@ func (state *State) importHighlightRules() {
 	state.pickFileContentLimited(app.OpenFileOptions{
 		Title: title,
 		Filters: []app.FileFilter{
-			{Name: "Highlight rules (JSON)", Pattern: "*.json"},
-			{Name: "Highlight rules (text)", Pattern: "*.txt"},
+			{Name: state.noteText("Highlight rules (JSON)", "高亮规则 (JSON)", "Правила подсветки (JSON)"), Pattern: "*.json"},
+			{Name: state.noteText("Highlight rules (text)", "高亮规则 (文本)", "Правила подсветки (текст)"), Pattern: "*.txt"},
 		},
 	}, maxHighlightImportBytes, func(name string, data []byte, tooLarge bool, err error) {
 		switch {
@@ -793,7 +793,12 @@ func (state *State) restoreTerminalTools(saved savedState) {
 		return 0
 	})
 	for _, entry := range saved.Snippets {
-		clean := snippet{recordID: entry.RecordID, Name: cleanSnippetText(entry.Name, maxSnippetName), Command: cleanSnippetCommand(entry.Command, maxSnippetCommand), Run: entry.Run, Lines: entry.Lines, Group: restoreSnippetGroup(entry.Group), Icon: snippetIconFrom(entry.Icon)}
+		clean := snippet{
+			recordID: entry.RecordID, Name: cleanSnippetText(entry.Name, maxSnippetName),
+			Command: cleanSnippetCommand(entry.Command, maxSnippetCommand),
+			Run:     entry.Run, Background: entry.Background, Lines: entry.Lines, NoBarHint: entry.NoBarHint, BoundHost: entry.BoundHost,
+			Group: restoreSnippetGroup(entry.Group), Icon: snippetIconFrom(entry.Icon),
+		}
 		if clean.Name == "" || clean.Command == "" {
 			continue
 		}

@@ -92,7 +92,7 @@ func selectedDarwin(script string, seconds int, m Metrics) string {
 func selectedWindows(script string, m Metrics) string {
 	if m&GPUs == 0 {
 		script = strings.Replace(script, windowsGPUProbe, "", 1)
-		script = strings.Replace(script, "gpus=@(Read-GPUs $gpuAdapters)", "gpus=@()", 1)
+		script = strings.Replace(script, "gpus=@(Read-GPUs $gpuControllers)", "gpus=@()", 1)
 		script = replaceSection(script, "    # Probe after the first reading", "    Start-Sleep", "")
 	}
 	if m&Memory == 0 {

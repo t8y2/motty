@@ -232,7 +232,7 @@ func hostSchema(spec Spec, transfers bool) Spec {
 		spec.Description = "List a name-sorted page of a remote directory using SFTP or SCP. Returns entries, total, next_offset and has_more. Pages are live, not a snapshot; restart pagination if the directory changes."
 	case NameSFTPRead:
 		spec.Schema = json.RawMessage(`{"type":"object","properties":{` + hostSessionProperty + `,` + remotePathProperty + `,"max_bytes":{"type":"integer","minimum":1,"maximum":262144,"default":262144},"offset":{"type":"integer","minimum":0,"maximum":9007199254740991,"default":0},"tail":{"type":"boolean","default":false,"description":"Read the last max_bytes; cannot combine with nonzero offset."},"encoding":{"type":"string","enum":["utf8","base64"],"default":"utf8"}},"required":["path"],"additionalProperties":false}`)
-		spec.Description = "Read a bounded range of a regular remote file, or its tail. Returns byte offsets, bytes_read, eof and truncated. Choose base64 to preserve arbitrary bytes; utf8 replaces invalid sequences."
+		spec.Description = "Read a bounded range of a regular remote file, or its tail. Returns byte offsets, bytes_read, eof and truncated. Resume at next_offset. UTF-8 pages may end early to keep characters intact. Use max_bytes >= 4 to fit any character. Invalid sequences are replaced. Choose base64 to preserve arbitrary bytes."
 		if transfers {
 			spec.Description += " Use sftp_download for a complete local copy."
 		}

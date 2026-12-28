@@ -32,7 +32,7 @@ func (state *State) hostJumpDescription() string {
 			return messages.HostJumpDescriptionUnavailable
 		}
 	} else if state.sshHostCount() == 0 {
-		// A remote desktop needs only the jump host the route signs in to.
+		// A remote desktop or web link needs only the jump host the route signs in to.
 		return messages.HostJumpDescriptionUnavailableDesktop
 	}
 	return messages.HostJumpDescriptionDirect

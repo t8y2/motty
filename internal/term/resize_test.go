@@ -42,7 +42,7 @@ func TestResizeRestoresTheTextAfterNarrowingAndWideningAgain(t *testing.T) {
 
 func TestResizeKeepsCellMetadataThroughAReflow(t *testing.T) {
 	terminal := New(16, 3, 20)
-	terminal.SetClock(func() int64 { return 123 })
+	terminal.SetClockMillis(func() int64 { return 123 })
 	feed(terminal, "\x1b[31;44mabc界é\x1b]8;;https://example.test\x07LINK\x1b]8;;\x07")
 	before := terminal.Row(0)
 	cells := append([]Cell(nil), before.Cells...)
@@ -60,7 +60,7 @@ func TestResizeKeepsCellMetadataThroughAReflow(t *testing.T) {
 	}
 	terminal.Resize(16, 3)
 	after := terminal.Row(0)
-	if !reflect.DeepEqual(after.Cells, cells) || !reflect.DeepEqual(after.Marks, marks) || after.Written != 123 {
+	if !reflect.DeepEqual(after.Cells, cells) || !reflect.DeepEqual(after.Marks, marks) || after.WrittenMillis != 123 {
 		t.Fatalf("rejoined row lost cells, marks or timestamp: %+v", after)
 	}
 	link, ok, _ := terminal.LinksAt(BufferPosition{Line: 0, Column: 6})
@@ -597,4 +597,153 @@ func TestResizeDoesNotRewrapTheBlanksAProgramFilledARowWith(t *testing.T) {
 		}
 		checkInvariants(t, terminal)
 	}
+}
+
+// A program such as apt pins a progress bar below a DECSTBM scroll region
+// (1..rows-1). Toggling a side panel changes only the column count: the
+// scroll region must stay intact so later output cannot cross into the bar,
+// overwrite it, or scroll a stale copy into history (#3848).
+func TestResizePreservesScrollRegionOnColumnOnlyResize(t *testing.T) {
+	terminal := New(80, 8, 100)
+	feed(terminal, "line1\r\nline2\r\nline3\r\nline4\r\nline5\r\nline6\r\n")
+	feed(terminal, "*** zabbix_server.conf (Y/I/N/O/D/Z) ? ")
+	bar80 := "\x1b7\x1b[1;7r\x1b[8;1f\x1b[42mProgress: [ 72%] \x1b[49m[\x1b[47m" +
+		strings.Repeat(" ", 42) + "\x1b[49m" + strings.Repeat(" ", 18) + "]\x1b8"
+	bar50 := "\x1b7\x1b[1;7r\x1b[8;1f\x1b[42mProgress: [ 72%] \x1b[49m[\x1b[47m" +
+		strings.Repeat(" ", 21) + "\x1b[49m" + strings.Repeat(" ", 9) + "]\x1b8"
+	feed(terminal, bar80)
+
+	terminal.Resize(50, 8)
+	if terminal.top != 0 || terminal.bot != 6 {
+		t.Fatalf("after narrow resize: margins = %d..%d, want 0..6", terminal.top, terminal.bot)
+	}
+	if terminal.Row(7).Wrapped {
+		t.Fatal("pinned status bar row was marked wrapped on column-only shrink")
+	}
+	if terminal.cy != 6 {
+		t.Fatalf("after narrow resize: cy = %d, want 6", terminal.cy)
+	}
+	checkInvariants(t, terminal)
+
+	feed(terminal, bar50)
+	terminal.Resize(80, 8)
+	if terminal.top != 0 || terminal.bot != 6 {
+		t.Fatalf("after widen resize: margins = %d..%d, want 0..6", terminal.top, terminal.bot)
+	}
+
+	// Output arriving before apt redraws must scroll within 0..6 and leave the
+	// pinned bar untouched on row 7.
+	feed(terminal, "\r\nSetting up zabbix-nginx-conf ...\r\nSetting up zabbix-agent ...")
+	if terminal.cy != 6 {
+		t.Fatalf("after dpkg output: cy = %d, want 6", terminal.cy)
+	}
+	plainRow := func(y int) string {
+		var b strings.Builder
+		for _, c := range terminal.Row(y).Cells {
+			if c.R != 0 {
+				b.WriteRune(c.R)
+			} else {
+				b.WriteByte(' ')
+			}
+		}
+		return strings.TrimRight(b.String(), " ")
+	}
+	if got := plainRow(7); !strings.HasPrefix(got, "Progress: [ 72%]") {
+		t.Fatalf("row 7 = %q, want pinned progress bar", got)
+	}
+	for y := 0; y < 7; y++ {
+		if strings.Contains(plainRow(y), "Progress:") {
+			t.Fatalf("row %d unexpectedly contains duplicated progress bar: %q", y, plainRow(y))
+		}
+	}
+	checkInvariants(t, terminal)
+
+	// Changing rows still resets the scroll region to the full screen.
+	terminal.Resize(80, 10)
+	if terminal.top != 0 || terminal.bot != 9 {
+		t.Fatalf("after row resize: margins = %d..%d, want 0..9", terminal.top, terminal.bot)
+	}
+	checkInvariants(t, terminal)
+}
+
+func TestResizeColumnShrinkWrapsScrollRegionWithoutDisplacingPinnedFooter(t *testing.T) {
+	terminal := New(80, 8, 100)
+	feed(terminal, "l1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\n")
+	feed(terminal, "Setting up a-very-long-package-name-that-wraps-when-narrowed ...")
+	feed(terminal, "\x1b7\x1b[1;7r\x1b[8;1f\x1b[42mProgress: [ 27%] \x1b[49m[   ]\x1b8")
+
+	terminal.Resize(40, 8)
+	if terminal.top != 0 || terminal.bot != 6 {
+		t.Fatalf("margins = %d..%d, want 0..6", terminal.top, terminal.bot)
+	}
+	if terminal.cy != 6 {
+		t.Fatalf("cy = %d, want 6 (inside scroll region)", terminal.cy)
+	}
+	var b strings.Builder
+	for _, c := range terminal.Row(7).Cells {
+		if c.R != 0 {
+			b.WriteRune(c.R)
+		} else {
+			b.WriteByte(' ')
+		}
+	}
+	if got := strings.TrimRight(b.String(), " "); !strings.HasPrefix(got, "Progress: [ 27%]") {
+		t.Fatalf("pinned footer row 7 = %q, want progress bar", got)
+	}
+	checkInvariants(t, terminal)
+}
+
+func TestResizeKeepsFooterPinnedWhenCursorIsTemporarilyInFooter(t *testing.T) {
+	terminal := New(80, 8, 100)
+	feed(terminal, "l1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\n")
+	feed(terminal, "Setting up a-very-long-package-name-that-wraps-when-narrowed ...")
+	// Cursor moved to footer row 7 to draw the bar, before restoring with ESC 8.
+	feed(terminal, "\x1b7\x1b[1;7r\x1b[8;1f\x1b[42mProgress: [ 72%] \x1b[49m[   ]")
+
+	terminal.Resize(40, 8)
+	if terminal.top != 0 || terminal.bot != 6 {
+		t.Fatalf("margins = %d..%d, want 0..6", terminal.top, terminal.bot)
+	}
+	if terminal.cy != 7 {
+		t.Fatalf("cy = %d, want 7 (kept on footer row)", terminal.cy)
+	}
+	if terminal.Row(7).Wrapped {
+		t.Fatal("footer row was wrapped while cursor was temporarily in it")
+	}
+	var row6 strings.Builder
+	for _, c := range terminal.Row(6).Cells {
+		if c.R != 0 {
+			row6.WriteRune(c.R)
+		} else {
+			row6.WriteByte(' ')
+		}
+	}
+	if got := strings.TrimRight(row6.String(), " "); !strings.Contains(got, "narrowed ...") {
+		t.Fatalf("row 6 = %q, want wrapped continuation containing %q", got, "narrowed ...")
+	}
+	if terminal.main.saved.y != 6 {
+		t.Fatalf("saved.y = %d, want 6 (inside scroll region, not on footer row 7)", terminal.main.saved.y)
+	}
+	feed(terminal, "\x1b8")
+	if terminal.cy != 6 {
+		t.Fatalf("after ESC 8: cy = %d, want 6", terminal.cy)
+	}
+	checkInvariants(t, terminal)
+}
+
+func TestResizeRowAndColumnChangeReflowsFormerFooter(t *testing.T) {
+	terminal := New(40, 6, 100)
+	feed(terminal, "top\r\n")
+	feed(terminal, "\x1b7\x1b[1;5r\x1b[6;1f0123456789abcdefghij\x1b8")
+
+	// Changing both cols and rows resets margins, so the former footer becomes
+	// ordinary content and must reflow with the rest of the screen.
+	terminal.Resize(10, 8)
+	if terminal.top != 0 || terminal.bot != 7 {
+		t.Fatalf("margins = %d..%d, want 0..7", terminal.top, terminal.bot)
+	}
+	if !terminal.Row(5).Wrapped {
+		t.Fatal("former footer row was not reflowed on simultaneous row+column resize")
+	}
+	checkInvariants(t, terminal)
 }

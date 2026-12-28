@@ -116,14 +116,22 @@ func dibToPNG(dib []byte) ([]byte, error) {
 		pixelOffset += 12
 	}
 
-	// Each row is padded to a 4-byte boundary.
-	rowBytes := (biWidth*bpp + 3) &^ 3
-	needed := pixelOffset + rowBytes*biHeight
-	if len(dib) < needed {
-		return nil, fmt.Errorf("cliprdr: DIB data truncated (have %d, need %d)", len(dib), needed)
+	// Each row is padded to a 4-byte boundary. Compute the required size in
+	// 64 bits so hostile dimensions cannot wrap past the bounds check or
+	// overflow the image allocation below.
+	maxInt := int64(^uint(0) >> 1)
+	if int64(biWidth)*int64(biHeight) > maxInt/4 {
+		return nil, fmt.Errorf("cliprdr: DIB dimensions too large (%dx%d)", biWidth, biHeight)
 	}
+	rowBytes64 := (int64(biWidth)*int64(bpp) + 3) &^ 3
+	available := int64(len(dib)) - int64(pixelOffset)
+	if available < 0 || rowBytes64 > available/int64(biHeight) {
+		return nil, fmt.Errorf("cliprdr: DIB data truncated (have %d, need %d-byte rows for %d rows)", len(dib), rowBytes64, biHeight)
+	}
+	rowBytes := int(rowBytes64)
 
 	img := image.NewNRGBA(image.Rect(0, 0, biWidth, biHeight))
+	anyAlpha := false
 	for y := 0; y < biHeight; y++ {
 		// Source row index: bottom-up rows start from the bottom.
 		srcY := y
@@ -140,12 +148,20 @@ func dibToPNG(dib []byte) ([]byte, error) {
 			a := uint8(255)
 			if bpp == 4 {
 				a = srcRow[off+3]
+				anyAlpha = anyAlpha || a != 0
 			}
 			img.Pix[dstOff] = r
 			img.Pix[dstOff+1] = g
 			img.Pix[dstOff+2] = b
 			img.Pix[dstOff+3] = a
 			dstOff += 4
+		}
+	}
+	if bpp == 4 && !anyAlpha {
+		// Many Windows producers leave the fourth byte of a 32-bit DIB unused
+		// (zero); the picture is opaque rather than fully transparent.
+		for index := 3; index < len(img.Pix); index += 4 {
+			img.Pix[index] = 255
 		}
 	}
 

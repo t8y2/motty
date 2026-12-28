@@ -171,7 +171,7 @@ func (state *State) chooseHostGroupAction(id gfx.ID) {
 			state.selectHostsPanelGroup(a.path)
 		}
 	case hitGroupNewHost:
-		state.openHostDialog()
+		state.openNewHostDialog()
 		state.editor.group.Insert(a.path)
 	case hitGroupPaste:
 		state.pasteHostsInto(a.path)

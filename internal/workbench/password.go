@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"motty/internal/ftpclient"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
@@ -123,6 +124,9 @@ func (state *State) preparePassword(session *Session) {
 		}
 	}
 	state.passwordDescription = passwordDialogAddress(state, session)
+	if session.host.Protocol == protocolFTP && session.host.FTPMode == ftpclient.TLSOff {
+		state.passwordDescription += "\n" + state.messages.Tools.FTPPlaintext
+	}
 	if totpName != "" {
 		state.passwordDescription += "\n" + state.messages.Tools.PasswordTOTPInputHint
 	}

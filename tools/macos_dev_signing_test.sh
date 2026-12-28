@@ -307,7 +307,7 @@ assert_not_contains() {
 assert_mode() {
 	local path=$1 want=$2
 	local mode
-	mode=$(stat -f '%Lp' "$path" 2>/dev/null || stat -c '%a' "$path")
+	mode=$(stat -f '%Lp' "$path" 2>/dev/null) || mode=$(stat -c '%a' "$path")
 	assert_eq "$mode" "$want" "mode of $path"
 }
 

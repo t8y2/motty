@@ -21,7 +21,7 @@ func aiMenuRightClick(state *State, at gfx.Point, target gfx.ID) gfx.EventResult
 
 func TestAIMenuRightClickPreservesSelectionAndDisablesCopyWhenEmpty(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{{kind: aiAssistant, text: "alpha beta gamma"}}
 	paintAt(state, panelWide)
 	panel := &state.ai.panel
@@ -72,7 +72,7 @@ func TestAIMenuRightClickPreservesSelectionAndDisablesCopyWhenEmpty(t *testing.T
 
 func TestAIMenuCopySelectionCodeBlockAndMessage(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	answer := "Intro line\n\n```sh\necho hello\npwd\n```\n\nTail"
 	state.ai.items = []aiItem{
 		{kind: aiAssistant, text: answer},
@@ -128,7 +128,7 @@ func TestAIMenuCopySelectionCodeBlockAndMessage(t *testing.T) {
 	}
 	// When collapsed reasoning is the only row, SelectAll is disabled.
 	onlyCollapsed, _ := panelState(t, nil)
-	onlyCollapsed.ai.open = true
+	onlyCollapsed.setAIPanelVisibility(true)
 	onlyCollapsed.ai.items = []aiItem{{kind: aiReasoning, text: "hidden thoughts"}}
 	collapsedCanvas, _ := paintAt(onlyCollapsed, panelWide)
 	aiMenuRightClick(onlyCollapsed, hitCenter(t, collapsedCanvas, hitAIRows.At(0)), hitAIRows.At(0))
@@ -149,7 +149,7 @@ func TestAIMenuCopySelectionCodeBlockAndMessage(t *testing.T) {
 
 func TestAIMenuFollowUpQuotesMarkdownAndFocusesInput(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.mode = agent.ModeAgent
 	state.ai.items = []aiItem{
 		{kind: aiAssistant, text: "line one\n\nline two"},
@@ -205,7 +205,7 @@ func TestAIMenuFollowUpQuotesMarkdownAndFocusesInput(t *testing.T) {
 
 func TestAIMenuLifecycleAndScrollLock(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	for i := 0; i < 30; i++ {
 		state.ai.items = append(state.ai.items, aiItem{kind: aiAssistant, text: "scrollable answer line"})
 	}
@@ -248,8 +248,8 @@ func TestAIMenuLifecycleAndScrollLock(t *testing.T) {
 	if err := view.Rest(); err != nil {
 		t.Fatal(err)
 	}
-	if state.ai.panel.contextMenu.open || !state.ai.open {
-		t.Fatalf("Escape left menu=%v panel=%v", state.ai.panel.contextMenu.open, state.ai.open)
+	if state.ai.panel.contextMenu.open || !state.aiPanelVisible() {
+		t.Fatalf("Escape left menu=%v panel=%v", state.ai.panel.contextMenu.open, state.aiPanelVisible())
 	}
 }
 
@@ -263,7 +263,7 @@ func TestAIMenuHeadlessFlowWideAndDrawer(t *testing.T) {
 		}(), func(t *testing.T) {
 			state, _ := panelState(t, quietModel{"ok"})
 			withModel(t, state)
-			state.ai.open = true
+			state.setAIPanelVisibility(true)
 			state.ai.items = []aiItem{
 				{kind: aiUser, text: "question one"},
 				{kind: aiAssistant, text: "alpha beta_two\n\n```sh\necho hi\n```"},
@@ -407,7 +407,7 @@ func findMenuRowInSnapshot(t *testing.T, hits []gfx.Hit, label string) gfx.Hit {
 
 func TestAISelectAllIncludesOffScreenMessages(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	items := make([]aiItem, 0, 40)
 	for i := range 40 {
 		items = append(items, aiItem{
@@ -446,7 +446,7 @@ func TestAISelectAllIncludesOffScreenMessages(t *testing.T) {
 
 func TestAIMenuDoesNotConsumeRightClickOnOtherControl(t *testing.T) {
 	state, _ := panelState(t, nil)
-	state.ai.open = true
+	state.setAIPanelVisibility(true)
 	state.ai.items = []aiItem{{kind: aiAssistant, text: "assistant text"}}
 	paintAt(state, panelWide)
 	panel := &state.ai.panel

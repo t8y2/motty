@@ -59,13 +59,13 @@ type ForwardRemoveArgs struct {
 var forwardSpecs = []Spec{
 	{
 		Name:        NameForwardList,
-		Description: "List saved port forwards with id, label, mode (local, remote, socks5, http-connect), SSH host, bind address, local port, destination host and port, auto_start and resume. Desktop MCP lists only forwards whose SSH host is open to agents and adds runtime status; mcp-serve lists all saved forwards. Call this first for a forward_id.",
+		Description: "List saved port forwards with id, label, mode (local, remote, socks5, http-connect, remote-socks5), SSH host, bind address, local port, destination host and port, auto_start and resume. Desktop MCP lists only forwards whose SSH host is open to agents and adds runtime status; mcp-serve lists all saved forwards. Call this first for a forward_id.",
 		Schema:      json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
 		Kind:        Read,
 	},
 	{
 		Name:        NameForwardUpdate,
-		Description: "Change the destination host and/or port of a saved local or remote forward by forward_id from forward_list; omitted fields stay as saved. SOCKS5 and HTTP CONNECT forwards have no destination. Desktop MCP saves at once and stops a running forward, like Motty's editor; start it again with forward_start or from the Forwards page. mcp-serve saves the change for Motty to apply on reload.",
+		Description: "Change the destination host and/or port of a saved local or remote forward by forward_id from forward_list; omitted fields stay as saved. SOCKS5, HTTP CONNECT and remote SOCKS5 forwards have no destination. Desktop MCP saves at once and stops a running forward, like Motty's editor; start it again with forward_start or from the Forwards page. mcp-serve saves the change for Motty to apply on reload.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"forward_id":{"type":"integer","minimum":1,"description":"Forward id from forward_list."},` +
 			`"destination_host":{"type":"string","minLength":1,"maxLength":1024,"description":"New destination host (IP address or host name) reachable as this forward's mode requires."},` +
@@ -76,13 +76,13 @@ var forwardSpecs = []Spec{
 	{
 		Name: NameForwardCreate,
 		Description: "Create a saved port forward for an authorized SSH host_id from list_hosts. " +
-			"mode defaults to local; local and remote need destination_host and destination_port; socks5 and http-connect have none. " +
+			"mode defaults to local; local and remote need destination_host and destination_port; socks5, http-connect and remote-socks5 have none. " +
 			"bind_address defaults to 127.0.0.1. Desktop MCP saves it stopped; mcp-serve saves it for Motty to apply on reload.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"host_id":{"type":"string","minLength":1,"maxLength":256,"description":"Authorized SSH host id from list_hosts."},` +
 			`"label":{"type":"string","minLength":1,"maxLength":256,"description":"Display name, unique among saved forwards."},` +
-			`"mode":{"type":"string","enum":["local","remote","socks5","http-connect"],"default":"local"},` +
-			`"local_port":{"type":"integer","minimum":1,"maximum":65535,"description":"Listener port on Motty's machine (on the server for remote mode)."},` +
+			`"mode":{"type":"string","enum":["local","remote","socks5","http-connect","remote-socks5"],"default":"local"},` +
+			`"local_port":{"type":"integer","minimum":1,"maximum":65535,"description":"Listener port on Motty's machine (on the server for remote and remote-socks5 modes)."},` +
 			`"destination_host":{"type":"string","minLength":1,"maxLength":1024,"description":"Target for local and remote forwards."},` +
 			`"destination_port":{"type":"integer","minimum":1,"maximum":65535},` +
 			`"bind_address":{"type":"string","maxLength":64,"description":"Listener IP address on this device; defaults to 127.0.0.1."},` +
@@ -190,8 +190,10 @@ func DecodeForwardCreate(raw []byte) (ForwardCreateArgs, error) {
 			mode = portforward.ModeSOCKS5
 		case "http-connect":
 			mode = portforward.ModeHTTPConnect
+		case "remote-socks5":
+			mode = portforward.ModeRemoteSOCKS5
 		default:
-			return ForwardCreateArgs{}, errors.New("mode must be local, remote, socks5 or http-connect")
+			return ForwardCreateArgs{}, errors.New("mode must be local, remote, socks5, http-connect or remote-socks5")
 		}
 	}
 	if w.LocalPort == nil || *w.LocalPort < 1 || *w.LocalPort > 65535 {
@@ -200,7 +202,7 @@ func DecodeForwardCreate(raw []byte) (ForwardCreateArgs, error) {
 	a := ForwardCreateArgs{
 		HostID: hostID, Label: label, Mode: mode, LocalPort: uint16(*w.LocalPort),
 	}
-	if mode == portforward.ModeLocal || mode == portforward.ModeRemote {
+	if !portforward.UsesClientDestination(mode) {
 		if w.DestinationHost == nil {
 			return ForwardCreateArgs{}, errors.New("destination_host is required for a local or remote forward")
 		}

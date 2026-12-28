@@ -139,6 +139,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	section = m.SettingsSecWorkspace
 	add("workspace_max_panes", m.SettingsWorkspaceMaxPanes, s.workspaceMaxPanes, normalizeWorkspacePanes(p.WorkspaceMaxPanes))
 	addBool("sftp_rename_on_click", m.SettingsFileRenameOnClick, &s.sftpRenameOnClick, p.SFTPRenameOnClick, false)
+	addBool("rdp_confirm_files", m.SettingsRDPConfirmFiles, &s.rdpConfirmFiles, p.RDPConfirmFiles, false)
 	addBool("d3d11_low_memory_uploads", m.SettingsD3D11Memory, &s.d3d11LowMemoryUploads, p.D3D11LowMemoryUploads, false)
 	section = m.SettingsSecToolbars
 	var bars toolbarPreferences
@@ -210,7 +211,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	section = t.SchemeGroup
 	add("terminal_scheme", t.SchemeGroup, map[string]string{"dark": s.terminalSchemes[appearanceDark], "light": s.terminalSchemes[appearanceLight]}, map[string]string{"dark": cmp.Or(p.TerminalSchemeDark, defaultSchemeID), "light": cmp.Or(p.TerminalSchemeLight, defaultSchemeID)})
 	section = m.SettingsSecFont
-	add("terminal_font_size", m.SettingsTerminalFontSize, int(s.terminalFontSize), int(normalizeTerminalFontSize(float32(p.TerminalFontSize))))
+	add("terminal_font_size", m.SettingsTerminalFontSize, int(s.terminalFontSizeBase), int(normalizeTerminalFontSize(float32(p.TerminalFontSize))))
 	font := "system"
 	if terminalFontFaceFromString(p.TerminalFontFace) == gfx.MonoClassic {
 		font = "classic"
@@ -236,10 +237,18 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	addBool("terminal_cursor_blink", t.CursorRow, &s.terminalCursorSteady, !p.TerminalCursorSteady, true)
 	add("terminal_cursor", t.CursorShapeRow, s.settingsCursorStyleLabel(s.terminalCursorStyle), s.settingsCursorStyleLabel(terminalCursorStyleFromString(p.TerminalCursor)), aiChoiceLabels(settingsCursorStyleChoices[:], s.settingsCursorStyleLabel))
 	add("terminal_cursor_thickness", t.CursorThicknessRow, s.settingsCursorThicknessLabel(s.terminalCursorThickness), s.settingsCursorThicknessLabel(cursorThicknessFromString(p.TerminalCursorThickness)), aiChoiceLabels(settingsCursorThicknessChoices[:], s.settingsCursorThicknessLabel))
+	add("terminal_cursor_trail", t.CursorTrailRow, s.settingsCursorTrailLabel(s.terminalCursorTrail), s.settingsCursorTrailLabel(cursorTrailModeFromString(p.TerminalCursorTrail)), aiChoiceLabels(settingsCursorTrailChoices[:], s.settingsCursorTrailLabel))
+	trailFast := normalizeCursorTrailFastMS(p.TerminalCursorTrailFastMS)
+	trailSlow := normalizeCursorTrailSlowMS(p.TerminalCursorTrailSlowMS, trailFast)
+	add("terminal_cursor_trail_dwell_ms", t.CursorTrailDwellRow, normalizeCursorTrailDwellMS(int(s.terminalCursorTrailDwell.Value)), normalizeCursorTrailDwellMS(p.TerminalCursorTrailDwellMS))
+	add("terminal_cursor_trail_threshold", t.CursorTrailThresholdRow, normalizeCursorTrailThreshold(int(s.terminalCursorTrailThreshold.Value)), normalizeCursorTrailThreshold(p.TerminalCursorTrailThreshold))
+	add("terminal_cursor_trail_fast_ms", t.CursorTrailFastRow, normalizeCursorTrailFastMS(int(s.terminalCursorTrailFast.Value)), trailFast)
+	add("terminal_cursor_trail_slow_ms", t.CursorTrailSlowRow, normalizeCursorTrailSlowMS(int(s.terminalCursorTrailSlow.Value), normalizeCursorTrailFastMS(int(s.terminalCursorTrailFast.Value))), trailSlow)
 	add("terminal_cursor_override", t.CursorProgramRow, !s.terminalCursorProgram, !p.TerminalCursorProgram)
 	section = m.SettingsSecLayout
 	add("terminal_padding", t.PaddingRow, s.settingsPaddingLabel(s.terminalPad), s.settingsPaddingLabel(terminalPadFromString(p.TerminalPadding)), aiChoiceLabels(settingsPaddingChoices[:], s.settingsPaddingLabel))
 	add("terminal_gutter", t.GutterRow, s.settingsGutterLabel(s.terminalGutter), s.settingsGutterLabel(terminalGutterFromString(p.TerminalGutter)), aiChoiceLabels(settingsGutterChoices[:], s.settingsGutterLabel))
+	add("terminal_gutter_millis", t.GutterMillis, s.terminalGutterMillis, p.TerminalGutterMillis)
 	add("terminal_scrollback", m.SettingsTerminalScrollback, s.terminalScrollback, normalizeTerminalScrollback(p.TerminalScrollback))
 	add("terminal_scrollbar_size", m.SettingsTerminalScrollbarSize, s.settingsScrollbarSizeLabel(s.terminalScrollbarSize), s.settingsScrollbarSizeLabel(scrollbarSizeFromString(p.TerminalScrollbarSize)), aiChoiceLabels(settingsScrollbarSizeChoices[:], s.settingsScrollbarSizeLabel))
 	add("terminal_word_wrap", t.MenuWordWrap, !s.terminalWordWrapOff, !p.TerminalWordWrapOff)
@@ -256,6 +265,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		}
 	}
 	add("background_enabled", t.BgEnabled, s.bg.set && !s.bg.disabled, bg != nil && !bg.Disabled)
+	addBool("background_global", t.BgGlobal, &s.bg.global, bg != nil && bg.Global, false)
 	addBool("background_hide_application", t.BgHideApplication, &s.bg.hideApplicationBackground, bg != nil && bg.HideApplicationBackground, false)
 	add("background_visibility", t.BgVisibility, int(s.bg.visibility.Value), visibility)
 	add("background_blur", t.BgBlur, int(s.bg.blur.Value), blur)
@@ -267,6 +277,8 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	section = m.SettingsSecMouse
 	addBool("terminal_input_click", t.InputClickRow, &s.terminalInputClickOff, !p.TerminalInputClickOff, true)
 	addBool("terminal_right_click_paste", t.RightClickPasteRow, &s.terminalRightClickPaste, p.TerminalRightClickPaste, false)
+	addBool("terminal_middle_click_paste", t.MiddleClickPasteRow, &s.terminalMiddleClickPasteOff, !p.TerminalMiddleClickPasteOff, true)
+	add("terminal_link_detect", t.LinkDetectRow, !s.terminalLinkDetectionOff, !p.TerminalLinkDetectionOff)
 	addBool("terminal_link_plain_click", t.LinkPlainClickRow, &s.terminalLinkPlainClick, p.TerminalLinkPlainClick, false)
 	addBool("terminal_copy_on_select", t.CopyOnSelectRow, &s.terminalCopyOnSelect, p.TerminalCopyOnSelect, false)
 	add("terminal_word_separators", t.WordSeparatorsRow, s.terminalWordSeparators, p.TerminalWordSeparators)
@@ -296,6 +308,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		}
 	}
 	add("tab_number_keys", m.SettingsTabNumberKeys, s.tabNumberChoiceLabel(s.tabNumberChoice()), modifier, aiChoiceLabels(tabNumberChoices[:], s.tabNumberChoiceLabel))
+	addBool("tab_ip_suffix", m.SettingsTabIPSuffix, &s.tabIPSuffix, p.TabIPSuffix, false)
 	addBool("number_duplicate_tabs", m.SettingsNumberDuplicateTabs, &s.numberDuplicateTabs, p.NumberDuplicateTabs, false)
 	section = m.SettingsSecAlerts
 	addBool("terminal_bell", t.BellRow, &s.terminalBellOff, !p.TerminalBellOff, true)
@@ -401,7 +414,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	add("sftp_directory_tree", t.FilesDirectoryTree, s.sftpDirectoryTree, p.SFTPDirectoryTree)
 	add("sftp_pinned_tab", t.FilesPinnedTab, s.sftpPinnedTab, p.SFTPPinnedTab)
 	section = m.SettingsSecFileList
-	add("sftp_columns", t.FilesColumns, s.sftpColumns.String(), restoreSFTPColumnPreferences(p.SFTPColumns).String())
+	add("sftp_columns", t.FilesColumns, s.sftpColumns.settingsValue(), restoreSFTPColumnPreferences(p.SFTPColumns).settingsValue())
 	add("sftp_path_input", t.FilesPathStyle, s.settingsPathLabel(s.sftpPathInput), s.settingsPathLabel(p.SFTPPathInput), aiChoiceLabels(settingsPathChoices[:], s.settingsPathLabel))
 	sorts := []aiPreferenceChoice{{"name", t.FilesSortName}, {"created_desc", t.FilesSortCreatedDesc}, {"created_asc", t.FilesSortCreatedAsc}, {"modified_desc", t.FilesSortModifiedDesc}, {"modified_asc", t.FilesSortModifiedAsc}, {"size_asc", t.FilesSortSizeAsc}, {"size_desc", t.FilesSortSizeDesc}}
 	sort := p.SFTPDefaultSort
@@ -429,6 +442,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	}
 	add("sftp_parallel", t.FilesParallel, s.sftpParallel, parallel, settingsParallelChoices[:])
 	add("sftp_keep_times", t.FilesKeepTimes, !s.sftpKeepTimesOff, p.SFTPKeepTimes != "off")
+	addBool("sftp_compress_folders", t.FilesCompressFolders, &s.sftpCompressFolders, p.SFTPCompressFolders, false)
 	addBool("sftp_drop_rz", t.FilesDropRZ, &s.sftpDropRZOff, !p.SFTPDropRZOff, true)
 	section = m.SettingsSecDownload
 	add("terminal_receive_quiet", t.FilesReceiveQuiet, s.terminalReceiveQuiet, p.TerminalReceiveQuiet && p.SFTPDownloadDirectory != sftpDownloadAsk)
@@ -457,11 +471,15 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		add("mcp_enabled", a.MCPEnable, live.mcpEnabled, defaults.mcpEnabled)
 		section = a.MCPSecPermissions
 		add("mcp_mode", a.MCPMode, s.aiMCPModeLabel(live.mcpMode), s.aiMCPModeLabel(defaults.mcpMode), aiChoiceLabels(aiMCPModeChoices[:], s.aiMCPModeLabel))
-		add("agent_mode", a.AgentMode, s.aiAgentModeLabel(live.agentMode), s.aiAgentModeLabel(defaults.agentMode), aiChoiceLabels(aiAgentModeChoices[:], s.aiAgentModeLabel))
+		if !browserPlatform() {
+			add("agent_mode", a.AgentMode, s.aiAgentModeLabel(live.agentMode), s.aiAgentModeLabel(defaults.agentMode), aiChoiceLabels(aiAgentModeChoices[:], s.aiAgentModeLabel))
+		}
 		section = a.MCPSecScope
 		add("agent_host_mode", a.AgentHosts, s.agentHostModeLabel(s.effectiveAgentHostMode()), s.agentHostModeLabel(agentHostModeFromSaved(p.AgentHostMode)), aiChoiceLabels(agentHostModeChoices[:], s.agentHostModeLabel))
 		section = a.MCPSecService
-		add("mcp_port", a.MCPPort, live.mcpPort, defaults.mcpPort)
+		if !browserPlatform() {
+			add("mcp_port", a.MCPPort, live.mcpPort, defaults.mcpPort)
+		}
 	}
 	category, tab = settingsSecurity, settingsTabNone
 	section = m.SessionLogs.SettingsGroup
@@ -475,9 +493,12 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		title, _ := s.syncCategoryText(key)
 		add("sync_scope_"+strings.ReplaceAll(string(key), "-", "_"), title, s.syncScope.allows(key), scope.allows(key))
 	}
-	category, tab = settingsAbout, settingsTabNone
-	section = m.About.UpdateTitle
+	category, tab = settingsUpdates, settingsTabNone
+	section = ""
 	add("update_source", t.GeneralUpdateSource, s.settingsUpdateSourceLabel(s.update.source), s.settingsUpdateSourceLabel(update.ParseSource(p.UpdateSource)), aiChoiceLabels(settingsUpdateSourceChoices[:], s.settingsUpdateSourceLabel))
 	add("update_at_start", t.GeneralUpdateStartup, s.updateAtStart, p.UpdateCheck != "off")
+	if s.supportsInPlaceUpdate() {
+		addBool("update_auto_download", t.GeneralUpdateAutoDownload, &s.updateAutoDownload, p.UpdateAutoDownload, false)
+	}
 	return items
 }

@@ -106,7 +106,7 @@ func TestVNCClipboardIsolationAcrossTabs(t *testing.T) {
 		t.Fatalf("an unrelated shortcut offered %q or typed %q", second.given, second.typed)
 	}
 	state.desktopKey(&state.sessions[1], gfx.KeyEvent{Text: "v", Modifiers: gfx.ModifierControl})
-	if got := second.typed; !slices.Equal(got, []string{systemText}) || len(second.given) != 0 {
+	if got := second.typed; len(got) != 0 || !slices.Equal(second.given, []string{systemText}) {
 		t.Fatalf("explicit paste typed %q and offered %q", got, second.given)
 	}
 
@@ -118,8 +118,11 @@ func TestVNCClipboardIsolationAcrossTabs(t *testing.T) {
 	state.deck.ActivateWorkspace(firstWorkspace)
 	state.activeSessionID = 1
 	state.desktopKey(&state.sessions[0], gfx.KeyEvent{Text: "v", Modifiers: gfx.ModifierControl})
-	if got := first.typed; !slices.Equal(got, []string{systemText}) {
+	if got := first.typed; len(got) != 0 {
 		t.Fatalf("explicit paste after the remote clipboard changed typed %q", got)
+	}
+	if len(first.given) == 0 || first.given[len(first.given)-1] != systemText {
+		t.Fatalf("explicit paste after the remote clipboard changed offered %q", first.given)
 	}
 }
 
@@ -231,13 +234,13 @@ func TestVNCClipboardPendingLocalCopy(t *testing.T) {
 		t.Fatalf("resuming sharing offered %q, local text %q", remote.given, systemText)
 	}
 	state.desktopKey(session, gfx.KeyEvent{Text: "v", Modifiers: gfx.ModifierControl})
-	if !slices.Equal(remote.typed, []string{"next"}) || len(remote.given) != 1 {
+	if len(remote.typed) != 0 || !slices.Equal(remote.given, []string{"local", "next"}) {
 		t.Fatalf("paste typed %q and offered %q", remote.typed, remote.given)
 	}
 	systemText = "copied after enabling"
 	state.ClipboardChanged()
 	state.Wake()
-	if !slices.Equal(remote.given, []string{"local", systemText}) {
+	if !slices.Equal(remote.given, []string{"local", "next", systemText}) {
 		t.Fatalf("fresh local copy offered %q", remote.given)
 	}
 	session.desk.ended = true

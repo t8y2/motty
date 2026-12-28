@@ -311,7 +311,7 @@ func (state *State) sftpClipboardShortcut(event gfx.KeyEvent, action shortcutAct
 	if !folder.onListSurface(event.Target) {
 		return gfx.EventResult{}, false
 	}
-	if view.dialogOpen() || view.bookmarksOpen || view.editPath != "" || folder.headerMenuOpen {
+	if view.dialogOpen() || view.bookmarksOpen || folder.headerMenuOpen {
 		return gfx.EventResult{}, false
 	}
 	if event.Repeat {
@@ -433,7 +433,9 @@ func (w *sftpWindow) queueLocalPathsToTabNow(dst *sftpPaneTab, paths []string, t
 			w.notices.show(w.owner.messages.SFTPWindow.Title, w.owner.sftpNameEncodingError(dst.view, base), components.ToastError)
 			continue
 		}
-		if id, accepted := dst.view.worker.QueueUpload(location, path.Join(targetDir, name), info.IsDir() && info.Mode()&os.ModeSymlink == 0, sftpclient.ExistingFail); accepted {
+		recursive := info.IsDir() && info.Mode()&os.ModeSymlink == 0
+		run, fallback := w.owner.automaticArchiveUpload(&dst.session, dst.view, recursive)
+		if id, accepted := dst.view.enqueueUploadWithFallback(location, path.Join(targetDir, name), recursive, run, fallback); accepted {
 			queued++
 			batch = append(batch, id)
 		}

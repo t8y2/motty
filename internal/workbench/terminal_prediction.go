@@ -100,18 +100,24 @@ type terminalPrediction struct {
 	// Without a shell marker, only predict erasing back to where typing
 	// began. Unlike anchorX this column stays put as echoes arrive, and it
 	// belongs to the row it was measured on: a reset that leaves the user on
-	// the same input line (a Tab completion redraws that line) keeps the
-	// boundary, while a new prompt on another row starts without one.
-	inputStartX     int
-	inputStartRowID uint64
-	inputStartCols  int
+	// the same input line keeps the boundary. A line editor can also repaint
+	// that line on another row after listing completions below it; the
+	// boundary follows when the new row still begins with the same prompt
+	// text, and is dropped when the input line ends or the prompt differs.
+	inputStartX      int
+	inputStartRowID  uint64
+	inputStartCols   int
+	inputStartPrompt string
 
 	ops     [maxTerminalPredictionOps]predictionOp
 	opCount int
 
 	// Snapshot of the confirmed cursor row when the oldest pending op was sent
-	// (or after the last confirmed reconciliation).
+	// (or after the last confirmed reconciliation). anchorRowID is the line
+	// identity at that moment: a view row number alone cannot tell a scrolled
+	// screen's bottom row from the line that was there before the scroll.
 	anchorX, anchorY int
+	anchorRowID      uint64
 	baseCols         int
 	baseEditEnd      int
 	baseInline       [terminalPredictionInlineCols]term.Cell
@@ -156,6 +162,27 @@ func (prediction *terminalPrediction) reset() bool {
 	prediction.dirtyEnd = 0
 	prediction.text = ""
 	prediction.inputID = 0
+	prediction.anchorRowID = 0
+	return changed
+}
+
+// abandon drops a pending guess the server's output will not match, keeping
+// the row's echo proof so input typed after that output is still shown at
+// once. A probe row has no proof to keep and returns to idle.
+func (prediction *terminalPrediction) abandon() bool {
+	changed := prediction.visible()
+	prediction.sealed = false
+	prediction.opCount = 0
+	prediction.confirmed = 0
+	prediction.predCursorX = 0
+	prediction.predEditEnd = 0
+	prediction.dirtyStart = 0
+	prediction.dirtyEnd = 0
+	prediction.text = ""
+	prediction.inputID = 0
+	if prediction.phase == terminalPredictionProbe {
+		prediction.phase = terminalPredictionIdle
+	}
 	return changed
 }
 
@@ -300,6 +327,7 @@ func (prediction *terminalPrediction) captureBase(screen *term.Terminal) bool {
 	}
 	prediction.baseCols = cols
 	prediction.anchorX, prediction.anchorY = cursor.X, cursor.Y
+	prediction.anchorRowID, _ = screen.LiveCursorStamp()
 	prediction.baseEditEnd = predictionRowEditEnd(screen, base, cols, cursor.X)
 	return true
 }
@@ -347,6 +375,23 @@ func (prediction *terminalPrediction) prepareInput(t *terminal, now time.Duratio
 // holds, and inputID is the transport's id for this input (zero when it does
 // not report one). It reports whether the overlay changed or may have.
 func (prediction *terminalPrediction) input(t *terminal, input []byte, now time.Duration, proof bool, inputID uint64) bool {
+	return prediction.addInput(t, input, now, proof, inputID, false)
+}
+
+// paste records pasted text. A paste the model can hold (printable text that
+// fits the row and the op budget) is recorded like typed input, so it is drawn
+// ahead of the server's echo and keys typed after it join the same guess. Any
+// other paste is left to the server: the pending guess can no longer match its
+// echo, so it is withdrawn, while the row's echo proof stays for input typed
+// once the paste has been echoed.
+func (prediction *terminalPrediction) paste(t *terminal, text string, now time.Duration, proof bool, inputID uint64) bool {
+	if text == "" {
+		return false
+	}
+	return prediction.addInput(t, []byte(text), now, proof, inputID, true)
+}
+
+func (prediction *terminalPrediction) addInput(t *terminal, input []byte, now time.Duration, proof bool, inputID uint64, paste bool) bool {
 	if len(input) == 0 {
 		return false
 	}
@@ -357,13 +402,15 @@ func (prediction *terminalPrediction) input(t *terminal, input []byte, now time.
 	}
 	_, runes, ok := predictionMeasure(input)
 	if !ok || prediction.opCount+runes > len(prediction.ops) {
+		if paste {
+			prediction.abandon()
+			return wasVisible
+		}
 		prediction.reset()
 		return wasVisible
 	}
 	if prediction.phase == terminalPredictionIdle && prediction.inputStart(screen) == 0 {
-		prediction.inputStartX = prediction.anchorX
-		prediction.inputStartRowID, _ = screen.LiveCursorStamp()
-		prediction.inputStartCols, _ = screen.Size()
+		prediction.recordInputStart(screen, prediction.anchorX)
 	}
 	prevCount := prediction.opCount
 	for offset := 0; offset < len(input); {
@@ -380,6 +427,10 @@ func (prediction *terminalPrediction) input(t *terminal, input []byte, now time.
 	}
 	if !prediction.rebuild() {
 		prediction.opCount = prevCount
+		if paste {
+			prediction.abandon()
+			return wasVisible
+		}
 		prediction.reset()
 		return wasVisible
 	}
@@ -406,25 +457,67 @@ func (prediction *terminalPrediction) rememberInputStart(t *terminal, input []by
 	if _, _, ok := predictionMeasure(input); !ok {
 		return
 	}
-	prediction.inputStartX = t.screen.Cursor().X
-	prediction.inputStartRowID, _ = t.screen.LiveCursorStamp()
-	prediction.inputStartCols, _ = t.screen.Size()
+	prediction.recordInputStart(t.screen, t.screen.Cursor().X)
+}
+
+// recordInputStart sets the erase boundary at column x on the cursor row and
+// remembers the prompt text before it, so a completion redraw on another row
+// can be recognised by that same prompt.
+func (prediction *terminalPrediction) recordInputStart(screen *term.Terminal, x int) {
+	prediction.inputStartX = x
+	prediction.inputStartRowID, _ = screen.LiveCursorStamp()
+	prediction.inputStartCols, _ = screen.Size()
+	prediction.inputStartPrompt = ""
+	if buf, ok := screen.AppendCellText(nil, screen.Cursor().Y, 0, x); ok {
+		prediction.inputStartPrompt = string(buf)
+	}
+}
+
+// forgetInputStart drops the erase boundary when the input line ends (Enter,
+// Ctrl+C), so the next prompt starts without inheriting it even when the
+// prompt text is identical.
+func (prediction *terminalPrediction) forgetInputStart() {
+	prediction.inputStartX = 0
+	prediction.inputStartRowID = 0
+	prediction.inputStartCols = 0
+	prediction.inputStartPrompt = ""
 }
 
 // inputStart is the column where typing on this row began, or zero when the
 // row has no recorded start. The boundary belongs to the row: a reset that
-// stays on the same input line (a Tab completion redraws it) keeps it, while a
-// prompt on another row starts without one.
+// stays on the same input line keeps it. Bash lists completion matches on new
+// rows and repaints the prompt with the same input line below them, so a new
+// row inherits the boundary only when it still begins with the same prompt
+// text; a different prompt starts without one.
 func (prediction *terminalPrediction) inputStart(screen *term.Terminal) int {
 	if prediction.inputStartX <= 0 {
 		return 0
 	}
-	id, _ := screen.LiveCursorStamp()
 	cols, _ := screen.Size()
-	if id != prediction.inputStartRowID || cols != prediction.inputStartCols {
+	if cols != prediction.inputStartCols {
 		return 0
 	}
+	id, _ := screen.LiveCursorStamp()
+	if id != prediction.inputStartRowID {
+		if !prediction.rowStartsWithPrompt(screen) {
+			return 0
+		}
+		prediction.inputStartRowID = id
+	}
 	return prediction.inputStartX
+}
+
+func (prediction *terminalPrediction) rowStartsWithPrompt(screen *term.Terminal) bool {
+	if prediction.inputStartPrompt == "" || prediction.inputStartX <= 0 {
+		return false
+	}
+	var inline [terminalPredictionInlineCols]byte
+	buf := inline[:0]
+	if prediction.inputStartX > len(inline) {
+		buf = make([]byte, 0, prediction.inputStartX)
+	}
+	buf, ok := screen.AppendCellText(buf, screen.Cursor().Y, 0, prediction.inputStartX)
+	return ok && string(buf) == prediction.inputStartPrompt
 }
 
 // A shell marker can also cover recalled text that was already on the line
@@ -497,6 +590,23 @@ func (prediction *terminalPrediction) key(t *terminal, logical []byte, now time.
 	return true, wasVisible || prediction.visibleAt(now)
 }
 
+// rowStillProven reports whether the cursor is still on the physical row the
+// last capture measured. A line identity, unlike a view row number, changes
+// when output scrolls the screen, so a new prompt on the bottom row is not
+// mistaken for the old line.
+func (prediction *terminalPrediction) rowStillProven(screen *term.Terminal) bool {
+	if prediction.phase == terminalPredictionIdle || prediction.anchorRowID == 0 {
+		return false
+	}
+	cursor := screen.Cursor()
+	cols, _ := screen.Size()
+	if !cursor.Visible || cols != prediction.baseCols || screen.Modes().AltScreen {
+		return false
+	}
+	id, _ := screen.LiveCursorStamp()
+	return id == prediction.anchorRowID
+}
+
 // reconcile judges remote output after the emulator applied it. Pending ops are
 // replayed on the base row snapshot; the prefix of ops whose resulting cursor
 // and row cells match the emulator is confirmed and consumed. Output that left
@@ -505,7 +615,9 @@ func (prediction *terminalPrediction) key(t *terminal, logical []byte, now time.
 func (prediction *terminalPrediction) reconcile(screen *term.Terminal, now time.Duration) bool {
 	wasVisible := prediction.visibleAt(now)
 	if prediction.opCount == 0 {
-		prediction.reset()
+		if !prediction.rowStillProven(screen) {
+			prediction.reset()
+		}
 		return wasVisible
 	}
 	cols, _ := screen.Size()

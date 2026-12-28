@@ -515,6 +515,25 @@ func FuzzParseDevices(f *testing.F) {
 	})
 }
 
+// The `ls` of older Android versions exits 1 when a single entry is denied. The
+// listing it printed must reach the file backend.
+func TestRunReturnsTheOutputOfAFailedCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	program := filepath.Join(t.TempDir(), "adb")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\nshift 3\nexec /bin/sh -c \"$1\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, err := (Runner{ADB: program, Serial: "phone-B"}).Run("echo listed; echo denied >&2; exit 1")
+	if err == nil || !strings.Contains(err.Error(), "denied") {
+		t.Fatalf("Run error = %v, want the message of the command", err)
+	}
+	if string(out) != "listed\n" {
+		t.Fatalf("Run output = %q", out)
+	}
+}
+
 func TestOpenWriteContextQuotesPathAndCancels(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX shell")

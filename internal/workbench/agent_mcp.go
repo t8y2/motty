@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,6 +64,16 @@ const (
 	agentAuditRetained = 30 * 24 * time.Hour
 )
 
+// AgentReload carries the selected host IDs and the opaque resume state
+// across executable changes. A reused host label must never be resolved again.
+type AgentReload struct {
+	Resume string
+	// Changed checks for a replaced executable without waiting for client input.
+	Changed func() bool
+	Pending func() bool
+	Apply   func(resume string, hostIDs []string)
+}
+
 // AgentOptions locates what the stdio MCP server reads. An empty path means the
 // application's own place for it: under the user's configuration directory, next
 // to the known-hosts file.
@@ -87,9 +98,14 @@ type AgentOptions struct {
 	// Named HTTP clients follow the desktop mode and transfer root.
 	httpClient string
 	httpRecord string
+	// Web uses its own deployment-local grants and token, independent of desktop.
+	webToken   string
+	webApprove gate.Approver
 	// Keystore holds the vault's data key; nil is the system's, with a key file
 	// beside the vault where there is none.
 	Keystore vault.Keystore
+	// Reload is set by the stdio launcher on platforms with live updates.
+	Reload AgentReload
 	// Idle is how long a connection nobody is using stays open; zero is two
 	// minutes.
 	Idle time.Duration
@@ -159,6 +175,10 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 	if err := backend.refreshAccess(); err != nil {
 		return fmt.Errorf("cannot read the access level, so no agent is served: %w", err)
 	}
+	version, _, _ := strings.Cut(options.Reload.Resume, ":")
+	if options.Reload.Resume != "" && options.Reload.Resume != backend.reloadState(version) {
+		return errors.New("cannot resume MCP: transfer directories changed")
+	}
 	if err := backend.validateTools(); err != nil {
 		return err
 	}
@@ -169,6 +189,15 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 	if err != nil {
 		return err
 	}
+	server.Reload.Resume = version
+	server.Reload.Pending = options.Reload.Pending
+	if options.Reload.Apply != nil {
+		server.Reload.Apply = func(version string) {
+			if backend.canReload() {
+				options.Reload.Apply(backend.reloadState(version), slices.Sorted(maps.Keys(backend.hostScope)))
+			}
+		}
+	}
 	backend.accessChanged = func(access *agentAccess) {
 		if err := server.SetTools(access.catalog); err != nil {
 			fmt.Fprintln(options.Log, "motty mcp-serve: cannot tell the client the tools changed:", err)
@@ -176,6 +205,41 @@ func ServeAgentMCP(ctx context.Context, in io.Reader, out io.Writer, options Age
 	}
 	defer backend.watchAccess()()
 	return server.Serve(ctx, in, out)
+}
+
+// A configured path can be a symlink. Bind the negotiated version to the
+// original mappings so neither the probe nor the replacement can silently
+// grant access to another directory. Paths cannot contain NUL.
+func (b *agentBackend) reloadState(version string) string {
+	roots := b.currentAccess().roots
+	if len(roots) == 0 {
+		return version
+	}
+	h := sha256.New()
+	for _, root := range roots {
+		fmt.Fprintf(h, "%s\x00%s\x00", root.configured, root.resolved)
+	}
+	return fmt.Sprintf("%s:%x", version, h.Sum(nil))
+}
+
+// canReload runs between requests. Jobs retain their output until expiry,
+// including a shell's final page. Give completed transfers the same grace
+// period so a client polling an asynchronous transfer can see its result.
+func (b *agentBackend) canReload() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed || len(b.jobs) != 0 {
+		return false
+	}
+	for _, task := range b.transfers {
+		task.mu.Lock()
+		busy := !task.done || time.Since(task.finished) < agentJobTTL
+		task.mu.Unlock()
+		if busy {
+			return false
+		}
+	}
+	return true
 }
 
 func (backend *agentBackend) validateTools() error {
@@ -383,6 +447,12 @@ func (b *agentBackend) limitToHosts(selectors []string) error {
 		if selector == "" {
 			return errors.New("--host cannot be empty; choose an SSH host open to agents in Motty")
 		}
+		if b.options.Reload.Resume != "" {
+			// On resume, --host contains only the originally selected IDs.
+			// A deleted ID must never match another host's label.
+			scope[selector] = true
+			continue
+		}
 		var matches []string
 		if host, ok := catalog.hostByCatalogID(selector); ok {
 			if (*b.permitted.Load())[host.CatalogID] {
@@ -407,7 +477,9 @@ func (b *agentBackend) limitToHosts(selectors []string) error {
 		}
 	}
 	b.hostScope = scope
-	b.permitted.Store(&scope)
+	allowed := maps.Clone(*b.permitted.Load())
+	maps.DeleteFunc(allowed, func(id string, _ bool) bool { return !scope[id] })
+	b.permitted.Store(&allowed)
 	return nil
 }
 
@@ -449,7 +521,11 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 		b.refreshMu.Unlock()
 		return ctx.Err()
 	}
-	permitted, err := readAgentPermissions(ctx, b.options.StatePath)
+	key := localKey
+	if b.options.webToken != "" {
+		key = configstore.WebGrantsKey
+	}
+	permitted, err := readAgentPermissions(ctx, b.options.StatePath, key)
 	if err != nil {
 		// Only a passing failure keeps the last set. Everything else — a store
 		// that is not this store, a malformed page, a parse error, a file that
@@ -484,15 +560,23 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 		maps.DeleteFunc(permitted, func(id string, _ bool) bool { return !b.hostScope[id] })
 	}
 	b.permitted.Store(&permitted)
-	b.refreshCatalog()
+	catalogErr := b.refreshCatalog()
+	if catalogErr != nil && b.options.webToken != "" {
+		// Never route a Web approval to a stale catalog entry.
+		b.permitted.Store(&map[string]bool{})
+	}
+
 	// Enforce the new set right away: a poll or stop call that never lists hosts
 	// must not leave a closed host's command running.
-	dropped := b.closeUnpermitted(permitted)
+	dropped := b.closeUnpermitted(*b.permitted.Load())
 	// Closing a connection can wait on a dial that holds entry.mu, so do it
 	// after releasing refreshMu: otherwise a call with no host work at all waits
 	// behind that dial.
 	b.refreshMu.Unlock()
 	b.finishClosing(dropped)
+	if b.options.webToken != "" {
+		return catalogErr
+	}
 	return nil
 }
 
@@ -501,18 +585,19 @@ func (b *agentBackend) RefreshPermissions(ctx context.Context) error {
 // server running for days. It holds refreshMu. A read that fails keeps the last
 // catalog: the permission set above is what decides who may be used, and a
 // host this server cannot describe is simply not listed.
-func (b *agentBackend) refreshCatalog() {
+func (b *agentBackend) refreshCatalog() error {
 	if !b.stateKnown {
-		return
+		return nil
 	}
 	catalog, err := readAgentCatalogKeeping(b.options.StatePath, b.snapshot().hosts)
 	if err != nil {
 		if b.options.Log != nil {
 			fmt.Fprintf(b.options.Log, "motty mcp-serve: keeping the hosts read earlier: %v\n", err)
 		}
-		return
+		return err
 	}
 	b.view.Store(&catalog)
+	return nil
 }
 
 // closeUnpermitted closes a host that is no longer open to agents: its jobs and
@@ -569,11 +654,11 @@ func (b *agentBackend) finishClosing(dropped []*agentEntry) {
 
 // readAgentPermissions reads only the hosts the saved state opens to agents. It
 // is cheaper than the whole catalog: no identity key file is inspected.
-func readAgentPermissions(ctx context.Context, statePath string) (map[string]bool, error) {
+func readAgentPermissions(ctx context.Context, statePath, key string) (map[string]bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	raw, err := configstore.ReadLocal(ctx, statePath, configFormat, localKey)
+	raw, err := configstore.ReadLocal(ctx, statePath, configFormat, key)
 	if err != nil {
 		return nil, err
 	}
@@ -596,11 +681,12 @@ type agentEntry struct {
 	backend *agentBackend
 	host    Host
 
-	mu     sync.Mutex // guards everything below, and is held while dialing
-	conn   *sshconn.Conn
-	remote sftpclient.Remote
-	active int // calls using the connection
-	timer  *time.Timer
+	mu         sync.Mutex // guards everything below, and is held while dialing
+	conn       *sshconn.Conn
+	webAddress string
+	remote     sftpclient.Remote
+	active     int // calls using the connection
+	timer      *time.Timer
 	// revoked is set when the host was closed to agents while a call was using
 	// the connection; release drops it once that call is done.
 	revoked bool
@@ -708,6 +794,9 @@ func (b *agentBackend) acquire(ctx context.Context, handle string) (*agentEntry,
 	if err != nil {
 		return nil, err
 	}
+	if err := b.checkWebTarget(ctx, host); err != nil {
+		return nil, err
+	}
 	entry, err := b.entryFor(host)
 	if err != nil {
 		return nil, err
@@ -719,6 +808,12 @@ func (b *agentBackend) acquire(ctx context.Context, handle string) (*agentEntry,
 	if !(*b.permitted.Load())[host.CatalogID] {
 		return nil, errAgentNoHost
 	}
+	if b.options.webToken != "" && entry.conn != nil && entry.webAddress != b.webTarget(host) {
+		if entry.active > 0 {
+			return nil, errWebTargetChanged
+		}
+		entry.drop()
+	}
 	if entry.conn == nil || entry.conn.Status().Phase != sshconn.PhaseConnected {
 		entry.drop()
 		conn, err := b.dial(ctx, host)
@@ -726,6 +821,9 @@ func (b *agentBackend) acquire(ctx context.Context, handle string) (*agentEntry,
 			return nil, err
 		}
 		entry.conn = conn
+		if b.options.webToken != "" {
+			entry.webAddress = b.webTarget(host)
+		}
 	}
 	entry.active++
 	entry.stopIdle()
@@ -833,6 +931,7 @@ func (b *agentBackend) Sessions(context.Context) ([]gate.SessionInfo, error) {
 	for index, host := range listed {
 		sessions[index] = gate.SessionInfo{
 			ID: host.CatalogID, Title: host.Label, Ready: true,
+			HostID: host.CatalogID, HostName: host.Label, HostGroup: normalizeHostGroupPath(host.Group),
 			Address: catalog.login(host) + "@" + host.Address + ":" + strconv.Itoa(int(host.Port)),
 		}
 	}
@@ -981,9 +1080,33 @@ func (b *agentBackend) openAgentVault() (*vault.Vault, error) {
 		return nil, errAgentVaultLocked
 	case errors.Is(err, vault.ErrNeedsConversion):
 		return nil, errAgentVaultLegacy
+	case errors.Is(err, vault.ErrKeystoreDenied) && b.options.Reload.Changed != nil && b.options.Reload.Changed():
+		return nil, fmt.Errorf("%w. If you updated Motty, finish active tasks and collect their results before you restart this stdio server in your MCP client", err)
 	default:
 		return nil, err
 	}
+}
+
+// agentSecrets defers a failed vault read until a credential is needed.
+// A key file or SSH agent can still authenticate without a password.
+type agentSecrets struct {
+	vault   *vault.Vault
+	openErr error
+	keyErr  error
+}
+
+func (s *agentSecrets) Get(name string) (string, bool, error) {
+	if s.openErr != nil {
+		return "", false, fmt.Errorf("cannot open saved credentials: %w", s.openErr)
+	}
+	if s.vault == nil {
+		return "", false, nil
+	}
+	value, found, err := s.vault.GetIfKeyLoaded(name)
+	if err != nil {
+		return "", false, fmt.Errorf("cannot read a saved credential: %w", err)
+	}
+	return value, found, nil
 }
 
 // dial connects to a host and answers every question the connection asks from
@@ -991,11 +1114,14 @@ func (b *agentBackend) openAgentVault() (*vault.Vault, error) {
 // one-time code that is not saved, or a locked vault ends the attempt with a
 // message that says what to do in Motty.
 func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, error) {
+	if err := b.checkWebTarget(ctx, host); err != nil {
+		return nil, err
+	}
 	secrets, err := b.openAgentVault()
 	if err == errAgentVaultLocked || err == errAgentVaultLegacy {
 		return nil, err
 	}
-	// Other vault failures still allow key and agent logins.
+	credentials := &agentSecrets{vault: secrets, openErr: err}
 	changed := make(chan struct{}, 1)
 	env := connectEnv{
 		KnownHostsPath: b.options.KnownHostsPath,
@@ -1010,9 +1136,7 @@ func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, erro
 		// get to start one.
 		ProxyCommandRefused: errors.New("this host connects through a proxy command, which Motty does not run for agents"),
 	}
-	if secrets != nil {
-		env.Passwords = secrets
-	}
+	env.Passwords = credentials
 	catalog := b.snapshot()
 	if secrets != nil {
 		// The keys kept in the vault are the agent's to use like the key files.
@@ -1041,11 +1165,14 @@ func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, erro
 			return conn, nil
 		case sshconn.PhaseFailed, sshconn.PhaseClosed:
 			conn.Close()
+			if errors.Is(status.Err, sshconn.ErrAuthFailed) && credentials.keyErr != nil {
+				return nil, fmt.Errorf("%s: %w", host.Label, credentials.keyErr)
+			}
 			return nil, explainAgentDial(host, status)
 		}
 		if status.Version != answered {
 			answered = status.Version
-			if err := b.answerAgentPrompt(conn, host, status, secrets, &otpSent); err != nil {
+			if err := b.answerAgentPrompt(conn, host, status, credentials, &otpSent); err != nil {
 				conn.Cancel()
 				return nil, fmt.Errorf("%s: %w", host.Label, err)
 			}
@@ -1066,20 +1193,7 @@ func (b *agentBackend) dial(ctx context.Context, host Host) (*sshconn.Conn, erro
 // answerAgentPrompt answers what the connection waits on, from the vault, or
 // returns why it cannot. otpSent marks whether a one-time code has already been
 // submitted for this connection, so a refused code is never tried again.
-func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status sshconn.Status, secrets *vault.Vault, otpSent *bool) error {
-	lookup := func(name string) (string, error) {
-		if secrets == nil || secrets.Len() == 0 {
-			return "", nil // nothing saved: do not ask the system's store for a key
-		}
-		value, found, err := secrets.GetIfKeyLoaded(name)
-		switch {
-		case errors.Is(err, vault.ErrNeedsConversion):
-			return "", errors.New("the saved passwords are still locked by the master password of an earlier version, which an agent cannot enter; open Motty and enter it once")
-		case err != nil || !found:
-			return "", nil
-		}
-		return value, nil
-	}
+func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status sshconn.Status, secrets *agentSecrets, otpSent *bool) error {
 	switch status.Phase {
 	case sshconn.PhaseHostKeyPrompt:
 		conn.RejectHostKey()
@@ -1097,7 +1211,7 @@ func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status s
 				return fmt.Errorf("the one-time code for %s was refused; check its saved secret in Motty", who)
 			}
 			name := hostSecretName(catalog.secretOwner(host, status.Endpoint, status.EndpointRole), hostOTPPart)
-			secret, err := lookup(name)
+			secret, _, err := secrets.Get(name)
 			if err != nil {
 				return err
 			}
@@ -1110,8 +1224,8 @@ func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status s
 			}
 			conn.SubmitPassword(parsed.Code(time.Now()))
 			*otpSent = true
-			if parsed.Kind == otp.HOTP && secrets != nil {
-				_ = secrets.Set(name, parsed.Next().String())
+			if parsed.Kind == otp.HOTP {
+				_ = secrets.vault.Set(name, parsed.Next().String())
 			}
 			return nil
 		}
@@ -1121,7 +1235,7 @@ func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status s
 		if status.Round > 1 || !isPasswordQuestion(status.Questions, false) || catalog.passwordTOTPSecret(host, status.Endpoint, status.EndpointRole) != "" {
 			return fmt.Errorf("%s asks for more than a password (a one-time code?), which an agent cannot answer", who)
 		}
-		password, err := lookup(catalog.passwordSecret(host, status.Endpoint, status.EndpointRole))
+		password, _, err := secrets.Get(catalog.passwordSecret(host, status.Endpoint, status.EndpointRole))
 		if err != nil {
 			return err
 		}
@@ -1133,8 +1247,8 @@ func (b *agentBackend) answerAgentPrompt(conn *sshconn.Conn, host Host, status s
 		passphrase := ""
 		if status.Attempt == 1 && status.IdentityPath != "" {
 			var err error
-			if passphrase, err = lookup(passphraseSecretName(status.IdentityPath)); err != nil {
-				return err
+			if passphrase, _, err = secrets.Get(passphraseSecretName(status.IdentityPath)); err != nil {
+				secrets.keyErr = err // still try other identities
 			}
 		}
 		if passphrase == "" {
@@ -1229,6 +1343,11 @@ func (b *agentBackend) dispatch(agentGate gate.Gate, log *store.Store) func(cont
 		access := b.currentAccess()
 		call := agentGate
 		call.Mode = access.mode
+		if b.options.webToken != "" {
+			var targets approvedWebTargets
+			ctx = context.WithValue(ctx, webApprovalKey{}, &targets)
+			call.Approver = b.webApprover(raw, &targets)
+		}
 		result := gate.Result{Text: "tool is not enabled for this client", IsError: true, Denied: true}
 		if access.allows(name) {
 			result = call.Run(withCallAccess(ctx, access), name, raw)

@@ -166,6 +166,44 @@ func TestPathLinksFollowSoftWrapsSuffixesAndRejectGlobs(t *testing.T) {
 	}
 }
 
+func TestLinkDetectionOffKeepsExplicitLinks(t *testing.T) {
+	terminal := New(64, 4, 8)
+	resolved := false
+	terminal.SetPathLink(func(raw string) (string, bool) {
+		resolved = true
+		return raw, true
+	})
+	text := "see https://example.test/a and /tmp/two/three "
+	terminal.Write([]byte(text + "\x1b]8;;https://marked.test/m\x07marked\x1b]8;;\x07\r\n"))
+	terminal.SetLinkDetection(false)
+	links, truncated := terminal.Links(nil, 16)
+	want := []Link{{
+		Start:  BufferPosition{Line: 0, Column: len(text)},
+		End:    BufferPosition{Line: 0, Column: len(text) + len("marked")},
+		Target: "https://marked.test/m",
+	}}
+	if truncated || !reflect.DeepEqual(links, want) {
+		t.Fatalf("Links() with detection off = %+v truncated=%t, want %+v", links, truncated, want)
+	}
+	if _, ok, _ := terminal.LinksAt(BufferPosition{Line: 0, Column: strings.Index(text, "https")}); ok {
+		t.Fatal("LinksAt found an auto-detected URL with detection off")
+	}
+	if _, ok, _ := terminal.LinksAt(BufferPosition{Line: 0, Column: strings.Index(text, "/tmp")}); ok {
+		t.Fatal("LinksAt found an auto-detected path with detection off")
+	}
+	if link, ok, _ := terminal.LinksAt(BufferPosition{Line: 0, Column: len(text) + 1}); !ok || link != want[0] {
+		t.Fatalf("LinksAt explicit link with detection off = %+v ok=%t, want %+v", link, ok, want[0])
+	}
+	if resolved {
+		t.Fatal("detection off still ran the path resolver")
+	}
+	terminal.SetLinkDetection(true)
+	links, truncated = terminal.Links(nil, 16)
+	if truncated || len(links) != 3 || !resolved {
+		t.Fatalf("Links() after enabling detection = %+v truncated=%t resolved=%t, want three links", links, truncated, resolved)
+	}
+}
+
 func TestOSC8LinkOverridesPathText(t *testing.T) {
 	terminal := New(40, 2, 0)
 	terminal.SetPathLink(func(raw string) (string, bool) { return raw, true })

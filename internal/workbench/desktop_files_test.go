@@ -21,18 +21,20 @@ import (
 // release, as the walk of a large folder would.
 type fileDesktop struct {
 	*followingDesktop
-	mu       sync.Mutex
-	texts    []string
-	typed    []string
-	keys     []desktop.KeyEvent
-	offers   [][]string
-	images   [][]byte
-	offer    desktop.FileOffer
-	received []desktop.ReceivedFiles
-	err      error
-	hold     bool
-	release  chan struct{}
-	started  chan struct{}
+	mu           sync.Mutex
+	texts        []string
+	typed        []string
+	keys         []desktop.KeyEvent
+	offers       [][]string
+	sources      [][]desktop.FileSource
+	images       [][]byte
+	remoteImages [][]byte
+	offer        desktop.FileOffer
+	received     []desktop.ReceivedFiles
+	err          error
+	hold         bool
+	release      chan struct{}
+	started      chan struct{}
 }
 
 func newFileDesktop() *fileDesktop {
@@ -52,6 +54,15 @@ func (s *fileDesktop) SetClipboardFiles(paths []string) (desktop.FileOffer, erro
 	return offer, err
 }
 
+func (s *fileDesktop) SetClipboardFileSources(files []desktop.FileSource) (desktop.FileOffer, error) {
+	s.mu.Lock()
+	s.sources = append(s.sources, append([]desktop.FileSource(nil), files...))
+	offer, err := s.offer, s.err
+	s.mu.Unlock()
+	s.started <- struct{}{}
+	return offer, err
+}
+
 func (s *fileDesktop) SetClipboard(text string) error {
 	s.mu.Lock()
 	s.texts = append(s.texts, text)
@@ -64,6 +75,24 @@ func (s *fileDesktop) SetClipboardImage(png []byte) error {
 	s.images = append(s.images, append([]byte(nil), png...))
 	s.mu.Unlock()
 	return nil
+}
+
+func (s *fileDesktop) RemoteClipboardImage() ([]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.remoteImages) == 0 {
+		return nil, false
+	}
+	png := s.remoteImages[0]
+	s.remoteImages = s.remoteImages[1:]
+	return png, true
+}
+
+// deliverImage queues a picture the server copied for the next pump to read.
+func (s *fileDesktop) deliverImage(png []byte) {
+	s.mu.Lock()
+	s.remoteImages = append(s.remoteImages, append([]byte(nil), png...))
+	s.mu.Unlock()
 }
 
 func (s *fileDesktop) RemoteFiles() (desktop.ReceivedFiles, bool) {
@@ -123,6 +152,13 @@ func (s *fileDesktop) offered() [][]string {
 	return append([][]string(nil), s.offers...)
 }
 
+// offeredSources returns the source offers made so far.
+func (s *fileDesktop) offeredSources() [][]desktop.FileSource {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([][]desktop.FileSource(nil), s.sources...)
+}
+
 func (s *fileDesktop) offeredImages() [][]byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -144,6 +180,9 @@ func fileDesktopState(t *testing.T, remote desktop.Session, clipboard bool, opti
 	}
 	if options.ClipboardImagePNG != nil {
 		state.options.ClipboardImagePNG = options.ClipboardImagePNG
+	}
+	if options.SetClipboardImage != nil {
+		state.options.SetClipboardImage = options.SetClipboardImage
 	}
 	if options.SetClipboardFiles != nil {
 		state.options.SetClipboardFiles = options.SetClipboardFiles

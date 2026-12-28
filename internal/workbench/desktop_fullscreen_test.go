@@ -20,7 +20,7 @@ func desktopDriver(t *testing.T, state *State) *app.Driver {
 		Invalidator: &invalidator,
 		WindowMode:  app.WindowCustomTitlebar, TitlebarHeight: TitlebarHeight,
 		Paint: state.Paint, OnWake: state.Wake, OnResize: state.Resize,
-		OnKey: state.Key, OnShortcut: state.Shortcut, OnPointer: state.Pointer,
+		OnKey: state.Key, OnShortcut: state.Shortcut, OnPointer: state.Pointer, OnScroll: state.Scroll,
 		OnFullscreen: state.SetWindowFullscreen,
 		TextInput: func(context app.TextInputContext) *app.TextInput {
 			return state.TerminalInput(context)

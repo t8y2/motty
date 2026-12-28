@@ -22,8 +22,8 @@ const (
 	// Windows can block the first WMI query of a fresh shell while WMI and its
 	// performance providers start; OperationTimeoutSec does not bound that
 	// setup. The first reading must wait it out as well as the script's own
-	// queries, and a later iteration also includes compiling and running the
-	// GPU probe after the reading is printed.
+	// queries, and a later iteration also includes running the GPU adapter and
+	// counter queries after the reading is printed.
 	windowsColdStartAllowance = 30 * time.Second
 	windowsGPUProbeAllowance  = 10 * time.Second
 	windowsQueryBudget        = time.Duration(windowsLoopQueryCount*windowsQueryTimeoutSeconds) * time.Second
@@ -38,7 +38,7 @@ func linuxWatchdog(interval time.Duration) (first, next time.Duration) {
 // windowsWatchdog returns the first-reading and per-reading watchdog deadlines
 // for the Windows sampler. The first sample must cover a cold WMI service and
 // every query before the first protocol line; later iterations additionally
-// build and run the GPU probe before sleeping for interval.
+// run the GPU adapter and counter queries before sleeping for interval.
 func windowsWatchdog(interval time.Duration) (first, next time.Duration) {
 	return firstReadingTimeout + readingTimeout + windowsColdStartAllowance + windowsQueryBudget,
 		interval + readingTimeout + windowsQueryBudget + windowsGPUProbeAllowance
@@ -94,8 +94,17 @@ func Start(runner Runner, notify func()) *Worker {
 	return start(runner, notify, first, next)
 }
 
+type linuxInputRunner struct {
+	input  inputRunner
+	script []byte
+}
+
+func (runner linuxInputRunner) StreamCommand(ctx context.Context, command string, maxLineBytes int, line func([]byte) bool) error {
+	return runner.input.StreamCommandInput(ctx, command, runner.script, maxLineBytes, line)
+}
+
 func start(runner Runner, notify func(), first, next time.Duration) *Worker {
-	return startCommand(runner, notify, first, next, command, kindPOSIX)
+	return startPOSIX(runner, notify, first, next, command)
 }
 
 // StartWithInterval changes the remote sampling interval without adding a
@@ -110,11 +119,18 @@ func StartWithInterval(runner Runner, notify func(), seconds int, selected ...Me
 		script = selectedLinux(script, selection(selected))
 	}
 	first, next := linuxWatchdog(time.Duration(seconds) * time.Second)
+	return startPOSIX(runner, notify, first, next, script, selected...)
+}
+
+func startPOSIX(runner Runner, notify func(), first, next time.Duration, script string, selected ...Metrics) *Worker {
+	if input, ok := runner.(inputRunner); ok {
+		return startCommand(linuxInputRunner{input: input, script: posixScriptInput(script)}, notify, first, next, linuxInputCommand, kindPOSIX, selected...)
+	}
 	return startCommand(runner, notify, first, next, script, kindPOSIX, selected...)
 }
 
 func startCommand(runner Runner, notify func(), first, next time.Duration, script string, kind commandKind, selected ...Metrics) *Worker {
-	if kind == kindPOSIX {
+	if kind == kindPOSIX && script != linuxInputCommand {
 		script = linuxShellCommand(script)
 	}
 	worker := newWorker(runner, notify, script, kind)

@@ -149,6 +149,9 @@ func (b *aiBackend) DesktopAct(ctx context.Context, args tools.DesktopActArgs) (
 		if err != nil {
 			return started{}, err
 		}
+		if view.readOnly {
+			return started{}, errors.New("the remote desktop is read-only and does not accept input")
+		}
 		if view.ai != nil {
 			return started{}, errors.New("another assistant is working this desktop; wait for it to finish")
 		}

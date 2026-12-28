@@ -3,10 +3,12 @@ package sshfiles
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,12 +17,15 @@ import (
 )
 
 type fakeEndpointRemote struct {
-	cwd     string
-	files   map[string]string
-	entries []os.FileInfo
-	wdErr   error
-	dirErr  error
-	closed  bool
+	cwd      string
+	files    map[string]string
+	entries  []os.FileInfo
+	wdErr    error
+	dirErr   error
+	wdCalls  atomic.Int32
+	dirCalls atomic.Int32
+	closed   bool
+	openFn   func(path string) (io.ReadCloser, error)
 }
 
 type fakeFileInfo struct {
@@ -35,14 +40,21 @@ func (f fakeFileInfo) ModTime() time.Time { return time.Unix(1700000000, 0) }
 func (f fakeFileInfo) IsDir() bool        { return false }
 func (f fakeFileInfo) Sys() any           { return nil }
 
-func (r *fakeEndpointRemote) Getwd() (string, error) { return r.cwd, r.wdErr }
+func (r *fakeEndpointRemote) Getwd() (string, error) {
+	r.wdCalls.Add(1)
+	return r.cwd, r.wdErr
+}
 func (r *fakeEndpointRemote) ReadDir(string) ([]os.FileInfo, error) {
+	r.dirCalls.Add(1)
 	if r.dirErr != nil {
 		return nil, r.dirErr
 	}
 	return r.entries, nil
 }
 func (r *fakeEndpointRemote) Open(path string) (io.ReadCloser, error) {
+	if r.openFn != nil {
+		return r.openFn(path)
+	}
 	if body, ok := r.files[path]; ok {
 		return io.NopCloser(strings.NewReader(body)), nil
 	}
@@ -92,8 +104,12 @@ func TestRemotesShareEndpointIdentityMismatchRejects(t *testing.T) {
 			"/etc/machine-id":                 "machine-b",
 		},
 	}
-	if same, _, _ := remotesShareEndpointIdentity(hostA, hostB); same {
-		t.Fatal("expected different host identities to return false even with identical empty dirs")
+	if same, idA, idB := remotesShareEndpointIdentity(hostA, hostB); same || idA == "" || idB == "" || idA == idB {
+		t.Fatalf("expected different host identities to short-circuit false, got same=%v idA=%q idB=%q", same, idA, idB)
+	}
+	if hostA.wdCalls.Load() != 0 || hostB.wdCalls.Load() != 0 || hostA.dirCalls.Load() != 0 || hostB.dirCalls.Load() != 0 {
+		t.Fatalf("expected Getwd/ReadDir skipped on identity mismatch, got wd=(%d,%d) dir=(%d,%d)",
+			hostA.wdCalls.Load(), hostB.wdCalls.Load(), hostA.dirCalls.Load(), hostB.dirCalls.Load())
 	}
 
 	unknown := &fakeEndpointRemote{cwd: "/home/user"}
@@ -139,4 +155,255 @@ func TestResolveFileEndpointTransientPrimaryError(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("expected dedicated reopen once, got %d", calls)
 	}
+}
+
+func TestResolveFileEndpointWrappedDeadlineDoesNotRetryPrimary(t *testing.T) {
+	primary := &ssh.Client{}
+	dedicatedClient := &ssh.Client{}
+	dedicated := &fakeEndpointRemote{cwd: "/home/user"}
+	primaryCalls := 0
+	dedicatedCalls := 0
+	open := func(_ context.Context, c *ssh.Client) (sftpclient.Remote, error) {
+		if c == primary {
+			primaryCalls++
+			return nil, fmt.Errorf("sftp: start subsystem: %w", context.DeadlineExceeded)
+		}
+		dedicatedCalls++
+		return dedicated, nil
+	}
+	gotClient, gotRemote, primaryUnavailable, _, err := resolveFileEndpointWithIdentity(context.Background(), open, primary, dedicatedClient, dedicated)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if gotClient != dedicatedClient || gotRemote != dedicated {
+		t.Fatalf("expected dedicated transport kept intact, got client=%p remote=%v", gotClient, gotRemote)
+	}
+	if dedicated.closed {
+		t.Fatal("dedicated transport must not be closed when primary probe times out")
+	}
+	if primaryUnavailable {
+		t.Fatal("timed-out primary probe must not latch primaryUnavailable=true")
+	}
+	if primaryCalls != 1 {
+		t.Fatalf("expected single primary probe attempt, got %d", primaryCalls)
+	}
+	if dedicatedCalls != 0 {
+		t.Fatalf("expected no dedicated reopen, got %d", dedicatedCalls)
+	}
+}
+
+func TestResolveFileEndpointCanceledPrimaryDoesNotRetry(t *testing.T) {
+	primary := &ssh.Client{}
+	dedicatedClient := &ssh.Client{}
+	dedicated := &fakeEndpointRemote{cwd: "/home/user"}
+	primaryCalls := 0
+	open := func(_ context.Context, c *ssh.Client) (sftpclient.Remote, error) {
+		if c == primary {
+			primaryCalls++
+			return nil, fmt.Errorf("sftp: start subsystem: %w", context.Canceled)
+		}
+		return dedicated, nil
+	}
+	_, _, _, _, err := resolveFileEndpointWithIdentity(context.Background(), open, primary, dedicatedClient, dedicated)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if !dedicated.closed {
+		t.Fatal("expected dedicated transport to be closed on cancellation")
+	}
+	if primaryCalls != 1 {
+		t.Fatalf("expected single primary attempt, got %d", primaryCalls)
+	}
+}
+
+func TestReadRemoteHostIdentityWithinTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	stalled := &fakeEndpointRemote{
+		cwd: "/home/user",
+		openFn: func(string) (io.ReadCloser, error) {
+			<-release
+			return nil, os.ErrNotExist
+		},
+	}
+	start := time.Now()
+	id, ok := readRemoteHostIdentityWithin(context.Background(), stalled, 40*time.Millisecond)
+	elapsed := time.Since(start)
+	if ok || id != "" {
+		t.Fatalf("expected empty unknown identity on timeout, got id=%q ok=%v", id, ok)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("expected timeout well under 1s, took %v", elapsed)
+	}
+}
+
+func TestRemotesShareEndpointIdentityWithinTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	stalled := &fakeEndpointRemote{
+		cwd: "/home/user",
+		openFn: func(string) (io.ReadCloser, error) {
+			<-release
+			return nil, os.ErrNotExist
+		},
+	}
+	healthy := &fakeEndpointRemote{cwd: "/home/user"}
+	start := time.Now()
+	same, idA, idB := remotesShareEndpointIdentityWithin(context.Background(), stalled, healthy, 40*time.Millisecond)
+	elapsed := time.Since(start)
+	if same || idA != "" || idB != "" {
+		t.Fatalf("expected same=false with empty IDs on incomplete comparison, got same=%v idA=%q idB=%q", same, idA, idB)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("expected timeout well under 1s, took %v", elapsed)
+	}
+}
+
+func TestResolveFileEndpointCallerCanceledDuringComparison(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	primary := &ssh.Client{}
+	dedicatedClient := &ssh.Client{}
+	release := make(chan struct{})
+	defer close(release)
+	probe := &fakeEndpointRemote{
+		cwd: "/home/user",
+		openFn: func(string) (io.ReadCloser, error) {
+			cancel()
+			<-release
+			return nil, os.ErrNotExist
+		},
+	}
+	dedicated := &fakeEndpointRemote{
+		cwd: "/home/user",
+		openFn: func(string) (io.ReadCloser, error) {
+			<-release
+			return nil, os.ErrNotExist
+		},
+	}
+	open := func(_ context.Context, c *ssh.Client) (sftpclient.Remote, error) {
+		if c == primary {
+			return probe, nil
+		}
+		return dedicated, nil
+	}
+	_, _, _, _, err := resolveFileEndpointWithIdentity(ctx, open, primary, dedicatedClient, dedicated)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if !probe.closed || !dedicated.closed {
+		t.Fatalf("expected both probe and dedicated closed on caller cancel, got probe=%v dedicated=%v", probe.closed, dedicated.closed)
+	}
+}
+
+func TestRemotesShareEndpointIdentityWithinDedicatedStallPrefersPrimary(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	healthyPrimary := &fakeEndpointRemote{
+		cwd: "/home/user",
+		files: map[string]string{
+			"/proc/sys/kernel/random/boot_id": "boot-p",
+			"/etc/machine-id":                 "machine-p",
+		},
+	}
+	stalledDedicated := &fakeEndpointRemote{
+		cwd: "/home/user",
+		openFn: func(string) (io.ReadCloser, error) {
+			<-release
+			return nil, os.ErrNotExist
+		},
+	}
+	start := time.Now()
+	same, idA, idB := remotesShareEndpointIdentityWithin(context.Background(), healthyPrimary, stalledDedicated, 40*time.Millisecond)
+	elapsed := time.Since(start)
+	if same || idA == "" || idB != "" {
+		t.Fatalf("expected same=false with primary id when dedicated stalls, got same=%v idA=%q idB=%q", same, idA, idB)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("expected timeout well under 1s, took %v", elapsed)
+	}
+}
+
+func TestReadRemoteHostIdentityWithinResetsStallOnProgress(t *testing.T) {
+	const step = 25 * time.Millisecond
+	files := map[string]string{
+		"/proc/sys/kernel/random/boot_id": "boot-slow\n",
+		"/etc/machine-id":                 "machine-slow\n",
+	}
+	stalled := &fakeEndpointRemote{
+		cwd: "/home/user",
+		openFn: func(path string) (io.ReadCloser, error) {
+			time.Sleep(step)
+			body, ok := files[path]
+			if !ok {
+				return nil, os.ErrNotExist
+			}
+			return &slowIdentityFile{data: []byte(body), delay: step}, nil
+		},
+	}
+	id, ok := readRemoteHostIdentityWithin(context.Background(), stalled, 65*time.Millisecond)
+	if !ok || id == "" {
+		t.Fatalf("expected identity from a slow link that keeps answering, got id=%q ok=%v", id, ok)
+	}
+}
+
+// TestReadRemoteHostIdentityProbesOneFileAtATime pins the identity probe to one
+// outstanding SFTP request: some bastion SFTP proxies stop answering when a
+// client opens several identity files at once, which leaves the file panel at
+// "Loading remote files" forever (#4098).
+func TestReadRemoteHostIdentityProbesOneFileAtATime(t *testing.T) {
+	files := map[string]string{
+		"/proc/sys/kernel/random/boot_id": "boot-serial\n",
+		"/etc/machine-id":                 "machine-serial\n",
+	}
+	var active, maxActive atomic.Int32
+	remote := &fakeEndpointRemote{
+		cwd: "/home/user",
+		openFn: func(path string) (io.ReadCloser, error) {
+			n := active.Add(1)
+			defer active.Add(-1)
+			for {
+				seen := maxActive.Load()
+				if n <= seen || maxActive.CompareAndSwap(seen, n) {
+					break
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+			body, ok := files[path]
+			if !ok {
+				return nil, os.ErrNotExist
+			}
+			return io.NopCloser(strings.NewReader(body)), nil
+		},
+	}
+	id, ok := readRemoteHostIdentityWithin(context.Background(), remote, time.Second)
+	if !ok || id == "" {
+		t.Fatalf("expected identity from serial probe, got id=%q ok=%v", id, ok)
+	}
+	if got := maxActive.Load(); got != 1 {
+		t.Fatalf("identity probe kept %d SFTP requests in flight, want 1", got)
+	}
+}
+
+type slowIdentityFile struct {
+	data  []byte
+	delay time.Duration
+	sent  bool
+}
+
+func (f *slowIdentityFile) Read(p []byte) (int, error) {
+	time.Sleep(f.delay)
+	if f.sent {
+		return 0, io.EOF
+	}
+	f.sent = true
+	n := copy(p, f.data)
+	if n == len(f.data) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func (f *slowIdentityFile) Close() error {
+	time.Sleep(f.delay)
+	return nil
 }

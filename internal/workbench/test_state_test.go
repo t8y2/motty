@@ -94,6 +94,11 @@ func newTestState(t testing.TB, options Options) *State {
 		// Nor the picture the developer last copied.
 		options.ClipboardImagePNG = func() ([]byte, error) { return nil, app.ErrNoImage }
 	}
+	if options.SetClipboardImage == nil {
+		// Nor may a test replace the picture the remote copied: the real
+		// clipboard belongs to the machine running the test.
+		options.SetClipboardImage = func([]byte) error { return nil }
+	}
 	if options.SetClipboardFiles == nil {
 		// Nor may a test replace them: the real clipboard belongs to the machine
 		// running the test.

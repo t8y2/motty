@@ -1,11 +1,12 @@
 package workbench
 
 import (
-	"runtime"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 
+	"motty/internal/ftpclient"
 	"motty/internal/i18n"
 	"motty/internal/serial"
 	"motty/internal/sshconn"
@@ -24,10 +25,14 @@ var hostProtocolUiHits = tree.Feature("host-protocol-ui")
 var (
 	hitDialogViaSSH               = tree.ID(hostProtocolUiHits, "dialog-via-ssh")
 	hitDialogClipboard            = tree.ID(hostProtocolUiHits, "dialog-clipboard")
+	hitDialogReadOnly             = tree.ID(hostProtocolUiHits, "dialog-read-only")
+	hitDialogShowLocalPointer     = tree.ID(hostProtocolUiHits, "dialog-show-local-pointer")
 	hitDialogConsole              = tree.ID(hostProtocolUiHits, "dialog-console")
 	hitDialogRemoteAudio          = tree.ID(hostProtocolUiHits, "dialog-remote-audio")
 	hitDialogMicrophone           = tree.ID(hostProtocolUiHits, "dialog-microphone")
 	hitDialogAllMonitors          = tree.ID(hostProtocolUiHits, "dialog-all-monitors")
+	hitDialogAllMonitorsHelp      = tree.ID(hostProtocolUiHits, "dialog-all-monitors-help")
+	hitDialogAutoFullscreen       = tree.ID(hostProtocolUiHits, "dialog-auto-fullscreen")
 	hitDialogStandardSecurity     = tree.ID(hostProtocolUiHits, "dialog-standard-security")
 	hitDialogStandardSecurityHelp = tree.ID(hostProtocolUiHits, "dialog-standard-security-help")
 	hitDialogSpiceTLS             = tree.ID(hostProtocolUiHits, "dialog-spice-tls")
@@ -57,6 +62,7 @@ var (
 	hitDialogBaud                 = tree.ID(hostProtocolUiHits, "dialog-baud")
 	hitDialogAlgorithms           = tree.ID(hostProtocolUiHits, "dialog-algorithms")
 	hitDialogSetEnv               = tree.ID(hostProtocolUiHits, "dialog-set-env")
+	hitDialogGlobalLogin          = tree.ID(hostProtocolUiHits, "dialog-global-login")
 	hitDialogLoginCommand         = tree.ID(hostProtocolUiHits, "dialog-login-command")
 	hitDialogLoginCommandPolicy   = tree.ID(hostProtocolUiHits, "dialog-login-command-policy")
 	hitDialogNotes                = tree.ID(hostProtocolUiHits, "dialog-notes")
@@ -105,14 +111,18 @@ const (
 	connectionRDP
 	connectionSPICE
 	connectionWSL
+	connectionLocal
 	connectionADB
 	connectionWeb
+	connectionFTP
 )
 
 func (kind hostConnectionType) protocol() hostProtocol {
 	switch kind {
 	case connectionMosh, connectionET, connectionSSH:
 		return protocolSSH
+	case connectionFTP:
+		return protocolFTP
 	case connectionTelnet:
 		return protocolTelnet
 	case connectionSerial:
@@ -125,6 +135,8 @@ func (kind hostConnectionType) protocol() hostProtocol {
 		return protocolSPICE
 	case connectionWSL:
 		return protocolWSL
+	case connectionLocal:
+		return protocolLocal
 	case connectionADB:
 		return protocolADB
 	case connectionWeb:
@@ -150,6 +162,8 @@ func (kind hostConnectionType) quickConnectTarget() (hostProtocol, hostTerminal,
 	switch kind {
 	case connectionSSH, connectionMosh, connectionET:
 		return protocolSSH, kind.terminal(), true
+	case connectionFTP:
+		return protocolFTP, terminalSSH, true
 	case connectionTelnet:
 		return protocolTelnet, terminalSSH, true
 	case connectionVNC:
@@ -174,6 +188,8 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 		return connectionSSH
 	}
 	switch editor.protocol {
+	case protocolFTP:
+		return connectionFTP
 	case protocolTelnet:
 		return connectionTelnet
 	case protocolSerial:
@@ -186,6 +202,8 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 		return connectionSPICE
 	case protocolWSL:
 		return connectionWSL
+	case protocolLocal:
+		return connectionLocal
 	case protocolADB:
 		return connectionADB
 	case protocolWeb:
@@ -194,19 +212,23 @@ func (editor *hostEditor) connectionType() hostConnectionType {
 	return connectionSSH
 }
 
+// hostConnectionChoices are the connection types the host dialog offers, in
+// the order its chooser lists them.
+var hostConnectionChoices = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionMosh, connectionET, connectionWeb, connectionFTP, connectionLocal, connectionWSL}
+
 // The segmented choices of the host form. Each is a Choice of the form's own
 // page, declared at the row its layout reserved.
 var (
-	hostConnectionChoices  = [...]hostConnectionType{connectionSSH, connectionTelnet, connectionSerial, connectionVNC, connectionRDP, connectionSPICE, connectionADB, connectionMosh, connectionET, connectionWeb, connectionWSL}
 	hostFlowChoices        = [...]serial.Flow{serial.FlowNone, serial.FlowHardware, serial.FlowSoftware}
 	hostBackspaceChoices   = [...]backspaceKey{backspaceDEL, backspaceCtrlH}
 	hostEnterChoices       = [...]bool{false, true}
 	hostAlgoChoices        = [...]algoMode{algoDefault, algoCompatible, algoCustom}
+	hostSixelChoices       = [...]hostSixelMode{hostSixelDefault, hostSixelOn, hostSixelOff}
 	hostLoginPolicyChoices = [...]loginFailurePolicy{loginFailureStop, loginFailureContinue}
 )
 
-// hostConnectionChoiceLabel names one connection type as the form's choice
-// shows it.
+// hostConnectionChoiceLabel names one connection type as the form, the type
+// chooser and the host filter show it.
 func (state *State) hostConnectionChoiceLabel(kind hostConnectionType) string {
 	switch kind {
 	case connectionAll:
@@ -224,6 +246,8 @@ func (state *State) hostConnectionChoiceLabel(kind hostConnectionType) string {
 // hostProtocolChoiceLabel names one protocol as the form's choice shows it.
 func (state *State) hostProtocolChoiceLabel(protocol hostProtocol) string {
 	switch protocol {
+	case protocolFTP:
+		return state.messages.Tools.ProtocolFTP
 	case protocolTelnet:
 		return state.messages.Tools.ProtocolTelnet
 	case protocolSerial:
@@ -238,6 +262,8 @@ func (state *State) hostProtocolChoiceLabel(protocol hostProtocol) string {
 		return state.messages.Tools.ProtocolADB
 	case protocolWSL:
 		return "WSL"
+	case protocolLocal:
+		return state.messages.Tools.ProtocolLocal
 	case protocolWeb:
 		return state.messages.Tools.ProtocolWeb
 	default:
@@ -278,6 +304,17 @@ func (state *State) hostAlgoChoiceLabel(mode algoMode) string {
 	}
 }
 
+func (state *State) hostSixelChoiceLabel(mode hostSixelMode) string {
+	switch mode {
+	case hostSixelOn:
+		return state.messages.HostSixelOn
+	case hostSixelOff:
+		return state.messages.HostSixelOff
+	default:
+		return state.messages.HostSixelDefault
+	}
+}
+
 // hostLoginPolicyChoiceLabel names one post-login failure policy as the form's choice shows it.
 func (state *State) hostLoginPolicyChoiceLabel(policy loginFailurePolicy) string {
 	switch policy {
@@ -286,29 +323,6 @@ func (state *State) hostLoginPolicyChoiceLabel(policy loginFailurePolicy) string
 	default:
 		return state.messages.Tools.LoginCommandStopOnError
 	}
-}
-
-// declareHostProtocolChoice declares the connection-type choice in the form's
-// page at the slot the body reserved for it. It writes editor.connection; a
-// change maps that to the protocol and terminal transport the form then shows,
-// and applyProtocol is what follows a real protocol change.
-func (state *State) declareHostProtocolChoice() ui.Box {
-	editor := &state.editor
-	editor.connectionBefore = editor.connectionType()
-	editor.connection = editor.connectionBefore
-	choices := hostConnectionChoices[:]
-	if runtime.GOOS != "windows" && editor.protocol != protocolWSL {
-		choices = choices[:len(choices)-1]
-	}
-	choice := ui.Choice(&editor.connection, choices, state.hostConnectionChoiceLabel).Fill()
-	if choice.Changed() {
-		editor.applyConnection(editor.connectionBefore)
-		if editor.protocol == protocolWSL {
-			ui.After(state.listWSLDistros)
-		}
-		state.dialogError = ""
-	}
-	return choice
 }
 
 // declareHostFlowChoice declares the serial flow-control choice in the form's
@@ -361,6 +375,8 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 		switch editor.protocol {
 		case protocolWSL:
 			state.declareWSLEndpoint(slots, rowHeight)
+		case protocolLocal:
+			state.declareLocalHostEndpoint(slots, rowHeight)
 		case protocolSerial:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
@@ -379,13 +395,38 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 			// the line settings rather than sharing one with them, where its
 			// labels would be cut.
 			slots.third = ui.Slot().Height(rowHeight)
-		case protocolTelnet:
+		case protocolTelnet, protocolFTP:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
 				state.declareHostTextField(slots.address, &form.fieldAddress, hitDialogAddress, &editor.address, m.FieldAddress, m.FieldAddressPlaceholder, false, rowHeight)
 				slots.third = ui.Slot().Width(hostPortWidth).Shrink(0)
 				state.declareHostTextField(slots.third, &form.fieldPort, hitDialogPort, &editor.port, m.FieldPort, "", false, rowHeight)
 			})
+			ui.Row().Height(rowHeight).Gap(8).Children(func() {
+				slots.second = ui.Slot().Grow(1)
+				state.declareHostTextField(slots.second, &form.fieldUser, hitDialogUser, &editor.user, m.FieldUser, state.hostUserHint(m.FieldUserPlaceholder), false, rowHeight)
+				slots.password = ui.Slot().Grow(1)
+				state.declareHostPasswordField(slots.password, m.FieldPassword)
+			})
+			if editor.protocol == protocolFTP {
+				old := editor.defaultPortText(protocolFTP)
+				choice := hostFormChoice(tools.FTPEncryption, rowHeight, &editor.ftpMode, []ftpclient.TLSMode{ftpclient.TLSRequired, ftpclient.TLSImplicit, ftpclient.TLSOff}, func(mode ftpclient.TLSMode) string {
+					switch mode {
+					case ftpclient.TLSImplicit:
+						return tools.FTPImplicit
+					case ftpclient.TLSOff:
+						return tools.FTPPlain
+					}
+					return tools.FTPExplicit
+				})
+				if choice.Changed() && (editor.value(fieldPort) == old || editor.value(fieldPort) == "") {
+					editor.port = text.Editor{}
+					editor.port.Insert(editor.defaultPortText(protocolFTP))
+				}
+				if editor.ftpMode == ftpclient.TLSOff {
+					ui.Text(tools.FTPPlaintext).Color(ui.PageTheme().Warning).Height(24)
+				}
+			}
 		case protocolWeb:
 			ui.Row().Height(rowHeight).Gap(8).Children(func() {
 				slots.address = ui.Slot().Grow(1)
@@ -439,9 +480,13 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 				if editor.auth == authPrivateKey {
 					slots.identity = ui.Slot().Grow(1)
 				} else if editor.auth.usesPassword() {
-					// Widen the password field so the English placeholder fits.
+					// Leave room for the empty-field warning between the two icons.
 					slots.authentication.Grow(0.75)
 					slots.password = ui.Slot().Grow(1.25)
+					if state.language == i18n.Russian {
+						slots.second.Grow(0.85)
+						slots.password.Grow(1.4)
+					}
 					state.declareHostPasswordField(slots.password, m.FieldPassword)
 				}
 			})
@@ -522,6 +567,16 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 func (state *State) declareHostTextField(parent ui.Box, field *dialogField, id gfx.ID, editor *text.Editor, label, placeholder string, secret bool, height float32) {
 	parent.Children(func() {
 		field.declare(state, editor, dialogFieldSpec{ID: id, Label: label, Placeholder: placeholder, Secret: secret, Height: height})
+	})
+	state.editor.form.body.addField(id, field)
+}
+
+// declareHostPathField is declareHostTextField for a field that holds a path: the
+// keyboard's entry into it selects the whole path, so the paste that follows
+// replaces it (#3549, ui.SelectAllOnFocus).
+func (state *State) declareHostPathField(parent ui.Box, field *dialogField, id gfx.ID, editor *text.Editor, label, placeholder string, height float32) {
+	parent.Children(func() {
+		field.declare(state, editor, dialogFieldSpec{ID: id, Label: label, Placeholder: placeholder, Path: true, Height: height})
 	})
 	state.editor.form.body.addField(id, field)
 }
@@ -737,12 +792,14 @@ func (state *State) paintHostEndpointRows(canvas *gfx.Canvas) {
 	m, editor := state.messages, &state.editor
 	otp := &editor.form.body.otp
 	if otp.header.Valid() {
-		state.paintHostSectionHeader(canvas, hitDialogOTPSection, otp.header, otp.icon, otp.scan.Valid())
+		state.paintHostSectionHeader(canvas, hitDialogOTPSection, otp.header, otp.icon, editor.form.sections.otp)
 	}
-	if otp.appendHelp.Valid() {
+	if otp.appendHelp.Valid() && editor.otpOpen {
+		canvas.Clip(otp.rows.Rect())
 		state.paintHelpIcon(canvas, hitDialogAppendTOTPHelp, m.Tools.AppendTOTPNote, otp.appendHelp.Rect())
+		canvas.Unclip()
 	}
-	if otp.scan.Valid() {
+	if otp.scan.Valid() && (!otp.header.Valid() || editor.otpOpen) {
 		state.paintOTPRows()
 	}
 	slots := &editor.form.body.endpointSlots
@@ -760,6 +817,8 @@ func (state *State) paintHostEndpointRows(canvas *gfx.Canvas) {
 		} else if editor.auth.usesPassword() {
 			state.paintHostPasswordWithCredential(canvas, password, m.FieldPassword, state.hostPasswordHint())
 		}
+	case protocolTelnet, protocolFTP:
+		state.paintHostPasswordWithCredential(canvas, password, m.FieldPassword, state.hostPasswordHint())
 	case protocolVNC:
 		state.paintHostPasswordWithCredential(canvas, password, m.FieldVNCPassword, state.hostPasswordHint())
 	case protocolRDP, protocolSPICE:
@@ -799,7 +858,14 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 			editor.viaSSH = !editor.viaSSH
 		}
 	case id == hitDialogClipboard:
+		if editor.protocol == protocolVNC && editor.readOnly {
+			return true
+		}
 		editor.clipboard = !editor.clipboard
+	case id == hitDialogReadOnly && editor.protocol == protocolVNC:
+		editor.readOnly = !editor.readOnly
+	case id == hitDialogShowLocalPointer && editor.protocol == protocolVNC:
+		editor.showLocalPointer = !editor.showLocalPointer
 	case id == hitDialogChromeless:
 		editor.chromeless = !editor.chromeless
 	case id == hitDialogSpiceTLS && editor.protocol == protocolSPICE:
@@ -814,6 +880,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.microphone = !editor.microphone
 	case id == hitDialogAllMonitors:
 		editor.allMonitors = !editor.allMonitors
+	case id == hitDialogAutoFullscreen:
+		editor.autoFullscreen = !editor.autoFullscreen
 	case id == hitSharedFolderBrowse && editor.protocol == protocolRDP:
 		state.chooseSharedFolder()
 		return true
@@ -875,6 +943,8 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.noShellIntegration = !editor.noShellIntegration
 	case id == hitDialogAutoRecord:
 		editor.autoRecord, editor.sshOverrides.autoRecord = !editor.autoRecord, true
+	case id == hitDialogGlobalLogin:
+		editor.skipGlobalLogin = !editor.skipGlobalLogin
 	case id == hitDialogLoginCommandPolicy:
 		if editor.loginFailurePolicy == loginFailureStop {
 			editor.loginFailurePolicy = loginFailureContinue
@@ -916,17 +986,19 @@ const hostPortWidth = 84
 // hostEndpointRows is how many labelled rows the endpoint block of the form
 // takes: the address with the port and, under it, the credentials. A serial
 // port takes three (its device, its line, and the flow control beside the
-// Backspace key) and Telnet two: it has no credentials in the form, only the
-// Backspace key under its address.
+// Backspace key) and Telnet three: its address, its login, and the Backspace
+// key under them.
 func (state *State) hostEndpointRows() int {
 	switch state.editor.protocol {
 	case protocolSerial:
 		return 3
-	case protocolTelnet:
-		return 2
+	case protocolTelnet, protocolFTP:
+		return 3
 	case protocolADB:
 		return 3
 	case protocolWeb:
+		return 1
+	case protocolLocal:
 		return 1
 	case protocolSSH:
 		rows := 2
@@ -968,21 +1040,21 @@ const hostNotesAreaHeight = loginCommandAreaHeight
 // The fixed rows are Label/Color, Group/Tags, the Icon row (which carries the
 // file transfer mode and, on a protocol with a shell, the encoding), and the
 // multiline Notes field.
-func (state *State) hostFormHeight() float32 {
-	height := float32(2+44+3*hostFormRowHeight) + state.hostEndpointHeight() + state.editor.loginStepsHeight() + hostNotesAreaHeight + state.hostDialogExtra()
-	if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL && state.editor.protocol != protocolADB && state.editor.protocol != protocolWeb {
+func (state *State) hostFormHeight(sections hostSections) float32 {
+	height := float32(2+44+3*hostFormRowHeight) + state.hostEndpointHeight(sections.otp) + state.editor.loginStepsHeight() + hostNotesAreaHeight + state.hostDialogExtra(sections)
+	if state.editor.protocol != protocolSerial && state.editor.protocol != protocolWSL && state.editor.protocol != protocolLocal && state.editor.protocol != protocolADB && state.editor.protocol != protocolWeb {
 		height += hostFormRowHeight
 	}
 	if state.editor.protocol == protocolSSH {
 		// The terminal transport choice (with its hint when mosh is chosen)
-		// sits under the protocol choice.
+		// sits under the connection-type entry.
 		if state.editor.bootTerminal() {
 			height += 36
 		}
 	}
-	if state.editor.protocol == protocolSSH || state.editor.protocol == protocolVNC || state.editor.protocol == protocolRDP || state.editor.protocol == protocolSPICE {
-		// The jump route row sits under the proxy row: SSH hosts and remote
-		// desktops are both reached through one.
+	if state.editor.protocol == protocolSSH || state.editor.protocol == protocolVNC || state.editor.protocol == protocolRDP || state.editor.protocol == protocolSPICE || state.editor.protocol == protocolWeb {
+		// The jump route row sits under the proxy row: SSH hosts, remote
+		// desktops and web links are all reached through one.
 		height += hostFormRowHeight
 	}
 	if state.hostErrorInBody() {
@@ -1044,17 +1116,20 @@ func (state *State) sshAdvancedRowsHeight() float32 {
 	if state.editor.algoMode == algoCustom {
 		rows++
 	}
-	height := rows*hostFormRowHeight + loginCommandAreaHeight + hostFormRowHeight + state.sshSwitchRowsHeight()
+	height := (rows+3)*hostFormRowHeight + loginCommandAreaHeight + state.sshSwitchRowsHeight()
 	if state.editor.algoMode == algoCustom {
 		height += state.editor.form.algoPicker.height()
 	}
 	if !state.editor.bootTerminal() {
 		height += loginCommandAreaHeight // SetEnv above the keyboard choices
+		if state.showGlobalLoginChoice() {
+			height += dialogCheckHeight + 12
+		}
 	}
 	if state.editor.loginPasswordShown() {
 		height += hostFormRowHeight
 	}
-	if state.editor.loginPromptShown() {
+	if state.hostLoginPromptShown() {
 		height += hostFormRowHeight
 	}
 	return height
@@ -1082,25 +1157,28 @@ func (state *State) idleAdvancedRowsHeight() float32 {
 
 // advancedSectionHeight is the room of a terminal host's Advanced section: its
 // row alone while closed, and open the protocol's rows plus the idle keepalive.
-func (state *State) advancedSectionHeight() float32 {
-	if !state.editor.advancedOpen {
+func (state *State) advancedSectionHeight(progress float32) float32 {
+	if progress == 0 {
 		return advancedHeaderHeight
 	}
 	if state.editor.protocol == protocolWSL {
-		return advancedHeaderHeight + 2*hostFormRowHeight + 64 + dialogCheckHeight + 6
+		return advancedHeaderHeight + progress*(2*hostFormRowHeight+64+dialogCheckHeight+6)
 	}
-	return advancedHeaderHeight + hostFormRowHeight + state.sshAdvancedRowsHeight() + state.idleAdvancedRowsHeight()
+	if state.editor.protocol == protocolLocal {
+		return advancedHeaderHeight + progress*(2*hostFormRowHeight+2*dialogCheckHeight+18)
+	}
+	return advancedHeaderHeight + progress*(hostFormRowHeight+state.sshAdvancedRowsHeight()+state.idleAdvancedRowsHeight())
 }
 
 // hostDialogExtra is the height the protocol-specific rows add to the host dialog.
-func (state *State) hostDialogExtra() float32 {
+func (state *State) hostDialogExtra(sections hostSections) float32 {
 	if state.editor.protocol == protocolVNC || state.editor.protocol == protocolRDP || state.editor.protocol == protocolSPICE {
 		return state.desktopRowsHeight()
 	}
-	if !idleKeepAliveProtocol(state.editor.protocol) && state.editor.protocol != protocolWSL {
+	if !idleKeepAliveProtocol(state.editor.protocol) && state.editor.protocol != protocolWSL && state.editor.protocol != protocolLocal {
 		return 0
 	}
-	return state.advancedSectionHeight() + state.startFoldersHeight()
+	return state.advancedSectionHeight(sections.advanced) + state.startFoldersHeight(sections.folders)
 }
 
 // otpButtonsRow is the room of the second row of the one-time code secret: the
@@ -1115,15 +1193,18 @@ const (
 	passwordTOTPRowHeight = passwordTOTPAbove + dialogCheckHeight + passwordTOTPBelow
 )
 
-func (state *State) hostEndpointHeight() float32 {
+func (state *State) hostEndpointHeight(otp float32) float32 {
 	height := float32(state.hostEndpointRows() * hostFormRowHeight)
+	if state.editor.protocol == protocolFTP && state.editor.ftpMode == ftpclient.TLSOff {
+		height += 24
+	}
 	switch state.editor.protocol {
 	case protocolSSH:
 		height += advancedHeaderHeight
-		if state.editor.otpOpen {
-			height += otpFieldHeight + otpButtonsRow
+		if otp > 0 {
+			height += otp * (otpFieldHeight + otpButtonsRow)
 			if state.editor.auth.usesPassword() {
-				height += passwordTOTPRowHeight
+				height += otp * passwordTOTPRowHeight
 			}
 		}
 	case protocolRDP:
@@ -1139,13 +1220,12 @@ func (state *State) declareSSHOTPRows() {
 	editor, m := &state.editor, state.messages.Tools
 	b := &editor.form.body.otp
 	b.header, b.icon = state.declareHostSectionHeader(hitDialogOTPSection, m.OTPSection, editor.otpOpen)
-	if !editor.otpOpen {
-		return
-	}
-	state.declareHostOTPRows()
-	if editor.auth.usesPassword() {
-		_, b.appendHelp = state.declareDialogCheckHelp(hitDialogAppendTOTP, m.AppendTOTP, editor.appendTOTP, passwordTOTPAbove, passwordTOTPBelow)
-	}
+	b.rows = state.declareHostSectionRows(editor.otpOpen, editor.form.sections.otp, func() {
+		state.declareHostOTPRows()
+		if editor.auth.usesPassword() {
+			_, b.appendHelp = state.declareDialogCheckHelp(hitDialogAppendTOTP, m.AppendTOTP, editor.appendTOTP, passwordTOTPAbove, passwordTOTPBelow)
+		}
+	})
 }
 
 func (state *State) declarePasswordTOTP() {
@@ -1176,19 +1256,17 @@ func (state *State) paintAdvancedSection(canvas *gfx.Canvas) {
 	form := &state.editor.form
 	open := form.layoutAdvancedOpen
 	b := &form.body
-	state.paintHostSectionHeader(canvas, hitDialogAdvanced, b.advancedHeader, b.advancedHeaderIcon, open)
-	if open && form.layoutProtocol == protocolSSH {
+	state.paintHostSectionHeader(canvas, hitDialogAdvanced, b.advancedHeader, b.advancedHeaderIcon, form.sections.advanced)
+	if open && form.layoutProtocol == protocolSSH && b.advancedRows.Valid() {
+		canvas.Clip(b.advancedRows.Rect())
 		state.paintAlgorithmRows(canvas)
+		canvas.Unclip()
 	}
 }
 
-func (state *State) paintHostSectionHeader(canvas *gfx.Canvas, id gfx.ID, header, icon ui.Box, open bool) {
+func (state *State) paintHostSectionHeader(canvas *gfx.Canvas, id gfx.ID, header, icon ui.Box, progress float32) {
 	state.rememberHostControl(id, header.Rect())
-	chevron := iconChevronRight
-	if open {
-		chevron = iconChevronDown
-	}
-	paintIcon(canvas, uint8(chevron), icon.Rect(), state.pal.muted)
+	canvas.DrawIconTransformed(lucideIcons[iconChevronRight], icon.Rect(), state.pal.muted, gfx.IconTransform{Rotate: progress * math.Pi / 2})
 }
 
 // The desktop switches and the SSH algorithm rows are slots of the host form's
@@ -1200,8 +1278,8 @@ const (
 
 // hostVNCRowsBody is where the desktop switches' body put each checkbox row.
 type hostVNCRowsBody struct {
-	standardSecurityHelp, tlsOnlyHelp, legacyTLSHelp, rawNTLMHelp, h264Help ui.Box
-	sharedBrowse                                                            ui.Box
+	standardSecurityHelp, tlsOnlyHelp, legacyTLSHelp, rawNTLMHelp, h264Help, allMonitorsHelp ui.Box
+	sharedBrowse                                                                             ui.Box
 }
 
 // hostAlgoRowsBody is where the SSH algorithm rows put each control.
@@ -1211,6 +1289,7 @@ type hostAlgoRowsBody struct {
 }
 
 type hostOTPRowsBody struct {
+	rows                     ui.Box
 	header, icon, appendHelp ui.Box
 	scan, paste, remove      ui.Box
 }
@@ -1253,6 +1332,9 @@ func (state *State) declareHostAlgoRows() {
 			state.declareHostTextField(b.custom, &form.fieldAlgoCustom, hitDialogAlgorithms, &editor.algorithms, m.AlgoCustomField, m.AlgoCustomPlaceholder, false, rowHeight)
 			state.declareHostAlgorithmPicker()
 		}
+		if state.showGlobalLoginChoice() {
+			state.declareDialogCheck(hitDialogGlobalLogin, m.UseGlobalLogin, !editor.skipGlobalLogin, 4, 8)
+		}
 		b.login = ui.Slot().Height(loginCommandAreaHeight)
 		state.declareHostTextAreaField(b.login, &form.fieldLoginCommand, hitDialogLoginCommand, &editor.loginCommand, m.LoginCommandField, m.LoginCommandPlaceholder, loginCommandAreaHeight)
 		if form.loginPromptLayout {
@@ -1287,6 +1369,21 @@ func (state *State) declareHostAlgoRows() {
 			})
 		} else {
 			state.declareHostEnterKey()
+		}
+		hostFormChoice(state.messages.FieldContainerTool, rowHeight, &editor.containerTool, hostContainerTools(editor.system), func(tool string) string {
+			switch tool {
+			case "":
+				return state.messages.IconAuto
+			case "docker":
+				return "Docker"
+			case "podman":
+				return "Podman"
+			}
+			return tool
+		})
+		choice := hostFormChoice(state.messages.HostSixel, rowHeight, &editor.sixelMode, hostSixelChoices[:], state.hostSixelChoiceLabel)
+		if choice.Changed() {
+			state.dialogError = ""
 		}
 		state.declareDialogCheck(hitDialogForwardX11, m.X11Forward, editor.forwardX11, 4, 0)
 		state.declareDialogCheck(hitDialogAgentForward, m.AgentForward, editor.agentForward, 12, 0)
@@ -1365,6 +1462,10 @@ func (state *State) declareHostEnterKey() {
 // vncRowsHeight is the room of the three switches every remote desktop host has.
 const vncRowsHeight = 4 + 20 + (12 + 20) + (12 + 20) + 16
 
+// vncFormRowsHeight is vncRowsHeight plus the two switches only a VNC host
+// has: read-only mode and showing the local pointer.
+const vncFormRowsHeight = vncRowsHeight + 2*(12+20)
+
 // spiceRowsHeight is the room of the SPICE switches: the three every remote
 // desktop host has, plus Use TLS.
 const spiceRowsHeight = vncRowsHeight + (12 + 20)
@@ -1388,7 +1489,8 @@ var rdpSwitches = [...]rdpSwitch{
 	{hitDialogRemoteAudio, func(m i18n.DesktopMessages) string { return m.RemoteAudio }, func(e *hostEditor) bool { return !e.noAudio }, nil},
 	{hitDialogH264, func(m i18n.DesktopMessages) string { return m.H264 }, func(e *hostEditor) bool { return !e.noH264 }, func(b *hostVNCRowsBody) *ui.Box { return &b.h264Help }},
 	{hitDialogMicrophone, func(m i18n.DesktopMessages) string { return m.Microphone }, func(e *hostEditor) bool { return e.microphone }, nil},
-	{hitDialogAllMonitors, func(m i18n.DesktopMessages) string { return m.AllMonitors }, func(e *hostEditor) bool { return e.allMonitors }, nil},
+	{hitDialogAllMonitors, func(m i18n.DesktopMessages) string { return m.AllMonitors }, func(e *hostEditor) bool { return e.allMonitors }, func(b *hostVNCRowsBody) *ui.Box { return &b.allMonitorsHelp }},
+	{hitDialogAutoFullscreen, func(m i18n.DesktopMessages) string { return m.FullscreenOnConnect }, func(e *hostEditor) bool { return e.autoFullscreen }, nil},
 	{},
 	{hitDialogTLSOnly, func(m i18n.DesktopMessages) string { return m.TLSOnly }, func(e *hostEditor) bool { return e.tlsOnly }, func(b *hostVNCRowsBody) *ui.Box { return &b.tlsOnlyHelp }},
 	{hitDialogRawNTLM, func(m i18n.DesktopMessages) string { return m.RawNTLM }, func(e *hostEditor) bool { return e.rawNTLM }, func(b *hostVNCRowsBody) *ui.Box { return &b.rawNTLMHelp }},
@@ -1418,7 +1520,7 @@ func (state *State) desktopRowsHeight() float32 {
 	if state.editor.protocol == protocolSPICE {
 		return spiceRowsHeight
 	}
-	return vncRowsHeight + desktopQualityRowsHeight(protocolVNC)
+	return vncFormRowsHeight + desktopQualityRowsHeight(protocolVNC)
 }
 
 // paintVNCRows paints the switches of a VNC or RDP host in the slots the host
@@ -1441,6 +1543,7 @@ func (state *State) paintVNCRows(canvas *gfx.Canvas) {
 		if b.h264Help.Valid() {
 			state.paintHelpIcon(canvas, hitDialogH264Help, m.H264Note, b.h264Help.Rect())
 		}
+		state.paintHelpIcon(canvas, hitDialogAllMonitorsHelp, m.AllMonitorsNote, b.allMonitorsHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogRawNTLMHelp, m.RawNTLMNote, b.rawNTLMHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogLegacyTLSHelp, m.LegacyTLSNote, b.legacyTLSHelp.Rect())
 		state.paintHelpIcon(canvas, hitDialogTLSOnlyHelp, m.TLSOnlyNote, b.tlsOnlyHelp.Rect())
@@ -1470,8 +1573,18 @@ func (state *State) declareHostVNCRows() {
 		} else {
 			state.declareDialogCheck(hitDialogViaSSH, viaLabel, editor.viaSSH, 4, 0)
 		}
-		state.declareDialogCheck(hitDialogClipboard, m.ShareClipboard, editor.clipboard, 12, 0)
+		if editor.protocol == protocolVNC {
+			state.declareDialogCheck(hitDialogReadOnly, m.ReadOnly, editor.readOnly, 12, 0)
+		}
+		if editor.protocol == protocolVNC && editor.readOnly {
+			state.declareDialogCheckDisabled(hitDialogClipboard, m.ShareClipboard, false, 12, 0)
+		} else {
+			state.declareDialogCheck(hitDialogClipboard, m.ShareClipboard, editor.clipboard, 12, 0)
+		}
 		state.declareDialogCheck(hitDialogChromeless, m.HideBars, editor.chromeless, 12, 0)
+		if editor.protocol == protocolVNC {
+			state.declareDialogCheck(hitDialogShowLocalPointer, m.ShowLocalPointer, editor.showLocalPointer, 12, 0)
+		}
 		if editor.protocol == protocolSPICE {
 			state.declareDialogCheck(hitDialogSpiceTLS, m.SpiceTLS, editor.spiceTLS, 12, 0)
 		}
@@ -1501,4 +1614,12 @@ func (state *State) declareHostVNCRows() {
 			state.declareDesktopQualityRows()
 		}
 	})
+}
+
+func hostContainerTools(system sshconn.RemoteSystem) []string {
+	tools := []string{"", "docker", "podman", "nerdctl", "crictl"}
+	if system == sshconn.SystemWindows {
+		return tools[:len(tools)-1]
+	}
+	return tools
 }

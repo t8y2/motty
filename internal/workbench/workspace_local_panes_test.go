@@ -1,13 +1,165 @@
 package workbench
 
 import (
+	"bytes"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"motty/internal/i18n"
 	layoutcore "motty/internal/workspace"
 )
+
+func TestWorkspaceTemplateRestoresLocalPaneDirectories(t *testing.T) {
+	state := &State{nextSessionID: 1, messages: i18n.For(i18n.English)}
+	state.localShellMenu.loaded = true
+	tab, panes := createEmptyWorkspace(t, state, 2)
+	root := realTempDir(t)
+	first, second := filepath.Join(root, "frontend app"), filepath.Join(root, "backend")
+	for i, dir := range []string{first, second} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		session := state.bindWorkspaceSession(tab, panes[i], localHost("Local"), "")
+		session.setStartDirectory(dir)
+	}
+	composition, err := state.workspaceSaveComposition(tab)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err := composition.template("Project", state.workspaceLayoutSpec(tab))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.templates = []WorkspaceTemplate{template}
+	state.sessions[0].setStartDirectory(second) // later navigation must not change the template
+
+	// Shared records must never carry this machine's folders.
+	entries, local, _, err := splitState(state.snapshot(), newConfigBase(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if bytes.Contains(entry.Payload, []byte(filepath.Base(first))) || bytes.Contains(entry.Payload, []byte(filepath.Base(second))) {
+			t.Fatalf("local directory in shared record %s", entry.Kind)
+		}
+	}
+	saved, _, err := joinState(entries, local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.restoreWorkspaceTemplates(saved)
+	if len(state.templates) != 1 {
+		t.Fatal("missing template after reload")
+	}
+	plan, err := state.workspaceTemplatePlan(state.templates[0])
+	if err != nil || len(plan.Hosts) != 2 {
+		t.Fatalf("launch plan: %v, %v", plan, err)
+	}
+	for i, want := range []string{first, second} {
+		host := plan.Hosts[i]
+		session := Session{host: host, HostID: host.ID}
+		plan.configurePane(&session, i)
+		if got := state.localConnection(&session, host).dir; got != want {
+			t.Errorf("pane %d starts in %q, want %q", i, got, want)
+		}
+	}
+}
+
+func TestWorkspaceTemplateDirectoryOrder(t *testing.T) {
+	state := &State{}
+	state.localShellMenu.loaded = true
+	local := workspaceLocalTerminalRef
+	template, err := NewWorkspaceTemplate("Project", []string{local, "missing", local}, DefaultWorkspaceLayout(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := realTempDir(t), realTempDir(t)
+	template.setLocalDirectory(0, first)
+	template.setLocalDirectory(2, second)
+	state.reorderWorkspaceTemplatePanes(&template, []int{3, 2, 1})
+	plan, err := state.workspaceTemplatePlan(template)
+	if err != nil || !slices.Equal(plan.localDirectories, []string{second, first}) {
+		t.Fatalf("partial launch after reorder: %v, %v", plan, err)
+	}
+	state.templates = []WorkspaceTemplate{template}
+	state.openWorkspaceDraftEdit(template.ID)
+	state.duplicateWorkspaceDraftItem(2)
+	state.workspaceDraftRemoveItem(0)
+	draft := &state.workspaceDraft
+	if got := draft.directories[local]; got != first || draft.directories[draft.order[2]] != first {
+		t.Fatalf("wrong directories after promoting a copy: %v", draft.directories)
+	}
+}
+
+func TestWorkspaceTemplateLocalDirectoryAfterHostMerge(t *testing.T) {
+	state := &State{}
+	local := workspaceLocalTerminalRef
+	template, err := NewWorkspaceTemplate("Project", []string{local, "ssh-old"}, DefaultWorkspaceLayout(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := realTempDir(t)
+	template.setLocalDirectory(0, dir)
+	var saved savedState
+	saved.saveWorkspaceTemplates([]WorkspaceTemplate{template})
+	merges := []hostMerge{{dropped: Host{CatalogID: "ssh-old"}, kept: Host{CatalogID: "ssh-kept"}}}
+	folded, err := state.foldMergedHosts(saved, merges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.restoreWorkspaceTemplates(folded)
+	if len(state.templates) != 1 || !slices.Equal(state.templates[0].HostIDs, []string{local, "ssh-kept"}) {
+		t.Fatalf("unexpected merged templates: %+v", state.templates)
+	}
+	if got := state.templates[0].localDirectories; !slices.Equal(got, []string{dir, ""}) {
+		t.Fatalf("local directories after host merge: %q", got)
+	}
+	if !slices.Equal(saved.WorkspaceDirectories[template.ID].HostIDs, template.HostIDs) {
+		t.Fatal("host merge mutated the original directory snapshot")
+	}
+
+	// A template edited on another device may now refer to an unrelated host.
+	saved.WorkspaceTemplates[0].HostIDs = []string{local, "ssh-other"}
+	folded, err = state.foldMergedHosts(saved, merges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.restoreWorkspaceTemplates(folded)
+	if state.templates[0].localDirectories != nil {
+		t.Fatal("host merge revived stale directories after a synced edit")
+	}
+}
+
+func TestWorkspaceTemplateStaleLocalDirectories(t *testing.T) {
+	state := &State{}
+	local := workspaceLocalTerminalRef
+	template, err := NewWorkspaceTemplate("Project", []string{local, local}, DefaultWorkspaceLayout(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	template.setLocalDirectory(0, realTempDir(t))
+	var saved savedState
+	saved.saveWorkspaceTemplates([]WorkspaceTemplate{template})
+	saved.WorkspaceDirectories[template.ID].Paths[0] = "relative"
+	state.restoreWorkspaceTemplates(saved)
+	if state.templates[0].localDirectories != nil {
+		t.Fatal("accepted a relative startup directory")
+	}
+	missing := filepath.Join(realTempDir(t), "missing")
+	saved.WorkspaceDirectories[template.ID].Paths[0] = missing
+	state.restoreWorkspaceTemplates(saved)
+	if got := localStartupDirectory(state.templates[0].localDirectories[0], ""); got != "" {
+		t.Fatalf("missing folder did not fall back: %q", got)
+	}
+	saved.WorkspaceTemplates[0].HostIDs = []string{"other", local}
+	state.restoreWorkspaceTemplates(saved)
+	if state.templates[0].localDirectories != nil {
+		t.Fatal("applied stale directories after a synced template edit")
+	}
+}
 
 func TestWorkspaceEditRepeatsLocalTerminals(t *testing.T) {
 	for _, tc := range []struct{ name, id string }{
@@ -177,13 +329,13 @@ func TestWorkspaceSaveTemporaryWithTelnet(t *testing.T) {
 			t.Fatal("bind session")
 		}
 	}
-	ids, _, err := state.workspaceSaveComposition(tab)
-	if err != nil || !slices.Equal(ids, hostCatalogIDs(state.hosts[:2])) {
-		t.Fatalf("temporary workspace: %v, %v", ids, err)
+	composition, err := state.workspaceSaveComposition(tab)
+	if err != nil || !slices.Equal(composition.hostIDs, hostCatalogIDs(state.hosts[:2])) {
+		t.Fatalf("temporary workspace: %v, %v", composition.hostIDs, err)
 	}
 	state.sessions[0].host = state.hosts[1]
 	state.sessions[0].HostID = state.hosts[1].ID
-	if _, _, err := state.workspaceSaveComposition(tab); err != ErrWorkspaceTemplateDupID {
+	if _, err := state.workspaceSaveComposition(tab); err != ErrWorkspaceTemplateDupID {
 		t.Fatalf("duplicate Telnet host: %v", err)
 	}
 }

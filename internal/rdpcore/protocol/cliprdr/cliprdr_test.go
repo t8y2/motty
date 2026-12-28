@@ -797,6 +797,32 @@ func TestHandlerFormatListCallback_WithImage(t *testing.T) {
 	}
 }
 
+func TestHandlerRemoteClipboardFormats(t *testing.T) {
+	h := NewHandler(func([]byte) error { return nil }, testLog)
+	if hasText, hasImage, hasFiles := h.RemoteClipboardFormats(); hasText || hasImage || hasFiles {
+		t.Fatalf("formats before any announcement = %v %v %v, want none", hasText, hasImage, hasFiles)
+	}
+	h.SetEnabled(false)
+	h.ProcessPDU(encodeFormatListShort([]FormatListEntry{
+		{FormatID: CFUnicodeText},
+		{FormatID: CFDIB},
+	}))
+	if hasText, hasImage, hasFiles := h.RemoteClipboardFormats(); !hasText || !hasImage || hasFiles {
+		t.Fatalf("formats while disabled = %v %v %v, want text and picture", hasText, hasImage, hasFiles)
+	}
+	h.ProcessPDU(encodeFormatListShort([]FormatListEntry{
+		{FormatID: formatIDFileGroupDescriptorW, FormatName: FormatFileGroupDescriptorW},
+		{FormatID: formatIDFileContents, FormatName: FormatFileContents},
+	}))
+	if hasText, hasImage, hasFiles := h.RemoteClipboardFormats(); hasText || hasImage || !hasFiles {
+		t.Fatalf("formats with files = %v %v %v, want files", hasText, hasImage, hasFiles)
+	}
+	h.ProcessPDU(encodeFormatListShort(nil))
+	if hasText, hasImage, hasFiles := h.RemoteClipboardFormats(); hasText || hasImage || hasFiles {
+		t.Fatalf("formats after clear = %v %v %v, want none", hasText, hasImage, hasFiles)
+	}
+}
+
 func TestHandlerRequestRemoteImage(t *testing.T) {
 	var sent [][]byte
 	h := NewHandler(func(data []byte) error {

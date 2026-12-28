@@ -65,3 +65,19 @@ func TestDeviceMonitorOverviewEndsAfterNetworkTile(t *testing.T) {
 		t.Fatalf("device overview height = %v, want %v", got, want)
 	}
 }
+
+func TestMonitorKeepsKernelThreadNames(t *testing.T) {
+	_, options := newWorld(t)
+	state := New(options)
+	t.Cleanup(state.Close)
+	view := &remoteStatsView{panel: monitorView{data: remotestats.Details{Processes: []remotestats.Process{
+		{PID: 16, Name: "ksoftirqd/0"},
+		{PID: 42, Name: "kworker/u16:2-events_unbound"},
+	}}}}
+	state.formatMonitor(view)
+	for i, want := range []string{"ksoftirqd/0", "kworker/u16:2-events_unbound"} {
+		if got := view.panel.procs[i].name; got != want {
+			t.Errorf("process %d is called %q, want %q", i, got, want)
+		}
+	}
+}

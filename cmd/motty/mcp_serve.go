@@ -99,10 +99,35 @@ func runMCPServe(args []string) int {
 	// alive holding motty.exe open; watchParent ends it with the client. Where
 	// the pipe closes by itself, watchParent does nothing.
 	defer watchParent(cancel)()
+	options.Reload = mcpReload(ctx, flags, options)
 	err := workbench.ServeAgentMCP(ctx, os.Stdin, os.Stdout, options)
 	if err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "motty mcp-serve:", err)
 		return 1
 	}
 	return 0
+}
+
+// mcpReloadArgs keeps every startup restriction, replacing only the host
+// selectors with the IDs they resolved to at the original launch. Func flags
+// can occur more than once and have no String representation.
+func mcpReloadArgs(flags *flag.FlagSet, options workbench.AgentOptions, hostIDs []string) []string {
+	args := []string{os.Args[0], "mcp-serve"}
+	flags.Visit(func(f *flag.Flag) {
+		var values []string
+		switch f.Name {
+		case "host":
+			values = hostIDs
+		case "allow-tool":
+			values = options.AllowedTools
+		case "transfer-root":
+			values = options.TransferRoots
+		default:
+			values = []string{f.Value.String()}
+		}
+		for _, value := range values {
+			args = append(args, "--"+f.Name+"="+value)
+		}
+	})
+	return args
 }

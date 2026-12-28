@@ -31,6 +31,7 @@ var (
 	hitLocalProxyClose         = tree.ID(localProxyHits, "close")
 	hitLocalProxyPort          = tree.ID(localProxyHits, "port")
 	hitLocalProxyStart         = tree.ID(localProxyHits, "start")
+	hitLocalProxyStartDocker   = tree.ID(localProxyHits, "start-docker-copy")
 	hitLocalProxyTest          = tree.ID(localProxyHits, "test")
 	hitLocalProxyStop          = tree.ID(localProxyHits, "stop")
 	hitLocalProxyEnableCopy    = tree.ID(localProxyHits, "enable-copy")
@@ -50,6 +51,7 @@ type localProxyUI struct {
 	docker      bool
 	more        bool
 	copyTarget  localProxyTarget
+	copyDocker  bool // the pending start should copy the Docker setup command
 	returnFocus gfx.ID
 	// topBody asks the next declaration to show the body from its top: the
 	// view or the extra section changed.
@@ -58,6 +60,7 @@ type localProxyUI struct {
 	bodyScroll         *ui.ScrollState
 	lastRemotePort     uint16
 	lastStopped        bool
+	restoreDocker      bool // the stopped tunnel's restore command must include Docker
 	copied             gfx.ID
 	copyError          string
 	copyErrorSelection ui.TextSelectionState // what the user selected of copyError, to copy it
@@ -165,26 +168,51 @@ func (state *State) clickLocalProxy(id gfx.ID) {
 	case hitLocalProxyStart:
 		if state.startLocalProxy() {
 			state.localProxyUI.copyTarget, _ = state.localProxyTarget(state.localProxySession())
+			state.localProxyUI.copyDocker = false
+		}
+	case hitLocalProxyStartDocker:
+		if port := state.localProxyCommandPort(); port != 0 {
+			target, _ := state.localProxyTarget(state.localProxySession())
+			if state.copyLocalProxyAndReturn(id, localProxyDockerConfigCommand(port), state.messages.LocalProxy.DockerSetupNotice) {
+				state.localProxyManager().MarkDockerConfigured(target)
+			}
+		} else if state.startLocalProxy() {
+			state.localProxyUI.copyTarget, _ = state.localProxyTarget(state.localProxySession())
+			state.localProxyUI.copyDocker = true
 		}
 	case hitLocalProxyTest:
 		if target, ok := state.localProxyTarget(state.localProxySession()); ok {
 			state.localProxyManager().Test(target)
 		}
 	case hitLocalProxyStop:
-		connected := state.localProxySnapshot(state.localProxySession()).Phase == localProxyConnected
+		snapshot := state.localProxySnapshot(state.localProxySession())
+		connected := snapshot.Phase == localProxyConnected
 		state.stopLocalProxy()
 		if connected {
-			state.copyLocalProxyAndReturn(id, localProxyDisableCommand(), state.messages.LocalProxy.StoppedNotice)
+			state.localProxyUI.restoreDocker = snapshot.DockerConfigured
+			notice := state.messages.LocalProxy.StoppedNotice
+			if snapshot.DockerConfigured {
+				notice = state.messages.LocalProxy.StoppedDockerNotice
+			}
+			state.copyLocalProxyAndReturn(id, localProxyRestoreCommand(snapshot.DockerConfigured), notice)
 		}
 	case hitLocalProxyEnableCopy:
 		if port := state.localProxyCommandPort(); port != 0 {
 			state.copyLocalProxyAndReturn(id, localProxyEnableCommand(port), state.messages.LocalProxy.SetupNotice)
 		}
 	case hitLocalProxyDisableCopy:
-		state.copyLocalProxyAndReturn(id, localProxyDisableCommand(), state.messages.LocalProxy.RestoreNotice)
+		docker := state.localProxyUI.restoreDocker || state.localProxySnapshot(state.localProxySession()).DockerConfigured
+		notice := state.messages.LocalProxy.RestoreNotice
+		if docker {
+			notice = state.messages.LocalProxy.RestoreDockerNotice
+		}
+		state.copyLocalProxyAndReturn(id, localProxyRestoreCommand(docker), notice)
 	case hitLocalProxyDockerConfig:
 		if port := state.localProxyCommandPort(); port != 0 {
-			state.copyLocalProxyText(id, localProxyDockerConfigCommand(port))
+			target, _ := state.localProxyTarget(state.localProxySession())
+			if state.copyLocalProxyText(id, localProxyDockerConfigCommand(port)) {
+				state.localProxyManager().MarkDockerConfigured(target)
+			}
 		}
 	case hitLocalProxyDockerRestore:
 		state.copyLocalProxyText(id, localProxyDockerRestoreCommand())
@@ -227,6 +255,7 @@ func (state *State) startLocalProxy() bool {
 	state.localProxyUI.copied = gfx.ID{}
 	state.localProxyUI.lastRemotePort = 0
 	state.localProxyUI.lastStopped = false
+	state.localProxyUI.restoreDocker = false
 	session.localProxy, _ = state.localProxyManager().Start(target, session.conn, port, session.localProxy)
 	state.joinLocalProxyUsers(target)
 	state.save()
@@ -249,21 +278,30 @@ func (state *State) finishLocalProxyStart() {
 	if snapshot.Phase == localProxyConnecting {
 		return
 	}
+	docker := state.localProxyUI.copyDocker
 	state.localProxyUI.copyTarget = localProxyTarget{}
+	state.localProxyUI.copyDocker = false
 	if snapshot.Phase == localProxyConnected {
+		if docker {
+			if state.copyLocalProxyAndReturn(hitLocalProxyStartDocker, localProxyDockerConfigCommand(snapshot.RemotePort), state.messages.LocalProxy.DockerSetupNotice) {
+				state.localProxyManager().MarkDockerConfigured(target)
+			}
+			return
+		}
 		state.copyLocalProxyAndReturn(hitLocalProxyEnableCopy, localProxyEnableCommand(snapshot.RemotePort), state.messages.LocalProxy.SetupNotice)
 	}
 }
 
-func (state *State) copyLocalProxyAndReturn(id gfx.ID, value, notice string) {
+func (state *State) copyLocalProxyAndReturn(id gfx.ID, value, notice string) bool {
 	if !state.copyLocalProxyText(id, value) {
-		return
+		return false
 	}
 	state.RevealSession(state.localProxyUI.session)
 	focus := state.activeTerminalFocusHit()
 	state.closeModal()
 	state.localProxyUI.returnFocus = focus
 	state.showActionInfo(state.messages.LocalProxy.Title, notice)
+	return true
 }
 
 func (state *State) paintLocalProxyFocus(canvas *gfx.Canvas) {
@@ -276,6 +314,7 @@ func (state *State) paintLocalProxyFocus(canvas *gfx.Canvas) {
 
 func (state *State) stopLocalProxy() {
 	state.localProxyUI.copyTarget = localProxyTarget{}
+	state.localProxyUI.copyDocker = false
 	session := state.localProxySession()
 	target, ok := state.localProxyTarget(session)
 	if !ok {
@@ -526,7 +565,10 @@ func (state *State) localProxyActions(snapshot localProxySnapshot) []components.
 				{ID: hitLocalProxyDisableCopy, Label: m.DisableCopy, Variant: components.ButtonPrimary},
 			}
 		}
-		return []components.ButtonAction{{ID: hitLocalProxyStart, Label: m.Start, Variant: components.ButtonPrimary}}
+		return []components.ButtonAction{
+			{ID: hitLocalProxyStartDocker, Label: m.StartDockerCopy, Variant: components.ButtonSecondary},
+			{ID: hitLocalProxyStart, Label: m.Start, Variant: components.ButtonPrimary},
+		}
 	}
 }
 
@@ -678,4 +720,11 @@ func localProxyDockerConfigCommand(port uint16) string {
 
 func localProxyDockerRestoreCommand() string {
 	return "sudo rm -f /etc/systemd/system/docker.service.d/motty-proxy.conf\nsudo systemctl daemon-reload && sudo systemctl restart docker"
+}
+
+func localProxyRestoreCommand(docker bool) string {
+	if docker {
+		return localProxyDisableCommand() + "\n" + localProxyDockerRestoreCommand()
+	}
+	return localProxyDisableCommand()
 }

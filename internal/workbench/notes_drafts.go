@@ -224,12 +224,6 @@ func (s *State) noteViewInput(n *notesUI, context app.TextInputContext, input *a
 			return app.TextStateOf(editor), nil
 		}
 		event.Apply(current)
-		if context.ID == hitNoteFind && s.activateNoteView(n) && !n.composing() {
-			n.editing.find.Update(n.body.String())
-			if n.editing.find.Seek(&n.body) {
-				n.code.Reveal(n.body.ByteOffset(n.body.Caret()))
-			}
-		}
 		n.captureNoteSelection()
 		s.invalidateNoteViews()
 		return app.TextStateOf(current), nil
@@ -256,7 +250,7 @@ func (s *State) NotesInput(context app.TextInputContext) *app.TextInput {
 		}
 		return input
 	}
-	if context.ID != hitNoteBody && context.ID != hitNoteTitle && context.ID != hitNoteTags && context.ID != hitNoteFind {
+	if context.ID != hitNoteBody && context.ID != hitNoteTitle && context.ID != hitNoteTags {
 		return nil
 	}
 	if s.noteExit != nil || !s.notesVisible() {
@@ -287,14 +281,14 @@ func (s *State) restoreNotes(list []savedNote, folders []savedNoteFolder) {
 			continue
 		}
 		var baseline *savedNote
-		for _, saved := range s.lastSaved.Notes {
+		for _, saved := range s.lastSaved().Notes {
 			if saved.ID == id {
 				value := s.normalizeNoteHosts(saved)
 				baseline = &value
 				break
 			}
 		}
-		dirty := d.changed() || s.hasSaved && (baseline == nil || string(mustNoteJSON(*baseline)) != string(mustNoteJSON(d.draft)))
+		dirty := d.changed() || s.hasSaved() && (baseline == nil || string(mustNoteJSON(*baseline)) != string(mustNoteJSON(d.draft)))
 		i := s.noteIndex(id)
 		if dirty && (i < 0 || s.notes.list[i].Body != d.draft.Body || noteRevision(s.notes.list[i]) != noteRevision(d.draft)) {
 			if baseline == nil && i < 0 {
