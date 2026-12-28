@@ -181,7 +181,11 @@ func (state *State) passwordWithTOTP(password, name string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	return password + secret.Code(state.options.WallNow()), true
+	code, err := secret.CodeWithError(state.options.WallNow())
+	if err != nil {
+		return "", false
+	}
+	return password + code, true
 }
 
 // noteOTPCommit records that the secret was stored or removed, after the vault

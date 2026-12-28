@@ -1,7 +1,9 @@
 package workbench
 
 import (
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -430,5 +432,39 @@ func TestAutofillTOTPWaitMoveTab(t *testing.T) {
 	target.Wake()
 	if got := target.sessions[0].term.shell.(*fakeShell).typed(); got != "" {
 		t.Fatalf("moved tab sent %q", got)
+	}
+}
+
+func TestCommandOTPOffTheWindowThread(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell command")
+	}
+	s, advance := totpTerminals(t)
+	s.autofillRules.rules[0].SkipConfirm = true
+	script := filepath.Join(t.TempDir(), "otp.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 0.3\nprintf alpha-token\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.secrets.vault.Set(otpName(s.sessions[0].host), "cmd:sh "+script); err != nil {
+		t.Fatal(err)
+	}
+	sh := s.sessions[0].term.shell.(*fakeShell)
+	start := time.Now()
+	s.sessions[0].term.screen.Write([]byte("\r\nCode:"))
+	s.sessions[0].term.autofill.Retry(s.now())
+	s.scanAutofill(&s.sessions[0])
+	if time.Since(start) > 100*time.Millisecond {
+		t.Fatalf("scanAutofill blocked for %s while helper was running", time.Since(start))
+	}
+	if sh.typed() != "" || s.sessions[0].term.totpWait == nil {
+		t.Fatal("prompt should stay pending while the helper runs")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for sh.typed() == "" && time.Now().Before(deadline) {
+		advance(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
+	}
+	if sh.typed() != "alpha-token\r" {
+		t.Fatalf("typed %q, want the helper's token", sh.typed())
 	}
 }

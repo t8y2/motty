@@ -407,7 +407,11 @@ func (task hostKeyDeployTask) loginPassword(status sshconn.Status, now time.Time
 	if err != nil || !found || !valid {
 		return "", errors.New("No saved TOTP secret is available for this login.")
 	}
-	return password + secret.Code(now), nil
+	code, err := secret.CodeWithError(now)
+	if err != nil {
+		return "", errors.New("Could not get a one-time code for this login.")
+	}
+	return password + code, nil
 }
 
 func (task hostKeyDeployTask) connect(ctx context.Context, config sshconn.Config, verify bool) (*sshconn.Conn, error) {
