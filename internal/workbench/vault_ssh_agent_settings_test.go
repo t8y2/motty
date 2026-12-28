@@ -1,0 +1,175 @@
+package workbench
+
+import (
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
+	"motty/internal/localshell"
+)
+
+func TestVaultSSHAgentCommandsFollowTheirShellSyntax(t *testing.T) {
+	address := `/tmp/motty-agent-1/agent.sock`
+	tests := []struct {
+		name, goos string
+		shell      localshell.Choice
+		want       string
+	}{
+		{"POSIX", "linux", localshell.Choice{Name: "bash", Path: "/bin/bash"}, "SSH_AUTH_SOCK='/tmp/motty-agent-1/agent.sock' ssh-add -l"},
+		{"fish", "linux", localshell.Choice{Name: "fish", Path: "/usr/bin/fish"}, "set -lx SSH_AUTH_SOCK '/tmp/motty-agent-1/agent.sock'; ssh-add -l"},
+		{"Nushell", "linux", localshell.Choice{Name: "nu", Path: "/usr/bin/nu"}, `$env.SSH_AUTH_SOCK = "/tmp/motty-agent-1/agent.sock"; ssh-add -l`},
+		{"PowerShell", "windows", localshell.Choice{Name: "PowerShell 7", Path: `C:\Program Files\PowerShell\7\pwsh.exe`}, "$env:SSH_AUTH_SOCK = '/tmp/motty-agent-1/agent.sock'; ssh-add -l"},
+		{"CMD", "windows", localshell.Choice{Name: "CMD", Path: `C:\Windows\System32\cmd.exe`}, `set "SSH_AUTH_SOCK=/tmp/motty-agent-1/agent.sock" && ssh-add -l`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := vaultSSHAgentCommandFor(test.goos, test.shell, address); got != test.want {
+				t.Fatalf("command = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestVaultSSHAgentShellTestUsesSelectedShellAndExplicitSocket(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the integration fixture uses Unix shell paths")
+	}
+	state := newTestState(t, testOptions(t))
+	if !state.startVaultSSHAgent() {
+		t.Fatal("vault SSH agent failed to start")
+	}
+	state.vaultSSHAgentEnabled = true
+	state.localShellMenu.loaded = true
+	state.localShellMenu.shells = []localshell.Choice{
+		{Name: "sh", Path: "/bin/sh", Default: true},
+		{Name: "bash", Path: "/bin/bash"},
+	}
+	state.vaultSSHAgentShells = []vaultSSHAgentShell{
+		{choice: state.localShellMenu.shells[0], command: vaultSSHAgentCommand(state.localShellMenu.shells[0], state.vaultSSHAgent.Address())},
+		{choice: state.localShellMenu.shells[1], command: vaultSSHAgentCommand(state.localShellMenu.shells[1], state.vaultSSHAgent.Address())},
+	}
+	state.testVaultSSHAgentShell(1)
+	if !state.vaultSSHAgentShellRunning || state.vaultSSHAgentShellTestIndex != 1 {
+		t.Fatalf("running=%v index=%d", state.vaultSSHAgentShellRunning, state.vaultSSHAgentShellTestIndex)
+	}
+	if state.vaultSSHAgentShells[1].choice.Path != "/bin/bash" {
+		t.Fatalf("test used unexpected shell: %+v", state.vaultSSHAgentShells[1].choice)
+	}
+	// No identities are expected in this fixture, but the process must reach the
+	// Motty socket through the selected shell and finish rather than hang.
+	deadline := time.Now().Add(3 * time.Second)
+	for state.vaultSSHAgentShellRunning && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+		state.Wake()
+	}
+	if state.vaultSSHAgentShellRunning {
+		t.Fatal("agent test did not finish")
+	}
+	if state.vaultSSHAgentShells[1].output == "" {
+		t.Fatal("agent test did not preserve ssh-add terminal output")
+	}
+	if state.vaultSSHAgentShells[1].status != "" {
+		t.Fatalf("agent test status = %q, want no summary beside terminal output", state.vaultSSHAgentShells[1].status)
+	}
+}
+
+func TestVaultSSHAgentCommandForWindowsShellPath(t *testing.T) {
+	for _, shell := range []localshell.Choice{
+		{Name: "Git Bash", Path: `C:\Program Files\Git\bin\bash.exe`},
+		{Name: "Cygwin", Path: `C:\cygwin64\bin\bash.exe`},
+	} {
+		if vaultSSHAgentShellSupported("windows", shell) {
+			t.Errorf("%s should not be offered for a Windows named-pipe agent", shell.Name)
+		}
+	}
+	for _, shell := range []localshell.Choice{
+		{Name: "PowerShell", Path: `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`},
+		{Name: "CMD", Path: `C:\Windows\System32\cmd.exe`},
+		{Name: "Nushell", Path: `C:\Program Files\nu\nu.exe`},
+	} {
+		if !vaultSSHAgentShellSupported("windows", shell) {
+			t.Errorf("%s should support the Windows named-pipe agent", shell.Name)
+		}
+	}
+}
+
+func TestSelectedVaultSSHAgentShellTracksComboboxValue(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.vaultSSHAgentShells = []vaultSSHAgentShell{
+		{choice: localshell.Choice{Name: "bash", Path: "/bin/bash"}},
+		{choice: localshell.Choice{Name: "zsh", Path: "/bin/zsh"}},
+	}
+	state.vaultSSHAgentShellPath = "/bin/bash"
+	if got := state.selectedVaultSSHAgentShell(); got != 0 {
+		t.Fatalf("selected shell = %d, want bash at 0", got)
+	}
+	state.vaultSSHAgentShellPath = "/bin/zsh"
+	if got := state.selectedVaultSSHAgentShell(); got != 1 {
+		t.Fatalf("selected shell = %d, want zsh at 1", got)
+	}
+	state.vaultSSHAgentShellPath = "/missing/shell"
+	if got := state.selectedVaultSSHAgentShell(); got != -1 {
+		t.Fatalf("unknown shell = %d, want -1", got)
+	}
+}
+
+func TestTrimAgentOutputBoundsTerminalBlock(t *testing.T) {
+	got := trimAgentOutput(strings.Repeat("x", (8<<10)+16))
+	if len(got) > (8<<10)+len("\n…") {
+		t.Fatalf("trimmed terminal output is too long: %d bytes", len(got))
+	}
+	if !strings.HasSuffix(got, "\n…") {
+		t.Fatal("trimmed output did not include its truncation marker")
+	}
+}
+
+func TestVaultSSHAgentSettingsPaintOneShellSelectorAndVaultActionsFirst(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.localShellMenu.loaded = true
+	state.localShellMenu.shells = []localshell.Choice{
+		{Name: "bash", Path: "/bin/bash", Default: true},
+		{Name: "zsh", Path: "/bin/zsh"},
+	}
+	if !state.startVaultSSHAgent() {
+		t.Fatal("vault SSH agent failed to start")
+	}
+	state.vaultSSHAgentEnabled = true
+	state.vaultSSHAgentChoices()
+
+	var canvas gfx.Canvas
+	canvas.SetTree(&tree)
+	page := settingsPage{state: state, width: 800, rowHeight: settingsRowHeight}
+	state.windowPage().Draw(&canvas, gfx.Rect{Width: 800, Height: 700}, func() {
+		state.paintVaultSSHAgentSettingsGroup(&page, state.messages.SettingsVaultEmpty, true,
+			components.ButtonAction{ID: hitSettingsVaultForget, Label: state.messages.SettingsVaultForgetAll})
+	})
+
+	var combo, forget, toggle gfx.Hit
+	var testButtons int
+	for _, hit := range canvas.Hits() {
+		switch {
+		case hit.Role == gfx.RoleCombobox && hit.Label == state.messages.VaultSSHAgentShellSelect:
+			if combo.ID.IsZero() {
+				combo = hit
+			}
+		case hit.ID == hitSettingsVaultForget:
+			forget = hit
+		case hit.ID == hitVaultSSHAgentToggle:
+			toggle = hit
+		case hit.Label == state.messages.VaultSSHAgentShellTestButton:
+			testButtons++
+		}
+	}
+	if combo.ID.IsZero() {
+		t.Fatal("shell combobox was not painted")
+	}
+	if testButtons != 1 {
+		t.Fatalf("painted %d shell test buttons, want one", testButtons)
+	}
+	if forget.ID.IsZero() || toggle.ID.IsZero() || forget.Bounds.Y >= toggle.Bounds.Y {
+		t.Fatalf("vault action should be above agent toggle: forget=%v toggle=%v", forget.Bounds, toggle.Bounds)
+	}
+}

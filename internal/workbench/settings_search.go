@@ -987,13 +987,8 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	// words and open that row.
 	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearUnfavorited, m.SessionLogs.ClearUnfavoritedPrompt)
 	group(settingsSecurity, m.SessionLogs.SettingsStorageRow, m.SessionLogs.ClearAll, m.SessionLogs.ClearAllPrompt)
+	group(settingsSecurity, m.SettingsVault, m.SettingsVault, m.SettingsVaultEmpty)
 	rowSearch(settingsSecurity, m.VaultSSHAgentToggle, m.VaultSSHAgentDescription, "ssh-agent vault SSH_AUTH_SOCK git lazygit sign key agent")
-	if state.secrets.vault != nil {
-		if m.SettingsGroupSecurity != m.SettingsVault {
-			group(settingsSecurity, m.SettingsGroupSecurity, m.SettingsGroupSecurity, "")
-		}
-		row(settingsSecurity, m.SettingsVault, m.SettingsVaultEmpty)
-	}
 
 	tab = settingsTabBackupSync
 	group(settingsBackup, tools.BackupGroupSync, tools.BackupGroupSync, "")

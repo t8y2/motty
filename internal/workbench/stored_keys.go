@@ -162,6 +162,12 @@ func (state *State) reloadStoredIdentities() {
 // has to be unlocked: the key is added when it is, and then says so in the
 // status line.
 func (state *State) addStoredKey(name string, data []byte, onAdded func(identityRecord)) string {
+	return state.addStoredKeyWithPassphrase(name, data, "", onAdded)
+}
+
+// addStoredKeyWithPassphrase keeps a private key and, when the user explicitly
+// asked for it, its passphrase in the same vault transaction.
+func (state *State) addStoredKeyWithPassphrase(name string, data []byte, passphrase string, onAdded func(identityRecord)) string {
 	m := state.messages
 	vaultFile := state.secrets.vault
 	if vaultFile == nil {
@@ -189,7 +195,7 @@ func (state *State) addStoredKey(name string, data []byte, onAdded func(identity
 		})
 		return ""
 	}
-	record, err := state.sealStoredKey(storedKey{Name: name, Key: string(data)}, nil)
+	record, err := state.sealStoredKeyWithPassphrase(storedKey{Name: name, Key: string(data)}, passphrase, nil)
 	if err != nil {
 		return fmt.Sprintf(m.VaultSaveFailedFmt, state.vaultErrorText(err))
 	}
@@ -207,6 +213,10 @@ func (state *State) addStoredKey(name string, data []byte, onAdded func(identity
 // for the file's path moves to the new reference in the same write, so the key
 // does not ask for it again.
 func (state *State) sealStoredKey(key storedKey, replaces *identityRecord) (identityRecord, error) {
+	return state.sealStoredKeyWithPassphrase(key, "", replaces)
+}
+
+func (state *State) sealStoredKeyWithPassphrase(key storedKey, passphrase string, replaces *identityRecord) (identityRecord, error) {
 	vaultFile := state.secrets.vault
 	if vaultFile == nil {
 		return identityRecord{}, vault.ErrUnavailable
@@ -216,6 +226,9 @@ func (state *State) sealStoredKey(key storedKey, replaces *identityRecord) (iden
 		return identityRecord{}, err
 	}
 	changes := []vault.Change{{Name: ref, Value: marshalStoredKey(key)}}
+	if passphrase != "" {
+		changes = append(changes, vault.Change{Name: passphraseSecretName(ref), Value: passphrase})
+	}
 	id := state.nextIdentityID
 	if replaces != nil {
 		id = replaces.ID

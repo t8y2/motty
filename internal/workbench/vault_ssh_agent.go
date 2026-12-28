@@ -77,6 +77,14 @@ func (state *State) stopVaultSSHAgent() {
 	state.vaultSSHAgent, state.vaultSSHAgentBroker = nil, nil
 	state.vaultSSHAgentRequests = nil
 	state.vaultSSHAgentPending = nil
+	if state.vaultSSHAgentShellCancel != nil {
+		state.vaultSSHAgentShellCancel()
+		state.vaultSSHAgentShellCancel = nil
+	}
+	state.vaultSSHAgentShellCheck++
+	state.vaultSSHAgentShellRunning = false
+	state.vaultSSHAgentShellTestIndex = -1
+	state.vaultSSHAgentShells = nil
 }
 
 func (state *State) toggleVaultSSHAgent() bool {
@@ -87,6 +95,8 @@ func (state *State) toggleVaultSSHAgent() bool {
 	}
 	if state.startVaultSSHAgent() {
 		state.vaultSSHAgentEnabled = true
+		state.vaultSSHAgentChoices()
+		state.refreshVaultSSHAgentShellCommands()
 	}
 	return true
 }
