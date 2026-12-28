@@ -1010,6 +1010,8 @@ var russianMessages = Messages{
 		ModelReasoningTag:           "С рассуждениями",
 		ModelStandardTag:            "Стандартная",
 		ModelPickerBack:             "Вернуться к настройкам рассуждений",
+		ModelPickerCollapseFmt:      "Свернуть модели %s",
+		ModelPickerExpandFmt:        "Развернуть модели %s",
 		ResizePanel:                 "Изменить ширину панели помощника",
 		ResizeComposer:              "Изменить высоту поля ввода",
 		InputLabel:                  "Сообщение помощнику",

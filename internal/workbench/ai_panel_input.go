@@ -3,6 +3,7 @@ package workbench
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -880,11 +881,20 @@ type aiMenuModel struct {
 	hasReasoning bool
 }
 
+// aiModelPickerRowRef is a row of the model picker's list: a provider's
+// header, with modelIndex -1, or one of its models. matches is how many of the
+// provider's models a header stands for, and current marks a header whose
+// provider holds the conversation's model.
 type aiModelPickerRowRef struct {
 	providerIndex int
 	modelIndex    int
+	matches       int
+	current       bool
+	collapsed     bool
 	y, h          float32
 }
+
+func (ref aiModelPickerRowRef) header() bool { return ref.modelIndex < 0 }
 
 func aiModelPopoverHit(id gfx.ID) bool {
 	if id.IsZero() {
@@ -1109,7 +1119,13 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 	}
 	providers := state.aiMenuProviders()
 	query := strings.ToLower(strings.TrimSpace(panel.modelSearch.String()))
-	if query != panel.modelPickerQuery {
+	newQuery := query != panel.modelPickerQuery
+	if newQuery {
+		if query == "" {
+			// The search is over: what it folded is the user's folding now,
+			// and a new search may open those providers again.
+			clear(panel.modelPickerSearchFolded)
+		}
 		panel.modelPickerQuery = query
 		panel.modelPickerIndex = 0
 		if panel.modelPickerScroll != nil {
@@ -1118,35 +1134,14 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 	}
 
 	// Build filtered row list first so keyboard highlight index is exact before painting.
-	panel.modelPickerRows = panel.modelPickerRows[:0]
-	currentRowIdx := -1
-	yCursor := float32(0)
-	const headerH = float32(22)
-	const rowH = float32(26)
-	const rowGap = float32(1)
-	for pIdx := range providers {
-		provider := &providers[pIdx]
-		pMatch := query == "" || strings.Contains(strings.ToLower(provider.name), query)
-		headerCounted := false
-		for mIdx := range provider.models {
-			model := &provider.models[mIdx]
-			if !pMatch && !strings.Contains(strings.ToLower(model.label), query) && !strings.Contains(strings.ToLower(model.name), query) {
-				continue
+	currentRowIdx := state.aiBuildModelPickerRows(providers, query)
+	if newQuery && query != "" {
+		// Enter takes the first match, not the header above it.
+		for i, ref := range panel.modelPickerRows {
+			if !ref.header() {
+				panel.modelPickerIndex = i
+				break
 			}
-			if !headerCounted {
-				headerCounted = true
-				yCursor += headerH + rowGap
-			}
-			if model.current && currentRowIdx < 0 {
-				currentRowIdx = len(panel.modelPickerRows)
-			}
-			panel.modelPickerRows = append(panel.modelPickerRows, aiModelPickerRowRef{
-				providerIndex: pIdx,
-				modelIndex:    mIdx,
-				y:             yCursor,
-				h:             rowH,
-			})
-			yCursor += rowH + rowGap
 		}
 	}
 	if len(panel.modelPickerRows) == 0 {
@@ -1186,18 +1181,9 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 		scrollBox := ui.Scroll().FillWidth().MaxHeight(220).Scrollbars().Children(func() {
 			// Reserve 12px on the right so the overlay scrollbar never covers
 			// the trailing reasoning tag or checkmark.
-			ui.Column().FillWidth().PadSides(0, 12, 0, 0).Gap(rowGap).Children(func() {
-				lastProvider := -1
+			ui.Column().FillWidth().PadSides(0, 12, 0, 0).Gap(aiModelPickerRowGap).Children(func() {
 				for rowIndex, ref := range panel.modelPickerRows {
 					provider := &providers[ref.providerIndex]
-					model := &provider.models[ref.modelIndex]
-					if ref.providerIndex != lastProvider {
-						lastProvider = ref.providerIndex
-						ui.Row().FillWidth().Height(headerH).PadSides(5, 6, 2, 6).Gap(5).Items(ui.Center).Children(func() {
-							ui.Icon(provider.icon).Size(12, 12).Color(pal.faint).Shrink(0)
-							ui.Text(provider.name).FontSize(metrics.FontSizeS - 1).Weight(gfx.WeightMedium).Color(pal.faint).Ellipsis()
-						})
-					}
 					rowID := hitAIModelPickerRow.At(rowIndex)
 					hovered := false
 					focused := false
@@ -1209,6 +1195,11 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 							focused = canvas.Focused() == rowID
 						}
 					}
+					if ref.header() {
+						state.declareAIModelPickerHeader(rowID, provider, ref, focused || hovered)
+						continue
+					}
+					model := &provider.models[ref.modelIndex]
 					var rowFill gfx.Color
 					labelColor := pal.text
 					metaColor := pal.faint
@@ -1228,7 +1219,7 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 					if model.hasReasoning {
 						badge = m.ModelReasoningTag
 					}
-					ui.Row().FillWidth().Height(rowH).PadX(7).Gap(6).Items(ui.Center).Background(rowFill).Radius(7).
+					ui.Row().FillWidth().Height(aiModelPickerModelH).PadX(7).Gap(6).Items(ui.Center).Background(rowFill).Radius(7).
 						HitWith(rowID, model.label, gfx.HitOptions{Role: gfx.RoleButton, Selected: model.current}).Children(func() {
 						ui.Text(model.label).FontSize(metrics.FontSizeS).Weight(gfx.WeightMedium).Color(labelColor).Ellipsis().Grow(1)
 						ui.Text(badge).FontSize(metrics.FontSizeS - 1).Color(metaColor).Shrink(0)
@@ -1248,6 +1239,175 @@ func (state *State) declareAIModelPickerPopoverView(hasBack bool) {
 	})
 }
 
+const (
+	aiModelPickerHeaderH = float32(24)
+	aiModelPickerModelH  = float32(26)
+	aiModelPickerRowGap  = float32(1)
+)
+
+// aiBuildModelPickerRows fills the picker's rows for providers and the search
+// query: each provider with a match gets its header, followed by its matching
+// models unless it is folded. A search shows the models of a folded provider
+// that has a match and opens it for good, unless the user folded it during
+// this search. It returns the row of the conversation's model, or -1.
+func (state *State) aiBuildModelPickerRows(providers []aiMenuProvider, query string) int {
+	panel := &state.ai.panel
+	panel.modelPickerRows = panel.modelPickerRows[:0]
+	current := -1
+	y := float32(0)
+	for pIdx := range providers {
+		provider := &providers[pIdx]
+		pMatch := query == "" || strings.Contains(strings.ToLower(provider.name), query)
+		header := len(panel.modelPickerRows)
+		matches, holdsCurrent := 0, false
+		for mIdx := range provider.models {
+			model := &provider.models[mIdx]
+			if !pMatch && !strings.Contains(strings.ToLower(model.label), query) && !strings.Contains(strings.ToLower(model.name), query) {
+				continue
+			}
+			matches++
+			holdsCurrent = holdsCurrent || model.current
+		}
+		if matches == 0 {
+			continue
+		}
+		collapsed := panel.modelPickerCollapsed[provider.id]
+		if collapsed && query != "" && !panel.modelPickerSearchFolded[provider.id] {
+			delete(panel.modelPickerCollapsed, provider.id)
+			collapsed = false
+		}
+		panel.modelPickerRows = append(panel.modelPickerRows, aiModelPickerRowRef{
+			providerIndex: pIdx, modelIndex: -1, matches: matches, current: holdsCurrent, collapsed: collapsed,
+			y: y, h: aiModelPickerHeaderH,
+		})
+		y += aiModelPickerHeaderH + aiModelPickerRowGap
+		if collapsed {
+			if holdsCurrent && current < 0 {
+				current = header
+			}
+			continue
+		}
+		for mIdx := range provider.models {
+			model := &provider.models[mIdx]
+			if !pMatch && !strings.Contains(strings.ToLower(model.label), query) && !strings.Contains(strings.ToLower(model.name), query) {
+				continue
+			}
+			if model.current && current < 0 {
+				current = len(panel.modelPickerRows)
+			}
+			panel.modelPickerRows = append(panel.modelPickerRows, aiModelPickerRowRef{
+				providerIndex: pIdx, modelIndex: mIdx, y: y, h: aiModelPickerModelH,
+			})
+			y += aiModelPickerModelH + aiModelPickerRowGap
+		}
+	}
+	return current
+}
+
+// declareAIModelPickerHeader declares a provider's header in the picker: a
+// button that folds and opens its models, with their count.
+func (state *State) declareAIModelPickerHeader(id gfx.ID, provider *aiMenuProvider, ref aiModelPickerRowRef, highlighted bool) {
+	pal, m := state.pal, state.messages.AIPanel
+	var fill gfx.Color
+	color := pal.faint
+	if highlighted {
+		fill, color = pal.surfaceSoft, pal.text
+	}
+	nameColor := color
+	if ref.collapsed && ref.current {
+		// The conversation's model is folded away: say where it is.
+		nameColor = aiEffortAccentColor(pal)
+	}
+	chevron := iconChevronDown
+	hint := fmt.Sprintf(m.ModelPickerCollapseFmt, provider.name)
+	if ref.collapsed {
+		chevron = iconChevronRight
+		hint = fmt.Sprintf(m.ModelPickerExpandFmt, provider.name)
+	}
+	ui.Row().FillWidth().Height(aiModelPickerHeaderH).PadSides(2, 7, 2, 3).Gap(4).Items(ui.Center).Background(fill).Radius(6).
+		HitWith(id, provider.name, gfx.HitOptions{Role: gfx.RoleButton, Expandable: true, Expanded: !ref.collapsed, Hint: hint}).Children(func() {
+		ui.Icon(lucideIcons[chevron]).Size(12, 12).Color(color).Shrink(0)
+		ui.Icon(provider.icon).Size(12, 12).Color(color).Shrink(0)
+		ui.Text(provider.name).FontSize(metrics.FontSizeS - 1).Weight(gfx.WeightMedium).Color(nameColor).Ellipsis().Grow(1)
+		ui.Text(strconv.Itoa(ref.matches)).FontSize(metrics.FontSizeS - 1).Color(color).Shrink(0)
+	})
+}
+
+// aiToggleModelPickerGroup folds or opens the models of the provider whose
+// header is row, keeping the header highlighted.
+func (state *State) aiToggleModelPickerGroup(row int) {
+	panel := &state.ai.panel
+	if row < 0 || row >= len(panel.modelPickerRows) || !panel.modelPickerRows[row].header() {
+		return
+	}
+	state.aiSetModelPickerGroup(row, !panel.modelPickerRows[row].collapsed)
+}
+
+// aiSetModelPickerGroup folds or opens the provider whose header is row, and
+// lays the rows out again at once, so the keys that follow move through what
+// the next paint shows.
+func (state *State) aiSetModelPickerGroup(row int, collapsed bool) {
+	panel := &state.ai.panel
+	ref := panel.modelPickerRows[row]
+	providers := state.aiMenuProviders()
+	if ref.providerIndex >= len(providers) {
+		return
+	}
+	id := providers[ref.providerIndex].id
+	if collapsed {
+		if panel.modelPickerCollapsed == nil {
+			panel.modelPickerCollapsed = map[string]bool{}
+		}
+		panel.modelPickerCollapsed[id] = true
+		if panel.modelPickerQuery != "" {
+			if panel.modelPickerSearchFolded == nil {
+				panel.modelPickerSearchFolded = map[string]bool{}
+			}
+			panel.modelPickerSearchFolded[id] = true
+		}
+	} else {
+		delete(panel.modelPickerCollapsed, id)
+		delete(panel.modelPickerSearchFolded, id)
+	}
+	state.aiBuildModelPickerRows(providers, panel.modelPickerQuery)
+	panel.modelPickerIndex = state.aiModelPickerHeaderRow(ref.providerIndex)
+	state.aiModelPickerEnsureVisible(panel.modelPickerIndex)
+}
+
+// aiModelPickerHeaderRow is the row of the header of the provider at
+// providerIndex, or 0 when the list has none.
+func (state *State) aiModelPickerHeaderRow(providerIndex int) int {
+	for i, ref := range state.ai.panel.modelPickerRows {
+		if ref.header() && ref.providerIndex == providerIndex {
+			return i
+		}
+	}
+	return 0
+}
+
+// aiModelPickerFoldKey handles Left and Right on a row: Left folds a header's
+// provider, or moves from a model to its provider's header, and Right opens a
+// folded header. It reports whether the key did something.
+func (state *State) aiModelPickerFoldKey(row int, key gfx.Key) bool {
+	panel := &state.ai.panel
+	if row < 0 || row >= len(panel.modelPickerRows) {
+		return false
+	}
+	ref := panel.modelPickerRows[row]
+	switch {
+	case key == gfx.KeyLeft && ref.header() && !ref.collapsed:
+		state.aiSetModelPickerGroup(row, true)
+	case key == gfx.KeyRight && ref.header() && ref.collapsed:
+		state.aiSetModelPickerGroup(row, false)
+	case key == gfx.KeyLeft && !ref.header():
+		panel.modelPickerIndex = state.aiModelPickerHeaderRow(ref.providerIndex)
+		state.aiModelPickerEnsureVisible(panel.modelPickerIndex)
+	default:
+		return false
+	}
+	return true
+}
+
 func (state *State) aiModelSearchFieldKey(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := state.aiModelPickerKey(event); handled {
 		return result
@@ -1258,6 +1418,16 @@ func (state *State) aiModelSearchFieldKey(event gfx.KeyEvent) gfx.EventResult {
 func (state *State) aiModelPickerKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	panel := &state.ai.panel
 	count := len(panel.modelPickerRows)
+	if event.Release {
+		// The window route also delivers the release of each key: acting on
+		// it would move the highlight twice, and fold and open a header in
+		// one press.
+		switch event.Key {
+		case gfx.KeyDown, gfx.KeyUp, gfx.KeyEnter:
+			return gfx.EventResult{Handled: true}, true
+		}
+		return gfx.EventResult{}, false
+	}
 	switch event.Key {
 	case gfx.KeyDown, gfx.KeyUp:
 		if count == 0 {
@@ -1273,6 +1443,11 @@ func (state *State) aiModelPickerKey(event gfx.KeyEvent) (gfx.EventResult, bool)
 		state.aiModelPickerEnsureVisible(panel.modelPickerIndex)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	case gfx.KeyEnter:
+		if event.Repeat {
+			// Holding Enter on a header would fold and open it with each
+			// repeat; one press acts once.
+			return gfx.EventResult{Handled: true}, true
+		}
 		if count > 0 && panel.modelPickerIndex >= 0 && panel.modelPickerIndex < count {
 			state.aiChooseModelFromPicker(panel.modelPickerIndex)
 			return gfx.EventResult{Handled: true, Repaint: true}, true
@@ -1286,6 +1461,13 @@ func (state *State) aiModelPickerRowArrowKey(rowIdx int, key gfx.Key) gfx.EventR
 	count := len(panel.modelPickerRows)
 	if count == 0 {
 		return gfx.EventResult{Handled: true}
+	}
+	if key == gfx.KeyLeft || key == gfx.KeyRight {
+		if !state.aiModelPickerFoldKey(rowIdx, key) {
+			return gfx.EventResult{Handled: true}
+		}
+		next := panel.modelPickerIndex
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: hitAIModelPickerRow.At(next), FocusVisible: true}
 	}
 	next := rowIdx
 	if key == gfx.KeyDown {
@@ -1393,6 +1575,10 @@ func (state *State) aiChooseModelFromPicker(rowIndex int) {
 		return
 	}
 	ref := panel.modelPickerRows[rowIndex]
+	if ref.header() {
+		state.aiToggleModelPickerGroup(rowIndex)
+		return
+	}
 	state.aiChooseModel(ref.providerIndex, ref.modelIndex)
 	_, levels, hasReasoning := state.aiCurrentModelReasoning()
 	if hasReasoning && len(levels) > 0 {
