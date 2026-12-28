@@ -295,6 +295,11 @@ func (state *State) renameSnippetGroup(from, to, color string) bool {
 			form.customGroups[index] = remapSnippetGroupPath(form.customGroups[index], from, to)
 		}
 	}
+	for index, group := range form.groups {
+		if snippetGroupWithin(group, from) {
+			form.groups[index] = remapSnippetGroupPath(group, from, to)
+		}
+	}
 	remapSnippetGroupColors(form.groupColors, from, to)
 	if normalizedColor, ok := normalizeHostColor(color); ok && normalizedColor != "" {
 		form.setGroupColor(to, normalizedColor)

@@ -402,7 +402,6 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		// Assistant popovers may intentionally extend to the window edge; paint
 		// the rail first so they can remain above it and nothing is clipped.
 		state.paintAIPanel(canvas, size)
-		state.paintCommandsDrawer(canvas)
 	} else if fileManager {
 		state.paintSFTPTab(canvas, state.fileManagerPixelBounds(size))
 		state.paintAIPanel(canvas, size)
@@ -1081,6 +1080,7 @@ func (state *State) declareShell() {
 			state.declareWorkspacePanes()
 			state.declareRemoteLogs()
 			state.declareCommandComposer()
+			state.declareCommandsDrawer()
 			state.declareContextPanel()
 			state.declareHostsPanel()
 			state.declareMuxPanel()
@@ -1132,8 +1132,7 @@ func (state *State) declareShell() {
 	state.declareKnownHostsDialog()
 	state.declareNoteExit()
 	state.declareMenus()
-	// The command drawer's filter and order dropdowns are page menus too; the
-	// bar under them is the window's.
+	// The command drawer's filter and order dropdowns are page menus too.
 	state.declareCommandsMenus()
 	// The dashboard's own dialog and its hosts-page add menu are page controls
 	// too: they are open over whatever section asked for them.
@@ -1142,6 +1141,7 @@ func (state *State) declareShell() {
 	state.declareDashboardAddMenu()
 	// The drag overlay is hitless and paints over the page on the drag layer.
 	state.declareTabDragOverlays()
+	state.declareCommandDragOverlay()
 	state.declareWorkspaceFocusDragOverlay()
 	state.declareWorkspaceCardDragOverlay()
 	state.declareToolbarDockDragOverlay()

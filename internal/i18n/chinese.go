@@ -2854,6 +2854,7 @@ var chineseTools = ToolsMessages{
 	CommandsHideAll:     "全不选",
 	CommandsNoGroups:    "暂无分组",
 	CommandsSortRow:     "命令排序",
+	CommandsSortCustom:  "自定义顺序",
 	CommandsSortCreated: "添加顺序",
 	CommandsSortName:    "字母顺序",
 	CommandsSortGroup:   "按分组",

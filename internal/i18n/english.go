@@ -2854,6 +2854,7 @@ var englishTools = ToolsMessages{
 	CommandsHideAll:     "Hide all",
 	CommandsNoGroups:    "No groups yet",
 	CommandsSortRow:     "Command order",
+	CommandsSortCustom:  "Custom order",
 	CommandsSortCreated: "Creation order",
 	CommandsSortName:    "Alphabetical",
 	CommandsSortGroup:   "By group",

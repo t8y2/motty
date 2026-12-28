@@ -269,6 +269,9 @@ func appendEntityEntries(entries []configstore.Entry, base *configBase, defaults
 			return appendNoteFolderEntries(entries, nil, base, defaults, folders, nextOrd)
 		}
 	}
+	if groups, ok := value.([]savedSnippetGroup); ok && entity.kind == kindSnippetGroup {
+		desired, nextOrd = reorderedOrdinals(base, entity.kind, groups, func(g *savedSnippetGroup) string { return boundKey(g.Name) }, nextOrd)
+	}
 	if templates, ok := value.([]WorkspaceTemplate); ok && entity.kind == kindWorkspaceTemplate {
 		desired, nextOrd = reorderedOrdinals(base, entity.kind, templates, func(t *WorkspaceTemplate) string { return t.ID }, nextOrd)
 	}
@@ -396,15 +399,24 @@ func uniqueHostIDs(hosts []savedHost) bool {
 }
 
 // reorderedOrdinals redistributes the list's existing positions when their
-// order changes, without renumbering unrelated records. New records still get
-// fresh positions from the writer. Concurrent additions can leave ties.
+// order changes, without renumbering unrelated records. New folder keys can
+// be renames in the middle of the list and participate in the redistribution.
+// Other new records get fresh positions from the writer. Concurrent additions
+// can leave ties.
 func reorderedOrdinals[T any](base *configBase, kind string, items []T, id func(*T) string, nextOrd int64) (map[string]int64, int64) {
 	held := make([]int64, 0, len(items))
 	moved := false
 	for i := range items {
 		ord, known := base.ords[configstore.Key{Kind: kind, ID: id(&items[i])}]
 		if !known {
-			continue
+			// A renamed folder has a new record key, but must keep its
+			// position among its siblings even before the first save.
+			if kind != kindSnippetGroup {
+				continue
+			}
+			nextOrd++
+			ord = nextOrd
+			moved = true
 		}
 		if len(held) > 0 && ord <= held[len(held)-1] {
 			moved = true
@@ -423,7 +435,7 @@ func reorderedOrdinals[T any](base *configBase, kind string, items []T, id func(
 	desired := make(map[string]int64, len(held))
 	for i := range items {
 		key := configstore.Key{Kind: kind, ID: id(&items[i])}
-		if _, known := base.ords[key]; known {
+		if _, known := base.ords[key]; known || kind == kindSnippetGroup {
 			desired[key.ID] = held[0]
 			nextOrd = max(nextOrd, held[0])
 			held = held[1:]

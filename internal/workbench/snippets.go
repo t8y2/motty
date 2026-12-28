@@ -138,7 +138,11 @@ var (
 )
 
 type snippetsUI struct {
-	list []snippet
+	// Records load in creation order. Keep this view separate from list, the
+	// manual order shared by the command drawer, picker and management tree.
+	created    map[string]int
+	byCreation []int
+	list       []snippet
 
 	// The page's group state: the groups there are, how many snippets each
 	// names, the list indices visible under the active filter/search, and the

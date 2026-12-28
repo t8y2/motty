@@ -108,6 +108,7 @@ const (
 // ungrouped) not shown in the bar, and sort is the order its groups and chips
 // appear in.
 type commandsUI struct {
+	drag     commandDrag
 	composer commandComposer
 	// shown is whether the user opted the bar in. The zero value hides it,
 	// so a fresh install sees no bar until the picker's checkbox turns it on.
@@ -403,6 +404,10 @@ func (state *State) toggleCommandGroupVisible(group string) {
 // first snippet that introduces it, sorted in pre-order tree order.
 // hasUngrouped says whether any snippet names none.
 func (state *State) commandGroups() (groups []string, hasUngrouped bool) {
+	// Empty, explicitly created folders are valid drop destinations too.
+	if state.commands.sort == commandsSortCustom && len(state.snippets.groups) > 0 {
+		return state.snippets.groups, state.snippets.hasUngrouped
+	}
 	seen := make(map[string]bool)
 	add := func(group string) {
 		group = normalizeSnippetGroupPath(group)
@@ -438,7 +443,8 @@ func (state *State) commandGroups() (groups []string, hasUngrouped bool) {
 // at the root, as indices into state.snippets.list.
 type commandSection struct {
 	// key is the group's commandGroupKey; "" is the ungrouped commands.
-	key string
+	key  string
+	path string
 	// label is the leaf folder name. Root commands have no heading.
 	label string
 	// depth is the folder nesting level (0 for top-level and ungrouped).
@@ -514,6 +520,7 @@ func (state *State) commandSections() []commandSection {
 		firstSeen[key] = order
 		sections = append(sections, commandSection{
 			key:               key,
+			path:              path,
 			label:             snippetGroupLeaf(path),
 			depth:             snippetGroupDepth(key),
 			collapsed:         key != "" && state.commands.collapsedGroups[key],
@@ -521,24 +528,40 @@ func (state *State) commandSections() []commandSection {
 		})
 		return n
 	}
-	for i := range list {
+	custom := state.commands.sort == commandsSortCustom && len(state.snippets.groups) > 0
+	if custom {
+		for i, group := range state.snippets.groups {
+			if state.commandGroupVisible(group) {
+				ensure(group, i)
+			}
+		}
+	}
+	for pos := range list {
+		i := pos
+		if state.commands.sort == commandsSortCreated && len(state.snippets.byCreation) == len(list) {
+			i = state.snippets.byCreation[pos]
+		}
 		if !state.commandGroupVisible(list[i].Group) {
 			continue
 		}
 		path := normalizeSnippetGroupPath(list[i].Group)
-		if path != "" {
+		if !custom && path != "" {
 			var ancestors []string
 			for parent := snippetGroupParent(path); parent != ""; parent = snippetGroupParent(parent) {
 				ancestors = append(ancestors, parent)
 			}
 			for j := len(ancestors) - 1; j >= 0; j-- {
-				ensure(ancestors[j], i)
+				ensure(ancestors[j], pos)
 			}
 		}
-		n := ensure(path, i)
+		n := ensure(path, pos)
 		sections[n].items = append(sections[n].items, i)
 	}
-	byName := state.commands.sort != commandsSortCreated
+	// Named sections are already in tree order, with root commands last.
+	if custom {
+		return sections
+	}
+	byName := state.commands.sort == commandsSortName || state.commands.sort == commandsSortGroup
 	sort.SliceStable(sections, func(a, b int) bool {
 		if (sections[a].key == "") != (sections[b].key == "") {
 			return sections[b].key == ""
@@ -569,13 +592,30 @@ func (state *State) commandDisplayOrder() []int {
 	return order
 }
 
-// paintCommandsDrawer draws the quick command bar where the user docked it.
-func (state *State) paintCommandsDrawer(canvas *gfx.Canvas) {
-	if state.commands.placement == commandsPlacementSide {
-		state.paintCommandsSidebar(canvas)
+// The drawer is one page drawing so Viva can route drags and ordinary
+// clicks on the same chips, including when a drag ends back on its source.
+func (state *State) declareCommandsDrawer() {
+	c := &state.commands
+	bar := state.commandsBarRect()
+	if c.placement == commandsPlacementSide {
+		bar = state.commandsSidebarBounds(state.viewport)
+	}
+	c.bar, c.maxOffset = bar, 0
+	if bar.Width <= 0 || bar.Height <= 0 {
 		return
 	}
-	state.paintCommandsBar(canvas)
+	if c.drag.draw == nil {
+		c.drag.draw = state.drawCommandsDrawer
+	}
+	ui.Slot().Absolute().Left(bar.X).Top(bar.Y).Size(bar.Width, bar.Height).Draw(c.drag.draw)
+}
+
+func (state *State) drawCommandsDrawer(d *ui.DrawContext) {
+	if state.commands.placement == commandsPlacementSide {
+		state.paintCommandsSidebar(d)
+		return
+	}
+	state.paintCommandsBar(d)
 }
 
 func (state *State) workspaceStripGround() gfx.Color {
@@ -591,15 +631,8 @@ func (state *State) workspaceStripGround() gfx.Color {
 }
 
 // paintCommandsBar draws the bottom strip of quick commands under the panes.
-func (state *State) paintCommandsBar(canvas *gfx.Canvas) {
-	bar := state.commandsBarRect()
-	state.commands.bar = bar
-	// Nothing is painted, so a wheel must not think the old strip is there.
-	state.commands.maxOffset = 0
-	if bar.Width <= 0 {
-		return
-	}
-	// A faint fill and a top hairline set the strip apart from the terminal.
+func (state *State) paintCommandsBar(d *ui.DrawContext) {
+	canvas, bar := d.Canvas, state.commands.bar
 	canvas.Fill(bar, state.composerGround())
 	line := state.pal.line
 	if state.commands.resizing || canvas.Hovered() == hitCommandsResize {
@@ -624,18 +657,13 @@ func (state *State) paintCommandsBar(canvas *gfx.Canvas) {
 	// Reserve the same strip for measurement, clipping and scrolling.
 	contentX, contentW := commandsStripContent(bar)
 	if contentW > 0 {
-		state.paintCommandChipsBar(canvas, bar, contentX, contentW)
+		state.paintCommandChipsBar(d, bar, contentX, contentW)
 	}
 }
 
 // paintCommandsSidebar draws the sidebar beside the terminal panes.
-func (state *State) paintCommandsSidebar(canvas *gfx.Canvas) {
-	bar := state.commandsSidebarBounds(state.viewport)
-	state.commands.bar = bar
-	state.commands.maxOffset = 0
-	if bar.Width <= 0 || bar.Height <= 0 {
-		return
-	}
+func (state *State) paintCommandsSidebar(d *ui.DrawContext) {
+	canvas, bar := d.Canvas, state.commands.bar
 	canvas.Fill(bar, state.workspaceStripGround())
 	m := state.messages.Tools
 	// The inner edge drags the bar's width. The strip is wider than the line it
@@ -691,7 +719,7 @@ func (state *State) paintCommandsSidebar(canvas *gfx.Canvas) {
 		Width: bar.Width - commandsDrawerPadding*2, Height: bar.Height - commandsHeaderHeight - commandsDrawerPadding,
 	}
 	if list.Width > 0 && list.Height > 0 {
-		state.paintCommandChips(canvas, list)
+		state.paintCommandChips(d, list)
 	}
 }
 
@@ -732,8 +760,10 @@ func (state *State) paintCommandsLeadButton(canvas *gfx.Canvas, rect gfx.Rect, i
 // paintCommandChips draws the scrollable list below the sidebar header: each
 // group's heading, then its commands one to a row. A folded group shows only its
 // heading.
-func (state *State) paintCommandChips(canvas *gfx.Canvas, bounds gfx.Rect) {
+func (state *State) paintCommandChips(d *ui.DrawContext, bounds gfx.Rect) {
+	canvas := d.Canvas
 	sections := state.commandSections()
+	state.beginCommandDrag(bounds, sections)
 	if len(sections) == 0 {
 		state.commands.offset = 0
 		return
@@ -755,14 +785,9 @@ func (state *State) paintCommandChips(canvas *gfx.Canvas, bounds gfx.Rect) {
 		}
 		indent := float32(min(depth, 6)) * 12
 		rect := gfx.Rect{X: bounds.X + indent, Y: y, Width: max(bounds.Width-indent, 40), Height: height}
-		if index < 0 {
-			state.paintCommandHeading(canvas, rect, sections[section], hitCommandsGroupHeading.At(section), true)
-			return
-		}
-		id := hitCommandsTag.At(index)
-		state.paintCommandTag(canvas, rect, state.snippets.list[index], id)
-		state.openSnippetBarMenuOn(canvas, id, index)
+		state.drawCommandItem(d, rect, sections[section], section, index, true)
 	})
+	state.paintCommandDrop(canvas)
 	canvas.Unclip()
 }
 
@@ -877,8 +902,11 @@ func commandHeadingCount(section commandSection) string {
 // the wheel, so a long list stays reachable without widening it; a taller bar
 // wraps the commands into rows and scrolls down instead. The clip keeps a
 // half-scrolled chip from running under the buttons at either end.
-func (state *State) paintCommandChipsBar(canvas *gfx.Canvas, bar gfx.Rect, x, width float32) {
+func (state *State) paintCommandChipsBar(d *ui.DrawContext, bar gfx.Rect, x, width float32) {
+	canvas := d.Canvas
+	bounds := gfx.Rect{X: x, Y: bar.Y + 2, Width: width, Height: bar.Height - 2}
 	sections := state.commandSections()
+	state.beginCommandDrag(bounds, sections)
 	wrapped := state.commandsBottomRows() > 1
 	state.commands.wrapped = wrapped
 	wrapWidth := float32(0)
@@ -900,7 +928,7 @@ func (state *State) paintCommandChipsBar(canvas *gfx.Canvas, bar gfx.Rect, x, wi
 		return
 	}
 	chipH := commandsStripChipHeight
-	canvas.Clip(gfx.Rect{X: x, Y: bar.Y + 2, Width: width, Height: bar.Height - 2})
+	canvas.Clip(bounds)
 	state.layoutCommandFlow(canvas, sections, wrapWidth, func(section, index int, left float32, row int, w float32) {
 		raw := left
 		left += x
@@ -923,14 +951,9 @@ func (state *State) paintCommandChipsBar(canvas *gfx.Canvas, bar gfx.Rect, x, wi
 			mid := left - commandsSectionGapX/2
 			canvas.Fill(gfx.Rect{X: mid, Y: y + 4, Width: 1, Height: chipH - 8}, withAlpha(state.pal.line, 0.8))
 		}
-		if index < 0 {
-			state.paintCommandHeading(canvas, gfx.Rect{X: left, Y: y, Width: w, Height: chipH}, group, hitCommandsGroupHeading.At(section), false)
-			return
-		}
-		id := hitCommandsTag.At(index)
-		state.paintCommandTag(canvas, gfx.Rect{X: left, Y: y, Width: w, Height: chipH}, state.snippets.list[index], id)
-		state.openSnippetBarMenuOn(canvas, id, index)
+		state.drawCommandItem(d, gfx.Rect{X: left, Y: y, Width: w, Height: chipH}, group, section, index, false)
 	})
+	state.paintCommandDrop(canvas)
 	canvas.Unclip()
 }
 
@@ -1012,9 +1035,7 @@ func commandsMenuHeading(label string) components.DropdownMenuItem {
 	return components.DropdownMenuItem{Label: label, Disabled: true}
 }
 
-// declareCommandsMenus declares the bar's open dropdown as a page menu. The
-// bar itself is still painted by the window; the menu is an overlay of the
-// page, so its rows keep the page's own hit, focus and keyboard behaviour.
+// The drawer's menus are page overlays and keep native keyboard navigation.
 func (state *State) declareCommandsMenus() {
 	if state.commands.placement == commandsPlacementBottom {
 		bar := state.commandsBarRect()
@@ -1232,12 +1253,12 @@ func (state *State) paintCommandTag(canvas *gfx.Canvas, rect gfx.Rect, entry sni
 	if group := state.snippets.groupColor(entry.Group); hostAccent(group).Alpha > 0 {
 		fill = tintHostSurface(fill, group, 0.10)
 	}
-	if canvas.Hovered() == id {
+	if !state.commands.drag.state.Dragging() && canvas.Hovered() == id {
 		fill = withAlpha(state.pal.accent, 0.16)
 		border = withAlpha(state.pal.accent, 0.55)
 	}
 	// A pressed chip deepens, so a click is acknowledged before the command runs.
-	if canvas.Pressed() == id {
+	if !state.commands.drag.state.Dragging() && canvas.Pressed() == id {
 		fill = withAlpha(state.pal.accent, 0.3)
 		border = withAlpha(state.pal.accent, 0.8)
 	}

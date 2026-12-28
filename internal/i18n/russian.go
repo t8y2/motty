@@ -1772,6 +1772,7 @@ var russianMessages = Messages{
 		CommandsHideAll:                           "Скрыть все",
 		CommandsNoGroups:                          "Групп пока нет",
 		CommandsSortRow:                           "Порядок команд",
+		CommandsSortCustom:                        "Свой порядок",
 		CommandsSortCreated:                       "По порядку создания",
 		CommandsSortName:                          "По алфавиту",
 		CommandsSortGroup:                         "По группам",

@@ -2854,6 +2854,7 @@ var traditionalTools = ToolsMessages{
 	CommandsHideAll:     "全不選",
 	CommandsNoGroups:    "暫無群組",
 	CommandsSortRow:     "指令排序",
+	CommandsSortCustom:  "自訂順序",
 	CommandsSortCreated: "新增順序",
 	CommandsSortName:    "字母順序",
 	CommandsSortGroup:   "按群組",

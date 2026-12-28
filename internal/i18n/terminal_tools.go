@@ -278,9 +278,10 @@ type ToolsMessages struct {
 	CommandsHideAll string
 	// CommandsNoGroups is the disabled placeholder when no snippet has a group yet.
 	CommandsNoGroups string
-	// The bar's order: the tooltip of its order button, and the three orders that
+	// The bar's order: the tooltip of its order button, and the orders that
 	// button offers.
 	CommandsSortRow     string
+	CommandsSortCustom  string
 	CommandsSortCreated string
 	CommandsSortName    string
 	CommandsSortGroup   string

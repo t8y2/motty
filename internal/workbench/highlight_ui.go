@@ -765,11 +765,19 @@ func (state *State) restoreTerminalTools(saved savedState) {
 	state.snippets.list = state.snippets.list[:0]
 	state.snippets.customGroups = state.snippets.customGroups[:0]
 	clear(state.snippets.groupColors)
+	state.snippets.groups = state.snippets.groups[:0]
+	state.snippets.created = make(map[string]int, len(saved.Snippets))
+	for _, entry := range saved.Snippets {
+		if entry.RecordID != "" {
+			state.snippets.created[entry.RecordID] = len(state.snippets.created)
+		}
+	}
 	for _, group := range saved.SnippetGroups {
 		clean := restoreSnippetGroup(group.Name)
 		if clean == "" {
 			continue
 		}
+		state.snippets.groups = append(state.snippets.groups, clean)
 		if color, ok := normalizeHostColor(group.Color); ok && color != "" {
 			state.snippets.setGroupColor(clean, color)
 		}
