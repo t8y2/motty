@@ -250,3 +250,174 @@ func TestParseManualShellSwitchRejectsSSH(t *testing.T) {
 		}
 	}
 }
+
+func TestMultilineLoginCommandKeepsParentActionsDisabledAcrossRemoteShellSwitch(t *testing.T) {
+	state, shell, now := loginCommandTestSession(t, "ssh ops@10.0.0.1\nsu - root\nsudo -i\ncd /usr/local/")
+	session := &state.sessions[0]
+	if err := state.secrets.vault.Set(hostLoginPasswordName(session.host), "parent-su-pw"); err != nil {
+		t.Fatal(err)
+	}
+	token := session.term.folderToken
+
+	// Seed pending parent actions as if a prior step had armed them.
+	session.term.loginPassword.arm(*now)
+	session.term.injection.subshell = subshellInjection{pending: true, targetUser: "root"}
+
+	promptMark(shell, token, "A")
+	shell.say("[ops@jump ~]$ ")
+	promptMark(shell, token, "B")
+	state.Wake()
+	if got := shell.typed(); got != "ssh ops@10.0.0.1\r" {
+		t.Fatalf("step 1 typed %q, want %q", got, "ssh ops@10.0.0.1\r")
+	}
+	if !session.term.login.remoteShell {
+		t.Fatal("expected remoteShell=true after interactive ssh")
+	}
+	if session.term.loginPassword.open {
+		t.Fatal("entering remote ssh must clear pending parent loginPassword watch")
+	}
+	if session.term.injection.subshell.pending || session.term.injection.subshellActive {
+		t.Fatal("entering remote ssh must clear pending parent subshell injection")
+	}
+
+	// Remote shell runs su - root and asks for the remote root password.
+	promptMark(shell, token, "C")
+	shell.say("ssh ops@10.0.0.1\r\ntarget:~$ ")
+	state.Wake()
+	*now += loginCommandQuiet
+	state.Wake()
+	want := "ssh ops@10.0.0.1\rsu - root\r"
+	if got := shell.typed(); got != want {
+		t.Fatalf("step 2 typed %q, want %q", got, want)
+	}
+	if session.term.loginPassword.open {
+		t.Fatal("su on remote ssh host must not arm parent loginPassword watch")
+	}
+	if session.term.injection.subshell.pending || session.term.injection.subshellActive {
+		t.Fatal("su on remote ssh host must not arm parent subshell injection")
+	}
+
+	shell.say("su - root\r\nPassword: ")
+	state.Wake()
+	*now += loginCommandQuiet
+	state.Wake()
+	if got := shell.typed(); got != want {
+		t.Fatalf("remote su password prompt must not receive parent login password: %q", got)
+	}
+
+	// After a human finishes su, sudo -i on the remote host must also keep both disabled.
+	shell.say("\r\ntarget:~# ")
+	state.Wake()
+	*now += loginCommandQuiet
+	state.Wake()
+	want += "sudo -i\r"
+	if got := shell.typed(); got != want {
+		t.Fatalf("step 3 typed %q, want %q", got, want)
+	}
+	if session.term.loginPassword.open {
+		t.Fatal("sudo -i on remote ssh host must not arm parent loginPassword watch")
+	}
+	if session.term.injection.subshell.pending || session.term.injection.subshellActive {
+		t.Fatal("sudo -i on remote ssh host must not arm parent subshell injection")
+	}
+
+	// Step 4 runs on the remote root shell, then exiting back to the parent clears remoteShell.
+	shell.say("sudo -i\r\nroot@target:~# ")
+	state.Wake()
+	*now += loginCommandQuiet
+	state.Wake()
+	want += "cd /usr/local/\r"
+	if got := shell.typed(); got != want {
+		t.Fatalf("step 4 typed %q, want %q", got, want)
+	}
+	promptMark(shell, token, "D;0")
+	promptMark(shell, token, "A")
+	shell.say("[ops@jump ~]$ ")
+	promptMark(shell, token, "B")
+	state.Wake()
+	if session.term.login.remoteShell || session.term.login.subshellQuiet {
+		t.Fatalf("parent OSC 133 return must clear remoteShell and subshellQuiet, got remote=%v quiet=%v", session.term.login.remoteShell, session.term.login.subshellQuiet)
+	}
+}
+
+func TestMultilineLoginCommandWaitsOnSSHHostKeyConfirmation(t *testing.T) {
+	state, shell, now := loginCommandTestSession(t, "ssh root@10.0.0.1\ncd /usr/local/")
+	session := &state.sessions[0]
+	token := session.term.folderToken
+
+	promptMark(shell, token, "A")
+	shell.say("[ops@jump ~]$ ")
+	promptMark(shell, token, "B")
+	state.Wake()
+	if got := shell.typed(); got != "ssh root@10.0.0.1\r" {
+		t.Fatalf("step 1 typed %q", got)
+	}
+
+	promptMark(shell, token, "C")
+	shell.say("ssh root@10.0.0.1\r\nThe authenticity of host '10.0.0.1 (10.0.0.1)' can't be established.\r\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ")
+	state.Wake()
+	*now += loginCommandQuiet
+	state.Wake()
+	if got := shell.typed(); got != "ssh root@10.0.0.1\r" {
+		t.Fatalf("host-key confirmation received input after quiet delay: %q", got)
+	}
+	*now += loginCommandGrace
+	state.Wake()
+	if got := shell.typed(); got != "ssh root@10.0.0.1\r" {
+		t.Fatalf("host-key confirmation received input after grace delay: %q", got)
+	}
+	if aborted := session.LoginCommandAborted(); aborted != "" {
+		t.Fatalf("pending host-key confirmation should stay pending, got abort %q", aborted)
+	}
+
+	// Once the remote shell prompt appears and settles, step 2 proceeds.
+	shell.say("yes\r\nWarning: Permanently added '10.0.0.1'.\r\ntarget:~# ")
+	state.Wake()
+	*now += loginCommandQuiet
+	state.Wake()
+	want := "ssh root@10.0.0.1\rcd /usr/local/\r"
+	if got := shell.typed(); got != want {
+		t.Fatalf("step 2 not executed after remote prompt settled: typed %q, want %q", got, want)
+	}
+}
+
+func TestMultilineLoginCommandAfterSSHRespectsConfiguredLoginPrompt(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	now := time.Second
+	state.options.Now = func() time.Duration { return now }
+	session := &state.sessions[0]
+	session.host.LoginCommand = "ssh root@10.0.0.1\ncd /usr/local/"
+	session.host.LoginPrompt = `target:.*#`
+	session.term.integrated = true
+	session.term.commandReporting = true
+	session.term.armInitialization(state, session)
+	token := session.term.folderToken
+
+	promptMark(shell, token, "A")
+	shell.say("[ops@jump ~]$ ")
+	promptMark(shell, token, "B")
+	state.Wake()
+	if got := shell.typed(); got != "ssh root@10.0.0.1\r" {
+		t.Fatalf("step 1 typed %q", got)
+	}
+
+	// A non-matching intermediate prompt must not trigger step 2 when LoginPrompt is configured.
+	promptMark(shell, token, "C")
+	shell.say("ssh root@10.0.0.1\r\nintermediate> ")
+	state.Wake()
+	now += loginCommandQuiet
+	state.Wake()
+	if got := shell.typed(); got != "ssh root@10.0.0.1\r" {
+		t.Fatalf("step 2 ignored configured LoginPrompt: %q", got)
+	}
+
+	// Once the configured LoginPrompt matches on the remote shell, step 2 runs.
+	shell.say("\r\ntarget:~# ")
+	state.Wake()
+	now += loginCommandQuiet
+	state.Wake()
+	want := "ssh root@10.0.0.1\rcd /usr/local/\r"
+	if got := shell.typed(); got != want {
+		t.Fatalf("step 2 not executed after configured LoginPrompt matched: typed %q, want %q", got, want)
+	}
+}

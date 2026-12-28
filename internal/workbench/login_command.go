@@ -274,6 +274,11 @@ type loginCommand struct {
 	// shell's OSC 133 prompt markers. While set, subsequent steps fall back to
 	// quiet prompt detection unless a later OSC 133 prompt arrives.
 	subshellQuiet bool
+	// remoteShell is set once a post-login step starts an interactive ssh
+	// session to another host. While set, parent-host password answering and
+	// subshell integration injection stay disabled until the parent shell's
+	// OSC 133 prompt returns.
+	remoteShell bool
 	// prompt is the host's login prompt, or nil for none. Where the shell does
 	// not report its prompt, a line is typed only once the cursor line matches
 	// it, instead of once the output has merely been quiet.
@@ -688,6 +693,12 @@ func (login *loginCommand) noteCommandFinished(t *terminal, code int) {
 	}
 	login.exitCode = code
 	login.hasExitCode = true
+	if login.remoteShell {
+		// Parent shell integration is never injected into remote ssh hosts, so a
+		// token-bound OSC 133;D proves the parent shell has regained control.
+		login.remoteShell = false
+		login.subshellQuiet = false
+	}
 	if !login.outputCaptured {
 		login.capturedOutput = login.extractOutput(t, false)
 		login.outputCaptured = true
@@ -778,6 +789,12 @@ func (state *State) loginQuiet(session *Session) time.Duration {
 	return loginCommandQuiet
 }
 
+var sshConfirmationPrompt = regexp.MustCompile(`(?i)\(\s*yes/no(?:/\[fingerprint\])?\s*\)\s*\?\s*$|continue connecting\b|please type\s+'yes'|\byes/no/\[fingerprint\]`)
+
+func awaitsConfirmationPrompt(row string) bool {
+	return awaitsReplyPrompt.MatchString(row) || sshConfirmationPrompt.MatchString(row)
+}
+
 func (state *State) loginStepFinished(session *Session, now time.Duration) bool {
 	t := session.term
 	if !t.login.running {
@@ -785,6 +802,7 @@ func (state *State) loginStepFinished(session *Session, now time.Duration) bool 
 	}
 	if t.promptIdle() && !t.promptDirty && t.promptVersion > t.login.promptVersion {
 		t.login.subshellQuiet = false
+		t.login.remoteShell = false
 		return true
 	}
 	if t.login.hasExitCode && ((t.login.exitCode != 0 && t.login.policy == loginFailureStop) || (!t.login.hasNext() || t.login.isWorkspaceStep)) {
@@ -795,7 +813,7 @@ func (state *State) loginStepFinished(session *Session, now time.Duration) bool 
 	}
 	if t.login.useQuietFallback(t) && !(t.promptStarted && !t.promptIdle()) && t.login.seen && t.login.quietWait(now, loginCommandQuiet) == 0 {
 		rowText := strings.TrimSpace(t.screen.RowText(t.screen.Cursor().Y))
-		if rowText != "" && !cmdhistory.PasswordPrompt(rowText) && !t.login.isEchoOfActiveLine(rowText) {
+		if rowText != "" && !cmdhistory.PasswordPrompt(rowText) && !awaitsConfirmationPrompt(rowText) && !t.login.isEchoOfActiveLine(rowText) {
 			return true
 		}
 	}
@@ -1134,9 +1152,12 @@ func (state *State) runLoginCommand(session *Session) {
 					}
 					return
 				}
-				if rowText == "" || t.login.isEchoOfActiveLine(rowText) {
+				if rowText == "" || awaitsConfirmationPrompt(rowText) || t.login.isEchoOfActiveLine(rowText) {
 					return
 				}
+			} else {
+				t.login.subshellQuiet = false
+				t.login.remoteShell = false
 			}
 		}
 		state.sendInitializationCommand(session)
@@ -1334,17 +1355,21 @@ func (state *State) sendInitializationCommand(session *Session) {
 		}
 		return
 	}
-	if !login.local && !login.isWorkspaceStep && login.next >= login.globalCount && asksLoginPassword(login.line) {
-		t.autofill.Forget(loginPasswordRule.ID)
-		t.loginPassword.arm(state.now())
-	}
 	if !login.local && !login.isWorkspaceStep {
 		if sw, ok := parseInteractiveShellSwitch(login.line); ok {
 			t.login.subshellQuiet = true
-			if !sw.remote {
+			if sw.remote {
+				t.login.remoteShell = true
+				t.loginPassword = loginPasswordWatch{}
+				t.injection.subshell = subshellInjection{}
+			} else if !t.login.remoteShell {
 				state.armSubshellInjection(session, sw, login.line, beforePrompt)
 			}
 		}
+	}
+	if !login.local && !login.isWorkspaceStep && !t.login.remoteShell && login.next >= login.globalCount && asksLoginPassword(login.line) {
+		t.autofill.Forget(loginPasswordRule.ID)
+		t.loginPassword.arm(state.now())
 	}
 	if login.local || login.isWorkspaceStep || singleLine {
 		t.login = loginCommand{results: t.login.results}
