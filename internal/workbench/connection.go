@@ -558,6 +558,9 @@ type Options struct {
 	// ClipboardFilePromises reports whether the system clipboard can hold
 	// promised files. Nil asks Viva for the capability.
 	ClipboardFilePromises func() bool
+	// ClipboardFilesImage reports whether a file copy may also offer its image.
+	// Nil excludes macOS, where Finder advertises file icons as images.
+	ClipboardFilesImage func() bool
 	// ClipboardImagePNG reads an image from the system clipboard as PNG bytes.
 	// Nil uses app.ClipboardImagePNG.
 	ClipboardImagePNG func() ([]byte, error)
