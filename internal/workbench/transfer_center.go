@@ -847,11 +847,14 @@ func (state *State) describeTransferName(entry *transferEntry) {
 func (state *State) describeTransfer(entry *transferEntry) {
 	snapshot, m := entry.snapshot, state.messages.Transfers
 	entry.title = filepath.Base(snapshot.Source)
+	if snapshot.Archive != nil {
+		entry.title = fmt.Sprintf(state.messages.SFTPItemsFmt, len(snapshot.Archive.Sources))
+	}
 	if snapshot.Operation == sftpclient.OperationDownload || snapshot.Operation == sftpclient.OperationRemoteCopy || snapshot.Operation == sftpclient.OperationDirectCopy {
 		entry.title = path.Base(snapshot.Source)
 	}
 	mode := fs.FileMode(0)
-	if snapshot.Recursive {
+	if snapshot.Recursive || snapshot.Archive != nil {
 		mode = fs.ModeDir
 	}
 	entry.fileIcon, entry.monoIcon = sftpFileIcon(sftpclient.Entry{Name: entry.title, Mode: mode})

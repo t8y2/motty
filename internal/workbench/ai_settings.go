@@ -721,7 +721,7 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case id == hitAISetHistory:
 		state.aiPut("ai.history", onOff(!state.ai.settings.keepHistory))
 	case id == hitAISetClearHistory:
-		if state.ai.run == nil {
+		if !state.ai.anyBusy() {
 			cfg.dialog = aiDialogClear
 		}
 	case id == hitAISetMCPEnabled:
@@ -734,6 +734,8 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		state.aiBeginAgentCommandEdit()
 	case id == hitAISetMCPTransferChoose:
 		state.chooseDesktopMCPTransferRoot()
+	case id == hitAISetMCPTransferEdit:
+		state.editDesktopMCPTransferRoot()
 	case id == hitAISetMCPTransferClear:
 		state.aiPut(desktopTransferRootSetting, "")
 	case state.aiAgentClick(id):
@@ -2050,6 +2052,9 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 
 // aiClearHistory deletes every saved conversation and starts the panel afresh.
 func (state *State) aiClearHistory() {
+	if state.ai.anyBusy() {
+		return
+	}
 	state.settleGroupAIHistory()
 	cfg := &state.ai.cfg
 	db, err := state.aiStore()
@@ -2060,7 +2065,7 @@ func (state *State) aiClearHistory() {
 		cfg.notice = state.aiScrub(err.Error(), "")
 		return
 	}
-	state.ai.conversations = nil
+	state.ai.conversations, state.ai.background = nil, nil
 	state.aiNewConversation()
 	cfg.clearedDone = true
 	state.aiSettingsChanged()

@@ -62,6 +62,13 @@ func (state *State) applyTerminalPadding() {
 	state.fitTerminals()
 }
 
+// Full-screen programs normally reclaim the gutter and bottom rows. Keeping
+// both spaces avoids a PTY resize on screen switches, which can cause a
+// program to redraw and erase its opening message.
+func (state *State) expandAlternateScreen(t *terminal) bool {
+	return !state.terminalKeepMargins && t != nil && t.screen != nil && t.screen.Modes().AltScreen
+}
+
 // padding is the margin a default terminal is laid out with.
 func (state *State) padding() terminalPadding {
 	return state.paddingFor(nil)

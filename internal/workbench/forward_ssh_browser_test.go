@@ -9,6 +9,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/portforward"
 	"motty/internal/sshbrowser"
+	"motty/internal/sshconn"
 )
 
 // fakeSSHBrowser stands for a browser the tab menu opened: it runs until it is
@@ -110,6 +111,9 @@ func TestTheForwardsPageListsARunningSSHBrowserUntilItsStopIsClicked(t *testing.
 
 func TestAnSSHBrowserWhoseWindowClosedLeavesTheForwardsPage(t *testing.T) {
 	state, _, _, _ := reconnectingSession(t, reconnectOff)
+	waitUntil(t, state, "the rz probe", func() bool {
+		return state.sessions[0].shellRZ != sshconn.RZNotProbed
+	})
 	invalidated := make(chan struct{}, 1)
 	invalidate := func() {
 		select {
@@ -151,7 +155,7 @@ func TestAnSSHBrowserWhoseWindowClosedLeavesTheForwardsPage(t *testing.T) {
 		t.Fatalf("selected forward after clicking the browser row = %d, want %d", state.selectedForwardID, forwardID)
 	}
 	for _, key := range []gfx.Key{gfx.KeyDown, gfx.KeyEnd, gfx.KeyUp} {
-		if result, handled := state.forwardListKey(gfx.KeyEvent{Key: key, Target: hitForwardRowList.At(1)}); handled && result.Focus != hitForwardRowList.At(0) {
+		if result, handled := state.forwardListKey(gfx.KeyEvent{Key: key, Target: hitForwardRowList.At(1)}); handled && result.Focus != state.forwardList.RowID(0) {
 			t.Fatalf("key %v from the browser row focused %v", key, result.Focus)
 		}
 		if state.selectedForwardID != forwardID {

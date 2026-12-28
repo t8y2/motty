@@ -36,6 +36,29 @@ func TestTransferMotionTracksBurstsAndStopsImmediately(t *testing.T) {
 	}
 }
 
+func TestDockMotionKeepsComposerAndActionsInPlace(t *testing.T) {
+	state, _ := panelState(t, nil)
+	state.ai.panelWidth = aiPanelMin
+	state.setAIPanelOpen(true)
+	driver := paneDriver(t, state, panelWide)
+	if err := driver.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	panel := &state.ai.panel
+	composer, closeButton := panel.composer, paintedHit(t, driver, hitAIClose).Bounds
+	if composer.Width <= 0 || !rectContains(panel.rect, composer) || !rectContains(panel.rect, closeButton) {
+		t.Fatalf("first frame: composer %v, close %v, panel %v", composer, closeButton, panel.rect)
+	}
+	for _, elapsed := range []time.Duration{45 * time.Millisecond, time.Second} {
+		if err := driver.Advance(elapsed); err != nil {
+			t.Fatal(err)
+		}
+		if panel.composer != composer || paintedHit(t, driver, hitAIClose).Bounds != closeButton {
+			t.Fatal("dock entrance moved the composer or close target")
+		}
+	}
+}
+
 func TestTerminalFindMotionRetainsInputAndGrid(t *testing.T) {
 	state, _, _, _ := liveSession(t)
 	driver := modalEventDriverSize(t, state, 1200, 800)

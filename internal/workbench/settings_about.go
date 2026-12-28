@@ -216,7 +216,7 @@ func (page *settingsPage) factTile(icon uint8, label, value, detail string) {
 			ui.Text(label).FontSize(metrics.FontSizeS).Color(pal.muted)
 		})
 		ui.Row().FillWidth().Items(ui.Center).Gap(10).Children(func() {
-			ui.Text(value).Mono().FontSize(metrics.FontSizeM).Color(pal.text).Ellipsis()
+			ui.Text(value).FontSize(metrics.FontSizeM).Color(pal.text).Ellipsis()
 			if detail != "" {
 				ui.Text(detail).FontSize(metrics.FontSizeS).Color(pal.muted).Ellipsis()
 			}

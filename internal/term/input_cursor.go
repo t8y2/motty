@@ -113,7 +113,9 @@ func (t *Terminal) InputEmptyIgnoringRightPrompt() bool {
 	return t.inputEmpty(true)
 }
 
-func (t *Terminal) inputEmpty(ignoreRightPrompt bool) bool {
+// AtInputStart reports whether the live cursor is at the owning shell's
+// input marker on an unwrapped row, without inspecting text to its right.
+func (t *Terminal) AtInputStart() bool {
 	if !t.promptActive || !t.inputStartSet || t.onAlt || t.pend {
 		return false
 	}
@@ -121,13 +123,34 @@ func (t *Terminal) inputEmpty(ignoreRightPrompt bool) bool {
 		return false
 	}
 	cursor := Point{Line: t.scrolled + uint64(t.cy) + 1, Column: t.cx}
-	if cursor != t.inputStart {
+	return cursor == t.inputStart && !t.scr.lines[t.cy].wrapped
+}
+
+// FreshRightPrompt recognizes a right prompt painted before the first key.
+// Zsh can mark input from zle-line-init after drawing both prompt segments.
+// In that case there is no first write after the marker to identify the gap.
+func (t *Terminal) FreshRightPrompt() bool {
+	if t.inputFirstWrite >= 0 {
+		return t.inputFirstWrite > t.cx && t.InputEmptyIgnoringRightPrompt()
+	}
+	if !t.AtInputStart() {
 		return false
 	}
 	l := t.scr.lines[t.cy]
-	if l.wrapped {
+	for x := t.cx; x < min(l.used, len(l.cells)); x++ {
+		c := l.cells[x]
+		if c.R != 0 || c.Attr&WideTail != 0 || c.tab != 0 {
+			return x > t.cx && inputFirstRowWidth(l, x) >= t.cols-1
+		}
+	}
+	return false
+}
+
+func (t *Terminal) inputEmpty(ignoreRightPrompt bool) bool {
+	if !t.AtInputStart() {
 		return false
 	}
+	l := t.scr.lines[t.cy]
 	end := t.cols
 	// Zsh moves across unwritten cells to draw its right prompt, normally
 	// leaving the final column blank. Keep the original boundary even if

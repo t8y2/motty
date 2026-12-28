@@ -1109,7 +1109,7 @@ func (state *State) paintAIHistory(page *settingsPage) {
 	settings := &state.ai.settings
 	description, color := "", pal.muted
 	switch {
-	case state.ai.run != nil:
+	case state.ai.anyBusy():
 		description = m.ClearHistoryBusy
 	case state.ai.cfg.clearedDone:
 		description, color = m.ClearHistoryDone, pal.success
@@ -1117,7 +1117,7 @@ func (state *State) paintAIHistory(page *settingsPage) {
 	page.group(state.messages.SettingsSecHistory, func() {
 		page.aiFrame(settingsRowHeight, m.History, "", pal.muted, func() { page.switchSlot(hitAISetHistory, settings.keepHistory, false, m.History) })
 		page.aiFrame(settingsRowHeight, m.ClearHistoryDesc, description, color, func() {
-			page.button(hitAISetClearHistory, m.ClearHistory, aiButtonDanger, state.ai.run != nil)
+			page.button(hitAISetClearHistory, m.ClearHistory, aiButtonDanger, state.ai.anyBusy())
 		})
 	})
 }

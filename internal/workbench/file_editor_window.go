@@ -475,7 +475,7 @@ func (m *fileWindowManager) configWithClosed(onClosed func()) app.Config {
 	fallbackBorder := base.ClearColor
 	base.WindowBorderColor = func() app.Color {
 		if owner := m.pageOwner(); owner != nil {
-			return windowClearColor(owner.pal.windowStroke)
+			return owner.WindowBorderColor()
 		}
 		return fallbackBorder
 	}

@@ -117,6 +117,9 @@ func (state *State) rememberConnectPicker() {
 func (state *State) restoreConnectPickerQuery() {
 	if query := state.commandPalette.connectLastQuery; query != "" {
 		state.commandPalette.search.Insert(query)
+		// Keep the remembered search, but leave it selected so typing replaces
+		// it and Backspace clears it without selecting by hand first (#4388).
+		state.commandPalette.search.SetSelection(text.Range{Start: 0, End: state.commandPalette.search.RuneCount()})
 	}
 }
 
@@ -158,8 +161,7 @@ func connectPickerTreeGroupKey(name string) string {
 }
 
 // connectGroupExpanded says whether the new-tab picker shows what is inside a
-// host group. Groups begin closed; the picker keeps its own folds across
-// openings for the rest of the run so it leaves the hosts page the way it was.
+// host group. A group stays closed until the user opens it in the picker.
 func (palette *commandPalette) connectGroupExpanded(key string) bool {
 	return palette.connectExpanded[key]
 }
@@ -179,6 +181,7 @@ func (state *State) foldConnectGroup(key string, expand bool) {
 	} else {
 		delete(palette.connectExpanded, key)
 	}
+	state.save()
 	scroll := palette.scroll
 	state.rebuildCommandPalette()
 	for row, index := range palette.visible {
@@ -445,6 +448,11 @@ func (state *State) refreshOpenHostPalette() {
 	// Enter acts on this row. Reveal it even if it moved past the viewport
 	// or the previous target disappeared and the first choice took its place.
 	palette.follow()
+}
+
+func connectPickerRowControl(id gfx.ID) bool {
+	return id.Scope() == hitConnectPickEdit || id == hitConnectPickShellPicker ||
+		id == hitConnectPickLocalElevated || id.Scope() == hitConnectPickShellElevated
 }
 
 // connectPickEdit is the pencil of a host row, named by the host: zero for the

@@ -172,7 +172,7 @@ var terminalSpecs = []Spec{
 	},
 	{
 		Name:        NameListHosts,
-		Description: "List saved SSH hosts explicitly opened to agents, including hosts without an open session. Returns stable host ids, names, addresses and catalog groups without connecting (group=\"\" means ungrouped/root). Pass group to filter by a group path and its subgroups, pass group \"\" for ungrouped hosts only, or omit group for all authorized hosts. A host id is not an open terminal session id.",
+		Description: "List authorized SSH and FTP/FTPS hosts without connecting, including those with no open session. Returns stable host IDs, names, addresses and groups. Pass a group path to include its subgroups, an empty string for ungrouped hosts, or omit group for all. Only FTP/FTPS IDs work directly as the session for sftp_* tools. FTP/FTPS hosts have no terminal.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"group":{"type":"string","maxLength":1024,"description":"Optional catalog group path filter (e.g. \"prod\" or \"prod/web\"). Matches the group and its subgroups. Pass \"\" for ungrouped hosts only; omit to list all authorized hosts."}` +
 			`},"additionalProperties":false}`),
@@ -390,7 +390,7 @@ func Headless(options HeadlessOptions) []Spec {
 		case NameListSessions:
 			spec.Description = "List the saved hosts the user allowed you to use, with their ids. A host connects when you first use it. Call this first when you need a host id."
 		case NameListHosts:
-			spec.Description = "List saved SSH hosts the user opened to agents, with stable host ids, names and addresses, without connecting. In this server list_sessions lists the same authorized hosts; those ids can be used in tool calls."
+			spec.Description = "List SSH and file-only FTP/FTPS hosts the user opened to agents, with stable host ids, names and addresses, without connecting. In this server list_sessions lists the same authorized hosts; those ids can be used in tool calls."
 		case NameTerminalExec:
 			spec.Description = "Run one shell command on a saved host over a fresh SSH exec channel and return its combined output and exit status. There is no terminal: nothing interactive works, and the working directory and environment do not carry over to the next call. The user does not watch it run. It must finish within the timeout."
 		case NameTerminalStart:
@@ -402,9 +402,9 @@ func Headless(options HeadlessOptions) []Spec {
 		case NameTerminalExecMany:
 			spec.Description = "Run the same shell command on several saved hosts at once and return each host's combined output and exit status, labelled by host. There is no terminal and no state carries over. Use it to check or change the same thing across hosts; use terminal_exec for one host. It must finish within the timeout on every host."
 		case NameSFTPWrite:
-			spec.Description = "Write UTF-8 text to a file on an authorized saved host over SFTP. Full access was enabled, so this does not request approval. Set overwrite only when replacing existing content is intended."
+			spec.Description = "Write UTF-8 text to a file on an authorized saved host using the configured file protocol. Full access was enabled, so this does not request approval. Set overwrite only when replacing existing content is intended."
 		case NameSFTPRemove:
-			spec.Description = "Delete one remote file or empty directory on an authorized saved host over SFTP. Full access was enabled, so this does not request approval. Deletion cannot be undone."
+			spec.Description = "Delete one remote file or empty directory on an authorized saved host using the configured file protocol. Full access was enabled, so this does not request approval. Deletion cannot be undone."
 		}
 		out = append(out, hostSchema(spec, options.WriteFiles && options.LocalFiles))
 	}

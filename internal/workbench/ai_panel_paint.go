@@ -631,8 +631,8 @@ func (state *State) declareAISectionPanel(size gfx.Size) {
 	bounds := section.card
 	panel.rect = bounds
 	state.declareDockHandle(sidePanelAssistant, bounds, aiTitleRow)
-	state.dockPanelBody(sidePanelAssistant, bounds).
-		Background(state.wallpaperSurface(pal.workspace)).Border(1, pal.windowStroke).Radius(radius.surface).Clip().Children(func() {
+	dockPanelBody(sidePanelAssistant, bounds).
+		Background(state.wallpaperSurface(pal.workspace)).Border(1, pal.windowStroke).Radius(radius.surface).Children(func() {
 		state.declareAIPanelBody()
 	})
 	state.declareDockDivider(sidePanelAssistant, state.messages.AIPanel.ResizePanel, section.gap, gfx.Point{}, false)
@@ -646,7 +646,7 @@ func (state *State) declareAIDockedPanel(size gfx.Size) {
 	bounds := placement.Panel
 	panel.rect = bounds
 	state.declareDockHandle(sidePanelAssistant, bounds, aiTitleRow)
-	state.dockPanelBody(sidePanelAssistant, bounds).
+	dockPanelBody(sidePanelAssistant, bounds).
 		Background(state.wallpaperSurface(state.pal.workspace)).Children(func() {
 		state.declareAIPanelBody()
 	})
@@ -955,7 +955,7 @@ func (state *State) declareAIPanelBody() {
 		case canvas.Clicked(hitAIHistory):
 			state.after(state.toggleAIHistory)
 		case canvas.Clicked(hitAINew):
-			state.after(state.newAIConversationFromPanel)
+			state.after(state.aiNewConversation)
 		}
 	}
 }
@@ -1085,7 +1085,7 @@ func (state *State) declareAIHistoryRow(row ui.ListRow) {
 			background = pal.surfaceHot
 		case canvas.Hovered() == openID || canvas.Hovered() == deleteID || canvas.Hovered() == renameID:
 			background = pal.surfaceSoft
-		case conversation.ID == ai.conv:
+		case conversation.live == ai.selected || conversation.id() != 0 && conversation.id() == ai.conv:
 			background = pal.accentSoft
 		}
 	}
@@ -1094,12 +1094,15 @@ func (state *State) declareAIHistoryRow(row ui.ListRow) {
 			HitWith(openID, conversation.Title, gfx.HitOptions{Role: gfx.RoleButton, Hint: m.HistoryOpen}).Children(func() {
 			ui.Column().Grow(1).Children(func() {
 				ui.Text(conversation.Title).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).LineHeight(20).Ellipsis()
-				if index < len(panel.historyDates) {
+				if c := conversation.live; c.busy() {
+					label, _ := state.aiRunLabel(c, c.runStats())
+					ui.Text(label).FontSize(metrics.FontSizeS).Color(pal.accent).LineHeight(16).Ellipsis()
+				} else if index < len(panel.historyDates) {
 					ui.Text(panel.historyDates[index]).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(16)
 				}
 			})
-			state.declareIconButton(renameID, iconPencil, m.HistoryRename, false, iconButtonQuiet).Size(aiButton, aiButton)
-			state.declareIconButton(deleteID, iconTrash, m.HistoryDelete, false, iconButtonQuiet).Size(aiButton, aiButton)
+			state.declareIconButton(renameID, iconPencil, m.HistoryRename, conversation.id() == 0, iconButtonQuiet).Size(aiButton, aiButton)
+			state.declareIconButton(deleteID, iconTrash, m.HistoryDelete, conversation.live.busy(), iconButtonQuiet).Size(aiButton, aiButton)
 		})
 	})
 }

@@ -33,6 +33,8 @@ type terminalInputGuard struct {
 	prefix         string
 	eraseRequested bool // the last key requested erasing the entire known line
 	pendingEcho    rune // first character of this edit until echoed at the input start
+	promptLeft     string
+	promptRow      string // original row including a right prompt, if present
 	smartQuote     rune
 	dismissed      bool
 	repairing      bool
@@ -44,6 +46,7 @@ type terminalInputGuard struct {
 }
 
 type terminalInputConfirmation struct {
+	compose    bool
 	sessionID  uint32
 	owner      *terminal
 	token      string
@@ -60,6 +63,7 @@ type terminalInputConfirmation struct {
 func (g *terminalInputGuard) start() {
 	g.epoch++
 	g.eraseRequested, g.pendingEcho = false, 0
+	g.promptLeft, g.promptRow = "", ""
 	g.active, g.known, g.prefix, g.smartQuote, g.trackChild = false, true, "", 0, false
 	g.childPrompt = ""
 }
@@ -341,6 +345,14 @@ func (state *State) clickTerminalInput(id gfx.ID) bool {
 	value := ask.event.Text
 	if id == hitInputReplace {
 		value = ask.fixed
+	}
+	if ask.compose {
+		if !state.writeDraft(session, value) {
+			state.retryInputChoice(ask)
+		} else if id == hitInputReplace {
+			t.inputGuard.smartQuote = ask.smartQuote
+		}
+		return true
 	}
 	input := []byte(value)
 	if ask.event.Kind == app.TextPaste {

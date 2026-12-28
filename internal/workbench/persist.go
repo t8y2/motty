@@ -42,7 +42,8 @@ type savedState struct {
 	SFTPLastDirectories map[string]savedSFTPLastDir `json:"sftp_last_directories,omitempty"`
 	// LocalShellsExpanded keeps the new-tab picker listing the shells under the
 	// Local Terminal row once the user has opened it there.
-	LocalShellsExpanded bool `json:"local_shells_expanded,omitempty"`
+	LocalShellsExpanded   bool     `json:"local_shells_expanded,omitempty"`
+	ConnectExpandedGroups []string `json:"connect_expanded_groups,omitempty"`
 
 	MonitorPanels              []monitoring.Panel      `json:"monitor_panels,omitempty"`
 	MonitorActive              string                  `json:"monitor_active,omitempty"`
@@ -217,6 +218,7 @@ type savedState struct {
 	AnimationsOff                bool         `json:"animations_off,omitempty"`
 	TerminalPadding              string       `json:"terminal_padding,omitempty"`
 	TerminalBottomRows           int          `json:"linux_ssh_bottom_rows,omitempty"` // Keep the original settings key for existing profiles.
+	TerminalKeepMargins          bool         `json:"terminal_keep_margins,omitempty"`
 	TerminalGutter               string       `json:"terminal_gutter,omitempty"`
 	TerminalGutterMillis         bool         `json:"terminal_gutter_millis,omitempty"`
 	TerminalWordWrapOff          bool         `json:"terminal_word_wrap_off,omitempty"`
@@ -257,32 +259,33 @@ type savedState struct {
 	// PanelDocks is the edge each side panel is docked to (ADR 0036). Its
 	// presence, even empty, marks a file written by a build whose panels have
 	// edges of their own; a file without it is migrated once (migratePanelDocks).
-	PanelDocks            *savedPanelDocks    `json:"panel_docks,omitempty"`
-	ModuleWindows         *savedModuleWindows `json:"module_windows,omitempty"`
-	SFTPPanelWidth        float32             `json:"sftp_panel_width,omitempty"`
-	SFTPDefaultSort       int                 `json:"sftp_default_sort,omitempty"`
-	SFTPWindowOrder       string              `json:"sftp_window_order,omitempty"` // legacy: ignored
-	SFTPOpenMode          string              `json:"sftp_open_mode,omitempty"`    // legacy: ignored
-	SFTPWorkspace         *savedSFTPWorkspace `json:"sftp_workspace,omitempty"`
-	FilePreviewMB         int                 `json:"file_preview_mb,omitempty"`
-	SFTPColumns           string              `json:"sftp_columns,omitempty"`
-	SFTPDownloadDirectory string              `json:"sftp_download_directory,omitempty"`
-	TerminalReceiveQuiet  bool                `json:"terminal_receive_quiet,omitempty"` // terminal receives skip the offer dialog
-	SZOverwrite           bool                `json:"sz_overwrite,omitempty"`
-	SFTPDropRZOff         bool                `json:"sftp_drop_rz_off,omitempty"`
-	SFTPTransferFilter    int                 `json:"sftp_transfer_filter,omitempty"`
-	DefaultEditor         string              `json:"default_editor,omitempty"` // this computer's editor for remote folders
-	CustomEditorPath      string              `json:"custom_editor_path,omitempty"`
-	Toolbars              *savedToolbars      `json:"toolbars,omitempty"`
-	UpdateCheck           string              `json:"update_check,omitempty"`
-	UpdateAutoDownload    bool                `json:"update_auto_download,omitempty"`
-	UpdateSource          string              `json:"update_source,omitempty"`
-	CloseAction           string              `json:"close_action,omitempty"`
-	KeepWindowsOnExit     string              `json:"keep_windows_on_exit,omitempty"`
-	RelaunchAction        string              `json:"relaunch_action,omitempty"`
-	TrayHintShown         bool                `json:"tray_hint_shown,omitempty"`
-	TrayIconOff           bool                `json:"tray_icon_off,omitempty"`
-	JMSHandlerPrevious    string              `json:"jms_handler_previous,omitempty"` // the handler jms:// had before Motty claimed it
+	PanelDocks              *savedPanelDocks    `json:"panel_docks,omitempty"`
+	ModuleWindows           *savedModuleWindows `json:"module_windows,omitempty"`
+	SFTPPanelWidth          float32             `json:"sftp_panel_width,omitempty"`
+	SFTPDefaultSort         int                 `json:"sftp_default_sort,omitempty"`
+	SFTPWindowOrder         string              `json:"sftp_window_order,omitempty"` // legacy: ignored
+	SFTPOpenMode            string              `json:"sftp_open_mode,omitempty"`    // legacy: ignored
+	SFTPWorkspace           *savedSFTPWorkspace `json:"sftp_workspace,omitempty"`
+	FilePreviewMB           int                 `json:"file_preview_mb,omitempty"`
+	SFTPColumns             string              `json:"sftp_columns,omitempty"`
+	SFTPDownloadDirectory   string              `json:"sftp_download_directory,omitempty"`
+	TerminalReceiveQuiet    bool                `json:"terminal_receive_quiet,omitempty"` // terminal receives skip the offer dialog
+	SZOverwrite             bool                `json:"sz_overwrite,omitempty"`
+	SFTPDropRZOff           bool                `json:"sftp_drop_rz_off,omitempty"`
+	SFTPTransferFilter      int                 `json:"sftp_transfer_filter,omitempty"`
+	DefaultEditor           string              `json:"default_editor,omitempty"`             // Motty, system, VS Code, Zed or a custom executable
+	DefaultEditorOpensFiles bool                `json:"default_editor_opens_files,omitempty"` // set once Default editor also chooses remote file opens
+	CustomEditorPath        string              `json:"custom_editor_path,omitempty"`
+	Toolbars                *savedToolbars      `json:"toolbars,omitempty"`
+	UpdateCheck             string              `json:"update_check,omitempty"`
+	UpdateAutoDownload      bool                `json:"update_auto_download,omitempty"`
+	UpdateSource            string              `json:"update_source,omitempty"`
+	CloseAction             string              `json:"close_action,omitempty"`
+	KeepWindowsOnExit       string              `json:"keep_windows_on_exit,omitempty"`
+	RelaunchAction          string              `json:"relaunch_action,omitempty"`
+	TrayHintShown           bool                `json:"tray_hint_shown,omitempty"`
+	TrayIconOff             bool                `json:"tray_icon_off,omitempty"`
+	JMSHandlerPrevious      string              `json:"jms_handler_previous,omitempty"` // the handler jms:// had before Motty claimed it
 	// The association jms:// had before a claim the system has not finished, and
 	// the handler it named; see State.jmsHandlerPendingPrevious.
 	JMSHandlerPending        string              `json:"jms_handler_pending,omitempty"`
@@ -345,10 +348,11 @@ type savedState struct {
 	HostGroups                 []savedHostGroup     `json:"host_groups,omitempty"`
 	WorkspaceTemplates         []WorkspaceTemplate  `json:"workspace_templates,omitempty"`
 	IdentityFiles              []string             `json:"identity_files,omitempty"`
-	// AgentHosts are the catalog ids of the hosts an agent may use without a
-	// window. AgentHostMode records the last bulk choice and the default for new
-	// hosts. Both belong to this computer, not to the hosts that sync.
+	// Grants are device-local. Keep FTP grants separate so that a synced
+	// protocol edit cannot turn a file-only grant into an SSH grant.
+	// AgentHostMode supplies a default only for new SSH hosts.
 	AgentHosts    []string       `json:"agent_hosts,omitempty"`
+	AgentFTPHosts []string       `json:"agent_ftp_hosts,omitempty"`
 	AgentHostMode string         `json:"agent_host_mode,omitempty"`
 	Forwards      []savedForward `json:"forwards,omitempty"`
 	// ForwardBindAddresses holds the listener address of forwards whose bind
@@ -401,12 +405,15 @@ type savedState struct {
 	// beside the terminals instead of under them, the snippet groups it filters
 	// out (keyed by lowercased name; "" means ungrouped), and the order of its
 	// chips. A fresh state shows every group in list order.
-	CommandsShown bool `json:"commands_shown,omitempty"`
+	ComposerPins  []string `json:"composer_pins,omitempty"`
+	ComposerShown bool     `json:"composer_shown,omitempty"`
+	CommandsShown bool     `json:"commands_shown,omitempty"`
 	// CommandsSide is the sidebar dock; false is the bottom strip, which is
 	// also what settings written before the sidebar mean.
-	CommandsSide         bool     `json:"commands_side,omitempty"`
-	CommandsSidebarLeft  bool     `json:"commands_sidebar_left,omitempty"`
-	CommandsHiddenGroups []string `json:"commands_hidden_groups,omitempty"`
+	CommandsSide         bool              `json:"commands_side,omitempty"`
+	CommandsSidebarLeft  bool              `json:"commands_sidebar_left,omitempty"`
+	CommandsHostGroups   map[string]string `json:"commands_host_groups,omitempty"`
+	CommandsHiddenGroups []string          `json:"commands_hidden_groups,omitempty"`
 	// CommandsCollapsedGroups are the groups folded to their heading in the bar.
 	CommandsCollapsedGroups []string `json:"commands_collapsed_groups,omitempty"`
 	CommandsSort            string   `json:"commands_sort,omitempty"`
@@ -445,6 +452,7 @@ type savedSnippet struct {
 	RecordID   string `json:"-"` // stored as the configuration record key
 	Name       string `json:"name"`
 	Command    string `json:"command"`
+	Note       string `json:"note,omitempty"`
 	Run        bool   `json:"run,omitempty"`
 	Background bool   `json:"background,omitempty"`
 	Lines      bool   `json:"lines,omitempty"`
@@ -978,6 +986,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		AnimationsOff:                state.animationsOff,
 		TerminalPadding:              state.terminalPad.String(),
 		TerminalBottomRows:           state.terminalBottomRows,
+		TerminalKeepMargins:          state.terminalKeepMargins,
 		TerminalGutter:               state.terminalGutter.String(),
 		TerminalGutterMillis:         state.terminalGutterMillis,
 		TerminalWordWrapOff:          state.terminalWordWrapOff,
@@ -1031,7 +1040,8 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		SFTPDropRZOff:              state.sftpDropRZOff,
 		SFTPDownloadByHostDate:     state.sftpDownloadByHostDate,
 		SFTPTransferFilter:         state.transfers.filter,
-		DefaultEditor:              string(state.defaultEditor),
+		DefaultEditor:              persistDefaultEditor(state.defaultEditor),
+		DefaultEditorOpensFiles:    state.defaultEditorOpensFiles,
 		CustomEditorPath:           state.customEditorPath,
 		Toolbars:                   state.toolbars.sharedSnapshot(state.terminalToolbarPosition, state.terminalToolbarSize),
 		UpdateCheck:                updateCheckString(state.updateAtStart),
@@ -1099,10 +1109,20 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 			Name: group, Color: state.snippets.groupColor(group), Explicit: &explicit,
 		})
 	}
+	saved.ComposerShown = state.commands.composer.open
+	saved.ComposerPins = slices.Clone(state.commands.pins.ids)
 	saved.CommandsShown = state.commands.shown
 	saved.CommandsSide = state.commands.placement == commandsPlacementSide
 	saved.CommandsSidebarLeft = state.commands.sidebarLeft
 	saved.CommandsSort = state.commands.sort.String()
+	for id, group := range state.commands.hostGroups {
+		if _, ok := state.hostByCatalogID(id); ok {
+			if saved.CommandsHostGroups == nil {
+				saved.CommandsHostGroups = make(map[string]string)
+			}
+			saved.CommandsHostGroups[id] = group
+		}
+	}
 	saved.CommandsWidth = state.commands.width
 	saved.CommandsRows = state.commands.rows
 	for key, hidden := range state.commands.hiddenGroups {
@@ -1139,19 +1159,24 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 	// A host that is gone takes its opening with it: a host added later at the
 	// same address must not come back already open to agents.
 	if len(state.agentHosts) > 0 {
-		sshHostIDs := make(map[string]struct{}, len(state.hosts))
+		agentHostIDs := make(map[string]struct{}, len(state.hosts))
 		for _, host := range state.hosts {
-			if host.isSSH() {
-				sshHostIDs[host.CatalogID] = struct{}{}
+			if host.supportsAgent() {
+				agentHostIDs[host.CatalogID] = struct{}{}
 			}
 		}
 		for id := range state.agentHosts {
-			if _, ok := sshHostIDs[id]; !ok {
+			if _, ok := agentHostIDs[id]; !ok {
 				delete(state.agentHosts, id)
 			}
 		}
 		for _, host := range state.hosts {
-			if state.agentHosts[host.CatalogID] {
+			if !state.agentHosts[host.CatalogID] {
+				continue
+			}
+			if host.Protocol == protocolFTP {
+				saved.AgentFTPHosts = append(saved.AgentFTPHosts, host.CatalogID)
+			} else {
 				saved.AgentHosts = append(saved.AgentHosts, host.CatalogID)
 			}
 		}
@@ -1160,7 +1185,15 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		saved.SFTPBookmarks = append(saved.SFTPBookmarks, savedBookmark{Host: bookmark.host, Path: bookmark.path, Name: bookmark.name, Local: bookmark.local, Shared: bookmark.shared, Sync: bookmark.sync})
 	}
 	saved.SFTPLocalBookmarks = slices.Clone(state.sftpLocalBookmarks)
+	// The unnamed bucket has no group record. A startup migration can save
+	// before refreshHostGroups rebuilds it from the hosts.
+	if state.commandPalette.connectGroupExpanded(connectPickerUngroupedGroupKey) {
+		saved.ConnectExpandedGroups = append(saved.ConnectExpandedGroups, "")
+	}
 	for _, group := range state.hostGroups {
+		if group.Name != "" && state.commandPalette.connectGroupExpanded(group.Name) {
+			saved.ConnectExpandedGroups = append(saved.ConnectExpandedGroups, group.Name)
+		}
 		saved.HostGroups = append(saved.HostGroups, savedHostGroup{Name: group.Name, Collapsed: !group.Expanded, Explicit: group.Explicit, Pinned: group.Pinned, Order: group.Order, HostGap: group.HostGap})
 	}
 	for _, identity := range state.identities {
@@ -1213,6 +1246,9 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 				WorkspaceCommand: session.workspaceCommand,
 				savedTransport:   session.host.transport(),
 			}
+		}
+		if session.host.PromptUsername {
+			entry.User = ""
 		}
 		entry.RemoteLogPaths = slices.Clone(entry.RemoteLogPaths)
 		if entry.Effects != nil {
@@ -1521,6 +1557,7 @@ func (state *State) restore(saved savedState) {
 // can be called again to replace them.
 func (state *State) restoreSettings(saved savedState) {
 	previousBottomRows := state.terminalBottomRows
+	previousKeepMargins := state.terminalKeepMargins
 	state.restoreLocal(saved)
 	state.restoreShared(saved)
 	// Restore the global toggle shortcut after both local and shared tables are
@@ -1533,7 +1570,7 @@ func (state *State) restoreSettings(saved savedState) {
 	state.applyTerminalCursorStyle()
 	// restoreShared replaced the hosts: lookups by ID need the new places.
 	state.indexHosts()
-	if previousBottomRows != state.terminalBottomRows {
+	if previousBottomRows != state.terminalBottomRows || previousKeepMargins != state.terminalKeepMargins {
 		state.fitTerminals()
 	}
 	state.applyX11RemoteAccess()
@@ -1627,6 +1664,10 @@ func (state *State) restoreLocal(saved savedState) {
 	state.hiddenShells = cleanShellPaths(saved.HiddenShells)
 	state.recentConnectSort = saved.RecentConnectSort
 	state.localShellsExpanded = saved.LocalShellsExpanded
+	state.commandPalette.connectExpanded = make(map[string]bool, len(saved.ConnectExpandedGroups))
+	for _, name := range saved.ConnectExpandedGroups {
+		state.commandPalette.connectExpanded[connectPickerTreeGroupKey(name)] = true
+	}
 	state.recentConnections = maps.Clone(saved.RecentConnections)
 	state.sftpLastDirs = cleanSFTPLastDirectories(saved.SFTPLastDirectories)
 	state.applyAutoLog(saved.AutoLog)
@@ -1638,9 +1679,10 @@ func (state *State) restoreLocal(saved savedState) {
 		state.localProxyPort = uint16(saved.LocalProxyPort)
 		state.localProxyPortSet = true
 	}
-	// The saved editor is read as it is: a value this build does not know stays
-	// unknown rather than becoming another editor.
-	state.defaultEditor = ExternalEditor(strings.TrimSpace(saved.DefaultEditor))
+	// A value this build does not know stays unknown rather than becoming
+	// another editor. An empty value from before Motty was a choice becomes
+	// Motty so upgrading does not start opening remote files externally.
+	state.restoreDefaultEditor(saved)
 	state.sshAgent = agentChoiceFromSaved(saved.SSHAgent, saved.SSHAgentPath)
 	state.networkProxy = networkProxyModeFromString(saved.NetworkProxy)
 	state.sshBrowser = sshbrowser.ParseFamily(saved.SSHBrowser)
@@ -1685,7 +1727,7 @@ func (state *State) restoreLocal(saved savedState) {
 		state.sftpPanelWidth = saved.SFTPPanelWidth
 	}
 	state.restoreIdentities(saved.IdentityFiles)
-	state.agentHosts = agentHostSet(saved.AgentHosts)
+	state.agentHosts = saved.agentPermissions()
 	state.agentHostMode = agentHostModeFromSaved(saved.AgentHostMode)
 	state.restoreSync(saved.Sync)
 	state.syncScope = newSyncScope(saved.SyncExcluded)
@@ -1894,6 +1936,7 @@ func (state *State) restoreShared(saved savedState) {
 	if slices.Contains(settingsTerminalBottomRows[:], saved.TerminalBottomRows) {
 		state.terminalBottomRows = saved.TerminalBottomRows
 	}
+	state.terminalKeepMargins = saved.TerminalKeepMargins
 	state.terminalGutter = terminalGutterFromString(saved.TerminalGutter)
 	state.terminalGutterMillis = saved.TerminalGutterMillis && state.terminalGutter.times()
 	state.setTerminalWordWrap(saved.TerminalWordWrapOff)
@@ -2193,7 +2236,7 @@ func (state *State) restoreSessions(entries []savedSession, active int) []uint32
 		if !ok {
 			continue
 		}
-		if entry.SavedHost && entry.User != "" && state.asksSSHUsername(host) {
+		if entry.SavedHost && !host.PromptUsername && entry.User != "" && state.asksSSHUsername(host) {
 			// The login this tab was asked for comes back with it, so
 			// reconnecting the restored tab does not ask again.
 			host = hostWithAskedUser(host, entry.User)

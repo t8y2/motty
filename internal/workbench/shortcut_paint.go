@@ -35,6 +35,8 @@ func (state *State) shortcutActionLabel(action shortcutAction) string {
 		return messages.ShortcutLocalTerminal
 	case shortcutCloseTab:
 		return messages.ShortcutCloseTab
+	case shortcutDisconnect:
+		return messages.MenuDisconnect
 	case shortcutNextTab:
 		return messages.ShortcutNextTab
 	case shortcutPreviousTab:
@@ -123,7 +125,12 @@ func (state *State) clickShortcutCapture(id gfx.ID) {
 		defaults := defaultShortcuts()
 		chord := defaults.chords.Chord(state.shortcutCapture)
 		if !chord.Valid() {
-			state.clearShortcut(state.shortcutCapture)
+			if state.shortcuts.unbind(state.shortcutCapture) {
+				state.save()
+			}
+			state.modal = modalNone
+			state.shortcutCapture = shortcutNone
+			state.shortcutError = ""
 			return
 		}
 		state.captureShortcut(gfx.KeyEvent{}, chord)

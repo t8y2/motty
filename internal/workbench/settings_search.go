@@ -237,7 +237,7 @@ func (state *State) settingsIndexShape() settingsIndexShape {
 		interfaceFont:     state.interfaceFontRowVisible(),
 		horizontalTabs:    state.tabOrientation == tabsHorizontal,
 		containerCustom:   state.containerShellMode == containerShellCustom,
-		customEditor:      state.customEditorSettingVisible(),
+		customEditor:      !browserPlatform() && state.customEditorSettingVisible(),
 		downloadDirectory: state.sftpDownloadDirectory != "",
 		vault:             state.secrets.vault != nil,
 		aiLoaded:          state.ai.storeTried,
@@ -589,6 +589,7 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	rowSearch(settingsTerminal, m.SettingsTerminalScrollbarSize, "", "终端滚动条宽度 終端機捲軸寬度")
 	rowSearch(settingsTerminal, tools.MenuWordWrap, "", "Shift+滚轮 Shift+滾輪 horizontal scroll")
 	row(settingsTerminal, tools.TerminalBottomRows, "")
+	row(settingsTerminal, tools.TerminalKeepMargins, tools.TerminalKeepMarginsDescription)
 	rowSearch(settingsTerminal, m.SettingsSixelCompatMode, "", "Sixel relay")
 	group(settingsTerminal, tools.BgGroup, tools.BgGroup, "")
 	row(settingsTerminal, tools.BgEnabled, "")
@@ -794,10 +795,12 @@ func (state *State) eachSettingsEntryWithAI(settings *aiSettings, add func(setti
 	rowSearch(settingsFiles, m.SettingsFileRenameOnClick, "", "改名 重命名 重新命名 rename")
 	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
 	rowSearch(settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimitDescription, "文件预览上限 檔案預覽上限 file preview limit")
-	group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
-	rowSearch(settingsFiles, tools.FilesEditor, "", "VS Code Zed")
-	if state.customEditorSettingVisible() {
-		row(settingsFiles, tools.FilesCustomEditor, tools.FilesEditorCustomDescription)
+	if !browserPlatform() {
+		group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
+		rowSearch(settingsFiles, tools.FilesEditor, tools.FilesEditorDescription, "VS Code Zed")
+		if state.customEditorSettingVisible() {
+			row(settingsFiles, tools.FilesCustomEditor, tools.FilesEditorCustomDescription)
+		}
 	}
 	group(settingsFiles, m.SettingsSecRemoteDesktop, m.SettingsSecRemoteDesktop, "")
 	rowSearch(settingsFiles, m.SettingsRDPConfirmFiles, "", "远程桌面 遠端桌面 remote desktop clipboard")

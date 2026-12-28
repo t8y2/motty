@@ -400,7 +400,7 @@ func (state *State) finishFileOffers(view *desktopView) {
 				if _, seq, ok := state.livePromisedFiles(); ok && promiseFilesKey(seq) == files.sentKey {
 					state.queueDesktopPaste(view)
 				}
-			} else if view.pasteGeneration == state.clipboardGeneration.Load() {
+			} else if state.pasteClipboardCurrent(view) {
 				state.queueDesktopPaste(view)
 			}
 		}

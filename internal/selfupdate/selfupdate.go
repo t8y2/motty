@@ -4,10 +4,10 @@
 // copy; then a helper that outlives the program swaps the files in place.
 //
 // User-owned installations and self-managed Windows portable copies are replaced
-// directly. A dpkg-registered Linux DEB instead goes through Polkit and dpkg;
-// everything else can still have its package downloaded and checked for the
-// user to install, or use the download page where the feed has no package
-// that fits the installation.
+// directly. A dpkg- or rpm-registered Linux package instead goes through
+// Polkit and the system package manager; everything else can still have its
+// package downloaded and checked for the user to install, or use the download
+// page where the feed has no package that fits the installation.
 package selfupdate
 
 import (
@@ -31,6 +31,7 @@ const (
 	KindWindowsPortable
 	KindLinuxPrefix
 	KindLinuxDeb
+	KindLinuxRPM
 )
 
 func (kind Kind) String() string {
@@ -45,12 +46,14 @@ func (kind Kind) String() string {
 		return "linux-prefix"
 	case KindLinuxDeb:
 		return "linux-deb"
+	case KindLinuxRPM:
+		return "linux-rpm"
 	}
 	return "none"
 }
 
 func parseKind(name string) Kind {
-	for _, kind := range []Kind{KindMacApp, KindWindowsSetup, KindWindowsPortable, KindLinuxPrefix, KindLinuxDeb} {
+	for _, kind := range []Kind{KindMacApp, KindWindowsSetup, KindWindowsPortable, KindLinuxPrefix, KindLinuxDeb, KindLinuxRPM} {
 		if kind.String() == name {
 			return kind
 		}
@@ -72,9 +75,9 @@ const (
 	// system copies a downloaded, never moved app to.
 	ReasonTranslocated
 	// ReasonSystemInstall is a system-owned installation not supported by the
-	// authorized DEB path. Its package manager or installer must replace it.
+	// authorized package path. Its package manager or installer must replace it.
 	ReasonSystemInstall
-	// ReasonAuthorizationUnavailable is a registered DEB without pkexec.
+	// ReasonAuthorizationUnavailable is a registered Linux package without pkexec.
 	ReasonAuthorizationUnavailable
 	// ReasonAppImage is an AppImage: its executable lives on a read-only
 	// mount and the bundle is replaced by downloading the new one.
@@ -105,6 +108,7 @@ type Env struct {
 	Exists            func(path string) bool
 	IsDir             func(path string) bool
 	DebInstalled      func(path string) bool
+	RPMInstalled      func(path string) bool
 	PolkitAvailable   func() bool
 	// AppImage is $APPIMAGE, set by the AppImage runtime to the bundle's path.
 	AppImage string
@@ -135,7 +139,8 @@ func SystemEnv() Env {
 	return Env{
 		GOOS: runtime.GOOS, LocalAppData: os.Getenv("LOCALAPPDATA"), ProgramFiles: programFiles,
 		WindowsUserDir: userDir, WindowsMachineDir: machineDir, ScoopRoots: scoopRoots,
-		Writable: writable, Exists: exists, IsDir: isDir, DebInstalled: debInstalled, PolkitAvailable: polkitAvailable,
+		Writable: writable, Exists: exists, IsDir: isDir, DebInstalled: debInstalled,
+		RPMInstalled: rpmInstalled, PolkitAvailable: polkitAvailable,
 		AppImage: os.Getenv("APPIMAGE"),
 	}
 }
@@ -241,12 +246,21 @@ func Detect(exe string, env Env) (Install, Reason) {
 		if env.AppImage != "" {
 			return install, ReasonAppImage
 		}
-		if exe == "/usr/bin/motty" && env.DebInstalled != nil && env.DebInstalled(exe) {
-			install.Kind, install.Root = KindLinuxDeb, filepath.Dir(exe)
-			if env.PolkitAvailable == nil || !env.PolkitAvailable() {
-				return install, ReasonAuthorizationUnavailable
+		if exe == "/usr/bin/motty" {
+			kind := KindNone
+			switch {
+			case env.DebInstalled != nil && env.DebInstalled(exe):
+				kind = KindLinuxDeb
+			case env.RPMInstalled != nil && env.RPMInstalled(exe):
+				kind = KindLinuxRPM
 			}
-			return install, ReasonNone
+			if kind != KindNone {
+				install.Kind, install.Root = kind, filepath.Dir(exe)
+				if env.PolkitAvailable == nil || !env.PolkitAvailable() {
+					return install, ReasonAuthorizationUnavailable
+				}
+				return install, ReasonNone
+			}
 		}
 		for _, root := range []string{"/usr", "/opt", "/snap", "/var/lib/flatpak"} {
 			if under(exe, root) {
@@ -272,10 +286,12 @@ func Detect(exe string, env Env) (Install, Reason) {
 
 // Package describes which release asset belongs to this installation.
 func (install Install) Package() update.Package {
-	if install.Kind == KindLinuxDeb {
+	switch install.Kind {
+	case KindLinuxDeb:
 		return update.PackageDeb
-	}
-	if install.Kind == KindWindowsPortable {
+	case KindLinuxRPM:
+		return update.PackageRPM
+	case KindWindowsPortable:
 		return update.PackagePortable
 	}
 	return update.PackageArchive

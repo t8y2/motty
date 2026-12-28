@@ -120,7 +120,7 @@ type window struct {
 	surf *surface // window content, InputOutput only
 	// Top-level presentation.
 	out *surface
-	// host is set on a mapped override-redirect top-level popup that is
+	// host is set on a mapped top-level popup that is
 	// composed into another top-level window's presentation instead of
 	// getting a content window of its own.
 	host         *window
@@ -860,27 +860,7 @@ func (s *Server) mapWindow(c *client, seq uint16, r *requestReader) {
 	if s.viewableLocked(w) {
 		top := s.topLevelLocked(w)
 		if top == w {
-			if s.isOverridePopupLocked(w) {
-				// A fresh map starts without a stale fallback presentation.
-				if w.out != nil && w.host == nil {
-					delete(s.dirtyTops, w)
-					w.out = nil
-					w.presentDirty = nil
-					w.outDirty = nil
-					w.presentW, w.presentH = 0, 0
-					w.updateQueued = false
-					w.mappedEventSent = false
-				}
-				if host := s.popupHostForLocked(w); host != nil {
-					s.setPopupHostLocked(w, host)
-				}
-			}
-			if w.host == nil {
-				s.ensureTopSurfaceLocked(w)
-				if !s.isOverridePopupLocked(w) {
-					s.adoptOrphanPopupsLocked()
-				}
-			}
+			s.mapTopLevelLocked(w)
 		} else if top != nil {
 			s.markWindowDirtyLocked(w, rect{0, 0, w.width, w.height})
 		}
@@ -889,7 +869,26 @@ func (s *Server) mapWindow(c *client, seq uint16, r *requestReader) {
 	s.updatePointerCrossingLocked(notifyNormal)
 }
 
+// Decide presentation before queuing the first frame. Both MapWindow and
+// MapSubwindows must avoid opening a native window for a hosted popup.
+func (s *Server) mapTopLevelLocked(w *window) {
+	if host := s.popupHostForLocked(w); host != nil {
+		s.setPopupHostLocked(w, host)
+		return
+	}
+	// A remapped content window has a new presenter even at the old size.
+	w.presentW, w.presentH = 0, 0
+	s.ensureTopSurfaceLocked(w)
+	if !s.isOverridePopupLocked(w) {
+		s.adoptOrphanPopupsLocked()
+	}
+}
+
 func (s *Server) ensureTopSurfaceLocked(w *window) {
+	if w.host != nil {
+		s.invalidateHostLocked(w.host)
+		return
+	}
 	if w.out == nil || w.out.w != w.width || w.out.h != w.height {
 		w.out = newSurface(w.width, w.height, 0)
 		w.presentW, w.presentH = 0, 0
@@ -919,26 +918,7 @@ func (s *Server) mapSubwindows(c *client, seq uint16, r *requestReader) {
 			if s.viewableLocked(child) {
 				top := s.topLevelLocked(child)
 				if top == child {
-					if s.isOverridePopupLocked(child) {
-						if child.out != nil && child.host == nil {
-							delete(s.dirtyTops, child)
-							child.out = nil
-							child.presentDirty = nil
-							child.outDirty = nil
-							child.presentW, child.presentH = 0, 0
-							child.updateQueued = false
-							child.mappedEventSent = false
-						}
-						if host := s.popupHostForLocked(child); host != nil {
-							s.setPopupHostLocked(child, host)
-						}
-					}
-					if child.host == nil {
-						s.ensureTopSurfaceLocked(child)
-						if !s.isOverridePopupLocked(child) {
-							s.adoptOrphanPopupsLocked()
-						}
-					}
+					s.mapTopLevelLocked(child)
 				} else if top != nil {
 					s.markWindowDirtyLocked(child, rect{0, 0, child.width, child.height})
 				}
@@ -1065,11 +1045,7 @@ func (s *Server) ResizeWindow(id uint32, width, height int) {
 	}
 	s.sendConfigureNotifyLocked(w, w.x, w.y, width, height, w.borderWidth)
 	if w.mapped {
-		if w.out == nil {
-			s.ensureTopSurfaceLocked(w)
-		} else {
-			s.ensureTopSurfaceLocked(w)
-		}
+		s.ensureTopSurfaceLocked(w)
 		s.markWindowDirtyLocked(w, rect{0, 0, width, height})
 		s.commitTopLocked(w)
 		s.sendExposeLocked(w, rect{0, 0, width, height})
@@ -1254,9 +1230,9 @@ func (s *Server) configureFramedWindowLocked(w *window, mask uint16, newX, newY,
 		s.stackWindowLocked(f, sibling, stackMode)
 	}
 	s.sendConfigureNotifyLocked(w, 0, 0, newW, newH, newBorder)
-	if w.mapped && w.out != nil {
+	if w.mapped && (w.out != nil || w.host != nil) {
+		// A hosted frame move, resize or restack can expose the old position.
 		s.ensureTopSurfaceLocked(w)
-		s.markWindowDirtyLocked(w, rect{0, 0, w.width, w.height})
 		if newW != oldW || newH != oldH {
 			s.sendExposeLocked(w, rect{0, 0, newW, newH})
 		}
@@ -1561,6 +1537,16 @@ func (s *Server) propertyChangedLocked(w *window, atom uint32, deleted bool) {
 	s.sendPropertyNotifyLocked(w, atom, state, now)
 	if s.topLevelLocked(w) == w {
 		s.updateWindowTitleLocked(w)
+		if !w.mapped || w.overrideRedirect {
+			return
+		}
+		switch atom {
+		case atomWMHints, s.atomMotifWMHints, s.atomNames["WM_TRANSIENT_FOR"], s.atomNames["WM_PROTOCOLS"]:
+			if host := s.transientPopupHostLocked(w); host != w.host {
+				s.setPopupHostLocked(w, host)
+				s.updatePointerCrossingLocked(notifyNormal)
+			}
+		}
 	}
 }
 

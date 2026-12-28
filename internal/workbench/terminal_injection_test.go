@@ -29,12 +29,55 @@ func (p stalledShellProbe) ProbeShellResult(ctx context.Context) (string, shellk
 	return "", shellkind.Unknown, ctx.Err()
 }
 
-func (stalledShellProbe) UploadIntegration(context.Context, string, string, string) (string, error) {
+func (stalledShellProbe) UploadIntegration(context.Context, string, string, string, string) (string, error) {
 	panic("cannot upload without a shell path")
 }
 
 func (stalledShellProbe) PtyShellIntegration(string, string) (string, bool) {
 	return "install\r", true
+}
+
+func TestLoginDirectoryHookWithShellContext(t *testing.T) {
+	for _, tc := range []struct {
+		login, prompt string
+		install       bool
+	}{
+		{"root", "\x1b[32m(base)\x1b[0m [root@kylin ~]# ", true},
+		{"alice", "(work env) alice@host:~/src$ ", true},
+		{"alice", "(base) [bob@host ~]$ ", false},
+		{"alice", "(base) alice2@host:~$ ", false},
+		{"", "(base) [root@kylin ~]# ", false},
+		{"root", "(base) [usmshell]$ ", false},
+		{"root", "(base) [root@ ~]# ", false},
+		{"root", "(base) root@host: Continue? [y/N] ", false},
+	} {
+		t.Run(tc.prompt, func(t *testing.T) {
+			state, _, conn, shell := liveSession(t)
+			s := &state.sessions[0]
+			s.endpoint.User = tc.login
+			s.term.integrated = true
+			s.term.shell = kindShell{fakeShell: shell}
+			synctest.Test(t, func(t *testing.T) {
+				s.conn = stalledShellProbe{Connection: conn}
+				now := time.Second
+				state.options.Now = func() time.Duration { return now }
+				state.startInjection(s, s.term.shell)
+				state.applyOutput(s, []byte("\r\n"+tc.prompt))
+				state.typed(s, []byte("x"))
+				now += injectionQuiet
+				state.advanceInjection(s, now)
+				synctest.Wait()
+				state.advanceInjection(s, now)
+				want := "x"
+				if tc.install {
+					want = "install\r"
+				}
+				if got := shell.typed(); got != want {
+					t.Fatalf("wrote %q, want %q", got, want)
+				}
+			})
+		})
+	}
 }
 
 func TestSplitPaneTypingDoesNotWaitForStalledShellProbe(t *testing.T) {
@@ -90,6 +133,9 @@ func TestSplitPaneTypingDoesNotWaitForStalledShellProbe(t *testing.T) {
 // probe's multi-second timeout.
 func TestTypingBehindStalledProbeWakesTheWindow(t *testing.T) {
 	state, left, right := twoLivePanes(t)
+	waitUntil(t, state, "both rz probes", func() bool {
+		return state.sessions[0].shellRZ != sshconn.RZNotProbed && state.sessions[1].shellRZ != sshconn.RZNotProbed
+	})
 	session := &state.sessions[1]
 	tr := session.term
 	tr.integrated = true
@@ -138,7 +184,7 @@ func (slowIntegrationUpload) ProbeShellResult(context.Context) (string, shellkin
 	return "/bin/bash", shellkind.POSIX, nil
 }
 
-func (slowIntegrationUpload) UploadIntegration(context.Context, string, string, string) (string, error) {
+func (slowIntegrationUpload) UploadIntegration(context.Context, string, string, string, string) (string, error) {
 	time.Sleep(3 * time.Second)
 	return "install\r", nil
 }

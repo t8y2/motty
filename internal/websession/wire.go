@@ -634,6 +634,7 @@ type UploadIntegrationArgs struct {
 	ShellPath string `json:"shell_path"`
 	Token     string `json:"token"`
 	Directory string `json:"directory,omitempty"`
+	Script    string `json:"script,omitempty"`
 }
 
 type IntegrationLineResult struct {
