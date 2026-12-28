@@ -369,3 +369,46 @@ func TestAltScreenExitKeyClearsPromptDirtyForCompletionAndExec(t *testing.T) {
 		}
 	})
 }
+
+// Without OSC 133 the recorder must start the next line at the shell prompt,
+// even when top ran on the main screen and never switched buffers (#4360).
+func TestCompletionAfterMainScreenExitWithoutIntegration(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		delay time.Duration
+		split bool
+	}{
+		{"q during redraw", 0, false},
+		{"q after quiet, prompt in next read", 100 * time.Millisecond, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, shell, advance := shellSuggestionSession(t)
+			session := &state.sessions[0]
+			advance(100 * time.Millisecond)
+			state.typed(session, []byte("top\r"))
+			shell.say("top\r\n\x1b[?1h\x1b=\x1b[?25l\x1b[Htop - 07:04:00")
+			state.Wake()
+			advance(tc.delay)
+			state.typed(session, []byte("q"))
+			exit := "\x1b[?1l\x1b>\x1b[24;1H\r\n\x1b[?25h\x1b[K"
+			if tc.split {
+				shell.say(exit)
+				state.Wake()
+				exit = ""
+			}
+			shell.say(exit + "[root@host ~]# ")
+			state.Wake()
+			advance(100 * time.Millisecond)
+
+			typeTerminalText(state, "g")
+			if state.completionEligible(session) {
+				t.Fatal("completion allowed before the shell echoed the prefix")
+			}
+			shell.say("g")
+			state.Wake()
+			if !state.completionEligible(session) {
+				t.Fatal("no completion for the first echoed prefix after top exited")
+			}
+		})
+	}
+}

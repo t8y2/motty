@@ -870,6 +870,9 @@ func (t *terminal) clearCleanAltExit(leftAlt, promptConfirmed bool) {
 	clear := !t.execDirtyBeforeAlt
 	t.execDirtyBeforeAlt = false
 	if clear {
+		// A main-screen program can leave its exit key in the recorder
+		// without a buffer switch or OSC 133 prompt to reset the line.
+		t.recorder.Reset()
 		t.promptDirty = false
 		t.execPendingText = false
 		t.execPendingLiteral = false
