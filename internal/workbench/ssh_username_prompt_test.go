@@ -770,7 +770,7 @@ func TestHostTestNeedsALoginWhenThePromptIsOn(t *testing.T) {
 	}
 }
 
-func TestRefusedFormPasswordIsNeverClaimedAgain(t *testing.T) {
+func TestDeletedFormPasswordIsNeverClaimedAgain(t *testing.T) {
 	for _, nextUser := range []string{"alice", "bob"} {
 		t.Run(nextUser, func(t *testing.T) {
 			world, options := newWorld(t)
@@ -788,13 +788,10 @@ func TestRefusedFormPasswordIsNeverClaimedAgain(t *testing.T) {
 			session := state.openHostSession(host)
 			answerSSHUsername(t, state, "alice")
 			session, _ = state.sessionByIDPointer(session.ID)
-			name := state.passwordName(session)
-			session.filledSecret = name
-			if !state.forgetRefusedSecret(session, name) {
-				t.Fatal("refused per-login password was not removed")
+			if err := state.secrets.vault.Delete(state.passwordName(session)); err != nil {
+				t.Fatal(err)
 			}
-			// A subsequent username answer must not resurrect the password,
-			// even for the original account after the refusal.
+			// Even the original account must not reclaim the deleted password.
 			state.openHostSession(host)
 			answerSSHUsername(t, state, nextUser)
 			conn := world.conns[len(world.conns)-1]
@@ -805,7 +802,7 @@ func TestRefusedFormPasswordIsNeverClaimedAgain(t *testing.T) {
 			})
 			state.Wake()
 			if len(conn.passwords) != 0 || state.modal != modalPassword {
-				t.Fatalf("refused password offered again: %q modal=%v", conn.passwords, state.modal)
+				t.Fatalf("deleted password offered again: %q modal=%v", conn.passwords, state.modal)
 			}
 			if value, found, err := state.secrets.vault.Get(hostSecretName(host.CatalogID, hostPasswordPart)); err != nil || !found || value != "form-secret" {
 				t.Fatalf("host password lost: %q %v %v", value, found, err)

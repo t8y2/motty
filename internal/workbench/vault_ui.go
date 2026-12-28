@@ -417,20 +417,12 @@ func (state *State) canAutofill(session *Session, status sshconn.Status) bool {
 	return err == nil && found
 }
 
-// forgetRefusedSecret drops a saved secret the server has just refused, so the
-// next question is the user's and the stale one is not tried again.
-func (state *State) forgetRefusedSecret(session *Session, name string) bool {
-	if session.filledSecret == "" || session.filledSecret != name || state.secrets.vault == nil {
+// takeFilledSecret reports an autofill only on the first retry of that secret.
+func (session *Session) takeFilledSecret(name string) bool {
+	if name == "" || session.filledSecret != name {
 		return false
 	}
 	session.filledSecret = ""
-	if strings.HasPrefix(name, credentialSecretName("")) {
-		// Other hosts use it too, and one host that refuses it says nothing about
-		// the rest. The user changes it in Settings.
-		state.status = state.messages.Credentials.StatusRefused
-		return false
-	}
-	_ = state.secrets.vault.Delete(name)
 	return true
 }
 
