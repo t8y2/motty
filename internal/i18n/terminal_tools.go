@@ -780,6 +780,7 @@ type ToolsMessages struct {
 	FilesFollowSetupCopied          string
 	FilesEditor                     string
 	FilesEditorDescription          string
+	FilesEditorReselect             string
 	FilesEditorMotty                string
 	FilesEditorNone                 string
 	FilesEditorVSCode               string

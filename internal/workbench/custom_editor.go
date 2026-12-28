@@ -87,24 +87,35 @@ func customEditorPathAllowed(value string) bool {
 	return customEditorExtension() == "" || strings.EqualFold(filepath.Ext(value), customEditorExtension())
 }
 
-// openWithConfiguredEditor hands path to the editor the settings name. The
+// fileEditor binds an open request to the editor selected when it started.
+// Settings can change while a remote file is being downloaded.
+type fileEditor struct {
+	id         ExternalEditor
+	executable string
+}
+
+func (state *State) configuredFileEditor() fileEditor {
+	return fileEditor{id: state.defaultEditor, executable: state.customEditorPath}
+}
+
+// openWithEditor hands path to the editor chosen for this request. The
 // answer is whether the handoff was set up: a custom executable is started
 // detached, so neither this call nor the window thread its caller runs on waits
 // for another application, and a start that fails afterwards is a toast instead
 // of a return value nothing is there to read.
-func (state *State) openWithConfiguredEditor(path string, origin *sftpWindow) error {
-	switch state.defaultEditor {
+func (state *State) openWithEditor(editor fileEditor, path string, origin *sftpWindow) error {
+	switch editor.id {
 	case editorCustom:
 		if !customEditorChoice() {
 			return errors.New(state.messages.Tools.FilesCustomEditorUnavailable)
 		}
-		if !validCustomEditorPath(state.customEditorPath) {
+		if !validCustomEditorPath(editor.executable) {
 			return errors.New(state.messages.Tools.FilesCustomEditorInvalid)
 		}
-		state.startCustomEditor(state.customEditorPath, path, origin)
+		state.startCustomEditor(editor.executable, path, origin)
 		return nil
 	case editorVSCode, editorZed:
-		return state.openFileInSchemeEditor(path, origin)
+		return state.openFileInSchemeEditor(editor.id, path, origin)
 	default:
 		return state.options.OpenPath(path)
 	}
@@ -113,18 +124,18 @@ func (state *State) openWithConfiguredEditor(path string, origin *sftpWindow) er
 // openFileInSchemeEditor hands a local copy to VS Code or Zed. The URL uses the
 // same file scheme as a local folder, and the launch runs in the background so
 // the window thread does not wait on the other application.
-func (state *State) openFileInSchemeEditor(path string, origin *sftpWindow) error {
-	info, ok := editorByID(state.defaultEditor)
+func (state *State) openFileInSchemeEditor(editor ExternalEditor, path string, origin *sftpWindow) error {
+	info, ok := editorByID(editor)
 	if !ok {
 		return state.options.OpenPath(path)
 	}
-	link, err := editorURI(state.defaultEditor, "", path)
+	link, err := editorURI(editor, "", path)
 	if err != nil {
 		return err
 	}
 	open := state.options.OpenSchemeURL
 	m := state.messages.Tools
-	name := state.defaultEditor.name(m)
+	name := editor.name(m)
 	title := fmt.Sprintf(m.FilesEditorOpenFailedTitleFmt, name)
 	go func() {
 		err := open(info.scheme, link)
@@ -145,7 +156,7 @@ func (state *State) openFileInSchemeEditor(path string, origin *sftpWindow) erro
 func (state *State) startCustomEditor(executable, path string, origin *sftpWindow) {
 	launch := state.options.LaunchCustomEditor
 	m := state.messages.Tools
-	name := state.defaultEditor.name(m)
+	name := editorCustom.name(m)
 	title := fmt.Sprintf(m.FilesEditorOpenFailedTitleFmt, name)
 	go func() {
 		err := launch(executable, path)

@@ -95,15 +95,7 @@ func assertReceivingApp(t *testing.T, state *State, launch *editorLaunch, editor
 	t.Helper()
 	waitSFTPWorkspace(t, state, func() bool {
 		paths, schemes, _, customs := launch.snapshot()
-		switch editor {
-		case editorNone, editorMotty:
-			return len(paths) == 1
-		case editorVSCode, editorZed:
-			return len(schemes) == 1
-		case editorCustom:
-			return len(customs) == 1
-		}
-		return false
+		return len(paths)+len(schemes)+len(customs) > 0
 	})
 	paths, schemes, links, customs := launch.snapshot()
 	switch editor {
@@ -128,7 +120,7 @@ func assertReceivingApp(t *testing.T, state *State, launch *editorLaunch, editor
 }
 
 func TestRemoteDoubleClickHonorsDefaultEditor(t *testing.T) {
-	customPath := filepath.Join(t.TempDir(), "editor")
+	customPath := filepath.Join(t.TempDir(), "editor"+customEditorExtension())
 	if err := os.WriteFile(customPath, []byte("editor"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -174,6 +166,48 @@ func TestRemoteDoubleClickHonorsDefaultEditor(t *testing.T) {
 			assertReceivingApp(t, state, launch, editor, edit.local, customPath)
 		})
 	}
+}
+
+func TestRemoteDoubleClickKeepsEditorDuringDownload(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	launch := stubEditorLaunch(state)
+	state.chooseDefaultEditor(editorVSCode)
+	doubleClickPanelFile(t, state, view, "notes.txt")
+	if !state.edits.opening.active {
+		t.Fatal("expected a pending download")
+	}
+	state.chooseDefaultEditor(editorMotty)
+	edit := waitExternalEdit(t, state, session, view)
+	assertReceivingApp(t, state, launch, editorVSCode, edit.local, "")
+
+	// Reopening an idle copy starts another read with a fresh choice.
+	previous := customEditorChoice
+	customEditorChoice = func() bool { return true }
+	t.Cleanup(func() { customEditorChoice = previous })
+	launch = stubEditorLaunch(state)
+	executable := filepath.Join(t.TempDir(), "first"+customEditorExtension())
+	state.chooseDefaultEditor(editorCustom)
+	state.customEditorPath = executable
+	doubleClickPanelFile(t, state, view, "notes.txt")
+	if state.edits.opening.refresh != edit.id {
+		t.Fatal("expected a pending refresh")
+	}
+	state.customEditorPath = filepath.Join(t.TempDir(), "second"+customEditorExtension())
+	assertReceivingApp(t, state, launch, editorCustom, edit.local, executable)
+}
+
+func TestSFTPEditCopyKeepsEditorDuringDownload(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	view := session.files
+	launch := stubEditorLaunch(state)
+	local := filepath.Join(t.TempDir(), "copy.txt")
+	state.options.SaveFile = func(app.SaveFileOptions) (string, error) { return local, nil }
+	clickSFTPRow(t, state, view, "notes.txt")
+	state.chooseDefaultEditor(editorZed)
+	state.startSFTPEditCopy(view)
+	state.chooseDefaultEditor(editorVSCode)
+	assertReceivingApp(t, state, launch, editorZed, local, "")
 }
 
 func TestRemoteDoubleClickKeepsBuiltInOpenAndNavigation(t *testing.T) {
@@ -282,6 +316,29 @@ func TestCancelCustomEditorSelectionRollsBack(t *testing.T) {
 	if state.defaultEditor != editorVSCode || state.customEditorPath != "" || state.defaultEditorOpensFiles {
 		t.Fatalf("canceled custom editor left editor=%q path=%q opens=%v", state.defaultEditor, state.customEditorPath, state.defaultEditorOpensFiles)
 	}
+}
+
+func TestMigratedDefaultEditorSettingsHint(t *testing.T) {
+	state, window := openSettingsNavSession(t, 3000)
+	state.restoreDefaultEditor(savedState{DefaultEditor: "vscode"})
+	state.selectSettingsCategory(settingsFiles)
+	check := func(want, hidden string) {
+		t.Helper()
+		if err := window.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		// A wrapped paragraph may break at spaces or between characters.
+		compact := func(s string) string { return strings.Join(strings.Fields(s), "") }
+		page := compact(strings.Join(window.Texts(), ""))
+		if !strings.Contains(page, compact(want)) || strings.Contains(page, compact(hidden)) {
+			t.Fatalf("expected %q, without %q in %v", want, hidden, window.Texts())
+		}
+	}
+	m := state.messages.Tools
+	check(m.FilesEditorReselect, m.FilesEditorDescription)
+	clickPageLabel(t, state, gfx.RoleCombobox, m.FilesEditor)
+	clickPageLabel(t, state, gfx.RoleOption, m.FilesEditorVSCode)
+	check(m.FilesEditorDescription, m.FilesEditorReselect)
 }
 
 func TestMigratedDefaultEditorReselectEnablesExternalDoubleClick(t *testing.T) {

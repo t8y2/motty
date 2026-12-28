@@ -7,9 +7,9 @@ import (
 	"github.com/vivaui/viva/ui"
 )
 
-// editorSelect is the setting that picks the editor a folder is handed to.
+// editorSelect chooses the editor for files and folders.
 type editorSelect struct {
-	// choices is the system default followed by every editor this build knows.
+	// choices starts with Motty, followed by the system app and other editors on desktop.
 	// Known editors stay visible so a URL scheme that registers on first launch
 	// does not make the editor appear unsupported.
 	choices []ExternalEditor
@@ -64,10 +64,14 @@ func (state *State) editorInstalled(editor ExternalEditor) bool {
 }
 
 func (state *State) settingsEditorDescription() string {
+	_, known := editorByID(state.defaultEditor)
+	if !state.defaultEditorOpensFiles && (known || state.defaultEditor == editorCustom) {
+		return state.messages.Tools.FilesEditorReselect
+	}
 	if state.defaultEditor == editorCustom {
 		return state.messages.Tools.FilesEditorCustomDescription
 	}
-	if _, known := editorByID(state.defaultEditor); known || state.defaultEditor == editorNone || state.defaultEditor == editorMotty {
+	if known || state.defaultEditor == editorNone || state.defaultEditor == editorMotty {
 		return state.messages.Tools.FilesEditorDescription
 	}
 	return fmt.Sprintf(state.messages.Tools.FilesEditorUnknownFmt, state.defaultEditor)

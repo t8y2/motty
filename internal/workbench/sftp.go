@@ -220,6 +220,7 @@ type sftpView struct {
 	localBusy           bool // a local mutation or archive is using the disk
 	approximate         bool // the listing came from `ls` over SCP
 	operation           sftpclient.Operation
+	editCopyEditor      fileEditor
 	status              string
 	// listingStatus is the listing message status still holds, so a completed
 	// listing can retire it without dropping the feedback that replaced it.
