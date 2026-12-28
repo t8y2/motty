@@ -4172,7 +4172,7 @@ var russianMessages = Messages{
 		EmptyTitle:     "Нет подходящих сохранённых хостов",
 		EmptySubFmt:    "Нажмите Enter или кнопку ниже для временного подключения по %s",
 		EmptyActionFmt: "Подключиться по %s",
-		DescSSH:        "Порт 22 по умолчанию, ssh можно опустить",
+		DescSSH:        "Стандартный порт SSH — 22",
 		DescSSHPort:    "Подключение к другому порту",
 		DescSFTP:       "Открыть файловый сеанс SFTP",
 		DescTelnet:     "Открыть терминал Telnet",
