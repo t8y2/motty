@@ -192,10 +192,12 @@ func (r *Recorder) finish(screen Screen) (string, bool) {
 	if strings.TrimSpace(prompt) == "" {
 		return "", false
 	}
-	context := prompt
+	var full strings.Builder
 	for row := first; row < promptRow; row++ {
-		context = screen.Span(row, 0, -1, false) + " " + context
+		full.WriteString(screen.Span(row, 0, -1, false))
 	}
+	full.WriteString(prompt)
+	context := full.String()
 	// A prompt that reads like a line-editing program's own may be the
 	// continuation of a question on the row above (a token prompt, a bare `>`),
 	// so that wording counts too. A prompt that names a shell is not a
@@ -373,14 +375,12 @@ func (r *Recorder) lineAt(screen Screen, allowSuggestion bool) (line, promptText
 	if strings.TrimSpace(prompt) == "" {
 		return "", "", false, false
 	}
-	context := prompt
 	var full strings.Builder
 	for row := first; row < y; row++ {
-		part := screen.Span(row, 0, -1, false)
-		full.WriteString(part)
-		context = part + " " + context
+		full.WriteString(screen.Span(row, 0, -1, false))
 	}
 	full.WriteString(prompt)
+	context := full.String()
 	// As in finish: the row above belongs to the question only when this
 	// prompt could be the question's continuation (#799).
 	if first > 0 && ProgramPrompt(prompt) {
