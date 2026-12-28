@@ -4670,6 +4670,7 @@ var traditionalActionFeedback = ActionFeedbackMessages{
 }
 
 var traditionalCodeEditor = CodeEditorMessages{
+	Undo: "復原", Redo: "重做", ToggleComment: "註解 / 取消註解", Indent: "增加縮排", Outdent: "減少縮排",
 	FindLabel: "在檔案中尋找", FindPlaceholder: "尋找", ReplaceLabel: "取代為", ReplacePlaceholder: "取代",
 	FindPrevious: "上一個符合", FindNext: "下一個符合", FindClose: "關閉尋找",
 	FindMatchCase: "區分大小寫", FindWholeWord: "全字符合", FindRegexp: "正規表示式", FindToggleReplace: "顯示取代",

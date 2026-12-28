@@ -907,6 +907,7 @@ var russianMessages = Messages{
 		OpenDocsFailed:       "Не удалось открыть документацию Docker.",
 	},
 	CodeEditor: CodeEditorMessages{
+		Undo: "Отменить", Redo: "Повторить", ToggleComment: "Переключить комментарий", Indent: "Увеличить отступ", Outdent: "Уменьшить отступ",
 		FindLabel:              "Найти в файле",
 		FindPlaceholder:        "Найти",
 		ReplaceLabel:           "Заменить на",
