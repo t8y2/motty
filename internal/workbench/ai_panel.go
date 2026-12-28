@@ -97,7 +97,7 @@ var (
 	hitAICopies         = tree.Sub(aiPanelHits, tree.Name("ai-copies"))           // copy buttons of code blocks
 	hitAIAnswerText     = tree.Sub(aiPanelHits, tree.Name("ai-answer-text"))      // selectable primary text of a conversation row
 	hitAIEdit           = tree.Sub(aiPanelHits, tree.Name("ai-edit"))             // opens a user message for editing in the message box
-	hitAIModelPickerRow = tree.Sub(aiPanelHits, tree.Name("ai-model-picker-row")) // model rows inside the unified model popover
+	hitAIModelPickerRow = tree.Sub(aiPanelHits, tree.Name("ai-model-picker-row")) // rows of the unified model popover's list: provider headers and models
 	hitAIToolOutputText = tree.Sub(aiPanelHits, tree.Name("ai-tool-output-text")) // selectable output of a tool row
 	hitAICopyAnswer     = tree.ID(aiPanelHits, "ai-copy-answer")                  // copy the last answer
 	hitAILinks          = tree.Sub(aiPanelHits, tree.Name("ai-links"))            // links in the assistant's answers
@@ -560,6 +560,14 @@ type aiPanel struct {
 	approvalLay          aiApprovalLayout
 	approvalPopupRect    gfx.Rect
 	approvalPopupOver    func(*ui.DrawContext)
+
+	// modelPickerCollapsed holds the providers, by ID, whose models the
+	// model picker folds under their header; it lasts while the app runs. A
+	// search opens a folded provider that has a match, and it stays open
+	// after the search. modelPickerSearchFolded holds the ones the user
+	// folded during the current search, which that search leaves folded.
+	modelPickerCollapsed    map[string]bool
+	modelPickerSearchFolded map[string]bool
 
 	// mode is how the workbench page placed the panel in its last paint, and
 	// declared whether it declared it at all.
@@ -1034,6 +1042,7 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 			panel.modelPickerView = !ok || len(levels) == 0
 			panel.modelPickerIndex = -1
 			panel.modelPickerQuery = ""
+			clear(panel.modelPickerSearchFolded)
 			panel.modelSearch = text.Editor{}
 			panel.reasoningSlider.Reset()
 			panel.reasoningSliderFocus = !panel.modelPickerView
@@ -1045,6 +1054,7 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		panel.modelPickerFocus = true
 		panel.modelPickerIndex = -1
 		panel.modelPickerQuery = ""
+		clear(panel.modelPickerSearchFolded)
 		panel.modelSearch = text.Editor{}
 	case id == hitAIModelPickerBack:
 		panel.modelPickerView = false
@@ -1827,9 +1837,11 @@ func (state *State) aiPanelKeyGesture(event gfx.KeyEvent) (gfx.EventResult, bool
 				return gfx.EventResult{}, false
 			}
 			// Only the search box uses Enter to accept the highlighted search
-			// result; Back, Manage models, and focused model rows activate
-			// themselves via Viva's standard Enter/Space click delivery.
-			if rowIdx, ok := event.Target.In(hitAIModelPickerRow); ok && (event.Key == gfx.KeyDown || event.Key == gfx.KeyUp) {
+			// result; Back, Manage models, and focused rows activate themselves
+			// via Viva's standard Enter/Space click delivery, which folds and
+			// opens a provider's header. Left and Right fold and open it too.
+			if rowIdx, ok := event.Target.In(hitAIModelPickerRow); ok && !event.Release &&
+				(event.Key == gfx.KeyDown || event.Key == gfx.KeyUp || event.Key == gfx.KeyLeft || event.Key == gfx.KeyRight) {
 				return state.aiModelPickerRowArrowKey(rowIdx, event.Key), true
 			}
 		}
