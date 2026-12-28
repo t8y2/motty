@@ -835,6 +835,7 @@ func (state *State) restoreTerminalTools(saved savedState) {
 			}
 		}
 	}
+	state.commands.pins.ids = slices.Clone(saved.ComposerPins)
 	state.refreshSnippets()
 	state.commands.composer.open = saved.ComposerShown
 	state.commands.shown = saved.CommandsShown

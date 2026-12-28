@@ -7,6 +7,7 @@ import (
 
 var (
 	hitSnippetMenuDismiss   = tree.ID(snippetsHits, "snippet-menu-dismiss")
+	hitSnippetMenuPin       = tree.ID(snippetsHits, "pin-to-input")
 	hitSnippetMenuSend      = tree.ID(snippetsHits, "snippet-menu-send")
 	hitSnippetMenuEdit      = tree.ID(snippetsHits, "snippet-menu-edit")
 	hitSnippetMenuCopy      = tree.ID(snippetsHits, "snippet-menu-copy")
@@ -22,6 +23,7 @@ type snippetMenu struct {
 	open       bool
 	pick       bool // lists the terminals to send to, instead of the row's actions
 	fromPicker bool
+	fromPin    bool
 	fromBar    bool // opened from a chip of the command bar, not from the page
 	index      int
 	recordID   string // the snippet the menu was opened on
@@ -49,7 +51,7 @@ func (state *State) openSnippetBarMenuOn(canvas *gfx.Canvas, id gfx.ID, index in
 	if !ok || event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonSecondary || state.modal != modalNone {
 		return
 	}
-	state.snippetMenu = snippetMenu{open: true, fromBar: true, index: index, recordID: state.snippets.list[index].recordID, at: gfx.Point{X: event.X, Y: event.Y}}
+	state.snippetMenu = snippetMenu{open: true, fromBar: true, fromPin: id.Scope() == hitCommandPin, index: index, recordID: state.snippets.list[index].recordID, at: gfx.Point{X: event.X, Y: event.Y}}
 	canvas.Consume()
 }
 
@@ -64,7 +66,9 @@ func (state *State) declareSnippetMenu() {
 	if menu.index < 0 || menu.index >= len(state.snippets.list) || state.snippets.list[menu.index].recordID != menu.recordID ||
 		(menu.fromPicker && !picker) || (!menu.fromPicker && state.modal != modalNone) ||
 		(!menu.fromBar && !menu.fromPicker && state.activeSection != sectionSnippets) ||
-		(menu.fromBar && (!state.terminalPage() || !state.commands.shown || !state.commandsBarAvailable())) {
+		(menu.fromBar && !state.commandsBarAvailable()) ||
+		(menu.fromBar && !menu.fromPin && !state.commands.shown) ||
+		(menu.fromPin && !state.visibleCommandPin(menu.index)) {
 		menu.open = false
 		return
 	}
@@ -98,11 +102,15 @@ func (state *State) snippetActionRows(rows *menuRows, moves bool) {
 	if !state.snippetMenu.fromPicker {
 		rows.add(components.ContextMenuItem{ID: hitSnippetMenuSend, Label: m.SnippetSend, Icon: icon(iconPlay)})
 	}
-	if state.snippetMenu.fromBar {
-		entry := state.snippets.list[state.snippetMenu.index]
-		if entry.BoundHost == "" && !entry.Background {
-			rows.add(components.ContextMenuItem{ID: hitSnippetCompose, Label: m.EditAndRun, Icon: icon(iconFilePen)})
-		}
+	index := state.snippetMenu.index
+	entry := state.snippets.list[index]
+	if state.snippetMenu.fromBar && !state.snippetMenu.fromPin && entry.canCompose() {
+		rows.add(components.ContextMenuItem{ID: hitSnippetCompose, Label: m.EditAndRun, Icon: icon(iconFilePen)})
+	}
+	if state.commands.pins.pinned(index) {
+		rows.add(components.ContextMenuItem{ID: hitSnippetMenuPin, Label: m.UnpinFromInput, Icon: icon(iconPinOff)})
+	} else if entry.canCompose() {
+		rows.add(components.ContextMenuItem{ID: hitSnippetMenuPin, Label: m.PinToInput, Icon: icon(iconPin)})
 	}
 	neighbor := state.snippetNeighbor
 	if state.snippetMenu.fromPicker {
@@ -122,6 +130,9 @@ func (state *State) snippetActionRows(rows *menuRows, moves bool) {
 	}
 	if state.snippetMenu.fromPicker {
 		rows.add(components.ContextMenuItem{ID: hitSnippetMenuCopy, Label: m.SnippetCopyContent, Icon: icon(iconCopy)})
+	}
+	if state.snippetMenu.fromPin {
+		return
 	}
 	rows.add(components.ContextMenuItem{ID: hitSnippetMenuDelete, Label: m.SnippetDelete, Icon: icon(iconTrash), Variant: components.ContextMenuItemDestructive})
 }
@@ -149,6 +160,8 @@ func (state *State) chooseSnippetMenu(id gfx.ID) {
 		} else {
 			state.sendSnippetFromPage(index, menu.at)
 		}
+	case hitSnippetMenuPin:
+		state.toggleCommandPin(index)
 	case hitSnippetCompose:
 		if menu.fromBar {
 			state.composeSnippet(index)

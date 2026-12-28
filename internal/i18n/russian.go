@@ -1758,6 +1758,8 @@ var russianMessages = Messages{
 		ShowCommandInput:                          "Показать поле ввода команд",
 		ResizeCommandInput:                        "Изменить высоту поля команд",
 		EditAndRun:                                "Изменить и выполнить",
+		PinToInput:                                "Закрепить над полем ввода",
+		UnpinFromInput:                            "Открепить",
 		LoadDraft:                                 "Вставить в черновик",
 		CommandInputHint:                          "Введите команду, Enter — отправить, Shift + Enter — новая строка",
 		CommandsBarShow:                           "Показать панель сниппетов",

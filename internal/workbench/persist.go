@@ -405,8 +405,9 @@ type savedState struct {
 	// beside the terminals instead of under them, the snippet groups it filters
 	// out (keyed by lowercased name; "" means ungrouped), and the order of its
 	// chips. A fresh state shows every group in list order.
-	ComposerShown bool `json:"composer_shown,omitempty"`
-	CommandsShown bool `json:"commands_shown,omitempty"`
+	ComposerPins  []string `json:"composer_pins,omitempty"`
+	ComposerShown bool     `json:"composer_shown,omitempty"`
+	CommandsShown bool     `json:"commands_shown,omitempty"`
 	// CommandsSide is the sidebar dock; false is the bottom strip, which is
 	// also what settings written before the sidebar mean.
 	CommandsSide         bool              `json:"commands_side,omitempty"`
@@ -1109,6 +1110,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		})
 	}
 	saved.ComposerShown = state.commands.composer.open
+	saved.ComposerPins = slices.Clone(state.commands.pins.ids)
 	saved.CommandsShown = state.commands.shown
 	saved.CommandsSide = state.commands.placement == commandsPlacementSide
 	saved.CommandsSidebarLeft = state.commands.sidebarLeft

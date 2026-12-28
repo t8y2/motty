@@ -317,6 +317,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	// was painted with so a resize can work out the rows and columns.
 	state.viewport = size
 	state.measureTerminalCell(canvas)
+	state.measureCommandPins(canvas, size)
 	state.measureCommandRows(canvas)
 	state.syncComposerHeight(canvas, size)
 	state.requestPasteFrames(canvas)
@@ -1082,6 +1083,7 @@ func (state *State) declareShell() {
 			state.declareRemoteLogs()
 			state.declareCommandComposer()
 			state.declareCommandsDrawer()
+			state.declareCommandPins()
 			state.declareContextPanel()
 			state.declareHostsPanel()
 			state.declareMuxPanel()

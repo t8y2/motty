@@ -82,7 +82,7 @@ func (state *State) fullWorkspacePixelBounds(size gfx.Size) gfx.Rect {
 	// workspace root accounts for it; every derived panel then sits above it.
 	// The side form is subtracted from the terminals' own column in
 	// toolbarDockContentBounds, so the panels beside it keep their full height.
-	if reserve := state.commandsDrawerHeight() + state.composerHeight(size); reserve > 0 {
+	if reserve := state.commandsDrawerHeight() + state.composerHeight(size) + state.commands.pins.reserve; reserve > 0 {
 		bounds.Height = max(0, bounds.Height-reserve)
 	}
 	return bounds

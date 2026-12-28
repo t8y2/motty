@@ -2856,6 +2856,8 @@ var chineseTools = ToolsMessages{
 	ShowCommandInput:    "显示命令输入框",
 	ResizeCommandInput:  "调整命令输入框高度",
 	EditAndRun:          "编辑后执行",
+	PinToInput:          "固定到输入框",
+	UnpinFromInput:      "取消固定",
 	LoadDraft:           "填入输入框",
 	CommandInputHint:    "输入命令，Enter 发送，Shift + Enter 换行",
 	CommandsBarShow:     "显示快捷命令栏",

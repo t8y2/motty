@@ -2856,6 +2856,8 @@ var traditionalTools = ToolsMessages{
 	ShowCommandInput:    "顯示指令輸入框",
 	ResizeCommandInput:  "調整指令輸入框高度",
 	EditAndRun:          "編輯後執行",
+	PinToInput:          "固定到輸入框",
+	UnpinFromInput:      "取消固定",
 	LoadDraft:           "填入輸入框",
 	CommandInputHint:    "輸入指令，Enter 傳送，Shift + Enter 換行",
 	CommandsBarShow:     "顯示快速指令欄",

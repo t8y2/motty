@@ -19,7 +19,7 @@ var (
 )
 
 type snippetPromptState struct {
-	compose              bool
+	compose, insert      bool
 	snippetIndex         int
 	original             snippet
 	targetSessionID      uint32
@@ -293,11 +293,11 @@ func (state *State) submitSnippetVariables() {
 	state.snippetVarValues[entry.Name] = values
 
 	sessionID := prompt.targetSessionID
-	fromPage, compose := prompt.fromPage, prompt.compose
+	fromPage, compose, insert := prompt.fromPage, prompt.compose, prompt.insert
 	state.closeModal()
 	if compose {
 		if s := state.composerSession(); s != nil && s.ID == sessionID {
-			state.loadCommandDraft(s, resolved)
+			state.applyCommandDraft(s, resolved, insert)
 		} else {
 			state.showActionWarning(m.CommandInput, m.SnippetCancelled)
 		}

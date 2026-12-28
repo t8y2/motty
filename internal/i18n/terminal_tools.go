@@ -257,6 +257,8 @@ type ToolsMessages struct {
 	ResizeCommandInput string
 	EditAndRun         string
 	LoadDraft          string
+	PinToInput         string
+	UnpinFromInput     string
 	CommandInputHint   string
 	// CommandsPlacement labels the picker's dock control, and
 	// CommandsPlaceBottom / CommandsPlaceSide name its two docks: the strip

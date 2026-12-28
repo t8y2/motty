@@ -111,6 +111,7 @@ const (
 type commandsUI struct {
 	drag     commandDrag
 	composer commandComposer
+	pins     commandPins
 	// Reveal a new command once, by record ID so a concurrent reorder
 	// cannot highlight a different chip or steal the user's scroll.
 	revealID       string
@@ -223,9 +224,9 @@ func commandsStripButtons(bar gfx.Rect) (filter, order, add, close gfx.Rect) {
 	return
 }
 
-func commandsStripContent(bar gfx.Rect) (x, width float32) {
+func (state *State) commandsStripContent(bar gfx.Rect) (x, width float32) {
 	filter, _, _, _ := commandsStripButtons(bar)
-	x = bar.X + composerInset
+	x = bar.X + composerInset + state.commands.pins.leading
 	return x, filter.X - commandsFilterGap - commandsButtonInset - x
 }
 
@@ -237,7 +238,7 @@ func (state *State) measureCommandRows(canvas *gfx.Canvas) {
 	need := 0
 	if state.commandsBarAvailable() && state.commands.shown && state.commands.placement == commandsPlacementBottom && state.commands.rows > 1 {
 		bar := state.commandsBarRect()
-		if _, width := commandsStripContent(bar); width > 0 {
+		if _, width := state.commandsStripContent(bar); width > 0 {
 			sections := state.commandSections()
 			_, need = state.layoutCommandFlow(canvas, sections, width, nil)
 		}
@@ -573,7 +574,7 @@ func (state *State) commandSections() []commandSection {
 		if state.commands.sort == commandsSortCreated && len(state.snippets.byCreation) == len(list) {
 			i = state.snippets.byCreation[pos]
 		}
-		if !visibility.visible(list[i].Group) {
+		if !visibility.visible(list[i].Group) || state.commands.pins.leading > 0 && state.commands.pins.pinned(i) && list[i].canCompose() {
 			continue
 		}
 		path := normalizeSnippetGroupPath(list[i].Group)
@@ -687,7 +688,7 @@ func (state *State) paintCommandsBar(d *ui.DrawContext) {
 	canvas.HitWithOptions(hitCommandsClose, close, m.CommandsClose, gfx.HitOptions{Role: gfx.RoleButton})
 
 	// Reserve the same strip for measurement, clipping and scrolling.
-	contentX, contentW := commandsStripContent(bar)
+	contentX, contentW := state.commandsStripContent(bar)
 	if contentW > 0 {
 		state.paintCommandChipsBar(d, bar, contentX, contentW)
 	}
@@ -1272,6 +1273,11 @@ func (state *State) declareCommandsSortMenu(bar, trigger gfx.Rect) {
 // scrollCommandsBar moves the chips under a wheel that turns over the bar: to
 // the side on the bottom strip, down the sidebar.
 func (state *State) scrollCommandsBar(event gfx.ScrollEvent) (gfx.EventResult, bool) {
+	if state.modal == modalNone && !state.commands.filterOpen && !state.commands.sortOpen && !state.snippetMenu.open {
+		if result, handled := state.scrollCommandPins(event); handled {
+			return result, true
+		}
+	}
 	if !state.commandsBarAvailable() || !state.commands.shown || state.commands.maxOffset <= 0 ||
 		state.commands.filterOpen || state.commands.sortOpen ||
 		!pointInRect(event.X, event.Y, state.commands.bar) {
