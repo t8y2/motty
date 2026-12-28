@@ -522,6 +522,13 @@ func TestAIModelPickerSearchIgnoresKeyReleases(t *testing.T) {
 	if got := pickerRows(state); got[0] != "#Alpha+" {
 		t.Fatalf("a press and release of Enter on Alpha's header left rows %q, want it folded", got[:2])
 	}
+	// Holding Enter repeats it: the header stays as the first press left it.
+	for range 3 {
+		state.aiModelPickerKey(gfx.KeyEvent{Key: gfx.KeyEnter, Repeat: true, Target: hitAIModelPickerSearch})
+	}
+	if got := pickerRows(state); got[0] != "#Alpha+" {
+		t.Fatalf("holding Enter on Alpha's header left rows %q, want it still folded", got[:2])
+	}
 }
 
 func TestAIModelPickerSearchOpensFoldedProvidersWithAMatch(t *testing.T) {

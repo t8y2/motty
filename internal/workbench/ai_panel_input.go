@@ -1443,6 +1443,11 @@ func (state *State) aiModelPickerKey(event gfx.KeyEvent) (gfx.EventResult, bool)
 		state.aiModelPickerEnsureVisible(panel.modelPickerIndex)
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	case gfx.KeyEnter:
+		if event.Repeat {
+			// Holding Enter on a header would fold and open it with each
+			// repeat; one press acts once.
+			return gfx.EventResult{Handled: true}, true
+		}
 		if count > 0 && panel.modelPickerIndex >= 0 && panel.modelPickerIndex < count {
 			state.aiChooseModelFromPicker(panel.modelPickerIndex)
 			return gfx.EventResult{Handled: true, Repaint: true}, true
