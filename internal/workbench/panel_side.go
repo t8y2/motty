@@ -51,11 +51,11 @@ func (panel sidePanel) tool() (toolbarGroup, string) {
 }
 
 // defaultEdge is the edge the panel takes until the user docks it elsewhere:
-// hosts and files at the left; processes and containers at the bottom for wide
-// tables; assistant, monitor, notes and mux at the right.
+// files at the left; processes and containers at the bottom for wide
+// tables; hosts, assistant, monitor, notes and mux at the right.
 func (panel sidePanel) defaultEdge() components.DockEdge {
 	switch panel {
-	case sidePanelHosts, sidePanelFiles:
+	case sidePanelFiles:
 		return components.DockLeft
 	case sidePanelProcesses, sidePanelContainers:
 		return components.DockBottom

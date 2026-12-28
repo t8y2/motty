@@ -491,6 +491,9 @@ func (state *State) declareHostEndpointSlots(parent ui.Box, rowHeight float32) {
 					state.declareHostPasswordField(slots.password, m.FieldPassword)
 				}
 			})
+			if editor.auth == authAutomatic {
+				slots.identity = ui.Slot().Height(rowHeight)
+			}
 			state.declareDialogCheck(hitDialogPromptUsername, m.HostPromptUsername, editor.promptUsername, 0, dialogRowGap)
 			if state.hostAsksKeyPassphrase() {
 				slots.passphrase = ui.Slot().Height(rowHeight)
@@ -815,6 +818,9 @@ func (state *State) paintHostEndpointRows(canvas *gfx.Canvas) {
 		if editor.auth == authAgent && slots.authentication.Valid() {
 			state.paintHostAgentHelp(canvas, slots.authentication.Rect())
 		}
+		if editor.auth == authAutomatic {
+			state.paintHostIdentityChoice(canvas, slots.identity.Rect())
+		}
 		if editor.auth == authPrivateKey {
 			state.paintHostIdentityChoice(canvas, slots.identity.Rect())
 		} else if editor.auth.usesPassword() {
@@ -1009,6 +1015,9 @@ func (state *State) hostEndpointRows() int {
 		return 1
 	case protocolSSH:
 		rows := 2
+		if state.editor.auth == authAutomatic {
+			rows++
+		}
 		if state.hostAsksKeyPassphrase() {
 			rows++
 		}

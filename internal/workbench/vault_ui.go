@@ -319,7 +319,14 @@ func (state *State) autofill(session *Session) autofillResult {
 	name, kind := state.promptSecret(session, totpName)
 	var value string
 	_, redirected := rdpRedirectAccount(session.host, session.endpoint)
-	if kind == secretPassword && session.role == sshconn.EndpointTarget && session.host.linkPassword != "" && !redirected {
+	if r := session.retryLogin; r != nil && session.role == sshconn.EndpointTarget && kind == secretPassword {
+		if r.used || r.password == "" {
+			return autofillNone
+		}
+		value = r.password
+		r.used = true
+		name = ""
+	} else if kind == secretPassword && session.role == sshconn.EndpointTarget && session.host.linkPassword != "" && !redirected {
 		value = session.host.linkPassword
 		session.host.linkPassword = ""
 		name = ""

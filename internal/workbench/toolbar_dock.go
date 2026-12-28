@@ -222,9 +222,9 @@ func toolbarDockIdentity(id gfx.ID) (toolbarDockEntry, bool) {
 }
 
 // windowDockToolAvailable reports whether a window-group tool belongs on the
-// page being laid out. The session manager only docks beside workspace panes.
-func windowDockToolAvailable(id gfx.ID, sessionPage bool) bool {
-	return id != hitHostsPanel || sessionPage
+// page being laid out.
+func (state *State) windowDockToolAvailable(id gfx.ID, sessionPage bool) bool {
+	return id != hitHostsPanel || sessionPage || state.catalogSidebarPage()
 }
 
 func (state *State) windowDockTool(spec toolbarSpec) barTool {
@@ -250,7 +250,7 @@ func (state *State) windowDockTool(spec toolbarSpec) barTool {
 		if state.hostsPanelVisible() {
 			tool.style = iconButtonActive
 		}
-		if !state.hostsPanelRevealable() {
+		if !state.canToggleSessionSidebar() {
 			tool.disabled = true
 		}
 	case hitAIToggle:
@@ -320,7 +320,7 @@ func (state *State) toolbarDockTools(zone toolbarDockZone, dst *[maxBarTools]bar
 			return
 		}
 		if group == toolbarWindow {
-			if !windowDockToolAvailable(spec.id, state.terminalPage()) {
+			if !state.windowDockToolAvailable(spec.id, state.terminalPage()) {
 				return
 			}
 			tools = append(tools, state.windowDockTool(spec))

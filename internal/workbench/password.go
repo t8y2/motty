@@ -107,7 +107,10 @@ func (state *State) preparePassword(session *Session) {
 		// Only a round that asks for the password alone can blame it. A round
 		// that still carries a one-time code may have refused either factor.
 		state.passwordError = state.messages.PasswordRetry
-		if state.forgetRefusedSecret(session, state.passwordName(session)) {
+		if sshPassword && session.role == sshconn.EndpointTarget && session.filledSecret != "" {
+			session.filledSecret = ""
+			state.secrets.save = false
+		} else if state.forgetRefusedSecret(session, state.passwordName(session)) {
 			state.passwordError = state.messages.PasswordSavedRefused
 		}
 	case session.attempt > 1 && session.round <= 1 && passwordIndex >= 0:

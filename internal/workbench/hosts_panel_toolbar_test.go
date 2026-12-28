@@ -1,13 +1,13 @@
 package workbench
 
 import (
-	"slices"
 	"testing"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 )
 
-func TestHostsPanelToolbarHiddenOutsideSessionPage(t *testing.T) {
+func TestHostsPanelToolbarAcrossPages(t *testing.T) {
 	state, _, _, _ := liveSession(t)
 	state.hostsPanel.open = false
 
@@ -21,34 +21,32 @@ func TestHostsPanelToolbarHiddenOutsideSessionPage(t *testing.T) {
 		t.Fatal("expected hitHostsPanel to be enabled on wide session page")
 	}
 
-	// Switching to the hosts page hides the button and keeps its state untouched.
-	state.setActiveSection(sectionHosts)
+	if state.panelEdge(sidePanelHosts) != components.DockRight {
+		t.Fatal("expected right dock")
+	}
+	state.Click(hitHome)
+	if state.activeSection != sectionHosts || state.hostsPanel.open {
+		t.Fatal("home should only navigate")
+	}
 	canvas, _ = paintedTexts(state)
-	if _, ok := hitByID(canvas, hitHostsPanel); ok {
-		t.Fatal("hitHostsPanel should be hidden on hosts page")
+	if hit, ok := hitByID(canvas, hitHostsPanel); !ok || hit.Disabled {
+		t.Fatal("missing hosts toggle")
+	}
+	state.Click(hitHostsPanel)
+	state.setActiveSection(sectionSettings)
+	canvas, _ = paintedTexts(state)
+	if got, want := state.settingsWorkspaceBounds(state.windowRect()), state.chrome.workspaceSlot.Rect().Inset(gfx.All(workspaceBorder)); got != want {
+		t.Fatalf("settings bounds %v, workspace %v", got, want)
+	}
+	if !state.catalogSidebarVisible() {
+		t.Fatal("missing sidebar on settings")
+	}
+	if hit, ok := hitByID(canvas, hitHostsPanel); !ok || hit.Disabled {
+		t.Fatal("missing settings toggle")
 	}
 	state.Click(hitHostsPanel)
 	if state.hostsPanel.open {
-		t.Fatal("clicking hitHostsPanel on hosts page should not toggle hostsPanel.open")
-	}
-	state.executeShortcut(shortcutHostsPanel)
-	if state.hostsPanel.open {
-		t.Fatal("shortcutHostsPanel on hosts page should not toggle hostsPanel.open")
-	}
-	state.openCommandPalette()
-	if slices.ContainsFunc(state.commandPalette.entries, func(e commandPaletteEntry) bool { return e.target == hitHostsPanel }) {
-		t.Fatal("command palette should not offer hitHostsPanel on hosts page")
-	}
-	state.closeCommandPalette()
-
-	// Settings page hides the button too, while toolbar settings keep the entry enabled.
-	state.setActiveSection(sectionSettings)
-	canvas, _ = paintedTexts(state)
-	if _, ok := hitByID(canvas, hitHostsPanel); ok {
-		t.Fatal("hitHostsPanel should be hidden on settings page")
-	}
-	if !state.toolbarVisible(toolbarWindow, hitHostsPanel) {
-		t.Fatal("toolbarVisible should stay true so toolbar settings counts remain accurate")
+		t.Fatal("sidebar did not close")
 	}
 
 	// Returning to the session page restores the button and clicking toggles the panel.
@@ -136,8 +134,8 @@ func TestHostsPanelDockReserveKeepsBackgroundTerminalSize(t *testing.T) {
 			}
 
 			state.setActiveSection(sectionHosts)
-			if reserve := test.visibleReserve(state); reserve != 0 {
-				t.Fatalf("hosts page reserved %v for the hidden button", reserve)
+			if reserve := test.visibleReserve(state); reserve == 0 {
+				t.Fatalf("hosts page reserved %v for the visible button", reserve)
 			}
 			state.Resize(gfx.Size{Width: 1300, Height: 800})
 			backgroundCols, backgroundRows := state.sessions[0].term.screen.Size()
