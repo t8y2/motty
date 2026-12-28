@@ -47,8 +47,6 @@ func TestDesktopPreferenceControlsSaveAndReconnect(t *testing.T) {
 		allowReadOnly bool
 	}{
 		{name: "proxmox-vnc", mode: "vnc", protocol: "VNC", allowReadOnly: true},
-		{name: "proxmox-auto-vnc", mode: "auto", protocol: "VNC", allowReadOnly: true},
-		{name: "proxmox-auto-spice", mode: "auto", protocol: "SPICE"},
 		{name: "proxmox-spice", mode: "spice", protocol: "SPICE"},
 		{name: "temporary-vnc", protocol: "VNC", allowReadOnly: true},
 		{name: "saved-vnc", protocol: "VNC", savedHost: true, allowReadOnly: true},
@@ -238,7 +236,6 @@ func TestProxmoxDesktopPreferenceJSONCompatibility(t *testing.T) {
 		{name: "older session", entry: `{"pve_server":"cluster","pve_vm":101,"pve_mode":"vnc"}`, clipboard: true},
 		{name: "vnc disabled", entry: `{"pve_server":"cluster","pve_vm":101,"pve_mode":"vnc","protocol":"vnc","read_only":true}`, readOnly: true},
 		{name: "vnc enabled", entry: `{"pve_server":"cluster","pve_vm":101,"pve_mode":"vnc","protocol":"vnc","clipboard":true}`, clipboard: true},
-		{name: "auto disabled", entry: `{"pve_server":"cluster","pve_vm":101,"pve_mode":"auto","protocol":"vnc"}`},
 		{name: "spice disabled", entry: `{"pve_server":"cluster","pve_vm":101,"pve_mode":"spice","protocol":"spice","read_only":true}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

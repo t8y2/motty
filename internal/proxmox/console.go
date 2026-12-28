@@ -10,7 +10,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
+
+// ErrNoDisplay indicates that a VM has no graphical display configured.
+var ErrNoDisplay = errors.New("proxmox: VM has no graphical display")
 
 type VM struct {
 	ID                 int
@@ -53,8 +57,69 @@ func (c *Client) List(ctx context.Context) ([]VM, error) {
 	return vms, nil
 }
 
+// PreferredProtocol reports the console protocol for a VM from a recent List.
+// It uses the VM's node directly. A SPICE status takes precedence; otherwise
+// the display config is checked for ErrNoDisplay. If the status field is absent,
+// older PVE display types are used to infer SPICE support.
+func (c *Client) PreferredProtocol(ctx context.Context, vm VM) (string, error) {
+	if vm.ID <= 0 || vm.Node == "" || vm.Node == "." || vm.Node == ".." ||
+		strings.ContainsAny(vm.Node, "/\\%?#") || strings.ContainsFunc(vm.Node, unicode.IsControl) {
+		return "", errors.New("proxmox: invalid VM resource")
+	}
+	ctx, done := c.operation(ctx)
+	defer done()
+	route := fmt.Sprintf("/nodes/%s/qemu/%d/", vm.Node, vm.ID)
+	var status struct{ Spice json.RawMessage }
+	if err := c.api(ctx, route+"status/current", nil, &status); err != nil {
+		return "", err
+	}
+	var legacy bool
+	switch string(status.Spice) {
+	case "1", "true", `"1"`, `"true"`:
+		return "spice", nil
+	case "0", "false", `"0"`, `"false"`:
+	case "":
+		legacy = true
+	default:
+		return "", errors.New("proxmox: invalid SPICE status")
+	}
+	var cfg struct{ VGA string }
+	if err := c.api(ctx, route+"config", nil, &cfg); err != nil {
+		return "", err
+	}
+	display := displayType(cfg.VGA)
+	if noDisplay(display) {
+		return "", ErrNoDisplay
+	}
+	if legacy && (strings.HasPrefix(display, "qxl") || display == "virtio-gl") {
+		return "spice", nil
+	}
+	return "vnc", nil
+}
+
+// displayType accepts both PVE's positional and named VGA property formats.
+func displayType(vga string) string {
+	var positional string
+	for _, part := range strings.Split(vga, ",") {
+		part = strings.TrimSpace(part)
+		key, value, named := strings.Cut(part, "=")
+		if named && strings.TrimSpace(key) == "type" {
+			return strings.TrimSpace(value)
+		}
+		if !named && positional == "" {
+			positional = part
+		}
+	}
+	return positional
+}
+
+func noDisplay(display string) bool {
+	return display == "none" || strings.HasPrefix(display, "serial")
+}
+
+// Console obtains credentials for the explicitly selected vnc or spice mode.
 func (c *Client) Console(ctx context.Context, id int, mode string) (*Console, error) {
-	if id <= 0 || (mode != "auto" && mode != "vnc" && mode != "spice") {
+	if id <= 0 || (mode != "vnc" && mode != "spice") {
 		return nil, errors.New("proxmox: invalid VM ID or console mode")
 	}
 	ctx, done := c.operation(ctx)
@@ -81,15 +146,10 @@ func (c *Client) Console(ctx context.Context, id int, mode string) (*Console, er
 		if t := strings.Trim(string(cfg.Template), `"`); t == "1" || t == "true" {
 			return nil, errors.New("proxmox: template has no console")
 		}
-		display, _, _ := strings.Cut(strings.TrimPrefix(cfg.VGA, "type="), ",")
-		if display == "none" || strings.HasPrefix(display, "serial") {
-			return nil, errors.New("proxmox: VM has no graphical display")
+		if noDisplay(displayType(cfg.VGA)) {
+			return nil, ErrNoDisplay
 		}
-		spice := strings.HasPrefix(display, "qxl") || display == "virtio-gl"
-		if mode == "spice" && !spice {
-			return nil, errors.New("proxmox: VM display does not support SPICE")
-		}
-		if mode != "vnc" && spice {
+		if mode == "spice" {
 			return c.spice(ctx, route)
 		}
 		return c.vnc(ctx, route)

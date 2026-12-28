@@ -13,8 +13,6 @@ import (
 	"motty/internal/proxmox"
 )
 
-const protocolProxmoxAuto hostProtocol = 255
-
 type proxmoxTarget struct {
 	server string
 	id     int
@@ -65,12 +63,20 @@ func (state *State) proxmoxDialer() func(context.Context, string, string) (net.C
 	}
 }
 
-func (state *State) proxmoxVMList() func(context.Context, proxmoxServer, string) ([]proxmox.VM, error) {
+// proxmoxVMClient captures the proxy route and password on the UI thread.
+func (state *State) proxmoxVMClient() func(proxmoxServer, string) (*proxmox.Client, error) {
 	dial := state.proxmoxDialer()
-	return func(ctx context.Context, server proxmoxServer, password string) ([]proxmox.VM, error) {
+	return func(server proxmoxServer, password string) (*proxmox.Client, error) {
 		cfg := proxmoxConfig(server, password)
 		cfg.Dial = dial
-		c, err := proxmox.New(cfg)
+		return proxmox.New(cfg)
+	}
+}
+
+func (state *State) proxmoxVMList() func(context.Context, proxmoxServer, string) ([]proxmox.VM, error) {
+	open := state.proxmoxVMClient()
+	return func(ctx context.Context, server proxmoxServer, password string) ([]proxmox.VM, error) {
+		c, err := open(server, password)
 		if err != nil {
 			return nil, err
 		}
@@ -79,13 +85,29 @@ func (state *State) proxmoxVMList() func(context.Context, proxmoxServer, string)
 	}
 }
 
+type proxmoxProbe func(context.Context, proxmox.VM) (string, error)
+type proxmoxProbeFactory func(proxmoxServer, string) (proxmoxProbe, func(), error)
+
+func (state *State) proxmoxVMProber() proxmoxProbeFactory {
+	open := state.proxmoxVMClient()
+	return func(server proxmoxServer, password string) (proxmoxProbe, func(), error) {
+		c, err := open(server, password)
+		if err != nil {
+			return nil, nil, err
+		}
+		return c.PreferredProtocol, c.Close, nil
+	}
+}
+
 func (state *State) connectProxmoxVM(server proxmoxServer, vm proxmox.VM, protocol hostProtocol) {
-	mode := "vnc"
+	var mode string
 	switch protocol {
 	case protocolSPICE:
 		mode = "spice"
-	case protocolProxmoxAuto:
-		mode = "auto"
+	case protocolVNC:
+		mode = "vnc"
+	default:
+		return
 	}
 	state.newHostSession(proxmoxHost(proxmoxTarget{server.ID, vm.ID, mode}, fmt.Sprintf("%s · %d %s", server.Name, vm.ID, vm.Name)))
 }

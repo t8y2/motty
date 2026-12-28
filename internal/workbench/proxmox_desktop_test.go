@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,16 +64,21 @@ func TestProxmoxNativeDesktops(t *testing.T) {
 		}
 	}()
 	ca := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsConfig.Certificates[0].Certificate[0]}))
+	var vncTickets, statusRequests atomic.Int32
 	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		const route = "/api2/json/nodes/a/qemu/101/"
 		switch r.URL.Path {
 		case "/api2/json/cluster/resources":
 			fmt.Fprint(w, `{"data":[{"vmid":101,"node":"a","status":"running","type":"qemu"}]}`)
+		case route + "status/current":
+			statusRequests.Add(1)
+			fmt.Fprint(w, `{"data":{"spice":1}}`)
 		case route + "config":
 			fmt.Fprint(w, `{"data":{"vga":"qxl"}}`)
 		case route + "spiceproxy":
 			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"host": "pvespiceproxy:123:101:a", "tls-port": 6100, "ca": ca, "host-subject": "CN=spice.test", "password": "temporary", "proxy": "http://" + proxyAddr}})
 		case route + "vncproxy":
+			vncTickets.Add(1)
 			fmt.Fprint(w, `{"data":{"port":5900,"ticket":"session","password":"separate"}}`)
 		case route + "vncwebsocket":
 			if r.URL.Query().Get("vncticket") != "session" {
@@ -110,16 +116,18 @@ func TestProxmoxNativeDesktops(t *testing.T) {
 	server.Fingerprint = fmt.Sprintf("%x", sha256.Sum256(api.Certificate().Raw))
 	server.SPICEProxy = proxyAddr
 	s.proxmoxServers = []proxmoxServer{server}
-	for _, mode := range []string{"auto", "spice", "vnc", "fallback"} {
+	for _, mode := range []string{"spice", "vnc", "spice-offline"} {
 		t.Run(mode, func(t *testing.T) {
 			want := "SPICE"
-			if mode == "vnc" || mode == "fallback" {
+			if mode == "vnc" {
 				want = "VNC"
 			}
-			if mode == "fallback" {
-				mode = "auto"
+			offline := mode == "spice-offline"
+			if offline {
+				mode = "spice"
 				proxy.Close()
 			}
+			before := vncTickets.Load()
 			host, ok := s.restoreSessionHost(savedSession{PVEServer: server.ID, PVEVM: 101, PVEMode: mode, Label: "guest"})
 			if !ok {
 				t.Fatal("restore")
@@ -132,6 +140,12 @@ func TestProxmoxNativeDesktops(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
 			session, err := openDesktopSession(ctx, desktopRequest{Host: host, pve: p})
+			if offline {
+				if err == nil || vncTickets.Load() != before {
+					t.Fatal("unreachable SPICE must fail without requesting VNC")
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -140,5 +154,21 @@ func TestProxmoxNativeDesktops(t *testing.T) {
 				t.Fatalf("session: %+v", info)
 			}
 		})
+	}
+	if statusRequests.Load() != 0 || vncTickets.Load() != 1 {
+		t.Fatalf("status requests = %d, VNC tickets = %d", statusRequests.Load(), vncTickets.Load())
+	}
+}
+
+func TestProxmoxRejectsAutoTab(t *testing.T) {
+	s, server := proxmoxUIFixture(t)
+	s.proxmoxServers = []proxmoxServer{server}
+	entry := savedSession{PVEServer: server.ID, PVEVM: 101, PVEMode: "auto"}
+	entry.Protocol = "vnc"
+	for _, readOnly := range []bool{false, true} {
+		entry.ReadOnly = readOnly
+		if _, ok := s.restoreSessionHost(entry); ok {
+			t.Fatalf("restored auto tab with readOnly=%v", readOnly)
+		}
 	}
 }

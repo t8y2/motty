@@ -133,7 +133,7 @@ func TestPasswordRenewal(t *testing.T) {
 	if _, err := c.Console(t.Context(), 101, "vnc"); err != nil || logins.Load() != 3 {
 		t.Fatal(err, logins.Load())
 	}
-	if _, err := c.Console(t.Context(), 110, "auto"); err == nil {
+	if _, err := c.Console(t.Context(), 110, "vnc"); err == nil {
 		t.Fatal("accepted template")
 	}
 }
@@ -186,7 +186,7 @@ func TestVNCStreamAndReconnect(t *testing.T) {
 	cfg := mockConfig(s)
 	cfg.Endpoint += "/gateway/"
 	c := newClient(t, cfg)
-	v, err := c.Console(t.Context(), 101, "auto")
+	v, err := c.Console(t.Context(), 101, "vnc")
 	if err != nil || v.Protocol != "vnc" || v.Password != "a+b&1" {
 		t.Fatal(err, v)
 	}
@@ -303,7 +303,7 @@ func TestSpiceChannels(t *testing.T) {
 	cfg := mockConfig(s)
 	cfg.Dial = (&net.Dialer{}).DialContext
 	c := newClient(t, cfg)
-	v, err := c.Console(t.Context(), 101, "auto")
+	v, err := c.Console(t.Context(), 101, "spice")
 	if err != nil || v.Protocol != "spice" || v.Password != "pw" {
 		t.Fatal(err, v)
 	}

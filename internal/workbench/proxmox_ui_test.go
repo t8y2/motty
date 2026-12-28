@@ -28,7 +28,7 @@ func proxmoxUIFixture(t *testing.T) (*State, proxmoxServer) {
 	if err := s.secrets.vault.Set(credentialSecretName("cred_pve"), "vault-only-test-secret"); err != nil {
 		t.Fatal(err)
 	}
-	return s, proxmoxServer{ID: "cluster", Name: "Lab", URL: "https://lab.example:443/pve", Credential: "cred_pve", User: "root@pam", SPICEProxy: "[::1]:3128", DefaultProtocol: "spice"}
+	return s, proxmoxServer{ID: "cluster", Name: "Lab", URL: "https://lab.example:443/pve", Credential: "cred_pve", User: "root@pam", SPICEProxy: "[::1]:3128"}
 }
 
 func TestProxmoxDialogAndRows(t *testing.T) {
@@ -59,14 +59,14 @@ func TestProxmoxDialogAndRows(t *testing.T) {
 	s.proxmoxServers = []proxmoxServer{server}
 	vms := []proxmox.VM{{Node: "beta", ID: 201, Status: "running", Template: true}, {Node: "alpha", ID: 103, Status: "stopped"}, {Node: "alpha", ID: 101, Status: "running", Name: "web"}}
 	p.populate(vms)
-	check("alpha", "beta", "web", m.Running, m.Stopped, m.Template, m.Refresh)
-	if len(p.rows) != 5 || p.rows[0].header != "alpha" || p.rows[1].vm.ID != 101 || p.rows[1].protocol != "spice" || !p.rows[1].canConnect() || p.rows[2].canConnect() || p.rows[4].canConnect() {
+	check("alpha", "beta", "web", m.Detecting, m.Stopped, m.Template, m.Refresh)
+	if len(p.rows) != 5 || p.rows[0].header != "alpha" || p.rows[1].vm.ID != 101 || p.rows[1].protocol != "" || p.rows[1].canConnect() || p.rows[2].canConnect() || p.rows[4].canConnect() {
 		t.Fatalf("rows %+v", p.rows)
 	}
-	p.rows[1].protocol = "vnc"
+	p.rows[1].protocol, p.rows[1].manual = "vnc", true
 	p.populate(vms)
-	if p.rows[1].protocol != "vnc" || p.draft.DefaultProtocol != "spice" {
-		t.Fatal("VM override lost or default changed")
+	if p.rows[1].protocol != "vnc" || !p.rows[1].manual {
+		t.Fatal("VM override lost")
 	}
 	s.closeModal()
 	if len(p.rows) != 0 {
@@ -88,7 +88,7 @@ func TestProxmoxNewIdentity(t *testing.T) {
 	s.credentialForm.password.Insert("vault-only")
 	clickPageLabel(t, s, gfx.RoleButton, s.messages.Credentials.Save)
 	draft := s.proxmox.form()
-	if s.modal != modalProxmox || draft.URL != "lab.example:8006" || draft.DefaultProtocol != "auto" {
+	if s.modal != modalProxmox || draft.URL != "lab.example:8006" {
 		t.Fatal("server draft lost")
 	}
 	if value, ok := s.proxmoxPassword(draft); !ok || value != "vault-only" {
@@ -106,7 +106,7 @@ func TestProxmoxConnectButton(t *testing.T) {
 			s.proxmoxServers = []proxmoxServer{server}
 			s.proxmox.draft = server
 			s.proxmox.populate([]proxmox.VM{{ID: 101, Node: "node", Status: "running"}})
-			s.proxmox.rows[1].protocol = mode
+			s.proxmox.rows[1].protocol, s.proxmox.rows[1].probe = mode, proxmoxProbeFailed
 			clickPageLabel(t, s, gfx.RoleButton, s.messages.Connect)
 			if s.modal != modalNone || len(s.sessions) == 0 {
 				t.Fatal("connection did not start")
@@ -122,15 +122,23 @@ func TestProxmoxConnectButton(t *testing.T) {
 func TestProxmoxTokenAndCertificate(t *testing.T) {
 	s, server := proxmoxUIFixture(t)
 	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/pve/api2/json/cluster/resources" || r.Header.Get("Authorization") != "PVEAPIToken=root@pam!viewer=vault-only-test-secret" {
-			t.Error("wrong API request")
+		if r.Header.Get("Authorization") != "PVEAPIToken=root@pam!viewer=vault-only-test-secret" {
+			t.Error("wrong API credentials")
 			w.WriteHeader(403)
 			return
 		}
-		fmt.Fprint(w, `{"data":[{"vmid":100,"name":"lab","node":"node","type":"qemu","status":"running"}]}`)
+		switch r.URL.Path {
+		case "/pve/api2/json/cluster/resources":
+			fmt.Fprint(w, `{"data":[{"vmid":100,"name":"lab","node":"node","type":"qemu","status":"running"}]}`)
+		case "/pve/api2/json/nodes/node/qemu/100/status/current":
+			fmt.Fprint(w, `{"data":{"spice":1}}`)
+		default:
+			t.Errorf("unexpected API request %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
 	}))
 	defer api.Close()
-	server.ID, server.URL, server.TokenID, server.DefaultProtocol = "", api.URL+"/pve", "viewer", "auto"
+	server.ID, server.URL, server.TokenID = "", api.URL+"/pve", "viewer"
 	s.modal = modalProxmox
 	p := &s.proxmox
 	p.edit(server)
@@ -158,7 +166,8 @@ func TestProxmoxTokenAndCertificate(t *testing.T) {
 	}
 	clickPageLabel(t, s, gfx.RoleButton, s.messages.Credentials.Save)
 	wait()
-	if len(s.proxmoxServers) != 1 || s.proxmoxServers[0].Fingerprint != pin || len(p.rows) != 2 || p.rows[1].protocol != "auto" || p.rows[1].vm.Name != "lab" {
+	wait()
+	if len(s.proxmoxServers) != 1 || s.proxmoxServers[0].Fingerprint != pin || len(p.rows) != 2 || p.rows[1].protocol != "spice" || p.rows[1].vm.Name != "lab" {
 		t.Fatalf("save and refresh failed %q", p.message)
 	}
 	s.proxmoxServers[0].Fingerprint = strings.Repeat("0", 64)
@@ -172,14 +181,12 @@ func TestProxmoxTokenAndCertificate(t *testing.T) {
 	wait()
 	clickPageLabel(t, s, gfx.RoleButton, s.messages.Proxmox.TrustSave)
 	wait()
+	wait()
 	if p.failed || s.proxmoxServers[0].Fingerprint != pin || len(p.rows) != 2 {
 		t.Fatal("saved server trust failed")
 	}
-	_, texts := paintedTexts(s)
-	if !contains(texts, s.messages.Proxmox.Auto) {
-		t.Fatal("auto missing")
-	}
 	clickPageLabel(t, s, gfx.RoleButton, s.messages.Proxmox.Refresh)
+	wait()
 	wait()
 	if p.failed || len(p.rows) != 2 {
 		t.Fatalf("refresh failed %q", p.message)
@@ -195,6 +202,13 @@ func TestProxmoxTokenAndCertificate(t *testing.T) {
 }
 
 func TestProxmoxValidationAndStorage(t *testing.T) {
+	var legacy proxmoxServer
+	if err := json.Unmarshal([]byte(`{"id":"legacy","defaultProtocol":"vnc"}`), &legacy); err != nil || legacy.ID != "legacy" {
+		t.Fatalf("legacy server could not be loaded: %+v, %v", legacy, err)
+	}
+	if data, err := json.Marshal(legacy); err != nil || strings.Contains(string(data), "defaultProtocol") {
+		t.Fatalf("obsolete default was written: %s, %v", data, err)
+	}
 	s, server := proxmoxUIFixture(t)
 	for _, raw := range []string{"http://lab", "https://root:secret@lab", "https://lab?token=secret", "https://lab/#secret", "https://lab:65536", "https://lab/%2e%2e/path"} {
 		bad := server

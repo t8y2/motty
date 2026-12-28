@@ -2239,7 +2239,7 @@ func (session *Session) savedCatalogID() string {
 
 func (state *State) restoreSessionHost(entry savedSession) (Host, bool) {
 	if entry.PVEServer != "" || entry.PVEVM != 0 || entry.PVEMode != "" {
-		if entry.PVEVM > 0 && (entry.PVEMode == "auto" || entry.PVEMode == "vnc" || entry.PVEMode == "spice") {
+		if entry.PVEVM > 0 && (entry.PVEMode == "vnc" || entry.PVEMode == "spice") {
 			for _, server := range state.proxmoxServers {
 				if server.ID == entry.PVEServer && server.ID != "" {
 					host := proxmoxHost(proxmoxTarget{server.ID, entry.PVEVM, entry.PVEMode}, entry.Label)

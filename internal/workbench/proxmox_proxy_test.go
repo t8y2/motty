@@ -97,6 +97,8 @@ func newProxmoxProxyFixture(t *testing.T) *proxmoxProxyFixture {
 		switch r.URL.Path {
 		case "/api2/json/cluster/resources":
 			_, _ = io.WriteString(w, `{"data":[{"type":"qemu","vmid":101,"node":"node","status":"running"}]}`)
+		case route + "status/current":
+			_, _ = io.WriteString(w, `{"data":{"spice":1}}`)
 		case route + "config":
 			_, _ = io.WriteString(w, `{"data":{"vga":"qxl"}}`)
 		case route + "vncproxy":
@@ -199,11 +201,12 @@ func waitProxmoxList(t *testing.T, s *State, server proxmoxServer, afterStart fu
 	if afterStart != nil {
 		afterStart()
 	}
-	select {
-	case fn := <-posted:
-		fn()
-	case <-time.After(5 * time.Second):
-		t.Fatal("Proxmox list did not finish")
+	// Vault changes may post additional UI work before the probe finishes.
+	for s.proxmox.cancel != nil || (len(s.proxmox.rows) == 2 && s.proxmox.rows[1].probe == proxmoxProbePending) {
+		takeProxmoxPost(t, posted)()
+	}
+	if !s.proxmox.failed && (len(s.proxmox.rows) != 2 || s.proxmox.rows[1].protocol != "spice") {
+		t.Fatalf("expected SPICE from VM status, rows: %+v", s.proxmox.rows)
 	}
 }
 

@@ -10,12 +10,9 @@ import (
 	"github.com/vivaui/viva/ui"
 )
 
-var proxmoxProtocols = []string{"auto", "vnc", "spice"}
+var proxmoxProtocols = []string{"spice", "vnc"}
 
 func (state *State) proxmoxProtocolLabel(mode string) string {
-	if mode == "auto" {
-		return state.messages.Proxmox.Auto
-	}
 	return strings.ToUpper(mode)
 }
 
@@ -99,7 +96,7 @@ func (state *State) declareProxmoxForm() {
 	p, m := &state.proxmox, state.messages.Proxmox
 	row := dialogRowHeight(ui.PageTheme())
 	ui.Scroll().FillWidth().MaxHeight(dialogViewport().Height).Shrink(1).Scrollbars().Children(func() {
-		ui.Column().Height(8*row + 4).PadX(4).Children(func() {
+		ui.Column().Height(7*row + 4).PadX(4).Children(func() {
 			labels := [...]string{state.messages.Credentials.Name, m.Endpoint, m.User, m.Proxy, m.Token, m.Fingerprint}
 			hints := [...]string{proxmoxTitle, "https://pve.example.org:443/pve", "root@pam", "proxy.example.org:3128", "motty", "SHA256"}
 			for i, label := range labels {
@@ -124,10 +121,6 @@ func (state *State) declareProxmoxForm() {
 						ui.After(func() { p.message = ""; state.credentialReturn = modalProxmox; state.openCredentialDialog("") })
 					}
 				})
-			})
-			ui.Column().Height(row).Gap(4).Children(func() {
-				ui.Text(m.Default).Weight(gfx.WeightMedium)
-				ui.Select(&p.draft.DefaultProtocol, proxmoxProtocols, state.proxmoxProtocolLabel).Label(m.Default).FillWidth()
 			})
 		})
 	})
@@ -161,8 +154,8 @@ func (state *State) declareProxmoxBrowser() {
 			}
 		})
 		ui.Row().Height(34).Items(ui.Center).FillWidth().Children(func() {
-			ui.Text(p.draft.User + " · " + m.Default + " · " + state.proxmoxProtocolLabel(p.draft.DefaultProtocol)).Color(state.pal.muted).Grow(1).Ellipsis()
-			if ui.Button(m.Refresh).Small().Outline().Disabled(p.cancel != nil).Clicked() {
+			ui.Text(p.draft.User).Color(state.pal.muted).Grow(1).Ellipsis()
+			if ui.Button(m.Refresh).Small().Outline().Clicked() {
 				ui.After(func() { state.loadProxmox(p.draft, nil) })
 			}
 		})
@@ -205,8 +198,21 @@ func (state *State) declareProxmoxRow(row ui.ListRow) {
 	// connect button clear of it.
 	row.Element.Height(44).PadSides(0, 22, 0, 8).Gap(10).Items(ui.Center).Children(func() {
 		ui.Text(fmt.Sprintf("%d  %s", r.vm.ID, r.vm.Name)).Grow(1).MinWidth(0).Ellipsis()
-		ui.Text(state.proxmoxStatus(r.vm)).Color(state.pal.muted).Width(86).Ellipsis()
-		ui.Select(&r.protocol, proxmoxProtocols, state.proxmoxProtocolLabel).Label(m.Protocol).Width(106).Disabled(!r.canConnect())
+		status, color := state.proxmoxStatus(r.vm), state.pal.muted
+		if r.available() {
+			switch r.probe {
+			case proxmoxProbePending:
+				status = m.Detecting
+			case proxmoxProbeFailed:
+				status, color = m.DetectionFailed, state.pal.danger
+			case proxmoxProbeNoDisplay:
+				status = m.NoDisplay
+			}
+		}
+		ui.Text(status).Color(color).Width(130).Ellipsis()
+		if ui.Select(&r.protocol, proxmoxProtocols, state.proxmoxProtocolLabel).Label(m.Protocol).Placeholder(m.SelectProtocol).Width(106).Disabled(!r.canSelect()).Changed() {
+			r.manual = true
+		}
 		if ui.Button(state.messages.Connect).Small().Primary().Disabled(!r.canConnect() || p.cancel != nil || p.failed).Clicked() {
 			selected := *r
 			ui.After(func() { state.startProxmox(selected) })
