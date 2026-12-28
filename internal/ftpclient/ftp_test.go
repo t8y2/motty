@@ -1791,3 +1791,33 @@ func TestClientDataHostReusesResolvedControlIP(t *testing.T) {
 		t.Fatalf("proxied data dial target = %q, want localhost:<port>", dialedData)
 	}
 }
+
+// A multiline reply keeps its lines without the code, so its text can be
+// shorter than the code a single-line SIZE or MDTM reply starts with.
+func TestShortMultilineSizeAndTimeRepliesDoNotPanic(t *testing.T) {
+	for _, reply := range []string{"213-\r\n213 42", "213-ok\r\n213 42"} {
+		t.Run(reply, func(t *testing.T) {
+			addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+				switch cmd {
+				case "SIZE", "MDTM":
+					say(reply)
+				default:
+					say("502 unsupported")
+				}
+			})
+			client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			client.mu.Lock()
+			defer client.mu.Unlock()
+			if size, err := client.sizeLocked("/file.bin"); err == nil {
+				t.Errorf("size = %d, want an error", size)
+			}
+			if stamp, err := client.modTimeLocked("/file.bin"); err == nil {
+				t.Errorf("time = %v, want an error", stamp)
+			}
+		})
+	}
+}

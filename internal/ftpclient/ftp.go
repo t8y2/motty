@@ -642,6 +642,13 @@ func (client *Client) Stat(name string) (Entry, error) {
 	return Entry{}, sizeErr
 }
 
+// fileStatusValue is what a 213 reply to SIZE or MDTM says. The text of a
+// single-line reply starts with the code, that of a multiline one does not and
+// may be empty.
+func fileStatusValue(text string) string {
+	return strings.TrimSpace(strings.TrimPrefix(text, "213"))
+}
+
 func (client *Client) sizeLocked(name string) (int64, error) {
 	code, text, err := client.commandLocked("SIZE " + name)
 	if err != nil {
@@ -650,7 +657,7 @@ func (client *Client) sizeLocked(name string) (int64, error) {
 	if code != 213 {
 		return 0, &ftpError{code: code, text: text}
 	}
-	return strconv.ParseInt(strings.TrimSpace(text[3:]), 10, 64)
+	return strconv.ParseInt(fileStatusValue(text), 10, 64)
 }
 
 // modTimeLocked is MDTM's timestamp, which the RFC defines as UTC.
@@ -659,7 +666,7 @@ func (client *Client) modTimeLocked(name string) (time.Time, error) {
 	if err != nil || code != 213 {
 		return time.Time{}, ErrNoTime
 	}
-	stamp := strings.TrimSpace(text[3:])
+	stamp := fileStatusValue(text)
 	if len(stamp) < 14 {
 		return time.Time{}, ErrNoTime
 	}
