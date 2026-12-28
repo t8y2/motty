@@ -51,6 +51,20 @@ func TestDesktopRightAltIsSentAsRightAlt(t *testing.T) {
 	}
 }
 
+func TestDesktopHeldRightControlMasksMetaRelease(t *testing.T) {
+	state, remote, session, _ := desktopNotesState(t)
+	state.desktopKey(session, gfx.KeyEvent{Key: gfx.KeyControlRight})
+	state.desktopKey(session, gfx.KeyEvent{Key: gfx.KeyMetaLeft})
+	remote.takeKeys()
+	session.desk.releaseMetaBeforeTyping()
+	state.desktopKey(session, gfx.KeyEvent{Key: gfx.KeyControlRight, Release: true})
+	keys := remote.takeKeys()
+	if len(keys) != 2 || keys[0] != (desktop.KeyEvent{Key: desktop.KeyMeta}) ||
+		keys[1] != (desktop.KeyEvent{Key: desktop.KeyControlRight}) {
+		t.Fatalf("remote keys = %+v, want Meta up then right Ctrl up", keys)
+	}
+}
+
 // A key's scancode travels with the character the local layout names it by,
 // which stays as it was: RDP sends the scancode for a character a US keyboard
 // lacks, while VNC sends the character (a German "ü" must stay "ü" there).

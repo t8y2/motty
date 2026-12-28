@@ -252,6 +252,7 @@ func TestAIEditOpenedConversationUsesStoredIDs(t *testing.T) {
 
 func TestAIEditRefusesWhileRunActive(t *testing.T) {
 	state := &State{}
+	state.initAI()
 	state.ai.replaceItems([]aiItem{
 		{kind: aiUser, text: "question", historyAt: 1},
 		{kind: aiAssistant, text: "answer"},
@@ -417,6 +418,7 @@ func TestHeadlessUserEditMessage(t *testing.T) {
 
 func TestAIEditTruncatesSteeredMessage(t *testing.T) {
 	state := &State{}
+	state.initAI()
 	run := &aiRun{open: -1}
 	state.ai.replaceItems([]aiItem{
 		{kind: aiUser, text: "question", historyAt: 1},
@@ -434,8 +436,8 @@ func TestAIEditTruncatesSteeredMessage(t *testing.T) {
 	}
 	state.ai.historyStored = []int64{1, 2, 3, 4, 5}
 	state.ai.input.Insert("draft")
-	state.aiDeliverSteer(run)
-	state.aiDeliverSteer(run)
+	state.ai.aiDeliverSteer(run)
+	state.ai.aiDeliverSteer(run)
 	if !state.aiTruncateFrom(2) {
 		t.Fatal("truncating to a steered message was refused")
 	}
@@ -452,13 +454,14 @@ func TestAIEditTruncatesSteeredMessage(t *testing.T) {
 
 func TestAITakePendingAdjustsSteerBoundary(t *testing.T) {
 	state := &State{}
+	state.initAI()
 	state.ai.replaceItems([]aiItem{
 		{kind: aiUser, text: "question", historyAt: 1},
 		{kind: aiUser, text: "steer", pending: aiSteerPending},
 		{kind: aiAssistant, text: "pre"},
 		{kind: aiUser, text: "queued", pending: aiQueuePending},
 	})
-	state.aiDeliverSteer(&aiRun{})
+	state.ai.aiDeliverSteer(&aiRun{})
 	pending := state.aiTakePending()
 	if len(pending) != 1 || pending[0].text != "queued" {
 		t.Fatalf("pending removed = %+v, want queued message", pending)

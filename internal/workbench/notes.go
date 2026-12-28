@@ -409,10 +409,10 @@ func (s *State) restoreMainNotes(list []savedNote, folders []savedNoteFolder) {
 	n.hostRefreshNeeded = true
 	dirty := n.selected != "" && (n.title.String() != n.draft.Title || n.body.String() != n.draft.Body || !slices.Equal(noteWords(n.tags.String()), n.draft.Tags))
 	var baseline *savedNote
-	if s.hasSaved {
-		for i := range s.lastSaved.Notes {
-			if s.lastSaved.Notes[i].ID == n.selected {
-				normalized := s.normalizeNoteHosts(s.lastSaved.Notes[i])
+	if s.hasSaved() {
+		for i := range s.lastSaved().Notes {
+			if s.lastSaved().Notes[i].ID == n.selected {
+				normalized := s.normalizeNoteHosts(s.lastSaved().Notes[i])
 				baseline = &normalized
 				break
 			}

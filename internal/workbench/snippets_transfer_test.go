@@ -210,7 +210,7 @@ func TestExportSnippetsRoundTrips(t *testing.T) {
 	chord := keymap.Chord{Modifiers: keymap.Primary | gfx.ModifierShift, Char: 'k'}
 	seedSnippets(t, options,
 		snippet{
-			Name: "Tail logs", Command: "tail -f /var/log/syslog\nls", Group: "Ops/Web",
+			Name: "Tail logs", Command: "tail -f /var/log/syslog\nls", Group: "Ops/Web", BoundHost: "saved-host",
 			Run: false, Lines: true, NoBarHint: true, Shortcut: chord, Icon: snippetIconServer,
 		},
 		snippet{Name: "Uptime", Command: "uptime", Run: true},
@@ -315,5 +315,32 @@ func TestSnippetTransferMenuOffersImportAndExport(t *testing.T) {
 		if !strings.Contains(texts, label) {
 			t.Fatalf("menu label %q missing from texts:\n%s", label, texts)
 		}
+	}
+}
+
+func TestSnippetNoteExchangeAndRestart(t *testing.T) {
+	_, options := newWorld(t)
+	state := newTestState(t, options)
+	parsed, err := snippetimport.Parse([]byte(`{"format":"motty-snippets","version":1,"snippets":[
+		{"name":"Clock","command":"date","note":"用途\n来源 {{docs}}"},
+		{"name":"Legacy","command":"uptime"},
+		{"name":"Duplicate","command":"date","note":"different note"}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added, skipped := state.applySnippetImport(parsed); added != 2 || skipped != 1 {
+		t.Fatalf("imported %d, skipped %d", added, skipped)
+	}
+	reopened := newTestState(t, options)
+	path := filepath.Join(t.TempDir(), "motty-snippets.json")
+	reopened.options.SaveFile = func(app.SaveFileOptions) (string, error) { return path, nil }
+	reopened.exportSnippets()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Count(data, []byte(`"note"`)) != 1 || !bytes.Contains(data, []byte(`"note": "用途\n来源 {{docs}}"`)) {
+		t.Fatalf("lost note or added one to a legacy entry: %s", data)
 	}
 }

@@ -401,7 +401,7 @@ func (state *State) startSFTPArchive(session *Session, view *sftpView, directory
 		view.status = fmt.Sprintf(state.messages.Tools.ExtractRunningFmt, source)
 	}
 	view.archiveSequence++
-	sequence, commands := view.archiveSequence, state.sftpArchiveCommands(session, view)
+	sequence, commands := view.archiveSequence, state.sftpCommands(session, view)
 	results, notify := make(chan archiveResult, 1), state.notifyForView(session, view)
 	view.archiveResults = results
 	ctx, cancel := context.WithTimeout(context.Background(), extractTimeout)

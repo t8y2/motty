@@ -111,6 +111,8 @@ func (state *State) confirmCloseAllSFTPTabs() {
 		submit:      m.CloseAllConfirm,
 		danger:      true,
 		run: func(state *State, _ *formDialog) string {
+			// Returning to the terminal refreshes its files only after the modal is gone.
+			state.closeModal()
 			state.closeAllSFTPTabs()
 			return ""
 		},
@@ -332,10 +334,6 @@ func (state *State) closeSFTPTabForSource(sessionID uint32) {
 			w.removePaneTab(tab, true)
 		}
 	}
-}
-
-func (state *State) syncSFTPTabs() {
-	state.rebuildFileTabOptions()
 }
 
 func (state *State) rebuildFileTabOptions() {

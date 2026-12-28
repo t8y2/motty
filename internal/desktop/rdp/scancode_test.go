@@ -60,6 +60,8 @@ func TestACharacterWithAUSKeyKeepsItsScancode(t *testing.T) {
 		{"an exclamation mark, Shift down", desktop.KeyEvent{Rune: '!'}, true, keyRoute{code: 0x02}},
 		{"an exclamation mark, Shift up", desktop.KeyEvent{Rune: '!'}, false, keyRoute{code: 0x02, shift: true}},
 		{"Left Shift", desktop.KeyEvent{Key: desktop.KeyShift}, false, keyRoute{code: 0x2A}},
+		{"Left Ctrl", desktop.KeyEvent{Key: desktop.KeyControl}, false, keyRoute{code: 0x1D}},
+		{"Right Ctrl", desktop.KeyEvent{Key: desktop.KeyControlRight}, false, keyRoute{code: 0xE01D}},
 		{"Left Alt", desktop.KeyEvent{Key: desktop.KeyAlt}, false, keyRoute{code: 0x38}},
 		{"Right Alt", desktop.KeyEvent{Key: desktop.KeyAltRight}, false, keyRoute{code: 0xE038}},
 		{"Left Arrow", desktop.KeyEvent{Key: desktop.KeyLeft}, false, keyRoute{code: 0xE04B}},

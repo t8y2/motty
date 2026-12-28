@@ -2,14 +2,24 @@
 title: MCP server
 description: Give external agents access to authorized SSH hosts over HTTP or stdio.
 ---
-Motty supports MCP over HTTP and stdio. Both use the same authorized SSH hosts,
+Motty for desktop supports MCP over HTTP and stdio. Both use the same authorized SSH hosts,
 with separate access levels. Full access enables sudo and persistent shells on either transport.
 
 HTTP also exposes open sessions in Motty. The HTTP server is **off by default**,
 listens on loopback only, and requires a bearer token. With stdio, the client
 starts `motty mcp-serve` directly and can use it while the Motty window is closed.
 
-## Enable it
+## Docker / Web
+
+In **Settings > MCP** in the browser, choose the saved SSH hosts to share, enable the HTTP MCP server and copy the client configuration. The service is off by default and starts read-only. The relay serves Streamable HTTP at `/mcp` on the same origin as the page. For remote access, use HTTPS and preserve `Authorization`, `Mcp-Session-Id` and WebSocket upgrades for `/mcp/approvals` at the reverse proxy.
+
+Clients use a separate bearer token. The browser password, session cookie, `MOTTY_TOKEN` and desktop tokens grant no MCP access. Copy the configuration again after resetting the token or turning the service off and back on.
+
+- `list_hosts` and `list_sessions` list authorized saved hosts. The relay opens separate SSH connections on demand and leaves browser terminals alone. Verify the host key in the browser first and make sure the relay can sign in without an interactive prompt.
+- **Ask** runs low-risk commands automatically. The most recently connected signed-in page receives requests for approval with the target and command. Requests are denied if no page is available, the page disconnects or two minutes pass without approval. **Allow all** permits high-risk commands and remote file changes without approval.
+- The service keeps running with the browser closed. Grants and settings persist in `/data` independently of desktop grants. Desktop session controls, dedicated sudo and persistent shell tools and transfers to local container paths are unavailable.
+
+## Enable the desktop service
 
 In **Settings > MCP**, turn on **Enable HTTP MCP server**. The page
 then shows the endpoint and the access token, with a button to copy the client

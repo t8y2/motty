@@ -86,7 +86,7 @@ func agentModeRank(mode gate.Mode) int {
 // agentInstructions do not depend on the level: a client reads them once, when
 // it connects, and the level can change afterwards.
 const agentInstructions = "Tools to work on the saved hosts the user opened to you in Motty. Call list_hosts or list_sessions to get a host id. " +
-	"A host connects when you first use it. Ordinary commands keep no state. If offered, terminal_shell_open starts a private persistent shell; use terminal_shell_send, terminal_poll and terminal_stop with its job_id. Never send passwords. terminal_sudo_exec runs a separate privileged command. " +
+	"A host connects when you first use it. FTP/FTPS hosts accept only sftp_* file tools, never commands or shells. Ordinary commands keep no state. If offered, terminal_shell_open starts a private persistent shell; use terminal_shell_send, terminal_poll and terminal_stop with its job_id. Never send passwords. terminal_sudo_exec runs a separate privileged command. " +
 	"What the tools may do follows the access level the user sets in Motty, and the tool list changes with it while this server runs. " +
 	"Nobody can approve anything here: under the read-only and command levels a call that would need approval is refused; " +
 	"under full access, commands, file changes and note edits run without approval, and a note edit also writes the Markdown file a linked note points to. " +
@@ -131,6 +131,9 @@ func (b *agentBackend) refreshAccess() error {
 	}
 	b.accessMu.Lock()
 	defer b.accessMu.Unlock()
+	if b.options.webToken != "" {
+		return b.refreshWebAccessLocked()
+	}
 	modeKey, rootsKey := agentModeSetting, agentTransferRootsSetting
 	if name := b.options.httpClient; name != "" {
 		modeKey, rootsKey = "ai.mcp.mode", desktopTransferRootSetting
@@ -185,7 +188,7 @@ func (b *agentBackend) applyAccessLocked(next *agentAccess) {
 	next.catalog = previous.catalog
 	if changed {
 		next.catalog = tools.Headless(next.offers(b.options))
-		if len(b.options.HostSelectors) == 0 {
+		if len(b.options.HostSelectors) == 0 && b.options.webToken == "" {
 			next.catalog = append(next.catalog, tools.SettingsSpecs(false)...)
 		}
 		if allowed := b.options.AllowedTools; len(allowed) > 0 {
@@ -198,6 +201,9 @@ func (b *agentBackend) applyAccessLocked(next *agentAccess) {
 	lowered := agentModeRank(next.mode) < agentModeRank(previous.mode)
 	b.mu.Lock()
 	if lowered {
+		for account := range b.ftpAccounts {
+			account.cancel()
+		}
 		for _, job := range b.jobs {
 			job.cancel()
 		}

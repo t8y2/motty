@@ -35,7 +35,7 @@ type aiBackend struct {
 	defaultDone <-chan struct{}
 	bindings    []aiSessionBinding
 	uploads     map[string]aiUploadFile
-	uploadRun   *aiRun
+	run         *aiRun
 
 	mu   sync.Mutex
 	sftp map[uint32]sftpclient.Remote // one per session, opened when first needed
@@ -142,7 +142,11 @@ func (b *aiBackend) Exec(ctx context.Context, args tools.TerminalExecArgs) (gate
 			return nil, err
 		}
 		args.Session = sessionHandle(session.ID)
-		return b.state.beginExec(args)
+		exec, err := b.state.beginExec(args)
+		if err == nil {
+			exec.run = b.run
+		}
+		return exec, err
 	})
 	if err != nil {
 		return gate.ExecResult{}, err

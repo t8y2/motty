@@ -1040,6 +1040,34 @@ func settingsTabStripHit(state *State, hit gfx.Hit) bool {
 	return false
 }
 
+func TestSettingsNavWidthFollowsLanguage(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	var canvas gfx.Canvas
+	width := func(language i18n.Language, windowWidth float32) float32 {
+		state.setLanguage(language)
+		canvas.Reset()
+		state.Paint(&canvas, gfx.Size{Width: windowWidth, Height: 760})
+		return state.settings.navRect.Width
+	}
+
+	// Switch languages in the same window so a wider list cannot stick.
+	const wide = 1280
+	ru := width(i18n.Russian, wide)
+	zh := width(i18n.Chinese, wide)
+	en := width(i18n.English, wide)
+	tw := width(i18n.TraditionalChinese, wide)
+	if !(0 < zh && zh == tw && zh < en && en < ru) {
+		t.Fatalf("settings navigation widths: zh-CN %v, zh-TW %v, en %v, ru %v", zh, tw, en, ru)
+	}
+	// A narrow window has no spare room for a language-specific expansion.
+	const narrow = 640
+	compact := width(i18n.Chinese, narrow)
+	if got := width(i18n.Russian, narrow); compact <= 0 || compact >= zh || got != compact {
+		t.Fatalf("narrow settings navigation: zh-CN %v (wide %v), ru %v", compact, zh, got)
+	}
+}
+
 func TestSettingsNavListsTheCategoriesInGroupsWithAboutAtTheFoot(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.Click(hitSettings)

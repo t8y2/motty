@@ -841,7 +841,7 @@ func (w *sftpWindow) declarePane(s *sftpWindowScratch, side int, tab *sftpPaneTa
 				}
 				s.list = ui.List(&folder.list, len(folder.rows), func(row ui.ListRow) {
 					w.declareListRow(row, side, tab, bounds.Width, contentRowWidth, columns)
-				}).Grow(1).Sideways().MinContentWidth(contentRowWidth).PadSides(s.listTopPad, catalogBarGutter+sftpMarqueeGutter, bottomPad+sftpMarqueeGutter, sftpMarqueeGutter).Label(m.SFTPFiles).AlwaysScrollbars().ScrollbarSize(catalogBarGutter).ScrollbarLabels(m.SFTPFiles, "")
+				}).Grow(1).SmoothWheel().Sideways().MinContentWidth(contentRowWidth).PadSides(s.listTopPad, catalogBarGutter+sftpMarqueeGutter, bottomPad+sftpMarqueeGutter, sftpMarqueeGutter).Label(m.SFTPFiles).AlwaysScrollbars().ScrollbarSize(catalogBarGutter).ScrollbarLabels(m.SFTPFiles, "")
 				folder.seedSFTPListCurrent()
 				if folder.list.Changed() {
 					folder.takeSFTPListChoice()

@@ -107,7 +107,7 @@ func (state *State) hostsPanelGroupIDs(group string) []uint32 {
 	state.sortHostIndexes(indexes)
 	ids := make([]uint32, 0, len(indexes))
 	if len(state.hostGroups) > 0 {
-		rows := state.appendHostTreeRows(nil, indexes, &panel.groups, false, false, "", func(hostGroup) bool { return true }, true, false)
+		rows := state.appendHostTreeRows(nil, indexes, &panel.groups, false, false, "", func(hostGroup) bool { return true }, false)
 		for _, row := range rows {
 			if row.Kind == hostTreeHost {
 				ids = append(ids, state.hosts[row.HostIndex].ID)

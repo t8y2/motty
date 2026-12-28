@@ -1,6 +1,7 @@
 package term
 
 import (
+	"math"
 	"slices"
 	"time"
 	"unicode/utf8"
@@ -215,10 +216,11 @@ type Terminal struct {
 	histCount  int
 	histBytes  int
 	histMax    int
-	histBudget int    // an explicit byte budget; 0 follows the line limit, see historyBudget
-	histSpare  *line  // an evicted line to reuse, so a budget-bound history does not allocate per line
-	view       int    // how many lines the view is scrolled back
-	scrolled   uint64 // lines ever pushed into history, kept or dropped
+	histBudget int     // an explicit byte budget; 0 follows the line limit, see historyBudget
+	histSpare  *line   // an evicted line to reuse, so a budget-bound history does not allocate per line
+	viewClip   float32 // fraction of the first history row above the viewport
+	view       int     // how many lines the view is scrolled back
+	scrolled   uint64  // lines ever pushed into history, kept or dropped
 	// droppedContinuations counts the soft-wrap continuations among the lines
 	// the buffer has dropped, and droppedWrapped remembers whether that last
 	// dropped line continues into the oldest line the buffer now holds. Drops
@@ -228,6 +230,7 @@ type Terminal struct {
 	// been dropped. See LogicalLineNumbers.
 	droppedContinuations uint64
 	droppedWrapped       bool
+	historyTruncated     bool               // a retention limit evicted rows since the last explicit clear
 	logicalNumbers       logicalNumberCache // logicalNumbers caches the line number of one buffer row between gutter frames; see LogicalLineNumbers.
 	clock                func() int64       // stamps lines when they are written; nil records nothing
 	clockAt              int64              // clock() for the current Write, see clockNow
@@ -317,6 +320,7 @@ type Terminal struct {
 	inputStartSet            bool
 	inputFirstWrite          int    // column of the first text run after OSC 133 B, or -1
 	inputSawText             bool   // printable non-space text was written at/after inputStart
+	inputEchoStart           rune   // character at inputStart in the first such write
 	multilineInputBottom     uint64 // furthest row reached while editing a multiline input, or zero
 	editRowDepth             uint64 // deepest row below the input the line editor wrote in this edit, or zero
 	editReset                bool   // the shell left bracketed paste mode for this prompt edit
@@ -531,10 +535,14 @@ func (t *Terminal) SetDefaultColors(foreground, background [3]uint8) {
 // Scrollback is the number of history lines above the screen.
 func (t *Terminal) Scrollback() int { return t.histCount }
 
+// RetainedTextTruncated reports whether a scrollback limit removed older
+// rows from the active buffer. The alternate screen has no scrollback.
+func (t *Terminal) RetainedTextTruncated() bool { return !t.onAlt && t.historyTruncated }
+
 // ClearScrollback drops the history above the screen and returns the view to
 // the live screen. The screen itself is untouched.
 func (t *Terminal) ClearScrollback() {
-	if t.histCount == 0 && t.view == 0 {
+	if t.histCount == 0 && t.view == 0 && !t.historyTruncated {
 		return
 	}
 	t.clearHistory()
@@ -622,7 +630,7 @@ func (t *Terminal) SetScrollbackLimit(limit int) {
 		return
 	}
 	if limit == 0 {
-		t.clearHistory()
+		t.discardHistory()
 		t.version++
 		return
 	}
@@ -665,10 +673,49 @@ func (t *Terminal) Scroll(lines int) bool {
 		return false
 	}
 	view := clampInt(t.view+lines, 0, t.histCount)
-	if view == t.view {
+	return t.setView(view, 0)
+}
+
+// ViewClip is the hidden fraction of the first row. A fractional view has
+// one additional partially visible row. Size still describes the PTY.
+func (t *Terminal) ViewClip() float32 {
+	if t.view == 0 {
+		return 0
+	}
+	return t.viewClip
+}
+
+func (t *Terminal) ViewRows() int {
+	if t.ViewClip() > 0 {
+		return t.rows + 1
+	}
+	return t.rows
+}
+
+// ScrollPrecise moves through history in fractional lines, positive toward
+// older output. Keep the fraction separate even in very deep scrollback.
+func (t *Terminal) ScrollPrecise(lines float32) bool {
+	if t.onAlt || t.modes.Mouse != MouseOff || lines == 0 || math.IsNaN(float64(lines)) {
 		return false
 	}
-	t.view = view
+	delta := min(float64(t.histCount), max(-float64(t.histCount), float64(lines))) - float64(t.ViewClip())
+	// Pixel-to-line conversion can miss an integral boundary by a float32 ulp.
+	if whole := math.Round(delta); math.Abs(whole-delta) < 1e-6 {
+		delta = whole
+	}
+	step := math.Ceil(delta)
+	view := t.view + int(step)
+	if view <= 0 || view > t.histCount {
+		return t.setView(clampInt(view, 0, t.histCount), 0)
+	}
+	return t.setView(view, float32(step-delta))
+}
+
+func (t *Terminal) setView(view int, clip float32) bool {
+	if view == t.view && clip == t.viewClip {
+		return false
+	}
+	t.view, t.viewClip = view, clip
 	if view == 0 {
 		t.decoded = nil
 	}
@@ -684,7 +731,7 @@ func (t *Terminal) ScrollToBottom() bool { return t.Scroll(-t.view) }
 // cursor line is off screen.
 func (t *Terminal) Cursor() Cursor {
 	row := t.cy + t.view
-	return Cursor{X: t.cx, Y: row, Visible: t.modes.CursorVisible && row < t.rows, Style: t.cursor, Steady: t.cursorSteady}
+	return Cursor{X: t.cx, Y: row, Visible: t.modes.CursorVisible && row < t.ViewRows(), Style: t.cursor, Steady: t.cursorSteady}
 }
 
 // Row returns view row i (0 is the top).
@@ -756,6 +803,7 @@ func (t *Terminal) historyBytes() int {
 // line numbers the gutter shows keep counting past it as if nothing had been
 // dropped. See LogicalLineNumbers.
 func (t *Terminal) noteDropped(l *line) {
+	t.historyTruncated = true
 	if t.lineDroppedFn != nil {
 		t.lineDroppedFn(l.id)
 	}
@@ -865,7 +913,7 @@ func (t *Terminal) Reset() {
 	for i, l := range t.main.lines {
 		t.main.lines[i] = t.recycle(l)
 	}
-	t.view = 0
+	t.view, t.viewClip = 0, 0
 	t.title = ""
 	if t.programStatus.reset() {
 		t.programStatusChanged()
@@ -1210,6 +1258,13 @@ func (t *Terminal) popHistory() *line {
 }
 
 func (t *Terminal) clearHistory() {
+	t.discardHistory()
+	// An explicit clear starts a new history. Reducing the limit to zero
+	// also discards every row, but leaves the truncation visible.
+	t.historyTruncated = false
+}
+
+func (t *Terminal) discardHistory() {
 	if t.images != nil {
 		for i := 0; i < t.histCount; i++ {
 			t.images.dropLine(t.histAt(i).id)
@@ -1225,6 +1280,7 @@ func (t *Terminal) clearHistory() {
 	t.reflow = reflow{}
 	t.decoded = nil
 	clear(t.hist)
+	t.viewClip = 0
 	t.hist, t.histHead, t.histCount, t.histBytes, t.view = nil, 0, 0, 0, 0
 	if t.main.saved.valid && t.main.saved.y < 0 {
 		t.main.saved.y = 0
@@ -1275,10 +1331,10 @@ func (t *Terminal) rotate(top, bottom, n int, up, toHistory bool) {
 			copy(lines[top:bottom], lines[top+1:bottom+1])
 			lines[bottom] = t.recycle(l)
 		} else {
-			if t.images != nil {
-				t.images.dropLine(lines[top].id)
-			}
 			l := lines[bottom]
+			if t.images != nil {
+				t.images.dropLine(l.id)
+			}
 			copy(lines[top+1:bottom+1], lines[top:bottom])
 			lines[top] = t.recycle(l)
 		}
@@ -1297,6 +1353,7 @@ func (t *Terminal) Resize(cols, rows int) {
 	if cols == t.cols && rows == t.rows {
 		return
 	}
+	t.viewClip = 0
 	// A shell idle at an empty prompt repaints it on SIGWINCH; the repaint is
 	// not new output. Check before the resize moves the cursor or clears the
 	// input start that tells us the prompt is empty.
@@ -1343,7 +1400,7 @@ func (t *Terminal) Resize(cols, rows int) {
 	t.rows = rows
 	// A single unbroken stream can span the entire history. Do not
 	// retain scratch for such a run once the resize is complete.
-	if cap(t.reflow.cells) > 2*cols*rows || cap(t.reflow.lines) > 2*(t.histCount+rows) {
+	if max(cap(t.reflow.cells), cap(t.reflow.glyphs), cap(t.reflow.styles)) > 2*cols*rows || cap(t.reflow.lines) > 2*(t.histCount+rows) {
 		t.reflow = reflow{}
 	}
 	// DECSTBM sets vertical margins only, so a column-only resize keeps the
@@ -1588,7 +1645,7 @@ func (t *Terminal) RowText(i int) string { return t.lineAt(i).text(t.cols) }
 // combining marks follow the cell they belong to. ok is false when the range
 // lies outside the row or starts or ends inside a wide character.
 func (t *Terminal) AppendCellText(dst []byte, y, from, to int) ([]byte, bool) {
-	if y < 0 || y >= t.rows || from < 0 || from > to || to > t.cols {
+	if y < 0 || y >= t.ViewRows() || from < 0 || from > to || to > t.cols {
 		return dst, false
 	}
 	l := t.lineAt(y)

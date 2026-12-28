@@ -205,8 +205,11 @@ func (state *State) declareUpdateDialog() {
 		title = fmt.Sprintf(m.UpdateDownloadedTitleFmt, version)
 		primary = components.ButtonAction{ID: hitUpdateInstall, Label: m.UpdateInstall}
 		description = fmt.Sprintf(m.UpdateInstallDescriptionFmt, update.Current)
-		if state.options.Updater.Package() == update.PackageDeb {
+		switch state.options.Updater.Package() {
+		case update.PackageDeb:
 			description = fmt.Sprintf(m.UpdateDebDescriptionFmt, update.Current)
+		case update.PackageRPM:
+			description = fmt.Sprintf(m.UpdateRPMDescriptionFmt, update.Current)
 		}
 	case active && phase == updateSaved:
 		title = fmt.Sprintf(m.UpdateDownloadedTitleFmt, version)

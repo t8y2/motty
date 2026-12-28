@@ -428,7 +428,7 @@ func (s *State) paintMonitorCores(c *gfx.Canvas, p *monitorView, b, viewport gfx
 }
 
 // paintMonitorGPUs draws each accelerator as metric bars, then the compute
-// processes the NVIDIA driver reports against that card.
+// processes the vendor driver reports against that card.
 func (s *State) paintMonitorGPUs(c *gfx.Canvas, p *monitorView, b, viewport gfx.Rect) float32 {
 	colors := s.monitorColors()
 	x, y, w := b.X+10, b.Y, b.Width-20

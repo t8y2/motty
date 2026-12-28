@@ -350,3 +350,69 @@ func TestXmodemSenderIgnoresQueuedStartNAKs(t *testing.T) {
 		t.Fatalf("timeout resent %d bytes", got)
 	}
 }
+
+// brokenFile fails on writing or on closing, as a full disk does.
+type brokenFile struct{ write, close error }
+
+func (f brokenFile) Write(p []byte) (int, error) {
+	if f.write != nil {
+		return 0, f.write
+	}
+	return len(p), nil
+}
+
+func (f brokenFile) Close() error { return f.close }
+
+type brokenTarget struct {
+	file   brokenFile
+	opened int
+}
+
+func (b *brokenTarget) Open(zmodem.FileInfo) (io.WriteCloser, error) {
+	b.opened++
+	return b.file, nil
+}
+
+// The cancel sequence is the last thing a failed receiver says. An
+// acknowledgement or a "C" after it would reach the shell the sender left.
+func TestAFailedFileEndsWithTheCancelSequence(t *testing.T) {
+	full := errors.New("disk full")
+	block := func(number byte, text string) []byte {
+		data := make([]byte, 128)
+		copy(data, text)
+		sum := crc16(data)
+		return append(append([]byte{soh, number, ^number}, data...), byte(sum>>8), byte(sum))
+	}
+	for _, test := range []struct {
+		name  string
+		mode  Mode
+		file  brokenFile
+		feeds [][]byte
+	}{
+		{"YMODEM write", YMODEM, brokenFile{write: full}, [][]byte{block(0, "a.bin\x0010"), block(1, "0123456789")}},
+		{"YMODEM close", YMODEM, brokenFile{close: full}, [][]byte{block(0, "a.bin\x000"), {eot}, {eot}}},
+		{"XMODEM write", XMODEM, brokenFile{write: full}, [][]byte{block(1, "one"), block(2, "two")}},
+		{"XMODEM last write", XMODEM, brokenFile{write: full}, [][]byte{block(1, "one"), {eot}}},
+		{"XMODEM close", XMODEM, brokenFile{close: full}, [][]byte{block(1, "one"), {eot}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			target := &brokenTarget{file: test.file}
+			receiver := NewReceiver(test.mode, "a.bin", target)
+			var said []byte
+			for _, data := range test.feeds {
+				receiver.TakeOutput(nil)
+				receiver.Feed(data)
+				said = receiver.TakeOutput(nil)
+			}
+			if !errors.Is(receiver.Err(), full) {
+				t.Fatalf("error = %v, want %v", receiver.Err(), full)
+			}
+			if want := []byte{can, can, can, can, can, 8, 8, 8, 8, 8}; !bytes.Equal(said, want) {
+				t.Errorf("last output = %x, want only the cancel sequence %x", said, want)
+			}
+			if target.opened != 1 {
+				t.Errorf("file opened %d times, want once", target.opened)
+			}
+		})
+	}
+}

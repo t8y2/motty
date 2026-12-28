@@ -349,6 +349,14 @@ func (state *State) aiSettingsOpened() {
 		return
 	}
 	_, _ = state.aiStore()
+	if browserPlatform() && state.settingsCategory == settingsMCP {
+		state.reloadAISettings()
+		if db := state.ai.store; db != nil {
+			state.ai.agentAudit, _ = db.Audit(agentAuditShown)
+			state.ai.agentSummary.lines = nil
+		}
+		return
+	}
 	if state.ai.cfg.agentProgram == "" {
 		state.ai.cfg.agentProgram = state.agentExecutable()
 		state.ai.cfg.agentDataDir = filepath.Dir(state.options.KnownHostsPath)
@@ -713,11 +721,11 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case id == hitAISetHistory:
 		state.aiPut("ai.history", onOff(!state.ai.settings.keepHistory))
 	case id == hitAISetClearHistory:
-		if state.ai.run == nil {
+		if !state.ai.anyBusy() {
 			cfg.dialog = aiDialogClear
 		}
 	case id == hitAISetMCPEnabled:
-		state.aiPut("ai.mcp.enabled", onOff(!state.ai.settings.mcpEnabled))
+		state.setMCPEnabled(!state.ai.settings.mcpEnabled)
 	case id == hitAISetMCPPort:
 		state.aiBeginMCPPortEdit()
 	case id == hitAISetMCPListenHost:
@@ -726,6 +734,8 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		state.aiBeginAgentCommandEdit()
 	case id == hitAISetMCPTransferChoose:
 		state.chooseDesktopMCPTransferRoot()
+	case id == hitAISetMCPTransferEdit:
+		state.editDesktopMCPTransferRoot()
 	case id == hitAISetMCPTransferClear:
 		state.aiPut(desktopTransferRootSetting, "")
 	case state.aiAgentClick(id):
@@ -741,6 +751,12 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case id == hitAISetMCPCopyToken:
 		state.aiCopyMCP(id, state.ai.mcpToken)
 	case id == hitAISetMCPReset:
+		if browserPlatform() {
+			if state.ai.settings.mcpEnabled && state.replaceWebToken(mcp.GenerateToken()) {
+				cfg.tokenReset = true
+			}
+			return true
+		}
 		// An empty token makes the application create a fresh one when it next
 		// reconfigures the server.
 		if state.aiPut("ai.mcp.token", "") {
@@ -751,6 +767,37 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		return false
 	}
 	return true
+}
+
+func (state *State) setMCPEnabled(on bool) bool {
+	value := onOff(on)
+	if browserPlatform() {
+		value = "off"
+		if on {
+			value = mcp.GenerateToken()
+		}
+		state.ai.cfg.tokenReset = false
+		return state.replaceWebToken(value)
+	}
+	return state.aiPut(mcpSwitchKey(), value)
+}
+
+// A reset in a stale tab must never re-enable a service disabled elsewhere.
+func (state *State) replaceWebToken(next string) bool {
+	db, err := state.aiStore()
+	if err == nil {
+		var changed bool
+		changed, err = db.CompareAndSwapSetting(webTokenSetting, state.ai.settings.webToken, next)
+		if err == nil {
+			state.aiWrote()
+			if !changed {
+				state.ai.cfg.notice = state.messages.ActionFeedback.SaveFailed
+			}
+			return changed
+		}
+	}
+	state.ai.cfg.notice = state.aiScrub(err.Error(), "")
+	return false
 }
 
 func onOff(on bool) string {
@@ -811,7 +858,7 @@ func (state *State) aiDialogClick(id gfx.ID) {
 		case hitAISetConfirmCancel:
 			state.aiCloseDialog()
 		case hitAISetConfirmAction:
-			if state.aiPut("ai.mcp.mode", "allow-all") {
+			if state.aiPut(mcpModeKey(), "allow-all") {
 				state.aiCloseDialog()
 			}
 		}
@@ -2005,6 +2052,10 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 
 // aiClearHistory deletes every saved conversation and starts the panel afresh.
 func (state *State) aiClearHistory() {
+	if state.ai.anyBusy() {
+		return
+	}
+	state.settleGroupAIHistory()
 	cfg := &state.ai.cfg
 	db, err := state.aiStore()
 	if err == nil {
@@ -2014,7 +2065,7 @@ func (state *State) aiClearHistory() {
 		cfg.notice = state.aiScrub(err.Error(), "")
 		return
 	}
-	state.ai.conversations = nil
+	state.ai.conversations, state.ai.background = nil, nil
 	state.aiNewConversation()
 	cfg.clearedDone = true
 	state.aiSettingsChanged()
@@ -2024,6 +2075,12 @@ const aiMCPClientFormat = "claude mcp add --transport http motty %s --header \"A
 
 // aiMCPURL is the address local desktop clients connect to.
 func (state *State) aiMCPURL() string {
+	if browserPlatform() {
+		if state.ai.mcpToken == "" {
+			return ""
+		}
+		return webMCPOrigin() + mcp.Path
+	}
 	if state.ai.mcpAddr == "" {
 		return ""
 	}
@@ -2040,14 +2097,14 @@ func (state *State) aiMCPRemoteURL() string {
 }
 
 func (state *State) aiMCPReady() bool {
-	return state.ai.settings.mcpEnabled && (state.ai.mcpAddr != "" || state.ai.mcpRemoteAddr != "") && state.ai.mcpToken != ""
+	return state.ai.settings.mcpEnabled && (browserPlatform() || state.ai.mcpAddr != "" || state.ai.mcpRemoteAddr != "") && state.ai.mcpToken != ""
 }
 
 // aiMCPLocalReady reports whether a loopback endpoint is available for local
 // desktop master-token clients. Explicit non-loopback single-NIC binds run
 // without a loopback endpoint and cannot accept the master token.
 func (state *State) aiMCPLocalReady() bool {
-	return state.aiMCPReady() && state.ai.mcpAddr != ""
+	return state.aiMCPReady() && (browserPlatform() || state.ai.mcpAddr != "")
 }
 
 func (state *State) aiCopyMCP(target gfx.ID, value string) {

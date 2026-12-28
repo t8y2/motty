@@ -69,16 +69,24 @@ func (state *State) newFTPConn(host Host, notify func()) *ftpConn {
 
 // Freeze the proxy and timeout on the UI thread for control and data sockets.
 func (state *State) ftpDialer(host Host) func(context.Context, Host, string) (*ftpclient.Client, error) {
+	var proxy *sshconn.Proxy
+	if state.options.DialDirect == nil {
+		proxy = state.proxyForHost(host)
+	}
+	return state.hostCatalog.ftpDialer(host, proxy, state.options.DialDirect)
+}
+
+func (catalog *hostCatalog) ftpDialer(host Host, proxy *sshconn.Proxy, direct func(context.Context, string, string) (net.Conn, error)) func(context.Context, Host, string) (*ftpclient.Client, error) {
 	config := ftpclient.Config{
 		Address:  net.JoinHostPort(host.Address, strconv.Itoa(int(host.Port))),
 		User:     host.User,
 		TLS:      host.FTPMode,
 		Encoding: host.Encoding,
-		Timeout:  state.connectionTimeout,
+		Timeout:  catalog.connectionTimeout,
 	}
-	if direct := state.options.DialDirect; direct != nil {
+	if direct != nil {
 		config.Dialer = func(ctx context.Context, address string) (net.Conn, error) { return direct(ctx, "tcp", address) }
-	} else if proxy := state.proxyForHost(host); proxy.Uses(config.Address) {
+	} else if proxy.Uses(config.Address) {
 		timeout := config.Timeout
 		config.Dialer = func(ctx context.Context, address string) (net.Conn, error) {
 			return proxy.DialAs(ctx, timeout, address, host.User)

@@ -55,8 +55,6 @@ var (
 	hitSettingsNavBar  = tree.ID(settingsHits, "nav-bar")
 )
 
-const settingsNavWidthMax = float32(252)
-
 // The category rows are a fixed height, so what it takes to reveal one is known
 // without laying the list out.
 const (

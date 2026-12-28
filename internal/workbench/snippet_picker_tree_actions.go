@@ -47,11 +47,11 @@ func (state *State) moveSnippetPickerEntries(src, dst snippetTreeEntry, where ui
 	palette, form := &state.commandPalette, &state.snippets
 	selected, folder := "", form.selectedFolder
 	if form.selected >= 0 && form.selected < len(form.list) {
-		selected = form.list[form.selected].Name
+		selected = form.list[form.selected].recordID
 	}
 	collapsed := maps.Clone(form.treeCollapsedGroups)
 	group := src.group
-	if src.folder {
+	if src.folder && !reorderSnippetSiblings(src, dst, where) {
 		parent := dst.group
 		if where != ui.TreeDropInside {
 			parent = snippetGroupParent(dst.group)
@@ -62,23 +62,20 @@ func (state *State) moveSnippetPickerEntries(src, dst snippetTreeEntry, where ui
 			folder = remapSnippetGroupPath(folder, src.group, group)
 		}
 	}
+	sourceID := ""
+	if !src.folder {
+		sourceID = form.list[src.snippet].recordID
+	}
 	state.dropSnippetEntries(src, dst, where)
-	for i, entry := range form.list {
-		if entry.Name == selected {
-			form.selected = i
-			break
-		}
+	if i := state.snippetIndexByRecordID(selected); i >= 0 {
+		form.selected = i
 	}
 	form.selectedFolder, form.treeCollapsedGroups = folder, collapsed
 	state.refreshSnippets()
 	parent := snippetGroupParent(group)
-	if !src.folder {
-		for _, entry := range form.list {
-			if entry.Name == src.label {
-				parent = entry.Group
-				break
-			}
-		}
+	sourceIndex := state.snippetIndexByRecordID(sourceID)
+	if sourceIndex >= 0 {
+		parent = form.list[sourceIndex].Group
 	}
 	for ; parent != ""; parent = snippetGroupParent(parent) {
 		key := strings.ToLower(parent)
@@ -89,7 +86,8 @@ func (state *State) moveSnippetPickerEntries(src, dst snippetTreeEntry, where ui
 	state.rebuildCommandPalette()
 	for row, index := range palette.visible {
 		entry := palette.entries[index]
-		if (src.folder && sameSnippetGroup(entry.foldKey, group)) || (!src.folder && entry.label == src.label && !entry.header) {
+		idx, ok := entry.target.In(hitSnippetSendList)
+		if (src.folder && sameSnippetGroup(entry.foldKey, group)) || (!src.folder && ok && idx == sourceIndex) {
 			palette.selected = row
 			break
 		}

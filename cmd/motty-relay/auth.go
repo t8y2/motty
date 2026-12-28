@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"golang.org/x/text/language"
+	"motty/internal/ai/mcp"
 )
 
 // The relay's browser login. A deployment with MOTTY_PASSWORD serves the
@@ -101,11 +102,25 @@ func (a *auth) enabled() bool { return a.password != "" }
 // the health check. A page request is sent to the login page; an API or
 // WebSocket call that is not authenticated gets 401 and the page reports it.
 func (a *auth) wrap(next http.Handler) http.Handler {
+	return a.routes(next, nil)
+}
+
+// Only the exact MCP endpoint uses bearer authentication in place of
+// browser credentials. Never forward that exception to the general mux.
+func (a *auth) routes(next, agents http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Normal HTTP requests can omit Origin. The WebSocket upgrader
 		// requires it even when the caller has a valid session or token.
 		if !a.allowedHost(r.Host) || (len(r.Header.Values("Origin")) != 0 && !a.sameOrigin(r)) {
 			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if r.URL.Path == mcp.Path && agents != nil {
+			if len(r.Header.Values("Origin")) != 0 {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			agents.ServeHTTP(w, r)
 			return
 		}
 		if !a.enabled() || strings.HasPrefix(r.URL.Path, "/login") || r.URL.Path == "/healthz" {

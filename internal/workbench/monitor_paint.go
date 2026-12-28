@@ -90,7 +90,7 @@ func (state *State) declareIndependentMonitor() {
 	}
 	state.monitorRect = base
 	state.declareDockHandle(sidePanelMonitor, base, infoBarHeight)
-	ui.Column().Absolute().Left(base.X).Top(base.Y).Size(base.Width, base.Height).
+	dockPanelBody(sidePanelMonitor, base).
 		Draw(func(d *ui.DrawContext) {
 			state.monitorRect = d.Rect
 			state.paintMonitorSurfaceWithBackground(d.Canvas, d.Rect, true,
