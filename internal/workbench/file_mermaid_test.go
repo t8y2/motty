@@ -163,6 +163,105 @@ func TestMermaidDiagramsKeepPicturesWithinTheByteBudget(t *testing.T) {
 	}
 }
 
+// Deleting the last mermaid block of a preview drops its pictures as the
+// source changes: no later layout asks for a block, so nothing else would.
+func TestMermaidDiagramsDropThePicturesOfASourceWithNoMermaidLeft(t *testing.T) {
+	state := newTestState(t, Options{})
+	stubMermaidRenders(t, 2, func(string, bool, float32) (gfx.Bitmap, error) {
+		return gfx.Bitmap{Width: 1, Height: 1, Stride: 4, Pix: make([]byte, 4)}, nil
+	})
+	done := 0
+	var diagrams mermaidDiagrams
+	ask := func(code string) bool {
+		_, _, ok := diagrams.prepare(state, "", 1, func() { done++ })("mermaid", code)
+		return ok
+	}
+	ask("graph LR\nA-->B")
+	deadline := time.Now().Add(10 * time.Second)
+	for done == 0 && time.Now().Before(deadline) {
+		state.Wake()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !ask("graph LR\nA-->B") || diagrams.bytes == 0 {
+		t.Fatal("the block was not drawn")
+	}
+	// A source that still names mermaid, as a block being retyped does,
+	// keeps the pictures for the layout to sort out.
+	diagrams.sourceChanged("```Mermaid\ngraph LR\n```\n")
+	if len(diagrams.diagrams) != 1 {
+		t.Fatalf("a source with a mermaid block dropped its pictures: %d cached", len(diagrams.diagrams))
+	}
+	version := diagrams.version
+	diagrams.sourceChanged("# notes\n\nno diagrams left\n")
+	if len(diagrams.diagrams) != 0 || len(diagrams.shown) != 0 || diagrams.bytes != 0 {
+		t.Fatalf("after the last block was deleted %d diagrams, %d slots, %d bytes are held", len(diagrams.diagrams), len(diagrams.shown), diagrams.bytes)
+	}
+	if diagrams.version == version {
+		t.Fatal("dropping the pictures did not change the version, so a cached layout keeps them")
+	}
+}
+
+// A layout that comes while an edited block waits for its source to be quiet,
+// with no keystroke in between (a repaint, a resize), does not draw it then:
+// it is drawn once, when the wait ends.
+func TestMermaidDiagramsWaitOnForAnEditLaidOutAgain(t *testing.T) {
+	state := newTestState(t, Options{})
+	var drawn []string
+	var mu sync.Mutex
+	stubMermaidRenders(t, 2, func(code string, _ bool, _ float32) (gfx.Bitmap, error) {
+		mu.Lock()
+		drawn = append(drawn, code)
+		mu.Unlock()
+		return gfx.Bitmap{Width: 1, Height: 1, Stride: 4, Pix: make([]byte, 4)}, nil
+	})
+	done := 0
+	var diagrams mermaidDiagrams
+	ask := func(code string) {
+		diagrams.prepare(state, "", 1, func() { done++ })("mermaid", code)
+	}
+	wait := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for done < want && time.Now().Before(deadline) {
+			state.Wake()
+			time.Sleep(5 * time.Millisecond)
+		}
+		if done < want {
+			t.Fatalf("done ran %d times, want %d", done, want)
+		}
+	}
+	ask("graph LR\nA-->B")
+	wait(1)
+	edit := "graph LR\nA-->B\nB-->C"
+	ask(edit)
+	start := time.Now()
+	ask(edit)
+	ask(edit)
+	if d := diagrams.diagrams[mermaidKey(edit, diagrams.dark, diagrams.scale)]; d != nil {
+		t.Fatal("laying the edit out again started its rendering before the wait ended")
+	}
+	wait(2)
+	if waited := time.Since(start); waited < mermaidQuiet/2 {
+		t.Fatalf("the edit was drawn after %v, before its source was quiet", waited)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if n := len(slices.DeleteFunc(slices.Clone(drawn), func(c string) bool { return c != edit })); n != 1 {
+		t.Fatalf("the edit was drawn %d times, want once: %q", n, drawn)
+	}
+}
+
+func TestContainsFold(t *testing.T) {
+	for _, c := range []struct {
+		s    string
+		want bool
+	}{{"```mermaid\n", true}, {"```MerMaid", true}, {"mermai", false}, {"", false}, {"x mermaid", true}, {"mErmaiD!", true}, {"mermald", false}} {
+		if got := containsFold(c.s, "mermaid"); got != c.want {
+			t.Errorf("containsFold(%q) = %v, want %v", c.s, got, c.want)
+		}
+	}
+}
+
 func TestFenceLanguageIsTheInfoStringsFirstWord(t *testing.T) {
 	for info, want := range map[string]string{"mermaid": "mermaid", " Mermaid {.x}": "Mermaid", "go title=x": "go", "": ""} {
 		if got := fenceLanguage(info); got != want {

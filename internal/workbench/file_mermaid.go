@@ -181,6 +181,34 @@ func (m *mermaidDiagrams) cancel() {
 	m.bytes = 0
 }
 
+// sourceChanged is told the preview's new source. A layout only asks for the
+// mermaid blocks it has, so with none left nothing would drop the pictures of
+// the ones deleted until a later layout had one again: a source that cannot
+// hold a mermaid block drops them, and the renderings still to come, now. A
+// source that names mermaid anywhere keeps them for the layout to sort out.
+func (m *mermaidDiagrams) sourceChanged(source string) {
+	if len(m.diagrams) == 0 && len(m.shown) == 0 && len(m.wanted) == 0 || containsFold(source, "mermaid") {
+		return
+	}
+	m.cancel()
+	m.version++
+}
+
+// containsFold reports whether s holds word in any letter case; word is
+// lower-case ASCII.
+func containsFold(s, word string) bool {
+	for i := 0; i+len(word) <= len(s); i++ {
+		j := 0
+		for j < len(word) && s[i+j]|0x20 == word[j] {
+			j++
+		}
+		if j == len(word) {
+			return true
+		}
+	}
+	return false
+}
+
 // close stops the preview's renderings and frees its pictures; it is called
 // when the preview goes away.
 func (m *mermaidDiagrams) close() {
@@ -224,15 +252,20 @@ func (m *mermaidDiagrams) codeImage(language, code string) (gfx.Bitmap, float32,
 	m.asked[key] = true
 	diagram := m.diagrams[key]
 	if diagram == nil {
-		if slot < len(m.shown) && m.sources[slot] != code {
+		_, waiting := m.wanted[key]
+		if slot < len(m.shown) && (m.sources[slot] != code || waiting) {
 			// The block was laid out before and its source changed: draw it
 			// once the source is quiet, showing its last picture, if it had
-			// one, until then.
+			// one, until then. A layout that comes while it waits, with no
+			// keystroke in between, leaves the wait running: the source is
+			// drawn when it ends, not at once.
 			if m.wanted == nil {
 				m.wanted = map[string]mermaidWanted{}
 			}
 			m.wanted[key] = mermaidWanted{code: code, layout: m.layout}
-			m.waitQuiet()
+			if m.sources[slot] != code {
+				m.waitQuiet()
+			}
 			// The next keystroke is compared with this source, and a block
 			// that is not an edit of the one before forgets that block's
 			// picture. show is not used: another slot may take the picture

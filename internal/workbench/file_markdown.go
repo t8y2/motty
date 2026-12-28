@@ -106,6 +106,7 @@ func (d *fileDocument) prepareMarkdown() {
 	if source != m.source {
 		m.source = source
 		m.selection.Clear()
+		m.mermaid.sourceChanged(source)
 	}
 	m.view.Source = source
 	if m.mermaidDone == nil {
