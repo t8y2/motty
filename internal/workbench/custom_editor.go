@@ -50,10 +50,10 @@ func chooseCustomEditorContext(state *State, ctx context.Context) bool {
 	if callEnded(ctx) {
 		return false
 	}
-	previousPath, previousEditor := state.customEditorPath, state.defaultEditor
-	state.customEditorPath, state.defaultEditor = path, editorCustom
+	previousPath, previousEditor, previousOpens := state.customEditorPath, state.defaultEditor, state.defaultEditorOpensFiles
+	state.customEditorPath, state.defaultEditor, state.defaultEditorOpensFiles = path, editorCustom, true
 	if !state.saveResult() {
-		state.customEditorPath, state.defaultEditor = previousPath, previousEditor
+		state.customEditorPath, state.defaultEditor, state.defaultEditorOpensFiles = previousPath, previousEditor, previousOpens
 		return false
 	}
 	state.status = state.messages.Tools.FilesCustomEditorSaved
@@ -64,7 +64,8 @@ func (state *State) clearCustomEditor() {
 	wasCustom := state.defaultEditor == editorCustom
 	state.customEditorPath = ""
 	if wasCustom {
-		state.defaultEditor = editorNone
+		state.defaultEditor = editorMotty
+		state.defaultEditorOpensFiles = true
 	}
 	state.save()
 }
@@ -92,16 +93,48 @@ func customEditorPathAllowed(value string) bool {
 // for another application, and a start that fails afterwards is a toast instead
 // of a return value nothing is there to read.
 func (state *State) openWithConfiguredEditor(path string, origin *sftpWindow) error {
-	if state.defaultEditor != editorCustom {
+	switch state.defaultEditor {
+	case editorCustom:
+		if !customEditorChoice() {
+			return errors.New(state.messages.Tools.FilesCustomEditorUnavailable)
+		}
+		if !validCustomEditorPath(state.customEditorPath) {
+			return errors.New(state.messages.Tools.FilesCustomEditorInvalid)
+		}
+		state.startCustomEditor(state.customEditorPath, path, origin)
+		return nil
+	case editorVSCode, editorZed:
+		return state.openFileInSchemeEditor(path, origin)
+	default:
 		return state.options.OpenPath(path)
 	}
-	if !customEditorSupported() {
-		return errors.New(state.messages.Tools.FilesCustomEditorUnavailable)
+}
+
+// openFileInSchemeEditor hands a local copy to VS Code or Zed. The URL uses the
+// same file scheme as a local folder, and the launch runs in the background so
+// the window thread does not wait on the other application.
+func (state *State) openFileInSchemeEditor(path string, origin *sftpWindow) error {
+	info, ok := editorByID(state.defaultEditor)
+	if !ok {
+		return state.options.OpenPath(path)
 	}
-	if !validCustomEditorPath(state.customEditorPath) {
-		return errors.New(state.messages.Tools.FilesCustomEditorInvalid)
+	link, err := editorURI(state.defaultEditor, "", path)
+	if err != nil {
+		return err
 	}
-	state.startCustomEditor(state.customEditorPath, path, origin)
+	open := state.options.OpenSchemeURL
+	m := state.messages.Tools
+	name := state.defaultEditor.name(m)
+	title := fmt.Sprintf(m.FilesEditorOpenFailedTitleFmt, name)
+	go func() {
+		err := open(info.scheme, link)
+		if err == nil {
+			return
+		}
+		state.aiPost(func(*State) {
+			state.fileOpenPathReason(origin, title, m.FilesEditorOpenFailedFmt, path, firstLines(err.Error(), 3), components.ToastError)
+		})
+	}()
 	return nil
 }
 

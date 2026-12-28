@@ -1172,7 +1172,6 @@ type State struct {
 	sftpTerminalFollow   bool
 	sftpPathInput        bool
 	sftpLocalDoubleClick string
-	sftpRemoteExternal   bool
 	sftpRenameOnClick    bool
 	sftpPanelAutoOpen    bool
 	// sftpPinnedTab shows the top-bar File transfer tab even while no transfer
@@ -1223,7 +1222,8 @@ type State struct {
 	terminalReceiveQuiet    bool // terminal receives skip the offer dialog; needs a default download folder
 	szOverwrite             bool
 	sftpDropRZOff           bool           // dropped terminal files use SFTP instead of rz
-	defaultEditor           ExternalEditor // hands remote folders to this computer's editor
+	defaultEditor           ExternalEditor // Motty, the system app, VS Code, Zed or a custom executable
+	defaultEditorOpensFiles bool           // false until Default editor also chooses remote double-clicks
 	customEditorPath        string
 	monitorRect             gfx.Rect
 	monitorUI               monitorPageUI
@@ -1859,24 +1859,26 @@ func New(options Options) *State {
 		startupEnabled:               true,
 		// The defaults a fresh window starts from, before the saved state is
 		// read: the same ones a state file that says nothing gets.
-		hostCatalog:           hostCatalog{systemUser: systemLogin(), connectionTimeout: 10 * time.Second, connectionKeepAlive: defaultConnectionKeepAlive},
-		defaultSSHPort:        defaultPort,
-		sftpParallel:          DefaultSFTPParallel,
-		sftpShowHidden:        true,
-		filePreviewMB:         defaultFilePreviewMB,
-		sftpColumns:           defaultSFTPColumnPreferences(),
-		sftpDownloadDirectory: defaultDownloadDirectory(),
-		terminalClipboard:     defaultTerminalClipboard,
-		terminalIntense:       defaultTerminalIntense,
-		shortcuts:             defaultShortcuts(),
-		closeOnEnd:            closeOnEndClean,
-		terminalSchemes:       [2]string{defaultSchemeID, defaultSchemeID},
-		localProxyPort:        defaultLocalProxyPort,
-		lookupSystemProxy:     systemproxy.Lookup,
-		syncDelay:             syncDelayDefault,
-		syncRetryBase:         syncRetryBaseDefault,
-		update:                updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault, run: &updateRun{}},
-		winChrome:             windowChrome{remember: options.RememberWindowFrame},
+		hostCatalog:             hostCatalog{systemUser: systemLogin(), connectionTimeout: 10 * time.Second, connectionKeepAlive: defaultConnectionKeepAlive},
+		defaultSSHPort:          defaultPort,
+		sftpParallel:            DefaultSFTPParallel,
+		sftpShowHidden:          true,
+		filePreviewMB:           defaultFilePreviewMB,
+		sftpColumns:             defaultSFTPColumnPreferences(),
+		sftpDownloadDirectory:   defaultDownloadDirectory(),
+		defaultEditor:           editorMotty,
+		defaultEditorOpensFiles: true,
+		terminalClipboard:       defaultTerminalClipboard,
+		terminalIntense:         defaultTerminalIntense,
+		shortcuts:               defaultShortcuts(),
+		closeOnEnd:              closeOnEndClean,
+		terminalSchemes:         [2]string{defaultSchemeID, defaultSchemeID},
+		localProxyPort:          defaultLocalProxyPort,
+		lookupSystemProxy:       systemproxy.Lookup,
+		syncDelay:               syncDelayDefault,
+		syncRetryBase:           syncRetryBaseDefault,
+		update:                  updateState{firstDelay: updateFirstDelayDefault, every: updateIntervalDefault, run: &updateRun{}},
+		winChrome:               windowChrome{remember: options.RememberWindowFrame},
 	}
 	if options.Group != nil {
 		state.update.run = options.Group.sharedUpdateRun()

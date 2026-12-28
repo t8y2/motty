@@ -199,6 +199,7 @@ var ruLiteral = map[string]string{
 	"Tools.BackspaceDEL":                           "DEL (127)",
 	"Tools.CatMCP":                                 "MCP",
 	"Tools.FieldLinePlaceholder":                   "115200 8N1",
+	"Tools.FilesEditorMotty":                       "Motty",
 	"Tools.FilesEditorVSCode":                      "VS Code",
 	"Tools.FilesEditorZed":                         "Zed",
 	"Tools.FlowHardware":                           "RTS/CTS",

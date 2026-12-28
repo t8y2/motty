@@ -794,16 +794,19 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		}
 		change = func() { s.filePreviewMB = num }
 	case "default_editor":
-		editor := editorNone
-		if idx > len(editors) {
+		editor := editorMotty
+		switch {
+		case idx == 1:
+			editor = editorNone
+		case idx > 1 && idx-2 < len(editors):
+			editor = editors[idx-2].id
+		case idx > 1:
 			if s.customEditorPath == "" {
 				return nil, fmt.Errorf("choose a custom editor first")
 			}
 			editor = editorCustom
-		} else if idx > 0 {
-			editor = editors[idx-1].id
 		}
-		change = func() { s.defaultEditor = editor }
+		change = func() { s.chooseDefaultEditor(editor) }
 	case "sftp_parallel":
 		change = func() { s.sftpParallel = num; s.applySFTPSettings() }
 	case "sftp_keep_times":

@@ -235,7 +235,7 @@ func (state *State) settingsIndexShape() settingsIndexShape {
 		interfaceFont:     state.interfaceFontRowVisible(),
 		horizontalTabs:    state.tabOrientation == tabsHorizontal,
 		containerCustom:   state.containerShellMode == containerShellCustom,
-		customEditor:      state.customEditorSettingVisible(),
+		customEditor:      !browserPlatform() && state.customEditorSettingVisible(),
 		downloadDirectory: state.sftpDownloadDirectory != "",
 		vault:             state.secrets.vault != nil,
 		aiLoaded:          state.ai.storeTried,
@@ -782,12 +782,13 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsFiles, tools.FilesColumns, tools.FilesColumnsDescription)
 	row(settingsFiles, tools.FilesDefaultSort, tools.FilesDefaultSortDescription)
 	row(settingsFiles, tools.FilesLocalDoubleClick, tools.FilesOpenInMotty+" "+tools.FilesOpenLocally+" "+tools.FilesDoubleClickUpload)
-	row(settingsFiles, tools.FilesRemoteDoubleClickExternal, tools.ExtEditButton)
 	row(settingsFiles, tools.FilesPreviewLimit, tools.FilesPreviewLimitDescription)
-	group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
-	row(settingsFiles, tools.FilesEditor, tools.FilesEditorDescription)
-	if state.customEditorSettingVisible() {
-		row(settingsFiles, tools.FilesCustomEditor, tools.FilesEditorCustomDescription)
+	if !browserPlatform() {
+		group(settingsFiles, m.SettingsSecEditor, m.SettingsSecEditor, "")
+		row(settingsFiles, tools.FilesEditor, tools.FilesEditorDescription)
+		if state.customEditorSettingVisible() {
+			row(settingsFiles, tools.FilesCustomEditor, tools.FilesEditorCustomDescription)
+		}
 	}
 	group(settingsFiles, m.SettingsSecTransfer, m.SettingsSecTransfer, "")
 	row(settingsFiles, tools.FilesTransferAutoOpen, "")

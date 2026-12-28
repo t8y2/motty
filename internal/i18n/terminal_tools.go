@@ -714,7 +714,6 @@ type ToolsMessages struct {
 	FilesPathInput                                 string
 	FilesPathStyle                                 string
 	FilesLocalDoubleClick                          string
-	FilesRemoteDoubleClickExternal                 string
 	FilesOpenInMotty                               string
 	FilesOpenLocally                               string
 	FilesDoubleClickUpload                         string
@@ -781,6 +780,7 @@ type ToolsMessages struct {
 	FilesFollowSetupCopied          string
 	FilesEditor                     string
 	FilesEditorDescription          string
+	FilesEditorMotty                string
 	FilesEditorNone                 string
 	FilesEditorVSCode               string
 	FilesEditorZed                  string
