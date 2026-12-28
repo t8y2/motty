@@ -285,8 +285,8 @@ func openCommandSession(ctx context.Context, client *ssh.Client) (*ssh.Session, 
 // classifyCommandSessionError turns a server's administrative refusal to open
 // a command session channel into ErrCommandRefused.
 func classifyCommandSessionError(err error) error {
-	if err == nil {
-		return nil
+	if err == nil || errors.Is(err, ErrCommandRefused) {
+		return err
 	}
 	var openErr *ssh.OpenChannelError
 	if errors.As(err, &openErr) && (openErr.Reason == ssh.Prohibited || openErr.Reason == ssh.UnknownChannelType) {
