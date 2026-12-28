@@ -98,6 +98,7 @@ const (
 // through Write, and neither blocks.
 type terminal struct {
 	commandDraft      *ui.Field
+	commandFilter     terminalCommandFilter
 	expect            *expectRun
 	expectResult      string
 	expectResultUntil time.Duration
@@ -4018,7 +4019,7 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 		result.Handled = true
 		return result
 	}
-	if state.modal == modalSnippetMoveGroup || state.modal == modalSnippetGroupRename {
+	if state.modal == modalQuickSave || state.modal == modalSnippetMoveGroup || state.modal == modalSnippetGroupRename {
 		// The group pickers are page comboboxes: their open lists take the wheel,
 		// and the dialog keeps it from the window behind it.
 		result := state.windowPage().RouteWheel(event)

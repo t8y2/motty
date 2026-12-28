@@ -51,6 +51,7 @@ func (state *State) refreshSnippets() {
 	form.refreshCreationOrder()
 	form.selected = max(0, min(form.selected, len(form.list)-1))
 	form.refreshSnippetGroups()
+	state.reconcileCommandHostGroups()
 	state.rebuildSnippetTreeRows()
 	form.syncRowSelection()
 	state.syncInlineSnippet(false)

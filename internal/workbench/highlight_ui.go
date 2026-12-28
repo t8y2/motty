@@ -846,6 +846,13 @@ func (state *State) restoreTerminalTools(saved savedState) {
 	state.commands.sort = commandsSortFromString(saved.CommandsSort)
 	state.commands.width = saved.CommandsWidth
 	state.commands.rows = saved.CommandsRows
+	state.commands.hostGroups = make(map[string]string)
+	for id, group := range saved.CommandsHostGroups {
+		if id != "" && validSnippetGroup(group) {
+			state.commands.hostGroups[id] = normalizeSnippetGroupPath(group)
+		}
+	}
+	state.reconcileCommandHostGroups()
 	state.commands.hiddenGroups = make(map[string]bool)
 	for _, group := range saved.CommandsHiddenGroups {
 		if group == "" {

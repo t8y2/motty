@@ -4101,6 +4101,8 @@ func (state *State) declareDialogs() {
 		state.declareSnippetDeleteDialog()
 	case modalSnippetGroups:
 		state.declareSnippetGroupsDialog()
+	case modalQuickSave:
+		state.declareQuickSaveDialog()
 	case modalSnippetMoveGroup:
 		state.declareSnippetMoveGroupDialog()
 	case modalSnippetGroupRename:

@@ -163,8 +163,9 @@ type snippetsUI struct {
 	sendAt gfx.Point
 	// deleting is the snippet index plus one the delete confirmation asks about;
 	// zero means no confirmation is open.
-	deleting  int
-	moveModal snippetMoveGroupModal
+	deleting        int
+	moveModal       snippetMoveGroupModal
+	quickSaveDialog quickSaveDialog
 
 	// Directory-tree browser state on the Snippets page.
 	tree                ui.TreeState

@@ -408,9 +408,10 @@ type savedState struct {
 	CommandsShown bool `json:"commands_shown,omitempty"`
 	// CommandsSide is the sidebar dock; false is the bottom strip, which is
 	// also what settings written before the sidebar mean.
-	CommandsSide         bool     `json:"commands_side,omitempty"`
-	CommandsSidebarLeft  bool     `json:"commands_sidebar_left,omitempty"`
-	CommandsHiddenGroups []string `json:"commands_hidden_groups,omitempty"`
+	CommandsSide         bool              `json:"commands_side,omitempty"`
+	CommandsSidebarLeft  bool              `json:"commands_sidebar_left,omitempty"`
+	CommandsHostGroups   map[string]string `json:"commands_host_groups,omitempty"`
+	CommandsHiddenGroups []string          `json:"commands_hidden_groups,omitempty"`
 	// CommandsCollapsedGroups are the groups folded to their heading in the bar.
 	CommandsCollapsedGroups []string `json:"commands_collapsed_groups,omitempty"`
 	CommandsSort            string   `json:"commands_sort,omitempty"`
@@ -1110,6 +1111,14 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 	saved.CommandsSide = state.commands.placement == commandsPlacementSide
 	saved.CommandsSidebarLeft = state.commands.sidebarLeft
 	saved.CommandsSort = state.commands.sort.String()
+	for id, group := range state.commands.hostGroups {
+		if _, ok := state.hostByCatalogID(id); ok {
+			if saved.CommandsHostGroups == nil {
+				saved.CommandsHostGroups = make(map[string]string)
+			}
+			saved.CommandsHostGroups[id] = group
+		}
+	}
 	saved.CommandsWidth = state.commands.width
 	saved.CommandsRows = state.commands.rows
 	for key, hidden := range state.commands.hiddenGroups {

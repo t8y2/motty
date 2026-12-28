@@ -2749,6 +2749,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	case modalSnippetGroups:
 		state.clickSnippetGroups(id)
 		return
+	case modalQuickSave:
+		state.clickQuickSaveDialog(id)
+		return
 	case modalSnippetMoveGroup:
 		state.clickSnippetMoveGroupDialog(id)
 		return
@@ -4819,6 +4822,10 @@ func (state *State) key(event gfx.KeyEvent) gfx.EventResult {
 	}
 	if state.modal == modalHighlightRule && event.Key == gfx.KeyEnter && (event.Target == hitHighlightPattern || event.Target == hitHighlightName) && !event.Repeat {
 		state.submitHighlightRule()
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if state.modal == modalQuickSave && event.Key == gfx.KeyEnter && event.Target == hitQuickName && !event.Repeat {
+		state.clickQuickSaveDialog(hitQuickConfirm)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if state.modal == modalSnippetGroupRename && event.Key == gfx.KeyEnter && event.Target == hitSnippetGroupRenameField && !event.Repeat {

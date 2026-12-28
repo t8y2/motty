@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -110,6 +111,11 @@ const (
 type commandsUI struct {
 	drag     commandDrag
 	composer commandComposer
+	// Reveal a new command once, by record ID so a concurrent reorder
+	// cannot highlight a different chip or steal the user's scroll.
+	revealID       string
+	highlightID    string
+	highlightUntil time.Duration
 	// shown is whether the user opted the bar in. The zero value hides it,
 	// so a fresh install sees no bar until the picker's checkbox turns it on.
 	shown bool
@@ -128,6 +134,7 @@ type commandsUI struct {
 	// lowercased name; the empty key means ungrouped commands. Absent = shown.
 	// A fresh state (nil) shows every group.
 	hiddenGroups map[string]bool
+	hostGroups   map[string]string
 	// collapsedGroups are the groups whose heading is shown but whose commands
 	// are folded away, keyed the same way. Unlike hiddenGroups, a collapsed group
 	// stays one click from open, right where it is listed.
@@ -327,18 +334,33 @@ func commandGroupKey(group string) string {
 	return strings.ToLower(normalizeSnippetGroupPath(group))
 }
 
-// commandGroupVisible reports whether a snippet's group (and every ancestor
-// folder in its path) is shown in the bar.
+// Resolve the active terminal just once when building all sections.
+type commandVisibility struct {
+	local  *terminalCommandFilter
+	hidden map[string]bool
+}
+
+func (state *State) commandVisibility() commandVisibility {
+	return commandVisibility{state.activeCommandFilter(), state.commands.hiddenGroups}
+}
+
 func (state *State) commandGroupVisible(group string) bool {
-	if len(state.commands.hiddenGroups) == 0 {
+	return state.commandVisibility().visible(group)
+}
+
+func (v commandVisibility) visible(group string) bool {
+	if v.local != nil {
+		return v.local.visible(group)
+	}
+	if len(v.hidden) == 0 {
 		return true
 	}
 	key := commandGroupKey(group)
 	if key == "" {
-		return !state.commands.hiddenGroups[""]
+		return !v.hidden[""]
 	}
 	for path := key; path != ""; path = snippetGroupParent(path) {
-		if state.commands.hiddenGroups[path] {
+		if v.hidden[path] {
 			return false
 		}
 	}
@@ -350,12 +372,17 @@ func (state *State) commandGroupVisible(group string) bool {
 // hidden parent expands that ancestor's hidden state onto its other siblings so
 // only the chosen branch becomes visible.
 func (state *State) toggleCommandGroupVisible(group string) {
-	key := commandGroupKey(group)
-	if key == "" {
+	if filter := state.activeCommandFilter(); filter != nil {
+		filter.set(group, !filter.visible(group))
 		return
 	}
+	key := commandGroupKey(group)
 	if state.commands.hiddenGroups == nil {
 		state.commands.hiddenGroups = make(map[string]bool)
+	}
+	if key == "" && state.commands.hiddenGroups[""] {
+		delete(state.commands.hiddenGroups, "")
+		return
 	}
 	if state.commandGroupVisible(group) {
 		state.commands.hiddenGroups[key] = true
@@ -460,16 +487,19 @@ type commandSection struct {
 
 func (section commandSection) hasHeading() bool { return section.key != "" }
 
-func commandSectionAncestorCollapsed(collapsed map[string]bool, key string) bool {
-	if len(collapsed) == 0 || key == "" {
-		return false
-	}
+// A filtered-out parent has no heading to expand. Its fold must not
+// hide a descendant chosen as the host's default.
+func (v commandVisibility) sectionLevel(collapsed map[string]bool, key string) (uint8, bool) {
+	var depth uint8
+	hidden := false
 	for parent := snippetGroupParent(key); parent != ""; parent = snippetGroupParent(parent) {
-		if collapsed[parent] {
-			return true
+		if v.local != nil && !v.local.visible(parent) {
+			break
 		}
+		depth = min(depth+1, 12)
+		hidden = hidden || collapsed[parent]
 	}
-	return false
+	return depth, hidden
 }
 
 // commandSectionOrderLess orders two named sections in pre-order tree order,
@@ -507,6 +537,7 @@ func commandSectionOrderLess(left, right string, firstSeen map[string]int) bool 
 // groups stay at the top where they are looked for.
 func (state *State) commandSections() []commandSection {
 	list := state.snippets.list
+	visibility := state.commandVisibility()
 	sections := make([]commandSection, 0, 4)
 	at := make(map[string]int)
 	firstSeen := make(map[string]int)
@@ -518,20 +549,21 @@ func (state *State) commandSections() []commandSection {
 		n := len(sections)
 		at[key] = n
 		firstSeen[key] = order
+		depth, folded := visibility.sectionLevel(state.commands.collapsedGroups, key)
 		sections = append(sections, commandSection{
 			key:               key,
 			path:              path,
 			label:             snippetGroupLeaf(path),
-			depth:             snippetGroupDepth(key),
+			depth:             depth,
 			collapsed:         key != "" && state.commands.collapsedGroups[key],
-			ancestorCollapsed: commandSectionAncestorCollapsed(state.commands.collapsedGroups, key),
+			ancestorCollapsed: folded,
 		})
 		return n
 	}
 	custom := state.commands.sort == commandsSortCustom && len(state.snippets.groups) > 0
 	if custom {
 		for i, group := range state.snippets.groups {
-			if state.commandGroupVisible(group) {
+			if visibility.visible(group) {
 				ensure(group, i)
 			}
 		}
@@ -541,13 +573,13 @@ func (state *State) commandSections() []commandSection {
 		if state.commands.sort == commandsSortCreated && len(state.snippets.byCreation) == len(list) {
 			i = state.snippets.byCreation[pos]
 		}
-		if !state.commandGroupVisible(list[i].Group) {
+		if !visibility.visible(list[i].Group) {
 			continue
 		}
 		path := normalizeSnippetGroupPath(list[i].Group)
 		if !custom && path != "" {
 			var ancestors []string
-			for parent := snippetGroupParent(path); parent != ""; parent = snippetGroupParent(parent) {
+			for parent := snippetGroupParent(path); parent != "" && visibility.visible(parent); parent = snippetGroupParent(parent) {
 				ancestors = append(ancestors, parent)
 			}
 			for j := len(ancestors) - 1; j >= 0; j-- {
@@ -644,7 +676,7 @@ func (state *State) paintCommandsBar(d *ui.DrawContext) {
 
 	m := state.messages.Tools
 	filter, order, add, close := commandsStripButtons(bar)
-	state.paintCommandsLeadButton(canvas, filter, hitCommandsFilter, iconSliders, m.CommandsFilter, state.commands.filterOpen || len(state.commands.hiddenGroups) > 0)
+	state.paintCommandsLeadButton(canvas, filter, hitCommandsFilter, iconSliders, m.CommandsFilter, state.commands.filterOpen || state.activeCommandFilter() != nil || len(state.commands.hiddenGroups) > 0)
 	state.paintCommandsLeadButton(canvas, order, hitCommandsSort, iconArrowUpDown, m.CommandsSortRow, state.commands.sortOpen || state.commands.sort != commandsSortCreated)
 	state.paintCommandsLeadButton(canvas, add, hitCommandsAdd, iconPlus, m.CommandsAdd, false)
 	color := state.pal.muted
@@ -688,7 +720,7 @@ func (state *State) paintCommandsSidebar(d *ui.DrawContext) {
 		canvas.Label(m.SnippetsTitle, title, gfx.TextStyle{Size: state.Theme().Metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.text})
 	}
 
-	filterActive := state.commands.filterOpen || len(state.commands.hiddenGroups) > 0
+	filterActive := state.commands.filterOpen || state.activeCommandFilter() != nil || len(state.commands.hiddenGroups) > 0
 	state.paintCommandsLeadButton(canvas, filterBtn, hitCommandsFilter, iconSliders, m.CommandsFilter, filterActive)
 
 	// Order button right beside it, lit the same way while its menu is open or a
@@ -757,6 +789,21 @@ func (state *State) paintCommandsLeadButton(canvas *gfx.Canvas, rect gfx.Rect, i
 	canvas.HitWithOptions(id, rect, hint, gfx.HitOptions{Role: gfx.RoleButton})
 }
 
+func (state *State) takeCommandReveal(canvas *gfx.Canvas) int {
+	c := &state.commands
+	if c.revealID == "" {
+		return -1
+	}
+	index := state.snippetIndexByRecordID(c.revealID)
+	c.highlightID, c.revealID = c.revealID, ""
+	c.highlightUntil = canvas.Now() + 1600*time.Millisecond
+	return index
+}
+
+func (c *commandsUI) revealChip(start, size, span float32) {
+	c.offset = min(start, max(c.offset, start+size-span))
+}
+
 // paintCommandChips draws the scrollable list below the sidebar header: each
 // group's heading, then its commands one to a row. A folded group shows only its
 // heading.
@@ -770,7 +817,15 @@ func (state *State) paintCommandChips(d *ui.DrawContext, bounds gfx.Rect) {
 	}
 	// Lay the rows out twice: once to learn how far the list scrolls, once to
 	// paint what the scroll leaves in view.
-	extent := state.layoutCommandRows(sections, nil)
+	var reveal func(int, int, float32, float32)
+	if target := state.takeCommandReveal(canvas); target >= 0 {
+		reveal = func(_, index int, top, height float32) {
+			if index == target {
+				state.commands.revealChip(top, height, bounds.Height)
+			}
+		}
+	}
+	extent := state.layoutCommandRows(sections, reveal)
 	state.commands.maxOffset = max(extent-bounds.Height, 0)
 	state.commands.offset = min(max(state.commands.offset, 0), state.commands.maxOffset)
 	canvas.Clip(bounds)
@@ -913,7 +968,20 @@ func (state *State) paintCommandChipsBar(d *ui.DrawContext, bar gfx.Rect, x, wid
 	if wrapped {
 		wrapWidth = width
 	}
-	extent, rows := state.layoutCommandFlow(canvas, sections, wrapWidth, nil)
+	var reveal func(int, int, float32, int, float32)
+	if target := state.takeCommandReveal(canvas); target >= 0 {
+		reveal = func(_, index int, left float32, row int, w float32) {
+			if index != target {
+				return
+			}
+			if wrapped {
+				state.commands.revealChip(float32(row)*commandsRowPitch, commandsStripChipHeight, bar.Height-commandsChipInset*2)
+			} else {
+				state.commands.revealChip(left, w, width)
+			}
+		}
+	}
+	extent, rows := state.layoutCommandFlow(canvas, sections, wrapWidth, reveal)
 	maxOffset := max(extent-width, 0)
 	if wrapped {
 		maxOffset = max(float32(rows)*commandsRowPitch-commandsTagGap-(bar.Height-commandsChipInset*2), 0)
@@ -1106,18 +1174,19 @@ func (state *State) declareCommandsMenu(bar, trigger gfx.Rect, open *bool, width
 func (state *State) declareCommandsFilterMenu(bar, trigger gfx.Rect) {
 	m := state.messages.Tools
 	groups, hasUngrouped := state.commandGroups()
+	visibility := state.commandVisibility()
 	choices := make([]components.DropdownMenuItem, 0, len(groups)+1)
 	if hasUngrouped {
 		choices = append(choices, components.DropdownMenuItem{
 			ID: hitCommandsGroupUngrouped, Label: m.CommandsUngrouped,
-			Kind: components.DropdownMenuCheckbox, Checked: state.commandGroupVisible(""),
+			Kind: components.DropdownMenuCheckbox, Checked: visibility.visible(""),
 		})
 	}
 	for i, g := range groups {
 		label := strings.Repeat("  ", min(int(snippetGroupDepth(g)), 6)) + snippetGroupLeaf(g)
 		choices = append(choices, components.DropdownMenuItem{
 			ID: hitCommandsGroupToggle.At(i), Label: label,
-			Kind: components.DropdownMenuCheckbox, Checked: state.commandGroupVisible(g),
+			Kind: components.DropdownMenuCheckbox, Checked: visibility.visible(g),
 		})
 	}
 	empty := len(choices) == 0
@@ -1134,6 +1203,12 @@ func (state *State) declareCommandsFilterMenu(bar, trigger gfx.Rect) {
 	items = append(items, commandsMenuHeading(m.CommandsFilter))
 	items = append(items, choices...)
 	items = append(items, actions...)
+	hostID := state.commandHostID()
+	if hostID != "" && (len(groups) > 0 || state.commands.hostGroups[hostID] != "") {
+		items = append(items, components.DropdownMenuItem{Label: m.CommandsHostGroup})
+	} else {
+		hostID = ""
+	}
 	width := state.commandsMenuWidth(ui.Canvas(), items, 190)
 	choose := func(id gfx.ID) {
 		ui.After(func() {
@@ -1159,6 +1234,12 @@ func (state *State) declareCommandsFilterMenu(bar, trigger gfx.Rect) {
 			if item.Clicked() {
 				choose(action.ID)
 			}
+		}
+		if hostID != "" {
+			menu.Separator()
+			menu.Sub(m.CommandsHostGroup, func(sub *ui.MenuItems) {
+				state.declareCommandHostGroups(sub, hostID, groups)
+			})
 		}
 	})
 }
@@ -1256,6 +1337,14 @@ func (state *State) paintCommandTag(canvas *gfx.Canvas, rect gfx.Rect, entry sni
 	if !state.commands.drag.state.Dragging() && canvas.Hovered() == id {
 		fill = withAlpha(state.pal.accent, 0.16)
 		border = withAlpha(state.pal.accent, 0.55)
+	}
+	if entry.recordID != "" && state.commands.highlightID == entry.recordID {
+		if remaining := state.commands.highlightUntil - canvas.Now(); remaining > 0 {
+			border = withAlpha(state.pal.accent, 0.8)
+			canvas.RequestFrameIn(remaining)
+		} else {
+			state.commands.highlightID = ""
+		}
 	}
 	// A pressed chip deepens, so a click is acknowledged before the command runs.
 	if !state.commands.drag.state.Dragging() && canvas.Pressed() == id {
@@ -1378,31 +1467,36 @@ func (state *State) clickCommandsDrawer(id gfx.ID) bool {
 			state.commands.sortOpen = false
 			state.save()
 		}
-	case id == hitCommandsGroupAll:
+	case id == hitCommandsGroupAll, id == hitCommandsGroupNone:
+		state.commands.offset = 0
+		all := id == hitCommandsGroupAll
+		if filter := state.activeCommandFilter(); filter != nil {
+			filter.all, filter.overrides = &all, nil
+			break
+		}
 		state.commands.hiddenGroups = nil
-		state.save()
-	case id == hitCommandsGroupNone:
-		hidden := map[string]bool{"": true}
-		groups, _ := state.commandGroups()
-		for _, group := range groups {
-			hidden[strings.ToLower(group)] = true
-		}
-		state.commands.hiddenGroups = hidden
-		state.save()
-	case id == hitCommandsGroupUngrouped:
-		if state.commands.hiddenGroups[""] {
-			delete(state.commands.hiddenGroups, "")
-		} else {
-			if state.commands.hiddenGroups == nil {
-				state.commands.hiddenGroups = make(map[string]bool)
+		if !all {
+			hidden := map[string]bool{"": true}
+			groups, _ := state.commandGroups()
+			for _, group := range groups {
+				hidden[strings.ToLower(group)] = true
 			}
-			state.commands.hiddenGroups[""] = true
+			state.commands.hiddenGroups = hidden
 		}
 		state.save()
-	case id.Scope() == hitCommandsGroupToggle:
-		groups, _ := state.commandGroups()
-		if index := item(id); index >= 0 && index < len(groups) {
-			state.toggleCommandGroupVisible(groups[index])
+	case id == hitCommandsGroupUngrouped, id.Scope() == hitCommandsGroupToggle:
+		group := ""
+		if id != hitCommandsGroupUngrouped {
+			groups, _ := state.commandGroups()
+			index := item(id)
+			if index < 0 || index >= len(groups) {
+				return true
+			}
+			group = groups[index]
+		}
+		state.commands.offset = 0
+		state.toggleCommandGroupVisible(group)
+		if state.activeCommandFilter() == nil {
 			state.save()
 		}
 	case id.Scope() == hitCommandsGroupHeading:

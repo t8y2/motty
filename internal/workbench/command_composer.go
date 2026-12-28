@@ -13,6 +13,7 @@ var (
 	hitComposeToggle  = tree.ID(commandsHits, "compose")
 	hitComposeCheck   = tree.ID(commandsHits, "show-input")
 	hitComposeInput   = tree.Sub(commandsHits, tree.Name("draft"))
+	hitComposeSave    = tree.ID(commandsHits, "save-draft")
 	hitComposeSend    = tree.ID(commandsHits, "send")
 	hitComposeResize  = tree.ID(commandsHits, "input-divider")
 	hitSnippetCompose = tree.ID(snippetsHits, "edit-and-run")
@@ -126,7 +127,7 @@ func (state *State) syncComposerHeight(canvas *gfx.Canvas, size gfx.Size) {
 			layout = &base.TextareaLayout{}
 		}
 		style := gfx.TextStyle{Size: state.Theme().Metrics.FontSizeM, Mono: true}
-		width := size.Width - state.verticalTabsReserve(size) - 2*(composerInset+composerGap) - composerPrompt - composerSend
+		width := size.Width - state.verticalTabsReserve(size) - 2*(composerInset+composerGap) - composerPrompt - 2*composerSend - composerGap
 		rows := layout.RowCountUpToStyle(canvas, field.Text(), style, max(1, width), false, composerAutoRows)
 		c.auto = composerMinHeight + float32(min(composerAutoRows, max(1, rows))-1)*(style.Size+7)
 	}
@@ -176,7 +177,12 @@ func (state *State) declareCommandComposer() {
 				Mono().EnterRouting(true).Grow(1).MinWidth(0).FillHeight().MinHeight(composerSend).
 				Border(0, gfx.Color{}).Background(gfx.Color{}).Shadow(gfx.ShadowNone).Radius(0).
 				PadSides(pad, 0, pad, 0).LineHeight(line)
-			disabled := !s.canSendDraft() || strings.TrimSpace(field.Text()) == "" || field.GetEditor().CompositionActive()
+			empty := strings.TrimSpace(field.Text()) == "" || field.GetEditor().CompositionActive()
+			if ui.Button(m.SaveAsSnippet).Icon(lucideIcons[iconSnippets]).IconOnly().Ghost().Size(composerSend, composerSend).
+				Self(ui.End).Shrink(0).Tooltip(m.SaveAsSnippet).Hit(hitComposeSave, m.SaveAsSnippet).Disabled(empty).Clicked() {
+				ui.After(func() { state.openQuickSave(s, field.Text(), true) })
+			}
+			disabled := !s.canSendDraft() || empty
 			arrow := lucideIcons[iconArrowUp]
 			arrow.Stroke = 2.6
 			send := ui.Button(m.SendCommandButton).Icon(arrow).IconOnly().Size(composerSend, composerSend).

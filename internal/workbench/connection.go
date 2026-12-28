@@ -840,6 +840,7 @@ const (
 	modalSnippetDelete
 	modalSnippetGroups
 	modalSnippetMoveGroup
+	modalQuickSave
 	modalSnippetGroupRename
 	modalSnippetGroupDelete
 	modalSnippetVariables
@@ -2262,6 +2263,14 @@ func (state *State) closeModal() {
 	}
 	if state.modal == modalSnippetGroups {
 		state.snippetGroups = snippetGroupsUI{}
+	}
+	if state.modal == modalQuickSave {
+		if state.snippets.quickSaveDialog.fromDraft && state.activeSessionID == state.modalSession && state.commands.composer.open {
+			state.pendingFocus = hitComposeInput.At(int(state.modalSession))
+		} else {
+			state.returnKeyboardToTerminal()
+		}
+		state.snippets.quickSaveDialog = quickSaveDialog{}
 	}
 	if state.modal == modalSnippetMoveGroup {
 		state.snippets.moveModal = snippetMoveGroupModal{}

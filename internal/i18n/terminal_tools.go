@@ -281,6 +281,10 @@ type ToolsMessages struct {
 	// The bar's order: the tooltip of its order button, and the orders that
 	// button offers.
 	CommandsSortRow     string
+	SaveAsSnippet       string
+	SnippetSaved        string
+	CommandsHostGroup   string
+	CommandsGlobal      string
 	CommandsSortCustom  string
 	CommandsSortCreated string
 	CommandsSortName    string
