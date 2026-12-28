@@ -56,14 +56,48 @@ func TestPuTTYRegistryExportReadsEverySSHSession(t *testing.T) {
 		if prod.Name != "Prod Web" || prod.Host != "web.example.com" || prod.Port != 2222 || prod.User != "deploy" {
 			t.Errorf("%s: prod = %+v", name, prod)
 		}
+		if want := (&SSHSettings{IdentityFiles: []string{`C:\keys\prod.ppk`}}); !reflect.DeepEqual(prod.SSHSettings, want) {
+			t.Errorf("%s: prod settings = %+v, want %+v", name, prod.SSHSettings, want)
+		}
 		if console := result.Entries[1]; console.Protocol != Serial || console.Host != "COM7" || console.Line != "115200 7E2" || console.Flow != "rtscts" {
 			t.Errorf("%s: serial = %+v", name, console)
 		}
 		if db := result.Entries[2]; db.Host != "db.example.com" || db.User != "root" {
 			t.Errorf("%s: db = %+v: a user@host address is split", name, db)
 		}
-		if result.Skipped != 0 || result.Keys != 1 {
+		if result.Skipped != 0 || result.Keys != 0 {
 			t.Errorf("%s: skipped %d keys %d", name, result.Skipped, result.Keys)
+		}
+	}
+}
+
+func TestPuTTYKeyAndProxy(t *testing.T) {
+	dir := t.TempDir()
+	const session = "HostName=db.example.com\nProtocol=ssh\nProxyHost=proxy.example.com\nProxyPort=1080\nProxyUsername=me\nProxyPassword=secret\n"
+	for _, test := range []struct {
+		name, session string
+		want          *SSHSettings
+		warnings      int
+	}{
+		{"none", session + "ProxyMethod=0\nPublicKeyFile=\n", nil, 0},
+		{"key", session + "ProxyMethod=0\nPublicKeyFile=/home/me/id.ppk\n", &SSHSettings{IdentityFiles: []string{"/home/me/id.ppk"}}, 0},
+		{"socks5", session + "ProxyMethod=2\n", &SSHSettings{Proxy: &OutboundProxy{Kind: ProxySOCKS5, Address: "proxy.example.com:1080", User: "me"}}, 0},
+		{"http and key", session + "ProxyMethod=3\nPublicKeyFile=/home/me/id.ppk\n", &SSHSettings{
+			IdentityFiles: []string{"/home/me/id.ppk"},
+			Proxy:         &OutboundProxy{Kind: ProxyHTTPConnect, Address: "proxy.example.com:1080", User: "me"},
+		}, 0},
+		{"local command", session + "ProxyMethod=5\nPublicKeyFile=/home/me/id.ppk\n", &SSHSettings{IdentityFiles: []string{"/home/me/id.ppk"}}, 1},
+		{"no proxy address", "HostName=db.example.com\nProtocol=ssh\nProxyMethod=2\nProxyHost=\n", nil, 1},
+	} {
+		result, err := ParsePuTTY(write(t, dir, test.name, []byte(test.session)))
+		if err != nil || len(result.Entries) != 1 {
+			t.Fatalf("%s: %+v %v", test.name, result, err)
+		}
+		if got := result.Entries[0].SSHSettings; !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: settings = %+v, want %+v", test.name, got, test.want)
+		}
+		if len(result.Warnings) != test.warnings {
+			t.Errorf("%s: warnings = %q, want %d", test.name, result.Warnings, test.warnings)
 		}
 	}
 }

@@ -583,10 +583,46 @@ func addPuTTYSession(result *Result, name string, values map[string]string, sour
 		return
 	}
 	port, _ := strconv.Atoi(values["PortNumber"])
-	if values["PublicKeyFile"] != "" {
-		result.Keys++
+	entry := Entry{Name: name, Host: host, Port: port, User: user, Source: source}
+	proxy, ok := puttyProxy(values)
+	if !ok {
+		result.warn("%s: %s: its proxy was not imported", source, name)
 	}
-	result.add(Entry{Name: name, Host: host, Port: port, User: user, Source: source})
+	key := strings.TrimSpace(values["PublicKeyFile"])
+	if key != "" && !validText(key) {
+		result.Keys++
+		key = ""
+	}
+	if key != "" || proxy != nil {
+		entry.SSHSettings = &SSHSettings{Proxy: proxy}
+		if key != "" {
+			entry.SSHSettings.IdentityFiles = []string{key}
+		}
+	}
+	result.add(entry)
+}
+
+// puttyProxy reads the proxy of an SSH session: ProxyMethod is 0 for none, 2 for
+// SOCKS 5 and 3 for HTTP CONNECT. It returns false for the other kinds, which
+// Motty does not have, and for an address that is not usable.
+func puttyProxy(values map[string]string) (*OutboundProxy, bool) {
+	var kind ProxyKind
+	switch values["ProxyMethod"] {
+	case "", "0":
+		return nil, true
+	case "2":
+		kind = ProxySOCKS5
+	case "3":
+		kind = ProxyHTTPConnect
+	default:
+		return nil, false
+	}
+	host, user := strings.TrimSpace(values["ProxyHost"]), values["ProxyUsername"]
+	port, ok := winSCPRoutePort(values, "ProxyPort", 80)
+	if !ok || !validWinSCPRouteHost(host) || !validText(user) {
+		return nil, false
+	}
+	return &OutboundProxy{Kind: kind, Address: net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(int(port))), User: user}, true
 }
 
 // addPuTTYSerial reads a serial session: SerialLine is the port, SerialSpeed the
