@@ -101,10 +101,13 @@ type Client struct {
 	dataMu sync.Mutex
 	data   net.Conn
 
-	secure     bool // the control connection is inside TLS
-	feat       map[string]bool
-	noEPSV     bool // PASV connected after a refused EPSV or unusable 229
-	tlsSession tls.ClientSessionCache
+	secure           bool // the control connection is inside TLS
+	feat             map[string]bool
+	noEPSV           bool // PASV connected after a refused EPSV or unusable 229
+	listOffsetProbed bool
+	listOffsetValid  bool
+	listOffset       time.Duration
+	tlsSession       tls.ClientSessionCache
 }
 
 // ErrNoTime is a server's refusal to say when a name last changed.
@@ -306,6 +309,8 @@ func (client *Client) features() error {
 			client.feat["utf8"] = true
 		case "epsv":
 			client.feat["epsv"] = true
+		case "mdtm":
+			client.feat["mdtm"] = true
 		}
 	}
 	return nil
@@ -522,11 +527,17 @@ func (client *Client) ReadDir(directory string) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	var entries []Entry
+	entries := make([]Entry, 0, len(lines))
+	metas := make([]listMeta, 0, len(lines))
 	for _, line := range lines {
-		if entry, ok := parseListLine(line); ok {
+		if entry, meta, ok := parseListLineRaw(line); ok {
 			entries = append(entries, entry)
+			metas = append(metas, meta)
 		}
+	}
+	client.resolveListOffsetLocked(directory, entries, metas)
+	for i := range entries {
+		client.applyListOffset(&entries[i], metas[i])
 	}
 	return entries, nil
 }
@@ -609,10 +620,11 @@ func (client *Client) Stat(name string) (Entry, error) {
 		if len(lines) > 1 {
 			return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
 		}
-		if listed, ok := parseListLine(lines[0]); ok {
+		if listed, meta, ok := parseListLineRaw(lines[0]); ok {
 			if listed.Name == base {
 				if listed.IsDir {
 					listed.Name = base
+					client.applyListOffset(&listed, meta)
 					return listed, nil
 				}
 				// SIZE failed. Could be a file on a server without SIZE, or a dir
@@ -621,6 +633,10 @@ func (client *Client) Stat(name string) (Entry, error) {
 				var fe *ftpError
 				if errors.As(sizeErr, &fe) && (fe.code == 502 || fe.code == 500 || fe.code == 504) {
 					listed.Name = base
+					if !listed.Link && meta.hasClock {
+						client.resolveListOffsetForFileLocked(name, listed.ModTime)
+					}
+					client.applyListOffset(&listed, meta)
 					return listed, nil
 				}
 				return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
@@ -653,21 +669,136 @@ func (client *Client) sizeLocked(name string) (int64, error) {
 	return strconv.ParseInt(strings.TrimSpace(text[3:]), 10, 64)
 }
 
-// modTimeLocked is MDTM's timestamp, which the RFC defines as UTC.
-func (client *Client) modTimeLocked(name string) (time.Time, error) {
+// modTimeRawLocked returns MDTM's UTC timestamp and the reply code (0 on a
+// transport error) so callers can distinguish unsupported MDTM from per-file errors.
+func (client *Client) modTimeRawLocked(name string) (time.Time, int, error) {
 	code, text, err := client.commandLocked("MDTM " + name)
-	if err != nil || code != 213 {
-		return time.Time{}, ErrNoTime
+	if err != nil {
+		return time.Time{}, 0, err
+	}
+	if code != 213 {
+		return time.Time{}, code, ErrNoTime
 	}
 	stamp := strings.TrimSpace(text[3:])
 	if len(stamp) < 14 {
-		return time.Time{}, ErrNoTime
+		return time.Time{}, code, ErrNoTime
 	}
 	parsed, err := time.Parse("20060102150405", stamp[:14])
+	if err != nil {
+		return time.Time{}, code, ErrNoTime
+	}
+	return parsed, code, nil
+}
+
+// modTimeLocked is MDTM's timestamp, which the RFC defines as UTC.
+func (client *Client) modTimeLocked(name string) (time.Time, error) {
+	parsed, _, err := client.modTimeRawLocked(name)
 	if err != nil {
 		return time.Time{}, ErrNoTime
 	}
 	return parsed, nil
+}
+
+func (client *Client) resolveListOffsetLocked(directory string, entries []Entry, metas []listMeta) {
+	if client.listOffsetProbed || !client.feat["mdtm"] {
+		return
+	}
+	attempts := 0
+	for i, entry := range entries {
+		if entry.IsDir || entry.Link || entry.ModTime.IsZero() || !metas[i].hasClock || strings.ContainsAny(entry.Name, "/\\\r\n") {
+			continue
+		}
+		attempts++
+		mdtm, code, err := client.modTimeRawLocked(joinFTPPath(directory, entry.Name))
+		if err != nil {
+			if code == 0 {
+				return
+			}
+			if isUnsupportedFTPCode(code) {
+				client.feat["mdtm"] = false
+				client.listOffsetProbed = true
+				return
+			}
+			if attempts >= 3 {
+				client.listOffsetProbed = true
+				return
+			}
+			continue
+		}
+		if offset, ok := computeListOffset(entry.ModTime, mdtm); ok {
+			client.listOffset = offset
+			client.listOffsetValid = true
+			client.listOffsetProbed = true
+			return
+		}
+		if attempts >= 3 {
+			client.listOffsetProbed = true
+			return
+		}
+	}
+}
+
+func (client *Client) resolveListOffsetForFileLocked(fullPath string, listTime time.Time) {
+	if client.listOffsetProbed || !client.feat["mdtm"] || listTime.IsZero() {
+		return
+	}
+	mdtm, code, err := client.modTimeRawLocked(fullPath)
+	if err != nil {
+		if isUnsupportedFTPCode(code) {
+			client.feat["mdtm"] = false
+			client.listOffsetProbed = true
+		}
+		return
+	}
+	if offset, ok := computeListOffset(listTime, mdtm); ok {
+		client.listOffset = offset
+		client.listOffsetValid = true
+		client.listOffsetProbed = true
+	}
+}
+
+func (client *Client) applyListOffset(entry *Entry, meta listMeta) {
+	if entry.ModTime.IsZero() {
+		return
+	}
+	if client.listOffsetValid {
+		entry.ModTime = entry.ModTime.Add(-client.listOffset)
+		return
+	}
+	if meta.isDOS {
+		t := entry.ModTime
+		entry.ModTime = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.Local)
+	}
+}
+
+// computeListOffset derives how far ahead of UTC a LIST wall-clock timestamp is
+// relative to RFC 3659's UTC MDTM timestamp. Real UTC offsets are multiples of
+// 15 minutes within [-12h, +14h].
+func computeListOffset(listTime, mdtm time.Time) (time.Duration, bool) {
+	diff := listTime.Sub(mdtm.Truncate(time.Minute))
+	const quarterHour = 15 * time.Minute
+	rounded := diff.Round(quarterHour)
+	if rounded < -12*time.Hour || rounded > 14*time.Hour {
+		return 0, false
+	}
+	delta := diff - rounded
+	if delta < 0 {
+		delta = -delta
+	}
+	if delta > 2*time.Minute {
+		return 0, false
+	}
+	return rounded, true
+}
+
+func joinFTPPath(directory, name string) string {
+	if directory == "" || directory == "." {
+		return name
+	}
+	if strings.HasSuffix(directory, "/") {
+		return directory + name
+	}
+	return directory + "/" + name
 }
 
 // Mkdir makes one directory; the panel creates a chain one name at a time.
@@ -1221,12 +1352,22 @@ func parseFactLineRaw(line string) (Entry, string, bool) {
 	return entry, kind, true
 }
 
+type listMeta struct {
+	hasClock bool
+	isDOS    bool
+}
+
 // parseListLine reads one line of a LIST listing: the Unix ls form most servers
 // give, and the DOS form a Windows server gives.
 func parseListLine(line string) (Entry, bool) {
+	entry, _, ok := parseListLineRaw(line)
+	return entry, ok
+}
+
+func parseListLineRaw(line string) (Entry, listMeta, bool) {
 	line = strings.TrimRight(line, "\r")
-	if entry, ok := parseUnixLine(line); ok {
-		return entry, true
+	if entry, meta, ok := parseUnixLine(line); ok {
+		return entry, meta, true
 	}
 	return parseDOSLine(line)
 }
@@ -1238,23 +1379,23 @@ var listMonths = map[string]time.Month{
 }
 
 // parseUnixLine reads "drwxr-xr-x 3 user group 4096 Jan 02 15:04 name".
-func parseUnixLine(line string) (Entry, bool) {
+func parseUnixLine(line string) (Entry, listMeta, bool) {
 	fields := strings.Fields(line)
 	if len(fields) < 9 || len(fields[0]) != 10 {
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
 	switch fields[0][0] {
 	case 'd', 'l', '-', 'f':
 	default:
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
 	size, err := strconv.ParseInt(fields[4], 10, 64)
 	if err != nil {
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
 	entry := Entry{Name: strings.Join(fields[8:], " "), Size: size, Mode: 0o644}
 	if entry.Name == "" || entry.Name == "." || entry.Name == ".." {
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
 	switch fields[0][0] {
 	case 'd':
@@ -1275,7 +1416,7 @@ func parseUnixLine(line string) (Entry, bool) {
 	month, known := listMonths[strings.ToLower(fields[5])]
 	day, dayErr := strconv.Atoi(fields[6])
 	if !known || dayErr != nil || day < 1 || day > 31 {
-		return entry, true // a name whose time the server would not say is still a name
+		return entry, listMeta{}, true // a name whose time the server would not say is still a name
 	}
 	now := time.Now().UTC()
 	year := now.Year()
@@ -1286,43 +1427,43 @@ func parseUnixLine(line string) (Entry, bool) {
 		if entry.ModTime.After(now.Add(48 * time.Hour)) {
 			entry.ModTime = entry.ModTime.AddDate(-1, 0, 0)
 		}
-		return entry, true
+		return entry, listMeta{hasClock: true}, true
 	}
 	if len(fields[7]) == 4 {
 		year, _ = strconv.Atoi(fields[7])
 	}
 	entry.ModTime = time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
-	return entry, true
+	return entry, listMeta{}, true
 }
 
 // parseDOSLine reads "11-02-24  04:13PM  140000 name" or its "<DIR>" form.
-func parseDOSLine(line string) (Entry, bool) {
+func parseDOSLine(line string) (Entry, listMeta, bool) {
 	fields := strings.Fields(line)
 	if len(fields) < 4 {
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
 	date, err := time.Parse("01-02-06", fields[0])
 	if err != nil {
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
 	clock, err := time.Parse("3:04PM", strings.ToUpper(fields[1]))
 	if err != nil {
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
 	entry := Entry{Name: strings.Join(fields[3:], " "), ModTime: date.Add(clock.Sub(epochZero)), Mode: 0o644}
 	if entry.Name == "" || entry.Name == "." || entry.Name == ".." {
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
 	if strings.EqualFold(fields[2], "<DIR>") {
 		entry.IsDir, entry.Mode = true, 0o755
-		return entry, true
+		return entry, listMeta{hasClock: true, isDOS: true}, true
 	}
 	size, err := strconv.ParseInt(fields[2], 10, 64)
 	if err != nil {
-		return Entry{}, false
+		return Entry{}, listMeta{}, false
 	}
 	entry.Size = size
-	return entry, true
+	return entry, listMeta{hasClock: true, isDOS: true}, true
 }
 
 // epochZero is the moment a time parsed with no date fields stands at.

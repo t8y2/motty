@@ -1791,3 +1791,192 @@ func TestClientDataHostReusesResolvedControlIP(t *testing.T) {
 		t.Fatalf("proxied data dial target = %q, want localhost:<port>", dialedData)
 	}
 }
+
+func TestReadDirListTimezoneViaMDTM(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	// Pick a timestamp 2 hours ago in UTC so it never crosses the 48h future-year rollover.
+	wantUTC := now.Add(-2 * time.Hour)
+	serverZone := time.FixedZone("UTC+8", 8*3600)
+	listLocal := wantUTC.In(serverZone)
+	olderUTC := now.Add(-14 * time.Hour)
+	olderLocal := olderUTC.In(serverZone)
+
+	var mdtmCalls int
+	var mdtmMu sync.Mutex
+	addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n UTF8\n EPSV\n SIZE\n MDTM\n211 End")
+		case "MDTM":
+			mdtmMu.Lock()
+			mdtmCalls++
+			mdtmMu.Unlock()
+			switch arg {
+			case "/recent.jpg":
+				say("213 " + wantUTC.Format("20060102150405"))
+			case "/older.jpg":
+				say("213 " + olderUTC.Format("20060102150405"))
+			default:
+				say("550 not found")
+			}
+		case "LIST":
+			sendScriptedListing(say, openData,
+				"drwxr-xr-x 2 ftp ftp 4096 "+listLocal.Format("Jan 02 15:04")+" sub\r\n"+
+					"-rw-r--r-- 1 ftp ftp 100 "+listLocal.Format("Jan 02 15:04")+" recent.jpg\r\n"+
+					"-rw-r--r-- 1 ftp ftp 200 "+olderLocal.Format("Jan 02 15:04")+" older.jpg\r\n"+
+					"-rw-r--r-- 1 ftp ftp 300 Feb 03 2024 archive.txt\r\n")
+		default:
+			say("502 unsupported")
+		}
+	})
+	client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	entries, err := client.ReadDir("/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 4 {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if !entries[1].ModTime.Equal(wantUTC) {
+		t.Fatalf("recent.jpg ModTime = %v, want %v", entries[1].ModTime, wantUTC)
+	}
+	if !entries[2].ModTime.Equal(olderUTC) {
+		t.Fatalf("older.jpg ModTime = %v, want %v", entries[2].ModTime, olderUTC)
+	}
+	wantArchive := time.Date(2024, time.February, 2, 16, 0, 0, 0, time.UTC)
+	if !entries[3].ModTime.Equal(wantArchive) {
+		t.Fatalf("archive.txt ModTime = %v, want %v", entries[3].ModTime, wantArchive)
+	}
+	// Second listing reuses the cached offset without another MDTM probe.
+	if _, err := client.ReadDir("/"); err != nil {
+		t.Fatal(err)
+	}
+	mdtmMu.Lock()
+	gotCalls := mdtmCalls
+	mdtmMu.Unlock()
+	if gotCalls != 1 {
+		t.Fatalf("MDTM calls = %d, want 1", gotCalls)
+	}
+}
+
+func TestReadDirListTimezoneDOSAndUTC(t *testing.T) {
+	// DOS LIST without MDTM falls back to client local timezone rather than UTC.
+	addrDOS, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("502 not implemented")
+		case "LIST":
+			sendScriptedListing(say, openData,
+				"12-28-26  06:03AM  419533 cam.jpg\r\n")
+		default:
+			say("502 unsupported")
+		}
+	})
+	dosClient, err := Dial(context.Background(), Config{Address: addrDOS, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dosClient.Close()
+	dosEntries, err := dosClient.ReadDir("/")
+	if err != nil || len(dosEntries) != 1 {
+		t.Fatalf("dosEntries = %+v, %v", dosEntries, err)
+	}
+	if got := dosEntries[0].ModTime.Local().Format("2006/01/02 15:04"); got != "2026/12/28 06:03" {
+		t.Fatalf("DOS LIST local time = %s, want 2026/12/28 06:03", got)
+	}
+
+	// DOS LIST with UTC MDTM keeps the server's exact offset (here UTC, offset 0).
+	now := time.Now().UTC().Truncate(time.Minute).Add(-2 * time.Hour)
+	addrDOSUTC, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n MDTM\n211 End")
+		case "MDTM":
+			say("213 " + now.Format("20060102150405"))
+		case "LIST":
+			sendScriptedListing(say, openData,
+				now.Format("01-02-06  03:04PM")+"  100 utc.txt\r\n")
+		default:
+			say("502 unsupported")
+		}
+	})
+	dosUTCClient, err := Dial(context.Background(), Config{Address: addrDOSUTC, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dosUTCClient.Close()
+	dosUTCEntries, err := dosUTCClient.ReadDir("/")
+	if err != nil || len(dosUTCEntries) != 1 {
+		t.Fatalf("dosUTCEntries = %+v, %v", dosUTCEntries, err)
+	}
+	if !dosUTCEntries[0].ModTime.Equal(now) {
+		t.Fatalf("DOS UTC LIST ModTime = %v, want %v", dosUTCEntries[0].ModTime, now)
+	}
+}
+
+func TestReadDirListOffsetDisablesUnsupportedMDTM(t *testing.T) {
+	var mdtmCalls int
+	var mdtmMu sync.Mutex
+	addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n MDTM\n211 End")
+		case "MDTM":
+			mdtmMu.Lock()
+			mdtmCalls++
+			mdtmMu.Unlock()
+			say("502 MDTM disabled")
+		case "LIST":
+			sendScriptedListing(say, openData,
+				"-rw-r--r-- 1 ftp ftp 10 Dec 28 06:03 a.txt\r\n")
+		default:
+			say("502 unsupported")
+		}
+	})
+	client, err := Dial(context.Background(), Config{Address: addr, User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	for i := 0; i < 2; i++ {
+		if _, err := client.ReadDir("/"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mdtmMu.Lock()
+	gotCalls := mdtmCalls
+	mdtmMu.Unlock()
+	if gotCalls != 1 {
+		t.Fatalf("MDTM calls = %d, want 1", gotCalls)
+	}
+}
+
+func TestComputeListOffset(t *testing.T) {
+	base := time.Date(2026, time.December, 27, 22, 3, 37, 0, time.UTC)
+	cases := []struct {
+		name     string
+		listTime time.Time
+		mdtm     time.Time
+		want     time.Duration
+		wantOK   bool
+	}{
+		{"utc+8", time.Date(2026, 12, 28, 6, 3, 0, 0, time.UTC), base, 8 * time.Hour, true},
+		{"utc+0", time.Date(2026, 12, 27, 22, 3, 0, 0, time.UTC), base, 0, true},
+		{"utc-5", time.Date(2026, 12, 27, 17, 3, 0, 0, time.UTC), base, -5 * time.Hour, true},
+		{"utc+5:45", time.Date(2026, 12, 28, 3, 48, 0, 0, time.UTC), base, 5*time.Hour + 45*time.Minute, true},
+		{"round-1m", time.Date(2026, 12, 28, 6, 4, 0, 0, time.UTC), base, 8 * time.Hour, true},
+		{"skew-too-large", time.Date(2026, 12, 28, 6, 10, 0, 0, time.UTC), base, 0, false},
+		{"out-of-range", time.Date(2026, 12, 28, 22, 3, 0, 0, time.UTC), base, 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := computeListOffset(tc.listTime, tc.mdtm)
+		if ok != tc.wantOK || got != tc.want {
+			t.Errorf("%s: got (%v, %v), want (%v, %v)", tc.name, got, ok, tc.want, tc.wantOK)
+		}
+	}
+}
