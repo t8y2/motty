@@ -383,7 +383,10 @@ func (state *State) bitwardenAuth(session *Session) bool {
 	// authenticating under: looking the endpoint up again would miss a jump
 	// whose login is the system user, or pick the wrong host for a duplicate
 	// endpoint.
-	for _, policy := range session.jumpPolicies {
+	// sshConfigFor writes config.Authentication from outer to inner, so for a
+	// duplicate endpoint the innermost (last matching) policy is the one in force.
+	for index := len(session.jumpPolicies) - 1; index >= 0; index-- {
+		policy := session.jumpPolicies[index]
 		if policy.endpoint == session.endpoint {
 			return policy.auth == authBitwarden
 		}

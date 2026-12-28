@@ -498,6 +498,20 @@ func TestBitwardenAuthUsesDialedJumpPolicy(t *testing.T) {
 	if state.bitwardenAuth(session) {
 		t.Fatal("a non-Bitwarden jump policy was taken as Bitwarden")
 	}
+	session.jumpPolicies = []jumpPolicy{
+		{id: 1, auth: authPassword, endpoint: endpoint},
+		{id: 2, auth: authBitwarden, endpoint: endpoint},
+	}
+	if !state.bitwardenAuth(session) {
+		t.Fatal("a duplicate endpoint must use its last (inner) matching policy")
+	}
+	session.jumpPolicies = []jumpPolicy{
+		{id: 2, auth: authBitwarden, endpoint: endpoint},
+		{id: 1, auth: authPassword, endpoint: endpoint},
+	}
+	if state.bitwardenAuth(session) {
+		t.Fatal("a duplicate endpoint's last (inner) non-Bitwarden policy must win")
+	}
 }
 
 func TestBitwardenLookupAfterRedialStartsANewLookup(t *testing.T) {
@@ -542,6 +556,13 @@ func TestHostTestBitwardenAuthUsesDialedJumpPolicy(t *testing.T) {
 	}
 	if state.hostTestBitwardenAuth(sshconn.Status{Endpoint: endpoint, EndpointRole: sshconn.EndpointTarget}) {
 		t.Fatal("the non-Bitwarden target was taken as Bitwarden")
+	}
+	state.hostTest.jumpPolicies = []jumpPolicy{
+		{id: 1, auth: authPassword, endpoint: endpoint},
+		{id: 2, auth: authBitwarden, endpoint: endpoint},
+	}
+	if !state.hostTestBitwardenAuth(sshconn.Status{Endpoint: endpoint, EndpointRole: sshconn.EndpointProxyJump}) {
+		t.Fatal("a duplicate endpoint must use its last (inner) matching jump policy")
 	}
 }
 

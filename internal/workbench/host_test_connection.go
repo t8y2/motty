@@ -357,7 +357,8 @@ func (state *State) hostTestBitwardenAuth(status sshconn.Status) bool {
 	if status.EndpointRole == sshconn.EndpointTarget {
 		return state.hostTest.draft.Auth == authBitwarden
 	}
-	for _, policy := range state.hostTest.jumpPolicies {
+	for index := len(state.hostTest.jumpPolicies) - 1; index >= 0; index-- {
+		policy := state.hostTest.jumpPolicies[index]
 		if policy.endpoint == status.Endpoint {
 			return policy.auth == authBitwarden
 		}
