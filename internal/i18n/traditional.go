@@ -2860,6 +2860,8 @@ var traditionalTools = ToolsMessages{
 	StatusFontSizeFmt:               "終端機字號 %d。",
 	PaddingRow:                      "終端機邊距",
 	TerminalBottomRows:              "本機與 Linux SSH 底部保留列數",
+	TerminalKeepMargins:             "全螢幕程式保留終端機邊距",
+	TerminalKeepMarginsDescription:  "保留行號和時間欄的空間及底部留白，避免 Vim 等程式因終端機尺寸變化而清除啟動提示。",
 	PaddingCompact:                  "緊湊",
 	PaddingNormal:                   "標準",
 	PaddingRoomy:                    "寬鬆",

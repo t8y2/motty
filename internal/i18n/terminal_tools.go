@@ -293,6 +293,8 @@ type ToolsMessages struct {
 	StatusFontSizeFmt               string
 	PaddingRow                      string
 	TerminalBottomRows              string
+	TerminalKeepMargins             string
+	TerminalKeepMarginsDescription  string
 	PaddingCompact                  string
 	PaddingNormal                   string
 	PaddingRoomy                    string

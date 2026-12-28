@@ -2938,12 +2938,7 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	if session.HostID == localHostID || session.host.isLocalShell() || (session.hasServer() && session.host.System.IsLinux()) {
 		chrome.bottomRows = state.terminalBottomRows
 	}
-	// The margin is for the prompt, which only the main screen has. The
-	// alternate screen keeps no rows below the grid, so a full-screen program
-	// owns the whole height the pane affords instead of drawing above a blank
-	// strip; entering or leaving it refits the grid and tells the remote the new
-	// size, as the line-number gutter does for its columns.
-	if chrome.bottomRows > 0 && session.term != nil && session.term.screen != nil && session.term.screen.Modes().AltScreen {
+	if chrome.bottomRows > 0 && state.expandAlternateScreen(session.term) {
 		chrome.bottomRows = 0
 	}
 	// Every pane in a split keeps the same top chrome whether it owns focus or

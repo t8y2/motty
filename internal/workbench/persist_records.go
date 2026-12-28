@@ -359,6 +359,7 @@ var syncedSettings = map[string]bool{
 	"custom_schemes":                  true,
 	"terminal_padding":                true,
 	"linux_ssh_bottom_rows":           true,
+	"terminal_keep_margins":           true,
 	"terminal_gutter":                 true,
 	"terminal_gutter_millis":          true,
 	"terminal_word_wrap_off":          true,

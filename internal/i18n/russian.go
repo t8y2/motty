@@ -1775,6 +1775,8 @@ var russianMessages = Messages{
 		StatusFontSizeFmt:                         "Размер шрифта терминала: %d.",
 		PaddingRow:                                "Внутренние отступы терминала",
 		TerminalBottomRows:                        "Свободных строк внизу локальных терминалов и SSH-терминалов Linux",
+		TerminalKeepMargins:                       "Сохранять поля в полноэкранных программах",
+		TerminalKeepMarginsDescription:            "Оставлять поле слева и строки внизу пустыми, чтобы при запуске Vim и других программ изменение размера не стирало сообщения.",
 		PaddingCompact:                            "Малые",
 		PaddingNormal:                             "Обычные",
 		PaddingRoomy:                              "Большие",
