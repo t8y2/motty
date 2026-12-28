@@ -121,9 +121,18 @@ func openFileRemote(conn *sshconn.Conn, ctx context.Context, useCache bool, open
 			cachedHit = true
 			remote, err = open(ctx, client)
 			if err == nil {
-				endpoint := conn.NewFileSubsystem(client, inputGen, false, usedPrimary, identity)
-				live := sftpclient.WithLiveness(remote, func() bool { return conn.FileClientAlive(client) })
-				return sftpclient.WithEndpoint(live, endpoint), nil
+				// Recheck transport and both generations after the blocking open
+				// completes: a shell selection while open was pending can bind
+				// the new subsystem to a different asset.
+				if freshID, freshUsedPrimary, stillValid := conn.CachedFileEndpoint(primary, client, inputGen, writeGen); stillValid && freshUsedPrimary == usedPrimary && freshID == identity {
+					endpoint := conn.NewFileSubsystem(client, inputGen, false, usedPrimary, identity)
+					live := sftpclient.WithLiveness(remote, func() bool { return conn.FileClientAlive(client) })
+					return sftpclient.WithEndpoint(live, endpoint), nil
+				}
+				// Continuity changed while open was pending: refresh generations
+				// and fall through to the normal verification path.
+				inputGen = conn.ShellInputGen()
+				writeGen = conn.ShellWriteGen()
 			}
 		}
 	}
