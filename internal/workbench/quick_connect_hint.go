@@ -214,6 +214,42 @@ func (state *State) hostsPageVisibleHostCount() int {
 	return count
 }
 
+// filteredHostsPageTarget resolves a non-explicit hosts-page search query
+// against the currently visible hosts matching scope when no saved host matches
+// query exactly by label or address. It returns handled=true when the query
+// should resolve to the returned host (or stay on the filtered list when
+// host.ID == 0) instead of falling through to quick-connect.
+func (state *State) filteredHostsPageTarget(query string, scope quickConnectScope) (Host, bool) {
+	for _, host := range state.hosts {
+		if strings.EqualFold(host.Label, query) || strings.EqualFold(host.Address, query) {
+			return Host{}, false
+		}
+	}
+	if parsed, err := parseConnection(query); err == nil && (parsed.explicitProtocol || parsed.user != "" || parsed.explicitPort) {
+		return Host{}, false
+	}
+	var matches []Host
+	for _, index := range state.visible {
+		host := state.hosts[index]
+		if scope.matches(host) {
+			matches = append(matches, host)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return Host{}, false
+	case 1:
+		return matches[0], true
+	default:
+		for _, host := range matches {
+			if host.ID == state.selectedHostID {
+				return host, true
+			}
+		}
+		return Host{}, true
+	}
+}
+
 // submitHostsPageSearch executes the hosts page's search/connect action using
 // the same scoped target decision shared by the preview, toolbar Connect
 // button, empty-state quick-connect button, and Enter in hitSearch.
@@ -222,21 +258,28 @@ func (state *State) submitHostsPageSearch() {
 		state.connectSelectedHost()
 		return
 	}
-	if state.hostsPageQuickConnectPreview().canConnect || state.hostsPageVisibleHostCount() == 0 {
-		state.connectTyped()
-		return
-	}
-	state.connectSelectedHost()
+	state.connectTyped()
 }
 
 // hostsPageQuickConnectPreview evaluates the hosts page's search query under
 // its active connection-type, group, and tag filters.
 func (state *State) hostsPageQuickConnectPreview() quickConnectPreview {
-	return state.inspectQuickConnectQuery(
-		state.typedQuery(),
-		state.hostsPageConnectionScope(),
-		state.hostsPageVisibleHostCount() == 0,
-	)
+	query := state.typedQuery()
+	scope := state.hostsPageConnectionScope()
+	if query != "" {
+		if host, handled := state.filteredHostsPageTarget(query, scope); handled {
+			if host.ID == 0 {
+				return quickConnectPreview{}
+			}
+			return quickConnectPreview{
+				canConnect:    true,
+				isTemporary:   false,
+				protocolLabel: state.hostProtocolChoiceLabel(host.Protocol),
+				displayTarget: redactLaunchText(query),
+			}
+		}
+	}
+	return state.inspectQuickConnectQuery(query, scope, state.hostsPageVisibleHostCount() == 0)
 }
 
 // hostsPanelQuickConnectPreview evaluates the sidebar hosts panel's search

@@ -3658,11 +3658,24 @@ func (state *State) typedQuery() string {
 }
 
 // connectTyped connects to what the search box holds: a saved host named
-// exactly by its label or address, or else a target written as
-// [user@]host[:port]. Text that is neither shows a warning and
-// connects nowhere.
+// exactly by its label or address, the single or selected visible host matching
+// a filter query, or else a target written as [user@]host[:port]. Text that is
+// neither shows a warning and connects nowhere.
 func (state *State) connectTyped() {
-	state.connectQuery(state.typedQuery(), state.hostsPageConnectionScope())
+	query := state.typedQuery()
+	if query == "" {
+		return
+	}
+	state.syncVisible()
+	scope := state.hostsPageConnectionScope()
+	if host, handled := state.filteredHostsPageTarget(query, scope); handled {
+		if host.ID != 0 {
+			state.selectedHostID = host.ID
+			state.openHostSession(host)
+		}
+		return
+	}
+	state.connectQuery(query, scope)
 }
 
 // connectQuery connects to what a search box holds for a host list narrowed by
