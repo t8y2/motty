@@ -40,13 +40,13 @@ type GPU struct {
 	PowerLimitWatts float64
 	FanPercent      float64
 	Processes       []GPUProcess
-	// ProcessesKnown records that the NVIDIA compute-process query answered,
+	// ProcessesKnown records that a vendor's compute-process query answered,
 	// even when it listed none. Without it the card's process list is unknown,
 	// not empty: the query timed out, was killed or is not supported.
 	ProcessesKnown bool
 }
 
-// GPUProcess is one compute process an NVIDIA driver reports against a GPU.
+// GPUProcess is one compute process a GPU driver reports against a GPU.
 type GPUProcess struct {
 	UUID            string
 	PID             uint64
@@ -61,14 +61,17 @@ type GPUProcess struct {
 // closes the reading; they are untrusted text from the server and a line that
 // does not fit its format is skipped, never an error for the monitor.
 const (
-	gpuNvidiaPrefix        = "gop-gpu-nvidia "
-	gpuNvidiaProcessPrefix = "gop-gpu-nvidia-proc "
-	gpuNvidiaProcessOK     = "gop-gpu-nvidia-proc-ok"
-	gpuRocmPrefix          = "gop-gpu-rocm "
-	gpuSysfsPrefix         = "gop-gpu-sysfs "
-	gpuDarwinPrefix        = "gop-gpu-darwin "
-	gpuTegraPrefix         = "gop-gpu-tegra "
-	gpuMaliPrefix          = "gop-gpu-mali "
+	gpuNvidiaPrefix          = "gop-gpu-nvidia "
+	gpuNvidiaProcessPrefix   = "gop-gpu-nvidia-proc "
+	gpuNvidiaProcessOK       = "gop-gpu-nvidia-proc-ok"
+	gpuIluvatarPrefix        = "gop-gpu-iluvatar "
+	gpuIluvatarProcessPrefix = "gop-gpu-iluvatar-proc "
+	gpuIluvatarProcessOK     = "gop-gpu-iluvatar-proc-ok"
+	gpuRocmPrefix            = "gop-gpu-rocm "
+	gpuSysfsPrefix           = "gop-gpu-sysfs "
+	gpuDarwinPrefix          = "gop-gpu-darwin "
+	gpuTegraPrefix           = "gop-gpu-tegra "
+	gpuMaliPrefix            = "gop-gpu-mali "
 )
 
 func isGPULine(line []byte) bool { return bytes.HasPrefix(line, []byte("gop-gpu-")) }
@@ -89,6 +92,14 @@ func parseGPULine(gpus []GPU, line []byte) []GPU {
 	case strings.HasPrefix(text, gpuNvidiaProcessPrefix):
 		// The row itself carries no GPU identity, so it is parsed by the
 		// worker only after the matching GPU rows are known.
+	case strings.HasPrefix(text, gpuIluvatarPrefix):
+		if gpu, ok := parseIluvatar(text[len(gpuIluvatarPrefix):]); ok {
+			found = append(found, gpu)
+		}
+	case strings.HasPrefix(text, gpuIluvatarProcessPrefix):
+		// Like the NVIDIA process rows, these are skipped here and parsed by
+		// the worker after the GPU rows are known; ixsmi names the GPU by
+		// index, not UUID.
 	case strings.HasPrefix(text, gpuRocmPrefix):
 		found = parseROCm(text[len(gpuRocmPrefix):])
 	case strings.HasPrefix(text, gpuSysfsPrefix):
@@ -200,6 +211,37 @@ func parseNvidia(row string) (GPU, bool) {
 	}, true
 }
 
+// parseIluvatar reads one row of
+// ixsmi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,gpu.power.draw --format=csv,noheader,nounits.
+// The query has no UUID, power limit or fan fields; the figures are counted
+// from the right so that a name holding a comma still parses.
+func parseIluvatar(row string) (GPU, bool) {
+	fields := strings.Split(row, ",")
+	if len(fields) < 6 {
+		return GPU{}, false
+	}
+	index, err := strconv.Atoi(strings.TrimSpace(fields[0]))
+	if err != nil || index < 0 {
+		return GPU{}, false
+	}
+	tail := fields[len(fields)-5:]
+	name := strings.TrimSpace(strings.Join(fields[1:len(fields)-5], ","))
+	if name == "" {
+		return GPU{}, false
+	}
+	const mib = 1 << 20
+	return GPU{
+		Vendor: "Iluvatar", Index: index, Name: name,
+		UtilPercent:      percent(figure(tail[0])),
+		MemoryUsedBytes:  bytesOf(figure(tail[1]), mib),
+		MemoryTotalBytes: bytesOf(figure(tail[2]), mib),
+		TemperatureC:     nonNegative(figure(tail[3])),
+		PowerWatts:       nonNegative(figure(tail[4])),
+		PowerLimitWatts:  -1,
+		FanPercent:       -1,
+	}, true
+}
+
 // parseNvidiaProcess reads one row of
 // nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_memory --format=csv,noheader,nounits.
 // It is skipped when the driver cannot report a value or the row does not match.
@@ -216,7 +258,7 @@ func parseNvidiaProcess(row string) (GPUProcess, bool) {
 	if err != nil || pid == 0 {
 		return GPUProcess{}, false
 	}
-	name := nvidiaProcessName(strings.TrimSpace(strings.Join(fields[2:len(fields)-1], ",")))
+	name := processName(strings.TrimSpace(strings.Join(fields[2:len(fields)-1], ",")))
 	if name == "" {
 		return GPUProcess{}, false
 	}
@@ -227,7 +269,7 @@ func parseNvidiaProcess(row string) (GPUProcess, bool) {
 	}, true
 }
 
-func nvidiaProcessName(value string) string {
+func processName(value string) string {
 	if index := strings.LastIndexAny(value, "/\\"); index >= 0 {
 		value = value[index+1:]
 	}
@@ -259,6 +301,67 @@ func attachNvidiaProcesses(gpus []GPU, processes []GPUProcess, known bool) []GPU
 			gpu.ProcessesKnown = known
 		}
 		processes := matched[gpu.UUID]
+		if len(processes) == 0 {
+			gpu.Processes = nil
+			continue
+		}
+		gpu.Processes = processes[:min(len(processes), MaxGPUProcesses)]
+	}
+	return gpus
+}
+
+// iluvatarProcess is one compute process from ixsmi's Processes table, which
+// names its GPU by index because ixsmi has no GPU UUID.
+type iluvatarProcess struct {
+	GPUIndex int
+	GPUProcess
+}
+
+// parseIluvatarProcess reads one "gpuIndex pid name MiB" row the probe
+// extracted from ixsmi's plain Processes table. The name may contain spaces,
+// so the memory figure is read from the end.
+func parseIluvatarProcess(row string) (iluvatarProcess, bool) {
+	fields := strings.Fields(row)
+	if len(fields) < 4 {
+		return iluvatarProcess{}, false
+	}
+	gpu, err := strconv.Atoi(fields[0])
+	if err != nil || gpu < 0 {
+		return iluvatarProcess{}, false
+	}
+	pid, err := strconv.ParseUint(fields[1], 10, 64)
+	if err != nil || pid == 0 {
+		return iluvatarProcess{}, false
+	}
+	name := processName(strings.Join(fields[2:len(fields)-1], " "))
+	used := figure(fields[len(fields)-1])
+	if name == "" || used < 0 {
+		return iluvatarProcess{}, false
+	}
+	return iluvatarProcess{
+		GPUIndex: gpu,
+		GPUProcess: GPUProcess{
+			PID: pid, Name: name,
+			MemoryUsedBytes: bytesOf(used, 1<<20), MemoryKnown: true,
+		},
+	}, true
+}
+
+// attachIluvatarProcesses moves each process row onto the Iluvatar GPU with the
+// same index. Unmatched rows are dropped so untrusted output cannot invent a
+// GPU, and known says whether the process table was read at all.
+func attachIluvatarProcesses(gpus []GPU, processes []iluvatarProcess, known bool) []GPU {
+	matched := make(map[int][]GPUProcess, len(gpus))
+	for _, process := range processes {
+		matched[process.GPUIndex] = append(matched[process.GPUIndex], process.GPUProcess)
+	}
+	for index := range gpus {
+		gpu := &gpus[index]
+		if gpu.Vendor != "Iluvatar" {
+			continue
+		}
+		gpu.ProcessesKnown = known
+		processes := matched[gpu.Index]
 		if len(processes) == 0 {
 			gpu.Processes = nil
 			continue

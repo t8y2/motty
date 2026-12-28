@@ -86,13 +86,13 @@ func linuxShellCommand(script string) string {
 // figures appear almost immediately. It reads only Linux procfs and sums the
 // non-loopback interfaces. The loop ends when its output is closed. Process
 // rows are bounded by what MaxGPUs cards at MaxGPUProcesses each can carry.
-// gpuQueryTimeoutSeconds bounds the NVIDIA status query and the ROCm fallback
-// in the sampler script; gpuProcessTimeoutSeconds bounds NVIDIA's compute
-// process query. After either deadline timeout waits gpuKillGraceSeconds for
-// the probe to exit before sending KILL, so a tool that ignores TERM cannot
-// hold the sample loop. The script is generated from these constants because
-// the worker's stall budget is worked out from the same numbers: a sample
-// waiting out a probe timeout is slow, not stuck.
+// gpuQueryTimeoutSeconds bounds the NVIDIA, Iluvatar and ROCm status queries
+// in the sampler script; gpuProcessTimeoutSeconds bounds the compute-process
+// queries of NVIDIA and Iluvatar. After either deadline timeout waits
+// gpuKillGraceSeconds for the probe to exit before sending KILL, so a tool
+// that ignores TERM cannot hold the sample loop. The script is generated from
+// these constants because the worker's stall budget is worked out from the
+// same numbers: a sample waiting out a probe timeout is slow, not stuck.
 const (
 	gpuQueryTimeoutSeconds   = 3
 	gpuProcessTimeoutSeconds = 2
@@ -224,6 +224,55 @@ gpu_probe() {
 			done
 			printf 'gop-gpu-sysfs %s %s %s %s %s\n' "$c" "$b" "$u" "$m" "$t"
 		done
+	fi
+	# Iluvatar reports through ixsmi, whose query has no UUID, power limit or
+	# fan fields; power is gpu.power.draw on current releases and power.draw on
+	# older ones. Its plain table lists each process with the GPU index, which
+	# is the only identity the process has. A non-interactive SSH PATH usually
+	# lacks /usr/local/corex/bin, so the install directories are searched too.
+	ixsmi=$(command -v ixsmi 2>/dev/null)
+	if [ -z "$ixsmi" ]; then
+		for ix in /usr/local/corex/bin/ixsmi /usr/local/corex-*/bin/ixsmi /opt/corex/bin/ixsmi; do
+			if [ -x "$ix" ]; then ixsmi=$ix; break; fi
+		done
+	fi
+	if [ -n "$ixsmi" ]; then
+		ixroot=${ixsmi%/bin/ixsmi}
+		ixlib=${LD_LIBRARY_PATH:-}
+		if [ -d "$ixroot/lib" ] || [ -d "$ixroot/lib64" ]; then
+			ixlib=$ixroot/lib:$ixroot/lib64${ixlib:+:$ixlib}
+		fi
+		iluvatar=$(LD_LIBRARY_PATH=$ixlib $gpu_timeout "$ixsmi" --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,gpu.power.draw --format=csv,noheader,nounits 2>/dev/null)
+		case $iluvatar in [0-9]*) ;; *)
+			iluvatar=$(LD_LIBRARY_PATH=$ixlib $gpu_timeout "$ixsmi" --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits 2>/dev/null)
+		;; esac
+		case $iluvatar in
+		[0-9]*)
+			printf '%s\n' "$iluvatar" | head -n 16 | while IFS= read -r row; do
+				printf 'gop-gpu-iluvatar %s\n' "$row"
+			done
+			iproc=$(LD_LIBRARY_PATH=$ixlib $gpu_proc_timeout "$ixsmi" 2>/dev/null)
+			iproc_status=$?
+			if [ "$iproc_status" -eq 0 ] && [ -n "$iproc" ]; then
+				printf '%s\n' "$iproc" | awk '
+				/^\| Processes:/ { proc=1; next }
+				proc && /^\|=/ { ready=1; next }
+				ready && /^\|/ {
+					line=$0
+					sub(/^\|/, "", line)
+					sub(/\|[[:space:]]*$/, "", line)
+					sub(/^[[:space:]]+/, "", line)
+					n=split(line, f)
+					if (n < 4) next
+					mem=f[n]
+					name=f[3]
+					for (i=4; i<n; i++) name=name " " f[i]
+					if (f[1] !~ /^[0-9]+$/ || f[2] !~ /^[0-9]+$/ || mem !~ /^[0-9]+$/) next
+					printf "gop-gpu-iluvatar-proc %s %s %s %s\n", f[1], f[2], name, mem
+				}
+				END { if (proc) printf "gop-gpu-iluvatar-proc-ok\n" }'
+			fi
+		;; esac
 	fi
 }
 # gpu-probe-end
