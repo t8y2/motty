@@ -107,6 +107,7 @@ type desktopView struct {
 	inactiveClipboardKnown bool
 	pasteVersion           uint64
 	pasteGeneration        uint64
+	pasteSequence          uint32
 	pasteDeadline          time.Time
 	pasteStop              func()
 	sentClip               string
@@ -880,8 +881,12 @@ func (state *State) offerClipboard() {
 					// is being offered does not replace what is being pasted.
 					samePromise = true
 				}
-				if !samePromise {
-					session.desk.files.epoch.Add(1)
+				// A native paste may have started preparing files before the
+				// watcher reported that same copy. Keep its offer alive.
+				view := session.desk
+				samePaste := view.files.pasteAfter && view.pasteSequence != 0 && state.pasteClipboardCurrent(view)
+				if !samePromise && !samePaste {
+					view.files.epoch.Add(1)
 				}
 			}
 			if confirmer, ok := session.desk.session.(desktop.ClipboardConfirmer); ok && session.desk.sharedGeneration != state.clipboardGeneration.Load() {
@@ -1204,8 +1209,8 @@ func desktopControlRune(text string) (rune, bool) {
 	return 0, false
 }
 
-// releaseMetaBeforeTyping lets go of a held Meta/Command key before SendText
-// runs, masking the release with Control so the remote does not open its Start
+// releaseMetaBeforeTyping lets go of a held Meta/Command key before typing
+// or pasting, masking the release with Control so the remote does not open its Start
 // menu or overview and so Enter keys inside SendText are not received as
 // Win+Enter / Super+Enter.
 func (view *desktopView) releaseMetaBeforeTyping() {
@@ -1699,6 +1704,16 @@ func (state *State) pasteDesktopClipboard(view *desktopView, event app.TextEvent
 	}
 	state.syncDesktopSharing(view)
 	state.cancelDesktopPaste(view)
+	if view.isRDP() {
+		// Command is already down as the Windows key. Mask its release
+		// now, before file preparation or format confirmation can outlast
+		// the physical key press and open Start over the paste target.
+		view.releaseMetaBeforeTyping()
+		view.pasteSequence = 0
+		if sequence := state.options.ClipboardSequence; sequence != nil {
+			view.pasteSequence = sequence()
+		}
+	}
 	// A refused offer never reached the remote, so it is made again. An
 	// offer that is not accepted because the remote copied since is not:
 	// the remote's newer copy is what Ctrl+V pastes there.
