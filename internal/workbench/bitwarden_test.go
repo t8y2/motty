@@ -299,7 +299,8 @@ func TestBitwardenUnlockKeepsSessionInState(t *testing.T) {
 		}
 		return "unlocked-key", nil
 	}
-	state.startBitwardenUnlock(&Session{ID: 1}, "master")
+	state.sessions = append(state.sessions, Session{ID: 1, prompt: 1, phase: sshconn.PhasePasswordPrompt})
+	state.startBitwardenUnlock(&state.sessions[0], "master")
 	if !state.bitwarden.unlockBusy {
 		t.Fatal("the unlock did not start")
 	}
@@ -406,5 +407,134 @@ func TestBitwardenStoppedUnlockIgnoresItsLateResult(t *testing.T) {
 	}
 	if state.bitwarden.unlockBusy || state.bitwarden.unlockSession != 0 {
 		t.Fatalf("unlock state after late result: busy=%v session=%d", state.bitwarden.unlockBusy, state.bitwarden.unlockSession)
+	}
+}
+
+func TestBitwardenTabTeardownCancelsPendingUnlock(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	setBitwardenTestHost(t, state)
+	state.bitwarden.envRead = true
+	state.bitwarden.session = ""
+	fake := connect(t, state, world)
+	askForPassword(state, fake, 1)
+	if state.modal != modalForm {
+		t.Fatalf("modal %d, want the unlock form", state.modal)
+	}
+
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	original := bitwardenUnlockCLI
+	t.Cleanup(func() { bitwardenUnlockCLI = original })
+	bitwardenUnlockCLI = func(ctx context.Context, masterPassword string) (string, error) {
+		close(started)
+		<-ctx.Done()
+		close(canceled)
+		return "", ctx.Err()
+	}
+	state.form.set(0, "master")
+	state.submitForm()
+	<-started
+	state.closeSession(state.sessions[0].ID)
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a tab teardown did not cancel the pending unlock")
+	}
+	state.drainAI()
+	if state.bitwarden.session != "" || state.bitwarden.unlockBusy || state.bitwarden.unlockError != "" {
+		t.Fatalf("after teardown: session=%q busy=%v error=%q", state.bitwarden.session, state.bitwarden.unlockBusy, state.bitwarden.unlockError)
+	}
+}
+
+func TestBitwardenLateUnlockIgnoredWhenPromptChanged(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	setBitwardenTestHost(t, state)
+	state.bitwarden.envRead = true
+	state.bitwarden.session = ""
+	fake := connect(t, state, world)
+	askForPassword(state, fake, 1)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	original := bitwardenUnlockCLI
+	t.Cleanup(func() { bitwardenUnlockCLI = original })
+	bitwardenUnlockCLI = func(ctx context.Context, masterPassword string) (string, error) {
+		close(started)
+		<-release
+		return "unlocked-key", nil
+	}
+	state.form.set(0, "master")
+	state.submitForm()
+	<-started
+	state.sessions[0].prompt++
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for state.bitwarden.unlockBusy {
+		state.drainAI()
+		if time.Now().After(deadline) {
+			t.Fatal("the unlock did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if state.bitwarden.session != "" {
+		t.Fatalf("a stale unlock set the session: %q", state.bitwarden.session)
+	}
+}
+
+func TestBitwardenAuthUsesDialedJumpPolicy(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	endpoint := sshconn.Endpoint{Host: "jump.example", Port: 22, User: "SYSTEM"}
+	state.hosts = []Host{
+		{ID: 1, Label: "jump pass", Protocol: protocolSSH, Address: "jump.example", Port: 22, User: "SYSTEM", Auth: authPassword},
+		{ID: 2, Label: "jump bw", Protocol: protocolSSH, Address: "jump.example", Port: 22, User: "SYSTEM", Auth: authBitwarden},
+	}
+	session := &Session{role: sshconn.EndpointProxyJump, endpoint: endpoint, jumpPolicies: []jumpPolicy{{id: 2, auth: authBitwarden, endpoint: endpoint}}}
+	if !state.bitwardenAuth(session) {
+		t.Fatal("a Bitwarden jump policy was not recognized")
+	}
+	session.jumpPolicies[0].auth = authPassword
+	if state.bitwardenAuth(session) {
+		t.Fatal("a non-Bitwarden jump policy was taken as Bitwarden")
+	}
+}
+
+func TestHostTestWithBitwardenUsesTheVaultNotTheHiddenPassword(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	editProduction(t, state)
+	typeInto(state, hitDialogPassword, "hidden-old-password")
+	chooseSelectOption(t, state, state.messages.FieldAuthentication, state.messages.AuthBitwarden)
+	state.bitwarden.session = "test-session"
+
+	original := bitwardenListItems
+	t.Cleanup(func() { bitwardenListItems = original })
+	bitwardenListItems = func(context.Context, string) ([]byte, error) {
+		return []byte(`[{"name":"Production","login":{"username":"deploy","password":"from-bitwarden","uris":[{"uri":"prod.example.com"}]}}]`), nil
+	}
+
+	state.Click(hitDialogTest)
+	if len(world.conns) != 1 {
+		t.Fatalf("test dials = %d", len(world.conns))
+	}
+	conn := world.conns[0]
+	conn.set(func(s *sshconn.Status) {
+		s.Phase, s.Attempt = sshconn.PhasePasswordPrompt, 1
+		s.Round = 1
+		s.Questions = []sshconn.Question{{Text: "Password: ", Secret: true}}
+		s.Endpoint = sshconn.Endpoint{Host: "prod.example.com", Port: 22, User: "deploy"}
+	})
+	state.Wake()
+	deadline := time.Now().Add(3 * time.Second)
+	for state.hostTest.outcome == hostTestRunning && len(conn.passwords) == 0 {
+		state.drainAI()
+		if time.Now().After(deadline) {
+			t.Fatal("the Bitwarden host test lookup did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if len(conn.passwords) != 1 || conn.passwords[0] != "from-bitwarden" {
+		t.Fatalf("passwords = %v, want [from-bitwarden]", conn.passwords)
 	}
 }

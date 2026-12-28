@@ -190,6 +190,11 @@ func (state *State) startHostTestWithUsername(user string) {
 		return
 	}
 	test.password, test.passphrase = state.editor.password.String(), state.editor.passphrase.String()
+	if state.editor.auth == authBitwarden {
+		// The password field is hidden for a Bitwarden host; a value left in it
+		// from another authentication choice must not be sent.
+		test.password = ""
+	}
 	if draft.PromptUsername {
 		fixed := state.editor.value(fieldUser)
 		if fixed != "" && fixed != user || state.hostTakesCredential() {
@@ -288,6 +293,10 @@ func (state *State) answerHostTestPassword(status sshconn.Status) {
 		test.finish(hostTestFailed, m.ConnAuthFailed)
 		return
 	}
+	if status.EndpointRole == sshconn.EndpointTarget && test.draft.Auth == authBitwarden {
+		state.startHostTestBitwardenLookup(status)
+		return
+	}
 	password, savedName := "", ""
 	if status.EndpointRole == sshconn.EndpointTarget {
 		if state.hostCatalog.usesPasswordCredential(test.draft) {
@@ -305,6 +314,13 @@ func (state *State) answerHostTestPassword(status sshconn.Status) {
 			password = value
 		}
 	}
+	state.submitHostTestPassword(status, password, name)
+}
+
+// submitHostTestPassword sends the password the selected authentication
+// source supplied, appending a one-time code this test can produce.
+func (state *State) submitHostTestPassword(status sshconn.Status, password, name string) {
+	test, m := &state.hostTest, state.messages
 	if password == "" {
 		test.finish(hostTestReachable, m.HostTestNoPassword)
 		return

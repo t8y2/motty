@@ -38,14 +38,18 @@ type bitwardenState struct {
 	unlockError    string
 	unlockCancel   context.CancelFunc
 	unlockSession  uint32
+	unlockPrompt   uint64
+	unlockConn     Connection
 	unlockSerial   uint64
 	unlockFormOpen bool
+	hostTestSerial uint64
 	lookups        map[uint32]*bitwardenLookup
 }
 
 // bitwardenLookup is one background `bw list items` call for a session prompt.
 type bitwardenLookup struct {
 	prompt   uint64
+	conn     Connection
 	done     bool
 	password string
 	err      error
@@ -258,7 +262,7 @@ func (state *State) startBitwardenLookup(session *Session) {
 		old.cancel()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), bitwardenTimeout)
-	lookup := &bitwardenLookup{prompt: session.prompt, cancel: cancel}
+	lookup := &bitwardenLookup{prompt: session.prompt, conn: session.conn, cancel: cancel}
 	state.bitwarden.lookups[session.ID] = lookup
 	host, user := session.endpoint.Host, session.endpoint.User
 	key := state.bitwardenSessionKey()
@@ -284,7 +288,7 @@ func (state *State) finishBitwardenLookup(id uint32, lookup *bitwardenLookup, ra
 		lookup.cancel = nil
 	}
 	session := state.bitwardenSessionByID(id)
-	if session == nil || lookup.prompt != session.prompt || promptKey(session.phase, session.prompt) == 0 ||
+	if session == nil || session.conn != lookup.conn || lookup.prompt != session.prompt || promptKey(session.phase, session.prompt) == 0 ||
 		session.answered == promptKey(session.phase, session.prompt) {
 		delete(state.bitwarden.lookups, id)
 		return
@@ -320,6 +324,53 @@ func (state *State) stopBitwardenLookup(id uint32) {
 	}
 }
 
+// startHostTestBitwardenLookup answers the Test connection password prompt of
+// a Bitwarden host from the vault, on a goroutine: the test asks nobody
+// anything, so a locked vault only ends it as unverified. A result is applied
+// only to the same host test and connection that started the lookup.
+func (state *State) startHostTestBitwardenLookup(status sshconn.Status) {
+	if state.bitwardenSessionKey() == "" {
+		state.hostTest.finish(hostTestReachable, state.messages.BitwardenLocked)
+		return
+	}
+	state.bitwarden.hostTestSerial++
+	serial := state.bitwarden.hostTestSerial
+	conn := state.hostTest.conn
+	key := state.bitwardenSessionKey()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), bitwardenTimeout)
+		defer cancel()
+		raw, err := bitwardenListItems(ctx, key)
+		state.aiPost(func(state *State) {
+			if state.bitwarden.hostTestSerial != serial || state.hostTest.outcome != hostTestRunning || state.hostTest.conn != conn {
+				return
+			}
+			state.finishHostTestBitwarden(status, raw, err)
+		})
+	}()
+}
+
+// finishHostTestBitwarden applies a host test's Bitwarden lookup result on the
+// window thread and submits the password it found.
+func (state *State) finishHostTestBitwarden(status sshconn.Status, raw []byte, err error) {
+	test := &state.hostTest
+	if err != nil {
+		message := state.bitwardenListError(err).Error()
+		if errors.Is(err, errBitwardenLocked) {
+			message = state.messages.BitwardenLocked
+		}
+		test.finish(hostTestReachable, message)
+		return
+	}
+	password, perr := state.bitwardenPasswordFromList(raw, status.Endpoint.Host, status.Endpoint.User)
+	if perr != nil {
+		test.finish(hostTestReachable, perr.Error())
+		return
+	}
+	name := state.hostCatalog.passwordTOTPSecret(test.draft, status.Endpoint, status.EndpointRole)
+	state.submitHostTestPassword(status, password, name)
+}
+
 // bitwardenAuth reports whether the host entry that governs the endpoint being
 // prompted takes its password from Bitwarden: the target itself, or the saved
 // jump host for a hop.
@@ -327,8 +378,14 @@ func (state *State) bitwardenAuth(session *Session) bool {
 	if session.role == sshconn.EndpointTarget {
 		return session.host.Auth == authBitwarden
 	}
-	if jump, ok := state.hostByConnection(session.endpoint.Host, session.endpoint.User, session.endpoint.Port); ok {
-		return jump.Auth == authBitwarden
+	// The jump chain frozen at dial time is the policy this connection is
+	// authenticating under: looking the endpoint up again would miss a jump
+	// whose login is the system user, or pick the wrong host for a duplicate
+	// endpoint.
+	for _, policy := range session.jumpPolicies {
+		if policy.endpoint == session.endpoint {
+			return policy.auth == authBitwarden
+		}
 	}
 	return false
 }
@@ -377,6 +434,8 @@ func (state *State) startBitwardenUnlock(session *Session, masterPassword string
 	state.bitwarden.unlockError = ""
 	if session != nil {
 		state.bitwarden.unlockSession = session.ID
+		state.bitwarden.unlockPrompt = session.prompt
+		state.bitwarden.unlockConn = session.conn
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), bitwardenTimeout)
 	state.bitwarden.unlockCancel = cancel
@@ -389,9 +448,15 @@ func (state *State) startBitwardenUnlock(session *Session, masterPassword string
 			if state.bitwarden.unlockSerial != serial {
 				return // a cancelled or superseded unlock's late result
 			}
+			applies := state.bitwardenUnlockApplies()
 			state.bitwarden.unlockCancel = nil
 			state.bitwarden.unlockBusy = false
 			state.bitwarden.unlockSession = 0
+			state.bitwarden.unlockPrompt = 0
+			state.bitwarden.unlockConn = nil
+			if !applies {
+				return // the original connection or prompt is no longer waiting
+			}
 			if err != nil {
 				state.bitwarden.unlockError = state.bitwardenUnlockError(err)
 				state.showNextPrompt()
@@ -413,6 +478,19 @@ func (state *State) stopBitwardenUnlock() {
 	state.bitwarden.unlockSerial++
 	state.bitwarden.unlockBusy = false
 	state.bitwarden.unlockSession = 0
+	state.bitwarden.unlockPrompt = 0
+	state.bitwarden.unlockConn = nil
+}
+
+// bitwardenUnlockApplies reports that the connection and prompt the unlock
+// was started for is still waiting.
+func (state *State) bitwardenUnlockApplies() bool {
+	session := state.bitwardenSessionByID(state.bitwarden.unlockSession)
+	if session == nil || session.conn != state.bitwarden.unlockConn || session.prompt != state.bitwarden.unlockPrompt {
+		return false
+	}
+	key := promptKey(session.phase, session.prompt)
+	return key != 0 && session.answered != key
 }
 
 // openBitwardenUnlockForm asks for the Bitwarden master password when a host
