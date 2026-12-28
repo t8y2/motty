@@ -283,6 +283,12 @@ type autofillResult uint8
 const (
 	autofillNone autofillResult = iota
 	autofillSent
+	// autofillUnlockPrompt means the Bitwarden vault is locked and the unlock
+	// form has been opened; the connection waits for it.
+	autofillUnlockPrompt
+	// autofillPending means a background Bitwarden lookup is still running;
+	// the connection waits for its result.
+	autofillPending
 )
 
 type otpEndpoint struct {
@@ -335,6 +341,40 @@ func (state *State) autofill(session *Session) autofillResult {
 			name = ""
 		}
 		session.inheritedPasswordName, session.inheritedPassword = "", ""
+	}
+	if value == "" && kind == secretPassword && state.bitwardenAuth(session) {
+		// A Bitwarden host keeps no password in Motty's vault: read it from the
+		// Bitwarden vault for this endpoint. The CLI call runs on a goroutine so
+		// the window thread never waits for it; its result is picked up by the
+		// next autofill of this prompt. A failure opens the password dialog with
+		// the reason instead of a blank field.
+		lookup := state.bitwarden.lookups[session.ID]
+		if lookup == nil || lookup.prompt != session.prompt || lookup.conn != session.conn {
+			if state.bitwardenSessionKey() == "" {
+				if state.bitwarden.unlockBusy {
+					return autofillPending
+				}
+				state.openBitwardenUnlockForm(session)
+				return autofillUnlockPrompt
+			}
+			state.startBitwardenLookup(session)
+			return autofillPending
+		}
+		if !lookup.done {
+			return autofillPending
+		}
+		delete(state.bitwarden.lookups, session.ID)
+		if errors.Is(lookup.err, errBitwardenLocked) {
+			state.bitwarden.session = ""
+			state.openBitwardenUnlockForm(session)
+			return autofillUnlockPrompt
+		}
+		if lookup.err != nil {
+			state.passwordError = lookup.err.Error()
+			return autofillNone
+		}
+		value = lookup.password
+		name = ""
 	}
 	if value == "" {
 		vaultFile := state.secrets.vault
@@ -458,6 +498,9 @@ func (state *State) stageSecret(session *Session, name, value string) {
 
 // stageCredentialBinding 暂存待绑定到主机的共享凭证，待服务器认证通过后正式生效。
 func (state *State) stageCredentialBinding(session *Session, hostID uint32, credID string) {
+	if session != nil && state.bitwardenAuth(session) {
+		return // a Bitwarden host never binds a Motty credential
+	}
 	if isRedirectedAccountQuestion(session) {
 		return // nothing to bind, and the host's own staged password stays
 	}

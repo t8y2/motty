@@ -1388,6 +1388,10 @@ func (state *State) shareBorrowedConnection(session *Session, sourceID uint32) (
 // finishStartingConnection resets what the connection page shows for a
 // connection that has just been created, and gives the session its screen.
 func (state *State) finishStartingConnection(session *Session, automatic bool) {
+	state.stopBitwardenLookup(session.ID)
+	if state.bitwarden.unlockSession == session.ID {
+		state.stopBitwardenUnlock()
+	}
 	session.version = 0
 	session.phase = sshconn.PhaseConnecting
 	session.answered, session.prompt, session.otpSent, session.round = 0, 0, nil, 0
@@ -1733,6 +1737,10 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
 		session.passwordSaveChoice = passwordSaveChoice{}
 		session.forgetTypedPassword()
+		state.stopBitwardenLookup(session.ID)
+		if state.bitwarden.unlockSession == session.ID {
+			state.stopBitwardenUnlock()
+		}
 		state.stopSessionForwards(session.ID, true)
 		state.closeCompletionPath(session)
 		state.closeSFTP(session)
@@ -1753,6 +1761,10 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
 		session.passwordSaveChoice = passwordSaveChoice{}
 		session.forgetTypedPassword()
+		state.stopBitwardenLookup(session.ID)
+		if state.bitwarden.unlockSession == session.ID {
+			state.stopBitwardenUnlock()
+		}
 		state.stopSessionForwards(session.ID, true)
 		state.closeCompletionPath(session)
 		state.closeSFTP(session)
@@ -1787,7 +1799,9 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 	state.describe(session)
 
 	// A prompt that can no longer be answered must not stay on screen.
-	if state.modalSession == session.ID && (state.modal == modalHostKey || state.modal == modalKeyPassphrase || state.modal == modalPassword) &&
+	if state.modalSession == session.ID &&
+		(state.modal == modalHostKey || state.modal == modalKeyPassphrase || state.modal == modalPassword ||
+			(state.modal == modalForm && state.bitwarden.unlockFormOpen)) &&
 		status.Phase != sshconn.PhaseHostKeyPrompt && status.Phase != sshconn.PhaseKeyPassphrasePrompt && status.Phase != sshconn.PhasePasswordPrompt {
 		state.closeModal()
 	}
@@ -2179,8 +2193,17 @@ func (state *State) showNextPrompt() {
 			// field per question before autofill can answer a single one.
 			state.preparePassword(session)
 		}
-		if state.autofill(session) == autofillSent {
+		switch state.autofill(session) {
+		case autofillSent:
 			continue
+		case autofillUnlockPrompt:
+			// The Bitwarden unlock form is open; the prompt waits for it.
+			state.modalSession = session.ID
+			return
+		case autofillPending:
+			// A background Bitwarden lookup is running; the prompt waits for it.
+			state.modalSession = session.ID
+			return
 		}
 		state.modalSession = session.ID
 		switch session.phase {
@@ -2397,6 +2420,10 @@ func (state *State) closeModal() {
 	state.secrets.unlock = text.Editor{}
 	state.secrets.dialogError = ""
 	state.form = formDialog{}
+	if state.bitwarden.unlockFormOpen {
+		state.bitwarden.unlockFormOpen = false
+		state.bitwarden.unlockError = ""
+	}
 	state.closeAsked = false
 	state.showNextTriggerAlert()
 }

@@ -821,6 +821,9 @@ func (state *State) paintHostEndpointRows(canvas *gfx.Canvas) {
 		if editor.auth == authAgent && slots.authentication.Valid() {
 			state.paintHostAgentHelp(canvas, slots.authentication.Rect())
 		}
+		if editor.auth == authBitwarden && slots.authentication.Valid() {
+			state.paintHostBitwardenHelp(canvas, slots.authentication.Rect())
+		}
 		if editor.auth == authPrivateKey {
 			state.paintHostIdentityChoice(canvas, slots.identity.Rect())
 		} else if editor.auth.usesPassword() {

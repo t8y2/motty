@@ -131,7 +131,7 @@ func (state *State) adoptWebRouteStatus(web *webRouteBrowser, status sshconn.Sta
 	}
 	session.err = status.Err
 	if state.modalSession == session.ID &&
-		(state.modal == modalHostKey || state.modal == modalKeyPassphrase || state.modal == modalPassword) &&
+		(state.modal == modalHostKey || state.modal == modalKeyPassphrase || state.modal == modalPassword || (state.modal == modalForm && state.bitwarden.unlockFormOpen)) &&
 		!isPromptPhase(session.phase) {
 		state.closeModal()
 	}
@@ -203,6 +203,7 @@ func (state *State) closeWebRouteBrowser(web *webRouteBrowser) {
 		web.browser.Close()
 		web.browser = nil
 	}
+	state.closeBitwardenSession(web.session.ID)
 	if web.session.conn != nil {
 		web.session.conn.Cancel()
 		web.session.conn = nil
