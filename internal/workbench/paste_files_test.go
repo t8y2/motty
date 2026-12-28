@@ -77,7 +77,7 @@ func TestPasteFilesDialogOpensInsteadOfFilenameText(t *testing.T) {
 	}
 
 	// Render dialog in every supported language to ensure layout and strings are sound.
-	for _, lang := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
+	for _, lang := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese, i18n.Russian} {
 		state.setLanguage(lang)
 		var canvas gfx.Canvas
 		state.Paint(&canvas, gfx.Size{Width: 1200, Height: 800})
