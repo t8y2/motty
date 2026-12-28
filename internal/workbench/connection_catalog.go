@@ -935,12 +935,32 @@ func agentHostSet(ids []string) map[string]bool {
 	return set
 }
 
-// agentHostList is the hosts an agent may use, in catalog order: the SSH hosts
-// whose catalog id is in agentHosts.
+// Web MCP has a separate SSH-only grant store.
+func (host Host) supportsAgent() bool {
+	return host.isSSH() || host.Protocol == protocolFTP && !browserPlatform()
+}
+
+// Keep the two grants distinct on disk. A synced protocol change must never
+// turn file access into permission to run commands, or vice versa.
+func (saved *savedState) agentPermissions() map[string]bool {
+	ssh, ftp := agentHostSet(saved.AgentHosts), agentHostSet(saved.AgentFTPHosts)
+	if len(ssh)+len(ftp) == 0 {
+		return nil
+	}
+	allowed := make(map[string]bool, len(ssh)+len(ftp))
+	for _, h := range saved.Hosts {
+		if hostIsSSH(h) && ssh[h.ID] || h.Protocol == "ftp" && ftp[h.ID] && !browserPlatform() {
+			allowed[h.ID] = true
+		}
+	}
+	return allowed
+}
+
+// agentHostList returns authorized hosts in catalog order.
 func (catalog *hostCatalog) agentHostList() []Host {
-	var allowed []Host
+	allowed := make([]Host, 0, len(catalog.agentHosts))
 	for _, host := range catalog.hosts {
-		if host.isSSH() && catalog.agentHosts[host.CatalogID] {
+		if host.supportsAgent() && catalog.agentHosts[host.CatalogID] {
 			allowed = append(allowed, host)
 		}
 	}
@@ -1015,7 +1035,7 @@ func catalogFromSavedKeeping(saved savedState, systemUser string, messages keyMe
 		proxy:         decodeOutboundProxy(saved.OutboundProxy),
 		proxyProfiles: decodeProxyProfiles(saved.ProxyProfiles),
 		systemUser:    systemUser,
-		agentHosts:    agentHostSet(saved.AgentHosts),
+		agentHosts:    saved.agentPermissions(),
 		agentHostMode: agentHostModeFromSaved(saved.AgentHostMode),
 	}
 	catalog.connectionTimeout, catalog.connectionKeepAlive = connectionTimes(saved)
@@ -1041,7 +1061,7 @@ func (catalog *hostCatalog) effectiveAgentHostMode() agentHostMode {
 		return agentHostModeAll
 	case agentHostModeNone:
 		for _, host := range catalog.hosts {
-			if host.isSSH() && catalog.agentHosts[host.CatalogID] {
+			if host.supportsAgent() && catalog.agentHosts[host.CatalogID] {
 				return agentHostModeFollow
 			}
 		}
@@ -1070,10 +1090,9 @@ func (catalog *hostCatalog) setAgentHostMode(mode agentHostMode) {
 	catalog.agentHostMode = mode
 }
 
-// setAgentAccess opens a host to agents or closes it. Only an SSH host can be
-// opened.
+// FTP always requires individual consent, even under the bulk SSH default.
 func (catalog *hostCatalog) setAgentAccess(host Host, open bool) {
-	if !host.isSSH() || !open {
+	if !host.supportsAgent() || !open {
 		delete(catalog.agentHosts, host.CatalogID)
 		return
 	}
