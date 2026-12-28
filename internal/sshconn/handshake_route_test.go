@@ -256,6 +256,36 @@ func TestATargetBehindAJumpThatGoesDarkFailsWithinItsTimeout(t *testing.T) {
 	h.timedOut(5 * time.Second)
 }
 
+func TestCancelEstablishedConnectionThroughStalledJump(t *testing.T) {
+	target := startServer(t, func(s *testServer) { s.password = "target" })
+	host, port := target.host()
+	jump := startServer(t, func(s *testServer) {
+		s.password = "jump"
+		s.direct = net.JoinHostPort(host, itoa(port))
+	})
+	host, port = jump.host()
+	relay := startDarkRelay(t, net.JoinHostPort(host, itoa(port)))
+	host, port = relay.host()
+	h := dial(t, target, func(config *Config) {
+		config.ProxyJumps = []Endpoint{{Host: host, Port: port, User: "bastion"}}
+	})
+	defer h.conn.closeRoute() // release the harness even if cancellation stalls
+	for _, password := range []string{"jump", "target"} {
+		h.phase(PhaseHostKeyPrompt)
+		h.conn.TrustHostKey(false)
+		h.phase(PhasePasswordPrompt)
+		h.conn.SubmitPassword(password)
+	}
+	h.phase(PhaseConnected)
+	relay.dark.Store(true)
+	h.conn.Cancel()
+	select {
+	case <-h.conn.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Cancel waited for the jump to acknowledge channel close")
+	}
+}
+
 // A trusted host asks nothing at the host key, so the bound still runs after
 // it: a server that stops before NEWKEYS ends the handshake.
 func TestAServerThatStopsAfterTheHostKeyFailsWithinItsTimeout(t *testing.T) {

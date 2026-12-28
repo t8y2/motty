@@ -104,8 +104,8 @@ func hostSheetColumnsOf(cells []string) ([hostSheetColumns]int, bool) {
 
 // hostSheetAliases maps every language's header names to their column.
 func hostSheetAliases() map[string]int {
-	aliases := make(map[string]int, hostSheetColumns*3)
-	for _, language := range []i18n.Language{i18n.English, i18n.Chinese, i18n.TraditionalChinese} {
+	aliases := make(map[string]int, hostSheetColumns*len(settingsLanguageChoices))
+	for _, language := range settingsLanguageChoices {
 		m := i18n.For(language).HostCatalogExcel
 		for column, name := range [...]string{
 			hostSheetGroup:      m.Group,
@@ -339,6 +339,10 @@ func (state *State) hostCatalogExcelPasswordError(err error) string {
 	return fmt.Sprintf(state.messages.HostCatalogExcelPasswordReadFailedFmt, state.vaultErrorText(err))
 }
 
+func (state *State) hostWorkbookFilterName() string {
+	return state.noteText("Excel workbook", "Excel 工作簿", "Книга Excel")
+}
+
 // hostWorkbookExportFile is how the sheet is saved: the picker's title, the
 // name it offers and the one filter it accepts.
 func (state *State) hostWorkbookExportFile() hostExportFile {
@@ -346,7 +350,7 @@ func (state *State) hostWorkbookExportFile() hostExportFile {
 		title:         state.messages.ExportHostsExcel,
 		suggestedName: hostCatalogExcelName,
 		extension:     "xlsx",
-		filterName:    "Excel workbook",
+		filterName:    state.hostWorkbookFilterName(),
 		filterPattern: "*.xlsx",
 	}
 }
@@ -360,7 +364,7 @@ func (state *State) importHostCatalogExcel() {
 	state.pickFileContentLimited(app.OpenFileOptions{
 		Title:           title,
 		ShowHiddenFiles: true,
-		Filters:         []app.FileFilter{{Name: "Excel workbook", Pattern: "*.xlsx"}},
+		Filters:         []app.FileFilter{{Name: state.hostWorkbookFilterName(), Pattern: "*.xlsx"}},
 	}, backup.MaxSize+1<<16, func(_ string, data []byte, tooLarge bool, err error) {
 		switch {
 		case errors.Is(err, app.ErrCanceled):

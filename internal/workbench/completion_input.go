@@ -157,6 +157,9 @@ func (state *State) typeQuickCommand(session *Session, index int, run bool) bool
 		return false
 	}
 	entry := state.snippets.list[index]
+	if entry.BoundHost != "" {
+		return false
+	}
 	command := entry.Command
 	if snippetHasVariables(command) {
 		if !state.clearPromptLine(session) {

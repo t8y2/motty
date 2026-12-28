@@ -197,6 +197,12 @@ type UploadConflictDetails struct {
 	LocalModTime, RemoteModTime time.Time
 }
 
+// ArchiveBatch lists the local roots packed into one bundled compressed
+// upload. The sources do not change after the transfer is queued.
+type ArchiveBatch struct {
+	Sources []string
+}
+
 type TransferSnapshot struct {
 	ID          uint64
 	Operation   Operation
@@ -215,6 +221,13 @@ type TransferSnapshot struct {
 	// ArchiveFallback lets an automatic compressed upload continue as an
 	// ordinary upload when the server cannot run tar and gzip.
 	ArchiveFallback bool
+	// Archive is the local roots packed into a bundled compressed upload. It
+	// is nil for an ordinary or single-root transfer.
+	Archive *ArchiveBatch
+	// ConflictPath is the destination path a conflict was reported at.
+	ConflictPath string
+	// archivePolicy carries the overwrite decision across a reconnect.
+	archivePolicy ExistingPolicy
 	// SourceModTime is the local source's modification time when this attempt
 	// read it. A resume adopts the acknowledged prefix only while the source is
 	// still that file: the size alone cannot tell an in-place edit apart.
@@ -372,6 +385,10 @@ type request struct {
 	// archiveFallback falls back to an ordinary upload when compression is
 	// unavailable on the server; explicit compressed uploads leave it false.
 	archiveFallback bool
+	// archiveSources packs these top-level local paths into one archive
+	// published inside remote; empty for an ordinary or single-root compressed
+	// upload.
+	archiveSources []string
 	// force makes a removal keep going after an entry fails and treat an
 	// entry that was already gone as removed. It is the panel's forced
 	// delete, not a permission bypass: the server still decides every unlink.
@@ -1092,10 +1109,11 @@ func (worker *Worker) enqueueTransfer(next request) (uint64, bool) {
 		request: next,
 		snapshot: TransferSnapshot{
 			ID: next.id, Operation: next.operation, Source: source, ArchiveStage: stage,
-			ArchiveFallback: next.archiveFallback,
-			Destination:     destination, Recursive: next.recursive, State: TransferQueued, keepBothBase: keepBothBase,
+			ArchiveFallback: next.archiveFallback, Archive: archiveBatch(next.archiveSources),
+			Destination: destination, Recursive: next.recursive, State: TransferQueued, keepBothBase: keepBothBase,
 			downloadTarget: next.downloadTarget,
 			QueuedAt:       worker.clock(), QueueOrder: transferQueueOrder.Add(1),
+			archivePolicy: next.policy,
 		},
 	})
 	worker.mu.Unlock()
@@ -1603,7 +1621,7 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 			worker.mu.Unlock()
 			return false
 		}
-		if record.request.operation == OperationUpload {
+		if record.request.operation == OperationUpload && len(record.request.archiveSources) == 0 {
 			record.snapshot.keepBothBase = record.request.remote
 		}
 	} else if record.snapshot.keepBothBase != "" {
@@ -1633,6 +1651,7 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 				record.request.policy = archiveDownloadRetry(record.request.downloadTarget)
 			}
 		}
+		record.snapshot.archivePolicy = record.request.policy
 	} else if policy == ExistingResume && record.request.operation == OperationUpload && !record.request.recursive {
 		// The bytes this attempt acknowledged are on the server and came from
 		// this source, so the continuation need not read them back — but only
@@ -1648,6 +1667,7 @@ func (worker *Worker) Retry(id uint64, policy ExistingPolicy) bool {
 	record.snapshot.State = TransferQueued
 	record.snapshot.Error = ""
 	record.snapshot.UploadConflict = nil
+	record.snapshot.ConflictPath = ""
 	record.snapshot.Skipped = UploadSkips{}
 	record.snapshot.FilesDone = 0
 	record.snapshot.BytesDone = 0
@@ -2026,6 +2046,7 @@ func (worker *Worker) finishTransfer(id uint64, result Result) {
 	worker.mu.Lock()
 	record := worker.transferLocked(id)
 	if record != nil {
+		record.snapshot.ConflictPath = ""
 		record.snapshot.FilesDone = result.Files
 		record.snapshot.BytesDone = result.Bytes
 		record.snapshot.Resumed = result.Resumed
@@ -2057,6 +2078,7 @@ func (worker *Worker) finishTransfer(id uint64, result Result) {
 				if result.Operation == OperationUpload {
 					record.snapshot.UploadConflict = conflict.uploadDetails()
 				}
+				record.snapshot.ConflictPath = conflict.Path
 				record.conflictTarget = conflict.downloadTarget
 			}
 		default:
@@ -2236,7 +2258,7 @@ func (worker *Worker) execute(next request) Result {
 	case OperationDownload:
 		result.Files, result.Bytes, result.Resumed, result.Err = worker.download(client, next, generation)
 	case OperationUpload:
-		if next.policy == ExistingKeepBoth {
+		if next.policy == ExistingKeepBoth && len(next.archiveSources) == 0 {
 			worker.uploadKeepBoth(client, next, generation, &result)
 		} else {
 			result.Files, result.Bytes, result.Resumed, result.Err = worker.upload(client, next, generation, &result.Skipped)

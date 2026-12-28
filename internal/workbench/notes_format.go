@@ -24,10 +24,11 @@ func noteFormatIcon(i int) gfx.Icon {
 func (s *State) noteFormatName(i int) string {
 	en := []string{"Heading", "Bold", "Italic", "Inline code", "Code block", "Bullet list", "Numbered list", "Task list", "Quote", "Link", "Table", "Horizontal rule"}
 	zh := []string{"标题", "加粗", "斜体", "行内代码", "代码块", "无序列表", "有序列表", "任务项", "引用", "链接", "表格", "分隔线"}
+	ru := []string{"Заголовок", "Полужирный", "Курсив", "Код в строке", "Блок кода", "Маркированный список", "Нумерованный список", "Список задач", "Цитата", "Ссылка", "Таблица", "Горизонтальная линия"}
 	if i < 0 || i >= len(en) {
 		return ""
 	}
-	return s.noteText(en[i], zh[i])
+	return s.noteText(en[i], zh[i], ru[i])
 }
 func (s *State) formatNote(i int) {
 	if i < 0 || i >= len(noteFormatLabels) || s.noteContent().composing() {
@@ -69,13 +70,13 @@ func (s *State) formatNote(i int) {
 		prefix = "["
 		suffix = "](https://)"
 	case 10:
-		prefix = "| " + s.noteText("Column 1", "列1") + " | " + s.noteText("Column 2", "列2") + " | " + s.noteText("Column 3", "列3") + " |\n| --- | --- | --- |\n| "
+		prefix = "| " + s.noteText("Column 1", "列1", "Столбец 1") + " | " + s.noteText("Column 2", "列2", "Столбец 2") + " | " + s.noteText("Column 3", "列3", "Столбец 3") + " |\n| --- | --- | --- |\n| "
 		if start > 0 && runes[start-1] != '\n' {
 			prefix = "\n\n" + prefix
 		}
 		selected = strings.ReplaceAll(strings.ReplaceAll(selected, "|", `\|`), "\n", "<br>")
 		if selected == "" {
-			selected = s.noteText("Content", "内容")
+			selected = s.noteText("Content", "内容", "Содержимое")
 		}
 		suffix = " |  |  |\n|  |  |  |\n\n"
 	case 11:

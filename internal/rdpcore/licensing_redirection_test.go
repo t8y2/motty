@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"testing"
+	"testing/synctest"
 
 	"motty/internal/rdpcore/protocol/disp"
 	"motty/internal/rdpcore/protocol/dvc"
@@ -298,6 +299,8 @@ func TestInitDVCRejectsUnhandledChannels(t *testing.T) {
 		log:  log,
 	}
 
+	c.done = make(chan struct{})
+	defer c.Close()
 	var sent [][]byte
 	c.initDVC(1600, func(data []byte) error {
 		cp := make([]byte, len(data))
@@ -319,6 +322,7 @@ func TestInitDVCRejectsUnhandledChannels(t *testing.T) {
 		{id: 6, name: "ECHO", wantStatus: 0},
 		{id: 7, name: disp.ChannelName, wantStatus: 0},
 		{id: 8, name: egfx.ChannelName, wantStatus: 0},
+		{id: 10, name: egfx.ChannelName, wantStatus: statusUnsuccessful},
 	}
 
 	for _, tc := range cases {
@@ -337,6 +341,13 @@ func TestInitDVCRejectsUnhandledChannels(t *testing.T) {
 		}
 	}
 
+	c.dvc.ProcessPDU([]byte{dvc.CmdClose << 4, 8})
+	sent = nil
+	c.dvc.ProcessPDU(makeDVCCreateReq(11, egfx.ChannelName))
+	if len(sent) == 0 || len(sent[0]) < 6 || binary.LittleEndian.Uint32(sent[0][2:]) != 0 {
+		t.Fatal("graphics channel could not reopen after server close")
+	}
+
 	// If a caller registers OnDynChannel, custom channels are delegated to it.
 	c.OnDynChannel(func(name string, ch *dvc.DynChannel) {
 		if name == "CustomChannel" {
@@ -350,6 +361,110 @@ func TestInitDVCRejectsUnhandledChannels(t *testing.T) {
 	}
 	if got := binary.LittleEndian.Uint32(sent[0][2:6]); got != 0 {
 		t.Errorf("CustomChannel: create status = 0x%08X, want 0", got)
+	}
+	c.dvc.ProcessPDU([]byte{dvc.CmdClose << 4, 11})
+	c.Close()
+	sent = nil
+	c.dvc.ProcessPDU(makeDVCCreateReq(12, egfx.ChannelName))
+	if len(sent) == 0 || len(sent[0]) < 6 || binary.LittleEndian.Uint32(sent[0][2:]) != statusUnsuccessful || c.egfxHandler != nil {
+		t.Fatal("late graphics channel survived client shutdown")
+	}
+}
+
+// Motty: the server can reuse a channel ID as soon as it sees the close reply.
+func TestEGFXPendingAckOnReusedChannel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const id = 8
+		log := slog.New(slog.DiscardHandler)
+		c := &Client{opts: &Options{Logger: log, GFX: true}, log: log, done: make(chan struct{})}
+		defer c.Close()
+		// Single uncompressed ZGFX segment containing an EndFrame PDU.
+		endFrame := func(frame byte) []byte {
+			return []byte{0xe0, 0x04, egfx.CmdEndFrame, 0, 0, 0, 12, 0, 0, 0, frame, 0, 0, 0}
+		}
+		// Hold the first ACK at the transport, after the channel has admitted
+		// it. A second ACK will be queued behind it when the server closes.
+		started, release := make(chan struct{}), make(chan struct{})
+		var sent [][]byte
+		c.initDVC(1600, func(pdu []byte) error {
+			if len(pdu) == 22 && binary.LittleEndian.Uint16(pdu[2:]) == egfx.CmdFrameAcknowledge && pdu[14] == 1 {
+				close(started)
+				<-release
+			}
+			sent = append(sent, pdu)
+			return nil
+		})
+		open := func() {
+			t.Helper()
+			c.dvc.ProcessPDU(makeDVCCreateReq(id, egfx.ChannelName))
+			if c.egfxHandler == nil || len(sent) != 2 || sent[0][0]>>4 != dvc.CmdCreate || sent[1][0]>>4 != dvc.CmdData {
+				t.Fatalf("expected create and graphics capabilities, got %x", sent)
+			}
+			sent = nil
+		}
+		open()
+		old := c.egfxHandler
+		old.ProcessPDU(endFrame(1))
+		<-started
+		old.ProcessPDU(endFrame(2))
+		go c.dvc.ProcessPDU([]byte{dvc.CmdClose << 4, id})
+		synctest.Wait()
+		if len(sent) != 0 {
+			t.Errorf("close overtook an ACK waiting to write: %x", sent)
+		}
+		close(release)
+		synctest.Wait()
+		if len(sent) != 2 || len(sent[0]) != 22 || sent[0][14] != 1 || !bytes.Equal(sent[1], []byte{dvc.CmdClose << 4, id}) {
+			t.Fatalf("want first ACK then close, got %x", sent)
+		}
+		sent = nil
+		open()
+		// A delayed call through the old send function must not reach the
+		// replacement. The new sender must still deliver its own frame ACK.
+		if err := old.SendCapsAdvertise(); err != nil {
+			t.Fatal(err)
+		}
+		c.dvc.ProcessPDU(append([]byte{dvc.CmdData << 4, id}, endFrame(3)...))
+		synctest.Wait()
+		if len(sent) != 1 || len(sent[0]) != 22 || sent[0][0] != dvc.CmdData<<4 || sent[0][1] != id ||
+			binary.LittleEndian.Uint16(sent[0][2:]) != egfx.CmdFrameAcknowledge || binary.LittleEndian.Uint32(sent[0][14:]) != 3 {
+			t.Fatalf("expected only the replacement's ACK, got %x", sent)
+		}
+	})
+}
+
+// Motty: reconnect replaces the transport without a DVC close exchange.
+func TestEGFXSenderCannotFollowReconnect(t *testing.T) {
+	c := lifecycleClient(t, nil)
+	defer c.Close()
+	c.opts.GFX = true
+	open := func() *captureConn {
+		t.Helper()
+		conn := &captureConn{}
+		c.conn = conn
+		c.tpktConn = tpkt.NewConn(conn, c.logTpkt)
+		c.channelMap = map[uint16]string{1004: "drdynvc"}
+		c.initDVC(1600, func(pdu []byte) error { return c.sendChannelData("drdynvc", pdu) })
+		c.dvc.ProcessPDU(makeDVCCreateReq(8, egfx.ChannelName))
+		if c.egfxHandler == nil || len(conn.takeOutput()) == 0 {
+			t.Fatal("graphics channel did not open")
+		}
+		return conn
+	}
+	open()
+	old := c.egfxHandler
+	c.resetForReconnect()
+	peer := open()
+	// Exercise the same send callback as a late ACK, without relying on
+	// the scheduler to keep a worker asleep across the reset.
+	if err := old.SendCapsAdvertise(); err != nil {
+		t.Fatal(err)
+	}
+	if got := peer.takeOutput(); len(got) != 0 {
+		t.Fatalf("old graphics sender wrote %d bytes to the new peer", len(got))
+	}
+	if err := c.egfxHandler.SendCapsAdvertise(); err != nil || len(peer.takeOutput()) == 0 {
+		t.Fatalf("replacement graphics sender did not write: %v", err)
 	}
 }
 

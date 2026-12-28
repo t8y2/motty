@@ -130,6 +130,7 @@ type Host struct {
 	// LoginCommand is typed into each new shell of an SSH host once it is ready
 	// for input, as the user would type it. One or more lines, empty for none.
 	LoginCommand       string
+	SkipGlobalLogin    bool
 	LoginCommandPolicy loginFailurePolicy
 	// LoginPrompt is the pattern of the shell prompt the login command waits
 	// for before typing each line, where the shell does not report its prompt
@@ -399,6 +400,7 @@ type Session struct {
 	// mcpOwner is runtime-only; a restored or manually created tab has no owner.
 	mcpOwner         string
 	remoteLogs       *remoteLogView
+	pendingSnippet   *boundSnippet
 	workspaceCommand WorkspaceCommand     // immutable workspace configuration for this session
 	loginResults     []LoginCommandResult // results of post-login commands executed in this session
 	loginAborted     string               // reason remaining post-login commands were aborted

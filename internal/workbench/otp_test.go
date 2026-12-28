@@ -174,6 +174,10 @@ func TestSSHOTPWithPrivateKey(t *testing.T) {
 		t.Fatal("a new host should start with OTP collapsed")
 	}
 	clickPaintedHit(t, driver, hitDialogOTPSection)
+	// The checkbox at the bottom cannot be clicked until the section reveals it.
+	if err := driver.Advance(hostFormMotion.Duration); err != nil {
+		t.Fatal(err)
+	}
 	clickPaintedHit(t, driver, hitDialogAppendTOTP)
 	typeInto(state, hitDialogOTP, testOTPSeed)
 	chooseSelectOption(t, state, state.messages.FieldAuthentication, state.messages.AuthPrivateKey)

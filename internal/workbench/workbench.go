@@ -403,7 +403,6 @@ var (
 	hitSFTPFolderBrowse    = tree.ID(sftpHits, "sftp-folder-browse")
 	hitSFTPPickerUp        = tree.ID(sftpHits, "sftp-picker-up")
 	hitSFTPPickerCrumbs    = tree.Sub(sftpHits, tree.Name("sftp-picker-crumb")) // + the ancestor index
-	hitSFTPEditor          = tree.ID(sftpHits, "sftp-editor")
 	hitSFTPBreadcrumbList  = tree.Sub(sftpHits, tree.Name("sftp-breadcrumb"))
 	hitSFTPEntryList       = tree.Sub(sftpHits, tree.Name("sftp-entry"))
 	hitSFTPColumnList      = tree.Sub(sftpHits, tree.Name("sftp-column"))
@@ -614,18 +613,11 @@ type State struct {
 	// saveRetrying is set while a conflicted save refreshes and retries, so the
 	// refresh's own save does not start a second round.
 	saveRetrying bool
-	// config is the store the configuration lives in, and configBase what this
-	// window last read from or wrote to it.
-	config         *configstore.Store
-	configBase     *configBase
-	configDefaults configDefaults
+	persisted    persisted
+	persist      persistQueue
 	// pristine is what a state with nothing saved holds, read before any profile
 	// is: the values Restore defaults puts back.
 	pristine savedState
-	// lastSaved is the last state written, to skip a save that would write the
-	// same bytes. hasSaved tells a zero value from no save yet.
-	lastSaved savedState
-	hasSaved  bool
 	// syncDelay and syncRetryBase are how long a change and a failed sync wait
 	// before the next sync; syncPending says the start-up sync is still due.
 	syncDelay, syncRetryBase time.Duration
@@ -848,18 +840,19 @@ type State struct {
 	desktopBar desktopFullscreenBar
 	// desktopAwake says this window already holds the sleep request for a visible
 	// remote desktop; see keepAwakeForDesktop.
-	desktopAwake    bool
-	hostView        hostViewMode
-	hostOrder       hostOrderMode
-	hostOrderMenu   bool
-	hostFields      hostListFields
-	hostFieldsMenu  bool
-	hostOrderButton gfx.Rect
-	hostSort        hostSortState
-	bg              backgroundState
-	hostsContent    float32
-	hostGroupMenu   bool
-	importMenu      bool
+	desktopAwake                           bool
+	hostView                               hostViewMode
+	hostOrder                              hostOrderMode
+	hostOrderMenu                          bool
+	hostFields                             hostListFields
+	hostFieldsMenu                         bool
+	hostOrderButton                        gfx.Rect
+	hostSort                               hostSortState
+	bg                                     backgroundState
+	backgroundDecoding, backgroundBlurring bool
+	hostsContent                           float32
+	hostGroupMenu                          bool
+	importMenu                             bool
 	// keysMenu is the open menu under the Keychain page's Add Key button.
 	keysMenu bool
 	// keysMore is the open menu under the Keychain page's More button, and
@@ -905,6 +898,8 @@ type State struct {
 	selectedWorkspaceTemplateID   string
 	workspaceLibraryExpanded      bool
 	workspaceLibraryPointerID     string
+	workspaceLibraryDrag          ui.DragState
+	workspaceLibraryDrop          func(gfx.ID, gfx.ID)
 	workspaceLibraryScroll        float32
 	workspaceLibraryScrollSynced  float32
 	workspaceLibraryBounds        gfx.Rect
@@ -995,6 +990,7 @@ type State struct {
 	// as the platform reported when it opened: the setting means nothing without it.
 	windowComposited atomic.Bool
 	iconColor        iconColor
+	iconArt          iconArtwork
 	logoSize         logoSize
 	networkProxy     networkProxyMode
 	// sshBrowser is the Chromium-family browser the SSH tab's browser opens.
@@ -1106,6 +1102,7 @@ type State struct {
 	defaultSSHUsername    string
 	sshUsernameField      ui.Field
 	sshPromptUsername     bool
+	globalLoginCommand    string
 	sshHostDefaults       newSSHHostDefaults
 	closeOnEnd            closeOnEndPolicy
 	restoreConnect        restoreConnectPolicy
@@ -1708,9 +1705,9 @@ func (state *State) Close() {
 	state.keepAwakeForDesktop(false)
 	state.flushNoteDraft()
 	state.noteActiveLocalDirectory()
-	state.save()
+	_ = state.saveWithResult()
 	state.closeNoteWatches()
-	state.notes.clearNoteImages()
+	state.notes.clearNotePreview()
 	for id := range state.noteSidebars {
 		state.closeNoteSidebar(id)
 	}
@@ -1764,8 +1761,8 @@ func (state *State) Close() {
 	state.closeAI()
 	state.closeHistory()
 	state.stopSyncTimer()
-	if state.config != nil {
-		state.config.Close()
+	if state.hasStore() {
+		state.store().Close()
 	}
 	state.dropExternalEdits(0)
 	for index := range state.sessions {
@@ -1783,16 +1780,16 @@ func (state *State) Close() {
 			// output log its buffered tail and close the file here, or the
 			// shell's release below would drop the last chunks unwritten.
 			state.stopTerminalOutputLog(session.term)
+			if session.term.screen != nil {
+				session.term.screen.DiscardPendingImages()
+			}
 		}
 		if session.term != nil && session.term.shell != nil {
 			releaseShell(session.term.shell)
 		}
 		session.term.abandonShell()
 		session.term.stopIdleKeepAlive()
-		session.closeDesktop()
-		if session.conn != nil {
-			session.conn.Cancel()
-		}
+		session.endConnection()
 	}
 	for _, writer := range state.finishingLogs {
 		<-writer.done
@@ -1963,9 +1960,9 @@ func (state *State) loadApplicationProfile() {
 	// opened while it is on must still restore its own page to the default off
 	// state, not capture the shared value as that window's default.
 	state.pristine.ConnectionDebugLog = false
-	state.configDefaults = defaultsOf(state.pristine)
+	state.persisted.defaults = defaultsOf(state.pristine)
 	config, saved, configBase, report, err := state.openProfile()
-	state.config, state.configBase = config, configBase
+	state.persisted.store, state.persisted.base = config, configBase
 	if config != nil && state.secrets.vault != nil {
 		state.secrets.vault.SetStamper(func() (string, error) {
 			stamp, err := config.NextStamp()
@@ -2265,7 +2262,7 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 		if hit == hitDialogLoginPassword && state.editor.loginPasswordShown() {
 			return &state.editor.loginPassword
 		}
-		if hit == hitDialogLoginPrompt && state.editor.loginPromptShown() {
+		if hit == hitDialogLoginPrompt && state.hostLoginPromptShown() {
 			return &state.editor.loginPrompt
 		}
 		if hit == hitDialogOTP && state.editor.protocol.supportsPasswordTOTP() {
@@ -3182,6 +3179,14 @@ func (state *State) openNewWindow() {
 	}
 }
 
+// Cancel first: closing the picture can wait for I/O on the connection's tunnel.
+func (session *Session) endConnection() {
+	if session.conn != nil {
+		session.conn.Cancel()
+	}
+	session.closeDesktop()
+}
+
 // closeSession ends a tab: its connection and shell are released and the
 // neighbouring tab, or the host list when it was the last, takes over.
 func (state *State) closeSession(id uint32) {
@@ -3231,11 +3236,18 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	state.finishSessionLog(session, sessionlog.StatusEnded, sessionlog.ReasonUserClosed)
 	state.cancelReconnect(session)
 	state.stopSessionForwards(session.ID, false)
-	if session.term != nil && session.term.shell != nil {
-		session.term.recording.stop()
-		releaseShell(session.term.shell)
-	}
 	if session.term != nil {
+		// Closing removes the session before the next pump can report shell
+		// termination. Complete any waiter and start background result expiry.
+		session.term.finishExec(endShell)
+		if session.term.screen != nil {
+			session.term.screen.DiscardPendingImages()
+		}
+		if session.term.shell != nil {
+			session.term.recording.stop()
+			releaseShell(session.term.shell)
+			session.term.shell = nil
+		}
 		state.stopTerminalOutputLog(session.term)
 	}
 	session.term.abandonShell()
@@ -3246,10 +3258,7 @@ func (state *State) endSession(id uint32, keepPane bool) {
 	state.closeSFTP(session)
 	state.stopRemoteStats(session)
 	state.forgetMuxLogin(session.ID)
-	session.closeDesktop()
-	if session.conn != nil {
-		session.conn.Cancel()
-	}
+	session.endConnection()
 	if state.modalSession == id {
 		state.closeModal()
 	}
@@ -4987,10 +4996,10 @@ func (state *State) newHostSession(host Host) *Session {
 }
 
 func (state *State) createHostSession(host Host, address string) *Session {
-	return state.createHostSessionWithConnection(host, address, nil, "", nil)
+	return state.createHostSessionWithConnection(host, address, nil, "", nil, nil)
 }
 
-func (state *State) createHostSessionWithConnection(host Host, address string, conn Connection, command string, relay *notifyRelay) *Session {
+func (state *State) createHostSessionWithConnection(host Host, address string, conn Connection, command string, relay *notifyRelay, pending *boundSnippet) *Session {
 	if host.Protocol == protocolFTP {
 		state.openHostSFTPWindow(host)
 		return nil
@@ -5036,6 +5045,7 @@ func (state *State) createHostSessionWithConnection(host Host, address string, c
 	session.duplicateReturnWorkspace = duplicate.workspace
 	session.mcpDuplicate = duplicate.request
 	session.localLaunchCommand = localCommand
+	session.pendingSnippet = pending
 	if command != "" && sudo {
 		session.containerSudo, session.containerSudoPassword = true, sudoPassword
 	}

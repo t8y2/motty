@@ -7,7 +7,7 @@ type TriggerMessages struct {
 	InjectHint, CommandHint, DirectoryHint, StopHint                                    string
 	Group, Description, Add, Edit, Action, Pattern, Text, TextHint, Escapes             string
 	Instant, Once, Delay, ErrorPatternFmt, ErrorText, ErrorDelay                        string
-	Import, Export, ImportInvalid, ImportResultFmt, ExportResultFmt                     string
+	Import, Export, ImportInvalid, ImportReview, ImportResultFmt, ExportResultFmt       string
 	SentFmt, FailedFmt                                                                  string
 }
 
@@ -29,6 +29,7 @@ var englishTriggers = TriggerMessages{
 	Import:        "Import .it2triggers", Export: "Export selected triggers",
 	ImportInvalid:   "Choose a JSON .it2triggers file. Event triggers, job filters, unsupported actions and invalid parameters or regular expressions are skipped.",
 	ImportResultFmt: "Imported %d triggers. Skipped %d unsupported, invalid or excess entries.",
+	ImportReview:    "Imported Run Command, Send Text and Inject Data rules are disabled. Review them before enabling.",
 	ExportResultFmt: "Exported %d triggers including their text parameters.",
 	Group:           "Output triggers",
 	Description:     "Perform an action when terminal output matches a regular expression. Enabled triggers run automatically.",
@@ -63,6 +64,7 @@ var chineseTriggers = TriggerMessages{
 	Import:        "导入 .it2triggers", Export: "导出所选触发器",
 	ImportInvalid:   "请选择 JSON .it2triggers 文件。事件触发器、Job 筛选、不支持的动作及无效参数或正则会被跳过。",
 	ImportResultFmt: "已导入 %d 个触发器，跳过 %d 个不支持、无效或超出数量限制的条目。",
+	ImportReview:    "导入的运行本机命令、发送文本和注入终端数据规则已禁用。请先检查内容，再手动启用。",
 	ExportResultFmt: "已导出 %d 个触发器，文件包含发送文本参数。",
 	Group:           "输出触发器",
 	Description:     "终端输出匹配正则时自动执行指定动作。",

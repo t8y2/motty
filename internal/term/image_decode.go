@@ -55,14 +55,31 @@ var imageDecodeSlots = make(chan struct{}, imageDecodeParallel)
 
 // startImageDecode runs one job on a helper goroutine. The goroutine ends with
 // the job, so a closed terminal does not leave one behind.
-func startImageDecode(job *imageJob) {
+func startImageDecode(job *imageJob, cancel <-chan struct{}) {
 	go func() {
-		imageDecodeSlots <- struct{}{}
-		job.result = job.decode()
+		select {
+		case imageDecodeSlots <- struct{}{}:
+		case <-cancel:
+			job.decode = nil
+			close(job.done)
+			return
+		}
+		// Cancellation and a free slot can become ready together.
+		select {
+		case <-cancel:
+		default:
+			job.result = job.decode()
+		}
 		<-imageDecodeSlots
+		job.decode = nil // do not retain compressed input behind an earlier job
 		close(job.done)
-		if job.wake != nil {
-			job.wake()
+		select {
+		case <-cancel:
+			return
+		default:
+			if job.wake != nil {
+				job.wake()
+			}
 		}
 	}()
 }
@@ -93,7 +110,10 @@ func (t *Terminal) queueImageJob(job *imageJob) {
 		close(job.done)
 		ready = true
 	default:
-		startImageDecode(job)
+		if t.imageCancel == nil {
+			t.imageCancel = make(chan struct{})
+		}
+		startImageDecode(job, t.imageCancel)
 	}
 	t.imageOps = append(t.imageOps, job)
 	if ready && t.imageWake != nil {
@@ -144,16 +164,18 @@ apply:
 // must never wait for a decode.
 func (t *Terminal) WaitImages() {
 	for _, job := range t.imageOps {
-		if job.decode != nil {
-			<-job.done
-		}
+		<-job.done
 	}
 	t.ApplyImages()
 }
 
-// discardImageJobs drops the pending jobs. A decode already running finishes
-// into a result nobody applies.
-func (t *Terminal) discardImageJobs() {
+// DiscardPendingImages cancels queued image work when the screen is
+// reset or its owner goes away. Running decodes may finish privately.
+func (t *Terminal) DiscardPendingImages() {
+	if t.imageCancel != nil {
+		close(t.imageCancel)
+		t.imageCancel = nil
+	}
 	clear(t.imageOps)
 	t.imageOps, t.imageBytes = nil, 0
 }

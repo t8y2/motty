@@ -49,7 +49,7 @@ func (state *State) beginSFTPRenameNow(view *sftpView) bool {
 		return false
 	}
 	if view.rename != nil || busy || view.compressionProtectsSelection(view.local) || folder.path == "" || folder.searching() ||
-		view.dialog != sftpDialogNone || view.editPath != "" {
+		view.dialog != sftpDialogNone {
 		return false
 	}
 	if w := view.detached; w != nil {

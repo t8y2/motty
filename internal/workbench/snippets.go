@@ -22,9 +22,10 @@ import (
 // are managed on their own page of the sidebar.
 
 type snippet struct {
-	recordID string
-	Name     string
-	Command  string
+	recordID  string
+	BoundHost string // saved host catalog ID, never a session number or a display label
+	Name      string
+	Command   string
 	// Group names the group the snippet is listed under; "" is none.
 	Group string
 	// Run presses Enter after sending, so the command runs at once.
@@ -250,7 +251,11 @@ type snippetInlineEditor struct {
 	nameBound      bool
 	commandArea    dialogArea
 	groupPicker    components.SingleSelectState
+	groupPopup     gfx.Rect
 	groupSlot      ui.Box
+	hostChoice     string
+	hostChoices    []string
+	hostForm       ui.FormFieldState
 	iconChoice     snippetIcon
 	iconForm       ui.FormFieldState
 	iconIcons      []gfx.Icon
@@ -461,6 +466,9 @@ func (state *State) swapSnippetOrder(index, target int) {
 // sendSnippet types a snippet into the active terminal, and into the other panes
 // of its tab while the tab is broadcasting.
 func (state *State) sendSnippet(index int) bool {
+	if index >= 0 && index < len(state.snippets.list) && state.snippets.list[index].BoundHost != "" {
+		return state.startBoundSnippet(index, false)
+	}
 	session, ok := state.sessionByIDPointer(state.activeSessionID)
 	if !ok {
 		state.showActionWarning(state.messages.Tools.SnippetsTitle, state.messages.Tools.StatusSnippetNoTerminal)
@@ -477,6 +485,13 @@ func (state *State) sendSnippet(index int) bool {
 // sendResolvedSnippet types command into session, and into the other panes of its tab
 // while the tab is broadcasting.
 func (state *State) sendResolvedSnippet(entry snippet, command string, session *Session) bool {
+	if entry.BoundHost != "" {
+		return state.openBoundSnippet(entry, command)
+	}
+	return state.deliverSnippet(entry, command, session)
+}
+
+func (state *State) deliverSnippet(entry snippet, command string, session *Session) bool {
 	m := state.messages.Tools
 	if entry.Background {
 		if session == nil || session.conn == nil {
@@ -487,7 +502,7 @@ func (state *State) sendResolvedSnippet(entry snippet, command string, session *
 		return true
 	}
 	if entry.Lines && strings.Contains(command, "\n") {
-		if !state.startPasteQueue(session, splitPasteLines(command), pasteOptions{submitLast: entry.Run, gap: pasteLineGap}) {
+		if !state.startPasteQueue(session, splitPasteLines(command), pasteOptions{submitLast: entry.Run, gap: pasteLineGap, isolated: entry.BoundHost != ""}) {
 			state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
 			return false
 		}
@@ -498,7 +513,7 @@ func (state *State) sendResolvedSnippet(entry snippet, command string, session *
 	if entry.Run {
 		input = append(input, '\r')
 	}
-	if !state.typed(session, input) {
+	if !state.sendPasteInput(session, input, entry.BoundHost != "") {
 		state.showActionWarning(m.SnippetsTitle, m.StatusSnippetNotConnected)
 		return false
 	}
@@ -597,6 +612,10 @@ func (state *State) sendSnippetTo(index int, session *Session) bool {
 func (state *State) sendSnippetFromPage(index int, at gfx.Point) {
 	state.flushInlineSnippetSave()
 	if index < 0 || index >= len(state.snippets.list) {
+		return
+	}
+	if state.snippets.list[index].BoundHost != "" {
+		state.startBoundSnippet(index, true)
 		return
 	}
 	background := state.snippets.list[index].Background

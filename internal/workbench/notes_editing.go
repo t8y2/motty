@@ -441,7 +441,7 @@ func (s *State) declareNoteFindBar(n *notesUI) {
 		status = fmt.Sprintf(code.FindCountFmt, current, total)
 	}
 	edit.bar.Snapshot = components.FindBarSnapshot{
-		Find:        editorField(ui.Canvas(), hitNoteFind, s.noteText("Find in note", "在当前笔记中查找"), s.noteText("Find", "查找"), &f.Query, &edit.findScroll, &edit.findBlink, false),
+		Find:        editorField(ui.Canvas(), hitNoteFind, s.noteText("Find in note", "在当前笔记中查找", "Найти в заметке"), s.noteText("Find", "查找", "Найти"), &f.Query, &edit.findScroll, &edit.findBlink, false),
 		Replacement: editorField(ui.Canvas(), hitNoteReplace, code.ReplaceLabel, code.ReplacePlaceholder, &f.Replacement, &edit.replaceScroll, &edit.replaceBlink, false),
 		Replacing:   edit.replacing, CompactReplacement: true,
 		PreviousID: hitNoteFindPrevious, NextID: hitNoteFindNext, CloseID: hitNoteFindClose,
@@ -450,13 +450,13 @@ func (s *State) declareNoteFindBar(n *notesUI) {
 		MatchCase: f.Options.CaseSensitive, WholeWord: f.Options.WholeWord, Regexp: f.Options.Regexp,
 		Status: status, NoResults: none, Disabled: total == 0 || f.Err() != nil,
 		Labels: components.FindBarLabels{
-			Previous: s.noteText("Previous match", "上一个匹配"), Next: s.noteText("Next match", "下一个匹配"), Close: s.noteText("Close find", "关闭查找"),
+			Previous: s.noteText("Previous match", "上一个匹配", "Предыдущее совпадение"), Next: s.noteText("Next match", "下一个匹配", "Следующее совпадение"), Close: s.noteText("Close find", "关闭查找", "Закрыть поиск"),
 			MatchCase: code.FindMatchCase, WholeWord: code.FindWholeWord, Regexp: code.FindRegexp,
 			ToggleReplace: code.FindToggleReplace, ReplaceOne: code.FindReplaceOne, ReplaceAll: code.FindReplaceAll,
 		},
 		ReplaceOneText: code.FindReplaceOne, ReplaceAllText: code.FindReplaceAll,
 	}
-	codeeditor.FindBarView(s.noteText("Find in note", "在当前笔记中查找"), &edit.bar).
+	codeeditor.FindBarView(s.noteText("Find in note", "在当前笔记中查找", "Найти в заметке"), &edit.bar).
 		FillWidth().MarginSides(0, 16, 6, 16)
 	if edit.findFocus {
 		ui.Canvas().RequestFocusOnce(edit.bar.Parts().At(codeeditor.PartFind))

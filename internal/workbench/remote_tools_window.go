@@ -17,6 +17,7 @@ import (
 var (
 	hitRemoteToolsDetachedChip = tree.ID(remoteToolsHits, "detached-chip")
 	hitRemoteToolsTitlebarDock = tree.ID(remoteToolsHits, "titlebar-dock")
+	hitRemoteToolsTitlebarPin  = tree.ID(remoteToolsHits, "titlebar-pin")
 )
 
 // A tool window reuses the remote-tools and form presenters in an isolated

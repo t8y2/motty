@@ -930,3 +930,36 @@ func BenchmarkAVC444Combine1080p(b *testing.B) {
 		frame.applyAuxiliaryView(false, auxPicture, regions, dest)
 	}
 }
+
+func TestAVC444RowPartitionsPreserveOriginAndPadding(t *testing.T) {
+	for _, width := range []int{17, 1051} {
+		height := width + 2
+		frame := newYUV444Frame(width, height)
+		for i := range frame.y {
+			frame.y[i], frame.u[i], frame.v[i] = byte(i*7), byte(i*23), byte(i>>4)
+		}
+		stride := width*4 + 13
+		for _, rect := range []avcRect{{-1, -5, width + 3, height + 7}, {3, 5, width - 1, height - 1}, {width, 0, width + 1, 3}} {
+			got := bytes.Repeat([]byte{171}, stride*height)
+			want := bytes.Clone(got)
+			frame.renderRGBA(got, stride, rect, 3, 5)
+			for y := max(0, rect.top); y < min(height, rect.bottom); y++ {
+				for x := max(0, rect.left); x < min(width, rect.right); x++ {
+					i := y*frame.stride + x
+					u, v := frame.u[i], frame.v[i]
+					if (y-5)&1 == 0 && (x-3)&1 == 0 {
+						j := i + frame.stride
+						u = reverseFilter(u, frame.u[i+1], frame.u[j], frame.u[j+1])
+						v = reverseFilter(v, frame.v[i+1], frame.v[j], frame.v[j+1])
+					}
+					yy, uu, vv := int(frame.y[i])*256, int(u)-128, int(v)-128
+					p := y*stride + x*4
+					want[p], want[p+1], want[p+2], want[p+3] = clampChannel((yy+403*vv)>>8), clampChannel((yy-48*uu-120*vv)>>8), clampChannel((yy+475*uu)>>8), 255
+				}
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("mismatch width=%d rect=%v", width, rect)
+			}
+		}
+	}
+}

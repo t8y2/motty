@@ -15,6 +15,7 @@ import (
 
 	"motty/internal/buildinfo"
 	"motty/internal/shellkind"
+	"motty/internal/termoutput"
 	"motty/internal/termsize"
 	"motty/internal/x11fwd"
 )
@@ -499,11 +500,7 @@ func (buffer *outputBuffer) put(p []byte) {
 func (buffer *outputBuffer) drain(dst []byte) []byte {
 	buffer.mu.Lock()
 	dst = append(dst, buffer.data...)
-	if cap(buffer.data) > 4*maxPendingOutput {
-		buffer.data = nil // do not hold on to a spike
-	} else {
-		buffer.data = buffer.data[:0]
-	}
+	buffer.data = termoutput.AfterDrain(buffer.data)
 	buffer.mu.Unlock()
 	buffer.space.Broadcast()
 	return dst

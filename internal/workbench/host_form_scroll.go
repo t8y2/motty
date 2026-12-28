@@ -39,7 +39,9 @@ type hostFormScroll struct {
 	chooserItemKinds [len(hostTypeCatalog)]hostConnectionType
 	chooserItemCount int
 	typeCache        hostTypeFilterCache
-	// layoutBody is the body rect the dialog's declaration computed last frame.
+	// layoutBody tracks the destination, not the intermediate animation frames.
+	dialogViewport    gfx.Rect
+	sections          hostSections
 	layoutBody        gfx.Rect
 	maxOffset         float32
 	dragging, clipped bool
@@ -189,8 +191,8 @@ type hostFormBody struct {
 	otp           hostOTPRowsBody
 	// advancedHeader and advancedHeaderIcon are the row that opens the Advanced
 	// section and the chevron it paints, both declared by the page.
-	advancedHeader, advancedHeaderIcon  ui.Box
-	startHeader, startIcon, startBrowse ui.Box
+	advancedHeader, advancedHeaderIcon, advancedRows ui.Box
+	startHeader, startIcon, startBrowse              ui.Box
 	// fields are the page's text fields of this frame, for the tab ring: a control
 	// outside the clipped viewport is still reachable from the keyboard.
 	fields     [20 + 3*maxExpectSteps]hostFormFieldRef

@@ -78,6 +78,28 @@ func TestDebPackageSelection(t *testing.T) {
 	}
 }
 
+func TestRPMPackageSelection(t *testing.T) {
+	for _, test := range []struct{ goarch, rpmarch string }{{"amd64", "x86_64"}, {"arm64", "aarch64"}} {
+		stable := "motty-" + test.rpmarch + ".rpm"
+		versioned := "motty-1.2.3-1." + test.rpmarch + ".rpm"
+		if got := StableNamePackage("linux", test.goarch, PackageRPM); got != stable {
+			t.Fatalf("RPM %s: %s, want %s", test.goarch, got, stable)
+		}
+		if got := VersionedNamePackage("1.2.3", "linux", test.goarch, PackageRPM); got != versioned {
+			t.Fatalf("RPM %s versioned name: %s, want %s", test.goarch, got, versioned)
+		}
+		server := mirrorServer(t, `{"version":"1.2.3","tag":"v1.2.3","source":"https://github.com/t8y2/motty/releases/tag/v1.2.3","files":[{"name":"`+stable+`","size":100,"sha256":"`+strings.Repeat("a", 64)+`","signature":"c2ln"}]}`)
+		release, err := latestMirrorPackage(context.Background(), server.Client(), server.URL, "linux", test.goarch, PackageRPM)
+		server.Close()
+		if err != nil || release.Asset.Name != versioned || release.Asset.Format != vivaupdate.FormatRPM || !strings.HasSuffix(release.Asset.URL, "/releases/v1.2.3/"+versioned) {
+			t.Fatalf("RPM %s: %+v, %v", test.goarch, release.Asset, err)
+		}
+	}
+	if StableNamePackage("darwin", "amd64", PackageRPM) != "" || StableNamePackage("linux", "386", PackageRPM) != "" {
+		t.Fatal("off-platform RPM was offered")
+	}
+}
+
 func TestPortableWindowsUsesTheSignedZipInsteadOfTheInstaller(t *testing.T) {
 	for _, architecture := range []string{"amd64", "arm64"} {
 		stable := "motty-windows-" + architecture + ".zip"
@@ -107,6 +129,7 @@ func TestPackageFormatNamesEachInstallationPackage(t *testing.T) {
 		{"windows", PackageArchive, vivaupdate.FormatNSIS},
 		{"windows", PackagePortable, vivaupdate.FormatZIP},
 		{"linux", PackageDeb, vivaupdate.FormatDeb},
+		{"linux", PackageRPM, vivaupdate.FormatRPM},
 	} {
 		if got := packageFormat(test.goos, test.pkg); got != test.want {
 			t.Errorf("packageFormat(%q, %v) = %q, want %q", test.goos, test.pkg, got, test.want)
@@ -183,6 +206,30 @@ func TestDownloadFetchesADebianPackage(t *testing.T) {
 	path, err := Download(context.Background(), server.Client(), asset, t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("Download(deb) = %v", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, content) {
+		t.Fatalf("downloaded package differs: %v", err)
+	}
+}
+
+func TestDownloadFetchesAnRPMPackage(t *testing.T) {
+	name := VersionedNamePackage("1.2.3", "linux", runtime.GOARCH, PackageRPM)
+	if runtime.GOOS != "linux" || name == "" {
+		t.Skip("the RPM package is offered only on Linux")
+	}
+	content := bytes.Repeat([]byte("rpm"), 4096)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		http.ServeContent(writer, request, name, time.Time{}, bytes.NewReader(content))
+	}))
+	t.Cleanup(server.Close)
+	sum := sha256.Sum256(content)
+	asset := Asset{
+		Name: name, URL: server.URL + "/" + name, Size: int64(len(content)),
+		SHA256: hex.EncodeToString(sum[:]), Format: packageFormat("linux", PackageRPM),
+	}
+	path, err := Download(context.Background(), server.Client(), asset, t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("Download(rpm) = %v", err)
 	}
 	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, content) {
 		t.Fatalf("downloaded package differs: %v", err)
@@ -520,6 +567,8 @@ func TestCNBAssetNameIsThePublishedName(t *testing.T) {
 		{"darwin", "arm64", PackageArchive, "motty-1.2.3-darwin-arm64.zip"},
 		{"windows", "amd64", PackagePortable, "motty-1.2.3-windows-amd64.zip"},
 		{"linux", "amd64", PackageDeb, "motty_1.2.3_amd64.deb"},
+		{"linux", "arm64", PackageRPM, "motty-1.2.3-1.aarch64.rpm"},
+		{"linux", "amd64", PackageRPM, "motty-1.2.3-1.x86_64.rpm"},
 		{"freebsd", "amd64", PackageArchive, ""},
 	} {
 		if got := cnbAssetName("1.2.3", test.goos, test.goarch, test.pkg); got != test.want {

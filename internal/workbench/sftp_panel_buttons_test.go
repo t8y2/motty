@@ -64,7 +64,7 @@ func TestSFTPPanelWideSelectionDoesNotOverflowButtons(t *testing.T) {
 			setSFTPTestPanelWidth(t, state, layoutcore.MaxContextWidth)
 			session.files.local = false
 			session.files.filterOpen = tc.filterOpen
-			session.files.rows = []sftpRow{
+			session.files.rows = []*sftpRow{
 				{entry: sftpclient.Entry{Name: tc.fileName, Size: 1024, Mode: 0o644}, selected: true},
 			}
 

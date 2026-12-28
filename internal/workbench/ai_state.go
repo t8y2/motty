@@ -18,6 +18,7 @@ import (
 	"motty/internal/ai/cli"
 	"motty/internal/ai/gate"
 	"motty/internal/ai/llm"
+	"motty/internal/ai/mcp"
 	"motty/internal/ai/probe"
 	"motty/internal/ai/reasoning"
 	"motty/internal/ai/risk"
@@ -165,6 +166,7 @@ type aiSettings struct {
 	sendKey aiSendKey
 	// External access (MCP): whether it is enabled and the shared access level.
 	mcpEnabled      bool
+	webToken        string
 	mcpMode         gate.Mode
 	mcpPort         int
 	mcpListenHost   string
@@ -203,6 +205,7 @@ type aiState struct {
 	drained     []func(*State)
 	backend     *aiBackend
 	jobs        map[string]*aiJob // background terminal commands, by id
+	jobExpiry   *time.Timer
 
 	open           bool // shared visibility on section pages
 	openWorkspaces map[layoutcore.WorkspaceID]bool
@@ -221,6 +224,7 @@ type aiState struct {
 	items          []aiItem
 	itemsRevision  uint64 // changes whenever conversation row structure changes
 	history        []llm.Message
+	historyWrite   *aiHistoryWrite
 	historyStored  []int64 // persisted message IDs parallel to history; 0 when unsaved
 	conv           int64
 	// convTitle is the saved conversation's current title, used to name
@@ -279,6 +283,7 @@ type aiState struct {
 	// and what they must present; mcpRemoteAddr is the reachable non-loopback
 	// address for remote named clients; empty while the server is not running.
 	mcpAddr, mcpRemoteAddr, mcpToken string
+	stopWebApprovals                 context.CancelFunc
 	mcpError                         string
 	// agentAudit is the latest calls agents made without the window.
 	agentAudit []store.AuditEntry
@@ -324,6 +329,12 @@ func (state *State) initAI() {
 }
 
 func (state *State) closeAI() {
+	state.settleAIHistory()
+	if state.ai.jobExpiry != nil {
+		state.ai.jobExpiry.Stop()
+		state.ai.jobExpiry = nil
+	}
+	state.ai.jobs = nil
 	if state.ai.inbox == nil {
 		return
 	}
@@ -341,6 +352,9 @@ func (state *State) closeAI() {
 	}
 	state.ai.approvals = nil
 	state.cancelAIFetch()
+	if state.ai.stopWebApprovals != nil {
+		state.ai.stopWebApprovals()
+	}
 	state.ai.inbox.close()
 	state.ai.backend.closeAll()
 	if state.ai.store != nil {
@@ -400,10 +414,23 @@ func (state *State) reloadAI() {
 	state.save()
 }
 
+func mcpModeKey() string {
+	if browserPlatform() {
+		return webModeSetting
+	}
+	return "ai.mcp.mode"
+}
+func mcpSwitchKey() string {
+	if browserPlatform() {
+		return webTokenSetting
+	}
+	return "ai.mcp.enabled"
+}
+
 var aiSettingKeys = [...]string{
 	"ai.auto_up_to", "ai.max_steps", "ai.max_targets", "ai.context_lines",
 	"ai.redact", "ai.attachment_text_mib", "ai.instructions", "ai.history",
-	"ai.send_key", "ai.mcp.enabled", "ai.mcp.mode", "ai.mcp.fixed_port", "ai.mcp.listen_host",
+	"ai.send_key", mcpSwitchKey(), mcpModeKey(), "ai.mcp.fixed_port", "ai.mcp.listen_host",
 	desktopTransferRootSetting, agentModeSetting, agentCommandSetting,
 }
 
@@ -460,8 +487,14 @@ func decodeAISettings(values map[string]string) aiSettings {
 	read("ai.instructions", func(v string) { settings.instructions = v })
 	read("ai.history", func(v string) { settings.keepHistory = v != "off" })
 	read("ai.send_key", func(v string) { settings.sendKey = aiSendKeyFromString(v) })
-	read("ai.mcp.enabled", func(v string) { settings.mcpEnabled = v == "on" })
-	read("ai.mcp.mode", func(v string) { settings.mcpMode = mcpModeFromSetting(v) })
+	read(mcpSwitchKey(), func(v string) {
+		settings.mcpEnabled = v == "on"
+		if browserPlatform() {
+			settings.mcpEnabled = len(v) >= mcp.MinTokenLen
+			settings.webToken = v
+		}
+	})
+	read(mcpModeKey(), func(v string) { settings.mcpMode = mcpModeFromSetting(v) })
 	read(desktopTransferRootSetting, func(v string) { settings.mcpTransferRoot = v })
 	read("ai.mcp.fixed_port", func(v string) {
 		if port, err := strconv.Atoi(v); err == nil && port > 0 && port <= 65535 {
@@ -514,6 +547,13 @@ func (state *State) reloadAISettings() {
 			ai.cfg.instructions = settings.instructions
 		}
 		ai.settings = settings
+		if browserPlatform() {
+			ai.mcpToken = ""
+			if settings.mcpEnabled {
+				ai.mcpToken = settings.webToken
+			}
+			state.updateWebApprovals(settings.mcpEnabled)
+		}
 		ai.providerModels = selections
 		// The next question follows a reduced limit. A running request keeps
 		// the references and backend bindings captured when it started.
@@ -813,6 +853,9 @@ func (state *State) dropApproval(approval *aiApproval) {
 	ai := &state.ai
 	for index, candidate := range ai.approvals {
 		if candidate == approval {
+			if index == 0 {
+				ai.confirm = text.Editor{}
+			}
 			ai.approvals = slices.Delete(ai.approvals, index, index+1)
 			return
 		}
@@ -984,6 +1027,7 @@ func (state *State) aiSendIn(fresh bool) bool {
 }
 
 func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly bool) bool {
+	state.settleAIHistory()
 	state.loadRoutes()
 	ai := &state.ai
 	retry := pending != nil
@@ -1041,7 +1085,7 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		var ok bool
 		provider, ok = state.routeTarget(x.Current)
 		if !ok {
-			ai.notice = state.noteText("Routing target unavailable", "路由目标不可用，请检查服务商和模型设置")
+			ai.notice = state.noteText("Routing target unavailable", "路由目标不可用，请检查服务商和模型设置", "Целевая модель недоступна. Проверьте настройки модели и провайдера.")
 			return false
 		}
 	}
@@ -1074,7 +1118,7 @@ func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly 
 		noteRefs = state.aiNoteReferences(question)
 		for _, ref := range noteRefs {
 			if ref.Ambiguous {
-				ai.notice = state.noteText("This tag name is ambiguous; select a tag suggestion.", "标签名称存在歧义，请从候选中选择具体标签。")
+				ai.notice = state.noteText("This tag name is ambiguous; select a tag suggestion.", "标签名称存在歧义，请从候选中选择具体标签。", "Есть несколько меток с таким названием. Выберите нужную из списка.")
 				return false
 			}
 		}
@@ -1597,21 +1641,7 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 		ai.historyStored = append(ai.historyStored, make([]int64, len(ai.history)-len(ai.historyStored))...)
 	}
 	state.aiBindRunHistory(run, messages, historyBase)
-	beforeID := ai.conv
 	state.aiPersist(run, messages, historyBase)
-	if ai.routes.session.Current.ID != "" || ai.routes.session.Locked {
-		if beforeID == 0 && ai.conv != 0 {
-			for i, l := range ai.routes.Log {
-				if l.Conversation == 0 && ai.routes.unbound[l.At.UnixNano()] {
-					ai.routes.Log[i].Conversation = ai.conv
-				}
-			}
-		}
-		state.saveRoutes()
-	}
-	if ai.conv != 0 {
-		ai.routes.unbound = nil
-	}
 	state.aiFinishPending(pending, err == nil && !pendingApproval)
 	if ai.newAfterRun {
 		ai.newAfterRun = false
@@ -1667,11 +1697,27 @@ func (state *State) aiBindRunHistory(run *aiRun, messages []llm.Message, base in
 	}
 }
 
+// A history write owns its payload until done closes. The window waits for
+// that write before a destructive action or before continuing the turn.
+type aiHistoryWrite struct {
+	done         chan struct{}
+	conversation store.Conversation
+	messages     []store.StoredMessage
+	sessions     []store.ConversationSession
+	base         int
+	beforeID     int64
+	title        string
+	err          error
+}
+
 func (state *State) aiPersist(run *aiRun, messages []llm.Message, historyBase int) {
+	state.settleAIHistory()
 	ai := &state.ai
 	if !ai.settings.keepHistory || ai.store == nil || ai.conv == 0 && len(messages) == 0 {
+		state.bindConversationRoutes(ai.conv)
 		return
 	}
+	w := &aiHistoryWrite{done: make(chan struct{}), beforeID: ai.conv, base: historyBase, title: run.title, conversation: store.Conversation{ID: ai.conv, Title: ai.convTitle}, messages: make([]store.StoredMessage, len(messages))}
 	attachments := run.attachments
 	if ai.conv == 0 {
 		attachmentName := ""
@@ -1682,22 +1728,13 @@ func (state *State) aiPersist(run *aiRun, messages []llm.Message, historyBase in
 		for _, extra := range run.extras {
 			label += ", " + extra.Title
 		}
-		conversation, err := ai.store.CreateConversation(aiConversationTitle(messages[0].Text, attachmentName), label)
-		if err != nil {
-			ai.notice = fmt.Sprintf(state.messages.AIPanel.HistorySaveFailedFmt, err)
-			return
-		}
-		ai.conv = conversation.ID
-		ai.convTitle = conversation.Title
+		w.conversation.Title = aiConversationTitle(messages[0].Text, attachmentName)
+		w.conversation.SessionLabel = label
 	}
 	for _, sessionID := range run.externalSessions {
-		_ = ai.store.AddConversationSession(ai.conv, run.providerID, run.providerKind, sessionID)
-	}
-	// A rename may have completed while the run was in flight, after the title
-	// passed to the provider was fixed. Bring the new session onto the current
-	// title once it is recorded.
-	if len(run.externalSessions) > 0 && run.title != ai.convTitle {
-		state.syncExternalSessionTitles(run.providerID, run.providerKind, run.externalSessions, ai.convTitle)
+		if strings.TrimSpace(sessionID) != "" && strings.TrimSpace(run.providerKind) != "" {
+			w.sessions = append(w.sessions, store.ConversationSession{ProviderID: run.providerID, ProviderKind: run.providerKind, SessionID: sessionID})
+		}
 	}
 	asked := false
 	for index, message := range messages {
@@ -1726,14 +1763,91 @@ func (state *State) aiPersist(run *aiRun, messages []llm.Message, historyBase in
 			}
 			stored.ToolJSON, _ = json.Marshal(metadata)
 		}
-		saved, err := ai.store.AppendMessage(ai.conv, stored)
-		if err != nil {
-			ai.notice = fmt.Sprintf(state.messages.AIPanel.HistorySaveFailedFmt, err)
-			return
+		w.messages[index] = stored
+	}
+	db := ai.store
+	write := func() {
+		w.conversation, w.messages, w.err = db.AppendTurn(w.conversation, w.messages, w.sessions)
+		close(w.done)
+	}
+	ai.historyWrite = w
+	post, invalidate := state.post, state.options.Invalidate
+	if post == nil {
+		write()
+		state.settleAIHistory()
+		return
+	}
+	go func() {
+		write()
+		post(func() {
+			if state.callbacksClosed.Load() || state.ai.historyWrite != w {
+				return
+			}
+			state.settleAIHistory()
+			if invalidate != nil {
+				invalidate()
+			}
+		})
+	}()
+}
+
+func (state *State) settleAIHistory() {
+	ai := &state.ai
+	w := ai.historyWrite
+	if w == nil {
+		return
+	}
+	<-w.done
+	ai.historyWrite = nil
+	if ai.conv != w.beforeID {
+		return
+	}
+	if w.err != nil {
+		ai.notice = fmt.Sprintf(state.messages.AIPanel.HistorySaveFailedFmt, w.err)
+	} else {
+		if w.beforeID == 0 {
+			ai.conv, ai.convTitle = w.conversation.ID, w.conversation.Title
 		}
-		if at := historyBase + index; at >= 0 && at < len(ai.historyStored) {
-			ai.historyStored[at] = saved.ID
+		for i, m := range w.messages {
+			if at := w.base + i; at >= 0 && at < len(ai.historyStored) {
+				ai.historyStored[at] = m.ID
+			}
 		}
+		// A rename may have finished after the provider received its original title.
+		if len(w.sessions) > 0 && w.title != ai.convTitle {
+			ids := make([]string, len(w.sessions))
+			for i, s := range w.sessions {
+				ids[i] = s.SessionID
+			}
+			state.syncExternalSessionTitles(w.sessions[0].ProviderID, w.sessions[0].ProviderKind, ids, ai.convTitle)
+		}
+	}
+	state.bindConversationRoutes(w.beforeID)
+}
+
+func (state *State) settleGroupAIHistory() {
+	state.settleAIHistory()
+	if group := state.options.Group; group != nil {
+		for _, member := range group.updateWindows() {
+			member.settleAIHistory()
+		}
+	}
+}
+
+func (state *State) bindConversationRoutes(beforeID int64) {
+	ai := &state.ai
+	if ai.routes.session.Current.ID != "" || ai.routes.session.Locked {
+		if beforeID == 0 && ai.conv != 0 {
+			for i, l := range ai.routes.Log {
+				if l.Conversation == 0 && ai.routes.unbound[l.At.UnixNano()] {
+					ai.routes.Log[i].Conversation = ai.conv
+				}
+			}
+		}
+		state.saveRoutes()
+	}
+	if ai.conv != 0 {
+		ai.routes.unbound = nil
 	}
 }
 
@@ -1850,6 +1964,7 @@ func (state *State) aiCancelEdit() bool {
 // connection stay. Commands or files the assistant already changed on a server
 // are not undone.
 func (state *State) aiTruncateFrom(row int) bool {
+	state.settleAIHistory()
 	ai := &state.ai
 	if !state.aiCanTruncate() || row < 0 || row >= len(ai.items) || ai.items[row].kind != aiUser {
 		return false
@@ -1975,6 +2090,7 @@ func (state *State) aiNewConversation() {
 // box holds for the next question stays, so a question sent from the history
 // page takes its files, target and model into the conversation it starts.
 func (state *State) aiResetConversation() {
+	state.settleAIHistory()
 	ai := &state.ai
 	ai.replaceItems(nil)
 	state.routeCancel()
@@ -1993,6 +2109,7 @@ func (state *State) aiResetConversation() {
 
 // aiOpenConversation shows a saved conversation and continues from it.
 func (state *State) aiOpenConversation(id int64) {
+	state.settleAIHistory()
 	ai := &state.ai
 	if ai.run != nil || ai.store == nil {
 		return

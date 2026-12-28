@@ -852,8 +852,9 @@ func TestABurstOfZRPOSResendsOneWindow(t *testing.T) {
 	}
 }
 
-// A ZRPOS or a ZNAK can arrive cut between two reads. Either way it resends
-// one window, and the two halves do not resend it twice.
+// A ZRPOS or ZNAK split across reads elicits one response. Only ZRPOS
+// supplies a file offset. ZNAK asks to repeat the header without advancing
+// the window, so the receiver can confirm where it is.
 func TestAResumeSplitAcrossReadsResendsOnce(t *testing.T) {
 	payload := bytes.Repeat([]byte{0x11}, 20000)
 	frames := []struct {
@@ -862,7 +863,7 @@ func TestAResumeSplitAcrossReadsResendsOnce(t *testing.T) {
 		want []uint32
 	}{
 		{"ZRPOS", appendHexHeader(nil, zRPOS, positionBytes(2048)), []uint32{2048, 4096}},
-		{"ZNAK", appendHexHeader(nil, zNAK, [4]byte{}), []uint32{4096, 6144}},
+		{"ZNAK", appendHexHeader(nil, zNAK, [4]byte{}), []uint32{4096}},
 	}
 	for _, frame := range frames {
 		for cut := 0; cut <= len(frame.raw); cut++ {
@@ -878,6 +879,9 @@ func TestAResumeSplitAcrossReadsResendsOnce(t *testing.T) {
 			got = append(got, dataPositions(sender.TakeOutput(nil))...)
 			sender.Feed(frame.raw[cut:])
 			got = append(got, dataPositions(sender.TakeOutput(nil))...)
+			if frame.name == "ZNAK" && sender.Progress().Done != 4096 {
+				t.Fatalf("ZNAK opened the window at cut %d", cut)
+			}
 			if fmt.Sprint(got) != fmt.Sprint(frame.want) {
 				t.Fatalf("%s cut %d/%d produced data headers %v", frame.name, cut, len(frame.raw), got)
 			}
@@ -1181,5 +1185,121 @@ func TestWindowTimeoutAsksForTheMissingAckWithoutSendingMoreFileData(t *testing.
 				t.Fatalf("recovery failed: sender %v, receiver %v", sender.Err(), receiver.Err())
 			}
 		})
+	}
+}
+
+func TestFullDuplexSenderSlidesOnlyOverAcknowledgedBytes(t *testing.T) {
+	const window = 32 << 10
+	files := testFiles(rand.New(rand.NewSource(4071)), 4*window)
+	s := NewSender(files, SendOptions{})
+	r := NewReceiver(&memTarget{})
+	s.Feed(start())
+	r.Feed(s.TakeOutput(nil))
+	s.Feed(r.TakeOutput(nil))
+	r.Feed(s.TakeOutput(nil))
+	var want []byte
+	for n := uint32(window / 4); n <= window; n += window / 4 {
+		want = appendHexHeader(want, zACK, positionBytes(n))
+	}
+	if got := r.TakeOutput(nil); !bytes.Equal(got, want) {
+		t.Fatalf("receiver's first replies %x, want %x", got, want)
+	}
+	ack := func(offset uint32) []byte {
+		return appendHexHeader(nil, zACK, positionBytes(offset))
+	}
+	// Earlier replies can be lost. Split the first one we do get at
+	// every byte, then coalesce duplicates and an ACK for unsent data.
+	for _, b := range ack(window / 2) {
+		s.Feed([]byte{b})
+	}
+	s.Feed(append(append(ack(window/4), ack(window/2)...), ack(window+1)...))
+	if got := s.Progress().Done; got != window+window/2 {
+		t.Fatalf("mid-window acknowledgement moved sender to %d", got)
+	}
+	s.Feed(append(ack(3*window/4), ack(window)...))
+	if got := s.Progress().Done; got != 2*window {
+		t.Fatalf("coalesced acknowledgements moved sender to %d", got)
+	}
+	r.Feed(s.TakeOutput(nil))
+	if got := r.Progress().Done; got != 2*window {
+		t.Fatalf("receiver got %d after sliding", got)
+	}
+
+	// A rewind invalidates the previous stream's in-flight ACKs. Wait
+	// for the complete retransmission before sliding again.
+	s.Feed(appendHexHeader(nil, zRPOS, positionBytes(window/4)))
+	s.TakeOutput(nil)
+	s.Feed(ack(window))
+	if got := s.TakeOutput(nil); len(got) != 0 {
+		t.Fatalf("stale partial ACK generated %d bytes after rewind", len(got))
+	}
+	s.Feed(ack(window + window/4))
+	if got := s.Progress().Done; got != 2*window+window/4 {
+		t.Fatalf("recovery acknowledgement moved sender to %d", got)
+	}
+}
+
+func TestSenderHonorsReceiverBufferAndDuplexLimits(t *testing.T) {
+	for _, tc := range []struct {
+		flags  byte
+		buffer int
+	}{
+		{canOVIO, 0}, {canFDX, 0}, {canFDX | canOVIO | canFC32, 1500},
+		{canFDX | canOVIO | canFC32, 512},
+	} {
+		files := testFiles(rand.New(rand.NewSource(4071)), 100000)
+		s := NewSender(files, SendOptions{})
+		r := NewReceiver(&memTarget{})
+		s.Feed(appendHexHeader(nil, zRINIT, [4]byte{byte(tc.buffer), byte(tc.buffer >> 8), 0, tc.flags}))
+		r.Feed(s.TakeOutput(nil))
+		s.Feed(r.TakeOutput(nil))
+		r.Feed(s.TakeOutput(nil))
+		limit := tc.buffer
+		if limit == 0 {
+			limit = 32 << 10
+		}
+		// A single ZACK plus XON is the reply to a single ZCRCW.
+		want := append(appendHexHeader(nil, zACK, positionBytes(uint32(limit))), xon)
+		if got := r.TakeOutput(nil); !bytes.Equal(got, want) {
+			t.Fatalf("flags %x buffer %d: got %x, want %x", tc.flags, tc.buffer, got, want)
+		}
+		s.Feed(appendHexHeader(nil, zACK, positionBytes(uint32(limit/2))))
+		if len(s.TakeOutput(nil)) != 0 {
+			t.Fatal("a partial acknowledgement opened a restricted window")
+		}
+		s.Feed(want)
+		if s.Progress().Done != int64(2*limit) {
+			t.Fatalf("second window ended at %d, want %d", s.Progress().Done, 2*limit)
+		}
+	}
+}
+
+func TestWindowProbeRequiresItsOwnPosition(t *testing.T) {
+	const window = 32 << 10
+	for _, recover := range []bool{false, true} {
+		s := NewSender(testFiles(rand.New(rand.NewSource(4071)), 4*window), SendOptions{})
+		s.Feed(appendHexHeader(start(), zRPOS, positionBytes(0)))
+		s.TakeOutput(nil)
+		for range maxTimeouts {
+			s.Timeout()
+			s.TakeOutput(nil)
+			s.Feed(appendHexHeader(nil, zACK, positionBytes(window/4)))
+			if len(s.TakeOutput(nil)) != 0 || s.Progress().Done != window {
+				t.Fatal("late partial acknowledgement advanced past a ZCRCW probe")
+			}
+		}
+		if recover {
+			s.Feed(appendHexHeader(nil, zACK, positionBytes(window)))
+			s.TakeOutput(nil)
+			s.Timeout()
+			if s.Finished() || s.Progress().Done != 2*window {
+				t.Fatalf("exact probe response failed to restore credit: %v, %v", s.Progress(), s.Err())
+			}
+		} else {
+			s.Timeout()
+			if !errors.Is(s.Err(), ErrTimeout) {
+				t.Fatalf("stale replies replenished retries: %v", s.Err())
+			}
+		}
 	}
 }

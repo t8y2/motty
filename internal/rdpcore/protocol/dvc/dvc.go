@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log/slog"
+	"sync"
 
 	"motty/internal/rdpcore/util"
 )
@@ -32,6 +33,12 @@ type DynChannel struct {
 	reassemBuf   []byte
 	reassemTotal uint32
 	rejected     bool // set by Reject() to refuse channel creation
+
+	// Motty: an asynchronous sender belongs to this instance, not its reusable ID.
+	owner   *Handler
+	sendMu  sync.Mutex
+	closed  bool
+	writing sync.WaitGroup
 }
 
 // Handler manages DRDYNVC protocol state on the "drdynvc" static channel.
@@ -110,6 +117,36 @@ func (h *Handler) ProcessPDU(data []byte) {
 	default:
 		h.log.LogAttrs(context.Background(), slog.LevelWarn, "unknown command", util.Hex2("cmd", cmd))
 	}
+}
+
+// Retire stops instance-bound sends without sending close PDUs. Motty: call
+// after the receive loop stops and before reusing the client for a new peer.
+func (h *Handler) Retire() {
+	for _, ch := range h.channels {
+		ch.retire()
+	}
+}
+
+// SendData sends on this channel instance. Motty: finish an in-flight write
+// before replying to Close, and discard late messages from the old sender.
+func (ch *DynChannel) SendData(data []byte) error {
+	ch.sendMu.Lock()
+	if ch.closed {
+		ch.sendMu.Unlock()
+		return nil
+	}
+	ch.writing.Add(1)
+	ch.sendMu.Unlock()
+	defer ch.writing.Done()
+	return ch.owner.SendData(ch.ID, data)
+}
+
+func (ch *DynChannel) retire() {
+	ch.sendMu.Lock()
+	ch.closed = true
+	ch.sendMu.Unlock()
+	// No more writes can start. Do not hold sendMu across transport I/O.
+	ch.writing.Wait()
 }
 
 // SendData sends data on a dynamic channel.
@@ -206,8 +243,9 @@ func (h *Handler) handleCreate(data []byte, cbId byte) {
 	name := string(nameBytes[:nameEnd])
 
 	ch := &DynChannel{
-		ID:   channelID,
-		Name: name,
+		ID:    channelID,
+		Name:  name,
+		owner: h,
 	}
 
 	// Notify callback — callback may set a handler or call ch.Reject().
@@ -222,6 +260,7 @@ func (h *Handler) handleCreate(data []byte, cbId byte) {
 	roff += putChannelID(resp[roff:], cbId, channelID)
 
 	if ch.rejected {
+		ch.retire()
 		// Explicitly rejected by callback
 		binary.LittleEndian.PutUint32(resp[roff:], 0xC0000001) // STATUS_UNSUCCESSFUL
 		h.log.LogAttrs(context.Background(), slog.LevelInfo, "channel rejected", slog.String("name", name), slog.Int("id", int(channelID)))
@@ -330,6 +369,7 @@ func (h *Handler) CloseChannel(channelID uint32) error {
 	buf[0] = (CmdClose << 4) | cbId
 	putChannelID(buf[1:], cbId, channelID)
 
+	ch.retire()
 	delete(h.channels, channelID)
 	h.log.LogAttrs(context.Background(), slog.LevelInfo, "channel closed (client)",
 		slog.Int("id", int(channelID)))
@@ -342,6 +382,7 @@ func (h *Handler) handleClose(data []byte, cbId byte) {
 	channelID, _ := getChannelID(data[off:], cbId)
 	if ch := h.channels[channelID]; ch != nil {
 		h.log.LogAttrs(context.Background(), slog.LevelInfo, "channel closed", slog.String("name", ch.Name), slog.Int("id", int(channelID)))
+		ch.retire()
 		delete(h.channels, channelID)
 		// The server waits for the client's DYNVC_CLOSE in reply before it
 		// counts the channel closed (MS-RDPEDYC 3.2.5.2); without it a

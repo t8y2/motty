@@ -115,14 +115,18 @@ type commandPalette struct {
 	// switchSession is the session the connect picker chooses a replacement
 	// for (see switch_connection.go); zero is the picker of a new tab.
 	switchSession uint32
+	// connectLastQuery and connectLastTarget remember the new-tab picker's
+	// search and highlighted choice when it closes, so reopening it keeps the
+	// user's place instead of making them search and choose again.
+	connectLastQuery  string
+	connectLastTarget gfx.ID
 	// localShells expands the Local Terminal row into the shells this computer
 	// can run, inside the same searchable new-tab list. It is opened from the
 	// saved preference and written back through setLocalShellsExpanded.
 	localShells bool
 	// connectExpanded are the host groups the new-tab picker's tree shows open,
-	// by fold key. It starts empty, so every group begins closed at startup, and
-	// the user's later folds are kept for the rest of the run. It belongs to the
-	// picker, not to the hosts page's own folds.
+	// by fold key. The picker remembers its own folds across restarts,
+	// independently of the hosts page.
 	connectExpanded map[string]bool
 	// snippets makes the list a picker of the saved snippets to send to the
 	// active terminal, opened from the terminal toolbar.
@@ -172,6 +176,7 @@ func (state *State) openCommandPalette() {
 }
 
 func (state *State) closeCommandPalette() {
+	state.rememberConnectPicker()
 	state.commandPalette.snippetTree = snippetPickerTree{}
 	state.commandPalette.returnToPicker = false
 	if state.snippets.folderMenu.fromPicker {
@@ -321,7 +326,7 @@ func (state *State) rebuildCommandPalette() {
 			if !full {
 				break
 			}
-			palette.addDetailed(fmt.Sprintf(messages.Tools.SnippetPaletteFmt, entry.Name), snippetDetail(&entry), hitSnippetSendList.At(index))
+			palette.addDetailed(fmt.Sprintf(messages.Tools.SnippetPaletteFmt, entry.Name), state.snippetTargetDetail(&entry), hitSnippetSendList.At(index))
 			last := &palette.entries[len(palette.entries)-1]
 			last.primary = entry.Name
 			last.pinyin = entry.Name

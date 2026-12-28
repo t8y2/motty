@@ -186,6 +186,13 @@ type ToolsMessages struct {
 	SnippetBGDoneFmt          string
 	SnippetBGFailedFmt        string
 	SnippetShowBarHint        string
+	GlobalLoginCommand        string
+	GlobalLoginDescription    string
+	UseGlobalLogin            string
+	SnippetHost               string
+	SnippetUnbound            string
+	SnippetMissingHost        string
+	SnippetCancelled          string
 	SnippetLines              string
 	SnippetShortcut           string
 	SnippetShortcutNone       string
@@ -965,6 +972,7 @@ type ToolsMessages struct {
 	UpdateInstall                        string
 	UpdateInstallDescriptionFmt          string
 	UpdateDebDescriptionFmt              string
+	UpdateRPMDescriptionFmt              string
 	UpdateWhyNotUserInstall              string
 	UpdateWhyNotWritable                 string
 	UpdateWhyTranslocated                string
@@ -1185,6 +1193,7 @@ type ToolsMessages struct {
 	OutputSaveTitle                      string
 	OutputSavedFmt                       string
 	OutputSaveFailedFmt                  string
+	OutputTruncatedFmt                   string
 	OutputEmpty                          string
 	CloseAppTitle                        string
 	CloseAppDescriptionFmt               string
@@ -1506,6 +1515,19 @@ type ToolsMessages struct {
 	RemoteDiskUsageTitle              string
 	RemoteDiskUsageHint               string
 	RemoteDiskUsageLoading            string
+	RemoteLocalVolumes                string
+	RemoteBuildCache                  string
+	RemoteCardDangling                string
+	RemoteCardDanglingHint            string
+	RemoteCardStopped                 string
+	RemoteCardStoppedHint             string
+	RemoteCardNetworks                string
+	RemoteCardNetworksHint            string
+	RemoteCardCacheHint               string
+	RemoteCardImages                  string
+	RemoteCardImagesHint              string
+	RemoteCardVolumes                 string
+	RemoteCardVolumesHint             string
 	RemotePruneStoppedContainers      string
 	RemotePruneUnusedImages           string
 	RemotePruneUnusedVolumes          string

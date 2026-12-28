@@ -127,6 +127,7 @@ type mermaidDiagrams struct {
 	layout uint64
 	wanted map[string]mermaidWanted
 	quiet  uint64
+	timer  *time.Timer
 }
 
 // mermaidWanted is an edited block waiting to be drawn.
@@ -145,7 +146,6 @@ func (m *mermaidDiagrams) prepare(owner *State, doc string, scale float32, done 
 		// A picture of the old look, or of another document, is not kept: the
 		// new one is drawn at once.
 		m.version++
-		m.shown, m.sources = m.shown[:0], m.sources[:0]
 		m.cancel()
 	}
 	if m.slot > 0 {
@@ -170,8 +170,14 @@ func (m *mermaidDiagrams) cancel() {
 		close(m.stop)
 		m.stop = nil
 	}
-	clear(m.wanted)
-	clear(m.diagrams)
+	m.quiet++
+	if m.timer != nil {
+		m.timer.Stop()
+		m.timer = nil
+	}
+	m.shown, m.sources = nil, nil
+	m.asked, m.wanted, m.diagrams = nil, nil, nil
+	m.slot, m.count = 0, 0
 	m.bytes = 0
 }
 
@@ -182,9 +188,9 @@ func (m *mermaidDiagrams) close() {
 		return
 	}
 	m.cancel()
-	m.shown, m.sources = m.shown[:0], m.sources[:0]
-	m.count = 0
-	m.owner = nil
+	m.owner, m.done = nil, nil
+	m.doc = ""
+	m.version++
 }
 
 // drop removes one diagram from the cache.
@@ -272,6 +278,8 @@ func (m *mermaidDiagrams) show(slot int, diagram *mermaidDiagram, code string) {
 // is forgotten once there is room for it, so this layout draws it again.
 func (m *mermaidDiagrams) prune() {
 	if n := min(m.count, len(m.shown)); n < len(m.shown) {
+		clear(m.shown[n:])
+		clear(m.sources[n:])
 		m.shown, m.sources = m.shown[:n], m.sources[:n]
 	}
 	for key, d := range m.diagrams {
@@ -322,11 +330,15 @@ func (m *mermaidDiagrams) waitQuiet() {
 	m.quiet++
 	quiet, owner := m.quiet, m.owner
 	invalidate := owner.options.Invalidate
-	time.AfterFunc(mermaidQuiet, func() {
+	if m.timer != nil {
+		m.timer.Stop()
+	}
+	m.timer = time.AfterFunc(mermaidQuiet, func() {
 		owner.aiPostWithInvalidator(func(*State) {
 			if quiet != m.quiet {
 				return
 			}
+			m.timer = nil
 			for key, want := range m.wanted {
 				if want.layout == m.layout && m.diagrams[key] == nil {
 					m.start(key, want.code)
@@ -359,6 +371,9 @@ func (m *mermaidDiagrams) render(diagram *mermaidDiagram, code string, dark bool
 		}
 		bitmap, err := draw(code, dark, scale)
 		<-renders
+		if m.epoch.Load() != epoch {
+			return
+		}
 		owner.aiPostWithInvalidator(func(*State) {
 			if m.diagrams[diagram.key] != diagram {
 				// The preview moved on to another look, document, or closed

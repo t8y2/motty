@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"motty/internal/sshconn"
@@ -1017,11 +1019,21 @@ func TestAnIdleConnectedTerminalAsksForNoFrames(t *testing.T) {
 	}
 }
 
+// A connected pane without a shell probe or session journal: neither can
+// request an unrelated frame while the test checks for a continuation.
+func floodSession(t *testing.T, invalidate func()) (*State, *Session, *fakeShell) {
+	t.Helper()
+	state := newTestState(t, Options{Invalidate: invalidate})
+	_, session := addConnectedTestSession(t, state, 1, "flood", "test")
+	shell := &fakeShell{}
+	session.term = newTerminal(80, 24)
+	session.term.shell, session.term.live = shell, true
+	return state, session, shell
+}
+
 func TestALargeFloodIsParsedOverSeveralWakes(t *testing.T) {
-	state, _, _, shell := liveSession(t)
-	invalidations := 0
-	state.options.Invalidate = func() { invalidations++ }
-	session := &state.sessions[0]
+	var invalidated atomic.Bool
+	state, session, shell := floodSession(t, func() { invalidated.Store(true) })
 	// No time to spare: a Wake parses one slice and no more, whatever the speed
 	// of the machine running the test.
 	session.term.pumpBudget = 0
@@ -1029,11 +1041,12 @@ func TestALargeFloodIsParsedOverSeveralWakes(t *testing.T) {
 	// has to carry its state into the next pump.
 	payload := strings.Repeat("a", pumpSlice-1) + "\x1b[31mred\x1b[0m\r\n"
 	shell.say(payload)
+	invalidated.Store(false)
 	state.Wake()
 	if session.term.rx == nil || len(session.term.rx) == 0 {
 		t.Fatal("the whole flood was parsed in one Wake")
 	}
-	if invalidations == 0 {
+	if !invalidated.Load() {
 		t.Fatal("no continuation frame was requested")
 	}
 	for attempts := 0; len(session.term.rx) > 0 && attempts < 100; attempts++ {
@@ -1048,12 +1061,11 @@ func TestALargeFloodIsParsedOverSeveralWakes(t *testing.T) {
 }
 
 func TestALargeFloodIsParsedInOneWakeWithoutAnInvalidator(t *testing.T) {
-	state, _, _, shell := liveSession(t)
-	state.options.Invalidate = nil
-	shell.say(strings.Repeat("x", 2*pumpSlice))
+	state, session, shell := floodSession(t, nil)
+	shell.say(strings.Repeat("x", 2*pumpSlice) + "\r\nend of flood")
 	state.Wake()
-	if session := &state.sessions[0]; len(session.term.rx) != 0 {
-		t.Fatalf("%d bytes remained without an Invalidator", len(session.term.rx))
+	if len(session.term.rx) != 0 || !strings.Contains(session.term.screen.Text(), "end of flood") {
+		t.Fatalf("incomplete flood without an Invalidator: %d bytes remaining", len(session.term.rx))
 	}
 }
 
@@ -1482,30 +1494,6 @@ func TestTerminalEscapeWithOpenSFTPDoesNotCloseSFTP(t *testing.T) {
 	}
 }
 
-// An open editor belongs to the panel: Escape typed in the terminal must reach
-// the shell and leave the editor alone.
-func TestTerminalEscapeWithAnOpenEditorLeavesItAlone(t *testing.T) {
-	state, _, _, shell := liveSession(t)
-	session := &state.sessions[0]
-	state.openSFTP(session)
-	if session.files == nil {
-		t.Fatal("SFTP panel failed to open")
-	}
-	session.files.editPath = "/home/test/notes.txt"
-	shell.input = nil
-
-	result := key(state, 0, gfx.KeyEvent{Key: gfx.KeyEscape})
-	if !result.Handled {
-		t.Fatal("Escape in terminal was not handled")
-	}
-	if session.files == nil || session.files.editPath == "" {
-		t.Fatal("Escape in terminal closed the editor")
-	}
-	if got := string(shell.input); got != "\x1b" {
-		t.Fatalf("shell input = %q, want Escape (\\x1b)", got)
-	}
-}
-
 // The terminal is the only focus that keeps its Escape; away from it the panel
 // still closes.
 func TestEscapeOutsideThePanelStillClosesIt(t *testing.T) {
@@ -1685,51 +1673,26 @@ func TestAWheelGestureKeepsItsMeaningAcrossTabs(t *testing.T) {
 // spare is the frame's, not each pane's. Without it three panes printing at
 // once take three budgets, and every key waits behind all of them.
 func TestAWakeOverSeveralPanesParsesUnderOneBudget(t *testing.T) {
-	state, world, _, _ := liveSession(t)
-	openHostInSplit(t, state, 2, layoutcore.Horizontal)
-	second := world.conns[len(world.conns)-1]
-	second.set(func(s *sshconn.Status) {
-		s.Phase = sshconn.PhaseConnected
-		s.ServerVersion = "SSH-2.0-Test"
-		s.Method = "password"
-	})
-	state.Wake()
-	// The first pane's shell, which the split's own output must not disturb.
-	first := state.sessions[0].term.shell.(*fakeShell)
-	secondShell := second.shell(t)
-	// The detector slows parsing by about an order of magnitude, so one slice
-	// alone can outlast the budget. A budget grown by the same factor lets the
-	// first pane parse several slices again; the flood needs no growing, as
-	// the slower parse gets through no more of it in the longer window.
-	budget := pumpBudget
-	if raceDetector {
-		budget *= 10
-	}
-	for i := range state.sessions {
-		if term := state.sessions[i].term; term != nil {
-			term.pumpBudget = budget
-		}
-	}
-	// More than the first pane can parse in its whole budget, so the window it
-	// opens is spent by the time the second pane is pumped.
-	flood := floodOutput(4 << 20)
+	state, first, second := twoLivePanes(t)
+	// The cursor position query in the second slice gets a synchronous
+	// reply. Spend the frame's budget there, before the next pane starts.
+	flood := strings.Repeat("x", pumpSlice) + "\x1b[6n" + strings.Repeat("x", 2*pumpSlice)
 	first.say(flood)
-	secondShell.say(flood)
-	state.Wake()
-	parsed := func(index int) int {
-		return len(flood) - len(state.sessions[index].term.rx)
-	}
-	if parsed(0) <= 0 || parsed(1) <= 0 {
-		t.Fatalf("a pane made no progress: %d and %d bytes parsed", parsed(0), parsed(1))
-	}
-	if parsed(0) <= pumpSlice {
-		t.Fatalf("the first pane parsed %d bytes, less than one slice; the test cannot tell the budgets apart", parsed(0))
-	}
-	// The second pane shares what the first left of the window: with a budget
-	// of its own it would parse several slices.
-	if parsed(1) > pumpSlice {
-		t.Fatalf("the second pane parsed %d bytes of its own budget, more than the one slice the first pane left it", parsed(1))
-	}
+	second.say(flood)
+	left, right := state.sessions[0].term, state.sessions[1].term
+	synctest.Test(t, func(t *testing.T) {
+		first.onWrite = func([]byte) { <-time.After(left.pumpBudget) }
+		state.Wake()
+		first.onWrite = nil
+		if len(left.rx) != len(flood)-2*pumpSlice || len(right.rx) != len(flood)-pumpSlice {
+			t.Fatalf("parsed %d and %d bytes, want %d and %d", len(flood)-len(left.rx), len(flood)-len(right.rx), 2*pumpSlice, pumpSlice)
+		}
+		// With a fresh budget and no delay both backlogs should drain.
+		state.Wake()
+		if len(left.rx) != 0 || len(right.rx) != 0 {
+			t.Fatalf("next wake left %d and %d bytes queued", len(left.rx), len(right.rx))
+		}
+	})
 }
 
 // Wheel zoom has its own switch, independent of whether the zoom shortcuts are
@@ -1777,5 +1740,17 @@ func TestTerminalWheelZoomHasItsOwnSettingsSwitch(t *testing.T) {
 	restored := newTestState(t, options)
 	if !restored.terminalWheelZoomOff {
 		t.Fatal("wheel-zoom setting did not persist")
+	}
+}
+
+func TestTerminalReleasesBurstStorageAfterPrompt(t *testing.T) {
+	state, session, shell := floodSession(t, nil)
+	shell.say(strings.Repeat("x", maxPumpBacklog))
+	state.Wake()
+	shell.say("\r\nfinal prompt")
+	state.Wake()
+	term := session.term
+	if cap(term.rx) >= maxPumpBacklog || !strings.Contains(term.screen.Text(), "final prompt") {
+		t.Fatal("pending burst storage or missing final prompt")
 	}
 }

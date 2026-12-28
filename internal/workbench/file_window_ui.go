@@ -20,6 +20,7 @@ import (
 	"github.com/vivaui/viva/ui/buttongroup"
 	uiimage "github.com/vivaui/viva/ui/image"
 	"motty/internal/filecontent"
+	"motty/internal/i18n"
 	"motty/internal/workbench/icons"
 )
 
@@ -32,8 +33,6 @@ var (
 	hitDocumentSaveAs        = tree.ID(documentHits, "save-as")
 	hitDocumentReload        = tree.ID(documentHits, "reload")
 	hitDocumentInput         = tree.ID(documentHits, "editor")
-	hitDocumentEncoding      = tree.ID(documentHits, "encoding")
-	hitDocumentEncodingLabel = tree.ID(documentHits, "encoding-label")
 	hitDocumentLineEnding    = tree.ID(documentHits, "line-ending")
 	hitDocumentIndent        = tree.ID(documentHits, "indent")
 	hitDocumentScroll        = tree.ID(documentHits, "editor-scroll")
@@ -59,6 +58,7 @@ var (
 	hitDocumentDiffViewport  = tree.ID(documentHits, "diff-viewport")
 	hitDocumentMoveToTab     = tree.ID(documentHits, "move-to-tab")
 	hitDocumentTitlebarDock  = tree.ID(documentHits, "titlebar-dock")
+	hitDocumentTitlebarPin   = tree.ID(documentHits, "titlebar-pin")
 	hitDocumentDetachedChip  = tree.ID(documentHits, "detached-chip")
 	hitDocumentPopOut        = tree.ID(documentHits, "pop-out")
 )
@@ -80,14 +80,11 @@ type fileDocumentUI struct {
 	code          components.CodeEditor
 	diff          components.CodeDiff
 	input         app.TextInput
-	// encodingChoice is the encoding select's value, empty for Automatic. It is
-	// copied from the document's format as the page declares the control and
-	// written back by it when the user picks another.
-	encodingChoice  string
+	// The combobox owns its open state and search. A fresh undecoded file
+	// starts a new binding so even a reload can prompt once.
+	encodingChoice  *string
 	encodingChoices []string
-	// focusEncoding asks the page to put the keyboard on the encoding select
-	// after its label was clicked, as the old label inside the trigger did.
-	focusEncoding bool
+	promptEncoding  bool
 	// lineEndingChoice and indentChoice mirror the document's format and edit
 	// options into the footer's selects; the selects write them back through
 	// chooseLineEnding and chooseIndent.
@@ -179,6 +176,15 @@ func (d *fileDocument) windowPage() *ui.Page {
 	return d.documentPage()
 }
 
+// titlebarWindow is the window whose titlebar is being painted: the shared
+// tab window while the manager paints it, else this document's own window.
+func (d *fileDocument) titlebarWindow() *app.ContentWindow {
+	if d.owner.fileWindows.painting {
+		return d.owner.fileWindows.window
+	}
+	return d.window
+}
+
 // declareEditWindow declares the document window: the tab strip when it shares a
 // window, the problem line, the room the editor takes, and the footer. What the
 // editor, the image and the footer's menus paint themselves goes into the slots
@@ -193,6 +199,11 @@ func (d *fileDocument) declareEditWindow() {
 			subtitle:     d.source,
 			chipID:       hitDocumentDetachedChip,
 			chipHint:     d.owner.messages.ModuleWindows.DragChipHint,
+			pinID:        hitDocumentTitlebarPin,
+			pinHint:      d.owner.messages.ModuleWindows.Pin,
+			unpinHint:    d.owner.messages.ModuleWindows.Unpin,
+			pinned:       pinnedContentWindow(d.titlebarWindow()),
+			onPin:        func() { toggleContentWindowPinned(d.titlebarWindow()) },
 			dockID:       hitDocumentTitlebarDock,
 			dockHint:     d.owner.messages.ModuleWindows.DockBack,
 			dockDisabled: d.closePending() || d.owner.fileWindows.closingAll,
@@ -209,6 +220,15 @@ func (d *fileDocument) declareEditWindow() {
 	d.owner.declareNoteExit()
 }
 
+// Resolve the active comparison warning at paint time, without replacing an
+// unrelated document error or storing a translation across language changes.
+func (d *fileDocument) visibleProblem() string {
+	if d.problem == "" && d.comparison.active && d.comparison.oversized {
+		return d.owner.messages.FileWindow.CompareLimit
+	}
+	return d.problem
+}
+
 func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 	theme, m := d.owner.Theme(), d.owner.messages.FileWindow
 	d.ui.saveMenuTrigger, d.ui.saveMenuDeclared = ui.Box{}, false
@@ -220,8 +240,15 @@ func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 			ui.Divider().Background(theme.Border)
 		}
 		d.declareLocationRow()
-		if d.problem != "" {
-			ui.Paragraph(d.problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
+		problem := d.visibleProblem()
+		if problem == "" && d.endpointWarning {
+			problem = m.EndpointStale
+		}
+		if problem == "" && d.comparison.limitRejected {
+			problem = m.CompareLimit
+		}
+		if problem != "" {
+			ui.Paragraph(problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
 		}
 		ui.Column().FillWidth().Grow(1).MinHeight(64).Pad(1).Radius(radius.control).
 			Border(1, d.owner.pal.line).Background(d.owner.pal.surface).Children(func() {
@@ -237,23 +264,59 @@ func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 		})
 		markdownMode := d.effectiveMarkdownMode(contentWidth)
 		showCodeControls := d.image == nil && d.ready && (!d.hasMarkdownView() || markdownMode != fileMarkdownPreview)
-		// The footer splits into two rows whenever the window is too narrow for
-		// one, whatever state the document is in: an undecoded or Markdown
-		// preview footer still carries the format selects and the actions.
-		twoRow := d.image == nil && contentWidth < fileFooterSingleRowMinWidth
-		if twoRow {
+		// Even an undecoded or Markdown preview footer carries the format
+		// selects and actions. Reserve space for them in every editor mode.
+		singleRow := fileFooterSingleRowMinWidth
+		if d.owner.language == i18n.Russian {
+			singleRow = 1440
+		}
+		if d.image == nil && (contentWidth < singleRow || d.owner.language == i18n.Russian && d.endpointStale) {
+			// At minimum width, keep the format choices separate so neither
+			// the wrap control nor the save menu can run off the right edge.
+			stack := d.owner.language == i18n.Russian && (contentWidth < 920 || d.endpointStale)
 			ui.Column().FillWidth().Gap(6).Shrink(0).Children(func() {
+				// A web tab can be narrower than the minimum detached window.
+				if stack && contentWidth < 524 {
+					ui.Flow().FillWidth().Gap(8).LineGap(6).Items(ui.Center).Children(func() {
+						d.declareEncoding(bounds)
+						d.declareLineEnding()
+						d.declareIndent()
+					})
+					ui.Row().FillWidth().Height(22).Gap(8).Items(ui.Center).Children(func() {
+						d.declareFooterProgress()
+						d.declareFooterStatus()
+					})
+					ui.Flow().FillWidth().Gap(8).LineGap(6).Items(ui.Center).Justify(ui.End).Children(func() {
+						if showCodeControls {
+							d.declareCodeFooterControls()
+						}
+						d.declareMarkdownModeSwitch()
+						d.declareFooterActions()
+					})
+					return
+				}
+				if stack {
+					ui.Row().FillWidth().Height(32).Gap(8).Items(ui.Center).Children(func() {
+						d.declareEncoding(bounds)
+						d.declareLineEnding()
+						d.declareIndent()
+					})
+				}
 				ui.Row().FillWidth().Height(32).Gap(8).Items(ui.Center).Children(func() {
 					d.declareFooterProgress()
 					d.declareFooterStatus()
-					d.declareLineEnding()
-					d.declareIndent()
+					if !stack {
+						d.declareLineEnding()
+						d.declareIndent()
+					}
 					if showCodeControls {
 						d.declareCodeFooterControls()
 					}
 				})
 				ui.Row().FillWidth().Height(32).Gap(8).Items(ui.Center).Children(func() {
-					d.declareEncoding(bounds)
+					if !stack {
+						d.declareEncoding(bounds)
+					}
 					d.declareMarkdownModeSwitch()
 					ui.Slot().Grow(1)
 					d.declareFooterActions()
@@ -331,25 +394,39 @@ func (d *fileDocument) declareLocationRow() {
 // drop-down, whose value is the document's encoding, empty for Automatic.
 func (d *fileDocument) declareEncoding(bounds gfx.Rect) {
 	theme, m := d.owner.Theme(), d.owner.messages.FileWindow
-	if d.ui.encodingChoice != d.format.Encoding {
-		d.ui.encodingChoice = d.format.Encoding
+	if d.ui.encodingChoice == nil || d.ui.promptEncoding {
+		d.ui.encodingChoice = new(string)
 	}
+	*d.ui.encodingChoice = d.format.Encoding
 	if d.ui.encodingChoices == nil {
 		d.ui.encodingChoices = append([]string{""}, filecontent.Encodings...)
 	}
-	ui.Row().Width(min(220, bounds.Width*.4)).Height(32).Gap(4).Items(ui.Center).Shrink(0).Children(func() {
-		ui.Text(m.Encoding+":").FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(22).Shrink(0).
-			Hit(hitDocumentEncodingLabel, m.Encoding)
-		selector := ui.Select(&d.ui.encodingChoice, d.ui.encodingChoices, d.encodingLabel).
-			Label(m.Encoding).Height(32).Grow(1).
+	// Automatic detection has already failed for an undecoded file.
+	choices := d.ui.encodingChoices
+	if !d.ready {
+		choices = filecontent.Encodings
+	}
+	width := min(220, bounds.Width*.4)
+	if d.owner.language == i18n.Russian {
+		width = min(220, max(0, bounds.Width-24))
+	}
+	ui.Row().Width(width).Height(32).Gap(4).Items(ui.Center).Shrink(0).Children(func() {
+		label := ui.Text(m.Encoding + ":").FontSize(theme.Metrics.FontSizeS).Color(theme.MutedForeground).LineHeight(22).Shrink(0)
+		selector := ui.Combobox(d.ui.encodingChoice, choices, d.encodingLabel, m.Encoding).Placeholder(m.Auto).
+			Empty(d.owner.messages.HostEncodingsEmpty).Height(32).Grow(1).
 			Disabled(d.busy || d.comparison.active)
-		if d.ui.focusEncoding {
-			selector.AutoFocus()
-			d.ui.focusEncoding = false
+		label.Label(m.Encoding).LabelFor(selector.N().ID)
+		if d.owner.language == i18n.Russian {
+			selector.Basis(0).MinWidth(0).Shrink(1)
 		}
+		if d.ui.promptEncoding {
+			selector.InitiallyOpen(true)
+			d.ui.promptEncoding = false
+		}
+		// Enter commits on a keyboard repaint. ui.After only delivers
+		// callbacks from pointer and click paints.
 		if selector.Changed() {
-			name := d.ui.encodingChoice
-			ui.After(func() { d.chooseEncoding(name) })
+			d.chooseEncoding(*d.ui.encodingChoice)
 		}
 	})
 }
@@ -442,8 +519,12 @@ func (d *fileDocument) declareLineEnding() {
 	if d.ui.lineEndingChoice != choice {
 		d.ui.lineEndingChoice = choice
 	}
+	width := float32(88)
+	if d.owner.language == i18n.Russian {
+		width = 144
+	}
 	selector := ui.Select(&d.ui.lineEndingChoice, choices, d.lineEndingLabel).
-		Label(m.LineEnding).Width(88).Height(32).
+		Label(m.LineEnding).Width(width).Height(32).
 		Disabled(d.busy || !d.ready || d.comparison.active)
 	if selector.Changed() {
 		ending := d.ui.lineEndingChoice
@@ -490,8 +571,12 @@ func (d *fileDocument) declareIndent() {
 		choices = append(slices.Clone(choices), choice)
 		sort.Strings(choices)
 	}
+	width := float32(112)
+	if d.owner.language == i18n.Russian {
+		width = 144
+	}
 	selector := ui.Select(&d.ui.indentChoice, choices, d.indentLabel).
-		Label(m.Indentation).Width(112).Height(32).
+		Label(m.Indentation).Width(width).Height(32).
 		Disabled(d.busy || !d.ready || d.comparison.active)
 	if selector.Changed() {
 		picked := d.ui.indentChoice
@@ -523,15 +608,24 @@ func (d *fileDocument) declareSaveSplit(disabled bool) {
 	if d.saving() {
 		label = m.Saving
 	}
-	// The split button the page replaced kept its halves at the size it was
-	// given: an 80px primary and a 32px trigger, the label in the small type
-	// the size names.
+	width := float32(112)
+	if d.owner.language == i18n.Russian {
+		width = 152 // Leave room for the localized saving label in either mode.
+	}
+	if d.owner.options.OpenContentWindow == nil {
+		// Without content windows there is no compare window to open, so the
+		// remote save is a single button with no actions menu.
+		d.ui.saveMenuOpen = false
+		d.ui.saveMenuDeclared = false
+		ui.Button(label).Primary().Small().Width(width).Height(32).Disabled(disabled).Hit(hitDocumentSave, label)
+		return
+	}
 	save := ui.SplitButton(ui.SplitButtonSpec{
 		PrimaryID: hitDocumentSave, MenuID: hitDocumentSaveMenu,
 		Label: label, MenuLabel: m.SaveOptions,
 		Hint: label, MenuHint: m.SaveOptions,
 		Icon: lucideIcons[iconChevronDown], Open: d.ui.saveMenuOpen,
-	}).Small().Width(112).Height(32)
+	}).Small().Width(width).Height(32)
 	save = save.Disabled(disabled)
 	d.ui.saveMenuTrigger = save
 	d.ui.saveMenuDeclared = true
@@ -645,8 +739,8 @@ func (d *fileDocument) declareComparisonWindow() {
 		ui.Column().Grow(1).Shrink(1).Pad(12).Gap(8).Children(func() {
 			ui.Text(d.name).FontSize(18).Bold().Color(theme.Foreground).Ellipsis().LineHeight(32).
 				HitWith(hitDocumentLocation, d.name, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, Hint: d.source + " · " + d.location})
-			if d.problem != "" {
-				ui.Paragraph(d.problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
+			if problem := d.visibleProblem(); problem != "" {
+				ui.Paragraph(problem, 4).FontSize(theme.Metrics.FontSizeS).Color(theme.Danger).LineHeight(18)
 			}
 			ui.Row().Height(28).Gap(10).Items(ui.Center).Children(func() {
 				ui.Text(m.ServerVersion).Grow(1).FontSize(theme.Metrics.FontSizeS).Weight(gfx.WeightMedium).Color(theme.MutedForeground).Ellipsis()
@@ -692,9 +786,9 @@ func (d *fileDocument) footerStatus() string {
 	if d.image != nil {
 		return fmt.Sprintf("%s · %d × %d · %s", strings.ToUpper(d.image.Format), d.image.Width, d.image.Height, m.ReadOnly)
 	}
-	status := d.status
-	if status == m.Ready {
-		status = ""
+	var status string
+	if d.status != nil && d.status != &d.owner.messages.FileWindow.Ready {
+		status = *d.status
 	}
 	if d.hasMarkdownView() && d.effectiveMarkdownMode(d.ui.size.Width-24) == fileMarkdownPreview {
 		if d.dirty() && !d.busy {
@@ -783,6 +877,10 @@ func (d *fileDocument) declareConfirmation() {
 					reload)
 				return
 			}
+			if d.owner.options.OpenContentWindow == nil {
+				d.owner.dialogActionFooterSmall(keep, reload)
+				return
+			}
 			d.owner.dialogActionFooterSmall(keep,
 				components.ButtonAction{ID: hitDocumentCompare, Label: m.CompareSave, Variant: components.ButtonDefault},
 				reload)
@@ -836,8 +934,9 @@ func (d *fileDocument) click(id gfx.ID) {
 	if d.owner.clickNoteExit(id) {
 		return
 	}
-	// Dock-back from the custom titlebar is handled once by declareDetachedTitlebar's btn.Clicked().
-	if id == hitDocumentTitlebarDock {
+	// Dock-back and pin from the custom titlebar are handled once by
+	// declareDetachedTitlebar's btn.Clicked().
+	if id == hitDocumentTitlebarDock || id == hitDocumentTitlebarPin {
 		return
 	}
 	if id == hitDocumentMoveToTab {
@@ -868,7 +967,7 @@ func (d *fileDocument) click(id gfx.ID) {
 			}
 			d.confirm = ""
 			if conflict {
-				d.problem = ""
+				d.clearEditProblem()
 			}
 			d.confirmCloseAfter = false
 			d.allowClose = nil
@@ -938,8 +1037,6 @@ func (d *fileDocument) click(id gfx.ID) {
 		d.ui.picture.ZoomBy(1.25)
 	case id == hitDocumentZoomOut:
 		d.ui.picture.ZoomBy(.8)
-	case id == hitDocumentEncodingLabel:
-		d.ui.focusEncoding = true
 	}
 }
 
@@ -970,8 +1067,7 @@ func (d *fileDocument) refreshComparison() {
 	}
 	if !fileDiffWithinLimit(d.editor.String()) {
 		d.comparison.oversized = true
-		d.problem = d.owner.messages.FileWindow.CompareLimit
-		d.notices.show(d.name, d.problem, components.ToastWarning)
+		d.notices.show(d.name, d.owner.messages.FileWindow.CompareLimit, components.ToastWarning)
 		d.invalidateWindows()
 		return
 	}
@@ -985,13 +1081,13 @@ func (d *fileDocument) refreshComparison() {
 	c.generation++
 	d.busy = true
 	d.problem = ""
-	d.status = d.owner.messages.FileWindow.Comparing
+	d.status = &d.owner.messages.FileWindow.Comparing
 	if !d.worker.ReadDocument(d.location) {
 		d.busy = false
 		c.loading = false
 		c.conflict = true
-		d.status = d.owner.messages.SFTPUnavailable
-		d.problem = d.status
+		d.status = &d.owner.messages.SFTPUnavailable
+		d.problem = *d.status
 		d.notices.show(d.name, d.problem, components.ToastError)
 	}
 	d.invalidateWindows()

@@ -9,6 +9,7 @@ import (
 // fakeWebSync stands in for the relay behind a browser store.
 type fakeWebSync struct {
 	records    []Record
+	grants     WebGrants
 	loadErr    error
 	restoreErr error
 	mergeDoc   []Record
@@ -29,12 +30,12 @@ func (fake *fakeWebSync) note(name string) {
 	fake.calls[name]++
 }
 
-func (fake *fakeWebSync) Load() ([]Record, error) {
+func (fake *fakeWebSync) Load() ([]Record, WebGrants, error) {
 	fake.note("load")
 	if fake.loadErr != nil {
-		return nil, fake.loadErr
+		return nil, WebGrants{}, fake.loadErr
 	}
-	return append([]Record(nil), fake.records...), nil
+	return append([]Record(nil), fake.records...), fake.grants, nil
 }
 
 func (fake *fakeWebSync) Commit(change ChangeDocument) (int, []Record, error) {

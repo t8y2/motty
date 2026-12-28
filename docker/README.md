@@ -41,6 +41,20 @@ You can also authenticate with a fixed token through `-e MOTTY_TOKEN=...`, and u
 `-allow host:port,...` to restrict the targets the relay dials on behalf of the
 page, such as remote forward destinations.
 
+## MCP
+
+In **Settings > MCP**, choose authorized SSH hosts, enable HTTP MCP and copy
+the client configuration. The relay serves Streamable HTTP at `/mcp` on the
+existing port. Use HTTPS for remote access. Forward the `Authorization` and
+`Mcp-Session-Id` headers and allow WebSocket upgrades on `/mcp/approvals`.
+Use the separate MCP bearer token. Resetting it or switching the service off
+invalidates the old configuration.
+
+The service starts disabled, with read-only access by default. Clients use
+their own SSH connections to saved hosts, even with the browser closed. In
+Ask mode, requests that need human approval fail if no signed-in page can
+answer. Keep the `/data` volume to preserve settings and host grants.
+
 ## Limitations
 
 - The page has no local file list, so the file panel only shows remote files.
