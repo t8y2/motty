@@ -303,8 +303,6 @@ type Handler struct {
 	// still decodes a PDU.
 	h264Factory         H264DecoderFactory
 	h264Decoders        map[uint16]H264Decoder
-	h264AuxDecoders     map[uint16]H264Decoder
-	h264AuxFailed       map[uint16]struct{}
 	h264Failed          map[uint16]struct{}
 	h264TextureFactory  H264TextureDecoderFactory
 	h264TextureDecoders map[uint16]H264TextureDecoder
@@ -405,9 +403,6 @@ func (h *Handler) Close() {
 		for _, dec := range h.h264Decoders {
 			dec.Close()
 		}
-		for _, dec := range h.h264AuxDecoders {
-			dec.Close()
-		}
 		for id, dec := range h.h264TextureDecoders {
 			dec.Close()
 			if h.h264TextureActive[id] {
@@ -415,8 +410,6 @@ func (h *Handler) Close() {
 			}
 		}
 		clear(h.h264Decoders)
-		clear(h.h264AuxDecoders)
-		clear(h.h264AuxFailed)
 		clear(h.h264Failed)
 		clear(h.h264TextureDecoders)
 		clear(h.h264TextureFailed)
@@ -980,26 +973,18 @@ func (h *Handler) blitAVCRect(surfID uint16, surf *Surface, pix []byte, stride, 
 }
 
 // h264DecoderCountLocked returns the total number of live H.264 decoders
-// (main, auxiliary, and GPU texture). The caller holds h264Mu.
+// (CPU and GPU texture). The caller holds h264Mu.
 func (h *Handler) h264DecoderCountLocked() int {
-	return len(h.h264Decoders) + len(h.h264AuxDecoders) + len(h.h264TextureDecoders)
+	return len(h.h264Decoders) + len(h.h264TextureDecoders)
 }
 
-// dropH264Decoder closes and forgets a surface's decoders. The caller holds
+// dropH264Decoder closes and forgets a surface's decoder. The caller holds
 // h264Mu.
 func (h *Handler) dropH264Decoder(surfID uint16) {
 	if dec := h.h264Decoders[surfID]; dec != nil {
 		dec.Close()
 		delete(h.h264Decoders, surfID)
 	}
-	if dec := h.h264AuxDecoders[surfID]; dec != nil {
-		dec.Close()
-		delete(h.h264AuxDecoders, surfID)
-	}
-	// A restarted stream must be able to recreate the auxiliary decoder too;
-	// otherwise one transient creation failure leaves the surface main-only
-	// for the rest of its lifetime.
-	delete(h.h264AuxFailed, surfID)
 }
 
 // h264Decoder returns the surface's decoder, creating it on first use. The
@@ -1036,45 +1021,6 @@ func (h *Handler) h264Decoder(surfID uint16) H264Decoder {
 		h.h264Decoders = make(map[uint16]H264Decoder)
 	}
 	h.h264Decoders[surfID] = dec
-	return dec
-}
-
-// h264AuxDecoder returns the surface's AVC444 auxiliary view decoder,
-// creating it on first use. Main (luma) and auxiliary (chroma) views are
-// independent H.264 streams with their own reference frames and parameter sets.
-// The caller holds h264Mu.
-func (h *Handler) h264AuxDecoder(surfID uint16) H264Decoder {
-	if dec := h.h264AuxDecoders[surfID]; dec != nil {
-		return dec
-	}
-	if _, failed := h.h264AuxFailed[surfID]; failed {
-		return nil
-	}
-	if h.h264Factory == nil {
-		return nil
-	}
-	if h.h264DecoderCountLocked() >= maxH264Decoders {
-		if !h.h264LimitWarned {
-			h.h264LimitWarned = true
-			h.log.LogAttrs(context.Background(), slog.LevelWarn, "too many AVC surfaces, dropping H.264 picture data",
-				slog.Int("surfaceId", int(surfID)), slog.Int("limit", maxH264Decoders))
-		}
-		return nil
-	}
-	dec, err := h.h264Factory()
-	if err != nil {
-		if h.h264AuxFailed == nil {
-			h.h264AuxFailed = make(map[uint16]struct{})
-		}
-		h.h264AuxFailed[surfID] = struct{}{}
-		h.log.LogAttrs(context.Background(), slog.LevelError, "cannot create an auxiliary H.264 decoder for the surface",
-			slog.Int("surfaceId", int(surfID)), slog.Any("err", err))
-		return nil
-	}
-	if h.h264AuxDecoders == nil {
-		h.h264AuxDecoders = make(map[uint16]H264Decoder)
-	}
-	h.h264AuxDecoders[surfID] = dec
 	return dec
 }
 
@@ -1446,16 +1392,11 @@ func (h *Handler) closeSurfaceDecodersLocked(surfID uint16) bool {
 		dec.Close()
 		delete(h.h264Decoders, surfID)
 	}
-	if dec := h.h264AuxDecoders[surfID]; dec != nil {
-		dec.Close()
-		delete(h.h264AuxDecoders, surfID)
-	}
 	if dec := h.h264TextureDecoders[surfID]; dec != nil {
 		dec.Close()
 		delete(h.h264TextureDecoders, surfID)
 	}
 	delete(h.h264Failed, surfID)
-	delete(h.h264AuxFailed, surfID)
 	delete(h.h264TextureFailed, surfID)
 	delete(h.h264TextureErrors, surfID)
 	delete(h.h264ReadbackErrors, surfID)
