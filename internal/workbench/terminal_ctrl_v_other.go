@@ -2,8 +2,10 @@
 
 package workbench
 
-// defaultPlatformPastesOnCtrlV is false on every other platform: macOS
-// terminals paste on Command+V and send Control+V to the foreground program
-// (vim's blockwise visual mode, the shell's quoted-insert), so a focused
-// terminal here does the same.
-func defaultPlatformPastesOnCtrlV() bool { return false }
+import "github.com/vivaui/viva/gfx"
+
+// The same WebAssembly build runs on every OS. Follow Viva's host shortcut
+// convention so Mac browsers keep Command+V and pass Control+V to the shell.
+func defaultPlatformPastesOnCtrlV() bool {
+	return browserPlatform() && primaryModifier == gfx.ModifierControl
+}

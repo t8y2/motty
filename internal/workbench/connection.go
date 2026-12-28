@@ -513,6 +513,10 @@ type Options struct {
 	// SetClipboardText replaces the system clipboard after the configured OSC
 	// 52 policy permits it. Nil uses app.SetClipboardText.
 	SetClipboardText func(string) error
+	// Async text access is used for user gestures on platforms that cannot
+	// access the clipboard synchronously. A start error skips the callback.
+	SetClipboardTextAsync func(string, func(error)) error
+	ClipboardTextAsync    func(func(string, error)) error
 	// SetSensitiveClipboardText writes a secret to the system clipboard with
 	// platform privacy hints (excluding clipboard history and cloud sync where
 	// supported) and returns a callback that clears the clipboard only when its
@@ -721,6 +725,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.SetClipboardText == nil {
 		options.SetClipboardText = app.SetClipboardText
+		if !app.Supports(app.CapabilityClipboardText) && options.SetClipboardTextAsync == nil {
+			options.SetClipboardTextAsync = app.SetClipboardTextAsync
+		}
 	}
 	if options.SetSensitiveClipboardText == nil {
 		options.SetSensitiveClipboardText = app.SetSensitiveClipboardText
@@ -739,6 +746,9 @@ func (options Options) withDefaults() Options {
 	}
 	if options.ClipboardText == nil {
 		options.ClipboardText = app.ClipboardText
+		if !app.Supports(app.CapabilityClipboardText) && options.ClipboardTextAsync == nil {
+			options.ClipboardTextAsync = app.ClipboardTextAsync
+		}
 		if options.ClipboardSequence == nil {
 			options.ClipboardSequence = app.ClipboardSequence
 		}

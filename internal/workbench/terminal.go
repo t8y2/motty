@@ -3901,10 +3901,12 @@ func (state *State) copySelection(session *Session) gfx.EventResult {
 	if !selection.selected {
 		return gfx.EventResult{Handled: true}
 	}
-	return gfx.EventResult{
-		Handled:       true,
-		ClipboardText: selection.visibleText(session.term),
+	value := selection.visibleText(session.term)
+	if state.options.SetClipboardTextAsync != nil {
+		state.copyConnectionText(value)
+		return gfx.EventResult{Handled: true}
 	}
+	return gfx.EventResult{Handled: true, ClipboardText: value}
 }
 
 // Scroll turns the wheel into scrollback, or arrow keys on the alternate

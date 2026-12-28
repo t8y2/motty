@@ -1110,11 +1110,7 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 	case id == hitAIApprovalCopy:
 		if len(ai.approvals) > 0 {
 			command := ai.approvals[0].request.Summary
-			if err := state.options.SetClipboardText(command); err != nil {
-				ai.notice = err.Error()
-			} else {
-				panel.copied, panel.copiedAt = command, state.now()
-			}
+			state.aiCopyPanelText(command)
 		}
 	case id == hitAIApprovalSize:
 		panel.approvalLay.expanded = !panel.approvalLay.expanded
@@ -1169,11 +1165,7 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		}
 	case id.Scope() == hitAICopies:
 		if index, _ := id.In(hitAICopies); index < panel.copyCount {
-			if err := state.options.SetClipboardText(panel.copyTargets[index]); err != nil {
-				ai.notice = err.Error()
-			} else {
-				panel.copied, panel.copiedAt = panel.copyTargets[index], state.now()
-			}
+			state.aiCopyPanelText(panel.copyTargets[index])
 		}
 	case id.Scope() == hitAIToolCommandCopy || id.Scope() == hitAIToolOutputCopy:
 		if index, ok := id.In(id.Scope()); ok {
@@ -1244,14 +1236,19 @@ func (state *State) aiCopyToolPart(index int, output bool) {
 	if output {
 		value = result
 	}
+	state.aiCopyPanelText(value)
+}
+
+func (state *State) aiCopyFailed(err error) { state.ai.notice = err.Error() }
+
+func (state *State) aiCopyPanelText(value string) {
 	if value == "" {
 		return
 	}
-	if err := state.options.SetClipboardText(value); err != nil {
-		ai.notice = err.Error()
-		return
-	}
-	ai.panel.copied, ai.panel.copiedAt = value, state.now()
+	state.writeClipboardText(value, func() {
+		panel := &state.ai.panel
+		panel.copied, panel.copiedAt = value, state.now()
+	}, state.aiCopyFailed)
 }
 
 // aiCopyAnswer copies the last assistant answer as Markdown.
@@ -1261,12 +1258,7 @@ func (state *State) aiCopyAnswer() {
 		if ai.items[index].kind != aiAssistant {
 			continue
 		}
-		text := ai.items[index].text
-		if err := state.options.SetClipboardText(text); err != nil {
-			ai.notice = err.Error()
-			return
-		}
-		ai.panel.copied, ai.panel.copiedAt = text, state.now()
+		state.aiCopyPanelText(ai.items[index].text)
 		return
 	}
 }
@@ -2175,9 +2167,7 @@ func (state *State) aiCopyTextSelection() {
 	if !ok {
 		return
 	}
-	if err := state.options.SetClipboardText(text); err != nil {
-		state.ai.notice = err.Error()
-	}
+	state.writeClipboardText(text, nil, state.aiCopyFailed)
 }
 
 // aiPanelEditor serves the single-line fields of the panel: the word that a

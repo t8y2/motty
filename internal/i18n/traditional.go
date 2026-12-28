@@ -4682,6 +4682,7 @@ var traditionalActionFeedback = ActionFeedbackMessages{
 	BackupTooLarge:            "備份檔案過大，請選擇其他備份。",
 	NewWindowFailed:           "暫時無法開啟新視窗，請稍後重試。",
 	ClipboardFailed:           "無法寫入剪貼簿，請稍後重試。",
+	WebClipboardFailed:        "無法存取剪貼簿，請檢查瀏覽器的網站權限。",
 	InvalidConnection:         "連線位址有誤，請按 使用者名稱@主機位址：連接埠 填寫，例如 admin@192.168.1.10:22。",
 }
 

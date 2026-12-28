@@ -115,9 +115,13 @@ func (state *State) reviewTerminalPaste(session *Session, value string) bool {
 // terminal has been replaced, disconnected or ended since the dialog opened.
 func (state *State) pasteReviewSession() *Session {
 	review := &state.pasteReview
-	session, ok := state.sessionByIDPointer(review.sessionID)
-	if !ok || session.term == nil || session.term != review.owner ||
-		session.term.folderToken != review.token || session.term.shell == nil || session.term.ended {
+	return state.livePasteSession(review.sessionID, review.owner, review.token)
+}
+
+func (state *State) livePasteSession(id uint32, owner *terminal, token string) *Session {
+	session, ok := state.sessionByIDPointer(id)
+	if !ok || owner == nil || session.term != owner ||
+		owner.folderToken != token || owner.shell == nil || owner.ended {
 		return nil
 	}
 	return session
