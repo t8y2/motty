@@ -351,6 +351,34 @@ func TestImagesFollowScrollbackResizeAlternateScreenAndErase(t *testing.T) {
 	}
 }
 
+func TestScrollDownDropsBottomImageAndKeepsTopImage(t *testing.T) {
+	raw := base64.StdEncoding.EncodeToString([]byte{255, 0, 0})
+	for _, test := range []struct {
+		name string
+		seq  string
+	}{
+		{"CSI T", "\x1b[1T"},
+		{"CSI L", "\x1b[1;1H\x1b[1L"},
+		{"ESC M", "\x1b[1;1H\x1bM"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			terminal := New(8, 4, 10)
+			feed(terminal, "\x1b[1;1H\x1b_Ga=T,f=24,s=1,v=1,i=1,C=1,q=2;"+raw+"\x1b\\")
+			feed(terminal, "\x1b[4;1H\x1b_Ga=T,f=24,s=1,v=1,i=2,C=1,q=2;"+raw+"\x1b\\")
+			terminal.WaitImages()
+			topLine := terminal.Images()[0].LineID
+			feed(terminal, test.seq)
+			placements := terminal.Images()
+			if len(placements) != 1 || placements[0].LineID != topLine {
+				t.Fatalf("placements = %+v, want only top image on line %d", placements, topLine)
+			}
+			if row, ok := terminal.ImageRow(placements[0].LineID); !ok || row != 1 {
+				t.Fatalf("top image row = %d,%v, want 1,true", row, ok)
+			}
+		})
+	}
+}
+
 func TestResizeDropsPlacementsForDiscardedRows(t *testing.T) {
 	terminal := New(8, 4, 10)
 	feed(terminal, "\x1b[4;1H\x1bPq#1~\x1b\\\x1b[1;1H")
