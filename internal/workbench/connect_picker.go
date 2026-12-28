@@ -117,6 +117,9 @@ func (state *State) rememberConnectPicker() {
 func (state *State) restoreConnectPickerQuery() {
 	if query := state.commandPalette.connectLastQuery; query != "" {
 		state.commandPalette.search.Insert(query)
+		// Keep the remembered search, but leave it selected so typing replaces
+		// it and Backspace clears it without selecting by hand first (#4388).
+		state.commandPalette.search.SetSelection(text.Range{Start: 0, End: state.commandPalette.search.RuneCount()})
 	}
 }
 
