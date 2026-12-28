@@ -172,7 +172,7 @@ var terminalSpecs = []Spec{
 	},
 	{
 		Name:        NameListHosts,
-		Description: "List authorized SSH and FTP/FTPS hosts, including hosts without an open session. Returns stable host ids, names, addresses and catalog groups without connecting (group=\"\" means ungrouped/root). Pass group to filter by a group path and its subgroups, pass group \"\" for ungrouped hosts only, or omit group for all authorized hosts. Only FTP/FTPS host ids can be used directly as session for sftp_* tools. They have no terminal.",
+		Description: "List authorized SSH and FTP/FTPS hosts without connecting, including those with no open session. Returns stable host IDs, names, addresses and groups. Pass a group path to include its subgroups, an empty string for ungrouped hosts, or omit group for all. Only FTP/FTPS IDs work directly as the session for sftp_* tools. FTP/FTPS hosts have no terminal.",
 		Schema: json.RawMessage(`{"type":"object","properties":{` +
 			`"group":{"type":"string","maxLength":1024,"description":"Optional catalog group path filter (e.g. \"prod\" or \"prod/web\"). Matches the group and its subgroups. Pass \"\" for ungrouped hosts only; omit to list all authorized hosts."}` +
 			`},"additionalProperties":false}`),
