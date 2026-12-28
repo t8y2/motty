@@ -110,6 +110,10 @@ type Client struct {
 // ErrNoTime is a server's refusal to say when a name last changed.
 var ErrNoTime = errors.New("ftp: no modification time")
 
+// ErrDirectoryState means a directory probe left the working directory
+// uncertain. The session is closed and the error is not about the target.
+var ErrDirectoryState = errors.New("ftp: lost working directory during probe")
+
 // ErrLogin identifies an account rejection without inspecting server text.
 var ErrLogin = errors.New("ftp: login rejected")
 
@@ -466,7 +470,13 @@ func (client *Client) expect(want []int, line string) (string, error) {
 // Getwd is the account's current directory, which is where it starts and what a
 // bare name is read against.
 func (client *Client) Getwd() (string, error) {
-	text, err := client.expect([]int{257}, "PWD")
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	return client.getwdLocked()
+}
+
+func (client *Client) getwdLocked() (string, error) {
+	text, err := client.expectLocked([]int{257}, "PWD")
 	if err != nil {
 		return "", err
 	}
@@ -484,6 +494,55 @@ func (client *Client) Getwd() (string, error) {
 		}
 	}
 	return "", fmt.Errorf("ftp: damaged PWD reply %q", text)
+}
+
+// probeDirLocked confirms whether name is an existing directory when LIST
+// returned an empty 2xx listing, because servers such as vsftpd answer LIST on
+// missing paths with 226 instead of 550. The session's previous directory is
+// restored whenever CWD succeeds.
+func (client *Client) probeDirLocked(name string, sizeErr error) error {
+	prev, err := client.getwdLocked()
+	if err != nil {
+		return err
+	}
+	if prev == "" {
+		return errors.New("ftp: cannot probe directory without a working directory")
+	}
+	code, text, err := client.commandLocked("CWD " + name)
+	if err == nil && code != 250 {
+		return emptyListError(sizeErr, &ftpError{code: code, text: text})
+	}
+	if err == nil && prev != name {
+		_, err = client.expectLocked([]int{250}, "CWD "+prev)
+	}
+	if err != nil {
+		// A lost CWD reply may also mean the change already took effect.
+		// Never run another relative command in an unknown directory.
+		_ = client.closeLocked()
+		return fmt.Errorf("%w: %w", ErrDirectoryState, err)
+	}
+	return nil
+}
+
+// An empty LIST alone proves nothing. Accept explicit missing-path replies
+// and vsftpd's specific pair of generic failures, but not an arbitrary 550.
+// A server without SIZE can only supply the CWD half of this evidence.
+func emptyListError(sizeErr error, cwd *ftpError) error {
+	if cwd.code != 550 || (!isNotFoundFTP(cwd) && !strings.EqualFold(cwd.text, "550 Failed to change directory.")) {
+		return cwd
+	}
+	var size *ftpError
+	if !errors.As(sizeErr, &size) || IsPermissionError(sizeErr) {
+		return sizeErr
+	}
+	switch size.code {
+	case 500, 502, 504: // SIZE unsupported
+		return os.ErrNotExist
+	}
+	if isNotFoundFTP(sizeErr) || size.code == 550 && strings.EqualFold(size.text, "550 Could not get file size.") {
+		return os.ErrNotExist
+	}
+	return sizeErr
 }
 
 // Chdir moves the session's own directory, which is how a server that dislikes
@@ -603,7 +662,11 @@ func (client *Client) Stat(name string) (Entry, error) {
 	lines, listErr := client.listTextLocked("LIST " + name)
 	if listErr == nil {
 		if len(lines) == 0 {
-			// Empty successful LIST means an existing empty directory.
+			// Servers such as vsftpd answer LIST on a missing path with an
+			// empty 226 listing instead of 550, so confirm with CWD.
+			if err := client.probeDirLocked(name, sizeErr); err != nil {
+				return Entry{}, err
+			}
 			return Entry{Name: base, IsDir: true, Mode: 0o755}, nil
 		}
 		if len(lines) > 1 {
@@ -1095,9 +1158,21 @@ type ftpError struct {
 
 func (e *ftpError) Error() string { return "ftp: " + e.text }
 
+// IsPermissionError recognizes access refusals before either the protocol
+// or file backend interprets other words in the reply as a missing path.
+func IsPermissionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "permission") || strings.Contains(text, "denied") ||
+		strings.Contains(text, "not allowed") || strings.Contains(text, "read-only") ||
+		strings.Contains(text, "read only") || strings.Contains(text, "forbidden")
+}
+
 func isNotFoundFTP(err error) bool {
 	var fe *ftpError
-	if !errors.As(err, &fe) {
+	if !errors.As(err, &fe) || IsPermissionError(err) {
 		return false
 	}
 

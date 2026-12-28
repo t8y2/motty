@@ -1256,14 +1256,24 @@ func (state *State) paintCommandTag(canvas *gfx.Canvas, rect gfx.Rect, entry sni
 	canvas.RoundedBorder(rect, cornerPx(commandsChipRadius), 1, border, fill)
 	label := gfx.Rect{X: rect.X + commandsTagPaddingX, Y: rect.Y, Width: rect.Width - commandsTagPaddingX*2, Height: rect.Height}
 	canvas.Label(entry.Name, label, gfx.TextStyle{Size: theme.Metrics.FontSizeS, Weight: gfx.WeightMedium, Color: state.pal.text})
-	options := gfx.HitOptions{Role: gfx.RoleButton}
-	if !entry.NoBarHint {
-		options.Hint = commandChipPreview(entry.Command)
-	}
+	options := gfx.HitOptions{Role: gfx.RoleButton, Hint: entry.preview(!entry.NoBarHint)}
 	if entry.BoundHost != "" {
 		options.Hint = strings.TrimSpace(state.snippetHostName(entry.BoundHost) + "\n" + options.Hint)
 	}
 	canvas.HitWithOptions(id, rect, entry.Name, options)
+}
+
+// Hiding the script on the command bar leaves the description available.
+func (entry *snippet) preview(showCommand bool) string {
+	note := commandChipPreview(entry.Note)
+	if !showCommand {
+		return note
+	}
+	command := commandChipPreview(entry.Command)
+	if note == "" {
+		return command
+	}
+	return note + "\n" + command
 }
 
 // commandChipPreview keeps short scripts readable while bounding the text

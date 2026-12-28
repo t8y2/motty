@@ -5,6 +5,7 @@ import (
 	"path"
 	"runtime"
 	"strings"
+	"weak"
 
 	"github.com/vivaui/viva/app"
 	"motty/internal/sftpclient"
@@ -142,6 +143,9 @@ func (state *State) loadTypeIconSlots(view *sftpView, pending []*fileIconSlot) {
 	}
 	load := state.options.FileIcon
 	invalidate := state.options.Invalidate
+	// The cache outlives the listing. A queued reply only needs the view
+	// to repaint a detached window if it is still open.
+	listing := weak.Make(view)
 	go func() {
 		for _, slot := range pending {
 			slot := slot
@@ -153,27 +157,21 @@ func (state *State) loadTypeIconSlots(view *sftpView, pending []*fileIconSlot) {
 					for _, slot := range pending {
 						slot.loading, slot.failed = false, true
 					}
-					if view != nil {
-						view.invalidateDetached()
-					}
+					listing.Value().invalidateDetached()
 				}, invalidate)
 				return
 			}
 			if err != nil {
 				state.aiPostWithInvalidator(func(*State) {
 					slot.loading, slot.failed = false, true
-					if view != nil {
-						view.invalidateDetached()
-					}
+					listing.Value().invalidateDetached()
 				}, invalidate)
 				continue
 			}
 			bitmap.ID = 1<<60 | appIconIDs.Add(1)
 			if !state.aiPostWithInvalidator(func(*State) {
 				slot.bitmap, slot.loading = bitmap, false
-				if view != nil {
-					view.invalidateDetached()
-				}
+				listing.Value().invalidateDetached()
 			}, invalidate) {
 				return
 			}

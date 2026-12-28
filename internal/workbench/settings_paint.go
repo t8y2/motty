@@ -33,6 +33,21 @@ const (
 	settingsNarrowArea = float32(480)
 )
 
+// settingsNavWidth keeps the category list compact while leaving room for
+// the localized labels and the new-version badge.
+func settingsNavWidth(width float32, language i18n.Language) float32 {
+	nav := max(width*0.26, 150)
+	switch language {
+	case i18n.Chinese, i18n.TraditionalChinese:
+		return min(nav, 208)
+	case i18n.Russian:
+		// Only borrow extra space if the page can keep its full margins.
+		return min(max(nav, width-settingsNarrowArea-1), 252)
+	default:
+		return min(nav, 224)
+	}
+}
+
 // settingsPageMargin is the page's margin on each side: a narrow window (the
 // assistant open beside the settings) keeps the room for the rows.
 func settingsPageMargin(areaWidth float32) float32 {
@@ -217,12 +232,7 @@ func (state *State) declareSettingsWorkspace() {
 	view.pageShown = min(pageShown, maxScroll)
 
 	pal := state.pal
-	navWidth := min(settingsNavWidthMax, max(bounds.Width*0.26, 150))
-	// Use spare room for the longer Russian category names without pushing
-	// the settings page into its narrow layout.
-	if state.language == i18n.Russian {
-		navWidth = max(navWidth, min(settingsNavWidthMax, bounds.Width-settingsNarrowArea-1))
-	}
+	navWidth := settingsNavWidth(bounds.Width, state.language)
 	areaWidth := max(bounds.Width-navWidth-1, 0)
 	title := state.settingsCategoryName(state.settingsCategory)
 
@@ -928,6 +938,7 @@ func (state *State) paintTerminalDisplayTab(page *settingsPage) {
 		page.toggleRow(messages.Tools.MenuWordWrap, messages.Tools.WordWrapDescription, !state.terminalWordWrapOff, hitSettingsWordWrap)
 		settingsChoiceRow(page, messages.Tools.TerminalBottomRows, "", &state.terminalBottomRows, settingsTerminalBottomRows[:], strconv.Itoa,
 			func() { state.applyTerminalPadding(); state.save() }, nil)
+		page.toggleRow(messages.Tools.TerminalKeepMargins, messages.Tools.TerminalKeepMarginsDescription, state.terminalKeepMargins, hitSettingsKeepMargins)
 		page.toggleRow(messages.SettingsSixelCompatMode, messages.SettingsSixelCompatModeDescription, state.terminalSixelCompatMode, hitSettingsSixelCompatMode)
 	})
 	state.paintBackgroundSettings(page)

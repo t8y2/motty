@@ -660,6 +660,8 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.setTerminalWordWrap(!on) }
 	case "linux_ssh_bottom_rows":
 		change = func() { s.terminalBottomRows = num; s.applyTerminalPadding() }
+	case "terminal_keep_margins":
+		change = func() { s.terminalKeepMargins = on; s.applyTerminalPadding() }
 	case "background_enabled":
 		if !s.bg.set {
 			return nil, fmt.Errorf("choose a background image first")

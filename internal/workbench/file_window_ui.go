@@ -18,6 +18,7 @@ import (
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/buttongroup"
+	"github.com/vivaui/viva/ui/codeeditor"
 	uiimage "github.com/vivaui/viva/ui/image"
 	"motty/internal/filecontent"
 	"motty/internal/i18n"
@@ -78,6 +79,7 @@ type fileDocumentUI struct {
 	markdownBox   ui.Box
 	markdownModes buttongroup.Group
 	code          components.CodeEditor
+	codeMenu      codeeditor.Menu
 	diff          components.CodeDiff
 	input         app.TextInput
 	// The combobox owns its open state and search. A fresh undecoded file
@@ -220,6 +222,27 @@ func (d *fileDocument) declareEditWindow() {
 	d.owner.declareNoteExit()
 }
 
+// The source canvas paints into this slot after layout. Name the same input
+// for pointer and keyboard invocation without adding another tab stop.
+func (d *fileDocument) declareCodeMenu(box ui.Box) {
+	if !d.ready || d.confirm != "" || d.owner.noteExit != nil || d.comparison.active {
+		return
+	}
+	labels := d.owner.messages.CodeEditor
+	menu := &d.ui.codeMenu
+	menu.Labels = codeeditor.MenuLabels{Undo: labels.Undo, Redo: labels.Redo, ToggleComment: labels.ToggleComment, Indent: labels.Indent, Outdent: labels.Outdent}
+	menu.ReadOnly = !d.canEditCode()
+	menu.FilterPaste = documentInputText
+	if d.edit.findOpen || d.edit.goOpen {
+		ui.PopupLayer(popupLayer)
+	}
+	menu.Declare(box.LabelFor(hitDocumentInput), &d.ui.code, &d.editor)
+}
+
+func documentInputText(value string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(value, "\r\n", "\n"), "\r", "\n")
+}
+
 // Resolve the active comparison warning at paint time, without replacing an
 // unrelated document error or storing a translation across language changes.
 func (d *fileDocument) visibleProblem() string {
@@ -260,6 +283,7 @@ func (d *fileDocument) declareEditBody(bounds gfx.Rect, shared bool) {
 				})
 			} else {
 				d.ui.contentBox = ui.Slot().Grow(1).MinHeight(64).FillWidth()
+				d.declareCodeMenu(d.ui.contentBox)
 			}
 		})
 		markdownMode := d.effectiveMarkdownMode(contentWidth)
@@ -1113,7 +1137,7 @@ func (d *fileDocument) textInput(context app.TextInputContext) *app.TextInput {
 		if d.ready && !d.busy && d.confirm == "" {
 			before := d.editor.String()
 			if event.Kind == app.TextInsert || event.Kind == app.TextPaste {
-				event.Text = strings.ReplaceAll(strings.ReplaceAll(event.Text, "\r\n", "\n"), "\r", "\n")
+				event.Text = documentInputText(event.Text)
 			}
 			event.Apply(&d.editor)
 			if d.comparison.active && d.editor.String() != before {
@@ -1136,7 +1160,7 @@ func (d *fileDocument) comparisonTextInput(context app.TextInputContext) *app.Te
 		if d.comparison.active && d.ready && !d.busy && !d.comparison.confirm {
 			before := d.editor.String()
 			if event.Kind == app.TextInsert || event.Kind == app.TextPaste {
-				event.Text = strings.ReplaceAll(strings.ReplaceAll(event.Text, "\r\n", "\n"), "\r", "\n")
+				event.Text = documentInputText(event.Text)
 			}
 			event.Apply(&d.editor)
 			if d.editor.String() != before {

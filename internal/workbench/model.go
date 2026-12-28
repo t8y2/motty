@@ -130,6 +130,7 @@ type Host struct {
 	// LoginCommand is typed into each new shell of an SSH host once it is ready
 	// for input, as the user would type it. One or more lines, empty for none.
 	LoginCommand       string
+	PromptUsername     bool // Ask before each new SSH login, independent of the global default.
 	SkipGlobalLogin    bool
 	LoginCommandPolicy loginFailurePolicy
 	// LoginPrompt is the pattern of the shell prompt the login command waits

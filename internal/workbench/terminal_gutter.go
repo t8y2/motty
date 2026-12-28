@@ -24,12 +24,8 @@ import (
 // start at geometry.left, so moving that edge keeps every one of them consistent
 // with no overlay and no second coordinate system.
 //
-// The strip is only for the main screen. The alternate screen has no history to
-// number, so the strip is neither painted nor given any columns there: a
-// full-screen program (tmux, vim, less) owns the whole width the pane affords
-// instead of rendering beside a blank strip. Opening or closing the alternate
-// screen therefore refits the grid and tells the remote the new size, and the
-// main scrollback reflows back to its narrower width when the program exits.
+// The alternate screen has no history to number. Its program normally gets
+// the whole width, but with margins preserved the strip stays blank.
 type terminalGutter uint8
 
 const (
@@ -96,9 +92,7 @@ func gutterNumberDigits(line uint64) int {
 // gutterNumberChars is the digit columns reserved for t's line numbers. It
 // grows monotonically at powers of ten up to gutterMaxNumberChars and never
 // advances from the alternate screen or mid-synchronized update, so a program's
-// momentary rows or a scrolling history do not jump the digit column. The
-// alternate screen takes no gutter at all (see gutterWidthFor), so this only
-// sizes the strip on the main screen.
+// momentary rows or a scrolling history do not jump the digit column.
 func (t *terminal) gutterNumberChars() int {
 	if t == nil {
 		return gutterMinNumberChars
@@ -129,14 +123,9 @@ func (gutter terminalGutter) chars(numberChars int, millis bool) int {
 	return n
 }
 
-// gutterWidthFor is the pixels the gutter takes from the left of t's grid. A
-// full-screen program on the alternate screen gets the whole width: the strip
-// takes no columns there (see terminalGutter).
+// gutterWidthFor is the pixels the gutter takes from the left of t's grid.
 func (state *State) gutterWidthFor(t *terminal) float32 {
-	if state.terminalGutter == gutterOff || state.cellWidth <= 0 {
-		return 0
-	}
-	if t != nil && t.screen != nil && t.screen.Modes().AltScreen {
+	if state.terminalGutter == gutterOff || state.cellWidth <= 0 || state.expandAlternateScreen(t) {
 		return 0
 	}
 	numberChars := 0

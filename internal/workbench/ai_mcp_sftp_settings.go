@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"strings"
+
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/ui"
 )
@@ -8,7 +10,43 @@ import (
 var (
 	hitAISetMCPTransferChoose = tree.ID(aiSettingsHits, "ai-set-mcp-transfer-choose")
 	hitAISetMCPTransferClear  = tree.ID(aiSettingsHits, "ai-set-mcp-transfer-clear")
+	hitAISetMCPTransferEdit   = tree.ID(aiSettingsHits, "ai-set-mcp-transfer-edit")
 )
+
+// openMCPTransferRootForm keeps the spelling the user enters in settings. Only
+// validation and the running services expand ~ on this computer.
+func (state *State) openMCPTransferRootForm(title, value string, save func(*State, string) bool) {
+	m := state.messages.AISettings
+	form := state.openForm(formDialog{
+		title: title, description: m.TransferPathDesc, submit: m.FormSave,
+		run: func(state *State, form *formDialog) string {
+			directory := strings.TrimSpace(form.value(0))
+			if _, err := validateTransferRoots([]string{directory}); err != nil {
+				return state.aiScrub(err.Error(), "")
+			}
+			if !save(state, directory) {
+				// The form owns this error. A corrected entry or cancellation
+				// must not leave it on the settings page.
+				notice := state.ai.cfg.notice
+				state.ai.cfg.notice = ""
+				return notice
+			}
+			return ""
+		},
+	}, formField{label: m.MCPTransferDirectory, placeholder: "~/Downloads"})
+	form.set(0, value)
+}
+
+func (state *State) editDesktopMCPTransferRoot() {
+	original := state.ai.settings.mcpTransferRoot
+	state.openMCPTransferRootForm(state.messages.AISettings.MCPTransferDirectory, original, func(state *State, directory string) bool {
+		if state.ai.settings.mcpTransferRoot != original {
+			state.ai.cfg.notice = state.messages.AISettings.TransferPathChanged
+			return false
+		}
+		return state.aiPut(desktopTransferRootSetting, directory)
+	})
+}
 
 func (state *State) chooseDesktopMCPTransferRoot() {
 	m := state.messages.AISettings
@@ -16,12 +54,13 @@ func (state *State) chooseDesktopMCPTransferRoot() {
 	if err != nil || directory == "" {
 		return
 	}
-	roots, err := validateTransferRoots([]string{directory})
-	if err != nil {
+	if _, err := validateTransferRoots([]string{directory}); err != nil {
 		state.ai.cfg.notice = state.aiScrub(err.Error(), "")
 		return
 	}
-	state.aiPut(desktopTransferRootSetting, roots[0].configured)
+	// Keep the picker result's spelling in settings; validation above only
+	// checks that the directory is usable on this computer.
+	state.aiPut(desktopTransferRootSetting, directory)
 }
 
 func (state *State) paintDesktopMCPTransferRoot(page *settingsPage) {
@@ -36,6 +75,11 @@ func (state *State) paintDesktopMCPTransferRoot(page *settingsPage) {
 	page.mcpFrame(m.MCPTransferDirectory, description, state.pal.muted, func() {
 		ui.Row().Gap(8).Children(func() {
 			page.button(hitAISetMCPTransferChoose, m.MCPTransferDirectoryChoose, aiButtonOutline, false)
+			label := m.TransferPathEnter
+			if root != "" {
+				label = m.ProviderEdit
+			}
+			page.button(hitAISetMCPTransferEdit, label, aiButtonOutline, false)
 			if root != "" {
 				page.button(hitAISetMCPTransferClear, m.AgentTransferRemove, aiButtonOutline, false)
 			}

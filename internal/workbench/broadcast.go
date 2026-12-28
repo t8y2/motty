@@ -719,6 +719,10 @@ func (state *State) clickTerminalTools(id gfx.ID) bool {
 		state.save()
 	case id == hitSettingsWordWrap:
 		state.toggleTerminalWordWrap()
+	case id == hitSettingsKeepMargins:
+		state.terminalKeepMargins = !state.terminalKeepMargins
+		state.applyTerminalPadding()
+		state.save()
 	case id == hitSettingsLigatures:
 		state.terminalLigaturesOff = !state.terminalLigaturesOff
 		state.save()

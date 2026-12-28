@@ -339,12 +339,16 @@ func (state *State) startSessionLog(session *Session, host Host) {
 		state.reportSessionLogProblem("id", err)
 		return
 	}
+	account := ""
+	if !host.PromptUsername {
+		account = sessionLogText(state.login(host))
+	}
 	record := sessionlog.Record{
 		ID:        id,
 		RunID:     state.sessionLogs.runID,
 		Host:      sessionLogHostName(host),
 		Address:   sessionLogText(host.Address),
-		Account:   sessionLogText(state.login(host)),
+		Account:   account,
 		Protocol:  sessionLogProtocol(host),
 		StartedAt: state.wallNow().UTC(),
 		Port:      sessionLogPort(host),

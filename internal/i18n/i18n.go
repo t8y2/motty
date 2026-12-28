@@ -674,6 +674,7 @@ type Messages struct {
 	SSHUsernameNeededTitle                   string
 	SSHUsernameNeededBody                    string
 	SSHUsernamePromptDescription             string
+	SSHUsernameOnceDescription               string
 	SSHUsernamePromptTitleFmt                string
 	ErrSSHUsernameRequired                   string
 	TipSFTPClose                             string
@@ -692,6 +693,7 @@ type Messages struct {
 	CopyConnectionName                       string
 	CopyCommandBlock                         string
 	CopySessionID                            string
+	CopySSHConnectionInfo                    string
 	CopyConnectionInfoWithPassword           string
 	CopyPassword                             string
 	CopyInfoFieldName                        string
@@ -869,6 +871,7 @@ type Messages struct {
 	FieldUserPlaceholder    string
 	FieldUserDefaultFmt     string
 	FieldUserAskedOnConnect string
+	HostPromptUsername      string
 	FieldPassword           string
 	FieldPasswordHint       string
 	FieldPasswordKeepHint   string

@@ -180,6 +180,8 @@ type ToolsMessages struct {
 	SnippetNamePlaceholder    string
 	SnippetCommand            string
 	SnippetCommandPlaceholder string
+	SnippetNote               string
+	SnippetNotePlaceholder    string
 	SnippetRun                string
 	SnippetBackground         string
 	SnippetBGRunFmt           string
@@ -291,6 +293,8 @@ type ToolsMessages struct {
 	StatusFontSizeFmt               string
 	PaddingRow                      string
 	TerminalBottomRows              string
+	TerminalKeepMargins             string
+	TerminalKeepMarginsDescription  string
 	PaddingCompact                  string
 	PaddingNormal                   string
 	PaddingRoomy                    string
@@ -537,6 +541,7 @@ type ToolsMessages struct {
 	ImportWarningSkippedHostFmt  string // a skipped repeat: its label and address
 	ImportWarningPasswords       string
 	ImportWarningCleartextFmt    string // sessions whose file held readable passwords or keys
+	ImportWarningXshellLoopback  string
 	ImportWarningLoopback        string // a session aimed at 127.0.0.1 / localhost
 	ImportPasswordPreviewTitle   string
 	ImportPasswordPreviewBodyFmt string

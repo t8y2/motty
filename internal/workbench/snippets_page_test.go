@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/keymap"
+	"github.com/vivaui/viva/text"
 )
 
 func TestSnippetShortcutReachesTerminalWithShiftedPunctuation(t *testing.T) {
@@ -286,5 +287,151 @@ func TestSnippetBarHintRejectsOversizedRecord(t *testing.T) {
 	}
 	if !reopened.commands.shown {
 		t.Error("later setting was lost on reopen")
+	}
+}
+
+func TestSnippetNoteEditSwitchAndClear(t *testing.T) {
+	_, options := newWorld(t)
+	seedSnippets(t, options, snippet{Name: "Clock", Command: "date"}, snippet{Name: "Info", Command: "uname"})
+	state := newTestState(t, options)
+	state.focusInlineSnippet(0)
+	view := openWorkbenchHeadless(t, state)
+	noteID := hitSnippetInlineNote
+	clickRectCenter(t, view, paintedRect(t, view, noteID))
+	if err := view.Compose("获取时间"); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.snippets.list[0].Note; got != "" {
+		t.Fatalf("uncommitted text changed the note to %q", got)
+	}
+	if err := view.Compose(""); err != nil {
+		t.Fatal(err)
+	}
+	const note = "获取时间\n来源 {{docs}}"
+	if err := view.Type("\n来源 {{docs}}"); err != nil {
+		t.Fatal(err)
+	}
+	clickRectCenter(t, view, paintedRect(t, view, state.snippetTreeRowIDForSnippet(1)))
+	if row, ok := hitByIDSnapshot(view.Snapshot().Hits, state.snippetTreeRowIDForSnippet(0)); !ok || row.Hint != note {
+		t.Errorf("tree note = %q", row.Hint)
+	}
+	if got := state.EditorFor(noteID).String(); got != "" {
+		t.Fatalf("note leaked to another snippet: %q", got)
+	}
+	reopened := newTestState(t, options)
+	reopened.focusInlineSnippet(0)
+	if got := reopened.EditorFor(noteID).String(); got != note {
+		t.Fatalf("note after restart = %q", got)
+	}
+	*reopened.EditorFor(noteID) = text.Editor{}
+	reopened.applyInlineSnippetEdits()
+	reopened.flushInlineSnippetSave()
+	if got := newTestState(t, options).snippets.list[0]; got.Note != "" || got.Command != "date" {
+		t.Fatalf("clearing note left %+v", got)
+	}
+}
+
+func TestSnippetNoteSurvivesRepeatedAdd(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.startInlineSnippetDraft("Original")
+	view := openWorkbenchHeadless(t, state)
+	clickRectCenter(t, view, paintedRect(t, view, hitSnippetInlineNote))
+	const note = "未完成\n草稿"
+	if err := view.Type(note); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		inline := &state.snippets.inline
+		if !inline.draft || inline.note.String() != note || inline.loadedSnap.Group != "Original" || len(state.snippets.list) != 0 {
+			t.Fatalf("reopening Add lost the draft: note=%q, group=%q", inline.note.String(), inline.loadedSnap.Group)
+		}
+	}
+	clickRectCenter(t, view, paintedRect(t, view, hitSnippetAdd))
+	check()
+	if view.Snapshot().Focused != hitSnippetInlineName {
+		t.Fatal("Add did not return focus to the draft name")
+	}
+	state.snippets.folderMenu.group = "Other"
+	state.chooseSnippetFolderMenu(hitSnippetFolderMenuAdd)
+	check()
+	state.chooseSnippetBlankMenu(hitSnippetBlankNewSnippet)
+	check()
+	state.Click(hitSnippetRemove)
+	state.startInlineSnippetDraft("Other")
+	if inline := &state.snippets.inline; inline.note.String() != "" || inline.loadedSnap.Group != "Other" {
+		t.Fatal("a discarded draft was restored")
+	}
+}
+
+func TestSnippetNoteSurvivesDraftSwitch(t *testing.T) {
+	_, options := newWorld(t)
+	seedSnippets(t, options, snippet{Name: "Clock", Command: "date"}, snippet{Name: "Info", Command: "uname"})
+	state := newTestState(t, options)
+	state.startInlineSnippetDraft("")
+	note := state.EditorFor(hitSnippetInlineNote)
+	if note == nil {
+		t.Fatal("no note editor")
+	}
+	note.Insert("draft\n来源")
+	state.applyInlineSnippetEdits()
+	state.focusInlineSnippet(0)
+	state.snippets.inline.command = text.Editor{}
+	note.Insert("keep this too")
+	state.applyInlineSnippetEdits()
+	state.focusInlineSnippet(1)
+	state.focusInlineSnippet(0)
+	if got := note.String(); got != "keep this too" || state.snippets.list[0].Note != "" {
+		t.Fatalf("invalid edit should persist only as a draft, got %q", got)
+	}
+	state.startInlineSnippetDraft("")
+	if got := note.String(); got != "draft\n来源" {
+		t.Fatalf("new draft note = %q", got)
+	}
+	state.snippets.inline.name.Insert("New")
+	state.snippets.inline.command.Insert("ls")
+	state.applyInlineSnippetEdits()
+	state.flushInlineSnippetSave()
+	if list := newTestState(t, options).snippets.list; len(list) != 3 || list[2].Note != "draft\n来源" {
+		t.Fatalf("saved snippets = %+v", list)
+	}
+}
+
+func TestSnippetNoteSearchAndHoverWithoutExecution(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	const note = "来源 {{docs}}\nRunbook"
+	state.snippets.list = []snippet{{Name: "Clock", Command: "date", Note: note}, {Name: "Other", Command: "ls"}}
+	state.refreshSnippets()
+	state.snippets.treeSearch.Insert("runbook")
+	state.rebuildSnippetTreeRows()
+	if got := state.snippets.visible; len(got) != 1 || got[0] != 0 {
+		t.Errorf("tree matches = %v", got)
+	}
+	state.commands.shown = true
+	canvas, _ := paintedTexts(state)
+	if got := canvasHint(canvas, hitCommandsTag.At(0)); !strings.Contains(got, note) || !strings.Contains(got, "date") {
+		t.Errorf("command bar hint = %q", got)
+	}
+	state.snippets.list[0].NoBarHint = true
+	canvas, _ = paintedTexts(state)
+	if got := canvasHint(canvas, hitCommandsTag.At(0)); !strings.Contains(got, note) || strings.Contains(got, "date") {
+		t.Errorf("command bar hint with hidden script = %q", got)
+	}
+	for _, open := range []func(){state.openSnippetPicker, state.openCommandPalette} {
+		open()
+		setCommandPaletteQuery(state, "runbook")
+		row := commandPaletteRow(t, state, hitSnippetSendList.At(0))
+		entry := state.commandPalette.entries[state.commandPalette.visible[row]]
+		if !strings.Contains(entry.recencyHint, note) || entry.command != "date" {
+			t.Errorf("palette hint = %q, command = %q", entry.recencyHint, entry.command)
+		}
+		if !state.commandPalette.snippets && strings.Contains(entry.recencyHint, "date") {
+			t.Errorf("general palette exposed command in hint %q", entry.recencyHint)
+		}
+		state.closeCommandPalette()
+	}
+	state.Click(hitCommandsTag.At(0))
+	if got := shell.typed(); got != "date" || state.modal != modalNone {
+		t.Fatalf("note affected execution: sent %q, modal %v", got, state.modal)
 	}
 }
