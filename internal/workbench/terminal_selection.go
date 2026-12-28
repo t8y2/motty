@@ -752,8 +752,11 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 			selection.beginUnit(terminal.screen, terminal.screen.PointAt(position), unit)
 			result := gfx.EventResult{Handled: true, Repaint: true}
 			if state.terminalCopyOnSelect {
-				result.ClipboardText = selection.visibleText(terminal)
-				selection.copied = result.ClipboardText
+				text := selection.visibleText(terminal)
+				selection.copied = text
+				if state.options.RequestClipboardText == nil || state.options.SetClipboardText == nil || state.options.SetClipboardText(text) != nil {
+					result.ClipboardText = text
+				}
 			}
 			return result
 		}
@@ -846,8 +849,11 @@ func (state *State) terminalPointer(session *Session, event gfx.PointerEvent) gf
 		// Finishing a selection can show matches even when its bounds did not move.
 		result := gfx.EventResult{Handled: true, Repaint: changed || selection.selected}
 		if state.terminalCopyOnSelect && selection.selected {
-			result.ClipboardText = selection.visibleText(terminal)
-			selection.copied = result.ClipboardText
+			text := selection.visibleText(terminal)
+			selection.copied = text
+			if state.options.RequestClipboardText == nil || state.options.SetClipboardText == nil || state.options.SetClipboardText(text) != nil {
+				result.ClipboardText = text
+			}
 		}
 		return result
 	}

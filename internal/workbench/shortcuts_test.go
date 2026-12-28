@@ -620,6 +620,56 @@ func TestShiftInsertPastesIntoLiveTerminal(t *testing.T) {
 	}
 }
 
+func TestShiftInsertPastesAfterAnAsynchronousClipboardRead(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	var answer func(string, error)
+	state.options.RequestClipboardText = func(done func(string, error)) error {
+		answer = done
+		return nil
+	}
+	event := gfx.KeyEvent{Target: terminalHit(state, 0), Key: gfx.KeyInsert, Modifiers: gfx.ModifierShift}
+	if result := state.Key(event); !result.Handled {
+		t.Fatal("Shift+Insert reached the terminal instead of starting a clipboard read")
+	}
+	if got := shell.typed(); got != "" {
+		t.Fatalf("terminal received %q before the browser clipboard answered", got)
+	}
+	if answer == nil {
+		t.Fatal("Shift+Insert did not ask for an asynchronous clipboard read")
+	}
+	answer("echo late", nil)
+	state.Wake()
+	if got := shell.typed(); !strings.Contains(got, "echo late") {
+		t.Fatalf("terminal did not receive the asynchronously read clipboard: %q", got)
+	}
+}
+
+func TestCopySelectionWritesThroughClipboardHook(t *testing.T) {
+	state, _, _, shell := liveSession(t)
+	state.options.RequestClipboardText = func(done func(string, error)) error { done("", nil); return nil }
+	copied := ""
+	state.options.SetClipboardText = func(text string) error {
+		copied = text
+		return nil
+	}
+	shell.say("hello copy\r\n")
+	state.Wake()
+	session, ok := state.sessionByIDPointer(state.activeSessionID)
+	if !ok {
+		t.Fatal("missing active session")
+	}
+	chord := state.shortcuts.chords.Chord(shortcutSelectAll)
+	state.Shortcut(gfx.KeyEvent{Target: state.activeTerminalFocusHit(), Modifiers: chord.Modifiers, Text: string([]byte{chord.Char})})
+	copied = ""
+	result := state.copySelection(session)
+	if !result.Handled || result.ClipboardText != "" {
+		t.Fatalf("copy result = %+v, want handled without a canvas clipboard fallback", result)
+	}
+	if !strings.Contains(copied, "hello copy") {
+		t.Fatalf("copy wrote %q to the clipboard hook", copied)
+	}
+}
+
 func TestSettingsShortcutOpensSettings(t *testing.T) {
 	state := newTestState(t, freshOptions(t))
 	chord := state.shortcuts.chords.Chord(shortcutSettings)

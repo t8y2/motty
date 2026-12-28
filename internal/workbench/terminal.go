@@ -3900,10 +3900,18 @@ func (state *State) copySelection(session *Session) gfx.EventResult {
 	if !selection.selected {
 		return gfx.EventResult{Handled: true}
 	}
-	return gfx.EventResult{
-		Handled:       true,
-		ClipboardText: selection.visibleText(session.term),
+	value := selection.visibleText(session.term)
+	if value == "" {
+		return gfx.EventResult{Handled: true}
 	}
+	// The browser has no synchronous canvas clipboard write: use the window's
+	// asynchronous writer there instead of returning ClipboardText.
+	if state.options.RequestClipboardText != nil && state.options.SetClipboardText != nil {
+		if err := state.options.SetClipboardText(value); err == nil {
+			return gfx.EventResult{Handled: true}
+		}
+	}
+	return gfx.EventResult{Handled: true, ClipboardText: value}
 }
 
 // Scroll turns the wheel into scrollback, or arrow keys on the alternate

@@ -526,6 +526,10 @@ type Options struct {
 	// ClipboardText reads the system clipboard for sharing and explicit paste.
 	// Nil uses app.ClipboardText.
 	ClipboardText func() (string, error)
+	// RequestClipboardText reads the system clipboard without blocking; the
+	// browser only offers an asynchronous clipboard API. Nil reads ClipboardText
+	// synchronously.
+	RequestClipboardText func(func(string, error)) error
 	// ClipboardSequence distinguishes a fresh copy of the same text from a
 	// delayed notification. Nil or zero means only content changes are known.
 	ClipboardSequence func() uint32
@@ -720,7 +724,16 @@ func (options Options) withDefaults() Options {
 		options.SetNativeAppearance = app.SetNativeAppearance
 	}
 	if options.SetClipboardText == nil {
-		options.SetClipboardText = app.SetClipboardText
+		if !app.Supports(app.CapabilityClipboardText) && app.Supports(app.CapabilityClipboardTextAsync) {
+			// The browser writes the clipboard through a Promise; the write starts
+			// on the user's gesture, and a failure has no synchronous caller to report
+			// to (the canvas clipboard path ignores it the same way).
+			options.SetClipboardText = func(value string) error {
+				return app.SetClipboardTextAsync(value, func(error) {})
+			}
+		} else {
+			options.SetClipboardText = app.SetClipboardText
+		}
 	}
 	if options.SetSensitiveClipboardText == nil {
 		options.SetSensitiveClipboardText = app.SetSensitiveClipboardText
@@ -742,6 +755,9 @@ func (options Options) withDefaults() Options {
 		if options.ClipboardSequence == nil {
 			options.ClipboardSequence = app.ClipboardSequence
 		}
+	}
+	if options.RequestClipboardText == nil && !app.Supports(app.CapabilityClipboardText) && app.Supports(app.CapabilityClipboardTextAsync) {
+		options.RequestClipboardText = app.ClipboardTextAsync
 	}
 	if options.SetPrimarySelection == nil {
 		options.SetPrimarySelection = app.SetPrimarySelection
@@ -2476,4 +2492,25 @@ func (state *State) submitKeyPassphrase() {
 	session.conn.SubmitKeyPassphrase(passphrase)
 	state.stageSecret(session, passphraseSecretName(session.identity), passphrase)
 	state.answered(session)
+}
+
+// requestClipboardText reads the system clipboard through the asynchronous API
+// when the platform has only one (the browser), and synchronously otherwise so
+// the native path stays immediate. done may run later on the window thread.
+func (state *State) requestClipboardText(done func(string, error)) {
+	if state.options.RequestClipboardText != nil {
+		finish := func(value string, err error) {
+			state.aiPost(func(*State) { done(value, err) })
+		}
+		if err := state.options.RequestClipboardText(finish); err != nil {
+			state.aiPost(func(*State) { done("", err) })
+		}
+		return
+	}
+	if state.options.ClipboardText == nil {
+		done("", errors.New("clipboard unavailable"))
+		return
+	}
+	value, err := state.options.ClipboardText()
+	done(value, err)
 }

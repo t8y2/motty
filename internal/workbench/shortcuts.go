@@ -718,9 +718,12 @@ func (state *State) shortcut(event gfx.KeyEvent, chord keymap.Chord) gfx.EventRe
 			return gfx.EventResult{}
 		}
 		if action == shortcutPaste && event.Target == hitAICLILoginTerminal && login.term.shell != nil && !login.finished {
-			if text, err := state.options.ClipboardText(); err == nil {
+			state.requestClipboardText(func(text string, err error) {
+				if err != nil || state.ai.login != login || login.finished || login.term.shell == nil {
+					return
+				}
 				login.term.shell.Write(term.EncodePaste(text, login.term.screen.Modes().BracketedPaste))
-			}
+			})
 		}
 		if action == shortcutCloseTab {
 			state.aiStopCLILogin()
@@ -1319,7 +1322,17 @@ func (state *State) pasteIntoTerminal(session *Session) {
 	if session.term == nil || session.term.shell == nil || state.modal != modalNone {
 		return
 	}
-	value, err := state.options.ClipboardText()
+	id := session.ID
+	state.requestClipboardText(func(value string, err error) {
+		current, ok := state.sessionByIDPointer(id)
+		if !ok || current.term == nil || current.term.shell == nil || state.modal != modalNone {
+			return
+		}
+		state.pasteIntoTerminalFromClipboard(current, value, err)
+	})
+}
+
+func (state *State) pasteIntoTerminalFromClipboard(session *Session, value string, err error) {
 	if err == nil && value != "" {
 		state.pasteTerminalText(session, value)
 		return
@@ -1401,15 +1414,18 @@ func (state *State) sftpDialogClipboardShortcut(event gfx.KeyEvent, action short
 	}
 	if editor := state.sftpEditor(target); editor != nil && !session.files.busy {
 		if action == shortcutPaste {
-			if state.options.ClipboardText != nil {
-				value, err := state.options.ClipboardText()
-				if err == nil && value != "" {
-					value = text.SingleLine(value)
-					app.TextEvent{Kind: app.TextPaste, Text: value}.Apply(editor)
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+			sessionID, targetID := session.ID, target
+			state.requestClipboardText(func(value string, err error) {
+				if err != nil || value == "" {
+					return
 				}
-			}
-			return gfx.EventResult{Handled: true}, true
+				if _, ok := state.sessionByIDPointer(sessionID); !ok || state.sftpEditor(targetID) != editor {
+					return
+				}
+				value = text.SingleLine(value)
+				app.TextEvent{Kind: app.TextPaste, Text: value}.Apply(editor)
+			})
+			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 		if selected := editorSelectedText(editor); selected != "" {
 			return gfx.EventResult{Handled: true, ClipboardText: selected}, true
