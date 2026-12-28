@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"motty/internal/autofill"
 	"motty/internal/cmdhistory"
+	"motty/internal/localshell"
 )
 
 // maxLoginCommand bounds the command text a host types after login.
@@ -415,23 +416,29 @@ func isEchoOfLoginLine(rowText, activeLine, beforePrompt string) bool {
 }
 
 // interactiveShellSwitch describes a post-login command that enters a new
-// interactive shell (such as su, sudo su, sudo -i, or sudo -s).
+// interactive shell (such as su, sudo su, sudo -i, sudo -s, or ssh).
 type interactiveShellSwitch struct {
 	targetUser       string
 	explicitShell    string
 	preserveEnvShell bool
+	// remote marks an interactive jump to another host (ssh), where quiet
+	// fallback is needed but parent-host integration must not be re-injected.
+	remote bool
 }
 
 // switchesInteractiveShell reports whether a post-login command line launches
-// an interactive subshell (such as su or sudo -i/-s/su) that may not carry the
-// parent shell's OSC 133 shell integration hooks.
+// an interactive subshell (such as su, sudo -i/-s/su, or ssh) that may not carry
+// the parent shell's OSC 133 shell integration hooks.
 func switchesInteractiveShell(line string) bool {
 	_, ok := parseInteractiveShellSwitch(line)
 	return ok
 }
 
 func parseInteractiveShellSwitch(line string) (interactiveShellSwitch, bool) {
-	fields := strings.Fields(line)
+	fields, err := localshell.ParseUserArgs(line)
+	if err != nil {
+		return interactiveShellSwitch{}, false
+	}
 	for len(fields) > 0 && (fields[0] == "builtin" || fields[0] == "command") {
 		fields = fields[1:]
 	}
@@ -443,9 +450,57 @@ func parseInteractiveShellSwitch(line string) (interactiveShellSwitch, bool) {
 		return parseSuShellSwitch(fields[1:])
 	case "sudo":
 		return parseSudoShellSwitch(fields[1:])
+	case "ssh":
+		return parseSSHShellSwitch(fields[1:])
 	default:
 		return interactiveShellSwitch{}, false
 	}
+}
+
+// parseSSHShellSwitch reports whether an ssh command line opens an interactive
+// remote shell (a destination with no remote command and no non-shell mode flag
+// such as -N, -G, -V, -f, -O, -Q, or -W). It marks the switch remote so the
+// parent host's shell integration is never uploaded or typed into the remote
+// host.
+func parseSSHShellSwitch(args []string) (interactiveShellSwitch, bool) {
+	const valueFlags = "BbcDEeFIiJLlmOoPpQRSWw"
+	hasDest := false
+	takesValue := false
+	positionalOnly := false
+	for _, arg := range args {
+		if takesValue {
+			takesValue = false
+			continue
+		}
+		if !positionalOnly && !hasDest {
+			if arg == "--" {
+				positionalOnly = true
+				continue
+			}
+			if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+				flags := arg[1:]
+				for at, flag := range flags {
+					switch flag {
+					case 'N', 'G', 'V', 'f', 'O', 'Q', 'W':
+						return interactiveShellSwitch{}, false
+					}
+					if strings.ContainsRune(valueFlags, flag) {
+						takesValue = at == len(flags)-1
+						break
+					}
+				}
+				continue
+			}
+		}
+		if hasDest {
+			return interactiveShellSwitch{}, false
+		}
+		hasDest = true
+	}
+	if takesValue || !hasDest {
+		return interactiveShellSwitch{}, false
+	}
+	return interactiveShellSwitch{remote: true}, true
 }
 
 func parseSuShellSwitch(args []string) (interactiveShellSwitch, bool) {
@@ -614,6 +669,9 @@ func parseSudoShellSwitch(args []string) (interactiveShellSwitch, bool) {
 		}
 		if arg == "su" {
 			return parseSuShellSwitch(args[i+1:])
+		}
+		if arg == "ssh" {
+			return parseSSHShellSwitch(args[i+1:])
 		}
 		return interactiveShellSwitch{}, false
 	}
@@ -1283,7 +1341,9 @@ func (state *State) sendInitializationCommand(session *Session) {
 	if !login.local && !login.isWorkspaceStep {
 		if sw, ok := parseInteractiveShellSwitch(login.line); ok {
 			t.login.subshellQuiet = true
-			state.armSubshellInjection(session, sw, login.line, beforePrompt)
+			if !sw.remote {
+				state.armSubshellInjection(session, sw, login.line, beforePrompt)
+			}
 		}
 	}
 	if login.local || login.isWorkspaceStep || singleLine {
