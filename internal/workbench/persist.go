@@ -42,9 +42,9 @@ type savedState struct {
 	SFTPLastDirectories map[string]savedSFTPLastDir `json:"sftp_last_directories,omitempty"`
 	// LocalShellsExpanded keeps the new-tab picker listing the shells under the
 	// Local Terminal row once the user has opened it there.
-	NewTabHostID          string   `json:"new_tab_host_id,omitempty"`
 	LocalShellsExpanded   bool     `json:"local_shells_expanded,omitempty"`
 	ConnectExpandedGroups []string `json:"connect_expanded_groups,omitempty"`
+	NewTabHostID          string   `json:"new_tab_host_id,omitempty"`
 
 	MonitorPanels              []monitoring.Panel      `json:"monitor_panels,omitempty"`
 	MonitorActive              string                  `json:"monitor_active,omitempty"`
