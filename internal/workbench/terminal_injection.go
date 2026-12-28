@@ -645,6 +645,7 @@ type injectionInput struct {
 	encoded            bool // bytes already have the encoding required by the shell
 	verbatim           bool // exact wire bytes: the host Enter line ending does not apply
 	oneShot            bool // this is an immediate explicit snippet submission
+	explicitSend       bool // the snippet form's own send: reviewed even without a finding
 	broadcastPaste     bool // inherited queue's own disabled-safety write
 	safetyDraftOwner   func(draft string, known, start bool)
 	safetyAuditedDraft string
@@ -729,13 +730,23 @@ func (t *terminal) consumeApproval(input injectionInput) bool {
 // not when the snippet merely inserts an editable draft. The snippet is
 // tested on the literal line before adding the requested Enter.
 func (t *terminal) submitSnippet(p []byte) bool {
+	return t.submitSnippetKind(p, true)
+}
+
+// submitQueuedPaste sends a paste queue's approved row: reviewed when the
+// queue opened, so the explicit-send review does not ask again.
+func (t *terminal) submitQueuedPaste(p []byte) bool {
+	return t.submitSnippetKind(p, false)
+}
+
+func (t *terminal) submitSnippetKind(p []byte, explicit bool) bool {
 	if t.transferHoldsInput || len(p) == 0 {
 		return false
 	}
 	if _, submits := safetySubmission(string(p)); submits && t.loginPassword.open {
 		return false
 	}
-	return t.deliverLogicalInput(injectionInput{bytes: p, logical: p, typing: true, oneShot: true}, true)
+	return t.deliverLogicalInput(injectionInput{bytes: p, logical: p, typing: true, oneShot: explicit, explicitSend: explicit}, true)
 }
 
 // queue keeps text input in order until the shell can take it.

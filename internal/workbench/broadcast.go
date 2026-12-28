@@ -119,6 +119,13 @@ func (state *State) sendReviewedTargets(targets []reviewedTerminalTarget, encode
 	return state.sendReviewedTargetInputs(targets, func(s *Session) bool { return s.term.submitSnippet(encode(s)) }, sent, done)
 }
 
+// sendQueuedPasteTargets sends a paste queue's later rows. They were reviewed
+// with the batch or line that opened the queue, so an approved row does not
+// ask the explicit-send review again.
+func (state *State) sendQueuedPasteTargets(targets []reviewedTerminalTarget, encode func(*Session) []byte) bool {
+	return state.sendReviewedTargetInputs(targets, func(s *Session) bool { return s.term.submitQueuedPaste(encode(s)) }, 0, nil)
+}
+
 func (state *State) sendReviewedTargetInputs(targets []reviewedTerminalTarget, send func(*Session) bool, sent int, done func(int)) bool {
 	if state.modal == modalCommandSafety {
 		return false

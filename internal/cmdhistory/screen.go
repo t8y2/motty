@@ -55,9 +55,27 @@ func (s TermScreen) Wrapped(y int) bool {
 	return s.Term.Row(y).Wrapped
 }
 
-func (s TermScreen) WrappedUnbounded(y int) bool { return s.Term.Row(y).Wrapped }
+// A negative row reads the emulator's retained history. The ring may hold
+// fewer lines than the walk asks for, or none at all, so a row older than the
+// oldest retained line is empty, not a panic: the draft walk stops there.
+func (s TermScreen) unboundedRowValid(y int) bool {
+	if y >= 0 {
+		return true
+	}
+	return y >= -s.Term.Scrollback() && s.Term.Scrollback() > 0
+}
+
+func (s TermScreen) WrappedUnbounded(y int) bool {
+	if !s.unboundedRowValid(y) {
+		return false
+	}
+	return s.Term.Row(y).Wrapped
+}
 
 func (s TermScreen) SpanUnbounded(y, from, to int, trim bool) string {
+	if !s.unboundedRowValid(y) {
+		return ""
+	}
 	return spanCells(s.Term.Row(y), from, to, trim)
 }
 

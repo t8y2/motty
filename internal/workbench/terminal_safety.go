@@ -276,6 +276,12 @@ func (state *State) prepareShellWrite(session *Session, t *terminal, input injec
 		return true
 	}
 	command, submitted := safetySubmission(string(input.logical))
+	// An explicit one-shot send (the snippet form's "send once" button) is a
+	// deliberate submission even without a trailing Enter: the text is the
+	// whole payload, so the guard classifies it like a submitted line.
+	if input.oneShot {
+		submitted = true
+	}
 	if input.kind != 0 {
 		return true
 	}
@@ -299,6 +305,14 @@ func (state *State) prepareShellWrite(session *Session, t *terminal, input injec
 			if review := state.commandSafetyMatcher.Classify(text); review.Submits() {
 				return state.commandSafetyBlock(t, input, text, review)
 			}
+			// An explicit one-shot send is a deliberate submission the shell
+			// draft did not prove: its text is the whole payload, so the user
+			// reviews it even when the classifier found nothing (the draft
+			// reader cannot vouch for the line). Approved paste queue rows
+			// keep their silent path.
+			if input.explicitSend {
+				return state.commandSafetyBlock(t, input, text, commandsafety.Review{Findings: []commandsafety.Finding{{Level: commandsafety.High, Rule: "unreviewable", Command: text}}})
+			}
 		}
 		return true
 	}
@@ -307,8 +321,12 @@ func (state *State) prepareShellWrite(session *Session, t *terminal, input injec
 	}
 	// Enter has no editable text itself: the complete, provable shell buffer is
 	// the submission. Missing proof on a later keystroke is never an empty Enter.
+	// The empty-Enter exemption also needs a prompt the draft reader can prove:
+	// a root (#), zsh (%) or custom prompt it cannot anchor leaves the line's
+	// content unknown, so the submit stays unreviewable instead of passing.
 	if !input.safetyAuditedKnown || input.safetyUnknown {
-		if t.exec == nil && len(t.rx) == 0 && emptyShellPrompt(t.screen.LiveCursorRow()) && !t.execPendingText {
+		if before, _, ok := t.screen.LiveCursorRow(); t.exec == nil && len(t.rx) == 0 && ok &&
+			emptyShellPrompt(t.screen.LiveCursorRow()) && strings.HasSuffix(before, "$ ") && !t.execPendingText {
 			return true
 		}
 		return state.commandSafetyBlock(t, input, "", commandsafety.Review{Findings: []commandsafety.Finding{{Level: commandsafety.High, Rule: "unreviewable", Command: ""}}})

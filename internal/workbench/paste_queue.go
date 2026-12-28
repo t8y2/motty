@@ -228,8 +228,14 @@ func (state *State) sendPasteLine(session *Session, now time.Duration) bool {
 	var accepted bool
 	if q.waitForPrompt {
 		accepted = t.sendAtPastePrompt(input)
+	} else if q.isolated {
+		// A bound-host row skips keyboard broadcast entirely: the isolated
+		// terminal types the line directly, with no review of other panes.
+		accepted = state.sendPasteInput(session, input, true)
+	} else if state.broadcasting(session.ID) {
+		accepted = state.sendQueuedPasteTargets(state.broadcastReviewTargets(session), func(*Session) []byte { return input })
 	} else {
-		accepted = state.sendPasteInput(session, input, q.isolated)
+		accepted = state.sendQueuedPasteTargets([]reviewedTerminalTarget{snapshotReviewedTarget(session)}, func(*Session) []byte { return input })
 	}
 	q.writing = false
 	if !accepted {

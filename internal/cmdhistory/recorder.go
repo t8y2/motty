@@ -65,6 +65,7 @@ func (r *Recorder) SetPromptOwned(owned bool) { r.promptOwned = owned }
 func (r *Recorder) Reset() {
 	r.armed, r.skip, r.multi, r.tainted, r.inPaste, r.promptOwned = false, false, false, false, false, false
 	r.inputValid = false
+	r.anchoredValid = false
 	r.typed = r.typed[:0]
 }
 
@@ -467,6 +468,13 @@ func (r *Recorder) screenDraft(screen Screen) (string, bool, bool) {
 	for first > limit && wrapped(first-1) {
 		first--
 	}
+	// The boundary was captured at the first key's cursor row. A prompt that
+	// arrived after a blank-screen first key moved the cursor to another line;
+	// reading through the stale boundary would treat the prompt text as part
+	// of the draft. Wrapped rows of the same logical line keep the anchor valid.
+	if r.anchoredValid && first != r.anchoredY-r.inputRows {
+		return "", false, false
+	}
 	startRow := first + r.inputRows
 	if startRow > y || startRow < first {
 		return "", false, false
@@ -568,6 +576,14 @@ func (r *Recorder) lineAt(screen Screen, allowSuggestion bool) (line, promptText
 		first--
 	}
 	if first+r.promptRows != y || x < r.promptX {
+		return "", "", false, false
+	}
+	// The anchor captured at the first key must still name a prompt. A first key
+	// typed on a blank screen anchors at the line's start; a prompt that arrived
+	// later then reads as part of the command ("user@host:~$ rm …" as one word),
+	// which hides the destructive word from every classifier. Trust the line only
+	// when the anchored prefix still looks like a prompt.
+	if anchored := strings.TrimSpace(screen.Span(y, 0, r.promptX, true)); anchored == "" || PasswordPrompt(anchored) || ProgramPrompt(anchored) {
 		return "", "", false, false
 	}
 	wrapped := screen.Wrapped(y)

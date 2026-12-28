@@ -185,8 +185,14 @@ func TestSafetyBroadcastPasteWithoutFinding(t *testing.T) {
 			line = "rm sample.txt"
 		}
 		state.startPasteQueue(s, []string{line, "echo next"}, pasteOptions{submitLast: true})
-		if state.modal == modalCommandSafety || left.typed() != line+"\r" || right.typed() != line+"\r" {
-			t.Fatalf("unexpected review: %q / %q", left.typed(), right.typed())
+		// A disabled guard sends the whole queue at once: the lines share one
+		// immediate submitLast delivery instead of pausing after the first.
+		want := line + "\r"
+		if disabled {
+			want = "rm sample.txt\recho next\r"
+		}
+		if state.modal == modalCommandSafety || left.typed() != want || right.typed() != want {
+			t.Fatalf("unexpected review (disabled=%v): %q / %q", disabled, left.typed(), right.typed())
 		}
 	}
 }

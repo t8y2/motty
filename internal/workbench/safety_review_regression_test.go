@@ -319,7 +319,14 @@ func TestSafetyPlainEarlyPromptDraftsRemainOpaqueOrReviewable(t *testing.T) {
 			t.Fatalf("unreviewable draft has wrong preview: %q", pending.preview)
 		}
 		state.confirmCommandSafety(hitSafetySend)
-		if shell.typed() != tc.command {
+		// An unreviewable draft with a known preview submits the proven line
+		// (the shell buffer plus the approved Enter); an unreadable one is
+		// refused outright and the echoed draft stays unsent.
+		want := tc.command
+		if !pending.noSend {
+			want = tc.command + "\r"
+		}
+		if shell.typed() != want {
 			t.Fatalf("unreviewable draft escaped confirmation: %q", shell.typed())
 		}
 	}

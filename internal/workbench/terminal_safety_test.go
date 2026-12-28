@@ -130,8 +130,19 @@ func TestSafetyPhysicalTextAndEnterAreChecked(t *testing.T) {
 	if state.modal != modalCommandSafety || shell.typed() != before {
 		t.Fatalf("retry bypass: %q modal=%v", shell.typed(), state.modal)
 	}
+	// The stale anchor from the blocked first line cannot prove the rm draft:
+	// the review holds the Enter again as unreviewable and refuses every
+	// confirmation, so nothing reaches the shell without a fresh draft.
+	pending := state.commandSafety.pending
+	if pending.rule != "unreviewable" || !pending.noSend || pending.preview != "" {
+		t.Fatalf("unprovable retry offered a review it cannot vouch for: rule=%q noSend=%v preview=%q", pending.rule, pending.noSend, pending.preview)
+	}
 	state.confirmCommandSafety(hitSafetySend)
-	if got := shell.typed(); got != before+"\r" {
-		t.Fatalf("confirm did not send unchanged Enter: %q", got)
+	if shell.typed() != before {
+		t.Fatalf("unreviewable retry confirmation sent: %q", shell.typed())
+	}
+	state.confirmCommandSafety(hitSafetyClose)
+	if state.modal != modalNone || shell.typed() != before {
+		t.Fatalf("close left state behind: modal=%v wire=%q", state.modal, shell.typed())
 	}
 }
