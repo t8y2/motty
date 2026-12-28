@@ -63,6 +63,24 @@ type agentTransferRoot struct {
 	resolved   string
 }
 
+// Keep the backend and CLI error text stable. The settings form can render
+// these two application-defined validation reasons in its selected language.
+type transferRootProblem string
+
+const (
+	transferRootNotAbsolute  transferRootProblem = "transfer root must be absolute"
+	transferRootNotDirectory transferRootProblem = "transfer root is not a directory"
+)
+
+type transferRootValidationError struct {
+	reason transferRootProblem
+	path   string
+}
+
+func (err *transferRootValidationError) Error() string {
+	return fmt.Sprintf("%s: %s", err.reason, err.path)
+}
+
 // expandTransferRoot gives settings and the running services the same local
 // path, without changing the spelling stored in the settings database.
 func expandTransferRoot(root string) (string, error) {
@@ -74,7 +92,7 @@ func expandTransferRoot(root string) (string, error) {
 		root = filepath.Join(home, root[1:])
 	}
 	if !filepath.IsAbs(root) {
-		return "", fmt.Errorf("transfer root must be absolute: %s", root)
+		return "", &transferRootValidationError{reason: transferRootNotAbsolute, path: root}
 	}
 	return root, nil
 }
@@ -95,7 +113,7 @@ func validateTransferRoots(roots []string) ([]agentTransferRoot, error) {
 			return nil, err
 		}
 		if !info.IsDir() {
-			return nil, fmt.Errorf("transfer root is not a directory: %s", root)
+			return nil, &transferRootValidationError{reason: transferRootNotDirectory, path: root}
 		}
 		validated = append(validated, agentTransferRoot{configured: filepath.Clean(root), resolved: filepath.Clean(resolved)})
 	}

@@ -2618,6 +2618,8 @@ var englishAISettings = AISettingsMessages{
 	MCPTransferDirectoryChoose: "Choose folder",
 	TransferPathEnter:          "Enter path",
 	TransferPathDesc:           "Enter an absolute path or use ~ for home, as in ~/Downloads.",
+	TransferPathAbsoluteFmt:    "transfer root must be absolute: %s",
+	TransferPathNotDirFmt:      "transfer root is not a directory: %s",
 	TransferPathChanged:        "The transfer directory changed while it was being edited. Try again.",
 	TransferPathDuplicate:      "This folder is already in the list. Choose a different folder.",
 }

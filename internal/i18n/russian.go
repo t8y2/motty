@@ -1476,6 +1476,8 @@ var russianMessages = Messages{
 		MCPTransferDirectoryChoose:      "Выбрать папку",
 		TransferPathEnter:               "Ввести путь",
 		TransferPathDesc:                "Введите абсолютный путь или путь относительно домашней папки, например ~/Downloads.",
+		TransferPathAbsoluteFmt:         "Путь к папке для передачи файлов должен быть абсолютным: %s",
+		TransferPathNotDirFmt:           "Указанный путь ведёт не к папке: %s",
 		TransferPathChanged:             "Папка для передачи изменилась во время редактирования. Повторите попытку.",
 		TransferPathDuplicate:           "Эта папка уже есть в списке. Выберите другую папку.",
 		MCPModeAllowAll:                 "Разрешить всё",

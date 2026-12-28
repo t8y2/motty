@@ -2618,6 +2618,8 @@ var chineseAISettings = AISettingsMessages{
 	MCPTransferDirectoryChoose: "选择文件夹",
 	TransferPathEnter:          "输入路径",
 	TransferPathDesc:           "请输入绝对路径，或输入主目录下的路径，例如 ~/Downloads。",
+	TransferPathAbsoluteFmt:    "传输文件夹必须使用绝对路径：%s",
+	TransferPathNotDirFmt:      "传输路径不是文件夹：%s",
 	TransferPathChanged:        "传输目录在编辑期间发生变化，请重试。",
 	TransferPathDuplicate:      "此文件夹已在列表中，请选择其他文件夹。",
 }

@@ -2618,6 +2618,8 @@ var traditionalAISettings = AISettingsMessages{
 	MCPTransferDirectoryChoose: "選擇資料夾",
 	TransferPathEnter:          "輸入路徑",
 	TransferPathDesc:           "請輸入絕對路徑，或輸入主目錄下的路徑，例如 ~/Downloads。",
+	TransferPathAbsoluteFmt:    "傳輸資料夾必須使用絕對路徑：%s",
+	TransferPathNotDirFmt:      "傳輸路徑不是資料夾：%s",
 	TransferPathChanged:        "傳輸目錄在編輯期間發生變化，請重試。",
 	TransferPathDuplicate:      "此資料夾已在清單中，請選擇其他資料夾。",
 }
