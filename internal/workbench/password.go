@@ -419,7 +419,7 @@ func (state *State) submitPassword() {
 // passwordCredentialCandidates 返回排序后的共享凭证列表：匹配当前连接用户名或未指定
 // 用户名的凭证排在前面，其余凭证排在后面，全部展示供用户选择。
 func (state *State) passwordCredentialCandidates(session *Session) []credential {
-	if len(state.credentials) == 0 {
+	if len(state.credentials) == 0 || (session != nil && state.bitwardenAuth(session)) {
 		return nil
 	}
 	user := ""
@@ -515,6 +515,9 @@ func (state *State) updatePasswordCanSave(session *Session) {
 // clickPasswordCredential 处理连接密码弹窗中共享凭证下拉选择器的点击事件。
 func (state *State) clickPasswordCredential(id gfx.ID) bool {
 	session := state.promptSession()
+	if session != nil && state.bitwardenAuth(session) {
+		return false
+	}
 	previous := state.passwordCredential
 	switch {
 	case id == hitPasswordCredential, id == hitPasswordCredentialValue:

@@ -32,11 +32,14 @@ const bitwardenTimeout = 20 * time.Second
 // its prompts wait for. The window thread owns it; a worker's result arrives
 // through aiPost.
 type bitwardenState struct {
-	session     string
-	envRead     bool
-	unlockBusy  bool
-	unlockError string
-	lookups     map[uint32]*bitwardenLookup
+	session        string
+	envRead        bool
+	unlockBusy     bool
+	unlockError    string
+	unlockCancel   context.CancelFunc
+	unlockSession  uint32
+	unlockFormOpen bool
+	lookups        map[uint32]*bitwardenLookup
 }
 
 // bitwardenLookup is one background `bw list items` call for a session prompt.
@@ -45,6 +48,7 @@ type bitwardenLookup struct {
 	done     bool
 	password string
 	err      error
+	cancel   context.CancelFunc
 }
 
 // bitwardenURI is one URI as a vault item reports it.
@@ -249,13 +253,16 @@ func (state *State) startBitwardenLookup(session *Session) {
 	if state.bitwarden.lookups == nil {
 		state.bitwarden.lookups = make(map[uint32]*bitwardenLookup)
 	}
-	lookup := &bitwardenLookup{prompt: session.prompt}
+	if old := state.bitwarden.lookups[session.ID]; old != nil && old.cancel != nil {
+		old.cancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bitwardenTimeout)
+	lookup := &bitwardenLookup{prompt: session.prompt, cancel: cancel}
 	state.bitwarden.lookups[session.ID] = lookup
 	host, user := session.endpoint.Host, session.endpoint.User
 	key := state.bitwardenSessionKey()
 	id := session.ID
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), bitwardenTimeout)
 		defer cancel()
 		raw, err := bitwardenListItems(ctx, key)
 		state.aiPost(func(state *State) {
@@ -265,9 +272,20 @@ func (state *State) startBitwardenLookup(session *Session) {
 }
 
 // finishBitwardenLookup applies a background lookup's result on the window
-// thread. A lookup its prompt no longer waits for is dropped.
+// thread. A lookup its prompt no longer waits for is dropped: a cancelled
+// connection, a newer prompt or a newer lookup makes the old result stale.
 func (state *State) finishBitwardenLookup(id uint32, lookup *bitwardenLookup, raw []byte, err error, host, user string) {
 	if state.bitwarden.lookups[id] != lookup || lookup.done {
+		return
+	}
+	if lookup.cancel != nil {
+		lookup.cancel()
+		lookup.cancel = nil
+	}
+	session := state.bitwardenSessionByID(id)
+	if session == nil || lookup.prompt != session.prompt || promptKey(session.phase, session.prompt) == 0 ||
+		session.answered == promptKey(session.phase, session.prompt) {
+		delete(state.bitwarden.lookups, id)
 		return
 	}
 	lookup.done = true
@@ -277,6 +295,28 @@ func (state *State) finishBitwardenLookup(id uint32, lookup *bitwardenLookup, ra
 		lookup.password, lookup.err = state.bitwardenPasswordFromList(raw, host, user)
 	}
 	state.showNextPrompt()
+}
+
+// bitwardenSessionByID finds the connection session a posted result is for.
+func (state *State) bitwardenSessionByID(id uint32) *Session {
+	for session := range state.connectionSessions() {
+		if session.ID == id {
+			return session
+		}
+	}
+	return nil
+}
+
+// stopBitwardenLookup cancels and forgets the lookup of a session whose
+// connection is gone or whose prompt was abandoned.
+func (state *State) stopBitwardenLookup(id uint32) {
+	if lookup := state.bitwarden.lookups[id]; lookup != nil {
+		if lookup.cancel != nil {
+			lookup.cancel()
+			lookup.cancel = nil
+		}
+		delete(state.bitwarden.lookups, id)
+	}
 }
 
 // bitwardenAuth reports whether the host entry that governs the endpoint being
@@ -331,15 +371,21 @@ func (state *State) bitwardenUnlockError(err error) string {
 // startBitwardenUnlock runs `bw unlock` on a goroutine and returns at once.
 // The result comes back through aiPost, where the session key is put in State
 // (never os.Setenv) and the waiting connection continues.
-func (state *State) startBitwardenUnlock(masterPassword string) {
+func (state *State) startBitwardenUnlock(session *Session, masterPassword string) {
 	state.bitwarden.unlockBusy = true
 	state.bitwarden.unlockError = ""
+	if session != nil {
+		state.bitwarden.unlockSession = session.ID
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bitwardenTimeout)
+	state.bitwarden.unlockCancel = cancel
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), bitwardenTimeout)
 		defer cancel()
 		session, err := bitwardenUnlockCLI(ctx, masterPassword)
 		state.aiPost(func(state *State) {
+			state.bitwarden.unlockCancel = nil
 			state.bitwarden.unlockBusy = false
+			state.bitwarden.unlockSession = 0
 			if err != nil {
 				state.bitwarden.unlockError = state.bitwardenUnlockError(err)
 				state.showNextPrompt()
@@ -349,6 +395,17 @@ func (state *State) startBitwardenUnlock(masterPassword string) {
 			state.showNextPrompt()
 		})
 	}()
+}
+
+// stopBitwardenUnlock cancels an unlock in flight when its prompt or
+// connection is gone.
+func (state *State) stopBitwardenUnlock() {
+	if state.bitwarden.unlockCancel != nil {
+		state.bitwarden.unlockCancel()
+		state.bitwarden.unlockCancel = nil
+	}
+	state.bitwarden.unlockBusy = false
+	state.bitwarden.unlockSession = 0
 }
 
 // openBitwardenUnlockForm asks for the Bitwarden master password when a host
@@ -364,6 +421,7 @@ func (state *State) openBitwardenUnlockForm(session *Session) *formDialog {
 		description: state.messages.BitwardenUnlockDescription,
 		submit:      state.messages.BitwardenUnlockSubmit,
 		cancel: func(state *State) {
+			state.stopBitwardenLookup(session.ID)
 			if session != nil && session.conn != nil {
 				session.conn.Cancel()
 				state.answered(session)
@@ -376,10 +434,11 @@ func (state *State) openBitwardenUnlockForm(session *Session) *formDialog {
 			if password == "" {
 				return state.messages.BitwardenUnlockRequired
 			}
-			state.startBitwardenUnlock(password)
+			state.startBitwardenUnlock(session, password)
 			return ""
 		},
 	}, formField{label: state.messages.FieldPassword, secure: true})
 	form.dialogError = message
+	state.bitwarden.unlockFormOpen = true
 	return form
 }

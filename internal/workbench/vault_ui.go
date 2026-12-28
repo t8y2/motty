@@ -506,6 +506,9 @@ func (state *State) stageSecret(session *Session, name, value string) {
 
 // stageCredentialBinding 暂存待绑定到主机的共享凭证，待服务器认证通过后正式生效。
 func (state *State) stageCredentialBinding(session *Session, hostID uint32, credID string) {
+	if session != nil && state.bitwardenAuth(session) {
+		return // a Bitwarden host never binds a Motty credential
+	}
 	if isRedirectedAccountQuestion(session) {
 		return // nothing to bind, and the host's own staged password stays
 	}

@@ -5144,6 +5144,11 @@ func (state *State) declarePasswordBody() {
 	state.chrome.passwordSave = ui.Box{}
 	passwordIndex := state.passwordBaseIndex
 	hasCredentials := len(state.credentials) > 0
+	if session := state.promptSession(); session != nil && state.bitwardenAuth(session) {
+		// A Bitwarden host's password comes from Bitwarden: no shared
+		// credential source may bind to this endpoint.
+		hasCredentials = false
+	}
 	column := ui.Column().Fill().PadSides(2, passwordBodyInset/2, 0, passwordBodyInset/2)
 	column.Children(func() {
 		for index, question := range state.passwordQuestions {

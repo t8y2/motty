@@ -265,6 +265,7 @@ func TestBitwardenFallbackPasswordDialogCannotSave(t *testing.T) {
 	state := newTestState(t, options)
 	setBitwardenTestHost(t, state)
 	state.bitwarden.session = "test-session"
+	state.credentials = append(state.credentials, credential{ID: "shared", Name: "Shared"})
 	original := bitwardenListItems
 	t.Cleanup(func() { bitwardenListItems = original })
 	bitwardenListItems = func(context.Context, string) ([]byte, error) { return []byte(`[]`), nil }
@@ -281,6 +282,9 @@ func TestBitwardenFallbackPasswordDialogCannotSave(t *testing.T) {
 	if state.secrets.canSave || state.secrets.save {
 		t.Fatalf("the fallback password dialog offers to save: canSave=%v save=%v", state.secrets.canSave, state.secrets.save)
 	}
+	if got := state.passwordCredentialCandidates(&state.sessions[0]); len(got) != 0 {
+		t.Fatalf("the fallback password dialog offers shared credentials: %v", got)
+	}
 }
 
 func TestBitwardenUnlockKeepsSessionInState(t *testing.T) {
@@ -295,7 +299,7 @@ func TestBitwardenUnlockKeepsSessionInState(t *testing.T) {
 		}
 		return "unlocked-key", nil
 	}
-	state.startBitwardenUnlock("master")
+	state.startBitwardenUnlock(&Session{ID: 1}, "master")
 	if !state.bitwarden.unlockBusy {
 		t.Fatal("the unlock did not start")
 	}
@@ -312,5 +316,64 @@ func TestBitwardenUnlockKeepsSessionInState(t *testing.T) {
 	}
 	if got := os.Getenv("BW_SESSION"); got != "inherited" {
 		t.Fatalf("BW_SESSION in the process environment = %q, want it unchanged", got)
+	}
+}
+
+func TestBitwardenDisconnectDismissesUnlockForm(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	setBitwardenTestHost(t, state)
+	state.bitwarden.envRead = true
+	state.bitwarden.session = ""
+	fake := connect(t, state, world)
+	askForPassword(state, fake, 1)
+	if state.modal != modalForm || !state.bitwarden.unlockFormOpen {
+		t.Fatalf("modal %d, unlock form open %v", state.modal, state.bitwarden.unlockFormOpen)
+	}
+	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseClosed })
+	state.Wake()
+	if state.modal != modalNone || state.bitwarden.unlockFormOpen {
+		t.Fatalf("after disconnect: modal %d, unlock form open %v", state.modal, state.bitwarden.unlockFormOpen)
+	}
+}
+
+func TestBitwardenDisconnectCancelsLookupAndIgnoresIt(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	setBitwardenTestHost(t, state)
+	state.bitwarden.session = "test-session"
+
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	original := bitwardenListItems
+	t.Cleanup(func() { bitwardenListItems = original })
+	bitwardenListItems = func(ctx context.Context, session string) ([]byte, error) {
+		close(started)
+		<-ctx.Done()
+		close(canceled)
+		return nil, ctx.Err()
+	}
+
+	fake := connect(t, state, world)
+	askForPassword(state, fake, 1)
+	<-started
+	fake.set(func(s *sshconn.Status) { s.Phase = sshconn.PhaseClosed })
+	state.Wake()
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the lookup was not cancelled by the disconnect")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(state.bitwarden.lookups) != 0 {
+		state.drainAI()
+		if time.Now().After(deadline) {
+			t.Fatal("the lookup was not forgotten")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	state.drainAI()
+	if len(fake.passwords) != 0 {
+		t.Fatalf("a stale lookup sent passwords after the disconnect: %v", fake.passwords)
 	}
 }

@@ -1723,6 +1723,10 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
 		session.passwordSaveChoice = passwordSaveChoice{}
 		session.forgetTypedPassword()
+		state.stopBitwardenLookup(session.ID)
+		if state.bitwarden.unlockSession == session.ID {
+			state.stopBitwardenUnlock()
+		}
 		state.stopSessionForwards(session.ID, true)
 		state.closeCompletionPath(session)
 		state.closeSFTP(session)
@@ -1743,6 +1747,10 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 		session.pendingCredentialHostID, session.pendingCredentialID = 0, ""
 		session.passwordSaveChoice = passwordSaveChoice{}
 		session.forgetTypedPassword()
+		state.stopBitwardenLookup(session.ID)
+		if state.bitwarden.unlockSession == session.ID {
+			state.stopBitwardenUnlock()
+		}
 		state.stopSessionForwards(session.ID, true)
 		state.closeCompletionPath(session)
 		state.closeSFTP(session)
@@ -1777,7 +1785,9 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 	state.describe(session)
 
 	// A prompt that can no longer be answered must not stay on screen.
-	if state.modalSession == session.ID && (state.modal == modalHostKey || state.modal == modalKeyPassphrase || state.modal == modalPassword) &&
+	if state.modalSession == session.ID &&
+		(state.modal == modalHostKey || state.modal == modalKeyPassphrase || state.modal == modalPassword ||
+			(state.modal == modalForm && state.bitwarden.unlockFormOpen)) &&
 		status.Phase != sshconn.PhaseHostKeyPrompt && status.Phase != sshconn.PhaseKeyPassphrasePrompt && status.Phase != sshconn.PhasePasswordPrompt {
 		state.closeModal()
 	}
@@ -2393,6 +2403,10 @@ func (state *State) closeModal() {
 	state.secrets.unlock = text.Editor{}
 	state.secrets.dialogError = ""
 	state.form = formDialog{}
+	if state.bitwarden.unlockFormOpen {
+		state.bitwarden.unlockFormOpen = false
+		state.bitwarden.unlockError = ""
+	}
 	state.closeAsked = false
 	state.showNextTriggerAlert()
 }
