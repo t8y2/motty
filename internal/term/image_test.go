@@ -84,6 +84,46 @@ func TestKittyLowercaseDeleteRetainsDataAndContinuationRejectsConflicts(t *testi
 	}
 }
 
+func TestKittyDeleteByImageAndPlacementID(t *testing.T) {
+	terminal := New(10, 4, 10)
+	raw := base64.StdEncoding.EncodeToString([]byte{255, 0, 0})
+	feed(terminal, "\x1b_Ga=t,f=24,s=1,v=1,i=21,q=2;"+raw+"\x1b\\")
+	feed(terminal, "\x1b_Ga=t,f=24,s=1,v=1,i=22,q=2;"+raw+"\x1b\\")
+	feed(terminal, "\x1b_Ga=p,i=21,p=1,q=2\x1b\\")
+	feed(terminal, "\x1b_Ga=p,i=21,p=2,q=2\x1b\\")
+	feed(terminal, "\x1b_Ga=p,i=21,p=3,q=2\x1b\\")
+	feed(terminal, "\x1b_Ga=p,i=22,p=1,q=2\x1b\\")
+	terminal.WaitImages()
+
+	// d=i with p deletes only that placement of that image and retains data.
+	feed(terminal, "\x1b_Ga=d,d=i,i=21,p=1,q=2\x1b\\")
+	terminal.WaitImages()
+	if len(terminal.Images()) != 3 || terminal.findKittyImage(21) == nil || terminal.findKittyImage(22) == nil {
+		t.Fatalf("after d=i,i=21,p=1: placements=%+v", terminal.Images())
+	}
+
+	// d=I with p deletes only that placement and retains data while others exist.
+	feed(terminal, "\x1b_Ga=d,d=I,i=21,p=2,q=2\x1b\\")
+	terminal.WaitImages()
+	if len(terminal.Images()) != 2 || terminal.findKittyImage(21) == nil {
+		t.Fatalf("after d=I,i=21,p=2: placements=%+v, img21=%v", terminal.Images(), terminal.findKittyImage(21))
+	}
+
+	// d=I with non-matching p keeps remaining placement and data.
+	feed(terminal, "\x1b_Ga=d,d=I,i=21,p=99,q=2\x1b\\")
+	terminal.WaitImages()
+	if len(terminal.Images()) != 2 || terminal.findKittyImage(21) == nil {
+		t.Fatalf("after d=I,i=21,p=99: placements=%+v, img21=%v", terminal.Images(), terminal.findKittyImage(21))
+	}
+
+	// d=I with the last placement frees the image data, leaving other images untouched.
+	feed(terminal, "\x1b_Ga=d,d=I,i=21,p=3,q=2\x1b\\")
+	terminal.WaitImages()
+	if len(terminal.Images()) != 1 || terminal.findKittyImage(21) != nil || terminal.findKittyImage(22) == nil {
+		t.Fatalf("after d=I,i=21,p=3: placements=%+v, img21=%v, img22=%v", terminal.Images(), terminal.findKittyImage(21), terminal.findKittyImage(22))
+	}
+}
+
 func TestKittyCompressedTransmissionAndQuietReplyPolicy(t *testing.T) {
 	raw := []byte{10, 20, 30}
 	var compressed bytes.Buffer
