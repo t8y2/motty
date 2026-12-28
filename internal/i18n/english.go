@@ -4278,6 +4278,8 @@ var englishTools = ToolsMessages{
 	ShareTabs:                         "Automatically reuse SSH connections for new sessions",
 	ShareTabsNote:                     "If hosts A and B have matching connection settings and both enable this option, a new session for B reuses A’s open SSH connection and runs B’s login command without another sign-in. Their login commands can differ. This option does not affect Duplicate Current Terminal. Leave it off if your bastion binds each connection to a specific target.",
 	AgentForward:                      "Forward ssh-agent",
+	InteractiveSFTP:                   "Allow SFTP",
+	InteractiveSFTPNote:               "Opening files manually adds a channel to this connection. Single-channel gateways may disconnect.",
 	InteractiveOnly:                   "Interactive session only (no background probes)",
 	DeviceConsole:                     "Network device CLI (switch, router; no shell)",
 	AgentAccess:                       "Allow MCP agents to connect to this host",

@@ -4277,6 +4277,8 @@ var traditionalTools = ToolsMessages{
 	ShareTabs:                         "建立工作階段時自動重用 SSH 連線",
 	ShareTabsNote:                     "當主機 A 和 B 的連線設定相同（登入後指令可以不同）且均開啟此選項時，若 A 已連線，建立 B 的工作階段時會自動重用 A 的 SSH 連線，並執行 B 的登入後指令，避免重複驗證。複製目前終端機不受此選項影響。若堡壘機會將連線綁定到指定目標主機，請保持關閉。",
 	AgentForward:                      "轉發 ssh-agent",
+	InteractiveSFTP:                   "允許 SFTP",
+	InteractiveSFTPNote:               "手動開啟檔案時會在目前的連線上新增通道。只支援單通道的堡壘機可能會中斷連線。",
 	InteractiveOnly:                   "僅互動工作階段(不傳送背景探測指令)",
 	DeviceConsole:                     "網路設備命令列(交換器、路由器等,沒有 shell)",
 	AgentAccess:                       "允許 MCP 代理主動連線至此主機",

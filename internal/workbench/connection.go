@@ -202,6 +202,11 @@ func openRemoteFilesContext(ctx context.Context, conn Connection, mode transferM
 		}
 		return conn.OpenSFTP()
 	}
+	// The explicit subsystem exception overrides the host's normal transfer
+	// preference. Preserve the SFTP error even when the server refuses it.
+	if policy, ok := conn.(interface{ InteractiveSFTP() bool }); ok && policy.InteractiveSFTP() {
+		return openSFTP()
+	}
 	scp, canSCP := conn.(scpOpener)
 	switch mode {
 	case transferSCP:
@@ -1198,6 +1203,7 @@ func (session *Session) inheritDialedSSHPolicy(source *Session) {
 	session.authentication = source.authentication
 	session.jumpPath, session.jumpPolicies = source.jumpPath, slices.Clone(source.jumpPolicies)
 	session.proxyRoute = source.proxyRoute
+	session.interactiveSFTP = source.interactiveSFTP
 	session.interactiveOnly, session.deviceConsole = source.interactiveOnly, source.deviceConsole
 }
 
@@ -1221,6 +1227,7 @@ func (state *State) sshConfigFor(session *Session, host Host) (config sshconn.Co
 	// transport will: a later host edit, or another host at the same address,
 	// must not describe this dial after the fact.
 	session.authentication = config.Authentication[sshconn.Endpoint{Host: config.Host, Port: config.Port, User: config.User}]
+	session.interactiveSFTP = config.InteractiveSFTP
 	session.interactiveOnly, session.deviceConsole = config.InteractiveOnly, config.DeviceConsole
 	return config, valid
 }
@@ -1292,7 +1299,7 @@ func (session *Session) sameSSHPolicy(other *Session) bool {
 		other.dialedAlgoMode == session.dialedAlgoMode && other.dialedAlgoList == session.dialedAlgoList &&
 		other.dialedHostAuth == session.dialedHostAuth && other.dialedHostIdentity == session.dialedHostIdentity &&
 		other.dialedHostCredential == session.dialedHostCredential && other.dialedHostIdentitiesOnly == session.dialedHostIdentitiesOnly &&
-		other.interactiveOnly == session.interactiveOnly && other.deviceConsole == session.deviceConsole &&
+		other.interactiveOnly == session.interactiveOnly && other.interactiveSFTP == session.interactiveSFTP && other.deviceConsole == session.deviceConsole &&
 		other.sshOptions.Equal(session.sshOptions) && other.authentication.Equal(session.authentication)
 }
 

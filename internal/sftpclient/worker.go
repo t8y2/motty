@@ -2499,6 +2499,9 @@ func (worker *Worker) Accounts() IDNames {
 // numeric ids keep working. A listing that was given up halfway through leaves
 // the reading to the next one.
 func (worker *Worker) idNames(ctx context.Context, client Remote) IDNames {
+	if numericOwnersOnly(client) {
+		return IDNames{}
+	}
 	worker.mu.Lock()
 	tried, ids := worker.idsTried, worker.ids
 	worker.mu.Unlock()

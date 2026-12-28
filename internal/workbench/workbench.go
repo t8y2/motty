@@ -3760,6 +3760,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		}
 		if parsed.interactiveOnly {
 			chosen.InteractiveOnly = true
+			chosen.InteractiveSFTP = parsed.interactiveSFTP && !chosen.DeviceConsole
 		}
 		if parsed.idleKeepAlive > 0 {
 			chosen.IdleKeepAlive = parsed.idleKeepAlive
@@ -3805,7 +3806,7 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		Protocol: parsed.protocol, Terminal: parsed.terminal, ViaSSH: parsed.viaSSH,
 		AlternateShell: parsed.alternateShell,
 		DesktopWidth:   parsed.desktopSize.width, DesktopHeight: parsed.desktopSize.height,
-		InteractiveOnly: parsed.interactiveOnly, FTPMode: parsed.ftpMode, quickConnect: parsed.quickConnect,
+		InteractiveOnly: parsed.interactiveOnly, InteractiveSFTP: parsed.interactiveSFTP, FTPMode: parsed.ftpMode, quickConnect: parsed.quickConnect,
 	}
 	state.setLinkPassword(&adhoc, parsed.password)
 	adhoc.applyNewHostDefaults()
@@ -4936,7 +4937,7 @@ func (state *State) openHostSession(host Host) *Session {
 			// policy it dialed with, even after the saved host has been edited.
 			algoMode, algoList := host.savedAlgo()
 			if (host.isSSH() && host.ID != localHostID || host.isDesktop()) && (session.dialedAlgoMode != algoMode || session.dialedAlgoList != algoList ||
-				(host.isSSH() && (session.interactiveOnly != host.InteractiveOnly || session.deviceConsole != host.DeviceConsole)) ||
+				(host.isSSH() && (session.interactiveOnly != host.InteractiveOnly || session.interactiveSFTP != host.InteractiveSFTP || session.deviceConsole != host.DeviceConsole)) ||
 				!session.reuseOptions.Equal(host.SSHOptions) ||
 				session.dialedHostAuth != host.Auth ||
 				session.dialedHostIdentity != host.Identity ||

@@ -1663,6 +1663,8 @@ type ToolsMessages struct {
 	ShareTabsNote                     string
 	AgentForward                      string
 	InteractiveOnly                   string
+	InteractiveSFTP                   string
+	InteractiveSFTPNote               string
 	DeviceConsole                     string
 	AgentAccess                       string
 	AgentAccessNote                   string

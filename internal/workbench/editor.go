@@ -138,6 +138,7 @@ type hostEditor struct {
 	// interactiveOnly is the host's "Interactive session only" switch: it keeps
 	// the connection to the pty and shell a gateway permits.
 	interactiveOnly bool
+	interactiveSFTP bool
 	// deviceConsole is the host's "Network device CLI" switch. It implies the
 	// interactive session only, whose switch then shows checked and inert.
 	deviceConsole bool
@@ -619,6 +620,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.agentForward = host.AgentForward
 	editor.shareTabs = host.ShareTabs
 	editor.interactiveOnly = host.InteractiveOnly
+	editor.interactiveSFTP = host.InteractiveSFTP
 	editor.deviceConsole = host.DeviceConsole
 	editor.noHistory = host.NoHistory
 	editor.noShellIntegration = host.NoShellIntegration
@@ -845,6 +847,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.AgentForward = editor.agentForward
 		host.ShareTabs = editor.shareTabs && !editor.bootTerminal()
 		host.InteractiveOnly = editor.interactiveOnly
+		host.InteractiveSFTP = editor.interactiveOnly && !editor.deviceConsole && editor.interactiveSFTP
 		host.DeviceConsole = editor.deviceConsole
 		host.NoHistory = editor.noHistory
 		host.NoShellIntegration = editor.noShellIntegration
@@ -961,7 +964,7 @@ func (editor *hostEditor) reset() {
 	editor.shareTabs = false
 	editor.forwardX11, editor.agentForward, editor.noHistory, editor.autoRecord, editor.transfer = false, false, false, false, transferAuto
 	editor.sixelMode = hostSixelDefault
-	editor.interactiveOnly, editor.deviceConsole = false, false
+	editor.interactiveOnly, editor.deviceConsole, editor.interactiveSFTP = false, false, false
 	editor.agentAccess = false
 	editor.agentAccessChanged = false
 	editor.proxy, editor.proxyPassword = nil, ""

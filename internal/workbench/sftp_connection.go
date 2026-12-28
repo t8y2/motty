@@ -137,7 +137,7 @@ func needsSeparateFileConnection(result sftpclient.Result) bool {
 // reports that the error was handled; the listing is asked for again once that
 // connection is up.
 func (state *State) separateFileConnection(session *Session, view *sftpView, result sftpclient.Result) bool {
-	if !needsSeparateFileConnection(result) {
+	if session.interactiveSFTP || session.host.InteractiveSFTP || !needsSeparateFileConnection(result) {
 		return false
 	}
 	if tab := view.paneTab; tab != nil && tab.ownsConnection && session.shared &&

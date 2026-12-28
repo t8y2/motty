@@ -74,6 +74,8 @@ var (
 	hitDialogAgentForward         = tree.ID(hostProtocolUiHits, "dialog-agent-forward")
 	hitDialogShareTabs            = tree.ID(hostProtocolUiHits, "dialog-share-tabs")
 	hitDialogShareTabsHelp        = tree.ID(hostProtocolUiHits, "dialog-share-tabs-help")
+	hitDialogInteractiveSFTP      = tree.ID(hostProtocolUiHits, "dialog-interactive-sftp")
+	hitDialogInteractiveSFTPHelp  = tree.ID(hostProtocolUiHits, "dialog-interactive-sftp-help")
 	hitDialogInteractiveOnly      = tree.ID(hostProtocolUiHits, "dialog-interactive-only")
 	hitDialogDeviceConsole        = tree.ID(hostProtocolUiHits, "dialog-device-console")
 	hitDialogNoHistory            = tree.ID(hostProtocolUiHits, "dialog-no-history")
@@ -946,8 +948,12 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.sshOverrides.agentForwardValue = editor.agentForward
 	case id == hitDialogInteractiveOnly:
 		editor.interactiveOnly = !editor.interactiveOnly
+		editor.interactiveSFTP = false
+	case id == hitDialogInteractiveSFTP && editor.interactiveOnly && !editor.deviceConsole:
+		editor.interactiveSFTP = !editor.interactiveSFTP
 	case id == hitDialogDeviceConsole:
 		editor.deviceConsole = !editor.deviceConsole
+		editor.interactiveSFTP = false
 	case id == hitDialogIdentitiesOnly:
 		editor.identitiesOnly = !editor.identitiesOnly
 	case id == hitDialogNoHistory:
@@ -1113,6 +1119,9 @@ func (state *State) sshSwitchRowsHeight() float32 {
 	height := float32(groupHeadingHeight + (4 + 20) + 4*(12+20) + groupHeadingHeight + (4 + 20) + 16)
 	if !state.editor.bootTerminal() {
 		height += 12 + 20
+	}
+	if state.editor.interactiveOnly && !state.editor.deviceConsole {
+		height += 12 + dialogCheckHeight
 	}
 	if state.editor.auth == authAutomatic {
 		height += 12 + 20
@@ -1309,7 +1318,7 @@ type hostVNCRowsBody struct {
 // hostAlgoRowsBody is where the SSH algorithm rows put each control.
 type hostAlgoRowsBody struct {
 	algo, custom, login, loginPrompt, loginPolicy, loginPassword, backspace ui.Box
-	identitiesOnlyHelp, agentHelp, shareTabsHelp                            ui.Box
+	identitiesOnlyHelp, agentHelp, shareTabsHelp, interactiveSFTPHelp       ui.Box
 }
 
 type hostOTPRowsBody struct {
@@ -1329,6 +1338,9 @@ func (state *State) paintAlgorithmRows(canvas *gfx.Canvas) {
 	}
 	if !form.algoBootTerminal {
 		state.paintHelpIcon(canvas, hitDialogShareTabsHelp, m.ShareTabsNote, b.shareTabsHelp.Rect())
+	}
+	if b.interactiveSFTPHelp.Valid() {
+		state.paintHelpIcon(canvas, hitDialogInteractiveSFTPHelp, m.InteractiveSFTPNote, b.interactiveSFTPHelp.Rect())
 	}
 	if form.algoAuthAutomatic {
 		state.paintHelpIcon(canvas, hitDialogIdentitiesOnlyHelp, m.IdentitiesOnlyNote, b.identitiesOnlyHelp.Rect())
@@ -1426,6 +1438,11 @@ func (state *State) declareHostAlgoRows() {
 			state.declareDialogCheckDisabled(hitDialogInteractiveOnly, m.InteractiveOnly, true, 12, 0)
 		} else {
 			state.declareDialogCheck(hitDialogInteractiveOnly, m.InteractiveOnly, editor.interactiveOnly, 12, 0)
+			if editor.interactiveOnly {
+				ui.Column().FillWidth().PadSides(0, 0, 0, 24).Children(func() {
+					_, b.interactiveSFTPHelp = state.declareDialogCheckHelp(hitDialogInteractiveSFTP, m.InteractiveSFTP, editor.interactiveSFTP, 12, 0)
+				})
+			}
 		}
 		state.declareDialogCheck(hitDialogDeviceConsole, m.DeviceConsole, editor.deviceConsole, 12, 0)
 		if form.algoAuthAutomatic {
