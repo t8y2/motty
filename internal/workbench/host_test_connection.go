@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -177,7 +178,13 @@ func (state *State) startHostTestWithUsername(user string) {
 		proxySecrets.name, proxySecrets.value = hostProxyPasswordSecret(draft.CatalogID, draft.Proxy), state.editor.proxyPassword
 	}
 	env.Passwords = proxySecrets
-	config, _, valid := state.hostCatalog.sshConfigFor(draft, draft, env)
+	// A copy tests the route it will save, but the target remains an unsaved
+	// draft. Never borrow the original host's ID or its catalog secrets.
+	catalog := state.hostCatalog
+	if route, ok := state.hostCopyRoute(draft); ok {
+		catalog.proxies = append(slices.Clip(catalog.proxies), route)
+	}
+	config, _, valid := catalog.sshConfigFor(draft, draft, env)
 	if !valid {
 		test.finish(hostTestFailed, m.HostTestBrokenRoute)
 		return
