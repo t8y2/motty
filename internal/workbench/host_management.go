@@ -512,7 +512,7 @@ func (state *State) submitHostDialog() {
 		return
 	}
 	commit := func() error {
-		return state.saveNewHostFromDialog(candidate, source, true)
+		return state.saveNewHostFromDialog(candidate, true)
 	}
 	var commitErr error
 	if len(changes) == 0 {
@@ -527,7 +527,7 @@ func (state *State) submitHostDialog() {
 		// A conflict and the other windows' reload must happen only after that
 		// call releases the lock, or they may try to read the vault recursively.
 		commit = func() error {
-			return state.saveNewHostFromDialog(candidate, source, false)
+			return state.saveNewHostFromDialog(candidate, false)
 		}
 		commitErr = vaultFile.ApplyWithCommit(changes, commit)
 		if commitErr != nil && errors.Is(commitErr, configstore.ErrConflict) {
@@ -553,11 +553,9 @@ func (state *State) submitHostDialog() {
 	state.dialogError = ""
 	if state.hostDialogMode == hostDialogCopy {
 		state.status = state.messages.HostCopied + host.Label
+		state.refreshProxies()
 	} else {
 		state.status = state.messages.StatusHostAdded + host.Label
-	}
-	if state.hostDialogMode == hostDialogCopy {
-		state.refreshProxies()
 	}
 	state.noteOTPCommit(host)
 	state.appendStatusNote(proxyNote)
@@ -599,7 +597,7 @@ func (err *hostConfigCommitError) Unwrap() error { return err.err }
 // UI state again if the store refuses it. The caller only closes the dialog
 // after this returns nil, so the list cannot claim a host that will disappear
 // at restart.
-func (state *State) saveNewHostFromDialog(candidate Host, source *Host, refreshConflict bool) error {
+func (state *State) saveNewHostFromDialog(candidate Host, refreshConflict bool) error {
 	previousNextHostID, previousSelection := state.nextHostID, state.selectedHostID
 	previousNextProxyID := state.nextProxyID
 	previousAgentMode := state.agentHostMode
@@ -613,14 +611,11 @@ func (state *State) saveNewHostFromDialog(candidate Host, source *Host, refreshC
 	state.hosts = append(state.hosts, candidate)
 	state.selectedHostID = candidate.ID
 	var copiedRouteID uint32
-	if source != nil && candidate.isRouteTarget() {
-		if route, ok := state.proxyRouteForTarget(source.ID); ok {
-			if jump, jumpOK := state.hostByID(route.JumpID); jumpOK && jump.isSSH() {
-				next := state.copyProxyRouteForTarget(route, candidate.ID)
-				state.proxies = append(state.proxies, next)
-				copiedRouteID = next.ID
-			}
-		}
+	if route, ok := state.hostCopyRoute(candidate); ok {
+		route.ID = max(state.nextProxyID, highestProxyNumber(state.proxies))
+		state.nextProxyID = route.ID + 1
+		state.proxies = append(state.proxies, route)
+		copiedRouteID = route.ID
 	}
 	rollback := func() {
 		state.agentHostMode = previousAgentMode

@@ -900,6 +900,90 @@ func TestCopyHostPreservesItsJumpRoute(t *testing.T) {
 	}
 }
 
+func TestCopyHostPreviewsAndTestsTheRouteItWillSave(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopped=%t", stopped), func(t *testing.T) {
+			world, options := newWorld(t)
+			state := newTestState(t, options)
+			source, jump, outer := state.hosts[0], state.hosts[1], state.hosts[2]
+			state.proxies = []proxyRecord{
+				{ID: 1, TargetID: source.ID, JumpID: jump.ID, Stopped: stopped, ViaShell: true, Relay: "ncat %h %p"},
+				{ID: 2, TargetID: jump.ID, JumpID: outer.ID},
+			}
+			state.nextProxyID = 3
+			state.refreshProxies()
+			state.openCopyHostID(source.ID)
+			state.editor.address = text.Editor{}
+			state.editor.address.Insert("copy.example.org")
+			want := fmt.Sprintf(state.messages.Tools.HostJumpDescriptionFmt, jump.Label)
+			if state.hostJumpDescription() != want || state.hostJumpConfigureEnabled() {
+				t.Fatalf("copy must preview %q without editing the original route", want)
+			}
+
+			state.Click(hitDialogTest)
+			if len(world.configs) != 1 || world.configs[0].Host != "copy.example.org" {
+				t.Fatalf("test did not dial the draft endpoint: %s", state.hostTest.message)
+			}
+			if state.hostTest.draft.ID != 0 || state.hostTest.draft.CatalogID != "" {
+				t.Fatal("test borrowed a saved host identity")
+			}
+			if state.nextProxyID != 3 || len(state.proxies) != 2 || len(state.hosts) != 3 {
+				t.Fatal("testing a copy changed the catalog")
+			}
+			tested := world.configs[0]
+			if stopped {
+				if len(tested.ProxyJumps) != 0 || len(tested.Relays) != 0 {
+					t.Fatal("a stopped route was used for the test")
+				}
+			} else {
+				if len(tested.ProxyJumps) != 2 || tested.ProxyJumps[0].Host != outer.Address || tested.ProxyJumps[1].Host != jump.Address {
+					t.Fatalf("test jumps = %v", tested.ProxyJumps)
+				}
+				target := sshconn.Endpoint{Host: tested.Host, User: tested.User, Port: tested.Port}
+				if tested.Relays[target].Command != "ncat %h %p" {
+					t.Fatal("missing shell relay for the draft endpoint")
+				}
+			}
+			state.Click(hitDialogSubmit)
+			if state.modal != modalNone || len(state.hosts) != 4 {
+				t.Fatalf("copy failed: %s", state.dialogError)
+			}
+			state.openHostSession(state.hosts[3])
+			if len(world.configs) != 2 || !slices.Equal(tested.ProxyJumps, world.configs[1].ProxyJumps) ||
+				!reflect.DeepEqual(tested.Relays, world.configs[1].Relays) {
+				t.Fatal("test and saved host used different routes")
+			}
+		})
+	}
+}
+
+func TestCopyHostDesktopRouteOwnsTheTunnelSwitch(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	source := addStreamHost(state, Host{Label: "Desktop", Address: "desktop.example.org", Protocol: protocolRDP})
+	jump := state.hosts[0]
+	state.proxies = []proxyRecord{{ID: 1, TargetID: source.ID, JumpID: jump.ID}}
+	state.refreshProxies()
+	state.openCopyHostID(source.ID)
+	if !state.desktopRouteConfigured() || state.hostJumpDescription() != fmt.Sprintf(state.messages.Tools.HostJumpDescriptionFmt, jump.Label) {
+		t.Fatal("desktop copy did not preview the inherited route")
+	}
+	state.Click(hitDialogViaSSH)
+	if state.editor.viaSSH {
+		t.Fatal("a routed desktop copy enabled the same-machine tunnel")
+	}
+	state.editor.setProtocol(protocolFTP)
+	if _, ok := state.hostCopyRoute(state.editor.host(0)); ok {
+		t.Fatal("switching to FTP kept a jump route")
+	}
+	state.editor.setProtocol(protocolVNC)
+	state.proxies = nil
+	state.refreshProxies()
+	state.Click(hitDialogViaSSH)
+	if state.desktopRouteConfigured() || !state.editor.viaSSH {
+		t.Fatal("a desktop without a route cannot enable its own tunnel")
+	}
+}
+
 func TestCopyHostPreservesJumpRouteAcrossCopyEntryPoints(t *testing.T) {
 	tests := []struct {
 		name  string

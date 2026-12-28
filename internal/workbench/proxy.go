@@ -487,21 +487,29 @@ func (state *State) proxyRouteForTarget(targetID uint32) (proxyRecord, bool) {
 	return proxyRecord{}, false
 }
 
-// copyProxyRouteForTarget returns an independent route for copied target,
-// keeping the source route's jump host, shell relay settings and pause state.
-// The copied route receives a fresh run-local ID and no derived paint fields.
-func (state *State) copyProxyRouteForTarget(route proxyRecord, targetID uint32) proxyRecord {
-	copied := route
-	copied.ID = max(state.nextProxyID, highestProxyNumber(state.proxies))
-	copied.TargetID = targetID
-	if !copied.ViaShell {
-		copied.Relay = ""
+// hostCopyRoute resolves the route a copy will inherit. It has no route ID
+// until saved and carries no reference to the original target or its UI state.
+func (state *State) hostCopyRoute(target Host) (proxyRecord, bool) {
+	if state.hostDialogMode != hostDialogCopy || !target.isRouteTarget() {
+		return proxyRecord{}, false
 	}
-	copied.label = ""
-	copied.cells = [4]string{}
-	copied.hops = nil
-	state.nextProxyID = copied.ID + 1
-	return copied
+	source, ok := state.hostByID(state.hostDialogID)
+	if !ok || !source.isRouteTarget() {
+		return proxyRecord{}, false
+	}
+	route, ok := state.proxyRouteForTarget(source.ID)
+	if !ok {
+		return proxyRecord{}, false
+	}
+	jump, ok := state.hostByID(route.JumpID)
+	if !ok || !jump.isSSH() {
+		return proxyRecord{}, false
+	}
+	copied := proxyRecord{TargetID: target.ID, JumpID: jump.ID, Stopped: route.Stopped, ViaShell: route.ViaShell}
+	if route.ViaShell {
+		copied.Relay = route.Relay
+	}
+	return copied, true
 }
 
 func (state *State) openEditProxy() {
