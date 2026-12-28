@@ -336,7 +336,10 @@ func (catalog *hostCatalog) authenticationFor(host Host) sshconn.Authentication 
 		return authentication
 	}
 	switch host.Auth {
-	case authPassword:
+	case authPassword, authBitwarden:
+		// Bitwarden authenticates with the same SSH methods as a password
+		// host; only where the password comes from differs, and that is
+		// resolved when the server asks for it (see autofill).
 		return sshconn.Authentication{
 			Methods:       sshconn.AuthKeyboardInteractive | sshconn.AuthPassword,
 			IdentityFiles: []string{},

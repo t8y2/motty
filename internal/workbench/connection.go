@@ -2169,8 +2169,13 @@ func (state *State) showNextPrompt() {
 			// field per question before autofill can answer a single one.
 			state.preparePassword(session)
 		}
-		if state.autofill(session) == autofillSent {
+		switch state.autofill(session) {
+		case autofillSent:
 			continue
+		case autofillUnlockPrompt:
+			// The Bitwarden unlock form is open; the prompt waits for it.
+			state.modalSession = session.ID
+			return
 		}
 		state.modalSession = session.ID
 		switch session.phase {

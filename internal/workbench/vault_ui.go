@@ -283,6 +283,9 @@ type autofillResult uint8
 const (
 	autofillNone autofillResult = iota
 	autofillSent
+	// autofillUnlockPrompt means the Bitwarden vault is locked and the unlock
+	// form has been opened; the connection waits for it.
+	autofillUnlockPrompt
 )
 
 type otpEndpoint struct {
@@ -335,6 +338,22 @@ func (state *State) autofill(session *Session) autofillResult {
 			name = ""
 		}
 		session.inheritedPasswordName, session.inheritedPassword = "", ""
+	}
+	if value == "" && kind == secretPassword && state.bitwardenAuth(session) {
+		// A Bitwarden host keeps no password in Motty's vault: read it from the
+		// Bitwarden vault for this endpoint. A failure opens the password
+		// dialog with the reason instead of a blank field.
+		password, err := state.bitwardenPassword(session.endpoint.Host, session.endpoint.User)
+		if err != nil {
+			if errors.Is(err, errBitwardenLocked) {
+				state.openBitwardenUnlockForm()
+				return autofillUnlockPrompt
+			}
+			state.passwordError = err.Error()
+			return autofillNone
+		}
+		value = password
+		name = ""
 	}
 	if value == "" {
 		vaultFile := state.secrets.vault
