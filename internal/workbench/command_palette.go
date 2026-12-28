@@ -671,6 +671,11 @@ func (palette *commandPalette) follow() {
 	}
 }
 
+// rowAtY includes the two pixels of hit area above each row.
+func (palette *commandPalette) rowAtY(y float32) int {
+	return int((y - palette.listRect.Y + palette.scroll + 2) / commandPaletteRowStep)
+}
+
 func (state *State) scrollCommandPalette(event gfx.ScrollEvent) gfx.EventResult {
 	state.refreshCommandPalette()
 	palette := &state.commandPalette
@@ -686,7 +691,7 @@ func (state *State) scrollCommandPalette(event gfx.ScrollEvent) gfx.EventResult 
 	// The new-tab picker keeps its selection while scrolling, like the font picker.
 	// Other palettes resolve the row at the pointer after moving content.
 	if !palette.connect && event.DeltaY != 0 && pointInRect(event.X, event.Y, palette.listRect) {
-		row := int((event.Y - palette.listRect.Y + palette.scroll + 2) / commandPaletteRowStep)
+		row := palette.rowAtY(event.Y)
 		if row >= 0 && row < len(palette.visible) && !palette.entries[palette.visible[row]].isLabel() {
 			palette.selected = row
 		}
@@ -794,26 +799,23 @@ func (state *State) executeCommandPalette(visible int) {
 }
 
 func (state *State) commandPalettePointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
-	if state.modal != modalCommandPalette {
+	if state.modal != modalCommandPalette || event.Kind != gfx.PointerMove {
 		return gfx.EventResult{}, false
 	}
 	palette := &state.commandPalette
-	// WindowConfig gives the page's controls, the sort switch, the list's own
-	// scrollbar and the dialog's backdrop and close button their presses first.
-	// The identities this file names by hand are the rows, so those presses
-	// reach the gesture below.
-	visible, ok := palette.rowIndex(event.Target)
+	row, ok := palette.rowIndex(event.Target)
 	if !ok {
+		// The pencil, shell arrow and shield own their clicks, but hovering
+		// them should still select the row behind them.
+		if !palette.connect || event.Captured || !connectPickerRowControl(event.Target) {
+			return gfx.EventResult{}, false
+		}
+		row = palette.rowAtY(event.Y)
+	}
+	if row < 0 || row >= len(palette.visible) || palette.entries[palette.visible[row]].isLabel() {
 		return gfx.EventResult{}, false
 	}
-	row := visible
-	if row >= len(palette.visible) {
-		return gfx.EventResult{}, false
-	}
-	if palette.entries[palette.visible[row]].isLabel() {
-		return gfx.EventResult{}, false
-	}
-	if event.Kind == gfx.PointerMove && palette.selected != row {
+	if palette.selected != row {
 		palette.selected = row
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
