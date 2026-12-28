@@ -59,7 +59,7 @@ func (state *State) declareProxmoxDialog() {
 				ui.After(func() { state.trustProxmox(generation) })
 			}
 		} else if p.editing && ui.Button(m.Test).Outline().Disabled(p.cancel != nil).Clicked() {
-			ui.After(func() { state.loadProxmox(p.form(), listProxmoxVMs) })
+			ui.After(func() { state.loadProxmox(p.form(), nil) })
 		}
 		if p.editing || p.deleting {
 			if ui.Button(state.messages.Cancel).Secondary().Clicked() {
@@ -163,7 +163,7 @@ func (state *State) declareProxmoxBrowser() {
 		ui.Row().Height(34).Items(ui.Center).FillWidth().Children(func() {
 			ui.Text(p.draft.User + " · " + m.Default + " · " + state.proxmoxProtocolLabel(p.draft.DefaultProtocol)).Color(state.pal.muted).Grow(1).Ellipsis()
 			if ui.Button(m.Refresh).Small().Outline().Disabled(p.cancel != nil).Clicked() {
-				ui.After(func() { state.loadProxmox(p.draft, listProxmoxVMs) })
+				ui.After(func() { state.loadProxmox(p.draft, nil) })
 			}
 		})
 		if len(p.rows) == 0 {

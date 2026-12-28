@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
+	"time"
 
 	"motty/internal/proxmox"
 )
@@ -41,13 +43,40 @@ func proxmoxConfig(s proxmoxServer, secret string) proxmox.Config {
 	}}
 }
 
-func listProxmoxVMs(ctx context.Context, server proxmoxServer, password string) ([]proxmox.VM, error) {
-	c, err := proxmox.New(proxmoxConfig(server, password))
-	if err != nil {
-		return nil, err
+// proxmoxDialer captures the route and its credentials on the UI thread. Each
+// connection chooses its route using the address actually being dialled: the
+// API server for HTTPS and WebSocket, or the SPICE HTTP proxy for each channel.
+func (state *State) proxmoxDialer() func(context.Context, string, string) (net.Conn, error) {
+	if direct := state.options.DialDirect; direct != nil {
+		return direct
 	}
-	defer c.Close()
-	return c.List(ctx)
+	proxy := state.currentProxy()
+	if proxy == nil {
+		return nil // proxmox.New supplies its normal direct dialer
+	}
+	timeout := state.connectionTimeout
+	// Match the direct dialer proxmox.New uses when no override is supplied.
+	direct := (&net.Dialer{Timeout: 15 * time.Second}).DialContext
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		if proxy.Uses(address) {
+			return proxy.Dial(ctx, timeout, address)
+		}
+		return direct(ctx, network, address)
+	}
+}
+
+func (state *State) proxmoxVMList() func(context.Context, proxmoxServer, string) ([]proxmox.VM, error) {
+	dial := state.proxmoxDialer()
+	return func(ctx context.Context, server proxmoxServer, password string) ([]proxmox.VM, error) {
+		cfg := proxmoxConfig(server, password)
+		cfg.Dial = dial
+		c, err := proxmox.New(cfg)
+		if err != nil {
+			return nil, err
+		}
+		defer c.Close()
+		return c.List(ctx)
+	}
 }
 
 func (state *State) connectProxmoxVM(server proxmoxServer, vm proxmox.VM, protocol hostProtocol) {
@@ -80,7 +109,7 @@ func (state *State) prepareProxmox(t proxmoxTarget) *proxmoxDesktop {
 		}
 		if pw, ok := state.proxmoxPassword(s); ok {
 			cfg := proxmoxConfig(s, pw)
-			cfg.Dial = state.options.DialDirect
+			cfg.Dial = state.proxmoxDialer()
 			p.client, p.err = proxmox.New(cfg)
 		}
 		break

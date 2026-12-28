@@ -159,7 +159,7 @@ func (state *State) validateProxmox(s *proxmoxServer) string {
 func (state *State) browseProxmox(server proxmoxServer) {
 	state.proxmox.reset()
 	state.proxmox.draft = server
-	state.loadProxmox(server, listProxmoxVMs)
+	state.loadProxmox(server, nil)
 }
 
 func (p *proxmoxUI) fail(message string) {
@@ -183,6 +183,11 @@ func (state *State) loadProxmox(server proxmoxServer, list func(context.Context,
 	if !ok {
 		p.fail(m.Missing)
 		return
+	}
+	// Resolve the proxy after loading the credential, which may unlock the vault.
+	// Tests can provide a list function; nil uses the real network client.
+	if list == nil {
+		list = state.proxmoxVMList()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), hostTestLimit)
 	if p.editing {
@@ -250,7 +255,7 @@ func (state *State) trustProxmox(generation uint64) {
 	s.Fingerprint = p.pendingPin
 	p.edit(s)
 	if editing {
-		state.loadProxmox(s, listProxmoxVMs)
+		state.loadProxmox(s, nil)
 	} else {
 		state.saveProxmox(false)
 	}

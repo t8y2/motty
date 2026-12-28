@@ -1815,6 +1815,7 @@ func (state *State) toggleDesktopClipboard(session *Session) {
 		}
 	} else {
 		session.host.Clipboard = shared
+		state.save()
 	}
 	session.reusePolicy.clipboard = shared
 }
@@ -1890,6 +1891,7 @@ func (state *State) setDesktopReadOnly(session *Session, readOnly bool) {
 		}
 	} else {
 		session.host = host
+		state.save()
 	}
 	session.reusePolicy.clipboard = session.host.Clipboard && !session.host.desktopReadOnly()
 	state.syncShortcutCapture()
