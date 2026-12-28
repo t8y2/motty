@@ -205,7 +205,7 @@ func snippetRecordFits(entry snippet, order int) bool {
 // platform, so another platform reads it as its own.
 func (entry snippet) saved(order int) savedSnippet {
 	saved := savedSnippet{
-		RecordID: entry.recordID, Name: entry.Name, Command: entry.Command,
+		RecordID: entry.recordID, Name: entry.Name, Command: entry.Command, Note: entry.Note,
 		Run: entry.Run, Background: entry.Background, Lines: entry.Lines, NoBarHint: entry.NoBarHint, BoundHost: entry.BoundHost,
 		Group: entry.Group, Icon: entry.Icon.saved(), Order: order,
 	}

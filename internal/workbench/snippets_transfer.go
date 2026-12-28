@@ -31,6 +31,7 @@ const maxSnippetImportBytes = 64 << 20
 type snippetExportEntry struct {
 	Name       string `json:"name"`
 	Command    string `json:"command"`
+	Note       string `json:"note,omitempty"`
 	Group      string `json:"group,omitempty"`
 	Run        bool   `json:"run"`
 	Background bool   `json:"background,omitempty"`
@@ -215,6 +216,7 @@ func (state *State) applySnippetImport(parsed snippetimport.Result) (imported, s
 		candidate := snippet{
 			Name:       name,
 			Command:    command,
+			Note:       cleanSnippetMultiline(item.Note, 0),
 			Group:      cleanSnippetGroup(item.Group),
 			Run:        item.Run,
 			Background: item.Background,
@@ -287,6 +289,7 @@ func (state *State) exportSnippets() {
 		document.Snippets = append(document.Snippets, snippetExportEntry{
 			Name:       entry.Name,
 			Command:    entry.Command,
+			Note:       entry.Note,
 			Group:      entry.Group,
 			Run:        entry.Run,
 			Background: entry.Background,

@@ -327,8 +327,8 @@ func (state *State) rebuildCommandPalette() {
 			palette.addDetailed(fmt.Sprintf(messages.Tools.SnippetPaletteFmt, entry.Name), state.snippetTargetDetail(&entry), hitSnippetSendList.At(index))
 			last := &palette.entries[len(palette.entries)-1]
 			last.primary = entry.Name
-			last.pinyin = entry.Name
-			last.setCommand(entry.Command)
+			last.setSnippet(&entry)
+			last.recencyHint = commandChipPreview(entry.Note)
 		}
 	}
 	for index := range state.sessions {
@@ -352,10 +352,12 @@ func (palette *commandPalette) addDetailed(label, detail string, target gfx.ID) 
 	})
 }
 
-func (entry *commandPaletteEntry) setCommand(command string) {
-	entry.command = command
-	if command != "" {
-		entry.search += " " + strings.ToLower(command)
+func (entry *commandPaletteEntry) setSnippet(item *snippet) {
+	entry.pinyin = item.Name
+	entry.command = item.Command
+	entry.search += " " + strings.ToLower(item.Command)
+	if item.Note != "" {
+		entry.search += " " + strings.ToLower(item.Note)
 	}
 }
 

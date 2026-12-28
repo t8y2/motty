@@ -180,6 +180,8 @@ type ToolsMessages struct {
 	SnippetNamePlaceholder    string
 	SnippetCommand            string
 	SnippetCommandPlaceholder string
+	SnippetNote               string
+	SnippetNotePlaceholder    string
 	SnippetRun                string
 	SnippetBackground         string
 	SnippetBGRunFmt           string

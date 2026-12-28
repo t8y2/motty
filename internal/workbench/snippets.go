@@ -26,6 +26,7 @@ type snippet struct {
 	BoundHost string // saved host catalog ID, never a session number or a display label
 	Name      string
 	Command   string
+	Note      string // optional description, never sent to the terminal
 	// Group names the group the snippet is listed under; "" is none.
 	Group string
 	// Run presses Enter after sending, so the command runs at once.
@@ -113,6 +114,7 @@ var (
 	// Inline editor controls on the Snippets page.
 	hitSnippetInlineName         = tree.ID(snippetsHits, "snippet-inline-name")
 	hitSnippetInlineCommand      = tree.ID(snippetsHits, "snippet-inline-command")
+	hitSnippetInlineNote         = tree.ID(snippetsHits, "snippet-inline-note")
 	hitSnippetInlineCommandHelp  = tree.ID(snippetsHits, "snippet-inline-command-help")
 	hitSnippetInlineGroup        = tree.ID(snippetsHits, "snippet-inline-group")
 	hitSnippetInlineGroupTrigger = tree.ID(snippetsHits, "snippet-inline-group-trigger")
@@ -225,6 +227,7 @@ type snippetBlankMenu struct {
 type snippetInlineDraft struct {
 	name    string
 	command string
+	note    string
 	error   string
 }
 
@@ -233,6 +236,7 @@ type snippetInlineDraft struct {
 type snippetNewDraft struct {
 	name    string
 	command string
+	note    string
 	snap    snippet
 	error   string
 }
@@ -246,10 +250,12 @@ type snippetInlineEditor struct {
 	loadedSnap     snippet
 	name           text.Editor
 	command        text.Editor
+	note           text.Editor
 	nameForm       ui.FormFieldState
 	nameField      ui.Field
 	nameBound      bool
 	commandArea    dialogArea
+	noteArea       dialogArea
 	groupPicker    components.SingleSelectState
 	groupPopup     gfx.Rect
 	groupSlot      ui.Box
@@ -313,10 +319,10 @@ func sanitizeSnippetCommand(value string) string {
 	}, value)
 }
 
-// cleanSnippetCommand is sanitizeSnippetCommand with a damaged or old state
-// file's oversized command bounded to limit, so one bad record cannot make the
-// editor or the next save carry an arbitrarily large string.
-func cleanSnippetCommand(value string, limit int) string {
+// cleanSnippetMultiline normalizes command or note text. Only an old or
+// damaged state file needs a limit here. New edits are checked as a whole
+// record before saving so they are never silently truncated.
+func cleanSnippetMultiline(value string, limit int) string {
 	value = sanitizeSnippetCommand(value)
 	if limit > 0 && len(value) > limit {
 		value = strings.ToValidUTF8(value[:limit], "")
