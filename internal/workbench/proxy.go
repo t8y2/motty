@@ -487,6 +487,23 @@ func (state *State) proxyRouteForTarget(targetID uint32) (proxyRecord, bool) {
 	return proxyRecord{}, false
 }
 
+// copyProxyRouteForTarget returns an independent route for copied target,
+// keeping the source route's jump host, shell relay settings and pause state.
+// The copied route receives a fresh run-local ID and no derived paint fields.
+func (state *State) copyProxyRouteForTarget(route proxyRecord, targetID uint32) proxyRecord {
+	copied := route
+	copied.ID = max(state.nextProxyID, highestProxyNumber(state.proxies))
+	copied.TargetID = targetID
+	if !copied.ViaShell {
+		copied.Relay = ""
+	}
+	copied.label = ""
+	copied.cells = [4]string{}
+	copied.hops = nil
+	state.nextProxyID = copied.ID + 1
+	return copied
+}
+
 func (state *State) openEditProxy() {
 	if state.selectedProxyID == 0 {
 		return
