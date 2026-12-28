@@ -1294,6 +1294,31 @@ func TestListingParsers(t *testing.T) {
 	}
 }
 
+// TestListingKeepsExactNames covers names a server only answers to when every
+// space is sent back as it was listed.
+func TestListingKeepsExactNames(t *testing.T) {
+	for _, tc := range []struct {
+		line, name, target string
+		link               bool
+	}{
+		{line: "-rw-r--r--    1 1000     1000            5 Feb 03 04:05 a  b.txt", name: "a  b.txt"},
+		{line: "-rw-r--r--    1 1000     1000            5 Feb 03  2024 报告　终版.txt\r", name: "报告　终版.txt"},
+		{line: "-rw-r--r--    1 1000     1000            5 Feb 03 04:05 tab\there ", name: "tab\there "},
+		{line: "-rw-r--r--    1 1000     1000            5 Feb 03 04:05 a -> b", name: "a -> b"},
+		{line: "lrwxrwxrwx    1 1000     1000            5 Feb 03 04:05 my  link -> a  b.txt", name: "my  link", target: "a  b.txt", link: true},
+		{line: "11-02-24  04:13PM               140000 a  b.txt", name: "a  b.txt"},
+		{line: "11-02-24  04:13PM       <DIR>          my  dir", name: "my  dir"},
+	} {
+		entry, ok := parseListLine(tc.line)
+		if !ok || entry.Name != tc.name || entry.Target != tc.target || entry.Link != tc.link {
+			t.Errorf("%q = %+v, %v", tc.line, entry, ok)
+		}
+	}
+	if entry, ok := parseListLine("-rw-r--r-- 1 u g 5 Feb 03 04:05    "); ok {
+		t.Errorf("a line without a name was read as %+v", entry)
+	}
+}
+
 func TestTransferInterrupted_DataDroppedMidRead(t *testing.T) {
 	server := newFakeServer(t)
 	server.dropDataAfterBytes = 2
