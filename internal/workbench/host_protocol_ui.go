@@ -895,6 +895,7 @@ func (state *State) clickHostProtocol(id gfx.ID) bool {
 		editor.allMonitors = !editor.allMonitors
 	case id == hitDialogAutoFullscreen:
 		editor.autoFullscreen = !editor.autoFullscreen
+	case editor.protocol == protocolRDP && editor.toggleSharedDrive(id):
 	case id == hitSharedFolderBrowse && editor.protocol == protocolRDP:
 		state.chooseSharedFolder()
 		return true
@@ -1559,7 +1560,7 @@ func rdpRowsHeight() float32 {
 // desktopRowsHeight is the room paintVNCRows takes for the protocol on screen.
 func (state *State) desktopRowsHeight() float32 {
 	if state.editor.protocol == protocolRDP {
-		return rdpRowsHeight() + desktopQualityRowsHeight(protocolRDP)
+		return rdpRowsHeight() + state.editor.driveRowsHeight() + desktopQualityRowsHeight(protocolRDP)
 	}
 	if state.editor.protocol == protocolSPICE {
 		return spiceRowsHeight
@@ -1637,6 +1638,7 @@ func (state *State) declareHostVNCRows() {
 				if row.id.IsZero() {
 					state.declareAlternateShellRow()
 					state.declareSharedFolderRow()
+					state.declareSharedDrives()
 					continue
 				}
 				label := row.label(m)

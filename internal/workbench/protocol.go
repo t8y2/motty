@@ -388,6 +388,7 @@ type savedTransport struct {
 	Microphone        bool   `json:"microphone,omitempty"`
 	AllMonitors       bool   `json:"all_monitors,omitempty"`
 	SharedFolder      string `json:"shared_folder,omitempty"`
+	SharedDrives      string `json:"shared_drives,omitempty"`
 	AlternateShell    string `json:"alternate_shell,omitempty"`
 	StandardSecurity  bool   `json:"standard_security,omitempty"`
 	StandardFallback  bool   `json:"standard_fallback,omitempty"`
@@ -481,6 +482,7 @@ func (host Host) transport() savedTransport {
 		transport.Microphone = host.Microphone
 		transport.AllMonitors = host.AllMonitors
 		transport.SharedFolder = host.SharedFolder
+		transport.SharedDrives = host.SharedDrives.letters()
 		transport.AlternateShell = host.AlternateShell
 		transport.StandardSecurity = host.StandardSecurity
 		transport.StandardFallback = host.StandardFallback
@@ -681,6 +683,7 @@ func (host *Host) applyTransport(transport savedTransport) bool {
 		host.Microphone = transport.Microphone
 		host.AllMonitors = transport.AllMonitors
 		host.SharedFolder = transport.SharedFolder
+		host.SharedDrives = parseDriveLetters(transport.SharedDrives)
 		host.AlternateShell = transport.AlternateShell
 		host.StandardSecurity = transport.StandardSecurity
 		host.StandardFallback = transport.StandardFallback
