@@ -263,6 +263,27 @@ func TestDefaultEditorMigrationKeepsMottyDoubleClick(t *testing.T) {
 	}
 }
 
+func TestMigratedDefaultEditorReselectEnablesExternalDoubleClick(t *testing.T) {
+	state, session, _, _ := openTestSFTP(t)
+	launch := stubEditorLaunch(state)
+	state.restoreDefaultEditor(savedState{DefaultEditor: "vscode"})
+	if state.defaultEditor != editorVSCode || state.defaultEditorOpensFiles || state.remoteDoubleClickOpensExternally() {
+		t.Fatalf("migrated vscode = %q opens=%v external=%v", state.defaultEditor, state.defaultEditorOpensFiles, state.remoteDoubleClickOpensExternally())
+	}
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsFiles)
+	clickPageLabel(t, state, gfx.RoleCombobox, state.messages.Tools.FilesEditor)
+	clickPageLabel(t, state, gfx.RoleOption, state.messages.Tools.FilesEditorVSCode)
+	if state.defaultEditor != editorVSCode || !state.defaultEditorOpensFiles {
+		t.Fatalf("reselecting vscode left editor=%q opens=%v", state.defaultEditor, state.defaultEditorOpensFiles)
+	}
+	state.closeSettingsTab()
+	waitSFTP(t, state, session, func(view *sftpView) bool { return !view.busy && len(view.rows) > 0 })
+	doubleClickPanelFile(t, state, session.files, "notes.txt")
+	edit := waitExternalEdit(t, state, session, session.files)
+	assertReceivingApp(t, state, launch, editorVSCode, edit.local, "")
+}
+
 func TestDefaultEditorChoiceAfterMigrationOpensExternally(t *testing.T) {
 	state, session, _, _ := openTestSFTP(t)
 	launch := stubEditorLaunch(state)

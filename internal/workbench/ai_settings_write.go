@@ -364,7 +364,7 @@ func preparePreference(s *State, row aiPreference, value any, ctx context.Contex
 			return func() bool { return chooseBackgroundContext(s, ctx) }, nil
 		}
 	case "default_editor":
-		if idx > len(editors) && s.customEditorPath == "" && s.options.OpenFiles != nil {
+		if str == string(editorCustom) && s.customEditorPath == "" && s.options.OpenFiles != nil {
 			return func() bool { return chooseCustomEditorContext(s, ctx) }, nil
 		}
 	case "terminal_scrollback":
@@ -795,16 +795,19 @@ func preferenceMutation(s *State, row aiPreference, value any, idx int) (func() 
 		change = func() { s.filePreviewMB = num }
 	case "default_editor":
 		editor := editorMotty
-		switch {
-		case idx == 1:
+		switch str {
+		case string(editorMotty):
+		case "none":
 			editor = editorNone
-		case idx > 1 && idx-2 < len(editors):
-			editor = editors[idx-2].id
-		case idx > 1:
+		case string(editorVSCode), string(editorZed):
+			editor = ExternalEditor(str)
+		case string(editorCustom):
 			if s.customEditorPath == "" {
 				return nil, fmt.Errorf("choose a custom editor first")
 			}
 			editor = editorCustom
+		default:
+			return nil, invalid
 		}
 		change = func() { s.chooseDefaultEditor(editor) }
 	case "sftp_parallel":

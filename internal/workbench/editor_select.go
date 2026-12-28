@@ -83,25 +83,33 @@ func (state *State) paintEditorSetting(page *settingsPage) {
 	if state.editorSelected() >= 0 && !state.editorInstalled(state.defaultEditor) {
 		hint = m.FilesEditorNotFound
 	}
-	settingsSelectRow(page, m.FilesEditor, state.settingsEditorDescription(), &state.defaultEditor, menu.choices, state.editorChoiceName,
-		func(selector ui.Box) ui.Box {
-			if state.editorSelected() < 0 {
-				selector = selector.Placeholder(string(state.defaultEditor))
-			}
-			return selector.Hint(hint)
-		},
-		func() {
-			// The custom editor asks for a program first; without one the choice is undone.
-			if state.defaultEditor == editorCustom && previous != editorCustom {
-				state.chooseCustomEditor()
-				if state.defaultEditor != editorCustom {
-					state.defaultEditor, state.customEditorPath, state.defaultEditorOpensFiles = previous, previousPath, previousOpens
-				}
-				return
-			}
-			if state.defaultEditor != previous {
-				state.defaultEditorOpensFiles = true
-				state.save()
-			}
-		})
+	controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), 0)
+	controlWidth = min(controlWidth, max(page.width-60, 0))
+	page.lineWith(m.FilesEditor, state.settingsEditorDescription(), controlWidth, func() {
+		selector := ui.Select(&state.defaultEditor, menu.choices, state.editorChoiceName).Label(m.FilesEditor).Width(controlWidth)
+		if state.editorSelected() < 0 {
+			selector = selector.Placeholder(string(state.defaultEditor))
+		}
+		selector = selector.Hint(hint)
+		// A click on the editor already shown is still a choice: a migrated
+		// profile keeps Motty for double-clicks until the user confirms this row.
+		if _, picked := selector.Picked(); picked {
+			ui.After(func() { state.confirmDefaultEditor(previous, previousPath, previousOpens) })
+		}
+	})
+}
+
+func (state *State) confirmDefaultEditor(previous ExternalEditor, previousPath string, previousOpens bool) {
+	// The custom editor asks for a program first; without one the choice is undone.
+	if state.defaultEditor == editorCustom && previous != editorCustom {
+		state.chooseCustomEditor()
+		if state.defaultEditor != editorCustom {
+			state.defaultEditor, state.customEditorPath, state.defaultEditorOpensFiles = previous, previousPath, previousOpens
+		}
+		return
+	}
+	if state.defaultEditor != previous || !state.defaultEditorOpensFiles {
+		state.defaultEditorOpensFiles = true
+		state.save()
+	}
 }
