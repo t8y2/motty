@@ -211,7 +211,7 @@ func (page *settingsPage) factTile(icon uint8, label, value string) {
 			ui.Icon(lucideIcons[icon]).Size(14, 14).Color(pal.muted).Shrink(0)
 			ui.Text(label).FontSize(metrics.FontSizeS).Color(pal.muted)
 		})
-		ui.Text(value).Mono().FontSize(metrics.FontSizeM).Color(pal.text).Ellipsis()
+		ui.Text(value).FontSize(metrics.FontSizeM).Color(pal.text).Ellipsis()
 	})
 }
 
