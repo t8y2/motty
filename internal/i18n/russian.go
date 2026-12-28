@@ -4002,7 +4002,7 @@ var russianMessages = Messages{
 		FullscreenOnConnect:       "Открывать в полноэкранном режиме",
 		SharedFolder:              "Локальная папка, доступная в удалённом сеансе как диск",
 		SharedFolderPlaceholder:   "Выберите папку или введите путь",
-		SharedDrives:              "Общие диски (чтение и запись на всём диске)",
+		SharedDrives:              "Общие диски (чтение и запись на всём диске в удалённом сеансе)",
 		AlternateShell:            "Программа при запуске (альтернативная оболочка)",
 		AlternateShellPlaceholder: "Оставьте пустым, чтобы открыть рабочий стол по умолчанию",
 		StandardSecurity:          "Использовать стандартную защиту RDP (без TLS/NLA)",
