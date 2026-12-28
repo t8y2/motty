@@ -131,6 +131,9 @@ func (d *fileDocument) paint(canvas *gfx.Canvas, size gfx.Size) {
 		d.owner.fileWindows.paintTabsScrollbar(canvas)
 	}
 	d.paintEditContent(canvas, theme, gfx.Rect{Width: size.Width, Height: size.Height})
+	if !d.owner.fileWindows.painting {
+		d.windowBorder.paint(canvas, size, d.owner.pal.windowStroke)
+	}
 }
 
 func (d *fileDocument) paintEditContent(canvas *gfx.Canvas, theme gfx.Theme, bounds gfx.Rect) {
@@ -735,6 +738,7 @@ func (d *fileDocument) paintComparison(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	uiState.diff.Paint(canvas, theme, uiState.contentBox.Rect(), snapshot)
 	uiState.tooltip.Paint(canvas, theme, gfx.Rect{Width: size.Width, Height: size.Height}, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
+	d.comparison.windowBorder.paint(canvas, size, d.owner.pal.windowStroke)
 }
 
 // comparisonPage is the page that lays out the comparison window's body. It

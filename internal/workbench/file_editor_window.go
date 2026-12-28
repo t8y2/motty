@@ -523,6 +523,7 @@ func (m *fileWindowManager) configWithClosed(onClosed func()) app.Config {
 		}
 		return m.key(event)
 	}
+	m.windowBorder.attach(&config)
 	return config
 }
 
@@ -557,11 +558,20 @@ func (m *fileWindowManager) paint(canvas *gfx.Canvas, size gfx.Size) {
 	d := m.activeDocument()
 	if d == nil {
 		canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, m.ownerTheme())
+		m.windowBorder.paint(canvas, size, m.windowBorderStroke())
 		return
 	}
 	m.painting = true
 	defer func() { m.painting = false }()
 	d.paint(canvas, size)
+	m.windowBorder.paint(canvas, size, d.owner.pal.windowStroke)
+}
+
+func (m *fileWindowManager) windowBorderStroke() gfx.Color {
+	if owner := m.pageOwner(); owner != nil {
+		return owner.pal.windowStroke
+	}
+	return lightPalette.windowStroke
 }
 
 func (m *fileWindowManager) ownerTheme() gfx.Color {

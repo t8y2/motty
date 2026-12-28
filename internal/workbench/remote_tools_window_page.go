@@ -74,6 +74,7 @@ func (w *remoteToolsWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 	w.syncWindow()
 	w.ui.viewport = gfx.Size{Width: size.Width, Height: size.Height}
 	w.windowPage().Paint(canvas, size)
+	w.windowBorder.paint(canvas, size, w.ui.pal.windowStroke)
 }
 
 // declareWindow is the window's page: its 1:1 prototype titlebar, primary tab

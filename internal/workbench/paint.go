@@ -465,6 +465,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		}
 		state.workspaceTemplateFocusPending = gfx.ID{}
 	}
+	state.paintWindowBorder(canvas, size)
 }
 
 // windowRect is the whole window as last painted: the viewport a popup gives

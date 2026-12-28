@@ -46,6 +46,7 @@ type fileWindowManager struct {
 	closeDone     func()   // UI thread only
 	chipDrag      detachedChipDrag
 	pendingOrigin *gfx.Point
+	windowBorder  windowBorderState
 }
 type fileDocumentEvent struct {
 	document *fileDocument
@@ -82,6 +83,7 @@ type fileComparison struct {
 	generation    uint64
 	timer         *time.Timer
 	window        *app.ContentWindow
+	windowBorder  windowBorderState
 	ui            fileDocumentUI
 }
 
@@ -151,6 +153,7 @@ type fileDocument struct {
 	ui            fileDocumentUI
 	markdown      fileMarkdownState
 	comparison    fileComparison
+	windowBorder  windowBorderState
 }
 
 func (state *State) postFileEvent(event fileDocumentEvent) {
@@ -1258,6 +1261,7 @@ func (d *fileDocument) comparisonConfig() app.Config {
 	}
 	config := desktop.Configure(d.comparisonPage(), base)
 	config.Paint = base.Paint
+	d.comparison.windowBorder.attach(&config)
 	return config
 }
 
@@ -1731,5 +1735,6 @@ func (d *fileDocument) config() app.Config {
 	base := app.Config{Title: d.name + " — " + d.source, Icon: d.owner.WindowIcon(), Width: 1000, Height: 760, MinWidth: fileWindowMinWidth, MinHeight: fileWindowMinHeight, WindowMode: app.WindowCustomTitlebar, TitlebarHeight: standaloneTitlebarHeight, WindowControls: d.owner.WindowControlsStyle, ClearColor: windowClearColor(d.owner.Theme().Background), WindowBorderColor: d.owner.WindowBorderColor, Tree: Tree(), Paint: d.paint, TextInput: d.textInput, OnPointer: d.pointer, OnKey: d.key, OnShortcut: d.shortcut, OnScroll: d.scroll, OnCloseRequest: d.requestClose, OnClosed: d.onClosed}
 	config := desktop.Configure(d.windowPage(), base)
 	config.Paint = base.Paint
+	d.windowBorder.attach(&config)
 	return config
 }

@@ -23,6 +23,7 @@ type windowChrome struct {
 	frame             gfx.Rect
 	hasFrame          bool
 	maximized         bool
+	windowMaximized   bool
 	minimized         bool
 	saveTimer         *time.Timer
 	fullscreen        bool
@@ -79,6 +80,7 @@ func usableWindowFrame(frame gfx.Rect) bool {
 
 func (state *State) restoreWindowMaximized(maximized bool) {
 	state.winChrome.maximized = maximized
+	state.winChrome.windowMaximized = maximized
 }
 
 // NoteWindowFrame records where the window is, as Viva reports every move and
@@ -105,6 +107,7 @@ func (state *State) NoteWindowFrame(frame gfx.Rect) {
 // maximized and saves it once the change settles. Windows that do not remember
 // their frame ignore it.
 func (state *State) SetWindowMaximized(maximized bool) {
+	state.winChrome.windowMaximized = maximized
 	if !state.winChrome.remember || state.closed || state.winChrome.fullscreen || state.winChrome.fullscreenSession != 0 {
 		return
 	}

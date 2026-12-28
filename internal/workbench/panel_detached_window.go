@@ -68,6 +68,8 @@ type detachedPanelWindow struct {
 	// popups is the popup menus of this window's own page, such as the
 	// assistant's target selector list, kept apart from the main window's.
 	popups popupMenus
+	// windowBorder tracks live maximize/fullscreen state for the Linux outer frame.
+	windowBorder windowBorderState
 }
 
 func panelIsPerSession(panel sidePanel) bool {
@@ -841,6 +843,7 @@ func (w *detachedPanelWindow) config(width, height int, origin *gfx.Point) app.C
 		}
 		return w.bodyKey(event)
 	}
+	w.windowBorder.attach(&cfg)
 	return cfg
 }
 
@@ -874,6 +877,7 @@ func (w *detachedPanelWindow) paint(canvas *gfx.Canvas, size gfx.Size) {
 			w.popups.end()
 		}
 	})
+	w.windowBorder.paint(canvas, size, state.pal.windowStroke)
 }
 
 func (state *State) declareDetachedFilesBody(root string, body gfx.Rect) {

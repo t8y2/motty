@@ -284,6 +284,7 @@ func (w *sftpWindow) detachedConfig(width, height int, origin *gfx.Point) app.Co
 		}
 		return w.key(event)
 	}
+	w.windowBorder.attach(&cfg)
 	return cfg
 }
 
@@ -312,6 +313,7 @@ func (w *sftpWindow) paintDetachedWindow(canvas *gfx.Canvas, size gfx.Size) {
 		w.paintTabDetails(canvas, bodyBounds)
 		canvas.Unclip()
 	}
+	w.windowBorder.paint(canvas, size, state.pal.windowStroke)
 }
 
 func (w *sftpWindow) detachedClick(id gfx.ID) {

@@ -136,6 +136,9 @@ func (d *fileDocument) paintNoteWindow(c *gfx.Canvas, size gfx.Size) {
 	if _, formatting := c.Hovered().In(hitNoteFormats); !formatting {
 		d.ui.tooltip.Paint(c, s.Theme(), n.viewport, components.TooltipOptions{Layer: tooltipLayer, SideOffset: tooltipGap}, components.HoverTooltipDelay)
 	}
+	if !s.fileWindows.painting {
+		d.windowBorder.paint(c, size, s.pal.windowStroke)
+	}
 }
 
 // declareNoteWindow declares the note window's share of the page: the tabs it

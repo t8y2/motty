@@ -52,6 +52,7 @@ type sftpWindow struct {
 	fileProperties    sftpFileProperties
 	sudoSFTP          sudoSFTPDialog
 	sudoSFTPOpen      bool
+	windowBorder      windowBorderState
 	// foreign is kept for cross-window drag highlight compatibility.
 	foreign sftpForeignDrag
 	// Only the wake target crosses threads. The UI owns detached and the

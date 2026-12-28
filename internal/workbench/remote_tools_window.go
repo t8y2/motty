@@ -34,14 +34,15 @@ type remoteToolsWindow struct {
 	// invalidate asks the window for a frame: window.Invalidate, replaced in
 	// tests, where a window has no loop to wake, or owner.invalidateWindow when
 	// hosted inside a main-window tab.
-	invalidate  func()
-	ctx         context.Context
-	cancel      context.CancelFunc
-	closed      bool
-	docking     bool
-	inMainPanel bool
-	windowGen   uint64
-	chipDrag    detachedChipDrag
+	invalidate   func()
+	ctx          context.Context
+	cancel       context.CancelFunc
+	closed       bool
+	docking      bool
+	inMainPanel  bool
+	windowGen    uint64
+	chipDrag     detachedChipDrag
+	windowBorder windowBorderState
 
 	// The window's page and the stable callbacks it declares. The callbacks are
 	// made once, not in each paint.
@@ -295,6 +296,7 @@ func (w *remoteToolsWindow) configWithBounds(width, height int, origin *gfx.Poin
 		}
 		return w.key(event)
 	}
+	w.windowBorder.attach(&config)
 	return config
 }
 
