@@ -475,6 +475,12 @@ func (state *State) passwordBindableHostID(session *Session) uint32 {
 
 // updatePasswordCanSave 根据当前是手动输入还是已选共享凭证，更新保存复选框的可用状态。
 func (state *State) updatePasswordCanSave(session *Session) {
+	if session != nil && state.bitwardenAuth(session) {
+		// A Bitwarden host's password comes from Bitwarden: the fallback
+		// password dialog must not offer to save it in Motty's vault.
+		state.secrets.canSave, state.secrets.save = false, false
+		return
+	}
 	vaultFile := state.secrets.vault
 	canUseVault := vaultFile != nil && vaultFile.PrepareIfUnlocked() == nil
 	passwordIndex := basePasswordInputIndex(state.passwordQuestions, state.promptPasswordTOTP(session, state.passwordQuestions))

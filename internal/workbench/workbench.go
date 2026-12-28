@@ -1662,6 +1662,7 @@ type State struct {
 	sshUsernamePrompt           sshUsernamePrompt
 	clipboardRequest            remoteClipboardRequest
 	autofillRules               autofillUI
+	bitwarden                   bitwardenState
 	triggers                    triggerUI
 	credentialForm              credentialUI
 	proxyProfileForm            proxyProfileUI

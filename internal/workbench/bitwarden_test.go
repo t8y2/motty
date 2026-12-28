@@ -3,8 +3,10 @@ package workbench
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"motty/internal/sshconn"
 )
@@ -104,15 +106,16 @@ func TestBitwardenLookupErrors(t *testing.T) {
 	who := "root@36.133.172.240"
 
 	t.Setenv("BW_SESSION", "")
+	state.bitwarden.envRead = false
 	if _, err := state.bitwardenPassword("36.133.172.240", "root"); !errors.Is(err, errBitwardenLocked) {
 		t.Fatalf("no session error = %v", err)
 	}
 
-	t.Setenv("BW_SESSION", "test-session")
+	state.bitwarden.session = "test-session"
 	original := bitwardenListItems
 	t.Cleanup(func() { bitwardenListItems = original })
 
-	bitwardenListItems = func(context.Context) ([]byte, error) {
+	bitwardenListItems = func(context.Context, string) ([]byte, error) {
 		return []byte(`[
 			{"name":"A-root","login":{"username":"root","password":"p1","uris":[{"uri":"http://36.133.172.240:9500/crs"}]}},
 			{"name":"A-root-2","login":{"username":"root","password":"p2","uris":[{"uri":"36.133.172.240"}]}}
@@ -123,7 +126,7 @@ func TestBitwardenLookupErrors(t *testing.T) {
 		t.Fatalf("ambiguous error = %v", err)
 	}
 
-	bitwardenListItems = func(context.Context) ([]byte, error) {
+	bitwardenListItems = func(context.Context, string) ([]byte, error) {
 		return []byte(`[{"name":"A-root","login":{"username":"root","password":"p1","uris":[{"uri":"36.133.172.240"}]}}]`), nil
 	}
 	if got, err := state.bitwardenPassword("36.133.172.240", "root"); err != nil || got != "p1" {
@@ -133,17 +136,181 @@ func TestBitwardenLookupErrors(t *testing.T) {
 		t.Fatalf("no match error = %v", err)
 	}
 
-	bitwardenListItems = func(context.Context) ([]byte, error) {
+	bitwardenListItems = func(context.Context, string) ([]byte, error) {
 		return nil, errBitwardenMissing
 	}
 	if _, err := state.bitwardenPassword("36.133.172.240", "root"); err == nil || err.Error() != state.messages.BitwardenMissing {
 		t.Fatalf("missing CLI error = %v", err)
 	}
 
-	bitwardenListItems = func(context.Context) ([]byte, error) {
+	bitwardenListItems = func(context.Context, string) ([]byte, error) {
 		return nil, errors.New("boom")
 	}
 	if _, err := state.bitwardenPassword("36.133.172.240", "root"); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("query error = %v", err)
+	}
+}
+
+func setBitwardenTestHost(t *testing.T, state *State) {
+	t.Helper()
+	for index := range state.hosts {
+		if state.hosts[index].Address == "prod.example.com" {
+			state.hosts[index].Auth = authBitwarden
+			return
+		}
+	}
+	t.Fatal("the prod.example.com test host was not found")
+}
+
+// waitBitwardenLookup drains posted work until autofill has picked up the
+// result and removed the session's lookup.
+func waitBitwardenLookup(t *testing.T, state *State, sessionID uint32) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		state.drainAI()
+		if _, ok := state.bitwarden.lookups[sessionID]; !ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the Bitwarden lookup did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestBitwardenLookupRunsOffTheWindowThread(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	setBitwardenTestHost(t, state)
+	state.bitwarden.session = "test-session"
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	original := bitwardenListItems
+	t.Cleanup(func() { bitwardenListItems = original })
+	bitwardenListItems = func(ctx context.Context, session string) ([]byte, error) {
+		if session != "test-session" {
+			t.Errorf("bw session = %q", session)
+		}
+		close(started)
+		<-release
+		return []byte(`[{"name":"A-root","login":{"username":"deploy","password":"p1","uris":[{"uri":"prod.example.com"}]}}]`), nil
+	}
+
+	fake := connect(t, state, world)
+	askForPassword(state, fake, 1)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the lookup did not start")
+	}
+	if state.modal != modalNone {
+		t.Fatalf("modal %d while the lookup is blocked: the window thread waited for it", state.modal)
+	}
+	if len(fake.passwords) != 0 {
+		t.Fatalf("passwords sent before the lookup finished: %v", fake.passwords)
+	}
+	close(release)
+	waitBitwardenLookup(t, state, state.sessions[0].ID)
+	if len(fake.passwords) != 1 || fake.passwords[0] != "p1" {
+		t.Fatalf("passwords = %v, want [p1]", fake.passwords)
+	}
+}
+
+func TestBitwardenUnlockFormCancelEndsThePrompt(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	setBitwardenTestHost(t, state)
+	state.bitwarden.envRead = true
+	state.bitwarden.session = ""
+	fake := connect(t, state, world)
+	askForPassword(state, fake, 1)
+	if state.modal != modalForm || state.form.title != state.messages.BitwardenUnlockTitle {
+		t.Fatalf("modal %d, title %q", state.modal, state.form.title)
+	}
+	state.Click(hitFormCancel)
+	if fake.canceled != 1 || state.modal != modalNone {
+		t.Fatalf("canceled=%d modal=%d", fake.canceled, state.modal)
+	}
+	state.Wake()
+	if state.modal != modalNone {
+		t.Fatalf("the unlock dialog came back: modal=%d", state.modal)
+	}
+}
+
+func TestBitwardenLockedSessionOpensUnlockForm(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	setBitwardenTestHost(t, state)
+	state.bitwarden.envRead = true
+	state.bitwarden.session = "stale"
+	original := bitwardenListItems
+	t.Cleanup(func() { bitwardenListItems = original })
+	bitwardenListItems = func(context.Context, string) ([]byte, error) { return nil, errBitwardenLocked }
+
+	fake := connect(t, state, world)
+	askForPassword(state, fake, 1)
+	waitBitwardenLookup(t, state, state.sessions[0].ID)
+	if state.modal != modalForm || state.form.title != state.messages.BitwardenUnlockTitle {
+		t.Fatalf("modal %d, title %q", state.modal, state.form.title)
+	}
+	if state.bitwarden.session != "" {
+		t.Fatalf("stale session = %q", state.bitwarden.session)
+	}
+}
+
+func TestBitwardenFallbackPasswordDialogCannotSave(t *testing.T) {
+	world, options := newWorld(t)
+	state := newTestState(t, options)
+	setBitwardenTestHost(t, state)
+	state.bitwarden.session = "test-session"
+	original := bitwardenListItems
+	t.Cleanup(func() { bitwardenListItems = original })
+	bitwardenListItems = func(context.Context, string) ([]byte, error) { return []byte(`[]`), nil }
+
+	fake := connect(t, state, world)
+	askForPassword(state, fake, 1)
+	waitBitwardenLookup(t, state, state.sessions[0].ID)
+	if state.modal != modalPassword {
+		t.Fatalf("modal %d, want the password dialog", state.modal)
+	}
+	if state.passwordError == "" {
+		t.Fatal("the password dialog has no lookup error")
+	}
+	if state.secrets.canSave || state.secrets.save {
+		t.Fatalf("the fallback password dialog offers to save: canSave=%v save=%v", state.secrets.canSave, state.secrets.save)
+	}
+}
+
+func TestBitwardenUnlockKeepsSessionInState(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	t.Setenv("BW_SESSION", "inherited")
+	state.bitwarden.envRead = true
+	original := bitwardenUnlockCLI
+	t.Cleanup(func() { bitwardenUnlockCLI = original })
+	bitwardenUnlockCLI = func(ctx context.Context, masterPassword string) (string, error) {
+		if masterPassword != "master" {
+			t.Errorf("master password = %q", masterPassword)
+		}
+		return "unlocked-key", nil
+	}
+	state.startBitwardenUnlock("master")
+	if !state.bitwarden.unlockBusy {
+		t.Fatal("the unlock did not start")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for state.bitwarden.unlockBusy {
+		state.drainAI()
+		if time.Now().After(deadline) {
+			t.Fatal("the unlock did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if state.bitwarden.session != "unlocked-key" {
+		t.Fatalf("session = %q", state.bitwarden.session)
+	}
+	if got := os.Getenv("BW_SESSION"); got != "inherited" {
+		t.Fatalf("BW_SESSION in the process environment = %q, want it unchanged", got)
 	}
 }

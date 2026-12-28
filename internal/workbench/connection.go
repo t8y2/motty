@@ -2176,6 +2176,10 @@ func (state *State) showNextPrompt() {
 			// The Bitwarden unlock form is open; the prompt waits for it.
 			state.modalSession = session.ID
 			return
+		case autofillPending:
+			// A background Bitwarden lookup is running; the prompt waits for it.
+			state.modalSession = session.ID
+			return
 		}
 		state.modalSession = session.ID
 		switch session.phase {

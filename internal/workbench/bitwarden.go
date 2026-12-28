@@ -20,12 +20,32 @@ import (
 // local Bitwarden vault through the `bw` CLI, matched by the endpoint's address
 // and login user.
 //
-// The machine needs `bw` on PATH (npm i -g @bitwarden/cli), a logged-in CLI,
-// an unlocked vault with BW_SESSION in Motty's environment, and — for a
-// self-hosted server — `bw config server` already pointing at it.
+// The machine needs `bw` on PATH (npm i -g @bitwarden/cli), a logged-in CLI and
+// an unlocked vault. A BW_SESSION in Motty's environment is used once at start;
+// a session obtained by `bw unlock` is kept in State and only reaches the bw
+// child process's environment, never Motty's own environment.
 
-// bitwardenTimeout bounds one `bw` invocation (ms).
+// bitwardenTimeout bounds one `bw` invocation.
 const bitwardenTimeout = 20 * time.Second
+
+// bitwardenState is this window's in-memory Bitwarden session and the lookups
+// its prompts wait for. The window thread owns it; a worker's result arrives
+// through aiPost.
+type bitwardenState struct {
+	session     string
+	envRead     bool
+	unlockBusy  bool
+	unlockError string
+	lookups     map[uint32]*bitwardenLookup
+}
+
+// bitwardenLookup is one background `bw list items` call for a session prompt.
+type bitwardenLookup struct {
+	prompt   uint64
+	done     bool
+	password string
+	err      error
+}
 
 // bitwardenURI is one URI as a vault item reports it.
 type bitwardenURI struct {
@@ -51,32 +71,54 @@ var (
 	// errBitwardenQuery reports a bw invocation that failed or printed
 	// something other than a JSON listing.
 	errBitwardenQuery = errors.New("bitwarden: query failed")
-	// errBitwardenLocked reports that this process has no unlocked vault
-	// session: the caller may ask the user for the master password.
+	// errBitwardenLocked reports that the vault is locked and cannot answer
+	// without the master password: the caller may ask the user for it.
 	errBitwardenLocked = errors.New("bitwarden: locked")
 )
 
-// bitwardenListItems runs `bw list items` and returns its stdout. It is a
-// variable so tests can substitute a canned listing instead of starting the
-// real CLI.
-var bitwardenListItems = func(ctx context.Context) ([]byte, error) {
+// bitwardenEnv returns base with name set to value, dropping any inherited
+// entry of the same name. The session key reaches the bw child process only.
+func bitwardenEnv(base []string, name, value string) []string {
+	env := make([]string, 0, len(base)+1)
+	for _, entry := range base {
+		if strings.HasPrefix(entry, name+"=") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, name+"="+value)
+}
+
+// bitwardenCommandDetail is the one-line reason a bw invocation failed.
+func bitwardenCommandDetail(err error, stderr string) string {
+	detail := strings.TrimSpace(stderr)
+	if detail == "" {
+		detail = err.Error()
+	}
+	if line, _, found := strings.Cut(detail, "\n"); found {
+		detail = line
+	}
+	return detail
+}
+
+// bitwardenListItems runs `bw --nointeraction list items` with the session in
+// the child's environment and returns its stdout. It is a variable so tests
+// can substitute a canned listing instead of starting the real CLI. It blocks:
+// callers run it on a goroutine, never on the window thread.
+var bitwardenListItems = func(ctx context.Context, session string) ([]byte, error) {
 	if _, err := exec.LookPath("bw"); err != nil {
 		return nil, fmt.Errorf("%w: %v", errBitwardenMissing, err)
 	}
-	command := exec.CommandContext(ctx, "bw", "list", "items")
+	command := exec.CommandContext(ctx, "bw", "--nointeraction", "list", "items")
 	hideBitwardenWindow(command)
-	// Never let the CLI block on a password prompt: the session token is the
-	// only way this path authenticates.
 	command.Stdin = nil
+	command.Env = bitwardenEnv(os.Environ(), "BW_SESSION", session)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	if err := command.Run(); err != nil {
-		detail := strings.TrimSpace(stderr.String())
-		if detail == "" {
-			detail = err.Error()
-		}
-		if line, _, found := strings.Cut(detail, "\n"); found {
-			detail = line
+		detail := bitwardenCommandDetail(err, stderr.String())
+		if strings.Contains(strings.ToLower(detail), "vault is locked") {
+			return nil, errBitwardenLocked
 		}
 		return nil, fmt.Errorf("%w: %s", errBitwardenQuery, detail)
 	}
@@ -132,25 +174,37 @@ func bitwardenMatches(items []bitwardenItem, host, user string) []bitwardenItem 
 	return matches
 }
 
-// bitwardenPassword reads the password for one endpoint from the Bitwarden
-// vault through the bw CLI. The returned password is never logged or stored.
-func (state *State) bitwardenPassword(host, user string) (string, error) {
-	messages := state.messages
-	if strings.TrimSpace(os.Getenv("BW_SESSION")) == "" {
-		return "", errBitwardenLocked
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), bitwardenTimeout)
-	defer cancel()
-	raw, err := bitwardenListItems(ctx)
-	if err != nil {
-		if errors.Is(err, errBitwardenMissing) {
-			return "", errors.New(messages.BitwardenMissing)
+// bitwardenSessionKey is the BW_SESSION this window's bw calls use: the one
+// `bw unlock` returned, else a BW_SESSION inherited from the environment at the
+// first look. Calling it on the window thread only.
+func (state *State) bitwardenSessionKey() string {
+	if !state.bitwarden.envRead {
+		state.bitwarden.envRead = true
+		if state.bitwarden.session == "" {
+			state.bitwarden.session = strings.TrimSpace(os.Getenv("BW_SESSION"))
 		}
-		return "", fmt.Errorf(messages.BitwardenQueryFailedFmt, err.Error())
 	}
+	return state.bitwarden.session
+}
+
+// bitwardenListError turns a failed bw invocation into the message shown to
+// the user.
+func (state *State) bitwardenListError(err error) error {
+	switch {
+	case errors.Is(err, errBitwardenLocked):
+		return errBitwardenLocked
+	case errors.Is(err, errBitwardenMissing):
+		return errors.New(state.messages.BitwardenMissing)
+	default:
+		return fmt.Errorf(state.messages.BitwardenQueryFailedFmt, err.Error())
+	}
+}
+
+// bitwardenPasswordFromList interprets the JSON `bw list items` printed.
+func (state *State) bitwardenPasswordFromList(raw []byte, host, user string) (string, error) {
 	var items []bitwardenItem
 	if err := json.Unmarshal(raw, &items); err != nil {
-		return "", fmt.Errorf(messages.BitwardenQueryFailedFmt, err.Error())
+		return "", fmt.Errorf(state.messages.BitwardenQueryFailedFmt, err.Error())
 	}
 	matches := bitwardenMatches(items, host, user)
 	who := strings.TrimSpace(host)
@@ -159,7 +213,7 @@ func (state *State) bitwardenPassword(host, user string) (string, error) {
 	}
 	switch len(matches) {
 	case 0:
-		return "", fmt.Errorf(messages.BitwardenNoItemFmt, who)
+		return "", fmt.Errorf(state.messages.BitwardenNoItemFmt, who)
 	case 1:
 		return matches[0].Login.Password, nil
 	default:
@@ -167,8 +221,62 @@ func (state *State) bitwardenPassword(host, user string) (string, error) {
 		for _, item := range matches {
 			names = append(names, fmt.Sprintf("%s [%s]", item.Name, item.Login.Username))
 		}
-		return "", fmt.Errorf(messages.BitwardenAmbiguousFmt, who, strings.Join(names, ", "))
+		return "", fmt.Errorf(state.messages.BitwardenAmbiguousFmt, who, strings.Join(names, ", "))
 	}
+}
+
+// bitwardenPassword reads the password for one endpoint from the Bitwarden
+// vault through the bw CLI. The returned password is never logged or stored.
+// It blocks: the window thread uses startBitwardenLookup instead.
+func (state *State) bitwardenPassword(host, user string) (string, error) {
+	session := state.bitwardenSessionKey()
+	if session == "" {
+		return "", errBitwardenLocked
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bitwardenTimeout)
+	defer cancel()
+	raw, err := bitwardenListItems(ctx, session)
+	if err != nil {
+		return "", state.bitwardenListError(err)
+	}
+	return state.bitwardenPasswordFromList(raw, host, user)
+}
+
+// startBitwardenLookup runs `bw list items` on a goroutine and returns at
+// once: the window thread must never wait on the CLI. finishBitwardenLookup
+// stores the result for the next autofill of the same prompt.
+func (state *State) startBitwardenLookup(session *Session) {
+	if state.bitwarden.lookups == nil {
+		state.bitwarden.lookups = make(map[uint32]*bitwardenLookup)
+	}
+	lookup := &bitwardenLookup{prompt: session.prompt}
+	state.bitwarden.lookups[session.ID] = lookup
+	host, user := session.endpoint.Host, session.endpoint.User
+	key := state.bitwardenSessionKey()
+	id := session.ID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), bitwardenTimeout)
+		defer cancel()
+		raw, err := bitwardenListItems(ctx, key)
+		state.aiPost(func(state *State) {
+			state.finishBitwardenLookup(id, lookup, raw, err, host, user)
+		})
+	}()
+}
+
+// finishBitwardenLookup applies a background lookup's result on the window
+// thread. A lookup its prompt no longer waits for is dropped.
+func (state *State) finishBitwardenLookup(id uint32, lookup *bitwardenLookup, raw []byte, err error, host, user string) {
+	if state.bitwarden.lookups[id] != lookup || lookup.done {
+		return
+	}
+	lookup.done = true
+	if err != nil {
+		lookup.err = state.bitwardenListError(err)
+	} else {
+		lookup.password, lookup.err = state.bitwardenPasswordFromList(raw, host, user)
+	}
+	state.showNextPrompt()
 }
 
 // bitwardenAuth reports whether the host entry that governs the endpoint being
@@ -188,57 +296,90 @@ func (state *State) bitwardenAuth(session *Session) bool {
 // password to `bw unlock`: it never appears on a command line.
 const bitwardenUnlockEnv = "MOTTY_BW_MASTER_PASSWORD"
 
-// bitwardenUnlock asks the CLI to unlock its vault with the master password and
-// adopts the returned session for this process. The password travels in a
-// child-process environment variable only; the session stays in memory and is
-// never written to disk.
-func (state *State) bitwardenUnlock(masterPassword string) error {
-	command := exec.Command("bw", "unlock", "--passwordenv", bitwardenUnlockEnv, "--raw")
+// bitwardenUnlockCLI runs `bw unlock --passwordenv ... --raw` and returns the
+// session key. The password travels in the child-process environment only.
+// It blocks: callers run it on a goroutine, never on the window thread.
+var bitwardenUnlockCLI = func(ctx context.Context, masterPassword string) (string, error) {
+	command := exec.CommandContext(ctx, "bw", "--nointeraction", "unlock", "--passwordenv", bitwardenUnlockEnv, "--raw")
 	hideBitwardenWindow(command)
 	command.Stdin = nil
-	command.Env = append(os.Environ(), bitwardenUnlockEnv+"="+masterPassword)
+	command.Env = bitwardenEnv(os.Environ(), bitwardenUnlockEnv, masterPassword)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	if err := command.Run(); err != nil {
-		detail := strings.TrimSpace(stderr.String())
-		if detail == "" {
-			detail = err.Error()
-		}
-		if line, _, found := strings.Cut(detail, "\n"); found {
-			detail = line
-		}
 		if errors.Is(err, exec.ErrNotFound) {
-			return errors.New(state.messages.BitwardenMissing)
+			return "", errBitwardenMissing
 		}
-		return fmt.Errorf(state.messages.BitwardenUnlockFailedFmt, detail)
+		return "", errors.New(bitwardenCommandDetail(err, stderr.String()))
 	}
 	session := strings.TrimSpace(stdout.String())
 	if session == "" {
-		return fmt.Errorf(state.messages.BitwardenUnlockFailedFmt, "no session key")
+		return "", errors.New("no session key")
 	}
-	_ = os.Setenv("BW_SESSION", session)
-	return nil
+	return session, nil
+}
+
+// bitwardenUnlockError turns a failed unlock into the message shown in the
+// unlock form.
+func (state *State) bitwardenUnlockError(err error) string {
+	if errors.Is(err, errBitwardenMissing) {
+		return state.messages.BitwardenMissing
+	}
+	return fmt.Sprintf(state.messages.BitwardenUnlockFailedFmt, err.Error())
+}
+
+// startBitwardenUnlock runs `bw unlock` on a goroutine and returns at once.
+// The result comes back through aiPost, where the session key is put in State
+// (never os.Setenv) and the waiting connection continues.
+func (state *State) startBitwardenUnlock(masterPassword string) {
+	state.bitwarden.unlockBusy = true
+	state.bitwarden.unlockError = ""
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), bitwardenTimeout)
+		defer cancel()
+		session, err := bitwardenUnlockCLI(ctx, masterPassword)
+		state.aiPost(func(state *State) {
+			state.bitwarden.unlockBusy = false
+			if err != nil {
+				state.bitwarden.unlockError = state.bitwardenUnlockError(err)
+				state.showNextPrompt()
+				return
+			}
+			state.bitwarden.session = session
+			state.showNextPrompt()
+		})
+	}()
 }
 
 // openBitwardenUnlockForm asks for the Bitwarden master password when a host
-// needs a password from the vault and this process has no unlocked session.
-// A successful unlock continues the connection that was waiting.
-func (state *State) openBitwardenUnlockForm() {
-	state.openForm(formDialog{
+// needs a password from the vault and this window has no unlocked session.
+// A successful unlock continues the connection that was waiting. Cancelling
+// the form cancels the waiting connection, as the password dialog does, so
+// the same prompt is not asked again.
+func (state *State) openBitwardenUnlockForm(session *Session) *formDialog {
+	message := state.bitwarden.unlockError
+	state.bitwarden.unlockError = ""
+	form := state.openForm(formDialog{
 		title:       state.messages.BitwardenUnlockTitle,
 		description: state.messages.BitwardenUnlockDescription,
 		submit:      state.messages.BitwardenUnlockSubmit,
+		cancel: func(state *State) {
+			if session != nil && session.conn != nil {
+				session.conn.Cancel()
+				state.answered(session)
+			} else {
+				state.closeModal()
+			}
+		},
 		run: func(state *State, form *formDialog) string {
 			password := form.value(0)
 			if password == "" {
 				return state.messages.BitwardenUnlockRequired
 			}
-			if err := state.bitwardenUnlock(password); err != nil {
-				return err.Error()
-			}
-			state.closeModal()
-			state.showNextPrompt()
+			state.startBitwardenUnlock(password)
 			return ""
 		},
 	}, formField{label: state.messages.FieldPassword, secure: true})
+	form.dialogError = message
+	return form
 }

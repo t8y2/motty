@@ -286,6 +286,9 @@ const (
 	// autofillUnlockPrompt means the Bitwarden vault is locked and the unlock
 	// form has been opened; the connection waits for it.
 	autofillUnlockPrompt
+	// autofillPending means a background Bitwarden lookup is still running;
+	// the connection waits for its result.
+	autofillPending
 )
 
 type otpEndpoint struct {
@@ -341,18 +344,36 @@ func (state *State) autofill(session *Session) autofillResult {
 	}
 	if value == "" && kind == secretPassword && state.bitwardenAuth(session) {
 		// A Bitwarden host keeps no password in Motty's vault: read it from the
-		// Bitwarden vault for this endpoint. A failure opens the password
-		// dialog with the reason instead of a blank field.
-		password, err := state.bitwardenPassword(session.endpoint.Host, session.endpoint.User)
-		if err != nil {
-			if errors.Is(err, errBitwardenLocked) {
-				state.openBitwardenUnlockForm()
+		// Bitwarden vault for this endpoint. The CLI call runs on a goroutine so
+		// the window thread never waits for it; its result is picked up by the
+		// next autofill of this prompt. A failure opens the password dialog with
+		// the reason instead of a blank field.
+		lookup := state.bitwarden.lookups[session.ID]
+		if lookup == nil || lookup.prompt != session.prompt {
+			if state.bitwardenSessionKey() == "" {
+				if state.bitwarden.unlockBusy {
+					return autofillPending
+				}
+				state.openBitwardenUnlockForm(session)
 				return autofillUnlockPrompt
 			}
-			state.passwordError = err.Error()
+			state.startBitwardenLookup(session)
+			return autofillPending
+		}
+		if !lookup.done {
+			return autofillPending
+		}
+		delete(state.bitwarden.lookups, session.ID)
+		if errors.Is(lookup.err, errBitwardenLocked) {
+			state.bitwarden.session = ""
+			state.openBitwardenUnlockForm(session)
+			return autofillUnlockPrompt
+		}
+		if lookup.err != nil {
+			state.passwordError = lookup.err.Error()
 			return autofillNone
 		}
-		value = password
+		value = lookup.password
 		name = ""
 	}
 	if value == "" {
