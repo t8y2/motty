@@ -17,6 +17,7 @@ import (
 	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/text"
 	"motty/internal/filecontent"
+	"motty/internal/i18n"
 	"motty/internal/sftpclient"
 )
 
@@ -40,6 +41,76 @@ func localConflictDocument(t *testing.T, onDisk string) (*State, *fileDocument, 
 	d.raw, d.revision = data, sftpclient.NewRevision(data, "")
 	d.setText(decoded, nil)
 	return state, d, location
+}
+
+func TestRejectedComparisonLimitLanguageAndReset(t *testing.T) {
+	large := strings.Repeat("x\n", fileDiffMaxLines+1)
+	for _, source := range []string{"draft", "server"} {
+		t.Run(source, func(t *testing.T) {
+			state, d, _ := localConflictDocument(t, "small\n")
+			state.setLanguage(i18n.English)
+			state.options.OpenContentWindow = func(app.Config, *gfx.Canvas) (*app.ContentWindow, error) {
+				t.Fatal("oversized comparison opened")
+				return nil, nil
+			}
+			d.local = false
+			if source == "draft" {
+				d.editor = *text.NewEditor(large)
+				if !d.beginComparison() {
+					t.Fatal("compare action not handled")
+				}
+			} else {
+				d.comparison.generation++
+				d.applyComparisonRead(fileDocumentEvent{data: []byte(large)})
+			}
+			d.notices.dismissTitle(d.name)
+			old := state.messages.FileWindow.CompareLimit
+			view, err := headless.Open(d.config(), nil, headless.Options{Scale: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer view.Close()
+			height := 600
+			check := func(want string) {
+				t.Helper()
+				height++ // Force a fresh frame in the same editor.
+				if err := view.Resize(1120, height); err != nil {
+					t.Fatal(err)
+				}
+				if err := view.Rest(); err != nil {
+					t.Fatal(err)
+				}
+				var header strings.Builder
+				for _, run := range view.Snapshot().Texts {
+					if run.Bounds.Y < d.ui.contentBox.Rect().Y {
+						header.WriteString(run.Value)
+					}
+				}
+				got, limit := header.String(), state.messages.FileWindow.CompareLimit
+				if got == "" || strings.Contains(got, old) || strings.Contains(got, limit) != (want == limit) || !strings.Contains(got, want) {
+					t.Fatalf("want warning %q, got header %q", want, got)
+				}
+			}
+			state.setLanguage(i18n.Russian)
+			check(state.messages.FileWindow.CompareLimit)
+			state.setLanguage(i18n.Chinese)
+			check(state.messages.FileWindow.CompareLimit)
+			d.problem = "write failed"
+			check("write failed")
+
+			// A retry with a smaller draft replaces the refusal with its own error.
+			d.editor = *text.NewEditor("retry\n")
+			d.worker = sftpclient.NewWorker(func() (sftpclient.Remote, error) { return nil, errors.New("closed") }, nil)
+			d.worker.Close()
+			if d.beginComparison() {
+				t.Fatal("closed worker accepted a read")
+			}
+			d.notices.dismissTitle(d.name)
+			check(state.messages.SFTPUnavailable)
+			d.problem = ""
+			check("")
+		})
+	}
 }
 
 func waitDocumentNotBusy(t *testing.T, state *State, d *fileDocument, what string) {

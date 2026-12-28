@@ -95,6 +95,16 @@ A host's **Command after login** (under Advanced) is typed into each new shell
 once it is ready for input, as if you had typed it, for example `cd /srv/app`
 or `sudo -i`. It stays out of the command history.
 
+For aliases, functions and other setup, save the script once as a snippet and
+choose it under **Load at login** (under Advanced, or for several selected hosts
+at once). Motty loads it into each new Bash or Zsh before the command after
+login, without showing it in the terminal or changing any file such as
+`~/.bashrc`, and loads it again when the command after login switches user with
+`sudo -i` or `su`. An edited snippet applies from the next connection. It needs
+shell integration, is limited to 128 KB, and its output is not shown. A snippet
+bound to a host is not loaded. The script is sent to the server, so keep secrets
+out of it.
+
 To switch to root with `su`, put one command per line (for example `su - root`
 and then the command to run as root) and save root's password in **Password for
 login command**. A network device's privileged mode works the same way: put
@@ -145,6 +155,7 @@ values and preserve any saved password.
 | Remote Desktop Manager | The JSON file exported from Remote Desktop Manager. |
 | PuTTY | On Windows, a registry export: `reg export HKCU\Software\SimonTatham\PuTTY\Sessions putty.reg`. On Linux and macOS, the files in `~/.putty/sessions`. |
 | Xshell | The `.xsh` session files or the `.xts` archive Xshell exports, or the **Xshell Sessions folder** to import every `.xsh` under it as a tree. |
+| Xftp | Select `.xfp` session files, an exported `.xts` archive or the **Xftp Sessions folder**. SFTP sessions become SSH hosts and FTP sessions use plain FTP. Groups are preserved. Passwords and private keys are skipped. |
 | MobaXterm | The `.mxtsessions` file exported from the sessions panel, or `MobaXterm.ini`. |
 | WindTerm | `user.sessions` in the `terminal` folder of WindTerm's profile. |
 | Electerm | The bookmarks JSON exported from Electerm's bookmark manager. |

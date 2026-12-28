@@ -4,6 +4,8 @@ package i18n
 // dialog that reviews text containing line breaks before it reaches a shell.
 type PasteReviewMessages struct {
 	Title               string
+	CommandTitle        string
+	CommandHintFmt      string
 	SummaryFmt          string // line count, then character count
 	EditorLabel         string
 	HintFmt             string // delay between submitted lines in milliseconds

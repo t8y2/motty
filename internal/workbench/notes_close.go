@@ -78,8 +78,8 @@ func (s *State) clickNoteExit(id gfx.ID) bool {
 		}
 	case hitNoteExitDiscard:
 		s.notes.groupJobs = nil
-		s.notes.list = slices.Clone(s.lastSaved.Notes)
-		s.notes.folders = slices.Clone(s.lastSaved.NoteFolders)
+		s.notes.list = slices.Clone(s.lastSaved().Notes)
+		s.notes.folders = slices.Clone(s.lastSaved().NoteFolders)
 		s.notes.drafts = map[string]*noteDraft{}
 		s.notes.noteDraft = &noteDraft{}
 		s.notes.error = ""

@@ -765,11 +765,19 @@ func (state *State) restoreTerminalTools(saved savedState) {
 	state.snippets.list = state.snippets.list[:0]
 	state.snippets.customGroups = state.snippets.customGroups[:0]
 	clear(state.snippets.groupColors)
+	state.snippets.groups = state.snippets.groups[:0]
+	state.snippets.created = make(map[string]int, len(saved.Snippets))
+	for _, entry := range saved.Snippets {
+		if entry.RecordID != "" {
+			state.snippets.created[entry.RecordID] = len(state.snippets.created)
+		}
+	}
 	for _, group := range saved.SnippetGroups {
 		clean := restoreSnippetGroup(group.Name)
 		if clean == "" {
 			continue
 		}
+		state.snippets.groups = append(state.snippets.groups, clean)
 		if color, ok := normalizeHostColor(group.Color); ok && color != "" {
 			state.snippets.setGroupColor(clean, color)
 		}
@@ -795,8 +803,9 @@ func (state *State) restoreTerminalTools(saved savedState) {
 	for _, entry := range saved.Snippets {
 		clean := snippet{
 			recordID: entry.RecordID, Name: cleanSnippetText(entry.Name, maxSnippetName),
-			Command: cleanSnippetCommand(entry.Command, maxSnippetCommand),
-			Run:     entry.Run, Background: entry.Background, Lines: entry.Lines, NoBarHint: entry.NoBarHint,
+			Command: cleanSnippetMultiline(entry.Command, maxSnippetCommand),
+			Note:    cleanSnippetMultiline(entry.Note, maxSnippetCommand),
+			Run:     entry.Run, Background: entry.Background, Lines: entry.Lines, NoBarHint: entry.NoBarHint, BoundHost: entry.BoundHost,
 			Group: restoreSnippetGroup(entry.Group), Icon: snippetIconFrom(entry.Icon),
 		}
 		if clean.Name == "" || clean.Command == "" {
@@ -827,6 +836,7 @@ func (state *State) restoreTerminalTools(saved savedState) {
 		}
 	}
 	state.refreshSnippets()
+	state.commands.composer.open = saved.ComposerShown
 	state.commands.shown = saved.CommandsShown
 	state.commands.sidebarLeft = saved.CommandsSidebarLeft
 	state.commands.placement = commandsPlacementBottom
@@ -836,6 +846,13 @@ func (state *State) restoreTerminalTools(saved savedState) {
 	state.commands.sort = commandsSortFromString(saved.CommandsSort)
 	state.commands.width = saved.CommandsWidth
 	state.commands.rows = saved.CommandsRows
+	state.commands.hostGroups = make(map[string]string)
+	for id, group := range saved.CommandsHostGroups {
+		if id != "" && validSnippetGroup(group) {
+			state.commands.hostGroups[id] = normalizeSnippetGroupPath(group)
+		}
+	}
+	state.reconcileCommandHostGroups()
 	state.commands.hiddenGroups = make(map[string]bool)
 	for _, group := range saved.CommandsHiddenGroups {
 		if group == "" {

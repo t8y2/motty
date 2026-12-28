@@ -760,7 +760,7 @@ func (state *State) formatMonitor(v *remoteStatsView) {
 			powerValue:       -1,
 			temperature:      "—",
 			temperatureValue: -1,
-			processesKnown:   gpu.Vendor == "NVIDIA" && gpu.UUID != "",
+			processesKnown:   gpu.ProcessesKnown,
 		}
 		if gpu.UtilPercent >= 0 {
 			row.util = fmt.Sprintf("%.0f%%", gpu.UtilPercent)

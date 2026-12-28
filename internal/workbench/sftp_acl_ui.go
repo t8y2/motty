@@ -30,7 +30,6 @@ func (state *State) clickACL(view *sftpView, id gfx.ID) {
 	if id == hitSFTPDialogCancel {
 		if a.edit != nil {
 			a.edit = nil
-			a.problem = ""
 			return
 		}
 		if a.applied {
@@ -51,16 +50,15 @@ func (state *State) clickACL(view *sftpView, id gfx.ID) {
 			return
 		}
 		e := a.edit.entry(view.dialogEditor2.String())
-		m := state.messages.ACL
 		switch {
 		case !validNFSName(e.who):
-			a.problem = m.BadName
+			a.edit.warning = nfsACEBadName
 			return
 		case e.rights == "":
-			a.problem = m.BadRights
+			a.edit.warning = nfsACEBadRights
 			return
 		case !e.valid():
-			a.problem = m.BadFlags
+			a.edit.warning = nfsACEBadFlags
 			return
 		}
 		index := a.edit.index
@@ -72,7 +70,6 @@ func (state *State) clickACL(view *sftpView, id gfx.ID) {
 		a.list.Select(index)
 		a.list.ScrollIntoView(index)
 		a.edit = nil
-		a.problem = ""
 		return
 	}
 	switch id {
@@ -112,14 +109,29 @@ func (state *State) clickACL(view *sftpView, id gfx.ID) {
 	}
 	a.list.Select(i)
 	a.list.ScrollIntoView(i)
-	a.saved, a.problem = false, ""
+	a.failure, a.problem, a.saved = 0, "", false
 }
 
 func (state *State) declareACL(view *sftpView) {
 	a, m := view.acl, state.messages.ACL
+	problem := a.problem
+	switch a.failure {
+	case nfsACLUnavailable:
+		problem = state.messages.SFTPUnavailable
+	case nfsACLInvalid:
+		problem = m.Invalid
+	case nfsACLTools:
+		problem = m.Tools
+	case nfsACLRead:
+		problem = m.Read
+	case nfsACLStale:
+		problem = m.Stale
+	case nfsACLVerify:
+		problem = m.Verify
+	}
 	title := "NFSv4 ACL"
 	body := float32(80 + min(len(a.entries), 9)*36)
-	if a.problem != "" || a.saved {
+	if problem != "" || a.saved {
 		body += 42
 	}
 	focus := hitSFTPDialogCancel
@@ -138,11 +150,23 @@ func (state *State) declareACL(view *sftpView) {
 		if a.directory {
 			body += 94
 		}
-		if a.problem != "" {
+		switch a.edit.warning {
+		case nfsACEBadName:
+			problem = m.BadName
+		case nfsACEBadRights:
+			problem = m.BadRights
+		case nfsACEBadFlags:
+			problem = m.BadFlags
+		}
+		if problem != "" {
 			body += 36
 		}
 	} else if a.revision == "" || a.pending != nil {
 		body = 88
+	}
+	if problem != a.selectionText {
+		view.dialogErrorSelection.Clear()
+		a.selectionText = problem
 	}
 	description := view.displayFilename(a.target)
 	dialog := ui.Dialog(ui.DialogSpec{Title: title, Description: description, Width: 620, BodyHeight: body, Layer: dialogLayer, Scope: dialogScope, CloseID: hitSFTPDialogClose, InitialFocusID: focus})
@@ -160,9 +184,9 @@ func (state *State) declareACL(view *sftpView) {
 			case len(a.entries) > 0:
 				state.declareACLList(view)
 			}
-			if a.problem != "" {
+			if problem != "" {
 				ui.TextSelectionArea(&view.dialogErrorSelection).Children(func() {
-					ui.Wrap(a.problem).FillWidth().Color(state.pal.danger).FontSize(ui.PageTheme().Metrics.FontSizeS).LineHeight(18)
+					ui.Wrap(problem).FillWidth().Color(state.pal.danger).FontSize(ui.PageTheme().Metrics.FontSizeS).LineHeight(18)
 				})
 			} else if a.saved {
 				ui.Text(m.Saved).FillWidth().Color(state.pal.muted).FontSize(ui.PageTheme().Metrics.FontSizeS)

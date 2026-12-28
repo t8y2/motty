@@ -1,7 +1,9 @@
 package workbench
 
 import (
+	"cmp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,7 +56,7 @@ const (
 	// hostTypeDialogWidth is the width of the narrow-window grouped chooser.
 	hostTypeDialogWidth = 520
 	// hostTypeRowHeight is one selectable protocol item in the sidebar.
-	hostTypeRowHeight = 32
+	hostTypeRowHeight = 39
 )
 
 type hostTypeGroup uint8
@@ -89,13 +91,14 @@ type hostTypeSpec struct {
 }
 
 // hostTypeFilterCache keeps the visible protocol specs across steady-state
-// paints so the dialog allocates nothing while the query, language and WSL
-// visibility stay unchanged.
+// paints so the dialog allocates nothing while the query, language, layout
+// and WSL visibility stay unchanged.
 type hostTypeFilterCache struct {
 	valid    bool
 	query    string
 	lang     i18n.Language
 	allowWSL bool
+	chooser  bool
 	count    int
 	specs    [len(hostTypeCatalog)]hostTypeSpec
 }
@@ -108,30 +111,13 @@ var hostTypeGroupOrder = [...]hostTypeGroup{
 	hostTypeGroupLocal,
 }
 
-// hostTypeCatalog orders every connection type by everyday frequency and usage
-// scenario: SSH sits pinned in the Default group at the top, followed by
-// Remote desktop (RDP, VNC, SPICE), Remote terminal, Files & web, and Local &
-// devices.
+// The catalog is in sidebar order. The narrow chooser retains its named
+// groups, with SSH on its own and serial connections under Remote terminal.
 var hostTypeCatalog = [...]hostTypeSpec{
 	{
 		kind: connectionSSH, group: hostTypeGroupDefault, tone: hostTypeToneSSH,
 		icon: icons.Terminal, port: "22", aliases: "ssh sftp linux server unix",
 		desc: func(m i18n.HostTypeMessages) string { return m.DescSSH },
-	},
-	{
-		kind: connectionRDP, group: hostTypeGroupDesktop, tone: hostTypeToneRDP,
-		icon: icons.Monitor, port: "3389", aliases: "rdp windows remote desktop mstsc",
-		desc: func(m i18n.HostTypeMessages) string { return m.DescRDP },
-	},
-	{
-		kind: connectionVNC, group: hostTypeGroupDesktop, tone: hostTypeToneDesktop,
-		icon: icons.Monitor, port: "5900", aliases: "vnc rfb macos screen sharing",
-		desc: func(m i18n.HostTypeMessages) string { return m.DescVNC },
-	},
-	{
-		kind: connectionSPICE, group: hostTypeGroupDesktop, tone: hostTypeToneDesktop,
-		icon: icons.LayoutDashboard, port: "5900", aliases: "spice kvm proxmox pve qemu vm",
-		desc: func(m i18n.HostTypeMessages) string { return m.DescSPICE },
 	},
 	{
 		kind: connectionMosh, group: hostTypeGroupTerminal, tone: hostTypeToneTerminal,
@@ -149,9 +135,19 @@ var hostTypeCatalog = [...]hostTypeSpec{
 		desc: func(m i18n.HostTypeMessages) string { return m.DescTelnet },
 	},
 	{
-		kind: connectionSerial, group: hostTypeGroupTerminal, tone: hostTypeToneTerminal,
-		icon: icons.Serial, port: "COM", aliases: "serial com tty console uart baud",
-		desc: func(m i18n.HostTypeMessages) string { return m.DescSerial },
+		kind: connectionRDP, group: hostTypeGroupDesktop, tone: hostTypeToneRDP,
+		icon: icons.Monitor, port: "3389", aliases: "rdp windows remote desktop mstsc",
+		desc: func(m i18n.HostTypeMessages) string { return m.DescRDP },
+	},
+	{
+		kind: connectionVNC, group: hostTypeGroupDesktop, tone: hostTypeToneDesktop,
+		icon: icons.Monitor, port: "5900", aliases: "vnc rfb macos screen sharing",
+		desc: func(m i18n.HostTypeMessages) string { return m.DescVNC },
+	},
+	{
+		kind: connectionSPICE, group: hostTypeGroupDesktop, tone: hostTypeToneDesktop,
+		icon: icons.LayoutDashboard, port: "5900", aliases: "spice kvm proxmox pve qemu vm",
+		desc: func(m i18n.HostTypeMessages) string { return m.DescSPICE },
 	},
 	{
 		kind: connectionFTP, group: hostTypeGroupFilesWeb, tone: hostTypeToneWeb,
@@ -174,25 +170,27 @@ var hostTypeCatalog = [...]hostTypeSpec{
 		desc: func(m i18n.HostTypeMessages) string { return m.DescWSL },
 	},
 	{
+		kind: connectionSerial, group: hostTypeGroupTerminal, tone: hostTypeToneTerminal,
+		icon: icons.Serial, port: "COM", aliases: "serial com tty console uart baud",
+		desc: func(m i18n.HostTypeMessages) string { return m.DescSerial },
+	},
+	{
 		kind: connectionADB, group: hostTypeGroupLocal, tone: hostTypeToneLocal,
 		icon: icons.Plug, port: "5555", aliases: "adb android usb scrcpy phone",
 		desc: func(m i18n.HostTypeMessages) string { return m.DescADB },
 	},
 }
 
-// hostTypeKindsAll and hostTypeKindsNoWSL keep connectionChoices allocation-free.
-var (
-	hostTypeKindsAll = [...]hostConnectionType{
-		connectionSSH, connectionRDP, connectionVNC, connectionSPICE,
-		connectionMosh, connectionET, connectionTelnet, connectionSerial,
-		connectionFTP, connectionWeb, connectionLocal, connectionWSL, connectionADB,
+// The sidebar groups terminal transports together and serial with devices.
+func (spec hostTypeSpec) sidebarGroup() hostTypeGroup {
+	switch spec.kind {
+	case connectionSSH:
+		return hostTypeGroupTerminal
+	case connectionSerial:
+		return hostTypeGroupLocal
 	}
-	hostTypeKindsNoWSL = [...]hostConnectionType{
-		connectionSSH, connectionRDP, connectionVNC, connectionSPICE,
-		connectionMosh, connectionET, connectionTelnet, connectionSerial,
-		connectionFTP, connectionWeb, connectionLocal, connectionADB,
-	}
-)
+	return spec.group
+}
 
 func hostTypeSpecFor(kind hostConnectionType) hostTypeSpec {
 	for _, spec := range hostTypeCatalog {
@@ -266,15 +264,6 @@ func (editor *hostEditor) allowsWSLChoice() bool {
 	return runtime.GOOS == "windows" || editor.protocol == protocolWSL
 }
 
-// connectionChoices are the connection types the host dialog offers: WSL is only
-// offered where it can run, or when a WSL host is what the form already shows.
-func (editor *hostEditor) connectionChoices() []hostConnectionType {
-	if editor.allowsWSLChoice() {
-		return hostTypeKindsAll[:]
-	}
-	return hostTypeKindsNoWSL[:]
-}
-
 func (state *State) hostTypeMatches(spec hostTypeSpec, query string) bool {
 	if query == "" {
 		return true
@@ -293,7 +282,7 @@ func (state *State) visibleHostTypeSpecs() []hostTypeSpec {
 	cache := &editor.form.typeCache
 	raw := editor.typeSearch.Text()
 	allowWSL := editor.allowsWSLChoice()
-	if cache.valid && cache.query == raw && cache.lang == state.language && cache.allowWSL == allowWSL {
+	if cache.valid && cache.query == raw && cache.lang == state.language && cache.allowWSL == allowWSL && cache.chooser == editor.choosingType {
 		return cache.specs[:cache.count]
 	}
 	query := strings.ToLower(strings.TrimSpace(raw))
@@ -308,6 +297,13 @@ func (state *State) visibleHostTypeSpecs() []hostTypeSpec {
 		cache.specs[count] = spec
 		count++
 	}
+	// Search submission and keyboard navigation must follow the visible order.
+	if editor.choosingType {
+		slices.SortStableFunc(cache.specs[:count], func(a, b hostTypeSpec) int {
+			return cmp.Compare(a.group, b.group)
+		})
+	}
+	cache.chooser = editor.choosingType
 	cache.valid = true
 	cache.query = raw
 	cache.lang = state.language
@@ -358,8 +354,7 @@ func (state *State) declareHostTypeSidebar() {
 	form.sidebarItemCount = 0
 
 	panel := ui.Column().Width(hostTypeSidebarWidth).FillHeight().Shrink(0).
-		Background(sidebarBg).Border(1, withAlpha(pal.line, 0.9)).Radius(radius.popup).
-		PadSides(10, 8, 8, 8).Gap(8)
+		Background(sidebarBg).Radius(radius.popup).Pad(10).Gap(12)
 	panel.Children(func() {
 		form.sidebarSearchBox = state.declareHostTypeSearchField(visible)
 
@@ -370,42 +365,20 @@ func (state *State) declareHostTypeSidebar() {
 		form.sidebarScroll = scroller.ScrollState()
 		form.sidebarBox = scroller
 		scroller.Children(func() {
-			ui.Column().FillWidth().PadSides(0, 4, 4, 0).Gap(2).Children(func() {
+			ui.Column().FillWidth().Children(func() {
 				if len(visible) == 0 {
 					ui.Text(m.HostTypes.NoMatch).FontSize(metrics.FontSizeS).Color(pal.muted).
 						LineHeight(18).MarginSides(12, 8, 8, 8)
 					return
 				}
-				groupPainted := 0
-				for _, group := range hostTypeGroupOrder {
-					var groupItems [len(hostTypeCatalog)]hostTypeSpec
-					groupCount := 0
-					for _, spec := range visible {
-						if spec.group == group {
-							groupItems[groupCount] = spec
-							groupCount++
-						}
+				for i, spec := range visible {
+					if i > 0 && spec.sidebarGroup() != visible[i-1].sidebarGroup() {
+						ui.Divider().Background(withAlpha(pal.line, 0.85)).MarginSides(12, 9, 12, 9)
 					}
-					if groupCount == 0 {
-						continue
-					}
-					if groupPainted > 0 {
-						ui.Divider().Background(withAlpha(pal.line, 0.7)).MarginSides(5, 6, 4, 6)
-					}
-					ui.Text(hostTypeGroupLabel(m.HostTypes, group)).
-						FontSize(max(metrics.FontSizeS-1, 10.5)).Weight(gfx.WeightSemibold).Color(pal.muted).
-						LineHeight(16).MarginSides(2, 6, 3, 8)
-					for index := 0; index < groupCount; index++ {
-						spec := groupItems[index]
-						box := state.declareHostTypeSidebarItem(spec, spec.kind == current)
-						if form.sidebarItemCount < len(form.sidebarItemBoxes) {
-							form.sidebarItemBoxes[form.sidebarItemCount] = box
-							form.sidebarItemKinds[form.sidebarItemCount] = spec.kind
-							form.sidebarItemCount++
-						}
-					}
-					groupPainted++
+					form.sidebarItemBoxes[i] = state.declareHostTypeSidebarItem(spec, spec.kind == current)
+					form.sidebarItemKinds[i] = spec.kind
 				}
+				form.sidebarItemCount = len(visible)
 			})
 		})
 	})
@@ -428,38 +401,39 @@ func (state *State) declareHostTypeSidebarItem(spec hostTypeSpec, active bool) u
 		weight = gfx.WeightSemibold
 	}
 	selected = canvas.Animate(id, 0, selected, hostFormMotion)
-	bg := withAlpha(pal.surface, 0)
-	textColor := pal.muted
+	selection, ink := hostTypeToneColors(pal, hostTypeToneSSH)
+	bg := withAlpha(selection, 0)
 	if hovered {
-		bg, textColor = pal.surfaceSoft, pal.text
+		bg = pal.surfaceSoft
 	}
-	bg = mixColor(bg, pal.surface, selected)
-	textColor = mixColor(textColor, pal.text, selected)
+	bg = mixColor(bg, selection, selected)
+	textColor := mixColor(pal.text, ink, selected)
 
 	row := ui.Row().FillWidth().Height(hostTypeRowHeight).Shrink(0).
-		PadSides(0, 8, 0, 6).Gap(8).Items(ui.Center).Radius(radius.control).Background(bg).
+		PadX(10).Gap(10).Items(ui.Center).Radius(radius.control).Background(bg).
 		HitWith(id, label, gfx.HitOptions{
 			Role:     gfx.RoleButton,
 			Selected: active,
 			Hint:     spec.desc(state.messages.HostTypes),
 		})
-	if selected > 0 {
-		row = row.Border(1, withAlpha(pal.line, 0.95*selected))
-	}
 	if focused {
 		row = row.Stroke(1.5, withAlpha(pal.focus, 0.65))
 	}
 	row.Children(func() {
-		barColor := withAlpha(pal.accent, pal.accent.Alpha*selected)
-		ui.Column().Size(3, 16).Radius(2).Background(barColor).Shrink(0)
-		state.declareHostTypeIconTile(spec, 22, 13, 6)
+		_, color := hostTypeToneColors(pal, spec.tone)
+		icon := spec.icon
+		switch spec.kind {
+		case connectionSerial:
+			icon, color = icons.Plug, pal.danger
+		case connectionADB:
+			icon, color = icons.Smartphone, ink
+		}
+		ui.Icon(icon).Size(17, 17).Color(color).Shrink(0)
 		ui.Text(label).FontSize(metrics.FontSizeM).Weight(weight).Color(textColor).
 			LineHeight(18).Grow(1).Shrink(1).Ellipsis()
-		if spec.port != "" {
-			portBg := mixColor(withAlpha(pal.surfaceSoft, 0.9), pal.surfaceSoft, selected)
-			ui.Row().Height(18).PadX(5).Items(ui.Center).Radius(4).Background(portBg).Shrink(0).Children(func() {
-				ui.Text(spec.port).Mono().FontSize(max(metrics.FontSizeS-1.5, 10)).Color(pal.muted).LineHeight(14)
-			})
+		// Only the actual selection has a check, even while two fills crossfade.
+		if active {
+			ui.Icon(icons.Check).Size(15, 15).Color(pal.text).Shrink(0)
 		}
 	})
 	return row
@@ -706,8 +680,8 @@ func (state *State) clickHostType(id gfx.ID) bool {
 		return false
 	}
 	kind := hostConnectionType(item(id))
-	for _, allowed := range state.editor.connectionChoices() {
-		if allowed == kind {
+	for _, spec := range hostTypeCatalog {
+		if spec.kind == kind && (kind != connectionWSL || state.editor.allowsWSLChoice()) {
 			state.chooseHostConnection(kind)
 			break
 		}

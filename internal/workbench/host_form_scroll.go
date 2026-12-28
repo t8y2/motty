@@ -91,6 +91,10 @@ type hostFormScroll struct {
 	encodingField  ui.FormFieldState
 	encodingBox    ui.Box
 	encodingChoice string
+	// snippetField is the login snippet combobox's form field and snippetBox the
+	// combobox itself.
+	snippetField ui.FormFieldState
+	snippetBox   ui.Box
 	// iconField, iconBox and iconChoice are the icon select, and
 	// iconChoices/iconIcons the options and their art, rebuilt each paint.
 	iconField   ui.FormFieldState
@@ -410,8 +414,11 @@ func (state *State) hostFormPageListOpen() bool {
 			return true
 		}
 	}
-	if f.encodingBox.Valid() {
-		if combo := f.encodingBox.ComboState(); combo != nil && combo.GetList().Open {
+	for _, box := range [...]ui.Box{f.encodingBox, f.snippetBox} {
+		if !box.Valid() {
+			continue
+		}
+		if combo := box.ComboState(); combo != nil && combo.GetList().Open {
 			return true
 		}
 	}

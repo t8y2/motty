@@ -29,6 +29,7 @@ var (
 	hitTerminalMenuSearch        = tree.ID(terminalMenuHits, "terminal-menu-search")
 	hitTerminalMenuHistory       = tree.ID(terminalMenuHits, "terminal-menu-history")
 	hitTerminalMenuRename        = tree.ID(terminalMenuHits, "terminal-menu-rename")
+	hitTerminalMenuQuickSave     = tree.ID(terminalMenuHits, "save-snippet")
 	hitTerminalMenuCopyBlock     = tree.ID(terminalMenuHits, "terminal-menu-copy-block")
 	hitTerminalMenuCopySessionID = tree.ID(terminalMenuHits, "terminal-menu-copy-session-id")
 	hitTerminalMenuSwitch        = tree.ID(terminalMenuHits, "terminal-menu-switch-connection")
@@ -215,9 +216,7 @@ func (state *State) runAction(session *Session, item detected) {
 	case actionBrowser:
 		state.openExternal(item.target)
 	case actionCopy:
-		if err := state.options.SetClipboardText(item.target); err != nil {
-			state.status = err.Error()
-		}
+		state.copyConnectionText(item.target)
 	case actionFiles:
 		state.showInFiles(session, item.target, sftpReveal{search: item.search, shellStays: item.link})
 	case actionReveal:
@@ -321,6 +320,9 @@ func (state *State) declareTerminalMenu() {
 	rows.separate()
 	rows.add(components.ContextMenuItem{ID: hitTerminalMenuCopy, Label: messages.MenuCopy, Mnemonic: "C", Icon: icon(iconCopy), Disabled: !hasSelection})
 	rows.chord(chord(shortcutCopy))
+	if hasSelection {
+		rows.add(components.ContextMenuItem{ID: hitTerminalMenuQuickSave, Label: messages.Tools.SaveAsSnippet, Icon: icon(iconSnippets)})
+	}
 	if state.terminalMenu.block != 0 {
 		rows.add(components.ContextMenuItem{ID: hitTerminalMenuCopyBlock, Label: messages.CopyCommandBlock, Icon: icon(iconCopy)})
 	}
@@ -484,9 +486,11 @@ func (state *State) chooseTerminalMenu(id gfx.ID) {
 	switch id {
 	case hitTerminalMenuCopy:
 		if selection := session.term.selection; selection.selected {
-			if err := state.options.SetClipboardText(selection.visibleText(session.term)); err != nil {
-				state.status = err.Error()
-			}
+			state.copyConnectionText(selection.visibleText(session.term))
+		}
+	case hitTerminalMenuQuickSave:
+		if sel := session.term.selection; sel.selected {
+			state.openQuickSave(session, sel.visibleText(session.term), false)
 		}
 	case hitTerminalMenuCopyBlock:
 		state.copyConnectionText(session.term.commandBlockText(state.terminalMenu.block))

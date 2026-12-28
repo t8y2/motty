@@ -154,7 +154,7 @@ Registry.
 ```sh
 docker run -d --name motty \
   -p 8090:8090 \
-  -e MOTTY_PASSWORD='change-me' \
+  -e 'MOTTY_PASSWORD=change-me' \
   -v motty-data:/data \
   t8y2/motty-web:latest
 ```
@@ -316,7 +316,7 @@ PIN or passphrase prompt in the window; the key list marks it as a security
 key. See [security keys](docs/security-keys.md) for the requirements and limits.
 
 Hosts can be grouped, tagged, searched and imported from OpenSSH config, PuTTY,
-Xshell, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell, Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager, UniTerm or mRemoteNG. TOTP/HOTP seeds can be stored in the
+Xshell, Xftp, MobaXterm, WindTerm, Electerm, Netcatty, SecureCRT, FinalShell, Xterminal, XPipe, Tabby, WinSCP, Remote Desktop Manager, UniTerm or mRemoteNG. TOTP/HOTP seeds can be stored in the
 vault and filled automatically. Saved passwords and key passphrases go into an
 AES-256-GCM vault, kept under the host they belong to; the vault key lives in the
 system secret store, or in a key file beside the vault where there is none (and

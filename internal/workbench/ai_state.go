@@ -224,6 +224,7 @@ type aiState struct {
 	items          []aiItem
 	itemsRevision  uint64 // changes whenever conversation row structure changes
 	history        []llm.Message
+	historyWrite   *aiHistoryWrite
 	historyStored  []int64 // persisted message IDs parallel to history; 0 when unsaved
 	conv           int64
 	// convTitle is the saved conversation's current title, used to name
@@ -328,6 +329,7 @@ func (state *State) initAI() {
 }
 
 func (state *State) closeAI() {
+	state.settleAIHistory()
 	if state.ai.jobExpiry != nil {
 		state.ai.jobExpiry.Stop()
 		state.ai.jobExpiry = nil
@@ -1025,6 +1027,7 @@ func (state *State) aiSendIn(fresh bool) bool {
 }
 
 func (state *State) aiSendRequest(fresh bool, pending *aiPendingRun, answerOnly bool) bool {
+	state.settleAIHistory()
 	state.loadRoutes()
 	ai := &state.ai
 	retry := pending != nil
@@ -1638,21 +1641,7 @@ func (state *State) aiFinished(run *aiRun, messages []llm.Message, err error) {
 		ai.historyStored = append(ai.historyStored, make([]int64, len(ai.history)-len(ai.historyStored))...)
 	}
 	state.aiBindRunHistory(run, messages, historyBase)
-	beforeID := ai.conv
 	state.aiPersist(run, messages, historyBase)
-	if ai.routes.session.Current.ID != "" || ai.routes.session.Locked {
-		if beforeID == 0 && ai.conv != 0 {
-			for i, l := range ai.routes.Log {
-				if l.Conversation == 0 && ai.routes.unbound[l.At.UnixNano()] {
-					ai.routes.Log[i].Conversation = ai.conv
-				}
-			}
-		}
-		state.saveRoutes()
-	}
-	if ai.conv != 0 {
-		ai.routes.unbound = nil
-	}
 	state.aiFinishPending(pending, err == nil && !pendingApproval)
 	if ai.newAfterRun {
 		ai.newAfterRun = false
@@ -1708,11 +1697,27 @@ func (state *State) aiBindRunHistory(run *aiRun, messages []llm.Message, base in
 	}
 }
 
+// A history write owns its payload until done closes. The window waits for
+// that write before a destructive action or before continuing the turn.
+type aiHistoryWrite struct {
+	done         chan struct{}
+	conversation store.Conversation
+	messages     []store.StoredMessage
+	sessions     []store.ConversationSession
+	base         int
+	beforeID     int64
+	title        string
+	err          error
+}
+
 func (state *State) aiPersist(run *aiRun, messages []llm.Message, historyBase int) {
+	state.settleAIHistory()
 	ai := &state.ai
 	if !ai.settings.keepHistory || ai.store == nil || ai.conv == 0 && len(messages) == 0 {
+		state.bindConversationRoutes(ai.conv)
 		return
 	}
+	w := &aiHistoryWrite{done: make(chan struct{}), beforeID: ai.conv, base: historyBase, title: run.title, conversation: store.Conversation{ID: ai.conv, Title: ai.convTitle}, messages: make([]store.StoredMessage, len(messages))}
 	attachments := run.attachments
 	if ai.conv == 0 {
 		attachmentName := ""
@@ -1723,22 +1728,13 @@ func (state *State) aiPersist(run *aiRun, messages []llm.Message, historyBase in
 		for _, extra := range run.extras {
 			label += ", " + extra.Title
 		}
-		conversation, err := ai.store.CreateConversation(aiConversationTitle(messages[0].Text, attachmentName), label)
-		if err != nil {
-			ai.notice = fmt.Sprintf(state.messages.AIPanel.HistorySaveFailedFmt, err)
-			return
-		}
-		ai.conv = conversation.ID
-		ai.convTitle = conversation.Title
+		w.conversation.Title = aiConversationTitle(messages[0].Text, attachmentName)
+		w.conversation.SessionLabel = label
 	}
 	for _, sessionID := range run.externalSessions {
-		_ = ai.store.AddConversationSession(ai.conv, run.providerID, run.providerKind, sessionID)
-	}
-	// A rename may have completed while the run was in flight, after the title
-	// passed to the provider was fixed. Bring the new session onto the current
-	// title once it is recorded.
-	if len(run.externalSessions) > 0 && run.title != ai.convTitle {
-		state.syncExternalSessionTitles(run.providerID, run.providerKind, run.externalSessions, ai.convTitle)
+		if strings.TrimSpace(sessionID) != "" && strings.TrimSpace(run.providerKind) != "" {
+			w.sessions = append(w.sessions, store.ConversationSession{ProviderID: run.providerID, ProviderKind: run.providerKind, SessionID: sessionID})
+		}
 	}
 	asked := false
 	for index, message := range messages {
@@ -1767,14 +1763,91 @@ func (state *State) aiPersist(run *aiRun, messages []llm.Message, historyBase in
 			}
 			stored.ToolJSON, _ = json.Marshal(metadata)
 		}
-		saved, err := ai.store.AppendMessage(ai.conv, stored)
-		if err != nil {
-			ai.notice = fmt.Sprintf(state.messages.AIPanel.HistorySaveFailedFmt, err)
-			return
+		w.messages[index] = stored
+	}
+	db := ai.store
+	write := func() {
+		w.conversation, w.messages, w.err = db.AppendTurn(w.conversation, w.messages, w.sessions)
+		close(w.done)
+	}
+	ai.historyWrite = w
+	post, invalidate := state.post, state.options.Invalidate
+	if post == nil {
+		write()
+		state.settleAIHistory()
+		return
+	}
+	go func() {
+		write()
+		post(func() {
+			if state.callbacksClosed.Load() || state.ai.historyWrite != w {
+				return
+			}
+			state.settleAIHistory()
+			if invalidate != nil {
+				invalidate()
+			}
+		})
+	}()
+}
+
+func (state *State) settleAIHistory() {
+	ai := &state.ai
+	w := ai.historyWrite
+	if w == nil {
+		return
+	}
+	<-w.done
+	ai.historyWrite = nil
+	if ai.conv != w.beforeID {
+		return
+	}
+	if w.err != nil {
+		ai.notice = fmt.Sprintf(state.messages.AIPanel.HistorySaveFailedFmt, w.err)
+	} else {
+		if w.beforeID == 0 {
+			ai.conv, ai.convTitle = w.conversation.ID, w.conversation.Title
 		}
-		if at := historyBase + index; at >= 0 && at < len(ai.historyStored) {
-			ai.historyStored[at] = saved.ID
+		for i, m := range w.messages {
+			if at := w.base + i; at >= 0 && at < len(ai.historyStored) {
+				ai.historyStored[at] = m.ID
+			}
 		}
+		// A rename may have finished after the provider received its original title.
+		if len(w.sessions) > 0 && w.title != ai.convTitle {
+			ids := make([]string, len(w.sessions))
+			for i, s := range w.sessions {
+				ids[i] = s.SessionID
+			}
+			state.syncExternalSessionTitles(w.sessions[0].ProviderID, w.sessions[0].ProviderKind, ids, ai.convTitle)
+		}
+	}
+	state.bindConversationRoutes(w.beforeID)
+}
+
+func (state *State) settleGroupAIHistory() {
+	state.settleAIHistory()
+	if group := state.options.Group; group != nil {
+		for _, member := range group.updateWindows() {
+			member.settleAIHistory()
+		}
+	}
+}
+
+func (state *State) bindConversationRoutes(beforeID int64) {
+	ai := &state.ai
+	if ai.routes.session.Current.ID != "" || ai.routes.session.Locked {
+		if beforeID == 0 && ai.conv != 0 {
+			for i, l := range ai.routes.Log {
+				if l.Conversation == 0 && ai.routes.unbound[l.At.UnixNano()] {
+					ai.routes.Log[i].Conversation = ai.conv
+				}
+			}
+		}
+		state.saveRoutes()
+	}
+	if ai.conv != 0 {
+		ai.routes.unbound = nil
 	}
 }
 
@@ -1891,6 +1964,7 @@ func (state *State) aiCancelEdit() bool {
 // connection stay. Commands or files the assistant already changed on a server
 // are not undone.
 func (state *State) aiTruncateFrom(row int) bool {
+	state.settleAIHistory()
 	ai := &state.ai
 	if !state.aiCanTruncate() || row < 0 || row >= len(ai.items) || ai.items[row].kind != aiUser {
 		return false
@@ -2016,6 +2090,7 @@ func (state *State) aiNewConversation() {
 // box holds for the next question stays, so a question sent from the history
 // page takes its files, target and model into the conversation it starts.
 func (state *State) aiResetConversation() {
+	state.settleAIHistory()
 	ai := &state.ai
 	ai.replaceItems(nil)
 	state.routeCancel()
@@ -2034,6 +2109,7 @@ func (state *State) aiResetConversation() {
 
 // aiOpenConversation shows a saved conversation and continues from it.
 func (state *State) aiOpenConversation(id int64) {
+	state.settleAIHistory()
 	ai := &state.ai
 	if ai.run != nil || ai.store == nil {
 		return

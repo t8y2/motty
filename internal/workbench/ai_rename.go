@@ -42,6 +42,7 @@ func (state *State) clickAIRenameDialog(id gfx.ID) {
 		state.modal = modalNone
 		state.dialogError = ""
 	case hitAIRenameSubmit:
+		state.settleGroupAIHistory()
 		title := strings.TrimSpace(state.ai.rename.editor.String())
 		if title == "" {
 			state.dialogError = state.messages.AIPanel.RenameRequired

@@ -84,7 +84,7 @@ func (state *State) clickAgentHosts(id gfx.ID) bool {
 		state.closeModal()
 		return true
 	case id.Scope() == hitAgentHostsList:
-		if host, ok := state.hostByID(uint32(item(id))); ok && host.isSSH() {
+		if host, ok := state.hostByID(uint32(item(id))); ok && host.supportsAgent() {
 			state.toggleAgentHostAccess(host)
 		}
 		return true
@@ -122,8 +122,8 @@ func (state *State) agentHostsKey(event gfx.KeyEvent) gfx.EventResult {
 	return gfx.EventResult{}
 }
 
-// agentHostsGroups buckets every SSH host by its catalog group, in name order,
-// keeping only the names the query matches. total counts all SSH hosts; shown
+// agentHostsGroups buckets every eligible host by its catalog group, in name order,
+// keeping only the names the query matches. total counts all eligible hosts; shown
 // counts the ones the filter leaves; open counts those open to agents.
 func (state *State) agentHostsGroups() ([]dashboardPickerGroup, int, int, int) {
 	view := &state.ai.cfg.agentHostsView
@@ -132,7 +132,7 @@ func (state *State) agentHostsGroups() ([]dashboardPickerGroup, int, int, int) {
 	total, shown, open := 0, 0, 0
 	for index := range state.hosts {
 		host := state.hosts[index]
-		if !host.isSSH() {
+		if !host.supportsAgent() {
 			continue
 		}
 		total++
@@ -146,7 +146,7 @@ func (state *State) agentHostsGroups() ([]dashboardPickerGroup, int, int, int) {
 			byName[name] = group
 		}
 		group.total++
-		if query != "" && !strings.Contains(strings.ToLower(host.Label+" "+host.Address+" "+host.User+" "+host.Group+" "+host.Tags), query) {
+		if query != "" && !strings.Contains(strings.ToLower(host.Label+" "+state.hostProtocolTagLabel(host)+" "+host.Address+" "+host.User+" "+host.Group+" "+host.Tags), query) {
 			continue
 		}
 		group.hosts = append(group.hosts, host)
@@ -166,7 +166,7 @@ func (state *State) agentHostsGroups() ([]dashboardPickerGroup, int, int, int) {
 	return groups, total, shown, open
 }
 
-// agentHostRowsKey fingerprints the fields of each SSH host the list groups,
+// agentHostRowsKey fingerprints the fields of each eligible host the list groups,
 // filters and draws by, plus which hosts are open to agents.
 func (state *State) agentHostRowsKey(columns int) agentHostRowsKey {
 	view := &state.ai.cfg.agentHostsView
@@ -174,12 +174,14 @@ func (state *State) agentHostRowsKey(columns int) agentHostRowsKey {
 	count, open := 0, 0
 	for index := range state.hosts {
 		host := &state.hosts[index]
-		if !host.isSSH() {
+		if !host.supportsAgent() {
 			continue
 		}
 		count++
 		hosts.number(host.ID)
 		hosts.text(host.CatalogID)
+		hosts.number(uint32(host.Protocol))
+		hosts.text(string(host.FTPMode))
 		hosts.text(host.Label)
 		hosts.text(host.Address)
 		hosts.text(host.User)
@@ -324,6 +326,10 @@ func (state *State) declareAgentHostRow(row ui.ListRow, cardW float32) {
 // as the dashboard picker does: checked while the host is open to agents.
 func (state *State) declareAgentHostCard(host Host, width float32) {
 	selected := state.agentHosts[host.CatalogID]
+	label := host.Label
+	if host.Protocol == protocolFTP {
+		label = state.hostProtocolTagLabel(host) + " · " + label
+	}
 	background := state.pal.surface
 	if selected {
 		background = state.pal.accentSoft
@@ -331,11 +337,11 @@ func (state *State) declareAgentHostCard(host Host, width float32) {
 	row := ui.Row().Height(36).Shrink(0).Width(width).PadX(8).Gap(8).Items(ui.Center).
 		Radius(radius.control).Border(1, state.pal.line).
 		Background(tintHostSurface(background, host.Color, .10)).
-		HitWith(hitAgentHostsList.At(int(host.ID)), host.Label, gfx.HitOptions{Role: gfx.RoleCheckbox, Checked: selected})
+		HitWith(hitAgentHostsList.At(int(host.ID)), label, gfx.HitOptions{Role: gfx.RoleCheckbox, Checked: selected})
 	row.Children(func() {
 		ui.Slot().Size(16, 16).Shrink(0).Draw(func(d *ui.DrawContext) {
 			paintDashboardCardCheck(d.Canvas, d.Rect, selected)
 		})
-		ui.Text(host.Label).FontSize(13).Weight(gfx.WeightMedium).Color(state.pal.text).Ellipsis().Grow(1)
+		ui.Text(label).FontSize(13).Weight(gfx.WeightMedium).Color(state.pal.text).Ellipsis().Grow(1)
 	})
 }

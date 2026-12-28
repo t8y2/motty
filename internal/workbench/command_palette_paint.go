@@ -129,9 +129,13 @@ func (state *State) declareCommandPaletteBody() {
 		// count is read after it, not before.
 		count := len(palette.visible)
 		if state.commandBarSwitchShown() {
-			// Above the search field, outside the list: this checkbox is a
-			// control of the dialog, never a result of the search below it.
-			state.declareCommandPaletteBarToggle()
+			// Keep a way to hide an open input after the user removes its toolbar button.
+			ui.Row().Height(26).FillWidth().Items(ui.Center).Gap(12).Shrink(0).Children(func() {
+				state.declareDialogCheck(hitCommandsBarToggle, state.messages.Tools.CommandsBarShow, state.commands.shown, 0, 0)
+				if !state.toolbarVisible(toolbarTerminal, hitComposeToggle) {
+					state.declareDialogCheck(hitComposeCheck, state.messages.Tools.ShowCommandInput, state.commands.composer.open, 0, 0)
+				}
+			})
 			ui.Spacer().Height(6).Shrink(0)
 			if state.commands.shown {
 				state.declareCommandPalettePlacement()
@@ -218,49 +222,6 @@ func (state *State) declareCommandPaletteBody() {
 			ui.Spacer().Grow(1)
 			state.declareDialogCheck(hitSendRun, state.messages.Tools.SendRun, state.snippetSend.runs(), 0, 0)
 		})
-	})
-}
-
-// declareCommandPaletteBarToggle paints the bar's checkbox above the search
-// field. It is chrome of the dialog, not a choice in its list: never filtered,
-// never a search result, never scrolls away. It stays deliberately quiet — a
-// plain checkbox in the dialog's muted text, with only a hover wash — so the
-// commands below keep the attention. The hidden state lives in the tooltip,
-// where it is available without taking space in the row.
-func (state *State) declareCommandPaletteBarToggle() {
-	pal := state.pal
-	checked := state.commands.shown
-	label := state.messages.Tools.CommandsBarShow
-	hovered := false
-	if canvas := ui.Canvas(); canvas != nil && canvas.Hovered() == hitCommandsBarToggle {
-		hovered = true
-	}
-	row := ui.Row().Height(26).FillWidth().PadX(8).Gap(8).Items(ui.Center).Shrink(0).Radius(radius.item)
-	if hovered {
-		row.Background(withAlpha(pal.surfaceHot, 0.7))
-	}
-	hint := ""
-	if !checked {
-		hint = state.messages.Tools.CommandsBarHidden
-	}
-	row.HitWith(hitCommandsBarToggle, label, gfx.HitOptions{
-		Role: gfx.RoleCheckbox, Checked: checked, Hint: hint,
-	}).Children(func() {
-		side := float32(14)
-		var fill gfx.Color
-		boxBorder := withAlpha(pal.muted, 0.7)
-		if checked {
-			fill, boxBorder = pal.accent, pal.accent
-		}
-		// A Stack puts a sized child at its content's start, so the mark is
-		// centred explicitly: left at the start it sits off-centre by half the
-		// box's inset, which reads as a crooked tick.
-		ui.Stack().Size(side, side).Shrink(0).Items(ui.Center).Radius(cornerPx(4)).Background(fill).Border(1, boxBorder).Children(func() {
-			if checked {
-				ui.Icon(lucideIcons[iconCheck]).Size(10, 10).Color(pal.onAccent)
-			}
-		})
-		ui.Text(label).FontSize(metrics.FontSizeS).Weight(gfx.WeightRegular).Color(pal.muted).Ellipsis().Grow(1)
 	})
 }
 

@@ -32,11 +32,22 @@ func textLimit(limit int) (int, error) {
 }
 
 var (
-	ErrChooseEncoding = errors.New("choose the file's text encoding")
-	ErrBinary         = errors.New("unsupported binary file")
-	ErrEncoding       = errors.New("text cannot round-trip in the selected encoding")
-	ErrTooLarge       = errors.New("text file exceeds maximum size")
+	ErrChooseEncoding   = errors.New("choose the file's text encoding")
+	ErrBinary           = errors.New("unsupported binary file")
+	ErrControlCharacter = errors.New("file contains control characters")
+	ErrEncoding         = errors.New("text cannot round-trip in the selected encoding")
+	ErrTooLarge         = errors.New("text file exceeds maximum size")
 )
+
+// textControlAllowed reports whether a control character belongs in an
+// editable text file. ESC is kept so logs with terminal color sequences
+// (Ansible, docker compose, kubectl, CI output) open, edit and save their bytes
+// unchanged, as other code editors do; the editor draws it as a visible label.
+// NUL is classified as binary before this check. Other controls still point at
+// binary data rather than text.
+func textControlAllowed(r rune) bool {
+	return r == '\x1b'
+}
 
 var Encodings = []string{"UTF-8", "UTF-16LE", "UTF-16BE", "UTF-32LE", "UTF-32BE", "GB18030", "GBK", "Big5", "Shift_JIS", "EUC-JP", "EUC-KR", "Windows-1252", "ISO-8859-1", "ISO-8859-15", "KOI8-R"}
 
@@ -164,8 +175,8 @@ func Decode(data []byte, name string, limit int) (Text, error) {
 		return Text{}, ErrEncoding
 	}
 	for _, r := range string(decoded) {
-		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' && r != '\f' {
-			return Text{}, ErrBinary
+		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' && r != '\f' && !textControlAllowed(r) {
+			return Text{}, ErrControlCharacter
 		}
 	}
 	var text strings.Builder
@@ -207,8 +218,8 @@ func Encode(value string, format Format, limit int) ([]byte, error) {
 		return nil, ErrEncoding
 	}
 	for _, r := range value {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' && r != '\f' {
-			return nil, ErrBinary
+		if unicode.IsControl(r) && r != '\n' && r != '\t' && r != '\f' && !textControlAllowed(r) {
+			return nil, ErrControlCharacter
 		}
 	}
 	var text strings.Builder

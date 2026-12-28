@@ -11,8 +11,8 @@ import (
 
 // A snippet may belong to one group, a name or slash-separated path
 // (e.g. "Clients/Acme/Production") the user types once and picks after that.
-// Groups are not records of their own: one exists while a snippet names it or
-// a descendant beneath it. The Snippets page filters its table by group
+// Group records retain order, color and explicitly created empty folders.
+// The Snippets page filters its table by group
 // (including descendants), and the command palette searches the group with the
 // name and the command.
 
@@ -261,6 +261,13 @@ func (form *snippetsUI) assignSnippetGroupColors() {
 // folder in their slash-separated paths) and the rows the page shows under its
 // filter. A group has one spelling, that of the snippet that names it first.
 func (form *snippetsUI) refreshSnippetGroups() {
+	// Group records arrive in manual order. Keep their places as the
+	// catalog changes, and append new siblings after the existing ones.
+	next := len(form.groups)
+	previous := make(map[string]int, next)
+	for index, group := range form.groups {
+		previous[strings.ToLower(group)] = index
+	}
 	form.groups = form.groups[:0]
 	if form.groupCounts == nil {
 		form.groupCounts = make(map[string]int)
@@ -273,6 +280,9 @@ func (form *snippetsUI) refreshSnippetGroups() {
 			return known
 		}
 		canonical[key] = group
+		if _, known := previous[key]; !known {
+			previous[key] = next
+		}
 		form.groups = append(form.groups, group)
 		return group
 	}
@@ -294,10 +304,11 @@ func (form *snippetsUI) refreshSnippetGroups() {
 		}
 	}
 	slices.SortStableFunc(form.groups, func(a, b string) int {
-		switch {
-		case snippetGroupLess(a, b):
+		a, b = strings.ToLower(a), strings.ToLower(b)
+		if commandSectionOrderLess(a, b, previous) {
 			return -1
-		case snippetGroupLess(b, a):
+		}
+		if commandSectionOrderLess(b, a, previous) {
 			return 1
 		}
 		return 0
@@ -337,6 +348,10 @@ func isSnippetInlineGroupTarget(id gfx.ID) bool {
 	return id == hitSnippetInlineGroup || id == hitSnippetInlineGroupTrigger || id == hitSnippetInlineGroupClear || id == hitSnippetInlineGroupScroll || id.Scope() == hitSnippetInlineGroupChoices
 }
 
+func (state *State) snippetGroupPickerOpen() bool {
+	return state.modal == modalNone && state.activeSection == sectionSnippets && state.snippets.inline.groupPicker.Open
+}
+
 func (state *State) clickSnippetInlineGroup(id gfx.ID) bool {
 	control := &state.snippets.inline.groupPicker
 	changed := false
@@ -368,11 +383,8 @@ func (state *State) clickSnippetInlineGroup(id gfx.ID) bool {
 // snippetGroupPointer keeps a press outside the open list from reaching the
 // page: it only closes the list.
 func (state *State) snippetGroupPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
-	if state.modal == modalNone && state.activeSection == sectionSnippets {
+	if state.snippetGroupPickerOpen() {
 		control := &state.snippets.inline.groupPicker
-		if !control.Open {
-			return gfx.EventResult{}, false
-		}
 		if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary && !isSnippetInlineGroupTarget(event.Target) {
 			control.Open = false
 			return gfx.EventResult{Handled: true, Repaint: true}, true
@@ -435,9 +447,10 @@ func (state *State) paintSnippetInlineGroupField(canvas *gfx.Canvas, bounds gfx.
 		query := strings.TrimSpace(control.Query.String())
 		invalid = query != "" && !validSnippetGroup(query)
 	}
-	components.PaintSingleSelect(canvas, theme, input, control, components.SingleSelectOptions{
+	layout := components.PaintSingleSelect(canvas, theme, input, control, components.SingleSelectOptions{
 		InputID: hitSnippetInlineGroup, TriggerID: hitSnippetInlineGroupTrigger, ClearID: hitSnippetInlineGroupClear, DismissID: hitSnippetInlineGroupDismiss, Scope: snippetInlineGroupScope, ScrollID: hitSnippetInlineGroupScroll, OptionIDs: hitSnippetInlineGroupChoices,
 		Label: state.messages.FieldGroup, Placeholder: state.messages.FieldGroupPlaceholder, EmptyLabel: state.messages.HostGroupsEmpty, CreatePrefix: state.messages.HostGroupCreatePrefix, ClearLabel: state.messages.MoveGroupNone,
 		Viewport: gfx.Rect{Width: state.viewport.Width, Height: state.viewport.Height}, Layer: dialogLayer + 2, Invalid: invalid,
 	})
+	form.inline.groupPopup = layout.Popup
 }

@@ -31,10 +31,12 @@ const maxSnippetImportBytes = 64 << 20
 type snippetExportEntry struct {
 	Name       string `json:"name"`
 	Command    string `json:"command"`
+	Note       string `json:"note,omitempty"`
 	Group      string `json:"group,omitempty"`
 	Run        bool   `json:"run"`
 	Background bool   `json:"background,omitempty"`
 	Lines      bool   `json:"lines"`
+	BoundHost  string `json:"bound_host,omitempty"`
 	NoBarHint  bool   `json:"no_bar_hint,omitempty"`
 	Icon       string `json:"icon,omitempty"`
 	Shortcut   string `json:"shortcut,omitempty"`
@@ -190,9 +192,10 @@ func snippetImportedName(entry snippetimport.Entry, command string) string {
 func (state *State) applySnippetImport(parsed snippetimport.Result) (imported, skipped int) {
 	form := &state.snippets
 	skipped = parsed.Skipped
-	existing := make(map[string]struct{}, len(form.list)+len(parsed.Entries))
+	type key struct{ command, host string }
+	existing := make(map[key]struct{}, len(form.list)+len(parsed.Entries))
 	for index := range form.list {
-		existing[form.list[index].Command] = struct{}{}
+		existing[key{form.list[index].Command, form.list[index].BoundHost}] = struct{}{}
 	}
 	first := -1
 	for _, item := range parsed.Entries {
@@ -201,7 +204,7 @@ func (state *State) applySnippetImport(parsed snippetimport.Result) (imported, s
 			skipped++
 			continue
 		}
-		if _, duplicate := existing[command]; duplicate {
+		if _, duplicate := existing[key{command, item.BoundHost}]; duplicate {
 			skipped++
 			continue
 		}
@@ -213,11 +216,13 @@ func (state *State) applySnippetImport(parsed snippetimport.Result) (imported, s
 		candidate := snippet{
 			Name:       name,
 			Command:    command,
+			Note:       cleanSnippetMultiline(item.Note, 0),
 			Group:      cleanSnippetGroup(item.Group),
 			Run:        item.Run,
 			Background: item.Background,
 			Lines:      item.Lines,
 			NoBarHint:  item.NoBarHint,
+			BoundHost:  item.BoundHost,
 			Icon:       snippetIconFrom(item.Icon),
 		}
 		if item.Shortcut != "" {
@@ -232,7 +237,7 @@ func (state *State) applySnippetImport(parsed snippetimport.Result) (imported, s
 			continue
 		}
 		form.list = append(form.list, candidate)
-		existing[command] = struct{}{}
+		existing[key{command, item.BoundHost}] = struct{}{}
 		if first < 0 {
 			first = order
 		}
@@ -284,11 +289,13 @@ func (state *State) exportSnippets() {
 		document.Snippets = append(document.Snippets, snippetExportEntry{
 			Name:       entry.Name,
 			Command:    entry.Command,
+			Note:       entry.Note,
 			Group:      entry.Group,
 			Run:        entry.Run,
 			Background: entry.Background,
 			Lines:      entry.Lines,
 			NoBarHint:  entry.NoBarHint,
+			BoundHost:  entry.BoundHost,
 			Icon:       entry.Icon.saved(),
 			Shortcut:   snippetimport.ChordText(entry.Shortcut),
 		})

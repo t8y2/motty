@@ -16,6 +16,7 @@ import (
 	"motty/internal/ai/gate"
 	"motty/internal/ai/store"
 	"motty/internal/ai/tools"
+	"motty/internal/charset"
 	"motty/internal/sftpclient"
 )
 
@@ -27,6 +28,7 @@ var errAgentNoTransferOwner = errors.New("a file transfer needs an MCP client se
 var _ gate.FileTransfers = (*agentBackend)(nil)
 
 type agentTransfer struct {
+	protocol hostProtocol
 	mu       sync.Mutex
 	owner    string
 	value    gate.Transfer
@@ -54,15 +56,35 @@ func (task *agentTransfer) workingLocked() bool {
 }
 
 type agentTransferRoot struct {
+	// configured is absolute on this computer. The setting keeps the user's
+	// original spelling separately; validation expands a leading ~ before this
+	// runtime value is published.
 	configured string
 	resolved   string
 }
 
+// expandTransferRoot gives settings and the running services the same local
+// path, without changing the spelling stored in the settings database.
+func expandTransferRoot(root string) (string, error) {
+	if root == "~" || strings.HasPrefix(root, "~/") || (filepath.Separator == '\\' && strings.HasPrefix(root, `~\`)) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resolve transfer root %s: %w", root, err)
+		}
+		root = filepath.Join(home, root[1:])
+	}
+	if !filepath.IsAbs(root) {
+		return "", fmt.Errorf("transfer root must be absolute: %s", root)
+	}
+	return root, nil
+}
+
 func validateTransferRoots(roots []string) ([]agentTransferRoot, error) {
 	validated := make([]agentTransferRoot, 0, len(roots))
-	for _, root := range roots {
-		if !filepath.IsAbs(root) {
-			return nil, fmt.Errorf("transfer root must be absolute: %s", root)
+	for _, directory := range roots {
+		root, err := expandTransferRoot(directory)
+		if err != nil {
+			return nil, err
 		}
 		resolved, err := filepath.EvalSymlinks(root)
 		if err != nil {
@@ -168,7 +190,7 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 		return gate.Transfer{}, errAgentClosed
 	}
 	// resolve read a snapshot; a close since then must refuse the transfer.
-	if !(*b.permitted.Load())[host.CatalogID] {
+	if !b.view.Load().permitsProtocol(host.CatalogID, host.Protocol) {
 		return gate.Transfer{}, errAgentNoHost
 	}
 	// So must a level lowered or a folder removed since the check above: the
@@ -216,7 +238,7 @@ func (b *agentBackend) queueTransfer(ctx context.Context, args tools.TransferArg
 		}
 	}
 	taskCtx, cancel := context.WithCancel(b.transferCtx)
-	task := &agentTransfer{owner: owner, value: value, cancel: cancel}
+	task := &agentTransfer{protocol: host.Protocol, owner: owner, value: value, cancel: cancel}
 	b.transfers = append(b.transfers, task)
 	b.transferGroup.Add(1)
 	go func() {
@@ -284,18 +306,33 @@ func (b *agentBackend) runTransfer(ctx context.Context, task *agentTransfer, hos
 	task.mu.Lock()
 	task.value.State = "connecting"
 	task.mu.Unlock()
-	conn, err := b.dial(ctx, host)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	stop := context.AfterFunc(ctx, conn.Close)
-	defer stop()
-	remote, err := openRemoteFiles(realConn{conn}, host.Transfer)
-	if err != nil {
-		return err
-	}
+	var remote sftpclient.Remote
+	var err error
 	protocol := "sftp"
+	if host.Protocol == protocolFTP {
+		args.RemotePath, err = charset.EncodeFilename(args.RemotePath, host.Encoding)
+		if err != nil {
+			return err
+		}
+		remote, err = b.openAgentFTP(ctx, host)
+		if err != nil {
+			return err
+		}
+		defer remote.Close()
+		protocol = host.ftpProtocol()
+	} else {
+		conn, err := b.dial(ctx, host)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		stop := context.AfterFunc(ctx, conn.Close)
+		defer stop()
+		remote, err = openRemoteFiles(realConn{conn}, host.Transfer)
+		if err != nil {
+			return err
+		}
+	}
 	if sftpclient.IsSCP(remote) {
 		protocol = "scp"
 	}
@@ -316,6 +353,9 @@ func (b *agentBackend) runTransfer(ctx context.Context, task *agentTransfer, hos
 	}
 	worker := sftpclient.NewWorker(func() (sftpclient.Remote, error) { return remote, nil }, nil)
 	worker.SetParallel(1)
+	if host.Protocol == protocolFTP {
+		worker.SetFilenameEncoding(host.Encoding)
+	}
 	defer func() { worker.Close(); <-worker.Done() }()
 	policy := sftpclient.ExistingFail
 	switch args.Existing {

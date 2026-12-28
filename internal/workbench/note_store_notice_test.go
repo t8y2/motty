@@ -29,7 +29,7 @@ func noteNoticeFixture(t *testing.T) (*State, *app.Driver) {
 // Fail saves through a closed handle without losing the live database.
 func noteNoticeRefusal(t *testing.T, state *State) *configstore.Store {
 	t.Helper()
-	good := state.config
+	good := state.store()
 	bad, err := configstore.Open(state.options.StatePath, configFormat)
 	if err != nil {
 		t.Fatal(err)
@@ -37,8 +37,8 @@ func noteNoticeRefusal(t *testing.T, state *State) *configstore.Store {
 	if err = bad.Close(); err != nil {
 		t.Fatal(err)
 	}
-	state.config = bad
-	t.Cleanup(func() { state.config = good })
+	state.persisted.store = bad
+	t.Cleanup(func() { state.persisted.store = good })
 	return good
 }
 
@@ -89,7 +89,7 @@ func TestNoteSaveNoticeLanguageRecovery(t *testing.T) {
 					t.Errorf("backup did not report the localized save error: %v", err)
 				}
 			}
-			state.config = good
+			state.persisted.store = good
 			if err := state.saveWithResult(); err != nil {
 				t.Fatalf("recovery write failed: %v", err)
 			}
@@ -147,11 +147,11 @@ func TestNoteSaveNoticeNoWriteIsNotRefusalOrRecovery(t *testing.T) {
 		t.Fatal("real refusal not reached")
 	}
 	detail := state.notes.saveDetail
-	state.config = nil
+	state.persisted.store = nil
 	if err := state.saveWithResult(); err == nil || state.notes.saveDetail != detail {
 		t.Error("missing store lost the original cause")
 	}
-	state.config = good
+	state.persisted.store = good
 	state.pauseSave++
 	err = state.saveWithResult()
 	state.pauseSave--
@@ -174,7 +174,7 @@ func TestNoteSaveNoticeRetryWhileComposing(t *testing.T) {
 		t.Fatal("missing initial refusal")
 	}
 	state.notes.body.SetMarkedText("unfinished", text.Range{})
-	state.config = good
+	state.persisted.store = good
 	if err := state.saveWithResult(); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestNoteSaveNoticeSidebarFolderRename(t *testing.T) {
 	if message, _ := state.noteNotice(n); message != state.noteSaveFailure() {
 		t.Errorf("sidebar did not report the refused rename: %q", message)
 	}
-	state.config = good
+	state.persisted.store = good
 	if err := state.saveWithResult(); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestNoteSaveNoticeRecoveryWithAnotherDraft(t *testing.T) {
 		t.Fatal("missing initial refusal")
 	}
 	other.body.SetMarkedText("unfinished", text.Range{})
-	state.config = good
+	state.persisted.store = good
 	if err := state.saveWithResult(); err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +292,7 @@ func TestNoteSaveNoticePreservesUnrelatedErrors(t *testing.T) {
 	if state.notes.error != viewError || state.notes.problem != draftError || !strings.Contains(paintedNoteText(t, driver), draftError) {
 		t.Fatal("storage failure overwrote or displaced unrelated error")
 	}
-	state.config = good
+	state.persisted.store = good
 	if err := state.saveWithResult(); err != nil {
 		t.Fatal(err)
 	}

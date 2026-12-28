@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"motty/internal/filecontent"
 )
@@ -36,6 +37,22 @@ func TestFileEncodingForHost(t *testing.T) {
 		if got := fileEncodingForHost(name); got != want {
 			t.Errorf("fileEncodingForHost(%q) = %q, want %q", name, got, want)
 		}
+	}
+}
+
+func TestDecodeFileEventAcceptsANSILog(t *testing.T) {
+	data := []byte("\x1b[0;33mchanged: [172.30.129.223]\x1b[0m\n")
+	d := &fileDocument{name: "陪伴券系统-monitor-ct.log", previewMB: 10}
+	event := decodeFileEvent(d, data, nil)
+	if event.err != nil {
+		t.Fatalf("decodeFileEvent ANSI log failed: %v", event.err)
+	}
+	if event.decoded.Value != string(data) {
+		t.Errorf("decoded %q, want %q", event.decoded.Value, data)
+	}
+	saved, err := filecontent.Encode(event.decoded.Value, event.decoded.Format, d.previewLimitBytes())
+	if err != nil || string(saved) != string(data) {
+		t.Fatalf("save ANSI log = %q, %v", saved, err)
 	}
 }
 
@@ -127,7 +144,24 @@ func TestRemoteANSIFileOpensInWebDocumentTab(t *testing.T) {
 		t.Fatalf("ANSI file was rejected as non-UTF-8: problem=%q error=%q", doc.problem, view.errorText)
 	}
 
-	doc.chooseEncoding("GBK")
+	editor := openWorkbenchHeadless(t, state)
+	if !editor.HasText("GBK") {
+		t.Fatal("opening an undecoded file did not show the encoding choices")
+	}
+	if err := editor.Keys("Escape"); err != nil {
+		t.Fatal(err)
+	}
+	if err := editor.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if editor.HasText("GBK") || doc.ready || doc.canEditCode() {
+		t.Fatal("dismissing the picker must leave the undecoded file read-only")
+	}
+	clickRectCenter(t, editor, findPaintedText(t, editor, state.messages.FileWindow.Encoding+":"))
+	if err := editor.ClickLabel("GBK"); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		state.pumpFileWindows()
 		if doc.ready && !doc.busy {
@@ -143,5 +177,114 @@ func TestRemoteANSIFileOpensInWebDocumentTab(t *testing.T) {
 	}
 	if doc.format.Encoding != "GBK" {
 		t.Errorf("format encoding = %q, want GBK", doc.format.Encoding)
+	}
+}
+
+// Both the caption and the field must open the same keyboard-accessible
+// picker. For decoded files Automatic changes the save format, not the text.
+func TestDocumentEncodingPicker(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	d := &fileDocument{owner: state, cacheKey: "local:file", name: "example.txt", local: true}
+	const original = "中文\n"
+	d.setText(filecontent.Text{Value: original, Format: filecontent.Format{Encoding: "GBK", LineEnding: "\n"}}, nil)
+	state.openDocumentInMainTab(d)
+	editor := openWorkbenchHeadless(t, state)
+	if err := editor.Resize(720, 480); err != nil {
+		t.Fatal(err)
+	}
+	if err := editor.Rest(); err != nil {
+		t.Fatal(err)
+	}
+
+	m := state.messages.FileWindow
+	autoOption := func() gfx.ID {
+		t.Helper()
+		if err := editor.Type(m.Auto); err != nil {
+			t.Fatal(err)
+		}
+		if err := editor.Rest(); err != nil {
+			t.Fatal(err)
+		}
+		for _, hit := range editor.Snapshot().Hits {
+			if hit.Role == gfx.RoleOption && hit.Label == m.Auto {
+				return hit.ID
+			}
+		}
+		t.Fatal("encoding picker did not offer Automatic")
+		return gfx.ID{}
+	}
+	clickRectCenter(t, editor, findPaintedText(t, editor, m.Encoding+":"))
+	id := autoOption()
+	if err := editor.Keys("Escape"); err != nil {
+		t.Fatal(err)
+	}
+	if err := editor.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	for _, hit := range editor.Snapshot().Hits {
+		if hit.ID == id {
+			t.Fatal("Escape left the encoding picker open")
+		}
+	}
+	if d.dirty() {
+		t.Fatalf("Escape: dirty=%v, text=%q", d.dirty(), d.editor.String())
+	}
+	clickRectCenter(t, editor, findPaintedText(t, editor, "GBK"))
+	if autoOption() != id {
+		t.Fatal("the encoding field and label opened different pickers")
+	}
+	if err := editor.Keys("Enter"); err != nil {
+		t.Fatal(err)
+	}
+	if err := editor.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if d.format.Encoding != "UTF-8" || d.sourceFormat.Encoding != "GBK" || d.editor.String() != original || !d.dirty() {
+		t.Fatalf("Automatic: format=%q source=%q text=%q dirty=%t", d.format.Encoding, d.sourceFormat.Encoding, d.editor.String(), d.dirty())
+	}
+}
+
+func TestDocumentEncodingPromptAfterReload(t *testing.T) {
+	state := newTestState(t, freshOptions(t))
+	d := &fileDocument{owner: state, cacheKey: "local:file", name: "example.txt", local: true, previewMB: 10}
+	d.raw = gbkBytes(t, "中文")
+	d.setText(filecontent.Text{}, filecontent.ErrChooseEncoding)
+	state.openDocumentInMainTab(d)
+	editor := openWorkbenchHeadless(t, state)
+	if err := editor.Keys("Escape"); err != nil {
+		t.Fatal(err)
+	}
+	if err := editor.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if editor.HasText("GBK") || d.canEditCode() {
+		t.Fatal("Escape must leave the undecoded file read-only with the picker closed")
+	}
+	d.setText(filecontent.Text{}, filecontent.ErrChooseEncoding)
+	if err := editor.Resize(720, 480); err != nil {
+		t.Fatal(err)
+	}
+	if err := editor.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if !editor.HasText("GBK") {
+		t.Fatal("an undecoded reload did not prompt for the encoding again")
+	}
+	if err := editor.Type("GBK"); err != nil {
+		t.Fatal(err)
+	}
+	if err := editor.Keys("Enter"); err != nil {
+		t.Fatal(err)
+	}
+	if err := editor.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for d.busy && time.Now().Before(deadline) {
+		state.pumpFileWindows()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !d.ready || d.format.Encoding != "GBK" || d.editor.String() != "中文" {
+		t.Fatalf("keyboard selection: ready=%v encoding=%q text=%q", d.ready, d.format.Encoding, d.editor.String())
 	}
 }

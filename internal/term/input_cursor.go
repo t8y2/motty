@@ -1,6 +1,9 @@
 package term
 
-import "unicode/utf8"
+import (
+	"unicode"
+	"unicode/utf8"
+)
 
 // Moving the shell's cursor to a clicked cell. A terminal has no way to place
 // another program's cursor, so the owner sends cursor keys, and the shell's own
@@ -20,7 +23,7 @@ const maxInputMove = 4096
 // position yet.
 func (t *Terminal) markPromptStart(own bool) {
 	t.promptActive, t.promptDrawing, t.promptWrote, t.promptStale = false, false, false, false
-	t.inputSawText = false
+	t.ResetInputSawText()
 	t.editReset = false
 	t.EndMultilineInput()
 	t.dropPromptRows()
@@ -67,7 +70,8 @@ func (t *Terminal) markInputStart(own bool) {
 	if !t.inputStartSet || start != t.inputStart {
 		t.EndMultilineInput()
 	}
-	t.inputStartSet, t.inputSawText = false, false
+	t.inputStartSet = false
+	t.ResetInputSawText()
 	t.editReset = false
 	t.editRowDepth = 0
 	if own {
@@ -96,13 +100,22 @@ func (t *Terminal) InputEmpty() bool {
 	return t.inputEmpty(false)
 }
 
+// InputContinuesBelow reports whether the shell's edit buffer still has
+// text on a lower row, even if the user erased the prompt's first line.
+func (t *Terminal) InputContinuesBelow() bool {
+	cursor, ok := t.CursorPoint()
+	return ok && t.inputStartSet && t.inputBottom(t.lineBase(), uint64(t.bufferLineCount()), cursor) > cursor.Line
+}
+
 // InputEmptyIgnoringRightPrompt checks the editable part of a fresh prompt.
 // Callers must already know no input has been sent since the prompt appeared.
 func (t *Terminal) InputEmptyIgnoringRightPrompt() bool {
 	return t.inputEmpty(true)
 }
 
-func (t *Terminal) inputEmpty(ignoreRightPrompt bool) bool {
+// AtInputStart reports whether the live cursor is at the owning shell's
+// input marker on an unwrapped row, without inspecting text to its right.
+func (t *Terminal) AtInputStart() bool {
 	if !t.promptActive || !t.inputStartSet || t.onAlt || t.pend {
 		return false
 	}
@@ -110,13 +123,34 @@ func (t *Terminal) inputEmpty(ignoreRightPrompt bool) bool {
 		return false
 	}
 	cursor := Point{Line: t.scrolled + uint64(t.cy) + 1, Column: t.cx}
-	if cursor != t.inputStart {
+	return cursor == t.inputStart && !t.scr.lines[t.cy].wrapped
+}
+
+// FreshRightPrompt recognizes a right prompt painted before the first key.
+// Zsh can mark input from zle-line-init after drawing both prompt segments.
+// In that case there is no first write after the marker to identify the gap.
+func (t *Terminal) FreshRightPrompt() bool {
+	if t.inputFirstWrite >= 0 {
+		return t.inputFirstWrite > t.cx && t.InputEmptyIgnoringRightPrompt()
+	}
+	if !t.AtInputStart() {
 		return false
 	}
 	l := t.scr.lines[t.cy]
-	if l.wrapped {
+	for x := t.cx; x < min(l.used, len(l.cells)); x++ {
+		c := l.cells[x]
+		if c.R != 0 || c.Attr&WideTail != 0 || c.tab != 0 {
+			return x > t.cx && inputFirstRowWidth(l, x) >= t.cols-1
+		}
+	}
+	return false
+}
+
+func (t *Terminal) inputEmpty(ignoreRightPrompt bool) bool {
+	if !t.AtInputStart() {
 		return false
 	}
+	l := t.scr.lines[t.cy]
 	end := t.cols
 	// Zsh moves across unwritten cells to draw its right prompt, normally
 	// leaving the final column blank. Keep the original boundary even if
@@ -206,19 +240,28 @@ func (t *Terminal) noteInputText(endCol int, nonSpace bool) {
 				t.inputFirstWrite = start
 			}
 		}
+		if start := t.inputStart.Column; line == t.inputStart.Line && t.cx <= start && start < len(t.scr.lines[t.cy].cells) {
+			t.inputEchoStart = t.scr.lines[t.cy].cells[start].R
+		}
 		t.inputSawText = true
 	}
 }
 
+// InputEchoed reports whether the first text since the last reset matched r
+// at the prompt's input position, even if it was erased in the same write.
+func (t *Terminal) InputEchoed(r rune) bool {
+	return t.inputSawText && r != 0 && !unicode.IsSpace(r) && t.inputEchoStart == r
+}
+
 // ResetInputSawText clears the latched record of non-space input written after
 // OSC 133 B.
-func (t *Terminal) ResetInputSawText() { t.inputSawText = false }
+func (t *Terminal) ResetInputSawText() { t.inputSawText, t.inputEchoStart = false, 0 }
 
 // TakeInputSawText reports and clears whether non-space printable text was
 // written into the OSC 133 B input region since the last reset or prompt marker.
 func (t *Terminal) TakeInputSawText() bool {
 	saw := t.inputSawText
-	t.inputSawText = false
+	t.ResetInputSawText()
 	return saw
 }
 

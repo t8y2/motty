@@ -3,15 +3,12 @@
 package selfupdate
 
 import (
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 
 	"motty/internal/update"
 )
@@ -24,16 +21,29 @@ func debInstalled(path string) bool {
 		return false
 	}
 	output, err := exec.Command("/usr/bin/dpkg-query", "-S", "--", path).Output()
-	if err != nil || (strings.TrimSpace(string(output)) != "motty: "+path && strings.TrimSpace(string(output)) != "motty:"+runtime.GOARCH+": "+path) {
+	if err != nil || !dpkgOwnsMotty(string(output), path) {
 		return false
 	}
 	output, err = exec.Command("/usr/bin/dpkg-query", "-W", "-f=${db:Status-Abbrev}", "motty").Output()
-	return err == nil && strings.HasPrefix(string(output), "ii ")
+	return err == nil && dpkgInstalled(string(output))
 }
 
-func polkitAvailable() bool {
-	_, err := os.Stat("/usr/bin/pkexec")
-	return err == nil
+// dpkgOwnsMotty reports whether dpkg-query -S named the motty package for path.
+func dpkgOwnsMotty(output, path string) bool {
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		pkg, file, ok := strings.Cut(line, ": ")
+		if ok && file == path && (pkg == "motty" || pkg == "motty:"+runtime.GOARCH) {
+			return true
+		}
+	}
+	return false
+}
+
+// dpkgInstalled reports whether the package's status abbrev says it is
+// installed, whether or not it is held.
+func dpkgInstalled(output string) bool {
+	output = strings.TrimSpace(output)
+	return len(output) >= 2 && output[1] == 'i'
 }
 
 func (job Job) applyDeb() error {
@@ -46,18 +56,11 @@ func (job Job) applyDeb() error {
 }
 
 func debInstallCommand(job Job) *exec.Cmd {
-	return exec.Command("/usr/bin/pkexec", job.Exe, DebCommand, "--path="+job.Staged, "--version="+job.Version, "--signature="+job.Signature)
+	return polkitInstallCommand(job, DebCommand)
 }
 
 func debInstallError(err error, output []byte) error {
-	if err == nil {
-		return nil
-	}
-	var status *exec.ExitError
-	if errors.As(err, &status) && (status.ExitCode() == 126 || status.ExitCode() == 127) {
-		return errors.New("system authorization was cancelled or unavailable; the downloaded package is kept for retry")
-	}
-	return fmt.Errorf("package manager failed: %w: %s", err, debFailure(output))
+	return packageInstallError(err, output)
 }
 
 // RunPrivilegedDeb copies the untrusted user's file into a root-owned private
@@ -66,8 +69,8 @@ func RunPrivilegedDeb(path, version, signature string) error {
 	if os.Geteuid() != 0 || !debInstalled("/usr/bin/motty") || !update.Newer(update.Current, version) {
 		return ErrUnsupported
 	}
-	name := fmt.Sprintf("motty_%s_%s.deb", version, runtime.GOARCH)
-	if filepath.Base(path) != name || update.StableNamePackage("linux", runtime.GOARCH, update.PackageDeb) == "" {
+	name := update.VersionedNamePackage(version, "linux", runtime.GOARCH, update.PackageDeb)
+	if name == "" || filepath.Base(path) != name {
 		return ErrUnsupported
 	}
 	dir, err := os.MkdirTemp("/tmp", "motty-deb-")
@@ -76,7 +79,7 @@ func RunPrivilegedDeb(path, version, signature string) error {
 	}
 	defer os.RemoveAll(dir)
 	trusted := filepath.Join(dir, name)
-	if err := copyVerifiedDeb(path, trusted, update.Release{Version: version, Asset: update.Asset{Name: name, Signature: signature}}); err != nil {
+	if err := copyVerifiedPackage(path, trusted, update.Release{Version: version, Asset: update.Asset{Name: name, Signature: signature}}); err != nil {
 		return err
 	}
 	output, err := exec.Command("/usr/bin/dpkg", "--install", trusted).CombinedOutput()
@@ -87,43 +90,9 @@ func RunPrivilegedDeb(path, version, signature string) error {
 }
 
 func debFailure(output []byte) string {
-	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
-	for _, line := range lines {
-		lower := strings.ToLower(line)
-		if strings.Contains(lower, "error:") || strings.Contains(lower, "failed") || strings.Contains(lower, "unable to") {
-			return strings.TrimSpace(line)
-		}
-	}
-	return firstLine(string(output))
+	return packageFailure(output)
 }
 
 func copyVerifiedDeb(path, trusted string, release update.Release) error {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	source := os.NewFile(uintptr(fd), path)
-	defer source.Close()
-	stat, err := source.Stat()
-	if err != nil || !stat.Mode().IsRegular() || stat.Size() <= 0 || stat.Size() > 1<<29 {
-		return ErrUnsupported
-	}
-	file, err := os.OpenFile(trusted, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = io.CopyN(file, source, stat.Size()+1)
-	if errors.Is(err, io.EOF) {
-		err = nil
-	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err := verifyReleasePackage(trusted, release); err != nil {
-		return fmt.Errorf("package signature rejected: %w", err)
-	}
-	return nil
+	return copyVerifiedPackage(path, trusted, release)
 }

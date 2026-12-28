@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"runtime"
+	"sync"
 )
 
 // avc444View is one RFX_AVC420_BITMAP_STREAM subframe of an AVC444 or
@@ -222,7 +224,9 @@ func (h *Handler) decodeAVC444(surfID uint16, v2 bool, dest avcRect, views avc44
 	}
 
 	frame := h.avc444Frames[surfID]
-	if !views.hasMain && (frame == nil || !frame.hasPicture) {
+	// A frame is allocated with the first main access unit. Even if the
+	// decoder buffered it, it still needs subsequent chroma units in order.
+	if !views.hasMain && frame == nil {
 		h.log.LogAttrs(context.Background(), slog.LevelDebug, "AVC444 chroma update without a luma picture",
 			slog.Int("surfaceId", int(surfID)))
 		finish()
@@ -255,12 +259,14 @@ func (h *Handler) decodeAVC444(surfID uint16, v2 bool, dest avcRect, views avc44
 		finish()
 	}
 
-	// Decode both views with independent decoders before combining them: main
-	// (luma) and auxiliary (chroma) are separate H.264 streams with their own
-	// parameter sets and reference frames. Both access units are fed even when
-	// one returns no picture yet, so both streams stay aligned.
-	var mainPic, auxPic H264YUV420
+	// MS-RDPEGFX 2.2.4.5 and 2.2.4.6 require both AVC444/AVC444v2 subframes to
+	// be decoded by a single H.264 decoder as one stream so they share
+	// parameter sets and reference frames. Apply the main view before decoding
+	// the auxiliary view because DecodeYUV420 slices are only valid until the
+	// next call on the decoder.
 	var mainOK, auxOK bool
+	var mainW, mainH int
+	originX, originY := 0, 0
 	if views.hasMain {
 		pic, ok, err := dec.DecodeYUV420(views.main.nal)
 		if err != nil {
@@ -272,32 +278,41 @@ func (h *Handler) decodeAVC444(surfID uint16, v2 bool, dest avcRect, views avc44
 				slog.Int("surfaceId", int(surfID)), slog.Int("width", pic.Width), slog.Int("height", pic.Height))
 			ok = false
 		}
+		frame.hasPicture = ok
 		if ok {
-			mainPic, mainOK = pic, true
+			mainOK = true
+			mainW, mainH = pic.Width, pic.Height
+			originX, originY = avc444Origin(pic, dest)
+			frame.applyMainView(avc444Picture{pic: pic, originX: originX, originY: originY}, views.main.regions, dest)
 		} else {
 			h.log.LogAttrs(context.Background(), slog.LevelDebug, "AVC444 main view produced no picture yet",
 				slog.Int("surfaceId", int(surfID)))
 		}
 	}
 	if views.hasAux {
-		auxDec := h.h264AuxDecoder(surfID)
-		if auxDec != nil {
-			pic, ok, err := auxDec.DecodeYUV420(views.aux.nal)
-			if err != nil {
-				fail("AVC444 H.264 decode error", err)
-				return
+		pic, ok, err := dec.DecodeYUV420(views.aux.nal)
+		if err != nil {
+			fail("AVC444 H.264 decode error", err)
+			return
+		}
+		if ok && (pic.Width <= 0 || pic.Height <= 0 || len(pic.Y) == 0 || len(pic.UV) == 0) {
+			h.log.LogAttrs(context.Background(), slog.LevelError, "AVC444 auxiliary view has no usable picture",
+				slog.Int("surfaceId", int(surfID)), slog.Int("width", pic.Width), slog.Int("height", pic.Height))
+			ok = false
+		}
+		if !ok {
+			h.log.LogAttrs(context.Background(), slog.LevelDebug, "AVC444 auxiliary view produced no picture yet",
+				slog.Int("surfaceId", int(surfID)))
+		} else if mainOK && (pic.Width != mainW || pic.Height != mainH) {
+			fail("AVC444 views differ in size", fmt.Errorf("main %dx%d, auxiliary %dx%d", mainW, mainH, pic.Width, pic.Height))
+			return
+		} else if frame.hasPicture {
+			auxOK = true
+			auxOriginX, auxOriginY := avc444Origin(pic, dest)
+			if !views.hasMain {
+				originX, originY = auxOriginX, auxOriginY
 			}
-			if ok && (pic.Width <= 0 || pic.Height <= 0 || len(pic.Y) == 0 || len(pic.UV) == 0) {
-				h.log.LogAttrs(context.Background(), slog.LevelError, "AVC444 auxiliary view has no usable picture",
-					slog.Int("surfaceId", int(surfID)), slog.Int("width", pic.Width), slog.Int("height", pic.Height))
-				ok = false
-			}
-			if ok {
-				auxPic, auxOK = pic, true
-			} else {
-				h.log.LogAttrs(context.Background(), slog.LevelDebug, "AVC444 auxiliary view produced no picture yet",
-					slog.Int("surfaceId", int(surfID)))
-			}
+			frame.applyAuxiliaryView(v2, avc444Picture{pic: pic, originX: auxOriginX, originY: auxOriginY}, views.aux.regions, dest)
 		}
 	}
 	if views.hasMain {
@@ -305,27 +320,9 @@ func (h *Handler) decodeAVC444(surfID uint16, v2 bool, dest avcRect, views avc44
 			finish()
 			return
 		}
-		if auxOK && (auxPic.Width != mainPic.Width || auxPic.Height != mainPic.Height) {
-			fail("AVC444 views differ in size", fmt.Errorf("main %dx%d, auxiliary %dx%d", mainPic.Width, mainPic.Height, auxPic.Width, auxPic.Height))
-			return
-		}
 	} else if views.hasAux && !auxOK {
 		finish()
 		return
-	}
-
-	originX, originY := 0, 0
-	if mainOK {
-		originX, originY = avc444Origin(mainPic, dest)
-		frame.applyMainView(avc444Picture{pic: mainPic, originX: originX, originY: originY}, views.main.regions, dest)
-		frame.hasPicture = true
-	}
-	if views.hasAux && auxOK {
-		auxOriginX, auxOriginY := avc444Origin(auxPic, dest)
-		if !views.hasMain {
-			originX, originY = auxOriginX, auxOriginY
-		}
-		frame.applyAuxiliaryView(v2, avc444Picture{pic: auxPic, originX: auxOriginX, originY: auxOriginY}, views.aux.regions, dest)
 	}
 
 	// Paint the union of the views' region rectangles, each converted from the
@@ -679,21 +676,43 @@ func clampChannel(v int) byte {
 // with rows dstStride bytes apart. Reverse chroma filtering and the color
 // conversion are relative to the picture origin (MS-RDPEGFX 3.3.8.3.1).
 func (f *yuv444Frame) renderRGBA(dst []byte, dstStride int, rect avcRect, originX, originY int) {
-	for sy := rect.top; sy < rect.bottom; sy++ {
-		if sy < 0 || sy >= f.height {
-			continue
+	rect.left, rect.top = max(0, rect.left), max(0, rect.top)
+	rect.right, rect.bottom = min(rect.right, f.width), min(rect.bottom, f.height)
+	w, h := rect.right-rect.left, rect.bottom-rect.top
+	if w <= 0 || h <= 0 {
+		return
+	}
+	// Independent destination rows read a shared immutable padded picture.
+	// Keep small dirty rectangles on the calling goroutine, like planar tiles.
+	workers := min(8, runtime.GOMAXPROCS(0), h)
+	if w*h < 1<<20 || workers < 2 {
+		f.renderRows(dst, dstStride, rect, originX, originY)
+		return
+	}
+	var group sync.WaitGroup
+	step := (h + workers - 1) / workers
+	for top := rect.top; top < rect.bottom; top += step {
+		part := rect
+		part.top, part.bottom = top, min(top+step, rect.bottom)
+		if part.bottom == rect.bottom {
+			f.renderRows(dst, dstStride, part, originX, originY)
+			break
 		}
-		row := sy * f.stride
-		drow := sy * dstStride
+		group.Go(func() { f.renderRows(dst, dstStride, part, originX, originY) })
+	}
+	group.Wait()
+}
+
+func (f *yuv444Frame) renderRows(dst []byte, dstStride int, rect avcRect, originX, originY int) {
+	for sy := rect.top; sy < rect.bottom; sy++ {
+		row, drow := sy*f.stride, sy*dstStride
+		filter := (sy-originY)&1 == 0
 		for sx := rect.left; sx < rect.right; sx++ {
-			if sx < 0 || sx >= f.width {
-				continue
-			}
 			off := row + sx
 			y := int(f.y[off])
 			u, v := f.u[off], f.v[off]
-			if (sy-originY)&1 == 0 && (sx-originX)&1 == 0 &&
-				sx+1 < f.stride && sy+1 < f.rows {
+			// The coded frame includes a one-pixel border even on odd edges.
+			if filter && (sx-originX)&1 == 0 {
 				u = reverseFilter(u, f.u[off+1], f.u[off+f.stride], f.u[off+f.stride+1])
 				v = reverseFilter(v, f.v[off+1], f.v[off+f.stride], f.v[off+f.stride+1])
 			}

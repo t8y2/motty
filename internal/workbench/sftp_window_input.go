@@ -1579,7 +1579,11 @@ func (w *sftpWindow) scroll(event gfx.ScrollEvent) gfx.EventResult {
 		}
 		folder := tab.folder()
 		horizontal := event.DeltaX != 0 || event.Modifiers&gfx.ModifierShift != 0
-		if scroll := folder.listScroll; scroll != nil && scroll.MaxX() > 0 && horizontal {
+		if scroll := folder.listScroll; scroll != nil && (horizontal && scroll.MaxX() > 0 || onList && !horizontal && scroll.Max() > 0) {
+			if !horizontal && !event.Precise && event.Pages == 0 {
+				event.DeltaY = event.StepY(sftpRowHeight)
+			}
+			folder.wheel = 0
 			result := scroll.Wheel(event)
 			tab.offset, tab.offsetSynced = scroll.Offset, scroll.Offset
 			w.ui.offset[side], w.ui.offsetSynced[side] = scroll.Offset, scroll.Offset

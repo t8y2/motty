@@ -287,8 +287,9 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		// A dialog opened by the same click (a quick command with variables)
 		// asks for its first field; let it keep the keyboard. The request is
 		// dropped either way so a later paint does not steal it back.
-		// The terminal has to be the page on screen to take the keyboard too.
-		if state.modal == modalNone && state.terminalPage() && !state.tabInlineActive() {
+		// Focus handoff applies on terminal pages and when the hosts page
+		// quick-connect controls return keyboard focus to the hosts search box.
+		if state.modal == modalNone && !state.tabInlineActive() && (state.terminalPage() || (state.pendingFocus == hitSearch && state.paintsHostsPage())) {
 			canvas.RequestFocusOnce(state.pendingFocus)
 		}
 		state.pendingFocus = gfx.ID{}
@@ -317,6 +318,7 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.viewport = size
 	state.measureTerminalCell(canvas)
 	state.measureCommandRows(canvas)
+	state.syncComposerHeight(canvas, size)
 	state.requestPasteFrames(canvas)
 	if session := state.fullscreenDesktop(); session != nil {
 		state.beginMenus()
@@ -401,7 +403,6 @@ func (state *State) Paint(canvas *gfx.Canvas, size gfx.Size) {
 		// Assistant popovers may intentionally extend to the window edge; paint
 		// the rail first so they can remain above it and nothing is clipped.
 		state.paintAIPanel(canvas, size)
-		state.paintCommandsDrawer(canvas)
 	} else if fileManager {
 		state.paintSFTPTab(canvas, state.fileManagerPixelBounds(size))
 		state.paintAIPanel(canvas, size)
@@ -912,8 +913,8 @@ func (state *State) scrollWindow(event gfx.ScrollEvent) gfx.EventResult {
 	if state.appAccessBlocked() {
 		return gfx.EventResult{Handled: true}
 	}
-	if state.hostGroupMenu {
-		// The move picker and its backdrop own the wheel over the host list.
+	if state.hostGroupMenu || state.snippetGroupPickerOpen() {
+		// Route hand-painted controls before the page can scroll behind them.
 		return state.Scroll(event)
 	}
 	if state.tabPickerOpen || state.aiMenuShown() || state.ai.panel.contextMenu.open {
@@ -1079,6 +1080,8 @@ func (state *State) declareShell() {
 		if state.terminalPage() {
 			state.declareWorkspacePanes()
 			state.declareRemoteLogs()
+			state.declareCommandComposer()
+			state.declareCommandsDrawer()
 			state.declareContextPanel()
 			state.declareHostsPanel()
 			state.declareMuxPanel()
@@ -1131,8 +1134,7 @@ func (state *State) declareShell() {
 	state.declareKnownHostsDialog()
 	state.declareNoteExit()
 	state.declareMenus()
-	// The command drawer's filter and order dropdowns are page menus too; the
-	// bar under them is the window's.
+	// The command drawer's filter and order dropdowns are page menus too.
 	state.declareCommandsMenus()
 	// The dashboard's own dialog and its hosts-page add menu are page controls
 	// too: they are open over whatever section asked for them.
@@ -1141,6 +1143,7 @@ func (state *State) declareShell() {
 	state.declareDashboardAddMenu()
 	// The drag overlay is hitless and paints over the page on the drag layer.
 	state.declareTabDragOverlays()
+	state.declareCommandDragOverlay()
 	state.declareWorkspaceFocusDragOverlay()
 	state.declareWorkspaceCardDragOverlay()
 	state.declareToolbarDockDragOverlay()
@@ -1418,15 +1421,12 @@ func (state *State) declareWorkspaceTab(workspace layoutcore.WorkspaceInfo, widt
 	active := state.activeSection == sectionTerminal && state.deck.ActiveWorkspace() == workspace.ID
 	hovered := ui.Canvas().Hovered() == id || ui.Canvas().Hovered() == closeID
 	foreground := pal.muted
-	fill := pal.tab
-	switch {
-	case active:
-		fill, foreground = pal.tabActive, pal.text
-	case hovered:
-		fill, foreground = pal.tabHover, pal.text
+	if active || hovered {
+		foreground = pal.text
 	}
 	color := state.tabColor(workspace)
 	entry.tint = color
+	fill := tabBase(pal, id, active, hovered)
 	entry.base = fill
 	fill = tabFill(pal, fill, color, active)
 	edge := tabBorderColor(pal, color, active)
@@ -2169,8 +2169,10 @@ type chromeLayout struct {
 	// flags are the values the page's checkboxes and switches are declared over.
 	flags pageFlags
 	// searchField is the hosts toolbar's page search field over state.search.
-	searchField ui.Field
-	searchBound bool
+	searchField           ui.Field
+	searchBound           bool
+	quickConnectHintOpen  bool
+	quickConnectHintIndex int
 	// hostDialogTitle labels the host form's scroll viewport. The handlers below
 	// are the form's Draw and DrawOver declarations kept once, so a warm repaint
 	// of the form allocates nothing.
@@ -2245,6 +2247,9 @@ type hostsHeaderPlan struct {
 	localIcon                    uint8
 	newHostWidth                 float32
 	connectIcon, importIcon      uint8
+	connectLabel                 string
+	connectPrimary               bool
+	quickConnect                 quickConnectPreview
 	newHostIcon                  uint8
 	anySelected                  bool
 	actions                      [7]hostsHeaderAction
@@ -2407,9 +2412,12 @@ func (state *State) paintHostsWorkspace(canvas *gfx.Canvas, bounds gfx.Rect) {
 		state.paintHostGridTable(canvas, list)
 	default:
 		state.hostsContent = 0
-		if len(state.hosts) == 0 {
+		switch {
+		case state.chrome.headerPlan.quickConnect.isTemporary:
+			state.paintEmptyPage(canvas, iconPlug)
+		case len(state.hosts) == 0:
 			state.paintEmptyHosts(canvas)
-		} else if len(state.visible) == 0 {
+		case len(state.visible) == 0:
 			state.paintNoMatches(canvas)
 		}
 	}
@@ -2455,15 +2463,20 @@ func (state *State) hostsHeaderPlan(canvas *gfx.Canvas, layout hostsLayout) host
 	)
 	viewControlsWidth := float32(82 + 6 + 26 + 6 + 26 + 6 + 26)
 	var plan hostsHeaderPlan
+	preview := state.hostsPageQuickConnectPreview()
+	connectLabel := state.hostsConnectButtonLabel(preview)
+	plan.quickConnect = preview
+	plan.connectLabel = connectLabel
+	plan.connectPrimary = preview.canConnect && !state.hostSort.enabled
 	// A section squeezed by the assistant panel has no room for the labels: the
 	// buttons keep only their icons, whose tooltips name them, and the search box
 	// keeps the least width it works at.
-	labeled := searchLeast + state.hostFiltersWidth() + 2*buttonGap + toolbarButtonWidth(canvas, m.Connect, false) +
+	labeled := searchLeast + state.hostFiltersWidth() + 2*buttonGap + toolbarButtonWidth(canvas, connectLabel, false) +
 		buttonGap + toolbarButtonWidth(canvas, m.LocalTerminal, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.ImportMenu, true) +
 		buttonGap + toolbarButtonWidth(canvas, m.NewHost, true)
 	plan.condensed = labeled > layout.pageWidth-2*toolbarMargin
-	plan.connectWidth, plan.connectIcon = toolbarButtonLayout(canvas, m.Connect, 0, iconPlug, plan.condensed)
+	plan.connectWidth, plan.connectIcon = toolbarButtonLayout(canvas, connectLabel, 0, iconPlug, plan.condensed)
 	plan.localWidth, plan.localIcon = toolbarButtonLayout(canvas, m.LocalTerminal, iconTerminal, iconTerminal, plan.condensed)
 	plan.importWidth, plan.importIcon = toolbarButtonLayout(canvas, m.ImportMenu, iconDownload, iconDownload, plan.condensed)
 	plan.newHostWidth, plan.newHostIcon = toolbarButtonLayout(canvas, m.NewHost, iconPlus, iconPlus, plan.condensed)
@@ -2569,6 +2582,9 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 			state.chrome.searchField.Disabled = state.hostSort.enabled
 			field := ui.TextField(&state.chrome.searchField, m.NavSearch, m.SearchPlaceholder, ui.WithID(hitSearch)).
 				Icon(lucideIcons[iconSearch]).FillWidth().Height(toolbarHeight).Disabled(state.hostSort.enabled)
+			if state.search.RuneCount() > 0 {
+				state.chrome.quickConnectHintOpen = false
+			}
 			if state.search.RuneCount() > 0 && !state.hostSort.enabled {
 				field = field.Action(lucideIcons[iconClose], m.SearchClear)
 				if field.ActionClicked() {
@@ -2579,12 +2595,25 @@ func (state *State) declareHostsToolbar(width float32, plan hostsHeaderPlan) {
 					// clear runs after the paint, as a menu's action does.
 					ui.After(func() { state.clearSearch() })
 				}
+			} else if !state.hostSort.enabled {
+				field = field.Action(lucideIcons[iconHelp], m.QuickConnectHint.Trigger)
+				if field.ActionClicked() {
+					ui.After(func() {
+						state.chrome.quickConnectHintOpen = !state.chrome.quickConnectHintOpen
+						if state.chrome.quickConnectHintOpen {
+							state.chrome.quickConnectHintIndex = 0
+						} else {
+							state.pendingFocus = hitSearch
+						}
+					})
+				}
 			}
 		})
+		state.declareQuickConnectHintPopover(b.search, &state.chrome.quickConnectHintOpen, &state.chrome.quickConnectHintIndex, false)
 		if !state.hostFiltersBelow(width) {
 			state.declareHostsFilters()
 		}
-		b.connect = state.declareButtonSized(hitConnect, m.Connect, plan.connectIcon, false, false, state.typedQuery() != "", toolbarFont, plan.condensed).Size(plan.connectWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
+		b.connect = state.declareButtonSized(hitConnect, plan.connectLabel, plan.connectIcon, plan.connectPrimary, false, !state.hostSort.enabled, toolbarFont, plan.condensed).Size(plan.connectWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
 		ui.Spacer()
 		state.declareButtonSized(hitHostsLocalTerminal, m.LocalTerminal, plan.localIcon, false, false, true, toolbarFont, plan.condensed).Size(plan.localWidth, toolbarHeight).MarginSides(0, buttonGap, 0, 0)
 		state.openLocalShellPickerOn(ui.Canvas(), hitHostsLocalTerminal, false)
@@ -4109,6 +4138,8 @@ func (state *State) declareDialogs() {
 		state.declareSnippetDeleteDialog()
 	case modalSnippetGroups:
 		state.declareSnippetGroupsDialog()
+	case modalQuickSave:
+		state.declareQuickSaveDialog()
 	case modalSnippetMoveGroup:
 		state.declareSnippetMoveGroupDialog()
 	case modalSnippetGroupRename:
@@ -4310,14 +4341,14 @@ func (state *State) declareHostFormBody(title string, split, growingToFit bool) 
 	form.layoutAdvancedOpen = editor.advancedOpen
 	form.algoLayout = editor.algoMode
 	form.loginPasswordLayout = editor.loginPasswordShown()
-	form.loginPromptLayout = editor.loginPromptShown()
+	form.loginPromptLayout = state.hostLoginPromptShown()
 	*b = hostFormBody{}
 	// The page controls this form declared last paint are stale now; a box is
 	// valid only until the end of the paint that made it.
 	form.passwordControl = ui.Box{}
 	form.authBox, form.portsBox, form.adbBox, form.wslDistroBox, form.localShellBox = ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}, ui.Box{}
 	form.baudBox = ui.Box{}
-	form.encodingBox, form.iconBox = ui.Box{}, ui.Box{}
+	form.encodingBox, form.snippetBox, form.iconBox = ui.Box{}, ui.Box{}, ui.Box{}
 	form.idleIntervalBox, form.idleUnitBox, form.idleInputBox = ui.Box{}, ui.Box{}, ui.Box{}
 	for index := range form.colorSwatchBoxes {
 		form.colorSwatchBoxes[index] = ui.Box{}
@@ -4587,6 +4618,9 @@ func (state *State) paintHostFormFields(canvas *gfx.Canvas) {
 	}
 	if form.encodingBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.encodingBox, hitDialogEncoding)
+	}
+	if form.layoutAdvancedOpen && form.snippetBox.Valid() {
+		state.rememberHostPageSelect(canvas, form.snippetBox, hitDialogLoginSnippet)
 	}
 	if form.iconBox.Valid() {
 		state.rememberHostPageSelect(canvas, form.iconBox, hitDialogIcon)

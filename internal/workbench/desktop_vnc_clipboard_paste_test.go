@@ -31,7 +31,7 @@ func TestVNCPasteWithSharingOffersTextAndKeepsTheChord(t *testing.T) {
 	state.syncDesktopSharing(view)
 
 	target := hitTerminalList.At(int(session.ID))
-	paste := gfx.KeyEvent{Target: target, Text: "v", Modifiers: gfx.ModifierControl}
+	paste := gfx.KeyEvent{Target: target, Text: "v", Modifiers: primaryModifier}
 	if !state.Shortcut(paste).Handled {
 		t.Fatal("the shared VNC paste chord was not handled")
 	}

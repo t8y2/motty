@@ -259,7 +259,7 @@ func (b *agentBackend) addJob(ctx context.Context, job *agentJob) error {
 	}
 	// A level lowered since the gate let this call through already swept the
 	// running jobs; this one must not start after that sweep.
-	if !(*b.permitted.Load())[job.entry.host.CatalogID] {
+	if !b.view.Load().permitsProtocol(job.entry.host.CatalogID, protocolSSH) {
 		return errAgentNoHost
 	}
 	if b.loweredSince(ctx) {
@@ -305,7 +305,7 @@ func (b *agentBackend) job(owner, id string) (*agentJob, error) {
 	b.mu.Lock()
 	job := b.jobs[id]
 	b.mu.Unlock()
-	if job == nil || owner == "" || job.owner != owner || !(*b.permitted.Load())[job.entry.host.CatalogID] {
+	if job == nil || owner == "" || job.owner != owner || !b.view.Load().permitsProtocol(job.entry.host.CatalogID, protocolSSH) {
 		return nil, gate.ErrNoJob
 	}
 	if job.interactive && !b.currentAccess().writes() {

@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -35,13 +36,19 @@ func TestNewHostDialogOpensSplitSidebarDirectlyOnSSH(t *testing.T) {
 	if _, ok := hitByID(canvas, hitHostTypeSearch); !ok {
 		t.Fatal("the sidebar search field was not painted")
 	}
-	if !contains(texts, state.messages.HostTypes.GroupDefault) {
-		t.Fatal("the sidebar Default group heading was not painted")
+	if slices.Contains(texts, state.messages.HostTypes.GroupDesktop) || slices.Contains(texts, "3389") {
+		t.Fatal("the sidebar still shows a group title or port badge")
 	}
-	for _, kind := range state.editor.connectionChoices() {
+	for _, spec := range hostTypeCatalog {
+		kind := spec.kind
+		if kind == connectionWSL && runtime.GOOS != "windows" {
+			continue
+		}
 		label := state.hostConnectionChoiceLabel(kind)
-		if _, ok := hitByID(canvas, hitHostTypeChoice.At(int(kind))); !ok {
+		if hit, ok := hitByID(canvas, hitHostTypeChoice.At(int(kind))); !ok {
 			t.Errorf("connection type %q has no sidebar choice", label)
+		} else if hit.Selected != (kind == connectionSSH) {
+			t.Errorf("initial selection for %q = %v, want only SSH selected", label, hit.Selected)
 		}
 		if kind == connectionLocal && !contains(texts, state.messages.Tools.ProtocolLocal) {
 			t.Errorf("the sidebar does not name the local shell")
@@ -62,6 +69,11 @@ func TestNewHostDialogOpensSplitSidebarDirectlyOnSSH(t *testing.T) {
 	if _, ok := hitByID(canvas, hitDialogLabel); !ok {
 		t.Fatal("the form disappeared after choosing a sidebar type")
 	}
+	ssh, _ := hitByID(canvas, hitHostTypeChoice.At(int(connectionSSH)))
+	local, _ := hitByID(canvas, hitHostTypeChoice.At(int(connectionLocal)))
+	if ssh.Selected || !local.Selected {
+		t.Fatalf("selection after switch: SSH=%v local=%v", ssh.Selected, local.Selected)
+	}
 }
 
 // Opening New Host focuses the Name field immediately; arrow keys navigate the
@@ -78,14 +90,18 @@ func TestHostTypeSidebarFocusAndKeyboardNavigation(t *testing.T) {
 		t.Fatalf("initial focus opening New Host = %v, want label field %v", got, hitDialogLabel)
 	}
 
-	// Arrow navigation from SSH (Default group) moves to RDP (first item of
-	// Remote desktop), and Up at the first item does not wrap past the top.
+	// Move through the terminal group and across the divider to RDP.
 	first := hitHostTypeChoice.At(int(connectionSSH))
-	result := state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Modifiers: 0, Target: first})
-	if !result.Handled || result.Focus != hitHostTypeChoice.At(int(connectionRDP)) {
-		t.Fatalf("down arrow from SSH: handled=%v focus=%v, want RDP", result.Handled, result.Focus)
+	current := first
+	for _, kind := range []hostConnectionType{connectionMosh, connectionET, connectionTelnet, connectionRDP} {
+		result := state.Key(gfx.KeyEvent{Key: gfx.KeyDown, Target: current})
+		want := hitHostTypeChoice.At(int(kind))
+		if !result.Handled || result.Focus != want {
+			t.Fatalf("down from %v: handled=%v focus=%v, want %v", current, result.Handled, result.Focus, want)
+		}
+		current = result.Focus
 	}
-	result = state.Key(gfx.KeyEvent{Key: gfx.KeyUp, Modifiers: 0, Target: first})
+	result := state.Key(gfx.KeyEvent{Key: gfx.KeyUp, Target: first})
 	if !result.Handled || !result.Focus.IsZero() {
 		t.Fatalf("up arrow at top item: handled=%v focus=%v", result.Handled, result.Focus)
 	}
@@ -221,6 +237,26 @@ func TestHostTypeSidebarReachableInTabRing(t *testing.T) {
 	}
 }
 
+// Switching layouts with the same query must update the search order.
+// "mo" matches both Mosh and SPICE (via the Proxmox alias).
+func TestHostTypeSearchFollowsLayoutOrder(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitAddHost)
+	state.editor.typeSearch.SetText("mo")
+	for _, chooser := range []bool{false, true, false} {
+		state.editor.choosingType = chooser
+		specs := state.visibleHostTypeSpecs()
+		var kinds []hostConnectionType
+		for _, spec := range specs {
+			kinds = append(kinds, spec.kind)
+		}
+		mosh, spice := slices.Index(kinds, connectionMosh), slices.Index(kinds, connectionSPICE)
+		if mosh < 0 || spice < 0 || (spice < mosh) != chooser {
+			t.Fatalf("unexpected match order for narrow chooser=%v: %v", chooser, kinds)
+		}
+	}
+}
+
 // Typing in the sidebar filter narrows the visible connection types across
 // names, descriptions and aliases.
 func TestHostTypeSidebarSearchFiltersChoices(t *testing.T) {
@@ -233,6 +269,11 @@ func TestHostTypeSidebarSearchFiltersChoices(t *testing.T) {
 	}
 	if _, ok := hitByID(canvas, hitHostTypeChoice.At(int(connectionSSH))); ok {
 		t.Fatal("SSH remained visible when filtering for 'proxmox'")
+	}
+	state.editor.typeSearch.SetText("3389")
+	canvas, _ = paintedTexts(state)
+	if _, ok := hitByID(canvas, hitHostTypeChoice.At(int(connectionRDP))); !ok {
+		t.Fatal("RDP was not matched by its hidden default port")
 	}
 }
 
