@@ -879,6 +879,7 @@ var EnglishMessages = Messages{
 	CopyConnectionName:                        "Copy Connection Name",
 	CopyCommandBlock:                          "Copy command and output",
 	CopySessionID:                             "Copy Session ID",
+	CopySSHConnectionInfo:                     "Copy SSH Connection Info",
 	CopyConnectionInfoWithPassword:            "Copy Connection Info (with Password)",
 	CopyPassword:                              "Copy Password",
 	CopyInfoFieldName:                         "Name",

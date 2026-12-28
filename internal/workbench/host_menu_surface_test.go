@@ -44,3 +44,34 @@ func TestRightClickOnHostMenuPaddingDoesNotOpenTheBlankMenu(t *testing.T) {
 		t.Fatal("right click outside the menu did not reach the grid")
 	}
 }
+
+func TestNewTabCopiesSSHConnectionWithoutPassword(t *testing.T) {
+	state := manyHostsState(t, 1)
+	host := &state.hosts[0]
+	host.Address, host.User, host.Port = "127.0.0.1", "root", 23001
+	host.finish()
+	openEmptyTab(state)
+	var copied string
+	state.options.SetClipboardText = func(value string) error { copied = value; return nil }
+	view := gridPageWindow(t, state, gfx.Size{Width: 1400, Height: 900})
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	row, ok := hitByIDSnapshot(view.Snapshot().Hits, hitNewTabHostList.At(0))
+	if !ok {
+		t.Fatal("missing new-tab host")
+	}
+	if err := view.RightClick(row.Bounds.X+20, row.Bounds.Y+row.Bounds.Height/2); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Rest(); err != nil {
+		t.Fatal(err)
+	}
+	if !state.hostMenu.newTab || !state.hostMenu.open {
+		t.Fatal("missing new-tab menu")
+	}
+	clickPageMenuRow(t, state, state.messages.CopySSHConnectionInfo)
+	if copied != "root@127.0.0.1 -p 23001" {
+		t.Fatalf("copied %q", copied)
+	}
+}

@@ -879,6 +879,7 @@ var ChineseMessages = Messages{
 	CopyConnectionName:                        "复制连接名称",
 	CopyCommandBlock:                          "复制命令及其输出",
 	CopySessionID:                             "复制会话 ID",
+	CopySSHConnectionInfo:                     "复制 SSH 连接信息",
 	CopyConnectionInfoWithPassword:            "复制连接信息（含密码）",
 	CopyPassword:                              "复制密码",
 	CopyInfoFieldName:                         "名称",
