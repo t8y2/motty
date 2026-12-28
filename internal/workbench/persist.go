@@ -1273,7 +1273,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 	saved.AICLIProviders = state.savedAICLIProviders()
 	saved.Sync = state.savedSyncValue()
 	saved.SyncExcluded = state.syncScope.excludedCopy()
-	saved.SyncScopeGeneration = syncScopeGeneration
+	saved.SyncScopeGeneration = max(state.syncScopeGen, syncScopeGeneration)
 	saved.HostView = state.hostView.saved()
 	saved.HostOrder = state.hostOrder.saved()
 	saved.HiddenHostFields = state.hostFields.hidden()
@@ -1435,7 +1435,7 @@ func (state *State) recoverConflict(err error, previous string, flushSync, notif
 	if err != nil {
 		return err
 	}
-	entries, err = rebaseEntries(entries, previousBase, desiredEntries)
+	entries, err = rebaseEntriesWithOpaque(entries, previousBase, desiredEntries, state.base().opaque)
 	if err != nil {
 		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
 		return err
@@ -1453,6 +1453,11 @@ func (state *State) recoverConflict(err error, previous string, flushSync, notif
 	// Read the merged records back so this window shows both its own change and
 	// the other window's.
 	if reloadErr := state.refreshShared(); reloadErr != nil {
+		// writeEntries already committed entries and advanced state.base() to
+		// match them; apply those committed records in memory so syncScope and
+		// shared state cannot stay behind state.base() if the post-commit read
+		// fails (for example, ErrBusy on a shared store).
+		_ = state.applySharedEntries(entries, false)
 		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, reloadErr)
 		return reloadErr
 	}
@@ -1533,7 +1538,13 @@ func (state *State) restore(saved savedState) {
 	// table with nothing saved has no stale default to migrate — its defaults are
 	// this build's already, so a first run writes nothing.
 	staleDefaults := saved.ShortcutDefaultsGeneration < shortcutDefaultsGeneration && len(saved.Shortcuts) > 0
-	staleSyncScope := saved.SyncScopeGeneration < syncScopeGeneration && len(saved.SyncExcluded) > 0
+	opaqueSyncScope := false
+	if state.persisted.base != nil {
+		_, opaqueGen := state.persisted.base.opaque[syncScopeGenerationKey]
+		_, opaqueExcluded := state.persisted.base.opaque[syncExcludedKey]
+		opaqueSyncScope = opaqueGen || opaqueExcluded
+	}
+	staleSyncScope := !opaqueSyncScope && saved.SyncScopeGeneration < syncScopeGeneration && len(saved.SyncExcluded) > 0
 	if staleDefaults {
 		state.shortcuts.migrateChangedDefaults(func(chord keymap.Chord) bool {
 			return state.snippetNamed(chord) != ""
@@ -1608,8 +1619,8 @@ func (state *State) reloadSettings() error {
 		saved.AICLIProviders = &[]savedAIProvider{}
 	}
 	language := state.language
-	state.restoreSettings(saved)
 	state.setBase(base)
+	state.restoreSettings(saved)
 	// The next save compares against the base just read: the change is already
 	// in the store, and writing it back would only hand it round again.
 	state.forgetSaved()

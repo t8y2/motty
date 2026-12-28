@@ -522,6 +522,14 @@ func recordParses(kind, id string, data json.RawMessage) (known, ok bool) {
 		if !known {
 			return false, true
 		}
+		if kind == kindDeviceSetting && id == "sync_excluded" {
+			_, err := parseSyncExcludedData(data)
+			return true, err == nil
+		}
+		if kind == kindDeviceSetting && id == "sync_scope_generation" &&
+			bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+			return true, false
+		}
 		name, _ := json.Marshal(id)
 		body = append(append(append([]byte{'{'}, name...), ':'), data...)
 		body = append(body, '}')
@@ -691,6 +699,24 @@ func splitState(saved savedState, base *configBase, defaults configDefaults) (en
 			entries = append(entries, configstore.Entry{Kind: kindSetting, ID: name, Payload: payload})
 		case deviceSettings[name]:
 			key := configstore.Key{Kind: kindDeviceSetting, ID: name}
+			if name == "sync_excluded" {
+				if _, opaque := base.opaque[syncExcludedKey]; opaque {
+					continue
+				}
+			}
+			if name == "sync_scope_generation" {
+				if _, opaque := base.opaque[syncScopeGenerationKey]; opaque {
+					continue
+				}
+				if _, opaque := base.opaque[syncExcludedKey]; opaque {
+					// Preserve any existing valid generation record verbatim,
+					// but never stamp a new one while sync_excluded is unreadable.
+					if existing, held := base.payloads[key]; held {
+						entries = append(entries, configstore.Entry{Kind: key.Kind, ID: key.ID, Payload: existing})
+					}
+					continue
+				}
+			}
 			if _, held := base.payloads[key]; !held && defaults[key] == string(value) {
 				continue
 			}
@@ -1624,8 +1650,15 @@ func writeDelta(store *configstore.Store, base *configBase, entries, puts []conf
 		change.Expected[key] = base.payloads[key]
 	}
 	patchedPayloads := make(map[configstore.Key][]byte, len(puts))
+	writesSyncScopeGen, writesSyncExcluded := false, false
 	for _, entry := range puts {
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
+		if key == syncScopeGenerationKey {
+			writesSyncScopeGen = true
+		}
+		if key == syncExcludedKey {
+			writesSyncExcluded = true
+		}
 		previous, held := base.payloads[key]
 		if !held {
 			if opaque, occupied := base.opaque[key]; occupied {
@@ -1652,9 +1685,31 @@ func writeDelta(store *configstore.Store, base *configBase, entries, puts []conf
 		}
 		patchedPayloads[key] = kept
 		change.Patch = append(change.Patch, configstore.PatchEntry{Key: key, JSONChange: patch})
+		if key == syncAccountKey {
+			// Require the sync account record to still match base before applying
+			// a field patch (such as ETag/LastSync) so a stale syncDone cannot
+			// stamp an old service's metadata onto a newly switched service.
+			change.Expected[key] = previous
+		}
 	}
 	for _, key := range deletes {
+		if key == syncExcludedKey {
+			writesSyncExcluded = true
+		}
 		change.Expected[key] = base.payloads[key]
+	}
+	if writesSyncScopeGen && !writesSyncExcluded {
+		// Stamping sync_scope_generation without rewriting sync_excluded is only
+		// valid while sync_excluded still matches base; otherwise an older build
+		// could have written sync_excluded=["settings"] concurrently and this
+		// commit would mark migration complete without excluding outbound-proxy.
+		if _, already := change.Expected[syncExcludedKey]; !already {
+			if opaque, occupied := base.opaque[syncExcludedKey]; occupied {
+				change.Expected[syncExcludedKey] = opaque
+			} else {
+				change.Expected[syncExcludedKey] = base.payloads[syncExcludedKey]
+			}
+		}
 	}
 	if !bytes.Equal(local.state, base.local) || local.includeDevelopment && !bytes.Equal(local.development, base.development) {
 		change.LocalPatch = map[string]configstore.JSONChange{}

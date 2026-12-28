@@ -1500,8 +1500,11 @@ type State struct {
 	// syncScope is what this installation lets cloud sync exchange. It is an
 	// installation setting, so two computers may sync different sets of content.
 	syncScope syncScope
-	sshSync   sshSyncState
-	remote    remoteToolsView
+	// syncScopeGen records the sync_scope_generation last loaded from the
+	// store so saves never downgrade a generation written by a newer build.
+	syncScopeGen int
+	sshSync      sshSyncState
+	remote       remoteToolsView
 	// remoteColumnWidths are the widths the user dragged each tools tab's
 	// columns to. The dialog and every content window share them, so reopening
 	// a surface keeps the sizes for the session.

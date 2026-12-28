@@ -51,7 +51,18 @@ func (state *State) runSync(quiet bool) {
 	if state.sync.working {
 		return
 	}
-	_ = state.refreshSyncScopeFromStore()
+	if err := state.refreshSyncScopeFromStore(); err != nil {
+		text := state.backupErrorText(err)
+		if quiet {
+			state.sync.err, state.sync.runText = text, ""
+		} else {
+			state.status = text
+		}
+		return
+	}
+	if !state.sync.configured() {
+		return
+	}
 	if state.syncScope.empty() {
 		if !quiet {
 			state.status = state.messages.Tools.SyncErrNothingSelected
@@ -97,22 +108,45 @@ func (state *State) syncRound(store cloudsync.Store, password string, attempt in
 		}
 		state.aiPost(func(state *State) {
 			if generation == state.syncGeneration {
-				state.syncMerge(store, password, attempt, remote, tag, missing, data, err)
+				state.syncMerge(store, password, attempt, generation, remote, tag, missing, data, err)
 			}
 		})
 	}()
 }
 
+// errSyncServiceChanged reports that another session replaced or cleared the
+// cloud sync account while a sync round was in progress.
+var errSyncServiceChanged = errors.New("sync service changed")
+
 // syncMerge takes the server's data in and, if the server lacks anything, sends
 // the union back.
-func (state *State) syncMerge(store cloudsync.Store, password string, attempt int, remote backup.Document, tag string, missing bool, previousData []byte, err error) {
+func (state *State) syncMerge(store cloudsync.Store, password string, attempt int, generation uint64, remote backup.Document, tag string, missing bool, previousData []byte, err error) {
+	refreshErr := state.refreshSyncScopeFromStore()
+	if generation != state.syncGeneration {
+		return
+	}
 	if err != nil {
 		state.syncFailed(err)
 		return
 	}
+	if refreshErr != nil {
+		state.syncFailed(refreshErr)
+		return
+	}
 	upload, err := state.mergeRemote(remote, missing)
+	if generation != state.syncGeneration {
+		return
+	}
 	if err != nil {
 		state.syncFailed(err)
+		return
+	}
+	refreshErr = state.refreshSyncScopeFromStore()
+	if generation != state.syncGeneration {
+		return
+	}
+	if refreshErr != nil {
+		state.syncFailed(refreshErr)
 		return
 	}
 	if upload == nil {
@@ -136,7 +170,6 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	state.cancelSync = cancel
-	generation := state.syncGeneration
 	go func() {
 		defer cancel()
 		sealed, err := backup.Seal(*upload, password)
@@ -167,7 +200,12 @@ func (state *State) syncMerge(store cloudsync.Store, password string, attempt in
 			created = holder.ID() // a first upload makes the gist; remember where
 		}
 		state.aiPost(func(state *State) {
+			refreshErr := state.refreshSyncScopeFromStore()
 			if generation != state.syncGeneration {
+				return
+			}
+			if refreshErr != nil {
+				state.syncFailed(refreshErr)
 				return
 			}
 			switch {
@@ -213,8 +251,12 @@ func (state *State) mergeRemote(remote backup.Document, missing bool) (*backup.D
 	if remote.Format > configFormat {
 		return nil, backup.ErrTooNew
 	}
+	beforeGen := state.syncGeneration
 	if err := state.refreshSyncScopeFromStore(); err != nil {
 		return nil, err
+	}
+	if state.syncGeneration != beforeGen {
+		return nil, errSyncServiceChanged
 	}
 	opened := state.secrets.vault
 	// The selection is a snapshot of this round: changing it on the settings page
@@ -442,24 +484,33 @@ func (state *State) refreshShared() error {
 	if err != nil {
 		return err
 	}
+	return state.applySharedEntries(entries, true)
+}
+
+func (state *State) applySharedEntries(entries []configstore.Entry, replaceBase bool) error {
 	development := append([]byte(nil), state.base().development...)
 	saved, base, err := joinState(entries, state.base().local)
 	if err != nil {
 		return err
 	}
-	base.development = development
-	// This window's own value is nobody else's to rewrite: it is carried over so
-	// the next save patches its own record rather than emptying it.
-	base.windowName, base.window = state.base().windowName, state.base().window
+	if replaceBase {
+		base.development = development
+		// This window's own value is nobody else's to rewrite: it is carried over so
+		// the next save patches its own record rather than emptying it.
+		base.windowName, base.window = state.base().windowName, state.base().window
+	}
 	if saved.AIProviders == nil && state.recordedProviders(kindAIProvider) > 0 {
 		saved.AIProviders = &[]savedAIProvider{} // all it had recorded are gone
 	}
 	if saved.AICLIProviders == nil && state.recordedProviders(kindAICLIProvider) > 0 {
 		saved.AICLIProviders = &[]savedAIProvider{}
 	}
+	if replaceBase {
+		state.setBase(base)
+	}
 	state.restoreDeviceSettings(saved)
 	state.restoreShared(saved)
-	state.setBase(base)
+	state.forgetSaved()
 	state.hostDataChanged()
 	state.rebuildTabOptions()
 	return nil

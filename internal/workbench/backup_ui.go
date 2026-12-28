@@ -123,52 +123,85 @@ type syncState struct {
 	textLanguage     i18n.Language
 }
 
-// restoreSync replaces the account this window syncs with. What the engine has
-// in hand belongs to the window running it rather than to the account: a start
-// waiting on its timer, a request on its way, the retries and what the progress
-// row says carry on, which is what lets the settings be loaded again when
-// another window changes the account.
-func (state *State) restoreSync(saved *savedSync) {
-	work := state.sync
-	defer func() {
-		state.sync.working, state.sync.again, state.sync.err = work.working, work.again, work.err
-		state.sync.retries, state.sync.waitingForVault, state.sync.holdBack = work.retries, work.waitingForVault, work.holdBack
-		state.sync.retryTag = work.retryTag
-		state.sync.timer = work.timer
-		state.sync.rowText, state.sync.runText, state.sync.runFor = work.rowText, work.runText, work.runFor
-		state.sync.textLanguage = work.textLanguage
-	}()
-	state.sync = syncState{}
-	if saved == nil {
-		return
+func sameSyncService(left, right syncState) bool {
+	if left.configured() != right.configured() {
+		return false
 	}
-	next := syncState{etag: saved.ETag, manual: saved.Manual, allowInsecureHTTP: saved.AllowInsecureHTTP}
+	if !left.configured() {
+		return true
+	}
+	if left.kind != right.kind {
+		return false
+	}
+	switch left.kind {
+	case syncS3:
+		return left.s3 == right.s3
+	case syncGist:
+		return left.gist == right.gist
+	case syncRepofile:
+		return left.repofile == right.repofile
+	default:
+		return left.url == right.url && left.user == right.user && left.path == right.path
+	}
+}
+
+func syncStateFromSaved(saved *savedSync) syncState {
+	if saved == nil {
+		return syncState{}
+	}
+	candidate := syncState{etag: saved.ETag, manual: saved.Manual, allowInsecureHTTP: saved.AllowInsecureHTTP}
 	switch saved.Kind {
 	case savedKindS3:
 		if saved.S3 == nil {
-			return
+			return syncState{}
 		}
-		next.kind, next.s3 = syncS3, saved.S3.settings()
+		candidate.kind, candidate.s3 = syncS3, saved.S3.settings()
 	case savedKindGist:
 		if saved.Gist == nil {
-			return
+			return syncState{}
 		}
-		next.kind, next.gist = syncGist, saved.Gist.settings()
+		candidate.kind, candidate.gist = syncGist, saved.Gist.settings()
 	case savedKindRepofile:
 		if saved.Repofile == nil {
-			return
+			return syncState{}
 		}
-		next.kind, next.repofile = syncRepofile, saved.Repofile.settings()
+		candidate.kind, candidate.repofile = syncRepofile, saved.Repofile.settings()
 	default:
-		next.url, next.user, next.path = saved.URL, saved.User, saved.Path
+		candidate.url, candidate.user, candidate.path = saved.URL, saved.User, saved.Path
 	}
-	if !next.configured() {
+	if !candidate.configured() {
+		return syncState{}
+	}
+	if when, err := time.Parse(time.RFC3339, saved.LastSync); err == nil {
+		candidate.last = when
+	}
+	return candidate
+}
+
+// restoreSync replaces the account this window syncs with. When another window
+// updates metadata for the same service, the in-flight engine state carries on;
+// when the service itself changes or is cleared, in-flight syncs and restores
+// against the previous service are invalidated and cached labels are cleared.
+func (state *State) restoreSync(saved *savedSync) {
+	work := state.sync
+	next := syncStateFromSaved(saved)
+	if sameSyncService(work, next) {
+		next.working, next.again, next.err = work.working, work.again, work.err
+		next.retries, next.waitingForVault, next.holdBack = work.retries, work.waitingForVault, work.holdBack
+		next.retryTag = work.retryTag
+		next.timer = work.timer
+		next.runText, next.runFor = work.runText, work.runFor
+		next.textLanguage = work.textLanguage
+		state.sync = next
 		return
 	}
-	state.sync = next
-	if when, err := time.Parse(time.RFC3339, saved.LastSync); err == nil {
-		state.sync.last = when
+	state.stopSyncTimer()
+	state.cancelProfileSync()
+	if work.configured() {
+		state.syncEpoch++
+		state.syncGeneration++
 	}
+	state.sync = next
 }
 
 func (state *State) savedSyncValue() *savedSync {
@@ -930,6 +963,13 @@ func (state *State) runWebdavFormTest(form *formDialog) string {
 // as they are.
 func (state *State) openSyncRestore() {
 	m := state.messages.Tools
+	if state.sync.working {
+		return
+	}
+	if err := state.refreshSyncScopeFromStore(); err != nil {
+		state.status = state.backupErrorText(err)
+		return
+	}
 	if !state.sync.configured() || state.sync.working {
 		return
 	}
@@ -962,7 +1002,12 @@ func (state *State) openSyncRestore() {
 			if state.status == m.SyncRestoreVersions {
 				state.status = ""
 			}
+			refreshErr := state.refreshSyncScopeFromStore()
 			if state.syncEpoch != epoch || state.sync.working {
+				return
+			}
+			if refreshErr != nil {
+				state.status = state.backupErrorText(refreshErr)
 				return
 			}
 			if err != nil {
@@ -1045,10 +1090,14 @@ func (state *State) openSyncRestoreDialog(store cloudsync.Store, password string
 // the newest backup; otherwise the named older copy is read.
 func (state *State) runSyncRestore(store cloudsync.Store, password string, epoch uint32, versionID string) string {
 	m := state.messages.Tools
-	_ = state.refreshSyncScopeFromStore()
-	switch {
-	case state.syncEpoch != epoch:
+	refreshErr := state.refreshSyncScopeFromStore()
+	if state.syncEpoch != epoch {
 		return m.SyncRestoreChanged
+	}
+	if refreshErr != nil {
+		return state.backupErrorText(refreshErr)
+	}
+	switch {
 	case state.sync.working:
 		return m.SyncWorking
 	case state.syncScope.empty():
@@ -1098,6 +1147,10 @@ func (state *State) runSyncRestore(store cloudsync.Store, password string, epoch
 // the ones that differ from the server's. That is the same data; what it can do
 // is not surprise the user with an upload a few seconds after asking to restore.
 func (state *State) finishSyncRestore(epoch uint32, remote backup.Document, tag string, err error, restamp bool, latest backup.Document) {
+	// Settle any pending async saves and pick up peer account/scope updates
+	// before checking syncEpoch so a delayed download from a replaced service
+	// cannot overwrite the active service's state or ETag.
+	refreshErr := state.refreshSyncScopeFromStore()
 	if state.syncEpoch != epoch {
 		// The service was changed or cleared while the download ran; the new one
 		// owns the working flag and nothing of this belongs to it.
@@ -1122,8 +1175,8 @@ func (state *State) finishSyncRestore(epoch uint32, remote backup.Document, tag 
 		fail(state.messages.Tools.BackupErrSessions)
 		return
 	}
-	if err := state.refreshSyncScopeFromStore(); err != nil {
-		fail(state.backupErrorText(err))
+	if refreshErr != nil {
+		fail(state.backupErrorText(refreshErr))
 		return
 	}
 	if state.syncScope.empty() {
@@ -1211,11 +1264,29 @@ func (state *State) clickBackupSettings(id gfx.ID) bool {
 // choice is local: closing never deletes anything here or on the server, and
 // opening asks for a sync so that what was held back is exchanged soon.
 func (state *State) toggleSyncCategory(category syncCategory) bool {
-	previous, beforeBase := state.syncScope, state.base()
-	state.syncScope = previous.toggled(category)
-	if state.syncScope.allows(category) {
-		state.sync.err, state.sync.retries, state.sync.runText = "", 0, ""
+	return state.setSyncCategory(category, !state.syncScope.allows(category))
+}
+
+func (state *State) setSyncCategory(category syncCategory, wantAllowed bool) bool {
+	// Settle queued async saves before snapshotting previous/base, because
+	// draining a conflicting background save may refresh state.syncScope from
+	// the store; wantAllowed already captured the direction the caller asked for.
+	beforeBase := state.base()
+	if beforeBase != nil {
+		if _, opaque := beforeBase.opaque[syncExcludedKey]; opaque {
+			state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, configstore.ErrConflict)
+			return false
+		}
 	}
+	previous := state.syncScope
+	if previous.allows(category) == wantAllowed {
+		if wantAllowed {
+			state.sync.err, state.sync.retries, state.sync.runText = "", 0, ""
+			state.scheduleSync()
+		}
+		return true
+	}
+	state.syncScope = previous.toggled(category)
 	if !state.saveResult() {
 		// Conflict recovery may have already refreshed base and syncScope from
 		// the store before failing to merge; only roll back when base is still
@@ -1225,7 +1296,11 @@ func (state *State) toggleSyncCategory(category syncCategory) bool {
 		}
 		return false
 	}
-	if state.syncScope.allows(category) {
+	if state.syncScope.allows(category) != wantAllowed {
+		return false
+	}
+	if wantAllowed {
+		state.sync.err, state.sync.retries, state.sync.runText = "", 0, ""
 		state.scheduleSync()
 	}
 	return true
