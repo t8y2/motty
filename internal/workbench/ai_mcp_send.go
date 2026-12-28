@@ -116,7 +116,7 @@ func (b hubBackend) PrepareSend(ctx context.Context, args tools.TerminalSendArgs
 		return state.desktopSendTarget(local)
 	})
 	if err != nil {
-		return "", nil, err
+		return "", nil, b.wrapEndedShellErr(ctx, args.Session, err)
 	}
 	id := sessionHandle(target.id)
 	write := func() (int, error) {

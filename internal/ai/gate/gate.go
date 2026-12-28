@@ -178,8 +178,11 @@ type Gate struct {
 	// It is set wherever ForwardManageEnabled is, so reading the saved forwards
 	// is no more available than changing them.
 	ForwardWriteFullAccess bool
-	Backend                Backend
-	Policy                 risk.Policy
+	// SessionReconnectEnabled reports that this server offers session_reconnect
+	// for ended desktop SSH sessions (the desktop HTTP MCP server sets it).
+	SessionReconnectEnabled bool
+	Backend                 Backend
+	Policy                  risk.Policy
 	// Scope, when set, is the AutoUpTo of Policy that the user can change while
 	// the request runs: each decision reads it, so a change applies from the
 	// next action on. An approval already asked stays asked.
@@ -468,7 +471,7 @@ func (g Gate) Run(ctx context.Context, name string, raw []byte) Result {
 		if err != nil {
 			return failure(err)
 		}
-		text := formatExec(result)
+		text := g.formatExec(result)
 		var outputID string
 		if args.RetainOutput && result.Truncated && ctx.Err() == nil {
 			if result.RetainLost {
@@ -730,7 +733,7 @@ func (g Gate) execMany(ctx context.Context, name string, args tools.TerminalExec
 		if outcomes[index].result.TimedOut || outcomes[index].result.SessionEnded {
 			failed++
 		}
-		text.WriteString(formatExec(outcomes[index].result))
+		text.WriteString(g.formatExec(outcomes[index].result))
 	}
 	return Result{Text: text.String(), IsError: failed == len(args.Sessions)}
 }
@@ -959,7 +962,7 @@ func formatEntries(entries []FileEntry) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func formatExec(r ExecResult) string {
+func (g Gate) formatExec(r ExecResult) string {
 	var b strings.Builder
 	b.WriteString(r.Output)
 	if r.Output != "" && !strings.HasSuffix(r.Output, "\n") {
@@ -969,9 +972,17 @@ func formatExec(r ExecResult) string {
 	case r.TimedOut:
 		b.WriteString("[timed out; the command may still be running on the host]")
 	case r.SessionEnded && r.ShellExitCode >= 0:
-		fmt.Fprintf(&b, "[the user's shell exited with status %d before the command finished, and the terminal session has ended. The command runs in that interactive shell, so exit, exec or set -e in it ends the session. Nothing more can run there until the user reconnects]", r.ShellExitCode)
+		if g.SessionReconnectEnabled {
+			fmt.Fprintf(&b, "[the user's shell exited with status %d before the command finished, and the terminal session has ended. The command runs in that interactive shell, so exit, exec or set -e in it ends the session; wrap scripts that need them in bash -c. Call session_reconnect with this session_id if the host is authorized for MCP agents, or have the user reconnect]", r.ShellExitCode)
+		} else {
+			fmt.Fprintf(&b, "[the user's shell exited with status %d before the command finished, and the terminal session has ended. The command runs in that interactive shell, so exit, exec or set -e in it ends the session. Nothing more can run there until the user reconnects]", r.ShellExitCode)
+		}
 	case r.SessionEnded:
-		b.WriteString("[the terminal session ended before the command finished: the connection closed or the shell exited. Nothing more can run there until the user reconnects]")
+		if g.SessionReconnectEnabled {
+			b.WriteString("[the terminal session ended before the command finished: the connection closed or the shell exited. Call session_reconnect with this session_id if the host is authorized for MCP agents, or have the user reconnect]")
+		} else {
+			b.WriteString("[the terminal session ended before the command finished: the connection closed or the shell exited. Nothing more can run there until the user reconnects]")
+		}
 	case r.ExitCode < 0 && r.Truncated:
 		b.WriteString("[output truncated] [exit status unknown: the command returned to the prompt]")
 	case r.ExitCode < 0:
