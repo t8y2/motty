@@ -830,7 +830,8 @@ func (r *relaySFTPServer) runPublishLocked(gen uint64) {
 		r.mu.Unlock()
 
 		existingBytes, existingStat, hasExisting := srv.CurrentData()
-		if err := r.publishSnapshot(gen, srv, existingBytes, hasExisting, existingStat.ModTime); err != nil {
+		deferred, err := r.publishSnapshot(gen, srv, existingBytes, hasExisting, existingStat.ModTime)
+		if err != nil {
 			log.Printf("sftp sync server: publish failed: %v", err)
 			r.mu.Lock()
 			if gen == r.generation {
@@ -849,6 +850,30 @@ func (r *relaySFTPServer) runPublishLocked(gen uint64) {
 			r.merging = true
 			r.mu.Unlock()
 			r.drainMerges(gen)
+			return
+		}
+		if deferred {
+			// PublishIfMatch backed off because a peer currently holds the
+			// commit lock or bumped the snapshot; avoid spinning Argon2id in a
+			// tight loop and retry shortly if no OnRemoteWrite arrives first.
+			r.publishing = false
+			r.pendingPublish = false
+			r.publishAgain = false
+			if r.publishTimer == nil {
+				r.publishTimer = time.AfterFunc(250*time.Millisecond, func() {
+					r.mu.Lock()
+					r.publishTimer = nil
+					if gen != r.generation {
+						r.mu.Unlock()
+						return
+					}
+					r.workers.Add(1)
+					r.mu.Unlock()
+					defer r.workers.Done()
+					r.publishNow(gen)
+				})
+			}
+			r.mu.Unlock()
 			return
 		}
 		if r.publishAgain || r.pendingPublish {
@@ -941,7 +966,7 @@ func (r *relaySFTPServer) mergeAndRepublish(gen uint64, srv *sftpsync.Server, pa
 	return nil
 }
 
-func (r *relaySFTPServer) publishSnapshot(gen uint64, srv *sftpsync.Server, existingBytes []byte, hasExisting bool, expectMtime int64) error {
+func (r *relaySFTPServer) publishSnapshot(gen uint64, srv *sftpsync.Server, existingBytes []byte, hasExisting bool, expectMtime int64) (deferred bool, err error) {
 	r.ioMu.Lock()
 	defer r.ioMu.Unlock()
 
@@ -949,12 +974,12 @@ func (r *relaySFTPServer) publishSnapshot(gen uint64, srv *sftpsync.Server, exis
 	stale := gen != r.generation
 	r.mu.Unlock()
 	if stale {
-		return nil
+		return false, nil
 	}
 
 	backupPW, err := r.currentBackupPassword()
 	if err != nil {
-		return err
+		return false, err
 	}
 	pwHash := sha256.Sum256([]byte(backupPW))
 	r.mu.Lock()
@@ -971,29 +996,25 @@ func (r *relaySFTPServer) publishSnapshot(gen uint64, srv *sftpsync.Server, exis
 				// under the new password instead of failing forever on old ciphertext.
 				existing, err, missing = backup.Document{}, nil, true
 			} else {
-				return err
+				return false, err
 			}
 		}
 	}
 	upload, changed, err := r.mergeDocument(existing, missing)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if upload != nil {
 		sealed, err := backup.Seal(*upload, backupPW)
 		if err != nil {
-			return err
+			return false, err
 		}
 		applied, err := srv.PublishIfMatch(hasExisting, expectMtime, sealed)
 		if err != nil && !errors.Is(err, sftpsync.ErrServerClosed) {
-			return err
+			return false, err
 		}
 		if !applied && err == nil {
-			r.mu.Lock()
-			if gen == r.generation {
-				r.pendingPublish = true
-			}
-			r.mu.Unlock()
+			deferred = true
 		}
 	}
 	r.mu.Lock()
@@ -1006,7 +1027,7 @@ func (r *relaySFTPServer) publishSnapshot(gen uint64, srv *sftpsync.Server, exis
 		}
 	}
 	r.mu.Unlock()
-	return nil
+	return deferred, nil
 }
 
 func (r *relaySFTPServer) mergeDocument(remote backup.Document, missing bool) (*backup.Document, bool, error) {

@@ -199,7 +199,7 @@ func (state *State) effectiveAgentHostMode() agentHostMode {
 		return agentHostModeAll
 	case agentHostModeNone:
 		for _, host := range state.hosts {
-			if host.isSSH() && !state.isSyncInternalAgentHost(host) && state.agentHosts[host.CatalogID] {
+			if host.supportsAgent() && !state.isSyncInternalAgentHost(host) && state.agentHosts[host.CatalogID] {
 				return agentHostModeFollow
 			}
 		}
@@ -214,10 +214,17 @@ func (state *State) setAgentHostMode(mode agentHostMode) {
 		state.agentHosts = nil
 	case agentHostModeAll:
 		eligible := sftpsync.EligibleAgentHostIDs(state.agentHostCandidates(), state.agentHostExclusionPolicy())
-		state.agentHosts = make(map[string]bool, len(eligible))
-		for _, id := range eligible {
-			state.agentHosts[id] = true
+		next := make(map[string]bool, len(eligible))
+		// Preserve individual non-SSH (e.g. FTP) agent grants, matching hostCatalog.setAgentHostMode.
+		for _, host := range state.hosts {
+			if host.supportsAgent() && !host.isSSH() && state.agentHosts[host.CatalogID] {
+				next[host.CatalogID] = true
+			}
 		}
+		for _, id := range eligible {
+			next[id] = true
+		}
+		state.agentHosts = next
 	case agentHostModeFollow:
 	default:
 		return
