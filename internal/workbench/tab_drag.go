@@ -187,12 +187,8 @@ func (state *State) tabDragPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 			state.deck.PaneMaximized(state.deck.ActiveWorkspace()) &&
 			(event.Button == gfx.PointerButtonPrimary || event.Button == gfx.PointerButtonNone) &&
 			event.ClickCount == 2 && event.Target.Scope() == hitWorkspaceFocusTab {
-			pane, ok := state.deck.Pane(state.deck.ActiveWorkspace(), layoutcore.PaneID(item(event.Target)))
-			if ok {
-				if session, exists := state.sessionByIDPointer(uint32(pane.SessionID)); exists {
-					state.openTerminalRename(session)
-					return gfx.EventResult{Handled: true, Repaint: true}, true
-				}
+			if pane, ok := state.deck.Pane(state.deck.ActiveWorkspace(), layoutcore.PaneID(item(event.Target))); ok {
+				return state.paneTabDoubleClick(state.deck.ActiveWorkspace(), pane.ID), true
 			}
 		} else if pane, session, ok := state.paneBarAt(event); ok {
 			if event.ClickCount == 2 && (session.term == nil || !session.term.find.open) {

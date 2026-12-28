@@ -102,6 +102,51 @@ func (state *State) declareWorkspacePaneTab(position, index int, selected bool, 
 	})
 }
 
+// paneTabsDoubleClick runs the General -> Double-click tab choice on the tab
+// of a tabbed workspace under a primary press, before the click is delivered:
+// the strip's tabs answer their own double click, as a window's tabs do. The
+// strip above a maximized pane names its pane directly, so the two strips take
+// different routes to the pane.
+func (state *State) paneTabsDoubleClick(event gfx.PointerEvent) (gfx.EventResult, bool) {
+	if event.Kind != gfx.PointerDown || event.Button != gfx.PointerButtonPrimary && event.Button != gfx.PointerButtonNone ||
+		event.ClickCount != 2 || state.modal != modalNone || !state.terminalPage() || state.dialogOrMenuOpen() {
+		return gfx.EventResult{}, false
+	}
+	workspaceID := state.deck.ActiveWorkspace()
+	switch event.Target.Scope() {
+	case hitWorkspaceFocusTab:
+		if !state.deck.PaneMaximized(workspaceID) {
+			return gfx.EventResult{}, false
+		}
+		pane, ok := state.deck.Pane(workspaceID, layoutcore.PaneID(item(event.Target)))
+		if !ok {
+			return gfx.EventResult{}, false
+		}
+		return state.paneTabDoubleClick(workspaceID, pane.ID), true
+	case hitWorkspacePaneTabs:
+		pane, ok := state.workspacePaneTabUnder(event)
+		if !ok {
+			// The workbench names the tabs itself until the page's Tabs has
+			// painted; its scope then owns them (workspacePaneTabsHits).
+			if state.deck.PaneMaximized(workspaceID) || !state.workspaceTabbed(workspaceID) {
+				return gfx.EventResult{}, false
+			}
+			state.refreshWorkspaceViews()
+			position := item(event.Target)
+			if position < 0 || position >= len(state.workspacePaneTabIndices) {
+				return gfx.EventResult{}, false
+			}
+			first := state.panes[state.workspacePaneTabIndices[position]]
+			pane, ok = state.deck.Pane(workspaceID, layoutcore.PaneID(first.ID))
+			if !ok {
+				return gfx.EventResult{}, false
+			}
+		}
+		return state.paneTabDoubleClick(workspaceID, pane.ID), true
+	}
+	return gfx.EventResult{}, false
+}
+
 // workspacePaneTabsKey is a ui.Tabs strip's keyboard for the tabs of a tabbed
 // workspace: the arrows, Home and End move the focus and choose the tab it
 // lands on.
