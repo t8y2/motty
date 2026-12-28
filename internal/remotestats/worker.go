@@ -183,7 +183,6 @@ func (worker *Worker) run(first, next time.Duration) {
 		pending              []GPU // the GPU lines that came before the counters line they belong to
 		pendingGPUProcesses  []GPUProcess
 		processProbeOK       bool
-		pendingIluvatarProcs []iluvatarProcess
 		iluvatarProcsOK      bool
 		primary              string
 		previousPrimary      string
@@ -270,8 +269,8 @@ func (worker *Worker) run(first, next time.Duration) {
 					pendingGPUProcesses = append(pendingGPUProcesses, process)
 				}
 			} else if strings.HasPrefix(text, gpuIluvatarProcessPrefix) {
-				if process, ok := parseIluvatarProcess(text[len(gpuIluvatarProcessPrefix):]); ok && len(pendingIluvatarProcs) < MaxGPUs*MaxGPUProcesses {
-					pendingIluvatarProcs = append(pendingIluvatarProcs, process)
+				if process, ok := parseIluvatarProcess(text[len(gpuIluvatarProcessPrefix):]); ok {
+					addIluvatarProcess(pending, process)
 				}
 			} else {
 				pending = parseGPULine(pending, line)
@@ -287,7 +286,7 @@ func (worker *Worker) run(first, next time.Duration) {
 		if have {
 			if reading, ok := sample(previous, current); ok {
 				reading.GPUs = attachNvidiaProcesses(pending, pendingGPUProcesses, processProbeOK)
-				reading.GPUs = attachIluvatarProcesses(reading.GPUs, pendingIluvatarProcs, iluvatarProcsOK)
+				finishIluvatarProcesses(reading.GPUs, iluvatarProcsOK)
 				reading.Cores = coreUsage(previousCores, cores)
 				reading.NetworkInterface = primary
 				if primary != previousPrimary {
@@ -304,7 +303,6 @@ func (worker *Worker) run(first, next time.Duration) {
 		pending = nil
 		pendingGPUProcesses = nil
 		processProbeOK = false
-		pendingIluvatarProcs = nil
 		iluvatarProcsOK = false
 		primary = ""
 		return true

@@ -170,7 +170,6 @@ func TestIluvatarPlaceholdersAndFailureTextAreTolerated(t *testing.T) {
 
 func TestIluvatarProcessesAttachByGPUIndex(t *testing.T) {
 	gpus := parseAll(t, gpuIluvatarPrefix+"0, TY1200, 0, 100, 32768, 31, 23\n"+gpuIluvatarPrefix+"2, TY1200, 50, 200, 32768, 40, 60")
-	var processes []iluvatarProcess
 	for _, row := range []string{
 		"0 9983 VLLM::EngineCore 28276",
 		"2 1200 /usr/bin/python train.py 4096",
@@ -179,10 +178,10 @@ func TestIluvatarProcessesAttachByGPUIndex(t *testing.T) {
 		"2 7 short",
 	} {
 		if process, ok := parseIluvatarProcess(row); ok {
-			processes = append(processes, process)
+			addIluvatarProcess(gpus, process)
 		}
 	}
-	gpus = attachIluvatarProcesses(gpus, processes, true)
+	finishIluvatarProcesses(gpus, true)
 	if !gpus[0].ProcessesKnown || !gpus[1].ProcessesKnown {
 		t.Fatalf("answered process table was not recorded: %+v", gpus)
 	}
@@ -192,7 +191,7 @@ func TestIluvatarProcessesAttachByGPUIndex(t *testing.T) {
 	if len(gpus[1].Processes) != 1 || gpus[1].Processes[0].Name != "python train.py" || gpus[1].Processes[0].PID != 1200 {
 		t.Fatalf("gpu 2 processes = %+v", gpus[1].Processes)
 	}
-	gpus = attachIluvatarProcesses(gpus, nil, false)
+	finishIluvatarProcesses(gpus, false)
 	if gpus[0].ProcessesKnown || gpus[1].ProcessesKnown || gpus[0].Processes != nil {
 		t.Fatalf("unknown process table = %+v", gpus)
 	}
@@ -335,9 +334,11 @@ func TestWorkerAttachesTheGPULinesBeforeACountersLineToThatSample(t *testing.T) 
 func TestWorkerAttachesIluvatarGPULinesAndProcessesToThatSample(t *testing.T) {
 	lines := []string{reading(1)}
 	lines = append(lines, gpuIluvatarPrefix+iluvatarTY1200+"\n")
-	lines = append(lines, gpuIluvatarProcessOK+"\n")
-	lines = append(lines, gpuIluvatarProcessPrefix+"0 9983 VLLM::EngineCore 28276\n")
-	lines = append(lines, reading(2))
+	lines = append(lines, gpuIluvatarPrefix+"2, TY1200, 0, 50, 32768, 31, 23\n")
+	for range MaxGPUs * MaxGPUProcesses {
+		lines = append(lines, gpuIluvatarProcessPrefix+"0 9983 VLLM::EngineCore 28276\n")
+	}
+	lines = append(lines, gpuIluvatarProcessPrefix+"2 42 python train.py [N/A]\n", gpuIluvatarProcessOK+"\n", reading(2))
 	next := make(chan struct{})
 	worker := start(streamFunc(func(ctx context.Context, _ string, _ int, line func([]byte) bool) error {
 		for _, text := range lines {
@@ -358,12 +359,15 @@ func TestWorkerAttachesIluvatarGPULinesAndProcessesToThatSample(t *testing.T) {
 	}), nil, time.Second, time.Second)
 	defer worker.Close()
 	first := nextResult(t, worker)
-	if first.Err != nil || len(first.Sample.GPUs) != 1 {
+	if first.Err != nil || len(first.Sample.GPUs) != 2 {
 		t.Fatalf("first = %+v", first)
 	}
 	gpu := first.Sample.GPUs[0]
-	if gpu.Vendor != "Iluvatar" || gpu.Name != "TY1200" || !gpu.ProcessesKnown || len(gpu.Processes) != 1 || gpu.Processes[0].Name != "VLLM::EngineCore" {
+	if gpu.Vendor != "Iluvatar" || gpu.Name != "TY1200" || !gpu.ProcessesKnown || len(gpu.Processes) != MaxGPUProcesses || gpu.Processes[0].Name != "VLLM::EngineCore" {
 		t.Fatalf("Iluvatar GPU = %+v", gpu)
+	}
+	if other := first.Sample.GPUs[1]; !other.ProcessesKnown || len(other.Processes) != 1 || other.Processes[0].PID != 42 || other.Processes[0].MemoryKnown {
+		t.Fatalf("second GPU = %+v", other)
 	}
 	close(next)
 	if second := nextResult(t, worker); second.Err != nil || len(second.Sample.GPUs) != 0 {
@@ -576,6 +580,46 @@ esac
 	}
 	if !strings.Contains(lines, gpuIluvatarProcessOK) || !strings.Contains(lines, gpuIluvatarProcessPrefix+"0 9983 VLLM::EngineCore 28276") {
 		t.Fatalf("process table was not extracted: %q", lines)
+	}
+}
+
+func TestIxsmiRequiresACompleteProcessTableAndLimitsEachCard(t *testing.T) {
+	rows := strings.Split(iluvatarPlainProcesses, "\n")
+	header := strings.Join(rows[:4], "\n") + "\n"
+	for _, tt := range []struct {
+		name, table string
+		known       bool
+		count       int
+	}{
+		{"title only", rows[1], false, 0},
+		{"truncated", header + rows[4], false, 0},
+		{"unknown columns", strings.Replace(iluvatarPlainProcesses, "PID", "Other", 1), false, 0},
+		{"malformed", header + "| driver error |\n" + rows[5], false, 0},
+		{"empty", header + rows[5], true, 0},
+		{"unreported card", header + "| 99 42 ghost 5 |\n" + rows[5], true, 0},
+		{"busy first card", header + strings.Repeat(rows[4]+"\n", MaxGPUs*MaxGPUProcesses) + "| 2 42 python train.py N/A |\n" + rows[5], true, MaxGPUProcesses + 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFakeTool(t, dir, "ixsmi", `#!/bin/sh
+case "$*" in
+*--query-gpu*)
+	printf '0, TY1200, 0, 28364, 32768, 31, 23\n2, TY1200, 0, 50, 32768, 31, 23\n' ;;
+*)
+	cat <<'EOF'
+`+tt.table+`
+EOF
+	;;
+esac
+`)
+			lines := probe(t, dir)
+			if known, count := strings.Contains(lines, gpuIluvatarProcessOK), strings.Count(lines, gpuIluvatarProcessPrefix); known != tt.known || count != tt.count {
+				t.Fatalf("known = %v, emitted %d rows", known, count)
+			}
+			if tt.count > 0 && !strings.Contains(lines, gpuIluvatarProcessPrefix+"2 42 python train.py N/A") {
+				t.Fatal("missing process with unknown memory on GPU 2")
+			}
+		})
 	}
 }
 

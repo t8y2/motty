@@ -100,6 +100,8 @@ const (
 )
 
 var command = strings.NewReplacer(
+	"@MAX_GPUS@", strconv.Itoa(MaxGPUs),
+	"@MAX_GPU_PROCESSES@", strconv.Itoa(MaxGPUProcesses),
 	"@GPU_QUERY_TIMEOUT@", strconv.Itoa(gpuQueryTimeoutSeconds),
 	"@GPU_PROCESS_TIMEOUT@", strconv.Itoa(gpuProcessTimeoutSeconds),
 	"@GPU_KILL_GRACE@", strconv.Itoa(gpuKillGraceSeconds),
@@ -248,29 +250,42 @@ gpu_probe() {
 		;; esac
 		case $iluvatar in
 		[0-9]*)
-			printf '%s\n' "$iluvatar" | head -n 16 | while IFS= read -r row; do
+			printf '%s\n' "$iluvatar" | head -n @MAX_GPUS@ | while IFS= read -r row; do
 				printf 'gop-gpu-iluvatar %s\n' "$row"
 			done
 			iproc=$(LD_LIBRARY_PATH=$ixlib $gpu_proc_timeout "$ixsmi" 2>/dev/null)
 			iproc_status=$?
 			if [ "$iproc_status" -eq 0 ] && [ -n "$iproc" ]; then
-				printf '%s\n' "$iproc" | awk '
-				/^\| Processes:/ { proc=1; next }
-				proc && /^\|=/ { ready=1; next }
-				ready && /^\|/ {
-					line=$0
-					sub(/^\|/, "", line)
-					sub(/\|[[:space:]]*$/, "", line)
-					sub(/^[[:space:]]+/, "", line)
-					n=split(line, f)
-					if (n < 4) next
-					mem=f[n]
-					name=f[3]
-					for (i=4; i<n; i++) name=name " " f[i]
-					if (f[1] !~ /^[0-9]+$/ || f[2] !~ /^[0-9]+$/ || mem !~ /^[0-9]+$/) next
-					printf "gop-gpu-iluvatar-proc %s %s %s %s\n", f[1], f[2], name, mem
+				# Only a complete table can distinguish an idle card from a failed probe.
+				printf '%s\n' "$iproc" | IX_CARDS="$iluvatar" awk '
+				BEGIN {
+					n=split(ENVIRON["IX_CARDS"], cards, "\n")
+					for (i=1; i<=n && i<=@MAX_GPUS@; i++) {
+						split(cards[i], fields, ",")
+						seen[fields[1]]=0
+					}
 				}
-				END { if (proc) printf "gop-gpu-iluvatar-proc-ok\n" }'
+				/^\|[[:space:]]*Processes:/ { proc=1; next }
+				proc && $2=="GPU" && $3=="PID" && $4=="Process" && $5=="name" && $6=="Usage(MiB)" { columns=1; next }
+				columns && /^\|=+\|[[:space:]]*$/ { ready=1; next }
+				ready && /^\+-+\+[[:space:]]*$/ {
+					for (i=1; i<=count; i++) print rows[i]
+					print "gop-gpu-iluvatar-proc-ok"
+					exit
+				}
+				ready && /^\|[[:space:]]*No running processes found[[:space:]]*\|[[:space:]]*$/ { next }
+				ready {
+					if ($0 !~ /^\|.*\|[[:space:]]*$/) exit
+					sub(/^\|/, "")
+					sub(/\|[[:space:]]*$/, "")
+					sub(/\[Not Supported\][[:space:]]*$/, "N/A")
+					if (NF<4 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $2==0) exit
+					if ($NF !~ /^([0-9]+|N\/A|\[N\/A\]|-)$/) exit
+					if (!($1 in seen) || ++seen[$1] > @MAX_GPU_PROCESSES@) next
+					name=$3
+					for (i=4; i<NF; i++) name=name " " $i
+					rows[++count]="gop-gpu-iluvatar-proc " $1 " " $2 " " name " " $NF
+				}'
 			fi
 		;; esac
 	fi

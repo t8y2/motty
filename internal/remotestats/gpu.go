@@ -297,7 +297,10 @@ func attachNvidiaProcesses(gpus []GPU, processes []GPUProcess, known bool) []GPU
 	}
 	for index := range gpus {
 		gpu := &gpus[index]
-		if gpu.Vendor == "NVIDIA" && gpu.UUID != "" {
+		if gpu.Vendor != "NVIDIA" {
+			continue
+		}
+		if gpu.UUID != "" {
 			gpu.ProcessesKnown = known
 		}
 		processes := matched[gpu.UUID]
@@ -335,40 +338,43 @@ func parseIluvatarProcess(row string) (iluvatarProcess, bool) {
 	}
 	name := processName(strings.Join(fields[2:len(fields)-1], " "))
 	used := figure(fields[len(fields)-1])
-	if name == "" || used < 0 {
+	if name == "" {
 		return iluvatarProcess{}, false
 	}
 	return iluvatarProcess{
 		GPUIndex: gpu,
 		GPUProcess: GPUProcess{
 			PID: pid, Name: name,
-			MemoryUsedBytes: bytesOf(used, 1<<20), MemoryKnown: true,
+			MemoryUsedBytes: bytesOf(used, 1<<20), MemoryKnown: used >= 0,
 		},
 	}, true
 }
 
-// attachIluvatarProcesses moves each process row onto the Iluvatar GPU with the
-// same index. Unmatched rows are dropped so untrusted output cannot invent a
-// GPU, and known says whether the process table was read at all.
-func attachIluvatarProcesses(gpus []GPU, processes []iluvatarProcess, known bool) []GPU {
-	matched := make(map[int][]GPUProcess, len(gpus))
-	for _, process := range processes {
-		matched[process.GPUIndex] = append(matched[process.GPUIndex], process.GPUProcess)
-	}
-	for index := range gpus {
-		gpu := &gpus[index]
-		if gpu.Vendor != "Iluvatar" {
-			continue
+// ixsmi emits the card rows before their processes. Bound each card as rows
+// arrive so a busy card cannot consume the allowance for other cards.
+func addIluvatarProcess(gpus []GPU, process iluvatarProcess) {
+	for i := range gpus {
+		gpu := &gpus[i]
+		if gpu.Vendor == "Iluvatar" && gpu.Index == process.GPUIndex {
+			if len(gpu.Processes) < MaxGPUProcesses {
+				gpu.Processes = append(gpu.Processes, process.GPUProcess)
+			}
+			return
 		}
-		gpu.ProcessesKnown = known
-		processes := matched[gpu.Index]
-		if len(processes) == 0 {
-			gpu.Processes = nil
-			continue
-		}
-		gpu.Processes = processes[:min(len(processes), MaxGPUProcesses)]
 	}
-	return gpus
+}
+
+// Discard partial rows if the probe did not report a complete process table.
+func finishIluvatarProcesses(gpus []GPU, known bool) {
+	for i := range gpus {
+		gpu := &gpus[i]
+		if gpu.Vendor == "Iluvatar" {
+			gpu.ProcessesKnown = known
+			if !known {
+				gpu.Processes = nil
+			}
+		}
+	}
 }
 
 // figure parses a number, or reports -1 for the placeholders drivers print for
