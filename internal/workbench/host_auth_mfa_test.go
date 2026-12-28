@@ -310,7 +310,6 @@ func TestWrongPINKeepsTheAcceptedPassword(t *testing.T) {
 	}
 	port := startHostMFAServer(t, serverConfig)
 	state := newTestState(t, options)
-	state.secrets.forgetOnRetry = true
 	host := addStreamHost(state, Host{
 		Label: "MFA", Address: "127.0.0.1", Port: port, User: "tester",
 		Protocol: protocolSSH, Auth: authPassword, InteractiveOnly: true,

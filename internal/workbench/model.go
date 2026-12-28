@@ -622,8 +622,7 @@ type Session struct {
 	filledSecret string
 	// exchange is the authentication exchange of the open prompt. seenExchange
 	// is the last one the password dialog considered. factorAccepted means an
-	// earlier factor of this endpoint was accepted, so a later factor's refusal
-	// must not delete that password.
+	// earlier factor of this endpoint was accepted.
 	exchange                int
 	seenExchange            int
 	factorAccepted          bool

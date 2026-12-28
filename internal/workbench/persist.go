@@ -117,7 +117,6 @@ type savedState struct {
 	DefaultSSHUsername         string                  `json:"default_ssh_username,omitempty"`
 	DefaultSSHPromptUsername   bool                    `json:"default_ssh_prompt_username,omitempty"`
 	SSHSavePasswordByDefault   bool                    `json:"ssh_save_password_by_default,omitempty"`
-	ForgetPasswordOnRetry      bool                    `json:"forget_password_on_retry,omitempty"`
 	SSHAcceptNewHostKeys       bool                    `json:"ssh_accept_new_host_keys,omitempty"`
 	DefaultSSHForwardX11       bool                    `json:"default_ssh_forward_x11,omitempty"`
 	DefaultSSHAgentForward     bool                    `json:"default_ssh_agent_forward,omitempty"`
@@ -907,7 +906,6 @@ func (state *State) snapshotWithHosts(previousHosts []savedHost) savedState {
 		DefaultSSHUsername:           state.defaultSSHUsername,
 		DefaultSSHPromptUsername:     state.sshPromptUsername,
 		SSHSavePasswordByDefault:     state.sshSavePasswordByDefault,
-		ForgetPasswordOnRetry:        state.secrets.forgetOnRetry,
 		SSHAcceptNewHostKeys:         state.acceptNewHostKeys,
 		DefaultSSHForwardX11:         state.sshHostDefaults.forwardX11,
 		DefaultSSHAgentForward:       state.sshHostDefaults.agentForward,
@@ -1756,7 +1754,6 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.sshPromptUsername = saved.DefaultSSHPromptUsername
 	state.sshSavePasswordByDefault = saved.SSHSavePasswordByDefault
-	state.secrets.forgetOnRetry = saved.ForgetPasswordOnRetry
 	state.acceptNewHostKeys = saved.SSHAcceptNewHostKeys
 	state.sshHostDefaults = newSSHHostDefaults{
 		forwardX11: saved.DefaultSSHForwardX11, agentForward: saved.DefaultSSHAgentForward, shareTabs: saved.DefaultSSHShareTabs,

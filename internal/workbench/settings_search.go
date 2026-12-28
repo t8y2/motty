@@ -977,7 +977,6 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 			group(settingsSecurity, m.SettingsGroupSecurity, m.SettingsGroupSecurity, "")
 		}
 		row(settingsSecurity, m.SettingsVault, m.SettingsVaultEmpty)
-		row(settingsSecurity, m.SettingsVaultForgetOnRetry, m.SettingsVaultForgetOnRetryDescription)
 	}
 
 	tab = settingsTabBackupSync

@@ -303,7 +303,6 @@ var (
 	hitSettingsSSHDebugToggle           = tree.ID(settingsHits, "settings-ssh-debug")
 	hitSettingsMonitorAutoOpen          = tree.ID(settingsHits, "settings-monitor-auto-open")
 	hitSettingsVaultForget              = tree.ID(settingsHits, "settings-vault-forget")
-	hitSettingsVaultForgetOnRetry       = tree.ID(settingsHits, "settings-vault-forget-on-retry")
 	hitSettingsVaultConvert             = tree.ID(settingsHits, "settings-vault-convert")
 )
 
