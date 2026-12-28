@@ -1,13 +1,51 @@
 package workbench
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/vivaui/viva/app"
 	"motty/internal/ftpclient"
+	"motty/internal/i18n"
 )
+
+func TestXftpPartialImportLocalizesWarnings(t *testing.T) {
+	dir := t.TempDir()
+	var paths []string
+	for _, file := range []struct{ name, settings string }{
+		{"1-good.xfp", "Host=files.example.test\nProtocol=SFTP"},
+		{"2-bad-%s.xfp", "Protocol=FTP"},
+		{"3-port.xfp", "Host=files.example.test\nPort=65536"},
+	} {
+		path := filepath.Join(dir, file.name)
+		if err := os.WriteFile(path, []byte("[Connection]\n"+file.settings+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	for _, folder := range []bool{false, true} {
+		_, options := newWorld(t)
+		options.OpenFiles = func(app.OpenFileOptions) ([]string, error) { return paths, nil }
+		options.OpenDirectory = func(app.OpenDirectoryOptions) (string, error) { return dir, nil }
+		state := newTestState(t, options)
+		t.Cleanup(state.Close)
+		state.setLanguage(i18n.Russian)
+		if folder {
+			state.clickImportSessions(hitImportXftpFolder)
+		} else {
+			state.clickImportSessions(hitImportXftp)
+		}
+		m := state.messages.Tools
+		warnings := state.hostImportResult.warnings
+		if state.modal != modalHostImportResult || len(warnings) < 2 ||
+			warnings[0] != fmt.Sprintf(m.ImportXftpMissingHostFmt, "2-bad-%s.xfp") ||
+			warnings[1] != fmt.Sprintf(m.ImportXftpInvalidPortFmt, "3-port.xfp") {
+			t.Errorf("folder=%t: unexpected import warnings: %q", folder, warnings)
+		}
+	}
+}
 
 func TestXftpImportPreservesProtocolsAndSkipsDuplicates(t *testing.T) {
 	dir := t.TempDir()

@@ -3132,6 +3132,8 @@ var traditionalTools = ToolsMessages{
 	ImportWarningCleartextFmt:    "有 %d 個工作階段在匯出檔案中含明文密碼或金鑰材料。使用後請妥善保管或刪除原始檔。",
 	ImportWarningLoopback:        "有工作階段指向本機（127.0.0.1 / localhost）。如果連線依賴臨時通道，通道關閉後將無法連線。",
 	ImportWarningXshellLoopback:  "有工作階段指向本機（127.0.0.1 / localhost）。這通常是其他用戶端開啟的一次性通道，通道關閉後就無法再連。建議直接開啟 .xsh 檔案，或手動填寫目前連接埠。",
+	ImportXftpMissingHostFmt:     "%s: Xftp 工作階段缺少主機位址",
+	ImportXftpInvalidPortFmt:     "%s: Xftp 連接埠無效",
 	ImportPasswordPreviewTitle:   "匯入已儲存的密碼？",
 	ImportConnectionsBodyFmt:     "將匯入 %d 台新主機，已儲存的主機會被跳過。",
 	ImportPasswordPreviewBodyFmt: "將匯入 %d 台新主機；找到 %d 個可讀取的登入密碼，可儲存 %d 個。不會覆蓋已有密碼。",
