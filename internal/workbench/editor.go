@@ -174,6 +174,7 @@ type hostEditor struct {
 	// choice and the session switches. It opens by itself
 	// for a host that sets any of them and for a value that fails validation.
 	advancedOpen            bool
+	detailsOpen             bool
 	startFoldersOpen        bool
 	localStart, remoteStart text.Editor
 	// sharedFolder is an RDP host's local directory shared as a drive.
@@ -571,6 +572,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
 	editor.notes.Insert(host.Notes)
+	editor.detailsOpen = host.Notes != "" || host.Color != "" || host.Icon != hostIconAuto
 	editor.color = text.Editor{}
 	editor.color.Insert(host.Color)
 	editor.label = text.Editor{}
@@ -638,7 +640,7 @@ func (editor *hostEditor) load(host Host) {
 	}
 	editor.remoteStart.Insert(host.SFTPRemoteStart)
 	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.NoShellIntegration || host.SixelMode != hostSixelDefault || host.AutoRecord || host.IdentitiesOnly || host.SkipGlobalLogin || host.LoginCommand != "" || host.LoginSnippet != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
-	if host.isSSH() && host.ContainerTool != "" {
+	if host.isSSH() && (host.ContainerTool != "" || host.Transfer != transferAuto || host.Encoding != "" || host.Proxy != nil || host.ProxyBypass != "" || host.ProxyProfile != "" || host.loginSteps.key() != "") {
 		editor.advancedOpen = true
 	}
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
@@ -963,6 +965,7 @@ func (editor *hostEditor) reset() {
 	editor.agentAccess = false
 	editor.agentAccessChanged = false
 	editor.proxy, editor.proxyPassword = nil, ""
+	editor.detailsOpen = false
 	editor.advancedOpen = false
 	editor.startFoldersOpen = false
 	editor.sharedFolder = text.Editor{}

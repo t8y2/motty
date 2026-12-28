@@ -45,6 +45,7 @@ func revealHostPickerRow(t *testing.T, state *State, driver *app.Driver) {
 func TestHostFormTagsPickerFollowsItsFieldAndClosesOutOfSight(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openHostDialog()
+	state.editor.advancedOpen = true // A long form lets the picker scroll out of sight.
 	driver := modalEventDriverSize(t, state, 1000, 520)
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
@@ -171,6 +172,7 @@ func TestHostFormTagsPickerFollowsItsFieldAndClosesOutOfSight(t *testing.T) {
 func TestHostFormPickerWheelStaysWithItsListOrForm(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openHostDialog()
+	state.editor.advancedOpen = true // A long form lets the picker scroll out of sight.
 	driver := modalEventDriverSize(t, state, 1000, 520)
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
@@ -237,6 +239,7 @@ func TestHostFormPickerWheelStaysWithItsListOrForm(t *testing.T) {
 func TestHostFormGroupPickerClosesOutOfSightAndKeepsItsText(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openHostDialog()
+	state.editor.advancedOpen = true // A long form lets the picker scroll out of sight.
 	driver := modalEventDriverSize(t, state, 1000, 520)
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
@@ -295,6 +298,7 @@ func TestHostFormGroupPickerClosesOutOfSightAndKeepsItsText(t *testing.T) {
 func TestHostFormScrollStaysWhereTheUserMovedItWithAFieldFocused(t *testing.T) {
 	state := newTestState(t, testOptions(t))
 	state.openHostDialog()
+	state.editor.advancedOpen = true // A long form lets the picker scroll out of sight.
 	driver := modalEventDriverSize(t, state, 1000, 520)
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)

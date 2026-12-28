@@ -324,6 +324,7 @@ type Messages struct {
 	SettingsAppearanceDark                    string
 	SettingsAppearanceLight                   string
 	SettingsAppearanceFollowTerminal          string
+	SettingsAnimations                        string
 	SettingsAnimationsOff                     string
 	SettingsTerminalScrollbarSize             string
 	SettingsTerminalScrollbarThin             string
@@ -929,6 +930,7 @@ type Messages struct {
 	FieldPort                            string
 	FieldTags                            string
 	FieldTagsPlaceholder                 string
+	HostAppearanceDetails                string
 	FieldHostNotes                       string
 	FieldHostNotesPlaceholder            string
 	HostTagsEmpty                        string

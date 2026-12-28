@@ -13,13 +13,13 @@ import (
 	"motty/internal/i18n"
 )
 
-// Settings are laid out as titled groups: one card per group, its rows
-// separated by hairlines, in a centered column that scrolls when the window is
-// shorter than the page.
+// Settings use a centered column of titled sections with hairline dividers.
+// The regular row height is a minimum so translated labels can wrap.
 const (
 	settingsColumnMax = float32(760)
-	settingsRowHeight = float32(64)
-	settingsGroupGap  = float32(24)
+	settingsRowHeight = float32(51)
+	settingsRowPadX   = float32(2)
+	settingsGroupGap  = float32(26)
 	// settingsValueMax caps how wide the value a row names is drawn before it is
 	// cut: a long font family must not push the row's own name out of the card.
 	settingsValueMax = float32(180)
@@ -39,7 +39,7 @@ func settingsNavWidth(width float32, language i18n.Language) float32 {
 	nav := max(width*0.26, 150)
 	switch language {
 	case i18n.Chinese, i18n.TraditionalChinese:
-		return min(nav, 208)
+		return min(nav, 214)
 	case i18n.Russian:
 		// Only borrow extra space if the page can keep its full margins.
 		return min(max(nav, width-settingsNarrowArea-1), 252)
@@ -54,7 +54,7 @@ func settingsPageMargin(areaWidth float32) float32 {
 	if areaWidth < settingsNarrowArea {
 		return 16
 	}
-	return 32
+	return min(48, max(32, areaWidth*0.06))
 }
 
 // settingsControlKind is how a recorded control is painted.
@@ -165,11 +165,11 @@ type settingsPage struct {
 
 // The room above the page's title and below its last group. The title row
 // stands above the scroll; settingsHeaderHeight is that row with its margins:
-// the top room, the 34px title line and the 20px below it.
+// the top room, the 34px title line and the 30px below it.
 const (
-	settingsPageTop      = float32(34)
+	settingsPageTop      = float32(38)
 	settingsPageBottom   = float32(28)
-	settingsHeaderHeight = settingsPageTop + 34 + 20
+	settingsHeaderHeight = settingsPageTop + 34 + 30
 )
 
 // settingsHeaderHeightOf is the fixed header of a category's page: the title
@@ -625,12 +625,13 @@ func (page *settingsPage) areaRect(area settingsControlArea) gfx.Rect {
 // action against the right edge.
 func (page *settingsPage) header(title string) {
 	pal := page.state.pal
-	row := ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(10).MarginSides(0, 0, 20, 0)
+	row := ui.Row().FillWidth().Items(ui.Center).Justify(ui.Between).Gap(10).MarginSides(0, 0, 30, 0)
 	row.Children(func() {
-		ui.Text(title).FontSize(26).Bold().Color(pal.text).LineHeight(34).Ellipsis().EllipsisTooltip(true)
+		ui.Text(title).FontSize(22).Bold().Color(pal.text).LineHeight(34).Ellipsis().EllipsisTooltip(true)
 		switch page.state.settingsCategory {
 		case settingsGeneral, settingsAppearance, settingsTerminal, settingsConnection, settingsFiles:
-			page.headerButtons(components.ButtonAction{ID: hitSettingsRestoreDefaults, Label: page.state.messages.SettingsRestoreDefaults, Variant: components.ButtonDefault})
+			label := page.state.messages.SettingsRestoreDefaults
+			ui.Button(label).Icon(lucideIcons[iconHistory]).Outline().Hit(hitSettingsRestoreDefaults, label).Shrink(0).Height(32).FontSize(metrics.FontSizeM - 1)
 		case settingsShortcuts:
 			messages := page.state.messages
 			hasGlobal := page.state.options.SetGlobalToggleShortcut != nil && page.state.globalToggleChoice.Valid()
@@ -756,7 +757,7 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 		page.group(messages.SettingsSecTheme, func() {
 			state.paintAppearanceMode(page)
 			page.toggleRow(messages.SettingsAppearanceFollowTerminal, "", state.appearanceFollowTerminal, hitSettingsAppearanceFollowTerminal)
-			page.toggleRow(messages.SettingsAnimationsOff, "", state.animationsOff, hitSettingsAnimationsOff)
+			page.toggleRow(messages.SettingsAnimations, "", !state.animationsOff, hitSettingsAnimationsOff)
 		})
 		state.paintApplicationThemeSettings(page)
 		page.group(messages.SettingsSecShape, func() {
@@ -767,14 +768,13 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 				func() { state.save() }, nil)
 		})
 		page.group(messages.SettingsSecText, func() {
+			if state.interfaceFontRowVisible() {
+				state.paintInterfaceFontSetting(page)
+			}
 			page.actionRow(messages.SettingsTextSize, "", false,
 				components.ButtonAction{ID: hitSettingsTextSizeDown, Label: "−", Variant: components.ButtonDefault},
 				components.ButtonAction{ID: hitSettingsTextSizeReset, Label: state.interfaceTextSizeLabel(), Variant: components.ButtonGhost},
 				components.ButtonAction{ID: hitSettingsTextSizeUp, Label: "+", Variant: components.ButtonDefault})
-			if state.interfaceFontRowVisible() {
-				page.valueActionRow(messages.SettingsInterfaceFont, state.interfaceFontDescription(), state.interfaceFontInEffect(), !state.uiFont.supported,
-					components.ButtonAction{ID: hitInterfaceFontChoose, Label: state.messages.Tools.FontChoose, Variant: components.ButtonDefault})
-			}
 		})
 		// The interface's opacity is the custom look's, the terminal's the
 		// transparent one's, and the window buttons are the platform's where
@@ -818,13 +818,6 @@ func (state *State) paintAppearanceSettings(page *settingsPage) {
 			}
 		})
 	})
-}
-
-func (state *State) paintAppearanceMode(page *settingsPage) {
-	mode := &state.applicationThemeUI.mode
-	*mode = state.appearanceMode
-	settingsPictureRow(page, hitSettingsPictureAppearance, state.messages.SettingsAppearance, "", mode, settingsAppearanceChoices[:], state.settingsAppearanceLabel,
-		settingsPictureCard, state.pictureAppearance, func() { state.chooseAppearanceMode(*mode); state.save() })
 }
 
 func (state *State) paintTerminalTransparencySetting(page *settingsPage) {
@@ -1152,9 +1145,7 @@ func (page *settingsPage) groups(children func()) {
 	ui.Column().Gap(settingsGroupGap).Children(children)
 }
 
-// group declares a titled card whose rows children declares. The card is a
-// rounded, bordered column; the box inside it takes back the border's room, so a
-// row spans the whole card and a hairline the card less its border.
+// group lays out a section with a single heading and full-width dividers.
 func (page *settingsPage) group(title string, rows func()) {
 	page.groupAt(title, title, rows)
 }
@@ -1174,11 +1165,12 @@ func (page *settingsPage) groupAt(anchor, title string, rows func()) {
 	page.matchAnchor(anchor, wrapper, shift)
 	wrapper.Children(func() {
 		if title != "" {
-			ui.Paragraph(title, 0).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).MarginSides(0, 4, 6, 4)
+			ui.Paragraph(title, 0).FontSize(metrics.FontSizeM).Bold().Color(pal.text).LineHeight(22).MarginSides(0, 0, 8, 0)
 		}
-		ui.Column().Background(pal.surface).Radius(radius.surface).Border(1, withAlpha(pal.line, 0.85)).Children(func() {
-			ui.Column().Margin(-1).Children(rows)
-		})
+		rows()
+		if page.rows > 0 {
+			page.hairline()
+		}
 	})
 }
 
@@ -1209,11 +1201,14 @@ func (page *settingsPage) matchAnchor(label string, box ui.Box, shift float32) {
 	}
 }
 
-// separator declares the hairline above a row, unless it opens its card. It takes
-// no room: the row starts where the line does.
+// A divider occupies no layout space. The next row begins on its line.
+func (page *settingsPage) hairline() {
+	ui.Column().Height(1).MarginSides(0, 0, -1, 0).Background(withAlpha(page.state.pal.line, 0.65))
+}
+
 func (page *settingsPage) separator() {
 	if page.rows > 0 {
-		ui.Column().Height(1).MarginSides(0, 1, -1, 1).Background(withAlpha(page.state.pal.line, 0.7))
+		page.hairline()
 	}
 	page.rows++
 }
@@ -1268,7 +1263,7 @@ func (page *settingsPage) lineFor(labelFor gfx.ID, label, description string, co
 // control also measures its height at the width reserved for the slot.
 func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, controlWidth float32, wrapping bool, inside func()) ui.Box {
 	pal := page.state.pal
-	const padX, gap = float32(18), float32(24)
+	const padX, gap = settingsRowPadX, float32(24)
 	inner := max(page.width-2*padX, 0)
 	// A control that leaves the name less than settingsWordsMin goes under the
 	// name instead of squeezing it out of the card. Without a width of its own the
@@ -1296,14 +1291,14 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 	var name ui.Box
 	words := func() {
 		if demo == settingsDemoNone {
-			ui.Paragraph(label, 0).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+			ui.Paragraph(label, 0).FontSize(metrics.FontSizeM - 1).Weight(gfx.WeightRegular).Color(pal.text)
 			ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(pal.muted).MarginSides(1, 0, 0, 0)
 			return
 		}
 		ui.Column().FillWidth().Children(func() {
 			ui.Row().Items(ui.Center).Children(func() {
 				// The name wraps in a narrow card rather than being cut by the ▶.
-				name = ui.Paragraph(label, 2).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text).Shrink(1)
+				name = ui.Paragraph(label, 2).FontSize(metrics.FontSizeM - 1).Weight(gfx.WeightRegular).Color(pal.text).Shrink(1)
 				page.settingsDemoButton(demo, label)
 			})
 			// A demo row leaves out its description, but an explanation
@@ -1326,7 +1321,9 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 			control.Height(34)
 		}
 		if controlWidth > 0 {
-			control.Width(min(controlWidth, limit))
+			// The stacking decision already reserved the label's minimum
+			// width. Only a slot with no measured width needs the share cap.
+			control.Width(controlWidth)
 		} else {
 			control.MaxWidth(limit) // the buttons' own width, as far as the words allow
 		}
@@ -1350,7 +1347,6 @@ func (page *settingsPage) lineSlot(labelFor gfx.ID, label, description string, c
 		withDemo()
 		return control
 	}
-	controlWidth = min(controlWidth, max(page.width-60, 0))
 	row = page.growRow()
 	page.matchAnchor(label, row, 0)
 	row.PadX(padX).Gap(gap).Children(func() {
@@ -1380,40 +1376,69 @@ func (page *settingsPage) rowFrameFor(label, description string, minWidth float3
 	return page.line(label, description, max(min(float32(300), max(float32(190), page.width*0.40)), minWidth))
 }
 
-// settingsChoiceWidth is the width a choice row's equal shares need: each option
-// fits its label with the control's padding on both sides, so the widest label
-// sets it. It is the segmented control's own width routine, which drew these
-// rows before they became page Choices.
-func settingsChoiceWidth[T comparable](page *settingsPage, choices []T, name func(T) string) float32 {
+// settingsChoiceWidth asks Viva for the same width Choice will use, so
+// the page can decide whether to stack the row before declaring it.
+func settingsChoiceWidth[T comparable](page *settingsPage, choices []T, name func(T) string, fontSize float32) float32 {
 	options := page.choiceOptions[:0]
 	for _, choice := range choices {
 		options = append(options, components.SegmentOption{Label: name(choice)})
 	}
-	return components.SegmentedControlWidth(page.canvas(), page.state.Theme(), options)
+	// Leave a comfortable target for one- and two-character options.
+	theme := page.state.Theme().WithFontSize(fontSize)
+	return max(60*float32(len(choices)), components.SegmentedControlWidth(page.canvas(), theme, options))
 }
 
 // settingsChoiceRow is a row whose control is a page Choice: value is what the
 // choice writes, and changed runs after the user picks an option, when value
 // already holds it.
 func settingsChoiceRow[T comparable](page *settingsPage, label, description string, value *T, choices []T, name func(T) string, changed, same func()) {
-	need := settingsChoiceWidth(page, choices, name)
-	// A choice row keeps the room a row's control normally gets, even when its
-	// own labels need less, and fills it: the options are equal shares of the
-	// control, so a narrow control squeezes the widest label out of its share.
-	controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), need)
-	controlWidth = min(controlWidth, max(page.width-60, 0))
-	page.lineWith(label, description, controlWidth, func() {
-		choice := ui.Choice(value, choices, name).Width(controlWidth)
-		if choice.Changed() {
-			changed()
-			return
+	settingsChoiceWithAction(page, label, description, value, choices, name, changed, same, nil)
+}
+
+// Keep all the options visible. First move the control below its label,
+// then wrap a companion action away from it. Only when the whole row is
+// too narrow for equal segments do we need a vertical radio group.
+func settingsChoiceWithAction[T comparable](page *settingsPage, label, description string, value *T, choices []T, name func(T) string, changed, same, action func()) {
+	size := metrics.FontSizeM - 2
+	need := settingsChoiceWidth(page, choices, name, size)
+	width := need
+	vertical := width > page.width-2*settingsRowPadX
+	if action != nil {
+		width = max(width, page.width*0.6)
+	}
+	control := func() {
+		previous := *value
+		var clicked bool
+		if vertical {
+			ui.RadioGroup().Gap(2).Children(func() {
+				for i, option := range choices {
+					ui.KeyInt(i)
+					if ui.Radio(value, option, name(option)).Clicked() {
+						clicked = true
+					}
+				}
+			})
+		} else {
+			choice := ui.Choice(value, choices, name).Width(need).FontSize(size).Radius(min(8, radius.control*1.5)).SegmentStyle(page.state.pal.settingsSegments())
+			_, clicked = choice.ChosenIndex()
 		}
-		// A click on the option already chosen changes nothing in the value, but
-		// is still a choice: the language of a system default becomes a chosen
-		// one that way.
-		if _, clicked := choice.ChosenIndex(); clicked && same != nil {
+		if *value != previous {
+			changed()
+		} else if clicked && same != nil {
+			// Clicking the current language explicitly pins a system default.
 			same()
 		}
+	}
+	if action == nil {
+		page.lineSlot(gfx.ID{}, label, description, width, vertical, control)
+		return
+	}
+	page.lineSlot(gfx.ID{}, label, description, width, true, func() {
+		gap := page.state.Theme().Metrics.GapItem
+		ui.Flow().FillWidth().Items(ui.Center).Justify(ui.End).Gap(gap).LineGap(gap).Children(func() {
+			action()
+			control()
+		})
 	})
 }
 
@@ -1469,26 +1494,21 @@ func (page *settingsPage) actionRowFlow(label, description string, disabled bool
 // page sets one (a search result's row leaves room for its explanation).
 func (page *settingsPage) actionWidth() float32 { return page.controlWidth }
 
-// valueActionRow is actionRow for a setting whose current value the row names
-// beside the buttons, so the value is read without pressing them: the choice of
-// interface font is the one setting whose buttons say nothing about what is in
-// effect now. The value takes room from the buttons' side of the row, so the
-// setting's own name keeps the same room whatever the value is; a value too long
-// for that room ends in an ellipsis.
-func (page *settingsPage) valueActionRow(label, description, value string, disabled bool, actions ...components.ButtonAction) {
-	theme, canvas := page.state.Theme(), page.canvas()
-	gap := theme.Metrics.GapItem
-	// The value is set in the buttons' own size, not a step under it: it stands
-	// beside them on the same line, and a size down read as something else
-	// entirely. Its quieter colour is what makes it secondary.
-	valueWidth := min(canvas.TextWidthWeight(value, metrics.FontSizeM, gfx.WeightMedium), settingsValueMax)
-	var buttons ui.Box
-	page.lineWith(label, description, page.controlWidth, func() {
-		ui.Text(value).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(page.state.pal.muted).
-			Ellipsis().MaxWidth(valueWidth).Grow(1).TextEnd().MarginSides(0, gap, 0, 0)
-		buttons = ui.Row().Height(34).Shrink(0).Justify(ui.End).Items(ui.Center)
+// Show the effective family and weights on the picker itself. A long
+// family may shorten visually but keeps its full accessible name.
+func (state *State) paintInterfaceFontSetting(page *settingsPage) {
+	name := state.interfaceFontInEffect()
+	m := state.messages
+	page.lineWith(m.SettingsInterfaceFont, state.interfaceFontDescription(), 0, func() {
+		ui.Button(name).Outline().Height(32).MaxWidth(settingsValueMax).Shrink(1).
+			Hit(hitInterfaceFontChoose, m.SettingsInterfaceFont+" "+name).Disabled(!state.uiFont.supported).
+			Children(func() {
+				ui.Row().Gap(8).Items(ui.Center).Children(func() {
+					ui.Text(name).FontSize(metrics.FontSizeM - 1).Weight(gfx.WeightMedium).Ellipsis().EllipsisTooltip(true).Shrink(1)
+					ui.Icon(lucideIcons[iconChevronDown]).Size(14, 14).Shrink(0)
+				})
+			})
 	})
-	page.buttons(buttons, disabled, actions...)
 }
 
 // labels records that the words in the box are the label of the control, when
