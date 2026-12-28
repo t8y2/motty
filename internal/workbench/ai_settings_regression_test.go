@@ -119,6 +119,35 @@ func TestAISettingsPickerCancellation(t *testing.T) {
 	}
 }
 
+// TestAISettingsDefaultEditorZedDoesNotChooseCustom checks that choosing Zed is
+// not treated as the custom executable, even when no custom path is saved.
+func TestAISettingsDefaultEditorZedDoesNotChooseCustom(t *testing.T) {
+	options := roundTripOptions(t)
+	pickers := 0
+	options.OpenFiles = func(app.OpenFileOptions) ([]string, error) {
+		pickers++
+		return nil, app.ErrCanceled
+	}
+	s := newTestState(t, options)
+	row, found := roundTripRow(s, "default_editor")
+	if !found {
+		t.Fatal("missing default_editor")
+	}
+	commit, err := preparePreference(s, row, string(editorZed), t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !commit() {
+		t.Fatal("setting default_editor to zed failed")
+	}
+	if pickers != 0 {
+		t.Fatalf("zed opened the custom editor picker %d times", pickers)
+	}
+	if s.defaultEditor != editorZed || !s.defaultEditorOpensFiles {
+		t.Fatalf("editor = %q opens=%v, want zed", s.defaultEditor, s.defaultEditorOpensFiles)
+	}
+}
+
 // TestAISettingsSaveFailure preserves paths and pending pastes on a refused save.
 func TestAISettingsSaveFailure(t *testing.T) {
 	s := newTestState(t, roundTripOptions(t))

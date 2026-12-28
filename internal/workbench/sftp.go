@@ -220,6 +220,7 @@ type sftpView struct {
 	localBusy           bool // a local mutation or archive is using the disk
 	approximate         bool // the listing came from `ls` over SCP
 	operation           sftpclient.Operation
+	editCopyEditor      fileEditor
 	status              string
 	// listingStatus is the listing message status still holds, so a completed
 	// listing can retire it without dropping the feedback that replaced it.
@@ -4816,6 +4817,8 @@ func (state *State) sftpRowPointer(event gfx.PointerEvent) (gfx.EventResult, boo
 	folder.selectRow(index, 0)
 	if view.local {
 		state.activateLocalEntry(view, folder.rows[index].entry, true)
+	} else if state.remoteDoubleClickOpensExternally() && !folder.rows[index].entry.IsDir() {
+		state.startExternalEdit(session, view)
 	} else {
 		state.openSelectedSFTP(view)
 	}
