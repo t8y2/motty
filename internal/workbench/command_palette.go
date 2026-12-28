@@ -833,10 +833,9 @@ func (state *State) commandPaletteKey(event gfx.KeyEvent) (gfx.EventResult, bool
 	}
 	state.refreshCommandPalette()
 	palette := &state.commandPalette
-	// Let Viva deliver Escape to the topmost dismissal target: a row's
-	// context menu first, then the palette's own dialog.
 	if event.Key == gfx.KeyEscape {
-		return gfx.EventResult{}, true
+		state.dismissCommandPalette()
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.modalReturnFocus()}, true
 	}
 	// WindowConfig gives the controls the workbench page declares their own keys:
 	// the sort switch's arrows are the page's roving, and the rest of its keys
