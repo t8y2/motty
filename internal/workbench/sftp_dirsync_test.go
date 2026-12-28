@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	osexec "os/exec"
@@ -745,8 +746,8 @@ func TestSFTPDirSyncNestedMountStagesOnTargetFilesystemAndRequiresRenameOnly(t *
 
 	// 2) Verify missing rename-only tool causes runSameServerDirectSync to return
 	// ErrDirectUnsupported before touching anything (safe relay fallback).
-	err := runSameServerDirectSync(context.Background(), func(_ context.Context, _ string, _ int) (sshconn.ExecResult, error) {
-		return sshconn.ExecResult{Stdout: []byte("motty-direct-no-rename\n"), ExitCode: 1}, nil
+	err := runSameServerDirectSync(context.Background(), func(_ context.Context, _ string, _ []byte, _ int) ([]byte, error) {
+		return []byte("motty-direct-no-rename\n"), errors.New("exit status 1")
 	}, srcDir, dstDir, items)
 	if !errors.Is(err, sftpclient.ErrDirectUnsupported) {
 		t.Fatalf("expected ErrDirectUnsupported when no rename-only tool exists, got %v", err)
@@ -810,20 +811,13 @@ func TestSFTPDirSyncDirectPublishRevalidatesDestinationWhileStaged(t *testing.T)
 			Dest:     &sftpclient.SyncEntry{RelPath: "app.conf", Size: int64(len("v1")), ModTime: origTime},
 		},
 	}
-	runWithEnv := func(envPath string) func(context.Context, string, int) (sshconn.ExecResult, error) {
-		return func(_ context.Context, command string, _ int) (sshconn.ExecResult, error) {
+	runWithEnv := func(envPath string) func(context.Context, string, []byte, int) ([]byte, error) {
+		return func(_ context.Context, command string, input []byte, _ int) ([]byte, error) {
 			cmd := osexec.Command("sh", "-c", command)
 			cmd.Env = append(os.Environ(), "PATH="+envPath)
-			var stdout, stderr bytes.Buffer
-			cmd.Stdout, cmd.Stderr = &stdout, &stderr
-			runErr := cmd.Run()
-			code := 0
-			if exitErr, ok := errors.AsType[*osexec.ExitError](runErr); ok {
-				code = exitErr.ExitCode()
-			} else if runErr != nil {
-				return sshconn.ExecResult{}, runErr
-			}
-			return sshconn.ExecResult{Stdout: stdout.Bytes(), Stderr: stderr.Bytes(), ExitCode: code}, nil
+			cmd.Stdin = bytes.NewReader(input)
+			out, runErr := cmd.CombinedOutput()
+			return out, runErr
 		}
 	}
 
@@ -937,19 +931,11 @@ func TestSFTPDirSyncPartialPublishDoesNotReplayPublishedItems(t *testing.T) {
 		},
 	}
 
-	execLocal := func(_ context.Context, command string, _ int) (sshconn.ExecResult, error) {
+	execLocal := func(_ context.Context, command string, input []byte, _ int) ([]byte, error) {
 		cmd := osexec.Command("sh", "-c", command)
 		cmd.Env = append(os.Environ(), "PATH="+fakeBin+":"+os.Getenv("PATH"))
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		runErr := cmd.Run()
-		code := 0
-		if exitErr, ok := errors.AsType[*osexec.ExitError](runErr); ok {
-			code = exitErr.ExitCode()
-		} else if runErr != nil {
-			return sshconn.ExecResult{}, runErr
-		}
-		return sshconn.ExecResult{Stdout: stdout.Bytes(), Stderr: stderr.Bytes(), ExitCode: code}, nil
+		cmd.Stdin = bytes.NewReader(input)
+		return cmd.CombinedOutput()
 	}
 
 	directRunner := func(ctx context.Context, copyItems []sftpclient.SyncPlanItem, _ func(int64, int64)) error {
@@ -1318,18 +1304,10 @@ func TestSFTPDirSyncUIProtectedSymlinkAndDirectTruncatedSource(t *testing.T) {
 			Dest:     &sftpclient.SyncEntry{RelPath: "app.conf", Size: int64(len("original-dst")), ModTime: dstTime},
 		},
 	}
-	execLocal := func(_ context.Context, command string, _ int) (sshconn.ExecResult, error) {
+	execLocal := func(_ context.Context, command string, input []byte, _ int) ([]byte, error) {
 		cmd := osexec.Command("sh", "-c", command)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		runErr := cmd.Run()
-		code := 0
-		if exitErr, ok := errors.AsType[*osexec.ExitError](runErr); ok {
-			code = exitErr.ExitCode()
-		} else if runErr != nil {
-			return sshconn.ExecResult{}, runErr
-		}
-		return sshconn.ExecResult{Stdout: stdout.Bytes(), Stderr: stderr.Bytes(), ExitCode: code}, nil
+		cmd.Stdin = bytes.NewReader(input)
+		return cmd.CombinedOutput()
 	}
 	err := runSameServerDirectSync(context.Background(), execLocal, srcDir, dstDir, items)
 	if !errors.Is(err, sftpclient.ErrSyncSourceChanged) {
@@ -1342,6 +1320,126 @@ func TestSFTPDirSyncUIProtectedSymlinkAndDirectTruncatedSource(t *testing.T) {
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), ".motty-sync.") {
 			t.Fatalf("leftover staging file %q after truncated source abort", e.Name())
+		}
+	}
+}
+
+func TestSFTPDirSyncDirectStdinLargeBatchAndSkipDeletesOnFailure(t *testing.T) {
+	t0 := time.Unix(1700011000, 0)
+
+	// Part 1: runDirectThenRelaySync skips destination deletions when direct copy fails.
+	fsA := newDirSyncFakeFS()
+	fsA.putFile("/a/new.txt", "payload", t0)
+	fsB := newDirSyncFakeFS()
+	fsB.putFile("/b/old.txt", "keep-when-copy-fails", t0)
+
+	sideA := sftpclient.SyncSide{Root: "/a", OpenRemote: fsA.open}
+	sideB := sftpclient.SyncSide{Root: "/b", OpenRemote: fsB.open}
+	res, err := sftpclient.CompareDirectories(context.Background(), sideA, sideB, sftpclient.CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	plan := sftpclient.BuildSyncPlan(res, sftpclient.SyncAToB, true)
+	failingDirect := func(context.Context, []sftpclient.SyncPlanItem, func(int64, int64)) error {
+		return errors.New("connection dropped mid-copy")
+	}
+	finalStates := map[string]sftpclient.SyncItemEvent{}
+	sum, fellBack := runDirectThenRelaySync(context.Background(), failingDirect, sideA, sideB, plan, func(ev sftpclient.SyncItemEvent) {
+		finalStates[ev.RelPath] = ev
+	})
+	if fellBack {
+		t.Fatal("expected fellBack=false on non-unsupported error")
+	}
+	if sum.Succeeded != 0 || sum.Failed != 2 {
+		t.Fatalf("summary = %+v, want 0 succeeded, 2 failed", sum)
+	}
+	if finalStates["old.txt"].State != sftpclient.SyncItemFailed || !strings.Contains(finalStates["old.txt"].Err, "skipped deletion") {
+		t.Fatalf("old.txt event = %+v, want skipped deletion failure", finalStates["old.txt"])
+	}
+	if got := fsB.nodes["/b/old.txt"]; got == nil || string(got.data) != "keep-when-copy-fails" {
+		t.Fatalf("/b/old.txt was deleted despite direct copy failure: %+v", got)
+	}
+
+	// Part 2: UI Delete extra toggle keeps case-aliased B/docs/a.txt non-actionable.
+	fsA2 := newDirSyncFakeFS()
+	fsA2.putFile("/srv/a/Docs/a.txt", "from-a", t0)
+	fsB2 := newDirSyncFakeFS()
+	fsB2.putFile("/srv/b/docs/a.txt", "keep-b-docs", t0)
+	state2, w2, _, _ := newTwoRemoteSFTPWorkspace(t, fsA2, fsB2, "/srv/a", "/srv/b")
+	w2.click(hitSFTPDirSync)
+	waitSFTPWorkspace(t, state2, func() bool {
+		return !w2.dirSync.comparing && w2.dirSync.hasCompare
+	})
+	w2.click(hitSFTPDirSyncDeleteExtra)
+	for _, item := range w2.dirSync.plan {
+		if item.Action != sftpclient.SyncActionNone || item.Selected {
+			t.Fatalf("UI setDeleteExtra scheduled case-aliased path %+v", item)
+		}
+	}
+	w2.click(hitSFTPDirSyncStart)
+	if w2.dirSync.syncing {
+		t.Fatal("case-aliased plan should not start sync")
+	}
+	if got := fsB2.nodes["/srv/b/docs/a.txt"]; got == nil || string(got.data) != "keep-b-docs" {
+		t.Fatalf("/srv/b/docs/a.txt was deleted despite case conflict: %+v", got)
+	}
+
+	// Part 3: same-server direct sync streams large scripts (>128 KiB) over stdin
+	// using a constant short command ("sh -s 2>&1") rather than argv.
+	if runtime.GOOS == "windows" {
+		return
+	}
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	const fileCount = 260
+	var largeItems []sftpclient.SyncPlanItem
+	for i := range fileCount {
+		// Use moderately long relative paths so the generated script exceeds
+		// Linux's 128 KiB MAX_ARG_STRLEN per-argument limit.
+		rel := fmt.Sprintf("batch_directory_segment_%03d/long_filename_payload_entry_%03d.txt", i/20, i)
+		fullSrc := filepath.Join(srcDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(fullSrc), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf("file-body-%03d", i)
+		if err := os.WriteFile(fullSrc, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(fullSrc, t0, t0); err != nil {
+			t.Fatal(err)
+		}
+		largeItems = append(largeItems, sftpclient.SyncPlanItem{
+			RelPath:    rel,
+			Action:     sftpclient.SyncActionCopy,
+			Selected:   true,
+			BytesTotal: int64(len(body)),
+			Source:     &sftpclient.SyncEntry{RelPath: rel, Size: int64(len(body)), ModTime: t0},
+		})
+	}
+	var gotCmd string
+	var gotInputLen int
+	runStdin := func(_ context.Context, command string, input []byte, _ int) ([]byte, error) {
+		gotCmd = command
+		gotInputLen = len(input)
+		cmd := osexec.Command("sh", "-c", command)
+		cmd.Stdin = bytes.NewReader(input)
+		return cmd.CombinedOutput()
+	}
+	if err := runSameServerDirectSync(context.Background(), runStdin, srcDir, dstDir, largeItems); err != nil {
+		t.Fatalf("large stdin direct sync failed: %v", err)
+	}
+	if len(gotCmd) > 32 {
+		t.Fatalf("command argv too long (%d bytes): %q; script must be streamed on stdin", len(gotCmd), gotCmd)
+	}
+	if gotInputLen <= 128*1024 {
+		t.Fatalf("expected generated script > 128 KiB to test MAX_ARG_STRLEN, got %d bytes", gotInputLen)
+	}
+	for i := range fileCount {
+		rel := largeItems[i].RelPath
+		want := fmt.Sprintf("file-body-%03d", i)
+		got, err := os.ReadFile(filepath.Join(dstDir, filepath.FromSlash(rel)))
+		if err != nil || string(got) != want {
+			t.Fatalf("dst %s = %q (%v), want %q", rel, got, err, want)
 		}
 	}
 }

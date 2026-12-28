@@ -577,8 +577,13 @@ func TestDirSyncExecuteRelayedSelectiveDeleteAndRetry(t *testing.T) {
 	if events["update.txt"].State != SyncItemDone {
 		t.Fatalf("update.txt state = %v, want Done (err=%s)", events["update.txt"].State, events["update.txt"].Err)
 	}
-	if events["old-dir/remove.txt"].State != SyncItemDone {
-		t.Fatalf("old-dir/remove.txt state = %v, want Done", events["old-dir/remove.txt"].State)
+	// Because flaky.txt failed during the copy phase, the delete phase must be
+	// skipped so old-dir/remove.txt is NOT deleted yet.
+	if events["old-dir/remove.txt"].State != SyncItemFailed {
+		t.Fatalf("old-dir/remove.txt state = %v, want Failed (skipped because copy failed)", events["old-dir/remove.txt"].State)
+	}
+	if _, exists := serverB.nodes["/b/old-dir/remove.txt"]; !exists {
+		t.Fatal("old-dir/remove.txt was deleted despite copy failure in same run")
 	}
 	// Unselected files must not be touched.
 	if _, exists := serverB.nodes["/b/skip-me.txt"]; exists {
@@ -612,6 +617,32 @@ func TestDirSyncExecuteRelayedSelectiveDeleteAndRetry(t *testing.T) {
 	}
 	if got := serverB.nodes["/b/flaky.txt"]; got == nil || string(got.data) != "retry-payload" {
 		t.Fatalf("flaky.txt on B = %+v, want retry-payload", got)
+	}
+
+	// Once copies succeed cleanly, a fresh compare + selective delete removes
+	// old-dir/remove.txt while keeping unchecked old-dir/keep.txt and non-empty old-dir.
+	res2, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories second: %v", err)
+	}
+	plan2 := BuildSyncPlan(res2, SyncAToB, true)
+	for i := range plan2 {
+		if plan2[i].RelPath == "skip-me.txt" || plan2[i].RelPath == "old-dir/keep.txt" {
+			plan2[i].Selected = false
+		}
+	}
+	events2 := map[string]SyncItemEvent{}
+	ExecuteSync(context.Background(), sideA, sideB, plan2, func(ev SyncItemEvent) {
+		events2[ev.RelPath] = ev
+	})
+	if events2["old-dir/remove.txt"].State != SyncItemDone {
+		t.Fatalf("clean run old-dir/remove.txt state = %v, want Done", events2["old-dir/remove.txt"].State)
+	}
+	if _, exists := serverB.nodes["/b/old-dir/remove.txt"]; exists {
+		t.Fatal("expected old-dir/remove.txt deleted on clean run")
+	}
+	if _, exists := serverB.nodes["/b/old-dir/keep.txt"]; !exists {
+		t.Fatal("unchecked old-dir/keep.txt must remain intact")
 	}
 }
 
@@ -1509,5 +1540,135 @@ func TestDirSyncTruncatedOrModifiedSourcePreservesDestinationTree(t *testing.T) 
 	}
 	if got, err := os.ReadFile(filepath.Join(localDst, "x", "old")); err != nil || string(got) != "local-precious" {
 		t.Fatalf("local x/old damaged when source truncated: %q (%v)", got, err)
+	}
+}
+
+func TestDirSyncCaseAliasingPathsProtectedInBothDirections(t *testing.T) {
+	t0 := time.Unix(1700009000, 0)
+
+	// Case 1: A/Docs/a.txt vs B/docs/a.txt (directory names differ only in case)
+	// plus an unrelated extra file B/extra.txt.
+	fsA := newSyncMemFS()
+	fsA.addFile("/a/Docs/a.txt", "from-a", t0)
+	fsA.addFile("/a/keep.txt", "same", t0)
+
+	fsB := newSyncMemFS()
+	fsB.addFile("/b/docs/a.txt", "precious-b", t0)
+	fsB.addFile("/b/extra.txt", "unrelated", t0)
+	fsB.addFile("/b/keep.txt", "same", t0)
+
+	sideA := SyncSide{Root: "/a", OpenRemote: fsA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: fsB.open}
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	for _, rel := range []string{"Docs", "Docs/a.txt", "docs", "docs/a.txt"} {
+		if !res.PathHasCaseConflict(rel) {
+			t.Fatalf("expected PathHasCaseConflict(%q)=true (conflicts=%v)", rel, res.CaseConflictPaths)
+		}
+	}
+	if res.PathHasCaseConflict("extra.txt") {
+		t.Fatal("unrelated extra.txt must not be marked as case conflict")
+	}
+
+	// Both directions with Delete extra enabled must keep all case-aliased paths
+	// non-actionable while allowing unrelated extra.txt to be deleted.
+	for _, dir := range []SyncDirection{SyncAToB, SyncBToA} {
+		for _, item := range BuildSyncPlan(res, dir, true) {
+			switch item.RelPath {
+			case "Docs", "Docs/a.txt", "docs", "docs/a.txt":
+				if item.Action != SyncActionNone || item.Selected {
+					t.Fatalf("dir=%v must keep case-aliased %+v non-actionable", dir, item)
+				}
+			}
+		}
+	}
+	sum := ExecuteSync(context.Background(), sideA, sideB, BuildSyncPlan(res, SyncAToB, true), nil)
+	if sum.Succeeded != 1 || sum.Failed != 0 {
+		t.Fatalf("A->B summary = %+v, want 1 succeeded (extra.txt), 0 failed", sum)
+	}
+	if got := fsB.nodes["/b/docs/a.txt"]; got == nil || string(got.data) != "precious-b" {
+		t.Fatalf("/b/docs/a.txt was damaged despite case conflict: %+v", got)
+	}
+	if _, exists := fsB.nodes["/b/extra.txt"]; exists {
+		t.Fatal("expected unrelated /b/extra.txt to be deleted")
+	}
+
+	// Case 2: same-side case collision (A/Foo.txt and A/foo.txt) targeting B.
+	fsA2 := newSyncMemFS()
+	fsA2.addFile("/a/Foo.txt", "upper", t0)
+	fsA2.addFile("/a/foo.txt", "lower", t0)
+	fsB2 := newSyncMemFS()
+	fsB2.addDir("/b")
+	res2, err := CompareDirectories(context.Background(),
+		SyncSide{Root: "/a", OpenRemote: fsA2.open},
+		SyncSide{Root: "/b", OpenRemote: fsB2.open},
+		CompareOptions{},
+	)
+	if err != nil {
+		t.Fatalf("CompareDirectories same-side: %v", err)
+	}
+	for _, item := range BuildSyncPlan(res2, SyncAToB, true) {
+		if item.Action != SyncActionNone || item.Selected {
+			t.Fatalf("same-side case collision %+v must be non-actionable", item)
+		}
+	}
+
+	// Case 3: skipped symlink A/Docs must protect case-aliased B/docs/old in both directions.
+	fsA3 := newSyncMemFS()
+	fsA3.addSymlink("/a/Docs")
+	fsB3 := newSyncMemFS()
+	fsB3.addFile("/b/docs/old", "keep-me", t0)
+	res3, err := CompareDirectories(context.Background(),
+		SyncSide{Root: "/a", OpenRemote: fsA3.open},
+		SyncSide{Root: "/b", OpenRemote: fsB3.open},
+		CompareOptions{},
+	)
+	if err != nil {
+		t.Fatalf("CompareDirectories symlink case alias: %v", err)
+	}
+	if !res3.PathProtectedBySkip("docs/old") {
+		t.Fatalf("expected case-aliased symlink A/Docs to protect docs/old (SkippedPathsA=%v)", res3.SkippedPathsA)
+	}
+	for _, dir := range []SyncDirection{SyncAToB, SyncBToA} {
+		for _, item := range BuildSyncPlan(res3, dir, true) {
+			if item.Action != SyncActionNone || item.Selected {
+				t.Fatalf("dir=%v must protect case-aliased symlink descendant %+v", dir, item)
+			}
+		}
+	}
+}
+
+func TestDirSyncSkipsDeletePhaseWhenCopyFails(t *testing.T) {
+	t0 := time.Unix(1700009500, 0)
+
+	fsA := newSyncMemFS()
+	fsA.addFile("/a/ok.txt", "ok", t0)
+	fsA.addFile("/a/broken.txt", "dropped", t0)
+	fsA.failOpen["/a/broken.txt"] = errors.New("connection reset by peer")
+
+	fsB := newSyncMemFS()
+	fsB.addFile("/b/old.txt", "must-survive-copy-failure", t0)
+
+	sideA := SyncSide{Root: "/a", OpenRemote: fsA.open}
+	sideB := SyncSide{Root: "/b", OpenRemote: fsB.open}
+	res, err := CompareDirectories(context.Background(), sideA, sideB, CompareOptions{})
+	if err != nil {
+		t.Fatalf("CompareDirectories: %v", err)
+	}
+	plan := BuildSyncPlan(res, SyncAToB, true)
+	events := map[string]SyncItemEvent{}
+	sum := ExecuteSync(context.Background(), sideA, sideB, plan, func(ev SyncItemEvent) {
+		events[ev.RelPath] = ev
+	})
+	if sum.Succeeded != 1 || sum.Failed != 2 {
+		t.Fatalf("summary = %+v, want 1 succeeded (ok.txt), 2 failed (broken.txt + skipped old.txt)", sum)
+	}
+	if events["old.txt"].State != SyncItemFailed || !strings.Contains(events["old.txt"].Err, "skipped deletion") {
+		t.Fatalf("old.txt event = %+v, want skipped deletion failure", events["old.txt"])
+	}
+	if got := fsB.nodes["/b/old.txt"]; got == nil || string(got.data) != "must-survive-copy-failure" {
+		t.Fatalf("/b/old.txt was deleted despite copy failure: %+v", got)
 	}
 }

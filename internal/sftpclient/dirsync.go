@@ -119,18 +119,19 @@ type CompareProgress struct {
 // CompareResult is the direction-independent outcome of comparing two directory
 // trees. BuildSyncPlan projects it onto A->B or B->A without re-scanning.
 type CompareResult struct {
-	RootA           string
-	RootB           string
-	Records         []SyncDiffRecord
-	IdenticalFiles  int
-	IdenticalDirs   int
-	SkippedSymlinks int
-	SummaryA        WalkSummary
-	SummaryB        WalkSummary
-	UnreadableDirsA []string
-	UnreadableDirsB []string
-	SkippedPathsA   []string
-	SkippedPathsB   []string
+	RootA             string
+	RootB             string
+	Records           []SyncDiffRecord
+	IdenticalFiles    int
+	IdenticalDirs     int
+	SkippedSymlinks   int
+	SummaryA          WalkSummary
+	SummaryB          WalkSummary
+	UnreadableDirsA   []string
+	UnreadableDirsB   []string
+	SkippedPathsA     []string
+	SkippedPathsB     []string
+	CaseConflictPaths []string
 }
 
 // SyncPlanItem is one actionable (or informational kept) entry in the sync
@@ -530,15 +531,16 @@ func CompareDirectories(ctx context.Context, sideA, sideB SyncSide, opts Compare
 	}
 
 	result := CompareResult{
-		RootA:           cleanSideRoot(sideA),
-		RootB:           cleanSideRoot(sideB),
-		SkippedSymlinks: resA.symlinks + resB.symlinks,
-		SummaryA:        resA.summary,
-		SummaryB:        resB.summary,
-		UnreadableDirsA: resA.unreadable,
-		UnreadableDirsB: resB.unreadable,
-		SkippedPathsA:   resA.skipped,
-		SkippedPathsB:   resB.skipped,
+		RootA:             cleanSideRoot(sideA),
+		RootB:             cleanSideRoot(sideB),
+		SkippedSymlinks:   resA.symlinks + resB.symlinks,
+		SummaryA:          resA.summary,
+		SummaryB:          resB.summary,
+		UnreadableDirsA:   resA.unreadable,
+		UnreadableDirsB:   resB.unreadable,
+		SkippedPathsA:     resA.skipped,
+		SkippedPathsB:     resB.skipped,
+		CaseConflictPaths: collectCaseConflictPaths(resA.entries, resB.entries, resA.skipped, resB.skipped),
 	}
 
 	seen := make(map[string]struct{}, len(resA.entries)+len(resB.entries))
@@ -600,13 +602,67 @@ func walkSummaryIncomplete(s WalkSummary) bool {
 	return s.Failed > 0 || s.Truncated || s.Canceled || s.RootErr != nil
 }
 
-func pathMatchesAnyPrefix(rel string, prefixes []string) bool {
+func foldSyncPath(rel string) string {
+	return strings.ToLower(path.Clean(rel))
+}
+
+func collectCaseConflictPaths(entriesA, entriesB map[string]SyncEntry, skippedA, skippedB []string) []string {
+	firstSpelling := make(map[string]string, len(entriesA)+len(entriesB)+len(skippedA)+len(skippedB))
+	var conflicts []string
+	conflictSet := map[string]struct{}{}
+	recordPath := func(rel string) {
+		rel = path.Clean(rel)
+		if !validSyncRelPath(rel) {
+			return
+		}
+		// Check every prefix segment as well as the full path so a case-only
+		// directory difference (e.g. Docs/a.txt vs docs/b.txt) protects the
+		// entire aliased subtree on case-insensitive destinations.
+		for cur := rel; cur != "." && cur != "/" && cur != ""; cur = path.Dir(cur) {
+			folded := foldSyncPath(cur)
+			if prev, exists := firstSpelling[folded]; !exists {
+				firstSpelling[folded] = cur
+			} else if prev != cur {
+				if _, seen := conflictSet[folded]; !seen {
+					conflictSet[folded] = struct{}{}
+					conflicts = append(conflicts, folded)
+				}
+			}
+			if !strings.ContainsRune(cur, '/') {
+				break
+			}
+		}
+	}
+	for rel := range entriesA {
+		recordPath(rel)
+	}
+	for rel := range entriesB {
+		recordPath(rel)
+	}
+	for _, rel := range skippedA {
+		recordPath(rel)
+	}
+	for _, rel := range skippedB {
+		recordPath(rel)
+	}
+	if len(conflicts) == 0 {
+		return nil
+	}
+	slices.Sort(conflicts)
+	return slices.Compact(conflicts)
+}
+
+func pathMatchesAnyPrefixFold(rel string, prefixes []string) bool {
 	if len(prefixes) == 0 {
 		return false
 	}
-	rel = path.Clean(rel)
+	relFold := foldSyncPath(rel)
 	for _, p := range prefixes {
-		if p == "" || rel == p || strings.HasPrefix(rel, p+"/") {
+		if p == "" {
+			return true
+		}
+		pFold := foldSyncPath(p)
+		if relFold == pFold || strings.HasPrefix(relFold, pFold+"/") {
 			return true
 		}
 	}
@@ -614,22 +670,36 @@ func pathMatchesAnyPrefix(rel string, prefixes []string) bool {
 }
 
 // SourceDirUnreadable reports whether rel (or an ancestor directory) failed to
-// read on the authoritative source side during comparison.
+// read on the authoritative source side during comparison. Matching is
+// case-folded so an unreadable directory protects case-aliasing paths on
+// case-insensitive destinations too.
 func (r CompareResult) SourceDirUnreadable(direction SyncDirection, rel string) bool {
 	dirs := r.UnreadableDirsA
 	if direction == SyncBToA {
 		dirs = r.UnreadableDirsB
 	}
-	return pathMatchesAnyPrefix(rel, dirs)
+	return pathMatchesAnyPrefixFold(rel, dirs)
 }
 
 // PathProtectedBySkip reports whether rel equals or descends from any skipped
 // path (such as a symlink, special file, or pruned system directory) on either
-// side of the comparison. Both directions treat such paths as non-actionable so
-// skipping an entry on one side never deletes or overwrites the matching entry
-// or subtree on the other side.
+// side of the comparison, matched case-insensitively so skipped paths protect
+// case-aliasing entries on case-insensitive destinations too.
 func (r CompareResult) PathProtectedBySkip(rel string) bool {
-	return pathMatchesAnyPrefix(rel, r.SkippedPathsA) || pathMatchesAnyPrefix(rel, r.SkippedPathsB)
+	return pathMatchesAnyPrefixFold(rel, r.SkippedPathsA) || pathMatchesAnyPrefixFold(rel, r.SkippedPathsB)
+}
+
+// PathHasCaseConflict reports whether rel (or one of its parent directories)
+// differs only in letter case from another entry or skipped path in the
+// comparison and could therefore alias on a case-insensitive destination.
+func (r CompareResult) PathHasCaseConflict(rel string) bool {
+	return pathMatchesAnyPrefixFold(rel, r.CaseConflictPaths)
+}
+
+// PathProtected reports whether rel must remain non-actionable because it
+// collides with a skipped path or a case-aliasing path.
+func (r CompareResult) PathProtected(rel string) bool {
+	return r.PathProtectedBySkip(rel) || r.PathHasCaseConflict(rel)
 }
 
 // BuildSyncPlan converts a direction-independent CompareResult into an ordered
@@ -641,8 +711,8 @@ func (r CompareResult) PathProtectedBySkip(rel string) bool {
 // replacing an existing destination file with a source directory) are also
 // disabled when the source scan is incomplete or the source directory could not
 // be read. Paths equal to or descending from a skipped entry (symlink, special
-// file, or pruned system directory) on either side are protected in both
-// directions.
+// file, or pruned system directory) or a case-aliasing conflict are protected
+// in both directions.
 func BuildSyncPlan(result CompareResult, direction SyncDirection, deleteExtra bool) []SyncPlanItem {
 	sourceIncomplete := result.SourceIncomplete(direction)
 	allowDelete := deleteExtra && !sourceIncomplete
@@ -652,7 +722,7 @@ func BuildSyncPlan(result CompareResult, direction SyncDirection, deleteExtra bo
 		if direction == SyncBToA {
 			src, dst = rec.SideB, rec.SideA
 		}
-		protectedBySkip := result.PathProtectedBySkip(rec.RelPath)
+		protected := result.PathProtected(rec.RelPath)
 		item := SyncPlanItem{
 			RelPath: rec.RelPath,
 			Source:  src,
@@ -663,7 +733,7 @@ func BuildSyncPlan(result CompareResult, direction SyncDirection, deleteExtra bo
 		case src != nil && dst == nil:
 			item.Status = DiffNew
 			item.IsDir = src.IsDir
-			if protectedBySkip {
+			if protected {
 				item.Action = SyncActionNone
 				item.Selected = false
 			} else {
@@ -677,10 +747,10 @@ func BuildSyncPlan(result CompareResult, direction SyncDirection, deleteExtra bo
 			item.Status = DiffChanged
 			item.IsDir = src.IsDir
 			item.TypeMismatch = src.IsDir != dst.IsDir
-			if protectedBySkip || (item.TypeMismatch && (sourceIncomplete || result.SourceDirUnreadable(direction, rec.RelPath))) {
+			if protected || (item.TypeMismatch && (sourceIncomplete || result.SourceDirUnreadable(direction, rec.RelPath))) {
 				// Never destroy an existing destination file/directory when the
 				// source tree is incomplete, the replacing directory could not
-				// be read, or the path collides with a skipped entry.
+				// be read, or the path collides with a skipped or case-aliased entry.
 				item.Action = SyncActionNone
 				item.Selected = false
 			} else {
@@ -693,7 +763,7 @@ func BuildSyncPlan(result CompareResult, direction SyncDirection, deleteExtra bo
 		case src == nil && dst != nil:
 			item.Status = DiffMissing
 			item.IsDir = dst.IsDir
-			if allowDelete && !protectedBySkip {
+			if allowDelete && !protected {
 				item.Action = SyncActionDelete
 				item.Selected = true
 			} else {
@@ -1038,6 +1108,20 @@ func ExecuteSync(ctx context.Context, sourceSide, destSide SyncSide, items []Syn
 		if syncReplaceDirWithFileUnit(ctx, sourceSide.Local, srcRemote, srcRoot, destSide.Local, dstRemote, dstRoot, group.root, group.delFiles, group.delDirs, emit, &summary) {
 			return summary
 		}
+	}
+	// Never run destination deletions when any copy, update, or replacement in
+	// this run failed (for example, if the source connection dropped mid-run).
+	if summary.Failed > 0 && (len(delFiles) > 0 || len(delDirs) > 0) {
+		const skipReason = "skipped deletion because earlier copy/update failed"
+		for _, item := range delFiles {
+			emit(SyncItemEvent{RelPath: item.RelPath, State: SyncItemFailed, BytesTotal: item.BytesTotal, Err: skipReason})
+			summary.Failed++
+		}
+		for _, item := range delDirs {
+			emit(SyncItemEvent{RelPath: item.RelPath, State: SyncItemFailed, BytesTotal: item.BytesTotal, Err: skipReason})
+			summary.Failed++
+		}
+		return summary
 	}
 	for _, item := range delFiles {
 		if runSingle(item) {

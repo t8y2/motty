@@ -262,9 +262,15 @@ func (w *sftpWindow) dirSyncDirectAvailable() bool {
 		}
 		srcSession, srcOK := w.owner.sftpSession(src.view)
 		dstSession, dstOK := w.owner.sftpSession(dst.view)
-		return srcOK && dstOK && srcSession != nil && dstSession != nil &&
-			!srcSession.host.probesDisabled() && !dstSession.host.probesDisabled() &&
-			dst.view.fileConnection(dstSession) != nil
+		if !srcOK || !dstOK || srcSession == nil || dstSession == nil ||
+			srcSession.host.probesDisabled() || dstSession.host.probesDisabled() {
+			return false
+		}
+		conn := dst.view.fileConnection(dstSession)
+		_, ok := conn.(interface {
+			RunCommandInput(context.Context, string, []byte, int) ([]byte, error)
+		})
+		return ok
 	}
 	_, _, ok := w.owner.directCopier(src.view)
 	if !ok {
@@ -490,7 +496,7 @@ func (d *sftpDirSync) setDeleteExtra(enabled bool) {
 		if d.plan[i].Status != sftpclient.DiffMissing {
 			continue
 		}
-		if enabled && !d.compareResult.PathProtectedBySkip(d.plan[i].RelPath) {
+		if enabled && !d.compareResult.PathProtected(d.plan[i].RelPath) {
 			d.plan[i].Action = sftpclient.SyncActionDelete
 			d.plan[i].Selected = true
 		} else {
@@ -652,7 +658,7 @@ func (w *sftpWindow) startDirSync(retryOnly bool) {
 			continue
 		} else if item.Action == sftpclient.SyncActionDelete && d.deleteExtraBlocked() {
 			continue
-		} else if d.compareResult.PathProtectedBySkip(item.RelPath) {
+		} else if d.compareResult.PathProtected(item.RelPath) {
 			continue
 		} else if item.TypeMismatch && d.sourceIncomplete() {
 			continue
@@ -909,11 +915,20 @@ func runDirectThenRelaySync(ctx context.Context, directRunner directSyncExecutor
 	}
 
 	if len(deleteItems) > 0 && ctx.Err() == nil {
-		delSummary := sftpclient.ExecuteSync(ctx, srcSide, dstSide, deleteItems, onEvent)
-		summary.Total += delSummary.Total
-		summary.Succeeded += delSummary.Succeeded
-		summary.Failed += delSummary.Failed
-		summary.Canceled = summary.Canceled || delSummary.Canceled
+		if summary.Failed > 0 {
+			const skipReason = "skipped deletion because earlier copy/update failed"
+			for _, item := range deleteItems {
+				onEvent(sftpclient.SyncItemEvent{RelPath: item.RelPath, State: sftpclient.SyncItemFailed, BytesTotal: item.BytesTotal, Err: skipReason})
+				summary.Failed++
+				summary.Total++
+			}
+		} else {
+			delSummary := sftpclient.ExecuteSync(ctx, srcSide, dstSide, deleteItems, onEvent)
+			summary.Total += delSummary.Total
+			summary.Succeeded += delSummary.Succeeded
+			summary.Failed += delSummary.Failed
+			summary.Canceled = summary.Canceled || delSummary.Canceled
+		}
 	}
 	return summary, false
 }
@@ -931,8 +946,14 @@ func (w *sftpWindow) prepareDirectSyncRunner(srcEp, dstEp dirSyncEndpoint, enabl
 		if conn == nil {
 			return nil
 		}
+		inputRunner, ok := conn.(interface {
+			RunCommandInput(context.Context, string, []byte, int) ([]byte, error)
+		})
+		if !ok {
+			return nil
+		}
 		return func(ctx context.Context, copyItems []sftpclient.SyncPlanItem, _ func(int64, int64)) error {
-			return runSameServerDirectSync(ctx, conn.Exec, srcEp.root, dstEp.root, copyItems)
+			return runSameServerDirectSync(ctx, inputRunner.RunCommandInput, srcEp.root, dstEp.root, copyItems)
 		}
 	}
 	runner, _, ok := w.owner.directCopier(srcEp.view)
@@ -1092,18 +1113,20 @@ if ($mode eq "absent") {
 	b.WriteString("set -u\nexport LC_ALL=C\n")
 	// Require a rename-only publisher with publish-boundary destination checks
 	// (literal link+unlink / rename(2), never mv's EXDEV copy fallback).
+	// Redirect child stdin from /dev/null because the script itself is streamed
+	// on sh -s stdin.
 	b.WriteString("if command -v python3 >/dev/null 2>&1; then\n")
-	b.WriteString("  publish_checked() { python3 -c " + shellQuote(pyPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" \"$8\"; }\n")
+	b.WriteString("  publish_checked() { python3 -c " + shellQuote(pyPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" \"$8\" </dev/null; }\n")
 	b.WriteString("elif command -v perl >/dev/null 2>&1; then\n")
-	b.WriteString("  publish_checked() { perl -e " + shellQuote(perlPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" \"$8\"; }\n")
+	b.WriteString("  publish_checked() { perl -e " + shellQuote(perlPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" \"$8\" </dev/null; }\n")
 	b.WriteString("elif command -v python >/dev/null 2>&1; then\n")
-	b.WriteString("  publish_checked() { python -c " + shellQuote(pyPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" \"$8\"; }\n")
+	b.WriteString("  publish_checked() { python -c " + shellQuote(pyPublish) + " \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" \"$8\" </dev/null; }\n")
 	b.WriteString("else\n")
 	b.WriteString("  echo motty-direct-no-rename\n")
 	b.WriteString("  exit 1\n")
 	b.WriteString("fi\n")
 
-	b.WriteString("if [ ! -d " + shellQuote(dstRoot) + " ]; then mkdir -p -- " + shellQuote(dstRoot) + " || exit 1; fi\n")
+	b.WriteString("if [ ! -d " + shellQuote(dstRoot) + " ]; then mkdir -p -- " + shellQuote(dstRoot) + " </dev/null || exit 1; fi\n")
 	b.WriteString("cd -- " + shellQuote(dstRoot) + " || exit 1\n")
 
 	for _, f := range files {
@@ -1114,7 +1137,7 @@ if ($mode eq "absent") {
 		b.WriteString("  :\n")
 	} else {
 		for _, f := range files {
-			b.WriteString("  [ -z \"$" + f.varName + "\" ] || rm -f -- \"$" + f.varName + "\"\n")
+			b.WriteString("  [ -z \"$" + f.varName + "\" ] || rm -f -- \"$" + f.varName + "\" </dev/null\n")
 		}
 	}
 	b.WriteString("}\n")
@@ -1134,11 +1157,11 @@ if ($mode eq "absent") {
 		template := "./.motty-sync.XXXXXX"
 		if f.relDir != "" {
 			parentRel := "./" + f.relDir
-			b.WriteString("if [ ! -d " + shellQuote(parentRel) + " ]; then mkdir -p -- " + shellQuote(parentRel) + " || exit 1; fi\n")
+			b.WriteString("if [ ! -d " + shellQuote(parentRel) + " ]; then mkdir -p -- " + shellQuote(parentRel) + " </dev/null || exit 1; fi\n")
 			template = parentRel + "/.motty-sync.XXXXXX"
 		}
-		b.WriteString(f.varName + "=$(mktemp " + shellQuote(template) + ") || exit 1\n")
-		b.WriteString("cp -p -- " + shellQuote(f.srcPath) + " \"$" + f.varName + "\" || exit 1\n")
+		b.WriteString(f.varName + "=$(mktemp " + shellQuote(template) + " </dev/null) || exit 1\n")
+		b.WriteString("cp -p -- " + shellQuote(f.srcPath) + " \"$" + f.varName + "\" </dev/null || exit 1\n")
 	}
 
 	// Phase 2: create directories and publish every staged sibling via strict
@@ -1148,7 +1171,7 @@ if ($mode eq "absent") {
 	b.WriteString("echo motty-direct-sync-started\n")
 	for _, d := range dirs {
 		dstRel := "./" + d.relPath
-		b.WriteString("if [ ! -d " + shellQuote(dstRel) + " ]; then mkdir -p -- " + shellQuote(dstRel) + " || exit 1; fi\n")
+		b.WriteString("if [ ! -d " + shellQuote(dstRel) + " ]; then mkdir -p -- " + shellQuote(dstRel) + " </dev/null || exit 1; fi\n")
 		b.WriteString(fmt.Sprintf("printf 'motty-direct-published:%d\\n'\n", d.itemIdx))
 	}
 	for _, f := range files {
@@ -1185,7 +1208,10 @@ func parseDirectPublishedIndices(stdout string, total int) map[int]bool {
 	return published
 }
 
-func runSameServerDirectSync(ctx context.Context, exec func(context.Context, string, int) (sshconn.ExecResult, error), srcRoot, dstRoot string, items []sftpclient.SyncPlanItem) error {
+// runSameServerDirectSync streams the generated sync script over stdin to
+// "sh -s 2>&1" so large batches never hit the OS per-argument length limit
+// (e.g. Linux's 128 KiB MAX_ARG_STRLEN).
+func runSameServerDirectSync(ctx context.Context, runInput func(context.Context, string, []byte, int) ([]byte, error), srcRoot, dstRoot string, items []sftpclient.SyncPlanItem) error {
 	if !path.IsAbs(srcRoot) || !path.IsAbs(dstRoot) {
 		return sftpclient.ErrDirectUnsupported
 	}
@@ -1200,13 +1226,11 @@ func runSameServerDirectSync(ctx context.Context, exec func(context.Context, str
 		}
 	}
 	script := buildSameServerDirectSyncScript(srcRoot, dstRoot, items)
-	maxOutput := max(4096, len(items)*32+4096)
-	result, err := exec(ctx, "sh -c "+shellQuote(script), maxOutput)
-	stdout := string(result.Stdout)
-	stderr := string(result.Stderr)
-	combined := stdout + "\n" + stderr
-	started := strings.Contains(stdout, "motty-direct-sync-started")
-	published := parseDirectPublishedIndices(stdout, len(items))
+	maxOutput := max(8192, len(items)*32+8192)
+	output, err := runInput(ctx, "sh -s 2>&1", []byte(script), maxOutput)
+	out := string(output)
+	started := strings.Contains(out, "motty-direct-sync-started")
+	published := parseDirectPublishedIndices(out, len(items))
 	wrapPartial := func(baseErr error) error {
 		if len(published) > 0 {
 			return &directSyncPartialError{published: published, err: baseErr}
@@ -1217,37 +1241,23 @@ func runSameServerDirectSync(ctx context.Context, exec func(context.Context, str
 		if !started && len(published) == 0 && (errors.Is(err, sshconn.ErrCommandRefused) || errors.Is(err, sshconn.ErrInteractiveOnly)) {
 			return fmt.Errorf("%w: %v", sftpclient.ErrDirectUnsupported, err)
 		}
-		return wrapPartial(err)
-	}
-	if result.ExitCode != 0 {
-		if strings.Contains(combined, "motty-direct-source-changed") {
-			detail := strings.TrimSpace(stderr)
-			if detail == "" {
-				detail = strings.TrimSpace(stdout)
-			}
-			return wrapPartial(fmt.Errorf("%w: %s", sftpclient.ErrSyncSourceChanged, detail))
+		if strings.Contains(out, "motty-direct-source-changed") {
+			return wrapPartial(fmt.Errorf("%w: %s", sftpclient.ErrSyncSourceChanged, strings.TrimSpace(out)))
 		}
-		if strings.Contains(combined, "motty-direct-dest-changed") {
-			detail := strings.TrimSpace(stderr)
-			if detail == "" {
-				detail = strings.TrimSpace(stdout)
-			}
-			return wrapPartial(fmt.Errorf("%w: %s", sftpclient.ErrSyncDestChanged, detail))
+		if strings.Contains(out, "motty-direct-dest-changed") {
+			return wrapPartial(fmt.Errorf("%w: %s", sftpclient.ErrSyncDestChanged, strings.TrimSpace(out)))
 		}
 		// Only fall back to SFTP relay if publication has NOT started yet.
 		// Once motty-direct-sync-started is emitted or any item was published,
 		// returning ErrDirectUnsupported would replay already-published items.
-		if !started && len(published) == 0 && (strings.Contains(combined, "motty-direct-no-rename") || strings.Contains(stdout, "motty-direct-type-conflict")) {
+		if !started && len(published) == 0 && (strings.Contains(out, "motty-direct-no-rename") || strings.Contains(out, "motty-direct-type-conflict")) {
 			return sftpclient.ErrDirectUnsupported
 		}
-		detail := strings.TrimSpace(stderr)
+		detail := strings.TrimSpace(out)
 		if detail == "" {
-			detail = strings.TrimSpace(stdout)
+			return wrapPartial(err)
 		}
-		if detail == "" {
-			detail = fmt.Sprintf("exit %d", result.ExitCode)
-		}
-		return wrapPartial(fmt.Errorf("direct sync: %s", detail))
+		return wrapPartial(fmt.Errorf("direct sync: %s (%v)", detail, err))
 	}
 	return nil
 }
