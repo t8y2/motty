@@ -794,18 +794,7 @@ func (client *Client) Create(name string) error {
 // The returned stream holds the session until it is closed.
 func (client *Client) OpenRead(name string, offset int64) (io.ReadCloser, error) {
 	client.mu.Lock()
-	if offset > 0 {
-		code, text, err := client.commandLocked(fmt.Sprintf("REST %d", offset))
-		if err != nil {
-			client.mu.Unlock()
-			return nil, err
-		}
-		if code != 350 {
-			client.mu.Unlock()
-			return nil, fmt.Errorf("ftp: resume: %s", text)
-		}
-	}
-	stream, err := client.beginLocked("RETR " + name)
+	stream, err := client.beginLocked("RETR "+name, offset)
 	if err != nil {
 		client.mu.Unlock()
 		return nil, err
@@ -820,7 +809,7 @@ func (client *Client) OpenWrite(name string, appendMode bool) (io.WriteCloser, e
 	if appendMode {
 		line = "APPE " + name
 	}
-	stream, err := client.beginLocked(line)
+	stream, err := client.beginLocked(line, 0)
 	if err != nil {
 		client.mu.Unlock()
 		return nil, err
@@ -830,8 +819,8 @@ func (client *Client) OpenWrite(name string, appendMode bool) (io.WriteCloser, e
 
 // beginLocked starts a transfer and gives back the stream that owns the session
 // lock it holds.
-func (client *Client) beginLocked(line string) (*Stream, error) {
-	data, err := client.startLocked(line)
+func (client *Client) beginLocked(line string, offset int64) (*Stream, error) {
+	data, err := client.startLocked(line, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -841,10 +830,25 @@ func (client *Client) beginLocked(line string) (*Stream, error) {
 // startLocked opens the data connection and sends the command that starts a
 // transfer. The caller holds the session lock and keeps it until the data
 // connection is finished, which is where the server says it is done.
-func (client *Client) startLocked(line string) (net.Conn, error) {
+//
+// An offset above 0 goes out as REST after the data connection is open: RFC 959
+// 4.1.3 wants the transfer command to follow it immediately, and a connection
+// that fails first then leaves no offset for the next transfer.
+func (client *Client) startLocked(line string, offset int64) (net.Conn, error) {
 	data, err := client.openDataLocked()
 	if err != nil {
 		return nil, err
+	}
+	if offset > 0 {
+		code, text, err := client.commandLocked(fmt.Sprintf("REST %d", offset))
+		if err == nil && code != 350 {
+			err = fmt.Errorf("ftp: resume: %s", text)
+		}
+		if err != nil {
+			_ = data.Close()
+			client.clearData(data)
+			return nil, err
+		}
 	}
 	code, text, err := client.commandLocked(line)
 	if err != nil {
@@ -1032,7 +1036,7 @@ func (client *Client) serverName() string {
 
 // listTextLocked runs a command whose data is text and returns its lines.
 func (client *Client) listTextLocked(line string) ([]string, error) {
-	data, err := client.startLocked(line)
+	data, err := client.startLocked(line, 0)
 	if err != nil {
 		return nil, err
 	}

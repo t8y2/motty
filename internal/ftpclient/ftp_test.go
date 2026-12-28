@@ -1947,3 +1947,110 @@ func TestStatEmptyLISTConfirmsWithCWD(t *testing.T) {
 		t.Fatalf("relative command after failed restore = %v, want net.ErrClosed", err)
 	}
 }
+
+// resumeServer answers RETR from the offset REST gave. One that forgets drops
+// the offset at any command between the two; the other keeps it for the next
+// RETR, whenever that comes.
+func resumeServer(t *testing.T, body string, forgets, refuseREST bool) string {
+	t.Helper()
+	offset := 0 // the one connection's goroutine is its only user
+	addr, _, _ := startScriptedFTPServer(t, func(cmd, arg string, say func(string), openData func() net.Conn) {
+		switch cmd {
+		case "FEAT":
+			say("211-Features:\n REST STREAM\n EPSV\n211 End")
+		case "EPSV":
+			if forgets {
+				offset = 0
+			}
+			say("229 Entering Extended Passive Mode (|||" + arg + "|)")
+		case "REST":
+			if refuseREST {
+				say("502 no resume")
+				return
+			}
+			offset, _ = strconv.Atoi(arg)
+			say("350 restarting at " + arg)
+		case "RETR":
+			data := openData()
+			if data == nil {
+				say("425 no data")
+				return
+			}
+			say("150 opening")
+			_, _ = io.WriteString(data, body[offset:])
+			offset = 0
+			_ = data.Close()
+			say("226 done")
+		default:
+			say("502 unsupported")
+		}
+	})
+	return addr
+}
+
+func readFrom(t *testing.T, client *Client, offset int64) string {
+	t.Helper()
+	stream, err := client.OpenRead("/big.bin", offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return string(got)
+}
+
+// RFC 959 4.1.3: REST is followed immediately by the command that starts the
+// transfer, so the passive port is asked for before it.
+func TestResumeSendsOffsetRightBeforeTransfer(t *testing.T) {
+	client, err := Dial(context.Background(), Config{Address: resumeServer(t, "0123456789abcdef", true, false), User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if got := readFrom(t, client, 10); got != "abcdef" {
+		t.Fatalf("resumed at 10 = %q, want %q", got, "abcdef")
+	}
+}
+
+// A resume whose data connection fails must not leave its offset with the
+// server, which would start the next download in the middle of the file.
+func TestFailedResumeLeavesNoOffsetForNextDownload(t *testing.T) {
+	dials := 0
+	dialer := func(ctx context.Context, address string) (net.Conn, error) {
+		if dials++; dials == 2 {
+			return nil, errors.New("data port unreachable")
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", address)
+	}
+	client, err := Dial(context.Background(), Config{Address: resumeServer(t, "0123456789abcdef", false, false), User: "u", Password: "p", TLS: TLSOff, Dialer: dialer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := client.OpenRead("/big.bin", 10); err == nil {
+		t.Fatal("resume succeeded without a data connection")
+	}
+	if got := readFrom(t, client, 0); got != "0123456789abcdef" {
+		t.Fatalf("download after a failed resume = %q, want the whole file", got)
+	}
+}
+
+func TestRefusedResumeLeavesSessionUsable(t *testing.T) {
+	client, err := Dial(context.Background(), Config{Address: resumeServer(t, "0123456789abcdef", true, true), User: "u", Password: "p", TLS: TLSOff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := client.OpenRead("/big.bin", 10); err == nil || !strings.Contains(err.Error(), "resume") {
+		t.Fatalf("error = %v, want the refused resume", err)
+	}
+	if got := readFrom(t, client, 0); got != "0123456789abcdef" {
+		t.Fatalf("download after a refused resume = %q, want the whole file", got)
+	}
+}
