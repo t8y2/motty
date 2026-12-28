@@ -685,6 +685,48 @@ func (set *windowSet) pendingLaunchSize() (gfx.Size, bool) {
 	return gfx.Size{}, false
 }
 
+// hasPending reports whether launch requests arrived before the first window
+// existed (such as macOS OnOpenURL or OnOpenFile events delivered at start).
+func (set *windowSet) hasPending() bool {
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	return len(set.pending) > 0
+}
+
+// takePendingDirectoryLaunch consumes pending launch requests that arrived
+// before the first window (e.g. macOS Finder / `open -a Motty <dir>` via
+// OnOpenFile) when every pending request is a local directory path, merging
+// multiple directories into one new-window local terminal request. Mixed or
+// non-directory launches are left untouched in set.pending.
+func (set *windowSet) takePendingDirectoryLaunch() (*workbench.LocalTerminalLaunch, bool) {
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	if len(set.pending) == 0 {
+		return nil, false
+	}
+	var dirs []string
+	for _, args := range set.pending {
+		req, ok := workbench.ParseDirectoryLaunch(args)
+		if !ok {
+			return nil, false
+		}
+		dirs = append(dirs, req.Directory)
+		dirs = append(dirs, req.ExtraDirectories...)
+	}
+	if len(dirs) == 0 {
+		return nil, false
+	}
+	set.pending = nil
+	merged := &workbench.LocalTerminalLaunch{
+		Directory:   dirs[0],
+		ReuseWindow: false,
+	}
+	if len(dirs) > 1 {
+		merged.ExtraDirectories = dirs[1:]
+	}
+	return merged, true
+}
+
 // launch hands a request to the window opened last, or keeps it for the first.
 func (set *windowSet) launch(args []string) {
 	set.mu.Lock()

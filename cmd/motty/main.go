@@ -169,7 +169,7 @@ func main() {
 			application.SetProgress(fraction)
 		})
 		firstWindow := true
-		ephemeralFirst := isEphemeralLocalStartup(elevatedRun, firstLocal)
+		ephemeralFirst := false
 		// openWindowAt opens the window filed under id. A new window takes the
 		// next number, which is what the New Window command and a torn-off tab
 		// do; a window restored at start keeps the number its record is under.
@@ -210,6 +210,15 @@ func main() {
 			// argument by single-instance handoff.
 			application.OnOpenFile(func(path string) { windows.launch([]string{path}) })
 		}
+		// macOS delivers cold-start folder opens synchronously when OnOpenFile
+		// is registered above; promote them to firstLocal before deciding
+		// whether to restore saved workbench windows.
+		if !elevatedRun && !background && firstLocal == nil {
+			if req, ok := windows.takePendingDirectoryLaunch(); ok {
+				firstLocal = req
+			}
+		}
+		ephemeralFirst = isEphemeralLocalStartup(elevatedRun, firstLocal)
 		if background && trayIcon {
 			// Started at login: the first window opens hidden, so the icon can
 			// go up first and closing it still leaves the application running.
@@ -227,7 +236,8 @@ func main() {
 			if err != nil {
 				log.Printf("motty: windows of the last run: %v", err)
 			} else {
-				restored = reserveStartupWindows(count, !background && len(args) == 0)
+				restoreAll := !background && len(args) == 0 && firstLocal == nil && !windows.hasPending()
+				restored = reserveStartupWindows(count, restoreAll)
 			}
 		}
 		firstID := 1

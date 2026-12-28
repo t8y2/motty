@@ -99,6 +99,63 @@ func TestEphemeralLocalStartupPlacementDoesNotClaimWindow1(t *testing.T) {
 	}
 }
 
+func TestPendingOpenFileDirectoryLaunchesAsEphemeralFirstWindow(t *testing.T) {
+	root := t.TempDir()
+	dirA := filepath.Join(root, "alpha")
+	dirB := filepath.Join(root, "beta")
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	doc := filepath.Join(root, "readme.md")
+	if err := os.WriteFile(doc, []byte("# hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("single folder from OnOpenFile becomes ephemeral firstLocal", func(t *testing.T) {
+		var set windowSet
+		set.launch([]string{dirA})
+		req, ok := set.takePendingDirectoryLaunch()
+		if !ok || req == nil || req.Directory != dirA || len(req.ExtraDirectories) != 0 || req.ReuseWindow {
+			t.Fatalf("takePendingDirectoryLaunch = %+v, %v; want dir=%q reuse=false", req, ok, dirA)
+		}
+		if set.hasPending() {
+			t.Fatal("pending directory launch must be consumed so windows.add does not open a second window")
+		}
+		if !isEphemeralLocalStartup(false, req) {
+			t.Fatal("expected OnOpenFile directory launch to trigger ephemeral cold start")
+		}
+	})
+
+	t.Run("multiple folders from OnOpenFile merge into one ephemeral window", func(t *testing.T) {
+		var set windowSet
+		set.launch([]string{dirA})
+		set.launch([]string{dirB})
+		req, ok := set.takePendingDirectoryLaunch()
+		if !ok || req == nil || req.Directory != dirA || !reflect.DeepEqual(req.ExtraDirectories, []string{dirB}) || req.ReuseWindow {
+			t.Fatalf("takePendingDirectoryLaunch = %+v, %v; want dir=%q extra=%q reuse=false", req, ok, dirA, []string{dirB})
+		}
+		if set.hasPending() {
+			t.Fatal("expected pending queue to be empty after consuming directories")
+		}
+	})
+
+	t.Run("mixed file and folder leaves pending intact", func(t *testing.T) {
+		var set windowSet
+		set.launch([]string{dirA})
+		set.launch([]string{doc})
+		req, ok := set.takePendingDirectoryLaunch()
+		if ok || req != nil {
+			t.Fatalf("takePendingDirectoryLaunch = %+v, %v; want nil, false for mixed launch", req, ok)
+		}
+		if !set.hasPending() {
+			t.Fatal("mixed pending launches must remain queued for the first regular window")
+		}
+	})
+}
+
 func TestHandoffKeepsLocalLaunchCommandAsOneArgument(t *testing.T) {
 	command := `echo "hello world" && printf '%s' "$HOME"`
 	args := handoffArguments([]string{"--reuse-window", "--dir", "项目 A", "--command", command}, false)
