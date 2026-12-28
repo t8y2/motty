@@ -3,6 +3,7 @@ package sftpclient
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -521,5 +522,43 @@ func TestFTPBackend_PureFTPdFileExistenceMapsToNotExist(t *testing.T) {
 	}
 	if got := string(fake.files["/upload.bin"]); got != "payload" {
 		t.Fatalf("uploaded content = %q, want %q", got, "payload")
+	}
+}
+
+func TestFTPBackendDiscardsFailedDirectoryProbe(t *testing.T) {
+	stale, next := newFakeFTP(), newFakeFTP()
+	stale.statErrs = map[string]error{"/empty": fmt.Errorf("%w: ftp: 550 No such file or directory", ftpclient.ErrDirectoryState)}
+	dials := 0
+	remote := OpenFTP(func() (FTPAccount, error) {
+		dials++
+		if dials == 1 {
+			return stale, nil
+		}
+		return next, nil
+	}, "").(*ftpRemote)
+	defer remote.Close()
+	if _, err := remote.Lstat("/empty"); !errors.Is(err, ftpclient.ErrDirectoryState) || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed CWD restore was mistaken for a missing target: %v", err)
+	}
+	if dials != 1 || stale.closed != 1 {
+		t.Fatalf("after restore failure: dials=%d, closed=%d, want 1 each", dials, stale.closed)
+	}
+	if err := remote.Mkdir("/new"); err != nil || dials != 2 || stale.dirs["/new"] || !next.dirs["/new"] {
+		t.Fatalf("next command did not use a new session: dials=%d, err=%v", dials, err)
+	}
+}
+
+func TestFTPBackendPreservesPermissionRefusals(t *testing.T) {
+	fake := newFakeFTP()
+	remote := OpenFTP(func() (FTPAccount, error) { return fake, nil }, "").(*ftpRemote)
+	defer remote.Close()
+	for _, msg := range []string{"Not allowed", "Read-only", "Read only", "Permission denied or not found"} {
+		fake.statErrs = map[string]error{"/new": errors.New("ftp: 550 " + msg)}
+		if err := remote.CreateFile("/new"); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("CreateFile after %q = %v, want os.ErrPermission", msg, err)
+		}
+		if _, ok := fake.files["/new"]; ok {
+			t.Fatalf("CreateFile wrote after %q", msg)
+		}
 	}
 }
