@@ -177,9 +177,9 @@ func (state *State) paintWorkspaceHostCard(canvas *gfx.Canvas, region workspaceC
 	switch {
 	case active:
 		// The active card is a state of the workspace, so it keeps the accent.
-		canvas.RoundedBorder(box, radius.control, 1.5, pal.accent, background)
+		paintRoundedBorder(canvas, box, radius.control, 1.5, pal.accent, background)
 	case canvas.FocusVisible() == region.id:
-		canvas.RoundedBorder(box, radius.control, 1.5, pal.focus, background)
+		paintRoundedBorder(canvas, box, radius.control, 1.5, pal.focus, background)
 	}
 	color := pal.text
 	if !available {
@@ -218,7 +218,7 @@ func (state *State) paintWorkspaceHostCard(canvas *gfx.Canvas, region workspaceC
 	drag := &state.workspaceCardDrag
 	if workspaceCardDropTarget(drag, region) {
 		if drag.zone == zoneSwap {
-			canvas.RoundedBorder(box, radius.control, 2, pal.accent, background)
+			paintRoundedBorder(canvas, box, radius.control, 2, pal.accent, background)
 		} else {
 			canvas.Rounded(workspaceCardZoneBar(box, drag.zone), 2, pal.accent)
 		}
@@ -252,7 +252,7 @@ func (state *State) drawWorkspaceCardDrag(d *ui.DrawContext) {
 	}
 	canvas := d.Canvas
 	box := gfx.Rect{X: drag.at.X + 12, Y: drag.at.Y + 12, Width: min(176, drag.region.bounds.Width), Height: 32}
-	canvas.RoundedBorder(box, radius.control, 1, state.pal.accent, state.pal.surface)
+	paintRoundedBorder(canvas, box, radius.control, 1, state.pal.accent, state.pal.surface)
 	label := fmt.Sprintf("%d", drag.region.index+1)
 	if items := state.workspaceItemsForRegion(drag.region); drag.region.index < len(items) {
 		_, label, _, _, _ = state.workspaceCardText(items[drag.region.index])

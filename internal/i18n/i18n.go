@@ -333,6 +333,8 @@ type Messages struct {
 	SettingsTransparencyDescription           string
 	SettingsTerminalBlur                      string
 	SettingsTerminalBlurDescription           string
+	SettingsInterfaceBlur                     string
+	SettingsInterfaceBlurDescription          string
 	SettingsD3D11Memory                       string
 	SettingsD3D11MemoryDescription            string
 	SettingsCorners                           string

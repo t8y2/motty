@@ -217,6 +217,7 @@ func (state *State) restoreAfterHostDialog() {
 		// empty pane the picker was opened on stays active so the New-Tab page
 		// still paints underneath it.
 		state.modal = modalCommandPalette
+		state.commandPalette.focusSearch = true
 		state.rebuildCommandPalette()
 		state.restoreEmptyPaneActive()
 	}

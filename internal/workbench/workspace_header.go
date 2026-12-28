@@ -118,9 +118,14 @@ func (state *State) declareWorkspaceHeader(size gfx.Size) {
 	state.workspaceHeaderPlan = plan
 	pal, m := state.pal, state.messages
 	var slots workspaceHeaderPaint
+	headerBg := gfx.Color{}
+	if state.chrome.shellFullPage {
+		// On non-full-page shells the workspace slot already paints pal.workspace.
+		headerBg = pal.workspace
+	}
 	container := ui.Column().Absolute().
 		Left(plan.bounds.X).Top(plan.bounds.Y).Width(plan.bounds.Width).Height(plan.bounds.Height).
-		Background(pal.workspace)
+		Background(headerBg)
 	container.Children(func() {
 		ui.Row().Fill().PadX(10).Gap(6).Items(ui.Center).Children(func() {
 			slots.back = state.declareIconButton(hitWorkspaceHeaderBack, iconChevronLeft, m.WorkspaceHeaderBack, false, iconButtonQuiet).Size(30, 30).Shrink(0)
@@ -212,7 +217,7 @@ func (state *State) paintWorkspaceBroadcast(canvas *gfx.Canvas, bounds gfx.Rect,
 	}
 	canvas.Rounded(bounds, radius.control, background)
 	if canvas.FocusVisible() == hitWorkspaceHeaderBroadcast {
-		canvas.RoundedBorder(bounds, radius.control, 1.5, pal.focus, background)
+		paintRoundedBorder(canvas, bounds, radius.control, 1.5, pal.focus, background)
 	}
 	canvas.DrawIcon(lucideIcons[iconRadio], gfx.Rect{X: bounds.X + 9, Y: bounds.Y + 7, Width: 16, Height: 16}, foreground)
 	canvas.Label(label, gfx.Rect{X: bounds.X + 30, Y: bounds.Y, Width: max(0, bounds.Width-36), Height: bounds.Height},

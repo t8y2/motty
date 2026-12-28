@@ -204,7 +204,7 @@ func (s *demoScene) chip(box gfx.Rect, value string, color gfx.Color, alpha floa
 	pal := s.state.pal
 	fill.Alpha *= alpha
 	border := withAlpha(pal.line, alpha)
-	s.canvas.RoundedBorder(box, 6, 1, border, fill)
+	paintRoundedBorder(s.canvas, box, 6, 1, border, fill)
 	color.Alpha *= alpha
 	s.canvas.LabelCenter(value, box, gfx.TextStyle{Size: metrics.FontSizeS, Color: color})
 }
@@ -253,7 +253,7 @@ func (s *demoScene) menu(x, y, width float32, menu demoMenu, alpha float32) {
 		lines++
 	}
 	box := gfx.Rect{X: s.rect.X + x, Y: s.rect.Y + y, Width: width, Height: float32(lines)*18 + 10}
-	s.canvas.RoundedBorder(box, 7, 1, withAlpha(pal.line, alpha), withAlpha(pal.surface, alpha))
+	paintRoundedBorder(s.canvas, box, 7, 1, withAlpha(pal.line, alpha), withAlpha(pal.surface, alpha))
 	line := box.Y + 5
 	draw := func(value string, color gfx.Color, weight float32, left float32) {
 		color.Alpha *= alpha

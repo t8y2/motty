@@ -149,7 +149,7 @@ func (state *State) declareRemoteToolsTable(tab remoteTab, fallbackWidth float32
 	placeholder := state.remoteTablePlaceholder(tab)
 	showHeader := !state.remoteTableHeaderHidden(tab)
 	rp := state.remoteColors()
-	outer := ui.Column().Grow(1).Shrink(1).MinHeight(headerHeight + view.tableRowHeight).Background(rp.recessed)
+	outer := ui.Column().Grow(1).Shrink(1).MinHeight(headerHeight + view.tableRowHeight).Background(state.interfaceGroundPassthrough(rp.recessed))
 	if state.remoteWindow == nil {
 		outer = outer.MarginSides(remoteToolsTableMargin, 0, 0, 0).Radius(radius.control)
 	} else {
@@ -158,7 +158,7 @@ func (state *State) declareRemoteToolsTable(tab remoteTab, fallbackWidth float32
 	outer.Children(func() {
 		ui.Column().Fill().PadSides(1, 1, 0, 1).Children(func() {
 			if showHeader {
-				ui.Row().Height(headerHeight).Shrink(0).FillWidth().Background(rp.shell).Items(ui.Center).Children(func() {
+				ui.Row().Height(headerHeight).Shrink(0).FillWidth().Background(state.interfaceGroundPassthrough(rp.shell)).Items(ui.Center).Children(func() {
 					ui.Row().Width(remoteTableCheckWidth).Height(headerHeight).Shrink(0).Justify(ui.Center).Items(ui.Center).Children(func() {
 						allChecked, partial, total := state.selectAllState()
 						selectAllID := state.remoteSelectAllID()
@@ -495,7 +495,7 @@ func (state *State) paintRemoteTableHeader(d *ui.DrawContext) {
 			canvas.Fill(cell, theme.Hover)
 		}
 		if !header.Disabled && canvas.FocusVisible() == header.ID {
-			canvas.RoundedBorder(cell.Inset(gfx.All(1)), theme.Metrics.RadiusControl, 1, theme.Ring, gfx.Color{})
+			paintRoundedBorder(canvas, cell.Inset(gfx.All(1)), theme.Metrics.RadiusControl, 1, theme.Ring, gfx.Color{})
 		}
 		color := theme.MutedForeground
 		if header.Sort != components.TableSortNone {

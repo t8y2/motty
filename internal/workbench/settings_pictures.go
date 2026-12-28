@@ -345,7 +345,7 @@ func (state *State) picturePath(input bool) {
 		canvas.ClipRounded(t.rect(5, 14, 56, 13), 3)
 		defer canvas.Unclip()
 		if input {
-			canvas.RoundedBorder(t.rect(5, 14, 56, 13), 3, 1, picturePathEdge, pictureLight)
+			paintRoundedBorder(canvas, t.rect(5, 14, 56, 13), 3, 1, picturePathEdge, pictureLight)
 			t.text("/var/log", 8, 16, 9, pictureMono(6.5, picturePathInk))
 			return
 		}

@@ -657,11 +657,6 @@ func (state *State) workspaceStripGround() gfx.Color {
 	if state.showsBackground() {
 		return state.ground(state.pal.shell)
 	}
-	if transparency := state.desktopTransparency(); transparency > 0 {
-		color := state.pal.shell
-		color.Alpha *= 1 - transparency
-		return color
-	}
 	return withAlpha(state.pal.shell, 0.6)
 }
 
@@ -1362,7 +1357,7 @@ func (state *State) paintCommandTag(canvas *gfx.Canvas, rect gfx.Rect, entry sni
 		fill = withAlpha(state.pal.accent, 0.3)
 		border = withAlpha(state.pal.accent, 0.8)
 	}
-	canvas.RoundedBorder(rect, radius, 1, border, fill)
+	paintRoundedBorder(canvas, rect, cornerPx(commandsChipRadius), 1, border, fill)
 	label := gfx.Rect{X: rect.X + commandsTagPaddingX, Y: rect.Y, Width: rect.Width - commandsTagPaddingX*2, Height: rect.Height}
 	if entry.Icon != snippetIconAuto {
 		icon := gfx.Rect{X: label.X, Y: rect.Y + (rect.Height-commandsTagIconSize)/2, Width: commandsTagIconSize, Height: commandsTagIconSize}

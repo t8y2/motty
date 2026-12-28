@@ -127,7 +127,7 @@ func (page *settingsPage) settingsDemoButton(demo settingsDemo, label string) {
 		if open || d.State.Hovered {
 			border, ink, fill = pal.accent, pal.accent, pal.accentSoft
 		}
-		d.Canvas.RoundedBorder(r, 9, 1, border, fill)
+		paintRoundedBorder(d.Canvas, r, 9, 1, border, fill)
 		if d.State.FocusVisible {
 			d.Canvas.RoundedOutline(gfx.Rect{X: r.X - 2, Y: r.Y - 2, Width: r.Width + 4, Height: r.Height + 4}, 11, 2, pal.focus)
 		}

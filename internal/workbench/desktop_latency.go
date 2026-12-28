@@ -224,7 +224,7 @@ func (state *State) paintDesktopFullscreenMarker(session *Session, marker gfx.Re
 
 func (state *State) paintDesktopFullscreenMarkerSurface(d *ui.DrawContext, session *Session, opacity float32) {
 	pal := state.pal
-	d.Canvas.RoundedBorder(d.Rect, desktopBarMarkerDepth/2, 1, withAlpha(pal.line, pal.line.Alpha*opacity), withAlpha(pal.shell, 0.7*opacity))
+	paintRoundedBorder(d.Canvas, d.Rect, desktopBarMarkerDepth/2, 1, withAlpha(pal.line, pal.line.Alpha*opacity), withAlpha(pal.shell, 0.7*opacity))
 	kind, light := state.sessionLight(session)
 	behind := withAlpha(pal.shell, 0.7*opacity)
 	paintLight(d.Canvas, d.Rect.X+d.Rect.Width/2, d.Rect.Y+d.Rect.Height/2, kind, withAlpha(light, light.Alpha*opacity), behind)
@@ -248,7 +248,7 @@ func desktopBarFocused(canvas *gfx.Canvas, ids [5]gfx.ID) bool {
 // controls: the same rounded border the canvas drew before the controls were
 // page elements.
 func (state *State) paintDesktopFullscreenBar(d *ui.DrawContext) {
-	d.Canvas.RoundedBorder(d.Rect, radius.item, 1, state.pal.line, withAlpha(state.pal.shell, 0.95))
+	paintRoundedBorder(d.Canvas, d.Rect, radius.item, 1, state.pal.line, withAlpha(state.pal.shell, 0.95))
 }
 
 // paintDesktopFullscreenLatency paints the fullscreen bar's latency badge in

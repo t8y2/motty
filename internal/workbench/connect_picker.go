@@ -77,6 +77,7 @@ func (state *State) openConnectPickerFor(switchSession uint32) {
 	// that outlives one opening of the picker.
 	state.commandPalette.localShells = state.localShellsExpanded
 	state.modal = modalCommandPalette
+	state.commandPalette.focusSearch = true
 	state.commandPalette.search = text.Editor{}
 	if switchSession == 0 {
 		state.restoreConnectPickerQuery()

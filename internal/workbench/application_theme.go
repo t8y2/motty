@@ -14,7 +14,9 @@ type applicationTheme struct {
 	FollowBase   string            `json:"followBase,omitempty"`
 	FollowScheme string            `json:"followScheme,omitempty"`
 	Colors       map[string]string `json:"colors,omitempty"`
-	Opacity      *int              `json:"opacity,omitempty"`
+	// Opacity persists 100 minus interface background transparency so saved
+	// themes keep their appearance across the label change.
+	Opacity *int `json:"opacity,omitempty"`
 }
 
 func (theme applicationTheme) snapshot() *applicationTheme {
@@ -87,7 +89,7 @@ func (theme *applicationTheme) setColor(key string, color gfx.Color) {
 func (state *State) resetApplicationColors() {
 	state.applicationTheme.Colors = nil
 	state.applicationTheme.Opacity = nil
-	state.applicationThemeUI.opacity.Value = 100
+	state.applicationThemeUI.transparency.Value = 0
 	state.refreshApplicationTheme()
 	state.save()
 }

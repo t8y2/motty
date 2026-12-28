@@ -162,13 +162,13 @@ func (state *State) declareRemoteLogs() {
 	}
 	ui.Part("remote-logs")
 	ui.Column().Absolute().Left(frame.X).Top(frame.Y+frame.Height-height).
-		Size(frame.Width, height).Clip().Background(state.wallpaperSurface(p.workspace)).Children(func() {
-		ui.Slot().Height(remoteLogSplitHeight).FillWidth().Background(p.surface).HitWith(hitRemoteLogDivider, m.Title, gfx.HitOptions{SkipFocus: true, Cursor: gfx.PointerCursorResizeVertical}).
+		Size(frame.Width, height).Clip().Background(state.interfaceGroundPassthrough(p.workspace)).Children(func() {
+		ui.Slot().Height(remoteLogSplitHeight).FillWidth().Background(state.interfaceGroundPassthrough(p.surface)).HitWith(hitRemoteLogDivider, m.Title, gfx.HitOptions{SkipFocus: true, Cursor: gfx.PointerCursorResizeVertical}).
 			Draw(func(d *ui.DrawContext) {
 				d.Canvas.Fill(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: d.Rect.Width, Height: 1}, p.line)
 				d.Canvas.Fill(gfx.Rect{X: d.Rect.X + (d.Rect.Width-26)/2, Y: d.Rect.Y + 3, Width: 26, Height: 1}, p.muted)
 			})
-		ui.Row().Height(remoteLogHeaderHeight).PadX(10).Gap(8).Items(ui.Center).Background(p.shell).Children(func() {
+		ui.Row().Height(remoteLogHeaderHeight).PadX(10).Gap(8).Items(ui.Center).Background(state.interfaceGroundPassthrough(p.shell)).Children(func() {
 			ui.Icon(lucideIcons[iconFileClock]).Size(16, 16)
 			ui.Text(m.Title).Weight(gfx.WeightSemibold).Color(p.text).Shrink(0)
 			ui.Text(session.Title).Color(p.muted).Grow(1).Ellipsis()
@@ -267,7 +267,7 @@ func (state *State) declareRemoteLogPaths(session *Session, view *remoteLogView,
 		ui.After(func() { session.clearRemoteLog() })
 	}
 	connected := session.canViewRemoteLogs() && view.cancel != nil && view.snapshot.ready && !view.snapshot.done
-	ui.Column().Width(width).FillHeight().Pad(8).Gap(5).Clip().Background(p.shell).Children(func() {
+	ui.Column().Width(width).FillHeight().Pad(8).Gap(5).Clip().Background(state.interfaceGroundPassthrough(p.shell)).Children(func() {
 		ui.Row().Height(32).Items(ui.Center).Gap(4).Children(func() {
 			ui.Text(m.Paths).Weight(gfx.WeightSemibold).Color(p.text).Grow(1).Ellipsis()
 			if ui.Button(m.Add).Icon(icons.Plus).IconOnly().Secondary().Size(28, 28).Shrink(0).
@@ -371,7 +371,11 @@ func (state *State) declareRemoteLogOutput(session *Session, view *remoteLogView
 			statusHeight = remoteLogStatusHeight + remoteLogRuleHeight
 		}
 		viewportHeight := max(0, bodyHeight-remoteLogToolbarHeight-remoteLogRuleHeight-statusHeight)
-		scroll := ui.Scroll().Grow(1).MinHeight(0).FillWidth().Clip().Background(p.terminal).
+		logGround := p.terminal
+		if state.interfaceOpacityFraction() < 1 {
+			logGround.Alpha = 0
+		}
+		scroll := ui.Scroll().Grow(1).MinHeight(0).FillWidth().Clip().Background(logGround).
 			AlwaysScrollbars().ScrollbarSize(7).ScrollbarIDs(hitRemoteLogBar, gfx.ID{}).
 			ScrollbarLabels(m.Title, "").
 			HitWith(hitRemoteLogOutput, m.Title, gfx.HitOptions{Role: gfx.RoleGroup})

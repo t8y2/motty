@@ -171,11 +171,12 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	add("interface_text_size", m.SettingsTextSize, s.interfaceTextSize, normalizeInterfaceTextSize(p.InterfaceTextSize))
 	add("interface_font", m.SettingsInterfaceFont, cmp.Or(s.uiFont.family, "default"), cmp.Or(p.InterfaceFont, "default"))
 	section = m.SettingsSecWindow
-	opacity := 100
+	transparency := 0
 	if p.ApplicationTheme != nil && p.ApplicationTheme.Opacity != nil {
-		opacity = *p.ApplicationTheme.Opacity
+		transparency = 100 - min(max(*p.ApplicationTheme.Opacity, 0), 100)
 	}
-	add("interface_background_opacity", m.Themes.InterfaceBackgroundOpacity, s.applicationOpacity(), opacity)
+	add("interface_background_transparency", m.Themes.InterfaceBackgroundTransparency, s.applicationTransparency(), transparency)
+	add("interface_background_blur", m.SettingsInterfaceBlur, int(s.interfaceBlur.Value), p.InterfaceBackgroundBlur)
 	add("window_buttons", m.SettingsWindowButtons, s.settingsWindowButtonLabel(s.windowButtons), s.settingsWindowButtonLabel(windowButtonStyleFromString(p.WindowButtons)), aiChoiceLabels(settingsWindowButtonChoices[:], s.settingsWindowButtonLabel))
 	add("terminal_transparency", m.SettingsTransparency, int(s.terminalTransparency.Value), p.TerminalTransparency)
 	add("terminal_blur", m.SettingsTerminalBlur, int(s.terminalBlur.Value), p.TerminalBlur)

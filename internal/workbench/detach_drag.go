@@ -260,7 +260,7 @@ func (state *State) closeModuleDragPreview() {
 // optional muted action hint below it.
 func (state *State) drawModuleDragGhost(canvas *gfx.Canvas, bounds gfx.Rect, icon uint8, title, hint string) {
 	pal := state.pal
-	canvas.RoundedBorder(bounds, radius.item, 1.5, pal.accent, pal.workspace)
+	paintRoundedBorder(canvas, bounds, radius.item, 1.5, pal.accent, pal.workspace)
 	iconSize := float32(15)
 	iconRect := gfx.Rect{X: bounds.X + 10, Y: bounds.Y + (bounds.Height-iconSize)/2, Width: iconSize, Height: iconSize}
 	canvas.DrawIcon(lucideIcons[icon], iconRect, pal.accent)
@@ -324,12 +324,12 @@ func (state *State) drawForeignModuleDrag(d *ui.DrawContext) {
 			}
 			preview := components.DockPreview(area, drag.edge, extent)
 			canvas.Rounded(preview.Inset(gfx.All(2)), cornerPx(6), withAlpha(state.pal.accent, 0.14))
-			canvas.RoundedBorder(preview.Inset(gfx.All(2)), cornerPx(6), 2, state.pal.accent, gfx.Color{})
+			paintRoundedBorder(canvas, preview.Inset(gfx.All(2)), cornerPx(6), 2, state.pal.accent, gfx.Color{})
 		}
 		return
 	}
 	// Tab-hosted modules highlight the top window bar drop strip.
 	bar := gfx.Rect{X: 4, Y: 2, Width: max(state.viewport.Width-8, 0), Height: max(windowBarHeight-4, 24)}
 	canvas.Rounded(bar, cornerPx(6), withAlpha(state.pal.accent, 0.14))
-	canvas.RoundedBorder(bar, cornerPx(6), 2, state.pal.accent, gfx.Color{})
+	paintRoundedBorder(canvas, bar, cornerPx(6), 2, state.pal.accent, gfx.Color{})
 }

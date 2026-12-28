@@ -475,10 +475,193 @@ func (state *State) canSetTerminalTransparency() bool {
 // desktopTransparency is the fraction of the desktop visible through the
 // default terminal background. Auxiliary windows and unsupported hosts stay solid.
 func (state *State) desktopTransparency() float32 {
-	if !state.terminalTransparent() {
+	if !state.terminalTransparent() || !state.terminalPage() {
 		return 0
 	}
 	return state.terminalTransparency.Value / 100
+}
+
+func (state *State) nonFullPageShellRects(size gfx.Size) (workspaceRect, navRect gfx.Rect) {
+	bottomReserve := state.toolbarDockBottomReserve(false)
+	leftReserve := state.toolbarDockSideReserveFor(true, false)
+	navWidth := state.navigationRailWidth()
+	rowHeight := max(size.Height-windowBarHeight-bottomReserve, 0)
+	cardLeft := float32(0)
+	if !state.navigationRailShown() {
+		cardLeft = sectionCardMargin
+	}
+	leftMargin := cardLeft + state.chrome.shellCardAssistant
+	rightMargin := state.chrome.shellCardRight
+	bottomMargin := state.chrome.shellCardBottom
+	workspaceRect = gfx.Rect{
+		X:      leftReserve + navWidth + leftMargin,
+		Y:      windowBarHeight,
+		Width:  max(size.Width-leftReserve-navWidth-leftMargin-rightMargin, 0),
+		Height: max(rowHeight-bottomMargin, 0),
+	}
+	if state.navigationRailShown() {
+		navRect = gfx.Rect{X: leftReserve, Y: windowBarHeight, Width: navWidth, Height: rowHeight}
+	}
+	return workspaceRect, navRect
+}
+
+func (state *State) shellGapRegions(canvas *gfx.Canvas, size gfx.Size) []gfx.Rect {
+	// Start below the window bar (the bar row paints its own ground when the root
+	// is skipped) and subtract only regions that paint their own background, so
+	// the remaining gaps are filled once and no region gets two backgrounds.
+	base := gfx.Rect{X: 0, Y: windowBarHeight, Width: size.Width, Height: max(size.Height-windowBarHeight, 0)}
+	if base.Width <= 0 || base.Height <= 0 {
+		return nil
+	}
+	regions := []gfx.Rect{base}
+	sessionPage := state.terminalPage()
+	for _, left := range []bool{false, true} {
+		if state.toolbarDockSideReserveFor(left, sessionPage) > 0 {
+			regions = subtractShellRect(regions, state.toolbarDockSideBoundsFor(size, left))
+		}
+	}
+	if state.toolbarDockBottomReserve(sessionPage) > 0 {
+		regions = subtractShellRect(regions, state.toolbarDockBottomBounds(size, false))
+	}
+	plan := state.workspaceDockPlan(state.deck.ActiveWorkspace(), size)
+	for panel := sidePanel(0); panel < sidePanelCount; panel++ {
+		if plan.docked(panel) {
+			regions = subtractShellRect(regions, plan.rect(panel))
+		}
+	}
+	// Section-mode assistant cards are tracked by ai.open and sit in aiSection's
+	// card rect rather than workspaceDockPlan; their pal.workspace ground is
+	// painted by declareAISectionPanel, so leave their gap uncovered here only.
+	if section := state.aiSection(size); section.ok && section.card.Width > 0 && section.card.Height > 0 {
+		regions = subtractShellRect(regions, section.card)
+	}
+	if state.chrome.shellFullPage {
+		if header, ok := state.planWorkspaceHeader(canvas, size); ok && header.bounds.Width > 0 {
+			regions = subtractShellRect(regions, header.bounds)
+		}
+		state.refreshWorkspaceViews()
+		frame := state.workspacePixelBounds(size)
+		if len(state.panes) == 0 {
+			// The empty workspace paints pal.workspace over the whole frame.
+			regions = subtractShellRect(regions, frame)
+			return regions
+		}
+		for index := range state.panes {
+			pane := state.panes[index]
+			if pane.Bounds.Width <= 0 || pane.Bounds.Height <= 0 {
+				continue // a tab that is not showing
+			}
+			// Terminal panes paint their bar and terminal ground; non-terminal and
+			// empty panes paint their bar and pal.workspace. Exclude the whole pane
+			// so none of those grounds stack over the shell ground.
+			regions = subtractShellRect(regions, pixelBounds(frame, pane.Bounds))
+		}
+		return regions
+	}
+	workspaceRect, navRect := state.nonFullPageShellRects(size)
+	if workspaceRect.Width > 0 && workspaceRect.Height > 0 {
+		regions = subtractShellRect(regions, workspaceRect)
+	}
+	if navRect.Width > 0 && navRect.Height > 0 {
+		regions = subtractShellRect(regions, navRect)
+	}
+	return regions
+}
+
+func (state *State) shellRoundedCards(size gfx.Size) []struct {
+	rect gfx.Rect
+	rad  float32
+} {
+	type card = struct {
+		rect gfx.Rect
+		rad  float32
+	}
+	cards := make([]card, 0, 2)
+	if state.chrome.shellFullPage {
+		return cards
+	}
+	workspaceRect, _ := state.nonFullPageShellRects(size)
+	if workspaceRect.Width > 0 && workspaceRect.Height > 0 {
+		cards = append(cards, card{rect: workspaceRect, rad: radius.surface})
+	}
+	if section := state.aiSection(size); section.ok && section.card.Width > 0 && section.card.Height > 0 && section.card != workspaceRect {
+		cards = append(cards, card{rect: section.card, rad: radius.surface})
+	}
+	return cards
+}
+
+// shellCornerPocket draws the closed region inside one corner square outside the
+// rounded fill's quarter circle, so shell ground and rounded card fill meet on
+// the exact circle arc without holes or stacked interiors.
+func shellCornerPocket(builder *gfx.PathBuilder, rad, ox, oy, ux, uy float32) {
+	const kappa = 0.5522847498
+	k := kappa * rad
+	mapX := func(x float32) float32 { return ox + ux*x }
+	mapY := func(y float32) float32 { return oy + uy*y }
+	builder.MoveTo(mapX(0), mapY(0))
+	builder.LineTo(mapX(rad), mapY(0))
+	builder.CubicTo(mapX(rad-k), mapY(0), mapX(0), mapY(rad-k), mapX(0), mapY(rad))
+	builder.Close()
+}
+
+func (state *State) paintShellGroundGaps(canvas *gfx.Canvas, size gfx.Size) {
+	ground := state.windowFrameColor()
+	for _, region := range state.shellGapRegions(canvas, size) {
+		canvas.Fill(region, ground)
+	}
+	cards := state.shellRoundedCards(size)
+	if len(cards) == 0 {
+		return
+	}
+	viewBox := gfx.Rect{Width: size.Width, Height: size.Height}
+	var builder gfx.PathBuilder
+	for _, card := range cards {
+		r := card.rect
+		rad := min(card.rad, r.Width/2, r.Height/2)
+		if rad <= 0 {
+			continue
+		}
+		corners := [4][4]float32{
+			{r.X, r.Y, 1, 1},
+			{r.X + r.Width, r.Y, -1, 1},
+			{r.X, r.Y + r.Height, 1, -1},
+			{r.X + r.Width, r.Y + r.Height, -1, -1},
+		}
+		for _, c := range corners {
+			builder.Reset()
+			shellCornerPocket(&builder, rad, c[0], c[1], c[2], c[3])
+			path := builder.Path(size.Width, size.Height)
+			canvas.DrawPath(path, viewBox, gfx.PathStyle{Fill: ground, FillRule: gfx.PathFillNonZero})
+		}
+	}
+}
+
+func subtractShellRect(regions []gfx.Rect, cut gfx.Rect) []gfx.Rect {
+	if cut.Width <= 0 || cut.Height <= 0 {
+		return regions
+	}
+	out := make([]gfx.Rect, 0, len(regions)+3)
+	for _, r := range regions {
+		x0, y0 := max(r.X, cut.X), max(r.Y, cut.Y)
+		x1, y1 := min(r.X+r.Width, cut.X+cut.Width), min(r.Y+r.Height, cut.Y+cut.Height)
+		if x1 <= x0 || y1 <= y0 {
+			out = append(out, r)
+			continue
+		}
+		if y0 > r.Y {
+			out = append(out, gfx.Rect{X: r.X, Y: r.Y, Width: r.Width, Height: y0 - r.Y})
+		}
+		if y1 < r.Y+r.Height {
+			out = append(out, gfx.Rect{X: r.X, Y: y1, Width: r.Width, Height: r.Y + r.Height - y1})
+		}
+		if x0 > r.X {
+			out = append(out, gfx.Rect{X: r.X, Y: y0, Width: x0 - r.X, Height: y1 - y0})
+		}
+		if x1 < r.X+r.Width {
+			out = append(out, gfx.Rect{X: x1, Y: y0, Width: r.X + r.Width - x1, Height: y1 - y0})
+		}
+	}
+	return out
 }
 
 // terminalGround affects only the default fill of the terminal control. The
@@ -512,7 +695,7 @@ func (state *State) paintBackground(canvas *gfx.Canvas, size gfx.Size) bool {
 	}
 	global := state.showsGlobalBackground()
 	area := gfx.Rect{Y: windowBarHeight, Width: size.Width, Height: max(size.Height-windowBarHeight, 0)}
-	if global || state.applicationOpacity() < 100 {
+	if global || state.effectiveInterfaceTransparency() > 0 {
 		area = gfx.Rect{Width: size.Width, Height: size.Height}
 	}
 	if area.Width <= 0 || area.Height <= 0 {

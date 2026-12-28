@@ -895,7 +895,7 @@ func (w *sftpWindow) declareParentRow(side int, width float32) ui.Box {
 	pal, canvas := w.owner.pal, ui.Canvas()
 	disabled := w.upDisabled(side)
 	selected := !disabled && canvas.Focused() == id && w.sideSelection(side).count == 0
-	ink, background := pal.text, w.owner.sftpPaneListBg()
+	ink, background := pal.text, gfx.Color{}
 	switch {
 	case disabled:
 		ink = pal.muted

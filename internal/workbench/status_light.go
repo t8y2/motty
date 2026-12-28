@@ -33,7 +33,7 @@ const (
 func paintLight(canvas *gfx.Canvas, x, y float32, kind lightKind, color, behind gfx.Color) {
 	core := gfx.Rect{X: x - lightCore/2, Y: y - lightCore/2, Width: lightCore, Height: lightCore}
 	if kind == lightIdle {
-		canvas.RoundedBorder(core, lightCore/2, 1.5, color, behind)
+		paintRoundedBorder(canvas, core, lightCore/2, 1.5, color, behind)
 		return
 	}
 	if kind != lightBusy {

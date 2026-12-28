@@ -8,14 +8,14 @@ import (
 
 var applicationThemeHits = tree.Feature("application-theme")
 
-var hitApplicationOpacity = tree.ID(applicationThemeHits, "opacity")
+var hitApplicationTransparency = tree.ID(applicationThemeHits, "transparency")
 
 type applicationThemeControls struct {
-	mode     appearanceMode
-	pickers  [len(applicationColors)]ui.ColorPickerState
-	values   [len(applicationColors)]gfx.Color
-	opacity  ui.SliderState
-	advanced bool
+	mode         appearanceMode
+	pickers      [len(applicationColors)]ui.ColorPickerState
+	values       [len(applicationColors)]gfx.Color
+	transparency ui.SliderState
+	advanced     bool
 }
 
 func (state *State) paintApplicationThemeSettings(page *settingsPage) {
@@ -58,10 +58,13 @@ func (state *State) paintApplicationColor(page *settingsPage, index int) {
 	}
 	if !picker.Open() {
 		*target = *token.color(state.pal)
+		target.Alpha = 1
 	}
 	shown := *target
+	shown.Alpha = 1
 	if draft, ok := picker.Draft(); ok {
 		shown = draft
+		shown.Alpha = 1
 	}
 	hex := applicationColorHex(shown)
 	page.lineFor(id, label, "", 132, func() {

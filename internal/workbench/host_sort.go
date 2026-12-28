@@ -421,7 +421,7 @@ func (state *State) paintHostSortDrag(canvas *gfx.Canvas, viewport gfx.Rect) {
 	y := min(max(point.Y-height/2, viewport.Y), max(viewport.Y+viewport.Height-height, viewport.Y))
 	ghost := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	canvas.Elevate(ghost, radius.control, gfx.ShadowMD)
-	canvas.RoundedBorder(ghost, radius.control, 1, pal.accent, withAlpha(pal.surfaceSoft, 0.97))
+	paintRoundedBorder(canvas, ghost, radius.control, 1, pal.accent, withAlpha(pal.surfaceSoft, 0.97))
 	line := gfx.Rect{X: ghost.X + 12, Y: ghost.Y, Width: max(ghost.Width-24, 0), Height: ghost.Height}
 	// Center the text as the card does: the title alone, or the title and the
 	// connection line as one 42-pixel column, so the ghost's lines sit in its

@@ -532,9 +532,9 @@ func (state *State) paintWorkspaceLibraryRow(canvas *gfx.Canvas, bounds gfx.Rect
 	case expanded:
 		border = pal.windowStroke
 	}
-	canvas.RoundedBorder(bounds, radius.control, 1, border, background)
+	paintRoundedBorder(canvas, bounds, radius.control, 1, border, background)
 	if focused {
-		canvas.RoundedBorder(bounds, radius.control, 1.5, pal.focus, background)
+		paintRoundedBorder(canvas, bounds, radius.control, 1.5, pal.focus, background)
 	}
 
 	hostLabels := make([]string, 0, len(template.HostIDs))

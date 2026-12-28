@@ -108,8 +108,8 @@ func monitorLabel(c *gfx.Canvas, text string, b gfx.Rect, size float32, color gf
 	c.Label(elide(c, text, size, weight, b.Width), b, gfx.TextStyle{Size: size, Color: color, Weight: weight})
 }
 
-// paintMonitorSurface paints the monitor's background, header band and footer
-// band under its page controls.
+// paintMonitorSurface paints the monitor's single background ground and header
+// divider line under its page controls; bands share that ground.
 func (state *State) paintMonitorSurface(canvas *gfx.Canvas, b gfx.Rect) {
 	state.paintMonitorSurfaceWithHeader(canvas, b, true)
 }
@@ -123,14 +123,10 @@ func (state *State) paintMonitorSurfaceWithBackground(canvas *gfx.Canvas, b gfx.
 		return
 	}
 	canvas.Fill(b, background)
+	// Header and footer stand on the panel ground above; painting their fills
+	// again would double interface transparency alpha and undo wallpaper fade.
 	if showHeader {
-		canvas.Fill(gfx.Rect{X: b.X, Y: b.Y, Width: b.Width, Height: infoBarHeight}, state.pal.workspace)
 		canvas.Fill(gfx.Rect{X: b.X, Y: b.Y + infoBarHeight - 1, Width: b.Width, Height: 1}, state.pal.line)
-	}
-	if monitorShowsBody(state.contextSession()) {
-		// The footer band is the sections' freshness line. A panel with nothing
-		// to report has no footer, as the hand-painted one returned before it.
-		canvas.Fill(gfx.Rect{X: b.X, Y: b.Y + b.Height - 24, Width: b.Width, Height: 24}, state.monitorColors().background)
 	}
 }
 
@@ -451,7 +447,7 @@ func (state *State) declareMonitorProcessCard(p *monitorView) {
 	// thing on the page.
 	card := ui.Column().FillWidth().Height(monitorProcessHeight(p)).
 		MarginSides(0, monitorInset, 0, monitorInset).
-		Background(colors.surface).Radius(cornerPx(10)).Border(1, colors.border)
+		Background(state.monitorBlockGround(colors.surface)).Radius(cornerPx(10)).Border(1, colors.border)
 	card.Children(func() {
 		ui.Slot().FillWidth().Height(32).Draw(func(d *ui.DrawContext) {
 			state.paintMonitorProcessHeader(d.Canvas, p, d.Rect)

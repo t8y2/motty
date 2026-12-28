@@ -133,7 +133,7 @@ func (edit *sftpInlineRename) paint(d *ui.DrawContext, label string) {
 	look := components.TextEntryRecipe(*d.Theme, gfx.State{
 		Focused: snapshot.Focused, Invalid: snapshot.Invalid, Hovered: canvas.Hovered() == snapshot.ID,
 	})
-	canvas.RoundedBorder(bounds, look.Radius, look.BorderWidth, look.Border, look.Fill)
+	paintRoundedBorder(canvas, bounds, look.Radius, look.BorderWidth, look.Border, look.Fill)
 	viewport := bounds.Inset(gfx.Insets{Left: sftpRenameInset, Right: sftpRenameInset})
 	if viewport.Width <= 0 {
 		return
