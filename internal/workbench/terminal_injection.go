@@ -965,16 +965,21 @@ func (state *State) beginInjection(session *Session) {
 		// screen row the prompt is on, which the startup output has moved.
 		injection.probe.line = sshconn.PowerShellActivation(injection.token, injection.directory, t.screen.Cursor().Y)
 	}
+	// Typed directly: this is not the user's input and must not be recorded,
+	// predicted or queued behind itself. The activation line is short enough
+	// for the pty's canonical input buffer.
+	if !t.shell.Write([]byte(injection.probe.line)) {
+		// Nothing was queued, so no late activation can need the upload.
+		state.failInjection(session)
+		return
+	}
 	injection.marker = sshconn.IntegrationReadyMarker(injection.token)
 	injection.echoTag = sshconn.IntegrationEchoTag(injection.token)
 	injection.phase = injectionSuppressing
 	injection.started = state.now()
 	injection.rejectedShell = shellkind.Unknown
 	injection.buf = injection.buf[:0]
-	// Typed directly: this is not the user's input and must not be recorded,
-	// predicted or queued behind itself. The activation line is short enough
-	// for the pty's canonical input buffer.
-	if t.shell.Write([]byte(injection.probe.line)) && injection.subshellActive {
+	if injection.subshellActive {
 		// Even a late activation can leave two shells using the same token.
 		injection.sharedToken = true
 	}
@@ -1136,11 +1141,12 @@ var awaitsReplyPrompt = regexp.MustCompile(`(?i)\[(?:y/n|n/y|yes/no)\]|\((?:y/n|
 // last character as `$`, `#`, `%`, `>` or a theme symbol, never a bare `:`/`?`,
 // so the question shapes below do not catch it.
 func shellAwaitsAnswer(row string) bool {
-	line := strings.TrimRight(row, " \t")
+	line := strings.TrimSpace(row)
 	if line == "" {
 		return false
 	}
-	if cmdhistory.ProgramPrompt(line) || awaitsReplyPrompt.MatchString(line) {
+	if menuPrompt.MatchString(line) || assetPrompt.MatchString(line) ||
+		cmdhistory.ProgramPrompt(line) || awaitsReplyPrompt.MatchString(line) {
 		return true
 	}
 	if strings.HasSuffix(line, ":") || strings.HasSuffix(line, "?") ||

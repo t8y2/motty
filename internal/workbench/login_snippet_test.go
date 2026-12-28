@@ -110,13 +110,17 @@ func (timedUpload) PtyShellIntegration(string, string) (string, bool) { return "
 func TestUnusedIntegrationUploadIsRemoved(t *testing.T) {
 	const menu, prompt = "(1) production\r\n(2) staging\r\nSelect [1]:", "user@host:~$ "
 	for _, tc := range []struct {
-		name, screen string
-		delay        time.Duration
-		answer, end  bool
-		typed        string
-		removed      bool
+		name, screen        string
+		delay               time.Duration
+		answer, end, refuse bool
+		typed               string
+		removed             bool
 	}{
 		{name: "menu", screen: menu, removed: true},
+		{name: "gateway menu", screen: " [Host]> ", removed: true},
+		{name: "asset selection", screen: "Please choose a target host> ", removed: true},
+		{name: "gateway answered during upload", screen: "[Host]> ", delay: 3 * time.Second, answer: true, typed: "2", removed: true},
+		{name: "activation refused", screen: prompt, refuse: true, removed: true},
 		{name: "menu answered during the upload", screen: menu, delay: 3 * time.Second, answer: true, typed: "2", removed: true},
 		{name: "menu, upload past its deadline", screen: menu, delay: 10 * time.Second, removed: true},
 		{name: "shell ended during the upload", screen: prompt, delay: 3 * time.Second, end: true, removed: true},
@@ -124,6 +128,7 @@ func TestUnusedIntegrationUploadIsRemoved(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state, _, conn, shell := liveSession(t)
+			shell.refuse = tc.refuse
 			session := &state.sessions[0]
 			session.conn = timedUpload{slowIntegrationUpload{conn}, tc.delay}
 			session.term.integrated = true
@@ -140,10 +145,13 @@ func TestUnusedIntegrationUploadIsRemoved(t *testing.T) {
 				if tc.end {
 					session.term.resetFolderSync()
 				}
-				for range 24 {
+				for tick := range 24 {
 					time.Sleep(500 * time.Millisecond)
 					synctest.Wait()
 					state.advanceInjection(session, state.now())
+					if inj := &session.term.injection; tc.refuse && tick == 0 && (inj.phase != injectionFailed || len(inj.echoTag) != 0) {
+						t.Errorf("refused activation waiting for echo: phase %v, tag %q", inj.phase, inj.echoTag)
+					}
 					if session.term.injection.phase == injectionSuppressing {
 						state.applyInjection(session, session.term.injection.marker)
 					}
