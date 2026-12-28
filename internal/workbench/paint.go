@@ -1097,9 +1097,11 @@ func (state *State) declareShell() {
 			workspace.Children(func() { state.declareCatalogSection() })
 			chrome.workspaceSlot = workspace
 		})
-		// Continue the workspace's top edge across the navigation rail.
-		// Overlay that pixel so the title bar and drag region keep their size.
-		ui.Divider().Absolute().Left(0).Top(windowBarHeight).FillWidth().Background(pal.line)
+		// Only Settings extends the workspace edge across the navigation rail.
+		// Overlay it so the title bar and drag region keep their size.
+		if state.activeSection == sectionSettings {
+			ui.Divider().Absolute().Left(0).Top(windowBarHeight).FillWidth().Background(pal.line)
+		}
 	})
 	if chrome.shellFullPage {
 		if state.terminalPage() {
