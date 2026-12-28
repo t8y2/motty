@@ -161,7 +161,7 @@ func (state *State) clickDeleteRuleDialog(id gfx.ID) {
 
 func (state *State) deleteSelectedRules(ask ruleDelete) {
 	previousAutofill, previousHighlights := state.autofillRules.rules, state.highlighting.rules
-	previousSaved := state.lastSaved
+	previousSaved := *state.lastSaved()
 	var changes []vault.Change
 	if len(ask.selectedAutofill) > 0 {
 		state.autofillRules.rules = slices.DeleteFunc(slices.Clone(previousAutofill), func(rule *autofill.Rule) bool {
@@ -218,7 +218,7 @@ func (state *State) deleteSelectedRules(ask ruleDelete) {
 	}
 	clear(state.ruleManager.selected)
 	shared := len(previousAutofill) != len(state.autofillRules.rules) || len(previousHighlights) != len(state.highlighting.rules)
-	state.configurationSaved(changedSavedFields(previousSaved, state.lastSaved), shared, true)
+	state.configurationSaved(changedSavedFields(previousSaved, *state.lastSaved()), shared, true)
 	state.sshSyncFlush()
 }
 

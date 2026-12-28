@@ -27,7 +27,7 @@ func TestSyncAccountIsStoredAsInstallationRecord(t *testing.T) {
 		t.Fatalf("save status = %q", state.status)
 	}
 
-	records, err := state.config.Records()
+	records, err := state.store().Records()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestSyncAccountIsStoredAsInstallationRecord(t *testing.T) {
 		t.Fatalf("installation records = %v, want sync and sync_excluded", found)
 	}
 
-	_, local, err := state.config.Load()
+	_, local, err := state.store().Load()
 	if err != nil {
 		t.Fatal(err)
 	}

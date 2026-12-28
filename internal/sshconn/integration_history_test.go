@@ -75,7 +75,9 @@ func TestBashIntegrationLeavesHistoryUntouched(t *testing.T) {
 					if err := os.WriteFile(rcFile, []byte(rc), 0o600); err != nil {
 						t.Fatal(err)
 					}
-					dump := filepath.Join(dir, "history.txt")
+					// The history command records itself. Keep TMPDIR (which may
+					// contain "motty-") out of the history we check below.
+					const dump = "history.txt"
 					line := strings.TrimSuffix(tc.line(dir), "\n")
 					input := line + "\necho after\nhistory > " + shellQuote(dump) + "\nexit\n"
 					cmd := exec.Command(bash, "--noprofile", "--rcfile", rcFile, "-i")
@@ -88,7 +90,7 @@ func TestBashIntegrationLeavesHistoryUntouched(t *testing.T) {
 					if err := cmd.Run(); err != nil {
 						t.Fatalf("bash failed: %v\nstderr: %s", err, stderr.String())
 					}
-					dumpBytes, err := os.ReadFile(dump)
+					dumpBytes, err := os.ReadFile(filepath.Join(dir, dump))
 					if err != nil {
 						t.Fatalf("reading history output: %v\nstderr: %s", err, stderr.String())
 					}
@@ -165,7 +167,7 @@ func TestBashIntegrationPreservesUnflushedHistory(t *testing.T) {
 				if err := os.WriteFile(rc, []byte(config), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				dump := filepath.Join(dir, "history.txt")
+				const dump = "history.txt"
 				input := "echo pending\n" + strings.TrimSuffix(tc.line(dir), "\n") + "\nhistory -a\necho after\nhistory > " + shellQuote(dump) + "\nexit\n"
 				cmd := exec.Command(bash, "--noprofile", "--rcfile", rc, "-i")
 				cmd.Dir, cmd.Stdin, cmd.Stdout = dir, strings.NewReader(input), io.Discard

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -15,14 +17,19 @@ import (
 	"motty/internal/update"
 )
 
-// Updater replaces the running program with a release. selfupdate.Updater is
-// the real one; the window needs only this, so a test can stand in for it.
+// Updater replaces the running program with a release, or downloads the
+// package for a user who has to install it. selfupdate.Updater is the real
+// one; the window needs only this, so a test can stand in for it.
 type Updater interface {
 	// Support says whether this installation can update itself, and if not why.
 	Support() selfupdate.Reason
 	Package() update.Package
 	// Prepare downloads the release's package and checks it; it changes nothing.
 	Prepare(ctx context.Context, client *http.Client, release update.Release, progress func(selfupdate.Progress), phase func(selfupdate.Phase)) (selfupdate.Staged, error)
+	// Download downloads the release's package and checks it, returning the
+	// verified file for an installation that cannot replace itself. It changes
+	// nothing.
+	Download(ctx context.Context, client *http.Client, release update.Release, progress func(selfupdate.Progress), phase func(selfupdate.Phase)) (string, error)
 	// Launch stages the release and starts the helper that replaces the program
 	// once this process has quit. It copies the new application and checks its
 	// signature, so it must run off the window's thread; quit is called when the
@@ -32,26 +39,44 @@ type Updater interface {
 	TakeFailure() string
 }
 
-type installPhase uint8
+type updatePhase uint8
 
 const (
-	installDownloading installPhase = iota
-	// installVerifying covers the checks and the work that turns the download
+	updateIdle updatePhase = iota
+	// updateDownloading is a background download receiving the package.
+	updateDownloading
+	// updateVerifying covers the checks and the work that turns the download
 	// into an application: applying a delta patch, or unpacking and checking
-	// the archive.
-	installVerifying
-	// installInstalling is the step that copies the new application beside the
+	// the archive. A package kept for the user is checked and copied to the
+	// destination they chose in the same step.
+	updateVerifying
+	// updateInstalling is the step that copies the new application beside the
 	// installation and starts the helper replacing it. Nothing after this can
 	// be cancelled: the helper is about to run.
-	installInstalling
-	installRestarting
-	installFailed
+	updateInstalling
+	updateRestarting
+	// updateReady is a checked update staged in the updater's directory, ready
+	// to be installed and restarted on the user's word.
+	updateReady
+	// updateSaved is the end of a download-only attempt: the package is saved at
+	// the destination the user chose.
+	updateSaved
+	updateFailed
 )
 
-// updateInstall is one attempt to install the offered release.
-type updateInstall struct {
-	phase    installPhase
-	progress selfupdate.Progress
+// updateRun is the process's update download and installation. Windows of one
+// process share it through their Group; a standalone window owns one of its
+// own. A download keeps running while the user works in any window, and a
+// finished one can be installed from whichever window is open.
+type updateRun struct {
+	version string
+	// download is true when the package is only saved; otherwise the attempt
+	// prepares an installation.
+	download    bool
+	destination string // where a download-only attempt saves the package
+	staged      selfupdate.Staged
+	phase       updatePhase
+	progress    selfupdate.Progress
 	// failure is what to show the user: the system's refusal is explained
 	// rather than quoted, since the same sentence covers a missing ticket and
 	// a machine that cannot reach Apple.
@@ -60,7 +85,13 @@ type updateInstall struct {
 	cancel  context.CancelFunc
 	// serial tells an answer from a cancelled attempt from the current one.
 	serial int
-	text   struct {
+	// auto is true when the automatic-download setting started this attempt;
+	// its failures stay quiet and leave the usual update controls in place.
+	auto bool
+	// autoTried remembers the version automatic download last attempted, so a
+	// failed automatic attempt is not repeated by every hourly check.
+	autoTried string
+	text      struct {
 		done, size int64
 		line       string
 	}
@@ -68,17 +99,133 @@ type updateInstall struct {
 
 var (
 	hitUpdateInstall             = tree.ID(launchHits, "update-install")
+	hitUpdateCancelDownload      = tree.ID(launchHits, "update-cancel-download")
+	hitUpdateReveal              = tree.ID(launchHits, "update-reveal")
 	hitUpdateProgressDimiss      = tree.ID(launchHits, "update-progress-dismiss")
 	hitUpdateProgressCancel      = tree.ID(launchHits, "update-progress-cancel")
 	hitUpdateProgressDirectRetry = tree.ID(launchHits, "update-progress-direct-retry")
 	hitUpdateProgressPage        = tree.ID(launchHits, "update-progress-page")
 )
 
+// currentUpdateRun is the run shared by this process, or this window's own
+// when it has no Group.
+func (state *State) currentUpdateRun() *updateRun {
+	if state.update.run == nil {
+		state.update.run = &updateRun{}
+	}
+	return state.update.run
+}
+
+// updateWindows lists the open windows whose state shares this update run.
+func (state *State) updateWindows() []*State {
+	if state.options.Group != nil {
+		return state.options.Group.updateWindows()
+	}
+	return []*State{state}
+}
+
+// dismissUpdateFailureDialogs closes a failure dialog left in any window when
+// the failed attempt is forgotten or replaced, and forgets any waiting offer.
+func (state *State) dismissUpdateFailureDialogs() {
+	for _, member := range state.updateWindows() {
+		if member.modal == modalUpdateProgress {
+			member.modal = modalNone
+		}
+		member.update.failureOffer = false
+	}
+}
+
+// dismissUpdateDownloadNotice takes down the "downloading" notice once the
+// background download has finished, failed or been cancelled in any window.
+func (state *State) dismissUpdateDownloadNotice(version string) {
+	if version == "" {
+		return
+	}
+	title := fmt.Sprintf(state.messages.Tools.UpdateDownloadingTitleFmt, version)
+	for _, member := range state.updateWindows() {
+		member.fileNotices.dismissTitle(title)
+	}
+}
+
+// reset clears the run but keeps its serial (so late answers are forgotten) and
+// the version automatic download already tried.
+func (state *State) clearUpdateRun() {
+	run := state.currentUpdateRun()
+	version := run.version
+	if run.phase == updateFailed {
+		state.dismissUpdateFailureDialogs()
+	}
+	if run.cancel != nil {
+		run.cancel()
+		run.cancel = nil
+	}
+	run.serial++
+	*run = updateRun{serial: run.serial, autoTried: run.autoTried}
+	state.dismissUpdateDownloadNotice(version)
+	state.update.failureOffer = false
+	state.invalidateOtherUpdateWindows()
+}
+
+func (run *updateRun) busy() bool {
+	return run.phase == updateDownloading || run.phase == updateVerifying
+}
+
+// covers reports whether the run holds this version's download or its result,
+// so a second window's check does not announce what is already being handled.
+func (run *updateRun) covers(version string) bool {
+	if run == nil || run.version != version {
+		return false
+	}
+	switch run.phase {
+	case updateDownloading, updateVerifying, updateReady, updateSaved:
+		return true
+	}
+	return false
+}
+
+// progressLine is the amount downloaded, cached until the next report so the
+// paint path does not format every frame.
+func (run *updateRun) progressLine() string {
+	progress := run.progress
+	if progress.Done == 0 && progress.Size == 0 {
+		return ""
+	}
+	if run.text.done != progress.Done || run.text.size != progress.Size {
+		run.text.done, run.text.size = progress.Done, progress.Size
+		run.text.line = formatBytes(progress.Done)
+		if progress.Size > 0 {
+			run.text.line += " / " + formatBytes(progress.Size)
+		}
+	}
+	return run.text.line
+}
+
+// supportsInPlaceUpdate reports whether this installation can replace itself,
+// regardless of whether a newer release has been found yet.
+func (state *State) supportsInPlaceUpdate() bool {
+	return state.options.Updater != nil && state.options.Quit != nil &&
+		state.options.Updater.Support() == selfupdate.ReasonNone
+}
+
 // canInstallUpdate reports whether the offered release can replace this program.
 func (state *State) canInstallUpdate() bool {
-	return state.update.available && state.options.Updater != nil && state.options.Quit != nil &&
-		state.update.release.Asset.Has() && state.update.release.Asset.Signed() &&
-		state.options.Updater.Support() == selfupdate.ReasonNone
+	return state.update.available && state.supportsInPlaceUpdate() &&
+		state.update.release.Asset.Has() && state.update.release.Asset.Signed()
+}
+
+// canDownloadUpdate reports whether the offered release has a signed package
+// this build can fetch inside the app. Every installation that cannot replace
+// itself is covered, except an AppImage: the package the feed names for Linux
+// is the tar.gz archive, not the AppImage file the running copy needs, so that
+// one keeps the release page.
+func (state *State) canDownloadUpdate() bool {
+	if !state.update.available || state.options.Updater == nil {
+		return false
+	}
+	if state.options.Updater.Support() == selfupdate.ReasonAppImage {
+		return false
+	}
+	return state.update.release.Asset.Has() && state.update.release.Asset.Signed()
 }
 
 // whyNoInstall says in words why the offered release has to be downloaded by
@@ -115,8 +262,37 @@ func (state *State) whyNoInstall() string {
 	return ""
 }
 
-// askInstall starts the installation, after asking when sessions would be lost.
+// maybeAutoDownloadUpdate starts a background download after a check found an
+// update, or when the setting was just turned on. It returns true when this
+// call started one.
+func (state *State) maybeAutoDownloadUpdate() bool {
+	if !state.updateAutoDownload || !state.update.available || !state.canInstallUpdate() {
+		return false
+	}
+	run := state.currentUpdateRun()
+	version := state.update.release.Version
+	if version == state.update.skipped || run.autoTried == version {
+		return false
+	}
+	if run.version == version {
+		switch run.phase {
+		case updateDownloading, updateVerifying, updateReady, updateSaved, updateInstalling, updateRestarting, updateFailed:
+			return false
+		}
+	}
+	run.autoTried = version
+	state.startUpdateDownload(false, "", true)
+	return true
+}
+
+// askInstall asks before restarting when sessions would be lost, and installs
+// the already downloaded update. Downloading no longer asks: the warning belongs
+// to the restart it actually causes.
 func (state *State) askInstall() {
+	run := state.currentUpdateRun()
+	if run.phase != updateReady || !state.supportsInPlaceUpdate() {
+		return
+	}
 	count := state.liveSessionCount()
 	if state.options.Group != nil {
 		count = state.options.Group.liveSessionCount()
@@ -126,6 +302,7 @@ func (state *State) askInstall() {
 		return
 	}
 	m := state.messages.Tools
+	returnTo := state.modal
 	state.openForm(formDialog{
 		title: m.UpdateConfirmTitle, description: fmt.Sprintf(m.UpdateConfirmDescriptionFmt, count),
 		submit: m.UpdateConfirmSubmit, danger: true,
@@ -133,156 +310,426 @@ func (state *State) askInstall() {
 			state.startInstall()
 			return ""
 		},
-		cancel: func(state *State) { state.modal = modalUpdate },
+		cancel: func(state *State) { state.modal = returnTo },
 	})
 }
 
-// startInstall downloads and checks the release on a goroutine, then hands it to
-// the installer, which replaces the application once this process quits.
-// Everything the goroutine reports goes through aiPost, so the state is only
-// touched on the window's thread.
+// startInstall hands the staged release to the installer, which replaces the
+// application once this process quits. Nothing here downloads again.
 func (state *State) startInstall() {
-	install := &state.update.install
-	serial := install.serial + 1
-	*install = updateInstall{serial: serial}
-	ctx, cancel := context.WithCancel(context.Background())
-	install.cancel = cancel
-	state.modal = modalUpdateProgress
-	release, updater := state.update.release, state.options.Updater
-	var client *http.Client
-	if state.update.direct {
-		client = netclient.DirectClient(0)
+	run := state.currentUpdateRun()
+	if run.phase != updateReady || !state.supportsInPlaceUpdate() {
+		return
 	}
-	go func() {
-		staged, err := updater.Prepare(ctx, client, release,
-			func(progress selfupdate.Progress) {
-				state.aiPost(func(state *State) {
-					if install := &state.update.install; install.serial == serial {
-						install.progress = progress
-					}
-				})
-			},
-			func(phase selfupdate.Phase) {
-				state.aiPost(func(state *State) {
-					if install := &state.update.install; install.serial == serial && install.phase != installFailed {
-						install.phase = installDownloading
-						if phase == selfupdate.PhaseVerifying {
-							install.phase = installVerifying
-						}
-					}
-				})
-			})
-		if err == nil && ctx.Err() == nil {
-			state.aiPost(func(state *State) { state.installStaged(serial, staged) })
-			return
-		}
-		state.aiPost(func(state *State) { state.finishInstall(serial, err) })
-	}()
-}
-
-// installStaged starts the installer on its own goroutine, so the window keeps
-// drawing the step instead of freezing on the last frame, and so the reported
-// step is the one actually running. It runs on the window's thread, which is
-// also where a cancel would arrive: a cancel that lost the race is impossible
-// once this returns, because the dialog stops offering one.
-func (state *State) installStaged(serial int, staged selfupdate.Staged) {
-	install := &state.update.install
-	if install.serial != serial || install.cancel == nil || install.phase == installFailed {
-		return // cancelled while the release was being prepared
-	}
-	install.phase = installInstalling
 	updater := state.options.Updater
+	staged := run.staged
+	run.serial++
+	serial := run.serial
+	run.phase = updateInstalling
+	run.download = false
+	run.destination = ""
+	run.progress = selfupdate.Progress{}
+	run.err, run.failure = nil, ""
+	run.cancel = nil
+	state.update.failureOffer = false
+	state.modal = modalUpdateProgress
+	state.invalidateOtherUpdateWindows()
 	go func() {
 		// The installer asks for the application to quit once the helper that
 		// replaces it is running. The quit is finishInstall's, on the window's
 		// thread, and Launch returns right after the helper starts, so the
 		// application still quits right after that request.
 		err := updater.Launch(staged, func() {})
-		state.aiPost(func(state *State) { state.finishInstall(serial, err) })
+		state.postUpdate(func(target *State) { target.finishInstall(serial, err) })
 	}()
 }
 
-// finishInstall ends an attempt that has installed nothing yet, or one whose
-// installer has finished: it saves the state and quits so the replacement can
-// run.
-func (state *State) finishInstall(serial int, err error) {
-	install := &state.update.install
-	if install.serial != serial || install.cancel == nil {
-		return // cancelled, or the window went away
+func updateFailureText(state *State, err error) string {
+	failure := strings.TrimPrefix(err.Error(), "selfupdate: ")
+	if errors.Is(err, selfupdate.ErrNotAccepted) {
+		failure = state.messages.Tools.UpdateBlockedBySystem
+	} else if errors.Is(err, update.ErrInterrupted) {
+		failure = state.messages.Tools.UpdateDownloadInterrupted
 	}
-	install.cancel()
-	install.cancel = nil
-	if errors.Is(err, context.Canceled) {
+	return failure
+}
+
+// finishInstall ends an installation attempt: success saves and quits so the
+// replacement can run; failure stays in the modal with the system's answer.
+func (state *State) finishInstall(serial int, err error) {
+	run := state.currentUpdateRun()
+	if run.serial != serial || run.phase != updateInstalling {
 		return
 	}
 	if err != nil {
-		install.phase, install.err = installFailed, err
-		install.failure = strings.TrimPrefix(err.Error(), "selfupdate: ")
-		if errors.Is(err, selfupdate.ErrNotAccepted) {
-			install.failure = state.messages.Tools.UpdateBlockedBySystem
-		} else if errors.Is(err, update.ErrInterrupted) {
-			install.failure = state.messages.Tools.UpdateDownloadInterrupted
+		run.phase, run.err = updateFailed, err
+		run.failure = updateFailureText(state, err)
+		run.cancel = nil
+		state.invalidateOtherUpdateWindows()
+		if state.modal != modalUpdateProgress {
+			if state.modal == modalNone {
+				state.modal = modalUpdateProgress
+			} else {
+				state.update.failureOffer = true
+			}
 		}
 		return
 	}
-	install.phase = installRestarting
+	run.phase = updateRestarting
+	run.cancel = nil
+	state.invalidateOtherUpdateWindows()
 	state.save()
 	state.options.Quit()
 }
 
-// cancelInstall stops a download and closes its dialog.
-func (state *State) cancelInstall() {
-	install := &state.update.install
-	if install.cancel != nil {
-		install.cancel()
-		install.cancel = nil
+// askDownloadUpdate asks where to keep the update package and downloads it
+// there in the background. Cancelling the save dialog leaves the update dialog
+// where it was.
+func (state *State) askDownloadUpdate() {
+	m := state.messages.Tools
+	name := state.update.release.Asset.FileName()
+	path, err := state.options.SaveFile(app.SaveFileOptions{
+		Title:            m.GeneralUpdateDownload,
+		SuggestedName:    name,
+		DefaultExtension: strings.TrimPrefix(filepath.Ext(name), "."),
+	})
+	if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
+		return
 	}
-	install.serial++
+	if err != nil {
+		state.showFileSaveFailure(m.GeneralUpdateDownload, err)
+		return
+	}
+	state.startUpdateDownload(true, path, false)
 	state.closeModal()
 	state.showNextPrompt()
 }
 
-func (state *State) clickUpdateProgress(id gfx.ID) {
-	install := &state.update.install
-	switch id {
-	case hitUpdateProgressCancel:
-		if install.phase == installFailed {
-			state.closeModal()
-			state.showNextPrompt()
-		} else if install.phase != installRestarting && install.phase != installInstalling {
-			state.cancelInstall()
+// startUpdateDownload starts a download on a goroutine without taking the
+// window: the user keeps working, the update dialog and settings page show its
+// progress, and a finished one is offered for install. Everything the goroutine
+// reports goes through postUpdate, so the shared state is only touched on the
+// window's thread.
+func (state *State) startUpdateDownload(download bool, destination string, auto bool) {
+	if !state.update.available || state.options.Updater == nil {
+		return
+	}
+	if download {
+		if !state.canDownloadUpdate() || destination == "" {
+			return
 		}
-	case hitUpdateProgressDimiss:
-		if install.phase == installFailed {
-			state.closeModal()
-			state.showNextPrompt()
+	} else if !state.canInstallUpdate() {
+		return
+	}
+	run := state.currentUpdateRun()
+	version := state.update.release.Version
+	switch run.phase {
+	case updateDownloading, updateVerifying:
+		if run.version == version && run.download == download && (!download || run.destination == destination) {
+			return
+		}
+	case updateReady:
+		if run.version == version && !download {
+			return
+		}
+	case updateSaved:
+		if run.version == version && download && run.destination == destination {
+			return
+		}
+	case updateInstalling, updateRestarting:
+		return
+	}
+	if run.phase == updateFailed {
+		state.dismissUpdateFailureDialogs()
+	}
+	if run.cancel != nil {
+		run.cancel()
+		run.cancel = nil
+	}
+	serial := run.serial + 1
+	autoTried := run.autoTried
+	if auto {
+		autoTried = version
+	}
+	*run = updateRun{
+		version: version, download: download, destination: destination, auto: auto,
+		phase: updateDownloading, serial: serial, autoTried: autoTried,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	run.cancel = cancel
+	release, updater := state.update.release, state.options.Updater
+	var client *http.Client
+	if state.update.direct {
+		client = netclient.DirectClient(0)
+	}
+	if !auto {
+		state.fileNotices.show(fmt.Sprintf(state.messages.Tools.UpdateDownloadingTitleFmt, version), "", components.ToastInfo)
+	}
+	state.invalidateOtherUpdateWindows()
+	report := func(progress selfupdate.Progress) {
+		state.postUpdate(func(target *State) {
+			shared := target.currentUpdateRun()
+			if shared.serial == serial {
+				shared.progress = progress
+				target.invalidateOtherUpdateWindows()
+			}
+		})
+	}
+	phases := func(phase selfupdate.Phase) {
+		state.postUpdate(func(target *State) {
+			shared := target.currentUpdateRun()
+			if shared.serial == serial && shared.phase != updateFailed {
+				shared.phase = updateDownloading
+				if phase == selfupdate.PhaseVerifying {
+					shared.phase = updateVerifying
+				}
+				target.invalidateOtherUpdateWindows()
+			}
+		})
+	}
+	go func() {
+		var err error
+		if download {
+			var path string
+			if path, err = updater.Download(ctx, client, release, report, phases); err == nil {
+				if ctx.Err() != nil {
+					return
+				}
+				err = selfupdate.SavePackage(path, destination)
+			}
+		} else {
+			var staged selfupdate.Staged
+			if staged, err = updater.Prepare(ctx, client, release, report, phases); err == nil {
+				if ctx.Err() != nil {
+					return
+				}
+				state.postUpdate(func(target *State) { target.finishUpdateDownload(serial, staged, nil) })
+				return
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		state.postUpdate(func(target *State) { target.finishUpdateDownload(serial, selfupdate.Staged{}, err) })
+	}()
+}
+
+// finishUpdateDownload records a finished background download. An automatic
+// failure stays quiet; one the user asked for shows the failure dialog with its
+// retry and release-page choices. A finished download announces what is ready,
+// while the update controls keep the lasting place to find it again.
+func (state *State) finishUpdateDownload(serial int, staged selfupdate.Staged, err error) {
+	run := state.currentUpdateRun()
+	if run.serial != serial || !run.busy() {
+		return
+	}
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	if run.cancel != nil {
+		run.cancel()
+		run.cancel = nil
+	}
+	version, download, destination, auto := run.version, run.download, run.destination, run.auto
+	state.dismissUpdateDownloadNotice(version)
+	if err != nil {
+		if auto {
+			state.clearUpdateRun()
+			return
+		}
+		run.phase = updateFailed
+		run.err = err
+		run.failure = updateFailureText(state, err)
+		state.invalidateOtherUpdateWindows()
+		if state.modal == modalNone {
+			state.modal = modalUpdateProgress
+		} else if state.modal != modalUpdateProgress {
+			state.update.failureOffer = true
+		}
+		return
+	}
+	state.update.failureOffer = false
+	if download {
+		run.phase = updateSaved
+		run.staged = selfupdate.Staged{}
+		state.announceSavedUpdate(version, destination)
+	} else {
+		run.phase = updateReady
+		run.staged = staged
+		state.announceReadyUpdate(version)
+	}
+	state.invalidateOtherUpdateWindows()
+}
+
+// cancelUpdateDownload stops a background download and leaves the update
+// available to start again.
+func (state *State) cancelUpdateDownload() {
+	run := state.currentUpdateRun()
+	if !run.busy() {
+		return
+	}
+	state.clearUpdateRun()
+}
+
+func (state *State) announceReadyUpdate(version string) {
+	m := state.messages.Tools
+	state.fileNotices.showAction(fileNotice{
+		title: fmt.Sprintf(m.UpdateDownloadedTitleFmt, version), detail: m.UpdateReadyDetail,
+		kind: components.ToastInfo, action: hitUpdateReadyAction, actionLabel: m.UpdateInstall,
+	})
+}
+
+func (state *State) announceSavedUpdate(version, destination string) {
+	m := state.messages.Tools
+	state.fileNotices.showAction(fileNotice{
+		title: fmt.Sprintf(m.UpdateDownloadedTitleFmt, version), detail: fmt.Sprintf(m.UpdateDownloadedBodyFmt, destination),
+		kind: components.ToastInfo, action: hitUpdateSavedAction, actionLabel: m.ActionReveal,
+	})
+}
+
+// revealUpdateSaved opens the folder holding the saved package.
+func (state *State) revealUpdateSaved() {
+	run := state.currentUpdateRun()
+	if run.phase != updateSaved || run.destination == "" {
+		return
+	}
+	m := state.messages.Tools
+	state.revealLocalPath(run.destination, m.ActionReveal, m.ActionRevealFailed, m.ActionRevealMissing)
+}
+
+// updateProgressStatus is the line the update dialog and settings row show
+// while a background download runs.
+func (state *State) updateProgressStatus(run *updateRun, phase updatePhase) string {
+	m := state.messages.Tools
+	if phase == updateVerifying {
+		return m.UpdateVerifying
+	}
+	if line := run.progressLine(); line != "" {
+		return fmt.Sprintf(m.UpdateDownloadingStatusFmt, line)
+	}
+	return m.UpdateBackgroundDownloading
+}
+
+// postUpdate posts work that touches the shared update run to this window's
+// thread, or to another open window's when this one closed while a download was
+// still running.
+func (state *State) postUpdate(fn func(*State)) bool {
+	if state.aiPost(fn) {
+		return true
+	}
+	if group := state.options.Group; group != nil {
+		for _, member := range group.updateWindows() {
+			if member.aiPost(fn) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// invalidateOtherUpdateWindows asks the other windows of the process to repaint
+// when the shared update state changed.
+func (state *State) invalidateOtherUpdateWindows() {
+	group := state.options.Group
+	if group == nil {
+		return
+	}
+	for _, member := range group.updateWindows() {
+		if member != state && member.options.Invalidate != nil {
+			member.options.Invalidate()
+		}
+	}
+}
+
+// updateStatusDescription is the updates settings row while the offered release
+// is being downloaded or is ready, or "" when the check's own outcome applies.
+func (state *State) updateStatusDescription() string {
+	if !state.update.available {
+		return ""
+	}
+	run := state.currentUpdateRun()
+	version := state.update.release.Version
+	if run.version != version {
+		return ""
+	}
+	m := state.messages.Tools
+	switch run.phase {
+	case updateDownloading, updateVerifying:
+		return state.updateProgressStatus(run, run.phase)
+	case updateReady:
+		if state.supportsInPlaceUpdate() {
+			return fmt.Sprintf(m.UpdateReadyStatusFmt, version)
+		}
+	case updateSaved:
+		return fmt.Sprintf(m.UpdateDownloadedBodyFmt, run.destination)
+	}
+	return ""
+}
+
+// updateToolbarHint describes the update button's action and state.
+func (state *State) updateToolbarHint(version string) string {
+	m := state.messages.Tools
+	run := state.currentUpdateRun()
+	if state.update.available && run.version == version {
+		switch run.phase {
+		case updateDownloading, updateVerifying:
+			return fmt.Sprintf(m.UpdateDownloadingTitleFmt, version)
+		case updateReady:
+			return fmt.Sprintf(m.UpdateReadyStatusFmt, version)
+		case updateSaved:
+			return fmt.Sprintf(m.UpdateDownloadedBodyFmt, run.destination)
+		}
+	}
+	return fmt.Sprintf(m.UpdateAvailableFmt, version)
+}
+
+func (state *State) clickUpdateProgress(id gfx.ID) {
+	run := state.currentUpdateRun()
+	switch id {
+	case hitUpdateProgressCancel, hitUpdateProgressDimiss:
+		if run.phase == updateFailed {
+			state.closeUpdateFailure()
 		}
 	case hitUpdateProgressDirectRetry:
-		if install.phase == installFailed && netclient.IsProxyFailure(install.err) {
+		if run.phase == updateFailed && netclient.IsProxyFailure(run.err) {
 			state.update.direct = true
-			state.startInstall()
+			download, destination := run.download, run.destination
+			state.closeModal()
+			state.startUpdateDownload(download, destination, false)
+			state.showNextPrompt()
 		}
 	case hitUpdateProgressPage:
-		if install.phase == installFailed {
+		if run.phase == updateFailed {
 			state.openExternal(state.update.release.URL)
 		}
 	}
 }
 
+// closeUpdateFailure dismisses the failure dialog and forgets the failed
+// attempt; the update stays offered for a fresh try.
+func (state *State) closeUpdateFailure() {
+	state.closeModal()
+	state.clearUpdateRun()
+	state.showNextPrompt()
+}
+
 func (state *State) declareUpdateProgress() {
-	install, m, pal := &state.update.install, state.messages.Tools, state.pal
-	title := fmt.Sprintf(m.UpdateDownloadingTitleFmt, state.update.release.Version)
+	run, m, pal := state.currentUpdateRun(), state.messages.Tools, state.pal
+	version := run.version
+	if version == "" {
+		version = state.update.release.Version
+	}
+	title := fmt.Sprintf(m.UpdateInstallingTitleFmt, version)
 	bodyHeight := float32(68)
-	switch install.phase {
-	case installVerifying, installInstalling:
-		// The download is done: what is left is turning it into the new
-		// application, which the title should say rather than "downloading".
-		title = fmt.Sprintf(m.UpdateInstallingTitleFmt, state.update.release.Version)
-	case installRestarting:
+	switch run.phase {
+	case updateRestarting:
 		title = m.UpdateRestarting
 		bodyHeight = 40
-	case installFailed:
+	case updateFailed:
 		title = m.UpdateFailedTitle
+		if run.download {
+			title = m.UpdateDownloadFailedTitle
+		}
 		bodyHeight = 4 * 20
 	}
 	viewport := dialogViewport()
@@ -292,11 +739,16 @@ func (state *State) declareUpdateProgress() {
 		Scope: dialogScope, DismissID: hitUpdateProgressDimiss, CloseID: hitUpdateProgressCancel,
 		InitialFocusID: hitUpdateProgressCancel,
 	})
-	if install.phase == installFailed {
+	switch run.phase {
+	case updateFailed:
 		dialog.Body(func() {
 			ui.Column().Fill().Children(func() {
-				body := fmt.Sprintf(m.UpdateFailedBodyFmt, install.failure)
-				if netclient.IsProxyFailure(install.err) {
+				format := m.UpdateFailedBodyFmt
+				if run.download {
+					format = m.UpdateDownloadFailedBodyFmt
+				}
+				body := fmt.Sprintf(format, run.failure)
+				if netclient.IsProxyFailure(run.err) {
 					body += "\n\n" + m.GeneralUpdateDirectRetryNote
 				}
 				ui.Paragraph(body, 4).FontSize(metrics.FontSizeS).Color(pal.danger).LineHeight(20).MarginSides(4, 0, 0, 0)
@@ -305,48 +757,26 @@ func (state *State) declareUpdateProgress() {
 		actions := []components.ButtonAction{
 			{ID: hitUpdateProgressCancel, Label: state.messages.LabelWindowClose, Variant: components.ButtonSecondary},
 		}
-		if netclient.IsProxyFailure(install.err) {
+		if netclient.IsProxyFailure(run.err) {
 			actions = append(actions, components.ButtonAction{ID: hitUpdateProgressDirectRetry, Label: m.GeneralUpdateDirectRetry, Variant: components.ButtonDefault})
 		}
 		actions = append(actions, components.ButtonAction{ID: hitUpdateProgressPage, Label: m.UpdateOpenPage})
 		dialog.Footer(func() {
 			state.dialogActionFooter(actions...)
 		})
-	} else {
-		line, fraction := "", float32(1)
-		switch install.phase {
-		case installDownloading:
-			progress := install.progress
-			if install.text.done != progress.Done || install.text.size != progress.Size {
-				install.text.done, install.text.size = progress.Done, progress.Size
-				install.text.line = formatBytes(progress.Done)
-				if progress.Size > 0 {
-					install.text.line += " / " + formatBytes(progress.Size)
-				}
-			}
-			line = install.text.line
-			fraction = 0
-			if progress.Size > 0 {
-				fraction = float32(float64(progress.Done) / float64(progress.Size))
-			}
-		case installVerifying:
-			line = m.UpdateVerifying
-		case installInstalling:
-			line = m.UpdateInstalling
-		}
+	default:
 		dialog.Body(func() {
 			ui.Column().Fill().Children(func() {
-				ui.Progress(fraction).Height(8).Shrink(0).FillWidth().MarginSides(12, 0, 0, 0).
+				ui.Progress(1).Height(8).Shrink(0).FillWidth().MarginSides(12, 0, 0, 0).
 					Label(title)
-				ui.Text(line).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginSides(10, 0, 0, 0)
+				ui.Text(m.UpdateInstalling).FontSize(metrics.FontSizeS).Color(pal.muted).LineHeight(20).MarginSides(10, 0, 0, 0)
 			})
 		})
-		if install.phase != installRestarting {
-			action := components.ButtonAction{ID: hitUpdateProgressCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary}
+		if run.phase != updateRestarting {
 			// The installer is replacing the application either way once it has
 			// started, so the button stays where it was and stops offering what it
 			// cannot do.
-			action.Disabled = install.phase == installInstalling
+			action := components.ButtonAction{ID: hitUpdateProgressCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary, Disabled: true}
 			dialog.Footer(func() {
 				state.dialogActionFooter(action)
 			})

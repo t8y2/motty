@@ -32,6 +32,13 @@ var detachedPanelDockIDs = [sidePanelCount]gfx.ID{
 	sidePanelAssistant: tree.ID(detachedPanelHits, "dock-assistant"),
 }
 
+var detachedPanelPinIDs = [sidePanelCount]gfx.ID{
+	sidePanelFiles:     tree.ID(detachedPanelHits, "pin-files"),
+	sidePanelMonitor:   tree.ID(detachedPanelHits, "pin-monitor"),
+	sidePanelNotes:     tree.ID(detachedPanelHits, "pin-notes"),
+	sidePanelAssistant: tree.ID(detachedPanelHits, "pin-assistant"),
+}
+
 var detachedPanelPageSeq atomic.Uint64
 
 // detachedPanelWindow hosts one of the detachable side panels in an independent
@@ -52,7 +59,6 @@ type detachedPanelWindow struct {
 	bodyScope      gfx.Scope
 	contextMode    contextPanelMode
 	sftpPanel      sftpPanelScratch
-	sftpEditor     sftpEditorScratch
 	sftpEmpty      sftpEmptyScratch
 	sftpColumnDrag sftpColumnHeaderDrag
 	closed         bool
@@ -243,6 +249,42 @@ func (state *State) detachSidePanelForSessionAt(panel sidePanel, sessionID uint3
 	win.Invalidate()
 	state.invalidateWindow()
 	return true
+}
+
+// pinnedContentWindow reports the window's granted level, and
+// toggleContentWindowPinned asks for the opposite one. Every standalone window
+// host — detached panels, the SFTP workspace, document and note windows —
+// routes its titlebar pin through these two, so all the pins behave alike: a
+// host that cannot keep the level leaves the button unpinned, and a closed
+// window neither panics nor resurrects a request.
+func pinnedContentWindow(window *app.ContentWindow) bool {
+	return window != nil && !window.Closed() && window.AlwaysOnTop()
+}
+
+func toggleContentWindowPinned(window *app.ContentWindow) {
+	if window == nil || window.Closed() {
+		return
+	}
+	_ = window.SetAlwaysOnTop(!pinnedContentWindow(window))
+	window.Invalidate()
+}
+
+// pinned reports whether this panel window's level request is currently
+// accepted. The state lives in the window (which only records successful
+// requests), so a host that cannot keep the level — a best-effort window
+// manager, a closed window — reads as unpinned without extra bookkeeping here.
+func (w *detachedPanelWindow) pinned() bool {
+	return w != nil && !w.closed && pinnedContentWindow(w.window)
+}
+
+// togglePinned asks the window for the opposite level. The titlebar re-reads
+// pinned() on the next frame, so a rejected request leaves the button alone
+// instead of showing a level the window manager denied.
+func (w *detachedPanelWindow) togglePinned() {
+	if w == nil || w.closed {
+		return
+	}
+	toggleContentWindowPinned(w.window)
 }
 
 func (state *State) removeDetachedPanelRecord(w *detachedPanelWindow) {
@@ -584,7 +626,6 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 	prevContextDrawer := state.contextDrawerOpen
 	prevContextMode := state.contextPanelMode
 	var prevSFTPPanel sftpPanelScratch
-	var prevSFTPEditor sftpEditorScratch
 	var prevSFTPEmpty sftpEmptyScratch
 	var prevColumnDrag sftpColumnHeaderDrag
 	if w.sessionID != 0 {
@@ -593,7 +634,6 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 			state.monitorRect = w.bodyRect
 		} else if w.panel == sidePanelFiles {
 			prevSFTPPanel = state.chrome.sftpPanel
-			prevSFTPEditor = state.chrome.sftpEditor
 			prevSFTPEmpty = state.chrome.sftpEmpty
 			prevColumnDrag = state.sftpColumnDrag
 			state.contextRect = w.bodyRect
@@ -602,7 +642,6 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 			state.contextDrawerOpen = false
 			state.contextPanelMode = w.contextMode
 			state.chrome.sftpPanel = w.sftpPanel
-			state.chrome.sftpEditor = w.sftpEditor
 			state.chrome.sftpEmpty = w.sftpEmpty
 			state.sftpColumnDrag = w.sftpColumnDrag
 		}
@@ -616,11 +655,9 @@ func (w *detachedPanelWindow) withDetachedContext(terminal bool, fn func()) {
 				w.bodyScope = state.contextPanelScope
 				w.contextMode = state.contextPanelMode
 				w.sftpPanel = state.chrome.sftpPanel
-				w.sftpEditor = state.chrome.sftpEditor
 				w.sftpEmpty = state.chrome.sftpEmpty
 				w.sftpColumnDrag = state.sftpColumnDrag
 				state.chrome.sftpPanel = prevSFTPPanel
-				state.chrome.sftpEditor = prevSFTPEditor
 				state.chrome.sftpEmpty = prevSFTPEmpty
 				state.sftpColumnDrag = prevColumnDrag
 				state.contextPanelDocked = prevContextDocked
@@ -672,6 +709,11 @@ func (w *detachedPanelWindow) declareViewBody() {
 			chipID:       detachedPanelChipIDs[w.panel],
 			chipHint:     state.messages.ModuleWindows.DragChipHint,
 			extraActions: w.actionsFn,
+			pinID:        detachedPanelPinIDs[w.panel],
+			pinHint:      state.messages.ModuleWindows.Pin,
+			unpinHint:    state.messages.ModuleWindows.Unpin,
+			pinned:       w.pinned(),
+			onPin:        w.togglePinned,
 			dockID:       detachedPanelDockIDs[w.panel],
 			dockHint:     state.messages.ModuleWindows.DockBack,
 			onDock:       onDock,
@@ -953,8 +995,9 @@ func (w *detachedPanelWindow) click(id gfx.ID) {
 		return
 	}
 	state := w.owner
-	// Dock-back is handled once by declareDetachedTitlebar's btn.Clicked().
-	if id == detachedPanelDockIDs[w.panel] {
+	// Dock-back and pin are handled once by declareDetachedTitlebar's
+	// btn.Clicked(); the panels must not see their hit IDs.
+	if id == detachedPanelDockIDs[w.panel] || id == detachedPanelPinIDs[w.panel] {
 		return
 	}
 	switch w.panel {
@@ -1088,7 +1131,7 @@ func (w *detachedPanelWindow) shortcut(event gfx.KeyEvent) gfx.EventResult {
 				if res, handled = state.sftpClipboardShortcut(event, action); handled {
 					return
 				}
-				if res, handled = state.sftpEditorClipboardShortcut(event, action); handled {
+				if res, handled = state.sftpDialogClipboardShortcut(event, action); handled {
 					return
 				}
 				if action == shortcutFind {

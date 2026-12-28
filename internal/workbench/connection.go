@@ -356,8 +356,9 @@ type Options struct {
 	GlobalShortcutPortal *GlobalShortcutPortal
 	// CheckUpdate asks the release feed for the newest version using the given HTTP client (or default when nil).
 	CheckUpdate func(*http.Client) (update.Release, error)
-	// Updater installs a newer release over the running program. Nil, or a nil
-	// Quit, offers only the download page.
+	// Updater installs a newer release over the running program, or downloads
+	// its package when the installation cannot replace itself. Nil offers only
+	// the release page.
 	Updater Updater
 	// Quit ends the application, every window of it. An update needs it to hand
 	// over to the new version.
@@ -867,10 +868,14 @@ const maxBannerLines = 8
 // at once; everything after happens on the connection's goroutine. An SSH tab
 // whose host names no login may wait for one first (see waitForSSHUsername).
 func (state *State) startConnection(session *Session, host Host) {
-	host = state.withAskedUser(session.host, host)
+	host = state.withAskedUser(session.host, host).forNewLogin()
 	if state.waitForSSHUsername(session, host) {
 		return
 	}
+	state.startResolvedConnection(session, host)
+}
+
+func (state *State) startResolvedConnection(session *Session, host Host) {
 	session.usernameAsked, session.usernameQueued = false, false
 	session.recordRecent = !session.autoRestore
 	state.cancelReconnect(session)
@@ -926,6 +931,9 @@ func (state *State) startConnectionWithSize(session *Session, host Host, automat
 	session.sudoCommands, session.sudoPassword = false, ""
 	if session.term != nil && session.term.shell != nil {
 		releaseShell(session.term.shell)
+	}
+	if session.conn != nil || automatic {
+		session.pendingSnippet = nil
 	}
 	session.term.abandonShell()
 	if session.conn != nil {
@@ -1087,6 +1095,10 @@ func (state *State) connectSSHTransport(s *Session, avoidShare bool, borrow uint
 	switch {
 	case !valid || avoidShare:
 	case borrow != 0:
+		if shared, lender := state.shareBorrowedConnection(s, borrow); shared != nil {
+			s.conn, s.sharedFrom = shared, lender.ID
+			break
+		}
 		if shared, lender := state.shareFrom(s, s.host, borrow); shared != nil {
 			s.conn, s.sharedFrom = shared, lender.ID
 			break
@@ -1097,7 +1109,7 @@ func (state *State) connectSSHTransport(s *Session, avoidShare bool, borrow uint
 		s.tabShare = state.tabShareFor(s, config)
 		state.shareTab(s)
 	case state.shareConnections == shareConnectionsOn:
-		if shared, lender := state.shareFrom(s, s.host, 0); shared != nil {
+		if shared, lender := state.shareBorrowedConnection(s, s.splitFrom); shared != nil {
 			s.conn, s.sharedFrom = shared, lender.ID
 		}
 	}
@@ -1289,6 +1301,37 @@ func (state *State) shareFrom(session *Session, host Host, only uint32) (Connect
 		}
 	}
 	return nil, nil
+}
+
+// shareBorrowedConnection lends the transport of the session a split,
+// terminal copy or multiplexer tab repeats. The new tab is that session's
+// shell on its transport, as a container or multiplexer tab opened from it
+// is, so it takes the transport's dialed endpoint and policy even when the
+// saved host has been edited since that dial: an edit reaches the next dial,
+// not the authorization the source tab still holds. The new session keeps its
+// own host for a later reconnect.
+func (state *State) shareBorrowedConnection(session *Session, sourceID uint32) (Connection, *Session) {
+	if sourceID == 0 || sourceID == session.ID {
+		return nil, nil
+	}
+	source, ok := state.sessionByIDPointer(sourceID)
+	if !ok || source.conn == nil || source.host.CatalogID != session.host.CatalogID || source.host.linkOrigin != session.host.linkOrigin {
+		return nil, nil
+	}
+	lender, ok := source.conn.(sharer)
+	if !ok {
+		return nil, nil
+	}
+	shared, err := lender.Share(state.notifyFor(session))
+	if err != nil {
+		if session.duplicatePending {
+			session.err = err
+		}
+		return nil, nil
+	}
+	session.inheritDialedSSHPolicy(source)
+	session.Address, session.dialedTarget = source.Address, source.dialedTarget
+	return shared, source
 }
 
 // finishStartingConnection resets what the connection page shows for a
@@ -1566,6 +1609,10 @@ func (state *State) apply(session *Session, status sshconn.Status) {
 	state.recordConnectionStatus(session, previousPhase, status)
 	state.updateReconnect(session, status)
 	if status.Phase == sshconn.PhaseFailed || status.Phase == sshconn.PhaseClosed || session.reconnectPending {
+		session.pendingSnippet = nil
+		if session.term != nil {
+			session.term.login.bound = nil
+		}
 		if workspaceID, _, ok := state.deck.PaneForSession(layoutcore.SessionID(session.ID)); ok {
 			state.clearWorkspaceBroadcast(workspaceID)
 		}
@@ -2057,7 +2104,16 @@ func (state *State) showNextPrompt() {
 		state.openVaultUnlock(nil, nil)
 		return
 	}
+	// Keep authentication prompts ahead of queued logins. Dashboard
+	// sources are unordered, so serve waiting logins in creation order.
+	var login *Session
 	for session := range state.connectionSessions() {
+		if session.usernameQueued {
+			if login == nil || session.ID < login.ID {
+				login = session
+			}
+			continue
+		}
 		key := promptKey(session.phase, session.prompt)
 		if session.conn == nil || key == 0 || key == session.answered {
 			continue
@@ -2102,7 +2158,9 @@ func (state *State) showNextPrompt() {
 		state.raiseSFTPAuthentication(session)
 		return
 	}
-	if state.showSSHUsernamePrompt() {
+	if login != nil {
+		state.openSSHUsernamePrompt(login)
+		state.raiseSFTPAuthentication(login)
 		return
 	}
 	if state.clipboardRequest.pending {
@@ -2118,7 +2176,10 @@ func (state *State) showNextPrompt() {
 		state.modalSession = state.sessions[index].ID
 		return
 	}
-	if state.update.offer {
+	if state.update.failureOffer {
+		state.update.failureOffer = false
+		state.modal = modalUpdateProgress
+	} else if state.update.offer {
 		state.update.offer = false
 		state.update.notes.scroll = 0
 		state.update.notes.dragging = false
@@ -2291,12 +2352,8 @@ func (state *State) promptSession() *Session {
 	if web := state.webRouteBrowserBySession(state.modalSession); web != nil {
 		return &web.session
 	}
-	if w := state.sftpWorkspace; w != nil && !w.closed {
-		for _, tab := range w.allTabs() {
-			if !tab.isLocal() && tab.ownsConnection && tab.session.ID == state.modalSession {
-				return &tab.session
-			}
-		}
+	if tab := state.ownedSFTPTab(state.modalSession); tab != nil {
+		return &tab.session
 	}
 	if session := state.dedicatedFileSession(state.modalSession); session != nil {
 		return session

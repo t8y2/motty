@@ -1,6 +1,7 @@
 // Run with a fresh relay data directory and the loopback SSH fixture:
 //   ./tools/build-web.sh
 //   (cd tools/e2esshd && go run . 22356)
+//   export MOTTY_TOKEN="$(openssl rand -hex 32)"  # share with the test process
 //   go run ./cmd/motty-relay -listen 127.0.0.1:18356 -shell=false -allow 127.0.0.1:22356 -data "$(mktemp -d)"
 //   NODE_PATH=../viva/tools/webcheck/node_modules node tools/e2e/web_terminal_completion.cjs
 // Uses the Playwright installation from Viva's browser gate.
@@ -36,7 +37,10 @@ async function run(browser) {
     };
   });
 
-  await page.goto('http://127.0.0.1:18356/full.html?viva-renderer=webgl2');
+  const url = new URL('http://127.0.0.1:18356/full.html?viva-renderer=webgl2');
+  assert.ok(process.env.MOTTY_TOKEN, 'Set MOTTY_TOKEN for both the relay and this test');
+  url.searchParams.set('token', process.env.MOTTY_TOKEN);
+  await page.goto(url.href);
   const search = await page.getByLabel('Search', { exact: true }).boundingBox();
   await page.mouse.click(search.x + search.width / 2, search.y + search.height / 2);
   await page.keyboard.insertText('tester@127.0.0.1:22356');

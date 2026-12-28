@@ -44,6 +44,8 @@ type Entry struct {
 	Run        bool
 	Background bool
 	Lines      bool
+	NoBarHint  bool
+	BoundHost  string
 	Shortcut   string // portable chord text, "" when none
 	Icon       string
 }
@@ -69,6 +71,8 @@ type rawItem struct {
 	Run        *bool   `json:"run"`
 	Background *bool   `json:"background"`
 	Lines      *bool   `json:"lines"`
+	BoundHost  string  `json:"bound_host,omitempty"`
+	NoBarHint  bool    `json:"no_bar_hint"`
 	Shortcut   *string `json:"shortcut"`
 	Icon       *string `json:"icon"`
 
@@ -154,8 +158,9 @@ func (result *Result) add(raw json.RawMessage, motty bool) {
 		result.Skipped++
 		return
 	}
-	entry := Entry{Command: command, Run: true}
+	entry := Entry{Command: command, Run: true, NoBarHint: item.NoBarHint}
 	if motty {
+		entry.BoundHost = item.BoundHost
 		if item.Name != nil {
 			entry.Name = *item.Name
 		}

@@ -33,11 +33,13 @@ mds_codesign() {
 }
 
 mds_mode_owner() {
-	local path=$1
-	if stat -f '%Lp %u' "$path" 2>/dev/null; then {
-		return 0
-	}; fi
-	stat -c '%a %u' "$path" 2>/dev/null
+	local path=$1 result
+	# GNU stat -f can print filesystem data even when the BSD probe fails.
+	if result=$(stat -f '%Lp %u' "$path" 2>/dev/null); then
+		printf '%s\n' "$result"
+	else
+		stat -c '%a %u' "$path" 2>/dev/null
+	fi
 }
 
 mds_private_path() {
@@ -251,7 +253,7 @@ mds_certificate_current() {
 mds_identity_hash() {
 	local listing=$1
 	local hashes count hash
-	hashes=$(printf '%s\n' "$listing" | sed -n -E 's/^[[:space:]]*[0-9][0-9]*) ([0-9A-Fa-f]{40}).*/\1/p' | awk '!seen[$0]++')
+	hashes=$(printf '%s\n' "$listing" | sed -n -E 's/^[[:space:]]*[0-9][0-9]*\) ([0-9A-Fa-f]{40}).*/\1/p' | awk '!seen[$0]++')
 	count=$(printf '%s\n' "$hashes" | awk 'NF { n++ } END { print n + 0 }')
 	if [ "$count" -ne 1 ]; then {
 		mds_error "the development keychain must hold exactly one code-signing identity; found $count"

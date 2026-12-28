@@ -78,36 +78,39 @@ func Decompress(dst, planesBuf []byte, width, height int, src []byte, log *slog.
 	}
 	alphaSize := pixels
 
-	// Allocate planes buffer: luma + co + cg + alpha contiguous
-	planesTotal := lumaSize + chromaSize + chromaSize + alphaSize
-	if cap(planesBuf) >= planesTotal {
-		planesBuf = planesBuf[:planesTotal]
-	} else {
-		planesBuf = make([]byte, planesTotal)
-	}
-
-	lumaPlane := planesBuf[:lumaSize]
-	coPlane := planesBuf[lumaSize : lumaSize+chromaSize]
-	cgPlane := planesBuf[lumaSize+chromaSize : lumaSize+chromaSize+chromaSize]
-	alphaPlane := planesBuf[lumaSize+chromaSize+chromaSize:]
-
-	if err := decodePlaneRLE(lumaPlane, lumaData, lumaSize); err != nil {
-		return dst, planesBuf, err
-	}
-	if err := decodePlaneRLE(coPlane, coData, chromaSize); err != nil {
-		return dst, planesBuf, err
-	}
-	if err := decodePlaneRLE(cgPlane, cgData, chromaSize); err != nil {
-		return dst, planesBuf, err
-	}
-	if alphaLen == 0 {
-		// No alpha plane sent → fully opaque (0xFF), not transparent.
-		for i := range alphaPlane {
-			alphaPlane[i] = 0xFF
+	// Raw planes already have the requested stride. Borrow them from the
+	// input until conversion joins. Only compressed or implicit planes need
+	// storage, and no borrowed bytes escape through the reusable buffer.
+	sizes := [4]int{lumaSize, chromaSize, chromaSize, alphaSize}
+	planes := [4][]byte{lumaData, coData, cgData, alphaData}
+	need := 0
+	for i, size := range sizes {
+		if len(planes[i]) != size {
+			need += size
 		}
-	} else if err := decodePlaneRLE(alphaPlane, alphaData, alphaSize); err != nil {
-		return dst, planesBuf, err
 	}
+	if cap(planesBuf) < need {
+		planesBuf = make([]byte, need)
+	}
+	planesBuf = planesBuf[:need]
+	remaining := planesBuf
+	for i, size := range sizes {
+		if len(planes[i]) == size {
+			continue
+		}
+		dstPlane := remaining[:size:size]
+		remaining = remaining[size:]
+		if i == 3 && alphaLen == 0 {
+			// An omitted alpha plane denotes fully opaque pixels.
+			for j := range dstPlane {
+				dstPlane[j] = 255
+			}
+		} else if err := decodePlaneRLE(dstPlane, planes[i], size); err != nil {
+			return dst, planesBuf, err
+		}
+		planes[i] = dstPlane
+	}
+	lumaPlane, coPlane, cgPlane, alphaPlane := planes[0], planes[1], planes[2], planes[3]
 
 	// Output BGRX
 	dstSize := pixels * 4

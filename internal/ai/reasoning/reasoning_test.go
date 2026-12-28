@@ -114,6 +114,15 @@ func TestInferReasoning(t *testing.T) {
 		{"gpt-4o", false},
 		{"claude-3-5-sonnet", false},
 		{"glm-4", false},
+		{"qwen2.5:7b", false},
+		{"qwen3guard:4b", false},
+		// Qwen3 系列（本地 Ollama 等）
+		{"qwen3:9b", true},
+		{"qwen3:14b", true},
+		{"qwen3.5:9b", true},
+		{"qwen3-code:30b", true},
+		{"qwen3-coder:30b", true},
+		{"ollama/qwen3:30b-a3b-q4_k_m", true},
 	}
 
 	for _, c := range cases {
@@ -175,6 +184,23 @@ func TestGLMReasoningLevels(t *testing.T) {
 	for _, model := range []string{"glm-4", "glm-4-plus", "glm-4-flash"} {
 		if cfg := InferReasoning(model); cfg != nil {
 			t.Errorf("%s: got levels %v, want none", model, cfg.Levels)
+		}
+	}
+}
+
+// Qwen3 系列是开关式思考模型（Ollama 默认开启）：界面只给出「关闭」与
+// 「默认」两档，避免发送接口不接受的中间档位。
+func TestQwen3ReasoningLevels(t *testing.T) {
+	for _, model := range []string{"qwen3", "qwen3:9b", "qwen3:14b", "qwen3.5:9b", "qwen3-code:30b", "qwen3-coder:30b", "qwen3-max", "ollama/qwen3:30b-a3b-q4_k_m"} {
+		cfg := InferReasoning(model)
+		if cfg == nil {
+			t.Fatalf("%s: no reasoning config", model)
+		}
+		if want := []string{LevelNone, LevelDefault}; !slices.Equal(cfg.Levels, want) {
+			t.Errorf("%s: levels = %v, want %v", model, cfg.Levels, want)
+		}
+		if cfg.Default != LevelDefault {
+			t.Errorf("%s: default = %q, want %q", model, cfg.Default, LevelDefault)
 		}
 	}
 }

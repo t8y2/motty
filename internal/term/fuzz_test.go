@@ -24,6 +24,9 @@ func checkInvariants(t testing.TB, term *Terminal) {
 		t.Fatalf("%d tab stops for %d columns", len(term.tabs), cols)
 	}
 	for _, s := range []*screen{&term.main, &term.alt} {
+		if s == &term.alt && s.lines == nil && !term.onAlt && term.scr == &term.main {
+			continue
+		}
 		if len(s.lines) != rows {
 			t.Fatalf("%d lines for %d rows", len(s.lines), rows)
 		}
@@ -78,6 +81,11 @@ func checkInvariants(t testing.TB, term *Terminal) {
 
 func checkLine(t testing.TB, l *line, cols int) {
 	t.Helper()
+	if l.packed != nil {
+		copyLine := *l
+		copyLine.unpack()
+		l = &copyLine
+	}
 	if l.hyperlinks != nil && len(*l.hyperlinks) != len(l.cells) {
 		t.Fatalf("%d hyperlink cells for %d text cells", len(*l.hyperlinks), len(l.cells))
 	}

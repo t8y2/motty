@@ -58,6 +58,7 @@ type sftpSearch struct {
 	query   string
 	options sftpFilterOptions
 	filter  sftpFilterMatcher
+	shown   []*sftpRow
 	rows    []sftpRow // the matches, up to maxSearchResults, as rows of the list
 	matched int       // matches found, including those past maxSearchResults
 	// selected is the result pressed, or -1.
@@ -90,11 +91,23 @@ func (folder *sftpFolder) searching() bool {
 
 // shownRows are the rows the folder's list shows: the matches while it is
 // searching, else its entries.
-func (folder *sftpFolder) shownRows() []sftpRow {
+func (folder *sftpFolder) shownRows() []*sftpRow {
 	if folder.searching() {
-		return folder.search.rows
+		s := folder.search
+		if len(s.shown) != len(s.rows) {
+			s.shown = projectSFTPRows(s.shown, s.rows)
+		}
+		return s.shown
 	}
 	return folder.rows
+}
+
+func projectSFTPRows(dst []*sftpRow, rows []sftpRow) []*sftpRow {
+	dst = dst[:0]
+	for i := range rows {
+		dst = append(dst, &rows[i])
+	}
+	return dst
 }
 
 // sftpSearchAvailable reports whether a side can search below its folder: this
@@ -159,10 +172,7 @@ func (folder *sftpFolder) syncSearchList() {
 	folder.listPendingFirst = 0
 	if shown {
 		for index := range folder.allRows {
-			folder.allRows[index].selected, folder.allRows[index].cells[0] = false, ""
-		}
-		for index := range folder.rows {
-			folder.rows[index].selected, folder.rows[index].cells[0] = false, ""
+			folder.allRows[index].selected = false
 		}
 	}
 }
@@ -288,6 +298,9 @@ func (search *sftpSearch) add(items []sftpSearchItem) {
 func (search *sftpSearch) match(query string, options sftpFilterOptions) {
 	search.query, search.options = query, options
 	search.filter = newSFTPFilterMatcher(query, options)
+	clear(search.rows)
+	clear(search.shown)
+	search.shown = search.shown[:0]
 	search.rows, search.matched, search.selected = search.rows[:0], 0, -1
 	if query == "" {
 		return
@@ -321,7 +334,7 @@ func (search *sftpSearch) matchItem(item *sftpSearchItem) {
 	search.rows = append(search.rows, sftpRow{
 		entry: sftpclient.Entry{Name: item.name, Mode: item.mode}, icon: icon, mono: mono,
 		matchStart: start, matchEnd: end, where: item.dir,
-		cells: [1 + sftpColumnCount]string{1: label},
+		label: label,
 	})
 }
 
@@ -371,7 +384,6 @@ func (state *State) toggleSFTPSearch(view *sftpView) {
 	folder := view.active()
 	folder.deep = !folder.deep
 	folder.filterOpen = true
-	folder.rememberSelection()
 	state.applySFTPFilter(view, folder, false)
 }
 

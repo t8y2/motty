@@ -1,0 +1,62 @@
+# 端到端：已连接的终端在主机账号被改为另一个账号后，复制当前终端必须沿用
+# 原终端仍持有的账号连接，不重新登录；副本下一次重连才使用编辑后的账号。
+#
+#   (cd tools/e2esshd && go build -o /tmp/e2esshd .) && cd ../..
+#   /tmp/e2esshd 2396 >/tmp/e2esshd-4153.log 2>&1 &
+#   python3 tools/headless_drive.py --build "$(mktemp -d)" tools/e2e/host_account_edit_duplicate_terminal_e2e.txt
+#
+# 跑完后 /tmp/e2esshd-4153.log 应只有一行 connection user=tester，且复制后的
+# 终端提示符仍是 tester@e2e、没有 other@e2e。
+click "新建主机"
+settle 500
+click "SSH"
+settle 300
+click id:shell/dialog-label
+type jump
+click id:shell/dialog-address
+type 127.0.0.1
+click id:shell/dialog-user
+type tester
+click id:shell/dialog-port
+key backspace
+key backspace
+type 2396
+click id:shell/dialog-password
+type secret
+click "添加主机"
+settle 400
+dblclick 500 185
+waitfor "信任此主机" 10000
+click "信任并保存"
+waitfor "tester@e2e" 10000
+type source-only
+key enter
+waitfor "source-only" 5000
+# 回到主机页，把保存的登录账号改成 other。
+click id:shell/home
+settle 300
+click id:shell/hosts
+settle 500
+rightclick 500 185
+settle 300
+click "编辑"
+settle 500
+click id:shell/dialog-user
+key cmd+a
+type other
+click "保存主机"
+settle 500
+# 回到原终端，复制当前终端：它应继续使用原账号的连接。
+click id:shell/tab/#1
+settle 500
+rightclick id:shell/tab/#1
+settle 300
+click "复制当前终端"
+expect no-text "正在请求终端" within 10000
+waitfor "tester@e2e" 10000
+expect no-text "other@e2e" within 1000
+type after-copy
+key enter
+waitfor "after-copy" 5000
+shot /tmp/motty-4153-duplicated.png
+layout

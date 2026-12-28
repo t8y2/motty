@@ -184,6 +184,45 @@ func TestOpenAIReasoningContentRoundTrip(t *testing.T) {
 	}
 }
 
+// A reasoning-only assistant turn carried into a retry keeps its reasoning
+// on the Chat Completions wire, with an empty content so it stays a turn
+// that answered nothing visible.
+func TestReasoningOnlyTurnWireFormat(t *testing.T) {
+	carried, ok := ReasoningOnlyTurn([]ThinkingBlock{{Text: "checked df; next read the mount table"}})
+	if !ok {
+		t.Fatal("replayable reasoning did not produce a turn")
+	}
+	body, err := (&openAI{}).buildBody(Request{
+		Model:    "deepseek-flash",
+		Messages: []Message{{Role: RoleUser, Text: "check the disk"}, carried},
+		Tools:    []ToolSpec{{Name: "run"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		Messages []struct {
+			Role             string          `json:"role"`
+			Content          json.RawMessage `json:"content"`
+			ReasoningContent string          `json:"reasoning_content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw.Messages) != 2 {
+		t.Fatalf("messages = %s", body)
+	}
+	turn := raw.Messages[1]
+	if turn.Role != "assistant" || string(turn.Content) != `""` ||
+		turn.ReasoningContent != "checked df; next read the mount table" {
+		t.Fatalf("reasoning-only turn = %+v, body %s", turn, body)
+	}
+	if _, ok := ReasoningOnlyTurn([]ThinkingBlock{{Text: "signed", Signature: "sig"}}); ok {
+		t.Fatal("a signed block from another API was carried to Chat Completions")
+	}
+}
+
 // Thinking another API wrote is not the provider's own and must not leak into
 // its request, and an unsigned block must not reach the Messages API, which
 // rejects what it did not sign.
@@ -257,6 +296,47 @@ func TestOpenAIGLMThinkingWireFormat(t *testing.T) {
 		if gotThinking != c.thinking || raw.ReasoningEffort != c.reasoning {
 			t.Errorf("%s/%s: thinking=%q reasoning_effort=%q, want thinking=%q reasoning_effort=%q (body %s)",
 				c.model, c.effort, gotThinking, raw.ReasoningEffort, c.thinking, c.reasoning, body)
+		}
+	}
+}
+
+// Ollama's OpenAI-compatible endpoint reads reasoning_effort "none" as
+// think=false and enables thinking when the field is absent. Qwen3 models
+// think by default there, so the Off level must send "none" and the model
+// default (or no level) must leave the choice to the model.
+func TestOpenAIQwen3ThinkingWireFormat(t *testing.T) {
+	cases := []struct {
+		model, effort string
+		reasoning     string
+	}{
+		{"qwen3:9b", "none", "none"},
+		{"qwen3:14b", "none", "none"},
+		{"qwen3.5:9b", "none", "none"},
+		{"qwen3-coder:30b", "none", "none"},
+		{"qwen3:14b", "default", ""},
+		{"qwen3:14b", "", ""},
+	}
+	for _, c := range cases {
+		body, err := (&openAI{}).buildBody(Request{
+			Model:           c.model,
+			Messages:        []Message{{Role: RoleUser, Text: "hello"}},
+			ReasoningEffort: c.effort,
+		})
+		if err != nil {
+			t.Fatalf("%s: buildBody: %v", c.model, err)
+		}
+		var raw struct {
+			ReasoningEffort string          `json:"reasoning_effort"`
+			Thinking        json.RawMessage `json:"thinking"`
+		}
+		if err := json.Unmarshal(body, &raw); err != nil {
+			t.Fatalf("%s: unmarshal: %v", c.model, err)
+		}
+		if raw.ReasoningEffort != c.reasoning {
+			t.Errorf("%s/%s: reasoning_effort=%q, want %q (body %s)", c.model, c.effort, raw.ReasoningEffort, c.reasoning, body)
+		}
+		if len(raw.Thinking) != 0 {
+			t.Errorf("%s/%s: unexpected thinking switch %s", c.model, c.effort, raw.Thinking)
 		}
 	}
 }

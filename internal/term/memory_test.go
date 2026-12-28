@@ -251,22 +251,22 @@ func TestHistoryTrimsPlainTrailingSpacesOnlyWhenSafe(t *testing.T) {
 	terminal.Write([]byte("\r\n\r\n"))
 	checkInvariants(t, terminal)
 
-	if got := len(terminal.histAt(0).cells); got != 5 {
+	if got := terminal.histAt(0).cellCount(); got != 5 {
 		t.Fatalf("plain space-padded line kept %d cells, want 5", got)
 	}
-	if got := len(terminal.histAt(1).cells); got != 5 {
+	if got := terminal.histAt(1).cellCount(); got != 5 {
 		t.Fatalf("background-colored trailing spaces kept %d cells, want 5", got)
 	}
-	if got := len(terminal.histAt(2).cells); got != 5 {
+	if got := terminal.histAt(2).cellCount(); got != 5 {
 		t.Fatalf("underlined trailing spaces kept %d cells, want 5", got)
 	}
-	if got := len(terminal.histAt(3).cells); got != 3 || len(terminal.histAt(3).marks) != 1 {
-		t.Fatalf("marked trailing space kept %d cells and %d marks, want 3 and 1", len(terminal.histAt(3).cells), len(terminal.histAt(3).marks))
+	if got := terminal.histAt(3).cellCount(); got != 3 || len(terminal.histAt(3).marks) != 1 {
+		t.Fatalf("marked trailing space kept %d cells and %d marks, want 3 and 1", terminal.histAt(3).cellCount(), len(terminal.histAt(3).marks))
 	}
-	if got := len(terminal.histAt(4).cells); got != 4 {
+	if got := terminal.histAt(4).cellCount(); got != 4 {
 		t.Fatalf("linked trailing spaces kept %d cells, want 4", got)
 	}
-	if got := len(terminal.histAt(5).cells); got != 40 || !terminal.histAt(5).wrapped {
+	if got := terminal.histAt(5).cellCount(); got != 40 || !terminal.histAt(5).wrapped {
 		t.Fatalf("soft-wrapped line kept %d cells (wrapped=%v), want 40 wrapped", got, terminal.histAt(5).wrapped)
 	}
 	terminal.Resize(80, 2)

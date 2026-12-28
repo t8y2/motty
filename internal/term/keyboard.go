@@ -150,7 +150,7 @@ func EncodeKeyEventWithModifyOtherKeys(event gfx.KeyEvent, flags uint32, modifyO
 		if event.Key == gfx.KeyUnknown && event.Typed != "" && event.Modifiers&(gfx.ModifierControl|gfx.ModifierAlt|gfx.ModifierMeta) == 0 {
 			return []byte(event.Typed)
 		}
-		return EncodeKey(event.Key, event.Modifiers, event.Text, appCursorKeys, backspace)
+		return EncodeKey(event.Key, event.Modifiers, keyTextForEncoding(event), appCursorKeys, backspace)
 	}
 	if event.Key.IsModifier() && flags&8 == 0 {
 		return nil
@@ -205,7 +205,7 @@ func EncodeKeyEventWithModifyOtherKeys(event gfx.KeyEvent, flags uint32, modifyO
 			return nil
 		}
 		if event.Modifiers&(gfx.ModifierControl|gfx.ModifierAlt) != 0 {
-			return EncodeKey(event.Key, event.Modifiers, event.Text, appCursorKeys, backspace)
+			return EncodeKey(event.Key, event.Modifiers, keyTextForEncoding(event), appCursorKeys, backspace)
 		}
 		return []byte(text)
 	}
@@ -510,7 +510,7 @@ func encodeModifyOtherKey(event gfx.KeyEvent, level uint8, backspace byte) []byt
 			if shift && r >= 'A' && r <= 'Z' {
 				return encode(int(r))
 			}
-			if textRune, ok := singlePrintableRune(event.Text); ok {
+			if textRune, ok := singlePrintableRune(keyTextForEncoding(event)); ok {
 				if _, legacy := controlCode(textRune); legacy {
 					return nil
 				}
@@ -521,6 +521,28 @@ func encodeModifyOtherKey(event gfx.KeyEvent, level uint8, backspace byte) []byt
 	default:
 		return nil
 	}
+}
+
+// keyTextForEncoding is the character whose control code a Control+Shift chord
+// sends: the layout's typed character when the platform reports it, otherwise
+// the unshifted Text mapped through the US-layout fallback. The returned text
+// is never shifted a second time.
+func keyTextForEncoding(event gfx.KeyEvent) string {
+	if event.Key == gfx.KeyUnknown && event.Modifiers&(gfx.ModifierControl|gfx.ModifierShift) == gfx.ModifierControl|gfx.ModifierShift {
+		if typed, ok := singlePrintableRune(event.Typed); ok {
+			// Typed is only the layout's character when the control table knows
+			// it. Shifted punctuation such as "{" or a non-Latin letter has no
+			// control code: keep the base Text below, as before this fallback
+			// existed, instead of dropping the key.
+			if _, known := controlCode(typed); known {
+				return event.Typed
+			}
+		}
+		if character, ok := singlePrintableRune(event.Text); ok {
+			return string(controlCharacter(character, true))
+		}
+	}
+	return event.Text
 }
 
 func singlePrintableRune(s string) (rune, bool) {

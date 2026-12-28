@@ -75,6 +75,10 @@ type forwardRecord struct {
 	status          forwardStatus
 	detail          string
 	cells           [4]string
+	// mirrorOwner is the window whose listener this record shows when another
+	// window of the process owns the forward. The mirrored fields above are
+	// display state only; this record never owns the listener.
+	mirrorOwner *State
 }
 
 type forwardStartResult struct {
@@ -681,8 +685,7 @@ func (state *State) submitForwardDialog() {
 				continue
 			}
 			f := &state.forwards[index]
-			tunnelID := f.sessionID
-			f.stop()
+			state.stopForwardRuntime(f)
 			localPort, _ := state.forwardEditor.port(forwardFieldLocalPort)
 			f.Label = state.forwardEditor.value(forwardFieldLabel)
 			f.Mode = state.forwardEditor.mode
@@ -707,7 +710,6 @@ func (state *State) submitForwardDialog() {
 				f.DestinationPort = 0
 			}
 			f.refresh(state.messages, state.forwardHostAvailable(*f))
-			state.releaseForwardTunnel(tunnelID)
 			state.syncLinkWatch()
 			state.status = state.messages.ForwardUpdated + f.Label
 			state.closeForwardDialog()
@@ -750,7 +752,7 @@ func (state *State) clickForwards(id gfx.ID) {
 	case id.Scope() == hitForwardListenerLinks:
 		if forwardID, ok := id.In(hitForwardListenerLinks); ok {
 			if forward, found := state.forwardByIDPointer(uint32(forwardID)); found {
-				if target := forward.listenerURL(); target != "" {
+				if target := state.forwardListenerURL(forward); target != "" {
 					state.openExternal(target)
 				}
 			}
@@ -791,9 +793,8 @@ func (state *State) removeForwardByID(id uint32) {
 			continue
 		}
 		removed := state.forwards[index]
-		state.forwards[index].stop()
+		state.stopForwardRuntime(&state.forwards[index])
 		state.forwards = slices.Delete(state.forwards, index, index+1)
-		state.releaseForwardTunnel(removed.sessionID)
 		state.syncLinkWatch()
 		if state.selectedForwardID == removed.ID {
 			state.selectedForwardID = 0
@@ -815,7 +816,7 @@ func (state *State) toggleForwardByID(id uint32) {
 	if !ok {
 		return
 	}
-	if forwardRunnerActive(forward) {
+	if state.forwardActive(forward) {
 		state.stopForwardRecord(forward)
 		state.status = state.messages.ForwardStoppedStatus + forward.Label
 		return
@@ -834,10 +835,17 @@ func forwardRunnerActive(forward *forwardRecord) bool {
 // stopForwardRecord stops whatever a forward is doing and clears its error,
 // leaving the saved record in place.
 func (state *State) stopForwardRecord(forward *forwardRecord) {
+	if share, ok := state.forwardShareFor(forward.ID); ok && share.owner != nil && share.owner != state {
+		if ownerForward, found := share.owner.forwardByIDPointer(forward.ID); found {
+			share.owner.stopForwardRecord(ownerForward)
+		}
+		return
+	}
 	tunnelID := forward.sessionID
 	forward.stop()
 	forward.lastError = ""
 	forward.refresh(state.messages, state.forwardHostAvailable(*forward))
+	state.publishForward(forward)
 	state.releaseForwardTunnel(tunnelID)
 	state.syncLinkWatch()
 }
@@ -846,6 +854,10 @@ func (state *State) stopForwardRecord(forward *forwardRecord) {
 // its host, or dials one in the background when no connection is open. It
 // reports whether the forward became pending, which is when the caller saves.
 func (state *State) beginForwardStart(forward *forwardRecord) bool {
+	if state.forwardOwnedElsewhere(forward) {
+		state.syncSharedForwards()
+		return false
+	}
 	forward.reviveSessionID = 0
 	host, ok := state.forwardHost(*forward)
 	if !ok {
@@ -878,6 +890,7 @@ func (state *State) beginForwardStart(forward *forwardRecord) bool {
 	forward.lastError = ""
 	forward.sessionID = tunnel.id
 	forward.refresh(state.messages, true)
+	state.publishForward(forward)
 	state.status = fmt.Sprintf(state.messages.ForwardConnectingFmt, host.Label)
 	if fresh {
 		state.dialForwardTunnel(tunnel)
@@ -893,19 +906,39 @@ func (state *State) beginForwardStart(forward *forwardRecord) bool {
 func (state *State) forwardPortConflict(forward forwardRecord) string {
 	for index := range state.forwards {
 		other := &state.forwards[index]
-		if other.ID == forward.ID || other.runner == nil || !forwardListenersOverlap(*other, forward) {
+		if other.ID == forward.ID || other.runner == nil {
 			continue
 		}
-		if portforward.ListensRemotely(forward.Mode) {
-			if portforward.ListensRemotely(other.Mode) &&
-				other.HostAddress == forward.HostAddress && other.HostUser == forward.HostUser && other.HostPort == forward.HostPort {
-				return state.messages.ErrForwardRemoteTaken
-			}
+		if message := forwardConflictMessage(state.messages, *other, forward); message != "" {
+			return message
+		}
+	}
+	for _, share := range state.options.Group.activeForwardShares() {
+		if share.owner == state || share.runner == nil || share.config.ID == forward.ID {
 			continue
 		}
-		if !portforward.ListensRemotely(other.Mode) {
-			return state.messages.ErrForwardLocalTaken
+		if message := forwardConflictMessage(state.messages, share.config, forward); message != "" {
+			return message
 		}
+	}
+	return ""
+}
+
+// forwardConflictMessage reports which listener a running forward already holds
+// of the port another forward wants, or "" when the two do not compete.
+func forwardConflictMessage(messages i18n.Messages, other, forward forwardRecord) string {
+	if !forwardListenersOverlap(other, forward) {
+		return ""
+	}
+	if portforward.ListensRemotely(forward.Mode) {
+		if portforward.ListensRemotely(other.Mode) &&
+			other.HostAddress == forward.HostAddress && other.HostUser == forward.HostUser && other.HostPort == forward.HostPort {
+			return messages.ErrForwardRemoteTaken
+		}
+		return ""
+	}
+	if !portforward.ListensRemotely(other.Mode) {
+		return messages.ErrForwardLocalTaken
 	}
 	return ""
 }
@@ -936,11 +969,16 @@ func (state *State) failForward(forward *forwardRecord, message string) {
 	forward.reviveSessionID = 0
 	forward.lastError = message
 	forward.refresh(state.messages, state.forwardHostAvailable(*forward))
+	state.publishForward(forward)
 	state.releaseForwardTunnel(tunnelID)
 	state.status = fmt.Sprintf(state.messages.ForwardStartFailedFmt, message)
 }
 
 func (state *State) startForward(forward *forwardRecord, session *Session) {
+	if state.forwardOwnedElsewhere(forward) {
+		state.syncSharedForwards()
+		return
+	}
 	forward.pending = false
 	forward.reviveSessionID = 0
 	forward.lastError = ""
@@ -979,6 +1017,7 @@ func (state *State) startForward(forward *forwardRecord, session *Session) {
 	forward.runner = runner
 	forward.sessionID = session.ID
 	forward.refresh(state.messages, true)
+	state.publishForward(forward)
 	state.status = fmt.Sprintf(state.messages.ForwardStartedFmt, forward.displayListener(state.messages), forward.displayDestination(state.messages))
 }
 
@@ -989,6 +1028,7 @@ func (state *State) startRemoteForward(forward *forwardRecord, session *Session)
 	forward.starting = true
 	forward.sessionID = session.ID
 	forward.refresh(state.messages, true)
+	state.publishForward(forward)
 	state.status = fmt.Sprintf(state.messages.ForwardStartingFmt, forward.listenAddress())
 
 	forwardID := forward.ID
@@ -1040,7 +1080,7 @@ func (state *State) claimAutoStartForwards() bool {
 func (state *State) startAutoStartForwards() {
 	for index := range state.forwards {
 		forward := &state.forwards[index]
-		if !forward.AutoStart || forwardRunnerActive(forward) {
+		if !forward.AutoStart || state.forwardActive(forward) {
 			continue
 		}
 		if _, ok := state.forwardHost(*forward); !ok {
@@ -1058,14 +1098,20 @@ func (state *State) startPendingForwards(session *Session) {
 	}
 	for index := range state.forwards {
 		forward := &state.forwards[index]
+		if forward.mirrorOwner != nil {
+			state.syncSharedForwards()
+			if forward.mirrorOwner != nil {
+				continue
+			}
+		}
 		if forward.pending && forward.sessionID == session.ID {
 			state.startForward(forward, session)
 			continue
 		}
 		// An idle forward that asked to follow its host starts with the first
-		// tab that connects to it; one already running or waiting is left alone.
-		if forward.AutoStart && forward.matchesHost(session.host) &&
-			forward.runner == nil && !forward.pending && !forward.starting {
+		// tab that connects to it; one already running or waiting is left alone,
+		// including one another window of the process already runs.
+		if forward.AutoStart && forward.matchesHost(session.host) && !state.forwardActive(forward) {
 			host, ok := state.forwardHost(*forward)
 			if !ok {
 				continue
@@ -1095,7 +1141,7 @@ func (state *State) stopSessionForwards(sessionID uint32, failed bool) {
 	}
 	for index := range state.forwards {
 		forward := &state.forwards[index]
-		if forward.sessionID != sessionID {
+		if forward.mirrorOwner != nil || forward.sessionID != sessionID {
 			continue
 		}
 		if resume && forward.Resume {
@@ -1110,6 +1156,7 @@ func (state *State) stopSessionForwards(sessionID uint32, failed bool) {
 			}
 		}
 		forward.refresh(state.messages, state.forwardHostAvailable(*forward))
+		state.publishForward(forward)
 	}
 }
 
@@ -1137,7 +1184,7 @@ func (state *State) clearAllRevivingForwards() {
 func (state *State) reviveSessionForwards(sessionID uint32) {
 	for index := range state.forwards {
 		forward := &state.forwards[index]
-		if !forward.Resume || forward.reviveSessionID != sessionID ||
+		if forward.mirrorOwner != nil || !forward.Resume || forward.reviveSessionID != sessionID ||
 			forward.runner != nil || forward.pending || forward.starting {
 			continue
 		}
@@ -1146,6 +1193,7 @@ func (state *State) reviveSessionForwards(sessionID uint32) {
 		forward.pending = true
 		forward.lastError = ""
 		forward.refresh(state.messages, state.forwardHostAvailable(*forward))
+		state.publishForward(forward)
 	}
 }
 
@@ -1156,11 +1204,12 @@ func (state *State) reviveSessionForwards(sessionID uint32) {
 func (state *State) redialSessionForwards(sessionID uint32) {
 	for index := range state.forwards {
 		forward := &state.forwards[index]
-		if forward.sessionID != sessionID || forward.pending {
+		if forward.mirrorOwner != nil || forward.sessionID != sessionID || forward.pending {
 			continue
 		}
 		forward.stop()
 		forward.refresh(state.messages, state.forwardHostAvailable(*forward))
+		state.publishForward(forward)
 	}
 }
 
@@ -1170,7 +1219,7 @@ func (state *State) redialSessionForwards(sessionID uint32) {
 func (state *State) releaseWaitingForwards() {
 	for index := range state.forwards {
 		forward := &state.forwards[index]
-		if !forward.pending || forward.sessionID == 0 {
+		if forward.mirrorOwner != nil || !forward.pending || forward.sessionID == 0 {
 			continue
 		}
 		// A tunnel owns the wait for its own connection, retries included; only
@@ -1195,6 +1244,7 @@ func (state *State) releaseWaitingForwards() {
 			forward.reviveSessionID = sessionID
 		}
 		forward.refresh(state.messages, state.forwardHostAvailable(*forward))
+		state.publishForward(forward)
 	}
 }
 
@@ -1215,6 +1265,7 @@ func (state *State) pumpForwards() {
 			forward.refusedNotified = true
 			state.showActionWarning(forward.Label, forwardFailureText(state.messages, *forward, status.LastError))
 		}
+		state.publishForward(forward)
 	}
 }
 
@@ -1242,6 +1293,7 @@ func (state *State) pumpForwardStarts() {
 			}
 			forward.runner = result.runner
 			forward.refresh(state.messages, true)
+			state.publishForward(forward)
 			state.status = fmt.Sprintf(state.messages.ForwardStartedFmt, forward.displayListener(state.messages), forward.displayDestination(state.messages))
 		default:
 			return
@@ -1304,7 +1356,7 @@ func (state *State) restoreForwardsWithBindAddresses(saved []savedForward, addre
 				kept.Label, kept.HostLabel, kept.Resume, kept.AutoStart = forward.Label, forward.HostLabel, forward.Resume, forward.AutoStart
 				forward = kept
 			} else {
-				kept.stop()
+				state.stopForwardRuntime(&kept)
 			}
 		}
 		forward.refresh(state.messages, state.forwardHostAvailable(forward))
@@ -1312,7 +1364,12 @@ func (state *State) restoreForwardsWithBindAddresses(saved []savedForward, addre
 	}
 	state.nextForwardID = max(state.nextForwardID, highestRecordNumber(state.forwards))
 	for index := range previous {
-		previous[index].stop()
+		state.stopForwardRuntime(&previous[index])
+	}
+	for index := range state.forwards {
+		if state.forwards[index].mirrorOwner == nil {
+			state.publishForward(&state.forwards[index])
+		}
 	}
 	if _, ok := state.forwardByID(state.selectedForwardID); !ok {
 		state.selectedForwardID = 0
@@ -1320,6 +1377,7 @@ func (state *State) restoreForwardsWithBindAddresses(saved []savedForward, addre
 			state.selectedForwardID = state.forwards[0].ID
 		}
 	}
+	state.syncSharedForwards()
 	state.refreshForwardCount()
 }
 
@@ -1361,8 +1419,14 @@ func restoreForwardMode(saved string) (portforward.Mode, bool) {
 
 func (state *State) refreshForwards() {
 	for index := range state.forwards {
-		state.forwards[index].refresh(state.messages, state.forwardHostAvailable(state.forwards[index]))
+		forward := &state.forwards[index]
+		if forward.mirrorOwner != nil {
+			continue
+		}
+		forward.refresh(state.messages, state.forwardHostAvailable(*forward))
+		state.publishForward(forward)
 	}
+	state.syncSharedForwards()
 	state.refreshForwardCount()
 }
 

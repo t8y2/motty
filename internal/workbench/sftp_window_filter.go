@@ -109,7 +109,6 @@ func (w *sftpWindow) applyFolderFilter(side int) {
 	}
 	w.cancelDrag()
 	folder := tab.folder()
-	folder.rememberSelection()
 	w.owner.applySFTPFilter(tab.view, folder, false)
 	tab.offset = float32(folder.first) * sftpRowHeight
 	w.ui.offset[side] = tab.offset

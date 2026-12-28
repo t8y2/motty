@@ -15,6 +15,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
+	"github.com/vivaui/viva/ui"
 	"motty/internal/charset"
 	"motty/internal/i18n"
 	"motty/internal/otp"
@@ -38,6 +39,7 @@ type hostEditor struct {
 	newSSHPort int
 	// The fallback for the current draft when saving or testing a new SSH host.
 	defaultSSHUsername string
+	promptUsername     bool
 
 	label   text.Editor
 	address text.Editor
@@ -71,7 +73,8 @@ type hostEditor struct {
 	groupPicker  hostGroupPicker
 	tags         text.Editor
 	tagPicker    hostTagPicker
-	// encoding is the remote charset the host's shells use: empty is UTF-8.
+	// encoding is the remote charset the host's shells or FTP file names use:
+	// empty is UTF-8.
 	encoding      string
 	containerTool string
 	icon          hostIcon
@@ -150,6 +153,7 @@ type hostEditor struct {
 	sixelMode hostSixelMode
 	// autoRecord is the host's "Auto-start recording" switch.
 	autoRecord         bool
+	skipGlobalLogin    bool
 	loginFailurePolicy loginFailurePolicy
 	// proxy is nil to inherit the global proxy, ProxyNone to force a direct
 	// connection, or a dedicated proxy. proxyProfile names a saved proxy profile
@@ -189,9 +193,11 @@ type hostEditor struct {
 	terminal hostTerminal
 	// connection is the form's connection-type choice (SSH, Mosh, Telnet, ...).
 	connection hostConnectionType
-	// choosingType shows the connection-type chooser page before the form, as
-	// the New Host dialog opens and when the form's type entry is pressed.
+	// choosingType shows the connection-type chooser page before the form on
+	// narrow windows where the split sidebar cannot sit beside the form.
 	choosingType bool
+	typeSearch   ui.Field
+	pendingFocus gfx.ID
 	flow         serial.Flow
 	// backspace is the byte the Backspace key of a host that asks for it sends.
 	backspace backspaceKey
@@ -558,6 +564,8 @@ func (editor *hostEditor) load(host Host) {
 	editor.cancelADBScan()
 	editor.agentAccessChanged = false
 	editor.choosingType = false
+	editor.typeSearch.SetText("")
+	editor.pendingFocus = gfx.ID{}
 	editor.form = hostFormScroll{}
 	editor.notes = text.Editor{}
 	editor.notes.Insert(host.Notes)
@@ -587,6 +595,8 @@ func (editor *hostEditor) load(host Host) {
 	editor.loginPrompt.Insert(host.LoginPrompt)
 	editor.setEnv = text.Editor{}
 	editor.setEnv.Insert(host.SetEnv)
+	editor.promptUsername = host.PromptUsername
+	editor.skipGlobalLogin = host.SkipGlobalLogin
 	editor.loginFailurePolicy = host.LoginCommandPolicy
 	editor.loadIdleKeepAlive(host)
 	editor.remoteLogPaths = host.RemoteLogPaths
@@ -624,7 +634,7 @@ func (editor *hostEditor) load(host Host) {
 		editor.alternateShell.Insert(host.AlternateShell)
 	}
 	editor.remoteStart.Insert(host.SFTPRemoteStart)
-	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.NoShellIntegration || host.SixelMode != hostSixelDefault || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
+	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.NoShellIntegration || host.SixelMode != hostSixelDefault || host.AutoRecord || host.IdentitiesOnly || host.SkipGlobalLogin || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if host.isSSH() && host.ContainerTool != "" {
 		editor.advancedOpen = true
 	}
@@ -729,7 +739,9 @@ func (editor *hostEditor) loadLocalHost(host Host) {
 // host builds the host the form currently describes.
 func (editor *hostEditor) host(id uint32) Host {
 	username := editor.value(fieldUser)
-	if username == "" && editor.protocol == protocolSSH {
+	// Keep a fixed account the user entered earlier when toggling the
+	// prompt, but never manufacture one from the new-host default.
+	if username == "" && editor.protocol == protocolSSH && !editor.promptUsername {
 		username = editor.defaultSSHUsername
 	}
 	tags, _ := parseHostTags(editor.value(fieldTags))
@@ -833,6 +845,8 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.NoShellIntegration = editor.noShellIntegration
 		host.AutoRecord = editor.autoRecord
 		host.LoginCommand = editor.value(fieldLoginCommand)
+		host.PromptUsername = editor.promptUsername
+		host.SkipGlobalLogin = editor.skipGlobalLogin
 		host.LoginCommandPolicy = editor.loginFailurePolicy
 		host.LoginPrompt = ""
 		if editor.loginPromptShown() {
@@ -894,6 +908,8 @@ func (editor *hostEditor) reset() {
 	editor.expect = expectDraft{}
 	editor.cancelADBScan()
 	editor.choosingType = false
+	editor.typeSearch.SetText("")
+	editor.pendingFocus = gfx.ID{}
 	editor.loadWSL(Host{})
 	editor.loadLocalHost(Host{})
 	editor.sshDefaults, editor.sshOverrides = nil, sshOverrides{}
@@ -921,6 +937,8 @@ func (editor *hostEditor) reset() {
 	editor.loginCommand = text.Editor{}
 	editor.loginPrompt = text.Editor{}
 	editor.setEnv = text.Editor{}
+	editor.promptUsername = false
+	editor.skipGlobalLogin = false
 	editor.loginFailurePolicy = loginFailureStop
 	editor.resetIdleKeepAlive()
 	editor.remoteLogPaths = nil

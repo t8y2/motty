@@ -159,6 +159,22 @@ func newFakeS3(t *testing.T) (*httptest.Server, *fakeS3) {
 			xmlError(w, 404, "NoSuchBucket", "The specified bucket does not exist")
 			return
 		}
+		if r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" {
+			prefix := r.URL.Query().Get("prefix")
+			var keys []string
+			for name := range fake.objects {
+				if strings.HasPrefix(name, prefix) {
+					keys = append(keys, name)
+				}
+			}
+			sort.Strings(keys)
+			io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`)
+			for _, name := range keys {
+				fmt.Fprintf(w, `<Contents><Key>%s</Key><Size>%d</Size></Contents>`, name, len(fake.objects[name]))
+			}
+			io.WriteString(w, `</ListBucketResult>`)
+			return
+		}
 		_, exists := fake.objects[key]
 		switch r.Method {
 		case http.MethodPut:
@@ -201,6 +217,13 @@ func newFakeS3(t *testing.T) (*httptest.Server, *fakeS3) {
 			if r.Method == http.MethodGet {
 				w.Write(fake.objects[key])
 			}
+		case http.MethodDelete:
+			if !exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			delete(fake.objects, key)
+			w.WriteHeader(http.StatusNoContent)
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -392,5 +415,76 @@ func TestARedirectIsNotASuccess(t *testing.T) {
 	response := &http.Response{StatusCode: http.StatusFound, Status: "302 Found", Body: io.NopCloser(strings.NewReader(""))}
 	if _, err := check(response); err == nil {
 		t.Fatal("a redirect the client did not follow was reported as a working bucket")
+	}
+}
+
+// Every upload can keep the copy it replaces as a dated object beside the
+// backup, and the restore picker finds those copies without listing the rest of
+// the bucket.
+func TestVersionCopiesLiveBesideTheBackup(t *testing.T) {
+	server, fake := newFakeS3(t)
+	client := testClient(t, server, "my backups/backup.mottybak")
+	ctx := context.Background()
+	when := time.Date(2026, 12, 25, 14, 46, 5, 0, time.UTC)
+	if versions, err := client.Versions(ctx); err != nil || len(versions) != 0 {
+		t.Fatalf("empty bucket: %v, %v", versions, err)
+	}
+	if err := client.PutVersion(ctx, when, []byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.PutVersion(ctx, when, []byte("one")); err != nil {
+		t.Fatalf("storing the same copy again: %v", err)
+	}
+	fake.objects["my backups/other.20261225-144605-deadbeef1234.mottybak"] = []byte("x")
+	fake.objects["my backups/notes.txt"] = []byte("x")
+	versions, err := client.Versions(ctx)
+	if err != nil || len(versions) != 1 {
+		t.Fatalf("Versions = %+v, %v", versions, err)
+	}
+	wantID := cloudsync.VersionPath("my backups/backup.mottybak", when, []byte("one"))
+	if versions[0].ID != wantID || !versions[0].When.Equal(when) || versions[0].Size != 3 {
+		t.Fatalf("version = %+v, want id %q", versions[0], wantID)
+	}
+	data, err := client.GetVersion(ctx, wantID)
+	if err != nil || string(data) != "one" {
+		t.Fatalf("GetVersion = %q, %v", data, err)
+	}
+	if _, err := client.GetVersion(ctx, "my backups/backup.mottybak"); !errors.Is(err, cloudsync.ErrNotFound) {
+		t.Fatalf("the current backup read as a version: %v", err)
+	}
+}
+
+// Keeping a bounded history removes only the older copies, never the backup.
+func TestPruneVersionsKeepsNewestCopies(t *testing.T) {
+	server, fake := newFakeS3(t)
+	client := testClient(t, server, DefaultKey)
+	ctx := context.Background()
+	if _, err := client.Put(ctx, []byte("main"), ""); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	for index := range 3 {
+		if err := client.PutVersion(ctx, base.Add(time.Duration(index)*time.Hour), []byte{byte('a' + index)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := client.PruneVersions(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	versions, err := client.Versions(ctx)
+	if err != nil || len(versions) != 2 {
+		t.Fatalf("after prune = %+v, %v", versions, err)
+	}
+	if data, _, err := client.Get(ctx); err != nil || string(data) != "main" {
+		t.Fatalf("the main backup after prune = %q, %v", data, err)
+	}
+	if err := client.PruneVersions(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if versions, err := client.Versions(ctx); err != nil || len(versions) != 1 {
+		t.Fatalf("keep one = %+v, %v", versions, err)
+	}
+	if _, ok := fake.objects[DefaultKey]; !ok {
+		t.Fatal("prune removed the main backup")
 	}
 }

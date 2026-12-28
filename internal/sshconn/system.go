@@ -90,7 +90,8 @@ func remoteSystemProbe() string {
 	}
 	return `printf 'kernel=%s\n' "$(uname -s 2>/dev/null)"; ` +
 		`for file in /etc/os-release /usr/lib/os-release; do [ -r "$file" ] && grep -E '^(ID|ID_LIKE|PRETTY_NAME)=' "$file" && break; done; ` +
-		`for marker in` + markers.String() + `; do if [ -e "$marker" ]; then printf 'marker=%s\n' "$marker"; fi; done`
+		`for marker in` + markers.String() + `; do if [ -e "$marker" ]; then printf 'marker=%s\n' "$marker"; fi; done; ` +
+		`if command -v locale >/dev/null 2>&1; then if locale -a 2>/dev/null | grep -iqE '^c\.utf-?8$'; then echo cutf8=1; else echo cutf8=0; fi; else echo cutf8=0; fi`
 }
 
 // StandardImplementation reports whether the server's identification string
@@ -312,6 +313,7 @@ func (output *probeOutput) Bytes() []byte { return output.buf }
 func (conn *Conn) detectRemoteSystem(client *ssh.Client, banner string) (RemoteSystem, bool) {
 	guess := classifyBanner(banner)
 	if guess == SystemWindows || guess == SystemDarwin || guess == SystemFreeBSD {
+		conn.setCUTF8Support(false)
 		return guess, true
 	}
 	// An interactive shell owns the first session on a terminal connection: its
@@ -361,6 +363,9 @@ func (conn *Conn) detectRemoteSystem(client *ssh.Client, banner string) (RemoteS
 	if probe.err != nil {
 		return guess, false
 	}
+	if supported, ok := parseCUTF8Probe(string(probe.output)); ok {
+		conn.setCUTF8Support(supported)
+	}
 	system := classifyProbe(string(probe.output))
 	if system == SystemUnknown || system == SystemLinux && guess.IsLinux() {
 		// A derivative with no badge of its own (Pop!_OS, Zorin) keeps the family
@@ -368,4 +373,27 @@ func (conn *Conn) detectRemoteSystem(client *ssh.Client, banner string) (RemoteS
 		return guess, false
 	}
 	return system, true
+}
+
+func (conn *Conn) setCUTF8Support(supported bool) {
+	probes := conn.probeState()
+	if probes == nil {
+		return
+	}
+	probes.mu.Lock()
+	probes.cUTF8Known = true
+	probes.cUTF8Supported = supported
+	probes.mu.Unlock()
+}
+
+func parseCUTF8Probe(output string) (supported, ok bool) {
+	for _, line := range strings.Split(output, "\n") {
+		switch strings.TrimSpace(line) {
+		case "cutf8=1":
+			return true, true
+		case "cutf8=0":
+			return false, true
+		}
+	}
+	return false, false
 }

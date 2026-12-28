@@ -201,9 +201,9 @@ func (state *State) applyAIMCPMode(mode gate.Mode) {
 			state.ai.cfg.dialog = aiDialogMCPAllowAll
 		}
 	case gate.ModeAsk:
-		state.aiPut("ai.mcp.mode", "ask")
+		state.aiPut(mcpModeKey(), "ask")
 	default:
-		state.aiPut("ai.mcp.mode", "observe")
+		state.aiPut(mcpModeKey(), "observe")
 	}
 }
 
@@ -230,7 +230,7 @@ func (page *settingsPage) aiFrameAt(anchor string, height float32, label, descri
 	page.matchAnchor(anchor, row, 0)
 	row.Children(func() {
 		ui.Column().Grow(1).Children(func() {
-			ui.Text(label).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
+			ui.Paragraph(label, 0).FontSize(metrics.FontSizeM).Weight(gfx.WeightMedium).Color(pal.text)
 			ui.Paragraph(description, 0).FontSize(metrics.FontSizeS).Color(descriptionColor).MarginSides(1, 0, 0, 0)
 		})
 		control()
@@ -518,12 +518,12 @@ func (state *State) paintAIProviders(page *settingsPage) {
 				})
 			})
 		}
+		if len(providers) == 0 {
+			page.hintRow(m.ProvidersEmpty)
+		}
 		footer := page.rowOf(aiFooterRowHeight).PadX(18).Gap(12)
 		page.matchAnchor(m.ProviderAdd, footer, 0)
 		footer.Children(func() {
-			if len(providers) == 0 {
-				ui.Text(m.ProvidersEmpty).FontSize(metrics.FontSizeS).Color(pal.muted)
-			}
 			ui.Spacer()
 			page.button(hitAISetProviderImport, m.ProviderImport, aiButtonOutline, false)
 			page.button(hitAISetProviderAdd, m.ProviderAdd, aiButtonPrimary, false)
@@ -606,7 +606,7 @@ func (state *State) paintAIModels(page *settingsPage) {
 	provider, ok := state.aiSelectedProvider()
 	if state.ai.storeErr != nil || !ok {
 		page.group(m.ModelsTitle, func() {
-			page.aiText(settingsRowHeight, m.ModelsNoProvider, metrics.FontSizeS, gfx.WeightRegular, pal.muted)
+			page.hintRow(m.ModelsNoProvider)
 		})
 		return
 	}
@@ -1176,6 +1176,10 @@ func (state *State) paintAIMCP(page *settingsPage) {
 	// One client configuration at a time: through the running Motty's HTTP
 	// service, or a server the client starts itself.
 	page.group(m.MCPSecConnect, func() {
+		if browserPlatform() {
+			state.paintAIMCPConfig(page, endpoint, ready)
+			return
+		}
 		via := &state.ai.cfg.mcpVia
 		// The long names fit a wide page; a narrow one says only HTTP and stdio.
 		state.mcpViaShort = page.width < 640
@@ -1216,6 +1220,9 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		if settings.mcpMode == gate.ModeAllowAll {
 			page.mcpAccessWarning(m.MCPAllowAllWarning)
 		}
+		if browserPlatform() {
+			return
+		}
 		agentMode := settings.agentMode
 		settingsChoiceRow(page, m.AgentMode, m.AgentModeDesc, &agentMode, aiAgentModeChoices[:], state.aiAgentModeLabel,
 			func() { state.applyAIAgentMode(agentMode) }, nil)
@@ -1230,27 +1237,31 @@ func (state *State) paintAIMCP(page *settingsPage) {
 		controlWidth := max(min(float32(300), max(float32(190), page.width*0.40)), settingsChoiceWidth(page, choices, state.agentHostModeLabel))
 		controlWidth = min(controlWidth, max(page.width-60, 0))
 		page.mcpAgentHostsFrame(controlWidth)
-		state.paintAgentTransferRoots(page)
+		if !browserPlatform() {
+			state.paintAgentTransferRoots(page)
+		}
 	})
 
 	page.group(m.MCPSecService, func() {
-		listenHostDescription, listenHostColor := m.MCPListenHostDesc, pal.muted
-		if state.ai.cfg.mcpListenHostError {
-			listenHostDescription, listenHostColor = m.MCPListenHostInvalidRow, pal.danger
+		if !browserPlatform() {
+			listenHostDescription, listenHostColor := m.MCPListenHostDesc, pal.muted
+			if state.ai.cfg.mcpListenHostError {
+				listenHostDescription, listenHostColor = m.MCPListenHostInvalidRow, pal.danger
+			}
+			page.mcpFrame(m.MCPListenHost, listenHostDescription, listenHostColor, func() {
+				state.declareAIMCPListenHostField()
+			})
+			if warning := state.aiMCPListenHostWarning(); warning != "" {
+				page.mcpAccessWarning(warning)
+			}
+			portDescription, portColor := m.MCPPortDesc, pal.muted
+			if state.ai.cfg.mcpPortError {
+				portDescription, portColor = m.MCPPortInvalidRow, pal.danger
+			}
+			page.mcpFrame(m.MCPPort, portDescription, portColor, func() {
+				state.declareAIMCPPortField()
+			})
 		}
-		page.mcpFrame(m.MCPListenHost, listenHostDescription, listenHostColor, func() {
-			state.declareAIMCPListenHostField()
-		})
-		if warning := state.aiMCPListenHostWarning(); warning != "" {
-			page.mcpAccessWarning(warning)
-		}
-		portDescription, portColor := m.MCPPortDesc, pal.muted
-		if state.ai.cfg.mcpPortError {
-			portDescription, portColor = m.MCPPortInvalidRow, pal.danger
-		}
-		page.mcpFrame(m.MCPPort, portDescription, portColor, func() {
-			state.declareAIMCPPortField()
-		})
 		page.mcpFrame(m.MCPEndpoint, endpoint, endpointColor, func() {
 			page.mcpCopyButton(hitAISetMCPCopyURL, m.MCPCopyURL, !localReady)
 		})
@@ -1263,16 +1274,18 @@ func (state *State) paintAIMCP(page *settingsPage) {
 			if page.width < 500 {
 				ui.Column().Gap(8).Children(func() {
 					page.mcpCopyButton(hitAISetMCPCopyToken, m.MCPCopyToken, !ready)
-					page.button(hitAISetMCPReset, m.MCPReset, aiButtonOutline, false)
+					page.button(hitAISetMCPReset, m.MCPReset, aiButtonOutline, browserPlatform() && !ready)
 				})
 				return
 			}
 			ui.Row().Gap(8).Children(func() {
 				page.mcpCopyButton(hitAISetMCPCopyToken, m.MCPCopyToken, !ready)
-				page.button(hitAISetMCPReset, m.MCPReset, aiButtonOutline, false)
+				page.button(hitAISetMCPReset, m.MCPReset, aiButtonOutline, browserPlatform() && !ready)
 			})
 		})
-		state.paintDesktopMCPTransferRoot(page)
+		if !browserPlatform() {
+			state.paintDesktopMCPTransferRoot(page)
+		}
 	})
 
 	state.paintAIAgentActivity(page)

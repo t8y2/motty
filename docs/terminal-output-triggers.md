@@ -98,8 +98,11 @@ starts a file transfer, or the application locks. Editing, disabling or deleting
 a rule also invalidates its previously queued sends.
 
 Use **Import .it2triggers** to read iTerm2 JSON files containing supported action types.
-A file can contain one rule object or an array. Imported rules retain their
-enabled state and Instant option. Unsupported actions, event match types, Job
+A file can contain one rule object or an array. **Run Command (local)**,
+**Send Text** and **Inject Data** always import disabled, even when exported
+from Motty. Open each rule in the manager to review its pattern, scope and
+parameter before enabling it. Other actions retain their enabled state.
+All imported rules retain their Instant option. Unsupported actions, event match types, Job
 filters, invalid action parameters, and patterns that RE2 cannot compile are
 skipped and counted in the result. Select rules in the manager and choose **Export selected triggers** to
 write an `.it2triggers` file. The file includes plaintext parameters. Extra

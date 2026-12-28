@@ -41,6 +41,14 @@ const (
 	aiBottomTopPad         = float32(7)  // the bottom's padding above the approval card
 	aiBottomPadding        = float32(12)
 	aiMentionRow           = float32(28)
+	aiEditTopPad           = float32(10) // above the text of an edited question
+	aiEditPadX             = float32(10) // at the sides of the edit notice and actions
+	aiEditBottomPad        = float32(8)  // under the edit actions
+	aiEditNoticeGap        = float32(8)  // between the edit notice and its actions
+	aiEditIcon             = float32(14)
+	aiEditIconGap          = float32(6)
+	aiEditButtonHeight     = float32(28)
+	aiEditNoticeLines      = 6
 )
 
 // aiApprovalMinimum is the least height the approval card needs: its title row,
@@ -120,14 +128,25 @@ func (state *State) aiPrepareBottom(canvas *gfx.Canvas, width float32) (boxHeigh
 	lineHeight := theme.Metrics.FontSizeM + aiComposerLineGap
 	boxWidth := width + 2*aiPad - 2*aiComposerMargin
 	s := &panel.pageScratch
-	s.composerBarHeight = aiComposerBar
+	s.composerBarHeight, s.editFooterHeight = aiComposerBar, 0
+	topInset := aiComposerTarget
+	if panel.editRow > 0 {
+		state.aiSyncMentions()
+		noticeWidth := max(boxWidth-2*aiEditPadX-aiEditIcon-aiEditIconGap, 1)
+		lines := canvas.WrapLines(nil, state.messages.AIPanel.EditNotice, aiSizes.small, gfx.WeightRegular, noticeWidth, aiEditNoticeLines)
+		s.editFooterHeight = float32(max(len(lines), 1))*aiSizes.smallLine + aiEditNoticeGap + aiEditButtonHeight + aiEditBottomPad
+		s.composerBarHeight = s.editFooterHeight + aiComposerBar - (aiSendSize + 8)
+		topInset = aiEditTopPad
+	}
 	rows := max(panel.inputLayout.RowCount(canvas, theme, ai.input.String(), boxWidth, false), 2) // two rows to begin with
-	state.aiSyncMentions()
+	if panel.editRow == 0 {
+		state.aiSyncMentions()
+	}
 	state.aiLayoutChips(canvas, width)
 	if len(ai.approvals) > 0 {
 		state.aiLayoutApprovalSummary(canvas, ai.approvals[0], width)
 	}
-	height := float32(min(rows, aiAutoRows))*lineHeight + aiComposerPad + s.composerBarHeight + aiComposerTarget
+	height := float32(min(rows, aiAutoRows))*lineHeight + aiComposerPad + s.composerBarHeight + topInset
 	if limit := panel.rect.Height * 0.6; limit > height {
 		height = min(max(height, ai.composerHeight), limit)
 	}
@@ -249,6 +268,10 @@ func (state *State) declareAIBottom(body *aiBody, boxHeight float32) {
 // unified model + reasoning pill and Send/Stop on the right.
 func (state *State) declareAIComposerRow(body *aiBody) {
 	ai := &state.ai
+	if ai.panel.editRow > 0 {
+		state.declareAIEditFooter()
+		return
+	}
 	running := ai.run != nil
 	_, hasModel := state.aiModelText()
 	disabled := !running && (!state.aiCanSend() || !hasModel)
@@ -261,6 +284,28 @@ func (state *State) declareAIComposerRow(body *aiBody) {
 			body.modelChip = state.declareAIModelChip()
 		}
 		state.declareAISendButton(running, disabled)
+	})
+}
+
+// declareAIEditFooter declares what sits under the text while a sent question
+// is being edited: what sending will replace, and Cancel or Send.
+func (state *State) declareAIEditFooter() {
+	panel, pal := &state.ai.panel, state.pal
+	m := state.messages.AIPanel
+	height := panel.pageScratch.editFooterHeight
+	disabled := !state.aiCanSend()
+	ui.Column().FillWidth().Height(height).Shrink(0).PadSides(0, aiEditPadX, aiEditBottomPad, aiEditPadX).
+		Gap(aiEditNoticeGap).Justify(ui.End).Children(func() {
+		ui.Row().FillWidth().Items(ui.Start).Gap(aiEditIconGap).Children(func() {
+			ui.Icon(lucideIcons[iconInfo]).Size(aiEditIcon, aiEditIcon).Color(pal.muted).Shrink(0).MarginSides(2, 0, 0, 0)
+			ui.Wrap(m.EditNotice).FontSize(aiSizes.small).Weight(gfx.WeightRegular).Color(pal.muted).LineHeight(aiSizes.smallLine).Grow(1)
+		})
+		ui.Row().FillWidth().Justify(ui.End).Gap(8).Children(func() {
+			ui.Button(state.messages.Cancel).XSmall().Secondary().Shrink(0).Height(aiEditButtonHeight).
+				Hit(hitAIEditCancel, state.messages.Cancel)
+			ui.Button(m.Send).XSmall().Primary().Shrink(0).Height(aiEditButtonHeight).
+				Hit(hitAIEditSend, m.Send).Disabled(disabled)
+		})
 	})
 }
 
@@ -381,14 +426,18 @@ func (state *State) paintAIComposerTextarea(d *ui.DrawContext) {
 	value := ai.input.String()
 	focused := d.Canvas.Focused() == hitAIInput
 	selection, composition := ai.input.Selection(), ai.input.Composition
+	label, topInset := m.InputLabel, aiComposerTarget
+	if panel.editRow > 0 {
+		label, topInset = m.EditMessage, aiEditTopPad
+	}
 	placeholder := m.InputPlaceholder
 	if ai.mode == agent.ModeAsk {
 		placeholder = m.InputPlaceholderAsk
 	}
 	snapshot := components.TextareaSnapshot{
-		ID: hitAIInput, Label: m.InputLabel, Value: value, Placeholder: placeholder,
+		ID: hitAIInput, Label: label, Value: value, Placeholder: placeholder,
 		Focused: focused, HideEditorText: true, ShowCaret: selection.Start == selection.End,
-		Layout: &panel.inputLayout, InsetTop: aiComposerTarget, InsetBottom: panel.pageScratch.composerBarHeight - 8,
+		Layout: &panel.inputLayout, InsetTop: topInset, InsetBottom: panel.pageScratch.composerBarHeight - 8,
 		SelectionStart: aiByteOffset(value, selection.Start), SelectionEnd: aiByteOffset(value, selection.End),
 		Caret: aiByteOffset(value, ai.input.Caret()),
 	}
@@ -634,7 +683,11 @@ func (state *State) paintAIBottom(canvas *gfx.Canvas, body *aiBody) {
 
 	// The message box, with the model chip and Send inside it.
 	box := body.box.Rect()
-	panel.targetBounds = gfx.Rect{X: box.X + 8, Y: box.Y + 6, Width: max(box.Width-16, 0), Height: 24}
+	if panel.editRow > 0 {
+		panel.targetBounds = gfx.Rect{}
+	} else {
+		panel.targetBounds = gfx.Rect{X: box.X + 8, Y: box.Y + 6, Width: max(box.Width-16, 0), Height: 24}
+	}
 	panel.composer = box
 	panel.boxHeight = box.Height
 }

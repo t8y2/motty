@@ -265,6 +265,7 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		}
 	}
 	add("background_enabled", t.BgEnabled, s.bg.set && !s.bg.disabled, bg != nil && !bg.Disabled)
+	addBool("background_global", t.BgGlobal, &s.bg.global, bg != nil && bg.Global, false)
 	addBool("background_hide_application", t.BgHideApplication, &s.bg.hideApplicationBackground, bg != nil && bg.HideApplicationBackground, false)
 	add("background_visibility", t.BgVisibility, int(s.bg.visibility.Value), visibility)
 	add("background_blur", t.BgBlur, int(s.bg.blur.Value), blur)
@@ -470,11 +471,15 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 		add("mcp_enabled", a.MCPEnable, live.mcpEnabled, defaults.mcpEnabled)
 		section = a.MCPSecPermissions
 		add("mcp_mode", a.MCPMode, s.aiMCPModeLabel(live.mcpMode), s.aiMCPModeLabel(defaults.mcpMode), aiChoiceLabels(aiMCPModeChoices[:], s.aiMCPModeLabel))
-		add("agent_mode", a.AgentMode, s.aiAgentModeLabel(live.agentMode), s.aiAgentModeLabel(defaults.agentMode), aiChoiceLabels(aiAgentModeChoices[:], s.aiAgentModeLabel))
+		if !browserPlatform() {
+			add("agent_mode", a.AgentMode, s.aiAgentModeLabel(live.agentMode), s.aiAgentModeLabel(defaults.agentMode), aiChoiceLabels(aiAgentModeChoices[:], s.aiAgentModeLabel))
+		}
 		section = a.MCPSecScope
 		add("agent_host_mode", a.AgentHosts, s.agentHostModeLabel(s.effectiveAgentHostMode()), s.agentHostModeLabel(agentHostModeFromSaved(p.AgentHostMode)), aiChoiceLabels(agentHostModeChoices[:], s.agentHostModeLabel))
 		section = a.MCPSecService
-		add("mcp_port", a.MCPPort, live.mcpPort, defaults.mcpPort)
+		if !browserPlatform() {
+			add("mcp_port", a.MCPPort, live.mcpPort, defaults.mcpPort)
+		}
 	}
 	category, tab = settingsSecurity, settingsTabNone
 	section = m.SessionLogs.SettingsGroup
@@ -492,5 +497,8 @@ func publicPreferences(s *State, p *savedState, headless bool, live aiSettings) 
 	section = ""
 	add("update_source", t.GeneralUpdateSource, s.settingsUpdateSourceLabel(s.update.source), s.settingsUpdateSourceLabel(update.ParseSource(p.UpdateSource)), aiChoiceLabels(settingsUpdateSourceChoices[:], s.settingsUpdateSourceLabel))
 	add("update_at_start", t.GeneralUpdateStartup, s.updateAtStart, p.UpdateCheck != "off")
+	if s.supportsInPlaceUpdate() {
+		addBool("update_auto_download", t.GeneralUpdateAutoDownload, &s.updateAutoDownload, p.UpdateAutoDownload, false)
+	}
 	return items
 }

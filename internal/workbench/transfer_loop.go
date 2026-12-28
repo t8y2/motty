@@ -320,6 +320,9 @@ func (state *State) settleTransfer(id uint32) {
 		state.endTransfer(session)
 	}
 	if session.term != nil && session.term.shell != nil {
+		// What followed the end in the same read comes before anything the
+		// shell has said since.
+		session.term.rx = append(session.term.rx, state.takeTransferLeftover(session)...)
 		state.pump(session)
 	}
 }

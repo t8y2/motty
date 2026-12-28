@@ -23,6 +23,7 @@ var (
 	hitFormSubmit         = tree.ID(formDialogHits, "form-submit")
 	hitFormTest           = tree.ID(formDialogHits, "form-test")
 	hitFormBack           = tree.ID(formDialogHits, "form-back")
+	hitFormAlt            = tree.ID(formDialogHits, "form-alt")
 	hitFormCancel         = tree.ID(formDialogHits, "form-cancel")
 	hitFormClose          = tree.ID(formDialogHits, "form-close")
 	hitFormCheckbox       = tree.ID(formDialogHits, "form-checkbox")
@@ -57,7 +58,10 @@ type formField struct {
 	choices     []string
 	choiceNotes map[string]string
 	choicesOpen bool
-	editor      text.Editor
+	// path marks a field that holds a path: the keyboard's entry into it selects
+	// the whole path, ready to be replaced (#3549, ui.SelectAllOnFocus).
+	path   bool
+	editor text.Editor
 	// pageField and pageBound are the page field declared over the editor; row is its
 	// labelled row and shown reveals a secret one. A multiline field is a page text
 	// area, area, bound to the same editor; reveal is, for a secret one, the words
@@ -103,7 +107,14 @@ type formDialog struct {
 	run                          func(*State, *formDialog) string
 	// cancel, if set, runs instead of closing when the user cancels; a form that
 	// stands between two screens uses it to go back.
-	cancel func(*State)
+	cancel      func(*State)
+	cancelLabel string
+	// alt, if set, adds one more action beside Cancel and Submit. The dialog
+	// closes first and alt runs on the window thread; errors it finds are its
+	// own to report. initial, when non-zero, changes which control starts focused.
+	alt      func(*State)
+	altLabel string
+	initial  gfx.ID
 }
 
 // openForm shows a form. The fields are copied in; use the returned form to
@@ -198,6 +209,13 @@ func (state *State) clickForm(id gfx.ID) {
 			state.clearFormTestStatus()
 			state.closeModal()
 			form.back(state, &form)
+		}
+	case hitFormAlt:
+		alt := state.form.alt
+		state.clearFormTestStatus()
+		state.closeModal()
+		if alt != nil {
+			alt(state)
 		}
 	case hitFormCancel, hitFormClose:
 		cancel := state.form.cancel
@@ -342,6 +360,9 @@ func (state *State) declareFormDialog() {
 	if form.batchEdit {
 		initial = hitFormFieldCheck.At(0)
 	}
+	if !form.initial.IsZero() {
+		initial = form.initial
+	}
 	viewport := dialogViewport()
 	bodyHeight := form.bodyHeight(ui.PageTheme()) + state.formProblemHeight(ui.Canvas(), form.formProblem())
 	height := dialogContentHeight(ui.Canvas(), *ui.PageTheme(), viewport, formWidth, form.description, bodyHeight)
@@ -355,14 +376,21 @@ func (state *State) declareFormDialog() {
 	})
 	dialog.Body(func() { state.declareFormDialogBody() })
 	dialog.Footer(func() {
+		cancelLabel := state.messages.Cancel
+		if form.cancelLabel != "" {
+			cancelLabel = form.cancelLabel
+		}
 		actions := []components.ButtonAction{
-			{ID: hitFormCancel, Label: state.messages.Cancel, Variant: components.ButtonSecondary},
+			{ID: hitFormCancel, Label: cancelLabel, Variant: components.ButtonSecondary},
 		}
 		if form.back != nil {
 			actions = append(actions, components.ButtonAction{ID: hitFormBack, Label: form.backLabel, Variant: components.ButtonDefault})
 		}
 		if form.test != nil {
 			actions = append(actions, components.ButtonAction{ID: hitFormTest, Label: state.messages.Tools.SyncTest, Variant: components.ButtonDefault, Disabled: form.testRunning})
+		}
+		if form.alt != nil {
+			actions = append(actions, components.ButtonAction{ID: hitFormAlt, Label: form.altLabel, Variant: components.ButtonDefault})
 		}
 		variant := components.ButtonPrimary
 		if form.danger {
@@ -509,7 +537,11 @@ func (state *State) declareFormField(i int) {
 	field.pageField.Secure = field.secure && !field.shown
 	var anchor ui.Box
 	ui.FormField(&field.row, field.label).FillWidth().Height(dialogRowHeight(ui.PageTheme())).Children(func() {
-		box := ui.TextField(&field.pageField, field.label, field.placeholder, ui.WithID(hitFormFieldList.At(i)))
+		opts := []ui.Option{ui.WithID(hitFormFieldList.At(i))}
+		if field.path {
+			opts = append(opts, ui.SelectAllOnFocus())
+		}
+		box := ui.TextField(&field.pageField, field.label, field.placeholder, opts...)
 		// The list hangs off the field itself, not its labelled row, so the
 		// panel lines up with the control's edges and leaves no seam over it.
 		anchor = box

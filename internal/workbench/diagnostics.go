@@ -155,6 +155,7 @@ func (state *State) diagnosticReport() string {
 	report.Fact("ssh debug log", saved.ConnectionDebugLog)
 	report.Fact("files", fmt.Sprintf("parallel=%d keep-times=%q follow=%q", saved.SFTPParallel, saved.SFTPKeepTimes, saved.SFTPFollow))
 	report.Fact("automatic update check", saved.UpdateCheck != "off")
+	report.Fact("automatic update download", saved.UpdateAutoDownload)
 	if saved.OutboundProxy != nil {
 		report.Fact("outbound proxy", saved.OutboundProxy.Kind)
 	}
@@ -270,7 +271,7 @@ func (state *State) openExportDiagnostics() {
 		Title:            m.DiagnosticsSaveTitle,
 		SuggestedName:    "motty-diagnostics-" + state.options.WallNow().Format("20060102-1504") + ".txt",
 		DefaultExtension: "txt",
-		Filters:          []app.FileFilter{{Name: "Text", Pattern: "*.txt"}},
+		Filters:          []app.FileFilter{{Name: state.noteText("Text", "文本", "Текст"), Pattern: "*.txt"}},
 	}, data, func(name string, err error) {
 		if err != nil {
 			state.showFileSaveFailure(m.DiagnosticsSaveTitle, err)

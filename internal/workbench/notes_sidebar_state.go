@@ -91,9 +91,7 @@ func (s *State) restoreNoteSidebars(saved *savedNoteSidebars, legacyOpen bool) {
 func (s *State) closeNoteSidebar(id layoutcore.WorkspaceID) {
 	if v := s.noteSidebars[id]; v != nil {
 		v.stopCapture()
-		if v.content.imageCancel != nil {
-			v.content.imageCancel()
-		}
+		v.content.clearNotePreview()
 		delete(s.noteSidebars, id)
 	}
 }

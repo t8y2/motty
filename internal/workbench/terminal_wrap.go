@@ -39,6 +39,7 @@ func (state *State) setTerminalWordWrap(off bool) {
 
 func (t *terminal) setUnwrapped(enabled bool) {
 	if t.unwrapped.enabled != enabled {
+		t.screen.Scroll(0)
 		t.unwrapped = unwrappedView{enabled: enabled}
 		t.links.clear()
 	}

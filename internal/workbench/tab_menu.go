@@ -14,6 +14,7 @@ var tabMenuHits = tree.Feature("tab-menu")
 var (
 	hitTabMenuDismiss       = tree.ID(tabMenuHits, "tab-menu-dismiss")
 	hitTabMenuClose         = tree.ID(tabMenuHits, "tab-menu-close")
+	hitReopenLocalTab       = tree.ID(tabMenuHits, "reopen-local-tab")
 	hitTabMenuCloseOthers   = tree.ID(tabMenuHits, "tab-menu-close-others")
 	hitTabMenuCloseRight    = tree.ID(tabMenuHits, "tab-menu-close-right")
 	hitTabMenuDuplicate     = tree.ID(tabMenuHits, "tab-menu-duplicate")
@@ -235,6 +236,9 @@ func (state *State) declareTabMenu() {
 	}
 	following := state.paintedWorkspaceTabsAfter(state.tabMenu.workspace)
 	rows.add(components.ContextMenuItem{ID: hitTabMenuCloseRight, Label: closeFollowing, Icon: icon(closeIcon), Disabled: len(following) == 0})
+	if len(state.closedLocalTabs) > 0 {
+		rows.add(components.ContextMenuItem{ID: hitReopenLocalTab, Label: messages.ReopenLocalTab, Icon: icon(iconHistory)})
+	}
 	if reconnect || restart || disconnect || reconnectAll || disconnectAll {
 		rows.separate()
 	}
@@ -394,6 +398,8 @@ func (state *State) chooseTabMenu(id gfx.ID) {
 			state.syncLatencyToolbarEntry()
 			state.save()
 		}
+	case hitReopenLocalTab:
+		state.reopenLocalTab()
 	case hitTabMenuClose:
 		state.closeWorkspace(workspace)
 	case hitTabMenuCloseOthers:

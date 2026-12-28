@@ -458,7 +458,8 @@ type pictureGlyph struct {
 	width, height int
 	x, y          int16
 	xOff, yOff    int16
-	bitmap        []byte // width*height coverage
+	bitmap        []byte   // width*height coverage for A1/A4/A8 glyph sets
+	pixels        []uint32 // width*height ARGB32 values for formatARGB32 glyph sets
 }
 
 type glyphSet struct {
@@ -1041,56 +1042,180 @@ func scaleARGB(pixel, alpha uint32) uint32 {
 	return a<<24 | r<<16 | g<<8 | b
 }
 
-func renderOp(op byte, src, dst uint32) uint32 {
-	sr, sg, sb, sa := float64((src>>16)&0xff)/255, float64((src>>8)&0xff)/255, float64(src&0xff)/255, float64((src>>24)&0xff)/255
-	dr, dg, db, da := float64((dst>>16)&0xff)/255, float64((dst>>8)&0xff)/255, float64(dst&0xff)/255, float64((dst>>24)&0xff)/255
-	var rr, rg, rb, ra float64
+// blendChannelInt applies one RENDER operator to a premultiplied channel in
+// 0..255 arithmetic, rounded to the nearest 8-bit value.
+func blendChannelInt(op byte, sc, sa, dc, da uint32, alpha bool) uint32 {
+	var v uint32
 	switch op {
 	case pictOpClear:
-		rr, rg, rb, ra = 0, 0, 0, 0
+		return 0
 	case pictOpSrc:
-		rr, rg, rb, ra = sr, sg, sb, sa
+		return min(sc, 255)
 	case pictOpDst:
-		return dst
+		return min(dc, 255)
 	case pictOpOver:
-		fa := 1 - sa
-		rr, rg, rb, ra = sr+dr*fa, sg+dg*fa, sb+db*fa, sa+da*fa
+		v = sc + (dc*(255-sa)+127)/255
 	case pictOpOverReverse:
-		fa := 1 - da
-		rr, rg, rb, ra = dr+sr*fa, dg+sg*fa, db+sb*fa, da+sa*fa
+		v = dc + (sc*(255-da)+127)/255
 	case pictOpIn:
-		rr, rg, rb, ra = dr*sa, dg*sa, db*sa, da*sa
+		v = (dc*sa + 127) / 255
 	case pictOpInReverse:
-		rr, rg, rb, ra = sr*da, sg*da, sb*da, sa*da
+		v = (sc*da + 127) / 255
 	case pictOpOut:
-		rr, rg, rb, ra = dr*(1-sa), dg*(1-sa), db*(1-sa), da*(1-sa)
+		v = (dc*(255-sa) + 127) / 255
 	case pictOpOutReverse:
-		rr, rg, rb, ra = sr*(1-da), sg*(1-da), sb*(1-da), sa*(1-da)
+		v = (sc*(255-da) + 127) / 255
 	case pictOpAtop:
-		rr, rg, rb, ra = sr*da+dr*(1-sa), sg*da+dg*(1-sa), sb*da+db*(1-sa), sa*da+da*(1-sa)
+		v = (sc*da + dc*(255-sa) + 127) / 255
 	case pictOpAtopReverse:
-		rr, rg, rb, ra = sr*(1-da)+dr*sa, sg*(1-da)+dg*sa, sb*(1-da)+db*sa, sa*(1-da)+da*sa
+		v = (sc*(255-da) + dc*sa + 127) / 255
 	case pictOpXor:
-		rr, rg, rb, ra = sr*(1-da)+dr*(1-sa), sg*(1-da)+dg*(1-sa), sb*(1-da)+db*(1-sa), sa*(1-da)+da*(1-sa)
+		v = (sc*(255-da) + dc*(255-sa) + 127) / 255
 	case pictOpAdd:
-		rr, rg, rb, ra = sr+dr, sg+dg, sb+db, sa+da
+		v = sc + dc
 	case pictOpSaturate:
-		rr, rg, rb, ra = sr+dr*(1-sa), sg+dg*(1-sa), sb+db*(1-sa), min(1, sa+da)
+		if alpha {
+			v = sa + da
+		} else {
+			v = sc + (dc*(255-sa)+127)/255
+		}
 	default:
 		// Unsupported blend operators approximate with Over.
-		fa := 1 - sa
-		rr, rg, rb, ra = sr+dr*fa, sg+dg*fa, sb+db*fa, sa+da*fa
+		v = sc + (dc*(255-sa)+127)/255
 	}
-	clamp := func(v float64) uint32 {
-		if v <= 0 {
-			return 0
+	return min(v, 255)
+}
+
+func blendChannel(op byte, sc, sa, dc, da float64, isAlpha bool) float64 {
+	switch op {
+	case pictOpClear:
+		return 0
+	case pictOpSrc:
+		return sc
+	case pictOpDst:
+		return dc
+	case pictOpOver:
+		return sc + dc*(1-sa)
+	case pictOpOverReverse:
+		return dc + sc*(1-da)
+	case pictOpIn:
+		return dc * sa
+	case pictOpInReverse:
+		return sc * da
+	case pictOpOut:
+		return dc * (1 - sa)
+	case pictOpOutReverse:
+		return sc * (1 - da)
+	case pictOpAtop:
+		return sc*da + dc*(1-sa)
+	case pictOpAtopReverse:
+		return sc*(1-da) + dc*sa
+	case pictOpXor:
+		return sc*(1-da) + dc*(1-sa)
+	case pictOpAdd:
+		return sc + dc
+	case pictOpSaturate:
+		if isAlpha {
+			return min(1, sa+da)
 		}
-		if v >= 1 {
-			return 255
-		}
-		return uint32(v*255 + 0.5)
+		return sc + dc*(1-sa)
+	default:
+		// Unsupported blend operators approximate with Over.
+		return sc + dc*(1-sa)
 	}
-	return clamp(ra)<<24 | clamp(rr)<<16 | clamp(rg)<<8 | clamp(rb)
+}
+
+func clampChannel(v float64) uint32 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 1 {
+		return 255
+	}
+	return uint32(v*255 + 0.5)
+}
+
+func renderOp(op byte, src, dst uint32) uint32 {
+	if op == pictOpDst {
+		return dst
+	}
+	if op == pictOpSrc {
+		return src
+	}
+	if op == pictOpOver {
+		return blendOverPixel(src, dst)
+	}
+	sa, da := (src>>24)&0xff, (dst>>24)&0xff
+	sr, sg, sb := (src>>16)&0xff, (src>>8)&0xff, src&0xff
+	dr, dg, db := (dst>>16)&0xff, (dst>>8)&0xff, dst&0xff
+	ra := blendChannelInt(op, sa, sa, da, da, true)
+	rr := blendChannelInt(op, sr, sa, dr, da, false)
+	rg := blendChannelInt(op, sg, sa, dg, da, false)
+	rb := blendChannelInt(op, sb, sa, db, da, false)
+	return ra<<24 | rr<<16 | rg<<8 | rb
+}
+
+// blendOverPixel is the premultiplied Over operator for one pixel.
+func blendOverPixel(src, dst uint32) uint32 {
+	if sa := src >> 24; sa == 255 {
+		return src
+	}
+	sa := src >> 24
+	if src == 0 {
+		return dst
+	}
+	inv := 255 - sa
+	rr := min(((src>>16)&0xff)+(((dst>>16)&0xff)*inv+127)/255, 255)
+	rg := min(((src>>8)&0xff)+(((dst>>8)&0xff)*inv+127)/255, 255)
+	rb := min((src&0xff)+((dst&0xff)*inv+127)/255, 255)
+	ra := min(sa+(((dst>>24)&0xff)*inv+127)/255, 255)
+	return ra<<24 | rr<<16 | rg<<8 | rb
+}
+
+// renderOpCA applies a RENDER blend operator with a component-alpha mask,
+// weighting each RGB channel independently by the corresponding mask channel.
+func renderOpCA(op byte, src, mask, dst uint32) uint32 {
+	if op == pictOpDst {
+		return dst
+	}
+	if op == pictOpSrc {
+		ma := (mask >> 24) & 0xff
+		return scaleMaskChannel((src>>24)&0xff, ma)<<24 |
+			scaleMaskChannel((src>>16)&0xff, (mask>>16)&0xff)<<16 |
+			scaleMaskChannel((src>>8)&0xff, (mask>>8)&0xff)<<8 |
+			scaleMaskChannel(src&0xff, mask&0xff)
+	}
+	if op == pictOpOver {
+		return renderCAOver(src, mask, dst)
+	}
+	sr, sg, sb, sa := float64((src>>16)&0xff)/255, float64((src>>8)&0xff)/255, float64(src&0xff)/255, float64((src>>24)&0xff)/255
+	mr, mg, mb, ma := float64((mask>>16)&0xff)/255, float64((mask>>8)&0xff)/255, float64(mask&0xff)/255, float64((mask>>24)&0xff)/255
+	dr, dg, db, da := float64((dst>>16)&0xff)/255, float64((dst>>8)&0xff)/255, float64(dst&0xff)/255, float64((dst>>24)&0xff)/255
+	rr := blendChannel(op, sr*mr, sa*mr, dr, da, false)
+	rg := blendChannel(op, sg*mg, sa*mg, dg, da, false)
+	rb := blendChannel(op, sb*mb, sa*mb, db, da, false)
+	ra := blendChannel(op, sa*ma, sa*ma, da, da, true)
+	return clampChannel(ra)<<24 | clampChannel(rr)<<16 | clampChannel(rg)<<8 | clampChannel(rb)
+}
+
+func scaleMaskChannel(s, m uint32) uint32 {
+	return min((s*m+127)/255, 255)
+}
+
+// renderCAOver blends a source weighted per channel by a component-alpha mask
+// over dst, matching renderOpCA's Over path in integer arithmetic.
+func renderCAOver(src, mask, dst uint32) uint32 {
+	sa := (src >> 24) & 0xff
+	ma := (mask >> 24) & 0xff
+	channel := func(sc, mc, dc uint32) uint32 {
+		return min((sc*mc*255+dc*(65025-sa*mc)+32512)/65025, 255)
+	}
+	alphaCommon := uint32(65025) - sa*ma
+	ra := min((sa*ma*255+((dst>>24)&0xff)*alphaCommon+32512)/65025, 255)
+	rr := channel((src>>16)&0xff, (mask>>16)&0xff, (dst>>16)&0xff)
+	rg := channel((src>>8)&0xff, (mask>>8)&0xff, (dst>>8)&0xff)
+	rb := channel(src&0xff, mask&0xff, dst&0xff)
+	return ra<<24 | rr<<16 | rg<<8 | rb
 }
 
 func (s *Server) renderComposite(c *client, seq uint16, r *requestReader) {
@@ -1144,13 +1269,28 @@ func (s *Server) renderComposite(c *client, seq uint16, r *requestReader) {
 		return
 	}
 	rClip := rect{xDst, yDst, width, height}
+	if maskPic == nil && srcPic.alphaMap == 0 && !srcPic.hasTransform && (op == pictOpOver || op == pictOpSrc) {
+		if srcPic.solid {
+			changed := s.fillSolidClippedLocked(dstPic, dstSurf, dstWin, rClip, srcPic.solidColor, op)
+			if dstWin != nil && !changed.empty() {
+				s.markWindowDirtyLocked(dstWin, changed)
+			}
+			return
+		}
+		if srcPic.gradient == nil && srcPic.repeat == pictRepeatNone && srcSurf != nil {
+			if changed, ok := s.compositeDirectLocked(dstPic, dstSurf, dstWin, srcPic, srcSurf, rClip, xSrc, ySrc, xDst, yDst, op); ok {
+				if dstWin != nil && !changed.empty() {
+					s.markWindowDirtyLocked(dstWin, changed)
+				}
+				return
+			}
+		}
+	}
+	maskCA := maskPic != nil && maskPic.componentAlpha &&
+		maskPic.format != formatA8 && maskPic.format != formatA4 && maskPic.format != formatA1
 	s.renderFillPixelsLocked(dstPic, dstSurf, dstWin, rClip, func(x, y int, dst uint32) uint32 {
 		dx, dy := x-xDst, y-yDst
 		src := s.picturePixelLocked(srcPic, srcSurf, xSrc+dx, ySrc+dy)
-		if maskPic != nil {
-			m := s.picturePixelLocked(maskPic, maskSurf, xMask+dx, yMask+dy)
-			src = scaleARGB(src, (m>>24)&0xff)
-		}
 		if srcPic.alphaMap != 0 {
 			if am, ok := s.pictures[srcPic.alphaMap]; ok {
 				if as, _, _, ok := s.pictureSurfaceLocked(am); ok && as != nil {
@@ -1158,6 +1298,13 @@ func (s *Server) renderComposite(c *client, seq uint16, r *requestReader) {
 					src = scaleARGB(src, (a>>24)&0xff)
 				}
 			}
+		}
+		if maskPic != nil {
+			m := s.picturePixelLocked(maskPic, maskSurf, xMask+dx, yMask+dy)
+			if maskCA {
+				return renderOpCA(op, src, m, dst)
+			}
+			src = scaleARGB(src, (m>>24)&0xff)
 		}
 		return renderOp(op, src, dst)
 	})
@@ -1316,6 +1463,152 @@ func (s *Server) renderTriangles(c *client, seq uint16, r *requestReader, minor 
 	}
 }
 
+// fillSolidRect fills r of surf with a premultiplied color using a RENDER
+// blend operator. r must already be clipped to surf.
+func fillSolidRect(surf *surface, r rect, color uint32, op byte) {
+	if r.empty() {
+		return
+	}
+	fillRows := func(value uint32) {
+		for y := r.Y; y < r.Y+r.H; y++ {
+			row := surf.pix[y*surf.w+r.X : y*surf.w+r.X+r.W]
+			for i := range row {
+				row[i] = value
+			}
+		}
+	}
+	switch op {
+	case pictOpSrc:
+		fillRows(color)
+		return
+	case pictOpDst:
+		return
+	case pictOpClear:
+		fillRows(0)
+		return
+	case pictOpOver:
+		sa := color >> 24
+		if sa == 255 {
+			fillRows(color)
+			return
+		}
+		if color == 0 {
+			return
+		}
+		for y := r.Y; y < r.Y+r.H; y++ {
+			row := surf.pix[y*surf.w+r.X : y*surf.w+r.X+r.W]
+			for i := range row {
+				row[i] = blendOverPixel(color, row[i])
+			}
+		}
+		return
+	}
+	for y := r.Y; y < r.Y+r.H; y++ {
+		row := surf.pix[y*surf.w+r.X : y*surf.w+r.X+r.W]
+		for i := range row {
+			row[i] = renderOp(op, color, row[i])
+		}
+	}
+}
+
+// fillSolidClippedLocked fills area with a solid color through dst's picture
+// clipping and returns the rectangles it touched.
+func (s *Server) fillSolidClippedLocked(dstPic *picture, dstSurf *surface, dstWin *window, area rect, color uint32, op byte) rect {
+	changed := rect{}
+	bounds := rect{0, 0, dstSurf.w, dstSurf.h}
+	for _, c := range s.pictureClipsLocked(dstPic, dstSurf, dstWin) {
+		r := c.intersect(area).intersect(bounds)
+		if r.empty() {
+			continue
+		}
+		fillSolidRect(dstSurf, r, color, op)
+		changed = changed.union(r)
+	}
+	return changed
+}
+
+// compositeDirectLocked blits a surface picture into dst with a 1:1
+// non-repeating source, no mask and no transform. It reports false when the
+// picture needs the general sampling path.
+func (s *Server) compositeDirectLocked(dstPic *picture, dstSurf *surface, dstWin *window, srcPic *picture, srcSurf *surface, rClip rect, xSrc, ySrc, xDst, yDst int, op byte) (rect, bool) {
+	switch srcPic.format {
+	case formatARGB32, formatRGB24, formatA8:
+	default:
+		return rect{}, false
+	}
+	valid := rect{xDst - xSrc, yDst - ySrc, srcSurf.w, srcSurf.h}.intersect(rClip).
+		intersect(rect{0, 0, dstSurf.w, dstSurf.h})
+	changed := rect{}
+	for _, c := range s.pictureClipsLocked(dstPic, dstSurf, dstWin) {
+		r := c.intersect(rClip).intersect(rect{0, 0, dstSurf.w, dstSurf.h})
+		if r.empty() {
+			continue
+		}
+		vr := r.intersect(valid)
+		for y := vr.Y; y < vr.Y+vr.H; y++ {
+			sy := ySrc + (y - yDst)
+			sx0 := xSrc + (vr.X - xDst)
+			srcRow := srcSurf.pix[sy*srcSurf.w+sx0 : sy*srcSurf.w+sx0+vr.W]
+			dstRow := dstSurf.pix[y*dstSurf.w+vr.X : y*dstSurf.w+vr.X+vr.W]
+			switch srcPic.format {
+			case formatARGB32:
+				if op == pictOpSrc {
+					copy(dstRow, srcRow)
+				} else {
+					for i, p := range srcRow {
+						dstRow[i] = blendOverPixel(p, dstRow[i])
+					}
+				}
+			case formatRGB24:
+				if op == pictOpSrc {
+					for i, p := range srcRow {
+						dstRow[i] = p | 0xff000000
+					}
+				} else {
+					for i, p := range srcRow {
+						dstRow[i] = blendOverPixel(p|0xff000000, dstRow[i])
+					}
+				}
+			case formatA8:
+				if op == pictOpSrc {
+					for i, p := range srcRow {
+						dstRow[i] = (p & 0xff) << 24
+					}
+				} else {
+					for i, p := range srcRow {
+						dstRow[i] = blendOverPixel((p&0xff)<<24, dstRow[i])
+					}
+				}
+			}
+		}
+		if op == pictOpSrc && vr != r {
+			// With repeat none, samples outside the source are transparent
+			// black, which Src writes into every part of r outside vr.
+			if vr.empty() {
+				fillSolidRect(dstSurf, r, 0, pictOpSrc)
+			} else {
+				if vr.Y > r.Y {
+					fillSolidRect(dstSurf, rect{r.X, r.Y, r.W, vr.Y - r.Y}, 0, pictOpSrc)
+				}
+				if vr.Y+vr.H < r.Y+r.H {
+					fillSolidRect(dstSurf, rect{r.X, vr.Y + vr.H, r.W, r.Y + r.H - vr.Y - vr.H}, 0, pictOpSrc)
+				}
+				for y := vr.Y; y < vr.Y+vr.H; y++ {
+					row := dstSurf.pix[y*dstSurf.w+r.X : y*dstSurf.w+r.X+r.W]
+					if vr.X > r.X {
+						clear(row[:vr.X-r.X])
+					}
+					if end := vr.X + vr.W; end < r.X+r.W {
+						clear(row[end-r.X:])
+					}
+				}
+			}
+		}
+		changed = changed.union(r)
+	}
+	return changed, true
+}
+
 func (s *Server) renderFillRectangles(c *client, seq uint16, r *requestReader) {
 	op := r.u8()
 	r.u8()
@@ -1333,14 +1626,25 @@ func (s *Server) renderFillRectangles(c *client, seq uint16, r *requestReader) {
 		return
 	}
 	color := preColor(red, green, blue, alpha)
+	bounds := rect{0, 0, dstSurf.w, dstSurf.h}
+	clips := s.pictureClipsLocked(dstPic, dstSurf, dstWin)
+	changed := rect{}
 	for r.remaining() >= 8 {
 		rr := rect{int(r.i16()), int(r.i16()), int(r.u16()), int(r.u16())}
 		if rr.empty() {
 			continue
 		}
-		s.renderFillPixelsLocked(dstPic, dstSurf, dstWin, rr, func(x, y int, dst uint32) uint32 {
-			return renderOp(op, color, dst)
-		})
+		for _, c := range clips {
+			fit := c.intersect(rr).intersect(bounds)
+			if fit.empty() {
+				continue
+			}
+			fillSolidRect(dstSurf, fit, color, op)
+			changed = changed.union(fit)
+		}
+	}
+	if dstWin != nil && !changed.empty() {
+		s.markWindowDirtyLocked(dstWin, changed)
 	}
 }
 
@@ -1381,6 +1685,8 @@ func (s *Server) renderAddGlyphs(c *client, seq uint16, r *requestReader) {
 		}
 		var size int
 		switch gs.format {
+		case formatARGB32:
+			size = info.width * info.height * 4
 		case formatA8:
 			size = pad4(info.width) * info.height
 		case formatA4:
@@ -1393,46 +1699,60 @@ func (s *Server) renderAddGlyphs(c *client, seq uint16, r *requestReader) {
 			size = pad4(info.width) * info.height
 		}
 		data := r.take(size)
-		bitmap := make([]byte, max(info.width, 1)*max(info.height, 1))
-		switch gs.format {
-		case formatA8:
-			for y := 0; y < info.height; y++ {
-				for x := 0; x < info.width; x++ {
-					if y*pad4(info.width)+x < len(data) {
-						bitmap[y*info.width+x] = data[y*pad4(info.width)+x]
+		var bitmap []byte
+		var pixels []uint32
+		if gs.format == formatARGB32 {
+			if info.width > 0 && info.height > 0 {
+				pixels = make([]uint32, info.width*info.height)
+				for idx := range pixels {
+					off := idx * 4
+					if off+4 <= len(data) {
+						pixels[idx] = c.order.Uint32(data[off:])
 					}
 				}
 			}
-		case formatA1:
-			rowBytes := (info.width + 7) / 8
-			for y := 0; y < info.height; y++ {
-				for x := 0; x < info.width; x++ {
-					off := y*pad4(rowBytes) + x/8
-					if off < len(data) && data[off]&(0x80>>uint(x%8)) != 0 {
-						bitmap[y*info.width+x] = 255
-					}
-				}
-			}
-		case formatA4:
-			rowBytes := (info.width + 1) / 2
-			for y := 0; y < info.height; y++ {
-				for x := 0; x < info.width; x++ {
-					off := y*pad4(rowBytes) + x/2
-					if off < len(data) {
-						v := data[off]
-						if x%2 == 0 {
-							v >>= 4
-						} else {
-							v &= 0x0f
+		} else {
+			bitmap = make([]byte, max(info.width, 1)*max(info.height, 1))
+			switch gs.format {
+			case formatA8:
+				for y := 0; y < info.height; y++ {
+					for x := 0; x < info.width; x++ {
+						if y*pad4(info.width)+x < len(data) {
+							bitmap[y*info.width+x] = data[y*pad4(info.width)+x]
 						}
-						bitmap[y*info.width+x] = v * 17
+					}
+				}
+			case formatA1:
+				rowBytes := (info.width + 7) / 8
+				for y := 0; y < info.height; y++ {
+					for x := 0; x < info.width; x++ {
+						off := y*pad4(rowBytes) + x/8
+						if off < len(data) && data[off]&(0x80>>uint(x%8)) != 0 {
+							bitmap[y*info.width+x] = 255
+						}
+					}
+				}
+			case formatA4:
+				rowBytes := (info.width + 1) / 2
+				for y := 0; y < info.height; y++ {
+					for x := 0; x < info.width; x++ {
+						off := y*pad4(rowBytes) + x/2
+						if off < len(data) {
+							v := data[off]
+							if x%2 == 0 {
+								v >>= 4
+							} else {
+								v &= 0x0f
+							}
+							bitmap[y*info.width+x] = v * 17
+						}
 					}
 				}
 			}
 		}
 		gs.glyphs[ids[i]] = &pictureGlyph{
 			width: info.width, height: info.height, x: info.x, y: info.y, xOff: info.xOff, yOff: info.yOff,
-			bitmap: bitmap,
+			bitmap: bitmap, pixels: pixels,
 		}
 	}
 }
@@ -1466,6 +1786,17 @@ func (s *Server) renderCompositeGlyphs(c *client, seq uint16, r *requestReader, 
 	if !ok {
 		return
 	}
+	// The common text path: a solid color stamped through an A8/A4/A1 or
+	// component-alpha ARGB32 glyph with Over or Src. Writing the pixels
+	// directly avoids a per-pixel closure and marks the request's damage
+	// once instead of once per glyph.
+	fast := srcPic.solid && srcPic.alphaMap == 0 && (op == pictOpOver || op == pictOpSrc)
+	var clips []rect
+	if fast {
+		clips = s.pictureClipsLocked(dstPic, dstSurf, dstWin)
+	}
+	changed := rect{}
+	bounds := rect{0, 0, dstSurf.w, dstSurf.h}
 	penX, penY := 0, 0
 	drawGlyph := func(id uint32) {
 		g := gs.glyphs[id]
@@ -1475,10 +1806,83 @@ func (s *Server) renderCompositeGlyphs(c *client, seq uint16, r *requestReader, 
 		// The glyph origin is at (penX, penY); the bitmap's top-left is at
 		// (penX - g.x, penY - g.y).
 		ox, oy := penX-int(g.x), penY-int(g.y)
+		if fast {
+			gr := rect{ox, oy, g.width, g.height}.intersect(bounds)
+			if !gr.empty() {
+				srcColor := srcPic.solidColor
+				for _, clip := range clips {
+					cr := gr.intersect(clip)
+					if cr.empty() {
+						continue
+					}
+					if g.pixels != nil {
+						for y := cr.Y; y < cr.Y+cr.H; y++ {
+							gy := y - oy
+							grow := g.pixels[gy*g.width : gy*g.width+g.width]
+							drow := dstSurf.pix[y*dstSurf.w+cr.X : y*dstSurf.w+cr.X+cr.W]
+							for i := range drow {
+								gx := cr.X + i - ox
+								m := grow[gx]
+								mr, mg, mb := (m>>16)&0xff, (m>>8)&0xff, m&0xff
+								ma := max(mr, max(mg, mb))
+								if ma == 0 {
+									continue
+								}
+								if op == pictOpOver {
+									mask := ma<<24 | (m & 0x00ffffff)
+									drow[i] = renderCAOver(srcColor, mask, drow[i])
+								} else {
+									drow[i] = scaleMaskChannel((srcColor>>24)&0xff, ma)<<24 |
+										scaleMaskChannel((srcColor>>16)&0xff, mr)<<16 |
+										scaleMaskChannel((srcColor>>8)&0xff, mg)<<8 |
+										scaleMaskChannel(srcColor&0xff, mb)
+								}
+							}
+						}
+					} else {
+						for y := cr.Y; y < cr.Y+cr.H; y++ {
+							gy := y - oy
+							grow := g.bitmap[gy*g.width : gy*g.width+g.width]
+							drow := dstSurf.pix[y*dstSurf.w+cr.X : y*dstSurf.w+cr.X+cr.W]
+							for i := range drow {
+								gx := cr.X + i - ox
+								coverage := uint32(grow[gx])
+								if coverage == 0 {
+									continue
+								}
+								src := srcColor
+								if coverage < 255 {
+									src = scaleARGB(src, coverage)
+								}
+								if op == pictOpOver {
+									drow[i] = blendOverPixel(src, drow[i])
+								} else {
+									drow[i] = src
+								}
+							}
+						}
+					}
+					changed = changed.union(cr)
+				}
+			}
+			penX += int(g.xOff)
+			penY += int(g.yOff)
+			return
+		}
 		s.renderFillPixelsLocked(dstPic, dstSurf, dstWin, rect{ox, oy, g.width, g.height}, func(x, y int, dst uint32) uint32 {
 			gx, gy := x-ox, y-oy
 			if gx < 0 || gy < 0 || gx >= g.width || gy >= g.height {
 				return dst
+			}
+			if g.pixels != nil {
+				m := g.pixels[gy*g.width+gx]
+				mr, mg, mb := (m>>16)&0xff, (m>>8)&0xff, m&0xff
+				ma := max(mr, max(mg, mb))
+				if ma == 0 {
+					return dst
+				}
+				src := s.picturePixelLocked(srcPic, srcSurf, xSrc+gx, ySrc+gy)
+				return renderOpCA(op, src, ma<<24|(m&0x00ffffff), dst)
 			}
 			coverage := int(g.bitmap[gy*g.width+gx])
 			if coverage == 0 {
@@ -1501,7 +1905,7 @@ func (s *Server) renderCompositeGlyphs(c *client, seq uint16, r *requestReader, 
 		}
 		dx, dy := int(r.i16()), int(r.i16())
 		if count < 0 || count > r.remaining()/idSize {
-			return
+			break
 		}
 		penX += dx
 		penY += dy
@@ -1520,6 +1924,9 @@ func (s *Server) renderCompositeGlyphs(c *client, seq uint16, r *requestReader, 
 		if pad := (4 - (count*idSize)%4) % 4; pad > 0 {
 			r.take(pad)
 		}
+	}
+	if fast && dstWin != nil && !changed.empty() {
+		s.markWindowDirtyLocked(dstWin, changed)
 	}
 	_ = seq
 	_ = c

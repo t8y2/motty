@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"motty/internal/desktop"
 	"reflect"
 	"slices"
 	"sort"
@@ -71,9 +70,19 @@ func changesConfiguration(changes []savedFieldChange) bool {
 // and the collapsed names go into this device's own JSON. handled is false only
 // for a state version field.
 func writeChangedFields(store *configstore.Store, base *configBase, defaults configDefaults, changes []savedFieldChange) (shared, handled bool, err error) {
-	entries := make([]configstore.Entry, 0, len(base.payloads)+len(changes))
-	for key, payload := range base.payloads {
-		entries = append(entries, configstore.Entry{Kind: key.Kind, ID: key.ID, Payload: payload})
+	var entries []configstore.Entry
+	records := false
+	for _, c := range changes {
+		if _, entity := entityByField(c.name); entity || syncedSettings[c.name] || deviceSettings[c.name] {
+			records = true
+			break
+		}
+	}
+	if records {
+		entries = make([]configstore.Entry, 0, len(base.payloads)+len(changes))
+		for key, payload := range base.payloads {
+			entries = append(entries, configstore.Entry{Kind: key.Kind, ID: key.ID, Payload: payload})
+		}
 	}
 	releaseLocal := map[string]json.RawMessage{}
 	if len(base.local) > 0 {
@@ -212,6 +221,10 @@ func writeChangedFields(store *configstore.Store, base *configBase, defaults con
 			}
 		}
 	}
+	if !records {
+		shared, err = writeDelta(store, base, nil, nil, nil, local)
+		return shared, true, err
+	}
 	sortEntries(entries)
 	shared, err = writeEntries(store, base, entries, local)
 	if err == nil {
@@ -237,6 +250,7 @@ func appendEntityEntries(entries []configstore.Entry, base *configBase, defaults
 	// re-encode the whole catalog. The generic path below is kept for lists
 	// whose keys are derived from their content and for duplicate or anonymous
 	// host ids, whose record keys depend on the order.
+	var desired map[string]int64
 	if entity.kind == kindHost {
 		if hosts, ok := value.([]savedHost); ok && uniqueHostIDs(hosts) {
 			return appendHostEntries(entries, base, defaults, hosts, nextOrd)
@@ -254,6 +268,9 @@ func appendEntityEntries(entries []configstore.Entry, base *configBase, defaults
 		if folders, ok := value.([]savedNoteFolder); ok {
 			return appendNoteFolderEntries(entries, nil, base, defaults, folders, nextOrd)
 		}
+	}
+	if templates, ok := value.([]WorkspaceTemplate); ok && entity.kind == kindWorkspaceTemplate {
+		desired, nextOrd = reorderedOrdinals(base, entity.kind, templates, func(t *WorkspaceTemplate) string { return t.ID }, nextOrd)
 	}
 	raw, err := json.Marshal(value)
 	if err != nil {
@@ -291,6 +308,9 @@ func appendEntityEntries(entries []configstore.Entry, base *configBase, defaults
 			continue
 		}
 		ord, known := base.ords[key]
+		if want, reassigned := desired[key.ID]; reassigned {
+			ord, known = want, true
+		}
 		if !known {
 			nextOrd++
 			ord = nextOrd
@@ -319,7 +339,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.LocalDirectory == right.LocalDirectory &&
 		left.Terminal == right.Terminal && left.ETPort == right.ETPort &&
 		left.Line == right.Line && left.Flow == right.Flow && left.Backspace == right.Backspace && left.EnterCRLF == right.EnterCRLF &&
-		sameSavedProxy(left.Proxy, right.Proxy) &&
+		sameSavedValue(left.Proxy, right.Proxy) &&
 		left.ProxyProfile == right.ProxyProfile && left.ProxyBypass == right.ProxyBypass &&
 		left.Algorithms == right.Algorithms && left.AlgorithmList == right.AlgorithmList &&
 		left.Authentication == right.Authentication && left.Identity == right.Identity && left.Credential == right.Credential &&
@@ -329,7 +349,7 @@ func sameSavedHost(left, right savedHost) bool {
 		left.InteractiveOnly == right.InteractiveOnly && left.DeviceConsole == right.DeviceConsole &&
 		left.NoHistory == right.NoHistory && left.NoShellIntegration == right.NoShellIntegration && left.Sixel == right.Sixel &&
 		left.AutoRecord == right.AutoRecord && left.LoginCommand == right.LoginCommand && left.SetEnv == right.SetEnv &&
-		left.LoginCommandPolicy == right.LoginCommandPolicy && left.LoginPrompt == right.LoginPrompt && left.Transfer == right.Transfer &&
+		left.PromptUsername == right.PromptUsername && left.SkipGlobalLogin == right.SkipGlobalLogin && left.LoginCommandPolicy == right.LoginCommandPolicy && left.LoginPrompt == right.LoginPrompt && left.Transfer == right.Transfer &&
 		left.SFTPLocalStart == right.SFTPLocalStart && left.SFTPRemoteStart == right.SFTPRemoteStart &&
 		left.ContainerTool == right.ContainerTool &&
 		left.IdleKeepAliveSeconds == right.IdleKeepAliveSeconds && left.IdleInput == right.IdleInput &&
@@ -344,26 +364,12 @@ func sameSavedHost(left, right savedHost) bool {
 		left.Chromeless == right.Chromeless && left.TLS == right.TLS &&
 		left.ColorDepth == right.ColorDepth && left.DesktopEncoding == right.DesktopEncoding &&
 		left.DesktopWidth == right.DesktopWidth && left.DesktopHeight == right.DesktopHeight &&
-		left.DesktopScale == right.DesktopScale && left.DesktopScreen == right.DesktopScreen &&
-		sameSavedDesktopRegion(left.DesktopRegion, right.DesktopRegion) &&
-		sameSavedEffects(left.Effects, right.Effects)
+		left.DesktopScale == right.DesktopScale &&
+		left.DesktopScreen == right.DesktopScreen && sameSavedValue(left.DesktopRegion, right.DesktopRegion) &&
+		sameSavedValue(left.Effects, right.Effects)
 }
 
-func sameSavedDesktopRegion(left, right *savedDesktopRegion) bool {
-	if left == nil || right == nil {
-		return left == right
-	}
-	return *left == *right
-}
-
-func sameSavedEffects(left, right *desktop.Effects) bool {
-	if left == nil || right == nil {
-		return left == right
-	}
-	return *left == *right
-}
-
-func sameSavedProxy(left, right *savedOutboundProxy) bool {
+func sameSavedValue[T comparable](left, right *T) bool {
 	if left == nil || right == nil {
 		return left == right
 	}
@@ -389,6 +395,43 @@ func uniqueHostIDs(hosts []savedHost) bool {
 	return true
 }
 
+// reorderedOrdinals redistributes the list's existing positions when their
+// order changes, without renumbering unrelated records. New records still get
+// fresh positions from the writer. Concurrent additions can leave ties.
+func reorderedOrdinals[T any](base *configBase, kind string, items []T, id func(*T) string, nextOrd int64) (map[string]int64, int64) {
+	held := make([]int64, 0, len(items))
+	moved := false
+	for i := range items {
+		ord, known := base.ords[configstore.Key{Kind: kind, ID: id(&items[i])}]
+		if !known {
+			continue
+		}
+		if len(held) > 0 && ord <= held[len(held)-1] {
+			moved = true
+		}
+		held = append(held, ord)
+	}
+	if !moved {
+		return nil, nextOrd
+	}
+	slices.Sort(held)
+	for i := 1; i < len(held); i++ {
+		if held[i] <= held[i-1] {
+			held[i] = held[i-1] + 1
+		}
+	}
+	desired := make(map[string]int64, len(held))
+	for i := range items {
+		key := configstore.Key{Kind: kind, ID: id(&items[i])}
+		if _, known := base.ords[key]; known {
+			desired[key.ID] = held[0]
+			nextOrd = max(nextOrd, held[0])
+			held = held[1:]
+		}
+	}
+	return desired, nextOrd
+}
+
 // appendHostEntries appends the host records, reusing the record of every host
 // that did not change since the last save. It applies the same id, ordinal,
 // default and skip rules as the generic appendEntityEntries path.
@@ -402,42 +445,7 @@ func appendHostEntries(entries []configstore.Entry, base *configBase, defaults c
 		base.hostRecords = make(map[string]hostRecord, len(hosts))
 	}
 
-	// Existing host ordinals define the catalog order. When the slice still runs
-	// in that order nothing moved, so every ordinal is left as the base holds it
-	// and the cached records are reused as they are. When it does not, the same
-	// set of ordinals is reassigned to the hosts in slice order so the move
-	// persists without renumbering unrelated records. New hosts still receive
-	// fresh ordinals below.
-	// A tie means two records share a position, which is repaired the same way.
-	held := make([]int64, 0, len(hosts))
-	moved := false
-	for _, host := range hosts {
-		ord, known := base.ords[configstore.Key{Kind: kindHost, ID: host.ID}]
-		if !known {
-			continue
-		}
-		if len(held) > 0 && ord <= held[len(held)-1] {
-			moved = true
-		}
-		held = append(held, ord)
-	}
-	desired := map[string]int64{}
-	if moved && len(held) > 0 {
-		sort.Slice(held, func(left, right int) bool { return held[left] < held[right] })
-		for index := 1; index < len(held); index++ {
-			if held[index] <= held[index-1] {
-				held[index] = held[index-1] + 1
-			}
-		}
-		nextOrd = max(nextOrd, held[len(held)-1])
-		at := 0
-		for _, host := range hosts {
-			if _, known := base.ords[configstore.Key{Kind: kindHost, ID: host.ID}]; known {
-				desired[host.ID] = held[at]
-				at++
-			}
-		}
-	}
+	desired, nextOrd := reorderedOrdinals(base, kindHost, hosts, func(h *savedHost) string { return h.ID }, nextOrd)
 
 	for _, host := range hosts {
 		key := configstore.Key{Kind: kindHost, ID: host.ID}

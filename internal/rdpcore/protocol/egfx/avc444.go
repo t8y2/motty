@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"runtime"
+	"sync"
 )
 
 // avc444View is one RFX_AVC420_BITMAP_STREAM subframe of an AVC444 or
@@ -255,9 +257,10 @@ func (h *Handler) decodeAVC444(surfID uint16, v2 bool, dest avcRect, views avc44
 		finish()
 	}
 
-	// Decode both views before combining them. Both access units are fed to
-	// the surface's one decoder even when a view returns no picture, so the
-	// two H.264 streams stay on the same picture boundary for the next update.
+	// Decode both views with independent decoders before combining them: main
+	// (luma) and auxiliary (chroma) are separate H.264 streams with their own
+	// parameter sets and reference frames. Both access units are fed even when
+	// one returns no picture yet, so both streams stay aligned.
 	var mainPic, auxPic H264YUV420
 	var mainOK, auxOK bool
 	if views.hasMain {
@@ -279,21 +282,24 @@ func (h *Handler) decodeAVC444(surfID uint16, v2 bool, dest avcRect, views avc44
 		}
 	}
 	if views.hasAux {
-		pic, ok, err := dec.DecodeYUV420(views.aux.nal)
-		if err != nil {
-			fail("AVC444 H.264 decode error", err)
-			return
-		}
-		if ok && (pic.Width <= 0 || pic.Height <= 0 || len(pic.Y) == 0 || len(pic.UV) == 0) {
-			h.log.LogAttrs(context.Background(), slog.LevelError, "AVC444 auxiliary view has no usable picture",
-				slog.Int("surfaceId", int(surfID)), slog.Int("width", pic.Width), slog.Int("height", pic.Height))
-			ok = false
-		}
-		if ok {
-			auxPic, auxOK = pic, true
-		} else {
-			h.log.LogAttrs(context.Background(), slog.LevelDebug, "AVC444 auxiliary view produced no picture yet",
-				slog.Int("surfaceId", int(surfID)))
+		auxDec := h.h264AuxDecoder(surfID)
+		if auxDec != nil {
+			pic, ok, err := auxDec.DecodeYUV420(views.aux.nal)
+			if err != nil {
+				fail("AVC444 H.264 decode error", err)
+				return
+			}
+			if ok && (pic.Width <= 0 || pic.Height <= 0 || len(pic.Y) == 0 || len(pic.UV) == 0) {
+				h.log.LogAttrs(context.Background(), slog.LevelError, "AVC444 auxiliary view has no usable picture",
+					slog.Int("surfaceId", int(surfID)), slog.Int("width", pic.Width), slog.Int("height", pic.Height))
+				ok = false
+			}
+			if ok {
+				auxPic, auxOK = pic, true
+			} else {
+				h.log.LogAttrs(context.Background(), slog.LevelDebug, "AVC444 auxiliary view produced no picture yet",
+					slog.Int("surfaceId", int(surfID)))
+			}
 		}
 	}
 	if views.hasMain {
@@ -675,21 +681,43 @@ func clampChannel(v int) byte {
 // with rows dstStride bytes apart. Reverse chroma filtering and the color
 // conversion are relative to the picture origin (MS-RDPEGFX 3.3.8.3.1).
 func (f *yuv444Frame) renderRGBA(dst []byte, dstStride int, rect avcRect, originX, originY int) {
-	for sy := rect.top; sy < rect.bottom; sy++ {
-		if sy < 0 || sy >= f.height {
-			continue
+	rect.left, rect.top = max(0, rect.left), max(0, rect.top)
+	rect.right, rect.bottom = min(rect.right, f.width), min(rect.bottom, f.height)
+	w, h := rect.right-rect.left, rect.bottom-rect.top
+	if w <= 0 || h <= 0 {
+		return
+	}
+	// Independent destination rows read a shared immutable padded picture.
+	// Keep small dirty rectangles on the calling goroutine, like planar tiles.
+	workers := min(8, runtime.GOMAXPROCS(0), h)
+	if w*h < 1<<20 || workers < 2 {
+		f.renderRows(dst, dstStride, rect, originX, originY)
+		return
+	}
+	var group sync.WaitGroup
+	step := (h + workers - 1) / workers
+	for top := rect.top; top < rect.bottom; top += step {
+		part := rect
+		part.top, part.bottom = top, min(top+step, rect.bottom)
+		if part.bottom == rect.bottom {
+			f.renderRows(dst, dstStride, part, originX, originY)
+			break
 		}
-		row := sy * f.stride
-		drow := sy * dstStride
+		group.Go(func() { f.renderRows(dst, dstStride, part, originX, originY) })
+	}
+	group.Wait()
+}
+
+func (f *yuv444Frame) renderRows(dst []byte, dstStride int, rect avcRect, originX, originY int) {
+	for sy := rect.top; sy < rect.bottom; sy++ {
+		row, drow := sy*f.stride, sy*dstStride
+		filter := (sy-originY)&1 == 0
 		for sx := rect.left; sx < rect.right; sx++ {
-			if sx < 0 || sx >= f.width {
-				continue
-			}
 			off := row + sx
 			y := int(f.y[off])
 			u, v := f.u[off], f.v[off]
-			if (sy-originY)&1 == 0 && (sx-originX)&1 == 0 &&
-				sx+1 < f.stride && sy+1 < f.rows {
+			// The coded frame includes a one-pixel border even on odd edges.
+			if filter && (sx-originX)&1 == 0 {
 				u = reverseFilter(u, f.u[off+1], f.u[off+f.stride], f.u[off+f.stride+1])
 				v = reverseFilter(v, f.v[off+1], f.v[off+f.stride], f.v[off+f.stride+1])
 			}

@@ -48,9 +48,13 @@ type dialogFieldSpec struct {
 	ID                                     gfx.ID
 	Label, Description, Placeholder, Error string
 	Secret, Invalid, Disabled, Multiline   bool
-	Height                                 float32
-	Trailing                               func()
-	Anchor                                 *gfx.Rect
+	// Path marks a field whose value is a path: the keyboard's entry into it
+	// selects the whole path, so the paste that follows replaces it (#3549).
+	// The selection is Viva's (ui.SelectAllOnFocus), not the dialog's.
+	Path     bool
+	Height   float32
+	Trailing func()
+	Anchor   *gfx.Rect
 }
 
 // declare declares the field over editor, the one the application reads, and
@@ -79,7 +83,11 @@ func (f *dialogField) declare(state *State, editor *text.Editor, spec dialogFiel
 	}
 	ui.FormField(&f.row, spec.Label).FillWidth().Height(spec.Height).Children(func() {
 		declareField := func(grow bool) {
-			box := ui.TextField(&f.input, spec.Label, spec.Placeholder, ui.WithID(spec.ID))
+			opts := []ui.Option{ui.WithID(spec.ID)}
+			if spec.Path {
+				opts = append(opts, ui.SelectAllOnFocus())
+			}
+			box := ui.TextField(&f.input, spec.Label, spec.Placeholder, opts...)
 			if grow {
 				box = box.Grow(1)
 			}

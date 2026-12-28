@@ -20,6 +20,7 @@ var (
 
 type snippetPromptState struct {
 	snippetIndex         int
+	original             snippet
 	targetSessionID      uint32
 	fromPage             bool
 	defs                 []snippetVariableDef
@@ -78,6 +79,7 @@ func (state *State) openSnippetVariablesDialog(index int, targetSessionID uint32
 	}
 	state.snippetPrompt = snippetPromptState{
 		snippetIndex:    index,
+		original:        entry,
 		targetSessionID: targetSessionID,
 		fromPage:        fromPage,
 		defs:            defs,
@@ -268,6 +270,11 @@ func (state *State) submitSnippetVariables() {
 	}
 
 	entry := state.snippets.list[prompt.snippetIndex]
+	if (entry.BoundHost != "" || prompt.original.BoundHost != "") &&
+		(entry.recordID != prompt.original.recordID || !snippetsSameContent(entry, prompt.original)) {
+		prompt.dialogError = m.SnippetCancelled
+		return
+	}
 	resolved, ok := applySnippetVariables(entry.Command, values)
 	if !ok {
 		prompt.dialogError = m.SnippetVarRequired
@@ -283,6 +290,10 @@ func (state *State) submitSnippetVariables() {
 	fromPage := prompt.fromPage
 	state.closeModal()
 
+	if entry.BoundHost != "" {
+		state.openBoundSnippet(entry, resolved)
+		return
+	}
 	session, ok := state.sessionByIDPointer(sessionID)
 	if !ok || entry.Background && session.conn == nil || !entry.Background && session.term == nil {
 		if !fromPage {

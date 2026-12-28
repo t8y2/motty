@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"motty/internal/cloudsync"
 	"motty/internal/gist"
@@ -271,5 +272,54 @@ func TestSyncRelayKeepsReadBranch(t *testing.T) {
 				t.Fatal(got, err)
 			}
 		})
+	}
+}
+
+func TestSyncRelayVersions(t *testing.T) {
+	var versionPath string
+	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, password, ok := r.BasicAuth()
+		if !ok || user != "user" || password != "pass" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.Method {
+		case "PROPFIND":
+			if r.Header.Get("Depth") != "1" {
+				w.WriteHeader(http.StatusMultiStatus)
+				return
+			}
+			w.WriteHeader(http.StatusMultiStatus)
+			if versionPath != "" {
+				io.WriteString(w, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/`+versionPath+`</d:href></d:response></d:multistatus>`)
+			}
+		case http.MethodPut:
+			if strings.Contains(r.URL.Path, ".2026") {
+				versionPath = strings.TrimPrefix(r.URL.Path, "/dav/")
+			}
+			w.WriteHeader(http.StatusCreated)
+		case http.MethodGet:
+			io.WriteString(w, "one")
+		}
+	}))
+	defer storage.Close()
+	relay := httptest.NewServer(syncHandler(""))
+	defer relay.Close()
+	c := syncrelay.Client{URL: relay.URL, Config: syncrelay.Config{DAV: &webdav.Config{URL: storage.URL + "/dav", Path: "backup.mottybak", User: "user", Password: "pass"}}}
+	ctx := context.Background()
+	when := time.Date(2026, 12, 25, 14, 46, 5, 0, time.UTC)
+	if err := c.PutVersion(ctx, when, []byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	versions, err := c.Versions(ctx)
+	if err != nil || len(versions) != 1 || !versions[0].When.Equal(when) {
+		t.Fatalf("Versions = %+v, %v", versions, err)
+	}
+	data, err := c.GetVersion(ctx, versions[0].ID)
+	if err != nil || string(data) != "one" {
+		t.Fatalf("GetVersion = %q, %v", data, err)
+	}
+	if err := c.PruneVersions(ctx, 10); err != nil {
+		t.Fatalf("PruneVersions: %v", err)
 	}
 }

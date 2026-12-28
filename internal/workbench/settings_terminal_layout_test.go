@@ -8,6 +8,24 @@ import (
 	"motty/internal/i18n"
 )
 
+func TestSettingsSchemeSwatchesFitNarrowAndWideCards(t *testing.T) {
+	state := newTestState(t, testOptions(t))
+	state.Click(hitSettings)
+	state.selectSettingsCategory(settingsTerminal)
+	state.selectSettingsTab(settingsTabTerminalDisplay)
+	for _, width := range []float32{720, 1400} {
+		var canvas gfx.Canvas
+		state.Paint(&canvas, gfx.Size{Width: width, Height: 1400})
+		for _, index := range state.schemeQuickPicks() {
+			card, ok := canvas.HitBounds(schemeHit(index))
+			const strip = 3*swatchPitch + swatchSize
+			if !ok || card.Width < strip+2*10 {
+				t.Fatalf("window %v: scheme %d has no room for four swatches and padding: %v", width, index, card)
+			}
+		}
+	}
+}
+
 // What a tab does and how it is numbered sit with the tab's name on Terminal ›
 // Behavior, and the saved passwords offered at a prompt with the autofill
 // rules on Completion & automation.

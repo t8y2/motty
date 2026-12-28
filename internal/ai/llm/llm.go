@@ -100,6 +100,20 @@ type ThinkingBlock struct {
 	Data     string
 }
 
+// ReasoningOnlyTurn returns the assistant message that carries a reasoning-only
+// turn back on the next request. Thinking-mode Chat Completions providers read
+// their chain of thought back from earlier assistant turns; a reasoning model
+// can end a turn after its thinking with no prose and no tool call, and asking
+// again with that turn in place lets it continue instead of thinking the whole
+// request over. ok is false when the blocks hold no reasoning those providers
+// replay.
+func ReasoningOnlyTurn(blocks []ThinkingBlock) (Message, bool) {
+	if reasoningContent(blocks) == "" {
+		return Message{}, false
+	}
+	return Message{Role: RoleAssistant, Thinking: blocks}, true
+}
+
 // ToolSpec declares a tool the model may call.
 type ToolSpec struct {
 	Name        string
