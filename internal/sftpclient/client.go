@@ -162,6 +162,7 @@ type remote struct {
 	// shared is the pool this value is a lease on, nil when the value owns the
 	// subsystem it opened. See Shared.
 	shared     *Shared
+	panelLease *panelLease
 	generation uint64
 }
 
@@ -217,9 +218,20 @@ func (client remote) EndpointIdentity() string {
 // Share returns a copy of this remote that releases pool instead of closing the
 // subsystem when it is closed.
 func (client remote) Share(pool *Shared) Remote {
+	return client.lease(pool)
+}
+
+func (client remote) lease(pool *Shared) remote {
 	client.shared = pool
 	client.generation = pool.generation
+	client.panelLease, _ = pool.current.(*panelLease)
 	return client
+}
+
+func (client remote) interruptLease() {
+	if client.panelLease != nil {
+		client.panelLease.interrupted.Store(true)
+	}
 }
 
 // Close ends this value's lease on a shared subsystem, or closes the subsystem

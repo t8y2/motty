@@ -1921,7 +1921,7 @@ func (worker *Worker) DropIdleClient() bool {
 		}
 	}
 	sub := worker.client
-	ended := sub != nil && worker.endLocked(sub)
+	ended := sub != nil && worker.retireLocked(sub)
 	worker.mu.Unlock()
 	if ended {
 		closeDetached(sub.remote)

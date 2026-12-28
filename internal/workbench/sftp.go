@@ -662,7 +662,7 @@ func (state *State) closeSFTP(session *Session) {
 // follows the transport the panel is using then.
 func (view *sftpView) acquireFiles() func() (sftpclient.Remote, error) {
 	if view.shared == nil {
-		view.shared = sftpclient.NewShared(view.openFiles)
+		view.shared = sftpclient.NewShared(view.worker, view.openFiles)
 	}
 	return view.shared.Acquire
 }

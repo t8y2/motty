@@ -32,8 +32,7 @@ type sudoRemote struct {
 // Share returns a copy of this remote that releases pool instead of closing the
 // privileged subsystem when it is closed.
 func (client sudoRemote) Share(pool *Shared) Remote {
-	client.remote.shared = pool
-	client.remote.generation = pool.generation
+	client.remote = client.remote.lease(pool)
 	return client
 }
 
@@ -41,7 +40,7 @@ func (client sudoRemote) Close() error {
 	if client.remote.shared != nil {
 		// A lease only gives the subsystem back; the pool closes the session
 		// with the last one.
-		return client.remote.shared.Release()
+		return client.remote.Close()
 	}
 	err := client.remote.Close()
 	closeErr := client.session.Close()
