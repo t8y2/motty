@@ -1647,11 +1647,14 @@ func (t *terminal) configureIdleKeepAlive(session *Session) {
 	t.idleConsole = idleKeepAliveConsole(session)
 }
 
-// adoptIdleClock restarts this shell's idle measurement in a new window's clock
-// after a tab moves between windows, whose monotonic origins differ.
+// Restart both quiet intervals when a live shell moves between windows.
+// An output timestamp from the old window can be in the new clock's future.
 func (t *terminal) adoptIdleClock() {
 	if t.clock != nil {
 		t.idleLastInput = t.clock()
+		if t.shell != nil {
+			t.lastShellOutput = t.idleLastInput
+		}
 	}
 }
 
@@ -1716,6 +1719,11 @@ func (t *terminal) noteShellInput(p []byte) {
 	}
 	if bytes.ContainsFunc(p, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 		t.inputLine = false // Enter, Tab, an arrow or Ctrl-R: the line is no longer what was typed
+	}
+	// Only the untouched prompt can identify a right-hand segment. Remember
+	// its whole row so a later erase cannot hide a changed prompt or suffix.
+	if t.promptReady && t.execInputSawText && t.screen.FreshRightPrompt() {
+		t.inputGuard.promptLeft, t.inputGuard.promptRow, _ = t.screen.LiveCursorRow()
 	}
 	t.inputGuard.observe(p)
 	atPrompt := t.promptReady
@@ -2591,6 +2599,11 @@ func (state *State) applyOutputPart(session *Session, data []byte, wasExec, hidd
 	t.aiWriting = wasExec
 	state.writeTriggerOutput(session, data, hidden)
 	state.noteTelnetLogin(session, data, hidden)
+	// Readline repeats the input marker when a resize repaints the same
+	// prompt. Only a new marker invalidates the erase for Locate.
+	if t.execPromptReadyChunk && !t.screen.PromptRedrawn() {
+		t.inputGuard.eraseRequested = false
+	}
 	if state.backgroundOutputAlerts && !state.outputTerminalVisible(session) && t.screen.PromptRedrawn() {
 		// A shell repainting its prompt after a resize is not new output, even
 		// though it arrives on the same stream as background output.
