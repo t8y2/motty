@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -127,5 +128,31 @@ func checkRelayHTTP(t *testing.T, host, origin string, want int) {
 	handler.ServeHTTP(resp, req)
 	if resp.Code != want {
 		t.Errorf("Host %q, Origin %q: status %d, want %d", host, origin, resp.Code, want)
+	}
+}
+
+func TestLoginPreservesLiteralPasswordQuotes(t *testing.T) {
+	// Compose list syntax can pass the quotes in MOTTY_PASSWORD='sample'
+	// through to the relay. They are valid password characters.
+	t.Setenv("MOTTY_PASSWORD", "'sample'")
+	login, err := newAuth("127.0.0.1:0", envOr("MOTTY_PASSWORD", "MOTTY_RELAY_PASSWORD"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		password string
+		status   int
+	}{
+		{"sample", http.StatusUnauthorized},
+		{"'sample'", http.StatusSeeOther},
+	} {
+		form := url.Values{"password": {tc.password}}
+		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		login.login(w, req)
+		if w.Code != tc.status {
+			t.Errorf("login with %q: got %d, want %d", tc.password, w.Code, tc.status)
+		}
 	}
 }
