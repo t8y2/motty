@@ -91,16 +91,18 @@ func (backend *aiBackend) UploadSelected(ctx context.Context, args tools.Selecte
 			}
 			progress := formatBytes(snapshot.BytesDone) + " / " + formatBytes(snapshot.BytesTotal)
 			backend.state.aiPost(func(state *State) {
-				if state.ai.run != backend.uploadRun {
-					return
-				}
-				for index := len(state.ai.items) - 1; index >= 0; index-- {
-					item := &state.ai.items[index]
-					if item.kind == aiTool && item.call.Name == tools.NameUploadSelected && item.status == aiToolRunning {
-						item.result = progress
-						break
+				state.withAIRunSlot(backend.uploadRun, func() {
+					if state.ai.run != backend.uploadRun {
+						return
 					}
-				}
+					for index := len(state.ai.items) - 1; index >= 0; index-- {
+						item := &state.ai.items[index]
+						if item.kind == aiTool && item.call.Name == tools.NameUploadSelected && item.status == aiToolRunning {
+							item.result = progress
+							break
+						}
+					}
+				})
 			})
 			break
 		}
@@ -155,6 +157,7 @@ func (state *State) aiPickUploads() {
 		return
 	}
 	paths = append([]string(nil), paths[:room]...)
+	slotUID := state.ensureActiveAISlotUID()
 	state.ai.attaching += len(paths)
 	go func() {
 		loaded := make([]aiLoaded, len(paths))
@@ -171,7 +174,7 @@ func (state *State) aiPickUploads() {
 				loaded[index].info = info
 			}
 		}
-		state.aiPost(func(state *State) { state.aiAttached(loaded) })
+		state.aiPost(func(state *State) { state.aiAttachedInSlot(slotUID, loaded) })
 	}()
 }
 
@@ -180,31 +183,34 @@ func (state *State) aiPickUploads() {
 // FileRef adapter; an upload never reopens them after the page is gone.
 func (state *State) aiPickUploadFiles() {
 	m := state.messages.AIPanel
+	slotUID := state.ensureActiveAISlotUID()
 	err := state.options.PickFiles(app.OpenFileOptions{Title: m.UploadPickerTitle, AllowMultiple: true}, func(files []app.FileRef, err error) {
 		state.aiPost(func(state *State) {
-			if errors.Is(err, app.ErrCanceled) || err == nil && len(files) == 0 {
-				return
-			}
-			if err != nil {
-				state.ai.notice = fmt.Sprintf(m.AttachFailedFmt, m.Upload, err)
-				return
-			}
-			room := state.aiAttachRoom(len(files))
-			if room == 0 {
-				return
-			}
-			files = files[:room]
-			loaded := make([]aiLoaded, len(files))
-			for index, file := range files {
-				ref := file
-				loaded[index] = aiLoaded{upload: true, size: file.Size(), modified: time.Now(), picked: &ref}
-				loaded[index].file.Name = file.Name()
-				if file.IsDir() {
-					loaded[index].err = errors.New("only regular files can be uploaded")
+			state.withAISlotUID(slotUID, func() {
+				if errors.Is(err, app.ErrCanceled) || err == nil && len(files) == 0 {
+					return
 				}
-			}
-			state.ai.attaching += len(loaded)
-			state.aiAttached(loaded)
+				if err != nil {
+					state.ai.notice = fmt.Sprintf(m.AttachFailedFmt, m.Upload, err)
+					return
+				}
+				room := state.aiAttachRoom(len(files))
+				if room == 0 {
+					return
+				}
+				files = files[:room]
+				loaded := make([]aiLoaded, len(files))
+				for index, file := range files {
+					ref := file
+					loaded[index] = aiLoaded{upload: true, size: file.Size(), modified: time.Now(), picked: &ref}
+					loaded[index].file.Name = file.Name()
+					if file.IsDir() {
+						loaded[index].err = errors.New("only regular files can be uploaded")
+					}
+				}
+				state.ai.attaching += len(loaded)
+				state.aiAttached(loaded)
+			})
 		})
 	})
 	if err != nil {

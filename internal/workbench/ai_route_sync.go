@@ -120,6 +120,22 @@ func (s *State) adoptRoutes(d routeData) {
 	}
 	if changed {
 		normalizeRouteSession(d.Policy, &r.session)
+		for _, slot := range a.slots {
+			normalizeRouteSession(d.Policy, &slot.routeSession)
+			if q := slot.routePending; q != nil {
+				if q.kind == "fail" && d.Policy.Fail != routing.Off {
+					if q.remaining > 0 {
+						q.manualReason = s.noteText("Countdown cancelled", "已取消倒计时，请手动确认", "Отсчёт отменён")
+					}
+					q.remaining = 0
+				} else {
+					slot.routePending = nil
+					if q.reply != nil {
+						q.reply <- routeReply{}
+					}
+				}
+			}
+		}
 	}
 }
 

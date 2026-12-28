@@ -23,10 +23,12 @@ func (state *State) aiWatchTarget(ctx context.Context, run *aiRun, done <-chan s
 		return
 	case <-done:
 		state.aiPost(func(s *State) {
-			if s.ai.run == run {
-				s.ai.notice = s.messages.AIPanel.TargetUnavailable
-				s.aiCancelRun(run)
-			}
+			s.withAIRunSlot(run, func() {
+				if s.ai.run == run {
+					s.ai.notice = s.messages.AIPanel.TargetUnavailable
+					s.aiCancelRun(run)
+				}
+			})
 		})
 	}
 }
@@ -111,6 +113,14 @@ func (state *State) aiTarget() gate.SessionInfo {
 			}
 		}
 		return state.ai.target
+	}
+	if state.ai.inBackgroundSlot {
+		if id := state.workspaceActiveSessionID(state.ai.activeSlot); id != 0 {
+			if session, ok := state.sessionByIDPointer(id); ok && session.term != nil {
+				return state.aiSessionInfo(session)
+			}
+		}
+		return gate.SessionInfo{}
 	}
 	if state.activeSection == sectionTerminal {
 		if session, ok := state.sessionByIDPointer(state.activeSessionID); ok && session.term != nil {
@@ -259,6 +269,7 @@ func (state *State) aiCallTargetLabel(call llm.ToolCall, run *aiRun) string {
 func (state *State) aiForgetClosedSession(id uint32) {
 	ai := &state.ai
 	handle := sessionHandle(id)
+	defer state.aiForgetClosedSessionInSlots(handle)
 	ai.extras = slices.DeleteFunc(ai.extras, func(info gate.SessionInfo) bool { return info.ID == handle })
 	if ai.target.ID != handle {
 		return

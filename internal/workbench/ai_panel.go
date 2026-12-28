@@ -926,13 +926,16 @@ func (state *State) openAIPanelWith(prompt string) {
 // aiPanelReset forgets the layout of the conversation shown.
 func (state *State) aiPanelReset() {
 	panel := &state.ai.panel
+	panel.scrollToEnd = true
+	panel.followSuppressed, panel.restoreMessage = false, false
+	panel.history = false
+	if state.ai.inBackgroundSlot {
+		return
+	}
 	clear(panel.rows)
 	panel.rows = panel.rows[:0]
 	panel.messageList = ui.ListState{}
-	panel.scrollToEnd = true
-	panel.followSuppressed, panel.restoreMessage = false, false
 	panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
-	panel.history = false
 	panel.navCacheValid = false
 	panel.navLane, panel.navFullRows = 0, nil
 	panel.navScrollOffset = 0
@@ -966,6 +969,9 @@ func (state *State) aiMessagesToEnd() {
 	panel := &state.ai.panel
 	panel.scrollToEnd = true
 	panel.followSuppressed, panel.restoreMessage = false, false
+	if state.ai.inBackgroundSlot {
+		return
+	}
 	panel.resizeAnchor, panel.resizeAnchorFrac = 0, 0
 	if panel.messageScroll != nil {
 		panel.messageScroll.ScrollToEnd()
@@ -1131,7 +1137,6 @@ func (state *State) aiPanelClick(id gfx.ID) bool {
 		}
 	case id.Scope() == hitAIHistoryOpen:
 		if index, _ := id.In(hitAIHistoryOpen); index < len(ai.conversations) && ai.run == nil {
-			state.aiPanelReset()
 			state.aiOpenConversation(ai.conversations[index].ID)
 		}
 	case id.Scope() == hitAIHistoryRename:
@@ -1318,19 +1323,24 @@ func (state *State) aiPanelLoadHistory() {
 func (state *State) aiPanelDeleteConversation(index int) {
 	state.settleGroupAIHistory()
 	ai := &state.ai
+	if index < 0 || index >= len(ai.conversations) {
+		return
+	}
 	st, err := state.aiStore()
 	if err != nil || st == nil {
 		return
 	}
 	id := ai.conversations[index].ID
+	if notice := state.aiConversationDeleteBlockedNotice(id); notice != "" {
+		ai.notice = notice
+		return
+	}
 	if err := st.DeleteConversation(id); err != nil {
 		ai.notice = err.Error()
 		return
 	}
-	if ai.conv == id && ai.run == nil {
-		state.aiNewConversation()
-		state.aiPanelReset()
-		ai.panel.history = true
+	for _, win := range state.aiSharedStoreWindows() {
+		win.aiClearDeletedConversation(id, win == state)
 	}
 	state.aiPanelLoadHistory()
 }
